@@ -205,22 +205,46 @@ def _run(argv, **kwargs):
     return subprocess.run(argv, check=True, **kwargs)  # nosec B603 - fixed argv, no shell
 
 
+def _qmp(domain, events):
+    """Issue a QMP input-send-event and FAIL LOUDLY on a QMP-level error. `virsh
+    qemu-monitor-command` EXITS 0 even when QEMU returns {"error": ...} in the reply (e.g.
+    "Input handler not found for abs" on a domain with no tablet/absolute input device), so
+    without this a click/move would silently no-op at exit 0. Needs an absolute input device
+    on the domain (<input type='tablet'/>), as the VBox arm needs --mouse usbtablet."""
+    proc = _run(input_send_event_argv(domain, events),
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    raw = getattr(proc, 'stdout', b'') or b''
+    text = raw.decode('utf-8', 'replace') if isinstance(raw, (bytes, bytearray)) else str(raw)
+    try:
+        reply = json.loads(text) if text.strip() else {}
+    except ValueError:
+        reply = {}
+    error = reply.get('error') if isinstance(reply, dict) else None
+    if error:
+        desc = error.get('desc', error) if isinstance(error, dict) else error
+        raise RuntimeError('QMP input-send-event failed: %s -- does the domain have a tablet '
+                           '(absolute pointer) input device?' % (desc,))
+    return proc
+
+
 def _screenshot_ppm(domain):
-    """Raw PPM bytes of DOMAIN's screen 0 via `virsh screenshot` (to a temp file virsh
-    writes, then read back)."""
+    """Raw PPM bytes of DOMAIN's screen 0 via `virsh screenshot` (virsh WRITES the file,
+    then we read it back). Staged in a fresh 0700 dir with a name that does NOT pre-exist:
+    `virsh screenshot` creates the output file, so pre-creating it (mkstemp) could fail its
+    open if libvirt uses O_EXCL -- which would break shot AND res AND click/move (their abs
+    mapping reads the resolution from a screenshot). A unique empty dir sidesteps that and
+    the /tmp name race alike."""
+    import shutil as _shutil
     import tempfile
-    handle, path = tempfile.mkstemp(prefix='kvm-ctl-shot-', suffix='.ppm')
-    os.close(handle)
+    stage = tempfile.mkdtemp(prefix='kvm-ctl-shot-')
+    path = os.path.join(stage, 'screen.ppm')
     try:
         _run(_virsh(['screenshot', domain, path, '--screen', '0']),
              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         with open(path, 'rb') as fh:
             return fh.read()
     finally:
-        try:
-            os.unlink(path)
-        except OSError:
-            pass
+        _shutil.rmtree(stage, ignore_errors=True)
 
 
 def _resolution(domain):
@@ -243,17 +267,14 @@ def perform_pointer(domain, x, y, do_click, button, *,
     release. The press is in a try whose finally ALWAYS releases, so nothing strands the
     button down. Resolution read once via a screenshot (abs coords are normalized)."""
     width, height = _resolution(domain)
-    _run(input_send_event_argv(domain, move_events(x, y, width, height)),
-         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    _qmp(domain, move_events(x, y, width, height))
     if do_click:
         sleep(settle)
         try:
-            _run(input_send_event_argv(domain, button_events(button, True)),
-                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            _qmp(domain, button_events(button, True))
             sleep(hold)
         finally:
-            _run(input_send_event_argv(domain, button_events(button, False)),
-                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            _qmp(domain, button_events(button, False))
 
 
 def _build_parser():
@@ -313,7 +334,16 @@ def main(argv=None):
         text = sys.stdin.read()
         if text.endswith('\n'):
             text = text[:-1]
-        _send_keyseqs(domain, type_keyseqs(text))
+        try:
+            seqs = type_keyseqs(text)
+        except ValueError:
+            ## the secret may hold a char with no US scancode; char_make's ValueError ECHOES
+            ## that char -- NEVER let a passphrase byte reach stderr/a log (CWE-532). Report
+            ## only that the input was unmappable, not which byte.
+            print('type-stdin: input has a character with no US-keyboard scancode (redacted)',
+                  file=sys.stderr)
+            return 2
+        _send_keyseqs(domain, seqs)
         print('type-stdin: %d char(s)' % (len(text),))
     elif args.cmd == 'key':
         codes = [int(code, 0) for code in args.codes]

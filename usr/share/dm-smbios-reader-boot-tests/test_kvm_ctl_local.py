@@ -15,6 +15,8 @@ Loaded with SourceFileLoader because kvm-ctl-local is an executable with no .py 
 """
 import importlib.machinery
 import importlib.util
+import io
+import os
 import struct
 import zlib
 from pathlib import Path
@@ -289,8 +291,67 @@ def test_main_key_rejects_break_codes(monkeypatch, capsys):
 
 
 # --- helpers ----------------------------------------------------------------------------------
+# --- QMP error reply is NOT a silent no-op (virsh exits 0 even on a QMP error) --------------
+def test_qmp_raises_on_qmp_error_reply(monkeypatch):
+    class _Err:
+        returncode = 0
+        stdout = b'{"error": {"class": "GenericError", "desc": "Input handler not found for abs"}}'
+        stderr = b''
+
+    monkeypatch.setattr(KC, '_run', lambda argv, **kw: _Err())
+    with pytest.raises(RuntimeError):
+        KC._qmp('dom', KC.move_events(1, 1, 100, 100))
+
+
+def test_perform_pointer_propagates_qmp_error(monkeypatch):
+    class _Err:
+        returncode = 0
+        stdout = b'{"error": {"desc": "Input handler not found for abs"}}'
+        stderr = b''
+
+    monkeypatch.setattr(KC, '_resolution', lambda domain: (800, 600))
+    monkeypatch.setattr(KC, '_run', lambda argv, **kw: _Err())
+    ## a domain with no tablet device must FAIL, not silently no-op the move.
+    with pytest.raises(RuntimeError):
+        KC.perform_pointer('dom', 1, 1, False, 1, sleep=lambda _s: None)
+
+
+# --- screenshot stage must NOT pre-exist (O_EXCL-safe) ----------------------------------------
+def test_screenshot_ppm_does_not_precreate_file(monkeypatch):
+    seen = {}
+
+    def fake_run(argv, **kw):
+        ## virsh ... screenshot DOMAIN PATH --screen 0 : the output path must not yet exist.
+        path = argv[argv.index('screenshot') + 2]
+        seen['pre_exists'] = os.path.exists(path)
+        with open(path, 'wb') as fh:
+            fh.write(_ppm(2, 2))
+        return _Ok()
+
+    monkeypatch.setattr(KC, '_run', fake_run)
+    data = KC._screenshot_ppm('dom')
+    assert seen['pre_exists'] is False
+    assert KC.parse_ppm(data)[:2] == (2, 2)
+
+
+# --- type-stdin never echoes an unmappable secret byte ----------------------------------------
+def test_main_type_stdin_redacts_unmappable_char(monkeypatch, capsys):
+    sent: list = []
+    monkeypatch.setattr(KC, '_run', _recorder(sent))
+    monkeypatch.setattr(KC.time, 'sleep', lambda _s: None)
+    ## a tab has no US scancode; it stands in for a secret byte. The error must NOT echo it.
+    monkeypatch.setattr('sys.stdin', io.StringIO('pw\tword'))
+    rc = KC.main(['dom', 'type-stdin'])
+    assert rc == 2
+    err = capsys.readouterr().err
+    assert 'redacted' in err and '\t' not in err and 'word' not in err
+    assert not [a for a in sent if 'send-key' in a]  # nothing injected
+
+
 class _Ok:
     returncode = 0
+    stdout = b''  # _qmp reads the QMP reply off stdout; an empty reply = no error
+    stderr = b''
 
 
 def _recorder(sink):
