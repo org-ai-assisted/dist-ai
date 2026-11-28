@@ -191,7 +191,7 @@ def test_ppm_to_png_rejects_non_8bit():
 
 # --- click press/release ordering (never strands the button) ----------------------------------
 def test_perform_pointer_press_release_order(monkeypatch):
-    calls = []
+    calls: list = []
     monkeypatch.setattr(KC, '_resolution', lambda domain: (1920, 1080))
     monkeypatch.setattr(KC, '_run', _recorder(calls))
     KC.perform_pointer('dom', 100, 200, True, 1, settle=0, hold=0, sleep=lambda _s: None)
@@ -201,7 +201,7 @@ def test_perform_pointer_press_release_order(monkeypatch):
 
 
 def test_perform_pointer_releases_even_if_hold_raises(monkeypatch):
-    calls = []
+    calls: list = []
     monkeypatch.setattr(KC, '_resolution', lambda domain: (800, 600))
     monkeypatch.setattr(KC, '_run', _recorder(calls))
 
@@ -222,7 +222,7 @@ def test_perform_pointer_releases_even_if_hold_raises(monkeypatch):
 
 
 def test_move_makes_no_button_event(monkeypatch):
-    calls = []
+    calls: list = []
     monkeypatch.setattr(KC, '_resolution', lambda domain: (640, 480))
     monkeypatch.setattr(KC, '_run', _recorder(calls))
     KC.perform_pointer('dom', 10, 10, False, 1, sleep=lambda _s: None)
@@ -244,7 +244,7 @@ def test_parser_verbs():
 
 # --- main dispatch: keystrokes never echo text; verbs hit the right virsh subcommand ----------
 def test_main_type_sends_per_char_and_never_echoes(monkeypatch, capsys):
-    sent = []
+    sent: list = []
     monkeypatch.setattr(KC, '_run', _recorder(sent))
     monkeypatch.setattr(KC.time, 'sleep', lambda _s: None)
     rc = KC.main(['Whonix-Workstation', 'type', 'aB'])
@@ -258,7 +258,7 @@ def test_main_type_sends_per_char_and_never_echoes(monkeypatch, capsys):
 
 
 def test_main_poweroff_calls_destroy(monkeypatch, capsys):
-    sent = []
+    sent: list = []
     monkeypatch.setattr(KC, '_run', _recorder(sent))
     KC.main(['dom', 'poweroff'])
     assert any('destroy' in a and 'dom' in a for a in sent)
@@ -266,7 +266,7 @@ def test_main_poweroff_calls_destroy(monkeypatch, capsys):
 
 
 def test_main_key_make_codes_per_press(monkeypatch):
-    sent = []
+    sent: list = []
     monkeypatch.setattr(KC, '_run', _recorder(sent))
     monkeypatch.setattr(KC.time, 'sleep', lambda _s: None)
     KC.main(['dom', 'key', '0x1e', '0x30'])
@@ -277,7 +277,7 @@ def test_main_key_make_codes_per_press(monkeypatch):
 
 
 def test_main_key_rejects_break_codes(monkeypatch, capsys):
-    sent = []
+    sent: list = []
     monkeypatch.setattr(KC, '_run', _recorder(sent))
     monkeypatch.setattr(KC.time, 'sleep', lambda _s: None)
     ## 0x9c = 0x1c | 0x80 (Enter break): a VBox-style make+break stream must be REFUSED, not
