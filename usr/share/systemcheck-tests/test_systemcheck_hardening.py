@@ -192,5 +192,51 @@ class LauncherConfineSkipLogic(unittest.TestCase):
         self.assertTrue(self._confine_returns('export SYSTEMCHECK_CONFINE=0'))
 
 
+class LauncherEnvForwardFilter(unittest.TestCase):
+    """The launcher forwards the caller's env into the confined re-exec. systemd-run
+    REJECTS any --setenv whose NAME is not [A-Za-z_][A-Za-z0-9_]* and aborts the whole
+    run, so a caller's exported bash function ('BASH_FUNC_x%%=...' -- a common, valid
+    env entry) would stop systemcheck from ever starting. The launcher must filter any
+    invalid name out of the forwarded list while still forwarding valid vars."""
+
+    def _forwarded_setenv(self, env_line: str) -> list:
+        ## Replace systemd-run with a stub that RECORDS its argv (a real one would
+        ## reject the bad name); source the launcher and call the confine function,
+        ## which exec's the stub. Inspect which --setenv args reached it.
+        hs = os.environ.get('HELPER_SCRIPTS_PATH', '')
+        with tempfile.TemporaryDirectory() as bindir:
+            argfile = os.path.join(bindir, 'argv.txt')
+            for name, body in (
+                ('systemd-run', 'printf "%%s\\n" "$@" > %r\nexit 0\n' % argfile),
+                ('systemctl', 'exit 0\n'),
+            ):
+                path = os.path.join(bindir, name)
+                with open(path, 'w', encoding='utf-8') as fh:
+                    fh.write('#!/bin/bash\n' + body)
+                os.chmod(path, 0o700)
+            script = (
+                f'export PATH={bindir!r}:$PATH\n'
+                f'export HELPER_SCRIPTS_PATH={hs!r}\n'
+                f'{env_line}\n'
+                f'source {_launcher_path()!r}\n'
+                'systemcheck_confine_maybe arg1 arg2\n'
+            )
+            subprocess.run(['bash', '-c', script],
+                           capture_output=True, text=True, timeout=30)
+            with open(argfile, encoding='utf-8') as fh:
+                argv = fh.read().splitlines()
+        return [a for a in argv if a.startswith('--setenv=')]
+
+    def test_bash_function_export_is_filtered(self) -> None:
+        setenv = self._forwarded_setenv(
+            'probefunc() { :; }\nexport -f probefunc\n'
+            'export SYSTEMCHECK_TESTVAR=ok')
+        joined = '\n'.join(setenv)
+        self.assertNotIn('BASH_FUNC', joined,
+                         'an invalid env-var name must not be forwarded: %r' % setenv)
+        self.assertIn('--setenv=SYSTEMCHECK_TESTVAR=ok', setenv,
+                      'a valid var must still be forwarded: %r' % setenv)
+
+
 if __name__ == '__main__':
     unittest.main()
