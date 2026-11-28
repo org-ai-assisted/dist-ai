@@ -118,6 +118,25 @@ class TestParseTorrcInvalid(unittest.TestCase):
     def test_bare_bridge_line_returns_str(self):
         self.assertIsInstance(_parse('DisableNetwork 0\nBridge\n'), str)
 
+    def test_client_transport_plugin_exec_injection_returns_str(self):
+        ## Read-path hardening (org-ai-assisted/tor-control-panel#17): a
+        ## ClientTransportPlugin exec path the panel never emits must be
+        ## rejected, so a tampered on-disk torrc cannot feed the GUI a bogus
+        ## transport binary.
+        torrc = (
+            'DisableNetwork 0\n'
+            'UseBridges 1\n'
+            'ClientTransportPlugin obfs4 exec /tmp/evil\n'
+            'Bridge obfs4 10.0.0.1:443 ABCDEF cert=x iat-mode=0\n'
+        )
+        self.assertIsInstance(_parse(torrc), str)
+
+    def test_client_transport_plugin_unknown_transport_returns_str(self):
+        self.assertIsInstance(
+            _parse('DisableNetwork 0\nClientTransportPlugin evil exec /x\n'),
+            str,
+        )
+
 
 if __name__ == '__main__':
     unittest.main()

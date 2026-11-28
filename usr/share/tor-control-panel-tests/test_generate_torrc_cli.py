@@ -1,0 +1,186 @@
+#!/usr/bin/python3 -Bsu
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+"""
+Regression tests for the real tcp-generate-torrc CLI -- the privileged side of
+the structured-IPC write path. The unprivileged client sends only a structured
+JSON payload over the comm FIFO; tcp-generate-torrc validates it and BUILDS the
+torrc, so no client-chosen torrc directive can be installed.
+
+Drives the ACTUAL helper from the checkout as a subprocess -- no stub, no root:
+  * TCP_REPO/usr/libexec/tor-control-panel/tcp-generate-torrc is the entry point;
+  * TCP_REPO/usr/lib/python3/dist-packages puts tor_control_panel on the path.
+The CLI reads the JSON payload on stdin; exit 0 = accepted (torrc on stdout),
+non-zero = rejected (nothing written).
+
+This is the gate that closes org-ai-assisted/tor-control-panel#17: the exec path
+in a ClientTransportPlugin line is produced by the privileged side from
+tcpl_bridge_transport_dict, never carried across the boundary, and every
+client-supplied field is rejected if it carries a control character.
+"""
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import tcp_testlib  # noqa: F401  (source resolution + QApplication side effects)
+import unittest
+
+
+def _repo() -> Path:
+    ## TCP_REPO points at the tor-control-panel checkout under test; unset means
+    ## the installed helper at the same path under '/'. The dist-ai runner always
+    ## sets it, matching the other suites.
+    repo = os.environ.get('TCP_REPO', '').strip()
+    return Path(repo) if repo else Path('/')
+
+
+## Resolve the real CLI once. A missing helper is an ENVIRONMENT bug (the suite
+## cannot gate without it), so fail loud rather than skip.
+_GENERATE_CLI = _repo() / 'usr/libexec/tor-control-panel/tcp-generate-torrc'
+if not _GENERATE_CLI.is_file():
+    raise SystemExit(
+        f"required helper not found: {_GENERATE_CLI} "
+        f"(set TCP_REPO to the tor-control-panel checkout)"
+    )
+
+
+def _blank_payload() -> dict:
+    return {
+        'network_enabled': True,
+        'bridge_line_list': [],
+        'proxy_type': None,
+        'proxy_host': None,
+        'proxy_port': None,
+        'proxy_username': None,
+        'proxy_password': None,
+    }
+
+
+def _generate(payload_text: str) -> subprocess.CompletedProcess:
+    """Run the real CLI with the given raw stdin payload; return the result."""
+    env = dict(os.environ)
+    env['PYTHONPATH'] = str(_repo() / 'usr/lib/python3/dist-packages')
+    return subprocess.run(
+        [sys.executable, '-Bsu', str(_GENERATE_CLI)],
+        input=payload_text, capture_output=True, text=True, env=env,
+        timeout=30, check=False,
+    )
+
+
+class TestGenerateTorrcCli(unittest.TestCase):
+    def test_valid_obfs4_payload_accepted(self):
+        payload = _blank_payload()
+        payload['bridge_line_list'] = [
+            'Bridge obfs4 10.0.0.1:443 ABCDEF cert=x iat-mode=0'
+        ]
+        result = _generate(json.dumps(payload))
+        self.assertEqual(
+            result.returncode, 0,
+            f"valid obfs4 payload rejected: {result.stdout}{result.stderr}",
+        )
+        ## The privileged side, not the client, chooses the exec path.
+        self.assertIn(
+            'ClientTransportPlugin obfs4 exec /usr/bin/obfs4proxy',
+            result.stdout,
+        )
+        self.assertIn('Bridge obfs4 10.0.0.1:443', result.stdout)
+
+    def test_valid_socks5_payload_accepted(self):
+        payload = _blank_payload()
+        payload.update(
+            proxy_type='SOCKS5', proxy_host='10.0.0.9', proxy_port=1080,
+            proxy_username='alice', proxy_password='wonderland',
+        )
+        result = _generate(json.dumps(payload))
+        self.assertEqual(
+            result.returncode, 0,
+            f"valid socks5 payload rejected: {result.stdout}{result.stderr}",
+        )
+        self.assertIn('Socks5Proxy 10.0.0.9:1080', result.stdout)
+        self.assertIn('Socks5ProxyUsername alice', result.stdout)
+
+    def test_exec_path_is_never_client_controlled(self):
+        ## Even when the client names a non-obfs4 binary somewhere in a bridge
+        ## line, the generated ClientTransportPlugin exec path is fixed to the
+        ## panel's own value -- the exec path never crosses the boundary.
+        payload = _blank_payload()
+        payload['bridge_line_list'] = [
+            'Bridge obfs4 10.0.0.1:443 exec /tmp/evil'
+        ]
+        result = _generate(json.dumps(payload))
+        self.assertEqual(result.returncode, 0)
+        self.assertIn(
+            'ClientTransportPlugin obfs4 exec /usr/bin/obfs4proxy',
+            result.stdout,
+        )
+        self.assertNotIn('exec /tmp/evil\n', result.stdout.replace(
+            'Bridge obfs4 10.0.0.1:443 exec /tmp/evil\n', ''
+        ))
+
+    def test_newline_in_bridge_line_rejected(self):
+        ## A newline in a bridge line would smuggle a second directive
+        ## (e.g. a ClientTransportPlugin exec of an attacker binary).
+        payload = _blank_payload()
+        payload['bridge_line_list'] = [
+            'Bridge obfs4 10.0.0.1:443 FP\nClientTransportPlugin obfs4 '
+            'exec /tmp/evil'
+        ]
+        result = _generate(json.dumps(payload))
+        self.assertNotEqual(
+            result.returncode, 0,
+            "bridge line with embedded newline accepted (directive injection)",
+        )
+        self.assertNotIn('/tmp/evil', result.stdout)
+
+    def test_newline_in_proxy_password_rejected(self):
+        payload = _blank_payload()
+        payload.update(
+            proxy_type='SOCKS5', proxy_host='10.0.0.9', proxy_port=1080,
+            proxy_username='alice',
+            proxy_password='x\nSocks5Proxy 192.0.2.6:9',
+        )
+        result = _generate(json.dumps(payload))
+        self.assertNotEqual(
+            result.returncode, 0,
+            "proxy password with embedded newline accepted (injection)",
+        )
+        self.assertNotIn('192.0.2.6', result.stdout)
+
+    def test_unknown_bridge_transport_rejected(self):
+        payload = _blank_payload()
+        payload['bridge_line_list'] = [
+            'Bridge eviltransport 10.0.0.1:443 FP'
+        ]
+        result = _generate(json.dumps(payload))
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_malformed_json_rejected(self):
+        result = _generate('not json at all')
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_unexpected_field_rejected(self):
+        payload = _blank_payload()
+        payload['injected'] = 'x'
+        result = _generate(json.dumps(payload))
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_wrong_type_rejected(self):
+        payload = _blank_payload()
+        payload['proxy_port'] = 'not-a-number'
+        result = _generate(json.dumps(payload))
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_empty_payload_rejected(self):
+        result = _generate('')
+        self.assertNotEqual(result.returncode, 0)
+
+
+if __name__ == '__main__':
+    unittest.main()

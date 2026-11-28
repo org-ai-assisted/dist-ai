@@ -113,10 +113,12 @@ class _FifoWriteStub:
     """Stand-in for the privileged 'tcp-write-torrc' helper process.
 
     Mirrors usr/libexec/tor-control-panel/tcp-write-torrc without root: creates
-    the comm FIFO, and on a background thread reads the torrc the client pushes
-    into it and lands it in the fake torrc file (the real helper's 'cat FIFO |
-    tee torrc', which strips trailing newlines then appends exactly one). An
-    empty push is rejected with returncode 1, exactly like the helper.
+    the comm FIFO, and on a background thread reads the structured JSON payload
+    the client pushes into it, then reproduces the privileged generator
+    (tcp-generate-torrc) in-process -- unmarshal + make-sane + serialize -- and
+    lands the resulting torrc in the fake torrc file. An empty push, or any
+    payload the generator rejects, fails with returncode 1, exactly like the
+    helper (no torrc written). The client never sends torrc text.
     """
 
     def __init__(self, fifo_path: Path, torrc_file: Path) -> None:
@@ -139,17 +141,31 @@ class _FifoWriteStub:
         ## never leave returncode 0 on a failed drain (a silent false success).
         try:
             ## newline='' so the stub does not translate a bare '\r' (universal
-            ## newlines would); the real 'cat | tee' helper does not either.
+            ## newlines would); the real helper reads the raw payload too.
             with open(
                 fifo_path, 'r', encoding='utf-8', newline=''
             ) as fifo_obj:
-                content = fifo_obj.read()
-            stripped = content.rstrip('\n')
-            if stripped == '':
+                payload = fifo_obj.read()
+            if payload.strip() == '':
                 self.returncode = 1
                 self._err = 'No Tor configuration provided by client!'
                 return
-            self._torrc_file.write_text(stripped + '\n', encoding='utf-8')
+            ## Reproduce tcp-generate-torrc: the privileged side validates the
+            ## structured payload and BUILDS the torrc. A rejected payload is
+            ## not installed, exactly like the real helper.
+            conf_info = tcpl.tcpl_unmarshal_tor_conf_info(payload)
+            if isinstance(conf_info, str):
+                self.returncode = 1
+                self._err = conf_info
+                return
+            sane_info = tcpl.tcpl_make_tor_conf_info_sane(conf_info)
+            if isinstance(sane_info, str):
+                self.returncode = 1
+                self._err = sane_info
+                return
+            self._torrc_file.write_text(
+                tcpl.tcpl_serialize_torrc(sane_info), encoding='utf-8'
+            )
             ## Match the real tcp-write-torrc, which chmods the installed file.
             os.chmod(self._torrc_file, 0o644)
         except Exception as exc:  # noqa: BLE001
