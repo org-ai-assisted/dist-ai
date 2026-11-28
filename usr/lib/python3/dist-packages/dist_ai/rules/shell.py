@@ -2365,12 +2365,21 @@ _INDENTED_ENABLE_LC_ALL = re.compile(r'^[ \t]+enable_lc_all_c[ \t]*$',
 ## an UNSOURCED enable_lc_all_c is 'command not found', LC_ALL left unpinned). So
 ## the credit below requires manage_lc_all_c.bsh to be the FILE actually sourced:
 ## the first token after 'source'/'.' ENDS in that name (then a token boundary --
-## whitespace, EOL, quote or a shell operator). This rejects the name appearing as
-## a later argument ('source other.sh manage_lc_all_c.bsh'), in a trailing comment
-## ('source /dev/null # manage_lc_all_c.bsh'), as a filename PREFIX
+## whitespace, EOL, quote, redirect or a shell operator). The operand class stops
+## at a statement/redirect operator (';' '|' '&' '<' '>' '(' ')'), so the name
+## cannot be reached across one into a separate command or comment. This rejects
+## the name appearing as a later argument ('source other.sh manage_lc_all_c.bsh'),
+## in a trailing comment -- spaced ('source /dev/null # manage_lc_all_c.bsh') OR
+## operator-joined ('source /dev/null;#manage_lc_all_c.bsh') -- past a pipe
+## ('source /dev/null|cat manage_lc_all_c.bsh'), as a filename PREFIX
 ## ('...manage_lc_all_c.bsh.bak'), and the '# shellcheck source=' directive line.
+## Fail-safe UNDER-credit (R-010 stays over-strict, never a false green): a quoted
+## path CONTAINING SPACES ('source "/opt/my helpers/manage_lc_all_c.bsh"') is not
+## matched -- recognizing it needs quote-state parsing (the bash parser the gate
+## deliberately will not build), and helper paths have no spaces.
 _SOURCES_MANAGE_LC_ALL = re.compile(
-    r'^[ \t]*(?:source|\.)[ \t]+\S*manage_lc_all_c\.bsh["\']?(?=[ \t;|&#)]|$)',
+    r'^[ \t]*(?:source|\.)[ \t]+[^\s;|&<>()]*manage_lc_all_c\.bsh["\']?'
+    r'(?=[ \t;|&#)<>]|$)',
     re.MULTILINE)
 ## A source-able guarded script keeps its strict block inside main() (so sourcing
 ## does not leak it); top-level errexit must then come from the '#!/bin/bash -e'

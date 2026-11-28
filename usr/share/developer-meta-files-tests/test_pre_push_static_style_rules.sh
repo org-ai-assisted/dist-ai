@@ -1074,6 +1074,18 @@ expect_rule "R-010" "${sixplus_enable_nosrc}"                    "present"
 ## credited this; the first-token match rejects it.)
 sixplus_enable_fakesrc=$'source /dev/null # manage_lc_all_c.bsh\nset -o errexit\nset -o nounset\nset -o pipefail\nset -o errtrace\nshopt -s inherit_errexit\nshopt -s shift_verbose\nenable_lc_all_c'
 expect_rule "R-010" "${sixplus_enable_fakesrc}"                 "present"
+## OPERATOR-JOINED trailing comment: 'source /dev/null;#manage_lc_all_c.bsh' sources
+## /dev/null and puts the name in a ';#' comment -- NOT sourced, so still 6/7, FLAGGED.
+## (A '\S*' operand crossed the ';#' and falsely credited this; the operator-stopping
+## operand class rejects it. Gate-lies direction: a false credit would be a false green.)
+sixplus_enable_semicomment=$'source /dev/null;#manage_lc_all_c.bsh\nset -o errexit\nset -o nounset\nset -o pipefail\nset -o errtrace\nshopt -s inherit_errexit\nshopt -s shift_verbose\nenable_lc_all_c'
+expect_rule "R-010" "${sixplus_enable_semicomment}"             "present"
+## REAL source with an immediate redirect: 'source /x/manage_lc_all_c.bsh>/dev/null'
+## DOES source the helper, so 'enable_lc_all_c' is credited => 7/7, SPARED. (The
+## boundary lookahead now accepts a redirect right after the name; it previously
+## demanded whitespace/EOL and under-credited this legitimate spelling.)
+sixplus_enable_redirsrc=$'source /x/manage_lc_all_c.bsh>/dev/null\nset -o errexit\nset -o nounset\nset -o pipefail\nset -o errtrace\nshopt -s inherit_errexit\nshopt -s shift_verbose\nenable_lc_all_c'
+expect_rule "R-010" "${sixplus_enable_redirsrc}"                "absent"
 ## INDENTED 'enable_lc_all_c' does NOT satisfy the COLUMN-ZERO header count (it is
 ## not a top-level directive, same as any indented strict line) -- six column-0
 ## lines + an indented 'enable_lc_all_c' is still 6/7, FLAGGED. Locks the
