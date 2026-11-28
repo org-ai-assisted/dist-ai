@@ -317,7 +317,7 @@ def test_perform_pointer_propagates_qmp_error(monkeypatch):
 
 
 # --- screenshot stage must NOT pre-exist (O_EXCL-safe) ----------------------------------------
-def test_screenshot_ppm_does_not_precreate_file(monkeypatch):
+def test_screenshot_bytes_does_not_precreate_file(monkeypatch):
     seen = {}
 
     def fake_run(argv, **kw):
@@ -329,9 +329,77 @@ def test_screenshot_ppm_does_not_precreate_file(monkeypatch):
         return _Ok()
 
     monkeypatch.setattr(KC, '_run', fake_run)
-    data = KC._screenshot_ppm('dom')
+    data = KC._screenshot_bytes('dom')
     assert seen['pre_exists'] is False
     assert KC.parse_ppm(data)[:2] == (2, 2)
+
+
+# --- screenshot format detection: virsh emits PNG (modern libvirt/qemu) OR P6 PPM (older) -----
+def _png(width, height):
+    return KC.ppm_to_png(_ppm(width, height))
+
+
+def test_image_size_png():
+    ## libvirt 11 `virsh screenshot` returns a PNG; dims come from its IHDR, not a PPM header.
+    assert KC._image_size(_png(7, 5)) == (7, 5)
+
+
+def test_image_size_ppm():
+    assert KC._image_size(_ppm(4, 9)) == (4, 9)
+
+
+def test_image_size_rejects_unknown_format():
+    ## neither PNG nor P6 -> loud ValueError, never a silent/garbage size.
+    with pytest.raises(ValueError):
+        KC._image_size(b'GIF89a\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00')
+
+
+def test_to_png_passes_png_through_unchanged():
+    png = _png(3, 2)
+    assert KC._to_png(png) is png  # identity: an already-PNG screenshot is not lossy-re-encoded
+
+
+def test_to_png_reencodes_ppm():
+    out = KC._to_png(_ppm(3, 2))
+    assert out[:8] == b'\x89PNG\r\n\x1a\n' and out[12:16] == b'IHDR'
+
+
+def test_main_res_from_png_screenshot(monkeypatch, capsys):
+    ## res must read dims from a PNG screenshot (the live libvirt-11 format), not assume PPM.
+    monkeypatch.setattr(KC, '_screenshot_bytes', lambda domain: _png(640, 480))
+    assert KC.main(['dom', 'res']) == 0
+    assert capsys.readouterr().out.strip() == '640 480'
+
+
+def test_main_shot_writes_png_from_png_screenshot(monkeypatch, capsys, tmp_path):
+    png = _png(16, 9)
+    monkeypatch.setattr(KC, '_screenshot_bytes', lambda domain: png)
+    out = tmp_path / 'shot.png'
+    assert KC.main(['dom', 'shot', str(out)]) == 0
+    assert out.read_bytes() == png  # PNG screenshot written through byte-for-byte
+    assert 'shot 16x9' in capsys.readouterr().out
+
+
+def test_main_shot_reencodes_ppm_screenshot(monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr(KC, '_screenshot_bytes', lambda domain: _ppm(5, 4))
+    out = tmp_path / 'shot.png'
+    assert KC.main(['dom', 'shot', str(out)]) == 0
+    assert out.read_bytes()[:8] == b'\x89PNG\r\n\x1a\n'
+    assert 'shot 5x4' in capsys.readouterr().out
+
+
+# --- `type` redacts an unmappable char like type-stdin (clean exit 2, no traceback, no echo) --
+def test_main_type_redacts_unmappable_char(monkeypatch, capsys):
+    sent: list = []
+    monkeypatch.setattr(KC, '_run', _recorder(sent))
+    monkeypatch.setattr(KC.time, 'sleep', lambda _s: None)
+    ## a tab has no US scancode; `type` must clean-exit 2 like type-stdin -- never an uncaught
+    ## traceback that echoes the offending byte (it could be a passphrase char; CWE-532/214).
+    rc = KC.main(['dom', 'type', 'pw\tx'])
+    assert rc == 2
+    err = capsys.readouterr().err
+    assert 'redacted' in err and 'Traceback' not in err and '\t' not in err
+    assert not [a for a in sent if 'send-key' in a]  # nothing injected
 
 
 # --- type-stdin never echoes an unmappable secret byte ----------------------------------------
