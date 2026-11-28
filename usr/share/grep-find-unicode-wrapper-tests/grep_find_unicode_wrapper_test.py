@@ -38,11 +38,10 @@ Checks, end to end against the real wrapper:
   [P] self-safety: a filename that itself contains suspicious Unicode is
       sanitized by stecho -- the wrapper's stdout stays pure ASCII.
   [E] errors: a nonexistent path fails loud (exit 2), not a silent "no match".
-  [K] known limitation: stdin is broken (documented in the tool). Only the FIRST
-      of the four greps consumes the piped bytes, so a control-only stdin input
-      is a FALSE NEGATIVE. Encoded as a strict known-limitation assertion: it
-      pins the current (buggy) behaviour and flips to a hard failure if stdin is
-      ever fixed, prompting a test update.
+  [K] stdin: slurped into a tempfile so all four greps scan the full input
+      (previously only the first grep consumed the pipe, so a control-only or
+      NUL-only stdin was a false negative). Detection matches the path case, and
+      matches are labelled "(standard input)", never the internal tempfile path.
   [F] fuzz: random byte files checked against an independent byte-level oracle
       (matches iff any non-clean byte) -- exit code must agree exactly, and the
       output must stay pure ASCII.
@@ -286,27 +285,40 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
             check('E:nonexistent:exit', proc.returncode not in (0, 1),
                   'expected a loud grep error, got exit %d' % proc.returncode)
 
-        ## [K] known limitation: stdin is broken (see the tool's TODO). Only the
-        ## first grep consumes the pipe, so a control-only stdin input is a FALSE
-        ## NEGATIVE. Pin the current behaviour; if stdin is ever fixed these flip
-        ## to failures and the test must be updated.
-        print('[K] known limitation: stdin (documented broken) -- pinned')
+        ## [K] stdin: slurped into a tempfile so every grep scans the full input.
+        ## Previously only the first grep consumed the pipe, so a control-only or
+        ## NUL-only stdin was a FALSE NEGATIVE. Now detection matches the path
+        ## case, and a match is labelled "(standard input)", not the tempfile.
+        print('[K] stdin: full input scanned (tempfile slurp), labelled stdin')
         stdin_nonascii = run_stdin('x \u202e y\n'.encode('utf-8'))
-        ## Non-ASCII IS caught, because the FIRST grep scans for it.
         check('K:stdin-nonascii-detected', stdin_nonascii.returncode == 0,
-              'exit %d (first grep should catch non-ASCII on stdin)'
+              'exit %d (non-ASCII on stdin must be detected)'
               % stdin_nonascii.returncode)
+        check('K:stdin-nonascii-label',
+              stdin_nonascii.stdout.strip() == b'(standard input)',
+              'expected "(standard input)", got %r' % stdin_nonascii.stdout[:96])
         check('K:stdin-nonascii-safe',
               not output_violations(stdin_nonascii.stdout),
               repr(stdin_nonascii.stdout[:64]))
+        ## The regression this fix closes: a control-only stdin (caught ONLY by
+        ## the fourth grep) is now detected rather than missed.
         stdin_control = run_stdin(b'x \x07 y\n')
-        ## Control-only is MISSED on stdin (grep #4 sees EOF). This is the bug;
-        ## returncode 1 == "no match" is the current, wrong-but-documented result.
-        check('K:stdin-control-false-negative(known)',
-              stdin_control.returncode == 1,
-              "stdin control handling CHANGED (exit %d): the wrapper's stdin "
-              'limitation may be fixed -- update this test'
-              % stdin_control.returncode)
+        check('K:stdin-control-detected', stdin_control.returncode == 0,
+              'control-only stdin MISSED (exit %d): the stdin false negative '
+              'has regressed' % stdin_control.returncode)
+        ## NUL is the byte a bash variable cannot carry; it must round-trip
+        ## through the tempfile for the fourth grep to see it.
+        stdin_nul = run_stdin(b'x \x00 y\n')
+        check('K:stdin-nul-detected', stdin_nul.returncode == 0,
+              'NUL-only stdin MISSED (exit %d): tempfile slurp must carry NUL'
+              % stdin_nul.returncode)
+        ## Benign ASCII on stdin stays a clean no-match (the slurp must not
+        ## manufacture a false positive), consistent with the path case.
+        stdin_benign = run_stdin(b'hello world\n')
+        check('K:stdin-benign-no-match',
+              stdin_benign.returncode == 1 and stdin_benign.stdout == b'',
+              'exit %d out=%r'
+              % (stdin_benign.returncode, stdin_benign.stdout[:80]))
 
     ## [F] fuzz: random byte files vs an independent byte-level oracle. The exit
     ## code must agree exactly (0 iff a non-clean byte is present), and the
@@ -333,6 +345,17 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
             check('F:#%d' % i, ok,
                   'want match=%s got exit=%d in=%r out=%r'
                   % (want, proc.returncode, data[:48], proc.stdout[:48]))
+            ## stdin must agree with the path result (slurp-to-tempfile), so the
+            ## same random bytes -- including NUL and control -- match the same.
+            sproc = run_stdin(data)
+            sok = sproc.returncode in (0, 1) \
+                and sproc.returncode == proc.returncode \
+                and not output_violations(sproc.stdout)
+            check('Fstdin:#%d' % i, sok,
+                  'stdin disagrees: want match=%s path-exit=%d stdin-exit=%d '
+                  'in=%r out=%r'
+                  % (want, proc.returncode, sproc.returncode, data[:48],
+                     sproc.stdout[:48]))
 
     print()
     print('%d passed, %d failed' % (passed, failed))
