@@ -156,9 +156,10 @@ check_err "-d non-number rejected" "day is not a digit." -d abc
 check_err "-i above 60 rejected" "increment must be between 0 and 60." -i 61
 check_err "-i far out of range rejected" "increment must be between 0 and 60." -i 125
 check_err "-i 2^63 overflow value rejected" "increment must be between 0 and 60." -i 9223372036854775808
-check_err "-r above 60 rejected" "randomincrement must be between 1 and 60." -r 61
-## is_whole_number accepts 0, but 'random-between 1 0' crashes; reject it cleanly.
-check_err "-r 0 rejected (not a random-between crash)" "randomincrement must be between 1 and 60." -r 0
+check_err "-r above 60 rejected" "randomincrement must be lower than 60." -r 61
+## is_positive_integer rejects 0, so 'random-between 1 0' is never reached (it
+## would otherwise crash). The reject path is the positive-integer guard.
+check_err "-r 0 rejected (not a random-between crash)" "randomincrement must be a positive number." -r 0
 
 ## -h prints usage and exits 0 (needs no TIMEDIR; must not be treated as error).
 help_rc=0

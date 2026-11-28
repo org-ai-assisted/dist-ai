@@ -16,10 +16,13 @@
 ## uwtexec's env-strip + LC_ALL-restore behavior is covered by env_leak_test.sh
 ## and is NOT re-tested here.
 ##
-## uwtexec sources nothing, so no HELPER_SCRIPTS_PATH is needed. Targets the
-## installed package by default; set UWT_REPO to test a checkout. A missing
-## subject is a REQUIRED-dependency environment bug -> exit 1 (FATAL), never a
-## skip.
+## uwtexec sources manage_lc_all_c.bsh (for enable/disable_lc_all_c), resolved
+## via HELPER_SCRIPTS_PATH (empty -> /usr/libexec in production). The hermetic
+## `env -i` below therefore forwards HELPER_SCRIPTS_PATH in checkout mode so the
+## helper resolves to the checkout; it is a test-wire resolution base, not uwt
+## state. Targets the installed package by default; set UWT_REPO to test a
+## checkout. A missing subject is a REQUIRED-dependency environment bug -> exit 1
+## (FATAL), never a skip.
 
 set -o errexit
 set -o nounset
@@ -41,6 +44,15 @@ if [ ! -x "${uwtexec}" ]; then
    printf '%s\n' "FATAL: uwtexec not executable at '${uwtexec}'" >&2
    printf '%s\n' "set UWT_REPO to a uwt checkout, or install uwt" >&2
    exit 1
+fi
+
+## uwtexec sources manage_lc_all_c.bsh via HELPER_SCRIPTS_PATH. Checkout mode
+## points it at the helper-scripts checkout; production (no UWT_REPO) leaves it
+## unset so uwtexec resolves /usr/libexec. Forwarded into every hermetic env -i.
+[ -v HELPER_SCRIPTS_PATH ] || HELPER_SCRIPTS_PATH=""
+hs_env=()
+if [ -n "${UWT_REPO}" ]; then
+   hs_env+=( HELPER_SCRIPTS_PATH="${HELPER_SCRIPTS_PATH}" )
 fi
 
 test_dir="$(mktemp --directory)"
@@ -68,14 +80,14 @@ base_path='/usr/bin:/bin'
 
 ## --- Case 1: uwtwrapper_zeroarg missing (unset) -> exit 1 + message. ---
 rc=0
-out="$(env -i PATH="${base_path}" "${uwtexec}" 2>&1)" || rc=$?
+out="$(env -i PATH="${base_path}" "${hs_env[@]}" "${uwtexec}" 2>&1)" || rc=$?
 ok=""
 [ "${rc}" -eq 1 ] && [[ "${out}" == *'uwtwrapper_zeroarg is required'* ]] && ok=1
 assert "missing uwtwrapper_zeroarg exits 1 with message" "${ok}" "rc=${rc} out='${out}'"
 
 ## --- Case 2: uwtwrapper_zeroarg set, uwtwrapper_parent missing -> exit 1 + message. ---
 rc=0
-out="$(env -i PATH="${base_path}" uwtwrapper_zeroarg='someprog' "${uwtexec}" 2>&1)" || rc=$?
+out="$(env -i PATH="${base_path}" "${hs_env[@]}" uwtwrapper_zeroarg='someprog' "${uwtexec}" 2>&1)" || rc=$?
 ok=""
 [ "${rc}" -eq 1 ] && [[ "${out}" == *'uwtwrapper_parent is required'* ]] && ok=1
 assert "missing uwtwrapper_parent exits 1 with message" "${ok}" "rc=${rc} out='${out}'"
@@ -115,7 +127,7 @@ recorder="${test_dir}/recorder.bash"
 ln -s -- /bin/bash "${parent}.anondist-orig"
 
 rc=0
-env -i PATH="${base_path}" BASH_ENV="${recorder}" \
+env -i PATH="${base_path}" "${hs_env[@]}" BASH_ENV="${recorder}" \
    REC_ZERO="${rec_zero}" REC_ARGS="${rec_args}" \
    uwtwrapper_zeroarg='/some/custom/argv0' uwtwrapper_parent="${parent}" \
    "${uwtexec}" alpha beta || rc=$?
