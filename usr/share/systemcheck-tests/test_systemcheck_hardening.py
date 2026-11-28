@@ -154,7 +154,7 @@ class LauncherConfineSkipLogic(unittest.TestCase):
                 path = os.path.join(bindir, name)
                 with open(path, 'w', encoding='utf-8') as fh:
                     fh.write('#!/bin/bash\n' + body)
-                os.chmod(path, 0o755)
+                os.chmod(path, 0o700)
             script = (
                 f'export PATH={bindir!r}:$PATH\n'
                 f'export HELPER_SCRIPTS_PATH={hs!r}\n'
