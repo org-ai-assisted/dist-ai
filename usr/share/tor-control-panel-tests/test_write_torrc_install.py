@@ -64,10 +64,19 @@ def _install(payload_text, torrc_out, generator):
         payload = Path(tmp) / 'payload'
         payload.write_text(payload_text, encoding='utf-8')
         env = dict(os.environ)
-        env['HELPER_SCRIPTS_PATH'] = _helper_scripts_path()
-        ## The real generator imports tor_control_panel; point it at the
-        ## checkout, matching the installed layout production relies on.
-        env['PYTHONPATH'] = str(_repo() / 'usr/lib/python3/dist-packages')
+        hsp = _helper_scripts_path()
+        env['HELPER_SCRIPTS_PATH'] = hsp
+        ## Resolve both helpers from the checkout, matching the installed layout
+        ## production relies on: the generator imports tor_control_panel, and
+        ## tcp-write-torrc calls `unicode-show` (a helper-scripts binary) whose
+        ## own module must import too. In CI neither is installed system-wide.
+        pythonpath = [str(_repo() / 'usr/lib/python3/dist-packages')]
+        if hsp:
+            env['PATH'] = (
+                str(Path(hsp) / 'usr/bin') + os.pathsep + env.get('PATH', '')
+            )
+            pythonpath.append(str(Path(hsp) / 'usr/lib/python3/dist-packages'))
+        env['PYTHONPATH'] = os.pathsep.join(pythonpath)
         program = (
             f'source {shlex.quote(str(_SCRIPT))}; '
             f'tcp_generate_and_install_torrc "$@"'
