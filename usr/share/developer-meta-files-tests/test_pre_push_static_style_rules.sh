@@ -1054,6 +1054,19 @@ expect_rule "R-010" "${sixmissing_lcall}"                        "present"
 ## default), so six lines + 'export LC_ALL=C.UTF-8' is still 6/7 -- flagged.
 sixplus_utf8=$'set -o errexit\nset -o nounset\nset -o pipefail\nset -o errtrace\nshopt -s inherit_errexit\nshopt -s shift_verbose\nexport LC_ALL=C.UTF-8'
 expect_rule "R-010" "${sixplus_utf8}"                            "present"
+## A COLUMN-ZERO 'enable_lc_all_c' call (helper-scripts manage_lc_all_c.bsh exports
+## LC_ALL=C) satisfies the LC_ALL directive, so six lines + 'enable_lc_all_c' is 7/7
+## -- SPARED. The old gate knew only the literal 'export LC_ALL=C' and flagged this
+## 6/7 (the pwchange family + uwt scripts adopted the helper and reddened).
+sixplus_enable_lcall=$'set -o errexit\nset -o nounset\nset -o pipefail\nset -o errtrace\nshopt -s inherit_errexit\nshopt -s shift_verbose\nenable_lc_all_c'
+expect_rule "R-010" "${sixplus_enable_lcall}"                    "absent"
+## INDENTED 'enable_lc_all_c' does NOT satisfy the COLUMN-ZERO header count (it is
+## not a top-level directive, same as any indented strict line) -- six column-0
+## lines + an indented 'enable_lc_all_c' is still 6/7, FLAGGED. Locks the
+## indentation distinction: the all-seven header path accepts only a column-0 call,
+## while the dual-mode path below accepts the indented in-main() form.
+sixplus_indented_enable=$'set -o errexit\nset -o nounset\nset -o pipefail\nset -o errtrace\nshopt -s inherit_errexit\nshopt -s shift_verbose\n   enable_lc_all_c'
+expect_rule "R-010" "${sixplus_indented_enable}"                 "present"
 
 ## R-010 source-able exemption (present==0 AND a was_executed/was_sourced
 ## GUARD CALL) must fire ONLY for a real command-position call, not for an
@@ -1099,6 +1112,12 @@ expect_rule "${shopt_fail}" "${guarded_no_lcall}"              "present"
 ## errexit enabled, both shopt lines AND guarded 'export LC_ALL=C' present
 ## => SPARED.
 expect_rule "${shopt_fail}" "${guarded_full_shopt}"             "absent"
+## errexit + full shopt + an INDENTED 'enable_lc_all_c' (in place of the literal
+## 'export LC_ALL=C') => SPARED: the helper call satisfies the LC_ALL half of the
+## guarded block. The old gate flagged this (shopt block missing export LC_ALL=C)
+## -- the uwt ricochet.anondist / uwtwrapper regression.
+guarded_enable_lcall=$'if was_executed "${BASH_SOURCE[0]}"; then\n   set -o errexit\n   set -o nounset\n   set -o pipefail\n   set -o errtrace\n   shopt -s inherit_errexit\n   shopt -s shift_verbose\n   enable_lc_all_c\nfi'
+expect_rule "${shopt_fail}" "${guarded_enable_lcall}"           "absent"
 ## The set -o trio (nounset/pipefail/errtrace) inside the guarded block is
 ## enforced too: errexit + full shopt + LC_ALL present but ONE trio directive
 ## missing => FLAGGED. The old residual checked only the shopt half + LC_ALL and

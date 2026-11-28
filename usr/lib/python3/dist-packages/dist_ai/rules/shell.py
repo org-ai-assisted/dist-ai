@@ -2354,6 +2354,11 @@ _INHERIT_ERREXIT = re.compile(r'^[ \t]*shopt -s inherit_errexit[ \t]*$',
 _SHIFT_VERBOSE = re.compile(r'^[ \t]*shopt -s shift_verbose[ \t]*$',
                             re.MULTILINE)
 _INDENTED_LC_ALL = re.compile(r'^[ \t]+export LC_ALL=C[ \t]*$', re.MULTILINE)
+## A call to the sanctioned helper enable_lc_all_c (helper-scripts
+## manage_lc_all_c.bsh) exports LC_ALL=C, so an indented call satisfies the LC_ALL
+## directive in a dual-mode script's in-main() strict block, same as the literal.
+_INDENTED_ENABLE_LC_ALL = re.compile(r'^[ \t]+enable_lc_all_c[ \t]*$',
+                                     re.MULTILINE)
 ## A source-able guarded script keeps its strict block inside main() (so sourcing
 ## does not leak it); top-level errexit must then come from the '#!/bin/bash -e'
 ## shebang -- the sourceable skill's canonical skeleton. _SHEBANG_BASH_FLAG captures a
@@ -2684,8 +2689,20 @@ class StrictModeBlock(Rule):
         source = ctx.source
         header = "\n".join(source.split("\n")[:_STRICT_HEADER_LINES])
         header_lines = set(line.strip("\r") for line in header.split("\n"))
-        present = sum(1 for directive in _STRICT_DIRECTIVES
-                      if directive in header_lines)
+        ## A call to the sanctioned helper enable_lc_all_c (helper-scripts
+        ## manage_lc_all_c.bsh) exports LC_ALL=C deterministically, so it satisfies
+        ## the LC_ALL directive wherever a literal 'export LC_ALL=C' is required --
+        ## the literal is NOT the only accepted way to pin the locale. Matched at the
+        ## SAME indentation the block lives at: COLUMN ZERO here, so a non-dual-mode
+        ## script's enable_lc_all_c counts toward the all-seven header total but an
+        ## indented one (a dual-mode script's, inside main()) does NOT inflate the
+        ## column-zero total that keeps `present == 0` -- the indented form is
+        ## accepted in the dual-mode branch below instead.
+        present = sum(
+            1 for directive in _STRICT_DIRECTIVES
+            if directive in header_lines
+            or (directive == "export LC_ALL=C"
+                and "enable_lc_all_c" in header_lines))
         ## COMMAND-POSITION check, not a substring scan: only a real
         ## was_executed()/was_sourced() CALL exempts the script. A mention in a
         ## string ('echo "was_executed"') or elsewhere must NOT disable the
@@ -2770,7 +2787,8 @@ class StrictModeBlock(Rule):
                     missing.append("shopt -s inherit_errexit")
                 if not _SHIFT_VERBOSE.search(source):
                     missing.append("shopt -s shift_verbose")
-                if not _INDENTED_LC_ALL.search(source):
+                if not _INDENTED_LC_ALL.search(source) and (
+                        not _INDENTED_ENABLE_LC_ALL.search(source)):
                     missing.append("export LC_ALL=C")
                 if missing:
                     yield model.fail(
