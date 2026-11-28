@@ -7,17 +7,23 @@
 
 """
 Unit tests for remote_times.run_command -- runs url_to_unixtime against one
-remote with a 120s wait and a 2s read, classifying the outcome:
-  * normal exit            -> status "done"
-  * wait() TimeoutExpired  -> kill + status "timeout"
-  * other wait() exception -> kill + status "error"
-  * communicate() timeout  -> status "error"
-  * non-UTF8 stdout/stderr -> decode guard returns "" (never crashes)
+remote and classifies the outcome from a single concurrent-draining
+communicate(timeout):
+  * normal exit               -> status "done"
+  * communicate() timeout     -> kill + status "timeout"
+  * other communicate() error -> kill + status "error"
+  * non-UTF8 stdout/stderr    -> decode guard returns "" (never crashes)
 
-subprocess.Popen and time.time are stubbed with a fake process; the subject is
-imported for real via sdwdate_testlib (SDWDATE_REPO).
+Plus a real-subprocess test proving a child that floods the stderr pipe does
+NOT deadlock run_command (the Popen.wait()-before-drain bug).
+
+The classification tests stub subprocess.Popen and time.time with a fake
+process; the deadlock test drives a REAL child. The subject is imported for
+real via sdwdate_testlib (SDWDATE_REPO).
 """
 
+import shlex
+import time
 import unittest
 from typing import Any
 
@@ -27,30 +33,30 @@ import sdwdate_testlib
 class FakeProcess:
     """
     Stand-in for the url_to_unixtime child. Models exactly what run_command
-    touches: wait(timeout)/wait(), kill(), communicate(timeout), returncode.
+    touches: communicate(timeout), wait() (reap), kill(), returncode. The first
+    communicate() is the drain-and-wait; any later one is the post-kill reap.
     """
 
-    def __init__(self, *, first_wait_raises=None, communicate_result=(b'', b''),
+    def __init__(self, *, communicate_result=(b'', b''),
                  communicate_raises=None, returncode=0) -> None:
-        self._first_wait_raises = first_wait_raises
         self._communicate_result = communicate_result
         self._communicate_raises = communicate_raises
+        self._communicate_calls = 0
         self.returncode = returncode
         self.killed = False
 
+    def communicate(self, timeout=None):
+        self._communicate_calls += 1
+        ## Only the first call (the drain) raises; the reap after kill returns.
+        if self._communicate_calls == 1 and self._communicate_raises is not None:
+            raise self._communicate_raises
+        return self._communicate_result
+
     def wait(self, timeout=None):
-        ## The first call passes the 120s timeout; the reap call passes none.
-        if timeout is not None and self._first_wait_raises is not None:
-            raise self._first_wait_raises
         return self.returncode
 
     def kill(self) -> None:
         self.killed = True
-
-    def communicate(self, timeout=None):
-        if self._communicate_raises is not None:
-            raise self._communicate_raises
-        return self._communicate_result
 
 
 class RunCommandTest(unittest.TestCase):
@@ -94,24 +100,18 @@ class RunCommandTest(unittest.TestCase):
         self.assertEqual(stderr, '')
         self.assertFalse(proc.killed)
 
-    def test_wait_timeout_is_timeout_and_kills(self) -> None:
+    def test_communicate_timeout_is_timeout_and_kills(self) -> None:
         proc = FakeProcess(
-            first_wait_raises=self.mod.subprocess.TimeoutExpired('cmd', 120))
+            communicate_raises=self.mod.subprocess.TimeoutExpired('cmd', 120))
         _p, status, _end, _took, _out, _err = self._run(proc)
         self.assertEqual(status, 'timeout')
         self.assertTrue(proc.killed, 'timed-out process was not killed')
 
-    def test_wait_other_exception_is_error_and_kills(self) -> None:
-        proc = FakeProcess(first_wait_raises=RuntimeError('boom'))
+    def test_communicate_other_exception_is_error_and_kills(self) -> None:
+        proc = FakeProcess(communicate_raises=RuntimeError('boom'))
         _p, status, _end, _took, _out, _err = self._run(proc)
         self.assertEqual(status, 'error')
         self.assertTrue(proc.killed)
-
-    def test_communicate_timeout_is_error(self) -> None:
-        proc = FakeProcess(
-            communicate_raises=self.mod.subprocess.TimeoutExpired('cmd', 2))
-        _p, status, _end, _took, _out, _err = self._run(proc)
-        self.assertEqual(status, 'error')
 
     def test_non_utf8_output_hits_decode_guard(self) -> None:
         ## Invalid UTF-8 must be caught, not crash the daemon; stdout/stderr
@@ -121,6 +121,37 @@ class RunCommandTest(unittest.TestCase):
         self.assertEqual(status, 'done')
         self.assertEqual(stdout, '')
         self.assertEqual(stderr, '')
+
+
+class RunCommandNoDeadlockTest(unittest.TestCase):
+    """A child that floods the stderr pipe must not stall run_command."""
+
+    mod: Any
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.mod = sdwdate_testlib.import_sdwdate_submodule('remote_times')
+
+    def test_stderr_flood_does_not_deadlock(self) -> None:
+        ## A hostile time server can make url_to_unixtime emit a diagnostic far
+        ## larger than the ~64 KiB OS pipe buffer (ascii() escaping roughly
+        ## doubles it). With Popen.wait() (no concurrent drain) the child blocked
+        ## on its full stderr pipe and run_command stalled for the whole 120s
+        ## timeout -- a repeatable time-sync DoS. communicate() drains while it
+        ## waits, so this returns at once with the full output captured.
+        flood = 200000
+        child = (
+            "import sys; sys.stderr.write('x' * %d); sys.stderr.flush()" % flood)
+        command = 'python3 -c ' + shlex.quote(child)
+        start = time.time()
+        _p, status, _end, _took, stdout, stderr = self.mod.run_command(
+            0, command, 'x.onion')
+        elapsed = time.time() - start
+        self.assertLess(
+            elapsed, 30, 'run_command stalled on a flooded pipe (deadlock?)')
+        self.assertEqual(status, 'done')
+        self.assertEqual(stdout, '')
+        self.assertEqual(len(stderr), flood, 'flooded stderr was not drained')
 
 
 if __name__ == '__main__':
