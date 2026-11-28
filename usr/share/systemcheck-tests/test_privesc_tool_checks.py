@@ -24,9 +24,10 @@ Locked here:
       - a setuid-BIT check: a missing setuid bit is ALWAYS an error (F7/F8);
       - check-*-root (TargetUser=root): a failure is ALWAYS an error (root must
         escalate in every session);
-      - check-*-user (TargetUser=user): a failure is EXPECTED under
-        user-sysmaint-split (account 'user' is unprivileged in both sessions), and
-        an ERROR only in unrestricted admin mode (user-sysmaint-split not installed);
+      - check-*-user (TargetUser=user): verified BOTH ways -- under
+        user-sysmaint-split account 'user' MUST be refused (a refusal is expected,
+        a SUCCESS is an error: the split is defeated); in unrestricted admin mode
+        (user-sysmaint-split not installed) it MUST be allowed (a refusal is an error);
   * NO direct `sudo` / `pkexec` command is run (it would false-fail under the sandbox);
   * the four privleap actions carry the right TargetUser, asserted against systemcheck.conf.
 
@@ -76,11 +77,15 @@ STUB_USER_DENIED = (
     '  esac\n'
     '}\n'
 )
+## Root broken on an otherwise-healthy split: 'user' is correctly denied, so the
+## ONLY error is the root invariant -- keeps test_root_failure_always_errors
+## single-cause now that a 'user' that CAN escalate under the split also errors.
 STUB_ROOT_BROKEN = (
     'privleapd() { return 0; }\n'
     'leaprun() {\n'
     '  case "$1" in\n'
     '    check-sudo-root|check-pkexec-root) printf "%s\\n" "sudo broken"; return 1 ;;\n'
+    '    check-sudo-user|check-pkexec-user) printf "%s\\n" "not authorized"; return 1 ;;\n'
     '    *) return 0 ;;\n'
     '  esac\n'
     '}\n'
@@ -161,14 +166,26 @@ class PrivescToolChecks(ScenarioTestBase):
 
     def test_root_invariant_runs_even_when_caller_cannot_exec(self) -> None:
         ## The split USER-session regression: account 'user' cannot exec the mode
-        ## 4750 tool, but the presence gate still runs the root invariant + the
-        ## setuid-bit check (a caller-exec gate would have skipped them).
-        r = self._run(_env('present', 'present', 'true'), STUB_ALL_OK)
+        ## 4750 tool (healthy split: 'user' is denied), but the presence gate still
+        ## runs the root invariant + the setuid-bit check (a caller-exec gate would
+        ## have skipped them).
+        r = self._run(_env('present', 'present', 'true'), STUB_USER_DENIED)
         self.assertCleanRun(r)
         self.assertEqual(r.exit_code, '0')
         joined = r.joined()
         for label in (SUDO_SETUID, SUDO_ROOT, PKEXEC_SETUID, PKEXEC_ROOT):
             self.assertIn(label, joined, '%r must run regardless of caller exec' % label)
+
+    def test_split_user_escalation_is_error(self) -> None:
+        ## The inverse invariant: under user-sysmaint-split account 'user' MUST be
+        ## refused. If it CAN escalate, the split's core protection is defeated --
+        ## a real misconfiguration, not an expected denial.
+        r = self._run(_env('present', 'present', 'true'), STUB_ALL_OK)
+        self.assertCleanRun(r)
+        self.assertTrue(
+            r.has_severity('error'),
+            "account 'user' escalating under the split must error: %r" % r.joined())
+        self.assertEqual(r.exit_code, '1')
 
     def test_unrestricted_user_denied_is_error(self) -> None:
         ## In unrestricted admin mode (user-sysmaint-split not installed), account
@@ -193,7 +210,7 @@ class PrivescToolChecks(ScenarioTestBase):
     def test_stripped_setuid_bit_errors_even_when_split(self) -> None:
         ## F7/F8: a missing setuid bit is a real misconfiguration, caught in any
         ## session -- including a user-sysmaint-split one where the run checks can't.
-        r = self._run(_env('nosetuid', 'absent', 'true'), STUB_ALL_OK)
+        r = self._run(_env('nosetuid', 'absent', 'true'), STUB_USER_DENIED)
         self.assertCleanRun(r)
         self.assertTrue(
             r.has_severity('error'),
