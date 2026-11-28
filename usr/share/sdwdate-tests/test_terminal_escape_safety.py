@@ -36,6 +36,7 @@ import ast
 import io
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from typing import Any
 
 import fuzz_sdwdate
 import sdwdate_testlib
@@ -83,16 +84,17 @@ DANGEROUS_RAW = (
 
 SAFE_MIN = 0x20
 SAFE_MAX = 0x7e
-## print() adds raw newlines between lines, and a captured sink may carry tabs.
-## Neither \n nor \t can start or carry a terminal control sequence (the
-## stdisplay allowlist permits both), so the sink invariant tolerates them while
-## forbidding every other sub-0x20 / >= 0x7f byte.
-SAFE_WHITESPACE = "\n\t"
+## print() separates the tool's own lines with a raw '\n' -- the only raw control
+## the sink legitimately emits. A raw '\t' (or any other sub-0x20 / >= 0x7f byte)
+## in the captured output means a server value reached it WITHOUT ascii(), which
+## would have escaped '\n'->'\\n' and '\t'->'\\t'. So the invariant tolerates only
+## '\n' and forbids everything else -- '\t' included.
+SAFE_WHITESPACE = "\n"
 
 
 def _is_terminal_safe(text: str) -> bool:
     """True if nothing in text can drive the terminal: only printable ASCII
-    plus structural \\n / \\t."""
+    plus the structural '\\n' that print() inserts between the tool's lines."""
     return all(
         c in SAFE_WHITESPACE or SAFE_MIN <= ord(c) <= SAFE_MAX for c in text)
 
@@ -156,6 +158,8 @@ class _HeadersResponse:
 class UrlToUnixtimeSinks(unittest.TestCase):
     """Every url_to_unixtime reject path escapes the server-controlled value."""
 
+    u2u: Any
+
     @classmethod
     def setUpClass(cls) -> None:
         cls.u2u = fuzz_sdwdate._load_url_to_unixtime()
@@ -167,39 +171,55 @@ class UrlToUnixtimeSinks(unittest.TestCase):
                 call()
         return buf.getvalue()
 
-    def _assert_safe(self, out: str) -> None:
+    def _assert_safe(self, out: str, *must_contain: str) -> None:
+        ## Positive: the sink was actually reached AND the untrusted value landed
+        ## in the output in ESCAPED form. Without this an empty capture (sink not
+        ## exercised) passes every negative check vacuously.
+        self.assertTrue(must_contain, 'caller must pin an escaped marker')
+        for marker in must_contain:
+            self.assertIn(
+                marker, out, 'escaped payload %r absent: %r' % (marker, out))
+        ## Negative: nothing terminal-active survives.
         self.assertTrue(_is_terminal_safe(out), repr(out))
         for raw in DANGEROUS_RAW:
             self.assertNotIn(raw, out)
 
     def test_no_date_headers_dump_escaped(self) -> None:
+        ## X-NL carries a raw newline: its escaped form 'line1\\nline2' must
+        ## appear, proving the dump does not print a server value's '\n' raw
+        ## (log-line injection) -- the one byte the lenient _is_terminal_safe
+        ## would otherwise wave through.
         resp = _HeadersResponse(
-            {'X-Evil': '\x1b]0;pwn\x07', 'X-C1': '\x9b31m', 'X-Bidi': 'A\u202er'})
+            {'X-Evil': '\x1b]0;pwn\x07', 'X-C1': '\x9b31m',
+             'X-Bidi': 'A\u202er', 'X-NL': 'line1\nline2'})
+        out = self._stderr_of_exit(lambda: self.u2u.data_to_http_time(resp))
         self._assert_safe(
-            self._stderr_of_exit(lambda: self.u2u.data_to_http_time(resp)))
+            out, r'\x1b]0;pwn\x07', r'\x9b31m', r'A\u202er', r'line1\nline2')
 
     def test_too_long_date_value_escaped(self) -> None:
         ## len > 100 -> length-violation branch prints the http_time value.
         resp = fuzz_sdwdate._FakeResponse('\x1b[2J' + 'x' * 120)
-        self._assert_safe(
-            self._stderr_of_exit(lambda: self.u2u.data_to_http_time(resp)))
+        out = self._stderr_of_exit(lambda: self.u2u.data_to_http_time(resp))
+        self._assert_safe(out, r'\x1b[2J')
 
     def test_too_short_date_value_escaped(self) -> None:
         resp = fuzz_sdwdate._FakeResponse('\x1b]0;t\x07')
-        self._assert_safe(
-            self._stderr_of_exit(lambda: self.u2u.data_to_http_time(resp)))
+        out = self._stderr_of_exit(lambda: self.u2u.data_to_http_time(resp))
+        self._assert_safe(out, r'\x1b]0;t\x07')
 
     def test_sanity_check_http_time_escaped(self) -> None:
         resp = fuzz_sdwdate._FakeResponse('x' * 29)
-        self._assert_safe(self._stderr_of_exit(
+        out = self._stderr_of_exit(
             lambda: self.u2u.unixtime_sanity_check(
-                resp, 'ht\x1b]0;x\x07\x9b1m', 'not-a-number')))
+                resp, 'ht\x1b]0;x\x07\x9b1m', 'not-a-number'))
+        self._assert_safe(out, r'ht\x1b]0;x\x07\x9b1m')
 
     def test_parse_failure_http_time_escaped(self) -> None:
         resp = fuzz_sdwdate._FakeResponse('x' * 29)
-        self._assert_safe(self._stderr_of_exit(
+        out = self._stderr_of_exit(
             lambda: self.u2u.http_time_to_parsed_unixtime(
-                resp, 'garbage\x1b[2J\x9d0;x\x9c')))
+                resp, 'garbage\x1b[2J\x9d0;x\x9c'))
+        self._assert_safe(out, r'garbage\x1b[2J\x9d0;x\x9c')
 
     def test_connect_error_exits_5(self) -> None:
         ## Resolves the former 'TODO: test' on the connect path: no proxy is
@@ -221,6 +241,8 @@ class _FakeProc:
 class RemoteTimesSink(unittest.TestCase):
     """check_remote escapes the child's server-influenced stdout/stderr."""
 
+    mod: Any
+
     @classmethod
     def setUpClass(cls) -> None:
         cls.mod = sdwdate_testlib.import_sdwdate_submodule('remote_times')
@@ -241,6 +263,12 @@ class RemoteTimesSink(unittest.TestCase):
             out = buf.getvalue()
         finally:
             mod.get_comment = saved
+        ## Positive: both child streams reached the output ESCAPED -- guards
+        ## against this (returncode, status) tuple silently not routing to the
+        ## sink, which would pass every negative check on an empty capture.
+        self.assertIn(r'ut\x1b[2J', out, repr(out))
+        self.assertIn(r'err\x1b]0;x\x07\x9b31m', out, repr(out))
+        ## Negative: nothing terminal-active survives.
         self.assertTrue(_is_terminal_safe(out), repr(out))
         for raw in DANGEROUS_RAW:
             self.assertNotIn(raw, out)
