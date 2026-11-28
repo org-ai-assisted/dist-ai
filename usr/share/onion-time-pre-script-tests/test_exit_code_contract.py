@@ -41,7 +41,6 @@ from onion_time_pre_script_testlib import PreScriptTestBase
 ## scenario overrides only the keys that select its state.
 _DEFAULTS = {
     'vm': 'Gateway',
-    'boot': 'false',
     'static_failed': '',
     'tor_enabled': '1',
     'dormant': '0',
@@ -136,8 +135,9 @@ class TestExitCodeContract(PreScriptTestBase):
                 ' else command id "$@"; fi; }'
             )
         stubs += [
-            'onion_time_script_status() { onion_time_script_status_boot="%s"; }'
-            % cfg['boot'],
+            ## Side-effect-only (status line + per-boot state-file touch); its
+            ## result no longer feeds any verdict, so stub it to a no-op.
+            'onion_time_script_status() { :; }',
             'timesanitycheck_static() {'
             ' timesanitycheck_static_timestamp_based_failed="%s"; }'
             % cfg['static_failed'],
@@ -279,10 +279,35 @@ class TestExitCodeContract(PreScriptTestBase):
     def test_clock_slow_gateway(self) -> None:
         self.assert_exit(2, "Running 'anondate-set'", consensus='slow')
 
-    def test_clock_fast_first_run_after_boot(self) -> None:
-        ## Exercises the onion_time_script_status_boot=true branch.
-        self.assert_exit(
-            2, "Running 'anondate-set'", consensus='fast', boot='true'
+    def test_clock_fast_includes_stale_consensus_caveat(self) -> None:
+        ## A "fast" verdict carries the stale-consensus caveat unconditionally: a
+        ## stale consensus (common before a circuit is built) yields a false
+        ## "fast", and the message is advisory only (anondate-set is forward-only).
+        ## Canary on the old inverted wording -- it was boot-gated ("extra guess:
+        ## None" on the real first run, where a stale consensus is most likely),
+        ## so "extra guess" must not reappear and the caveat must always be there.
+        code, stdout, stderr = self.run_scenario(consensus='fast')
+        combined = stdout + stderr
+        self.assertEqual(
+            2,
+            code,
+            'expected exit 2, got %d\nstdout:\n%s\nstderr:\n%s'
+            % (code, stdout, stderr),
+        )
+        self.assertNotIn(
+            'unbound variable',
+            combined,
+            'nounset tripped an unguarded reference:\n%s' % combined,
+        )
+        self.assertIn(
+            'Tor consensus might be outdated',
+            combined,
+            'fast verdict missing the stale-consensus caveat:\n%s' % combined,
+        )
+        self.assertNotIn(
+            'extra guess',
+            combined,
+            'old inverted boot-gated wording reappeared:\n%s' % combined,
         )
 
     def test_consensus_none_yet(self) -> None:
