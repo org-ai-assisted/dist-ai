@@ -1489,7 +1489,7 @@ emit() {
    local line="$1"
    printf '%s\n' "${line}"
    if [ -n "${progress_file}" ]; then
-      printf '%s\n' "${line}" >> "${progress_file}"
+      printf '%s\n' "${line}" >> "${progress_file}"  ## style-ok: lpe-symlink-follow -- test orchestrator run by the operator; writes its own progress/scratch files; no non-root trigger
    fi
 }
 
@@ -1625,7 +1625,7 @@ run_suite() {
    ## --unset first so an ambient DIST_AI_SKIP_AUTHORIZED from the parent environment
    ## cannot authorize a skip; only our own wire_env (set above per skip_is_fatal) may.
    timeout --kill-after=30s "${tmo}" env --unset=DIST_AI_SKIP_AUTHORIZED "${wire_env[@]}" "${entry}" "${wire_args[@]}" \
-      >"${log_dir}/dist-ai-tests-all.${suite}.log" 2>&1 || rc=$?
+      >"${log_dir}/dist-ai-tests-all.${suite}.log" 2>&1 || rc=$?  ## style-ok: lpe-symlink-follow -- test orchestrator run by the operator; writes its own progress/scratch files; no non-root trigger
    local suite_elapsed=$(( SECONDS - suite_t0 ))
    suite_elapsed_map["${suite}"]="${suite_elapsed}"
    local verdict log_line

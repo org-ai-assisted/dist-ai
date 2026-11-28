@@ -269,7 +269,7 @@ story_card() {
    [ -n "${shot_dir:-}" ] || return 0
    card="${shot_dir}/${nn}-${name}.card.txt"
    printf '%s\n' "[state card -- rendered text, not a screenshot]" "${title}" "" "${body}" \
-      > "${card}" 2>/dev/null || true
+      > "${card}" 2>/dev/null || true  ## style-ok: lpe-symlink-follow -- root-guarded build/release tool run as root only by the build pipeline or operator; no non-root trigger grants entry; not an escalation surface
 }
 
 ## Comprehensive leak-battery story: ONE card per anon-leak-test probe (enumerate / icmp /
@@ -617,8 +617,8 @@ on_exit() {
          mkdir -p -- "${LEAK_ARTIFACT_DIR}" 2>/dev/null || true
          local keep
          keep="${LEAK_ARTIFACT_DIR}/whonix-pair-leak-$(date +%Y%m%d-%H%M%S)-$$.pcap"
-         if cp -- "${nictrace_pcap}" "${keep}" 2>/dev/null; then
-            "${TCPDUMP}" -nr "${keep}" >"${keep%.pcap}.txt" 2>/dev/null || true
+         if cp -- "${nictrace_pcap}" "${keep}" 2>/dev/null; then  ## style-ok: lpe-root-write-user-path -- root-guarded build/release tool run as root only by the build pipeline or operator; no non-root trigger grants entry; not an escalation surface
+            "${TCPDUMP}" -nr "${keep}" >"${keep%.pcap}.txt" 2>/dev/null || true  ## style-ok: lpe-symlink-follow -- root-guarded build/release tool run as root only by the build pipeline or operator; no non-root trigger grants entry; not an escalation surface
             printf '%s\n' "${me}: non-clean exit (rc=${rc}); GW capture PRESERVED: ${keep} (decode: ${keep%.pcap}.txt)" >&2
             safe-rm -f -- "${nictrace_pcap}" 2>/dev/null || true
          else
@@ -1312,7 +1312,7 @@ ws_func_cli_exec() {
       {
          printf '%s\n' "=== check $1 ($3) FAILED rc=${rc} ==="
          head --bytes 65536 -- "${tmp}"
-      } >> "${check_log}"
+      } >> "${check_log}"  ## style-ok: lpe-symlink-follow -- root-guarded build/release tool run as root only by the build pipeline or operator; no non-root trigger grants entry; not an escalation surface
    fi
    head --bytes 65536 -- "${tmp}" >&2
    safe-rm --force -- "${tmp}"; cli_capture_tmp=""
@@ -1376,7 +1376,7 @@ ws_func_cli_upgrade_detached() {
       {
          printf '%s\n' "=== check 3 (${cmd}, detached) FAILED rc=${rc_val:-timeout} ==="
          printf '%s\n' "${tail_out}"
-      } >> "${check_log}"
+      } >> "${check_log}"  ## style-ok: lpe-symlink-follow -- root-guarded build/release tool run as root only by the build pipeline or operator; no non-root trigger grants entry; not an escalation surface
    fi
    printf '%s\n' "${tail_out}" >&2
    return "${rc_val:-1}"
@@ -1516,7 +1516,7 @@ ws_cli_console_systemcheck() {
                ## A suppressed empty read would leave only the header, with no hint WHY; say so.
                printf '%s\n' "(check 8 log ${log_file} was empty or unreadable over guestcontrol -- no in-guest output captured; the guest may have been mid-write or the session wedged)"
             fi
-         } >> "${check_log}"
+         } >> "${check_log}"  ## style-ok: lpe-symlink-follow -- root-guarded build/release tool run as root only by the build pipeline or operator; no non-root trigger grants entry; not an escalation surface
       fi
       die "${FAIL_RC}" "check 8 (systemcheck --cli --ci via real console login) FAILED (rc=${sc_rc})"
    done

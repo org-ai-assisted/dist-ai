@@ -202,7 +202,7 @@ assert_not_at "R-130 spares ':' in a condition pipeline"             "R-130" 5
 run_det_at() {
    local f="${test_dir}/$1" rc
    mkdir --parents -- "$(dirname -- "${f}")"
-   printf '%s\n' "$2" > "${f}"
+   printf '%s\n' "$2" > "${f}"  ## style-ok: lpe-symlink-follow -- test payload under a *-tests suite, not an installed root surface; the root-guard is exercised by the test, no non-root trigger
    output="$("${DET}" --detect "${f}" 2>/dev/null)" && rc=0 || rc=$?
    ## exit 3 = INTERNAL crash (distinct from 0 clean / 1 findings). A bare '|| true'
    ## swallowed it, flattening output to empty so every assert_not_at below read as a

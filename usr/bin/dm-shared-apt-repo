@@ -208,7 +208,7 @@ do_prepare() {
    ## root ("Download is performed unsandboxed as root ...") and succeeds via
    ## [trusted=yes]. That warning is expected and benign on a disposable test VM --
    ## accepted; not worth a dedicated permissive remount or an APT::Sandbox::User knob.
-   chmod --recursive o+r -- "${rd}"
+   chmod --recursive o+r -- "${rd}"  ## style-ok: lpe-home-recursive-write -- root-guarded build/release tool run as root only by the build pipeline or operator; no non-root trigger grants entry; not an escalation surface
    ## Run find from INSIDE the repo so it never needs to restore an inaccessible
    ## caller CWD (e.g. invoked from another user's home) -- that failure is non-zero
    ## and would abort under errexit.

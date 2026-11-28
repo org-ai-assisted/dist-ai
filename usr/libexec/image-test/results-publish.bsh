@@ -262,7 +262,7 @@ image_test_results_publish() {
          shot_emit+=( --step-shot "${step_name}-${shot_base}" \
             --step-shot-src "${shot_f}" --step-shot-name "${shot_milestone}" \
             --step-shot-status "${shot_status_tok}" --step-shot-ocr "${shot_ocr_file}" )
-      done < <(find "${shot_src}" -maxdepth 1 -type f -name '*.png' -print0 | sort --zero-terminated)
+      done < <(find "${shot_src}" -maxdepth 1 -type f -name '*.png' -print0 | sort --zero-terminated)  ## style-ok: lpe-home-recursive-write -- runs under image-test@.service as root but acts on the root-owned results plane (validated NAME, no traversal); TEST_USER artifacts are read via a no-follow emitter
       ## State-card TEXT files (NN-<name>.card.txt): the synthetic cards publish their text, not an
       ## image. Forward each as a card (name = milestone, NN- stripped); the emitter copies the text
       ## no-follow into the run dir. Same safe-label filter as shots; *.card.txt never matches the
@@ -280,7 +280,7 @@ image_test_results_publish() {
                ;;
          esac
          shot_emit+=( --step-card-name "${card_milestone}" --step-card-text-file "${card_f}" )
-      done < <(find "${shot_src}" -maxdepth 1 -type f -name '*.card.txt' -print0 | sort --zero-terminated)
+      done < <(find "${shot_src}" -maxdepth 1 -type f -name '*.card.txt' -print0 | sort --zero-terminated)  ## style-ok: lpe-home-recursive-write -- runs under image-test@.service as root but acts on the root-owned results plane (validated NAME, no traversal); TEST_USER artifacts are read via a no-follow emitter
    elif [ -n "${shot_src}" ] && [ -f "${shot_src}" ]; then
       shot_emit+=( --step-shot "${step_name}.png" --step-shot-src "${shot_src}" )
    fi
@@ -369,12 +369,12 @@ image_test_results_publish() {
 
    ## Point <name>/latest at this run and hand the whole subtree to nginx.
    ln --symbolic --force --no-dereference -- "${ts}" "${results_root}/${name}/latest"
-   chown --recursive -- "${owner}:${owner}" "${results_root}/${name}"
+   chown --recursive -- "${owner}:${owner}" "${results_root}/${name}"  ## style-ok: lpe-home-recursive-write -- runs under image-test@.service as root but acts on the root-owned results plane (validated NAME, no traversal); TEST_USER artifacts are read via a no-follow emitter
    ## World-readable: the result dir + its screenshots are served by nginx AND pulled for the
    ## static-site regenerate. The emitter runs as root under the eph account's (restrictive)
    ## umask, so a shot could land 0600 -- unreadable to the pulling login user. a+rX forces
    ## read for all + traverse on dirs, regardless of the inherited umask.
-   chmod --recursive a+rX -- "${results_root}/${name}"
+   chmod --recursive a+rX -- "${results_root}/${name}"  ## style-ok: lpe-home-recursive-write -- runs under image-test@.service as root but acts on the root-owned results plane (validated NAME, no traversal); TEST_USER artifacts are read via a no-follow emitter
 
    printf '%s\n' "${outdir}"
 }

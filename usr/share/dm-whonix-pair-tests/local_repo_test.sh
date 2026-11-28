@@ -309,7 +309,7 @@ chmod +x "${stub_bin}/dpkg-query" "${stub_bin}/apt-get" "${stub_bin}/dsudo"
 
 ## gc_run: capture the guest command, then EXECUTE it (so the real snippet logic runs here).
 # shellcheck disable=SC2317  ## called indirectly by ws_func_verify_local_repo_installed
-gc_run() { printf '%s' "$2" > "${GC_CMD}"; bash -c "$2"; }
+gc_run() { printf '%s' "$2" > "${GC_CMD}"; bash -c "$2"; }  ## style-ok: lpe-untrusted-source-eval -- test payload under a *-tests suite, not an installed root surface; the root-guard is exercised by the test, no non-root trigger
 
 export PATH="${stub_bin}:${PATH}"
 export DPKG_MAP="${vstub}/dpkg.map"

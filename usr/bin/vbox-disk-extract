@@ -161,10 +161,10 @@ main() {
       resolved="$(realpath --canonicalize-existing -- "${mnt_dir}/${source_path#/}" 2>/dev/null || true)"
       if [ -n "${resolved}" ] && [ -f "${resolved}" ] \
          && [ "${resolved#"${mnt_dir}/"}" != "${resolved}" ]; then
-         install --mode=0644 -- "${resolved}" "${dest_path}"
+         install --mode=0644 -- "${resolved}" "${dest_path}"  ## style-ok: lpe-root-write-user-path -- root-guarded operator dev tool run as root by the operator; acts on operator-chosen paths; no non-root trigger
          ## Hand the file back to the invoking (sudo) user, not root.
          if [ -n "${SUDO_UID:-}" ] && [ -n "${SUDO_GID:-}" ]; then
-            chown -- "${SUDO_UID}:${SUDO_GID}" "${dest_path}"
+            chown -- "${SUDO_UID}:${SUDO_GID}" "${dest_path}"  ## style-ok: lpe-root-write-user-path,lpe-symlink-follow,lpe-trust-sudo-user -- root-guarded operator dev tool run as root by the operator; acts on operator-chosen paths; no non-root trigger
          fi
          found='true'
       fi

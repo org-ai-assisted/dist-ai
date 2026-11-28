@@ -149,8 +149,8 @@ printf '%s\n' "${me}: reference describes as ${desc}"
 
 ## 2b. seed the account's own checkout (source + .git + submodules; NOT derivative-binary).
 printf '%s\n' "${me}: seeding ${account} checkout from ${source_checkout}"
-rsync --archive --delete --hard-links "${source_checkout}/" "${checkout}/"
-chown --recursive "${account}:${account}" "${checkout}"
+rsync --archive --delete --hard-links "${source_checkout}/" "${checkout}/"  ## style-ok: lpe-home-recursive-write -- root-guarded build/release tool run as root only by the build pipeline or operator; no non-root trigger grants entry; not an escalation surface
+chown --recursive "${account}:${account}" "${checkout}"  ## style-ok: lpe-home-recursive-write -- root-guarded build/release tool run as root only by the build pipeline or operator; no non-root trigger grants entry; not an escalation surface
 
 ## 3 + 4. sign HEAD then build, AS the account, with its own slot. The per-account build
 ## log lives in the account's OWN home (not /var/tmp): the account creates+writes it
@@ -163,10 +163,10 @@ log="${home}/derivative-build.log"
 ## output dir persists), so path alone misses it; ctime, unlike mtime (which reproducible
 ## builds clamp to a fixed past), always moves on a rewrite.
 iso_snapshot() {
-   find "${binary_out}" -name '*.Intel_AMD64.iso' -printf '%p\t%i\t%C@\n' 2>/dev/null | sort
+   find "${binary_out}" -name '*.Intel_AMD64.iso' -printf '%p\t%i\t%C@\n' 2>/dev/null | sort  ## style-ok: lpe-home-recursive-write -- root-guarded build/release tool run as root only by the build pipeline or operator; no non-root trigger grants entry; not an escalation surface
 }
 mkdir --parents -- "${binary_out}"
-chown "${account}:${account}" "${binary_out}"
+chown "${account}:${account}" "${binary_out}"  ## style-ok: lpe-root-write-user-path,lpe-symlink-follow -- root-guarded build/release tool run as root only by the build pipeline or operator; no non-root trigger grants entry; not an escalation surface
 before="$(iso_snapshot)"
 
 ## Values reach the account's shell via `env` (NOT spliced into the single-quoted program

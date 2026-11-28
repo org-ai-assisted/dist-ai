@@ -64,7 +64,7 @@ write() {
    rel="$1"
    dir="$(dirname -- "${work_dir}/${rel}")"
    mkdir --parents -- "${dir}"
-   cat > "${work_dir}/${rel}"
+   cat > "${work_dir}/${rel}"  ## style-ok: lpe-symlink-follow -- test payload under a *-tests suite, not an installed root surface; the root-guard is exercised by the test, no non-root trigger
 }
 
 ## --- fixture: a miniature derivative-maker tree -----------------------------

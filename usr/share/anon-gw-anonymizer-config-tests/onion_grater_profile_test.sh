@@ -134,7 +134,7 @@ write_stub_helpers() {
       printf '%s\n' '   esac'
       printf '%s\n' '   return 0'
       printf '%s\n' '}'
-   } >"${strings_stub}"
+   } >"${strings_stub}"  ## style-ok: lpe-symlink-follow -- test payload under a *-tests suite, not an installed root surface; the root-guard is exercised by the test, no non-root trigger
    {
       printf '%s\n' 'has() {'
       printf '%s\n' '   local _name'
@@ -142,7 +142,7 @@ write_stub_helpers() {
       printf '%s\n' '      command -v -- "${_name}" >/dev/null 2>&1 || return 1'
       printf '%s\n' '   done'
       printf '%s\n' '}'
-   } >"${has_stub}"
+   } >"${has_stub}"  ## style-ok: lpe-symlink-follow -- test payload under a *-tests suite, not an installed root surface; the root-guard is exercised by the test, no non-root trigger
 }
 
 run_script() {
@@ -159,8 +159,8 @@ run_script() {
    mkdir --parents -- "${examples}" "${target_dir}"
    for name in "$@"; do
       if [ -n "${name}" ]; then
-         printf '%s\n' '## fixture profile' >"${examples}/${name}"
-         printf '%s\n' '## fixture profile' >"${target_dir}/${name}"
+         printf '%s\n' '## fixture profile' >"${examples}/${name}"  ## style-ok: lpe-symlink-follow -- test payload under a *-tests suite, not an installed root surface; the root-guard is exercised by the test, no non-root trigger
+         printf '%s\n' '## fixture profile' >"${target_dir}/${name}"  ## style-ok: lpe-symlink-follow -- test payload under a *-tests suite, not an installed root surface; the root-guard is exercised by the test, no non-root trigger
       fi
    done
 
@@ -182,7 +182,7 @@ run_script() {
        -e 's|"$(id -u)"|"0"|' \
        -e "s|^source /usr/libexec/helper-scripts/has.bsh$|source ${has_src}|" \
        -e "s|^source /usr/libexec/helper-scripts/strings.bsh$|source ${strings_src}|" \
-       -- "${bin_dir}/${script}" >"${base}/${script}"
+       -- "${bin_dir}/${script}" >"${base}/${script}"  ## style-ok: lpe-symlink-follow -- test payload under a *-tests suite, not an installed root surface; the root-guard is exercised by the test, no non-root trigger
 
    timeout --kill-after=20 20 bash "${base}/${script}" ${arg:+"${arg}"} 2>&1 || true
 }

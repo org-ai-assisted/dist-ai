@@ -111,12 +111,12 @@ sudoers_file="${sudoers_dir}/${account}"
 ## sudo's includedir skip it even if this script dies before the rename.
 sudoers_tmp="$(mktemp -- "${sudoers_dir}/.${account}.XXXXXX")"
 printf '%s\n' "${account} ALL=(ALL) NOPASSWD:ALL" > "${sudoers_tmp}"
-chmod 0440 "${sudoers_tmp}"
+chmod 0440 "${sudoers_tmp}"  ## style-ok: lpe-root-write-user-path,lpe-symlink-follow -- root-guarded build/release tool run as root only by the build pipeline or operator; no non-root trigger grants entry; not an escalation surface
 if ! visudo --check --file "${sudoers_tmp}" > /dev/null; then
    safe-rm --force -- "${sudoers_tmp}"
    die 1 "sudoers validation failed for ${sudoers_file}; existing rule left unchanged"
 fi
-mv --force --no-target-directory -- "${sudoers_tmp}" "${sudoers_file}"
+mv --force --no-target-directory -- "${sudoers_tmp}" "${sudoers_file}"  ## style-ok: lpe-root-write-user-path -- root-guarded build/release tool run as root only by the build pipeline or operator; no non-root trigger grants entry; not an escalation surface
 
 ## Fail loud if the profile does not actually yield passwordless root -- never report a
 ## half-provisioned account as ready.

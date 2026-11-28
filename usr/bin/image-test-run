@@ -91,7 +91,7 @@ main() {
    MODE=""
    local -a DM_ARGS=()
    # shellcheck disable=SC1090  # config path is runtime-provided, not constant
-   source "${config}"
+   source "${config}"  ## style-ok: lpe-untrusted-source-eval -- config is /etc/image-test/%i.conf (root-owned dir); image-test@.service is root-triggered only and %i cannot path-traverse
 
    validate_name "${NAME}"
    [ -n "${TEST_USER}" ] || die 2 "config '${config}': TEST_USER is required"

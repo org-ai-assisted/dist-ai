@@ -510,7 +510,7 @@ mok_setup() {
    mkdir --parents -- "${base}"
    MOK_PUB="${base}/mok.pub"; MOK_KEY="${base}/mok.key"
    export MOK_PUB MOK_KEY
-   touch -- "${MOK_PUB}"; touch -- "${MOK_KEY}"
+   touch -- "${MOK_PUB}"; touch -- "${MOK_KEY}"  ## style-ok: lpe-symlink-follow -- test payload under a *-tests suite, not an installed root surface; the root-guard is exercised by the test, no non-root trigger
 }
 
 ## Safe (rc 0) -> keys left in place.
@@ -548,7 +548,7 @@ check "mok_cleanup: vuln + files absent -> pub stays absent" "$(exists "${MOK_PU
 
 ## Negative control: on rc 1 ONLY the two MOK files are removed; a sibling survives.
 mok_setup "${test_dir}/mok-bystander"; CIBM_RC=1
-bystander="$(dirname -- "${MOK_PUB}")/unrelated.txt"; touch -- "${bystander}"
+bystander="$(dirname -- "${MOK_PUB}")/unrelated.txt"; touch -- "${bystander}"  ## style-ok: lpe-symlink-follow -- test payload under a *-tests suite, not an installed root surface; the root-guard is exercised by the test, no non-root trigger
 rc="$(call_fn secure_boot_mok_cleanup)"
 check "mok_cleanup: vuln -> unrelated sibling file survives" "$(exists "${bystander}")" "yes"
 
@@ -560,7 +560,7 @@ ro_dir="${test_dir}/mok-rofail/ro"; rw_dir="${test_dir}/mok-rofail/rw"
 mkdir --parents -- "${ro_dir}" "${rw_dir}"
 MOK_PUB="${ro_dir}/mok.pub"; MOK_KEY="${rw_dir}/mok.key"
 export MOK_PUB MOK_KEY
-touch -- "${MOK_PUB}" "${MOK_KEY}"
+touch -- "${MOK_PUB}" "${MOK_KEY}"  ## style-ok: lpe-symlink-follow -- test payload under a *-tests suite, not an installed root surface; the root-guard is exercised by the test, no non-root trigger
 chmod 0500 -- "${ro_dir}"
 CIBM_RC=1
 rc="$(call_fn secure_boot_mok_cleanup)"
