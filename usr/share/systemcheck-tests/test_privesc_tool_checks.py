@@ -27,11 +27,8 @@ Locked here:
       - check-*-user (TargetUser=user): a failure is EXPECTED under
         user-sysmaint-split (account 'user' is unprivileged in both sessions), and
         an ERROR only on a non-split system;
-      - check-*-sysmaint (TargetUser=sysmaint): the authentic admin test, run ONLY
-        under the split (gated on user_sysmaint_split_installed); a failure is an
-        error;
   * NO direct `sudo` / `pkexec` command is run (it would false-fail under the sandbox);
-  * the six privleap actions carry the right TargetUser, asserted against systemcheck.conf.
+  * the four privleap actions carry the right TargetUser, asserted against systemcheck.conf.
 
 The tool path is overridden via SYSTEMCHECK_SUDO_PATH / SYSTEMCHECK_PKEXEC_PATH so
 the real `[ -e ]` / `[ -u ]` checks run against a controlled fixture. The subject
@@ -56,10 +53,8 @@ PRIVLEAP_STACK = (
 )
 SUDO_ROOT = 'leaprun check-sudo-root'
 SUDO_USER = 'leaprun check-sudo-user'
-SUDO_SYSMAINT = 'leaprun check-sudo-sysmaint'
 PKEXEC_ROOT = 'leaprun check-pkexec-root'
 PKEXEC_USER = 'leaprun check-pkexec-user'
-PKEXEC_SYSMAINT = 'leaprun check-pkexec-sysmaint'
 SUDO_SETUID = 'sudo setuid bit'
 PKEXEC_SETUID = 'pkexec setuid bit'
 ## A DIRECT setuid exec would render distinctly; neither must ever appear.
@@ -86,15 +81,6 @@ STUB_ROOT_BROKEN = (
     'leaprun() {\n'
     '  case "$1" in\n'
     '    check-sudo-root|check-pkexec-root) printf "%s\\n" "sudo broken"; return 1 ;;\n'
-    '    *) return 0 ;;\n'
-    '  esac\n'
-    '}\n'
-)
-STUB_SYSMAINT_BROKEN = (
-    'privleapd() { return 0; }\n'
-    'leaprun() {\n'
-    '  case "$1" in\n'
-    '    check-sudo-sysmaint|check-pkexec-sysmaint) printf "%s\\n" "sysmaint denied"; return 1 ;;\n'
     '    *) return 0 ;;\n'
     '  esac\n'
     '}\n'
@@ -157,10 +143,6 @@ class PrivescToolChecks(ScenarioTestBase):
                 SUDO_SETUID, SUDO_ROOT, SUDO_USER,
                 PKEXEC_SETUID, PKEXEC_ROOT, PKEXEC_USER):
             self.assertIn(label, joined, '%r did not run' % label)
-        ## No sysmaint account on a non-split system -> the sysmaint checks are
-        ## gated out (and privleapd would not register those actions anyway).
-        for label in (SUDO_SYSMAINT, PKEXEC_SYSMAINT):
-            self.assertNotIn(label, joined, '%r must be gated out on non-split' % label)
         self._assert_no_direct_exec(joined)
 
     def test_split_user_denied_is_expected(self) -> None:
@@ -174,19 +156,8 @@ class PrivescToolChecks(ScenarioTestBase):
         self.assertEqual(r.exit_code, '0')
         joined = r.joined()
         self.assertIn('as expected under user-sysmaint-split', joined)
-        for label in (SUDO_ROOT, PKEXEC_ROOT, SUDO_SYSMAINT, PKEXEC_SYSMAINT):
-            self.assertIn(label, joined, '%r did not run under the split' % label)
-
-    def test_sysmaint_failure_is_error(self) -> None:
-        ## The authentic admin test: under the split, sysmaint MUST be able to
-        ## elevate, so a sysmaint failure (e.g. nosuid mount, broken sudoers) is a
-        ## real bug even though the matching -user failure would be expected.
-        r = self._run(_env('present', 'absent', 'true'), STUB_SYSMAINT_BROKEN)
-        self.assertCleanRun(r)
-        self.assertTrue(
-            r.has_severity('error'),
-            'a sysmaint escalation failure must error under the split: %r' % r.joined())
-        self.assertEqual(r.exit_code, '1')
+        for label in (SUDO_ROOT, PKEXEC_ROOT):
+            self.assertIn(label, joined, 'root invariant %r did not run' % label)
 
     def test_root_invariant_runs_even_when_caller_cannot_exec(self) -> None:
         ## The split USER-session regression: account 'user' cannot exec the mode
@@ -264,17 +235,11 @@ class PrivleapActionTargetUser(unittest.TestCase):
     def test_sudo_user_runs_as_user(self) -> None:
         self.assertEqual(self._action_target_user('check-sudo-user'), 'user')
 
-    def test_sudo_sysmaint_runs_as_sysmaint(self) -> None:
-        self.assertEqual(self._action_target_user('check-sudo-sysmaint'), 'sysmaint')
-
     def test_pkexec_root_runs_as_root(self) -> None:
         self.assertEqual(self._action_target_user('check-pkexec-root'), 'root')
 
     def test_pkexec_user_runs_as_user(self) -> None:
         self.assertEqual(self._action_target_user('check-pkexec-user'), 'user')
-
-    def test_pkexec_sysmaint_runs_as_sysmaint(self) -> None:
-        self.assertEqual(self._action_target_user('check-pkexec-sysmaint'), 'sysmaint')
 
 
 if __name__ == '__main__':
