@@ -27,10 +27,8 @@ import json
 import os
 import subprocess
 import sys
-from pathlib import Path
-
-import tcp_testlib  # noqa: F401  (source resolution + QApplication side effects)
 import unittest
+from pathlib import Path
 
 
 def _repo() -> Path:

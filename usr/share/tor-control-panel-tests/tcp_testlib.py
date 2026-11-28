@@ -109,16 +109,32 @@ DEFAULT_TORRC = (
 )
 
 
+def _generator_cli() -> Path:
+    """Resolve the REAL tcp-generate-torrc helper from the checkout / install."""
+    repo = os.environ.get('TCP_REPO', '').strip()
+    base = Path(repo) if repo else Path('/')
+    return base / 'usr/libexec/tor-control-panel/tcp-generate-torrc'
+
+
+def _generator_env() -> dict:
+    repo = os.environ.get('TCP_REPO', '').strip()
+    env = dict(os.environ)
+    if repo:
+        env['PYTHONPATH'] = str(Path(repo) / 'usr/lib/python3/dist-packages')
+    return env
+
+
 class _FifoWriteStub:
     """Stand-in for the privileged 'tcp-write-torrc' helper process.
 
     Mirrors usr/libexec/tor-control-panel/tcp-write-torrc without root: creates
     the comm FIFO, and on a background thread reads the structured JSON payload
-    the client pushes into it, then reproduces the privileged generator
-    (tcp-generate-torrc) in-process -- unmarshal + make-sane + serialize -- and
-    lands the resulting torrc in the fake torrc file. An empty push, or any
-    payload the generator rejects, fails with returncode 1, exactly like the
-    helper (no torrc written). The client never sends torrc text.
+    the client pushes into it, then runs the REAL privileged generator
+    (tcp-generate-torrc, payload on stdin -> torrc on stdout, exactly as the
+    helper invokes it) and lands its output in the fake torrc file. An empty
+    push, or any payload the generator rejects (non-zero exit), fails with
+    returncode 1, exactly like the helper (no torrc written). The client never
+    sends torrc text.
     """
 
     def __init__(self, fifo_path: Path, torrc_file: Path) -> None:
@@ -150,22 +166,19 @@ class _FifoWriteStub:
                 self.returncode = 1
                 self._err = 'No Tor configuration provided by client!'
                 return
-            ## Reproduce tcp-generate-torrc: the privileged side validates the
-            ## structured payload and BUILDS the torrc. A rejected payload is
-            ## not installed, exactly like the real helper.
-            conf_info = tcpl.tcpl_unmarshal_tor_conf_info(payload)
-            if isinstance(conf_info, str):
-                self.returncode = 1
-                self._err = conf_info
-                return
-            sane_info = tcpl.tcpl_make_tor_conf_info_sane(conf_info)
-            if isinstance(sane_info, str):
-                self.returncode = 1
-                self._err = sane_info
-                return
-            self._torrc_file.write_text(
-                tcpl.tcpl_serialize_torrc(sane_info), encoding='utf-8'
+            ## Run the REAL tcp-generate-torrc the way tcp-write-torrc does: the
+            ## privileged side validates the structured payload and BUILDS the
+            ## torrc. A rejected payload (non-zero exit) is not installed.
+            result = subprocess.run(
+                [sys.executable, '-Bsu', str(_generator_cli())],
+                input=payload, capture_output=True, text=True,
+                env=_generator_env(), timeout=30, check=False,
             )
+            if result.returncode != 0:
+                self.returncode = 1
+                self._err = result.stderr or result.stdout
+                return
+            self._torrc_file.write_text(result.stdout, encoding='utf-8')
             ## Match the real tcp-write-torrc, which chmods the installed file.
             os.chmod(self._torrc_file, 0o644)
         except Exception as exc:  # noqa: BLE001

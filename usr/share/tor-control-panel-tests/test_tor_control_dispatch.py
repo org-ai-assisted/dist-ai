@@ -22,8 +22,6 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import tcp_testlib  # noqa: F401  (source resolution + QApplication side effects)
-
 
 def _repo() -> Path:
     ## TCP_REPO points at the tor-control-panel checkout under test; unset means
