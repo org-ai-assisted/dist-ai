@@ -30,6 +30,7 @@ Locked here:
 import os
 import re
 import subprocess
+import tempfile
 import unittest
 
 from systemcheck_testlib import (
@@ -88,6 +89,10 @@ class LauncherHardeningDriftGuard(unittest.TestCase):
     """The launcher's transient --property hardening set must match
     systemcheck.service's hardening directives exactly."""
 
+    ## Accumulate per key into a LIST, not last-write-wins: systemd directives
+    ## repeat with list-append semantics (e.g. two SystemCallFilter= lines), and
+    ## a dict would hide divergence in an earlier occurrence -- the exact drift
+    ## this guard exists to catch.
     @staticmethod
     def _service_hardening() -> dict:
         out: dict = {}
@@ -102,7 +107,7 @@ class LauncherHardeningDriftGuard(unittest.TestCase):
                     continue
                 key, val = line.split('=', 1)
                 if key not in _NON_HARDENING_KEYS:
-                    out[key] = val
+                    out.setdefault(key, []).append(val)
         return out
 
     @staticmethod
@@ -110,9 +115,11 @@ class LauncherHardeningDriftGuard(unittest.TestCase):
         out: dict = {}
         with open(_launcher_path(), encoding='utf-8') as fh:
             for line in fh:
-                m = re.search(r'--property="?([A-Za-z]+)=([^"\\]+)"?', line)
+                ## '*' (not '+') so an empty-valued directive (CapabilityBoundingSet=,
+                ## RestrictAddressFamilies=) matches, like the service parser's split.
+                m = re.search(r'--property="?([A-Za-z]+)=([^"\\]*)"?', line)
                 if m:
-                    out[m.group(1)] = m.group(2).strip()
+                    out.setdefault(m.group(1), []).append(m.group(2).strip())
         return out
 
     def test_launcher_matches_service_hardening(self) -> None:
@@ -132,25 +139,34 @@ class LauncherConfineSkipLogic(unittest.TestCase):
 
     def _confine_returns(self, env_line: str) -> bool:
         ## Source the launcher (was_executed guard keeps main() from running) and
-        ## call the confine function with a guard set. A return prints the marker;
-        ## had it NOT skipped it would reach 'exec systemd-run' and replace the
-        ## shell. systemd-run/systemctl are stubbed so a non-skip would be visible
-        ## as a missing marker, never a real re-exec.
+        ## call the confine function with a guard set. A correct skip returns and
+        ## prints RETURNED without reaching the re-exec. systemd-run/systemctl are
+        ## placed as REAL executables on PATH: the launcher reaches systemd-run via
+        ## `exec`, which ignores shell functions, so only a PATH binary intercepts
+        ## it. A regressed guard that falls through then runs the stub (printing
+        ## EXEC_ATTEMPTED, caught below) instead of the host's real systemd-run.
         hs = os.environ.get('HELPER_SCRIPTS_PATH', '')
-        script = (
-            f'export HELPER_SCRIPTS_PATH={hs!r}\n'
-            'systemd-run() { printf "EXEC_ATTEMPTED\\n"; exit 0; }\n'
-            'systemctl() { return 0; }\n'
-            'export -f systemd-run systemctl\n'
-            f'source {_launcher_path()!r}\n'
-            f'{env_line}\n'
-            'systemcheck_confine_maybe arg1 arg2 && printf "RETURNED\\n"\n'
-        )
-        res = subprocess.run(['bash', '-c', script],
-                             capture_output=True, text=True, timeout=30)
+        with tempfile.TemporaryDirectory() as bindir:
+            for name, body in (
+                ('systemd-run', 'printf "EXEC_ATTEMPTED\\n"\nexit 0\n'),
+                ('systemctl', 'exit 0\n'),
+            ):
+                path = os.path.join(bindir, name)
+                with open(path, 'w', encoding='utf-8') as fh:
+                    fh.write('#!/bin/bash\n' + body)
+                os.chmod(path, 0o755)
+            script = (
+                f'export PATH={bindir!r}:$PATH\n'
+                f'export HELPER_SCRIPTS_PATH={hs!r}\n'
+                f'source {_launcher_path()!r}\n'
+                f'{env_line}\n'
+                'systemcheck_confine_maybe arg1 arg2 && printf "RETURNED\\n"\n'
+            )
+            res = subprocess.run(['bash', '-c', script],
+                                 capture_output=True, text=True, timeout=30)
         combined = res.stdout + res.stderr
         self.assertNotIn('EXEC_ATTEMPTED', combined,
-                         'the guard must skip BEFORE reaching systemd-run')
+                         'the guard must skip BEFORE reaching the re-exec')
         return 'RETURNED' in combined
 
     def test_skip_when_already_hardened(self) -> None:
