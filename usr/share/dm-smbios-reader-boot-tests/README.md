@@ -26,7 +26,27 @@ with a ~0-byte serial log (flagged by the image-test 0-byte-log diagnostic).
   share one pixel space). The default `GUESTCTL` driver for the GUI lanes
   (`dm-calamares-install`, `dm-whonix-pair`, `dm-upgrade-regression`); the serial backend
   `dm-smbios-reader-vbox` here captures with `VBoxManage controlvm <vm> screenshotpng <file>` instead.
+- `kvm-ctl-local` -- the KVM/libvirt counterpart of `vbox-ctl-local`: the SAME verb surface
+  (`res | shot PATH | click X Y [button] | move X Y | type TEXT | type-stdin | key CODE... |
+  chord KEY... | poweroff`) driven entirely through `virsh` against a `qemu:///session`
+  domain with no guest agent. `res`/`shot` via `virsh screenshot` (SPICE/QMP screendump ->
+  PPM -> PNG); `click`/`move` via QMP `input-send-event` through `virsh qemu-monitor-command`
+  (needs an absolute-pointer `<input type='tablet'/>` on the domain, the KVM analogue of VBox
+  `--mouse usbtablet`); `type`/`key`/`chord` via `virsh send-key --codeset atset1`; `poweroff`
+  via `virsh destroy`. No `smbios` verb -- KVM DMI/cmdline injection is the serial-reader lane's
+  job, not this GUI-drive pair. Mouse + screenshot share ONE pixel space, like the VBox arm.
+- `set1_scancodes.py` -- the shared US SET-1 make-code tables + char/key lookups, imported by
+  BOTH `vbox-ctl-local` (make+break sequencing) and `kvm-ctl-local` (make-only; `virsh send-key`
+  presses and releases each key itself). ONE home, no drift -- each backend keeps its own
+  sequencing on top of the shared tables.
 - `debug/` -- boot-once/poke-many dev tooling (`dmserial.py`); not gated.
+
+The dev-VM delegates for driving the OVH host remotely live beside the vbox-* family in
+`private-ai-config/usr/bin`: `kvm-exec-local`/`kvm-exec-remote` (in-guest command exec with an
+authoritative rc, over the serial console) and `kvm-ctl-remote` (carries a `kvm-ctl-local` verb to
+the host over server-exec, run as the domain owner), paralleling `vbox-exec-local`/`-remote` and
+`vbox-ctl-remote`. Unit-tested; the live boot-and-drive proof against a real libvirt-dist domain is
+still pending (Phase 2 of the `--target kvm|virtualbox` program).
 
 ## Backends: KVM/QEMU (default) and VirtualBox/AMD-V (`--target virtualbox`)
 
