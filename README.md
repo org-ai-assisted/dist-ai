@@ -48,6 +48,7 @@ operator's private cache (`~/private-cache`), never in the repo or package.
 | `iso-boot-tests` (fuzz)  | shipping | `usr/share/iso-boot-tests/` |
 | `dm-smbios-reader-boot-tests`    | shipping | `usr/share/dm-smbios-reader-boot-tests/` |
 | `vbox-ctl-local`         | shipping | `usr/share/dm-smbios-reader-boot-tests/vbox-ctl-local` |
+| `kvm-ctl-local`          | shipping | `usr/share/dm-smbios-reader-boot-tests/kvm-ctl-local` |
 | `image-test` (VBox fleet runner) | shipping | `usr/bin/image-test-*`, `usr/lib/systemd/system/image-test@.service` |
 | `dm-whonix-pair`         | shipping | `usr/bin/dm-whonix-pair` (+ `usr/share/dm-whonix-pair-tests/`) |
 | `dm-upgrade-regression`  | shipping | `usr/bin/dm-upgrade-regression` (+ `usr/share/dm-upgrade-regression-tests/`) |
@@ -726,6 +727,24 @@ the full ASCII shell set and expresses combos by name; `vboxapi` is imported laz
 scancode helpers stay unit-testable without the bindings. It is the default `GUESTCTL` driver for
 `dm-calamares-install`, `dm-whonix-pair`, and `dm-upgrade-regression`. Lives in
 `usr/share/dm-smbios-reader-boot-tests/`.
+
+### kvm-ctl-local
+
+Host-side KVM/libvirt guest input/output via `virsh` -- the KVM counterpart of `vbox-ctl-local`,
+the SAME verb surface (`res | shot | click | move | type | type-stdin | key | chord | poweroff`) so
+the fleet drives either backend behind `--target`. Agentless: real absolute mouse, keyboard, and
+screenshot for a RUNNING `qemu:///session` domain with NO guest agent, where mouse and screenshot
+share one pixel space (click where the screenshot shows something). `res`/`shot` go through `virsh
+screenshot` (PNG or P6 PPM, content-detected by magic byte -- modern libvirt returns PNG);
+`click`/`move` through QMP `input-send-event` via `virsh qemu-monitor-command` (the domain needs an
+absolute-pointer `<input type='tablet'/>`, the KVM analogue of VBox `--mouse usbtablet`);
+`type`/`key`/`chord` through `virsh send-key --codeset atset1`; `poweroff` through `virsh destroy`.
+No `smbios` verb -- KVM DMI/cmdline injection at boot is the serial-reader lane's job, not this
+GUI-drive pair. The US set-1 scancode tables are shared with `vbox-ctl-local` via `set1_scancodes.py`
+(one home, no drift; each backend keeps its own make/break sequencing). It is the GUI-drive primitive
+for the fleet's `--target kvm` arm (the orchestrator KVM backends are forthcoming) and has been
+live-proven end-to-end against a real libvirt domain (res/shot/type/key/chord/move/click/poweroff).
+Lives in `usr/share/dm-smbios-reader-boot-tests/`.
 
 ### Host + plumbing helpers
 

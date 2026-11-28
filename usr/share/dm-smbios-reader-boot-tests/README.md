@@ -41,13 +41,6 @@ with a ~0-byte serial log (flagged by the image-test 0-byte-log diagnostic).
   sequencing on top of the shared tables.
 - `debug/` -- boot-once/poke-many dev tooling (`dmserial.py`); not gated.
 
-The dev-VM delegates for driving the OVH host remotely live beside the vbox-* family in
-`private-ai-config/usr/bin`: `kvm-exec-local`/`kvm-exec-remote` (in-guest command exec with an
-authoritative rc, over the serial console) and `kvm-ctl-remote` (carries a `kvm-ctl-local` verb to
-the host over server-exec, run as the domain owner), paralleling `vbox-exec-local`/`-remote` and
-`vbox-ctl-remote`. Unit-tested; the live boot-and-drive proof against a real libvirt-dist domain is
-still pending (Phase 2 of the `--target kvm|virtualbox` program).
-
 ## Backends: KVM/QEMU (default) and VirtualBox/AMD-V (`--target virtualbox`)
 
 Both run the identical `systemcheck` serial battery; they differ only in how the VM
