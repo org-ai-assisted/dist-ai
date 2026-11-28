@@ -192,6 +192,7 @@ core_suites=(
    unicode-show-tests
    unicode-show-tests-verify
    uwt-tests
+   vt-scan-images-tests
    web-analyzer-tests
    webcheck-lint-tidy-honesty-test
    website-tests
@@ -1183,6 +1184,13 @@ wire() {
             wire_env+=( "HELPER_SCRIPTS_PATH=${hs}" )
          fi
          ;;
+      vt-scan-images)
+         ## dist-ai's own tool, driven from THIS checkout. The suite payload loads
+         ## the subject via VT_SCAN_IMAGES_BIN; point it at this checkout's usr/bin
+         ## sibling (mydir is dist-ai's usr/bin). vtai is stubbed and VT verdicts are
+         ## seeded into a temp cache -- no network, no byte upload.
+         wire_env=( "VT_SCAN_IMAGES_BIN=${mydir}/vt-scan-images" )
+         ;;
       iso-download)
          ## dist-ai's own tool, driven against local sqop-signed fixtures via a
          ## curl stub (no network, no checkout under test). It sources
@@ -1356,7 +1364,7 @@ suite_component() {
       dist-encrypted)
          printf '%s' 'dist-encrypted'
          ;;
-      clusterfuzzlite-lib|dist-ai-registry|sudoers-command-audit|github-api|image-optimize|iso-download|dm-release-test|dm-build-account|dm-calamares-install|dm-image-build|test-results-site|vbox-image-test|dm-vm-lock|dm-qubes-template-build|dm-firmware-identity|dm-ci-job-watch|dist-ai-userns-lane|dm-gitlink-upstream-check|dm-gitlink-bump|iso-boot|tirdad-isn-nat|webcheck-lint-tidy-honesty-test)
+      clusterfuzzlite-lib|dist-ai-registry|sudoers-command-audit|github-api|image-optimize|iso-download|dm-release-test|dm-build-account|dm-calamares-install|dm-image-build|test-results-site|vbox-image-test|dm-vm-lock|dm-qubes-template-build|dm-firmware-identity|dm-ci-job-watch|dist-ai-userns-lane|dm-gitlink-upstream-check|dm-gitlink-bump|iso-boot|tirdad-isn-nat|vt-scan-images|webcheck-lint-tidy-honesty-test)
          printf '%s' 'dist-ai'
          ;;
       anon-apt-sources-list)

@@ -1,0 +1,359 @@
+#!/usr/bin/python3 -Bsu
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+"""Regression tests for the vt-scan-images VirusTotal media lane. NO network: the vtai subprocess
+is stubbed and VT verdicts are seeded into a temp cache dir (VTAI_CACHE_DIR). Pure stdlib, no
+decode -> runs on the host or confined.
+
+Subject: the REAL usr/bin/vt-scan-images (resolved from VT_SCAN_IMAGES_BIN, else the sibling under
+this checkout's usr/bin); no copy, no re-embedded body (dist-ai: test the real script).
+
+CANARY: the lane must (a) scan ONLY media files (never the thousands of .mw), skipping symlinks and
+.git; (b) FAIL (exit 1) on malicious/suspicious; (c) report unknown/pending/awaiting WITHOUT
+counting them clean; (d) chunk the lookup argv and stop at the daily-cap exit; (e) --upload-unknown
+SUBMIT images still unknown WITHOUT waiting and ledger them (one request each); (f) COLLECT reap a
+submitted verdict via a forced re-fetch and clear the ledger; (g) give up re-checking after
+_MAX_TRIES; (h) write the state/queue file with awaiting-analysis vs to-upload; (j) leave _HEADROOM
+of VT's daily quota UNUSED for other sessions (no queries at the cap; capped above the line);
+(k) fail SAFE on a corrupt/hostile counter (clamp negatives, fail closed, never crash); (l) a
+rate-only env override never orphans the quota-file path; (m) no trees given -> usage error exit 2."""
+import atexit
+import contextlib
+import hashlib
+import importlib.machinery
+import importlib.util
+import io
+import json
+import os
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+_CACHE = tempfile.mkdtemp(prefix="vt-lane-test-cache-")
+atexit.register(lambda: shutil.rmtree(_CACHE, ignore_errors=True))
+os.environ["VTAI_CACHE_DIR"] = _CACHE
+os.environ["VT_SCAN_STATE"] = str(Path(_CACHE) / "state.json")
+os.environ["VT_SCAN_LEDGER"] = str(Path(_CACHE) / "ledger.json")
+# Pin the daily-quota counter the lane reads (rate stays 500) to a temp file this test owns, so the
+# headroom budget is deterministic and never touches the operator's real vtai counter. Absent file
+# == 0 used today == full budget, which is what every pre-(j) case assumes.
+os.environ["VT_SCAN_QUOTA_FILE"] = str(Path(_CACHE) / "daily-quota.json")
+# An always-present file so main()'s _VTAI.is_file() guard passes without the real vtai installed
+# (the drive paths stub the subprocess anyway).
+os.environ["VTAI_BIN"] = sys.executable
+
+# Resolve + load the REAL subject tool (no .py suffix, so load via an explicit SourceFileLoader).
+# VT_SCAN_IMAGES_BIN (set by the suite entrypoint) wins; else the sibling usr/bin/ of this checkout.
+_TOOL = os.environ.get("VT_SCAN_IMAGES_BIN") or str(
+    Path(__file__).resolve().parents[2] / "bin" / "vt-scan-images")
+assert Path(_TOOL).is_file(), f"subject tool not found: {_TOOL}"
+_loader = importlib.machinery.SourceFileLoader("vtlane", _TOOL)
+_spec = importlib.util.spec_from_loader("vtlane", _loader)
+assert _spec is not None
+vtlane: Any = importlib.util.module_from_spec(_spec)   # Any: attrs set by exec_module (_BATCH etc.)
+_loader.exec_module(vtlane)
+
+_LEDGER = Path(os.environ["VT_SCAN_LEDGER"])
+
+
+def _sha(p: Path) -> str:
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+def _seed(sha: str, verdict: str) -> None:
+    (Path(_CACHE) / f"{sha}.json").write_text(json.dumps({"verdict": verdict}), encoding="utf-8")
+
+
+def _R(code):
+    return type("R", (), {"returncode": code})()
+
+
+def _stub(hash_verdict="undetected", refresh_verdict=None, upload_verdict=None,
+          rc=0, upload_rc=0):
+    """Fake vtai: dispatch on the argv shape. `hash <files>` and `--refresh hash <files>` seed the
+    given verdict for each file; `upload <file> ...` seeds upload_verdict (None = leave as-is, as a
+    submit-without-wait does). Returns an object with .returncode, all the lane reads."""
+    def fake(cmd, check=False, input=None, text=None, **kw):
+        a = cmd[2:]                                   # drop [python, vtai]
+        if a[0] == "upload":
+            if upload_verdict is not None:
+                _seed(_sha(Path(a[1])), upload_verdict)
+            return _R(upload_rc)
+        if a[0] == "--refresh":                       # --refresh hash <files>
+            for raw in a[2:]:
+                if refresh_verdict is not None:
+                    _seed(_sha(Path(raw)), refresh_verdict)
+            return _R(rc)
+        for raw in a[1:]:                             # hash <files>
+            _seed(_sha(Path(raw)), hash_verdict)
+        return _R(rc)
+    return fake
+
+
+def _run_main(argv):
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = vtlane.main(argv)
+    return rc, buf.getvalue()
+
+
+def _state():
+    return json.loads((Path(_CACHE) / "state.json").read_text(encoding="utf-8"))
+
+
+def _ledger():
+    return json.loads(_LEDGER.read_text(encoding="utf-8")) if _LEDGER.exists() else {}
+
+
+def run() -> int:
+    stats = {"pass": 0, "fail": 0}
+
+    def ck(cond, label):
+        stats["pass" if cond else "fail"] += 1
+        print(f"{'PASS' if cond else 'FAIL'}: {label}")
+
+    with tempfile.TemporaryDirectory() as d:
+        tree = Path(d) / "clone"
+        (tree / "sub").mkdir(parents=True)
+        (tree / ".git").mkdir()
+        png = tree / "Logo.png";        png.write_bytes(b"\x89PNG\r\n\x1a\nlogo")
+        svg = tree / "Icon.svg";        svg.write_bytes(b"<svg/>")
+        jpg = tree / "sub" / "Shot.jpg"; jpg.write_bytes(b"\xff\xd8\xffshot")
+        (tree / "Page.mw").write_text("content", encoding="utf-8")
+        (tree / "notes.txt").write_text("x", encoding="utf-8")
+        (tree / ".git" / "obj.png").write_bytes(b"\x89PNGgit")
+        outside = Path(d) / "outside.png"; outside.write_bytes(b"\x89PNGout")
+        os.symlink(outside, tree / "leak.png")
+
+        # (a) enumeration
+        media = {p.name for p in vtlane._iter_media([tree])}
+        ck(media == {"Logo.png", "Icon.svg", "Shot.jpg"},
+           f"_iter_media yields only media files, skips .mw/.txt/.git/symlink: {sorted(media)}")
+
+        # (b,c,h) report-only tally: malicious -> exit 1 + FLAGGED; unknown not clean; state written
+        _seed(_sha(png), "malicious")
+        _seed(_sha(svg), "harmless")
+        _seed(_sha(jpg), "unknown")
+        rc, out = _run_main([str(tree), "--report-only"])
+        ck(rc == 1, f"malicious verdict -> exit 1 (got {rc})")
+        ck("FLAGGED" in out and "Logo.png" in out, "malicious image listed as FLAGGED")
+        ck("UNKNOWN to VT" in out, "unknown image surfaced, not silently clean")
+        st = _state()
+        ck(st["total"] == 3 and st.get("pending_upload") == 1
+           and any(f["verdict"] == "malicious" for f in st["flagged"]),
+           f"state records total + to-upload + flagged: {st}")
+
+    # (e) upload phase: SUBMIT unknowns without waiting, ledger them (cache stays unknown)
+    with tempfile.TemporaryDirectory() as d:
+        tree = Path(d) / "c2"; tree.mkdir()
+        a = tree / "A.png"; a.write_bytes(b"\x89PNGaaa")
+        b = tree / "B.jpg"; b.write_bytes(b"\xff\xd8\xffbbb")
+        if _LEDGER.exists():
+            _LEDGER.unlink()
+        vtlane.subprocess.run = _stub(hash_verdict="unknown", upload_verdict=None)
+        rc, out = _run_main([str(tree), "--upload-unknown"])
+        led = _ledger()
+        ck(rc == 0 and _sha(a) in led and _sha(b) in led
+           and vtlane._cached_verdict(_sha(a)) == "unknown",
+           f"--upload-unknown SUBMITS (no wait) + ledgers unknowns, cache still unknown (led={len(led)})")
+        ck(_state().get("awaiting_analysis") == 2,
+           f"state: both counted awaiting-analysis, not to-upload: {_state()}")
+
+        # (f) collect phase: a later run re-fetches the ledgered shas; VT now returns a verdict,
+        # so they resolve and the ledger clears
+        vtlane.subprocess.run = _stub(refresh_verdict="undetected")
+        rc, out = _run_main([str(tree), "--upload-unknown"])
+        ck(rc == 0 and _ledger() == {}
+           and vtlane._cached_verdict(_sha(a)) == "undetected"
+           and vtlane._cached_verdict(_sha(b)) == "undetected",
+           f"collect reaps submitted verdicts and clears the ledger (led={_ledger()})")
+
+    # (g) collect retry cap: a submitted image VT keeps returning unknown for becomes a TOMBSTONE
+    # after _MAX_TRIES -- it stays in the ledger (never re-submitted) but is no longer refreshed,
+    # so it cannot loop (drop-then-resubmit).
+    with tempfile.TemporaryDirectory() as d:
+        tree = Path(d) / "c3"; tree.mkdir()
+        c = tree / "C.png"; c.write_bytes(b"\x89PNGccc")
+        csha = _sha(c)
+        if _LEDGER.exists():
+            _LEDGER.unlink()
+        vtlane._MAX_TRIES = 2
+        vtlane.subprocess.run = _stub(hash_verdict="unknown", upload_verdict=None)
+        _run_main([str(tree), "--upload-unknown"])            # submit C (tries 0)
+        ck(csha in _ledger() and _ledger()[csha].get("tries", 0) == 0, "image submitted + ledgered")
+        vtlane.subprocess.run = _stub(refresh_verdict="unknown")
+        _run_main([str(tree), "--upload-unknown"])            # collect: tries 0 -> 1
+        _run_main([str(tree), "--upload-unknown"])            # collect: tries 1 -> 2 == MAX (tombstone)
+        tries_at_max = _ledger().get(csha, {}).get("tries")
+        _run_main([str(tree), "--upload-unknown"])            # excluded from collect; NOT re-submitted
+        tries_stable = _ledger().get(csha, {}).get("tries")
+        ck(tries_at_max == 2 and tries_stable == 2,
+           f"tombstoned after _MAX_TRIES -- stays in ledger, no further refresh/re-submit "
+           f"(at_max={tries_at_max}, stable={tries_stable})")
+        vtlane._MAX_TRIES = 6
+
+    # (d) lookup chunking + daily-cap stop
+    with tempfile.TemporaryDirectory() as d:
+        tree = Path(d) / "c4"; tree.mkdir()
+        for n in ("a", "b", "c"):
+            (tree / f"{n}.png").write_bytes(("\x89PNG" + n).encode())
+        if _LEDGER.exists():
+            _LEDGER.unlink()
+        vtlane._BATCH = 2
+        calls = {"n": 0}
+
+        def counting(cmd, check=False, **kw):
+            calls["n"] += 1
+            for raw in cmd[3:]:
+                _seed(_sha(Path(raw)), "undetected")
+            return _R(0)
+        vtlane.subprocess.run = counting
+        rc, _ = _run_main([str(tree)])
+        ck(calls["n"] == 2 and rc == 0,
+           f"lookup splits the argv into _BATCH-sized calls (calls={calls['n']})")
+        for n in ("a", "b", "c"):
+            os.remove(Path(_CACHE) / f"{_sha(tree / f'{n}.png')}.json")
+        calls["n"] = 0
+        vtlane.subprocess.run = lambda cmd, check=False, **kw: (
+            calls.update(n=calls["n"] + 1) or _R(1))
+        _run_main([str(tree)])
+        ck(calls["n"] == 1,
+           f"lookup stops at the daily-cap exit -- one batch then break (calls={calls['n']})")
+        vtlane._BATCH = 500
+
+    # (i) a capped collect must NOT bump tries for shas it never re-queried (ai-review): if the
+    # daily cap stops the refresh partway, the un-queried remainder keeps its tries (else images
+    # VT was never asked about would be tombstoned/abandoned after MAX capped runs).
+    with tempfile.TemporaryDirectory() as d:
+        tree = Path(d) / "c5"; tree.mkdir()
+        x = tree / "X.png"; x.write_bytes(b"\x89PNGxxx")
+        y = tree / "Y.png"; y.write_bytes(b"\xff\xd8\xffyyy")
+        if _LEDGER.exists():
+            _LEDGER.unlink()
+        vtlane._BATCH = 1
+        vtlane.subprocess.run = _stub(hash_verdict="unknown", upload_verdict=None)
+        _run_main([str(tree), "--upload-unknown"])            # submit both (tries 0)
+        led0 = _ledger()
+        ck(led0.get(_sha(x), {}).get("tries") == 0 and led0.get(_sha(y), {}).get("tries") == 0,
+           "both submitted with tries 0")
+        # collect's refresh immediately hits the daily cap (rc 1) -> queried 0 -> no tries bump
+        vtlane.subprocess.run = _stub(refresh_verdict="unknown", rc=1)
+        _run_main([str(tree), "--upload-unknown"])
+        led1 = _ledger()
+        ck(led1.get(_sha(x), {}).get("tries") == 0 and led1.get(_sha(y), {}).get("tries") == 0,
+           f"capped collect leaves un-queried tries untouched (x={led1.get(_sha(x))}, y={led1.get(_sha(y))})")
+        vtlane._BATCH = 500
+
+    # (j) daily headroom: the lane must leave _HEADROOM of the daily quota UNUSED for other sessions.
+    # It reads vtai's live counter (pinned to a temp file here) and caps each phase to what stays
+    # above the headroom line.
+    qfile = Path(os.environ["VT_SCAN_QUOTA_FILE"])
+    _, rate = vtlane._quota_limits()
+    with tempfile.TemporaryDirectory() as d:
+        tree = Path(d) / "c6"; tree.mkdir()
+        for n in ("p", "q", "r"):
+            (tree / f"{n}.png").write_bytes(("\x89PNG" + n).encode())
+        if _LEDGER.exists():
+            _LEDGER.unlink()
+
+        def _count_paths(store):
+            def fake(cmd, check=False, input=None, text=None, **kw):
+                store["n"] += len(cmd[3:])          # hash <paths>: paths start at argv[3]
+                for raw in cmd[3:]:
+                    _seed(_sha(Path(raw)), "undetected")
+                return _R(0)
+            return fake
+
+        # Counter at the cap -> 0 budget -> the lane makes NO VT queries at all.
+        qfile.write_text(json.dumps({"date": vtlane._today(), "count": rate}), encoding="utf-8")
+        at_cap = {"n": 0}
+        vtlane.subprocess.run = _count_paths(at_cap)
+        rc, _ = _run_main([str(tree)])
+        ck(at_cap["n"] == 0 and rc == 0,
+           f"quota at cap -> lane makes NO VT queries, full headroom preserved (paths={at_cap['n']})")
+
+        # Two slots above the headroom line -> at most two images queried, the rest deferred.
+        for n in ("p", "q", "r"):
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(Path(_CACHE) / f"{_sha(tree / f'{n}.png')}.json")
+        qfile.write_text(json.dumps({"date": vtlane._today(),
+                                     "count": rate - vtlane._HEADROOM - 2}), encoding="utf-8")
+        some = {"n": 0}
+        vtlane.subprocess.run = _count_paths(some)
+        _run_main([str(tree)])
+        ck(some["n"] == 2,
+           f"budget caps queried images to rate-headroom-used, leaving {vtlane._HEADROOM} "
+           f"for others (queried={some['n']})")
+    qfile.unlink()                                  # restore full budget for later cases
+
+    # (k) corrupt / hostile counter files must fail SAFE, never crash and never inflate the budget
+    # (ai-review findings): a negative/garbage count clamps to 0 used; a present-but-unparseable
+    # counter yields the whole quota (budget 0, no queries) instead of spending the reserved tail.
+    today = vtlane._today()
+    ck(vtlane._used_today() == 0 and vtlane._budget_remaining() == rate - vtlane._HEADROOM,
+       "missing counter -> 0 used, full headroom budget")
+    qfile.write_text(json.dumps({"date": today, "count": -10000}), encoding="utf-8")
+    ck(vtlane._used_today() == 0 and vtlane._budget_remaining() == rate - vtlane._HEADROOM,
+       f"negative count clamps to 0 used, budget not inflated (budget={vtlane._budget_remaining()})")
+    for bad in ("null", "[1,2]", '{"date": "%s", "count": null}' % today,
+                '{"date": "%s", "count": "nope"}' % today, '{"date": "%s", "count":' % today,
+                '{"date": "%s", "count": 1e999}' % today,     # json.loads -> inf -> int() overflows
+                '{"date": "%s", "count": NaN}' % today,       # json.loads -> nan -> int() ValueError
+                '{"date": "%s", "count": -Infinity}' % today):
+        qfile.write_text(bad, encoding="utf-8")
+        ck(vtlane._used_today() is None and vtlane._budget_remaining() == 0,
+           f"corrupt counter fails closed (no crash, budget 0): {bad!r}")
+    with tempfile.TemporaryDirectory() as d:
+        tree = Path(d) / "c7"; tree.mkdir()
+        (tree / "z.png").write_bytes(b"\x89PNGzzz")
+        if _LEDGER.exists():
+            _LEDGER.unlink()
+        qfile.write_text("null", encoding="utf-8")   # corrupt -> fail closed
+        crash = {"n": 0}
+        vtlane.subprocess.run = lambda cmd, check=False, input=None, text=None, **kw: (
+            crash.update(n=crash["n"] + len(cmd[3:])) or _R(0))
+        rc, _ = _run_main([str(tree)])
+        ck(rc == 0 and crash["n"] == 0,
+           f"corrupt counter -> lane runs cleanly and makes NO queries (paths={crash['n']})")
+    qfile.unlink()
+
+    # (l) pinning ONLY the rate env must not orphan the quota-file path to None (ai-review finding).
+    _saved_limits = vtlane._LIMITS
+    _saved_file = os.environ.pop("VT_SCAN_QUOTA_FILE", None)
+    os.environ["VT_SCAN_RATE_PER_DAY"] = "500"
+    vtlane._LIMITS = None
+    _qf, _rt = vtlane._quota_limits()
+    ck(_qf is not None and _rt == 500,
+       f"rate-only env still resolves a quota-file path, not None (qf={_qf})")
+    os.environ.pop("VT_SCAN_RATE_PER_DAY", None)
+    if _saved_file is not None:
+        os.environ["VT_SCAN_QUOTA_FILE"] = _saved_file
+    vtlane._LIMITS = None                            # re-resolve to the test's pinned file next call
+
+    # (setup errors)
+    with tempfile.TemporaryDirectory() as d:
+        empty = Path(d) / "empty"; empty.mkdir()
+        rc, _ = _run_main([str(empty), "--report-only"])
+        ck(rc == 2, f"a tree with no media -> exit 2 (got {rc})")
+    rc, _ = _run_main(["/nonexistent/xyz", "--report-only"])
+    ck(rc == 2, f"no existing tree -> exit 2 (got {rc})")
+
+    # (m) no trees given at all (no args, no VT_SCAN_TREES) -> usage error exit 2.
+    _saved_trees = os.environ.pop("VT_SCAN_TREES", None)
+    rc, _ = _run_main(["--report-only"])
+    ck(rc == 2, f"no trees given -> usage exit 2 (got {rc})")
+    if _saved_trees is not None:
+        os.environ["VT_SCAN_TREES"] = _saved_trees
+
+    print(f"\ntest_vt_scan_images: {stats['pass']} pass, {stats['fail']} fail")
+    return 1 if stats["fail"] else 0
+
+
+if __name__ == "__main__":
+    sys.exit(run())

@@ -1,0 +1,495 @@
+#!/usr/bin/python3 -Bsu
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## Shell-invocation guard.
+"exec" "bash" "-c" "printf '%s\n' '$0: ERROR: Do not execute this script with bash!' >&2; exit 1"
+
+"""Separate VirusTotal lane: scan every media file under the given tree(s) against VirusTotal,
+honoring the free-tier rate limits, resumable, reusing vtai's content-addressed cache. NOT a
+serve-time gate: VT's 4/min + 500/day free-tier caps make a full pass multi-day, so it runs
+out-of-band on a timer -- an orthogonal AV-signature signal beside the confined raster/svg decode
+gates that gate at serve time.
+
+Scan trees are REQUIRED (positional args or the VT_SCAN_TREES env, os.pathsep-separated); this tool
+ships no built-in default so it never assumes a machine's layout. A single tree is scanned
+recursively (every repo under ~/private-sources is covered by one tree), skipping .git and symlinks.
+
+Yields HEADROOM (default 50, VT_SCAN_HEADROOM) of VT's daily free-tier requests to other sessions
+sharing the token: each phase reads vtai's LIVE daily counter and stops once only HEADROOM requests
+remain, so this multi-day batch never drains the quota out from under interactive use.
+
+THREE phases per run, each throttled + capped by vtai (a run stops at the daily cap, the next run
+resumes via the cache + ledger):
+  1. COLLECT: for images SUBMITTED on a previous run (tracked in a ledger), force a fresh VT
+     re-fetch. VT has since analysed them, so this now returns the real verdict and caches it --
+     the cheap, quota-efficient way to reap an upload (one request per image, no polling).
+  2. LOOKUP: hash-lookup -- sends only the sha256, NO bytes. VT's existing verdict if it has seen
+     the file; else UNKNOWN (not-in-VT) -- unvetted, NOT clean. This is the privacy-safe default:
+     no image content ever leaves the machine.
+  3. UPLOAD (--upload-unknown): for images still UNKNOWN and not already submitted, upload the
+     bytes WITHOUT waiting (one request each). This makes the image PUBLIC on VT -- an
+     operator-authorized egress, OFF by default, via vtai's guarded `upload`. ONLY pass it for a
+     tree of ALREADY-PUBLIC images; never for private/unpublished content. The verdict is reaped by
+     a later COLLECT, so uploads do NOT burn quota on analysis polling.
+
+Drives `vtai.py` (which OWNS the cache, throttle, guarded upload, and verdict mapping -- none of it
+reimplemented). A submitted-ledger (~/private-cache/vt-scan-images/submitted.json) records what has
+been uploaded-but-not-yet-vetted so COLLECT can reap it and UPLOAD never re-submits; a per-run
+state file is the queue view for the timer.
+
+  vt-scan-images <tree>...                      # collect + lookup; trees required
+  vt-scan-images --upload-unknown <tree>...     # + submit images VT has never seen (PUBLIC egress)
+  vt-scan-images --report-only <tree>...        # tally from cache only; no VT queries
+
+Exit: 0 = no malicious/suspicious among images VT has a verdict for (unknown/pending/awaiting
+reported, NEVER counted clean); 1 = a malicious/suspicious image; 2 = usage/setup error.
+"""
+import argparse
+import datetime
+import hashlib
+import importlib.util
+import json
+import math
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+# Every media type we want an AV-signature opinion on (lowercased suffixes). Broader than a raster
+# serve gate's allowlist on purpose: VT scans the raw upload bytes regardless of our serve policy,
+# so svg / video / even a disallowed .eps are all worth a signature lookup.
+_MEDIA_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".webp", ".ico",
+               ".svg", ".svgz", ".mp4", ".webm", ".ogv", ".eps"}
+
+# The vtai client. VTAI_BIN overrides the default path (a non-default install, or a test that
+# points it at any existing file so the is_file() guard below is environment-independent).
+_VTAI = Path(os.environ.get("VTAI_BIN") or "~/private-sources/ai-virustotal/vtai.py").expanduser()
+_VT_CACHE = Path(os.environ.get("VTAI_CACHE_DIR")
+                 or Path("~/private-cache/virustotal").expanduser())
+_STATE = Path(os.environ.get("VT_SCAN_STATE")
+              or Path("~/private-cache/vt-scan-images/state.json").expanduser())
+_LEDGER = Path(os.environ.get("VT_SCAN_LEDGER")
+               or Path("~/private-cache/vt-scan-images/submitted.json").expanduser())
+
+# vtai verdicts, worst-last. "unknown" == not-in-VT (unvetted); "pending" (our own token) == no
+# cache entry yet (lookup not reached it). vtai exit codes we act on: 1 == daily-cap SystemExit or
+# a hard error (stop this run, resume next); 0/2/3 == a query completed (continue).
+_ORDER = ["pending", "unknown", "undetected", "harmless", "suspicious", "malicious"]
+_BAD = {"malicious", "suspicious"}
+
+# Argv batch size (ARG_MAX safety: a large tree's full list can exceed it in one exec).
+# vtai's per-day quota persists across calls, so batching does not change throttling.
+_BATCH = int(os.environ.get("VT_SCAN_BATCH") or 500)
+# Collect re-checks before giving up on a submitted image VT will not analyse (avoids a ledger that
+# grows without bound). With a daily timer, one collect after a submit normally resolves it.
+_MAX_TRIES = int(os.environ.get("VT_SCAN_MAX_TRIES") or 6)
+
+# Leave this many of VT's daily free-tier requests UNUSED, as headroom for interactive / misc other
+# sessions sharing the same token. This lane is an out-of-band multi-day batch: it yields the tail
+# of the daily quota rather than draining it (the whole quota gone = other sessions get a hard
+# "quota reached"). Enforced by reading vtai's LIVE daily counter before each phase, so concurrent
+# use by those other sessions is debited too. Override with VT_SCAN_HEADROOM.
+_HEADROOM = int(os.environ.get("VT_SCAN_HEADROOM") or 50)
+
+
+def _iter_media(trees: list[Path]):
+    """Yield every media file (by extension, case-insensitive) under each tree, skipping .git and
+    symlinks (a symlink's target may be bytes outside the tree -- never hash/submit those)."""
+    for root in trees:
+        if not root.is_dir():
+            continue
+        for p in sorted(root.rglob("*")):
+            if ".git" in p.parts or p.is_symlink() or not p.is_file():
+                continue
+            if p.suffix.lower() in _MEDIA_EXTS:
+                yield p
+
+
+def _sha256(p: Path) -> str:
+    h = hashlib.sha256()
+    with p.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _cached_verdict(sha: str) -> str | None:
+    """vtai's cached verdict for this sha, or None if VT has not been queried for it yet."""
+    try:
+        doc = json.loads((_VT_CACHE / f"{sha}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    v = doc.get("verdict")
+    return v if isinstance(v, str) else None
+
+
+def _first_paths(media: list[tuple[Path, str]]) -> dict[str, Path]:
+    """sha -> first path with those bytes (one representative per content hash)."""
+    out: dict[str, Path] = {}
+    for p, sha in media:
+        out.setdefault(sha, p)
+    return out
+
+
+def _now() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _today() -> str:
+    """UTC calendar day, matching how vtai keys its daily quota counter."""
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+
+
+def _load_json(path: Path) -> dict:
+    try:
+        d = json.loads(path.read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_json(path: Path, doc: dict) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError as exc:
+        print(f"vt-scan-images: WARNING -- could not write {path}: {exc}", file=sys.stderr)
+
+
+def _run_vtai(args: list[str]) -> int:
+    """Run vtai; return its exit code. 1 == daily cap / hard error (callers stop and resume)."""
+    return subprocess.run([sys.executable, str(_VTAI), *args], check=False).returncode
+
+
+# vtai is the single source of truth for both the daily request cap and the counter file. Read them
+# straight off the module so this lane never hardcodes (and drifts from) vtai's limits. Env hooks
+# (VT_SCAN_QUOTA_FILE / VT_SCAN_RATE_PER_DAY) let a test pin them without vtai installed.
+_LIMITS: tuple[Path, int] | None = None
+
+
+def _quota_limits() -> tuple[Path, int]:
+    """(vtai daily-quota.json path, daily request cap). Cached per process. Each field is resolved
+    independently: an env override if set, else vtai's live value, else the documented default --
+    so pinning one (e.g. the rate, in a test) never orphans the other to a degenerate value."""
+    global _LIMITS
+    if _LIMITS is not None:
+        return _LIMITS
+    qfile: Path | None = None
+    rate: int | None = None
+    env_file = os.environ.get("VT_SCAN_QUOTA_FILE")
+    env_rate = os.environ.get("VT_SCAN_RATE_PER_DAY")
+    if env_file:
+        qfile = Path(env_file).expanduser()
+    if env_rate:
+        rate = int(env_rate)
+    # Read whatever is still unset straight off the vtai module (the single source of truth). Its
+    # body is constants-only, so executing it is cheap and side-effect-free; catch even SystemExit
+    # so a future non-import-safe vtai degrades to the defaults rather than killing this lane.
+    if (qfile is None or rate is None) and _VTAI.suffix == ".py" and _VTAI.is_file():
+        try:
+            spec = importlib.util.spec_from_file_location("vtai_consts", _VTAI)
+            mod = importlib.util.module_from_spec(spec)   # type: ignore[arg-type]
+            spec.loader.exec_module(mod)                  # type: ignore[union-attr]
+            if qfile is None:
+                qfile = Path(mod.QUOTA_FILE).expanduser()
+            if rate is None:
+                rate = int(mod.RATE_PER_DAY)
+        except (Exception, SystemExit):                   # noqa: BLE001 -- any failure -> defaults
+            pass
+    if qfile is None:
+        qfile = Path("~/.local/state/vtai/daily-quota.json").expanduser()
+    if rate is None:
+        rate = 500
+    _LIMITS = (qfile, rate)
+    return _LIMITS
+
+
+def _used_today() -> int | None:
+    """VT requests already spent today per vtai's LIVE counter (any session).
+    0        -- no spend today: counter MISSING (fresh day) or present with a stale/older date.
+    N > 0    -- that many spent today (negative on-disk counts clamped to 0).
+    None     -- counter PRESENT but corrupt (unparseable / non-dict / non-numeric count): usage is
+                unknown, so the caller fails CLOSED (yields the quota) rather than assuming 0 and
+                spending the reserved headroom. vtai rewrites a clean counter on its next request,
+                so this is transient."""
+    qfile, _ = _quota_limits()
+    if not qfile.exists():
+        return 0                                    # no counter yet today -> nothing spent
+    try:
+        q = json.loads(qfile.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None                                 # present but unreadable -> fail closed
+    if not isinstance(q, dict):
+        return None                                 # corrupt shape -> fail closed
+    if q.get("date") != _today():
+        return 0                                    # older day -> nothing spent today
+    count = q.get("count", 0)
+    # Reject bool (an int subclass), non-numbers, and the non-finite floats json.loads accepts by
+    # default (NaN / Infinity / 1e999): int() would raise OverflowError/ValueError on those.
+    if isinstance(count, bool) or not isinstance(count, (int, float)) or not math.isfinite(count):
+        return None                                 # corrupt count -> fail closed
+    return max(0, int(count))
+
+
+def _budget_remaining() -> int:
+    """VT requests this lane may still make today while leaving _HEADROOM for other sessions.
+    Debits quota other sessions spent today too (reads the shared live counter).
+
+    BEST-EFFORT under concurrency: the counter is sampled once here, so another session spending
+    between this sample and vtai actually running the lane's batch can erode the reserved headroom.
+    vtai's hard daily cap is the absolute backstop; this lane, as the dominant consumer, keeps the
+    common case well clear of it."""
+    _, rate = _quota_limits()
+    used = _used_today()
+    if used is None:                        # counter present but corrupt -> yield the whole quota
+        return 0
+    headroom = max(0, _HEADROOM)            # a nonsensical negative headroom never inflates budget
+    return max(0, rate - headroom - used)
+
+
+def _batched_query(paths: list[str], prefix: list[str]) -> int:
+    """Run `vtai <prefix> hash <paths>` in ARG_MAX-safe batches; stop at the daily cap (exit 1).
+    Returns how many paths were ACTUALLY queried (whole batches that completed before any cap
+    break), so a caller can tell which inputs were really re-checked vs skipped by the cap."""
+    done = 0
+    for i in range(0, len(paths), _BATCH):
+        batch = paths[i:i + _BATCH]
+        if _run_vtai([*prefix, "hash", *batch]) == 1:
+            break
+        done += len(batch)
+    return done
+
+
+def _collect_phase(media: list[tuple[Path, str]], ledger: dict) -> None:
+    """Reap verdicts for previously-submitted images: force a fresh re-fetch (--refresh), which now
+    returns VT's completed analysis, then reconcile the ledger (resolved -> drop; still unknown ->
+    retry, capped)."""
+    first = _first_paths(media)
+    for sha in list(ledger):            # drop ledger entries whose image left the trees
+        if sha not in first:
+            del ledger[sha]
+    pending = [sha for sha in ledger if int(ledger[sha].get("tries", 0)) < _MAX_TRIES]
+    if not pending:
+        return
+    budget = _budget_remaining()
+    if budget <= 0:
+        print("vt-scan-images: collect phase skipped -- daily quota headroom reached.",
+              file=sys.stderr)
+        return
+    pending = pending[:budget]           # leave _HEADROOM for other sessions
+    print(f"vt-scan-images: collect phase -- re-checking {len(pending)} submitted image(s) for "
+          f"VT's completed verdict...", file=sys.stderr)
+    queried = _batched_query([str(first[sha]) for sha in pending], ["--refresh"])
+    # Reconcile ONLY the shas actually re-queried this run. If the daily cap stopped the refresh
+    # partway, the un-queried remainder keeps its tries untouched (re-checked next run) -- else a
+    # capped collect would tombstone an image VT was never even asked about (ai-review).
+    for sha in pending[:queried]:
+        v = _cached_verdict(sha)
+        if v is not None and v != "unknown":
+            ledger.pop(sha, None)       # vetted -> done
+        else:
+            # Still unknown: count a try. At _MAX_TRIES the entry becomes a TOMBSTONE -- it STAYS
+            # in the ledger (so upload never re-submits it) but is excluded from future collect
+            # refreshes (the pending filter above), so a VT-won't-analyse image cannot loop
+            # (dropping it would make upload re-submit it immediately -> submit/give-up/resubmit).
+            ledger[sha]["tries"] = int(ledger[sha].get("tries", 0)) + 1
+
+
+def _lookup_phase(media: list[tuple[Path, str]]) -> None:
+    """Hash-lookup every not-yet-cached sha (cache + throttle + daily cap are vtai's)."""
+    first = _first_paths(media)
+    uncached = sorted({sha for _, sha in media if _cached_verdict(sha) is None})
+    if not uncached:
+        return
+    budget = _budget_remaining()
+    if budget <= 0:
+        print("vt-scan-images: lookup phase skipped -- daily quota headroom reached.",
+              file=sys.stderr)
+        return
+    uncached = uncached[:budget]         # leave _HEADROOM for other sessions
+    print(f"vt-scan-images: lookup phase -- {len(uncached)} image(s) not yet in the VT cache "
+          f"(hash-only, no byte upload; throttled, daily cap may stop partway)...", file=sys.stderr)
+    _batched_query([str(first[sha]) for sha in uncached], [])
+
+
+def _upload_phase(media: list[tuple[Path, str]], ledger: dict, max_uploads: int) -> int:
+    """Submit images still UNKNOWN and not already submitted -- WITHOUT waiting (one request each);
+    a later collect reaps the verdict. Stops at the daily cap (vtai exit 1). Returns # submitted."""
+    first = _first_paths(media)
+    todo = [sha for sha in dict.fromkeys(sha for _, sha in media)
+            if _cached_verdict(sha) == "unknown" and sha not in ledger]
+    # Cap uploads by the daily headroom budget (and --max-uploads if the operator set one).
+    cap = _budget_remaining()
+    if max_uploads:
+        cap = min(cap, max_uploads)
+    if cap <= 0:
+        print("vt-scan-images: upload phase skipped -- daily quota headroom reached.",
+              file=sys.stderr)
+        return 0
+    uploaded = 0
+    for sha in todo:
+        if uploaded >= cap:
+            break
+        path = first[sha]
+        print(f"vt-scan-images: upload phase -- submitting {path} to VT "
+              f"(public egress, authorized; no wait -- reaped by a later collect)...",
+              file=sys.stderr)
+        # vtai `upload` is guarded: it demands BOTH --i-understand-public-egress AND the literal
+        # "upload" on stdin. The operator chose upload-to-vet, which is that authorization. NO
+        # --wait: submit only, so the request cost is one per image, not one-plus-N-polls.
+        proc = subprocess.run(
+            [sys.executable, str(_VTAI), "upload", str(path), "--i-understand-public-egress"],
+            input="upload\n", text=True, check=False)
+        if proc.returncode == 1:
+            print(f"vt-scan-images: upload phase stopped (vtai exit 1 -- daily cap or error); "
+                  f"{uploaded} submitted this run, resume next run.", file=sys.stderr)
+            break
+        uploaded += 1
+        v = _cached_verdict(sha)
+        if v is not None and v != "unknown":
+            continue                    # VT already had it (instant verdict) -> no ledger needed
+        ledger[sha] = {"submitted": _now(), "tries": 0}
+    return uploaded
+
+
+def _tally(media: list[tuple[Path, str]]):
+    """Read vtai's cache (the single source of truth) and classify every media file."""
+    counts = {k: 0 for k in _ORDER}
+    bad: list[tuple[str, str, str]] = []     # (verdict, path, sha)
+    worst = "pending"
+    for p, sha in media:
+        v = _cached_verdict(sha) or "pending"
+        if v not in counts:
+            v = "unknown"
+        counts[v] += 1
+        if v in _BAD:
+            bad.append((v, str(p), sha))
+        if _ORDER.index(v) > _ORDER.index(worst):
+            worst = v
+    return counts, bad, worst
+
+
+def _write_state(counts: dict, bad: list, worst: str, total: int, awaiting: int) -> None:
+    """Persist the queue view (done / pending-lookup / awaiting-analysis / to-upload / flagged)."""
+    doc = {
+        "updated": _now(),
+        "total": total,
+        "verdicts": {k: counts[k] for k in _ORDER if counts[k]},
+        "pending_lookup": counts["pending"],                 # not yet hash-looked-up
+        "awaiting_analysis": awaiting,                        # submitted, verdict not yet reaped
+        "pending_upload": counts["unknown"] - awaiting,       # unknown and not yet submitted
+        "flagged": [{"verdict": v, "path": p, "sha256": s} for v, p, s in bad],
+        "worst": worst,
+    }
+    _save_json(_STATE, doc)
+
+
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(
+        prog="vt-scan-images",
+        description="Scan media files under the given tree(s) against VirusTotal "
+                    "(hash-first, resumable, rate-limit-aware); reuses vtai's cache.")
+    ap.add_argument("trees", nargs="*",
+                    help="dirs to scan (required; or set VT_SCAN_TREES, os.pathsep-separated)")
+    ap.add_argument("--report-only", action="store_true",
+                    help="tally from vtai's cache only; make no VT queries")
+    ap.add_argument("--upload-unknown", action="store_true",
+                    help="submit images VT has never seen so it analyses them (PUBLIC egress; "
+                         "already-public images ONLY)")
+    ap.add_argument("--max-uploads", type=int, default=0, metavar="N",
+                    help="cap uploads per run (0 = as many as the daily quota allows)")
+    args = ap.parse_args(argv)
+
+    # Trees are required: positional args, else the VT_SCAN_TREES env. No built-in default so the
+    # public tool never assumes a machine's directory layout.
+    raw_trees = args.trees or [t for t in os.environ.get("VT_SCAN_TREES", "").split(os.pathsep) if t]
+    if not raw_trees:
+        print("vt-scan-images: no scan trees given (pass dirs as arguments or set VT_SCAN_TREES)",
+              file=sys.stderr)
+        return 2
+    trees = [Path(t).expanduser() for t in raw_trees]
+    present = [t for t in trees if t.is_dir()]
+    if not present:
+        print(f"vt-scan-images: no scan trees exist: {[str(t) for t in trees]}", file=sys.stderr)
+        return 2
+    if not args.report_only and not _VTAI.is_file():
+        print(f"vt-scan-images: vtai client not found at {_VTAI} (needed to query VT); "
+              "run with --report-only to tally cached results only.", file=sys.stderr)
+        return 2
+
+    # (path, sha) for every media file. One sha per file; duplicate bytes share a cache entry.
+    media = [(p, _sha256(p)) for p in _iter_media(present)]
+    if not media:
+        print(f"vt-scan-images: no media files under {[str(t) for t in present]}", file=sys.stderr)
+        return 2
+
+    ledger = _load_json(_LEDGER)
+    if not args.report_only:
+        _, rate = _quota_limits()
+        budget = _budget_remaining()
+        used = _used_today()
+        used_str = "unreadable counter" if used is None else f"used today {used}"
+        print(f"vt-scan-images: daily VT budget this run = {budget} request(s) "
+              f"(cap {rate} - headroom {_HEADROOM} - {used_str})", file=sys.stderr)
+        if budget <= 0:
+            print("vt-scan-images: daily quota headroom reached -- yielding the remaining quota to "
+                  "other sessions; no VT queries this run (resume next run).", file=sys.stderr)
+        else:
+            if ledger:
+                _collect_phase(media, ledger)   # reap prior submissions first
+            _lookup_phase(media)
+            if args.upload_unknown:
+                _upload_phase(media, ledger, args.max_uploads)
+        _save_json(_LEDGER, ledger)
+
+    counts, bad, worst = _tally(media)
+    awaiting = sum(1 for _, sha in media if sha in ledger)
+    _write_state(counts, bad, worst, len(media), awaiting)
+
+    total = len(media)
+    print(f"\nvt-scan-images: {total} media file(s) across {len(present)} tree(s)")
+    for k in reversed(_ORDER):
+        if counts[k]:
+            label = k
+            if k == "unknown":
+                label = f"unknown ({awaiting} awaiting analysis, {counts[k] - awaiting} to upload)"
+            print(f"  {label:48} {counts[k]}")
+    if bad:
+        print("\nFLAGGED (malicious/suspicious):")
+        for v, path, sha in bad:
+            print(f"  {v.upper():10} {path}  sha256={sha}")
+    if counts["pending"]:
+        _, rate = _quota_limits()
+        per_day = rate - max(0, _HEADROOM)
+        if per_day <= 0:
+            print(f"\n{counts['pending']} image(s) still PENDING lookup, but VT_SCAN_HEADROOM "
+                  f"({_HEADROOM}) >= the daily cap ({rate}): the lane will make NO progress until "
+                  f"the headroom is lowered.")
+        else:
+            print(f"\n{counts['pending']} image(s) still PENDING lookup -- re-run to resume; "
+                  f"~{-(-counts['pending'] // per_day)} more day(s) at {per_day}/day "
+                  f"({max(0, _HEADROOM)}/day left for other sessions).")
+    if counts["unknown"]:
+        if args.upload_unknown or awaiting:
+            print(f"\n{counts['unknown']} image(s) UNKNOWN to VT: {awaiting} submitted + awaiting "
+                  f"analysis (reaped next run), {counts['unknown'] - awaiting} still to upload.")
+        else:
+            print(f"\n{counts['unknown']} image(s) are UNKNOWN to VT (unvetted, NOT clean). "
+                  f"For already-public trees, re-run with --upload-unknown to vet them "
+                  f"(uploads the image to VT).")
+    if bad:
+        print("\nvt-scan-images: FAIL -- malicious/suspicious image(s) found")
+        return 1
+    print(f"\nvt-scan-images: no malicious/suspicious images "
+          f"(worst verdict: {worst}). Unknown/pending/awaiting reported above, never counted clean.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
