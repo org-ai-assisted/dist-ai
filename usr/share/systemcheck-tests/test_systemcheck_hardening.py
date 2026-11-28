@@ -10,21 +10,26 @@ Regression: systemcheck's W^X self-confinement -- the hardening self-check, the
 launcher's transient-scope drift guard, and the re-exec skip logic.
 
 The interactive 'systemcheck' launcher re-execs into a transient hardened
-'systemd --user' scope (same W^X policy as systemcheck.service), so a manually
-started run is sandboxed like the autostart one. It is best-effort: a run that
-could not be confined (no reachable user manager) continues UNCONFINED, and
-check_systemcheck_hardening reports that honestly instead of passing silently.
+'systemd --user' scope (same seccomp W^X policy as systemcheck.service), so a
+manually started run is sandboxed like the autostart one. It is best-effort: a
+run that could not be confined (no reachable user manager) continues UNCONFINED,
+and check_systemcheck_hardening reports that honestly instead of passing silently.
+
+NoNewPrivileges is deliberately NOT part of the policy: it makes the kernel deny
+the AppArmor profile's helper transitions (man Px, pw-play Ux). W^X comes from
+the seccomp directives (MemoryDenyWriteExecute + SystemCallFilter -> Seccomp: 2),
+so the self-check keys on Seccomp, not no_new_privs.
 
 Locked here:
-  * check_systemcheck_hardening: OK (no warning) when no_new_privs is active;
-    a WARNING when it is not -- exercised against the REAL kernel bit via the
-    scenario harness (setpriv --no-new-privs vs plain).
+  * check_systemcheck_hardening: OK (no warning) when a seccomp filter is active
+    (Seccomp: 2); a WARNING when not (Seccomp: 0) -- via the SYSTEMCHECK_PROC_STATUS
+    test seam.
   * DRIFT GUARD: the launcher's transient --property hardening set
     (usr/bin/systemcheck) stays identical to systemcheck.service's hardening
     directives -- two copies of one W^X policy that must not diverge.
   * the re-exec SKIP guards: the launcher does NOT re-confine (no exec loop)
-    when already confined (SYSTEMCHECK_HARDENED=1), inside a unit
-    (INVOCATION_ID), or opted out (SYSTEMCHECK_CONFINE=0).
+    when already confined / the autostart service (SYSTEMCHECK_HARDENED=1), or
+    opted out (SYSTEMCHECK_CONFINE=0).
 """
 
 import os
@@ -56,33 +61,44 @@ def _service_path() -> str:
 
 ## systemd unit keys that are NOT hardening (lifecycle/metadata); every other
 ## [Service] directive is a hardening property the launcher must mirror.
-_NON_HARDENING_KEYS = {'Type', 'ExecStart', 'RemainAfterExit', 'Description'}
+_NON_HARDENING_KEYS = {'Type', 'ExecStart', 'RemainAfterExit', 'Description',
+                       'Environment'}
 
 
 class SystemcheckHardeningSelfCheck(ScenarioTestBase):
     FILE = 'check_systemcheck_hardening.bsh'
     CALL = 'check_systemcheck_hardening'
 
-    def test_confined_reports_ok_no_warning(self) -> None:
-        r = run_check_scenario(
-            self.check(self.FILE), self.CALL,
-            env_setup='verbose=1', no_new_privs=True)
+    def _run_with_seccomp(self, seccomp_value: str):
+        ## Feed the check a fixture /proc/self/status via the test-only
+        ## SYSTEMCHECK_PROC_STATUS seam, so both regimes run without needing a
+        ## real seccomp filter installed in the test process.
+        fd, path = tempfile.mkstemp(suffix='.status')
+        with os.fdopen(fd, 'w', encoding='utf-8') as fh:
+            fh.write('Name:\tsystemcheck\nSeccomp:\t%s\n' % seccomp_value)
+        try:
+            return run_check_scenario(
+                self.check(self.FILE), self.CALL,
+                env_setup='verbose=1\nSYSTEMCHECK_PROC_STATUS=%s' % path)
+        finally:
+            os.unlink(path)
+
+    def test_confined_seccomp2_reports_ok_no_warning(self) -> None:
+        r = self._run_with_seccomp('2')
         self.assertCleanRun(r)
         self.assertFalse(
             r.has_severity('warning'),
-            'a confined run (no_new_privs=1) must not warn: %r' % r.joined())
+            'a confined run (Seccomp: 2) must not warn: %r' % r.joined())
         self.assertIn('confined', r.joined())
 
-    def test_unconfined_warns_not_silent(self) -> None:
-        r = run_check_scenario(
-            self.check(self.FILE), self.CALL,
-            env_setup='verbose=1', no_new_privs=False)
+    def test_unconfined_seccomp0_warns_not_silent(self) -> None:
+        r = self._run_with_seccomp('0')
         self.assertCleanRun(r)
         self.assertTrue(
             r.has_severity('warning'),
-            'an unconfined run (no_new_privs=0) must warn, not pass silently: %r'
+            'an unconfined run (Seccomp: 0) must warn, not pass silently: %r'
             % r.joined())
-        self.assertIn('WITHOUT no_new_privs', r.joined())
+        self.assertIn('WITHOUT', r.joined())
 
 
 class LauncherHardeningDriftGuard(unittest.TestCase):
@@ -135,7 +151,7 @@ class LauncherHardeningDriftGuard(unittest.TestCase):
 
 class LauncherConfineSkipLogic(unittest.TestCase):
     """The re-exec must be skipped (no exec, function returns) under each guard,
-    so a confined / in-unit / opted-out run never loops."""
+    so an already-confined / opted-out run never loops."""
 
     def _confine_returns(self, env_line: str) -> bool:
         ## Source the launcher (was_executed guard keeps main() from running) and
@@ -171,9 +187,6 @@ class LauncherConfineSkipLogic(unittest.TestCase):
 
     def test_skip_when_already_hardened(self) -> None:
         self.assertTrue(self._confine_returns('export SYSTEMCHECK_HARDENED=1'))
-
-    def test_skip_when_inside_unit(self) -> None:
-        self.assertTrue(self._confine_returns('export INVOCATION_ID=deadbeef'))
 
     def test_skip_when_opted_out(self) -> None:
         self.assertTrue(self._confine_returns('export SYSTEMCHECK_CONFINE=0'))
