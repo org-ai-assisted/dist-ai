@@ -157,6 +157,44 @@ class TestGenerateTorrcCli(unittest.TestCase):
                     f"{field} with a space accepted",
                 )
 
+    def test_torrc_metachar_in_proxy_fields_rejected(self):
+        ## '#' starts a torrc comment (truncating the value -- a host loses its
+        ## port, a credential is cut short) and a trailing '\' is a line
+        ## continuation (splicing the next line in). Tor accepts the file but
+        ## reads a different value than typed, so reject both at the boundary.
+        for field in ('proxy_username', 'proxy_password', 'proxy_host'):
+            for bad in ('al#ice', 'tail\\', '"quoted'):
+                with self.subTest(field=field, value=bad):
+                    payload = _blank_payload()
+                    payload.update(
+                        proxy_type='SOCKS5', proxy_host='10.0.0.9',
+                        proxy_port=1080, proxy_username='alice',
+                        proxy_password='wonderland',
+                    )
+                    payload[field] = bad
+                    result = _generate(json.dumps(payload))
+                    self.assertNotEqual(
+                        result.returncode, 0,
+                        f"{field}={bad!r} accepted (torrc metachar)",
+                    )
+
+    def test_torrc_metachar_in_bridge_line_rejected(self):
+        ## '#' comments out a bridge's trailing options; a trailing '\' splices
+        ## the next line in, giving Tor a file it refuses to load.
+        for bad in (
+            'Bridge obfs4 1.2.3.4:443 FINGERPRINT cert=abc#dropped iat-mode=0',
+            'Bridge obfs4 1.2.3.4:443 FINGERPRINT cert=abc iat-mode=0\\',
+            'Bridge obfs4 1.2.3.4:443 FINGERPRINT cert="abc iat-mode=0',
+        ):
+            with self.subTest(value=bad):
+                payload = _blank_payload()
+                payload['bridge_line_list'] = [bad]
+                result = _generate(json.dumps(payload))
+                self.assertNotEqual(
+                    result.returncode, 0,
+                    f"bridge line {bad!r} accepted (torrc metachar)",
+                )
+
     def test_newline_in_bridge_line_rejected(self):
         ## A newline in a bridge line would smuggle a second directive
         ## (e.g. a ClientTransportPlugin exec of an attacker binary).
