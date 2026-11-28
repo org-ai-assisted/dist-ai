@@ -43,8 +43,10 @@ def _webcheck_dir():
     return os.path.join(_dp, 'dist_ai', 'webcheck')
 
 
-# A bare chromium launch (empty parens) -- the exact defect: no memory-safe flags.
-_BARE_LAUNCH = re.compile(r'chromium\.launch\(\s*\)')
+# Every real browser launch in the suite: p.chromium.launch(...) / pw.chromium.launch(...)
+# and mobile.py's multi-engine launcher.launch(...). Each MUST route its args through the
+# helper; a launch that does not (bare, or chromium_sandbox=True only) is the defect.
+_LAUNCH = re.compile(r'(?:chromium|launcher)\.launch\(')
 
 
 def run():
@@ -74,19 +76,26 @@ def run():
           '--x' not in CHROMIUM_SAFE_ARGS and '--y' not in CHROMIUM_SAFE_ARGS,
           repr(CHROMIUM_SAFE_ARGS))
 
-    # 4. CANARY: no webcheck module launches a bare chromium.launch().
+    # 4. CANARY: every real browser launch routes its args through chromium_launch_args().
+    #    A bare launch, or one passing only chromium_sandbox=True, is the exact defect.
     offenders = []
     for path in sorted(glob.glob(os.path.join(webcheck_dir, '*.py'))):
         with open(path, encoding='utf-8') as handle:
-            if _BARE_LAUNCH.search(handle.read()):
-                offenders.append(os.path.basename(path))
-    check('no bare chromium.launch() in webcheck', not offenders, repr(offenders))
+            text = handle.read()
+        for match in _LAUNCH.finditer(text):
+            # The call may span lines (mobile.py); scan a window to the likely call end.
+            if 'chromium_launch_args' not in text[match.start():match.start() + 200]:
+                offenders.append('%s:%d' % (
+                    os.path.basename(path), text.count('\n', 0, match.start()) + 1))
+    check('every launch routes through chromium_launch_args', not offenders, repr(offenders))
 
-    # 5. the lighthouse CLI path (own --chrome-flags string) carries the shm flag.
+    # 5. the lighthouse CLI path (own --chrome-flags string, not the helper) carries the shm
+    #    flag -- check the actual --chrome-flags argument, not a mere mention in the file.
     with open(os.path.join(webcheck_dir, 'lighthouse.py'), encoding='utf-8') as handle:
-        lh = handle.read()
-    check('lighthouse chrome-flags carry --disable-dev-shm-usage',
-          '--disable-dev-shm-usage' in lh)
+        lh_flag_lines = [ln for ln in handle if '--chrome-flags=' in ln]
+    check('lighthouse --chrome-flags carries --disable-dev-shm-usage',
+          bool(lh_flag_lines) and all('--disable-dev-shm-usage' in ln for ln in lh_flag_lines),
+          repr(lh_flag_lines))
 
     passed = sum(1 for _n, ok, _d in results if ok)
     failed = len(results) - passed

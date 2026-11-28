@@ -570,7 +570,7 @@ def run() -> int:
         def __init__(self, state):
             self._state = state
 
-        async def launch(self):
+        async def launch(self, **_kwargs):
             self._state["launches"] += 1
             if self._state["launches"] == self._state.get("launch_fail_on"):
                 raise RuntimeError("chromium launch failed: too many open files")

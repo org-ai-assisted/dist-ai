@@ -178,7 +178,7 @@ def run() -> int:
         def __init__(self, state):
             self._state = state
 
-        async def launch(self):
+        async def launch(self, **_kwargs):
             self._state["launches"] += 1
             return _FB(self._state)
 
