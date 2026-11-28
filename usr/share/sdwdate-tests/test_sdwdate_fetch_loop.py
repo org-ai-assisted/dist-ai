@@ -169,8 +169,12 @@ class FetchLoopTerminalTest(FetchLoopBase):
         self._choices = [0, 0, 0]
         status = self._run(self._make_self(pools, allowed_failures=2))
         self.assertEqual(status, 'error')
+        ## translate_object is stubbed to identity, so the give-up branch's
+        ## translate_object("max_failures") surfaces as the key. Asserting the
+        ## key proves the branch routes through translation, not a hardcoded
+        ## string (regression guard for the i18n wiring).
         self.assertTrue(
-            any('Giving up' in msg for _icon, msg in self.status_writes),
+            any('max_failures' in msg for _icon, msg in self.status_writes),
             'failure-quorum message not written')
 
     def test_general_timeout_from_second_iteration(self) -> None:
