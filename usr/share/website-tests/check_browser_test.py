@@ -26,9 +26,9 @@ Canary coverage:
 Pure standard library, no network, no browser. Run directly: ./check_browser_test.py
 """
 
+import ast
 import glob
 import os
-import re
 import sys
 
 
@@ -43,10 +43,50 @@ def _webcheck_dir():
     return os.path.join(_dp, 'dist_ai', 'webcheck')
 
 
-# Every real browser launch in the suite: p.chromium.launch(...) / pw.chromium.launch(...)
-# and mobile.py's multi-engine launcher.launch(...). Each MUST route its args through the
-# helper; a launch that does not (bare, or chromium_sandbox=True only) is the defect.
-_LAUNCH = re.compile(r'(?:chromium|launcher)\.launch\(')
+_HELPER = 'chromium_launch_args'
+
+
+def _calls_helper(node):
+    # True if the expression subtree calls chromium_launch_args(...) -- inline or inside
+    # a conditional (mobile.py's `... if name == 'chromium' else []`).
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.Call):
+            func = sub.func
+            if ((isinstance(func, ast.Name) and func.id == _HELPER)
+                    or (isinstance(func, ast.Attribute) and func.attr == _HELPER)):
+                return True
+    return False
+
+
+def _launch_offenders(text):
+    # Line numbers of chromium/launcher .launch() calls whose args= is NOT routed through
+    # chromium_launch_args(). Parsed PER CALL via AST, not a text window: a nearby compliant
+    # launch cannot mask a bare one, a helper call on the previous line is honoured, and a
+    # comment mentioning .launch( is never a call. Covers the suite's launch shapes:
+    # p.chromium.launch(...), pw.chromium.launch(...), mobile.py's launcher.launch(...).
+    tree = ast.parse(text)
+    # Names bound to a chromium_launch_args(...) result -- safe to pass as args=<name>.
+    safe_names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and _calls_helper(node.value):
+            safe_names.update(t.id for t in node.targets if isinstance(t, ast.Name))
+    offenders = []
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == 'launch'):
+            continue
+        recv = node.func.value
+        is_chromium = isinstance(recv, ast.Attribute) and recv.attr == 'chromium'
+        is_launcher = isinstance(recv, ast.Name) and recv.id == 'launcher'
+        if not (is_chromium or is_launcher):
+            continue
+        args_kw = next((k for k in node.keywords if k.arg == 'args'), None)
+        safe = args_kw is not None and (
+            _calls_helper(args_kw.value)
+            or (isinstance(args_kw.value, ast.Name) and args_kw.value.id in safe_names))
+        if not safe:
+            offenders.append(node.lineno)
+    return offenders
 
 
 def run():
@@ -76,17 +116,14 @@ def run():
           '--x' not in CHROMIUM_SAFE_ARGS and '--y' not in CHROMIUM_SAFE_ARGS,
           repr(CHROMIUM_SAFE_ARGS))
 
-    # 4. CANARY: every real browser launch routes its args through chromium_launch_args().
-    #    A bare launch, or one passing only chromium_sandbox=True, is the exact defect.
+    # 4. CANARY: every chromium/launcher .launch() routes its args through chromium_launch_args().
+    #    A bare launch, launch(chromium_sandbox=True) only, or a hardcoded args list is the defect.
     offenders = []
     for path in sorted(glob.glob(os.path.join(webcheck_dir, '*.py'))):
         with open(path, encoding='utf-8') as handle:
             text = handle.read()
-        for match in _LAUNCH.finditer(text):
-            # The call may span lines (mobile.py); scan a window to the likely call end.
-            if 'chromium_launch_args' not in text[match.start():match.start() + 200]:
-                offenders.append('%s:%d' % (
-                    os.path.basename(path), text.count('\n', 0, match.start()) + 1))
+        offenders.extend('%s:%d' % (os.path.basename(path), ln)
+                         for ln in _launch_offenders(text))
     check('every launch routes through chromium_launch_args', not offenders, repr(offenders))
 
     # 5. the lighthouse CLI path (own --chrome-flags string, not the helper) carries the shm
