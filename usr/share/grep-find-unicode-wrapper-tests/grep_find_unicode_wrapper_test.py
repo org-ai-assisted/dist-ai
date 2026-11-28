@@ -42,6 +42,10 @@ Checks, end to end against the real wrapper:
       (previously only the first grep consumed the pipe, so a control-only or
       NUL-only stdin was a false negative). Detection matches the path case, and
       matches are labelled "(standard input)", never the internal tempfile path.
+  [A] stdin spellings + buffer failure: the explicit stdin operands '-' / '--'
+      are buffered too (same false negative otherwise); an option-looking
+      relative TMPDIR cannot turn the buffer path into a grep option; and a
+      tempfile that cannot be created fails loud (exit 2), not a silent exit 1.
   [F] fuzz: random byte files checked against an independent byte-level oracle
       (matches iff any non-clean byte) -- exit code must agree exactly, and the
       output must stay pure ASCII.
@@ -88,11 +92,14 @@ def tool_env():
     return env
 
 
-def _invoke(argv, data=None):
+def _invoke(argv, data=None, env_extra=None, cwd=None):
+    env = tool_env()
+    if env_extra:
+        env.update(env_extra)
     try:
         return subprocess.run(
-            argv, input=data, capture_output=True, env=tool_env(),
-            check=False, timeout=TIMEOUT_SECONDS,
+            argv, input=data, capture_output=True, env=env,
+            check=False, timeout=TIMEOUT_SECONDS, cwd=cwd,
         )
     except subprocess.TimeoutExpired as exc:
         return subprocess.CompletedProcess(
@@ -106,6 +113,11 @@ def run_paths(paths):
 
 def run_stdin(data):
     return _invoke([tool_path()], data)
+
+
+def run_stdin_args(data, extra_args):
+    """Pipe stdin with extra argv -- the explicit stdin operands '-' / '--'."""
+    return _invoke([tool_path()] + list(extra_args), data)
 
 
 def output_violations(out):
@@ -319,6 +331,43 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
               stdin_benign.returncode == 1 and stdin_benign.stdout == b'',
               'exit %d out=%r'
               % (stdin_benign.returncode, stdin_benign.stdout[:80]))
+
+        ## [A] stdin spellings + buffer failure. stdin is ALSO the input for the
+        ## explicit operands '-' and '--' (grep reads the pipe for those too), so
+        ## the slurp must cover them or only the first of the four greps consumes
+        ## the pipe -- the same control/NUL false negative as the bare case. A
+        ## buffer that cannot be created must fail LOUD (exit 2), never exit 1
+        ## which is indistinguishable from "scanned, nothing found".
+        print('[A] stdin via -/-- operands; option-like TMPDIR; loud buffer failure')
+        for spelling in (['-'], ['--'], ['--', '-']):
+            label = '_'.join(spelling)
+            ctl = run_stdin_args(b'x \x07 y\n', spelling)
+            check('A:spelling-%s-control' % label, ctl.returncode == 0,
+                  'control-only stdin via %r MISSED (exit %d)'
+                  % (spelling, ctl.returncode))
+            nul = run_stdin_args(b'x \x00 y\n', spelling)
+            check('A:spelling-%s-nul' % label, nul.returncode == 0,
+                  'NUL-only stdin via %r MISSED (exit %d)'
+                  % (spelling, nul.returncode))
+            check('A:spelling-%s-label' % label,
+                  ctl.stdout.strip() == b'(standard input)',
+                  'expected "(standard input)", got %r' % ctl.stdout[:96])
+        ## A relative TMPDIR whose name looks like a grep option must not turn the
+        ## buffered-stdin operand into an option -- the fix passes it after '--'.
+        with tempfile.TemporaryDirectory() as tmp:
+            os.mkdir(os.path.join(tmp, '--exclude=*'))
+            optlike = _invoke([tool_path()], b'x \xe2\x80\xae y\n',
+                              env_extra={'TMPDIR': '--exclude=*'}, cwd=tmp)
+            check('A:tmpdir-option-like', optlike.returncode == 0,
+                  'option-like relative TMPDIR broke the stdin scan '
+                  '(exit %d stderr=%r)' % (optlike.returncode, optlike.stderr[:120]))
+        ## A tempfile that cannot be created (unwritable TMPDIR) must exit 2, not
+        ## exit 1 -- otherwise unscanned input reads as a clean pass.
+        nobuf = _invoke([tool_path()], b'x \x00 y\n',
+                        env_extra={'TMPDIR': '/nonexistent-test-dir/sub'})
+        check('A:buffer-failure-loud', nobuf.returncode == 2,
+              'mktemp failure must exit 2 (error), got exit %d stderr=%r'
+              % (nobuf.returncode, nobuf.stderr[:120]))
 
     ## [F] fuzz: random byte files vs an independent byte-level oracle. The exit
     ## code must agree exactly (0 iff a non-clean byte is present), and the
