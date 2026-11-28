@@ -193,11 +193,12 @@ def open_write_nofollow(path):
             os.close(dir_fd)
             dir_fd = next_fd
         try:
-            ## 0o644 is world-READABLE by design: the results plane is root-owned and
-            ## served world-read by nginx + the pull-login user (this REPLACED the old
-            ## www-data chown that caused the LPE). The file is not world-WRITABLE, and
-            ## O_EXCL|O_NOFOLLOW refuses a planted symlink rather than writing through it.
-            fd = os.open(leaf, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=dir_fd)  # codeql[py/overly-permissive-file]
+            ## 0o644 is world-READABLE by design: the results plane is ROOT-owned
+            ## (reclaimed on publish) and served world-read by nginx + the pull-login
+            ## user. The file is not world-WRITABLE, and O_EXCL|O_NOFOLLOW refuses a
+            ## planted symlink rather than writing through it. CodeQL py/overly-permissive-
+            ## file flags the world-read bit; dismissed as by-design in code scanning.
+            fd = os.open(leaf, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=dir_fd)
         except OSError as exc:
             if exc.errno in (errno.ELOOP, errno.EEXIST):
                 raise _RefusedInput("unsafe destination '%s'" % path)
@@ -262,6 +263,14 @@ def copy_bounded(src, dst, max_bytes=MAX_SHOT_BYTES, kind="screenshot"):
         os.close(fd)
         sys.stderr.write(
             "image-test-result-emit: refusing unsafe %s destination '%s': %s\n"
+            % (kind, dst, exc))
+        return False
+    except OSError as exc:
+        ## Any other failure creating the destination (ENAMETOOLONG, ENOSPC, ...):
+        ## drop the shot, but never leak the already-open source fd.
+        os.close(fd)
+        sys.stderr.write(
+            "image-test-result-emit: cannot create %s destination '%s': %s\n"
             % (kind, dst, exc))
         return False
     copied = 0

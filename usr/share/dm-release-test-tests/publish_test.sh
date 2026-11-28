@@ -51,6 +51,17 @@ publish_test_cleanup() {
 work="$(mktemp --directory --tmpdir dm-release-test-publish.XXXXXX)"
 trap publish_test_cleanup EXIT
 
+## The publisher runs as ROOT in production and RECLAIMS the results subtree to root
+## (chown root:root -- so a lower-priv web account can never own, thus never preplant a
+## symlink into, the tree, nor tamper with published results). Tests run UNPRIVILEGED, so
+## stub chown to RECORD its args and let the publish proceed, then assert the reclaim is
+## actually issued. Regression: a prior LPE fix dropped the chown entirely, leaving stale
+## web-owned subtrees foreign-owned (a false 'root-owned' invariant) -- FAILS here (no
+## chown recorded) on that code.
+## Fresh mktemp work dir, so no stale log: the stub creates it on the first reclaim.
+chown_log="${work}/chown.log"
+chown() { printf '%s\n' "$*" >> "${chown_log}"; }
+
 shot="${work}/shot.png"
 printf '%s\n' "PNGDATA" > "${shot}"
 results_root="${work}/results"
@@ -72,6 +83,9 @@ check() {
       failures=$((failures + 1))
    fi
 }
+
+check "subtree reclaimed to root (chown -R --no-dereference root:root)" \
+   "$(grep --quiet --extended-regexp -- '--recursive --no-dereference -- root:root' "${chown_log}" && printf '%s' "true" || printf '%s' "false")"
 
 json="${outdir}/result.json"
 check "outdir created" "$([ -d "${outdir}" ] && printf '%s' "true" || printf '%s' "false")"

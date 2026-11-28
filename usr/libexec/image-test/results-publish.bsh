@@ -9,8 +9,8 @@
 ## dm-release-test). A pure library: defines functions only, no top-level
 ## strict-mode block (which would leak into the sourcing script). The caller
 ## produces a screenshot (or not) and the test verdict; this writes the JSON
-## result + screenshot into the root-owned results plane and makes the subtree
-## world-readable for nginx (ownership stays root -- see the publish function).
+## result + screenshot into the results plane, reclaims the subtree to root, and
+## makes it world-readable for nginx (never hands ownership to the web account).
 ##
 ## style-ok: no-strict -- sourced-only fragment; a top-level 'set -o errexit'/
 ## 'nounset'/'pipefail' would leak into (and could kill) the sourcing shell.
@@ -83,7 +83,7 @@ image_test_validation_token() {
 ## reported); the caller owns and cleans its own screenshot temp. The shot is stored
 ## as a step-named PNG in the run dir; the site generator produces the normalized
 ## webp the public page serves (so cwebp is not on this best-effort server path).
-## Must run as root: it writes under the web root (root-owned) and makes it a+rX.
+## Must run as root: it writes under the web root, reclaims it to root, makes it a+rX.
 image_test_results_publish() {
    local results_root name test_user mode rc shot_src
    results_root="$1"
@@ -366,17 +366,21 @@ image_test_results_publish() {
       return 3
    fi
 
-   ## Point <name>/latest at this run. The subtree stays ROOT-OWNED -- root is the only
-   ## writer; nginx and the pull login user read it via the world-readable mode set
-   ## below, never via ownership. Keeping it root-owned is load-bearing: a recursive
-   ## chown to the (unprivileged) web owner would let that actor preplant a symlink in
-   ## the tree that a LATER root publish writes through -> arbitrary root-owned write.
+   ## Point <name>/latest at this run.
    ln --symbolic --force --no-dereference -- "${ts}" "${results_root}/${name}/latest"
+   ## RECLAIM the whole subtree to root. The plane MUST be root-owned so a lower-priv web
+   ## account cannot preplant a symlink that a later root publish writes through, and so
+   ## it cannot tamper with already-published results. New subtrees are root-created, but
+   ## a subtree an OLDER build chowned to the web owner stays foreign-owned until reset --
+   ## so reclaim EVERY publish (self-healing, no separate migration). --no-dereference +
+   ## the default no-symlink-traversal make this the SAFE direction: chown the links
+   ## themselves, never follow one out of the tree to a root target.
+   chown --recursive --no-dereference -- root:root "${results_root}/${name}"  ## style-ok: lpe-home-recursive-write -- reclaims the subtree to ROOT (safe direction: never hands ownership to a lower-priv account), --no-dereference + default -P traversal chown the symlinks themselves and never follow one out of the tree
    ## World-readable: the result dir + its screenshots are served by nginx AND pulled for the
    ## static-site regenerate. The emitter runs as root under the eph account's (restrictive)
    ## umask, so a shot could land 0600 -- unreadable to the pulling login user. a+rX forces
    ## read for all + traverse on dirs, regardless of the inherited umask.
-   chmod --recursive a+rX -- "${results_root}/${name}"  ## style-ok: lpe-home-recursive-write -- the results subtree is ROOT-owned (root is the only writer; no chown to a lower-privileged owner), chmod --recursive does not dereference symlinks, and this only adds world read+traverse so nginx and the pull login user can serve/read the root-owned tree
+   chmod --recursive a+rX -- "${results_root}/${name}"  ## style-ok: lpe-home-recursive-write -- the subtree is reclaimed to ROOT just above, chmod --recursive does not dereference symlinks, and this only adds world read+traverse so nginx and the pull login user can serve/read the root-owned tree
 
    printf '%s\n' "${outdir}"
 }
