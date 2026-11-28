@@ -161,21 +161,28 @@ class TestGenerateTorrcCli(unittest.TestCase):
     def test_interior_double_space_in_bridge_line_accepted(self):
         ## Tor collapses runs of whitespace (SPLIT_IGNORE_BLANK), so a bridge
         ## line with an interior double space is a valid directive the GUI can
-        ## produce. Validation must accept it (not reject the empty split token)
-        ## and preserve it verbatim. RED before the drop-empties tokenization.
-        bridge = (
-            'Bridge obfs4  192.0.2.1:443 '
-            '00112233445566778899AABBCCDDEEFF00112233'
-        )
-        payload = _blank_payload()
-        payload['bridge_line_list'] = [bridge]
-        result = _generate(json.dumps(payload))
-        self.assertEqual(
-            result.returncode, 0,
-            f"valid double-space bridge rejected: "
-            f"{result.stdout}{result.stderr}",
-        )
-        self.assertIn(f'{bridge}\n', result.stdout)
+        ## produce. The panel must accept it and canonicalize it to single
+        ## spaces (make-sane), so that a double space AFTER 'Bridge' does not
+        ## leave token[1] empty at a downstream split -- a raw split would read
+        ## 'Unrecognized bridge type' for token[1]. Both positions canonicalize
+        ## to the same line. RED before the whitespace-collapse tokenization.
+        fp = '00112233445566778899AABBCCDDEEFF00112233'
+        canonical = f'Bridge obfs4 192.0.2.1:443 {fp}'
+        for bridge in (
+            f'Bridge  obfs4 192.0.2.1:443 {fp}',
+            f'Bridge obfs4  192.0.2.1:443 {fp}',
+        ):
+            with self.subTest(bridge=bridge):
+                payload = _blank_payload()
+                payload['bridge_line_list'] = [bridge]
+                result = _generate(json.dumps(payload))
+                self.assertEqual(
+                    result.returncode, 0,
+                    f"valid double-space bridge rejected: "
+                    f"{result.stdout}{result.stderr}",
+                )
+                ## Stored canonicalized to single spaces.
+                self.assertIn(f'{canonical}\n', result.stdout)
 
     def test_space_in_proxy_credentials_rejected(self):
         ## A space splits a single-token directive value, which Tor accepts but
