@@ -110,18 +110,31 @@ class TestTorControlDispatch(unittest.TestCase):
         ## that bail must RETURN nonzero to the caller, never 'exit' -- an exit
         ## in a sourced file terminates the sourcing shell (here, this test).
         with tempfile.TemporaryDirectory(prefix='tcp-no-helper-') as tmp:
-            ## HELPER_SCRIPTS_PATH points where no check_runtime.bsh exists, so
-            ## the script's `source ... || true` leaves was_executed undefined.
-            env = dict(os.environ)
-            env['HELPER_SCRIPTS_PATH'] = tmp
+            ## Minimal env: a polluted BASH_ENV or an exported shell function
+            ## (e.g. `source`) in an inherited environment could print the
+            ## sentinel or short-circuit the real `source`, making this pass
+            ## WITHOUT tcp-tor-control running. Pass only PATH (so bash resolves)
+            ## and HELPER_SCRIPTS_PATH pointing where no check_runtime.bsh exists,
+            ## so the script's `source ... || true` leaves was_executed undefined.
+            env = {
+                'PATH': os.environ.get('PATH', ''),
+                'HELPER_SCRIPTS_PATH': tmp,
+            }
             program = (
                 f'source {shlex.quote(str(_SCRIPT))}; '
                 f'echo "ALIVE src_rc=$?"'
             )
             proc = subprocess.run(
-                ['bash', '-c', program, 'bash'],
+                ['bash', '--noprofile', '--norc', '-c', program, 'bash'],
                 capture_output=True, text=True, env=env, timeout=30, check=False,
             )
+        ## The REAL script ran and reached its bail -- its own error on stderr
+        ## proves it, so a vacuous pass (env echoing the sentinel without the
+        ## script running) is ruled out.
+        self.assertIn(
+            'cannot source check_runtime.bsh', proc.stderr,
+            f"tcp-tor-control bail did not run: {proc.stdout}{proc.stderr}",
+        )
         ## Shell survived the failed source: the sentinel after it still ran.
         self.assertIn(
             'ALIVE', proc.stdout,

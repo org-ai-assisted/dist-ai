@@ -41,6 +41,22 @@ for _needed in (_SCRIPT, _GENERATOR):
         )
 
 
+def _helper_scripts_root() -> Path:
+    ## tcp-write-torrc sources check_runtime.bsh (the was_executed provider) and
+    ## lockfile.sh from helper-scripts. Prefer the wired env (the runner / CI
+    ## sets it), else a sibling checkout.
+    env_path = os.environ.get('HELPER_SCRIPTS_PATH', '').strip()
+    if env_path:
+        return Path(env_path)
+    sibling = _repo().parent / 'helper-scripts'
+    if (sibling / 'usr/libexec/helper-scripts/check_runtime.bsh').is_file():
+        return sibling
+    raise SystemExit(
+        "check_runtime.bsh not found; set HELPER_SCRIPTS_PATH or place a "
+        "helper-scripts checkout beside the tor-control-panel checkout"
+    )
+
+
 _VALID_PAYLOAD = (
     '{"network_enabled":true,"bridge_line_list":[],"proxy_type":"SOCKS5",'
     '"proxy_host":"10.0.0.9","proxy_port":1080,"proxy_username":"alice",'
@@ -132,6 +148,82 @@ class TestWriteTorrcInstall(unittest.TestCase):
                 proc.returncode, 0, "malicious Unicode torrc was installed"
             )
             self.assertFalse(torrc.exists())
+
+    def test_source_without_check_runtime_bsh_does_not_kill_caller(self):
+        ## tcp-write-torrc is source-able (this suite sources it). If
+        ## check_runtime.bsh cannot be sourced, the bail must RETURN nonzero,
+        ## never 'exit' -- an exit in a sourced file kills the sourcing shell.
+        with tempfile.TemporaryDirectory(prefix='tcp-wt-no-helper-') as tmp:
+            ## Minimal env (no BASH_ENV / exported functions can fake a pass);
+            ## HELPER_SCRIPTS_PATH points where no check_runtime.bsh exists.
+            env = {
+                'PATH': os.environ.get('PATH', ''),
+                'HELPER_SCRIPTS_PATH': tmp,
+            }
+            program = (
+                f'source {shlex.quote(str(_SCRIPT))}; '
+                f'echo "ALIVE src_rc=$?"'
+            )
+            proc = subprocess.run(
+                ['bash', '--noprofile', '--norc', '-c', program, 'bash'],
+                capture_output=True, text=True, env=env, timeout=30, check=False,
+            )
+        ## The REAL script ran and reached its bail (its own stderr error proves
+        ## it), then returned without killing the sourcing shell.
+        self.assertIn(
+            'cannot source check_runtime.bsh', proc.stderr,
+            f"tcp-write-torrc bail did not run: {proc.stdout}{proc.stderr}",
+        )
+        self.assertIn(
+            'ALIVE', proc.stdout,
+            f"sourcing killed the caller shell: {proc.stdout}{proc.stderr}",
+        )
+        self.assertNotIn(
+            'src_rc=0', proc.stdout,
+            f"missing check_runtime.bsh reported success: {proc.stdout}",
+        )
+
+    def test_missing_lockfile_aborts_before_running_unlocked(self):
+        ## The lock (lockfile.sh re-execs under flock) is sourced in the
+        ## executed-only block, and errexit lives inside main(), so without
+        ## `|| exit 1` a missing lockfile.sh would fall through to main() and
+        ## write the shared FIFO + temp files UNLOCKED. Executing with
+        ## check_runtime.bsh present but lockfile.sh absent must abort BEFORE
+        ## main() runs.
+        real_check_runtime = (
+            _helper_scripts_root()
+            / 'usr/libexec/helper-scripts/check_runtime.bsh'
+        )
+        if not real_check_runtime.is_file():
+            raise SystemExit(f"check_runtime.bsh not found: {real_check_runtime}")
+        with tempfile.TemporaryDirectory(prefix='tcp-no-lock-') as tmp:
+            ## A helper dir with the REAL check_runtime.bsh (symlink, not a copy)
+            ## so was_executed is defined and the auto-run block is entered, but
+            ## NO lockfile.sh.
+            helper_dir = Path(tmp) / 'usr/libexec/helper-scripts'
+            helper_dir.mkdir(parents=True)
+            (helper_dir / 'check_runtime.bsh').symlink_to(real_check_runtime)
+            env = {
+                'PATH': os.environ.get('PATH', ''),
+                'HELPER_SCRIPTS_PATH': tmp,
+            }
+            ## PRIVLEAP_CALLER_UID is intentionally unset: if the bail is
+            ## dropped, main() reaches its 'Cannot get client UID!' check -- the
+            ## tell that it fell through unlocked. The fixed script exits at the
+            ## lockfile source, before main(), so that message never appears.
+            proc = subprocess.run(
+                ['bash', '--noprofile', '--norc', str(_SCRIPT)],
+                capture_output=True, text=True, env=env, timeout=30, check=False,
+            )
+        self.assertNotEqual(
+            proc.returncode, 0,
+            f"writer did not abort on missing lockfile: "
+            f"{proc.stdout}{proc.stderr}",
+        )
+        self.assertNotIn(
+            'Cannot get client UID', proc.stderr,
+            f"main() ran despite missing lock (fell through): {proc.stderr}",
+        )
 
 
 if __name__ == '__main__':

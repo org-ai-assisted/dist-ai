@@ -138,6 +138,25 @@ class TestGenerateTorrcCli(unittest.TestCase):
         )
         self.assertNotIn('/tmp/evil', result.stdout)
 
+    def test_empty_token_in_bridge_line_rejected(self):
+        ## split(" ") counts empty tokens, so a trailing or interior double
+        ## space passes the token-count check yet serializes to a malformed
+        ## bridge: 'Bridge obfs4 ' strips to the addressless 'Bridge obfs4', and
+        ## a double space writes a bridge with an empty field. Reject any empty
+        ## token at the payload boundary.
+        for bad in (
+            'Bridge obfs4 ',
+            'Bridge obfs4  1.2.3.4:443 FINGERPRINT',
+        ):
+            with self.subTest(value=bad):
+                payload = _blank_payload()
+                payload['bridge_line_list'] = [bad]
+                result = _generate(json.dumps(payload))
+                self.assertNotEqual(
+                    result.returncode, 0,
+                    f"bridge line {bad!r} accepted (empty token)",
+                )
+
     def test_space_in_proxy_credentials_rejected(self):
         ## A space splits a single-token directive value, which Tor accepts but
         ## the panel's reader cannot parse back -- refuse it at the write
