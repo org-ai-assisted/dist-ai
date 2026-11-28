@@ -1067,6 +1067,13 @@ expect_rule "R-010" "${sixplus_enable_lcall}"                    "absent"
 ## raw-match fix spared this real accident; the source co-presence check catches it.)
 sixplus_enable_nosrc=$'set -o errexit\nset -o nounset\nset -o pipefail\nset -o errtrace\nshopt -s inherit_errexit\nshopt -s shift_verbose\nenable_lc_all_c'
 expect_rule "R-010" "${sixplus_enable_nosrc}"                    "present"
+## The co-presence check matches the SOURCED FILE, not the helper name anywhere on a
+## source line: sourcing an unrelated file with the name only in a trailing comment
+## does NOT credit the call. Six lines + 'enable_lc_all_c' + a decoy
+## 'source /dev/null # manage_lc_all_c.bsh' => still 6/7, FLAGGED. (A looser regex
+## credited this; the first-token match rejects it.)
+sixplus_enable_fakesrc=$'source /dev/null # manage_lc_all_c.bsh\nset -o errexit\nset -o nounset\nset -o pipefail\nset -o errtrace\nshopt -s inherit_errexit\nshopt -s shift_verbose\nenable_lc_all_c'
+expect_rule "R-010" "${sixplus_enable_fakesrc}"                 "present"
 ## INDENTED 'enable_lc_all_c' does NOT satisfy the COLUMN-ZERO header count (it is
 ## not a top-level directive, same as any indented strict line) -- six column-0
 ## lines + an indented 'enable_lc_all_c' is still 6/7, FLAGGED. Locks the

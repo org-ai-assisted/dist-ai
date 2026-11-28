@@ -2363,11 +2363,15 @@ _INDENTED_ENABLE_LC_ALL = re.compile(r'^[ \t]+enable_lc_all_c[ \t]*$',
 ## the call is the sole directive whose presence does not imply its own effect
 ## (the six set/shopt builtins and the literal 'export LC_ALL=C' are self-contained;
 ## an UNSOURCED enable_lc_all_c is 'command not found', LC_ALL left unpinned). So
-## the credit below requires a real 'source'/'.' of manage_lc_all_c.bsh to co-occur
-## -- matches 'source "${X:-}"/.../manage_lc_all_c.bsh' and '. x/manage_lc_all_c.bsh',
-## NOT the '# shellcheck source=' comment (no space after 'source', line starts '#').
+## the credit below requires manage_lc_all_c.bsh to be the FILE actually sourced:
+## the first token after 'source'/'.' ENDS in that name (then a token boundary --
+## whitespace, EOL, quote or a shell operator). This rejects the name appearing as
+## a later argument ('source other.sh manage_lc_all_c.bsh'), in a trailing comment
+## ('source /dev/null # manage_lc_all_c.bsh'), as a filename PREFIX
+## ('...manage_lc_all_c.bsh.bak'), and the '# shellcheck source=' directive line.
 _SOURCES_MANAGE_LC_ALL = re.compile(
-    r'^[ \t]*(?:source|\.)[ \t]+[^\n]*manage_lc_all_c\.bsh\b', re.MULTILINE)
+    r'^[ \t]*(?:source|\.)[ \t]+\S*manage_lc_all_c\.bsh["\']?(?=[ \t;|&#)]|$)',
+    re.MULTILINE)
 ## A source-able guarded script keeps its strict block inside main() (so sourcing
 ## does not leak it); top-level errexit must then come from the '#!/bin/bash -e'
 ## shebang -- the sourceable skill's canonical skeleton. _SHEBANG_BASH_FLAG captures a
