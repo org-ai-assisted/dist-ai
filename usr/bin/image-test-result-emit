@@ -578,10 +578,12 @@ def main(argv):
 
     payload = model.dumps(result)
     tmp = args.dest + ".tmp"
-    ## No-follow create: a preplanted '<dest>.tmp' symlink would otherwise make root
-    ## write the result payload THROUGH it to an arbitrary root-owned file. os.replace
-    ## renames the link itself (never writes through), so the leaf swap stays safe. A
-    ## refusal fails the emit (-> the publisher records NO-DATA), never a write-through.
+    ## No-follow create: a preplanted '<dest>.tmp' symlink would otherwise make root write
+    ## the payload THROUGH it; O_EXCL|O_NOFOLLOW refuses that (-> emit fails, NO-DATA). The
+    ## tmp->dest os.replace is safe from a swap-before-rename race ONLY because the run dir
+    ## is root-owned: the publisher reclaims the whole lane to root BEFORE invoking the
+    ## emitter, so no lower-priv actor can unlink/swap the tmp entry. A caller invoking the
+    ## emitter directly must likewise ensure the dest dir is not writable by a lesser user.
     try:
         with os.fdopen(open_write_nofollow(tmp), "w", encoding="ascii") as handle:
             handle.write(payload)

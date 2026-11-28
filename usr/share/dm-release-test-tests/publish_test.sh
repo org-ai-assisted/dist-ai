@@ -58,9 +58,26 @@ trap publish_test_cleanup EXIT
 ## actually issued. Regression: a prior LPE fix dropped the chown entirely, leaving stale
 ## web-owned subtrees foreign-owned (a false 'root-owned' invariant) -- FAILS here (no
 ## chown recorded) on that code.
-## Fresh mktemp work dir, so no stale log: the stub creates it on the first reclaim.
+## Fresh mktemp work dir, so no stale logs. Two regression probes recorded here:
+##   - the reclaim chown is ISSUED (a prior fix dropped it entirely), and
+##   - it runs BEFORE the emitter writes. grok 2/3: a legacy web-owned lane dir can race
+##     the emitter's os.replace if the reclaim is only at the END of publish, so the
+##     reclaim MUST come first. Stub chown to record to an ordered log, wrap the emitter
+##     (via IMAGE_TEST_RESULT_EMIT) to record 'EMIT' into the same log, then assert the
+##     reclaim precedes the first emit.
 chown_log="${work}/chown.log"
-chown() { printf '%s\n' "$*" >> "${chown_log}"; }
+order_log="${work}/order.log"
+chown() { printf '%s\n' "$*" >> "${chown_log}"; printf '%s\n' "CHOWN $*" >> "${order_log}"; }
+real_emit="${test_dir}/../../bin/image-test-result-emit"
+[ -x "${real_emit}" ] || real_emit='/usr/bin/image-test-result-emit'
+emit_wrap="${work}/emit-wrap.sh"
+cat > "${emit_wrap}" <<EOF
+#!/bin/bash
+printf '%s\n' EMIT >> "${order_log}"
+exec "${real_emit}" "\$@"
+EOF
+chmod +x "${emit_wrap}"
+export IMAGE_TEST_RESULT_EMIT="${emit_wrap}"
 
 shot="${work}/shot.png"
 printf '%s\n' "PNGDATA" > "${shot}"
@@ -86,6 +103,8 @@ check() {
 
 check "subtree reclaimed to root (chown -R --no-dereference root:root)" \
    "$(grep --quiet --extended-regexp -- '--recursive --no-dereference -- root:root' "${chown_log}" && printf '%s' "true" || printf '%s' "false")"
+check "lane reclaimed to root BEFORE the emitter writes (grok 2/3 race)" \
+   "$(awk '/^CHOWN .*root:root/{seen=1} /^EMIT/{print (seen?"true":"false"); exit}' "${order_log}")"
 
 json="${outdir}/result.json"
 check "outdir created" "$([ -d "${outdir}" ] && printf '%s' "true" || printf '%s' "false")"

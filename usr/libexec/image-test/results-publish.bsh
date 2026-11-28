@@ -205,6 +205,16 @@ image_test_results_publish() {
    local ts outdir emit
    local -a shot_emit=()
    ts="$(date -u +%Y%m%dT%H%M%SZ)"
+   ## RECLAIM the lane dir to root BEFORE creating the run dir or writing into it. A
+   ## lower-priv web owner of a LEGACY (pre-fix) lane dir could otherwise pre-create the
+   ## timestamp dir, swap result.json for a symlink, or race the emitter's os.replace --
+   ## all while it still owns the dir. Reclaiming only at the END is too late: the forge
+   ## has already happened (and chowning the resulting symlink to root does not change
+   ## where it points). Reclaiming FIRST means every file below is root-created, so no
+   ## lower-priv actor can write the run dir at all. Safe direction + --no-dereference:
+   ## chown the links themselves, never follow one out of the tree to a root target.
+   mkdir --parents -- "${results_root}/${name}"
+   chown --recursive --no-dereference -- root:root "${results_root}/${name}"  ## style-ok: lpe-home-recursive-write -- reclaims the lane to ROOT before any write (safe direction, never hands ownership to a lower-priv account); --no-dereference + default -P traversal chown the symlinks themselves and never follow one out of the tree
    outdir="${results_root}/${name}/${ts}"
    mkdir --parents -- "${outdir}"
 
@@ -366,21 +376,14 @@ image_test_results_publish() {
       return 3
    fi
 
-   ## Point <name>/latest at this run.
+   ## Point <name>/latest at this run (the lane was reclaimed to root above, so this
+   ## symlink + every file below it is root-owned; no lower-priv actor can retarget it).
    ln --symbolic --force --no-dereference -- "${ts}" "${results_root}/${name}/latest"
-   ## RECLAIM the whole subtree to root. The plane MUST be root-owned so a lower-priv web
-   ## account cannot preplant a symlink that a later root publish writes through, and so
-   ## it cannot tamper with already-published results. New subtrees are root-created, but
-   ## a subtree an OLDER build chowned to the web owner stays foreign-owned until reset --
-   ## so reclaim EVERY publish (self-healing, no separate migration). --no-dereference +
-   ## the default no-symlink-traversal make this the SAFE direction: chown the links
-   ## themselves, never follow one out of the tree to a root target.
-   chown --recursive --no-dereference -- root:root "${results_root}/${name}"  ## style-ok: lpe-home-recursive-write -- reclaims the subtree to ROOT (safe direction: never hands ownership to a lower-priv account), --no-dereference + default -P traversal chown the symlinks themselves and never follow one out of the tree
    ## World-readable: the result dir + its screenshots are served by nginx AND pulled for the
    ## static-site regenerate. The emitter runs as root under the eph account's (restrictive)
    ## umask, so a shot could land 0600 -- unreadable to the pulling login user. a+rX forces
    ## read for all + traverse on dirs, regardless of the inherited umask.
-   chmod --recursive a+rX -- "${results_root}/${name}"  ## style-ok: lpe-home-recursive-write -- the subtree is reclaimed to ROOT just above, chmod --recursive does not dereference symlinks, and this only adds world read+traverse so nginx and the pull login user can serve/read the root-owned tree
+   chmod --recursive a+rX -- "${results_root}/${name}"  ## style-ok: lpe-home-recursive-write -- the lane is reclaimed to ROOT at the start of publish (so the whole tree is root-owned), chmod --recursive does not dereference symlinks, and this only adds world read+traverse so nginx and the pull login user can serve/read the root-owned tree
 
    printf '%s\n' "${outdir}"
 }
