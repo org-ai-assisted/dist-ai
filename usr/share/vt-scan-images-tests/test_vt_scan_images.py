@@ -130,11 +130,21 @@ def run() -> int:
         (tree / ".git" / "obj.png").write_bytes(b"\x89PNGgit")
         outside = Path(d) / "outside.png"; outside.write_bytes(b"\x89PNGout")
         os.symlink(outside, tree / "leak.png")
+        # Symlinked ANCESTOR dir pointing OUTSIDE the tree: a real media file under it is NOT itself
+        # a symlink, so a leaf-only is_symlink() guard would miss it IF the walker descended the
+        # symlinked dir. This guards that egress boundary. NOTE: it is NOT a reproduced-escape canary
+        # -- CPython rglob did not descend dir-symlinks on 3.10-3.13 either (old == new there), so this
+        # asserts os.walk(followlinks=False)'s documented guarantee holds against future pathlib drift.
+        outside_dir = Path(d) / "outside_dir"; outside_dir.mkdir()
+        (outside_dir / "escaped.png").write_bytes(b"\x89PNGesc")
+        os.symlink(outside_dir, tree / "linkdir", target_is_directory=True)
 
         # (a) enumeration
         media = {p.name for p in vtlane._iter_media([tree])}
         ck(media == {"Logo.png", "Icon.svg", "Shot.jpg"},
            f"_iter_media yields only media files, skips .mw/.txt/.git/symlink: {sorted(media)}")
+        ck("escaped.png" not in media,
+           "symlinked-ANCESTOR-dir escape: out-of-tree file never enumerated (dev1887)")
 
         # (b,c,h) report-only tally: malicious -> exit 1 + FLAGGED; unknown not clean; state written
         _seed(_sha(png), "malicious")

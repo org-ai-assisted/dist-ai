@@ -98,15 +98,25 @@ _HEADROOM = int(os.environ.get("VT_SCAN_HEADROOM") or 50)
 
 def _iter_media(trees: list[Path]):
     """Yield every media file (by extension, case-insensitive) under each tree, skipping .git and
-    symlinks (a symlink's target may be bytes outside the tree -- never hash/submit those)."""
+    symlinks (a symlink's target may be bytes outside the tree -- never hash/submit those).
+
+    os.walk(followlinks=False) never DESCENDS a symlinked directory -- a DOCUMENTED guarantee on
+    every interpreter -- and never recurses a dir-symlink LOOP. The leaf-only `is_symlink()` guard
+    alone would miss a real file reached THROUGH an out-of-tree symlinked ANCESTOR dir (the file
+    itself is not a symlink); CPython rglob did not descend dir-symlinks on the versions tested
+    (3.10-3.13), but that is pathlib-internal behavior, not a contract. os.walk makes this egress
+    boundary (no out-of-tree bytes hashed or uploaded) explicit rather than resting on that."""
     for root in trees:
         if not root.is_dir():
             continue
-        for p in sorted(root.rglob("*")):
-            if ".git" in p.parts or p.is_symlink() or not p.is_file():
-                continue
-            if p.suffix.lower() in _MEDIA_EXTS:
-                yield p
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            dirnames[:] = sorted(d for d in dirnames if d != ".git")
+            for name in sorted(filenames):
+                p = Path(dirpath) / name
+                if p.is_symlink() or not p.is_file():
+                    continue
+                if p.suffix.lower() in _MEDIA_EXTS:
+                    yield p
 
 
 def _sha256(p: Path) -> str:
