@@ -112,6 +112,16 @@ _MAX_TRIES = _env_int("VT_SCAN_MAX_TRIES", 6)
 _HEADROOM = _env_int("VT_SCAN_HEADROOM", 50)
 
 
+def _walk_onerror(exc: OSError) -> None:
+    ## Fail-closed, matching the unreadable-FILE posture below: an unlistable or
+    ## unreadable DIRECTORY (os.scandir/os.listdir failing mid-walk) must crash into
+    ## the top-level exit-70 path, NEVER be silently skipped. os.walk's default
+    ## onerror swallows the error, which would DROP every media file under that dir
+    ## from the tally and report a false 'clean' (exit 0) -- the exact silent miss
+    ## the exit-70 design forbids.
+    raise exc
+
+
 def _iter_media(trees: list[Path]):
     """Yield every media file (by extension, case-insensitive) under each tree, skipping .git and
     symlinks (a symlink's target may be bytes outside the tree -- never hash/submit those).
@@ -138,16 +148,23 @@ def _iter_media(trees: list[Path]):
         if not root.is_dir():
             continue
         root_resolved = root.resolve()
-        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        for dirpath, dirnames, filenames in os.walk(
+                root, followlinks=False, onerror=_walk_onerror):
             dirnames[:] = sorted(d for d in dirnames if d != ".git")
             for name in sorted(filenames):
                 p = Path(dirpath) / name
                 if p.is_symlink() or not p.is_file():
                     continue
+                ## resolve() fails loud (OSError -> exit 70): a path we cannot
+                ## resolve is dropped from the tally otherwise -- the same silent
+                ## miss _walk_onerror closes. Only the egress check below is a
+                ## deliberate SKIP.
+                resolved = p.resolve()
                 try:
-                    resolved = p.resolve()
                     resolved.relative_to(root_resolved)
-                except (ValueError, OSError):
+                except ValueError:
+                    ## resolved path escapes the tree (symlinked ancestor/target):
+                    ## a deliberate egress exclusion, not an error.
                     continue
                 if ".git" in Path(os.path.normpath(p)).parts or ".git" in resolved.parts:
                     continue

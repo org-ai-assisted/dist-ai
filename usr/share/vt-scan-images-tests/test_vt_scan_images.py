@@ -456,6 +456,26 @@ def run() -> int:
                f"root reads the 000 file; non-malware fixture completes clean, exit 0 (got {r.returncode})")
         os.chmod(bad, 0o600)                          # owner-readable is all cleanup needs (CodeQL)
 
+    # (p2) an unlistable DIRECTORY must also fail closed to exit 70, never a silent false-clean.
+    # os.walk's default onerror would swallow the scandir error, skip the dir, and (with the media
+    # only inside it) report exit 2 "no media" -- dropping those files unseen. _walk_onerror re-raises
+    # so an unreadable dir crashes into the same exit-70 path as an unreadable file.
+    with tempfile.TemporaryDirectory() as d:
+        tree = Path(d) / "c10b"; tree.mkdir()
+        sub = tree / "locked"; sub.mkdir()
+        (sub / "hidden.png").write_bytes(b"\x89PNGok")
+        os.chmod(sub, 0o000)
+        try:
+            r = _run_tool([str(tree), "--report-only"])
+            if os.geteuid() != 0:
+                ck(r.returncode == 70,
+                   f"unlistable dir -> internal exit 70 (fail-closed), not a silent skip (got {r.returncode})")
+            else:                                     # root bypasses DAC: the 000 dir lists fine
+                ck(r.returncode == 0,                 # no seeded verdict -> pending -> not a finding
+                   f"root lists the 000 dir; non-malware fixture completes clean, exit 0 (got {r.returncode})")
+        finally:
+            os.chmod(sub, 0o700)                       # restore so TemporaryDirectory cleanup works
+
     # (setup errors)
     with tempfile.TemporaryDirectory() as d:
         empty = Path(d) / "empty"; empty.mkdir()
