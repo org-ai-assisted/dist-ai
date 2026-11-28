@@ -33,6 +33,11 @@ import sys
 import tempfile
 from typing import Any, NoReturn
 
+## Make the sibling serialdrive module importable whether run via the shebang
+## (sys.path[0] is this dir) or loaded under a synthetic name by the test suite.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import serialdrive  # noqa: E402  (after the sys.path shim above)
+
 PASS = 0
 FAIL = 5
 SETUP = 2
@@ -592,67 +597,23 @@ def run_checks(child, args, log):
     code from a unique sentinel. Commands run as root by default, or as --login-user
     via a NON-interactive 'su -' (never the user's interactive shell).
     """
-    import re
     import shlex
-    import time
-    import pexpect  # noqa: E402  (lazy so --help works without it)
 
-    accum = [""]
-
-    ## Single overall deadline so --timeout bounds the WHOLE conversation, not
-    ## each phase independently (a short --timeout must not still run ~10 min
-    ## through the 60-iteration probe plus a full per-phase wait each).
-    overall_deadline = time.time() + args.timeout
-
-    def wait_for(needle, timeout, regex=False):
-        """Read until 'needle' appears in the accumulated output, or the phase
-        timeout or the overall deadline, whichever is first. Returns the re.Match
-        (regex) / True (substring) / None on timeout|EOF."""
-        deadline = min(time.time() + timeout, overall_deadline)
-        pattern = re.compile(needle) if regex else None
-        while time.time() < deadline:
-            try:
-                accum[0] += child.read_nonblocking(size=4096, timeout=1)
-            except pexpect.TIMEOUT:
-                ## Expected on every quiet second: this is a poll loop, and the
-                ## 1s read timeout is how it yields. The real deadline is the
-                ## while condition above, so keep reading.
-                pass
-            except pexpect.EOF:
-                return None
-            if regex:
-                assert pattern is not None
-                match = pattern.search(accum[0])
-                if match:
-                    return match
-            elif needle in accum[0]:
-                return True
-        return None
+    ## The backend-neutral serial drive (pexpect spawn/read loop + sentinel rc) lives in
+    ## serialdrive; this function keeps only the check plan + verdict. child is the
+    ## already-spawned pexpect child (qemu stdio or the vbox UART fdspawn).
+    session = serialdrive.SerialSession(child, args.timeout, log=log)
 
     ## 1) Wait for the login-free root shell. systemd's debug-shell binds it to the
-    ##    console mid-boot; probe with a split-token printf (only the shell's real
-    ##    OUTPUT of the joined token matches, not the command echo) until it answers.
-    token = "DMRDY%d" % os.getpid()
-    needle = "DM<>%s<>" % token
-    shell_live = False
-    for _ in range(60):
-        if time.time() >= overall_deadline:
-            break
-        child.sendline("printf 'DM<>%%s<>\\n' %s" % token)
-        if wait_for(needle, 10):
-            shell_live = True
-            break
-    if not shell_live:
-        log("dm-smbios-reader-image-test: " + no_root_shell_diagnostic(accum[0]))
+    ##    console mid-boot; the session probes with a split-token printf until it answers.
+    if not session.establish_root_shell():
+        log("dm-smbios-reader-image-test: " + no_root_shell_diagnostic(session.transcript))
         return FAIL
 
     ## 2) Boot barrier: wait until the system finishes coming up so checks see a
-    ##    complete environment. is-system-running --wait blocks until
-    ##    running/degraded; its status is not the verdict, just the barrier.
-    boot_done = "DMBOOT%d" % os.getpid()
-    child.sendline("systemctl is-system-running --wait >/dev/null 2>&1; printf '%s\\n'"
-                   % boot_done)
-    wait_for(boot_done, args.timeout)
+    ##    complete environment. is-system-running --wait blocks until running/degraded;
+    ##    its status is not the verdict, just the barrier.
+    session.wait_system_running(args.timeout)
 
     ## The ordered checks to run (pure; see build_check_plan). Each entry is
     ## (command, force_root, want_rc, num): systemcheck + the CLI-login check run as
@@ -662,12 +623,9 @@ def run_checks(child, args, log):
     ## check, or None for a boot-integrity guard / the diagnostic.
     plan = build_check_plan(args)
 
-    ## 3) Run each check; read its exit code from a unique sentinel (the echoed
-    ##    command carries a literal '%s', so only the real output matches). Root by
-    ##    default; --login-user (!= root) runs the command as that user via a
-    ##    non-interactive 'su -', never touching the user's interactive shell.
-    sentinel = "DMRC%d" % os.getpid()
-    rc_re = r"%s:(-?\d+):%s" % (sentinel, sentinel)
+    ## 3) Run each check; the session reads its authoritative exit code from a unique
+    ##    sentinel. Root by default; --login-user (!= root) runs the command as that user
+    ##    via a non-interactive 'su -', never touching the user's interactive shell.
     overall = PASS
     ## num -> PASS(True)/FAIL(False), for the release-critical summary.
     results = {}
@@ -688,25 +646,17 @@ def run_checks(child, args, log):
                                          shlex.quote(command))
         else:
             payload = command
-        ## Run the payload in a SUBSHELL so a command that ends with 'exit N' (the
-        ## hardening + firmware/role boot-integrity sentinels do, to fail fast on a
-        ## mismatch) exits the subshell, not this debug-shell -- otherwise the shell
-        ## dies before the sentinel printf runs, and run_checks stalls until the
-        ## timeout instead of reading the rc. The '$?' the printf reports is the
-        ## subshell's exit code.
-        child.sendline("( %s ); printf '%s:%%s:%s\\n' \"$?\""
-                       % (payload, sentinel, sentinel))
-        match = wait_for(rc_re, args.timeout, regex=True)
-        if match is None:
+        ## exec_line runs the payload in a subshell and reads its authoritative rc from a
+        ## unique sentinel (so a payload ending in 'exit N' exits the subshell, not this
+        ## debug-shell, before the rc is read). None = the command timed out / guest died.
+        rc, _output = session.exec_line(payload, args.timeout)
+        if rc is None:
             log("dm-smbios-reader-image-test: command timed out or guest died: %s" % command)
             if num is not None:
                 results[num] = False
             overall = FAIL
             ## Stop driving a dead/stuck guest; still print the summary below.
             break
-        rc = int(match.group(1))
-        ## Drop consumed output so the next command's sentinel is unambiguous.
-        accum[0] = accum[0][match.end():]
         ## want_rc is the exact exit code this command must return, or None to
         ## EXEMPT it from the verdict. The diagnostic (None) always exits 0 and only
         ## dumps failed-unit status into the log, so its rc must never flip the

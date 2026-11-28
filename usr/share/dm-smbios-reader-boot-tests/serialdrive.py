@@ -1,0 +1,203 @@
+#!/usr/bin/python3 -Bsu
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+"""Backend-neutral serial-console drive for a login-free ROOT shell guest.
+
+Shared by dm-smbios-reader-image-test (qemu/vbox boot-and-check) and kvm-exec-local
+(virsh ttyconsole), so the proven pexpect machinery lives in ONE place:
+- match on our OWN accumulated buffer (read_nonblocking, not pexpect.expect, which is
+  unreliable on a noisy console),
+- read each command's AUTHORITATIVE exit code from a unique per-process sentinel,
+- pace input past the guest line editor, decode leniently (the console emits non-UTF-8
+  framing noise and read_nonblocking chops multi-byte chars at the byte boundary).
+
+No qemu/vbox/virsh specifics leak in: the CALLER builds the pexpect child (spawn for a
+process, fdspawn for a socket/PTY) and owns the logfile decision. Role switching is a
+pluggable wrapper so each caller keeps its own policy (su - here, runuser for kvm).
+"""
+
+import os
+import re
+import shlex
+import time
+
+## The shared pexpect option tuple (identical across every backend).
+SPAWN_ENCODING = "utf-8"
+## read_nonblocking chops the stream at a byte count, so a multi-byte char straddling the
+## boundary (or outright non-UTF-8 framing noise) is routine; strict decoding would raise
+## inside read_until() and escape as a traceback.
+SPAWN_CODEC_ERRORS = "replace"
+## Pace input: the guest line editor mangles rapidly-sent lines; a small pre-send delay
+## lets each line run before the next.
+DELAYBEFORESEND = 0.4
+
+
+def su_role_wrapper(role, command):
+    """Non-interactive 'su -' role switch (the dm-smbios-reader-image-test policy).
+
+    shlex.quote leaves a bare '-x' unquoted, so 'su - -x -c CMD' would parse -x as an su
+    OPTION and silently run the command as ROOT. Reject a role beginning with '-':
+    fail-closed on a malformed name rather than hand it to su.
+    """
+    if role.startswith("-"):
+        raise ValueError(
+            "refusing role %r: a leading '-' would be parsed as an su option" % role)
+    return "su - %s -c %s" % (shlex.quote(role), shlex.quote(command))
+
+
+def runuser_role_wrapper(role, command):
+    """runuser role switch (the kvm-exec-local policy): run the command under a login
+    shell as <role> from the root serial shell. shlex.quote guards the role and the
+    command; '--' ends runuser's option parsing so a crafted role cannot inject one."""
+    return "runuser -u %s -- bash -lc %s" % (shlex.quote(role), shlex.quote(command))
+
+
+class SerialSession:
+    """Drive a login-free ROOT serial shell already bound to the console.
+
+    The caller passes an ALREADY-CONSTRUCTED pexpect child (so no backend knowledge
+    enters here) or uses from_argv/from_fd, which centralize the shared option tuple.
+    One overall deadline bounds the WHOLE conversation (set at construction), so a short
+    timeout cannot still run minutes through the probe plus a full per-command wait each.
+    """
+
+    def __init__(self, child, timeout, role_wrapper=su_role_wrapper, log=None):
+        self._child = child
+        self._timeout = timeout
+        self._role_wrapper = role_wrapper
+        self._log = log if log is not None else (lambda _message: None)
+        self._accum = [""]
+        self._overall_deadline = time.time() + timeout
+        ## Tokens are per-PROCESS: the host side and (for a fake child) the test share one
+        ## PID, so the sentinel the guest echoes is the one this side greps for.
+        self._pid = os.getpid()
+
+    @classmethod
+    def from_argv(cls, argv, timeout, role_wrapper=su_role_wrapper, log=None):
+        """Spawn a process (qemu, etc.) and drive its stdio. The caller owns any logfile
+        on the spawned process (a chardef logfile= for a lossless copy); do NOT also set
+        a pexpect logfile_read here -- two writers would race."""
+        import pexpect
+        child = pexpect.spawn(
+            argv[0], argv[1:], timeout=timeout,
+            encoding=SPAWN_ENCODING, codec_errors=SPAWN_CODEC_ERRORS)
+        child.delaybeforesend = DELAYBEFORESEND
+        return cls(child, timeout, role_wrapper, log)
+
+    @classmethod
+    def from_fd(cls, fd, timeout, logfile=None, role_wrapper=su_role_wrapper, log=None):
+        """Drive an already-open fd/socket/PTY (a UART UNIX socket, a virsh ttyconsole
+        PTY). A socket backpressures the UART rather than dropping bytes, so the lossy-pty
+        concern does not apply and the Python side MAY own a logfile_read copy."""
+        import pexpect.fdpexpect
+        child = pexpect.fdpexpect.fdspawn(
+            fd, timeout=timeout,
+            encoding=SPAWN_ENCODING, codec_errors=SPAWN_CODEC_ERRORS)
+        child.delaybeforesend = DELAYBEFORESEND
+        if logfile is not None:
+            child.logfile_read = logfile
+        return cls(child, timeout, role_wrapper, log)
+
+    @property
+    def child(self):
+        """The underlying pexpect child (for teardown: child.close(force=True))."""
+        return self._child
+
+    @property
+    def transcript(self):
+        """Everything read so far and not yet consumed by a sentinel match -- for a
+        caller's no-root-shell / failure diagnostic."""
+        return self._accum[0]
+
+    def read_until(self, needle, timeout, regex=False):
+        """Read until 'needle' appears in the accumulated output, or the phase timeout or
+        the overall deadline, whichever is first. Returns the re.Match (regex) / True
+        (substring) / None on timeout|EOF."""
+        import pexpect
+        deadline = min(time.time() + timeout, self._overall_deadline)
+        pattern = re.compile(needle) if regex else None
+        while time.time() < deadline:
+            try:
+                self._accum[0] += self._child.read_nonblocking(size=4096, timeout=1)
+            except pexpect.TIMEOUT:
+                ## Expected on every quiet second: this is a poll loop, and the 1s read
+                ## timeout is how it yields. The real deadline is the while condition.
+                pass
+            except pexpect.EOF:
+                return None
+            if regex:
+                assert pattern is not None
+                match = pattern.search(self._accum[0])
+                if match:
+                    return match
+            elif needle in self._accum[0]:
+                return True
+        return None
+
+    def send_line(self, line):
+        self._child.sendline(line)
+
+    def establish_root_shell(self, rounds=60, probe_timeout=10):
+        """Wait for the login-free root shell. systemd's debug-shell binds it to the
+        console mid-boot; probe with a split-token printf (only the shell's real OUTPUT of
+        the joined token matches, not the command echo) until it answers. Returns bool;
+        on False the caller logs its diagnostic against .transcript."""
+        token = "DMRDY%d" % self._pid
+        needle = "DM<>%s<>" % token
+        for _ in range(rounds):
+            if time.time() >= self._overall_deadline:
+                break
+            self._child.sendline("printf 'DM<>%%s<>\\n' %s" % token)
+            if self.read_until(needle, probe_timeout):
+                return True
+        return False
+
+    def wait_system_running(self, timeout=None):
+        """Boot barrier: block until the system finishes coming up so checks see a
+        complete environment. is-system-running --wait blocks until running/degraded; its
+        status is not a verdict, just the barrier."""
+        if timeout is None:
+            timeout = self._timeout
+        token = "DMBOOT%d" % self._pid
+        self._child.sendline(
+            "systemctl is-system-running --wait >/dev/null 2>&1; printf '%s\\n'" % token)
+        self.read_until(token, timeout)
+
+    def exec_line(self, payload, timeout=None):
+        """Run a pre-built shell line and return (rc, output). rc is the authoritative
+        exit code; output is the text emitted before the sentinel. Returns (None, "") on
+        timeout / guest death.
+
+        The payload runs in a SUBSHELL so a command ending in 'exit N' exits the subshell,
+        not this debug-shell -- otherwise the shell dies before the sentinel printf runs
+        and the read stalls to the timeout. The '$?' the printf reports is the subshell's
+        exit code. The echoed command carries a literal '%s'/'$?', so only the real
+        OUTPUT (digits) matches the sentinel regex, never the command echo.
+        """
+        if timeout is None:
+            timeout = self._timeout
+        sentinel = "DMRC%d" % self._pid
+        rc_re = r"%s:(-?\d+):%s" % (sentinel, sentinel)
+        self._child.sendline(
+            "( %s ); printf '%s:%%s:%s\\n' \"$?\"" % (payload, sentinel, sentinel))
+        match = self.read_until(rc_re, timeout, regex=True)
+        if match is None:
+            return None, ""
+        rc = int(match.group(1))
+        ## Output is everything before the sentinel; then drop consumed output THROUGH the
+        ## sentinel so the next command's sentinel is unambiguous (two different offsets:
+        ## output ends at match.start(), consumption advances past match.end()).
+        output = self._accum[0][:match.start()]
+        self._accum[0] = self._accum[0][match.end():]
+        return rc, output
+
+    def run(self, command, timeout=None, role=None):
+        """Run a command as root (role=None) or as <role> via the injected role wrapper,
+        returning (rc, output). Convenience for callers that want role switching without
+        building the su-/runuser payload themselves (kvm-exec-local)."""
+        payload = self._role_wrapper(role, command) if role else command
+        return self.exec_line(payload, timeout)
