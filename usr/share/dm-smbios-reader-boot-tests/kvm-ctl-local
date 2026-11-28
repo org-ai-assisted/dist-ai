@@ -1,0 +1,329 @@
+#!/usr/bin/python3 -Bsu
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+"""Host-side KVM/libvirt guest input/output via virsh -- the KVM counterpart of
+vbox-ctl-local, same verb surface so the image-test fleet drives either backend behind
+`--target`. Agentless: it needs NOTHING inside the guest (no qemu-guest-agent, no SSH),
+only the running libvirt domain's own devices, matching the Kicksecure/Whonix
+qemu:///session domains (SPICE graphics + virtio; no guest agent shipped).
+
+Mechanics (all via `virsh`, the ecosystem-idiomatic libvirt CLI):
+  res / shot     -- `virsh screenshot` (SPICE/QMP screendump underneath) -> a PPM; res
+                    prints its WxH, shot re-encodes it to a PNG at PATH (parity with the
+                    VBox PNG screenshot).
+  click / move   -- QMP `input-send-event` via `virsh qemu-monitor-command`: absolute
+                    pointer in the normalized [0, 0x7fff] axis range (needs a tablet input
+                    device on the domain -- `<input type='tablet'/>` -- for absolute
+                    coordinates, as the VBox arm needs --mouse usbtablet). Mouse + screenshot
+                    share ONE pixel space, so a caller clicks where the screenshot shows.
+  type/type-stdin/key/chord -- `virsh send-key --codeset atset1 <make codes>`: send-key
+                    PRESSES the given set-1 scancodes and RELEASES them itself, so only make
+                    codes are sent (no break bit, unlike the VBox putScancodes path). The
+                    set-1 tables are shared with vbox-ctl-local (set1_scancodes), one home.
+  poweroff       -- `virsh destroy` (hard power off, like VBox controlvm poweroff).
+
+No `smbios` verb: KVM DMI/cmdline injection at boot is owned by the serial-reader lane
+(dm-smbios-reader-qemu's -smbios / libvirt <sysinfo>); a second path here would duplicate it.
+
+Usage: kvm-ctl-local <domain> <res | shot PATH | click X Y [button] | move X Y
+                               | type TEXT | type-stdin | key CODE... | chord KEY...
+                               | poweroff>
+button bitmask: 1=left 2=right 4=middle (release is automatic).
+
+Connection: honors LIBVIRT_DEFAULT_URI, else qemu:///session (the KS/Whonix default).
+"""
+import binascii
+import json
+import math
+import os
+import struct
+import subprocess  # nosec B404 - drives the virsh CLI with a fixed argv list, never a shell
+import sys
+import time
+import zlib
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+## Shared US set-1 make-code tables + char/key lookups (ONE home, no drift with vbox-ctl-local).
+import set1_scancodes
+
+CODESET = 'atset1'
+## QMP abs axis range: INPUT_EVENT_ABS_MAX. A screenshot pixel maps linearly onto [0, this].
+ABS_MAX = 0x7fff
+## send-key keycode arrays are capped by libvirt (VIR_DOMAIN_SEND_KEY_MAX_KEYS); a chord or a
+## shifted char is well under it, but refuse loudly rather than silently truncate a huge chord.
+SEND_KEY_MAX = 16
+## QMP button names by the VBox-compatible bitmask (1=left 2=right 4=middle); low bit wins.
+_BUTTON_NAME = {1: 'left', 2: 'right', 4: 'middle'}
+
+
+def _env_float(name, default):
+    """A float tuning knob from the environment, falling back to the safe default on a
+    MISSING, MALFORMED or NONSENSICAL (negative / non-finite) value, so a bad knob can
+    neither crash a subcommand nor strand the mouse button mid-click. An explicit finite 0
+    is honored."""
+    try:
+        value = float(os.environ[name])
+    except (KeyError, ValueError):
+        return default
+    if not math.isfinite(value) or value < 0.0:
+        return default
+    return value
+
+
+CLICK_SETTLE = _env_float('KVM_CTL_CLICK_SETTLE', 0.3)
+CLICK_HOLD = _env_float('KVM_CTL_CLICK_HOLD', 0.08)
+
+
+def _connect_uri():
+    return os.environ.get('LIBVIRT_DEFAULT_URI') or 'qemu:///session'
+
+
+def _virsh(args):
+    return ['virsh', '--connect', _connect_uri()] + args
+
+
+def send_key_argv(domain, codes):
+    """virsh argv to press+release the set-1 make CODES together (one send-key). Codes are
+    decimal keycodes under --codeset atset1. Pure (no I/O) so it is unit-testable."""
+    if not codes:
+        raise ValueError('send_key_argv: no codes')
+    if len(codes) > SEND_KEY_MAX:
+        raise ValueError('send_key_argv: %d keys exceeds libvirt send-key max %d'
+                         % (len(codes), SEND_KEY_MAX))
+    return _virsh(['send-key', domain, '--codeset', CODESET] + [str(code) for code in codes])
+
+
+def type_keyseqs(text):
+    """Per-char set-1 make-code lists to type TEXT: [[0x2a, 0x1e]] for 'A' (shift+a),
+    [[0x1e]] for 'a'. Each inner list is ONE send-key (keys held together, released by
+    send-key). Raises ValueError on a char with no US-keyboard scancode."""
+    seqs = []
+    for char in text:
+        make, shift = set1_scancodes.char_make(char)
+        seqs.append([set1_scancodes.SHIFT_MAKE, make] if shift else [make])
+    return seqs
+
+
+def chord_keyseq(keys):
+    """Set-1 make codes to press KEYS together (send-key releases them). A KEY is a name
+    from set1_scancodes.CHORD_MAKE (modifier / function / navigation) or a single printable
+    key, e.g. ['ctrl', 'alt', 'f2']. Raises ValueError on an unknown key."""
+    return [set1_scancodes.chord_key_make(key) for key in keys]
+
+
+def abs_value(pixel, span):
+    """Map a 0-based screenshot PIXEL on an axis of SPAN pixels to the QMP normalized
+    [0, ABS_MAX] range. A 1px display maps everything to 0 (no divide-by-zero)."""
+    if span <= 1:
+        return 0
+    scaled = round(pixel * ABS_MAX / (span - 1))
+    return max(0, min(ABS_MAX, scaled))
+
+
+def move_events(x, y, width, height):
+    """QMP input-send-event `events` positioning the absolute pointer at screenshot pixel
+    (x, y) on a WIDTH x HEIGHT display."""
+    return [{'type': 'abs', 'data': {'axis': 'x', 'value': abs_value(x, width)}},
+            {'type': 'abs', 'data': {'axis': 'y', 'value': abs_value(y, height)}}]
+
+
+def button_events(button, down):
+    """QMP input-send-event `events` pressing (down=True) or releasing a mouse BUTTON."""
+    name = _BUTTON_NAME.get(button)
+    if name is None:
+        raise ValueError('button bitmask %r is not 1=left / 2=right / 4=middle' % (button,))
+    return [{'type': 'btn', 'data': {'down': bool(down), 'button': name}}]
+
+
+def input_send_event_argv(domain, events):
+    """virsh argv issuing a QMP input-send-event carrying EVENTS. Pure/unit-testable."""
+    command = {'execute': 'input-send-event', 'arguments': {'events': events}}
+    return _virsh(['qemu-monitor-command', domain, json.dumps(command)])
+
+
+def parse_ppm(data):
+    """(width, height, maxval, pixels) from a binary P6 PPM (what `virsh screenshot`
+    writes). Honors PPM header comments. Raises ValueError if it is not a P6 we understand,
+    so an unexpected screenshot format is a clean error, not a corrupt image."""
+    if data[:2] != b'P6':
+        raise ValueError('screenshot is not a P6 PPM (got %r); unexpected virsh format'
+                         % (data[:2],))
+    idx = 2
+    fields = []
+    while len(fields) < 3:
+        while idx < len(data) and data[idx:idx + 1].isspace():
+            idx += 1
+        if idx < len(data) and data[idx:idx + 1] == b'#':
+            while idx < len(data) and data[idx:idx + 1] != b'\n':
+                idx += 1
+            continue
+        start = idx
+        while idx < len(data) and not data[idx:idx + 1].isspace():
+            idx += 1
+        if start == idx:
+            raise ValueError('truncated PPM header')
+        fields.append(int(data[start:idx]))
+    ## exactly one whitespace byte separates the maxval from the binary raster.
+    pixels = data[idx + 1:]
+    width, height, maxval = fields
+    return width, height, maxval, pixels
+
+
+def _png_chunk(tag, payload):
+    body = tag + payload
+    return (struct.pack('>I', len(payload)) + body
+            + struct.pack('>I', binascii.crc32(body) & 0xffffffff))
+
+
+def ppm_to_png(data):
+    """Re-encode a P6 PPM (8-bit RGB) to PNG bytes -- parity with the VBox PNG screenshot.
+    Pure, so a caller can unit-test it against a known PPM."""
+    width, height, maxval, pixels = parse_ppm(data)
+    if maxval != 255:
+        raise ValueError('PPM maxval %d unsupported (need 8-bit)' % (maxval,))
+    stride = width * 3
+    want = stride * height
+    if len(pixels) < want:
+        raise ValueError('PPM raster short: %d < %d' % (len(pixels), want))
+    raw = bytearray()
+    for row in range(height):
+        raw.append(0)  ## filter type 0 (none) for this scanline
+        raw.extend(pixels[row * stride:(row + 1) * stride])
+    png = b'\x89PNG\r\n\x1a\n'
+    png += _png_chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0))
+    png += _png_chunk(b'IDAT', zlib.compress(bytes(raw), 9))
+    png += _png_chunk(b'IEND', b'')
+    return png
+
+
+def _run(argv, **kwargs):
+    """subprocess.run seam (tests monkeypatch this). check=True so a virsh failure raises."""
+    return subprocess.run(argv, check=True, **kwargs)  # nosec B603 - fixed argv, no shell
+
+
+def _screenshot_ppm(domain):
+    """Raw PPM bytes of DOMAIN's screen 0 via `virsh screenshot` (to a temp file virsh
+    writes, then read back)."""
+    import tempfile
+    handle, path = tempfile.mkstemp(prefix='kvm-ctl-shot-', suffix='.ppm')
+    os.close(handle)
+    try:
+        _run(_virsh(['screenshot', domain, path, '--screen', '0']),
+             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        with open(path, 'rb') as fh:
+            return fh.read()
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
+def _resolution(domain):
+    width, height, _maxval, _pixels = parse_ppm(_screenshot_ppm(domain))
+    return width, height
+
+
+def _send_keyseqs(domain, seqs):
+    """Inject each send-key keycode list in order, paced so a fast guest tty does not drop
+    keys between presses (mirrors the VBox putScancodes pacing)."""
+    for codes in seqs:
+        _run(send_key_argv(domain, codes), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        time.sleep(0.03)
+
+
+def perform_pointer(domain, x, y, do_click, button, *,
+                    settle=CLICK_SETTLE, hold=CLICK_HOLD, sleep=time.sleep):
+    """Move the absolute pointer to screenshot pixel (x, y); for a click, dwell after the
+    move so the guest processes the motion BEFORE the press, then hold briefly before
+    release. The press is in a try whose finally ALWAYS releases, so nothing strands the
+    button down. Resolution read once via a screenshot (abs coords are normalized)."""
+    width, height = _resolution(domain)
+    _run(input_send_event_argv(domain, move_events(x, y, width, height)),
+         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    if do_click:
+        sleep(settle)
+        try:
+            _run(input_send_event_argv(domain, button_events(button, True)),
+                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            sleep(hold)
+        finally:
+            _run(input_send_event_argv(domain, button_events(button, False)),
+                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+
+
+def _build_parser():
+    import argparse
+    parser = argparse.ArgumentParser(
+        prog='kvm-ctl-local',
+        description='host-side KVM/libvirt guest I/O via virsh (mouse/keyboard/screenshot)')
+    parser.add_argument('domain')
+    sub = parser.add_subparsers(dest='cmd', required=True)
+    sub.add_parser('res', help='print the guest screen resolution')
+    shot = sub.add_parser('shot', help='write a screenshot PNG')
+    shot.add_argument('path')
+    for name in ('click', 'move'):
+        mouse = sub.add_parser(name, help='%s the pointer (screenshot pixel coords)' % name)
+        mouse.add_argument('x', type=int)
+        mouse.add_argument('y', type=int)
+        mouse.add_argument('button', type=int, nargs='?', default=1,
+                           help='bitmask 1=left 2=right 4=middle (click only)')
+    typ = sub.add_parser('type', help='type a literal string')
+    typ.add_argument('text')
+    sub.add_parser('type-stdin',
+                   help='type text read from stdin (keeps secrets out of argv/proc)')
+    key = sub.add_parser('key', help='inject raw set-1 scancodes (decimal or 0x hex)')
+    key.add_argument('codes', nargs='+', metavar='CODE')
+    chord = sub.add_parser('chord',
+                           help='press named keys together then release '
+                                '(e.g. "chord ctrl alt f2" to switch virtual terminal)')
+    chord.add_argument('keys', nargs='+', metavar='KEY')
+    sub.add_parser('poweroff', help='power off the running domain (hard, like virsh destroy)')
+    return parser
+
+
+def main(argv=None):
+    args = _build_parser().parse_args(argv)
+    domain = args.domain
+    if args.cmd == 'res':
+        width, height = _resolution(domain)
+        print('%d %d' % (width, height))
+    elif args.cmd == 'shot':
+        ppm = _screenshot_ppm(domain)
+        width, height, _maxval, _pixels = parse_ppm(ppm)
+        with open(args.path, 'wb') as handle:
+            handle.write(ppm_to_png(ppm))
+        print('shot %dx%d -> %s' % (width, height, args.path))
+    elif args.cmd in ('click', 'move'):
+        perform_pointer(domain, args.x, args.y, args.cmd == 'click', args.button)
+        print('%s %d %d' % (args.cmd, args.x, args.y))
+    elif args.cmd == 'type':
+        _send_keyseqs(domain, type_keyseqs(args.text))
+        ## NEVER echo the typed text -- it may be a LUKS passphrase (CWE-532); report length.
+        print('type: %d char(s)' % (len(args.text),))
+    elif args.cmd == 'type-stdin':
+        ## secret text (LUKS passphrase) from stdin so it never lands in argv/proc (CWE-214);
+        ## strip one trailing newline a shell may add.
+        text = sys.stdin.read()
+        if text.endswith('\n'):
+            text = text[:-1]
+        _send_keyseqs(domain, type_keyseqs(text))
+        print('type-stdin: %d char(s)' % (len(text),))
+    elif args.cmd == 'key':
+        codes = [int(code, 0) for code in args.codes]
+        _send_keyseqs(domain, [codes])
+        print('key %s' % (' '.join(args.codes),))
+    elif args.cmd == 'chord':
+        _send_keyseqs(domain, [chord_keyseq(args.keys)])
+        print('chord %s' % (' '.join(args.keys),))
+    elif args.cmd == 'poweroff':
+        _run(_virsh(['destroy', domain]), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        print('poweroff: ok')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

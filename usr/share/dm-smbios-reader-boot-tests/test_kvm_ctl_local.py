@@ -1,0 +1,284 @@
+#!/usr/bin/python3 -Bsu
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+"""Unit tests for kvm-ctl-local: the pure, host-only logic -- set-1 keycode encoding
+(shared with vbox-ctl-local via set1_scancodes), virsh argv building, QMP input-send-event
+construction + coordinate normalization, PPM parsing and PPM->PNG re-encoding, the click
+press/release ordering, and the arg parser. No libvirt, no running domain: the one
+subprocess seam (`_run`) is monkeypatched. Live key/mouse DELIVERY to a real SPICE domain
+is covered by the on-OVH boot-and-drive test, not here.
+
+Loaded with SourceFileLoader because kvm-ctl-local is an executable with no .py extension.
+"""
+import importlib.machinery
+import importlib.util
+import struct
+import zlib
+from pathlib import Path
+
+import pytest
+
+HERE = Path(__file__).resolve().parent
+TOOL = HERE / 'kvm-ctl-local'
+
+
+def _load(name, path):
+    loader = importlib.machinery.SourceFileLoader(name, str(path))
+    spec = importlib.util.spec_from_loader(name, loader)
+    assert spec is not None
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+KC = _load('kvm_ctl_local', TOOL)
+
+
+# --- set-1 keycode encoding (make-only; send-key releases) -- shared tables, kvm sequencing --
+def test_type_keyseqs_make_only():
+    ## one send-key per char: make code only (no break bit), shift prepended for upper/symbol.
+    assert KC.type_keyseqs('a') == [[0x1e]]
+    assert KC.type_keyseqs('A') == [[0x2a, 0x1e]]
+    assert KC.type_keyseqs('$') == [[0x2a, 0x05]]
+    assert KC.type_keyseqs('>') == [[0x2a, 0x34]]
+    assert KC.type_keyseqs(';') == [[0x27]]
+    assert KC.type_keyseqs('') == []
+    ## a word is a list of per-char presses.
+    assert KC.type_keyseqs('ab') == [[0x1e], [0x30]]
+
+
+def test_type_keyseqs_rejects_unmapped():
+    with pytest.raises(ValueError):
+        KC.type_keyseqs('\t')
+
+
+def test_chord_keyseq():
+    ## chord = all make codes held together (send-key releases); matches the vbox make set.
+    assert KC.chord_keyseq(['ctrl', 'alt', 'f2']) == [0x1d, 0x38, 0x3c]
+    assert KC.chord_keyseq(['Ctrl', 'C']) == [0x1d, 0x2e]
+    assert KC.chord_keyseq(['enter']) == [0x1c]
+
+
+def test_chord_keyseq_rejects_unmapped():
+    with pytest.raises(ValueError):
+        KC.chord_keyseq(['ctrl', 'nope'])
+
+
+# --- shared tables: kvm make codes agree with the vbox driver (no drift) ----------------------
+def test_shared_tables_match_vbox_make_codes():
+    VC = _load('vbox_ctl_local_cmp', HERE / 'vbox-ctl-local')
+    ## vbox text_scancodes('A') = [shift_make, a_make, a_break, shift_break]; the MAKE codes
+    ## it uses must equal the kvm per-char make codes -- both import set1_scancodes.
+    assert VC.text_scancodes('A')[:2] == [0x2a, 0x1e]
+    assert KC.type_keyseqs('A') == [[0x2a, 0x1e]]
+    ## vbox chord makes (first half) == kvm chord makes.
+    vbox_chord = VC.chord_scancodes(['ctrl', 'alt', 'f2'])
+    assert vbox_chord[:3] == KC.chord_keyseq(['ctrl', 'alt', 'f2'])
+
+
+# --- virsh send-key argv ----------------------------------------------------------------------
+def test_send_key_argv():
+    argv = KC.send_key_argv('Whonix-Workstation', [0x2a, 0x1e])
+    assert argv[0] == 'virsh'
+    assert 'send-key' in argv and 'Whonix-Workstation' in argv
+    i = argv.index('--codeset')
+    assert argv[i + 1] == 'atset1'
+    ## codes are decimal strings after the codeset.
+    assert argv[-2:] == ['42', '30']
+
+
+def test_send_key_argv_rejects_empty_and_overflow():
+    with pytest.raises(ValueError):
+        KC.send_key_argv('d', [])
+    with pytest.raises(ValueError):
+        KC.send_key_argv('d', list(range(KC.SEND_KEY_MAX + 1)))
+
+
+def test_connect_uri_default_and_override(monkeypatch):
+    monkeypatch.delenv('LIBVIRT_DEFAULT_URI', raising=False)
+    assert KC._connect_uri() == 'qemu:///session'
+    monkeypatch.setenv('LIBVIRT_DEFAULT_URI', 'qemu:///system')
+    assert KC._connect_uri() == 'qemu:///system'
+
+
+# --- QMP coordinate normalization + input-send-event ------------------------------------------
+def test_abs_value_normalization():
+    assert KC.abs_value(0, 1920) == 0
+    assert KC.abs_value(1919, 1920) == KC.ABS_MAX
+    ## midpoint ~ half of ABS_MAX.
+    assert abs(KC.abs_value(959, 1920) - KC.ABS_MAX // 2) <= 32
+    ## degenerate / out-of-range inputs are safe (no divide-by-zero, clamped).
+    assert KC.abs_value(5, 1) == 0
+    assert KC.abs_value(9999, 1920) == KC.ABS_MAX
+
+
+def test_move_events_structure():
+    events = KC.move_events(0, 0, 1920, 1080)
+    assert events[0]['type'] == 'abs' and events[0]['data']['axis'] == 'x'
+    assert events[1]['data']['axis'] == 'y'
+    assert events[0]['data']['value'] == 0 and events[1]['data']['value'] == 0
+
+
+def test_button_events():
+    assert KC.button_events(1, True)[0]['data'] == {'down': True, 'button': 'left'}
+    assert KC.button_events(2, False)[0]['data'] == {'down': False, 'button': 'right'}
+    assert KC.button_events(4, True)[0]['data']['button'] == 'middle'
+    with pytest.raises(ValueError):
+        KC.button_events(8, True)
+
+
+def test_input_send_event_argv():
+    argv = KC.input_send_event_argv('dom', KC.move_events(1, 2, 100, 100))
+    assert 'qemu-monitor-command' in argv and 'dom' in argv
+    import json
+    payload = json.loads(argv[-1])
+    assert payload['execute'] == 'input-send-event'
+    assert payload['arguments']['events'][0]['type'] == 'abs'
+
+
+# --- PPM parsing (virsh screenshot output) ----------------------------------------------------
+def _ppm(width, height, fill=b'\x11\x22\x33'):
+    return b'P6\n%d %d\n255\n' % (width, height) + fill * (width * height)
+
+
+def test_parse_ppm_basic():
+    w, h, maxval, pixels = KC.parse_ppm(_ppm(3, 2))
+    assert (w, h, maxval) == (3, 2, 255)
+    assert len(pixels) == 3 * 2 * 3
+
+
+def test_parse_ppm_with_comment():
+    data = b'P6\n# virsh screenshot\n4 2\n255\n' + b'\x00' * (4 * 2 * 3)
+    w, h, _maxval, _pixels = KC.parse_ppm(data)
+    assert (w, h) == (4, 2)
+
+
+def test_parse_ppm_rejects_non_p6():
+    with pytest.raises(ValueError):
+        KC.parse_ppm(b'P3\n1 1\n255\n0 0 0\n')
+
+
+# --- PPM -> PNG re-encode (parity with the vbox PNG screenshot) -------------------------------
+def test_ppm_to_png_valid():
+    png = KC.ppm_to_png(_ppm(2, 3))
+    assert png[:8] == b'\x89PNG\r\n\x1a\n'
+    ## IHDR starts at byte 8: len(4) + 'IHDR' + width,height.
+    assert png[12:16] == b'IHDR'
+    width, height = struct.unpack('>II', png[16:24])
+    assert (width, height) == (2, 3)
+    assert png[24] == 8 and png[25] == 2  # bit depth 8, colour type 2 (RGB)
+    ## the IDAT round-trips to the filtered raster (filter byte 0 per scanline).
+    idat_start = png.index(b'IDAT') + 4
+    idat_len = struct.unpack('>I', png[idat_start - 8:idat_start - 4])[0]
+    raw = zlib.decompress(png[idat_start:idat_start + idat_len])
+    assert len(raw) == height * (1 + width * 3)
+    assert raw[0] == 0  # first scanline filter type
+
+
+def test_ppm_to_png_rejects_non_8bit():
+    with pytest.raises(ValueError):
+        KC.ppm_to_png(b'P6\n1 1\n65535\n' + b'\x00' * 6)
+
+
+# --- click press/release ordering (never strands the button) ----------------------------------
+def test_perform_pointer_press_release_order(monkeypatch):
+    calls = []
+    monkeypatch.setattr(KC, '_resolution', lambda domain: (1920, 1080))
+    monkeypatch.setattr(KC, '_run', lambda argv, **kw: calls.append(argv) or _Ok())
+    KC.perform_pointer('dom', 100, 200, True, 1, settle=0, hold=0, sleep=lambda _s: None)
+    kinds = [_event_kind(a) for a in calls]
+    ## move (abs), then button down, then button up -- in that order.
+    assert kinds == ['abs', 'btn-down', 'btn-up']
+
+
+def test_perform_pointer_releases_even_if_hold_raises(monkeypatch):
+    calls = []
+    monkeypatch.setattr(KC, '_resolution', lambda domain: (800, 600))
+    monkeypatch.setattr(KC, '_run', lambda argv, **kw: calls.append(argv) or _Ok())
+
+    ## raise on the HOLD (2nd sleep), AFTER the press dispatched -- so only the finally can
+    ## still send the release. (A raise on the settle, before any press, correctly releases
+    ## nothing.)
+    state = {'n': 0}
+
+    def _boom(_s):
+        state['n'] += 1
+        if state['n'] >= 2:
+            raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        KC.perform_pointer('dom', 1, 1, True, 1, settle=0, hold=0, sleep=_boom)
+    ## move, press, then the finally's release -- the button never strands down.
+    assert [_event_kind(a) for a in calls] == ['abs', 'btn-down', 'btn-up']
+
+
+def test_move_makes_no_button_event(monkeypatch):
+    calls = []
+    monkeypatch.setattr(KC, '_resolution', lambda domain: (640, 480))
+    monkeypatch.setattr(KC, '_run', lambda argv, **kw: calls.append(argv) or _Ok())
+    KC.perform_pointer('dom', 10, 10, False, 1, sleep=lambda _s: None)
+    assert [_event_kind(a) for a in calls] == ['abs']
+
+
+# --- parser -----------------------------------------------------------------------------------
+def test_parser_verbs():
+    p = KC._build_parser()
+    assert p.parse_args(['d', 'res']).cmd == 'res'
+    assert p.parse_args(['d', 'shot', '/tmp/x.png']).path == '/tmp/x.png'
+    ns = p.parse_args(['d', 'click', '10', '20'])
+    assert (ns.x, ns.y, ns.button) == (10, 20, 1)
+    assert p.parse_args(['d', 'click', '1', '2', '2']).button == 2
+    assert p.parse_args(['d', 'key', '0x1e', '0x9e']).codes == ['0x1e', '0x9e']
+    assert p.parse_args(['d', 'chord', 'ctrl', 'c']).keys == ['ctrl', 'c']
+    assert p.parse_args(['d', 'poweroff']).cmd == 'poweroff'
+
+
+# --- main dispatch: keystrokes never echo text; verbs hit the right virsh subcommand ----------
+def test_main_type_sends_per_char_and_never_echoes(monkeypatch, capsys):
+    sent = []
+    monkeypatch.setattr(KC, '_run', lambda argv, **kw: sent.append(argv) or _Ok())
+    monkeypatch.setattr(KC.time, 'sleep', lambda _s: None)
+    rc = KC.main(['Whonix-Workstation', 'type', 'aB'])
+    assert rc == 0
+    ## two send-key hops (one per char); 'B' carries the shift make.
+    sendkeys = [a for a in sent if 'send-key' in a]
+    assert len(sendkeys) == 2
+    assert sendkeys[1][-2:] == ['42', '48']  # shift(0x2a=42), b(0x30=48)
+    out = capsys.readouterr().out
+    assert 'type: 2 char(s)' in out and 'aB' not in out
+
+
+def test_main_poweroff_calls_destroy(monkeypatch, capsys):
+    sent = []
+    monkeypatch.setattr(KC, '_run', lambda argv, **kw: sent.append(argv) or _Ok())
+    KC.main(['dom', 'poweroff'])
+    assert any('destroy' in a and 'dom' in a for a in sent)
+    assert 'poweroff: ok' in capsys.readouterr().out
+
+
+def test_main_key_parses_hex(monkeypatch):
+    sent = []
+    monkeypatch.setattr(KC, '_run', lambda argv, **kw: sent.append(argv) or _Ok())
+    monkeypatch.setattr(KC.time, 'sleep', lambda _s: None)
+    KC.main(['dom', 'key', '0x1e', '0x9e'])
+    sk = [a for a in sent if 'send-key' in a][0]
+    ## 0x1e -> 30, 0x9e -> 158, sent as decimal keycodes.
+    assert sk[-2:] == ['30', '158']
+
+
+# --- helpers ----------------------------------------------------------------------------------
+class _Ok:
+    returncode = 0
+
+
+def _event_kind(argv):
+    """Classify an input-send-event argv by its single event for ordering assertions."""
+    import json
+    payload = json.loads(argv[-1])
+    event = payload['arguments']['events'][0]
+    if event['type'] == 'abs':
+        return 'abs'
+    return 'btn-down' if event['data']['down'] else 'btn-up'

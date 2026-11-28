@@ -32,45 +32,15 @@ import time
 ## Single home of the DMI override device choice (pcbios vs efi) + key template.
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import dm_vbox_dmi
+## Shared US set-1 make-code tables + char/key lookups (ONE home, no drift with kvm-ctl-local).
+import set1_scancodes
 
 ## vboxapi is imported lazily inside _console so the pure scancode helper stays
 ## importable (and unit-testable) on a host without the VirtualBox bindings.
 
-## US set-1 make scancodes for every UNSHIFTED printable key; break = make | 0x80.
-_MAKE = {
-    'a': 0x1e, 'b': 0x30, 'c': 0x2e, 'd': 0x20, 'e': 0x12, 'f': 0x21, 'g': 0x22,
-    'h': 0x23, 'i': 0x17, 'j': 0x24, 'k': 0x25, 'l': 0x26, 'm': 0x32, 'n': 0x31,
-    'o': 0x18, 'p': 0x19, 'q': 0x10, 'r': 0x13, 's': 0x1f, 't': 0x14, 'u': 0x16,
-    'v': 0x2f, 'w': 0x11, 'x': 0x2d, 'y': 0x15, 'z': 0x2c,
-    '0': 0x0b, '1': 0x02, '2': 0x03, '3': 0x04, '4': 0x05, '5': 0x06, '6': 0x07,
-    '7': 0x08, '8': 0x09, '9': 0x0a,
-    ' ': 0x39, '-': 0x0c, '=': 0x0d, '[': 0x1a, ']': 0x1b, '\\': 0x2b,
-    ';': 0x27, "'": 0x28, '`': 0x29, ',': 0x33, '.': 0x34, '/': 0x35,
-}
-## Shifted printable -> the unshifted key that yields it with Shift held (so the
-## full ASCII command set -- $ > | ; ( ) etc. -- can be typed, needed to drive a
-## shell in-guest, not just simple words).
-_SHIFTED = {
-    '!': '1', '@': '2', '#': '3', '$': '4', '%': '5', '^': '6', '&': '7',
-    '*': '8', '(': '9', ')': '0', '_': '-', '+': '=', '{': '[', '}': ']',
-    '|': '\\', ':': ';', '"': "'", '~': '`', '<': ',', '>': '.', '?': '/',
-}
-_SHIFT_MAKE = 0x2a
-_SHIFT_BREAK = 0xaa
-_BREAK_BIT = 0x80
-
-## Named non-printable keys for a chord (modifiers + function/navigation keys): set-1
-## MAKE codes (break = make | 0x80). Lets a caller express a key combo by NAME --
-## 'ctrl alt f2' to switch to a virtual terminal -- instead of hand-coding make/break
-## hex via the raw `key` verb. Kept here (module scope) so chord_scancodes is importable
-## and unit-testable without the VirtualBox bindings, like text_scancodes.
-_CHORD_MAKE = {
-    'ctrl': 0x1d, 'lctrl': 0x1d, 'alt': 0x38, 'lalt': 0x38,
-    'shift': 0x2a, 'lshift': 0x2a,
-    'enter': 0x1c, 'esc': 0x01, 'tab': 0x0f, 'backspace': 0x0e, 'space': 0x39,
-    'f1': 0x3b, 'f2': 0x3c, 'f3': 0x3d, 'f4': 0x3e, 'f5': 0x3f, 'f6': 0x40,
-    'f7': 0x41, 'f8': 0x42, 'f9': 0x43, 'f10': 0x44, 'f11': 0x57, 'f12': 0x58,
-}
+_BREAK_BIT = set1_scancodes.BREAK_BIT
+_SHIFT_MAKE = set1_scancodes.SHIFT_MAKE
+_SHIFT_BREAK = set1_scancodes.SHIFT_BREAK
 
 ## A button press fired with ZERO delay after the absolute move is DROPPED by the
 ## guest at higher resolutions (a plain-EFI / EFI+SB Calamares at the GOP's
@@ -127,15 +97,7 @@ def text_scancodes(text):
     Covers the full US printable set incl. uppercase and shifted symbols."""
     codes = []
     for char in text:
-        if char in _SHIFTED:
-            base, shift = _SHIFTED[char], True
-        elif char.isupper():
-            base, shift = char.lower(), True
-        else:
-            base, shift = char, False
-        make = _MAKE.get(base)
-        if make is None:
-            raise ValueError('no scancode for %r' % (char,))
+        make, shift = set1_scancodes.char_make(char)
         if shift:
             codes.append(_SHIFT_MAKE)
         codes.append(make)
@@ -152,14 +114,7 @@ def chord_scancodes(keys):
     OR a single printable key from _MAKE, e.g. ['ctrl','alt','f2'] to switch a virtual
     terminal or ['ctrl','c'] to interrupt a running command. Raises ValueError on an
     unknown key. No VM needed -- unit-testable."""
-    makes = []
-    for key in keys:
-        code = _CHORD_MAKE.get(key.lower())
-        if code is None:
-            code = _MAKE.get(key.lower())
-        if code is None:
-            raise ValueError('no scancode for chord key %r' % (key,))
-        makes.append(code)
+    makes = [set1_scancodes.chord_key_make(key) for key in keys]
     return makes + [code | _BREAK_BIT for code in reversed(makes)]
 
 
