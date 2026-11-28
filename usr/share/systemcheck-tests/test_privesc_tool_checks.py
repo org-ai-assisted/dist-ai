@@ -26,7 +26,7 @@ Locked here:
         escalate in every session);
       - check-*-user (TargetUser=user): a failure is EXPECTED under
         user-sysmaint-split (account 'user' is unprivileged in both sessions), and
-        an ERROR only on a non-split system;
+        an ERROR only in unrestricted admin mode (user-sysmaint-split not installed);
   * NO direct `sudo` / `pkexec` command is run (it would false-fail under the sandbox);
   * the four privleap actions carry the right TargetUser, asserted against systemcheck.conf.
 
@@ -131,12 +131,12 @@ class PrivescToolChecks(ScenarioTestBase):
         self.assertNotIn(
             DIRECT_PKEXEC, joined, 'pkexec must not be run directly, only via privleap')
 
-    def test_healthy_nonsplit_all_pass(self) -> None:
+    def test_healthy_unrestricted_all_pass(self) -> None:
         r = self._run(_env('present', 'present', 'false'), STUB_ALL_OK)
         self.assertCleanRun(r)
         self.assertFalse(
             r.has_severity('error'),
-            'a healthy non-split system must not error: %r' % r.joined())
+            'a healthy unrestricted-admin system must not error: %r' % r.joined())
         self.assertEqual(r.exit_code, '0')
         joined = r.joined()
         for label in PRIVLEAP_STACK + (
@@ -170,14 +170,14 @@ class PrivescToolChecks(ScenarioTestBase):
         for label in (SUDO_SETUID, SUDO_ROOT, PKEXEC_SETUID, PKEXEC_ROOT):
             self.assertIn(label, joined, '%r must run regardless of caller exec' % label)
 
-    def test_nonsplit_user_denied_is_error(self) -> None:
-        ## On a non-split system, account 'user' is expected to escalate, so a
-        ## denial IS a real error.
+    def test_unrestricted_user_denied_is_error(self) -> None:
+        ## In unrestricted admin mode (user-sysmaint-split not installed), account
+        ## 'user' is expected to escalate, so a denial IS a real error.
         r = self._run(_env('present', 'absent', 'false'), STUB_USER_DENIED)
         self.assertCleanRun(r)
         self.assertTrue(
             r.has_severity('error'),
-            'a denied user on a non-split system must error: %r' % r.joined())
+            'a denied user in unrestricted admin mode must error: %r' % r.joined())
         self.assertEqual(r.exit_code, '1')
 
     def test_root_failure_always_errors(self) -> None:
