@@ -16,6 +16,8 @@ forced true while the real module body is exec'd -- no copy, no reimplementation
 
 import os
 import types
+import importlib.util
+from importlib.machinery import SourceFileLoader
 
 
 def resolve_subject() -> str:
@@ -26,10 +28,11 @@ def resolve_subject() -> str:
 
 
 def load_module(path: str) -> types.ModuleType:
-    with open(path, "r", encoding="utf-8") as handle:
-        source = handle.read()
-    module = types.ModuleType("replace_ips_under_test")
-    module.__file__ = path
+    ## SourceFileLoader (not exec()) loads the real extensionless script as a
+    ## module -- an approved loader, so no bandit B102 suppression is needed.
+    loader = SourceFileLoader("replace_ips_under_test", path)
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    module = importlib.util.module_from_spec(spec)
     real_exists = os.path.exists
 
     def fake_exists(probe: str) -> bool:
@@ -41,7 +44,7 @@ def load_module(path: str) -> types.ModuleType:
 
     os.path.exists = fake_exists
     try:
-        exec(compile(source, path, "exec"), module.__dict__)  ## pylint: disable=exec-used
+        loader.exec_module(module)
     finally:
         os.path.exists = real_exists
     return module
