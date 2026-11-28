@@ -324,7 +324,6 @@ def run() -> int:
     qfile.unlink()
 
     # (l) pinning ONLY the rate env must not orphan the quota-file path to None (ai-review finding).
-    _saved_limits = vtlane._LIMITS
     _saved_file = os.environ.pop("VT_SCAN_QUOTA_FILE", None)
     os.environ["VT_SCAN_RATE_PER_DAY"] = "500"
     vtlane._LIMITS = None
@@ -335,6 +334,32 @@ def run() -> int:
     if _saved_file is not None:
         os.environ["VT_SCAN_QUOTA_FILE"] = _saved_file
     vtlane._LIMITS = None                            # re-resolve to the test's pinned file next call
+
+    # (n) a MALFORMED ledger entry (value not a dict) must NOT crash the collect phase -- the bad
+    # entry is dropped at load (fail-safe, like the corrupt-counter case), the run completes clean.
+    # Canary: on the pre-fix code _collect_phase does `ledger[sha].get(...)` and raises AttributeError.
+    with tempfile.TemporaryDirectory() as d:
+        tree = Path(d) / "c8"; tree.mkdir()
+        m = tree / "m.png"; m.write_bytes(b"\x89PNGmmm")
+        _LEDGER.parent.mkdir(parents=True, exist_ok=True)
+        _LEDGER.write_text(json.dumps({_sha(m): 5, "stale": "x"}), encoding="utf-8")   # int + str values
+        vtlane.subprocess.run = _stub(hash_verdict="undetected")
+        rc, _ = _run_main([str(tree)])
+        ck(rc == 0, f"malformed ledger entry dropped, run does not crash (got rc {rc})")
+
+    # (o) --report-only with a ledgered sha whose verdict RESOLVED out-of-band must not produce a
+    # NEGATIVE pending_upload / "to upload" count. Canary: pre-fix awaiting counts every ledgered
+    # sha, so pending_upload = unknown(0) - awaiting(1) = -1 and awaiting_analysis = 1.
+    with tempfile.TemporaryDirectory() as d:
+        tree = Path(d) / "c9"; tree.mkdir()
+        u = tree / "u.png"; u.write_bytes(b"\x89PNGuuu")
+        usha = _sha(u)
+        _LEDGER.write_text(json.dumps({usha: {"submitted": "x", "tries": 0}}), encoding="utf-8")
+        _seed(usha, "undetected")                      # resolved out-of-band while still ledgered
+        rc, _ = _run_main([str(tree), "--report-only"])
+        st = _state()
+        ck(rc == 0 and st.get("pending_upload", 0) >= 0 and st.get("awaiting_analysis") == 0,
+           f"resolved-but-ledgered sha under --report-only: no negative count (state={st})")
 
     # (setup errors)
     with tempfile.TemporaryDirectory() as d:

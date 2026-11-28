@@ -430,6 +430,9 @@ def main(argv: list[str]) -> int:
         return 2
 
     ledger = _load_json(_LEDGER)
+    # Drop malformed entries (value not a dict): a corrupt / old-format ledger must not crash
+    # _collect_phase's `ledger[sha].get(...)`. Same fail-safe posture as the quota-counter read.
+    ledger = {k: v for k, v in ledger.items() if isinstance(v, dict)}
     if not args.report_only:
         _, rate = _quota_limits()
         budget = _budget_remaining()
@@ -449,7 +452,10 @@ def main(argv: list[str]) -> int:
         _save_json(_LEDGER, ledger)
 
     counts, bad, worst = _tally(media)
-    awaiting = sum(1 for _, sha in media if sha in ledger)
+    # Count only STILL-unknown ledgered shas as awaiting-analysis. A ledgered sha whose verdict
+    # resolved out-of-band is reported under its real verdict, keeping pending_upload (= unknown -
+    # awaiting) non-negative even under --report-only (which never reaps the ledger).
+    awaiting = sum(1 for _, sha in media if sha in ledger and _cached_verdict(sha) == "unknown")
     _write_state(counts, bad, worst, len(media), awaiting)
 
     total = len(media)
