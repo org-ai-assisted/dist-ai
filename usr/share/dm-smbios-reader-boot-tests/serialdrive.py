@@ -104,8 +104,22 @@ class SerialSession:
 
     @property
     def child(self):
-        """The underlying pexpect child (for teardown: child.close(force=True))."""
+        """The underlying pexpect child. Tear the session down with self.close(), NOT
+        child.close(force=True): force= is valid only on a process-backed pexpect.spawn,
+        not on the fd-backed fdspawn a from_fd() session wraps."""
         return self._child
+
+    def close(self):
+        """Tear down the console child, whichever backend it is. A process-backed spawn
+        (from_argv: qemu) takes close(force=True) to SIGKILL+reap the child; an fd-backed
+        fdspawn (from_fd: a UART socket / virsh ttyconsole PTY) has NO child process and its
+        close() takes no force kwarg -- passing one raises TypeError. Dispatch on the type so
+        both teardown paths are clean."""
+        import pexpect.fdpexpect
+        if isinstance(self._child, pexpect.fdpexpect.fdspawn):
+            self._child.close()
+        else:
+            self._child.close(force=True)
 
     @property
     def transcript(self):

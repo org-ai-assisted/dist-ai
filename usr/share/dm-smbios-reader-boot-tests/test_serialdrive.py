@@ -198,3 +198,29 @@ def test_runuser_role_wrapper_quotes_role_and_command():
 def test_su_role_wrapper_rejects_leading_dash_role():
     with pytest.raises(ValueError):
         serialdrive.su_role_wrapper("-x", "whoami")
+
+
+def test_close_fdspawn_backed_session_takes_no_force():
+    ## from_fd wraps the fd in a pexpect fdspawn, whose close() takes NO force= kwarg.
+    ## session.close() must tear it down cleanly -- the bug was callers doing
+    ## child.close(force=True), which raises TypeError on an fdspawn (the kvm-exec-local
+    ## serial path) and masked the real login/exec result in a finally.
+    read_fd, write_fd = os.pipe()
+    session = serialdrive.SerialSession.from_fd(read_fd, timeout=1)
+    session.close()  # must NOT raise TypeError
+    os.close(write_fd)
+
+
+def test_close_process_backed_session_uses_force():
+    ## a process-backed child (from_argv: pexpect.spawn) is torn down with force=True to
+    ## SIGKILL+reap it; session.close() must still pass force there.
+    class _FakeSpawn:
+        def __init__(self):
+            self.force = None
+
+        def close(self, force=False):
+            self.force = force
+
+    fake = _FakeSpawn()
+    serialdrive.SerialSession(fake, timeout=1).close()
+    assert fake.force is True
