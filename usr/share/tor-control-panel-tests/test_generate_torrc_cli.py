@@ -241,6 +241,35 @@ class TestGenerateTorrcCli(unittest.TestCase):
                     f'Socks5ProxyUsername {username}\n', result.stdout
                 )
 
+    def test_unicode_space_adjacent_hazard_in_proxy_fields_accepted(self):
+        ## A proxy field is written VERBATIM (never stripped), and Tor does not
+        ## treat U+00A0 as whitespace, so a '"'/'\' sitting behind a U+00A0 is
+        ## interior and the value is valid+preserved. Judging the STRIPPED form
+        ## would wrongly reject it (str.strip() drops U+00A0); for verbatim proxy
+        ## fields the check must judge the raw value. chr(0xA0) keeps the source
+        ## ASCII while exercising a real U+00A0 at runtime.
+        nbsp = chr(0xA0)
+        for field, directive, value in (
+            ('proxy_username', 'Socks5ProxyUsername', nbsp + '"alice'),
+            ('proxy_password', 'Socks5ProxyPassword', 'secret\\' + nbsp),
+        ):
+            with self.subTest(field=field, value=value):
+                payload = _blank_payload()
+                payload.update(
+                    proxy_type='SOCKS5', proxy_host='10.0.0.9',
+                    proxy_port=1080, proxy_username='alice',
+                    proxy_password='wonderland',
+                )
+                payload[field] = value
+                result = _generate(json.dumps(payload))
+                self.assertEqual(
+                    result.returncode, 0,
+                    f"{field}={value!r} wrongly rejected: "
+                    f"{result.stdout}{result.stderr}",
+                )
+                ## Preserved verbatim: the U+00A0 and the interior hazard stay.
+                self.assertIn(f'{directive} {value}\n', result.stdout)
+
     def test_newline_in_bridge_line_rejected(self):
         ## A newline in a bridge line would smuggle a second directive
         ## (e.g. a ClientTransportPlugin exec of an attacker binary).
