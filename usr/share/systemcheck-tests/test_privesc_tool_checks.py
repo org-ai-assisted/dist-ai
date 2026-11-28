@@ -92,6 +92,21 @@ STUB_ROOT_BROKEN = (
 )
 
 
+## A SUCCESSFUL escalation (exit 0) that still prints a benign warning, e.g. an
+## unresolvable host. Success must be judged by the exit code, not emptiness of
+## output, or this leaks past the split's -user check. host.invalid is RFC 6761.
+STUB_USER_NOISY_SUCCESS = (
+    'privleapd() { return 0; }\n'
+    'leaprun() {\n'
+    '  case "$1" in\n'
+    '    check-sudo-user|check-pkexec-user)'
+    ' printf "%s\\n" "sudo: unable to resolve host host.invalid"; return 0 ;;\n'
+    '    *) return 0 ;;\n'
+    '  esac\n'
+    '}\n'
+)
+
+
 def _systemcheck_conf() -> str:
     ## systemcheck_dir() is <repo>/usr/libexec/systemcheck (FATAL if unset).
     repo = os.path.dirname(os.path.dirname(os.path.dirname(systemcheck_dir())))
@@ -225,6 +240,17 @@ class PrivescToolChecks(ScenarioTestBase):
             'a stripped setuid bit must error: %r' % r.joined())
         self.assertEqual(r.exit_code, '1')
         self.assertIn('setuid bit', r.joined())
+
+    def test_split_user_noisy_escalation_is_error(self) -> None:
+        ## A successful escalation (exit 0) that merely PRINTS a benign warning must
+        ## still be caught as a privilege leak under the split -- the empty-output
+        ## contract must not mask it as an expected denial.
+        r = self._run(_env('present', 'absent', 'true'), STUB_USER_NOISY_SUCCESS)
+        self.assertCleanRun(r)
+        self.assertTrue(
+            r.has_severity('error'),
+            'a noisy successful escalation under the split must error: %r' % r.joined())
+        self.assertEqual(r.exit_code, '1')
 
     def test_broken_symlink_tool_errors(self) -> None:
         ## A dangling escalation-tool symlink is a BROKEN tool, not "not installed":
