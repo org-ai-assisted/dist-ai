@@ -38,6 +38,8 @@ import json
 import re
 import sys
 
+from dist_ai.webcheck._browser import chromium_launch_args
+
 
 # ----------------------------------------------------------------------------- #
 # Canonical bytes (byte-identical to mw-static-generator/mwstatic/page.py).
@@ -438,7 +440,7 @@ async def check(base: str, paths: list[str]) -> int:
     overall = 0
     async with async_playwright() as pw:
         try:
-            browser = await pw.chromium.launch()
+            browser = await pw.chromium.launch(args=chromium_launch_args())
         except Exception as exc:  # noqa: BLE001 -- engine not installed
             _skip('chromium engine unavailable: %s' % exc)
         try:
@@ -504,7 +506,7 @@ async def _vt_cssom_canary() -> int:
     overall = 0
     async with async_playwright() as pw:
         try:
-            browser = await pw.chromium.launch()
+            browser = await pw.chromium.launch(args=chromium_launch_args())
         except Exception as exc:  # noqa: BLE001 -- engine binary not installed
             _skip('chromium engine unavailable: %s' % exc)  # SKIP (77), like check()
         try:

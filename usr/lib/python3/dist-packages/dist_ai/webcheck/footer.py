@@ -37,6 +37,7 @@ import sys
 from typing import Any
 
 # Share the proven discovery + HTTP mount harness (no browser at import time).
+from dist_ai.webcheck._browser import chromium_launch_args
 from dist_ai.webcheck.mobile import (
     _MountHandler, _MountingTCPServer, _page_urls, _skip, SUBSITES)
 
@@ -160,7 +161,7 @@ def main():
     checked = 0
     with sync_playwright() as pw:
         try:
-            browser = pw.chromium.launch()
+            browser = pw.chromium.launch(args=chromium_launch_args())
         except Exception as exc:                 # noqa: BLE001 -- engine not installed
             _skip('chromium engine unavailable: %s' % exc)
         for docroot, entry in docroots.items():

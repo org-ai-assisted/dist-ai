@@ -44,6 +44,7 @@ import threading
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from dist_ai.webcheck._browser import chromium_launch_args
 from dist_ai.webcheck.mobile import (
     _MountHandler, _MountingTCPServer, _page_urls, _skip, SUBSITES)
 
@@ -223,7 +224,7 @@ async def check(base: str, paths: list[str], settle_ms: int, hard_timeout: int =
     attempts = attempts_for(retries)
     async with async_playwright() as p:
         try:
-            browser = await p.chromium.launch()
+            browser = await p.chromium.launch(args=chromium_launch_args())
         except Exception as exc:          # noqa: BLE001 -- engine not installed
             # Match the sibling browser lanes: python3-playwright present but the chromium
             # ENGINE absent (never `playwright install`-ed, or the cache pruned) is an
@@ -251,7 +252,7 @@ async def check(base: str, paths: list[str], settle_ms: int, hard_timeout: int =
                         # Best-effort close of an already-wedged browser; it is
                         # discarded and relaunched regardless of close failure.
                         pass
-                    browser = await p.chromium.launch()
+                    browser = await p.chromium.launch(args=chromium_launch_args())
                     outcome = {"wedged": True}
                     if attempt < attempts:
                         print(f"RETRY     {path} (attempt {attempt} wedged)", flush=True)

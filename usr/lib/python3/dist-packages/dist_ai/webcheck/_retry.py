@@ -23,6 +23,8 @@ import asyncio
 import re
 from typing import Any, Awaitable, Callable, Optional, Tuple
 
+from dist_ai.webcheck._browser import chromium_launch_args
+
 # A non-completion fault: ("wedged", "") for a wall-clock timeout, ("audit error", "<detail>") for any
 # other exception. The detail (the exception text, clipped) rides the DIAGNOSTIC log line only; the
 # caller's recorded problem keeps the stable "<kind>: <path> [<vp>]" form that the baseline + deploy
@@ -51,7 +53,7 @@ async def _relaunch(p, browser) -> Optional[Any]:
         except Exception:        # noqa: BLE001 -- a close that also errors/hangs changes nothing
             pass
     try:
-        return await p.chromium.launch()
+        return await p.chromium.launch(args=chromium_launch_args())
     except Exception:            # noqa: BLE001 -- engine gone mid-run
         return None
 

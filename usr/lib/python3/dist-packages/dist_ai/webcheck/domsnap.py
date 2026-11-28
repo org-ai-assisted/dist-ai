@@ -46,6 +46,7 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
 from dist_ai.webcheck import mobile
+from dist_ai.webcheck._browser import chromium_launch_args
 
 CACHE_ROOT = Path(os.environ.get(
     "WEBCHECK_DOMSNAP_CACHE", os.path.expanduser("~/private-cache/webcheck-domsnap")))
@@ -232,7 +233,7 @@ async def _capture_all(base: str, pages: List[str], modes: List[Tuple[dict, str,
     from playwright.async_api import async_playwright
     ignore_tls = _ignore_tls()
     async with async_playwright() as p:
-        browser = await p.chromium.launch()
+        browser = await p.chromium.launch(args=chromium_launch_args())
         try:
             for path in pages:
                 slug = page_slug(path)

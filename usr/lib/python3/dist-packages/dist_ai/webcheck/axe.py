@@ -54,6 +54,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from dist_ai.webcheck.mobile import (
     _MountHandler, _MountingTCPServer, _page_urls, _skip, SUBSITES)
+from dist_ai.webcheck._browser import chromium_launch_args
 from dist_ai.webcheck._retry import audit_with_retry
 
 # (page path, axe rule id, normalized target selector).
@@ -408,7 +409,7 @@ async def check(base: str, paths: List[str], axe_source: str, settle_ms: int = 1
     axe_src = Path(axe_source).read_text(encoding="utf-8")
     async with async_playwright() as p:
         try:
-            browser = await p.chromium.launch()
+            browser = await p.chromium.launch(args=chromium_launch_args())
         except Exception as exc:          # noqa: BLE001 -- engine not installed
             # python3-playwright present but the chromium ENGINE absent is env-unmet. Surface it to
             # the caller, which SKIP(77)s only if nothing has been audited yet; a launch failure

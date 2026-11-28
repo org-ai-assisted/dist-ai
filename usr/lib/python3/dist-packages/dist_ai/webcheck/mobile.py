@@ -61,6 +61,8 @@ import threading
 import urllib.parse
 from typing import Any, NoReturn
 
+from dist_ai.webcheck._browser import chromium_launch_args
+
 # Navigation timeout. The result-gallery pages carry many images; waiting for the
 # `load` event on a local mount is normally fast, but under sandbox contention it
 # can brush the Playwright default (30s) and flake. 60s absorbs that without
@@ -819,7 +821,9 @@ def main():
                 failures += 1
                 continue
             try:
-                engines.append((name, launcher.launch()))
+                # Chromium-only memory-safe flags; firefox/webkit reject unknown switches.
+                engines.append((name, launcher.launch(
+                    args=chromium_launch_args() if name == 'chromium' else [])))
             except Exception as exc:            # noqa: BLE001 -- engine not installed
                 if not engines and name == browsers[-1]:
                     _skip('no browser engine available (%s): %s' % (' '.join(browsers), exc))

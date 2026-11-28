@@ -298,6 +298,12 @@ run_required_unit_test check_webplatform_test.py
 run_required_unit_test check_vnu_test.py
 run_required_unit_test check_axe_test.py
 
+## Unit regression for the shared chromium-launch hardening (dist_ai.webcheck._browser):
+## the memory-safe default flags are always applied and NO webcheck module launches a bare
+## chromium.launch() -- the missing --disable-dev-shm-usage that crashed the renderer on a
+## clean a11y result. Pure stdlib (no browser), so it runs everywhere.
+run_required_unit_test check_browser_test.py
+
 ## Unit regression for the WCAG 2.5.8 tap-target lane's browser-free geometry engine (under-size,
 ## the spacing exception incl. circle-vs-rect, the inline exemption, and the whole evaluate()
 ## verdict). The browser side only extracts rectangles; this tests every size/spacing decision

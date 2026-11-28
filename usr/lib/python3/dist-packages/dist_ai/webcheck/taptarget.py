@@ -71,6 +71,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from dist_ai.webcheck.mobile import (
     _MountHandler, _MountingTCPServer, _page_urls, _skip, SUBSITES)
+from dist_ai.webcheck._browser import chromium_launch_args
 from dist_ai.webcheck._retry import audit_with_retry
 
 # WCAG 2.5.8 AA minimum target edge / circle diameter, in CSS px.
@@ -403,7 +404,7 @@ async def check(base: str, paths: List[str], settle_ms: int = SETTLE_MS,
     measured = 0
     async with async_playwright() as p:
         try:
-            browser = await p.chromium.launch()
+            browser = await p.chromium.launch(args=chromium_launch_args())
         except Exception as exc:              # noqa: BLE001 -- engine not installed
             raise _EngineUnavailable(str(exc)) from exc
         engine_gone = False

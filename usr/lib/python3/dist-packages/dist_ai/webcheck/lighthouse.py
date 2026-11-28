@@ -218,7 +218,7 @@ def _run_lighthouse(url: str, extra_flag: str) -> Optional[Scores]:
     try:
         cmd = ["lighthouse", url, "--quiet",
                "--only-categories=performance,accessibility,best-practices",
-               "--chrome-flags=--headless=new --no-sandbox --disable-gpu",
+               "--chrome-flags=--headless=new --no-sandbox --disable-gpu --disable-dev-shm-usage",
                "--output=json", "--output-path=" + out_path]
         if extra_flag:
             cmd.insert(2, extra_flag)

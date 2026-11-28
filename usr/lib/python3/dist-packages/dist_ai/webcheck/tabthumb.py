@@ -44,6 +44,8 @@ import argparse
 import sys
 from typing import NoReturn
 
+from dist_ai.webcheck._browser import chromium_launch_args
+
 # Navigation timeout: a content-heavy wiki page on a remote stage can brush the
 # Playwright default (30s) under contention; 60s absorbs that without masking a
 # genuine hang. Mirrors check_mobile.py.
@@ -153,7 +155,7 @@ def main() -> int:
     checked = 0
     with sync_playwright() as pw:
         try:
-            browser = pw.chromium.launch()
+            browser = pw.chromium.launch(args=chromium_launch_args())
         except Exception as exc:                 # noqa: BLE001 -- engine not installed
             _skip('no chromium engine available: %s' % exc)
         try:

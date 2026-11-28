@@ -52,6 +52,7 @@ import time
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
+from dist_ai.webcheck._browser import chromium_launch_args
 from dist_ai.webcheck.mobile import (
     _MountHandler, _MountingTCPServer, _page_urls, _skip, SUBSITES)
 
@@ -322,7 +323,7 @@ async def _launch(p):
     depth. Used by BOTH the initial launch and the wedge-recovery relaunch, so neither path drops the
     sandbox. (The lane also runs under the outer bwrap/sandbox qube for untrusted input; this is the
     inner, per-renderer layer.)"""
-    return await p.chromium.launch(chromium_sandbox=True)
+    return await p.chromium.launch(chromium_sandbox=True, args=chromium_launch_args())
 
 
 async def check(base, paths, settle_ms=3000, budget=0, hard_timeout=70):
