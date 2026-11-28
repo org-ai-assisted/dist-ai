@@ -123,6 +123,14 @@ class RunCommandTest(unittest.TestCase):
         self.assertEqual(proc.communicate_timeouts, [120, None])
         self.assertEqual(proc.wait_calls, 0)
 
+    def test_keyboardinterrupt_propagates(self) -> None:
+        ## A SystemExit / KeyboardInterrupt must NOT be swallowed and
+        ## misclassified as a network error -- the daemon has to stay
+        ## interruptible. Regression for the former `except BaseException`.
+        proc = FakeProcess(communicate_raises=KeyboardInterrupt())
+        with self.assertRaises(KeyboardInterrupt):
+            self._run(proc)
+
     def test_non_utf8_output_hits_decode_guard(self) -> None:
         ## Invalid UTF-8 must be caught, not crash the daemon; stdout/stderr
         ## fall back to "".
