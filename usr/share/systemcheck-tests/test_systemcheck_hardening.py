@@ -1,0 +1,167 @@
+#!/usr/bin/python3 -Bsu
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+"""
+Regression: systemcheck's W^X self-confinement -- the hardening self-check, the
+launcher's transient-scope drift guard, and the re-exec skip logic.
+
+The interactive 'systemcheck' launcher re-execs into a transient hardened
+'systemd --user' scope (same W^X policy as systemcheck.service), so a manually
+started run is sandboxed like the autostart one. It is best-effort: a run that
+could not be confined (no reachable user manager) continues UNCONFINED, and
+check_systemcheck_hardening reports that honestly instead of passing silently.
+
+Locked here:
+  * check_systemcheck_hardening: OK (no warning) when no_new_privs is active;
+    a WARNING when it is not -- exercised against the REAL kernel bit via the
+    scenario harness (setpriv --no-new-privs vs plain).
+  * DRIFT GUARD: the launcher's transient --property hardening set
+    (usr/bin/systemcheck) stays identical to systemcheck.service's hardening
+    directives -- two copies of one W^X policy that must not diverge.
+  * the re-exec SKIP guards: the launcher does NOT re-confine (no exec loop)
+    when already confined (SYSTEMCHECK_HARDENED=1), inside a unit
+    (INVOCATION_ID), or opted out (SYSTEMCHECK_CONFINE=0).
+"""
+
+import os
+import re
+import subprocess
+import unittest
+
+from systemcheck_testlib import (
+    ScenarioTestBase,
+    run_check_scenario,
+    systemcheck_dir,
+)
+
+
+def _repo_root() -> str:
+    ## systemcheck_dir() is <root>/usr/libexec/systemcheck.
+    return os.path.dirname(os.path.dirname(os.path.dirname(systemcheck_dir())))
+
+
+def _launcher_path() -> str:
+    return os.path.join(_repo_root(), 'usr', 'bin', 'systemcheck')
+
+
+def _service_path() -> str:
+    return os.path.join(_repo_root(), 'usr', 'lib', 'systemd', 'user',
+                        'systemcheck.service')
+
+
+## systemd unit keys that are NOT hardening (lifecycle/metadata); every other
+## [Service] directive is a hardening property the launcher must mirror.
+_NON_HARDENING_KEYS = {'Type', 'ExecStart', 'RemainAfterExit', 'Description'}
+
+
+class SystemcheckHardeningSelfCheck(ScenarioTestBase):
+    FILE = 'check_systemcheck_hardening.bsh'
+    CALL = 'check_systemcheck_hardening'
+
+    def test_confined_reports_ok_no_warning(self) -> None:
+        r = run_check_scenario(
+            self.check(self.FILE), self.CALL,
+            env_setup='verbose=1', no_new_privs=True)
+        self.assertCleanRun(r)
+        self.assertFalse(
+            r.has_severity('warning'),
+            'a confined run (no_new_privs=1) must not warn: %r' % r.joined())
+        self.assertIn('confined', r.joined())
+
+    def test_unconfined_warns_not_silent(self) -> None:
+        r = run_check_scenario(
+            self.check(self.FILE), self.CALL,
+            env_setup='verbose=1', no_new_privs=False)
+        self.assertCleanRun(r)
+        self.assertTrue(
+            r.has_severity('warning'),
+            'an unconfined run (no_new_privs=0) must warn, not pass silently: %r'
+            % r.joined())
+        self.assertIn('WITHOUT no_new_privs', r.joined())
+
+
+class LauncherHardeningDriftGuard(unittest.TestCase):
+    """The launcher's transient --property hardening set must match
+    systemcheck.service's hardening directives exactly."""
+
+    @staticmethod
+    def _service_hardening() -> dict:
+        out: dict = {}
+        in_service = False
+        with open(_service_path(), encoding='utf-8') as fh:
+            for raw in fh:
+                line = raw.strip()
+                if line.startswith('['):
+                    in_service = line == '[Service]'
+                    continue
+                if not in_service or line.startswith('#') or '=' not in line:
+                    continue
+                key, val = line.split('=', 1)
+                if key not in _NON_HARDENING_KEYS:
+                    out[key] = val
+        return out
+
+    @staticmethod
+    def _launcher_hardening() -> dict:
+        out: dict = {}
+        with open(_launcher_path(), encoding='utf-8') as fh:
+            for line in fh:
+                m = re.search(r'--property="?([A-Za-z]+)=([^"\\]+)"?', line)
+                if m:
+                    out[m.group(1)] = m.group(2).strip()
+        return out
+
+    def test_launcher_matches_service_hardening(self) -> None:
+        service = self._service_hardening()
+        launcher = self._launcher_hardening()
+        self.assertTrue(service, 'no hardening directives found in the service')
+        self.assertEqual(
+            service, launcher,
+            'the launcher transient --property hardening has drifted from '
+            'systemcheck.service; keep them identical:\n'
+            'service=%r\nlauncher=%r' % (service, launcher))
+
+
+class LauncherConfineSkipLogic(unittest.TestCase):
+    """The re-exec must be skipped (no exec, function returns) under each guard,
+    so a confined / in-unit / opted-out run never loops."""
+
+    def _confine_returns(self, env_line: str) -> bool:
+        ## Source the launcher (was_executed guard keeps main() from running) and
+        ## call the confine function with a guard set. A return prints the marker;
+        ## had it NOT skipped it would reach 'exec systemd-run' and replace the
+        ## shell. systemd-run/systemctl are stubbed so a non-skip would be visible
+        ## as a missing marker, never a real re-exec.
+        hs = os.environ.get('HELPER_SCRIPTS_PATH', '')
+        script = (
+            f'export HELPER_SCRIPTS_PATH={hs!r}\n'
+            'systemd-run() { printf "EXEC_ATTEMPTED\\n"; exit 0; }\n'
+            'systemctl() { return 0; }\n'
+            'export -f systemd-run systemctl\n'
+            f'source {_launcher_path()!r}\n'
+            f'{env_line}\n'
+            'systemcheck_confine_maybe arg1 arg2 && printf "RETURNED\\n"\n'
+        )
+        res = subprocess.run(['bash', '-c', script],
+                             capture_output=True, text=True, timeout=30)
+        combined = res.stdout + res.stderr
+        self.assertNotIn('EXEC_ATTEMPTED', combined,
+                         'the guard must skip BEFORE reaching systemd-run')
+        return 'RETURNED' in combined
+
+    def test_skip_when_already_hardened(self) -> None:
+        self.assertTrue(self._confine_returns('export SYSTEMCHECK_HARDENED=1'))
+
+    def test_skip_when_inside_unit(self) -> None:
+        self.assertTrue(self._confine_returns('export INVOCATION_ID=deadbeef'))
+
+    def test_skip_when_opted_out(self) -> None:
+        self.assertTrue(self._confine_returns('export SYSTEMCHECK_CONFINE=0'))
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -52,6 +52,7 @@ CHECKS = (
     'check_network_interfaces',
     'show_versions',
     'check_system_ready',
+    'check_systemcheck_hardening',
 )
 
 
