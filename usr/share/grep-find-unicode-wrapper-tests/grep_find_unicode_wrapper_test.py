@@ -66,6 +66,11 @@ import subprocess
 import tempfile
 
 REPO = os.environ.get('GREP_FIND_UNICODE_WRAPPER_REPO')
+if REPO:
+    ## Absolute, so tool_path()/PATH/PYTHONPATH still resolve after a case runs the
+    ## child with cwd=<tempdir>: a relative REPO (e.g. '.') would otherwise resolve
+    ## against that tempdir and the wrapper would not be found (FileNotFoundError).
+    REPO = os.path.abspath(REPO)
 INSTALLED = '/usr/bin/grep-find-unicode-wrapper'
 
 TIMEOUT_SECONDS = 30
