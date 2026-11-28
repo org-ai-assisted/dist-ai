@@ -124,6 +124,41 @@ class TestGenerateTorrcCli(unittest.TestCase):
             'Bridge obfs4 10.0.0.1:443 exec /tmp/evil\n', ''
         ))
 
+    def test_bridge_line_must_be_a_bridge_directive(self):
+        ## A bridge line is re-emitted verbatim, so a client could otherwise
+        ## smuggle a directive whose 2nd token is a known transport -- most
+        ## dangerously a second ClientTransportPlugin with an attacker exec
+        ## path. The line must start with 'Bridge'.
+        payload = _blank_payload()
+        payload['bridge_line_list'] = [
+            'ClientTransportPlugin obfs4 exec /tmp/evil arg1'
+        ]
+        result = _generate(json.dumps(payload))
+        self.assertNotEqual(
+            result.returncode, 0,
+            "non-Bridge directive accepted as a bridge line (injection)",
+        )
+        self.assertNotIn('/tmp/evil', result.stdout)
+
+    def test_space_in_proxy_credentials_rejected(self):
+        ## A space splits a single-token directive value, which Tor accepts but
+        ## the panel's reader cannot parse back -- refuse it at the write
+        ## boundary instead of installing an unreadable file.
+        for field in ('proxy_username', 'proxy_password', 'proxy_host'):
+            with self.subTest(field=field):
+                payload = _blank_payload()
+                payload.update(
+                    proxy_type='SOCKS5', proxy_host='10.0.0.9',
+                    proxy_port=1080, proxy_username='alice',
+                    proxy_password='wonderland',
+                )
+                payload[field] = 'has a space'
+                result = _generate(json.dumps(payload))
+                self.assertNotEqual(
+                    result.returncode, 0,
+                    f"{field} with a space accepted",
+                )
+
     def test_newline_in_bridge_line_rejected(self):
         ## A newline in a bridge line would smuggle a second directive
         ## (e.g. a ClientTransportPlugin exec of an attacker binary).

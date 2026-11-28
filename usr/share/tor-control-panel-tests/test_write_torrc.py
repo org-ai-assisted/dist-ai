@@ -93,14 +93,12 @@ class TestWriteTorrc(unittest.TestCase):
         self.assertEqual(reparsed.proxy_username, 'bob')
         self.assertEqual(reparsed.proxy_password, 'hunter2')
 
-    @unittest.expectedFailure
-    def test_socks5_proxy_credentials_with_space_round_trip(self):
-        ## KNOWN BUG (org-ai-assisted/tor-control-panel#6): a Socks5 proxy
-        ## username/password containing a space is written unquoted, and
-        ## tcpl_parse_torrc still guards `len(torrc_bit_list) == 2` before the
-        ## `" ".join(...)`, so the >2-token line is rejected ("Invalid number of
-        ## arguments") and the config comes back blank. xfail until the parser
-        ## accepts the space; an XPASS here (suite red) is the signal to drop it.
+    def test_socks5_proxy_credentials_with_space_rejected(self):
+        ## A Socks5 username/password with a space would be written unquoted and
+        ## the panel's reader (tcpl_parse_torrc's `len == 2` guard) could not
+        ## load it back, blanking the config on reload. The privileged generator
+        ## refuses it, so the write fails loudly instead of installing an
+        ## unreadable file (org-ai-assisted/tor-control-panel#6).
         info = _blank()
         info.network_enabled = True
         info.proxy_type = 'SOCKS5'
@@ -108,12 +106,12 @@ class TestWriteTorrc(unittest.TestCase):
         info.proxy_port = 1080
         info.proxy_username = 'alice smith'
         info.proxy_password = 'open sesame'
-        with tcp_testlib.sandbox():
-            tcpl.tcpl_write_torrc(info)
-            reparsed = tcpl.tcpl_parse_torrc()
-        self.assertIsInstance(reparsed, tcpl.TcplTorConfInfo)
-        self.assertEqual(reparsed.proxy_username, 'alice smith')
-        self.assertEqual(reparsed.proxy_password, 'open sesame')
+        with tcp_testlib.sandbox() as torrc_file:
+            before = torrc_file.read_text(encoding='utf-8')
+            with self.assertRaises(RuntimeError):
+                tcpl.tcpl_write_torrc(info)
+            ## The live torrc is left untouched by the rejected write.
+            self.assertEqual(torrc_file.read_text(encoding='utf-8'), before)
 
 
 if __name__ == '__main__':
