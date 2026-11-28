@@ -104,6 +104,35 @@ class TestTorControlDispatch(unittest.TestCase):
         self.assertNotEqual(proc.returncode, 0)
         self.assertEqual(recorded, '', "systemctl ran for a missing argument")
 
+    def test_source_without_check_runtime_bsh_does_not_kill_caller(self):
+        ## When check_runtime.bsh cannot be sourced, was_executed is undefined
+        ## and the script must bail. It is source-able (unit tests source it), so
+        ## that bail must RETURN nonzero to the caller, never 'exit' -- an exit
+        ## in a sourced file terminates the sourcing shell (here, this test).
+        with tempfile.TemporaryDirectory(prefix='tcp-no-helper-') as tmp:
+            ## HELPER_SCRIPTS_PATH points where no check_runtime.bsh exists, so
+            ## the script's `source ... || true` leaves was_executed undefined.
+            env = dict(os.environ)
+            env['HELPER_SCRIPTS_PATH'] = tmp
+            program = (
+                f'source {shlex.quote(str(_SCRIPT))}; '
+                f'echo "ALIVE src_rc=$?"'
+            )
+            proc = subprocess.run(
+                ['bash', '-c', program, 'bash'],
+                capture_output=True, text=True, env=env, timeout=30, check=False,
+            )
+        ## Shell survived the failed source: the sentinel after it still ran.
+        self.assertIn(
+            'ALIVE', proc.stdout,
+            f"sourcing killed the caller shell: {proc.stdout}{proc.stderr}",
+        )
+        ## ...and the bail still reported failure, not a false success.
+        self.assertNotIn(
+            'src_rc=0', proc.stdout,
+            f"missing check_runtime.bsh reported success: {proc.stdout}",
+        )
+
 
 if __name__ == '__main__':
     unittest.main()

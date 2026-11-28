@@ -180,10 +180,15 @@ class TestGenerateTorrcCli(unittest.TestCase):
 
     def test_torrc_metachar_in_bridge_line_rejected(self):
         ## '#' comments out a bridge's trailing options; a trailing '\' splices
-        ## the next line in, giving Tor a file it refuses to load.
+        ## the next line in, giving Tor a file it refuses to load. The last case
+        ## ends '\' + space: the panel strips the line before writing, so the
+        ## space falls away and the '\' becomes the real trailing char -- it must
+        ## be judged on the stripped form, not accepted because the raw value
+        ## happens to end in whitespace.
         for bad in (
             'Bridge obfs4 1.2.3.4:443 FINGERPRINT cert=abc#dropped iat-mode=0',
             'Bridge obfs4 1.2.3.4:443 FINGERPRINT cert=abc iat-mode=0\\',
+            'Bridge obfs4 1.2.3.4:443 FINGERPRINT cert=abc iat-mode=0\\ ',
         ):
             with self.subTest(value=bad):
                 payload = _blank_payload()
