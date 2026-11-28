@@ -261,17 +261,20 @@ class TestGenerateTorrcCli(unittest.TestCase):
                     f'Socks5ProxyUsername {username}\n', result.stdout
                 )
 
-    def test_unicode_space_adjacent_hazard_in_proxy_fields_accepted(self):
-        ## A proxy field is written VERBATIM (never stripped), and Tor does not
-        ## treat U+00A0 as whitespace, so a '"'/'\' sitting behind a U+00A0 is
-        ## interior and the value is valid+preserved. Judging the STRIPPED form
-        ## would wrongly reject it (str.strip() drops U+00A0); for verbatim proxy
-        ## fields the check must judge the raw value. chr(0xA0) keeps the source
-        ## ASCII while exercising a real U+00A0 at runtime.
+    def test_unicode_space_padded_hazard_in_proxy_fields_rejected(self):
+        ## A proxy value is round-tripped through str.strip() -- make-sane on the
+        ## way out, the reloader on the way back -- and str.strip() drops U+00A0,
+        ## which Tor does NOT treat as whitespace. So 'secret\' + U+00A0 reloads
+        ## as the bare trailing-backslash 'secret\' (a line-continuation splice)
+        ## and U+00A0 + '"alice' reloads as the leading-quote '"alice'. The check
+        ## must reject the STRIPPED hazard at the boundary (the writer's
+        ## unicode-show also refuses the non-ASCII byte, so judging the raw form
+        ## would only accept here what the pipeline rejects or corrupts later).
+        ## chr(0xA0) keeps the source ASCII while exercising a real U+00A0.
         nbsp = chr(0xA0)
-        for field, directive, value in (
-            ('proxy_username', 'Socks5ProxyUsername', nbsp + '"alice'),
-            ('proxy_password', 'Socks5ProxyPassword', 'secret\\' + nbsp),
+        for field, value in (
+            ('proxy_username', nbsp + '"alice'),
+            ('proxy_password', 'secret\\' + nbsp),
         ):
             with self.subTest(field=field, value=value):
                 payload = _blank_payload()
@@ -282,13 +285,11 @@ class TestGenerateTorrcCli(unittest.TestCase):
                 )
                 payload[field] = value
                 result = _generate(json.dumps(payload))
-                self.assertEqual(
+                self.assertNotEqual(
                     result.returncode, 0,
-                    f"{field}={value!r} wrongly rejected: "
+                    f"{field}={value!r} accepted (stripped hazard): "
                     f"{result.stdout}{result.stderr}",
                 )
-                ## Preserved verbatim: the U+00A0 and the interior hazard stay.
-                self.assertIn(f'{directive} {value}\n', result.stdout)
 
     def test_newline_in_bridge_line_rejected(self):
         ## A newline in a bridge line would smuggle a second directive
