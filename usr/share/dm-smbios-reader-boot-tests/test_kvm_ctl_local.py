@@ -126,8 +126,13 @@ def test_button_events():
     assert KC.button_events(1, True)[0]['data'] == {'down': True, 'button': 'left'}
     assert KC.button_events(2, False)[0]['data'] == {'down': False, 'button': 'right'}
     assert KC.button_events(4, True)[0]['data']['button'] == 'middle'
+    ## a combined bitmask presses every set bit (VBox putMouseEventAbsolute parity).
+    combined = KC.button_events(3, True)
+    assert [e['data']['button'] for e in combined] == ['left', 'right']
     with pytest.raises(ValueError):
         KC.button_events(8, True)
+    with pytest.raises(ValueError):
+        KC.button_events(0, True)
 
 
 def test_input_send_event_argv():
@@ -259,14 +264,27 @@ def test_main_poweroff_calls_destroy(monkeypatch, capsys):
     assert 'poweroff: ok' in capsys.readouterr().out
 
 
-def test_main_key_parses_hex(monkeypatch):
+def test_main_key_make_codes_per_press(monkeypatch):
     sent = []
     monkeypatch.setattr(KC, '_run', lambda argv, **kw: sent.append(argv) or _Ok())
     monkeypatch.setattr(KC.time, 'sleep', lambda _s: None)
-    KC.main(['dom', 'key', '0x1e', '0x9e'])
-    sk = [a for a in sent if 'send-key' in a][0]
-    ## 0x1e -> 30, 0x9e -> 158, sent as decimal keycodes.
-    assert sk[-2:] == ['30', '158']
+    KC.main(['dom', 'key', '0x1e', '0x30'])
+    sendkeys = [a for a in sent if 'send-key' in a]
+    ## each make code is its OWN send-key (a sequence, not a chord), decimal keycodes.
+    assert len(sendkeys) == 2
+    assert sendkeys[0][-1] == '30' and sendkeys[1][-1] == '48'
+
+
+def test_main_key_rejects_break_codes(monkeypatch, capsys):
+    sent = []
+    monkeypatch.setattr(KC, '_run', lambda argv, **kw: sent.append(argv) or _Ok())
+    monkeypatch.setattr(KC.time, 'sleep', lambda _s: None)
+    ## 0x9c = 0x1c | 0x80 (Enter break): a VBox-style make+break stream must be REFUSED, not
+    ## silently mis-delivered to send-key (which does its own release).
+    rc = KC.main(['dom', 'key', '0x1c', '0x9c'])
+    assert rc == 2
+    assert not [a for a in sent if 'send-key' in a]  # nothing injected
+    assert 'BREAK' in capsys.readouterr().err
 
 
 # --- helpers ----------------------------------------------------------------------------------

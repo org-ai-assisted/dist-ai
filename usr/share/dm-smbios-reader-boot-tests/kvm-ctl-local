@@ -1,9 +1,4 @@
 #!/usr/bin/python3 -Bsu
-## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
-## See the file COPYING for copying conditions.
-
-## AI-Assisted
-
 """Host-side KVM/libvirt guest input/output via virsh -- the KVM counterpart of
 vbox-ctl-local, same verb surface so the image-test fleet drives either backend behind
 `--target`. Agentless: it needs NOTHING inside the guest (no qemu-guest-agent, no SSH),
@@ -131,11 +126,16 @@ def move_events(x, y, width, height):
 
 
 def button_events(button, down):
-    """QMP input-send-event `events` pressing (down=True) or releasing a mouse BUTTON."""
-    name = _BUTTON_NAME.get(button)
-    if name is None:
-        raise ValueError('button bitmask %r is not 1=left / 2=right / 4=middle' % (button,))
-    return [{'type': 'btn', 'data': {'down': bool(down), 'button': name}}]
+    """QMP input-send-event `events` pressing (down=True) or releasing the mouse BUTTON
+    bitmask (1=left 2=right 4=middle) -- one btn event per set bit, so a combined mask
+    (e.g. 3 = left+right) presses both, matching the VBox putMouseEventAbsolute bitmask.
+    A mask with no known bit set is refused loudly."""
+    events = [{'type': 'btn', 'data': {'down': bool(down), 'button': name}}
+              for bit, name in sorted(_BUTTON_NAME.items()) if button & bit]
+    if not events:
+        raise ValueError('button bitmask %r has no 1=left / 2=right / 4=middle bit set'
+                         % (button,))
+    return events
 
 
 def input_send_event_argv(domain, events):
@@ -275,7 +275,9 @@ def _build_parser():
     typ.add_argument('text')
     sub.add_parser('type-stdin',
                    help='type text read from stdin (keeps secrets out of argv/proc)')
-    key = sub.add_parser('key', help='inject raw set-1 scancodes (decimal or 0x hex)')
+    key = sub.add_parser('key', help='inject raw set-1 MAKE scancodes, each pressed+released '
+                                     'in turn (decimal or 0x hex; send-key adds the release, '
+                                     'so NO break codes)')
     key.add_argument('codes', nargs='+', metavar='CODE')
     chord = sub.add_parser('chord',
                            help='press named keys together then release '
@@ -314,7 +316,18 @@ def main(argv=None):
         print('type-stdin: %d char(s)' % (len(text),))
     elif args.cmd == 'key':
         codes = [int(code, 0) for code in args.codes]
-        _send_keyseqs(domain, [codes])
+        ## send-key PRESSES and RELEASES each keycode itself, so a set-1 BREAK code (make |
+        ## 0x80, e.g. 0x9e) is never valid here -- a fleet script carried over from the VBox
+        ## `key` verb (raw make+break via putScancodes) would pass them. Refuse loudly so it
+        ## cannot silently mis-deliver as a chord. No single-byte set-1 make code has 0x80 set.
+        bad = [code for code in codes if code & set1_scancodes.BREAK_BIT]
+        if bad:
+            print('key: %s look like set-1 BREAK codes; pass MAKE codes only (send-key releases)'
+                  % (' '.join('0x%02x' % code for code in bad),), file=sys.stderr)
+            return 2
+        ## each make code is its own press+release, in order (a sequence, like the VBox raw
+        ## putScancodes stream) -- use `chord` to hold keys together.
+        _send_keyseqs(domain, [[code] for code in codes])
         print('key %s' % (' '.join(args.codes),))
     elif args.cmd == 'chord':
         _send_keyseqs(domain, [chord_keyseq(args.keys)])
