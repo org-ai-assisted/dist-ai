@@ -345,6 +345,41 @@ def source_orchestrator(body: str, stubs: str = '', strings: bool = False,
     return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
 
 
+def exec_orchestrator(args, timeout: int = 45):
+    """EXECUTE the real `systemcheck` orchestrator binary with `args`.
+
+    Unlike source_orchestrator (which only SOURCES, so main() never runs), this
+    runs the tool end to end -- preparation, one check, cleanup -- so the
+    strict-mode preamble main() installs (errexit/nounset/pipefail/errtrace) is
+    LIVE. That makes it the faithful guard for nounset-safety: an unbound-variable
+    read on a real run aborts here with `<var>: unbound variable`, where a mere
+    source would not reach it. Same bubblewrap staging as source_orchestrator
+    (the checkout bound at the hardcoded /usr/libexec paths, msgcollector and
+    helper-scripts staged there too when set), since the orchestrator sources its
+    ~40 fragments + msgcollector at module top level via those absolute paths."""
+    if not bwrap_available():
+        raise unittest.SkipTest(
+            'bubblewrap unavailable or unprivileged user namespaces disabled')
+    hs = os.environ.get('HELPER_SCRIPTS_PATH', '').strip()
+    cmd = ['bwrap', '--bind', '/', '/', '--dev', '/dev', '--proc', '/proc',
+           '--ro-bind', systemcheck_dir(), '/usr/libexec/systemcheck']
+    msg = _msgcollector_libexec()
+    if msg:
+        cmd += ['--ro-bind', msg, '/usr/libexec/msgcollector']
+    if hs:
+        hs_libexec = os.path.join(hs, 'usr', 'libexec', 'helper-scripts')
+        ## Same version-skew contract as source_orchestrator: refuse to silently
+        ## fall back to the host helper-scripts copy (a false-green).
+        if not os.path.isdir(hs_libexec):
+            raise AssertionError(
+                f"HELPER_SCRIPTS_PATH={hs!r} has no usr/libexec/helper-scripts; "
+                'refusing to fall back to the host copy (a version-skew '
+                'false-green). Point it at a helper-scripts checkout, or unset it.')
+        cmd += ['--ro-bind', hs_libexec, '/usr/libexec/helper-scripts']
+    cmd += ['bash', '/usr/libexec/systemcheck/systemcheck', *args]
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+
+
 ## Records every message emission. $output_x / $output_cli are variables holding
 ## a command name, so pointing them at this function captures the severity and
 ## message a check would have sent to msgcollector, without needing msgcollector.
