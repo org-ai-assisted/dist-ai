@@ -215,6 +215,7 @@ fuzz_suites=(
    privleap-tests-fuzz-atheris
    privleap-tests-session-fuzz
    pyte-tests-fuzz
+   qubes-whonix-tests-fuzz
    sanitize-string-tests-fuzz
    sdwdate-gui-tests-fuzz
    sdwdate-tests-fuzz
@@ -914,12 +915,14 @@ wire() {
          ;;
       tor-control-panel)
          ## tcp_testlib resolves the package under test from TCP_REPO (the
-         ## tor-control-panel checkout root) else the installed package. The
-         ## merged anon-connection-wizard imports guimessages from
-         ## helper-scripts, so put helper-scripts on PYTHONPATH when available.
+         ## tor-control-panel checkout root) else the installed package.
+         ## tcp-write-torrc drives unicode-show and the merged
+         ## anon-connection-wizard imports guimessages, both helper-scripts
+         ## tools; HELPER_SCRIPTS_PATH lets the entrypoint put its usr/bin on
+         ## PATH and its library on PYTHONPATH.
          wire_env=( "TCP_REPO=$( pkg_dir tor-control-panel )" )
          if [ -n "${hs}" ]; then
-            wire_env+=( "PYTHONPATH=${hs}/usr/lib/python3/dist-packages${PYTHONPATH:+:${PYTHONPATH}}" )
+            wire_env+=( "HELPER_SCRIPTS_PATH=${hs}" )
          fi
          ;;
       git-meld)

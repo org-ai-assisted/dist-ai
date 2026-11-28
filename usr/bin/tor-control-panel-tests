@@ -27,6 +27,18 @@ export LC_ALL=C
 ## server or display.
 export QT_QPA_PLATFORM="offscreen"
 
+## tcp-write-torrc drives unicode-show and the merged anon-connection-wizard
+## imports guimessages, both helper-scripts '-Bsu' python tools. When a
+## helper-scripts checkout is wired, put its usr/bin on PATH (so the bare
+## `unicode-show` call resolves) and its library on PYTHONPATH (its '-Bsu'
+## shebang excludes the user site, so from a checkout it needs the module
+## there); export the var, which those tools use to source their own libs.
+if [ -n "${HELPER_SCRIPTS_PATH:-}" ]; then
+   export HELPER_SCRIPTS_PATH
+   export PATH="${HELPER_SCRIPTS_PATH}/usr/bin:${PATH}"
+   export PYTHONPATH="${HELPER_SCRIPTS_PATH}/usr/lib/python3/dist-packages${PYTHONPATH:+:${PYTHONPATH}}"
+fi
+
 script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
 
 if [ -d "${script_dir}/../share/tor-control-panel-tests" ]; then

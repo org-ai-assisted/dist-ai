@@ -41,16 +41,6 @@ for _needed in (_SCRIPT, _GENERATOR):
         )
 
 
-def _helper_scripts_path() -> str:
-    env_path = os.environ.get('HELPER_SCRIPTS_PATH', '').strip()
-    if env_path:
-        return env_path
-    sibling = _repo().parent / 'helper-scripts'
-    if (sibling / 'usr/libexec/helper-scripts/check_runtime.bsh').is_file():
-        return str(sibling)
-    return ''
-
-
 _VALID_PAYLOAD = (
     '{"network_enabled":true,"bridge_line_list":[],"proxy_type":"SOCKS5",'
     '"proxy_host":"10.0.0.9","proxy_port":1080,"proxy_username":"alice",'
@@ -64,19 +54,17 @@ def _install(payload_text, torrc_out, generator):
         payload = Path(tmp) / 'payload'
         payload.write_text(payload_text, encoding='utf-8')
         env = dict(os.environ)
-        hsp = _helper_scripts_path()
-        env['HELPER_SCRIPTS_PATH'] = hsp
-        ## Resolve both helpers from the checkout, matching the installed layout
-        ## production relies on: the generator imports tor_control_panel, and
-        ## tcp-write-torrc calls `unicode-show` (a helper-scripts binary) whose
-        ## own module must import too. In CI neither is installed system-wide.
-        pythonpath = [str(_repo() / 'usr/lib/python3/dist-packages')]
-        if hsp:
-            env['PATH'] = (
-                str(Path(hsp) / 'usr/bin') + os.pathsep + env.get('PATH', '')
-            )
-            pythonpath.append(str(Path(hsp) / 'usr/lib/python3/dist-packages'))
-        env['PYTHONPATH'] = os.pathsep.join(pythonpath)
+        ## The tor-control-panel-tests runner exports HELPER_SCRIPTS_PATH and
+        ## derives PATH/PYTHONPATH from it, so tcp-write-torrc sources
+        ## check_runtime.bsh and its bare `unicode-show` resolves. Only the
+        ## generator's own tor_control_panel package is suite-specific; prepend
+        ## TCP_REPO's dist-packages to the inherited PYTHONPATH for it.
+        tcp_packages = str(_repo() / 'usr/lib/python3/dist-packages')
+        inherited = env.get('PYTHONPATH', '')
+        env['PYTHONPATH'] = (
+            os.pathsep.join([tcp_packages, inherited]) if inherited
+            else tcp_packages
+        )
         program = (
             f'source {shlex.quote(str(_SCRIPT))}; '
             f'tcp_generate_and_install_torrc "$@"'
