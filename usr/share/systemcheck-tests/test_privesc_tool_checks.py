@@ -253,7 +253,8 @@ class PrivleapActionTargetUser(unittest.TestCase):
         ## Isolate the [action:<name>] block: header to the next [section].
         m = re.search(r'(?ms)^\[action:%s\]\s*\n(.*?)(?=^\[|\Z)' % re.escape(action),
                       text)
-        self.assertIsNotNone(m, 'action %r not found in systemcheck.conf' % action)
+        if m is None:
+            self.fail('action %r not found in systemcheck.conf' % action)
         tm = re.search(r'(?m)^TargetUser=(\S+)\s*$', m.group(1))
         return tm.group(1) if tm else ''
 
