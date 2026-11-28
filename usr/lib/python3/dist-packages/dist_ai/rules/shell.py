@@ -2698,6 +2698,23 @@ class StrictModeBlock(Rule):
         ## indented one (a dual-mode script's, inside main()) does NOT inflate the
         ## column-zero total that keeps `present == 0` -- the indented form is
         ## accepted in the dual-mode branch below instead.
+        ##
+        ## SCOPE (settled -- a recurring ai-review finding): enable_lc_all_c is
+        ## credited by the SAME raw header/indented text match as every other
+        ## strict directive, NOT the AST command-position check used for the
+        ## was_executed guard below. Deliberate, on two grounds:
+        ##   - command-position is reserved for the guard, where a false match
+        ##     EXEMPTS the whole script (high stakes); a directive-presence count
+        ##     credits TEXT, so a contrived heredoc/comment/string line reading
+        ##     'enable_lc_all_c' over-credits EXACTLY as a literal 'export LC_ALL=C'
+        ##     line in the same position already does -- a rule-wide property, an
+        ##     input no author writes, outside the accident-not-adversary scope.
+        ##   - the helper's effect (export LC_ALL='C') is trusted like any sourced
+        ##     helper (was_executed, default_if_empty): the gate neither can nor
+        ##     does verify a sourced definition, and a shadowing redefinition is
+        ##     the same contrived case.
+        ## Singling out this one directive for AST matching would add load +
+        ## inconsistency for a non-case; do not.
         present = sum(
             1 for directive in _STRICT_DIRECTIVES
             if directive in header_lines
