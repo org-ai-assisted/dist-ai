@@ -132,6 +132,21 @@ STUB_USER_NOISY_SUCCESS = (
     '}\n'
 )
 
+## An INVARIANT probe (sysmaint target, via _do) that exits 0 but writes a benign
+## warning to stderr -- a successful escalation that must NOT be reported as a
+## misconfiguration. User probes deny (expected under the split).
+STUB_SYSMAINT_NOISY_SUCCESS = (
+    'privleapd() { return 0; }\n'
+    'leaprun() {\n'
+    '  case "$1" in\n'
+    '    check-sudo-sysmaint)'
+    ' printf "%s\\n" "sudo: unable to resolve host host.invalid" >&2; return 0 ;;\n'
+    '    check-sudo-user|check-pkexec-user) printf "%s\\n" "not authorized"; return 1 ;;\n'
+    '    *) return 0 ;;\n'
+    '  esac\n'
+    '}\n'
+)
+
 
 def _systemcheck_repo() -> str:
     ## systemcheck_dir() is <repo>/usr/libexec/systemcheck (FATAL if unset).
@@ -285,6 +300,16 @@ class PrivescToolChecks(ScenarioTestBase):
         for label in (SUDO_SYSMAINT, PKEXEC_SYSMAINT):
             self.assertIn(label, joined,
                           '%r authentic sysmaint probe must run under the split' % label)
+
+    def test_split_sysmaint_noisy_success_is_not_error(self) -> None:
+        ## An invariant sysmaint probe that exits 0 with a benign stderr warning is
+        ## a SUCCESS, not a misconfiguration: _do judges by exit code, not output.
+        r = self._run(_env('present', 'present', 'true'),
+                      STUB_SYSMAINT_NOISY_SUCCESS)
+        self.assertCleanRun(r)
+        self.assertEqual(r.exit_code, '0')
+        self.assertIn(SUDO_SYSMAINT, r.joined(),
+                      'the authentic sysmaint probe must run under the split')
 
     def test_unrestricted_has_no_sysmaint_check(self) -> None:
         ## In unrestricted admin mode there is no 'sysmaint' account, so the probes

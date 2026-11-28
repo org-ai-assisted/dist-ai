@@ -223,7 +223,9 @@ class LauncherEnvForwardFilter(unittest.TestCase):
             )
             subprocess.run(['bash', '-c', script],
                            capture_output=True, text=True, timeout=30)
-            with open(argfile, encoding='utf-8') as fh:
+            ## errors='replace': a non-UTF-8 value that the OLD code forwarded would
+            ## otherwise raise on decode, masking the clean assertion failure.
+            with open(argfile, encoding='utf-8', errors='replace') as fh:
                 argv = fh.read().splitlines()
         return [a for a in argv if a.startswith('--setenv=')]
 
@@ -234,6 +236,17 @@ class LauncherEnvForwardFilter(unittest.TestCase):
         joined = '\n'.join(setenv)
         self.assertNotIn('BASH_FUNC', joined,
                          'an invalid env-var name must not be forwarded: %r' % setenv)
+        self.assertIn('--setenv=SYSTEMCHECK_TESTVAR=ok', setenv,
+                      'a valid var must still be forwarded: %r' % setenv)
+
+    def test_invalid_utf8_value_is_filtered(self) -> None:
+        ## A valid NAME with a non-UTF-8 VALUE (stray 0xFF) is also rejected by
+        ## systemd-run and would abort the run; the launcher must drop it too.
+        setenv = self._forwarded_setenv(
+            "export POISON=$'\\377'\nexport SYSTEMCHECK_TESTVAR=ok")
+        joined = '\n'.join(setenv)
+        self.assertNotIn('POISON', joined,
+                         'a non-UTF-8 value must not be forwarded: %r' % setenv)
         self.assertIn('--setenv=SYSTEMCHECK_TESTVAR=ok', setenv,
                       'a valid var must still be forwarded: %r' % setenv)
 
