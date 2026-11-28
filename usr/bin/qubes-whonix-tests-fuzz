@@ -1,0 +1,33 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## Randomized fuzz run of qubes-whonix replace-ips' untrusted-input logic:
+## ip_line_fixup (per-line IP search-and-replace) and replace_ip (file
+## read/replace/write). See fuzz_replace_ips.py for the invariants checked.
+## Override the sweep with --iterations N and reproduce a failure with --seed N.
+## The replace-ips script under test is resolved by the shared harness
+## (QUBES_WHONIX_REPO=<checkout> else the installed package).
+
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
+
+if [ -d "${script_dir}/../share/qubes-whonix-tests" ]; then
+  tests_dir="${script_dir}/../share/qubes-whonix-tests"
+else
+  tests_dir='/usr/share/qubes-whonix-tests'
+fi
+
+rc=0
+"${tests_dir}/fuzz_replace_ips.py" "$@" || rc=$?
+exit "${rc}"
