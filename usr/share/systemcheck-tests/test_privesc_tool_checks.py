@@ -100,11 +100,19 @@ def _systemcheck_conf() -> str:
 
 def _tool_path(name: str, state: str) -> str:
     ## state: 'present' (exists, setuid bit set), 'nosetuid' (exists, no setuid
-    ## bit), 'absent' (path does not exist). The temp file + chmod u+s (no root
-    ## needed on one's own file) give the real `[ -e ]` / `[ -u ]` a fixture.
+    ## bit), 'absent' (path does not exist), 'broken' (a DANGLING symlink -- a link
+    ## whose target is missing). The temp file + chmod u+s (no root needed on one's
+    ## own file) give the real `[ -e ]` / `[ -u ]` / `[ -L ]` a fixture.
     var = 'SYSTEMCHECK_%s_PATH' % name.upper()
     if state == 'absent':
         return '%s="/nonexistent-%s-$$"' % (var, name)
+    if state == 'broken':
+        ## mktemp -u reserves a name without creating it, then ln -s makes a link
+        ## to a nonexistent target: [ -e ] false, [ -L ] true.
+        return (
+            '%s="$(__p="$(mktemp -u)" && ln -s /nonexistent-target-%s "$__p"'
+            ' && printf "%%s" "$__p")"' % (var, name)
+        )
     make = '__p="$(mktemp)"'
     if state == 'present':
         make += ' && chmod u+s "$__p"'
@@ -217,6 +225,17 @@ class PrivescToolChecks(ScenarioTestBase):
             'a stripped setuid bit must error: %r' % r.joined())
         self.assertEqual(r.exit_code, '1')
         self.assertIn('setuid bit', r.joined())
+
+    def test_broken_symlink_tool_errors(self) -> None:
+        ## A dangling escalation-tool symlink is a BROKEN tool, not "not installed":
+        ## report it rather than silently skipping every sudo check (EXIT_CODE=0).
+        r = self._run(_env('broken', 'absent', 'false'), STUB_ALL_OK)
+        self.assertCleanRun(r)
+        self.assertTrue(
+            r.has_severity('error'),
+            'a broken sudo symlink must error: %r' % r.joined())
+        self.assertEqual(r.exit_code, '1')
+        self.assertIn('broken symlink', r.joined())
 
     def test_tools_gated_by_presence(self) -> None:
         r = self._run(_env('absent', 'absent', 'false'), STUB_ALL_OK)
