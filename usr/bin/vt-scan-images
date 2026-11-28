@@ -59,6 +59,22 @@ import subprocess
 import sys
 from pathlib import Path
 
+
+def _env_int(name: str, default: int) -> int:
+    """Parse an integer tuning knob from the environment; an UNSET/empty value uses the default.
+    A MALFORMED value is a usage error (exit 2), never an unhandled ValueError: these are read at
+    MODULE level, before main()'s exit-code guard, so a bare int(os.environ[...]) would exit 1 --
+    which the timer wrapper reads as a malicious finding (false 'malware found' alert)."""
+    raw = os.environ.get(name)
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        print(f"vt-scan-images: {name} must be an integer, got {raw!r}", file=sys.stderr)
+        raise SystemExit(2)
+
+
 # Every media type we want an AV-signature opinion on (lowercased suffixes). Broader than a raster
 # serve gate's allowlist on purpose: VT scans the raw upload bytes regardless of our serve policy,
 # so svg / video / even a disallowed .eps are all worth a signature lookup.
@@ -83,17 +99,17 @@ _BAD = {"malicious", "suspicious"}
 
 # Argv batch size (ARG_MAX safety: a large tree's full list can exceed it in one exec).
 # vtai's per-day quota persists across calls, so batching does not change throttling.
-_BATCH = int(os.environ.get("VT_SCAN_BATCH") or 500)
+_BATCH = _env_int("VT_SCAN_BATCH", 500)
 # Collect re-checks before giving up on a submitted image VT will not analyse (avoids a ledger that
 # grows without bound). With a daily timer, one collect after a submit normally resolves it.
-_MAX_TRIES = int(os.environ.get("VT_SCAN_MAX_TRIES") or 6)
+_MAX_TRIES = _env_int("VT_SCAN_MAX_TRIES", 6)
 
 # Leave this many of VT's daily free-tier requests UNUSED, as headroom for interactive / misc other
 # sessions sharing the same token. This lane is an out-of-band multi-day batch: it yields the tail
 # of the daily quota rather than draining it (the whole quota gone = other sessions get a hard
 # "quota reached"). Enforced by reading vtai's LIVE daily counter before each phase, so concurrent
 # use by those other sessions is debited too. Override with VT_SCAN_HEADROOM.
-_HEADROOM = int(os.environ.get("VT_SCAN_HEADROOM") or 50)
+_HEADROOM = _env_int("VT_SCAN_HEADROOM", 50)
 
 
 def _iter_media(trees: list[Path]):
@@ -101,15 +117,21 @@ def _iter_media(trees: list[Path]):
     symlinks (a symlink's target may be bytes outside the tree -- never hash/submit those).
 
     os.walk(followlinks=False) never DESCENDS a symlinked directory -- a DOCUMENTED guarantee on
-    every interpreter -- and never recurses a dir-symlink LOOP. Three guards keep out-of-tree or
-    repo-private bytes from being hashed/uploaded:
-      - `.git in p.parts`: prunes .git as a child dir AND excludes the case where the scan ROOT
-        itself is (under) .git -- restoring the old `".git" in p.parts` semantics (dirnames pruning
-        alone misses a .git root).
+    every interpreter -- and never recurses a dir-symlink LOOP. Guards, all on the RESOLVED path so
+    the lexical spelling of the scan root cannot bypass or mis-fire them:
       - leaf `is_symlink()`: a symlinked file's target may be outside the tree.
-      - resolved path must stay INSIDE the tree: the definitive egress backstop -- catches a
-        symlinked-ancestor escape os.walk's own islink re-check could miss under a concurrent-rename
-        race, so no file whose REAL path is outside root is ever yielded."""
+      - resolved path must stay INSIDE the tree: the egress backstop -- no file whose REAL location
+        is outside root is ever yielded (also catches a symlinked-ancestor dir).
+      - `.git` tested on `resolved.parts`, NOT the walk path: a `.git` (or symlinked-to-.git, or
+        cwd-inside-.git) scan ROOT has no ".git" component in the walk path, while `.git/../images`
+        has a spurious one -- the lexical test both LEAKED repo-private media and false-excluded
+        legitimate media. The resolved test excludes exactly real-.git content. dirnames pruning
+        still skips a CHILD .git cheaply (no descent into a normal repo's .git).
+
+    The resolve()-then-open is check-then-use: a local attacker racing a directory rename between
+    the resolve here and the later open() could still swap in an out-of-tree target. That TOCTOU is
+    OUT of this tool's threat model (it scans the operator's OWN trees for malicious content, not
+    against a concurrent local attacker); fully closing it needs fd-based openat/O_NOFOLLOW."""
     for root in trees:
         if not root.is_dir():
             continue
@@ -118,11 +140,14 @@ def _iter_media(trees: list[Path]):
             dirnames[:] = sorted(d for d in dirnames if d != ".git")
             for name in sorted(filenames):
                 p = Path(dirpath) / name
-                if ".git" in p.parts or p.is_symlink() or not p.is_file():
+                if p.is_symlink() or not p.is_file():
                     continue
                 try:
-                    p.resolve().relative_to(root_resolved)
+                    resolved = p.resolve()
+                    resolved.relative_to(root_resolved)
                 except (ValueError, OSError):
+                    continue
+                if ".git" in resolved.parts:
                     continue
                 if p.suffix.lower() in _MEDIA_EXTS:
                     yield p
@@ -206,7 +231,7 @@ def _quota_limits() -> tuple[Path, int]:
     if env_file:
         qfile = Path(env_file).expanduser()
     if env_rate:
-        rate = int(env_rate)
+        rate = _env_int("VT_SCAN_RATE_PER_DAY", 0)
     # Read whatever is still unset straight off the vtai module (the single source of truth). Its
     # body is constants-only, so executing it is cheap and side-effect-free; catch even SystemExit
     # so a future non-import-safe vtai degrades to the defaults rather than killing this lane.
@@ -442,15 +467,14 @@ def main(argv: list[str]) -> int:
               "run with --report-only to tally cached results only.", file=sys.stderr)
         return 2
 
-    # (path, sha) for every media file; duplicate bytes share a cache entry. An unreadable file is
-    # SKIPPED with a warning, never crashes the scan: a PermissionError would otherwise propagate and
-    # exit 1 -- indistinguishable from a malicious finding, firing a false "malware found" alert.
-    media = []
-    for p in _iter_media(present):
-        try:
-            media.append((p, _sha256(p)))
-        except OSError as exc:
-            print(f"vt-scan-images: WARNING: skipping unreadable {p}: {exc}", file=sys.stderr)
+    # (path, sha) for every media file; duplicate bytes share a cache entry. An UNREADABLE media file
+    # raises OSError here and the top-level guard maps it to exit 70 (NOT 0, NOT 1): the scan could
+    # not vet that file, so the run must read as an ERROR for the operator to fix -- never a false
+    # "clean" (silently skipping it would DROP a malicious-but-unreadable file from the tally), and
+    # never a false "malware" (exit 1 is reserved for a real finding). The crash is BEFORE the ledger
+    # load, so a transiently-unreadable file cannot corrupt the submitted-ledger. Trade-off: one
+    # unreadable file fails the whole run -- correct for a security tool (fail loud, fix, re-run).
+    media = [(p, _sha256(p)) for p in _iter_media(present)]
     if not media:
         print(f"vt-scan-images: no media files under {[str(t) for t in present]}", file=sys.stderr)
         return 2

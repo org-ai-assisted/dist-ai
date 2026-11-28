@@ -30,6 +30,7 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -60,6 +61,10 @@ vtlane: Any = importlib.util.module_from_spec(_spec)   # Any: attrs set by exec_
 _loader.exec_module(vtlane)
 
 _LEDGER = Path(os.environ["VT_SCAN_LEDGER"])
+# The drive cases monkeypatch vtlane.subprocess.run -- which, since `subprocess` is a singleton,
+# also rebinds this module's subprocess.run. Capture the genuine function for the real subprocess
+# launches in case (p) so they are not intercepted by a leftover stub.
+_REAL_SUBPROCESS_RUN = subprocess.run
 
 
 def _sha(p: Path) -> str:
@@ -152,9 +157,23 @@ def run() -> int:
         ck(git_root_media == set(),
            f"root under .git still excluded (obj.png not yielded): {sorted(git_root_media)}")
 
-        # (a2) an UNREADABLE media file is SKIPPED (warning to stderr), never crashes the scan: a
-        # PermissionError would otherwise propagate and exit 1 == a malicious finding (codex). On the
-        # pre-fix list-comprehension this raises and aborts; here it completes with the file skipped.
+        # The .git exclusion is on the RESOLVED path, so a SYMLINK whose target is .git does not
+        # leak repo-private media (codex/grok/agy): a lexical `.git in p.parts` saw no ".git" in the
+        # symlink's spelling and yielded it. Canary RED on the lexical check (leaks obj.png).
+        notgit = Path(d) / "notgit"; os.symlink(tree / ".git", notgit, target_is_directory=True)
+        via_symlink = {p.name for p in vtlane._iter_media([notgit])}
+        ck(via_symlink == set(),
+           f"symlink-to-.git root: .git media still excluded via resolved path: {sorted(via_symlink)}")
+        # Conversely a root SPELLED through `.git/..` must NOT false-exclude legit media outside .git
+        # (the lexical check saw a spurious ".git" component and dropped everything). Canary RED there.
+        via_dotdot = {p.name for p in vtlane._iter_media([tree / ".git" / ".." / "sub"])}
+        ck(via_dotdot == {"Shot.jpg"},
+           f"`.git/../sub` root: legit media NOT false-excluded by a lexical .git match: {sorted(via_dotdot)}")
+
+        # (a2) an UNREADABLE media file must NOT be silently skipped (that would DROP a malicious-but-
+        # unreadable file -> false "clean", codex/grok). It RAISES OSError, which the top-level guard
+        # maps to exit 70 (never 1=finding, never 0=clean). Canary RED on the fail-open skip variant
+        # (which returned rc 0). Subprocess check below asserts the actual exit 70 via __main__.
         _seed(_sha(png), "undetected")
         _seed(_sha(svg), "undetected")
         _orig_sha = vtlane._sha256
@@ -172,9 +191,9 @@ def run() -> int:
             rc_sk, crashed = None, True
         finally:
             vtlane._sha256 = _orig_sha
-        ck(not crashed and rc_sk == 0 and _state()["total"] == 2,
-           f"unreadable media file skipped (Shot.jpg), scan completes clean (no crash as finding): "
-           f"crashed={crashed} rc={rc_sk} total={_state().get('total')}")
+        ck(crashed,
+           f"unreadable media RAISES (propagates as an error, never a silent false-clean skip): "
+           f"crashed={crashed} rc={rc_sk}")
 
         # (b,c,h) report-only tally: malicious -> exit 1 + FLAGGED; unknown not clean; state written
         _seed(_sha(png), "malicious")
@@ -400,6 +419,32 @@ def run() -> int:
         st = _state()
         ck(rc == 0 and st.get("pending_upload", 0) >= 0 and st.get("awaiting_analysis") == 0,
            f"resolved-but-ledgered sha under --report-only: no negative count (state={st})")
+
+    # (p) exit-code hygiene via the REAL __main__ guard (subprocess, not _run_main which calls main()
+    # directly). 1 is reserved for a finding, so neither a crash nor a config error may exit 1 and
+    # read as malware. A bad int env is parsed at MODULE load (before the guard) -> usage exit 2; an
+    # unreadable media file -> internal exit 70.
+    def _run_tool(argv, extra_env=None):
+        env = dict(os.environ)
+        if extra_env:
+            env.update(extra_env)
+        return _REAL_SUBPROCESS_RUN([sys.executable, _TOOL, *argv],
+                                    capture_output=True, text=True, env=env)
+    with tempfile.TemporaryDirectory() as d:
+        tree = Path(d) / "c10"; tree.mkdir()
+        bad = tree / "bad.png"; bad.write_bytes(b"\x89PNGbad")
+        r = _run_tool([str(tree), "--report-only"], {"VT_SCAN_BATCH": "not-an-int"})
+        ck(r.returncode == 2,
+           f"malformed VT_SCAN_BATCH -> usage exit 2, not a ValueError exit 1 (got {r.returncode})")
+        os.chmod(bad, 0o000)
+        r = _run_tool([str(tree), "--report-only"])
+        if os.geteuid() != 0:
+            ck(r.returncode == 70,
+               f"unreadable media -> internal exit 70 via __main__ guard, never 1 (got {r.returncode})")
+        else:                                        # root bypasses DAC: the 000 file reads fine
+            ck(r.returncode in (0, 1),
+               f"root reads the 000 file; run completes, no crash-as-finding (got {r.returncode})")
+        os.chmod(bad, 0o644)
 
     # (setup errors)
     with tempfile.TemporaryDirectory() as d:
