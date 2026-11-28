@@ -166,7 +166,15 @@ u_mark="$(mktemp --tmpdir="${test_dir}")"
 names_file="$(mktemp --tmpdir="${test_dir}")"
 ld_file="$(mktemp --tmpdir="${test_dir}")"
 addr_file="$(mktemp --tmpdir="${test_dir}")"
+err_file="$(mktemp --tmpdir="${test_dir}")"
 
+## Capture the wrapper's stderr (surfaced only on failure below). On a host
+## without the real bindp_interface, /sbin/ifconfig prints 'Device not found'
+## for the deliberately-nonexistent iface (the intended fallback path), and on a
+## host without the real libindp.so, ld.so prints a 'cannot be preloaded ...
+## ignored' warning for the inherited LD_PRELOAD. Both are expected benign
+## artifacts of the hermetic setup, not assertions; keep them off a passing run.
+wrapper_rc=0
 env -i \
    PATH="${base_path}" \
    HOME="${test_dir}" \
@@ -180,7 +188,7 @@ env -i \
    UWTEXEC_NAMES="${names_file}" \
    UWTEXEC_LDPRELOAD="${ld_file}" \
    UWTEXEC_BINDADDR="${addr_file}" \
-   "${uwtwrapper}"
+   "${uwtwrapper}" 2>"${err_file}" || wrapper_rc=$?
 
 if [ -s "${t_mark}" ]; then torsocks_ran=yes; else torsocks_ran=no; fi
 if [ -s "${u_mark}" ]; then uwtexec_ran=yes; else uwtexec_ran=no; fi
@@ -188,6 +196,7 @@ names_got="$(cat -- "${names_file}")"
 ld_got="$(cat -- "${ld_file}")"
 addr_got="$(cat -- "${addr_file}")"
 
+check          "bindp: wrapper exited 0"               "${wrapper_rc}" "0"
 check          "bindp: uwtexec stage ran"              "${uwtexec_ran}" "yes"
 check          "bindp: torsocks NOT prepended"         "${torsocks_ran}" "no"
 check_contains "bindp: LD_PRELOAD carries bindp .so"   "${ld_got}" "/usr/lib/libindp.so"
@@ -197,6 +206,10 @@ check          "bindp: BIND_ADDR set (ifconfig fallback)" "${addr_got}" "127.0.0
 
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 if [ "${fail}" -ne 0 ]; then
+   if [ -s "${err_file}" ]; then
+      printf '%s\n' "--- captured wrapper stderr (diagnostic) ---" >&2
+      cat -- "${err_file}" >&2
+   fi
    printf '%s\n' "FAILED"
    exit 1
 fi
