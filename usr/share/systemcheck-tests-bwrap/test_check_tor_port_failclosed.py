@@ -99,6 +99,23 @@ class TestTorPortFailClosed(ScenarioTestBase):
         self.assertTrue(r.has_severity('error'))
         self.assertEqual(r.exit_code, '1')
 
+    def test_socks_connection_failure_nounset_safe(self) -> None:
+        ## The orchestrator runs each check with nounset armed. The curl-failure
+        ## branch reads an OPTIONAL inherited severity (${type}) before setting it;
+        ## unguarded that is an unbound-variable abort under nounset, so the check
+        ## would blow up mid-run instead of failing closed. Run the same scenario
+        ## with nounset enforced: old code aborts (no error emitted, no EXIT_CODE
+        ## 1 -- this test FAILS); the guarded read runs clean.
+        r = run_check_scenario_isolated(
+            self.check(self.FILE), 'check_tor_socks_port',
+            env_setup=self._env('Whonix-Workstation'),
+            stubs=CURL_FAIL + '\n' + RANDOM_USER,
+            bind_files=[CURL_EXIT_CODES], nounset=True)
+        self.assertNotIn('unbound variable', r.stderr)
+        self.assertCleanRun(r)
+        self.assertTrue(r.has_severity('error'))
+        self.assertEqual(r.exit_code, '1')
+
     def test_transport_on_gateway_stays_info(self) -> None:
         ## A Whonix-Gateway has no TransPort by default, so an unreachable
         ## TransPort there is EXPECTED -> info, EXIT_CODE stays 0. Guards the fix

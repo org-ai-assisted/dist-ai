@@ -403,7 +403,8 @@ class ScenarioResult:
 
 
 def _assemble_scenario_script(check_file: str, call: str, env_setup: str,
-                              stubs: str, prefix: str = '') -> str:
+                              stubs: str, prefix: str = '',
+                              nounset: bool = False) -> str:
     ## The fixture prefix and the sourcing run under errexit, so a failed
     ## fixture write (mkdir, a 'printf | base64 -d' pipeline -- hence pipefail)
     ## or a subject that fails to load (a sibling source path that does not
@@ -420,6 +421,10 @@ def _assemble_scenario_script(check_file: str, call: str, env_setup: str,
         _source_block(sources),
         'set +o errexit', 'printf "SOURCED\\n"',
         stubs, env_setup,
+        ## The orchestrator runs each check with nounset armed (set +e only, for
+        ## reporting); opt in to exercise the check the same way so an unguarded
+        ## optional-global read is caught.
+        'set -o nounset' if nounset else '',
         call, 'printf "EXITCODE\\t%s\\n" "${EXIT_CODE:-0}"',
     ])
 
@@ -451,7 +456,8 @@ def _parse_scenario_output(proc) -> ScenarioResult:
 
 
 def run_check_scenario(check_file: str, call: str, env_setup: str = '',
-                       stubs: str = '', no_new_privs: bool = False
+                       stubs: str = '', no_new_privs: bool = False,
+                       nounset: bool = False
                        ) -> ScenarioResult:
     """Run one check function in isolation and capture what it emits.
 
@@ -472,7 +478,8 @@ def run_check_scenario(check_file: str, call: str, env_setup: str = '',
     called by absolute path cannot be steered this way; use
     run_check_scenario_isolated for those.
     """
-    script = _assemble_scenario_script(check_file, call, env_setup, stubs)
+    script = _assemble_scenario_script(check_file, call, env_setup, stubs,
+                                       nounset=nounset)
     argv = ['bash', '-c', script]
     if no_new_privs:
         argv = ['setpriv', '--no-new-privs', *argv]
@@ -567,7 +574,8 @@ def _is_under(path: str, directory: str) -> bool:
 
 def run_check_scenario_isolated(check_file: str, call: str, env_setup: str = '',
                                 stubs: str = '', hide_dirs=(), place=(),
-                                bind_files=()) -> ScenarioResult:
+                                bind_files=(), nounset: bool = False
+                                ) -> ScenarioResult:
     """Like run_check_scenario, but inside a bubblewrap mount namespace so
     absolute-path guards and binaries can be neutralized:
 
@@ -648,7 +656,8 @@ def run_check_scenario_isolated(check_file: str, call: str, env_setup: str = '',
             prefix_lines.append(f"chmod 0755 -- {shlex.quote(abs_path)}")
 
     script = _assemble_scenario_script(check_file, call, env_setup, stubs,
-                                       prefix='\n'.join(prefix_lines))
+                                       prefix='\n'.join(prefix_lines),
+                                       nounset=nounset)
     cmd = ['bwrap', '--bind', '/', '/', '--dev', '/dev', '--proc', '/proc']
     for directory in tmpfs_dirs:
         cmd += ['--tmpfs', directory]
