@@ -153,7 +153,13 @@ class SerialSession:
         return None
 
     def send_line(self, line):
-        self._child.sendline(line)
+        ## Submit with CR, never LF. An interactive grml-zsh login shell's zle runs the tty
+        ## in raw mode and binds accept-line to CR (^M) only -- a bare LF (^J, pexpect
+        ## sendline's terminator) leaves the typed line unexecuted and zle just beeps. CR is
+        ## accepted by EVERY shell this drives (bash readline, zsh zle) and by the
+        ## getty/login cooked-mode line discipline, so it is the one safe default. Route all
+        ## line submission through here; do not call pexpect sendline (LF) directly.
+        self._child.send(line + "\r")
 
     def _probe_shell_ready(self, rounds, probe_timeout, fail_re=None):
         """Send the split-token printf until the shell echoes the JOINED token -- only
@@ -167,7 +173,7 @@ class SerialSession:
         for _ in range(rounds):
             if time.time() >= self._overall_deadline:
                 break
-            self._child.sendline("printf 'DM<>%%s<>\\n' %s" % token)
+            self.send_line("printf 'DM<>%%s<>\\n' %s" % token)
             if self.read_until(needle, probe_timeout):
                 return True
             if compiled_fail is not None and compiled_fail.search(self._accum[0]):
@@ -207,7 +213,7 @@ class SerialSession:
                 % account)
         ## Nudge a getty that printed its prompt before we attached, then wait for the
         ## prompt (boot may still be in progress).
-        self._child.sendline("")
+        self.send_line("")
         if self.read_until(r"[Ll]ogin:", login_timeout, regex=True) is None:
             return False
         ## Prompt reached: drop the boot noise so the credential phase starts clean.
@@ -236,7 +242,7 @@ class SerialSession:
         if timeout is None:
             timeout = self._timeout
         token = "DMBOOT%d" % self._pid
-        self._child.sendline(
+        self.send_line(
             "systemctl is-system-running --wait >/dev/null 2>&1; printf '%s\\n'" % token)
         self.read_until(token, timeout)
 
@@ -255,7 +261,7 @@ class SerialSession:
             timeout = self._timeout
         sentinel = "DMRC%d" % self._pid
         rc_re = r"%s:(-?\d+):%s" % (sentinel, sentinel)
-        self._child.sendline(
+        self.send_line(
             "( %s ); printf '%s:%%s:%s\\n' \"$?\"" % (payload, sentinel, sentinel))
         match = self.read_until(rc_re, timeout, regex=True)
         if match is None:

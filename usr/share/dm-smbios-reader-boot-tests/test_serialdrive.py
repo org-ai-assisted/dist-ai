@@ -10,9 +10,10 @@
 Covers the REAL-domain getty login() path kvm-exec-local drives (a libvirt-dist
 Kicksecure/Whonix domain boots to a login prompt, not the --test-console login-free
 root shell), and confirms establish_root_shell's split-token probe is unchanged by the
-shared _probe_shell_ready refactor. A _FakeGetty answers each sendline() with the exact
-serial bytes a getty -> login -> shell conversation emits, so the real read/sentinel
-loop drives to a verdict with no VM.
+shared _probe_shell_ready refactor. A _FakeGetty answers each CR-terminated line with the
+exact serial bytes a getty -> login -> shell conversation emits, so the real read/sentinel
+loop drives to a verdict with no VM. The fake is CR-gated (a raw-mode zle accepts only CR
+as accept-line), so a regression to LF submission fails every login test.
 """
 
 import os
@@ -48,10 +49,22 @@ class _FakeGetty:
         self.exec_rc = exec_rc
         self.state = "login"
         self.entered_user = None
+        self._pending = ""
         ## The getty prompt is already on the wire when the driver attaches.
         self.buf = "\nhostname login: "
 
-    def sendline(self, line):
+    def send(self, data):
+        ## Model a raw-mode interactive shell's line discipline: CR (^M) is the ONLY
+        ## accept-line terminator. A bare LF -- pexpect sendline's terminator, which
+        ## serialdrive must NOT use -- does not submit, so a regression to LF leaves the
+        ## line pending forever and login()/exec_line() never get a response. This is the
+        ## exact grml-zsh zle behaviour the CR submission fix addresses.
+        self._pending += data
+        while "\r" in self._pending:
+            line, _, self._pending = self._pending.partition("\r")
+            self._accept_line(line)
+
+    def _accept_line(self, line):
         if self.state == "shell":
             self._shell_sendline(line)
         elif self.state == "login":
@@ -106,6 +119,26 @@ def test_login_empty_password_reaches_shell_then_exec():
     assert rc == 0
 
 
+def test_line_submission_uses_cr_not_lf():
+    ## Regression (live-caught against a real Whonix 'user' serial login): the interactive
+    ## grml-zsh login shell runs the tty in raw mode and binds zle accept-line to CR (^M)
+    ## only; a bare LF (pexpect sendline's terminator) leaves the line unexecuted and zle
+    ## beeps. serialdrive must submit every line with CR. The CR-gated _FakeGetty proves
+    ## both directions: login() reaches a shell (so CR is what was sent), and a raw
+    ## LF-terminated line does NOT advance the getty state machine.
+    getty = _FakeGetty(os.getpid(), account="user", password="", exec_rc=0)
+    session = _session(getty)
+    assert session.login("user", "") is True
+    rc, _output = session.exec_line("true")
+    assert rc == 0
+    ## The fake is genuinely CR-gated, not merely CR-tolerant: an LF terminator is ignored.
+    g2 = _FakeGetty(os.getpid())
+    g2.send("user\n")
+    assert g2.state == "login"
+    g2.send("user\r")
+    assert g2.state == "password"
+
+
 def test_login_passes_through_nonzero_exec_rc():
     getty = _FakeGetty(os.getpid(), account="user", password="", exec_rc=7)
     session = _session(getty)
@@ -153,7 +186,7 @@ def test_login_no_prompt_returns_false():
     ## A console that never prints 'login:' (e.g. no serial getty) -> login() returns
     ## False within login_timeout rather than hanging.
     class _Silent:
-        def sendline(self, line):
+        def send(self, data):
             pass
 
         def read_nonblocking(self, size=1, timeout=None):
@@ -170,12 +203,16 @@ def test_establish_root_shell_probe_unchanged():
     class _RootShell:
         def __init__(self):
             self.buf = ""
+            self._pending = ""
 
-        def sendline(self, line):
-            if "DM<>" in line and "printf" in line:
-                match = re.search(r"DMRDY\d+", line)
-                assert match is not None
-                self.buf += "DM<>%s<>\n" % match.group(0)
+        def send(self, data):
+            self._pending += data
+            while "\r" in self._pending:
+                line, _, self._pending = self._pending.partition("\r")
+                if "DM<>" in line and "printf" in line:
+                    match = re.search(r"DMRDY\d+", line)
+                    assert match is not None
+                    self.buf += "DM<>%s<>\n" % match.group(0)
 
         def read_nonblocking(self, size=1, timeout=None):
             if self.buf:
