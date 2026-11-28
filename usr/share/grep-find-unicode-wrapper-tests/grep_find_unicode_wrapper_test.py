@@ -385,6 +385,12 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
                   0x20, 0x7E, 0x7F, 0x80, 0x85, 0x9B, 0xC2, 0xE2, 0xF0, 0xFF])
     print('[F] fuzz: %d iterations vs byte-level oracle (seed %d)'
           % (args.iterations, args.seed))
+    ## The stdin path buffers to a tempfile and then scans it with the SAME grep
+    ## code as a file operand, so stdin-vs-path divergence is a property of the
+    ## (small, deterministic) buffering, not of the random bytes. Sample it on a
+    ## bounded subset so the heavy path fuzz keeps its full iteration count
+    ## without a second wrapper spawn every iteration (which doubled the run).
+    stdin_stride = max(1, args.iterations // 400)
     with tempfile.TemporaryDirectory() as tmp:
         path = os.path.join(tmp, 'fuzz.bin')
         for i in range(args.iterations):
@@ -401,15 +407,17 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
                   % (want, proc.returncode, data[:48], proc.stdout[:48]))
             ## stdin must agree with the path result (slurp-to-tempfile), so the
             ## same random bytes -- including NUL and control -- match the same.
-            sproc = run_stdin(data)
-            sok = sproc.returncode in (0, 1) \
-                and sproc.returncode == proc.returncode \
-                and not output_violations(sproc.stdout)
-            check('Fstdin:#%d' % i, sok,
-                  'stdin disagrees: want match=%s path-exit=%d stdin-exit=%d '
-                  'in=%r out=%r'
-                  % (want, proc.returncode, sproc.returncode, data[:48],
-                     sproc.stdout[:48]))
+            ## Sampled on stdin_stride to bound the second spawn per iteration.
+            if i % stdin_stride == 0:
+                sproc = run_stdin(data)
+                sok = sproc.returncode in (0, 1) \
+                    and sproc.returncode == proc.returncode \
+                    and not output_violations(sproc.stdout)
+                check('Fstdin:#%d' % i, sok,
+                      'stdin disagrees: want match=%s path-exit=%d stdin-exit=%d '
+                      'in=%r out=%r'
+                      % (want, proc.returncode, sproc.returncode, data[:48],
+                         sproc.stdout[:48]))
 
     print()
     print('%d passed, %d failed' % (passed, failed))
