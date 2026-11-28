@@ -27,35 +27,7 @@ import sys
 import types
 import tempfile
 
-
-def resolve_subject() -> str:
-    repo = os.environ.get("QUBES_WHONIX_REPO", "")
-    if repo:
-        return os.path.join(repo, "usr/lib/qubes-whonix/replace-ips")
-    return "/usr/lib/qubes-whonix/replace-ips"
-
-
-def load_module(path: str) -> types.ModuleType:
-    with open(path, "r", encoding="utf-8") as handle:
-        source = handle.read()
-    module = types.ModuleType("replace_ips_under_test")
-    module.__file__ = path
-    real_exists = os.path.exists
-
-    def fake_exists(probe: str) -> bool:
-        ## Force the Whonix-Gateway detection branch so the module-level
-        ## SEARCH_AND_REPLACE_FILE_LIST is assigned instead of sys.exit(1).
-        if probe == "/usr/share/anon-gw-base-files/gateway":
-            return True
-        return real_exists(probe)
-
-    os.path.exists = fake_exists
-    try:
-        exec(compile(source, path, "exec"), module.__dict__)  ## pylint: disable=exec-used
-    finally:
-        os.path.exists = real_exists
-    return module
-
+from _replace_ips_harness import resolve_subject, load_module
 
 FAILURES: list[str] = []
 
