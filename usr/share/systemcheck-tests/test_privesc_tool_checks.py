@@ -28,8 +28,13 @@ Locked here:
         user-sysmaint-split account 'user' MUST be refused (a refusal is expected,
         a SUCCESS is an error: the split is defeated); in unrestricted admin mode
         (user-sysmaint-split not installed) it MUST be allowed (a refusal is an error);
+      - check-pkexec-sysmaint (TargetUser=sysmaint): the authentic non-root setuid
+        probe, run ONLY under the split (gated on user_sysmaint_split_installed +
+        pkexec presence); its action is shipped by the user-sysmaint-split package,
+        not systemcheck. A failure is a real bug;
   * NO direct `sudo` / `pkexec` command is run (it would false-fail under the sandbox);
-  * the four privleap actions carry the right TargetUser, asserted against systemcheck.conf.
+  * the four systemcheck privleap actions carry the right TargetUser, asserted against
+    systemcheck.conf (check-pkexec-sysmaint lives in the user-sysmaint-split package).
 
 The tool path is overridden via SYSTEMCHECK_SUDO_PATH / SYSTEMCHECK_PKEXEC_PATH so
 the real `[ -e ]` / `[ -u ]` checks run against a controlled fixture. The subject
@@ -56,6 +61,10 @@ SUDO_ROOT = 'leaprun check-sudo-root'
 SUDO_USER = 'leaprun check-sudo-user'
 PKEXEC_ROOT = 'leaprun check-pkexec-root'
 PKEXEC_USER = 'leaprun check-pkexec-user'
+## Authentic non-root setuid probe, run only under user-sysmaint-split. The action
+## itself is defined by the user-sysmaint-split package (so it exists only where the
+## 'sysmaint' account does); systemcheck calls it gated on the split + pkexec presence.
+PKEXEC_SYSMAINT = 'leaprun check-pkexec-sysmaint'
 SUDO_SETUID = 'sudo setuid bit'
 PKEXEC_SETUID = 'pkexec setuid bit'
 ## A DIRECT setuid exec would render distinctly; neither must ever appear.
@@ -92,6 +101,19 @@ STUB_ROOT_BROKEN = (
 )
 
 
+## Healthy split EXCEPT the authentic non-root escalation is broken (e.g. a nosuid
+## mount or non-root owner): 'user' correctly denied, root OK, but sysmaint cannot
+## elevate -- a real bug the root/mode-bit checks miss.
+STUB_SYSMAINT_BROKEN = (
+    'privleapd() { return 0; }\n'
+    'leaprun() {\n'
+    '  case "$1" in\n'
+    '    check-pkexec-sysmaint) printf "%s\\n" "sysmaint cannot escalate"; return 1 ;;\n'
+    '    check-sudo-user|check-pkexec-user) printf "%s\\n" "not authorized"; return 1 ;;\n'
+    '    *) return 0 ;;\n'
+    '  esac\n'
+    '}\n'
+)
 ## A SUCCESSFUL escalation (exit 0) that still prints a benign warning, e.g. an
 ## unresolvable host. Success must be judged by the exit code, not emptiness of
 ## output, or this leaks past the split's -user check. host.invalid is RFC 6761.
@@ -240,6 +262,34 @@ class PrivescToolChecks(ScenarioTestBase):
             'a stripped setuid bit must error: %r' % r.joined())
         self.assertEqual(r.exit_code, '1')
         self.assertIn('setuid bit', r.joined())
+
+    def test_split_runs_authentic_sysmaint_check(self) -> None:
+        ## Under user-sysmaint-split (pkexec present), the authentic non-root probe
+        ## runs AS 'sysmaint' and, on a healthy system, passes with no error.
+        r = self._run(_env('present', 'present', 'true'), STUB_USER_DENIED)
+        self.assertCleanRun(r)
+        self.assertEqual(r.exit_code, '0')
+        self.assertIn(PKEXEC_SYSMAINT, r.joined(),
+                      'the authentic sysmaint probe must run under the split')
+
+    def test_unrestricted_has_no_sysmaint_check(self) -> None:
+        ## In unrestricted admin mode there is no 'sysmaint' account, so the probe
+        ## is gated out (and its action is not even defined there).
+        r = self._run(_env('present', 'present', 'false'), STUB_ALL_OK)
+        self.assertCleanRun(r)
+        self.assertNotIn(PKEXEC_SYSMAINT, r.joined(),
+                         'the sysmaint probe must not run outside the split')
+
+    def test_sysmaint_escalation_failure_is_error(self) -> None:
+        ## The authentic test's payoff: if 'sysmaint' cannot actually elevate (a
+        ## nosuid mount, non-root owner, broken polkit), that IS a real bug, even
+        ## though the matching -user denial on the same system is expected.
+        r = self._run(_env('present', 'present', 'true'), STUB_SYSMAINT_BROKEN)
+        self.assertCleanRun(r)
+        self.assertTrue(
+            r.has_severity('error'),
+            'a broken sysmaint escalation must error under the split: %r' % r.joined())
+        self.assertEqual(r.exit_code, '1')
 
     def test_split_user_noisy_escalation_is_error(self) -> None:
         ## A successful escalation (exit 0) that merely PRINTS a benign warning must
