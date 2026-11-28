@@ -433,8 +433,15 @@ def main(argv: list[str]) -> int:
               "run with --report-only to tally cached results only.", file=sys.stderr)
         return 2
 
-    # (path, sha) for every media file. One sha per file; duplicate bytes share a cache entry.
-    media = [(p, _sha256(p)) for p in _iter_media(present)]
+    # (path, sha) for every media file; duplicate bytes share a cache entry. An unreadable file is
+    # SKIPPED with a warning, never crashes the scan: a PermissionError would otherwise propagate and
+    # exit 1 -- indistinguishable from a malicious finding, firing a false "malware found" alert.
+    media = []
+    for p in _iter_media(present):
+        try:
+            media.append((p, _sha256(p)))
+        except OSError as exc:
+            print(f"vt-scan-images: WARNING: skipping unreadable {p}: {exc}", file=sys.stderr)
     if not media:
         print(f"vt-scan-images: no media files under {[str(t) for t in present]}", file=sys.stderr)
         return 2
@@ -508,4 +515,12 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    # Exit 1 is RESERVED for a malicious/suspicious finding (the timer wrapper alerts on exactly 1),
+    # so an unexpected error must NOT exit 1 and masquerade as a finding. 2 = usage, 70 = internal.
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except KeyboardInterrupt:
+        sys.exit(130)
+    except Exception as exc:  # noqa: BLE001 -- top-level guard: any crash must not read as a finding
+        print(f"vt-scan-images: ERROR: {exc}", file=sys.stderr)
+        sys.exit(70)

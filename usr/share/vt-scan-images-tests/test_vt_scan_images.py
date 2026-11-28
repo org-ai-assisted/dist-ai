@@ -146,6 +146,30 @@ def run() -> int:
         ck("escaped.png" not in media,
            "symlinked-ANCESTOR-dir escape: out-of-tree file never enumerated (dev1887)")
 
+        # (a2) an UNREADABLE media file is SKIPPED (warning to stderr), never crashes the scan: a
+        # PermissionError would otherwise propagate and exit 1 == a malicious finding (codex). On the
+        # pre-fix list-comprehension this raises and aborts; here it completes with the file skipped.
+        _seed(_sha(png), "undetected")
+        _seed(_sha(svg), "undetected")
+        _orig_sha = vtlane._sha256
+
+        def _sha_denied(p, _o=_orig_sha, _deny=str(jpg)):
+            if str(p) == _deny:
+                raise OSError(13, "Permission denied")
+            return _o(p)
+
+        vtlane._sha256 = _sha_denied
+        crashed = False
+        try:
+            rc_sk, _ = _run_main([str(tree), "--report-only"])
+        except OSError:
+            rc_sk, crashed = None, True
+        finally:
+            vtlane._sha256 = _orig_sha
+        ck(not crashed and rc_sk == 0 and _state()["total"] == 2,
+           f"unreadable media file skipped (Shot.jpg), scan completes clean (no crash as finding): "
+           f"crashed={crashed} rc={rc_sk} total={_state().get('total')}")
+
         # (b,c,h) report-only tally: malicious -> exit 1 + FLAGGED; unknown not clean; state written
         _seed(_sha(png), "malicious")
         _seed(_sha(svg), "harmless")
