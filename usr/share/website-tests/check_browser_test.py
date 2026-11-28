@@ -67,7 +67,11 @@ def _launch_offenders(text):
     # the helper elsewhere is NOT honoured: tracking names would be scope- and reassignment-
     # blind (`a = chromium_launch_args(); a = []; launch(args=a)` would smuggle an unsafe
     # launch past the canary), and the suite routes every launch through the helper inline.
-    # Covers p.chromium.launch(...), pw.chromium.launch(...), mobile.py's launcher.launch(...).
+    # Matches any receiver NAMED chromium or launcher -- an attribute (p.chromium.launch,
+    # pw.chromium.launch) or a bare alias (`chromium = pw.chromium; chromium.launch()`,
+    # mobile.py's `launcher = getattr(pw, name); launcher.launch()`) -- i.e. full parity with
+    # the former `(?:chromium|launcher)\.launch\(` text match, so an aliased bare launch cannot
+    # slip the AST filter.
     tree = ast.parse(text)
     offenders: list[int] = []
     for node in ast.walk(tree):
@@ -75,9 +79,13 @@ def _launch_offenders(text):
                 and node.func.attr == 'launch'):
             continue
         recv = node.func.value
-        is_chromium = isinstance(recv, ast.Attribute) and recv.attr == 'chromium'
-        is_launcher = isinstance(recv, ast.Name) and recv.id == 'launcher'
-        if not (is_chromium or is_launcher):
+        if isinstance(recv, ast.Attribute):
+            recv_name = recv.attr
+        elif isinstance(recv, ast.Name):
+            recv_name = recv.id
+        else:
+            recv_name = None
+        if recv_name not in ('chromium', 'launcher'):
             continue
         args_kw = next((k for k in node.keywords if k.arg == 'args'), None)
         if args_kw is None or not _calls_helper(args_kw.value):
