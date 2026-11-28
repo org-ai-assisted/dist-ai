@@ -732,7 +732,7 @@ scancode helpers stay unit-testable without the bindings. It is the default `GUE
 
 Host-side KVM/libvirt guest input/output via `virsh` -- the KVM counterpart of `vbox-ctl-local`,
 the SAME verb surface (`res | shot | click | move | type | type-stdin | key | chord | poweroff`) so
-the fleet drives either backend behind `--target`. Agentless: real absolute mouse, keyboard, and
+a GUI lane can drive either backend through the same calls. Agentless: real absolute mouse, keyboard, and
 screenshot for a RUNNING `qemu:///session` domain with NO guest agent, where mouse and screenshot
 share one pixel space (click where the screenshot shows something). `res`/`shot` go through `virsh
 screenshot` (PNG or P6 PPM, content-detected by magic byte -- modern libvirt returns PNG);
@@ -741,10 +741,11 @@ absolute-pointer `<input type='tablet'/>`, the KVM analogue of VBox `--mouse usb
 `type`/`key`/`chord` through `virsh send-key --codeset atset1`; `poweroff` through `virsh destroy`.
 No `smbios` verb -- KVM DMI/cmdline injection at boot is the serial-reader lane's job, not this
 GUI-drive pair. The US set-1 scancode tables are shared with `vbox-ctl-local` via `set1_scancodes.py`
-(one home, no drift; each backend keeps its own make/break sequencing). It is the GUI-drive primitive
-for the fleet's `--target kvm` arm (the orchestrator KVM backends are forthcoming) and has been
-live-proven end-to-end against a real libvirt domain (res/shot/type/key/chord/move/click/poweroff).
-Lives in `usr/share/dm-smbios-reader-boot-tests/`.
+(one home, no drift; each backend keeps its own make/break sequencing). A GUI lane selects it in
+place of `vbox-ctl-local` by setting `GUESTCTL=kvm-ctl-local` (the same `GUESTCTL` seam the VBox
+driver uses); nothing wires it yet -- the fleet's `--target kvm` orchestrator arm is forthcoming. It
+has been live-proven end-to-end against a real libvirt domain
+(res/shot/type/key/chord/move/click/poweroff). Lives in `usr/share/dm-smbios-reader-boot-tests/`.
 
 ### Host + plumbing helpers
 
