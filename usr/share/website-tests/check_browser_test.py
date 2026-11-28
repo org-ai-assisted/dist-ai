@@ -59,18 +59,17 @@ def _calls_helper(node):
 
 
 def _launch_offenders(text):
-    # Line numbers of chromium/launcher .launch() calls whose args= is NOT routed through
-    # chromium_launch_args(). Parsed PER CALL via AST, not a text window: a nearby compliant
-    # launch cannot mask a bare one, a helper call on the previous line is honoured, and a
-    # comment mentioning .launch( is never a call. Covers the suite's launch shapes:
-    # p.chromium.launch(...), pw.chromium.launch(...), mobile.py's launcher.launch(...).
+    # Line numbers of chromium/launcher .launch() calls whose args= does NOT itself route
+    # through chromium_launch_args(). Parsed PER CALL via AST, not a text window: a nearby
+    # compliant launch cannot mask a bare one, and a comment mentioning .launch( is never a
+    # call. The helper call must appear INSIDE the args= expression (inline, or in a
+    # conditional like mobile.py's `... if name == 'chromium' else []`). A bare name bound to
+    # the helper elsewhere is NOT honoured: tracking names would be scope- and reassignment-
+    # blind (`a = chromium_launch_args(); a = []; launch(args=a)` would smuggle an unsafe
+    # launch past the canary), and the suite routes every launch through the helper inline.
+    # Covers p.chromium.launch(...), pw.chromium.launch(...), mobile.py's launcher.launch(...).
     tree = ast.parse(text)
-    # Names bound to a chromium_launch_args(...) result -- safe to pass as args=<name>.
-    safe_names = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Assign) and _calls_helper(node.value):
-            safe_names.update(t.id for t in node.targets if isinstance(t, ast.Name))
-    offenders = []
+    offenders: list[int] = []
     for node in ast.walk(tree):
         if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                 and node.func.attr == 'launch'):
@@ -81,10 +80,7 @@ def _launch_offenders(text):
         if not (is_chromium or is_launcher):
             continue
         args_kw = next((k for k in node.keywords if k.arg == 'args'), None)
-        safe = args_kw is not None and (
-            _calls_helper(args_kw.value)
-            or (isinstance(args_kw.value, ast.Name) and args_kw.value.id in safe_names))
-        if not safe:
+        if args_kw is None or not _calls_helper(args_kw.value):
             offenders.append(node.lineno)
     return offenders
 
@@ -118,7 +114,7 @@ def run():
 
     # 4. CANARY: every chromium/launcher .launch() routes its args through chromium_launch_args().
     #    A bare launch, launch(chromium_sandbox=True) only, or a hardcoded args list is the defect.
-    offenders = []
+    offenders: list[str] = []
     for path in sorted(glob.glob(os.path.join(webcheck_dir, '*.py'))):
         with open(path, encoding='utf-8') as handle:
             text = handle.read()
