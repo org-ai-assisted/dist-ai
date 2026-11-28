@@ -129,13 +129,14 @@ def button_events(button, down):
     """QMP input-send-event `events` pressing (down=True) or releasing the mouse BUTTON
     bitmask (1=left 2=right 4=middle) -- one btn event per set bit, so a combined mask
     (e.g. 3 = left+right) presses both, matching the VBox putMouseEventAbsolute bitmask.
-    A mask with no known bit set is refused loudly."""
-    events = [{'type': 'btn', 'data': {'down': bool(down), 'button': name}}
-              for bit, name in sorted(_BUTTON_NAME.items()) if button & bit]
-    if not events:
-        raise ValueError('button bitmask %r has no 1=left / 2=right / 4=middle bit set'
+    A mask that is non-positive or carries any bit outside {1,2,4} is refused LOUDLY, so a
+    typo (negative, or an unknown bit like 8) cannot silently press the wrong set of buttons
+    or nothing."""
+    if button <= 0 or button & ~0x7:
+        raise ValueError('button bitmask %r must set only 1=left / 2=right / 4=middle'
                          % (button,))
-    return events
+    return [{'type': 'btn', 'data': {'down': bool(down), 'button': name}}
+            for bit, name in sorted(_BUTTON_NAME.items()) if button & bit]
 
 
 def input_send_event_argv(domain, events):
@@ -152,7 +153,7 @@ def parse_ppm(data):
         raise ValueError('screenshot is not a P6 PPM (got %r); unexpected virsh format'
                          % (data[:2],))
     idx = 2
-    fields = []
+    fields: list = []
     while len(fields) < 3:
         while idx < len(data) and data[idx:idx + 1].isspace():
             idx += 1

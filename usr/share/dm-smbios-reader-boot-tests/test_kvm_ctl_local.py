@@ -129,10 +129,11 @@ def test_button_events():
     ## a combined bitmask presses every set bit (VBox putMouseEventAbsolute parity).
     combined = KC.button_events(3, True)
     assert [e['data']['button'] for e in combined] == ['left', 'right']
-    with pytest.raises(ValueError):
-        KC.button_events(8, True)
-    with pytest.raises(ValueError):
-        KC.button_events(0, True)
+    ## non-positive, an unknown bit (8), or a negative two's-complement mask (-1) is refused
+    ## loudly -- never silently pressing left-only (9) / all buttons (-1) / nothing (0).
+    for bad in (0, 8, 9, -1):
+        with pytest.raises(ValueError):
+            KC.button_events(bad, True)
 
 
 def test_input_send_event_argv():
@@ -232,7 +233,7 @@ def test_move_makes_no_button_event(monkeypatch):
 def test_parser_verbs():
     p = KC._build_parser()
     assert p.parse_args(['d', 'res']).cmd == 'res'
-    assert p.parse_args(['d', 'shot', '/tmp/x.png']).path == '/tmp/x.png'
+    assert p.parse_args(['d', 'shot', '/out/x.png']).path == '/out/x.png'
     ns = p.parse_args(['d', 'click', '10', '20'])
     assert (ns.x, ns.y, ns.button) == (10, 20, 1)
     assert p.parse_args(['d', 'click', '1', '2', '2']).button == 2
