@@ -135,9 +135,6 @@ class TestExitCodeContract(PreScriptTestBase):
                 ' else command id "$@"; fi; }'
             )
         stubs += [
-            ## Side-effect-only (status line + per-boot state-file touch); its
-            ## result no longer feeds any verdict, so stub it to a no-op.
-            'onion_time_script_status() { :; }',
             'timesanitycheck_static() {'
             ' timesanitycheck_static_timestamp_based_failed="%s"; }'
             % cfg['static_failed'],
