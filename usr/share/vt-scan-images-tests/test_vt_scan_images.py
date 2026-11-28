@@ -169,6 +169,16 @@ def run() -> int:
         via_dotdot = {p.name for p in vtlane._iter_media([tree / ".git" / ".." / "sub"])}
         ck(via_dotdot == {"Shot.jpg"},
            f"`.git/../sub` root: legit media NOT false-excluded by a lexical .git match: {sorted(via_dotdot)}")
+        # A `.git` SYMLINK root pointing at a DIFFERENTLY-named dir still excludes its media (grok):
+        # resolve() loses the ".git" (target not named .git), so the `..`-collapsed walk-path check is
+        # what catches it. Canary RED on the resolved-only check (leaks secret.png).
+        realobj = Path(d) / "realgit" / "objects"; realobj.mkdir(parents=True)
+        (realobj / "secret.png").write_bytes(b"\x89PNGsecret")
+        repo2 = Path(d) / "repo2"; repo2.mkdir()
+        os.symlink(Path(d) / "realgit", repo2 / ".git", target_is_directory=True)
+        via_gitlink = {p.name for p in vtlane._iter_media([repo2 / ".git"])}
+        ck(via_gitlink == set(),
+           f"symlink-.git root -> non-.git target: media excluded via normpath walk-path: {sorted(via_gitlink)}")
 
         # (a2) an UNREADABLE media file must NOT be silently skipped (that would DROP a malicious-but-
         # unreadable file -> false "clean", codex/grok). It RAISES OSError, which the top-level guard
@@ -442,9 +452,9 @@ def run() -> int:
             ck(r.returncode == 70,
                f"unreadable media -> internal exit 70 via __main__ guard, never 1 (got {r.returncode})")
         else:                                        # root bypasses DAC: the 000 file reads fine
-            ck(r.returncode in (0, 1),
-               f"root reads the 000 file; run completes, no crash-as-finding (got {r.returncode})")
-        os.chmod(bad, 0o644)
+            ck(r.returncode == 0,                    # no seeded verdict -> pending -> not a finding
+               f"root reads the 000 file; non-malware fixture completes clean, exit 0 (got {r.returncode})")
+        os.chmod(bad, 0o600)                          # owner-readable is all cleanup needs (CodeQL)
 
     # (setup errors)
     with tempfile.TemporaryDirectory() as d:

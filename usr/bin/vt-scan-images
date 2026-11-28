@@ -122,10 +122,12 @@ def _iter_media(trees: list[Path]):
       - leaf `is_symlink()`: a symlinked file's target may be outside the tree.
       - resolved path must stay INSIDE the tree: the egress backstop -- no file whose REAL location
         is outside root is ever yielded (also catches a symlinked-ancestor dir).
-      - `.git` tested on `resolved.parts`, NOT the walk path: a `.git` (or symlinked-to-.git, or
-        cwd-inside-.git) scan ROOT has no ".git" component in the walk path, while `.git/../images`
-        has a spurious one -- the lexical test both LEAKED repo-private media and false-excluded
-        legitimate media. The resolved test excludes exactly real-.git content. dirnames pruning
+      - `.git` excluded if a genuine `.git` component appears in EITHER the `..`-collapsed walk path
+        OR the resolved path. Each catches a case the other misses: normpath(walk) catches a `.git`
+        SYMLINK root whose target is a differently-named dir (resolve() loses the ".git"); resolved
+        catches a `.git` reached through a symlink named otherwise. `.git/../x` collapses to no-.git
+        in normpath and resolves outside .git, so legit media is NOT false-excluded. (A purely
+        lexical test both leaked repo-private media and false-excluded legit media.) dirnames pruning
         still skips a CHILD .git cheaply (no descent into a normal repo's .git).
 
     The resolve()-then-open is check-then-use: a local attacker racing a directory rename between
@@ -147,7 +149,7 @@ def _iter_media(trees: list[Path]):
                     resolved.relative_to(root_resolved)
                 except (ValueError, OSError):
                     continue
-                if ".git" in resolved.parts:
+                if ".git" in Path(os.path.normpath(p)).parts or ".git" in resolved.parts:
                     continue
                 if p.suffix.lower() in _MEDIA_EXTS:
                     yield p
