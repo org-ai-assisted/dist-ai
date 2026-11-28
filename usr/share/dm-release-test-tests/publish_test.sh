@@ -7,7 +7,7 @@
 
 ## Unit-tests the shared results-plane publisher (results-publish.bsh), used by
 ## both image-test-run and dm-release-test. Runs as a normal user into a temp
-## results root (owner = the running user, so the chown is a no-op), no network.
+## results root (root-owned plane; the publisher makes it a+rX, never chowns), no network.
 ## Drives the REAL publisher, which shells out to the REAL image-test-result-emit
 ## (resolved as its in-tree sibling) -- no synthetic JSON.
 ##
@@ -54,9 +54,8 @@ trap publish_test_cleanup EXIT
 shot="${work}/shot.png"
 printf '%s\n' "PNGDATA" > "${shot}"
 results_root="${work}/results"
-owner="$(id --user --name)"
 
-outdir="$(image_test_results_publish "${results_root}" "${owner}" \
+outdir="$(image_test_results_publish "${results_root}" \
    "kicksecure-18-2-3-5" "eph-inst-kicksecure-18-2-3-5" "calamares-install" \
    0 "${shot}" \
    --lane kicksecure-lxqt --version 18.2.3.5 --builder dm-release-test \
@@ -115,7 +114,7 @@ mkdir --parents -- "${story}"
 printf '%s\n' "WELCOME"    > "${story}/01-welcome.png"
 printf '%s\n' "PARTITIONS" > "${story}/02-partitions.png"
 printf '%s\n' "FAILURE"    > "${story}/99-failure.png"
-story_out="$(image_test_results_publish "${results_root}" "${owner}" \
+story_out="$(image_test_results_publish "${results_root}" \
    "kicksecure-story-18-2-3-5" "eph-inst-kicksecure-story" "calamares-install" \
    0 "${story}" \
    --lane kicksecure-lxqt --version 18.2.3.5 --builder dm-release-test \
@@ -141,7 +140,7 @@ mkdir --parents -- "${hardstory}"
 printf '%s\n' "WELCOME" > "${hardstory}/01-welcome.png"
 touch -- "${hardstory}/02-empty.png"        ## 0-byte -> skipped
 printf '%s\n' "X" > "${hardstory}/03--x.png"     ## milestone '-x' (leading dash) -> skipped
-hard_out="$(image_test_results_publish "${results_root}" "${owner}" \
+hard_out="$(image_test_results_publish "${results_root}" \
    "kicksecure-hardstory-18-2-3-5" "eph-inst-kicksecure-hardstory" "calamares-install" \
    0 "${hardstory}" \
    --lane kicksecure-lxqt --version 18.2.3.5 --builder dm-release-test \
@@ -156,7 +155,7 @@ check "junk-in-dir: latest advanced to this run" "$([ -L "${results_root}/kickse
 ## (an infra/setup error, distinct from a FAIL). Canary: the old binary pass/fail
 ## schema published rc 2 as FAIL and had no step status at all. No shot here (the
 ## packet-based whonix lane), so attachments must be empty.
-inc_out="$(image_test_results_publish "${results_root}" "${owner}" \
+inc_out="$(image_test_results_publish "${results_root}" \
    "whonix-18-2-3-5" "persist-leak-whonix" "whonix-pair" \
    2 "" --lane whonix-gw-ws --version 18.2.3.5 --builder dm-release-test \
    --origin downloaded --expect tor-confirm)"
@@ -166,7 +165,7 @@ check "rc 2 step status broken" "$(grep --quiet '"status": "broken"' -- "${inc_j
 check "rc 2 summary broken 1" "$(grep --quiet '"broken": 1' -- "${inc_json}" && printf '%s' "true" || printf '%s' "false")"
 check "rc 2 no attachment" "$(grep --quiet '"attachments": \[\]' -- "${inc_json}" && printf '%s' "true" || printf '%s' "false")"
 
-fail_out="$(image_test_results_publish "${results_root}" "${owner}" \
+fail_out="$(image_test_results_publish "${results_root}" \
    "whonix-18-2-3-6" "persist-leak-whonix" "whonix-pair" \
    5 "" --lane whonix-gw-ws --version 18.2.3.6 --builder dm-release-test \
    --origin downloaded --expect tor-confirm)"
@@ -180,7 +179,7 @@ check "rc 5 step status failed" "$(grep --quiet '"status": "failed"' -- "${fail_
 ## '../../evil' from the ts run dir resolves to ${results_root}/evil.png on the
 ## OLD (unvalidated) publisher -- outside the run dir. The fix rejects it.
 trav_rc=0
-image_test_results_publish "${results_root}" "${owner}" \
+image_test_results_publish "${results_root}" \
    "trav-run" "acct" "calamares-install" 0 "${shot}" \
    --lane l --version v --builder b --origin built --step-name "../../evil" >/dev/null 2>&1 || trav_rc=$?
 check "unsafe step name rejected (nonzero)" "$([ "${trav_rc}" -ne 0 ] && printf '%s' "true" || printf '%s' "false")"
@@ -191,7 +190,7 @@ check "no latest for a rejected run" "$([ ! -e "${results_root}/trav-run/latest"
 ## the publish and does NOT repoint latest -- a run with no result.json must never
 ## become the published 'latest' (that would be a NO-DATA dir reading as current).
 emitfail_rc=0
-image_test_results_publish "${results_root}" "${owner}" \
+image_test_results_publish "${results_root}" \
    "emitfail-run" "acct" "calamares-install" 0 "${shot}" \
    --lane l --version v --builder b --origin built --expect "" >/dev/null 2>&1 || emitfail_rc=$?
 check "emitter failure fails the publish (nonzero)" "$([ "${emitfail_rc}" -ne 0 ] && printf '%s' "true" || printf '%s' "false")"
@@ -203,7 +202,7 @@ check "no result.json for the failed emit" "$([ -z "$(find "${results_root}/emit
 ## root, so junk must not reach the record. Canary: the old publisher had no
 ## --provenance-artifact-sha256 passthrough, so the digest was always null.
 sha_valid='0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
-sha_out="$(image_test_results_publish "${results_root}" "${owner}" \
+sha_out="$(image_test_results_publish "${results_root}" \
    "kicksecure-sha-18-2-3-5" "eph-inst-kicksecure-sha" "calamares-install" \
    0 "${shot}" \
    --lane kicksecure-lxqt --version 18.2.3.5 --builder dm-release-test \
@@ -211,7 +210,7 @@ sha_out="$(image_test_results_publish "${results_root}" "${owner}" \
 sha_json="${sha_out}/result.json"
 check "valid sha256 recorded in provenance" "$(grep --quiet "\"sha256\": \"${sha_valid}\"" -- "${sha_json}" && printf '%s' "true" || printf '%s' "false")"
 
-badsha_out="$(image_test_results_publish "${results_root}" "${owner}" \
+badsha_out="$(image_test_results_publish "${results_root}" \
    "kicksecure-badsha-18-2-3-5" "eph-inst-kicksecure-badsha" "calamares-install" \
    0 "${shot}" \
    --lane kicksecure-lxqt --version 18.2.3.5 --builder dm-release-test \
@@ -226,7 +225,7 @@ check "malformed sha256 value not in json" "$(grep --quiet 'NOT-A-SHA' -- "${bad
 ## the umask, so a shot landed 0600 (a failed pull, the real bug).
 wr_shot="${work}/wr-shot.png"
 printf '%s\n' 'PNGDATA' > "${wr_shot}"
-wr_out="$(umask 077; image_test_results_publish "${results_root}" "${owner}" \
+wr_out="$(umask 077; image_test_results_publish "${results_root}" \
    "kicksecure-wr-18-2-3-5" "eph-inst-wr" "calamares-install" \
    0 "${wr_shot}" \
    --lane kicksecure-lxqt --version 18.2.3.5 --builder dm-release-test \
@@ -245,7 +244,7 @@ big_log="${work}/biglog.txt"
    head -c 12000 /dev/zero | tr '\0' 'x'
    printf '%s\n' '' 'STDERREND_NEEDLE'
 } > "${big_log}"
-big_out="$(image_test_results_publish "${results_root}" "${owner}" \
+big_out="$(image_test_results_publish "${results_root}" \
    "kicksecure-biglog-18-2-3-5" "eph-inst-biglog" "calamares-install" \
    5 "${shot}" \
    --lane kicksecure-lxqt --version 18.2.3.5 --builder dm-release-test \
@@ -262,7 +261,7 @@ huge_log="${work}/hugelog.txt"
    head -c 200000 /dev/zero | tr '\0' 'z'
    printf '%s\n' '' 'HUGEEND_NEEDLE'
 } > "${huge_log}"
-huge_out="$(image_test_results_publish "${results_root}" "${owner}" \
+huge_out="$(image_test_results_publish "${results_root}" \
    "kicksecure-hugelog-18-2-3-5" "eph-inst-hugelog" "calamares-install" \
    5 "${shot}" \
    --lane kicksecure-lxqt --version 18.2.3.5 --builder dm-release-test \
@@ -277,7 +276,7 @@ check "oversized stderr: head dropped at the ceiling (START absent)" "$(grep --q
 ## the publisher dropped --step-stdout-file, so a PASS published an empty stdout_tail.
 sout_log="${work}/stdoutlog.txt"
 printf '%s\n' 'STDOUTEVIDENCE_NEEDLE' 'check 3 PASS (apt-get full-upgrade from local repo)' > "${sout_log}"
-sout_out="$(image_test_results_publish "${results_root}" "${owner}" \
+sout_out="$(image_test_results_publish "${results_root}" \
    "whonix-cli-stdout-18-2-3-5" "eph-inst-sout" "whonix-func" \
    0 "" \
    --lane whonix-cli --version 18.2.3.5 --builder dm-release-test \
@@ -287,7 +286,7 @@ check "PASS step publishes its stdout tail as evidence (not a black box)" "$(gre
 
 ## Firmware-lane evidence flows through to result.json's environment block (the booted-lane
 ## proof the detail page renders). Canary: the pre-#17 publisher dropped these flags.
-fw_out="$(image_test_results_publish "${results_root}" "${owner}" \
+fw_out="$(image_test_results_publish "${results_root}" \
    "kicksecure-fw-18-2-3-6" "eph-inst-fw" "calamares-install" \
    0 "${shot}" \
    --lane kicksecure-lxqt-efi-secureboot --version 18.2.3.6 --builder dm-release-test \
@@ -322,7 +321,7 @@ status_sentinel='STATUS-SYMLINK-SENTINEL-DO-NOT-LEAK'
 printf '%s\n' "${status_sentinel}" > "${work}/status-target.txt"
 ln --symbolic -- "${work}/status-target.txt" "${vstory}/03-summary.png.status"   ## symlink -> skipped
 printf '%s\n' "[state card] VM defined (pre-boot)" > "${vstory}/10-vm-defined.card.txt"
-v_out="$(image_test_results_publish "${results_root}" "${owner}" \
+v_out="$(image_test_results_publish "${results_root}" \
    "kicksecure-vstory-18-2-3-5" "eph-inst-vstory" "calamares-install" \
    0 "${vstory}" \
    --lane kicksecure-lxqt --version 18.2.3.5 --builder dm-release-test \
@@ -347,7 +346,7 @@ check "state card: NOT stored as a png shot" "$([ ! -f "${v_out}/calamares-insta
 ## value FAILS the publish (no result.json, latest not advanced). Canary: the pre-change chain had
 ## no --provenance-local-repo passthrough, so the publisher rejected the flag and nothing published.
 lr_json='{"derivative":"whonix","repoPath":"/srv/derivative-maker/aptrepo_local/whonix","sourceSha":"deadbeefcafe","packages":["anon-apps-config=7:18.1-1","whonix-gw-network-conf=3:18.2-1"]}'
-lr_out="$(image_test_results_publish "${results_root}" "${owner}" \
+lr_out="$(image_test_results_publish "${results_root}" \
    "whonix-lr-18-2-3-5" "persist-inst-whonix" "whonix-func" \
    0 "" --lane whonix-cli-inst --version 18.2.3.5 --builder dm-release-test \
    --origin downloaded --expect release-checks --provenance-local-repo "${lr_json}")"
@@ -365,7 +364,7 @@ check "localRepo: key OMITTED on a run without --provenance-local-repo" "$(grep 
 ## MALFORMED JSON -> the emitter fails loud -> no result.json, latest not advanced (fail-closed;
 ## a bogus provenance claim must never be recorded).
 badlr_rc=0
-image_test_results_publish "${results_root}" "${owner}" \
+image_test_results_publish "${results_root}" \
    "whonix-badlr-18-2-3-5" "persist-inst-whonix" "whonix-func" \
    0 "" --lane whonix-cli-inst --version 18.2.3.5 --builder dm-release-test \
    --origin downloaded --expect release-checks --provenance-local-repo '{not valid json' >/dev/null 2>&1 || badlr_rc=$?

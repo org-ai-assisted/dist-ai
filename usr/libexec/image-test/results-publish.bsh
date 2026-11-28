@@ -9,8 +9,8 @@
 ## dm-release-test). A pure library: defines functions only, no top-level
 ## strict-mode block (which would leak into the sourcing script). The caller
 ## produces a screenshot (or not) and the test verdict; this writes the JSON
-## result + screenshot into the read-only results plane and republishes the
-## subtree to the nginx owner.
+## result + screenshot into the root-owned results plane and makes the subtree
+## world-readable for nginx (ownership stays root -- see the publish function).
 ##
 ## style-ok: no-strict -- sourced-only fragment; a top-level 'set -o errexit'/
 ## 'nounset'/'pipefail' would leak into (and could kill) the sourcing shell.
@@ -72,7 +72,7 @@ image_test_validation_token() {
 }
 
 ## Publish one run's artifacts. Positionals (stable core):
-##   results_root owner name test_user mode rc shot_src
+##   results_root name test_user mode rc shot_src
 ## then named options: --lane L --version V --builder B --origin downloaded|built
 ##   --step-name S [--start-unix N] [--stop-unix N] [--expect TOK]...
 ## No `pass` arg: the verdict, pass flag, and per-step status all derive from rc in
@@ -83,17 +83,16 @@ image_test_validation_token() {
 ## reported); the caller owns and cleans its own screenshot temp. The shot is stored
 ## as a step-named PNG in the run dir; the site generator produces the normalized
 ## webp the public page serves (so cwebp is not on this best-effort server path).
-## Must run as root: it writes under the web root and chowns the subtree to nginx.
+## Must run as root: it writes under the web root (root-owned) and makes it a+rX.
 image_test_results_publish() {
-   local results_root owner name test_user mode rc shot_src
+   local results_root name test_user mode rc shot_src
    results_root="$1"
-   owner="$2"
-   name="$3"
-   test_user="$4"
-   mode="$5"
-   rc="$6"
-   shot_src="$7"
-   shift 7
+   name="$2"
+   test_user="$3"
+   mode="$4"
+   rc="$5"
+   shot_src="$6"
+   shift 6
 
    local lane version builder origin step_name start_unix stop_unix step_stderr_file step_stdout_file
    local provenance_artifact_sha256 provenance_local_repo
@@ -262,7 +261,7 @@ image_test_results_publish() {
          shot_emit+=( --step-shot "${step_name}-${shot_base}" \
             --step-shot-src "${shot_f}" --step-shot-name "${shot_milestone}" \
             --step-shot-status "${shot_status_tok}" --step-shot-ocr "${shot_ocr_file}" )
-      done < <(find "${shot_src}" -maxdepth 1 -type f -name '*.png' -print0 | sort --zero-terminated)
+      done < <(find "${shot_src}" -maxdepth 1 -type f -name '*.png' -print0 | sort --zero-terminated)  ## style-ok: lpe-home-recursive-write -- find does not follow symlinks (no -L); -maxdepth 1 -type f only enumerates regular files directly in the account dir, and each is then copied by the emitter via an O_NOFOLLOW read + O_EXCL|O_NOFOLLOW write, so a planted link is refused, never followed
       ## State-card TEXT files (NN-<name>.card.txt): the synthetic cards publish their text, not an
       ## image. Forward each as a card (name = milestone, NN- stripped); the emitter copies the text
       ## no-follow into the run dir. Same safe-label filter as shots; *.card.txt never matches the
@@ -280,7 +279,7 @@ image_test_results_publish() {
                ;;
          esac
          shot_emit+=( --step-card-name "${card_milestone}" --step-card-text-file "${card_f}" )
-      done < <(find "${shot_src}" -maxdepth 1 -type f -name '*.card.txt' -print0 | sort --zero-terminated)
+      done < <(find "${shot_src}" -maxdepth 1 -type f -name '*.card.txt' -print0 | sort --zero-terminated)  ## style-ok: lpe-home-recursive-write -- find does not follow symlinks (no -L); -maxdepth 1 -type f only enumerates regular files directly in the account dir, and each is then copied by the emitter via an O_NOFOLLOW read + O_EXCL|O_NOFOLLOW write, so a planted link is refused, never followed
    elif [ -n "${shot_src}" ] && [ -f "${shot_src}" ]; then
       shot_emit+=( --step-shot "${step_name}.png" --step-shot-src "${shot_src}" )
    fi
@@ -367,14 +366,17 @@ image_test_results_publish() {
       return 3
    fi
 
-   ## Point <name>/latest at this run and hand the whole subtree to nginx.
+   ## Point <name>/latest at this run. The subtree stays ROOT-OWNED -- root is the only
+   ## writer; nginx and the pull login user read it via the world-readable mode set
+   ## below, never via ownership. Keeping it root-owned is load-bearing: a recursive
+   ## chown to the (unprivileged) web owner would let that actor preplant a symlink in
+   ## the tree that a LATER root publish writes through -> arbitrary root-owned write.
    ln --symbolic --force --no-dereference -- "${ts}" "${results_root}/${name}/latest"
-   chown --recursive -- "${owner}:${owner}" "${results_root}/${name}"
    ## World-readable: the result dir + its screenshots are served by nginx AND pulled for the
    ## static-site regenerate. The emitter runs as root under the eph account's (restrictive)
    ## umask, so a shot could land 0600 -- unreadable to the pulling login user. a+rX forces
    ## read for all + traverse on dirs, regardless of the inherited umask.
-   chmod --recursive a+rX -- "${results_root}/${name}"
+   chmod --recursive a+rX -- "${results_root}/${name}"  ## style-ok: lpe-home-recursive-write -- the results subtree is ROOT-owned (root is the only writer; no chown to a lower-privileged owner), chmod --recursive does not dereference symlinks, and this only adds world read+traverse so nginx and the pull login user can serve/read the root-owned tree
 
    printf '%s\n' "${outdir}"
 }

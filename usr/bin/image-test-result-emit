@@ -155,6 +155,56 @@ def open_regular_nofollow(path):
     return fd
 
 
+def open_write_nofollow(path):
+    """Create PATH for writing as root WITHOUT following a symlink at the leaf OR any
+    ancestor, and refusing a pre-existing leaf.
+
+    The WRITE-side mirror of open_regular_nofollow. The result dir can be owned by a
+    lower-privileged actor (a stale run dir predating this hardening, or a
+    misconfigured results owner), so a plain open(dst, 'w') would follow a
+    preplanted symlink and let root write THROUGH it (e.g. dst -> /etc/ld.so.preload
+    -> root code execution). Walk every path component from a trusted root with
+    O_DIRECTORY|O_NOFOLLOW (an openat chain, so a symlinked ANY component fails
+    closed with ELOOP), then CREATE the leaf O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW
+    relative to the final dir fd: a symlinked leaf fails ELOOP and a pre-existing
+    leaf (a planted regular file to be clobbered, or a stale dest) fails EEXIST.
+    Returns an open fd (caller closes). A refused component/leaf raises
+    _RefusedInput; a legit fresh run writes a new leaf under a root-made dir, so
+    this never fires in practice."""
+    parts = [p for p in path.split(os.sep) if p and p != os.curdir]
+    for comp in parts:
+        if comp == os.pardir:
+            raise _RefusedInput("unsafe '..' component in '%s'" % path)
+    if not parts:
+        raise _RefusedInput("no filename component in '%s'" % path)
+    leaf = parts[-1]
+    dir_flags = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW
+    anchor = os.sep if os.path.isabs(path) else os.curdir
+    dir_fd = os.open(anchor, dir_flags)
+    try:
+        for comp in parts[:-1]:
+            try:
+                next_fd = os.open(comp, dir_flags, dir_fd=dir_fd)
+            except OSError as exc:
+                if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                    raise _RefusedInput(
+                        "symlinked path component '%s' in '%s'" % (comp, path))
+                raise
+            os.close(dir_fd)
+            dir_fd = next_fd
+        try:
+            fd = os.open(
+                leaf, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                0o644, dir_fd=dir_fd)
+        except OSError as exc:
+            if exc.errno in (errno.ELOOP, errno.EEXIST):
+                raise _RefusedInput("unsafe destination '%s'" % path)
+            raise
+    finally:
+        os.close(dir_fd)
+    return fd
+
+
 def _open_account_input(path, kind):
     """open_regular_nofollow, mapping a missing OR refused input to None (with a
     stderr note for the refused case) so the caller continues without it."""
@@ -202,8 +252,18 @@ def copy_bounded(src, dst, max_bytes=MAX_SHOT_BYTES, kind="screenshot"):
     fd = _open_account_input(src, kind)
     if fd is None:
         return False
+    try:
+        dst_fd = open_write_nofollow(dst)
+    except _RefusedInput as exc:
+        ## A preplanted symlink/file at the destination is an ATTACK (write-through
+        ## to a root target), not a missing artifact: refuse it, drop the shot.
+        os.close(fd)
+        sys.stderr.write(
+            "image-test-result-emit: refusing unsafe %s destination '%s': %s\n"
+            % (kind, dst, exc))
+        return False
     copied = 0
-    with os.fdopen(fd, "rb") as handle, open(dst, "wb") as out:
+    with os.fdopen(fd, "rb") as handle, os.fdopen(dst_fd, "wb") as out:
         while copied <= max_bytes:
             chunk = handle.read(65536)
             if not chunk:
@@ -507,8 +567,16 @@ def main(argv):
 
     payload = model.dumps(result)
     tmp = args.dest + ".tmp"
-    with open(tmp, "w", encoding="ascii") as handle:
-        handle.write(payload)
+    ## No-follow create: a preplanted '<dest>.tmp' symlink would otherwise make root
+    ## write the result payload THROUGH it to an arbitrary root-owned file. os.replace
+    ## renames the link itself (never writes through), so the leaf swap stays safe. A
+    ## refusal fails the emit (-> the publisher records NO-DATA), never a write-through.
+    try:
+        with os.fdopen(open_write_nofollow(tmp), "w", encoding="ascii") as handle:
+            handle.write(payload)
+    except _RefusedInput as exc:
+        raise SystemExit(
+            "image-test-result-emit: refusing unsafe result destination: %s" % exc)
     os.replace(tmp, args.dest)
     return 0
 

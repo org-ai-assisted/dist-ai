@@ -132,7 +132,6 @@ VBOX_IPC_BASE="${VBOX_IPC_BASE:-/tmp}"
 ISO_DIR="${DM_RELEASE_TEST_ISO_DIR:-/var/lib/image-tests/iso}"
 CERT_PATH="${DM_RELEASE_TEST_CERT:-/usr/share/keyrings/derivative.asc}"
 RESULTS_ROOT="${IMAGE_TEST_RESULTS_ROOT:-/var/www/results}"
-RESULTS_OWNER="${IMAGE_TEST_RESULTS_OWNER:-www-data}"
 ## A lane sets this to a FAILED release check's output file; rt_publish_result
 ## publishes it as the step's stderr tail, then resets it. Empty = nothing to add.
 rt_check_log=""
@@ -1340,7 +1339,7 @@ rt_publish_result() {
    ## separate cells. A publish failure must NOT change the TEST verdict: keep rc, log it,
    ## and report the lane's real result on the console line (the results plane simply
    ## has no entry for this run -- NO-DATA on the site, never a faked verdict).
-   outdir="$(image_test_results_publish "${RESULTS_ROOT}" "${RESULTS_OWNER}" \
+   outdir="$(image_test_results_publish "${RESULTS_ROOT}" \
       "${guest_name}-${interface}${lane_sfx}${lane_fw}-${version//./-}" "${account}" "${mode}" \
       "${rc}" "${shot}" \
       --lane "${guest_name}-${interface}${lane_sfx}${lane_fw}" --version "${version}" \

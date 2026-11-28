@@ -339,6 +339,36 @@ check "dropped shot emits NO dangling ocr sidecar (attachments empty)" "$(has_js
 check "dropped shot leaves no ocr file in the run dir" \
    "$([ -e "${workdir}/d20/cli.png.ocr.txt" ] && printf '%s' exists || printf '%s' absent)" 'absent'
 
+## 21. WRITE side: a preplanted symlink at the shot DESTINATION must be refused -- root
+##     must never write the copied bytes THROUGH it to the symlink target. The result
+##     dir can be owned by the (unprivileged) web account on a stale pre-hardening run,
+##     so the dest is as untrusted as the source. (Canary: the pre-fix emitter did a
+##     bare open(dst,'wb') that FOLLOWED the symlink and clobbered the target.)
+mkdir --parents -- "${workdir}/dw"
+printf '%s\n' 'ORIGINAL-PROTECTED-CONTENT' > "${workdir}/protected.txt"
+ln --symbolic -- "${workdir}/protected.txt" "${workdir}/dw/evil.png"
+outw="${workdir}/dw/rw.json"
+check "preplanted shot-dest symlink does not abort the publish" \
+   "$(emit_rc "${outw}" --step-shot evil.png --step-shot-src "${workdir}/good1.png")" '0'
+check "preplanted shot-dest symlink NOT written through (target intact)" \
+   "$(cat "${workdir}/protected.txt")" 'ORIGINAL-PROTECTED-CONTENT'
+check "preplanted shot-dest records no attachment" \
+   "$(grep --quiet --fixed-strings -- '"attachments": []' "${outw}" && printf '%s' "yes" || printf '%s' "no")" 'yes'
+
+## 22. WRITE side: a preplanted '<dest>.tmp' symlink for result.json must be refused --
+##     the emit FAILS (publisher records NO-DATA), root never writes the payload through
+##     it. (Canary: the pre-fix bare open(tmp,'w') followed it and clobbered the target.)
+mkdir --parents -- "${workdir}/dj"
+printf '%s\n' 'ORIGINAL-JSON-TARGET' > "${workdir}/jtarget.txt"
+ln --symbolic -- "${workdir}/jtarget.txt" "${workdir}/dj/rj.json.tmp"
+rcj=0
+"${emit}" --run-id r-1 --lane testlane --builder builder --mode cli \
+   --origin built --rc 0 --step-name cli --dest "${workdir}/dj/rj.json" >/dev/null 2>&1 || rcj="$?"
+check "preplanted result.json.tmp symlink is refused (emit fails)" \
+   "$([ "${rcj}" -ne 0 ] && printf '%s' "refused" || printf '%s' "allowed")" 'refused'
+check "preplanted result.json.tmp target intact (no write-through)" \
+   "$(cat "${workdir}/jtarget.txt")" 'ORIGINAL-JSON-TARGET'
+
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 if [ "${fail}" -ne 0 ]; then
    printf '%s\n' "FAILED"

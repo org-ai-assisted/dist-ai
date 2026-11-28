@@ -43,13 +43,13 @@ shot_cap_cleanup() { safe-rm --force -- "${capture_file}" "${argv_file}" "${rc_f
 trap shot_cap_cleanup EXIT
 captured_shot='UNSET'
 
-## Stub the publisher: record the 7th positional (shot_src) the lane forwards, the 6th (rc, so a
+## Stub the publisher: record the 6th positional (shot_src) the lane forwards, the 5th (rc, so a
 ## test can assert the blank gate flipped a passing run to FAIL) AND the whole argv (to assert
 ## option passthrough), and print an outdir so rt_publish_result's summary line does not choke.
 # shellcheck disable=SC2329  ## invoked indirectly by rt_publish_result
 image_test_results_publish() {
-   printf '%s' "$7" > "${capture_file}"
-   printf '%s' "$6" > "${rc_file}"
+   printf '%s' "$6" > "${capture_file}"
+   printf '%s' "$5" > "${rc_file}"
    printf '%s\n' "$*" > "${argv_file}"
    printf '%s' "/nonexistent/outdir"
 }

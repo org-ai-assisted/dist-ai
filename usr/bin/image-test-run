@@ -20,7 +20,7 @@
 ##                 --expect/--firmware/...); --shot is appended by this runner.
 ##
 ## The runner itself must be root (the unit runs as root): it drops to TEST_USER
-## for the VM via sudo, then republishes the artifacts as the nginx owner. The
+## for the VM via sudo, then publishes the artifacts into the root-owned, a+rX plane. The
 ## test user needs NO sudo -- KVM is blacklisted on this host so dm-smbios-reader-vbox's AMD-V
 ## prerequisite is already satisfied and never shells out to modprobe.
 
@@ -37,7 +37,6 @@ me="${0##*/}"
 ## Overridable so the suite can point them at a scratch tree; production values
 ## match the results-plane provisioning (results_plane.sh).
 RESULTS_ROOT="${IMAGE_TEST_RESULTS_ROOT:-/var/www/results}"
-RESULTS_OWNER="${IMAGE_TEST_RESULTS_OWNER:-www-data}"
 DM_VBOX="${DM_VBOX:-dm-smbios-reader-vbox}"
 
 ## Resolve the shared results-plane publisher from the checkout (sibling
@@ -134,7 +133,7 @@ main() {
    ## verdict, and <name>/latest stays at the last good run, not repointed at an
    ## empty dir).
    outdir="$(image_test_results_publish \
-      "${RESULTS_ROOT}" "${RESULTS_OWNER}" "${NAME}" "${TEST_USER}" "${MODE}" \
+      "${RESULTS_ROOT}" "${NAME}" "${TEST_USER}" "${MODE}" \
       "${rc}" "${shot_user}" "${expect[@]}")" \
       || { printf '%s\n' "${me}: WARNING: results publish failed (rc=${rc} preserved)" >&2; outdir='(publish-failed)'; }
    if [ -f "${shot_user}" ]; then
