@@ -28,10 +28,11 @@ Locked here:
         user-sysmaint-split account 'user' MUST be refused (a refusal is expected,
         a SUCCESS is an error: the split is defeated); in unrestricted admin mode
         (user-sysmaint-split not installed) it MUST be allowed (a refusal is an error);
-      - check-pkexec-sysmaint (TargetUser=sysmaint): the authentic non-root setuid
-        probe, run ONLY under the split (gated on user_sysmaint_split_installed +
-        pkexec presence); its action is shipped by the user-sysmaint-split package,
-        not systemcheck. A failure is a real bug;
+      - check-{sudo,pkexec}-sysmaint (TargetUser=sysmaint): the authentic non-root
+        setuid probes, run ONLY under the split (gated on user_sysmaint_split_installed
+        + the tool's presence); their actions (and the scoped NOPASSWD sudoers rule
+        the sudo one needs) are shipped by the user-sysmaint-split package, not
+        systemcheck. A failure is a real bug;
   * NO direct `sudo` / `pkexec` command is run (it would false-fail under the sandbox);
   * the four systemcheck privleap actions carry the right TargetUser, asserted against
     systemcheck.conf (check-pkexec-sysmaint lives in the user-sysmaint-split package).
@@ -61,9 +62,11 @@ SUDO_ROOT = 'leaprun check-sudo-root'
 SUDO_USER = 'leaprun check-sudo-user'
 PKEXEC_ROOT = 'leaprun check-pkexec-root'
 PKEXEC_USER = 'leaprun check-pkexec-user'
-## Authentic non-root setuid probe, run only under user-sysmaint-split. The action
-## itself is defined by the user-sysmaint-split package (so it exists only where the
-## 'sysmaint' account does); systemcheck calls it gated on the split + pkexec presence.
+## Authentic non-root setuid probes, run only under user-sysmaint-split. The actions
+## (and the scoped NOPASSWD sudoers rule the sudo one needs) are shipped by the
+## user-sysmaint-split package, so they exist only where the 'sysmaint' account does;
+## systemcheck calls them gated on the split (+ the tool's presence).
+SUDO_SYSMAINT = 'leaprun check-sudo-sysmaint'
 PKEXEC_SYSMAINT = 'leaprun check-pkexec-sysmaint'
 SUDO_SETUID = 'sudo setuid bit'
 PKEXEC_SETUID = 'pkexec setuid bit'
@@ -108,7 +111,8 @@ STUB_SYSMAINT_BROKEN = (
     'privleapd() { return 0; }\n'
     'leaprun() {\n'
     '  case "$1" in\n'
-    '    check-pkexec-sysmaint) printf "%s\\n" "sysmaint cannot escalate"; return 1 ;;\n'
+    '    check-sudo-sysmaint|check-pkexec-sysmaint)'
+    ' printf "%s\\n" "sysmaint cannot escalate"; return 1 ;;\n'
     '    check-sudo-user|check-pkexec-user) printf "%s\\n" "not authorized"; return 1 ;;\n'
     '    *) return 0 ;;\n'
     '  esac\n'
@@ -264,21 +268,25 @@ class PrivescToolChecks(ScenarioTestBase):
         self.assertIn('setuid bit', r.joined())
 
     def test_split_runs_authentic_sysmaint_check(self) -> None:
-        ## Under user-sysmaint-split (pkexec present), the authentic non-root probe
-        ## runs AS 'sysmaint' and, on a healthy system, passes with no error.
+        ## Under user-sysmaint-split (sudo + pkexec present), both authentic non-root
+        ## probes run AS 'sysmaint' and, on a healthy system, pass with no error.
         r = self._run(_env('present', 'present', 'true'), STUB_USER_DENIED)
         self.assertCleanRun(r)
         self.assertEqual(r.exit_code, '0')
-        self.assertIn(PKEXEC_SYSMAINT, r.joined(),
-                      'the authentic sysmaint probe must run under the split')
+        joined = r.joined()
+        for label in (SUDO_SYSMAINT, PKEXEC_SYSMAINT):
+            self.assertIn(label, joined,
+                          '%r authentic sysmaint probe must run under the split' % label)
 
     def test_unrestricted_has_no_sysmaint_check(self) -> None:
-        ## In unrestricted admin mode there is no 'sysmaint' account, so the probe
-        ## is gated out (and its action is not even defined there).
+        ## In unrestricted admin mode there is no 'sysmaint' account, so the probes
+        ## are gated out (and their actions are not even defined there).
         r = self._run(_env('present', 'present', 'false'), STUB_ALL_OK)
         self.assertCleanRun(r)
-        self.assertNotIn(PKEXEC_SYSMAINT, r.joined(),
-                         'the sysmaint probe must not run outside the split')
+        joined = r.joined()
+        for label in (SUDO_SYSMAINT, PKEXEC_SYSMAINT):
+            self.assertNotIn(label, joined,
+                             '%r must not run outside the split' % label)
 
     def test_sysmaint_escalation_failure_is_error(self) -> None:
         ## The authentic test's payoff: if 'sysmaint' cannot actually elevate (a
