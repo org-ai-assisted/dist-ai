@@ -16,17 +16,20 @@
 ##      run before exiting, so a leftover image cannot be installed.
 ##  (3) mksquashfs is invoked with -exit-on-error so a per-file read error fails
 ##      the run instead of shipping a silently incomplete image.
-##  (4) On mksquashfs failure the non-fatal warn path is gated on from_overlay
-##      being NON-EMPTY (it holds the overlay path, never the literal 'true').
+##  (4) On mksquashfs failure the run ABORTS in BOTH modes (overlay included):
+##      a failed augment is install-critical, so there is no warn-and-continue
+##      (exit 0) swallow -- shipping a silently-incomplete overlay is refused.
 ##
 ## Findings (1) and (2) are driven behaviorally through the REAL script via the
 ## no-upperdir skip path (reached with --from-overlay on a path that is not an
-## overlay mount), which exits before any mksquashfs run. Findings (3) and (4)
-## live on the mksquashfs-failure branch in OVERLAY mode, reachable only with a
-## real overlay upperdir (root + mount), so they are asserted statically against
-## the shipped source. mksquashfs (squashfs-tools) is a REQUIRED subject
-## dependency -- the script's startup 'has' check demands it -- so its absence is
-## a FATAL environment bug, never a stub. No root, no network.
+## overlay mount), which exits before any mksquashfs run. Finding (3) is static.
+## Finding (4): the shared mksquashfs-failure branch is driven behaviorally in
+## non-overlay mode by shadowing mksquashfs with a non-zero stub (forcing the
+## real failure branch), and the ABSENCE of the former overlay exit-0 swallow is
+## asserted statically (the overlay branch itself needs a root-mounted upperdir).
+## mksquashfs (squashfs-tools) is a REQUIRED subject dependency -- the script's
+## startup 'has' check demands it -- so its absence is a FATAL environment bug,
+## never a stub. No root, no network.
 
 set -o errexit
 set -o nounset
@@ -140,15 +143,38 @@ else
    notok "mksquashfs invocation is missing -exit-on-error"
 fi
 
-## --- finding 4: overlay-mode failure guard tests non-emptiness (static) -----
-## The discriminator is the ABSENCE of the broken literal comparison; the '-n'
-## form also appears at the top-level overlay dispatch, so its presence alone
-## would not distinguish the fixed failure guard.
-# shellcheck disable=SC2016  # literal source-text match; no expansion wanted
-if ! grep --quiet --fixed-strings -- '"${from_overlay}" = "true"' "${subject}"; then
-   ok "overlay failure guard no longer compares from_overlay to literal 'true'"
+## --- finding 4 (behavioral): mksquashfs failure aborts + drops partial -------
+## Force the shared mksquashfs-failure branch by shadowing mksquashfs with a
+## stub that exits non-zero -- the only clean way to reach that branch without a
+## real, root-mounted overlay. The run must ABORT (non-zero) and remove any
+## partial output, never warn-and-continue.
+shim_dir="${test_dir}/shimbin"
+mkdir -- "${shim_dir}"
+printf '%s\n' '#!/bin/bash' 'exit 1' > "${shim_dir}/mksquashfs"
+chmod 0755 -- "${shim_dir}/mksquashfs"
+src_dir="${test_dir}/src"
+mkdir -- "${src_dir}"
+printf '%s\n' 'content' > "${src_dir}/file"
+fail_out="${test_dir}/fail.squashfs"
+printf '%s\n' 'stale' > "${fail_out}"
+RUN_RC=0
+RUN_OUT="$(PATH="${shim_dir}:${PATH}" /usr/bin/bash "${subject}" \
+   --from-dir "${src_dir}" --output "${fail_out}" 2>&1)" || RUN_RC=$?
+if [ "${RUN_RC}" -ne 0 ] && [[ "${RUN_OUT}" == *'mksquashfs failed'* ]] && [ ! -e "${fail_out}" ]; then
+   ok "mksquashfs failure -> abort (non-zero) + partial output removed"
 else
-   notok "overlay failure guard still compares from_overlay to literal 'true'"
+   if [ -e "${fail_out}" ]; then fail_out_exists=yes; else fail_out_exists=no; fi
+   notok "mksquashfs failure: rc=${RUN_RC} fail_out_exists=${fail_out_exists} out='${RUN_OUT}'"
+fi
+
+## --- finding 4 (static): the overlay exit-0 swallow is gone ------------------
+## Old code warned ('WARNING: mksquashfs failed') and exit 0'd in overlay mode;
+## the install-critical fix removed it. Its absence FAILS on the pre-fix source,
+## guarding against a re-introduced swallow on the root-only overlay branch.
+if ! grep --quiet --fixed-strings -- 'WARNING: mksquashfs failed' "${subject}"; then
+   ok "no non-fatal overlay warn: mksquashfs failure aborts in every mode"
+else
+   notok "overlay mksquashfs failure still warns and continues (exit 0 swallow)"
 fi
 
 printf '%s\n' ""
