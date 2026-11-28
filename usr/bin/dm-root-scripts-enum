@@ -312,8 +312,8 @@ def scan_systemd_activation(abs_path, rel_path):
         return None
     ## Per-key, so a bare 'Key=' resets ONLY that key (systemd semantics),
     ## mirroring parse_service()/parse_service_forced_root().
-    exec_by_key = {key: [] for key in ACTIVATION_EXEC_KEYS}
-    forced_by_key = {key: [] for key in ACTIVATION_EXEC_KEYS}
+    exec_by_key: dict[str, list[str]] = {key: [] for key in ACTIVATION_EXEC_KEYS}
+    forced_by_key: dict[str, list[str]] = {key: [] for key in ACTIVATION_EXEC_KEYS}
     activates = None
     user_value = None
     accept = False

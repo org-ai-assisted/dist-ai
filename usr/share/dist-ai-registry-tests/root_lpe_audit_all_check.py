@@ -58,6 +58,19 @@ elif name == "wrongroot_tree":
           "severity_counts": {"HIGH": 0, "MEDIUM": 0, "LOW": 0, "INFO": 0},
           "findings": [], "suppressed": []}))
     sys.exit(1)
+elif name == "count_desync_tree":
+    ## A real finding in the LIST but a severity_counts summary of all zero -- an
+    ## internally inconsistent report. The wrapper must exit on the LIST (a finding
+    ## to triage -> exit 1), never trust the summary and report clean.
+    print(json.dumps({"coverage": {"root_files": 1, "shell_scanned": 1,
+          "sinks_examined": 1, "unresolved_targets": 0, "parse_errors": [],
+          "walk_errors": []},
+          "severity_counts": {"HIGH": 0, "MEDIUM": 0, "LOW": 0, "INFO": 0},
+          "findings": [{"severity": "HIGH", "path": "usr/bin/x", "line": 9,
+                        "rule": "symlink-follow", "tainted_operand": "${p}",
+                        "root_reason": "systemd-unit:x.service"}],
+          "suppressed": []}))
+    sys.exit(0)
 elif name == "nested_bad_tree":
     ## right TOP-LEVEL types, wrong NESTED values: parse_errors null (len crash), a
     ## severity_counts value a string (int/%d crash), suppressed null (len crash).
@@ -101,7 +114,7 @@ def main(argv):
                  | stat.S_IXOTH)
         for name in ("clean_tree", "finding_tree", "degraded_tree", "noout_tree",
                      "malformed_tree", "wrongroot_tree", "nested_bad_tree",
-                     "second_clean"):
+                     "count_desync_tree", "second_clean"):
             os.mkdir(os.path.join(work, name))
 
         rc, out = run(subject, ["clean_tree", "second_clean"], work, stub)
@@ -149,6 +162,11 @@ def main(argv):
         rc, out = run(subject, ["nested_bad_tree"], work, stub)
         check("a nested-malformed report -> exit 2 (no uncaught crash)",
               rc == 2, checks)
+
+        rc, out = run(subject, ["count_desync_tree"], work, stub)
+        check("a finding in the LIST with zero severity_counts -> exit 1, not clean",
+              rc == 1, checks)
+        check("desync tree still prints the finding row", "[HIGH" in out, checks)
 
         ## A missing/unlaunchable auditor must be a scan error, not an OSError crash.
         env = dict(os.environ, DM_ROOT_LPE_AUDIT=os.path.join(work, "no-such-auditor"))

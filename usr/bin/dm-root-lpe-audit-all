@@ -100,10 +100,18 @@ def summarize_tree(label, report):
     list, a non-int count) raises TypeError/ValueError -- the caller turns that into
     a scan error, never an uncaught crash that would exit 1 (a clean-ish code)."""
     cov = report["coverage"]
-    counts = {sev: int(report.get("severity_counts", {}).get(sev, 0))
-              for sev in SEVERITIES}
     findings = report.get("findings", [])
     suppressed = report.get("suppressed", [])
+    ## Open-candidate counts come from the findings LIST (the authoritative open
+    ## set), NOT the report's severity_counts summary: the exit keys off this same
+    ## list, so a report whose summary disagrees with its list can never make the
+    ## wrapper print a finding yet exit clean. An unbucketed severity still counts
+    ## as a finding below (bool(findings)), so it still forces exit 1.
+    counts = {sev: 0 for sev in SEVERITIES}
+    for finding in findings:
+        sev = finding.get("severity")
+        if sev in counts:
+            counts[sev] += 1
     degraded = len(cov.get("parse_errors", [])) + len(cov.get("walk_errors", []))
 
     print("=== %s ===" % label)
@@ -165,7 +173,9 @@ def main(argv):
 
     if scan_errors:
         return EXIT_SCAN_ERROR
-    if any(totals[sev] for sev in SEVERITIES):
+    ## Key off the findings LIST (trees_with_findings), not the severity totals: a
+    ## finding whose severity is unbucketed still has to be triaged.
+    if trees_with_findings:
         return EXIT_FINDINGS
     return EXIT_CLEAN
 
