@@ -101,8 +101,8 @@ class TestGenerateTorrcCli(unittest.TestCase):
             result.returncode, 0,
             f"valid socks5 payload rejected: {result.stdout}{result.stderr}",
         )
-        self.assertIn('Socks5Proxy 10.0.0.9:1080', result.stdout)
-        self.assertIn('Socks5ProxyUsername alice', result.stdout)
+        self.assertIn('Socks5Proxy 10.0.0.9:1080\n', result.stdout)
+        self.assertIn('Socks5ProxyUsername alice\n', result.stdout)
 
     def test_exec_path_is_never_client_controlled(self):
         ## Even when the client names a non-obfs4 binary somewhere in a bridge
@@ -211,8 +211,10 @@ class TestGenerateTorrcCli(unittest.TestCase):
                     result.returncode, 0,
                     f"interior-metachar {username!r} wrongly rejected",
                 )
+                ## Match the COMPLETE directive line (trailing newline) so a
+                ## trailing-garbage regression (DOMAIN\user-extra) cannot pass.
                 self.assertIn(
-                    f'Socks5ProxyUsername {username}', result.stdout
+                    f'Socks5ProxyUsername {username}\n', result.stdout
                 )
 
     def test_newline_in_bridge_line_rejected(self):
