@@ -184,7 +184,6 @@ class TestGenerateTorrcCli(unittest.TestCase):
         for bad in (
             'Bridge obfs4 1.2.3.4:443 FINGERPRINT cert=abc#dropped iat-mode=0',
             'Bridge obfs4 1.2.3.4:443 FINGERPRINT cert=abc iat-mode=0\\',
-            'Bridge obfs4 1.2.3.4:443 FINGERPRINT cert="abc iat-mode=0',
         ):
             with self.subTest(value=bad):
                 payload = _blank_payload()
@@ -193,6 +192,27 @@ class TestGenerateTorrcCli(unittest.TestCase):
                 self.assertNotEqual(
                     result.returncode, 0,
                     f"bridge line {bad!r} accepted (torrc metachar)",
+                )
+
+    def test_interior_metachar_in_proxy_fields_accepted(self):
+        ## Tor treats '\' specially only at end-of-line and '"' only at the
+        ## start of a value, so an INTERIOR one is literal and must round-trip
+        ## (e.g. a DOMAIN\user SOCKS5 name). Do not over-reject it.
+        for username in ('DOMAIN\\user', 'ab"cd'):
+            with self.subTest(username=username):
+                payload = _blank_payload()
+                payload.update(
+                    proxy_type='SOCKS5', proxy_host='10.0.0.9',
+                    proxy_port=1080, proxy_username=username,
+                    proxy_password='wonderland',
+                )
+                result = _generate(json.dumps(payload))
+                self.assertEqual(
+                    result.returncode, 0,
+                    f"interior-metachar {username!r} wrongly rejected",
+                )
+                self.assertIn(
+                    f'Socks5ProxyUsername {username}', result.stdout
                 )
 
     def test_newline_in_bridge_line_rejected(self):
