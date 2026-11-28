@@ -130,6 +130,36 @@ def check_line_fixup(fixup, rng: random.Random) -> list[str]:
     return problems
 
 
+def _check_replace_ip_after(
+    after: bytes, stored: str, current: str, noise: bytes
+) -> list[str]:
+    ## Oracle for a replace_ip run over `addr=<stored>\n` + noise + b"\xff\n".
+    ## Extracted so _selftest() can canary it without the real subject.
+    problems: list[str] = []
+    if not after:
+        problems.append("file truncated to empty")
+        return problems
+    if b"\xff" not in after:
+        problems.append("non-UTF-8 byte did not survive")
+    if (b"addr=" + current.encode("ascii") + b"\n") not in after:
+        problems.append("whole-token occurrence not replaced")
+    ## The tail after the addr line (noise + b"\xff\n") is non-token content that must
+    ## survive BYTE-EXACT. The checks above pass a run that TRUNCATES or corrupts it
+    ## (drops noise but keeps the replaced token and \xff), so a silent data-loss bug
+    ## reads as OK -- false fuzzer confidence. Assert the tail survives, skipping only
+    ## when noise could itself hold an IP token replace_ip would legitimately rewrite
+    ## (then the tail is expected to change, not a bug).
+    token_in_noise = (
+        stored.encode("ascii") in noise or current.encode("ascii") in noise
+    )
+    if not token_in_noise and not after.endswith(noise + b"\xff\n"):
+        problems.append(
+            "content after the addr line not preserved byte-exact "
+            "(truncation/corruption of non-token bytes?)"
+        )
+    return problems
+
+
 def check_replace_ip(module, rng: random.Random, target: str, save: str) -> list[str]:
     stored = rand_ipv4(rng)
     current = rand_ipv4(rng)
@@ -148,15 +178,25 @@ def check_replace_ip(module, rng: random.Random, target: str, save: str) -> list
 
     with open(target, "rb") as handle:
         after = handle.read()
-    problems: list[str] = []
-    if not after:
-        problems.append("file truncated to empty")
-        return problems
-    if b"\xff" not in after:
-        problems.append("non-UTF-8 byte did not survive")
-    if (b"addr=" + current.encode("ascii") + b"\n") not in after:
-        problems.append("whole-token occurrence not replaced")
-    return problems
+    return _check_replace_ip_after(after, stored, current, noise)
+
+
+def _selftest() -> None:
+    ## Canary the oracle's byte-exact-tail check: a run that drops the noise (keeping
+    ## the replaced token AND \xff, so the weaker checks all pass) MUST be flagged --
+    ## and nothing else. RED before this check existed; GREEN after.
+    noise = b"some-noise-bytes"
+    dropped = b"addr=9.9.9.9\n" + b"\xff\n"  ## noise gone; token + \xff kept
+    probs = _check_replace_ip_after(dropped, "1.1.1.1", "9.9.9.9", noise)
+    assert probs == [
+        "content after the addr line not preserved byte-exact "
+        "(truncation/corruption of non-token bytes?)"
+    ], "oracle must flag dropped noise and nothing else: %r" % probs
+    ## A faithful result must NOT be flagged (no false positive).
+    faithful = b"addr=9.9.9.9\n" + noise + b"\xff\n"
+    assert (
+        _check_replace_ip_after(faithful, "1.1.1.1", "9.9.9.9", noise) == []
+    ), "oracle must accept a faithful result"
 
 
 def main() -> int:
@@ -164,6 +204,8 @@ def main() -> int:
     parser.add_argument("--iterations", type=int, default=20000)
     parser.add_argument("--seed", type=int, default=None)
     args = parser.parse_args()
+
+    _selftest()
 
     subject = resolve_subject()
     if not os.access(subject, os.R_OK):
