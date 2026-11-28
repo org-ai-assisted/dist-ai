@@ -2359,6 +2359,15 @@ _INDENTED_LC_ALL = re.compile(r'^[ \t]+export LC_ALL=C[ \t]*$', re.MULTILINE)
 ## directive in a dual-mode script's in-main() strict block, same as the literal.
 _INDENTED_ENABLE_LC_ALL = re.compile(r'^[ \t]+enable_lc_all_c[ \t]*$',
                                      re.MULTILINE)
+## enable_lc_all_c pins LC_ALL only when its DEFINING helper is actually sourced:
+## the call is the sole directive whose presence does not imply its own effect
+## (the six set/shopt builtins and the literal 'export LC_ALL=C' are self-contained;
+## an UNSOURCED enable_lc_all_c is 'command not found', LC_ALL left unpinned). So
+## the credit below requires a real 'source'/'.' of manage_lc_all_c.bsh to co-occur
+## -- matches 'source "${X:-}"/.../manage_lc_all_c.bsh' and '. x/manage_lc_all_c.bsh',
+## NOT the '# shellcheck source=' comment (no space after 'source', line starts '#').
+_SOURCES_MANAGE_LC_ALL = re.compile(
+    r'^[ \t]*(?:source|\.)[ \t]+[^\n]*manage_lc_all_c\.bsh\b', re.MULTILINE)
 ## A source-able guarded script keeps its strict block inside main() (so sourcing
 ## does not leak it); top-level errexit must then come from the '#!/bin/bash -e'
 ## shebang -- the sourceable skill's canonical skeleton. _SHEBANG_BASH_FLAG captures a
@@ -2700,26 +2709,27 @@ class StrictModeBlock(Rule):
         ## accepted in the dual-mode branch below instead.
         ##
         ## SCOPE (settled -- a recurring ai-review finding): enable_lc_all_c is
-        ## credited by the SAME raw header/indented text match as every other
-        ## strict directive, NOT the AST command-position check used for the
-        ## was_executed guard below. Deliberate, on two grounds:
-        ##   - command-position is reserved for the guard, where a false match
-        ##     EXEMPTS the whole script (high stakes); a directive-presence count
-        ##     credits TEXT, so a contrived heredoc/comment/string line reading
-        ##     'enable_lc_all_c' over-credits EXACTLY as a literal 'export LC_ALL=C'
-        ##     line in the same position already does -- a rule-wide property, an
-        ##     input no author writes, outside the accident-not-adversary scope.
-        ##   - the helper's effect (export LC_ALL='C') is trusted like any sourced
-        ##     helper (was_executed, default_if_empty): the gate neither can nor
-        ##     does verify a sourced definition, and a shadowing redefinition is
-        ##     the same contrived case.
-        ## Singling out this one directive for AST matching would add load +
-        ## inconsistency for a non-case; do not.
+        ## credited by RAW TEXT like every other strict directive, NOT the AST
+        ## command-position check used for the was_executed guard below (that is
+        ## reserved for the guard, where a false match EXEMPTS the whole script; a
+        ## directive-presence count credits text, so a contrived heredoc/comment
+        ## line over-credits EXACTLY as a literal 'export LC_ALL=C' in the same
+        ## position already does -- a rule-wide property, no author writes it).
+        ## BUT enable_lc_all_c is the ONE directive whose presence does not imply
+        ## its effect: the six set/shopt builtins and literal 'export LC_ALL=C' are
+        ## self-contained, while an UNSOURCED enable_lc_all_c is 'command not found'
+        ## (LC_ALL left unpinned -- a realistic accident, not a forge). So the
+        ## credit additionally requires manage_lc_all_c.bsh to be sourced
+        ## (_SOURCES_MANAGE_LC_ALL): a raw co-presence text check, NOT AST, so the
+        ## raw-text model holds. A shadowing redefinition is the same sourced-helper
+        ## trust the gate places in every helper; that contrived case is accepted.
+        sources_lc_all_helper = bool(_SOURCES_MANAGE_LC_ALL.search(source))
         present = sum(
             1 for directive in _STRICT_DIRECTIVES
             if directive in header_lines
             or (directive == "export LC_ALL=C"
-                and "enable_lc_all_c" in header_lines))
+                and "enable_lc_all_c" in header_lines
+                and sources_lc_all_helper))
         ## COMMAND-POSITION check, not a substring scan: only a real
         ## was_executed()/was_sourced() CALL exempts the script. A mention in a
         ## string ('echo "was_executed"') or elsewhere must NOT disable the
@@ -2804,8 +2814,9 @@ class StrictModeBlock(Rule):
                     missing.append("shopt -s inherit_errexit")
                 if not _SHIFT_VERBOSE.search(source):
                     missing.append("shopt -s shift_verbose")
-                if not _INDENTED_LC_ALL.search(source) and (
-                        not _INDENTED_ENABLE_LC_ALL.search(source)):
+                if not _INDENTED_LC_ALL.search(source) and not (
+                        _INDENTED_ENABLE_LC_ALL.search(source)
+                        and sources_lc_all_helper):
                     missing.append("export LC_ALL=C")
                 if missing:
                     yield model.fail(

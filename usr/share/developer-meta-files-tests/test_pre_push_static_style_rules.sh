@@ -1055,11 +1055,18 @@ expect_rule "R-010" "${sixmissing_lcall}"                        "present"
 sixplus_utf8=$'set -o errexit\nset -o nounset\nset -o pipefail\nset -o errtrace\nshopt -s inherit_errexit\nshopt -s shift_verbose\nexport LC_ALL=C.UTF-8'
 expect_rule "R-010" "${sixplus_utf8}"                            "present"
 ## A COLUMN-ZERO 'enable_lc_all_c' call (helper-scripts manage_lc_all_c.bsh exports
-## LC_ALL=C) satisfies the LC_ALL directive, so six lines + 'enable_lc_all_c' is 7/7
-## -- SPARED. The old gate knew only the literal 'export LC_ALL=C' and flagged this
-## 6/7 (the pwchange family + uwt scripts adopted the helper and reddened).
-sixplus_enable_lcall=$'set -o errexit\nset -o nounset\nset -o pipefail\nset -o errtrace\nshopt -s inherit_errexit\nshopt -s shift_verbose\nenable_lc_all_c'
+## LC_ALL=C) satisfies the LC_ALL directive WHEN manage_lc_all_c.bsh is sourced,
+## so source + six lines + 'enable_lc_all_c' is 7/7 -- SPARED. The old gate knew
+## only the literal 'export LC_ALL=C' and flagged this 6/7 (the pwchange family +
+## uwt scripts adopted the helper and reddened).
+sixplus_enable_lcall=$'source /x/manage_lc_all_c.bsh\nset -o errexit\nset -o nounset\nset -o pipefail\nset -o errtrace\nshopt -s inherit_errexit\nshopt -s shift_verbose\nenable_lc_all_c'
 expect_rule "R-010" "${sixplus_enable_lcall}"                    "absent"
+## enable_lc_all_c is the ONE directive whose presence != effect: UNSOURCED it is
+## 'command not found' and LC_ALL stays unpinned. Six lines + a column-0
+## 'enable_lc_all_c' but NO manage_lc_all_c.bsh source => 6/7, FLAGGED. (The first
+## raw-match fix spared this real accident; the source co-presence check catches it.)
+sixplus_enable_nosrc=$'set -o errexit\nset -o nounset\nset -o pipefail\nset -o errtrace\nshopt -s inherit_errexit\nshopt -s shift_verbose\nenable_lc_all_c'
+expect_rule "R-010" "${sixplus_enable_nosrc}"                    "present"
 ## INDENTED 'enable_lc_all_c' does NOT satisfy the COLUMN-ZERO header count (it is
 ## not a top-level directive, same as any indented strict line) -- six column-0
 ## lines + an indented 'enable_lc_all_c' is still 6/7, FLAGGED. Locks the
@@ -1113,11 +1120,18 @@ expect_rule "${shopt_fail}" "${guarded_no_lcall}"              "present"
 ## => SPARED.
 expect_rule "${shopt_fail}" "${guarded_full_shopt}"             "absent"
 ## errexit + full shopt + an INDENTED 'enable_lc_all_c' (in place of the literal
-## 'export LC_ALL=C') => SPARED: the helper call satisfies the LC_ALL half of the
-## guarded block. The old gate flagged this (shopt block missing export LC_ALL=C)
-## -- the uwt ricochet.anondist / uwtwrapper regression.
-guarded_enable_lcall=$'if was_executed "${BASH_SOURCE[0]}"; then\n   set -o errexit\n   set -o nounset\n   set -o pipefail\n   set -o errtrace\n   shopt -s inherit_errexit\n   shopt -s shift_verbose\n   enable_lc_all_c\nfi'
-expect_rule "${shopt_fail}" "${guarded_enable_lcall}"           "absent"
+## 'export LC_ALL=C'), WITH manage_lc_all_c.bsh sourced at top level => SPARED: the
+## sourced helper call satisfies the LC_ALL half of the guarded block. The old gate
+## flagged this (shopt block missing export LC_ALL=C) -- the uwt ricochet.anondist /
+## uwtwrapper regression. '#!/bin/bash -e' so the top-level source does not itself
+## trip the sourceable-shebang rule (the real wrappers' exact shape).
+guarded_enable_lcall=$'source /x/manage_lc_all_c.bsh\nif was_executed "${BASH_SOURCE[0]}"; then\n   set -o errexit\n   set -o nounset\n   set -o pipefail\n   set -o errtrace\n   shopt -s inherit_errexit\n   shopt -s shift_verbose\n   enable_lc_all_c\nfi'
+expect_rule "${shopt_fail}" "${guarded_enable_lcall}"           "absent" "#!/bin/bash -e"
+## Same guarded block with an indented 'enable_lc_all_c' but NO helper source =>
+## FLAGGED: an unsourced call does not pin LC_ALL, so the shopt block is still
+## missing it. The dual-mode half of the source co-presence fix.
+guarded_enable_nosrc=$'if was_executed "${BASH_SOURCE[0]}"; then\n   set -o errexit\n   set -o nounset\n   set -o pipefail\n   set -o errtrace\n   shopt -s inherit_errexit\n   shopt -s shift_verbose\n   enable_lc_all_c\nfi'
+expect_rule "${shopt_fail}" "${guarded_enable_nosrc}"          "present"
 ## The set -o trio (nounset/pipefail/errtrace) inside the guarded block is
 ## enforced too: errexit + full shopt + LC_ALL present but ONE trio directive
 ## missing => FLAGGED. The old residual checked only the shopt half + LC_ALL and
