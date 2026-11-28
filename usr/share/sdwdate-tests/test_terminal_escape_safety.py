@@ -32,6 +32,7 @@ Control bytes are written as \\x / \\u escapes so this source stays pure ASCII;
 the bytes under test exist only at runtime.
 """
 
+import ast
 import io
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -131,10 +132,11 @@ class AsciiEscapeInvariant(unittest.TestCase):
     def test_escape_is_reversible_not_lossy(self) -> None:
         ## ascii() neutralizes without silently dropping bytes: the escaped form
         ## round-trips back to the original (unlike a strip-to-"_" sanitizer),
-        ## so debug output stays faithful.
+        ## so debug output stays faithful. literal_eval parses only the string
+        ## literal ascii() emits -- never arbitrary code, unlike eval().
         for payload in TERMINAL_CONTROL_INPUTS:
             with self.subTest(payload=payload):
-                self.assertEqual(eval(ascii(payload)), payload)  # noqa: S307
+                self.assertEqual(ast.literal_eval(ascii(payload)), payload)
 
 
 class _HeadersResponse:
