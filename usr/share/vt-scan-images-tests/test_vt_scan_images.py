@@ -442,11 +442,11 @@ def run() -> int:
                                     capture_output=True, text=True, env=env)
     with tempfile.TemporaryDirectory() as d:
         tree = Path(d) / "c10"; tree.mkdir()
-        bad = tree / "bad.png"; bad.write_bytes(b"\x89PNGbad")
+        bad_png = tree / "bad.png"; bad_png.write_bytes(b"\x89PNGbad")
         r = _run_tool([str(tree), "--report-only"], {"VT_SCAN_BATCH": "not-an-int"})
         ck(r.returncode == 2,
            f"malformed VT_SCAN_BATCH -> usage exit 2, not a ValueError exit 1 (got {r.returncode})")
-        os.chmod(bad, 0o000)
+        os.chmod(bad_png, 0o000)
         r = _run_tool([str(tree), "--report-only"])
         if os.geteuid() != 0:
             ck(r.returncode == 70,
@@ -454,7 +454,7 @@ def run() -> int:
         else:                                        # root bypasses DAC: the 000 file reads fine
             ck(r.returncode == 0,                    # no seeded verdict -> pending -> not a finding
                f"root reads the 000 file; non-malware fixture completes clean, exit 0 (got {r.returncode})")
-        os.chmod(bad, 0o600)                          # owner-readable is all cleanup needs (CodeQL)
+        os.chmod(bad_png, 0o600)                      # owner-readable is all cleanup needs (CodeQL)
 
     # (p2) an unlistable DIRECTORY must also fail closed to exit 70, never a silent false-clean.
     # os.walk's default onerror would swallow the scandir error, skip the dir, and (with the media
