@@ -20,10 +20,20 @@ against the REAL tcp-generate-torrc:
 
 import os
 import shlex
+import shutil
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+
+
+## Resolve the interpreter + a PATH from TRUSTED directories only, so a poisoned
+## inherited PATH cannot substitute a fake `bash` (or helper) and forge a probe's
+## output, making a security regression pass without running the real script.
+_TRUSTED_PATH = '/usr/bin:/bin'
+_BASH = shutil.which('bash', path=_TRUSTED_PATH)
+if _BASH is None:
+    raise SystemExit(f"bash not found on {_TRUSTED_PATH}")
 
 
 def _repo() -> Path:
@@ -43,17 +53,23 @@ for _needed in (_SCRIPT, _GENERATOR):
 
 def _helper_scripts_root() -> Path:
     ## tcp-write-torrc sources check_runtime.bsh (the was_executed provider) and
-    ## lockfile.sh from helper-scripts. Prefer the wired env (the runner / CI
-    ## sets it), else a sibling checkout.
+    ## lockfile.sh as ${HELPER_SCRIPTS_PATH:-}/usr/libexec/helper-scripts/... --
+    ## so an unset HELPER_SCRIPTS_PATH means the installed root '/'. Return an
+    ## ABSOLUTE root (a relative one would symlink-to a dangling target below):
+    ## the wired env first, then a sibling checkout, then the installed tree.
     env_path = os.environ.get('HELPER_SCRIPTS_PATH', '').strip()
     if env_path:
-        return Path(env_path)
+        return Path(env_path).resolve()
     sibling = _repo().parent / 'helper-scripts'
     if (sibling / 'usr/libexec/helper-scripts/check_runtime.bsh').is_file():
-        return sibling
+        return sibling.resolve()
+    installed = Path('/')
+    if (installed / 'usr/libexec/helper-scripts/check_runtime.bsh').is_file():
+        return installed
     raise SystemExit(
-        "check_runtime.bsh not found; set HELPER_SCRIPTS_PATH or place a "
-        "helper-scripts checkout beside the tor-control-panel checkout"
+        "check_runtime.bsh not found; set HELPER_SCRIPTS_PATH, place a "
+        "helper-scripts checkout beside the tor-control-panel checkout, or "
+        "install helper-scripts under /usr/libexec"
     )
 
 
@@ -154,10 +170,11 @@ class TestWriteTorrcInstall(unittest.TestCase):
         ## check_runtime.bsh cannot be sourced, the bail must RETURN nonzero,
         ## never 'exit' -- an exit in a sourced file kills the sourcing shell.
         with tempfile.TemporaryDirectory(prefix='tcp-wt-no-helper-') as tmp:
-            ## Minimal env (no BASH_ENV / exported functions can fake a pass);
-            ## HELPER_SCRIPTS_PATH points where no check_runtime.bsh exists.
+            ## Minimal, TRUSTED env (no BASH_ENV / exported functions and no
+            ## inherited PATH can fake a pass); HELPER_SCRIPTS_PATH points where
+            ## no check_runtime.bsh exists.
             env = {
-                'PATH': os.environ.get('PATH', ''),
+                'PATH': _TRUSTED_PATH,
                 'HELPER_SCRIPTS_PATH': tmp,
             }
             program = (
@@ -165,7 +182,7 @@ class TestWriteTorrcInstall(unittest.TestCase):
                 f'echo "ALIVE src_rc=$?"'
             )
             proc = subprocess.run(
-                ['bash', '--noprofile', '--norc', '-c', program, 'bash'],
+                [_BASH, '--noprofile', '--norc', '-c', program, 'bash'],
                 capture_output=True, text=True, env=env, timeout=30, check=False,
             )
         ## The REAL script ran and reached its bail (its own stderr error proves
@@ -202,9 +219,12 @@ class TestWriteTorrcInstall(unittest.TestCase):
             ## NO lockfile.sh.
             helper_dir = Path(tmp) / 'usr/libexec/helper-scripts'
             helper_dir.mkdir(parents=True)
+            ## _helper_scripts_root() is absolute, so this symlink resolves from
+            ## any CWD -- a dangling (relative) one would make the writer bail at
+            ## the runtime-helper check instead, never reaching the lockfile.
             (helper_dir / 'check_runtime.bsh').symlink_to(real_check_runtime)
             env = {
-                'PATH': os.environ.get('PATH', ''),
+                'PATH': _TRUSTED_PATH,
                 'HELPER_SCRIPTS_PATH': tmp,
             }
             ## PRIVLEAP_CALLER_UID is intentionally unset: if the bail is
@@ -212,9 +232,18 @@ class TestWriteTorrcInstall(unittest.TestCase):
             ## tell that it fell through unlocked. The fixed script exits at the
             ## lockfile source, before main(), so that message never appears.
             proc = subprocess.run(
-                ['bash', '--noprofile', '--norc', str(_SCRIPT)],
+                [_BASH, '--noprofile', '--norc', str(_SCRIPT)],
                 capture_output=True, text=True, env=env, timeout=30, check=False,
             )
+        ## check_runtime.bsh MUST have sourced (so was_executed is defined and
+        ## the auto-run block is entered); otherwise the writer bailed at the
+        ## runtime-helper check and never exercised the lockfile guard -- a
+        ## vacuous pass this asserts against.
+        self.assertNotIn(
+            'cannot source check_runtime.bsh', proc.stderr,
+            f"check_runtime.bsh did not source; lockfile guard untested: "
+            f"{proc.stdout}{proc.stderr}",
+        )
         self.assertNotEqual(
             proc.returncode, 0,
             f"writer did not abort on missing lockfile: "

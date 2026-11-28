@@ -17,10 +17,20 @@ argument must NOT reach systemctl.
 
 import os
 import shlex
+import shutil
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+
+
+## Resolve the interpreter + a PATH from TRUSTED directories only, so a poisoned
+## inherited PATH cannot substitute a fake `bash` and forge the probe's output,
+## making the source-safety regression pass without running the real script.
+_TRUSTED_PATH = '/usr/bin:/bin'
+_BASH = shutil.which('bash', path=_TRUSTED_PATH)
+if _BASH is None:
+    raise SystemExit(f"bash not found on {_TRUSTED_PATH}")
 
 
 def _repo() -> Path:
@@ -117,7 +127,7 @@ class TestTorControlDispatch(unittest.TestCase):
             ## and HELPER_SCRIPTS_PATH pointing where no check_runtime.bsh exists,
             ## so the script's `source ... || true` leaves was_executed undefined.
             env = {
-                'PATH': os.environ.get('PATH', ''),
+                'PATH': _TRUSTED_PATH,
                 'HELPER_SCRIPTS_PATH': tmp,
             }
             program = (
@@ -125,7 +135,7 @@ class TestTorControlDispatch(unittest.TestCase):
                 f'echo "ALIVE src_rc=$?"'
             )
             proc = subprocess.run(
-                ['bash', '--noprofile', '--norc', '-c', program, 'bash'],
+                [_BASH, '--noprofile', '--norc', '-c', program, 'bash'],
                 capture_output=True, text=True, env=env, timeout=30, check=False,
             )
         ## The REAL script ran and reached its bail -- its own error on stderr
