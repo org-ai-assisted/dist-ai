@@ -141,20 +141,79 @@ class SerialSession:
     def send_line(self, line):
         self._child.sendline(line)
 
-    def establish_root_shell(self, rounds=60, probe_timeout=10):
-        """Wait for the login-free root shell. systemd's debug-shell binds it to the
-        console mid-boot; probe with a split-token printf (only the shell's real OUTPUT of
-        the joined token matches, not the command echo) until it answers. Returns bool;
-        on False the caller logs its diagnostic against .transcript."""
+    def _probe_shell_ready(self, rounds, probe_timeout, fail_re=None):
+        """Send the split-token printf until the shell echoes the JOINED token -- only
+        a live shell's real OUTPUT matches, never the command echo. If fail_re is given
+        and appears in the accumulated output, bail early: a rejected login re-prompts
+        and never produces the token, so without this a bad login would burn every
+        round. Returns bool."""
         token = "DMRDY%d" % self._pid
         needle = "DM<>%s<>" % token
+        compiled_fail = re.compile(fail_re) if fail_re is not None else None
         for _ in range(rounds):
             if time.time() >= self._overall_deadline:
                 break
             self._child.sendline("printf 'DM<>%%s<>\\n' %s" % token)
             if self.read_until(needle, probe_timeout):
                 return True
+            if compiled_fail is not None and compiled_fail.search(self._accum[0]):
+                return False
         return False
+
+    def establish_root_shell(self, rounds=60, probe_timeout=10):
+        """Wait for the login-free root shell (the --test-console path). systemd's
+        debug-shell binds it to the console mid-boot; probe with a split-token printf
+        (only the shell's real OUTPUT of the joined token matches, not the command echo)
+        until it answers. Returns bool; on False the caller logs its diagnostic against
+        .transcript."""
+        return self._probe_shell_ready(rounds, probe_timeout)
+
+    def login(self, account, password="", login_timeout=None, rounds=60,
+              probe_timeout=10):
+        """Log in at a getty LOGIN prompt as <account> -- the REAL-domain path. A
+        libvirt-dist Kicksecure/Whonix domain boots to a getty login prompt, unlike the
+        --test-console login-free root shell establish_root_shell drives.
+
+        Waits for 'login:' (the domain may still be booting), sends <account>, answers an
+        optional 'Password:' with <password>, then confirms an interactive shell. An
+        empty password is the pam_unix nullok channel: security-misc block-unsafe-logins
+        safe-lists the 'login' PAM service, so an empty-password login as the BOOT-ROLE
+        account is permitted. <account> MUST match the domain's boot role (user session
+        rejects sysmaint and vice versa), exactly as vbox-exec-local's --role must.
+
+        Returns True on a ready shell, False on a rejected login or no prompt; on False
+        the caller logs .transcript.
+        """
+        if login_timeout is None:
+            login_timeout = self._timeout
+        ## A leading '-' would be read as a getty/login option -> fail closed.
+        if account.startswith("-"):
+            raise ValueError(
+                "refusing account %r: a leading '-' is unsafe at a login prompt"
+                % account)
+        ## Nudge a getty that printed its prompt before we attached, then wait for the
+        ## prompt (boot may still be in progress).
+        self._child.sendline("")
+        if self.read_until(r"[Ll]ogin:", login_timeout, regex=True) is None:
+            return False
+        ## Prompt reached: drop the boot noise so the credential phase starts clean.
+        self._accum[0] = ""
+        self.send_line(account)
+        ## Next is a Password: prompt, an immediate rejection, or (nullok with no prompt)
+        ## straight to the shell. 'Login incorrect' is login(1)'s rejection wording; the
+        ## '[Ll]ogin:' re-prompt alone is NOT matched here because a successful login's
+        ## 'Last login:' MOTD line contains it.
+        match = self.read_until(
+            r"([Pp]assword:)|(Login incorrect)", probe_timeout, regex=True)
+        if match is not None and match.group(2):
+            return False
+        if match is not None and match.group(1):
+            self._accum[0] = self._accum[0][match.end():]
+            self.send_line(password)
+        ## Confirm a live shell (also consumes the MOTD/prompt noise). A wrong credential
+        ## re-prints 'Login incorrect' -> bail without burning all the rounds.
+        return self._probe_shell_ready(
+            rounds, probe_timeout, fail_re=r"Login incorrect")
 
     def wait_system_running(self, timeout=None):
         """Boot barrier: block until the system finishes coming up so checks see a
