@@ -78,6 +78,26 @@ def check_boundaries(module: types.ModuleType) -> None:
         expect(out == want, f"{label}: expected '{want}', got '{out}'")
 
 
+def check_network_block_removed(module: types.ModuleType) -> None:
+    ## The old script derived a "<prefix>.0" / "<prefix>::0" network token from
+    ## last_ip and rewrote it independently of whether last_ip itself was on the
+    ## line. That was unsound: the per-VM IP Qubes assigns never changes the
+    ## fixed Whonix internal subnet, so the block only ever corrupted unrelated
+    ## addresses (wrong subnet math, '::/64' never matched, mixed-family garbage).
+    ## It is removed: a line carrying only the network token, with last_ip NOT
+    ## present, must be left untouched.
+    fixup = module.ip_line_fixup
+    cases = [
+        ("IPv4 network token alone",
+         "VirtualAddrNetworkIPv4 10.152.152.0/24", "10.152.152.10", "10.137.0.8"),
+        ("IPv6 network token alone",
+         "bind fd19:c33d:88bc::0", "fd19:c33d:88bc::10", "2a01:db8::5"),
+    ]
+    for label, line, last, current in cases:
+        out = fixup(line, last, current)
+        expect(out == line, f"{label}: expected unchanged, got '{out}'")
+
+
 def check_encoding(module: types.ModuleType) -> None:
     workdir = tempfile.mkdtemp(prefix="replace-ips-enc.")
     target = os.path.join(workdir, "victim.conf")
@@ -121,6 +141,7 @@ def main() -> int:
 
     module = load_module(subject)
     check_boundaries(module)
+    check_network_block_removed(module)
     check_encoding(module)
 
     if FAILURES:
