@@ -49,7 +49,10 @@
 ##   - base Debian bulk (debootstrap + base install, the largest share): DRIVER-ONLY -- emit a
 ##     `mirrors:` block in write_builder_conf (flows to DEBIAN_MIRRORS) pointing debian at the
 ##     approx http mirror, plus set kicksecure_repository_uri / whonix_repository_uri to approx
-##     in the injected local-repo.conf.
+##     in the injected local-repo.conf -- which only lands under --local-repo
+##     (inject_local_repo_conf is --local-repo-gated), so a normal remote-repo build needs a
+##     separate injection path for the kicksecure/whonix URI rewrite (the mirrors: block, being
+##     DRIVER-ONLY, already applies to every build).
 ##   - debian-security / backports / deb.qubes-os.org: hardcoded https in the builder-debian
 ##     component (template_debian/distribution.sh) -- needs a small fork change to parametrize.
 ##   - docker networking: use host-networking on the fork's container executor (container.py
