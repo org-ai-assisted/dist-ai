@@ -6,95 +6,225 @@
 ## AI-Assisted
 
 """
-Regression: check_privilege_escalation_tool.bsh checks sudo/pkexec on BOTH paths.
+Regression: check_privilege_escalation_tool.bsh routes the privesc RUN checks
+through privleap (never a direct setuid exec), splits them by target, and
+classifies the results per session model.
 
-- The privleap stack is verified via leaprun (non-setuid socket client), in any
-  case: privleapd --check-config, leaprun check-privleap,
-  leaprun check-privleap-environment-variables, leaprun check-sudo, and (gated by
-  use_pkexec) leaprun check-pkexec.
-- The USER-FACING setuid path is ALSO verified DIRECTLY (sudo / pkexec run as the
-  user). leaprun runs the tool through root-owned privleapd (effective UID 0),
-  where sudo/pkexec skip their setuid-installation self-check -- so a stripped
-  setuid bit is invisible to the leaprun checks; the direct probes catch it.
-  systemcheck does NOT run under no_new_privs, so a setuid exec works normally.
+systemcheck runs W^X-confined (seccomp), where a setuid sudo/pkexec cannot elevate,
+so the tools are run via leaprun (a non-setuid socket client that works under the
+sandbox); the UNCONFINED privleapd runs each action.
 
 Locked here:
-  * both the leaprun checks AND the direct sudo/pkexec probes run;
-  * the direct probe uses the real command (sudo ... ; pkexec pkexec-test), not a
-    leaprun action;
-  * use_pkexec=no suppresses BOTH pkexec checks (direct and leaprun), but leaves
-    the sudo checks.
+  * the privleap stack always runs (privleapd --check-config, leaprun
+    check-privleap, leaprun check-privleap-environment-variables);
+  * per tool (gated by use_sudo / use_pkexec):
+      - a setuid-BIT check: a missing setuid bit is ALWAYS an error (F7/F8),
+        detected by reading the mode bits -- works in any session;
+      - check-*-root (TargetUser=root): a failure is ALWAYS an error (root must
+        escalate in every session);
+      - check-*-user (TargetUser=user): a failure is EXPECTED under
+        user-sysmaint-split (account 'user' is unprivileged in both sessions), and
+        an ERROR only on a non-split system;
+  * NO direct `sudo` / `pkexec` command is run (it would false-fail under the sandbox);
+  * the four privleap actions carry the right TargetUser, asserted against systemcheck.conf.
 
 The subject is resolved by systemcheck_testlib (SYSTEMCHECK_REPO).
 """
 
+import os
+import re
 import unittest
 
 from systemcheck_testlib import (
     ScenarioTestBase,
     run_check_scenario,
+    systemcheck_dir,
 )
 
-## The privleap-stack checks that run unconditionally (check-pkexec is gated).
-PRIVLEAP_CHECKS = (
+## Always-run privleap-stack checks (not gated by use_sudo/use_pkexec).
+PRIVLEAP_STACK = (
     'privleapd --check-config',
     'leaprun check-privleap',
     'leaprun check-privleap-environment-variables',
-    'leaprun check-sudo',
 )
-LEAPRUN_PKEXEC = 'leaprun check-pkexec'
-## check_privilege_escalation_tool_do labels a 'sudo' command as just 'sudo', and
-## any other command as "<arg1> <arg2>"; so the DIRECT probes render distinctly
-## from the leaprun actions.
+SUDO_ROOT = 'leaprun check-sudo-root'
+SUDO_USER = 'leaprun check-sudo-user'
+PKEXEC_ROOT = 'leaprun check-pkexec-root'
+PKEXEC_USER = 'leaprun check-pkexec-user'
+SUDO_SETUID = 'sudo setuid bit'
+PKEXEC_SETUID = 'pkexec setuid bit'
+## A DIRECT setuid exec would render distinctly; neither must ever appear.
 DIRECT_SUDO = "'<code>sudo</code>'"
 DIRECT_PKEXEC = 'pkexec /usr/libexec/systemcheck/pkexec-test'
 
-## privleapd/leaprun/sudo/pkexec all succeed SILENTLY: the worker treats ANY
-## output as a failure, so a passing stub emits nothing and exits 0.
-OK_STUBS = (
+## privleapd/leaprun succeed SILENTLY: the worker treats ANY output as failure, so
+## a passing stub emits nothing and exits 0. A stub that FAILS the per-account
+## user checks (account 'user' denied) while the root + stack checks pass.
+STUB_ALL_OK = (
     'privleapd() { return 0; }\n'
     'leaprun() { return 0; }\n'
-    'sudo() { return 0; }\n'
-    'pkexec() { return 0; }\n'
 )
+STUB_USER_DENIED = (
+    'privleapd() { return 0; }\n'
+    'leaprun() {\n'
+    '  case "$1" in\n'
+    '    check-sudo-user|check-pkexec-user) printf "%s\\n" "not authorized"; return 1 ;;\n'
+    '    *) return 0 ;;\n'
+    '  esac\n'
+    '}\n'
+)
+STUB_ROOT_BROKEN = (
+    'privleapd() { return 0; }\n'
+    'leaprun() {\n'
+    '  case "$1" in\n'
+    '    check-sudo-root|check-pkexec-root) printf "%s\\n" "sudo broken"; return 1 ;;\n'
+    '    *) return 0 ;;\n'
+    '  esac\n'
+    '}\n'
+)
+
+
+def _systemcheck_conf() -> str:
+    ## systemcheck_dir() is <repo>/usr/libexec/systemcheck (FATAL if unset).
+    repo = os.path.dirname(os.path.dirname(os.path.dirname(systemcheck_dir())))
+    return os.path.join(repo, 'usr/lib/privleap/conf.d/systemcheck.conf')
+
+
+def _env(use_sudo: str, use_pkexec: str, split: str,
+         sudo_setuid: bool = True, pkexec_setuid: bool = True) -> str:
+    ## sudo_exe / pkexec_exe point at freshly-made temp files; the setuid bit is
+    ## set with chmod u+s (no root needed on one's own file), so the real `[ -u ]`
+    ## mode-bit check runs against a controlled fixture.
+    def mk(setuid: bool) -> str:
+        line = 'f="$(mktemp)"'
+        if setuid:
+            line += ' && chmod u+s "$f"'
+        return line + ' && printf "%s" "$f"'
+    return (
+        'use_sudo=%s\n'
+        'use_pkexec=%s\n'
+        'user_sysmaint_split_installed=%s\n'
+        'sudo_exe="$(%s)"\n'
+        'pkexec_exe="$(%s)"\n'
+        % (use_sudo, use_pkexec, split, mk(sudo_setuid), mk(pkexec_setuid))
+    )
 
 
 class PrivescToolChecks(ScenarioTestBase):
     FILE = 'check_privilege_escalation_tool.bsh'
     CALL = 'check_privilege_escalation_tools'
 
-    def _run(self, use_pkexec: str):
+    def _run(self, env_setup: str, stubs: str):
+        ## nounset armed: the orchestrator runs each check under it, so an unguarded
+        ## optional-global read is caught here too.
         return run_check_scenario(
             self.check(self.FILE), self.CALL,
-            env_setup='use_sudo=yes\nuse_pkexec=%s\nverbose=1' % use_pkexec,
-            stubs=OK_STUBS)
+            env_setup=env_setup, stubs=stubs, nounset=True)
 
-    def test_both_paths_checked(self) -> None:
-        r = self._run(use_pkexec='yes')
+    def _assert_no_direct_exec(self, joined: str) -> None:
+        self.assertNotIn(
+            DIRECT_SUDO, joined, 'sudo must not be run directly, only via privleap')
+        self.assertNotIn(
+            DIRECT_PKEXEC, joined, 'pkexec must not be run directly, only via privleap')
+
+    def test_healthy_nonsplit_all_pass(self) -> None:
+        r = self._run(_env('yes', 'yes', 'false'), STUB_ALL_OK)
         self.assertCleanRun(r)
         self.assertFalse(
             r.has_severity('error'),
-            'a clean system must not raise an error: %r' % r.joined())
+            'a healthy non-split system must not error: %r' % r.joined())
         self.assertEqual(r.exit_code, '0')
         joined = r.joined()
-        for check in PRIVLEAP_CHECKS + (LEAPRUN_PKEXEC, DIRECT_PKEXEC):
-            self.assertIn(check, joined, '%r did not run' % check)
-        self.assertIn(DIRECT_SUDO, joined, 'the direct sudo probe did not run')
+        for label in PRIVLEAP_STACK + (
+                SUDO_SETUID, SUDO_ROOT, SUDO_USER,
+                PKEXEC_SETUID, PKEXEC_ROOT, PKEXEC_USER):
+            self.assertIn(label, joined, '%r did not run' % label)
+        self._assert_no_direct_exec(joined)
 
-    def test_pkexec_fully_gated_off(self) -> None:
-        r = self._run(use_pkexec='no')
+    def test_split_user_denied_is_expected(self) -> None:
+        ## Under user-sysmaint-split, account 'user' being denied is EXPECTED: no
+        ## error, and the -user lines say so. The root invariant still passes.
+        r = self._run(_env('yes', 'yes', 'true'), STUB_USER_DENIED)
+        self.assertCleanRun(r)
+        self.assertFalse(
+            r.has_severity('error'),
+            'a denied user under user-sysmaint-split must not error: %r' % r.joined())
+        self.assertEqual(r.exit_code, '0')
+        joined = r.joined()
+        self.assertIn('as expected under user-sysmaint-split', joined)
+        for label in (SUDO_ROOT, PKEXEC_ROOT):
+            self.assertIn(label, joined, 'root invariant %r did not run' % label)
+
+    def test_nonsplit_user_denied_is_error(self) -> None:
+        ## On a non-split system, account 'user' is expected to escalate, so a
+        ## denial IS a real error.
+        r = self._run(_env('yes', 'no', 'false'), STUB_USER_DENIED)
+        self.assertCleanRun(r)
+        self.assertTrue(
+            r.has_severity('error'),
+            'a denied user on a non-split system must error: %r' % r.joined())
+        self.assertEqual(r.exit_code, '1')
+
+    def test_root_failure_always_errors(self) -> None:
+        ## The root invariant must hold in every session, so a root failure errors
+        ## even under user-sysmaint-split.
+        r = self._run(_env('yes', 'no', 'true'), STUB_ROOT_BROKEN)
+        self.assertCleanRun(r)
+        self.assertTrue(
+            r.has_severity('error'),
+            'a root escalation failure must always error: %r' % r.joined())
+        self.assertEqual(r.exit_code, '1')
+
+    def test_stripped_setuid_bit_errors_even_when_split(self) -> None:
+        ## F7/F8: a missing setuid bit is a real misconfiguration, caught in any
+        ## session -- including a user-sysmaint-split one where the run checks can't.
+        r = self._run(
+            _env('yes', 'no', 'true', sudo_setuid=False), STUB_USER_DENIED)
+        self.assertCleanRun(r)
+        self.assertTrue(
+            r.has_severity('error'),
+            'a stripped setuid bit must error: %r' % r.joined())
+        self.assertEqual(r.exit_code, '1')
+        self.assertIn('setuid bit', r.joined())
+
+    def test_tools_gated_by_use_flags(self) -> None:
+        r = self._run(_env('no', 'no', 'false'), STUB_ALL_OK)
         self.assertCleanRun(r)
         self.assertEqual(r.exit_code, '0')
         joined = r.joined()
-        for check in PRIVLEAP_CHECKS:
-            self.assertIn(check, joined, 'mandatory check %r did not run' % check)
-        self.assertIn(DIRECT_SUDO, joined, 'the direct sudo probe did not run')
-        self.assertNotIn(
-            LEAPRUN_PKEXEC, joined,
-            'leaprun check-pkexec must be gated off when use_pkexec=no')
-        self.assertNotIn(
-            'pkexec-test', joined,
-            'the direct pkexec probe must be gated off when use_pkexec=no')
+        for label in PRIVLEAP_STACK:
+            self.assertIn(label, joined, 'mandatory stack check %r did not run' % label)
+        for label in (SUDO_ROOT, SUDO_USER, SUDO_SETUID,
+                      PKEXEC_ROOT, PKEXEC_USER, PKEXEC_SETUID):
+            self.assertNotIn(label, joined, '%r must be gated off' % label)
+
+
+class PrivleapActionTargetUser(unittest.TestCase):
+    """The split actions MUST carry the right TargetUser: *-root as root (the
+    always-functional invariant), *-user as the account 'user' (the per-account,
+    session-dependent check)."""
+
+    def _action_target_user(self, action: str) -> str:
+        with open(_systemcheck_conf(), encoding='utf-8') as fh:
+            text = fh.read()
+        ## Isolate the [action:<name>] block: header to the next [section].
+        m = re.search(r'(?ms)^\[action:%s\]\s*\n(.*?)(?=^\[|\Z)' % re.escape(action),
+                      text)
+        self.assertIsNotNone(m, 'action %r not found in systemcheck.conf' % action)
+        tm = re.search(r'(?m)^TargetUser=(\S+)\s*$', m.group(1))
+        return tm.group(1) if tm else ''
+
+    def test_sudo_root_runs_as_root(self) -> None:
+        self.assertEqual(self._action_target_user('check-sudo-root'), 'root')
+
+    def test_sudo_user_runs_as_user(self) -> None:
+        self.assertEqual(self._action_target_user('check-sudo-user'), 'user')
+
+    def test_pkexec_root_runs_as_root(self) -> None:
+        self.assertEqual(self._action_target_user('check-pkexec-root'), 'root')
+
+    def test_pkexec_user_runs_as_user(self) -> None:
+        self.assertEqual(self._action_target_user('check-pkexec-user'), 'user')
 
 
 if __name__ == '__main__':
