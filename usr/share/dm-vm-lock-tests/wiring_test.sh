@@ -81,14 +81,14 @@ assert_class 'dm-calamares-install (VBox)'    work "${bin}/dm-calamares-install"
 assert_class 'image-test-run (VBox image)'    work "${bin}/image-test-run"     "${conf}"
 assert_class 'dm-iso-build (image build)'     work "${bin}/dm-iso-build"
 
-## The smbios lane locks only when the EFFECTIVE backend is vbox, AFTER a pytest smoke that spawns
+## The smbios lane locks only when the resolved target is virtualbox, AFTER a pytest smoke that spawns
 ## PATH-sensitive dm-smbios-reader-image-test subprocesses -- a VBoxManage stub on PATH would make
 ## THOSE auto-resolve to vbox and fail, so the re-exec cannot be driven dynamically here without
 ## perturbing that suite. Assert it STATICALLY instead (same tradeoff as the vboxadd static canary):
-## the guard re-execs under --class work AND is gated on the vbox backend. A revert/class-change FAILS.
+## the guard re-execs under --class work AND is gated on the resolved target. A revert/class-change FAILS.
 smbios_leaf="${bin}/dm-smbios-reader-boot-tests"
 if grep --extended-regexp --quiet "exec dm-vm-lock acquire --class work " -- "${smbios_leaf}" \
-   && grep --extended-regexp --quiet '\[ "\$\{effective_backend\}" = .virtualbox. \]' -- "${smbios_leaf}"; then r=0; else r=1; fi
-check 'dm-smbios-reader-boot-tests self-locks (--class work), gated on the vbox backend [static]' "${r}"
+   && grep --extended-regexp --quiet '\[ "\$\{resolved_target\}" = .virtualbox. \]' -- "${smbios_leaf}"; then r=0; else r=1; fi
+check 'dm-smbios-reader-boot-tests self-locks (--class work), gated on the resolved target [static]' "${r}"
 
 vmlock_done
