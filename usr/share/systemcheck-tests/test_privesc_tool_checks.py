@@ -133,10 +133,18 @@ STUB_USER_NOISY_SUCCESS = (
 )
 
 
-def _systemcheck_conf() -> str:
+def _systemcheck_repo() -> str:
     ## systemcheck_dir() is <repo>/usr/libexec/systemcheck (FATAL if unset).
-    repo = os.path.dirname(os.path.dirname(os.path.dirname(systemcheck_dir())))
-    return os.path.join(repo, 'usr/lib/privleap/conf.d/systemcheck.conf')
+    return os.path.dirname(os.path.dirname(os.path.dirname(systemcheck_dir())))
+
+
+def _systemcheck_conf() -> str:
+    return os.path.join(_systemcheck_repo(),
+                        'usr/lib/privleap/conf.d/systemcheck.conf')
+
+
+def _systemcheck_sudoers() -> str:
+    return os.path.join(_systemcheck_repo(), 'etc/sudoers.d/systemcheck')
 
 
 def _tool_path(name: str, state: str) -> str:
@@ -360,6 +368,38 @@ class PrivleapActionTargetUser(unittest.TestCase):
 
     def test_pkexec_user_runs_as_user(self) -> None:
         self.assertEqual(self._action_target_user('check-pkexec-user'), 'user')
+
+
+class SudoProbeRunasRoot(unittest.TestCase):
+    """The sudo probe must pin root at BOTH ends: the privleap Command passes
+    --user=root AND the sudoers rule carries an explicit (root) Runas. If only the
+    probe pins root, a non-default 'Defaults runas_default=nobody' flips the rule's
+    implicit runas and denies the probe (false 'sudo broken'). They must agree."""
+
+    def _sudo_commands(self) -> list:
+        with open(_systemcheck_conf(), encoding='utf-8') as fh:
+            text = fh.read()
+        return re.findall(r'(?m)^Command=(/usr/bin/sudo .*)$', text)
+
+    def test_sudo_probe_commands_pin_user_root(self) -> None:
+        cmds = self._sudo_commands()
+        self.assertTrue(cmds, 'no sudo probe Command found in systemcheck.conf')
+        for cmd in cmds:
+            self.assertIn('--user=root', cmd,
+                          'sudo probe must pin runas root: %r' % cmd)
+
+    def test_test_probe_sudoers_rules_pin_root_runas(self) -> None:
+        ## Every NOPASSWD rule for the probe command must authorize runas (root),
+        ## so --user=root matches regardless of runas_default.
+        with open(_systemcheck_sudoers(), encoding='utf-8') as fh:
+            rules = [ln for ln in fh.read().splitlines()
+                     if '/usr/bin/test -x /usr/bin/test' in ln
+                     and not ln.lstrip().startswith('#')]
+        self.assertTrue(rules, 'no test-probe sudoers rule found')
+        for rule in rules:
+            self.assertRegex(
+                rule, r'=\(root\)\s+NOPASSWD:',
+                'probe sudoers rule must pin (root) runas: %r' % rule)
 
 
 if __name__ == '__main__':
