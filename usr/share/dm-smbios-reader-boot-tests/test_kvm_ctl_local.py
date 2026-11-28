@@ -193,7 +193,7 @@ def test_ppm_to_png_rejects_non_8bit():
 def test_perform_pointer_press_release_order(monkeypatch):
     calls = []
     monkeypatch.setattr(KC, '_resolution', lambda domain: (1920, 1080))
-    monkeypatch.setattr(KC, '_run', lambda argv, **kw: calls.append(argv) or _Ok())
+    monkeypatch.setattr(KC, '_run', _recorder(calls))
     KC.perform_pointer('dom', 100, 200, True, 1, settle=0, hold=0, sleep=lambda _s: None)
     kinds = [_event_kind(a) for a in calls]
     ## move (abs), then button down, then button up -- in that order.
@@ -203,7 +203,7 @@ def test_perform_pointer_press_release_order(monkeypatch):
 def test_perform_pointer_releases_even_if_hold_raises(monkeypatch):
     calls = []
     monkeypatch.setattr(KC, '_resolution', lambda domain: (800, 600))
-    monkeypatch.setattr(KC, '_run', lambda argv, **kw: calls.append(argv) or _Ok())
+    monkeypatch.setattr(KC, '_run', _recorder(calls))
 
     ## raise on the HOLD (2nd sleep), AFTER the press dispatched -- so only the finally can
     ## still send the release. (A raise on the settle, before any press, correctly releases
@@ -224,7 +224,7 @@ def test_perform_pointer_releases_even_if_hold_raises(monkeypatch):
 def test_move_makes_no_button_event(monkeypatch):
     calls = []
     monkeypatch.setattr(KC, '_resolution', lambda domain: (640, 480))
-    monkeypatch.setattr(KC, '_run', lambda argv, **kw: calls.append(argv) or _Ok())
+    monkeypatch.setattr(KC, '_run', _recorder(calls))
     KC.perform_pointer('dom', 10, 10, False, 1, sleep=lambda _s: None)
     assert [_event_kind(a) for a in calls] == ['abs']
 
@@ -245,7 +245,7 @@ def test_parser_verbs():
 # --- main dispatch: keystrokes never echo text; verbs hit the right virsh subcommand ----------
 def test_main_type_sends_per_char_and_never_echoes(monkeypatch, capsys):
     sent = []
-    monkeypatch.setattr(KC, '_run', lambda argv, **kw: sent.append(argv) or _Ok())
+    monkeypatch.setattr(KC, '_run', _recorder(sent))
     monkeypatch.setattr(KC.time, 'sleep', lambda _s: None)
     rc = KC.main(['Whonix-Workstation', 'type', 'aB'])
     assert rc == 0
@@ -259,7 +259,7 @@ def test_main_type_sends_per_char_and_never_echoes(monkeypatch, capsys):
 
 def test_main_poweroff_calls_destroy(monkeypatch, capsys):
     sent = []
-    monkeypatch.setattr(KC, '_run', lambda argv, **kw: sent.append(argv) or _Ok())
+    monkeypatch.setattr(KC, '_run', _recorder(sent))
     KC.main(['dom', 'poweroff'])
     assert any('destroy' in a and 'dom' in a for a in sent)
     assert 'poweroff: ok' in capsys.readouterr().out
@@ -267,7 +267,7 @@ def test_main_poweroff_calls_destroy(monkeypatch, capsys):
 
 def test_main_key_make_codes_per_press(monkeypatch):
     sent = []
-    monkeypatch.setattr(KC, '_run', lambda argv, **kw: sent.append(argv) or _Ok())
+    monkeypatch.setattr(KC, '_run', _recorder(sent))
     monkeypatch.setattr(KC.time, 'sleep', lambda _s: None)
     KC.main(['dom', 'key', '0x1e', '0x30'])
     sendkeys = [a for a in sent if 'send-key' in a]
@@ -278,7 +278,7 @@ def test_main_key_make_codes_per_press(monkeypatch):
 
 def test_main_key_rejects_break_codes(monkeypatch, capsys):
     sent = []
-    monkeypatch.setattr(KC, '_run', lambda argv, **kw: sent.append(argv) or _Ok())
+    monkeypatch.setattr(KC, '_run', _recorder(sent))
     monkeypatch.setattr(KC.time, 'sleep', lambda _s: None)
     ## 0x9c = 0x1c | 0x80 (Enter break): a VBox-style make+break stream must be REFUSED, not
     ## silently mis-delivered to send-key (which does its own release).
@@ -291,6 +291,17 @@ def test_main_key_rejects_break_codes(monkeypatch, capsys):
 # --- helpers ----------------------------------------------------------------------------------
 class _Ok:
     returncode = 0
+
+
+def _recorder(sink):
+    """A `_run` stand-in that records each argv into SINK and returns a rc-0 result. (A
+    lambda doing `sink.append(x) or _Ok()` trips mypy func-returns-value: append returns
+    None.)"""
+    def run(argv, **_kw):
+        sink.append(argv)
+        return _Ok()
+
+    return run
 
 
 def _event_kind(argv):
