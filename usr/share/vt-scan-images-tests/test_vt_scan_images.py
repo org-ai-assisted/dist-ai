@@ -145,6 +145,12 @@ def run() -> int:
            f"_iter_media yields only media files, skips .mw/.txt/.git/symlink: {sorted(media)}")
         ck("escaped.png" not in media,
            "symlinked-ANCESTOR-dir escape: out-of-tree file never enumerated (dev1887)")
+        # The scan ROOT being (under) a .git dir must STILL exclude its media (codex/grok): dirnames
+        # pruning only skips .git as a CHILD, so the per-file `.git in p.parts` guard is what covers a
+        # .git root. tree/.git/obj.png exists; enumerating tree/.git directly must yield nothing.
+        git_root_media = {p.name for p in vtlane._iter_media([tree / ".git"])}
+        ck(git_root_media == set(),
+           f"root under .git still excluded (obj.png not yielded): {sorted(git_root_media)}")
 
         # (a2) an UNREADABLE media file is SKIPPED (warning to stderr), never crashes the scan: a
         # PermissionError would otherwise propagate and exit 1 == a malicious finding (codex). On the
