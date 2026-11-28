@@ -114,12 +114,35 @@ class AsciiEscapeInvariant(unittest.TestCase):
             if not (out.isascii() and out.isprintable()):
                 self.fail('ascii(U+%04X) emitted non-safe text: %r' % (cp, out))
 
-    def test_surrogate_escape_codepoints(self) -> None:
+    def test_all_surrogate_codepoints(self) -> None:
         ## Header bytes decoded with errors="surrogateescape" become lone
-        ## surrogates; ascii() must still escape them to safe text.
-        for cp in (0xdc80, 0xdcff, 0xd800, 0xdfff):
+        ## surrogates. Cover that whole range plus every other lone surrogate
+        ## omitted from the Unicode scalar sweep above.
+        for cp in range(0xd800, 0xe000):
             out = ascii(chr(cp))
             self.assertTrue(_is_terminal_safe(out), repr(out))
+            self.assertEqual(ast.literal_eval(out), chr(cp))
+
+    def test_all_byte_values(self) -> None:
+        ## bytes.__repr__ has its own escaping rules. Exercise every byte in a
+        ## single value so this actual sink input type is covered directly.
+        payload = bytes(range(0x100))
+        out = ascii(payload)
+        self.assertTrue(out.isascii() and out.isprintable(), repr(out))
+        self.assertEqual(ast.literal_eval(out), payload)
+
+    def test_dict_of_str_keys_and_values(self) -> None:
+        ## The no-Date diagnostic passes a dict to ascii(), so pin the nested
+        ## repr behavior for hostile string keys as well as string values.
+        payload = {
+            ''.join(chr(cp) for cp in range(0x100)):
+                '\u061c\u200b\u202e\u2067\u2069\ufeff',
+            'surrogateescape':
+                bytes(range(0x80, 0x100)).decode('ascii', 'surrogateescape'),
+        }
+        out = ascii(payload)
+        self.assertTrue(out.isascii() and out.isprintable(), repr(out))
+        self.assertEqual(ast.literal_eval(out), payload)
 
     def test_adversarial_corpus(self) -> None:
         for payload in TERMINAL_CONTROL_INPUTS:
@@ -259,15 +282,16 @@ class RemoteTimesSink(unittest.TestCase):
                 mod.check_remote(
                     0, None, 'clean.onion', _FakeProc(1), 'error',
                     1000.0, 0.1,
-                    'ut\x1b[2J', 'err\x1b]0;x\x07\x9b31m')
+                    'ut\x1b[2J\nn',
+                    'err\x1b]0;x\x07\x9b31m\nnext')
             out = buf.getvalue()
         finally:
             mod.get_comment = saved
         ## Positive: both child streams reached the output ESCAPED -- guards
         ## against this (returncode, status) tuple silently not routing to the
         ## sink, which would pass every negative check on an empty capture.
-        self.assertIn(r'ut\x1b[2J', out, repr(out))
-        self.assertIn(r'err\x1b]0;x\x07\x9b31m', out, repr(out))
+        self.assertIn(r'ut\x1b[2J\nn', out, repr(out))
+        self.assertIn(r'err\x1b]0;x\x07\x9b31m\nnext', out, repr(out))
         ## Negative: nothing terminal-active survives.
         self.assertTrue(_is_terminal_safe(out), repr(out))
         for raw in DANGEROUS_RAW:

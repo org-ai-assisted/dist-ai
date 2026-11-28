@@ -33,8 +33,8 @@ import sdwdate_testlib
 class FakeProcess:
     """
     Stand-in for the url_to_unixtime child. Models exactly what run_command
-    touches: communicate(timeout), wait() (reap), kill(), returncode. The first
-    communicate() is the drain-and-wait; any later one is the post-kill reap.
+    touches: communicate(timeout), kill(), and returncode. wait() is present as
+    a regression trap. Any later communicate() is the post-kill reap.
     """
 
     def __init__(self, *, communicate_result=(b'', b''),
@@ -42,17 +42,21 @@ class FakeProcess:
         self._communicate_result = communicate_result
         self._communicate_raises = communicate_raises
         self._communicate_calls = 0
+        self.communicate_timeouts = []
+        self.wait_calls = 0
         self.returncode = returncode
         self.killed = False
 
     def communicate(self, timeout=None):
         self._communicate_calls += 1
+        self.communicate_timeouts.append(timeout)
         ## Only the first call (the drain) raises; the reap after kill returns.
         if self._communicate_calls == 1 and self._communicate_raises is not None:
             raise self._communicate_raises
         return self._communicate_result
 
     def wait(self, timeout=None):
+        self.wait_calls += 1
         return self.returncode
 
     def kill(self) -> None:
@@ -99,6 +103,8 @@ class RunCommandTest(unittest.TestCase):
         self.assertEqual(stdout, '1700000000')
         self.assertEqual(stderr, '')
         self.assertFalse(proc.killed)
+        self.assertEqual(proc.communicate_timeouts, [120])
+        self.assertEqual(proc.wait_calls, 0)
 
     def test_communicate_timeout_is_timeout_and_kills(self) -> None:
         proc = FakeProcess(
@@ -106,12 +112,16 @@ class RunCommandTest(unittest.TestCase):
         _p, status, _end, _took, _out, _err = self._run(proc)
         self.assertEqual(status, 'timeout')
         self.assertTrue(proc.killed, 'timed-out process was not killed')
+        self.assertEqual(proc.communicate_timeouts, [120, None])
+        self.assertEqual(proc.wait_calls, 0)
 
     def test_communicate_other_exception_is_error_and_kills(self) -> None:
         proc = FakeProcess(communicate_raises=RuntimeError('boom'))
         _p, status, _end, _took, _out, _err = self._run(proc)
         self.assertEqual(status, 'error')
         self.assertTrue(proc.killed)
+        self.assertEqual(proc.communicate_timeouts, [120, None])
+        self.assertEqual(proc.wait_calls, 0)
 
     def test_non_utf8_output_hits_decode_guard(self) -> None:
         ## Invalid UTF-8 must be caught, not crash the daemon; stdout/stderr
