@@ -138,15 +138,16 @@ class TestGenerateTorrcCli(unittest.TestCase):
         )
         self.assertNotIn('/tmp/evil', result.stdout)
 
-    def test_empty_token_in_bridge_line_rejected(self):
-        ## split(" ") counts empty tokens, so a trailing or interior double
-        ## space passes the token-count check yet serializes to a malformed
-        ## bridge: 'Bridge obfs4 ' strips to the addressless 'Bridge obfs4', and
-        ## a double space writes a bridge with an empty field. Reject any empty
-        ## token at the payload boundary.
+    def test_malformed_bridge_token_list_rejected(self):
+        ## After collapsing ASCII-space runs and dropping empty tokens (Tor's
+        ## tokenization), a line must still be a real 'Bridge' directive with at
+        ## least three tokens: an empty token must neither inflate the count nor
+        ## shift the transport index. These are addressless, bare, or not a
+        ## Bridge directive, and must be rejected.
         for bad in (
             'Bridge obfs4 ',
-            'Bridge obfs4  1.2.3.4:443 FINGERPRINT',
+            'Bridge  ',
+            ' obfs4 1.2.3.4:443 FINGERPRINT',
         ):
             with self.subTest(value=bad):
                 payload = _blank_payload()
@@ -154,8 +155,27 @@ class TestGenerateTorrcCli(unittest.TestCase):
                 result = _generate(json.dumps(payload))
                 self.assertNotEqual(
                     result.returncode, 0,
-                    f"bridge line {bad!r} accepted (empty token)",
+                    f"malformed bridge line {bad!r} accepted",
                 )
+
+    def test_interior_double_space_in_bridge_line_accepted(self):
+        ## Tor collapses runs of whitespace (SPLIT_IGNORE_BLANK), so a bridge
+        ## line with an interior double space is a valid directive the GUI can
+        ## produce. Validation must accept it (not reject the empty split token)
+        ## and preserve it verbatim. RED before the drop-empties tokenization.
+        bridge = (
+            'Bridge obfs4  192.0.2.1:443 '
+            '00112233445566778899AABBCCDDEEFF00112233'
+        )
+        payload = _blank_payload()
+        payload['bridge_line_list'] = [bridge]
+        result = _generate(json.dumps(payload))
+        self.assertEqual(
+            result.returncode, 0,
+            f"valid double-space bridge rejected: "
+            f"{result.stdout}{result.stderr}",
+        )
+        self.assertIn(f'{bridge}\n', result.stdout)
 
     def test_space_in_proxy_credentials_rejected(self):
         ## A space splits a single-token directive value, which Tor accepts but
