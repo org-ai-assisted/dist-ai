@@ -124,13 +124,10 @@ run_normalize() {
       set -o errexit
       set -o nounset
       set -o pipefail
-      ## safe-rm is a helper-scripts tool that may be absent in the test image;
-      ## the function under test only uses it to remove a file it just read.
-      ## Called indirectly by the sourced normalise functions.
-      ## style-ok: R-120 -- this IS the safe-rm shim; 'command rm' is the only way
-      ## to implement it without recursing into itself.
-      # shellcheck disable=SC2317
-      safe-rm() { command rm "$@"; }
+      ## safe-rm is NOT stubbed: it is a real dependency (the Debian safe-rm
+      ## package, via helper-scripts), installed in CI through the derivative-maker
+      ## dm-consumer.yml apt-packages, so the sourced normalise functions' real
+      ## cleanup runs as shipped.
       # shellcheck disable=SC2034  # source_code_folder_dist: consumed by the sourced normalize functions
       source_code_folder_dist="${clone}"
       # shellcheck disable=SC1090
