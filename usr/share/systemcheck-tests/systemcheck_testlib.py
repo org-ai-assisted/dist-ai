@@ -836,7 +836,6 @@ class LogCheckerHardeningBase(SystemcheckTestBase):
             'sanitize-string() { cat ; }\n'
             'br_add() { if [ "$#" -ge 1 ]; then printf "%s\\n" "$1"; else cat; fi ; }\n'
             'stcatn() { cat -- "$@" ; }\n'
-            'safe-rm() { : ; }\n'
         )
 
     def _run_check_service_logs(self, journal_line: str, fixed: list,
@@ -859,7 +858,6 @@ class LogCheckerHardeningBase(SystemcheckTestBase):
         ## prep_temp_dir hardcodes TMPDIR=/var/cache/systemcheck-log-checker, so
         ## isolate /var/cache with a tmpfs: a clean per-run dir, writable by us.
         body = (
-            'safe-rm() { command rm --recursive --force -- "${@:3}" ; }\n'
             f'{setup}'
             'if prep_temp_dir ; then echo PREP_OK ; else echo "PREP_FAIL rc=$?" ; fi\n'
         )

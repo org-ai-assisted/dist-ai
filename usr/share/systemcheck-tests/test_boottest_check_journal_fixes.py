@@ -245,8 +245,8 @@ class TestLogCheckerCriticalKernelStream(SystemcheckTestBase):
         """Run the REAL check_critical_logs against a crafted RAW KERNEL-transport stream
         (the journalctl_kernel.txt file check_service_logs writes). Mirrors log-checker's
         own shell options (errexit + nounset, NO pipefail -- the grep pipeline legitimately
-        exits non-zero on no-match). stcatn/safe-rm are stubbed (irrelevant to the
-        classification under test); br_add and sanitize-string run for real."""
+        exits non-zero on no-match). stcatn is stubbed (irrelevant to the
+        classification under test); br_add, sanitize-string and safe-rm run for real."""
         log_checker = os.path.join(self.dir, 'log-checker')
         with tempfile.TemporaryDirectory() as td:
             raw = os.path.join(td, 'journalctl_kernel.txt')
@@ -260,7 +260,6 @@ class TestLogCheckerCriticalKernelStream(SystemcheckTestBase):
                 'set -o nounset\n'
                 f'TMPDIR={shlex.quote(td)}\n'
                 'stcatn() { cat -- "$@"; }\n'
-                'safe-rm() { :; }\n'
                 'check_critical_logs\n'
             )
             proc = subprocess.run(['bash', '-c', script], capture_output=True,

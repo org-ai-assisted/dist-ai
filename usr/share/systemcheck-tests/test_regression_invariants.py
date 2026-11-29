@@ -122,10 +122,10 @@ class TestRegressionInvariants(SystemcheckTestBase):
         old test) passes even when a reorder leaves the sanitize-string output
         unused, so drive the real code and observe what it emits.
 
-        Collaborators stubbed (non-subject): leaprun (privileged journal read)
-        and safe-rm (a cross-package tool absent on plain CI). The sanitizer
-        (sanitize-string) and the '<br />' inserter (br_add) are the REAL
-        helper-scripts tools -- so the neutralization is exercised end to end.
+        Collaborators stubbed (non-subject): leaprun (privileged journal read).
+        The sanitizer (sanitize-string) and the '<br />' inserter (br_add) are
+        the REAL helper-scripts tools; safe-rm (a declared systemcheck Depends,
+        in the CI baseline) runs for real -- so the path is exercised end to end.
         """
         log_checker = os.path.join(self.dir, 'log-checker')
         ## The subject sanitizes with the bare `sanitize-string` tool (the runner
@@ -164,10 +164,6 @@ class TestRegressionInvariants(SystemcheckTestBase):
                 '    *) : ;;',
                 '  esac',
                 '}',
-                ## safe-rm is a cross-package binary not present on plain CI;
-                ## mock the collaborator with coreutils rm so the path runs
-                ## everywhere. Not a production fallback -- a test double.
-                'safe-rm() { command rm "$@"; }',
                 ## These journal-ignore lists come from config the real script
                 ## sources; supply non-matching entries so the fixture survives.
                 'journal_ignore_fixed_list=( "ZZZ_NEVER_MATCH_FIXED_ZZZ" )',
@@ -254,7 +250,6 @@ class TestRegressionInvariants(SystemcheckTestBase):
                 '    *) : ;;',
                 '  esac',
                 '}',
-                'safe-rm() { command rm "$@"; }',
                 'journal_ignore_fixed_list=( "ZZZ_NEVER_MATCH_FIXED_ZZZ" )',
                 'journal_ignore_patterns_list=( "ZZZ_NEVER_MATCH_PATTERN_ZZZ" )',
                 'check_service_logs this_boot',
