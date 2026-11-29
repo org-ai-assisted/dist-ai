@@ -42,9 +42,11 @@ Documented false-NEGATIVE bounds (rare, no in-tree instances, would need
 dataflow; the guard never emits a false POSITIVE on correct code): a find_spec
 result bound to a variable before the test ('spec = find_spec(X); if spec is
 None: skip'); an INVERTED test ('if find_spec(X) is not None: import; else:
-skip'); a 'try: import X; except ImportError:' optional import. The widespread
-try/except-ImportError optional-property-layer idiom is a SEPARATE pattern,
-deliberately out of scope here.
+skip'); a boolean combination UNDER a 'not' ('if not (find_spec(X) is None or
+...): skip' -- would need De Morgan plus constant-folding, so left unanalyzed
+rather than over-approximated); a 'try: import X; except ImportError:' optional
+import. The widespread try/except-ImportError optional-property-layer idiom is a
+SEPARATE pattern, deliberately out of scope here.
 
 Anti-drift: the import-name map is EXPLICIT (python3- -> import name is not
 derivable: python3-pil -> PIL, python3-pyqt5 -> PyQt5, python3-bs4 -> bs4), and a
@@ -232,6 +234,14 @@ def _collect_absence(expr, forbidden, negated, out):
         _collect_absence(expr.operand, forbidden, not negated, out)
         return
     if isinstance(expr, ast.BoolOp):
+        ## A BoolOp UNDER negation needs De Morgan plus constant-folding to read
+        ## correctly (`not (p or True)` is a dead branch, not an absence test). We
+        ## do not constant-fold; rather than over-approximate a negated boolean
+        ## combination (a FALSE POSITIVE risk), leave it unanalyzed -- a documented
+        ## false-NEGATIVE bound, no realistic in-tree instance. At even parity each
+        ## operand's own polarity is exact, so distribute into them.
+        if negated:
+            return
         for value in expr.values:
             _collect_absence(value, forbidden, negated, out)
         return
@@ -537,6 +547,23 @@ def run_selftest():
            count("import importlib.util, pytest\n"
                  "if importlib.util.find_spec('PyQt5') != None:\n"
                  "    pytest.skip('present')\n"), 0)
+    ## Positive BoolOp of absence tests: skip if either Depends module absent.
+    expect('find_spec(X) is None or find_spec(Y) is None + skip flagged (both)',
+           count("import importlib.util, pytest\n"
+                 "if importlib.util.find_spec('PyQt5') is None"
+                 " or importlib.util.find_spec('PIL') is None:\n"
+                 "    pytest.skip('x', allow_module_level=True)\n"), 2)
+    ## No FALSE POSITIVE: a boolean combination under `not` is left unanalyzed, so
+    ## a dead/constant-folded branch (`... or True`) is never over-approximated.
+    expect('negated BoolOp with constant (dead branch) not flagged',
+           count("import importlib.util, pytest\n"
+                 "if not (importlib.util.find_spec('PyQt5') is not None or True):\n"
+                 "    pytest.skip('never')\n"), 0)
+    expect('negated BoolOp of absence tests (presence) not flagged',
+           count("import importlib.util, pytest\n"
+                 "if not (importlib.util.find_spec('PyQt5') is None"
+                 " or importlib.util.find_spec('PIL') is None):\n"
+                 "    pytest.skip('both present')\n"), 0)
 
     expect('map drift: unmapped Depends caught',
            bool(check_map_completeness(set(PKG_IMPORTS) | {'python3-zzz'})), True)
