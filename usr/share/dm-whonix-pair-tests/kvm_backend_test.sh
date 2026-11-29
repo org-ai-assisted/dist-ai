@@ -279,6 +279,14 @@ assert "GW disk repoint is NOT vetoed by a failing --link up (no type=user NIC)"
    contains "${defines}" "<source file=\"/pool/Whonix-Gateway.qcow2\""
 STUB_EXT_IFACE_TYPE='user'
 
+## boot_gateway / boot_workstation_sysmaint now prepare the clean-live base first (serial console,
+## dev-root, warm Tor). That live bake has its own suite (clean_live_prep_test.sh) and is orthogonal
+## to the NIC/pin/attach mechanics under test here, so stub it to a recorded no-op (no VM, no
+## virt-customize) and assert the hook fires with the right warm/nowarm role.
+clean_live_calls="${work}/clean_live_calls"; true > "${clean_live_calls}"
+# shellcheck disable=SC2317  ## called by the sourced kvm_boot_* functions
+kvm_ensure_clean_live() { printf '%s\n' "$1 $2" >> "${clean_live_calls}"; }
+
 ## 3. boot_gateway kvm: boot 1 = link down + NO filter-dump; boot 2 = link up + the filter-dump
 ## oracle; two virsh starts; the pin rides the exec seam (no die).
 true > "${virsh_log}"; true > "${defines}"; true > "${qemu_log}"
@@ -294,6 +302,8 @@ assert "boot_gateway baked the live pcap path into the filter-dump" \
    contains "${defines}" "file=${nictrace_pcap}"
 assert "boot_gateway starts the Gateway twice (pin boot + traced boot)" \
    test "$(grep -c "start ${gw}" "${virsh_log}")" -eq 2
+assert "boot_gateway prepares the GW clean-live base first (warm Tor)" \
+   contains "${clean_live_calls}" "${gw} warm"
 
 ## 4. boot_workstation_sysmaint kvm: share attach is delegated with the battery dir as source, and
 ## the SYSMAINT grubenv select is called with the overlay + qcow2 + the pinned base.
@@ -310,6 +320,8 @@ assert "share attach is steered at the battery dir (LOCAL_APT_REPOSITORY_BASE=sh
 assert "boot_workstation_sysmaint selects SYSMAINT offline on the overlay + pinned base" \
    test "$(cat -- "${sso_log}")" = "${ws_overlay}  qcow2 /pool/Whonix-Workstation.qcow2"
 assert "boot_workstation_sysmaint marks the Workstation started" test "${ws_started}" = 'true'
+assert "boot_workstation_sysmaint prepares the WS clean-live base first (no Tor warm)" \
+   contains "${clean_live_calls}" "${ws} nowarm"
 
 ## 5. story_pair_defined kvm: virsh facts, never VBoxManage. (story_card is a no-op without
 ## shot_dir, so drive a shot_dir to exercise the body, then assert the virsh calls.)

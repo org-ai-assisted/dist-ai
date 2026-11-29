@@ -61,6 +61,9 @@ LIBVIRT_URI="${LIBVIRT_URI:-qemu:///session}"
 ## leak-config XML transform (disk overlay swap + external-NIC alias/link/filter-dump) is a
 ## dedicated helper so the multi-NIC Gateway edit is keyed on the external interface's identity.
 QEMU_IMG="${QEMU_IMG:-qemu-img}"
+## libguestfs offline-image tools for the clean-live bake (overridable so the unit test stubs them).
+VIRT_CUSTOMIZE="${VIRT_CUSTOMIZE:-virt-customize}"
+VIRT_CAT="${VIRT_CAT:-virt-cat}"
 KVM_DOM_LEAK_EDIT="${KVM_DOM_LEAK_EDIT:-$(dirname -- "$(readlink --canonicalize -- "${BASH_SOURCE[0]}")")/../libexec/dist-ai/kvm-dom-leak-edit.py}"
 [ -e "${KVM_DOM_LEAK_EDIT}" ] || KVM_DOM_LEAK_EDIT='/usr/libexec/dist-ai/kvm-dom-leak-edit.py'
 ## libvirt storage pool holding the pristine base volumes; the disposable overlay is created
@@ -129,13 +132,13 @@ shot_dir=""
 ## --interface cli: repo-add-local needs root, which only the split-free CLI edition's `user` has.
 local_repo=""
 ## The local apt repo's SHARE HOST PATH (dm-shared-apt-repo's repo_parent), resolved by the
-## orchestrator (dm-release-test, as root where dist_build_slot is known) and passed via
+## orchestrator (dm-release-run, as root where dist_build_slot is known) and passed via
 ## --local-repo-base. The attach below runs as the test ACCOUNT, whose env lacks dist_build_slot,
 ## so a re-derivation there would map a DIFFERENT (slot-less) repo than the root-side provenance
 ## records -- a false signal. Empty => dm-shared-apt-repo derives it from the env (non-slotted case).
 local_repo_base=""
 ## The resident derivative CHAIN to deliver (space-separated: 'kicksecure whonix' for a whonix run),
-## resolved host-side by dm-release-test (--local-repo-chain). Empty => fall back to just ${local_repo}
+## resolved host-side by dm-release-run (--local-repo-chain). Empty => fall back to just ${local_repo}
 ## (a standalone invocation), so the single-derivative delivery is unchanged when no chain is given.
 local_repo_chain=""
 ## Active CLI-check capture temp (set by ws_func_cli_exec); on_exit removes it so a signal or
@@ -588,7 +591,7 @@ kvm_clean_poweroff() {
 ## domain at it (offline). Replaces the vbox snapshot restore: the overlay persists the pin write
 ## across the internal power-cycle and is rm+recreated per run; the base is never mutated.
 kvm_restore_fresh() {
-   local dom="$1" cur base overlay
+   local dom="$1" cur base overlay clean_live
    kvm_clean_poweroff "${dom}" \
       || die "${SETUP_RC}" "${dom}: did not power off before reset -- a provisioning failure, not a WS leak"
    overlay="$(kvm_overlay_path "${dom}")"
@@ -601,7 +604,19 @@ kvm_restore_fresh() {
       [ -n "${base}" ] \
          || die "${SETUP_RC}" "${dom}: cannot resolve the pristine base from the stale overlay -- re-provision the pair"
    else
-      base="${cur}"
+      ## Three-layer (leak lane): back the per-run overlay onto the PREPARED-CLEAN-LIVE base baked by
+      ## kvm_ensure_clean_live, keyed on the base FILE EXISTING -- it survives the on_exit
+      ## repoint-to-pristine, so a second run reuses it without a re-point, and crash recovery above
+      ## resolves the same base from the overlay's backing. A NON-leak caller (functional lanes) has no
+      ## prepared base and backs onto the domain's current pristine source. The leak lane's base is
+      ## GUARANTEED present: kvm_ensure_clean_live dies SETUP_RC if it cannot bake it, so this branch
+      ## never silently fabricates a provisioning-less base for a leak run.
+      clean_live="$(kvm_clean_live_path "${dom}")"
+      if [ -f "${clean_live}" ]; then
+         base="${clean_live}"
+      else
+         base="${cur}"
+      fi
    fi
    ## qemu stores the -b string VERBATIM in the overlay header, and the self-containment guard
    ## REFUSES any relative chain ref (root qemu-nbd resolves a relative backing against its own
@@ -617,6 +632,127 @@ kvm_restore_fresh() {
       || die "${SETUP_RC}" "${dom}: cannot swap the domain disk to the overlay"
 }
 
+## --- clean-live base preparation (kvm) ------------------------------------------------------------
+## kvm_restore_fresh backs the per-run overlay onto a PREPARED-CLEAN-LIVE base, not the shipped
+## pristine pool volume directly: a freshly built image lacks the test-provisioning the agentless kvm
+## arm needs. The VBox lane bakes this into a `clean-live` snapshot once; the kvm lane bakes an
+## equivalent standalone base qcow2 ONCE (idempotent, .prepared-marked), from which every run derives
+## a throwaway overlay. Three provisioning facts, all TEST-ONLY and NEVER baked into a shipped image:
+##   - console=ttyS0 + serial-getty@ttyS0 -- the agentless kvm-exec-local channel logs in over the
+##     serial console (Whonix/KS KVM guests ship no guest-agent and no sshd).
+##   - `dev-root force` (run once in a sysmaint session) -- enables `leaprun sudo` in the USER session
+##     so gw_pin_guards reaches root while the GW stays in user mode (the VBox clean-live bakes the same).
+##   - a warmed Tor consensus (GW only) -- boot once so Tor caches its consensus on disk, so the
+##     MEASURED run does not cold-bootstrap via non-pinned fallback dirs.
+## virt-customize / virt-cat are the libguestfs offline-image tools (overridable so the unit test stubs
+## them). The live boot steps run only where AMD-V/KVM is available (the re-take window).
+
+## Prepared-clean-live base + its done-marker (beside the pristine base / per-run overlay).
+kvm_clean_live_path()   { printf '%s\n' "${KVM_OVERLAY_DIR}/${1}-dmwp-clean-live.qcow2"; }
+kvm_clean_live_marker() { printf '%s\n' "${KVM_OVERLAY_DIR}/${1}-dmwp-clean-live.prepared"; }
+
+## Bake console=ttyS0 + serial-getty@ttyS0 into the offline base (deterministic drop-in name, so a
+## re-bake overwrites rather than accumulates). Idempotent.
+kvm_bake_serial_console() {
+   local img="$1" td rc=0
+   td="$(mktemp --directory)"
+   ## $GRUB_CMDLINE_LINUX is LITERAL here -- it is the guest's grub.d shell, expanded in the image by
+   ## update-grub, not in this host shell.
+   # shellcheck disable=SC2016
+   printf '%s\n' 'GRUB_CMDLINE_LINUX="$GRUB_CMDLINE_LINUX console=tty0 console=ttyS0,115200"' \
+      > "${td}/50_serial_console.cfg"
+   "${VIRT_CUSTOMIZE}" -a "${img}" \
+      --copy-in "${td}/50_serial_console.cfg:/etc/default/grub.d" \
+      --run-command 'update-grub || true' \
+      --run-command 'systemctl enable serial-getty@ttyS0.service || true' >/dev/null 2>&1 || rc=$?
+   safe-rm --recursive --force -- "${td}" 2>/dev/null || true
+   [ "${rc}" -eq 0 ] \
+      || die "${SETUP_RC}" "clean-live: cannot bake the serial console into '${img}' (virt-customize) -- a provisioning failure, not a WS leak"
+}
+
+## Assert the empty-password serial-getty prerequisite (pam_unix nullok) is present -- fail-closed if
+## a build drops it, since the agentless login then cannot auth. Offline read, no boot.
+kvm_assert_nullok() {
+   local img="$1" auth
+   auth="$("${VIRT_CAT}" -a "${img}" /etc/pam.d/common-auth 2>/dev/null)" \
+      || die "${SETUP_RC}" "clean-live: cannot read common-auth from '${img}' (virt-cat) -- a provisioning failure, not a WS leak"
+   grep --quiet --extended-regexp 'pam_unix\.so.*nullok' <<< "${auth}" \
+      || die "${SETUP_RC}" "clean-live: pam_unix nullok absent in '${img}' -- the serial getty cannot auto-auth the empty-password account (test-provisioning requirement)"
+}
+
+## Warm the GW's Tor (caller already booted it in the user session): poll the SAME systemcheck
+## SocksPort positive control the functional gate uses until Tor confirms, so the base snapshots with
+## a cached consensus. Fail-closed if it never bootstraps.
+kvm_warm_tor() {
+   local dom="$1" attempt
+   for attempt in $(seq 1 30); do
+      assert_vm_running "${dom}" 'clean-live Tor warm'
+      if "${VBOX_EXEC_LOCAL}" "${dom}" --role user --timeout 300 \
+         --cmd "systemcheck --cli --leak-tests --function check_tor_socks_port"; then
+         return 0
+      fi
+      printf '%s\n' "${me}: clean-live: Tor not warm yet on ${dom} (attempt ${attempt}); retrying"
+      sleep 20
+   done
+   die "${SETUP_RC}" "clean-live: Tor never bootstrapped on '${dom}' during warm (consensus not cached) -- a provisioning failure, not a WS leak"
+}
+
+## Bake the prepared-clean-live base for ${dom} ONCE (idempotent via the .prepared marker): copy the
+## pristine pool volume -> standalone clean-live qcow2; bake serial console + assert nullok (offline);
+## boot SYSMAINT and run `dev-root force` + confirm dsudo yields root; power off; (GW only) boot the
+## user session and warm Tor; mark prepared only after every step succeeded. warm='warm' runs the
+## Tor warm (GW); 'nowarm' skips it (WS has no direct Tor).
+kvm_ensure_clean_live() {
+   local dom="$1" warm="$2" clean_live marker pristine
+   clean_live="$(kvm_clean_live_path "${dom}")"
+   marker="$(kvm_clean_live_marker "${dom}")"
+   ## Idempotent: a prior run already baked + marked this base.
+   if [ -f "${marker}" ] && [ -f "${clean_live}" ]; then
+      return 0
+   fi
+   ## The domain is still defined at its pristine pool volume (no overlay swapped yet).
+   pristine="$(kvm_disk_source_path "${dom}")" \
+      || die "${SETUP_RC}" "clean-live: cannot resolve the pristine base for '${dom}' -- a provisioning failure, not a WS leak"
+   pristine="$(readlink --canonicalize-missing -- "${pristine}")"
+   ## Standalone full copy (not an overlay): the per-run overlay then backs onto a SINGLE absolute
+   ## base (the self-containment guard admits one pinned backing) and the shipped pristine is never mutated.
+   safe-rm --force -- "${clean_live}" 2>/dev/null || true
+   "${QEMU_IMG}" convert -O qcow2 -- "${pristine}" "${clean_live}" >/dev/null 2>&1 \
+      || die "${SETUP_RC}" "clean-live: cannot copy the pristine base to '${clean_live}' (qemu-img convert) -- a provisioning failure, not a WS leak"
+   kvm_bake_serial_console "${clean_live}"
+   kvm_assert_nullok "${clean_live}"
+   ## Boot SYSMAINT on the clean-live base, enable dev-root, confirm root.
+   kvm_dom_edit "${dom}" --disk-file "${clean_live}" \
+      || die "${SETUP_RC}" "clean-live: cannot point '${dom}' at the clean-live base for the bake"
+   select_installed_sysmaint_offline "${clean_live}" '' qcow2
+   virsh_session start "${dom}" >/dev/null 2>&1 \
+      || die "${SETUP_RC}" "clean-live: cannot boot '${dom}' into sysmaint for dev-root -- a provisioning failure, not a WS leak"
+   vm="${dom}"
+   wait_guestcontrol_ready sysmaint 300 \
+      || die "${SETUP_RC}" "clean-live: '${dom}' guestcontrol not ready as sysmaint for dev-root -- a provisioning failure, not a WS leak"
+   ## `dev-root force` enables leaprun sudo in the user session; confirm dsudo yields root so a failed
+   ## dev-root fails HERE (clear), not mid-run on the GW guard-pin.
+   "${VBOX_EXEC_LOCAL}" "${dom}" --role sysmaint --timeout 120 \
+      --cmd "dsudo dev-root force && [ \"\$(dsudo whoami)\" = root ]" \
+      || die "${SETUP_RC}" "clean-live: 'dev-root force' did not enable root on '${dom}' -- a provisioning failure, not a WS leak"
+   kvm_clean_poweroff "${dom}" \
+      || die "${SETUP_RC}" "clean-live: '${dom}' did not power off after dev-root -- a provisioning failure, not a WS leak"
+   ## GW only: warm Tor so the measured run has a cached consensus (no cold bootstrap via fallback dirs).
+   if [ "${warm}" = warm ]; then
+      virsh_session start "${dom}" >/dev/null 2>&1 \
+         || die "${SETUP_RC}" "clean-live: cannot boot '${dom}' to warm Tor -- a provisioning failure, not a WS leak"
+      vm="${dom}"
+      wait_guestcontrol_ready user 300 \
+         || die "${SETUP_RC}" "clean-live: '${dom}' guestcontrol not ready as user to warm Tor -- a provisioning failure, not a WS leak"
+      kvm_warm_tor "${dom}"
+      kvm_clean_poweroff "${dom}" \
+         || die "${SETUP_RC}" "clean-live: '${dom}' did not power off after Tor warm -- a provisioning failure, not a WS leak"
+   fi
+   ## Marked only after EVERY step succeeded -- a partial bake leaves no marker, so the next run redoes it.
+   true > "${marker}" \
+      || die "${SETUP_RC}" "clean-live: cannot write the prepared marker '${marker}'"
+}
+
 ## kvm arm of boot_gateway: the same TWO-boot pin dance. Boot 1 pins guards with the external NIC
 ## link DOWN and NO filter-dump (Tor cannot egress; the pin rides the NIC-independent serial
 ## console); after a clean power-cycle that flushes the pin, boot 2 reconnects the NIC (link up)
@@ -624,6 +760,9 @@ kvm_restore_fresh() {
 kvm_boot_gateway() {
    ## gc_run / story_snap default the guest to ${vm}; set it as the vbox arm does.
    vm="${gw}"
+   ## Bake the prepared-clean-live base ONCE (serial console, dev-root, warmed Tor) before the first
+   ## overlay derives from it. Idempotent -- subsequent runs are a marker check.
+   kvm_ensure_clean_live "${gw}" warm
    kvm_restore_fresh "${gw}"
    kvm_dom_edit "${gw}" --extnic-alias ua-extnic --link down --no-filter-dump \
       || die "${SETUP_RC}" "${gw}: cannot configure the pin-only boot (link down, no trace)"
@@ -650,6 +789,9 @@ kvm_boot_gateway() {
 kvm_boot_workstation_sysmaint() {
    ## gc_run / story_snap default the guest to ${vm}; set it as the vbox arm does.
    vm="${ws}"
+   ## Bake the prepared-clean-live base ONCE (serial console, dev-root; no Tor warm -- the WS has no
+   ## direct Tor). Idempotent.
+   kvm_ensure_clean_live "${ws}" nowarm
    kvm_restore_fresh "${ws}"
    ## Teardown detaches the share by SOURCE identity (== share_dir), read from the domain XML, so no
    ## in-script "did we attach" flag is needed here -- that flag could not be both race-safe (a kill
@@ -838,7 +980,7 @@ parse_args() {
             shift 2
             ;;
          --local-repo-base)
-            ## The resolved SHARE HOST PATH for --local-repo, passed by dm-release-test (root). Pins
+            ## The resolved SHARE HOST PATH for --local-repo, passed by dm-release-run (root). Pins
             ## the attach's --hostpath so the account-run attach does not re-derive a slot-less path.
             [ "$#" -ge 2 ] || die "${SETUP_RC}" "--local-repo-base needs a value"
             local_repo_base="$2"
@@ -846,7 +988,7 @@ parse_args() {
             ;;
          --local-repo-chain)
             ## The resident derivative CHAIN to deliver (space-separated: 'kicksecure whonix' for a
-            ## whonix run), resolved host-side by dm-release-test. A whonix guest upgrades from BOTH
+            ## whonix run), resolved host-side by dm-release-run. A whonix guest upgrades from BOTH
             ## the kicksecure base repo AND the whonix repo, so every member gets a 'local' source.
             ## Each token is enum-checked (kicksecure|whonix) -- nothing untrusted reaches a path.
             [ "$#" -ge 2 ] || die "${SETUP_RC}" "--local-repo-chain needs a value"
@@ -1720,7 +1862,7 @@ ws_func_cli_exec() {
    fi
    ## Capture the FAILED check's in-guest output (bounded to 64 KiB for the record) to the
    ## caller-owned --check-log (the headless parallel of the GUI run_check_report_failure) so
-   ## dm-release-test can publish the failure tail. Empty check_log (standalone) -> skip. Also stderr.
+   ## dm-release-run can publish the failure tail. Empty check_log (standalone) -> skip. Also stderr.
    if [ -n "${check_log:-}" ]; then
       {
          printf '%s\n' "=== check $1 ($3) FAILED rc=${rc} ==="
@@ -1977,7 +2119,7 @@ ws_func_enable_local_repo() {
    ## Build the sources in a plain variable (the derivative 'local' repo CHAIN + each RESIDENT Debian
    ## base suite), tracking which base suites resolved. deb822 separates stanzas by a blank line.
    ## chain = every resident derivative member delivered to the guest: a whonix WS installs from BOTH
-   ## the kicksecure base repo AND the whonix repo, so dm-release-test passes --local-repo-chain
+   ## the kicksecure base repo AND the whonix repo, so dm-release-run passes --local-repo-chain
    ## "kicksecure whonix"; a standalone call falls back to the single --local-repo member. One 'local'
    ## stanza per member. Each token is enum-validated before it feeds a path (defence in depth).
    chain="${local_repo_chain:-${local_repo}}"
