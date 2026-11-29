@@ -204,24 +204,38 @@ fi
 ## invoked indirectly, through the sourced subject, so shellcheck cannot see the calls.
 # shellcheck disable=SC2317  ## stubs invoked indirectly via the sourced boot-lib subject
 nbd_lifecycle_tests() {
-  local f1_rc f1_mp_calls f1c_rc f2_mnt f2_rc f3_rc f3c_rc
+  local f1_rc f1_lazy_ran f1_mp_calls f1c_rc f2_mnt f2_rc f3_rc f3c_rc g2_mnt g2_rc g2b_rc
 
-  ## F1: a stuck unmount (umount + lazy both fail, still a mountpoint) must make
-  ## bl_nbd_detach FAIL and KEEP both handles, so a mid-flow caller never boots over a
-  ## still-attached overlay and bl_cleanup can retry.
+  ## F1: a BUSY mount (plain umount fails, mountpoint stays true) must make bl_nbd_detach
+  ## FAIL and KEEP both handles, so a mid-flow caller never boots over a still-attached
+  ## overlay. CRITICALLY, no lazy `umount -l` may run: a lazy detach returns 0 and clears
+  ## the mountpoint flag WITHOUT releasing the device, which would make the fail-closed
+  ## check pass over a still-held overlay. The stub distinguishes `umount -l` and records
+  ## if it ran -- the assertion fails if the subject ever reaches for lazy umount.
+  f1_lazy_ran=0
+  umount() {
+    case "$1" in
+      -l)
+        f1_lazy_ran=1
+        return 0
+        ;;
+      *)
+        return 32
+        ;;
+    esac
+  }
+  mountpoint() { [ "${f1_lazy_ran}" -eq 0 ]; }
   sync() { :; }
   rmdir() { return 0; }
-  umount() { return 1; }
-  mountpoint() { return 0; }
   qemu-nbd() { return 0; }
   bl_nbd_mnt='/fake/mnt'
   bl_nbd_dev='/dev/nbd3'
   f1_rc=0
   bl_nbd_detach 2>/dev/null || f1_rc="$?"
-  if [ "${f1_rc}" -ne 0 ] && [ "${bl_nbd_mnt}" = '/fake/mnt' ] && [ "${bl_nbd_dev}" = '/dev/nbd3' ]; then
-    pass "F1: a stuck unmount makes bl_nbd_detach fail and KEEP both handles"
+  if [ "${f1_rc}" -ne 0 ] && [ "${bl_nbd_mnt}" = '/fake/mnt' ] && [ "${bl_nbd_dev}" = '/dev/nbd3' ] && [ "${f1_lazy_ran}" -eq 0 ]; then
+    pass "F1: a busy mount makes bl_nbd_detach fail-closed, KEEP both handles, and use no lazy umount"
   else
-    fail "F1: stuck-unmount detach rc=${f1_rc} mnt='${bl_nbd_mnt}' dev='${bl_nbd_dev}' (expected non-zero + retained)"
+    fail "F1: busy-mount detach rc=${f1_rc} mnt='${bl_nbd_mnt}' dev='${bl_nbd_dev}' lazy=${f1_lazy_ran} (expected non-zero + retained + no lazy)"
   fi
   ## CANARY: a clean path (mounted, umount releases it, disconnect ok) returns 0 and
   ## CLEARS both handles. mountpoint is true on the first probe, false after the umount.
@@ -317,6 +331,59 @@ nbd_lifecycle_tests() {
     pass "canary: a successful rollback disconnect clears bl_nbd_dev"
   else
     fail "canary: rollback-clear rc=${f3c_rc} dev='${bl_nbd_dev}' (expected rc1 + cleared)"
+  fi
+
+  ## GUARD: a leftover handle from a prior failed teardown must NOT be clobbered by the
+  ## next attach (which would strand the old device so bl_cleanup could never retry).
+  ## Case A: the leftover device disconnects cleanly -> attach releases it, then claims
+  ## a fresh device.
+  bl_pick_free_nbd() { printf '%s\n' /dev/nbd7; }
+  blkid() {
+    case "$*" in
+      *'/dev/nbd7p3'*)
+        printf '%s\n' 'ext4'
+        ;;
+      *)
+        printf '%s\n' ''
+        ;;
+    esac
+  }
+  g2_mnt="${sha_dir}/g2mnt"
+  mktemp() {
+    mkdir --parents "${g2_mnt}"
+    printf '%s\n' "${g2_mnt}"
+  }
+  mount() { return 0; }
+  qemu-nbd() { return 0; }
+  bl_nbd_dev='/dev/nbd6'
+  bl_nbd_mnt=''
+  g2_rc=0
+  bl_nbd_attach_rootfs /fake/overlay.qcow2 >/dev/null 2>&1 || g2_rc="$?"
+  if [ "${g2_rc}" -eq 0 ] && [ "${bl_nbd_dev}" = '/dev/nbd7' ]; then
+    pass "guard: attach releases a leftover handle then claims a fresh device"
+  else
+    fail "guard: attach with a leftover handle rc=${g2_rc} dev='${bl_nbd_dev}' (expected fresh /dev/nbd7)"
+  fi
+  ## Case B (canary): the leftover device will NOT disconnect -> attach must FAIL (2) and
+  ## KEEP the leftover, never wiping it and never proceeding to a claim that strands it.
+  qemu-nbd() {
+    case "$1" in
+      --disconnect)
+        return 1
+        ;;
+      *)
+        return 0
+        ;;
+    esac
+  }
+  bl_nbd_dev='/dev/nbd6'
+  bl_nbd_mnt=''
+  g2b_rc=0
+  bl_nbd_attach_rootfs /fake/overlay.qcow2 >/dev/null 2>&1 || g2b_rc="$?"
+  if [ "${g2b_rc}" -eq 2 ] && [ "${bl_nbd_dev}" = '/dev/nbd6' ]; then
+    pass "canary: attach refuses (rc2) and KEEPS a leftover handle that will not disconnect"
+  else
+    fail "canary: attach with undisconnectable leftover rc=${g2b_rc} dev='${bl_nbd_dev}' (expected rc2 + kept /dev/nbd6)"
   fi
   unset -f sync rmdir umount mountpoint qemu-nbd bl_pick_free_nbd sleep blockdev \
     partprobe modprobe mount blkid mktemp

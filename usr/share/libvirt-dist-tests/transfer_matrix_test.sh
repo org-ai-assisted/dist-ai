@@ -399,11 +399,12 @@ run_kvm_transport() {
   ## Seed mount-shared + the observer into the attached rootfs (detaches when done).
   seed_matrix_overlay "${transport}" "${accounts[*]}"
   ## Fail-closed: a pre-boot detach failure means the overlay is still attached -- FAIL
-  ## the cell and never boot over it (bl_cleanup retries the teardown at EXIT).
+  ## the cell and never boot over it. Do NOT remove the overlay here while nbd still
+  ## holds it, and do NOT clear the handles: the EXIT trap's bl_cleanup disconnects the
+  ## device first, then test_home (with this overlay) is removed. The next transport's
+  ## bl_nbd_attach_rootfs also releases the retained handle before its own claim.
   if [ "${seed_detach_failed}" -ne 0 ]; then
     fail "${transport}: could not detach the seeded overlay before boot"
-    safe-rm --force -- "${overlay}"
-    overlay=''
     return 0
   fi
 

@@ -83,6 +83,16 @@ bl_nbd_rollback_dev() {
 ##      silent skip (preserves the pre-refactor errexit-abort behaviour)
 bl_nbd_attach_rootfs() {
   local overlay="$1" root_part part dev
+  ## A leftover handle from a prior failed teardown (one bl_cleanup still owes a retry)
+  ## must be released BEFORE a fresh attach -- the blind claim below would overwrite it
+  ## and strand the old device. Release it first; if it will not release, fail
+  ## operational (2) and KEEP it (never clobber a handle bl_cleanup still needs).
+  if [ -n "${bl_nbd_dev}" ] || [ -n "${bl_nbd_mnt}" ]; then
+    if ! bl_nbd_detach; then
+      printf '%s\n' "refusing to attach: a prior nbd overlay is still attached" >&2
+      return 2
+    fi
+  fi
   local -a candidates=()
   mapfile -t candidates < <(bl_pick_free_nbd)
   if [ "${#candidates[@]}" -eq 0 ]; then
@@ -148,10 +158,14 @@ bl_nbd_detach() {
   if [ -n "${bl_nbd_mnt}" ]; then
     if mountpoint -q "${bl_nbd_mnt}"; then
       sync
-      umount "${bl_nbd_mnt}" &>/dev/null || umount -l "${bl_nbd_mnt}" &>/dev/null || true
+      ## NO lazy umount: `umount -l` returns 0 and clears the mountpoint flag WITHOUT
+      ## releasing the device, so the fail-closed check below would pass while the
+      ## overlay is still held (open fds + a live superblock over the nbd node) and the
+      ## caller would boot over it. A busy mount must fail-closed, never be lazily hidden.
+      umount "${bl_nbd_mnt}" &>/dev/null || true
     fi
-    ## Still mounted after both attempts -> detach failed; KEEP both handles (the
-    ## device is still busy under the mount) and let the caller/bl_cleanup retry.
+    ## Still mounted after the umount -> detach failed; KEEP both handles (the device is
+    ## still busy under the mount) and let the caller/bl_cleanup retry.
     if mountpoint -q "${bl_nbd_mnt}"; then
       printf '%s\n' "could not unmount ${bl_nbd_mnt}" >&2
       return 2
