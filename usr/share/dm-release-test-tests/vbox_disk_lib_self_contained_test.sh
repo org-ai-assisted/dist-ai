@@ -247,5 +247,16 @@ rc=0
 check 'symlinked-overlay decoy-backing refused' "$([ "${rc}" -ne 0 ] && printf '%s' yes || printf '%s' no)" 'yes'
 check 'qemu-nbd NOT reached for the symlink-decoy overlay' "$([ ! -s "${nbd_log}" ] && printf '%s' yes || printf '%s' no)" 'yes'
 
+## 4i. A RELATIVE --disk path (image-mount / vbox-disk-extract forward --disk as given, e.g.
+## `image-mount run --disk clean.qcow2`) must still validate. The probe abspath()s the disk, so a
+## relative path becomes absolute via the SAME cwd qemu-nbd resolves it against and its refs come
+## back absolute. A probe that infoed the raw relative arg would get a relative `filename` and
+## wrongly fail the isabs gate (fail-closed over-rejection). Fails on a probe that passes argv[1]
+## to qemu-img unchanged.
+qemu-img create -f qcow2 "${work}/relpath_clean.qcow2" 1M >/dev/null
+rc=0; ( cd "${work}" && "${self_contained}" relpath_clean.qcow2 qcow2 ) >/dev/null 2>&1 || rc=$?
+check 'real probe ACCEPTS a clean image given by a RELATIVE --disk path' \
+   "$([ "${rc}" -eq 0 ] && printf '%s' yes || printf '%s' no)" 'yes'
+
 printf '%s\n' "" "${pass} pass, ${fail} fail"
 [ "${fail}" -eq 0 ] || exit 1

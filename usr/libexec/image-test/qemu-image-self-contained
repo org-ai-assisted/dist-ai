@@ -72,14 +72,19 @@ def collect_paths(obj, out):
 def main():
     if len(sys.argv) not in (3, 4):
         return 1
-    ## Probe the disk EXACTLY AS GIVEN (not its realpath): qemu-nbd opens this same path string,
-    ## and qemu resolves a RELATIVE backing against the GIVEN path's directory -- so a SYMLINK disk
-    ## resolves its relative backing in the SYMLINK's directory, not the target's. Running
-    ## qemu-img info on realpath(disk) would resolve the backing in the TARGET's directory, a
-    ## DIFFERENT file than qemu-nbd opens -- letting a caller pin the real base while qemu-nbd opens
-    ## a decoy base beside the symlink. Analyze what is actually opened; realpath only for `allowed`.
-    disk_arg = sys.argv[1]
-    disk = os.path.realpath(disk_arg)
+    ## Probe `abspath(disk)`, NOT `realpath(disk)`: qemu resolves a RELATIVE backing against the
+    ## disk path's LEXICAL directory, exactly as qemu-nbd does for the same path string.
+    ##   * abspath makes a relative `--disk` (e.g. image-mount run --disk clean.qcow2) absolute via
+    ##     cwd -- the same cwd qemu-nbd resolves it against -- so its refs come back absolute (a
+    ##     relative disk would otherwise report a relative `filename` and wrongly fail the isabs
+    ##     gate below).
+    ##   * abspath does NOT follow symlinks: a SYMLINK disk keeps the symlink's own directory as the
+    ##     backing-resolution base, matching qemu-nbd. realpath would resolve to the TARGET's
+    ##     directory -- a DIFFERENT backing file than qemu-nbd opens -- letting a caller pin the real
+    ##     base while qemu-nbd opens a decoy base beside the symlink.
+    ## realpath is used ONLY for the `allowed` identity set and the per-ref realpath() comparison.
+    disk_probe = os.path.abspath(sys.argv[1])
+    disk = os.path.realpath(sys.argv[1])
     fmt = sys.argv[2]
     ## argv3 (optional, non-empty) = the one pinned backing base that is also allowed.
     allowed = {disk}
@@ -87,7 +92,7 @@ def main():
         allowed.add(os.path.realpath(sys.argv[3]))
     try:
         completed = subprocess.run(
-            ["qemu-img", "info", "--output=json", "--backing-chain", "-f", fmt, "--", disk_arg],
+            ["qemu-img", "info", "--output=json", "--backing-chain", "-f", fmt, "--", disk_probe],
             capture_output=True,
             text=True,
             timeout=30,
