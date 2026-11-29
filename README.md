@@ -741,11 +741,13 @@ absolute-pointer `<input type='tablet'/>`, the KVM analogue of VBox `--mouse usb
 `type`/`key`/`chord` through `virsh send-key --codeset atset1`; `poweroff` through `virsh destroy`.
 No `smbios` verb -- KVM DMI/cmdline injection at boot is the serial-reader lane's job, not this
 GUI-drive pair. The US set-1 scancode tables are shared with `vbox-ctl-local` via `set1_scancodes.py`
-(one home, no drift; each backend keeps its own make/break sequencing). A GUI lane selects it in
-place of `vbox-ctl-local` by setting `GUESTCTL=kvm-ctl-local` (the same `GUESTCTL` seam the VBox
-driver uses); nothing wires it yet -- the fleet's `--target kvm` orchestrator arm is forthcoming. It
-has been live-proven end-to-end against a real libvirt domain
-(res/shot/type/key/chord/move/click/poweroff). Lives in `usr/share/dm-smbios-reader-boot-tests/`.
+(one home, no drift; each backend keeps its own make/break sequencing). A caller that drives a
+libvirt DOMAIN can select it in place of `vbox-ctl-local` by setting `GUESTCTL=kvm-ctl-local` (the
+same `GUESTCTL` seam the VBox driver uses). The current GUI lanes (`dm-calamares-install` and peers)
+pass a VirtualBox machine NAME through `GUESTCTL`, which `kvm-ctl-local` would hand to `virsh` as a
+nonexistent domain -- so they stay VirtualBox-only until the fleet's `--target kvm` orchestrator arm
+(which supplies a libvirt domain) lands. It has been live-proven end-to-end against a real libvirt
+domain (res/shot/type/key/chord/move/click/poweroff). Lives in `usr/share/dm-smbios-reader-boot-tests/`.
 
 ### Host + plumbing helpers
 
