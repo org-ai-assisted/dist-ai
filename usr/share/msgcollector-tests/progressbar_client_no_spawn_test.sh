@@ -158,6 +158,55 @@ else
   fail "client wrote no body for an empty-message bar; daemon's [ -f body ] guard would drop it"
 fi
 
+## A fifo planted at the body path (by another same-uid process sharing the spool)
+## must NOT hang the client: a bare '>' opening a readerless fifo blocks forever.
+## The client unlinks first, so it writes a regular file and returns promptly.
+fifo_id="pbfifotest"
+fifo_idx="pbfifoidx"
+fifo_body="${run_dir}/${fifo_id}_${fifo_idx}_progressbarx"
+mkfifo -- "${fifo_body}"
+fifo_rc=0
+DISPLAY=:99 YAD_CAPTURE="${stub_dir}/yad_fifo" PATH="${stub_dir}:${PATH}" \
+  timeout --kill-after=10 10 "${msgcollector_libexec}/msgcollector" \
+    --progressbarx \
+    --identifier "${fifo_id}" \
+    --progressbaridx "${fifo_idx}" \
+    --progressbartitlex "Fifo Body Bar" \
+    --message "fifo progress" \
+    --parentpid "0000000000" \
+    --done || fifo_rc="$?"
+if [ "${fifo_rc}" != "124" ] && [ -f "${fifo_body}" ] && [ ! -p "${fifo_body}" ]; then
+  pass "client does not hang on a planted fifo body; replaces it with a regular file"
+else
+  fail "client hung on or kept a planted fifo body (rc=${fifo_rc})"
+fi
+
+## A symlink planted at the body path must NOT be followed: a bare '>' through it
+## truncates/creates the victim target (a confined caller leveraging an unconfined
+## victim). The client unlinks the symlink first, so the victim is untouched and
+## the body becomes a regular file.
+sym_id="pbsymtest"
+sym_idx="pbsymidx"
+sym_body="${run_dir}/${sym_id}_${sym_idx}_progressbarx"
+victim="${stub_dir}/victim_secret"
+printf '%s\n' "SECRET-DO-NOT-TRUNCATE" > "${victim}"
+ln -s -- "${victim}" "${sym_body}"
+DISPLAY=:99 YAD_CAPTURE="${stub_dir}/yad_sym" PATH="${stub_dir}:${PATH}" \
+  "${msgcollector_libexec}/msgcollector" \
+    --progressbarx \
+    --identifier "${sym_id}" \
+    --progressbaridx "${sym_idx}" \
+    --progressbartitlex "Symlink Body Bar" \
+    --message "symlink progress" \
+    --parentpid "0000000000" \
+    --done
+victim_now="$(cat -- "${victim}")"
+if [ "${victim_now}" = "SECRET-DO-NOT-TRUNCATE" ] && [ -f "${sym_body}" ] && [ ! -L "${sym_body}" ]; then
+  pass "client does not follow a planted symlink body; victim file untouched"
+else
+  fail "client followed a planted symlink body (victim now='${victim_now}')"
+fi
+
 printf '%s\n' "$0: Results: ${PASS} passed, ${FAIL} failed"
 if [ "${FAIL}" -ne "0" ]; then
   exit 1
