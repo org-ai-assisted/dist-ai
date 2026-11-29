@@ -1,0 +1,144 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## Regression test for libvirt-dist user-setup's KVM detection.
+##
+## user-setup gates "is this a real KVM host" on 'virsh capabilities'. libvirt
+## emits the SELF-CLOSING element <domain type='kvm'/>, so a needle carrying a
+## trailing '>' (<domain type='kvm'>) NEVER matches: the else branch then rewrites
+## every domain template kvm->qemu, silently forcing unaccelerated TCG on every
+## real KVM host. This drives detection with a 'virsh capabilities' that emits the
+## real self-closing form and asserts the domains are defined as type='kvm'.
+##
+## Observable: the XML handed to 'virsh define'. On a KVM host the rewrite branch
+## must not fire, so each domain is defined unchanged (type='kvm'). The broken
+## needle takes the else branch, rewrites to type='qemu', and this test goes RED.
+##
+## Only the VM layer is stubbed (virsh, virt-xml) -- no real libvirt stack, no VM,
+## runs as any user on any host, KVM or not. str_replace (user-setup's rewrite
+## helper) is intentionally NOT stubbed: the KVM-detected path never calls it.
+##
+## Self-contained (sources no helper-scripts): detects tools with command -v.
+## style-ok: no-has
+
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+## Resolve the shipped scripts: a checkout via LIBVIRT_DIST_REPO, else the
+## installed package.
+if [ -n "${LIBVIRT_DIST_REPO:-}" ] && [ -d "${LIBVIRT_DIST_REPO}/usr/libexec/libvirt-dist" ]; then
+   libexec_source="${LIBVIRT_DIST_REPO}/usr/libexec/libvirt-dist"
+elif [ -d /usr/libexec/libvirt-dist ]; then
+   libexec_source='/usr/libexec/libvirt-dist'
+else
+   printf '%s\n' "SKIP: libvirt-dist libexec not found (set LIBVIRT_DIST_REPO or install libvirt-dist)" >&2
+   exit 77  ## style-ok: allow-skip: libvirt/qemu stack is an opt-in apt set, absent in the core lane
+fi
+
+for cmd in bash timeout grep safe-rm; do
+   if ! command -v "${cmd}" >/dev/null 2>&1; then
+      printf '%s\n' "FATAL: '${cmd}' missing; a hard requirement of this test." >&2
+      exit 1
+   fi
+done
+
+work_dir="$(mktemp --directory)"
+cleanup() {
+   safe-rm --recursive --force -- "${work_dir}"
+}
+trap cleanup EXIT
+
+stubs="${work_dir}/stubs"
+sandbox_home="${work_dir}/home"
+shared_dir="${work_dir}/shared"
+defined_xml="${work_dir}/defined.xml"
+mkdir --parents -- "${stubs}" "${sandbox_home}" "${shared_dir}"
+touch -- "${defined_xml}"
+
+## Real libvirt capabilities list the kvm domain in its self-closing form; the
+## qemu-only (no-KVM) host simply omits the kvm element.
+cat > "${work_dir}/capabilities.xml" <<'CAPS'
+<capabilities>
+  <host><cpu><arch>x86_64</arch></cpu></host>
+  <guest>
+    <os_type>hvm</os_type>
+    <arch name='x86_64'>
+      <wordsize>64</wordsize>
+      <emulator>/usr/bin/qemu-system-x86_64</emulator>
+      <domain type='qemu'/>
+      <domain type='kvm'/>
+    </arch>
+  </guest>
+</capabilities>
+CAPS
+
+## virsh stub: 'capabilities' emits the self-closing XML; 'dominfo' reports the
+## domain absent (exit 1) so define_domain proceeds; 'define' records the XML it
+## is handed (the detection observable); 'dumpxml' carries no shared filesystem so
+## user-setup reaches the virt-xml add-device path too.
+cat > "${stubs}/virsh" <<VIRSH_STUB
+#!/bin/bash
+for arg in "\$@"; do
+   case "\${arg}" in
+      capabilities) cat -- '${work_dir}/capabilities.xml'; exit 0 ;;
+      dominfo) exit 1 ;;
+      define) cat -- "\${@: -1}" >> '${defined_xml}'; exit 0 ;;
+      dumpxml) printf '%s\n' "<domain type='kvm'></domain>"; exit 0 ;;
+   esac
+done
+exit 0
+VIRSH_STUB
+
+cat > "${stubs}/virt-xml" <<'VIRTXML_STUB'
+#!/bin/bash
+exit 0
+VIRTXML_STUB
+
+chmod 0755 -- "${stubs}/virsh" "${stubs}/virt-xml"
+
+status=0
+env -u XDG_STATE_HOME \
+   HOME="${sandbox_home}" \
+   LIBVIRT_DIST_SHARED_DIR="${shared_dir}" \
+   PATH="${stubs}:${PATH}" \
+   timeout --kill-after=15 15 bash "${libexec_source}/user-setup" \
+   > "${work_dir}/run.log" 2>&1 || status="$?"
+
+kvm_count="$(grep --count --fixed-strings "type='kvm'" -- "${defined_xml}" || true)"
+qemu_count="$(grep --count --fixed-strings "type='qemu'" -- "${defined_xml}" || true)"
+done_marker="${sandbox_home}/.local/state/libvirt-dist/setup.done"
+
+failures=0
+if [ "${status}" -ne 0 ]; then
+   printf '%s\n' "FAIL: user-setup exited ${status}, expected 0." >&2
+   failures=$(( failures + 1 ))
+fi
+if [ ! -f "${done_marker}" ]; then
+   printf '%s\n' "FAIL: setup.done marker absent; user-setup did not complete." >&2
+   failures=$(( failures + 1 ))
+fi
+if [ "${qemu_count}" -ne 0 ]; then
+   printf '%s\n' "FAIL: domain defined as type='qemu' (${qemu_count}x) on a KVM host; the capabilities needle missed <domain type='kvm'/> and rewrote kvm->qemu." >&2
+   failures=$(( failures + 1 ))
+fi
+if [ "${kvm_count}" -lt 1 ]; then
+   printf '%s\n' "FAIL: no type='kvm' domain was defined; detection path did not run as expected." >&2
+   failures=$(( failures + 1 ))
+fi
+
+if [ "${failures}" -ne 0 ]; then
+   printf '%s\n' "--- user-setup output ---" >&2
+   sed 's/^/    /' -- "${work_dir}/run.log" >&2
+   exit 1
+fi
+
+printf '%s\n' "OK: KVM detected from self-closing capabilities; domains defined type='kvm' (${kvm_count}), no kvm->qemu rewrite."
