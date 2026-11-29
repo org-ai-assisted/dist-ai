@@ -148,21 +148,22 @@ expect_rc "require-distinct + cluster: all-distinct passes"       0 --require-di
 
 ## LOCAL-DoS REGRESSION (shared open_image): a FIFO named NN-*.png planted in an account-owned
 ## shot dir must not hang content_hash's reader. open_image's O_RDONLY|O_NONBLOCK + fstat(S_ISREG)
-## rejects it at once. timeout catches a hang (exit 124 == the pre-fix bug); a prompt non-zero ==
-## the FIFO flagged unreadable (rc 2, the fix). The cluster cases above run through the same safe
-## open, so real frames still decode and hash.
+## rejects it at once. The EXPECTED outcome is exactly rc 2 (FIFO flagged unreadable). Require that
+## exact status: a timeout kill (124 on TERM, 137 on the kill-after SIGKILL) means the reader HUNG
+## -- the pre-fix bug -- and must not count as a rejection. The cluster cases above run through the
+## same safe open, so real frames still decode and hash.
 fifo_dir="$(mktemp --directory --tmpdir image-dup-check-fifo.XXXXXX)"
 mkfifo -- "${fifo_dir}/20-gateway-booted.png"
 fifo_rc=0
 timeout --kill-after=10 10 "${checker}" "${fifo_dir}" >/dev/null 2>&1 || fifo_rc=$?
-if [ "${fifo_rc}" -eq 124 ]; then
-   printf '%s\n' "FAIL: image-dup-check HANGS on a FIFO frame (local DoS)" >&2
-   fail=$((fail + 1))
-elif [ "${fifo_rc}" -ne 0 ]; then
-   printf '%s\n' "PASS: image-dup-check rejects a FIFO frame fast (no hang)"
+if [ "${fifo_rc}" -eq 2 ]; then
+   printf '%s\n' "PASS: image-dup-check rejects a FIFO frame fast (rc 2, no hang)"
    pass=$((pass + 1))
+elif [ "${fifo_rc}" -eq 124 ] || [ "${fifo_rc}" -eq 137 ]; then
+   printf '%s\n' "FAIL: image-dup-check HANGS on a FIFO frame (local DoS, rc ${fifo_rc})" >&2
+   fail=$((fail + 1))
 else
-   printf '%s\n' "FAIL: image-dup-check did NOT reject a FIFO frame (rc 0)" >&2
+   printf '%s\n' "FAIL: image-dup-check did NOT reject a FIFO frame (rc ${fifo_rc}, want 2)" >&2
    fail=$((fail + 1))
 fi
 safe-rm --recursive --force -- "${fifo_dir}"

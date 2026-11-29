@@ -154,22 +154,24 @@ expect_rc "--allow . does not match a '-.'-stem frame"   1 --allow . "${workdir}
 
 ## LOCAL-DoS REGRESSION (open_image): the milestone shot dir is ACCOUNT-OWNED, so an account can
 ## plant a FIFO named NN-*.png. A plain Image.open on a FIFO blocks the (root) reader forever;
-## open_image's O_RDONLY|O_NONBLOCK + fstat(S_ISREG) rejects a non-regular file at once. timeout
-## catches a hang (exit 124 == the bug on the pre-fix tool); a prompt non-zero == the FIFO flagged
-## unreadable (the fix). A real content-rich PNG beside it must still decode through the safe open.
+## open_image's O_RDONLY|O_NONBLOCK + fstat(S_ISREG) rejects a non-regular file at once. The dir
+## holds the FIFO plus one real PNG, so the EXPECTED outcome is exactly rc 1 (FIFO flagged
+## unreadable, the real PNG decodes clean). Require that exact status: a timeout kill (124 on TERM,
+## 137 on the kill-after SIGKILL) means the reader HUNG -- the pre-fix bug -- and must not count as
+## a rejection. A real content-rich PNG beside it must still decode through the safe open.
 fifo_dir="$(mktemp --directory --tmpdir image-blank-check-fifo.XXXXXX)"
 mkfifo -- "${fifo_dir}/20-gateway-booted.png"
 "${magick_bin}" -size 80x60 plasma: "${fifo_dir}/30-real.png"
 fifo_rc=0
 timeout --kill-after=10 10 "${checker}" "${fifo_dir}" >/dev/null 2>&1 || fifo_rc=$?
-if [ "${fifo_rc}" -eq 124 ]; then
-   printf '%s\n' "FAIL: image-blank-check HANGS on a FIFO frame (local DoS)" >&2
-   fail=$((fail + 1))
-elif [ "${fifo_rc}" -ne 0 ]; then
-   printf '%s\n' "PASS: image-blank-check rejects a FIFO frame fast (no hang)"
+if [ "${fifo_rc}" -eq 1 ]; then
+   printf '%s\n' "PASS: image-blank-check rejects a FIFO frame fast (rc 1, no hang)"
    pass=$((pass + 1))
+elif [ "${fifo_rc}" -eq 124 ] || [ "${fifo_rc}" -eq 137 ]; then
+   printf '%s\n' "FAIL: image-blank-check HANGS on a FIFO frame (local DoS, rc ${fifo_rc})" >&2
+   fail=$((fail + 1))
 else
-   printf '%s\n' "FAIL: image-blank-check did NOT flag a FIFO frame (rc 0)" >&2
+   printf '%s\n' "FAIL: image-blank-check did NOT flag a FIFO frame (rc ${fifo_rc}, want 1)" >&2
    fail=$((fail + 1))
 fi
 expect_rc "a real PNG still decodes through the safe open" 0 "${fifo_dir}/30-real.png"

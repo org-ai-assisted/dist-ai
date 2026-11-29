@@ -91,6 +91,14 @@ resolve_backend
 assert "kvm sets target_args to (--target kvm)" \
    test "${target_args[*]}" = '--target kvm'
 
+## delegate env: the libvirt seams ride rt_session_env across the sudo drop (sudo strips inherited
+## env), so a kvm delegate drives the SAME virsh binary + URI the orchestrator read the pair marker
+## and firmware with. Canary-RED on code where rt_session_env carried only the session identity.
+assert "rt_session_env forwards VIRSH to the delegate" \
+   grep --quiet --fixed-strings -- 'VIRSH=' <<< "${rt_session_env[*]}"
+assert "rt_session_env forwards LIBVIRT_URI to the delegate" \
+   grep --quiet --fixed-strings -- 'LIBVIRT_URI=' <<< "${rt_session_env[*]}"
+
 ## resolve_backend validates the EFFECTIVE target: an env-default typo (bypasses parse_args) is
 ## rejected fail-closed, not silently taken as virtualbox.
 target='kvn'
