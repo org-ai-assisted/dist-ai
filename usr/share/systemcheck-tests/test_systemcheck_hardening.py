@@ -20,6 +20,11 @@ the AppArmor profile's helper transitions (man Px, pw-play Ux). W^X comes from
 the seccomp directives (MemoryDenyWriteExecute + SystemCallFilter -> Seccomp: 2),
 so the self-check keys on Seccomp, not no_new_privs.
 
+The environment is forwarded UNCHANGED across the re-exec (not cleaned): the sandbox
+is the hardening, and at same uid the environment is no boundary -- an attacker who can
+set it already runs as the user. systemcheck's job is to inspect the REAL session, so
+its diagnostic vars (WHONIX, TMPDIR, ...) are passed straight through.
+
 Locked here:
   * check_systemcheck_hardening: OK (no warning) when a seccomp filter is active
     (Seccomp: 2); a WARNING when not (Seccomp: 0) -- via the SYSTEMCHECK_PROC_STATUS
@@ -30,6 +35,9 @@ Locked here:
   * the re-exec SKIP guards: the launcher does NOT re-confine (no exec loop)
     when already confined / the autostart service (SYSTEMCHECK_HARDENED=1), or
     opted out (SYSTEMCHECK_CONFINE=0).
+  * the interactive re-exec applies the W^X property set, forwards the caller's
+    environment UNCHANGED (same-uid: the sandbox is the boundary, not the env),
+    sets the SYSTEMCHECK_HARDENED=1 loop guard, and execs /usr/bin/systemcheck.
 """
 
 import os
@@ -192,93 +200,23 @@ class LauncherConfineSkipLogic(unittest.TestCase):
         self.assertTrue(self._confine_returns('export SYSTEMCHECK_CONFINE=0'))
 
 
-class LauncherCleanEnvAllowlist(unittest.TestCase):
-    """The confined re-exec starts from 'env -i' (empty) and receives ONLY the
-    allowlist built by systemcheck_build_clean_env. Consequences locked here:
+class LauncherConfineReexec(unittest.TestCase):
+    """The interactive re-exec applies the W^X sandbox and forwards the caller's
+    environment UNCHANGED. The sandbox is the hardening; at same uid the environment is
+    NOT a boundary (whoever can set it already runs as the user), and systemcheck's job
+    is to inspect the REAL session, so the env is passed through, not cleaned."""
 
-    1. The code-load injection class (LD_*, GCONV_PATH, BASH_ENV/SHELLOPTS, PYTHON*,
-       PERL5*, IFS, ...) is absent by CONSTRUCTION -- it is simply not on the allowlist,
-       so 'env -i' leaves it out. An allowlist cannot miss an injection var the way a
-       denylist can.
-    2. The vars systemcheck NEEDS are preserved: session/GUI (the in-process yad bar) +
-       the user-manager transport that gates GUI output, identity/path, AND the
-       DIAGNOSTIC vars the checks inspect (WHONIX/KICKSECURE, set by PAM/session and read
-       by check_environment_variables). This is FAIL-CLOSED: a needed-but-unlisted var is
-       gone, so these assertions guard against a regression that silently breaks a check.
-    3. Same-uid re-exec: hygiene, not a privilege boundary.
-
-    Two confinement entries share the one builder: the interactive path (systemd-run +
-    'env -i' tail) and the autostart in-place path (SYSTEMCHECK_AUTOSTART_CONFINE=1 ->
-    'exec env -i', no nested transient scope)."""
-
-    def _clean_env(self, env_line: str) -> list:
-        ## Source the launcher (was_executed keeps main() from running) and call the
-        ## clean-env builder with a controlled env; return the 'NAME=VALUE' args it emits.
-        hs = os.environ.get('HELPER_SCRIPTS_PATH', '')
-        script = (
-            f'export HELPER_SCRIPTS_PATH={hs!r}\n'
-            f'{env_line}\n'
-            f'source {_launcher_path()!r}\n'
-            'systemcheck_build_clean_env\n'
-            'printf "%s\\n" "${systemcheck_clean_env_args[@]}"\n'
-        )
-        ## errors='replace': a non-UTF-8 value that slipped through would otherwise
-        ## raise on decode, masking the clean assertion failure.
-        res = subprocess.run(['bash', '-c', script], capture_output=True,
-                             text=True, errors='replace', timeout=30)
-        return res.stdout.splitlines()
-
-    @staticmethod
-    def _names(args: list) -> set:
-        return {a.split('=', 1)[0] for a in args}
-
-    def _allowlist(self) -> set:
-        ## The launcher's declared allowlist names, read from the REAL array (no second
-        ## copy here to drift), so the subset assertion tracks the launcher.
-        hs = os.environ.get('HELPER_SCRIPTS_PATH', '')
-        script = (
-            f'export HELPER_SCRIPTS_PATH={hs!r}\n'
-            f'source {_launcher_path()!r}\n'
-            'printf "%s\\n" "${systemcheck_env_allowlist[@]}"\n'
-        )
-        res = subprocess.run(['bash', '-c', script], capture_output=True,
-                             text=True, timeout=30)
-        return set(res.stdout.split())
-
-    def _assert_clean_env_i(self, after_i: list) -> None:
-        ## after_i = what the confined 'env' receives after '-i'. It must be zero or more
-        ## NAME=VALUE assignments, then /usr/bin/systemcheck as the FIRST non-assignment
-        ## (nothing exec'd before it), and no assignment may carry an injection-var name.
-        prog_idx = next((i for i, a in enumerate(after_i) if '=' not in a), None)
-        self.assertIsNotNone(prog_idx, 'no program after env -i: %r' % after_i)
-        self.assertEqual(
-            after_i[prog_idx], '/usr/bin/systemcheck',
-            'first non-assignment must be systemcheck, nothing exec d before it: %r'
-            % after_i)
-        assigns = {a.split('=', 1)[0] for a in after_i[:prog_idx]}
-        for bad in ('LD_PRELOAD', 'LD_AUDIT', 'GCONV_PATH', 'BASH_ENV', 'PYTHONPATH',
-                    'PERL5OPT'):
-            self.assertNotIn(bad, assigns,
-                             '%s injected into the env -i args: %r' % (bad, after_i))
-        self.assertIn('SYSTEMCHECK_HARDENED', assigns,
-                      'SYSTEMCHECK_HARDENED must be set in the confined env: %r'
-                      % after_i)
-
-    def _confine_argv(self, env_line: str):
-        ## Stub BOTH exec targets -- systemd-run (interactive path) and env (autostart
-        ## in-place path) -- to record a marker line + their argv; whichever the launcher
-        ## exec's writes the file. Returns (marker, argv_list). systemctl is a real PATH
-        ## binary that exits 0 so the user-manager reachability probe passes.
+    def _reexec_argv(self, env_line: str) -> list:
+        ## Stub systemd-run to record its argv (the launcher re-execs it); systemctl
+        ## exits 0 so the user-manager reachability probe passes. Source the launcher
+        ## (was_executed keeps main() from running) and call the confine function.
         hs = os.environ.get('HELPER_SCRIPTS_PATH', '')
         with tempfile.TemporaryDirectory() as bindir:
             argfile = os.path.join(bindir, 'argv.txt')
-            rec = 'printf "%%s\\n" "$@" >> %r\nexit 0\n' % argfile
-            stubs = {
-                'systemd-run': 'printf "SYSTEMD_RUN\\n" > %r\n' % argfile + rec,
-                'env': 'printf "ENV_EXEC\\n" > %r\n' % argfile + rec,
-                'systemctl': 'exit 0\n',
-            }
-            for name, body in stubs.items():
+            for name, body in (
+                ('systemd-run', 'printf "%%s\\n" "$@" > %r\nexit 0\n' % argfile),
+                ('systemctl', 'exit 0\n'),
+            ):
                 path = os.path.join(bindir, name)
                 with open(path, 'w', encoding='utf-8') as fh:
                     fh.write('#!/bin/bash\n' + body)
@@ -293,100 +231,51 @@ class LauncherCleanEnvAllowlist(unittest.TestCase):
             subprocess.run(['bash', '-c', script],
                            capture_output=True, text=True, timeout=30)
             with open(argfile, encoding='utf-8', errors='replace') as fh:
-                lines = fh.read().splitlines()
-        return lines[0], lines[1:]
+                return fh.read().splitlines()
 
-    def test_diagnostic_vars_preserved(self) -> None:
-        ## Vars the checks INSPECT, set by PAM/session, never by systemcheck -- stripping
-        ## any one false-fails its check (fail-closed). WHONIX/KICKSECURE ->
-        ## check_environment_variables; TMP/TEMP/TEMPDIR -> check_tempdir (validates all
-        ## four spellings, TMPDIR too); PROFILE_SCRIPTS_WERE_SOURCED ->
-        ## check_login_environment.
-        args = self._clean_env(
-            'export WHONIX=1\nexport KICKSECURE=1\n'
-            'export TMPDIR=/tmp/user/1000\nexport TMP=/tmp/user/1000\n'
-            'export TEMP=/tmp/user/1000\nexport TEMPDIR=/tmp/user/1000\n'
-            'export PROFILE_SCRIPTS_WERE_SOURCED=yes')
-        for required in ('WHONIX=1', 'KICKSECURE=1', 'TMPDIR=/tmp/user/1000',
-                         'TMP=/tmp/user/1000', 'TEMP=/tmp/user/1000',
-                         'TEMPDIR=/tmp/user/1000', 'PROFILE_SCRIPTS_WERE_SOURCED=yes'):
-            self.assertIn(required, args,
-                          '%s must survive into the confined run: %r'
-                          % (required, args))
+    @staticmethod
+    def _setenvs(argv: list) -> set:
+        return {a[len('--setenv='):] for a in argv if a.startswith('--setenv=')}
 
-    def test_session_gui_vars_preserved(self) -> None:
-        ## The in-process yad progress bar + the 'systemctl --user is-active' GUI gate.
-        args = self._clean_env(
-            'export DISPLAY=:0\nexport XDG_RUNTIME_DIR=/run/user/1000\n'
-            'export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus')
-        self.assertIn('DISPLAY=:0', args)
-        self.assertIn('XDG_RUNTIME_DIR=/run/user/1000', args)
-        self.assertIn('DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus', args)
+    def test_reexec_applies_wx_sandbox(self) -> None:
+        ## The W^X property set is the actual hardening; it must ride the re-exec (and the
+        ## drift guard proves it equals systemcheck.service's).
+        argv = self._reexec_argv('export DISPLAY=:0')
+        for prop in ('--property=MemoryDenyWriteExecute=true',
+                     '--property=SystemCallArchitectures=native',
+                     '--property=LockPersonality=true',
+                     '--property=SystemCallFilter=~memfd_create',
+                     '--property=SystemCallErrorNumber=EPERM',
+                     '--property=NoExecPaths=/tmp /var/tmp /dev/shm'):
+            self.assertIn(prop, argv, 'missing W^X property: %r' % argv)
 
-    def test_only_allowlisted_names_survive(self) -> None:
-        ## Allowlist, not denylist: whatever the caller sets, the clean env contains ONLY
-        ## declared names. ONE subset assertion catches ANY injection var leaking (no need
-        ## to enumerate them) AND any future allowlist over-reach. IFS=x in the input is
-        ## adversarial -- a builder that split on IFS would misbuild; the positive anchor
-        ## (WHONIX survived) proves it did not silently emit nothing.
-        env_line = (
-            'export LD_PRELOAD=/evil.so\nexport LD_LIBRARY_PATH=/l\n'
-            'export LD_AUDIT=/a.so\nexport GCONV_PATH=/g\nexport BASH_ENV=/b\n'
-            'export ENV=/e\nexport BASHOPTS=x\nexport PS4=x\nexport PYTHONPATH=/p\n'
-            'export PYTHONHOME=/ph\nexport PYTHONPLATLIBDIR=/pp\n'
-            'export PYTHONPYCACHEPREFIX=/pc\nexport PERL5LIB=/pl\n'
-            'export PERL5OPT=-Mevil\nexport COLORTERM=truecolor\nexport IFS=x\n'
-            'export WHONIX=1')
-        clean = self._clean_env(env_line)
-        self.assertIn('WHONIX=1', clean,
-                      'builder emitted nothing (IFS/abort regression?): %r' % clean)
-        leaked = self._names(clean) - self._allowlist()
-        self.assertEqual(set(), leaked,
-                         'only allowlisted names may survive the clean env; '
-                         'leaked: %r' % sorted(leaked))
+    def test_reexec_forwards_caller_env_unchanged(self) -> None:
+        ## Diagnostic + session vars reach the confined run (systemcheck inspects the real
+        ## session), AND an injection var is forwarded too -- deliberately NOT stripped: at
+        ## same uid the environment is no boundary, so the launcher passes it through.
+        argv = self._reexec_argv(
+            'export WHONIX=1\nexport DISPLAY=:0\nexport LD_PRELOAD=/nonexistent.so')
+        setenvs = self._setenvs(argv)
+        self.assertIn('WHONIX=1', setenvs)
+        self.assertIn('DISPLAY=:0', setenvs)
+        self.assertIn('LD_PRELOAD=/nonexistent.so', setenvs,
+                      'env is forwarded unchanged at same uid, not cleaned: %r' % argv)
 
-    def test_empty_value_skipped(self) -> None:
-        ## An allowlisted var set EMPTY is skipped -- an empty DISPLAY/XDG_RUNTIME_DIR
-        ## reads as "no display"/misroutes IPC and would silently break the GUI. The
-        ## positive anchor proves the builder CONTINUES past the empty value.
-        clean = self._clean_env('export WHONIX=\nexport KICKSECURE=1')
-        self.assertNotIn('WHONIX', self._names(clean))
-        self.assertIn('KICKSECURE=1', clean,
-                      'builder must continue past an empty value: %r' % clean)
+    def test_reexec_sets_loop_guard_and_target(self) -> None:
+        ## SYSTEMCHECK_HARDENED=1 stops the confined run re-confining; the absolute
+        ## systemcheck is the exec target, with the user args trailing it.
+        argv = self._reexec_argv('export DISPLAY=:0')
+        self.assertIn('SYSTEMCHECK_HARDENED=1', self._setenvs(argv))
+        self.assertEqual(argv[-3:], ['/usr/bin/systemcheck', 'arg1', 'arg2'])
 
-    def test_invalid_utf8_value_skipped(self) -> None:
-        ## A non-UTF-8 value makes systemd-run reject the unit arg and abort the run; the
-        ## builder must SKIP it and CONTINUE (the anchor distinguishes skip from an abort
-        ## that would also leave WHONIX absent).
-        clean = self._clean_env("export WHONIX=$'\\377'\nexport KICKSECURE=1")
-        self.assertNotIn('WHONIX', self._names(clean))
-        self.assertIn('KICKSECURE=1', clean,
-                      'builder must SKIP a bad value and continue, not abort: %r'
-                      % clean)
-
-    def test_interactive_uses_env_i_no_denylist(self) -> None:
-        ## Injection vars set in the caller env must NOT reach the env -i args.
-        marker, argv = self._confine_argv(
-            'export DISPLAY=:0\nexport LD_PRELOAD=/evil.so\nexport PYTHONPATH=/p')
-        self.assertEqual(marker, 'SYSTEMD_RUN', 'argv=%r' % argv)
-        self.assertIn('env', argv)
-        i = argv.index('env')
-        self.assertEqual(argv[i + 1], '-i',
-                         'confined command must start from env -i: %r' % argv)
-        self._assert_clean_env_i(argv[i + 2:])
-        self.assertEqual(argv[-2:], ['arg1', 'arg2'])
-
-    def test_autostart_cleans_in_place(self) -> None:
-        marker, argv = self._confine_argv(
-            'export SYSTEMCHECK_AUTOSTART_CONFINE=1\nexport DISPLAY=:0\n'
-            'export LD_PRELOAD=/evil.so\nexport PYTHONPATH=/p')
-        self.assertEqual(
-            marker, 'ENV_EXEC',
-            'autostart must clean in place (env -i), not a nested systemd-run: %r'
-            % argv)
-        self.assertEqual(argv[0], '-i', 'env must run with -i: %r' % argv)
-        self._assert_clean_env_i(argv[1:])
-        self.assertEqual(argv[-2:], ['arg1', 'arg2'])
+    def test_service_sets_hardened_sentinel(self) -> None:
+        ## Autostart: systemcheck.service applies W^X statically AND sets the loop-guard
+        ## sentinel, so the launcher falls through (nothing to add) instead of re-exec'ing.
+        ## Paired with LauncherConfineSkipLogic (SYSTEMCHECK_HARDENED=1 returns).
+        with open(_service_path(), encoding='utf-8') as fh:
+            text = fh.read()
+        self.assertIn('Environment=SYSTEMCHECK_HARDENED=1', text,
+                      'the autostart unit must set the loop-guard sentinel')
 
 
 if __name__ == '__main__':
