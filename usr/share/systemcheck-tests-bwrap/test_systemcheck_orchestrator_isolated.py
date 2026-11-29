@@ -269,5 +269,42 @@ class TestNounsetGlobalRegistry(OrchestratorTestBase):
                 f'{var} lost its nounset baseline in systemcheck_main')
 
 
+class TestTorBootstrapWhonixWsNounset(OrchestratorTestBase):
+    """check_tor_bootstrap_known_failure_cases must survive nounset on the
+    Whonix-Workstation Tor-control-port-unreachable path when qubes_detected=true.
+
+    There the multiple-Whonix-WS hint is omitted (each WS is network-isolated on
+    Qubes), so multiple_whonix_ws_msg must be defined (empty) before the message
+    interpolates it -- a branch-scoped `local` leaves it unset and the dump aborts.
+    """
+
+    _STUBS = 'emit_message() { :; }\ncleanup() { :; }\n'
+
+    def test_whonix_ws_qubes_path_survives_nounset(self) -> None:
+        ## Set every other var the Whonix-Workstation branch reads so the ONLY
+        ## possible unbound read is multiple_whonix_ws_msg; 255 routes into the
+        ## known-failure block; started_...=0 skips the progress-bar output sink.
+        ## strict=False + an explicit `set -o nounset` isolates nounset from the
+        ## function's own exit status (errexit would mask it).
+        body = (
+            'set -o nounset\n'
+            'VM="Whonix-Workstation"\n'
+            'qubes_detected="true"\n'
+            'tor_circuit_established_check_exit_code="255"\n'
+            'tor_bootstrap_timeout_type=""\n'
+            'tor_bootstrap_status=""\n'
+            'check_socks_port_open_test=""\n'
+            'tor_circuit_established_word=""\n'
+            'started_tor_bootstrap_progress_bar="0"\n'
+            'EXIT_CODE="0"\n'
+            'check_tor_bootstrap_known_failure_cases\n'
+            r'printf "REACHED_END\n"' '\n'
+        )
+        res = self.run_sourced(body, stubs=self._STUBS, strict=False)
+        out = res.stdout + res.stderr
+        self.assertNotIn('unbound variable', out, out)
+        self.assertIn('REACHED_END', res.stdout, out)
+
+
 if __name__ == '__main__':
     unittest.main()
