@@ -22,9 +22,10 @@ Regression tests for log-checker config hardening:
 log-checker is source-able (was_executed guard), so the tests SOURCE the real
 script -- defining its functions (and the real strings.bsh helpers) without
 running it or inheriting strict-mode -- then call the function under test. Only
-genuine external / root actions (leaprun, safe-rm) and the GUI-format sinks
-(sanitize-string / br_add / stcatn) are stubbed, for deterministic,
-offline assertions. Absolute-path state (the Qubes marker-vm, the /etc config
+leaprun (the privleap client, which talks to privleapd) is stubbed; the REAL
+sanitize-string / stcatn / br_add run, so the sanitize -> ANSI-strip -> <br />
+pipeline is exercised rather than reimplemented. Absolute-path state (the Qubes
+marker-vm, the /etc config
 dirs) is neutralized with a bubblewrap tmpfs only where it EXISTS on the host,
 so on a non-Qubes CI container these run plain -- and still gate there, since a
 real failure is exit 1 even when the sub-suite's skip is authorized. They live
@@ -40,6 +41,28 @@ from systemcheck_testlib import LogCheckerHardeningBase
 ## A journal line matching log-checker's positive journal_search_pattern_list
 ## ("error"), so it survives the first match grep and reaches the ignore filters.
 MATCH_LINE = 'testhost app[1]: this is an error sample'
+
+## A matched line carrying a raw ANSI escape and HTML-ish markup: the REAL
+## sanitize-string must neutralize both before the text can reach the GUI. The
+## old identity stub ('sanitize-string() { cat; }') passed them through verbatim.
+CONTROL_LINE = 'testhost app[1]: error \x1b[31mBOOM\x1b[0m <script>'
+
+
+class TestLogCheckerRealSanitization(LogCheckerHardeningBase):
+    """The pipeline runs the REAL sanitize-string -> stcatn -> br_add, so an
+    attacker-controlled journal line is neutralized for GUI display. Canary: the
+    byte/markup assertions fail on the old identity stubs, which did not sanitize."""
+
+    def test_control_bytes_and_markup_neutralized(self) -> None:
+        proc = self._run_check_service_logs(CONTROL_LINE, [], [])
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        ## The matched text still surfaces (the line is not dropped) ...
+        self.assertIn('BOOM', proc.stdout, proc.stdout)
+        ## ... but the raw ESC byte and the <script> markup are gone.
+        self.assertNotIn('\x1b', proc.stdout,
+                         'raw ESC must be neutralized by the real sanitize-string')
+        self.assertNotIn('<script>', proc.stdout,
+                         '<script> markup must be neutralized by sanitize-string')
 
 
 class TestLogCheckerEmptyIgnoreLists(LogCheckerHardeningBase):

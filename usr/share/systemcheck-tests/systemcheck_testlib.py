@@ -842,18 +842,18 @@ class LogCheckerHardeningBase(SystemcheckTestBase):
         return subprocess.run(cmd, capture_output=True, text=True,
                               stdin=subprocess.DEVNULL, timeout=30)
 
-    ## Stubs for the externals/sinks the functions call as bare names. Defined
-    ## AFTER the source so they shadow the real definitions; kept to the identity
-    ## transform so assertions are deterministic and offline.
+    ## Stub ONLY leaprun -- the privleap client, a genuine external (talks to
+    ## privleapd). sanitize-string / stcatn are REAL helper-scripts CLIs on PATH
+    ## and br_add is the REAL strings.bsh function (log-checker sources strings.bsh
+    ## itself), so the pipeline runs the actual sanitize -> ANSI-strip -> <br />
+    ## path, not a reimplementation -- a dropped-sanitization regression is caught.
+    ## leaprun is defined AFTER the source so it shadows the real definition.
     @staticmethod
     def _stubs(journal_line: str) -> str:
         return (
             'leaprun() { case "$1" in'
             f" read-journalctl-logs-this-boot) printf '%s\\n' {shlex.quote(journal_line)} ;;"
             ' *) : ;; esac ; }\n'
-            'sanitize-string() { cat ; }\n'
-            'br_add() { if [ "$#" -ge 1 ]; then printf "%s\\n" "$1"; else cat; fi ; }\n'
-            'stcatn() { cat -- "$@" ; }\n'
         )
 
     def _run_check_service_logs(self, journal_line: str, fixed: list,
