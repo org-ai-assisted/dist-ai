@@ -1,0 +1,137 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## Regression: the msgcollector CLIENT must NOT launch the progress bar itself.
+## The GUI progress bar is now rendered by the msgdispatcher session daemon (same
+## path as popups/dialogs), so a confined caller (e.g. systemcheck under a
+## systemd --user W^X sandbox) needs no DISPLAY/WAYLAND_DISPLAY/XAUTHORITY. The
+## client only drops request files + a '<id>_<idx>_progressbarx_done' sentinel.
+##
+## Drives the REAL msgcollector end-to-end with a 'yad' stub on PATH. The OLD
+## behavior ran 'msgprogressbar ... & disown' in the caller's process tree, which
+## exec'd yad -- so on old code the stub fires (capture appears) and no sentinel
+## is written. Both assertions below therefore FAIL on the pre-change tree and
+## pass only once rendering moved to the daemon.
+##
+## Subject resolution follows the dist-ai convention: scripts under test live at
+## ${MSGCOLLECTOR_REPO:-}/usr/libexec/msgcollector/... (unset -> /usr/libexec).
+
+set -o errexit
+set -o nounset
+set -o errtrace
+set -o pipefail
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+[ -v MSGCOLLECTOR_REPO ] || MSGCOLLECTOR_REPO=""
+msgcollector_libexec="${MSGCOLLECTOR_REPO}/usr/libexec/msgcollector"
+## Scripts resolve siblings (msgcollector_shared, check, msgfallbacks) via
+## MSGCOLLECTOR_PATH; default it to the checkout for a direct run.
+[ -v MSGCOLLECTOR_PATH ] || MSGCOLLECTOR_PATH="${MSGCOLLECTOR_REPO}"
+export MSGCOLLECTOR_PATH
+
+if [ ! -r "${msgcollector_libexec}/msgcollector" ]; then
+  printf '%s\n' "$0: FATAL: msgcollector not found at '${msgcollector_libexec}/msgcollector'" >&2
+  printf '%s\n' "$0: set MSGCOLLECTOR_REPO to a msgcollector checkout, or install the package" >&2
+  exit 1
+fi
+
+PASS=0
+FAIL=0
+
+pass() {
+  printf '%s\n' "$0: PASS: $1"
+  PASS=$(( PASS + 1 ))
+}
+
+fail() {
+  printf '%s\n' "$0: FAIL: $1" >&2
+  FAIL=$(( FAIL + 1 ))
+}
+
+XDG_RUNTIME_DIR="$(mktemp --directory)"
+export XDG_RUNTIME_DIR
+
+stub_dir="$(mktemp --directory)"
+
+test_cleanup_handler() {
+  ## Invoked via trap, not called directly.
+  # shellcheck disable=SC2317
+  safe-rm --recursive --force -- "${XDG_RUNTIME_DIR}" "${stub_dir}"
+}
+trap test_cleanup_handler EXIT
+
+## Resolve the run dir the same way msgcollector does.
+# shellcheck disable=SC1091
+source "${msgcollector_libexec}/msgcollector_shared"
+folder_init
+## msgcollector_run_dir (= ${XDG_RUNTIME_DIR}/msgcollector) is assigned by the
+## sourced folder_init above; bind it to a locally-assigned name for clarity.
+# shellcheck disable=SC2154
+run_dir="${msgcollector_run_dir}"
+
+## A 'yad' stub that records it was launched. Only the OLD client path (which
+## spawned msgprogressbar -> yad) can trigger it. SC2016: the body is LITERAL;
+## its $-expansions run when the stub is executed, not here.
+# shellcheck disable=SC2016
+{
+  printf '%s\n' '#!/bin/bash'
+  printf '%s\n' 'printf "yad-launched\n" > "${YAD_CAPTURE}"'
+  printf '%s\n' 'exit 0'
+} > "${stub_dir}/yad"
+chmod u+rwx -- "${stub_dir}/yad"
+
+identifier="pbclienttest"
+progressbaridx="pbclientidx"
+yad_capture="${stub_dir}/yad_launched"
+sentinel="${run_dir}/${identifier}_${progressbaridx}_progressbarx_done"
+body="${run_dir}/${identifier}_${progressbaridx}_progressbarx"
+parentpid_file="${run_dir}/${identifier}_${progressbaridx}_parentpid"
+
+## DISPLAY=:99 forces GUI mode (so the OLD code would have reached yad via the
+## PATH stub); the new client never execs yad regardless.
+DISPLAY=:99 YAD_CAPTURE="${yad_capture}" PATH="${stub_dir}:${PATH}" \
+  "${msgcollector_libexec}/msgcollector" \
+    --progressbarx \
+    --identifier "${identifier}" \
+    --progressbaridx "${progressbaridx}" \
+    --progressbartitlex "Client Title" \
+    --message "client progress" \
+    --parentpid "0000000000"
+
+## The client exits immediately; on OLD code the disowned msgprogressbar -> yad
+## runs async. Give it a bounded window to fire so the canary (old code) is
+## reliably caught, then assert it did not.
+for _ in $(seq 1 60); do
+  [ -f "${yad_capture}" ] && break
+  sleep 0.1
+done
+
+if [ -f "${sentinel}" ]; then
+  pass "client writes the _progressbarx_done dispatch sentinel"
+else
+  fail "client did NOT write the _progressbarx_done sentinel (daemon would never render)"
+fi
+
+if [ -f "${body}" ] && [ -f "${parentpid_file}" ]; then
+  pass "client still drops the _progressbarx body and _parentpid for the daemon"
+else
+  fail "client did not drop _progressbarx body and/or _parentpid"
+fi
+
+if [ ! -f "${yad_capture}" ]; then
+  pass "client execs no yad (no GUI env needed in the caller)"
+else
+  fail "client exec'd yad itself (progress bar not moved to the daemon)"
+fi
+
+printf '%s\n' "$0: Results: ${PASS} passed, ${FAIL} failed"
+if [ "${FAIL}" -ne "0" ]; then
+  exit 1
+fi
+exit 0
