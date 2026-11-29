@@ -173,8 +173,10 @@ bl_nbd_attach_rootfs() {
     return 2
   fi
   if ! mount "${root_part}" "${bl_nbd_mnt}"; then
-    rmdir "${bl_nbd_mnt}" &>/dev/null || true
+    ## Clear the handle BEFORE removing its dir (same re-entry window as bl_nbd_detach).
+    local mnt="${bl_nbd_mnt}"
     bl_nbd_mnt=''
+    rmdir "${mnt}" &>/dev/null || true
     bl_nbd_rollback_dev
     printf '%s\n' "could not mount ${root_part}" >&2
     return 2
@@ -188,10 +190,11 @@ bl_nbd_attach_rootfs() {
 ## handle over a mount it could not disprove.
 ## Deliberately NO `[ -e ]`/ENOENT shortcut: `test`/`stat` cannot tell ENOENT from an existing-
 ## but-unprobeable or shadowed LIVE mount -- both fail stat identically -- so shortcutting a
-## stat failure to "absent" is a FAIL-OPEN (disconnect over a live mount), strictly worse than
-## its only cost here: a would-be wedge on a missing handle dir. That wedge is unreachable
-## anyway -- bl_nbd_mnt is only ever an mktemp dir that EXISTS whenever the handle is set
-## (created and removed together with it), so in practice exit 1 is a real inspection error, kept.
+## stat failure to "absent" would be a FAIL-OPEN (disconnect over a live mount). The only cost
+## of fail-closed -- a wedge on a handle that points at an already-removed dir -- is removed at
+## the SOURCE: every site clears bl_nbd_mnt BEFORE removing its dir (bl_nbd_detach + the attach
+## mount-failure rollback), so the handle is never left set over a vanished path for a re-entrant
+## detach (an EXIT-trap fired by SIGTERM mid-teardown) to choke on.
 bl_mount_absent() {
   local rc
   mountpoint -q "$1"
@@ -223,8 +226,14 @@ bl_nbd_detach() {
       printf '%s\n' "could not confirm ${bl_nbd_mnt} is unmounted" >&2
       return 2
     fi
-    rmdir "${bl_nbd_mnt}" &>/dev/null || true
+    ## Clear the handle BEFORE removing its dir. A SIGTERM between the two runs the EXIT-trap's
+    ## bl_cleanup -> bl_nbd_detach again; a re-entry that found bl_nbd_mnt still pointing at the
+    ## just-removed dir would wedge (fail-closed mount probe returns non-32 on the vanished path)
+    ## and leak the still-connected qemu-nbd client. Clearing first makes the re-entry skip the
+    ## mount block and go straight to the device disconnect below.
+    local mnt="${bl_nbd_mnt}"
     bl_nbd_mnt=''
+    rmdir "${mnt}" &>/dev/null || true
   fi
   if [ -n "${bl_nbd_dev}" ]; then
     ## Verify the device actually went free (size 0), not just that qemu-nbd exited 0 --

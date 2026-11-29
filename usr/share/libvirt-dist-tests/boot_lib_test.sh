@@ -204,7 +204,7 @@ fi
 ## invoked indirectly, through the sourced subject, so shellcheck cannot see the calls.
 # shellcheck disable=SC2317  ## stubs invoked indirectly via the sourced boot-lib subject
 nbd_lifecycle_tests() {
-  local f1_rc f1_lazy_ran f1c_mounted f1c_rc me_rc f2_rc f2_mnt f3_rc f3c_rc g2_mnt g2_rc g2_order g2b_rc g2b_order gd_rc nbd_sysblock nbd_cmd_log
+  local f1_rc f1_lazy_ran f1c_mounted f1c_rc me_rc ord_mounted ord_cleared ord_rc f2_rc f2_mnt f3_rc f3c_rc g2_mnt g2_rc g2_order g2b_rc g2b_order gd_rc nbd_sysblock nbd_cmd_log
 
   ## Shared stubs: skip the settle sleeps, and model nbd CONNECTED state the way the kernel
   ## does -- via /sys/block/nbdN/pid presence -- under an overridable base (BL_NBD_SYS_BLOCK)
@@ -292,6 +292,40 @@ nbd_lifecycle_tests() {
   else
     fail "mountpoint-error detach rc=${me_rc} mnt='${bl_nbd_mnt}' dev='${bl_nbd_dev}' (expected non-zero + retained)"
   fi
+  ## ORDERING: bl_nbd_detach must clear bl_nbd_mnt BEFORE removing its dir, so a SIGTERM-fired
+  ## EXIT-trap re-entry never finds the handle pointing at an already-removed dir (which the
+  ## fail-closed probe above would wedge on, leaking the still-connected client). The rmdir stub
+  ## asserts the handle is already empty at removal time; the old clear-after-rmdir order left it
+  ## set, so this FAILS on the pre-fix code.
+  ord_mounted=1
+  mountpoint() {
+    if [ "${ord_mounted}" -eq 1 ]; then
+      return 0
+    fi
+    return 32
+  }
+  umount() {
+    ord_mounted=0
+    return 0
+  }
+  ord_cleared=0
+  rmdir() {
+    if [ -z "${bl_nbd_mnt}" ]; then
+      ord_cleared=1
+    fi
+    return 0
+  }
+  qemu-nbd() { return 0; }
+  bl_nbd_mnt='/fake/mnt'
+  bl_nbd_dev='/dev/nbd3'
+  ord_rc=0
+  bl_nbd_detach 2>/dev/null || ord_rc="$?"
+  if [ "${ord_rc}" -eq 0 ] && [ "${ord_cleared}" -eq 1 ] && [ -z "${bl_nbd_mnt}" ] && [ -z "${bl_nbd_dev}" ]; then
+    pass "bl_nbd_detach clears bl_nbd_mnt BEFORE removing its dir (no re-entry wedge window)"
+  else
+    fail "detach ordering rc=${ord_rc} cleared_before_rmdir=${ord_cleared} mnt='${bl_nbd_mnt}' dev='${bl_nbd_dev}'"
+  fi
+  rmdir() { return 0; }
 
   ## F2: the qemu-nbd --connect is the atomic claim -- a lost race on the first free
   ## candidate must advance to the NEXT candidate, not fail on the device picked blind.
