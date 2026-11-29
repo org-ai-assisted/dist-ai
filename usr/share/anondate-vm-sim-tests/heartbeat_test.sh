@@ -56,6 +56,11 @@ fi
 
 [ -x "${tool}" ] || { printf '%s\n' "FATAL: anondate-vm-sim not executable at '${tool}'." >&2; exit 1; }
 
+## zombie-safe process-liveness (proc_dead / proc_diag / proc_wait_dead): a bare `kill -0`
+## reports a killed-but-unreaped zombie as ALIVE, flaking the reap assertions under a slow CI PID 1.
+# shellcheck source=../dist-ai-tests-common/proc-lib.bash
+source "${test_dir}/../dist-ai-tests-common/proc-lib.bash"
+
 pass_count=0
 fail_count=0
 ok()  { pass_count=$(( pass_count + 1 )); printf '%s\n' "PASS: $1"; }
@@ -93,7 +98,7 @@ _avs_hb_start probe
 ## _avs_hb_pid is assigned by _avs_hb_start in the sourced tool.
 # shellcheck disable=SC2154
 hb_pid="${_avs_hb_pid}"
-if [ -n "${hb_pid}" ] && kill -0 "${hb_pid}" 2>/dev/null; then
+if [ -n "${hb_pid}" ] && ! proc_dead "${hb_pid}"; then
    ok "heartbeat is alive after start"
 else
    bad "heartbeat is alive after start"
@@ -108,18 +113,25 @@ while [ "${waited_ms}" -lt 3000 ]; do
    waited_ms=$(( waited_ms + 100 ))
 done
 _avs_hb_stop
-if kill -0 "${hb_pid}" 2>/dev/null; then
-   bad "_avs_hb_stop reaps the heartbeat bash"
-else
+## kill delivery is async; wait (bounded) before deciding, then proc_dead (zombie counts as dead).
+proc_wait_dead "${hb_pid}" || true
+if proc_dead "${hb_pid}"; then
    ok "_avs_hb_stop reaps the heartbeat bash"
+else
+   proc_diag "heartbeat bash" "${hb_pid}"
+   bad "_avs_hb_stop reaps the heartbeat bash"
 fi
 ## finding-3 regression: the sleep child must be reaped too, not orphaned to init.
 if [ -z "${sleep_pid}" ]; then
    bad "sleep child was observable before stop (test precondition)"
-elif kill -0 "${sleep_pid}" 2>/dev/null; then
-   bad "_avs_hb_stop reaps the sleep child (still alive -> orphaned, holds fd 3)"
 else
-   ok "_avs_hb_stop reaps the sleep child"
+   proc_wait_dead "${sleep_pid}" || true
+   if proc_dead "${sleep_pid}"; then
+      ok "_avs_hb_stop reaps the sleep child"
+   else
+      proc_diag "sleep child" "${sleep_pid}"
+      bad "_avs_hb_stop reaps the sleep child (still alive -> orphaned, holds fd 3)"
+   fi
 fi
 ## idempotent: a second stop is a clean no-op
 if _avs_hb_stop; then
