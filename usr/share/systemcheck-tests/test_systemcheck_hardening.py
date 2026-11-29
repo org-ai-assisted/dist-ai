@@ -273,11 +273,13 @@ class LauncherEnvForwardFilter(unittest.TestCase):
         ## (deletes from EVERY source -- caller --setenv, manager-inherited block,
         ## PAM -- as the final step), NOT by skipping the --setenv (which would
         ## leave a manager-set copy in place). Lock that the directive lists the
-        ## code-execution vectors: LD_* / GCONV_PATH (.so injection), BASH_ENV/ENV
-        ## (startup source), SHELLOPTS/BASHOPTS/PS4 (xtrace exec), IFS.
+        ## code-execution vectors for the interpreters the confined tree runs:
+        ## LD_* / GCONV_PATH (.so injection), BASH_ENV/ENV (bash startup source),
+        ## SHELLOPTS/BASHOPTS/PS4 (xtrace exec), PYTHONPATH/PYTHONHOME (python), IFS.
         names = set(self._unset_environment('export SYSTEMCHECK_TESTVAR=ok'))
         for required in ('LD_PRELOAD', 'LD_LIBRARY_PATH', 'LD_AUDIT', 'GCONV_PATH',
-                         'BASH_ENV', 'ENV', 'SHELLOPTS', 'BASHOPTS', 'PS4', 'IFS'):
+                         'BASH_ENV', 'ENV', 'SHELLOPTS', 'BASHOPTS', 'PS4', 'IFS',
+                         'PYTHONPATH', 'PYTHONHOME'):
             self.assertIn(
                 required, names,
                 '%s must be in the launcher UnsetEnvironment: %r'
