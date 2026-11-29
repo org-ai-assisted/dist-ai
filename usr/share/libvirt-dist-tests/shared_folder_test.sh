@@ -311,12 +311,21 @@ xattr_sticky_regression_check() {
 ## rc is checked explicitly.
 host_kvmsf_group_read_check() {
   local base rg='libvirtdist-readtest' ru='libvirtdist-readprobe' reader rc=0 made_ru=0 added_sysmaint=0
-  if ! base="$(mktemp --directory)" || [ -z "${base}" ]; then
-    printf '%s\n' "FAIL: mktemp could not create the host-read probe dir" >&2
+  ## Under /var/lib (world-traversable), not the default mktemp base: libpam-tmpdir
+  ## makes root's default base root-only, which would block the dropped reader from
+  ## traversing to the probe dir on the HOST (the xattr lane uses /var/lib too).
+  if ! base="$(mktemp --directory -- /var/lib/libvirt-dist-readprobe.XXXXXX)" || [ -z "${base}" ]; then
+    printf '%s\n' "FAIL: mktemp could not create the host-read probe dir under /var/lib" >&2
     return 1
   fi
   chmod 0755 -- "${base}"
-  groupadd --force "${rg}"
+  ## Exclusive create (no --force): adopt NO pre-existing group, so the cleanup paths
+  ## below never groupdel host group config this check did not create.
+  if ! groupadd "${rg}"; then
+    printf '%s\n' "FAIL: probe group ${rg} exists or could not be created (refusing to adopt/delete a host group)" >&2
+    safe-rm --recursive --force -- "${base}"
+    return 1
+  fi
   ## Pick the reader: the real sysmaint account (added to the throwaway group for
   ## the probe, removed after) when it exists, else a throwaway member.
   if getent passwd sysmaint >/dev/null 2>&1; then

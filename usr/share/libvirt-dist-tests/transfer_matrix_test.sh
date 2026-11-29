@@ -86,16 +86,27 @@ if [ -z "${base_qcow2}" ] || [ ! -r "${base_qcow2}" ]; then
   exit 78  ## style-ok: allow-skip: the guest disk image is a multi-GB out-of-band asset, absent in CI
 fi
 
-## The libvirt/qemu stack is an opt-in apt set; absent -> env-unmet skip, not fail.
-## Self-contained -- detects tools with command -v, not helper-scripts has():
+## Base tools are ALWAYS present; their absence is an ENVIRONMENT BUG, not an
+## optional-component skip (dist-ai: a required dep missing -> exit 1 FATAL, never a
+## skip). Detected with command -v, not helper-scripts has():
 ## style-ok: no-has
-missing=''
-for cmd in qemu-system-x86_64 qemu-img qemu-nbd blkid runuser safe-rm sha256sum; do
-  command -v "${cmd}" >/dev/null 2>&1 || missing="${missing} ${cmd}"
+missing_base=''
+for cmd in blkid runuser safe-rm sha256sum install; do
+  command -v "${cmd}" >/dev/null 2>&1 || missing_base="${missing_base} ${cmd}"
 done
-if [ -n "${missing}" ]; then
-  printf '%s\n' "SKIP: missing required command(s):${missing}" >&2
-  exit 78  ## style-ok: allow-skip: the libvirt/qemu stack is an opt-in apt set, absent in the core lane
+if [ -n "${missing_base}" ]; then
+  printf '%s\n' "FATAL: required base command(s) missing:${missing_base}" >&2
+  exit 1
+fi
+## The qemu/libvirt stack is the genuinely OPTIONAL opt-in apt set; absent -> skip.
+## style-ok: no-has
+missing_qemu=''
+for cmd in qemu-system-x86_64 qemu-img qemu-nbd; do
+  command -v "${cmd}" >/dev/null 2>&1 || missing_qemu="${missing_qemu} ${cmd}"
+done
+if [ -n "${missing_qemu}" ]; then
+  printf '%s\n' "SKIP: qemu stack not installed:${missing_qemu}" >&2
+  exit 78  ## style-ok: allow-skip: the qemu/libvirt stack is an opt-in apt set, absent in the core lane
 fi
 
 ## Seeding the overlay (qemu-nbd attach + partition mount) needs root; running as
@@ -413,15 +424,19 @@ run_kvm_transport() {
   ## actual bytes (a corruption would be caught, not masked).
   local neg g_clean g_flip
   neg="$(sed -n 's/^NEG '"${transport}"' //p' "${result}" | head -n 1)"
-  g_clean="$(field clean "${neg}")"
-  g_flip="$(field flip "${neg}")"
-  if [ -z "${g_clean}" ] || [ -z "${g_flip}" ]; then
-    skip_env "${transport}: negative control not recorded (neg account absent)"
-  elif [ "${g_clean}" = "${neg_clean_sha}" ] && [ "${g_flip}" = "${neg_flip_sha}" ] \
-    && [ "${g_clean}" != "${g_flip}" ]; then
-    pass "${transport}: negative control -- guest sha matches host for clean AND flipped, and the two differ (corruption would be caught)"
+  if [ "${neg}" = 'SKIP account-absent' ]; then
+    skip_env "${transport}: negative control -- account '${negacct}' absent in the guest"
   else
-    fail "${transport}: negative control broken guest(clean=${g_clean} flip=${g_flip}) host(clean=${neg_clean_sha} flip=${neg_flip_sha})"
+    g_clean="$(field clean "${neg}")"
+    g_flip="$(field flip "${neg}")"
+    if [ -z "${g_clean}" ] || [ -z "${g_flip}" ]; then
+      fail "${transport}: negative control -- account '${negacct}' could not read a fixture (empty guest sha; see the cell READFAIL present= stat)"
+    elif [ "${g_clean}" = "${neg_clean_sha}" ] && [ "${g_flip}" = "${neg_flip_sha}" ] \
+      && [ "${g_clean}" != "${g_flip}" ]; then
+      pass "${transport}: negative control -- guest sha matches host for clean AND flipped, and the two differ (corruption would be caught)"
+    else
+      fail "${transport}: negative control broken guest(clean=${g_clean} flip=${g_flip}) host(clean=${neg_clean_sha} flip=${neg_flip_sha})"
+    fi
   fi
 
   ## Each transport's overlay is single-use; drop it before the next transport.
@@ -477,8 +492,15 @@ cell_read() {
 cell_write() {
   runuser -u "$1" -- bash -c '
     f="$1"; name="$(id -un)"; euid="$(id -u)"
-    if ! head -c 4096 /dev/urandom > "$f" 2>/dev/null; then printf "WRITEFAIL name=%s euid=%s" "$name" "$euid"; exit 0; fi
-    printf "name=%s euid=%s sha=%s" "$name" "$euid" "$(sha256sum < "$f" | cut -d" " -f1)"
+    ## Generate + sha the payload in guest-LOCAL storage, THEN copy it to the share,
+    ## and report the source sha. The host compares the landed file to this source
+    ## sha, so a write-path corruption on the share is caught (hashing the share copy
+    ## both sides would miss it -- the negative control only covers the read path).
+    src="$(mktemp 2>/dev/null)" || { printf "WRITEFAIL name=%s euid=%s" "$name" "$euid"; exit 0; }
+    if ! head -c 4096 /dev/urandom > "$src" 2>/dev/null; then printf "WRITEFAIL name=%s euid=%s" "$name" "$euid"; exit 0; fi
+    sha="$(sha256sum < "$src" | cut -d" " -f1)"
+    if ! cp -- "$src" "$f" 2>/dev/null; then printf "WRITEFAIL name=%s euid=%s" "$name" "$euid"; exit 0; fi
+    printf "name=%s euid=%s sha=%s" "$name" "$euid" "$sha"
   ' _ "$2" 2>/dev/null
 }
 
@@ -492,9 +514,15 @@ for acct in ${accounts}; do
   printf 'CELL %s-%s-g2h %s\n' "${transport}" "${acct}" "$(cell_write "${acct}" "${mp}/g2h-${acct}.bin")" >> "${res}"
 done
 
-printf 'NEG %s clean=%s flip=%s\n' "${transport}" \
-  "$(cell_read "${negacct}" "${mp}/neg-clean.bin" | sed -n 's/.*sha=//p')" \
-  "$(cell_read "${negacct}" "${mp}/neg-flip.bin" | sed -n 's/.*sha=//p')" >> "${res}"
+## Negative control: only an ABSENT account is a skip; a present account that cannot
+## read a fixture leaves an empty sha the host treats as a FAILURE, not a skip.
+if getent passwd "${negacct}" >/dev/null 2>&1; then
+  printf 'NEG %s clean=%s flip=%s\n' "${transport}" \
+    "$(cell_read "${negacct}" "${mp}/neg-clean.bin" | sed -n 's/.*sha=//p')" \
+    "$(cell_read "${negacct}" "${mp}/neg-flip.bin" | sed -n 's/.*sha=//p')" >> "${res}"
+else
+  printf 'NEG %s SKIP account-absent\n' "${transport}" >> "${res}"
+fi
 
 sync
 printf 'OBSERVER-COMPLETE\n' >> "${res}"
@@ -515,12 +543,12 @@ OBSERVER
 main() {
   trap cleanup EXIT
   test_home="$(mktemp --directory)"
-  ## The share must sit on a world-traversable path so the dropped accounts reach it
-  ## by the share's own perms, not blocked by an ancestor (libpam-tmpdir makes the
-  ## default mktemp base root-only). /run is world-traversable and holds only the
-  ## tiny payloads; the heavy overlays stay under test_home.
-  share_base="$(mktemp --directory --tmpdir=/run libvirt-dist-matrix.XXXXXX)"
-  chmod 0711 -- "${share_base}"
+  ## The guest reaches the share through the 9p/virtiofs MOUNT, and every host-side
+  ## accessor (the root-run qemu/virtiofsd, the reconcile) is root -- so the share
+  ## needs NO world-traversable ancestor. A root-only base (default mktemp) stops
+  ## another local account reaching, and tampering with, the evidence share (the
+  ## virtiofs lane's 0777 dir would otherwise be writable through a 0711 parent).
+  share_base="$(mktemp --directory)"
 
   ## Host-only false-green guard for the vbox contract (no VirtualBox needed).
   vbox_contract_selftest

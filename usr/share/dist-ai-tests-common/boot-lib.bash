@@ -241,7 +241,10 @@ bl_boot_direct_qemu() {
   if [ "${transport}" = 'virtiofs' ]; then
     local vfsd
     vfsd="$(bl_virtiofsd_locate)" || return 70
-    bl_virtiofsd_dir="$(mktemp --directory)"
+    if ! bl_virtiofsd_dir="$(mktemp --directory)" || [ -z "${bl_virtiofsd_dir}" ]; then
+      printf '%s\n' "virtiofsd: could not create its runtime dir" >&2
+      return 71
+    fi
     bl_virtiofsd_sock="${bl_virtiofsd_dir}/virtiofsd.sock"
     ## Rootless, owned by our uid; --sandbox none keeps a single shared-dir export
     ## simple (multi-account idmap is a separate, waived concern in the matrix).
