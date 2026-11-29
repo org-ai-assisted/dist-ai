@@ -209,7 +209,15 @@ skip_env() {
 # shellcheck disable=SC2317
 cleanup() {
   bl_cleanup
-  [ -z "${test_home}" ] || safe-rm --recursive --force -- "${test_home}"
+  ## Preserve test_home (which holds the overlay) when an nbd handle SURVIVED teardown --
+  ## removing it would unlink an overlay the kernel still has attached/mounted. bl_cleanup
+  ## is best-effort and KEEPS its handles on a failed detach, so a surviving handle here
+  ## means the release did not complete.
+  if [ -n "${bl_nbd_dev}" ] || [ -n "${bl_nbd_mnt}" ]; then
+    printf '%s\n' "WARNING: nbd overlay still attached (dev='${bl_nbd_dev}' mnt='${bl_nbd_mnt}') -- preserving ${test_home}" >&2
+  elif [ -n "${test_home}" ]; then
+    safe-rm --recursive --force -- "${test_home}"
+  fi
   [ -z "${share_base}" ] || safe-rm --recursive --force -- "${share_base}"
 }
 
@@ -387,13 +395,17 @@ run_kvm_transport() {
   bl_nbd_attach_rootfs "${overlay}" >/dev/null || attach_rc="$?"
   if [ "${attach_rc}" -eq 1 ]; then
     skip_env "${transport}: boot lane env-unmet -- no free nbd device or non-ext4 root in the image"
-    safe-rm --force -- "${overlay}"
-    overlay=''
-    return 0
   elif [ "${attach_rc}" -ne 0 ]; then
     fail "${transport}: nbd attach operational failure (rc=${attach_rc})"
-    safe-rm --force -- "${overlay}"
-    overlay=''
+  fi
+  if [ "${attach_rc}" -ne 0 ]; then
+    ## Remove the overlay ONLY when no nbd handle survived the failed attach -- a retained
+    ## handle means the device is still attached to this overlay, so leave it for the EXIT
+    ## trap (bl_cleanup disconnects first, then test_home with this overlay is removed).
+    if [ -z "${bl_nbd_dev}" ] && [ -z "${bl_nbd_mnt}" ]; then
+      safe-rm --force -- "${overlay}"
+      overlay=''
+    fi
     return 0
   fi
   ## Seed mount-shared + the observer into the attached rootfs (detaches when done).

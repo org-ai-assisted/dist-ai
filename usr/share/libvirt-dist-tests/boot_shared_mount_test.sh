@@ -181,7 +181,15 @@ cleanup() {
     virsh -c qemu:///session undefine "${dom}" &>/dev/null || true
   done
   bl_cleanup
-  [ -z "${test_home}" ] || safe-rm --recursive --force -- "${test_home}"
+  ## Preserve test_home (which holds the overlay) when an nbd handle SURVIVED teardown --
+  ## removing it would unlink an overlay the kernel still has attached/mounted. bl_cleanup
+  ## is best-effort and KEEPS its handles on a failed detach, so a surviving handle here
+  ## means the release did not complete.
+  if [ -n "${bl_nbd_dev}" ] || [ -n "${bl_nbd_mnt}" ]; then
+    printf '%s\n' "WARNING: nbd overlay still attached (dev='${bl_nbd_dev}' mnt='${bl_nbd_mnt}') -- preserving ${test_home}" >&2
+  elif [ -n "${test_home}" ]; then
+    safe-rm --recursive --force -- "${test_home}"
+  fi
   [ -z "${share_base}" ] || safe-rm --recursive --force -- "${share_base}"
 }
 
