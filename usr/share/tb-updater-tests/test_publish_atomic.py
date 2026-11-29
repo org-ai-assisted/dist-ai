@@ -74,14 +74,14 @@ REQUIRE = (
 ##   chown             -- root action; a non-root test cannot chown to root:root.
 ##                        Ownership is orthogonal to the readability + atomicity
 ##                        properties the chmod/copy/swap logic provides.
-##   safe-rm           -- ships with private-ai-config, absent on CI runners; map
-##                        to coreutils rm so staging/backup cleanup runs for real.
-## The copy, mkdir, chmod and the rename-based swap run as shipped.
+## safe-rm is NOT stubbed: it is a real dependency (the Debian safe-rm package,
+## pulled in transitively via helper-scripts), required in CI through this suite's
+## dm-consumer.yml apt-packages, so the publisher's real cleanup semantics run.
+## The copy, mkdir, chmod, safe-rm cleanup and the rename-based swap run as shipped.
 BASE_STUBS = (
     "log() { :; }\n"
     "save_sbom_fragment() { :; }\n"
     "chown() { :; }\n"
-    'safe-rm() { rm "$@"; }\n'
 )
 
 BROWSER_REL = ".tb/tor-browser/Browser/start-tor-browser"
