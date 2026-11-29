@@ -193,11 +193,16 @@ class LauncherConfineSkipLogic(unittest.TestCase):
 
 
 class LauncherEnvForwardFilter(unittest.TestCase):
-    """The launcher forwards the caller's env into the confined re-exec. systemd-run
-    REJECTS any --setenv whose NAME is not [A-Za-z_][A-Za-z0-9_]* and aborts the whole
-    run, so a caller's exported bash function ('BASH_FUNC_x%%=...' -- a common, valid
-    env entry) would stop systemcheck from ever starting. The launcher must filter any
-    invalid name out of the forwarded list while still forwarding valid vars."""
+    """The launcher forwards the caller's env into the confined re-exec. Two jobs:
+
+    1. systemd-run REJECTS any --setenv whose NAME is not [A-Za-z_][A-Za-z0-9_]* (or
+       whose VALUE is not valid UTF-8) and aborts the whole run, so a caller's exported
+       bash function ('BASH_FUNC_x%%=...' -- a common, valid env entry) or a stray-byte
+       value would stop systemcheck from ever starting. Those are filtered out.
+    2. The loader/shell-injection class (LD_*, BASH_ENV, ENV, IFS, ... and a Shellshock
+       '()'-leading value) is dropped so a caller's LD_PRELOAD cannot steer the confined
+       run. This is a SAME-UID re-exec, so it is NOT a full clean-env allowlist: every
+       other caller var (session/locale/identity) is still forwarded."""
 
     def _forwarded_setenv(self, env_line: str) -> list:
         ## Replace systemd-run with a stub that RECORDS its argv (a real one would
@@ -249,6 +254,44 @@ class LauncherEnvForwardFilter(unittest.TestCase):
                          'a non-UTF-8 value must not be forwarded: %r' % setenv)
         self.assertIn('--setenv=SYSTEMCHECK_TESTVAR=ok', setenv,
                       'a valid var must still be forwarded: %r' % setenv)
+
+    def test_injection_class_is_dropped(self) -> None:
+        ## The loader/shell-injection class must not reach the confined run even
+        ## though it is same-uid: a caller's LD_PRELOAD/BASH_ENV would otherwise
+        ## steer systemcheck's own process. (IFS is in the drop list too, but
+        ## exporting it would break this test's own bash word-splitting, so the
+        ## LD_* and BASH_ENV representatives stand in for the whole case list.)
+        setenv = self._forwarded_setenv(
+            'export LD_LIBRARY_PATH=/nonexistent\n'
+            'export BASH_ENV=/nonexistent\n'
+            'export SYSTEMCHECK_TESTVAR=ok')
+        joined = '\n'.join(setenv)
+        self.assertNotIn('LD_LIBRARY_PATH', joined,
+                         'an LD_* var must not be forwarded: %r' % setenv)
+        self.assertNotIn('BASH_ENV', joined,
+                         'BASH_ENV must not be forwarded: %r' % setenv)
+        self.assertIn('--setenv=SYSTEMCHECK_TESTVAR=ok', setenv,
+                      'a valid var must still be forwarded: %r' % setenv)
+
+    def test_shellshock_value_is_dropped(self) -> None:
+        ## A VALID name whose VALUE begins with '()' is the Shellshock exported-
+        ## function shape; sudo strips it and so must we (the invalid-name filter
+        ## only catches the 'BASH_FUNC_x%%' spelling, not a plain name).
+        setenv = self._forwarded_setenv(
+            "export SHELLSHOCK='() { :; }'\nexport SYSTEMCHECK_TESTVAR=ok")
+        joined = '\n'.join(setenv)
+        self.assertNotIn('SHELLSHOCK', joined,
+                         "a '()'-leading value must not be forwarded: %r" % setenv)
+        self.assertIn('--setenv=SYSTEMCHECK_TESTVAR=ok', setenv,
+                      'a valid var must still be forwarded: %r' % setenv)
+
+    def test_session_var_is_kept(self) -> None:
+        ## Not a clean-env allowlist: an ordinary session var (same-uid, no
+        ## privilege boundary) is forwarded untouched. Locks the decision that we
+        ## drop ONLY the injection class, not everything outside a safe set.
+        setenv = self._forwarded_setenv('export COLORTERM=truecolor')
+        self.assertIn('--setenv=COLORTERM=truecolor', setenv,
+                      'an innocent session var must be forwarded: %r' % setenv)
 
 
 if __name__ == '__main__':
