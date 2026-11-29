@@ -29,35 +29,15 @@ share_dir="${script_dir}/../dm-smbios-reader-boot-tests"
 
 tmp="$(mktemp --directory)"
 
-## Fail CLOSED unless ${tmp} is a plain path (only [A-Za-z0-9._/-]). ANY other byte means mktemp/TMPDIR
-## is pathological and the stub isolation below cannot be trusted: a ':' splits ${tmp} out of PATH (the
-## REAL getent/leaprun then run, touching the real ~/.cache and the real privleap action), a quote
-## breaks out of the single-quoted ${fake_home} in the getent heredoc, and a NEWLINE splits the fake
-## passwd record so cut resolves a DIFFERENT home (an attacker-planted dir). A normal TMPDIR never
-## yields any of these; an allowlist refuses them all at once rather than chase one byte at a time.
-case "${tmp}" in
-   *[!A-Za-z0-9._/-]*)
-      printf '%s\n' "FATAL: mktemp path unsafe for stub isolation (byte outside [A-Za-z0-9._/-]): ${tmp}" >&2
-      safe-rm --recursive --force -- "${tmp}" 2>/dev/null || true
-      exit 1
-      ;;
-esac
-
-## Isolate the request slot from the caller's REAL ~/.cache: the fragment derives req_dir from the
-## passwd home (getent passwd <uid> | cut -d: -f6), so stub getent on PATH to a throwaway home. The
-## test then never reads, writes, or deletes anything under the real user cache -- it owns its slot
-## outright, so the shared-slot refusal/concurrency dance (and any recursive rm of a real dir that
-## could hold unrelated user files) is gone. The stub is in effect only inside the select_* calls,
-## which all run under PATH="${tmp}:${PATH}".
+## Isolate the request slot from the caller's REAL ~/.cache. The fragment derives req_dir from the
+## passwd home (getent passwd <uid> | cut -d: -f6) and hands the request to leaprun, so stub BOTH as
+## bash FUNCTIONS below: a function shadows the external by NAME, with no PATH manipulation and no
+## hostile-TMPDIR path placed on PATH or embedded in a stub -- the test owns a throwaway slot outright
+## and never reads, writes, or deletes anything under the real user cache, nor runs the real privleap.
 fake_home="${tmp}/home"
 install -d -m 0700 -- "${fake_home}/.cache"
 req="${fake_home}/.cache/vbox-grub-set-next-boot-mode"
-cat > "${tmp}/getent" <<STUB
-#!/bin/bash
-## Answer only 'passwd <uid>'; field 6 (home) is our throwaway dir.
-printf 'testuser:x:%s:%s:Test:%s:/bin/bash\n' "\${2:-0}" "\${2:-0}" '${fake_home}'
-STUB
-chmod +x "${tmp}/getent"
+capture="${tmp}/captured"
 
 # shellcheck disable=SC2317  ## runs via the EXIT trap
 cleanup() { safe-rm --recursive --force -- "${tmp}"; }
@@ -70,21 +50,24 @@ die() { printf '%s\n' "${2:-}" >&2; exit "$1"; }
 # shellcheck source=../dm-smbios-reader-boot-tests/grub-boot-select.bsh
 source "${share_dir}/grub-boot-select.bsh"
 
-## Stub leaprun on PATH: capture the request the privleap action WOULD read (including
-## whether the optional passphrase file is present), then succeed.
-capture="${tmp}/captured"
-cat > "${tmp}/leaprun" <<STUB
-#!/bin/bash
-{ printf 'action=%s\n' "\$1"
-  printf 'disk=%s\n' "\$(cat -- '${req}/disk' 2>/dev/null)"
-  printf 'mode=%s\n' "\$(cat -- '${req}/mode' 2>/dev/null)"
-  if [ -f '${req}/passphrase' ]; then printf 'passphrase=%s\n' "\$(cat -- '${req}/passphrase')"; else printf 'passphrase=<absent>\n'; fi
-  if [ -f '${req}/format' ]; then printf 'format=%s\n' "\$(cat -- '${req}/format')"; else printf 'format=<absent>\n'; fi
-  if [ -f '${req}/allowed_backing' ]; then printf 'allowed_backing=%s\n' "\$(cat -- '${req}/allowed_backing')"; else printf 'allowed_backing=<absent>\n'; fi
-} > '${capture}'
-exit 0
-STUB
-chmod +x "${tmp}/leaprun"
+## Stub getent + leaprun as FUNCTIONS (shadow the externals in-process; inherited by the ( ) subshell
+## cases too). getent answers 'passwd <uid>' with field 6 = our throwaway home; leaprun captures the
+## request the privleap action WOULD read (incl. whether the optional passphrase is present).
+getent() { printf '%s\n' "testuser:x:${2:-0}:${2:-0}:Test:${fake_home}:/bin/bash"; }
+leaprun() {
+   local pp fmt ab
+   if [ -f "${req}/passphrase" ]; then pp="$(cat -- "${req}/passphrase")"; else pp='<absent>'; fi
+   if [ -f "${req}/format" ]; then fmt="$(cat -- "${req}/format")"; else fmt='<absent>'; fi
+   if [ -f "${req}/allowed_backing" ]; then ab="$(cat -- "${req}/allowed_backing")"; else ab='<absent>'; fi
+   printf '%s\n' \
+      "action=$1" \
+      "disk=$(cat -- "${req}/disk" 2>/dev/null)" \
+      "mode=$(cat -- "${req}/mode" 2>/dev/null)" \
+      "passphrase=${pp}" \
+      "format=${fmt}" \
+      "allowed_backing=${ab}" \
+      > "${capture}"
+}
 
 failures=0
 check() {
@@ -96,7 +79,7 @@ field() { sed -n "s/^$1=//p" "${capture}"; }
 pass_file="${tmp}/pass"
 printf '%s' 'hunter2' > "${pass_file}"
 chmod 0600 -- "${pass_file}"
-PATH="${tmp}:${PATH}" select_installed_sysmaint_offline '/home/eph/VirtualBox VMs/x/x.vdi' "${pass_file}" vdi
+select_installed_sysmaint_offline '/home/eph/VirtualBox VMs/x/x.vdi' "${pass_file}" vdi
 check "delegates to the vbox-grub-set-next-boot-mode action" "$([ "$(field action)" = 'vbox-grub-set-next-boot-mode' ] && printf '%s' true || printf '%s' false)"
 check "request disk is the caller's disk path" "$([ "$(field disk)" = '/home/eph/VirtualBox VMs/x/x.vdi' ] && printf '%s' true || printf '%s' false)"
 check "request mode is persistent-sysmaint" "$([ "$(field mode)" = 'persistent-sysmaint' ] && printf '%s' true || printf '%s' false)"
@@ -107,37 +90,37 @@ check "request files removed afterwards (no leftover passphrase)" "$([ ! -e "${r
 check "request files removed afterwards (no leftover format)" "$([ ! -e "${req}/format" ] && printf '%s' true || printf '%s' false)"
 
 ## 2. Unencrypted image (no passphrase), explicit vmdk format (a Whonix OVA disk).
-PATH="${tmp}:${PATH}" select_installed_sysmaint_offline '/home/eph/VirtualBox VMs/ws/ws.vmdk' '' vmdk
+select_installed_sysmaint_offline '/home/eph/VirtualBox VMs/ws/ws.vmdk' '' vmdk
 check "no passphrase -> passphrase file absent in the request" "$([ "$(field passphrase)" = '<absent>' ] && printf '%s' true || printf '%s' false)"
 check "format vmdk written to the request" "$([ "$(field format)" = 'vmdk' ] && printf '%s' true || printf '%s' false)"
 check "disk is the unencrypted .vmdk path" "$([ "$(field disk)" = '/home/eph/VirtualBox VMs/ws/ws.vmdk' ] && printf '%s' true || printf '%s' false)"
 
 ## 2b. The generic select_installed_mode_offline writes the GIVEN mode (the USER-reset path
 ## that stops a stale SYSMAINT one-shot leaking into a USER boot on an encrypted disk).
-PATH="${tmp}:${PATH}" select_installed_mode_offline user '/home/eph/VirtualBox VMs/x/x.vdi' "${pass_file}" vdi
+select_installed_mode_offline user '/home/eph/VirtualBox VMs/x/x.vdi' "${pass_file}" vdi
 check "generic selector writes the requested mode (user)" "$([ "$(field mode)" = 'user' ] && printf '%s' true || printf '%s' false)"
 
 ## 2c. A missing format is REFUSED (format is required; no vdi default any more).
 rc=0
-( PATH="${tmp}:${PATH}" select_installed_mode_offline user '/home/eph/VirtualBox VMs/x/x.vdi' "${pass_file}" ) >/dev/null 2>&1 || rc=$?
+( select_installed_mode_offline user '/home/eph/VirtualBox VMs/x/x.vdi' "${pass_file}" ) >/dev/null 2>&1 || rc=$?
 check "missing format refused (rc!=0, got ${rc})" "$([ "${rc}" != '0' ] && printf '%s' true || printf '%s' false)"
 
 ## 3. A stale passphrase from a prior request must NOT leak into a later one: plant a
 ## passphrase, then run WITHOUT one -> it must be cleared (passphrase absent).
 printf '%s' 'stale' > "${req}/passphrase"
-PATH="${tmp}:${PATH}" select_installed_sysmaint_offline '/home/eph/VirtualBox VMs/ws/ws.vmdk' '' vmdk
+select_installed_sysmaint_offline '/home/eph/VirtualBox VMs/ws/ws.vmdk' '' vmdk
 check "stale passphrase cleared before a no-passphrase request" "$([ "$(field passphrase)" = '<absent>' ] && printf '%s' true || printf '%s' false)"
 ## No allowed_backing arg (the vbox lane) -> the request file is absent, as before.
 check "no allowed_backing arg -> request file absent" "$([ "$(field allowed_backing)" = '<absent>' ] && printf '%s' true || printf '%s' false)"
 
 ## 4. The OPTIONAL 5th arg (allowed_backing, the dm-whonix-pair KVM overlay reset) is staged
 ## into the request for the privleap action to uid-check, and cleared afterwards.
-PATH="${tmp}:${PATH}" select_installed_sysmaint_offline '/pool/overlay.qcow2' '' qcow2 '/pool/Whonix-Gateway.qcow2'
+select_installed_sysmaint_offline '/pool/overlay.qcow2' '' qcow2 '/pool/Whonix-Gateway.qcow2'
 check "allowed_backing staged into the request" "$([ "$(field allowed_backing)" = '/pool/Whonix-Gateway.qcow2' ] && printf '%s' true || printf '%s' false)"
 check "allowed_backing request file removed afterwards" "$([ ! -e "${req}/allowed_backing" ] && printf '%s' true || printf '%s' false)"
 ## A stale allowed_backing must NOT leak into a later request that omits it.
 printf '%s' '/pool/stale.qcow2' > "${req}/allowed_backing"
-PATH="${tmp}:${PATH}" select_installed_sysmaint_offline '/home/eph/VirtualBox VMs/ws/ws.vmdk' '' vmdk
+select_installed_sysmaint_offline '/home/eph/VirtualBox VMs/ws/ws.vmdk' '' vmdk
 check "stale allowed_backing cleared before a request without one" "$([ "$(field allowed_backing)" = '<absent>' ] && printf '%s' true || printf '%s' false)"
 
 ## 4b. A req_dir left at a TIGHTER mode (0500) must not defeat the stale-request cleanup: mkdir
@@ -154,7 +137,7 @@ if [ "$(id -u)" -ne 0 ]; then
    chmod 0500 -- "${req}"
    rc=0
    ## Subshell so the old code's postcondition die (exit) is caught as a non-zero rc, not a test abort.
-   ( PATH="${tmp}:${PATH}" select_installed_sysmaint_offline '/home/eph/VirtualBox VMs/ws/ws.vmdk' '' vmdk ) >/dev/null 2>&1 || rc=$?
+   ( select_installed_sysmaint_offline '/home/eph/VirtualBox VMs/ws/ws.vmdk' '' vmdk ) >/dev/null 2>&1 || rc=$?
    chmod 0700 -- "${req}"
    check "0500 req_dir forced writable: request succeeds and the stale allowed_backing is cleared" \
       "$([ "${rc}" = '0' ] && [ "$(field allowed_backing)" = '<absent>' ] && printf '%s' true || printf '%s' false)"
@@ -173,7 +156,7 @@ printf '%s' 'SECRET' > "${victim}/passphrase"
 chmod 0555 -- "${victim}"
 ln -s "${victim}" "${req}"
 rc=0
-( PATH="${tmp}:${PATH}" select_installed_sysmaint_offline '/home/eph/x.vmdk' '' vmdk ) >/dev/null 2>&1 || rc=$?
+( select_installed_sysmaint_offline '/home/eph/x.vmdk' '' vmdk ) >/dev/null 2>&1 || rc=$?
 chmod 0755 -- "${victim}"
 safe-rm --force -- "${req}" 2>/dev/null || true
 check "symlink req_dir refused (non-zero rc)" \
