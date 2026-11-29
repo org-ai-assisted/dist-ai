@@ -43,9 +43,20 @@ export LC_ALL=C
 
 me="${0##*/}"
 VBOXMANAGE="${VBOXMANAGE:-VBoxManage}"
+## Capture any EXPLICIT env override of the guest primitives before the backend default applies,
+## so resolve_backend can flip the default to the kvm primitive under --target kvm WITHOUT
+## clobbering a test stub. The vbox default is kept as-is, so the virtualbox arm is unchanged.
+GUESTCTL_ENV="${GUESTCTL:-}"
+VBOX_EXEC_LOCAL_ENV="${VBOX_EXEC_LOCAL:-}"
 GUESTCTL="${GUESTCTL:-vbox-ctl-local}"
 TESSERACT="${TESSERACT:-tesseract}"
 VBOX_EXEC_LOCAL="${VBOX_EXEC_LOCAL:-vbox-exec-local}"
+## Backend: virtualbox (default) | kvm, selected by --target. The kvm arm drives a libvirt
+## qemu:///session domain via virsh; the guest exec/console primitives (kvm-exec-local,
+## kvm-ctl-local) share the vbox tools' exact CLI, so call sites stay backend-agnostic.
+target="${DM_WHONIX_PAIR_TARGET:-virtualbox}"
+VIRSH="${VIRSH:-virsh}"
+LIBVIRT_URI="${LIBVIRT_URI:-qemu:///session}"
 ## Delivers the fast LOCAL apt repo over the 'shared' vboxsf (functional CLI/inst lane only).
 ## Overridable so a test asserts the delegated attach with a stub.
 DM_SHARED_APT_REPO="${DM_SHARED_APT_REPO:-dm-shared-apt-repo}"
@@ -362,9 +373,41 @@ story_pair_defined() {
    )"
 }
 
-## Current VBox run-state of a VM ('running', 'poweroff', 'aborted', ...); empty if
-## showvminfo failed. Single source for the VMState parse used across the harness.
+## virsh on the per-user libvirt session (qemu:///session, the KS/Whonix KVM default).
+virsh_session() {
+   "${VIRSH}" --connect "${LIBVIRT_URI}" "$@"
+}
+
+## Bind the guest exec/console primitives once --target is known. Only --target kvm changes the
+## default (to the kvm-* tools); virtualbox keeps the vbox-* default untouched. An explicit env
+## override (a test stub, captured in *_ENV) always wins.
+resolve_backend() {
+   [ "${target}" = kvm ] || return 0
+   [ -n "${GUESTCTL_ENV}" ] || GUESTCTL='kvm-ctl-local'
+   [ -n "${VBOX_EXEC_LOCAL_ENV}" ] || VBOX_EXEC_LOCAL='kvm-exec-local'
+}
+
+## Current run-state of a VM/domain ('running', 'poweroff', 'aborted', ...); empty if the query
+## failed. Single source for the state parse across the harness. The kvm arm maps libvirt
+## domstate onto the vbox vocabulary ('shut off'->poweroff, crashed->aborted) so every caller's
+## case on poweroff|aborted|running stays backend-agnostic.
 vm_state() {
+   if [ "${target}" = kvm ]; then
+      local st
+      st="$(virsh_session domstate "$1" 2>/dev/null)" || true
+      case "${st}" in
+         'shut off')
+            printf '%s\n' poweroff
+            ;;
+         crashed)
+            printf '%s\n' aborted
+            ;;
+         *)
+            printf '%s\n' "${st}"
+            ;;
+      esac
+      return 0
+   fi
    "${VBOXMANAGE}" showvminfo "$1" --machinereadable 2>/dev/null \
       | sed -n 's/^VMState="\(.*\)"$/\1/p' || true
 }
@@ -433,10 +476,13 @@ dm_whonix_pair_base_lib="${DM_WHONIX_PAIR_BASE_LIB:-$(dirname -- "$(readlink --c
 source "${dm_whonix_pair_base_lib}" 2>/dev/null || true
 
 usage() {
-   printf '%s\n' "usage: ${me} [--gw NAME] [--ws NAME] [--mode leak|functional] [--interface gui|cli] [--local-repo kicksecure|whonix]
+   printf '%s\n' "usage: ${me} [--gw NAME] [--ws NAME] [--target virtualbox|kvm] [--mode leak|functional] [--interface gui|cli] [--local-repo kicksecure|whonix]
 
 --gw   Whonix Gateway VM name (default: ${gw})
 --ws   Whonix Workstation VM name (default: ${ws})
+--target virtualbox (default) | kvm: which hypervisor to drive. kvm uses a libvirt qemu:///session
+       domain (the KS/Whonix KVM default) with a QEMU filter-dump leak oracle on the Gateway's
+       external NIC. (kvm: boot backends in progress; virtualbox is the full lane.)
 --mode leak (default): boot both, run the anon-leak-test battery in the Workstation
        (sysmaint), assert it egresses ONLY through the Gateway's Tor.
        functional: boot both, gate on Tor bootstrap, then run the numbered release-check
@@ -468,6 +514,18 @@ parse_args() {
          --ws)
             [ "$#" -ge 2 ] || die "${SETUP_RC}" "--ws needs a value"
             ws="$2"
+            shift 2
+            ;;
+         --target)
+            [ "$#" -ge 2 ] || die "${SETUP_RC}" "--target needs a value"
+            case "$2" in
+               virtualbox|kvm)
+                  target="$2"
+                  ;;
+               *)
+                  die "${SETUP_RC}" "--target must be virtualbox|kvm, got '$2'"
+                  ;;
+            esac
             shift 2
             ;;
          --mode)
@@ -1794,6 +1852,14 @@ lock_ttl_default() {
 
 main() {
    parse_args "$@"
+   resolve_backend
+   ## The kvm BOOT backends (libvirt domain define, the filter-dump leak oracle, live-mode reset,
+   ## offline grubenv role-select) are not yet ported -- fail fast and clearly rather than half-run.
+   ## The plumbing (seams, state, teardown) + the filter-dump oracle design are validated; boot is
+   ## the next increment. The virtualbox arm is unaffected.
+   if [ "${target}" = kvm ]; then
+      die "${SETUP_RC}" "${me}: --target kvm is under construction: the leak/functional boot backends are not yet ported; use --target virtualbox"
+   fi
    ## --local-repo is the CLI/inst lane's fast local-upgrade seam: repo-add-local needs root, and
    ## only the split-free CLI edition's boot `user` can obtain it (the GUI lxqt lane's user cannot
    ## -- user-sysmaint-split -- and its check 3 runs in a sysmaint session). Reject any other
