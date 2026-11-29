@@ -30,8 +30,22 @@ VBOXMANAGE="${VBOXMANAGE:-VBoxManage}"
 ## Standalone firmware-apply tool (the single source for the modifyvm --firmware + NVRAM enroll
 ## sequence), shared with dm-release-test. Overridable for the unit test.
 DM_VBOX_FIRMWARE="${DM_VBOX_FIRMWARE:-dm-vbox-firmware}"
+## Capture any EXPLICIT env override of the guest primitives BEFORE the backend default applies,
+## so resolve_backend can flip the default to the kvm primitive under --target kvm WITHOUT
+## clobbering a test stub. The vbox default is kept as-is, so the virtualbox arm is unchanged.
+GUESTCTL_ENV="${GUESTCTL:-}"
+VBOX_EXEC_LOCAL_ENV="${VBOX_EXEC_LOCAL:-}"
 GUESTCTL="${GUESTCTL:-vbox-ctl-local}"
 TESSERACT="${TESSERACT:-tesseract}"
+## Host-side guest exec (push/pull/run), vbox default; resolve_backend flips it to kvm-exec-local
+## under --target kvm. A top-level seam so the kvm binding reaches every call site.
+VBOX_EXEC_LOCAL="${VBOX_EXEC_LOCAL:-vbox-exec-local}"
+## Backend: virtualbox (default) | kvm, selected by --target. The kvm arm drives a libvirt
+## qemu:///session domain via virsh; the guest exec/console primitives (kvm-exec-local,
+## kvm-ctl-local) share the vbox tools' exact CLI, so call sites stay backend-agnostic.
+target="${DM_CALAMARES_INSTALL_TARGET:-virtualbox}"
+VIRSH="${VIRSH:-virsh}"
+LIBVIRT_URI="${LIBVIRT_URI:-qemu:///session}"
 PASS_RC=0
 FAIL_RC=5
 SETUP_RC=2
@@ -140,6 +154,20 @@ die() {
    die_reason="${2}"
    printf '%s\n' "${me}: ERROR: ${2}" >&2
    exit "$1"
+}
+
+## virsh on the per-user libvirt session (qemu:///session, the KS/Whonix KVM default).
+virsh_session() {
+   "${VIRSH}" --connect "${LIBVIRT_URI}" "$@"
+}
+
+## Bind the guest exec/console primitives once --target is known. Only --target kvm changes the
+## default (to the kvm-* tools); virtualbox keeps the vbox-* default untouched. An explicit env
+## override (a test stub, captured in *_ENV) always wins.
+resolve_backend() {
+   [ "${target}" = kvm ] || return 0
+   [ -n "${GUESTCTL_ENV}" ] || GUESTCTL='kvm-ctl-local'
+   [ -n "${VBOX_EXEC_LOCAL_ENV}" ] || VBOX_EXEC_LOCAL='kvm-exec-local'
 }
 
 ## Indices of VM $1's configured NICs (nicN not "none"), one per line. The NIC count
@@ -1045,10 +1073,13 @@ story_vbox_manager() {
 
 usage() {
    printf '%s\n' "usage: ${me} --vm NAME --iso PATH --passphrase-file PATH [--disk PATH]
-       [--firmware bios|efi|efi-secureboot] [--reinstall] [--mok-enroll]
+       [--target virtualbox|kvm] [--firmware bios|efi|efi-secureboot] [--reinstall] [--mok-enroll]
 
 --passphrase-file  0600 file holding the LUKS passphrase (read via the shell, never
                    passed on argv -- keeps it out of /proc/PID/cmdline; CWE-214).
+--target     virtualbox (default) | kvm: which hypervisor to drive. kvm uses a libvirt
+             qemu:///session domain (the KS/Whonix KVM default), driven via kvm-ctl-local /
+             kvm-exec-local. (kvm: boot/install backends in progress; virtualbox is the full lane.)
 --firmware   VM boot firmware (default efi; efi-secureboot enrolls PK+MS keys).
 --reinstall  reuse the existing VM + disk (do not recreate) and install OVER it,
              switching to --firmware -- the R7 chain (BIOS install, then
@@ -1205,7 +1236,7 @@ gui_freeze_guest_clock() {
    ## In-guest dest under /var/tmp (the repo's in-guest transient-file convention, cf. the
    ## dmcheck-*.out files and GC_GUI_LAUNCH_LOG) -- NOT a host temp, so ${TMP} does not apply.
    local awk_dest="${DM_GUEST_FREEZE_AWK_DEST:-/var/tmp/dm-freeze-worldclock.awk}"
-   if ! "${VBOX_EXEC_LOCAL:-vbox-exec-local}" "${vm}" push --role "${account}" -- \
+   if ! "${VBOX_EXEC_LOCAL}" "${vm}" push --role "${account}" -- \
          "${freeze_worldclock_awk}" "${awk_dest}"; then
       printf '%s\n' "${me}: WARNING: guest clock freeze: awk push to '${account}' failed; guest frames not frozen" >&2
       return 0
@@ -1630,6 +1661,18 @@ parse_args() {
             coreboot_rom="$2"
             shift 2
             ;;
+         --target)
+            [ "$#" -ge 2 ] || die "${SETUP_RC}" "--target needs a value"
+            case "$2" in
+               virtualbox|kvm)
+                  target="$2"
+                  ;;
+               *)
+                  die "${SETUP_RC}" "--target must be virtualbox|kvm, got '$2'"
+                  ;;
+            esac
+            shift 2
+            ;;
          --reinstall)
             reinstall="true"
             shift
@@ -1960,6 +2003,15 @@ cb_drain_stop() {
 
 main() {
    parse_args "$@"
+   resolve_backend
+   ## The kvm BOOT/INSTALL backends (libvirt domain define, qcow2 disk + ISO attach, OVMF/SecureBoot
+   ## varstore, virsh start + screenshot GUI-drive, offline teardown) are not yet ported -- fail
+   ## fast and clearly rather than half-run. The plumbing (seams, resolve_backend, virsh_session) is
+   ## validated; the backends are the next increments. Gate BEFORE the dm-vm-lock re-exec so a kvm
+   ## run never even takes a VM lock. The virtualbox arm is unaffected.
+   if [ "${target}" = kvm ]; then
+      die "${SETUP_RC}" "${me}: --target kvm is under construction: the KVM boot/install backends are not yet ported; use --target virtualbox"
+   fi
    ## Self-lock AFTER parse_args, so --help (which exits in parse_args) never takes a VM lock.
    ## A VBox install test is 'work'-class VM work on the shared OVH server -- it may run
    ## alongside other work but is mutually exclusive with a leak test. Re-exec under
@@ -2055,7 +2107,7 @@ main() {
       printf '%s\n' "${me}: pre-install push: '${push_local}' -> guest '${push_dest}'"
       ## '--' so a LOCAL/GUEST that looks like an option (e.g. '--help') is a path,
       ## not a flag argparse would consume + exit 0 on (leaving the copy undone).
-      "${VBOX_EXEC_LOCAL:-vbox-exec-local}" "${vm}" push --role "${live_account}" -- "${push_local}" "${push_dest}" \
+      "${VBOX_EXEC_LOCAL}" "${vm}" push --role "${live_account}" -- "${push_local}" "${push_dest}" \
          || die "${FAIL_RC}" "pre-install push failed: '${push_spec}'"
    done
    for cmd_snippet in "${pre_install_cmd[@]}"; do
