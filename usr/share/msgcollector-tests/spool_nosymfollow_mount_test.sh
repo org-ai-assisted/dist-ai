@@ -12,14 +12,24 @@
 ## (/run/user/<uid>/msgcollector), so the kernel refuses to follow ANY symlink on
 ## it (ELOOP), for every process, on read AND write.
 ##
+## The helper itself runs as ROOT over a user-writable parent (/run/user/<uid>),
+## so a same-uid process can pre-plant a symlink AT the spool path to steer root's
+## mkdir/mount at an arbitrary target (local privilege escalation). This also
+## regression-tests that the helper REFUSES such a symlink and never touches its
+## target.
+##
 ## Runs the REAL mount helper (usr/libexec/msgcollector/msgcollector-spool-mount)
 ## inside a rootless user+mount namespace (unshare --map-root-user --mount), so no
 ## real root is needed. Asserts: (1) the helper mounts the spool with nosymfollow;
 ## (2) a symlink planted in the real spool is NOT followed on read; (3) the bare
 ## nosymfollow mechanism refuses a symlink read AND write, while a PLAIN tmpfs
 ## DOES follow it (canary -- proves nosymfollow is what blocks, not a broken test);
-## (4) the helper rejects a non-numeric uid and no-ops on a missing runtime dir.
-## Canaried: dropping 'nosymfollow' from the helper's mount flips assertions 1-2.
+## (4) the helper rejects a non-numeric uid and no-ops on a missing runtime dir;
+## (5) LPE: a pre-planted spool symlink to a victim dir is REFUSED and the victim
+## is left untouched (mode/owner unchanged, nothing mounted on it); (6) a spool
+## symlink to an existing mountpoint is REFUSED (no findmnt-resolve bypass).
+## Canaried: dropping 'nosymfollow' flips 1-2; dropping the mkdir-fail-on-exist /
+## symlink-refusal guard flips 5-6 (the helper then chmods/mounts the victim).
 ##
 ## Needs user+mount namespaces; where unavailable the core lane skips (the
 ## sandbox/e2e lane has them).
@@ -137,6 +147,42 @@ if cat -- "${spool}/evil_titlex" >/dev/null 2>&1; then
 else
   ipass "a symlink in the real spool was refused on read"
 fi
+
+## -- LPE vectors: the helper runs as root over a user-writable parent, so a
+## pre-planted spool symlink must be REFUSED, never followed. --
+reset_spool() {
+  umount -- "${spool}" 2>/dev/null || true
+  rm --force -- "${spool}" 2>/dev/null || true
+  rmdir -- "${spool}" 2>/dev/null || true
+}
+
+## Case: spool is a symlink to a victim dir -> refuse, victim untouched.
+reset_spool
+victim="$(mktemp --directory)"
+chmod 0755 -- "${victim}"
+victim_mode="$(stat --format='%a' -- "${victim}")"
+victim_uid="$(stat --format='%u' -- "${victim}")"
+ln --symbolic -- "${victim}" "${spool}"
+if "${helper}" "${testuid}" >/dev/null 2>&1; then
+  ifail "helper did NOT refuse a pre-planted spool symlink (LPE vector)"
+elif [ "$(stat --format='%a' -- "${victim}")" != "${victim_mode}" ] \
+  || [ "$(stat --format='%u' -- "${victim}")" != "${victim_uid}" ] \
+  || [ -n "$(findmnt --noheadings --output TARGET -- "${victim}" 2>/dev/null || true)" ]; then
+  ifail "helper refused but the symlink target (victim) was modified or mounted"
+else
+  ipass "helper refused a pre-planted spool symlink; victim untouched"
+fi
+
+## Case: spool is a symlink to an existing mountpoint -> refuse (findmnt resolves
+## a symlink, so a naive 'already mounted' check would silently skip).
+reset_spool
+ln --symbolic -- / "${spool}"
+if "${helper}" "${testuid}" >/dev/null 2>&1; then
+  ifail "helper exit-0 on a symlink-to-mountpoint spool (findmnt-resolve bypass)"
+else
+  ipass "helper refused a symlink-to-mountpoint spool (no findmnt bypass)"
+fi
+reset_spool
 
 ## -- Helper input validation --
 if "${helper}" "not-a-uid" >/dev/null 2>&1; then
