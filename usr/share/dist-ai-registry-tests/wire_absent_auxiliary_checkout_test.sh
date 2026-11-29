@@ -68,7 +68,9 @@ wire_env=()
 wire_args=()
 
 work="$(mktemp --directory)"
-cleanup() { safe-rm --recursive --force -- "${work}"; }
+## '|| true': an EXIT-trap safe-rm that 127s (absent on a bare runner) must not overwrite a
+## green result with the trap's exit status -- matches the orchestrator's own cleanup + siblings.
+cleanup() { safe-rm --recursive --force -- "${work}" || true; }
 trap cleanup EXIT
 
 pass=0
