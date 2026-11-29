@@ -48,8 +48,16 @@ if [ ! -r "${hook}" ]; then
 fi
 hook_effective="$( grep -vE '^#!|^[[:space:]]*(#|$|set[[:space:]]|shopt[[:space:]]|export[[:space:]])' -- "${hook}" || true )"
 hook_effective_count="$( printf '%s\n' "${hook_effective}" | grep -c '[^[:space:]]' || true )"
-if [ "${hook_effective_count}" -ne 1 ] \
-   || [[ "${hook_effective}" != *persistence-boot-sync* ]]; then
+## The sole effective line must INVOKE persistence-boot-sync as its command, not merely
+## CONTAIN the name: a trailing comment ('exit 1 # persistence-boot-sync') must NOT pass. Drop
+## a trailing comment, leading whitespace and an optional 'exec ' prefix, then reduce to the
+## command word (args and any leading path stripped) and require it to be persistence-boot-sync.
+hook_cmd="${hook_effective%%[[:space:]]#*}"
+hook_cmd="${hook_cmd#"${hook_cmd%%[![:space:]]*}"}"
+hook_cmd="${hook_cmd#exec }"
+hook_cmd="${hook_cmd%%[[:space:]]*}"
+hook_cmd="${hook_cmd##*/}"
+if [ "${hook_effective_count}" -ne 1 ] || [ "${hook_cmd}" != 'persistence-boot-sync' ]; then
    printf '%s\n' "FATAL: hook '${hook}' is not a thin delegate to persistence-boot-sync" >&2
    exit 1
 fi

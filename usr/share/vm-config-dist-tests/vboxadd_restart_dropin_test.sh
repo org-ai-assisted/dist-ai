@@ -60,12 +60,14 @@ assert() {
 }
 
 ## The reliability directive must be present; RED if reverted to the short default or typo'd.
+## systemd accepts whitespace around '=' (TimeoutSec = 20min), so tolerate it here and in the
+## count below -- a spaced form must not slip past either check.
 assert "drop-in extends TimeoutSec past the GA 5min default (TimeoutSec=20min)" \
-   --quiet --extended-regexp '^[[:space:]]*TimeoutSec=20min[[:space:]]*$'
+   --quiet --extended-regexp '^[[:space:]]*TimeoutSec[[:space:]]*=[[:space:]]*20min[[:space:]]*$'
 
 ## systemd takes the LAST TimeoutSec=, so a second (shorter) assignment would silently
 ## defeat the extension; this drop-in must carry exactly one TimeoutSec= line.
-timeoutsec_count="$(grep --count --extended-regexp '^[[:space:]]*TimeoutSec=' -- "${subject}" || true)"
+timeoutsec_count="$(grep --count --extended-regexp '^[[:space:]]*TimeoutSec[[:space:]]*=' -- "${subject}" || true)"
 if [ "${timeoutsec_count}" = "1" ]; then
    printf '%s\n' "PASS: exactly one TimeoutSec= line (no conflicting override)"
    pass_count=$(( pass_count + 1 ))
