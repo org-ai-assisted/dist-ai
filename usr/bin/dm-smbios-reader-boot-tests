@@ -45,24 +45,10 @@ else
    tests_dir='/usr/share/dm-smbios-reader-boot-tests'
 fi
 
-## Image-free regression tests first, so they run on every invocation including
-## the SKIP paths below -- a test that only runs on a build host with a fresh
-## image to hand is a test that effectively never runs. A failure here is a real
-## FAIL, not a SKIP.
-##
-## python3-pytest is a hard dependency of this package, so an absent pytest is a
-## broken install, not a reason to run nothing and still report green. Run it
-## through `python3 -m` (the dist-ai convention) so a missing /usr/bin/pytest
-## entry point cannot silence the module that IS installed.
-## style-ok: allow-python-interpreter -- python3 -c dep probe
-if ! python3 -c 'import pytest' 2>/dev/null; then
-   printf '%s\n' "dm-smbios-reader-boot-tests: python3-pytest is missing; the image-free regression tests cannot run. FAIL." >&2
-   exit 1
-fi
-## Run every test_*.py in tests_dir (dm-smbios-reader-image-test AND dm-smbios-reader-vbox, plus any future
-## peer) so a new image-free suite is picked up by placement alone -- no
-## per-file list to keep in sync here.
-python3 -m pytest -q "${tests_dir}"/test_*.py
+## The image-free pytests under "${tests_dir}"/test_*.py are NOT run here: they
+## gate the default CI (--core) lane via their own runner, dm-smbios-reader-unit-tests,
+## so they run on every push instead of only behind this image-boot suite's
+## exit-77 SKIP. This runner owns ONLY the image-boot E2E below.
 
 ## SKIP when no image is supplied: this suite only runs on a build host that has
 ## a freshly built image to hand, never in the generic trixie-slim CI container.

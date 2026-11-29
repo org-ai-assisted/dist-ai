@@ -1,0 +1,52 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## Image-free regression suite for the dm-smbios-reader boot harness: runs every
+## test_*.py under usr/share/dm-smbios-reader-boot-tests (dm-smbios-reader-image-test,
+## dm-smbios-reader-qemu, dm-smbios-reader-vbox, serialdrive, image_test_gc, kvm-ctl-local, ...)
+## with NO VM, root or network. This is the --core (default CI lane) sibling of the
+## integration runner dm-smbios-reader-boot-tests: the integration runner needs a built
+## image and SKIPs (exit 77) without one, so it only runs under --integration/--all and
+## never gates a PR. These pytests DO gate a PR, so they live here, in their own core
+## suite, run on every push -- never behind an exit 77.
+##
+## Exit codes (dist-ai-tests-all contract):
+##   0     PASS (every test_*.py passed)
+##   else  FAIL (a pytest failed, or pytest is missing). NEVER 77: this suite has
+##         no optional target to skip, it gates the core lane unconditionally.
+
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
+
+if [ -d "${script_dir}/../share/dm-smbios-reader-boot-tests" ]; then
+  tests_dir="${script_dir}/../share/dm-smbios-reader-boot-tests"
+else
+  tests_dir='/usr/share/dm-smbios-reader-boot-tests'
+fi
+
+## python3-pytest is a hard dependency of this package, so an absent pytest is a
+## broken install, not a reason to run nothing and still report green. Run it
+## through `python3 -m` (the dist-ai convention) so a missing /usr/bin/pytest
+## entry point cannot silence the module that IS installed.
+## style-ok: allow-python-interpreter -- python3 -c dep probe
+if ! python3 -c 'import pytest' 2>/dev/null; then
+  printf '%s\n' "dm-smbios-reader-unit-tests: python3-pytest is missing; the image-free regression tests cannot run. FAIL." >&2
+  exit 1
+fi
+
+## Run every test_*.py in tests_dir so a new image-free suite is picked up by
+## placement alone -- no per-file list to keep in sync here. This is the final
+## command, so the runner's exit code IS pytest's: 0 on pass, non-zero on fail
+## (errexit propagates it), and no path to exit 77.
+python3 -m pytest -q "${tests_dir}"/test_*.py

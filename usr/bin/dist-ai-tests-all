@@ -114,6 +114,7 @@ core_suites=(
    dm-gitlink-bump-tests
    github-api-tests
    dm-smbios-reader-boot-test-tests
+   dm-smbios-reader-unit-tests
    dm-upgrade-regression-tests
    dm-ci-job-watch-tests
    dist-ai-userns-lane-tests
@@ -1061,6 +1062,12 @@ wire() {
          wire_env=()
          wire_args=()
          ;;
+      dm-smbios-reader-unit)
+         ## Self-contained: runs the image-free pytests under
+         ## usr/share/dm-smbios-reader-boot-tests; no checkout, VM, root or network.
+         wire_env=()
+         wire_args=()
+         ;;
       dm-upgrade-regression)
          ## Self-contained no-VM unit tests: drive the real dm-upgrade-regression
          ## and its shared libs from this dist-ai checkout with a capturing
@@ -1355,7 +1362,7 @@ suite_component() {
       developer-meta-files|github-org-tools|dm-virtualbox-wiki-links)
          printf '%s' 'developer-meta-files'
          ;;
-      dm-smbios-reader-boot-test|dm-help-steps|dm-upload-images|dm-package-depends|dm-approx-curlrc|dm-reprepro-tracking|dm-reproducible-build|dm-grub-smbios|dm-grub-theme|dm-iso-grub-menu|dm-iso-grub-menu-lint|dm-grub-menu-render|dm-smbios-reader-boot|dm-upgrade-regression|dm-whonix-pair)
+      dm-smbios-reader-boot-test|dm-help-steps|dm-upload-images|dm-package-depends|dm-approx-curlrc|dm-reprepro-tracking|dm-reproducible-build|dm-grub-smbios|dm-grub-theme|dm-iso-grub-menu|dm-iso-grub-menu-lint|dm-grub-menu-render|dm-smbios-reader-boot|dm-smbios-reader-unit|dm-upgrade-regression|dm-whonix-pair)
          printf '%s' 'derivative-maker'
          ;;
       dist-installer-cli)
