@@ -97,6 +97,13 @@ def dispvm_script() -> str:
                     "/usr/libexec/tb-updater/dispvm", "dispvm")
 
 
+def setpriv_tb_updater_script() -> str:
+    """Absolute path of the privilege-drop wrapper under test."""
+    return _resolve("usr/libexec/tb-updater/setpriv-tb-updater",
+                    "/usr/libexec/tb-updater/setpriv-tb-updater",
+                    "setpriv-tb-updater")
+
+
 def remount_exec_lib() -> str:
     """Absolute path of the shared exec-remount helper library under test."""
     return _resolve("usr/libexec/tb-updater/tb-remount-exec.bsh",
