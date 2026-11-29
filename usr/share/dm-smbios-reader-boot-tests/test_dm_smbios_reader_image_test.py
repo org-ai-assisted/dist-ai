@@ -480,6 +480,22 @@ class _FakeChild:
         ## check 5 CLI-login ('id -un' identity assertion); 0 = login yields the user.
         self.cli_login_rc = cli_login_rc
         self.buf = ""
+        self._pending = ""
+
+    def send(self, data):
+        ## serialdrive drives this child directly by send()ing whole lines terminated with
+        ## CR (an interactive zsh zle accepts only CR as accept-line). Frame on CR or LF (or
+        ## CRLF) -- a real tty line discipline accepts either -- then dispatch each framed
+        ## line to the per-line responder. A send-less / \n-only fake would miss the
+        ## CR-terminated command and the shell would "never come up".
+        self._pending += data
+        while True:
+            sep = re.search(r"\r\n|\r|\n", self._pending)
+            if sep is None:
+                break
+            line = self._pending[:sep.start()]
+            self._pending = self._pending[sep.end():]
+            self.sendline(line)
 
     def sendline(self, line):
         if "DM<>" in line and "printf" in line:
@@ -1030,8 +1046,16 @@ def test_fdspawn_over_unix_socket_drives_run_checks():
                 if not data:
                     break
                 buf += data
-                while b"\n" in buf:
-                    line, buf = buf.split(b"\n", 1)
+                ## Frame on CR or LF (or CRLF) as a single terminator, mirroring a real tty
+                ## line discipline: serialdrive submits CR (an interactive zsh zle accepts
+                ## only CR as accept-line), so a \n-only split would never see a command and
+                ## the root shell would "never come up". Tolerating either terminator keeps
+                ## this fake correct whichever serialdrive sends.
+                while True:
+                    sep = re.search(b"\r\n|\r|\n", buf)
+                    if sep is None:
+                        break
+                    line, buf = buf[:sep.start()], buf[sep.end():]
                     fake.sendline(line.decode("utf-8", "replace"))
                     if fake.buf:
                         guest.sendall(fake.buf.encode("utf-8"))
