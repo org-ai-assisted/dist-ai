@@ -159,7 +159,7 @@ usage() {
        ${me} guest-cache-path
 
 Populate the repo first with: derivative-maker --skip-published-packages ...
-Share host path: ${repo_parent}   (shared read-only as '${share_name}' -> ${guest_mount})
+Share host path: ${repo_parent}   (shared as '${share_name}' -> ${guest_mount}; read-only on virtualbox, read-write on kvm)
 Repo per derivative: ${repo_parent}/aptrepo_local/<derivative>  (codename ${codename})"
 }
 
