@@ -191,18 +191,20 @@ check "symlink target left untouched (victim passphrase intact)" \
 ## Canary-RED without the allowlist guard (the external disk file is clobbered; no exit 1 there).
 if [ -z "${GUARD_CANARY_CHILD:-}" ]; then
    canary_base="$(mktemp --directory)"
-   ## cut -d: -f6 truncates the stub home to ${canary_base} (itself colon-free), so a guardless child
-   ## would create + safe-rm request files under ${canary_base}/.cache -- plant a victim disk there.
-   install -d -m 0700 -- "${canary_base}/.cache/vbox-grub-set-next-boot-mode"
-   printf '%s' 'KEEP' > "${canary_base}/.cache/vbox-grub-set-next-boot-mode/disk"
-   install -d -m 0700 -- "${canary_base}:x"
+   ## Everything stays INSIDE ${canary_base} (private, 0700) -- never a sibling outside it, which a
+   ## concurrent process could pre-create as a symlink for install -d to follow. The child's colon
+   ## TMPDIR is ${canary_base}/d:x; cut -d: -f6 truncates the stub home to ${canary_base}/d (colon-free
+   ## prefix), so a guardless child would create + safe-rm request files under ${canary_base}/d/.cache
+   ## -- plant a victim disk there. Both dirs are children of the private base.
+   install -d -m 0700 -- "${canary_base}/d/.cache/vbox-grub-set-next-boot-mode" "${canary_base}/d:x"
+   printf '%s' 'KEEP' > "${canary_base}/d/.cache/vbox-grub-set-next-boot-mode/disk"
    crc=0
-   GUARD_CANARY_CHILD=1 TMPDIR="${canary_base}:x" bash "${BASH_SOURCE[0]}" >/dev/null 2>&1 || crc=$?
+   GUARD_CANARY_CHILD=1 TMPDIR="${canary_base}/d:x" bash "${BASH_SOURCE[0]}" >/dev/null 2>&1 || crc=$?
    check "colon-TMPDIR fails closed at the passwd-stub guard (exit 1, got ${crc})" \
       "$([ "${crc}" = '1' ] && printf '%s' true || printf '%s' false)"
-   check "colon-TMPDIR leaves the external (truncated-home) file intact" \
-      "$([ -f "${canary_base}/.cache/vbox-grub-set-next-boot-mode/disk" ] && printf '%s' true || printf '%s' false)"
-   safe-rm --recursive --force -- "${canary_base}" "${canary_base}:x" 2>/dev/null || true
+   check "colon-TMPDIR leaves the truncated-home file intact" \
+      "$([ -f "${canary_base}/d/.cache/vbox-grub-set-next-boot-mode/disk" ] && printf '%s' true || printf '%s' false)"
+   safe-rm --recursive --force -- "${canary_base}" 2>/dev/null || true
 fi
 
 if [ "${failures}" -ne 0 ]; then
