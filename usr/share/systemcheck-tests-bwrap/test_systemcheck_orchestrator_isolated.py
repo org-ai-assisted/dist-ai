@@ -28,7 +28,7 @@ strings.bsh is sourced for is_whole_number.
 import re
 import unittest
 
-from systemcheck_testlib import source_orchestrator
+from systemcheck_testlib import source_orchestrator, systemcheck_orchestrator
 
 
 ## Detect a check_* fragment invoked DIRECTLY (in command position), i.e. NOT routed
@@ -235,6 +235,38 @@ class TestDirectCheckScan(unittest.TestCase):
                          ['check_network'])
         self.assertEqual(direct_check_calls('    if command check_hidden; then'),
                          ['check_hidden'])
+
+
+class TestNounsetGlobalRegistry(OrchestratorTestBase):
+    """systemcheck_main baselines its shared diagnostic + optional-env globals
+    before any check runs, so an unset read in a dump/error path (or an optional
+    env override absent on a normal run) renders empty instead of aborting the
+    whole run under nounset. Root fix over per-site ${var-} guards."""
+
+    ## Globals the error/status DUMP paths (tor-bootstrap ERR handler, anondate
+    ## blocks) and optional-env reads depend on, which a check -- or a sourced
+    ## helper -- reads while possibly unset. Each MUST keep a `[ -v <var> ]`
+    ## baseline in systemcheck_main; dropping one reintroduces the 'unbound
+    ## variable' abort a confined-minimal-env run surfaces.
+    _BASELINED = (
+        'anondate_issue', 'anondate_recommendation',
+        'anondate_debugging_information', 'tor_bootstrap_percent',
+        'tor_circuit_established', 'tor_circuit_established_word',
+        'tor_bootstrap_timeout_type', 'tor_bootstrap_status',
+        'check_socks_port_open_test', 'systemcheck_tor_bootstrap_waited_seconds',
+        'systemcheck_tor_bootstrap_wait_max', 'time_synchronization_status_word',
+        'time_synchronization_msg', 'whonix_firewall_status_word',
+        'whonix_firewall_status_notification', 'PROGRESS_MAIN',
+        'CURL_TPO_PIN_CERT', 'NO_EXIT_ON_IP_FORWARDING_DETECTION', 'NOT_USING_TOR',
+    )
+
+    def test_registry_baselines_each_global(self) -> None:
+        with open(systemcheck_orchestrator(), encoding='utf-8') as handle:
+            body = handle.read()
+        for var in self._BASELINED:
+            self.assertRegex(
+                body, r'\[ -v %s \][^\n]*\|\|' % re.escape(var),
+                f'{var} lost its nounset baseline in systemcheck_main')
 
 
 if __name__ == '__main__':
