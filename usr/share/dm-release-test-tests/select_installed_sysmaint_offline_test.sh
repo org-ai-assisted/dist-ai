@@ -29,13 +29,15 @@ share_dir="${script_dir}/../dm-smbios-reader-boot-tests"
 
 tmp="$(mktemp --directory)"
 
-## Fail CLOSED if mktemp handed back a path that would break the PATH-based stubbing below: a ':'
-## splits ${tmp} out of PATH (the REAL getent/leaprun would then run -- touching the real ~/.cache
-## and the real privleap action), and a "'" breaks out of the single-quoted ${fake_home} in the
-## getent heredoc. A normal TMPDIR never yields either; refuse rather than silently lose isolation.
+## Fail CLOSED unless ${tmp} is a plain path (only [A-Za-z0-9._/-]). ANY other byte means mktemp/TMPDIR
+## is pathological and the stub isolation below cannot be trusted: a ':' splits ${tmp} out of PATH (the
+## REAL getent/leaprun then run, touching the real ~/.cache and the real privleap action), a quote
+## breaks out of the single-quoted ${fake_home} in the getent heredoc, and a NEWLINE splits the fake
+## passwd record so cut resolves a DIFFERENT home (an attacker-planted dir). A normal TMPDIR never
+## yields any of these; an allowlist refuses them all at once rather than chase one byte at a time.
 case "${tmp}" in
-   *[:\']*)
-      printf '%s\n' "FATAL: mktemp path unsafe for stub isolation (contains ':' or a quote): ${tmp}" >&2
+   *[!A-Za-z0-9._/-]*)
+      printf '%s\n' "FATAL: mktemp path unsafe for stub isolation (byte outside [A-Za-z0-9._/-]): ${tmp}" >&2
       safe-rm --recursive --force -- "${tmp}" 2>/dev/null || true
       exit 1
       ;;
