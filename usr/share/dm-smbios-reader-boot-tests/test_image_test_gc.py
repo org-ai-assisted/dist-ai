@@ -247,11 +247,16 @@ def test_target_kvm_never_removes_shared_storage(env):
     assert '--remove-all-storage' not in env['virsh_marker'].read_text()
     images_dir = _kvm_images_dir(env)
     removals = [ln for ln in env['marker'].read_text().splitlines() if ln.strip()]
-    ## the kvm arm issues exactly ONE removal, of the private images dir; each line's
-    ## target is its last token (`rm --recursive --force -- <images_dir>`).
+    ## the kvm arm issues exactly ONE removal, of exactly ONE operand -- the private
+    ## images dir (`rm --recursive --force -- <images_dir>`). Check EVERY operand after
+    ## the '--' terminator, not just the last token: `rm` deletes ALL its operands, so a
+    ## shared base as an EARLIER operand on the same line (`-- /pool/base <images_dir>`)
+    ## is still wiped while the last token stays the images dir.
     assert removals, 'no removal was recorded'
     for ln in removals:
-        assert ln.split()[-1] == images_dir, ('removal target is not the images dir', ln, removals)
+        toks = ln.split()
+        operands = toks[toks.index('--') + 1:] if '--' in toks else toks
+        assert operands == [images_dir], ('removal operands are not solely the images dir', operands, removals)
     assert 'VirtualBox' not in env['marker'].read_text()
 
 
