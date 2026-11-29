@@ -12,7 +12,8 @@
 ## domain fails to start ("cannot limit core file size ... Operation not permitted").
 ## user-setup pins it by writing ~/.config/libvirt/qemu.conf (max_core = 0,
 ## dump_guest_core = 0) BEFORE its first virsh call, so the session daemon reads it
-## on socket-activation -- no restart. This asserts that config is written.
+## on socket-activation -- no restart. This asserts those keys are written AND that
+## a pre-existing operator-authored directive is MERGED (preserved), not clobbered.
 ##
 ## virsh/virt-xml are stubbed; nothing touches a real VM or libvirt stack, and it
 ## runs as any user on any host.
@@ -66,6 +67,12 @@ sandbox_home="${work_dir}/home"
 shared_dir="${work_dir}/shared"
 mkdir --parents -- "${stubs}" "${sandbox_home}" "${shared_dir}"
 
+## Pre-seed an operator-authored qemu.conf directive: the write must MERGE the two
+## keys in, not overwrite the whole file.
+seeded_libvirt_dir="${sandbox_home}/.config/libvirt"
+mkdir --parents -- "${seeded_libvirt_dir}"
+printf '%s\n' 'security_driver = "none"' > "${seeded_libvirt_dir}/qemu.conf"
+
 ## Minimal virsh stub: 'capabilities' reports KVM (so no kvm->qemu rewrite runs),
 ## 'dominfo' reports the domain present (so define is skipped), 'dumpxml' reports the
 ## shared filesystem already attached (so virt-xml is skipped). The config write
@@ -115,6 +122,10 @@ else
    fi
    if ! grep --line-regexp --fixed-strings "dump_guest_core = 0" -- "${qemu_conf}" >/dev/null 2>&1; then
       printf '%s\n' "FAIL: qemu.conf lacks 'dump_guest_core = 0'." >&2
+      failures=$(( failures + 1 ))
+   fi
+   if ! grep --line-regexp --fixed-strings 'security_driver = "none"' -- "${qemu_conf}" >/dev/null 2>&1; then
+      printf '%s\n' "FAIL: pre-existing qemu.conf directive was clobbered; the write did not merge." >&2
       failures=$(( failures + 1 ))
    fi
 fi
