@@ -165,9 +165,23 @@ virsh_session() {
 ## default (to the kvm-* tools); virtualbox keeps the vbox-* default untouched. An explicit env
 ## override (a test stub, captured in *_ENV) always wins.
 resolve_backend() {
-   [ "${target}" = kvm ] || return 0
-   [ -n "${GUESTCTL_ENV}" ] || GUESTCTL='kvm-ctl-local'
-   [ -n "${VBOX_EXEC_LOCAL_ENV}" ] || VBOX_EXEC_LOCAL='kvm-exec-local'
+   ## Validate the EFFECTIVE target, not just the CLI flag: parse_args checks --target, but the
+   ## DM_CALAMARES_INSTALL_TARGET env default bypasses it, and resolve_backend treats anything !=
+   ## kvm as virtualbox -- so a typo (DM_CALAMARES_INSTALL_TARGET=kvn) would silently take the
+   ## destructive VBox path. Reject it fail-closed here, the single chokepoint both entry routes
+   ## pass through.
+   case "${target}" in
+      virtualbox)
+         return 0
+         ;;
+      kvm)
+         [ -n "${GUESTCTL_ENV}" ] || GUESTCTL='kvm-ctl-local'
+         [ -n "${VBOX_EXEC_LOCAL_ENV}" ] || VBOX_EXEC_LOCAL='kvm-exec-local'
+         ;;
+      *)
+         die "${SETUP_RC}" "--target must be virtualbox|kvm, got '${target}' (DM_CALAMARES_INSTALL_TARGET?)"
+         ;;
+   esac
 }
 
 ## Indices of VM $1's configured NICs (nicN not "none"), one per line. The NIC count

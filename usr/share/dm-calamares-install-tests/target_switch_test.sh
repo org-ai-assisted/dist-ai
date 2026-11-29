@@ -115,6 +115,13 @@ resolve_backend
 assert "kvm resolve respects a GUESTCTL env override" test "${GUESTCTL}" = 'my-ctl-stub'
 assert "kvm resolve respects a VBOX_EXEC_LOCAL env override" test "${VBOX_EXEC_LOCAL}" = 'my-exec-stub'
 
+## resolve_backend validates the EFFECTIVE target fail-closed: the DM_CALAMARES_INSTALL_TARGET env
+## default bypasses the --target CLI check, so an env typo (e.g. 'kvn') must be REJECTED here, never
+## silently fall into the destructive VBox lane. die exits, so run in a subshell + capture rc.
+rb_rc=0
+( target='kvn'; resolve_backend ) >/dev/null 2>&1 || rb_rc=$?
+assert "resolve_backend rejects an unknown (env typo) target (SETUP_RC)" test "${rb_rc}" -eq 2
+
 ## virsh_session targets the per-user session; assert it carries --connect qemu:///session.
 vs_out="$(VIRSH='echo' LIBVIRT_URI='qemu:///session' virsh_session domstate dom0)"
 assert "virsh_session uses --connect qemu:///session" \
