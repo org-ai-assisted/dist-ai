@@ -51,9 +51,21 @@ def open_image(path):
 def iter_images(paths):
     """Yield each image path to check. A directory expands to its *.png/*.webp entries
     (non-recursive, sorted); an explicitly named file is yielded as-is whatever its
-    extension (so a caller can check one arbitrary file)."""
+    extension (so a caller can check one arbitrary file).
+
+    Classify dir-vs-file with lstat, NOT os.path.isdir: isdir FOLLOWS a symlink, so a
+    symlink to an (empty) directory named NN-*.png -- which the gates read from an
+    account-owned shot dir -- would be SCANNED, yield nothing, and the fail-closed blank
+    gate would pass vacuously (0 checked, rc 0). lstat does not follow, so only a REAL
+    directory is scanned; a symlink (to a dir or anything else) is yielded to open_image,
+    whose O_NOFOLLOW refuses it -- fail-closed. A missing path likewise falls through to be
+    surfaced as an error, never silently skipped."""
     for path in paths:
-        if os.path.isdir(path):
+        try:
+            is_real_dir = stat.S_ISDIR(os.lstat(path).st_mode)
+        except OSError:
+            is_real_dir = False
+        if is_real_dir:
             for name in sorted(os.listdir(path)):
                 if name.lower().endswith(IMAGE_EXTS):
                     yield os.path.join(path, name)

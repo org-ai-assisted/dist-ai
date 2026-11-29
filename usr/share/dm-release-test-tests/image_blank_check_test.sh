@@ -175,26 +175,22 @@ fi
 expect_rc "a real PNG still decodes through the safe open" 0 "${fifo_dir}/30-real.png"
 safe-rm --recursive --force -- "${fifo_dir}"
 
-## O_NOFOLLOW REGRESSION: a symlink is an account's only device vector (it cannot mknod a real
-## node -- needs CAP_MKNOD), so a symlink frame must NOT be followed; else a symlink to /dev/watchdog
-## or a PTY runs its open() side effects AS ROOT before the type check. open_image's O_NOFOLLOW
-## rejects the symlink outright. Point it at a FIFO so a pre-fix follow would ALSO hang (timeout
-## 124); the fix rejects it promptly (flagged unreadable).
+## O_NOFOLLOW REGRESSION: a symlink is an account's only device vector (it cannot mknod a real node
+## -- needs CAP_MKNOD), so a symlink frame must NOT be followed; else a symlink to /dev/watchdog or a
+## PTY runs its open() side effects AS ROOT before the type check. Oracle: a symlink to a REAL
+## CONTENT-RICH PNG -- pre-fix FOLLOWS it and accepts a valid frame (rc 0); open_image's O_NOFOLLOW
+## REJECTS the symlink (rc 1). A symlink-to-FIFO would not distinguish (both pre/post exit non-zero),
+## so the target is a real, non-degenerate PNG whose acceptance vs rejection is the signal.
 sym_dir="$(mktemp --directory --tmpdir image-blank-check-sym.XXXXXX)"
-mkfifo -- "${sym_dir}/target.fifo"
-ln -s -- "${sym_dir}/target.fifo" "${sym_dir}/25-workstation-booted.png"
-sym_rc=0
-timeout --kill-after=10 10 "${checker}" "${sym_dir}/25-workstation-booted.png" >/dev/null 2>&1 || sym_rc=$?
-if [ "${sym_rc}" -eq 124 ]; then
-   printf '%s\n' "FAIL: image-blank-check FOLLOWS a symlink frame (O_NOFOLLOW missing)" >&2
-   fail=$((fail + 1))
-elif [ "${sym_rc}" -ne 0 ]; then
-   printf '%s\n' "PASS: image-blank-check does not follow a symlink frame"
-   pass=$((pass + 1))
-else
-   printf '%s\n' "FAIL: image-blank-check did NOT reject a symlink frame (rc 0)" >&2
-   fail=$((fail + 1))
-fi
+"${magick_bin}" -size 80x60 plasma: "${sym_dir}/real-target.png"
+ln -s -- "${sym_dir}/real-target.png" "${sym_dir}/25-workstation-booted.png"
+expect_rc "a symlink to a real PNG is rejected, not followed (O_NOFOLLOW)" 1 "${sym_dir}/25-workstation-booted.png"
+## iter_images FAIL-OPEN REGRESSION: a symlink to an (empty) DIR named NN-*.png must not be scanned
+## as a directory -- isdir() follows the symlink, finds nothing, and the fail-closed gate would pass
+## vacuously (0 checked, rc 0). lstat routing yields the symlink to open_image, which rejects it (rc 1).
+mkdir -- "${sym_dir}/empty"
+ln -s -- "${sym_dir}/empty" "${sym_dir}/30-tor-confirmed.png"
+expect_rc "a symlink to a dir is rejected, not scanned (fail-closed)" 1 "${sym_dir}/30-tor-confirmed.png"
 safe-rm --recursive --force -- "${sym_dir}"
 
 ## NO-FD-LEAK REGRESSION: open_image is a context manager that closes the fd (Image.open on a passed
