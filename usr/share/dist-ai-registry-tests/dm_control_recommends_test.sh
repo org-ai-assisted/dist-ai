@@ -110,6 +110,48 @@ if grep --quiet --line-regexp -- 'always-dep' <<< "${got}"; then
    fail "a Depends package (always-dep) leaked into the Recommends atoms"
 fi
 
+## ---- folded continuation lines + multiarch ':any' qualifier -----------------------------
+## grep-dctrl does NOT unfold; the extractor must. A version/arch qualifier wrapped onto a
+## space-led next line must still strip to the bare package, and a ':any' multiarch qualifier
+## must be removed -- else apt gets a garbage atom ('imagemagick(>=', 'libfoo:any') and the
+## real package is never installed.
+folded="${work_dir}/folded.control"
+cat >"${folded}" <<'CTRL'
+Package: demo
+Architecture: all
+Recommends: imagemagick (>=
+ 6.9.0),
+ qemu-system-arm [amd64
+ arm64],
+ libfoo:any,
+ plain-pkg
+Description: folded qualifiers + :any
+CTRL
+expected_folded=$'imagemagick\nlibfoo\nplain-pkg\nqemu-system-arm'
+got_folded="$( bash -- "${subject}" "${folded}" )"
+if [ "${got_folded}" != "${expected_folded}" ]; then
+   fail "folded/:any mismatch -- expected $(printf '%q' "${expected_folded}"), got $(printf '%q' "${got_folded}")"
+fi
+
+## ---- multiple binary stanzas must NOT merge across the blank-line gap -------------------
+## The unfold joins only space/tab-led continuations; a blank line between stanzas must stay a
+## boundary, or two packages (rb + rc) would glue into one garbage atom.
+multi="${work_dir}/multi.control"
+cat >"${multi}" <<'CTRL'
+Package: bin-one
+Architecture: all
+Recommends: ra, rb
+
+Package: bin-two
+Architecture: all
+Recommends: rc, rd
+CTRL
+expected_multi=$'ra\nrb\nrc\nrd'
+got_multi="$( bash -- "${subject}" "${multi}" )"
+if [ "${got_multi}" != "${expected_multi}" ]; then
+   fail "multi-stanza mismatch -- expected $(printf '%q' "${expected_multi}"), got $(printf '%q' "${got_multi}")"
+fi
+
 ## ---- no Recommends: a VALID empty set, exit 0 (not an error) ----------------
 none="${work_dir}/none.control"
 cat >"${none}" <<'CTRL'

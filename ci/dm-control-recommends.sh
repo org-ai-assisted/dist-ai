@@ -57,16 +57,23 @@ if ! type -P grep-dctrl >/dev/null; then
    exit 1
 fi
 
-## grep-dctrl -n -s Recommends '' : print JUST the Recommends field value (continuation
-## lines folded), no field name, every stanza. A control with no Recommends prints
-## nothing -> a valid empty atom set (exit 0).
+## grep-dctrl --show-field=Recommends '' : print JUST the Recommends field value, no field
+## name, for every stanza. It does NOT unfold continuation lines (a value wrapped onto a
+## space/tab-led next line stays wrapped); a control with no Recommends prints nothing ->
+## a valid empty atom set (exit 0).
 recommends="$( grep-dctrl --no-field-names --show-field=Recommends '' -- "${control}" )"
 
-## ',' and the alternative '|' both separate atoms -> one per line; then strip the three
-## qualifier kinds and all whitespace; awk 'NF' drops blanks so an empty field exits 0.
-## tr pads the shorter set2 by repeating its last char, so both ',' and '|' map to a newline.
+## UNFOLD first (join a continuation -- a line led by space/tab -- onto its predecessor), or a
+## qualifier wrapped across lines ('pkg (>=\n 1.0)', an arch list '[amd64\n arm64]') would reach
+## the per-atom strip below in fragments and survive as garbage atoms. Join ONLY space/tab-led
+## continuations, NEVER a blank-line gap between stanzas (that would merge two packages). Then
+## ',' and the alternative '|' split atoms one-per-line; strip version '(...)', arch '[...]',
+## build-profile '<...>' and a multiarch ':qualifier' (':any'/':native'/':amd64'), then all
+## whitespace; awk 'NF' drops blanks so an empty field exits 0. tr pads the shorter set2 by
+## repeating its last char, so both ',' and '|' map to a newline.
 printf '%s\n' "${recommends}" \
+   | sed -E ':a; N; $!ba; s/\n[ \t]+/ /g' \
    | tr ',|' '\n' \
-   | sed -E 's/\([^)]*\)//g; s/\[[^]]*\]//g; s/<[^>]*>//g; s/[[:space:]]//g' \
+   | sed -E 's/\([^)]*\)//g; s/\[[^]]*\]//g; s/<[^>]*>//g; s/:[[:alnum:]][[:alnum:]-]*//g; s/[[:space:]]//g' \
    | awk 'NF' \
    | sort -u
