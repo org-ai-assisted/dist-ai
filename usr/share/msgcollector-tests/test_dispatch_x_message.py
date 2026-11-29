@@ -33,9 +33,13 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 ## python3-pyqt5 is a hard Depends, needed by the subject this drives as a
-## subprocess. Import it here as the fatal presence check: a missing REQUIRED dep
-## is a FATAL env bug, never a skip (a skip reads as a pass and hides the gap).
-import PyQt5  # noqa: E402,F401  # pylint: disable=unused-import,wrong-import-position
+## subprocess. Probe for it here so a missing REQUIRED dep fails loud -- a skip
+## reads as a pass and hides the gap. find_spec (not importorskip) keeps this
+## FATAL-on-missing and leaves no unused import for a linter to flag. 'PyQt5' is
+## a top-level package, so find_spec returns None cleanly when absent.
+import importlib.util  # noqa: E402
+if importlib.util.find_spec('PyQt5') is None:
+    raise ModuleNotFoundError('python3-pyqt5 (a hard Depends) is missing')
 
 import msgcollector_testlib as T  # noqa: E402
 
