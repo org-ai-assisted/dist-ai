@@ -90,6 +90,19 @@ if [ "\${simulate}" = "1" ]; then
    esac
 fi
 if [ "\$1" = "install" ]; then
+   ## A package in NOINSTALL fails to install even ALONE (a genuine apt problem, not a conflict).
+   for n in \${NOINSTALL:-}; do
+      case " \$* " in *" \${n} "*) exit 1 ;; esac
+   done
+   ## A batch naming EVERY package in CONFLICT fails, as apt would for two providers of one
+   ## virtual package installed together; installed one-at-a-time each one succeeds.
+   if [ -n "\${CONFLICT:-}" ]; then
+      all_present=1
+      for c in \${CONFLICT}; do
+         case " \$* " in *" \${c} "*) ;; *) all_present=0 ;; esac
+      done
+      if [ "\${all_present}" = "1" ]; then exit 1; fi
+   fi
    printf '%s\n' "\$@" >>"${install_log}"
 fi
 exit 0
@@ -126,6 +139,35 @@ fi
 ## ---- the skip is reported by name -----------------------------------------
 if ! grep --quiet -- 'badpkg' "${work_dir}/out.log"; then
    fail "skipped package badpkg was not reported"
+fi
+
+## ---- CANARY: a batch conflict among installable packages falls back to per-package -------
+## conf-a and conf-b each simulate OK, but installed TOGETHER they conflict (the stub fails a
+## batch naming both). The helper must fall back to one-at-a-time so each still installs,
+## instead of the atomic batch defeating ALL provisioning. Canary: the old bare atomic install
+## aborted here and installed nothing.
+printf '%s' '' >"${install_log}"
+conflict_rc=0
+AVAIL='conf-a conf-b' CONFLICT='conf-a conf-b' PATH="${stub_bin}:${PATH}" \
+   bash -- "${helper}" conf-a conf-b >"${work_dir}/conflict.log" 2>&1 || conflict_rc=$?
+if [ "${conflict_rc}" -ne 0 ]; then
+   fail "a batch conflict must fall back to per-package and succeed (got '${conflict_rc}')"
+fi
+if ! grep --quiet --line-regexp -- 'conf-a' "${install_log}" 2>/dev/null; then
+   fail "conflict fallback did not install conf-a individually"
+fi
+if ! grep --quiet --line-regexp -- 'conf-b' "${install_log}" 2>/dev/null; then
+   fail "conflict fallback did not install conf-b individually"
+fi
+
+## ---- a genuinely uninstallable package (not a mere conflict) propagates non-zero ---------
+## bad-inst simulates OK but fails install even alone; the per-package fallback cannot place it,
+## so the helper must still exit non-zero -- a real apt problem is reported, not masked.
+badinst_rc=0
+AVAIL='bad-inst' NOINSTALL='bad-inst' PATH="${stub_bin}:${PATH}" \
+   bash -- "${helper}" bad-inst >/dev/null 2>&1 || badinst_rc=$?
+if [ "${badinst_rc}" -eq 0 ]; then
+   fail "a package that cannot install even alone must propagate non-zero (got 0)"
 fi
 
 if [ "${failures}" -ne 0 ]; then

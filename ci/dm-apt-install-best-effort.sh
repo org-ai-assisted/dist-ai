@@ -61,4 +61,24 @@ if [ "${#available[@]}" -eq 0 ]; then
    exit 0
 fi
 
-apt-get-noninteractive install --yes --no-install-recommends -- "${available[@]}"
+## The filtered set is each INDIVIDUALLY installable, but two members can still CONFLICT in
+## ONE batch -- two providers of a virtual package, or a Recommends alternative 'a | b' whose
+## atoms are BOTH available. `apt-get install` is atomic, so one such conflict would abort the
+## WHOLE batch and install nothing, defeating all provisioning. Try the fast single batch; on
+## failure fall back to one-at-a-time so a conflicting pair installs what it can (first wins,
+## the conflicting rest skipped) instead of taking everything down. A package that still cannot
+## install (a genuine apt problem, not just a conflict) is reported and propagates non-zero, so
+## a real failure is not masked (its suite then FATALs honestly).
+if apt-get-noninteractive install --yes --no-install-recommends -- "${available[@]}"; then
+   exit 0
+fi
+
+printf '%s\n' "WARN: batch install failed (a conflict among installable packages?); retrying one-by-one" >&2
+install_rc=0
+for pkg in "${available[@]}"; do
+   if ! apt-get-noninteractive install --yes --no-install-recommends -- "${pkg}"; then
+      printf '%s\n' "WARN: could not install (conflict/held/broken): ${pkg}" >&2
+      install_rc=1
+   fi
+done
+exit "${install_rc}"
