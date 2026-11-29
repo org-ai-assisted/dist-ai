@@ -35,11 +35,22 @@ if [ ! -r "${subject}" ]; then
    printf '%s\n' "FATAL: persistence-boot-sync not readable: ${subject}" >&2
    exit 1
 fi
-## The hook must stay a thin delegate to persistence-boot-sync; assert the
-## delegation so a hook that drops the call (or calls something else) is caught,
-## even though the behaviour under test lives in the subject it invokes.
-if [ ! -r "${hook}" ] || ! grep --quiet --fixed-strings -- 'persistence-boot-sync' "${hook}"; then
-   printf '%s\n' "FATAL: hook '${hook}' does not delegate to persistence-boot-sync" >&2
+## The hook must stay a THIN delegate to persistence-boot-sync: this suite only runs
+## the subject (where the behaviour lives), so the hook itself is covered ONLY here.
+## Guard the contract STRUCTURALLY -- after dropping the shebang, comments, blank lines
+## and the strict-mode preamble, exactly one effective line must remain AND it must
+## invoke persistence-boot-sync. A bare substring match would green-light a hook that
+## merely NAMES it in a comment and then exits nonzero (aborting the kernel upgrade) or
+## does its own unsafe copy.
+if [ ! -r "${hook}" ]; then
+   printf '%s\n' "FATAL: hook not readable: ${hook}" >&2
+   exit 1
+fi
+hook_effective="$( grep -vE '^#!|^[[:space:]]*(#|$|set[[:space:]]|shopt[[:space:]]|export[[:space:]])' -- "${hook}" || true )"
+hook_effective_count="$( printf '%s\n' "${hook_effective}" | grep -c '[^[:space:]]' || true )"
+if [ "${hook_effective_count}" -ne 1 ] \
+   || [[ "${hook_effective}" != *persistence-boot-sync* ]]; then
+   printf '%s\n' "FATAL: hook '${hook}' is not a thin delegate to persistence-boot-sync" >&2
    exit 1
 fi
 
