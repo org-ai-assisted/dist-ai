@@ -56,6 +56,13 @@ select_installed_mode_offline() {
    [ -n "${format}" ] \
       || die "${FAIL_RC}" "select_installed_mode_offline: a disk format is required (pinned, never probed; use disk_format_for)"
    req_dir="$(getent passwd "$(id -u)" | cut -d: -f6)/.cache/vbox-grub-set-next-boot-mode"
+   ## Refuse a SYMLINK req_dir before touching it: install -d would FOLLOW the link and chmod its
+   ## TARGET to 0700, then the cleanup below would unlink the request files inside that other dir --
+   ## making a stale/planted symlink redirect the whole request. The real request dir is a plain dir
+   ## we own under ~/.cache; a symlink there is never legitimate.
+   if [ -L "${req_dir}" ]; then
+      die "${FAIL_RC}" "refusing request: '${req_dir}' is a symlink (stale or planted)"
+   fi
    ## install -d creates req_dir at 0700 AND re-modes an EXISTING one to 0700. mkdir --parents would
    ## leave a stale tighter mode (e.g. 0500) in place, under which the removals below silently fail --
    ## no write permission on the dir, so its 0600 request files cannot be unlinked -- and a surviving

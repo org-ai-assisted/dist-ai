@@ -83,7 +83,7 @@ case "\${sub}" in
       <backingStore/>
       <target dev='vda' bus='virtio'/>
     </disk>
-    <interface type='user'>
+    <interface type='\${STUB_EXT_IFACE_TYPE-user}'>
       <backend type='passt'/>
       <model type='virtio'/>
     </interface>
@@ -157,6 +157,9 @@ VBOXMANAGE="${stub}/VBoxManage"
 ## The virsh stub reads STUB_DOMSTATE from its environment (a child process), so export it. Default
 ## 'shut off' (== the stub's own fallback) so every case sees a stopped domain unless it overrides.
 export STUB_DOMSTATE='shut off'
+## The external NIC type the stub dumpxml emits (default 'user'/passt). A non-user value lets a test
+## exercise the "no external interface" path (the helper's --link/--extnic-alias then SystemExit).
+export STUB_EXT_IFACE_TYPE='user'
 ## Deterministic, writable overlay dir (qemu-img is stubbed, so nothing is actually created).
 KVM_OVERLAY_DIR="${work}/images"
 mkdir -p -- "${KVM_OVERLAY_DIR}"
@@ -209,27 +212,48 @@ assert "restore_fresh strips the stale backingStore so libvirt re-probes the ove
 assert "kvm dom edits read the INACTIVE (persistent) config (dumpxml --inactive)" \
    contains "${virsh_log}" "dumpxml --inactive"
 
-## 2b. kvm_restore_disks: confirms the domain STOPPED before touching its disk, and reconnects the GW
-## external NIC. Capture both bases first (restore_fresh), then drive restore under domstate variants.
+## 2b. kvm_restore_disks. The persistent-config edits (repoint + filter-dump strip + GW link
+## reconnect) are INACTIVE-config edits -- harmless to a still-running domain, and DISARMING a
+## leftover filter-dump -- so they run UNCONDITIONALLY; only the destructive overlay DELETE is gated
+## on a confirmed stop. Capture both bases first (restore_fresh).
 restore_fresh "${ws}" >/dev/null 2>&1 || true
 restore_fresh "${gw}" >/dev/null 2>&1 || true
-## fix-2: the GW restore reconnects the external NIC (<link state='up'>), so the user's normal Gateway
-## is not left without external networking. Canary-RED on a restore that omits --link up.
+
+## STOPPED: repoint define + GW link reconnect, and the overlay is deleted. (qemu-img is stubbed, so
+## the overlay never really exists -- touch it so the delete is observable.)
 true > "${defines}"
+true > "${gw_overlay}"
 STUB_DOMSTATE='shut off'
 kvm_restore_disks
 assert "kvm_restore_disks repoints the GW disk to its pristine base" \
    contains "${defines}" "<source file=\"/pool/Whonix-Gateway.qcow2\""
-assert "kvm_restore_disks restores the GW external NIC to link up" \
+assert "kvm_restore_disks reconnects the GW external NIC (link up)" \
    contains "${defines}" '<link state="up"'
-## fix-1: a domain still RUNNING (a failed destroy) is NOT touched -- no repoint define, no overlay
-## delete out from under its live QEMU. Canary-RED on a restore with no stopped-state guard.
+assert "kvm_restore_disks deletes the overlay when the domain is stopped" test ! -e "${gw_overlay}"
+
+## RUNNING (a failed destroy): STILL repoints + disarms the filter-dump (so a later normal start
+## cannot silently resume capture), but KEEPS the overlay (no unlink under a live QEMU). Canary-RED
+## both on skipping the repoint (filter-dump stays armed) and on deleting a live overlay.
 true > "${defines}"
+true > "${gw_overlay}"
 STUB_DOMSTATE='running'
 kvm_restore_disks
-assert "kvm_restore_disks skips a still-running domain (no define emitted)" \
-   test ! -s "${defines}"
+assert "kvm_restore_disks STILL repoints a running domain (disarms the filter-dump)" \
+   contains "${defines}" "<source file=\"/pool/Whonix-Gateway.qcow2\""
+assert "kvm_restore_disks KEEPS a running domain's overlay (no live unlink)" test -e "${gw_overlay}"
+safe-rm --force -- "${gw_overlay}" 2>/dev/null || true
 STUB_DOMSTATE='shut off'
+
+## 2c. The disk repoint is DECOUPLED from the GW --link up: a GW with NO external (type='user') NIC
+## makes --link up fail, but the disk must STILL be repointed (and the overlay still cleaned). Canary-
+## RED on combining --disk-file and --link up into one edit (the whole edit then SystemExits, vetoed).
+true > "${defines}"
+true > "${gw_overlay}"
+STUB_EXT_IFACE_TYPE='bridge'
+kvm_restore_disks
+assert "GW disk repoint is NOT vetoed by a failing --link up (no type=user NIC)" \
+   contains "${defines}" "<source file=\"/pool/Whonix-Gateway.qcow2\""
+STUB_EXT_IFACE_TYPE='user'
 
 ## 3. boot_gateway kvm: boot 1 = link down + NO filter-dump; boot 2 = link up + the filter-dump
 ## oracle; two virsh starts; the pin rides the exec seam (no die).
@@ -316,6 +340,15 @@ KVM_DOM_LEAK_EDIT='/bin/false'
 ( on_exit ) >/dev/null 2>&1 || true
 KVM_DOM_LEAK_EDIT="${kdle_save}"
 assert "on_exit KEEPS share_dir when the share-detach redefine failed" test -d "${share_dir}"
+
+## 6e. on_exit KEEPS share_dir when the WS is still RUNNING (a failed destroy): the live QEMU still
+## holds the 9p source open, and the inactive detach does not release it, so the host dir must not be
+## removed. Canary-RED on a delete gated only on the (inactive) detach success, not a confirmed stop.
+mkdir -p -- "${share_dir}"
+STUB_DOMSTATE='running'
+( on_exit ) >/dev/null 2>&1 || true
+STUB_DOMSTATE='shut off'
+assert "on_exit KEEPS share_dir when the WS is still running" test -d "${share_dir}"
 
 ## 7. kvm-dom-leak-edit.py edge cases (the REAL helper, crafted input): the filter-dump edits work
 ## at ARG level inside ONE shared qemu:commandline (libvirt permits a single one), QEMU-escape the

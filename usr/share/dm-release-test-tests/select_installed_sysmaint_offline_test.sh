@@ -152,6 +152,25 @@ chmod 0700 -- "${req}"
 check "0500 req_dir forced writable: request succeeds and the stale allowed_backing is cleared" \
    "$([ "${rc}" = '0' ] && [ "$(field allowed_backing)" = '<absent>' ] && printf '%s' true || printf '%s' false)"
 
+## 4c. A SYMLINK req_dir is REFUSED before install -d can follow it: install -d would chmod the link
+## TARGET to 0700 and the cleanup would then unlink the target's files, so a stale/planted symlink
+## could redirect the whole request. Point the slot at a victim dir; the request must die and leave
+## the target untouched. Canary-RED on code that follows the symlink (install -d without the -L guard).
+safe-rm --recursive --force -- "${req}" 2>/dev/null || true
+victim="${tmp}/victim"
+mkdir -p -- "${victim}"
+printf '%s' 'SECRET' > "${victim}/passphrase"
+chmod 0555 -- "${victim}"
+ln -s "${victim}" "${req}"
+rc=0
+( PATH="${tmp}:${PATH}" select_installed_sysmaint_offline '/home/eph/x.vmdk' '' vmdk ) >/dev/null 2>&1 || rc=$?
+chmod 0755 -- "${victim}"
+safe-rm --force -- "${req}" 2>/dev/null || true
+check "symlink req_dir refused (non-zero rc)" \
+   "$([ "${rc}" != '0' ] && printf '%s' true || printf '%s' false)"
+check "symlink target left untouched (victim passphrase intact)" \
+   "$([ -f "${victim}/passphrase" ] && printf '%s' true || printf '%s' false)"
+
 if [ "${failures}" -ne 0 ]; then
    printf '%s\n' "${failures} grub-boot-select.bsh assertion(s) failed" >&2
    exit 1

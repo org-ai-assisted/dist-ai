@@ -652,32 +652,33 @@ kvm_boot_workstation_sysmaint() {
 ## path); provisioning re-establishes the pristine pool-volume domain. Best-effort.
 kvm_restore_disks() {
    local dom base overlay state
-   local -a link
    for dom in "${ws}" "${gw}"; do
       base="${kvm_base_path["${dom}"]:-}"
       overlay="$(kvm_overlay_path "${dom}")"
-      ## Confirm the domain actually STOPPED before touching its disk. vm_poweroff's destroy is
-      ## best-effort (|| true), so a failed destroy leaves the domain RUNNING -- repointing then
-      ## deleting a live domain's overlay out from under its QEMU is unsafe. Skip it; the overlay
-      ## stays for the next run (which destroys + rebuilds before any start).
-      state="$(vm_state "${dom}")"
-      if [ "${state}" != 'poweroff' ] && [ "${state}" != 'aborted' ]; then
-         continue
-      fi
-      ## Delete the overlay ONLY after the domain is successfully repointed at its pristine base.
-      ## With no recorded base (a run that died before kvm_restore_fresh captured it) or a FAILED
-      ## repoint, the domain XML still references the overlay -- and the overlay header is the only
-      ## surviving record of the base path -- so deleting it would leave an unbootable domain
-      ## pointing at a missing disk and lose the base ref. Leave it for the next run to recover.
+      ## With no recorded base (a run that died before kvm_restore_fresh captured it) the domain XML
+      ## still references the overlay -- whose header is the only surviving record of the base path --
+      ## so there is nothing to repoint to; leave it for the next run to recover.
       [ -n "${base}" ] || continue
-      ## Restore the GW external NIC to CONNECTED: the two-boot pin dance leaves <link state='down'>
-      ## on a run that died before the reconnect edit, which would strip the user's normal Gateway of
-      ## external networking. Only the GW carries the external (type='user') NIC, so set it there only.
-      link=()
-      [ "${dom}" = "${gw}" ] && link=(--link up)
-      kvm_dom_edit "${dom}" --disk-file "${base}" --no-filter-dump "${link[@]}" >/dev/null 2>&1 \
-         || continue
-      safe-rm --force -- "${overlay}" 2>/dev/null || true
+      ## Repoint the persistent config to the pristine base + strip any filter-dump. This edits the
+      ## INACTIVE config only (harmless to a still-running domain) and DISARMS a leftover filter-dump,
+      ## so a normal later start cannot silently resume packet capture. Run it unconditionally -- a
+      ## FAILED repoint leaves the overlay in place (skipped below) for the next run.
+      kvm_dom_edit "${dom}" --disk-file "${base}" --no-filter-dump >/dev/null 2>&1 || continue
+      ## Reconnect the GW external NIC, SEPARATELY and best-effort: the two-boot pin dance leaves
+      ## <link state='down'> on a run that died before the reconnect, stripping the user's normal
+      ## Gateway of external networking. Only the GW has the external (type='user') NIC -- and a
+      ## missing one must NOT veto the disk repoint/cleanup above, so this is its own best-effort edit.
+      if [ "${dom}" = "${gw}" ]; then
+         kvm_dom_edit "${dom}" --link up >/dev/null 2>&1 || true
+      fi
+      ## Delete the overlay ONLY when the domain is confirmed STOPPED: vm_poweroff's destroy is
+      ## best-effort (|| true), so a failed destroy leaves it RUNNING, and unlinking the live disk out
+      ## from under its QEMU is unsafe. The repoint above already points the persistent config at the
+      ## base, so the overlay can wait for the next run.
+      state="$(vm_state "${dom}")"
+      if [ "${state}" = 'poweroff' ] || [ "${state}" = 'aborted' ]; then
+         safe-rm --force -- "${overlay}" 2>/dev/null || true
+      fi
    done
 }
 
@@ -945,10 +946,19 @@ on_exit() {
    else
       "${VBOXMANAGE}" sharedfolder remove "${ws}" --name shared >/dev/null 2>&1 || true
    fi
-   ## Keep share_dir if the kvm detach FAILED: the WS fsdev still references it, so deleting the host
-   ## dir would dangle it and fail the next `virsh start`. A leaked temp dir is the lesser harm; the
-   ## next run's dm-shared-apt-repo attach removes-then-adds the 'shared' tag and reclaims the state.
-   if [ -n "${share_dir}" ] && [ "${share_detached}" = 'true' ]; then
+   ## Delete share_dir ONLY when the detach succeeded AND (kvm) the WS is confirmed STOPPED. Two
+   ## separate hazards: a FAILED detach leaves the WS fsdev referencing share_dir (deleting it would
+   ## dangle the next `virsh start`); and a still-RUNNING WS (a failed best-effort destroy) still
+   ## holds the live 9p source open -- the inactive detach above does not release it -- so removing
+   ## the host dir would pull it out from under that QEMU. Keep it in either case; the next run
+   ## reclaims the state (dm-shared-apt-repo's attach removes-then-adds the 'shared' tag before start).
+   local ws_off='true'
+   if [ "${target}" = kvm ]; then
+      local ws_state
+      ws_state="$(vm_state "${ws}")"
+      [ "${ws_state}" = 'poweroff' ] || [ "${ws_state}" = 'aborted' ] || ws_off='false'
+   fi
+   if [ -n "${share_dir}" ] && [ "${share_detached}" = 'true' ] && [ "${ws_off}" = 'true' ]; then
       safe-rm --recursive --force -- "${share_dir}" 2>/dev/null || true
    fi
 }
