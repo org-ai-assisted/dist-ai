@@ -222,5 +222,25 @@ def test_insufficient_free_space_refuses_and_keeps_install(tmp_path):
     assert not (tmp_path / "tb-binary.tmp").exists(), "staging dir left behind"
 
 
+def test_post_swap_failure_is_nonfatal(tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    _make_work_tree(work, with_cache=True)
+    global_dir = tmp_path / "tb-binary"
+
+    ## Force a POST-SWAP step to fail (the SBOM write), under errexit. Once the
+    ## atomic swap has placed the new install, a cleanup/SBOM hiccup must not fail
+    ## the run -- otherwise the postinst reports a successful publish as a failure.
+    proc = _drive(work, global_dir,
+                  extra_setup="save_sbom_fragment() { return 1; }\n",
+                  errexit=True)
+    assert proc.returncode == 0, (
+        f"a post-swap failure wrongly failed the publish: stderr={proc.stderr}")
+    ## ... and the new install is live and world-readable.
+    published = global_dir / BROWSER_REL
+    assert published.is_file(), "browser not published"
+    assert published.stat().st_mode & stat.S_IROTH, "browser not world-readable"
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))
