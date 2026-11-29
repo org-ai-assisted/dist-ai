@@ -128,6 +128,31 @@ def check_encoding(module: types.ModuleType) -> None:
     )
 
 
+def check_newline_preservation(module: types.ModuleType) -> None:
+    ## replace_ip must not translate line endings: CRLF and lone-CR bytes in
+    ## non-token content must round-trip byte-exact (regression: default text-mode
+    ## open() used universal newlines, rewriting \r\n and \r to \n whenever an IP
+    ## was replaced). Pins the reduced fuzz input, so no seed is needed.
+    workdir = tempfile.mkdtemp(prefix="replace-ips-nl.")
+    target = os.path.join(workdir, "crlf.conf")
+    save = os.path.join(workdir, "save")
+    original = b"old=10.152.152.10\r\nkeep\rtail\n"
+    with open(target, "wb") as handle:
+        handle.write(original)
+
+    module.replace_ip(
+        "newline-regression", ["10.152.152.10"], "10.137.0.7", [target], save
+    )
+
+    with open(target, "rb") as handle:
+        data = handle.read()
+
+    expect(
+        data == b"old=10.137.0.7\r\nkeep\rtail\n",
+        f"CR/CRLF not preserved byte-exact; file now {data!r}",
+    )
+
+
 def main() -> int:
     subject = resolve_subject()
     if not os.access(subject, os.R_OK):
@@ -143,6 +168,7 @@ def main() -> int:
     check_boundaries(module)
     check_network_block_removed(module)
     check_encoding(module)
+    check_newline_preservation(module)
 
     if FAILURES:
         for item in FAILURES:
