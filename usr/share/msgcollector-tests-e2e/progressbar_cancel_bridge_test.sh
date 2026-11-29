@@ -109,7 +109,36 @@ trap cleanup EXIT
 
 safe-rm --force -- "${marker}"
 
-## Start the REAL msgdispatcher daemon (renders the bar, as in production).
+## Phase 1 -- NEGATIVE CONTROL: the client ALONE (no daemon running) must render
+## NO bar. This is what makes Phase 2's render attributable to the DAEMON rather
+## than assumed: a client that still execs yad itself (the pre-refactor
+## 'msgprogressbar ... & disown', or a regression back to it) would create the yad
+## pid file HERE, with no daemon, and fail this assertion -- so a false green where
+## the client renders and the daemon never runs is caught, not passed.
+nd_id="pbcancelnodaemon"
+nd_idx="pbcancelndidx"
+nd_yad_pid_file="${run_dir}/${nd_id}_${nd_idx}_yadprogresspid"
+"${msgcollector_libexec}/msgcollector" --progressbarx \
+  --identifier "${nd_id}" --progressbaridx "${nd_idx}" \
+  --progressbartitlex "No Daemon Control" --message "working" \
+  --parentpid "$$" --done
+nd_rendered=0
+for _ in $(seq 1 15); do
+  if [ -f "${nd_yad_pid_file}" ]; then
+    nd_rendered=1
+    break
+  fi
+  sleep 0.2
+done
+if [ "${nd_rendered}" = 0 ]; then
+  pass "client alone renders no bar -- rendering is the daemon's job, not the client's"
+else
+  fail "client rendered a bar with NO daemon running (client still execs yad itself)"
+fi
+## Clear the control's spool drop so the daemon does not dispatch it in Phase 2.
+safe-rm --force -- "${run_dir}/${nd_id}_${nd_idx}"*
+
+## Phase 2 -- start the REAL msgdispatcher daemon (renders the bar, as in production).
 "${msgcollector_libexec}/msgdispatcher" > "${XDG_RUNTIME_DIR}/dispatcher.log" 2>&1 &
 dispatcher_pid="$!"
 
@@ -148,7 +177,7 @@ for _ in $(seq 1 150); do
   sleep 0.2
 done
 if [ "${rendered}" = 1 ]; then
-  pass "daemon rendered the progress bar from the client's spool drop (no client-side yad)"
+  pass "daemon rendered the progress bar from the client's spool drop (Phase 1 proved it was not the client)"
 else
   fail "daemon never rendered the bar (yad pid file ${yad_pid_file} absent)"
 fi
