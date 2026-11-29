@@ -30,8 +30,7 @@
 ## no-op (a healthy in-range clock is left untouched -- the case the in-range
 ## exit-4 regression broke), and the cold build-date floor rescue with no network.
 ## The attacker-influenceable Tor-log certificate lifetime is never an input: the
-## chain has no code path that reads it (guarded separately by
-## anondate_cert_path_removed_test.sh).
+## chain has no code path that reads it.
 
 set -o errexit
 set -o nounset
