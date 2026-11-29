@@ -314,14 +314,26 @@ class LauncherCleanEnvAllowlist(unittest.TestCase):
                           '%s must survive into the confined run: %r'
                           % (required, args))
 
-    def test_session_gui_vars_preserved(self) -> None:
-        ## The in-process yad progress bar + the 'systemctl --user is-active' GUI gate.
+    def test_session_transport_preserved_gui_vars_dropped(self) -> None:
+        ## GUI output is rendered by the msgcollector session daemon (its OWN env), so the
+        ## confined run forwards only the spool/transport vars: XDG_RUNTIME_DIR (the
+        ## ${XDG_RUNTIME_DIR}/msgcollector spool IPC dir) + DBUS_SESSION_BUS_ADDRESS (the
+        ## 'systemctl --user is-active' GUI probe). The former in-process yad bar is gone,
+        ## so DISPLAY/WAYLAND_DISPLAY/XAUTHORITY/XDG_CURRENT_DESKTOP are NOT forwarded --
+        ## re-adding one to the allowlist widens the confined env for nothing and fails here.
         args = self._clean_env(
-            'export DISPLAY=:0\nexport XDG_RUNTIME_DIR=/run/user/1000\n'
+            'export DISPLAY=:0\nexport WAYLAND_DISPLAY=wayland-0\n'
+            'export XAUTHORITY=/run/user/1000/.mutter-Xwaylandauth\n'
+            'export XDG_CURRENT_DESKTOP=KDE\nexport XDG_RUNTIME_DIR=/run/user/1000\n'
             'export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus')
-        self.assertIn('DISPLAY=:0', args)
         self.assertIn('XDG_RUNTIME_DIR=/run/user/1000', args)
         self.assertIn('DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus', args)
+        names = self._names(args)
+        for dropped in ('DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'XDG_CURRENT_DESKTOP'):
+            self.assertNotIn(
+                dropped, names,
+                '%s must NOT be forwarded: all GUI is daemon-rendered: %r'
+                % (dropped, args))
 
     def test_only_allowlisted_names_survive(self) -> None:
         ## Allowlist, not denylist: whatever the caller sets, the clean env contains ONLY
@@ -346,8 +358,8 @@ class LauncherCleanEnvAllowlist(unittest.TestCase):
                          'leaked: %r' % sorted(leaked))
 
     def test_empty_value_skipped(self) -> None:
-        ## An allowlisted var set EMPTY is skipped -- an empty DISPLAY/XDG_RUNTIME_DIR
-        ## reads as "no display"/misroutes IPC and would silently break the GUI. The
+        ## An allowlisted var set EMPTY is skipped -- an empty XDG_RUNTIME_DIR misroutes
+        ## the msgcollector spool IPC dir and would silently break the GUI. The
         ## positive anchor proves the builder CONTINUES past the empty value.
         clean = self._clean_env('export WHONIX=\nexport KICKSECURE=1')
         self.assertNotIn('WHONIX', self._names(clean))
