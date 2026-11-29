@@ -75,6 +75,17 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
+## Shared boot plumbing (nbd overlay seed, direct-qemu boot, evidence helpers),
+## factored out so this lane and transfer_matrix_test.sh share ONE implementation.
+boot_lib="$(dirname -- "$(readlink --canonicalize -- "$0")")/../dist-ai-tests-common/boot-lib.bash"
+[ -r "${boot_lib}" ] || boot_lib='/usr/share/dist-ai-tests-common/boot-lib.bash'
+if [ ! -r "${boot_lib}" ]; then
+  printf '%s\n' "FATAL: boot-lib.bash not found (looked beside the test and in /usr/share)" >&2
+  exit 1
+fi
+# shellcheck source=../dist-ai-tests-common/boot-lib.bash
+source "${boot_lib}"
+
 ## Resolve the shipped user-setup: a checkout via LIBVIRT_DIST_REPO, else the
 ## installed package. user-setup honours LIBVIRT_DIST_REPO for its own XML too.
 if [ -n "${LIBVIRT_DIST_REPO:-}" ] && [ -x "${LIBVIRT_DIST_REPO}/usr/libexec/libvirt-dist/user-setup" ]; then
@@ -146,8 +157,6 @@ domain='Whonix-Workstation'
 ## A kvmsf member that mount-shared adds to the group; NON-owner once the fix
 ## makes root own the mounted root, so a pass proves GROUP access, not owner.
 member='user'
-nbd_dev=''
-nbd_mnt=''
 test_home=''
 share_base=''
 overlay=''
@@ -171,59 +180,27 @@ cleanup() {
   for dom in "${domain_list[@]}"; do
     virsh -c qemu:///session undefine "${dom}" &>/dev/null || true
   done
-  if [ -n "${nbd_mnt}" ] && mountpoint -q "${nbd_mnt}"; then
-    umount "${nbd_mnt}" &>/dev/null || true
-  fi
-  [ -z "${nbd_dev}" ] || qemu-nbd --disconnect "${nbd_dev}" &>/dev/null || true
-  [ -z "${nbd_mnt}" ] || rmdir "${nbd_mnt}" &>/dev/null || true
+  bl_cleanup
   [ -z "${test_home}" ] || safe-rm --recursive --force -- "${test_home}"
   [ -z "${share_base}" ] || safe-rm --recursive --force -- "${share_base}"
-}
-
-## Pick the first free /dev/nbdN (a used one has a non-zero size).
-pick_free_nbd() {
-  local dev
-  modprobe nbd max_part=16 &>/dev/null || true
-  for dev in /dev/nbd*; do
-    case "${dev}" in
-      *p[0-9]*)
-        continue
-        ;;
-    esac
-    [ -b "${dev}" ] || continue
-    if [ "$(blockdev --getsize64 "${dev}" 2>/dev/null || printf '%s\n' 0)" = '0' ]; then
-      printf '%s\n' "${dev}"
-      return 0
-    fi
-  done
-  return 1
 }
 
 ## Seed the overlay: inject the mount-shared under test, plus a one-shot observer
 ## that records the mounted-root perms, exercises non-owner group access, and
 ## round-trips a canary, then powers off -- deterministic, no console scripting.
 seed_overlay() {
-  local root_part probe_sh unit
-  nbd_dev="$(pick_free_nbd)" \
-    || { printf '%s\n' "SKIP: no free /dev/nbd device" >&2; exit 77; }  ## style-ok: allow-skip: nbd devices may be exhausted on a shared host
-  qemu-nbd --connect="${nbd_dev}" "${overlay}"
-  ## Settle + re-read the partition table.
-  sleep 2
-  blockdev --rereadpt "${nbd_dev}" &>/dev/null || true
-  partprobe "${nbd_dev}" &>/dev/null || true
-  sleep 1
-  ## The Whonix/Kicksecure image is GPT: p1 ESP, p2 bios_grub, p3 ext4 root.
-  root_part=''
-  local part
-  for part in "${nbd_dev}p3" "${nbd_dev}p2" "${nbd_dev}p1"; do
-    if [ "$(blkid -o value -s TYPE "${part}" 2>/dev/null)" = 'ext4' ]; then
-      root_part="${part}"
-      break
-    fi
-  done
-  [ -n "${root_part}" ] || { printf '%s\n' "SKIP: no ext4 root partition in the qcow2" >&2; exit 77; }  ## style-ok: allow-skip: an unexpected image layout is not a vm-config-dist defect
-  nbd_mnt="$(mktemp --directory)"
-  mount "${root_part}" "${nbd_mnt}"
+  local probe_sh attach_rc=0
+  ## Attach the overlay's ext4 root over nbd (sets bl_nbd_mnt). Grade the result:
+  ## an environment gap (no free nbd / no ext4) SKIPs; an operational nbd/mount
+  ## failure FAILs loud (never masquerades as a skip).
+  bl_nbd_attach_rootfs "${overlay}" >/dev/null || attach_rc="$?"
+  if [ "${attach_rc}" -eq 1 ]; then
+    printf '%s\n' "SKIP: could not attach the overlay rootfs via nbd (no free nbd device / no ext4 root)" >&2
+    exit 77  ## style-ok: allow-skip: nbd devices may be exhausted on a shared host or the image layout is unexpected, not a vm-config-dist defect
+  elif [ "${attach_rc}" -ne 0 ]; then
+    printf '%s\n' "FAIL: nbd attach failed unexpectedly (operational error)" >&2
+    exit 1
+  fi
 
   ## Inject the mount-shared under test into the GUEST overlay, overriding the
   ## release image's copy so the boot exercises the checkout's code. This is not
@@ -232,10 +209,11 @@ seed_overlay() {
   ## redirected to a host checkout via an env base, so the REAL file (resolved
   ## from VM_CONFIG_DIST_REPO, byte-identical, no re-embedded body) is placed on
   ## the guest rootfs -- the only way to run the checkout's code end to end.
-  install -m 0755 -- "${mount_shared_src}" "${nbd_mnt}/usr/libexec/vm-config-dist/mount-shared"
+  install -m 0755 -- "${mount_shared_src}" "${bl_nbd_mnt}/usr/libexec/vm-config-dist/mount-shared"
 
-  mkdir --parents "${nbd_mnt}/usr/local/bin"
-  probe_sh="${nbd_mnt}/usr/local/bin/libvirt-dist-shared-probe.sh"
+  ## Write the observer onto the host, substitute the member, then seed it + its
+  ## one-shot unit into the overlay via the shared boot-lib.
+  probe_sh="${test_home}/libvirt-dist-shared-probe.sh"
   cat > "${probe_sh}" <<'PROBE'
 #!/bin/bash
 ## Test observer: record the mounted-root perms, exercise non-owner group
@@ -367,38 +345,11 @@ systemctl poweroff --no-block 2>/dev/null || poweroff -f
 PROBE
   ## Substitute the member account chosen host-side.
   sed -i "s|@MEMBER@|${member}|g" "${probe_sh}"
-  chmod 0755 "${probe_sh}"
 
-  unit="${nbd_mnt}/etc/systemd/system/libvirt-dist-shared-probe.service"
-  cat > "${unit}" <<'UNIT'
-[Unit]
-Description=libvirt-dist shared-folder boot probe (test observer)
-After=mnt-shared-kvm.service systemd-user-sessions.service network.target
-Wants=mnt-shared-kvm.service
-
-[Service]
-Type=oneshot
-ExecStart=/usr/local/bin/libvirt-dist-shared-probe.sh
-TimeoutStartSec=180
-RemainAfterExit=yes
-
-[Install]
-WantedBy=multi-user.target
-UNIT
-  mkdir --parents "${nbd_mnt}/etc/systemd/system/multi-user.target.wants"
-  ln --symbolic --force ../libvirt-dist-shared-probe.service \
-    "${nbd_mnt}/etc/systemd/system/multi-user.target.wants/libvirt-dist-shared-probe.service"
-
-  sync
-  umount "${nbd_mnt}"
-  rmdir "${nbd_mnt}"; nbd_mnt=''
-  qemu-nbd --disconnect "${nbd_dev}" &>/dev/null
-  nbd_dev=''
-}
-
-## Read a 'KEY: value' field from the probe result.
-probe_field() {
-  sed -n "s/^$1: //p" "$2" | head -n 1
+  ## Seed the observer + its one-shot unit into the overlay, then detach the nbd
+  ## (a mounted overlay cannot also back the guest disk at boot).
+  bl_seed_observer_unit "${bl_nbd_mnt}" "${probe_sh}" libvirt-dist-shared-probe
+  bl_nbd_detach
 }
 
 main() {
@@ -490,24 +441,15 @@ main() {
   ## the guest runs the identical mnt-shared-kvm.service mount path AND the
   ## host-side inode perms of guest-created files match production (finding 2).
   printf '%s\n' 'host-canary' > "${shared_dir}/HOST-CANARY.txt"
-  ## -nographic routes the guest serial console to qemu's stdout, which we
-  ## redirect to the log -- '-serial file:' does NOT reliably flush here, and a
-  ## hardened Kicksecure boot is silent on serial anyway. -no-reboot makes qemu
-  ## exit when the observer powers the guest off. umask 0002 matches libvirtd's
-  ## process umask so a guest-created host inode's mode reflects fmode the SAME
-  ## way production does -- without it the shell's 0022 would strip group-write
-  ## and mask an fmode=0660 (group-writable) regression.
-  local accel='tcg'
-  [ -w /dev/kvm ] && accel='kvm'
-  ( umask 0002
-    timeout --kill-after=10 "${boot_timeout}" qemu-system-x86_64 \
-      -machine q35 -accel "${accel}" \
-      -m "${guest_mem_mib}" -smp 2 \
-      -drive file="${overlay}",if=virtio,format=qcow2 \
-      -fsdev local,id=fsdev0,path="${shared_dir}",security_model=mapped,fmode=0640,dmode=0750 \
-      -device virtio-9p-pci,fsdev=fsdev0,mount_tag=shared \
-      -netdev user,id=n0 -device virtio-net-pci,netdev=n0 \
-      -nographic -no-reboot </dev/null >"${serial_log}" 2>&1 ) || true
+  ## Boot headless over a direct qemu whose 9p device reproduces EXACTLY what
+  ## libvirt attaches (security_model=mapped, mount_tag=shared, fmode=0640,
+  ## dmode=0750) so the guest runs the identical mnt-shared-kvm.service mount path
+  ## AND the host-side inode perms of guest-created files match production
+  ## (finding 2). The boot-lib's umask 0002 matches libvirtd so an fmode=0660
+  ## regression would surface as group-writable instead of being masked. qemu's
+  ## own rc is ignored: boot failure is detected by a missing observer result.
+  bl_boot_direct_qemu "${overlay}" "${serial_log}" "${boot_timeout}" "${guest_mem_mib}" \
+    9p "${shared_dir}" 0640 0750 || true
 
   ## 4. Evidence. The observer wrote PROBE-RESULT.txt into the share, so its
   ## mere presence host-side already proves guest->host write works.
@@ -533,7 +475,7 @@ main() {
   ## NOT 700 owner-only. This FAILS on the pre-fix mount-shared (700 owner-only)
   ## and confirms the sticky bit round-trips through the 9p mapped xattr.
   local mountstat mode group
-  mountstat="$(probe_field MOUNTSTAT "${result}")"
+  mountstat="$(bl_probe_field MOUNTSTAT "${result}")"
   mode="$(sed -n 's/.*mode=\([0-9]\{3,4\}\).*/\1/p' <<< "${mountstat}")"
   group="$(sed -n 's/.*group=\([^(]*\)(.*/\1/p' <<< "${mountstat}")"
   if [ "${group}" = 'kvmsf' ] && [ "${mode}" = '3770' ]; then
@@ -543,17 +485,17 @@ main() {
   fi
 
   ## 4c. A non-owner kvmsf member can traverse + read + create.
-  if [ "$(probe_field MEMBER-TRAVERSE-X "${result}")" = 'yes' ]; then
+  if [ "$(bl_probe_field MEMBER-TRAVERSE-X "${result}")" = 'yes' ]; then
     pass "non-owner kvmsf member '${member}' can traverse /mnt/shared"
   else
     fail "non-owner kvmsf member '${member}' cannot traverse /mnt/shared"
   fi
-  if [ "$(probe_field MEMBER-READ-R "${result}")" = 'yes' ]; then
+  if [ "$(bl_probe_field MEMBER-READ-R "${result}")" = 'yes' ]; then
     pass "non-owner kvmsf member '${member}' can read /mnt/shared"
   else
     fail "non-owner kvmsf member '${member}' cannot read /mnt/shared"
   fi
-  if [ "$(probe_field MEMBER-CREATE "${result}")" = 'yes' ] \
+  if [ "$(bl_probe_field MEMBER-CREATE "${result}")" = 'yes' ] \
     && [ -f "${shared_dir}/MEMBER-CANARY.txt" ]; then
     pass "non-owner kvmsf member '${member}' can create a file under /mnt/shared"
   else
@@ -561,14 +503,14 @@ main() {
   fi
 
   ## 4c-bis. Access requirement: a member can READ a file another member owns.
-  if [ "$(probe_field MEMBER-READ-ROOTFILE "${result}")" = 'yes' ]; then
+  if [ "$(bl_probe_field MEMBER-READ-ROOTFILE "${result}")" = 'yes' ]; then
     pass "non-owner kvmsf member '${member}' can read another member's file"
   else
     fail "non-owner kvmsf member '${member}' cannot read another member's file"
   fi
 
   ## 4f. Sticky bit (finding 2): a member must NOT unlink another member's file.
-  if [ "$(probe_field MEMBER-UNLINK-ROOTFILE "${result}")" = 'no' ]; then
+  if [ "$(bl_probe_field MEMBER-UNLINK-ROOTFILE "${result}")" = 'no' ]; then
     pass "sticky bit stops '${member}' unlinking another member's file"
   else
     fail "sticky bit did NOT stop '${member}' unlinking another member's file"
@@ -576,7 +518,7 @@ main() {
 
   ## 4f-bis. Mount hardening: nosuid, nodev, noexec AND nosymfollow.
   local mountopts opt missing_opt=''
-  mountopts="$(probe_field MOUNTOPTS "${result}")"
+  mountopts="$(bl_probe_field MOUNTOPTS "${result}")"
   for opt in nosuid nodev noexec nosymfollow; do
     grep --quiet --extended-regexp "(^|,)${opt}(,|$)" <<< "${mountopts}" \
       || missing_opt="${missing_opt} ${opt}"
@@ -589,7 +531,7 @@ main() {
 
   ## 4f-ter. noexec/nosuid effective: a setuid-root binary in the share cannot
   ##         execute, so it cannot escalate across the user<->sysmaint boundary.
-  if [ "$(probe_field SUIDPROBE-EXEC "${result}")" = 'blocked-good' ]; then
+  if [ "$(bl_probe_field SUIDPROBE-EXEC "${result}")" = 'blocked-good' ]; then
     pass "a setuid binary in the share cannot execute (noexec/nosuid effective)"
   else
     fail "a setuid binary in the share executed (noexec/nosuid NOT effective)"
@@ -597,7 +539,7 @@ main() {
 
   ## 4f-sym. nosymfollow effective: a symlink planted in the share is not
   ##         followed, so a member cannot redirect another off the share.
-  if [ "$(probe_field SYMLINK-FOLLOWED "${result}")" = 'no-good' ]; then
+  if [ "$(bl_probe_field SYMLINK-FOLLOWED "${result}")" = 'no-good' ]; then
     pass "a symlink in the share is not followed (nosymfollow effective)"
   else
     fail "a symlink in the share WAS followed (nosymfollow NOT effective)"
@@ -608,13 +550,13 @@ main() {
   ##          file in it, so when NO share mounts there is no setuid-drop path on
   ##          the suid/exec rootfs.
   local barestat
-  barestat="$(probe_field BARE-MOUNTPOINT-STAT "${result}")"
+  barestat="$(bl_probe_field BARE-MOUNTPOINT-STAT "${result}")"
   if [ "${barestat}" = 'owner=root group=root mode=755' ]; then
     pass "bare mountpoint under the share is root:root 0755 (not group-writable)"
   else
     fail "bare mountpoint is not root:root 0755: ${barestat}"
   fi
-  if [ "$(probe_field BARE-MEMBER-CREATE "${result}")" = 'no-good' ]; then
+  if [ "$(bl_probe_field BARE-MEMBER-CREATE "${result}")" = 'no-good' ]; then
     pass "a non-root member cannot create a file on the bare mountpoint (no setuid drop)"
   else
     fail "a non-root member could create a file on the bare mountpoint (setuid-drop path open)"
@@ -626,7 +568,7 @@ main() {
   ##     sets only the host backing mode; 9p mapped returns ENOTSUP for setfacl
   ##     -- both verified empirically). So a member reads but cannot APPEND to
   ##     another's file: the known kvm-vs-vbox (umask=0007 -> 0660) difference.
-  note "finding 4 group-write (member append to another's file): $(probe_field MEMBER-APPEND-ROOTFILE "${result}") (expected 'no' under 9p mapped; group-readable only)"
+  note "finding 4 group-write (member append to another's file): $(bl_probe_field MEMBER-APPEND-ROOTFILE "${result}") (expected 'no' under 9p mapped; group-readable only)"
 
   ## 4d. Host->guest: the host canary was readable inside the guest.
   if grep --quiet --fixed-strings 'HOST-CANARY-READABLE' "${result}"; then

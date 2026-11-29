@@ -1,0 +1,541 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## dist-ai bidirectional shared-folder TRANSFER matrix: prove a file crosses the
+## share intact, in BOTH directions, AS each account, over each transport -- with
+## independent host+guest sha256 integrity, not just "a file appeared".
+##
+## Matrix: transport{9p, virtiofs} x account{user, sysmaint} x direction{h2g, g2h}
+## = 8 KVM cells, plus the 4 vbox cells (vboxsf) to the corrected single-mount
+## contract. Each KVM cell:
+##   - a DISTINCT random payload (cross-cell distinctness asserted);
+##   - absent-before / present + sha-MATCHING-after;
+##   - independent sha256 BOTH sides (host computes its own; the guest computes its
+##     own IN-GUEST);
+##   - PER-ACCOUNT GUARDRAIL: the read/write AND its sha run UNDER runuser -u
+##     <account> against the REAL /mnt/shared; the observer records the id it acted
+##     as, and the cell FAILS unless it ran as the expected non-root account. Root's
+##     own access never substitutes -- a broken kvmsf/2770 per-account perm goes RED.
+##   - a host-side byte-flip NEGATIVE CONTROL + guest sha discriminator (different
+##     bytes -> different digest, so a corruption WOULD be caught; not a tautology);
+##   - an OBSERVER-COMPLETE sentinel whose ABSENCE is a HARD FAIL (so a crashed
+##     observer that evaluated no cells can never read as a green pass);
+##   - a CLEAN host share dir per run (no stale / other-transport file masquerades).
+##
+## Mechanism: like boot_shared_mount_test.sh, a throwaway qcow2 OVERLAY over a
+## Kicksecure/Whonix base image (LIBVIRT_DIST_GENERIC_QCOW2, else
+## LIBVIRT_DIST_WS_QCOW2) is seeded with the REAL mount-shared under test
+## (VM_CONFIG_DIST_REPO) plus a one-shot OBSERVER unit, booted headless under a
+## direct qemu whose 9p/virtiofs device is assembled by the shared boot-lib, and the
+## observer records every cell's evidence into the share + powers off. The observer
+## drives mount-shared itself, so the lane does not depend on the image's
+## mnt-shared-kvm.service wiring. qemu runs as root (the overlay seed needs
+## qemu-nbd), so a kvmsf member is a genuine NON-owner -- group access, not owner.
+##
+## virtiofs is NOT wired in libvirt-dist and its multi-account posix-acl idmap is
+## unverified, so the virtiofs sysmaint cells SKIP (env-unmet, idmap waiver) and the
+## whole virtiofs lane SKIPs when no virtiofsd is installed. The vbox cells need a
+## real VirtualBox guest (vboxsf cannot mount under nested KVM), so they SKIP here
+## (env-unmet) and ride the OVH VBox lane; the single-vboxsf+nosymfollow contract
+## discriminator is still exercised host-side with canned findmnt inputs below.
+
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+## Shared boot plumbing + the canonical suite result vocabulary.
+common_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")/../dist-ai-tests-common"
+[ -d "${common_dir}" ] || common_dir='/usr/share/dist-ai-tests-common'
+for frag in boot-lib.bash suite-exit.bash; do
+  if [ ! -r "${common_dir}/${frag}" ]; then
+    printf '%s\n' "FATAL: ${frag} not found (looked in ${common_dir} and /usr/share)" >&2
+    exit 1
+  fi
+done
+# shellcheck source=../dist-ai-tests-common/boot-lib.bash
+source "${common_dir}/boot-lib.bash"
+# shellcheck source=../dist-ai-tests-common/suite-exit.bash
+source "${common_dir}/suite-exit.bash"
+
+## Resolve the mount-shared under test: a vm-config-dist checkout, else installed.
+## It is the SUBJECT, so its absence is target-absent (77), not an env gap.
+if [ -n "${VM_CONFIG_DIST_REPO:-}" ] && [ -r "${VM_CONFIG_DIST_REPO}/usr/libexec/vm-config-dist/mount-shared" ]; then
+  mount_shared_src="${VM_CONFIG_DIST_REPO}/usr/libexec/vm-config-dist/mount-shared"
+elif [ -r /usr/libexec/vm-config-dist/mount-shared ]; then
+  mount_shared_src='/usr/libexec/vm-config-dist/mount-shared'
+else
+  printf '%s\n' "SKIP: vm-config-dist mount-shared not found (set VM_CONFIG_DIST_REPO or install vm-config-dist)" >&2
+  exit 77  ## style-ok: allow-skip: vm-config-dist is an opt-in component, absent in the core lane
+fi
+
+## A Kicksecure/Whonix base image is required to boot; without it there is nothing
+## to transfer through. It carries helper-scripts + the user/sysmaint accounts the
+## matrix drives (the matrix is NOT Whonix-specific -- a plain Kicksecure guest is
+## the generic case). A multi-GB out-of-band asset, absent in CI -> env-unmet skip.
+base_qcow2="${LIBVIRT_DIST_GENERIC_QCOW2:-${LIBVIRT_DIST_WS_QCOW2:-}}"
+if [ -z "${base_qcow2}" ] || [ ! -r "${base_qcow2}" ]; then
+  printf '%s\n' "SKIP: no readable guest qcow2 (set LIBVIRT_DIST_GENERIC_QCOW2 or LIBVIRT_DIST_WS_QCOW2)" >&2
+  exit 78  ## style-ok: allow-skip: the guest disk image is a multi-GB out-of-band asset, absent in CI
+fi
+
+## The libvirt/qemu stack is an opt-in apt set; absent -> env-unmet skip, not fail.
+## Self-contained -- detects tools with command -v, not helper-scripts has():
+## style-ok: no-has
+missing=''
+for cmd in qemu-system-x86_64 qemu-img qemu-nbd blkid runuser safe-rm sha256sum; do
+  command -v "${cmd}" >/dev/null 2>&1 || missing="${missing} ${cmd}"
+done
+if [ -n "${missing}" ]; then
+  printf '%s\n' "SKIP: missing required command(s):${missing}" >&2
+  exit 78  ## style-ok: allow-skip: the libvirt/qemu stack is an opt-in apt set, absent in the core lane
+fi
+
+## Seeding the overlay (qemu-nbd attach + partition mount) needs root; running as
+## root also makes user/sysmaint genuine NON-owner kvmsf members (group access).
+if [ "$(id -u)" -ne 0 ]; then
+  printf '%s\n' "SKIP: the transfer matrix needs root to seed the disk image via qemu-nbd" >&2
+  exit 78  ## style-ok: allow-skip: a boot+nbd lane cannot run unprivileged
+fi
+
+boot_timeout="${LIBVIRT_DIST_BOOT_TIMEOUT:-1200}"
+guest_mem_mib="${LIBVIRT_DIST_BOOT_MEM_MIB:-1536}"
+negacct='user'
+test_home=''
+share_base=''
+overlay=''
+
+## Suite aggregate counts (precedence fail > target-absent > env-unmet > pass).
+fail_count=0
+target_absent_count=0
+env_unmet_count=0
+## All authoritative per-cell content shas, for the cross-cell distinctness check.
+all_cell_shas=()
+
+note() {
+  printf '%s\n' "NOTE: $*"
+}
+pass() {
+  printf '%s\n' "PASS: $*"
+}
+fail() {
+  fail_count=$(( fail_count + 1 ))
+  printf '%s\n' "FAIL: $*" >&2
+}
+skip_env() {
+  env_unmet_count=$(( env_unmet_count + 1 ))
+  printf '%s\n' "SKIP (env-unmet): $*"
+}
+
+## Reached only via the EXIT trap; shellcheck cannot see that path (SC2317).
+# shellcheck disable=SC2317
+cleanup() {
+  bl_cleanup
+  [ -z "${test_home}" ] || safe-rm --recursive --force -- "${test_home}"
+  [ -z "${share_base}" ] || safe-rm --recursive --force -- "${share_base}"
+}
+
+## Generate a DISTINCT random payload of <size> bytes at <path>.
+gen_payload() {
+  head -c "$2" /dev/urandom > "$1"
+}
+
+## Copy <src> to <dst> and change exactly ONE byte (so the sha differs) -- the host
+## side of the negative control. Done by overwriting byte 0 of the copy with
+## another src byte that DIFFERS from it (a raw byte-for-byte dd copy), so no
+## computed byte is emitted via printf (R-030 forbids a non-%s format).
+flip_byte() {
+  local src="$1" dst="$2" b0 bj j=1
+  cp -- "${src}" "${dst}"
+  b0="$(od -An -tu1 -N1 -j0 -- "${src}" | tr -d ' ')"
+  while :; do
+    bj="$(od -An -tu1 -N1 -j"${j}" -- "${src}" | tr -d ' ')"
+    if [ -z "${bj}" ]; then
+      j=0
+      break
+    fi
+    if [ "${bj}" != "${b0}" ]; then
+      break
+    fi
+    j=$(( j + 1 ))
+  done
+  if [ "${j}" -eq 0 ]; then
+    ## Every byte equalled byte 0 (impossible for random data): truncate one byte so
+    ## the copy still differs.
+    truncate --size=-1 -- "${dst}"
+  else
+    dd if="${src}" of="${dst}" bs=1 count=1 skip="${j}" seek=0 conv=notrunc status=none
+  fi
+}
+
+## The corrected vbox mount contract: exactly ONE vboxsf row whose options CONTAIN
+## nosymfollow. The degraded best-effort fallback (vboxsf WITHOUT nosymfollow) and
+## the old peelable 2-mount stack both FAIL -- never pass on "a mount exists".
+## Returns 0 iff hardened. Exercised host-side with canned inputs (the false-green
+## guard) and, on the OVH VBox lane, against the booted guest's real findmnt.
+vbox_contract_ok() {
+  local nrows="$1" fstype="$2" options="$3"
+  [ "${nrows}" = '1' ] || return 1
+  [ "${fstype}" = 'vboxsf' ] || return 1
+  case ",${options}," in
+    *,nosymfollow,*)
+      return 0
+      ;;
+  esac
+  return 1
+}
+
+## Host-only false-green guard for the vbox contract discriminator: it must ACCEPT
+## the single hardened vboxsf mount and REJECT every weaker shape. Runs with no
+## VirtualBox (canned findmnt inputs), so the contract is gated even in CI.
+vbox_contract_selftest() {
+  if vbox_contract_ok 1 vboxsf 'rw,nosuid,nodev,noexec,relatime,nosymfollow'; then
+    pass "vbox contract: a single vboxsf mount WITH nosymfollow is accepted"
+  else
+    fail "vbox contract: rejected the hardened single vboxsf+nosymfollow mount"
+  fi
+  if vbox_contract_ok 1 vboxsf 'rw,nosuid,nodev,noexec,relatime'; then
+    fail "vbox contract: a single vboxsf mount WITHOUT nosymfollow passed (best-effort fallback must FAIL)"
+  else
+    pass "vbox contract: the degraded vboxsf-without-nosymfollow fallback is rejected"
+  fi
+  if vbox_contract_ok 2 vboxsf 'rw,nosuid,nodev,noexec,relatime,nosymfollow'; then
+    fail "vbox contract: a 2-row vboxsf stack passed (the peelable old stack must FAIL)"
+  else
+    pass "vbox contract: a 2-row vboxsf mount stack is rejected (single-mount contract)"
+  fi
+  if vbox_contract_ok 1 9p 'rw,nosuid,nodev,noexec,nosymfollow'; then
+    fail "vbox contract: a 9p mount was accepted as vboxsf (fstype not checked)"
+  else
+    pass "vbox contract: a non-vboxsf fstype is rejected"
+  fi
+}
+
+## Extract a 'CELL <id> ...' payload (everything after the id) from the result.
+cell_line() {
+  sed -n "s/^CELL $1 //p" "$2" | head -n 1
+}
+## Extract a 'key=value' field from a CELL payload string.
+field() {
+  sed -n "s/.*${1}=\([^ ]*\).*/\1/p" <<< "$2" | head -n 1
+}
+
+## Reconcile ONE guest cell against the host. Args: transport, account, direction,
+## result_file, share_dir, host_sha (the sha the host knows for an h2g cell; empty
+## for g2h, where the host reads the landed file itself). Updates counts and
+## collects the authoritative content sha for the distinctness check.
+reconcile_cell() {
+  local transport="$1" acct="$2" dir="$3" result="$4" share="$5" host_sha="$6"
+  local id="${transport}-${acct}-${dir}" payload name euid gsha content_sha
+  payload="$(cell_line "${id}" "${result}")"
+  if [ -z "${payload}" ]; then
+    fail "${id}: no CELL line in the observer result"
+    return
+  fi
+  if [ "${payload}" = 'SKIP account-absent' ]; then
+    skip_env "${id}: guest account '${acct}' absent"
+    return
+  fi
+  case "${payload}" in
+    READFAIL*|WRITEFAIL*)
+      fail "${id}: the dropped account could not access the share (${payload})"
+      return
+      ;;
+  esac
+  name="$(field name "${payload}")"
+  euid="$(field euid "${payload}")"
+  gsha="$(field sha "${payload}")"
+  ## PER-ACCOUNT GUARDRAIL: the cell must have run AS the expected non-root account.
+  if [ "${name}" != "${acct}" ] || [ "${euid}" = '0' ] || [ -z "${euid}" ]; then
+    fail "${id}: guardrail -- ran as name='${name}' euid='${euid}', expected account '${acct}' non-root (root access must not substitute)"
+    return
+  fi
+  if [ -z "${gsha}" ]; then
+    fail "${id}: empty guest sha256 (transfer or read/write failed under the account)"
+    return
+  fi
+  if [ "${dir}" = 'h2g' ]; then
+    ## Host wrote the payload; the guest (as the account) read + sha'd it. Integrity
+    ## = guest sha equals the host's own independent sha of what it staged.
+    if [ "${gsha}" = "${host_sha}" ]; then
+      pass "${id}: host->guest payload intact (independent sha256 match, read as '${acct}')"
+    else
+      fail "${id}: host->guest sha mismatch guest=${gsha} host=${host_sha}"
+    fi
+    content_sha="${host_sha}"
+  else
+    ## Guest (as the account) wrote the payload; it must now be present host-side
+    ## (absent-before guaranteed by the clean dir) and the host's independent sha
+    ## must equal the guest's.
+    local landed="${share}/g2h-${acct}.bin"
+    if [ ! -f "${landed}" ]; then
+      fail "${id}: guest->host file did not land host-side (${landed} absent)"
+      return
+    fi
+    local hsha
+    hsha="$(bl_sha256 "${landed}")"
+    if [ "${hsha}" = "${gsha}" ]; then
+      pass "${id}: guest->host payload intact (independent sha256 match, written as '${acct}')"
+    else
+      fail "${id}: guest->host sha mismatch host=${hsha} guest=${gsha}"
+    fi
+    content_sha="${gsha}"
+  fi
+  all_cell_shas+=( "${content_sha}" )
+}
+
+## Run one KVM transport end to end: clean share, stage payloads, seed + boot, then
+## reconcile every cell for that transport.
+run_kvm_transport() {
+  local transport="$1"
+  local -a accounts dir_mode
+  if [ "${transport}" = 'virtiofs' ]; then
+    ## No virtiofsd -> the whole virtiofs lane is env-unmet.
+    if ! bl_virtiofsd_locate >/dev/null 2>&1; then
+      skip_env "virtiofs-user-h2g: virtiofsd not installed"
+      skip_env "virtiofs-user-g2h: virtiofsd not installed"
+      skip_env "virtiofs-sysmaint-h2g: virtiofsd not installed"
+      skip_env "virtiofs-sysmaint-g2h: virtiofsd not installed"
+      return
+    fi
+    ## virtiofs multi-account posix-acl idmap is unverified -> sysmaint cells waived.
+    skip_env "virtiofs-sysmaint-h2g: virtiofs multi-account idmap unverified"
+    skip_env "virtiofs-sysmaint-g2h: virtiofs multi-account idmap unverified"
+    accounts=( user )
+    ## virtiofs is passthrough (no guest kvmsf fixup); a world-accessible host dir
+    ## lets the single account transfer. The perm model is out of scope (waived).
+    dir_mode=( 0777 )
+  else
+    accounts=( user sysmaint )
+    ## 9p mapped: mount-shared re-applies kvmsf 3770 guest-side via mapped xattrs,
+    ## so the host backing dir only needs to exist (qemu-as-root writes the xattrs).
+    dir_mode=( 0755 )
+  fi
+
+  ## R2: a CLEAN host share dir per run -- no stale or other-transport file can
+  ## masquerade as this run's transfer.
+  local share="${share_base}/${transport}"
+  safe-rm --recursive --force -- "${share}"
+  install -d -m "${dir_mode[0]}" -- "${share}"
+
+  ## Stage the host->guest payloads (distinct randoms) + the negative-control pair.
+  ## World-readable so the mapped guest view presents them readable to the account.
+  local acct h2g_sha_user='' h2g_sha_sysmaint='' neg_clean_sha neg_flip_sha
+  for acct in "${accounts[@]}"; do
+    gen_payload "${share}/h2g-${acct}.bin" 4096
+    chmod 0644 -- "${share}/h2g-${acct}.bin"
+    if [ "${acct}" = 'user' ]; then
+      h2g_sha_user="$(bl_sha256 "${share}/h2g-${acct}.bin")"
+    else
+      h2g_sha_sysmaint="$(bl_sha256 "${share}/h2g-${acct}.bin")"
+    fi
+  done
+  gen_payload "${share}/neg-clean.bin" 4096
+  chmod 0644 -- "${share}/neg-clean.bin"
+  flip_byte "${share}/neg-clean.bin" "${share}/neg-flip.bin"
+  chmod 0644 -- "${share}/neg-flip.bin"
+  neg_clean_sha="$(bl_sha256 "${share}/neg-clean.bin")"
+  neg_flip_sha="$(bl_sha256 "${share}/neg-flip.bin")"
+
+  ## Fresh overlay (backing base stays pristine) + seed mount-shared + observer.
+  overlay="${test_home}/overlay-${transport}.qcow2"
+  qemu-img create -f qcow2 -F qcow2 -b "$(readlink --canonicalize -- "${base_qcow2}")" "${overlay}" >/dev/null
+  seed_matrix_overlay "${transport}" "${accounts[*]}"
+
+  ## Boot headless; the observer records evidence into the share and powers off.
+  local serial_log="${test_home}/serial-${transport}.log"
+  bl_boot_direct_qemu "${overlay}" "${serial_log}" "${boot_timeout}" "${guest_mem_mib}" \
+    "${transport}" "${share}" 0640 0750 || true
+  bl_virtiofsd_stop
+
+  ## R1: the OBSERVER-COMPLETE sentinel. Its ABSENCE is a HARD FAIL -- a crashed
+  ## observer that evaluated no cells must never read as a green pass.
+  local result="${share}/MATRIX-RESULT.txt"
+  if ! bl_sentinel_present "${result}" 'OBSERVER-COMPLETE'; then
+    fail "${transport}: observer did not complete (no OBSERVER-COMPLETE sentinel; boot or mount failed)"
+    note "serial tail:"
+    tail -n 25 "${serial_log}" 2>/dev/null | sed 's/^/  | /' || true
+    return
+  fi
+  note "${transport} observer result:"
+  sed 's/^/  | /' "${result}"
+
+  ## The guest must have mounted the EXPECTED transport (fstype discriminates it).
+  local mountline fstype
+  mountline="$(sed -n 's/^MOUNT //p' "${result}" | head -n 1)"
+  fstype="$(awk '{print $1}' <<< "${mountline}")"
+  if [ "${fstype}" = "${transport}" ]; then
+    pass "${transport}: /mnt/shared mounted as ${fstype} (${mountline})"
+  else
+    fail "${transport}: /mnt/shared mounted as '${fstype}', expected ${transport} (${mountline})"
+  fi
+
+  ## Reconcile each cell for this transport.
+  for acct in "${accounts[@]}"; do
+    local hsha=''
+    [ "${acct}" = 'user' ] && hsha="${h2g_sha_user}"
+    [ "${acct}" = 'sysmaint' ] && hsha="${h2g_sha_sysmaint}"
+    reconcile_cell "${transport}" "${acct}" h2g "${result}" "${share}" "${hsha}"
+    reconcile_cell "${transport}" "${acct}" g2h "${result}" "${share}" ''
+  done
+
+  ## Negative control: the guest sha of the flipped payload must equal the host's
+  ## flipped sha and DIFFER from the clean sha -- proving the guest sha reflects the
+  ## actual bytes (a corruption would be caught, not masked).
+  local neg g_clean g_flip
+  neg="$(sed -n 's/^NEG '"${transport}"' //p' "${result}" | head -n 1)"
+  g_clean="$(field clean "${neg}")"
+  g_flip="$(field flip "${neg}")"
+  if [ -z "${g_clean}" ] || [ -z "${g_flip}" ]; then
+    skip_env "${transport}: negative control not recorded (neg account absent)"
+  elif [ "${g_clean}" = "${neg_clean_sha}" ] && [ "${g_flip}" = "${neg_flip_sha}" ] \
+    && [ "${g_clean}" != "${g_flip}" ]; then
+    pass "${transport}: negative control -- guest sha matches host for clean AND flipped, and the two differ (corruption would be caught)"
+  else
+    fail "${transport}: negative control broken guest(clean=${g_clean} flip=${g_flip}) host(clean=${neg_clean_sha} flip=${neg_flip_sha})"
+  fi
+
+  ## Each transport's overlay is single-use; drop it before the next transport.
+  safe-rm --force -- "${overlay}"
+  overlay=''
+}
+
+## Seed the overlay for <transport> with accounts <accts>: inject the REAL
+## mount-shared and a one-shot observer that drives it, then transfers per account
+## per direction. The observer is written on the host, substituted, and installed
+## into the overlay by the shared boot-lib.
+seed_matrix_overlay() {
+  local transport="$1" accts="$2" observer attach_rc=0
+  bl_nbd_attach_rootfs "${overlay}" >/dev/null || attach_rc="$?"
+  if [ "${attach_rc}" -ne 0 ]; then
+    fail "${transport}: could not attach the overlay rootfs via nbd (rc=${attach_rc})"
+    return 1
+  fi
+
+  ## Inject the mount-shared under test (sanctioned: the subject runs in a separate
+  ## guest kernel whose mount path cannot be redirected to a host checkout).
+  install -m 0755 -- "${mount_shared_src}" "${bl_nbd_mnt}/usr/libexec/vm-config-dist/mount-shared"
+
+  observer="${test_home}/matrix-observer.sh"
+  cat > "${observer}" <<'OBSERVER'
+#!/bin/bash
+## Transfer-matrix observer: drive the REAL mount-shared, then per account (dropped
+## via runuser) per direction move a payload through the share and record the
+## sha256 computed UNDER THE DROPPED ID, plus the id it ran as. The sentinel is
+## written LAST so the host can tell a complete run from a crashed one.
+exec >/dev/console 2>&1
+set +e
+mp=/mnt/shared
+res="${mp}/MATRIX-RESULT.txt"
+transport='@TRANSPORT@'
+accounts='@ACCOUNTS@'
+negacct='@NEGACCT@'
+mountshared='/usr/libexec/vm-config-dist/mount-shared'
+
+printf 'MATRIX-OBSERVER-BEGIN transport=%s\n' "${transport}"
+"${mountshared}" kvm || printf 'mount-shared rc=%s\n' "$?"
+
+: > "${res}" 2>/dev/null || printf 'cannot create result in share\n'
+printf 'MOUNT %s\n' "$(findmnt --noheadings --output FSTYPE,OPTIONS "${mp}" 2>&1 | tr '\n' ' ')" >> "${res}"
+
+## Read AS the account ($1): print "name=.. euid=.. sha=.." or READFAIL; the sha is
+## computed under the dropped id so root can never substitute for it.
+cell_read() {
+  runuser -u "$1" -- bash -c '
+    f="$1"; name="$(id -un)"; euid="$(id -u)"
+    if [ ! -r "$f" ]; then printf "READFAIL name=%s euid=%s" "$name" "$euid"; exit 0; fi
+    printf "name=%s euid=%s sha=%s" "$name" "$euid" "$(sha256sum < "$f" | cut -d" " -f1)"
+  ' _ "$2" 2>/dev/null
+}
+## Write a DISTINCT random payload AS the account ($1) into the share, sha it.
+cell_write() {
+  runuser -u "$1" -- bash -c '
+    f="$1"; name="$(id -un)"; euid="$(id -u)"
+    if ! head -c 4096 /dev/urandom > "$f" 2>/dev/null; then printf "WRITEFAIL name=%s euid=%s" "$name" "$euid"; exit 0; fi
+    printf "name=%s euid=%s sha=%s" "$name" "$euid" "$(sha256sum < "$f" | cut -d" " -f1)"
+  ' _ "$2" 2>/dev/null
+}
+
+for acct in ${accounts}; do
+  if ! getent passwd "${acct}" >/dev/null 2>&1; then
+    printf 'CELL %s-%s-h2g SKIP account-absent\n' "${transport}" "${acct}" >> "${res}"
+    printf 'CELL %s-%s-g2h SKIP account-absent\n' "${transport}" "${acct}" >> "${res}"
+    continue
+  fi
+  printf 'CELL %s-%s-h2g %s\n' "${transport}" "${acct}" "$(cell_read "${acct}" "${mp}/h2g-${acct}.bin")" >> "${res}"
+  printf 'CELL %s-%s-g2h %s\n' "${transport}" "${acct}" "$(cell_write "${acct}" "${mp}/g2h-${acct}.bin")" >> "${res}"
+done
+
+printf 'NEG %s clean=%s flip=%s\n' "${transport}" \
+  "$(cell_read "${negacct}" "${mp}/neg-clean.bin" | sed -n 's/.*sha=//p')" \
+  "$(cell_read "${negacct}" "${mp}/neg-flip.bin" | sed -n 's/.*sha=//p')" >> "${res}"
+
+sync
+printf 'OBSERVER-COMPLETE\n' >> "${res}"
+sync
+sleep 1
+systemctl poweroff --no-block 2>/dev/null || poweroff -f
+OBSERVER
+  sed -i \
+    -e "s|@TRANSPORT@|${transport}|g" \
+    -e "s|@ACCOUNTS@|${accts}|g" \
+    -e "s|@NEGACCT@|${negacct}|g" \
+    "${observer}"
+
+  bl_seed_observer_unit "${bl_nbd_mnt}" "${observer}" libvirt-dist-transfer-matrix
+  bl_nbd_detach
+}
+
+main() {
+  trap cleanup EXIT
+  test_home="$(mktemp --directory)"
+  ## The share must sit on a world-traversable path so the dropped accounts reach it
+  ## by the share's own perms, not blocked by an ancestor (libpam-tmpdir makes the
+  ## default mktemp base root-only). /run is world-traversable and holds only the
+  ## tiny payloads; the heavy overlays stay under test_home.
+  share_base="$(mktemp --directory --tmpdir=/run libvirt-dist-matrix.XXXXXX)"
+  chmod 0711 -- "${share_base}"
+
+  ## Host-only false-green guard for the vbox contract (no VirtualBox needed).
+  vbox_contract_selftest
+
+  ## The 8 KVM cells, two boots (one per transport).
+  run_kvm_transport 9p
+  run_kvm_transport virtiofs
+
+  ## The 4 vbox cells need a real VirtualBox guest (vboxsf cannot mount under nested
+  ## KVM); they ride the OVH VBox lane. The single-vboxsf+nosymfollow contract above
+  ## is the reusable false-green guard the live run applies to the booted findmnt.
+  local vacct vdir
+  for vacct in user sysmaint; do
+    for vdir in h2g g2h; do
+      skip_env "vbox-${vacct}-${vdir}: vboxsf needs a real VirtualBox guest (OVH VBox lane)"
+    done
+  done
+
+  ## Cross-cell distinctness: every executed cell carried a DISTINCT payload (guards
+  ## a bug that reuses one cell's bytes for another).
+  if [ "${#all_cell_shas[@]}" -lt 2 ]; then
+    note "cross-cell distinctness: fewer than 2 cells ran; nothing to compare"
+  elif bl_all_distinct "${all_cell_shas[@]}"; then
+    pass "cross-cell distinctness: all ${#all_cell_shas[@]} executed cells carried distinct payloads"
+  else
+    fail "cross-cell distinctness: two executed cells shared a payload sha (payload-reuse bug)"
+  fi
+
+  if [ "${fail_count}" -ne 0 ]; then
+    printf '%s\n' "FAILED: ${fail_count} assertion(s); ${env_unmet_count} env-unmet skip(s)." >&2
+  else
+    printf '%s\n' "OK: transfer matrix (${#all_cell_shas[@]} cells transferred, ${env_unmet_count} env-unmet skip(s))."
+  fi
+  suite_exit "${fail_count}" "${target_absent_count}" "${env_unmet_count}"
+}
+
+main "$@"

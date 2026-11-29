@@ -298,6 +298,114 @@ xattr_sticky_regression_check() {
   return "${rc}"
 }
 
+## HOST-side group-read (sysmaint via the kvmsf 2770 model): under 9p mapped a
+## guest-written file lands host-side group kvmsf mode 0640 (user-setup's
+## fmode=0640), so a HOST kvmsf non-owner member -- "sysmaint" in production --
+## can READ another member's file via the group but NOT write it. The booted lane
+## (boot_shared_mount_test.sh step 4h) proves this on a guest-written inode; this
+## is the non-invasive host-side twin: no boot, a root:GROUP 0640 file in a
+## root:GROUP 2770 dir, read+write probed AS a dropped group member. A throwaway
+## group avoids mutating the real kvmsf; the reader is the REAL "sysmaint" account
+## when present (the production reader), else a throwaway member -- the permission
+## semantics are identical. Runs under `if !` (errexit OFF), so every setup step's
+## rc is checked explicitly.
+host_kvmsf_group_read_check() {
+  local base rg='libvirtdist-readtest' ru='libvirtdist-readprobe' reader rc=0 made_ru=0 added_sysmaint=0
+  if ! base="$(mktemp --directory)" || [ -z "${base}" ]; then
+    printf '%s\n' "FAIL: mktemp could not create the host-read probe dir" >&2
+    return 1
+  fi
+  chmod 0755 -- "${base}"
+  groupadd --force "${rg}"
+  ## Pick the reader: the real sysmaint account (added to the throwaway group for
+  ## the probe, removed after) when it exists, else a throwaway member.
+  if getent passwd sysmaint >/dev/null 2>&1; then
+    reader='sysmaint'
+    usermod --append --groups "${rg}" sysmaint >/dev/null 2>&1 || true
+    added_sysmaint=1
+  else
+    reader="${ru}"
+    if ! id "${ru}" >/dev/null 2>&1; then
+      useradd --no-create-home --no-user-group --gid "${rg}" "${ru}"
+      made_ru=1
+    else
+      usermod --append --groups "${rg}" "${ru}" >/dev/null 2>&1 || true
+    fi
+  fi
+  ## Membership asserted (pipe-free, R-161): a reader not actually in the group
+  ## would fail the read for the WRONG reason.
+  case " $(id -nG "${reader}" 2>/dev/null) " in
+    *" ${rg} "*)
+      ;;
+    *)
+      printf '%s\n' "FAIL: reader ${reader} is not a member of ${rg} -- cannot test the group-read rule" >&2
+      safe-rm --recursive --force -- "${base}"
+      [ "${added_sysmaint}" -eq 0 ] || gpasswd --delete sysmaint "${rg}" >/dev/null 2>&1 || true
+      [ "${made_ru}" -eq 0 ] || userdel "${ru}" >/dev/null 2>&1 || true
+      groupdel "${rg}" >/dev/null 2>&1 || true
+      return 1
+      ;;
+  esac
+  ## The shipped model: a root:GROUP 2770 dir (setgid, group rwx, no world,
+  ## NON-sticky), traversable by a group member.
+  local shared="${base}/shared"
+  if ! mkdir "${shared}" \
+    || ! chown "root:${rg}" "${shared}" \
+    || ! chmod 2770 "${shared}"; then
+    printf '%s\n' "FAIL: could not set up the root:${rg} 2770 host-read probe dir" >&2
+    safe-rm --recursive --force -- "${base}"
+    [ "${added_sysmaint}" -eq 0 ] || gpasswd --delete sysmaint "${rg}" >/dev/null 2>&1 || true
+    [ "${made_ru}" -eq 0 ] || userdel "${ru}" >/dev/null 2>&1 || true
+    groupdel "${rg}" >/dev/null 2>&1 || true
+    return 1
+  fi
+  ## A file owned by ANOTHER account (root), group rg, mode 0640 -- what an
+  ## fmode=0640 guest-written inode looks like host-side.
+  local ro_file="${shared}/root-0640.txt"
+  printf '%s\n' 'host-read-probe' > "${ro_file}"
+  chown "root:${rg}" -- "${ro_file}"
+  chmod 0640 -- "${ro_file}"
+
+  ## 1. The dropped member CAN read another member's 0640 group file.
+  if runuser -u "${reader}" -- cat -- "${ro_file}" >/dev/null 2>&1; then
+    printf '%s\n' "PASS: host kvmsf member '${reader}' can READ a root-owned group 0640 file in the 2770 dir"
+  else
+    printf '%s\n' "FAIL: host kvmsf member '${reader}' CANNOT read a root-owned group 0640 file (group-read broken)" >&2
+    rc=1
+  fi
+
+  ## 2. The dropped member CANNOT write it (0640 = group-read, no group-write).
+  ##    An append is a faithful write probe here: the dir is NON-sticky, so
+  ##    fs.protected_regular never blocks the open -- only the file's group-write
+  ##    bit governs. tee --append with no stdin opens O_WRONLY|O_APPEND and fails
+  ##    (EACCES) at 0640.
+  if runuser -u "${reader}" -- tee --append -- "${ro_file}" >/dev/null 2>&1 </dev/null; then
+    printf '%s\n' "FAIL: host kvmsf member '${reader}' could WRITE a root-owned group 0640 file (group-write leaked)" >&2
+    rc=1
+  else
+    printf '%s\n' "PASS: host kvmsf member '${reader}' is DENIED write to a root-owned group 0640 file"
+  fi
+
+  ## 3. CANARY: a 0660 file IS group-writable by the member -- proves the write
+  ##    probe reflects the group-write bit (not a tautology that always denies).
+  local rw_file="${shared}/root-0660.txt"
+  printf '%s\n' 'host-write-probe' > "${rw_file}"
+  chown "root:${rg}" -- "${rw_file}"
+  chmod 0660 -- "${rw_file}"
+  if runuser -u "${reader}" -- tee --append -- "${rw_file}" >/dev/null 2>&1 </dev/null; then
+    printf '%s\n' "PASS: canary -- host kvmsf member '${reader}' CAN write a root-owned group 0660 file (write probe discriminates group-write)"
+  else
+    printf '%s\n' "FAIL: canary -- member '${reader}' could not write even a group-writable 0660 file (write probe is insensitive)" >&2
+    rc=1
+  fi
+
+  safe-rm --recursive --force -- "${base}"
+  [ "${added_sysmaint}" -eq 0 ] || gpasswd --delete sysmaint "${rg}" >/dev/null 2>&1 || true
+  [ "${made_ru}" -eq 0 ] || userdel "${ru}" >/dev/null 2>&1 || true
+  groupdel "${rg}" >/dev/null 2>&1 || true
+  return "${rc}"
+}
+
 ## qemu:///session needs a non-root user; re-exec as a throwaway one when root.
 if [ "$(id -u)" -eq 0 ]; then
   if ! root_host_checks; then
@@ -306,6 +414,10 @@ if [ "$(id -u)" -eq 0 ]; then
   fi
   if ! xattr_sticky_regression_check; then
     printf '%s\n' "FAILED: mapped-9p xattr ownership regression check" >&2
+    exit 1
+  fi
+  if ! host_kvmsf_group_read_check; then
+    printf '%s\n' "FAILED: host-side kvmsf group-read (sysmaint via 2770) check" >&2
     exit 1
   fi
   test_user='libvirtdisttest'
