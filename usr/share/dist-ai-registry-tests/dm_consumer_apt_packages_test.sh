@@ -1,0 +1,132 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## style-ok: R-003  -- 3-space indent to match dm_consumer_load_test.sh sibling.
+
+## Regression test for ci/dm-consumer-apt-packages.sh, which aggregates the
+## dist-ai-tests.apt-packages across EVERY component under a monorepo repo-root
+## and prints the deduped union (one package per line). A local dist-ai-tests-all
+## --all run provisions this union up front; a drift here means a per-component
+## tool silently goes uninstalled and its suite FATALs, reading as a real failure.
+##
+## WHY the edges matter:
+## - dedup: a package two components both declare must appear ONCE (the loader
+##   APPENDS to GITHUB_OUTPUT, so a reused buffer would leak stale
+##   'apt_packages=' lines -- this test's no-stray-token assertion is the canary).
+## - empty/absent section: a component with no dist-ai-tests section contributes
+##   nothing (soft-skip), never an empty token.
+## - sorted, one-per-line: a stable set the caller apt-installs as an array.
+##
+## Source-tree test: set DIST_AI_REPO, or run it from a checkout. No source tree
+## is FATAL (exit 1), not a skip. Needs the apt 'yq', as the loader does. No root,
+## no network.
+
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+[ -v TMP ] || TMP=/tmp
+
+script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
+
+repo="${DIST_AI_REPO:-}"
+if [ -z "${repo}" ]; then
+   candidate="${script_dir}/../../.."
+   if [ -f "${candidate}/ci/dm-consumer-apt-packages.sh" ] && [ -d "${candidate}/debian" ]; then
+      repo="$(cd -- "${candidate}" && pwd)"
+   fi
+fi
+
+if [ -z "${repo}" ] || [ ! -f "${repo}/ci/dm-consumer-apt-packages.sh" ]; then
+   printf '%s\n' 'FATAL: dm-consumer-apt-packages-test: no dist-ai source tree (set DIST_AI_REPO).' >&2
+   exit 1
+fi
+
+aggregator="${repo}/ci/dm-consumer-apt-packages.sh"
+
+if ! type -P yq >/dev/null; then
+   printf '%s\n' \
+      'FAIL: dm-consumer-apt-packages-test: yq not on PATH (apt yq); the aggregator cannot run' >&2
+   exit 1
+fi
+
+work_dir="$(mktemp --directory -- "${TMP}/dm-consumer-apt-packages-test.XXXXXX")"
+
+## Reached only via the EXIT trap; shellcheck cannot see that path (SC2317).
+# shellcheck disable=SC2317
+cleanup_work_dir() {
+   safe-rm --recursive --force -- "${work_dir}" || true
+   return 0
+}
+
+trap cleanup_work_dir EXIT
+
+failures=0
+
+fail() {
+   printf '%s\n' "FAIL: $1" >&2
+   failures=$(( failures + 1 ))
+}
+
+## Write a component's .github/dm-consumer.yml under the fake repo-root.
+write_component() {
+   local name="$1" yml_body="$2" dir
+   dir="${root}/packages/${name}/.github"
+   mkdir -p -- "${dir}"
+   printf '%s' "${yml_body}" > "${dir}/dm-consumer.yml"
+}
+
+root="${work_dir}/monorepo"
+mkdir -p -- "${root}"
+
+## Two components with an OVERLAPPING tool (cbmc) -> dedup; one with only a
+## non-consumer section -> contributes nothing.
+write_component 'alpha' $'dist-ai-tests:\n  apt-packages: "gcc make cbmc"\n'
+write_component 'bravo' $'dist-ai-tests:\n  apt-packages: "cbmc clang"\n'
+write_component 'charlie' $'coverity:\n  build-command: "make"\n'
+
+out_file="${work_dir}/out"
+agg_rc=0
+bash -- "${aggregator}" "${root}" >"${out_file}" 2>/dev/null || agg_rc=$?
+
+if [ "${agg_rc}" -ne 0 ]; then
+   fail "aggregator exited '${agg_rc}' on a valid repo-root"
+fi
+
+## ---- exact deduped, sorted union -------------------------------------------
+expected=$'cbmc\nclang\ngcc\nmake'
+got="$(cat -- "${out_file}")"
+if [ "${got}" != "${expected}" ]; then
+   fail "union mismatch -- expected $(printf '%q' "${expected}"), got $(printf '%q' "${got}")"
+fi
+
+## ---- dedup: cbmc appears exactly once --------------------------------------
+cbmc_count="$(grep --count --line-regexp -- 'cbmc' "${out_file}" || true)"
+if [ "${cbmc_count}" != '1' ]; then
+   fail "cbmc (declared by two components) not deduped (count '${cbmc_count}')"
+fi
+
+## ---- canary: no stray 'apt_packages=' token leaked from the loader buffer --
+if grep --quiet -- 'apt_packages' "${out_file}"; then
+   fail "stray 'apt_packages=' token leaked into the union (loader-buffer accumulation bug)"
+fi
+
+## ---- the non-consumer component contributed nothing ------------------------
+if grep --quiet --line-regexp -- 'make' "${out_file}" && \
+   grep --quiet -- 'build-command' "${out_file}"; then
+   fail "a non-dist-ai-tests section leaked into the union"
+fi
+
+if [ "${failures}" -ne 0 ]; then
+   printf '%s\n' "dm-consumer-apt-packages-test: ${failures} failure(s)" >&2
+   exit 1
+fi
+printf '%s\n' 'dm-consumer-apt-packages-test: all assertions passed'
