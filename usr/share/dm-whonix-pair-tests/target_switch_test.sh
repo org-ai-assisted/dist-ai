@@ -13,7 +13,10 @@
 ##   - vm_state's kvm arm maps libvirt domstate onto the vbox vocabulary ('shut off'->poweroff,
 ##     crashed->aborted, running passthrough) via a virsh stub.
 ##   - virsh_session targets the per-user session (qemu:///session).
-##   - the kvm BOOT path is honestly gated WIP: `--target kvm` dies SETUP_RC before any VM work.
+##   - gating: --target kvm --mode functional dies SETUP_RC before any VM work (boots unported);
+##     --mode leak passes that gate and reaches the dm-vm-lock re-exec (construction is ported).
+##     The kvm leak LIVE-detection Phase-4 gate sits AFTER the boots (past the re-exec), so this
+##     define-only suite cannot reach it; it is covered by code review, not a no-VM unit test.
 ## Sources the REAL script define-only (EOF guard); no VM, no root.
 
 ## style-ok: R-003 -- 3-space indent to match the existing dm-whonix-pair-tests siblings.
@@ -130,8 +133,9 @@ vs_out="$(VIRSH='echo' LIBVIRT_URI='qemu:///session' virsh_session domstate dom0
 assert "virsh_session uses --connect qemu:///session" \
    grep --quiet --fixed-strings -- '--connect qemu:///session domstate dom0' <<< "${vs_out}"
 
-## Gate narrowing: the kvm LEAK lane is ported (it passes the gate and reaches the dm-vm-lock
-## re-exec); the kvm FUNCTIONAL lane is still honestly WIP-gated.
+## Gate narrowing: the kvm LEAK construction is ported (it passes the top gate and reaches the
+## dm-vm-lock re-exec); the kvm FUNCTIONAL lane is still honestly WIP-gated before any VM work.
+## (The leak LIVE-detection Phase-4 gate is past the re-exec, past the boots -- not reachable here.)
 ## functional+kvm: dies SETUP_RC "under construction" before any VM work.
 gate_out=''
 gate_rc=0

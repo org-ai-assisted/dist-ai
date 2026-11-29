@@ -60,12 +60,17 @@ cat > "${stub}/virsh" <<STUB
 printf '%s\n' "\$*" >> "${virsh_log}"
 sub="\$1"; shift
 case "\${sub}" in
-   domstate) printf '%s\n' 'shut off' ;;
+   domstate) printf '%s\n' "\${STUB_DOMSTATE-shut off}" ;;
    dumpxml)
       ## A realistic domain: a pool-volume disk + the external type=user/passt NIC + the internal
       ## type=udp NIC. The volume name follows the domain so vol-path echoes a per-domain base.
       dom="\$1"
-      case "\${dom}" in *Workstation*) vol='Whonix-Workstation.qcow2' ;; *) vol='Whonix-Gateway.qcow2' ;; esac
+      ## Only the Workstation carries the 9p battery 'shared' fsdev (attached for the battery);
+      ## the teardown detach must strip it from the WS persistent config.
+      case "\${dom}" in
+         *Workstation*) vol='Whonix-Workstation.qcow2'; fs="<filesystem type='mount' accessmode='mapped'><source dir='/battery'/><target dir='shared'/></filesystem>" ;;
+         *) vol='Whonix-Gateway.qcow2'; fs='' ;;
+      esac
       cat <<XML
 <domain type='kvm'>
   <name>\${dom}</name>
@@ -73,6 +78,7 @@ case "\${sub}" in
     <disk type='volume' device='disk'>
       <driver name='qemu' type='qcow2'/>
       <source pool='default' volume='\${vol}'/>
+      <backingStore/>
       <target dev='vda' bus='virtio'/>
     </disk>
     <interface type='user'>
@@ -83,6 +89,7 @@ case "\${sub}" in
       <source address='127.0.0.1' port='5577'><local address='127.0.0.1' port='6688'/></source>
       <model type='virtio'/>
     </interface>
+    \${fs}
   </devices>
 </domain>
 XML
@@ -173,6 +180,10 @@ assert "restore_fresh creates the overlay backed by the pristine base" \
 assert "restore_fresh captured the pristine base" test "${kvm_base_path["${gw}"]}" = '/pool/Whonix-Gateway.qcow2'
 assert "restore_fresh defines the disk swapped to the overlay (file source)" \
    contains "${defines}" "<source file=\"${gw_overlay}\""
+## H: the stale <backingStore/> inherited from the pool-volume base must be stripped, else libvirt
+## honors it over the overlay header and boots a blank disk. Canary-RED on a swap that kept it.
+assert "restore_fresh strips the stale backingStore so libvirt re-probes the overlay backing" \
+   absent "${defines}" '<backingStore'
 
 ## 3. boot_gateway kvm: boot 1 = link down + NO filter-dump; boot 2 = link up + the filter-dump
 ## oracle; two virsh starts; the pin rides the exec seam (no die).
@@ -221,8 +232,75 @@ true > "${virsh_log}"; true > "${defines}"
 ( on_exit ) >/dev/null 2>&1 || true
 assert "on_exit kvm destroys the Workstation" contains "${virsh_log}" "destroy ${ws}"
 assert "on_exit kvm restores a disk back to the pristine base" contains "${defines}" '<source file="/pool/'
+## codex#4: on_exit must detach the WS 9p 'shared' fsdev (dm-shared-apt-repo has no detach verb; its
+## host source is removed next, so a dangling fsdev fails the next `virsh start`). The detach
+## re-defines the WS from its dumpxml WITHOUT the filesystem -- the ONE on_exit define that does not
+## repoint the disk, so it alone keeps the pool-volume source. Canary-RED on a teardown that never
+## detached (no non-repointing WS define).
+assert "on_exit kvm detaches the WS battery share fsdev (re-defines WS, filesystem dropped)" \
+   contains "${defines}" '<source pool='
 
-## 7. Belt-and-braces: NOTHING in the kvm path shelled VBoxManage (every stub run is virsh/qemu).
+## 6b. --detach-filesystem transform (REAL helper, via the whole kvm_dom_edit dumpxml->edit->define
+## path): strips only the matching <filesystem>, keeps the rest of the devices. Canary-RED on the
+## pre-fix helper (no such flag -> the edit fails and nothing is defined).
+true > "${defines}"
+kvm_dom_edit "${ws}" --detach-filesystem shared || true
+assert "detach-filesystem re-defines the WS (the edit succeeded)" contains "${defines}" '<disk'
+assert "detach-filesystem removed the 9p shared target" absent "${defines}" "target dir='shared'"
+assert "detach-filesystem left the other devices intact (udp tunnel NIC kept)" \
+   contains "${defines}" 'type="udp"'
+
+## 7. kvm-dom-leak-edit.py edge cases (the REAL helper, crafted input): the filter-dump edits work
+## at ARG level inside ONE shared qemu:commandline (libvirt permits a single one), QEMU-escape the
+## pcap, and never clobber an unrelated commandline. Each is canary-RED on the pre-fix helper.
+ns="xmlns:qemu='http://libvirt.org/schemas/domain/qemu/1.0'"
+occ() { printf '%s' "$1" | grep -o -- "$2" | wc -l; }
+## F: a domain already carrying an unrelated qemu:commandline must end with exactly ONE after we
+## add our filter-dump -- two would make virsh define reject the domain.
+with_cmdline="<domain ${ns}><devices><interface type='user'/></devices><qemu:commandline><qemu:arg value='-machine'/><qemu:arg value='smm=off'/></qemu:commandline></domain>"
+out_f="$(printf '%s' "${with_cmdline}" | "${KVM_DOM_LEAK_EDIT}" --filter-dump "${work}/t.pcap")"
+assert "filter-dump add keeps a SINGLE qemu:commandline (no duplicate)" \
+   test "$(occ "${out_f}" '<qemu:commandline>')" -eq 1
+assert "filter-dump add preserves the unrelated -machine arg" \
+   test "$(occ "${out_f}" 'smm=off')" -eq 1
+assert "filter-dump add attaches our object in that commandline" \
+   test "$(occ "${out_f}" 'filter-dump,id=f0')" -eq 1
+## G: clearing our filter-dump from a SHARED commandline removes only our arg pair, never the
+## unrelated args nor the commandline element.
+shared="<domain ${ns}><devices/><qemu:commandline><qemu:arg value='-machine'/><qemu:arg value='smm=off'/><qemu:arg value='-object'/><qemu:arg value='filter-dump,id=f0,netdev=hostua-extnic,file=/old.pcap'/></qemu:commandline></domain>"
+out_g="$(printf '%s' "${shared}" | "${KVM_DOM_LEAK_EDIT}" --no-filter-dump)"
+assert "clear filter-dump keeps the unrelated -machine arg" test "$(occ "${out_g}" 'smm=off')" -eq 1
+assert "clear filter-dump removes our object" test "$(occ "${out_g}" 'filter-dump')" -eq 0
+assert "clear filter-dump keeps the still-non-empty commandline" \
+   test "$(occ "${out_g}" '<qemu:commandline>')" -eq 1
+## I: a comma in the pcap path is QEMU-escaped (',,'), else it splits the -object into a second
+## file=/netdev= and redirects the capture to a different path than the canary reads.
+out_i="$(printf '%s' "<domain ${ns}><devices><interface type='user'/></devices></domain>" | "${KVM_DOM_LEAK_EDIT}" --filter-dump "${work}/a,b.pcap")"
+assert "comma in the pcap path is QEMU-escaped to ',,'" \
+   test "$(occ "${out_i}" "file=${work}/a,,b.pcap")" -eq 1
+
+## 8. B: an EMPTY domstate (the query failed) must NOT be read as powered off -- kvm_clean_poweroff
+## must still attempt a shutdown, never short-circuit return 0 (which would let kvm_restore_fresh
+## unlink and recreate a LIVE disk). Stub wait_vm_off so only the decision is exercised.
+wait_vm_off() { return 0; }
+true > "${virsh_log}"
+STUB_DOMSTATE='' kvm_clean_poweroff "${gw}"
+assert "kvm_clean_poweroff on an EMPTY state attempts a shutdown (fail-closed, not assumed off)" \
+   contains "${virsh_log}" "shutdown ${gw}"
+
+## 9. C: kvm_restore_disks must NOT delete the overlay when no base was recorded (a prior run died
+## before kvm_restore_fresh captured it) -- deleting it leaves the domain pointed at a missing disk
+## and drops the only base record. Canary-RED on an unconditional rm.
+true > "${defines}"
+orphan_overlay="$(kvm_overlay_path "${gw}")"
+true > "${orphan_overlay}"
+kvm_base_path=()
+kvm_restore_disks
+assert "kvm_restore_disks keeps the overlay when no base was recorded" test -e "${orphan_overlay}"
+assert "kvm_restore_disks does not repoint a disk whose base it cannot resolve" \
+   absent "${defines}" '<source file='
+
+## 10. Belt-and-braces: NOTHING in the kvm path shelled VBoxManage (every stub run is virsh/qemu).
 no_vboxmanage() { ! grep --recursive --quiet --ignore-case -- VBoxManage "$@"; }
 assert "no VBoxManage in any defined/virsh/qemu record" \
    no_vboxmanage "${virsh_log}" "${defines}" "${qemu_log}"

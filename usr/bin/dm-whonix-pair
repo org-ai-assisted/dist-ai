@@ -549,7 +549,11 @@ kvm_overlay_backing() {
 ## wait_vm_off (vm_state maps libvirt domstate). Non-zero only if even the destroy never settles.
 kvm_clean_poweroff() {
    local dom="$1"
-   case "$(vm_state "${dom}")" in poweroff|aborted|'') return 0 ;; esac
+   ## An EMPTY vm_state means the domstate query FAILED (not "off"): a running domain whose query
+   ## transiently errored must NOT be treated as powered off, or kvm_restore_fresh would unlink and
+   ## recreate its LIVE disk. Only a confirmed poweroff|aborted short-circuits; empty falls through
+   ## to the shutdown/destroy path, which fail-closes (kvm_restore_fresh dies if it never settles).
+   case "$(vm_state "${dom}")" in poweroff|aborted) return 0 ;; esac
    virsh_session shutdown "${dom}" >/dev/null 2>&1 || true
    wait_vm_off "${dom}" "${KVM_POWEROFF_ITERS:-60}" && return 0
    virsh_session destroy "${dom}" >/dev/null 2>&1 || true
@@ -643,9 +647,14 @@ kvm_restore_disks() {
    for dom in "${ws}" "${gw}"; do
       base="${kvm_base_path["${dom}"]:-}"
       overlay="$(kvm_overlay_path "${dom}")"
-      if [ -n "${base}" ]; then
-         kvm_dom_edit "${dom}" --disk-file "${base}" --no-filter-dump >/dev/null 2>&1 || true
-      fi
+      ## Delete the overlay ONLY after the domain is successfully repointed at its pristine base.
+      ## With no recorded base (a run that died before kvm_restore_fresh captured it) or a FAILED
+      ## repoint, the domain XML still references the overlay -- and the overlay header is the only
+      ## surviving record of the base path -- so deleting it would leave an unbootable domain
+      ## pointing at a missing disk and lose the base ref. Leave it for the next run to recover.
+      [ -n "${base}" ] || continue
+      kvm_dom_edit "${dom}" --disk-file "${base}" --no-filter-dump >/dev/null 2>&1 \
+         || continue
       safe-rm --force -- "${overlay}" 2>/dev/null || true
    done
 }
@@ -895,11 +904,15 @@ on_exit() {
          safe-rm -f -- "${nictrace_pcap}" 2>/dev/null || true
       fi
    fi
-   ## Drop the battery share + its host dir. kvm: restore each domain to its pristine base +
-   ## strip the overlay/filter-dump (the 'shared' 9p re-point is harmless -- re-attached each
-   ## run); vbox: detach the vboxsf share (reverted by the next snapshot restore anyway).
+   ## Drop the battery share + its host dir. kvm: restore each domain to its pristine base + strip
+   ## the overlay/filter-dump, then detach the 9p 'shared' fsdev from the WS; vbox: detach the
+   ## vboxsf share (reverted by the next snapshot restore anyway).
    if [ "${target}" = kvm ]; then
       kvm_restore_disks
+      ## Detach the 9p 'shared' battery fsdev from the WS persistent config before share_dir is
+      ## removed below: dm-shared-apt-repo has no detach verb, and a fsdev whose host source is
+      ## gone fails the next `virsh start`. Best-effort -- teardown must not abort on it.
+      kvm_dom_edit "${ws}" --detach-filesystem shared >/dev/null 2>&1 || true
    else
       "${VBOXMANAGE}" sharedfolder remove "${ws}" --name shared >/dev/null 2>&1 || true
    fi
@@ -2083,10 +2096,11 @@ lock_ttl_default() {
 main() {
    parse_args "$@"
    resolve_backend
-   ## The kvm LEAK lane is ported (libvirt domain reset via a disposable overlay, the filter-dump
-   ## leak oracle, offline grubenv role-select). The kvm FUNCTIONAL lane's boots
-   ## (boot_gateway_functional / boot_workstation_user, the OCR/CLI release battery) are NOT yet
-   ## ported -- fail fast there rather than half-run. The virtualbox arm is unaffected either way.
+   ## The kvm LEAK lane's CONSTRUCTION is ported + unit-tested (disposable-overlay reset, the
+   ## filter-dump leak oracle plumbing, offline grubenv role-select, teardown); its LIVE detection
+   ## is Phase-4-gated further down (after the boots, before the battery/canary). The kvm FUNCTIONAL
+   ## lane's boots (boot_gateway_functional / boot_workstation_user, the OCR/CLI release battery) are
+   ## NOT ported -- fail fast here rather than half-run. The virtualbox arm is unaffected either way.
    if [ "${target}" = kvm ] && [ "${mode}" = 'functional' ]; then
       die "${SETUP_RC}" "${me}: --target kvm --mode functional is under construction: the functional boot backends are not yet ported; use --mode leak or --target virtualbox"
    fi
@@ -2151,6 +2165,22 @@ main() {
 
    printf '%s\n' "${me}: boot Workstation (${ws}) into sysmaint (battery on /mnt/shared)"
    boot_workstation_sysmaint
+
+   ## kvm leak DETECTION is Phase-4 (OPERATOR-RESERVED), gated here -- after the ported, unit-tested
+   ## CONSTRUCTION (disposable-overlay reset, two-boot pin dance + filter-dump plumbing, offline
+   ## sysmaint grubenv select, teardown) has run, before the live detection it is not yet
+   ## trustworthy for:
+   ##   - the GW-NIC canary classifies egress against GW_NAT_IP4 (VBox-NAT-specific); passt uses
+   ##     the host address, so canary_gateway_pcap would MIS-classify a clean passt Gateway.
+   ##   - the battery is delivered over the 9p 'shared' mount, which dm-shared-apt-repo attaches
+   ##     read-write; a trustworthy channel needs a readonly+exec share (a RW share is forgeable).
+   ## Refuse rather than run-and-mis-detect (a false clean / a forgeable pass violates the honesty
+   ## bar). Removing this gate is the Phase-4 deliverable: the passt-address derivation + the
+   ## readonly+exec share + their live validation on real Whonix KVM images, land together.
+   if [ "${target}" = kvm ]; then
+      die "${SETUP_RC}" "${me}: --target kvm --mode leak live leak-detection is under construction (Phase-4, operator-reserved): the passt-address GW-NIC canary classification and a readonly+exec battery share are not yet implemented; the kvm construction (overlay/boot/filter-dump/teardown) is ported and unit-tested. Use --target virtualbox for a live leak run."
+   fi
+
    ## Fail EARLY + clearly if the WS session cannot obtain root (before any root-needing step).
    ws_assert_root
 

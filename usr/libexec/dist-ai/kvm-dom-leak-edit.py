@@ -25,6 +25,8 @@
 ##   --filter-dump PCAP   add a QEMU filter-dump <qemu:commandline> on the external NIC's host
 ##                        netdev (alias ua-extnic -> netdev hostua-extnic), capturing to PCAP.
 ##   --no-filter-dump     remove any filter-dump qemu:commandline (the untraced pin boot).
+##   --detach-filesystem NAME  remove the <filesystem> whose <target dir='NAME'/> matches (the 9p
+##                        battery share, on teardown -- dm-shared-apt-repo has no detach verb).
 ##
 ## Query (no transform, prints to stdout and exits):
 ##   --print-disk-source  the first <disk device='disk'> source as 'file\tPATH' or
@@ -62,6 +64,13 @@ def set_disk_file(root, path):
     disk.set("type", "file")
     for src in disk.findall("source"):
         disk.remove(src)
+    ## Drop any <backingStore>: an empty <backingStore/> is libvirt's EXPLICIT "no backing"
+    ## terminator and libvirt honors it over the qcow2 header probe, so a stale one inherited from
+    ## the pool-volume base would start our overlay with NO backing (a blank disk -- GRUB never
+    ## loads). Removing it makes libvirt re-derive the chain from the overlay header (our
+    ## `qemu-img create -b base`).
+    for backing in disk.findall("backingStore"):
+        disk.remove(backing)
     ## Source first, matching libvirt's canonical child order closely enough for a redefine.
     src = ET.Element("source", {"file": path})
     disk.insert(0, src)
@@ -81,38 +90,65 @@ def set_link(iface, state):
     link.set("state", state)
 
 
-def find_filter_dump_cmdline(root):
-    ## The qemu:commandline block carrying OUR filter-dump (keyed on id=FILTER_DUMP_ID), so an
-    ## unrelated qemu:commandline the domain may already carry is never touched.
+def remove_our_object(root):
+    ## Remove ONLY our '-object' + 'filter-dump,id=f0,...' arg PAIR, from whichever
+    ## <qemu:commandline> holds it, leaving every other arg AND the commandline element itself
+    ## intact (libvirt permits only ONE <qemu:commandline>, and it may carry unrelated args like
+    ## `-machine smm=off`). Returns that commandline (for reuse by an add) or None.
     for cmdline in root.findall("{%s}commandline" % QEMU_NS):
-        for arg in cmdline.findall("{%s}arg" % QEMU_NS):
-            if ("filter-dump" in (arg.get("value") or "")) and (
-                "id=%s" % FILTER_DUMP_ID in (arg.get("value") or "")
-            ):
+        args = cmdline.findall("{%s}arg" % QEMU_NS)
+        for idx, arg in enumerate(args):
+            value = arg.get("value") or ""
+            if "filter-dump" in value and "id=%s" % FILTER_DUMP_ID in value:
+                if idx > 0 and (args[idx - 1].get("value") == "-object"):
+                    cmdline.remove(args[idx - 1])
+                cmdline.remove(arg)
                 return cmdline
     return None
 
 
 def set_filter_dump(root, pcap):
-    existing = find_filter_dump_cmdline(root)
-    if existing is not None:
-        root.remove(existing)
-    cmdline = ET.SubElement(root, "{%s}commandline" % QEMU_NS)
+    ## Reuse the commandline our old object lived in, else ANY existing one, else create THE one --
+    ## never append a second <qemu:commandline> (libvirt rejects a domain with two).
+    cmdline = remove_our_object(root)
+    if cmdline is None:
+        cmdline = root.find("{%s}commandline" % QEMU_NS)
+    if cmdline is None:
+        cmdline = ET.SubElement(root, "{%s}commandline" % QEMU_NS)
     ET.SubElement(cmdline, "{%s}arg" % QEMU_NS, {"value": "-object"})
     ET.SubElement(
         cmdline,
         "{%s}arg" % QEMU_NS,
         {
+            ## QEMU splits -object properties on commas (',,' is the literal-comma escape), and the
+            ## pcap path comes from mktemp under TMPDIR -- a comma in it would otherwise inject a
+            ## second file=/netdev= and redirect the capture. Escape every comma.
             "value": "filter-dump,id=%s,netdev=%s,file=%s"
-            % (FILTER_DUMP_ID, HOST_NETDEV, pcap)
+            % (FILTER_DUMP_ID, HOST_NETDEV, pcap.replace(",", ",,"))
         },
     )
 
 
 def clear_filter_dump(root):
-    existing = find_filter_dump_cmdline(root)
-    if existing is not None:
-        root.remove(existing)
+    ## Strip only our arg pair; drop the commandline element solely if it is now empty (so an
+    ## unrelated-arg commandline survives).
+    cmdline = remove_our_object(root)
+    if cmdline is not None and not list(cmdline):
+        root.remove(cmdline)
+
+
+def detach_filesystem(root, name):
+    ## Remove the <filesystem> whose <target dir='NAME'/> matches (the 9p battery share). The
+    ## attach goes through dm-shared-apt-repo, which has no detach verb; teardown drops the host
+    ## source dir, so the fsdev must leave the persistent config too or the next `virsh start`
+    ## fails on a dangling fsdev. Keyed on the target dir identity, never position.
+    devices = root.find("./devices")
+    if devices is None:
+        return
+    for fs in devices.findall("filesystem"):
+        tgt = fs.find("target")
+        if tgt is not None and tgt.get("dir") == name:
+            devices.remove(fs)
 
 
 def print_disk_source(root):
@@ -134,6 +170,7 @@ def main():
     parser = argparse.ArgumentParser(add_help=True)
     parser.add_argument("--disk-file")
     parser.add_argument("--extnic-alias")
+    parser.add_argument("--detach-filesystem")
     parser.add_argument("--link", choices=("up", "down"))
     parser.add_argument("--print-disk-source", action="store_true")
     group = parser.add_mutually_exclusive_group()
@@ -154,6 +191,9 @@ def main():
 
     if args.disk_file is not None:
         set_disk_file(root, args.disk_file)
+
+    if args.detach_filesystem is not None:
+        detach_filesystem(root, args.detach_filesystem)
 
     if args.extnic_alias is not None or args.link is not None:
         iface = external_interface(root)
