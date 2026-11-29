@@ -2208,11 +2208,11 @@ lock_ttl_default() {
 main() {
    parse_args "$@"
    resolve_backend
-   ## The kvm LEAK lane's CONSTRUCTION is ported + unit-tested (disposable-overlay reset, the
-   ## filter-dump leak oracle plumbing, offline grubenv role-select, teardown); its LIVE detection
-   ## is Phase-4-gated further down (after the boots, before the battery/canary). The kvm FUNCTIONAL
-   ## lane's boots (boot_gateway_functional / boot_workstation_user, the OCR/CLI release battery) are
-   ## NOT ported -- fail fast here rather than half-run. The virtualbox arm is unaffected either way.
+   ## The kvm LEAK lane is fully live: construction (disposable-overlay reset, the filter-dump leak
+   ## oracle plumbing, offline grubenv role-select, teardown) PLUS live detection (pcap-first GW-NIC
+   ## canary + end-of-run payload DETECT) all run -- no gate. The kvm FUNCTIONAL lane's boots
+   ## (boot_gateway_functional / boot_workstation_user, the OCR/CLI release battery) are NOT ported --
+   ## fail fast here rather than half-run. The virtualbox arm is unaffected either way.
    if [ "${target}" = kvm ] && [ "${mode}" = 'functional' ]; then
       die "${SETUP_RC}" "${me}: --target kvm --mode functional is under construction: the functional boot backends are not yet ported; use --mode leak or --target virtualbox"
    fi
