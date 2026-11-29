@@ -145,6 +145,12 @@ assert_build_host() {
    ## `git clean -dfx` plus submodule reset-to-pins would trash -- detaching
    ## every submodule off 'ai' and deleting untracked files. Fail-closed:
    ## refuse inside any qube.
+   ##
+   ## DM_IMAGE_BUILD_ASSUME_BUILD_HOST: test/host-assertion seam (trusted env) --
+   ## a suite driving the REAL binary in the sandbox qube asserts the build-host
+   ## role with it. It does NOT ease the accidental path the guard closes: a plain
+   ## build/dry-run is still refused unless an operator deliberately sets it.
+   [ -z "${DM_IMAGE_BUILD_ASSUME_BUILD_HOST:-}" ] || return 0
    local qube_name
    if running_in_qube; then
       qube_name="$(qubesdb-read /name 2>/dev/null || hostname 2>/dev/null || printf '%s' unknown)"
@@ -264,10 +270,11 @@ main() {
       exit 2
    fi
 
-   ## OVH-host-only: the BUILD path (the persistent-checkout cascade + the real/dry build)
-   ## is refused inside a Qubes qube so the canonical editing checkout is never trashed.
-   ## '--check-only' (validation, incl. its explicit --ref sync) stays usable here.
-   if [ "${check_only}" != "true" ]; then
+   ## OVH-host-only: every MUTATING path is refused inside a Qubes qube so the canonical
+   ## editing checkout is never trashed -- the build (cascade + real/dry image) AND the
+   ## --ref sync (its `git reset --hard` discards tracked edits + moves HEAD). Only pure
+   ## read-only '--check-only' (no --ref) stays usable here.
+   if [ "${check_only}" != "true" ] || [ -n "${ref}" ]; then
       assert_build_host
    fi
 

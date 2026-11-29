@@ -39,6 +39,11 @@ export LC_ALL=C
 export GIT_AUTHOR_NAME=dm-image-build-tests GIT_AUTHOR_EMAIL=test@example.invalid
 export GIT_COMMITTER_NAME=dm-image-build-tests GIT_COMMITTER_EMAIL=test@example.invalid
 
+## This suite drives the REAL binary (not a sourced override) in the sandbox qube, incl.
+## '--check-only --ref' which is a MUTATING path now refused in a qube. Assert the build-host
+## role so the --ref sync under test runs; it exercises throwaway repos, never a real checkout.
+export DM_IMAGE_BUILD_ASSUME_BUILD_HOST=1
+
 test_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 subject=""

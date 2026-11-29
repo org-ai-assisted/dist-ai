@@ -49,6 +49,7 @@ fakedir="${work}/dm"
 mkdir -p -- "${fakedir}/.git" "${fakedir}/help-steps"
 export DMBO_ARGV="${work}/dmbo.argv"
 export GIT_CALLS="${work}/git.calls"
+ERRF="${work}/stderr"
 printf '%s\n' '#!/bin/bash' 'exit 0' > "${fakedir}/help-steps/signing-key-create"
 printf '%s\n' '#!/bin/bash' 'exit 0' > "${fakedir}/help-steps/sign-and-tag"
 # shellcheck disable=SC2016  ## recorder body: ${DMBO_ARGV} expands when the STUB runs
@@ -71,15 +72,19 @@ pass=0
 fail=0
 check() { if [ "$2" -eq 0 ]; then pass=$(( pass + 1 )); printf '%s\n' "PASS: $1"; else fail=$(( fail + 1 )); printf '%s\n' "FAIL: $1"; fi; }
 
-## run_main ARGS... -> sets MAIN_RC; resets the DMBO_ARGV + GIT_CALLS recorders first (both empty
-## if the guard refused before the build spine / before any git ran). main() ends in `exit`, so
-## run it in a subshell.
+## run_main ARGS... -> sets MAIN_RC; resets the DMBO_ARGV + GIT_CALLS + ERRF recorders first
+## (DMBO_ARGV/GIT_CALLS empty if the guard refused before the build spine / before any git ran).
+## main() ends in `exit`, so run it in a subshell.
 run_main() {
    true > "${DMBO_ARGV}"
    true > "${GIT_CALLS}"
+   true > "${ERRF}"
    MAIN_RC=0
-   ( main --dir "${fakedir}" "$@" ) >/dev/null 2>&1 || MAIN_RC=$?
+   ( main --dir "${fakedir}" "$@" ) >/dev/null 2>"${ERRF}" || MAIN_RC=$?
 }
+
+## refused -> the host guard fired (its refusal reached stderr).
+refused() { grep --quiet -- 'refusing to build inside a Qubes qube' "${ERRF}"; }
 
 ## --- real detector fires on THIS host's actual Qubes markers (not the stub) --------------------
 ## The suite runs in the temp-claude sandbox qube (or the dev VM); on bare metal it must NOT
@@ -95,12 +100,12 @@ else
    check 'real running_in_qube returns false on bare metal' "${rc}"
 fi
 
-## --- inside a qube: the build path is REFUSED, and no tree mutation runs -----------------------
+## --- inside a qube: every MUTATING path is REFUSED before any git runs -------------------------
 # shellcheck disable=SC2317  ## called by the sourced main()
 running_in_qube() { return 0; }
 
 run_main --dry-run true
-rc=0; [ "${MAIN_RC}" -eq 2 ] || rc=1
+rc=0; { [ "${MAIN_RC}" -eq 2 ] && refused; } || rc=1
 check 'build inside a qube is refused (exit 2)' "${rc}"
 rc=0; [ ! -s "${DMBO_ARGV}" ] || rc=1
 check 'refused build never reached the build spine' "${rc}"
@@ -109,16 +114,39 @@ check 'refused build never reached the build spine' "${rc}"
 rc=0; [ ! -s "${GIT_CALLS}" ] || rc=1
 check 'refused build ran no git at all (no clean / submodule update)' "${rc}"
 
+## '--check-only --ref' is a MUTATING path (its `git reset --hard` discards tracked edits), so it
+## too is refused in a qube -- BEFORE any git runs (no reset, no core.autocrlf write).
+run_main --check-only --ref somecommitish
+rc=0; { [ "${MAIN_RC}" -eq 2 ] && refused; } || rc=1
+check '--check-only --ref inside a qube is refused (exit 2)' "${rc}"
+rc=0; [ ! -s "${GIT_CALLS}" ] || rc=1
+check 'refused --check-only --ref ran no git at all (no reset --hard, no config write)' "${rc}"
+
+## Pure '--check-only' (no --ref) is read-only, so it is NOT refused in a qube.
+run_main --check-only
+rc=0; if refused; then rc=1; fi
+check 'pure --check-only (no --ref) is NOT refused in a qube' "${rc}"
+
 ## --- on the OVH build host: the build proceeds past the guard ----------------------------------
 # shellcheck disable=SC2317  ## called by the sourced main()
 running_in_qube() { return 1; }
 
 run_main --dry-run true
-rc=0; [ -s "${DMBO_ARGV}" ] || rc=1
+rc=0; { [ -s "${DMBO_ARGV}" ] && ! refused; } || rc=1
 check 'build on the OVH host proceeds past the guard (reaches the build spine)' "${rc}"
 ## Confirm it really went through the cascade it was gating (the submodule reset-to-pins ran).
 rc=0; grep --quiet -- 'submodule update' "${GIT_CALLS}" || rc=1
 check 'OVH build runs the persistent-checkout cascade (submodule update)' "${rc}"
+
+## --- the host-assertion seam overrides qube detection (used by the freshness suite) ------------
+# shellcheck disable=SC2317  ## called by the sourced main()
+running_in_qube() { return 0; }
+
+export DM_IMAGE_BUILD_ASSUME_BUILD_HOST=1
+run_main --dry-run true
+unset DM_IMAGE_BUILD_ASSUME_BUILD_HOST
+rc=0; { [ -s "${DMBO_ARGV}" ] && ! refused; } || rc=1
+check 'DM_IMAGE_BUILD_ASSUME_BUILD_HOST overrides qube detection (build proceeds)' "${rc}"
 
 printf '%s\n' "" "$(basename -- "$0"): ${pass} pass, ${fail} fail"
 [ "${fail}" -eq 0 ] || exit 1
