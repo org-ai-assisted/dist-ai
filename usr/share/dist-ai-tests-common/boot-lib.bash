@@ -182,18 +182,19 @@ bl_nbd_attach_rootfs() {
   printf '%s\n' "${bl_nbd_mnt}"
 }
 
-## True when <dir> is DEFINITIVELY not a mountpoint. `mountpoint -q` exits 0 while mounted,
-## 32 when the path exists but is not a mount, and 1 on a stat failure. Exit 1 is AMBIGUOUS:
-##   - the path does NOT exist (ENOENT) -> it cannot be a mount -> ABSENT (must proceed, or a
-##     removed/never-created mount dir would wedge detach forever via the entry-guard), OR
-##   - the path exists but could not be probed (permission / I/O error) -> UNKNOWN -> treat as
-##     "still mounted" so a caller stays FAIL-CLOSED and never drops a handle over a live mount.
-## The `[ -e ]` pre-check splits the two: a missing path is absent; an existing-but-unprobeable
-## one is not. Only exit 32 (exists, not a mount) otherwise proves absence.
+## True ONLY when <dir> is DEFINITIVELY not a mountpoint: `mountpoint -q` exits 32 (the path
+## exists and is not a mount). Exit 0 = still mounted; exit 1 = a stat failure (ENOENT, EACCES,
+## EIO, a shadowed mount, ...). FAIL CLOSED on every non-32 result, so a caller never drops a
+## handle over a mount it could not disprove.
+## Deliberately NO `[ -e ]`/ENOENT shortcut: `test`/`stat` cannot tell ENOENT from an existing-
+## but-unprobeable or shadowed LIVE mount -- both fail stat identically -- so shortcutting a
+## stat failure to "absent" is a FAIL-OPEN (disconnect over a live mount), strictly worse than
+## its only cost here: a would-be wedge on a missing handle dir. That wedge is unreachable
+## anyway -- bl_nbd_mnt is only ever an mktemp dir that EXISTS whenever the handle is set
+## (created and removed together with it), so in practice exit 1 is a real inspection error, kept.
 bl_mount_absent() {
-  local dir="$1" rc
-  [ -e "${dir}" ] || return 0
-  mountpoint -q "${dir}"
+  local rc
+  mountpoint -q "$1"
   rc=$?
   [ "${rc}" -eq 32 ]
 }
