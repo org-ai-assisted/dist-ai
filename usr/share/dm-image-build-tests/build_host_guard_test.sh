@@ -1,0 +1,125 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## style-ok: R-003  ## 3-space indent to match the sibling dm-image-build-tests suites.
+
+## Regression for dm-image-build's OVH-host-only guard (assert_build_host): the BUILD path
+## runs destructive tree-prep (git clean -dfx + submodule reset-to-pins, detaching every
+## submodule off 'ai') and must be REFUSED inside a Qubes qube, where the canonical EDITING
+## checkout lives. Only '--check-only' validation stays usable in a qube.
+##
+## Drives the REAL main() (sourced define-only) with git/sudo/dpkg stubbed; the git stub
+## RECORDS every call so the test can prove the cascade never ran. No VM, no root, no git repo.
+## CANARY: pre-change dm-image-build has no host guard, so a build inside a qube proceeds into
+## the cascade -- the "refused, no mutation" assertions FAIL.
+
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+test_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+
+subject=""
+for candidate in "${DM_IMAGE_BUILD:-}" \
+   "${test_dir}/../../bin/dm-image-build" \
+   "/usr/bin/dm-image-build"; do
+   [ -n "${candidate}" ] || continue
+   if [ -x "${candidate}" ]; then
+      subject="$(readlink --canonicalize -- "${candidate}")"
+      break
+   fi
+done
+[ -n "${subject}" ] || { printf '%s\n' "FATAL: dm-image-build not found (set DM_IMAGE_BUILD)." >&2; exit 1; }
+
+work="$(mktemp --directory)"
+# shellcheck disable=SC2317  ## runs via the EXIT trap
+cleanup() { safe-rm --recursive --force -- "${work}"; }
+trap cleanup EXIT
+
+## A fake checkout: a .git dir (so the checkout guard passes) + recorder build-spine stubs.
+fakedir="${work}/dm"
+mkdir -p -- "${fakedir}/.git" "${fakedir}/help-steps"
+export DMBO_ARGV="${work}/dmbo.argv"
+export GIT_CALLS="${work}/git.calls"
+printf '%s\n' '#!/bin/bash' 'exit 0' > "${fakedir}/help-steps/signing-key-create"
+printf '%s\n' '#!/bin/bash' 'exit 0' > "${fakedir}/help-steps/sign-and-tag"
+# shellcheck disable=SC2016  ## recorder body: ${DMBO_ARGV} expands when the STUB runs
+printf '%s\n' '#!/bin/bash' 'printf "%s\n" "$*" > "${DMBO_ARGV}"' 'exit 0' > "${fakedir}/help-steps/dm-build-official"
+chmod +x -- "${fakedir}/help-steps/"*
+
+## Stub the host-poking commands main() runs. The git stub RECORDS every invocation so a test
+## can assert the destructive cascade (clean / submodule update) never ran.
+# shellcheck disable=SC2317  ## called by the sourced main()
+git() { printf '%s\n' "$*" >> "${GIT_CALLS}"; case "$*" in "rev-parse HEAD") printf '%s\n' deadbeefdeadbeef ;; *) : ;; esac }
+# shellcheck disable=SC2317
+sudo() { return 0; }
+# shellcheck disable=SC2317
+dpkg() { if [ "${1:-}" = "--print-architecture" ]; then printf '%s\n' amd64; fi; }
+
+# shellcheck disable=SC1090
+source "${subject}"
+
+pass=0
+fail=0
+check() { if [ "$2" -eq 0 ]; then pass=$(( pass + 1 )); printf '%s\n' "PASS: $1"; else fail=$(( fail + 1 )); printf '%s\n' "FAIL: $1"; fi; }
+
+## run_main ARGS... -> sets MAIN_RC; resets the DMBO_ARGV + GIT_CALLS recorders first (both empty
+## if the guard refused before the build spine / before any git ran). main() ends in `exit`, so
+## run it in a subshell.
+run_main() {
+   true > "${DMBO_ARGV}"
+   true > "${GIT_CALLS}"
+   MAIN_RC=0
+   ( main --dir "${fakedir}" "$@" ) >/dev/null 2>&1 || MAIN_RC=$?
+}
+
+## --- real detector fires on THIS host's actual Qubes markers (not the stub) --------------------
+## The suite runs in the temp-claude sandbox qube (or the dev VM); on bare metal it must NOT
+## false-positive. Validate the REAL running_in_qube against an independent read of the markers,
+## BEFORE the stubs below override it.
+if [ -d /usr/share/qubes ] || [ -d /run/qubes ]; then
+   rc=0
+   running_in_qube || rc=1
+   check 'real running_in_qube detects this Qubes qube' "${rc}"
+else
+   rc=0
+   if running_in_qube; then rc=1; fi
+   check 'real running_in_qube returns false on bare metal' "${rc}"
+fi
+
+## --- inside a qube: the build path is REFUSED, and no tree mutation runs -----------------------
+# shellcheck disable=SC2317  ## called by the sourced main()
+running_in_qube() { return 0; }
+
+run_main --dry-run true
+rc=0; [ "${MAIN_RC}" -eq 2 ] || rc=1
+check 'build inside a qube is refused (exit 2)' "${rc}"
+rc=0; [ ! -s "${DMBO_ARGV}" ] || rc=1
+check 'refused build never reached the build spine' "${rc}"
+## The guard fires BEFORE any git runs, so not a single git call (let alone clean / submodule
+## update) is recorded -- the canonical checkout is untouched.
+rc=0; [ ! -s "${GIT_CALLS}" ] || rc=1
+check 'refused build ran no git at all (no clean / submodule update)' "${rc}"
+
+## --- on the OVH build host: the build proceeds past the guard ----------------------------------
+# shellcheck disable=SC2317  ## called by the sourced main()
+running_in_qube() { return 1; }
+
+run_main --dry-run true
+rc=0; [ -s "${DMBO_ARGV}" ] || rc=1
+check 'build on the OVH host proceeds past the guard (reaches the build spine)' "${rc}"
+## Confirm it really went through the cascade it was gating (the submodule reset-to-pins ran).
+rc=0; grep --quiet -- 'submodule update' "${GIT_CALLS}" || rc=1
+check 'OVH build runs the persistent-checkout cascade (submodule update)' "${rc}"
+
+printf '%s\n' "" "$(basename -- "$0"): ${pass} pass, ${fail} fail"
+[ "${fail}" -eq 0 ] || exit 1
+exit 0

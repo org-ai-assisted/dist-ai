@@ -88,6 +88,11 @@ dpkg() { if [ "${1:-}" = "--print-architecture" ]; then printf '%s\n' amd64; fi;
 # shellcheck disable=SC1090
 source "${subject}"
 
+## Simulate the OVH build host: the build path is refused inside a Qubes qube (the suite's
+## own environment), so override the host guard to let main() reach the build spine.
+# shellcheck disable=SC2317  ## called by the sourced main()
+running_in_qube() { return 1; }
+
 pass=0
 fail=0
 check() { if [ "$2" -eq 0 ]; then pass=$(( pass + 1 )); printf '%s\n' "PASS: $1"; else fail=$(( fail + 1 )); printf '%s\n' "FAIL: $1"; fi; }

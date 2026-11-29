@@ -23,6 +23,11 @@
 ## home (which has ~/.ssh), and a non-CI native build is a REAL image (not a dry-run). The
 ## persistent-checkout cascade (configure pending dpkg, drop ephemeral signing tags, deep clean,
 ## submodule sync) leaves a clean pinned tree to build from.
+##
+## OVH-host-only, ENFORCED (assert_build_host): the cascade's `git clean -dfx` + submodule
+## reset-to-pins would trash a canonical EDITING checkout (detaching every submodule off 'ai').
+## Those checkouts live only inside Qubes qubes (the dev VM, the sandbox), so every mutating
+## path is refused in a qube; read-only `--check-only` (no --ref) stays usable there.
 
 set -o errexit
 set -o nounset
@@ -121,6 +126,31 @@ require_value() {
    ## Without this, reading "$2" under `set -o nounset` aborts with an opaque
    ## "$2: unbound variable" (exit 1) instead of a clean usage error (exit 2).
    [ "$2" -ge 2 ] || { printf '%s\n' "${me}: ERROR: $1 requires a value" >&2; exit 2; }
+}
+
+running_in_qube() {
+   ## Canonical in-repo "am I in a Qubes qube" idiom (systemcheck's canary:
+   ## `test -d /usr/share/qubes`), OR'd with the runtime marker so one absent
+   ## marker cannot open the gate: the template `/usr` dir survives the AppVM
+   ## /usr-reset, `/run/qubes` is the live qrexec runtime. True in this dev VM
+   ## AND the sandbox qube, false on the OVH bare-metal build host. No hostname
+   ## pin -- the qube markers express the real invariant.
+   test -d /usr/share/qubes || test -d /run/qubes
+}
+
+assert_build_host() {
+   ## Builds and every checkout MUTATION (the --ref `git reset --hard`, the
+   ## persistent-checkout cascade) run ONLY on the OVH bare-metal build host. A
+   ## Qubes qube holds the canonical EDITING checkout, which the cascade's
+   ## `git clean -dfx` plus submodule reset-to-pins would trash -- detaching
+   ## every submodule off 'ai' and deleting untracked files. Fail-closed:
+   ## refuse inside any qube.
+   local qube_name
+   if running_in_qube; then
+      qube_name="$(qubesdb-read /name 2>/dev/null || hostname 2>/dev/null || printf '%s' unknown)"
+      printf '%s\n' "${me}: ERROR: refusing to build inside a Qubes qube (${qube_name}): dm-image-build runs destructive tree-prep (git clean -dfx + submodule reset-to-pins) that must never touch a canonical EDITING checkout -- build on the OVH host. Use --check-only (without --ref) here for read-only validation." >&2
+      exit 2
+   fi
 }
 
 main() {
@@ -233,6 +263,14 @@ main() {
       printf '%s\n' "${me}: ERROR: do NOT run as root -- dm's root_check refuses it; run as a sudo-capable NON-root user." >&2
       exit 2
    fi
+
+   ## OVH-host-only: the BUILD path (the persistent-checkout cascade + the real/dry build)
+   ## is refused inside a Qubes qube so the canonical editing checkout is never trashed.
+   ## '--check-only' (validation, incl. its explicit --ref sync) stays usable here.
+   if [ "${check_only}" != "true" ]; then
+      assert_build_host
+   fi
+
    [ -d "${dir}/.git" ] || { printf '%s\n' "${me}: ERROR: not a derivative-maker checkout: ${dir}" >&2; exit 2; }
 
    cd -- "${dir}"
