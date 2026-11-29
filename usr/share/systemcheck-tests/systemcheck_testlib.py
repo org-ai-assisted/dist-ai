@@ -301,9 +301,22 @@ def _bwrap_base(hs: str) -> list[str]:
     contract as everywhere else: an explicitly-pointed checkout that lacks its
     libexec dir is a hard error, never a silent fall-back to the host copy. Shared
     by source_orchestrator, exec_orchestrator and exec_launcher_clean_env."""
+    ## --tmpfs /usr/libexec: the staged dirs mount UNDER /usr/libexec, and bwrap must
+    ## CREATE each mountpoint. On a host without systemcheck installed (the disposable
+    ## test VM) /usr/libexec/systemcheck does not exist and /usr/libexec is read-only to
+    ## the uid, so bwrap cannot create it ("bwrap: Can't create file
+    ## /usr/libexec/systemcheck: Permission denied"). A tmpfs makes the parent writable
+    ## -- and makes the /usr/libexec state IDENTICAL regardless of what is installed on
+    ## the host, so a host run exercises the SAME mountpoint-creation path as the VM.
+    ## It also drops the host's installed /usr/libexec, which the version-skew contract
+    ## wants: every subpath the orchestrator sources is (re-)staged below, from the
+    ## checkout where given, else from the host's installed copy for a NOT-explicitly-
+    ## requested dependency (the same fall-back the resolvers already allow) -- which the
+    ## tmpfs hid, so it must be re-bound explicitly.
     cmd = ['bwrap', '--bind', '/', '/', '--dev', '/dev', '--proc', '/proc',
+           '--tmpfs', '/usr/libexec',
            '--ro-bind', systemcheck_dir(), '/usr/libexec/systemcheck']
-    msg = _msgcollector_libexec()
+    msg = _msgcollector_libexec() or _host_libexec('msgcollector')
     if msg:
         cmd += ['--ro-bind', msg, '/usr/libexec/msgcollector']
     if hs:
@@ -313,8 +326,20 @@ def _bwrap_base(hs: str) -> list[str]:
                 f"HELPER_SCRIPTS_PATH={hs!r} has no usr/libexec/helper-scripts; "
                 'refusing to fall back to the host copy (a version-skew '
                 'false-green). Point it at a helper-scripts checkout, or unset it.')
+    else:
+        ## Not explicitly requested: re-bind the host copy the tmpfs hid, preserving the
+        ## pre-tmpfs fall-back (absent on the VM -> a test needing it fails honestly).
+        hs_libexec = _host_libexec('helper-scripts')
+    if hs_libexec:
         cmd += ['--ro-bind', hs_libexec, '/usr/libexec/helper-scripts']
     return cmd
+
+
+def _host_libexec(name: str) -> str:
+    """The host's installed /usr/libexec/<name> if present, else '' -- used to re-bind
+    a not-explicitly-requested dependency that the --tmpfs /usr/libexec hid."""
+    path = os.path.join('/usr/libexec', name)
+    return path if os.path.isdir(path) else ''
 
 
 def source_orchestrator(body: str, stubs: str = '', strings: bool = False,
