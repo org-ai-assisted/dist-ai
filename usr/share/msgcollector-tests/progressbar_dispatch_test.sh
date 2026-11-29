@@ -79,16 +79,30 @@ export XDG_RUNTIME_DIR
 stub_dir="$(mktemp --directory)"
 daemon_log="${stub_dir}/daemon.log"
 yad_capture="${stub_dir}/yad_launches"
+## Each yad stub records its own pid here so cleanup can reap the setsid-detached
+## msgprogressbar+yad subtree (the daemon's process group cannot reach it).
+yad_pids="${stub_dir}/yad_pids"
 daemon_pid=""
 
 test_cleanup_handler() {
   ## Invoked via trap, not called directly.
   # shellcheck disable=SC2317
-  if [ -n "${daemon_pid}" ] && kill -0 "${daemon_pid}" 2>/dev/null; then
-    ## The daemon is its own session/group leader (started via setsid), so a
-    ## negative-PID signal reaps it together with inotifywait + the reader.
+  if [ -f "${yad_pids}" ]; then
+    ## Reap the setsid-detached yad stubs (each 'exec sleep'); killing a stub makes
+    ## its msgprogressbar see yad dead and exit via cleanup_self.
+    while read -r -- yad_pid; do
+      if [ -n "${yad_pid}" ]; then
+        kill -TERM "${yad_pid}" 2>/dev/null || true
+      fi
+    done < "${yad_pids}"
+  fi
+  # shellcheck disable=SC2317
+  ## Reap the daemon's own group UNCONDITIONALLY (not gated on the leader being
+  ## alive): if msgdispatcher died early, inotifywait + the reader subshell would
+  ## otherwise leak.
+  if [ -n "${daemon_pid}" ]; then
     kill -TERM -- -"${daemon_pid}" 2>/dev/null || true
-    proc_wait_dead "${daemon_pid}" || kill -KILL -- -"${daemon_pid}" 2>/dev/null || true
+    proc_wait_dead "${daemon_pid}" 2>/dev/null || kill -KILL -- -"${daemon_pid}" 2>/dev/null || true
   fi
   # shellcheck disable=SC2317
   safe-rm --recursive --force -- "${XDG_RUNTIME_DIR}" "${stub_dir}"
@@ -104,14 +118,20 @@ folder_init
 # shellcheck disable=SC2154
 run_dir="${msgcollector_run_dir}"
 
-## A 'yad' stub that APPENDS one tagged record per launch (so we can both read
-## the argv and count launches). SC2016: the body is LITERAL.
+## A 'yad' stub that records each launch. It writes the argv FIRST and the
+## YAD-LAUNCH marker LAST, so a reader keying on the marker always sees the full
+## argv already written (no half-captured-argv race). It then records its pid and
+## BLOCKS (exec sleep): msgprogressbar sees yad alive, so it never runs
+## cleanup_self (which deletes _parentpid) and the assertions below are not raced
+## by a self-tearing-down bar. SC2016: the body is LITERAL (its $-expansions run
+## when the stub executes, not here).
 # shellcheck disable=SC2016
 {
   printf '%s\n' '#!/bin/bash'
+  printf '%s\n' 'for arg in "$@"; do printf "ARG %s\n" "${arg}"; done >> "${YAD_CAPTURE}"'
   printf '%s\n' 'printf "YAD-LAUNCH\n" >> "${YAD_CAPTURE}"'
-  printf '%s\n' 'for arg in "$@"; do printf "%s\n" "${arg}"; done >> "${YAD_CAPTURE}"'
-  printf '%s\n' 'exit 0'
+  printf '%s\n' 'printf "%s\n" "$$" >> "${YAD_PIDS}"'
+  printf '%s\n' 'exec sleep 30'
 } > "${stub_dir}/yad"
 chmod u+rwx -- "${stub_dir}/yad"
 
@@ -137,7 +157,7 @@ good_parentpid="${run_dir}/${identifier}_${good_idx}_parentpid"
 
 ## Start the REAL daemon as its own session leader for clean teardown.
 ## QT_QPA_PLATFORM=offscreen: harmless, only matters if an error popup fired.
-DISPLAY=:99 QT_QPA_PLATFORM=offscreen YAD_CAPTURE="${yad_capture}" \
+DISPLAY=:99 QT_QPA_PLATFORM=offscreen YAD_CAPTURE="${yad_capture}" YAD_PIDS="${yad_pids}" \
   PATH="${stub_dir}:${PATH}" \
   setsid "${msgcollector_libexec}/msgdispatcher" > "${daemon_log}" 2>&1 &
 daemon_pid="$!"
@@ -174,19 +194,36 @@ if [ "${dispatched}" = "1" ]; then
   else
     fail "dispatched bar missing the caller's message body"
   fi
-  ## Exactly one launch: the invalid-idx sentinel must NOT have been dispatched.
+  ## Brief settle so a (buggy) late second dispatch would have landed before we
+  ## sample -- not read at the first-launch edge.
+  sleep 0.5
   launches="$(grep --count --fixed-strings -- "YAD-LAUNCH" "${yad_capture}" || true)"
   if [ "${launches}" = "1" ]; then
-    pass "invalid progressbaridx sentinel is rejected by the handler (one launch only)"
+    pass "exactly one bar launched (no spurious dispatch)"
   else
-    fail "expected exactly one dispatch, got ${launches} (invalid-idx sentinel not rejected?)"
+    fail "expected exactly one launch, got ${launches}"
   fi
 fi
 
+## The invalid progressbaridx must be REJECTED at the handler's
+## check_is_alpha_numeric gate, which returns BEFORE consuming anything -- so the
+## bad sentinel is left in place. A yad-launch count cannot prove this: real
+## msgprogressbar ALSO rejects a bad idx via its own check, so "no launch" would
+## pass even if the handler never rejected it. parse_existing_files processes the
+## bad sentinel (sorts before the good one) at startup, so by now it is decided.
+bad_sentinel="${run_dir}/${identifier}_${bad_idx}_progressbarx_done"
+if [ -f "${bad_sentinel}" ]; then
+  pass "invalid progressbaridx rejected at the handler's validation gate (sentinel not consumed)"
+else
+  fail "invalid-idx sentinel was consumed; handler did not reject it at the validation gate"
+fi
+
 ## The handler consumes the sentinel + body + title, but must preserve _parentpid
-## for the SIGUSR2 cancel bridge. Bounded wait for the removals.
+## for the SIGUSR2 cancel bridge. Wait for ALL THREE to go: the handler deletes
+## the sentinel FIRST, then body, then title, so gating only on the sentinel would
+## race the later two.
 for _ in $(seq 1 50); do
-  [ -f "${good_sentinel}" ] || break
+  { [ -f "${good_sentinel}" ] || [ -f "${good_body_file}" ] || [ -f "${good_title_file}" ]; } || break
   sleep 0.1
 done
 
