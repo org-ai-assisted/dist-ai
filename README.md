@@ -62,7 +62,7 @@ lines). Trust that command, not this table.
 | `image-test` (VBox fleet runner) | shipping | `usr/bin/image-test-*`, `usr/lib/systemd/system/image-test@.service` |
 | `dm-release-test` (one image-test lane) | shipping | `usr/bin/dm-release-test` (runs ON the OVH server, as root) |
 | `vbox-image-test` (multi-lane batch + publish) | shipping | `usr/bin/vbox-image-test` (dev-VM orchestrator; dispatches OVH lanes) |
-| `vbox-image-test-default` (default lane batch) | shipping | `usr/bin/vbox-image-test-default` (CAUTION: runs the whole multi-hour OVH batch) |
+| `vbox-image-test-default` (default lane batch) | shipping | `usr/bin/vbox-image-test-default` (bare call previews lanes; `--run` dispatches the multi-hour OVH batch) |
 | `dm-whonix-pair`         | shipping | `usr/bin/dm-whonix-pair` (+ `usr/share/dm-whonix-pair-tests/`) |
 | `dm-upgrade-regression`  | shipping | `usr/bin/dm-upgrade-regression` (+ `usr/share/dm-upgrade-regression-tests/`) |
 | `dm-shared-apt-repo`     | shipping | `usr/bin/dm-shared-apt-repo` |
