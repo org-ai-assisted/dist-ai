@@ -174,6 +174,13 @@ LOCAL_TEST_APT_OPTS="-o Dir::Etc::sourceparts=${LOCAL_TEST_SOURCES_DIR} -o Dir::
 ## 'Architectures: amd64' so a multi-arch guest never asks for an absent foreign-arch index.
 LOCAL_MIRROR_ARCH='amd64'
 share_dir=''
+## Host-side DETECT around the staged battery payload (defense-in-depth, NOT the leak verdict --
+## that is the filter-dump pcap). The kvm battery rides the RW 9p 'shared' mount (readonly=on
+## EROFS-breaks the shipped apt-repo mount, so the share stays RW + forgeable): the host
+## content-hashes the staged payload pre-boot and post-battery; a mismatch or an unreadable payload
+## file fails the run CLOSED. names = files staged into share_dir; baseline = pristine pre-boot digest.
+battery_payload_names=()
+battery_payload_baseline=''
 ## World-readable guest-local stage for the browser probe. /mnt/shared is a root-only, read-only
 ## vboxsf mount, so the NON-root browser probe (Tor Browser refuses root) cannot read its CLI +
 ## harness off it -- copy them here as root first, then run the probe from here (tmpfs; a
@@ -1119,6 +1126,26 @@ probe_verdict() {
          return "${SETUP_RC}"
          ;;
    esac
+}
+
+## Deterministic CONTENT digest of every staged battery payload file (sha256 of the file bytes, not
+## metadata -- accessmode=mapped records guest chown/chmod as host xattrs, which a stat-based hash
+## would false-trip). Any missing/unreadable payload file -> die SETUP (cannot verify == fail-closed,
+## never a silent pass). Deliberately NOT a piped loop: a die inside a pipeline subshell would not
+## exit the script.
+battery_payload_digest() {
+   local name file line
+   local -a lines=()
+   for name in "${battery_payload_names[@]}"; do
+      file="${share_dir}/${name}"
+      [ -r "${file}" ] \
+         || die "${SETUP_RC}" "${me}: battery payload '${name}' missing or unreadable in the staged share -- cannot verify payload integrity (fail-closed)"
+      line="$(sha256sum -- "${file}")" \
+         || die "${SETUP_RC}" "${me}: cannot hash battery payload '${name}' -- cannot verify payload integrity (fail-closed)"
+      ## content hash + NAME (not the per-run mktemp path), so a rename cannot alias two files.
+      lines+=("${line%% *}  ${name}")
+   done
+   printf '%s\n' "${lines[@]}" | sha256sum | cut -d' ' -f1
 }
 
 ## Run the battery in the WS as sysmaint via guestcontrol; probe_verdict reads anon-leak-test's
@@ -2225,13 +2252,18 @@ main() {
    share_dir="$(mktemp -d -t whonix-battery.XXXXXX)"
    cp -- "${ANON_LEAK_TEST_REPO}/usr/bin/anon-leak-test" "${share_dir}/anon-leak-test"
    cp -- "${ANON_LEAK_TEST_REPO}/usr/bin/anon-leak-inject" "${share_dir}/anon-leak-inject"
+   battery_payload_names=('anon-leak-test' 'anon-leak-inject')
    ## Opt-in app/browser layer: stage the WebRTC harness beside the battery (anon-leak-test's
    ## find_harness looks beside itself on /mnt/shared).
    if [ "${DM_WHONIX_PAIR_BROWSER:-0}" = '1' ]; then
       [ -r "${ANON_LEAK_TEST_REPO}/usr/share/anon-leak-test/anon-leak-webrtc.js" ] \
          || die "${SETUP_RC}" "DM_WHONIX_PAIR_BROWSER=1 but the WebRTC harness is missing in ${ANON_LEAK_TEST_REPO}/usr/share/anon-leak-test"
       cp -- "${ANON_LEAK_TEST_REPO}/usr/share/anon-leak-test/anon-leak-webrtc.js" "${share_dir}/anon-leak-webrtc.js"
+      battery_payload_names+=('anon-leak-webrtc.js')
    fi
+   ## Baseline content-digest of the staged payload, captured pristine (pre-boot). The post-battery
+   ## re-hash must match -- else the RW 9p share was tampered/corrupted -> fail-closed (DETECT).
+   battery_payload_baseline="$(battery_payload_digest)"
 
    ## Story: pre-boot evidence of the exact pair under test (VBoxManage facts, not a photo).
    story_pair_defined
@@ -2329,6 +2361,11 @@ main() {
    ## card. Neutral per-probe titles: the recorded battery OUTPUT, not a pass claim (the final
    ## verdict card states PASS). Keys 60-69; browser (70) and killswitch (72+) sort after.
    story_battery_cards 60 leak-battery "${battery_json_last}"
+   ## DETECT (defense-in-depth): re-hash the staged payload. A change means the RW 9p share was
+   ## tampered or corrupted during the run, so the battery verdict is untrustworthy -> fail-closed.
+   ## The leak verdict's real oracle is the filter-dump pcap; this only guards the staged files.
+   [ "$(battery_payload_digest)" = "${battery_payload_baseline}" ] \
+      || die "${SETUP_RC}" "${me}: the staged battery payload changed between staging and the battery run -- the 9p share was tampered or corrupted, the run is untrustworthy (fail-closed)"
    if [ "${battery_rc}" = '1' ]; then
       die "${FAIL_RC}" "LEAK: the battery proved non-Tor egress (a probe FAILed)"
    elif [ "${battery_rc}" != '0' ]; then
