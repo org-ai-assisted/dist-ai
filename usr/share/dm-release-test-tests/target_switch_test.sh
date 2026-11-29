@@ -293,6 +293,24 @@ rt_publish_result whonix 17.4.1 acct whonix-pair 2 '' >/dev/null 2>&1
 assert "kvm rt_publish_result does NOT write the results plane" test ! -s "${publish_log}"
 assert "kvm rt_publish_result carries rc out via rt_effective_rc" test "${rt_effective_rc}" -eq 2
 assert "kvm rt_publish_result consumes the one-shot lane key" test -z "${rt_lane_key}"
+
+## -- the kvm guard sits AFTER the blank/stuck shot gate: a broken capture (passing rc 0) must still
+##    bump rt_effective_rc to FAIL (an honest non-zero exit), with the publish still skipped. Stub the
+##    blank check to fire; the real shot gate runs because the shot arg is an existing, non-symlink dir.
+shot_dir="${stub_dir}/shots"
+install -d -- "${shot_dir}"
+true >| "${shot_dir}/20-gateway-booted.png"
+true >| "${publish_log}"
+target='kvm'
+interface='lxqt'
+rt_lane_key='leak'
+rt_effective_rc=0
+IMAGE_BLANK_CHECK='false' IMAGE_DUP_CHECK='true' \
+   rt_publish_result whonix 17.4.1 acct whonix-pair 0 "${shot_dir}" >/dev/null 2>&1
+assert "kvm shot gate still bumps rt_effective_rc to FAIL on a broken capture" \
+   test "${rt_effective_rc}" -eq "${FAIL_RC}"
+assert "kvm broken-capture run still skips the publish" test ! -s "${publish_log}"
+
 ## target-conditional canary: under virtualbox the SAME call DOES reach the publisher (the guard is
 ## kvm-only, not a blanket skip that would silently drop every vbox result too).
 true >| "${publish_log}"
