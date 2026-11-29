@@ -179,15 +179,18 @@ def _kvm_images_dir(env):
 def _removal_argvs(env):
     ## Parse the NUL-framed removal marker back into one argv list per invocation (args
     ## joined by NUL, invocations by newline -- see the fixture). Exact for every path the
-    ## wipe can produce: a spaced operand stays ONE operand and an extra operand changes the
-    ## list, so a multi-operand wipe cannot masquerade as the safe form. SCOPE: the newline
+    ## wipe can produce: a spaced operand stays ONE operand, an extra operand changes the
+    ## list, and a GENUINE empty operand is preserved -- split drops ONLY the trailing framing
+    ## NUL ([:-1]: the fixture terminates every invocation with a NUL, so the final split field
+    ## is always empty framing, never a real operand; an `if a != ''` filter would instead drop
+    ## a real '' and let `rm -- '' <dir>` masquerade as the safe form). SCOPE: the newline
     ## invocation framing is unambiguous because images_dir is a getent passwd field-6 home,
     ## which cannot hold a newline/CR/NUL (passwd is newline-delimited, colon-separated) and
-    ## the script emits a fixed single operand -- so a control-byte path is unreachable, and
-    ## a non-UTF8 path fails closed (read_text raises, never false-accepts).
-    raw = env['marker'].read_text()
-    return [[a for a in inv.split('\0') if a != '']
-            for inv in raw.split('\n') if inv]
+    ## the script emits a fixed single operand -- so a control-byte path is unreachable, and a
+    ## non-UTF8 path fails closed: read_text(encoding='utf-8') raises REGARDLESS of locale
+    ## (the bare default decodes under the locale charset and would not raise under latin-1).
+    raw = env['marker'].read_text(encoding='utf-8')
+    return [inv.split('\0')[:-1] for inv in raw.split('\n') if inv]
 
 
 ## The undefine flags the kvm arm now passes (every metadata class, so a managed-save /
@@ -293,6 +296,18 @@ def test_target_kvm_removal_argv_boundaries_preserved(env, tmp_path):
     assert ' ' in images_dir, images_dir
     argvs = _removal_argvs(env)
     assert argvs == [['--recursive', '--force', '--', images_dir]], argvs
+
+
+def test_removal_argv_preserves_empty_operand(tmp_path):
+    ## REGRESSION (exact-argv fidelity): a GENUINE empty operand must be preserved, not
+    ## dropped. A prior `[a for a in inv.split(NUL) if a != '']` filter silently discarded
+    ## empty operands, so `rm -- '' <dir>` parsed to just `[dir]` and the exact-argv safety
+    ## assertion ACCEPTED a two-operand wipe as the safe single-operand form. [:-1] drops only
+    ## the trailing framing NUL and keeps a real ''. Craft the exact NUL-framed bytes the
+    ## fixture writes (one invocation: rm -- '' /images) and parse them back.
+    marker = tmp_path / 'marker'
+    marker.write_bytes(b'--\x00\x00/images\x00\n')
+    assert _removal_argvs({'marker': marker}) == [['--', '', '/images']]
 
 
 def test_target_kvm_list_failure_aborts_before_wipe(env):
