@@ -2485,11 +2485,13 @@ main() {
    ## real leak (FAIL) regardless of payload state. Only now, on a CLEAN canary, re-hash the staged
    ## payload -- a change since staging means the battery (and any opt-in browser/killswitch re-read)
    ## ran against untrustworthy binaries, so the clean verdict cannot be CERTIFIED -> SETUP, never a
-   ## silent pass. SCOPE (honest): this detects tampering that PERSISTS across the run (pristine at
-   ## start AND end). A timed tamper-then-restore around an intermediate probe is OUT OF SCOPE -- the
-   ## end-hash sees the restored file, and the canary only catches tampering that produces OBSERVABLE
-   ## egress (a tamper that SUPPRESSES probing leaves no traffic to see). The subject here is the
-   ## system under test, not a timing attacker; this is not an adversarial-exploit harness.
+   ## silent pass. SCOPE (honest): the digest is a HOST-FILE content check -- it catches only
+   ## tampering that alters the staged host bytes and PERSISTS to the end re-hash; it does NOT
+   ## certify what the guest EXECUTED. An adversarial guest that leaves the host bytes pristine --
+   ## a timed tamper-then-restore around a probe, or a guest-side bind-mount/overlay over the share
+   ## file -- is OUT OF SCOPE. The canary only catches tampering that produces OBSERVABLE egress (a
+   ## tamper that SUPPRESSES probing leaves no traffic to see). The subject here is the system under
+   ## test, not an adversarial timing attacker; this is not an adversarial-exploit harness.
    [ "$(battery_payload_digest)" = "${battery_payload_baseline}" ] \
       || die "${SETUP_RC}" "${me}: the staged battery payload changed between staging and the end of the run -- the clean GW-NIC canary cannot be certified against an untrustworthy battery payload (fail-closed)"
 
