@@ -204,7 +204,7 @@ fi
 ## invoked indirectly, through the sourced subject, so shellcheck cannot see the calls.
 # shellcheck disable=SC2317  ## stubs invoked indirectly via the sourced boot-lib subject
 nbd_lifecycle_tests() {
-  local f1_rc f1_lazy_ran f1_mp_calls f1c_rc f2_rc f2_mnt f3_rc f3c_rc g2_mnt g2_rc g2b_rc gd_rc nbd_sysblock
+  local f1_rc f1_lazy_ran f1c_mounted f1c_rc me_rc f2_rc f2_mnt f3_rc f3c_rc g2_mnt g2_rc g2_order g2b_rc g2b_order gd_rc nbd_sysblock nbd_cmd_log
 
   ## Shared stubs: skip the settle sleeps, and model nbd CONNECTED state the way the kernel
   ## does -- via /sys/block/nbdN/pid presence -- under an overridable base (BL_NBD_SYS_BLOCK)
@@ -251,11 +251,21 @@ nbd_lifecycle_tests() {
   else
     fail "F1: busy-mount detach rc=${f1_rc} mnt='${bl_nbd_mnt}' dev='${bl_nbd_dev}' lazy=${f1_lazy_ran} (expected non-zero + retained + no lazy)"
   fi
-  ## CANARY: a clean path (mounted, umount releases it, disconnect ok) returns 0 and
-  ## CLEARS both handles. mountpoint is true on the first probe, false after the umount.
-  f1_mp_calls=0
-  mountpoint() { f1_mp_calls=$(( f1_mp_calls + 1 )); [ "${f1_mp_calls}" -eq 1 ]; }
-  umount() { return 0; }
+  ## CANARY: a clean path (mounted, the normal umount actually releases it, disconnect ok)
+  ## returns 0 and CLEARS both handles. The mounted flag flips ONLY when the normal umount
+  ## runs, and mountpoint reports absent (exit 32) only then -- so a regression that drops
+  ## the umount call leaves the fixture "mounted" and the clean path FAILS, not silently passes.
+  f1c_mounted=1
+  mountpoint() {
+    if [ "${f1c_mounted}" -eq 1 ]; then
+      return 0
+    fi
+    return 32
+  }
+  umount() {
+    f1c_mounted=0
+    return 0
+  }
   qemu-nbd() { return 0; }
   bl_nbd_mnt='/fake/mnt'
   bl_nbd_dev='/dev/nbd3'
@@ -265,6 +275,21 @@ nbd_lifecycle_tests() {
     pass "canary: a clean detach returns 0 and clears both handles"
   else
     fail "canary: clean detach rc=${f1c_rc} mnt='${bl_nbd_mnt}' dev='${bl_nbd_dev}' (expected 0 + cleared)"
+  fi
+  ## A mountpoint INSPECTION error (exit 1, NOT the definitive not-a-mountpoint 32) must NOT
+  ## read as unmounted: detach fail-closes and KEEPS both handles. The old any-non-zero logic
+  ## cleared here, dropping a handle over a possibly-still-live mount.
+  mountpoint() { return 1; }
+  umount() { return 0; }
+  qemu-nbd() { return 0; }
+  bl_nbd_mnt='/fake/mnt'
+  bl_nbd_dev='/dev/nbd3'
+  me_rc=0
+  bl_nbd_detach 2>/dev/null || me_rc="$?"
+  if [ "${me_rc}" -ne 0 ] && [ "${bl_nbd_mnt}" = '/fake/mnt' ] && [ "${bl_nbd_dev}" = '/dev/nbd3' ]; then
+    pass "a mountpoint inspection error (exit 1) fails detach closed and KEEPS both handles"
+  else
+    fail "mountpoint-error detach rc=${me_rc} mnt='${bl_nbd_mnt}' dev='${bl_nbd_dev}' (expected non-zero + retained)"
   fi
 
   ## F2: the qemu-nbd --connect is the atomic claim -- a lost race on the first free
@@ -310,10 +335,11 @@ nbd_lifecycle_tests() {
   bl_nbd_dev=''
   bl_nbd_mnt=''
 
-  ## F3: a rollback whose device stays CONNECTED must KEEP bl_nbd_dev so bl_cleanup can
-  ## retry (clearing it blind would strand a still-attached device). The disconnect EXITS
-  ## 0 (the real qemu-nbd quirk) yet the kernel marker persists -- the subject must trust
-  ## the marker, not the exit status; exit-status logic would clear it here.
+  ## F3: a no-ext4 rollback whose device stays CONNECTED must KEEP bl_nbd_dev so bl_cleanup
+  ## can retry AND grade rc 2 (OPERATIONAL -- the device would not release), not rc 1 (a mere
+  ## env skip): a stranded device is a failure the caller must see, never swallow as a skip.
+  ## The disconnect EXITS 0 (the real qemu-nbd quirk) yet the kernel marker persists -- the
+  ## subject must trust the marker, not the exit status; exit-status logic would clear it here.
   bl_pick_free_nbd() { printf '%s\n' /dev/nbd4; }
   blkid() { printf '%s\n' ''; }  ## no ext4 root anywhere -> the root_part-empty rollback
   qemu-nbd() { return 0; }        ## --connect + --disconnect both "succeed" (exit 0)
@@ -322,19 +348,20 @@ nbd_lifecycle_tests() {
   bl_nbd_mnt=''
   f3_rc=0
   bl_nbd_attach_rootfs /fake/overlay.qcow2 >/dev/null 2>&1 || f3_rc="$?"
-  if [ "${f3_rc}" -eq 1 ] && [ "${bl_nbd_dev}" = '/dev/nbd4' ]; then
-    pass "F3: a disconnect that exits 0 but leaves the client marker RETAINS bl_nbd_dev for retry"
+  if [ "${f3_rc}" -eq 2 ] && [ "${bl_nbd_dev}" = '/dev/nbd4' ]; then
+    pass "F3: a no-ext4 rollback that cannot release the device grades rc2 (operational) and RETAINS it"
   else
-    fail "F3: rollback rc=${f3_rc} dev='${bl_nbd_dev}' (expected env-gap rc1 + retained device)"
+    fail "F3: rollback rc=${f3_rc} dev='${bl_nbd_dev}' (expected operational rc2 + retained device)"
   fi
-  ## CANARY: when the device actually goes free (marker gone), the rollback clears bl_nbd_dev.
+  ## CANARY: when the device actually goes free (marker gone), the rollback clears bl_nbd_dev
+  ## and the no-ext4 branch grades rc 1 (a clean environment skip, no stranded resource).
   nbd_fake_release /dev/nbd4
   bl_nbd_dev=''
   bl_nbd_mnt=''
   f3c_rc=0
   bl_nbd_attach_rootfs /fake/overlay.qcow2 >/dev/null 2>&1 || f3c_rc="$?"
   if [ "${f3c_rc}" -eq 1 ] && [ -z "${bl_nbd_dev}" ]; then
-    pass "canary: a successful rollback disconnect clears bl_nbd_dev"
+    pass "canary: a clean no-ext4 rollback clears bl_nbd_dev and grades rc1 (env skip)"
   else
     fail "canary: rollback-clear rc=${f3c_rc} dev='${bl_nbd_dev}' (expected rc1 + cleared)"
   fi
@@ -360,30 +387,53 @@ nbd_lifecycle_tests() {
     printf '%s\n' "${g2_mnt}"
   }
   mount() { return 0; }
-  qemu-nbd() { return 0; }
+  ## Record every qemu-nbd command so the ORDER can be asserted, not just the final handle.
+  qemu-nbd() {
+    nbd_cmd_log="${nbd_cmd_log}[$*]"
+    return 0
+  }
   nbd_fake_release /dev/nbd6  ## the leftover device is gone -> guard releases it, claims fresh
   bl_nbd_dev='/dev/nbd6'
   bl_nbd_mnt=''
+  nbd_cmd_log=''
   g2_rc=0
   bl_nbd_attach_rootfs /fake/overlay.qcow2 >/dev/null 2>&1 || g2_rc="$?"
-  if [ "${g2_rc}" -eq 0 ] && [ "${bl_nbd_dev}" = '/dev/nbd7' ]; then
-    pass "guard: attach releases a leftover handle then claims a fresh device"
+  ## The leftover MUST be disconnected BEFORE the fresh claim -- a claim that overwrote
+  ## /dev/nbd6 without first disconnecting it would strand the old export.
+  g2_order=0
+  case "${nbd_cmd_log}" in
+    *'[--disconnect /dev/nbd6]'*'[--connect=/dev/nbd7'*)
+      g2_order=1
+      ;;
+  esac
+  if [ "${g2_rc}" -eq 0 ] && [ "${bl_nbd_dev}" = '/dev/nbd7' ] && [ "${g2_order}" -eq 1 ]; then
+    pass "guard: attach disconnects the leftover /dev/nbd6 BEFORE claiming a fresh /dev/nbd7"
   else
-    fail "guard: attach with a leftover handle rc=${g2_rc} dev='${bl_nbd_dev}' (expected fresh /dev/nbd7)"
+    fail "guard: leftover-handle rc=${g2_rc} dev='${bl_nbd_dev}' log='${nbd_cmd_log}' (expected disconnect-nbd6-then-connect-nbd7)"
   fi
   ## Case B (canary): the leftover disconnect EXITS 0 but the client marker persists (still
-  ## attached) -> attach must FAIL (2) and KEEP the leftover, never wiping it or proceeding
-  ## to a claim that strands it. Exit-status-only logic would clear it here and attach nbd7.
-  qemu-nbd() { return 0; }
+  ## attached) -> attach must FAIL (2), KEEP the leftover, and make NO fresh --connect (a new
+  ## claim would strand nbd6). Exit-status-only logic would clear it here and connect nbd7.
+  qemu-nbd() {
+    nbd_cmd_log="${nbd_cmd_log}[$*]"
+    return 0
+  }
   nbd_fake_connect /dev/nbd6
   bl_nbd_dev='/dev/nbd6'
   bl_nbd_mnt=''
+  nbd_cmd_log=''
   g2b_rc=0
   bl_nbd_attach_rootfs /fake/overlay.qcow2 >/dev/null 2>&1 || g2b_rc="$?"
-  if [ "${g2b_rc}" -eq 2 ] && [ "${bl_nbd_dev}" = '/dev/nbd6' ]; then
-    pass "canary: attach refuses (rc2) and KEEPS a leftover handle that is still connected"
+  g2b_order=0
+  case "${nbd_cmd_log}" in
+    *'[--connect='*)
+      g2b_order=1  ## any connect attempt while the leftover is still held is a violation
+      ;;
+  esac
+  if [ "${g2b_rc}" -eq 2 ] && [ "${bl_nbd_dev}" = '/dev/nbd6' ] && [ "${g2b_order}" -eq 0 ]; then
+    pass "canary: attach refuses (rc2), KEEPS the still-connected leftover, and makes NO fresh connect"
   else
-    fail "canary: attach with still-connected leftover rc=${g2b_rc} dev='${bl_nbd_dev}' (expected rc2 + kept /dev/nbd6)"
+    fail "canary: still-connected leftover rc=${g2b_rc} dev='${bl_nbd_dev}' log='${nbd_cmd_log}' (expected rc2 + kept nbd6 + no connect)"
   fi
   nbd_fake_release /dev/nbd6
 

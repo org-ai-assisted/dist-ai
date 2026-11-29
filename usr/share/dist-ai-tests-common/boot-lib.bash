@@ -92,7 +92,11 @@ bl_nbd_rollback_dev() {
   [ -n "${bl_nbd_dev}" ] || return 0
   if bl_nbd_disconnect_verified "${bl_nbd_dev}"; then
     bl_nbd_dev=''
+    return 0
   fi
+  ## Device will not release -> signal OPERATIONAL failure so a caller can escalate its
+  ## graded rc; the handle is KEPT for bl_cleanup to retry.
+  return 2
 }
 
 ## Attach <overlay> over nbd, find its ext4 root partition, mount it. Sets
@@ -152,7 +156,13 @@ bl_nbd_attach_rootfs() {
     fi
   done
   if [ -z "${root_part}" ]; then
-    bl_nbd_rollback_dev
+    ## No ext4 root is an ENVIRONMENT gap (rc 1). But if the rollback cannot release the
+    ## device that is OPERATIONAL (rc 2) -- escalate so the caller FAILs over a stranded
+    ## device rather than silently skipping; keep rc 1 only when it released cleanly.
+    if ! bl_nbd_rollback_dev; then
+      printf '%s\n' "no ext4 root, and the nbd device would not release" >&2
+      return 2
+    fi
     printf '%s\n' "no ext4 root partition in the image" >&2
     return 1
   fi
@@ -172,6 +182,18 @@ bl_nbd_attach_rootfs() {
   printf '%s\n' "${bl_nbd_mnt}"
 }
 
+## True ONLY when <dir> is DEFINITIVELY not a mountpoint. `mountpoint -q` exits 32 for
+## "not a mountpoint", 0 while still mounted, and 1 on an INSPECTION error (permission /
+## stat failure) -- so only exit 32 proves absence. A caller gating on this stays
+## FAIL-CLOSED on an ambiguous probe: an inspection error is never read as "unmounted",
+## so a handle is never dropped over a still-live mount.
+bl_mount_absent() {
+  local rc
+  mountpoint -q "$1"
+  rc=$?
+  [ "${rc}" -eq 32 ]
+}
+
 ## Flush + detach the nbd overlay mounted by bl_nbd_attach_rootfs (call after
 ## seeding, before the boot -- a mounted overlay cannot also back the guest disk).
 ## FAIL-CLOSED: a handle is cleared ONLY once its resource is actually released, and
@@ -180,7 +202,7 @@ bl_nbd_attach_rootfs() {
 ## teardown. Returns 0 only when fully torn down.
 bl_nbd_detach() {
   if [ -n "${bl_nbd_mnt}" ]; then
-    if mountpoint -q "${bl_nbd_mnt}"; then
+    if ! bl_mount_absent "${bl_nbd_mnt}"; then
       sync
       ## NO lazy umount: `umount -l` returns 0 and clears the mountpoint flag WITHOUT
       ## releasing the device, so the fail-closed check below would pass while the
@@ -188,10 +210,12 @@ bl_nbd_detach() {
       ## caller would boot over it. A busy mount must fail-closed, never be lazily hidden.
       umount "${bl_nbd_mnt}" &>/dev/null || true
     fi
-    ## Still mounted after the umount -> detach failed; KEEP both handles (the device is
-    ## still busy under the mount) and let the caller/bl_cleanup retry.
-    if mountpoint -q "${bl_nbd_mnt}"; then
-      printf '%s\n' "could not unmount ${bl_nbd_mnt}" >&2
+    ## Not DEFINITIVELY unmounted after the umount (still mounted, OR the probe errored)
+    ## -> detach failed; KEEP both handles and let the caller/bl_cleanup retry. Only a
+    ## confirmed-absent mount may proceed to clear -- an inspection error must never read
+    ## as "unmounted" and drop a handle over a still-live mount.
+    if ! bl_mount_absent "${bl_nbd_mnt}"; then
+      printf '%s\n' "could not confirm ${bl_nbd_mnt} is unmounted" >&2
       return 2
     fi
     rmdir "${bl_nbd_mnt}" &>/dev/null || true
