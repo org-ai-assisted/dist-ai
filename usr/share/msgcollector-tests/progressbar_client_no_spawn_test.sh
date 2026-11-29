@@ -94,7 +94,11 @@ body="${run_dir}/${identifier}_${progressbaridx}_progressbarx"
 parentpid_file="${run_dir}/${identifier}_${progressbaridx}_parentpid"
 
 ## DISPLAY=:99 forces GUI mode (so the OLD code would have reached yad via the
-## PATH stub); the new client never execs yad regardless.
+## PATH stub); the new client never execs yad regardless. --done is what every
+## real caller (systemcheck, check_tor_bootstrap, update-torbrowser) passes: it
+## makes append_to_file write the _progressbarx_done sentinel that triggers the
+## daemon. The client must NOT also touch that sentinel itself -- a second
+## close_write dispatches the bar twice.
 DISPLAY=:99 YAD_CAPTURE="${yad_capture}" PATH="${stub_dir}:${PATH}" \
   "${msgcollector_libexec}/msgcollector" \
     --progressbarx \
@@ -102,7 +106,8 @@ DISPLAY=:99 YAD_CAPTURE="${yad_capture}" PATH="${stub_dir}:${PATH}" \
     --progressbaridx "${progressbaridx}" \
     --progressbartitlex "Client Title" \
     --message "client progress" \
-    --parentpid "0000000000"
+    --parentpid "0000000000" \
+    --done
 
 ## The client exits immediately; on OLD code the disowned msgprogressbar -> yad
 ## runs async. Give it a bounded window to fire so the canary (old code) is

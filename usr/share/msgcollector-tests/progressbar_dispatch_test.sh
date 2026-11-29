@@ -21,7 +21,9 @@
 ## Asserts: a valid sentinel reaches yad with the right title/text; an
 ## invalid-progressbaridx sentinel is rejected by the handler (not dispatched);
 ## the sentinel + consumed body/title are removed while _parentpid (the cancel
-## bridge) survives.
+## bridge) survives; a DUPLICATE _done event after the body is consumed does not
+## relaunch an empty bar (idempotent '[ -f body ]' guard); and a non-regular
+## (fifo) body does not stall the synchronous dispatch loop.
 ##
 ## Subject resolution follows the dist-ai convention: scripts under test live at
 ## ${MSGCOLLECTOR_REPO:-}/usr/libexec/msgcollector/... (unset -> /usr/libexec).
@@ -198,6 +200,60 @@ if [ -f "${good_parentpid}" ]; then
   pass "daemon preserved _parentpid (cancel bridge intact)"
 else
   fail "daemon deleted _parentpid (cancel bridge would break)"
+fi
+
+## Canary A -- idempotency against a DUPLICATE _done event.
+## The client's sentinel is written by append_to_file (via --done); a stray second
+## close_write (the double-touch bug) must NOT relaunch an empty bar that would
+## clobber the live one's shared fifo/_parentpid. Re-touch the good sentinel now
+## that its body is consumed: the handler's '[ -f body ]' guard must skip it.
+## Without the guard, the handler cats the now-deleted body (empty) and launches
+## msgprogressbar again -> a second YAD-LAUNCH.
+touch -- "${good_sentinel}"
+launches_after=""
+for _ in $(seq 1 20); do
+  launches_after="$(grep --count --fixed-strings -- "YAD-LAUNCH" "${yad_capture}" || true)"
+  [ "${launches_after}" -ge 2 ] && break
+  sleep 0.1
+done
+if [ "${launches_after}" = "1" ]; then
+  pass "duplicate _done after body consumed does not relaunch (idempotent guard)"
+else
+  fail "duplicate _done relaunched the bar (${launches_after} launches); [ -f body ] guard missing"
+fi
+
+## Canary B -- a non-regular body must not STALL the synchronous dispatch loop.
+## Drop a fifo as the body (no writer): without the '[ -f body ]' guard the handler
+## 'cat's it and blocks the inotify loop forever, so every later GUI message is
+## wedged. Then drop a NORMAL probe request; it must still dispatch.
+fifo_idx="fifoidx"
+mkfifo -- "${run_dir}/${identifier}_${fifo_idx}_progressbarx"
+printf '%s\n' "0000000000" > "${run_dir}/${identifier}_${fifo_idx}_parentpid"
+printf '%s\n' "fifo title" > "${run_dir}/${identifier}_${fifo_idx}_progressbartitlex"
+touch -- "${run_dir}/${identifier}_${fifo_idx}_progressbarx_done"
+
+probe_idx="probeidx"
+probe_title="Probe Dispatch Title"
+printf '%s\n' "0000000000" > "${run_dir}/${identifier}_${probe_idx}_parentpid"
+printf '%s\n' "${probe_title}" > "${run_dir}/${identifier}_${probe_idx}_progressbartitlex"
+printf '%s\n' "probe body" > "${run_dir}/${identifier}_${probe_idx}_progressbarx"
+touch -- "${run_dir}/${identifier}_${probe_idx}_progressbarx_done"
+
+probe_ok=0
+for _ in $(seq 1 100); do
+  if grep --quiet --fixed-strings -- "--title=${probe_title}" "${yad_capture}"; then
+    probe_ok=1
+    break
+  fi
+  if proc_dead "${daemon_pid}"; then
+    break
+  fi
+  sleep 0.1
+done
+if [ "${probe_ok}" = "1" ]; then
+  pass "fifo body does not stall the dispatch loop; a later probe still dispatches"
+else
+  fail "dispatch loop stalled on a fifo body; probe never dispatched (missing [ -f body ] guard)"
 fi
 
 printf '%s\n' "$0: Results: ${PASS} passed, ${FAIL} failed"
