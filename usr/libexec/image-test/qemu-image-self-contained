@@ -7,8 +7,9 @@
 
 ## Exit 0 iff the disk image (argv1), interpreted as format (argv2), is SELF-CONTAINED:
 ## EVERY file qemu would OPEN -- VMDK FLAT/SPARSE extents, a qcow2 backing file, a qcow2
-## external data-file -- resolves to the disk file itself. Exit 1 otherwise, AND on ANY error
-## or if no path at all is found (fail-closed).
+## external data-file -- resolves to the disk file itself, OR to the ONE pinned backing base
+## in the optional argv3 (see below). Exit 1 otherwise, AND on ANY error or if no path at all
+## is found (fail-closed).
 ##
 ## Rationale: image-mount's / vbox-disk-extract's qemu-nbd opens those referenced files AS ROOT, so a crafted
 ## descriptor (monolithicFlat `RW 1 FLAT "/etc/shadow"`, a qcow2 backing /etc/shadow, or a qcow2
@@ -16,6 +17,14 @@
 ## vbox-grub-set-next-boot-mode runs this as the CALLER (so even the probe cannot open a
 ## root-only path as root) before accepting a non-vdi format. vdi is always self-contained and
 ## never probed.
+##
+## OPTIONAL argv3 = a single ALLOWED BACKING base (absolute path). A writable qcow2 OVERLAY
+## backed by a pristine base is a legitimate, deliberate layout (the dm-whonix-pair disposable
+## KVM reset): its `backing-filename` resolves OFF-disk by design. Passing that one base here
+## admits exactly it -- a ref passes iff it resolves to the disk OR to argv3; every OTHER
+## external ref still fails. The caller (vbox-grub-set-next-boot-mode) only supplies a base it
+## has verified is OWNED by the unprivileged caller, so this never widens the root-open surface
+## beyond files the caller could already read/write. Absent argv3, EVERY backing is refused.
 ##
 ## Collect the VALUE of every path-bearing key ANYWHERE in the qemu-img info tree, not a fixed
 ## field list -- a field-specific enumeration already missed `data-file` once, so match by key
@@ -41,11 +50,15 @@ def collect_paths(obj, out):
 
 
 def main():
-    if len(sys.argv) != 3:
+    if len(sys.argv) not in (3, 4):
         return 1
     disk = os.path.realpath(sys.argv[1])
     fmt = sys.argv[2]
     disk_dir = os.path.dirname(disk)
+    ## argv3 (optional, non-empty) = the one pinned backing base that is also allowed.
+    allowed = {disk}
+    if len(sys.argv) == 4 and sys.argv[3]:
+        allowed.add(os.path.realpath(sys.argv[3]))
     try:
         completed = subprocess.run(
             ["qemu-img", "info", "--output=json", "-f", fmt, "--", disk],
@@ -67,7 +80,7 @@ def main():
         return 1
     for ref in refs:
         resolved = os.path.realpath(ref if os.path.isabs(ref) else os.path.join(disk_dir, ref))
-        if resolved != disk:
+        if resolved not in allowed:
             return 1
     return 0
 

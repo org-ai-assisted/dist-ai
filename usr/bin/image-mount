@@ -38,10 +38,11 @@ me="${0##*/}"
 disk=""
 passphrase_file=""
 format=""
+allowed_backing=""
 cmd=()
 
 usage() {
-   printf '%s\n' "usage: ${me} run --disk PATH --format FMT [--passphrase-file PATH] -- CMD [ARGS...]
+   printf '%s\n' "usage: ${me} run --disk PATH --format FMT [--passphrase-file PATH] [--allowed-backing PATH] -- CMD [ARGS...]
 
 run                mount the disk read-write, run CMD, then always unmount.
 --disk             disk image; must be WRITABLE and NOT locked (power any using VM off first).
@@ -49,6 +50,8 @@ run                mount the disk read-write, run CMD, then always unmount.
                    format lets a crafted image redirect writes onto a host path.
 --passphrase-file  0600 file with the LUKS passphrase; given -> the disk's single LUKS
                    volume is opened read-WRITE before the filesystem search.
+--allowed-backing  the ONE pinned backing base a backed qcow2 overlay --disk may reference;
+                   every OTHER external reference is still refused (self-containment gate).
 CMD [ARGS...]      run after '--' with \$MOUNTPOINT set and CWD = the mounted filesystem.
 
 Mounts the first mountable filesystem read-write (journal replays), with nodev,nosuid,noexec.
@@ -90,6 +93,10 @@ parse_args() {
             format="$2"
             shift 2
             ;;
+         --allowed-backing)
+            allowed_backing="$2"
+            shift 2
+            ;;
          --)
             shift
             cmd=( "$@" )
@@ -122,7 +129,7 @@ main() {
    nbd_dev="$(free_nbd)"
    ## Writable connect with a pinned format (no probing): a VM-locked disk fails here,
    ## loudly -- that is the intended guard against mounting a live disk, not a retry case.
-   nbd_connect "${nbd_dev}" "${disk}" "${format}" rw
+   nbd_connect "${nbd_dev}" "${disk}" "${format}" rw "${allowed_backing}"
    settle_partitions "${nbd_dev}"
 
    if [ -n "${passphrase_file}" ]; then

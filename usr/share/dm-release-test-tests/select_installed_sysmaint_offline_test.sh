@@ -43,7 +43,7 @@ created='false'
 # shellcheck disable=SC2317  ## runs via the EXIT trap
 cleanup() {
    if [ "${created}" = 'true' ]; then
-      safe-rm --force -- "${req}/disk" "${req}/passphrase" "${req}/mode" "${req}/format" 2>/dev/null || true
+      safe-rm --force -- "${req}/disk" "${req}/passphrase" "${req}/mode" "${req}/format" "${req}/allowed_backing" 2>/dev/null || true
       [ "${req_preexisted}" = 'true' ] || rmdir -- "${req}" 2>/dev/null || true
    fi
    safe-rm --recursive --force -- "${tmp}"
@@ -51,7 +51,7 @@ cleanup() {
 trap cleanup EXIT
 
 [ -L "${req}" ] && { printf '%s\n' "FATAL: ${req} is a symlink; refusing" >&2; exit 1; }
-for leaf in disk passphrase mode format; do
+for leaf in disk passphrase mode format allowed_backing; do
    if [ -e "${req}/${leaf}" ] || [ -L "${req}/${leaf}" ]; then
       printf '%s\n' "FATAL: ${req}/${leaf} exists; refusing to clobber a concurrent request" >&2
       exit 1
@@ -77,6 +77,7 @@ cat > "${tmp}/leaprun" <<STUB
   printf 'mode=%s\n' "\$(cat -- '${req}/mode' 2>/dev/null)"
   if [ -f '${req}/passphrase' ]; then printf 'passphrase=%s\n' "\$(cat -- '${req}/passphrase')"; else printf 'passphrase=<absent>\n'; fi
   if [ -f '${req}/format' ]; then printf 'format=%s\n' "\$(cat -- '${req}/format')"; else printf 'format=<absent>\n'; fi
+  if [ -f '${req}/allowed_backing' ]; then printf 'allowed_backing=%s\n' "\$(cat -- '${req}/allowed_backing')"; else printf 'allowed_backing=<absent>\n'; fi
 } > '${capture}'
 exit 0
 STUB
@@ -123,6 +124,18 @@ check "missing format refused (rc!=0, got ${rc})" "$([ "${rc}" != '0' ] && print
 printf '%s' 'stale' > "${req}/passphrase"
 PATH="${tmp}:${PATH}" select_installed_sysmaint_offline '/home/eph/VirtualBox VMs/ws/ws.vmdk' '' vmdk
 check "stale passphrase cleared before a no-passphrase request" "$([ "$(field passphrase)" = '<absent>' ] && printf '%s' true || printf '%s' false)"
+## No allowed_backing arg (the vbox lane) -> the request file is absent, as before.
+check "no allowed_backing arg -> request file absent" "$([ "$(field allowed_backing)" = '<absent>' ] && printf '%s' true || printf '%s' false)"
+
+## 4. The OPTIONAL 5th arg (allowed_backing, the dm-whonix-pair KVM overlay reset) is staged
+## into the request for the privleap action to uid-check, and cleared afterwards.
+PATH="${tmp}:${PATH}" select_installed_sysmaint_offline '/pool/overlay.qcow2' '' qcow2 '/pool/Whonix-Gateway.qcow2'
+check "allowed_backing staged into the request" "$([ "$(field allowed_backing)" = '/pool/Whonix-Gateway.qcow2' ] && printf '%s' true || printf '%s' false)"
+check "allowed_backing request file removed afterwards" "$([ ! -e "${req}/allowed_backing" ] && printf '%s' true || printf '%s' false)"
+## A stale allowed_backing must NOT leak into a later request that omits it.
+printf '%s' '/pool/stale.qcow2' > "${req}/allowed_backing"
+PATH="${tmp}:${PATH}" select_installed_sysmaint_offline '/home/eph/VirtualBox VMs/ws/ws.vmdk' '' vmdk
+check "stale allowed_backing cleared before a request without one" "$([ "$(field allowed_backing)" = '<absent>' ] && printf '%s' true || printf '%s' false)"
 
 if [ "${failures}" -ne 0 ]; then
    printf '%s\n' "${failures} grub-boot-select.bsh assertion(s) failed" >&2

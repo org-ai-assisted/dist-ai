@@ -48,8 +48,11 @@ source "${vbox_vm_lib}"
 ## (no save_env through LUKS), so a one-shot next_entry PERSISTS; selecting the target mode
 ## explicitly before each boot overwrites any stale prior selection (e.g. a SYSMAINT run
 ## followed by a USER boot, or a reused --reinstall VM).
+## Arg 5 (OPTIONAL) allowed_backing: the one pinned backing base a backed qcow2 overlay disk
+## may reference (the dm-whonix-pair disposable KVM reset writes grubenv on an overlay of the
+## pristine base). Staged like passphrase; the privleap action uid-checks it before admitting it.
 select_installed_mode_offline() {
-   local mode="$1" disk="$2" pass_file="${3:-}" format="${4:-}" req_dir
+   local mode="$1" disk="$2" pass_file="${3:-}" format="${4:-}" allowed_backing="${5:-}" req_dir
    [ -n "${format}" ] \
       || die "${FAIL_RC}" "select_installed_mode_offline: a disk format is required (pinned, never probed; use disk_format_for)"
    req_dir="$(getent passwd "$(id -u)" | cut -d: -f6)/.cache/vbox-grub-set-next-boot-mode"
@@ -60,13 +63,13 @@ select_installed_mode_offline() {
    ## Remove disk/mode/format too before the writes below: a '>' redirect FOLLOWS a pre-existing
    ## symlink, so a stale (or planted) symlink at one of these request-dir paths would be followed
    ## and its target overwritten + chmodded. rm'ing first makes each '>' create a fresh regular file.
-   safe-rm --force -- "${req_dir}/passphrase" "${req_dir}/disk" "${req_dir}/mode" "${req_dir}/format" 2>/dev/null || true
+   safe-rm --force -- "${req_dir}/passphrase" "${req_dir}/disk" "${req_dir}/mode" "${req_dir}/format" "${req_dir}/allowed_backing" 2>/dev/null || true
    ## Verify the postcondition rather than trust the removal: the '|| true' above swallows
    ## any safe-rm failure, so a symlink that survived cleanup would still be FOLLOWED by the
    ## '>' writes (overwriting + chmodding its target). Refuse the request if any path remains
    ## a symlink -- the writes below then only ever create fresh regular files.
    local req_path
-   for req_path in "${req_dir}/passphrase" "${req_dir}/disk" "${req_dir}/mode" "${req_dir}/format"; do
+   for req_path in "${req_dir}/passphrase" "${req_dir}/disk" "${req_dir}/mode" "${req_dir}/format" "${req_dir}/allowed_backing"; do
       if [ -L "${req_path}" ]; then
          die "${FAIL_RC}" "refusing request: '${req_path}' is still a symlink after cleanup (planted or stale link)"
       fi
@@ -82,11 +85,15 @@ select_installed_mode_offline() {
          || die "${FAIL_RC}" "could not stage the LUKS passphrase from '${pass_file}'"
       chmod 0600 -- "${req_dir}/passphrase"
    fi
+   if [ -n "${allowed_backing}" ]; then
+      printf '%s' "${allowed_backing}" > "${req_dir}/allowed_backing"
+      chmod 0600 -- "${req_dir}/allowed_backing"
+   fi
    if ! leaprun vbox-grub-set-next-boot-mode; then
-      safe-rm --force -- "${req_dir}/disk" "${req_dir}/passphrase" "${req_dir}/mode" "${req_dir}/format" 2>/dev/null || true
+      safe-rm --force -- "${req_dir}/disk" "${req_dir}/passphrase" "${req_dir}/mode" "${req_dir}/format" "${req_dir}/allowed_backing" 2>/dev/null || true
       die "${FAIL_RC}" "could not set next_entry=${mode} offline via the 'vbox-grub-set-next-boot-mode' privleap action (installed? runner in vboxusers? disk/passphrase/format correct?)"
    fi
-   safe-rm --force -- "${req_dir}/disk" "${req_dir}/passphrase" "${req_dir}/mode" "${req_dir}/format" 2>/dev/null || true
+   safe-rm --force -- "${req_dir}/disk" "${req_dir}/passphrase" "${req_dir}/mode" "${req_dir}/format" "${req_dir}/allowed_backing" 2>/dev/null || true
 }
 
 ## Thin SYSMAINT wrapper (the whonix lane selects only this mode).

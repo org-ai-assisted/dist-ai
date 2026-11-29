@@ -52,7 +52,7 @@ work=''
 
 cleanup() {
    if [ "${created}" = 'true' ]; then
-      safe-rm --force -- "${req}/disk" "${req}/passphrase" "${req}/mode" "${req}/format" "${req}/fakedisk" "${req}/other_owned" "${req}/ok.vmdk" "${req}/bad.vmdk" "${req}/multi.vmdk" "${req}/bad.qcow2" 2>/dev/null || true
+      safe-rm --force -- "${req}/disk" "${req}/passphrase" "${req}/mode" "${req}/format" "${req}/allowed_backing" "${req}/fakedisk" "${req}/other_owned" "${req}/ok.vmdk" "${req}/bad.vmdk" "${req}/multi.vmdk" "${req}/bad.qcow2" 2>/dev/null || true
       if [ "${req_preexisted}" = 'false' ]; then
          rmdir -- "${req}" 2>/dev/null || true
       fi
@@ -77,7 +77,7 @@ check() {
 }
 
 [ -L "${req}" ] && { printf '%s\n' "FATAL: ${req} is a symlink; refusing" >&2; exit 1; }
-for leaf in disk passphrase mode format fakedisk other_owned ok.vmdk bad.vmdk multi.vmdk bad.qcow2; do
+for leaf in disk passphrase mode format allowed_backing fakedisk other_owned ok.vmdk bad.vmdk multi.vmdk bad.qcow2; do
    if [ -e "${req}/${leaf}" ] || [ -L "${req}/${leaf}" ]; then
       printf '%s\n' "FATAL: ${req}/${leaf} exists; refusing to clobber a concurrent request" >&2
       exit 1
@@ -303,6 +303,44 @@ check "symlinked request did NOT call image-mount" \
    "$([ ! -e "${argv_log}" ] && printf '%s' true || printf '%s' false)"
 safe-rm --force -- "${req}/disk"
 printf '%s\n' "${disk}" > "${req}/disk"
+
+## 6. OPTIONAL pinned backing: a caller-owned backed qcow2 overlay (the dm-whonix-pair KVM
+## reset). Stage req/allowed_backing = the pristine base; the wrapper uid-checks it, admits
+## exactly that one base in the self-containment probe, and threads --allowed-backing to the
+## mounter. Base + overlay live in the caller-owned scratch dir.
+base_q="${work}/base.qcow2"
+qemu-img create -f qcow2 "${base_q}" 4M >/dev/null
+overlay_q="${work}/overlay.qcow2"
+qemu-img create -f qcow2 -b "${base_q}" -F qcow2 "${overlay_q}" >/dev/null
+printf '%s\n' "${overlay_q}" > "${req}/disk"
+printf '%s' 'qcow2' > "${req}/format"
+safe-rm --force -- "${req}/passphrase" "${argv_log}"
+printf '%s\n' "${base_q}" > "${req}/allowed_backing"
+rc="$(run_wrapper "${uid}")"
+check "pinned-backing overlay: wrapper succeeds (rc=0, got ${rc})" \
+   "$([ "${rc}" = '0' ] && printf '%s' true || printf '%s' false)"
+argv="$(tr '\n' ' ' < "${argv_log}" 2>/dev/null || true)"
+check "pinned-backing: delegates with --allowed-backing <realpath base>" \
+   "$([ "${argv}" = "run --disk $(realpath -- "${overlay_q}") --format qcow2 --allowed-backing $(realpath -- "${base_q}") -- ${helper_sentinel} persistent-sysmaint " ] && printf '%s' true || printf '%s' false)"
+
+## 6b. A non-caller-owned backing is REFUSED by the uid gate (before any mount), so a caller
+## can never authorize root's file as a backing qemu-nbd would open as root. Use a root-owned
+## path as non-root; a root run chowns a scratch file to uid 1 so the owner still differs.
+if [ "${uid}" = '0' ]; then
+   foreign_base="${work}/foreign_base"
+   printf '%s' '' > "${foreign_base}"
+   chown 1 -- "${foreign_base}"
+else
+   foreign_base='/bin/true'
+fi
+printf '%s\n' "${foreign_base}" > "${req}/allowed_backing"
+safe-rm --force -- "${argv_log}"
+rc="$(run_wrapper "${uid}")"
+check "non-caller-owned backing refused (rc!=0, got ${rc})" \
+   "$([ "${rc}" != '0' ] && printf '%s' true || printf '%s' false)"
+check "non-caller-owned backing did NOT call image-mount" \
+   "$([ ! -e "${argv_log}" ] && printf '%s' true || printf '%s' false)"
+safe-rm --force -- "${req}/allowed_backing"
 
 if [ "${failures}" -ne 0 ]; then
    printf '%s\n' "${failures} vbox-grub-set-next-boot-mode assertion(s) failed" >&2

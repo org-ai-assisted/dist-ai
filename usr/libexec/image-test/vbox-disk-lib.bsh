@@ -131,8 +131,10 @@ settle_partitions() {
 ## untrusted image is a footgun: a crafted VMDK descriptor or a qcow2 backing-file reference
 ## redirects qemu-nbd's reads/writes onto an arbitrary HOST path, so the format is always
 ## pinned by the caller. MODE 'readonly' adds --read-only; anything else connects writable.
+## Optional ALLOWED_BACKING (arg 5) = the ONE pinned backing base a backed overlay may
+## reference (threaded to the self-containment probe). Empty -> every backing refused.
 nbd_connect() {
-   local dev="$1" disk="$2" format="$3" mode="${4:-rw}"
+   local dev="$1" disk="$2" format="$3" mode="${4:-rw}" allowed_backing="${5:-}"
    ## Defense in depth for EVERY caller AND every format: pinning the format is not enough for a
    ## MULTI-FILE format. A crafted VMDK FLAT/SPARSE extent or a qcow2 backing file ('RW ... FLAT
    ## "/etc/shadow"') points qemu-nbd's ROOT-level open at an arbitrary HOST path -> root
@@ -143,7 +145,12 @@ nbd_connect() {
    ## vbox-grub-set-next-boot-mode also pre-checks as the unprivileged caller; this guards the
    ## direct image-mount / vbox-disk-extract paths.
    local self_contained="${QEMU_IMAGE_SELF_CONTAINED:-${vbox_disk_lib_dir}/qemu-image-self-contained}"
-   "${self_contained}" "${disk}" "${format}" \
+   local -a self_contained_args=( "${disk}" "${format}" )
+   ## A non-empty allowed_backing admits exactly that one pinned base (a backed overlay); every
+   ## other external reference is still refused. qemu-nbd follows the backing natively, so the
+   ## open below is unchanged.
+   [ -z "${allowed_backing}" ] || self_contained_args+=( "${allowed_backing}" )
+   "${self_contained}" "${self_contained_args[@]}" \
       || die "refusing '${disk}': format '${format}' references a file outside the disk (crafted extent/backing -> host-path escalation)"
    ## ACCEPTED-TOCTOU BOUNDARY (do NOT re-fix without operator sign-off): this gate closes crafted
    ## IMAGE CONTENT, not an active swap of the "${disk}" PATH between the caller-side check and the

@@ -120,5 +120,50 @@ true > "${nbd_log}"
 nbd_connect /dev/nbd-fake "${work}/clean.qcow2" qcow2 rw >/dev/null 2>&1 || true
 check 'clean qcow2 (self-contained) reaches qemu-nbd' "$([ -s "${nbd_log}" ] && printf '%s' yes || printf '%s' no)" 'yes'
 
+## 4. A backed qcow2 OVERLAY (the dm-whonix-pair disposable KVM reset): its backing-filename
+## resolves OFF-disk by design, so it is self-contained ONLY relative to the pinned base.
+## PINNED-IDENTITY contract (not "a backing is allowed"): the overlay opens IFF the allowed
+## backing passed to nbd_connect resolves to the overlay's ACTUAL base; absent or WRONG -> refused.
+base="${work}/base.qcow2"
+qemu-img create -f qcow2 "${base}" 4M >/dev/null
+overlay="${work}/overlay.qcow2"
+qemu-img create -f qcow2 -b "${base}" -F qcow2 "${overlay}" >/dev/null
+decoy="${work}/decoy.qcow2"
+qemu-img create -f qcow2 "${decoy}" 4M >/dev/null
+
+## 4a. No pinned backing -> the overlay's off-disk backing is refused, qemu-nbd never reached.
+true > "${nbd_log}"
+rc=0
+( nbd_connect /dev/nbd-fake "${overlay}" qcow2 rw ) >/dev/null 2>&1 || rc=$?
+check 'backed overlay refused with NO pinned backing' "$([ "${rc}" -ne 0 ] && printf '%s' yes || printf '%s' no)" 'yes'
+check 'qemu-nbd NOT reached for the unpinned overlay' "$([ ! -s "${nbd_log}" ] && printf '%s' yes || printf '%s' no)" 'yes'
+
+## 4b. Pinned to the CORRECT base -> accepted, reaches qemu-nbd. First the real probe directly.
+rc=0; "${self_contained}" "${overlay}" qcow2 "${base}" >/dev/null 2>&1 || rc=$?
+check 'real probe PASSES the overlay pinned to its own base' \
+   "$([ "${rc}" -eq 0 ] && printf '%s' yes || printf '%s' no)" 'yes'
+true > "${nbd_log}"
+nbd_connect /dev/nbd-fake "${overlay}" qcow2 rw "${base}" >/dev/null 2>&1 || true
+check 'overlay pinned to its base reaches qemu-nbd' "$([ -s "${nbd_log}" ] && printf '%s' yes || printf '%s' no)" 'yes'
+
+## 4c. Pinned to the WRONG base (a decoy) -> still refused: the pin is an identity assertion
+## against the overlay's real backing, not a blanket "any backing" allowance.
+rc=0; "${self_contained}" "${overlay}" qcow2 "${decoy}" >/dev/null 2>&1 || rc=$?
+check 'real probe REFUSES the overlay pinned to a WRONG base' \
+   "$([ "${rc}" -ne 0 ] && printf '%s' yes || printf '%s' no)" 'yes'
+true > "${nbd_log}"
+rc=0
+( nbd_connect /dev/nbd-fake "${overlay}" qcow2 rw "${decoy}" ) >/dev/null 2>&1 || rc=$?
+check 'overlay pinned to a WRONG base refused' "$([ "${rc}" -ne 0 ] && printf '%s' yes || printf '%s' no)" 'yes'
+check 'qemu-nbd NOT reached for the wrong-pin overlay' "$([ ! -s "${nbd_log}" ] && printf '%s' yes || printf '%s' no)" 'yes'
+
+## 4d. Pinning a base does NOT re-open the arbitrary-extent hole: a crafted vmdk extent pointing
+## at a host file is still refused even when an (unrelated) allowed backing is supplied.
+true > "${nbd_log}"
+rc=0
+( nbd_connect /dev/nbd-fake "${work}/evil.vmdk" vmdk rw "${base}" ) >/dev/null 2>&1 || rc=$?
+check 'crafted vmdk still refused even WITH a pinned backing' "$([ "${rc}" -ne 0 ] && printf '%s' yes || printf '%s' no)" 'yes'
+check 'qemu-nbd NOT reached for the crafted vmdk under a pin' "$([ ! -s "${nbd_log}" ] && printf '%s' yes || printf '%s' no)" 'yes'
+
 printf '%s\n' "" "${pass} pass, ${fail} fail"
 [ "${fail}" -eq 0 ] || exit 1
