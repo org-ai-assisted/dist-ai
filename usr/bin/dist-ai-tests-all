@@ -225,6 +225,7 @@ fuzz_suites=(
    secure-terminal-tests-fuzz-gui
    stcat-family-tests-fuzz
    stdisplay-tests-fuzz
+   tb-updater-tests-fuzz
    tor-control-panel-tests-fuzz
    unicode-show-tests-fuzz
 )
