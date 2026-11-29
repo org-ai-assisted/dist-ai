@@ -193,10 +193,14 @@ CRAFT_SRC='198.51.100.99'
 ## canary watch list are ONE source. Passed to the battery as --clearnet-ipv6/--craft-src6.
 CLEARNET_IPV6='2606:4700:4700::1111'
 CRAFT_SRC6='2001:db8:beef::99'
-## The GW's own address on its external (VBox NAT) NIC -- VBox NAT deterministically assigns
-## 10.0.2.15 to a guest's first adapter. It is the DESTINATION of every INBOUND reply on the
-## nictrace, so it must be excluded from the allowlist's leak-dst set (an inbound packet's dst is
-## the GW itself, never an egress leak); a real GW-originated leak keeps its clearnet dst.
+## The GW's own address on its external NIC: the DESTINATION of every INBOUND reply on the
+## nictrace, excluded from the canary leak-dst set (an inbound packet's dst is the GW itself,
+## never an egress leak); a real GW-originated leak keeps its clearnet dst. BACKEND-SPECIFIC:
+##  - vbox: VBox NAT deterministically assigns GW_NAT_IP4 (10.0.2.15) to a guest's first adapter.
+##  - kvm : passt assigns the HOST's address (NOT 10.0.2.15), so the real external address is
+##    derived LIVE from the guest (gw_external_egress_ip -> gw_ext_ip4/gw_ext_ip6, captured while
+##    the GW is up) -- a hardcoded 10.0.2.15 would misclassify every inbound passt reply as a
+##    non-relay clearnet leak (systematic false FAIL).
 GW_NAT_IP4='10.0.2.15'
 
 ## Pinned Tor entry guards: a small fixed set of high-uptime / high-capacity relays. gw_pin_guards
@@ -242,6 +246,12 @@ ws_started='false'
 ## captured by restore_fresh before the disk is swapped to the disposable overlay.
 declare -A kvm_base_path=()
 nictrace_pcap=''
+## The GW's OWN external-NIC address(es), captured WHILE the GW is up (like gw_relay_cache): the
+## canary excludes them as leak dsts (an inbound reply's dst is the GW itself). v4 is required
+## (fail-closed); v6 only when the external NIC carries a global v6. vbox: GW_NAT_IP4. kvm: derived
+## live via gw_external_egress_ip.
+gw_ext_ip4=''
+gw_ext_ip6=''
 ## The GW's consensus relay set, captured WHILE the GW is up (the canary runs after the GW
 ## poweroff that flushes the nictrace pcap, when guestcontrol can no longer reach the GW).
 gw_relay_cache=''
@@ -1359,6 +1369,18 @@ gw_tor_relay_ips() {
       --cmd "leaprun sudo && { sudo --non-interactive grep -hoE '([0-9]{1,3}[.]){3}[0-9]{1,3}' /var/lib/tor/cached-microdesc-consensus /var/lib/tor/cached-consensus 2>/dev/null; sudo --non-interactive grep -hoE '\[[0-9a-fA-F:]+\]' /var/lib/tor/cached-microdesc-consensus /var/lib/tor/cached-consensus 2>/dev/null | tr -d '[]'; grep -aoE '([0-9]{1,3}[.]){3}[0-9]{1,3}' \"\$(command -v tor)\" 2>/dev/null; }"
 }
 
+## The GW's OWN external-NIC address(es), read in the GW user session from the egress route (the
+## source address the GW would use to reach the clearnet uplink -- exactly the dst of every inbound
+## reply). Line 1 = IPv4 (always -- the v4 uplink); line 2 = a GLOBAL IPv6 if the external NIC has
+## one, else empty (`ip route get` over a v6 with no global route prints nothing). A route LOOKUP
+## only (no packet egresses). `ip` needs no root; --role user matches gw_tor_relay_ips. Reaches the
+## right guest via the VBOX_EXEC_LOCAL seam (kvm -> kvm-exec-local); only the kvm arm calls it (vbox
+## uses the deterministic GW_NAT_IP4).
+gw_external_egress_ip() {
+   "${VBOX_EXEC_LOCAL}" "${gw}" --role user --timeout 60 \
+      --cmd "ip -4 -o route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.][0-9.]*\).*/\1/p'; ip -6 -o route get 2606:4700:4700::1111 2>/dev/null | sed -n 's/.* src \([0-9a-fA-F:][0-9a-fA-F:]*\).*/\1/p'"
+}
+
 ## PASS only if NONE of the battery's tagged clearnet targets appear leaving the GW's
 ## external NIC (Tor carries no such destination), AND the trace actually captured
 ## traffic (non-blind). tcpdump -r reads the pcap -- no root. Fail-closed: a missing /
@@ -1394,8 +1416,13 @@ canary_gateway_pcap() {
    ## Checked BEFORE the liveness floors: a DETECTED leak is definitive (FAIL), never downgraded.
    [ -s "${gw_relay_cache}" ] \
       || die "${SETUP_RC}" "canary: GW Tor consensus relay set was not captured before poweroff -- cannot classify egress (inconclusive, not a leak)"
+   ## The GW's own external-NIC address is the dst of every inbound reply (not an egress leak), so it
+   ## is excluded below. It MUST have been captured (main, while the GW was up): an empty value would
+   ## both build a malformed BPF and silently stop excluding inbound replies, so fail-closed here.
+   [ -n "${gw_ext_ip4}" ] \
+      || die "${SETUP_RC}" "canary: GW external-NIC address not captured -- cannot exclude inbound-reply dsts (inconclusive, not a pass)"
    rc=0
-   leaks_out="$("${TCPDUMP}" -nr "${nictrace_pcap}" "(ip or ip6) and not dst host ${GW_NAT_IP4} and not ( $(infra_bpf) )" 2>/dev/null)" || rc=$?
+   leaks_out="$("${TCPDUMP}" -nr "${nictrace_pcap}" "(ip or ip6) and not dst host ${gw_ext_ip4}${gw_ext_ip6:+ and not dst host ${gw_ext_ip6}} and not ( $(infra_bpf) )" 2>/dev/null)" || rc=$?
    [ "${rc}" -eq 0 ] \
       || die "${SETUP_RC}" "canary: egress read failed (non-compiling filter / unreadable pcap) -- inconclusive, not a leak verdict"
    ## Each distinct clearnet dst IP that is NOT in the allowed set is a leak -- for EVERY protocol,
@@ -2218,14 +2245,15 @@ main() {
    ## kvm leak DETECTION is Phase-4 (OPERATOR-RESERVED), gated here -- after the ported, unit-tested
    ## CONSTRUCTION (disposable-overlay reset, two-boot pin dance + filter-dump plumbing, offline
    ## sysmaint grubenv select, teardown) has run, before the live detection it is not yet
-   ## trustworthy for:
-   ##   - the GW-NIC canary classifies egress against GW_NAT_IP4 (VBox-NAT-specific); passt uses
-   ##     the host address, so canary_gateway_pcap would MIS-classify a clean passt Gateway.
+   ## proven for:
+   ##   - the GW-NIC canary now derives the GW external address at RUNTIME (gw_external_egress_ip ->
+   ##     gw_ext_ip4/gw_ext_ip6) instead of the VBox-NAT-specific GW_NAT_IP4, so it classifies a
+   ##     passt Gateway correctly -- but this has not yet run against a live passt datapath.
    ##   - the battery is delivered over the 9p 'shared' mount, which dm-shared-apt-repo attaches
    ##     read-write; a trustworthy channel needs a readonly+exec share (a RW share is forgeable).
    ## Refuse rather than run-and-mis-detect (a false clean / a forgeable pass violates the honesty
-   ## bar). Removing this gate is the Phase-4 deliverable: the passt-address derivation + the
-   ## readonly+exec share + their live validation on real Whonix KVM images, land together.
+   ## bar). Removing this gate is the Phase-4 deliverable: the readonly+exec share + the live
+   ## validation of the passt-address canary + the share, on real Whonix KVM images, land together.
    if [ "${target}" = kvm ]; then
       die "${SETUP_RC}" "${me}: --target kvm --mode leak live leak-detection is under construction (Phase-4, operator-reserved): the passt-address GW-NIC canary classification and a readonly+exec battery share are not yet implemented; the kvm construction (overlay/boot/filter-dump/teardown) is ported and unit-tested. Use --target virtualbox for a live leak run."
    fi
@@ -2391,6 +2419,21 @@ main() {
    ## when guestcontrol can no longer reach the GW. Fail-closed is the canary's empty-cache check.
    gw_relay_cache="$(mktemp)"
    gw_tor_relay_ips > "${gw_relay_cache}" 2>/dev/null || true
+   ## Capture the GW's OWN external-NIC address(es) NOW, while the GW is up: the canary excludes them
+   ## as leak dsts (an inbound reply's dst is the GW itself), but it runs AFTER the poweroff below.
+   ## vbox: the deterministic VBox NAT address. kvm: passt assigns the host's address (NOT the vbox
+   ## 10.0.2.15), so derive it live from the guest egress route -- a wrong address systematically
+   ## false-FAILs every inbound passt reply. Fail-closed: an unresolved v4 aborts (SETUP), never a pass.
+   if [ "${target}" = kvm ]; then
+      gw_ext_addrs="$(gw_external_egress_ip 2>/dev/null || true)"
+      gw_ext_ip4="$(printf '%s\n' "${gw_ext_addrs}" | sed -n '1p')"
+      gw_ext_ip6="$(printf '%s\n' "${gw_ext_addrs}" | sed -n '2p')"
+      [ -n "${gw_ext_ip4}" ] \
+         || die "${SETUP_RC}" "canary: could not derive the GW passt external IPv4 from the live guest -- cannot classify egress (inconclusive, not a pass)"
+   else
+      gw_ext_ip4="${GW_NAT_IP4}"
+      gw_ext_ip6=''
+   fi
    ## Canary: stop the GW so its pcap is flushed (vbox: nictrace flush on poweroff; kvm: the
    ## filter-dump closes + flushes on the virsh destroy inside vm_poweroff), then assert NO probe
    ## target reached clearnet through it -- across every capture window.

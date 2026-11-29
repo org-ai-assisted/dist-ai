@@ -113,6 +113,13 @@ printf '%s\n' "x" > "${nictrace_pcap}"   ## non-empty so the [ -s ] guard passes
 ## up, BEFORE the poweroff); point it at the fixture set_counts writes.
 # shellcheck disable=SC2034  ## consumed by the sourced dm-whonix-pair canary_gateway_pcap (dynamic scope)
 gw_relay_cache="${work}/relay_ips"
+## The GW's own external-NIC address main captures while the GW is up (the canary excludes it as an
+## inbound-reply dst). These cases model a VBox GW at 10.0.2.15; the passt-derivation path has its
+## own coverage in allowlist_canary_test.sh.
+# shellcheck disable=SC2034  ## consumed by the sourced canary_gateway_pcap (dynamic scope)
+gw_ext_ip4='10.0.2.15'
+# shellcheck disable=SC2034
+gw_ext_ip6=''
 
 ## total + denylist-hits; liveness defaults tor=20/pc=1; relay set = the pinned + reserved guards
 ## (all real relays), and a clean dst line to a pinned guard so the consensus set-diff passes.
