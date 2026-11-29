@@ -1,0 +1,121 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## style-ok: R-003  -- 3-space indent to match the ci/ siblings.
+
+## Regression test for ci/dm-apt-install-best-effort.sh.
+##
+## WHY: `apt-get install` is atomic -- one unlocatable package aborts the whole batch, so a
+## dm-consumer union that names a package absent from the host's suites would install
+## NOTHING, silently defeating provisioning. The helper must install the AVAILABLE subset
+## and skip + REPORT the rest. Canary: an unavailable package must NOT reach `apt-get
+## install`, and the available ones MUST.
+##
+## No root, no network: apt-cache / apt-get are PATH-stubbed.
+
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+[ -v TMP ] || TMP=/tmp
+
+script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
+
+repo="${DIST_AI_REPO:-}"
+if [ -z "${repo}" ]; then
+   candidate="${script_dir}/../../.."
+   if [ -f "${candidate}/ci/dm-apt-install-best-effort.sh" ] && [ -d "${candidate}/debian" ]; then
+      repo="$(cd -- "${candidate}" && pwd)"
+   fi
+fi
+
+if [ -z "${repo}" ] || [ ! -f "${repo}/ci/dm-apt-install-best-effort.sh" ]; then
+   printf '%s\n' 'FATAL: dm-apt-install-best-effort-test: no dist-ai source tree (set DIST_AI_REPO).' >&2
+   exit 1
+fi
+
+helper="${repo}/ci/dm-apt-install-best-effort.sh"
+
+work_dir="$(mktemp --directory -- "${TMP}/dm-apt-install-best-effort-test.XXXXXX")"
+
+## Reached only via the EXIT trap; shellcheck cannot see that path (SC2317).
+# shellcheck disable=SC2317
+cleanup_work_dir() {
+   safe-rm --recursive --force -- "${work_dir}" || true
+   return 0
+}
+trap cleanup_work_dir EXIT
+
+failures=0
+fail() {
+   printf '%s\n' "FAIL: $1" >&2
+   failures=$(( failures + 1 ))
+}
+
+stub_bin="${work_dir}/bin"
+mkdir -p -- "${stub_bin}"
+install_log="${work_dir}/aptget-install.log"
+
+## apt-cache stub: exit 0 only for packages in ${AVAIL}; the last arg is the package.
+cat >"${stub_bin}/apt-cache" <<'STUB'
+#!/bin/bash
+pkg="${!#}"
+case " ${AVAIL} " in
+   *" ${pkg} "*) exit 0 ;;
+   *)            exit 1 ;;
+esac
+STUB
+
+## apt-get-noninteractive stub: 'update' is a no-op; 'install' records its full argv.
+cat >"${stub_bin}/apt-get-noninteractive" <<STUB
+#!/bin/bash
+if [ "\$1" = "install" ]; then
+   printf '%s\n' "\$@" >>"${install_log}"
+fi
+exit 0
+STUB
+
+chmod +x "${stub_bin}/apt-cache" "${stub_bin}/apt-get-noninteractive"
+
+## good1, good2 available; badpkg not. Run the helper.
+printf '%s' '' >"${install_log}"
+helper_rc=0
+AVAIL='good1 good2' PATH="${stub_bin}:${PATH}" \
+   bash -- "${helper}" good1 badpkg good2 >"${work_dir}/out.log" 2>&1 || helper_rc=$?
+
+if [ "${helper_rc}" -ne 0 ]; then
+   fail "helper exited '${helper_rc}' (expected 0)"
+fi
+
+## ---- available packages reached apt-get install ---------------------------
+if ! grep --quiet --line-regexp -- 'good1' "${install_log}" 2>/dev/null \
+   && ! grep --quiet -- ' good1' "${install_log}" 2>/dev/null; then
+   fail "available package good1 did not reach apt-get install"
+fi
+if ! grep --quiet -- 'good2' "${install_log}" 2>/dev/null; then
+   fail "available package good2 did not reach apt-get install"
+fi
+
+## ---- CANARY: the unavailable package must NOT reach apt-get install --------
+if grep --quiet -- 'badpkg' "${install_log}" 2>/dev/null; then
+   fail "unavailable package badpkg reached apt-get install (atomic-abort bug not fixed)"
+fi
+
+## ---- the skip is reported by name -----------------------------------------
+if ! grep --quiet -- 'badpkg' "${work_dir}/out.log"; then
+   fail "skipped package badpkg was not reported"
+fi
+
+if [ "${failures}" -ne 0 ]; then
+   printf '%s\n' "dm-apt-install-best-effort-test: ${failures} failure(s)" >&2
+   exit 1
+fi
+printf '%s\n' 'dm-apt-install-best-effort-test: all assertions passed'
