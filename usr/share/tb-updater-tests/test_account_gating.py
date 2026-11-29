@@ -46,7 +46,8 @@ except SystemExit as exc:
     pytest.skip("update-torbrowser not available", allow_module_level=True)
 
 REQUIRE = (
-    'for __f in root_check sysmaint_check tb_exit_function; do\n'
+    'for __f in root_check sysmaint_check qubes_template_check '
+    'tb_exit_function; do\n'
     '   declare -f "${__f}" >/dev/null || {\n'
     '      printf "%s not defined\\n" "${__f}" >&2\n'
     f'      exit {T.DRIVE_UNUSABLE}\n'
@@ -161,6 +162,59 @@ def test_root_check_as_root_without_postinst_refused(tmp_path):
                       {"TEST_UID": "0", "__marker_path": marker},
                       setup_extra=ROOT_SETUP)
     assert code == "2", f"root without --postinst not refused (rc {proc.returncode})"
+
+
+# --- qubes_template_check: TemplateVM marker + account seamed --------------
+
+## who_ami from env; pkg_installed / whoami stubbed from env so the TemplateVM
+## branches are reachable headlessly. SCRIPTNAME is referenced in the refuse
+## message and must expand under nounset. The real /run/qubes marker path is
+## overridden via QUBES_TEMPLATE_MARKER (the ${VAR:-/hardcoded} seam).
+QUBES_SETUP = (
+    'who_ami="${TEST_WHO_AMI}"\n'
+    "SCRIPTNAME='update-torbrowser'\n"
+    'pkg_installed() { [ "${TEST_SYSMAINT_SPLIT}" = "yes" ]; }\n'
+    'whoami() { printf \'%s\\n\' "${TEST_WHOAMI}"; }\n'
+)
+
+
+def _qubes(tmp_path, *, who, in_template, sysmaint_split="no", whoami="user"):
+    marker = tmp_path / "exit"
+    ## An EXISTING marker file means "in a TemplateVM"; a path that does not
+    ## exist means "not in a TemplateVM" (the real gate tests -f on it).
+    template_marker = tmp_path / "this-is-templatevm"
+    if in_template:
+        template_marker.write_text("", encoding="utf-8")
+    return _run("qubes_template_check",
+                {"TEST_WHO_AMI": who,
+                 "TEST_SYSMAINT_SPLIT": sysmaint_split,
+                 "TEST_WHOAMI": whoami,
+                 "QUBES_TEMPLATE_MARKER": str(template_marker),
+                 "__marker_path": marker},
+                setup_extra=QUBES_SETUP)
+
+
+def test_qubes_not_in_template_proceeds(tmp_path):
+    ## No TemplateVM marker -> the gate is a no-op and returns cleanly.
+    proc, code = _qubes(tmp_path, who="user", in_template=False)
+    assert proc.returncode == 0, proc.stderr
+    assert code is None, "non-TemplateVM run was wrongly refused"
+
+
+def test_qubes_template_as_tb_updater_proceeds(tmp_path):
+    ## In a TemplateVM already as the drop target 'tb-updater' -> allowed.
+    proc, code = _qubes(tmp_path, who="tb-updater", in_template=True)
+    assert proc.returncode == 0, proc.stderr
+    assert code is None, "tb-updater in a TemplateVM was wrongly refused"
+
+
+def test_qubes_template_sysmaint_split_non_sysmaint_refused(tmp_path):
+    ## In a TemplateVM with user-sysmaint-split installed, a non-'sysmaint'
+    ## account must be refused (exit 2) -- never silently drop to the sudo path.
+    proc, code = _qubes(tmp_path, who="user", in_template=True,
+                        sysmaint_split="yes", whoami="user")
+    assert code == "2", \
+        f"sysmaint-split non-sysmaint not refused (rc {proc.returncode})"
 
 
 if __name__ == "__main__":
