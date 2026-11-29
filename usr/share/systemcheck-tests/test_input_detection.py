@@ -59,7 +59,7 @@ class TestInputDetectionConsumerGate(SystemcheckTestBase):
             f'GUI={shlex.quote(gui)}',
             'input_detection </dev/null',
             'printf "CLI=%s\\nGUI=%s\\nINPUT_AUTO=%s\\n" '
-            '"${CLI}" "${GUI}" "${input_auto}"',
+            + '"${CLI}" "${GUI}" "${input_auto}"',
         ])
         proc = subprocess.run(['bash', '-c', script], capture_output=True,
                               text=True, stdin=subprocess.DEVNULL, timeout=30)
