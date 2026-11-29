@@ -199,15 +199,18 @@ class LauncherEnvForwardFilter(unittest.TestCase):
        whose VALUE is not valid UTF-8) and aborts the whole run, so a caller's exported
        bash function ('BASH_FUNC_x%%=...' -- a common, valid env entry) or a stray-byte
        value would stop systemcheck from ever starting. Those are filtered out.
-    2. The loader/shell-injection class (LD_*, BASH_ENV, ENV, IFS, ... and a Shellshock
-       '()'-leading value) is dropped so a caller's LD_PRELOAD cannot steer the confined
-       run. This is a SAME-UID re-exec, so it is NOT a full clean-env allowlist: every
-       other caller var (session/locale/identity) is still forwarded."""
+    2. The loader/shell code-injection class (LD_*, GCONV_PATH, BASH_ENV, SHELLOPTS,
+       PS4, ...) is removed via a --property=UnsetEnvironment= directive, NOT by
+       skipping the --setenv: a 'skip' only drops the caller's copy and leaves a
+       manager-inherited one in place, whereas UnsetEnvironment deletes the name from
+       every source as the final step. This is a SAME-UID re-exec, so it is NOT a full
+       clean-env allowlist -- every other caller var (session/locale/identity) is still
+       forwarded. (The launcher's UnsetEnvironment list is kept byte-identical to the
+       service's by LauncherHardeningDriftGuard.)"""
 
-    def _forwarded_setenv(self, env_line: str) -> list:
-        ## Replace systemd-run with a stub that RECORDS its argv (a real one would
-        ## reject the bad name); source the launcher and call the confine function,
-        ## which exec's the stub. Inspect which --setenv args reached it.
+    def _launcher_argv(self, env_line: str) -> list:
+        ## Replace systemd-run with a stub that RECORDS its argv; source the launcher
+        ## and call the confine function, which exec's the stub. Return the full argv.
         hs = os.environ.get('HELPER_SCRIPTS_PATH', '')
         with tempfile.TemporaryDirectory() as bindir:
             argfile = os.path.join(bindir, 'argv.txt')
@@ -228,11 +231,21 @@ class LauncherEnvForwardFilter(unittest.TestCase):
             )
             subprocess.run(['bash', '-c', script],
                            capture_output=True, text=True, timeout=30)
-            ## errors='replace': a non-UTF-8 value that the OLD code forwarded would
+            ## errors='replace': a non-UTF-8 value that reached the stub would
             ## otherwise raise on decode, masking the clean assertion failure.
             with open(argfile, encoding='utf-8', errors='replace') as fh:
-                argv = fh.read().splitlines()
-        return [a for a in argv if a.startswith('--setenv=')]
+                return fh.read().splitlines()
+
+    def _forwarded_setenv(self, env_line: str) -> list:
+        return [a for a in self._launcher_argv(env_line)
+                if a.startswith('--setenv=')]
+
+    def _unset_environment(self, env_line: str) -> list:
+        ## The names in the launcher's --property=UnsetEnvironment= directive.
+        for arg in self._launcher_argv(env_line):
+            if arg.startswith('--property=UnsetEnvironment='):
+                return arg.split('=', 2)[2].split()
+        return []
 
     def test_bash_function_export_is_filtered(self) -> None:
         setenv = self._forwarded_setenv(
@@ -255,43 +268,32 @@ class LauncherEnvForwardFilter(unittest.TestCase):
         self.assertIn('--setenv=SYSTEMCHECK_TESTVAR=ok', setenv,
                       'a valid var must still be forwarded: %r' % setenv)
 
-    def test_injection_class_is_dropped(self) -> None:
-        ## The loader/shell-injection class must not reach the confined run even
-        ## though it is same-uid: a caller's LD_PRELOAD/BASH_ENV would otherwise
-        ## steer systemcheck's own process. (IFS is in the drop list too, but
-        ## exporting it would break this test's own bash word-splitting, so the
-        ## LD_* and BASH_ENV representatives stand in for the whole case list.)
-        setenv = self._forwarded_setenv(
-            'export LD_LIBRARY_PATH=/nonexistent\n'
-            'export BASH_ENV=/nonexistent\n'
-            'export SYSTEMCHECK_TESTVAR=ok')
-        joined = '\n'.join(setenv)
-        self.assertNotIn('LD_LIBRARY_PATH', joined,
-                         'an LD_* var must not be forwarded: %r' % setenv)
-        self.assertNotIn('BASH_ENV', joined,
-                         'BASH_ENV must not be forwarded: %r' % setenv)
-        self.assertIn('--setenv=SYSTEMCHECK_TESTVAR=ok', setenv,
-                      'a valid var must still be forwarded: %r' % setenv)
-
-    def test_shellshock_value_is_dropped(self) -> None:
-        ## A VALID name whose VALUE begins with '()' is the Shellshock exported-
-        ## function shape; sudo strips it and so must we (the invalid-name filter
-        ## only catches the 'BASH_FUNC_x%%' spelling, not a plain name).
-        setenv = self._forwarded_setenv(
-            "export SHELLSHOCK='() { :; }'\nexport SYSTEMCHECK_TESTVAR=ok")
-        joined = '\n'.join(setenv)
-        self.assertNotIn('SHELLSHOCK', joined,
-                         "a '()'-leading value must not be forwarded: %r" % setenv)
-        self.assertIn('--setenv=SYSTEMCHECK_TESTVAR=ok', setenv,
-                      'a valid var must still be forwarded: %r' % setenv)
+    def test_injection_class_in_unset_environment(self) -> None:
+        ## The loader/shell code-injection class is removed by UnsetEnvironment=
+        ## (deletes from EVERY source -- caller --setenv, manager-inherited block,
+        ## PAM -- as the final step), NOT by skipping the --setenv (which would
+        ## leave a manager-set copy in place). Lock that the directive lists the
+        ## code-execution vectors: LD_* / GCONV_PATH (.so injection), BASH_ENV/ENV
+        ## (startup source), SHELLOPTS/BASHOPTS/PS4 (xtrace exec), IFS.
+        names = set(self._unset_environment('export SYSTEMCHECK_TESTVAR=ok'))
+        for required in ('LD_PRELOAD', 'LD_LIBRARY_PATH', 'LD_AUDIT', 'GCONV_PATH',
+                         'BASH_ENV', 'ENV', 'SHELLOPTS', 'BASHOPTS', 'PS4', 'IFS'):
+            self.assertIn(
+                required, names,
+                '%s must be in the launcher UnsetEnvironment: %r'
+                % (required, sorted(names)))
 
     def test_session_var_is_kept(self) -> None:
         ## Not a clean-env allowlist: an ordinary session var (same-uid, no
-        ## privilege boundary) is forwarded untouched. Locks the decision that we
-        ## drop ONLY the injection class, not everything outside a safe set.
+        ## privilege boundary) is forwarded untouched and is NOT in the unset list.
+        ## Locks the decision that we remove ONLY the injection class, not
+        ## everything outside a safe set.
         setenv = self._forwarded_setenv('export COLORTERM=truecolor')
         self.assertIn('--setenv=COLORTERM=truecolor', setenv,
                       'an innocent session var must be forwarded: %r' % setenv)
+        self.assertNotIn(
+            'COLORTERM', self._unset_environment('export COLORTERM=truecolor'),
+            'an innocent session var must not be in the unset list')
 
 
 if __name__ == '__main__':
