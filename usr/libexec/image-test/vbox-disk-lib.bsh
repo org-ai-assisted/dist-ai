@@ -135,6 +135,19 @@ settle_partitions() {
 ## reference (threaded to the self-containment probe). Empty -> every backing refused.
 nbd_connect() {
    local dev="$1" disk="$2" format="$3" mode="${4:-rw}" allowed_backing="${5:-}"
+   ## Canonicalize the disk path ONCE, here, and use the SAME canonical path for BOTH the
+   ## self-containment probe and the qemu-nbd open below. This is the single point where check and
+   ## open are bound to the identical string, so their backing/extent resolution cannot diverge:
+   ##   * a SYMLINK disk is resolved up front, so qemu-nbd opens the real image and the probe vets
+   ##     that same image (no "decoy base beside the symlink" the probe never saw);
+   ##   * `..` is resolved through the kernel (not lexically), so a `a/symlink/../x` path cannot
+   ##     mean one file to a lexical transform and another to the kernel open;
+   ##   * a RELATIVE disk is absolutized against the one cwd shared by probe and open.
+   ## The probe therefore gets an absolute, symlink-free, `..`-free path and models exactly what
+   ## qemu-nbd opens. (This narrows, but does not close, the documented disk-path SWAP TOCTOU
+   ## below -- a swap AFTER this realpath is still the accepted residual.)
+   disk="$(realpath -- "${disk}")" \
+      || die "refusing disk '${2}': path does not resolve"
    ## Defense in depth for EVERY caller AND every format: pinning the format is not enough for a
    ## MULTI-FILE format. A crafted VMDK FLAT/SPARSE extent or a qcow2 backing file ('RW ... FLAT
    ## "/etc/shadow"') points qemu-nbd's ROOT-level open at an arbitrary HOST path -> root

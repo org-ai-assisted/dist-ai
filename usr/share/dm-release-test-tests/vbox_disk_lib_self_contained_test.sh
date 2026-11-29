@@ -227,36 +227,56 @@ true > "${nbd_log}"
 nbd_connect /dev/nbd-fake "${relback_overlay}" qcow2 rw "${relback_base}" >/dev/null 2>&1 || true
 check 'relative-backing overlay pinned to its base reaches qemu-nbd' "$([ -s "${nbd_log}" ] && printf '%s' yes || printf '%s' no)" 'yes'
 
-## 4h. SYMLINK divergence: the probe must analyze the disk PATH AS GIVEN (the path qemu-nbd opens),
-## never its realpath. qemu resolves a relative backing against the GIVEN path's directory, so a
-## symlinked overlay resolves its relative `-b base.qcow2` beside the SYMLINK -- a DECOY base there,
-## not the pinned real base. A probe that realpath'd the disk first would validate the real base
-## while qemu-nbd opens the decoy (a pinned-base bypass). Pinning the REAL base must still REFUSE,
-## because qemu-nbd would open the decoy. Fails on a probe that infos realpath(disk).
+## 4h. SYMLINK canonicalization: nbd_connect realpaths the disk ONCE and uses the SAME canonical
+## path for the probe AND the qemu-nbd open, so a symlinked overlay is resolved to its real target
+## before either. qemu-nbd then opens the real overlay (whose relative `-b base.qcow2` resolves to
+## the REAL base), the probe vets that same real chain, and pinning the real base is ACCEPTED -- a
+## "decoy base beside the symlink" can never be opened, because the symlink never reaches qemu-nbd
+## unresolved. The open is driven with the REALPATH, not the symlink string. Fails on code that
+## did not canonicalize (which refused the legit real-base pin because the probe saw the decoy).
 mkdir -p -- "${work}/sreal" "${work}/slink"
 qemu-img create -f qcow2 "${work}/sreal/base.qcow2" 1M >/dev/null
 ( cd "${work}/sreal" && qemu-img create -f qcow2 -F qcow2 -b base.qcow2 overlay.qcow2 >/dev/null )
-qemu-img create -f qcow2 "${work}/slink/base.qcow2" 1M >/dev/null   ## decoy beside the symlink
+qemu-img create -f qcow2 "${work}/slink/base.qcow2" 1M >/dev/null   ## decoy beside the symlink (never opened)
 ln --symbolic -- "${work}/sreal/overlay.qcow2" "${work}/slink/link.qcow2"
-rc=0; "${self_contained}" "${work}/slink/link.qcow2" qcow2 "${work}/sreal/base.qcow2" >/dev/null 2>&1 || rc=$?
-check 'real probe REFUSES a symlinked overlay whose relative backing resolves to a decoy beside the link' \
-   "$([ "${rc}" -ne 0 ] && printf '%s' yes || printf '%s' no)" 'yes'
+true > "${nbd_log}"
+( nbd_connect /dev/nbd-fake "${work}/slink/link.qcow2" qcow2 rw "${work}/sreal/base.qcow2" ) >/dev/null 2>&1 || true
+check 'symlinked overlay pinned to its REAL base reaches qemu-nbd' \
+   "$([ -s "${nbd_log}" ] && printf '%s' yes || printf '%s' no)" 'yes'
+check 'qemu-nbd opened the realpath, not the symlink string' \
+   "$(grep --quiet --fixed-strings -- "${work}/sreal/overlay.qcow2" "${nbd_log}" && ! grep --quiet --fixed-strings -- 'slink/link.qcow2' "${nbd_log}" && printf '%s' yes || printf '%s' no)" 'yes'
+
+## 4i. `..`-THROUGH-A-SYMLINK bypass: nbd_connect's single up-front realpath resolves `..` through
+## the KERNEL, so a path like `a/link/../evil.vmdk` (link = a directory symlink) is bound to the
+## SAME file for the probe and qemu-nbd. A lexical transform (abspath) would collapse `a/link/..`
+## -> `a` and probe a DECOY extent beside the link (symlinked to the allowed disk), while qemu-nbd,
+## opening the raw string, follows the symlink and opens a DIFFERENT, off-disk host extent as root.
+## With one realpath the probe sees exactly that off-disk extent -> REFUSED, qemu-nbd never reached.
+## Fails on the pre-change code (abspath probe + non-canonicalizing nbd_connect), which reached qemu-nbd.
+mkdir -p -- "${work}/dd/real/child" "${work}/dd/a"
+printf '%s' secret > "${work}/dd/secret"
+ln --symbolic -- "${work}/dd/real/child" "${work}/dd/a/link"
+printf '%s\n' '# Disk DescriptorFile' 'version=1' 'CID=12345678' 'parentCID=ffffffff' \
+   'createType="monolithicFlat"' 'RW 1 FLAT "extent.raw" 0' > "${work}/dd/real/evil.vmdk"
+ln --symbolic -- "${work}/dd/real/evil.vmdk" "${work}/dd/a/evil.vmdk"
+ln --symbolic -- "${work}/dd/real/evil.vmdk" "${work}/dd/a/extent.raw"   ## lexical decoy -> the allowed disk
+ln --symbolic -- "${work}/dd/secret" "${work}/dd/real/extent.raw"        ## kernel target -> off-disk host file
 true > "${nbd_log}"
 rc=0
-( nbd_connect /dev/nbd-fake "${work}/slink/link.qcow2" qcow2 rw "${work}/sreal/base.qcow2" ) >/dev/null 2>&1 || rc=$?
-check 'symlinked-overlay decoy-backing refused' "$([ "${rc}" -ne 0 ] && printf '%s' yes || printf '%s' no)" 'yes'
-check 'qemu-nbd NOT reached for the symlink-decoy overlay' "$([ ! -s "${nbd_log}" ] && printf '%s' yes || printf '%s' no)" 'yes'
+( nbd_connect /dev/nbd-fake "${work}/dd/a/link/../evil.vmdk" vmdk rw ) >/dev/null 2>&1 || rc=$?
+check 'dotdot-through-symlink crafted extent refused' "$([ "${rc}" -ne 0 ] && printf '%s' yes || printf '%s' no)" 'yes'
+check 'qemu-nbd NOT reached for the dotdot-symlink vmdk' "$([ ! -s "${nbd_log}" ] && printf '%s' yes || printf '%s' no)" 'yes'
 
-## 4i. A RELATIVE --disk path (image-mount / vbox-disk-extract forward --disk as given, e.g.
-## `image-mount run --disk clean.qcow2`) must still validate. The probe abspath()s the disk, so a
-## relative path becomes absolute via the SAME cwd qemu-nbd resolves it against and its refs come
-## back absolute. A probe that infoed the raw relative arg would get a relative `filename` and
-## wrongly fail the isabs gate (fail-closed over-rejection). Fails on a probe that passes argv[1]
-## to qemu-img unchanged.
+## 4j. A RELATIVE --disk path (image-mount / vbox-disk-extract forward --disk as given, e.g.
+## `image-mount run --disk clean.qcow2`) is absolutized by nbd_connect's realpath before the probe,
+## so a clean relative disk reaches qemu-nbd. Canonicalizing is the caller's job, done once here;
+## the probe itself requires an absolute path (a relative one fail-closes at its isabs gate). Fails
+## on code where nbd_connect did not realpath (the probe then got a relative disk and refused it).
 qemu-img create -f qcow2 "${work}/relpath_clean.qcow2" 1M >/dev/null
-rc=0; ( cd "${work}" && "${self_contained}" relpath_clean.qcow2 qcow2 ) >/dev/null 2>&1 || rc=$?
-check 'real probe ACCEPTS a clean image given by a RELATIVE --disk path' \
-   "$([ "${rc}" -eq 0 ] && printf '%s' yes || printf '%s' no)" 'yes'
+true > "${nbd_log}"
+( cd "${work}" && nbd_connect /dev/nbd-fake relpath_clean.qcow2 qcow2 rw ) >/dev/null 2>&1 || true
+check 'relative --disk clean image reaches qemu-nbd (nbd_connect canonicalizes)' \
+   "$([ -s "${nbd_log}" ] && printf '%s' yes || printf '%s' no)" 'yes'
 
 printf '%s\n' "" "${pass} pass, ${fail} fail"
 [ "${fail}" -eq 0 ] || exit 1
