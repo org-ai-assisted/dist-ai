@@ -201,30 +201,66 @@ def _is_none(node):
     return isinstance(node, ast.Constant) and node.value is None
 
 
+def _find_spec_none_compare(expr):
+    """If EXPR is a single-op comparison of `find_spec('X')` against None, return
+    (X, is_absence): `is`/`==` None -> is_absence True; `is not`/`!=` None ->
+    False (a presence test). Either operand order. Else None."""
+    if not (isinstance(expr, ast.Compare) and len(expr.ops) == 1):
+        return None
+    op = expr.ops[0]
+    if isinstance(op, (ast.Is, ast.Eq)):
+        is_absence = True
+    elif isinstance(op, (ast.IsNot, ast.NotEq)):
+        is_absence = False
+    else:
+        return None
+    left, right = expr.left, expr.comparators[0]
+    for first, second in ((left, right), (right, left)):
+        mod = _find_spec_call_module(first)
+        if mod is not None and _is_none(second):
+            return (mod, is_absence)
+    return None
+
+
+def _collect_absence(expr, forbidden, negated, out):
+    """Append forbidden modules X for which EXPR, under NEGATED enclosing `not`s,
+    is truthy exactly when X is ABSENT. PARITY-AWARE: each `not` flips polarity,
+    evaluated over the whole boolean context, never by inspecting a nested
+    comparison in isolation (so `not find_spec(X) is None`, i.e. a PRESENCE test,
+    is not mistaken for an absence test)."""
+    if isinstance(expr, ast.UnaryOp) and isinstance(expr.op, ast.Not):
+        _collect_absence(expr.operand, forbidden, not negated, out)
+        return
+    if isinstance(expr, ast.BoolOp):
+        for value in expr.values:
+            _collect_absence(value, forbidden, negated, out)
+        return
+    compare = _find_spec_none_compare(expr)
+    if compare is not None:
+        module, is_absence = compare
+        if top_module(module) in forbidden and (is_absence != negated):
+            out.append(module)
+        return
+    ## A bare `find_spec(X)` in a boolean context is a PRESENCE test: an absence
+    ## test only under an odd number of enclosing `not`s (`not find_spec(X)`).
+    mod = _find_spec_call_module(expr)
+    if mod is not None and top_module(mod) in forbidden and negated:
+        out.append(mod)
+
+
 def _absence_find_spec_modules(expr, forbidden):
-    """Forbidden modules X whose find_spec is tested for ABSENCE *directly* in
-    EXPR: `find_spec(X) is None` / `find_spec(X) == None` (either operand order),
-    or `not find_spec(X)`. POLARITY-AWARE: a presence test (`is not None`, a bare
-    truthy `find_spec(X)`) is deliberately NOT an absence test, so a
-    skip-only-when-PRESENT (fallback-only) test is never flagged. DIRECT only: a
-    find_spec result bound to a variable first (`spec = find_spec(X); if spec is
-    None:`) is not resolved -- a documented false-NEGATIVE bound, never a false
-    positive (resolving it flow-insensitively misattributed an unrelated optional
-    skip to a reused variable's earlier binding)."""
+    """Forbidden modules X whose find_spec EXPR tests for ABSENCE (EXPR truthy
+    exactly when X is absent), parity-aware over `not`/boolean context. A presence
+    test (`is not None`, `!= None`, a bare truthy `find_spec(X)`, or a
+    `not`-cancelled absence test) is NOT an absence match, so a skip-on-PRESENT
+    fallback test is never flagged. DIRECT only: a find_spec result bound to a
+    variable first (`spec = find_spec(X); if spec is None:`) is not resolved -- a
+    documented false-NEGATIVE bound, never a false positive (resolving it
+    flow-insensitively misattributed an unrelated optional skip to a reused
+    variable's earlier binding)."""
     out: list[str] = []
-    for sub in ast.walk(expr):
-        if isinstance(sub, ast.UnaryOp) and isinstance(sub.op, ast.Not):
-            mod = _find_spec_call_module(sub.operand)
-            if mod is not None:
-                out.append(mod)
-        elif isinstance(sub, ast.Compare) and len(sub.ops) == 1 \
-                and isinstance(sub.ops[0], (ast.Is, ast.Eq)):
-            left, right = sub.left, sub.comparators[0]
-            for first, second in ((left, right), (right, left)):
-                mod = _find_spec_call_module(first)
-                if mod is not None and _is_none(second):
-                    out.append(mod)
-    return [m for m in out if top_module(m) in forbidden]
+    _collect_absence(expr, forbidden, False, out)
+    return list(dict.fromkeys(out))
 
 
 def _contains_skip(stmts):
@@ -480,6 +516,27 @@ def run_selftest():
            count("import importlib.util, pytest\n"
                  "@pytest.mark.skipif(importlib.util.find_spec('PyQt5') is not None, reason='fallback')\n"
                  "def test_x():\n    pass\n"), 0)
+    ## No FALSE POSITIVE: `not find_spec(X) is None` parses as `not (find_spec(X)
+    ## is None)` == a PRESENCE test; the enclosing `not` must flip polarity, not
+    ## be ignored while the inner `is None` is read in isolation.
+    expect('not find_spec is None (presence) + skip not flagged',
+           count("import importlib.util, pytest\n"
+                 "if not importlib.util.find_spec('PyQt5') is None:\n"
+                 "    pytest.skip('qt-present fallback')\n"), 0)
+    expect('skipif(not find_spec is None) (presence) not flagged',
+           count("import importlib.util, pytest\n"
+                 "@pytest.mark.skipif(not importlib.util.find_spec('PyQt5') is None, reason='fallback')\n"
+                 "def test_x():\n    pass\n"), 0)
+    ## Even nesting cancels: `not (not find_spec(X) is None)` == absence -> flag.
+    expect('double-negated absence test still flagged',
+           count("import importlib.util, pytest\n"
+                 "if not (not importlib.util.find_spec('PyQt5') is None):\n"
+                 "    pytest.skip('x', allow_module_level=True)\n"), 1)
+    ## != None is a presence test, like `is not None`.
+    expect('find_spec != None (presence) + skip not flagged',
+           count("import importlib.util, pytest\n"
+                 "if importlib.util.find_spec('PyQt5') != None:\n"
+                 "    pytest.skip('present')\n"), 0)
 
     expect('map drift: unmapped Depends caught',
            bool(check_map_completeness(set(PKG_IMPORTS) | {'python3-zzz'})), True)
