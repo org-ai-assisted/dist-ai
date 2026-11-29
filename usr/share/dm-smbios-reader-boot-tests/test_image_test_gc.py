@@ -235,14 +235,23 @@ def test_target_kvm_undefine_metadata_flags(env):
 
 def test_target_kvm_never_removes_shared_storage(env):
     ## SAFETY CRUX: the kvm wipe must NEVER issue a command that could delete a shared
-    ## pool base -- no `--remove-all-storage` in any virsh call, and the ONLY safe-rm
-    ## target is the eph user's private images dir (not a pool/base path).
+    ## pool base -- no `--remove-all-storage` in any virsh call, and EVERY recorded
+    ## removal targets ONLY the eph user's private images dir (not a pool/base path).
+    ## Both wipe stubs record one invocation per LINE (echo "$@"), so assert over EVERY
+    ## line, not the flattened tail: a regression that wiped a shared base BEFORE the
+    ## images dir would leave the images dir as the final token and slip past a
+    ## last-token-only check.
     _seed_virsh(env, ['eph-dom-a'])
     res = _run_target(env, '--target', 'kvm')
     assert res.returncode == 0, res.stdout + res.stderr
     assert '--remove-all-storage' not in env['virsh_marker'].read_text()
-    rm_targets = env['marker'].read_text().split()
-    assert rm_targets[-1] == _kvm_images_dir(env), rm_targets
+    images_dir = _kvm_images_dir(env)
+    removals = [ln for ln in env['marker'].read_text().splitlines() if ln.strip()]
+    ## the kvm arm issues exactly ONE removal, of the private images dir; each line's
+    ## target is its last token (`rm --recursive --force -- <images_dir>`).
+    assert removals, 'no removal was recorded'
+    for ln in removals:
+        assert ln.split()[-1] == images_dir, ('removal target is not the images dir', ln, removals)
     assert 'VirtualBox' not in env['marker'].read_text()
 
 
