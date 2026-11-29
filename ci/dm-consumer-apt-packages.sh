@@ -84,4 +84,7 @@ while IFS= read -r -d '' cfg; do
 done < <(find "${repo_root}" -type f -path '*/.github/dm-consumer.yml' -print0)
 
 ## Deduped, sorted, blank lines dropped -- a stable union the caller apt-installs.
-grep -v -- '^$' "${all_pkgs}" | sort -u
+## awk 'NF' (not grep -v '^$') so an EMPTY union exits 0, not grep's no-match 1: an empty
+## set is VALID (a repo-root with no declarations) and must not read to the caller as a
+## failure it then masks -- the caller distinguishes empty-success from extractor-failure.
+sort -u -- "${all_pkgs}" | awk 'NF'

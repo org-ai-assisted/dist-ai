@@ -125,6 +125,20 @@ if grep --quiet --line-regexp -- 'make' "${out_file}" && \
    fail "a non-dist-ai-tests section leaked into the union"
 fi
 
+## ---- empty repo-root: a VALID empty union exits 0, not grep's no-match 1 ----
+## The caller treats a non-zero exit as "extractor failed" and warns; an empty set
+## must therefore be success, or every declaration-free tree reads as a failure.
+empty_root="${work_dir}/empty"
+mkdir -p -- "${empty_root}"
+empty_rc=0
+empty_out="$(bash -- "${aggregator}" "${empty_root}" 2>/dev/null)" || empty_rc=$?
+if [ "${empty_rc}" -ne 0 ]; then
+   fail "empty repo-root must exit 0 (got '${empty_rc}')"
+fi
+if [ -n "${empty_out}" ]; then
+   fail "empty repo-root must print nothing (got '${empty_out}')"
+fi
+
 if [ "${failures}" -ne 0 ]; then
    printf '%s\n' "dm-consumer-apt-packages-test: ${failures} failure(s)" >&2
    exit 1
