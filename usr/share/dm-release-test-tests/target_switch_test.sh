@@ -18,8 +18,13 @@
 ##       coreboot selector        -> sets cb_loader_rom (loader ROM), no DASHARO/VBoxManage.
 ##       IPC hygiene              -> no-op (a foreign vbox IPC dir is LEFT untouched).
 ##   - the heavy paths blocked on a delegate are honestly WIP-gated SETUP_RC: the kvm IMPORT
-##     define (qcow2 build GAP + pool 3d) and the kicksecure/calamares lane (3e).
+##     define (qcow2 build GAP + pool 3d) and provisioning a kvm pair (BOTH origins -- the official
+##     dist-installer-cli path too, before any destructive step).
+##   - fail-closed guards (ai-review): rt_vm_firmware emits NOTHING (not BIOS) on a failed/empty
+##     dumpxml and errs toward EFI (a pflash loader is EFI); resolve_backend rejects a bogus
+##     effective target (env-default typo); a marker-miss reprovision hint carries --target kvm.
 ##   - VBox byte-identical canary: with target=virtualbox the marker still goes via VBoxManage.
+##     (the results-cell target suffix is empty for virtualbox -- publish_test.sh canaries that.)
 ## Sources the REAL script define-only (EOF guard); no VM, no root.
 
 ## style-ok: R-003 -- 3-space indent to match the existing dm-release-test-tests siblings.
@@ -82,6 +87,14 @@ target='kvm'
 resolve_backend
 assert "kvm sets target_args to (--target kvm)" \
    test "${target_args[*]}" = '--target kvm'
+
+## resolve_backend validates the EFFECTIVE target: an env-default typo (bypasses parse_args) is
+## rejected fail-closed, not silently taken as virtualbox.
+target='kvn'
+rb_rc=0
+( resolve_backend ) >/dev/null 2>&1 || rb_rc=$?
+assert "resolve_backend rejects a bogus target (env typo) with SETUP_RC" test "${rb_rc}" -eq 2
+target='virtualbox'
 
 ## virsh_session targets the per-user session; assert it carries --connect qemu:///session.
 vs_out="$(VIRSH='echo' LIBVIRT_URI='qemu:///session' virsh_session metadata dom0)"
@@ -191,13 +204,21 @@ assert "kvm teardown runs virsh destroy" \
 assert "kvm teardown runs undefine --nvram" \
    grep --quiet --fixed-strings -- 'undefine somevm --nvram' "${VIRSH_LOG}"
 
-## -- firmware query (kvm): classify a SeaBIOS template as BIOS, an OVMF/nvram domain as EFI.
+## -- firmware query (kvm): classify a SeaBIOS template as BIOS, UEFI domains as EFI.
 printf '%s\n' '<domain><os><type machine="q35">hvm</type><boot dev="hd"/></os></domain>' >| "${DUMPXML_FILE}"
 assert "kvm firmware query classifies a SeaBIOS domain as BIOS" \
    test "$(rt_vm_firmware acct somevm)" = 'BIOS'
 printf '%s\n' "<domain><os firmware='efi'><loader readonly='yes'>/usr/share/OVMF/OVMF_CODE.fd</loader></os><nvram>/x.fd</nvram></domain>" >| "${DUMPXML_FILE}"
 assert "kvm firmware query classifies an OVMF/nvram domain as EFI" \
    test "$(rt_vm_firmware acct somevm)" = 'EFI'
+## a stateless pflash OVMF domain (lowercase, no nvram) must NOT be misread as BIOS (fail-open).
+printf '%s\n' "<domain><os><loader readonly='yes' type='pflash' stateless='yes'>/opt/fw/uefi.fd</loader></os></domain>" >| "${DUMPXML_FILE}"
+assert "kvm firmware query classifies a pflash UEFI loader as EFI (err toward EFI)" \
+   test "$(rt_vm_firmware acct somevm)" = 'EFI'
+## FAIL CLOSED: an empty / failed dumpxml emits NOTHING (not BIOS), so the bios-only gate dies.
+true >| "${DUMPXML_FILE}"
+assert "kvm firmware query emits empty on a failed/empty dumpxml (fail closed, != BIOS)" \
+   test -z "$(rt_vm_firmware acct somevm)"
 
 ## -- coreboot selector (kvm): forwards --coreboot-rom, sets NO cb_env, and (unlike the VBox arm)
 ##    does NOT die for a missing patched VBoxManage -- the <loader> injection lands at import define.
@@ -232,6 +253,31 @@ for bad in '/a,b.qcow2' '/a\b.qcow2' "/a'b.qcow2"; do
    assert "kvm import injection message names virt-xml for '${bad}'" \
       grep --quiet --fixed-strings -- 'virt-xml cannot carry' <<< "${g_out}"
 done
+
+## -- PROVISION gate (kvm): both origins fail fast BEFORE any destructive step. Covers the official
+##    dist-installer-cli path (not just the built rt_import_one_ova), the gap a kvm --provision hit.
+target='kvm'
+desktop='cli'
+p_rc=0; p_out=''
+p_out="$( rt_provision_pair acct 1.0 2>&1 )" || p_rc=$?
+assert "kvm provision is WIP-gated before any destructive op (SETUP_RC)" test "${p_rc}" -eq 2
+assert "kvm provision gate says 'under construction'" \
+   grep --quiet --fixed-strings -- 'under construction' <<< "${p_out}"
+
+## -- REPROVISION HINT (kvm): a marker-miss recovery hint carries --target kvm, so a pasted hint
+##    hits the kvm provision gate, never the destructive VBox importer.
+target='kvm'
+rt_origin='official'
+interface='cli'
+lane='leak'
+export DM_RELEASE_TEST_LOCK_DIR="${stub_dir}/lock"
+install -d -- "${DM_RELEASE_TEST_LOCK_DIR}"
+true >| "${META_RESPONSE_FILE}"   ## empty metadata -> marker miss -> die with the reprovision hint
+h_rc=0; h_out=''
+h_out="$( rt_whonix_pair_require acct 17.4.1 Whonix-Gateway-CLI Whonix-Workstation-CLI 2>&1 )" || h_rc=$?
+assert "kvm marker-miss dies SETUP_RC" test "${h_rc}" -eq 2
+assert "kvm reprovision hint carries --target kvm" \
+   grep --quiet --fixed-strings -- '--target kvm' <<< "${h_out}"
 
 ## -- VBox byte-identical canary: target=virtualbox still pins the marker via VBoxManage, never virsh.
 target='virtualbox'

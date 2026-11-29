@@ -338,8 +338,21 @@ virsh_session() {
 ## surface (import/marker/teardown/firmware/coreboot) branches on ${target} directly.
 resolve_backend() {
    target_args=()
-   [ "${target}" = kvm ] || return 0
-   target_args=( --target kvm )
+   ## Validate the EFFECTIVE target, not just the CLI flag: parse_args checks --target, but the
+   ## DM_RELEASE_TEST_TARGET env default bypasses it, and resolve_backend treats anything != kvm as
+   ## virtualbox -- so a typo (DM_RELEASE_TEST_TARGET=kvn) would silently take the VBox path. Reject
+   ## it fail-closed here, the single chokepoint both entry routes pass through.
+   case "${target}" in
+      virtualbox)
+         return 0
+         ;;
+      kvm)
+         target_args=( --target kvm )
+         ;;
+      *)
+         die "${SETUP_RC}" "--target must be virtualbox|kvm, got '${target}' (DM_RELEASE_TEST_TARGET?)"
+         ;;
+   esac
 }
 
 ## ---------------------------------------------------------------------------
@@ -1061,6 +1074,16 @@ rt_provision_pair() {
    version="$2"
    gw="Whonix-Gateway-${desktop}"
    ws="Whonix-Workstation-${desktop}"
+   ## KVM provisioning is staged WIP and gated HERE, before ANY destructive step -- covering BOTH
+   ## origins: the built path (rt_import_one_ova) AND the official path (dist-installer-cli, a
+   ## VirtualBox-only importer run with --destroy-existing-guest). Without this gate a
+   ## `--source official --target kvm --provision` would tear down + reimport the golden VBox pair,
+   ## skip the firmware apply, then fail at the virsh marker (no libvirt domain exists) -- a
+   ## destructive no-op that also breaks the concurrent VBox workflow. Fail fast: a kvm pair needs
+   ## the qcow2-emitting build + libvirt pool (3d); OVA->libvirt is not native.
+   if [ "${target}" = kvm ]; then
+      die "${SETUP_RC}" "under construction: provisioning a kvm pair (import define) needs the qcow2-emitting build + libvirt pool (3d); neither the built nor the official (dist-installer-cli, VBox-only) import has a kvm arm yet"
+   fi
    rt_lock_account "${account}"
    rt_create_clean_account "${account}"
    if [ "${rt_origin}" = 'built' ]; then
@@ -1459,6 +1482,12 @@ rt_publish_result() {
    local lane_sfx=""
    [ -n "${rt_lane_key:-}" ] && lane_sfx="-${rt_lane_key}"
    rt_lane_key=""
+   ## KVM and VirtualBox are DISTINCT subjects: without a target component a kvm run publishes into
+   ## -- and repoints `latest` of -- the SAME cell as the VBox run, hiding the VBox verdict (and a
+   ## real kvm pass would later overwrite a vbox pass). Fold the hypervisor in as its own component.
+   ## Empty for virtualbox keeps every existing VBox cell byte-identical; kvm gets its own cell.
+   local target_sfx=""
+   [ "${target}" = kvm ] && target_sfx="-kvm"
    ## origin=downloaded: this lane downloads + signature-verifies the OFFICIAL
    ## release image, it does not build it. lane = guest-interface[-lane][-firmware] so the
    ## site groups lxqt vs cli, inst vs leak, distinct versions, AND distinct firmware as
@@ -1466,9 +1495,9 @@ rt_publish_result() {
    ## and report the lane's real result on the console line (the results plane simply
    ## has no entry for this run -- NO-DATA on the site, never a faked verdict).
    outdir="$(image_test_results_publish "${RESULTS_ROOT}" \
-      "${guest_name}-${interface}${lane_sfx}${lane_fw}-${version//./-}" "${account}" "${mode}" \
+      "${guest_name}-${interface}${lane_sfx}${lane_fw}${target_sfx}-${version//./-}" "${account}" "${mode}" \
       "${rc}" "${shot}" \
-      --lane "${guest_name}-${interface}${lane_sfx}${lane_fw}" --version "${version}" \
+      --lane "${guest_name}-${interface}${lane_sfx}${lane_fw}${target_sfx}" --version "${version}" \
       --builder dm-release-test --origin "${rt_origin}" \
       "${pub_expect[@]}" "${pub_stderr[@]}" "${pub_stdout[@]}" "${pub_sha[@]}" "${pub_fw[@]}" "${pub_local_repo[@]}")" \
       || { log warn "results publish failed for ${guest_name} ${interface} ${version} (verdict ${verdict} preserved)"; outdir='(publish-failed)'; }
@@ -1699,11 +1728,16 @@ rt_whonix_pair_require() {
    gw_ver="$(rt_pair_version "${account}" "${gw}")" || gw_ver=""
    ws_ver="$(rt_pair_version "${account}" "${ws}")" || ws_ver=""
    ## --source is mandatory, so the recovery command must carry it (and, for a built pair, the
-   ## --ova pair); a source-less hint would fail immediately when pasted.
+   ## --ova pair); a source-less hint would fail immediately when pasted. Carry --target too under
+   ## kvm: a pasted hint WITHOUT it would select the default VBox backend and could destroy the
+   ## VBox pair (the official path's dist-installer-cli uses --destroy-existing-guest); with it, the
+   ## hint lands on the kvm provision gate (honest "under construction"), never the VBox importer.
+   local target_hint=""
+   [ "${target}" = kvm ] && target_hint=" --target kvm"
    if [ "${rt_origin}" = 'built' ]; then
-      reprovision="${me} whonix ${interface} --lane ${lane} --source built --ova-gw <gw.ova> --ova-ws <ws.ova> --version ${version} --provision"
+      reprovision="${me} whonix ${interface} --lane ${lane}${target_hint} --source built --ova-gw <gw.ova> --ova-ws <ws.ova> --version ${version} --provision"
    else
-      reprovision="${me} whonix ${interface} --lane ${lane} --source official --version ${version} --provision"
+      reprovision="${me} whonix ${interface} --lane ${lane}${target_hint} --source official --version ${version} --provision"
    fi
    rt_pair_version_ok "${version}" "${gw_ver}" "${ws_ver}" \
       || die "${SETUP_RC}" "whonix pair version mismatch: requested '${version}', GW marked '${gw_ver}', WS marked '${ws_ver}' -- re-provision with '${reprovision}' or pass the matching --version"
@@ -1724,13 +1758,24 @@ rt_whonix_pair_require() {
 ## <nvram> varstore; a SeaBIOS guest (the Whonix/KS templates) has none -> BIOS. Emits the same
 ## BIOS/EFI tokens both backends compare against. $1=account $2=vm.
 rt_vm_firmware() {
-   local account vm xml
+   local account vm xml low
    account="$1"
    vm="$2"
    if [ "${target}" = kvm ]; then
-      xml="$(sudo -u "${account}" -- "${VIRSH}" --connect "${LIBVIRT_URI}" dumpxml "${vm}" 2>/dev/null)" || true
-      case "${xml}" in
-         *"firmware='efi'"* | *'firmware="efi"'* | *'<loader'*'OVMF'* | *'<loader'*'edk2'* | *'<nvram'*)
+      xml="$(sudo -u "${account}" -- "${VIRSH}" --connect "${LIBVIRT_URI}" dumpxml "${vm}" 2>/dev/null)" || xml=""
+      ## Fail CLOSED on a failed / empty dumpxml: emit NOTHING, exactly as the VBox arm prints
+      ## nothing on a failed showvminfo. Empty is not 'BIOS', so rt_whonix_pair_require's
+      ## `= BIOS` check fails and it dies SETUP_RC rather than attributing BIOS to an unreadable
+      ## domain (an empty-> BIOS default would FAIL OPEN: publish an EFI/unknown pair as a bios cell).
+      [ -n "${xml}" ] || return 0
+      ## Classify ERR TOWARD EFI: a false EFI only over-rejects (fail closed); a false BIOS would
+      ## publish an EFI pair as a bios cell (fail OPEN). Match libvirt's UEFI markers
+      ## case-insensitively -- firmware=efi, an <nvram> varstore, or a pflash / OVMF / edk2 / .fd
+      ## <loader> -- vs a SeaBIOS or coreboot direct-ROM <loader type='rom'>, which carries none.
+      ## Substring breadth is deliberate: over-matching an odd BIOS domain only over-rejects.
+      low="${xml,,}"
+      case "${low}" in
+         *"firmware='efi'"* | *'firmware="efi"'* | *'<nvram'* | *'<loader'*'pflash'* | *'<loader'*'ovmf'* | *'<loader'*'edk2'* | *'<loader'*'.fd'*)
             printf '%s\n' EFI
             ;;
          *)
@@ -2464,7 +2509,7 @@ main() {
    ## the version marker (not the account) is what distinguishes a built pair from an official one.
    if [ "${account_kind}" = 'built' ]; then
       id "${account}" >/dev/null 2>&1 \
-         || die "${SETUP_RC}" "built pair account '${account}' does not exist -- provision it: ${me} whonix ${interface} --lane inst --source built --ova-gw <gw.ova> --ova-ws <ws.ova> --version ${version} --provision"
+         || die "${SETUP_RC}" "built pair account '${account}' does not exist -- provision it: ${me} whonix ${interface} --lane inst${target_args[*]:+ ${target_args[*]}} --source built --ova-gw <gw.ova> --ova-ws <ws.ova> --version ${version} --provision"
       rt_require_account_unprivileged "${account}" built
    fi
 
