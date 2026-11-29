@@ -151,7 +151,23 @@ main() {
    local -a publish_args=()
    rc=0
    if [ "${TARGET}" = 'kvm' ]; then
+      local dm_qemu arg
+      ## Reject a query-only DM_ARGS flag: dm-smbios-reader-image-test --resolve-target
+      ## (and -h/--help) PRINT and exit 0 WITHOUT booting any image, which would publish a
+      ## PASS for a run that tested nothing (a false green).
+      for arg in "${DM_ARGS[@]}"; do
+         case "${arg}" in
+            --resolve-target|-h|--help)
+               die 2 "DM_ARGS may not contain query-only flag '${arg}' (exits 0 without testing -- would publish a false PASS)"
+               ;;
+         esac
+      done
       artifact="$(sudo -u "${TEST_USER}" -- mktemp --tmpdir "image-test-${NAME}.XXXXXX.log")"
+      ## dm-smbios-reader-qemu lives BESIDE the serial tool (same share dir), NOT on PATH in
+      ## the installed package; pass its path explicitly -- the serial tool otherwise
+      ## defaults to a PATH lookup that fails SETUP in production (mirrors the existing
+      ## dm-smbios-reader-boot-tests wrapper).
+      dm_qemu="$(dirname -- "${dm_image_test}")/dm-smbios-reader-qemu"
       ## DM_ARGS are dm-smbios-reader-image-test flags verbatim (--disk/--iso/
       ## --firmware/--session/--run/...); MODE is the publish label only (the serial
       ## tool has no run/install subcommand). --serial-log is the kvm analogue of the
@@ -161,6 +177,7 @@ main() {
       ## The step may FAIL (that is the signal we publish) -- capture rc, never let it
       ## abort the publish.
       sudo -u "${TEST_USER}" -- "${dm_image_test}" --target kvm \
+         --dm-smbios-reader-qemu "${dm_qemu}" \
          --serial-log "${artifact}" "${DM_ARGS[@]}" || rc=$?
       publish_args=( "${RESULTS_ROOT}" "${NAME}" "${TEST_USER}" "${MODE}" \
          "${rc}" "" --step-stdout-file "${artifact}" "${expect[@]}" )

@@ -15,10 +15,14 @@ unregister failure was also swallowed. The fix rc-checks the list via an assignm
 with PATH stubs (sudo dropped to a passthrough, VBoxManage/virsh/getent/id/safe-rm
 faked) and assert it aborts BEFORE the folder wipe when list or unregister fails.
 
-The kvm (`--target kvm`) backend mirrors that discipline against libvirt qemu:///session
-(rc-checked `virsh list`, strict `undefine --nvram`, abort-before-wipe) and NEVER issues
-`--remove-all-storage` -- it reclaims storage by wiping only the eph user's PRIVATE images
-dir, so a shared pool base (a persist-* account's volume) can never be in scope.
+The kvm (`--target kvm`) backend mirrors the fail-closed goal against libvirt
+qemu:///session: an rc-checked `virsh list` (a broken list aborts before any wipe),
+BEST-EFFORT `undefine` with every metadata flag (a quirky/transient domain never wedges
+the GC), a GUARANTEED images-dir wipe run AS THE EPH USER (so a planted intermediate
+symlink cannot escape to a protected target), and a post-wipe re-list so "done" never
+masks a surviving domain. It NEVER issues `--remove-all-storage` -- storage is reclaimed
+by wiping only the eph user's PRIVATE images dir, so a shared pool base (a persist-*
+account's volume) can never be in scope.
 """
 
 import os
@@ -160,31 +164,75 @@ def _kvm_images_dir(env):
     return str(env['home'] / '.local' / 'share' / 'libvirt' / 'images')
 
 
-def test_target_kvm_wipes_domains_then_images(env):
-    ## kvm happy path: list returns two defined domains -> destroy + strict undefine each,
-    ## then safe-rm the PRIVATE images dir; exit 0, prints "done". Canary that the stubs
-    ## are live: both the undefine calls AND the images-dir safe-rm must be recorded.
+## The undefine flags the kvm arm now passes (every metadata class, so a managed-save /
+## snapshot / checkpoint domain can actually be removed) plus the '--' options terminator.
+_UNDEFINE_FLAGS = '--nvram --managed-save --snapshots-metadata --checkpoints-metadata --'
+
+
+def _seed_virsh(env, domains, undefine='ok', destroy='noop'):
+    """Write a STATEFUL virsh stub so the gc's post-wipe re-list sees real state.
+
+    `list` prints the live domain set; `undefine` (and, for a transient, `destroy`)
+    removes its target domain from that set; so after the loop the re-list reflects
+    what truly survived. undefine='fail' makes undefine exit 1 WITHOUT removing (a
+    domain that refuses to undefine); destroy='remove' models a transient domain that
+    `destroy` deletes entirely (its later undefine then "fails" harmlessly).
+    """
+    state = env['bin'].parent / 'virsh-state'
+    state.write_text(''.join(d + '\n' for d in domains))
+    rm_dom = (
+        'dom="${@: -1}"\n'
+        'grep -vxF -- "$dom" "' + str(state) + '" > "' + str(state) + '.new" 2>/dev/null || true\n'
+        'mv -- "' + str(state) + '.new" "' + str(state) + '" 2>/dev/null || true\n'
+        'exit 0')
+    und = 'exit 1' if undefine == 'fail' else rm_dom
+    des = rm_dom if destroy == 'remove' else 'exit 0'
     _write_exec(env['bin'] / 'virsh',
                 'echo "$@" >> "' + str(env['virsh_marker']) + '"\n'
-                'case "$3" in list) printf "%s\\n" eph-dom-a eph-dom-b ;; esac\n')
+                'case "$3" in\n'
+                '  list) grep -v "^$" "' + str(state) + '" 2>/dev/null; exit 0 ;;\n'
+                '  destroy) ' + des + ' ;;\n'
+                '  undefine) ' + und + ' ;;\n'
+                '  *) exit 0 ;;\n'
+                'esac\n')
+    return state
+
+
+def test_target_kvm_wipes_domains_then_images(env):
+    ## kvm happy path: list returns two defined domains -> destroy + undefine each, the
+    ## undefine removing it, then safe-rm the PRIVATE images dir; the post-wipe re-list is
+    ## empty -> exit 0, prints "done". Canary that the stubs are live: both undefine calls
+    ## AND the images-dir safe-rm must be recorded.
+    _seed_virsh(env, ['eph-dom-a', 'eph-dom-b'])
     res = _run_target(env, '--target', 'kvm')
     assert res.returncode == 0, res.stdout + res.stderr
     assert 'done' in res.stdout
     calls = env['virsh_marker'].read_text()
-    assert 'undefine --nvram eph-dom-a' in calls, calls
-    assert 'undefine --nvram eph-dom-b' in calls, calls
-    assert 'destroy eph-dom-a' in calls and 'destroy eph-dom-b' in calls, calls
+    assert 'undefine ' + _UNDEFINE_FLAGS + ' eph-dom-a' in calls, calls
+    assert 'undefine ' + _UNDEFINE_FLAGS + ' eph-dom-b' in calls, calls
+    assert 'destroy -- eph-dom-a' in calls and 'destroy -- eph-dom-b' in calls, calls
     assert env['marker'].exists(), 'images-dir safe-rm did not run'
     assert _kvm_images_dir(env) in env['marker'].read_text()
+
+
+def test_target_kvm_undefine_metadata_flags(env):
+    ## REGRESSION: undefine must carry EVERY metadata flag -- a bare `undefine --nvram`
+    ## REFUSES a domain with a managed-save image, snapshot, or checkpoint metadata and
+    ## (pre-fix, when strict) wedged the GC. '--' guards a '-'-leading domain name.
+    _seed_virsh(env, ['eph-dom-a'])
+    res = _run_target(env, '--target', 'kvm')
+    assert res.returncode == 0, res.stdout + res.stderr
+    calls = env['virsh_marker'].read_text()
+    for flag in ('--nvram', '--managed-save', '--snapshots-metadata', '--checkpoints-metadata'):
+        assert flag in calls, (flag, calls)
+    assert 'undefine ' + _UNDEFINE_FLAGS + ' eph-dom-a' in calls, calls
 
 
 def test_target_kvm_never_removes_shared_storage(env):
     ## SAFETY CRUX: the kvm wipe must NEVER issue a command that could delete a shared
     ## pool base -- no `--remove-all-storage` in any virsh call, and the ONLY safe-rm
     ## target is the eph user's private images dir (not a pool/base path).
-    _write_exec(env['bin'] / 'virsh',
-                'echo "$@" >> "' + str(env['virsh_marker']) + '"\n'
-                'case "$3" in list) printf "%s\\n" eph-dom-a ;; esac\n')
+    _seed_virsh(env, ['eph-dom-a'])
     res = _run_target(env, '--target', 'kvm')
     assert res.returncode == 0, res.stdout + res.stderr
     assert '--remove-all-storage' not in env['virsh_marker'].read_text()
@@ -205,27 +253,37 @@ def test_target_kvm_list_failure_aborts_before_wipe(env):
     assert 'done' not in res.stdout
 
 
-def test_target_kvm_undefine_failure_aborts(env):
-    ## list returns a domain but undefine fails -> strict: the script aborts non-zero and
-    ## never reaches the images wipe (a swallowed undefine would strand a defined domain).
-    _write_exec(env['bin'] / 'virsh',
-                'echo "$@" >> "' + str(env['virsh_marker']) + '"\n'
-                'case "$3" in\n'
-                '  list) printf "%s\\n" eph-dom-a ;;\n'
-                '  undefine) exit 1 ;;\n'
-                'esac\n')
+def test_target_kvm_undefine_failure_still_wipes_then_fails(env):
+    ## A per-domain undefine failure is BEST-EFFORT: it must NOT abort before the images
+    ## wipe (strict undefine wedged the GC -> unbounded disk growth). The wipe still runs
+    ## (storage reclaimed) and a WARNING is emitted -- but because the domain truly
+    ## SURVIVED (undefine='fail' leaves it in the live set), the post-wipe re-list catches
+    ## it and the gc exits non-zero with no false "done".
+    _seed_virsh(env, ['eph-dom-a'], undefine='fail')
     res = _run_target(env, '--target', 'kvm')
     assert res.returncode != 0, res.stdout + res.stderr
-    assert not env['marker'].exists(), 'images wipe ran despite the undefine failure'
+    assert env['marker'].exists(), 'images wipe must still run on a best-effort undefine failure'
+    assert _kvm_images_dir(env) in env['marker'].read_text()
+    assert 'survived' in res.stderr, res.stderr
     assert 'done' not in res.stdout
+
+
+def test_target_kvm_transient_undefine_miss_tolerated(env):
+    ## A TRANSIENT domain is removed entirely by `destroy`; its subsequent undefine then
+    ## fails "not found". Best-effort tolerates that (pre-fix strict undefine ABORTED here,
+    ## the false-fatal). The domain is genuinely gone, so the re-list is empty: exit 0,
+    ## wipe ran, "done".
+    _seed_virsh(env, ['eph-transient'], undefine='fail', destroy='remove')
+    res = _run_target(env, '--target', 'kvm')
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert 'done' in res.stdout
+    assert env['marker'].exists() and _kvm_images_dir(env) in env['marker'].read_text()
 
 
 def test_target_kvm_no_domains_still_wipes_images(env):
     ## No defined domains (empty list) is NOT an error: the arm still wipes the private
     ## images dir and reports "done" -- defensive cleanup, like the vbox empty-list path.
-    _write_exec(env['bin'] / 'virsh',
-                'echo "$@" >> "' + str(env['virsh_marker']) + '"\n'
-                'case "$3" in list) true ;; esac\n')
+    _seed_virsh(env, [])
     res = _run_target(env, '--target', 'kvm')
     assert res.returncode == 0, res.stdout + res.stderr
     assert 'done' in res.stdout

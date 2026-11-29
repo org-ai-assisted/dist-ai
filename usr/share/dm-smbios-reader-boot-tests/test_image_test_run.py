@@ -99,6 +99,10 @@ def test_target_kvm_drives_serial_tool(tmp_path):
     assert '--target kvm' in call, call
     assert '--disk /img.qcow2 --firmware efi' in call, call
     assert '--serial-log ' in call, call
+    ## dm-smbios-reader-qemu is NOT on PATH in the installed package; the runner must pass
+    ## its sibling path explicitly or the serial tool dies SETUP on a failed PATH lookup.
+    assert '--dm-smbios-reader-qemu ' in call, call
+    assert 'dm-smbios-reader-qemu' in call.split('--dm-smbios-reader-qemu ', 1)[1], call
 
 
 def test_target_kvm_serial_log_before_remainder(tmp_path):
@@ -132,6 +136,19 @@ def test_target_kvm_publishes(tmp_path):
     res = _run(env)
     assert res.returncode == 0, res.stdout + res.stderr
     assert (env['results'] / 'unit').is_dir(), 'publish did not create the run subtree'
+
+
+def test_target_kvm_rejects_query_only_flag(tmp_path):
+    ## A query-only DM_ARGS flag (dm-smbios-reader-image-test --resolve-target) PRINTS and
+    ## exits 0 WITHOUT booting -> it would publish a false PASS. The runner rejects it
+    ## (exit 2) BEFORE invoking the serial tool or publishing.
+    env = _make_env(tmp_path, 'TARGET="kvm"',
+                    dm_args=['--disk', '/img.qcow2', '--resolve-target'])
+    res = _run(env)
+    assert res.returncode == 2, res.stdout + res.stderr
+    assert 'query-only' in res.stderr, res.stderr
+    assert not env['im_marker'].exists(), 'serial tool ran on a query-only DM_ARGS'
+    assert not (env['results'] / 'unit').exists(), 'a false PASS was published'
 
 
 def test_target_bogus_rejected(tmp_path):

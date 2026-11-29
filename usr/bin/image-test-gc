@@ -108,36 +108,54 @@ main() {
    ## The eph-* safety guard above applies to BOTH backends; dispatch to the backend
    ## wipe. The kvm arm wipes the eph user's per-user qemu:///session libvirt state with
    ## the SAME fail-closed discipline as the vbox arm (rc-checked list via assignment,
-   ## strict undefine, abort-before-wipe). Defensive cleanup: the serial boot lane runs
-   ## bare qemu with -snapshot and defines NO domains, but any other kvm tool an eph user
-   ## runs (an install, a share test) can leave a defined domain -- wipe whatever exists.
+   ## guaranteed storage reclaim, honest completion via a post-wipe re-list). Defensive
+   ## cleanup: the serial boot lane runs bare qemu with -snapshot and defines NO domains,
+   ## but any other kvm tool an eph user runs (an install, a share test) can leave a
+   ## defined domain -- wipe whatever exists.
    if [ "${target}" = 'kvm' ]; then
-      local doms_raw dom images_dir
-      local -a doms=()
+      local doms_raw dom images_dir leftover_raw
+      local -a doms=() leftover=()
       printf '%s\n' "${me}: wiping libvirt (${LIBVIRT_URI}) state for ${user}"
       ## Capture the domain list with an rc-checked command substitution (NOT process
       ## substitution, whose failure never reaches errexit) -- a broken `list` must abort
       ## BEFORE the images wipe, never fall through to a false "done" with domains alive.
       doms_raw="$(virsh_eph "${user}" list --all --name)"
       mapfile -t doms < <(printf '%s\n' "${doms_raw}")
-      ## destroy (power off, ignore-if-off) then STRICT undefine every defined domain.
-      ## --nvram removes the per-domain EFI varstore so undefine of an OVMF/EFI domain
-      ## does not fail "cannot delete inactive domain with nvram". NOT --remove-all-storage
-      ## (the safety crux): that could delete a SHARED pool base; storage is reclaimed by
-      ## wiping ONLY the eph user's PRIVATE images dir below. undefine MUST succeed (a
-      ## swallowed failure strands a defined domain), mirroring the vbox strict unregister.
+      ## Per domain: destroy (power off, ignore-if-off) then BEST-EFFORT undefine with ALL
+      ## metadata flags. A leading '--' ends options so a '-'-leading domain name is a
+      ## positional, never parsed as a virsh flag. --nvram/--managed-save/
+      ## --snapshots-metadata/--checkpoints-metadata remove every bit of per-domain
+      ## metadata (EFI varstore, managed-save image, snapshot + checkpoint metadata) that
+      ## would otherwise make undefine REFUSE. NOT --remove-all-storage (the safety crux):
+      ## that could delete a SHARED pool base. undefine is BEST-EFFORT, not strict: a
+      ## transient domain is already gone after destroy (undefine "not found"), and storage
+      ## reclaim is GUARANTEED by the images wipe below, not by undefine succeeding -- so a
+      ## per-domain undefine failure must never abort before the wipe (strict undefine would
+      ## WEDGE the GC on a quirky domain, the exact disk-exhaustion this prevents). A domain
+      ## that truly survives is caught by the post-wipe re-list.
       for dom in "${doms[@]}"; do
          [ -n "${dom}" ] || continue
-         virsh_eph "${user}" destroy "${dom}" 2>/dev/null || true
-         virsh_eph "${user}" undefine --nvram "${dom}"
+         virsh_eph "${user}" destroy -- "${dom}" 2>/dev/null || true
+         virsh_eph "${user}" undefine --nvram --managed-save --snapshots-metadata \
+            --checkpoints-metadata -- "${dom}" 2>/dev/null \
+            || printf '%s\n' "${me}: WARNING: undefine of '${dom}' failed (best-effort; storage still reclaimed)" >&2
       done
       ## Drop the eph user's PRIVATE session-pool images dir (the default qemu:///session
-      ## pool target; throwaway per-run overlays live here). Unconditional, mirroring the
-      ## vbox `safe-rm "${home}/VirtualBox VMs"`: the eph-* home is disposable and holds
-      ## NO shared base -- the shared/pristine base is a persist-* account's pool volume
-      ## (gc-refused), never in an eph-* user's dir.
+      ## pool target; throwaway per-run overlays live here) -- the GUARANTEED storage
+      ## reclaim. Run AS THE EPH USER, not root: the eph user owns every intermediate path
+      ## component (.local, share, libvirt), so a root `rm -rf` would FOLLOW an eph-planted
+      ## symlink there out to a protected target; as the eph user it can only ever delete
+      ## its OWN files (mirrors dm-release-test's `sudo -u <account> -- safe-rm`). The eph-*
+      ## home is disposable and holds NO shared base -- the shared/pristine base is a
+      ## persist-* account's pool volume (gc-refused), never in an eph-* user's dir.
       images_dir="${home}/.local/share/libvirt/images"
-      safe-rm --recursive --force -- "${images_dir}"
+      sudo -u "${user}" -- safe-rm --recursive --force -- "${images_dir}"
+      ## Honest completion: re-list and FAIL LOUD if any domain survived (one that would not
+      ## power off, or a name virsh could not address) -- never a false "done" over a
+      ## leftover. rc-checked assignment: a broken re-list aborts, it never reads as clean.
+      leftover_raw="$(virsh_eph "${user}" list --all --name)"
+      mapfile -t leftover < <(printf '%s\n' "${leftover_raw}" | sed '/^$/d')
+      [ "${#leftover[@]}" -eq 0 ] || die 1 "libvirt domains survived the wipe for ${user}: ${leftover[*]}"
       printf '%s\n' "${me}: done"
       return 0
    fi
