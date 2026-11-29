@@ -11,8 +11,9 @@
 ## --no-publish and --channel/--iso flow through. EVERY emitted lane carries the mandatory
 ## --source (built for a kicksecure --iso, official otherwise). vbox-image-test is stubbed
 ## (records the lane argv it is handed); no server, no network.
-## SAFE DEFAULT: a bare call PREVIEWS (no dispatch); only --run (alias --execute) executes. The
-## dispatch-asserting cases below drive it via the run() helper, which injects --run.
+## MODE IS EXPLICIT: a bare/mode-less call ERRORS (exit 64) -- never a silent exit-0 that reads as a
+## pass; --run executes, --print-lanes/--dry-run previews. The dispatch-asserting cases below drive it
+## via the run() helper, which injects --run.
 
 set -o errexit
 set -o nounset
@@ -154,24 +155,30 @@ VIT_ARGS="${args}" "${bin}" --print-lanes >/dev/null 2>&1 || pl_rc=$?
 want "${pl_rc}" 0 "--print-lanes alias exits 0"
 if [ -s "${args}" ]; then fail "--print-lanes wrongly invoked vbox-image-test"; else pass "--print-lanes did not invoke vbox-image-test"; fi
 
-# --- SAFE DEFAULT: a BARE invocation (no --run) must PREVIEW, never fire the OVH batch. Canary:
-#     the old default dispatched the 5 lanes to vbox-image-test on a bare call (the footgun). ---
-bare_out="${work}/bare.out"
+# --- MODE IS EXPLICIT: a BARE invocation (no mode) must ERROR (exit 64) -- never dispatch, and never
+#     exit 0. A silent exit-0 preview would read as a PASSING batch to a caller checking $? (false
+#     green). Canary: the old code dispatched on a bare call; an interim fix exited 0 previewing. ---
 bare_rc=0
 true > "${args}"
-VIT_ARGS="${args}" "${bin}" >"${bare_out}" 2>/dev/null || bare_rc=$?
-want "${bare_rc}" 0 "bare invocation exits 0 (preview)"
-if [ -s "${args}" ]; then fail "bare invocation wrongly invoked vbox-image-test (footgun)"; else pass "bare invocation did NOT invoke vbox-image-test"; fi
-want "$(wc --lines < "${bare_out}" | tr --delete ' ')" 5 "bare invocation printed the 5 lanes"
-# --- and --run DOES dispatch (the explicit execute path) ---
+VIT_ARGS="${args}" "${bin}" >/dev/null 2>&1 || bare_rc=$?
+want "${bare_rc}" 64 "bare invocation (no mode) is a usage error (exit 64)"
+if [ -s "${args}" ]; then fail "bare invocation wrongly invoked vbox-image-test"; else pass "bare invocation did NOT invoke vbox-image-test"; fi
+# --- args WITHOUT a mode flag also ERROR: a run attempt that forgot --run must NOT silently exit 0
+#     as if it passed (the exact false-green the explicit mode closes). ---
+nomode_rc=0
+true > "${args}"
+VIT_ARGS="${args}" "${bin}" --iso /b.iso >/dev/null 2>&1 || nomode_rc=$?
+want "${nomode_rc}" 64 "mode-less args error (exit 64), never a false green"
+if [ -s "${args}" ]; then fail "mode-less args wrongly dispatched"; else pass "mode-less args did NOT dispatch"; fi
+# --- --run DOES dispatch (explicit execute) ---
 true > "${args}"
 VIT_ARGS="${args}" "${bin}" --run >/dev/null 2>&1
 want "$(n)" 5 "--run dispatches the 5 lanes"
-# --- --run --dry-run: --dry-run wins (preview, no dispatch) so an inspect is never a surprise run ---
+# --- --run --dry-run: --dry-run wins (preview, no dispatch) so an explicit inspect is never a run ---
 rd_rc=0
 true > "${args}"
 VIT_ARGS="${args}" "${bin}" --run --dry-run >/dev/null 2>&1 || rd_rc=$?
-want "${rd_rc}" 0 "--run --dry-run exits 0"
+want "${rd_rc}" 0 "--run --dry-run exits 0 (inspect wins)"
 if [ -s "${args}" ]; then fail "--run --dry-run wrongly dispatched (dry-run must win)"; else pass "--run --dry-run previewed (dry-run wins over --run)"; fi
 
 # --- an invalid --channel is rejected (exit 64) in BOTH a normal run and --dry-run, so

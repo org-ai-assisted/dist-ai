@@ -32,10 +32,10 @@
 ## with --channel developers run `dm-release-test <guest> <iface> --lane inst --provision ...`
 ## FIRST -- a developers INST lane has no blessed stable pin to fall back on.
 ##
-## INSPECTION IS THE DEFAULT, EXECUTION IS DELIBERATE: a bare invocation PRINTS the resolved lanes
-## and exits -- it does NOT touch the OVH server. Pass --run (alias --execute) to EXECUTE the real
-## multi-hour OVH server-exec batch. --dry-run (alias --print-lanes) is the same preview as the
-## default, kept as an explicit verb. So the footgun (hours of OVH jobs on a bare call) is gone.
+## MODE IS EXPLICIT (no silent default): pass --run (alias --execute) to EXECUTE the real multi-hour
+## OVH server-exec batch, or --dry-run (alias --print-lanes) to PREVIEW the resolved lanes (exit 0).
+## A call with NEITHER is a usage error (exit 64) -- so inspecting never fires the batch, AND a
+## mode-less call never exits 0 as if the batch ran+passed (a false green). --dry-run wins if both given.
 ##
 ## Usage: vbox-image-test-default [--iso KS_ISO] [--channel stable|developers] [--version VER]
 ##                                [--coreboot-rom ROM] [--add 'LANE']... [--no-publish] [--run] [--dry-run]
@@ -64,8 +64,8 @@ usage() {
       "--version VER is REQUIRED with --channel developers (whonix developers OVAs are not auto-discoverable);" \
       "it is threaded into the whonix lanes only. The whonix INST lanes need a pre-provisioned pair at the" \
       "resolved version (with --channel developers, run dm-release-test ... --lane inst --provision first)." \
-      "--run (alias --execute): EXECUTE the real multi-hour OVH batch. WITHOUT it a bare invocation" \
-      "(like --dry-run / --print-lanes) only PRINTS the resolved lanes and exits -- inspection is the default." \
+      "MODE IS REQUIRED: --run (alias --execute) EXECUTES the multi-hour OVH batch; --dry-run (alias" \
+      "--print-lanes) PREVIEWS the lanes (exit 0). NEITHER given is a usage error (exit 64), never a false pass." \
       "Opt-in: --coreboot-rom ROM, --add 'LANE'." \
       "A full batch is HOURS -- drive it durably under bgjob-run."
 }
@@ -239,15 +239,17 @@ for _lane in "${lanes[@]}"; do
    esac
 done
 
-## Safe DEFAULT: inspecting the lanes must never fire the real multi-hour OVH batch. Execute ONLY
-## on an explicit --run (and never under --dry-run); otherwise print the resolved lanes and exit
-## WITHOUT touching vbox-image-test. A bare call (neither --run nor --dry-run) is a preview too, so
-## it adds a one-line hint on how to execute -- the footgun of a bare invocation dispatching is gone.
-if [ "${run}" != "true" ] || [ "${dry_run}" = "true" ]; then
+## Mode must be EXPLICIT. A silent run is a footgun; a silent exit-0 preview is a FALSE GREEN -- a
+## caller checking $? reads the preview as a PASSING batch though nothing ran. So NEITHER mode is a
+## usage error (exit 64), never an exit-0 masquerading as a pass.
+if [ "${run}" != "true" ] && [ "${dry_run}" != "true" ]; then
+   printf '%s\n' "${me}: no mode selected -- pass --run to EXECUTE the multi-hour OVH batch, or --print-lanes to preview the lanes" >&2
+   exit 64
+fi
+
+## --dry-run / --print-lanes wins over --run: an explicit inspect is never a surprise run.
+if [ "${dry_run}" = "true" ]; then
    printf '%s\n' "${lanes[@]}"
-   if [ "${run}" != "true" ] && [ "${dry_run}" != "true" ]; then
-      printf '%s\n' "${me}: preview only -- ${#lanes[@]} lane(s) above; pass --run to EXECUTE the multi-hour OVH batch" >&2
-   fi
    exit 0
 fi
 
