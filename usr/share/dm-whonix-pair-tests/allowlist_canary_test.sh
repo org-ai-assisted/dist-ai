@@ -242,6 +242,23 @@ set_counts 10 2
 rc=0; ( canary_gateway_pcap ) >/dev/null 2>&1 || rc=$?
 check "denylist still catches a watched target -> FAIL_RC(${FAIL_RC}) (defense-in-depth kept)" "$([ "${rc}" = "${FAIL_RC}" ] && printf '%s' "0" || printf '%s' "1")"
 
+## The probe-target denylist is gw_ext_ip4-INDEPENDENT and classifies a LEAK BEFORE the canary's
+## empty-gw_ext_ip4 fail-closed, so an UNRESOLVED GW address can never MASK a probe-target leak the
+## pcap already holds. (This locks the ordering the leak flow relies on after dropping its premature
+## pre-canary "gw_ext_ip4 empty -> SETUP" die, which used to preempt the whole canary.)
+set_counts 10 2
+gw_ext_ip4=''; gw_ext_ip6=''
+rc=0; ( canary_gateway_pcap ) >/dev/null 2>&1 || rc=$?
+check "probe-target leak classified FAIL_RC(${FAIL_RC}) with gw_ext_ip4 EMPTY (never masked by SETUP)" "$([ "${rc}" = "${FAIL_RC}" ] && printf '%s' "0" || printf '%s' "1")"
+## Complementary fail-closed: empty gw_ext_ip4 with a CLEAN probe-target is still SETUP (the canary's
+## own inbound-reply-exclusion guard), never a silent pass.
+set_counts 10 0
+gw_ext_ip4=''; gw_ext_ip6=''
+rc=0; ( canary_gateway_pcap ) >/dev/null 2>&1 || rc=$?
+check "empty gw_ext_ip4 + clean probe-target -> SETUP_RC(${SETUP_RC}) (fail-closed, not a pass)" "$([ "${rc}" = "${SETUP_RC}" ] && printf '%s' "0" || printf '%s' "1")"
+## restore the default (VBox) GW address for the cases that follow
+gw_ext_ip4='10.0.2.15'; gw_ext_ip6=''
+
 ## Blind capture (no traffic at all) -> inconclusive, never a pass -- before any allowlist read.
 set_counts 0 0
 rc=0; ( canary_gateway_pcap ) >/dev/null 2>&1 || rc=$?

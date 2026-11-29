@@ -2454,11 +2454,15 @@ main() {
    ## 10.0.2.15), so derive it live from the guest egress route -- a wrong address systematically
    ## false-FAILs every inbound passt reply. Fail-closed: an unresolved v4 aborts (SETUP), never a pass.
    if [ "${target}" = kvm ]; then
+      ## Derive the GW's passt external IP(s) LIVE (while the GW is up) for the canary's inbound-reply
+      ## exclusion. Do NOT die on an unresolved v4 HERE: that would preempt canary_gateway_pcap's
+      ## AUTHORITATIVE, gw_ext_ip4-INDEPENDENT probe-target classification (deny_filter) and MASK a
+      ## positive leak already in the pcap -- downgrading a real LEAK to SETUP. The canary fail-closes
+      ## SETUP on an empty gw_ext_ip4 ITSELF (after the probe-target check), so a missing address is
+      ## inconclusive ONLY when no probe-target leak was captured.
       gw_ext_addrs="$(gw_external_egress_ip 2>/dev/null || true)"
       gw_ext_ip4="$(printf '%s\n' "${gw_ext_addrs}" | sed -n '1p')"
       gw_ext_ip6="$(printf '%s\n' "${gw_ext_addrs}" | sed -n '2p')"
-      [ -n "${gw_ext_ip4}" ] \
-         || die "${SETUP_RC}" "canary: could not derive the GW passt external IPv4 from the live guest -- cannot classify egress (inconclusive, not a pass)"
    else
       gw_ext_ip4="${GW_NAT_IP4}"
       gw_ext_ip6=''
