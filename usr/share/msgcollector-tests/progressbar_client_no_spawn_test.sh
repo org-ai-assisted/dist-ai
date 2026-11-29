@@ -54,15 +54,15 @@ fail() {
   FAIL=$(( FAIL + 1 ))
 }
 
-XDG_RUNTIME_DIR="$(mktemp --directory)"
-export XDG_RUNTIME_DIR
+MSGCOLLECTOR_RUN_DIR_BASE="$(mktemp --directory)"
+export MSGCOLLECTOR_RUN_DIR_BASE
 
 stub_dir="$(mktemp --directory)"
 
 test_cleanup_handler() {
   ## Invoked via trap, not called directly.
   # shellcheck disable=SC2317
-  safe-rm --recursive --force -- "${XDG_RUNTIME_DIR}" "${stub_dir}"
+  safe-rm --recursive --force -- "${MSGCOLLECTOR_RUN_DIR_BASE}" "${stub_dir}"
 }
 trap test_cleanup_handler EXIT
 
@@ -70,10 +70,13 @@ trap test_cleanup_handler EXIT
 # shellcheck disable=SC1091
 source "${msgcollector_libexec}/msgcollector_shared"
 folder_init
-## msgcollector_run_dir (= ${XDG_RUNTIME_DIR}/msgcollector) is assigned by the
+## msgcollector_run_dir (= ${MSGCOLLECTOR_RUN_DIR_BASE}/<uid>) is assigned by the
 ## sourced folder_init above; bind it to a locally-assigned name for clarity.
 # shellcheck disable=SC2154
 run_dir="${msgcollector_run_dir}"
+## folder_init no longer creates the spool (the root mount helper owns that in
+## production); the harness provides it under the overridden base.
+mkdir --parents -- "${run_dir}"
 
 ## A 'yad' stub that records it was launched. Only the OLD client path (which
 ## spawned msgprogressbar -> yad) can trigger it. SC2016: the body is LITERAL;

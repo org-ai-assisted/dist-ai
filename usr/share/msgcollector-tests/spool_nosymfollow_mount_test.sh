@@ -9,32 +9,33 @@
 ## plant a symlink at a spool path; the unconfined daemon then 'cat's the victim
 ## the symlink points at (leak into the GUI/argv), or a write redirects onto a
 ## victim. The fix mounts a dedicated nosymfollow tmpfs over the spool
-## (/run/user/<uid>/msgcollector), so the kernel refuses to follow ANY symlink on
-## it (ELOOP), for every process, on read AND write.
+## (/run/msgcollector/<uid>), so the kernel refuses to follow ANY symlink on it
+## (ELOOP), for every process, on read AND write.
 ##
-## The helper itself runs as ROOT over a user-writable parent (/run/user/<uid>),
-## so a same-uid process can pre-plant a symlink AT the spool path to steer root's
-## mkdir/mount at an arbitrary target (local privilege escalation). This also
-## regression-tests that the helper REFUSES such a symlink and never touches its
-## target.
+## The helper runs as ROOT, but the spool's parent /run/msgcollector is
+## ROOT-OWNED (mode 0711): an unprivileged process cannot create or swap the
+## per-uid entry, so there is NO symlink-race / LPE to defend against -- the
+## mount is safe by construction (contrast a spool under the user-owned
+## /run/user/<uid>, which would need fd-pinning). This test asserts that
+## construction directly.
 ##
 ## Runs the REAL mount helper (usr/libexec/msgcollector/msgcollector-spool-mount)
 ## inside a rootless user+mount namespace (unshare --map-root-user --mount), so no
-## real root is needed. Asserts: (1) the helper mounts the spool with nosymfollow;
-## (2) a symlink planted in the real spool is NOT followed on read; (3) the bare
-## nosymfollow mechanism refuses a symlink read AND write, while a PLAIN tmpfs
-## DOES follow it (canary -- proves nosymfollow is what blocks, not a broken test);
-## (4) the helper rejects a non-numeric uid and no-ops on a missing runtime dir;
-## (5) LPE: a pre-planted spool symlink to a victim dir is REFUSED and the victim
-## is left untouched (mode/owner unchanged, nothing mounted on it); (6) a spool
-## symlink to an existing mountpoint is REFUSED (no findmnt-resolve bypass);
-## (7) fail-open: a mount failure leaves NO root-owned spool (folder_init must be
-## free to recreate it user-owned, else the session is locked out with EACCES);
-## (8) mechanism: the helper mounts onto /proc/self/fd of the pinned dir, so a
-## concurrent rmdir+symlink cannot redirect root's mount -- mounting via the fd of
-## a deleted inode FAILS.
-## Canaried: dropping 'nosymfollow' flips 1-2; dropping the mkdir-fail-on-exist /
-## symlink-refusal guard flips 5-6 (the helper then chmods/mounts the victim).
+## real root is needed. Asserts: (1) the bare nosymfollow mechanism refuses a
+## symlink read AND write, while a PLAIN tmpfs DOES follow it (canary -- proves
+## nosymfollow is what blocks, not a broken test); (2) the helper mounts the spool
+## with nosymfollow and a symlink planted in the real spool is NOT followed on
+## read; (3) SECURITY BY CONSTRUCTION -- /run/msgcollector is root-owned mode
+## 0711, so by the permission model no non-root process can create the per-uid
+## entry; (4) a re-run is idempotent (already-mounted -> exit 0); (5) the helper
+## FAILS LOUD and unmounts if nosymfollow is silently dropped (a plain tmpfs never
+## passes as success); (6) fail-open -- a mount failure leaves the spool as a
+## usable USER-OWNED plain dir (no nosymfollow, but not locked out); (7) --umount
+## tears the mount and dir down; (8) a non-numeric uid is rejected.
+## Canaried (verified to flip): dropping 'nosymfollow' flips 1-2; a 0777 parent
+## flips 3. The ownership half of 5-6 (dir left USER-owned, not root-owned) holds
+## positively on the real helper but is not canaryable rootless: --map-root-user
+## maps only uid 0, so "user-owned" and "root-owned" are the same uid here.
 ##
 ## Needs user+mount namespaces; where unavailable the core lane skips (the
 ## sandbox/e2e lane has them).
@@ -107,8 +108,9 @@ ipass() { printf '%s\n' "  PASS: $1"; }
 ifail() { printf '%s\n' "  FAIL: $1" >&2; fail_count=$(( fail_count + 1 )); }
 
 secret="${secret_dir}/secret"
+run_base="/run/msgcollector"
 
-## -- Mechanism + canary: nosymfollow vs a plain tmpfs --
+## -- (1) Mechanism + canary: nosymfollow vs a plain tmpfs --
 mech="$(mktemp --directory)"
 nf="${mech}/nosym"
 pf="${mech}/plain"
@@ -135,18 +137,23 @@ else
 fi
 
 ## -- The real helper end to end --
-## Private /run so the helper's /run/user/<uid> is isolated from the host.
+## Private /run so the helper's /run/msgcollector is isolated from the host.
 ## uid 0: --map-root-user maps ONLY the caller to uid 0 in this namespace, so
-## chown/mount-uid= can target only 0 here (an unmapped uid gives EINVAL). Real
-## root in production maps every uid; the helper's logic is uid-agnostic (string
-## substitution), so uid 0 exercises the same code path.
+## chown/mount-uid= can target only 0 here. Real root in production maps every
+## uid; the helper's logic is uid-agnostic (string substitution), so uid 0
+## exercises the same code path.
 mount --types tmpfs tmpfs /run
 testuid=0
-mkdir --parents -- "/run/user/${testuid}"
+spool="${run_base}/${testuid}"
 
+reset_spool() {
+  umount -- "${spool}" 2>/dev/null || true
+  rm --force -- "${spool}" 2>/dev/null || true
+  rmdir -- "${spool}" 2>/dev/null || true
+}
+
+## -- (2) helper mounts nosymfollow + refuses a same-uid spool symlink on read --
 "${helper}" "${testuid}"
-
-spool="/run/user/${testuid}/msgcollector"
 opts="$(findmnt --noheadings --output OPTIONS -- "${spool}")" || opts=""
 case ",${opts}," in
   *,nosymfollow,*)
@@ -164,83 +171,86 @@ else
   ipass "a symlink in the real spool was refused on read"
 fi
 
-## -- LPE vectors: the helper runs as root over a user-writable parent, so a
-## pre-planted spool symlink must be REFUSED, never followed. --
-reset_spool() {
-  umount -- "${spool}" 2>/dev/null || true
-  rm --force -- "${spool}" 2>/dev/null || true
-  rmdir -- "${spool}" 2>/dev/null || true
-}
+## -- (3) Security by construction: the root-owned 0711 parent makes it
+## impossible for an unprivileged process to plant the per-uid entry. --
+## Structural proof: owner 0 (root) + mode 0711 means, by the permission model,
+## no non-root process has the write bit on the parent, so none can create or
+## swap the per-uid entry. (A behavioral drop-to-nobody write is not runnable
+## here: --map-root-user maps only uid 0, so there is no second uid to attempt
+## the write as -- setpriv to an unmapped uid fails EINVAL before any write.)
+base_uid="$(stat --format='%u' -- "${run_base}")"
+base_mode="$(stat --format='%a' -- "${run_base}")"
+if [ "${base_uid}" = "0" ] && [ "${base_mode}" = "711" ]; then
+  ipass "parent ${run_base} is root-owned mode 0711 (unprivileged cannot create the per-uid entry)"
+else
+  ifail "parent ${run_base} is not root:0711 (uid '${base_uid}' mode '${base_mode}')"
+fi
 
-## Case: spool is a symlink to a victim dir -> refuse, victim untouched.
-reset_spool
-victim="$(mktemp --directory)"
-chmod 0755 -- "${victim}"
-victim_mode="$(stat --format='%a' -- "${victim}")"
-victim_uid="$(stat --format='%u' -- "${victim}")"
-ln --symbolic -- "${victim}" "${spool}"
+## -- (4) Idempotent re-run: already our nosymfollow mount -> exit 0, still mounted. --
 if "${helper}" "${testuid}" >/dev/null 2>&1; then
-  ifail "helper did NOT refuse a pre-planted spool symlink (LPE vector)"
-elif [ "$(stat --format='%a' -- "${victim}")" != "${victim_mode}" ] \
-  || [ "$(stat --format='%u' -- "${victim}")" != "${victim_uid}" ] \
-  || [ -n "$(findmnt --noheadings --output TARGET -- "${victim}" 2>/dev/null || true)" ]; then
-  ifail "helper refused but the symlink target (victim) was modified or mounted"
+  opts2="$(findmnt --noheadings --output OPTIONS -- "${spool}")" || opts2=""
+  case ",${opts2}," in
+    *,nosymfollow,*)
+      ipass "re-run is idempotent (still mounted nosymfollow)"
+      ;;
+    *)
+      ifail "re-run lost the nosymfollow mount (options: '${opts2}')"
+      ;;
+  esac
 else
-  ipass "helper refused a pre-planted spool symlink; victim untouched"
+  ifail "re-run on an existing mount exited non-zero"
 fi
 
-## Case: spool is a symlink to an existing mountpoint -> refuse (findmnt resolves
-## a symlink, so a naive 'already mounted' check would silently skip).
+## -- (7) --umount tears down the mount and the dir (ExecStopPost path). --
+"${helper}" --umount "${testuid}"
+if [ -e "${spool}" ] || [ -n "$(findmnt --noheadings --output TARGET -- "${spool}" 2>/dev/null || true)" ]; then
+  ifail "--umount left the spool mounted or present"
+else
+  ipass "--umount removed the mount and the dir"
+fi
+
+## -- (5) nosymfollow silently dropped -> helper unmounts and FAILS LOUD, leaving
+## a usable user-owned dir (a plain tmpfs must never pass as success). Stub
+## 'mount' to exit 0 WITHOUT mounting, so the post-mount verify sees no
+## nosymfollow. --
 reset_spool
-ln --symbolic -- / "${spool}"
-if "${helper}" "${testuid}" >/dev/null 2>&1; then
-  ifail "helper exit-0 on a symlink-to-mountpoint spool (findmnt-resolve bypass)"
+nf_stub="$(mktemp --directory)"
+printf '%s\n' '#!/bin/bash' 'exit 0' > "${nf_stub}/mount"
+chmod u+rwx -- "${nf_stub}/mount"
+if PATH="${nf_stub}:${PATH}" "${helper}" "${testuid}" >/dev/null 2>&1; then
+  ifail "helper reported success though nosymfollow was not applied"
+elif [ -n "$(findmnt --noheadings --output TARGET -- "${spool}" 2>/dev/null || true)" ]; then
+  ifail "helper left a non-nosymfollow tmpfs mounted on the spool"
+elif [ ! -d "${spool}" ] || [ "$(stat --format='%u' -- "${spool}")" != "${testuid}" ]; then
+  ifail "helper did not leave a usable user-owned spool dir after the nosymfollow-drop"
 else
-  ipass "helper refused a symlink-to-mountpoint spool (no findmnt bypass)"
-fi
-reset_spool
-
-## -- Helper input validation --
-if "${helper}" "not-a-uid" >/dev/null 2>&1; then
-  ifail "helper accepted a non-numeric uid"
-else
-  ipass "helper rejected a non-numeric uid"
-fi
-## Missing /run/user/<uid> -> no-op success (nothing to mount).
-if "${helper}" "888777" >/dev/null 2>&1; then
-  ipass "helper no-ops cleanly on a missing runtime dir"
-else
-  ifail "helper errored on a missing runtime dir (should be a no-op)"
+  ipass "nosymfollow-drop: helper failed loud, unmounted, left a usable user-owned dir"
 fi
 
-## -- Fail-open: a mount failure must NOT leave a root-owned spool (that would
-## lock the user out with EACCES); the helper removes it so folder_init recreates
-## it user-owned. Stub 'mount' to fail AFTER the helper's real mkdir. --
+## -- (6) fail-open: a mount failure leaves the spool as a usable USER-OWNED plain
+## dir (no nosymfollow, but the session is not locked out). Stub 'mount' to fail. --
 reset_spool
 fo_stub="$(mktemp --directory)"
 printf '%s\n' '#!/bin/bash' 'exit 32' > "${fo_stub}/mount"
 chmod u+rwx -- "${fo_stub}/mount"
 PATH="${fo_stub}:${PATH}" "${helper}" "${testuid}" >/dev/null 2>&1 || true
-if [ -e "${spool}" ] || [ -L "${spool}" ]; then
-  ifail "fail-open: spool survived a mount failure (would lock the user out)"
+if [ ! -d "${spool}" ]; then
+  ifail "fail-open: spool missing after a mount failure (session locked out)"
+elif [ -n "$(findmnt --noheadings --output TARGET -- "${spool}" 2>/dev/null || true)" ]; then
+  ifail "fail-open: spool unexpectedly mounted after a failing mount stub"
+elif [ "$(stat --format='%u' -- "${spool}")" != "${testuid}" ]; then
+  ifail "fail-open: spool left root-owned, not user-owned (EACCES lock-out)"
 else
-  ipass "fail-open: spool removed after a mount failure"
+  ipass "fail-open: a mount failure leaves a usable user-owned plain spool dir"
 fi
 
-## -- Mechanism the helper relies on: mounting via /proc/self/fd of a DELETED
-## inode fails, so an attacker's concurrent rmdir+symlink cannot redirect root's
-## mount onto an arbitrary target. --
+## -- (8) input validation --
 reset_spool
-mkdir --mode=0700 -- "${spool}"
-exec {probe_fd}< "${spool}"
-rmdir -- "${spool}"
-if mount --types tmpfs --options nosymfollow tmpfs "/proc/self/fd/${probe_fd}" 2>/dev/null; then
-  ifail "mechanism: mount onto a deleted-inode fd SUCCEEDED (fd-mount safety absent)"
-  umount -- "/proc/self/fd/${probe_fd}" 2>/dev/null || true
+if "${helper}" "not-a-uid" >/dev/null 2>&1; then
+  ifail "helper accepted a non-numeric uid"
 else
-  ipass "mechanism: mount onto a deleted-inode fd fails (rmdir+symlink cannot redirect)"
+  ipass "helper rejected a non-numeric uid"
 fi
-exec {probe_fd}<&-
 
 if [ "${fail_count}" -ne 0 ]; then
   exit 1
@@ -249,7 +259,7 @@ exit 0
 INNER
 
 if [ "${inner_rc}" -eq 0 ]; then
-  printf '%s\n' "$0: PASS: nosymfollow spool mount refuses spool symlinks (helper + mechanism + canary)"
+  printf '%s\n' "$0: PASS: nosymfollow spool mount, root-owned-parent construction, fail-open (helper + mechanism + canary)"
   printf '%s\n' "$0: SUMMARY: PASS=1 FAIL=0"
   exit 0
 fi

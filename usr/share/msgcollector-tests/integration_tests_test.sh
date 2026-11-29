@@ -7,7 +7,7 @@
 
 ## Integration tests for the msgcollector message-collection pipeline: drives
 ## the REAL scripts end-to-end (CLI collection, type files, progress, popup
-## queues, pv_wrapper, sanitization) against an isolated XDG_RUNTIME_DIR.
+## queues, pv_wrapper, sanitization) against an isolated spool.
 ##
 ## Subject resolution follows the dist-ai convention: the scripts under test
 ## live at ${MSGCOLLECTOR_REPO:-}/usr/libexec/msgcollector/... (unset ->
@@ -25,6 +25,12 @@ export LC_ALL=C
 
 [ -v TMP ] || TMP=/tmp
 [ -v MSGCOLLECTOR_REPO ] || MSGCOLLECTOR_REPO=""
+
+## The client sources siblings (msgcollector_shared etc.) via MSGCOLLECTOR_PATH;
+## default it to the checkout so the subprocess runs the code under test (the
+## orchestrator sets it explicitly; this covers a direct run).
+[ -v MSGCOLLECTOR_PATH ] || MSGCOLLECTOR_PATH="${MSGCOLLECTOR_REPO}"
+export MSGCOLLECTOR_PATH
 
 msgcollector_libexec="${MSGCOLLECTOR_REPO}/usr/libexec/msgcollector"
 
@@ -49,23 +55,19 @@ fail() {
   ERRORS="${ERRORS}  FAIL: $1"$'\n'
 }
 
-## Provide an isolated runtime dir for the tests via the same
-## XDG_RUNTIME_DIR mechanism that systemd-logind uses in
-## production. folder_init() in msgcollector_shared reads it and
-## passes the resolved path to every msgcollector subprocess
-## (env vars are inherited), so the test harness and the binary
-## under test share one directory without any sudo / chown / cp
-## bootstrap. On a logind-enabled host XDG_RUNTIME_DIR is already
-## set to /run/user/$(id -u); CI runners do not run logind for
-## the runner user, hence the explicit setup below.
-XDG_RUNTIME_DIR="$(mktemp --directory)"
-export XDG_RUNTIME_DIR
+## Provide an isolated spool for the tests via MSGCOLLECTOR_RUN_DIR_BASE, the
+## base override folder_init() honors (unset -> the production /run/msgcollector,
+## created per-login by the root mount helper). The resolved path is passed to
+## every msgcollector subprocess via inherited env, so the harness and the binary
+## under test share one directory without any sudo / chown / cp bootstrap.
+MSGCOLLECTOR_RUN_DIR_BASE="$(mktemp --directory)"
+export MSGCOLLECTOR_RUN_DIR_BASE
 
-## Remove the isolated runtime dir on ANY exit -- including an early strict-mode
-## abort, which the per-identifier --forget loop at the end never reaches. Set
-## before sourcing/folder_init so a failure there cannot leak the tree.
+## Remove the isolated spool on ANY exit -- including an early strict-mode abort,
+## which the per-identifier --forget loop at the end never reaches. Set before
+## sourcing/folder_init so a failure there cannot leak the tree.
 test_cleanup_handler() {
-  safe-rm --recursive --force -- "${XDG_RUNTIME_DIR}"
+  safe-rm --recursive --force -- "${MSGCOLLECTOR_RUN_DIR_BASE}"
 }
 trap test_cleanup_handler EXIT
 
@@ -73,7 +75,10 @@ trap test_cleanup_handler EXIT
 # shellcheck disable=SC1091
 source "${msgcollector_libexec}/msgcollector_shared"
 folder_init
-## ${msgcollector_run_dir} is now ${XDG_RUNTIME_DIR}/msgcollector.
+## folder_init no longer creates the spool (the root mount helper owns that in
+## production); the harness provides it under the overridden base.
+# shellcheck disable=SC2154  # msgcollector_run_dir: assigned by the sourced folder_init
+mkdir --parents -- "${msgcollector_run_dir}"
 
 MSGCOLLECTOR="${msgcollector_libexec}/msgcollector"
 

@@ -60,8 +60,8 @@ fail() {
   FAIL=$(( FAIL + 1 ))
 }
 
-XDG_RUNTIME_DIR="$(mktemp --directory)"
-export XDG_RUNTIME_DIR
+msgcollector_run_base="$(mktemp --directory)"
+export MSGCOLLECTOR_RUN_DIR_BASE="${msgcollector_run_base}"
 stub_dir="$(mktemp --directory)"
 daemon_log="${stub_dir}/daemon.log"
 yad_capture="${stub_dir}/yad_launches"
@@ -83,7 +83,7 @@ test_cleanup_handler() {
     proc_wait_dead "${daemon_pid}" 2>/dev/null || kill -KILL -- -"${daemon_pid}" 2>/dev/null || true
   fi
   # shellcheck disable=SC2317
-  safe-rm --recursive --force -- "${XDG_RUNTIME_DIR}" "${stub_dir}"
+  safe-rm --recursive --force -- "${msgcollector_run_base}" "${stub_dir}"
 }
 trap test_cleanup_handler EXIT INT TERM
 
@@ -92,6 +92,9 @@ source "${msgcollector_libexec}/msgcollector_shared"
 folder_init
 # shellcheck disable=SC2154
 run_dir="${msgcollector_run_dir}"
+## folder_init no longer creates the spool (the root mount helper owns that in
+## production); the harness provides it under the overridden base.
+mkdir --parents -- "${run_dir}"
 
 ## yad stub: record the launch, then block so msgprogressbar sees yad alive.
 # shellcheck disable=SC2016

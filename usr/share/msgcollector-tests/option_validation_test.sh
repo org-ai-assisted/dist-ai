@@ -14,7 +14,7 @@
 ##    argparse rejects it, and that dispatch is backgrounded / discarded).
 ##
 ## Drives the REAL msgcollector binary end-to-end against an isolated
-## XDG_RUNTIME_DIR (the same mechanism integration_tests_test.sh uses).
+## MSGCOLLECTOR_RUN_DIR_BASE (the same mechanism integration_tests_test.sh uses).
 
 set -o errexit
 set -o nounset
@@ -25,6 +25,11 @@ shopt -s shift_verbose
 export LC_ALL=C
 
 [ -v MSGCOLLECTOR_REPO ] || MSGCOLLECTOR_REPO=""
+## The client sources siblings (msgcollector_shared etc.) via MSGCOLLECTOR_PATH;
+## default it to the checkout so the subprocess runs the code under test (the
+## orchestrator sets it explicitly; this covers a direct run).
+[ -v MSGCOLLECTOR_PATH ] || MSGCOLLECTOR_PATH="${MSGCOLLECTOR_REPO}"
+export MSGCOLLECTOR_PATH
 msgcollector_libexec="${MSGCOLLECTOR_REPO}/usr/libexec/msgcollector"
 MSGCOLLECTOR="${msgcollector_libexec}/msgcollector"
 
@@ -33,12 +38,15 @@ if [ ! -x "${MSGCOLLECTOR}" ]; then
   exit 1
 fi
 
-XDG_RUNTIME_DIR="$(mktemp --directory)"
-export XDG_RUNTIME_DIR
+MSGCOLLECTOR_RUN_DIR_BASE="$(mktemp --directory)"
+export MSGCOLLECTOR_RUN_DIR_BASE
+## folder_init (run inside the msgcollector subprocess) no longer creates the
+## spool; provide it under the overridden base.
+mkdir --parents -- "${MSGCOLLECTOR_RUN_DIR_BASE}/$(id --user)"
 cleanup_handler() {
   ## Invoked via trap, not called directly.
   # shellcheck disable=SC2317
-  safe-rm --recursive --force -- "${XDG_RUNTIME_DIR}"
+  safe-rm --recursive --force -- "${MSGCOLLECTOR_RUN_DIR_BASE}"
 }
 trap cleanup_handler EXIT
 
