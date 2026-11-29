@@ -51,7 +51,7 @@ TRACE_OK = {"loss": False, "done": True}
 
 def _layout(stack=None):
     """A 'Layout' trace event; with a stackTrace under beginData it is FORCED."""
-    args = {"beginData": {}}
+    args: dict = {"beginData": {}}
     if stack is not None:
         args["beginData"]["stackTrace"] = stack
     return {"name": "Layout", "dur": 3300, "args": args}

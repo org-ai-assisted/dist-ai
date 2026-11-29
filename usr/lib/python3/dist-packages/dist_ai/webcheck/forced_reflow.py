@@ -572,7 +572,7 @@ def _serve_tree(tree: Path):
     proc = subprocess.Popen([sys.executable, "-Bsu", str(serve), "0", str(tree)],
                             stdout=subprocess.PIPE, text=True)
     prefix = "PRE_DEPLOY_SERVE_READY "
-    result = {"port": None}
+    result: dict[str, int | None] = {"port": None}
     found = threading.Event()
     # Read the child's stdout in a THREAD, not a blocking readline() on this thread: a child that
     # binds but never prints the line (a version-skewed pre-deploy-serve.py, or one logging to
@@ -581,7 +581,9 @@ def _serve_tree(tree: Path):
     # the ~64KB pipe buffer, block the child's write(), and wedge the server mid-run.
     def _reader():
         try:
-            for line in proc.stdout:
+            # proc.stdout is the PIPE from Popen(stdout=PIPE) above, never None; `or ()` satisfies
+            # mypy's Optional[IO[str]] typing without a bandit-flagged assert.
+            for line in proc.stdout or ():
                 if result["port"] is not None or not line.startswith(prefix):
                     continue
                 try:
