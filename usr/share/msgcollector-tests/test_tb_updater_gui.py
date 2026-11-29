@@ -26,22 +26,24 @@ Offscreen-Qt regression tests for two tb_updater_gui defects.
 
 The class lives in an executable GUI script (importing it would run main), so
 its source is extracted and defined against the real Qt classes, offscreen.
-Needs python3-pyqt5; skipped cleanly if absent.
+Needs python3-pyqt5 (a hard Depends); a missing dep fails loud, never skips.
 """
 
 import os
 import sys
-
-import pytest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
-pytest.importorskip('PyQt5')
-pytest.importorskip('sanitize_string')
 # pylint: disable=wrong-import-position
+## The module-level imports below are the fatal presence checks. An importorskip
+## would downgrade a missing REQUIRED dep into a skip (which reads as a pass):
+##   - python3-pyqt5 is a hard Depends.
+##   - sanitize_string is the helper-scripts module the subject imports
+##     unconditionally; the runner wires helper-scripts onto PYTHONPATH.
+## A missing required dep is a FATAL env bug, never a skip.
 from PyQt5 import QtCore, QtGui, QtWidgets  # noqa: E402
 from PyQt5.QtGui import QIcon, QPixmap  # noqa: E402
 from sanitize_string.sanitize_string_lib import sanitize_string  # noqa: E402

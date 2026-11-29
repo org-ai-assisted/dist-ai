@@ -8,10 +8,10 @@ stays green on upstream master; the fuzz harness (``fuzz_pyte.py``) tracks
 those separately via an allowlist.
 """
 
-import pytest
-
-hypothesis = pytest.importorskip("hypothesis")
-from hypothesis import given, settings, strategies as st  # noqa: E402
+## python3-hypothesis is a hard Depends: the from-import below is the fatal
+## presence check. An importorskip would downgrade a missing REQUIRED dep into a
+## skip, which reads as a pass -- a missing required dep is a FATAL env bug.
+from hypothesis import given, settings, strategies as st
 
 import pyte  # noqa: E402
 

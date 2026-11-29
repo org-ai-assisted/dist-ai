@@ -1,0 +1,392 @@
+#!/usr/bin/python3 -Bsu
+
+## Shell-invocation guard.
+"exec" "bash" "-c" "printf '%s\n' '$0: ERROR: Do not execute this script with bash!' >&2; exit 1"
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+"""Root guard: a test must never skip on a module a Depends already guarantees.
+
+A 'pytest.importorskip("X")' (or a 'find_spec("X")' that gates a module-level
+'pytest.skip') where X is provided by a declared debian/control Depends package
+is a FALSE PASS: the dependency is install-guaranteed, so the skip can only fire
+in a BROKEN environment -- and a skip reads as a green pass, hiding the gap
+instead of failing loud. A missing REQUIRED dependency is a FATAL env bug.
+
+The guard scans every test module under 'usr/share/*-tests*' (AST, so comments
+and string literals never false-match) for two shapes against the forbidden set
+(the import names of the python3-* packages actually in Depends, parsed LIVE):
+
+  Rule 1  pytest.importorskip("X")                        -> FAIL
+  Rule 2  if ...find_spec("X")...: ...pytest.skip(...)    -> FAIL
+
+Rule 2 fires ONLY on a skip-on-missing. A 'find_spec("X")' that raises / exits
+on absence (the fail-closed secure-terminal model) or that names an apt package
+(check_static_deps) is CORRECT and is not matched. A genuinely-optional module
+NOT in Depends (imagehash, playwright: pip-only, deliberately out of Depends) is
+allowed to importorskip.
+
+Anti-drift: the import-name map is EXPLICIT (python3- -> import name is not
+derivable: python3-pil -> PIL, python3-pyqt5 -> PyQt5, python3-bs4 -> bs4), and a
+self-check asserts its keys equal the python3-* names live in Depends. Adding a
+python3-* Depends FAILS this guard until its import name is mapped; dropping one
+FAILS until its stale entry is removed. A new Depends cannot silently escape.
+
+Usage:
+  importorskip_depends_guard_check.py [REPO]   scan REPO (or $DIST_AI_REPO)
+  importorskip_depends_guard_check.py --selftest   run only the in-memory canary
+
+Exit: 0 clean | 1 a finding, a map-drift, a scan error, or a failed self-test.
+The self-test runs first on every invocation, so a broken guard cannot pass.
+"""
+
+import argparse
+import ast
+import os
+import re
+import subprocess
+import sys
+
+
+## python3-* Debian package (as it appears in debian/control Depends) -> the
+## import name(s) it provides. Keys MUST equal the python3-* names in Depends
+## (enforced by check_map_completeness). A package providing several top-level
+## modules lists them all, so any of them importorskip'd is caught.
+PKG_IMPORTS = {
+    'python3-apt': ('apt', 'apt_pkg', 'aptsources'),
+    'python3-bs4': ('bs4',),
+    'python3-confusable-homoglyphs': ('confusable_homoglyphs',),
+    'python3-coverage': ('coverage',),
+    'python3-dateutil': ('dateutil',),
+    'python3-dbus': ('dbus',),
+    'python3-defusedxml': ('defusedxml',),
+    'python3-evdev': ('evdev',),
+    'python3-gi': ('gi',),
+    'python3-html5lib': ('html5lib',),
+    'python3-hypothesis': ('hypothesis',),
+    'python3-lxml': ('lxml',),
+    'python3-pexpect': ('pexpect',),
+    'python3-pil': ('PIL',),
+    'python3-psutil': ('psutil',),
+    'python3-pyqt5': ('PyQt5',),
+    'python3-pyqt6': ('PyQt6',),
+    'python3-pyte': ('pyte',),
+    'python3-pytest': ('pytest',),
+    'python3-regex': ('regex',),
+    'python3-requests': ('requests',),
+    'python3-stem': ('stem',),
+    'python3-venv': ('venv',),
+    'python3-wcwidth': ('wcwidth',),
+    'python3-yaml': ('yaml',),
+    'python3-z3': ('z3',),
+}
+
+
+def import_to_pkg():
+    """import name -> owning python3-* package, for reporting."""
+    out = {}
+    for pkg, names in PKG_IMPORTS.items():
+        for name in names:
+            out[name] = pkg
+    return out
+
+
+def top_module(name):
+    """Top-level import name: 'PIL.Image' -> 'PIL', 'PyQt6.QtWidgets' -> 'PyQt6'."""
+    return name.split('.', 1)[0]
+
+
+def parse_depends(raw):
+    """Bare package names from a grep-dctrl Depends/Pre-Depends dump: strip the
+    version '(...)', arch '[...]', substvar '${...}' and multiarch ':qualifier',
+    then split on commas / whitespace / '|' alternatives."""
+    cleaned = raw.replace('\n', ' ')
+    cleaned = re.sub(r'\([^)]*\)', ' ', cleaned)
+    cleaned = re.sub(r'\[[^\]]*\]', ' ', cleaned)
+    cleaned = re.sub(r'\$\{[^}]*\}', ' ', cleaned)
+    cleaned = re.sub(r':[a-z0-9-]+', '', cleaned)
+    return {token for token in re.split(r'[,\s|]+', cleaned) if token}
+
+
+def read_depends(control_path):
+    """Live Depends+Pre-Depends names via grep-dctrl (dctrl-tools, a declared
+    Depends). Its absence is a broken test environment -> raise, never skip."""
+    result = subprocess.run(
+        ['grep-dctrl', '--show-field=Depends,Pre-Depends', '--no-field-names',
+         '', control_path],
+        check=True, capture_output=True, text=True)
+    return parse_depends(result.stdout)
+
+
+def check_map_completeness(depends_py3):
+    """PKG_IMPORTS keys must equal the python3-* names in Depends. Any drift is a
+    FAIL with an actionable message -- this is what stops the class recurring."""
+    mapped = set(PKG_IMPORTS)
+    errors = []
+    missing = sorted(depends_py3 - mapped)
+    if missing:
+        errors.append(
+            'python3-* in Depends but not mapped in PKG_IMPORTS (add its import '
+            'name so the guard can catch an importorskip of it): ' + ' '.join(missing))
+    stale = sorted(mapped - depends_py3)
+    if stale:
+        errors.append(
+            'PKG_IMPORTS entry no longer in Depends (remove the stale mapping): '
+            + ' '.join(stale))
+    return errors
+
+
+def forbidden_from(depends_py3):
+    """Import names to forbid: every import name of a python3-* package present in
+    Depends. (With a complete map this is the union of all PKG_IMPORTS values.)"""
+    out = set()
+    for pkg in depends_py3:
+        out.update(PKG_IMPORTS.get(pkg, ()))
+    return out
+
+
+def _first_str_arg(call):
+    if call.args and isinstance(call.args[0], ast.Constant) \
+            and isinstance(call.args[0].value, str):
+        return call.args[0].value
+    return None
+
+
+def _find_spec_modules(node):
+    """Module names passed to a find_spec(...) call anywhere under NODE."""
+    mods = []
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.Call):
+            func = sub.func
+            is_find_spec = (isinstance(func, ast.Attribute) and func.attr == 'find_spec') \
+                or (isinstance(func, ast.Name) and func.id == 'find_spec')
+            if is_find_spec:
+                mod = _first_str_arg(sub)
+                if mod is not None:
+                    mods.append(mod)
+    return mods
+
+
+def _contains_skip(stmts):
+    """True if any pytest.skip(...) / skip(...) call appears under STMTS."""
+    for stmt in stmts:
+        for sub in ast.walk(stmt):
+            if isinstance(sub, ast.Call):
+                func = sub.func
+                if (isinstance(func, ast.Attribute) and func.attr == 'skip') \
+                        or (isinstance(func, ast.Name) and func.id == 'skip'):
+                    return True
+    return False
+
+
+class _Scanner(ast.NodeVisitor):
+    """Collect (line, module, kind) findings for the two forbidden shapes."""
+
+    def __init__(self, forbidden):
+        self.forbidden = forbidden
+        self.findings = []
+
+    def visit_Call(self, node):
+        func = node.func
+        if isinstance(func, ast.Attribute) and func.attr == 'importorskip':
+            module = _first_str_arg(node)
+            if module is not None and top_module(module) in self.forbidden:
+                self.findings.append((node.lineno, module, 'importorskip'))
+        self.generic_visit(node)
+
+    def visit_If(self, node):
+        spec_mods = [m for m in _find_spec_modules(node.test)
+                     if top_module(m) in self.forbidden]
+        if spec_mods and (_contains_skip(node.body) or _contains_skip(node.orelse)):
+            for module in spec_mods:
+                self.findings.append((node.lineno, module, 'find_spec+skip'))
+        self.generic_visit(node)
+
+
+def scan_source(source, filename, forbidden):
+    """Parse SOURCE and return findings. A SyntaxError is raised to the caller: a
+    test module that will not parse cannot be certified clean."""
+    tree = ast.parse(source, filename=filename)
+    scanner = _Scanner(forbidden)
+    scanner.visit(tree)
+    return scanner.findings
+
+
+def _load_walk_tree(repo):
+    """Reuse dist_ai.dm_tree.walk_tree (symlink/FIFO-safe) from REPO's checkout or
+    the installed location."""
+    candidate = os.path.join(repo, 'usr', 'lib', 'python3', 'dist-packages')
+    if os.path.isdir(os.path.join(candidate, 'dist_ai')) and candidate not in sys.path:
+        sys.path.insert(0, candidate)
+    from dist_ai.dm_tree import walk_tree
+    return walk_tree
+
+
+SELF_BASENAME = os.path.basename(os.path.abspath(__file__))
+
+
+def discover_test_files(repo):
+    """(abs, rel) for every *.py under usr/share/*-tests*/, excluding this guard."""
+    walk_tree = _load_walk_tree(repo)
+    walk_errors = []
+    files = []
+    for abs_path, rel_path in walk_tree(repo, walk_errors):
+        parts = rel_path.split(os.sep)
+        if len(parts) >= 3 and parts[0] == 'usr' and parts[1] == 'share' \
+                and '-tests' in parts[2] and rel_path.endswith('.py') \
+                and os.path.basename(rel_path) != SELF_BASENAME:
+            files.append((abs_path, rel_path))
+    return sorted(files), walk_errors
+
+
+def resolve_repo(arg):
+    if arg:
+        return arg
+    env = os.environ.get('DIST_AI_REPO', '')
+    if env:
+        return env
+    here = os.path.dirname(os.path.abspath(__file__))
+    candidate = os.path.abspath(os.path.join(here, '..', '..', '..'))
+    if os.path.isfile(os.path.join(candidate, 'debian', 'control')) \
+            and os.path.isdir(os.path.join(candidate, 'debian')):
+        return candidate
+    return None
+
+
+def scan_repo(repo):
+    """Return (pass_count, fail_lines). Every check contributes a PASS or a FAIL."""
+    passes = 0
+    fails = []
+
+    control = os.path.join(repo, 'debian', 'control')
+    depends = read_depends(control)
+    depends_py3 = {name for name in depends if name.startswith('python3-')}
+
+    map_errors = check_map_completeness(depends_py3)
+    if map_errors:
+        fails.extend(map_errors)
+    else:
+        passes += 1
+        print('PASS: PKG_IMPORTS covers exactly the python3-* Depends set')
+
+    forbidden = forbidden_from(depends_py3)
+    reverse = import_to_pkg()
+
+    files, walk_errors = discover_test_files(repo)
+    for err in walk_errors:
+        fails.append('tree walk error (cannot certify the tree clean): ' + err)
+
+    findings = []
+    for abs_path, rel_path in files:
+        try:
+            with open(abs_path, 'r', encoding='utf-8') as handle:
+                source = handle.read()
+        except OSError as exc:
+            fails.append('unreadable test file (cannot certify clean): %s: %s'
+                         % (rel_path, exc))
+            continue
+        try:
+            for line, module, kind in scan_source(source, rel_path, forbidden):
+                findings.append((rel_path, line, module, kind))
+        except SyntaxError as exc:
+            fails.append('unparseable test file (cannot certify clean): %s: %s'
+                         % (rel_path, exc))
+
+    if findings:
+        for rel_path, line, module, kind in findings:
+            pkg = reverse.get(top_module(module), '?')
+            fails.append(
+                "%s:%d: %s('%s') skips on a hard Depends (%s) -- import it "
+                "unconditionally so a missing REQUIRED dep fails loud, never skips"
+                % (rel_path, line, kind, module, pkg))
+    else:
+        passes += 1
+        print('PASS: no test skips on a Depends-guaranteed module (%d file(s) scanned)'
+              % len(files))
+
+    return passes, fails
+
+
+def run_selftest():
+    """In-memory canary: both detection rules in both directions, plus the drift
+    check. Needs no tree and no grep-dctrl. Returns True on success."""
+    forbidden = {'PyQt5', 'PIL'}
+    ok = True
+
+    def expect(label, got, want):
+        nonlocal ok
+        status = 'PASS' if got == want else 'FAIL'
+        if got != want:
+            ok = False
+        print('%s: selftest: %s (got %r, want %r)' % (status, label, got, want))
+
+    def count(source):
+        return len(scan_source(source, '<selftest>', forbidden))
+
+    expect('importorskip(Depends) flagged',
+           count("import pytest\npytest.importorskip('PyQt5')\n"), 1)
+    expect('importorskip(optional) not flagged',
+           count("import pytest\npytest.importorskip('imagehash')\n"), 0)
+    expect('importorskip submodule normalized',
+           count("import pytest\nImage = pytest.importorskip('PIL.Image')\n"), 1)
+    expect('find_spec+skip(Depends) flagged',
+           count("import importlib.util, pytest\n"
+                 "if importlib.util.find_spec('PyQt5') is None:\n"
+                 "    pytest.skip('x', allow_module_level=True)\n"), 1)
+    expect('find_spec+raise(Depends) not flagged',
+           count("import importlib.util\n"
+                 "if importlib.util.find_spec('PyQt5') is None:\n"
+                 "    raise ImportError('x')\n"), 0)
+    expect('find_spec+skip(optional) not flagged',
+           count("import importlib.util, pytest\n"
+                 "if importlib.util.find_spec('imagehash') is None:\n"
+                 "    pytest.skip('x', allow_module_level=True)\n"), 0)
+
+    expect('map drift: unmapped Depends caught',
+           bool(check_map_completeness(set(PKG_IMPORTS) | {'python3-zzz'})), True)
+    expect('map drift: stale mapping caught',
+           bool(check_map_completeness(set(PKG_IMPORTS) - {'python3-z3'})), True)
+    expect('map complete vs its own keys',
+           check_map_completeness(set(PKG_IMPORTS)), [])
+
+    return ok
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(add_help=True)
+    parser.add_argument('repo', nargs='?', default=None)
+    parser.add_argument('--selftest', action='store_true')
+    args = parser.parse_args(argv[1:])
+
+    if not run_selftest():
+        print('FAIL: importorskip-depends-guard: self-test failed; the guard '
+              'itself is broken', file=sys.stderr)
+        return 1
+    if args.selftest:
+        print('importorskip-depends-guard: self-test passed')
+        return 0
+
+    repo = resolve_repo(args.repo)
+    if repo is None or not os.path.isfile(os.path.join(repo, 'debian', 'control')):
+        print('FATAL: importorskip-depends-guard: no dist-ai source tree '
+              '(set DIST_AI_REPO).', file=sys.stderr)
+        return 1
+
+    try:
+        passes, fails = scan_repo(repo)
+    except FileNotFoundError as exc:
+        print('FAIL: importorskip-depends-guard: required tool missing: %s' % exc,
+              file=sys.stderr)
+        return 1
+
+    for line in fails:
+        print('FAIL: ' + line)
+    print('importorskip-depends-guard: %d pass, %d fail' % (passes, len(fails)))
+    return 1 if fails else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv))

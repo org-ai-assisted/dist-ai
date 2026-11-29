@@ -19,7 +19,7 @@ UTF-8 on stdin with PYTHONIOENCODING=utf-8:strict to force the strict stdin
 codec deterministically (independent of which locales the host generated). A
 successful decode enters the Qt event loop (killed by the timeout); a
 strict-read regression exits early with a UnicodeDecodeError traceback. Needs
-python3-pyqt5; skipped if absent.
+python3-pyqt5 (a hard Depends); a missing dep fails loud, never skips.
 """
 
 import os
@@ -32,7 +32,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
-pytest.importorskip('PyQt5')
+## python3-pyqt5 is a hard Depends, needed by the subject this drives as a
+## subprocess. Import it here as the fatal presence check: a missing REQUIRED dep
+## is a FATAL env bug, never a skip (a skip reads as a pass and hides the gap).
+import PyQt5  # noqa: E402,F401  # pylint: disable=unused-import,wrong-import-position
 
 import msgcollector_testlib as T  # noqa: E402
 

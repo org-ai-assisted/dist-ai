@@ -23,23 +23,27 @@ asserts:
 
 Coverage-guided fuzzing (Atheris) does not fit here: the HTML parsing is inside
 Qt (C++), which Atheris cannot instrument. This offscreen-Qt property test is
-the meaningful way to exercise the Python defense. Needs python3-pyqt5 (and,
-for the property case, python3-hypothesis); skipped cleanly if absent.
+the meaningful way to exercise the Python defense. Needs python3-pyqt5 and
+python3-hypothesis (both hard Depends); a missing one fails loud, never skips.
 """
 
 import os
 import sys
-
-import pytest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
-pytest.importorskip('PyQt5')
 # pylint: disable=wrong-import-position
+## python3-pyqt5 is a hard Depends: the from-import below is the fatal presence
+## check. An importorskip here would downgrade a missing REQUIRED dep into a skip,
+## which reads as a pass -- a missing required dep is a FATAL env bug, never a skip.
 from PyQt5 import QtWidgets, QtCore, QtGui  # noqa: E402
+## python3-hypothesis is a hard Depends too: import unconditionally so a missing
+## REQUIRED dep fails loud instead of silently dropping the property test below (a
+## dropped test reads as a pass).
+from hypothesis import given, settings, strategies as st  # noqa: E402
 
 import msgcollector_testlib as T  # noqa: E402
 
@@ -101,15 +105,10 @@ def test_sethtml_adversarial_no_crash() -> None:
     assert True
 
 
-try:
-    from hypothesis import given, settings, strategies as st
-except ImportError:
-    pass
-else:
-    @settings(max_examples=200, deadline=None)
-    @given(st.text(
-        alphabet=st.characters(min_codepoint=1, exclude_categories=('Cs',)),
-        max_size=48))
-    def test_loadresource_refuses_arbitrary_url(url: str) -> None:
-        assert _BROWSER.loadResource(
-            QtGui.QTextDocument.ImageResource, QtCore.QUrl(url)) is None
+@settings(max_examples=200, deadline=None)
+@given(st.text(
+    alphabet=st.characters(min_codepoint=1, exclude_categories=('Cs',)),
+    max_size=48))
+def test_loadresource_refuses_arbitrary_url(url: str) -> None:
+    assert _BROWSER.loadResource(
+        QtGui.QTextDocument.ImageResource, QtCore.QUrl(url)) is None

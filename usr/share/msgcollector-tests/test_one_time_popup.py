@@ -17,7 +17,7 @@ show_passive_popup builds.
 
 one-time-popup.py is a script (main() is __main__-guarded), so it is loaded by
 path, running only its top-level imports (guimessages + PyQt5), not main().
-Needs python3-pyqt5; skipped cleanly if absent.
+Needs python3-pyqt5 (a hard Depends); a missing dep fails loud, never skips.
 """
 
 import os
@@ -31,7 +31,10 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
-pytest.importorskip('PyQt5')
+## python3-pyqt5 is a hard Depends, needed by the subject this loads by path.
+## Import it here as the fatal presence check: a missing REQUIRED dep is a FATAL
+## env bug, never a skip (a skip reads as a pass and hides the gap).
+import PyQt5  # noqa: E402,F401  # pylint: disable=unused-import,wrong-import-position
 
 import msgcollector_testlib as T  # noqa: E402
 
@@ -40,9 +43,11 @@ def _one_time_popup_script():
     return os.path.join(os.path.dirname(T.msgcollector_script()), 'one-time-popup.py')
 
 
+## one-time-popup.py is a shipped msgcollector script (the subject under test), so
+## its absence is an environment bug: fail, never skip. A skipped module reads as a
+## pass and hides the gap (matches dispatch_script()'s raise-on-missing sibling).
 _SCRIPT = _one_time_popup_script()
-if not os.path.isfile(_SCRIPT):
-    pytest.skip('one-time-popup.py not available', allow_module_level=True)
+assert os.path.isfile(_SCRIPT), f'one-time-popup.py absent (subject under test): {_SCRIPT}'
 
 
 def _load_module():
