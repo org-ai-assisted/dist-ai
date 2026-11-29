@@ -257,6 +257,7 @@ e2e_suites=(
    dm-upload-images-tests-e2e
    tirdad-isn-nat-tests
    kloak-tests-e2e
+   msgcollector-tests-e2e
 )
 integration_suites=(
    whonix-firewall-leaktest-tests
