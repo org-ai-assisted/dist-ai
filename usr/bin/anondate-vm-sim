@@ -248,8 +248,13 @@ restore_golden() {
 
 ## Run one (scenario, code-version) and echo the raw KEY=VALUE observation block.
 ## target = OLD_VM or NEW_VM. Fields from the scenario row.
-## Background liveness heartbeat -> fd 3 (the real progress stream saved in main), NOT fd 1,
-## so it never lands in a captured observation block. Kill-safe: writes stop when fd 3 closes.
+## Background liveness heartbeat -> fd 3 (the real progress stream saved in main). Writes ONLY
+## to fd 3; its fd 1 is sent to /dev/null so it CANNOT inherit a caller's captured stdout. A
+## caller runs this inside a command substitution (run_scenario_one via "$(...)"); were the
+## heartbeat to keep that capture pipe's write end open, a caller exiting via die ('exit' does
+## not fire a RETURN trap) would orphan it still holding the pipe, and the parent read would
+## never see EOF -> deadlock. Redirecting fd 1 here breaks that regardless of trap timing.
+## Kill-safe: writes stop (|| exit 0) when fd 3 closes.
 _avs_hb_start() {
    local label="$1"
    ( local waited=0
@@ -257,7 +262,7 @@ _avs_hb_start() {
         sleep "${HEARTBEAT_SECS}"
         waited=$(( waited + HEARTBEAT_SECS ))
         printf '%s\n' "${me}: ... ${label} busy ${waited}s (boot / Tor bootstrap / upgrade)" >&3 2>/dev/null || exit 0
-     done ) &
+     done ) 1>/dev/null &
    _avs_hb_pid=$!
 }
 _avs_hb_stop() {
@@ -270,7 +275,10 @@ _avs_hb_stop() {
 run_scenario_one() {
    local target="$1" lane="$2" offset_ms="$3" cache="$4" attack="$5"
    _avs_hb_start "${target}"
-   trap '_avs_hb_stop' RETURN
+   ## EXIT (not RETURN): this runs inside a command substitution, and restore_golden/boot can
+   ## die (exit) -- 'exit' fires an EXIT trap but NOT a RETURN trap, so EXIT reaps the heartbeat
+   ## on both the normal return and the die path.
+   trap '_avs_hb_stop' EXIT
    restore_golden "${target}"
    if [ "${lane}" = 'no-tor' ]; then
       "${VBOXMANAGE}" modifyvm "${target}" --nic1 null >/dev/null 2>&1 || true
