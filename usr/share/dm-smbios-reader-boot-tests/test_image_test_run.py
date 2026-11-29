@@ -32,7 +32,7 @@ def _write_exec(path, body):
 
 
 def _make_env(tmp_path, target_line, dm_vbox_body='exit 0\n',
-              dm_args=None, dm_image_test_body='exit 0\n'):
+              dm_args=None, dm_image_test_body='exit 0\n', write_serial_log=True):
     binp = tmp_path / 'bin'
     binp.mkdir()
     marker = tmp_path / 'dm-vbox.calls'
@@ -49,10 +49,18 @@ def _make_env(tmp_path, target_line, dm_vbox_body='exit 0\n',
     dm_vbox = binp / 'dm-smbios-reader-vbox-stub'
     _write_exec(dm_vbox, 'echo "$@" >> "' + str(marker) + '"\n' + dm_vbox_body)
     ## The kvm serial backend: record its argv (so a test asserts the mapped
-    ## --target kvm <DM_ARGS> --serial-log invocation) and return a chosen rc.
+    ## --target kvm <DM_ARGS> --serial-log invocation) and return a chosen rc. When
+    ## write_serial_log, it also writes to the --serial-log path to model a REAL boot's
+    ## evidence (the runner refuses an rc-0 run that produced an EMPTY log); set False to
+    ## model a query-only exit that boots nothing.
     dm_image_test = binp / 'dm-smbios-reader-image-test-stub'
+    write_log = ''
+    if write_serial_log:
+        write_log = ('prev=""\nfor a in "$@"; do\n'
+                     '  [ "$prev" = "--serial-log" ] && printf "serial boot output\\n" > "$a"\n'
+                     '  prev="$a"\ndone\n')
     _write_exec(dm_image_test,
-                'echo "$@" >> "' + str(im_marker) + '"\n' + dm_image_test_body)
+                'echo "$@" >> "' + str(im_marker) + '"\n' + write_log + dm_image_test_body)
 
     config = tmp_path / 'image-test.conf'
     if dm_args is None:
@@ -138,16 +146,17 @@ def test_target_kvm_publishes(tmp_path):
     assert (env['results'] / 'unit').is_dir(), 'publish did not create the run subtree'
 
 
-def test_target_kvm_rejects_query_only_flag(tmp_path):
-    ## A query-only DM_ARGS flag (dm-smbios-reader-image-test --resolve-target) PRINTS and
-    ## exits 0 WITHOUT booting -> it would publish a false PASS. The runner rejects it
-    ## (exit 2) BEFORE invoking the serial tool or publishing.
+def test_target_kvm_refuses_evidence_free_pass(tmp_path):
+    ## A query-only flag (dm-smbios-reader-image-test --resolve-target, and its argparse
+    ## short/abbrev forms) PRINTS and exits 0 WITHOUT booting, so the --serial-log is never
+    ## written. The runner must NOT publish that as PASS: rc 0 + an EMPTY serial log ->
+    ## exit 2, nothing published. Spelling-independent (gates on evidence, not argv parsing).
     env = _make_env(tmp_path, 'TARGET="kvm"',
-                    dm_args=['--disk', '/img.qcow2', '--resolve-target'])
+                    dm_args=['--disk', '/img.qcow2', '--resolve-target'],
+                    write_serial_log=False)
     res = _run(env)
     assert res.returncode == 2, res.stdout + res.stderr
-    assert 'query-only' in res.stderr, res.stderr
-    assert not env['im_marker'].exists(), 'serial tool ran on a query-only DM_ARGS'
+    assert 'evidence-free' in res.stderr, res.stderr
     assert not (env['results'] / 'unit').exists(), 'a false PASS was published'
 
 

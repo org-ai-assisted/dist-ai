@@ -45,10 +45,11 @@ def env(tmp_path):
     """A stub PATH + env so the real image-test-gc runs unprivileged.
 
     sudo -> drop the leading '-u <user>' and exec the rest (so VBoxManage/virsh resolve
-    to the stubs below); id -> user exists; getent -> a home under tmp; safe-rm -> record
-    its args to a marker so a test can assert it did/did not run; virsh -> record its
-    args to a marker (the kvm backend) so a test can assert destroy/undefine ran and NO
-    `--remove-all-storage` (the shared-base safety crux) was ever issued.
+    to the stubs below); id -> user exists; getent -> a home under tmp; safe-rm (vbox arm)
+    AND rm (kvm images wipe, run `sudo -u <user> -- rm`) -> record their args to a marker
+    so a test can assert the wipe target; virsh -> record its args to a marker (the kvm
+    backend) so a test can assert destroy/undefine ran and NO `--remove-all-storage` (the
+    shared-base safety crux) was ever issued.
     """
     binp = tmp_path / 'bin'
     binp.mkdir()
@@ -62,6 +63,10 @@ def env(tmp_path):
     _write_exec(binp / 'getent',
                 'echo "eph-inst-kicksecure-built:x:9999:9999::' + str(home) + ':/bin/bash"\n')
     _write_exec(binp / 'safe-rm', 'echo "$@" >> "' + str(marker) + '"\n')
+    ## plain rm: the kvm images wipe runs `sudo -u <user> -- rm` (NOT safe-rm, whose
+    ## per-user denylist the untrusted eph user could use to skip the wipe). Record only;
+    ## a non-deleting stub lets a test assert the post-wipe reclaim check.
+    _write_exec(binp / 'rm', 'echo "$@" >> "' + str(marker) + '"\n')
     ## Default virsh stub: record every call; `list` emits nothing. The kvm tests
     ## override it to emit domains / inject a list/undefine failure.
     _write_exec(binp / 'virsh',
@@ -239,6 +244,19 @@ def test_target_kvm_never_removes_shared_storage(env):
     rm_targets = env['marker'].read_text().split()
     assert rm_targets[-1] == _kvm_images_dir(env), rm_targets
     assert 'VirtualBox' not in env['marker'].read_text()
+
+
+def test_target_kvm_images_not_reclaimed_fails(env):
+    ## Honest reclaim: `rm --force` masks a skipped/blocked wipe in its exit code (a planted
+    ## ~/.config/safe-rm denylist, a symlink-confined delete), so the post-wipe `-e` check
+    ## must FAIL LOUD if the images dir still exists -- never a false "done". The rm stub
+    ## records but does NOT delete, and the dir pre-exists, so the check sees it survive.
+    (env['home'] / '.local' / 'share' / 'libvirt' / 'images').mkdir(parents=True)
+    _seed_virsh(env, [])
+    res = _run_target(env, '--target', 'kvm')
+    assert res.returncode != 0, res.stdout + res.stderr
+    assert 'not reclaimed' in res.stderr, res.stderr
+    assert 'done' not in res.stdout
 
 
 def test_target_kvm_list_failure_aborts_before_wipe(env):

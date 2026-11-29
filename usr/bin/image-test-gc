@@ -142,14 +142,24 @@ main() {
       done
       ## Drop the eph user's PRIVATE session-pool images dir (the default qemu:///session
       ## pool target; throwaway per-run overlays live here) -- the GUARANTEED storage
-      ## reclaim. Run AS THE EPH USER, not root: the eph user owns every intermediate path
-      ## component (.local, share, libvirt), so a root `rm -rf` would FOLLOW an eph-planted
-      ## symlink there out to a protected target; as the eph user it can only ever delete
-      ## its OWN files (mirrors dm-release-test's `sudo -u <account> -- safe-rm`). The eph-*
-      ## home is disposable and holds NO shared base -- the shared/pristine base is a
-      ## persist-* account's pool volume (gc-refused), never in an eph-* user's dir.
+      ## reclaim. Run AS THE EPH USER with PLAIN rm, deliberately NOT safe-rm:
+      ##  - as the eph user (not root): the eph user owns every intermediate path component
+      ##    (.local, share, libvirt), so a root `rm -rf` would FOLLOW an eph-planted symlink
+      ##    there out to a protected target; as the eph user, rm can only delete the eph's
+      ##    OWN files (a symlinked-away target is permission-denied, never removed).
+      ##  - plain rm, NOT safe-rm: safe-rm reads the TARGET (eph) user's ~/.config/safe-rm
+      ##    denylist, which that UNTRUSTED user could set to the images dir so safe-rm SKIPS
+      ##    it (exit 0, nothing deleted) -- a storage leak behind a false "done". Plain rm
+      ##    has no such config (precedent: dist-ai scratch wipes use plain `rm --force`).
+      ## The eph-* home is disposable and holds NO shared base -- the shared/pristine base
+      ## is a persist-* account's pool volume (gc-refused), never in an eph-* user's dir.
       images_dir="${home}/.local/share/libvirt/images"
-      sudo -u "${user}" -- safe-rm --recursive --force -- "${images_dir}"
+      ## style-ok: no-safe-rm -- REQUIRED plain rm: run as the untrusted eph user, safe-rm would read that user's ~/.config/safe-rm denylist and could be told to SKIP the wipe (storage leak + false done); plain rm has no such config
+      sudo -u "${user}" -- rm --recursive --force -- "${images_dir}"
+      ## Honest reclaim: VERIFY (as root) the dir is actually gone. `rm --force` masks a
+      ## permission/skip failure in its exit code, so a symlink-confined or otherwise-blocked
+      ## wipe must not read as success -- a survivor here means storage was NOT reclaimed.
+      [ ! -e "${images_dir}" ] || die 1 "images dir not reclaimed for ${user} (still present: ${images_dir})"
       ## Honest completion: re-list and FAIL LOUD if any domain survived (one that would not
       ## power off, or a name virsh could not address) -- never a false "done" over a
       ## leftover. rc-checked assignment: a broken re-list aborts, it never reads as clean.

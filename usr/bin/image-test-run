@@ -151,17 +151,7 @@ main() {
    local -a publish_args=()
    rc=0
    if [ "${TARGET}" = 'kvm' ]; then
-      local dm_qemu arg
-      ## Reject a query-only DM_ARGS flag: dm-smbios-reader-image-test --resolve-target
-      ## (and -h/--help) PRINT and exit 0 WITHOUT booting any image, which would publish a
-      ## PASS for a run that tested nothing (a false green).
-      for arg in "${DM_ARGS[@]}"; do
-         case "${arg}" in
-            --resolve-target|-h|--help)
-               die 2 "DM_ARGS may not contain query-only flag '${arg}' (exits 0 without testing -- would publish a false PASS)"
-               ;;
-         esac
-      done
+      local dm_qemu
       artifact="$(sudo -u "${TEST_USER}" -- mktemp --tmpdir "image-test-${NAME}.XXXXXX.log")"
       ## dm-smbios-reader-qemu lives BESIDE the serial tool (same share dir), NOT on PATH in
       ## the installed package; pass its path explicitly -- the serial tool otherwise
@@ -179,6 +169,15 @@ main() {
       sudo -u "${TEST_USER}" -- "${dm_image_test}" --target kvm \
          --dm-smbios-reader-qemu "${dm_qemu}" \
          --serial-log "${artifact}" "${DM_ARGS[@]}" || rc=$?
+      ## Refuse an EVIDENCE-FREE success: a real boot always writes serial output to the
+      ## log, so rc 0 with an EMPTY log means the tool exited WITHOUT booting -- a query-only
+      ## DM_ARGS flag (--resolve-target and its argparse short/abbrev forms, -h/--help) that
+      ## prints and exits 0. Publishing that as PASS is a false green. Gate on the produced
+      ## EVIDENCE, not on parsing the inner tool's argv (spelling-independent).
+      if [ "${rc}" -eq 0 ] && [ ! -s "${artifact}" ]; then
+         safe-rm --force -- "${artifact}"
+         die 2 "serial tool exited 0 without writing serial output to '${artifact}' (query-only DM_ARGS flag, or no boot) -- refusing to publish an evidence-free PASS"
+      fi
       publish_args=( "${RESULTS_ROOT}" "${NAME}" "${TEST_USER}" "${MODE}" \
          "${rc}" "" --step-stdout-file "${artifact}" "${expect[@]}" )
    else
