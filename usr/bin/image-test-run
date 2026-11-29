@@ -172,8 +172,12 @@ main() {
       ## Refuse an EVIDENCE-FREE success: a real boot always writes serial output to the
       ## log, so rc 0 with an EMPTY log means the tool exited WITHOUT booting -- a query-only
       ## DM_ARGS flag (--resolve-target and its argparse short/abbrev forms, -h/--help) that
-      ## prints and exits 0. Publishing that as PASS is a false green. Gate on the produced
-      ## EVIDENCE, not on parsing the inner tool's argv (spelling-independent).
+      ## prints and exits 0. Gate on the produced EVIDENCE, not on parsing the inner tool's
+      ## argv (spelling-independent). SCOPE: this catches an OPERATOR query-only-flag mistake
+      ## in the (root-owned, trusted) config under a benign TEST_USER. It is NOT a boundary
+      ## against a MALICIOUS TEST_USER: that user runs the VM and owns the serial output and
+      ## thus the whole PASS/FAIL verdict (and could forge this log too), so NO runner-side
+      ## check can make its verdict trustworthy -- the TEST_USER trust boundary, not this.
       if [ "${rc}" -eq 0 ] && [ ! -s "${artifact}" ]; then
          safe-rm --force -- "${artifact}"
          die 2 "serial tool exited 0 without writing serial output to '${artifact}' (query-only DM_ARGS flag, or no boot) -- refusing to publish an evidence-free PASS"

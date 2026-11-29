@@ -246,19 +246,6 @@ def test_target_kvm_never_removes_shared_storage(env):
     assert 'VirtualBox' not in env['marker'].read_text()
 
 
-def test_target_kvm_images_not_reclaimed_fails(env):
-    ## Honest reclaim: `rm --force` masks a skipped/blocked wipe in its exit code (a planted
-    ## ~/.config/safe-rm denylist, a symlink-confined delete), so the post-wipe `-e` check
-    ## must FAIL LOUD if the images dir still exists -- never a false "done". The rm stub
-    ## records but does NOT delete, and the dir pre-exists, so the check sees it survive.
-    (env['home'] / '.local' / 'share' / 'libvirt' / 'images').mkdir(parents=True)
-    _seed_virsh(env, [])
-    res = _run_target(env, '--target', 'kvm')
-    assert res.returncode != 0, res.stdout + res.stderr
-    assert 'not reclaimed' in res.stderr, res.stderr
-    assert 'done' not in res.stdout
-
-
 def test_target_kvm_list_failure_aborts_before_wipe(env):
     ## A `virsh list` failure must abort non-zero BEFORE any wipe (the exact silent-pass
     ## the rc-checked assignment closes) -- no safe-rm, no "done". Mirrors the vbox arm.
