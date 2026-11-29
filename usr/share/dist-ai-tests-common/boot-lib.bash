@@ -182,14 +182,18 @@ bl_nbd_attach_rootfs() {
   printf '%s\n' "${bl_nbd_mnt}"
 }
 
-## True ONLY when <dir> is DEFINITIVELY not a mountpoint. `mountpoint -q` exits 32 for
-## "not a mountpoint", 0 while still mounted, and 1 on an INSPECTION error (permission /
-## stat failure) -- so only exit 32 proves absence. A caller gating on this stays
-## FAIL-CLOSED on an ambiguous probe: an inspection error is never read as "unmounted",
-## so a handle is never dropped over a still-live mount.
+## True when <dir> is DEFINITIVELY not a mountpoint. `mountpoint -q` exits 0 while mounted,
+## 32 when the path exists but is not a mount, and 1 on a stat failure. Exit 1 is AMBIGUOUS:
+##   - the path does NOT exist (ENOENT) -> it cannot be a mount -> ABSENT (must proceed, or a
+##     removed/never-created mount dir would wedge detach forever via the entry-guard), OR
+##   - the path exists but could not be probed (permission / I/O error) -> UNKNOWN -> treat as
+##     "still mounted" so a caller stays FAIL-CLOSED and never drops a handle over a live mount.
+## The `[ -e ]` pre-check splits the two: a missing path is absent; an existing-but-unprobeable
+## one is not. Only exit 32 (exists, not a mount) otherwise proves absence.
 bl_mount_absent() {
-  local rc
-  mountpoint -q "$1"
+  local dir="$1" rc
+  [ -e "${dir}" ] || return 0
+  mountpoint -q "${dir}"
   rc=$?
   [ "${rc}" -eq 32 ]
 }

@@ -204,7 +204,7 @@ fi
 ## invoked indirectly, through the sourced subject, so shellcheck cannot see the calls.
 # shellcheck disable=SC2317  ## stubs invoked indirectly via the sourced boot-lib subject
 nbd_lifecycle_tests() {
-  local f1_rc f1_lazy_ran f1c_mounted f1c_rc me_rc f2_rc f2_mnt f3_rc f3c_rc g2_mnt g2_rc g2_order g2b_rc g2b_order gd_rc nbd_sysblock nbd_cmd_log
+  local f1_rc f1_lazy_ran f1c_mounted f1c_rc me_rc en_rc f2_rc f2_mnt f3_rc f3c_rc g2_mnt g2_rc g2_order g2b_rc g2b_order gd_rc nbd_sysblock nbd_cmd_log nbd_mnt_real nbd_mnt_gone
 
   ## Shared stubs: skip the settle sleeps, and model nbd CONNECTED state the way the kernel
   ## does -- via /sys/block/nbdN/pid presence -- under an overridable base (BL_NBD_SYS_BLOCK)
@@ -226,6 +226,14 @@ nbd_lifecycle_tests() {
   ## the mountpoint flag WITHOUT releasing the device, which would make the fail-closed
   ## check pass over a still-held overlay. The stub distinguishes `umount -l` and records
   ## if it ran -- the assertion fails if the subject ever reaches for lazy umount.
+  ## bl_mount_absent [ -e ]-checks the path FIRST (a missing dir cannot be a mount -> absent),
+  ## so the mount fixtures must point at a REAL dir to exercise the mountpoint-probe logic;
+  ## rmdir is a no-op stub so the dir survives each case. nbd_mnt_gone is a path that does NOT
+  ## exist, for the missing-dir case.
+  nbd_mnt_real="${sha_dir}/nbdmnt"
+  mkdir --parents "${nbd_mnt_real}"
+  nbd_mnt_gone="${sha_dir}/nbdmnt-gone"
+  safe-rm --recursive --force -- "${nbd_mnt_gone}"
   f1_lazy_ran=0
   umount() {
     case "$1" in
@@ -242,11 +250,11 @@ nbd_lifecycle_tests() {
   sync() { :; }
   rmdir() { return 0; }
   qemu-nbd() { return 0; }
-  bl_nbd_mnt='/fake/mnt'
+  bl_nbd_mnt="${nbd_mnt_real}"
   bl_nbd_dev='/dev/nbd3'
   f1_rc=0
   bl_nbd_detach 2>/dev/null || f1_rc="$?"
-  if [ "${f1_rc}" -ne 0 ] && [ "${bl_nbd_mnt}" = '/fake/mnt' ] && [ "${bl_nbd_dev}" = '/dev/nbd3' ] && [ "${f1_lazy_ran}" -eq 0 ]; then
+  if [ "${f1_rc}" -ne 0 ] && [ "${bl_nbd_mnt}" = "${nbd_mnt_real}" ] && [ "${bl_nbd_dev}" = '/dev/nbd3' ] && [ "${f1_lazy_ran}" -eq 0 ]; then
     pass "F1: a busy mount makes bl_nbd_detach fail-closed, KEEP both handles, and use no lazy umount"
   else
     fail "F1: busy-mount detach rc=${f1_rc} mnt='${bl_nbd_mnt}' dev='${bl_nbd_dev}' lazy=${f1_lazy_ran} (expected non-zero + retained + no lazy)"
@@ -267,7 +275,7 @@ nbd_lifecycle_tests() {
     return 0
   }
   qemu-nbd() { return 0; }
-  bl_nbd_mnt='/fake/mnt'
+  bl_nbd_mnt="${nbd_mnt_real}"
   bl_nbd_dev='/dev/nbd3'
   f1c_rc=0
   bl_nbd_detach 2>/dev/null || f1c_rc="$?"
@@ -276,20 +284,37 @@ nbd_lifecycle_tests() {
   else
     fail "canary: clean detach rc=${f1c_rc} mnt='${bl_nbd_mnt}' dev='${bl_nbd_dev}' (expected 0 + cleared)"
   fi
-  ## A mountpoint INSPECTION error (exit 1, NOT the definitive not-a-mountpoint 32) must NOT
+  ## A mountpoint INSPECTION error on an EXISTING path (exit 1, NOT the definitive 32) must NOT
   ## read as unmounted: detach fail-closes and KEEPS both handles. The old any-non-zero logic
   ## cleared here, dropping a handle over a possibly-still-live mount.
   mountpoint() { return 1; }
   umount() { return 0; }
   qemu-nbd() { return 0; }
-  bl_nbd_mnt='/fake/mnt'
+  bl_nbd_mnt="${nbd_mnt_real}"
   bl_nbd_dev='/dev/nbd3'
   me_rc=0
   bl_nbd_detach 2>/dev/null || me_rc="$?"
-  if [ "${me_rc}" -ne 0 ] && [ "${bl_nbd_mnt}" = '/fake/mnt' ] && [ "${bl_nbd_dev}" = '/dev/nbd3' ]; then
-    pass "a mountpoint inspection error (exit 1) fails detach closed and KEEPS both handles"
+  if [ "${me_rc}" -ne 0 ] && [ "${bl_nbd_mnt}" = "${nbd_mnt_real}" ] && [ "${bl_nbd_dev}" = '/dev/nbd3' ]; then
+    pass "a mountpoint inspection error on an existing path fails detach closed and KEEPS both handles"
   else
     fail "mountpoint-error detach rc=${me_rc} mnt='${bl_nbd_mnt}' dev='${bl_nbd_dev}' (expected non-zero + retained)"
+  fi
+  ## A MISSING mount dir (mountpoint -q exits 1 via ENOENT) is DEFINITIVELY not a mount: detach
+  ## must PROCEED (clear the mount handle, disconnect, clear the device), never wedge. Keying
+  ## "absent" on exit 32 ALONE read this as "maybe mounted" and returned 2 forever, so the
+  ## entry-guard failed every later attach. mountpoint is stubbed to exit 1 to prove the subject
+  ## does not even consult it -- the [ -e ] pre-check short-circuits a non-existent path.
+  mountpoint() { return 1; }
+  umount() { return 0; }
+  qemu-nbd() { return 0; }
+  bl_nbd_mnt="${nbd_mnt_gone}"
+  bl_nbd_dev='/dev/nbd3'
+  en_rc=0
+  bl_nbd_detach 2>/dev/null || en_rc="$?"
+  if [ "${en_rc}" -eq 0 ] && [ -z "${bl_nbd_mnt}" ] && [ -z "${bl_nbd_dev}" ]; then
+    pass "a missing mount dir is treated as unmounted (detach proceeds, never wedges)"
+  else
+    fail "missing-mnt detach rc=${en_rc} mnt='${bl_nbd_mnt}' dev='${bl_nbd_dev}' (expected 0 + cleared, no wedge)"
   fi
 
   ## F2: the qemu-nbd --connect is the atomic claim -- a lost race on the first free
