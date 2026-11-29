@@ -29,11 +29,24 @@ share_dir="${script_dir}/../dm-smbios-reader-boot-tests"
 
 tmp="$(mktemp --directory)"
 
-## Isolate the request slot from the caller's REAL ~/.cache. The fragment derives req_dir from the
-## passwd home (getent passwd <uid> | cut -d: -f6) and hands the request to leaprun, so stub BOTH as
-## bash FUNCTIONS below: a function shadows the external by NAME, with no PATH manipulation and no
-## hostile-TMPDIR path placed on PATH or embedded in a stub -- the test owns a throwaway slot outright
-## and never reads, writes, or deletes anything under the real user cache, nor runs the real privleap.
+## getent is stubbed below to emit ${fake_home} (== ${tmp}/home) as passwd field 6, which
+## grub-boot-select.bsh resolves with `cut -d: -f6` -- a real passwd home is colon- AND newline-free
+## by format. ${tmp} comes from TMPDIR, so fail CLOSED unless it is a plain path (only
+## [A-Za-z0-9._/-]): a ':' or newline would truncate the record and resolve req_dir to a dir OUTSIDE
+## the temp tree, which the test would then create + safe-rm files in. The function stubs already
+## removed the PATH-split and heredoc-quote surfaces; this allowlist closes the remaining passwd-record
+## surface, fail-closed on every unsafe byte at once. A normal TMPDIR never yields one.
+case "${tmp}" in
+   *[!A-Za-z0-9._/-]*)
+      printf '%s\n' "FATAL: mktemp path unsafe for the getent passwd stub (byte outside [A-Za-z0-9._/-]): ${tmp}" >&2
+      safe-rm --recursive --force -- "${tmp}" 2>/dev/null || true
+      exit 1
+      ;;
+esac
+
+## Isolate the request slot from the caller's REAL ~/.cache: the stub getent/leaprun functions below
+## point the fragment at this throwaway home, so the test never reads, writes, or deletes anything
+## under the real user cache, nor runs the real privleap action.
 fake_home="${tmp}/home"
 install -d -m 0700 -- "${fake_home}/.cache"
 req="${fake_home}/.cache/vbox-grub-set-next-boot-mode"
@@ -169,6 +182,28 @@ check "symlink req_dir refused (non-zero rc)" \
    "$([ "${rc}" != '0' ] && printf '%s' true || printf '%s' false)"
 check "symlink target left untouched (victim passphrase intact)" \
    "$([ -f "${victim}/passphrase" ] && printf '%s' true || printf '%s' false)"
+
+## 5. The getent-stub passwd-record guard must fail CLOSED on a ':' in TMPDIR. getent emits
+## ${fake_home} as passwd field 6, which grub-boot-select.bsh resolves with `cut -d: -f6`, so a colon
+## in the temp path truncates req_dir to a dir OUTSIDE the temp tree -- which a guardless run then
+## creates + deletes request files in. Re-invoke this suite under a colon TMPDIR (recursion-gated via
+## GUARD_CANARY_CHILD) and assert it exits 1 at the guard with a planted EXTERNAL file intact.
+## Canary-RED without the allowlist guard (the external disk file is clobbered; no exit 1 there).
+if [ -z "${GUARD_CANARY_CHILD:-}" ]; then
+   canary_base="$(mktemp --directory)"
+   ## cut -d: -f6 truncates the stub home to ${canary_base} (itself colon-free), so a guardless child
+   ## would create + safe-rm request files under ${canary_base}/.cache -- plant a victim disk there.
+   install -d -m 0700 -- "${canary_base}/.cache/vbox-grub-set-next-boot-mode"
+   printf '%s' 'KEEP' > "${canary_base}/.cache/vbox-grub-set-next-boot-mode/disk"
+   install -d -m 0700 -- "${canary_base}:x"
+   crc=0
+   GUARD_CANARY_CHILD=1 TMPDIR="${canary_base}:x" bash "${BASH_SOURCE[0]}" >/dev/null 2>&1 || crc=$?
+   check "colon-TMPDIR fails closed at the passwd-stub guard (exit 1, got ${crc})" \
+      "$([ "${crc}" = '1' ] && printf '%s' true || printf '%s' false)"
+   check "colon-TMPDIR leaves the external (truncated-home) file intact" \
+      "$([ -f "${canary_base}/.cache/vbox-grub-set-next-boot-mode/disk" ] && printf '%s' true || printf '%s' false)"
+   safe-rm --recursive --force -- "${canary_base}" "${canary_base}:x" 2>/dev/null || true
+fi
 
 if [ "${failures}" -ne 0 ]; then
    printf '%s\n' "${failures} grub-boot-select.bsh assertion(s) failed" >&2
