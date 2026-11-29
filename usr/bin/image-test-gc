@@ -36,10 +36,43 @@ die() {
 }
 
 main() {
-   local user home vmname vms_raw ipc_dir
+   local user home vmname vms_raw ipc_dir target='virtualbox'
    local -a vmnames=()
+   ## --target selects the backend to wipe; default virtualbox keeps every existing
+   ## caller unchanged. Parsed before the EPHEMERAL_USER positional.
+   while [ "$#" -gt 0 ]; do
+      case "$1" in
+         --target)
+            [ "$#" -ge 2 ] || die 2 "--target requires a value (virtualbox|kvm)"
+            target="$2"
+            shift 2
+            ;;
+         --target=*)
+            target="${1#--target=}"
+            shift
+            ;;
+         --)
+            shift
+            break
+            ;;
+         -*)
+            die 2 "unknown option '$1'"
+            ;;
+         *)
+            break
+            ;;
+      esac
+   done
+   case "${target}" in
+      virtualbox|kvm)
+         true
+         ;;
+      *)
+         die 2 "--target must be virtualbox or kvm, got '${target}'"
+         ;;
+   esac
    user="${1:-}"
-   [ -n "${user}" ] || die 2 "usage: ${me} EPHEMERAL_USER (eph-*)"
+   [ -n "${user}" ] || die 2 "usage: ${me} [--target virtualbox|kvm] EPHEMERAL_USER (eph-*)"
    [ "${user}" != 'root' ] || die 2 "refusing root"
    id "${user}" >/dev/null 2>&1 || die 2 "no such user: '${user}'"
    ## Guard: only an ephemeral pool user is wipeable; the golden fleet never is.
@@ -54,6 +87,13 @@ main() {
          die 2 "'${user}' is not an ephemeral pool user (eph-*); refusing"
          ;;
    esac
+
+   ## The eph-* safety guard above applies to BOTH backends. The kvm (libvirt-domain)
+   ## wipe backend is not yet ported -- fail fast rather than silently skip cleanup and
+   ## report a false "done" that leaves domains/overlays accumulating.
+   if [ "${target}" = 'kvm' ]; then
+      die 2 "--target kvm GC is under construction: the libvirt-domain wipe backend is not yet ported; use --target virtualbox"
+   fi
 
    home="$(getent passwd "${user}" | cut -d: -f6)"
    printf '%s\n' "${me}: wiping VirtualBox state for ${user}"

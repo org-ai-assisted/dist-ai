@@ -88,6 +88,7 @@ main() {
    NAME=""
    TEST_USER=""
    MODE=""
+   TARGET="virtualbox"
    local -a DM_ARGS=()
    # shellcheck disable=SC1090  # config path is runtime-provided, not constant
    source "${config}"  ## style-ok: lpe-untrusted-source-eval -- config is /etc/image-test/%i.conf (root-owned dir); image-test@.service is root-triggered only and %i cannot path-traverse
@@ -102,6 +103,23 @@ main() {
          ;;
       *)
          die 2 "config '${config}': MODE must be run or install, got '${MODE}'"
+         ;;
+   esac
+
+   ## TARGET selects the backend; default virtualbox keeps every existing config
+   ## unchanged. The kvm run backend is not yet ported -- gate it HONESTLY so a kvm
+   ## config fails loudly instead of silently driving the vbox tool against a kvm image.
+   ## Validated AFTER the dm-vm-lock re-exec because TARGET is config-sourced; a WIP kvm
+   ## config harmlessly acquires then releases the work lock on the die below.
+   case "${TARGET}" in
+      virtualbox)
+         true
+         ;;
+      kvm)
+         die 2 "config '${config}': TARGET kvm image-test run is under construction: the kvm run backend is not yet ported; use TARGET=virtualbox"
+         ;;
+      *)
+         die 2 "config '${config}': TARGET must be virtualbox or kvm, got '${TARGET}'"
          ;;
    esac
 

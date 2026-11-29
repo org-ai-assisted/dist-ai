@@ -126,3 +126,42 @@ def test_unknown_prefix_refused(env):
     res = _run(env, 'random-user')
     assert res.returncode != 0, res.stdout + res.stderr
     assert not env['marker'].exists(), 'safe-rm ran on an unknown-prefix account'
+
+
+def _run_target(env, *args, user='eph-inst-kicksecure-built'):
+    ## Drive the REAL image-test-gc with leading --target args before the user.
+    return subprocess.run(
+        [str(GC), *args, user], env=env['environ'],
+        capture_output=True, text=True, timeout=60)
+
+
+def test_target_bogus_rejected(env):
+    ## An unknown --target is rejected (exit 2) before any wipe.
+    _write_exec(env['bin'] / 'VBoxManage', 'exit 0\n')
+    res = _run_target(env, '--target', 'bogus')
+    assert res.returncode == 2, res.stdout + res.stderr
+    assert 'must be virtualbox or kvm' in res.stderr
+    assert not env['marker'].exists(), 'safe-rm ran on a rejected target'
+
+
+def test_target_kvm_gated_wip(env):
+    ## --target kvm is an HONEST WIP gate: it dies (exit 2) AFTER the eph-* guard and
+    ## BEFORE any wipe, so a kvm caller fails loud rather than silently skipping cleanup
+    ## and printing a false "done".
+    _write_exec(env['bin'] / 'VBoxManage', 'exit 0\n')
+    res = _run_target(env, '--target', 'kvm')
+    assert res.returncode == 2, res.stdout + res.stderr
+    assert 'under construction' in res.stderr
+    assert not env['marker'].exists(), 'kvm gate must not reach the VBox wipe'
+    assert 'done' not in res.stdout
+
+
+def test_target_virtualbox_is_default_path(env):
+    ## Explicit --target virtualbox is byte-identical to the default: it drives the
+    ## VBox wipe (safe-rm runs, "done" printed), proving the default-preserving seam.
+    _write_exec(env['bin'] / 'VBoxManage',
+                'case "$1" in list) echo ;; *) exit 0 ;; esac\n')
+    res = _run_target(env, '--target', 'virtualbox')
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert env['marker'].exists(), 'virtualbox target did not run the VBox wipe'
+    assert 'done' in res.stdout
