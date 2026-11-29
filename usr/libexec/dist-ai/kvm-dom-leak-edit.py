@@ -90,21 +90,34 @@ def set_link(iface, state):
     link.set("state", state)
 
 
+def _qemu_object_is_ours(value):
+    ## True iff VALUE is exactly OUR filter-dump -object: an EXACT comma-delimited property match,
+    ## never a substring. QEMU splits -object properties on commas (',,' escapes a literal comma),
+    ## so the type is the first property and 'id=f0' is a whole property. A substring test would
+    ## wrongly match an unrelated 'id=f01'/'id=f00' object, or any arg whose text merely contains
+    ## 'filter-dump' and 'id=f0' (e.g. a memory-backend mem-path), and skip or delete the wrong one.
+    opts = [p.replace("\x00", ",") for p in value.replace(",,", "\x00").split(",")]
+    return bool(opts) and opts[0] == "filter-dump" and ("id=%s" % FILTER_DUMP_ID) in opts[1:]
+
+
 def remove_our_object(root):
-    ## Remove ONLY our '-object' + 'filter-dump,id=f0,...' arg PAIR, from whichever
-    ## <qemu:commandline> holds it, leaving every other arg AND the commandline element itself
-    ## intact (libvirt permits only ONE <qemu:commandline>, and it may carry unrelated args like
-    ## `-machine smm=off`). Returns that commandline (for reuse by an add) or None.
+    ## Remove EVERY '-object' + our-filter-dump arg PAIR (keyed on the EXACT id property), from
+    ## whichever <qemu:commandline>(s) hold it, leaving every other arg AND the commandline element
+    ## itself intact (libvirt permits only ONE <qemu:commandline>, and it may carry unrelated args
+    ## like `-machine smm=off`). Removing ALL -- not just the first -- so a stray duplicate id=f0
+    ## (which QEMU would reject at start) can never survive. Returns the first commandline a pair was
+    ## removed from (for an add to reuse), else None.
+    touched = None
     for cmdline in root.findall("{%s}commandline" % QEMU_NS):
         args = cmdline.findall("{%s}arg" % QEMU_NS)
         for idx, arg in enumerate(args):
-            value = arg.get("value") or ""
-            if "filter-dump" in value and "id=%s" % FILTER_DUMP_ID in value:
-                if idx > 0 and (args[idx - 1].get("value") == "-object"):
+            if _qemu_object_is_ours(arg.get("value") or ""):
+                if idx > 0 and args[idx - 1].get("value") == "-object":
                     cmdline.remove(args[idx - 1])
                 cmdline.remove(arg)
-                return cmdline
-    return None
+                if touched is None:
+                    touched = cmdline
+    return touched
 
 
 def set_filter_dump(root, pcap):
@@ -180,7 +193,9 @@ def main():
 
     ET.register_namespace("qemu", QEMU_NS)
     try:
-        tree = ET.parse(sys.stdin)
+        ## nosec B314 -- parses our OWN `virsh dumpxml` output (libvirt domains we define), not
+        ## untrusted input; defusedxml is not warranted here (same disposition as check_seo_test.py).
+        tree = ET.parse(sys.stdin)  # nosec B314
     except ET.ParseError as exc:
         raise SystemExit("kvm-dom-leak-edit: unparsable domain XML: %s" % exc)
     root = tree.getroot()

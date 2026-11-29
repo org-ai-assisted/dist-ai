@@ -238,6 +238,8 @@ CANARY_PC_SEEN=''
 
 gw_started='false'
 ws_started='false'
+## Set true once THIS run attaches the battery 9p share, so teardown detaches only our own.
+ws_share_attached='false'
 ## kvm arm: per-domain pristine base path (the overlay backing + the grubenv pinned backing),
 ## captured by restore_fresh before the disk is swapped to the disposable overlay.
 declare -A kvm_base_path=()
@@ -505,7 +507,11 @@ vm_poweroff() {
 kvm_dom_edit() {
    local dom="$1" xml
    shift
-   xml="$(virsh_session dumpxml "${dom}" 2>/dev/null)" || return 1
+   ## --inactive: edit the PERSISTENT config (what `virsh define` replaces). On a still-running
+   ## domain (e.g. a failed teardown destroy) a live dumpxml would carry the live disk source, so a
+   ## define of it would clobber a just-written repoint and re-point the persistent XML at the
+   ## overlay. The persistent config is the correct, stable base for every edit here.
+   xml="$(virsh_session dumpxml --inactive "${dom}" 2>/dev/null)" || return 1
    xml="$(printf '%s' "${xml}" | "${KVM_DOM_LEAK_EDIT}" "$@")" || return 1
    printf '%s' "${xml}" | virsh_session define /dev/stdin >/dev/null 2>&1
 }
@@ -519,7 +525,7 @@ kvm_overlay_path() {
 ## volume:POOL:VOL; a pool volume is resolved via virsh vol-path. Empty/non-zero on failure.
 kvm_disk_source_path() {
    local dom="$1" rec kind rest pool vol
-   rec="$(virsh_session dumpxml "${dom}" 2>/dev/null | "${KVM_DOM_LEAK_EDIT}" --print-disk-source)" || return 1
+   rec="$(virsh_session dumpxml --inactive "${dom}" 2>/dev/null | "${KVM_DOM_LEAK_EDIT}" --print-disk-source)" || return 1
    kind="${rec%%$'\t'*}"
    case "${kind}" in
       file)
@@ -629,6 +635,9 @@ kvm_boot_workstation_sysmaint() {
    kvm_restore_fresh "${ws}"
    LOCAL_APT_REPOSITORY_BASE="${share_dir}" "${DM_SHARED_APT_REPO}" --target kvm attach "${ws}" \
       || die "${SETUP_RC}" "${ws}: cannot attach the battery shared folder (kvm 9p)"
+   ## Record OUR attach so teardown detaches only a share THIS run added -- never a pre-existing
+   ## user 'shared' fsdev when a run dies before this point.
+   ws_share_attached='true'
    select_installed_sysmaint_offline "$(kvm_overlay_path "${ws}")" '' qcow2 "${kvm_base_path["${ws}"]}"
    virsh_session start "${ws}" >/dev/null 2>&1 \
       || die "${SETUP_RC}" "${ws}: cannot start the Workstation"
@@ -910,9 +919,12 @@ on_exit() {
    if [ "${target}" = kvm ]; then
       kvm_restore_disks
       ## Detach the 9p 'shared' battery fsdev from the WS persistent config before share_dir is
-      ## removed below: dm-shared-apt-repo has no detach verb, and a fsdev whose host source is
-      ## gone fails the next `virsh start`. Best-effort -- teardown must not abort on it.
-      kvm_dom_edit "${ws}" --detach-filesystem shared >/dev/null 2>&1 || true
+      ## removed below: dm-shared-apt-repo has no detach verb, and a fsdev whose host source is gone
+      ## fails the next `virsh start`. ONLY when THIS run attached it -- never a pre-existing user
+      ## 'shared' fsdev on a run that died before the attach. Best-effort -- must not abort teardown.
+      if [ "${ws_share_attached}" = 'true' ]; then
+         kvm_dom_edit "${ws}" --detach-filesystem shared >/dev/null 2>&1 || true
+      fi
    else
       "${VBOXMANAGE}" sharedfolder remove "${ws}" --name shared >/dev/null 2>&1 || true
    fi

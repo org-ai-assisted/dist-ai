@@ -64,6 +64,7 @@ case "\${sub}" in
    dumpxml)
       ## A realistic domain: a pool-volume disk + the external type=user/passt NIC + the internal
       ## type=udp NIC. The volume name follows the domain so vol-path echoes a per-domain base.
+      [ "\$1" = '--inactive' ] && shift   ## persistent-config edits pass --inactive
       dom="\$1"
       ## Only the Workstation carries the 9p battery 'shared' fsdev (attached for the battery);
       ## the teardown detach must strip it from the WS persistent config.
@@ -184,6 +185,10 @@ assert "restore_fresh defines the disk swapped to the overlay (file source)" \
 ## honors it over the overlay header and boots a blank disk. Canary-RED on a swap that kept it.
 assert "restore_fresh strips the stale backingStore so libvirt re-probes the overlay backing" \
    absent "${defines}" '<backingStore'
+## F4a: persistent-config edits dumpxml --inactive, so a still-running domain's LIVE disk source can
+## never clobber a repoint. Canary-RED on a bare dumpxml.
+assert "kvm dom edits read the INACTIVE (persistent) config (dumpxml --inactive)" \
+   contains "${virsh_log}" "dumpxml --inactive"
 
 ## 3. boot_gateway kvm: boot 1 = link down + NO filter-dump; boot 2 = link up + the filter-dump
 ## oracle; two virsh starts; the pin rides the exec seam (no die).
@@ -216,6 +221,8 @@ assert "share attach is steered at the battery dir (LOCAL_APT_REPOSITORY_BASE=sh
 assert "boot_workstation_sysmaint selects SYSMAINT offline on the overlay + pinned base" \
    test "$(cat -- "${sso_log}")" = "${ws_overlay}  qcow2 /pool/Whonix-Workstation.qcow2"
 assert "boot_workstation_sysmaint marks the Workstation started" test "${ws_started}" = 'true'
+assert "boot_workstation_sysmaint records the share attach (ws_share_attached)" \
+   test "${ws_share_attached}" = 'true'
 
 ## 5. story_pair_defined kvm: virsh facts, never VBoxManage. (story_card is a no-op without
 ## shot_dir, so drive a shot_dir to exercise the body, then assert the virsh calls.)
@@ -246,9 +253,22 @@ assert "on_exit kvm detaches the WS battery share fsdev (re-defines WS, filesyst
 true > "${defines}"
 kvm_dom_edit "${ws}" --detach-filesystem shared || true
 assert "detach-filesystem re-defines the WS (the edit succeeded)" contains "${defines}" '<disk'
-assert "detach-filesystem removed the 9p shared target" absent "${defines}" "target dir='shared'"
+## ElementTree serializes attributes with DOUBLE quotes, so the removal is only meaningfully tested
+## against target dir="shared" (a single-quoted probe is vacuously absent and would pass a no-op).
+assert "detach-filesystem removed the 9p shared target" absent "${defines}" 'target dir="shared"'
 assert "detach-filesystem left the other devices intact (udp tunnel NIC kept)" \
    contains "${defines}" 'type="udp"'
+
+## 6c. F3: on_exit detaches ONLY a share THIS run attached. With ws_share_attached=false (a run
+## that died before the attach), on_exit must NOT re-define the WS to strip a (possibly pre-existing
+## user) 'shared' fsdev -- so there is no non-repointing WS define (no pool-volume source left).
+## Canary-RED on an unconditional detach.
+true > "${defines}"
+ws_share_attached='false'
+( on_exit ) >/dev/null 2>&1 || true
+assert "on_exit does NOT detach the share when this run did not attach it" \
+   absent "${defines}" '<source pool='
+ws_share_attached='true'
 
 ## 7. kvm-dom-leak-edit.py edge cases (the REAL helper, crafted input): the filter-dump edits work
 ## at ARG level inside ONE shared qemu:commandline (libvirt permits a single one), QEMU-escape the
@@ -273,6 +293,19 @@ assert "clear filter-dump keeps the unrelated -machine arg" test "$(occ "${out_g
 assert "clear filter-dump removes our object" test "$(occ "${out_g}" 'filter-dump')" -eq 0
 assert "clear filter-dump keeps the still-non-empty commandline" \
    test "$(occ "${out_g}" '<qemu:commandline>')" -eq 1
+## F1: id is matched as an EXACT comma-delimited property, never a substring -- an unrelated object
+## whose id merely STARTS with f0 (id=f01) must survive. Canary-RED on a substring match (id=f0 in
+## id=f01) that wrongly deletes it.
+idf01="<domain ${ns}><devices/><qemu:commandline><qemu:arg value='-object'/><qemu:arg value='filter-dump,id=f01,netdev=other,file=/x.pcap'/></qemu:commandline></domain>"
+out_f1="$(printf '%s' "${idf01}" | "${KVM_DOM_LEAK_EDIT}" --no-filter-dump)"
+assert "clear filter-dump keeps an unrelated id=f01 object (exact-id match, not substring)" \
+   test "$(occ "${out_f1}" 'id=f01')" -eq 1
+## F2: EVERY our id=f0 object is removed, not only the first -- a stray duplicate (which QEMU would
+## reject at start) must never survive. Canary-RED on a remove-first-only that leaves /b.pcap.
+dupf0="<domain ${ns}><devices/><qemu:commandline><qemu:arg value='-object'/><qemu:arg value='filter-dump,id=f0,netdev=hostua-extnic,file=/a.pcap'/><qemu:arg value='-object'/><qemu:arg value='filter-dump,id=f0,netdev=hostua-extnic,file=/b.pcap'/></qemu:commandline></domain>"
+out_f2="$(printf '%s' "${dupf0}" | "${KVM_DOM_LEAK_EDIT}" --no-filter-dump)"
+assert "clear filter-dump removes ALL our id=f0 objects (not just the first)" \
+   test "$(occ "${out_f2}" 'filter-dump')" -eq 0
 ## I: a comma in the pcap path is QEMU-escaped (',,'), else it splits the -object into a second
 ## file=/netdev= and redirects the capture to a different path than the canary reads.
 out_i="$(printf '%s' "<domain ${ns}><devices><interface type='user'/></devices></domain>" | "${KVM_DOM_LEAK_EDIT}" --filter-dump "${work}/a,b.pcap")"
