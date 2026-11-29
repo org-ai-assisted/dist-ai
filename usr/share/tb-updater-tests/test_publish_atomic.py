@@ -29,7 +29,9 @@ tool absent on CI runners) stubbed:
   * a mid-copy failure leaves the PREVIOUS install intact and readable, never a
     partial or world-unreadable tree (canary: FAILS on the old destroy-then-copy
     logic, which wipes the live dir before the failing copy);
-  * a missing '.cache/tb' still publishes the browser rather than shipping nothing.
+  * a missing '.cache/tb' still publishes the browser rather than shipping nothing;
+  * insufficient free space is refused EARLY, before any live-dir mutation, so a
+    would-be ENOSPC mid-copy becomes a loud failure with the old install intact.
 """
 
 import os
@@ -189,6 +191,35 @@ def test_copy_failure_keeps_previous_install_intact(tmp_path):
         "previous install was clobbered by a failed publish"
     assert prev.stat().st_mode & stat.S_IROTH, \
         "previous install left world-unreadable by a failed publish"
+
+
+def test_insufficient_free_space_refuses_and_keeps_install(tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    _make_work_tree(work, with_cache=True)
+
+    ## A previous good install already lives in the published location, readable.
+    global_dir = tmp_path / "tb-binary"
+    prev = global_dir / BROWSER_REL
+    prev.parent.mkdir(parents=True)
+    prev.write_text("PREVIOUS-GOOD-INSTALL\n", encoding="utf-8")
+    prev.chmod(0o755)
+
+    ## Report almost no free space on the target filesystem (df stubbed to 1 KiB).
+    ## Under errexit the pre-flight check must refuse the publish EARLY, before any
+    ## staging/backup/live-dir mutation -- turning a would-be ENOSPC mid-copy into
+    ## a loud, early failure.
+    proc = _drive(work, global_dir,
+                  extra_setup='df() { printf "%s\\n" 1024; }\n', errexit=True)
+
+    assert proc.returncode not in (0, T.DRIVE_UNUSABLE), (
+        f"publisher did not refuse on insufficient space: stderr={proc.stderr}")
+    ## The previous install is fully intact: nothing is touched before the check.
+    assert prev.is_file() and \
+        prev.read_text(encoding="utf-8") == "PREVIOUS-GOOD-INSTALL\n", \
+        "previous install disturbed by a refused low-space publish"
+    ## No staging residue either.
+    assert not (tmp_path / "tb-binary.tmp").exists(), "staging dir left behind"
 
 
 if __name__ == "__main__":
