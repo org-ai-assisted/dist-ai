@@ -186,6 +186,7 @@ def _check(data, verdict, parser, input_path, output_path):
     try:
         os.unlink(output_path)
     except FileNotFoundError:
+        ## no prior-iteration output to clear -- nothing to do
         pass
 
     proc = _run_parser(parser, input_path, output_path)
@@ -200,7 +201,8 @@ def _check(data, verdict, parser, input_path, output_path):
     if proc.returncode == 0:
         if not os.path.isfile(output_path):
             raise FuzzFailure("exit 0 but no output file written")
-        raw = open(output_path, "rb").read()
+        with open(output_path, "rb") as handle:
+            raw = handle.read()
         try:
             text = raw.decode("utf-8")
         except UnicodeDecodeError as exc:
@@ -214,7 +216,8 @@ def _check(data, verdict, parser, input_path, output_path):
         if proc.returncode != 0:
             raise FuzzFailure(
                 f"a valid version was rejected (exit {proc.returncode})")
-        got = open(output_path, "rb").read().decode("utf-8")
+        with open(output_path, "rb") as handle:
+            got = handle.read().decode("utf-8")
         if got != expected:
             raise FuzzFailure(
                 f"round-trip mismatch: wrote {expected!r}, read {got!r}")
