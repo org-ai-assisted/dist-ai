@@ -1,0 +1,128 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## Regression test for libvirt-dist user-setup's session core-limit workaround.
+##
+## libvirt sets RLIMIT_CORE (default unlimited) for each qemu process; on a host
+## whose HARD core limit is 0 that EPERMs under the qemu:///session daemon and the
+## domain fails to start ("cannot limit core file size ... Operation not permitted").
+## user-setup pins it by writing ~/.config/libvirt/qemu.conf (max_core = 0,
+## dump_guest_core = 0) BEFORE its first virsh call, so the session daemon reads it
+## on socket-activation -- no restart. This asserts that config is written.
+##
+## virsh/virt-xml are stubbed; nothing touches a real VM or libvirt stack, and it
+## runs as any user on any host.
+##
+## Self-contained (sources no helper-scripts): detects tools with command -v.
+## style-ok: no-has
+
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+## Resolve the shipped scripts: a checkout via LIBVIRT_DIST_REPO, else the
+## installed package.
+if [ -n "${LIBVIRT_DIST_REPO:-}" ] && [ -d "${LIBVIRT_DIST_REPO}/usr/libexec/libvirt-dist" ]; then
+   libexec_source="${LIBVIRT_DIST_REPO}/usr/libexec/libvirt-dist"
+elif [ -d /usr/libexec/libvirt-dist ]; then
+   libexec_source='/usr/libexec/libvirt-dist'
+else
+   printf '%s\n' "SKIP: libvirt-dist libexec not found (set LIBVIRT_DIST_REPO or install libvirt-dist)" >&2
+   exit 77  ## style-ok: allow-skip: libvirt/qemu stack is an opt-in apt set, absent in the core lane
+fi
+
+for cmd in bash timeout grep safe-rm; do
+   if ! command -v "${cmd}" >/dev/null 2>&1; then
+      printf '%s\n' "FATAL: '${cmd}' missing; a hard requirement of this test." >&2
+      exit 1
+   fi
+done
+
+work_dir="$(mktemp --directory)"
+cleanup() {
+   safe-rm --recursive --force -- "${work_dir}"
+}
+trap cleanup EXIT
+
+## Stubs shadow virsh/virt-xml via PATH, which splits on ':', so a ':' in the temp
+## path would silently route to the real binary. Fail loud on a non-shell-safe dir.
+case "${work_dir}" in
+   *:*)
+      printf '%s\n' "FATAL: TMPDIR yields a ':'-containing path '${work_dir}'; PATH-based stubs cannot shadow virsh." >&2
+      exit 1
+      ;;
+esac
+
+stubs="${work_dir}/stubs"
+sandbox_home="${work_dir}/home"
+shared_dir="${work_dir}/shared"
+mkdir --parents -- "${stubs}" "${sandbox_home}" "${shared_dir}"
+
+## Minimal virsh stub: 'capabilities' reports KVM (so no kvm->qemu rewrite runs),
+## 'dominfo' reports the domain present (so define is skipped), 'dumpxml' reports the
+## shared filesystem already attached (so virt-xml is skipped). The config write
+## under test happens BEFORE any of these, so the exact virsh behaviour is immaterial
+## beyond letting user-setup complete.
+cat > "${stubs}/virsh" <<'VIRSH_STUB'
+#!/bin/bash
+for arg in "$@"; do
+   case "${arg}" in
+      capabilities) printf '%s\n' "<domain type='kvm'/>"; exit 0 ;;
+      dominfo) exit 0 ;;
+      dumpxml) printf '%s\n' "<filesystem><target dir='shared'/></filesystem>"; exit 0 ;;
+   esac
+done
+exit 0
+VIRSH_STUB
+
+cat > "${stubs}/virt-xml" <<'VIRTXML_STUB'
+#!/bin/bash
+exit 0
+VIRTXML_STUB
+
+chmod 0755 -- "${stubs}/virsh" "${stubs}/virt-xml"
+
+status=0
+env -u XDG_CONFIG_HOME -u XDG_STATE_HOME \
+   HOME="${sandbox_home}" \
+   LIBVIRT_DIST_SHARED_DIR="${shared_dir}" \
+   PATH="${stubs}:${PATH}" \
+   timeout --kill-after=15 15 bash "${libexec_source}/user-setup" \
+   > "${work_dir}/run.log" 2>&1 || status="$?"
+
+qemu_conf="${sandbox_home}/.config/libvirt/qemu.conf"
+
+failures=0
+if [ "${status}" -ne 0 ]; then
+   printf '%s\n' "FAIL: user-setup exited ${status}, expected 0." >&2
+   failures=$(( failures + 1 ))
+fi
+if [ ! -f "${qemu_conf}" ]; then
+   printf '%s\n' "FAIL: ${qemu_conf} was not written; the session core-limit workaround is absent." >&2
+   failures=$(( failures + 1 ))
+else
+   if ! grep --line-regexp --fixed-strings "max_core = 0" -- "${qemu_conf}" >/dev/null 2>&1; then
+      printf '%s\n' "FAIL: qemu.conf lacks 'max_core = 0'." >&2
+      failures=$(( failures + 1 ))
+   fi
+   if ! grep --line-regexp --fixed-strings "dump_guest_core = 0" -- "${qemu_conf}" >/dev/null 2>&1; then
+      printf '%s\n' "FAIL: qemu.conf lacks 'dump_guest_core = 0'." >&2
+      failures=$(( failures + 1 ))
+   fi
+fi
+
+if [ "${failures}" -ne 0 ]; then
+   printf '%s\n' "--- user-setup output ---" >&2
+   sed 's/^/    /' -- "${work_dir}/run.log" >&2
+   exit 1
+fi
+
+printf '%s\n' "OK: session qemu.conf written with max_core=0 and dump_guest_core=0."
