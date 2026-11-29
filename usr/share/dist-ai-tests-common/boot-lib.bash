@@ -173,11 +173,15 @@ bl_nbd_attach_rootfs() {
     return 2
   fi
   if ! mount "${root_part}" "${bl_nbd_mnt}"; then
-    ## Clear the handle BEFORE removing its dir (same re-entry window as bl_nbd_detach).
-    local mnt="${bl_nbd_mnt}"
-    bl_nbd_mnt=''
-    rmdir "${mnt}" &>/dev/null || true
-    bl_nbd_rollback_dev
+    ## mount(8) can exit non-zero AFTER mount(2) already succeeded -- exit 16 (MNT_EX_FILEIO):
+    ## mounted, but a utab update / post-mount chown/chmod/idmap/namespace step failed -- so the
+    ## fs may be LIVE. Tear down through bl_nbd_detach, which probes the real mount state (umounts
+    ## a live mount, fails closed + KEEPS both handles if it is busy) before releasing the device.
+    ## A blind rollback would disconnect the nbd node out from under a live ext4 mount (fail-open).
+    if ! bl_nbd_detach; then
+      printf '%s\n' "could not mount ${root_part}, and its overlay would not release" >&2
+      return 2
+    fi
     printf '%s\n' "could not mount ${root_part}" >&2
     return 2
   fi
@@ -192,9 +196,9 @@ bl_nbd_attach_rootfs() {
 ## but-unprobeable or shadowed LIVE mount -- both fail stat identically -- so shortcutting a
 ## stat failure to "absent" would be a FAIL-OPEN (disconnect over a live mount). The only cost
 ## of fail-closed -- a wedge on a handle that points at an already-removed dir -- is removed at
-## the SOURCE: every site clears bl_nbd_mnt BEFORE removing its dir (bl_nbd_detach + the attach
-## mount-failure rollback), so the handle is never left set over a vanished path for a re-entrant
-## detach (an EXIT-trap fired by SIGTERM mid-teardown) to choke on.
+## the SOURCE: bl_nbd_detach clears bl_nbd_mnt BEFORE removing its dir (and the attach
+## mount-failure path tears down through bl_nbd_detach too), so the handle is never left set over
+## a vanished path for a re-entrant detach (an EXIT-trap fired by SIGTERM mid-teardown) to choke on.
 bl_mount_absent() {
   local rc
   mountpoint -q "$1"

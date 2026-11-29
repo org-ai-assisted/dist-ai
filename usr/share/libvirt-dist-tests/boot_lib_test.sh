@@ -204,7 +204,7 @@ fi
 ## invoked indirectly, through the sourced subject, so shellcheck cannot see the calls.
 # shellcheck disable=SC2317  ## stubs invoked indirectly via the sourced boot-lib subject
 nbd_lifecycle_tests() {
-  local f1_rc f1_lazy_ran f1c_mounted f1c_rc me_rc ord_mounted ord_cleared ord_rc f2_rc f2_mnt f3_rc f3c_rc g2_mnt g2_rc g2_order g2b_rc g2b_order gd_rc nbd_sysblock nbd_cmd_log
+  local f1_rc f1_lazy_ran f1c_mounted f1c_rc me_rc ord_mounted ord_cleared ord_rc f2_rc f2_mnt f3_rc f3c_rc m16_mnt m16_mounted m16_um m16_rc g2_mnt g2_rc g2_order g2b_rc g2b_order gd_rc nbd_sysblock nbd_cmd_log
 
   ## Shared stubs: skip the settle sleeps, and model nbd CONNECTED state the way the kernel
   ## does -- via /sys/block/nbdN/pid presence -- under an overridable base (BL_NBD_SYS_BLOCK)
@@ -400,6 +400,60 @@ nbd_lifecycle_tests() {
   else
     fail "canary: rollback-clear rc=${f3c_rc} dev='${bl_nbd_dev}' (expected rc1 + cleared)"
   fi
+
+  ## MOUNT-16: mount(8) can exit non-zero AFTER mount(2) already succeeded (exit 16: mounted but
+  ## a utab/chown/idmap post-step failed), so the fs is LIVE. The mount-failure rollback must
+  ## probe the real mount state and UMOUNT before dropping the device, never blindly disconnect
+  ## the nbd node out from under a live ext4 mount. The old rollback assumed not-mounted and
+  ## skipped umount -- so the umount-ran assertion FAILS on the pre-fix code.
+  bl_pick_free_nbd() { printf '%s\n' /dev/nbd8; }
+  blkid() {
+    case "$*" in
+      *'/dev/nbd8p3'*)
+        printf '%s\n' 'ext4'
+        ;;
+      *)
+        printf '%s\n' ''
+        ;;
+    esac
+  }
+  m16_mnt="${sha_dir}/m16mnt"
+  mktemp() {
+    mkdir --parents "${m16_mnt}"
+    printf '%s\n' "${m16_mnt}"
+  }
+  m16_mounted=1
+  mount() { return 16; }  ## non-zero, but the fs IS mounted (post-mount step failed)
+  mountpoint() {
+    if [ "${m16_mounted}" -eq 1 ]; then
+      return 0
+    fi
+    return 32
+  }
+  m16_um=0
+  umount() {
+    m16_um=1
+    m16_mounted=0
+    return 0
+  }
+  rmdir() { return 0; }
+  qemu-nbd() {
+    if [ "$1" = '--disconnect' ]; then
+      nbd_fake_release "$2"
+    fi
+    return 0
+  }
+  nbd_fake_connect /dev/nbd8  ## device connected; the --disconnect stub releases its marker
+  bl_nbd_dev=''
+  bl_nbd_mnt=''
+  m16_rc=0
+  bl_nbd_attach_rootfs /fake/overlay.qcow2 >/dev/null 2>&1 || m16_rc="$?"
+  if [ "${m16_rc}" -eq 2 ] && [ "${m16_um}" -eq 1 ] && [ -z "${bl_nbd_dev}" ] && [ -z "${bl_nbd_mnt}" ]; then
+    pass "mount exit-16 (mounted-but-failed) rollback UMOUNTS before dropping the device"
+  else
+    fail "mount-16 rollback rc=${m16_rc} umounted=${m16_um} dev='${bl_nbd_dev}' mnt='${bl_nbd_mnt}' (expected rc2 + umount-ran + both cleared)"
+  fi
+  rmdir() { return 0; }
 
   ## GUARD: a leftover handle from a prior failed teardown must NOT be clobbered by the
   ## next attach (which would strand the old device so bl_cleanup could never retry).
