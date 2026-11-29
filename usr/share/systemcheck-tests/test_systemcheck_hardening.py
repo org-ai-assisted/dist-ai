@@ -192,32 +192,61 @@ class LauncherConfineSkipLogic(unittest.TestCase):
         self.assertTrue(self._confine_returns('export SYSTEMCHECK_CONFINE=0'))
 
 
-class LauncherEnvForwardFilter(unittest.TestCase):
-    """The launcher forwards the caller's env into the confined re-exec. Two jobs:
+class LauncherCleanEnvAllowlist(unittest.TestCase):
+    """The confined re-exec starts from 'env -i' (empty) and receives ONLY the
+    allowlist built by systemcheck_build_clean_env. Consequences locked here:
 
-    1. systemd-run REJECTS any --setenv whose NAME is not [A-Za-z_][A-Za-z0-9_]* (or
-       whose VALUE is not valid UTF-8) and aborts the whole run, so a caller's exported
-       bash function ('BASH_FUNC_x%%=...' -- a common, valid env entry) or a stray-byte
-       value would stop systemcheck from ever starting. Those are filtered out.
-    2. The loader/shell code-injection class (LD_*, GCONV_PATH, BASH_ENV, SHELLOPTS,
-       PS4, ...) is removed via a --property=UnsetEnvironment= directive, NOT by
-       skipping the --setenv: a 'skip' only drops the caller's copy and leaves a
-       manager-inherited one in place, whereas UnsetEnvironment deletes the name from
-       every source as the final step. This is a SAME-UID re-exec, so it is NOT a full
-       clean-env allowlist -- every other caller var (session/locale/identity) is still
-       forwarded. (The launcher's UnsetEnvironment list is kept byte-identical to the
-       service's by LauncherHardeningDriftGuard.)"""
+    1. The code-load injection class (LD_*, GCONV_PATH, BASH_ENV/SHELLOPTS, PYTHON*,
+       PERL5*, IFS, ...) is absent by CONSTRUCTION -- it is simply not on the allowlist,
+       so 'env -i' leaves it out. An allowlist cannot miss an injection var the way a
+       denylist can.
+    2. The vars systemcheck NEEDS are preserved: session/GUI (the in-process yad bar) +
+       the user-manager transport that gates GUI output, identity/path, AND the
+       DIAGNOSTIC vars the checks inspect (WHONIX/KICKSECURE, set by PAM/session and read
+       by check_environment_variables). This is FAIL-CLOSED: a needed-but-unlisted var is
+       gone, so these assertions guard against a regression that silently breaks a check.
+    3. Same-uid re-exec: hygiene, not a privilege boundary.
 
-    def _launcher_argv(self, env_line: str) -> list:
-        ## Replace systemd-run with a stub that RECORDS its argv; source the launcher
-        ## and call the confine function, which exec's the stub. Return the full argv.
+    Two confinement entries share the one builder: the interactive path (systemd-run +
+    'env -i' tail) and the autostart in-place path (SYSTEMCHECK_AUTOSTART_CONFINE=1 ->
+    'exec env -i', no nested transient scope)."""
+
+    def _clean_env(self, env_line: str) -> list:
+        ## Source the launcher (was_executed keeps main() from running) and call the
+        ## clean-env builder with a controlled env; return the 'NAME=VALUE' args it emits.
+        hs = os.environ.get('HELPER_SCRIPTS_PATH', '')
+        script = (
+            f'export HELPER_SCRIPTS_PATH={hs!r}\n'
+            f'{env_line}\n'
+            f'source {_launcher_path()!r}\n'
+            'systemcheck_build_clean_env\n'
+            'printf "%s\\n" "${systemcheck_clean_env_args[@]}"\n'
+        )
+        ## errors='replace': a non-UTF-8 value that slipped through would otherwise
+        ## raise on decode, masking the clean assertion failure.
+        res = subprocess.run(['bash', '-c', script], capture_output=True,
+                             text=True, errors='replace', timeout=30)
+        return res.stdout.splitlines()
+
+    @staticmethod
+    def _names(args: list) -> set:
+        return {a.split('=', 1)[0] for a in args}
+
+    def _confine_argv(self, env_line: str):
+        ## Stub BOTH exec targets -- systemd-run (interactive path) and env (autostart
+        ## in-place path) -- to record a marker line + their argv; whichever the launcher
+        ## exec's writes the file. Returns (marker, argv_list). systemctl is a real PATH
+        ## binary that exits 0 so the user-manager reachability probe passes.
         hs = os.environ.get('HELPER_SCRIPTS_PATH', '')
         with tempfile.TemporaryDirectory() as bindir:
             argfile = os.path.join(bindir, 'argv.txt')
-            for name, body in (
-                ('systemd-run', 'printf "%%s\\n" "$@" > %r\nexit 0\n' % argfile),
-                ('systemctl', 'exit 0\n'),
-            ):
+            rec = 'printf "%%s\\n" "$@" >> %r\nexit 0\n' % argfile
+            stubs = {
+                'systemd-run': 'printf "SYSTEMD_RUN\\n" > %r\n' % argfile + rec,
+                'env': 'printf "ENV_EXEC\\n" > %r\n' % argfile + rec,
+                'systemctl': 'exit 0\n',
+            }
+            for name, body in stubs.items():
                 path = os.path.join(bindir, name)
                 with open(path, 'w', encoding='utf-8') as fh:
                     fh.write('#!/bin/bash\n' + body)
@@ -231,73 +260,96 @@ class LauncherEnvForwardFilter(unittest.TestCase):
             )
             subprocess.run(['bash', '-c', script],
                            capture_output=True, text=True, timeout=30)
-            ## errors='replace': a non-UTF-8 value that reached the stub would
-            ## otherwise raise on decode, masking the clean assertion failure.
             with open(argfile, encoding='utf-8', errors='replace') as fh:
-                return fh.read().splitlines()
+                lines = fh.read().splitlines()
+        return lines[0], lines[1:]
 
-    def _forwarded_setenv(self, env_line: str) -> list:
-        return [a for a in self._launcher_argv(env_line)
-                if a.startswith('--setenv=')]
+    def test_diagnostic_vars_preserved(self) -> None:
+        ## Vars the checks INSPECT, set by PAM/session, never by systemcheck -- stripping
+        ## any one false-fails its check (fail-closed). WHONIX/KICKSECURE ->
+        ## check_environment_variables; TMP/TEMP/TEMPDIR -> check_tempdir (validates all
+        ## four spellings, TMPDIR too); PROFILE_SCRIPTS_WERE_SOURCED ->
+        ## check_login_environment.
+        args = self._clean_env(
+            'export WHONIX=1\nexport KICKSECURE=1\n'
+            'export TMPDIR=/tmp/user/1000\nexport TMP=/tmp/user/1000\n'
+            'export TEMP=/tmp/user/1000\nexport TEMPDIR=/tmp/user/1000\n'
+            'export PROFILE_SCRIPTS_WERE_SOURCED=yes')
+        for required in ('WHONIX=1', 'KICKSECURE=1', 'TMPDIR=/tmp/user/1000',
+                         'TMP=/tmp/user/1000', 'TEMP=/tmp/user/1000',
+                         'TEMPDIR=/tmp/user/1000', 'PROFILE_SCRIPTS_WERE_SOURCED=yes'):
+            self.assertIn(required, args,
+                          '%s must survive into the confined run: %r'
+                          % (required, args))
 
-    def _unset_environment(self, env_line: str) -> list:
-        ## The names in the launcher's --property=UnsetEnvironment= directive.
-        for arg in self._launcher_argv(env_line):
-            if arg.startswith('--property=UnsetEnvironment='):
-                return arg.split('=', 2)[2].split()
-        return []
+    def test_session_gui_vars_preserved(self) -> None:
+        ## The in-process yad progress bar + the 'systemctl --user is-active' GUI gate.
+        args = self._clean_env(
+            'export DISPLAY=:0\nexport XDG_RUNTIME_DIR=/run/user/1000\n'
+            'export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus')
+        self.assertIn('DISPLAY=:0', args)
+        self.assertIn('XDG_RUNTIME_DIR=/run/user/1000', args)
+        self.assertIn('DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus', args)
 
-    def test_bash_function_export_is_filtered(self) -> None:
-        setenv = self._forwarded_setenv(
-            'probefunc() { :; }\nexport -f probefunc\n'
-            'export SYSTEMCHECK_TESTVAR=ok')
-        joined = '\n'.join(setenv)
-        self.assertNotIn('BASH_FUNC', joined,
-                         'an invalid env-var name must not be forwarded: %r' % setenv)
-        self.assertIn('--setenv=SYSTEMCHECK_TESTVAR=ok', setenv,
-                      'a valid var must still be forwarded: %r' % setenv)
+    def test_injection_class_absent(self) -> None:
+        ## Never allowlisted -> env -i leaves the whole code-load class out.
+        inj = ('export LD_PRELOAD=/evil.so\nexport LD_LIBRARY_PATH=/l\n'
+               'export LD_AUDIT=/a.so\nexport GCONV_PATH=/g\nexport BASH_ENV=/b\n'
+               'export SHELLOPTS=xtrace\nexport PS4=x\nexport PYTHONPATH=/p\n'
+               'export PYTHONPLATLIBDIR=/pp\nexport PYTHONPYCACHEPREFIX=/pc\n'
+               'export PERL5LIB=/pl\nexport PERL5OPT=-Mevil\nexport IFS=x')
+        names = self._names(self._clean_env(inj + '\nexport WHONIX=1'))
+        for bad in ('LD_PRELOAD', 'LD_LIBRARY_PATH', 'LD_AUDIT', 'GCONV_PATH',
+                    'BASH_ENV', 'SHELLOPTS', 'PS4', 'PYTHONPATH', 'PYTHONPLATLIBDIR',
+                    'PYTHONPYCACHEPREFIX', 'PERL5LIB', 'PERL5OPT', 'IFS'):
+            self.assertNotIn(bad, names,
+                             '%s must be absent from the clean env: %r'
+                             % (bad, sorted(names)))
 
-    def test_invalid_utf8_value_is_filtered(self) -> None:
-        ## A valid NAME with a non-UTF-8 VALUE (stray 0xFF) is also rejected by
-        ## systemd-run and would abort the run; the launcher must drop it too.
-        setenv = self._forwarded_setenv(
-            "export POISON=$'\\377'\nexport SYSTEMCHECK_TESTVAR=ok")
-        joined = '\n'.join(setenv)
-        self.assertNotIn('POISON', joined,
-                         'a non-UTF-8 value must not be forwarded: %r' % setenv)
-        self.assertIn('--setenv=SYSTEMCHECK_TESTVAR=ok', setenv,
-                      'a valid var must still be forwarded: %r' % setenv)
+    def test_non_allowlisted_var_dropped(self) -> None:
+        ## A true allowlist, not a denylist: an unlisted session var is dropped.
+        names = self._names(self._clean_env('export COLORTERM=truecolor'))
+        self.assertNotIn('COLORTERM', names,
+                         'an unlisted var must be dropped (allowlist): %r'
+                         % sorted(names))
 
-    def test_injection_class_in_unset_environment(self) -> None:
-        ## The loader/shell code-injection class is removed by UnsetEnvironment=
-        ## (deletes from EVERY source -- caller --setenv, manager-inherited block,
-        ## PAM -- as the final step), NOT by skipping the --setenv (which would
-        ## leave a manager-set copy in place). Lock that the directive lists the
-        ## code-load vectors for the three interpreters the confined tree runs:
-        ## LD_* / GCONV_PATH (.so injection), BASH_ENV/ENV (bash startup source),
-        ## SHELLOPTS/BASHOPTS/PS4 (xtrace exec), PYTHON* (python module/stdlib/.pyc),
-        ## PERL5* (perl via vrms), IFS. Best-effort same-uid hygiene, not exhaustive.
-        names = set(self._unset_environment('export SYSTEMCHECK_TESTVAR=ok'))
-        for required in ('LD_PRELOAD', 'LD_LIBRARY_PATH', 'LD_AUDIT', 'GCONV_PATH',
-                         'BASH_ENV', 'ENV', 'SHELLOPTS', 'BASHOPTS', 'PS4', 'IFS',
-                         'PYTHONPATH', 'PYTHONHOME', 'PYTHONPLATLIBDIR',
-                         'PYTHONPYCACHEPREFIX', 'PERL5LIB', 'PERL5OPT'):
-            self.assertIn(
-                required, names,
-                '%s must be in the launcher UnsetEnvironment: %r'
-                % (required, sorted(names)))
+    def test_empty_value_skipped(self) -> None:
+        ## An allowlisted var set EMPTY is skipped -- an empty DISPLAY/XDG_RUNTIME_DIR
+        ## reads as "no display"/misroutes IPC and would silently break the GUI.
+        names = self._names(self._clean_env('export WHONIX='))
+        self.assertNotIn('WHONIX', names)
 
-    def test_session_var_is_kept(self) -> None:
-        ## Not a clean-env allowlist: an ordinary session var (same-uid, no
-        ## privilege boundary) is forwarded untouched and is NOT in the unset list.
-        ## Locks the decision that we remove ONLY the injection class, not
-        ## everything outside a safe set.
-        setenv = self._forwarded_setenv('export COLORTERM=truecolor')
-        self.assertIn('--setenv=COLORTERM=truecolor', setenv,
-                      'an innocent session var must be forwarded: %r' % setenv)
-        self.assertNotIn(
-            'COLORTERM', self._unset_environment('export COLORTERM=truecolor'),
-            'an innocent session var must not be in the unset list')
+    def test_invalid_utf8_value_skipped(self) -> None:
+        ## A non-UTF-8 value makes systemd-run reject the unit arg and abort the run;
+        ## the builder drops it.
+        names = self._names(self._clean_env("export WHONIX=$'\\377'"))
+        self.assertNotIn('WHONIX', names)
+
+    def test_interactive_uses_env_i_no_denylist(self) -> None:
+        marker, argv = self._confine_argv('export DISPLAY=:0')
+        self.assertEqual(marker, 'SYSTEMD_RUN', 'argv=%r' % argv)
+        self.assertFalse(
+            any(a.startswith('--property=UnsetEnvironment=') for a in argv),
+            'the UnsetEnvironment denylist property must be gone: %r' % argv)
+        self.assertIn('env', argv)
+        i = argv.index('env')
+        self.assertEqual(argv[i + 1], '-i',
+                         'confined command must start from env -i: %r' % argv)
+        self.assertIn('SYSTEMCHECK_HARDENED=1', argv[i:])
+        self.assertIn('/usr/bin/systemcheck', argv[i:])
+        self.assertEqual(argv[-2:], ['arg1', 'arg2'])
+
+    def test_autostart_cleans_in_place(self) -> None:
+        marker, argv = self._confine_argv(
+            'export SYSTEMCHECK_AUTOSTART_CONFINE=1\nexport DISPLAY=:0')
+        self.assertEqual(
+            marker, 'ENV_EXEC',
+            'autostart must clean in place (env -i), not a nested systemd-run: %r'
+            % argv)
+        self.assertEqual(argv[0], '-i', 'env must run with -i: %r' % argv)
+        self.assertIn('SYSTEMCHECK_HARDENED=1', argv)
+        self.assertIn('/usr/bin/systemcheck', argv)
+        self.assertEqual(argv[-2:], ['arg1', 'arg2'])
 
 
 if __name__ == '__main__':
