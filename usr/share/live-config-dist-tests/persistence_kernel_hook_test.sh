@@ -5,13 +5,15 @@
 
 ## AI-Assisted
 
-## zz-live-persistence-boot-sync: the kernel postinst.d hook that, under a
-## persistent live overlay, copies the just-installed kernel+initrd onto the
-## unencrypted persistbootx boot area and rewrites its grub.cfg. Drives the REAL
-## hook and the REAL persistent-boot.sh helper. The hook gates on the overlay
-## token on the kernel cmdline and resolves the boot device via a seam, so the
-## only stubs needed are the root mount/umount/mountpoint commands (pure
-## isolation). No root, no device, no network.
+## persistence-boot-sync: under a persistent live overlay, copies the
+## just-installed kernel+initrd onto the unencrypted persistbootx boot area and
+## rewrites its grub.cfg. The kernel postinst.d hook zz-live-persistence-boot-sync
+## is a thin strict-mode wrapper that delegates to it, so this drives the REAL
+## persistence-boot-sync + REAL persistent-boot.sh helper directly (where the logic
+## and all the env seams live) and separately asserts the hook delegates to it. It
+## gates on the overlay token on the kernel cmdline and resolves the boot device
+## via a seam, so the only stubs needed are the root mount/umount/mountpoint
+## commands (pure isolation). No root, no device, no network.
 
 set -o errexit
 set -o nounset
@@ -24,11 +26,20 @@ export LC_ALL=C
 [ -v LIVE_CONFIG_DIST_REPO ] || LIVE_CONFIG_DIST_REPO=""
 if [ -n "${LIVE_CONFIG_DIST_REPO}" ]; then
    hook="${LIVE_CONFIG_DIST_REPO}/etc/kernel/postinst.d/zz-live-persistence-boot-sync"
+   subject="${LIVE_CONFIG_DIST_REPO}/usr/bin/persistence-boot-sync"
 else
    hook='/etc/kernel/postinst.d/zz-live-persistence-boot-sync'
+   subject='/usr/bin/persistence-boot-sync'
 fi
-if [ ! -r "${hook}" ]; then
-   printf '%s\n' "FATAL: hook not readable: ${hook}" >&2
+if [ ! -r "${subject}" ]; then
+   printf '%s\n' "FATAL: persistence-boot-sync not readable: ${subject}" >&2
+   exit 1
+fi
+## The hook must stay a thin delegate to persistence-boot-sync; assert the
+## delegation so a hook that drops the call (or calls something else) is caught,
+## even though the behaviour under test lives in the subject it invokes.
+if [ ! -r "${hook}" ] || ! grep --quiet --fixed-strings -- 'persistence-boot-sync' "${hook}"; then
+   printf '%s\n' "FATAL: hook '${hook}' does not delegate to persistence-boot-sync" >&2
    exit 1
 fi
 
@@ -71,9 +82,12 @@ cmd_enc="${work}/cmd_enc"
 printf '%s\n' 'BOOT_IMAGE=/live/vmlinuz root=live:CDLABEL=DM_LIVE rd.live.overlay.overlayfs=1 rd.live.overlay=LABEL=persistence:/live/overlay rd.luks.uuid=40e273d7-4e63-4459-b16f-ba3df4374905 quiet' > "${cmd_enc}"
 cmd_notlive="${work}/cmd_notlive"
 printf '%s\n' 'BOOT_IMAGE=/vmlinuz root=/dev/sda2 ro quiet' > "${cmd_notlive}"
-## dracut allows the overlay label WITHOUT a subpath -- the gate must still fire.
+## dracut allows the overlay label WITHOUT a subpath -- the gate must still fire
+## AND fully sync. A real live cmdline always carries root=live:CDLABEL=<vol> (how
+## persistent_boot_cmdline derives the ISO volume label); only the OVERLAY token is
+## pathless here.
 cmd_pathless="${work}/cmd_pathless"
-printf '%s\n' 'BOOT_IMAGE=/live/vmlinuz rd.live.image rd.live.overlay=LABEL=persistence rd.live.overlay.overlayfs=1 quiet' > "${cmd_pathless}"
+printf '%s\n' 'BOOT_IMAGE=/live/vmlinuz root=live:CDLABEL=DM_LIVE rd.live.image rd.live.overlay=LABEL=persistence rd.live.overlay.overlayfs=1 quiet' > "${cmd_pathless}"
 ## A different label that merely has 'persistence' as a prefix must NOT match.
 cmd_substr="${work}/cmd_substr"
 printf '%s\n' 'BOOT_IMAGE=/live/vmlinuz rd.live.image rd.live.overlay=LABEL=persistence-old:/x rd.live.overlay.overlayfs=1 quiet' > "${cmd_substr}"
@@ -96,7 +110,7 @@ run_hook() {
       LIVE_PERSISTENCE_KERNEL_SRC="${srcboot}" \
       PERSISTENT_BOOT_CMDLINE_FILE="${1}" \
       PERSISTENT_BOOT_DEVICE=/dev/fake-persistbootx \
-      bash "${hook}" 9.9.9 > /dev/null 2>&1 || HOOK_RC=$?
+      bash "${subject}" 9.9.9 > /dev/null 2>&1 || HOOK_RC=$?
 }
 assert_rc0() {
    if [ "${HOOK_RC}" -eq 0 ]; then
@@ -217,7 +231,7 @@ PATH="${sb_evil}:${PATH}" \
    LIVE_PERSISTENCE_KERNEL_SRC="${srcboot}" \
    PERSISTENT_BOOT_CMDLINE_FILE="${cmd_plain}" \
    PERSISTENT_BOOT_DEVICE=/dev/fake-persistbootx \
-   bash "${hook}" 9.9.9 > /dev/null 2>&1 || HOOK_RC=$?
+   bash "${subject}" 9.9.9 > /dev/null 2>&1 || HOOK_RC=$?
 assert_rc0 'planted-symlink'
 if [ ! -e "${evil_target}/vmlinuz-9.9.9" ] \
    && [ ! -e "${evil_target}/initrd.img-9.9.9" ] \
