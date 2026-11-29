@@ -61,19 +61,24 @@ bl_pick_free_nbd() {
   return "${found}"
 }
 
-## Disconnect <dev> and VERIFY it actually went free. `qemu-nbd --disconnect` is NOT a
-## reliable signal: it returns 0 even when the kernel ignored the NBD_DISCONNECT ioctl
-## (so exit 0 does not mean released), and non-zero only when it cannot even open() the
-## node. So trust the DEVICE STATE instead -- a free nbd node reports size 0, the same
-## signal bl_pick_free_nbd reads; an absent/unopenable node reads 0 too (getsize64 errors
-## -> 0), which is correctly "not attached". Poll briefly to let an async disconnect
-## settle. Returns 0 iff the device is confirmed free.
+## Disconnect <dev> and VERIFY the export is actually gone, by the kernel's OWN connection
+## marker -- not by signals that lie here:
+##   - qemu-nbd --disconnect exits 0 even when the NBD_DISCONNECT ioctl was ignored, and
+##     non-zero only when it cannot open() the node, so its exit status proves nothing.
+##   - device SIZE is ambiguous: a connected 0-byte image also reads size 0, and a failed
+##     getsize64 is absence-of-evidence, not evidence of release.
+## /sys/block/nbdN/pid holds the client PID while a qemu-nbd export is attached and the
+## kernel removes it on release -- an UNAMBIGUOUS present/absent signal. An absent marker
+## (including a vanished node or an unloaded module) means not-attached -> released, so a
+## stale handle never wedges; a present marker means still-attached -> keep (fail-closed).
+## Poll briefly to let an async disconnect settle. Base overridable for hostless tests (a
+## trusted-env test seam). Returns 0 iff the device is confirmed released.
 bl_nbd_disconnect_verified() {
-  local dev="$1" sz settle=0
+  local dev="$1" settle=0 pidfile
+  pidfile="${BL_NBD_SYS_BLOCK:-/sys/block}/${dev##*/}/pid"
   qemu-nbd --disconnect "${dev}" &>/dev/null || true
   while :; do
-    sz="$(blockdev --getsize64 "${dev}" 2>/dev/null || printf '%s\n' 0)"
-    [ "${sz}" = '0' ] && return 0
+    [ -e "${pidfile}" ] || return 0
     [ "${settle}" -ge 5 ] && return 1
     sleep 1
     settle=$(( settle + 1 ))

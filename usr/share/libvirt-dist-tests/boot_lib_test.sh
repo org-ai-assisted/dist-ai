@@ -204,23 +204,21 @@ fi
 ## invoked indirectly, through the sourced subject, so shellcheck cannot see the calls.
 # shellcheck disable=SC2317  ## stubs invoked indirectly via the sourced boot-lib subject
 nbd_lifecycle_tests() {
-  local f1_rc f1_lazy_ran f1_mp_calls f1c_rc f2_rc f2_mnt f3_rc f3c_rc g2_mnt g2_rc g2b_rc nbd_fake_size
+  local f1_rc f1_lazy_ran f1_mp_calls f1c_rc f2_rc f2_mnt f3_rc f3c_rc g2_mnt g2_rc g2b_rc gd_rc nbd_sysblock
 
-  ## Shared stubs: skip the settle sleeps, and model DEVICE release via nbd_fake_size --
-  ## the subject confirms a disconnect by `blockdev --getsize64` == 0 (the free signal),
-  ## NOT by qemu-nbd's exit status, so each case drives the size to prove it.
-  nbd_fake_size=0
-  sleep() { :; }
-  blockdev() {
-    case "$1" in
-      --getsize64)
-        printf '%s\n' "${nbd_fake_size}"
-        ;;
-      *)
-        return 0
-        ;;
-    esac
+  ## Shared stubs: skip the settle sleeps, and model nbd CONNECTED state the way the kernel
+  ## does -- via /sys/block/nbdN/pid presence -- under an overridable base (BL_NBD_SYS_BLOCK)
+  ## so the hostless test drives release/retain by creating or removing that marker. The
+  ## subject trusts this marker, NOT qemu-nbd's exit status or device size.
+  nbd_sysblock="${sha_dir}/sysblock"
+  BL_NBD_SYS_BLOCK="${nbd_sysblock}"
+  nbd_fake_connect() {
+    mkdir --parents "${nbd_sysblock}/${1##*/}"
+    touch "${nbd_sysblock}/${1##*/}/pid"
   }
+  nbd_fake_release() { safe-rm --recursive --force -- "${nbd_sysblock}/${1##*/}"; }
+  sleep() { :; }
+  blockdev() { return 0; }
 
   ## F1: a BUSY mount (plain umount fails, mountpoint stays true) must make bl_nbd_detach
   ## FAIL and KEEP both handles, so a mid-flow caller never boots over a still-attached
@@ -312,25 +310,25 @@ nbd_lifecycle_tests() {
   bl_nbd_dev=''
   bl_nbd_mnt=''
 
-  ## F3: a rollback whose device does NOT go free must KEEP bl_nbd_dev so bl_cleanup can
+  ## F3: a rollback whose device stays CONNECTED must KEEP bl_nbd_dev so bl_cleanup can
   ## retry (clearing it blind would strand a still-attached device). The disconnect EXITS
-  ## 0 (the real qemu-nbd quirk) yet the node stays sized -- the subject must trust the
-  ## size, not the exit status; a canary on the exit status alone would clear it here.
+  ## 0 (the real qemu-nbd quirk) yet the kernel marker persists -- the subject must trust
+  ## the marker, not the exit status; exit-status logic would clear it here.
   bl_pick_free_nbd() { printf '%s\n' /dev/nbd4; }
   blkid() { printf '%s\n' ''; }  ## no ext4 root anywhere -> the root_part-empty rollback
   qemu-nbd() { return 0; }        ## --connect + --disconnect both "succeed" (exit 0)
-  nbd_fake_size=4096              ## ...but the device never reports free -> not released
+  nbd_fake_connect /dev/nbd4      ## ...but the client marker persists -> not released
   bl_nbd_dev=''
   bl_nbd_mnt=''
   f3_rc=0
   bl_nbd_attach_rootfs /fake/overlay.qcow2 >/dev/null 2>&1 || f3_rc="$?"
   if [ "${f3_rc}" -eq 1 ] && [ "${bl_nbd_dev}" = '/dev/nbd4' ]; then
-    pass "F3: a disconnect that exits 0 but leaves the node sized RETAINS bl_nbd_dev for retry"
+    pass "F3: a disconnect that exits 0 but leaves the client marker RETAINS bl_nbd_dev for retry"
   else
     fail "F3: rollback rc=${f3_rc} dev='${bl_nbd_dev}' (expected env-gap rc1 + retained device)"
   fi
-  ## CANARY: when the device actually goes free (size 0), the rollback clears bl_nbd_dev.
-  nbd_fake_size=0
+  ## CANARY: when the device actually goes free (marker gone), the rollback clears bl_nbd_dev.
+  nbd_fake_release /dev/nbd4
   bl_nbd_dev=''
   bl_nbd_mnt=''
   f3c_rc=0
@@ -363,7 +361,7 @@ nbd_lifecycle_tests() {
   }
   mount() { return 0; }
   qemu-nbd() { return 0; }
-  nbd_fake_size=0  ## the leftover device goes free -> guard releases it, then claims fresh
+  nbd_fake_release /dev/nbd6  ## the leftover device is gone -> guard releases it, claims fresh
   bl_nbd_dev='/dev/nbd6'
   bl_nbd_mnt=''
   g2_rc=0
@@ -373,22 +371,41 @@ nbd_lifecycle_tests() {
   else
     fail "guard: attach with a leftover handle rc=${g2_rc} dev='${bl_nbd_dev}' (expected fresh /dev/nbd7)"
   fi
-  ## Case B (canary): the leftover disconnect EXITS 0 but the node stays sized (not freed)
-  ## -> attach must FAIL (2) and KEEP the leftover, never wiping it or proceeding to a
-  ## claim that strands it. Exit-status-only logic would clear it here and attach nbd7.
+  ## Case B (canary): the leftover disconnect EXITS 0 but the client marker persists (still
+  ## attached) -> attach must FAIL (2) and KEEP the leftover, never wiping it or proceeding
+  ## to a claim that strands it. Exit-status-only logic would clear it here and attach nbd7.
   qemu-nbd() { return 0; }
-  nbd_fake_size=4096
+  nbd_fake_connect /dev/nbd6
   bl_nbd_dev='/dev/nbd6'
   bl_nbd_mnt=''
   g2b_rc=0
   bl_nbd_attach_rootfs /fake/overlay.qcow2 >/dev/null 2>&1 || g2b_rc="$?"
   if [ "${g2b_rc}" -eq 2 ] && [ "${bl_nbd_dev}" = '/dev/nbd6' ]; then
-    pass "canary: attach refuses (rc2) and KEEPS a leftover handle that will not disconnect"
+    pass "canary: attach refuses (rc2) and KEEPS a leftover handle that is still connected"
   else
-    fail "canary: attach with undisconnectable leftover rc=${g2b_rc} dev='${bl_nbd_dev}' (expected rc2 + kept /dev/nbd6)"
+    fail "canary: attach with still-connected leftover rc=${g2b_rc} dev='${bl_nbd_dev}' (expected rc2 + kept /dev/nbd6)"
   fi
+  nbd_fake_release /dev/nbd6
+
+  ## A still-connected device (client marker present) must make bl_nbd_detach KEEP the
+  ## handle and report failure -- a disconnect is confirmed ONLY by the marker's removal,
+  ## never by qemu-nbd exiting 0 while the export is still live.
+  qemu-nbd() { return 0; }
+  nbd_fake_connect /dev/nbd8
+  bl_nbd_mnt=''
+  bl_nbd_dev='/dev/nbd8'
+  gd_rc=0
+  bl_nbd_detach 2>/dev/null || gd_rc="$?"
+  if [ "${gd_rc}" -ne 0 ] && [ "${bl_nbd_dev}" = '/dev/nbd8' ]; then
+    pass "guard: a still-connected device makes bl_nbd_detach KEEP the handle and fail-closed"
+  else
+    fail "guard: still-connected detach rc=${gd_rc} dev='${bl_nbd_dev}' (expected non-zero + kept /dev/nbd8)"
+  fi
+  nbd_fake_release /dev/nbd8
+
   unset -f sync rmdir umount mountpoint qemu-nbd bl_pick_free_nbd sleep blockdev \
-    partprobe modprobe mount blkid mktemp
+    partprobe modprobe mount blkid mktemp nbd_fake_connect nbd_fake_release
+  unset BL_NBD_SYS_BLOCK
   bl_nbd_dev=''
   bl_nbd_mnt=''
 }
