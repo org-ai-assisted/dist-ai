@@ -25,6 +25,10 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
+## Hermetic: the qube-refusal cases below need the host-assertion seam UNSET, so an ambient
+## export from the caller's environment cannot silently turn every case into "build host".
+unset DM_IMAGE_BUILD_ASSUME_BUILD_HOST
+
 test_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 subject=""
@@ -147,6 +151,18 @@ run_main --dry-run true
 unset DM_IMAGE_BUILD_ASSUME_BUILD_HOST
 rc=0; { [ -s "${DMBO_ARGV}" ] && ! refused; } || rc=1
 check 'DM_IMAGE_BUILD_ASSUME_BUILD_HOST overrides qube detection (build proceeds)' "${rc}"
+
+## The seam is fail-CLOSED on off-spellings: an off value ('false'/'0') must NOT open the gate
+## (those are this program's own off-spellings, e.g. --dry-run false), so the build stays refused.
+# shellcheck disable=SC2317  ## called by the sourced main()
+running_in_qube() { return 0; }
+for off_value in false 0; do
+   export DM_IMAGE_BUILD_ASSUME_BUILD_HOST="${off_value}"
+   run_main --dry-run true
+   unset DM_IMAGE_BUILD_ASSUME_BUILD_HOST
+   rc=0; { [ "${MAIN_RC}" -eq 2 ] && refused && [ ! -s "${GIT_CALLS}" ]; } || rc=1
+   check "DM_IMAGE_BUILD_ASSUME_BUILD_HOST=${off_value} does NOT bypass the guard (still refused)" "${rc}"
+done
 
 printf '%s\n' "" "$(basename -- "$0"): ${pass} pass, ${fail} fail"
 [ "${fail}" -eq 0 ] || exit 1

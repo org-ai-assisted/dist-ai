@@ -146,11 +146,15 @@ assert_build_host() {
    ## every submodule off 'ai' and deleting untracked files. Fail-closed:
    ## refuse inside any qube.
    ##
-   ## DM_IMAGE_BUILD_ASSUME_BUILD_HOST: test/host-assertion seam (trusted env) --
-   ## a suite driving the REAL binary in the sandbox qube asserts the build-host
-   ## role with it. It does NOT ease the accidental path the guard closes: a plain
-   ## build/dry-run is still refused unless an operator deliberately sets it.
-   [ -z "${DM_IMAGE_BUILD_ASSUME_BUILD_HOST:-}" ] || return 0
+   ## DM_IMAGE_BUILD_ASSUME_BUILD_HOST: test/host-assertion seam (trusted env) -- a
+   ## suite driving the REAL binary in the sandbox qube asserts the build-host role
+   ## with it (set to 1). Only an explicit 1/true enables it; any other value -- the
+   ## off-spellings 'false'/'0'/'no' included -- leaves the guard ACTIVE (fail-closed),
+   ## so a stray value cannot silently open the gate. It does NOT ease the accidental
+   ## path: a plain build/dry-run is still refused unless deliberately set to 1.
+   if [ "${DM_IMAGE_BUILD_ASSUME_BUILD_HOST:-}" = "1" ] || [ "${DM_IMAGE_BUILD_ASSUME_BUILD_HOST:-}" = "true" ]; then
+      return 0
+   fi
    local qube_name
    if running_in_qube; then
       qube_name="$(qubesdb-read /name 2>/dev/null || hostname 2>/dev/null || printf '%s' unknown)"
