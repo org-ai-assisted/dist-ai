@@ -77,11 +77,11 @@ else
   pass "is_binary_file() extracted cleanly from dm-check-unicode"
 
   ## INTEGRATION: the gate must CALL the predicate, not merely define it.
-  ## References excluding the definition line and comment lines; empty = defined
+  ## References excluding the definition line and any comment line (leading # or ##); empty = defined
   ## but unwired, which would leave the newline check flagging binary files.
   call_lines="$( grep -nE 'is_binary_file' -- "${script}" \
     | grep -vE 'is_binary_file\(\)' \
-    | grep -vE ':[[:space:]]*##' || true )"
+    | grep -vE ':[[:space:]]*#' || true )"
   if [ -n "${call_lines}" ]; then
     pass "dm-check-unicode CALLS is_binary_file (not just defines it)"
   else
