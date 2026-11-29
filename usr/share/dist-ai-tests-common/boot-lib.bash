@@ -38,10 +38,13 @@ bl_virtiofsd_dir=''
 
 ## --- nbd overlay seed ---------------------------------------------------------
 
-## Pick the first free /dev/nbdN (a used one has a non-zero size). Prints the dev
-## path; returns 1 if none is free.
+## Print EVERY free /dev/nbdN (a used one has a non-zero size), one per line, so the
+## caller can try qemu-nbd --connect on each in turn -- the connect is the atomic
+## claim. Emitting the whole candidate set (not just the first) closes the TOCTOU
+## where two concurrent lanes pick the same device before either connects. Prints
+## nothing + returns 1 when none is free.
 bl_pick_free_nbd() {
-  local dev
+  local dev found=1
   modprobe nbd max_part=16 &>/dev/null || true
   for dev in /dev/nbd*; do
     case "${dev}" in
@@ -52,10 +55,20 @@ bl_pick_free_nbd() {
     [ -b "${dev}" ] || continue
     if [ "$(blockdev --getsize64 "${dev}" 2>/dev/null || printf '%s\n' 0)" = '0' ]; then
       printf '%s\n' "${dev}"
-      return 0
+      found=0
     fi
   done
-  return 1
+  return "${found}"
+}
+
+## Roll back the nbd connection made by bl_nbd_attach_rootfs: disconnect and, ONLY if
+## that succeeded, drop bl_nbd_dev. On a failed disconnect KEEP the handle so bl_cleanup
+## can retry -- clearing it blind would strand a still-attached device.
+bl_nbd_rollback_dev() {
+  [ -n "${bl_nbd_dev}" ] || return 0
+  if qemu-nbd --disconnect "${bl_nbd_dev}" &>/dev/null; then
+    bl_nbd_dev=''
+  fi
 }
 
 ## Attach <overlay> over nbd, find its ext4 root partition, mount it. Sets
@@ -69,14 +82,25 @@ bl_pick_free_nbd() {
 ##   2  OPERATIONAL FAILURE (qemu-nbd/mktemp/mount failed) -- caller FAILs, never a
 ##      silent skip (preserves the pre-refactor errexit-abort behaviour)
 bl_nbd_attach_rootfs() {
-  local overlay="$1" root_part part
-  bl_nbd_dev="$(bl_pick_free_nbd)" || {
+  local overlay="$1" root_part part dev
+  local -a candidates=()
+  mapfile -t candidates < <(bl_pick_free_nbd)
+  if [ "${#candidates[@]}" -eq 0 ]; then
     printf '%s\n' "no free /dev/nbd device" >&2
     return 1
-  }
-  if ! qemu-nbd --connect="${bl_nbd_dev}" "${overlay}"; then
-    printf '%s\n' "qemu-nbd could not connect ${bl_nbd_dev}" >&2
-    bl_nbd_dev=''
+  fi
+  ## The qemu-nbd --connect is the ATOMIC claim: on a lost race (a concurrent lane
+  ## just took this device) it fails, so advance to the NEXT free candidate rather
+  ## than committing to a device picked blind. bl_nbd_dev is set only on a real claim.
+  bl_nbd_dev=''
+  for dev in "${candidates[@]}"; do
+    if qemu-nbd --connect="${dev}" "${overlay}"; then
+      bl_nbd_dev="${dev}"
+      break
+    fi
+  done
+  if [ -z "${bl_nbd_dev}" ]; then
+    printf '%s\n' "qemu-nbd could not connect any free nbd device" >&2
     return 2
   fi
   ## Settle + re-read the partition table.
@@ -94,23 +118,20 @@ bl_nbd_attach_rootfs() {
     fi
   done
   if [ -z "${root_part}" ]; then
-    qemu-nbd --disconnect "${bl_nbd_dev}" &>/dev/null || true
-    bl_nbd_dev=''
+    bl_nbd_rollback_dev
     printf '%s\n' "no ext4 root partition in the image" >&2
     return 1
   fi
   if ! bl_nbd_mnt="$(mktemp --directory)" || [ -z "${bl_nbd_mnt}" ]; then
-    qemu-nbd --disconnect "${bl_nbd_dev}" &>/dev/null || true
-    bl_nbd_dev=''
     bl_nbd_mnt=''
+    bl_nbd_rollback_dev
     printf '%s\n' "mktemp could not create the nbd mount dir" >&2
     return 2
   fi
   if ! mount "${root_part}" "${bl_nbd_mnt}"; then
     rmdir "${bl_nbd_mnt}" &>/dev/null || true
-    qemu-nbd --disconnect "${bl_nbd_dev}" &>/dev/null || true
     bl_nbd_mnt=''
-    bl_nbd_dev=''
+    bl_nbd_rollback_dev
     printf '%s\n' "could not mount ${root_part}" >&2
     return 2
   fi
@@ -119,15 +140,34 @@ bl_nbd_attach_rootfs() {
 
 ## Flush + detach the nbd overlay mounted by bl_nbd_attach_rootfs (call after
 ## seeding, before the boot -- a mounted overlay cannot also back the guest disk).
+## FAIL-CLOSED: a handle is cleared ONLY once its resource is actually released, and
+## a genuine detach failure returns non-zero (reason on stderr). So a MID-FLOW caller
+## can refuse to boot over a still-attached overlay, and bl_cleanup can retry at
+## teardown. Returns 0 only when fully torn down.
 bl_nbd_detach() {
-  if [ -n "${bl_nbd_mnt}" ] && mountpoint -q "${bl_nbd_mnt}"; then
-    sync
-    umount "${bl_nbd_mnt}" &>/dev/null || umount -l "${bl_nbd_mnt}" &>/dev/null || true
+  if [ -n "${bl_nbd_mnt}" ]; then
+    if mountpoint -q "${bl_nbd_mnt}"; then
+      sync
+      umount "${bl_nbd_mnt}" &>/dev/null || umount -l "${bl_nbd_mnt}" &>/dev/null || true
+    fi
+    ## Still mounted after both attempts -> detach failed; KEEP both handles (the
+    ## device is still busy under the mount) and let the caller/bl_cleanup retry.
+    if mountpoint -q "${bl_nbd_mnt}"; then
+      printf '%s\n' "could not unmount ${bl_nbd_mnt}" >&2
+      return 2
+    fi
+    rmdir "${bl_nbd_mnt}" &>/dev/null || true
+    bl_nbd_mnt=''
   fi
-  [ -z "${bl_nbd_mnt}" ] || rmdir "${bl_nbd_mnt}" &>/dev/null || true
-  [ -z "${bl_nbd_dev}" ] || qemu-nbd --disconnect "${bl_nbd_dev}" &>/dev/null || true
-  bl_nbd_mnt=''
-  bl_nbd_dev=''
+  if [ -n "${bl_nbd_dev}" ]; then
+    if qemu-nbd --disconnect "${bl_nbd_dev}" &>/dev/null; then
+      bl_nbd_dev=''
+    else
+      printf '%s\n' "could not disconnect ${bl_nbd_dev}" >&2
+      return 2
+    fi
+  fi
+  return 0
 }
 
 ## Seed a one-shot observer: install <guest_exec_host_path> into the mounted rootfs
@@ -326,8 +366,10 @@ bl_sentinel_present() {
 
 ## Tear down everything this lib may have started (nbd overlay + virtiofsd). Safe to
 ## call unconditionally from the caller's trap; domain undefine stays with the caller
-## (it owns which domains it defined).
+## (it owns which domains it defined). Best-effort at teardown: a detach that still
+## fails here is only logged (handles kept) -- it must not abort the caller's trap
+## before it removes its own temp dirs. Mid-flow callers check bl_nbd_detach directly.
 bl_cleanup() {
   bl_virtiofsd_stop
-  bl_nbd_detach
+  bl_nbd_detach || true
 }

@@ -65,6 +65,62 @@ source "${common_dir}/boot-lib.bash"
 # shellcheck source=../dist-ai-tests-common/suite-exit.bash
 source "${common_dir}/suite-exit.bash"
 
+## The corrected vbox mount contract: exactly ONE vboxsf row whose options CONTAIN
+## nosymfollow. The degraded best-effort fallback (vboxsf WITHOUT nosymfollow) and
+## the old peelable 2-mount stack both FAIL -- never pass on "a mount exists".
+## Returns 0 iff hardened. Exercised host-side with canned inputs (the false-green
+## guard) and, on the OVH VBox lane, against the booted guest's real findmnt.
+vbox_contract_ok() {
+  local nrows="$1" fstype="$2" options="$3"
+  [ "${nrows}" = '1' ] || return 1
+  [ "${fstype}" = 'vboxsf' ] || return 1
+  case ",${options}," in
+    *,nosymfollow,*)
+      return 0
+      ;;
+  esac
+  return 1
+}
+
+## Host-only false-green guard for the vbox contract discriminator: it must ACCEPT
+## the single hardened vboxsf mount and REJECT every weaker shape. Self-contained
+## (prints its own PASS/FAIL, returns non-zero on any fault) and run BEFORE the opt-in
+## image/qemu/root gates so the predicate is gated even in the no-image CI path -- where
+## the OVH vbox cells do NOT run, so this is the ONLY thing catching a predicate
+## regression. A fault here is a hard test-correctness FATAL, independent of the image.
+vbox_contract_selftest() {
+  local rc=0
+  if vbox_contract_ok 1 vboxsf 'rw,nosuid,nodev,noexec,relatime,nosymfollow'; then
+    printf '%s\n' "PASS: vbox contract: a single vboxsf mount WITH nosymfollow is accepted"
+  else
+    printf '%s\n' "FAIL: vbox contract: rejected the hardened single vboxsf+nosymfollow mount" >&2
+    rc=1
+  fi
+  if vbox_contract_ok 1 vboxsf 'rw,nosuid,nodev,noexec,relatime'; then
+    printf '%s\n' "FAIL: vbox contract: a single vboxsf mount WITHOUT nosymfollow passed (best-effort fallback must FAIL)" >&2
+    rc=1
+  else
+    printf '%s\n' "PASS: vbox contract: the degraded vboxsf-without-nosymfollow fallback is rejected"
+  fi
+  if vbox_contract_ok 2 vboxsf 'rw,nosuid,nodev,noexec,relatime,nosymfollow'; then
+    printf '%s\n' "FAIL: vbox contract: a 2-row vboxsf stack passed (the peelable old stack must FAIL)" >&2
+    rc=1
+  else
+    printf '%s\n' "PASS: vbox contract: a 2-row vboxsf mount stack is rejected (single-mount contract)"
+  fi
+  if vbox_contract_ok 1 9p 'rw,nosuid,nodev,noexec,nosymfollow'; then
+    printf '%s\n' "FAIL: vbox contract: a 9p mount was accepted as vboxsf (fstype not checked)" >&2
+    rc=1
+  else
+    printf '%s\n' "PASS: vbox contract: a non-vboxsf fstype is rejected"
+  fi
+  return "${rc}"
+}
+
+## Gate the vbox predicate up front -- a fault here is FATAL regardless of whether the
+## boot-lane image/qemu/root env below is present (the guard needs none of it).
+vbox_contract_selftest || exit 1
+
 ## Resolve the mount-shared under test: a vm-config-dist checkout, else installed.
 ## It is the SUBJECT, so its absence is target-absent (77), not an env gap.
 if [ -n "${VM_CONFIG_DIST_REPO:-}" ] && [ -r "${VM_CONFIG_DIST_REPO}/usr/libexec/vm-config-dist/mount-shared" ]; then
@@ -122,6 +178,10 @@ negacct='user'
 test_home=''
 share_base=''
 overlay=''
+## Set by seed_matrix_overlay when the pre-boot nbd detach fails; the caller fails the
+## cell and refuses to boot over a still-attached overlay (signalled via this flag, not
+## a return code, so seed_matrix_overlay keeps its own errexit when called plainly).
+seed_detach_failed=0
 
 ## Suite aggregate counts (precedence fail > target-absent > env-unmet > pass).
 fail_count=0
@@ -183,49 +243,6 @@ flip_byte() {
     truncate --size=-1 -- "${dst}"
   else
     dd if="${src}" of="${dst}" bs=1 count=1 skip="${j}" seek=0 conv=notrunc status=none
-  fi
-}
-
-## The corrected vbox mount contract: exactly ONE vboxsf row whose options CONTAIN
-## nosymfollow. The degraded best-effort fallback (vboxsf WITHOUT nosymfollow) and
-## the old peelable 2-mount stack both FAIL -- never pass on "a mount exists".
-## Returns 0 iff hardened. Exercised host-side with canned inputs (the false-green
-## guard) and, on the OVH VBox lane, against the booted guest's real findmnt.
-vbox_contract_ok() {
-  local nrows="$1" fstype="$2" options="$3"
-  [ "${nrows}" = '1' ] || return 1
-  [ "${fstype}" = 'vboxsf' ] || return 1
-  case ",${options}," in
-    *,nosymfollow,*)
-      return 0
-      ;;
-  esac
-  return 1
-}
-
-## Host-only false-green guard for the vbox contract discriminator: it must ACCEPT
-## the single hardened vboxsf mount and REJECT every weaker shape. Runs with no
-## VirtualBox (canned findmnt inputs), so the contract is gated even in CI.
-vbox_contract_selftest() {
-  if vbox_contract_ok 1 vboxsf 'rw,nosuid,nodev,noexec,relatime,nosymfollow'; then
-    pass "vbox contract: a single vboxsf mount WITH nosymfollow is accepted"
-  else
-    fail "vbox contract: rejected the hardened single vboxsf+nosymfollow mount"
-  fi
-  if vbox_contract_ok 1 vboxsf 'rw,nosuid,nodev,noexec,relatime'; then
-    fail "vbox contract: a single vboxsf mount WITHOUT nosymfollow passed (best-effort fallback must FAIL)"
-  else
-    pass "vbox contract: the degraded vboxsf-without-nosymfollow fallback is rejected"
-  fi
-  if vbox_contract_ok 2 vboxsf 'rw,nosuid,nodev,noexec,relatime,nosymfollow'; then
-    fail "vbox contract: a 2-row vboxsf stack passed (the peelable old stack must FAIL)"
-  else
-    pass "vbox contract: a 2-row vboxsf mount stack is rejected (single-mount contract)"
-  fi
-  if vbox_contract_ok 1 9p 'rw,nosuid,nodev,noexec,nosymfollow'; then
-    fail "vbox contract: a 9p mount was accepted as vboxsf (fstype not checked)"
-  else
-    pass "vbox contract: a non-vboxsf fstype is rejected"
   fi
 }
 
@@ -381,6 +398,14 @@ run_kvm_transport() {
   fi
   ## Seed mount-shared + the observer into the attached rootfs (detaches when done).
   seed_matrix_overlay "${transport}" "${accounts[*]}"
+  ## Fail-closed: a pre-boot detach failure means the overlay is still attached -- FAIL
+  ## the cell and never boot over it (bl_cleanup retries the teardown at EXIT).
+  if [ "${seed_detach_failed}" -ne 0 ]; then
+    fail "${transport}: could not detach the seeded overlay before boot"
+    safe-rm --force -- "${overlay}"
+    overlay=''
+    return 0
+  fi
 
   ## Boot headless; the observer records evidence into the share and powers off.
   local serial_log="${test_home}/serial-${transport}.log"
@@ -537,7 +562,13 @@ OBSERVER
     "${observer}"
 
   bl_seed_observer_unit "${bl_nbd_mnt}" "${observer}" libvirt-dist-transfer-matrix
-  bl_nbd_detach
+  ## Fail-closed: the seeded overlay must be fully detached before boot. Signal a
+  ## genuine detach failure via the flag (the caller refuses to boot over it); keep
+  ## this function's own errexit intact by not returning into an || / if condition.
+  seed_detach_failed=0
+  if ! bl_nbd_detach; then
+    seed_detach_failed=1
+  fi
 }
 
 main() {
@@ -549,9 +580,6 @@ main() {
   ## another local account reaching, and tampering with, the evidence share (the
   ## virtiofs lane's 0777 dir would otherwise be writable through a 0711 parent).
   share_base="$(mktemp --directory)"
-
-  ## Host-only false-green guard for the vbox contract (no VirtualBox needed).
-  vbox_contract_selftest
 
   ## The 8 KVM cells, two boots (one per transport).
   run_kvm_transport 9p

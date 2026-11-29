@@ -349,7 +349,13 @@ PROBE
   ## Seed the observer + its one-shot unit into the overlay, then detach the nbd
   ## (a mounted overlay cannot also back the guest disk at boot).
   bl_seed_observer_unit "${bl_nbd_mnt}" "${probe_sh}" libvirt-dist-shared-probe
-  bl_nbd_detach
+  ## Fail-closed: the seeded overlay must be fully detached before boot (a still-mounted
+  ## overlay cannot also back the guest disk). A genuine detach failure is operational
+  ## -- FAIL loud, never boot over it; bl_cleanup retries the teardown.
+  if ! bl_nbd_detach; then
+    printf '%s\n' "FAIL: could not detach the seeded overlay before boot" >&2
+    exit 1
+  fi
 }
 
 main() {

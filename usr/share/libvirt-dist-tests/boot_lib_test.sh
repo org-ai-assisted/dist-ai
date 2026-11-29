@@ -52,16 +52,32 @@ cleanup() {
 trap cleanup EXIT
 
 ## --- bl_qemu_transport_args: 9p -----------------------------------------------
+## Assert the COMPLETE, ORDERED device-assembly vector (each flag line immediately
+## followed by its value line), not just value substrings: qemu consumes the lines as
+## positional argv, so a dropped or reordered -fsdev/-device flag yields a malformed
+## command a substring check would miss. The helper emits ONLY these device args, so
+## the exact vector is meaningful -- a real device change updates it on purpose.
 nine_p="$(bl_qemu_transport_args 9p /run/share-probe 0640 0750)"
-if grep --quiet --fixed-strings 'security_model=mapped' <<< "${nine_p}" \
-  && grep --quiet --fixed-strings 'mount_tag=shared' <<< "${nine_p}" \
-  && grep --quiet --fixed-strings 'virtio-9p-pci,fsdev=fsdev0' <<< "${nine_p}" \
-  && grep --quiet --fixed-strings 'path=/run/share-probe' <<< "${nine_p}" \
-  && grep --quiet --fixed-strings 'fmode=0640' <<< "${nine_p}" \
-  && grep --quiet --fixed-strings 'dmode=0750' <<< "${nine_p}"; then
-  pass "9p transport args carry mapped security_model, mount_tag=shared, fmode/dmode, virtio-9p-pci"
+nine_p_expected="$(printf '%s\n' \
+  '-fsdev' \
+  'local,id=fsdev0,path=/run/share-probe,security_model=mapped,fmode=0640,dmode=0750' \
+  '-device' \
+  'virtio-9p-pci,fsdev=fsdev0,mount_tag=shared')"
+if [ "${nine_p}" = "${nine_p_expected}" ]; then
+  pass "9p transport args match the exact ordered device-assembly vector (-fsdev/value/-device/value)"
 else
-  fail "9p transport args missing an expected token: ${nine_p//$'\n'/ }"
+  fail "9p transport args diverged from the expected vector: ${nine_p//$'\n'/ }"
+fi
+## CANARY: the assertion is flag/order sensitive -- a vector with the -fsdev flag line
+## dropped (its value kept) must NOT match (the old substring check passed this).
+nine_p_dropflag="$(printf '%s\n' \
+  'local,id=fsdev0,path=/run/share-probe,security_model=mapped,fmode=0640,dmode=0750' \
+  '-device' \
+  'virtio-9p-pci,fsdev=fsdev0,mount_tag=shared')"
+if [ "${nine_p_expected}" = "${nine_p_dropflag}" ]; then
+  fail "canary: the vector assertion is insensitive to a dropped -fsdev flag line"
+else
+  pass "canary: the vector assertion catches a dropped -fsdev flag line"
 fi
 ## CANARY: 9p must NOT emit virtiofs-only tokens (proves the arms are distinct).
 if grep --quiet --fixed-strings 'vhost-user-fs' <<< "${nine_p}" \
@@ -72,14 +88,38 @@ else
 fi
 
 ## --- bl_qemu_transport_args: virtiofs -----------------------------------------
+## Same exact-vector assertion for the virtiofs arm (-chardev/value/-device/value/
+## -object/value/-numa/value): a dropped or reordered flag is caught, not just a
+## missing value substring.
 vfs="$(bl_qemu_transport_args virtiofs /run/vfs.sock 1536)"
-if grep --quiet --fixed-strings 'vhost-user-fs-pci,chardev=virtiofs0,tag=shared' <<< "${vfs}" \
-  && grep --quiet --fixed-strings 'socket,id=virtiofs0,path=/run/vfs.sock' <<< "${vfs}" \
-  && grep --quiet --fixed-strings 'memory-backend-memfd,id=virtiofsmem,size=1536M,share=on' <<< "${vfs}" \
-  && grep --quiet --fixed-strings 'node,memdev=virtiofsmem' <<< "${vfs}"; then
-  pass "virtiofs transport args carry vhost-user-fs device, memfd shared backend, and numa node"
+vfs_expected="$(printf '%s\n' \
+  '-chardev' \
+  'socket,id=virtiofs0,path=/run/vfs.sock' \
+  '-device' \
+  'vhost-user-fs-pci,chardev=virtiofs0,tag=shared' \
+  '-object' \
+  'memory-backend-memfd,id=virtiofsmem,size=1536M,share=on' \
+  '-numa' \
+  'node,memdev=virtiofsmem')"
+if [ "${vfs}" = "${vfs_expected}" ]; then
+  pass "virtiofs transport args match the exact ordered device-assembly vector"
 else
-  fail "virtiofs transport args missing an expected token: ${vfs//$'\n'/ }"
+  fail "virtiofs transport args diverged from the expected vector: ${vfs//$'\n'/ }"
+fi
+## CANARY: the assertion is flag/order sensitive -- a vector with the -object flag line
+## dropped (its value kept) must NOT match.
+vfs_dropflag="$(printf '%s\n' \
+  '-chardev' \
+  'socket,id=virtiofs0,path=/run/vfs.sock' \
+  '-device' \
+  'vhost-user-fs-pci,chardev=virtiofs0,tag=shared' \
+  'memory-backend-memfd,id=virtiofsmem,size=1536M,share=on' \
+  '-numa' \
+  'node,memdev=virtiofsmem')"
+if [ "${vfs_expected}" = "${vfs_dropflag}" ]; then
+  fail "canary: the vector assertion is insensitive to a dropped -object flag line"
+else
+  pass "canary: the vector assertion catches a dropped -object flag line"
 fi
 ## CANARY: the memfd backend MUST be share=on (a private memfd silently gives the
 ## guest an empty share -- vhost-user-fs cannot map it).
@@ -155,8 +195,138 @@ else
   pass "canary: bl_sentinel_present requires a whole-line match"
 fi
 
+## --- nbd lifecycle: fail-closed detach + atomic claim + rollback handle keep -----
+## Exercise the stateful nbd helpers hostlessly by shadowing the external commands
+## (qemu-nbd/mount/umount/mountpoint/...) with recording stubs -- no root, no /dev/nbd.
+## The REAL attach/detach lifecycle against /dev/nbd runs in the sandbox; these are the
+## fast CI regression guards for the handle-retention + grading logic.
+## Wrapped in one function so a single SC2317 waiver covers every stub -- the stubs are
+## invoked indirectly, through the sourced subject, so shellcheck cannot see the calls.
+# shellcheck disable=SC2317  ## stubs invoked indirectly via the sourced boot-lib subject
+nbd_lifecycle_tests() {
+  local f1_rc f1_mp_calls f1c_rc f2_mnt f2_rc f3_rc f3c_rc
+
+  ## F1: a stuck unmount (umount + lazy both fail, still a mountpoint) must make
+  ## bl_nbd_detach FAIL and KEEP both handles, so a mid-flow caller never boots over a
+  ## still-attached overlay and bl_cleanup can retry.
+  sync() { :; }
+  rmdir() { return 0; }
+  umount() { return 1; }
+  mountpoint() { return 0; }
+  qemu-nbd() { return 0; }
+  bl_nbd_mnt='/fake/mnt'
+  bl_nbd_dev='/dev/nbd3'
+  f1_rc=0
+  bl_nbd_detach 2>/dev/null || f1_rc="$?"
+  if [ "${f1_rc}" -ne 0 ] && [ "${bl_nbd_mnt}" = '/fake/mnt' ] && [ "${bl_nbd_dev}" = '/dev/nbd3' ]; then
+    pass "F1: a stuck unmount makes bl_nbd_detach fail and KEEP both handles"
+  else
+    fail "F1: stuck-unmount detach rc=${f1_rc} mnt='${bl_nbd_mnt}' dev='${bl_nbd_dev}' (expected non-zero + retained)"
+  fi
+  ## CANARY: a clean path (mounted, umount releases it, disconnect ok) returns 0 and
+  ## CLEARS both handles. mountpoint is true on the first probe, false after the umount.
+  f1_mp_calls=0
+  mountpoint() { f1_mp_calls=$(( f1_mp_calls + 1 )); [ "${f1_mp_calls}" -eq 1 ]; }
+  umount() { return 0; }
+  qemu-nbd() { return 0; }
+  bl_nbd_mnt='/fake/mnt'
+  bl_nbd_dev='/dev/nbd3'
+  f1c_rc=0
+  bl_nbd_detach 2>/dev/null || f1c_rc="$?"
+  if [ "${f1c_rc}" -eq 0 ] && [ -z "${bl_nbd_mnt}" ] && [ -z "${bl_nbd_dev}" ]; then
+    pass "canary: a clean detach returns 0 and clears both handles"
+  else
+    fail "canary: clean detach rc=${f1c_rc} mnt='${bl_nbd_mnt}' dev='${bl_nbd_dev}' (expected 0 + cleared)"
+  fi
+
+  ## F2: the qemu-nbd --connect is the atomic claim -- a lost race on the first free
+  ## candidate must advance to the NEXT candidate, not fail on the device picked blind.
+  bl_pick_free_nbd() { printf '%s\n' /dev/nbd0 /dev/nbd1; }
+  sleep() { :; }
+  blockdev() { return 0; }
+  partprobe() { return 0; }
+  modprobe() { return 0; }
+  mount() { return 0; }
+  blkid() {
+    case "$*" in
+      *'/dev/nbd1p3'*)
+        printf '%s\n' 'ext4'
+        ;;
+      *)
+        printf '%s\n' ''
+        ;;
+    esac
+  }
+  f2_mnt="${sha_dir}/f2mnt"
+  mktemp() {
+    mkdir --parents "${f2_mnt}"
+    printf '%s\n' "${f2_mnt}"
+  }
+  qemu-nbd() {
+    case "$1" in
+      --connect=/dev/nbd0)
+        return 1
+        ;;
+      *)
+        return 0
+        ;;
+    esac
+  }
+  bl_nbd_dev=''
+  bl_nbd_mnt=''
+  f2_rc=0
+  bl_nbd_attach_rootfs /fake/overlay.qcow2 >/dev/null 2>&1 || f2_rc="$?"
+  if [ "${f2_rc}" -eq 0 ] && [ "${bl_nbd_dev}" = '/dev/nbd1' ]; then
+    pass "F2: nbd attach advances past a lost-race candidate to the next free device"
+  else
+    fail "F2: attach did not land on the second candidate (rc=${f2_rc}, dev='${bl_nbd_dev}')"
+  fi
+  bl_nbd_dev=''
+  bl_nbd_mnt=''
+
+  ## F3: a FAILED disconnect during an attach rollback must KEEP bl_nbd_dev so
+  ## bl_cleanup can retry (clearing it blind would strand a still-attached device).
+  bl_pick_free_nbd() { printf '%s\n' /dev/nbd4; }
+  blkid() { printf '%s\n' ''; }  ## no ext4 root anywhere -> the root_part-empty rollback
+  qemu-nbd() {
+    case "$1" in
+      --connect=*)
+        return 0
+        ;;
+      *)
+        return 1
+        ;;
+    esac
+  }
+  bl_nbd_dev=''
+  bl_nbd_mnt=''
+  f3_rc=0
+  bl_nbd_attach_rootfs /fake/overlay.qcow2 >/dev/null 2>&1 || f3_rc="$?"
+  if [ "${f3_rc}" -eq 1 ] && [ "${bl_nbd_dev}" = '/dev/nbd4' ]; then
+    pass "F3: a failed disconnect on attach rollback RETAINS bl_nbd_dev for bl_cleanup retry"
+  else
+    fail "F3: rollback rc=${f3_rc} dev='${bl_nbd_dev}' (expected env-gap rc1 + retained device)"
+  fi
+  ## CANARY: when the rollback disconnect SUCCEEDS, bl_nbd_dev is cleared.
+  qemu-nbd() { return 0; }
+  bl_nbd_dev=''
+  bl_nbd_mnt=''
+  f3c_rc=0
+  bl_nbd_attach_rootfs /fake/overlay.qcow2 >/dev/null 2>&1 || f3c_rc="$?"
+  if [ "${f3c_rc}" -eq 1 ] && [ -z "${bl_nbd_dev}" ]; then
+    pass "canary: a successful rollback disconnect clears bl_nbd_dev"
+  else
+    fail "canary: rollback-clear rc=${f3c_rc} dev='${bl_nbd_dev}' (expected rc1 + cleared)"
+  fi
+  unset -f sync rmdir umount mountpoint qemu-nbd bl_pick_free_nbd sleep blockdev \
+    partprobe modprobe mount blkid mktemp
+  bl_nbd_dev=''
+  bl_nbd_mnt=''
+}
+nbd_lifecycle_tests
+
 if [ "${test_failures}" -ne 0 ]; then
   printf '%s\n' "FAILED: ${test_failures} assertion(s) (${pass_count} passed)." >&2
   exit 1
 fi
-printf '%s\n' "OK: boot-lib pure helpers (${pass_count} assertions)."
+printf '%s\n' "OK: boot-lib helpers (${pass_count} assertions)."
