@@ -162,6 +162,20 @@ def test_tbbversion_rejects_oversized_version(tmp_path):
     assert _field(proc.stdout, "ERROR") != ""
 
 
+def test_tbbversion_rejects_non_ascii_version(tmp_path):
+    ## Valid UTF-8 but NON-ASCII (an accented char): it passes version-parser.py
+    ## (which only enforces UTF-8 + length), then version-validator's own
+    ## unicode-show check rejects it as a potential unicode attack on bash/the
+    ## scripts -> UNKNOWN. This is the anti-unicode defense, distinct from the
+    ## version-regex: assert the unicode-show branch specifically fired.
+    ## chr() keeps THIS source ASCII-only while the version string carries a real
+    ## non-ASCII code point (U+00E9, an accented 'e') at runtime.
+    rec = _write_recommended(tmp_path, {"version": "14.0" + chr(0x00e9)})
+    proc = _drive(TBBVERSION_BODY, _tbbversion_env(rec))
+    assert _field(proc.stdout, "STRIPPED") == "UNKNOWN"
+    assert "unicode-show" in _field(proc.stdout, "ERROR")
+
+
 def test_tbbversion_missing_recommended_file_returns_error(tmp_path):
     proc = _drive(TBBVERSION_BODY,
                   _tbbversion_env(tmp_path / "does-not-exist"))
