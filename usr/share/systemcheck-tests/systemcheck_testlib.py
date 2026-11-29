@@ -301,22 +301,27 @@ def _bwrap_base(hs: str) -> list[str]:
     contract as everywhere else: an explicitly-pointed checkout that lacks its
     libexec dir is a hard error, never a silent fall-back to the host copy. Shared
     by source_orchestrator, exec_orchestrator and exec_launcher_clean_env."""
-    ## --tmpfs /usr/libexec: the staged dirs mount UNDER /usr/libexec, and bwrap must
-    ## CREATE each mountpoint. On a host without systemcheck installed (the disposable
-    ## test VM) /usr/libexec/systemcheck does not exist and /usr/libexec is read-only to
-    ## the uid, so bwrap cannot create it ("bwrap: Can't create file
-    ## /usr/libexec/systemcheck: Permission denied"). A tmpfs makes the parent writable
-    ## -- and makes the /usr/libexec state IDENTICAL regardless of what is installed on
-    ## the host, so a host run exercises the SAME mountpoint-creation path as the VM.
-    ## It also drops the host's installed /usr/libexec, which the version-skew contract
-    ## wants: every subpath the orchestrator sources is (re-)staged below, from the
-    ## checkout where given, else from the host's installed copy for a NOT-explicitly-
-    ## requested dependency (the same fall-back the resolvers already allow) -- which the
-    ## tmpfs hid, so it must be re-bound explicitly.
+    ## --tmpfs /usr/libexec gives bwrap a WRITABLE parent so it can CREATE the
+    ## /usr/libexec/systemcheck mountpoint when the host lacks the installed pkg (the
+    ## disposable test VM) and /usr/libexec is read-only to the uid ("bwrap: Can't
+    ## create file /usr/libexec/systemcheck: Permission denied"). The tmpfs hides the
+    ## host's /usr/libexec, so re-bind EVERY real entry: the orchestrator's fragments
+    ## EXECUTE other /usr/libexec tools at runtime (check_login_security runs
+    ## /usr/libexec/user-sysmaint-split/sysmaint-boot), and dropping one would silently
+    ## change a check's result. The SUBJECTS are then overridden from the checkout
+    ## (version-skew contract: a later --ro-bind wins, so the host copy the loop bound is
+    ## shadowed); systemcheck is CREATED fresh above when the host has no installed copy.
+    ## A not-explicitly-requested msgcollector/helper-scripts keeps the host copy the
+    ## loop re-bound (the fall-back the resolvers already allow; absent on the VM -> a
+    ## test needing it fails honestly).
     cmd = ['bwrap', '--bind', '/', '/', '--dev', '/dev', '--proc', '/proc',
-           '--tmpfs', '/usr/libexec',
-           '--ro-bind', systemcheck_dir(), '/usr/libexec/systemcheck']
-    msg = _msgcollector_libexec() or _host_libexec('msgcollector')
+           '--tmpfs', '/usr/libexec']
+    for entry in sorted(os.listdir('/usr/libexec')):
+        path = os.path.join('/usr/libexec', entry)
+        if os.path.exists(path):  # skip a dangling symlink bwrap could not bind
+            cmd += ['--ro-bind', path, path]
+    cmd += ['--ro-bind', systemcheck_dir(), '/usr/libexec/systemcheck']
+    msg = _msgcollector_libexec()
     if msg:
         cmd += ['--ro-bind', msg, '/usr/libexec/msgcollector']
     if hs:
@@ -326,20 +331,8 @@ def _bwrap_base(hs: str) -> list[str]:
                 f"HELPER_SCRIPTS_PATH={hs!r} has no usr/libexec/helper-scripts; "
                 'refusing to fall back to the host copy (a version-skew '
                 'false-green). Point it at a helper-scripts checkout, or unset it.')
-    else:
-        ## Not explicitly requested: re-bind the host copy the tmpfs hid, preserving the
-        ## pre-tmpfs fall-back (absent on the VM -> a test needing it fails honestly).
-        hs_libexec = _host_libexec('helper-scripts')
-    if hs_libexec:
         cmd += ['--ro-bind', hs_libexec, '/usr/libexec/helper-scripts']
     return cmd
-
-
-def _host_libexec(name: str) -> str:
-    """The host's installed /usr/libexec/<name> if present, else '' -- used to re-bind
-    a not-explicitly-requested dependency that the --tmpfs /usr/libexec hid."""
-    path = os.path.join('/usr/libexec', name)
-    return path if os.path.isdir(path) else ''
 
 
 def source_orchestrator(body: str, stubs: str = '', strings: bool = False,
