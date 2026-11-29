@@ -46,7 +46,14 @@ scratch="$(mktemp --directory)"
 ## Reached only via the EXIT trap; shellcheck cannot see that path (SC2317).
 # shellcheck disable=SC2317
 cleanup_handler() {
-   safe-rm --recursive --force -- "${scratch}"
+   ## Preserve the REAL exit status across the trap: safe-rm is absent on a bare CI runner
+   ## (ships with private-ai-config), so as the trap's LAST command its 127 -- or a scratch
+   ## already gone -- would clobber a PASSING run under errexit and red CI. Capture rc,
+   ## tolerate a cleanup failure (never a safe-rm||rm fallback), restore rc. Same hazard
+   ## dist-ai-tests-all's own cleanup_log_dir guards against.
+   local rc=$?
+   safe-rm --recursive --force -- "${scratch}" || true
+   return "${rc}"
 }
 trap cleanup_handler EXIT
 
@@ -69,17 +76,23 @@ elif [ ! -d "${preserved[0]}" ]; then
    fail "preserved entry is not a directory: ${preserved[0]}"
 fi
 
-## ---- preserve OFF: no dist-ai-tests-all.* dir leaks into ${TMP} ------------------------
-## Count before/after so a concurrent run's dirs do not skew the result.
-shopt -s nullglob
-before=( "${TMP}"/dist-ai-tests-all.* )
-shopt -u nullglob
-"${ORCH}" --list-components >/dev/null 2>&1 || true
-shopt -s nullglob
-after=( "${TMP}"/dist-ai-tests-all.* )
-shopt -u nullglob
-if [ "${#after[@]}" -gt "${#before[@]}" ]; then
-   fail "default run leaked a log dir into ${TMP} (removed ${#before[@]} -> ${#after[@]})"
+## ---- preserve OFF: the default run removes its own log dir ------------------------------
+## The removal uses safe-rm, which dist-ai-tests-all deliberately TOLERATES missing on a bare
+## CI runner (the dir then legitimately lingers), so only assert removal when safe-rm can
+## actually remove -- else this is a false FAIL. Isolate TMP to a PRIVATE empty dir so a
+## CONCURRENT dist-ai-tests-all run's own ${TMP}/dist-ai-tests-all.* is not miscounted as a
+## leak, AND unset any ambient DIST_AI_TESTS_LOG_DIR -- the orchestrator that runs this very
+## suite EXPORTS it, and inheriting it would silently run this case in PRESERVE mode.
+if type -P safe-rm >/dev/null 2>&1; then
+   off_tmp="${scratch}/off_tmp"
+   mkdir -p -- "${off_tmp}"
+   env --unset=DIST_AI_TESTS_LOG_DIR TMP="${off_tmp}" "${ORCH}" --list-components >/dev/null 2>&1 || true
+   shopt -s nullglob
+   leaked=( "${off_tmp}"/dist-ai-tests-all.* )
+   shopt -u nullglob
+   if [ "${#leaked[@]}" -ne 0 ]; then
+      fail "default run left a log dir in a private TMP (remove-on-exit broken): ${leaked[*]}"
+   fi
 fi
 
 if [ "${failures}" -ne 0 ]; then

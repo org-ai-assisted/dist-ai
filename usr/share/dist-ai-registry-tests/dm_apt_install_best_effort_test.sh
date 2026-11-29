@@ -49,10 +49,13 @@ work_dir="$(mktemp --directory -- "${TMP}/dm-apt-install-best-effort-test.XXXXXX
 ## Reached only via the EXIT trap; shellcheck cannot see that path (SC2317).
 # shellcheck disable=SC2317
 cleanup_work_dir() {
-   ## safe-rm is a real dependency -- call it directly and let a missing/failed removal
-   ## surface, never `|| true` (which would let the test report success while leaking its
-   ## temp dir).
-   safe-rm --recursive --force -- "${work_dir}"
+   ## Preserve the REAL exit status across the trap: safe-rm is absent on a bare CI runner
+   ## (ships with private-ai-config), so as the trap's LAST command its 127 would clobber a
+   ## PASSING run under errexit and red CI -- the exact hazard dist-ai-tests-all guards. Capture
+   ## rc, tolerate a cleanup failure (never a safe-rm||rm fallback), restore rc.
+   local rc=$?
+   safe-rm --recursive --force -- "${work_dir}" || true
+   return "${rc}"
 }
 trap cleanup_work_dir EXIT
 

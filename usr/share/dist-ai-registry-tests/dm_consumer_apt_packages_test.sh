@@ -63,8 +63,12 @@ work_dir="$(mktemp --directory -- "${TMP}/dm-consumer-apt-packages-test.XXXXXX")
 ## Reached only via the EXIT trap; shellcheck cannot see that path (SC2317).
 # shellcheck disable=SC2317
 cleanup_work_dir() {
+   ## Preserve the REAL exit status across the trap (a `return 0` would mask a fallthrough
+   ## failure): safe-rm is absent on a bare CI runner, so a cleanup failure must not clobber
+   ## a passing run under errexit. Capture rc, tolerate the cleanup, restore rc.
+   local rc=$?
    safe-rm --recursive --force -- "${work_dir}" || true
-   return 0
+   return "${rc}"
 }
 
 trap cleanup_work_dir EXIT
