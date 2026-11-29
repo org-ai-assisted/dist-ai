@@ -32,11 +32,13 @@
 ## with --channel developers run `dm-release-test <guest> <iface> --lane inst --provision ...`
 ## FIRST -- a developers INST lane has no blessed stable pin to fall back on.
 ##
-## A full batch EXECUTES the real multi-hour OVH server-exec jobs merely by invoking this tool;
-## pass --dry-run (alias --print-lanes) to print the resolved lanes and exit WITHOUT running them.
+## INSPECTION IS THE DEFAULT, EXECUTION IS DELIBERATE: a bare invocation PRINTS the resolved lanes
+## and exits -- it does NOT touch the OVH server. Pass --run (alias --execute) to EXECUTE the real
+## multi-hour OVH server-exec batch. --dry-run (alias --print-lanes) is the same preview as the
+## default, kept as an explicit verb. So the footgun (hours of OVH jobs on a bare call) is gone.
 ##
 ## Usage: vbox-image-test-default [--iso KS_ISO] [--channel stable|developers] [--version VER]
-##                                [--coreboot-rom ROM] [--add 'LANE']... [--no-publish] [--dry-run]
+##                                [--coreboot-rom ROM] [--add 'LANE']... [--no-publish] [--run] [--dry-run]
 ##   --version VER is REQUIRED with --channel developers (for the whonix lanes; see above).
 ## A full batch is HOURS -- drive it durably under bgjob-run.
 
@@ -62,7 +64,8 @@ usage() {
       "--version VER is REQUIRED with --channel developers (whonix developers OVAs are not auto-discoverable);" \
       "it is threaded into the whonix lanes only. The whonix INST lanes need a pre-provisioned pair at the" \
       "resolved version (with --channel developers, run dm-release-test ... --lane inst --provision first)." \
-      "--dry-run (alias --print-lanes): print the resolved lanes and exit WITHOUT running the OVH batch." \
+      "--run (alias --execute): EXECUTE the real multi-hour OVH batch. WITHOUT it a bare invocation" \
+      "(like --dry-run / --print-lanes) only PRINTS the resolved lanes and exits -- inspection is the default." \
       "Opt-in: --coreboot-rom ROM, --add 'LANE'." \
       "A full batch is HOURS -- drive it durably under bgjob-run."
 }
@@ -74,6 +77,7 @@ coreboot_rom=""
 local_repo=""
 no_publish="false"
 dry_run="false"
+run="false"
 extra=()
 
 while [ "$#" -ge 1 ]; do
@@ -146,6 +150,10 @@ while [ "$#" -ge 1 ]; do
          ;;
       --dry-run | --print-lanes)
          dry_run="true"
+         shift
+         ;;
+      --run | --execute)
+         run="true"
          shift
          ;;
       -h | --help)
@@ -231,10 +239,15 @@ for _lane in "${lanes[@]}"; do
    esac
 done
 
-## Safe inspection path: running this tool otherwise EXECUTES the real multi-hour OVH batch,
-## so --dry-run prints the resolved lanes and exits WITHOUT touching vbox-image-test.
-if [ "${dry_run}" = "true" ]; then
+## Safe DEFAULT: inspecting the lanes must never fire the real multi-hour OVH batch. Execute ONLY
+## on an explicit --run (and never under --dry-run); otherwise print the resolved lanes and exit
+## WITHOUT touching vbox-image-test. A bare call (neither --run nor --dry-run) is a preview too, so
+## it adds a one-line hint on how to execute -- the footgun of a bare invocation dispatching is gone.
+if [ "${run}" != "true" ] || [ "${dry_run}" = "true" ]; then
    printf '%s\n' "${lanes[@]}"
+   if [ "${run}" != "true" ] && [ "${dry_run}" != "true" ]; then
+      printf '%s\n' "${me}: preview only -- ${#lanes[@]} lane(s) above; pass --run to EXECUTE the multi-hour OVH batch" >&2
+   fi
    exit 0
 fi
 
