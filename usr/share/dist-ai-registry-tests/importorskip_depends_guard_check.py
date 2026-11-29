@@ -17,17 +17,30 @@ in a BROKEN environment -- and a skip reads as a green pass, hiding the gap
 instead of failing loud. A missing REQUIRED dependency is a FATAL env bug.
 
 The guard scans every test module under 'usr/share/*-tests*' (AST, so comments
-and string literals never false-match) for two shapes against the forbidden set
-(the import names of the python3-* packages actually in Depends, parsed LIVE):
+and string literals never false-match) for these shapes against the forbidden
+set (the import names of the python3-* packages actually in Depends, parsed
+LIVE). X is matched by its top-level name ('PIL.Image' -> 'PIL'):
 
-  Rule 1  pytest.importorskip("X")                        -> FAIL
-  Rule 2  if ...find_spec("X")...: ...pytest.skip(...)    -> FAIL
+  Rule 1  importorskip("X") / importorskip(modname="X")          -> FAIL
+          -- attribute (pytest.importorskip) OR bare name
+             (from pytest import importorskip).
+  Rule 2  if ...find_spec("X")...: pytest.skip(...)              -> FAIL
+          -- the ABSENCE branch (if-body) skips; also the var-bound form
+             (spec = find_spec("X"); if spec is None: skip) and the decorator
+             form (@pytest.mark.skipif(find_spec("X") is None, ...)).
 
 Rule 2 fires ONLY on a skip-on-missing. A 'find_spec("X")' that raises / exits
-on absence (the fail-closed secure-terminal model) or that names an apt package
-(check_static_deps) is CORRECT and is not matched. A genuinely-optional module
-NOT in Depends (imagehash, playwright: pip-only, deliberately out of Depends) is
-allowed to importorskip.
+on absence (the fail-closed secure-terminal model, if-body is a raise) or that
+names an apt package (check_static_deps) is CORRECT and is not matched -- so a
+fail-closed 'if find_spec(X) is None: raise' beside an unrelated 'elif ...:
+skip' is not flagged. A genuinely-optional module NOT in Depends (imagehash,
+playwright: pip-only, deliberately out of Depends) is allowed to importorskip.
+
+Documented bounds (rare, no in-tree instances, would need dataflow): an INVERTED
+test ('if find_spec(X) is not None: import; else: skip') and a 'try: import X;
+except ImportError:' optional import are not matched. The widespread
+try/except-ImportError optional-property-layer idiom is a SEPARATE pattern,
+deliberately out of scope here.
 
 Anti-drift: the import-name map is EXPLICIT (python3- -> import name is not
 derivable: python3-pil -> PIL, python3-pyqt5 -> PyQt5, python3-bs4 -> bs4), and a
@@ -87,7 +100,7 @@ PKG_IMPORTS = {
 
 def import_to_pkg():
     """import name -> owning python3-* package, for reporting."""
-    out = {}
+    out: dict[str, str] = {}
     for pkg, names in PKG_IMPORTS.items():
         for name in names:
             out[name] = pkg
@@ -125,7 +138,7 @@ def check_map_completeness(depends_py3):
     """PKG_IMPORTS keys must equal the python3-* names in Depends. Any drift is a
     FAIL with an actionable message -- this is what stops the class recurring."""
     mapped = set(PKG_IMPORTS)
-    errors = []
+    errors: list[str] = []
     missing = sorted(depends_py3 - mapped)
     if missing:
         errors.append(
@@ -142,66 +155,114 @@ def check_map_completeness(depends_py3):
 def forbidden_from(depends_py3):
     """Import names to forbid: every import name of a python3-* package present in
     Depends. (With a complete map this is the union of all PKG_IMPORTS values.)"""
-    out = set()
+    out: set[str] = set()
     for pkg in depends_py3:
         out.update(PKG_IMPORTS.get(pkg, ()))
     return out
 
 
-def _first_str_arg(call):
+def _called_name(func):
+    """The called function's own name, Attribute ('pytest.importorskip') or bare
+    Name ('importorskip', via 'from pytest import importorskip')."""
+    if isinstance(func, ast.Attribute):
+        return func.attr
+    if isinstance(func, ast.Name):
+        return func.id
+    return None
+
+
+def _first_str_arg(call, keyword_names):
+    """The module-name string of a CALL: the first positional string, else a
+    string passed by one of KEYWORD_NAMES (importorskip's 'modname', find_spec's
+    'name'). Only those keywords -- never an unrelated 'reason='."""
     if call.args and isinstance(call.args[0], ast.Constant) \
             and isinstance(call.args[0].value, str):
         return call.args[0].value
+    for keyword in call.keywords:
+        if keyword.arg in keyword_names and isinstance(keyword.value, ast.Constant) \
+                and isinstance(keyword.value.value, str):
+            return keyword.value.value
     return None
 
 
 def _find_spec_modules(node):
     """Module names passed to a find_spec(...) call anywhere under NODE."""
-    mods = []
+    mods: list[str] = []
     for sub in ast.walk(node):
-        if isinstance(sub, ast.Call):
-            func = sub.func
-            is_find_spec = (isinstance(func, ast.Attribute) and func.attr == 'find_spec') \
-                or (isinstance(func, ast.Name) and func.id == 'find_spec')
-            if is_find_spec:
-                mod = _first_str_arg(sub)
-                if mod is not None:
-                    mods.append(mod)
+        if isinstance(sub, ast.Call) and _called_name(sub.func) == 'find_spec':
+            mod = _first_str_arg(sub, ('name',))
+            if mod is not None:
+                mods.append(mod)
     return mods
+
+
+def _find_spec_bindings(tree):
+    """name -> [modules] for `name = ...find_spec('X')...` assignments, so a test
+    that binds the result before testing it (`spec = find_spec('X'); if spec is
+    None: skip`) is still resolved to its module."""
+    bindings: dict[str, list[str]] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            mods = _find_spec_modules(node.value)
+            if not mods:
+                continue
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    bindings.setdefault(target.id, []).extend(mods)
+    return bindings
+
+
+def _referenced_names(node):
+    return {sub.id for sub in ast.walk(node) if isinstance(sub, ast.Name)}
 
 
 def _contains_skip(stmts):
     """True if any pytest.skip(...) / skip(...) call appears under STMTS."""
     for stmt in stmts:
         for sub in ast.walk(stmt):
-            if isinstance(sub, ast.Call):
-                func = sub.func
-                if (isinstance(func, ast.Attribute) and func.attr == 'skip') \
-                        or (isinstance(func, ast.Name) and func.id == 'skip'):
-                    return True
+            if isinstance(sub, ast.Call) and _called_name(sub.func) == 'skip':
+                return True
     return False
 
 
 class _Scanner(ast.NodeVisitor):
-    """Collect (line, module, kind) findings for the two forbidden shapes."""
+    """Collect (line, module, kind) findings for the forbidden skip-on-Depends
+    shapes. Bounds (documented, rare, no in-tree instances): an INVERTED test
+    (`if find_spec(X) is not None: import else: skip`) and a `try: import X
+    except ImportError` optional import are not matched here."""
 
-    def __init__(self, forbidden):
+    def __init__(self, forbidden, bindings):
         self.forbidden = forbidden
-        self.findings = []
+        self.bindings = bindings
+        self.findings: list[tuple[int, str, str]] = []
+
+    def _forbidden(self, modules):
+        return [m for m in modules if top_module(m) in self.forbidden]
 
     def visit_Call(self, node):
-        func = node.func
-        if isinstance(func, ast.Attribute) and func.attr == 'importorskip':
-            module = _first_str_arg(node)
+        name = _called_name(node.func)
+        if name == 'importorskip':
+            ## Rule 1: importorskip(X) -- attribute or bare name, positional or
+            ## modname= keyword.
+            module = _first_str_arg(node, ('modname',))
             if module is not None and top_module(module) in self.forbidden:
                 self.findings.append((node.lineno, module, 'importorskip'))
+        elif name == 'skipif':
+            ## Rule 2 (decorator form): @pytest.mark.skipif(find_spec(X) is None,...).
+            for module in dict.fromkeys(self._forbidden(_find_spec_modules(node))):
+                self.findings.append((node.lineno, module, 'skipif+find_spec'))
         self.generic_visit(node)
 
     def visit_If(self, node):
-        spec_mods = [m for m in _find_spec_modules(node.test)
-                     if top_module(m) in self.forbidden]
-        if spec_mods and (_contains_skip(node.body) or _contains_skip(node.orelse)):
-            for module in spec_mods:
+        ## Rule 2 (statement form): the ABSENCE branch (body of `if find_spec(X)
+        ## is None:`) skips. Only the body is the absence path, so an `elif`/`else`
+        ## skip for an unrelated reason beside a fail-closed `raise` is NOT flagged.
+        test_mods = list(_find_spec_modules(node.test))
+        for ref in _referenced_names(node.test):
+            test_mods.extend(self.bindings.get(ref, ()))
+        spec_mods = self._forbidden(test_mods)
+        if spec_mods and _contains_skip(node.body):
+            for module in dict.fromkeys(spec_mods):
                 self.findings.append((node.lineno, module, 'find_spec+skip'))
         self.generic_visit(node)
 
@@ -210,9 +271,9 @@ def scan_source(source, filename, forbidden):
     """Parse SOURCE and return findings. A SyntaxError is raised to the caller: a
     test module that will not parse cannot be certified clean."""
     tree = ast.parse(source, filename=filename)
-    scanner = _Scanner(forbidden)
+    scanner = _Scanner(forbidden, _find_spec_bindings(tree))
     scanner.visit(tree)
-    return scanner.findings
+    return list(dict.fromkeys(scanner.findings))
 
 
 def _load_walk_tree(repo):
@@ -231,8 +292,8 @@ SELF_BASENAME = os.path.basename(os.path.abspath(__file__))
 def discover_test_files(repo):
     """(abs, rel) for every *.py under usr/share/*-tests*/, excluding this guard."""
     walk_tree = _load_walk_tree(repo)
-    walk_errors = []
-    files = []
+    walk_errors: list[str] = []
+    files: list[tuple[str, str]] = []
     for abs_path, rel_path in walk_tree(repo, walk_errors):
         parts = rel_path.split(os.sep)
         if len(parts) >= 3 and parts[0] == 'usr' and parts[1] == 'share' \
@@ -259,7 +320,7 @@ def resolve_repo(arg):
 def scan_repo(repo):
     """Return (pass_count, fail_lines). Every check contributes a PASS or a FAIL."""
     passes = 0
-    fails = []
+    fails: list[str] = []
 
     control = os.path.join(repo, 'debian', 'control')
     depends = read_depends(control)
@@ -279,10 +340,13 @@ def scan_repo(repo):
     for err in walk_errors:
         fails.append('tree walk error (cannot certify the tree clean): ' + err)
 
-    findings = []
+    findings: list[tuple[str, int, str, str]] = []
     for abs_path, rel_path in files:
         try:
-            with open(abs_path, 'r', encoding='utf-8') as handle:
+            ## Read BYTES: ast.parse honours a PEP 263 coding cookie, so a non-UTF-8
+            ## source is parsed (or raises SyntaxError, recorded below) -- never an
+            ## uncaught UnicodeDecodeError that would crash the scan and read clean.
+            with open(abs_path, 'rb') as handle:
                 source = handle.read()
         except OSError as exc:
             fails.append('unreadable test file (cannot certify clean): %s: %s'
@@ -332,14 +396,37 @@ def run_selftest():
            count("import pytest\npytest.importorskip('imagehash')\n"), 0)
     expect('importorskip submodule normalized',
            count("import pytest\nImage = pytest.importorskip('PIL.Image')\n"), 1)
+    expect('importorskip bare name (from pytest import) flagged',
+           count("from pytest import importorskip\nimportorskip('PyQt5')\n"), 1)
+    expect('importorskip modname= keyword flagged',
+           count("import pytest\npytest.importorskip(modname='PyQt5')\n"), 1)
     expect('find_spec+skip(Depends) flagged',
            count("import importlib.util, pytest\n"
                  "if importlib.util.find_spec('PyQt5') is None:\n"
                  "    pytest.skip('x', allow_module_level=True)\n"), 1)
+    expect('find_spec name= keyword + skip flagged',
+           count("import importlib.util, pytest\n"
+                 "if importlib.util.find_spec(name='PyQt5') is None:\n"
+                 "    pytest.skip('x', allow_module_level=True)\n"), 1)
+    expect('var-bound find_spec + skip flagged',
+           count("import importlib.util, pytest\n"
+                 "spec = importlib.util.find_spec('PyQt5')\n"
+                 "if spec is None:\n"
+                 "    pytest.skip('x', allow_module_level=True)\n"), 1)
+    expect('skipif(find_spec) decorator flagged',
+           count("import importlib.util, pytest\n"
+                 "@pytest.mark.skipif(importlib.util.find_spec('PyQt5') is None, reason='x')\n"
+                 "def test_x():\n    pass\n"), 1)
     expect('find_spec+raise(Depends) not flagged',
            count("import importlib.util\n"
                  "if importlib.util.find_spec('PyQt5') is None:\n"
                  "    raise ImportError('x')\n"), 0)
+    expect('fail-closed raise beside unrelated elif-skip not flagged',
+           count("import importlib.util, pytest\n"
+                 "if importlib.util.find_spec('PyQt5') is None:\n"
+                 "    raise ImportError('x')\n"
+                 "elif not has_display():\n"
+                 "    pytest.skip('no display')\n"), 0)
     expect('find_spec+skip(optional) not flagged',
            count("import importlib.util, pytest\n"
                  "if importlib.util.find_spec('imagehash') is None:\n"
