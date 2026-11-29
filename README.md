@@ -791,10 +791,10 @@ above owns the serial/SMBIOS boot path; the tools here own the GUI-driven instal
 and upgrade lanes, their on-demand runner + results plane, and the host plumbing.
 
 **These dispatch REAL multi-hour OVH jobs as root. A single lane is ~40-50 min; a
-batch is HOURS. Never run one to "check arg parsing" -- `vbox-image-test-default` with
-no args runs the WHOLE default batch, and `vbox-image-test` runs every lane you pass.
-To inspect WITHOUT running, use `vbox-image-test-default --dry-run` (alias
-`--print-lanes`), which prints the resolved lanes and exits.**
+batch is HOURS. `vbox-image-test` runs every lane you pass the moment you invoke it.
+`vbox-image-test-default` is safe to invoke bare -- inspection is its default: a bare
+call (or `--dry-run` / `--print-lanes`) PRINTS the resolved lanes and exits WITHOUT
+touching the OVH server; only `--run` (alias `--execute`) dispatches the real batch.**
 
 ### dm-release-test (one image-test lane)
 
@@ -853,14 +853,16 @@ cli BIOS `--lane inst`.
 ```
 vbox-image-test-default [--iso KS_ISO] [--channel stable|developers] [--version VER] \
     [--coreboot-rom ROM] [--local-repo kicksecure|whonix] [--add 'LANE']... \
-    [--no-publish] [--dry-run]
+    [--no-publish] [--run] [--dry-run]
 ```
 
-- **WARNING: invoking this with no args EXECUTES the whole multi-hour OVH batch.** Use
-  `--dry-run` (alias `--print-lanes`) to print the resolved lanes and exit without running.
+- **Inspection is the default, execution is deliberate.** A bare invocation (or
+  `--dry-run`, alias `--print-lanes`) PRINTS the resolved lanes and exits WITHOUT
+  touching the OVH server. Pass `--run` (alias `--execute`) to dispatch the real
+  multi-hour OVH batch.
 - `--version VER` is REQUIRED with `--channel developers` (the whonix lanes need the pin).
 - `--coreboot-rom` / `--add 'LANE'` are OPT-IN extras, never in the default set.
-- A full batch is HOURS -- drive it durably under `bgjob-run`.
+- A full batch is HOURS -- with `--run`, drive it durably under `bgjob-run`.
 
 ### image-test runner (`image-test-run`, `image-test@.service`, `image-test-gc`, `image-test-result-emit`)
 
