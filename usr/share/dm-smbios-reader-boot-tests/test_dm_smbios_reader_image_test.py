@@ -126,9 +126,12 @@ def test_dm_image_test_survives_split_multibyte(tmp_path):
     disk = tmp_path / 'dummy.qcow2'
     disk.write_bytes(b'')
 
+    ## --target kvm pins the qemu backend: this exercises the qemu read loop, so
+    ## auto-resolution (vbox when VBoxManage is installed and /dev/kvm is unusable)
+    ## must not divert it on a host that happens to have VirtualBox.
     proc = subprocess.run(
         [str(HARNESS), '--disk', str(disk), '--dm-smbios-reader-qemu', str(stub),
-         '--timeout', '8'],
+         '--target', 'kvm', '--timeout', '8'],
         capture_output=True, text=True, timeout=90, check=False,
     )
     tail = proc.stderr[-2000:]
@@ -413,9 +416,11 @@ def test_missing_qemu_binary_maps_to_setup(tmp_path):
     stub.chmod(0o755)
     disk = tmp_path / 'dummy.qcow2'
     disk.write_bytes(b'')
+    ## --target kvm pins the qemu backend so this qemu-spawn test is not diverted
+    ## to vbox by auto-resolution on a host with VBoxManage and no usable /dev/kvm.
     proc = subprocess.run(
         [str(HARNESS), '--disk', str(disk), '--dm-smbios-reader-qemu', str(stub),
-         '--timeout', '8'],
+         '--target', 'kvm', '--timeout', '8'],
         capture_output=True, text=True, timeout=90, check=False)
     assert 'Traceback' not in proc.stderr, proc.stderr[-2000:]
     assert proc.returncode == SETUP_RC, (
@@ -433,9 +438,11 @@ def test_nonexecutable_dm_qemu_maps_to_setup(tmp_path):
     dmqemu.chmod(0o644)  # readable but not +x
     disk = tmp_path / 'dummy.qcow2'
     disk.write_bytes(b'')
+    ## --target kvm pins the qemu backend so this qemu-exec test is not diverted
+    ## to vbox by auto-resolution on a host with VBoxManage and no usable /dev/kvm.
     proc = subprocess.run(
         [str(HARNESS), '--disk', str(disk), '--dm-smbios-reader-qemu', str(dmqemu),
-         '--timeout', '8'],
+         '--target', 'kvm', '--timeout', '8'],
         capture_output=True, text=True, timeout=90, check=False)
     assert 'Traceback' not in proc.stderr, proc.stderr[-2000:]
     assert proc.returncode == SETUP_RC, (
