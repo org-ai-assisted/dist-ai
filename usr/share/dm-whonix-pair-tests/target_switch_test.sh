@@ -11,7 +11,7 @@
 ##   - resolve_backend binds the guest primitives: virtualbox keeps the vbox-* default untouched;
 ##     kvm flips the unset default to kvm-ctl-local / kvm-exec-local; an explicit env override wins.
 ##   - vm_state's kvm arm maps libvirt domstate onto the vbox vocabulary ('shut off'->poweroff,
-##     crashed->aborted, running passthrough) via a virsh stub.
+##     'shut off'->poweroff, 'crashed'/running passthrough) via a virsh stub.
 ##   - virsh_session targets the per-user session (qemu:///session).
 ##   - gating: --target kvm --mode functional dies SETUP_RC before any VM work (boots unported);
 ##     --mode leak passes that gate and reaches the dm-vm-lock re-exec (construction is ported).
@@ -126,7 +126,9 @@ assert "vm_state kvm maps 'shut off' -> poweroff" test "$(vm_state somedom)" = '
 STUB_DOMSTATE='running'
 assert "vm_state kvm passes 'running' through" test "$(vm_state somedom)" = 'running'
 STUB_DOMSTATE='crashed'
-assert "vm_state kvm maps 'crashed' -> aborted" test "$(vm_state somedom)" = 'aborted'
+## 'crashed' passes through VERBATIM, NOT folded into 'aborted': a crashed libvirt domain keeps QEMU
+## alive holding its disk (the opposite of vbox 'aborted'), so it must never read as a safe off state.
+assert "vm_state kvm passes 'crashed' through (not folded into 'aborted')" test "$(vm_state somedom)" = 'crashed'
 
 ## virsh_session targets the per-user session; assert it carries --connect qemu:///session.
 vs_out="$(VIRSH='echo' LIBVIRT_URI='qemu:///session' virsh_session domstate dom0)"
