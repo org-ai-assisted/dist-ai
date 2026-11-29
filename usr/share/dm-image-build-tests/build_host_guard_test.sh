@@ -25,9 +25,11 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
-## Hermetic: the qube-refusal cases below need the host-assertion seam UNSET, so an ambient
-## export from the caller's environment cannot silently turn every case into "build host".
-unset DM_IMAGE_BUILD_ASSUME_BUILD_HOST
+## Hermetic: the qube-detection seams must be UNSET before the top-of-suite real-running_in_qube
+## checks, so an ambient export from the caller's environment cannot silently flip a case --
+## DM_IMAGE_BUILD_ASSUME_BUILD_HOST (host-assertion) OR DM_IMAGE_BUILD_QUBE_MARKER (runtime-marker
+## path), both of which running_in_qube honors.
+unset DM_IMAGE_BUILD_ASSUME_BUILD_HOST DM_IMAGE_BUILD_QUBE_MARKER
 
 test_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
