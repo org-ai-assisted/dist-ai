@@ -211,14 +211,19 @@ if grep --quiet --fixed-strings -- "--remove-device --filesystem target=shared" 
    pass "kvm attach idempotent: removes an existing 'shared' device before re-adding (tag-keyed)"
 else fail "kvm attach idempotency wrong (log: $(tr '\n' '|' < "${log}"))"; fi
 
-## 15. kvm --transient on a RUNNING domain applies live via virt-xml --update.
+## 15. CANARY: kvm --transient on a RUNNING domain edits the PERSISTENT config and does NOT
+## attempt a live 9p hotplug -- libvirt's qemu driver cannot hotplug a 9p filesystem, and a
+## failed live add after the remove would strand the domain with no share. It must report the
+## share as next-start, not live. OLD code passed virt-xml --update (live) -> FAILS on old.
 true > "${log}"
-STUB_LOG="${log}" STUB_DOMSTATE="running" STUB_HAS_SHARED=false \
+got="$(STUB_LOG="${log}" STUB_DOMSTATE="running" STUB_HAS_SHARED=false \
    VIRSH="${stub_dir}/virsh" VIRT_XML="${stub_dir}/virt-xml" LOCAL_APT_REPOSITORY_BASE="${attach_repo}" \
-   "${subject}" --target kvm attach testdom --transient >/dev/null 2>&1 || true
-if grep --quiet --fixed-strings -- "--add-device --filesystem" "${log}" && grep --quiet --fixed-strings -- "--update" "${log}"; then
-   pass "kvm attach --transient on a running domain uses virt-xml --update (live)"
-else fail "kvm transient --update missing (log: $(tr '\n' '|' < "${log}"))"; fi
+   "${subject}" --target kvm attach testdom --transient 2>&1 || true)"
+if grep --quiet --fixed-strings -- "--add-device --filesystem" "${log}" \
+   && ! grep --quiet --fixed-strings -- "--update" "${log}" \
+   && grep --quiet --ignore-case "next starts" <<< "${got}"; then
+   pass "kvm --transient edits persistent config, no live --update, reports not-live"
+else fail "kvm transient still attempts a live hotplug or mis-reports (log: $(tr '\n' '|' < "${log}"); out: ${got})"; fi
 
 ## 16. kvm PERMANENT attach on a RUNNING domain is refused (needs poweroff), nothing attached.
 true > "${log}"
@@ -237,6 +242,18 @@ if grep --quiet --fixed-strings -- "sharedfolder add testvm --name shared" "${lo
    && grep --quiet --fixed-strings -- "--hostpath ${attach_repo} --readonly" "${log}"; then
    pass "vbox attach arm unchanged (sharedfolder add --readonly)"
 else fail "vbox attach regressed (log: $(tr '\n' '|' < "${log}"))"; fi
+
+## 18. CANARY: a share path with a comma (or quote) is REJECTED for kvm -- it would mis-parse in
+## virt-xml's comma-delimited shlex option string (e.g. '/a,source=/etc' makes source= lose its
+## value and export /etc). Nothing attached. OLD code spliced it in raw -> FAILS on old.
+comma_repo="${tmp}/evil,source=/etc"; mkdir --parents -- "${comma_repo}"
+true > "${log}"
+got="$(STUB_LOG="${log}" STUB_DOMSTATE="shut off" STUB_HAS_SHARED=false \
+   VIRSH="${stub_dir}/virsh" VIRT_XML="${stub_dir}/virt-xml" LOCAL_APT_REPOSITORY_BASE="${comma_repo}" \
+   "${subject}" --target kvm attach testdom 2>&1 || true)"
+if ! grep --quiet --fixed-strings -- "--add-device" "${log}" && grep --quiet --ignore-case "comma or quote" <<< "${got}"; then
+   pass "kvm attach rejects a comma in the share path (virt-xml injection guard)"
+else fail "comma in share path not rejected (got '${got}', log: $(tr '\n' '|' < "${log}"))"; fi
 
 printf '%s\n' "" "${pass_count} pass, ${fail_count} fail, 0 skip"
 [ "${fail_count}" -eq 0 ]

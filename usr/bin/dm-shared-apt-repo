@@ -297,8 +297,11 @@ do_attach() {
 
    printf '%s\n' \
       "${me}: attached ${share_name} -> ${repo_parent} on ${vm}$([ "${transient}" = "true" ] && printf '%s' " (transient)")"
-   if [ "${transient}" = "true" ]; then
+   if [ "${transient}" = "true" ] && [ "${target}" = "virtualbox" ]; then
       printf '%s\n' "${me}: running vm -- in the guest: systemctl restart ${mnt_service}"
+   elif [ "${transient}" = "true" ]; then
+      ## kvm: the attach edited the PERSISTENT config; a 9p share cannot be hotplugged live.
+      printf '%s\n' "${me}: kvm cannot hotplug a 9p share live -- it applies when ${vm} next starts (${mnt_service})"
    else
       printf '%s\n' "${me}: mounts at ${guest_mount} on the next boot (${mnt_service})"
    fi
@@ -316,30 +319,45 @@ do_attach_vbox() {
 }
 
 do_attach_kvm() {
-   local vm="$1" transient="$2" update_args=()
+   local vm="$1" transient="$2"
+   ## repo_parent is spliced into virt-xml's COMMA-delimited --filesystem option string, which
+   ## virtinst parses with shlex (comma = option separator, quote = shlex-special). A comma
+   ## makes `source=` lose its value to a spurious option (so a path like /a,source=/etc would
+   ## export /etc instead), and a quote crashes the parser. The upstream LOCAL_APT_REPOSITORY_BASE
+   ## check rejects whitespace but NOT these, and a DM_SHARED_APT_REPO_ROOT-derived path is
+   ## unchecked -- so guard here, fail loud. (A space is safe: the value is one quoted argv word.)
+   case "${repo_parent}" in
+      *,* | *"'"* | *'"'*)
+         die 1 "kvm: share path carries a character virt-xml cannot carry (comma or quote): ${repo_parent}"
+         ;;
+   esac
    ## The guest mounts the 'shared' TAG at ${guest_mount} via mnt-shared-kvm.service ->
    ## mount-shared kvm. The share is READ-WRITE mapped, NOT read-only like the vbox arm:
    ## mount-shared's 9p arm chown/chmods the mounted root to re-apply the kvmsf group, and a
    ## <readonly/> device would make that EROFS -> the shipped guest service fails. accessmode=
-   ## mapped keeps any guest write in host user.virtfs.* xattrs (repo CONTENT is not mutated),
-   ## and the guest already trusts this repo totally ([trusted=yes], root install) -- the same
-   ## trust model the vbox --readonly only hardens defensively.
+   ## mapped virtualizes only ownership/mode/special-file METADATA into host user.virtfs.*
+   ## xattrs; file DATA writes DO pass through to the backing repo files -- so a guest CAN mutate
+   ## repo content on the host (a write capability the vbox --readonly arm denies). We accept it:
+   ## the guest is a single disposable test VM that already trusts this repo totally
+   ## ([trusted=yes], root install), and readonly=on is not an option (it EROFS-breaks
+   ## mount-shared's chown/chmod). Do not share repo_parent read-write with an untrusted guest.
    ##
    ## Idempotency MUST key on the 'shared' target TAG, not the source path: virt-xml
    ## --add-device appends unconditionally, and a second target='shared' filesystem makes the
    ## domain fail to start ('target shared duplicated'). So drop any existing one first.
+   ##
+   ## PERSISTENT config only (no --update / no live attach): libvirt's qemu driver cannot
+   ## hotplug a 9p 'filesystem' device into a running domain (only virtiofs can), and a failed
+   ## live attach AFTER the remove would strand the domain with NO share at all. So both arms
+   ## edit the inactive config and the share applies when the domain NEXT starts; --transient
+   ## only relaxes the state rule (attach while running), it is never live for a kvm 9p share.
    if virsh_session dumpxml --inactive "${vm}" 2>/dev/null \
       | grep --fixed-strings "target dir='shared'" >/dev/null 2>&1; then
       "${VIRT_XML}" --connect "${LIBVIRT_URI}" "${vm}" --remove-device \
          --filesystem target=shared >/dev/null 2>&1 || true
    fi
-   ## --update applies to the RUNNING domain (the --transient parallel); without it the
-   ## persistent config is edited and the share mounts on the next boot. Live 9p hotplug is
-   ## fragile in qemu, so a --transient kvm attach is best-effort -- a reboot reliably applies it.
-   [ "${transient}" = "true" ] && update_args=(--update)
    "${VIRT_XML}" --connect "${LIBVIRT_URI}" "${vm}" --add-device --filesystem \
-      "source=${repo_parent},target=shared,type=mount,accessmode=mapped,fmode=0640,dmode=0750" \
-      "${update_args[@]}"
+      "source=${repo_parent},target=shared,type=mount,accessmode=mapped,fmode=0640,dmode=0750"
 }
 
 do_status() {
