@@ -238,8 +238,6 @@ CANARY_PC_SEEN=''
 
 gw_started='false'
 ws_started='false'
-## Set true once THIS run attaches the battery 9p share, so teardown detaches only our own.
-ws_share_attached='false'
 ## kvm arm: per-domain pristine base path (the overlay backing + the grubenv pinned backing),
 ## captured by restore_fresh before the disk is swapped to the disposable overlay.
 declare -A kvm_base_path=()
@@ -633,15 +631,12 @@ kvm_boot_workstation_sysmaint() {
    ## gc_run / story_snap default the guest to ${vm}; set it as the vbox arm does.
    vm="${ws}"
    kvm_restore_fresh "${ws}"
+   ## Teardown detaches the share by SOURCE identity (== share_dir), read from the domain XML, so no
+   ## in-script "did we attach" flag is needed here -- that flag could not be both race-safe (a kill
+   ## between the attach commit and the flag) and pre-existing-share-safe (a dm-shared-apt-repo abort
+   ## before it touches the domain). See on_exit.
    LOCAL_APT_REPOSITORY_BASE="${share_dir}" "${DM_SHARED_APT_REPO}" --target kvm attach "${ws}" \
       || die "${SETUP_RC}" "${ws}: cannot attach the battery shared folder (kvm 9p)"
-   ## Record OUR attach ONLY after it SUCCEEDS, so teardown detaches a 'shared' fsdev THIS run
-   ## actually added. Setting it BEFORE the attach is wrong: dm-shared-apt-repo validates its share
-   ## path and can die BEFORE touching the domain (a comma/quote in share_dir, or a missing
-   ## virt-xml), and a premature flag would then make on_exit strip a PRE-EXISTING user 'shared'
-   ## fsdev it never attached. The one residual (killed between a successful attach and this line)
-   ## self-heals: the next run's attach removes-then-adds the 'shared' tag before any start.
-   ws_share_attached='true'
    select_installed_sysmaint_offline "$(kvm_overlay_path "${ws}")" '' qcow2 "${kvm_base_path["${ws}"]}"
    virsh_session start "${ws}" >/dev/null 2>&1 \
       || die "${SETUP_RC}" "${ws}: cannot start the Workstation"
@@ -924,10 +919,13 @@ on_exit() {
       kvm_restore_disks
       ## Detach the 9p 'shared' battery fsdev from the WS persistent config before share_dir is
       ## removed below: dm-shared-apt-repo has no detach verb, and a fsdev whose host source is gone
-      ## fails the next `virsh start`. ONLY when THIS run attached it -- never a pre-existing user
-      ## 'shared' fsdev on a run that died before the attach. Best-effort -- must not abort teardown.
-      if [ "${ws_share_attached}" = 'true' ]; then
-         kvm_dom_edit "${ws}" --detach-filesystem shared >/dev/null 2>&1 || true
+      ## fails the next `virsh start`. Keyed on the SOURCE == our share_dir (ground truth from the
+      ## domain XML), so it detaches ONLY the share THIS run attached -- never a pre-existing user
+      ## 'shared' fsdev with a different source, and correctly even if the run was killed (the
+      ## dm-vm-lock TTL SIGTERM) between the attach commit and any in-script bookkeeping. Best-effort.
+      if [ -n "${share_dir}" ]; then
+         kvm_dom_edit "${ws}" --detach-filesystem shared --detach-filesystem-source "${share_dir}" \
+            >/dev/null 2>&1 || true
       fi
    else
       "${VBOXMANAGE}" sharedfolder remove "${ws}" --name shared >/dev/null 2>&1 || true

@@ -69,7 +69,7 @@ case "\${sub}" in
       ## Only the Workstation carries the 9p battery 'shared' fsdev (attached for the battery);
       ## the teardown detach must strip it from the WS persistent config.
       case "\${dom}" in
-         *Workstation*) vol='Whonix-Workstation.qcow2'; fs="<filesystem type='mount' accessmode='mapped'><source dir='/battery'/><target dir='shared'/></filesystem>" ;;
+         *Workstation*) vol='Whonix-Workstation.qcow2'; fs="<filesystem type='mount' accessmode='mapped'><source dir='\${STUB_FS_SOURCE-/battery}'/><target dir='shared'/></filesystem>" ;;
          *) vol='Whonix-Gateway.qcow2'; fs='' ;;
       esac
       cat <<XML
@@ -146,6 +146,9 @@ KVM_OVERLAY_DIR="${work}/images"
 mkdir -p -- "${KVM_OVERLAY_DIR}"
 share_dir="${work}/battery-share"
 mkdir -p -- "${share_dir}"
+## The WS stub dumpxml emits the 'shared' fsdev with this source (defaults to /battery). Point it at
+## share_dir so the teardown's source-identity detach (source == share_dir) matches our own attach.
+export STUB_FS_SOURCE="${share_dir}"
 resolve_backend
 
 pass=0
@@ -221,8 +224,6 @@ assert "share attach is steered at the battery dir (LOCAL_APT_REPOSITORY_BASE=sh
 assert "boot_workstation_sysmaint selects SYSMAINT offline on the overlay + pinned base" \
    test "$(cat -- "${sso_log}")" = "${ws_overlay}  qcow2 /pool/Whonix-Workstation.qcow2"
 assert "boot_workstation_sysmaint marks the Workstation started" test "${ws_started}" = 'true'
-assert "boot_workstation_sysmaint records the share attach (ws_share_attached)" \
-   test "${ws_share_attached}" = 'true'
 
 ## 5. story_pair_defined kvm: virsh facts, never VBoxManage. (story_card is a no-op without
 ## shot_dir, so drive a shot_dir to exercise the body, then assert the virsh calls.)
@@ -233,42 +234,40 @@ story_pair_defined
 shot_dir=''
 assert "story_pair_defined queries virsh dominfo (not VBoxManage)" contains "${virsh_log}" "dominfo ${gw}"
 
-## 6. on_exit kvm: destroy (not sharedfolder remove) + restore each disk to its base. Drive it as
-## a function (not the trap) with the started flags set; it must not call VBoxManage.
+## 6. on_exit kvm: destroy (not sharedfolder remove) + restore each disk to its base + detach OUR
+## battery share by SOURCE identity. Drive it as a function (not the trap); it must not call
+## VBoxManage. STUB_FS_SOURCE == share_dir, so the WS 'shared' fsdev is OURS: the detach re-defines
+## the WS WITHOUT the filesystem -- the ONE on_exit define that does not repoint the disk, so it
+## alone keeps the pool-volume source. Canary-RED on a teardown that never detached.
 true > "${virsh_log}"; true > "${defines}"
 ( on_exit ) >/dev/null 2>&1 || true
 assert "on_exit kvm destroys the Workstation" contains "${virsh_log}" "destroy ${ws}"
 assert "on_exit kvm restores a disk back to the pristine base" contains "${defines}" '<source file="/pool/'
-## codex#4: on_exit must detach the WS 9p 'shared' fsdev (dm-shared-apt-repo has no detach verb; its
-## host source is removed next, so a dangling fsdev fails the next `virsh start`). The detach
-## re-defines the WS from its dumpxml WITHOUT the filesystem -- the ONE on_exit define that does not
-## repoint the disk, so it alone keeps the pool-volume source. Canary-RED on a teardown that never
-## detached (no non-repointing WS define).
-assert "on_exit kvm detaches the WS battery share fsdev (re-defines WS, filesystem dropped)" \
+assert "on_exit kvm detaches OUR WS battery share fsdev (source==share_dir, re-defines WS)" \
    contains "${defines}" '<source pool='
 
-## 6b. --detach-filesystem transform (REAL helper, via the whole kvm_dom_edit dumpxml->edit->define
-## path): strips only the matching <filesystem>, keeps the rest of the devices. Canary-RED on the
-## pre-fix helper (no such flag -> the edit fails and nothing is defined).
+## 6b. --detach-filesystem[-source] transform (REAL helper via the kvm_dom_edit dumpxml->edit->define
+## path): strips only the <filesystem> matching BOTH target AND our source, keeps the rest. Canary-RED
+## on the pre-fix helper (no such flag -> the edit fails and nothing is defined).
 true > "${defines}"
-kvm_dom_edit "${ws}" --detach-filesystem shared || true
+kvm_dom_edit "${ws}" --detach-filesystem shared --detach-filesystem-source "${share_dir}" || true
 assert "detach-filesystem re-defines the WS (the edit succeeded)" contains "${defines}" '<disk'
 ## ElementTree serializes attributes with DOUBLE quotes, so the removal is only meaningfully tested
 ## against target dir="shared" (a single-quoted probe is vacuously absent and would pass a no-op).
-assert "detach-filesystem removed the 9p shared target" absent "${defines}" 'target dir="shared"'
+assert "detach-filesystem removed the matching 9p shared target" absent "${defines}" 'target dir="shared"'
 assert "detach-filesystem left the other devices intact (udp tunnel NIC kept)" \
    contains "${defines}" 'type="udp"'
 
-## 6c. F3: on_exit detaches ONLY a share THIS run attached. With ws_share_attached=false (a run
-## that died before the attach), on_exit must NOT re-define the WS to strip a (possibly pre-existing
-## user) 'shared' fsdev -- so there is no non-repointing WS define (no pool-volume source left).
-## Canary-RED on an unconditional detach.
+## 6c. Source identity (the pre-existing-user-share guard): a detach whose source does NOT match the
+## fsdev's leaves it in place, so teardown never strips a user's OWN 'shared' share (the round-3
+## regression) -- and, read from the live domain XML, it is correct even when a kill (the dm-vm-lock
+## TTL SIGTERM) beats any in-script flag (the round-4 race). Driven directly through the REAL helper
+## (on_exit always re-defines the WS, so the removal must be tested at the helper, not the define
+## count). Canary-RED on a target-only (sourceless) detach, which removes regardless of source.
 true > "${defines}"
-ws_share_attached='false'
-( on_exit ) >/dev/null 2>&1 || true
-assert "on_exit does NOT detach the share when this run did not attach it" \
-   absent "${defines}" '<source pool='
-ws_share_attached='true'
+kvm_dom_edit "${ws}" --detach-filesystem shared --detach-filesystem-source '/not/our/source' || true
+assert "detach-filesystem KEEPS a 'shared' fsdev whose source is not ours" \
+   contains "${defines}" 'target dir="shared"'
 
 ## 7. kvm-dom-leak-edit.py edge cases (the REAL helper, crafted input): the filter-dump edits work
 ## at ARG level inside ONE shared qemu:commandline (libvirt permits a single one), QEMU-escape the

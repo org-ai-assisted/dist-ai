@@ -27,6 +27,9 @@
 ##   --no-filter-dump     remove any filter-dump qemu:commandline (the untraced pin boot).
 ##   --detach-filesystem NAME  remove the <filesystem> whose <target dir='NAME'/> matches (the 9p
 ##                        battery share, on teardown -- dm-shared-apt-repo has no detach verb).
+##   --detach-filesystem-source DIR  with --detach-filesystem, ALSO require <source dir='DIR'/> to
+##                        match, so only the share THIS run attached (source == our share_dir) is
+##                        removed, never a pre-existing user 'shared' fsdev with a different source.
 ##
 ## Query (no transform, prints to stdout and exits):
 ##   --print-disk-source  the first <disk device='disk'> source as 'file\tPATH' or
@@ -158,18 +161,29 @@ def clear_filter_dump(root):
         root.remove(cmdline)
 
 
-def detach_filesystem(root, name):
-    ## Remove the <filesystem> whose <target dir='NAME'/> matches (the 9p battery share). The
-    ## attach goes through dm-shared-apt-repo, which has no detach verb; teardown drops the host
-    ## source dir, so the fsdev must leave the persistent config too or the next `virsh start`
-    ## fails on a dangling fsdev. Keyed on the target dir identity, never position.
+def detach_filesystem(root, name, source=None):
+    ## Remove the <filesystem> whose <target dir='NAME'/> matches AND -- when SOURCE is given -- whose
+    ## <source dir='SOURCE'/> matches. The attach goes through dm-shared-apt-repo (no detach verb);
+    ## teardown drops the host source dir, so the fsdev must leave the persistent config too or the
+    ## next `virsh start` fails on a dangling fsdev.
+    ##
+    ## SOURCE is the teardown's ground truth: the share THIS run attached has source == our share_dir,
+    ## so matching on it detaches ONLY our own share and never a PRE-EXISTING user 'shared' fsdev with
+    ## a different source. It is correct even when the run was KILLED before any in-script bookkeeping
+    ## (e.g. the dm-vm-lock TTL SIGTERM lands between the attach commit and a flag) -- the domain XML
+    ## is read directly, where a flag would be unreliable. Keyed on identity, never position.
     devices = root.find("./devices")
     if devices is None:
         return
     for fs in devices.findall("filesystem"):
         tgt = fs.find("target")
-        if tgt is not None and tgt.get("dir") == name:
-            devices.remove(fs)
+        if tgt is None or tgt.get("dir") != name:
+            continue
+        if source is not None:
+            src = fs.find("source")
+            if src is None or src.get("dir") != source:
+                continue
+        devices.remove(fs)
 
 
 def print_disk_source(root):
@@ -192,6 +206,7 @@ def main():
     parser.add_argument("--disk-file")
     parser.add_argument("--extnic-alias")
     parser.add_argument("--detach-filesystem")
+    parser.add_argument("--detach-filesystem-source")
     parser.add_argument("--link", choices=("up", "down"))
     parser.add_argument("--print-disk-source", action="store_true")
     group = parser.add_mutually_exclusive_group()
@@ -216,7 +231,7 @@ def main():
         set_disk_file(root, args.disk_file)
 
     if args.detach_filesystem is not None:
-        detach_filesystem(root, args.detach_filesystem)
+        detach_filesystem(root, args.detach_filesystem, args.detach_filesystem_source)
 
     if args.extnic_alias is not None or args.link is not None:
         iface = external_interface(root)
