@@ -165,5 +165,23 @@ rc=0
 check 'crafted vmdk still refused even WITH a pinned backing' "$([ "${rc}" -ne 0 ] && printf '%s' yes || printf '%s' no)" 'yes'
 check 'qemu-nbd NOT reached for the crafted vmdk under a pin' "$([ ! -s "${nbd_log}" ] && printf '%s' yes || printf '%s' no)" 'yes'
 
+## 4e. Pinning a base must NOT admit the base's OWN off-disk references: a caller-owned base whose
+## qcow2 header points data_file at a HOST path is refused even when pinned. qemu-nbd opening the
+## overlay as root follows the whole chain into the base's data_file, so the probe must walk the
+## full --backing-chain (not just the overlay's immediate refs). Fails on a probe that infos only
+## the top image.
+evil_base="${work}/evil_base.qcow2"
+qemu-img create -f qcow2 -o data_file="${host_target}",data_file_raw=on "${evil_base}" 16 >/dev/null
+evil_overlay="${work}/evil_overlay.qcow2"
+qemu-img create -f qcow2 -b "${evil_base}" -F qcow2 "${evil_overlay}" >/dev/null
+rc=0; "${self_contained}" "${evil_overlay}" qcow2 "${evil_base}" >/dev/null 2>&1 || rc=$?
+check 'real probe REFUSES an overlay whose pinned base has an off-disk data_file' \
+   "$([ "${rc}" -ne 0 ] && printf '%s' yes || printf '%s' no)" 'yes'
+true > "${nbd_log}"
+rc=0
+( nbd_connect /dev/nbd-fake "${evil_overlay}" qcow2 rw "${evil_base}" ) >/dev/null 2>&1 || rc=$?
+check 'overlay with a crafted pinned base refused' "$([ "${rc}" -ne 0 ] && printf '%s' yes || printf '%s' no)" 'yes'
+check 'qemu-nbd NOT reached for the crafted-base overlay' "$([ ! -s "${nbd_log}" ] && printf '%s' yes || printf '%s' no)" 'yes'
+
 printf '%s\n' "" "${pass} pass, ${fail} fail"
 [ "${fail}" -eq 0 ] || exit 1

@@ -29,6 +29,14 @@
 ## Collect the VALUE of every path-bearing key ANYWHERE in the qemu-img info tree, not a fixed
 ## field list -- a field-specific enumeration already missed `data-file` once, so match by key
 ## name recursively to also catch any future external-reference key.
+##
+## `--backing-chain` is MANDATORY: a plain `qemu-img info` on an OVERLAY reports only the
+## overlay's own refs (its immediate backing = the pinned base), NOT the base's own `data-file`
+## / nested backing. qemu-nbd opening the overlay as root follows the WHOLE chain, so a caller
+## could pin a base it owns whose header points `data-file` at an arbitrary host path and have
+## root open it. --backing-chain enumerates EVERY image qemu opens, so each ref (the base's
+## included) is checked against `allowed`; run as the caller, a chain member it cannot open even
+## fails the probe fail-closed.
 
 import json
 import os
@@ -61,7 +69,7 @@ def main():
         allowed.add(os.path.realpath(sys.argv[3]))
     try:
         completed = subprocess.run(
-            ["qemu-img", "info", "--output=json", "-f", fmt, "--", disk],
+            ["qemu-img", "info", "--output=json", "--backing-chain", "-f", fmt, "--", disk],
             capture_output=True,
             text=True,
             timeout=30,
