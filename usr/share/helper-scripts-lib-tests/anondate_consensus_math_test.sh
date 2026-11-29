@@ -78,6 +78,21 @@ printf 'sdwdate\n'
 STUB
 chmod +x -- "${bin_dir}/whoami"
 
+## Mirror the real libexec via SYMLINKS (a symlink resolves to the source, so it
+## cannot drift -- unlike a copy the convention forbids): anondate sources
+## strings.bsh, which transitively pulls in wc-test.sh and check_runtime.bsh, all
+## from HELPER_SCRIPTS_PATH, so a hand-picked subset silently breaks when a new
+## dependency is added. Only the two consensus readers are real stubs (they query
+## live Tor via stem otherwise); every other lib stays the real file.
+for real_file in "${real_hs}"/*; do
+   base="$(basename -- "${real_file}")"
+   if [ "${base}" = "tor_consensus_valid-after.py" ] \
+      || [ "${base}" = "tor_consensus_valid-until.py" ]; then
+      continue
+   fi
+   ln -s -- "${real_file}" "${hs_dir}/usr/libexec/helper-scripts/${base}"
+done
+
 ## The two consensus readers: emit the per-scenario STUB_* times.
 cat >"${hs_dir}/usr/libexec/helper-scripts/tor_consensus_valid-after.py" <<'STUB'
 #!/bin/bash
@@ -90,8 +105,6 @@ STUB
 chmod +x -- \
    "${hs_dir}/usr/libexec/helper-scripts/tor_consensus_valid-after.py" \
    "${hs_dir}/usr/libexec/helper-scripts/tor_consensus_valid-until.py"
-cp -- "${real_hs}/check_runtime.bsh" "${hs_dir}/usr/libexec/helper-scripts/check_runtime.bsh"
-cp -- "${real_hs}/strings.bsh" "${hs_dir}/usr/libexec/helper-scripts/strings.bsh"
 
 HOUR=3600
 now="$(/usr/bin/date --utc "+%s")"

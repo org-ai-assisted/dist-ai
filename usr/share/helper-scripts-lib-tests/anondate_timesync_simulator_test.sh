@@ -112,6 +112,9 @@ case "$1" in
    --show-valid-after) printf '%s\n' "${STUB_VALID_AFTER}" ;;
    --show-valid-until) printf '%s\n' "${STUB_VALID_UNTIL}" ;;
    --current-time-in-valid-range) exit "${STUB_IN_RANGE}" ;;
+   ## A cert-lifetime query must never reach here post-drop: fail loud so a
+   ## regression reintroducing Tor-log cert trust is caught, not masked by exit 0.
+   --*cert*) printf '%s\n' "anondate stub: unexpected cert query: $1" >&2; exit 99 ;;
    *) exit 0 ;;
 esac
 STUB
@@ -150,12 +153,22 @@ STUB
 chmod +x -- "${bin_dir}/anondate" "${bin_dir}/minimum-unixtime-show" \
    "${bin_dir}/date" "${bin_dir}/whoami"
 
+## Mirror the real libexec via SYMLINKS (a symlink resolves to the source, so it
+## cannot drift -- unlike a copy the convention forbids): anondate-set/-get source
+## strings.bsh, which transitively pulls in wc-test.sh and check_runtime.bsh, all
+## from HELPER_SCRIPTS_PATH, so a hand-picked subset silently breaks when a new
+## dependency is added. Only tor_bootstrap_check.bsh is a real stub (so
+## anondate-get sees 0% without a live Tor); every other lib stays the real file.
+for real_file in "${real_hs}"/*; do
+   base="$(basename -- "${real_file}")"
+   if [ "${base}" = "tor_bootstrap_check.bsh" ]; then
+      continue
+   fi
+   ln -s -- "${real_file}" "${hs_dir}/usr/libexec/helper-scripts/${base}"
+done
 cat >"${hs_dir}/usr/libexec/helper-scripts/tor_bootstrap_check.bsh" <<'STUB'
 check_tor_bootstrap_helper() { tor_bootstrap_percent=0; }
 STUB
-cp -- "${real_hs}/check_runtime.bsh" "${hs_dir}/usr/libexec/helper-scripts/check_runtime.bsh"
-cp -- "${real_hs}/strings.bsh" "${hs_dir}/usr/libexec/helper-scripts/strings.bsh"
-cp -- "${real_hs}/has.bsh" "${hs_dir}/usr/libexec/helper-scripts/has.bsh"
 
 ## The subject scripts resolve on PATH from the checkout; the stubs shadow them.
 sim_path="${bin_dir}:${repo}/usr/sbin:${repo}/usr/bin:${PATH}"
