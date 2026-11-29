@@ -208,8 +208,12 @@ fi
 
 ## The invalid progressbaridx must be REJECTED at the handler's
 ## check_is_alpha_numeric gate, which returns BEFORE consuming anything -- so the
-## bad sentinel is left in place. A yad-launch count cannot prove this: real
-## msgprogressbar ALSO rejects a bad idx via its own check, so "no launch" would
+## bad sentinel is left in place. This IS discriminating against the gate: the bad
+## idx has no body, so without the early return it falls through to the handler's
+## orphan-cleanup else arm, which DELETES the sentinel -- i.e. gate present => sentinel
+## survives (PASS), gate removed => sentinel consumed (FAIL). (Canaried: neutralizing
+## the gate flips this assertion to fail.) A yad-launch count could NOT prove this:
+## real msgprogressbar ALSO rejects a bad idx via its own check, so "no launch" would
 ## pass even if the handler never rejected it. parse_existing_files processes the
 ## bad sentinel (sorts before the good one) at startup, so by now it is decided.
 bad_sentinel="${run_dir}/${identifier}_${bad_idx}_progressbarx_done"
