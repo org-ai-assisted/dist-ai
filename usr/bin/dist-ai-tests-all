@@ -38,7 +38,19 @@ mydir="$( cd -- "$( dirname -- "${BASH_SOURCE[0]}" )" && pwd )"
 ## pre-plant a symlink (ln -s ~/.bashrc /tmp/dist-ai-tests-all.privleap-tests.log)
 ## and have it truncated and overwritten by suite output -- and the suites are
 ## documented as possibly needing root.
-log_dir="$( mktemp --directory -- "${TMP}/dist-ai-tests-all.XXXXXX" )"
+## DIST_AI_TESTS_LOG_DIR: when set, mktemp the per-suite log dir UNDER it and PRESERVE it on
+## exit, so a long (durable / remote-VM) run's per-suite logs survive for triage WITHOUT a
+## re-run -- the feedback loop a mktemp-then-remove-on-exit dir otherwise destroys. Still a
+## mktemp (unguessable) in BOTH branches, so the symlink-preplant defense above is kept; only
+## the location + the preserve flag differ. Unset -> a private ${TMP} dir removed on exit.
+if [ -n "${DIST_AI_TESTS_LOG_DIR:-}" ]; then
+   mkdir -p -- "${DIST_AI_TESTS_LOG_DIR}"
+   log_dir="$( mktemp --directory -- "${DIST_AI_TESTS_LOG_DIR}/dist-ai-tests-all.XXXXXX" )"
+   log_dir_preserve="true"
+else
+   log_dir="$( mktemp --directory -- "${TMP}/dist-ai-tests-all.XXXXXX" )"
+   log_dir_preserve="false"
+fi
 ## Redirect pytest's and mypy's caches into the private log dir (removed with it), so
 ## neither '.pytest_cache' nor '.mypy_cache' lands in the subject checkout. '-o
 ## cache_dir' RELOCATES pytest's cache (the 'cache' fixture still works), unlike '-p
@@ -51,6 +63,10 @@ log_dir="$( mktemp --directory -- "${TMP}/dist-ai-tests-all.XXXXXX" )"
 export PYTEST_ADDOPTS="${PYTEST_ADDOPTS:-} -o cache_dir='${log_dir//\'/\'\\\'\'}/pytest_cache'"
 export MYPY_CACHE_DIR="${log_dir}/mypy-cache"
 cleanup_log_dir() {
+   if [ "${log_dir_preserve:-false}" = "true" ]; then
+      ## Preserved on purpose (DIST_AI_TESTS_LOG_DIR) so a durable run's logs survive triage.
+      return 0
+   fi
    if [ -n "${log_dir:-}" ] && [ -d "${log_dir}" ]; then
       ## safe-rm ships with private-ai-config and is absent on a CI runner, where
       ## this call runs as the EXIT trap: its 127 became the JOB's exit status, so
@@ -2134,7 +2150,11 @@ if [ "${strict_skips}" = 'true' ]; then
 else
    emit "== summary: ${pass_count} pass, ${fail_count} fail, ${skip_count} skip/missing, ${requested_skip_count} skipped by request (skips not fatal: no --component filter) =="
 fi
-emit "== per-suite output: ${log_dir}/dist-ai-tests-all.<suite>.log (removed on exit) =="
+if [ "${log_dir_preserve:-false}" = "true" ]; then
+   emit "== per-suite output: ${log_dir}/dist-ai-tests-all.<suite>.log (PRESERVED) =="
+else
+   emit "== per-suite output: ${log_dir}/dist-ai-tests-all.<suite>.log (removed on exit) =="
+fi
 
 ## Selecting NOTHING is not a pass. --component validates against the union of
 ## all four registries, so a component that owns suites in one category but none
