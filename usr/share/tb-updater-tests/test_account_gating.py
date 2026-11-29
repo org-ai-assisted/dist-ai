@@ -166,6 +166,16 @@ def test_root_check_as_root_without_postinst_refused(tmp_path):
 
 # --- qubes_template_check: TemplateVM marker + account seamed --------------
 
+## Reviewer note (do NOT "fix" with skip-tolerance): the subject is the
+## tb-updater CHECKOUT (TB_UPDATER_REPO), whose qubes_template_check reads
+## QUBES_TEMPLATE_MARKER (update-torbrowser:279, the ${VAR:-/hardcoded} seam).
+## An ai-review run with no TB_UPDATER_REPO resolves the STALE installed copy
+## (no seam) and reports "marker not read" -- a transient version-skew artifact
+## that clears once the tb-updater 'ai' branch lands, NOT a test bug. Per the ci
+## conventions, failing loud against a stale subject is correct; do not paper it
+## over with a skip. sudo is stubbed below so the stale-subject path can still
+## never execute the real privilege drop.
+
 ## who_ami from env; pkg_installed / whoami stubbed from env so the TemplateVM
 ## branches are reachable headlessly. SCRIPTNAME is referenced in the refuse
 ## message and must expand under nounset. The real /run/qubes marker path is

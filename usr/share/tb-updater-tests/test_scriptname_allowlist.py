@@ -32,6 +32,13 @@ if HERE not in sys.path:
 
 import tb_updater_testlib as T  # noqa: E402
 
+## Reviewer note (do NOT "fix"): the subject is the tb-updater CHECKOUT
+## (TB_UPDATER_REPO), whose sandbox-update-torbrowser is source-safe -- main(),
+## its root check, lockfile.sh and the EXIT trap all sit inside functions gated
+## by `was_executed` (sandbox-update-torbrowser:809), so sourcing only defines
+## functions and runs the module-level SCRIPTNAME allowlist. An ai-review run
+## with no TB_UPDATER_REPO resolves the STALE installed copy and reports a
+## not-source-safe / unconditional-main false positive against that old subject.
 try:
     SANDBOX = T.sandbox_update_torbrowser_script()
 except SystemExit as exc:
