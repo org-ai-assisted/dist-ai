@@ -283,6 +283,40 @@ def _msgcollector_libexec() -> str:
     return ''
 
 
+def launcher_path() -> str:
+    """Absolute path of the `/usr/bin/systemcheck` LAUNCHER in the checkout.
+
+    Distinct from systemcheck_orchestrator() (/usr/libexec/systemcheck/systemcheck):
+    the launcher is the user-facing entrypoint that self-confines (W^X re-exec) and
+    then runs the orchestrator. It lives at <repo>/usr/bin/systemcheck."""
+    return os.path.join(os.path.dirname(os.path.dirname(systemcheck_dir())),
+                        'bin', 'systemcheck')
+
+
+def _bwrap_base(hs: str) -> list[str]:
+    """The bwrap invocation + the standard staged binds, WITHOUT a final command.
+
+    Stages the checkout at the HARDCODED /usr/libexec/{systemcheck,msgcollector,
+    helper-scripts} paths the orchestrator sources from, with the same version-skew
+    contract as everywhere else: an explicitly-pointed checkout that lacks its
+    libexec dir is a hard error, never a silent fall-back to the host copy. Shared
+    by source_orchestrator, exec_orchestrator and exec_launcher_clean_env."""
+    cmd = ['bwrap', '--bind', '/', '/', '--dev', '/dev', '--proc', '/proc',
+           '--ro-bind', systemcheck_dir(), '/usr/libexec/systemcheck']
+    msg = _msgcollector_libexec()
+    if msg:
+        cmd += ['--ro-bind', msg, '/usr/libexec/msgcollector']
+    if hs:
+        hs_libexec = os.path.join(hs, 'usr', 'libexec', 'helper-scripts')
+        if not os.path.isdir(hs_libexec):
+            raise AssertionError(
+                f"HELPER_SCRIPTS_PATH={hs!r} has no usr/libexec/helper-scripts; "
+                'refusing to fall back to the host copy (a version-skew '
+                'false-green). Point it at a helper-scripts checkout, or unset it.')
+        cmd += ['--ro-bind', hs_libexec, '/usr/libexec/helper-scripts']
+    return cmd
+
+
 def source_orchestrator(body: str, stubs: str = '', strings: bool = False,
                         strict: bool = True, timeout: int = 45):
     """Source the REAL `systemcheck` orchestrator, then run `body`.
@@ -322,25 +356,7 @@ def source_orchestrator(body: str, stubs: str = '', strings: bool = False,
             raise AssertionError(f"strings.bsh missing at {strings_path!r}")
         lines.append(f'source {shlex.quote(strings_path)}')
     lines += [stubs, body]
-    cmd = ['bwrap', '--bind', '/', '/', '--dev', '/dev', '--proc', '/proc',
-           '--ro-bind', systemcheck_dir(), '/usr/libexec/systemcheck']
-    msg = _msgcollector_libexec()
-    if msg:
-        cmd += ['--ro-bind', msg, '/usr/libexec/msgcollector']
-    ## Stage helper-scripts too: a few fragments hardcode the absolute
-    ## /usr/libexec/helper-scripts path, which would otherwise hit the host copy.
-    if hs:
-        hs_libexec = os.path.join(hs, 'usr', 'libexec', 'helper-scripts')
-        ## HELPER_SCRIPTS_PATH explicitly set but missing its libexec: refuse to
-        ## SILENTLY leave the hardcoded /usr/libexec/helper-scripts pointing at the
-        ## host copy (version-skew false-green), the same contract as the
-        ## msgcollector staging above.
-        if not os.path.isdir(hs_libexec):
-            raise AssertionError(
-                f"HELPER_SCRIPTS_PATH={hs!r} has no usr/libexec/helper-scripts; "
-                'refusing to fall back to the host copy (a version-skew '
-                'false-green). Point it at a helper-scripts checkout, or unset it.')
-        cmd += ['--ro-bind', hs_libexec, '/usr/libexec/helper-scripts']
+    cmd = _bwrap_base(hs)
     cmd += ['bash', '-c', '\n'.join(lines)]
     return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
 
@@ -361,22 +377,36 @@ def exec_orchestrator(args, timeout: int = 45):
         raise unittest.SkipTest(
             'bubblewrap unavailable or unprivileged user namespaces disabled')
     hs = os.environ.get('HELPER_SCRIPTS_PATH', '').strip()
-    cmd = ['bwrap', '--bind', '/', '/', '--dev', '/dev', '--proc', '/proc',
-           '--ro-bind', systemcheck_dir(), '/usr/libexec/systemcheck']
-    msg = _msgcollector_libexec()
-    if msg:
-        cmd += ['--ro-bind', msg, '/usr/libexec/msgcollector']
-    if hs:
-        hs_libexec = os.path.join(hs, 'usr', 'libexec', 'helper-scripts')
-        ## Same version-skew contract as source_orchestrator: refuse to silently
-        ## fall back to the host helper-scripts copy (a false-green).
-        if not os.path.isdir(hs_libexec):
-            raise AssertionError(
-                f"HELPER_SCRIPTS_PATH={hs!r} has no usr/libexec/helper-scripts; "
-                'refusing to fall back to the host copy (a version-skew '
-                'false-green). Point it at a helper-scripts checkout, or unset it.')
-        cmd += ['--ro-bind', hs_libexec, '/usr/libexec/helper-scripts']
+    cmd = _bwrap_base(hs)
     cmd += ['bash', '/usr/libexec/systemcheck/systemcheck', *args]
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+
+
+def exec_launcher_clean_env(args, timeout: int = 150):
+    """EXECUTE the user-facing `/usr/bin/systemcheck` LAUNCHER under an EMPTY env.
+
+    Faithfully reproduces the harshest real spawn -- a serial console or minimal
+    init that starts systemcheck with NO environment at all. `env -i` clears
+    everything (no PATH, HOME, XDG/DBUS session), so: the self-confine step finds
+    no reachable user manager and runs UNCONFINED, then the orchestrator runs with
+    its full strict preamble (errexit/nounset) while every optional/diagnostic
+    global and every PATH-resolved tool is unset/missing. Full functionality is
+    impossible; the guarantee under test is that the run never ABORTS on an unbound
+    variable -- it exits with a real status instead of crashing.
+
+    Stages the launcher over /usr/bin/systemcheck (plus the usual orchestrator /
+    msgcollector / helper-scripts binds) so the CHECKOUT's launcher runs, not the
+    host's. `env -i` sits INSIDE bwrap so only systemcheck's env is emptied."""
+    if not bwrap_available():
+        raise unittest.SkipTest(
+            'bubblewrap unavailable or unprivileged user namespaces disabled')
+    launcher = launcher_path()
+    if not os.path.isfile(launcher):
+        raise AssertionError(f"launcher missing at {launcher!r}")
+    hs = os.environ.get('HELPER_SCRIPTS_PATH', '').strip()
+    cmd = _bwrap_base(hs)
+    cmd += ['--ro-bind', launcher, '/usr/bin/systemcheck']
+    cmd += ['/usr/bin/env', '-i', '/usr/bin/systemcheck', *args]
     return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
 
 
