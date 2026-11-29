@@ -8,7 +8,27 @@ image iteration, the fail-closed --allow name matcher, and a deterministic conte
 hash. One authoritative copy of the allow-matching semantics -- a bare '' / '.' / '-'
 must exempt NOTHING (fail-closed), a property worth keeping in a single place.
 
-PIL only, no numpy (same leaf-module contract as imaging.py)."""
+PIL only, no numpy (same leaf-module contract as imaging.py).
+
+Security boundary (the gates read an ACCOUNT-OWNED shot dir AS ROOT):
+  CLOSED -- the privilege-crossing vectors, where the account harms ROOT:
+    - a FIFO frame hanging the root reader forever (DoS)        -> open_image O_NONBLOCK
+    - opening a device as root via a symlink (/dev/watchdog,    -> open_image O_NOFOLLOW
+      a PTY: open() side effects run before the type check)
+    - reading a root-only file's bytes via a symlink            -> O_NOFOLLOW + fstat(S_ISREG)
+    - a symlink-to-dir scanned as a dir, passing the gate       -> iter_images lstat (no-follow)
+      vacuously (0 frames) before O_NOFOLLOW is reached
+  ACCEPTED RESIDUAL (out of model, by decision) -- does NOT cross a privilege boundary:
+    - dir-walk TOCTOU: the account can rename its own shot dir and swap a symlink BETWEEN
+      iter_images' lstat and the listdir/child-opens, making its OWN capture-quality gate pass
+      vacuously / hide its OWN broken frame. A dirfd-anchored walk (O_DIRECTORY + openat) would
+      close it, but this gate exists to catch an ACCIDENTAL broken capture (a black/stuck frame)
+      -- and an accident does not race. A compromised account owns the dir, the VM and the whole
+      run, so it can invalidate the test countless other ways; the files read stay account-owned
+      (O_NOFOLLOW + S_ISREG on the final component), so nothing of root's leaks. Not worth a
+      structural rewrite for nil cross-privilege gain.
+    - lstat follows a trailing-slash dir symlink ('frame.png/'): latent only -- no caller passes a
+      trailing-slash frame path (dm-release-test / dm-calamares-install pass a dir or a plain file)."""
 
 import contextlib
 import hashlib
