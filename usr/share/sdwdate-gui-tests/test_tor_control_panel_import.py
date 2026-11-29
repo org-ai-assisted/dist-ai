@@ -33,6 +33,13 @@ import unittest.mock as mock
 
 _TCP_BINARY: str = '/usr/bin/tor-control-panel'
 
+## The presence gate under test reads _TCP_BINARY via os.path.exists. The test fully controls
+## it through present_paths, so these paths must NOT fall through to the real os.path.exists:
+## the real binary installed on the test host (the OVH VM ships tor-control-panel) would
+## otherwise leak in and flip the "absent" gate to True (false fail of
+## test_gate_false_when_tooling_absent). present_paths in -> True; here -> forced False.
+_GATE_PATHS: frozenset = frozenset({_TCP_BINARY})
+
 
 def _fake_tor_control_panel(tor_status_fn):
     """
@@ -65,6 +72,8 @@ def _reload_client(present_paths, fake_modules):
     def fake_exists(path):
         if path in present_paths:
             return True
+        if path in _GATE_PATHS:
+            return False
         return real_exists(path)
 
     ## Evict the client and any real/fake acw + tcp modules so the top-level
