@@ -143,14 +143,21 @@ check "stale allowed_backing cleared before a request without one" "$([ "$(field
 ## Plant one under a 0500 req_dir, then run WITHOUT a backing arg; it must be cleared. Canary-RED on
 ## code that does not force the dir writable (old code: the stale backing survives, or the write
 ## aborts under the unwritable dir), GREEN once the dir is chmod'd 0700 up front.
-printf '%s' '/pool/stale-locked.qcow2' > "${req}/allowed_backing"
-chmod 0500 -- "${req}"
-rc=0
-## Subshell so the old code's postcondition die (exit) is caught as a non-zero rc, not a test abort.
-( PATH="${tmp}:${PATH}" select_installed_sysmaint_offline '/home/eph/VirtualBox VMs/ws/ws.vmdk' '' vmdk ) >/dev/null 2>&1 || rc=$?
-chmod 0700 -- "${req}"
-check "0500 req_dir forced writable: request succeeds and the stale allowed_backing is cleared" \
-   "$([ "${rc}" = '0' ] && [ "$(field allowed_backing)" = '<absent>' ] && printf '%s' true || printf '%s' false)"
+## ONLY meaningful as non-root: root bypasses directory write permission, so a 0500 req_dir is
+## writable to it and the missing-chmod case would pass vacuously (it could not FAIL). Run the
+## regression only when it can actually discriminate; announce the non-run under root (not silent).
+if [ "$(id -u)" -ne 0 ]; then
+   printf '%s' '/pool/stale-locked.qcow2' > "${req}/allowed_backing"
+   chmod 0500 -- "${req}"
+   rc=0
+   ## Subshell so the old code's postcondition die (exit) is caught as a non-zero rc, not a test abort.
+   ( PATH="${tmp}:${PATH}" select_installed_sysmaint_offline '/home/eph/VirtualBox VMs/ws/ws.vmdk' '' vmdk ) >/dev/null 2>&1 || rc=$?
+   chmod 0700 -- "${req}"
+   check "0500 req_dir forced writable: request succeeds and the stale allowed_backing is cleared" \
+      "$([ "${rc}" = '0' ] && [ "$(field allowed_backing)" = '<absent>' ] && printf '%s' true || printf '%s' false)"
+else
+   printf '%s\n' "note: 4b 0500-req_dir regression not run as root (root bypasses directory write permission, so it cannot discriminate)"
+fi
 
 ## 4c. A SYMLINK req_dir is REFUSED before install -d can follow it: install -d would chmod the link
 ## TARGET to 0700 and the cleanup would then unlink the target's files, so a stale/planted symlink

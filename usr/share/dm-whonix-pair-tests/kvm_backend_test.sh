@@ -185,6 +185,10 @@ assert() {
 }
 contains() { grep --quiet --fixed-strings -- "$2" "$1"; }
 absent()   { ! grep --quiet --fixed-strings -- "$2" "$1"; }
+## The virsh define stub appends a '--DEFINE--' marker after each define; emit the LAST define's XML.
+## An ABSENCE check against the whole accumulated file is defeated by an earlier (restore) define
+## that legitimately still carries the 'shared' fs, so isolate the final define to test it honestly.
+last_define() { awk 'BEGIN { RS = "\n--DEFINE--\n" } NF { last = $0 } END { printf "%s", last }' "$1"; }
 
 gw_overlay="$(kvm_overlay_path "${gw}")"
 ws_overlay="$(kvm_overlay_path "${ws}")"
@@ -298,15 +302,19 @@ assert "story_pair_defined queries virsh dominfo (not VBoxManage)" contains "${v
 
 ## 6. on_exit kvm: destroy (not sharedfolder remove) + restore each disk to its base + detach OUR
 ## battery share by SOURCE identity. Drive it as a function (not the trap); it must not call
-## VBoxManage. STUB_FS_SOURCE == share_dir, so the WS 'shared' fsdev is OURS: the detach re-defines
-## the WS WITHOUT the filesystem -- the ONE on_exit define that does not repoint the disk, so it
-## alone keeps the pool-volume source. Canary-RED on a teardown that never detached.
+## VBoxManage. STUB_FS_SOURCE == share_dir, so the WS 'shared' fsdev is OURS. The LAST define is the
+## WS share-detach (kvm_restore_disks + the GW link reconnect come first): it alone does NOT repoint
+## the disk (keeps the pool-volume source) AND must OMIT the 'shared' fs. Check the ISOLATED last
+## define so the absence is real -- an earlier restore define legitimately still carries the fs.
 true > "${virsh_log}"; true > "${defines}"
 ( on_exit ) >/dev/null 2>&1 || true
 assert "on_exit kvm destroys the Workstation" contains "${virsh_log}" "destroy ${ws}"
 assert "on_exit kvm restores a disk back to the pristine base" contains "${defines}" '<source file="/pool/'
-assert "on_exit kvm detaches OUR WS battery share fsdev (source==share_dir, re-defines WS)" \
-   contains "${defines}" '<source pool='
+last_define "${defines}" > "${work}/last-define.xml"
+assert "on_exit WS detach define keeps the pool-volume disk (does not repoint it)" \
+   contains "${work}/last-define.xml" '<source pool='
+assert "on_exit WS detach define OMITS the 'shared' filesystem (the detach took effect)" \
+   absent "${work}/last-define.xml" 'target dir="shared"'
 
 ## 6b. --detach-filesystem[-source] transform (REAL helper via the kvm_dom_edit dumpxml->edit->define
 ## path): strips only the <filesystem> matching BOTH target AND our source, keeps the rest. Canary-RED
