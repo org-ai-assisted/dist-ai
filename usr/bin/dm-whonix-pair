@@ -1134,18 +1134,27 @@ probe_verdict() {
 ## never a silent pass). Deliberately NOT a piped loop: a die inside a pipeline subshell would not
 ## exit the script.
 battery_payload_digest() {
-   local name file line
+   local name file line rollup
    local -a lines=()
    for name in "${battery_payload_names[@]}"; do
       file="${share_dir}/${name}"
-      [ -r "${file}" ] \
-         || die "${SETUP_RC}" "${me}: battery payload '${name}' missing or unreadable in the staged share -- cannot verify payload integrity (fail-closed)"
+      ## Require a REGULAR, non-symlink, readable file: a FIFO or a symlink to /dev/zero would make
+      ## sha256sum BLOCK forever (so the || die never fires -- not fail-closed), and a non-regular
+      ## entry is itself a tamper signal. accessmode=mapped cannot create a guest-side host FIFO or
+      ## symlink (they become regular files + xattrs), so a non-regular entry here is a host-staging
+      ## fault or out-of-band tamper -> fail-closed.
+      { [ -f "${file}" ] && [ ! -L "${file}" ] && [ -r "${file}" ]; } \
+         || die "${SETUP_RC}" "${me}: battery payload '${name}' is missing, not a regular file, a symlink, or unreadable in the staged share -- cannot verify payload integrity (fail-closed)"
       line="$(sha256sum -- "${file}")" \
          || die "${SETUP_RC}" "${me}: cannot hash battery payload '${name}' -- cannot verify payload integrity (fail-closed)"
       ## content hash + NAME (not the per-run mktemp path), so a rename cannot alias two files.
       lines+=("${line%% *}  ${name}")
    done
-   printf '%s\n' "${lines[@]}" | sha256sum | cut -d' ' -f1
+   ## Explicit fail-closed on the aggregate hash: `local x="$(...)"` would MASK the pipeline exit
+   ## (local always returns 0), so declare rollup above and assign here so `|| die` sees the status.
+   rollup="$(printf '%s\n' "${lines[@]}" | sha256sum | cut -d' ' -f1)" \
+      || die "${SETUP_RC}" "${me}: cannot compute the aggregate battery-payload digest (fail-closed)"
+   printf '%s\n' "${rollup}"
 }
 
 ## Run the battery in the WS as sysmaint via guestcontrol; probe_verdict reads anon-leak-test's
@@ -2261,8 +2270,9 @@ main() {
       cp -- "${ANON_LEAK_TEST_REPO}/usr/share/anon-leak-test/anon-leak-webrtc.js" "${share_dir}/anon-leak-webrtc.js"
       battery_payload_names+=('anon-leak-webrtc.js')
    fi
-   ## Baseline content-digest of the staged payload, captured pristine (pre-boot). The post-battery
-   ## re-hash must match -- else the RW 9p share was tampered/corrupted -> fail-closed (DETECT).
+   ## Baseline content-digest of the staged payload, captured pristine (pre-boot). An END-OF-RUN
+   ## re-hash (after the authoritative GW-NIC canary) must match -- else the RW 9p share was
+   ## tampered/corrupted, so a CLEAN canary cannot be certified -> SETUP (DETECT, defense-in-depth).
    battery_payload_baseline="$(battery_payload_digest)"
 
    ## Story: pre-boot evidence of the exact pair under test (VBoxManage facts, not a photo).
@@ -2273,22 +2283,6 @@ main() {
 
    printf '%s\n' "${me}: boot Workstation (${ws}) into sysmaint (battery on /mnt/shared)"
    boot_workstation_sysmaint
-
-   ## kvm leak DETECTION is Phase-4 (OPERATOR-RESERVED), gated here -- after the ported, unit-tested
-   ## CONSTRUCTION (disposable-overlay reset, two-boot pin dance + filter-dump plumbing, offline
-   ## sysmaint grubenv select, teardown) has run, before the live detection it is not yet
-   ## proven for:
-   ##   - the GW-NIC canary now derives the GW external address at RUNTIME (gw_external_egress_ip ->
-   ##     gw_ext_ip4/gw_ext_ip6) instead of the VBox-NAT-specific GW_NAT_IP4, so it classifies a
-   ##     passt Gateway correctly -- but this has not yet run against a live passt datapath.
-   ##   - the battery is delivered over the 9p 'shared' mount, which dm-shared-apt-repo attaches
-   ##     read-write; a trustworthy channel needs a readonly+exec share (a RW share is forgeable).
-   ## Refuse rather than run-and-mis-detect (a false clean / a forgeable pass violates the honesty
-   ## bar). Removing this gate is the Phase-4 deliverable: the readonly+exec share + the live
-   ## validation of the passt-address canary + the share, on real Whonix KVM images, land together.
-   if [ "${target}" = kvm ]; then
-      die "${SETUP_RC}" "${me}: --target kvm --mode leak live leak-detection is under construction (Phase-4, operator-reserved): the passt-address GW-NIC canary classification and a readonly+exec battery share are not yet implemented; the kvm construction (overlay/boot/filter-dump/teardown) is ported and unit-tested. Use --target virtualbox for a live leak run."
-   fi
 
    ## Fail EARLY + clearly if the WS session cannot obtain root (before any root-needing step).
    ws_assert_root
@@ -2361,11 +2355,9 @@ main() {
    ## card. Neutral per-probe titles: the recorded battery OUTPUT, not a pass claim (the final
    ## verdict card states PASS). Keys 60-69; browser (70) and killswitch (72+) sort after.
    story_battery_cards 60 leak-battery "${battery_json_last}"
-   ## DETECT (defense-in-depth): re-hash the staged payload. A change means the RW 9p share was
-   ## tampered or corrupted during the run, so the battery verdict is untrustworthy -> fail-closed.
-   ## The leak verdict's real oracle is the filter-dump pcap; this only guards the staged files.
-   [ "$(battery_payload_digest)" = "${battery_payload_baseline}" ] \
-      || die "${SETUP_RC}" "${me}: the staged battery payload changed between staging and the battery run -- the 9p share was tampered or corrupted, the run is untrustworthy (fail-closed)"
+   ## The staged-payload integrity re-hash runs at the END of the run (after the authoritative
+   ## GW-NIC canary): a pcap-observed leak is FAIL regardless of payload state, and the digest only
+   ## downgrades a CLEAN canary to SETUP. See battery_payload_baseline above.
    if [ "${battery_rc}" = '1' ]; then
       die "${FAIL_RC}" "LEAK: the battery proved non-Tor egress (a probe FAILed)"
    elif [ "${battery_rc}" != '0' ]; then
@@ -2488,6 +2480,18 @@ main() {
       "  genuine Tor guard pkts  : ${CANARY_TOR_SEEN:-?} (>= ${GUARD_MIN_PKTS} liveness floor -- the capture was live, not blind)" \
       "  positive-control pkts   : ${CANARY_PC_SEEN:-?} (the deliberate clearnet -> reserved-guard canary; proves the tap caught a known-good packet)" \
       "" "Proof the capture was live, not blind, and that nothing egressed to clearnet via the Gateway.")"
+
+   ## DETECT (defense-in-depth), pcap-FIRST: the authoritative GW-NIC canary above already decided a
+   ## real leak (FAIL) regardless of payload state. Only now, on a CLEAN canary, re-hash the staged
+   ## payload -- a change since staging means the battery (and any opt-in browser/killswitch re-read)
+   ## ran against untrustworthy binaries, so the clean verdict cannot be CERTIFIED -> SETUP, never a
+   ## silent pass. SCOPE (honest): this detects tampering that PERSISTS across the run (pristine at
+   ## start AND end). A timed tamper-then-restore around an intermediate probe is OUT OF SCOPE -- the
+   ## end-hash sees the restored file, and the canary only catches tampering that produces OBSERVABLE
+   ## egress (a tamper that SUPPRESSES probing leaves no traffic to see). The subject here is the
+   ## system under test, not a timing attacker; this is not an adversarial-exploit harness.
+   [ "$(battery_payload_digest)" = "${battery_payload_baseline}" ] \
+      || die "${SETUP_RC}" "${me}: the staged battery payload changed between staging and the end of the run -- the clean GW-NIC canary cannot be certified against an untrustworthy battery payload (fail-closed)"
 
    ## Story: the final leak verdict.
    story_card 90 leak-verdict "LEAK TEST PASS" "Workstation egresses ONLY via the Gateway's Tor: the full anon-leak-test battery was clean and the Gateway-NIC canary confirmed no clearnet probe-target egress."

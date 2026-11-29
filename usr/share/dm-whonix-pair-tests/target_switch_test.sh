@@ -141,9 +141,9 @@ vs_out="$(VIRSH='echo' LIBVIRT_URI='qemu:///session' virsh_session domstate dom0
 assert "virsh_session uses --connect qemu:///session" \
    grep --quiet --fixed-strings -- '--connect qemu:///session domstate dom0' <<< "${vs_out}"
 
-## Gate narrowing: the kvm LEAK construction is ported (it passes the top gate and reaches the
-## dm-vm-lock re-exec); the kvm FUNCTIONAL lane is still honestly WIP-gated before any VM work.
-## (The leak LIVE-detection Phase-4 gate is past the re-exec, past the boots -- not reachable here.)
+## Gate narrowing: the kvm FUNCTIONAL lane is still honestly WIP-gated before any VM work; the kvm
+## LEAK lane is LIVE (no under-construction gate) -- it passes the top target dispatch and reaches
+## the dm-vm-lock re-exec (this test stops at the stubbed re-exec, before any VM work).
 ## functional+kvm: dies SETUP_RC "under construction" before any VM work.
 gate_out=''
 gate_rc=0

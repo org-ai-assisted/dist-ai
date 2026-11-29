@@ -9,10 +9,11 @@
 ## EROFS-breaks the shipped apt-repo mount, so the share cannot be made readonly). A guest therefore
 ## cannot be PREVENTED from rewriting the staged payload -- so the host DETECTS tampering instead:
 ## battery_payload_digest content-hashes the staged files, main captures a pristine pre-boot baseline
-## and re-verifies after the battery; a mismatch or an unreadable payload file fails the run CLOSED.
-## This is defense-in-depth around the staged files, NOT the leak verdict (that is the filter-dump
-## pcap). Asserts: CONTENT-only (metadata changes do not flip the digest), enumerated-only, fail-closed
-## on a missing/unreadable file, and that main actually wires baseline-then-verify. Sources the real
+## and re-verifies at the END of the run (after the authoritative GW-NIC canary, so a real leak is
+## FAIL regardless of payload state). This is defense-in-depth around the staged files, NOT the leak
+## verdict (that is the filter-dump pcap). Asserts: CONTENT-only (metadata changes do not flip the
+## digest), enumerated-only, fail-closed on a missing / non-regular / symlink / FIFO payload (no hang),
+## and that main wires baseline-then-END-verify AFTER the canary (pcap-first). Sources the real
 ## dm-whonix-pair define-only (EOF guard); pure host-side, no VM, no root.
 
 set -o errexit
@@ -50,6 +51,20 @@ check() { if [ "$2" -eq 0 ]; then pass=$(( pass + 1 )); printf '%s\n' "PASS: ${1
 ## undefined (command not found) -- capture empty instead of aborting under errexit, so the canary
 ## reports clean FAILures. The fail-closed cases below call the real function directly (not this).
 digest_or_empty() { battery_payload_digest 2>/dev/null || true; }
+## Bounded call: run battery_payload_digest with a hard 10s ceiling and report its exit. A FIFO/zero
+## payload makes sha256sum BLOCK on the pre-fix tool; the regular-file guard must reject it BEFORE
+## sha256sum, so it returns fast. 137 (KILLed) means it hung -- the regression this canary catches.
+bounded_digest_rc() {
+   local dpid wpid rc=0
+   ( battery_payload_digest ) >/dev/null 2>&1 &
+   dpid=$!
+   { sleep 10; kill -KILL "${dpid}" 2>/dev/null || true; } &
+   wpid=$!
+   wait "${dpid}" 2>/dev/null || rc=$?
+   kill "${wpid}" 2>/dev/null || true
+   wait "${wpid}" 2>/dev/null || true
+   printf '%s\n' "${rc}"
+}
 
 ## A staged share with the two always-present payload files (anon-leak-inject is the sibling crafter
 ## the battery runs from the share). share_dir + battery_payload_names come from the sourced tool.
@@ -103,6 +118,26 @@ check "an unreadable payload file -> SETUP_RC(${SETUP_RC}) (cannot verify, fail-
 safe-rm --force -- "${share_dir}/anon-leak-inject"
 printf '%s\n' '#!/bin/bash' 'echo inject' > "${share_dir}/anon-leak-inject"
 
+## --- fail-closed: a SYMLINK payload, even to a READABLE regular file -> die SETUP_RC. A symlink is
+## not a staged regular file; the pre-fix [ -r ] test would follow it and hash the target (no die). --
+safe-rm --force -- "${share_dir}/anon-leak-inject"
+printf '%s\n' '#!/bin/bash' 'echo inject' > "${work}/real-inject-target"
+ln --symbolic -- "${work}/real-inject-target" "${share_dir}/anon-leak-inject"
+rc=0; ( battery_payload_digest ) >/dev/null 2>&1 || rc=$?
+check "a symlink payload (even to a readable file) -> SETUP_RC(${SETUP_RC}) (non-regular rejected, fail-closed)" "$([ "${rc}" = "${SETUP_RC}" ] && printf '%s' 0 || printf '%s' 1)"
+safe-rm --force -- "${share_dir}/anon-leak-inject"
+printf '%s\n' '#!/bin/bash' 'echo inject' > "${share_dir}/anon-leak-inject"
+
+## --- fail-closed + NO-HANG: a FIFO payload makes sha256sum block forever on the pre-fix tool; the
+## regular-file guard must reject it fast. bounded_digest_rc caps the hang so a regression shows as
+## 137 (KILLed), never a clean pass. ---------------------------------------------------------------
+safe-rm --force -- "${share_dir}/anon-leak-inject"
+mkfifo -- "${share_dir}/anon-leak-inject"
+fifo_rc="$(bounded_digest_rc)"
+check "a FIFO payload -> SETUP_RC(${SETUP_RC}) FAST, no hang (regular-file guard, fail-closed)" "$([ "${fifo_rc}" = "${SETUP_RC}" ] && printf '%s' 0 || printf '%s' 1)"
+safe-rm --force -- "${share_dir}/anon-leak-inject"
+printf '%s\n' '#!/bin/bash' 'echo inject' > "${share_dir}/anon-leak-inject"
+
 ## --- CANARY: the digest fn + the main baseline/verify wiring exist (fail on the pre-fix tool) -----
 rc=0; declare -F battery_payload_digest >/dev/null || rc=1
 check 'battery_payload_digest is defined' "${rc}"
@@ -113,11 +148,17 @@ check 'battery_payload_digest is defined' "${rc}"
 rc=0; grep --quiet --fixed-strings "battery_payload_names=('anon-leak-test' 'anon-leak-inject')" "${tool}" || rc=1
 check 'main stages the enumerated payload names' "${rc}"
 ## metachar-free unique markers (avoid embedding $(...) in a single-quoted pattern): the baseline
-## CAPTURE uses `="` (the decl uses `=''`), and the verify is uniquely identified by its die message.
+## CAPTURE uses `="` (the decl uses `=''`), the end-of-run verify is uniquely identified by its die
+## message, and the canary call is matched by its bare name.
 p_base="$(grep --line-number --fixed-strings 'battery_payload_baseline="' "${tool}" | head -1 | cut -d: -f1)" || true
-p_verify="$(grep --line-number --fixed-strings 'the staged battery payload changed between staging and the battery run' "${tool}" | head -1 | cut -d: -f1)" || true
+p_verify="$(grep --line-number --fixed-strings 'the staged battery payload changed between staging and the end of the run' "${tool}" | head -1 | cut -d: -f1)" || true
+p_canary="$(grep --line-number --fixed-strings 'canary_gateway_pcap' "${tool}" | tail -1 | cut -d: -f1)" || true
 rc=0; { [ -n "${p_base}" ] && [ -n "${p_verify}" ] && [ "${p_base}" -lt "${p_verify}" ]; } || rc=1
-check 'main captures the baseline BEFORE it re-verifies after the battery' "${rc}"
+check 'main captures the baseline BEFORE it re-verifies at the end of the run' "${rc}"
+## pcap-FIRST: the end-of-run payload re-verify must run AFTER the authoritative GW-NIC canary call,
+## so a pcap-observed leak is FAIL regardless of payload state (the pre-fix verify ran BEFORE it).
+rc=0; { [ -n "${p_canary}" ] && [ -n "${p_verify}" ] && [ "${p_canary}" -lt "${p_verify}" ]; } || rc=1
+check 'the end-of-run payload re-verify runs AFTER the GW-NIC canary (pcap-first ordering)' "${rc}"
 
 printf '%s\n' "" "$(basename -- "$0"): ${pass} pass, ${fail} fail"
 [ "${fail}" -eq 0 ] || exit 1
