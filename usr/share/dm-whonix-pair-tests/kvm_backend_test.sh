@@ -39,7 +39,13 @@ tool="${here}/../../bin/dm-whonix-pair"
 
 work="$(mktemp -d -t dmwp-kvm.XXXXXX)"
 # shellcheck disable=SC2317  ## runs via the EXIT trap
-cleanup() { safe-rm --recursive --force -- "${work}"; }
+cleanup() {
+   ## Capture rc + tolerate a cleanup failure + restore rc: a non-zero safe-rm as the trap's LAST
+   ## command would clobber a passing run under errexit (never a safe-rm||rm fallback).
+   local rc=$?
+   safe-rm --recursive --force -- "${work}" || true
+   return "${rc}"
+}
 trap cleanup EXIT
 
 ## Stub bin dir on PATH: virsh, qemu-img, dm-shared-apt-repo, the guest-exec seam.

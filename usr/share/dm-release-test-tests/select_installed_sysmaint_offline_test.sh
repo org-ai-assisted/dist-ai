@@ -40,7 +40,13 @@ req="${fake_home}/.cache/vbox-grub-set-next-boot-mode"
 capture="${tmp}/captured"
 
 # shellcheck disable=SC2317  ## runs via the EXIT trap
-cleanup() { safe-rm --recursive --force -- "${tmp}"; }
+cleanup() {
+   ## Capture rc + tolerate a cleanup failure + restore rc: a non-zero safe-rm as the trap's LAST
+   ## command would clobber a passing run under errexit (never a safe-rm||rm fallback).
+   local rc=$?
+   safe-rm --recursive --force -- "${tmp}" || true
+   return "${rc}"
+}
 trap cleanup EXIT
 
 ## Caller globals the fragment consumes, plus a die that exits (mirrors the real caller).

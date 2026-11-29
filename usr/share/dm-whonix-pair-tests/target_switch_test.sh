@@ -107,7 +107,13 @@ target='virtualbox'
 ## vm_state's kvm arm maps libvirt domstate onto the vbox vocabulary via a virsh stub.
 stub_dir="$(mktemp -d -t dmwp-target.XXXXXX)"
 # shellcheck disable=SC2317  ## runs via the EXIT trap
-cleanup_stub() { safe-rm --recursive --force -- "${stub_dir}"; }
+cleanup_stub() {
+   ## Capture rc + tolerate a cleanup failure + restore rc: a non-zero safe-rm as the trap's LAST
+   ## command would clobber a passing run under errexit (never a safe-rm||rm fallback).
+   local rc=$?
+   safe-rm --recursive --force -- "${stub_dir}" || true
+   return "${rc}"
+}
 trap cleanup_stub EXIT
 cat > "${stub_dir}/virsh" <<'STUB'
 #!/bin/bash
