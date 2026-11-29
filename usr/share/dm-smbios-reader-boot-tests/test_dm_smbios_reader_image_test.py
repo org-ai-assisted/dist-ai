@@ -29,6 +29,7 @@ import time
 import types
 from pathlib import Path
 
+import pexpect
 import pytest
 
 HARNESS = Path(__file__).resolve().parent / 'dm-smbios-reader-image-test'
@@ -59,8 +60,6 @@ def test_spawn_asks_for_lenient_decoding():
 
 def test_lenient_decoding_survives_invalid_utf8():
     """Behavioural half: the same kwargs really do survive bad bytes."""
-    pexpect = pytest.importorskip('pexpect')
-
     ## Octal escapes, not \x: /bin/sh is dash, whose printf implements the
     ## POSIX \ddd form but passes \xNN through literally -- which would emit
     ## only valid ASCII and let this test pass without ever exercising the
@@ -107,9 +106,10 @@ def test_dm_image_test_survives_split_multibyte(tmp_path):
     fix the run reads those bytes leniently and ends in FAIL on the deadline; drop
     codec_errors='replace' and read_nonblocking raises UnicodeDecodeError inside
     wait_for() (which catches only TIMEOUT/EOF), turning the run into a traceback."""
-    pytest.importorskip('pexpect')
-    if not HARNESS.is_file():
-        pytest.skip('dm-smbios-reader-image-test harness absent')
+    ## pexpect + the harness are REQUIRED (python3-pexpect is a declared dep; the harness
+    ## is the subject under test), so a missing prerequisite is a FATAL environment bug,
+    ## never a skip -- a skipped check reads as a pass and hides the gap.
+    assert HARNESS.is_file(), f'dm-smbios-reader-image-test harness absent: {HARNESS}'
 
     ## Stub dm-smbios-reader-qemu: ignores every argument and, on the --emit-argv call
     ## dm-smbios-reader-image-test makes, prints (one token per line) the argv of a fake serial
@@ -407,7 +407,6 @@ def test_missing_qemu_binary_maps_to_setup(tmp_path):
     ## A stub dm-smbios-reader-qemu emits an argv whose qemu binary (argv[0]) does not exist, so
     ## pexpect.spawn raises pexpect.ExceptionPexpect. That is a setup error -- the
     ## harness must exit SETUP(2), not let the exception escape as exit 1.
-    pytest.importorskip('pexpect')
     stub = tmp_path / 'dm-smbios-reader-qemu'
     stub.write_text(
         "#!/bin/sh\n"
@@ -546,7 +545,6 @@ def test_diag_cmd_exempt_from_expect_rc():
     ## The default command list is [systemcheck, diag]; the diag always exits 0.
     ## With --expect-rc 1, systemcheck returning 1 is the PASS, and the diag's rc=0
     ## must NOT flip the verdict to FAIL. run_checks must return PASS.
-    pytest.importorskip('pexpect')
     m = _load_dm_image_test()
     child = _FakeChild(os.getpid(), systemcheck_rc=1, diag_rc=0)
     args = types.SimpleNamespace(
@@ -592,7 +590,6 @@ def test_iso_leg_inserts_hardening_check_and_a_failure_fails_the_verdict():
     ## Wiring: on the ISO path (args.iso set) run_checks prepends the hardening
     ## check; when it fails (hardening_rc != expect_rc) the whole leg is FAIL even
     ## though systemcheck passed.
-    pytest.importorskip('pexpect')
     m = _load_dm_image_test()
     base = dict(timeout=30, run=None, login_user="root", expect_rc=0, firmware="",
                 session="user")
@@ -610,7 +607,6 @@ def test_iso_leg_inserts_hardening_check_and_a_failure_fails_the_verdict():
 def test_disk_leg_does_not_insert_hardening_check():
     ## The disk legs inherit hardening from their installed grub; run_checks must not
     ## add the ISO-only cmdline assertion there (args.iso is None).
-    pytest.importorskip('pexpect')
     m = _load_dm_image_test()
     ## hardening_rc=1 would fail the verdict IF the check were (wrongly) inserted.
     child = _FakeChild(os.getpid(), systemcheck_rc=0, diag_rc=0, hardening_rc=1)
@@ -721,7 +717,6 @@ def test_run_checks_inserts_boot_match_sentinels_and_a_mismatch_fails():
     a mismatch (boot_match_rc != 0) fails the leg even when systemcheck passes --
     while a healthy boot_match_rc=0 passes. This is what stops a leg from going
     green on the wrong firmware/session."""
-    pytest.importorskip('pexpect')
     m = _load_dm_image_test()
     base = dict(timeout=30, run=None, login_user="root", expect_rc=0,
                 firmware="efi-secureboot", iso=None, session="sysmaint")
@@ -741,7 +736,6 @@ def test_boot_match_sentinels_require_zero_regardless_of_expect_rc():
     """A --expect-rc 1 run (systemcheck expected to 'fail') must STILL require the
     boot matched: a healthy boot_match_rc=0 passes despite expect_rc=1, and a
     mismatch fails. Guards the want_rc split from the global --expect-rc."""
-    pytest.importorskip('pexpect')
     m = _load_dm_image_test()
     base = dict(timeout=30, run=None, login_user="root", expect_rc=1,
                 firmware="bios", iso=None, session="sysmaint")
@@ -855,7 +849,6 @@ def test_check_5_cli_login_failure_fails_the_verdict():
     ## Canary: a login that yields the WRONG identity (check 5 rc != 0) FAILS the
     ## leg, and the failure is reported as numbered 'check 5'. The all-pass inverse
     ## (cli_login_rc=0) must stay PASS, proving the assertion is not inert.
-    pytest.importorskip('pexpect')
     m = _load_dm_image_test()
     args = _plan_args(timeout=30, session='user', login_user='user')
     ok_logs: list[str] = []
@@ -871,7 +864,6 @@ def test_check_5_cli_login_failure_fails_the_verdict():
 
 def test_check_8_systemcheck_failure_reported_by_number():
     ## A systemcheck failure must surface as numbered 'check 8', not a bare command.
-    pytest.importorskip('pexpect')
     m = _load_dm_image_test()
     args = _plan_args(timeout=30, session='user', login_user='user')
     logs: list[str] = []
@@ -884,7 +876,6 @@ def test_check_8_systemcheck_failure_reported_by_number():
 def test_summary_reports_verdicts_and_delegated_checks():
     ## The leg must log each numbered verdict AND an honest line naming the checks it
     ## does NOT run, so a green serial leg is never read as "all release checks pass".
-    pytest.importorskip('pexpect')
     m = _load_dm_image_test()
     args = _plan_args(timeout=30, session='user', login_user='user')
     logs: list[str] = []
@@ -1035,7 +1026,6 @@ def test_fdspawn_over_unix_socket_drives_run_checks():
     not a spawned child. Prove that works: a server thread scripts the serial
     conversation (reusing _FakeChild's logic) over a real AF_UNIX socketpair, and
     run_checks(fdspawn(client)) -> PASS -- the core vbox mechanism, no VBox needed."""
-    pytest.importorskip('pexpect')
     import pexpect.fdpexpect
     m = _load_dm_image_test()
     guest, driver = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
