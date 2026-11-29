@@ -439,6 +439,15 @@ STUB_DOMSTATE='' kvm_clean_poweroff "${gw}"
 assert "kvm_clean_poweroff on an EMPTY state attempts a shutdown (fail-closed, not assumed off)" \
    contains "${virsh_log}" "shutdown ${gw}"
 
+## 8. B-crashed: a 'crashed' domain (on_crash=preserve, or wedged) keeps QEMU ALIVE holding the disk,
+## so kvm_clean_poweroff must NOT short-circuit on it either -- it must attempt a shutdown/destroy to
+## force the live QEMU down before kvm_restore_fresh unlinks the disk. Canary-RED on treating
+## 'crashed' as powered off (the old crashed->aborted map + a poweroff|aborted short-circuit).
+true > "${virsh_log}"
+STUB_DOMSTATE='crashed' kvm_clean_poweroff "${gw}"
+assert "kvm_clean_poweroff on a crashed domain attempts a shutdown (does not assume off)" \
+   contains "${virsh_log}" "shutdown ${gw}"
+
 ## 9. C: kvm_restore_disks must NOT delete the overlay when no base was recorded (a prior run died
 ## before kvm_restore_fresh captured it) -- deleting it leaves the domain pointed at a missing disk
 ## and drops the only base record. Canary-RED on an unconditional rm.

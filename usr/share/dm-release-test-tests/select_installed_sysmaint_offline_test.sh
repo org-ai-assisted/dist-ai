@@ -29,6 +29,18 @@ share_dir="${script_dir}/../dm-smbios-reader-boot-tests"
 
 tmp="$(mktemp --directory)"
 
+## Fail CLOSED if mktemp handed back a path that would break the PATH-based stubbing below: a ':'
+## splits ${tmp} out of PATH (the REAL getent/leaprun would then run -- touching the real ~/.cache
+## and the real privleap action), and a "'" breaks out of the single-quoted ${fake_home} in the
+## getent heredoc. A normal TMPDIR never yields either; refuse rather than silently lose isolation.
+case "${tmp}" in
+   *[:\']*)
+      printf '%s\n' "FATAL: mktemp path unsafe for stub isolation (contains ':' or a quote): ${tmp}" >&2
+      safe-rm --recursive --force -- "${tmp}" 2>/dev/null || true
+      exit 1
+      ;;
+esac
+
 ## Isolate the request slot from the caller's REAL ~/.cache: the fragment derives req_dir from the
 ## passwd home (getent passwd <uid> | cut -d: -f6), so stub getent on PATH to a throwaway home. The
 ## test then never reads, writes, or deletes anything under the real user cache -- it owns its slot

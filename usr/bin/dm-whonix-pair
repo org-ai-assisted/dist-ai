@@ -425,9 +425,12 @@ resolve_backend() {
 }
 
 ## Current run-state of a VM/domain ('running', 'poweroff', 'aborted', ...); empty if the query
-## failed. Single source for the state parse across the harness. The kvm arm maps libvirt
-## domstate onto the vbox vocabulary ('shut off'->poweroff, crashed->aborted) so every caller's
-## case on poweroff|aborted|running stays backend-agnostic.
+## failed. Single source for the state parse across the harness. The kvm arm maps libvirt 'shut off'
+## to the vbox 'poweroff', so a caller's case on poweroff|running stays backend-agnostic. libvirt
+## 'crashed' is passed through VERBATIM (not folded into 'aborted'): a crashed libvirt domain
+## (on_crash=preserve, or wedged) keeps QEMU ALIVE still holding its disk + 9p source, the OPPOSITE
+## of vbox 'aborted' (process dead, resources released). So it must never match an off|aborted case
+## that would delete a disk or short-circuit a power-off -- destructive paths need poweroff positively.
 vm_state() {
    if [ "${target}" = kvm ]; then
       local st
@@ -436,10 +439,9 @@ vm_state() {
          'shut off')
             printf '%s\n' poweroff
             ;;
-         crashed)
-            printf '%s\n' aborted
-            ;;
          *)
+            ## 'crashed' and every other libvirt state pass through verbatim; see the header -- a
+            ## crashed domain is NOT an off state (QEMU may still hold the disk).
             printf '%s\n' "${st}"
             ;;
       esac
@@ -553,11 +555,12 @@ kvm_overlay_backing() {
 ## wait_vm_off (vm_state maps libvirt domstate). Non-zero only if even the destroy never settles.
 kvm_clean_poweroff() {
    local dom="$1"
-   ## An EMPTY vm_state means the domstate query FAILED (not "off"): a running domain whose query
-   ## transiently errored must NOT be treated as powered off, or kvm_restore_fresh would unlink and
-   ## recreate its LIVE disk. Only a confirmed poweroff|aborted short-circuits; empty falls through
-   ## to the shutdown/destroy path, which fail-closes (kvm_restore_fresh dies if it never settles).
-   case "$(vm_state "${dom}")" in poweroff|aborted) return 0 ;; esac
+   ## Short-circuit ONLY on a confirmed 'poweroff'. An EMPTY vm_state means the domstate query FAILED
+   ## (not "off"), and 'crashed' means QEMU may STILL be alive holding the disk -- both must fall
+   ## through to the shutdown/destroy path (which force-kills QEMU and releases the disk), or
+   ## kvm_restore_fresh would unlink and recreate a LIVE disk. Fail-closed: if it never settles to
+   ## poweroff, kvm_restore_fresh dies rather than touch the disk.
+   case "$(vm_state "${dom}")" in poweroff) return 0 ;; esac
    virsh_session shutdown "${dom}" >/dev/null 2>&1 || true
    wait_vm_off "${dom}" "${KVM_POWEROFF_ITERS:-60}" && return 0
    virsh_session destroy "${dom}" >/dev/null 2>&1 || true
@@ -673,10 +676,10 @@ kvm_restore_disks() {
       fi
       ## Delete the overlay ONLY when the domain is confirmed POWERED OFF (libvirt 'shut off'):
       ## vm_poweroff's destroy is best-effort (|| true), so a failed destroy leaves it RUNNING, and
-      ## unlinking the live disk from under its QEMU is unsafe. 'aborted' is NOT safe enough -- vm_state
-      ## maps libvirt 'crashed' to 'aborted', and a crashed domain (on_crash=preserve, or a wedged one)
-      ## keeps QEMU ALIVE still holding the disk. The repoint above already points the persistent config
-      ## at the base, so the overlay can wait for the next run (kvm_restore_fresh reclaims it).
+      ## unlinking the live disk from under its QEMU is unsafe. Neither 'crashed' (QEMU may still hold
+      ## the disk -- see vm_state) nor an empty query is safe enough -- only a positively-confirmed
+      ## 'poweroff'. The repoint above already points the persistent config at the base, so the overlay
+      ## can wait for the next run (kvm_restore_fresh force-stops then reclaims it).
       state="$(vm_state "${dom}")"
       if [ "${state}" = 'poweroff' ]; then
          safe-rm --force -- "${overlay}" 2>/dev/null || true
@@ -958,8 +961,8 @@ on_exit() {
    if [ "${target}" = kvm ]; then
       local ws_state
       ws_state="$(vm_state "${ws}")"
-      ## Only a true 'shut off'->poweroff releases the 9p source. 'aborted' is NOT enough: vm_state
-      ## maps libvirt 'crashed' to 'aborted', and a crashed domain still has a live QEMU holding it.
+      ## Only a positively-confirmed 'poweroff' releases the 9p source. 'crashed' (see vm_state) still
+      ## has a live QEMU holding it, and an empty query is not "off" -- so require poweroff exactly.
       [ "${ws_state}" = 'poweroff' ] || ws_off='false'
    fi
    if [ -n "${share_dir}" ] && [ "${share_detached}" = 'true' ] && [ "${ws_off}" = 'true' ]; then
