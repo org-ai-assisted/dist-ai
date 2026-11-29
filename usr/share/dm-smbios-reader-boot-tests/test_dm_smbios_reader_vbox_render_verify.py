@@ -19,9 +19,10 @@ import importlib.util
 import types
 from pathlib import Path
 
-import pytest
-
-pytest.importorskip('PIL.Image')
+## python3-pil is a hard dependency (debian/control); the render-verify backend imports
+## PIL. Import it at module scope as a presence guard (not referenced directly here) so a
+## missing PIL is a FATAL collection error, never a skip (a skipped check reads as a pass).
+import PIL.Image
 
 BACKEND = Path(__file__).resolve().parent / 'dm-smbios-reader-vbox'
 BASELINES = Path(__file__).resolve().parent / 'render-baselines' \

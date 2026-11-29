@@ -27,11 +27,11 @@ from pathlib import Path
 
 import pytest
 
-## PIL (like imagehash below) is only needed for the VirtualBox screenshot
-## checks; importorskip so a host without python3-pil skips this module instead
-## of aborting pytest collection for every boot-test leg (vbox legs are
-## currently disabled, and the CI boot image installs no python3-pil).
-Image = pytest.importorskip('PIL.Image')
+## python3-pil is a hard dependency (debian/control), used by production tools and
+## imported directly by sibling tests -- guaranteed on the runner. A missing PIL is a
+## FATAL environment bug, never a skip (a skipped check reads as a pass). imagehash
+## below stays importorskip: it is genuinely opt-in (not Debian-packaged).
+from PIL import Image
 
 BACKEND = Path(__file__).resolve().parent / 'dm-smbios-reader-vbox'
 
