@@ -7,10 +7,10 @@
 
 """
 Regression: systemcheck's W^X self-confinement -- the hardening self-check, the
-launcher's transient-scope drift guard, and the re-exec skip logic.
+launcher's transient-service drift guard, and the re-exec skip logic.
 
 The interactive 'systemcheck' launcher re-execs into a transient hardened
-'systemd --user' scope (same seccomp W^X policy as systemcheck.service), so a
+'systemd --user' service (same seccomp W^X policy as systemcheck.service), so a
 manually started run is sandboxed like the autostart one. It is best-effort: a
 run that could not be confined (no reachable user manager) continues UNCONFINED,
 and check_systemcheck_hardening reports that honestly instead of passing silently.
@@ -20,10 +20,14 @@ the AppArmor profile's helper transitions (man Px, pw-play Ux). W^X comes from
 the seccomp directives (MemoryDenyWriteExecute + SystemCallFilter -> Seccomp: 2),
 so the self-check keys on Seccomp, not no_new_privs.
 
-The environment is forwarded UNCHANGED across the re-exec (not cleaned): the sandbox
-is the hardening, and at same uid the environment is no boundary -- an attacker who can
-set it already runs as the user. systemcheck's job is to inspect the REAL session, so
-its diagnostic vars (WHONIX, TMPDIR, ...) are passed straight through.
+The environment is NEITHER cleaned nor forwarded: the transient --user service inherits
+the user MANAGER's environment (like systemcheck.service), which already carries the
+session's diagnostic state (WHONIX, KICKSECURE, TMPDIR, DISPLAY,
+PROFILE_SCRIPTS_WERE_SOURCED, ...). The sandbox is the hardening; at same uid env hygiene
+is no boundary -- whoever can set the env already runs as the user. Forwarding the caller
+shell env via --setenv is deliberately NOT done: it would copy the caller's LD_PRELOAD in
+and ABORT the re-exec on an exported bash function (BASH_FUNC_*%%, an invalid env name) --
+both avoided by inheriting the manager env.
 
 Locked here:
   * check_systemcheck_hardening: OK (no warning) when a seccomp filter is active
@@ -35,9 +39,10 @@ Locked here:
   * the re-exec SKIP guards: the launcher does NOT re-confine (no exec loop)
     when already confined / the autostart service (SYSTEMCHECK_HARDENED=1), or
     opted out (SYSTEMCHECK_CONFINE=0).
-  * the interactive re-exec applies the W^X property set, forwards the caller's
-    environment UNCHANGED (same-uid: the sandbox is the boundary, not the env),
-    sets the SYSTEMCHECK_HARDENED=1 loop guard, and execs /usr/bin/systemcheck.
+  * the interactive re-exec applies the W^X property set as a transient SERVICE
+    (NOT a --scope, which would not apply the seccomp properties), sets ONLY the
+    SYSTEMCHECK_HARDENED=1 loop guard via --setenv (no caller-env forwarding; the
+    service inherits the manager env), and execs /usr/bin/systemcheck.
 """
 
 import os
@@ -65,6 +70,29 @@ def _launcher_path() -> str:
 def _service_path() -> str:
     return os.path.join(_repo_root(), 'usr', 'lib', 'systemd', 'user',
                         'systemcheck.service')
+
+
+def _service_environment() -> dict:
+    ## Parse the [Service] Environment= directives into {NAME: VALUE}. ACTIVE lines
+    ## only: a comment or stray text containing 'Environment=' must NOT count (systemd
+    ## would not set it), so the sentinel assertion cannot be fooled by a commented-out
+    ## directive.
+    env: dict = {}
+    in_service = False
+    with open(_service_path(), encoding='utf-8') as fh:
+        for raw in fh:
+            line = raw.strip()
+            if line.startswith('['):
+                in_service = line == '[Service]'
+                continue
+            if not in_service or line.startswith('#'):
+                continue
+            if line.startswith('Environment='):
+                assignment = line.split('=', 1)[1]
+                if '=' in assignment:
+                    name, val = assignment.split('=', 1)
+                    env[name] = val
+    return env
 
 
 ## systemd unit keys that are NOT hardening (lifecycle/metadata); every other
@@ -201,20 +229,23 @@ class LauncherConfineSkipLogic(unittest.TestCase):
 
 
 class LauncherConfineReexec(unittest.TestCase):
-    """The interactive re-exec applies the W^X sandbox and forwards the caller's
-    environment UNCHANGED. The sandbox is the hardening; at same uid the environment is
-    NOT a boundary (whoever can set it already runs as the user), and systemcheck's job
-    is to inspect the REAL session, so the env is passed through, not cleaned."""
+    """The interactive re-exec applies the W^X sandbox and sets ONLY the loop guard; it
+    does NOT forward the caller's shell env. The transient --user SERVICE inherits the
+    user manager's environment (which carries the session's diagnostic state), the same
+    env the autostart unit runs under -- so the two paths are consistent, the caller's
+    LD_PRELOAD is not copied in, and an exported bash function cannot abort the re-exec.
+    Same uid: the sandbox is the hardening, the environment is not a boundary."""
 
     def _reexec_argv(self, env_line: str) -> list:
-        ## Stub systemd-run to record its argv (the launcher re-execs it); systemctl
-        ## exits 0 so the user-manager reachability probe passes. Source the launcher
-        ## (was_executed keeps main() from running) and call the confine function.
+        ## Stub systemd-run to record its argv NUL-delimited (so a value containing a
+        ## newline cannot forge extra argv entries in the oracle); systemctl exits 0 so
+        ## the user-manager reachability probe passes. Source the launcher (was_executed
+        ## keeps main() from running) and call the confine function.
         hs = os.environ.get('HELPER_SCRIPTS_PATH', '')
         with tempfile.TemporaryDirectory() as bindir:
             argfile = os.path.join(bindir, 'argv.txt')
             for name, body in (
-                ('systemd-run', 'printf "%%s\\n" "$@" > %r\nexit 0\n' % argfile),
+                ('systemd-run', 'printf "%%s\\0" "$@" > %r\nexit 0\n' % argfile),
                 ('systemctl', 'exit 0\n'),
             ):
                 path = os.path.join(bindir, name)
@@ -231,16 +262,27 @@ class LauncherConfineReexec(unittest.TestCase):
             subprocess.run(['bash', '-c', script],
                            capture_output=True, text=True, timeout=30)
             with open(argfile, encoding='utf-8', errors='replace') as fh:
-                return fh.read().splitlines()
+                data = fh.read()
+        argv = data.split('\0')
+        ## printf writes a trailing NUL after the last arg -> drop the empty tail field.
+        if argv and argv[-1] == '':
+            argv.pop()
+        return argv
 
     @staticmethod
-    def _setenvs(argv: list) -> set:
-        return {a[len('--setenv='):] for a in argv if a.startswith('--setenv=')}
+    def _setenvs(argv: list) -> list:
+        ## A LIST, order preserved -- a later systemd --setenv overrides an earlier one,
+        ## so collapsing to a set would hide which assignment actually wins.
+        return [a[len('--setenv='):] for a in argv if a.startswith('--setenv=')]
 
-    def test_reexec_applies_wx_sandbox(self) -> None:
-        ## The W^X property set is the actual hardening; it must ride the re-exec (and the
-        ## drift guard proves it equals systemcheck.service's).
+    def test_reexec_applies_wx_sandbox_as_service(self) -> None:
+        ## The W^X property set is the hardening; it must ride the re-exec, AND the re-exec
+        ## must be a transient SERVICE, not a --scope: systemd applies MemoryDenyWriteExecute
+        ## / SystemCallFilter / NoExecPaths to service units only, and a --scope would also
+        ## inherit the caller env. (The drift guard proves the set equals the service's.)
         argv = self._reexec_argv('export DISPLAY=:0')
+        self.assertNotIn('--scope', argv,
+                         'must be a transient service, not a --scope: %r' % argv)
         for prop in ('--property=MemoryDenyWriteExecute=true',
                      '--property=SystemCallArchitectures=native',
                      '--property=LockPersonality=true',
@@ -249,17 +291,19 @@ class LauncherConfineReexec(unittest.TestCase):
                      '--property=NoExecPaths=/tmp /var/tmp /dev/shm'):
             self.assertIn(prop, argv, 'missing W^X property: %r' % argv)
 
-    def test_reexec_forwards_caller_env_unchanged(self) -> None:
-        ## Diagnostic + session vars reach the confined run (systemcheck inspects the real
-        ## session), AND an injection var is forwarded too -- deliberately NOT stripped: at
-        ## same uid the environment is no boundary, so the launcher passes it through.
+    def test_reexec_does_not_forward_caller_env(self) -> None:
+        ## The ONLY --setenv is the loop guard: nothing from the caller's shell env is
+        ## copied in (the service inherits the manager env instead). Locks the fix --
+        ## forwarding would copy the caller's LD_PRELOAD into the sandbox AND abort the
+        ## re-exec on an exported bash function (BASH_FUNC_*%%, an invalid env name). Both
+        ## are present in the caller env here and must leave the re-exec unaffected.
         argv = self._reexec_argv(
-            'export WHONIX=1\nexport DISPLAY=:0\nexport LD_PRELOAD=/nonexistent.so')
-        setenvs = self._setenvs(argv)
-        self.assertIn('WHONIX=1', setenvs)
-        self.assertIn('DISPLAY=:0', setenvs)
-        self.assertIn('LD_PRELOAD=/nonexistent.so', setenvs,
-                      'env is forwarded unchanged at same uid, not cleaned: %r' % argv)
+            'myfn() { :; }\nexport -f myfn\n'
+            'export LD_PRELOAD=/nonexistent.so\nexport DISPLAY=:0')
+        self.assertEqual(
+            self._setenvs(argv), ['SYSTEMCHECK_HARDENED=1'],
+            'the re-exec must set ONLY the loop guard and forward nothing else: %r'
+            % argv)
 
     def test_reexec_sets_loop_guard_and_target(self) -> None:
         ## SYSTEMCHECK_HARDENED=1 stops the confined run re-confining; the absolute
@@ -270,12 +314,14 @@ class LauncherConfineReexec(unittest.TestCase):
 
     def test_service_sets_hardened_sentinel(self) -> None:
         ## Autostart: systemcheck.service applies W^X statically AND sets the loop-guard
-        ## sentinel, so the launcher falls through (nothing to add) instead of re-exec'ing.
-        ## Paired with LauncherConfineSkipLogic (SYSTEMCHECK_HARDENED=1 returns).
-        with open(_service_path(), encoding='utf-8') as fh:
-            text = fh.read()
-        self.assertIn('Environment=SYSTEMCHECK_HARDENED=1', text,
-                      'the autostart unit must set the loop-guard sentinel')
+        ## sentinel as an ACTIVE [Service] Environment directive, so the launcher falls
+        ## through (nothing to add) instead of re-exec'ing. Parsed, not substring-matched,
+        ## so a commented-out directive cannot satisfy it. Paired with
+        ## LauncherConfineSkipLogic (SYSTEMCHECK_HARDENED=1 returns).
+        self.assertEqual(
+            _service_environment().get('SYSTEMCHECK_HARDENED'), '1',
+            'the autostart unit must set SYSTEMCHECK_HARDENED=1 as an active '
+            '[Service] Environment directive')
 
 
 if __name__ == '__main__':
