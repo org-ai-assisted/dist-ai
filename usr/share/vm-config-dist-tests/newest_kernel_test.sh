@@ -105,7 +105,13 @@ run_newest_kernel() {
       printf '%s\n' 'printf "%s\n" "TARGET_VER=[${result}]"'
    } >"${base}/driver"
 
-   bwrap --dev-bind / / --bind "${boot}" /boot --bind "${modules}" /lib/modules \
+   ## Bind the module fixtures at BOTH /usr/lib/modules (the path the subject's
+   ## [ -d .../build ] check reads) AND /lib/modules: on a usr-merged host /lib is a
+   ## symlink to usr/lib so these coincide, but where /lib is a SEPARATE mount of
+   ## /usr/lib (the CI sandbox + the OVH VM) binding only /lib/modules leaves
+   ## /usr/lib/modules empty and every fixture kernel is skipped.
+   bwrap --dev-bind / / --bind "${boot}" /boot \
+      --bind "${modules}" /usr/lib/modules --bind "${modules}" /lib/modules \
       -- timeout 20 bash "${base}/driver" 2>&1 || true
 }
 

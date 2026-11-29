@@ -63,6 +63,17 @@ assert() {
 assert "drop-in extends TimeoutSec past the GA 5min default (TimeoutSec=20min)" \
    --quiet --extended-regexp '^[[:space:]]*TimeoutSec=20min[[:space:]]*$'
 
+## systemd takes the LAST TimeoutSec=, so a second (shorter) assignment would silently
+## defeat the extension; this drop-in must carry exactly one TimeoutSec= line.
+timeoutsec_count="$(grep --count --extended-regexp '^[[:space:]]*TimeoutSec=' -- "${subject}" || true)"
+if [ "${timeoutsec_count}" = "1" ]; then
+   printf '%s\n' "PASS: exactly one TimeoutSec= line (no conflicting override)"
+   pass_count=$(( pass_count + 1 ))
+else
+   printf '%s\n' "FAIL: expected exactly one TimeoutSec= line, found '${timeoutsec_count}'"
+   fail_count=$(( fail_count + 1 ))
+fi
+
 ## The drop-in's original purpose -- only run vboxadd under VirtualBox -- must be preserved.
 assert "drop-in keeps ConditionVirtualization=oracle" \
    --quiet --extended-regexp '^[[:space:]]*ConditionVirtualization=oracle[[:space:]]*$'
