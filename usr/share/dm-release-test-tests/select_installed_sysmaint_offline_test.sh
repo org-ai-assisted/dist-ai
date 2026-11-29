@@ -29,36 +29,25 @@ share_dir="${script_dir}/../dm-smbios-reader-boot-tests"
 
 tmp="$(mktemp --directory)"
 
-## The function derives the request dir from the caller's passwd home (unspoofable), so
-## it lands under the real home. Shared slot: refuse an occupied/symlinked one, clean up
-## only what we create (same discipline as the mok-extract / wrapper tests).
-home="$(getent passwd "$(id -u)" | cut -d: -f6)"
-req="${home}/.cache/vbox-grub-set-next-boot-mode"
-req_preexisted='true'
-[ -d "${req}" ] || req_preexisted='false'
-## Only remove the request files once WE own the slot: a refusal (an occupied/symlinked slot)
-## must NOT let the EXIT trap delete a concurrent request's files.
-created='false'
+## Isolate the request slot from the caller's REAL ~/.cache: the fragment derives req_dir from the
+## passwd home (getent passwd <uid> | cut -d: -f6), so stub getent on PATH to a throwaway home. The
+## test then never reads, writes, or deletes anything under the real user cache -- it owns its slot
+## outright, so the shared-slot refusal/concurrency dance (and any recursive rm of a real dir that
+## could hold unrelated user files) is gone. The stub is in effect only inside the select_* calls,
+## which all run under PATH="${tmp}:${PATH}".
+fake_home="${tmp}/home"
+install -d -m 0700 -- "${fake_home}/.cache"
+req="${fake_home}/.cache/vbox-grub-set-next-boot-mode"
+cat > "${tmp}/getent" <<STUB
+#!/bin/bash
+## Answer only 'passwd <uid>'; field 6 (home) is our throwaway dir.
+printf 'testuser:x:%s:%s:Test:%s:/bin/bash\n' "\${2:-0}" "\${2:-0}" '${fake_home}'
+STUB
+chmod +x "${tmp}/getent"
 
 # shellcheck disable=SC2317  ## runs via the EXIT trap
-cleanup() {
-   if [ "${created}" = 'true' ]; then
-      safe-rm --force -- "${req}/disk" "${req}/passphrase" "${req}/mode" "${req}/format" "${req}/allowed_backing" 2>/dev/null || true
-      [ "${req_preexisted}" = 'true' ] || rmdir -- "${req}" 2>/dev/null || true
-   fi
-   safe-rm --recursive --force -- "${tmp}"
-}
+cleanup() { safe-rm --recursive --force -- "${tmp}"; }
 trap cleanup EXIT
-
-[ -L "${req}" ] && { printf '%s\n' "FATAL: ${req} is a symlink; refusing" >&2; exit 1; }
-for leaf in disk passphrase mode format allowed_backing; do
-   if [ -e "${req}/${leaf}" ] || [ -L "${req}/${leaf}" ]; then
-      printf '%s\n' "FATAL: ${req}/${leaf} exists; refusing to clobber a concurrent request" >&2
-      exit 1
-   fi
-done
-## Slot is ours now -- the EXIT trap may clean the request files.
-created='true'
 
 ## Caller globals the fragment consumes, plus a die that exits (mirrors the real caller).
 FAIL_RC=5

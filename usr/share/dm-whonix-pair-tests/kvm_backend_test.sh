@@ -248,6 +248,20 @@ assert "kvm_restore_disks KEEPS a running domain's overlay (no live unlink)" tes
 safe-rm --force -- "${gw_overlay}" 2>/dev/null || true
 STUB_DOMSTATE='shut off'
 
+## 2b-crashed. A libvirt 'crashed' domain (on_crash=preserve, or a wedged one) reports vm_state
+## 'aborted', but its QEMU is STILL ALIVE holding the disk -- so the overlay must NOT be unlinked.
+## Only a true 'shut off'->poweroff is safe to delete under. Canary-RED on a gate that treats
+## 'aborted' as deletable (the old poweroff|aborted predicate).
+true > "${defines}"
+true > "${gw_overlay}"
+STUB_DOMSTATE='crashed'
+kvm_restore_disks
+assert "kvm_restore_disks STILL repoints a crashed domain (disarms the filter-dump)" \
+   contains "${defines}" "<source file=\"/pool/Whonix-Gateway.qcow2\""
+assert "kvm_restore_disks KEEPS a crashed domain's overlay (QEMU may still hold it)" test -e "${gw_overlay}"
+safe-rm --force -- "${gw_overlay}" 2>/dev/null || true
+STUB_DOMSTATE='shut off'
+
 ## 2c. The disk repoint is DECOUPLED from the GW --link up: a GW with NO external (type='user') NIC
 ## makes --link up fail, but the disk must STILL be repointed (and the overlay still cleaned). Canary-
 ## RED on combining --disk-file and --link up into one edit (the whole edit then SystemExits, vetoed).
@@ -311,6 +325,13 @@ true > "${virsh_log}"; true > "${defines}"
 assert "on_exit kvm destroys the Workstation" contains "${virsh_log}" "destroy ${ws}"
 assert "on_exit kvm restores a disk back to the pristine base" contains "${defines}" '<source file="/pool/'
 last_define "${defines}" > "${work}/last-define.xml"
+## Anchor the isolated define to the WORKSTATION by name FIRST: the GW --link up define (produced by
+## kvm_restore_disks just before the WS detach) also has a pool-volume disk and no 'shared' fs, so
+## without this a teardown that detached the GW instead -- or dropped the WS detach entirely -- would
+## leave that GW define last and pass both checks below vacuously. Canary-RED if the last define is
+## not the WS's.
+assert "on_exit WS detach define is the WORKSTATION's (not the GW link-reconnect define)" \
+   contains "${work}/last-define.xml" "<name>${ws}</name>"
 assert "on_exit WS detach define keeps the pool-volume disk (does not repoint it)" \
    contains "${work}/last-define.xml" '<source pool='
 assert "on_exit WS detach define OMITS the 'shared' filesystem (the detach took effect)" \
@@ -357,6 +378,15 @@ STUB_DOMSTATE='running'
 ( on_exit ) >/dev/null 2>&1 || true
 STUB_DOMSTATE='shut off'
 assert "on_exit KEEPS share_dir when the WS is still running" test -d "${share_dir}"
+
+## 6f. on_exit KEEPS share_dir when the WS is 'crashed' (vm_state 'aborted'): on_crash=preserve keeps
+## QEMU alive still holding the 9p source, so 'aborted' must NOT be treated as safe-to-delete. Canary-
+## RED on a ws_off gate that accepts 'aborted' (the old poweroff|aborted predicate).
+mkdir -p -- "${share_dir}"
+STUB_DOMSTATE='crashed'
+( on_exit ) >/dev/null 2>&1 || true
+STUB_DOMSTATE='shut off'
+assert "on_exit KEEPS share_dir when the WS is crashed (QEMU may still hold the 9p source)" test -d "${share_dir}"
 
 ## 7. kvm-dom-leak-edit.py edge cases (the REAL helper, crafted input): the filter-dump edits work
 ## at ARG level inside ONE shared qemu:commandline (libvirt permits a single one), QEMU-escape the

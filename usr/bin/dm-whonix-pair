@@ -671,12 +671,14 @@ kvm_restore_disks() {
       if [ "${dom}" = "${gw}" ]; then
          kvm_dom_edit "${dom}" --link up >/dev/null 2>&1 || true
       fi
-      ## Delete the overlay ONLY when the domain is confirmed STOPPED: vm_poweroff's destroy is
-      ## best-effort (|| true), so a failed destroy leaves it RUNNING, and unlinking the live disk out
-      ## from under its QEMU is unsafe. The repoint above already points the persistent config at the
-      ## base, so the overlay can wait for the next run.
+      ## Delete the overlay ONLY when the domain is confirmed POWERED OFF (libvirt 'shut off'):
+      ## vm_poweroff's destroy is best-effort (|| true), so a failed destroy leaves it RUNNING, and
+      ## unlinking the live disk from under its QEMU is unsafe. 'aborted' is NOT safe enough -- vm_state
+      ## maps libvirt 'crashed' to 'aborted', and a crashed domain (on_crash=preserve, or a wedged one)
+      ## keeps QEMU ALIVE still holding the disk. The repoint above already points the persistent config
+      ## at the base, so the overlay can wait for the next run (kvm_restore_fresh reclaims it).
       state="$(vm_state "${dom}")"
-      if [ "${state}" = 'poweroff' ] || [ "${state}" = 'aborted' ]; then
+      if [ "${state}" = 'poweroff' ]; then
          safe-rm --force -- "${overlay}" 2>/dev/null || true
       fi
    done
@@ -948,15 +950,17 @@ on_exit() {
    fi
    ## Delete share_dir ONLY when the detach succeeded AND (kvm) the WS is confirmed STOPPED. Two
    ## separate hazards: a FAILED detach leaves the WS fsdev referencing share_dir (deleting it would
-   ## dangle the next `virsh start`); and a still-RUNNING WS (a failed best-effort destroy) still
-   ## holds the live 9p source open -- the inactive detach above does not release it -- so removing
+   ## dangle the next `virsh start`); and a still-LIVE WS (running, or 'crashed' with on_crash=preserve)
+   ## still holds the live 9p source open -- the inactive detach above does not release it -- so removing
    ## the host dir would pull it out from under that QEMU. Keep it in either case; the next run
    ## reclaims the state (dm-shared-apt-repo's attach removes-then-adds the 'shared' tag before start).
    local ws_off='true'
    if [ "${target}" = kvm ]; then
       local ws_state
       ws_state="$(vm_state "${ws}")"
-      [ "${ws_state}" = 'poweroff' ] || [ "${ws_state}" = 'aborted' ] || ws_off='false'
+      ## Only a true 'shut off'->poweroff releases the 9p source. 'aborted' is NOT enough: vm_state
+      ## maps libvirt 'crashed' to 'aborted', and a crashed domain still has a live QEMU holding it.
+      [ "${ws_state}" = 'poweroff' ] || ws_off='false'
    fi
    if [ -n "${share_dir}" ] && [ "${share_detached}" = 'true' ] && [ "${ws_off}" = 'true' ]; then
       safe-rm --recursive --force -- "${share_dir}" 2>/dev/null || true
