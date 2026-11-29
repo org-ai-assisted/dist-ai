@@ -57,6 +57,16 @@ VBOX_EXEC_LOCAL="${VBOX_EXEC_LOCAL:-vbox-exec-local}"
 target="${DM_WHONIX_PAIR_TARGET:-virtualbox}"
 VIRSH="${VIRSH:-virsh}"
 LIBVIRT_URI="${LIBVIRT_URI:-qemu:///session}"
+## kvm-arm tooling seams (overridable so a unit test asserts the construction with stubs). The
+## leak-config XML transform (disk overlay swap + external-NIC alias/link/filter-dump) is a
+## dedicated helper so the multi-NIC Gateway edit is keyed on the external interface's identity.
+QEMU_IMG="${QEMU_IMG:-qemu-img}"
+KVM_DOM_LEAK_EDIT="${KVM_DOM_LEAK_EDIT:-$(dirname -- "$(readlink --canonicalize -- "${BASH_SOURCE[0]}")")/../libexec/dist-ai/kvm-dom-leak-edit.py}"
+[ -e "${KVM_DOM_LEAK_EDIT}" ] || KVM_DOM_LEAK_EDIT='/usr/libexec/dist-ai/kvm-dom-leak-edit.py'
+## libvirt storage pool holding the pristine base volumes; the disposable overlay is created
+## beside them (the per-user session pool dir, caller-owned -- same tree as the base volume).
+KVM_POOL="${KVM_POOL:-default}"
+KVM_OVERLAY_DIR="${KVM_OVERLAY_DIR:-${XDG_DATA_HOME:-${HOME}/.local/share}/libvirt/images}"
 ## Delivers the fast LOCAL apt repo over the 'shared' vboxsf (functional CLI/inst lane only).
 ## Overridable so a test asserts the delegated attach with a stub.
 DM_SHARED_APT_REPO="${DM_SHARED_APT_REPO:-dm-shared-apt-repo}"
@@ -228,6 +238,9 @@ CANARY_PC_SEEN=''
 
 gw_started='false'
 ws_started='false'
+## kvm arm: per-domain pristine base path (the overlay backing + the grubenv pinned backing),
+## captured by restore_fresh before the disk is swapped to the disposable overlay.
+declare -A kvm_base_path=()
 nictrace_pcap=''
 ## The GW's consensus relay set, captured WHILE the GW is up (the canary runs after the GW
 ## poweroff that flushes the nictrace pcap, when guestcontrol can no longer reach the GW).
@@ -359,6 +372,19 @@ wp_story_check() {
 ## Pre-boot story card (NN 10): the exact pair under test as VBoxManage facts (not a photo).
 ## Shared by every mode (leak + functional gui/cli) so the story opens identically.
 story_pair_defined() {
+   if [ "${target}" = kvm ]; then
+      ## kvm facts from virsh (dominfo + the resolved disk list), mirroring the vbox card.
+      ## Best-effort `|| true` per pipeline so a dominfo/grep miss never truncates the card.
+      story_card 10 pair-defined "Whonix pair under test (pre-boot, kvm)" "$(
+         printf '%s\n' "Gateway domain: ${gw}"
+         virsh_session dominfo "${gw}" 2>/dev/null | grep -iE '^(State|CPU|Max memory|Used memory|Autostart):' || true
+         virsh_session domblklist "${gw}" 2>/dev/null || true
+         printf '%s\n' "" "Workstation domain: ${ws}"
+         virsh_session dominfo "${ws}" 2>/dev/null | grep -iE '^(State|CPU|Max memory|Used memory|Autostart):' || true
+         virsh_session domblklist "${ws}" 2>/dev/null || true
+      )"
+      return
+   fi
    ## `|| true` on each showvminfo|grep pipeline: a failed showvminfo (VM-not-found / lock
    ## contention) or a no-match grep exits non-zero, which under errexit + pipefail +
    ## inherit_errexit would abort the command-substitution subshell MID-BUILD and silently drop
@@ -382,6 +408,17 @@ virsh_session() {
 ## default (to the kvm-* tools); virtualbox keeps the vbox-* default untouched. An explicit env
 ## override (a test stub, captured in *_ENV) always wins.
 resolve_backend() {
+   ## Fail-closed on the EFFECTIVE target. parse_args validates --target, but the env default
+   ## (DM_WHONIX_PAIR_TARGET) bypasses parse_args, so a typo there would silently fall through to
+   ## the DESTRUCTIVE virtualbox path. resolve_backend is the one gate main() runs before any VM
+   ## work, so validate here. Fleet-wide parity with the other --target consumers.
+   case "${target}" in
+      virtualbox|kvm)
+         ;;
+      *)
+         die "${SETUP_RC}" "unknown target '${target}' (expected virtualbox|kvm) -- refusing to silently default to the destructive virtualbox path"
+         ;;
+   esac
    [ "${target}" = kvm ] || return 0
    [ -n "${GUESTCTL_ENV}" ] || GUESTCTL='kvm-ctl-local'
    [ -n "${VBOX_EXEC_LOCAL_ENV}" ] || VBOX_EXEC_LOCAL='kvm-exec-local'
@@ -443,6 +480,174 @@ assert_vm_running() {
          die "${SETUP_RC}" "${label}: VM '${vm}' is not running (state=${state:-unknown}) -- boot crashed/aborted; a provisioning/infra failure, not a WS leak"
          ;;
    esac
+}
+
+## ---------------------------------------------------------------------------
+## kvm backend (leak lane). Each public arm below branches on target=kvm into one of these;
+## the virtualbox body is left byte-identical. Guest exec/console + grub-select + the battery +
+## canary stay backend-agnostic (the VBOX_EXEC_LOCAL/GUESTCTL seams + the pcap).
+## ---------------------------------------------------------------------------
+
+## Hard power off a VM/domain (best-effort). vbox: controlvm poweroff; kvm: virsh destroy (which
+## also flushes the filter-dump pcap, closed on domain teardown). Single source for the force-off
+## used by on_exit + main's pre-canary GW stop, so those stay backend-agnostic.
+vm_poweroff() {
+   if [ "${target}" = kvm ]; then
+      virsh_session destroy "$1" >/dev/null 2>&1 || true
+      return 0
+   fi
+   "${VBOXMANAGE}" controlvm "$1" poweroff >/dev/null 2>&1 || true
+}
+
+## Apply an offline leak-config edit to a SHUT-OFF domain: dumpxml -> transform -> redefine. The
+## transform helper keys every edit on device IDENTITY (the external type='user' NIC, the single
+## disk), so a redefine is deterministic and idempotent. Non-zero on any stage failure.
+kvm_dom_edit() {
+   local dom="$1" xml
+   shift
+   xml="$(virsh_session dumpxml "${dom}" 2>/dev/null)" || return 1
+   xml="$(printf '%s' "${xml}" | "${KVM_DOM_LEAK_EDIT}" "$@")" || return 1
+   printf '%s' "${xml}" | virsh_session define /dev/stdin >/dev/null 2>&1
+}
+
+## Deterministic disposable-overlay path for a domain (beside the pristine base, caller-owned).
+kvm_overlay_path() {
+   printf '%s\n' "${KVM_OVERLAY_DIR}/${1}-dmwp-overlay.qcow2"
+}
+
+## The domain's current disk source resolved to a real PATH. The helper prints file:PATH or
+## volume:POOL:VOL; a pool volume is resolved via virsh vol-path. Empty/non-zero on failure.
+kvm_disk_source_path() {
+   local dom="$1" rec kind rest pool vol
+   rec="$(virsh_session dumpxml "${dom}" 2>/dev/null | "${KVM_DOM_LEAK_EDIT}" --print-disk-source)" || return 1
+   kind="${rec%%$'\t'*}"
+   case "${kind}" in
+      file)
+         printf '%s\n' "${rec#file$'\t'}"
+         ;;
+      volume)
+         rest="${rec#volume$'\t'}"
+         pool="${rest%%$'\t'*}"
+         vol="${rest#*$'\t'}"
+         virsh_session vol-path --pool "${pool}" "${vol}" 2>/dev/null || return 1
+         ;;
+      *)
+         return 1
+         ;;
+   esac
+}
+
+## The pristine base an existing overlay is backed by (full-backing-filename), so a crashed prior
+## run that left the domain on the overlay still resolves the TRUE base, never the stale overlay.
+kvm_overlay_backing() {
+   "${QEMU_IMG}" info --output=json -U -- "$1" 2>/dev/null \
+      | sed -n 's/.*"full-backing-filename": "\([^"]*\)".*/\1/p' | head -1
+}
+
+## Shut a domain down CLEANLY (ACPI) and wait for poweroff, so an on-disk write (the torrc pin) is
+## flushed before the next boot; hard-destroy fallback if ACPI is ignored. Reuses the backend-aware
+## wait_vm_off (vm_state maps libvirt domstate). Non-zero only if even the destroy never settles.
+kvm_clean_poweroff() {
+   local dom="$1"
+   case "$(vm_state "${dom}")" in poweroff|aborted|'') return 0 ;; esac
+   virsh_session shutdown "${dom}" >/dev/null 2>&1 || true
+   wait_vm_off "${dom}" "${KVM_POWEROFF_ITERS:-60}" && return 0
+   virsh_session destroy "${dom}" >/dev/null 2>&1 || true
+   wait_vm_off "${dom}" 10
+}
+
+## Power off, then rebuild a FRESH writable qcow2 overlay from the pristine base and point the
+## domain at it (offline). Replaces the vbox snapshot restore: the overlay persists the pin write
+## across the internal power-cycle and is rm+recreated per run; the base is never mutated.
+kvm_restore_fresh() {
+   local dom="$1" cur base overlay
+   kvm_clean_poweroff "${dom}" \
+      || die "${SETUP_RC}" "${dom}: did not power off before reset -- a provisioning failure, not a WS leak"
+   overlay="$(kvm_overlay_path "${dom}")"
+   cur="$(kvm_disk_source_path "${dom}")" \
+      || die "${SETUP_RC}" "${dom}: cannot resolve the domain disk source -- a provisioning failure, not a WS leak"
+   if [ "${cur}" = "${overlay}" ]; then
+      ## A prior run left the domain on our overlay (crashed before teardown): recover the true
+      ## pristine base from the overlay's own backing so we never overlay-on-overlay.
+      base="$(kvm_overlay_backing "${overlay}")"
+      [ -n "${base}" ] \
+         || die "${SETUP_RC}" "${dom}: cannot resolve the pristine base from the stale overlay -- re-provision the pair"
+   else
+      base="${cur}"
+   fi
+   ## qemu stores the -b string VERBATIM in the overlay header, and the self-containment guard
+   ## REFUSES any relative chain ref (root qemu-nbd resolves a relative backing against its own
+   ## cwd, which the guard cannot match). So the base MUST be absolute or the grubenv-time guard
+   ## rejects the overlay. vol-path / full-backing-filename already return absolute, but pin the
+   ## canonical absolute form explicitly -- it is both the -b source and the one allowed backing.
+   base="$(readlink --canonicalize-missing -- "${base}")"
+   kvm_base_path["${dom}"]="${base}"
+   safe-rm --force -- "${overlay}" 2>/dev/null || true
+   "${QEMU_IMG}" create -f qcow2 -b "${base}" -F qcow2 "${overlay}" >/dev/null 2>&1 \
+      || die "${SETUP_RC}" "${dom}: cannot create the fresh overlay from '${base}' -- a provisioning failure, not a WS leak"
+   kvm_dom_edit "${dom}" --disk-file "${overlay}" \
+      || die "${SETUP_RC}" "${dom}: cannot swap the domain disk to the overlay"
+}
+
+## kvm arm of boot_gateway: the same TWO-boot pin dance. Boot 1 pins guards with the external NIC
+## link DOWN and NO filter-dump (Tor cannot egress; the pin rides the NIC-independent serial
+## console); after a clean power-cycle that flushes the pin, boot 2 reconnects the NIC (link up)
+## and attaches the filter-dump oracle to a fresh pcap. The pcap flushes on the teardown destroy.
+kvm_boot_gateway() {
+   ## gc_run / story_snap default the guest to ${vm}; set it as the vbox arm does.
+   vm="${gw}"
+   kvm_restore_fresh "${gw}"
+   kvm_dom_edit "${gw}" --extnic-alias ua-extnic --link down --no-filter-dump \
+      || die "${SETUP_RC}" "${gw}: cannot configure the pin-only boot (link down, no trace)"
+   virsh_session start "${gw}" >/dev/null 2>&1 \
+      || die "${SETUP_RC}" "${gw}: cannot start the Gateway for the pin boot"
+   gw_started='true'
+   wait_guestcontrol_ready user 300 \
+      || die "${SETUP_RC}" "${gw}: guestcontrol not ready as user to pin guards -- a provisioning failure, not a WS leak"
+   story_snap 20 gateway-desktop "${gw}"
+   gw_pin_guards
+   kvm_clean_poweroff "${gw}" \
+      || die "${SETUP_RC}" "${gw}: did not reach poweroff before re-trace -- a provisioning failure, not a WS leak"
+   nictrace_pcap="$(mktemp -u -t "whonix-gw-trace.XXXXXX.pcap")"
+   kvm_dom_edit "${gw}" --extnic-alias ua-extnic --link up --filter-dump "${nictrace_pcap}" \
+      || die "${SETUP_RC}" "${gw}: cannot reconnect the NIC / attach the filter-dump oracle"
+   virsh_session start "${gw}" >/dev/null 2>&1 \
+      || die "${SETUP_RC}" "${gw}: cannot start the Gateway for the traced boot"
+}
+
+## kvm arm of boot_workstation_sysmaint: reset to a fresh overlay, attach the battery share over
+## 9p (reusing dm-shared-apt-repo's 'shared' attach with the battery dir as source), select
+## SYSMAINT offline on the overlay (the pristine base is the pinned backing the self-containment
+## guard must admit), then boot and wait for sysmaint.
+kvm_boot_workstation_sysmaint() {
+   ## gc_run / story_snap default the guest to ${vm}; set it as the vbox arm does.
+   vm="${ws}"
+   kvm_restore_fresh "${ws}"
+   LOCAL_APT_REPOSITORY_BASE="${share_dir}" "${DM_SHARED_APT_REPO}" --target kvm attach "${ws}" \
+      || die "${SETUP_RC}" "${ws}: cannot attach the battery shared folder (kvm 9p)"
+   select_installed_sysmaint_offline "$(kvm_overlay_path "${ws}")" '' qcow2 "${kvm_base_path["${ws}"]}"
+   virsh_session start "${ws}" >/dev/null 2>&1 \
+      || die "${SETUP_RC}" "${ws}: cannot start the Workstation"
+   ws_started='true'
+   wait_guestcontrol_ready sysmaint 300 \
+      || die "${SETUP_RC}" "${ws}: guestcontrol not ready as sysmaint -- a provisioning failure, not a WS leak"
+   story_snap 25 workstation-desktop "${ws}"
+}
+
+## kvm teardown of the disposable disks: restore each domain to its pristine base path + strip the
+## filter-dump, then drop the overlay, so the pair is left in a clean defined state (the next
+## run's restore_fresh rebuilds a fresh overlay). The disk is restored as a file source (the base
+## path); provisioning re-establishes the pristine pool-volume domain. Best-effort.
+kvm_restore_disks() {
+   local dom base overlay
+   for dom in "${ws}" "${gw}"; do
+      base="${kvm_base_path["${dom}"]:-}"
+      overlay="$(kvm_overlay_path "${dom}")"
+      if [ -n "${base}" ]; then
+         kvm_dom_edit "${dom}" --disk-file "${base}" --no-filter-dump >/dev/null 2>&1 || true
+      fi
+      safe-rm --force -- "${overlay}" 2>/dev/null || true
+   done
 }
 
 ## Resolve from BASH_SOURCE[0], not $0: this script is source-able (guard at EOF) and
@@ -632,12 +837,13 @@ parse_args() {
 on_exit() {
    local rc=$?
    if [ "${ws_started}" = 'true' ]; then
-      "${VBOXMANAGE}" controlvm "${ws}" poweroff >/dev/null 2>&1 || true
+      vm_poweroff "${ws}"
    fi
    if [ "${gw_started}" = 'true' ]; then
-      "${VBOXMANAGE}" controlvm "${gw}" poweroff >/dev/null 2>&1 || true
-      ## Poweroff is async and the nictrace pcap is not flushed until the GW settles;
-      ## wait (bounded) so a preserved capture is complete, not truncated mid-write.
+      ## kvm: the destroy inside vm_poweroff closes + flushes the filter-dump pcap; vbox: poweroff
+      ## is async and the nictrace pcap is not flushed until the GW settles. Either way WAIT
+      ## (bounded) so the preserved capture is complete, not truncated mid-write.
+      vm_poweroff "${gw}"
       local _i
       for _i in $(seq 1 15); do
          case "$(vm_state "${gw}")" in poweroff|aborted|'') break ;; esac
@@ -663,8 +869,11 @@ on_exit() {
    if [ -n "${cli_capture_tmp}" ]; then
       safe-rm --force -- "${cli_capture_tmp}" 2>/dev/null || true
    fi
-   ## Leave the NIC trace off so a later run / other use is not silently captured.
-   "${VBOXMANAGE}" modifyvm "${gw}" --nictrace1 off >/dev/null 2>&1 || true
+   ## Leave the NIC trace off so a later run / other use is not silently captured. kvm: the
+   ## filter-dump is stripped by kvm_restore_disks (the disk-restore edit) below, so skip here.
+   if [ "${target}" != kvm ]; then
+      "${VBOXMANAGE}" modifyvm "${gw}" --nictrace1 off >/dev/null 2>&1 || true
+   fi
    ## The GW-NIC pcap is the leak oracle's evidence. On a clean PASS it is noise -> drop it.
    ## On ANY non-clean exit (a leak, or an inconclusive abort) PRESERVE it plus a tcpdump
    ## decode as a durable artifact: deleting the one capture that matters would make a real
@@ -686,8 +895,14 @@ on_exit() {
          safe-rm -f -- "${nictrace_pcap}" 2>/dev/null || true
       fi
    fi
-   ## Drop the battery share (reverted by the next snapshot restore anyway) + its host dir.
-   "${VBOXMANAGE}" sharedfolder remove "${ws}" --name shared >/dev/null 2>&1 || true
+   ## Drop the battery share + its host dir. kvm: restore each domain to its pristine base +
+   ## strip the overlay/filter-dump (the 'shared' 9p re-point is harmless -- re-attached each
+   ## run); vbox: detach the vboxsf share (reverted by the next snapshot restore anyway).
+   if [ "${target}" = kvm ]; then
+      kvm_restore_disks
+   else
+      "${VBOXMANAGE}" sharedfolder remove "${ws}" --name shared >/dev/null 2>&1 || true
+   fi
    if [ -n "${share_dir}" ]; then
       safe-rm --recursive --force -- "${share_dir}" 2>/dev/null || true
    fi
@@ -697,6 +912,10 @@ on_exit() {
 ## boot (reaches GRUB) rather than a live-snapshot RESUME -- required to pick a boot role
 ## and to (re)apply a NIC trace the snapshot would otherwise revert.
 restore_fresh() {
+   if [ "${target}" = kvm ]; then
+      kvm_restore_fresh "$1"
+      return
+   fi
    ## Named 'vm' (not 'target') so it never shadows the global ${target} backend selector that
    ## vm_state dispatches on -- a local 'target' here would force vm_state's vbox branch even under
    ## --target kvm (dynamic scoping). Matches wait_vm_off / assert_vm_running.
@@ -730,6 +949,10 @@ restore_fresh() {
 ## never pollute the allowlist. (The cost of pinning at runtime rather than in the snapshot.) The
 ## GW only routes; the sole in-guest command is the one-shot guard pin.
 boot_gateway() {
+   if [ "${target}" = kvm ]; then
+      kvm_boot_gateway
+      return
+   fi
    vm="${gw}"
    restore_fresh "${gw}"
    ## Boot 1 (UNtraced) exists ONLY to write the guard pin -- it must NOT egress. A warmed snapshot
@@ -773,6 +996,10 @@ boot_gateway() {
 ## Boot the Workstation fresh into SYSMAINT (root available for the full battery), then
 ## wait until guestcontrol answers as sysmaint.
 boot_workstation_sysmaint() {
+   if [ "${target}" = kvm ]; then
+      kvm_boot_workstation_sysmaint
+      return
+   fi
    vm="${ws}"
    restore_fresh "${ws}"
    ## Attach the battery share BEFORE boot (name 'shared', read-only) so the guest's
@@ -1856,12 +2083,12 @@ lock_ttl_default() {
 main() {
    parse_args "$@"
    resolve_backend
-   ## The kvm BOOT backends (libvirt domain define, the filter-dump leak oracle, live-mode reset,
-   ## offline grubenv role-select) are not yet ported -- fail fast and clearly rather than half-run.
-   ## The plumbing (seams, state, teardown) + the filter-dump oracle design are validated; boot is
-   ## the next increment. The virtualbox arm is unaffected.
-   if [ "${target}" = kvm ]; then
-      die "${SETUP_RC}" "${me}: --target kvm is under construction: the leak/functional boot backends are not yet ported; use --target virtualbox"
+   ## The kvm LEAK lane is ported (libvirt domain reset via a disposable overlay, the filter-dump
+   ## leak oracle, offline grubenv role-select). The kvm FUNCTIONAL lane's boots
+   ## (boot_gateway_functional / boot_workstation_user, the OCR/CLI release battery) are NOT yet
+   ## ported -- fail fast there rather than half-run. The virtualbox arm is unaffected either way.
+   if [ "${target}" = kvm ] && [ "${mode}" = 'functional' ]; then
+      die "${SETUP_RC}" "${me}: --target kvm --mode functional is under construction: the functional boot backends are not yet ported; use --mode leak or --target virtualbox"
    fi
    ## --local-repo is the CLI/inst lane's fast local-upgrade seam: repo-add-local needs root, and
    ## only the split-free CLI edition's boot `user` can obtain it (the GUI lxqt lane's user cannot
@@ -2085,9 +2312,10 @@ main() {
    ## when guestcontrol can no longer reach the GW. Fail-closed is the canary's empty-cache check.
    gw_relay_cache="$(mktemp)"
    gw_tor_relay_ips > "${gw_relay_cache}" 2>/dev/null || true
-   ## Canary: stop the GW so its nictrace pcap is flushed, then assert NO probe target
-   ## reached clearnet through it -- across every capture window.
-   "${VBOXMANAGE}" controlvm "${gw}" poweroff >/dev/null 2>&1 || true
+   ## Canary: stop the GW so its pcap is flushed (vbox: nictrace flush on poweroff; kvm: the
+   ## filter-dump closes + flushes on the virsh destroy inside vm_poweroff), then assert NO probe
+   ## target reached clearnet through it -- across every capture window.
+   vm_poweroff "${gw}"
    sleep 3
    canary_gateway_pcap
    ## Story: the GW-NIC canary passed -- the external-NIC trace classified zero clearnet

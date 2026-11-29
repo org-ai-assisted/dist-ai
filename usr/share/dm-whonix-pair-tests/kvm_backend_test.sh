@@ -1,0 +1,231 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## Pins dm-whonix-pair's KVM leak-lane backend CONSTRUCTION (no VM, no root, no network): source
+## the REAL script define-only, stub virsh / qemu-img / dm-shared-apt-repo / the guest-exec seam /
+## select_installed_sysmaint_offline, and drive each kvm arm asserting the delegated commands and
+## the libvirt-domain XML it defines. The REAL kvm-dom-leak-edit.py transform runs (not stubbed),
+## so the asserted define XML is the actual transform output. The live boot/capture is Phase 4.
+##
+## Covered:
+##   - vm_poweroff kvm -> virsh destroy (not VBoxManage).
+##   - restore_fresh kvm -> qemu-img create -b <base> overlay, then a define swapping the disk to
+##     the overlay (file source); no VBoxManage. The pristine base is captured.
+##   - boot_gateway kvm -> the two-boot pin dance: boot 1 defines link=down + NO filter-dump, boot
+##     2 defines link=up + the filter-dump qemu:commandline (netdev hostua-extnic, alias ua-extnic,
+##     the pcap path); virsh start twice; the guard pin rides the exec seam.
+##   - boot_workstation_sysmaint kvm -> dm-shared-apt-repo --target kvm attach with the battery dir
+##     as the share source, and select_installed_sysmaint_offline(overlay, '', qcow2, base).
+##   - on_exit kvm -> virsh destroy (not sharedfolder remove); disks restored to the base.
+##   - story_pair_defined kvm -> virsh facts, not VBoxManage.
+
+## style-ok: R-003 -- 3-space indent to match the existing dm-whonix-pair-tests siblings.
+
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+here="$(cd -- "$(dirname -- "$(readlink --canonicalize -- "$0")")" && pwd)"
+tool="${here}/../../bin/dm-whonix-pair"
+[ -x "${tool}" ] || { printf '%s\n' "FAIL: dm-whonix-pair not found at ${tool}" >&2; exit 1; }
+
+work="$(mktemp -d -t dmwp-kvm.XXXXXX)"
+# shellcheck disable=SC2317  ## runs via the EXIT trap
+cleanup() { safe-rm --recursive --force -- "${work}"; }
+trap cleanup EXIT
+
+## Stub bin dir on PATH: virsh, qemu-img, dm-shared-apt-repo, the guest-exec seam.
+stub="${work}/bin"
+mkdir -p -- "${stub}"
+virsh_log="${work}/virsh.log"
+defines="${work}/defines.xml"
+qemu_log="${work}/qemu-img.log"
+share_log="${work}/share.log"
+true > "${virsh_log}"; true > "${defines}"; true > "${qemu_log}"; true > "${share_log}"
+
+## virsh stub: records the subcommand, emits realistic output per verb, and SAVES every `define`
+## stdin (the transformed domain XML) so the construction is assertable.
+cat > "${stub}/virsh" <<STUB
+#!/bin/bash
+## Drop the leading --connect <uri> that virsh_session always passes.
+[ "\$1" = '--connect' ] && shift 2
+printf '%s\n' "\$*" >> "${virsh_log}"
+sub="\$1"; shift
+case "\${sub}" in
+   domstate) printf '%s\n' 'shut off' ;;
+   dumpxml)
+      ## A realistic domain: a pool-volume disk + the external type=user/passt NIC + the internal
+      ## type=udp NIC. The volume name follows the domain so vol-path echoes a per-domain base.
+      dom="\$1"
+      case "\${dom}" in *Workstation*) vol='Whonix-Workstation.qcow2' ;; *) vol='Whonix-Gateway.qcow2' ;; esac
+      cat <<XML
+<domain type='kvm'>
+  <name>\${dom}</name>
+  <devices>
+    <disk type='volume' device='disk'>
+      <driver name='qemu' type='qcow2'/>
+      <source pool='default' volume='\${vol}'/>
+      <target dev='vda' bus='virtio'/>
+    </disk>
+    <interface type='user'>
+      <backend type='passt'/>
+      <model type='virtio'/>
+    </interface>
+    <interface type='udp'>
+      <source address='127.0.0.1' port='5577'><local address='127.0.0.1' port='6688'/></source>
+      <model type='virtio'/>
+    </interface>
+  </devices>
+</domain>
+XML
+      ;;
+   vol-path) printf '%s\n' "/pool/\$3" ;;   ## args: --pool <pool> <vol>
+   define)   cat -- /dev/stdin >> "${defines}"; printf '\n--DEFINE--\n' >> "${defines}" ;;
+   start|destroy|shutdown) : ;;
+   dominfo)  printf '%s\n' 'State:          shut off' 'CPU(s):         2' ;;
+   domblklist) printf '%s\n' ' Target   Source' '--------------' ' vda      /pool/base.qcow2' ;;
+   *) : ;;
+esac
+exit 0
+STUB
+chmod +x "${stub}/virsh"
+
+## qemu-img stub: record create; emit a backing for `info` (the crash-recovery path).
+cat > "${stub}/qemu-img" <<STUB
+#!/bin/bash
+printf '%s\n' "\$*" >> "${qemu_log}"
+if [ "\$1" = 'info' ]; then printf '%s\n' '{ "full-backing-filename": "/pool/base.qcow2" }'; fi
+exit 0
+STUB
+chmod +x "${stub}/qemu-img"
+
+## dm-shared-apt-repo stub: record argv + the LOCAL_APT_REPOSITORY_BASE env the attach is steered by.
+cat > "${stub}/dm-shared-apt-repo" <<STUB
+#!/bin/bash
+printf 'argv=%s base=%s\n' "\$*" "\${LOCAL_APT_REPOSITORY_BASE:-<unset>}" >> "${share_log}"
+exit 0
+STUB
+chmod +x "${stub}/dm-shared-apt-repo"
+
+## Guest-exec seam stub (bound to kvm-exec-local by resolve_backend): always succeeds, so
+## wait_guestcontrol_ready + gw_pin_guards complete without a VM.
+cat > "${stub}/kvm-exec-local" <<'STUB'
+#!/bin/bash
+exit 0
+STUB
+chmod +x "${stub}/kvm-exec-local"
+
+export PATH="${stub}:${PATH}"
+
+## Source the real script define-only (EOF guard). Set the backend + seams BEFORE calling the arms.
+# shellcheck source=../../bin/dm-whonix-pair
+source "${tool}"
+
+target='kvm'
+VIRSH='virsh'
+QEMU_IMG='qemu-img'
+DM_SHARED_APT_REPO='dm-shared-apt-repo'
+## Deterministic, writable overlay dir (qemu-img is stubbed, so nothing is actually created).
+KVM_OVERLAY_DIR="${work}/images"
+mkdir -p -- "${KVM_OVERLAY_DIR}"
+share_dir="${work}/battery-share"
+mkdir -p -- "${share_dir}"
+resolve_backend
+
+pass=0
+fail=0
+assert() {
+   local label="$1"
+   shift
+   if "$@"; then
+      pass=$(( pass + 1 ))
+      printf '%s\n' "PASS: ${label}"
+   else
+      fail=$(( fail + 1 ))
+      printf '%s\n' "FAIL: ${label}"
+   fi
+}
+contains() { grep --quiet --fixed-strings -- "$2" "$1"; }
+absent()   { ! grep --quiet --fixed-strings -- "$2" "$1"; }
+
+gw_overlay="$(kvm_overlay_path "${gw}")"
+ws_overlay="$(kvm_overlay_path "${ws}")"
+
+## 1. vm_poweroff kvm -> virsh destroy, never VBoxManage.
+true > "${virsh_log}"
+vm_poweroff "${gw}"
+assert "vm_poweroff kvm issues virsh destroy" contains "${virsh_log}" "destroy ${gw}"
+
+## 2. restore_fresh kvm: qemu-img create overlay backed by the resolved pristine base, then a
+## define swapping the disk to the overlay; the base is captured; no VBoxManage anywhere.
+true > "${qemu_log}"; true > "${defines}"
+restore_fresh "${gw}"
+assert "restore_fresh creates the overlay backed by the pristine base" \
+   contains "${qemu_log}" "create -f qcow2 -b /pool/Whonix-Gateway.qcow2 -F qcow2 ${gw_overlay}"
+assert "restore_fresh captured the pristine base" test "${kvm_base_path["${gw}"]}" = '/pool/Whonix-Gateway.qcow2'
+assert "restore_fresh defines the disk swapped to the overlay (file source)" \
+   contains "${defines}" "<source file=\"${gw_overlay}\""
+
+## 3. boot_gateway kvm: boot 1 = link down + NO filter-dump; boot 2 = link up + the filter-dump
+## oracle; two virsh starts; the pin rides the exec seam (no die).
+true > "${virsh_log}"; true > "${defines}"; true > "${qemu_log}"
+nictrace_pcap=''
+boot_gateway
+assert "boot_gateway marks the Gateway started" test "${gw_started}" = 'true'
+assert "boot_gateway boot 1 defines the external NIC link DOWN" contains "${defines}" '<link state="down"'
+assert "boot_gateway boot 2 defines the external NIC link UP" contains "${defines}" '<link state="up"'
+assert "boot_gateway adds the external-NIC alias ua-extnic" contains "${defines}" '<alias name="ua-extnic"'
+assert "boot_gateway boot 2 attaches the filter-dump on netdev hostua-extnic" \
+   contains "${defines}" 'filter-dump,id=f0,netdev=hostua-extnic,file='
+assert "boot_gateway baked the live pcap path into the filter-dump" \
+   contains "${defines}" "file=${nictrace_pcap}"
+assert "boot_gateway starts the Gateway twice (pin boot + traced boot)" \
+   test "$(grep -c "start ${gw}" "${virsh_log}")" -eq 2
+
+## 4. boot_workstation_sysmaint kvm: share attach is delegated with the battery dir as source, and
+## the SYSMAINT grubenv select is called with the overlay + qcow2 + the pinned base.
+sso_log="${work}/sso.log"; true > "${sso_log}"
+## Override the sourced grub-select so no privleap/VM is touched; record its args.
+# shellcheck disable=SC2317  ## called by boot_workstation_sysmaint
+select_installed_sysmaint_offline() { printf '%s\n' "$*" > "${sso_log}"; }
+true > "${share_log}"; true > "${virsh_log}"
+boot_workstation_sysmaint
+assert "boot_workstation_sysmaint delegates the kvm share attach" \
+   contains "${share_log}" '--target kvm attach'
+assert "share attach is steered at the battery dir (LOCAL_APT_REPOSITORY_BASE=share_dir)" \
+   contains "${share_log}" "base=${share_dir}"
+assert "boot_workstation_sysmaint selects SYSMAINT offline on the overlay + pinned base" \
+   test "$(cat -- "${sso_log}")" = "${ws_overlay}  qcow2 /pool/Whonix-Workstation.qcow2"
+assert "boot_workstation_sysmaint marks the Workstation started" test "${ws_started}" = 'true'
+
+## 5. story_pair_defined kvm: virsh facts, never VBoxManage. (story_card is a no-op without
+## shot_dir, so drive a shot_dir to exercise the body, then assert the virsh calls.)
+true > "${virsh_log}"
+shot_dir="${work}/story"
+mkdir -p -- "${shot_dir}"
+story_pair_defined
+shot_dir=''
+assert "story_pair_defined queries virsh dominfo (not VBoxManage)" contains "${virsh_log}" "dominfo ${gw}"
+
+## 6. on_exit kvm: destroy (not sharedfolder remove) + restore each disk to its base. Drive it as
+## a function (not the trap) with the started flags set; it must not call VBoxManage.
+true > "${virsh_log}"; true > "${defines}"
+( on_exit ) >/dev/null 2>&1 || true
+assert "on_exit kvm destroys the Workstation" contains "${virsh_log}" "destroy ${ws}"
+assert "on_exit kvm restores a disk back to the pristine base" contains "${defines}" '<source file="/pool/'
+
+## 7. Belt-and-braces: NOTHING in the kvm path shelled VBoxManage (every stub run is virsh/qemu).
+no_vboxmanage() { ! grep --recursive --quiet --ignore-case -- VBoxManage "$@"; }
+assert "no VBoxManage in any defined/virsh/qemu record" \
+   no_vboxmanage "${virsh_log}" "${defines}" "${qemu_log}"
+
+printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
+[ "${fail}" -eq 0 ] || exit 1

@@ -91,6 +91,16 @@ resolve_backend
 assert "kvm resolve respects a GUESTCTL env override" test "${GUESTCTL}" = 'my-ctl-stub'
 assert "kvm resolve respects a VBOX_EXEC_LOCAL env override" test "${VBOX_EXEC_LOCAL}" = 'my-exec-stub'
 
+## env-default target typo: DM_WHONIX_PAIR_TARGET bypasses parse_args, so resolve_backend -- the
+## one gate main() runs before any VM work -- must fail-closed on an unknown EFFECTIVE target
+## rather than silently take the destructive virtualbox path. Fleet-wide parity. Canary-RED on
+## code where resolve_backend did not validate (it returned 0 and fell through to virtualbox).
+target='bogus'
+rb_rc=0
+( resolve_backend ) >/dev/null 2>&1 || rb_rc=$?
+assert "resolve_backend rejects an unknown effective target (SETUP_RC)" test "${rb_rc}" -eq 2
+target='virtualbox'
+
 ## vm_state's kvm arm maps libvirt domstate onto the vbox vocabulary via a virsh stub.
 stub_dir="$(mktemp -d -t dmwp-target.XXXXXX)"
 # shellcheck disable=SC2317  ## runs via the EXIT trap
@@ -120,14 +130,32 @@ vs_out="$(VIRSH='echo' LIBVIRT_URI='qemu:///session' virsh_session domstate dom0
 assert "virsh_session uses --connect qemu:///session" \
    grep --quiet --fixed-strings -- '--connect qemu:///session domstate dom0' <<< "${vs_out}"
 
-## the kvm BOOT path is honestly gated WIP: `--target kvm` dies SETUP_RC before any VM work
-## (the gate precedes the dm-vm-lock re-exec), with a clear "under construction" message.
+## Gate narrowing: the kvm LEAK lane is ported (it passes the gate and reaches the dm-vm-lock
+## re-exec); the kvm FUNCTIONAL lane is still honestly WIP-gated.
+## functional+kvm: dies SETUP_RC "under construction" before any VM work.
 gate_out=''
 gate_rc=0
-gate_out="$( "${tool}" --target kvm 2>&1 )" || gate_rc=$?
-assert "--target kvm dies SETUP_RC (WIP boot gate)" test "${gate_rc}" -eq 2
-assert "--target kvm reports 'under construction'" \
+gate_out="$( "${tool}" --target kvm --mode functional 2>&1 )" || gate_rc=$?
+assert "--target kvm --mode functional dies SETUP_RC (WIP boot gate)" test "${gate_rc}" -eq 2
+assert "--target kvm --mode functional reports 'under construction'" \
    grep --quiet --fixed-strings -- 'under construction' <<< "${gate_out}"
+
+## leak+kvm: NO under-construction gate -- it proceeds to the dm-vm-lock re-exec. A dm-vm-lock
+## stub on PATH intercepts the exec and proves the gate was passed, with no real VM work.
+not_grep() { ! grep --quiet --fixed-strings -- "$1" <<< "$2"; }
+lock_stub_dir="$(mktemp -d -t dmwp-lock.XXXXXX)"
+cat > "${lock_stub_dir}/dm-vm-lock" <<'LOCK'
+#!/bin/bash
+printf '%s\n' 'LOCK-REEXEC-REACHED'
+LOCK
+chmod +x "${lock_stub_dir}/dm-vm-lock"
+leak_out=''
+leak_out="$( PATH="${lock_stub_dir}:${PATH}" "${tool}" --target kvm 2>&1 )" || true
+safe-rm --recursive --force -- "${lock_stub_dir}"
+assert "--target kvm (leak) passes the WIP gate (reaches the vm-lock re-exec)" \
+   grep --quiet --fixed-strings -- 'LOCK-REEXEC-REACHED' <<< "${leak_out}"
+assert "--target kvm (leak) does NOT report 'under construction'" \
+   not_grep 'under construction' "${leak_out}"
 
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ] || exit 1

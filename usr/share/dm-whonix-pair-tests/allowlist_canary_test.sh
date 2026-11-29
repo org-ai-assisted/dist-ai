@@ -289,10 +289,12 @@ check 'canary_gateway_pcap does NOT read the consensus live (uses the pre-powero
 rc=0; has 'gw_relay_cache' "${canary_body}" || rc=1
 check 'canary_gateway_pcap classifies against gw_relay_cache' "${rc}"
 ## $-free grep patterns (SC2016): match the population's `gw_tor_relay_ips >` redirect, the
-## canary call line, and the last `poweroff >/dev/null` before it.
+## canary call line, and the last GW stop before it. The pre-canary stop is the backend-agnostic
+## `vm_poweroff "..."` call (vbox: controlvm poweroff; kvm: virsh destroy -- both flush the pcap);
+## main's only such call is the GW one, so the last call-site before the canary is it.
 ln_cache="$(grep -n 'gw_tor_relay_ips >' "${tool}" | head -1 | cut -d: -f1)"
 ln_canarycall="$(grep -n 'canary_gateway_pcap$' "${tool}" | tail -1 | cut -d: -f1)"
-ln_poweroff="$(grep -n 'poweroff >/dev/null' "${tool}" | awk -F: -v c="${ln_canarycall:-0}" '$1<c{last=$1} END{print last}')"
+ln_poweroff="$(grep -nF 'vm_poweroff "' "${tool}" | awk -F: -v c="${ln_canarycall:-0}" '$1<c{last=$1} END{print last}')"
 rc=0; { [ -n "${ln_cache}" ] && [ -n "${ln_poweroff}" ] && [ -n "${ln_canarycall}" ] && [ "${ln_cache}" -lt "${ln_poweroff}" ] && [ "${ln_poweroff}" -lt "${ln_canarycall}" ]; } || rc=1
 check 'main populates gw_relay_cache BEFORE the GW poweroff that precedes the canary' "${rc}"
 
