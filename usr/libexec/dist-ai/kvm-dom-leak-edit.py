@@ -96,6 +96,14 @@ def _qemu_object_is_ours(value):
     ## so the type is the first property and 'id=f0' is a whole property. A substring test would
     ## wrongly match an unrelated 'id=f01'/'id=f00' object, or any arg whose text merely contains
     ## 'filter-dump' and 'id=f0' (e.g. a memory-backend mem-path), and skip or delete the wrong one.
+    ##
+    ## SCOPE: this matches the ONE form WE emit (set_filter_dump below: `filter-dump,id=f0,...`) in
+    ## OUR OWN domain XML (virsh dumpxml of domains dm-whonix-pair defines; the base Whonix domain
+    ## carries NO <qemu:commandline>). It is deliberately NOT a general QEMU -object parser: the
+    ## alternate spellings a hand-crafted domain could use -- the `qom-type=filter-dump` property
+    ## form, the JSON `{...}` form, or a duplicate `id=` where QEMU honors the FIRST -- are never
+    ## produced here and cannot occur without someone editing their own domain to look like ours.
+    ## Matching them would reinvent QEMU's option parser for inputs that never arise.
     opts = [p.replace("\x00", ",") for p in value.replace(",,", "\x00").split(",")]
     return bool(opts) and opts[0] == "filter-dump" and ("id=%s" % FILTER_DUMP_ID) in opts[1:]
 
@@ -195,7 +203,7 @@ def main():
     try:
         ## nosec B314 -- parses our OWN `virsh dumpxml` output (libvirt domains we define), not
         ## untrusted input; defusedxml is not warranted here (same disposition as check_seo_test.py).
-        tree = ET.parse(sys.stdin)  # nosec B314
+        tree = ET.parse(sys.stdin)  # nosec
     except ET.ParseError as exc:
         raise SystemExit("kvm-dom-leak-edit: unparsable domain XML: %s" % exc)
     root = tree.getroot()
