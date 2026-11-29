@@ -12,8 +12,10 @@
 ## domain fails to start ("cannot limit core file size ... Operation not permitted").
 ## user-setup pins it by writing ~/.config/libvirt/qemu.conf (max_core = 0,
 ## dump_guest_core = 0) BEFORE its first virsh call, so the session daemon reads it
-## on socket-activation -- no restart. This asserts those keys are written AND that
-## a pre-existing operator-authored directive is MERGED (preserved), not clobbered.
+## on socket-activation -- no restart. libvirt's virConf is first-occurrence-wins, so
+## the keys are PREPENDED. This asserts they land as the first two lines (hence
+## authoritative over an earlier ';'-separated duplicate) and that operator content
+## is preserved verbatim, not clobbered or line-rewritten.
 ##
 ## virsh/virt-xml are stubbed; nothing touches a real VM or libvirt stack, and it
 ## runs as any user on any host.
@@ -67,11 +69,13 @@ sandbox_home="${work_dir}/home"
 shared_dir="${work_dir}/shared"
 mkdir --parents -- "${stubs}" "${sandbox_home}" "${shared_dir}"
 
-## Pre-seed an operator-authored qemu.conf directive: the write must MERGE the two
-## keys in, not overwrite the whole file.
+## Pre-seed an operator-authored qemu.conf, including a ';'-separated statement that
+## carries an EARLIER max_core -- which libvirt's first-wins parser would honor over
+## a later duplicate. The write must make max_core=0 authoritative (prepend) without
+## overwriting or line-rewriting the operator's content.
 seeded_libvirt_dir="${sandbox_home}/.config/libvirt"
 mkdir --parents -- "${seeded_libvirt_dir}"
-printf '%s\n' 'security_driver = "none"' > "${seeded_libvirt_dir}/qemu.conf"
+printf '%s\n' 'user = "qemu"; max_core = "unlimited"' 'security_driver = "none"' > "${seeded_libvirt_dir}/qemu.conf"
 
 ## Minimal virsh stub: 'capabilities' reports KVM (so no kvm->qemu rewrite runs),
 ## 'dominfo' reports the domain present (so define is skipped), 'dumpxml' reports the
@@ -126,16 +130,23 @@ if [ ! -f "${qemu_conf}" ]; then
    printf '%s\n' "FAIL: ${qemu_conf} was not written; the session core-limit workaround is absent." >&2
    failures=$(( failures + 1 ))
 else
-   if ! grep --line-regexp --fixed-strings "max_core = 0" -- "${qemu_conf}" >/dev/null 2>&1; then
-      printf '%s\n' "FAIL: qemu.conf lacks 'max_core = 0'." >&2
+   ## First-wins: our keys must be the FIRST two lines to override the earlier
+   ## ';'-separated max_core the seed placed above them.
+   if [ "$(sed -n '1p' -- "${qemu_conf}")" != "max_core = 0" ]; then
+      printf '%s\n' "FAIL: line 1 is not 'max_core = 0'; not authoritative under libvirt's first-wins parser." >&2
       failures=$(( failures + 1 ))
    fi
-   if ! grep --line-regexp --fixed-strings "dump_guest_core = 0" -- "${qemu_conf}" >/dev/null 2>&1; then
-      printf '%s\n' "FAIL: qemu.conf lacks 'dump_guest_core = 0'." >&2
+   if [ "$(sed -n '2p' -- "${qemu_conf}")" != "dump_guest_core = 0" ]; then
+      printf '%s\n' "FAIL: line 2 is not 'dump_guest_core = 0'." >&2
+      failures=$(( failures + 1 ))
+   fi
+   ## Operator content preserved verbatim -- no clobber, no line-rewrite/deletion.
+   if ! grep --line-regexp --fixed-strings 'user = "qemu"; max_core = "unlimited"' -- "${qemu_conf}" >/dev/null 2>&1; then
+      printf '%s\n' "FAIL: the operator's ';'-separated line was dropped or rewritten." >&2
       failures=$(( failures + 1 ))
    fi
    if ! grep --line-regexp --fixed-strings 'security_driver = "none"' -- "${qemu_conf}" >/dev/null 2>&1; then
-      printf '%s\n' "FAIL: pre-existing qemu.conf directive was clobbered; the write did not merge." >&2
+      printf '%s\n' "FAIL: pre-existing qemu.conf directive was clobbered." >&2
       failures=$(( failures + 1 ))
    fi
 fi
