@@ -12,10 +12,38 @@ PIL only, no numpy (same leaf-module contract as imaging.py)."""
 
 import hashlib
 import os
+import stat
 
 from PIL import Image
 
 IMAGE_EXTS = (".png", ".webp")
+
+
+def open_image(path):
+    """Open PATH as a PIL image, TOCTOU-safe against a non-regular file.
+
+    The screenshot gates read an ACCOUNT-OWNED shot dir as root, so an account can plant a
+    FIFO / device / socket named NN-*.png. A plain Image.open(path) on a FIFO blocks the root
+    reader forever (no writer ever opens the other end) -- a local DoS that stalls the
+    orchestrator holding its locks. Open with O_NONBLOCK so a FIFO returns a fd at once instead
+    of blocking, fstat the OPENED fd -- not a pre-open stat that races an account swapping the
+    entry -- and reject anything but a regular file, then hand the fd to PIL. A symlink to a
+    real file still passes (fstat follows to a regular inode); a symlink to a FIFO/device does
+    not. Closing the returned image closes the fd."""
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        mode = os.fstat(fd).st_mode
+        if not stat.S_ISREG(mode):
+            raise OSError("not a regular file (st_mode %#o)" % mode)
+        handle = os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+    try:
+        return Image.open(handle)
+    except BaseException:
+        handle.close()
+        raise
 
 
 def iter_images(paths):
@@ -56,7 +84,7 @@ def content_hash(path):
     distinct frames). Robust to container/metadata differences (a PNG and a lossless WEBP of
     the same frame hash equal). The size is bound into the digest, so two differently-sized
     frames can never collide even if one pixel stream is a shifted view of the other."""
-    with Image.open(path) as image:
+    with open_image(path) as image:
         rgba = image.convert("RGBA")
         digest = hashlib.sha256()
         digest.update(("%dx%d\n" % rgba.size).encode())

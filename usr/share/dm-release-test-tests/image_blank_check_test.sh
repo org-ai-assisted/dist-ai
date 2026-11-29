@@ -152,6 +152,29 @@ expect_rc "--allow - exempts nothing (not fail-open)"    1 --allow - "${workdir}
 "${magick_bin}" -size 64x48 xc:black "${workdir}/sfx/shot-..png"
 expect_rc "--allow . does not match a '-.'-stem frame"   1 --allow . "${workdir}/sfx/shot-..png"
 
+## LOCAL-DoS REGRESSION (open_image): the milestone shot dir is ACCOUNT-OWNED, so an account can
+## plant a FIFO named NN-*.png. A plain Image.open on a FIFO blocks the (root) reader forever;
+## open_image's O_RDONLY|O_NONBLOCK + fstat(S_ISREG) rejects a non-regular file at once. timeout
+## catches a hang (exit 124 == the bug on the pre-fix tool); a prompt non-zero == the FIFO flagged
+## unreadable (the fix). A real content-rich PNG beside it must still decode through the safe open.
+fifo_dir="$(mktemp --directory --tmpdir image-blank-check-fifo.XXXXXX)"
+mkfifo -- "${fifo_dir}/20-gateway-booted.png"
+"${magick_bin}" -size 80x60 plasma: "${fifo_dir}/30-real.png"
+fifo_rc=0
+timeout --kill-after=10 10 "${checker}" "${fifo_dir}" >/dev/null 2>&1 || fifo_rc=$?
+if [ "${fifo_rc}" -eq 124 ]; then
+   printf '%s\n' "FAIL: image-blank-check HANGS on a FIFO frame (local DoS)" >&2
+   fail=$((fail + 1))
+elif [ "${fifo_rc}" -ne 0 ]; then
+   printf '%s\n' "PASS: image-blank-check rejects a FIFO frame fast (no hang)"
+   pass=$((pass + 1))
+else
+   printf '%s\n' "FAIL: image-blank-check did NOT flag a FIFO frame (rc 0)" >&2
+   fail=$((fail + 1))
+fi
+expect_rc "a real PNG still decodes through the safe open" 0 "${fifo_dir}/30-real.png"
+safe-rm --recursive --force -- "${fifo_dir}"
+
 ## CANARY: a detector that flagged EVERYTHING would fail the two NOT-flagged cases above;
 ## one that flagged NOTHING would fail the three flagged cases. Both are asserted, so the
 ## suite is non-vacuous.

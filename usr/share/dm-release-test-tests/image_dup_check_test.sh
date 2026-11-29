@@ -146,6 +146,27 @@ expect_rc "--no-cluster with --allow is usage err"                2 --no-cluster
 expect_rc "require-distinct + cluster: cluster still fails"       1 --require-distinct u t1 "${workdir}/triple"
 expect_rc "require-distinct + cluster: all-distinct passes"       0 --require-distinct d1 d2 "${workdir}/distinct"
 
+## LOCAL-DoS REGRESSION (shared open_image): a FIFO named NN-*.png planted in an account-owned
+## shot dir must not hang content_hash's reader. open_image's O_RDONLY|O_NONBLOCK + fstat(S_ISREG)
+## rejects it at once. timeout catches a hang (exit 124 == the pre-fix bug); a prompt non-zero ==
+## the FIFO flagged unreadable (rc 2, the fix). The cluster cases above run through the same safe
+## open, so real frames still decode and hash.
+fifo_dir="$(mktemp --directory --tmpdir image-dup-check-fifo.XXXXXX)"
+mkfifo -- "${fifo_dir}/20-gateway-booted.png"
+fifo_rc=0
+timeout --kill-after=10 10 "${checker}" "${fifo_dir}" >/dev/null 2>&1 || fifo_rc=$?
+if [ "${fifo_rc}" -eq 124 ]; then
+   printf '%s\n' "FAIL: image-dup-check HANGS on a FIFO frame (local DoS)" >&2
+   fail=$((fail + 1))
+elif [ "${fifo_rc}" -ne 0 ]; then
+   printf '%s\n' "PASS: image-dup-check rejects a FIFO frame fast (no hang)"
+   pass=$((pass + 1))
+else
+   printf '%s\n' "FAIL: image-dup-check did NOT reject a FIFO frame (rc 0)" >&2
+   fail=$((fail + 1))
+fi
+safe-rm --recursive --force -- "${fifo_dir}"
+
 ## CANARY: a detector that flagged NOTHING would fail every '1' case above; one that
 ## flagged EVERYTHING would fail every '0' case (all-distinct, different-size, single
 ## file, the --allow and --min-cluster-3-on-2-dup exemptions). Both directions asserted.

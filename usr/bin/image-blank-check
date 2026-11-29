@@ -31,7 +31,7 @@ import argparse
 import os
 import sys
 
-from PIL import Image, ImageChops
+from PIL import ImageChops
 
 _LIB = os.path.join(
     os.path.dirname(os.path.dirname(os.path.realpath(__file__))),
@@ -39,7 +39,8 @@ _LIB = os.path.join(
 if os.path.isdir(_LIB) and _LIB not in sys.path:
     sys.path.insert(0, _LIB)
 
-from dm_test_results.image_gate import is_allowed, iter_images  # noqa: E402
+from dm_test_results.image_gate import (  # noqa: E402
+    is_allowed, iter_images, open_image)
 
 
 def classify(path, max_colors, near, frac, uniform_only=False, min_content_frac=0.0):
@@ -57,7 +58,7 @@ def classify(path, max_colors, near, frac, uniform_only=False, min_content_frac=
     ~0% lit area), which the colour-count heuristics miss. The uniform check still
     runs (catches all-white), then content-fraction decides."""
     content_frac = None
-    with Image.open(path) as im:
+    with open_image(path) as im:
         im = im.convert("RGB")
         total = im.width * im.height
         if total == 0:
