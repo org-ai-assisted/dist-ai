@@ -247,16 +247,15 @@ def test_target_kvm_never_removes_shared_storage(env):
     assert '--remove-all-storage' not in env['virsh_marker'].read_text()
     images_dir = _kvm_images_dir(env)
     removals = [ln for ln in env['marker'].read_text().splitlines() if ln.strip()]
-    ## the kvm arm issues exactly ONE removal, of exactly ONE operand -- the private
-    ## images dir (`rm --recursive --force -- <images_dir>`). Check EVERY operand after
-    ## the '--' terminator, not just the last token: `rm` deletes ALL its operands, so a
-    ## shared base as an EARLIER operand on the same line (`-- /pool/base <images_dir>`)
-    ## is still wiped while the last token stays the images dir.
-    assert removals, 'no removal was recorded'
-    for ln in removals:
-        toks = ln.split()
-        operands = toks[toks.index('--') + 1:] if '--' in toks else toks
-        assert operands == [images_dir], ('removal operands are not solely the images dir', operands, removals)
+    ## The kvm arm issues EXACTLY ONE removal, in the one known-safe form
+    ## `rm --recursive --force -- <images_dir>` (the stub records argv via echo "$@").
+    ## Assert the WHOLE recorded line equals that safe form -- do NOT hand-parse the argv
+    ## (ln.split() / index('--')): `rm` PERMUTES options, so an operand placed BEFORE the
+    ## '--' (`-rf /pool/base -- <images_dir>`) is still deleted yet hides from an
+    ## after-'--' check, and split() mangles a path that contains spaces (a home under
+    ## '/tmp/eph home/...') into a false fail. A whole-string compare closes both: any
+    ## extra operand ANYWHERE, any second removal, or any other path fails it.
+    assert removals == ['--recursive --force -- ' + images_dir], removals
     assert 'VirtualBox' not in env['marker'].read_text()
 
 
