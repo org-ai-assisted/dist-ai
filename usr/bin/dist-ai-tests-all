@@ -132,6 +132,8 @@ core_suites=(
    dm-smbios-reader-boot-test-tests
    dm-smbios-reader-unit-tests
    dm-upgrade-regression-tests
+   anondate-vm-sim-tests
+   dm-shared-apt-repo-tests
    dm-ci-job-watch-tests
    dist-ai-userns-lane-tests
    dm-grub-smbios-tests
@@ -1092,6 +1094,21 @@ wire() {
          wire_env=()
          wire_args=()
          ;;
+      anondate-vm-sim)
+         ## Self-contained no-VM unit tests: source the real anondate-vm-sim pure logic
+         ## (scenario table, guest-script builders, observation parse + verdict) from this
+         ## dist-ai checkout. No external checkout, no VM, no network. The full-matrix fleet
+         ## run is the tool itself (usr/bin/anondate-vm-sim), not a CI suite.
+         wire_env=()
+         wire_args=()
+         ;;
+      dm-shared-apt-repo)
+         ## Self-contained: drives the real dm-shared-apt-repo prepare against a fixture repo
+         ## tree with the Debian mirror forced absent (expose_cache no-ops), so the guest-enabler
+         ## delivery runs with no root, no mount, no network.
+         wire_env=()
+         wire_args=()
+         ;;
       dm-whonix-pair)
          ## Self-contained no-VM unit tests: source the real dm-whonix-pair + its
          ## shared libs from this dist-ai checkout with stubbed tcpdump/vbox-exec-local;
@@ -1391,7 +1408,7 @@ suite_component() {
       dist-encrypted)
          printf '%s' 'dist-encrypted'
          ;;
-      clusterfuzzlite-lib|dist-ai-registry|sudoers-command-audit|github-api|image-optimize|iso-download|dm-release-test|dm-build-account|dm-calamares-install|dm-image-build|test-results-site|vbox-image-test|dm-vm-lock|dm-qubes-template-build|dm-firmware-identity|dm-ci-job-watch|dist-ai-userns-lane|dm-gitlink-upstream-check|dm-gitlink-bump|iso-boot|tirdad-isn-nat|vt-scan-images|webcheck-lint-tidy-honesty-test)
+      clusterfuzzlite-lib|dist-ai-registry|sudoers-command-audit|github-api|image-optimize|iso-download|dm-release-test|dm-build-account|dm-calamares-install|dm-image-build|test-results-site|vbox-image-test|dm-vm-lock|dm-qubes-template-build|dm-firmware-identity|dm-ci-job-watch|dist-ai-userns-lane|dm-gitlink-upstream-check|dm-gitlink-bump|iso-boot|tirdad-isn-nat|vt-scan-images|webcheck-lint-tidy-honesty-test|anondate-vm-sim|dm-shared-apt-repo)
          printf '%s' 'dist-ai'
          ;;
       anon-apt-sources-list)

@@ -60,6 +60,11 @@ repo_add_local_src="${REPO_ADD_LOCAL_SRC:-${dm_shared_apt_repo_bindir}/repo-add-
 ## repo-add-local's Debian-base stanza library (dist-ai, dev-only): delivered to the guest
 ## beside repo-add-local, since it is not shipped/installed there.
 local_apt_repo_base_lib_src="${LOCAL_APT_REPO_BASE_LIB_SRC:-${dm_shared_apt_repo_bindir}/../libexec/dist-ai/local-apt-repo-base.bsh}"
+## repo-add-local's deb822 stanza GENERATOR (shipped by helper-scripts). A guest being UPGRADED
+## from an old base has an installed helper-scripts predating it, so deliver it beside repo-add-local
+## too -- otherwise repo-add-local cannot write the local stanza on the exact old guest it targets.
+## Default to the build host's installed copy; override for a checkout-only host.
+local_apt_repo_sources_lib_src="${LOCAL_APT_REPO_SOURCES_LIB_SRC:-/usr/libexec/helper-scripts/local-apt-repo-sources.bsh}"
 
 ## dm's LOCAL apt repo store is the share host path; the reprepro repos live in its
 ## aptrepo_local/<derivative> subdirs, codename `local`. dm serves it from a
@@ -236,6 +241,12 @@ do_prepare() {
    [ -r "${local_apt_repo_base_lib_src}" ] \
       || die 1 "local-apt-repo-base.bsh not found at ${local_apt_repo_base_lib_src} (dist-ai dev lib); set LOCAL_APT_REPO_BASE_LIB_SRC"
    install -m 0644 -- "${local_apt_repo_base_lib_src}" "${repo_parent}/local-apt-repo-base.bsh"
+   ## repo-add-local's deb822 stanza generator: a guest UPGRADING from a base whose installed
+   ## helper-scripts predates this lib has no local copy, so deliver it beside repo-add-local (its
+   ## selfdir fallback finds it) -- without it repo-add-local cannot write the local stanza.
+   [ -r "${local_apt_repo_sources_lib_src}" ] \
+      || die 1 "local-apt-repo-sources.bsh not found at ${local_apt_repo_sources_lib_src} (helper-scripts lib); set LOCAL_APT_REPO_SOURCES_LIB_SRC"
+   install -m 0644 -- "${local_apt_repo_sources_lib_src}" "${repo_parent}/local-apt-repo-sources.bsh"
    printf '%s\n' \
       "${me}: prepared ${rd} (codename ${codename}); guest: run 'sudo bash /mnt/shared/repo-add-local ${d}'"
 }

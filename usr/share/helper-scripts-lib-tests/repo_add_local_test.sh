@@ -204,6 +204,29 @@ else
    bad "canary: accepted a repo with no dists/local"
 fi
 
+## --- regression: sources-lib resolved BESIDE the script (old-guest upgrade) --------------------
+## repo-add-local exists to enable the local repo on a guest being UPGRADED from a base whose
+## INSTALLED helper-scripts predates local-apt-repo-sources.bsh: the lib is then neither at the
+## installed absolute path nor reachable via HELPER_SCRIPTS_PATH -- only the copy dm-shared-apt-repo
+## delivers BESIDE the script. Assert the selfdir fallback finds it. CANARY: the pre-fix hard
+## source (${HELPER_SCRIPTS_PATH}/usr/libexec/helper-scripts/local-apt-repo-sources.bsh) cannot see
+## a beside-script copy, so with both other candidates absent this case FAILS on the old code.
+mkdir --parents -- "${tmp}/enabler" "${tmp}/no-hs" "${tmp}/sel-sources"
+cp -- "${subject}" "${tmp}/enabler/repo-add-local"
+cp -- "${lib}" "${tmp}/enabler/local-apt-repo-sources.bsh"
+rc=0
+env -u REPO_ADD_LOCAL_SOURCES_LIB \
+   PATH="${tmp}/stubs:${PATH}" \
+   REPO_ADD_LOCAL_SOURCES_LIST_D="${tmp}/sel-sources" \
+   HELPER_SCRIPTS_PATH="${tmp}/no-hs" \
+   "${tmp}/enabler/repo-add-local" --repo-dir "${tmp}/repo" kicksecure >/dev/null 2>&1 || rc=$?
+sel_file="${tmp}/sel-sources/local-apt-repo-srv.sources"
+if [ "${rc}" -eq 0 ] && [ -f "${sel_file}" ]; then
+   ok "selfdir fallback: beside-script sources-lib resolves (old-guest upgrade), stanza written"
+else
+   bad "selfdir fallback: exited ${rc}, stanza $( [ -f "${sel_file}" ] && printf '%s' present || printf '%s' absent )"
+fi
+
 printf '%s\n' ""
 printf '%s\n' "===== repo_add_local: ${pass_count} pass, ${fail_count} fail ====="
 [ "${fail_count}" -eq 0 ]

@@ -1,0 +1,463 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## VM-based end-to-end Tor time-sync simulator for the anondate defense chain.
+##
+## Boots REAL Kicksecure guests under VirtualBox (the OVH fleet), drives anondate
+## across clock / cache / attack scenarios, and compares the SHIPPED OLD code (base
+## image helper-scripts 53.2-1, Tor-log cert path present) against the fixed NEW code
+## (ai-tip 55.6-1, cert path dropped, commit 7d21d053). Proves the cert-drop fix
+## closes the forward-DoS and that nothing regressed -- on the actual package, not a
+## sandbox stub (the headless sandbox suite anondate_timesync_simulator_test.sh does
+## the decision-logic layer; this closes the shipped-chain gap).
+##
+## Two lanes, split by anondate's time SOURCE (verified live, both OLD and NEW):
+##   no-tor: Tor stopped. anondate's consensus path (a LIVE stem control-port query,
+##           not the cached file) is unavailable, so the CERT path (/run/tor/log, a
+##           file) is reachable -- the only lane where the OLD cert vulnerability and
+##           the cold-cache floor are exercised. Clock set at boot via biossystemtimeoffset.
+##   tor:    NAT up, Tor bootstraps a real consensus; the clock is set AFTER bootstrap
+##           via in-guest `date --set` (a far-off boot clock would stop Tor bootstrapping
+##           -- the very failure anondate exists to fix -- so warm+far-past at boot is
+##           contradictory). Exercises the consensus correction + no-backward safety.
+##
+## Runs ON the VBox host as the fleet-owning account (VBox state is per-$HOME). In-guest
+## commands go over the empty-password guestcontrol channel (shipped image has Guest
+## Additions); the guest script is base64-transferred to sidestep cross-boundary quoting.
+##
+## Exit: 0 all scenarios PASS / 1 a scenario FAILED / 2 setup / 78 fleet absent (skip).
+
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+me="${0##*/}"
+
+## --- config (all overridable) -------------------------------------------------
+VBOXMANAGE="${VBOXMANAGE:-VBoxManage}"
+## gc_run (vbox-session.bsh) delegates here; vbox-exec-local on the host, or
+## vbox-exec-remote to drive the fleet from a dev VM -- same --role/--cmd/--timeout API.
+VBOX_EXEC_LOCAL="${VBOX_EXEC_LOCAL:-vbox-exec-local}"
+GUESTCTL="${GUESTCTL:-vbox-ctl-local}"
+export VBOX_EXEC_LOCAL GUESTCTL
+
+## Base image + snapshot the golden clones link from (un-landed scratch before this tool).
+BASE_UUID="${ANONDATE_SIM_BASE_UUID:-3ee821e7-b97a-4a14-bdaa-89a816e02d1a}"
+BASE_SNAPSHOT="${ANONDATE_SIM_BASE_SNAPSHOT:-pre-ci-validate-2026-10-01}"
+
+## Golden VMs (one per code version) + the clean snapshot each scenario restores to.
+OLD_VM="${ANONDATE_SIM_OLD_VM:-anondate-sim-old}"
+NEW_VM="${ANONDATE_SIM_NEW_VM:-anondate-sim-new}"
+CLEAN_SNAP="${ANONDATE_SIM_CLEAN_SNAP:-avs-clean}"
+
+## Local apt repo slot holding the FIXED NEW packages (helper-scripts 55.6, cert markers 0).
+DIST_BUILD_SLOT="${ANONDATE_SIM_SLOT:-anondatetest}"
+
+## Timeouts (seconds).
+GC_READY_TIMEOUT="${ANONDATE_SIM_GC_READY_TIMEOUT:-300}"
+TOR_BOOTSTRAP_TIMEOUT="${ANONDATE_SIM_TOR_BOOTSTRAP_TIMEOUT:-180}"
+GUEST_CMD_TIMEOUT="${ANONDATE_SIM_GUEST_CMD_TIMEOUT:-180}"
+## Host-side liveness heartbeat cadence: a scenario's quiet phases (boot, guestcontrol-ready
+## wait, the in-guest Tor bootstrap + observe, the NEW-golden upgrade) emit nothing for minutes,
+## so a durable stall supervisor cannot tell a slow bootstrap from a wedge. A background heartbeat
+## grows the progress stream every HEARTBEAT_SECS. Keep a durable run's --stall above this.
+HEARTBEAT_SECS="${ANONDATE_SIM_HEARTBEAT_SECS:-45}"
+
+PASS_RC=0
+FAIL_RC=1
+SETUP_RC=2
+SKIP_ENV_RC=78
+
+keep_vms='false'
+lane_filter=''
+scenario_filter=''
+fast='false'
+
+## --- shared libraries ---------------------------------------------------------
+script_dir="$(dirname -- "$(readlink --canonicalize -- "${BASH_SOURCE[0]}")")"
+if [ -d "${script_dir}/../share/anondate-vm-sim-tests" ]; then
+   share_dir="${script_dir}/../share/anondate-vm-sim-tests"
+else
+   share_dir='/usr/share/anondate-vm-sim-tests'
+fi
+if [ -d "${script_dir}/../share/dm-smbios-reader-boot-tests" ]; then
+   session_dir="${script_dir}/../share/dm-smbios-reader-boot-tests"
+else
+   session_dir='/usr/share/dm-smbios-reader-boot-tests'
+fi
+# shellcheck source=./usr/share/anondate-vm-sim-tests/scenarios.bsh
+source "${share_dir}/scenarios.bsh"
+# shellcheck source=./usr/share/anondate-vm-sim-tests/plant-observe.bsh
+source "${share_dir}/plant-observe.bsh"
+# shellcheck source=./usr/share/anondate-vm-sim-tests/evaluate.bsh
+source "${share_dir}/evaluate.bsh"
+## gc_run / clean_poweroff / wait_guestcontrol_ready. passphrase empty (image unencrypted).
+passphrase=''
+# shellcheck source=./usr/share/dm-smbios-reader-boot-tests/vbox-session.bsh
+source "${session_dir}/vbox-session.bsh"
+
+die() {
+   printf '%s\n' "${me}: ERROR: ${2}" >&2
+   exit "$1"
+}
+
+## --- fleet primitives ---------------------------------------------------------
+
+vm_exists() { "${VBOXMANAGE}" showvminfo "$1" >/dev/null 2>&1; }
+
+vm_has_snapshot() {
+   local out
+   out="$("${VBOXMANAGE}" snapshot "$1" list --machinereadable 2>/dev/null)"
+   case "${out}" in
+      *SnapshotName*"=\"${2}\""*)
+         return 0
+         ;;
+      *)
+         return 1
+         ;;
+   esac
+}
+
+## Boot VM into the sysmaint session. The base image's GRUB menu entry 2 is SYSMAINT;
+## select it DETERMINISTICALLY by scancode shortly after power-on (Down, Down, Enter):
+## e0 50 = Down make, e0 d0 = Down break; 1c 9c = Enter make/break. The image autologs
+## sysmaint in with an empty password -> the guestcontrol channel works.
+boot_sysmaint() {
+   local target="$1"
+   "${VBOXMANAGE}" startvm "${target}" --type headless >/dev/null
+   sleep 2.5
+   "${VBOXMANAGE}" controlvm "${target}" keyboardputscancode e0 50 e0 d0 >/dev/null 2>&1 || true
+   sleep 0.3
+   "${VBOXMANAGE}" controlvm "${target}" keyboardputscancode e0 50 e0 d0 >/dev/null 2>&1 || true
+   sleep 0.3
+   "${VBOXMANAGE}" controlvm "${target}" keyboardputscancode 1c 9c >/dev/null 2>&1 || true
+}
+
+## Run a guest script (built by plant-observe.bsh) as root in the sysmaint session.
+## base64 over the channel avoids all cross-boundary quoting; the empty sudo password
+## is piped. Echoes the guest's stdout (KEY=VALUE observation lines).
+## style-ok: R-170 -- every /tmp path in this tool is GUEST-side (inside a VM script); the
+## host ${TMP} is undefined in the guest, and the guest's /tmp is the correct scratch dir.
+run_guest_script() {
+   local target="$1" script="$2" b64 snippet
+   vm="${target}"
+   b64="$(printf '%s' "${script}" | base64 -w0)"
+   snippet="printf '%s' '${b64}' | base64 -d > /tmp/avs-run.sh; printf '\\n' | sudo -S bash /tmp/avs-run.sh"
+   gc_run sysmaint "${snippet}" "${GUEST_CMD_TIMEOUT}"
+}
+
+## --- golden VM setup ----------------------------------------------------------
+
+## OLD golden: a linked clone from the base snapshot IS the shipped OLD code. Snapshot it
+## clean so scenarios restore cheaply.
+ensure_golden_old() {
+   if vm_exists "${OLD_VM}" && vm_has_snapshot "${OLD_VM}" "${CLEAN_SNAP}"; then
+      printf '%s\n' "${me}: OLD golden '${OLD_VM}' present"
+      return 0
+   fi
+   vm_exists "${OLD_VM}" && { "${VBOXMANAGE}" controlvm "${OLD_VM}" poweroff >/dev/null 2>&1 || true; sleep 2; "${VBOXMANAGE}" unregistervm "${OLD_VM}" --delete >/dev/null 2>&1 || true; }
+   printf '%s\n' "${me}: cloning OLD golden '${OLD_VM}' from base snapshot"
+   "${VBOXMANAGE}" clonevm "${BASE_UUID}" --snapshot "${BASE_SNAPSHOT}" --options link \
+      --name "${OLD_VM}" --register >/dev/null \
+      || die "${SETUP_RC}" "clone OLD golden failed"
+   "${VBOXMANAGE}" snapshot "${OLD_VM}" take "${CLEAN_SNAP}" >/dev/null \
+      || die "${SETUP_RC}" "snapshot OLD golden failed"
+}
+
+## NEW golden: clone, attach the local repo, boot sysmaint, do the TARGETED upgrade
+## (helper-scripts + helper-scripts-tests only, from the local repo) -- NOT a full
+## dist-upgrade (the base image is a whole Kicksecure release behind; a full upgrade
+## pulls the release and fails at the user-sysmaint-split postinst). Verify cert markers
+## dropped to 0, then snapshot clean.
+ensure_golden_new() {
+   if vm_exists "${NEW_VM}" && vm_has_snapshot "${NEW_VM}" "${CLEAN_SNAP}"; then
+      printf '%s\n' "${me}: NEW golden '${NEW_VM}' present"
+      return 0
+   fi
+   vm_exists "${NEW_VM}" && { "${VBOXMANAGE}" controlvm "${NEW_VM}" poweroff >/dev/null 2>&1 || true; sleep 2; "${VBOXMANAGE}" unregistervm "${NEW_VM}" --delete >/dev/null 2>&1 || true; }
+   printf '%s\n' "${me}: cloning + upgrading NEW golden '${NEW_VM}'"
+   "${VBOXMANAGE}" clonevm "${BASE_UUID}" --snapshot "${BASE_SNAPSHOT}" --options link \
+      --name "${NEW_VM}" --register >/dev/null \
+      || die "${SETUP_RC}" "clone NEW golden failed"
+   dist_build_slot="${DIST_BUILD_SLOT}" dm-shared-apt-repo attach "${NEW_VM}" >/dev/null 2>&1 \
+      || die "${SETUP_RC}" "dm-shared-apt-repo attach failed"
+   "${VBOXMANAGE}" modifyvm "${NEW_VM}" --nic1 nat >/dev/null 2>&1 || true
+   boot_sysmaint "${NEW_VM}"
+   vm="${NEW_VM}"
+   wait_guestcontrol_ready sysmaint "${GC_READY_TIMEOUT}" || die "${SETUP_RC}" "NEW golden guestcontrol not ready"
+   local install_script out hs markers
+   install_script="$(anondate_sim_new_install_script)"
+   _avs_hb_start "${NEW_VM} upgrade"
+   out="$(run_guest_script "${NEW_VM}" "${install_script}")" || true
+   _avs_hb_stop
+   hs="$(parse_obs "${out}" AVS_HS_VERSION)"
+   markers="$(parse_obs "${out}" AVS_CERT_MARKERS)"
+   printf '%s\n' "${me}: NEW golden post-install: helper-scripts='${hs}' cert_markers='${markers}'"
+   case "${hs}" in
+      *:55.*|55.*)
+         ;;
+      *)
+         die "${SETUP_RC}" "NEW install did not land 55.x (got '${hs}'): ${out}"
+         ;;
+   esac
+   [ "${markers}" = '0' ] || die "${SETUP_RC}" "NEW anondate still has cert markers (${markers}); not the fixed code"
+   clean_poweroff || die "${SETUP_RC}" "NEW golden did not power off"
+   "${VBOXMANAGE}" snapshot "${NEW_VM}" take "${CLEAN_SNAP}" >/dev/null \
+      || die "${SETUP_RC}" "snapshot NEW golden failed"
+}
+
+## The in-guest NEW-install script (targeted upgrade from the local repo). Pure builder.
+anondate_sim_new_install_script() {
+   cat <<'SCRIPT'
+#!/bin/bash
+set -o nounset
+export LC_ALL=C DEBIAN_FRONTEND=noninteractive
+## Enable the local repo. The share root (delivered by dm-shared-apt-repo prepare) holds the
+## enabler PLUS local-apt-repo-sources.bsh, which repo-add-local resolves via its selfdir
+## fallback -- so NO HELPER_SCRIPTS_PATH is needed even on a guest whose installed
+## helper-scripts predates that lib (the exact old->new upgrade this targets). Then drop the
+## broken Debian-base cache stanza (base deps resolve over NAT) and upgrade ONLY
+## helper-scripts + its tests from the local repo.
+bash /mnt/shared/repo-add-local kicksecure >/dev/null 2>&1 || true
+rm -f /etc/apt/sources.list.d/local-apt-repo-base-mnt.sources
+apt-get update >/dev/null 2>&1 || true
+apt-get install -y --only-upgrade helper-scripts helper-scripts-tests >/dev/null 2>&1 || true
+echo "AVS_HS_VERSION=$(dpkg-query -W -f='${Version}' helper-scripts 2>/dev/null)"
+echo "AVS_CERT_MARKERS=$(grep -c -- tor_cert_valid_after /usr/sbin/anondate 2>/dev/null || echo 0)"
+SCRIPT
+}
+
+## --- one scenario run ---------------------------------------------------------
+
+## Restore a golden to its clean snapshot (cheap per-scenario reset).
+restore_golden() {
+   local target="$1"
+   vm="${target}"
+   clean_poweroff || die "${SETUP_RC}" "${target} did not power off before restore"
+   "${VBOXMANAGE}" snapshot "${target}" restore "${CLEAN_SNAP}" >/dev/null \
+      || die "${SETUP_RC}" "restore '${CLEAN_SNAP}' on '${target}' failed"
+}
+
+## Run one (scenario, code-version) and echo the raw KEY=VALUE observation block.
+## target = OLD_VM or NEW_VM. Fields from the scenario row.
+## Background liveness heartbeat -> fd 3 (the real progress stream saved in main), NOT fd 1,
+## so it never lands in a captured observation block. Kill-safe: writes stop when fd 3 closes.
+_avs_hb_start() {
+   local label="$1"
+   ( local waited=0
+     while :; do
+        sleep "${HEARTBEAT_SECS}"
+        waited=$(( waited + HEARTBEAT_SECS ))
+        printf '%s\n' "${me}: ... ${label} busy ${waited}s (boot / Tor bootstrap / upgrade)" >&3 2>/dev/null || exit 0
+     done ) &
+   _avs_hb_pid=$!
+}
+_avs_hb_stop() {
+   [ -n "${_avs_hb_pid:-}" ] || return 0
+   kill "${_avs_hb_pid}" 2>/dev/null || true
+   wait "${_avs_hb_pid}" 2>/dev/null || true
+   _avs_hb_pid=''
+}
+
+run_scenario_one() {
+   local target="$1" lane="$2" offset_ms="$3" cache="$4" attack="$5"
+   _avs_hb_start "${target}"
+   trap '_avs_hb_stop' RETURN
+   restore_golden "${target}"
+   if [ "${lane}" = 'no-tor' ]; then
+      "${VBOXMANAGE}" modifyvm "${target}" --nic1 null >/dev/null 2>&1 || true
+      "${VBOXMANAGE}" modifyvm "${target}" --biossystemtimeoffset "${offset_ms}" >/dev/null 2>&1 || true
+   else
+      "${VBOXMANAGE}" modifyvm "${target}" --nic1 nat >/dev/null 2>&1 || true
+      "${VBOXMANAGE}" modifyvm "${target}" --biossystemtimeoffset 0 >/dev/null 2>&1 || true
+   fi
+   boot_sysmaint "${target}"
+   vm="${target}"
+   if ! wait_guestcontrol_ready sysmaint "${GC_READY_TIMEOUT}"; then
+      printf '%s\n' 'AVS_RUN_ERROR=guestcontrol-not-ready'
+      return 0
+   fi
+   local script out
+   if [ "${lane}" = 'tor' ]; then
+      ## Bring Tor up + wait for a real consensus, then move the clock to the scenario
+      ## target via date --set (offset ms -> seconds from now) so a live consensus exists.
+      script="$(anondate_sim_tor_prep_script "${offset_ms}")"$'\n'"$(anondate_sim_build_guest_script "${cache}" "${attack}")"
+   else
+      script="$(anondate_sim_build_guest_script "${cache}" "${attack}")"
+   fi
+   out="$(run_guest_script "${target}" "${script}")" || true
+   printf '%s\n' "${out}"
+   clean_poweroff || true
+}
+
+## Tor-lane prep fragment: start Tor, wait (bounded) for a consensus, capture it for a
+## later stale replay, then shift the clock. Runs before the plant/observe fragments.
+anondate_sim_tor_prep_script() {
+   local offset_ms="$1" offset_s
+   offset_s=$(( offset_ms / 1000 ))
+   cat <<SCRIPT
+#!/bin/bash
+set -o nounset
+export LC_ALL=C
+systemctl start tor@default 2>/dev/null || true
+for _i in \$(seq 1 $(( TOR_BOOTSTRAP_TIMEOUT / 10 )) ); do
+   test -s /var/lib/tor/cached-microdesc-consensus && break
+   sleep 10
+done
+## Capture the fresh consensus so a stale scenario can replay it after the window closes.
+cp /var/lib/tor/cached-microdesc-consensus /tmp/avs-consensus-capture 2>/dev/null || true
+export AVS_STALE_CONSENSUS_SRC=/tmp/avs-consensus-capture
+## Shift the clock to the scenario target (drift AFTER a real bootstrap).
+if [ "${offset_s}" != '0' ]; then
+   date --utc --set="@\$(( \$(date --utc +%s) + ${offset_s} ))" >/dev/null 2>&1 || true
+fi
+SCRIPT
+}
+
+## --- main ---------------------------------------------------------------------
+
+preflight() {
+   ## The VBox fleet is an OPTIONAL e2e target: absent in CI and on any non-fleet host, so a
+   ## missing driver or base image is a clean env-unmet skip (78, not red). These are the only
+   ## skips in the tool. command -v (not helper-scripts 'has'): this is a self-contained tool.
+   ## style-ok: no-has -- self-contained fleet tool, does not source helper-scripts
+   if ! command -v "${VBOXMANAGE}" >/dev/null 2>&1; then
+      printf '%s\n' "${me}: SKIP (env-unmet): VBoxManage not found" >&2
+      exit "${SKIP_ENV_RC}"  ## style-ok: allow-skip: VBox fleet is an optional e2e target
+   fi
+   if ! command -v "${VBOX_EXEC_LOCAL}" >/dev/null 2>&1; then
+      printf '%s\n' "${me}: SKIP (env-unmet): ${VBOX_EXEC_LOCAL} not found" >&2
+      exit "${SKIP_ENV_RC}"  ## style-ok: allow-skip: VBox fleet is an optional e2e target
+   fi
+   if ! "${VBOXMANAGE}" showvminfo "${BASE_UUID}" >/dev/null 2>&1; then
+      printf '%s\n' "${me}: SKIP (env-unmet): base image ${BASE_UUID} not on this host" >&2
+      exit "${SKIP_ENV_RC}"  ## style-ok: allow-skip: base image is an optional e2e target
+   fi
+}
+
+selected_rows() {
+   anondate_sim_rows \
+      | while IFS= read -r row; do
+         [ -n "${row}" ] || continue
+         local id lane
+         id="$(anondate_sim_field "${row}" 1)"
+         lane="$(anondate_sim_field "${row}" 2)"
+         [ -z "${lane_filter}" ] || [ "${lane}" = "${lane_filter}" ] || continue
+         [ -z "${scenario_filter}" ] || [ "${id}" = "${scenario_filter}" ] || continue
+         if [ "${fast}" = 'true' ]; then
+            case "${id}" in S9|S1|S6) : ;; *) continue ;; esac
+         fi
+         printf '%s\n' "${row}"
+      done
+}
+
+usage() {
+   cat <<USAGE
+Usage: ${me} [--lane no-tor|tor] [--scenario SID] [--fast] [--keep]
+  --lane LANE      run only one lane (no-tor = cert path; tor = live-Tor consensus path)
+  --scenario SID   run only scenario SID (e.g. S9)
+  --fast           dev subset (S9 cert proof, S1 no-regression, S6 cold floor)
+  --keep           do not delete the golden VMs on exit
+Exit: 0 all PASS / 1 a scenario FAILED / 2 setup / 78 fleet absent (skip).
+USAGE
+}
+
+teardown() {
+   [ "${keep_vms}" = 'true' ] && return 0
+   local target
+   for target in "${OLD_VM}" "${NEW_VM}"; do
+      vm_exists "${target}" || continue
+      "${VBOXMANAGE}" controlvm "${target}" poweroff >/dev/null 2>&1 || true
+      sleep 2
+      "${VBOXMANAGE}" unregistervm "${target}" --delete >/dev/null 2>&1 || true
+   done
+}
+
+main() {
+   while [ "$#" -gt 0 ]; do
+      case "$1" in
+         --lane)
+            [ "$#" -ge 2 ] || die "${SETUP_RC}" "$1 needs a value"
+            lane_filter="$2"
+            shift 2
+            ;;
+         --scenario)
+            [ "$#" -ge 2 ] || die "${SETUP_RC}" "$1 needs a value"
+            scenario_filter="$2"
+            shift 2
+            ;;
+         --fast)
+            fast='true'
+            shift
+            ;;
+         --keep)
+            keep_vms='true'
+            shift
+            ;;
+         -h|--help)
+            usage
+            exit 0
+            ;;
+         *)
+            die "${SETUP_RC}" "unknown argument '$1'"
+            ;;
+      esac
+   done
+
+   ## Save the real progress stream on fd 3 so the background heartbeat (fd 3) survives the
+   ## command substitutions that capture each scenario's observation block on fd 1.
+   exec 3>&1
+
+   preflight
+   ensure_golden_old
+   ensure_golden_new
+
+   local row id lane offset cache attack verdict proves old_out new_out result rc
+   local -a results=()
+   local fails=0 total=0
+   while IFS= read -r row; do
+      [ -n "${row}" ] || continue
+      id="$(anondate_sim_field "${row}" 1)"
+      lane="$(anondate_sim_field "${row}" 2)"
+      offset="$(anondate_sim_field "${row}" 3)"
+      cache="$(anondate_sim_field "${row}" 4)"
+      attack="$(anondate_sim_field "${row}" 5)"
+      verdict="$(anondate_sim_field "${row}" 6)"
+      proves="$(anondate_sim_field "${row}" 7)"
+      total=$(( total + 1 ))
+      printf '%s\n' "${me}: === ${id} (${lane}, offset=${offset}ms, ${cache}, ${attack}) -- ${proves}"
+      old_out="$(run_scenario_one "${OLD_VM}" "${lane}" "${offset}" "${cache}" "${attack}")"
+      new_out="$(run_scenario_one "${NEW_VM}" "${lane}" "${offset}" "${cache}" "${attack}")"
+      if result="$(evaluate_scenario "${id}" "${verdict}" "${old_out}" "${new_out}")"; then
+         rc=0
+      else
+         rc=1
+      fi
+      printf '%s\n' "${me}: ${result}"
+      results+=( "${result}" )
+      [ "${rc}" = 0 ] || fails=$(( fails + 1 ))
+   done < <(selected_rows)
+
+   teardown
+
+   printf '%s\n' '' "${me}: ===== MATRIX RESULT ====="
+   printf '%s\n' "${results[@]}"
+   printf '%s\n' "${me}: ${total} scenarios, $(( total - fails )) passed, ${fails} failed"
+   [ "${total}" -gt 0 ] || die "${SETUP_RC}" "no scenarios selected"
+   [ "${fails}" = 0 ] || exit "${FAIL_RC}"
+   exit "${PASS_RC}"
+}
+
+## Sourceable: a unit test sources this for the pure helpers (obs_kind, evaluate_scenario,
+## parse_obs, the builders) without booting a VM. Only run main when executed directly.
+if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
+   main "$@"
+fi

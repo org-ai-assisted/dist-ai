@@ -49,19 +49,38 @@ me="${0##*/}"
 guest_mount="${REPO_ADD_LOCAL_GUEST_MOUNT:-/mnt/shared}"
 codename="local"
 
-## Single source of truth for the deb822 stanza: helper-scripts' libexec, INSTALLED on
-## every guest at /usr/libexec/helper-scripts (HELPER_SCRIPTS_PATH unset -> that absolute
-## path). Sourcing is a read, so /usr being noexec is irrelevant. A dev checkout points
-## HELPER_SCRIPTS_PATH at the helper-scripts tree.
+## Script's own dir -- dm-shared-apt-repo delivers a copy of both dev libs below beside this
+## script in the share root, so an old guest that ships neither can still source them.
+repo_add_local_selfdir="$( cd -- "$( dirname -- "$( readlink -f -- "${BASH_SOURCE[0]}" )" )" && pwd )"
+
+## Single source of truth for the deb822 stanza: the shared generator local-apt-repo-sources.bsh
+## (shipped by helper-scripts). Resolve with a fallback chain so the enabler ALSO works when
+## UPGRADING a guest whose INSTALLED helper-scripts predates the lib -- the exact job repo-add-local
+## exists for (a stock old image has no newer lib yet, so the installed absolute path is absent):
+## an explicit override, the installed / dev-checkout path (HELPER_SCRIPTS_PATH), then the copy
+## dm-shared-apt-repo delivers beside this script. Sourcing is a read, so /usr noexec is irrelevant.
+repo_add_local_sources_lib=""
+for repo_add_local_sources_lib_candidate in \
+   "${REPO_ADD_LOCAL_SOURCES_LIB:-}" \
+   "${HELPER_SCRIPTS_PATH:-}/usr/libexec/helper-scripts/local-apt-repo-sources.bsh" \
+   "${repo_add_local_selfdir}/local-apt-repo-sources.bsh"; do
+   if [ -n "${repo_add_local_sources_lib_candidate}" ] && [ -r "${repo_add_local_sources_lib_candidate}" ]; then
+      repo_add_local_sources_lib="${repo_add_local_sources_lib_candidate}"
+      break
+   fi
+done
+[ -n "${repo_add_local_sources_lib}" ] || {
+   printf '%s\n' "${me}: ERROR: local-apt-repo-sources.bsh not found (set REPO_ADD_LOCAL_SOURCES_LIB, or HELPER_SCRIPTS_PATH to a helper-scripts tree, or run via dm-shared-apt-repo which delivers it beside this script)" >&2
+   exit 1
+}
 # shellcheck disable=SC1090,SC1091
-source "${HELPER_SCRIPTS_PATH:-}/usr/libexec/helper-scripts/local-apt-repo-sources.bsh"
+source "${repo_add_local_sources_lib}"
 
 ## local_apt_repo_base_stanza is DEV-ONLY and lives in dist-ai, NOT in helper-scripts and NOT
 ## installed on a stock guest. dm-shared-apt-repo delivers it to the share root beside this
 ## script, so try that first, then the dist-ai install/checkout layout. Best-effort: only the
 ## shared-folder base-cache path uses it and guards on the function being defined, so a
 ## --repo-dir run (or a guest without the delivered lib) still works.
-repo_add_local_selfdir="$( cd -- "$( dirname -- "$( readlink -f -- "${BASH_SOURCE[0]}" )" )" && pwd )"
 for repo_add_local_base_lib in \
    "${REPO_ADD_LOCAL_BASE_LIB:-}" \
    "${repo_add_local_selfdir}/local-apt-repo-base.bsh" \

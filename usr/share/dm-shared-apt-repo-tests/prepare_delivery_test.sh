@@ -1,0 +1,116 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## Producer-side guard for dm-shared-apt-repo's guest-enabler delivery.
+##
+## 'prepare' must drop THREE files at the share root so the guest is self-contained:
+##   repo-add-local, local-apt-repo-base.bsh, local-apt-repo-sources.bsh
+## The last one is the fix: a guest whose installed helper-scripts predates the sources
+## lib has no local copy, so repo-add-local's selfdir fallback needs it delivered beside
+## it (see helper-scripts-lib-tests/repo_add_local_test.sh for the consumer side). Drop
+## the delivery and the guest's 'repo-add-local kicksecure' cannot write the local stanza.
+##
+## Drives the REAL tool (no synthetic copy) against a fixture repo tree with the Debian
+## mirror forced ABSENT (DEBIAN_MIRROR_DIR -> nonexistent), so expose_cache no-ops and the
+## whole prepare path runs with no root, no mount, no network.
+
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+script_dir="$( cd -- "$( dirname -- "${BASH_SOURCE[0]}" )" && pwd )"
+
+## Resolve the REAL subject + its real dev libs from the checkout, else the installed tree.
+subject="${script_dir}/../../bin/dm-shared-apt-repo"
+[ -x "${subject}" ] || subject='/usr/bin/dm-shared-apt-repo'
+repo_add_local_src="${script_dir}/../../bin/repo-add-local"
+[ -r "${repo_add_local_src}" ] || repo_add_local_src='/usr/bin/repo-add-local'
+base_lib_src="${script_dir}/../../libexec/dist-ai/local-apt-repo-base.bsh"
+[ -r "${base_lib_src}" ] || base_lib_src='/usr/libexec/dist-ai/local-apt-repo-base.bsh'
+
+for req in "${subject}:x" "${repo_add_local_src}:r" "${base_lib_src}:r"; do
+   path="${req%:*}" mode="${req##*:}"
+   if { [ "${mode}" = x ] && [ ! -x "${path}" ]; } || { [ "${mode}" = r ] && [ ! -r "${path}" ]; }; then
+      printf '%s\n' "FATAL: required subject/lib missing: ${path}" >&2
+      exit 1  ## required dependency absent is an environment BUG, never a skip (dist-ai R-220)
+   fi
+done
+
+pass_count=0
+fail_count=0
+ok()  { pass_count=$(( pass_count + 1 )); printf '%s\n' "PASS: $1"; }
+bad() { fail_count=$(( fail_count + 1 )); printf '%s\n' "FAIL: $1"; }
+
+tmp="$(mktemp -d)"
+## safe-rm is a required dep (dist-ai CI installs it); || true so a cleanup failure cannot
+## fire errexit inside the trap and flip the suite result.
+# shellcheck disable=SC2317  # invoked via the EXIT trap, not a direct call
+cleanup() { safe-rm --recursive --force -- "${tmp}" || true; }
+trap cleanup EXIT
+
+## Fixture: the per-derivative repo dir prepare requires, and a stand-in sources lib
+## (the delivery copies bytes verbatim; its content is irrelevant to the mechanism).
+mkdir --parents -- "${tmp}/base/aptrepo_local/kicksecure/dists/local"
+sources_lib_src="${tmp}/sources-lib-fixture.bsh"
+printf '%s\n' '## fixture local-apt-repo-sources.bsh' 'MARKER=delivered' > "${sources_lib_src}"
+
+run_prepare() {
+   ## $1 = sources-lib src path; runs the real tool, mirror absent. Returns its exit code.
+   local rc=0
+   env \
+      LOCAL_APT_REPOSITORY_BASE="${tmp}/base" \
+      DEBIAN_MIRROR_DIR="${tmp}/no-such-mirror" \
+      REPO_ADD_LOCAL_SRC="${repo_add_local_src}" \
+      LOCAL_APT_REPO_BASE_LIB_SRC="${base_lib_src}" \
+      LOCAL_APT_REPO_SOURCES_LIB_SRC="$1" \
+      "${subject}" prepare kicksecure >"${tmp}/out.log" 2>&1 || rc=$?
+   printf '%s' "${rc}"
+}
+
+## --- the delivery happy path ---------------------------------------------------
+rc="$(run_prepare "${sources_lib_src}")"
+if [ "${rc}" != 0 ]; then
+   bad "prepare exited ${rc} (log below)"
+   sed 's/^/    /' "${tmp}/out.log"
+else
+   ok "prepare succeeded with the mirror absent (expose_cache no-op path)"
+fi
+
+if [ -f "${tmp}/base/repo-add-local" ]; then
+   ok "delivered repo-add-local to the share root"
+else
+   bad "repo-add-local NOT delivered"
+fi
+if [ -f "${tmp}/base/local-apt-repo-base.bsh" ]; then
+   ok "delivered local-apt-repo-base.bsh to the share root"
+else
+   bad "local-apt-repo-base.bsh NOT delivered"
+fi
+## the fix: the sources lib must be delivered, byte-for-byte
+if [ -f "${tmp}/base/local-apt-repo-sources.bsh" ] \
+   && cmp --silent -- "${sources_lib_src}" "${tmp}/base/local-apt-repo-sources.bsh"; then
+   ok "delivered local-apt-repo-sources.bsh byte-for-byte (the selfdir-fallback fix)"
+else
+   bad "local-apt-repo-sources.bsh NOT delivered (regression: guest selfdir fallback breaks)"
+fi
+
+## --- the delivery is MANDATORY, not silently skipped ---------------------------
+## Point the sources lib at a nonexistent file: prepare must DIE, never quietly omit it.
+rc="$(run_prepare "${tmp}/does-not-exist.bsh")"
+if [ "${rc}" != 0 ]; then
+   ok "prepare dies when the sources lib is unreadable (delivery is mandatory)"
+else
+   bad "prepare succeeded with an unreadable sources lib -- delivery silently skipped"
+fi
+
+printf '%s\n' '' "${pass_count} pass, ${fail_count} fail"
+[ "${fail_count}" -eq 0 ] || exit 1
+exit 0
