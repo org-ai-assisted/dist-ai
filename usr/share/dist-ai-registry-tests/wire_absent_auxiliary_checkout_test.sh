@@ -54,6 +54,10 @@ fi
 eval "${pkg_dir_src}"
 eval "${wire_src}"
 
+## Clear any ambient per-subject override (DIST_AI_PKG_<NAME>, read by pkg_dir) so the
+## default-path assertions below resolve deterministically regardless of the caller's env.
+for __ov in ${!DIST_AI_PKG_@}; do unset "${__ov}"; done
+
 ## Resolution context wire()/pkg_dir() read via dynamic scope.
 # shellcheck disable=SC2034
 component=''
@@ -68,9 +72,15 @@ wire_env=()
 wire_args=()
 
 work="$(mktemp --directory)"
-## '|| true': an EXIT-trap safe-rm that 127s (absent on a bare runner) must not overwrite a
-## green result with the trap's exit status -- matches the orchestrator's own cleanup + siblings.
-cleanup() { safe-rm --recursive --force -- "${work}" || true; }
+## Preserve the test's real exit status across cleanup: capture $? on trap entry and re-exit with
+## it, so a cleanup hiccup cannot rewrite the result -- WITHOUT masking safe-rm. safe-rm is a
+## required dependency; call it directly (no '|| true') so an absent/failed one is loud on stderr
+## instead of silently leaving the temp tree while the result still reads green.
+cleanup() {
+   local rc=$?
+   safe-rm --recursive --force -- "${work}"
+   exit "${rc}"
+}
 trap cleanup EXIT
 
 pass=0
