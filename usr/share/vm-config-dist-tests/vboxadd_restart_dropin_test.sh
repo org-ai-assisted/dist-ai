@@ -6,14 +6,15 @@
 ## AI-Assisted
 
 ## vm-config-dist ships a vboxadd.service.d drop-in that makes the GA-generated
-## vboxadd.service (Type=oneshot, Restart=no, TimeoutSec=5min) SELF-HEAL: under heavy
-## host-CPU contention a single-vCPU hardened boot can exceed the timeout and fail with
-## no retry, leaving the Guest Additions wedged (run level 0, no dynamic resize).
-## Restart=on-failure + RestartSec re-attempt it; a StartLimit bounds the retries.
+## vboxadd.service (Type=oneshot, TimeoutSec=5min) more reliable: under heavy host-CPU
+## contention a single-vCPU hardened boot can exceed the 5min default and FAIL, leaving
+## the Guest Additions wedged (run level 0, no dynamic resize). The drop-in EXTENDS the
+## timeout so a slow-but-progressing build finishes instead of being killed, and keeps the
+## GA-generated unit gated to VirtualBox. (This supersedes an earlier Restart=on-failure
+## self-heal, replaced with the longer-timeout method as the safer approach.)
 ##
 ## This is the CHEAP static guard against the realistic regression -- a silent revert to
-## Restart=no, or a typo -- with no systemd runner. The runtime behaviour (a oneshot with
-## Restart=on-failure actually restarts on failure) is verified separately on systemd 257.
+## the short default timeout, or a dropped virtualization condition -- with no systemd runner.
 ##
 ## No root, no network.
 
@@ -58,28 +59,9 @@ assert() {
    fi
 }
 
-## refute <description> <grep-args...>: PASS iff the grep does NOT match (the pattern is absent).
-refute() {
-   local desc="$1"
-   shift
-   if grep "$@" -- "${subject}"; then
-      printf '%s\n' "FAIL: ${desc}"
-      fail_count=$(( fail_count + 1 ))
-   else
-      printf '%s\n' "PASS: ${desc}"
-      pass_count=$(( pass_count + 1 ))
-   fi
-}
-
-## The self-heal directives must be present; RED if removed or typo'd.
-assert "drop-in sets Restart=on-failure (self-heal, not the oneshot default Restart=no)" \
-   --quiet --extended-regexp '^[[:space:]]*Restart=on-failure[[:space:]]*$'
-assert "drop-in sets a numeric RestartSec" \
-   --quiet --extended-regexp '^[[:space:]]*RestartSec=[0-9]'
-
-## A revert to any other Restart= (e.g. Restart=no) defeats the self-heal: fail loud.
-refute "drop-in has NO conflicting Restart= line (e.g. a reverted Restart=no)" \
-   --quiet --extended-regexp '^[[:space:]]*Restart=(no|always|on-success|on-abnormal|on-abort|on-watchdog)[[:space:]]*$'
+## The reliability directive must be present; RED if reverted to the short default or typo'd.
+assert "drop-in extends TimeoutSec past the GA 5min default (TimeoutSec=20min)" \
+   --quiet --extended-regexp '^[[:space:]]*TimeoutSec=20min[[:space:]]*$'
 
 ## The drop-in's original purpose -- only run vboxadd under VirtualBox -- must be preserved.
 assert "drop-in keeps ConditionVirtualization=oracle" \

@@ -83,8 +83,12 @@ run_newest_kernel() {
       value="${spec#*:}"
       case "${kind}" in
          K)
+            ## An "installed kernel" the subject will SELECT needs headers present:
+            ## find_latest_installed_kernel requires /usr/lib/modules/<rel>/build (so
+            ## vboxadd can build guest modules). Create the build/ subdir, not just the
+            ## module tree, or every fixture kernel is skipped and TARGET_VER is empty.
             true >"${boot}/vmlinuz-${value}"
-            mkdir --parents -- "${modules}/${value}"
+            mkdir --parents -- "${modules}/${value}/build"
             ;;
          B)
             true >"${boot}/${value}"
