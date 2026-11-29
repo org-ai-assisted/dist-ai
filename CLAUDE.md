@@ -57,5 +57,8 @@ Runners: `usr/bin/<component>-tests*`. Orchestrator: `usr/bin/dist-ai-tests-all`
 - Fidelity: `session_type_dispatch_test.sh` extracts a trace-line-delimited block (fragile
   -- use a `# BEGIN/END` sentinel or drive real msgdispatcher); `check_returns_not_exits_test.sh`
   re-tests at lower fidelity what `unit_tests_test.sh` already sources.
+- `dist-ai-registry-tests/wire_absent_auxiliary_checkout_test.sh` awk-extracts `pkg_dir()`/`wire()`
+  from `dist-ai-tests-all` because the orchestrator runs top-level (no `main()` guard, not
+  source-able). Wanted: a `main` guard so the test can source the real file and drop `extract_fn`.
 - Reimplemented `has` remains in `anon-gw-anonymizer-config-tests`, `setup-dist-tests`;
   a stub-mode `validate_safe_filename` in `onion_grater_profile_test.sh` -- require + skip 77 instead.
