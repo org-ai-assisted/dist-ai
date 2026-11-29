@@ -40,8 +40,10 @@ done
 
 ## Source the subject define-only: its EOF guard (BASH_SOURCE == $0) skips main, so parse_args /
 ## resolve_backend / virsh_session are callable without running an install. Guest primitives
-## unset so the captured *_ENV are empty (mimics a plain invocation with no env override).
-unset GUESTCTL VBOX_EXEC_LOCAL
+## unset so the captured *_ENV are empty (mimics a plain invocation with no env override);
+## DM_CALAMARES_INSTALL_TARGET unset too so an inherited value cannot skew the default-target
+## assertion (the subject reads it into `target` at source time).
+unset GUESTCTL VBOX_EXEC_LOCAL DM_CALAMARES_INSTALL_TARGET
 # shellcheck source=../../bin/dm-calamares-install
 source "${subject}"
 
