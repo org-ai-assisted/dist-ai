@@ -37,7 +37,7 @@ else
    exit 77  ## style-ok: allow-skip: libvirt/qemu stack is an opt-in apt set, absent in the core lane
 fi
 
-for cmd in bash timeout grep safe-rm; do
+for cmd in bash timeout sed safe-rm; do
    if ! command -v "${cmd}" >/dev/null 2>&1; then
       printf '%s\n' "FATAL: '${cmd}' missing; a hard requirement of this test." >&2
       exit 1
@@ -95,26 +95,46 @@ if [ "$(PATH="${stubs}:${PATH}" virsh __stub_selftest__ 2>/dev/null)" != "STUB-O
    exit 1
 fi
 
-## Create the share shortly AFTER user-setup starts, so it must wait for it. The
-## wait timeout is set well above this delay; the installer-absent timeout path is a
-## separate concern and is not what this case asserts.
-( sleep 2; mkdir --parents -- "${shared_dir}" ) &
-creator_pid="$!"
+done_marker="${sandbox_home}/.local/state/libvirt-dist/setup.done"
 
-status=0
+## Launch user-setup with the share ABSENT; it must BLOCK in the wait loop rather
+## than complete. Backgrounded so the test can observe that it does NOT finish while
+## the share is missing, then create the share and confirm it proceeds. This proves
+## the wait is actually exercised -- a subject that ignores the share (or creates it
+## itself) would complete during the grace window and be caught.
 env -u XDG_CONFIG_HOME -u XDG_STATE_HOME \
    HOME="${sandbox_home}" \
    LIBVIRT_DIST_SHARED_DIR="${shared_dir}" \
    LIBVIRT_DIST_SHARED_WAIT=30 \
    PATH="${stubs}:${PATH}" \
    timeout --kill-after=15 30 bash "${libexec_source}/user-setup" \
-   > "${work_dir}/run.log" 2>&1 || status="$?"
-
-wait "${creator_pid}" 2>/dev/null || true
-
-done_marker="${sandbox_home}/.local/state/libvirt-dist/setup.done"
+   > "${work_dir}/run.log" 2>&1 &
+setup_pid="$!"
 
 failures=0
+
+## Grace window: while the share is absent, user-setup must not reach completion.
+## A marker appearing here means it completed WITHOUT the share -- it did not wait.
+completed_without_share=0
+grace_deadline=$(( SECONDS + 3 ))
+while [ "${SECONDS}" -lt "${grace_deadline}" ]; do
+   if [ -e "${done_marker}" ]; then
+      completed_without_share=1
+      break
+   fi
+   sleep 1
+done
+
+## Provide the share; the wait loop must observe it and user-setup must finish.
+mkdir --parents -- "${shared_dir}"
+
+status=0
+wait "${setup_pid}" || status="$?"
+
+if [ "${completed_without_share}" -ne 0 ]; then
+   printf '%s\n' "FAIL: user-setup completed while the shared folder was still absent; it did not wait." >&2
+   failures=$(( failures + 1 ))
+fi
 if [ "${status}" -ne 0 ]; then
    printf '%s\n' "FAIL: user-setup exited ${status}; it did not wait for the shared folder to appear." >&2
    failures=$(( failures + 1 ))

@@ -40,7 +40,7 @@ else
    exit 77  ## style-ok: allow-skip: libvirt/qemu stack is an opt-in apt set, absent in the core lane
 fi
 
-for cmd in bash timeout grep safe-rm; do
+for cmd in bash timeout grep sed safe-rm; do
    if ! command -v "${cmd}" >/dev/null 2>&1; then
       printf '%s\n' "FATAL: '${cmd}' missing; a hard requirement of this test." >&2
       exit 1
