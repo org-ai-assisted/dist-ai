@@ -281,9 +281,14 @@ do_attach() {
    [ -n "${state}" ] || die 1 "no such VM: ${vm}"
 
    if [ "${transient}" = "true" ]; then
+      ## kvm 9p has NO transient attach: libvirt cannot hotplug a 9p filesystem into a running
+      ## domain, and writing the persistent config would not be session-scoped. So --transient is
+      ## vbox-only; reject it loudly for kvm rather than silently exporting a permanent share
+      ## under a transient flag. A running kvm domain must be powered off and attached permanently.
+      [ "${target}" = "kvm" ] && die 1 "kvm: a 9p share cannot be attached to a RUNNING domain (no live hotplug); power off ${vm} and attach permanently -- it applies on the next start"
       [ "${state}" = "running" ] || die 1 "--transient needs a RUNNING vm (state=${state})"
    else
-      [ "${state}" = "poweroff" ] || die 1 "vm must be powered off to attach permanently (state=${state}); power it off, or use --transient"
+      [ "${state}" = "poweroff" ] || die 1 "vm must be powered off to attach permanently (state=${state}); power it off$([ "${target}" = "virtualbox" ] && printf '%s' ", or use --transient")"
    fi
 
    case "${target}" in
@@ -291,17 +296,15 @@ do_attach() {
          do_attach_vbox "${vm}" "${transient}"
          ;;
       kvm)
-         do_attach_kvm "${vm}" "${transient}"
+         do_attach_kvm "${vm}"
          ;;
    esac
 
    printf '%s\n' \
       "${me}: attached ${share_name} -> ${repo_parent} on ${vm}$([ "${transient}" = "true" ] && printf '%s' " (transient)")"
-   if [ "${transient}" = "true" ] && [ "${target}" = "virtualbox" ]; then
+   if [ "${transient}" = "true" ]; then
+      ## vbox-only: kvm --transient is rejected above.
       printf '%s\n' "${me}: running vm -- in the guest: systemctl restart ${mnt_service}"
-   elif [ "${transient}" = "true" ]; then
-      ## kvm: the attach edited the PERSISTENT config; a 9p share cannot be hotplugged live.
-      printf '%s\n' "${me}: kvm cannot hotplug a 9p share live -- it applies when ${vm} next starts (${mnt_service})"
    else
       printf '%s\n' "${me}: mounts at ${guest_mount} on the next boot (${mnt_service})"
    fi
@@ -319,16 +322,17 @@ do_attach_vbox() {
 }
 
 do_attach_kvm() {
-   local vm="$1" transient="$2"
+   local vm="$1"
    ## repo_parent is spliced into virt-xml's COMMA-delimited --filesystem option string, which
-   ## virtinst parses with shlex (comma = option separator, quote = shlex-special). A comma
-   ## makes `source=` lose its value to a spurious option (so a path like /a,source=/etc would
-   ## export /etc instead), and a quote crashes the parser. The upstream LOCAL_APT_REPOSITORY_BASE
+   ## virtinst parses with POSIX shlex: comma = option separator, quote = shlex-special, and
+   ## BACKSLASH = shlex escape (silently eaten -- /a\b parses as /ab, and a trailing \ escapes the
+   ## comma we append and drops target=shared). A comma can also make `source=` lose its value to
+   ## a spurious option (/a,source=/etc -> exports /etc). The upstream LOCAL_APT_REPOSITORY_BASE
    ## check rejects whitespace but NOT these, and a DM_SHARED_APT_REPO_ROOT-derived path is
    ## unchecked -- so guard here, fail loud. (A space is safe: the value is one quoted argv word.)
    case "${repo_parent}" in
-      *,* | *"'"* | *'"'*)
-         die 1 "kvm: share path carries a character virt-xml cannot carry (comma or quote): ${repo_parent}"
+      *,* | *\\* | *"'"* | *'"'*)
+         die 1 "kvm: share path carries a character virt-xml cannot carry (comma, backslash or quote): ${repo_parent}"
          ;;
    esac
    ## The guest mounts the 'shared' TAG at ${guest_mount} via mnt-shared-kvm.service ->

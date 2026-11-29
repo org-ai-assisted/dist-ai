@@ -211,19 +211,18 @@ if grep --quiet --fixed-strings -- "--remove-device --filesystem target=shared" 
    pass "kvm attach idempotent: removes an existing 'shared' device before re-adding (tag-keyed)"
 else fail "kvm attach idempotency wrong (log: $(tr '\n' '|' < "${log}"))"; fi
 
-## 15. CANARY: kvm --transient on a RUNNING domain edits the PERSISTENT config and does NOT
-## attempt a live 9p hotplug -- libvirt's qemu driver cannot hotplug a 9p filesystem, and a
-## failed live add after the remove would strand the domain with no share. It must report the
-## share as next-start, not live. OLD code passed virt-xml --update (live) -> FAILS on old.
+## 15. CANARY: kvm has NO transient attach -- libvirt cannot hotplug a 9p filesystem, and writing
+## the persistent config would not be session-scoped -- so `--target kvm attach --transient` is
+## REJECTED: nothing is written and the message directs to a powered-off permanent attach. OLD
+## code wrote a permanent share under the transient flag (ran --add-device) -> FAILS on old.
 true > "${log}"
 got="$(STUB_LOG="${log}" STUB_DOMSTATE="running" STUB_HAS_SHARED=false \
    VIRSH="${stub_dir}/virsh" VIRT_XML="${stub_dir}/virt-xml" LOCAL_APT_REPOSITORY_BASE="${attach_repo}" \
    "${subject}" --target kvm attach testdom --transient 2>&1 || true)"
-if grep --quiet --fixed-strings -- "--add-device --filesystem" "${log}" \
-   && ! grep --quiet --fixed-strings -- "--update" "${log}" \
-   && grep --quiet --ignore-case "next starts" <<< "${got}"; then
-   pass "kvm --transient edits persistent config, no live --update, reports not-live"
-else fail "kvm transient still attempts a live hotplug or mis-reports (log: $(tr '\n' '|' < "${log}"); out: ${got})"; fi
+if ! grep --quiet --fixed-strings -- "--add-device" "${log}" \
+   && grep --quiet --ignore-case "cannot be attached to a RUNNING domain" <<< "${got}"; then
+   pass "kvm --transient is rejected (no live 9p attach; nothing written)"
+else fail "kvm --transient not rejected (log: $(tr '\n' '|' < "${log}"); out: ${got})"; fi
 
 ## 16. kvm PERMANENT attach on a RUNNING domain is refused (needs poweroff), nothing attached.
 true > "${log}"
@@ -251,9 +250,22 @@ true > "${log}"
 got="$(STUB_LOG="${log}" STUB_DOMSTATE="shut off" STUB_HAS_SHARED=false \
    VIRSH="${stub_dir}/virsh" VIRT_XML="${stub_dir}/virt-xml" LOCAL_APT_REPOSITORY_BASE="${comma_repo}" \
    "${subject}" --target kvm attach testdom 2>&1 || true)"
-if ! grep --quiet --fixed-strings -- "--add-device" "${log}" && grep --quiet --ignore-case "comma or quote" <<< "${got}"; then
+if ! grep --quiet --fixed-strings -- "--add-device" "${log}" && grep --quiet --ignore-case "virt-xml cannot carry" <<< "${got}"; then
    pass "kvm attach rejects a comma in the share path (virt-xml injection guard)"
 else fail "comma in share path not rejected (got '${got}', log: $(tr '\n' '|' < "${log}"))"; fi
+
+## 19. CANARY: a share path with a BACKSLASH is rejected for kvm -- virtinst's POSIX shlex treats
+## backslash as an escape (/a\b parses as /ab; a trailing \ escapes the appended comma and drops
+## target=shared), silently exporting the wrong host dir. OLD guard (comma/quote only) accepted
+## it -> FAILS on old.
+bs_path="${tmp}/ev\\il"; mkdir --parents -- "${bs_path}"
+true > "${log}"
+got="$(STUB_LOG="${log}" STUB_DOMSTATE="shut off" STUB_HAS_SHARED=false \
+   VIRSH="${stub_dir}/virsh" VIRT_XML="${stub_dir}/virt-xml" LOCAL_APT_REPOSITORY_BASE="${bs_path}" \
+   "${subject}" --target kvm attach testdom 2>&1 || true)"
+if ! grep --quiet --fixed-strings -- "--add-device" "${log}" && grep --quiet --ignore-case "virt-xml cannot carry" <<< "${got}"; then
+   pass "kvm attach rejects a backslash in the share path (shlex escape guard)"
+else fail "backslash in share path not rejected (got '${got}', log: $(tr '\n' '|' < "${log}"))"; fi
 
 printf '%s\n' "" "${pass_count} pass, ${fail_count} fail, 0 skip"
 [ "${fail_count}" -eq 0 ]
