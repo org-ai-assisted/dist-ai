@@ -2,8 +2,12 @@
 
 AI test, reproduction, and fuzzing tooling for the Kicksecure and Whonix
 ecosystem, committed with AI assistance. This is the AI's own sandbox
-tooling: it runs only on disposable, untrusted CI, never ships to users,
-and never enters Kicksecure or Whonix.
+tooling: it never ships to users and never enters Kicksecure or Whonix. It
+runs in disposable, untrusted contexts -- ephemeral GitHub CI runners, the
+confined local sandbox qube, and a disposable VirtualBox guest on the
+persistent OVH test server. The OVH *host* is persistent (it holds VBox,
+accounts, and the results web root); the destructive and VM/image suites run
+only in its *disposable guest*, never on the host. See `## Where tests run`.
 
 For how AI-assisted contributions are handled, and why this code is trusted
 less than human-written code, see the org pages:
@@ -15,6 +19,12 @@ corpora, fuzz inputs, generated fixtures) are runtime data kept in the
 operator's private cache (`~/private-cache`), never in the repo or package.
 
 ## Components
+
+This table is **NOT exhaustive or authoritative** -- it is a hand-kept sample
+that drifts (shipping suites are omitted; a listed row can be stale). The
+authoritative, registry-derived list of every runnable suite is
+`dist-ai-tests-all --list-components` (and `--list` for the category:suite
+lines). Trust that command, not this table.
 
 | Component | Status | Location |
 |---|---|---|
@@ -50,6 +60,9 @@ operator's private cache (`~/private-cache`), never in the repo or package.
 | `vbox-ctl-local`         | shipping | `usr/share/dm-smbios-reader-boot-tests/vbox-ctl-local` |
 | `kvm-ctl-local`          | shipping | `usr/share/dm-smbios-reader-boot-tests/kvm-ctl-local` |
 | `image-test` (VBox fleet runner) | shipping | `usr/bin/image-test-*`, `usr/lib/systemd/system/image-test@.service` |
+| `dm-release-test` (one image-test lane) | shipping | `usr/bin/dm-release-test` (runs ON the OVH server, as root) |
+| `vbox-image-test` (multi-lane batch + publish) | shipping | `usr/bin/vbox-image-test` (dev-VM orchestrator; dispatches OVH lanes) |
+| `vbox-image-test-default` (default lane batch) | shipping | `usr/bin/vbox-image-test-default` (CAUTION: runs the whole multi-hour OVH batch) |
 | `dm-whonix-pair`         | shipping | `usr/bin/dm-whonix-pair` (+ `usr/share/dm-whonix-pair-tests/`) |
 | `dm-upgrade-regression`  | shipping | `usr/bin/dm-upgrade-regression` (+ `usr/share/dm-upgrade-regression-tests/`) |
 | `dm-shared-apt-repo`     | shipping | `usr/bin/dm-shared-apt-repo` |
@@ -69,8 +82,6 @@ operator's private cache (`~/private-cache`), never in the repo or package.
 | `web-analyzer-tests`     | shipping | `usr/share/web-analyzer-tests/` |
 | `website-tests`          | shipping | `usr/share/website-tests/` |
 | `private-ai-config-tests`   | shipping | `usr/share/private-ai-config-tests/` |
-| `discourse-dom-snapshot` | planned  | `usr/share/discourse-dom-snapshot/` |
-| `sdwdate-tests-fuzz`     | shipping | `usr/share/sdwdate-tests/` |
 
 Each component is independent. All of them ship in the single `dist-ai` Debian
 binary package, whose `debian/dist-ai.install` takes `usr/*` wholesale, so a
@@ -97,28 +108,169 @@ this repo, so a change here does not trigger that component's workflow. The
 regression suite for those tools (`sdwdate-onion-tester-tests`) is mapped to the
 component so it still gates that component's PRs.
 
+## Where tests run
+
+Three contexts, by blast radius:
+
+- **Dev host (this workstation)** -- LIGHT checks only: editing, `bash -n`, a
+  single suite you can reason about. `dist-ai-tests-all` **refuses to run here**
+  (a suite may mount, `rm`, or need root); the comprehensive matrix never runs
+  on the dev VM.
+- **Ephemeral GitHub CI runner / the confined local sandbox qube
+  (`temp-claude`)** -- disposable and isolated, so the suites run here. CI gates
+  per-component PRs; the local sandbox is for a full local pass.
+- **OVH test server** -- has the resources (AMD-V, disk, RAM) the VM/image lanes
+  need. The OVH *host* is **persistent** (it holds the VBox install, the test
+  accounts, and the results web root), so destructive, VM, and image runs never
+  touch it directly -- they run in a **disposable VirtualBox guest**
+  (`ovh-sandbox-vm`) or in per-user ephemeral VBox state on the host that is
+  wiped between runs. Disposable CI vs persistent OVH host vs disposable VBox
+  guest: the GUEST is the throwaway, the host is not.
+
+The host-refusal gate is in `dist-ai-tests-all` itself: outside GitHub CI it
+runs only when `DIST_AI_IN_SANDBOX=1` is set (wired **only** for a target the
+`qube-ctl` classifier declares `disposable`), or behind the explicit, warned
+`DIST_AI_ALLOW_HOST_TESTS=1` override. A non-disposable target gets no marker
+and the run refuses -- fail-closed.
+
 ## dist-ai-tests-all
 
-There is no single "run everything" target beyond this. `dist-ai-tests-all`
-(`usr/bin/dist-ai-tests-all`) runs the suites in one pass, aggregates the
+`dist-ai-tests-all` (`usr/bin/dist-ai-tests-all`) is the **host-safe
+aggregator**: it runs the registered suites in one pass, aggregates the
 per-suite result (PASS / FAIL / SKIP / TIMEOUT), and exits non-zero if any
-failed. Category flags select what runs -- `--core` (default), `--fuzz`,
-`--e2e`, `--integration`, or `--all`.
+failed. It is NOT the full matrix on its own -- the comprehensive VM/image
+matrix runs on the OVH disposable guest via `dist-ai-run-all-sandbox` (below);
+run bare on a real host it refuses (see `## Where tests run`).
 
-Pass `--repo-root <derivative-maker>` to point every suite at an in-tree
-checkout (it wires each suite's `*_REPO` / `*_BIN` / `PYTHONPATH` / positional
-argument automatically) instead of the installed package; a suite whose target
-is absent exits 77 and is reported SKIP. The dom-snapshot engine (`domsnap`) is a
-capture tool, not a pass/fail suite, so it is not registered here; its browser-free
-unit regressions run under `website-tests`.
+Category flags select what runs -- `--core` (default when no category given),
+`--fuzz`, `--e2e`, `--integration`, or `--all`. The dom-snapshot engine
+(`domsnap`) is a capture tool, not a pass/fail suite, so it is not registered
+here; its browser-free unit regressions run under `website-tests`.
+
+Full flag set (from `usage()`):
+
+- `--repo-root DIR` -- point every suite at a derivative-maker **monorepo**
+  checkout (`packages/<team>/<name>`); without it each suite falls back to its
+  installed `/usr` path (a stale install yields FALSE version-skew failures, so
+  a warning fires). A suite whose target is absent exits 77 and is reported SKIP.
+- `--component NAME` -- restrict the run to the suites owned by ONE component.
+  `--list-components` prints every valid NAME (registry-derived, authoritative).
+- `--component-root DIR` -- point the `--component` suites at a **standalone**
+  component checkout (the repo root itself, not a monorepo subpath): the per-repo
+  CI entry point. Requires `--component`.
+- `--helper-scripts-root DIR` -- supply a helper-scripts checkout for components
+  whose suites drive a helper-scripts tool (e.g. open-link-confirmation ->
+  sanitize-string), needed in standalone-component mode.
+- `--skip NAME` -- drop suite entrypoint NAME from the run (repeatable), e.g. one
+  temporarily broken / pending a merge, so a component's other suites still gate.
+  A dropped suite is announced `SKIPPED-BY-REQUEST`, never silent.
+- `--allow-skip NAME` -- authorize suite NAME to SKIP (exit 77 target-absent or
+  78 env-unmet) without failing the run (repeatable; one knob governs both
+  codes). **Under `--component`, an UNAUTHORIZED skip is a FAILURE** -- a suite
+  that could not resolve its target must not report the same green exit 0 as one
+  that ran and passed. Authorize only when a human decided it may legitimately be
+  absent, never to turn a red run green.
+- `--progress FILE` -- append each result line to FILE (durable-run progress).
+- `--timeout-core N` / `--timeout-fuzz N` / `--timeout-heavy N` -- per-suite
+  timeout in seconds (defaults 300 / 600 / 600).
+- `--list` -- print the selected `category:suite` lines and exit (machine
+  readable; runs nothing).
+- `--list-components` -- print every valid `--component` value, one per line.
+
+Env: `DIST_AI_TESTS_LOG_DIR` -- when set, the per-suite log dir is mktemp'd
+UNDER it and **preserved** on exit, so a long/durable run's per-suite logs
+survive for triage without a re-run (unset -> a private temp dir removed on
+exit).
 
 ```
-# core suites against an in-tree checkout
+# core suites against an in-tree monorepo checkout
 dist-ai-tests-all --core --repo-root ~/derivative-maker
 
-# everything (fuzz is long; e2e needs tor + sudo; integration needs a GUI stack)
+# one component from a standalone checkout (the per-repo CI path)
+dist-ai-tests-all --component secure-terminal --component-root ~/private-sources/secure-terminal
+
+# everything, host-safe aggregator only (fuzz is long; e2e needs tor + sudo;
+# integration needs a GUI stack) -- still refuses on a real host; use the
+# sandbox/OVH runner below for a real full run
 dist-ai-tests-all --all --repo-root ~/derivative-maker
 ```
+
+### Running the full matrix (OVH disposable guest)
+
+The one command that runs EVERYTHING against REAL checkouts is
+`dist-ai-run-all-sandbox` (sibling repo private-ai-config,
+`usr/bin/dist-ai-run-all-sandbox`). Canonical:
+
+```
+dist-ai-run-all-sandbox --target ovh-sandbox-vm --all
+```
+
+`--target ovh-sandbox-vm` runs on the disposable VirtualBox guest on the OVH
+server (resources + host safety); `--target temp-claude` (the default) runs in
+the local sandbox qube. It syncs the derivative-maker monorepo + dist-ai + the
+sibling repos (secure-terminal, the terminal corpora, the Pages sites) into the
+target, self-provisions (playwright, imagedeps, fuzzdeps, dist-ai's `Depends`
++ `Recommends`, and the per-component `dm-consumer.yml` apt-packages union),
+enables user-lingering, then runs `dist-ai-tests-all` **durably** (via `sandbox
+run-durable`, with its own bgjob supervisor + wake). Extra args forward to
+`dist-ai-tests-all` (e.g. `--fuzz`, `--component NAME`); with none it runs
+`--core`. `--repo-root` is managed by the wrapper (the synced monorepo) and is
+rejected if passed.
+
+The in-sandbox marker is wired **only** for a target `qube-ctl` declares
+`disposable` -- a persistent host gets no marker and `dist-ai-tests-all`
+refuses there. Declare a target `disposable` in the qube-ctl targets file to opt
+it in deliberately.
+
+**Re-pin gitlinks first.** Stale submodule gitlink pins make the run test
+OUTDATED code -> FALSE failures. CI checks out each submodule's `ai` tip, so CI
+stays green while the sandbox goes red on stale pins. Run `dm-tidy` first to
+re-pin every gitlink to its `ai` tip before a full run.
+
+### dist-ai-flake-hunt
+
+`dist-ai-flake-hunt` is the sanctioned flake-repro tool: it reruns a suspected
+flaky test under parallelism + load and captures the failures.
+
+```
+dist-ai-flake-hunt --parallel N --load -- <test>
+```
+
+### The wire() model (how suites drive the REAL scripts)
+
+Suites never copy a package script -- they drive the ACTUAL script from the
+checkout, via overridable bases. `dist-ai-tests-all`'s `wire()` exports the
+right `*_REPO` / `*_PATH` / `*_BIN` / `PYTHONPATH` / positional args per suite:
+
+- Helper bases: `MSGCOLLECTOR_REPO` / `MSGCOLLECTOR_PATH`, `HELPER_SCRIPTS_PATH`,
+  and the like. **Unset means production** `/usr/libexec` (byte-identical to the
+  installed path); set, the suite runs the checkout in place with nothing written
+  to `/usr/libexec`.
+- `pkg_dir()` resolution for a subject NAME, in order: the ambient
+  `DIST_AI_PKG_<NAME>` override (NAME uppercased, `-` -> `_`; the seam for a
+  non-monorepo sibling like secure-terminal) > `--component-root` when NAME is the
+  selected component > the monorepo `packages/<team>/<name>` join under
+  `--repo-root`. A standalone sibling with no monorepo subpath yields empty, so
+  its suite SKIPs (77) in `--repo-root` mode instead of chasing a path that never
+  existed.
+- **Fail-closed rule**: a non-empty but ABSENT `*_PATH` / `*_REPO` must FAIL, never
+  silently fall back to the installed copy -- `pkg_dir` deliberately yields the
+  checkout path even when the checkout is missing, and the consuming suites treat
+  an unreadable base as a hard FAIL. Nulling an absent checkout (letting it fall
+  back to `/usr/libexec`) would hide exactly the drift the wiring exists to catch.
+
+See `dist-ai/CLAUDE.md` for the authoritative test-authoring rules.
+
+## Adding a suite
+
+1. Drop the suite tree under `usr/share/<component>-tests/`.
+2. Add a runner `usr/bin/<component>-tests` (an entrypoint in the same bin dir).
+3. Register the entrypoint name in the right array in `dist-ai-tests-all`:
+   `core_suites` / `fuzz_suites` / `e2e_suites` / `integration_suites`.
+4. Add a `wire()` case that exports the suite's `*_REPO` / `*_PATH` / positional
+   args from `pkg_dir`, so `--repo-root` / `--component-root` targets the checkout.
+
+No packaging change is needed: `debian/dist-ai.install` ships `usr/*` wholesale.
 
 ## domsnap (dom-snapshot)
 
@@ -637,6 +789,78 @@ Tools that run built Kicksecure/Whonix disk images under VirtualBox on the AMD O
 bare-metal test server (headless, GPU-less). The `dm-smbios-reader-boot-tests` harness
 above owns the serial/SMBIOS boot path; the tools here own the GUI-driven install, leak,
 and upgrade lanes, their on-demand runner + results plane, and the host plumbing.
+
+**These dispatch REAL multi-hour OVH jobs as root. A single lane is ~40-50 min; a
+batch is HOURS. Never run one to "check arg parsing" -- `vbox-image-test-default` with
+no args runs the WHOLE default batch, and `vbox-image-test` runs every lane you pass.
+To inspect WITHOUT running, use `vbox-image-test-default --dry-run` (alias
+`--print-lanes`), which prints the resolved lanes and exits.**
+
+### dm-release-test (one image-test lane)
+
+End-to-end test of ONE Kicksecure/Whonix image: resolve the version, pick the test
+account by bless-state, acquire/install (or import) the image, run the matching lane, and
+publish the verdict to the results plane. Runs ON the OVH server as root. The glue over
+`iso-download` / `dm-calamares-install` / `dm-whonix-pair` / the results publisher;
+manual-invoke (no scheduler).
+
+```
+dm-release-test GUEST INTERFACE --source official|built [--lane inst|leak] \
+    [--channel stable|developers] [--version VER] [--firmware bios|efi|efi-secureboot] \
+    [--iso PATH] [--ova-gw PATH --ova-ws PATH] [--local-repo kicksecure|whonix] \
+    [--coreboot-rom PATH] [--provision] [--target virtualbox|kvm] [--dry-run]
+```
+
+- `GUEST` = `kicksecure | whonix`; `INTERFACE` = `lxqt | cli`.
+- `--source` is **MANDATORY, no default** (absence fails loud): `official` downloads a
+  published release (`--channel` picks the stream); `built` tests a LOCAL artifact --
+  kicksecure `--iso PATH`, or a whonix `--ova-gw PATH --ova-ws PATH` pair imported directly
+  via VBoxManage. A built run carries a build-distinct `--version` LABEL so it can never
+  overwrite an official-release results cell.
+- `--lane inst|leak` is MANDATORY for whonix (both are real lanes); kicksecure is always
+  `inst` (`--lane leak` is rejected).
+
+### vbox-image-test (multi-lane batch + publish)
+
+Dev-VM orchestrator: runs each `dm-release-test` lane on the OVH server (via `server-exec`,
+as root), SEQUENTIALLY, then ALWAYS publishes the results plane to the public Pages site
+once (via an EXIT trap, so a lane failure or interrupt never loses the publish). The
+run/publish step spans two machines (lanes run on OVH; the Pages push happens here on the
+dev VM), which is why it lives in this dev-VM tool and not in `dm-release-test`.
+
+Each lane is one `dm-release-test` invocation's args as a single string --
+`"GUEST IFACE [dm-release-test args]"`:
+
+```
+vbox-image-test [--no-publish] [--local-repo kicksecure|whonix] \
+  "kicksecure lxqt --source built --iso /path/to/Kicksecure-LXQt-<v>.Intel_AMD64.iso" \
+  "whonix lxqt --source official --lane inst --channel stable" \
+  "whonix lxqt --source official --lane leak --version 18.2.1.9"
+```
+
+A multi-lane batch is HOURS -- drive it durably (`bgjob-run --name vbox-image-test
+--progress <log> --max-runtime 0 -- vbox-image-test '<lane>' ...`).
+
+### vbox-image-test-default (default lane batch)
+
+The DEFAULT, conservative batch of the important lanes -- run + published in one command
+via `vbox-image-test`. It encodes the lane-importance policy and each lane's MANDATORY
+`--source` (kicksecure = `built` when `--iso` is given, else `official`; the whonix lanes
+= `official`). Default set: kicksecure lxqt EFI+SecureBoot (flagship), kicksecure lxqt
+BIOS (legacy boot), whonix lxqt BIOS `--lane inst`, whonix lxqt BIOS `--lane leak`, whonix
+cli BIOS `--lane inst`.
+
+```
+vbox-image-test-default [--iso KS_ISO] [--channel stable|developers] [--version VER] \
+    [--coreboot-rom ROM] [--local-repo kicksecure|whonix] [--add 'LANE']... \
+    [--no-publish] [--dry-run]
+```
+
+- **WARNING: invoking this with no args EXECUTES the whole multi-hour OVH batch.** Use
+  `--dry-run` (alias `--print-lanes`) to print the resolved lanes and exit without running.
+- `--version VER` is REQUIRED with `--channel developers` (the whonix lanes need the pin).
+- `--coreboot-rom` / `--add 'LANE'` are OPT-IN extras, never in the default set.
+- A full batch is HOURS -- drive it durably under `bgjob-run`.
 
 ### image-test runner (`image-test-run`, `image-test@.service`, `image-test-gc`, `image-test-result-emit`)
 
