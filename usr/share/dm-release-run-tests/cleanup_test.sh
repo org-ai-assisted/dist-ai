@@ -21,20 +21,20 @@ export LC_ALL=C
 
 test_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
 
-subject="${DM_RELEASE_TEST_BIN:-}"
+subject="${DM_RELEASE_RUN_BIN:-}"
 if [ -z "${subject}" ]; then
-   if [ -f "${test_dir}/../../bin/dm-release-test" ]; then
-      subject="${test_dir}/../../bin/dm-release-test"
+   if [ -f "${test_dir}/../../bin/dm-release-run" ]; then
+      subject="${test_dir}/../../bin/dm-release-run"
    else
-      subject='/usr/bin/dm-release-test'
+      subject='/usr/bin/dm-release-run'
    fi
 fi
-[ -r "${subject}" ] || { printf '%s\n' "FATAL: dm-release-test not found at ${subject}" >&2; exit 1; }
-# shellcheck source=../../bin/dm-release-test
+[ -r "${subject}" ] || { printf '%s\n' "FATAL: dm-release-run not found at ${subject}" >&2; exit 1; }
+# shellcheck source=../../bin/dm-release-run
 source "${subject}"
 
 failures=0
-work="$(mktemp --directory --tmpdir dm-release-test-cleanup.XXXXXX)"
+work="$(mktemp --directory --tmpdir dm-release-run-cleanup.XXXXXX)"
 
 cleanup_test_cleanup() {
    [ -n "${work}" ] || return 0
@@ -45,8 +45,8 @@ trap cleanup_test_cleanup EXIT
 ## Every seam that keeps the subject off REAL state is set before the first subject call:
 ## run as root, an unset seam would reclaim a real kept run's marker and staged ISO dir.
 export ISO_DIR="${work}/iso"
-export DM_RELEASE_TEST_LOCK_DIR="${work}/lock"
-export DM_RELEASE_TEST_STATE_DIR="${work}/state"
+export DM_RELEASE_RUN_LOCK_DIR="${work}/lock"
+export DM_RELEASE_RUN_STATE_DIR="${work}/state"
 mkdir --parents -- "${ISO_DIR}"
 
 stubbin="${work}/bin"
@@ -131,7 +131,7 @@ check "pkill ran BEFORE userdel" "$([ -n "${pkill_line}" ] && [ -n "${userdel_li
 rt_kept_marker 'eph-inst-kicksecure-18-2-3-5'
 marker="${rt_marker}"
 check "keep: marker lives in the persistent state dir, not the /run lock dir" \
-   "$([ "${marker}" = "${DM_RELEASE_TEST_STATE_DIR}/kept-eph-inst-kicksecure-18-2-3-5.staged" ] && printf '%s' "true" || printf '%s' "false")"
+   "$([ "${marker}" = "${DM_RELEASE_RUN_STATE_DIR}/kept-eph-inst-kicksecure-18-2-3-5.staged" ] && printf '%s' "true" || printf '%s' "false")"
 
 ## Sets $? for the next command, as main's exit status does for the EXIT trap.
 rc_is() {
@@ -141,7 +141,7 @@ rc_is() {
 ## (a) FAILED run, keep on (default): nothing torn down, staged ISO kept, marker written.
 true >| "${order}"
 rt_staged_dir="$(mktemp --directory -- "${ISO_DIR}/.built-XXXXXX")"
-export DM_RELEASE_TEST_KEEP_FAILED=1
+export DM_RELEASE_RUN_KEEP_FAILED=1
 rc_is 5 || STUB_PGREP_PIDS='4242' rt_eph_cleanup >/dev/null 2>&1
 check "keep: failed run tears nothing down" "$([ ! -s "${order}" ] && printf '%s' "true" || printf '%s' "false")"
 check "keep: staged ISO dir kept (VM still has it attached)" "$([ -d "${rt_staged_dir}" ] && printf '%s' "true" || printf '%s' "false")"
@@ -153,7 +153,7 @@ kept_dir="${rt_staged_dir}"
 ## (b) FAILED run, keep off: torn down as before.
 true >| "${order}"
 rt_staged_dir=""
-export DM_RELEASE_TEST_KEEP_FAILED=0
+export DM_RELEASE_RUN_KEEP_FAILED=0
 rc_is 5 || rt_eph_cleanup >/dev/null 2>&1
 check "no-keep: failed run invokes image-test-gc" "$(grep --quiet '^image-test-gc ' -- "${order}" && printf '%s' "true" || printf '%s' "false")"
 check "no-keep: failed run invokes userdel" "$(grep --quiet '^userdel ' -- "${order}" && printf '%s' "true" || printf '%s' "false")"
@@ -182,7 +182,7 @@ check "reclaim: ignores a '..' escape from ISO_DIR/.built-*" "$([ -d "${victim}"
 true >| "${order}"
 rt_lock_dir
 lockdir="${rt_lockdir}"
-exec {held_fd}>"${lockdir}/dm-release-test-eph-inst-kicksecure-built.lock"
+exec {held_fd}>"${lockdir}/dm-release-run-eph-inst-kicksecure-built.lock"
 flock --nonblock "${held_fd}"
 rt_sweep_eph_leftovers 'eph-inst-kicksecure-18-2-3-5' >/dev/null 2>&1
 exec {held_fd}>&-
@@ -196,13 +196,13 @@ check "sweep: persist account untouched" "$(grep --quiet -- 'persist-inst' "${or
 ## inside the EXIT trap that skips teardown (a die in "$(...)" was once masked and wrote
 ## the marker to '/kept-ACCOUNT.staged').
 printf '%s\n' 'not a dir' > "${work}/afile"
-export DM_RELEASE_TEST_KEEP_FAILED=1
+export DM_RELEASE_RUN_KEEP_FAILED=1
 true >| "${order}"
 bad_staged="$(mktemp --directory -- "${ISO_DIR}/.built-XXXXXX")"
 bad_rc=0
 (
    # shellcheck disable=SC2030  # scoped to this subshell on purpose
-   export DM_RELEASE_TEST_STATE_DIR="${work}/afile/state"
+   export DM_RELEASE_RUN_STATE_DIR="${work}/afile/state"
    rt_staged_dir="${bad_staged}"
    rc_is 5 || STUB_PGREP_PIDS='4242' rt_eph_cleanup
 ) >/dev/null 2>"${work}/bad.err" || bad_rc=$?
@@ -216,14 +216,14 @@ check "unusable state dir: torn down (account + staged ISO)" \
 rel_rc=0
 (
    # shellcheck disable=SC2030,SC2031  # scoped to this subshell on purpose
-   export DM_RELEASE_TEST_LOCK_DIR='relative/lock'
+   export DM_RELEASE_RUN_LOCK_DIR='relative/lock'
    rt_lock_dir
 ) >/dev/null 2>&1 || rel_rc=$?
 check "a relative lock dir is refused" "$([ "${rel_rc}" = 2 ] && printf '%s' "true" || printf '%s' "false")"
 
 ## (g) a run starting while a sweep briefly holds its account's lock WAITS for it (bounded),
 ## instead of dying 'another run holds the lock'.
-wait_lock="${lockdir}/dm-release-test-eph-inst-wait.lock"
+wait_lock="${lockdir}/dm-release-run-eph-inst-wait.lock"
 held_flag="${work}/held"
 ## Hold the lock for $1 seconds in the background; return once it is actually held. The
 ## subshell locks its own fd, then becomes the sleep: ONE process holds the lock, so one
@@ -245,12 +245,12 @@ hold_wait_lock() {
 }
 hold_wait_lock 3
 wait_rc=0
-( DM_RELEASE_TEST_LOCK_WAIT=30 rt_lock_account 'eph-inst-wait' ) >/dev/null 2>&1 || wait_rc=$?
+( DM_RELEASE_RUN_LOCK_WAIT=30 rt_lock_account 'eph-inst-wait' ) >/dev/null 2>&1 || wait_rc=$?
 check "lock: waits out a briefly held lock (rc=${wait_rc})" "$([ "${wait_rc}" = 0 ] && printf '%s' "true" || printf '%s' "false")"
 wait "${sweep_holder}" || true
 hold_wait_lock 600
 wait_rc=0
-( DM_RELEASE_TEST_LOCK_WAIT=1 rt_lock_account 'eph-inst-wait' ) >"${work}/wait.out" 2>&1 || wait_rc=$?
+( DM_RELEASE_RUN_LOCK_WAIT=1 rt_lock_account 'eph-inst-wait' ) >"${work}/wait.out" 2>&1 || wait_rc=$?
 check "lock: the wait is bounded, dies with the SETUP rc (rc=${wait_rc}: $(tr '\n' ' ' < "${work}/wait.out"))" "$([ "${wait_rc}" = 2 ] && printf '%s' "true" || printf '%s' "false")"
 kill -- "${sweep_holder}" 2>/dev/null || true
 wait "${sweep_holder}" || true
@@ -263,7 +263,7 @@ rt_staged_dir=""
 true >| "${busctl_log}"
 rc_is 5 || STUB_PGREP_PIDS='4242 4243' rt_eph_cleanup 2>"${keep_out}" >/dev/null
 check "keep: VM processes moved into their own scope" \
-   "$(grep --quiet -- 'StartTransientUnit .*dm-release-test-kept-eph-inst-kicksecure-18-2-3-5-.*\.scope fail 1 PIDs au 2 4242 4243 0' "${busctl_log}" && printf '%s' "true" || printf '%s' "false")"
+   "$(grep --quiet -- 'StartTransientUnit .*dm-release-run-kept-eph-inst-kicksecure-18-2-3-5-.*\.scope fail 1 PIDs au 2 4242 4243 0' "${busctl_log}" && printf '%s' "true" || printf '%s' "false")"
 true >| "${order}"
 rt_staged_dir="$(mktemp --directory -- "${ISO_DIR}/.built-XXXXXX")"
 detach_fail_dir="${rt_staged_dir}"

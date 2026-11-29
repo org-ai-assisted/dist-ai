@@ -6,7 +6,7 @@
 ## AI-Assisted
 
 ## The DEFAULT VBox image-test batch -- a CONSERVATIVE set of the important lanes, run + published
-## in one command via vbox-image-test. This encodes the lane-importance policy:
+## in one command via vbox-image-test-run. This encodes the lane-importance policy:
 ##
 ##   Each lane carries the MANDATORY --source: kicksecure is --source built when --iso is given
 ##   (tests THIS build), else --source official; the whonix lanes are --source official (the
@@ -19,17 +19,17 @@
 ##     - whonix     cli   BIOS  --lane inst   (CLI edition; its gateway is the CLI gateway)
 ##
 ##   INTENDED-BUT-NOT-YET-SUPPORTED:
-##     - kicksecure VM-IMAGE (OVA) lxqt EFI -- dm-release-test has NO kicksecure OVA-import path
+##     - kicksecure VM-IMAGE (OVA) lxqt EFI -- dm-release-run has NO kicksecure OVA-import path
 ##       (kicksecure = ISO download+install only); needs a new harness lane before it can default.
 ##
 ##   OPT-IN ONLY (never in the default set; add with a flag):
 ##     --coreboot-rom R  the kicksecure coreboot/dasharo firmware lane (efi, ROM at R)
-##     --add 'LANE'      any extra raw dm-release-test lane (repeatable)
+##     --add 'LANE'      any extra raw dm-release-run lane (repeatable)
 ##
 ## Whonix lanes use the pre-imported pairs, so they assume those pairs are provisioned at the
-## resolved --channel version (re-provision a stale pair; see dm-release-test --provision).
+## resolved --channel version (re-provision a stale pair; see dm-release-run --provision).
 ## The whonix INST lanes in particular need a pre-provisioned pair at the resolved version, so
-## with --channel developers run `dm-release-test <guest> <iface> --lane inst --provision ...`
+## with --channel developers run `dm-release-run <guest> <iface> --lane inst --provision ...`
 ## FIRST -- a developers INST lane has no blessed stable pin to fall back on.
 ##
 ## MODE IS EXPLICIT (no silent default): pass --run (alias --execute) to EXECUTE the real multi-hour
@@ -37,7 +37,7 @@
 ## A call with NEITHER is a usage error (exit 64) -- so inspecting never fires the batch, AND a
 ## mode-less call never exits 0 as if the batch ran+passed (a false green). --dry-run wins if both given.
 ##
-## Usage: vbox-image-test-default [--iso KS_ISO] [--channel stable|developers] [--version VER]
+## Usage: vbox-image-test-batch [--iso KS_ISO] [--channel stable|developers] [--version VER]
 ##                                [--coreboot-rom ROM] [--add 'LANE']... [--no-publish] [--run] [--dry-run]
 ##   --version VER is REQUIRED with --channel developers (for the whonix lanes; see above).
 ## A full batch is HOURS -- drive it durably under bgjob-run.
@@ -56,14 +56,14 @@ usage() {
    printf '%s\n' \
       "Usage: ${me} [--iso KS_ISO] [--channel stable|developers] [--version VER] [--coreboot-rom ROM] [--local-repo kicksecure|whonix] [--add 'LANE']... [--no-publish] [--dry-run]" \
       "Runs the DEFAULT lane batch (kicksecure lxqt EFI+SecureBoot + BIOS; whonix lxqt BIOS inst + leak;" \
-      "whonix cli BIOS inst) then publishes once (via vbox-image-test)." \
+      "whonix cli BIOS inst) then publishes once (via vbox-image-test-run)." \
       "--local-repo kicksecure|whonix: close the build->test loop -- the whonix CLI INST lane upgrades from" \
       "the fast LOCAL apt repo (THIS build's packages). Applies to that lane ONLY (the lxqt inst lane cannot" \
       "get root for repo-add-local and HONESTLY keeps testing the published image; kicksecure built-testing" \
       "is via --iso, already closed). Populate the repo first: derivative-maker --skip-published-packages." \
       "--version VER is REQUIRED with --channel developers (whonix developers OVAs are not auto-discoverable);" \
       "it is threaded into the whonix lanes only. The whonix INST lanes need a pre-provisioned pair at the" \
-      "resolved version (with --channel developers, run dm-release-test ... --lane inst --provision first)." \
+      "resolved version (with --channel developers, run dm-release-run ... --lane inst --provision first)." \
       "MODE IS REQUIRED: --run (alias --execute) EXECUTES the multi-hour OVH batch; --dry-run (alias" \
       "--print-lanes) PREVIEWS the lanes (exit 0). NEITHER given is a usage error (exit 64), never a false pass." \
       "Opt-in: --coreboot-rom ROM, --add 'LANE'." \
@@ -85,7 +85,7 @@ while [ "$#" -ge 1 ]; do
       --iso)
          [ "$#" -ge 2 ] || { printf '%s\n' "${me}: --iso needs a path" >&2; exit 64; }
          ## A lane is a single space-joined string that the remote shell re-splits into
-         ## dm-release-test args, so a path with whitespace mis-splits (and vbox-image-test
+         ## dm-release-run args, so a path with whitespace mis-splits (and vbox-image-test-run
          ## cannot embed a space in one token). Reject it early rather than fail cryptically.
          case "$2" in
             *[[:space:]]*)
@@ -104,11 +104,11 @@ while [ "$#" -ge 1 ]; do
       --version)
          [ "$#" -ge 2 ] || { printf '%s\n' "${me}: --version needs a value" >&2; exit 64; }
          ## --version is threaded verbatim into a lane spec that the remote side re-splits on
-         ## whitespace into dm-release-test args; a value with a space would inject extra options
+         ## whitespace into dm-release-run args; a value with a space would inject extra options
          ## (e.g. --version '18.9 --lane leak' turns an inst lane into a leak lane). Reject it.
          case "$2" in
             *[[:space:]]*)
-               printf '%s\n' "${me}: --version must not contain whitespace (would inject extra dm-release-test options)" >&2
+               printf '%s\n' "${me}: --version must not contain whitespace (would inject extra dm-release-run options)" >&2
                exit 64
                ;;
          esac
@@ -179,7 +179,7 @@ case "${channel}" in
       ;;
 esac
 
-## Whonix developers builds publish OVAs, not an auto-discoverable ISO index, so dm-release-test
+## Whonix developers builds publish OVAs, not an auto-discoverable ISO index, so dm-release-run
 ## cannot resolve a whonix developers version without --version. Reject early (before a HOURS-long
 ## batch) rather than emit whonix lanes that die at version resolution.
 if [ "${channel}" = 'developers' ] && [ -z "${version}" ]; then
@@ -195,13 +195,13 @@ ks_src="--source official --channel ${channel}"
 
 ## Whonix source: the pre-imported release pair (--source official). --version, when given, is
 ## threaded ONLY here -- the whonix lanes need it for developers, and a whonix version must not
-## pin kicksecure's. Firmware is applied to the imported pair by dm-release-test.
+## pin kicksecure's. Firmware is applied to the imported pair by dm-release-run.
 whonix_src="--source official --channel ${channel}"
 [ -z "${version}" ] || whonix_src="${whonix_src} --version ${version}"
 
 ## --local-repo closes the build->test loop for the whonix CLI INST lane ONLY: that lane upgrades
 ## (check 3) from the fast LOCAL apt repo (THIS build's packages over the 'shared' vboxsf). It does
-## NOT apply to the lxqt inst lane (its user cannot obtain root for repo-add-local -- dm-release-test
+## NOT apply to the lxqt inst lane (its user cannot obtain root for repo-add-local -- dm-release-run
 ## rejects it; the lxqt lane HONESTLY keeps testing the published image), nor to leak, nor to
 ## kicksecure (kicksecure built-testing is via --iso, already a built-this-build lane). Empty = off.
 whonix_cli_inst="whonix cli --lane inst ${whonix_src} --firmware bios"
@@ -224,7 +224,7 @@ args=()
 
 ## Reject a newline- or quote-bearing lane BEFORE the dry-run preview, so --dry-run and a real run
 ## AGREE: such an --add otherwise previews and exits 0 under --dry-run, while the real run's
-## vbox-image-test rejects it (exit 64). Mirror both of vbox-image-test's rejects here.
+## vbox-image-test-run rejects it (exit 64). Mirror both of vbox-image-test-run's rejects here.
 nl=$'\n'
 for _lane in "${lanes[@]}"; do
    case "${_lane}" in
@@ -253,4 +253,4 @@ if [ "${dry_run}" = "true" ]; then
    exit 0
 fi
 
-vbox-image-test "${args[@]}" "${lanes[@]}"
+vbox-image-test-run "${args[@]}" "${lanes[@]}"

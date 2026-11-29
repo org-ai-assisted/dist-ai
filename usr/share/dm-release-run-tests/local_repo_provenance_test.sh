@@ -5,7 +5,7 @@
 
 ## AI-Assisted
 
-## Pins dm-release-test's --local-repo wiring for the whonix cli INST lane (closing the
+## Pins dm-release-run's --local-repo wiring for the whonix cli INST lane (closing the
 ## build->test loop):
 ##   - rt_lane_whonix_inst THREADS --local-repo <deriv> to dm-whonix-pair (so the pair enables the
 ##     fast local repo for check 3), only when --local-repo was set; byte-unchanged otherwise.
@@ -26,19 +26,19 @@ export LC_ALL=C
 
 test_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
 
-subject="${DM_RELEASE_TEST_BIN:-}"
+subject="${DM_RELEASE_RUN_BIN:-}"
 if [ -z "${subject}" ]; then
-   if [ -f "${test_dir}/../../bin/dm-release-test" ]; then
-      subject="${test_dir}/../../bin/dm-release-test"
+   if [ -f "${test_dir}/../../bin/dm-release-run" ]; then
+      subject="${test_dir}/../../bin/dm-release-run"
    else
-      subject='/usr/bin/dm-release-test'
+      subject='/usr/bin/dm-release-run'
    fi
 fi
-[ -r "${subject}" ] || { printf '%s\n' "FATAL: dm-release-test not found at ${subject}" >&2; exit 1; }
+[ -r "${subject}" ] || { printf '%s\n' "FATAL: dm-release-run not found at ${subject}" >&2; exit 1; }
 # shellcheck disable=SC1090
 source "${subject}"
 
-work="$(mktemp --directory --tmpdir dm-release-test-localrepo.XXXXXX)"
+work="$(mktemp --directory --tmpdir dm-release-run-localrepo.XXXXXX)"
 # shellcheck disable=SC2317  ## runs via the EXIT trap
 cleanup() { safe-rm --recursive --force -- "${work}"; }
 trap cleanup EXIT

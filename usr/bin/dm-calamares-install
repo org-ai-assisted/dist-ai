@@ -28,7 +28,7 @@ export LC_ALL=C
 me="${0##*/}"
 VBOXMANAGE="${VBOXMANAGE:-VBoxManage}"
 ## Standalone firmware-apply tool (the single source for the modifyvm --firmware + NVRAM enroll
-## sequence), shared with dm-release-test. Overridable for the unit test.
+## sequence), shared with dm-release-run. Overridable for the unit test.
 DM_VBOX_FIRMWARE="${DM_VBOX_FIRMWARE:-dm-vbox-firmware}"
 ## Capture any EXPLICIT env override of the guest primitives BEFORE the backend default applies,
 ## so resolve_backend can flip the default to the kvm primitive under --target kvm WITHOUT
@@ -114,7 +114,7 @@ check_log=""
 ## written here for the results plane -- proof of the boot lane the guest actually ran.
 firmware_evidence_file=""
 ## When true, a FAILED run leaves its VM running for post-mortem inspection instead of
-## powering it off. The caller owns reclaiming it (dm-release-test does, next run).
+## powering it off. The caller owns reclaiming it (dm-release-run does, next run).
 keep_failed="false"
 ## Set true once THIS run starts the VM, so the exit trap powers off only our VM.
 vm_started="false"
@@ -997,7 +997,7 @@ gui_compositor_stop() {
       "${VBOXMANAGE}" setextradata global GUI/SuppressMessages >/dev/null 2>&1 || true
    fi
    ## A KEPT --keep-failed VM: leave its frontend + compositor ALIVE (killing the in-process
-   ## VirtualBoxVM would abort the VM being kept for inspection; dm-release-test's next ephemeral
+   ## VirtualBoxVM would abort the VM being kept for inspection; dm-release-run's next ephemeral
    ## cleanup reclaims it). Only the SuppressMessages restore above applies.
    [ "${vm_kept}" = 'true' ] && return 0
    ## Stop the VM frontend first (clean in-process VMM exit). The frontend runs in the LANE's session,
@@ -1378,7 +1378,7 @@ mok_host_enroll() {
    local der uuid req_dir
    der="$(mktemp --tmpdir "${vm}.XXXXXX.der")"
    ## Read the MOK PUBLIC cert off the installed disk as root WITHOUT host sudo: a
-   ## dm-release-test runner is deliberately sudo-less (vboxusers only, never sysmaint),
+   ## dm-release-run runner is deliberately sudo-less (vboxusers only, never sysmaint),
    ## so escalate ONLY this one read via the narrow privleap action 'vbox-disk-extract-mok'
    ## -- its arg-scoped wrapper reads ONLY this caller's own VM disk and ONLY the public
    ## /var/lib/dkms/mok.pub. The request (disk path + LUKS passphrase) is handed over in the
@@ -1409,7 +1409,7 @@ mok_host_enroll() {
 ## --cli --ci) above all. Without this the record keeps only a FAILURE tail, so a green run shows
 ## NO evidence the checks ran at all (a reviewer cannot see that systemcheck passed). Honest by
 ## construction: the battery is fail-fast + FATAL (a failed check die()s before this runs), so
-## reaching here means every listed check passed. dm-release-test threads a non-empty check_log
+## reaching here means every listed check passed. dm-release-run threads a non-empty check_log
 ## into the published step's stderr tail -> result.json -> the results page.
 write_pass_roster() {
    [ -n "${check_log}" ] || return 0
@@ -1540,7 +1540,7 @@ capture_firmware_lane() {
       esac
    done <<< "${id_out}"
    ## Fail CLOSED on a missing / errored / partial / out-of-order classifier result. MATCH must be
-   ## a definite true|false (dm-release-test forwards only true|false; anything else becomes a null
+   ## a definite true|false (dm-release-run forwards only true|false; anything else becomes a null
    ## the results site reads as GREEN). An empty OR 'unverified' detected can NEVER be a pass, so it
    ## forces MATCH=false even if a stray 'match=true' was printed without a detected line.
    [ -n "${detected}" ] || detected='unverified'
@@ -2362,7 +2362,7 @@ main() {
    return "${PASS_RC}"
 }
 
-## Sourced (dm-release-test-tests) -> expose the functions without running;
+## Sourced (dm-release-run-tests) -> expose the functions without running;
 ## executed -> run.
 if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
    main "$@"

@@ -454,7 +454,7 @@ case "${cmd}" in
       ;;
    repo-path)
       ## Single source of the per-derivative host repo dir, for a caller that records
-      ## provenance (dm-release-test's localRepo block) without re-deriving repo_parent.
+      ## provenance (dm-release-run's localRepo block) without re-deriving repo_parent.
       check_derivative "${1:-}"
       printf '%s\n' "$(repo_dir_for "${1}")"
       ;;

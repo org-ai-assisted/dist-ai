@@ -5,11 +5,11 @@
 
 ## AI-Assisted
 
-## --source is MANDATORY. A STALE local vbox-image-test/-default (predating mandatory --source)
-## emits lanes with NO --source, and this (freshly deployed) dm-release-test then fails at
+## --source is MANDATORY. A STALE local vbox-image-test-run/-default (predating mandatory --source)
+## emits lanes with NO --source, and this (freshly deployed) dm-release-run then fails at
 ## rt_resolve_origin. The stale orchestrator cannot detect its own staleness, so the server-side
 ## error is the ONE place to catch it -- it must name the remediation (rebuild + dpkg -i the
-## dist-ai .deb LOCALLY). Drives the REAL dm-release-test with a missing --source (it reaches the
+## dist-ai .deb LOCALLY). Drives the REAL dm-release-run with a missing --source (it reaches the
 ## die after pure validation only -- no root, no network) and asserts the exit code + the hint.
 ## [CANARY: pre-fix the die text lacked the stale-local-install remediation.]
 
@@ -22,15 +22,15 @@ shopt -s shift_verbose
 export LC_ALL=C
 
 test_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
-subject="${DM_RELEASE_TEST_BIN:-}"
+subject="${DM_RELEASE_RUN_BIN:-}"
 if [ -z "${subject}" ]; then
-   if [ -x "${test_dir}/../../bin/dm-release-test" ]; then
-      subject="${test_dir}/../../bin/dm-release-test"
+   if [ -x "${test_dir}/../../bin/dm-release-run" ]; then
+      subject="${test_dir}/../../bin/dm-release-run"
    else
-      subject='/usr/bin/dm-release-test'
+      subject='/usr/bin/dm-release-run'
    fi
 fi
-[ -x "${subject}" ] || { printf '%s\n' "FATAL: dm-release-test not executable at ${subject}" >&2; exit 1; }
+[ -x "${subject}" ] || { printf '%s\n' "FATAL: dm-release-run not executable at ${subject}" >&2; exit 1; }
 
 pass=0
 fail=0

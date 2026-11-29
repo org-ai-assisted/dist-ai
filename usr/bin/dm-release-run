@@ -38,7 +38,7 @@
 ##     or gc'd here; a missing/privileged leak account fails SETUP, never a leak FAIL.
 ##
 ## Runs as root on the server (creates users, publishes to the web root); drops
-## to the test account for every VM operation. Sourced by dm-release-test-tests
+## to the test account for every VM operation. Sourced by dm-release-run-tests
 ## to unit-test the pure-logic helpers.
 
 set -o errexit
@@ -82,7 +82,7 @@ IMAGE_TEST_GC="${IMAGE_TEST_GC:-image-test-gc}"
 ## 1 (default): a FAILED run keeps its ephemeral account, its running VM and its staged
 ## ISO for post-mortem inspection; the next run of the same account reclaims them first
 ## (rt_eph_reclaim). 0: tear down on every exit.
-DM_RELEASE_TEST_KEEP_FAILED="${DM_RELEASE_TEST_KEEP_FAILED:-1}"
+DM_RELEASE_RUN_KEEP_FAILED="${DM_RELEASE_RUN_KEEP_FAILED:-1}"
 VBOXMANAGE="${VBOXMANAGE:-VBoxManage}"
 ## Dir holding the patched CorebootRom-aware VBoxManage (+ its shared libs), for the opt-in
 ## --coreboot-rom lane. Mirrors the dasharo firmware-port selector: a source-built VBoxManage
@@ -92,7 +92,7 @@ DASHARO_VBOX_BIN="${DASHARO_VBOX_BIN:-}"
 DIST_INSTALLER_CLI="${DIST_INSTALLER_CLI:-dist-installer-cli}"
 ## dist-installer-cli REFUSES to run as root; it must be invoked by a non-root,
 ## passwordless-sudo-capable user (it sudo's internally for apt/modprobe and run_as_target_user
-## to the install account). dm-release-test runs as root, so rt_provision_pair drops to this
+## to the install account). dm-release-run runs as root, so rt_provision_pair drops to this
 ## invoker. Default matches the VBOX_INSTALL_USER convention on the derivative hosts.
 DIST_INSTALLER_USER="${DIST_INSTALLER_USER:-${VBOX_INSTALL_USER:-user}}"
 ## Forward the AI-session identity ACROSS the sudo drop into a leaf VM tool, so dm-vm-lock
@@ -151,8 +151,8 @@ KVM_XML_TEMPLATE_DIR="${KVM_XML_TEMPLATE_DIR:-/usr/share/libvirt-dist/xml}"
 KVM_META_URI="${KVM_META_URI:-https://dist-ai.local/${PAIR_VERSION_KEY}}"
 KVM_META_KEY="${KVM_META_KEY:-pairversion}"
 
-ISO_DIR="${DM_RELEASE_TEST_ISO_DIR:-/var/lib/image-tests/iso}"
-CERT_PATH="${DM_RELEASE_TEST_CERT:-/usr/share/keyrings/derivative.asc}"
+ISO_DIR="${DM_RELEASE_RUN_ISO_DIR:-/var/lib/image-tests/iso}"
+CERT_PATH="${DM_RELEASE_RUN_CERT:-/usr/share/keyrings/derivative.asc}"
 RESULTS_ROOT="${IMAGE_TEST_RESULTS_ROOT:-/var/www/results}"
 ## A lane sets this to a FAILED release check's output file; rt_publish_result
 ## publishes it as the step's stderr tail, then resets it. Empty = nothing to add.
@@ -227,7 +227,7 @@ rt_origin="downloaded"
 ## OUTPUT, a different tool). The kvm arm drives a libvirt qemu:///session domain via virsh;
 ## resolve_backend (in main, after parse) fills target_args, threaded to the dm-whonix-pair
 ## delegate. Empty target_args on virtualbox keeps the delegate argv byte-identical.
-target="${DM_RELEASE_TEST_TARGET:-virtualbox}"
+target="${DM_RELEASE_RUN_TARGET:-virtualbox}"
 target_args=()
 
 ## Trap state: the ephemeral account to remove on exit (set once created), so an
@@ -339,13 +339,13 @@ virsh_session() {
 
 ## Resolve the backend once --target is known (called in main after parse_args). virtualbox is a
 ## no-op (target_args stays empty -> the delegate argv is byte-identical). kvm threads --target kvm
-## to the dm-whonix-pair delegate (which drives the libvirt domain); dm-release-test's OWN narrow
+## to the dm-whonix-pair delegate (which drives the libvirt domain); dm-release-run's OWN narrow
 ## surface (import/marker/teardown/firmware/coreboot) branches on ${target} directly.
 resolve_backend() {
    target_args=()
    ## Validate the EFFECTIVE target, not just the CLI flag: parse_args checks --target, but the
-   ## DM_RELEASE_TEST_TARGET env default bypasses it, and resolve_backend treats anything != kvm as
-   ## virtualbox -- so a typo (DM_RELEASE_TEST_TARGET=kvn) would silently take the VBox path. Reject
+   ## DM_RELEASE_RUN_TARGET env default bypasses it, and resolve_backend treats anything != kvm as
+   ## virtualbox -- so a typo (DM_RELEASE_RUN_TARGET=kvn) would silently take the VBox path. Reject
    ## it fail-closed here, the single chokepoint both entry routes pass through.
    case "${target}" in
       virtualbox)
@@ -355,13 +355,13 @@ resolve_backend() {
          target_args=( --target kvm )
          ;;
       *)
-         die "${SETUP_RC}" "--target must be virtualbox|kvm, got '${target}' (DM_RELEASE_TEST_TARGET?)"
+         die "${SETUP_RC}" "--target must be virtualbox|kvm, got '${target}' (DM_RELEASE_RUN_TARGET?)"
          ;;
    esac
 }
 
 ## ---------------------------------------------------------------------------
-## pure logic (unit-tested by dm-release-test-tests; no VM, no network, no root)
+## pure logic (unit-tested by dm-release-run-tests; no VM, no network, no root)
 ## ---------------------------------------------------------------------------
 
 ## True for a supported guest.
@@ -859,7 +859,7 @@ rt_require_fleet_member() {
 ## hold LOCK_EX on it, wedging every future run with a bogus "another run holds the lock".
 ## Child VM processes are spawned via sudo / run_as_target_user (closefrom 3), so they do
 ## not inherit this fd and cannot carry the lock past our exit. Test seams:
-## DM_RELEASE_TEST_LOCK_DIR, DM_RELEASE_TEST_STATE_DIR, DM_RELEASE_TEST_LOCK_WAIT.
+## DM_RELEASE_RUN_LOCK_DIR, DM_RELEASE_RUN_STATE_DIR, DM_RELEASE_RUN_LOCK_WAIT.
 ##
 ## The dir helpers SET a global rather than print: a die inside "$(...)" only exits the
 ## substitution, leaving an empty prefix -- root would then write '/kept-ACCOUNT.staged'.
@@ -884,14 +884,14 @@ rt_private_dir() {
 ## Locks live in /run: they belong to running processes, so a reboot clearing them is right.
 ## Sets rt_lockdir.
 rt_lock_dir() {
-   rt_lockdir="${DM_RELEASE_TEST_LOCK_DIR:-/run/dm-release-test}"
+   rt_lockdir="${DM_RELEASE_RUN_LOCK_DIR:-/run/dm-release-run}"
    rt_private_dir "${rt_lockdir}" lock
 }
 
 ## Kept-run markers outlive a reboot (the multi-GB staged ISO dir they name does), so they
 ## live in persistent root-only state. Sets rt_statedir.
 rt_state_dir() {
-   rt_statedir="${DM_RELEASE_TEST_STATE_DIR:-/var/lib/image-tests/dm-release-test}"
+   rt_statedir="${DM_RELEASE_RUN_STATE_DIR:-/var/lib/image-tests/dm-release-run}"
    rt_private_dir "${rt_statedir}" state
 }
 
@@ -900,15 +900,15 @@ rt_state_dir() {
 rt_lock_account() {
    local lockfile wait
    rt_lock_dir
-   lockfile="${rt_lockdir}/dm-release-test-$1.lock"
-   wait="${DM_RELEASE_TEST_LOCK_WAIT:-300}"
+   lockfile="${rt_lockdir}/dm-release-run-$1.lock"
+   wait="${DM_RELEASE_RUN_LOCK_WAIT:-300}"
    ## style-ok: lpe-symlink-follow -- root-guarded build/release tool run as root only by the build pipeline or operator; no non-root trigger grants entry; not an escalation surface
    exec {rt_lock_fd}>"${lockfile}" \
       || die "${SETUP_RC}" "cannot open lock '${lockfile}'"
    flock --nonblock "${rt_lock_fd}" && return 0
    log notice "waiting up to ${wait}s for '${lockfile}' (another run, or a leftover sweep reclaiming '$1')"
    flock --timeout "${wait}" "${rt_lock_fd}" \
-      || die "${SETUP_RC}" "another dm-release-test run holds '${lockfile}' -- serialize runs on the shared '$1' account"
+      || die "${SETUP_RC}" "another dm-release-run run holds '${lockfile}' -- serialize runs on the shared '$1' account"
 }
 
 ## VBoxXPCOMIPCD keeps its per-user IPC socket under <base>/.vbox-<user>-ipc and
@@ -1154,7 +1154,7 @@ rt_kept_marker() {
 rt_detach_kept_vm() {
    local account scope
    account="$1"
-   scope="dm-release-test-kept-${account}-$$.scope"
+   scope="dm-release-run-kept-${account}-$$.scope"
    local -a pids=()
    mapfile -t pids < <(pgrep --uid "${account}" || true)
    if [ "${#pids[@]}" -eq 0 ]; then
@@ -1172,14 +1172,14 @@ rt_detach_kept_vm() {
 
 ## EXIT-trap handler: remove the ephemeral account if one was created. Single
 ## cleanup path, so an abort anywhere after creation still reclaims it -- unless the
-## run FAILED and DM_RELEASE_TEST_KEEP_FAILED=1, which keeps it for inspection. A run is
+## run FAILED and DM_RELEASE_RUN_KEEP_FAILED=1, which keeps it for inspection. A run is
 ## kept only once its staged-ISO marker is written AND its VM is detached from this run;
 ## otherwise it is torn down like any other, never reported as kept. The marker is
 ## written first, in a subshell: a die (unusable state dir) inside this EXIT trap would
 ## otherwise end the trap before teardown, orphaning an already-detached VM.
 rt_eph_cleanup() {
    local rc=$?
-   if [ -n "${eph_account}" ] && [ "${rc}" -ne 0 ] && [ "${DM_RELEASE_TEST_KEEP_FAILED}" = '1' ]; then
+   if [ -n "${eph_account}" ] && [ "${rc}" -ne 0 ] && [ "${DM_RELEASE_RUN_KEEP_FAILED}" = '1' ]; then
       local keepable='true'
       if [ -n "${rt_staged_dir}" ] && ! (
             rt_kept_marker "${eph_account}"
@@ -1189,7 +1189,7 @@ rt_eph_cleanup() {
          keepable='false'
       fi
       if [ "${keepable}" = 'true' ] && rt_detach_kept_vm "${eph_account}"; then
-         log notice "kept FAILED run for inspection: account '${eph_account}', VM left running with its network unplugged (sudo -u ${eph_account} ${VBOXMANAGE} list runningvms). The next ephemeral run reclaims it; DM_RELEASE_TEST_KEEP_FAILED=0 disables keeping."
+         log notice "kept FAILED run for inspection: account '${eph_account}', VM left running with its network unplugged (sudo -u ${eph_account} ${VBOXMANAGE} list runningvms). The next ephemeral run reclaims it; DM_RELEASE_RUN_KEEP_FAILED=0 disables keeping."
          return 0
       fi
       log error "cannot keep the FAILED run of '${eph_account}' for inspection -- tearing it down"
@@ -1220,7 +1220,7 @@ rt_sweep_eph_leftovers() {
    rt_state_dir
    while IFS= read -r other; do
       [ "${other}" = "${current}" ] && continue
-      lockfile="${rt_lockdir}/dm-release-test-${other}.lock"
+      lockfile="${rt_lockdir}/dm-release-run-${other}.lock"
       (
          exec {sweep_fd}>"${lockfile}" || exit 0  ## style-ok: lpe-symlink-follow -- root-guarded build/release tool run as root only by the build pipeline or operator; no non-root trigger grants entry; not an escalation surface
          flock --nonblock "${sweep_fd}" || exit 0
@@ -1354,7 +1354,7 @@ rt_publish_result() {
                || rt_shot_rc=$?
             if [ "${rt_shot_rc}" -ne 0 ]; then
                rt_shotgate_reason="$(printf '%s\n' \
-                  "dm-release-test FAILED: blank/near-black milestone screenshot(s) -- a broken capture or a display that never rendered:" \
+                  "dm-release-run FAILED: blank/near-black milestone screenshot(s) -- a broken capture or a display that never rendered:" \
                   "${rt_shot_out}")"
             fi
             local rt_dup_out="" rt_dup_rc=0
@@ -1380,7 +1380,7 @@ rt_publish_result() {
             fi
             if [ "${rt_dup_rc}" -ne 0 ]; then
                rt_shotgate_reason="$(printf '%s\n' "${rt_shotgate_reason}" \
-                  "dm-release-test FAILED: stuck/frozen milestone screenshot(s) -- a grab that did not advance, published under multiple names:" \
+                  "dm-release-run FAILED: stuck/frozen milestone screenshot(s) -- a grab that did not advance, published under multiple names:" \
                   "${rt_dup_out}")"
             fi
             if [ -n "${rt_shotgate_reason}" ]; then
@@ -1428,7 +1428,7 @@ rt_publish_result() {
    ## gate above also fired, COMBINE both into one root-owned temp (the check-log is account-owned;
    ## do not mutate it), so the page shows the primary failure AND the bad-frame reason together.
    if [ -n "${rt_shotgate_reason}" ]; then
-      rt_shotgate_tmp="$(mktemp --tmpdir "dm-release-test-shotgate.XXXXXX" 2>/dev/null || true)"
+      rt_shotgate_tmp="$(mktemp --tmpdir "dm-release-run-shotgate.XXXXXX" 2>/dev/null || true)"
       if [ -n "${rt_shotgate_tmp}" ]; then
          if [ -n "${rt_check_log:-}" ] && [ -s "${rt_check_log}" ]; then
             ## Read the account-owned check-log AS THE ACCOUNT. A symlink the account planted at this
@@ -1516,7 +1516,7 @@ rt_publish_result() {
       "${guest_name}-${interface}${lane_sfx}${lane_fw}-${version//./-}" "${account}" "${mode}" \
       "${rc}" "${shot}" \
       --lane "${guest_name}-${interface}${lane_sfx}${lane_fw}" --version "${version}" \
-      --builder dm-release-test --origin "${rt_origin}" \
+      --builder dm-release-run --origin "${rt_origin}" \
       "${pub_expect[@]}" "${pub_stderr[@]}" "${pub_stdout[@]}" "${pub_sha[@]}" "${pub_fw[@]}" "${pub_local_repo[@]}")" \
       || { log warn "results publish failed for ${guest_name} ${interface} ${version} (verdict ${verdict} preserved)"; outdir='(publish-failed)'; }
    ## Reap the shot-gate stderr temp (root-owned; the emitter has read it by now).
@@ -1530,7 +1530,7 @@ rt_publish_result() {
 ## ---------------------------------------------------------------------------
 
 ## Resolve the coreboot install run's extra env + flag (TASK B helper; unit-tested by
-## dm-release-test-tests via source). Sets cb_env (a VAR=VAL list spliced into the sudo'd
+## dm-release-run-tests via source). Sets cb_env (a VAR=VAL list spliced into the sudo'd
 ## install's `env` prefix) and cb_arg (the --coreboot-rom flag) from coreboot_rom + the
 ## patched-VBoxManage selector. A no-op (both empty) without --coreboot-rom; dies if
 ## --coreboot-rom was given but NO patched VBoxManage can be resolved -- the stock VBoxManage
@@ -1578,7 +1578,7 @@ rt_lane_kicksecure() {
    ## overwrite the VBox cell's `latest` and leak unredacted OCR (a target-suffixed lane misses the
    ## mask lookup). Until the plane gains a proper target axis (the kvm-E2E increment), a kvm
    ## kicksecure run must not stage/publish: fail fast here, before the ISO download. This is
-   ## dm-release-test's OWN results-plane concern, distinct from dm-calamares-install's delegate
+   ## dm-release-run's OWN results-plane concern, distinct from dm-calamares-install's delegate
    ## readiness gate (which still owns calamares-kvm).
    if [ "${target}" = kvm ]; then
       die "${SETUP_RC}" "under construction: the kicksecure lane under --target kvm rides the import + pool (3d) and the dm-calamares-install kvm backends; it does not stage or publish yet"
@@ -1640,7 +1640,7 @@ rt_lane_kicksecure() {
    ## "" / --shot-dir "" / --check-log "". Check each explicitly (like the built-ISO staging
    ## guards above) and abort INCONCLUSIVE (SETUP_RC) before the install.
    ## Disposable LUKS passphrase for the install, readable only by the account.
-   if ! pass_file="$(sudo -u "${account}" -- mktemp --tmpdir "dm-release-test-pass.XXXXXX")"; then
+   if ! pass_file="$(sudo -u "${account}" -- mktemp --tmpdir "dm-release-run-pass.XXXXXX")"; then
       log error "cannot allocate the install passphrase file"
       rt_publish_result kicksecure "${version}" "${account}" calamares-install "${SETUP_RC}" "" Kicksecure
       return "${SETUP_RC}"
@@ -1649,7 +1649,7 @@ rt_lane_kicksecure() {
    ## Account-owned shot DIR; dm-calamares-install drops milestone shots (NN-<milestone>.png,
    ## the install "full story") here, and image_test_results_publish publishes the whole
    ## ordered sequence. Account-owned + root forwards each path no-follow to the emitter.
-   if ! shot_dir="$(sudo -u "${account}" -- mktemp --directory --tmpdir "dm-release-test-shots.XXXXXX")"; then
+   if ! shot_dir="$(sudo -u "${account}" -- mktemp --directory --tmpdir "dm-release-run-shots.XXXXXX")"; then
       log error "cannot allocate the install milestone-shot directory"
       sudo -u "${account}" -- safe-rm --force -- "${pass_file}" 2>/dev/null || true
       rt_publish_result kicksecure "${version}" "${account}" calamares-install "${SETUP_RC}" "" Kicksecure
@@ -1657,14 +1657,14 @@ rt_lane_kicksecure() {
    fi
    ## Account-owned sink for a FAILED release check's own in-guest output, so the run
    ## record explains WHY it failed (otherwise lost on power-off).
-   if ! check_log="$(sudo -u "${account}" -- mktemp --tmpdir "dm-release-test-checklog.XXXXXX")"; then
+   if ! check_log="$(sudo -u "${account}" -- mktemp --tmpdir "dm-release-run-checklog.XXXXXX")"; then
       log error "cannot allocate the install check-log sink"
       sudo -u "${account}" -- safe-rm --recursive --force -- "${pass_file}" "${shot_dir}" 2>/dev/null || true
       rt_publish_result kicksecure "${version}" "${account}" calamares-install "${SETUP_RC}" "" Kicksecure
       return "${SETUP_RC}"
    fi
    ## Account-owned sink for the firmware-lane evidence the install captures in-guest.
-   if ! firmware_evidence_file="$(sudo -u "${account}" -- mktemp --tmpdir "dm-release-test-fwevidence.XXXXXX")"; then
+   if ! firmware_evidence_file="$(sudo -u "${account}" -- mktemp --tmpdir "dm-release-run-fwevidence.XXXXXX")"; then
       log error "cannot allocate the firmware-evidence sink"
       sudo -u "${account}" -- safe-rm --recursive --force -- "${pass_file}" "${shot_dir}" "${check_log}" 2>/dev/null || true
       rt_publish_result kicksecure "${version}" "${account}" calamares-install "${SETUP_RC}" "" Kicksecure
@@ -1675,7 +1675,7 @@ rt_lane_kicksecure() {
    if [ "${run_checks}" = 'true' ]; then
       checks_arg=( --checks )
    fi
-   if [ "${DM_RELEASE_TEST_KEEP_FAILED}" = '1' ] && [ -n "${eph_account}" ]; then
+   if [ "${DM_RELEASE_RUN_KEEP_FAILED}" = '1' ] && [ -n "${eph_account}" ]; then
       keep_arg=( --keep-failed )
    fi
    ## Secure Boot is only meaningful if the installed system's out-of-tree modules (tirdad,
@@ -1835,7 +1835,7 @@ rt_lane_whonix_leak() {
    ## silently run with `--shot-dir ""` (a valid but storyless run); check explicitly and abort
    ## INCONCLUSIVE (SETUP_RC) so a provisioning gap never hides as a storyless pass -- mirrors the
    ## inst lane's check-log guard.
-   if ! shot_dir="$(sudo -u "${account}" -- mktemp --directory --tmpdir "dm-release-test-whonix-leak-shots.XXXXXX")"; then
+   if ! shot_dir="$(sudo -u "${account}" -- mktemp --directory --tmpdir "dm-release-run-whonix-leak-shots.XXXXXX")"; then
       log error "cannot allocate the whonix leak milestone-shot directory"
       rt_publish_result whonix "${version}" "${account}" whonix-pair "${SETUP_RC}" "" tor-confirm
       return "${SETUP_RC}"
@@ -1981,7 +1981,7 @@ rt_lane_whonix_inst() {
    ## errexit is OFF in this lane (called `... || rc=$?`), so a failed mktemp would yield
    ## check_log="" and run the battery with no diagnostic sink -- check explicitly and abort
    ## INCONCLUSIVE (SETUP_RC) before the battery, like the kicksecure lane's staging guards.
-   if ! check_log="$(sudo -u "${account}" -- mktemp --tmpdir "dm-release-test-whonix-checklog.XXXXXX")"; then
+   if ! check_log="$(sudo -u "${account}" -- mktemp --tmpdir "dm-release-run-whonix-checklog.XXXXXX")"; then
       log error "cannot allocate the whonix functional-lane check-log sink"
       rt_publish_result whonix "${version}" "${account}" whonix-func "${SETUP_RC}" "" release-checks
       return "${SETUP_RC}"
@@ -1994,7 +1994,7 @@ rt_lane_whonix_inst() {
    ## emitter. errexit is OFF here (`... || rc=$?`), so a failed mktemp would silently run with
    ## `--shot-dir ""` (a storyless run) -- check explicitly and abort INCONCLUSIVE (SETUP_RC),
    ## mirroring the leak lane's shot-dir guard and this lane's check-log guard above.
-   if ! shot_dir="$(sudo -u "${account}" -- mktemp --directory --tmpdir "dm-release-test-whonix-func-shots.XXXXXX")"; then
+   if ! shot_dir="$(sudo -u "${account}" -- mktemp --directory --tmpdir "dm-release-run-whonix-func-shots.XXXXXX")"; then
       log error "cannot allocate the whonix functional-lane milestone-shot directory"
       rt_publish_result whonix "${version}" "${account}" whonix-func "${SETUP_RC}" "" release-checks
       sudo -u "${account}" -- safe-rm --force -- "${check_log}" 2>/dev/null || true
@@ -2067,7 +2067,7 @@ rt_lane_whonix_inst() {
    ##     keeps only the last ${rt_funclog_max} bytes, so a runaway log cannot exhaust the disk.
    ##   - rt_func_log is a GLOBAL reaped by the EXIT trap, so a signal mid-battery does not leak it.
    ## Best-effort: a failed mktemp just omits the evidence tail, never aborts the lane.
-   rt_func_log="$(mktemp --tmpdir "dm-release-test-whonix-funclog.XXXXXX" 2>/dev/null || true)"
+   rt_func_log="$(mktemp --tmpdir "dm-release-run-whonix-funclog.XXXXXX" 2>/dev/null || true)"
    if [ -n "${rt_func_log}" ]; then
       local -a rt_pipe_status=()
       sudo -u "${account}" -- "${rt_session_env[@]}" "${DM_WHONIX_PAIR}" "${target_args[@]}" --mode functional --interface "${wp_interface}" --check-log "${check_log}" --shot-dir "${shot_dir}" "${lr_args[@]}" --gw "${gw}" --ws "${ws}" 2>&1 \
@@ -2304,7 +2304,7 @@ main() {
 
    parse_args "$@"
    ## Bind the backend (fills target_args threaded to the dm-whonix-pair delegate; a no-op for the
-   ## default virtualbox). dm-release-test's own narrow surface branches on ${target} directly.
+   ## default virtualbox). dm-release-run's own narrow surface branches on ${target} directly.
    resolve_backend
 
    rt_guest_valid "${guest}" || { print_usage >&2; die "${SETUP_RC}" "unsupported GUEST '${guest}'"; }
@@ -2358,7 +2358,7 @@ main() {
    ## (downloaded|built). rt_resolve_origin rejects an absent/invalid source and any
    ## source+artifact mismatch; the per-guest FS checks + version resolution follow here.
    rt_origin="$(rt_resolve_origin "${source_mode}" "${guest}" "${local_iso}" "${ova_gw}" "${ova_ws}")" \
-      || { print_usage >&2; die "${SETUP_RC}" "invalid --source/artifact combination (source='${source_mode}' guest='${guest}' iso='${local_iso}' ova-gw='${ova_gw}' ova-ws='${ova_ws}'): --source is mandatory (official|built); official forbids --iso/--ova-gw/--ova-ws; kicksecure built needs --iso; whonix built needs --ova-gw + --ova-ws. If this lane came from vbox-image-test/vbox-image-test-default and --source is MISSING entirely, your LOCAL dist-ai is likely STALE (predates mandatory --source): rebuild and 'dpkg -i' the dist-ai .deb on THIS machine -- deploy-dist-ai-to-server / boot-durable-deb refresh the server / boot cache, NOT the running local /usr/bin that emits the lanes"; }
+      || { print_usage >&2; die "${SETUP_RC}" "invalid --source/artifact combination (source='${source_mode}' guest='${guest}' iso='${local_iso}' ova-gw='${ova_gw}' ova-ws='${ova_ws}'): --source is mandatory (official|built); official forbids --iso/--ova-gw/--ova-ws; kicksecure built needs --iso; whonix built needs --ova-gw + --ova-ws. If this lane came from vbox-image-test-run/vbox-image-test-batch and --source is MISSING entirely, your LOCAL dist-ai is likely STALE (predates mandatory --source): rebuild and 'dpkg -i' the dist-ai .deb on THIS machine -- deploy-dist-ai-to-server / boot-durable-deb refresh the server / boot cache, NOT the running local /usr/bin that emits the lanes"; }
 
    if [ "${rt_origin}" = 'built' ] && [ "${guest}" = 'kicksecure' ]; then
       ## Built-ISO lane (kicksecure): no download. A disposable eph-inst-kicksecure-built
@@ -2559,7 +2559,7 @@ main() {
    return "${rc}"
 }
 
-## Sourced (dm-release-test-tests) -> expose the functions without running;
+## Sourced (dm-release-run-tests) -> expose the functions without running;
 ## executed -> run.
 if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
    main "$@"

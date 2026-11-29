@@ -5,7 +5,7 @@
 
 ## AI-Assisted
 
-## No-VM unit suite for dm-release-test's pure logic: guest validation, the
+## No-VM unit suite for dm-release-run's pure logic: guest validation, the
 ## interface->desktop-token map, the version->username token mapping, the
 ## ephemeral-account name rule (prefix + charset + 32-char ceiling), bless-state,
 ## and account selection. Pure logic -- no VM, no root, no network (the lanes are
@@ -29,10 +29,10 @@ source "${suite_exit_helper}"
 
 script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
 
-if [ -d "${script_dir}/../share/dm-release-test-tests" ]; then
-   tests_dir="${script_dir}/../share/dm-release-test-tests"
+if [ -d "${script_dir}/../share/dm-release-run-tests" ]; then
+   tests_dir="${script_dir}/../share/dm-release-run-tests"
 else
-   tests_dir='/usr/share/dm-release-test-tests'
+   tests_dir='/usr/share/dm-release-run-tests'
 fi
 
 shopt -s nullglob
@@ -60,5 +60,5 @@ if [ "${ran}" -eq 0 ]; then
    printf '%s\n' "ERROR: no *_test.sh found in ${tests_dir}" >&2
    exit 1
 fi
-printf '%s\n' '' "${ran} dm-release-test case(s): ${failures} failed, ${skips} skipped, ${env_unmet} env-unmet"
+printf '%s\n' '' "${ran} dm-release-run case(s): ${failures} failed, ${skips} skipped, ${env_unmet} env-unmet"
 suite_exit "${failures}" "${skips}" "${env_unmet}"

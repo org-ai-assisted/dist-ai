@@ -139,7 +139,7 @@ assert "console systemcheck restores a known prompt before retry (Ctrl-C)" \
 assert "console systemcheck notes an empty/unreadable check-8 log" \
    grep --quiet --fixed-strings 'empty or unreadable over guestcontrol' "${tool}"
 
-## --- a FAILED CLI check appends its in-guest output to --check-log (so dm-release-test can
+## --- a FAILED CLI check appends its in-guest output to --check-log (so dm-release-run can
 ##     publish the failure tail). Stub gc_run to fail with recognizable output. ---
 cl="$(mktemp)"
 # shellcheck disable=SC2317  ## called indirectly by ws_func_cli_exec

@@ -6,11 +6,11 @@
 ## Idempotently provision a PERSISTENT, scheme-compliant build account
 ## 'persist-bild-<guest>' for local derivative-maker ISO builds on the test server.
 ##
-## This is the deliberate INVERSE of dm-release-test's install/test accounts, and the
+## This is the deliberate INVERSE of dm-release-run's install/test accounts, and the
 ## two must never be confused:
 ##   - install accounts (eph-inst-<guest>-<version|built>, persist-inst-<guest>,
 ##     persist-leak-<guest>) run UNTRUSTED ISO guest code, so they are UNPRIVILEGED
-##     (dm-release-test's rt_account_unprivileged rejects any sudo/group grant beyond
+##     (dm-release-run's rt_account_unprivileged rejects any sudo/group grant beyond
 ##     vboxusers) and NETWORK-ISOLATED (the host nftables leak-drop matches them by the
 ##     name patterns persist-inst-*|eph-inst-*|persist-leak-*|eph-leak-*).
 ##   - a BUILD account runs cowbuilder/apt (needs ROOT via sudo) and fetches packages
@@ -20,7 +20,7 @@
 ## Two invariants keep that boundary safe by construction:
 ##   1. The name 'persist-bild-*' is OUTSIDE the leak-drop patterns above, so the build
 ##      account keeps network without any nftables change.
-##   2. Because it is sudo-capable, dm-release-test's rt_account_can_sudo /
+##   2. Because it is sudo-capable, dm-release-run's rt_account_can_sudo /
 ##      rt_account_unprivileged FAIL CLOSED on it -- it can NEVER be selected as an ISO
 ##      install target, so the install side stays clean even if a name is fat-fingered.
 ##

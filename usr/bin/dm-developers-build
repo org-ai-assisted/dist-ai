@@ -18,7 +18,7 @@
 ##      so git_sanity_test passes legitimately -- no goodlist / ignore-flag hacks;
 ##   4. builds AS the account with its own HOMEVAR and dist_build_slot=persist-bild-<guest>
 ##      (per-slot cowbuilder base -> parallel-safe);
-##   5. prints the built ISO path on the last line (for dm-release-test --iso).
+##   5. prints the built ISO path on the last line (for dm-release-run --iso).
 ##
 ## Local test build: --repo false (LOCAL packages, so a patched submodule lands in the
 ## ISO) and --sign-and-tag true (output signed; never --allow-unsigned, which is

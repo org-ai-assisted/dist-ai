@@ -5,7 +5,7 @@
 
 ## AI-Assisted
 
-## Unit-tests dm-release-test's pure-logic helpers by sourcing the REAL script
+## Unit-tests dm-release-run's pure-logic helpers by sourcing the REAL script
 ## (its main() is guarded, so sourcing defines the functions without running).
 ## Canary-oriented: each case fails on a no-op/loosened implementation (e.g. a
 ## version token that kept its dots would break the account-name charset).
@@ -20,15 +20,15 @@ export LC_ALL=C
 
 test_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
 
-subject="${DM_RELEASE_TEST_BIN:-}"
+subject="${DM_RELEASE_RUN_BIN:-}"
 if [ -z "${subject}" ]; then
-   if [ -f "${test_dir}/../../bin/dm-release-test" ]; then
-      subject="${test_dir}/../../bin/dm-release-test"
+   if [ -f "${test_dir}/../../bin/dm-release-run" ]; then
+      subject="${test_dir}/../../bin/dm-release-run"
    else
-      subject='/usr/bin/dm-release-test'
+      subject='/usr/bin/dm-release-run'
    fi
 fi
-[ -r "${subject}" ] || { printf '%s\n' "FATAL: dm-release-test not found at ${subject}" >&2; exit 1; }
+[ -r "${subject}" ] || { printf '%s\n' "FATAL: dm-release-run not found at ${subject}" >&2; exit 1; }
 # shellcheck disable=SC1090
 source "${subject}"
 

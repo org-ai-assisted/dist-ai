@@ -6,7 +6,7 @@
 ## AI-Assisted
 
 ## Unit-tests the shared results-plane publisher (results-publish.bsh), used by
-## both image-test-run and dm-release-test. Runs as a normal user into a temp
+## both image-test-run and dm-release-run. Runs as a normal user into a temp
 ## results root (root-owned plane; the publisher makes it a+rX, never chowns), no network.
 ## Drives the REAL publisher, which shells out to the REAL image-test-result-emit
 ## (resolved as its in-tree sibling) -- no synthetic JSON.
@@ -48,7 +48,7 @@ publish_test_cleanup() {
    safe-rm --recursive --force -- "${work}"
 }
 
-work="$(mktemp --directory --tmpdir dm-release-test-publish.XXXXXX)"
+work="$(mktemp --directory --tmpdir dm-release-run-publish.XXXXXX)"
 trap publish_test_cleanup EXIT
 
 ## The publisher runs as ROOT in production and RECLAIMS the results subtree to root
@@ -86,7 +86,7 @@ results_root="${work}/results"
 outdir="$(image_test_results_publish "${results_root}" \
    "kicksecure-18-2-3-5" "eph-inst-kicksecure-18-2-3-5" "calamares-install" \
    0 "${shot}" \
-   --lane kicksecure-lxqt --version 18.2.3.5 --builder dm-release-test \
+   --lane kicksecure-lxqt --version 18.2.3.5 --builder dm-release-run \
    --origin downloaded --expect Kicksecure)"
 
 check() {
@@ -150,7 +150,7 @@ printf '%s\n' "FAILURE"    > "${story}/99-failure.png"
 story_out="$(image_test_results_publish "${results_root}" \
    "kicksecure-story-18-2-3-5" "eph-inst-kicksecure-story" "calamares-install" \
    0 "${story}" \
-   --lane kicksecure-lxqt --version 18.2.3.5 --builder dm-release-test \
+   --lane kicksecure-lxqt --version 18.2.3.5 --builder dm-release-run \
    --origin built --expect Kicksecure)"
 story_json="${story_out}/result.json"
 check "full story: welcome attachment named" "$(grep --quiet '"name": "welcome"' -- "${story_json}" && printf '%s' "true" || printf '%s' "false")"
@@ -176,7 +176,7 @@ printf '%s\n' "X" > "${hardstory}/03--x.png"     ## milestone '-x' (leading dash
 hard_out="$(image_test_results_publish "${results_root}" \
    "kicksecure-hardstory-18-2-3-5" "eph-inst-kicksecure-hardstory" "calamares-install" \
    0 "${hardstory}" \
-   --lane kicksecure-lxqt --version 18.2.3.5 --builder dm-release-test \
+   --lane kicksecure-lxqt --version 18.2.3.5 --builder dm-release-run \
    --origin built --expect Kicksecure)"
 hard_json="${hard_out}/result.json"
 check "junk-in-dir: result.json still written" "$([ -f "${hard_json}" ] && printf '%s' "true" || printf '%s' "false")"
@@ -190,7 +190,7 @@ check "junk-in-dir: latest advanced to this run" "$([ -L "${results_root}/kickse
 ## packet-based whonix lane), so attachments must be empty.
 inc_out="$(image_test_results_publish "${results_root}" \
    "whonix-18-2-3-5" "persist-leak-whonix" "whonix-pair" \
-   2 "" --lane whonix-gw-ws --version 18.2.3.5 --builder dm-release-test \
+   2 "" --lane whonix-gw-ws --version 18.2.3.5 --builder dm-release-run \
    --origin downloaded --expect tor-confirm)"
 inc_json="${inc_out}/result.json"
 check "rc 2 verdict INCONCLUSIVE" "$(grep --quiet '"verdict": "INCONCLUSIVE"' -- "${inc_json}" && printf '%s' "true" || printf '%s' "false")"
@@ -200,7 +200,7 @@ check "rc 2 no attachment" "$(grep --quiet '"attachments": \[\]' -- "${inc_json}
 
 fail_out="$(image_test_results_publish "${results_root}" \
    "whonix-18-2-3-6" "persist-leak-whonix" "whonix-pair" \
-   5 "" --lane whonix-gw-ws --version 18.2.3.6 --builder dm-release-test \
+   5 "" --lane whonix-gw-ws --version 18.2.3.6 --builder dm-release-run \
    --origin downloaded --expect tor-confirm)"
 fail_json="${fail_out}/result.json"
 check "rc 5 verdict FAIL" "$(grep --quiet '"verdict": "FAIL"' -- "${fail_json}" && printf '%s' "true" || printf '%s' "false")"
@@ -238,7 +238,7 @@ sha_valid='0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
 sha_out="$(image_test_results_publish "${results_root}" \
    "kicksecure-sha-18-2-3-5" "eph-inst-kicksecure-sha" "calamares-install" \
    0 "${shot}" \
-   --lane kicksecure-lxqt --version 18.2.3.5 --builder dm-release-test \
+   --lane kicksecure-lxqt --version 18.2.3.5 --builder dm-release-run \
    --origin downloaded --expect Kicksecure --provenance-artifact-sha256 "${sha_valid}")"
 sha_json="${sha_out}/result.json"
 check "valid sha256 recorded in provenance" "$(grep --quiet "\"sha256\": \"${sha_valid}\"" -- "${sha_json}" && printf '%s' "true" || printf '%s' "false")"
@@ -246,7 +246,7 @@ check "valid sha256 recorded in provenance" "$(grep --quiet "\"sha256\": \"${sha
 badsha_out="$(image_test_results_publish "${results_root}" \
    "kicksecure-badsha-18-2-3-5" "eph-inst-kicksecure-badsha" "calamares-install" \
    0 "${shot}" \
-   --lane kicksecure-lxqt --version 18.2.3.5 --builder dm-release-test \
+   --lane kicksecure-lxqt --version 18.2.3.5 --builder dm-release-run \
    --origin downloaded --expect Kicksecure --provenance-artifact-sha256 'NOT-A-SHA')"
 badsha_json="${badsha_out}/result.json"
 check "malformed sha256 dropped (stays null)" "$(grep --quiet '"sha256": null' -- "${badsha_json}" && printf '%s' "true" || printf '%s' "false")"
@@ -261,7 +261,7 @@ printf '%s\n' 'PNGDATA' > "${wr_shot}"
 wr_out="$(umask 077; image_test_results_publish "${results_root}" \
    "kicksecure-wr-18-2-3-5" "eph-inst-wr" "calamares-install" \
    0 "${wr_shot}" \
-   --lane kicksecure-lxqt --version 18.2.3.5 --builder dm-release-test \
+   --lane kicksecure-lxqt --version 18.2.3.5 --builder dm-release-run \
    --origin downloaded --expect Kicksecure)"
 wr_json="${wr_out}/result.json"
 wr_png="${wr_out}/calamares-install.png"
@@ -280,7 +280,7 @@ big_log="${work}/biglog.txt"
 big_out="$(image_test_results_publish "${results_root}" \
    "kicksecure-biglog-18-2-3-5" "eph-inst-biglog" "calamares-install" \
    5 "${shot}" \
-   --lane kicksecure-lxqt --version 18.2.3.5 --builder dm-release-test \
+   --lane kicksecure-lxqt --version 18.2.3.5 --builder dm-release-run \
    --origin downloaded --expect Kicksecure --step-stderr-file "${big_log}")"
 big_json="${big_out}/result.json"
 check "multi-KB stderr: head survives (START present, no 4 KB clip)" "$(grep --quiet 'STDERRSTART_NEEDLE' -- "${big_json}" && printf '%s' "true" || printf '%s' "false")"
@@ -297,7 +297,7 @@ huge_log="${work}/hugelog.txt"
 huge_out="$(image_test_results_publish "${results_root}" \
    "kicksecure-hugelog-18-2-3-5" "eph-inst-hugelog" "calamares-install" \
    5 "${shot}" \
-   --lane kicksecure-lxqt --version 18.2.3.5 --builder dm-release-test \
+   --lane kicksecure-lxqt --version 18.2.3.5 --builder dm-release-run \
    --origin downloaded --expect Kicksecure --step-stderr-file "${huge_log}")"
 huge_json="${huge_out}/result.json"
 check "oversized stderr: honest truncation marker present" "$(grep --quiet 'earlier output truncated' -- "${huge_json}" && printf '%s' "true" || printf '%s' "false")"
@@ -312,7 +312,7 @@ printf '%s\n' 'STDOUTEVIDENCE_NEEDLE' 'check 3 PASS (apt-get full-upgrade from l
 sout_out="$(image_test_results_publish "${results_root}" \
    "whonix-cli-stdout-18-2-3-5" "eph-inst-sout" "whonix-func" \
    0 "" \
-   --lane whonix-cli --version 18.2.3.5 --builder dm-release-test \
+   --lane whonix-cli --version 18.2.3.5 --builder dm-release-run \
    --origin downloaded --expect release-checks --step-stdout-file "${sout_log}")"
 sout_json="${sout_out}/result.json"
 check "PASS step publishes its stdout tail as evidence (not a black box)" "$(grep --quiet 'STDOUTEVIDENCE_NEEDLE' -- "${sout_json}" && printf '%s' "true" || printf '%s' "false")"
@@ -322,7 +322,7 @@ check "PASS step publishes its stdout tail as evidence (not a black box)" "$(gre
 fw_out="$(image_test_results_publish "${results_root}" \
    "kicksecure-fw-18-2-3-6" "eph-inst-fw" "calamares-install" \
    0 "${shot}" \
-   --lane kicksecure-lxqt-efi-secureboot --version 18.2.3.6 --builder dm-release-test \
+   --lane kicksecure-lxqt-efi-secureboot --version 18.2.3.6 --builder dm-release-run \
    --origin downloaded --expect Kicksecure \
    --env-firmware-declared efi-secureboot --env-firmware-detected 'UEFI+SecureBoot' \
    --env-firmware-evidence 'FWPROBE: /sys/firmware/efi present; mokutil --sb-state -> SecureBoot enabled' \
@@ -357,7 +357,7 @@ printf '%s\n' "[state card] VM defined (pre-boot)" > "${vstory}/10-vm-defined.ca
 v_out="$(image_test_results_publish "${results_root}" \
    "kicksecure-vstory-18-2-3-5" "eph-inst-vstory" "calamares-install" \
    0 "${vstory}" \
-   --lane kicksecure-lxqt --version 18.2.3.5 --builder dm-release-test \
+   --lane kicksecure-lxqt --version 18.2.3.5 --builder dm-release-run \
    --origin built --expect Kicksecure)"
 v_json="${v_out}/result.json"
 check "per-shot status: welcome validated recorded" "$(grep --quiet '"validation": "validated"' -- "${v_json}" && printf '%s' true || printf '%s' false)"
@@ -381,7 +381,7 @@ check "state card: NOT stored as a png shot" "$([ ! -f "${v_out}/calamares-insta
 lr_json='{"derivative":"whonix","repoPath":"/srv/derivative-maker/aptrepo_local/whonix","sourceSha":"deadbeefcafe","packages":["anon-apps-config=7:18.1-1","whonix-gw-network-conf=3:18.2-1"]}'
 lr_out="$(image_test_results_publish "${results_root}" \
    "whonix-lr-18-2-3-5" "persist-inst-whonix" "whonix-func" \
-   0 "" --lane whonix-cli-inst --version 18.2.3.5 --builder dm-release-test \
+   0 "" --lane whonix-cli-inst --version 18.2.3.5 --builder dm-release-run \
    --origin downloaded --expect release-checks --provenance-local-repo "${lr_json}")"
 lr_result="${lr_out}/result.json"
 check "localRepo: block present under provenance" "$(grep --quiet '"localRepo"' -- "${lr_result}" && printf '%s' true || printf '%s' false)"
@@ -399,7 +399,7 @@ check "localRepo: key OMITTED on a run without --provenance-local-repo" "$(grep 
 badlr_rc=0
 image_test_results_publish "${results_root}" \
    "whonix-badlr-18-2-3-5" "persist-inst-whonix" "whonix-func" \
-   0 "" --lane whonix-cli-inst --version 18.2.3.5 --builder dm-release-test \
+   0 "" --lane whonix-cli-inst --version 18.2.3.5 --builder dm-release-run \
    --origin downloaded --expect release-checks --provenance-local-repo '{not valid json' >/dev/null 2>&1 || badlr_rc=$?
 check "localRepo: malformed JSON fails the publish (nonzero)" "$([ "${badlr_rc}" -ne 0 ] && printf '%s' true || printf '%s' false)"
 check "localRepo: no result.json for the malformed run" "$([ -z "$(find "${results_root}/whonix-badlr-18-2-3-5" -name result.json 2>/dev/null)" ] && printf '%s' true || printf '%s' false)"

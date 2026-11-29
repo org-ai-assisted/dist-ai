@@ -320,7 +320,7 @@ Open (owned by the LIVE `dm-whonix-pair`, not this netns suite):
   false-flag a legitimate Tor DIRECTORY (V2Dir) connection or a cold-bootstrap fallback-dir dial.
   Align it on the same set (single source): persist `gw_tor_relay_ips`'s cache to a run artifact
   the host tool reads, or expose it via a new `--print-relay-ips`. Mechanism is a dwp<->host-wire
-  contract choice; host-wire's live path is the `dm-release-test` root orchestration, not the
+  contract choice; host-wire's live path is the `dm-release-run` root orchestration, not the
   `DM_WHONIX_PAIR_BROWSER` guest run. It must ALSO exclude the GW's own NIC address as a dst (the
   same direction fix) and read the relay set before the GW poweroff.
 

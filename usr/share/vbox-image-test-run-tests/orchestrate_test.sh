@@ -5,7 +5,7 @@
 
 ## AI-Assisted
 
-## vbox-image-test orchestrator: every lane runs dm-release-test on the server (server-exec), and
+## vbox-image-test-run orchestrator: every lane runs dm-release-run on the server (server-exec), and
 ## test-results-deploy publishes EXACTLY ONCE on exit (via the EXIT trap) -- even on a lane failure
 ## -- so publishing is never forgotten. --no-publish opts out. server-exec + test-results-deploy
 ## are stubbed (recording fakes); no server, no network, no root.
@@ -18,8 +18,8 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
-bin="${VBOX_IMAGE_TEST_BIN:-vbox-image-test}"
-[ -x "${bin}" ] || { printf '%s\n' "FATAL: vbox-image-test not executable at '${bin}'" >&2; exit 1; }
+bin="${VBOX_IMAGE_TEST_RUN_BIN:-vbox-image-test-run}"
+[ -x "${bin}" ] || { printf '%s\n' "FATAL: vbox-image-test-run not executable at '${bin}'" >&2; exit 1; }
 
 pass_count=0
 fail_count=0
@@ -39,7 +39,7 @@ work="$(mktemp --directory)"
 cleanup() { safe-rm --recursive --force -- "${work}" || true; }
 trap cleanup EXIT
 
-## Stub server-exec (records each --cmd value = the dm-release-test lane) and test-results-deploy
+## Stub server-exec (records each --cmd value = the dm-release-run lane) and test-results-deploy
 ## (counts calls). Both read their recording path + exit code from the environment.
 stub="${work}/stub"
 mkdir --parents -- "${stub}"
@@ -71,7 +71,7 @@ calls="${work}/calls"
 argv="${work}/argv"
 order="${work}/order"
 reset() { true > "${lanes}"; true > "${calls}"; true > "${argv}"; true > "${order}"; }
-n_lanes() { grep --count 'dm-release-test' "${lanes}" 2>/dev/null || printf '%s' 0; }
+n_lanes() { grep --count 'dm-release-run' "${lanes}" 2>/dev/null || printf '%s' 0; }
 n_calls() { wc --bytes < "${calls}" 2>/dev/null | tr --delete ' '; }
 
 # --- two lanes: both run, publish exactly once ---
@@ -79,7 +79,7 @@ reset
 rc=0
 SE_LANES="${lanes}" TRD_CALLS="${calls}" "${bin}" "kicksecure lxqt --iso /x.iso" "whonix lxqt --lane inst" || rc=$?
 want "${rc}" 0 "two lanes -> rc 0"
-want "$(n_lanes)" 2 "both lanes ran dm-release-test"
+want "$(n_lanes)" 2 "both lanes ran dm-release-run"
 want "$(n_calls)" 1 "published exactly once for the batch"
 
 # --- a lane FAILS: publish STILL runs (EXIT trap), failure propagates ---
@@ -94,7 +94,7 @@ reset
 rc=0
 SE_LANES="${lanes}" TRD_CALLS="${calls}" "${bin}" "kicksecure lxqt --iso /x.iso" || rc=$?
 want "${rc}" 0 "single lane -> rc 0"
-want "$(n_lanes)" 1 "single lane ran dm-release-test"
+want "$(n_lanes)" 1 "single lane ran dm-release-run"
 want "$(n_calls)" 1 "single lane published once"
 
 # --- --no-publish: no deploy ---
@@ -118,7 +118,7 @@ if grep --quiet --fixed-strings 'version a;b' "${lanes}"; then fail "raw unescap
 #     Canary: the old match globbed the literal " --lane inst " (single spaces), so a lane with
 #     `--lane  inst` dropped --local-repo while the inst lane still ran -- silently testing the
 #     PUBLISHED packages instead of the local build. Match after the same whitespace split
-#     dm-release-test applies, so spacing cannot drop the flag. ---
+#     dm-release-run applies, so spacing cannot drop the flag. ---
 reset
 rc=0
 SE_LANES="${lanes}" TRD_CALLS="${calls}" "${bin}" --no-publish --local-repo whonix 'whonix cli --lane  inst --version 18' || rc=$?
@@ -151,7 +151,7 @@ want "$(n_calls)" 0 "newline rejection does not publish"
 
 # --- a lane spec with a quote is rejected (exit 64) before any publish -- read -r -a keeps the
 #     quote as a literal and splits a spaced path, so a clear reject here beats a confusing
-#     downstream dm-release-test arg error (a path in a lane must be space-free). ---
+#     downstream dm-release-run arg error (a path in a lane must be space-free). ---
 reset
 rc=0
 SE_LANES="${lanes}" TRD_CALLS="${calls}" "${bin}" 'kicksecure lxqt --iso "/built image.iso"' >/dev/null 2>&1 || rc=$?

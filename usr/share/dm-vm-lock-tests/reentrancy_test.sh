@@ -6,7 +6,7 @@
 ## AI-Assisted
 
 ## Canary: DM_VM_LOCK_HELD makes acquire a pass-through no-op -- it runs the command and takes
-## NO lock. Without the no-op, a nested acquire (e.g. dm-release-test -> a self-locking leaf)
+## NO lock. Without the no-op, a nested acquire (e.g. dm-release-run -> a self-locking leaf)
 ## would block/deadlock behind the already-held exclusive lock. Proven here by holding an
 ## EXCLUSIVE leak and showing a reentrant acquire still runs immediately.
 

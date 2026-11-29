@@ -8,7 +8,7 @@
 ## Narrow privleap wrapper: lift the per-machine MOK PUBLIC cert
 ## (/var/lib/dkms/mok.pub) out of the CALLER'S OWN installed VirtualBox disk,
 ## read-only, as root -- so `dm-calamares-install --mok-enroll`, run by a
-## DELIBERATELY sudo-less dm-release-test image-test runner (vboxusers only,
+## DELIBERATELY sudo-less dm-release-run image-test runner (vboxusers only,
 ## never sysmaint -- the isolation invariant that keeps a guest escape off host
 ## root), can host-enroll the MOK without the account holding host sudo.
 ##

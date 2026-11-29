@@ -5,7 +5,7 @@
 
 ## AI-Assisted
 
-## Suite runner for vbox-image-test: runs every *_test.sh in usr/share/vbox-image-test-tests
+## Suite runner for vbox-image-test-run: runs every *_test.sh in usr/share/vbox-image-test-run-tests
 ## and fails if any fails. No root, no network (server-exec + test-results-deploy are stubbed).
 
 set -o errexit
@@ -18,10 +18,10 @@ export LC_ALL=C
 
 script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
 
-if [ -d "${script_dir}/../share/vbox-image-test-tests" ]; then
-   tests_dir="${script_dir}/../share/vbox-image-test-tests"
+if [ -d "${script_dir}/../share/vbox-image-test-run-tests" ]; then
+   tests_dir="${script_dir}/../share/vbox-image-test-run-tests"
 else
-   tests_dir='/usr/share/vbox-image-test-tests'
+   tests_dir='/usr/share/vbox-image-test-run-tests'
 fi
 
 shopt -s nullglob
@@ -38,8 +38,8 @@ skipped=0
 for case_script in "${case_scripts[@]}"; do
    printf '%s\n' "== $(basename -- "${case_script}") =="
    case_rc=0
-   VBOX_IMAGE_TEST_BIN="${script_dir}/vbox-image-test" \
-      VBOX_IMAGE_TEST_DEFAULT_BIN="${script_dir}/vbox-image-test-default" \
+   VBOX_IMAGE_TEST_RUN_BIN="${script_dir}/vbox-image-test-run" \
+      VBOX_IMAGE_TEST_BATCH_BIN="${script_dir}/vbox-image-test-batch" \
       "${case_script}" "$@" || case_rc=$?
    if [ "${case_rc}" -eq 77 ]; then
       skipped=$(( skipped + 1 ))

@@ -181,7 +181,7 @@ main() {
    printf '%s\n' "${me}: extracted ${source_path} -> ${dest_path}" >&2
 }
 
-## Sourced (dm-release-test-tests) -> expose the functions without running;
+## Sourced (dm-release-run-tests) -> expose the functions without running;
 ## executed -> run.
 if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
    main "$@"

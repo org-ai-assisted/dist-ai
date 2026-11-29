@@ -25,7 +25,7 @@ shopt -s shift_verbose
 export LC_ALL=C
 
 script_dir="$(dirname -- "$(readlink --canonicalize -- "${BASH_SOURCE[0]}")")"
-## dist-ai repo root: this file is at usr/share/dm-smbios-reader-boot-test-tests/<f>.
+## dist-ai repo root: this file is at usr/share/dm-smbios-reader-boot-run-tests/<f>.
 repo_root="$(dirname -- "$(dirname -- "$(dirname -- "${script_dir}")")")"
 unit_runner="${repo_root}/usr/bin/dm-smbios-reader-unit-tests"
 

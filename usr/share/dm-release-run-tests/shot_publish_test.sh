@@ -8,7 +8,7 @@
 ## Canary: rt_publish_result must FORWARD its shot arg (6th positional) to
 ## image_test_results_publish's shot_src (7th arg), and forward an empty shot as
 ## empty. A reverted change that hardcoded "" would silently drop every screenshot
-## from the results plane. Sources the REAL dm-release-test (guarded main) and
+## from the results plane. Sources the REAL dm-release-run (guarded main) and
 ## stubs image_test_results_publish to capture the forwarded shot_src.
 
 set -o errexit
@@ -21,24 +21,24 @@ export LC_ALL=C
 
 test_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
 
-subject="${DM_RELEASE_TEST_BIN:-}"
+subject="${DM_RELEASE_RUN_BIN:-}"
 if [ -z "${subject}" ]; then
-   if [ -f "${test_dir}/../../bin/dm-release-test" ]; then
-      subject="${test_dir}/../../bin/dm-release-test"
+   if [ -f "${test_dir}/../../bin/dm-release-run" ]; then
+      subject="${test_dir}/../../bin/dm-release-run"
    else
-      subject='/usr/bin/dm-release-test'
+      subject='/usr/bin/dm-release-run'
    fi
 fi
-[ -r "${subject}" ] || { printf '%s\n' "FATAL: dm-release-test not found at ${subject}" >&2; exit 1; }
+[ -r "${subject}" ] || { printf '%s\n' "FATAL: dm-release-run not found at ${subject}" >&2; exit 1; }
 # shellcheck disable=SC1090
 source "${subject}"
 
 failures=0
 ## rt_publish_result calls the publisher inside a command substitution (a subshell), so
 ## a global set by the stub would not escape -- capture via a FILE instead.
-capture_file="$(mktemp --tmpdir dm-release-test-shotcap.XXXXXX)"
-argv_file="$(mktemp --tmpdir dm-release-test-argvcap.XXXXXX)"
-rc_file="$(mktemp --tmpdir dm-release-test-rccap.XXXXXX)"
+capture_file="$(mktemp --tmpdir dm-release-run-shotcap.XXXXXX)"
+argv_file="$(mktemp --tmpdir dm-release-run-argvcap.XXXXXX)"
+rc_file="$(mktemp --tmpdir dm-release-run-rccap.XXXXXX)"
 shot_cap_cleanup() { safe-rm --force -- "${capture_file}" "${argv_file}" "${rc_file}"; }
 trap shot_cap_cleanup EXIT
 captured_shot='UNSET'
@@ -89,7 +89,7 @@ assert_shot "rt_publish_result forwards an empty shot" ''
 
 ## A non-empty rt_check_log (a FAILED check's output) threads as --step-stderr-file,
 ## so the run record explains WHY it failed.
-clog="$(mktemp --tmpdir dm-release-test-clog.XXXXXX)"
+clog="$(mktemp --tmpdir dm-release-run-clog.XXXXXX)"
 printf '%s\n' "check 8 (systemcheck) FAILED:" "systemcheck unknown option: --ci" > "${clog}"
 # shellcheck disable=SC2034  ## read by the sourced rt_publish_result (dynamic scope)
 rt_check_log="${clog}"
@@ -114,7 +114,7 @@ safe-rm --force -- "${clog}"
 
 ## A non-empty rt_stdout_log (the step's FULL successful output) threads as --step-stdout-file,
 ## so a PASS carries EVIDENCE (the per-check lines + proof the battery ran) -- not a black box.
-slog="$(mktemp --tmpdir dm-release-test-slog.XXXXXX)"
+slog="$(mktemp --tmpdir dm-release-run-slog.XXXXXX)"
 printf '%s\n' "check 8 PASS" "check 3 PASS (apt-get full-upgrade from local repo)" > "${slog}"
 # shellcheck disable=SC2034  ## read by the sourced rt_publish_result (dynamic scope)
 rt_stdout_log="${slog}"
@@ -248,10 +248,10 @@ if [ -f "${test_dir}/../../bin/image-dup-check" ]; then
    IMAGE_DUP_CHECK="${test_dir}/../../bin/image-dup-check"
 fi
 
-blank_dir="$(mktemp --directory --tmpdir dm-release-test-blankshots.XXXXXX)"
-content_dir="$(mktemp --directory --tmpdir dm-release-test-contentshots.XXXXXX)"
-dup_dir="$(mktemp --directory --tmpdir dm-release-test-dupshots.XXXXXX)"
-twodup_dir="$(mktemp --directory --tmpdir dm-release-test-twodupshots.XXXXXX)"
+blank_dir="$(mktemp --directory --tmpdir dm-release-run-blankshots.XXXXXX)"
+content_dir="$(mktemp --directory --tmpdir dm-release-run-contentshots.XXXXXX)"
+dup_dir="$(mktemp --directory --tmpdir dm-release-run-dupshots.XXXXXX)"
+twodup_dir="$(mktemp --directory --tmpdir dm-release-run-twodupshots.XXXXXX)"
 all_cleanup() { shot_cap_cleanup; safe-rm --recursive --force -- "${blank_dir}" "${content_dir}" "${dup_dir}" "${twodup_dir}"; }
 trap all_cleanup EXIT
 ## The exact bug shape: ~100% black with a tiny 4x4 grey mark (16 lit px over 1023984 black,

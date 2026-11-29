@@ -29,20 +29,20 @@ export LC_ALL=C
 
 test_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
 
-subject="${DM_RELEASE_TEST_BIN:-}"
+subject="${DM_RELEASE_RUN_BIN:-}"
 if [ -z "${subject}" ]; then
-   if [ -f "${test_dir}/../../bin/dm-release-test" ]; then
-      subject="${test_dir}/../../bin/dm-release-test"
+   if [ -f "${test_dir}/../../bin/dm-release-run" ]; then
+      subject="${test_dir}/../../bin/dm-release-run"
    else
-      subject='/usr/bin/dm-release-test'
+      subject='/usr/bin/dm-release-run'
    fi
 fi
-[ -r "${subject}" ] || { printf '%s\n' "FATAL: dm-release-test not found at ${subject}" >&2; exit 1; }
+[ -r "${subject}" ] || { printf '%s\n' "FATAL: dm-release-run not found at ${subject}" >&2; exit 1; }
 # shellcheck disable=SC1090
 source "${subject}"
 
 failures=0
-work="$(mktemp --directory --tmpdir dm-release-test-whonix.XXXXXX)"
+work="$(mktemp --directory --tmpdir dm-release-run-whonix.XXXXXX)"
 
 whonix_lane_test_cleanup() {
    [ -n "${work}" ] || return 0
@@ -185,8 +185,8 @@ export DM_SMBIOS_READER_VBOX="${stubbin}/dm-smbios-reader-vbox"
 export NFT_FLEET_TOOL="${stubbin}/nft-fleet"
 ## Lock dir this user can write (root uses a 0700 dir under /run in production).
 ## Pre-create it world-writable so the chmod-to-0700 hardening is a real canary.
-export DM_RELEASE_TEST_LOCK_DIR="${work}/lock"
-install -d -m 0777 -- "${DM_RELEASE_TEST_LOCK_DIR}"
+export DM_RELEASE_RUN_LOCK_DIR="${work}/lock"
+install -d -m 0777 -- "${DM_RELEASE_RUN_LOCK_DIR}"
 export interface='cli'
 export desktop='CLI'
 ## whonix is BIOS-only (main forces it; the test calls rt_provision_pair directly, so set it here).
@@ -344,7 +344,7 @@ check "provision: GW marker set to the version" \
 check "provision: WS marker set to the version" \
    "$(grep --quiet -- 'Whonix-Workstation-CLI leaktest/pair-version 18.2.3.5' "${SETEXTRA_LOG}" && printf '%s' "true" || printf '%s' "false")"
 ## dist-installer-cli REFUSES root, so it must be invoked via sudo -u <invoker>, NOT directly
-## by the root dm-release-test process. Canary: a revert to a direct call leaves no sudo-drop
+## by the root dm-release-run process. Canary: a revert to a direct call leaves no sudo-drop
 ## of dist-installer-cli in the sudo log.
 check "provision: dist-installer-cli invoked via sudo -u (not as root)" \
    "$(grep --quiet --extended-regexp -- '-u .*dist-installer-cli' "${SUDO_LOG}" && printf '%s' "true" || printf '%s' "false")"
@@ -416,7 +416,7 @@ check "built provision unreadable ova: no destructive VBoxManage op before abort
 ## Lock dir hardened to 0700 (a world-writable lock dir lets any local user hold the
 ## lock and wedge every run). Canary: pre-created 0777 above; the chmod must tighten it.
 check "lock dir hardened to 0700" \
-   "$([ "$(stat --format='%a' -- "${DM_RELEASE_TEST_LOCK_DIR}")" = '700' ] && printf '%s' "true" || printf '%s' "false")"
+   "$([ "$(stat --format='%a' -- "${DM_RELEASE_RUN_LOCK_DIR}")" = '700' ] && printf '%s' "true" || printf '%s' "false")"
 
 ## Case F (inst lane): a failed account-owned mktemp (the check-log sink) must abort the lane
 ## INCONCLUSIVE (SETUP_RC) BEFORE dm-whonix-pair -- errexit is off in the lane, so an unchecked

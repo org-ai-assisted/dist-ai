@@ -7,7 +7,7 @@
 
 ## Narrow privleap wrapper: set the one-shot GRUB next_entry on the CALLER'S OWN
 ## installed VirtualBox disk to a boot-mode menuentry, as root and with the VM powered
-## off, so a DELIBERATELY sudo-less dm-release-test image-test runner (vboxusers only,
+## off, so a DELIBERATELY sudo-less dm-release-run image-test runner (vboxusers only,
 ## never sysmaint -- the isolation invariant that keeps a guest escape off host root)
 ## can drive the installed system into a chosen boot mode OFFLINE: deterministic, no OCR,
 ## no live-menu timing. The writable counterpart of vbox-mok-extract.

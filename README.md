@@ -60,9 +60,9 @@ lines). Trust that command, not this table.
 | `vbox-ctl-local`         | shipping | `usr/share/dm-smbios-reader-boot-tests/vbox-ctl-local` |
 | `kvm-ctl-local`          | shipping | `usr/share/dm-smbios-reader-boot-tests/kvm-ctl-local` |
 | `image-test` (VBox fleet runner) | shipping | `usr/bin/image-test-*`, `usr/lib/systemd/system/image-test@.service` |
-| `dm-release-test` (one image-test lane) | shipping | `usr/bin/dm-release-test` (runs ON the OVH server, as root) |
-| `vbox-image-test` (multi-lane batch + publish) | shipping | `usr/bin/vbox-image-test` (dev-VM orchestrator; dispatches OVH lanes) |
-| `vbox-image-test-default` (default lane batch) | shipping | `usr/bin/vbox-image-test-default` (bare call previews lanes; `--run` dispatches the multi-hour OVH batch) |
+| `dm-release-run` (one image-test lane) | shipping | `usr/bin/dm-release-run` (runs ON the OVH server, as root) |
+| `vbox-image-test-run` (multi-lane batch + publish) | shipping | `usr/bin/vbox-image-test-run` (dev-VM orchestrator; dispatches OVH lanes) |
+| `vbox-image-test-batch` (default lane batch) | shipping | `usr/bin/vbox-image-test-batch` (mode required: `--run` dispatches the multi-hour OVH batch, `--dry-run`/`--print-lanes` previews; neither = exit 64) |
 | `dm-whonix-pair`         | shipping | `usr/bin/dm-whonix-pair` (+ `usr/share/dm-whonix-pair-tests/`) |
 | `dm-upgrade-regression`  | shipping | `usr/bin/dm-upgrade-regression` (+ `usr/share/dm-upgrade-regression-tests/`) |
 | `dm-shared-apt-repo`     | shipping | `usr/bin/dm-shared-apt-repo` |
@@ -791,12 +791,12 @@ above owns the serial/SMBIOS boot path; the tools here own the GUI-driven instal
 and upgrade lanes, their on-demand runner + results plane, and the host plumbing.
 
 **These dispatch REAL multi-hour OVH jobs as root. A single lane is ~40-50 min; a
-batch is HOURS. `vbox-image-test` runs every lane you pass the moment you invoke it.
-`vbox-image-test-default` is safe to invoke bare -- inspection is its default: a bare
-call (or `--dry-run` / `--print-lanes`) PRINTS the resolved lanes and exits WITHOUT
-touching the OVH server; only `--run` (alias `--execute`) dispatches the real batch.**
+batch is HOURS. `vbox-image-test-run` runs every lane you pass the moment you invoke it.
+`vbox-image-test-batch` REQUIRES an explicit mode: `--run` (alias `--execute`) dispatches
+the real batch; `--dry-run` / `--print-lanes` PRINTS the resolved lanes and exits 0 WITHOUT
+touching the OVH server; NEITHER given is a usage error (exit 64), never a silent exit-0 preview.**
 
-### dm-release-test (one image-test lane)
+### dm-release-run (one image-test lane)
 
 End-to-end test of ONE Kicksecure/Whonix image: resolve the version, pick the test
 account by bless-state, acquire/install (or import) the image, run the matching lane, and
@@ -805,7 +805,7 @@ publish the verdict to the results plane. Runs ON the OVH server as root. The gl
 manual-invoke (no scheduler).
 
 ```
-dm-release-test GUEST INTERFACE --source official|built [--lane inst|leak] \
+dm-release-run GUEST INTERFACE --source official|built [--lane inst|leak] \
     [--channel stable|developers] [--version VER] [--firmware bios|efi|efi-secureboot] \
     [--iso PATH] [--ova-gw PATH --ova-ws PATH] [--local-repo kicksecure|whonix] \
     [--coreboot-rom PATH] [--provision] [--target virtualbox|kvm] [--dry-run]
@@ -820,46 +820,46 @@ dm-release-test GUEST INTERFACE --source official|built [--lane inst|leak] \
 - `--lane inst|leak` is MANDATORY for whonix (both are real lanes); kicksecure is always
   `inst` (`--lane leak` is rejected).
 
-### vbox-image-test (multi-lane batch + publish)
+### vbox-image-test-run (multi-lane batch + publish)
 
-Dev-VM orchestrator: runs each `dm-release-test` lane on the OVH server (via `server-exec`,
+Dev-VM orchestrator: runs each `dm-release-run` lane on the OVH server (via `server-exec`,
 as root), SEQUENTIALLY, then ALWAYS publishes the results plane to the public Pages site
 once (via an EXIT trap, so a lane failure or interrupt never loses the publish). The
 run/publish step spans two machines (lanes run on OVH; the Pages push happens here on the
-dev VM), which is why it lives in this dev-VM tool and not in `dm-release-test`.
+dev VM), which is why it lives in this dev-VM tool and not in `dm-release-run`.
 
-Each lane is one `dm-release-test` invocation's args as a single string --
-`"GUEST IFACE [dm-release-test args]"`:
+Each lane is one `dm-release-run` invocation's args as a single string --
+`"GUEST IFACE [dm-release-run args]"`:
 
 ```
-vbox-image-test [--no-publish] [--local-repo kicksecure|whonix] \
+vbox-image-test-run [--no-publish] [--local-repo kicksecure|whonix] \
   "kicksecure lxqt --source built --iso /path/to/Kicksecure-LXQt-<v>.Intel_AMD64.iso" \
   "whonix lxqt --source official --lane inst --channel stable" \
   "whonix lxqt --source official --lane leak --version 18.2.1.9"
 ```
 
-A multi-lane batch is HOURS -- drive it durably (`bgjob-run --name vbox-image-test
---progress <log> --max-runtime 0 -- vbox-image-test '<lane>' ...`).
+A multi-lane batch is HOURS -- drive it durably (`bgjob-run --name vbox-image-test-run
+--progress <log> --max-runtime 0 -- vbox-image-test-run '<lane>' ...`).
 
-### vbox-image-test-default (default lane batch)
+### vbox-image-test-batch (default lane batch)
 
 The DEFAULT, conservative batch of the important lanes -- run + published in one command
-via `vbox-image-test`. It encodes the lane-importance policy and each lane's MANDATORY
+via `vbox-image-test-run`. It encodes the lane-importance policy and each lane's MANDATORY
 `--source` (kicksecure = `built` when `--iso` is given, else `official`; the whonix lanes
 = `official`). Default set: kicksecure lxqt EFI+SecureBoot (flagship), kicksecure lxqt
 BIOS (legacy boot), whonix lxqt BIOS `--lane inst`, whonix lxqt BIOS `--lane leak`, whonix
 cli BIOS `--lane inst`.
 
 ```
-vbox-image-test-default [--iso KS_ISO] [--channel stable|developers] [--version VER] \
+vbox-image-test-batch [--iso KS_ISO] [--channel stable|developers] [--version VER] \
     [--coreboot-rom ROM] [--local-repo kicksecure|whonix] [--add 'LANE']... \
-    [--no-publish] [--run] [--dry-run]
+    [--no-publish] (--run | --dry-run)
 ```
 
-- **Inspection is the default, execution is deliberate.** A bare invocation (or
-  `--dry-run`, alias `--print-lanes`) PRINTS the resolved lanes and exits WITHOUT
-  touching the OVH server. Pass `--run` (alias `--execute`) to dispatch the real
-  multi-hour OVH batch.
+- **Mode is required, execution is deliberate.** `--dry-run` (alias `--print-lanes`) PRINTS
+  the resolved lanes and exits 0 WITHOUT touching the OVH server; `--run` (alias `--execute`)
+  dispatches the real multi-hour OVH batch. NEITHER given is a usage error (exit 64) -- never a
+  silent exit-0 preview, so a caller checking $? can never read a non-run as a pass.
 - `--version VER` is REQUIRED with `--channel developers` (the whonix lanes need the pin).
 - `--coreboot-rom` / `--add 'LANE'` are OPT-IN extras, never in the default set.
 - A full batch is HOURS -- with `--run`, drive it durably under `bgjob-run`.
@@ -924,7 +924,7 @@ over a read-only vboxsf mount; the trust anchor is the host build user who owns 
 `expose` additionally bind-mounts a COMPLETE local Debian mirror (`/srv/debian-mirror`:
 `debian/` + `debian-security/`, signed archives, synced server-side by private-ai-config's
 `debian-mirror-sync`) read-only under the shared tree, so the guest reaches the Debian base at
-`/mnt/shared/aptcache`. This is what lets a `--local-repo` upgrade (`dm-release-test ... --local-repo
+`/mnt/shared/aptcache`. This is what lets a `--local-repo` upgrade (`dm-release-run ... --local-repo
 whonix`) pull BOTH the derivative packages and the Debian base from `file:` -- fully offline, no Tor.
 Generic + absent-safe: a host without the mirror skips it and the guest base stays on its configured
 sources.
@@ -1017,14 +1017,14 @@ So there is no bespoke lane: the test is the existing default-EFI full Calamares
 with ONLY the firmware swapped. `dm-calamares-install --coreboot-rom <rom>` mirrors the proven
 VM recipe (vboxvga, `piix3`/HPET/IOAPIC, the 36-bit-phys cpuid leaf, the `EfiRom`/`CorebootRom`
 extradata) onto its install VM and drains COM1 for the whole run (reconnecting across the
-install's power-cycles). `dm-release-test --coreboot-rom <rom>` forwards it through the normal
+install's power-cycles). `dm-release-run --coreboot-rom <rom>` forwards it through the normal
 Kicksecure install lane -- same ISO, same walk-through, same result publishing. Both need
 `--firmware efi` and the patched CorebootRom-aware VBoxManage, pointed at with `DASHARO_VBOX_BIN`
 (its bin dir) or `VBOXMANAGE`. Empty `--coreboot-rom` -> the normal lanes are byte-unchanged.
 
 ```
 DASHARO_VBOX_BIN=/path/to/VirtualBox/out/linux.amd64/release/bin \
-dm-release-test kicksecure lxqt --firmware efi \
+dm-release-run kicksecure lxqt --firmware efi \
   --coreboot-rom /path/to/coreboot.rom
 ```
 
@@ -1033,7 +1033,7 @@ The reusable coreboot argv template (`build_coreboot_rom_argv`, `CB_CPUIDSET`,
 backend and is byte-exact unit tested by the `dm-smbios-reader-boot-tests` suite's
 `test_dm_smbios_reader_vbox.py`; the install lane's
 coreboot `modifyvm`/extradata argv is unit tested by `dm-calamares-install-tests`, and the
-`dm-release-test` pass-through by `dm-release-test-tests`. See
+`dm-release-run` pass-through by `dm-release-run-tests`. See
 `usr/share/dm-smbios-reader-boot-tests/dasharo-vbox-firmware-port.md` for the firmware-port
 details (the patched VBox, the graphics patches, the i440fx + q35 bring-up).
 

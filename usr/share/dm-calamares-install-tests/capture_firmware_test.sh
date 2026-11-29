@@ -152,7 +152,7 @@ got=0; has 'DETECTED=unverified' "$(cat -- "${work}/fw")" && has 'MATCH=false' "
 check "empty probe + declared bios -> DETECTED=unverified MATCH=false (no silent bios MATCH)" "${got}"
 
 ## --- fail CLOSED: a MISSING/erroring classifier (empty output) must not leave MATCH empty (which
-##     dm-release-test forwards as null -> the results site reads GREEN); force MATCH=false. ---
+##     dm-release-run forwards as null -> the results site reads GREEN); force MATCH=false. ---
 stub_libdir="${work}/stub-bin"
 mkdir --parents -- "${stub_libdir}"
 printf '%s\n' '#!/bin/bash' 'exit 0' > "${stub_libdir}/dm-firmware-identity"   ## prints nothing

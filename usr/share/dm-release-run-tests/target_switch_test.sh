@@ -5,7 +5,7 @@
 
 ## AI-Assisted
 
-## Pins dm-release-test's --target virtualbox|kvm contract (the KVM-backend foundation, phase 3b):
+## Pins dm-release-run's --target virtualbox|kvm contract (the KVM-backend foundation, phase 3b):
 ##   - --target defaults to virtualbox (the full, unchanged VBox path).
 ##   - --target kvm|virtualbox parse; an unknown target is REJECTED (SETUP_RC).
 ##   - resolve_backend fills target_args (empty for virtualbox -> byte-identical delegate argv;
@@ -30,7 +30,7 @@
 ##     the results cell/lane string is unchanged (no hypervisor axis) -- publish_test.sh canaries that.
 ## Sources the REAL script define-only (EOF guard); no VM, no root.
 
-## style-ok: R-003 -- 3-space indent to match the existing dm-release-test-tests siblings.
+## style-ok: R-003 -- 3-space indent to match the existing dm-release-run-tests siblings.
 
 set -o errexit
 set -o nounset
@@ -41,10 +41,10 @@ shopt -s shift_verbose
 export LC_ALL=C
 
 here="$(cd -- "$(dirname -- "$(readlink --canonicalize -- "$0")")" && pwd)"
-tool="${here}/../../bin/dm-release-test"
-[ -x "${tool}" ] || { printf '%s\n' "FAIL: dm-release-test not found at ${tool}" >&2; exit 1; }
+tool="${here}/../../bin/dm-release-run"
+[ -x "${tool}" ] || { printf '%s\n' "FAIL: dm-release-run not found at ${tool}" >&2; exit 1; }
 
-# shellcheck source=../../bin/dm-release-test
+# shellcheck source=../../bin/dm-release-run
 source "${tool}"
 
 pass=0
@@ -334,8 +334,8 @@ target='kvm'
 rt_origin='official'
 interface='cli'
 lane='leak'
-export DM_RELEASE_TEST_LOCK_DIR="${stub_dir}/lock"
-install -d -- "${DM_RELEASE_TEST_LOCK_DIR}"
+export DM_RELEASE_RUN_LOCK_DIR="${stub_dir}/lock"
+install -d -- "${DM_RELEASE_RUN_LOCK_DIR}"
 true >| "${META_RESPONSE_FILE}"   ## empty metadata -> marker miss -> die with the reprovision hint
 h_rc=0; h_out=''
 h_out="$( rt_whonix_pair_require acct 17.4.1 Whonix-Gateway-CLI Whonix-Workstation-CLI 2>&1 )" || h_rc=$?

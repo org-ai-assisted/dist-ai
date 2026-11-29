@@ -6,7 +6,7 @@ on the VBox framebuffer and boots a full OS (Kicksecure live ISO -> GRUB -> LXQt
 Calamares install), verified.
 
 So the TEST is the existing default-EFI full Calamares install story with ONLY the firmware
-swapped: `dm-calamares-install --coreboot-rom <rom>`, driven by `dm-release-test --coreboot-rom
+swapped: `dm-calamares-install --coreboot-rom <rom>`, driven by `dm-release-run --coreboot-rom
 <rom>` -- same ISO, same install walk-through, same result publishing. It needs `--firmware efi`
 and the patched CorebootRom-aware VBoxManage (point at it with `DASHARO_VBOX_BIN` or `VBOXMANAGE`).
 dm-calamares-install swaps in the proven VM config below and drains COM1 for the whole run,

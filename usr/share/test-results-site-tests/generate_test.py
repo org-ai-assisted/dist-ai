@@ -95,7 +95,7 @@ def write_result(run_dir, run_id, lane, version, rc, stop_unix, step_name, shot_
     )
     provenance = {"artifact_sha256": artifact_sha256} if artifact_sha256 else None
     result = model.build_result(
-        run_id=run_id, lane=lane, version=version, builder="dm-release-test",
+        run_id=run_id, lane=lane, version=version, builder="dm-release-run",
         mode="calamares-install", origin=model.ORIGIN_DOWNLOADED, rc=rc,
         generated_unix=stop_unix, stop_unix=stop_unix, steps=[step],
         provenance=provenance,
@@ -114,7 +114,7 @@ def write_result_multi(run_dir, run_id, lane, version, rc, stop_unix, step_name,
         attachments=atts,
     )
     result = model.build_result(
-        run_id=run_id, lane=lane, version=version, builder="dm-release-test",
+        run_id=run_id, lane=lane, version=version, builder="dm-release-run",
         mode="calamares-install", origin=model.ORIGIN_DOWNLOADED, rc=rc,
         generated_unix=stop_unix, stop_unix=stop_unix, steps=[step],
     )
@@ -226,7 +226,7 @@ def build_plane(root):
     )
     n_result = model.build_result(
         run_id="kicksecure-log-18-2-3-5-1", lane="kicksecure-log", version="18.2.3.5",
-        builder="dm-release-test", mode="calamares-install", origin=model.ORIGIN_DOWNLOADED,
+        builder="dm-release-run", mode="calamares-install", origin=model.ORIGIN_DOWNLOADED,
         rc=1, generated_unix=now, stop_unix=now, steps=[n_step],
     )
     os.makedirs(n_dir, exist_ok=True)
@@ -245,7 +245,7 @@ def build_plane(root):
     o_step = model.make_step(name="checks", status=model.step_status_from_rc(0), exit_code=0)
     o_result = model.build_result(
         run_id="kicksecure-fw-18-2-3-5-1", lane="kicksecure-fw-efi-secureboot", version="18.2.3.5",
-        builder="dm-release-test", mode="calamares-install", origin=model.ORIGIN_DOWNLOADED,
+        builder="dm-release-run", mode="calamares-install", origin=model.ORIGIN_DOWNLOADED,
         rc=0, generated_unix=now, stop_unix=now, steps=[o_step], environment=o_env)
     os.makedirs(o_dir, exist_ok=True)
     with open(os.path.join(o_dir, "result.json"), "w", encoding="ascii") as handle:
@@ -262,7 +262,7 @@ def build_plane(root):
     p_step = model.make_step(name="checks", status=model.step_status_from_rc(1), exit_code=1)
     p_result = model.build_result(
         run_id="kicksecure-fwbad-18-2-3-5-1", lane="kicksecure-fwbad-efi-secureboot", version="18.2.3.5",
-        builder="dm-release-test", mode="calamares-install", origin=model.ORIGIN_DOWNLOADED,
+        builder="dm-release-run", mode="calamares-install", origin=model.ORIGIN_DOWNLOADED,
         rc=1, generated_unix=now, stop_unix=now, steps=[p_step], environment=p_env)
     os.makedirs(p_dir, exist_ok=True)
     with open(os.path.join(p_dir, "result.json"), "w", encoding="ascii") as handle:
@@ -280,7 +280,7 @@ def build_plane(root):
     q_step = model.make_step(name="checks", status=model.step_status_from_rc(0), exit_code=0)
     q_result = model.build_result(
         run_id="kicksecure-fwgreen-18-2-3-5-1", lane="kicksecure-fwgreen-efi-secureboot",
-        version="18.2.3.5", builder="dm-release-test", mode="calamares-install",
+        version="18.2.3.5", builder="dm-release-run", mode="calamares-install",
         origin=model.ORIGIN_DOWNLOADED, rc=0, generated_unix=now, stop_unix=now,
         steps=[q_step], environment=q_env)
     os.makedirs(q_dir, exist_ok=True)
@@ -295,7 +295,7 @@ def build_plane(root):
     r_step = model.make_step(name="checks", status=model.step_status_from_rc(0), exit_code=0)
     r_result = model.build_result(
         run_id="kicksecure-fwbad2-18-2-3-5-1", lane="kicksecure-fwbad2", version="18.2.3.5",
-        builder="dm-release-test", mode="calamares-install", origin=model.ORIGIN_DOWNLOADED,
+        builder="dm-release-run", mode="calamares-install", origin=model.ORIGIN_DOWNLOADED,
         rc=0, generated_unix=now, stop_unix=now, steps=[r_step])
     r_result["environment"] = {"firmware": "not-an-object"}
     os.makedirs(r_dir, exist_ok=True)
@@ -317,7 +317,7 @@ def build_plane(root):
     lr_step = model.make_step(name="checks", status=model.step_status_from_rc(0), exit_code=0)
     lr_result = model.build_result(
         run_id="whonix-lr-18-2-3-5-1", lane="whonix-cli-inst", version="18.2.3.5",
-        builder="dm-release-test", mode="calamares-install", origin=model.ORIGIN_DOWNLOADED,
+        builder="dm-release-run", mode="calamares-install", origin=model.ORIGIN_DOWNLOADED,
         rc=0, generated_unix=now, stop_unix=now, steps=[lr_step], provenance=lr_prov)
     os.makedirs(lr_dir, exist_ok=True)
     with open(os.path.join(lr_dir, "result.json"), "w", encoding="ascii") as handle:
@@ -334,7 +334,7 @@ def build_plane(root):
     lrb_step = model.make_step(name="checks", status=model.step_status_from_rc(0), exit_code=0)
     lrb_result = model.build_result(
         run_id="whonix-lrbare-18-2-3-5-1", lane="whonix-cli-inst-bare", version="18.2.3.5",
-        builder="dm-release-test", mode="calamares-install", origin=model.ORIGIN_DOWNLOADED,
+        builder="dm-release-run", mode="calamares-install", origin=model.ORIGIN_DOWNLOADED,
         rc=0, generated_unix=now, stop_unix=now, steps=[lrb_step], provenance=lrb_prov)
     os.makedirs(lrb_dir, exist_ok=True)
     with open(os.path.join(lrb_dir, "result.json"), "w", encoding="ascii") as handle:
@@ -357,7 +357,7 @@ def build_plane(root):
     lrc_step = model.make_step(name="checks", status=model.step_status_from_rc(0), exit_code=0)
     lrc_result = model.build_result(
         run_id="whonix-lrchain-18-2-3-5-1", lane="whonix-cli-inst-chain", version="18.2.3.5",
-        builder="dm-release-test", mode="calamares-install", origin=model.ORIGIN_DOWNLOADED,
+        builder="dm-release-run", mode="calamares-install", origin=model.ORIGIN_DOWNLOADED,
         rc=0, generated_unix=now, stop_unix=now, steps=[lrc_step], provenance=lrc_prov)
     os.makedirs(lrc_dir, exist_ok=True)
     with open(os.path.join(lrc_dir, "result.json"), "w", encoding="ascii") as handle:
@@ -396,7 +396,7 @@ def build_plane(root):
                              exit_code=0, attachments=v_atts)
     v_result = model.build_result(
         run_id="kicksecure-vshow-18-2-3-5-1", lane="kicksecure-vshow", version="18.2.3.5",
-        builder="dm-release-test", mode="calamares-install", origin=model.ORIGIN_DOWNLOADED,
+        builder="dm-release-run", mode="calamares-install", origin=model.ORIGIN_DOWNLOADED,
         rc=0, generated_unix=now, stop_unix=now, steps=[v_step])
     os.makedirs(v_dir, exist_ok=True)
     with open(os.path.join(v_dir, "result.json"), "w", encoding="ascii") as handle:
@@ -411,7 +411,7 @@ def build_plane(root):
                              exit_code=0, attachments=x_atts)
     x_result = model.build_result(
         run_id="kicksecure-bigNN-18-2-3-5-1", lane="kicksecure-bigNN", version="18.2.3.5",
-        builder="dm-release-test", mode="calamares-install", origin=model.ORIGIN_DOWNLOADED,
+        builder="dm-release-run", mode="calamares-install", origin=model.ORIGIN_DOWNLOADED,
         rc=0, generated_unix=now, stop_unix=now, steps=[x_step])
     os.makedirs(x_dir, exist_ok=True)
     with open(os.path.join(x_dir, "result.json"), "w", encoding="ascii") as handle:
@@ -432,7 +432,7 @@ def build_plane(root):
                              exit_code=0, attachments=y_atts)
     y_result = model.build_result(
         run_id="kicksecure-tie-18-2-3-5-1", lane="kicksecure-tie", version="18.2.3.5",
-        builder="dm-release-test", mode="calamares-install", origin=model.ORIGIN_DOWNLOADED,
+        builder="dm-release-run", mode="calamares-install", origin=model.ORIGIN_DOWNLOADED,
         rc=0, generated_unix=now, stop_unix=now, steps=[y_step])
     os.makedirs(y_dir, exist_ok=True)
     with open(os.path.join(y_dir, "result.json"), "w", encoding="ascii") as handle:
@@ -1002,7 +1002,7 @@ m1_step = model.make_step(name="calamares-install", status=model.step_status_fro
 with open(os.path.join(m1, "result.json"), "w", encoding="ascii") as handle:
     handle.write(model.dumps(model.build_result(
         run_id="kicksecure-masked-18-2-3-5-1", lane="kicksecure-masked", version="18.2.3.5",
-        builder="dm-release-test", mode="calamares-install", origin=model.ORIGIN_DOWNLOADED,
+        builder="dm-release-run", mode="calamares-install", origin=model.ORIGIN_DOWNLOADED,
         rc=0, generated_unix=EPOCH, stop_unix=EPOCH, steps=[m1_step])))
 ## Orphan OCR on a NON-masked lane: a .ocr.txt text attachment with NO matching image shot.
 m2 = os.path.join(mask_plane, "kicksecure-orphan-18-2-3-5", "20261006T000000Z")
@@ -1015,7 +1015,7 @@ m2_step = model.make_step(name="calamares-install", status=model.step_status_fro
 with open(os.path.join(m2, "result.json"), "w", encoding="ascii") as handle:
     handle.write(model.dumps(model.build_result(
         run_id="kicksecure-orphan-18-2-3-5-1", lane="kicksecure-orphan", version="18.2.3.5",
-        builder="dm-release-test", mode="calamares-install", origin=model.ORIGIN_DOWNLOADED,
+        builder="dm-release-run", mode="calamares-install", origin=model.ORIGIN_DOWNLOADED,
         rc=0, generated_unix=EPOCH, stop_unix=EPOCH, steps=[m2_step])))
 ## Mask the whole top band (the Calamares title) but leave the lower panel; re-OCR must drop the
 ## title tokens while keeping the lower-panel ones.

@@ -433,7 +433,7 @@ main() {
    ## Per-user cowbuilder base so two users building concurrently do not collide on the shared
    ## default /var/cache/pbuilder base.cow (one build would clobber the other's chroot). Set the
    ## cache dir explicitly (honored verbatim by variables.d/70_cowbuilder.bsh) -- NOT --build-slot,
-   ## which would also redirect the OUTPUT path that dm-release-test + the result harness read.
+   ## which would also redirect the OUTPUT path that dm-release-run + the result harness read.
    local build_user
    build_user="$(id -un)"
    ## dm derives user_name (-> HOMEVAR=/home/${user_name} -> the whole build/output/cowbuilder tree)

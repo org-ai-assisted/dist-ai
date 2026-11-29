@@ -7,14 +7,14 @@
 
 ## Dev-VM orchestrator for VBox image testing + publishing.
 ##
-## Runs each dm-release-test LANE on the OVH server (via server-exec, as root), then ALWAYS
+## Runs each dm-release-run LANE on the OVH server (via server-exec, as root), then ALWAYS
 ## publishes the results plane to the public Pages site (test-results-deploy) ONCE, via an EXIT
 ## trap -- so publishing (the end goal) is never forgotten, even on a lane failure or an interrupt.
 ##
-## WHY a dev-VM orchestrator: dm-release-test runs ON the OVH server (VBox / accounts / AMD-V, and
+## WHY a dev-VM orchestrator: dm-release-run runs ON the OVH server (VBox / accounts / AMD-V, and
 ## writes /var/www/results there); test-results-deploy runs HERE on the dev VM, which holds the
 ## Pages repo + push credentials (the server has neither, and is push-refused). So the "run test,
-## then publish" step spans two machines and belongs in this dev-VM tool, not in dm-release-test.
+## then publish" step spans two machines and belongs in this dev-VM tool, not in dm-release-run.
 ##
 ## Lanes run SEQUENTIALLY (one VBox run at a time); the publish is a single batch deploy at the end.
 ## Each lane is dispatched with `server-exec --timeout 0 --wait`: the lane detaches durably on the
@@ -22,16 +22,16 @@
 ## the real per-lane verdict, and "publish only after every lane is terminal" all hold.
 ##
 ## Usage:
-##   vbox-image-test [--no-publish] 'GUEST IFACE [dm-release-test args]' ['GUEST IFACE ...' ...]
-## Each argument is one dm-release-test invocation's args, e.g.:
-##   vbox-image-test \
+##   vbox-image-test-run [--no-publish] 'GUEST IFACE [dm-release-run args]' ['GUEST IFACE ...' ...]
+## Each argument is one dm-release-run invocation's args, e.g.:
+##   vbox-image-test-run \
 ##     "kicksecure lxqt --iso /home/admin/derivative-binary/<v>/Kicksecure-LXQt-<v>.Intel_AMD64.iso" \
 ##     "whonix lxqt --lane inst --channel stable" \
 ##     "whonix lxqt --lane leak --version 18.2.1.9"
 ##
 ## A lane runs ~40-50 min, so a multi-lane batch is HOURS -- drive it durably:
-##   bgjob-run --name vbox-image-test --progress ~/private-cache/bgjob/vit.log --max-runtime 0 \
-##     -- vbox-image-test '<lane>' '<lane>'
+##   bgjob-run --name vbox-image-test-run --progress ~/private-cache/bgjob/vit.log --max-runtime 0 \
+##     -- vbox-image-test-run '<lane>' '<lane>'
 
 set -o errexit
 set -o nounset
@@ -81,19 +81,19 @@ while [ "$#" -ge 1 ]; do
 done
 [ "$#" -eq 0 ] || lanes+=("$@")
 if [ "${#lanes[@]}" -lt 1 ]; then
-   printf '%s\n' "usage: ${me} [--no-publish] [--local-repo kicksecure|whonix] 'GUEST IFACE [dm-release-test args]' ..." >&2
+   printf '%s\n' "usage: ${me} [--no-publish] [--local-repo kicksecure|whonix] 'GUEST IFACE [dm-release-run args]' ..." >&2
    exit 64
 fi
 
 ## --local-repo appends `--local-repo <deriv>` to each whonix CLI INST lane (the only lane that can
 ## upgrade from the fast LOCAL apt repo -- repo-add-local needs root, which only the split-free CLI
-## edition's user has; dm-release-test rejects it on any other lane). Lanes are opaque strings here,
+## edition's user has; dm-release-run rejects it on any other lane). Lanes are opaque strings here,
 ## so match `whonix cli ` + a `--lane inst` token; leave every other lane untouched.
 if [ -n "${local_repo}" ]; then
    for i in "${!lanes[@]}"; do
       ## The lane must START `whonix cli ` (only the split-free CLI edition's root `user` can
       ## repo-add-local) AND carry a `--lane inst` token. Match the token AFTER the SAME whitespace
-      ## split dm-release-test applies to the lane (read -r -a, below), not against the literal
+      ## split dm-release-run applies to the lane (read -r -a, below), not against the literal
       ## spacing: a lane written `--lane  inst` (repeated spaces) still word-splits to `--lane inst`
       ## downstream, so a literal-space glob would silently drop --local-repo while the inst lane
       ## still ran -- testing the PUBLISHED packages, not the local build. Every other lane is left
@@ -119,7 +119,7 @@ fi
 
 ## Defense in depth: each lane is split with `read -r -a <<<`, which TRUNCATES at a newline (so a
 ## newline-bearing spec would silently drop its tail -- and the dropped args would not reach the
-## remote dm-release-test). Every lane field is already whitespace/newline-rejected upstream, so
+## remote dm-release-run). Every lane field is already whitespace/newline-rejected upstream, so
 ## this is belt-and-braces; reject a newline-bearing spec loudly here, BEFORE the publish trap is
 ## armed (so a rejected usage error never triggers a spurious publish).
 nl=$'\n'
@@ -132,9 +132,9 @@ for spec in "${lanes[@]}"; do
    esac
    ## A lane is whitespace-SPLIT (read -r -a) before each token is %q-quoted for the remote shell, so
    ## a quoted path with spaces cannot survive: read -r -a splits on the space and keeps the quote as
-   ## a literal, and dm-release-test then rejects the stray token. Rather than reinvent a shell quote
+   ## a literal, and dm-release-run then rejects the stray token. Rather than reinvent a shell quote
    ## parser, reject a lane containing a quote -- a clear error here beats a confusing downstream arg
-   ## failure. A path in a lane must be space-free (vbox-image-test-default enforces this upstream).
+   ## failure. A path in a lane must be space-free (vbox-image-test-batch enforces this upstream).
    case "${spec}" in
       *[\"\']*)
          printf '%s\n' "${me}: lane spec must not contain quotes; a path in a lane must be space-free: '${spec}'" >&2
@@ -161,16 +161,16 @@ trap do_publish EXIT
 
 rc=0
 for spec in "${lanes[@]}"; do
-   printf '%s\n' "${me}: lane: dm-release-test ${spec}" >&2
-   ## The lane is a single space-joined string; split it LOCALLY into dm-release-test's args (the
+   printf '%s\n' "${me}: lane: dm-release-run ${spec}" >&2
+   ## The lane is a single space-joined string; split it LOCALLY into dm-release-run's args (the
    ## intended split), then rebuild the remote command with each token %q-quoted. server-exec --cmd
    ## runs as a REMOTE bash script AS ROOT, so an unquoted spec would word-split AND interpret shell
    ## metachars THERE; %q neutralizes that (a space-bearing --iso/--coreboot-rom path is already
-   ## rejected upstream in vbox-image-test-default). --timeout 0: an install lane runs ~40-50 min;
+   ## rejected upstream in vbox-image-test-batch). --timeout 0: an install lane runs ~40-50 min;
    ## never let server-exec kill it mid-run.
    # shellcheck disable=SC2086  # the LOCAL word-split of ${spec} into argv is intended
    read -r -a lane_argv <<< "${spec}"
-   remote_cmd="$(printf '%q ' dm-release-test "${lane_argv[@]}")"
+   remote_cmd="$(printf '%q ' dm-release-run "${lane_argv[@]}")"
    ## --wait: detach the lane durably on the server (no synchronous ssh-pipe wedge) but BLOCK
    ## here on its REAL exit code. So lanes run one-at-a-time (sequential), rc reflects the lane's
    ## true outcome (no launch-0 false green), and the EXIT-trap publish below fires only AFTER

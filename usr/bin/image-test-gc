@@ -40,7 +40,7 @@ die() {
 }
 
 ## Run virsh as the ephemeral user against its per-user session libvirt -- the IDENTICAL
-## form dm-release-test uses for the same account-scoped teardown (sudo -u <account> --
+## form dm-release-run uses for the same account-scoped teardown (sudo -u <account> --
 ## VIRSH --connect LIBVIRT_URI). No explicit XDG_RUNTIME_DIR: libvirt falls back to the
 ## user's /run/user/<uid> (present whenever the account has session-libvirt state to
 ## clean), and persistent domains load from the user's config home regardless.

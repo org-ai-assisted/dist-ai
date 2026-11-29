@@ -5,11 +5,11 @@
 
 ## AI-Assisted
 
-## vbox-image-test-default encodes the lane-importance policy: the DEFAULT set is the five
+## vbox-image-test-batch encodes the lane-importance policy: the DEFAULT set is the five
 ## conservative lanes (kicksecure lxqt EFI+SecureBoot, kicksecure lxqt BIOS, whonix lxqt BIOS
 ## inst, whonix lxqt BIOS leak, whonix cli BIOS inst); coreboot / extra lanes are OPT-IN only;
 ## --no-publish and --channel/--iso flow through. EVERY emitted lane carries the mandatory
-## --source (built for a kicksecure --iso, official otherwise). vbox-image-test is stubbed
+## --source (built for a kicksecure --iso, official otherwise). vbox-image-test-run is stubbed
 ## (records the lane argv it is handed); no server, no network.
 ## MODE IS EXPLICIT: a bare/mode-less call ERRORS (exit 64) -- never a silent exit-0 that reads as a
 ## pass; --run executes, --print-lanes/--dry-run previews. The dispatch-asserting cases below drive it
@@ -23,8 +23,8 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
-bin="${VBOX_IMAGE_TEST_DEFAULT_BIN:-vbox-image-test-default}"
-[ -x "${bin}" ] || { printf '%s\n' "FATAL: vbox-image-test-default not executable at '${bin}'" >&2; exit 1; }
+bin="${VBOX_IMAGE_TEST_BATCH_BIN:-vbox-image-test-batch}"
+[ -x "${bin}" ] || { printf '%s\n' "FATAL: vbox-image-test-batch not executable at '${bin}'" >&2; exit 1; }
 
 pass_count=0
 fail_count=0
@@ -43,14 +43,14 @@ work="$(mktemp --directory)"
 cleanup() { safe-rm --recursive --force -- "${work}" || true; }
 trap cleanup EXIT
 
-## Stub vbox-image-test: record each arg (one per line).
+## Stub vbox-image-test-run: record each arg (one per line).
 stub="${work}/stub"
 mkdir --parents -- "${stub}"
-cat > "${stub}/vbox-image-test" <<'STUB'
+cat > "${stub}/vbox-image-test-run" <<'STUB'
 #!/bin/bash
 for a in "$@"; do printf '%s\n' "${a}" >> "${VIT_ARGS}"; done
 STUB
-chmod +x -- "${stub}/vbox-image-test"
+chmod +x -- "${stub}/vbox-image-test-run"
 export PATH="${stub}:${PATH}"
 
 args="${work}/args"
@@ -71,7 +71,7 @@ if has "whonix lxqt --lane leak --source official --channel stable --firmware bi
 if has "whonix cli --lane inst --source official --channel stable --firmware bios"; then pass "default includes whonix cli BIOS inst"; else fail "default missing whonix cli BIOS inst"; fi
 if has "--no-publish"; then fail "default wrongly passed --no-publish"; else pass "default publishes (no --no-publish)"; fi
 
-# --- --source is MANDATORY on dm-release-test, so EVERY emitted lane must carry it. Canary:
+# --- --source is MANDATORY on dm-release-run, so EVERY emitted lane must carry it. Canary:
 #     the old code emitted no --source at all (0 matches). The default set is ALL official. ---
 want "$(grep --count -- '--source' "${args}")" "$(n)" "every default lane carries --source"
 if has "--source built"; then fail "default (no --iso) wrongly emitted --source built"; else pass "default lanes are all --source official"; fi
@@ -106,7 +106,7 @@ if has "--coreboot-rom /x.rom"; then pass "--coreboot-rom adds a coreboot firmwa
 
 # --- --no-publish flows through ---
 run --no-publish
-want "$(line 1)" "--no-publish" "--no-publish passed to vbox-image-test"
+want "$(line 1)" "--no-publish" "--no-publish passed to vbox-image-test-run"
 
 # --- --channel developers: whonix OVAs are not auto-discoverable, so --version is REQUIRED.
 #     Canary: old code emitted whonix developers lanes that die at version resolution; now the
@@ -125,7 +125,7 @@ if has "whonix lxqt --lane leak --source official --channel developers --version
 if has "whonix cli --lane inst --source official --channel developers --version 18.9 --firmware bios"; then pass "developers --version threads into whonix cli"; else fail "whonix cli missing --version"; fi
 want "$(line 1)" "kicksecure lxqt --source official --channel developers --firmware efi-secureboot" "developers kicksecure lane carries NO --version (auto-discover)"
 
-# --- codex#1: a --version value with whitespace would inject extra dm-release-test options into
+# --- codex#1: a --version value with whitespace would inject extra dm-release-run options into
 #     the whonix lanes (--version '18.9 --lane leak' -> --lane leak lands as a separate arg).
 #     Rejected early. Canary: old code accepted it and the injected option reached the lane. ---
 inj_rc=0
@@ -139,21 +139,21 @@ run --add "kicksecure lxqt --firmware bios"
 if has "kicksecure lxqt --firmware bios"; then pass "--add appends a raw lane"; else fail "--add did not append"; fi
 
 # --- --dry-run / --print-lanes: print the resolved lanes to stdout and NEVER invoke
-#     vbox-image-test (merely running this tool otherwise fires the real OVH batch).
+#     vbox-image-test-run (merely running this tool otherwise fires the real OVH batch).
 #     Canary: old code rejected --dry-run as an unknown argument (exit 64). ---
 dr_out="${work}/dryrun.out"
 dr_rc=0
 true > "${args}"
 VIT_ARGS="${args}" "${bin}" --dry-run >"${dr_out}" 2>/dev/null || dr_rc=$?
 want "${dr_rc}" 0 "--dry-run exits 0"
-if [ -s "${args}" ]; then fail "--dry-run wrongly invoked vbox-image-test"; else pass "--dry-run did not invoke vbox-image-test"; fi
+if [ -s "${args}" ]; then fail "--dry-run wrongly invoked vbox-image-test-run"; else pass "--dry-run did not invoke vbox-image-test-run"; fi
 want "$(wc --lines < "${dr_out}" | tr --delete ' ')" 5 "--dry-run printed the 5 lanes"
 if grep --quiet --fixed-strings 'kicksecure lxqt --source official --channel stable --firmware efi-secureboot' "${dr_out}"; then pass "--dry-run printed the flagship lane"; else fail "--dry-run missing the flagship lane"; fi
 pl_rc=0
 true > "${args}"
 VIT_ARGS="${args}" "${bin}" --print-lanes >/dev/null 2>&1 || pl_rc=$?
 want "${pl_rc}" 0 "--print-lanes alias exits 0"
-if [ -s "${args}" ]; then fail "--print-lanes wrongly invoked vbox-image-test"; else pass "--print-lanes did not invoke vbox-image-test"; fi
+if [ -s "${args}" ]; then fail "--print-lanes wrongly invoked vbox-image-test-run"; else pass "--print-lanes did not invoke vbox-image-test-run"; fi
 
 # --- MODE IS EXPLICIT: a BARE invocation (no mode) must ERROR (exit 64) -- never dispatch, and never
 #     exit 0. A silent exit-0 preview would read as a PASSING batch to a caller checking $? (false
@@ -162,7 +162,7 @@ bare_rc=0
 true > "${args}"
 VIT_ARGS="${args}" "${bin}" >/dev/null 2>&1 || bare_rc=$?
 want "${bare_rc}" 64 "bare invocation (no mode) is a usage error (exit 64)"
-if [ -s "${args}" ]; then fail "bare invocation wrongly invoked vbox-image-test"; else pass "bare invocation did NOT invoke vbox-image-test"; fi
+if [ -s "${args}" ]; then fail "bare invocation wrongly invoked vbox-image-test-run"; else pass "bare invocation did NOT invoke vbox-image-test-run"; fi
 # --- args WITHOUT a mode flag also ERROR: a run attempt that forgot --run must NOT silently exit 0
 #     as if it passed (the exact false-green the explicit mode closes). ---
 nomode_rc=0
@@ -194,7 +194,7 @@ VIT_ARGS="${args}" "${bin}" --dry-run --channel bogus >/dev/null 2>&1 || chd_rc=
 want "${chd_rc}" 64 "invalid --channel rejected even with --dry-run (exit 64)"
 
 # --- a newline-bearing --add lane is rejected (exit 64) BEFORE the --dry-run preview, so --dry-run
-#     agrees with a real run (which vbox-image-test rejects). Canary: old code printed the
+#     agrees with a real run (which vbox-image-test-run rejects). Canary: old code printed the
 #     newline-bearing lane as multiple lines under --dry-run and exited 0. ---
 nlp_rc=0
 true > "${args}"
@@ -202,7 +202,7 @@ VIT_ARGS="${args}" "${bin}" --dry-run --add "whonix cli"$'\n'"malicious" >/dev/n
 want "${nlp_rc}" 64 "newline-bearing --add rejected under --dry-run (exit 64)"
 
 # --- a quote-bearing --add lane is rejected (exit 64) BEFORE the --dry-run preview, so --dry-run
-#     agrees with a real run: vbox-image-test rejects a lane with a quote (a path must be
+#     agrees with a real run: vbox-image-test-run rejects a lane with a quote (a path must be
 #     space-free), so previewing it as valid would mislead. ---
 qp_rc=0
 true > "${args}"

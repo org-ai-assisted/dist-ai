@@ -28,7 +28,7 @@ Security boundary (the gates read an ACCOUNT-OWNED shot dir AS ROOT):
       (O_NOFOLLOW + S_ISREG on the final component), so nothing of root's leaks. Not worth a
       structural rewrite for nil cross-privilege gain.
     - lstat follows a trailing-slash dir symlink ('frame.png/'): latent only -- no caller passes a
-      trailing-slash frame path (dm-release-test / dm-calamares-install pass a dir or a plain file)."""
+      trailing-slash frame path (dm-release-run / dm-calamares-install pass a dir or a plain file)."""
 
 import contextlib
 import hashlib

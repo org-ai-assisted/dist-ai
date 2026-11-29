@@ -5,7 +5,7 @@
 
 ## AI-Assisted
 
-## #1/#3: the functional lane's forensic check-log is CALLER-owned (dm-release-test creates,
+## #1/#3: the functional lane's forensic check-log is CALLER-owned (dm-release-run creates,
 ## reads + reclaims it), mirroring the kicksecure lane. dm-whonix-pair must (a) accept
 ## --check-log and (b) NOT unlink it in on_exit. Canary: the pre-fix code rejects --check-log
 ## (die SETUP_RC) and on_exit deletes the file.

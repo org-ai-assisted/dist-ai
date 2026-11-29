@@ -7,7 +7,7 @@
 
 ## Regression for the shared dm-vbox-firmware tool -- the single source for the modifyvm --firmware
 ## + Secure Boot NVRAM sequence, extracted from dm-calamares-install's apply_firmware and reused by
-## dm-release-test. Drives the REAL script with a recording VBOXMANAGE stub. No VM, no root. Asserts
+## dm-release-run. Drives the REAL script with a recording VBOXMANAGE stub. No VM, no root. Asserts
 ## the CLEAN interface:
 ##   bios                         -> modifyvm --firmware bios only (no NVRAM ops);
 ##   efi                          -> modifyvm --firmware efi + tolerant secureboot --disable;

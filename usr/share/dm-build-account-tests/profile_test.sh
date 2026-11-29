@@ -6,7 +6,7 @@
 ## AI-Assisted
 
 ## dm-build-account provisions the PRIVILEGED build account persist-bild-<guest> -- the
-## inverse of dm-release-test's unprivileged, leak-dropped install accounts. Drive the
+## inverse of dm-release-run's unprivileged, leak-dropped install accounts. Drive the
 ## REAL script under a stub PATH (no root, no system mutation) and assert the build
 ## profile: private primary group, sysmaint (sudo-exec on the hardened host), passwordless
 ## sudo, and -- the load-bearing safety properties -- NO vboxusers and a name OUTSIDE the

@@ -2,10 +2,10 @@
 
 Boots a built derivative-maker image, drives a login-free root serial shell, runs
 `systemcheck --leak-tests`, and reports one pass/fail exit code. The CI front-end
-`dm-smbios-reader-boot-test` (installs the runtime, discovers the boot media by image
+`dm-smbios-reader-boot-run` (installs the runtime, discovers the boot media by image
 kind, forwards to `dm-smbios-reader-boot-tests`) and the whole harness live here
 (test-only tooling), not in derivative-maker; derivative-maker CI calls
-`dist-ai/usr/bin/dm-smbios-reader-boot-test`.
+`dist-ai/usr/bin/dm-smbios-reader-boot-run`.
 
 The name says the hard prerequisite: the harness is functional ONLY on an image
 built with derivative-maker `--smbios-reader true`. The login-free serial shell AND

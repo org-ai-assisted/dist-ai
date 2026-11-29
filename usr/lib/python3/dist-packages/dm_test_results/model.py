@@ -77,7 +77,7 @@ STAGE_INTERRUPTED = "interrupted"
 VALID_STAGE = (STAGE_SCHEDULED, STAGE_RUNNING, STAGE_FINISHED, STAGE_INTERRUPTED)
 
 ## Image provenance. `built` = we built it; `downloaded` = an official published
-## artifact we fetched + signature-verified (the dm-release-test lane).
+## artifact we fetched + signature-verified (the dm-release-run lane).
 ORIGIN_BUILT = "built"
 ORIGIN_DOWNLOADED = "downloaded"
 VALID_ORIGIN = (ORIGIN_BUILT, ORIGIN_DOWNLOADED)

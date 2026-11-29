@@ -7,7 +7,7 @@
 
 ## Set a VM's firmware (and Secure Boot) while powered off -- the SINGLE place the firmware
 ## VBoxManage sequence lives, shared by dm-calamares-install (kicksecure install) and
-## dm-release-test (whonix pair). Runs AS the VM's owner (VBox state is per-$HOME): a caller that
+## dm-release-run (whonix pair). Runs AS the VM's owner (VBox state is per-$HOME): a caller that
 ## is not the owner invokes it `sudo -u <account> -- dm-vbox-firmware ...`. VBOXMANAGE (default
 ## VBoxManage) selects the binary; a coreboot fork binary / namespace is honored when the caller
 ## passes it through.

@@ -5,7 +5,7 @@
 
 ## AI-Assisted
 
-## The LUKS passphrase file is a text file (dm-release-test writes it with a trailing
+## The LUKS passphrase file is a text file (dm-release-run writes it with a trailing
 ## newline). dm-calamares-install types the passphrase without that newline, so
 ## vbox-disk-extract must hand cryptsetup the SAME bytes -- 'cryptsetup --key-file PATH'
 ## reads the file byte for byte, newline included, and the unlock fails ("No key
@@ -58,7 +58,7 @@ cryptsetup() {
    cat > "${key_seen}"
 }
 
-## Exactly as dm-release-test writes it: printf '%s\n' "release-test-VERSION".
+## Exactly as dm-release-run writes it: printf '%s\n' "release-test-VERSION".
 # shellcheck disable=SC2034  # read by the sourced luks_open
 passphrase_file="${work}/pass"
 printf '%s\n' 'release-test-18.2.3.5' > "${passphrase_file}"

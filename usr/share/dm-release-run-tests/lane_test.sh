@@ -24,20 +24,20 @@ export LC_ALL=C
 
 test_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
 
-subject="${DM_RELEASE_TEST_BIN:-}"
+subject="${DM_RELEASE_RUN_BIN:-}"
 if [ -z "${subject}" ]; then
-   if [ -f "${test_dir}/../../bin/dm-release-test" ]; then
-      subject="${test_dir}/../../bin/dm-release-test"
+   if [ -f "${test_dir}/../../bin/dm-release-run" ]; then
+      subject="${test_dir}/../../bin/dm-release-run"
    else
-      subject='/usr/bin/dm-release-test'
+      subject='/usr/bin/dm-release-run'
    fi
 fi
-[ -r "${subject}" ] || { printf '%s\n' "FATAL: dm-release-test not found at ${subject}" >&2; exit 1; }
+[ -r "${subject}" ] || { printf '%s\n' "FATAL: dm-release-run not found at ${subject}" >&2; exit 1; }
 # shellcheck disable=SC1090
 source "${subject}"
 
 failures=0
-work="$(mktemp --directory --tmpdir dm-release-test-lane.XXXXXX)"
+work="$(mktemp --directory --tmpdir dm-release-run-lane.XXXXXX)"
 
 lane_test_cleanup() {
    [ -n "${work}" ] || return 0
@@ -87,7 +87,7 @@ sudo_stub="${stubbin}/sudo"
 chmod 0770 -- "${iso_stub}" "${install_stub}" "${sudo_stub}"
 
 ## Globals the lane reads (normally set by main()); consumed inside the sourced
-## dm-release-test functions. export marks them used (shellcheck cannot see the
+## dm-release-run functions. export marks them used (shellcheck cannot see the
 ## cross-file use).
 export PATH="${stubbin}:${PATH}"
 export ISO_DOWNLOAD="${iso_stub}"
@@ -165,7 +165,7 @@ cat > "${mktemp_sel_stub}" <<'EOF'
 ## Fail the shot-dir allocation; hand back a known path (created) for any earlier allocation.
 for a in "$@"; do
    case "$a" in
-      *dm-release-test-shots*) exit 1 ;;
+      *dm-release-run-shots*) exit 1 ;;
    esac
 done
 : > "${MKTEMP_PASS_KNOWN}"

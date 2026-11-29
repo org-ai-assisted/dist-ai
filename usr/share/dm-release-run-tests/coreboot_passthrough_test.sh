@@ -5,14 +5,14 @@
 
 ## AI-Assisted
 
-## Regression for dm-release-test's --coreboot-rom pass-through to dm-calamares-install. The
+## Regression for dm-release-run's --coreboot-rom pass-through to dm-calamares-install. The
 ## coreboot ROM swap is the SAME default-EFI install lane with only the firmware changed, so the
 ## release lane must (a) forward --coreboot-rom and (b) point the install run at the patched
 ## CorebootRom-aware VBoxManage. rt_resolve_coreboot is the pure decision: it builds cb_env (the
 ## env prefix for the sudo'd install: patched VBOXMANAGE + its LD_LIBRARY_PATH) and cb_arg (the
 ## --coreboot-rom flag), prefers DASHARO_VBOX_BIN, falls back to a non-default VBOXMANAGE, and
 ## FAILS CLOSED when neither is set (the stock VBoxManage silently ignores CorebootRom -> a wrong
-## subject). Drives the REAL dm-release-test (sourced). No VM, no root, no network.
+## subject). Drives the REAL dm-release-run (sourced). No VM, no root, no network.
 ##
 ## CANARY: on the pre-coreboot code --coreboot-rom is an unknown option and rt_resolve_coreboot
 ## does not exist.
@@ -31,15 +31,15 @@ export LC_ALL=C
 
 test_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
 
-subject="${DM_RELEASE_TEST_BIN:-}"
+subject="${DM_RELEASE_RUN_BIN:-}"
 if [ -z "${subject}" ]; then
-   if [ -f "${test_dir}/../../bin/dm-release-test" ]; then
-      subject="${test_dir}/../../bin/dm-release-test"
+   if [ -f "${test_dir}/../../bin/dm-release-run" ]; then
+      subject="${test_dir}/../../bin/dm-release-run"
    else
-      subject='/usr/bin/dm-release-test'
+      subject='/usr/bin/dm-release-run'
    fi
 fi
-[ -r "${subject}" ] || { printf '%s\n' "FATAL: dm-release-test not found at ${subject}" >&2; exit 1; }
+[ -r "${subject}" ] || { printf '%s\n' "FATAL: dm-release-run not found at ${subject}" >&2; exit 1; }
 
 work="$(mktemp --directory)"
 # shellcheck disable=SC2317  ## runs via the EXIT trap

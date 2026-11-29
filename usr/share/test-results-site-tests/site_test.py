@@ -50,7 +50,7 @@ def make_result(rc=0, stop_unix=NOW, stage=model.STAGE_FINISHED, environment=Non
     step = model.make_step(name="r4", status=model.step_status_from_rc(rc), exit_code=rc)
     return model.build_result(
         run_id="kicksecure-lxqt-18-2-3-5-1",
-        lane="kicksecure-lxqt", version="18.2.3.5", builder="dm-release-test",
+        lane="kicksecure-lxqt", version="18.2.3.5", builder="dm-release-run",
         mode="calamares-install", origin=model.ORIGIN_DOWNLOADED,
         rc=rc, generated_unix=NOW, stop_unix=stop_unix, stage=stage,
         steps=[step], environment=environment,
@@ -134,7 +134,7 @@ check("no needs_approval in site", not hasattr(site, "needs_approval"))
 ## run_key groups the matrix.
 key = site.run_key(make_result(0))
 check("run_key is (lane, version, builder, origin)",
-      key == ("kicksecure-lxqt", "18.2.3.5", "dm-release-test", model.ORIGIN_DOWNLOADED))
+      key == ("kicksecure-lxqt", "18.2.3.5", "dm-release-run", model.ORIGIN_DOWNLOADED))
 
 ## css_class is stable.
 check("css_class(pass) is st-pass", site.css_class(site.STATUS_PASS) == "st-pass")

@@ -5,7 +5,7 @@
 
 ## AI-Assisted
 
-## The milestone-screenshot integrity gate, by lane (dm-release-test rt_cluster_gate_enabled +
+## The milestone-screenshot integrity gate, by lane (dm-release-run rt_cluster_gate_enabled +
 ## the exact image-dup-check command each branch runs):
 ##  - GUI: the CLUSTER gate. A desktop visibly advances, so N byte-identical milestone frames ==
 ##    a stuck capture published under many names (image-dup-check --min-cluster 3).
@@ -19,7 +19,7 @@
 ##    of the cluster gate -- NOT a per-name --allow, which can drop a genuine stuck cluster below
 ##    --min-cluster and silently weaken a GUI lane.
 ##
-## Drives the REAL dm-release-test helper (sourced, no VM/root) AND the REAL image-dup-check with
+## Drives the REAL dm-release-run helper (sourced, no VM/root) AND the REAL image-dup-check with
 ## the EXACT arguments each branch passes: the CLI liveness gate PASSES a live run whose idle frames
 ## legitimately repeat, FAILS a four-frame frozen capture (console-login frozen onto the idle
 ## frames), and the GUI cluster gate still FIRES -- so neither gate is a vacuous pass.
@@ -34,15 +34,15 @@ export LC_ALL=C
 
 test_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
 
-subject="${DM_RELEASE_TEST_BIN:-}"
+subject="${DM_RELEASE_RUN_BIN:-}"
 if [ -z "${subject}" ]; then
-   if [ -f "${test_dir}/../../bin/dm-release-test" ]; then
-      subject="${test_dir}/../../bin/dm-release-test"
+   if [ -f "${test_dir}/../../bin/dm-release-run" ]; then
+      subject="${test_dir}/../../bin/dm-release-run"
    else
-      subject='/usr/bin/dm-release-test'
+      subject='/usr/bin/dm-release-run'
    fi
 fi
-[ -r "${subject}" ] || { printf '%s\n' "FATAL: dm-release-test not found at ${subject}" >&2; exit 1; }
+[ -r "${subject}" ] || { printf '%s\n' "FATAL: dm-release-run not found at ${subject}" >&2; exit 1; }
 
 checker="${IMAGE_DUP_CHECK_BIN:-}"
 if [ -z "${checker}" ]; then
@@ -59,7 +59,7 @@ if type -P magick >/dev/null 2>&1; then
    magick_bin='magick'
 fi
 
-# shellcheck source=../../bin/dm-release-test
+# shellcheck source=../../bin/dm-release-run
 source "${subject}"
 
 pass=0

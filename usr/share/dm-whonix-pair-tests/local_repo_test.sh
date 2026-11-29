@@ -209,7 +209,7 @@ assert "enable resolves the host cache under the orchestrator-pinned base (slot-
    grep -q 'cachepath-base=/srv/derivative-maker/SLOT' "${rec_attach}"
 
 ## CHAIN: a whonix WS installs from BOTH the kicksecure base repo AND the whonix repo, so
-## dm-release-test passes --local-repo-chain "kicksecure whonix". Enable must emit a 'local' source
+## dm-release-run passes --local-repo-chain "kicksecure whonix". Enable must emit a 'local' source
 ## AND a policy check for EVERY chain member -- a derivative dropping the kicksecure base silently
 ## upgrades from an incomplete set.
 true > "${rec_exec}"

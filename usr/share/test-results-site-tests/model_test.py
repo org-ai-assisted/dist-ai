@@ -90,7 +90,7 @@ check("screenshot step has one attachment", len(shot_step["attachments"]) == 1)
 ## summary is derived and must agree with steps[]; validate refuses a mismatch.
 built = model.build_result(
     run_id="lane-1", lane="kicksecure-lxqt", version="18.2.3.5",
-    builder="dm-release-test", mode="calamares-install", origin=model.ORIGIN_DOWNLOADED,
+    builder="dm-release-run", mode="calamares-install", origin=model.ORIGIN_DOWNLOADED,
     rc=0, generated_unix=1700000000, stop_unix=1700000000,
     expect=["Kicksecure"], steps=[_passed_step()],
 )
@@ -104,7 +104,7 @@ check("reproducibility reserved null", built["reproducibility"] is None)
 def _fw(match):
     return model.build_result(
         run_id="fw-1", lane="kicksecure-lxqt", version="18.2.3.5",
-        builder="dm-release-test", mode="calamares-install", origin=model.ORIGIN_DOWNLOADED,
+        builder="dm-release-run", mode="calamares-install", origin=model.ORIGIN_DOWNLOADED,
         rc=0, generated_unix=1700000000, stop_unix=1700000000,
         expect=["Kicksecure"], steps=[_passed_step()],
         environment={"firmware": {"declared": "efi", "detected": "efi", "match": match}},
