@@ -191,6 +191,29 @@ else
    fail "anondate-get: expected middle '${STUB_MIDDLE}' rc 0, got '${get_out}' rc ${get_rc}"
 fi
 
+#####################################################################
+## Case 3 (anondate-get, IN-RANGE): clock within the consensus window, with the
+## Tor log reporting the cert lifetime INVALID and a future not-before. Pre-drop
+## the in-range path fell through to the cert block and ADOPTED that future date
+## (exit 2); the later exit-4 shortcut left stdout empty. Post-drop the in-range
+## path flows to the build-date minimum-time floor (exit 0), never a cert date.
+## Guards the in-range path that Case 2's not-in-range input does not exercise.
+#####################################################################
+STUB_IN_RANGE='0'
+export STUB_IN_RANGE
+
+get_in_range_rc=0
+get_in_range_out="$(PATH="${bin_dir}:${PATH}" HELPER_SCRIPTS_PATH="${hs_dir}" \
+   bash "${anondate_get_subject}" 2>/dev/null)" || get_in_range_rc=$?
+
+if [ "${get_in_range_out}" = "${STUB_CERT_AFTER}" ] || [ "${get_in_range_rc}" -eq 2 ]; then
+   fail "anondate-get in-range: adopted the Tor-log cert date ('${get_in_range_out}' rc ${get_in_range_rc}) -- cert block still present on the in-range path"
+elif [ "${get_in_range_rc}" -eq 0 ]; then
+   pass "anondate-get in-range: no cert date adopted, flows to the floor (rc 0)"
+else
+   fail "anondate-get in-range: expected rc 0 and no cert date, got '${get_in_range_out}' rc ${get_in_range_rc}"
+fi
+
 if [ "${test_failures}" -ne 0 ]; then
    printf '%s\n' "FAILED: ${test_failures} assertion(s)." >&2
    exit 1
