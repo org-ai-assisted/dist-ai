@@ -24,21 +24,25 @@ LIVE). X is matched by its top-level name ('PIL.Image' -> 'PIL'):
   Rule 1  importorskip("X") / importorskip(modname="X")          -> FAIL
           -- attribute (pytest.importorskip) OR bare name
              (from pytest import importorskip).
-  Rule 2  if ...find_spec("X")...: pytest.skip(...)              -> FAIL
-          -- the ABSENCE branch (if-body) skips; also the var-bound form
-             (spec = find_spec("X"); if spec is None: skip) and the decorator
-             form (@pytest.mark.skipif(find_spec("X") is None, ...)).
+  Rule 2  if find_spec("X") is None: pytest.skip(...)            -> FAIL
+          -- a DIRECT absence test (`is None` / `== None` / `not find_spec(X)`)
+             with the skip in the if-BODY; also the decorator
+             @pytest.mark.skipif(find_spec("X") is None, ...).
 
-Rule 2 fires ONLY on a skip-on-missing. A 'find_spec("X")' that raises / exits
-on absence (the fail-closed secure-terminal model, if-body is a raise) or that
-names an apt package (check_static_deps) is CORRECT and is not matched -- so a
+Rule 2 is POLARITY-AWARE and fires ONLY on a skip-on-missing. NOT matched (all
+CORRECT): a 'find_spec("X")' that raises / exits on absence (the fail-closed
+secure-terminal model) or names an apt package (check_static_deps); a
 fail-closed 'if find_spec(X) is None: raise' beside an unrelated 'elif ...:
-skip' is not flagged. A genuinely-optional module NOT in Depends (imagehash,
-playwright: pip-only, deliberately out of Depends) is allowed to importorskip.
+skip'; a skip-on-PRESENT test ('if find_spec(X) is not None: skip', or a
+'@skipif(find_spec(X) is not None, ...)' fallback-only test). A
+genuinely-optional module NOT in Depends (imagehash, playwright: pip-only,
+deliberately out of Depends) is allowed to importorskip.
 
-Documented bounds (rare, no in-tree instances, would need dataflow): an INVERTED
-test ('if find_spec(X) is not None: import; else: skip') and a 'try: import X;
-except ImportError:' optional import are not matched. The widespread
+Documented false-NEGATIVE bounds (rare, no in-tree instances, would need
+dataflow; the guard never emits a false POSITIVE on correct code): a find_spec
+result bound to a variable before the test ('spec = find_spec(X); if spec is
+None: skip'); an INVERTED test ('if find_spec(X) is not None: import; else:
+skip'); a 'try: import X; except ImportError:' optional import. The widespread
 try/except-ImportError optional-property-layer idiom is a SEPARATE pattern,
 deliberately out of scope here.
 
@@ -185,35 +189,42 @@ def _first_str_arg(call, keyword_names):
     return None
 
 
-def _find_spec_modules(node):
-    """Module names passed to a find_spec(...) call anywhere under NODE."""
-    mods: list[str] = []
-    for sub in ast.walk(node):
-        if isinstance(sub, ast.Call) and _called_name(sub.func) == 'find_spec':
-            mod = _first_str_arg(sub, ('name',))
+def _find_spec_call_module(node):
+    """If NODE is a `find_spec('X')` call, return 'X' (positional or name=
+    keyword); else None."""
+    if isinstance(node, ast.Call) and _called_name(node.func) == 'find_spec':
+        return _first_str_arg(node, ('name',))
+    return None
+
+
+def _is_none(node):
+    return isinstance(node, ast.Constant) and node.value is None
+
+
+def _absence_find_spec_modules(expr, forbidden):
+    """Forbidden modules X whose find_spec is tested for ABSENCE *directly* in
+    EXPR: `find_spec(X) is None` / `find_spec(X) == None` (either operand order),
+    or `not find_spec(X)`. POLARITY-AWARE: a presence test (`is not None`, a bare
+    truthy `find_spec(X)`) is deliberately NOT an absence test, so a
+    skip-only-when-PRESENT (fallback-only) test is never flagged. DIRECT only: a
+    find_spec result bound to a variable first (`spec = find_spec(X); if spec is
+    None:`) is not resolved -- a documented false-NEGATIVE bound, never a false
+    positive (resolving it flow-insensitively misattributed an unrelated optional
+    skip to a reused variable's earlier binding)."""
+    out: list[str] = []
+    for sub in ast.walk(expr):
+        if isinstance(sub, ast.UnaryOp) and isinstance(sub.op, ast.Not):
+            mod = _find_spec_call_module(sub.operand)
             if mod is not None:
-                mods.append(mod)
-    return mods
-
-
-def _find_spec_bindings(tree):
-    """name -> [modules] for `name = ...find_spec('X')...` assignments, so a test
-    that binds the result before testing it (`spec = find_spec('X'); if spec is
-    None: skip`) is still resolved to its module."""
-    bindings: dict[str, list[str]] = {}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Assign):
-            mods = _find_spec_modules(node.value)
-            if not mods:
-                continue
-            for target in node.targets:
-                if isinstance(target, ast.Name):
-                    bindings.setdefault(target.id, []).extend(mods)
-    return bindings
-
-
-def _referenced_names(node):
-    return {sub.id for sub in ast.walk(node) if isinstance(sub, ast.Name)}
+                out.append(mod)
+        elif isinstance(sub, ast.Compare) and len(sub.ops) == 1 \
+                and isinstance(sub.ops[0], (ast.Is, ast.Eq)):
+            left, right = sub.left, sub.comparators[0]
+            for first, second in ((left, right), (right, left)):
+                mod = _find_spec_call_module(first)
+                if mod is not None and _is_none(second):
+                    out.append(mod)
+    return [m for m in out if top_module(m) in forbidden]
 
 
 def _contains_skip(stmts):
@@ -227,17 +238,23 @@ def _contains_skip(stmts):
 
 class _Scanner(ast.NodeVisitor):
     """Collect (line, module, kind) findings for the forbidden skip-on-Depends
-    shapes. Bounds (documented, rare, no in-tree instances): an INVERTED test
-    (`if find_spec(X) is not None: import else: skip`) and a `try: import X
-    except ImportError` optional import are not matched here."""
+    shapes, against FORBIDDEN (the import names of python3-* Depends packages).
 
-    def __init__(self, forbidden, bindings):
+    Matched:
+      * importorskip('X') / importorskip(modname='X') -- attribute or bare name.
+      * `if find_spec('X') is None: ... skip ...` -- DIRECT absence test, a skip
+        in the if-BODY (the absence branch; an `elif`/`else` skip is not).
+      * `@pytest.mark.skipif(find_spec('X') is None, ...)` -- DIRECT absence
+        condition (skipif's first positional arg, or condition=).
+
+    Polarity-aware, so a skip-on-PRESENT test is never flagged. Documented
+    false-NEGATIVE bounds (rare, no in-tree instances, would need dataflow; never
+    a false POSITIVE): a find_spec result bound to a variable before the test; an
+    INVERTED test; a `try: import X except ImportError:` optional import."""
+
+    def __init__(self, forbidden):
         self.forbidden = forbidden
-        self.bindings = bindings
         self.findings: list[tuple[int, str, str]] = []
-
-    def _forbidden(self, modules):
-        return [m for m in modules if top_module(m) in self.forbidden]
 
     def visit_Call(self, node):
         name = _called_name(node.func)
@@ -248,21 +265,27 @@ class _Scanner(ast.NodeVisitor):
             if module is not None and top_module(module) in self.forbidden:
                 self.findings.append((node.lineno, module, 'importorskip'))
         elif name == 'skipif':
-            ## Rule 2 (decorator form): @pytest.mark.skipif(find_spec(X) is None,...).
-            for module in dict.fromkeys(self._forbidden(_find_spec_modules(node))):
-                self.findings.append((node.lineno, module, 'skipif+find_spec'))
+            ## Rule 2 (decorator form): the condition is skipif's first positional
+            ## arg (or condition=); flag only a DIRECT absence test of it.
+            cond = node.args[0] if node.args else None
+            if cond is None:
+                for keyword in node.keywords:
+                    if keyword.arg == 'condition':
+                        cond = keyword.value
+            if cond is not None:
+                for module in dict.fromkeys(
+                        _absence_find_spec_modules(cond, self.forbidden)):
+                    self.findings.append((node.lineno, module, 'skipif+find_spec'))
         self.generic_visit(node)
 
     def visit_If(self, node):
         ## Rule 2 (statement form): the ABSENCE branch (body of `if find_spec(X)
         ## is None:`) skips. Only the body is the absence path, so an `elif`/`else`
-        ## skip for an unrelated reason beside a fail-closed `raise` is NOT flagged.
-        test_mods = list(_find_spec_modules(node.test))
-        for ref in _referenced_names(node.test):
-            test_mods.extend(self.bindings.get(ref, ()))
-        spec_mods = self._forbidden(test_mods)
-        if spec_mods and _contains_skip(node.body):
-            for module in dict.fromkeys(spec_mods):
+        ## skip beside a fail-closed `raise` is NOT flagged; polarity-aware, so an
+        ## `is not None` (skip-on-present) test is NOT flagged either.
+        mods = _absence_find_spec_modules(node.test, self.forbidden)
+        if mods and _contains_skip(node.body):
+            for module in dict.fromkeys(mods):
                 self.findings.append((node.lineno, module, 'find_spec+skip'))
         self.generic_visit(node)
 
@@ -271,7 +294,7 @@ def scan_source(source, filename, forbidden):
     """Parse SOURCE and return findings. A SyntaxError is raised to the caller: a
     test module that will not parse cannot be certified clean."""
     tree = ast.parse(source, filename=filename)
-    scanner = _Scanner(forbidden, _find_spec_bindings(tree))
+    scanner = _Scanner(forbidden)
     scanner.visit(tree)
     return list(dict.fromkeys(scanner.findings))
 
@@ -408,12 +431,11 @@ def run_selftest():
            count("import importlib.util, pytest\n"
                  "if importlib.util.find_spec(name='PyQt5') is None:\n"
                  "    pytest.skip('x', allow_module_level=True)\n"), 1)
-    expect('var-bound find_spec + skip flagged',
+    expect('not find_spec(Depends) + skip flagged',
            count("import importlib.util, pytest\n"
-                 "spec = importlib.util.find_spec('PyQt5')\n"
-                 "if spec is None:\n"
+                 "if not importlib.util.find_spec('PyQt5'):\n"
                  "    pytest.skip('x', allow_module_level=True)\n"), 1)
-    expect('skipif(find_spec) decorator flagged',
+    expect('skipif(find_spec is None) decorator flagged',
            count("import importlib.util, pytest\n"
                  "@pytest.mark.skipif(importlib.util.find_spec('PyQt5') is None, reason='x')\n"
                  "def test_x():\n    pass\n"), 1)
@@ -431,6 +453,33 @@ def run_selftest():
            count("import importlib.util, pytest\n"
                  "if importlib.util.find_spec('imagehash') is None:\n"
                  "    pytest.skip('x', allow_module_level=True)\n"), 0)
+    ## No FALSE POSITIVE: a reused var rebound from a required fail-closed check
+    ## to an optional find_spec must NOT misattribute the optional skip (the
+    ## flow-insensitive binding map did; direct-only detection does not).
+    expect('var rebind: required raise then optional skip not misflagged',
+           count("import importlib.util, pytest\n"
+                 "spec = importlib.util.find_spec('PyQt5')\n"
+                 "if spec is None:\n"
+                 "    raise ImportError('x')\n"
+                 "spec = importlib.util.find_spec('imagehash')\n"
+                 "if spec is None:\n"
+                 "    pytest.skip('x', allow_module_level=True)\n"), 0)
+    ## No FALSE POSITIVE: var-bound absence test is a documented miss, not a flag.
+    expect('var-bound find_spec + skip not flagged (documented bound)',
+           count("import importlib.util, pytest\n"
+                 "spec = importlib.util.find_spec('PyQt5')\n"
+                 "if spec is None:\n"
+                 "    pytest.skip('x', allow_module_level=True)\n"), 0)
+    ## No FALSE POSITIVE: skip-on-PRESENT (inverted) tests run a fallback path
+    ## when the Depends package is absent -- correct, must not be flagged.
+    expect('inverted if (is not None) + skip not flagged',
+           count("import importlib.util, pytest\n"
+                 "if importlib.util.find_spec('PyQt5') is not None:\n"
+                 "    pytest.skip('qt-present fallback')\n"), 0)
+    expect('inverted skipif (is not None) not flagged',
+           count("import importlib.util, pytest\n"
+                 "@pytest.mark.skipif(importlib.util.find_spec('PyQt5') is not None, reason='fallback')\n"
+                 "def test_x():\n    pass\n"), 0)
 
     expect('map drift: unmapped Depends caught',
            bool(check_map_completeness(set(PKG_IMPORTS) | {'python3-zzz'})), True)
