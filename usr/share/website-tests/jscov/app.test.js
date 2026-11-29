@@ -3498,6 +3498,33 @@ test("bottom-stack spacer: no-ResizeObserver fallback recomputes on resize (rAF-
   assert.ok(/px$/.test(btt.style.bottom), "back-to-top is lifted above the stack");
 });
 
+test("bottom-stack spacer: reads the cached border-box blockSize (no offsetHeight reflow) when present", () => {
+  const w = load('<div class="bottom-stack"><div class="stage-banner">s</div></div>' +
+    '<a class="back-to-top" href="#top">Top</a>');
+  const stack = w.document.querySelector(".bottom-stack");
+  const btt = w.document.querySelector(".back-to-top");
+  const ro = w.__resizeObservers.find((o) => o.targets.includes(stack));
+  assert.ok(ro, "a ResizeObserver observes the bottom-stack");
+  // A real RO delivery carries the border-box blockSize; app.js reads it from the cache instead of
+  // forcing an offsetHeight reflow. jsdom offsetHeight stays 0, so a 50px reservation PROVES the
+  // cached-blockSize path ran (not the offsetHeight fallback).
+  ro.cb([{ target: stack, borderBoxSize: [{ inlineSize: 0, blockSize: 50 }], contentBoxSize: [{ inlineSize: 0 }] }]);
+  assert.equal(w.document.body.style.paddingBottom, "50px", "reserved the cached 50px block size");
+  assert.equal(btt.style.bottom, "70px", "back-to-top lifted to blockSize + 20");
+});
+
+test("bottom-stack spacer: batched measure collapses when the stack leaves the DOM (no throw)", () => {
+  const w = load('<div class="bottom-stack"><div class="stage-banner">s</div></div>' +
+    '<a class="back-to-top" href="#top">Top</a>');
+  const stack = w.document.querySelector(".bottom-stack");
+  const btt = w.document.querySelector(".back-to-top");
+  const ro = w.__resizeObservers.find((o) => o.targets.includes(stack));
+  assert.ok(ro, "a ResizeObserver observes the bottom-stack");
+  stack.remove();  // a later RO delivery fires after the stack left the DOM
+  assert.doesNotThrow(() => ro.cb());
+  assert.equal(btt.style.bottom, "20px", "no stack -> back-to-top resets to the 20px floor");
+});
+
 test("bottom-stack remeasure tolerates no stack present (consent banner outside a bottom-stack)", () => {
   // The consent change handler calls remeasure unconditionally; with no .bottom-stack it must
   // collapse to a zero reservation and leave a (missing) back-to-top alone -- no throw.
