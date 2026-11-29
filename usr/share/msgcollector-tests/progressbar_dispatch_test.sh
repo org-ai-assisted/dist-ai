@@ -22,8 +22,9 @@
 ## invalid-progressbaridx sentinel is rejected by the handler (not dispatched);
 ## the sentinel + consumed body/title are removed while _parentpid (the cancel
 ## bridge) survives; a DUPLICATE _done event after the body is consumed does not
-## relaunch an empty bar (idempotent '[ -f body ]' guard); and a non-regular
-## (fifo) body does not stall the synchronous dispatch loop.
+## relaunch an empty bar (idempotent '[ -f body ]' guard); a non-regular (fifo)
+## body does not stall the synchronous dispatch loop; and both orphan cases (the
+## duplicate and the fifo) have their stale _done sentinel cleaned up, not leaked.
 ##
 ## Subject resolution follows the dist-ai convention: scripts under test live at
 ## ${MSGCOLLECTOR_REPO:-}/usr/libexec/msgcollector/... (unset -> /usr/libexec).
@@ -259,6 +260,22 @@ else
   fail "duplicate _done relaunched the bar (${launches_after} launches); [ -f body ] guard missing"
 fi
 
+## The handler's else arm must also DROP the orphan sentinel (like every sibling
+## branch), not leak it -- else it lingers and re-processes on every restart.
+dup_sentinel_gone=0
+for _ in $(seq 1 20); do
+  if [ ! -f "${good_sentinel}" ]; then
+    dup_sentinel_gone=1
+    break
+  fi
+  sleep 0.1
+done
+if [ "${dup_sentinel_gone}" = "1" ]; then
+  pass "duplicate _done sentinel is cleaned up (no leak)"
+else
+  fail "duplicate _done sentinel leaked (handler has no else-branch cleanup)"
+fi
+
 ## Canary B -- a non-regular body must not STALL the synchronous dispatch loop.
 ## Drop a fifo as the body (no writer): without the '[ -f body ]' guard the handler
 ## 'cat's it and blocks the inotify loop forever, so every later GUI message is
@@ -291,6 +308,22 @@ if [ "${probe_ok}" = "1" ]; then
   pass "fifo body does not stall the dispatch loop; a later probe still dispatches"
 else
   fail "dispatch loop stalled on a fifo body; probe never dispatched (missing [ -f body ] guard)"
+fi
+
+## The fifo's orphan sentinel must be dropped too (else arm), not left behind.
+fifo_sentinel="${run_dir}/${identifier}_${fifo_idx}_progressbarx_done"
+fifo_sentinel_gone=0
+for _ in $(seq 1 20); do
+  if [ ! -f "${fifo_sentinel}" ]; then
+    fifo_sentinel_gone=1
+    break
+  fi
+  sleep 0.1
+done
+if [ "${fifo_sentinel_gone}" = "1" ]; then
+  pass "non-regular (fifo) body's orphan sentinel is cleaned up (no leak)"
+else
+  fail "fifo body's sentinel leaked (handler has no else-branch cleanup)"
 fi
 
 printf '%s\n' "$0: Results: ${PASS} passed, ${FAIL} failed"

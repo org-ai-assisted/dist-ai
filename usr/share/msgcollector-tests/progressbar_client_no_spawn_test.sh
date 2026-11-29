@@ -135,6 +135,29 @@ else
   fail "client exec'd yad itself (progress bar not moved to the daemon)"
 fi
 
+## A progress bar created with an EMPTY (omitted) message must STILL create the
+## body file: an empty progress message is valid (msgprogressbar renders its
+## fallback and --progressx updates drive the bar), and the daemon keys rendering
+## on a regular body file. If the client writes the body only for a non-empty
+## message, an empty-message bar leaves no body and the daemon's [ -f body ] guard
+## silently drops it.
+empty_id="pbemptytest"
+empty_idx="pbemptyidx"
+empty_body="${run_dir}/${empty_id}_${empty_idx}_progressbarx"
+DISPLAY=:99 YAD_CAPTURE="${stub_dir}/yad_empty" PATH="${stub_dir}:${PATH}" \
+  "${msgcollector_libexec}/msgcollector" \
+    --progressbarx \
+    --identifier "${empty_id}" \
+    --progressbaridx "${empty_idx}" \
+    --progressbartitlex "Empty Message Bar" \
+    --parentpid "0000000000" \
+    --done
+if [ -f "${empty_body}" ]; then
+  pass "client creates the body file even for an empty message (daemon can render it)"
+else
+  fail "client wrote no body for an empty-message bar; daemon's [ -f body ] guard would drop it"
+fi
+
 printf '%s\n' "$0: Results: ${PASS} passed, ${FAIL} failed"
 if [ "${FAIL}" -ne "0" ]; then
   exit 1
