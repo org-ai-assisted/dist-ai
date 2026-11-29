@@ -393,16 +393,14 @@ wire() {
    local hs dmf suite_path st_repo det
    hs="$( pkg_dir helper-scripts )"
    dmf="$( pkg_dir developer-meta-files )"
-   ## pkg_dir returns a path string WITHOUT existence-checking, so under --repo-root these
-   ## shared auxiliary cross-dependency checkouts resolve to packages/kicksecure/<name> even
-   ## when that checkout is absent (a partial --repo-root carrying a component but not its
-   ## helper-scripts / developer-meta-files sibling). Treat a missing checkout as "no override"
-   ## so the wired *_PATH/*_REPO/arg fall to the production ${...:-}/usr/libexec (or /usr/bin)
-   ## default, instead of pointing every consuming suite at a nonexistent path (a confusing 127
-   ## rather than the clean production fallback). The real orchestrator passes a full monorepo
-   ## where both exist, so this only changes the partial-checkout edge.
-   [ -z "${hs}" ] || [ -d "${hs}" ] || hs=""
-   [ -z "${dmf}" ] || [ -d "${dmf}" ] || dmf=""
+   ## Do NOT existence-check hs/dmf: pkg_dir yields the checkout path (non-empty) even when the
+   ## checkout is absent, and that is DELIBERATE. The consuming suites treat a non-empty but
+   ## unreadable *_PATH/*_REPO as a FAIL-CLOSED signal -- they refuse to silently fall back to
+   ## the installed /usr/libexec copy (e.g. set-keyboard-layout root_guard, helper-scripts-lib
+   ## accountctl, sanitize-string resolve). Nulling an absent checkout would instead let them
+   ## test the PRODUCTION tool and report green for a checkout that was never there -- the exact
+   ## silent-pass the "missing required dependency is FATAL, never a silent fallback" rule
+   ## forbids. The real orchestrator always passes a full monorepo, so both are present there.
 
    case "${base}" in
       developer-meta-files)

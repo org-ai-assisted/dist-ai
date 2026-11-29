@@ -7,16 +7,17 @@
 
 ## style-ok: R-003  -- 3-space indent to match the dist-ai-registry-tests siblings.
 
-## dist-ai-tests-all's wire() must NOT point HELPER_SCRIPTS_PATH (or the
-## developer-meta-files path) at a NONEXISTENT directory when --repo-root carries a
-## component but lacks the shared auxiliary helper-scripts / developer-meta-files
-## sibling checkout. pkg_dir() returns a path string WITHOUT an existence check, so a
-## bare -n guard would wire the missing path and the consuming subject would die 127 on
-## a nonexistent repo-root path instead of falling to its production
-## ${HELPER_SCRIPTS_PATH:-}/usr/libexec default. wire() nulls the auxiliary root when
-## absent; this pins that. Extracts the REAL pkg_dir() + wire() from the shipped
-## orchestrator (the orchestrator is not source-able; same approach as
-## pkg_dir_env_override_test.sh) and drives wire() directly.
+## dist-ai-tests-all's wire() must pass the auxiliary helper-scripts / developer-meta-files
+## checkout path THROUGH unconditionally -- it must NOT existence-check and null it when the
+## checkout is absent under --repo-root. pkg_dir() deliberately yields the checkout path
+## (non-empty) even when absent, because the consuming suites treat a non-empty but unreadable
+## *_PATH/*_REPO as a FAIL-CLOSED signal (set-keyboard-layout root_guard, helper-scripts-lib
+## accountctl, sanitize-string resolve): they refuse to silently fall back to the installed
+## /usr/libexec copy. Nulling an absent checkout would let them test the PRODUCTION tool and
+## report green for a checkout that was never there -- the exact silent-pass the "missing
+## required dependency is FATAL, never a silent fallback" rule forbids. This pins the
+## passthrough so that regression is not re-introduced. Extracts the REAL pkg_dir() + wire()
+## from the shipped orchestrator (not source-able; same approach as pkg_dir_env_override_test.sh).
 
 set -o errexit
 set -o nounset
@@ -103,12 +104,15 @@ wired_helper_scripts_path() {
 repo_root="${work}"
 mkdir --parents -- "${work}/packages/kicksecure/dm-qubes-template-build"
 
-## Case 1: helper-scripts checkout ABSENT -> no override wired (falls to production).
+## Case 1: helper-scripts checkout ABSENT -> STILL wired to the (non-empty) checkout path,
+## so the consuming suite fail-closes on it instead of silently testing the installed copy.
+## If wire() is ever changed to null an absent auxiliary root, this case drops to 'NONE'.
 wire dm-qubes-template-build-tests
-check "absent helper-scripts: HELPER_SCRIPTS_PATH not wired at a nonexistent path" \
-   "$(wired_helper_scripts_path)" 'NONE'
+check "absent helper-scripts: HELPER_SCRIPTS_PATH still wired to the checkout path (fail-closed)" \
+   "$(wired_helper_scripts_path)" \
+   "HELPER_SCRIPTS_PATH=${work}/packages/kicksecure/helper-scripts"
 
-## Case 2: helper-scripts checkout PRESENT -> wired to the real dir.
+## Case 2: helper-scripts checkout PRESENT -> wired to the same real dir.
 mkdir --parents -- "${work}/packages/kicksecure/helper-scripts"
 wire dm-qubes-template-build-tests
 check "present helper-scripts: HELPER_SCRIPTS_PATH wired to the checkout" \
