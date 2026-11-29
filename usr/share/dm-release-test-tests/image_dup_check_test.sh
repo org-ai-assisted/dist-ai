@@ -167,6 +167,29 @@ else
 fi
 safe-rm --recursive --force -- "${fifo_dir}"
 
+## O_NOFOLLOW REGRESSION (shared open_image): a symlink frame must NOT be followed -- else a symlink
+## to a device (/dev/watchdog, a PTY) runs its open() side effects AS ROOT before the type check (a
+## symlink is an account's only device vector; it cannot mknod). Point it at a FIFO so a pre-fix
+## follow would also hang (timeout 124); open_image's O_NOFOLLOW rejects it promptly (rc 2). The
+## fd-close property of open_image is covered by image_blank_check_test's no-fd-leak canary (one
+## shared helper, same decode path).
+sym_dir="$(mktemp --directory --tmpdir image-dup-check-sym.XXXXXX)"
+mkfifo -- "${sym_dir}/target.fifo"
+ln -s -- "${sym_dir}/target.fifo" "${sym_dir}/25-workstation-booted.png"
+sym_rc=0
+timeout --kill-after=10 10 "${checker}" "${sym_dir}/25-workstation-booted.png" >/dev/null 2>&1 || sym_rc=$?
+if [ "${sym_rc}" -eq 124 ]; then
+   printf '%s\n' "FAIL: image-dup-check FOLLOWS a symlink frame (O_NOFOLLOW missing)" >&2
+   fail=$((fail + 1))
+elif [ "${sym_rc}" -ne 0 ]; then
+   printf '%s\n' "PASS: image-dup-check does not follow a symlink frame"
+   pass=$((pass + 1))
+else
+   printf '%s\n' "FAIL: image-dup-check did NOT reject a symlink frame (rc 0)" >&2
+   fail=$((fail + 1))
+fi
+safe-rm --recursive --force -- "${sym_dir}"
+
 ## CANARY: a detector that flagged NOTHING would fail every '1' case above; one that
 ## flagged EVERYTHING would fail every '0' case (all-distinct, different-size, single
 ## file, the --allow and --min-cluster-3-on-2-dup exemptions). Both directions asserted.

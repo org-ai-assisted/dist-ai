@@ -175,6 +175,50 @@ fi
 expect_rc "a real PNG still decodes through the safe open" 0 "${fifo_dir}/30-real.png"
 safe-rm --recursive --force -- "${fifo_dir}"
 
+## O_NOFOLLOW REGRESSION: a symlink is an account's only device vector (it cannot mknod a real
+## node -- needs CAP_MKNOD), so a symlink frame must NOT be followed; else a symlink to /dev/watchdog
+## or a PTY runs its open() side effects AS ROOT before the type check. open_image's O_NOFOLLOW
+## rejects the symlink outright. Point it at a FIFO so a pre-fix follow would ALSO hang (timeout
+## 124); the fix rejects it promptly (flagged unreadable).
+sym_dir="$(mktemp --directory --tmpdir image-blank-check-sym.XXXXXX)"
+mkfifo -- "${sym_dir}/target.fifo"
+ln -s -- "${sym_dir}/target.fifo" "${sym_dir}/25-workstation-booted.png"
+sym_rc=0
+timeout --kill-after=10 10 "${checker}" "${sym_dir}/25-workstation-booted.png" >/dev/null 2>&1 || sym_rc=$?
+if [ "${sym_rc}" -eq 124 ]; then
+   printf '%s\n' "FAIL: image-blank-check FOLLOWS a symlink frame (O_NOFOLLOW missing)" >&2
+   fail=$((fail + 1))
+elif [ "${sym_rc}" -ne 0 ]; then
+   printf '%s\n' "PASS: image-blank-check does not follow a symlink frame"
+   pass=$((pass + 1))
+else
+   printf '%s\n' "FAIL: image-blank-check did NOT reject a symlink frame (rc 0)" >&2
+   fail=$((fail + 1))
+fi
+safe-rm --recursive --force -- "${sym_dir}"
+
+## NO-FD-LEAK REGRESSION: open_image is a context manager that closes the fd (Image.open on a passed
+## fileobj is non-owning, so a plain return would leak one fd per frame). Scanning many frames in ONE
+## process under a tight fd ceiling must still pass -- a leak would exhaust fds and false-flag later
+## frames as unreadable. Content-rich (plasma) frames are never degenerate, so a no-leak run is rc 0.
+leak_dir="$(mktemp --directory --tmpdir image-blank-check-leak.XXXXXX)"
+"${magick_bin}" -size 48x36 plasma: "${leak_dir}/seed.png"
+i=1
+while [ "${i}" -lt 80 ]; do
+   cp -- "${leak_dir}/seed.png" "${leak_dir}/f-${i}.png"
+   i=$((i + 1))
+done
+leak_rc=0
+( ulimit -n 48; "${checker}" "${leak_dir}" ) >/dev/null 2>&1 || leak_rc=$?
+if [ "${leak_rc}" -eq 0 ]; then
+   printf '%s\n' "PASS: image-blank-check scans 80 frames under a 48-fd ceiling (no fd leak)"
+   pass=$((pass + 1))
+else
+   printf '%s\n' "FAIL: image-blank-check leaks fds (rc=${leak_rc} under ulimit -n 48)" >&2
+   fail=$((fail + 1))
+fi
+safe-rm --recursive --force -- "${leak_dir}"
+
 ## CANARY: a detector that flagged EVERYTHING would fail the two NOT-flagged cases above;
 ## one that flagged NOTHING would fail the three flagged cases. Both are asserted, so the
 ## suite is non-vacuous.

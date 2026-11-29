@@ -10,6 +10,7 @@ must exempt NOTHING (fail-closed), a property worth keeping in a single place.
 
 PIL only, no numpy (same leaf-module contract as imaging.py)."""
 
+import contextlib
 import hashlib
 import os
 import stat
@@ -19,18 +20,22 @@ from PIL import Image
 IMAGE_EXTS = (".png", ".webp")
 
 
+@contextlib.contextmanager
 def open_image(path):
-    """Open PATH as a PIL image, TOCTOU-safe against a non-regular file.
+    """Open PATH as a PIL image, hardened against a hostile entry in an ACCOUNT-OWNED shot dir.
 
-    The screenshot gates read an ACCOUNT-OWNED shot dir as root, so an account can plant a
-    FIFO / device / socket named NN-*.png. A plain Image.open(path) on a FIFO blocks the root
-    reader forever (no writer ever opens the other end) -- a local DoS that stalls the
-    orchestrator holding its locks. Open with O_NONBLOCK so a FIFO returns a fd at once instead
-    of blocking, fstat the OPENED fd -- not a pre-open stat that races an account swapping the
-    entry -- and reject anything but a regular file, then hand the fd to PIL. A symlink to a
-    real file still passes (fstat follows to a regular inode); a symlink to a FIFO/device does
-    not. Closing the returned image closes the fd."""
-    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    The screenshot gates read that dir AS ROOT, so an account can plant a non-regular entry named
+    NN-*.png. Three guards, all on the OPENED fd -- never a pre-open stat the account can race:
+      - O_NONBLOCK: a FIFO returns a fd at once instead of blocking the root reader forever (a
+        local DoS that stalls the orchestrator holding its locks).
+      - O_NOFOLLOW: a symlink entry is NOT followed, so a symlink to a device (/dev/watchdog, a
+        PTY, ...) cannot run its open() side effects as root before the type check. An account
+        cannot mknod a real device node (needs CAP_MKNOD), so a symlink is the only device vector.
+      - fstat(S_ISREG): reject FIFO/socket/device/dir; only a regular file reaches PIL.
+    A context manager so the fd is ALWAYS closed -- Image.open on a passed fileobj is non-owning,
+    so a plain return would leak one fd per frame across the many a gate scans. Lazy decode (not
+    read-all) keeps memory bounded and preserves PIL's decompression-bomb guard."""
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
     try:
         mode = os.fstat(fd).st_mode
         if not stat.S_ISREG(mode):
@@ -39,11 +44,8 @@ def open_image(path):
     except BaseException:
         os.close(fd)
         raise
-    try:
-        return Image.open(handle)
-    except BaseException:
-        handle.close()
-        raise
+    with handle, Image.open(handle) as image:
+        yield image
 
 
 def iter_images(paths):
