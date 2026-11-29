@@ -61,12 +61,31 @@ bl_pick_free_nbd() {
   return "${found}"
 }
 
-## Roll back the nbd connection made by bl_nbd_attach_rootfs: disconnect and, ONLY if
-## that succeeded, drop bl_nbd_dev. On a failed disconnect KEEP the handle so bl_cleanup
-## can retry -- clearing it blind would strand a still-attached device.
+## Disconnect <dev> and VERIFY it actually went free. `qemu-nbd --disconnect` is NOT a
+## reliable signal: it returns 0 even when the kernel ignored the NBD_DISCONNECT ioctl
+## (so exit 0 does not mean released), and non-zero only when it cannot even open() the
+## node. So trust the DEVICE STATE instead -- a free nbd node reports size 0, the same
+## signal bl_pick_free_nbd reads; an absent/unopenable node reads 0 too (getsize64 errors
+## -> 0), which is correctly "not attached". Poll briefly to let an async disconnect
+## settle. Returns 0 iff the device is confirmed free.
+bl_nbd_disconnect_verified() {
+  local dev="$1" sz settle=0
+  qemu-nbd --disconnect "${dev}" &>/dev/null || true
+  while :; do
+    sz="$(blockdev --getsize64 "${dev}" 2>/dev/null || printf '%s\n' 0)"
+    [ "${sz}" = '0' ] && return 0
+    [ "${settle}" -ge 5 ] && return 1
+    sleep 1
+    settle=$(( settle + 1 ))
+  done
+}
+
+## Roll back the nbd connection made by bl_nbd_attach_rootfs: disconnect and, ONLY once
+## the device is CONFIRMED free, drop bl_nbd_dev. If it will not release KEEP the handle
+## so bl_cleanup can retry -- clearing it blind would strand a still-attached device.
 bl_nbd_rollback_dev() {
   [ -n "${bl_nbd_dev}" ] || return 0
-  if qemu-nbd --disconnect "${bl_nbd_dev}" &>/dev/null; then
+  if bl_nbd_disconnect_verified "${bl_nbd_dev}"; then
     bl_nbd_dev=''
   fi
 }
@@ -174,10 +193,12 @@ bl_nbd_detach() {
     bl_nbd_mnt=''
   fi
   if [ -n "${bl_nbd_dev}" ]; then
-    if qemu-nbd --disconnect "${bl_nbd_dev}" &>/dev/null; then
+    ## Verify the device actually went free (size 0), not just that qemu-nbd exited 0 --
+    ## a disconnect whose ioctl was ignored still exits 0 while the overlay stays attached.
+    if bl_nbd_disconnect_verified "${bl_nbd_dev}"; then
       bl_nbd_dev=''
     else
-      printf '%s\n' "could not disconnect ${bl_nbd_dev}" >&2
+      printf '%s\n' "could not disconnect ${bl_nbd_dev} (device still attached)" >&2
       return 2
     fi
   fi

@@ -204,7 +204,23 @@ fi
 ## invoked indirectly, through the sourced subject, so shellcheck cannot see the calls.
 # shellcheck disable=SC2317  ## stubs invoked indirectly via the sourced boot-lib subject
 nbd_lifecycle_tests() {
-  local f1_rc f1_lazy_ran f1_mp_calls f1c_rc f2_mnt f2_rc f3_rc f3c_rc g2_mnt g2_rc g2b_rc
+  local f1_rc f1_lazy_ran f1_mp_calls f1c_rc f2_rc f2_mnt f3_rc f3c_rc g2_mnt g2_rc g2b_rc nbd_fake_size
+
+  ## Shared stubs: skip the settle sleeps, and model DEVICE release via nbd_fake_size --
+  ## the subject confirms a disconnect by `blockdev --getsize64` == 0 (the free signal),
+  ## NOT by qemu-nbd's exit status, so each case drives the size to prove it.
+  nbd_fake_size=0
+  sleep() { :; }
+  blockdev() {
+    case "$1" in
+      --getsize64)
+        printf '%s\n' "${nbd_fake_size}"
+        ;;
+      *)
+        return 0
+        ;;
+    esac
+  }
 
   ## F1: a BUSY mount (plain umount fails, mountpoint stays true) must make bl_nbd_detach
   ## FAIL and KEEP both handles, so a mid-flow caller never boots over a still-attached
@@ -256,8 +272,6 @@ nbd_lifecycle_tests() {
   ## F2: the qemu-nbd --connect is the atomic claim -- a lost race on the first free
   ## candidate must advance to the NEXT candidate, not fail on the device picked blind.
   bl_pick_free_nbd() { printf '%s\n' /dev/nbd0 /dev/nbd1; }
-  sleep() { :; }
-  blockdev() { return 0; }
   partprobe() { return 0; }
   modprobe() { return 0; }
   mount() { return 0; }
@@ -298,31 +312,25 @@ nbd_lifecycle_tests() {
   bl_nbd_dev=''
   bl_nbd_mnt=''
 
-  ## F3: a FAILED disconnect during an attach rollback must KEEP bl_nbd_dev so
-  ## bl_cleanup can retry (clearing it blind would strand a still-attached device).
+  ## F3: a rollback whose device does NOT go free must KEEP bl_nbd_dev so bl_cleanup can
+  ## retry (clearing it blind would strand a still-attached device). The disconnect EXITS
+  ## 0 (the real qemu-nbd quirk) yet the node stays sized -- the subject must trust the
+  ## size, not the exit status; a canary on the exit status alone would clear it here.
   bl_pick_free_nbd() { printf '%s\n' /dev/nbd4; }
   blkid() { printf '%s\n' ''; }  ## no ext4 root anywhere -> the root_part-empty rollback
-  qemu-nbd() {
-    case "$1" in
-      --connect=*)
-        return 0
-        ;;
-      *)
-        return 1
-        ;;
-    esac
-  }
+  qemu-nbd() { return 0; }        ## --connect + --disconnect both "succeed" (exit 0)
+  nbd_fake_size=4096              ## ...but the device never reports free -> not released
   bl_nbd_dev=''
   bl_nbd_mnt=''
   f3_rc=0
   bl_nbd_attach_rootfs /fake/overlay.qcow2 >/dev/null 2>&1 || f3_rc="$?"
   if [ "${f3_rc}" -eq 1 ] && [ "${bl_nbd_dev}" = '/dev/nbd4' ]; then
-    pass "F3: a failed disconnect on attach rollback RETAINS bl_nbd_dev for bl_cleanup retry"
+    pass "F3: a disconnect that exits 0 but leaves the node sized RETAINS bl_nbd_dev for retry"
   else
     fail "F3: rollback rc=${f3_rc} dev='${bl_nbd_dev}' (expected env-gap rc1 + retained device)"
   fi
-  ## CANARY: when the rollback disconnect SUCCEEDS, bl_nbd_dev is cleared.
-  qemu-nbd() { return 0; }
+  ## CANARY: when the device actually goes free (size 0), the rollback clears bl_nbd_dev.
+  nbd_fake_size=0
   bl_nbd_dev=''
   bl_nbd_mnt=''
   f3c_rc=0
@@ -355,6 +363,7 @@ nbd_lifecycle_tests() {
   }
   mount() { return 0; }
   qemu-nbd() { return 0; }
+  nbd_fake_size=0  ## the leftover device goes free -> guard releases it, then claims fresh
   bl_nbd_dev='/dev/nbd6'
   bl_nbd_mnt=''
   g2_rc=0
@@ -364,18 +373,11 @@ nbd_lifecycle_tests() {
   else
     fail "guard: attach with a leftover handle rc=${g2_rc} dev='${bl_nbd_dev}' (expected fresh /dev/nbd7)"
   fi
-  ## Case B (canary): the leftover device will NOT disconnect -> attach must FAIL (2) and
-  ## KEEP the leftover, never wiping it and never proceeding to a claim that strands it.
-  qemu-nbd() {
-    case "$1" in
-      --disconnect)
-        return 1
-        ;;
-      *)
-        return 0
-        ;;
-    esac
-  }
+  ## Case B (canary): the leftover disconnect EXITS 0 but the node stays sized (not freed)
+  ## -> attach must FAIL (2) and KEEP the leftover, never wiping it or proceeding to a
+  ## claim that strands it. Exit-status-only logic would clear it here and attach nbd7.
+  qemu-nbd() { return 0; }
+  nbd_fake_size=4096
   bl_nbd_dev='/dev/nbd6'
   bl_nbd_mnt=''
   g2b_rc=0
