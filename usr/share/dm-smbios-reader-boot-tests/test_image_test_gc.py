@@ -62,11 +62,18 @@ def env(tmp_path):
     ## getent echoes the home path; build it plainly to avoid quoting games.
     _write_exec(binp / 'getent',
                 'echo "eph-inst-kicksecure-built:x:9999:9999::' + str(home) + ':/bin/bash"\n')
-    _write_exec(binp / 'safe-rm', 'echo "$@" >> "' + str(marker) + '"\n')
+    ## Record each removal invocation's argv LOSSLESSLY: args joined by NUL, invocation
+    ## terminated by newline. `echo "$@"` would be LOSSY -- it joins with spaces, so a
+    ## single operand that CONTAINS a space is indistinguishable from several operands, and
+    ## a boundary-blind safety assertion would then accept a dangerous multi-operand wipe.
+    ## NUL is the one byte a filesystem path cannot contain, so it frames argv exactly.
+    rec = ('printf \'%s\\0\' "$@" >> "' + str(marker) + '"\n'
+           'printf \'\\n\' >> "' + str(marker) + '"\n')
+    _write_exec(binp / 'safe-rm', rec)
     ## plain rm: the kvm images wipe runs `sudo -u <user> -- rm` (NOT safe-rm, whose
-    ## per-user denylist the untrusted eph user could use to skip the wipe). Record only;
-    ## a non-deleting stub lets a test assert the post-wipe reclaim check.
-    _write_exec(binp / 'rm', 'echo "$@" >> "' + str(marker) + '"\n')
+    ## per-user denylist the untrusted eph user could use to skip the wipe). Record only
+    ## (non-deleting) so a test can assert the post-wipe reclaim check and the exact argv.
+    _write_exec(binp / 'rm', rec)
     ## Default virsh stub: record every call; `list` emits nothing. The kvm tests
     ## override it to emit domains / inject a list/undefine failure.
     _write_exec(binp / 'virsh',
@@ -169,6 +176,15 @@ def _kvm_images_dir(env):
     return str(env['home'] / '.local' / 'share' / 'libvirt' / 'images')
 
 
+def _removal_argvs(env):
+    ## Parse the NUL-framed removal marker back into one argv list per invocation (args
+    ## joined by NUL, invocations by newline -- see the fixture). Boundary-exact, so a
+    ## spaced path stays ONE operand and a multi-operand wipe cannot masquerade as it.
+    raw = env['marker'].read_text()
+    return [[a for a in inv.split('\0') if a != '']
+            for inv in raw.split('\n') if inv]
+
+
 ## The undefine flags the kvm arm now passes (every metadata class, so a managed-save /
 ## snapshot / checkpoint domain can actually be removed) plus the '--' options terminator.
 _UNDEFINE_FLAGS = '--nvram --managed-save --snapshots-metadata --checkpoints-metadata --'
@@ -235,28 +251,43 @@ def test_target_kvm_undefine_metadata_flags(env):
 
 def test_target_kvm_never_removes_shared_storage(env):
     ## SAFETY CRUX: the kvm wipe must NEVER issue a command that could delete a shared
-    ## pool base -- no `--remove-all-storage` in any virsh call, and EVERY recorded
-    ## removal targets ONLY the eph user's private images dir (not a pool/base path).
-    ## Both wipe stubs record one invocation per LINE (echo "$@"), so assert over EVERY
-    ## line, not the flattened tail: a regression that wiped a shared base BEFORE the
-    ## images dir would leave the images dir as the final token and slip past a
-    ## last-token-only check.
+    ## pool base -- no `--remove-all-storage` in any virsh call, and the ONLY removal is
+    ## the exact safe argv wiping just the eph user's private images dir. Any extra operand
+    ## (a shared base anywhere on the line), any second removal, or any other path fails.
     _seed_virsh(env, ['eph-dom-a'])
     res = _run_target(env, '--target', 'kvm')
     assert res.returncode == 0, res.stdout + res.stderr
     assert '--remove-all-storage' not in env['virsh_marker'].read_text()
     images_dir = _kvm_images_dir(env)
-    removals = [ln for ln in env['marker'].read_text().splitlines() if ln.strip()]
-    ## The kvm arm issues EXACTLY ONE removal, in the one known-safe form
-    ## `rm --recursive --force -- <images_dir>` (the stub records argv via echo "$@").
-    ## Assert the WHOLE recorded line equals that safe form -- do NOT hand-parse the argv
-    ## (ln.split() / index('--')): `rm` PERMUTES options, so an operand placed BEFORE the
-    ## '--' (`-rf /pool/base -- <images_dir>`) is still deleted yet hides from an
-    ## after-'--' check, and split() mangles a path that contains spaces (a home under
-    ## '/tmp/eph home/...') into a false fail. A whole-string compare closes both: any
-    ## extra operand ANYWHERE, any second removal, or any other path fails it.
-    assert removals == ['--recursive --force -- ' + images_dir], removals
+    ## The kvm arm issues EXACTLY ONE removal, with the exact argv
+    ## `rm --recursive --force -- <images_dir>`. Compare the BOUNDARY-EXACT argv list (from
+    ## the NUL-framed marker), never a string split of a space-joined line: `rm` deletes
+    ## every operand wherever placed (even before '--', options are permuted), so any extra
+    ## operand ANYWHERE, any second invocation, or any other path changes this list and
+    ## fails -- and a spaced path stays a single operand, so no false fail either.
+    argvs = _removal_argvs(env)
+    assert argvs == [['--recursive', '--force', '--', images_dir]], argvs
     assert 'VirtualBox' not in env['marker'].read_text()
+
+
+def test_target_kvm_removal_argv_boundaries_preserved(env, tmp_path):
+    ## REGRESSION (boundary-preserving record): a home path CONTAINING SPACES must stay a
+    ## SINGLE rm operand, not fragment. The marker frames argv by NUL, so the spaced images
+    ## dir records as ONE operand -- `echo "$@"` recording would collapse it and let a
+    ## dangerous multi-operand wipe (`-- /tmp/eph home/...` as two operands deleting
+    ## /tmp/eph) masquerade as the safe single-operand form. The script quotes
+    ## "${images_dir}", so the real argv is exactly one operand even under a spaced home.
+    spaced_home = tmp_path / 'eph home dir'
+    spaced_home.mkdir()
+    _write_exec(env['bin'] / 'getent',
+                'echo "eph-inst-kicksecure-built:x:9999:9999::' + str(spaced_home) + ':/bin/bash"\n')
+    _seed_virsh(env, [])
+    res = _run_target(env, '--target', 'kvm')
+    assert res.returncode == 0, res.stdout + res.stderr
+    images_dir = str(spaced_home / '.local' / 'share' / 'libvirt' / 'images')
+    assert ' ' in images_dir, images_dir
+    argvs = _removal_argvs(env)
+    assert argvs == [['--recursive', '--force', '--', images_dir]], argvs
 
 
 def test_target_kvm_list_failure_aborts_before_wipe(env):
