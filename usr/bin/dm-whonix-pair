@@ -633,14 +633,15 @@ kvm_boot_workstation_sysmaint() {
    ## gc_run / story_snap default the guest to ${vm}; set it as the vbox arm does.
    vm="${ws}"
    kvm_restore_fresh "${ws}"
-   ## Mark the 'shared' fsdev OURS to detach BEFORE invoking the attach: dm-shared-apt-repo's
-   ## virt-xml edit is a persistent side effect, so if it attaches and this process is then killed,
-   ## teardown must still detach it (else a dangling fsdev + a removed share_dir wedges the next
-   ## start). Set here, not after, to close that window. It stays false when a run dies BEFORE this
-   ## arm, so a pre-existing user 'shared' on an early abort is still never touched.
-   ws_share_attached='true'
    LOCAL_APT_REPOSITORY_BASE="${share_dir}" "${DM_SHARED_APT_REPO}" --target kvm attach "${ws}" \
       || die "${SETUP_RC}" "${ws}: cannot attach the battery shared folder (kvm 9p)"
+   ## Record OUR attach ONLY after it SUCCEEDS, so teardown detaches a 'shared' fsdev THIS run
+   ## actually added. Setting it BEFORE the attach is wrong: dm-shared-apt-repo validates its share
+   ## path and can die BEFORE touching the domain (a comma/quote in share_dir, or a missing
+   ## virt-xml), and a premature flag would then make on_exit strip a PRE-EXISTING user 'shared'
+   ## fsdev it never attached. The one residual (killed between a successful attach and this line)
+   ## self-heals: the next run's attach removes-then-adds the 'shared' tag before any start.
+   ws_share_attached='true'
    select_installed_sysmaint_offline "$(kvm_overlay_path "${ws}")" '' qcow2 "${kvm_base_path["${ws}"]}"
    virsh_session start "${ws}" >/dev/null 2>&1 \
       || die "${SETUP_RC}" "${ws}: cannot start the Workstation"
