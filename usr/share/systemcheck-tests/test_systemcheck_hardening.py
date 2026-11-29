@@ -232,6 +232,38 @@ class LauncherCleanEnvAllowlist(unittest.TestCase):
     def _names(args: list) -> set:
         return {a.split('=', 1)[0] for a in args}
 
+    def _allowlist(self) -> set:
+        ## The launcher's declared allowlist names, read from the REAL array (no second
+        ## copy here to drift), so the subset assertion tracks the launcher.
+        hs = os.environ.get('HELPER_SCRIPTS_PATH', '')
+        script = (
+            f'export HELPER_SCRIPTS_PATH={hs!r}\n'
+            f'source {_launcher_path()!r}\n'
+            'printf "%s\\n" "${systemcheck_env_allowlist[@]}"\n'
+        )
+        res = subprocess.run(['bash', '-c', script], capture_output=True,
+                             text=True, timeout=30)
+        return set(res.stdout.split())
+
+    def _assert_clean_env_i(self, after_i: list) -> None:
+        ## after_i = what the confined 'env' receives after '-i'. It must be zero or more
+        ## NAME=VALUE assignments, then /usr/bin/systemcheck as the FIRST non-assignment
+        ## (nothing exec'd before it), and no assignment may carry an injection-var name.
+        prog_idx = next((i for i, a in enumerate(after_i) if '=' not in a), None)
+        self.assertIsNotNone(prog_idx, 'no program after env -i: %r' % after_i)
+        self.assertEqual(
+            after_i[prog_idx], '/usr/bin/systemcheck',
+            'first non-assignment must be systemcheck, nothing exec d before it: %r'
+            % after_i)
+        assigns = {a.split('=', 1)[0] for a in after_i[:prog_idx]}
+        for bad in ('LD_PRELOAD', 'LD_AUDIT', 'GCONV_PATH', 'BASH_ENV', 'PYTHONPATH',
+                    'PERL5OPT'):
+            self.assertNotIn(bad, assigns,
+                             '%s injected into the env -i args: %r' % (bad, after_i))
+        self.assertIn('SYSTEMCHECK_HARDENED', assigns,
+                      'SYSTEMCHECK_HARDENED must be set in the confined env: %r'
+                      % after_i)
+
     def _confine_argv(self, env_line: str):
         ## Stub BOTH exec targets -- systemd-run (interactive path) and env (autostart
         ## in-place path) -- to record a marker line + their argv; whichever the launcher
@@ -291,64 +323,69 @@ class LauncherCleanEnvAllowlist(unittest.TestCase):
         self.assertIn('XDG_RUNTIME_DIR=/run/user/1000', args)
         self.assertIn('DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus', args)
 
-    def test_injection_class_absent(self) -> None:
-        ## Never allowlisted -> env -i leaves the whole code-load class out.
-        inj = ('export LD_PRELOAD=/evil.so\nexport LD_LIBRARY_PATH=/l\n'
-               'export LD_AUDIT=/a.so\nexport GCONV_PATH=/g\nexport BASH_ENV=/b\n'
-               'export SHELLOPTS=xtrace\nexport PS4=x\nexport PYTHONPATH=/p\n'
-               'export PYTHONPLATLIBDIR=/pp\nexport PYTHONPYCACHEPREFIX=/pc\n'
-               'export PERL5LIB=/pl\nexport PERL5OPT=-Mevil\nexport IFS=x')
-        names = self._names(self._clean_env(inj + '\nexport WHONIX=1'))
-        for bad in ('LD_PRELOAD', 'LD_LIBRARY_PATH', 'LD_AUDIT', 'GCONV_PATH',
-                    'BASH_ENV', 'SHELLOPTS', 'PS4', 'PYTHONPATH', 'PYTHONPLATLIBDIR',
-                    'PYTHONPYCACHEPREFIX', 'PERL5LIB', 'PERL5OPT', 'IFS'):
-            self.assertNotIn(bad, names,
-                             '%s must be absent from the clean env: %r'
-                             % (bad, sorted(names)))
-
-    def test_non_allowlisted_var_dropped(self) -> None:
-        ## A true allowlist, not a denylist: an unlisted session var is dropped.
-        names = self._names(self._clean_env('export COLORTERM=truecolor'))
-        self.assertNotIn('COLORTERM', names,
-                         'an unlisted var must be dropped (allowlist): %r'
-                         % sorted(names))
+    def test_only_allowlisted_names_survive(self) -> None:
+        ## Allowlist, not denylist: whatever the caller sets, the clean env contains ONLY
+        ## declared names. ONE subset assertion catches ANY injection var leaking (no need
+        ## to enumerate them) AND any future allowlist over-reach. IFS=x in the input is
+        ## adversarial -- a builder that split on IFS would misbuild; the positive anchor
+        ## (WHONIX survived) proves it did not silently emit nothing.
+        env_line = (
+            'export LD_PRELOAD=/evil.so\nexport LD_LIBRARY_PATH=/l\n'
+            'export LD_AUDIT=/a.so\nexport GCONV_PATH=/g\nexport BASH_ENV=/b\n'
+            'export ENV=/e\nexport BASHOPTS=x\nexport PS4=x\nexport PYTHONPATH=/p\n'
+            'export PYTHONHOME=/ph\nexport PYTHONPLATLIBDIR=/pp\n'
+            'export PYTHONPYCACHEPREFIX=/pc\nexport PERL5LIB=/pl\n'
+            'export PERL5OPT=-Mevil\nexport COLORTERM=truecolor\nexport IFS=x\n'
+            'export WHONIX=1')
+        clean = self._clean_env(env_line)
+        self.assertIn('WHONIX=1', clean,
+                      'builder emitted nothing (IFS/abort regression?): %r' % clean)
+        leaked = self._names(clean) - self._allowlist()
+        self.assertEqual(set(), leaked,
+                         'only allowlisted names may survive the clean env; '
+                         'leaked: %r' % sorted(leaked))
 
     def test_empty_value_skipped(self) -> None:
         ## An allowlisted var set EMPTY is skipped -- an empty DISPLAY/XDG_RUNTIME_DIR
-        ## reads as "no display"/misroutes IPC and would silently break the GUI.
-        names = self._names(self._clean_env('export WHONIX='))
-        self.assertNotIn('WHONIX', names)
+        ## reads as "no display"/misroutes IPC and would silently break the GUI. The
+        ## positive anchor proves the builder CONTINUES past the empty value.
+        clean = self._clean_env('export WHONIX=\nexport KICKSECURE=1')
+        self.assertNotIn('WHONIX', self._names(clean))
+        self.assertIn('KICKSECURE=1', clean,
+                      'builder must continue past an empty value: %r' % clean)
 
     def test_invalid_utf8_value_skipped(self) -> None:
-        ## A non-UTF-8 value makes systemd-run reject the unit arg and abort the run;
-        ## the builder drops it.
-        names = self._names(self._clean_env("export WHONIX=$'\\377'"))
-        self.assertNotIn('WHONIX', names)
+        ## A non-UTF-8 value makes systemd-run reject the unit arg and abort the run; the
+        ## builder must SKIP it and CONTINUE (the anchor distinguishes skip from an abort
+        ## that would also leave WHONIX absent).
+        clean = self._clean_env("export WHONIX=$'\\377'\nexport KICKSECURE=1")
+        self.assertNotIn('WHONIX', self._names(clean))
+        self.assertIn('KICKSECURE=1', clean,
+                      'builder must SKIP a bad value and continue, not abort: %r'
+                      % clean)
 
     def test_interactive_uses_env_i_no_denylist(self) -> None:
-        marker, argv = self._confine_argv('export DISPLAY=:0')
+        ## Injection vars set in the caller env must NOT reach the env -i args.
+        marker, argv = self._confine_argv(
+            'export DISPLAY=:0\nexport LD_PRELOAD=/evil.so\nexport PYTHONPATH=/p')
         self.assertEqual(marker, 'SYSTEMD_RUN', 'argv=%r' % argv)
-        self.assertFalse(
-            any(a.startswith('--property=UnsetEnvironment=') for a in argv),
-            'the UnsetEnvironment denylist property must be gone: %r' % argv)
         self.assertIn('env', argv)
         i = argv.index('env')
         self.assertEqual(argv[i + 1], '-i',
                          'confined command must start from env -i: %r' % argv)
-        self.assertIn('SYSTEMCHECK_HARDENED=1', argv[i:])
-        self.assertIn('/usr/bin/systemcheck', argv[i:])
+        self._assert_clean_env_i(argv[i + 2:])
         self.assertEqual(argv[-2:], ['arg1', 'arg2'])
 
     def test_autostart_cleans_in_place(self) -> None:
         marker, argv = self._confine_argv(
-            'export SYSTEMCHECK_AUTOSTART_CONFINE=1\nexport DISPLAY=:0')
+            'export SYSTEMCHECK_AUTOSTART_CONFINE=1\nexport DISPLAY=:0\n'
+            'export LD_PRELOAD=/evil.so\nexport PYTHONPATH=/p')
         self.assertEqual(
             marker, 'ENV_EXEC',
             'autostart must clean in place (env -i), not a nested systemd-run: %r'
             % argv)
         self.assertEqual(argv[0], '-i', 'env must run with -i: %r' % argv)
-        self.assertIn('SYSTEMCHECK_HARDENED=1', argv)
-        self.assertIn('/usr/bin/systemcheck', argv)
+        self._assert_clean_env_i(argv[1:])
         self.assertEqual(argv[-2:], ['arg1', 'arg2'])
 
 
