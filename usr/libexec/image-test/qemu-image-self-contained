@@ -62,7 +62,6 @@ def main():
         return 1
     disk = os.path.realpath(sys.argv[1])
     fmt = sys.argv[2]
-    disk_dir = os.path.dirname(disk)
     ## argv3 (optional, non-empty) = the one pinned backing base that is also allowed.
     allowed = {disk}
     if len(sys.argv) == 4 and sys.argv[3]:
@@ -87,8 +86,15 @@ def main():
     if not refs:
         return 1
     for ref in refs:
-        resolved = os.path.realpath(ref if os.path.isabs(ref) else os.path.join(disk_dir, ref))
-        if resolved not in allowed:
+        ## A RELATIVE ref is fail-closed: qemu-nbd resolves it at open time against ITS cwd
+        ## (/root for the privleap action), which the probe cannot replicate -- a relative
+        ## data-file / extent that canonicalizes INTO `allowed` here would still make root
+        ## qemu-nbd open a different host path (e.g. ../etc/shadow -> /etc/shadow). Every legit
+        ## caller passes an absolute overlay backed by an absolute base, so nothing legit is
+        ## relative; qemu reports resolved backings as absolute `full-backing-filename`.
+        if not os.path.isabs(ref):
+            return 1
+        if os.path.realpath(ref) not in allowed:
             return 1
     return 0
 

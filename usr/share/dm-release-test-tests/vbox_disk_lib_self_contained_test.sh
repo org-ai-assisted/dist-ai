@@ -183,5 +183,28 @@ rc=0
 check 'overlay with a crafted pinned base refused' "$([ "${rc}" -ne 0 ] && printf '%s' yes || printf '%s' no)" 'yes'
 check 'qemu-nbd NOT reached for the crafted-base overlay' "$([ ! -s "${nbd_log}" ] && printf '%s' yes || printf '%s' no)" 'yes'
 
+## 4f. A RELATIVE path-bearing ref anywhere in the chain is fail-closed, even when it canonicalizes
+## INTO the allowed set: root qemu-nbd resolves a relative data_file at open time against ITS cwd
+## (/root for the privleap action), which the probe cannot replicate, so a base with
+## data_file=../etc/sink that the probe would realpath onto the overlay still lets qemu open a
+## different host path (the ../etc/shadow -> /etc/shadow escape). Every legit caller passes an
+## absolute overlay backed by an absolute base, so rejecting non-absolute refs regresses nothing.
+## Fails on a probe that realpath-joins a relative ref against the top disk's directory.
+mkdir -p -- "${work}/relimg/sub/etc" "${work}/relimg/etc"
+printf '%s' 'SINK-DATA' > "${work}/relimg/etc/sink"
+rel_base="${work}/relimg/sub/rel_base.qcow2"
+## Craft from the base's dir so the relative data_file resolves (base-dir-relative) to the sink.
+( cd "${work}/relimg/sub" && qemu-img create -f qcow2 -o data_file=../etc/sink,data_file_raw=on rel_base.qcow2 16 >/dev/null )
+rel_overlay="${work}/relimg/sub/etc/sink"
+qemu-img create -f qcow2 -b "${rel_base}" -F qcow2 "${rel_overlay}" >/dev/null
+rc=0; "${self_contained}" "${rel_overlay}" qcow2 "${rel_base}" >/dev/null 2>&1 || rc=$?
+check 'real probe REFUSES a pinned base with a RELATIVE data_file' \
+   "$([ "${rc}" -ne 0 ] && printf '%s' yes || printf '%s' no)" 'yes'
+true > "${nbd_log}"
+rc=0
+( nbd_connect /dev/nbd-fake "${rel_overlay}" qcow2 rw "${rel_base}" ) >/dev/null 2>&1 || rc=$?
+check 'overlay with a relative-data_file pinned base refused' "$([ "${rc}" -ne 0 ] && printf '%s' yes || printf '%s' no)" 'yes'
+check 'qemu-nbd NOT reached for the relative-ref overlay' "$([ ! -s "${nbd_log}" ] && printf '%s' yes || printf '%s' no)" 'yes'
+
 printf '%s\n' "" "${pass} pass, ${fail} fail"
 [ "${fail}" -eq 0 ] || exit 1
