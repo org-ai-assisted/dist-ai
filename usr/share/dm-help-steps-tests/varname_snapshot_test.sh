@@ -41,9 +41,12 @@ test_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 ## ~/buildconfig.d (so openpgp paths resolve to @DM@ not @HOME@), CI-only vars,
 ## and cowbuilder config. The snapshot is the safety net for a developer running
 ## a 'variables' refactor against their OWN checkout; it is not meaningful in CI.
-if [ "${CI:-}" = "true" ] || [ "${GITHUB_ACTIONS:-}" = "true" ]; then
-   printf '%s\n' "SKIP: varname_snapshot is host/local-only -- run it on a dev checkout to validate a 'variables' refactor; CI's environment cannot match a dev-generated snapshot." >&2
-   ## style-ok: allow-skip: host/local-only -- committed snapshots are dev-generated and CI's environment diverges (workspace paths, absent ~/buildconfig.d, CI vars); operator-authorized 2026-09-15
+## DIST_AI_IN_SANDBOX=1 (the orchestrator's synced-sandbox / disposable-VM run) is
+## the SAME non-dev-checkout case: the checkout is synced to a session-namespaced
+## path (not $HOME/derivative-maker) with no ~/buildconfig.d, so it false-drifts too.
+if [ "${CI:-}" = "true" ] || [ "${GITHUB_ACTIONS:-}" = "true" ] || [ "${DIST_AI_IN_SANDBOX:-}" = "1" ]; then
+   printf '%s\n' "SKIP: varname_snapshot is host/local-only -- run it on a dev checkout to validate a 'variables' refactor; CI / the synced sandbox cannot match a dev-generated snapshot." >&2
+   ## style-ok: allow-skip: host/local-only -- committed snapshots are dev-generated and CI / the synced sandbox diverge (workspace paths, absent ~/buildconfig.d, CI vars); operator-authorized 2026-09-15
    exit 77
 fi
 
