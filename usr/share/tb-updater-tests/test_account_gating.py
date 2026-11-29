@@ -170,11 +170,17 @@ def test_root_check_as_root_without_postinst_refused(tmp_path):
 ## branches are reachable headlessly. SCRIPTNAME is referenced in the refuse
 ## message and must expand under nounset. The real /run/qubes marker path is
 ## overridden via QUBES_TEMPLATE_MARKER (the ${VAR:-/hardcoded} seam).
+## sudo is stubbed to a no-op so the privilege-drop branch (the real
+## `sudo sandbox-update-torbrowser`) can NEVER execute during the test, even on
+## an actual Qubes TemplateVM host where the real marker exists: reaching that
+## branch still calls tb_exit_function, so the proceed tests' `code is None`
+## assertion fails LOUDLY instead of launching the real sandbox updater.
 QUBES_SETUP = (
     'who_ami="${TEST_WHO_AMI}"\n'
     "SCRIPTNAME='update-torbrowser'\n"
     'pkg_installed() { [ "${TEST_SYSMAINT_SPLIT}" = "yes" ]; }\n'
     'whoami() { printf \'%s\\n\' "${TEST_WHOAMI}"; }\n'
+    'sudo() { return 0; }\n'
 )
 
 

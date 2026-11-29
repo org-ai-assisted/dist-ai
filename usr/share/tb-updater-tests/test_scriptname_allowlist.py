@@ -18,7 +18,7 @@ This gate is module-level code (it computes 'updater_cmd' at load), so the tests
 source the REAL script with SCRIPTNAME set and read back the resolved
 'updater_cmd' via a probe. Each allowlisted name maps to its own path; every
 non-allowlisted value -- an unknown name, a path traversal, a shell
-metacharacter, the unset case -- must resolve to the safe default.
+metacharacter, the empty string -- must resolve to the safe default.
 """
 
 import os
@@ -59,11 +59,12 @@ SETUP = (
 
 
 def _updater_cmd(tmp_path, scriptname):
-    ## scriptname=None drives the UNSET case (SCRIPTNAME absent from the env).
+    ## SCRIPTNAME is always set explicitly: drive_sourced_function seeds the
+    ## child from dict(os.environ), so an UNSET case cannot be driven by merely
+    ## omitting it (an inherited SCRIPTNAME would leak in) -- the empty-string
+    ## case exercises the same '${SCRIPTNAME:-}' default path hermetically.
     marker = tmp_path / "cmd"
-    env = {"PROBE_MARKER": str(marker)}
-    if scriptname is not None:
-        env["SCRIPTNAME"] = scriptname
+    env = {"PROBE_MARKER": str(marker), "SCRIPTNAME": scriptname}
     proc = T.drive_sourced_function(
         SANDBOX, "__probe", setup=SETUP, require=REQUIRE, env=env)
     assert proc.returncode != T.DRIVE_UNUSABLE, proc.stderr
@@ -84,10 +85,6 @@ def test_scriptname_mullvadbrowser(tmp_path):
 def test_scriptname_i2pbrowser(tmp_path):
     assert _updater_cmd(tmp_path, "update-i2pbrowser") == \
         "/usr/bin/update-i2pbrowser"
-
-
-def test_scriptname_unset_defaults(tmp_path):
-    assert _updater_cmd(tmp_path, None) == DEFAULT_CMD
 
 
 def test_scriptname_unknown_name_falls_back(tmp_path):
