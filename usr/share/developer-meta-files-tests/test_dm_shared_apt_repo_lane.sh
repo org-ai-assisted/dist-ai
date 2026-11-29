@@ -152,5 +152,91 @@ else
    fi
 fi
 
+## --- attach backend cases (VM-free): the backend binaries are recorded via the VIRSH /
+## VIRT_XML / VBOXMANAGE seams, so the backend-dispatch + command construction are exercised
+## with no hypervisor. stub_dir lives under ${tmp} so the EXIT trap already reaps it.
+stub_dir="${tmp}/stubs"; mkdir --parents -- "${stub_dir}"
+attach_repo="${tmp}/attachrepo"; mkdir --parents -- "${attach_repo}"
+log="${stub_dir}/calls.log"
+
+cat > "${stub_dir}/virsh" <<'STUB'
+#!/bin/bash
+printf 'virsh %s\n' "$*" >> "${STUB_LOG}"
+case "$*" in
+   *domstate*) printf '%s\n' "${STUB_DOMSTATE:-shut off}" ;;
+   *dumpxml*)
+      if [ "${STUB_HAS_SHARED:-false}" = "true" ]; then
+         printf '%s\n' "<filesystem type='mount'><source dir='/old'/><target dir='shared'/></filesystem>"
+      fi
+      ;;
+esac
+STUB
+cat > "${stub_dir}/virt-xml" <<'STUB'
+#!/bin/bash
+printf 'virt-xml %s\n' "$*" >> "${STUB_LOG}"
+STUB
+cat > "${stub_dir}/vboxmanage" <<'STUB'
+#!/bin/bash
+printf 'VBoxManage %s\n' "$*" >> "${STUB_LOG}"
+case "$*" in *showvminfo*) printf 'VMState="%s"\n' "${STUB_VMSTATE:-poweroff}" ;; esac
+STUB
+chmod +x "${stub_dir}/virsh" "${stub_dir}/virt-xml" "${stub_dir}/vboxmanage"
+
+## 12. --target bogus is rejected (neither backend selected).
+got="$("${subject}" --target bogus attach testdom 2>&1 || true)"
+if grep --quiet --fixed-strings "must be 'virtualbox' or 'kvm'" <<< "${got}"; then pass "--target bogus rejected"; else fail "bad --target not rejected (got '${got}')"; fi
+
+## 13. kvm attach on a POWERED-OFF domain adds the 'shared' 9p mapped filesystem pointing at
+## repo_parent, read-write mapped (NOT read-only: mount-shared kvm writes the mount root), and
+## does NOT needlessly remove when no prior 'shared' device exists.
+true > "${log}"
+STUB_LOG="${log}" STUB_DOMSTATE="shut off" STUB_HAS_SHARED=false \
+   VIRSH="${stub_dir}/virsh" VIRT_XML="${stub_dir}/virt-xml" LOCAL_APT_REPOSITORY_BASE="${attach_repo}" \
+   "${subject}" --target kvm attach testdom >/dev/null 2>&1 || true
+if grep --quiet --fixed-strings -- "--add-device --filesystem source=${attach_repo},target=shared,type=mount,accessmode=mapped,fmode=0640,dmode=0750" "${log}" \
+   && ! grep --quiet --fixed-strings -- "--remove-device" "${log}" \
+   && ! grep --quiet --fixed-strings -- "readonly" "${log}"; then
+   pass "kvm attach (poweroff): adds the 'shared' 9p mapped rw filesystem, no needless remove"
+else fail "kvm attach add-device wrong (log: $(tr '\n' '|' < "${log}"))"; fi
+
+## 14. CANARY: kvm attach is idempotent on the 'shared' TARGET TAG -- a pre-existing 'shared'
+## device is REMOVED before the re-add (a second target='shared' makes the domain fail to start).
+true > "${log}"
+STUB_LOG="${log}" STUB_DOMSTATE="shut off" STUB_HAS_SHARED=true \
+   VIRSH="${stub_dir}/virsh" VIRT_XML="${stub_dir}/virt-xml" LOCAL_APT_REPOSITORY_BASE="${attach_repo}" \
+   "${subject}" --target kvm attach testdom >/dev/null 2>&1 || true
+if grep --quiet --fixed-strings -- "--remove-device --filesystem target=shared" "${log}" \
+   && grep --quiet --fixed-strings -- "--add-device --filesystem source=${attach_repo},target=shared" "${log}" \
+   && awk '/--remove-device/{r=NR} /--add-device/{a=NR} END{exit !(r>0 && a>0 && r<a)}' "${log}"; then
+   pass "kvm attach idempotent: removes an existing 'shared' device before re-adding (tag-keyed)"
+else fail "kvm attach idempotency wrong (log: $(tr '\n' '|' < "${log}"))"; fi
+
+## 15. kvm --transient on a RUNNING domain applies live via virt-xml --update.
+true > "${log}"
+STUB_LOG="${log}" STUB_DOMSTATE="running" STUB_HAS_SHARED=false \
+   VIRSH="${stub_dir}/virsh" VIRT_XML="${stub_dir}/virt-xml" LOCAL_APT_REPOSITORY_BASE="${attach_repo}" \
+   "${subject}" --target kvm attach testdom --transient >/dev/null 2>&1 || true
+if grep --quiet --fixed-strings -- "--add-device --filesystem" "${log}" && grep --quiet --fixed-strings -- "--update" "${log}"; then
+   pass "kvm attach --transient on a running domain uses virt-xml --update (live)"
+else fail "kvm transient --update missing (log: $(tr '\n' '|' < "${log}"))"; fi
+
+## 16. kvm PERMANENT attach on a RUNNING domain is refused (needs poweroff), nothing attached.
+true > "${log}"
+got="$(STUB_LOG="${log}" STUB_DOMSTATE="running" STUB_HAS_SHARED=false \
+   VIRSH="${stub_dir}/virsh" VIRT_XML="${stub_dir}/virt-xml" LOCAL_APT_REPOSITORY_BASE="${attach_repo}" \
+   "${subject}" --target kvm attach testdom 2>&1 || true)"
+if ! grep --quiet --fixed-strings -- "--add-device" "${log}" && grep --quiet --ignore-case "powered off" <<< "${got}"; then
+   pass "kvm permanent attach on a RUNNING domain refused (no device added)"
+else fail "running-domain permanent attach not refused (got '${got}', log: $(tr '\n' '|' < "${log}"))"; fi
+
+## 17. CANARY: the vbox attach arm is unchanged -- sharedfolder add --readonly on a poweroff vm.
+true > "${log}"
+STUB_LOG="${log}" STUB_VMSTATE="poweroff" VBOXMANAGE="${stub_dir}/vboxmanage" LOCAL_APT_REPOSITORY_BASE="${attach_repo}" \
+   "${subject}" --target virtualbox attach testvm >/dev/null 2>&1 || true
+if grep --quiet --fixed-strings -- "sharedfolder add testvm --name shared" "${log}" \
+   && grep --quiet --fixed-strings -- "--hostpath ${attach_repo} --readonly" "${log}"; then
+   pass "vbox attach arm unchanged (sharedfolder add --readonly)"
+else fail "vbox attach regressed (log: $(tr '\n' '|' < "${log}"))"; fi
+
 printf '%s\n' "" "${pass_count} pass, ${fail_count} fail, 0 skip"
 [ "${fail_count}" -eq 0 ]

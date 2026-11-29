@@ -43,6 +43,14 @@ export LC_ALL=C
 
 me="${0##*/}"
 VBOXMANAGE="${VBOXMANAGE:-VBoxManage}"
+## KVM backend seams (parallel to VBOXMANAGE): libvirt is user-session (qemu:///session) --
+## the VMs/images/share are owned by the desktop user, exactly as libvirt-dist ships them.
+VIRSH="${VIRSH:-virsh}"
+VIRT_XML="${VIRT_XML:-virt-xml}"
+LIBVIRT_URI="${LIBVIRT_URI:-qemu:///session}"
+## Backend selector (the fleet-wide --target switch). Default virtualbox: the established
+## backend; the KVM arm is additive, selected with --target kvm.
+target="${DM_SHARED_APT_REPO_TARGET:-virtualbox}"
 
 ## The guest-side enabler repo-add-local is a dist-ai sibling (same usr/bin), not shipped
 ## in the image; 'prepare' delivers it into the share root so the guest can run it. Resolve
@@ -143,9 +151,9 @@ cache_mount="${repo_parent}/aptcache"
 
 usage() {
    printf '%s\n' "usage: ${me} prepare <kicksecure|whonix>
-       ${me} attach <vm> [--transient]
+       ${me} [--target virtualbox|kvm] attach <vm> [--transient]
        ${me} expose
-       ${me} status [vm]
+       ${me} [--target virtualbox|kvm] status [vm]
        ${me} repo-path <kicksecure|whonix>
        ${me} cache-path
        ${me} guest-cache-path
@@ -232,16 +240,40 @@ do_prepare() {
       "${me}: prepared ${rd} (codename ${codename}); guest: run 'sudo bash /mnt/shared/repo-add-local ${d}'"
 }
 
-## Print the VM's VMState (empty if unknown). Must never return non-zero: a
-## failing showvminfo under errexit+pipefail would otherwise abort the caller's
+virsh_session() { "${VIRSH}" --connect "${LIBVIRT_URI}" "$@"; }
+
+## Print the VM/domain's power state in the VBox VMState vocabulary the callers compare
+## against ('running' / 'poweroff' / other / empty-if-unknown). Must never return non-zero: a
+## failing query under errexit+pipefail would otherwise abort the caller's
 ## `state="$(vm_state ...)"` assignment before its `[ -n ... ] || die` can report.
 vm_state() {
-   "${VBOXMANAGE}" showvminfo "$1" --machinereadable 2>/dev/null \
-      | sed --quiet 's/^VMState="\([^"]*\)"/\1/p' || true
+   local s
+   case "${target}" in
+      virtualbox)
+         "${VBOXMANAGE}" showvminfo "$1" --machinereadable 2>/dev/null \
+            | sed --quiet 's/^VMState="\([^"]*\)"/\1/p' || true
+         ;;
+      kvm)
+         ## virsh domstate prints 'running', 'shut off', 'paused', ...; normalize 'shut off'
+         ## to the VBox 'poweroff' token so the shared state checks below are backend-agnostic.
+         s="$(virsh_session domstate "$1" 2>/dev/null || true)"
+         case "${s}" in
+            "shut off")
+               printf '%s' "poweroff"
+               ;;
+            *)
+               printf '%s' "${s}"
+               ;;
+         esac
+         ;;
+   esac
 }
 
+## Attach the `shared` folder -> ${repo_parent} on the VM/domain. State rules parallel both
+## backends: --transient needs a RUNNING vm, permanent needs a POWERED-OFF one. Dispatches the
+## backend mechanics, then prints the backend's guest-mount note.
 do_attach() {
-   local vm="$1" transient="$2" state add_args=() rm_args=()
+   local vm="$1" transient="$2" state
    [ -n "${vm}" ] || { usage; exit 1; }
    [ -d "${repo_parent}" ] || die 1 "share host path not found: ${repo_parent}"
 
@@ -250,23 +282,64 @@ do_attach() {
 
    if [ "${transient}" = "true" ]; then
       [ "${state}" = "running" ] || die 1 "--transient needs a RUNNING vm (state=${state})"
-      add_args=(--transient); rm_args=(--transient)
    else
       [ "${state}" = "poweroff" ] || die 1 "vm must be powered off to attach permanently (state=${state}); power it off, or use --transient"
    fi
 
-   ## Idempotent: drop any prior `shared` mapping (e.g. an old host path) first.
-   "${VBOXMANAGE}" sharedfolder remove "${vm}" --name "${share_name}" "${rm_args[@]}" >/dev/null 2>&1 || true
-   "${VBOXMANAGE}" sharedfolder add "${vm}" --name "${share_name}" \
-      --hostpath "${repo_parent}" --readonly "${add_args[@]}"
+   case "${target}" in
+      virtualbox)
+         do_attach_vbox "${vm}" "${transient}"
+         ;;
+      kvm)
+         do_attach_kvm "${vm}" "${transient}"
+         ;;
+   esac
 
    printf '%s\n' \
       "${me}: attached ${share_name} -> ${repo_parent} on ${vm}$([ "${transient}" = "true" ] && printf '%s' " (transient)")"
    if [ "${transient}" = "true" ]; then
-      printf '%s\n' "${me}: running vm -- in the guest: systemctl restart mnt-shared-vbox.service"
+      printf '%s\n' "${me}: running vm -- in the guest: systemctl restart ${mnt_service}"
    else
-      printf '%s\n' "${me}: mounts at ${guest_mount} on the next boot (mnt-shared-vbox.service)"
+      printf '%s\n' "${me}: mounts at ${guest_mount} on the next boot (${mnt_service})"
    fi
+}
+
+do_attach_vbox() {
+   local vm="$1" transient="$2" add_args=() rm_args=()
+   if [ "${transient}" = "true" ]; then
+      add_args=(--transient); rm_args=(--transient)
+   fi
+   ## Idempotent: drop any prior `shared` mapping (e.g. an old host path) first.
+   "${VBOXMANAGE}" sharedfolder remove "${vm}" --name "${share_name}" "${rm_args[@]}" >/dev/null 2>&1 || true
+   "${VBOXMANAGE}" sharedfolder add "${vm}" --name "${share_name}" \
+      --hostpath "${repo_parent}" --readonly "${add_args[@]}"
+}
+
+do_attach_kvm() {
+   local vm="$1" transient="$2" update_args=()
+   ## The guest mounts the 'shared' TAG at ${guest_mount} via mnt-shared-kvm.service ->
+   ## mount-shared kvm. The share is READ-WRITE mapped, NOT read-only like the vbox arm:
+   ## mount-shared's 9p arm chown/chmods the mounted root to re-apply the kvmsf group, and a
+   ## <readonly/> device would make that EROFS -> the shipped guest service fails. accessmode=
+   ## mapped keeps any guest write in host user.virtfs.* xattrs (repo CONTENT is not mutated),
+   ## and the guest already trusts this repo totally ([trusted=yes], root install) -- the same
+   ## trust model the vbox --readonly only hardens defensively.
+   ##
+   ## Idempotency MUST key on the 'shared' target TAG, not the source path: virt-xml
+   ## --add-device appends unconditionally, and a second target='shared' filesystem makes the
+   ## domain fail to start ('target shared duplicated'). So drop any existing one first.
+   if virsh_session dumpxml --inactive "${vm}" 2>/dev/null \
+      | grep --fixed-strings "target dir='shared'" >/dev/null 2>&1; then
+      "${VIRT_XML}" --connect "${LIBVIRT_URI}" "${vm}" --remove-device \
+         --filesystem target=shared >/dev/null 2>&1 || true
+   fi
+   ## --update applies to the RUNNING domain (the --transient parallel); without it the
+   ## persistent config is edited and the share mounts on the next boot. Live 9p hotplug is
+   ## fragile in qemu, so a --transient kvm attach is best-effort -- a reboot reliably applies it.
+   [ "${transient}" = "true" ] && update_args=(--update)
+   "${VIRT_XML}" --connect "${LIBVIRT_URI}" "${vm}" --add-device --filesystem \
+      "source=${repo_parent},target=shared,type=mount,accessmode=mapped,fmode=0640,dmode=0750" \
+      "${update_args[@]}"
 }
 
 do_status() {
@@ -282,11 +355,49 @@ do_status() {
       fi
    done
    if [ -n "${vm}" ]; then
-      printf -- '%s\n' "--- ${vm} ---"
-      "${VBOXMANAGE}" showvminfo "${vm}" --machinereadable 2>/dev/null \
-         | grep --ignore-case --extended-regexp 'SharedFolder' || printf '%s\n' "no shared folders mapped"
+      printf -- '%s\n' "--- ${vm} (${target}) ---"
+      case "${target}" in
+         virtualbox)
+            "${VBOXMANAGE}" showvminfo "${vm}" --machinereadable 2>/dev/null \
+               | grep --ignore-case --extended-regexp 'SharedFolder' || printf '%s\n' "no shared folders mapped"
+            ;;
+         kvm)
+            ## Show the domain's filesystem share devices (source + 'shared' tag).
+            virsh_session dumpxml --inactive "${vm}" 2>/dev/null \
+               | grep --ignore-case --extended-regexp "filesystem|source dir|target dir='shared'" \
+               || printf '%s\n' "no shared folders mapped"
+            ;;
+      esac
    fi
 }
+
+## Consume a leading --target virtualbox|kvm (the fleet-wide backend switch), then validate
+## and resolve the backend's guest-side mount unit.
+while [ "$#" -ge 1 ]; do
+   case "${1}" in
+      --target)
+         [ "$#" -ge 2 ] || { usage; exit 1; }
+         target="$2"; shift 2
+         ;;
+      --target=*)
+         target="${1#--target=}"; shift
+         ;;
+      *)
+         break
+         ;;
+   esac
+done
+case "${target}" in
+   virtualbox)
+      mnt_service="mnt-shared-vbox.service"
+      ;;
+   kvm)
+      mnt_service="mnt-shared-kvm.service"
+      ;;
+   *)
+      die 1 "--target must be 'virtualbox' or 'kvm', got: '${target}'"
+      ;;
+esac
 
 [ "$#" -ge 1 ] || { usage; exit 1; }
 cmd="$1"; shift
