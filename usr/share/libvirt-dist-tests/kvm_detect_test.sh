@@ -100,6 +100,7 @@ cat > "${stubs}/virsh" <<'VIRSH_STUB'
 #!/bin/bash
 for arg in "$@"; do
    case "${arg}" in
+      __stub_selftest__) printf '%s\n' "STUB-OK"; exit 0 ;;
       capabilities) cat -- "${KVM_DETECT_CAPS}"; exit 0 ;;
       dominfo) exit 1 ;;
       define) cat -- "${@: -1}" >> "${KVM_DETECT_DEFINED}"; exit 0 ;;
@@ -115,6 +116,15 @@ exit 0
 VIRTXML_STUB
 
 chmod 0755 -- "${stubs}/virsh" "${stubs}/virt-xml"
+
+## A noexec TMPDIR (common hardening on Kicksecure/Whonix hosts) leaves the stubs
+## mode 0755 but un-executable, so PATH search silently falls through to the REAL
+## virsh/virt-xml -- a false pass that also mutates the caller's live qemu:///session.
+## Confirm the stub actually runs before driving user-setup; fail loud otherwise.
+if [ "$(PATH="${stubs}:${PATH}" virsh __stub_selftest__ 2>/dev/null)" != "STUB-OK" ]; then
+   printf '%s\n' "FATAL: virsh stub did not execute (TMPDIR on a noexec mount?); refusing to run against a possibly-real virsh." >&2
+   exit 1
+fi
 
 status=0
 env -u XDG_STATE_HOME \
