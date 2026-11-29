@@ -1324,6 +1324,24 @@ rt_publish_result() {
    shot="$6"
    shift 6
 
+   ## RESULTS-PLANE SAFETY (ai-review): the plane keys result cells AND the site generator's
+   ## privacy-mask configs by a lane string with NO hypervisor axis. A kvm publish here would
+   ## (1) write into -- and repoint `latest` of -- the VirtualBox cell, clobbering its verdict, and
+   ## (2) on the whonix leak lane, miss mask_rects_for_lane's firmware-suffix strip and publish
+   ## unredacted OCR. kvm cannot be represented until the plane gains a target field (the kvm-E2E
+   ## increment), and no kvm lane yields a real verdict yet (all WIP-gated), so the orchestrator must
+   ## NOT publish under kvm. This is the SINGLE publish chokepoint: it covers every lane -- the
+   ## kicksecure lane also fails fast at its entry, and the whonix lanes reach here only if a
+   ## pre-existing kvm pair's markers happen to match rt_whonix_pair_require. Carry rc out via
+   ## rt_effective_rc (lanes RETURN it) and consume the one-shot evidence globals as the normal path.
+   if [ "${target}" = kvm ]; then
+      rt_effective_rc="${rc}"
+      rt_check_log=""; rt_stdout_log=""; rt_artifact_sha256=""; rt_local_repo_json=""
+      rt_fw_declared=""; rt_fw_detected=""; rt_fw_evidence=""; rt_fw_match=""; rt_lane_key=""
+      printf '%s\n' "${me}: ${guest_name} ${interface} ${version} -- rc=${rc} (kvm: results-plane publish skipped, WIP -- no hypervisor axis yet)"
+      return 0
+   fi
+
    ## Structural BLANK-SCREENSHOT gate (whonix milestone lanes). The whonix story dir can hold a
    ## MUST-RENDER milestone frame (gateway-booted, workstation desktop, tor-confirmed, final) that
    ## came back fully black -- a broken framebuffer grab or a desktop/console that never painted. A

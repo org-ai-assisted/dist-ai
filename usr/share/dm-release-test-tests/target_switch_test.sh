@@ -19,8 +19,10 @@
 ##       IPC hygiene              -> no-op (a foreign vbox IPC dir is LEFT untouched).
 ##   - the heavy paths blocked on a delegate are honestly WIP-gated SETUP_RC: the kvm IMPORT
 ##     define (qcow2 build GAP + pool 3d), provisioning a kvm pair (BOTH origins -- the official
-##     dist-installer-cli path too, before any destructive step), and the kicksecure lane (the only
-##     lane that reaches rt_publish_result under kvm -- gated so a kvm run writes no results cell).
+##     dist-installer-cli path too, before any destructive step), and the kicksecure lane.
+##   - RESULTS-PLANE SAFETY (ai-review): rt_publish_result -- the SINGLE publish chokepoint -- refuses
+##     to write the plane under kvm (no hypervisor axis yet), so NO lane (incl. the whonix lanes that
+##     pass rt_whonix_pair_require with a matching marker) can clobber the VBox cell or leak OCR.
 ##   - fail-closed guards (ai-review): rt_vm_firmware emits NOTHING (not BIOS) on a failed/empty
 ##     dumpxml and errs toward EFI (a pflash loader is EFI); resolve_backend rejects a bogus
 ##     effective target (env-default typo); a marker-miss reprovision hint carries --target kvm.
@@ -274,6 +276,31 @@ k_out="$( rt_lane_kicksecure acct 1.0 2>&1 )" || k_rc=$?
 assert "kvm kicksecure lane is WIP-gated before staging/publish (SETUP_RC)" test "${k_rc}" -eq 2
 assert "kvm kicksecure gate says 'under construction'" \
    grep --quiet --fixed-strings -- 'under construction' <<< "${k_out}"
+
+## -- PUBLISH CHOKEPOINT (kvm): rt_publish_result must NOT write the results plane under kvm, even
+##    for a whonix lane that passed rt_whonix_pair_require. Override the real publisher with a
+##    recorder; a kvm publish leaves it unused, carries rc out via rt_effective_rc, and clears the
+##    one-shot evidence globals. This is the central guard covering EVERY lane (ai-review).
+publish_log="${stub_dir}/publish.log"
+true >| "${publish_log}"
+# shellcheck disable=SC2317  ## invoked indirectly by rt_publish_result
+image_test_results_publish() { printf '%s\n' "PUBLISHED: $*" >> "${publish_log}"; printf '%s\n' '/x'; }
+target='kvm'
+interface='lxqt'
+rt_lane_key='leak'
+rt_effective_rc=0
+rt_publish_result whonix 17.4.1 acct whonix-pair 2 '' >/dev/null 2>&1
+assert "kvm rt_publish_result does NOT write the results plane" test ! -s "${publish_log}"
+assert "kvm rt_publish_result carries rc out via rt_effective_rc" test "${rt_effective_rc}" -eq 2
+assert "kvm rt_publish_result consumes the one-shot lane key" test -z "${rt_lane_key}"
+## target-conditional canary: under virtualbox the SAME call DOES reach the publisher (the guard is
+## kvm-only, not a blanket skip that would silently drop every vbox result too).
+true >| "${publish_log}"
+target='virtualbox'
+rt_lane_key='leak'
+rt_publish_result whonix 17.4.1 acct whonix-pair 0 '' >/dev/null 2>&1
+assert "virtualbox rt_publish_result DOES write the results plane" test -s "${publish_log}"
+unset -f image_test_results_publish
 
 ## -- REPROVISION HINT (kvm): a marker-miss recovery hint carries --target kvm, so a pasted hint
 ##    hits the kvm provision gate, never the destructive VBox importer.
