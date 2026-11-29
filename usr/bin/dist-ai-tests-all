@@ -1156,7 +1156,14 @@ wire() {
          ## pin it to THIS orchestrator's in-tree copy (mydir is dist-ai/usr/bin) so a
          ## stale INSTALLED copy can never judge the in-tree goldens -- pkg_dir dist-ai
          ## resolves empty outside --component dist-ai, so derive the root from mydir.
-         wire_env=( "IMAGE_TEXT_ASSERT_BIN=$( dirname -- "$( dirname -- "${mydir}" )" )/usr/bin/image-text-assert" )
+         ## image-dup-check is dist-ai's own bin too; the subject calls it by bare name
+         ## (${IMAGE_DUP_CHECK:-image-dup-check}) so unwired it needs the installed copy
+         ## on PATH -- absent on a checkout-only test host -> command not found -> the
+         ## milestone-dedup cases fail. Pin it to THIS tree for the same reason.
+         wire_env=(
+            "IMAGE_TEXT_ASSERT_BIN=$( dirname -- "$( dirname -- "${mydir}" )" )/usr/bin/image-text-assert"
+            "IMAGE_DUP_CHECK=$( dirname -- "$( dirname -- "${mydir}" )" )/usr/bin/image-dup-check"
+         )
          ;;
       dm-image-build)
          ## Self-contained unit suite for dist-ai's own image-build tool: drives
@@ -1211,6 +1218,12 @@ wire() {
          ## usr/bin) so a wired / --component run uses this checkout, not a stale
          ## installed copy.
          wire_env=( "DM_QUBES_TEMPLATE_BUILD=${mydir}/dm-qubes-template-build" )
+         ## build_local_repo_conf sources local-apt-repo-sources.bsh via
+         ## ${HELPER_SCRIPTS_PATH:-}/usr/libexec/helper-scripts/; unwired it falls to
+         ## the absent /usr/libexec and dies 127, failing the --local-repo cases.
+         if [ -n "${hs}" ]; then
+            wire_env+=( "HELPER_SCRIPTS_PATH=${hs}" )
+         fi
          ;;
       sudoers-command-audit)
          ## dist-ai's own generic tool, driven from THIS checkout. mydir-derived
