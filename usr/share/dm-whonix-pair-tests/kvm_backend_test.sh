@@ -48,6 +48,7 @@ mkdir -p -- "${stub}"
 virsh_log="${work}/virsh.log"
 defines="${work}/defines.xml"
 qemu_log="${work}/qemu-img.log"
+vbox_log="${work}/vbox.log"
 share_log="${work}/share.log"
 true > "${virsh_log}"; true > "${defines}"; true > "${qemu_log}"; true > "${share_log}"
 
@@ -131,6 +132,15 @@ exit 0
 STUB
 chmod +x "${stub}/kvm-exec-local"
 
+## VBoxManage recorder: the kvm arms must NEVER shell VBoxManage. Record any call so a stray one is
+## CAUGHT -- grepping only the virsh/qemu/define logs would pass VACUOUSLY, since a VBoxManage call
+## lands in none of them. The kvm path must leave this log empty.
+cat > "${stub}/VBoxManage" <<STUB
+#!/bin/bash
+printf '%s\n' "\$*" >> "${vbox_log}"
+STUB
+chmod +x "${stub}/VBoxManage"
+
 export PATH="${stub}:${PATH}"
 
 ## Source the real script define-only (EOF guard). Set the backend + seams BEFORE calling the arms.
@@ -141,6 +151,12 @@ target='kvm'
 VIRSH='virsh'
 QEMU_IMG='qemu-img'
 DM_SHARED_APT_REPO='dm-shared-apt-repo'
+## Bind VBOXMANAGE to the recorder stub so a stray kvm-arm VBoxManage call is recorded, not silently
+## shelled to a real (or absent) binary that no log would catch.
+VBOXMANAGE="${stub}/VBoxManage"
+## The virsh stub reads STUB_DOMSTATE from its environment (a child process), so export it. Default
+## 'shut off' (== the stub's own fallback) so every case sees a stopped domain unless it overrides.
+export STUB_DOMSTATE='shut off'
 ## Deterministic, writable overlay dir (qemu-img is stubbed, so nothing is actually created).
 KVM_OVERLAY_DIR="${work}/images"
 mkdir -p -- "${KVM_OVERLAY_DIR}"
@@ -192,6 +208,28 @@ assert "restore_fresh strips the stale backingStore so libvirt re-probes the ove
 ## never clobber a repoint. Canary-RED on a bare dumpxml.
 assert "kvm dom edits read the INACTIVE (persistent) config (dumpxml --inactive)" \
    contains "${virsh_log}" "dumpxml --inactive"
+
+## 2b. kvm_restore_disks: confirms the domain STOPPED before touching its disk, and reconnects the GW
+## external NIC. Capture both bases first (restore_fresh), then drive restore under domstate variants.
+restore_fresh "${ws}" >/dev/null 2>&1 || true
+restore_fresh "${gw}" >/dev/null 2>&1 || true
+## fix-2: the GW restore reconnects the external NIC (<link state='up'>), so the user's normal Gateway
+## is not left without external networking. Canary-RED on a restore that omits --link up.
+true > "${defines}"
+STUB_DOMSTATE='shut off'
+kvm_restore_disks
+assert "kvm_restore_disks repoints the GW disk to its pristine base" \
+   contains "${defines}" "<source file=\"/pool/Whonix-Gateway.qcow2\""
+assert "kvm_restore_disks restores the GW external NIC to link up" \
+   contains "${defines}" '<link state="up"'
+## fix-1: a domain still RUNNING (a failed destroy) is NOT touched -- no repoint define, no overlay
+## delete out from under its live QEMU. Canary-RED on a restore with no stopped-state guard.
+true > "${defines}"
+STUB_DOMSTATE='running'
+kvm_restore_disks
+assert "kvm_restore_disks skips a still-running domain (no define emitted)" \
+   test ! -s "${defines}"
+STUB_DOMSTATE='shut off'
 
 ## 3. boot_gateway kvm: boot 1 = link down + NO filter-dump; boot 2 = link up + the filter-dump
 ## oracle; two virsh starts; the pin rides the exec seam (no die).
@@ -269,6 +307,16 @@ kvm_dom_edit "${ws}" --detach-filesystem shared --detach-filesystem-source '/not
 assert "detach-filesystem KEEPS a 'shared' fsdev whose source is not ours" \
    contains "${defines}" 'target dir="shared"'
 
+## 6d. on_exit KEEPS share_dir when the 'shared' detach FAILED: the WS fsdev still references it, so
+## deleting the host dir would dangle it. Force the detach (and restore) edits to fail (helper ->
+## false) and assert the dir survives. Canary-RED on an unconditional share_dir rm.
+mkdir -p -- "${share_dir}"
+kdle_save="${KVM_DOM_LEAK_EDIT}"
+KVM_DOM_LEAK_EDIT='/bin/false'
+( on_exit ) >/dev/null 2>&1 || true
+KVM_DOM_LEAK_EDIT="${kdle_save}"
+assert "on_exit KEEPS share_dir when the share-detach redefine failed" test -d "${share_dir}"
+
 ## 7. kvm-dom-leak-edit.py edge cases (the REAL helper, crafted input): the filter-dump edits work
 ## at ARG level inside ONE shared qemu:commandline (libvirt permits a single one), QEMU-escape the
 ## pcap, and never clobber an unrelated commandline. Each is canary-RED on the pre-fix helper.
@@ -332,10 +380,9 @@ assert "kvm_restore_disks keeps the overlay when no base was recorded" test -e "
 assert "kvm_restore_disks does not repoint a disk whose base it cannot resolve" \
    absent "${defines}" '<source file='
 
-## 10. Belt-and-braces: NOTHING in the kvm path shelled VBoxManage (every stub run is virsh/qemu).
-no_vboxmanage() { ! grep --recursive --quiet --ignore-case -- VBoxManage "$@"; }
-assert "no VBoxManage in any defined/virsh/qemu record" \
-   no_vboxmanage "${virsh_log}" "${defines}" "${qemu_log}"
+## 10. NOTHING in the kvm path shelled VBoxManage: the recorder stub above captured every call, so an
+## empty vbox_log is PROOF of absence (not the vacuous grep of logs a VBoxManage call never reaches).
+assert "no VBoxManage call recorded by the recorder stub in the kvm path" test ! -s "${vbox_log}"
 
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ] || exit 1

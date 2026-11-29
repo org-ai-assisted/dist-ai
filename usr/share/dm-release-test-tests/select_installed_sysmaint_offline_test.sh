@@ -137,6 +137,21 @@ printf '%s' '/pool/stale.qcow2' > "${req}/allowed_backing"
 PATH="${tmp}:${PATH}" select_installed_sysmaint_offline '/home/eph/VirtualBox VMs/ws/ws.vmdk' '' vmdk
 check "stale allowed_backing cleared before a request without one" "$([ "$(field allowed_backing)" = '<absent>' ] && printf '%s' true || printf '%s' false)"
 
+## 4b. A req_dir left at a TIGHTER mode (0500) must not defeat the stale-request cleanup: mkdir
+## --parents does not re-chmod an existing dir, so without the forced chmod the 0600 request files
+## cannot be unlinked and a stale allowed_backing would leak (its PRESENCE admits a backed overlay).
+## Plant one under a 0500 req_dir, then run WITHOUT a backing arg; it must be cleared. Canary-RED on
+## code that does not force the dir writable (old code: the stale backing survives, or the write
+## aborts under the unwritable dir), GREEN once the dir is chmod'd 0700 up front.
+printf '%s' '/pool/stale-locked.qcow2' > "${req}/allowed_backing"
+chmod 0500 -- "${req}"
+rc=0
+## Subshell so the old code's postcondition die (exit) is caught as a non-zero rc, not a test abort.
+( PATH="${tmp}:${PATH}" select_installed_sysmaint_offline '/home/eph/VirtualBox VMs/ws/ws.vmdk' '' vmdk ) >/dev/null 2>&1 || rc=$?
+chmod 0700 -- "${req}"
+check "0500 req_dir forced writable: request succeeds and the stale allowed_backing is cleared" \
+   "$([ "${rc}" = '0' ] && [ "$(field allowed_backing)" = '<absent>' ] && printf '%s' true || printf '%s' false)"
+
 if [ "${failures}" -ne 0 ]; then
    printf '%s\n' "${failures} grub-boot-select.bsh assertion(s) failed" >&2
    exit 1
