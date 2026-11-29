@@ -38,11 +38,13 @@ class TestZeroEnvNounsetSurvival(unittest.TestCase):
         self.assertNotIn(
             'unbound variable', out,
             f'nounset abort under empty env (rc={proc.returncode}):\n{out}')
-        ## No hard crash either: a clean non-zero error exit is fine (missing tools
-        ## under empty PATH), but a signal kill (128+N) is a crash, not an exit.
-        self.assertLess(
-            proc.returncode, 128,
-            f'killed by signal, not a clean exit (rc={proc.returncode}):\n{out}')
+        ## No hard crash either. A clean error exit (0..127 -- missing tools under empty
+        ## PATH) is fine; a crash is not. Reject >=128 (bwrap translates a signal-killed
+        ## grandchild into 128+N) AND a NEGATIVE code (Python's subprocess reports -N when
+        ## the direct child -- bwrap itself -- is signal-killed); both are crashes.
+        self.assertTrue(
+            0 <= proc.returncode < 128,
+            f'not a clean exit (rc={proc.returncode}); signal kill or crash:\n{out}')
 
 
 if __name__ == '__main__':

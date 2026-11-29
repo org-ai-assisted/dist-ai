@@ -260,13 +260,27 @@ class TestNounsetGlobalRegistry(OrchestratorTestBase):
         'CURL_TPO_PIN_CERT', 'NO_EXIT_ON_IP_FORWARDING_DETECTION', 'NOT_USING_TOR',
     )
 
-    def test_registry_baselines_each_global(self) -> None:
+    @staticmethod
+    def _systemcheck_main_body() -> str:
+        ## Anchor to the EXECUTABLE systemcheck_main body (column-0 `systemcheck_main() {`
+        ## to the next column-0 `}`) and drop full-line comments, so a baseline that is
+        ## commented-out, or moved OUT of systemcheck_main, no longer satisfies the match
+        ## (a whole-file text search passes on a dead/commented line -- a false green).
         with open(systemcheck_orchestrator(), encoding='utf-8') as handle:
-            body = handle.read()
+            lines = handle.readlines()
+        start = next(i for i, line in enumerate(lines)
+                     if re.match(r'^systemcheck_main\s*\(\)\s*\{', line))
+        end = next(i for i, line in enumerate(lines[start + 1:], start + 1)
+                   if re.match(r'^\}\s*$', line))
+        return ''.join(line for line in lines[start + 1:end]
+                       if not re.match(r'^\s*#', line))
+
+    def test_registry_baselines_each_global(self) -> None:
+        body = self._systemcheck_main_body()
         for var in self._BASELINED:
             self.assertRegex(
                 body, r'\[ -v %s \][^\n]*\|\|' % re.escape(var),
-                f'{var} lost its nounset baseline in systemcheck_main')
+                f'{var} lost its executable nounset baseline in systemcheck_main')
 
 
 class TestTorBootstrapWhonixWsNounset(OrchestratorTestBase):
