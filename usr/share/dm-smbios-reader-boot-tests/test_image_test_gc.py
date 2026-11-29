@@ -178,8 +178,13 @@ def _kvm_images_dir(env):
 
 def _removal_argvs(env):
     ## Parse the NUL-framed removal marker back into one argv list per invocation (args
-    ## joined by NUL, invocations by newline -- see the fixture). Boundary-exact, so a
-    ## spaced path stays ONE operand and a multi-operand wipe cannot masquerade as it.
+    ## joined by NUL, invocations by newline -- see the fixture). Exact for every path the
+    ## wipe can produce: a spaced operand stays ONE operand and an extra operand changes the
+    ## list, so a multi-operand wipe cannot masquerade as the safe form. SCOPE: the newline
+    ## invocation framing is unambiguous because images_dir is a getent passwd field-6 home,
+    ## which cannot hold a newline/CR/NUL (passwd is newline-delimited, colon-separated) and
+    ## the script emits a fixed single operand -- so a control-byte path is unreachable, and
+    ## a non-UTF8 path fails closed (read_text raises, never false-accepts).
     raw = env['marker'].read_text()
     return [[a for a in inv.split('\0') if a != '']
             for inv in raw.split('\n') if inv]
