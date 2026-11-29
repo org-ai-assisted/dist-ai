@@ -56,6 +56,17 @@ if [ ! -x "${helper}" ]; then
   exit 1
 fi
 
+## The helper is source-able and sources helper-scripts' check_runtime.bsh
+## (was_executed). Required dep -> FATAL if absent, never a skip.
+[ -v HELPER_SCRIPTS_PATH ] || HELPER_SCRIPTS_PATH=""
+export HELPER_SCRIPTS_PATH
+check_runtime="${HELPER_SCRIPTS_PATH}/usr/libexec/helper-scripts/check_runtime.bsh"
+if [ ! -r "${check_runtime}" ]; then
+  printf '%s\n' "$0: FATAL: helper-scripts check_runtime.bsh not found at '${check_runtime}'" >&2
+  printf '%s\n' "$0: set HELPER_SCRIPTS_PATH to a helper-scripts checkout (CI: dist-ai-tests.helper-scripts: true)" >&2
+  exit 1
+fi
+
 ## Probe that a rootless user+mount namespace can actually be created AND can
 ## mount a nosymfollow tmpfs (both the namespace and the kernel/util-linux
 ## feature are required).
