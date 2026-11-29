@@ -5,21 +5,22 @@
 
 ## AI-Assisted
 
-## Regression test for help-steps/variables: the dist_build_sign_and_tag /
-## dist_build_ignore_unsigned default coupling.
+## Regression test for the dist_build_sign_and_tag / dist_build_ignore_unsigned
+## defaults (variables.d/10_misc.bsh), verify-by-default.
 ##
 ## THE CONTRACT:
 ##   - dist_build_sign_and_tag defaults 'false' (signing rewrites submodule
-##     HEADs + re-commits gitlinks; local/dev/AI builds do not want that).
-##   - dist_build_ignore_unsigned defaults to the INVERSE of sign_and_tag, so a
-##     non-signing build skips signature verification in lockstep instead of
-##     failing git_sanity_test on its own unsigned tree.
-##   - An explicit value still wins over both defaults.
+##     HEADs + re-commits gitlinks; a normal build does not want that).
+##   - dist_build_ignore_unsigned defaults 'false': signature verification is ON
+##     by default. A local/dev build on its own unsigned tree opts out via
+##     --allow-unsigned (forbidden for AI sessions, which must --sign-and-tag;
+##     mutually exclusive with redistributable, which always verifies).
+##   - An explicit value still wins over the default.
 ##
 ## Sources the REAL help-steps/variables the same way help-steps/git_sanity_test
 ## bootstraps it standalone (dist_build_source_run=true; source pre; source
-## variables), so it tests the shipped code, not a copy. FAILS on the pre-change
-## code (old default 'true' + unconditional ignore_unsigned='false').
+## variables), so it tests the shipped code, not a copy. FAILS if either default
+## drifts (ignore_unsigned to skip 'true', or sign_and_tag to auto-sign 'true').
 ##
 ## Needs a full derivative-maker checkout (helper-scripts submodule present);
 ## self-skips 77 when absent. No root, no network, no build.
@@ -117,15 +118,16 @@ assert_case() {
    fi
 }
 
-## default (no presets): off, and verification skipped in lockstep.
-## This is the case the pre-change code got wrong (it yielded true/false).
-assert_case "default (local/dev)"          "false" "true"
+## default (no presets): do not sign, and verify (ignore_unsigned=false).
+assert_case "default (local/dev)"          "false" "false"
 ## explicit opt-in: sign, and verify.
 assert_case "opt-in --sign-and-tag true"   "true"  "false" dist_build_sign_and_tag=true
 ## redistributable dispatch opts in: sign, and verify.
 assert_case "redistributable + opt-in"     "true"  "false" dist_build_redistributable=true dist_build_sign_and_tag=true
-## an explicit ignore value wins over the inverse default.
-assert_case "explicit ignore=false wins"   "false" "false" dist_build_ignore_unsigned=false
+## an explicit skip opt-out is honored over the verify default.
+assert_case "explicit ignore=true honored"  "false" "true"  dist_build_ignore_unsigned=true
+## an explicit verify value is honored too.
+assert_case "explicit ignore=false honored" "false" "false" dist_build_ignore_unsigned=false
 
 if [ "${test_failures}" -ne 0 ]; then
    printf '%s\n' "FAILED: ${test_failures} assertion(s)." >&2
