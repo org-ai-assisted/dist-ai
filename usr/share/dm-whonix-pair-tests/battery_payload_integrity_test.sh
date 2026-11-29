@@ -30,6 +30,13 @@ here="$(cd -- "$(dirname -- "$(readlink --canonicalize -- "$0")")" && pwd)"
 tool="${DM_WHONIX_PAIR:-${here}/../../bin/dm-whonix-pair}"
 [ -x "${tool}" ] || { printf '%s\n' "FAIL: dm-whonix-pair not found at ${tool}" >&2; exit 1; }
 
+## Zombie-aware liveness (proc_dead) for the bounded digest poll below -- a finished-but-unreaped
+## child must read DEAD so the normal case returns fast. Required dep: FATAL if absent, never a skip.
+proc_lib="${here}/../dist-ai-tests-common/proc-lib.bash"
+[ -r "${proc_lib}" ] || { printf '%s\n' "FATAL: proc-lib.bash not found: ${proc_lib}" >&2; exit 1; }
+# shellcheck source=../dist-ai-tests-common/proc-lib.bash
+source "${proc_lib}"
+
 work="$(mktemp --directory)"
 # shellcheck disable=SC2317  ## runs via the EXIT trap
 cleanup() { safe-rm --recursive --force -- "${work}"; }
@@ -55,14 +62,20 @@ digest_or_empty() { battery_payload_digest 2>/dev/null || true; }
 ## payload makes sha256sum BLOCK on the pre-fix tool; the regular-file guard must reject it BEFORE
 ## sha256sum, so it returns fast. 137 (KILLed) means it hung -- the regression this canary catches.
 bounded_digest_rc() {
-   local dpid wpid rc=0
+   local dpid rc=0 i=0
    ( battery_payload_digest ) >/dev/null 2>&1 &
    dpid=$!
-   { sleep 10; kill -KILL "${dpid}" 2>/dev/null || true; } &
-   wpid=$!
+   ## Poll to a ~10s ceiling instead of a background sleep-watchdog, so there is no watchdog child
+   ## to orphan. proc_dead is zombie-aware, so a finished digest reads dead and the normal case
+   ## returns fast; a digest still alive at the ceiling HUNG (FIFO/zero payload on the pre-fix tool)
+   ## and is KILLed -> rc 137, the regression this canary catches.
+   while [ "${i}" -lt 100 ]; do
+      proc_dead "${dpid}" && break
+      sleep 0.1
+      i=$(( i + 1 ))
+   done
+   proc_dead "${dpid}" || kill -KILL "${dpid}" 2>/dev/null || true
    wait "${dpid}" 2>/dev/null || rc=$?
-   kill "${wpid}" 2>/dev/null || true
-   wait "${wpid}" 2>/dev/null || true
    printf '%s\n' "${rc}"
 }
 
