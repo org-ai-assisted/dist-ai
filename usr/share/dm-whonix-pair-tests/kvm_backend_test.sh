@@ -131,16 +131,10 @@ STUB
 chmod +x "${stub}/dm-shared-apt-repo"
 
 ## Guest-exec seam stub (bound to kvm-exec-local by resolve_backend): always succeeds, so
-## wait_guestcontrol_ready + gw_pin_guards complete without a VM. Answers the battery-share readonly
-## lock's findmnt probes (9p mount, ro+exec after the bind-remount) so kvm_boot_workstation_sysmaint
-## passes through kvm_battery_share_readonly; the bind/remount itself falls through to exit 0.
+## wait_guestcontrol_ready + gw_pin_guards complete without a VM.
 cat > "${stub}/kvm-exec-local" <<'STUB'
 #!/bin/bash
-case "$*" in
-   *FSTYPE*)      printf '%s\n' 9p ;;
-   *VFS-OPTIONS*) printf '%s\n' 'ro,nosuid,nodev,relatime' ;;
-   *)             exit 0 ;;
-esac
+exit 0
 STUB
 chmod +x "${stub}/kvm-exec-local"
 

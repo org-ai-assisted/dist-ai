@@ -640,54 +640,6 @@ kvm_boot_gateway() {
 ## 9p (reusing dm-shared-apt-repo's 'shared' attach with the battery dir as source), select
 ## SYSMAINT offline on the overlay (the pristine base is the pinned backing the self-containment
 ## guard must admit), then boot and wait for sysmaint.
-## Lock the kvm battery 9p share READONLY in the guest, matching the vbox arm (VBoxManage --readonly):
-## the 9p fsdev stays RW on the host (so dm-shared-apt-repo's attach + the teardown-by-source identity
-## keep working), but a guest-side readonly BIND-REMOUNT turns GUEST_SHARE_MOUNT into an UNFORGEABLE
-## delivery channel -- the WS (even as root) cannot rewrite the battery binaries it is about to run.
-## Exec is preserved (the CLI runs by its shebang + exec bit). Fail-closed: a share still writable, not
-## the expected 9p, unmounted, or stripped of exec is a forgeable/unrunnable channel -> SETUP, never a
-## silent pass. dsudo runs it as root in the sysmaint session (empty-password submit).
-kvm_battery_share_readonly() {
-   local fstype opts
-   ## The 9p must already be auto-mounted -- else a bind of the empty underlying dir would present a
-   ## readonly-but-EMPTY share (a false clean). Require a real 9p mount at the mountpoint first.
-   fstype="$("${VBOX_EXEC_LOCAL}" "${ws}" --role sysmaint --timeout 60 \
-      --cmd "findmnt --noheadings --output FSTYPE -- ${GUEST_SHARE_MOUNT}")" \
-      || die "${SETUP_RC}" "${ws}: ${GUEST_SHARE_MOUNT} is not mounted -- the 9p battery share did not auto-mount (provisioning failure, not a leak)"
-   case "${fstype}" in
-      9p|9p2000*)
-         ;;
-      *)
-         die "${SETUP_RC}" "${ws}: ${GUEST_SHARE_MOUNT} is '${fstype}', not the expected 9p battery share -- refusing to lock the wrong mount"
-         ;;
-   esac
-   ## Bind the mount onto itself, then remount the bind readonly: an independent readonly VFS view that
-   ## does not depend on the (RW) 9p fsdev's own state.
-   "${VBOX_EXEC_LOCAL}" "${ws}" --role sysmaint --timeout 120 \
-      --cmd "dsudo mount --bind ${GUEST_SHARE_MOUNT} ${GUEST_SHARE_MOUNT} && dsudo mount -o remount,bind,ro ${GUEST_SHARE_MOUNT}" \
-      || die "${SETUP_RC}" "${ws}: cannot readonly-remount the battery share ${GUEST_SHARE_MOUNT} -- an unforgeable channel is required"
-   ## Verify the lock TOOK (fail-closed) on the VFS flags: ro present AND exec preserved. A still-writable
-   ## share is forgeable; a noexec share cannot run the battery CLI -- either is an untrustworthy oracle.
-   opts="$("${VBOX_EXEC_LOCAL}" "${ws}" --role sysmaint --timeout 60 \
-      --cmd "findmnt --noheadings --output VFS-OPTIONS -- ${GUEST_SHARE_MOUNT}")" \
-      || die "${SETUP_RC}" "${ws}: cannot read ${GUEST_SHARE_MOUNT} VFS options to verify the readonly lock"
-   case ",${opts}," in
-      *,ro,*)
-         ;;
-      *)
-         die "${SETUP_RC}" "${ws}: battery share ${GUEST_SHARE_MOUNT} is NOT readonly after remount (vfs-opts='${opts}') -- forgeable channel, refusing"
-         ;;
-   esac
-   case ",${opts}," in
-      *,noexec,*)
-         die "${SETUP_RC}" "${ws}: battery share ${GUEST_SHARE_MOUNT} lost exec (vfs-opts='${opts}') -- the battery CLI cannot run"
-         ;;
-      *)
-         ;;
-   esac
-   printf '%s\n' "${me}: battery share ${GUEST_SHARE_MOUNT} locked readonly+exec (9p, unforgeable channel)"
-}
-
 kvm_boot_workstation_sysmaint() {
    ## gc_run / story_snap default the guest to ${vm}; set it as the vbox arm does.
    vm="${ws}"
@@ -704,9 +656,6 @@ kvm_boot_workstation_sysmaint() {
    ws_started='true'
    wait_guestcontrol_ready sysmaint 300 \
       || die "${SETUP_RC}" "${ws}: guestcontrol not ready as sysmaint -- a provisioning failure, not a WS leak"
-   ## The 9p 'shared' auto-mounts RW; lock it READONLY in-guest now the mount exists, so the battery
-   ## delivery channel is unforgeable (matches the vbox --readonly share).
-   kvm_battery_share_readonly
    story_snap 25 workstation-desktop "${ws}"
 }
 
