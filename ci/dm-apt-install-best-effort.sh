@@ -40,9 +40,12 @@ apt-get-noninteractive update || printf '%s\n' "WARN: apt-get update failed; ava
 available=()
 skipped=()
 for pkg in "$@"; do
-   ## `apt-cache show` exits non-zero for a package absent from the index -- the locatable
-   ## test, without taking the dpkg lock or mutating anything.
-   if apt-cache show -- "${pkg}" >/dev/null 2>&1; then
+   ## `apt-get install --simulate` is the INSTALLABILITY test (no lock, no mutation): it
+   ## fails both for a package absent from the index AND for a purely-virtual name with
+   ## multiple providers -- which `apt-cache show` would accept, only for the real batch
+   ## install to then abort on "you should explicitly select". A single-provider virtual
+   ## name still simulates clean (apt auto-selects), so it is correctly kept.
+   if apt-get-noninteractive install --simulate --yes --no-install-recommends -- "${pkg}" >/dev/null 2>&1; then
       available+=( "${pkg}" )
    else
       skipped+=( "${pkg}" )

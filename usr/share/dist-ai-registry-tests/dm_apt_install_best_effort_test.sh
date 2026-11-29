@@ -49,8 +49,10 @@ work_dir="$(mktemp --directory -- "${TMP}/dm-apt-install-best-effort-test.XXXXXX
 ## Reached only via the EXIT trap; shellcheck cannot see that path (SC2317).
 # shellcheck disable=SC2317
 cleanup_work_dir() {
-   safe-rm --recursive --force -- "${work_dir}" || true
-   return 0
+   ## safe-rm is a real dependency -- call it directly and let a missing/failed removal
+   ## surface, never `|| true` (which would let the test report success while leaking its
+   ## temp dir).
+   safe-rm --recursive --force -- "${work_dir}"
 }
 trap cleanup_work_dir EXIT
 
@@ -64,26 +66,33 @@ stub_bin="${work_dir}/bin"
 mkdir -p -- "${stub_bin}"
 install_log="${work_dir}/aptget-install.log"
 
-## apt-cache stub: exit 0 only for packages in ${AVAIL}; the last arg is the package.
-cat >"${stub_bin}/apt-cache" <<'STUB'
-#!/bin/bash
-pkg="${!#}"
-case " ${AVAIL} " in
-   *" ${pkg} "*) exit 0 ;;
-   *)            exit 1 ;;
-esac
-STUB
-
-## apt-get-noninteractive stub: 'update' is a no-op; 'install' records its full argv.
+## apt-get-noninteractive stub, covering both uses by the helper:
+##  - 'install --simulate ... -- <pkg>' is the per-package INSTALLABILITY probe: exit 0 only
+##    for a package in ${AVAIL} (read from the env at run time), else non-zero.
+##  - 'install ... -- <pkg>...' (no --simulate) is the real batch install: record the argv.
+##  - 'update' is a no-op.
 cat >"${stub_bin}/apt-get-noninteractive" <<STUB
 #!/bin/bash
+simulate=0
+for arg in "\$@"; do
+   if [ "\${arg}" = "--simulate" ]; then
+      simulate=1
+   fi
+done
+if [ "\${simulate}" = "1" ]; then
+   pkg="\${!#}"
+   case " \${AVAIL} " in
+      *" \${pkg} "*) exit 0 ;;
+      *)             exit 1 ;;
+   esac
+fi
 if [ "\$1" = "install" ]; then
    printf '%s\n' "\$@" >>"${install_log}"
 fi
 exit 0
 STUB
 
-chmod +x "${stub_bin}/apt-cache" "${stub_bin}/apt-get-noninteractive"
+chmod +x "${stub_bin}/apt-get-noninteractive"
 
 ## good1, good2 available; badpkg not. Run the helper.
 printf '%s' '' >"${install_log}"
@@ -96,16 +105,18 @@ if [ "${helper_rc}" -ne 0 ]; then
 fi
 
 ## ---- available packages reached apt-get install ---------------------------
-if ! grep --quiet --line-regexp -- 'good1' "${install_log}" 2>/dev/null \
-   && ! grep --quiet -- ' good1' "${install_log}" 2>/dev/null; then
+## Whole-line (--line-regexp): the stub records one argv token per line, so a substring
+## match could false-positive on a flag (e.g. a package whose name is a substring of
+## '--no-install-recommends') -- the package name must own a line.
+if ! grep --quiet --line-regexp -- 'good1' "${install_log}" 2>/dev/null; then
    fail "available package good1 did not reach apt-get install"
 fi
-if ! grep --quiet -- 'good2' "${install_log}" 2>/dev/null; then
+if ! grep --quiet --line-regexp -- 'good2' "${install_log}" 2>/dev/null; then
    fail "available package good2 did not reach apt-get install"
 fi
 
 ## ---- CANARY: the unavailable package must NOT reach apt-get install --------
-if grep --quiet -- 'badpkg' "${install_log}" 2>/dev/null; then
+if grep --quiet --line-regexp -- 'badpkg' "${install_log}" 2>/dev/null; then
    fail "unavailable package badpkg reached apt-get install (atomic-abort bug not fixed)"
 fi
 

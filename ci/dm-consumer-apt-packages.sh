@@ -64,10 +64,19 @@ trap cleanup EXIT
 all_pkgs="${work}/all"
 printf '%s' '' >"${all_pkgs}"
 
-## Each component declares its section in <component>/.github/dm-consumer.yml.
-## Run the loader in the component dir (its cwd convention), with a throwaway
-## GITHUB_OUTPUT, and harvest the emitted 'apt_packages=' line. apt-packages is
-## OPTIONAL (empty required-csv), so a component without the section soft-skips.
+## Discover every component's dm-consumer.yml. Capture find's status via a FILE, not a
+## `< <(find ...)` process substitution whose exit is invisible: a traversal/permission
+## failure makes find emit a PARTIAL list then exit non-zero, which must not pass as success.
+cfg_list="${work}/cfgs"
+if ! find "${repo_root}" -type f -path '*/.github/dm-consumer.yml' -print0 >"${cfg_list}"; then
+   printf '%s\n' "FATAL: dm-consumer.yml discovery failed under ${repo_root} (partial tree)" >&2
+   exit 1
+fi
+
+## Run the loader in each component dir (its cwd convention) and harvest the emitted
+## 'apt_packages=' line. The section is OPTIONAL, so a component without it soft-skips.
+loader_failed=0
+failed_components=()
 while IFS= read -r -d '' cfg; do
    comp_dir="$(dirname -- "$(dirname -- "${cfg}")")"
    out="${work}/out"
@@ -75,16 +84,27 @@ while IFS= read -r -d '' cfg; do
    ## accumulate every component's line and leak stale 'apt_packages=' tokens.
    printf '%s' '' >"${out}"
    if ! ( cd -- "${comp_dir}" && GITHUB_OUTPUT="${out}" "${loader}" dist-ai-tests '' 'apt-packages' ); then
-      printf '%s\n' "WARN: dm-consumer-load failed for ${comp_dir}; skipping its apt-packages" >&2
+      printf '%s\n' "WARN: dm-consumer-load failed for ${comp_dir}" >&2
+      loader_failed=1
+      failed_components+=( "${comp_dir}" )
       continue
    fi
    ## 'apt_packages=gcc make ...' -> the words after the first '='.
    line="$(grep -- '^apt_packages=' "${out}" || true)"
    printf '%s\n' "${line#apt_packages=}" | tr ' ' '\n' >>"${all_pkgs}"
-done < <(find "${repo_root}" -type f -path '*/.github/dm-consumer.yml' -print0)
+done <"${cfg_list}"
 
-## Deduped, sorted, blank lines dropped -- a stable union the caller apt-installs.
-## awk 'NF' (not grep -v '^$') so an EMPTY union exits 0, not grep's no-match 1: an empty
-## set is VALID (a repo-root with no declarations) and must not read to the caller as a
-## failure it then masks -- the caller distinguishes empty-success from extractor-failure.
+## Emit the (possibly partial) deduped, sorted union FIRST, so the caller can still provision
+## whatever WAS extractable. awk 'NF' (not grep -v '^$') so an EMPTY union exits 0, not grep's
+## no-match 1: an empty set is VALID (a repo-root with no declarations).
 sort -u -- "${all_pkgs}" | awk 'NF'
+
+## THEN fail non-zero if ANY component's loader failed. Swallowing it (a bare `continue`)
+## drops that component's packages while still exiting 0, so the caller cannot tell an
+## extractor failure from a legitimately-empty union -- the dropped tool later FATALs in its
+## suite, misread as a real test failure. Propagate the signal; the caller warns + installs
+## the partial union.
+if [ "${loader_failed}" -ne 0 ]; then
+   printf '%s\n' "FATAL: dm-consumer-load failed for: ${failed_components[*]}; union INCOMPLETE" >&2
+   exit 1
+fi

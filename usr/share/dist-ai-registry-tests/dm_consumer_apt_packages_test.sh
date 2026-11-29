@@ -139,6 +139,43 @@ if [ -n "${empty_out}" ]; then
    fail "empty repo-root must print nothing (got '${empty_out}')"
 fi
 
+## ---- a per-component loader failure must NOT be swallowed -------------------
+## An unparseable dm-consumer.yml drops that component's packages. The aggregator must exit
+## NON-ZERO (so the caller can tell an extractor failure from a legitimately-empty union)
+## while STILL emitting the union of the components that DID parse (partial provisioning).
+## Canary: the old bare `continue` swallowed the failure and exited 0.
+broken_root="${work_dir}/broken"
+root="${broken_root}"
+mkdir -p -- "${broken_root}"
+write_component 'ok1' $'dist-ai-tests:\n  apt-packages: "gcc"\n'
+write_component 'broken' $'dist-ai-tests: ["unterminated flow sequence\n'
+broken_rc=0
+broken_out="$(bash -- "${aggregator}" "${broken_root}" 2>/dev/null)" || broken_rc=$?
+if [ "${broken_rc}" -eq 0 ]; then
+   fail "a malformed component's loader failure was swallowed (aggregator exited 0)"
+fi
+if ! grep --quiet --line-regexp -- 'gcc' <<< "${broken_out}"; then
+   fail "the parseable component's package (gcc) missing from the partial union"
+fi
+
+## ---- find discovery failure must be FATAL, not a silent partial -------------
+## A traversal-permission failure makes find exit non-zero; the aggregator must FATAL, not
+## pass a partial (or empty) list as success -- the old `< <(find ...)` process substitution
+## hid find's exit. Deterministic only as non-root (root bypasses directory permissions).
+if [ "$(id -u)" -ne 0 ]; then
+   noperm_root="${work_dir}/noperm"
+   mkdir -p -- "${noperm_root}/packages/x/.github"
+   printf '%s' $'dist-ai-tests:\n  apt-packages: "gcc"\n' \
+      > "${noperm_root}/packages/x/.github/dm-consumer.yml"
+   chmod 000 -- "${noperm_root}/packages/x"
+   noperm_rc=0
+   bash -- "${aggregator}" "${noperm_root}" >/dev/null 2>&1 || noperm_rc=$?
+   chmod 755 -- "${noperm_root}/packages/x"
+   if [ "${noperm_rc}" -eq 0 ]; then
+      fail "find discovery permission-failure was not propagated (aggregator exited 0)"
+   fi
+fi
+
 if [ "${failures}" -ne 0 ]; then
    printf '%s\n' "dm-consumer-apt-packages-test: ${failures} failure(s)" >&2
    exit 1
