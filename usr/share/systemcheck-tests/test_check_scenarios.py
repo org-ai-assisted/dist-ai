@@ -52,6 +52,28 @@ class TestEnvironmentVariablesScenarios(ScenarioTestBase):
         self.assertTrue(r.has_severity('warning'))
         self.assertEqual(r.exit_code, '1')
 
+    def test_gateway_unset_whonix_reports_not_crash(self) -> None:
+        ## Regression: WHONIX entirely UNSET (not WHONIX=0) under nounset -- the state a
+        ## confined run hits when the var is not forwarded. ${WHONIX} (no default) aborted
+        ## the whole run with 'unbound variable' (exit 127); ${WHONIX-} must REPORT the
+        ## missing var (the check's job) instead. 'unset' explicitly: the test env may
+        ## inherit a real WHONIX on a Whonix host. nounset=True reproduces the orchestrator.
+        r = run_check_scenario(
+            self.check(self.FILE), 'check_environment_variables',
+            env_setup='unset WHONIX\nvm_lower_case_short=gateway', nounset=True)
+        self.assertTrue(r.has_severity('warning'))
+        self.assertEqual(r.exit_code, '1')
+
+    def test_machine_unset_kicksecure_reports_not_crash(self) -> None:
+        ## Same regression for the Kicksecure branch: KICKSECURE unset must report, not
+        ## abort under nounset. 'unset' explicitly -- the test env inherits KICKSECURE=1 on
+        ## a Kicksecure host, which would mask the unset case.
+        r = run_check_scenario(
+            self.check(self.FILE), 'check_environment_variables',
+            env_setup='unset KICKSECURE\nvm_lower_case_short=machine', nounset=True)
+        self.assertTrue(r.has_severity('warning'))
+        self.assertEqual(r.exit_code, '1')
+
     def test_machine_ok_emits_info_no_failure(self) -> None:
         r = run_check_scenario(
             self.check(self.FILE), 'check_environment_variables',
