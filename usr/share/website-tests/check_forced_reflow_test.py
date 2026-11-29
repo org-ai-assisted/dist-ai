@@ -11,9 +11,11 @@ layout), first-party stack attribution (only a frame from the page's own origin 
 full-URL-path frame label with its ?h= buster stripped, URL join, off-origin detection, page
 enumeration (filesystem names percent-encoded into URL paths), the post-settle verdict
 (classify_probe: same-host error validation, off-host redirect still gating pre-redirect forced
-layouts, fail-closed on a lossy/incomplete trace), the engine-absent-vs-launch-failure classifier,
-the empty-page-list rejection, and the two required mutually-exclusive argparse groups. Run by the
-website-tests launcher (a required unit) or directly: ./check_forced_reflow_test.py"""
+layouts, fail-closed on a lossy/incomplete trace), the crash/wedge-vs-finding exit-code verdict (an
+unauditable wedge/crash is infra exit 2, a real forced layout is finding exit 1, a finding is never
+masked by a sibling wedge), the engine-absent-vs-launch-failure classifier, the empty-page-list
+rejection, and the two required mutually-exclusive argparse groups. Run by the website-tests launcher
+(a required unit) or directly: ./check_forced_reflow_test.py"""
 import asyncio
 import os
 import sys
@@ -191,6 +193,25 @@ def run() -> int:
     # --- empty page list is rejected, not a zero-page PASS (browser-free: guard precedes launch) ---
     ck(asyncio.run(fr.check(BASE, [])) == 1,
        "check(): an empty page list FAILS (an HTML-less site must not pass as zero pages gated)")
+
+    # --- crash/wedge vs real finding: distinct exit codes (honesty) ---
+    # A browser WEDGE/crash must NOT be reported as a forced-reflow FINDING. The pre-fix code funnelled
+    # a wedge into the same `bad` counter and returned 1 with the "force synchronous layout" message (a
+    # crash printed as a content finding -- a confident wrong answer). _classify_verdict maps a pure
+    # wedge to the infra code 2 (as axe/taptarget/vnu/lighthouse do) while a real forced layout stays 1,
+    # and a finding dominates a sibling wedge so a genuine finding is never masked by infra.
+    ck(fr._classify_verdict(1, 0, 0, 0) == (0, "pass"),
+       "_classify_verdict: a clean page PASSES (exit 0)")
+    ck(fr._classify_verdict(1, 1, 0, 0) == (1, "forced"),
+       "_classify_verdict: a real forced layout is a FINDING (exit 1)")
+    ck(fr._classify_verdict(1, 0, 1, 0) == (2, "wedged"),
+       "_classify_verdict: a pure WEDGE/crash is an INFRA error (exit 2), not a forced-reflow finding")
+    ck(fr._classify_verdict(2, 1, 1, 0) == (1, "forced"),
+       "_classify_verdict: a real finding DOMINATES a sibling wedge (exit 1, never masked by infra)")
+    ck(fr._classify_verdict(2, 0, 0, 2) == (1, "all-external"),
+       "_classify_verdict: every page off-origin -> nothing gated (exit 1, check the base)")
+    ck(fr._classify_verdict(2, 0, 0, 1) == (0, "pass"),
+       "_classify_verdict: one off-origin page alongside a clean page still PASSES (exit 0)")
 
     # --- _serve_tree readiness: bounded wait + announced-port verification (no browser) ---
     def _serve_raises(body, label):

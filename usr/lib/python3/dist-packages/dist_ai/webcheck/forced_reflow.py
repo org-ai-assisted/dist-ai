@@ -326,6 +326,26 @@ async def _launch(p):
     return await p.chromium.launch(chromium_sandbox=True, args=chromium_launch_args())
 
 
+def _classify_verdict(n_paths, forced_pages, wedged_pages, n_external):
+    """Pure verdict: map the per-page tallies to (exit_code, kind). A browser WEDGE/crash (also an
+    HTTP-error page or a lossy trace) is an INFRA failure the gate could not audit -> exit 2, the same
+    'cannot audit' code the sibling lanes use (axe/taptarget/vnu/lighthouse); it is NOT a forced-reflow
+    FINDING -> exit 1. A crash printed as 'force synchronous layout' is a confident wrong answer, the
+    worst kind of tooling defect. A real forced layout DOMINATES a wedge on a sibling viewport/page, so
+    a genuine finding is never masked by an infra error.
+      - every page redirected off-origin -> (1, 'all-external'): nothing was gated, check the base.
+      - any real forced-layout page      -> (1, 'forced').
+      - else any unauditable page        -> (2, 'wedged').
+      - else                             -> (0, 'pass')."""
+    if n_paths and n_external == n_paths:
+        return 1, 'all-external'
+    if forced_pages:
+        return 1, 'forced'
+    if wedged_pages:
+        return 2, 'wedged'
+    return 0, 'pass'
+
+
 async def check(base, paths, settle_ms=3000, budget=0, hard_timeout=70):
     if not paths:
         # An existing but HTML-less site yields zero pages; nothing was gated, so this is NOT a pass.
@@ -334,7 +354,8 @@ async def check(base, paths, settle_ms=3000, budget=0, hard_timeout=70):
               flush=True)
         return 1
     from playwright.async_api import async_playwright
-    bad = 0
+    forced_pages = 0
+    wedged_pages = 0
     external: list = []
     async with async_playwright() as p:
         try:
@@ -407,10 +428,14 @@ async def check(base, paths, settle_ms=3000, budget=0, hard_timeout=70):
                         for frame, dur in forced:
                             print("            -> %6.1f ms  %s" % (dur, safe_terminal(frame)),
                                   flush=True)
-                # One failing page counts ONCE (the summary is a page count): a wedge always fails; a
-                # forced layout over budget fails.
-                if wedge or offenders:
-                    bad += 1
+                # One failing page counts ONCE. A real forced layout (over budget) is a FINDING; a
+                # wedge with no measured offender (crash / HTTP error / lossy trace) is an INFRA
+                # failure the gate could not audit. A finding dominates a wedge on the sibling
+                # viewport -- it is never masked.
+                if offenders:
+                    forced_pages += 1
+                elif wedge:
+                    wedged_pages += 1
         finally:
             try:
                 await asyncio.wait_for(browser.close(), timeout=5)
@@ -419,21 +444,26 @@ async def check(base, paths, settle_ms=3000, budget=0, hard_timeout=70):
                 # does not change the already-computed verdict.
                 pass
 
-    print("\n%d page(s) checked; %d with a first-party forced reflow / wedge, %d external-redirect."
-          % (len(paths), bad, len(external)), flush=True)
-    if paths and len(external) == len(paths):
+    print("\n%d page(s) checked; %d forced-reflow, %d unauditable (wedge/crash), %d external-redirect."
+          % (len(paths), forced_pages, wedged_pages, len(external)), flush=True)
+    rc, kind = _classify_verdict(len(paths), forced_pages, wedged_pages, len(external))
+    if kind == 'all-external':
         print("ERROR: every page redirected off-origin -- nothing was gated; check the base",
               flush=True)
-        return 1
-    if bad:
+    elif kind == 'forced':
         print("check-forced-reflow: FAIL -- %d page(s) force synchronous layout from first-party "
               "JS (PageSpeed 'forced reflow'). Read layout BEFORE writing, or defer the read to a "
               "ResizeObserver/IntersectionObserver callback (post-layout), never a requestAnimationFrame "
-              "(pre-layout)." % bad, flush=True)
-        return 1
-    print("check-forced-reflow: PASS -- all %d page(s) force no synchronous layout from first-party JS"
-          % len(paths), flush=True)
-    return 0
+              "(pre-layout)." % forced_pages, flush=True)
+    elif kind == 'wedged':
+        print("check-forced-reflow: ERROR -- %d page(s) could not be audited (browser wedge/crash, "
+              "HTTP error, or lossy trace); this is an INFRA failure, not a forced-reflow finding "
+              "(e.g. the renderer dies under the CDP trace in a RAM-capped sandbox -- re-run on a host "
+              "with more memory)." % wedged_pages, flush=True)
+    else:
+        print("check-forced-reflow: PASS -- all %d page(s) force no synchronous layout from first-party JS"
+              % len(paths), flush=True)
+    return rc
 
 
 def check_roots(roots: list, settle_ms: int = 3000, budget: int = 0) -> int:
@@ -481,8 +511,13 @@ def check_roots(roots: list, settle_ms: int = 3000, budget: int = 0) -> int:
             base = 'http://127.0.0.1:%d' % port
             paths = sorted(set(entry['urls']))
             rc = asyncio.run(check(base, paths, settle_ms, budget))
-            if rc != 0:
+            # Preserve the finding-vs-infra distinction across the family: a real forced-reflow (1)
+            # on any root dominates; an unauditable wedge/crash (2) sets the family infra code only
+            # when no finding was seen. (check() returns 0/1/2; an absent engine SKIPs via _skip.)
+            if rc == 1:
                 overall = 1
+            elif rc == 2 and overall != 1:
+                overall = 2
         finally:
             httpd.shutdown()
     return overall
