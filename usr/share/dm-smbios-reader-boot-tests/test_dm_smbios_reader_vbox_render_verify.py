@@ -20,9 +20,12 @@ import types
 from pathlib import Path
 
 ## python3-pil is a hard dependency (debian/control); the render-verify backend imports PIL.
-## Assert its presence explicitly (find_spec, not an unused `import`) so a missing hard dep is
-## a FATAL collection error, never a skip (a skipped check reads as a pass).
-if importlib.util.find_spec('PIL.Image') is None:
+## Assert the PACKAGE is present via find_spec (not an unused `import`, which CodeQL flags).
+## Check the top-level 'PIL', NOT 'PIL.Image': find_spec on a DOTTED name raises while importing
+## the absent parent, so the dependency-specific message below would never fire; find_spec('PIL')
+## returns None when the package is absent, firing the clear error. A missing hard dep is a FATAL
+## collection error, never a skip (a skipped check reads as a pass).
+if importlib.util.find_spec('PIL') is None:
     raise ModuleNotFoundError(
         'python3-pil (a hard Depends) is missing; the render-verify backend needs it')
 
