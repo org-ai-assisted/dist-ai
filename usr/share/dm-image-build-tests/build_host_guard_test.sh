@@ -90,19 +90,36 @@ run_main() {
 ## refused -> the host guard fired (its refusal reached stderr).
 refused() { grep --quiet -- 'refusing to build inside a Qubes qube' "${ERRF}"; }
 
-## --- real detector fires on THIS host's actual Qubes markers (not the stub) --------------------
+## --- real detector keys on the LIVE qrexec runtime, not a package dir -------------------------
 ## The suite runs in the temp-claude sandbox qube (or the dev VM); on bare metal it must NOT
-## false-positive. Validate the REAL running_in_qube against an independent read of the markers,
-## BEFORE the stubs below override it.
-if [ -d /usr/share/qubes ] || [ -d /run/qubes ]; then
+## false-positive. The real invariant is the live qrexec runtime /run/qubes -- NOT /usr/share/qubes,
+## which Kicksecure base-files ships empty on every install (qube or not, incl. the OVH build host).
+## Validate the REAL running_in_qube against an independent read of /run/qubes, BEFORE the stubs
+## below override it.
+if [ -d /run/qubes ]; then
    rc=0
    running_in_qube || rc=1
-   check 'real running_in_qube detects this Qubes qube' "${rc}"
+   check 'real running_in_qube detects this Qubes qube (/run/qubes present)' "${rc}"
 else
    rc=0
    if running_in_qube; then rc=1; fi
    check 'real running_in_qube returns false on bare metal' "${rc}"
 fi
+
+## CANARY (fails on the pre-fix `|| test -d /usr/share/qubes`): a host like the OVH build host --
+## /usr/share/qubes PRESENT (base-files empty dir) but NO qrexec runtime -- must read as NOT a qube.
+## Simulate via the marker seam pointed at a nonexistent path. On the old code the seam is ignored
+## and the real /usr/share/qubes (present wherever this suite runs) makes running_in_qube wrongly
+## return true, failing this case; the fix keys only on the (absent) runtime marker.
+DM_IMAGE_BUILD_QUBE_MARKER="${work}/no-such-qrexec-runtime"; export DM_IMAGE_BUILD_QUBE_MARKER
+rc=0; if running_in_qube; then rc=1; fi
+check 'running_in_qube false when qrexec runtime absent (OVH: /usr/share/qubes present, no /run/qubes)' "${rc}"
+## Positive: an EXISTING runtime marker reads as a qube.
+mkdir -p -- "${work}/fake-qrexec-runtime"
+DM_IMAGE_BUILD_QUBE_MARKER="${work}/fake-qrexec-runtime"
+rc=0; running_in_qube || rc=1
+check 'running_in_qube true when qrexec runtime present' "${rc}"
+unset DM_IMAGE_BUILD_QUBE_MARKER
 
 ## --- inside a qube: every MUTATING path is REFUSED before any git runs -------------------------
 # shellcheck disable=SC2317  ## called by the sourced main()

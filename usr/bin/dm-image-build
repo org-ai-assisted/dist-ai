@@ -129,13 +129,15 @@ require_value() {
 }
 
 running_in_qube() {
-   ## Canonical in-repo "am I in a Qubes qube" idiom (systemcheck's canary:
-   ## `test -d /usr/share/qubes`), OR'd with the runtime marker so one absent
-   ## marker cannot open the gate: the template `/usr` dir survives the AppVM
-   ## /usr-reset, `/run/qubes` is the live qrexec runtime. True in this dev VM
-   ## AND the sandbox qube, false on the OVH bare-metal build host. No hostname
-   ## pin -- the qube markers express the real invariant.
-   test -d /usr/share/qubes || test -d /run/qubes
+   ## The LIVE qrexec runtime marker is the real "am I running inside a Qubes qube"
+   ## invariant: present in this dev VM AND the sandbox qube, ABSENT on the OVH
+   ## bare-metal build host. NOT `/usr/share/qubes` -- Kicksecure base-files ships
+   ## that empty dir on EVERY install (it is present on the OVH host too), so it is
+   ## a package marker, not a runtime discriminator; OR-ing it in false-positives the
+   ## OVH host into "qube" and wrongly refuses the sanctioned build there.
+   ## DM_IMAGE_BUILD_QUBE_MARKER: test seam (trusted env) -- point the check at a temp
+   ## path so the guard can be exercised both ways off a real host; unset in production.
+   test -d "${DM_IMAGE_BUILD_QUBE_MARKER:-/run/qubes}"
 }
 
 assert_build_host() {
