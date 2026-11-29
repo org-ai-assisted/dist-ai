@@ -227,5 +227,25 @@ true > "${nbd_log}"
 nbd_connect /dev/nbd-fake "${relback_overlay}" qcow2 rw "${relback_base}" >/dev/null 2>&1 || true
 check 'relative-backing overlay pinned to its base reaches qemu-nbd' "$([ -s "${nbd_log}" ] && printf '%s' yes || printf '%s' no)" 'yes'
 
+## 4h. SYMLINK divergence: the probe must analyze the disk PATH AS GIVEN (the path qemu-nbd opens),
+## never its realpath. qemu resolves a relative backing against the GIVEN path's directory, so a
+## symlinked overlay resolves its relative `-b base.qcow2` beside the SYMLINK -- a DECOY base there,
+## not the pinned real base. A probe that realpath'd the disk first would validate the real base
+## while qemu-nbd opens the decoy (a pinned-base bypass). Pinning the REAL base must still REFUSE,
+## because qemu-nbd would open the decoy. Fails on a probe that infos realpath(disk).
+mkdir -p -- "${work}/sreal" "${work}/slink"
+qemu-img create -f qcow2 "${work}/sreal/base.qcow2" 1M >/dev/null
+( cd "${work}/sreal" && qemu-img create -f qcow2 -F qcow2 -b base.qcow2 overlay.qcow2 >/dev/null )
+qemu-img create -f qcow2 "${work}/slink/base.qcow2" 1M >/dev/null   ## decoy beside the symlink
+ln --symbolic -- "${work}/sreal/overlay.qcow2" "${work}/slink/link.qcow2"
+rc=0; "${self_contained}" "${work}/slink/link.qcow2" qcow2 "${work}/sreal/base.qcow2" >/dev/null 2>&1 || rc=$?
+check 'real probe REFUSES a symlinked overlay whose relative backing resolves to a decoy beside the link' \
+   "$([ "${rc}" -ne 0 ] && printf '%s' yes || printf '%s' no)" 'yes'
+true > "${nbd_log}"
+rc=0
+( nbd_connect /dev/nbd-fake "${work}/slink/link.qcow2" qcow2 rw "${work}/sreal/base.qcow2" ) >/dev/null 2>&1 || rc=$?
+check 'symlinked-overlay decoy-backing refused' "$([ "${rc}" -ne 0 ] && printf '%s' yes || printf '%s' no)" 'yes'
+check 'qemu-nbd NOT reached for the symlink-decoy overlay' "$([ ! -s "${nbd_log}" ] && printf '%s' yes || printf '%s' no)" 'yes'
+
 printf '%s\n' "" "${pass} pass, ${fail} fail"
 [ "${fail}" -eq 0 ] || exit 1
