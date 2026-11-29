@@ -57,6 +57,15 @@ cleanup() {
 }
 trap cleanup EXIT
 
+## Stubs shadow virsh/virt-xml via PATH, which splits on ':', so a ':' in the temp
+## path would silently route to the real binary. Fail loud on a non-shell-safe dir.
+case "${work_dir}" in
+   *:*)
+      printf '%s\n' "FATAL: TMPDIR yields a ':'-containing path '${work_dir}'; PATH-based stubs cannot shadow virsh." >&2
+      exit 1
+      ;;
+esac
+
 stubs="${work_dir}/stubs"
 sandbox_home="${work_dir}/home"
 shared_dir="${work_dir}/shared"
@@ -85,13 +94,15 @@ CAPS
 ## domain absent (exit 1) so define_domain proceeds; 'define' records the XML it
 ## is handed (the detection observable); 'dumpxml' carries no shared filesystem so
 ## user-setup reaches the virt-xml add-device path too.
-cat > "${stubs}/virsh" <<VIRSH_STUB
+## Config paths arrive via the environment (KVM_DETECT_*), never interpolated into
+## this script, so a shell-special character in the temp path cannot break out.
+cat > "${stubs}/virsh" <<'VIRSH_STUB'
 #!/bin/bash
-for arg in "\$@"; do
-   case "\${arg}" in
-      capabilities) cat -- '${work_dir}/capabilities.xml'; exit 0 ;;
+for arg in "$@"; do
+   case "${arg}" in
+      capabilities) cat -- "${KVM_DETECT_CAPS}"; exit 0 ;;
       dominfo) exit 1 ;;
-      define) cat -- "\${@: -1}" >> '${defined_xml}'; exit 0 ;;
+      define) cat -- "${@: -1}" >> "${KVM_DETECT_DEFINED}"; exit 0 ;;
       dumpxml) printf '%s\n' "<domain type='kvm'></domain>"; exit 0 ;;
    esac
 done
@@ -109,6 +120,8 @@ status=0
 env -u XDG_STATE_HOME \
    HOME="${sandbox_home}" \
    LIBVIRT_DIST_SHARED_DIR="${shared_dir}" \
+   KVM_DETECT_CAPS="${work_dir}/capabilities.xml" \
+   KVM_DETECT_DEFINED="${defined_xml}" \
    PATH="${stubs}:${PATH}" \
    timeout --kill-after=15 15 bash "${libexec_source}/user-setup" \
    > "${work_dir}/run.log" 2>&1 || status="$?"
