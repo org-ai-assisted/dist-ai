@@ -326,7 +326,11 @@ run_kvm_transport() {
   install -d -m "${dir_mode[0]}" -- "${share}"
 
   ## Stage the host->guest payloads (distinct randoms) + the negative-control pair.
-  ## World-readable so the mapped guest view presents them readable to the account.
+  ## 0644 so an xattr-less host file presents readable to the dropped account under 9p
+  ## mapped. Whether qemu honors the host mode (world-read) or falls back to fmode/root
+  ## for a file with no user.virtfs.* xattrs is version-dependent, so the real OVH boot
+  ## settles it -- cell_read emits the in-guest stat on a read failure to make the
+  ## presented owner/group/mode conclusive rather than a bare READFAIL.
   local acct h2g_sha_user='' h2g_sha_sysmaint='' neg_clean_sha neg_flip_sha
   for acct in "${accounts[@]}"; do
     gen_payload "${share}/h2g-${acct}.bin" 4096
@@ -344,9 +348,27 @@ run_kvm_transport() {
   neg_clean_sha="$(bl_sha256 "${share}/neg-clean.bin")"
   neg_flip_sha="$(bl_sha256 "${share}/neg-flip.bin")"
 
-  ## Fresh overlay (backing base stays pristine) + seed mount-shared + observer.
+  ## Fresh overlay (backing base stays pristine), then attach its rootfs. The attach is
+  ## graded (bl_nbd_attach_rootfs, mirroring boot_shared_mount_test): rc 1 = env gap (no
+  ## free nbd device or non-ext4 root) -> env-unmet SKIP; rc 2 = operational -> FAIL.
+  ## Grading here (not via a bare non-zero return) avoids an errexit abort that would
+  ## misreport an env gap as a red FAIL instead of the SKIP 78 the vocabulary reserves.
   overlay="${test_home}/overlay-${transport}.qcow2"
   qemu-img create -f qcow2 -F qcow2 -b "$(readlink --canonicalize -- "${base_qcow2}")" "${overlay}" >/dev/null
+  local attach_rc=0
+  bl_nbd_attach_rootfs "${overlay}" >/dev/null || attach_rc="$?"
+  if [ "${attach_rc}" -eq 1 ]; then
+    skip_env "${transport}: boot lane env-unmet -- no free nbd device or non-ext4 root in the image"
+    safe-rm --force -- "${overlay}"
+    overlay=''
+    return 0
+  elif [ "${attach_rc}" -ne 0 ]; then
+    fail "${transport}: nbd attach operational failure (rc=${attach_rc})"
+    safe-rm --force -- "${overlay}"
+    overlay=''
+    return 0
+  fi
+  ## Seed mount-shared + the observer into the attached rootfs (detaches when done).
   seed_matrix_overlay "${transport}" "${accounts[*]}"
 
   ## Boot headless; the observer records evidence into the share and powers off.
@@ -412,12 +434,9 @@ run_kvm_transport() {
 ## per direction. The observer is written on the host, substituted, and installed
 ## into the overlay by the shared boot-lib.
 seed_matrix_overlay() {
-  local transport="$1" accts="$2" observer attach_rc=0
-  bl_nbd_attach_rootfs "${overlay}" >/dev/null || attach_rc="$?"
-  if [ "${attach_rc}" -ne 0 ]; then
-    fail "${transport}: could not attach the overlay rootfs via nbd (rc=${attach_rc})"
-    return 1
-  fi
+  local transport="$1" accts="$2" observer
+  ## The overlay rootfs is already attached by the caller (bl_nbd_mnt set); the caller
+  ## graded the attach so an env gap SKIPs rather than aborting the suite here.
 
   ## Inject the mount-shared under test (sanctioned: the subject runs in a separate
   ## guest kernel whose mount path cannot be redirected to a host checkout).
@@ -450,7 +469,7 @@ printf 'MOUNT %s\n' "$(findmnt --noheadings --output FSTYPE,OPTIONS "${mp}" 2>&1
 cell_read() {
   runuser -u "$1" -- bash -c '
     f="$1"; name="$(id -un)"; euid="$(id -u)"
-    if [ ! -r "$f" ]; then printf "READFAIL name=%s euid=%s" "$name" "$euid"; exit 0; fi
+    if [ ! -r "$f" ]; then st="$(stat -c "present=%U:%u/%G:%g/%a" "$f" 2>/dev/null)"; printf "READFAIL name=%s euid=%s %s" "$name" "$euid" "${st:-present=unstatable}"; exit 0; fi
     printf "name=%s euid=%s sha=%s" "$name" "$euid" "$(sha256sum < "$f" | cut -d" " -f1)"
   ' _ "$2" 2>/dev/null
 }
