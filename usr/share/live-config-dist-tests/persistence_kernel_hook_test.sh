@@ -50,13 +50,19 @@ hook_effective="$( grep -vE '^#!|^[[:space:]]*(#|$|set[[:space:]]|shopt[[:space:
 hook_effective_count="$( printf '%s\n' "${hook_effective}" | grep -c '[^[:space:]]' || true )"
 ## The sole effective line must INVOKE persistence-boot-sync as its command, not merely
 ## CONTAIN the name: a trailing comment ('exit 1 # persistence-boot-sync') must NOT pass. Drop
-## a trailing comment, leading whitespace and an optional 'exec ' prefix, then reduce to the
-## command word (args and any leading path stripped) and require it to be persistence-boot-sync.
-hook_cmd="${hook_effective%%[[:space:]]#*}"
-hook_cmd="${hook_cmd#"${hook_cmd%%[![:space:]]*}"}"
-hook_cmd="${hook_cmd#exec }"
-hook_cmd="${hook_cmd%%[[:space:]]*}"
-hook_cmd="${hook_cmd##*/}"
+## a trailing comment, tokenise on whitespace (so any run of spaces/tabs after an optional
+## 'exec' is handled -- read collapses IFS whitespace), drop a leading path, and require the
+## command word to be persistence-boot-sync.
+## SCOPE: catches a hook that stops delegating or names the binary only in a comment -- a
+## realistic maintainer refactor. NOT a shell parser: it does not defend against a DELIBERATELY
+## crafted hook (a command substitution, a trailing ';cmd', a control char). The hook is a
+## reviewed in-repo file, not adversarial input.
+hook_cmd_line="${hook_effective%%[[:space:]]#*}"
+read -r hook_w1 hook_w2 _ <<< "${hook_cmd_line}" || true
+if [ "${hook_w1}" = 'exec' ]; then
+   hook_w1="${hook_w2}"
+fi
+hook_cmd="${hook_w1##*/}"
 if [ "${hook_effective_count}" -ne 1 ] || [ "${hook_cmd}" != 'persistence-boot-sync' ]; then
    printf '%s\n' "FATAL: hook '${hook}' is not a thin delegate to persistence-boot-sync" >&2
    exit 1

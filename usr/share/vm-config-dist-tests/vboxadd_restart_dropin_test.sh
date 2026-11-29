@@ -60,19 +60,24 @@ assert() {
 }
 
 ## The reliability directive must be present; RED if reverted to the short default or typo'd.
-## systemd accepts whitespace around '=' (TimeoutSec = 20min), so tolerate it here and in the
-## count below -- a spaced form must not slip past either check.
+## systemd strips only space/tab around '=' (TimeoutSec = 20min), so match [[:blank:]], NOT
+## [[:space:]] (which in C locale also spans CR/VT/FF that systemd does NOT strip -- those
+## would make the key invalid while the pattern still matched: a false pass).
 assert "drop-in extends TimeoutSec past the GA 5min default (TimeoutSec=20min)" \
-   --quiet --extended-regexp '^[[:space:]]*TimeoutSec[[:space:]]*=[[:space:]]*20min[[:space:]]*$'
+   --quiet --extended-regexp '^[[:blank:]]*TimeoutSec[[:blank:]]*=[[:blank:]]*20min[[:blank:]]*$'
 
-## systemd takes the LAST TimeoutSec=, so a second (shorter) assignment would silently
-## defeat the extension; this drop-in must carry exactly one TimeoutSec= line.
-timeoutsec_count="$(grep --count --extended-regexp '^[[:space:]]*TimeoutSec[[:space:]]*=' -- "${subject}" || true)"
+## systemd takes the LAST timeout assignment, and TimeoutStartSec=/TimeoutStopSec= override the
+## start/stop halves that a bare TimeoutSec= sets -- so a second Timeout*Sec= line would silently
+## defeat the extension. This drop-in must carry exactly one such line (the TimeoutSec=20min above).
+## SCOPE: catches a plain reverted / duplicated / overriding assignment -- the realistic maintainer
+## regression. It does NOT model systemd line-continuations or section placement (that is an ini +
+## continuation parser); the drop-in is a reviewed in-repo file, not adversarial input.
+timeoutsec_count="$(grep --count --extended-regexp '^[[:blank:]]*Timeout(Start|Stop)?Sec[[:blank:]]*=' -- "${subject}" || true)"
 if [ "${timeoutsec_count}" = "1" ]; then
-   printf '%s\n' "PASS: exactly one TimeoutSec= line (no conflicting override)"
+   printf '%s\n' "PASS: exactly one Timeout*Sec= line (no conflicting override)"
    pass_count=$(( pass_count + 1 ))
 else
-   printf '%s\n' "FAIL: expected exactly one TimeoutSec= line, found '${timeoutsec_count}'"
+   printf '%s\n' "FAIL: expected exactly one Timeout*Sec= line, found '${timeoutsec_count}'"
    fail_count=$(( fail_count + 1 ))
 fi
 
