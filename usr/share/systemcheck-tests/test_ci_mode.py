@@ -34,8 +34,10 @@ _ENV_COMMON = (
     'user_sysmaint_split_installed=false\n'
 )
 
-## leaprun drives the apt interaction; sanitize-string / br_add are output-format
-## shims (their result does not reach the exit decision -- pure isolation stubs).
+## leaprun drives the apt interaction (a genuine external, talks to privleapd).
+## sanitize-string / br_add are NOT stubbed: the real helper-scripts tools run (on
+## PATH + PYTHONPATH), and their plain-text passthrough leaves the exit-code and
+## severity assertions unchanged.
 _STUBS_UPDATES_AVAILABLE = r"""
 leaprun() {
   case "${1:-}" in
@@ -45,8 +47,6 @@ leaprun() {
     *) return 0 ;;
   esac
 }
-sanitize-string() { printf '%s' "${3:-}"; }
-br_add() { printf '%s' "${1:-}"; }
 """
 
 ## Same, but the simulate FAILS -> check_operating_system emits an ERROR.
@@ -58,8 +58,6 @@ leaprun() {
     *) return 0 ;;
   esac
 }
-sanitize-string() { printf '%s' "${3:-}"; }
-br_add() { printf '%s' "${1:-}"; }
 """
 
 ## apt-get-update ITSELF fails -> "Could not check for software updates!". A
@@ -72,8 +70,6 @@ leaprun() {
     *) return 0 ;;
   esac
 }
-sanitize-string() { printf '%s' "${3:-}"; }
-br_add() { printf '%s' "${1:-}"; }
 """
 
 

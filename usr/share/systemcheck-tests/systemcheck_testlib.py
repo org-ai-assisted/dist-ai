@@ -131,10 +131,13 @@ def strings_bsh() -> str:
 
 
 def fragment_sources(*fragments: str) -> list[str]:
-    """The real files a check fragment needs, in the entrypoint's order:
-    has.bsh, preparation.bsh (emit_message & co.), then `fragments`."""
-    return [has_bsh(), os.path.join(systemcheck_dir(), 'preparation.bsh'),
-            *fragments]
+    """The real files a check fragment needs, in the systemcheck orchestrator's
+    own source order: has.bsh, strings.bsh (br_add & co.), preparation.bsh
+    (emit_message & co.), then `fragments`. strings.bsh is sourced so the REAL
+    br_add is defined -- check fragments HTML-ify output with it, so a scenario
+    must provide it as production does rather than stub a reimplementation."""
+    return [has_bsh(), strings_bsh(),
+            os.path.join(systemcheck_dir(), 'preparation.bsh'), *fragments]
 
 
 def _source_block(sources) -> str:

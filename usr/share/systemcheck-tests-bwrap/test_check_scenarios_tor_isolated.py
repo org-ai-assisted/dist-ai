@@ -38,10 +38,9 @@ TEMPLATEVM = ('/run/qubes/this-is-templatevm', '', False)
 ## Keep the TemplateVM marker ABSENT (empty /run/qubes).
 HIDE_QUBES = ['/run/qubes']
 
-## br_add (strings.bsh, adds <br> to newlines) and cleanup (cleanup.bsh) are not
-## in the files the harness sources, so stub them; a passthrough br_add preserves
-## the text the assertions look for.
-BR_ADD = "br_add() { printf '%s' \"$1\"; }"
+## cleanup (cleanup.bsh) is not in the files the harness sources, so stub it.
+## br_add (strings.bsh) IS sourced by the scenario harness now, so the REAL one
+## runs -- no stub.
 CLEANUP = 'cleanup() { :; }'
 
 
@@ -55,7 +54,7 @@ class TestTorConfigIsolatedScenarios(ScenarioTestBase):
         r = run_check_scenario_isolated(
             self.check(self.FILE), 'check_tor_config', env_setup=self.ENV,
             stubs="leaprun() { echo 'configuration was valid'; return 0; }\n"
-                  + BR_ADD + '\n' + CLEANUP,
+                  + CLEANUP,
             hide_dirs=HIDE_QUBES, place=[GATEWAY])
         self.assertCleanRun(r)
         self.assertTrue(r.has_severity('info'))
@@ -68,7 +67,7 @@ class TestTorConfigIsolatedScenarios(ScenarioTestBase):
         r = run_check_scenario_isolated(
             self.check(self.FILE), 'check_tor_config', env_setup=self.ENV,
             stubs="leaprun() { echo '[warn] bad line'; return 1; }\n"
-                  + BR_ADD + '\n' + CLEANUP,
+                  + CLEANUP,
             hide_dirs=HIDE_QUBES, place=[GATEWAY])
         self.assertCleanRun(r)
         self.assertTrue(r.has_severity('error'))
@@ -85,7 +84,7 @@ class TestTorRunningIsolatedScenarios(ScenarioTestBase):
         ## leaprun check-tor-running exits 0 -> Tor running, info, EXIT_CODE 0.
         r = run_check_scenario_isolated(
             self.check(self.FILE), 'check_tor_running', env_setup=self.ENV,
-            stubs="leaprun() { echo 'Tor is running.'; return 0; }\n" + BR_ADD,
+            stubs="leaprun() { echo 'Tor is running.'; return 0; }\n",
             hide_dirs=HIDE_QUBES, place=[GATEWAY])
         self.assertCleanRun(r)
         self.assertTrue(r.has_severity('info'))
@@ -98,7 +97,7 @@ class TestTorRunningIsolatedScenarios(ScenarioTestBase):
         ## `emit_message error`), EXIT_CODE 1.
         r = run_check_scenario_isolated(
             self.check(self.FILE), 'check_tor_running', env_setup=self.ENV,
-            stubs="leaprun() { echo 'no tor process'; return 1; }\n" + BR_ADD,
+            stubs="leaprun() { echo 'no tor process'; return 1; }\n",
             hide_dirs=HIDE_QUBES, place=[GATEWAY])
         self.assertCleanRun(r)
         self.assertTrue(r.has_severity('error'))
@@ -111,7 +110,7 @@ class TestTorRunningIsolatedScenarios(ScenarioTestBase):
         ## emission is the verbose-gated OK info, so verbose=0 yields no records.
         r = run_check_scenario_isolated(
             self.check(self.FILE), 'check_tor_running', env_setup='verbose=0',
-            stubs=BR_ADD, place=[GATEWAY, TEMPLATEVM])
+            place=[GATEWAY, TEMPLATEVM])
         self.assertCleanRun(r)
         self.assertEqual(r.records, [])
         self.assertEqual(r.exit_code, '0')

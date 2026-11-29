@@ -252,14 +252,14 @@ class TestLogCheckerCriticalKernelStream(SystemcheckTestBase):
             raw = os.path.join(td, 'journalctl_kernel.txt')
             with open(raw, 'w', encoding='utf-8') as handle:
                 handle.write('\n'.join(kernel_lines) + '\n')
-            ## log-checker is source-able: sourcing defines its functions without
-            ## auto-running or enabling strict mode; the stubs follow so they shadow.
+            ## log-checker is source-able: sourcing defines its functions (and the
+            ## real strings.bsh helpers) without auto-running or enabling strict mode.
+            ## stcatn is the REAL helper-scripts tool on PATH (not stubbed).
             script = (
                 f'source {shlex.quote(log_checker)}\n'
                 'set -o errexit\n'
                 'set -o nounset\n'
                 f'TMPDIR={shlex.quote(td)}\n'
-                'stcatn() { cat -- "$@"; }\n'
                 'check_critical_logs\n'
             )
             proc = subprocess.run(['bash', '-c', script], capture_output=True,

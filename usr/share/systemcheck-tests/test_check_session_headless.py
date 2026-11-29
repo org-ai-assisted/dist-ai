@@ -63,9 +63,7 @@ class TestCheckServicesHeadless(ScenarioTestBase):
             env_setup='check_type=user\nsystemcheck_user_manager_present=true\n'
                       'machine_command_machine=fail_stub\nmachine_command_pretty=fail_stub\n'
                       'machine_command_desc=desc',
-            stubs='fail_stub() { printf "%s\\n" "foo.service loaded failed failed"; }\n'
-                  'sanitize-string() { printf "%s" "$3"; }\n'
-                  'br_add() { printf "%s" "$1"; }')
+            stubs='fail_stub() { printf "%s\\n" "foo.service loaded failed failed"; }')
         self.assertCleanRun(r)
         self.assertTrue(r.has_severity('warning'))
         self.assertEqual(r.exit_code, '1')
@@ -79,9 +77,7 @@ class TestCheckServicesHeadless(ScenarioTestBase):
                       'systemcheck_nosession_autoskip=false\n'
                       'machine_command_machine=fail_stub\nmachine_command_pretty=fail_stub\n'
                       'machine_command_desc=desc',
-            stubs='fail_stub() { printf "%s\\n" "foo.service loaded failed failed"; }\n'
-                  'sanitize-string() { printf "%s" "$3"; }\n'
-                  'br_add() { printf "%s" "$1"; }')
+            stubs='fail_stub() { printf "%s\\n" "foo.service loaded failed failed"; }')
         self.assertCleanRun(r)
         self.assertTrue(r.has_severity('warning'))
         self.assertEqual(r.exit_code, '1')
@@ -127,11 +123,10 @@ class TestCheckJournalHeadless(ScenarioTestBase):
 
     def test_genuine_journal_failure_still_warns(self) -> None:
         ## HARD GUARD: a real read failure (privleapd connected) is NOT masked -- it warns +
-        ## exits 1. sanitize-string stubbed pass-through, as the siblings do.
+        ## exits 1. sanitize-string runs for real (plain-text passthrough).
         r = run_check_scenario(
             self.check(self.FILE), 'check_journal',
-            stubs=self._JOURNAL_BROKEN
-            + '\nsanitize-string() { printf "%s" "$3"; }')
+            stubs=self._JOURNAL_BROKEN)
         self.assertCleanRun(r)
         self.assertTrue(r.has_severity('warning'))
         self.assertEqual(r.exit_code, '1')
