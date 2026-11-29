@@ -160,7 +160,10 @@ fi
 
 ## A fifo planted at the body path (by another same-uid process sharing the spool)
 ## must NOT hang the client: a bare '>' opening a readerless fifo blocks forever.
-## The client unlinks first, so it writes a regular file and returns promptly.
+## The client unlinks first, so it writes a regular file and returns promptly. Assert
+## rc 0 (prompt SUCCESS), not merely "not 124": --kill-after makes a SIGTERM-ignoring
+## hang exit 137, so only rc 0 proves the client did not block. '! -L' so a symlink is
+## not mistaken for the expected regular file ('-f'/'-p' both dereference).
 fifo_id="pbfifotest"
 fifo_idx="pbfifoidx"
 fifo_body="${run_dir}/${fifo_id}_${fifo_idx}_progressbarx"
@@ -175,37 +178,51 @@ DISPLAY=:99 YAD_CAPTURE="${stub_dir}/yad_fifo" PATH="${stub_dir}:${PATH}" \
     --message "fifo progress" \
     --parentpid "0000000000" \
     --done || fifo_rc="$?"
-if [ "${fifo_rc}" != "124" ] && [ -f "${fifo_body}" ] && [ ! -p "${fifo_body}" ]; then
+if [ "${fifo_rc}" = "0" ] && [ -f "${fifo_body}" ] && [ ! -p "${fifo_body}" ] && [ ! -L "${fifo_body}" ]; then
   pass "client does not hang on a planted fifo body; replaces it with a regular file"
 else
   fail "client hung on or kept a planted fifo body (rc=${fifo_rc})"
 fi
 
-## A symlink planted at the body path must NOT be followed: a bare '>' through it
-## truncates/creates the victim target (a confined caller leveraging an unconfined
-## victim). The client unlinks the symlink first, so the victim is untouched and
-## the body becomes a regular file.
-sym_id="pbsymtest"
-sym_idx="pbsymidx"
-sym_body="${run_dir}/${sym_id}_${sym_idx}_progressbarx"
-victim="${stub_dir}/victim_secret"
-printf '%s\n' "SECRET-DO-NOT-TRUNCATE" > "${victim}"
-ln -s -- "${victim}" "${sym_body}"
-DISPLAY=:99 YAD_CAPTURE="${stub_dir}/yad_sym" PATH="${stub_dir}:${PATH}" \
-  "${msgcollector_libexec}/msgcollector" \
-    --progressbarx \
-    --identifier "${sym_id}" \
-    --progressbaridx "${sym_idx}" \
-    --progressbartitlex "Symlink Body Bar" \
-    --message "symlink progress" \
-    --parentpid "0000000000" \
-    --done
-victim_now="$(cat -- "${victim}")"
-if [ "${victim_now}" = "SECRET-DO-NOT-TRUNCATE" ] && [ -f "${sym_body}" ] && [ ! -L "${sym_body}" ]; then
-  pass "client does not follow a planted symlink body; victim file untouched"
-else
-  fail "client followed a planted symlink body (victim now='${victim_now}')"
-fi
+## A symlink OR hard link planted at the body path must NOT be followed: a bare '>'
+## through it truncates/creates the victim (a confined caller leveraging an unconfined
+## one). The client unlinks the planted path first, so the victim stays byte-identical
+## and the body becomes a FRESH regular file. Byte-identity is checked with cmp (not
+## $(cat), which strips trailing newlines and would miss a newline-only change) plus a
+## distinct-inode test ('! -ef'), which catches the hard-link case cmp alone could miss.
+check_planted_body_not_followed() {
+  ## $1 = label (symlink|hardlink); $2 = identifier.
+  local label="$1" vid="$2"
+  local vidx="${vid}idx"
+  local vbody="${run_dir}/${vid}_${vidx}_progressbarx"
+  ## Victim in run_dir so a hard link to it is always same-filesystem.
+  local victim="${run_dir}/${vid}_victim"
+  local victim_ref="${stub_dir}/${vid}_victim_ref"
+  printf '%s\n' "SECRET-DO-NOT-TRUNCATE" > "${victim}"
+  cp -- "${victim}" "${victim_ref}"
+  if [ "${label}" = "symlink" ]; then
+    ln -s -- "${victim}" "${vbody}"
+  else
+    ln -- "${victim}" "${vbody}"
+  fi
+  DISPLAY=:99 YAD_CAPTURE="${stub_dir}/yad_${vid}" PATH="${stub_dir}:${PATH}" \
+    "${msgcollector_libexec}/msgcollector" \
+      --progressbarx \
+      --identifier "${vid}" \
+      --progressbaridx "${vidx}" \
+      --progressbartitlex "Victim Body Bar" \
+      --message "victim progress" \
+      --parentpid "0000000000" \
+      --done
+  if cmp -s -- "${victim}" "${victim_ref}" \
+    && [ -f "${vbody}" ] && [ ! -L "${vbody}" ] && [ ! "${vbody}" -ef "${victim}" ]; then
+    pass "client does not follow a planted ${label} body; victim untouched"
+  else
+    fail "client followed a planted ${label} body; victim modified or body not fresh"
+  fi
+}
+check_planted_body_not_followed "symlink" "pbsymtest"
+check_planted_body_not_followed "hardlink" "pbhltest"
 
 printf '%s\n' "$0: Results: ${PASS} passed, ${FAIL} failed"
 if [ "${FAIL}" -ne "0" ]; then
