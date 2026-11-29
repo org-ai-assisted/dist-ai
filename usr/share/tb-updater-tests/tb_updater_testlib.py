@@ -28,6 +28,12 @@ def _repo() -> str:
     return os.environ.get("TB_UPDATER_REPO", "").strip()
 
 
+## The canonical "tb-updater is installed" marker: its main binary. Present ->
+## the package is installed, so any OTHER missing subject is a broken/partial
+## install (FATAL), not an absent target (SKIP). Absent -> nothing is installed.
+_INSTALL_ANCHOR = "/usr/bin/update-torbrowser"
+
+
 def _resolve(rel_from_repo: str, installed: str, label: str) -> str:
     repo = _repo()
     if repo:
@@ -43,7 +49,16 @@ def _resolve(rel_from_repo: str, installed: str, label: str) -> str:
         sys.exit(1)
     if os.path.isfile(installed):
         return installed
-    ## No checkout and nothing installed: the target is genuinely unavailable.
+    ## No checkout. If tb-updater is INSTALLED (anchor present) yet this subject
+    ## is missing, the install is broken/partial -- a bug, not an absent target.
+    ## Skipping it would silently drop this subject's regression checks on a
+    ## broken install (e.g. a missing version-parser.py / setpriv-tb-updater
+    ## reading as "tests passed"), so FATAL (exit 1), never a skip.
+    if os.path.isfile(_INSTALL_ANCHOR):
+        print(f"FATAL: tb-updater is installed but {installed!r} is missing "
+              f"(partial/broken install).", file=sys.stderr)
+        sys.exit(1)
+    ## Neither a checkout nor an install: the target is genuinely unavailable.
     ## target_available_probe.py turns this (77) into a whole-suite SKIP; it is
     ## the single authorized skip point.
     print(f"{label} not found (set TB_UPDATER_REPO); skipping.", file=sys.stderr)

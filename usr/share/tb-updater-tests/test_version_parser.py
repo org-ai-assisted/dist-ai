@@ -27,8 +27,10 @@ distinguish "reject, keep installed version" (3) from "environment error" (2).
 """
 
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 
 import pytest
 
@@ -47,9 +49,30 @@ except SystemExit as exc:
         raise
     pytest.skip("version-parser.py not available", allow_module_level=True)
 
-## The parser REQUIRES both paths under /tmp, so every fixture file lives there,
-## not under pytest's tmp_path (which is typically /var/tmp/... on these hosts).
+## The parser REQUIRES both paths under /tmp, so every in-tree fixture lives
+## there. The /tmp-confinement REJECT tests need a path PROVABLY not under /tmp:
+## pytest's tmp_path is NOT guaranteed outside /tmp (a CI runner commonly bases
+## it under /tmp), which would silently turn an "outside /tmp" reject test into
+## an "inside /tmp" accept. Use an explicit /var/tmp path instead.
 TMP_ROOT = "/tmp"
+NONTMP_ROOT = "/var/tmp"
+
+_created_dirs = []
+
+
+def _mkdir(base=TMP_ROOT):
+    d = tempfile.mkdtemp(prefix="tb-version-parser-test-", dir=base)
+    _created_dirs.append(d)
+    return d
+
+
+@pytest.fixture(autouse=True)
+def _cleanup_created_dirs():
+    ## Remove every fixture dir (incl. the 2 MiB oversized input) after each
+    ## test, pass or fail -- no /tmp or /var/tmp leakage across runs.
+    yield
+    while _created_dirs:
+        shutil.rmtree(_created_dirs.pop(), ignore_errors=True)
 
 
 def _run(input_path, output_path):
@@ -61,26 +84,20 @@ def _run(input_path, output_path):
         capture_output=True, text=True, check=False, timeout=30)
 
 
-def _tmpfile(tmp_path_factory, name, data):
-    ## A real file under /tmp (the parser rejects anything else). pytest's
-    ## basetemp is not under /tmp here, so allocate our own uniquely-named dir.
-    import tempfile
-    d = tempfile.mkdtemp(prefix="tb-version-parser-test-", dir=TMP_ROOT)
-    p = os.path.join(d, name)
+def _tmpfile(name, data, base=TMP_ROOT):
+    p = os.path.join(_mkdir(base), name)
     mode = "wb" if isinstance(data, (bytes, bytearray)) else "w"
     with open(p, mode) as handle:
         handle.write(data)
     return p
 
 
-def _out(_unused=None):
-    import tempfile
-    d = tempfile.mkdtemp(prefix="tb-version-parser-test-out-", dir=TMP_ROOT)
-    return os.path.join(d, "out")
+def _out(base=TMP_ROOT):
+    return os.path.join(_mkdir(base), "out")
 
 
-def test_valid_version_extracted(tmp_path_factory):
-    src = _tmpfile(tmp_path_factory, "in.json", '{"version": "14.5.3"}')
+def test_valid_version_extracted():
+    src = _tmpfile("in.json", '{"version": "14.5.3"}')
     out = _out()
     proc = _run(src, out)
     assert proc.returncode == 0, proc.stderr
@@ -88,19 +105,18 @@ def test_valid_version_extracted(tmp_path_factory):
         assert handle.read() == "14.5.3"
 
 
-def test_input_outside_tmp_refused(tmp_path):
-    ## tmp_path is NOT under /tmp on these hosts -> the /tmp confinement must
-    ## reject it (exit 2) before any read.
-    src = tmp_path / "in.json"
-    src.write_text('{"version": "14.5.3"}', encoding="utf-8")
-    proc = _run(str(src), _out())
+def test_input_outside_tmp_refused():
+    ## Input under /var/tmp (provably NOT under /tmp) -> the /tmp confinement
+    ## must reject it (exit 2) before any read.
+    src = _tmpfile("in.json", '{"version": "14.5.3"}', base=NONTMP_ROOT)
+    proc = _run(src, _out())
     assert proc.returncode == 2, proc.stderr
 
 
-def test_output_outside_tmp_refused(tmp_path_factory, tmp_path):
-    src = _tmpfile(tmp_path_factory, "in.json", '{"version": "14.5.3"}')
-    out = tmp_path / "out"  ## not under /tmp
-    proc = _run(src, str(out))
+def test_output_outside_tmp_refused():
+    src = _tmpfile("in.json", '{"version": "14.5.3"}')
+    out = _out(base=NONTMP_ROOT)  ## not under /tmp
+    proc = _run(src, out)
     assert proc.returncode == 2, proc.stderr
 
 
@@ -110,52 +126,51 @@ def test_missing_input_refused():
     assert proc.returncode == 2, proc.stderr
 
 
-def test_oversized_input_refused(tmp_path_factory):
+def test_oversized_input_refused():
     ## 2 MiB + 1 byte: the size cap must refuse before parsing. Content is
     ## otherwise-valid JSON padded with whitespace so only the SIZE trips it.
     body = '{"version": "14.5.3"}'
     pad = " " * (2 * 1024 * 1024 + 1 - len(body))
-    src = _tmpfile(tmp_path_factory, "in.json", body + pad)
+    src = _tmpfile("in.json", body + pad)
     proc = _run(src, _out())
     assert proc.returncode == 3, proc.stderr
 
 
-def test_non_utf8_input_refused(tmp_path_factory):
-    src = _tmpfile(tmp_path_factory, "in.json", b"\xff\xfe\x00bad")
+def test_non_utf8_input_refused():
+    src = _tmpfile("in.json", b"\xff\xfe\x00bad")
     proc = _run(src, _out())
     assert proc.returncode == 3, proc.stderr
 
 
-def test_malformed_json_refused(tmp_path_factory):
-    src = _tmpfile(tmp_path_factory, "in.json", '{"version": ')
+def test_malformed_json_refused():
+    src = _tmpfile("in.json", '{"version": ')
     proc = _run(src, _out())
     assert proc.returncode == 3, proc.stderr
 
 
-def test_json_not_object_refused(tmp_path_factory):
+def test_json_not_object_refused():
     ## A JSON array deserializes to a list, not a dict -> reject.
-    src = _tmpfile(tmp_path_factory, "in.json", '["14.5.3"]')
+    src = _tmpfile("in.json", '["14.5.3"]')
     proc = _run(src, _out())
     assert proc.returncode == 3, proc.stderr
 
 
-def test_version_not_string_refused(tmp_path_factory):
-    src = _tmpfile(tmp_path_factory, "in.json", '{"version": 1453}')
+def test_version_not_string_refused():
+    src = _tmpfile("in.json", '{"version": 1453}')
     proc = _run(src, _out())
     assert proc.returncode == 3, proc.stderr
 
 
-def test_version_missing_refused(tmp_path_factory):
+def test_version_missing_refused():
     ## No 'version' key -> get() returns None, which is not a str -> reject.
-    src = _tmpfile(tmp_path_factory, "in.json", '{"other": "14.5.3"}')
+    src = _tmpfile("in.json", '{"other": "14.5.3"}')
     proc = _run(src, _out())
     assert proc.returncode == 3, proc.stderr
 
 
-def test_version_too_long_refused(tmp_path_factory):
+def test_version_too_long_refused():
     ## 21 characters, one past the 20-char cap.
-    src = _tmpfile(tmp_path_factory, "in.json",
-                   '{"version": "123456789012345678901"}')
+    src = _tmpfile("in.json", '{"version": "123456789012345678901"}')
     proc = _run(src, _out())
     assert proc.returncode == 3, proc.stderr
 
