@@ -17,8 +17,8 @@
 ## writes only to fd 3), so the capture pipe is never held here regardless of trap timing.
 ##
 ## This sources the REAL tool (its BASH_SOURCE guard skips main) and re-execs itself in probe
-## mode under `timeout`: on the OLD code the probe DEADLOCKS (timeout -> 124); on the fix it
-## returns promptly.
+## mode under `timeout`: on the OLD code the probe DEADLOCKS (timeout -> 124/137); on the fix it
+## returns cleanly (rc 0). The assertion is fail-CLOSED -- only a clean return passes.
 
 set -o errexit
 set -o nounset
@@ -32,17 +32,24 @@ test_dir="$( cd -- "$( dirname -- "${BASH_SOURCE[0]}" )" && pwd )"
 tool="${test_dir}/../../bin/anondate-vm-sim"
 
 ## Probe mode: start the heartbeat inside a command substitution and leave the subshell via
-## exit WITHOUT stopping it (the die path). fd 3 is held open for the whole probe (simulating
-## main alive) so the heartbeat cannot self-heal via an fd-3 close -- isolating the fd-1
-## property. With the bug the parent read below hangs; with the fix it returns.
+## exit WITHOUT stopping it (the die path -- exactly the abandonment the fd-1 redirect must
+## survive). fd 3 is held open (simulating main alive) so the heartbeat cannot self-heal via an
+## fd-3 close -- isolating the fd-1 property. The started pid is recorded so the parent reaps
+## the abandoned heartbeat (this test must leak no process). With the bug the parent read hangs;
+## with the fix it returns.
 if [ "${AVS_HB_PROBE:-}" = '1' ]; then
-   HEARTBEAT_SECS=1
+   ## ANONDATE_SIM_HEARTBEAT_SECS + me are consumed by _avs_hb_start in the sourced tool.
+   # shellcheck disable=SC2034
+   ANONDATE_SIM_HEARTBEAT_SECS=1
+   # shellcheck disable=SC2034
    me='hbprobe'
    exec 3>/dev/null
    # shellcheck source=../../bin/anondate-vm-sim
    source "${tool}"
    ## the command sub exits 2 (the die path); tolerate it with || true, never an errexit toggle.
-   out="$( _avs_hb_start probe; exit 2 )" || true
+   ## _avs_hb_pid is assigned by _avs_hb_start in the sourced tool.
+   # shellcheck disable=SC2154
+   out="$( _avs_hb_start probe; printf '%s' "${_avs_hb_pid}" > "${AVS_HB_PIDFILE}"; exit 2 )" || true
    printf '%s' "${out}" >/dev/null
    exit 0
 fi
@@ -55,20 +62,27 @@ ok()  { pass_count=$(( pass_count + 1 )); printf '%s\n' "PASS: $1"; }
 bad() { fail_count=$(( fail_count + 1 )); printf '%s\n' "FAIL: $1"; }
 
 ## --- the deadlock regression -------------------------------------------------
-## Re-exec this file in probe mode under a timeout. 124 == timed out == the fd-1 deadlock is
-## present; any other code == the capture returned (fixed).
+## Re-exec this file in probe mode under a timeout. Fail-CLOSED: only a clean return (rc 0)
+## passes; a hang (124 SIGTERM / 137 SIGKILL escalation) or ANY other code is a failure.
+pidfile="$(mktemp)"
 probe_rc=0
-timeout --kill-after=8 8 env AVS_HB_PROBE=1 bash "${BASH_SOURCE[0]}" >/dev/null 2>&1 || probe_rc=$?
-if [ "${probe_rc}" = '124' ]; then
-   bad "heartbeat does not deadlock a capturing caller (timed out -> fd 1 held open)"
+timeout --kill-after=8 8 env AVS_HB_PROBE=1 AVS_HB_PIDFILE="${pidfile}" bash "${BASH_SOURCE[0]}" >/dev/null 2>&1 || probe_rc=$?
+## reap the heartbeat the probe deliberately abandoned (kill -> its TERM trap reaps the sleep too)
+leaked="$(cat "${pidfile}" 2>/dev/null || true)"
+[ -z "${leaked}" ] || kill "${leaked}" 2>/dev/null || true
+safe-rm --force -- "${pidfile}" 2>/dev/null || true
+if [ "${probe_rc}" = '0' ]; then
+   ok "heartbeat does not deadlock a capturing caller"
 else
-   ok "heartbeat does not deadlock a capturing caller (returned rc ${probe_rc})"
+   bad "heartbeat deadlocks/errors a capturing caller (rc ${probe_rc})"
 fi
 
-## --- _avs_hb_stop actually reaps, idempotently -------------------------------
-## HEARTBEAT_SECS + me are consumed by _avs_hb_start in the sourced tool, not locally.
+## --- _avs_hb_stop reaps the WHOLE heartbeat (bash + sleep child), idempotently ------
+## A long interval so a leaked `sleep` child would linger observably (the finding-3 regression:
+## killing only the heartbeat bash orphans its foreground sleep to init, holding fd 3).
+## ANONDATE_SIM_HEARTBEAT_SECS + me are consumed by _avs_hb_start in the sourced tool.
 # shellcheck disable=SC2034
-HEARTBEAT_SECS=1
+ANONDATE_SIM_HEARTBEAT_SECS=30
 # shellcheck disable=SC2034
 me='hbtest'
 exec 3>/dev/null
@@ -84,11 +98,28 @@ if [ -n "${hb_pid}" ] && kill -0 "${hb_pid}" 2>/dev/null; then
 else
    bad "heartbeat is alive after start"
 fi
+## Wait (bounded) for the sleep child to appear, so the reap assertion is race-free.
+sleep_pid=''
+waited_ms=0
+while [ "${waited_ms}" -lt 3000 ]; do
+   sleep_pid="$(pgrep -P "${hb_pid}" 2>/dev/null | head -n 1 || true)"
+   [ -z "${sleep_pid}" ] || break
+   sleep 0.1
+   waited_ms=$(( waited_ms + 100 ))
+done
 _avs_hb_stop
 if kill -0 "${hb_pid}" 2>/dev/null; then
-   bad "_avs_hb_stop reaps the heartbeat"
+   bad "_avs_hb_stop reaps the heartbeat bash"
 else
-   ok "_avs_hb_stop reaps the heartbeat"
+   ok "_avs_hb_stop reaps the heartbeat bash"
+fi
+## finding-3 regression: the sleep child must be reaped too, not orphaned to init.
+if [ -z "${sleep_pid}" ]; then
+   bad "sleep child was observable before stop (test precondition)"
+elif kill -0 "${sleep_pid}" 2>/dev/null; then
+   bad "_avs_hb_stop reaps the sleep child (still alive -> orphaned, holds fd 3)"
+else
+   ok "_avs_hb_stop reaps the sleep child"
 fi
 ## idempotent: a second stop is a clean no-op
 if _avs_hb_stop; then

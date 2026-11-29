@@ -255,11 +255,22 @@ restore_golden() {
 ## not fire a RETURN trap) would orphan it still holding the pipe, and the parent read would
 ## never see EOF -> deadlock. Redirecting fd 1 here breaks that regardless of trap timing.
 ## Kill-safe: writes stop (|| exit 0) when fd 3 closes.
+## TERM handler for the heartbeat subshell (R-051: no inline trap command). Kills the current
+## backgrounded sleep (dynamic-scope ${hb_sleep} from the subshell) so the WHOLE heartbeat is
+## reaped, then exits.
+_avs_hb_child_term() { kill "${hb_sleep:-}" 2>/dev/null || true; exit 0; }
 _avs_hb_start() {
    local label="$1"
-   ( local waited=0
+   ( local hb_sleep='' waited=0
+     ## Run sleep in the BACKGROUND and wait on it, with a TERM handler that kills it: so
+     ## _avs_hb_stop's kill reaps the WHOLE heartbeat. A plain foreground `sleep` would be a
+     ## child this subshell's death does NOT signal -- it would be orphaned to init, still
+     ## holding fd 3, for up to HEARTBEAT_SECS.
+     trap _avs_hb_child_term TERM
      while :; do
-        sleep "${HEARTBEAT_SECS}"
+        sleep "${HEARTBEAT_SECS}" &
+        hb_sleep=$!
+        wait "${hb_sleep}"
         waited=$(( waited + HEARTBEAT_SECS ))
         printf '%s\n' "${me}: ... ${label} busy ${waited}s (boot / Tor bootstrap / upgrade)" >&3 2>/dev/null || exit 0
      done ) 1>/dev/null &
