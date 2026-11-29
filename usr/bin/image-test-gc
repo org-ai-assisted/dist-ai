@@ -24,6 +24,10 @@ export LC_ALL=C
 
 me="${0##*/}"
 VBOXMANAGE="${VBOXMANAGE:-VBoxManage}"
+## kvm backend seams (mirror the fleet: dm-whonix-pair, dm-shared-apt-repo). The eph
+## user's libvirt state is per-user under qemu:///session.
+VIRSH="${VIRSH:-virsh}"
+LIBVIRT_URI="${LIBVIRT_URI:-qemu:///session}"
 ## Base dir for VBoxXPCOMIPCD's per-user IPC socket dir (.vbox-<user>-ipc). VBox
 ## puts it at /tmp/.vbox-<user>-ipc for the sudo'd eph account (env_reset strips
 ## TMPDIR); its fixed socket location, not a redirectable temp path. Test overrides.
@@ -33,6 +37,17 @@ VBOX_IPC_BASE="${VBOX_IPC_BASE:-/tmp}"
 die() {
    printf '%s\n' "${me}: ERROR: ${2}" >&2
    exit "$1"
+}
+
+## Run virsh as the ephemeral user against its per-user session libvirt -- the IDENTICAL
+## form dm-release-test uses for the same account-scoped teardown (sudo -u <account> --
+## VIRSH --connect LIBVIRT_URI). No explicit XDG_RUNTIME_DIR: libvirt falls back to the
+## user's /run/user/<uid> (present whenever the account has session-libvirt state to
+## clean), and persistent domains load from the user's config home regardless.
+virsh_eph() {
+   local u="$1"
+   shift
+   sudo -u "${u}" -- "${VIRSH}" --connect "${LIBVIRT_URI}" "$@"
 }
 
 main() {
@@ -88,14 +103,45 @@ main() {
          ;;
    esac
 
-   ## The eph-* safety guard above applies to BOTH backends. The kvm (libvirt-domain)
-   ## wipe backend is not yet ported -- fail fast rather than silently skip cleanup and
-   ## report a false "done" that leaves domains/overlays accumulating.
+   home="$(getent passwd "${user}" | cut -d: -f6)"
+
+   ## The eph-* safety guard above applies to BOTH backends; dispatch to the backend
+   ## wipe. The kvm arm wipes the eph user's per-user qemu:///session libvirt state with
+   ## the SAME fail-closed discipline as the vbox arm (rc-checked list via assignment,
+   ## strict undefine, abort-before-wipe). Defensive cleanup: the serial boot lane runs
+   ## bare qemu with -snapshot and defines NO domains, but any other kvm tool an eph user
+   ## runs (an install, a share test) can leave a defined domain -- wipe whatever exists.
    if [ "${target}" = 'kvm' ]; then
-      die 2 "--target kvm GC is under construction: the libvirt-domain wipe backend is not yet ported; use --target virtualbox"
+      local doms_raw dom images_dir
+      local -a doms=()
+      printf '%s\n' "${me}: wiping libvirt (${LIBVIRT_URI}) state for ${user}"
+      ## Capture the domain list with an rc-checked command substitution (NOT process
+      ## substitution, whose failure never reaches errexit) -- a broken `list` must abort
+      ## BEFORE the images wipe, never fall through to a false "done" with domains alive.
+      doms_raw="$(virsh_eph "${user}" list --all --name)"
+      mapfile -t doms < <(printf '%s\n' "${doms_raw}")
+      ## destroy (power off, ignore-if-off) then STRICT undefine every defined domain.
+      ## --nvram removes the per-domain EFI varstore so undefine of an OVMF/EFI domain
+      ## does not fail "cannot delete inactive domain with nvram". NOT --remove-all-storage
+      ## (the safety crux): that could delete a SHARED pool base; storage is reclaimed by
+      ## wiping ONLY the eph user's PRIVATE images dir below. undefine MUST succeed (a
+      ## swallowed failure strands a defined domain), mirroring the vbox strict unregister.
+      for dom in "${doms[@]}"; do
+         [ -n "${dom}" ] || continue
+         virsh_eph "${user}" destroy "${dom}" 2>/dev/null || true
+         virsh_eph "${user}" undefine --nvram "${dom}"
+      done
+      ## Drop the eph user's PRIVATE session-pool images dir (the default qemu:///session
+      ## pool target; throwaway per-run overlays live here). Unconditional, mirroring the
+      ## vbox `safe-rm "${home}/VirtualBox VMs"`: the eph-* home is disposable and holds
+      ## NO shared base -- the shared/pristine base is a persist-* account's pool volume
+      ## (gc-refused), never in an eph-* user's dir.
+      images_dir="${home}/.local/share/libvirt/images"
+      safe-rm --recursive --force -- "${images_dir}"
+      printf '%s\n' "${me}: done"
+      return 0
    fi
 
-   home="$(getent passwd "${user}" | cut -d: -f6)"
    printf '%s\n' "${me}: wiping VirtualBox state for ${user}"
    ## Capture the VM list with an rc-checked command substitution (separate from
    ## `local`, which would mask the rc) -- NOT process substitution, whose failure

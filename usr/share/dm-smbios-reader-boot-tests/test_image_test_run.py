@@ -31,28 +31,40 @@ def _write_exec(path, body):
     path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
 
-def _make_env(tmp_path, target_line, dm_vbox_body='exit 0\n'):
+def _make_env(tmp_path, target_line, dm_vbox_body='exit 0\n',
+              dm_args=None, dm_image_test_body='exit 0\n'):
     binp = tmp_path / 'bin'
     binp.mkdir()
     marker = tmp_path / 'dm-vbox.calls'
+    im_marker = tmp_path / 'dm-image-test.calls'
     ## dm-vm-lock re-exec is `dm-vm-lock acquire ... -- "$0" "$@"`; drop through to the
     ## real script by skipping up to and including the '--'. MUST export DM_VM_LOCK_HELD
     ## (as the real lock does) or the re-exec'd script re-locks forever.
     _write_exec(binp / 'dm-vm-lock',
                 'export DM_VM_LOCK_HELD=1\n'
                 'while [ "$1" != "--" ]; do shift; done\nshift\nexec "$@"\n')
-    ## sudo -> drop the leading '-u <user>' and exec the rest (mktemp, DM_VBOX stub).
+    ## sudo -> drop the leading '-u <user>' and exec the rest (mktemp, the backend stub).
     _write_exec(binp / 'sudo', 'shift 2\nexec "$@"\n')
     _write_exec(binp / 'id', 'exit 0\n')
     dm_vbox = binp / 'dm-smbios-reader-vbox-stub'
     _write_exec(dm_vbox, 'echo "$@" >> "' + str(marker) + '"\n' + dm_vbox_body)
+    ## The kvm serial backend: record its argv (so a test asserts the mapped
+    ## --target kvm <DM_ARGS> --serial-log invocation) and return a chosen rc.
+    dm_image_test = binp / 'dm-smbios-reader-image-test-stub'
+    _write_exec(dm_image_test,
+                'echo "$@" >> "' + str(im_marker) + '"\n' + dm_image_test_body)
 
     config = tmp_path / 'image-test.conf'
+    if dm_args is None:
+        dm_args_line = 'DM_ARGS=()'
+    else:
+        dm_args_line = 'DM_ARGS=(' \
+            + ' '.join('"' + a + '"' for a in dm_args) + ')'
     lines = [
         'NAME="unit"',
         'TEST_USER="tester"',
         'MODE="run"',
-        'DM_ARGS=()',
+        dm_args_line,
     ]
     if target_line is not None:
         lines.append(target_line)
@@ -61,8 +73,10 @@ def _make_env(tmp_path, target_line, dm_vbox_body='exit 0\n'):
     environ = dict(os.environ)
     environ['PATH'] = str(binp) + os.pathsep + environ['PATH']
     environ['DM_VBOX'] = str(dm_vbox)
+    environ['DM_IMAGE_TEST'] = str(dm_image_test)
     environ['IMAGE_TEST_RESULTS_ROOT'] = str(tmp_path / 'results')
-    return {'config': config, 'marker': marker, 'environ': environ}
+    return {'config': config, 'marker': marker, 'im_marker': im_marker,
+            'results': tmp_path / 'results', 'environ': environ}
 
 
 def _run(env):
@@ -71,13 +85,53 @@ def _run(env):
         capture_output=True, text=True, timeout=60)
 
 
-def test_target_kvm_gated_wip(tmp_path):
-    ## TARGET kvm dies (exit 2) with a clear message and NEVER invokes the vbox tool.
-    env = _make_env(tmp_path, 'TARGET="kvm"')
+def test_target_kvm_drives_serial_tool(tmp_path):
+    ## TARGET kvm drives the SERIAL tool dm-smbios-reader-image-test with
+    ## `--target kvm <DM_ARGS> --serial-log <log>` (the mapped args), and NEVER the
+    ## vbox tool. DM_ARGS are passed through verbatim; MODE is a publish label only.
+    env = _make_env(tmp_path, 'TARGET="kvm"',
+                    dm_args=['--disk', '/img.qcow2', '--firmware', 'efi'])
     res = _run(env)
-    assert res.returncode == 2, res.stdout + res.stderr
-    assert 'under construction' in res.stderr
-    assert not env['marker'].exists(), 'kvm gate must not reach the vbox tool'
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert not env['marker'].exists(), 'kvm run must not invoke the vbox tool'
+    assert env['im_marker'].exists(), 'kvm run did not drive the serial tool'
+    call = env['im_marker'].read_text()
+    assert '--target kvm' in call, call
+    assert '--disk /img.qcow2 --firmware efi' in call, call
+    assert '--serial-log ' in call, call
+
+
+def test_target_kvm_serial_log_before_remainder(tmp_path):
+    ## REGRESSION: dm-smbios-reader-image-test collects post-'--' DM_ARGS tokens as
+    ## argparse.REMAINDER (dm-smbios-reader-qemu passthrough). --serial-log MUST be
+    ## emitted BEFORE DM_ARGS so a trailing '-- <qemu args>' cannot swallow it.
+    env = _make_env(tmp_path, 'TARGET="kvm"',
+                    dm_args=['--disk', '/img.qcow2', '--', '--memory', '2048'])
+    res = _run(env)
+    assert res.returncode == 0, res.stdout + res.stderr
+    call = env['im_marker'].read_text()
+    ## the standalone '--' separator must come AFTER --serial-log, never before it.
+    assert call.index('--serial-log') < call.index(' -- '), call
+
+
+def test_target_kvm_rc_passthrough(tmp_path):
+    ## A non-zero serial-tool rc is the PUBLISHED verdict -- preserved, never masked by
+    ## the publish (the run's real result must survive to result.json / the console).
+    env = _make_env(tmp_path, 'TARGET="kvm"',
+                    dm_args=['--disk', '/img.qcow2'],
+                    dm_image_test_body='exit 5\n')
+    res = _run(env)
+    assert res.returncode == 5, res.stdout + res.stderr
+    assert env['im_marker'].exists(), 'serial tool was not driven'
+
+
+def test_target_kvm_publishes(tmp_path):
+    ## The kvm run still PUBLISHES: image_test_results_publish is invoked, so the run
+    ## dir for NAME is created (empty screenshot; the serial log is the step evidence).
+    env = _make_env(tmp_path, 'TARGET="kvm"', dm_args=['--disk', '/img.qcow2'])
+    res = _run(env)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert (env['results'] / 'unit').is_dir(), 'publish did not create the run subtree'
 
 
 def test_target_bogus_rejected(tmp_path):

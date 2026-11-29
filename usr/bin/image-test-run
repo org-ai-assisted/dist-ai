@@ -47,6 +47,18 @@ if [ -d "${script_dir}/../libexec/image-test" ]; then
 else
    image_test_libexec='/usr/libexec/image-test'
 fi
+
+## The kvm backend drives the serial battery dm-smbios-reader-image-test, which
+## lives under usr/share/dm-smbios-reader-boot-tests (not usr/bin). Resolve the
+## checkout sibling else the installed path (same source either way), overridable
+## via DM_IMAGE_TEST so the suite can stub it -- mirrors the DM_VBOX seam above.
+if [ -n "${DM_IMAGE_TEST:-}" ]; then
+   dm_image_test="${DM_IMAGE_TEST}"
+elif [ -x "${script_dir}/../share/dm-smbios-reader-boot-tests/dm-smbios-reader-image-test" ]; then
+   dm_image_test="${script_dir}/../share/dm-smbios-reader-boot-tests/dm-smbios-reader-image-test"
+else
+   dm_image_test='/usr/share/dm-smbios-reader-boot-tests/dm-smbios-reader-image-test'
+fi
 # shellcheck source=../libexec/image-test/results-publish.bsh
 source "${image_test_libexec}/results-publish.bsh"
 
@@ -107,16 +119,11 @@ main() {
    esac
 
    ## TARGET selects the backend; default virtualbox keeps every existing config
-   ## unchanged. The kvm run backend is not yet ported -- gate it HONESTLY so a kvm
-   ## config fails loudly instead of silently driving the vbox tool against a kvm image.
-   ## Validated AFTER the dm-vm-lock re-exec because TARGET is config-sourced; a WIP kvm
-   ## config harmlessly acquires then releases the work lock on the die below.
+   ## unchanged. Validated AFTER the dm-vm-lock re-exec because TARGET is config-sourced;
+   ## a bogus TARGET harmlessly acquires then releases the work lock on the die below.
    case "${TARGET}" in
-      virtualbox)
+      virtualbox|kvm)
          true
-         ;;
-      kvm)
-         die 2 "config '${config}': TARGET kvm image-test run is under construction: the kvm run backend is not yet ported; use TARGET=virtualbox"
          ;;
       *)
          die 2 "config '${config}': TARGET must be virtualbox or kvm, got '${TARGET}'"
@@ -133,29 +140,49 @@ main() {
       fi
    done
 
-   ## dm-smbios-reader-vbox runs as TEST_USER and writes the screenshot to a path the test user
-   ## owns (the web root is not user-writable); the runner (root) then republishes
-   ## it via the shared publisher -- root reads the test user's file directly.
-   local shot_user rc outdir verdict
-   shot_user="$(sudo -u "${TEST_USER}" -- mktemp --tmpdir "image-test-${NAME}.XXXXXX.png")"
-
-   ## The VM step may FAIL (that is the signal we publish) -- capture rc, never
-   ## let it abort the publish. The publisher derives verdict/pass/status from rc.
+   ## The VM step produces a per-run evidence artifact owned by TEST_USER (the web
+   ## root is not user-writable); the runner (root) then republishes it via the
+   ## shared publisher -- root reads the test user's file directly. The vbox backend
+   ## drives dm-smbios-reader-vbox (a GUI/OCR SCREENSHOT run); the kvm backend drives
+   ## the dm-smbios-reader-image-test SERIAL battery, which has no display -- its
+   ## evidence is the SERIAL LOG, published as the step stdout tail with an EMPTY
+   ## screenshot (image_test_results_publish explicitly supports an empty shot_src).
+   local rc outdir verdict artifact
+   local -a publish_args=()
    rc=0
-   sudo -u "${TEST_USER}" -- "${DM_VBOX}" "${MODE}" "${DM_ARGS[@]}" \
-      --shot "${shot_user}" || rc=$?
+   if [ "${TARGET}" = 'kvm' ]; then
+      artifact="$(sudo -u "${TEST_USER}" -- mktemp --tmpdir "image-test-${NAME}.XXXXXX.log")"
+      ## DM_ARGS are dm-smbios-reader-image-test flags verbatim (--disk/--iso/
+      ## --firmware/--session/--run/...); MODE is the publish label only (the serial
+      ## tool has no run/install subcommand). --serial-log is the kvm analogue of the
+      ## vbox --shot. --target/--serial-log go BEFORE DM_ARGS: the serial tool collects
+      ## any post-'--' tokens in DM_ARGS as dm-smbios-reader-qemu passthrough
+      ## (argparse.REMAINDER), so a trailing --serial-log would be swallowed into it.
+      ## The step may FAIL (that is the signal we publish) -- capture rc, never let it
+      ## abort the publish.
+      sudo -u "${TEST_USER}" -- "${dm_image_test}" --target kvm \
+         --serial-log "${artifact}" "${DM_ARGS[@]}" || rc=$?
+      publish_args=( "${RESULTS_ROOT}" "${NAME}" "${TEST_USER}" "${MODE}" \
+         "${rc}" "" --step-stdout-file "${artifact}" "${expect[@]}" )
+   else
+      artifact="$(sudo -u "${TEST_USER}" -- mktemp --tmpdir "image-test-${NAME}.XXXXXX.png")"
+      ## The VM step may FAIL (that is the signal we publish) -- capture rc, never
+      ## let it abort the publish. The publisher derives verdict/pass/status from rc.
+      sudo -u "${TEST_USER}" -- "${DM_VBOX}" "${MODE}" "${DM_ARGS[@]}" \
+         --shot "${artifact}" || rc=$?
+      publish_args=( "${RESULTS_ROOT}" "${NAME}" "${TEST_USER}" "${MODE}" \
+         "${rc}" "${artifact}" "${expect[@]}" )
+   fi
 
    ## A publish failure must NOT abort the runner or change the VM verdict: keep
-   ## rc, log it, still clean up the temp shot and return the real result (the run
-   ## simply has no results-plane entry -- NO-DATA, never a faked or downgraded
+   ## rc, log it, still clean up the temp artifact and return the real result (the
+   ## run simply has no results-plane entry -- NO-DATA, never a faked or downgraded
    ## verdict, and <name>/latest stays at the last good run, not repointed at an
    ## empty dir).
-   outdir="$(image_test_results_publish \
-      "${RESULTS_ROOT}" "${NAME}" "${TEST_USER}" "${MODE}" \
-      "${rc}" "${shot_user}" "${expect[@]}")" \
+   outdir="$(image_test_results_publish "${publish_args[@]}")" \
       || { printf '%s\n' "${me}: WARNING: results publish failed (rc=${rc} preserved)" >&2; outdir='(publish-failed)'; }
-   if [ -f "${shot_user}" ]; then
-      safe-rm --force -- "${shot_user}"
+   if [ -f "${artifact}" ]; then
+      safe-rm --force -- "${artifact}"
    fi
 
    ## Verdict from the SAME shared helper the publisher uses for result.json, so the

@@ -12,8 +12,13 @@ process substitution did NOT propagate (errexit/pipefail could not see it), so t
 script wiped the VM folder and printed "done" while registrations survived; the
 unregister failure was also swallowed. The fix rc-checks the list via an assignment
 (not <(...)) and makes unregister strict. These tests drive the REAL image-test-gc
-with PATH stubs (sudo dropped to a passthrough, VBoxManage/getent/id/safe-rm faked)
-and assert it aborts BEFORE the folder wipe when list or unregister fails.
+with PATH stubs (sudo dropped to a passthrough, VBoxManage/virsh/getent/id/safe-rm
+faked) and assert it aborts BEFORE the folder wipe when list or unregister fails.
+
+The kvm (`--target kvm`) backend mirrors that discipline against libvirt qemu:///session
+(rc-checked `virsh list`, strict `undefine --nvram`, abort-before-wipe) and NEVER issues
+`--remove-all-storage` -- it reclaims storage by wiping only the eph user's PRIVATE images
+dir, so a shared pool base (a persist-* account's volume) can never be in scope.
 """
 
 import os
@@ -35,27 +40,32 @@ def _write_exec(path, body):
 def env(tmp_path):
     """A stub PATH + env so the real image-test-gc runs unprivileged.
 
-    sudo -> drop the leading '-u <user>' and exec the rest (so VBoxManage etc.
-    resolve to the stubs below); id -> user exists; getent -> a home under tmp;
-    safe-rm -> record its args to a marker so a test can assert it did/did not run.
+    sudo -> drop the leading '-u <user>' and exec the rest (so VBoxManage/virsh resolve
+    to the stubs below); id -> user exists; getent -> a home under tmp; safe-rm -> record
+    its args to a marker so a test can assert it did/did not run; virsh -> record its
+    args to a marker (the kvm backend) so a test can assert destroy/undefine ran and NO
+    `--remove-all-storage` (the shared-base safety crux) was ever issued.
     """
     binp = tmp_path / 'bin'
     binp.mkdir()
     home = tmp_path / 'ephhome'
     home.mkdir()
     marker = tmp_path / 'safe-rm.calls'
+    virsh_marker = tmp_path / 'virsh.calls'
     _write_exec(binp / 'sudo', 'shift 2\nexec "$@"\n')
     _write_exec(binp / 'id', 'exit 0\n')
-    _write_exec(binp / 'getent',
-                'printf "%s:x:9999:9999::%s:/bin/bash\\n" "eph-inst-kicksecure-built" "%s"\n'
-                % ('%s', '%s', home))
-    ## getent needs to echo the home path; build it plainly to avoid quoting games.
+    ## getent echoes the home path; build it plainly to avoid quoting games.
     _write_exec(binp / 'getent',
                 'echo "eph-inst-kicksecure-built:x:9999:9999::' + str(home) + ':/bin/bash"\n')
     _write_exec(binp / 'safe-rm', 'echo "$@" >> "' + str(marker) + '"\n')
+    ## Default virsh stub: record every call; `list` emits nothing. The kvm tests
+    ## override it to emit domains / inject a list/undefine failure.
+    _write_exec(binp / 'virsh',
+                'echo "$@" >> "' + str(virsh_marker) + '"\n')
     environ = dict(os.environ)
     environ['PATH'] = str(binp) + os.pathsep + environ['PATH']
-    return {'bin': binp, 'home': home, 'marker': marker, 'environ': environ}
+    return {'bin': binp, 'home': home, 'marker': marker,
+            'virsh_marker': virsh_marker, 'environ': environ}
 
 
 def _run(env, user='eph-inst-kicksecure-built'):
@@ -144,16 +154,84 @@ def test_target_bogus_rejected(env):
     assert not env['marker'].exists(), 'safe-rm ran on a rejected target'
 
 
-def test_target_kvm_gated_wip(env):
-    ## --target kvm is an HONEST WIP gate: it dies (exit 2) AFTER the eph-* guard and
-    ## BEFORE any wipe, so a kvm caller fails loud rather than silently skipping cleanup
-    ## and printing a false "done".
-    _write_exec(env['bin'] / 'VBoxManage', 'exit 0\n')
+def _kvm_images_dir(env):
+    ## Where the kvm arm wipes: the eph user's PRIVATE session-pool images dir under the
+    ## (stubbed) home. The shared base is never here (it is a persist-* pool volume).
+    return str(env['home'] / '.local' / 'share' / 'libvirt' / 'images')
+
+
+def test_target_kvm_wipes_domains_then_images(env):
+    ## kvm happy path: list returns two defined domains -> destroy + strict undefine each,
+    ## then safe-rm the PRIVATE images dir; exit 0, prints "done". Canary that the stubs
+    ## are live: both the undefine calls AND the images-dir safe-rm must be recorded.
+    _write_exec(env['bin'] / 'virsh',
+                'echo "$@" >> "' + str(env['virsh_marker']) + '"\n'
+                'case "$3" in list) printf "%s\\n" eph-dom-a eph-dom-b ;; esac\n')
     res = _run_target(env, '--target', 'kvm')
-    assert res.returncode == 2, res.stdout + res.stderr
-    assert 'under construction' in res.stderr
-    assert not env['marker'].exists(), 'kvm gate must not reach the VBox wipe'
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert 'done' in res.stdout
+    calls = env['virsh_marker'].read_text()
+    assert 'undefine --nvram eph-dom-a' in calls, calls
+    assert 'undefine --nvram eph-dom-b' in calls, calls
+    assert 'destroy eph-dom-a' in calls and 'destroy eph-dom-b' in calls, calls
+    assert env['marker'].exists(), 'images-dir safe-rm did not run'
+    assert _kvm_images_dir(env) in env['marker'].read_text()
+
+
+def test_target_kvm_never_removes_shared_storage(env):
+    ## SAFETY CRUX: the kvm wipe must NEVER issue a command that could delete a shared
+    ## pool base -- no `--remove-all-storage` in any virsh call, and the ONLY safe-rm
+    ## target is the eph user's private images dir (not a pool/base path).
+    _write_exec(env['bin'] / 'virsh',
+                'echo "$@" >> "' + str(env['virsh_marker']) + '"\n'
+                'case "$3" in list) printf "%s\\n" eph-dom-a ;; esac\n')
+    res = _run_target(env, '--target', 'kvm')
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert '--remove-all-storage' not in env['virsh_marker'].read_text()
+    rm_targets = env['marker'].read_text().split()
+    assert rm_targets[-1] == _kvm_images_dir(env), rm_targets
+    assert 'VirtualBox' not in env['marker'].read_text()
+
+
+def test_target_kvm_list_failure_aborts_before_wipe(env):
+    ## A `virsh list` failure must abort non-zero BEFORE any wipe (the exact silent-pass
+    ## the rc-checked assignment closes) -- no safe-rm, no "done". Mirrors the vbox arm.
+    _write_exec(env['bin'] / 'virsh',
+                'echo "$@" >> "' + str(env['virsh_marker']) + '"\n'
+                'case "$3" in list) exit 1 ;; esac\n')
+    res = _run_target(env, '--target', 'kvm')
+    assert res.returncode != 0, res.stdout + res.stderr
+    assert not env['marker'].exists(), 'images wipe ran despite the list failure'
     assert 'done' not in res.stdout
+
+
+def test_target_kvm_undefine_failure_aborts(env):
+    ## list returns a domain but undefine fails -> strict: the script aborts non-zero and
+    ## never reaches the images wipe (a swallowed undefine would strand a defined domain).
+    _write_exec(env['bin'] / 'virsh',
+                'echo "$@" >> "' + str(env['virsh_marker']) + '"\n'
+                'case "$3" in\n'
+                '  list) printf "%s\\n" eph-dom-a ;;\n'
+                '  undefine) exit 1 ;;\n'
+                'esac\n')
+    res = _run_target(env, '--target', 'kvm')
+    assert res.returncode != 0, res.stdout + res.stderr
+    assert not env['marker'].exists(), 'images wipe ran despite the undefine failure'
+    assert 'done' not in res.stdout
+
+
+def test_target_kvm_no_domains_still_wipes_images(env):
+    ## No defined domains (empty list) is NOT an error: the arm still wipes the private
+    ## images dir and reports "done" -- defensive cleanup, like the vbox empty-list path.
+    _write_exec(env['bin'] / 'virsh',
+                'echo "$@" >> "' + str(env['virsh_marker']) + '"\n'
+                'case "$3" in list) true ;; esac\n')
+    res = _run_target(env, '--target', 'kvm')
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert 'done' in res.stdout
+    assert env['marker'].exists() and _kvm_images_dir(env) in env['marker'].read_text()
+    ## no domain -> no destroy/undefine issued.
+    assert 'undefine' not in env['virsh_marker'].read_text()
 
 
 def test_target_virtualbox_is_default_path(env):
