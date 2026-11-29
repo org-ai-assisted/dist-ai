@@ -27,7 +27,12 @@
 ## (4) the helper rejects a non-numeric uid and no-ops on a missing runtime dir;
 ## (5) LPE: a pre-planted spool symlink to a victim dir is REFUSED and the victim
 ## is left untouched (mode/owner unchanged, nothing mounted on it); (6) a spool
-## symlink to an existing mountpoint is REFUSED (no findmnt-resolve bypass).
+## symlink to an existing mountpoint is REFUSED (no findmnt-resolve bypass);
+## (7) fail-open: a mount failure leaves NO root-owned spool (folder_init must be
+## free to recreate it user-owned, else the session is locked out with EACCES);
+## (8) mechanism: the helper mounts onto /proc/self/fd of the pinned dir, so a
+## concurrent rmdir+symlink cannot redirect root's mount -- mounting via the fd of
+## a deleted inode FAILS.
 ## Canaried: dropping 'nosymfollow' flips 1-2; dropping the mkdir-fail-on-exist /
 ## symlink-refusal guard flips 5-6 (the helper then chmods/mounts the victim).
 ##
@@ -196,6 +201,35 @@ if "${helper}" "888777" >/dev/null 2>&1; then
 else
   ifail "helper errored on a missing runtime dir (should be a no-op)"
 fi
+
+## -- Fail-open: a mount failure must NOT leave a root-owned spool (that would
+## lock the user out with EACCES); the helper removes it so folder_init recreates
+## it user-owned. Stub 'mount' to fail AFTER the helper's real mkdir. --
+reset_spool
+fo_stub="$(mktemp --directory)"
+printf '%s\n' '#!/bin/bash' 'exit 32' > "${fo_stub}/mount"
+chmod u+rwx -- "${fo_stub}/mount"
+PATH="${fo_stub}:${PATH}" "${helper}" "${testuid}" >/dev/null 2>&1 || true
+if [ -e "${spool}" ] || [ -L "${spool}" ]; then
+  ifail "fail-open: spool survived a mount failure (would lock the user out)"
+else
+  ipass "fail-open: spool removed after a mount failure"
+fi
+
+## -- Mechanism the helper relies on: mounting via /proc/self/fd of a DELETED
+## inode fails, so an attacker's concurrent rmdir+symlink cannot redirect root's
+## mount onto an arbitrary target. --
+reset_spool
+mkdir --mode=0700 -- "${spool}"
+exec {probe_fd}< "${spool}"
+rmdir -- "${spool}"
+if mount --types tmpfs --options nosymfollow tmpfs "/proc/self/fd/${probe_fd}" 2>/dev/null; then
+  ifail "mechanism: mount onto a deleted-inode fd SUCCEEDED (fd-mount safety absent)"
+  umount -- "/proc/self/fd/${probe_fd}" 2>/dev/null || true
+else
+  ipass "mechanism: mount onto a deleted-inode fd fails (rmdir+symlink cannot redirect)"
+fi
+exec {probe_fd}<&-
 
 if [ "${fail_count}" -ne 0 ]; then
   exit 1
