@@ -15,16 +15,17 @@
 ##       version marker set/read  -> virsh metadata --set / read + rt_parse_metadata.
 ##       domain teardown          -> virsh destroy then undefine --nvram.
 ##       firmware query           -> virsh dumpxml classified BIOS vs EFI.
-##       coreboot selector        -> sets cb_loader_rom (loader ROM), no DASHARO/VBoxManage.
+##       coreboot selector        -> forwards --coreboot-rom (cb_arg), no DASHARO/VBoxManage.
 ##       IPC hygiene              -> no-op (a foreign vbox IPC dir is LEFT untouched).
 ##   - the heavy paths blocked on a delegate are honestly WIP-gated SETUP_RC: the kvm IMPORT
-##     define (qcow2 build GAP + pool 3d) and provisioning a kvm pair (BOTH origins -- the official
-##     dist-installer-cli path too, before any destructive step).
+##     define (qcow2 build GAP + pool 3d), provisioning a kvm pair (BOTH origins -- the official
+##     dist-installer-cli path too, before any destructive step), and the kicksecure lane (the only
+##     lane that reaches rt_publish_result under kvm -- gated so a kvm run writes no results cell).
 ##   - fail-closed guards (ai-review): rt_vm_firmware emits NOTHING (not BIOS) on a failed/empty
 ##     dumpxml and errs toward EFI (a pflash loader is EFI); resolve_backend rejects a bogus
 ##     effective target (env-default typo); a marker-miss reprovision hint carries --target kvm.
-##   - VBox byte-identical canary: with target=virtualbox the marker still goes via VBoxManage.
-##     (the results-cell target suffix is empty for virtualbox -- publish_test.sh canaries that.)
+##   - VBox byte-identical canary: with target=virtualbox the marker still goes via VBoxManage, and
+##     the results cell/lane string is unchanged (no hypervisor axis) -- publish_test.sh canaries that.
 ## Sources the REAL script define-only (EOF guard); no VM, no root.
 
 ## style-ok: R-003 -- 3-space indent to match the existing dm-release-test-tests siblings.
@@ -263,6 +264,16 @@ p_out="$( rt_provision_pair acct 1.0 2>&1 )" || p_rc=$?
 assert "kvm provision is WIP-gated before any destructive op (SETUP_RC)" test "${p_rc}" -eq 2
 assert "kvm provision gate says 'under construction'" \
    grep --quiet --fixed-strings -- 'under construction' <<< "${p_out}"
+
+## -- KICKSECURE LANE gate (kvm): the only lane reaching rt_publish_result under kvm. Gated at its
+##    entry (before the ISO stage) so a kvm run never publishes into -- and repoints `latest` of --
+##    the VBox results cell (the plane has no hypervisor axis yet; ai-review).
+target='kvm'
+k_rc=0; k_out=''
+k_out="$( rt_lane_kicksecure acct 1.0 2>&1 )" || k_rc=$?
+assert "kvm kicksecure lane is WIP-gated before staging/publish (SETUP_RC)" test "${k_rc}" -eq 2
+assert "kvm kicksecure gate says 'under construction'" \
+   grep --quiet --fixed-strings -- 'under construction' <<< "${k_out}"
 
 ## -- REPROVISION HINT (kvm): a marker-miss recovery hint carries --target kvm, so a pasted hint
 ##    hits the kvm provision gate, never the destructive VBox importer.

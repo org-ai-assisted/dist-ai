@@ -1482,12 +1482,6 @@ rt_publish_result() {
    local lane_sfx=""
    [ -n "${rt_lane_key:-}" ] && lane_sfx="-${rt_lane_key}"
    rt_lane_key=""
-   ## KVM and VirtualBox are DISTINCT subjects: without a target component a kvm run publishes into
-   ## -- and repoints `latest` of -- the SAME cell as the VBox run, hiding the VBox verdict (and a
-   ## real kvm pass would later overwrite a vbox pass). Fold the hypervisor in as its own component.
-   ## Empty for virtualbox keeps every existing VBox cell byte-identical; kvm gets its own cell.
-   local target_sfx=""
-   [ "${target}" = kvm ] && target_sfx="-kvm"
    ## origin=downloaded: this lane downloads + signature-verifies the OFFICIAL
    ## release image, it does not build it. lane = guest-interface[-lane][-firmware] so the
    ## site groups lxqt vs cli, inst vs leak, distinct versions, AND distinct firmware as
@@ -1495,9 +1489,9 @@ rt_publish_result() {
    ## and report the lane's real result on the console line (the results plane simply
    ## has no entry for this run -- NO-DATA on the site, never a faked verdict).
    outdir="$(image_test_results_publish "${RESULTS_ROOT}" \
-      "${guest_name}-${interface}${lane_sfx}${lane_fw}${target_sfx}-${version//./-}" "${account}" "${mode}" \
+      "${guest_name}-${interface}${lane_sfx}${lane_fw}-${version//./-}" "${account}" "${mode}" \
       "${rc}" "${shot}" \
-      --lane "${guest_name}-${interface}${lane_sfx}${lane_fw}${target_sfx}" --version "${version}" \
+      --lane "${guest_name}-${interface}${lane_sfx}${lane_fw}" --version "${version}" \
       --builder dm-release-test --origin "${rt_origin}" \
       "${pub_expect[@]}" "${pub_stderr[@]}" "${pub_stdout[@]}" "${pub_sha[@]}" "${pub_fw[@]}" "${pub_local_repo[@]}")" \
       || { log warn "results publish failed for ${guest_name} ${interface} ${version} (verdict ${verdict} preserved)"; outdir='(publish-failed)'; }
@@ -1554,12 +1548,19 @@ rt_lane_kicksecure() {
 
    account="$1"
    version="$2"
+   ## KVM gate (ai-review): the kicksecure lane is the only lane that reaches rt_publish_result under
+   ## kvm (the whonix lanes die at rt_whonix_pair_require first), and the results plane keys cells +
+   ## privacy-mask configs by a lane string with NO hypervisor axis -- so a kvm publish would
+   ## overwrite the VBox cell's `latest` and leak unredacted OCR (a target-suffixed lane misses the
+   ## mask lookup). Until the plane gains a proper target axis (the kvm-E2E increment), a kvm
+   ## kicksecure run must not stage/publish: fail fast here, before the ISO download. This is
+   ## dm-release-test's OWN results-plane concern, distinct from dm-calamares-install's delegate
+   ## readiness gate (which still owns calamares-kvm).
+   if [ "${target}" = kvm ]; then
+      die "${SETUP_RC}" "under construction: the kicksecure lane under --target kvm rides the import + pool (3d) and the dm-calamares-install kvm backends; it does not stage or publish yet"
+   fi
    ## Resolve the opt-in coreboot firmware swap up front (fail fast on a missing patched
    ## VBoxManage, before the ~30 min install). A no-op on the normal lanes.
-   ## KVM: dm-calamares-install carries its own --target kvm arm and owns its WIP gate (it fails
-   ## fast "under construction" while its boot/install backends are unported); threading
-   ## target_args there -- rather than gating here -- keeps the delegate the single source of truth,
-   ## so the lane works unchanged once 3e lands.
    rt_resolve_coreboot
 
    ## Acquire the EXACT resolved version (pin it; never re-resolve in the lane),
@@ -1771,8 +1772,12 @@ rt_vm_firmware() {
       ## Classify ERR TOWARD EFI: a false EFI only over-rejects (fail closed); a false BIOS would
       ## publish an EFI pair as a bios cell (fail OPEN). Match libvirt's UEFI markers
       ## case-insensitively -- firmware=efi, an <nvram> varstore, or a pflash / OVMF / edk2 / .fd
-      ## <loader> -- vs a SeaBIOS or coreboot direct-ROM <loader type='rom'>, which carries none.
-      ## Substring breadth is deliberate: over-matching an odd BIOS domain only over-rejects.
+      ## <loader>. Substring breadth is deliberate: over-matching an odd BIOS domain only over-rejects.
+      ## SCOPE: the ONLY caller is the whonix BIOS-only gate, and the whonix KVM templates are plain
+      ## SeaBIOS (no <loader> at all) -- so BIOS here means "no EFI marker", correct for that gate. A
+      ## type='rom' coreboot+UefiPayload ROM (EFI-class, but indistinguishable from a SeaBIOS bios.bin
+      ## by path) is a KICKSECURE-lane firmware, never a whonix domain; disambiguating it belongs to
+      ## the kicksecure-kvm increment, not this whonix check.
       low="${xml,,}"
       case "${low}" in
          *"firmware='efi'"* | *'firmware="efi"'* | *'<nvram'* | *'<loader'*'pflash'* | *'<loader'*'ovmf'* | *'<loader'*'edk2'* | *'<loader'*'.fd'*)
