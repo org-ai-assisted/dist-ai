@@ -70,6 +70,13 @@ def version_validator_script() -> str:
                     "version-validator")
 
 
+def version_parser_script() -> str:
+    """Absolute path of the hardened JSON version-parser under test."""
+    return _resolve("usr/libexec/tb-updater/version-parser.py",
+                    "/usr/libexec/tb-updater/version-parser.py",
+                    "version-parser.py")
+
+
 def postinst_script() -> str:
     """Absolute path of the debian postinst maintainer script under test."""
     return _resolve("debian/tb-updater.postinst",
