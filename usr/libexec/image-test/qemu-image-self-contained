@@ -26,24 +26,36 @@
 ## has verified is OWNED by the unprivileged caller, so this never widens the root-open surface
 ## beyond files the caller could already read/write. Absent argv3, EVERY backing is refused.
 ##
-## Collect the VALUE of every path-bearing key ANYWHERE in the qemu-img info tree, not a fixed
-## field list -- a field-specific enumeration already missed `data-file` once, so match by key
-## name recursively to also catch any future external-reference key.
+## Collect the VALUE of every path-bearing key ANYWHERE in the qemu-img info tree recursively, so
+## a new external-reference key is caught without a code change -- a field-specific enumeration
+## already missed `data-file` once. The complete set of files qemu-nbd opens for the chain is:
+##   * `filename`            -- each image file itself (absolute: the probe is passed an absolute
+##                              disk, and every chain member resolves absolute).
+##   * `full-backing-filename` -- qemu's RESOLVED ABSOLUTE backing path, i.e. exactly the file
+##                              qemu-nbd opens for that backing link. Use THIS, never the raw
+##                              `backing-filename` (deliberately NOT collected): a legitimate
+##                              overlay created with a relative `-b base.qcow2` records a RELATIVE
+##                              `backing-filename`, which qemu resolves deterministically against
+##                              the overlay's own directory (and reports here, absolute) -- so
+##                              collecting the raw relative form would FALSE-REJECT a valid overlay.
+##   * `data-file`           -- the external data file. qemu exposes only the raw string (no
+##                              resolved variant) and resolves a RELATIVE one at OPEN time against
+##                              qemu-nbd's cwd (/root for the privleap action), which the probe
+##                              cannot replicate -- so a relative data-file is fail-closed below.
 ##
-## `--backing-chain` is MANDATORY: a plain `qemu-img info` on an OVERLAY reports only the
-## overlay's own refs (its immediate backing = the pinned base), NOT the base's own `data-file`
-## / nested backing. qemu-nbd opening the overlay as root follows the WHOLE chain, so a caller
-## could pin a base it owns whose header points `data-file` at an arbitrary host path and have
-## root open it. --backing-chain enumerates EVERY image qemu opens, so each ref (the base's
-## included) is checked against `allowed`; run as the caller, a chain member it cannot open even
-## fails the probe fail-closed.
+## `--backing-chain` is MANDATORY: a plain `qemu-img info` on an OVERLAY reports only the overlay's
+## own refs, NOT the base's own `data-file` / nested backing. qemu-nbd opening the overlay as root
+## follows the WHOLE chain, so a caller could pin a base it owns whose header points `data-file` at
+## an arbitrary host path and have root open it. --backing-chain enumerates EVERY image qemu opens,
+## so each ref (the base's included) is checked against `allowed`; run as the caller, a chain
+## member it cannot open fails the probe fail-closed (qemu-img rc != 0 -> return 1).
 
 import json
 import os
 import subprocess
 import sys
 
-PATH_KEYS = {"filename", "backing-filename", "full-backing-filename", "data-file"}
+PATH_KEYS = {"filename", "full-backing-filename", "data-file"}
 
 
 def collect_paths(obj, out):
@@ -86,12 +98,12 @@ def main():
     if not refs:
         return 1
     for ref in refs:
-        ## A RELATIVE ref is fail-closed: qemu-nbd resolves it at open time against ITS cwd
-        ## (/root for the privleap action), which the probe cannot replicate -- a relative
-        ## data-file / extent that canonicalizes INTO `allowed` here would still make root
-        ## qemu-nbd open a different host path (e.g. ../etc/shadow -> /etc/shadow). Every legit
-        ## caller passes an absolute overlay backed by an absolute base, so nothing legit is
-        ## relative; qemu reports resolved backings as absolute `full-backing-filename`.
+        ## A RELATIVE ref is fail-closed. With `backing-filename` dropped above, the only relative
+        ## ref that can reach here is a relative `data-file`: qemu-nbd resolves it at OPEN time
+        ## against ITS cwd (/root), which the probe cannot replicate -- one that canonicalizes INTO
+        ## `allowed` here would still make root qemu-nbd open a different host path (e.g.
+        ## ../etc/shadow -> /etc/shadow). An absolute ref resolves identically for the probe
+        ## (realpath) and qemu-nbd (the absolute path, symlinks followed), so it is safe to admit.
         if not os.path.isabs(ref):
             return 1
         if os.path.realpath(ref) not in allowed:

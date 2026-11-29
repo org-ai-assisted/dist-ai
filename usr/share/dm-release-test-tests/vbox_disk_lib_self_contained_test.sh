@@ -206,5 +206,26 @@ rc=0
 check 'overlay with a relative-data_file pinned base refused' "$([ "${rc}" -ne 0 ] && printf '%s' yes || printf '%s' no)" 'yes'
 check 'qemu-nbd NOT reached for the relative-ref overlay' "$([ ! -s "${nbd_log}" ] && printf '%s' yes || printf '%s' no)" 'yes'
 
+## 4g. A relative BACKING-filename is NOT a data-file: qemu resolves it deterministically against
+## the overlay's own directory (and qemu-img reports the resolved ABSOLUTE in full-backing-filename,
+## which is exactly what qemu-nbd opens), so an overlay created with a relative `-b base.qcow2`
+## pinned to that base is ACCEPTED -- the probe keys on full-backing-filename, never the raw
+## relative backing-filename. Fails on a probe that rejected every relative chain ref blanket.
+relback_base="${work}/relback_base.qcow2"
+qemu-img create -f qcow2 "${relback_base}" 1M >/dev/null
+## Craft the overlay from the base's dir so `-b` records a RELATIVE backing-filename.
+( cd "${work}" && qemu-img create -f qcow2 -F qcow2 -b relback_base.qcow2 relback_overlay.qcow2 >/dev/null )
+relback_overlay="${work}/relback_overlay.qcow2"
+rc=0; "${self_contained}" "${relback_overlay}" qcow2 "${relback_base}" >/dev/null 2>&1 || rc=$?
+check 'real probe ACCEPTS a relative-backing overlay pinned to its base' \
+   "$([ "${rc}" -eq 0 ] && printf '%s' yes || printf '%s' no)" 'yes'
+## ...but still only to the CORRECT base: a wrong pin is refused (full-backing-filename off-pin).
+rc=0; "${self_contained}" "${relback_overlay}" qcow2 "${decoy}" >/dev/null 2>&1 || rc=$?
+check 'real probe REFUSES the relative-backing overlay pinned to a WRONG base' \
+   "$([ "${rc}" -ne 0 ] && printf '%s' yes || printf '%s' no)" 'yes'
+true > "${nbd_log}"
+nbd_connect /dev/nbd-fake "${relback_overlay}" qcow2 rw "${relback_base}" >/dev/null 2>&1 || true
+check 'relative-backing overlay pinned to its base reaches qemu-nbd' "$([ -s "${nbd_log}" ] && printf '%s' yes || printf '%s' no)" 'yes'
+
 printf '%s\n' "" "${pass} pass, ${fail} fail"
 [ "${fail}" -eq 0 ] || exit 1
