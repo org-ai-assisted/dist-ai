@@ -38,6 +38,11 @@ Runners: `usr/bin/<component>-tests*`. Orchestrator: `usr/bin/dist-ai-tests-all`
 
 - No duplication: shared setup belongs in a sourced helper, not copy-pasted per suite.
 - Legacy-free: no dead code, no "was"/"formerly"/"used to" comments. Comment the current WHY.
+- Current-version only: test the most recent source. No old-vs-new SOURCE-comparison
+  suite (install/boot an old build beside the new to diff behavior) -- a confirmed fix
+  needs no standing proof-vs-old harness; delete it once landed. No backwards-compat
+  lanes. A forward update gate on the CURRENT release (e.g. dm-upgrade-regression's
+  stable -> proposed never-bricked check) is a current-version E2E, not legacy -- keep it.
 - Report `N pass, 0 fail, 0 skip`; an unauthorized skip is a failure, not green.
 - Process-liveness in a test: source `dist-ai-tests-common/proc-lib.bash` and use `proc_dead`
   (a killed-but-unreaped ZOMBIE counts as dead) / `proc_diag`, NEVER a bare `kill -0` -- `kill -0`
