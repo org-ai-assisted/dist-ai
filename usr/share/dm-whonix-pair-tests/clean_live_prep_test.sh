@@ -311,7 +311,7 @@ NULLOK_LINE='auth [success=1 default=ignore] pam_unix.so nullok try_first_pass' 
 ## 11. Dirty-overlay seed: no marker, but the domain points at a LEFTOVER disposable overlay (a prior
 ##     run SIGKILLed before on_exit cleaned up). ensure MUST seed the clean-live base from the overlay's
 ##     BACKING (the real base), never flatten the dirty half-written overlay into the frozen base.
-##     (Overrides kvm_overlay_backing; kept LAST so no later case sees the override.)
+##     (Overrides kvm_overlay_backing; case 12 re-overrides it next.)
 ## ================================================================================================
 true > "${RECORD}"
 KVM_OVERLAY_DIR="${work}/pool-dirty"
@@ -326,6 +326,30 @@ kvm_ensure_clean_live Whonix-Gateway warm || dirty_rc=$?
 assert "dirty-overlay: bake succeeds" test "${dirty_rc}" -eq 0
 assert "dirty-overlay: seeded from the overlay BACKING, never the dirty overlay itself" \
    test "${kvm_base_path[Whonix-Gateway]}" = "$(readlink --canonicalize-missing -- "${dirty_backing}")"
+
+## ================================================================================================
+## 12. Provenance auto-invalidation (make fresh-bake the DEFAULT -- no manual nuke to recall): a marker
+##     written by an OLDER bake (a DIFFERENT script sha) must NOT be reused even when the domain still
+##     points at the prepared base (its overlay) -- staleness ALONE would reuse. The corrected tool
+##     re-bakes fresh, so a tool-only redeploy cannot silently validate a base baked by a buggy version.
+## ================================================================================================
+true > "${RECORD}"
+KVM_OVERLAY_DIR="${work}/pool-prov"
+mkdir --parents -- "${KVM_OVERLAY_DIR}"
+prov_clean_live="$(kvm_clean_live_path Whonix-Gateway)"
+prov_marker="$(kvm_clean_live_marker Whonix-Gateway)"
+prov_overlay="$(readlink --canonicalize-missing -- "$(kvm_overlay_path Whonix-Gateway)")"
+true > "${prov_clean_live}"; true > "${prov_overlay}"
+printf '%s\n' 'sha-from-an-older-buggy-bake' > "${prov_marker}"   ## a marker baked by a DIFFERENT script
+prov_backing="${work}/prov-backing-pool.qcow2"; true > "${prov_backing}"
+kvm_disk_source_path() { printf '%s\n' "${prov_overlay}"; }   ## domain at the base's overlay (staleness would REUSE)
+kvm_overlay_backing() { printf '%s\n' "${prov_backing}"; }    ## its backing = a real pool volume to re-bake from
+prov_rc=0
+kvm_ensure_clean_live Whonix-Gateway warm || prov_rc=$?
+assert "provenance: re-bake succeeds" test "${prov_rc}" -eq 0
+assert "provenance: an older-bake marker is NOT reused despite the base being pointed-at -- re-baked (convert)" has 'qemu-convert'
+assert "provenance: the fresh marker records the CURRENT bake-code sha" \
+   test "$(< "${prov_marker}")" = "$(sha256sum -- "${tool}" | cut -d' ' -f1)"
 
 printf '%s\n' "clean_live_prep_test.sh: ${pass} pass, ${fail} fail"
 [ "${fail}" -eq 0 ]

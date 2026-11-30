@@ -710,17 +710,24 @@ kvm_warm_tor() {
 ## user session and warm Tor; mark prepared only after every step succeeded. warm='warm' runs the
 ## Tor warm (GW); 'nowarm' skips it (WS has no direct Tor).
 kvm_ensure_clean_live() {
-   local dom="$1" warm="$2" clean_live marker pristine cur overlay
+   local dom="$1" warm="$2" clean_live marker pristine cur overlay provenance
    clean_live="$(kvm_clean_live_path "${dom}")"
    marker="$(kvm_clean_live_marker "${dom}")"
    overlay="$(readlink --canonicalize-missing -- "$(kvm_overlay_path "${dom}")")"
-   ## Idempotent -- BUT only while the domain is still defined at the prepared base (or a live overlay
-   ## backing it), the steady state after a prepared run. If provisioning has since repointed the domain
-   ## at a DIFFERENT disk (a freshly placed pool volume for a NEW build), the prepared base is STALE:
-   ## reusing it would boot the OLD image and silently PASS a leaking new one (a false-green leak oracle).
-   ## Invalidate + re-bake from the new disk. An unreadable disk also falls through to a fail-closed re-bake.
+   ## Provenance = the sha of THIS script. A marker baked by a DIFFERENT (e.g. pre-fix) dm-whonix-pair is
+   ## NOT reused: the corrected tool re-bakes FRESH, so a tool redeploy cannot silently validate a base
+   ## baked by a buggy version -- fresh-bake is the DEFAULT with nothing to recall (no manual pre-flight).
+   ## Err toward over-re-bake: ANY bake-code change re-bakes (cheap + safe); a MISSED re-bake is a
+   ## false-green. The whole-script sha needs no function list to maintain (that list is a recall-trap too).
+   provenance="$(sha256sum -- "${BASH_SOURCE[0]}" | cut -d' ' -f1)"
+   ## Idempotent -- BUT only while the bake code is UNCHANGED (provenance match) AND the domain is still
+   ## defined at the prepared base (or a live overlay backing it), the steady state after a prepared run.
+   ## A provenance mismatch (corrected tool / new build) OR a domain re-pointed at a DIFFERENT disk (a
+   ## freshly placed pool volume) means the prepared base is STALE: reusing it would boot the OLD image and
+   ## silently PASS a leaking new one. Invalidate + re-bake. An unreadable disk also falls through fail-closed.
    if [ -f "${marker}" ] && [ -f "${clean_live}" ]; then
-      if cur="$(kvm_disk_source_path "${dom}")"; then
+      if [ "$(< "${marker}")" = "${provenance}" ] \
+         && cur="$(kvm_disk_source_path "${dom}")"; then
          cur="$(readlink --canonicalize-missing -- "${cur}")"
          if [ "${cur}" = "${clean_live}" ] || [ "${cur}" = "${overlay}" ]; then
             return 0
@@ -795,8 +802,9 @@ kvm_ensure_clean_live() {
       kvm_clean_poweroff "${dom}" \
          || die "${SETUP_RC}" "clean-live: '${dom}' did not power off after Tor warm -- a provisioning failure, not a WS leak"
    fi
-   ## Marked only after EVERY step succeeded -- a partial bake leaves no marker, so the next run redoes it.
-   true > "${marker}" \
+   ## Marked only after EVERY step succeeded (a partial bake leaves no marker -> the next run redoes it),
+   ## STAMPED with this script's provenance so a later corrected tool re-bakes instead of reusing this base.
+   printf '%s\n' "${provenance}" > "${marker}" \
       || die "${SETUP_RC}" "clean-live: cannot write the prepared marker '${marker}'"
 }
 
