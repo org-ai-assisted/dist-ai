@@ -140,7 +140,11 @@ run_hook() {
    ## binary via PATH (production installs it from helper-scripts), with its kernel_cmdline
    ## module on PYTHONPATH. Wire both from HELPER_SCRIPTS_PATH so the suite tests the source
    ## under test, never a system install that may be absent or drifted.
-   PATH="${sb}:${2}/usr/bin:${PATH}" \
+   ## $3 overrides the mount-stub sandbox dir (default ${sb}); the planted-symlink case
+   ## passes ${sb_evil} so it STILL wires the checkout get-kernel-param + PYTHONPATH and
+   ## so reaches the mount/symlink logic -- otherwise the gate at line 1 of the subject
+   ## finds no get-kernel-param, exits 0, and the "no escape" assert passes vacuously.
+   PATH="${3:-${sb}}:${2}/usr/bin:${PATH}" \
       PYTHONPATH="${2}/usr/lib/python3/dist-packages${PYTHONPATH:+:${PYTHONPATH}}" \
       TMPDIR="${work}" \
       HELPER_SCRIPTS_PATH="${2}" \
@@ -269,15 +273,7 @@ printf '%s\n' '#!/bin/bash' \
    "ln --symbolic -- \"${evil_target}\" \"\$3/boot\"" \
    'exit 0' > "${sb_evil}/mount"
 chmod +x "${sb_evil}/mount"
-HOOK_RC=0
-safe-rm --force -- "${work}/mountdir"
-PATH="${sb_evil}:${PATH}" \
-   TMPDIR="${work}" \
-   HELPER_SCRIPTS_PATH="${HELPER_SCRIPTS_PATH}" \
-   LIVE_PERSISTENCE_KERNEL_SRC="${srcboot}" \
-   PERSISTENT_BOOT_CMDLINE_FILE="${cmd_plain}" \
-   PERSISTENT_BOOT_DEVICE=/dev/fake-persistbootx \
-   bash "${subject}" 9.9.9 > /dev/null 2>&1 || HOOK_RC=$?
+run_hook "${cmd_plain}" "${HELPER_SCRIPTS_PATH}" "${sb_evil}"
 assert_rc0 'planted-symlink'
 if [ ! -e "${evil_target}/vmlinuz-9.9.9" ] \
    && [ ! -e "${evil_target}/initrd.img-9.9.9" ] \
