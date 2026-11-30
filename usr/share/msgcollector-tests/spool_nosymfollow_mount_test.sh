@@ -33,7 +33,9 @@
 ## usable USER-OWNED plain dir (no nosymfollow, but not locked out); (7) --umount
 ## tears the mount and dir down; (8) a non-numeric uid is rejected; (9) a
 ## symlinked per-uid entry is refused on BOTH mount and --umount (defense-in-depth
-## -- never canonicalize the target), leaving the symlink untouched.
+## -- never canonicalize the target), leaving the symlink untouched; (10) a
+## symlinked PARENT is refused check-BEFORE-mutate, so install never widens its
+## target's mode before the refusal.
 ## Canaried (verified to flip): dropping 'nosymfollow' flips 1-2; a 0777 parent
 ## flips 3. The ownership half of 5-6 (dir left USER-owned, not root-owned) holds
 ## positively on the real helper but is not canaryable rootless: --map-root-user
@@ -279,6 +281,33 @@ if [ -L "${spool}" ]; then
 else
   ifail "the helper modified or removed the symlinked entry"
 fi
+
+## -- (10) check-before-mutate: a symlinked PARENT (/run/msgcollector) is refused
+## WITHOUT install first widening its target's mode, on both mount and --umount.
+## A security assert must not make things worse before refusing. Planting the
+## parent symlink needs root; this guards a mis-set/compromised parent, not an
+## unprivileged attacker (which cannot write the root-owned /run). --
+reset_spool
+rm --recursive --force -- "${run_base}" 2>/dev/null || true
+victim="$(mktemp --directory)"
+chmod 0700 -- "${victim}"
+printf '%s\n' secret > "${victim}/key"
+chmod 0644 -- "${victim}/key"
+ln --symbolic -- "${victim}" "${run_base}"
+if "${helper}" "${testuid}" >/dev/null 2>&1; then
+  ifail "helper proceeded on a symlinked parent"
+elif [ "$(stat --format='%a' -- "${victim}")" != "700" ]; then
+  ifail "helper widened the symlink target to mode $(stat --format='%a' -- "${victim}") before refusing"
+else
+  ipass "symlinked parent refused on mount WITHOUT widening its target"
+fi
+if "${helper}" --umount "${testuid}" >/dev/null 2>&1; then
+  ifail "--umount proceeded on a symlinked parent"
+else
+  ipass "symlinked parent refused on --umount"
+fi
+rm -- "${run_base}" 2>/dev/null || true
+rm --recursive --force -- "${victim}" 2>/dev/null || true
 
 if [ "${fail_count}" -ne 0 ]; then
   exit 1
