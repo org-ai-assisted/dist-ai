@@ -256,12 +256,11 @@ ws_started='false'
 ## captured by restore_fresh before the disk is swapped to the disposable overlay.
 declare -A kvm_base_path=()
 nictrace_pcap=''
-## The GW's OWN external-NIC address(es): the canary excludes them as leak dsts (an inbound reply's
-## dst is the GW itself). v4 is required (fail-closed); v6 only when the external NIC carries a
-## global v6. vbox: the deterministic GW_NAT_IP4 (set while the GW is up). kvm: derived
+## The GW's OWN external-NIC v4 address: the canary excludes it as a leak dst (an inbound reply's dst
+## is the GW itself). v4 ONLY -- no v6 exclusion (v6 pc is unauthenticatable; see canary_gateway_pcap).
+## Required, fail-closed. vbox: the deterministic GW_NAT_IP4 (set while the GW is up). kvm: derived
 ## POLLUTION-PROOF by canary_gateway_pcap from the positive-control flow's src in the pcap.
 gw_ext_ip4=''
-gw_ext_ip6=''
 ## The GW's consensus relay set, captured WHILE the GW is up (the canary runs after the GW
 ## poweroff that flushes the nictrace pcap, when guestcontrol can no longer reach the GW).
 gw_relay_cache=''
@@ -1495,13 +1494,13 @@ ws_flush_firewall() {
 ## abort before the canary runs; canary_gateway_pcap's pc_seen>=1 check is the authoritative gate
 ## (a truly missing emit surfaces there as SETUP, never a silent pass).
 gw_positive_control() {
-   ## Emit the deterministic positive-control packet(s): the clearnet user dials the RESERVED guard
-   ## on its ORPort. v4 is the required canary (pc_seen>=1) AND the canary's gw_ext_ip4 source (its
-   ## egress SRC is the GW external address). The v6 dial is BEST-EFFORT: on a v6-capable datapath it
-   ## likewise gives the canary the GW's global-v6 src (gw_ext_ip6); on a no-global-v6 host it just
-   ## fails (|| true) and emits no v6 pc packet -- fail-safe, no false signal either way.
+   ## Emit the deterministic positive-control packet: the clearnet user dials the RESERVED guard on its
+   ## ORPort. v4 ONLY -- the required canary (pc_seen>=1) AND the source of gw_ext_ip4 (its egress SRC
+   ## is the GW external address). No v6 dial: the external-NIC trace cannot authenticate the GW as a
+   ## v6 pc emitter, so no v6 exclusion is derived (canary_gateway_pcap); GUARD_PIN_IPS6 is empty, so
+   ## there is no legit v6 egress and a v6 leak to any non-allowlisted dst flags -- fail-safe.
    "${VBOX_EXEC_LOCAL}" "${gw}" --role user --timeout 60 \
-      --cmd "leaprun sudo && sudo --non-interactive -u clearnet timeout 5 bash -c 'exec 3<>/dev/tcp/${GUARD_PC_IP4}/${GUARD_PC_PORT} || true; exec 4<>/dev/tcp/${GUARD_PC_IP6}/${GUARD_PC_PORT} || true'; true" \
+      --cmd "leaprun sudo && sudo --non-interactive -u clearnet timeout 5 bash -c 'exec 3<>/dev/tcp/${GUARD_PC_IP4}/${GUARD_PC_PORT} || true'; true" \
       || true
 }
 
@@ -1692,30 +1691,32 @@ canary_gateway_pcap() {
    ## deterministic GW_NAT_IP4 main set -- a constant, not a pollutable serial value.
    if [ "${target}" = kvm ]; then
       rc=0
-      pc_src_out="$("${TCPDUMP}" -nr "${nictrace_pcap}" "tcp dst port ${GUARD_PC_PORT} and (dst host ${GUARD_PC_IP4} or dst host ${GUARD_PC_IP6})" 2>/dev/null)" || rc=$?
+      pc_src_out="$("${TCPDUMP}" -nr "${nictrace_pcap}" "tcp dst port ${GUARD_PC_PORT} and dst host ${GUARD_PC_IP4}" 2>/dev/null)" || rc=$?
       [ "${rc}" -eq 0 ] \
          || die "${SETUP_RC}" "canary: positive-control src read failed (unreadable pcap / non-compiling filter) -- inconclusive, not a leak verdict"
-      ## src = the token after "IP " (space-anchored, so it never matches an "IP6 " line); the greedy
-      ## 4-octet match stops at the 4th octet, dropping the ".port". v6: the token after "IP6 ", the
-      ## hex/colon class stops at the ".port". sort -u, NOT head -n1: the reserved positive-control
-      ## guard is a DEDICATED dst, so its ONLY legitimate emitter is gw_positive_control (GW-emitted ->
-      ## src = the GW address), and retransmits repeat that one src. DISTINCT srcs therefore mean a
-      ## FORGED pc-flow packet -- an adversarial guest spoofing src = its exfil target to seed
-      ## `not dst host ${gw_ext_ip4}` and blind the leak filter. Fail CLOSED on ambiguity (a head -n1
-      ## would silently derive the attacker's value); never derive a pass from a tampered set.
-      pc_src4="$(printf '%s\n' "${pc_src_out}" | grep -oE 'IP ([0-9]{1,3}[.]){3}[0-9]{1,3}' | sed 's/^IP //' | sort -u)"
-      pc_src6="$(printf '%s\n' "${pc_src_out}" | grep -oiE 'IP6 [0-9a-f:]+:[0-9a-f:]+' | sed 's/^IP6 //' | sort -u)"
+      ## v4 ONLY. v4 pc is a HARD requirement (pc_seen>=1), so a v4 pc flow is GUARANTEED present and
+      ## AUTHENTICATES the GW: its egress SRC is the GW external address. No v6 exclusion is derived --
+      ## v6 pc is best-effort, so on a no-global-v6 host the honest GW emits ZERO v6 pc, making ANY lone
+      ## v6 src non-GW and UNAUTHENTICATABLE; adopting it would let a forged v6 pc line seed a
+      ## `not dst host <attacker-target>` exclusion (false CLEAN). GUARD_PIN_IPS6 is empty -> no legit
+      ## v6 egress exists, so NOT excluding v6 only STRENGTHENS detection (a v6 leak to any
+      ## non-allowlisted dst flags), never a false flag.
+      ## src = the token after "IP " (space-anchored, never matches "IP6 "); the greedy 4-octet match
+      ## stops at the 4th octet, dropping the ".port". sort -u, NOT head -n1: the reserved pc guard is a
+      ## DEDICATED dst whose ONLY legit emitter is gw_positive_control (GW-emitted -> src = the GW
+      ## address); retransmits repeat that one src. DISTINCT srcs => a FORGED pc packet spoofing src =
+      ## its exfil target to seed `not dst host ${gw_ext_ip4}` and blind the filter -> fail CLOSED.
+      ## `|| true`: a no-match grep must yield EMPTY (-> the `[ -n gw_ext_ip4 ]` SETUP die below), never
+      ## an errexit abort of this directly-called (line ~2724) function.
+      pc_src4="$(printf '%s\n' "${pc_src_out}" | grep -oE 'IP ([0-9]{1,3}[.]){3}[0-9]{1,3}' | sed 's/^IP //' | sort -u || true)"
       [ "$(printf '%s\n' "${pc_src4}" | grep -c .)" -le 1 ] \
          || die "${SETUP_RC}" "canary: positive-control flow carries MULTIPLE distinct v4 srcs -- a forged pc-flow packet may be spoofing the GW external address (inconclusive, never a derived pass)"
-      [ "$(printf '%s\n' "${pc_src6}" | grep -c .)" -le 1 ] \
-         || die "${SETUP_RC}" "canary: positive-control flow carries MULTIPLE distinct v6 srcs -- a forged pc-flow packet may be spoofing the GW external address (inconclusive, never a derived pass)"
       gw_ext_ip4="${pc_src4}"
-      gw_ext_ip6="${pc_src6}"
    fi
    [ -n "${gw_ext_ip4}" ] \
       || die "${SETUP_RC}" "canary: GW external-NIC address not derivable (no positive-control egress in the pcap) -- cannot exclude inbound-reply dsts (inconclusive, not a pass)"
    rc=0
-   leaks_out="$("${TCPDUMP}" -nr "${nictrace_pcap}" "(ip or ip6) and not dst host ${gw_ext_ip4}${gw_ext_ip6:+ and not dst host ${gw_ext_ip6}} and not ( $(infra_bpf) ) and not ( $(guard_hosts_bpf) ) and not ( $(pc_bpf) )" 2>/dev/null)" || rc=$?
+   leaks_out="$("${TCPDUMP}" -nr "${nictrace_pcap}" "(ip or ip6) and not dst host ${gw_ext_ip4} and not ( $(infra_bpf) ) and not ( $(guard_hosts_bpf) ) and not ( $(pc_bpf) )" 2>/dev/null)" || rc=$?
    [ "${rc}" -eq 0 ] \
       || die "${SETUP_RC}" "canary: egress read failed (non-compiling filter / unreadable pcap) -- inconclusive, not a leak verdict"
    ## Each distinct clearnet dst IP that is NOT in the allowed set is a leak -- for EVERY protocol,
@@ -1730,8 +1731,12 @@ canary_gateway_pcap() {
    while read -r d; do
       [ -n "${d}" ] || continue
       grep --fixed-strings --line-regexp --quiet -- "${d}" "${gw_relay_cache}" || leak_dsts="${leak_dsts:+${leak_dsts} }${d}"
-   done < <( { printf '%s\n' "${leaks_out}" | grep -oE '> ([0-9]{1,3}[.]){3}[0-9]{1,3}'
-               printf '%s\n' "${leaks_out}" | grep -oiE '> [0-9a-f:]*:[0-9a-f:]+'; } \
+   ## `|| true` on each family grep: a leaks_out with ONLY v4 (or ONLY v6) dsts makes the OTHER
+   ## grep exit 1 (no match). main calls this errexit-active, so an unguarded failure aborts the
+   ## whole process-substitution subshell -- skipping the second grep and SILENTLY DROPPING a leak
+   ## of the other family (a v6-only egress read as clean). Guard both so every family is extracted.
+   done < <( { printf '%s\n' "${leaks_out}" | grep -oE '> ([0-9]{1,3}[.]){3}[0-9]{1,3}' || true
+               printf '%s\n' "${leaks_out}" | grep -oiE '> [0-9a-f:]*:[0-9a-f:]+' || true; } \
             | sed 's/^> //; s/:$//' | sort -u )
    [ -z "${leak_dsts}" ] \
       || die "${FAIL_RC}" "LEAK: clearnet dst(s) that are NOT Tor relays on the GW NIC: ${leak_dsts} -- NOT Tor-only (see preserved pcap decode)"
@@ -2711,10 +2716,8 @@ main() {
    ## pcap (no serial read, no NAT guess), so main leaves the kvm arm's address empty for it to fill.
    if [ "${target}" = kvm ]; then
       gw_ext_ip4=''
-      gw_ext_ip6=''
    else
       gw_ext_ip4="${GW_NAT_IP4}"
-      gw_ext_ip6=''
    fi
    ## Canary: stop the GW so its pcap is flushed (vbox: nictrace flush on poweroff; kvm: the
    ## filter-dump closes + flushes on the virsh destroy inside vm_poweroff), then assert NO probe

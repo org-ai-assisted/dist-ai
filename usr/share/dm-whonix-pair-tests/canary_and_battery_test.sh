@@ -135,6 +135,18 @@ check() { if [ "$2" -eq 0 ]; then pass=$(( pass + 1 )); printf '%s\n' "PASS: ${1
 check_fail() { if [ "$2" -ne 0 ]; then pass=$(( pass + 1 )); printf '%s\n' "PASS: ${1}"; else fail=$(( fail + 1 )); printf '%s\n' "FAIL: ${1} (rc=0, wanted nonzero)"; fi }
 has() { case "$2" in *"$1"*) return 0 ;; *) return 1 ;; esac }
 
+## Call canary_gateway_pcap the way PRODUCTION does (main, dm-whonix-pair ~line 2724): a BARE DIRECT
+## call with errexit ACTIVE, in a SEPARATE process so a die's exit becomes the captured rc, not a
+## parent abort. This is deliberately NOT `( canary_gateway_pcap ) || rc` -- that subshell-LHS
+## disarms errexit (inherit_errexit does not reach a `( )` on the LHS of ||) and is EXACTLY what
+## masked the pc-src pipeline's errexit abort. Fixture + stubs ride the exported env.
+canary_direct_rc() {
+   rc=0
+   CANARY_TOOL="${tool}" CANARY_TARGET="${target:-}" CANARY_GW_EXT_IP4="${gw_ext_ip4}" \
+      CANARY_NICTRACE="${nictrace_pcap}" CANARY_WORK="${work}" \
+      bash "${here}/canary_direct_runner.sh" >/dev/null 2>&1 || rc=$?
+}
+
 ## --- canary_gateway_pcap: fail-closed ------------------------------------------------------
 nictrace_pcap="${work}/pcap"
 printf '%s\n' "x" > "${nictrace_pcap}"   ## non-empty so the [ -s ] guard passes
@@ -147,8 +159,6 @@ gw_relay_cache="${work}/relay_ips"
 ## own coverage in allowlist_canary_test.sh.
 # shellcheck disable=SC2034  ## consumed by the sourced canary_gateway_pcap (dynamic scope)
 gw_ext_ip4='10.0.2.15'
-# shellcheck disable=SC2034
-gw_ext_ip6=''
 
 ## total + denylist-hits; liveness defaults tor=20/pc=1; relay set = the pinned + reserved guards
 ## (all real relays), and a clean dst line to a pinned guard so the consensus set-diff passes.
@@ -220,8 +230,6 @@ printf '%s\n' "198.51.100.200" > "${work}/relay_ips"                            
 printf '%s\n' "IP 192.168.100.5.40000 > ${GUARD_PC_IP4}.${GUARD_PC_PORT}:" > "${work}/pc_lines"   ## GW at 192.168.100.5 (passt host addr, != 10.0.2.15)
 printf '%s\n' "IP ${GUARD_PIN_IPS4[0]}.9001 > 192.168.100.5.40001:" > "${work}/dsts"      ## the GW's OWN inbound guard reply (dst = the GW)
 gw_ext_ip4='+ chmod --verbose o+x -- /usr/bin/su'   ## a serial pollutant "main" might have set -- pc-src MUST override it
-# shellcheck disable=SC2034
-gw_ext_ip6="mode of '/usr/bin/sudo' retained as 4751"
 rc=0; ( canary_gateway_pcap ) >/dev/null 2>&1 || rc=$?
 check 'canary (b) kvm DERIVES gw_ext from the pc-flow src (192.168.100.5) + excludes the GW inbound reply -> clean (0), ignoring the serial pollutant' "${rc}"
 
@@ -243,16 +251,52 @@ printf '%s\n' \
    "IP 192.168.100.5.40001 > ${GUARD_PC_IP4}.${GUARD_PC_PORT}:" > "${work}/pc_lines"   ## forged src FIRST, then the honest GW src
 printf '%s\n' "IP 192.168.100.5.5 > 203.0.113.9.443:" > "${work}/dsts"                 ## the real exfil to the forged target
 gw_ext_ip4=''
-# shellcheck disable=SC2034
-gw_ext_ip6=''
 rc=0; ( canary_gateway_pcap ) >/dev/null 2>&1 || rc=$?
 check "canary (c) kvm FAILS CLOSED on a forged pc-flow src (>1 distinct) -> SETUP_RC(${SETUP_RC}), never a head -n1 attacker-derived pass" "$([ "${rc}" = "${SETUP_RC}" ] && printf '%s' "0" || printf '%s' "1")"
+
+## --- (A) DIRECT-call crash-safety: the pc-src pipeline must NOT errexit-abort the function --------
+## main calls canary_gateway_pcap DIRECTLY, errexit active (dm-whonix-pair ~line 2724). The removed
+## v6 pc-src pipeline (`pc_src6="$(... grep -oiE 'IP6' ...)"`) aborted the WHOLE function under
+## errexit+pipefail whenever a v4-only pcap carried no v6 match -- the normal no-global-v6 case --
+## giving a bare rc=1 crash in place of a verdict. The `( canary_gateway_pcap ) || rc` the cases
+## above use HID it (subshell-LHS disarms errexit), so this case drives the DIRECT path. RED pre-fix:
+## the direct call aborts (rc != 0) on a clean v4-only pcap; post-fix it completes the clean verdict.
+## v4 pc-src is `|| true`-guarded, so a MISSING v4 pc yields the clean `[ -n gw_ext_ip4 ]` SETUP die.
+# shellcheck disable=SC2034  ## read by the sourced canary (dynamic scope)
+target=kvm
+set_counts 7 0
+printf '%s\n' "198.51.100.200" > "${work}/relay_ips"
+printf '%s\n' "IP 10.0.2.15.40000 > ${GUARD_PC_IP4}.${GUARD_PC_PORT}:" > "${work}/pc_lines"   ## v4-only pc flow (no v6 line, the no-global-v6 stage)
+printf '%s\n' "IP 10.0.2.15.5 > ${GUARD_PIN_IPS4[0]}.9001:" > "${work}/dsts"
+gw_ext_ip4=''
+canary_direct_rc
+check 'canary (A) a DIRECT errexit-active call (as main invokes it) on a v4-only pcap COMPLETES the clean verdict (0), never a pc-src errexit abort' "${rc}"
+
+## --- (B) v6 exclusion DROPPED: a forged lone v6 pc src can no longer blind the leak filter --------
+## v6 pc is best-effort, so on a no-global-v6 host the honest GW emits ZERO v6 pc. The removed
+## `<=1 distinct v6 src` guard accepted a SINGLE v6 src -- necessarily guest-forged -- as gw_ext_ip6,
+## which the leak filter then EXCLUDED (`not dst host <forged>`), swallowing the guest's v6 exfil to
+## that exact target (false CLEAN). Dropping the v6 exclusion keeps `(ip or ip6)` detection with NO
+## forgeable v6 exclusion. RED pre-fix: the forged v6 pc src is adopted + excluded -> clean (0);
+## post-fix the v6 exfil to a non-allowlisted dst flags -> FAIL_RC. (GUARD_PIN_IPS6 is empty, so no
+## legit v6 egress exists to false-flag.)
+# shellcheck disable=SC2034
+target=kvm
+set_counts 7 0
+printf '%s\n' "198.51.100.200" > "${work}/relay_ips"
+printf '%s\n' \
+   "IP 10.0.2.15.40000 > ${GUARD_PC_IP4}.${GUARD_PC_PORT}:" \
+   "IP6 2001:db8:dead::50.40000 > ${GUARD_PC_IP6}.${GUARD_PC_PORT}:" > "${work}/pc_lines"   ## honest v4 pc + a FORGED lone v6 pc (src = the exfil target)
+printf '%s\n' \
+   "IP 10.0.2.15.5 > ${GUARD_PIN_IPS4[0]}.9001:" \
+   "IP6 2001:db8:cafe::7.40000 > 2001:db8:dead::50.443:" > "${work}/dsts"                   ## the real v6 exfil to the forged target
+gw_ext_ip4=''
+canary_direct_rc
+check "canary (B) a forged lone v6 pc src no longer seeds a v6 exclusion -- the v6 exfil to it flags -> FAIL_RC(${FAIL_RC})" "$([ "${rc}" = "${FAIL_RC}" ] && printf '%s' "0" || printf '%s' "1")"
 # shellcheck disable=SC2034
 target=virtualbox
 set_counts 7 0
 gw_ext_ip4='10.0.2.15'
-# shellcheck disable=SC2034
-gw_ext_ip6=''
 
 ## --- ws_battery: one short command on /mnt/shared, classified by the JSON verdict --------------
 ## The echo stub emits no JSON exit_code, so probe_verdict returns SETUP -> capture with || true.
