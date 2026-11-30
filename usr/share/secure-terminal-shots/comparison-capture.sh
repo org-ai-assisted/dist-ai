@@ -443,11 +443,13 @@ compose_hero_slider() {  ## $1=out-dir
    "${here}/hero-slider-compose.py" "${sec}" "${trad}" "${out}/hero-secure.png" "${out}/hero-traditional.png"
    ## Drop the raw per-terminal hero-compare shots: only the composed pair is referenced by the
    ## site, so leaving the sources behind would land them in comparison/shots/ (the driver pulls
-   ## every .avif) as ORPHANS that website-tests rejects. Removing them here keeps the site green on
-   ## every regeneration with no step to remember. The honest per-terminal captures still exist
-   ## mid-run; only the composed hero-secure/hero-traditional are published.
-   safe-rm -f -- "${out}"/*.hero-compare.png "${out}"/*.hero-compare.avif \
-      "${out}/secure-terminal.hero-compare-show.png" "${out}/secure-terminal.hero-compare-show.avif" 2>/dev/null || true
+   ## every optimized shot) as ORPHANS that website-tests rejects. Removing them here keeps the
+   ## site green on every regeneration with no step to remember. The honest per-terminal captures
+   ## still exist mid-run; only the composed hero-secure/hero-traditional are published. Purge all
+   ## three possible extensions (png pre-optimize, webp/avif after image-optimize keep-smaller).
+   safe-rm -f -- "${out}"/*.hero-compare.png "${out}"/*.hero-compare.webp "${out}"/*.hero-compare.avif \
+      "${out}/secure-terminal.hero-compare-show.png" "${out}/secure-terminal.hero-compare-show.webp" \
+      "${out}/secure-terminal.hero-compare-show.avif" 2>/dev/null || true
    printf '%s\n' 'composed hero slider pair: hero-secure.png, hero-traditional.png (raw hero-compare shots dropped)'
 }
 
@@ -1522,7 +1524,7 @@ shoot() {  ## $1=emulator  $2=case
    ## it -- but skip the whole capture loop and fail loud rather than shoot a guaranteed-empty grab.
    if [ -z "${inj_cmd}" ]; then
       printf '%s\n' "warn ${e}.${case}: no payload command for this case (unrecognized) -- discarded, not published" >&2
-      safe-rm --force -- "${out}/${e}.${case}.png" "${out}/${e}.${case}.avif" 2>/dev/null || true
+      safe-rm --force -- "${out}/${e}.${case}.png" "${out}/${e}.${case}.webp" "${out}/${e}.${case}.avif" 2>/dev/null || true
       content_verify_failed=1
    else
    while [ "${verify_tries}" -lt 3 ]; do
@@ -1562,10 +1564,10 @@ shoot() {  ## $1=emulator  $2=case
       safe-rm --force -- "${out}/${e}.${case}.png" 2>/dev/null || true
    done
    if [ -z "${shot_ok}" ]; then
-      ## Never publish the shell-error shot: discard any lingering PNG AND any stale prior .avif for
-      ## this shot (else the re-capture net's missing-check counts the old avif as present and the
-      ## orchestrator exits 0 with a stale artifact), then flag the run.
-      safe-rm --force -- "${out}/${e}.${case}.png" "${out}/${e}.${case}.avif" 2>/dev/null || true
+      ## Never publish the shell-error shot: discard any lingering PNG AND any stale prior optimized
+      ## shot (.webp/.avif) for this shot (else the re-capture net's missing-check counts the old
+      ## optimized shot as present and the orchestrator exits 0 with a stale artifact), then flag.
+      safe-rm --force -- "${out}/${e}.${case}.png" "${out}/${e}.${case}.webp" "${out}/${e}.${case}.avif" 2>/dev/null || true
       printf '%s\n' "warn ${e}.${case}: content-verify failed after ${verify_tries} attempt(s) -- discarded, not published"
       content_verify_failed=1
    fi
@@ -1915,12 +1917,12 @@ if [ -n "${zoom_live}" ] && [ "${jobs}" -gt 1 ]; then
    exit 2
 fi
 
-## --optimize-only: avif-convert the PNGs already in ${out} and stop (the orchestrator's
-## single final merge, after its --no-optimize lanes finished). No capture, no runtime dir.
+## --optimize-only: optimize the PNGs already in ${out} (image-optimize keep-smaller) and stop
+## (the orchestrator's single final merge, after its --no-optimize lanes finished). No capture.
 if [ -n "${optimize_only}" ]; then
    safe-rm --recursive --force -- "${runtime_dir}" 2>/dev/null || true
-   shots_optimize_to_avif "${out}"/*.png
-   printf '%s\n' "optimized; avif in ${out}"
+   shots_optimize "${out}"/*.png
+   printf '%s\n' "optimized shots in ${out}"
    exit 0
 fi
 
@@ -2665,10 +2667,11 @@ case " ${CASES} " in
       ;;
 esac
 
-## Convert the captured PNGs to avif (the site references them as .avif). A lane run with
-## --no-optimize leaves the PNGs for the orchestrator's single final --optimize-only merge.
+## Optimize the captured PNGs in place (image-optimize keep-smaller -> .webp/.avif; the site
+## references the winner, usually .webp). A lane run with --no-optimize leaves the PNGs for the
+## orchestrator's single final --optimize-only merge.
 if [ -z "${no_optimize}" ]; then
-   shots_optimize_to_avif "${out}"/*.png
+   shots_optimize "${out}"/*.png
 fi
 
 ## A wrapped colour board is a HARD failure of the run, not a warn: the striped shot was
