@@ -459,5 +459,96 @@ else
    fail "sbom_archive_run did not no-op on a missing debian/control (rc ${nocontrol_rc})"
 fi
 
+## FINDING UjH-: an index read ERROR (grep-dctrl exit >= 2) must propagate, not be
+## counted as a 0-match absence (which would silently SKIP a package that is actually
+## present). Force the error branch with a grep-dctrl that exits 2 (its real read-error
+## status) and confirm the lookup FAILS instead of reporting a clean skip.
+derr_bin="${workdir}/dctrl-err-bin"
+mkdir --parents -- "${derr_bin}"
+cat > "${derr_bin}/grep-dctrl" <<'STUB'
+#!/bin/bash
+printf '%s\n' 0
+exit 2
+STUB
+chmod +x -- "${derr_bin}/grep-dctrl"
+## sbom_archive_if_present signals the error via an explicit non-zero return (not an
+## errexit abort), so capturing it with a '||'-suffixed assignment is faithful -- no
+## errexit toggle (R-011). The subshell only scopes the PATH override.
+present_err_rc=0
+(
+   # shellcheck disable=SC2030,SC2031  # PATH scoped to this subshell on purpose (stub shadows grep-dctrl)
+   export PATH="${derr_bin}:${PATH}"
+   sbom_archive_if_present "${repo}" "${codename}" "${pkg}" "${version}" "${arch}" "${arch}" \
+      "${source_date_epoch}" "${workdir}/dctrl-err-archive"
+) >/dev/null 2>&1 || present_err_rc=$?
+if [ "${present_err_rc}" -ne 0 ] && [ ! -e "${workdir}/dctrl-err-archive" ]; then
+   pass "an index read error propagates as a failure (not a silent successful skip)"
+else
+   fail "an index read error was swallowed (rc ${present_err_rc}); a present package would be skipped"
+fi
+
+## FINDING UjH7: a RELATIVE repo_dir must not break the apt-root symlinks. The links
+## live in a mktemp lists dir, so a relative target ('./repo/...') would resolve against
+## THAT dir, not the caller's cwd. Build the apt-root from a relative repo_dir and
+## confirm the Release link resolves to a readable file (target made absolute).
+rel_root="${workdir}/relroot"
+mkdir --parents -- "${rel_root}"
+rel_link="${rel_root}/var/lib/apt/lists/${codename}_Release"
+(
+   cd -- "${repo%/*}"
+   sbom_archive_apt_root "./${repo##*/}" "${codename}" "${rel_root}"
+)
+if [ -r "${rel_link}" ]; then
+   pass "sbom_archive_apt_root resolves a relative repo_dir (symlink target absolute)"
+else
+   fail "sbom_archive_apt_root left a dangling link for a relative repo_dir: $(readlink "${rel_link}" 2>/dev/null)"
+fi
+
+## FINDING UjIC: a debsbom crash must leave NO partial SBOM in the archive dir (a later
+## run's 'git add --all' would commit it). Inject a debsbom that writes a partial file
+## then exits non-zero, run one archive under production-like errexit, and confirm the
+## archive dir holds no residue (output is staged outside, moved in only after the hash
+## check passes).
+crash_bin="${workdir}/crash-bin"
+mkdir --parents -- "${crash_bin}"
+cat > "${crash_bin}/debsbom" <<'STUB'
+#!/bin/bash
+out=""
+while [ "$#" -gt 0 ]; do
+   case "$1" in
+      --out) out="$2"; shift 2 ;;
+      *) shift ;;
+   esac
+done
+printf '%s' '{"components":[ PARTIAL' > "${out}.cdx.json"
+exit 1
+STUB
+chmod +x -- "${crash_bin}/debsbom"
+crash_archive="${workdir}/crash-archive"
+## The production callers invoke sbom_archive_one with errexit ACTIVE, so the debsbom
+## pipe failure aborts the function before the jq guard. A same-shell subshell on the
+## LHS of '||' would run with errexit disabled (masking the abort), so drive the REAL
+## function in a SEPARATE 'bash' process (its own errexit) via a runner that SOURCES
+## the real subject -- no copy, no errexit toggle (R-011). An external process's
+## '|| rc=$?' capture does not touch the child's errexit.
+crash_runner="${workdir}/crash-runner.bash"
+cat > "${crash_runner}" <<RUNNER
+set -o errexit
+set -o pipefail
+shopt -s inherit_errexit
+source "${subject}"
+sbom_archive_one "${repo}" "${codename}" "${pkg}" "${version}" "${arch}" "${arch}" "${source_date_epoch}" "${crash_archive}"
+RUNNER
+crash_rc=0
+# shellcheck disable=SC2031  # reads the outer PATH; an earlier subshell's scoped override is irrelevant here
+PATH="${crash_bin}:${PATH}" bash "${crash_runner}" >/dev/null 2>&1 || crash_rc=$?
+crash_residue=0
+[ -d "${crash_archive}" ] && crash_residue="$(find "${crash_archive}" -type f | wc -l)"
+if [ "${crash_rc}" -ne 0 ] && [ "${crash_residue}" -eq 0 ]; then
+   pass "a debsbom crash leaves no partial SBOM in the archive (validated before move)"
+else
+   fail "a debsbom crash left ${crash_residue} file(s) in the archive (rc ${crash_rc})"
+fi
+
 printf '%s\n' "RESULT: ${pass_count} pass, ${fail_count} fail, 0 skip"
 [ "${fail_count}" -eq 0 ]

@@ -204,6 +204,49 @@ check "E: non-existent dir -> exit 2" "${RC}" "2"
 run --bogus -- "${root}"
 check "E: unknown option -> exit 2" "${RC}" "2"
 
+## Phase F: a NON-git tree makes the 'git ls-files' verification FAIL. Swallowing
+## that failure into an empty listing would authorize deleting a cache whose
+## tracked contents were never verified, so cleanup must REFUSE (exit 1) and
+## PRESERVE the cache rather than delete on an unverifiable query.
+nogit="$(mktemp --directory)"
+mkdir --parents -- "${nogit}/a/__pycache__"
+printf '%s' 'x' > "${nogit}/a/__pycache__/m.pyc"
+run -- "${nogit}"
+check "F: non-git tree refuses (exit 1)" "${RC}" "1"
+check "F: non-git tree PRESERVES the unverifiable cache" \
+  "$(dir_state "${nogit}/a/__pycache__")" "present"
+case "${OUT}" in
+  *'git query failed'*)
+    pass "F: message names the git-query-failed reason"
+    ;;
+  *)
+    fail "F: message did not name the git-query-failed refusal"
+    ;;
+esac
+safe-rm --recursive --force -- "${nogit}"
+
+## Phase G: a cache whose PARENT path embeds a NEWLINE must not be split on that
+## newline (line-splitting would target an unrelated prefix). NUL-delimited
+## discovery keeps the full path intact, so an unrelated real dir sharing the
+## prefix SURVIVES while the newline cache itself is still removed.
+gtree="$(mktemp --directory)"
+git -C "${gtree}" init --quiet
+git -C "${gtree}" config user.email t@t
+git -C "${gtree}" config user.name t
+mkdir --parents -- "${gtree}/scratch"
+printf '%s' 'KEEPME' > "${gtree}/scratch/sentinel"
+## A parent dir whose name embeds a literal newline (ANSI-C quoting, no printf format).
+weird="${gtree}/scratch"$'\n'"x"
+mkdir --parents -- "${weird}/__pycache__"
+printf '%s' 'y' > "${weird}/__pycache__/n.pyc"
+run -- "${gtree}"
+check "G: newline-path run exit 0" "${RC}" "0"
+check "G: unrelated 'scratch' dir SURVIVES the newline split" \
+  "$(file_state "${gtree}/scratch/sentinel")" "present"
+check "G: the newline cache dir was removed" \
+  "$(dir_state "${weird}/__pycache__")" "gone"
+safe-rm --recursive --force -- "${gtree}"
+
 if [ "${test_failures}" -ne 0 ]; then
   printf '%s\n' "FAILED: ${test_failures} assertion(s)." >&2
   exit 1

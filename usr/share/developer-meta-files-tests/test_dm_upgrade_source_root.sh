@@ -134,6 +134,20 @@ else
    pass "no longer dies sourcing a mis-derived '//help-steps/pre'"
 fi
 
+## Scenario 3: no env override, but the user INVOKES the tool from inside a checkout.
+## source-tree-lib records ${PWD} as the invocation dir AT SOURCE TIME, so the tool
+## must source the library BEFORE it cd's to its own MYDIR -- otherwise it records the
+## install bin dir and loses the caller's checkout. Run from the fixture checkout and
+## confirm it resolves there via the invocation-pwd branch.
+rc=0
+out="$( cd -- "${fixture}" && env --unset=DERIVATIVE_MAKER_ROOT --unset=source_code_folder_dist \
+   HOME="${work}/nohome" bash "${link}" 2>&1 )" || rc=$?
+if [ "${rc}" -eq 0 ] && grep --quiet --fixed-strings -- 'FIXTURE_PRE_SOURCED' <<< "${out}"; then
+   pass "resolves via the invocation pwd when run from a checkout (cd after the capture)"
+else
+   fail "invocation-pwd resolution failed; a cd before the source-time capture lost the checkout (rc=${rc})"
+fi
+
 if [ "${test_failures}" -ne 0 ]; then
    printf '%s\n' "FAILED: ${test_failures} assertion(s) (${pass_count} passed)." >&2
    exit 1

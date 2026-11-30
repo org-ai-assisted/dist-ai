@@ -171,6 +171,31 @@ assert_eq "## SPDX-FileCopyrightText: 2015 troubadour <trobador@riseup.net>" \
    "$(convert_one "## ${co} 2015 troubadour <trobador@riseup.net>" "${K}")" \
    "convert: non-company holder keeps its year and handle"
 
+## --- UNIT: fix_dep5_copyright preserves multi-holder fields ------------------
+## A debian/copyright 'Copyright:' field holding ONLY the company collapses to the
+## normalized company line. A comma-separated MULTI-holder field that merely
+## CONTAINS the company must NOT collapse to the company alone -- that would DROP
+## the co-holder's attribution. It is left for manual review (leading years
+## stripped only), either holder order.
+fix_dep5_one() {
+   ## fix_dep5_one <line> <email> ; echoes the rewritten dep5 field
+   local line="$1" email="$2" tmp
+   tmp="$(mktemp)"
+   printf '%s\n' "${line}" > "${tmp}"
+   spdx_reuse_fix_dep5_copyright "${tmp}" "${email}" 2>/dev/null
+   cat -- "${tmp}"
+   safe-rm --force -- "${tmp}"
+}
+assert_eq "Copyright: ENCRYPTED SUPPORT LLC <${K}>" \
+   "$(fix_dep5_one "Copyright: 2012 - 2025 ENCRYPTED SUPPORT LLC <${W}>" "${K}")" \
+   "fix_dep5: company-only field collapses to the normalized company line"
+assert_eq "Copyright: Alice, 2026 ENCRYPTED SUPPORT LLC <x@y.z>" \
+   "$(fix_dep5_one "Copyright: 2020 Alice, 2026 ENCRYPTED SUPPORT LLC <x@y.z>" "${K}")" \
+   "fix_dep5: multi-holder field keeps the co-holder (company not collapsed away)"
+assert_eq "Copyright: ENCRYPTED SUPPORT LLC <x@y.z>, 2020 Bob" \
+   "$(fix_dep5_one "Copyright: 2019 ENCRYPTED SUPPORT LLC <x@y.z>, 2020 Bob" "${K}")" \
+   "fix_dep5: company-first multi-holder field keeps the co-holder"
+
 ## --- INTEGRATION: convert a git fixture tree end to end ---------------------
 workdir="$(mktemp --directory)"
 cleanup() {
