@@ -42,6 +42,7 @@ Locked here:
 
 import os
 import re
+import shlex
 import subprocess
 import tempfile
 import unittest
@@ -443,6 +444,114 @@ class LauncherConfineSkipLogic(unittest.TestCase):
 
     def test_skip_when_opted_out(self) -> None:
         self.assertTrue(self._confine_returns('export SYSTEMCHECK_CONFINE=0'))
+
+
+class LauncherFailClosedWhenUnconfinable(unittest.TestCase):
+    """When confinement is impossible (no reachable per-user systemd manager), the
+    launcher must FAIL CLOSED: refuse with an explanation + the override and exit
+    non-zero, NOT silently run unconfined. --allow-unconfined is the escape hatch."""
+
+    def _run_confine(self, allow: bool) -> subprocess.CompletedProcess:
+        ## systemd-run present but systemctl --user FAILS (rc 1) == no reachable
+        ## per-user manager (the root / sessionless case). Both are REAL PATH
+        ## binaries: the launcher reaches systemd-run via `exec`, which ignores a
+        ## shell function, so only a PATH binary could intercept it -- systemd-run
+        ## prints EXEC_ATTEMPTED if a regressed guard wrongly falls through to the
+        ## re-exec instead of refusing/warning first.
+        hs = os.environ.get('HELPER_SCRIPTS_PATH', '')
+        with tempfile.TemporaryDirectory() as bindir:
+            for name, body in (
+                ('systemd-run', 'printf "EXEC_ATTEMPTED\\n"\nexit 0\n'),
+                ('systemctl', 'exit 1\n'),
+            ):
+                path = os.path.join(bindir, name)
+                with open(path, 'w', encoding='utf-8') as fh:
+                    fh.write('#!/bin/bash\n' + body)
+                os.chmod(path, 0o700)
+            allow_line = ('systemcheck_allow_unconfined=1' if allow
+                          else 'systemcheck_allow_unconfined=0')
+            script = (
+                f'export PATH={bindir!r}:$PATH\n'
+                f'export HELPER_SCRIPTS_PATH={hs!r}\n'
+                f'source {_launcher_path()!r}\n'
+                f'{allow_line}\n'
+                'systemcheck_confine_maybe --ci && printf "RETURNED\\n"\n'
+            )
+            return subprocess.run(['bash', '-c', script],
+                                  capture_output=True, text=True, timeout=30)
+
+    def test_refuses_and_exits_nonzero_without_override(self) -> None:
+        res = self._run_confine(allow=False)
+        out = res.stdout + res.stderr
+        self.assertNotEqual(
+            res.returncode, 0,
+            f'must exit non-zero when it cannot confine:\n{out}')
+        self.assertNotIn(
+            'RETURNED', out,
+            'must NOT run on unconfined without --allow-unconfined')
+        self.assertNotIn(
+            'EXEC_ATTEMPTED', out,
+            'must refuse BEFORE reaching the systemd-run re-exec')
+        self.assertIn(
+            '--allow-unconfined', out, 'the refusal must show the override')
+        self.assertIn(
+            'cannot establish', out, 'the refusal must explain the cause')
+
+    def test_allow_unconfined_runs_on_with_warning(self) -> None:
+        res = self._run_confine(allow=True)
+        out = res.stdout + res.stderr
+        self.assertIn(
+            'RETURNED', out,
+            '--allow-unconfined must let the run proceed (confine returns)')
+        self.assertIn('UNCONFINED', out, 'an unconfined run must warn loudly')
+        self.assertNotIn(
+            'EXEC_ATTEMPTED', out,
+            'the unconfined path must not reach the re-exec')
+
+
+class LauncherAllowUnconfinedExtraction(unittest.TestCase):
+    """systemcheck_extract_allow_unconfined pulls the launcher-only
+    --allow-unconfined out of the args (it is NOT an orchestrator option) and keeps
+    everything else, honoring '--' as end-of-options."""
+
+    def _extract(self, args: list) -> tuple:
+        ## Source the launcher (was_executed guard -> main() does not run), call the
+        ## extractor, and print the resulting globals for parsing.
+        hs = os.environ.get('HELPER_SCRIPTS_PATH', '')
+        quoted = ' '.join(shlex.quote(a) for a in args)
+        script = (
+            f'export HELPER_SCRIPTS_PATH={hs!r}\n'
+            f'source {_launcher_path()!r}\n'
+            f'systemcheck_extract_allow_unconfined {quoted}\n'
+            'printf "ALLOW\\t%s\\n" "$systemcheck_allow_unconfined"\n'
+            'printf "FWD\\t%s\\n" "${systemcheck_forward_args[*]}"\n'
+        )
+        res = subprocess.run(['bash', '-c', script], capture_output=True,
+                             text=True, timeout=30)
+        allow = fwd = None
+        for line in res.stdout.splitlines():
+            if line.startswith('ALLOW\t'):
+                allow = line.split('\t', 1)[1]
+            elif line.startswith('FWD\t'):
+                fwd = line.split('\t', 1)[1]
+        return allow, fwd
+
+    def test_flag_extracted_and_removed(self) -> None:
+        allow, fwd = self._extract(['--allow-unconfined', '--verbose', '--ci'])
+        self.assertEqual(allow, '1')
+        self.assertEqual(fwd, '--verbose --ci')
+
+    def test_absent_flag_is_zero_and_args_untouched(self) -> None:
+        allow, fwd = self._extract(['--verbose', '--ci'])
+        self.assertEqual(allow, '0')
+        self.assertEqual(fwd, '--verbose --ci')
+
+    def test_double_dash_protects_literal(self) -> None:
+        ## After '--', an --allow-unconfined is a literal argument: kept, and NOT
+        ## treated as the launcher override.
+        allow, fwd = self._extract(['--', '--allow-unconfined'])
+        self.assertEqual(allow, '0')
+        self.assertEqual(fwd, '-- --allow-unconfined')
 
 
 class LauncherCleanEnvAllowlist(unittest.TestCase):

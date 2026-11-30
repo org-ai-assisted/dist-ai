@@ -17,10 +17,16 @@ with 'unbound variable'. The guarantee: it must EXIT WITH A REAL STATUS, not
 crash -- an error exit is acceptable, a nounset/signal crash is not.
 
 This is the broadest nounset catch-net: env -i is the single harshest input,
-exercising the launcher's self-confine path (no user manager -> runs unconfined)
-and then the orchestrator with every global at its unset default. It runs the
-REAL /usr/bin/systemcheck launcher (not the orchestrator directly) under
-bubblewrap -- see exec_launcher_clean_env().
+exercising the launcher's self-confine path (no user manager) and then the
+orchestrator with every global at its unset default. It runs the REAL
+/usr/bin/systemcheck launcher (not the orchestrator directly) under bubblewrap --
+see exec_launcher_clean_env().
+
+With no user session, the self-confine FAILS CLOSED (it cannot build the W^X
+sandbox), so the nounset catch-net passes --allow-unconfined to reach the
+orchestrator deliberately unconfined. A second test pins the fail-closed default:
+WITHOUT the override the launcher refuses and exits non-zero before the
+orchestrator ever runs.
 """
 
 import unittest
@@ -30,7 +36,13 @@ from systemcheck_testlib import exec_launcher_clean_env
 
 class TestZeroEnvNounsetSurvival(unittest.TestCase):
     def test_launcher_survives_empty_environment(self) -> None:
-        proc = exec_launcher_clean_env(['--verbose', '--leak-tests', '--ci'])
+        ## --allow-unconfined: env -i has no user manager, so the self-confine would
+        ## otherwise refuse (fail closed) before reaching the orchestrator. The
+        ## override opts into the unconfined run so the nounset catch-net still
+        ## exercises the orchestrator under every-global-unset. The launcher strips
+        ## the flag before forwarding, so the orchestrator never sees it.
+        proc = exec_launcher_clean_env(
+            ['--allow-unconfined', '--verbose', '--leak-tests', '--ci'])
         out = proc.stdout + proc.stderr
         ## The load-bearing assertion: no nounset abort. errexit+nounset turns an
         ## unset read into 'bash: line N: <var>: unbound variable' + exit 1; a
@@ -45,6 +57,22 @@ class TestZeroEnvNounsetSurvival(unittest.TestCase):
         self.assertTrue(
             0 <= proc.returncode < 128,
             f'not a clean exit (rc={proc.returncode}); signal kill or crash:\n{out}')
+
+    def test_launcher_fails_closed_without_override(self) -> None:
+        ## Fail-closed default: no user manager + no --allow-unconfined -> the
+        ## launcher REFUSES (exit non-zero) with an explanation + the override, and
+        ## never reaches the orchestrator, rather than running silently unconfined.
+        proc = exec_launcher_clean_env(['--verbose', '--leak-tests', '--ci'])
+        out = proc.stdout + proc.stderr
+        self.assertNotEqual(
+            proc.returncode, 0,
+            f'must refuse (non-zero) when it cannot confine and no override:\n{out}')
+        self.assertIn(
+            'cannot establish', out,
+            f'the refusal must explain the cause:\n{out}')
+        self.assertIn(
+            '--allow-unconfined', out,
+            f'the refusal must show the override:\n{out}')
 
 
 if __name__ == '__main__':
