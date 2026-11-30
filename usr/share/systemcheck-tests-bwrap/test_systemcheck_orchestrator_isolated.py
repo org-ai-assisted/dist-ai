@@ -304,6 +304,11 @@ class TestTorBootstrapWhonixWsNounset(OrchestratorTestBase):
         ## function's own exit status (errexit would mask it).
         body = (
             'set -o nounset\n'
+            ## Hermetic: the bug IS multiple_whonix_ws_msg read while unset, so the
+            ## test precondition is that it stays unset -- clear any value inherited
+            ## from the runner's env, which would otherwise satisfy the read and
+            ## green the test against the vulnerable (branch-scoped `local`) impl.
+            'unset multiple_whonix_ws_msg\n'
             'VM="Whonix-Workstation"\n'
             'qubes_detected="true"\n'
             'tor_circuit_established_check_exit_code="255"\n'
@@ -313,12 +318,19 @@ class TestTorBootstrapWhonixWsNounset(OrchestratorTestBase):
             'tor_circuit_established_word=""\n'
             'started_tor_bootstrap_progress_bar="0"\n'
             'EXIT_CODE="0"\n'
+            ## Fail LOUD if the subject function is gone (renamed/removed): under
+            ## strict=False a missing function is only 'command not found' + exit 0,
+            ## which would pass both asserts vacuously (no abort, REACHED_END prints).
+            'command -v check_tor_bootstrap_known_failure_cases >/dev/null '
+            r'|| { printf "FN_MISSING\n"; exit 70; }' '\n'
             'check_tor_bootstrap_known_failure_cases\n'
             r'printf "REACHED_END\n"' '\n'
         )
         res = self.run_sourced(body, stubs=self._STUBS, strict=False)
         out = res.stdout + res.stderr
         self.assertNotIn('unbound variable', out, out)
+        self.assertNotIn('FN_MISSING', out, out)
+        self.assertNotIn('command not found', out, out)
         self.assertIn('REACHED_END', res.stdout, out)
 
 
