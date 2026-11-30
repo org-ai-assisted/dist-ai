@@ -690,8 +690,13 @@ kvm_clean_live_recover_pristine() {
    recovered="$(cat -- "${origin}" 2>/dev/null)" || return 1
    [ -n "${recovered}" ] || return 1
    recovered="$(readlink --canonicalize-missing -- "${recovered}")"
-   [ "${recovered}" != "${clean_live}" ] || return 1
-   [ -r "${recovered}" ] || return 1
+   ## Reject the clean-live base itself INCLUDING a hardlink alias under a different name: a string
+   ## compare misses a second name for the same inode, which would make the convert read the clean-live
+   ## self-source. -ef compares device+inode. Require a readable REGULAR file -- a directory or device
+   ## node is never a disk image. A regular-but-non-qcow2 file still fails closed downstream at the
+   ## virt-customize bake (it cannot customize a non-OS disk), never trusted as a leak result.
+   ! [ "${recovered}" -ef "${clean_live}" ] || return 1
+   [ -f "${recovered}" ] && [ -r "${recovered}" ] || return 1
    printf '%s\n' "${recovered}"
 }
 
@@ -837,6 +842,16 @@ kvm_ensure_clean_live() {
    ## recoverable on the next run (above) instead of a permanent wedge needing a manual re-provision.
    printf '%s\n' "${pristine}" > "${origin}" \
       || die "${SETUP_RC}" "clean-live: cannot write the pristine-origin record '${origin}'"
+   ## A SIGKILLed prior bake (the recovery case above) can leave QEMU ALIVE on the clean-live disk --
+   ## on_exit never ran to power it off. Power it off NOW, before the destructive rebuild: otherwise
+   ## safe-rm + convert act on a live-open disk and the bake's own virsh start below fails "domain
+   ## already running" with gw/ws_started still false, so on_exit never destroys it -> every retry
+   ## wedges. Skip only on a CONFIRMED poweroff (an unknown/empty state falls through and powers off,
+   ## fail-safe). Skipped in the normal path (the domain is already shut off).
+   if [ "$(vm_state "${dom}")" != poweroff ]; then
+      kvm_clean_poweroff "${dom}" \
+         || die "${SETUP_RC}" "clean-live: '${dom}' did not power off before the base rebuild -- a provisioning failure, not a WS leak"
+   fi
    ## Standalone full copy (not an overlay): the per-run overlay then backs onto a SINGLE absolute
    ## base (the self-containment guard admits one pinned backing) and the shipped pristine is never mutated.
    safe-rm --force -- "${clean_live}" 2>/dev/null || true

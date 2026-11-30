@@ -130,7 +130,9 @@ VBOX_EXEC_LOCAL='stub_vbox_exec'
 kvm_clean_poweroff() { rec 'poweroff'; }
 kvm_dom_edit() { rec 'dom-edit'; }
 select_installed_sysmaint_offline() { rec 'sysmaint-select'; }
-virsh_session() { case "$1" in start) rec 'virsh-start' ;; *) rec "virsh:$1" ;; esac; }
+## domstate emits 'shut off' so vm_state resolves to poweroff -> the pre-rebuild poweroff guard in
+## kvm_ensure_clean_live is a no-op in the normal cases (case 8d overrides this to model a live domain).
+virsh_session() { case "$1" in start) rec 'virsh-start' ;; domstate) printf '%s\n' 'shut off' ;; *) rec "virsh:$1" ;; esac; }
 wait_guestcontrol_ready() { rec "wait-guestctl:$1"; }
 assert_vm_running() { return 0; }
 kvm_disk_source_path() { printf '%s\n' "${PRISTINE}"; }
@@ -139,6 +141,9 @@ kvm_disk_source_path() { printf '%s\n' "${PRISTINE}"; }
 ## a real run sets; set them so the recorded-base + started-flag assertions below can observe them.
 gw='Whonix-Gateway'
 ws='Whonix-Workstation'
+## This suite exercises the KVM lane; target drives vm_state's arm (the pre-rebuild poweroff guard
+## in kvm_ensure_clean_live reads it via virsh_session domstate, which the stub above answers).
+target='kvm'
 
 ## Capture the REAL kvm_overlay_backing so case 14 can unit-test it after cases 11/12 override it.
 real_kvm_overlay_backing="$(declare -f kvm_overlay_backing)"
@@ -326,6 +331,16 @@ assert "recover: an origin naming the clean-live base itself is refused (non-zer
 printf '%s\n' "${rec_dir}/gone.qcow2" > "${rec_origin}"; rec_rc=0
 ( kvm_clean_live_recover_pristine "${rec_origin}" "${rec_clean_live}" ) >/dev/null 2>&1 || rec_rc=$?
 assert "recover: an origin naming a VANISHED disk is not recoverable (non-zero)" test "${rec_rc}" -ne 0
+## a DIRECTORY origin is refused -- a dir is not a disk image (the -f regular-file check).
+mkdir --parents -- "${rec_dir}/adir"; printf '%s\n' "${rec_dir}/adir" > "${rec_origin}"; rec_rc=0
+( kvm_clean_live_recover_pristine "${rec_origin}" "${rec_clean_live}" ) >/dev/null 2>&1 || rec_rc=$?
+assert "recover: a DIRECTORY origin is refused (non-zero)" test "${rec_rc}" -ne 0
+## a HARDLINK alias to the clean-live base is refused -- inode compare (-ef), not a string compare,
+## so a second name for the same inode cannot slip the clean-live self-source past the guard.
+ln -- "${rec_clean_live}" "${rec_dir}/alias.qcow2"
+printf '%s\n' "${rec_dir}/alias.qcow2" > "${rec_origin}"; rec_rc=0
+( kvm_clean_live_recover_pristine "${rec_origin}" "${rec_clean_live}" ) >/dev/null 2>&1 || rec_rc=$?
+assert "recover: a HARDLINK alias to the clean-live base is refused (inode compare)" test "${rec_rc}" -ne 0
 safe-rm --recursive --force -- "${rec_dir}"
 
 ## ================================================================================================
@@ -353,6 +368,23 @@ assert "crash-recovery: the re-bake ran (convert), not a short-circuit" has 'qem
 assert "crash-recovery: the recorded true pristine is preserved (convert source, never deleted)" \
    test -f "${rcv_true}"
 kvm_disk_source_path() { printf '%s\n' "${PRISTINE}"; }   ## restore
+
+## ================================================================================================
+## 8d. running-domain safety: if the domain is NOT powered off when the base rebuild begins, ensure
+##     MUST clean-poweroff FIRST -- never safe-rm + qemu-img convert a disk backing a LIVE qemu
+##     (corruption, and the rm would not reclaim the still-open image). The pre-rebuild guard reads
+##     vm_state; here domstate reports 'running'. Assert the poweroff is recorded BEFORE the convert.
+## ================================================================================================
+true > "${RECORD}"
+KVM_OVERLAY_DIR="${work}/pool-running"
+mkdir --parents -- "${KVM_OVERLAY_DIR}"
+virsh_session() { case "$1" in start) rec 'virsh-start' ;; domstate) printf '%s\n' 'running' ;; *) rec "virsh:$1" ;; esac; }
+run_rc=0
+kvm_ensure_clean_live Whonix-Gateway warm || run_rc=$?
+assert "running-domain: rebuild succeeds" test "${run_rc}" -eq 0
+assert "running-domain: the clean poweroff ran before the destructive convert" before 'poweroff' 'qemu-convert'
+## restore the normal shut-off stub so the later cases record no extra poweroff
+virsh_session() { case "$1" in start) rec 'virsh-start' ;; domstate) printf '%s\n' 'shut off' ;; *) rec "virsh:$1" ;; esac; }
 
 ## ================================================================================================
 ## 9. Staleness (false-green oracle): marker + clean-live exist, but provisioning has REPOINTED the
