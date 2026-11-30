@@ -86,7 +86,11 @@ fn_call='(^|[^[:alnum:]_])try_wait_for_system_ready([^[:alnum:]_]|$)'
 
 assert_code_present 'source .*/try-wait-for-system-ready' 'sources the sanctioned helper-scripts system-ready wait'
 assert_code_present "${fn_call}" 'calls the system-ready wait before elevating (via leaprun system-ready-check, not --user, not systemctl start)'
-assert_code_present 'boot-role=unrestricted-admin' 'the unlock wait is gated on the unrestricted-admin boot-role'
+## boot-role gate: install-host reads the role via get-kernel-param (not a raw /proc/cmdline
+## token), then refuses any role that is not sysmaint or unrestricted-admin. Assert both halves:
+## the param READ and the unrestricted-admin ALLOW value.
+assert_code_present 'get-kernel-param.*boot-role' 'reads the boot-role via get-kernel-param'
+assert_code_present 'unrestricted-admin' 'the unlock wait is gated on the unrestricted-admin boot-role'
 assert_code_absent 'elevate_deadline' 'the superseded 180s busy-poll band-aid is gone'
 assert_code_absent 'systemctl --user' 'the --user readiness variant is not used for a system unit'
 
