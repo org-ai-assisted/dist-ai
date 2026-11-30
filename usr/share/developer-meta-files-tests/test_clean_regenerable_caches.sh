@@ -1,0 +1,199 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## Regression test for dm-clean-regenerable-caches: auto-remove regenerable
+## Python tool caches (__pycache__, .mypy_cache, .pytest_cache) that local
+## test/mypy runs leave in the source tree, so they never FATAL a packaging run
+## or the dm-check-unicode scan (a manual pre-clean is a step easy to forget).
+##
+## Safe by construction, and this guards it:
+##   * removes ONLY a cache dir holding ZERO git-tracked files (untracked
+##     residue); a cache dir with a tracked file is a real surprise -> FATAL
+##     (exit 1), never deleted;
+##   * '--dry-run' reports, mutates nothing, but STILL surfaces a tracked
+##     surprise (exit 1) so it cannot pass silently;
+##   * usage errors (no dir, bad dir, unknown option) -> exit 2.
+##
+## Also asserts dm-packaging-helper-script actually WIRES the tool (not merely
+## ships it beside it): an unwired tool would leave check_prerequisites FATALing
+## on the very caches this is meant to auto-clean -- the false-green an
+## existence-only check misses.
+##
+## Drives the REAL scripts from the checkout (no synthetic copy): resolved from
+## DEVELOPER_META_FILES_DIR (standalone component checkout) or the
+## derivative-maker submodule path. A missing REQUIRED subject is FATAL, not a
+## skip.
+
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+if [ -n "${DERIVATIVE_MAKER_DIR:-}" ]; then
+  dm_checkout="${DERIVATIVE_MAKER_DIR}"
+else
+  dm_checkout="${HOME}/derivative-maker"
+fi
+dmf_bin="${DEVELOPER_META_FILES_DIR:-${dm_checkout}/packages/kicksecure/developer-meta-files}/usr/bin"
+tool="${dmf_bin}/dm-clean-regenerable-caches"
+helper="${dmf_bin}/dm-packaging-helper-script"
+if [ ! -x "${tool}" ]; then
+  printf '%s\n' "FATAL: dm-clean-regenerable-caches not found/executable at '${tool}' (set DEVELOPER_META_FILES_DIR or DERIVATIVE_MAKER_DIR)." >&2
+  exit 1
+fi
+if [ ! -r "${helper}" ]; then
+  printf '%s\n' "FATAL: dm-packaging-helper-script not found at '${helper}'." >&2
+  exit 1
+fi
+
+pass() {
+  printf '%s\n' "PASS: $*"
+}
+test_failures=0
+fail() {
+  printf '%s\n' "FAIL: $*" >&2
+  test_failures=$((test_failures + 1))
+}
+## check <msg> <got> <want>
+check() {
+  if [ "$2" = "$3" ]; then
+    pass "$1"
+  else
+    fail "$1 (got [$2] want [$3])"
+  fi
+}
+## run the tool WITHOUT aborting this errexit shell on its non-zero exit (several
+## cases EXPECT a non-zero rc). Sets RC and OUT.
+run() {
+  OUT="$("${tool}" "$@" 2>&1)" && RC=0 || RC=$?
+}
+## count cache dirs remaining under a tree.
+has_cache() {
+  find "$1" -type d \( -name __pycache__ -o -name .mypy_cache -o -name .pytest_cache \) | wc -l
+}
+## present/gone state of a path, as printf output (R-034: no echo).
+dir_state() {
+  if [ -d "$1" ]; then printf '%s' present; else printf '%s' gone; fi
+}
+file_state() {
+  if [ -f "$1" ]; then printf '%s' present; else printf '%s' gone; fi
+}
+
+## ---- INTEGRATION: dm-packaging-helper-script WIRES the tool ------------------
+## References to the tool by basename, excluding comment lines; both the --dry-run
+## and the real invocation must be present, or check_prerequisites would still
+## FATAL on the caches instead of auto-cleaning them.
+wire_lines="$( grep -nE 'dm-clean-regenerable-caches' -- "${helper}" \
+  | grep -vE ':[[:space:]]*#' || true )"
+if [ -n "${wire_lines}" ]; then
+  pass "dm-packaging-helper-script invokes dm-clean-regenerable-caches (wired, not just shipped)"
+else
+  fail "dm-packaging-helper-script never calls dm-clean-regenerable-caches -- the auto-clean is unwired"
+fi
+case "${wire_lines}" in
+  *'--dry-run'*)
+    pass "dm-packaging-helper-script wires the --dry-run path (batch_meta_dry_run)"
+    ;;
+  *)
+    fail "dm-packaging-helper-script does not wire the --dry-run path of the tool"
+    ;;
+esac
+
+## ---- BEHAVIORAL: drive the real tool ----------------------------------------
+work="$(mktemp --directory)"
+test_cleanup_handler() {
+  safe-rm --recursive --force -- "${work}"
+}
+trap test_cleanup_handler EXIT
+root="${work}/tree"
+mkdir --parents -- "${root}"
+git -C "${root}" init --quiet
+git -C "${root}" config user.email test@example.com
+git -C "${root}" config user.name test
+
+seed_untracked_caches() {
+  ## untracked __pycache__ (binary .pyc), untracked .mypy_cache (text json, no
+  ## trailing newline -- the dm-check-unicode trigger), untracked .pytest_cache,
+  ## and a plain tracked-able dir that must be left alone.
+  mkdir --parents -- "${root}/a/__pycache__" "${root}/b/.mypy_cache" "${root}/c/.pytest_cache" "${root}/plain"
+  printf '%s'       'x'        > "${root}/a/__pycache__/m.cpython-313.pyc"
+  printf '%s'       '{"k":1}'  > "${root}/b/.mypy_cache/x.json"
+  printf '%s'       'p'        > "${root}/c/.pytest_cache/CACHEDIR.TAG"
+  printf '%s'       'keep'     > "${root}/plain/file.txt"
+}
+
+## Phase A: only untracked caches -> --dry-run reports, mutates nothing, exit 0.
+seed_untracked_caches
+run --dry-run -- "${root}"
+check "A: dry-run exit 0" "${RC}" "0"
+check "A: dry-run mutates nothing (3 caches remain)" "$(has_cache "${root}")" "3"
+case "${OUT}" in
+  *'would remove'*)
+    pass "A: dry-run reports what it would remove"
+    ;;
+  *)
+    fail "A: dry-run did not report a would-remove line"
+    ;;
+esac
+
+## Phase B: a TRACKED file inside a __pycache__ is a surprise. Staged == tracked
+## for ls-files (a commit would trip a cruft pre-commit hook anyway).
+mkdir --parents -- "${root}/tracked/__pycache__"
+printf '%s' 'realsource' > "${root}/tracked/__pycache__/committed.pyc"
+git -C "${root}" add --force -- tracked/__pycache__/committed.pyc
+## dry-run SURFACES the surprise (exit 1) yet still mutates nothing.
+run --dry-run -- "${root}"
+check "B: dry-run surfaces tracked surprise (exit 1)" "${RC}" "1"
+check "B: dry-run still mutates nothing (4 caches remain)" "$(has_cache "${root}")" "4"
+## real run: removes the 3 untracked, FATALs (exit 1) on the tracked one, keeps it.
+run -- "${root}"
+check "B: real run exit 1 on tracked surprise" "${RC}" "1"
+check "B: removed untracked __pycache__" "$(dir_state "${root}/a/__pycache__")" "gone"
+check "B: removed untracked .mypy_cache" "$(dir_state "${root}/b/.mypy_cache")" "gone"
+check "B: removed untracked .pytest_cache" "$(dir_state "${root}/c/.pytest_cache")" "gone"
+check "B: PRESERVED the tracked cache dir" "$(dir_state "${root}/tracked/__pycache__")" "present"
+check "B: preserved the plain dir" "$(dir_state "${root}/plain")" "present"
+case "${OUT}" in
+  *'git-tracked files'*)
+    pass "B: FATAL message names the tracked-files reason"
+    ;;
+  *)
+    fail "B: FATAL message did not explain the tracked-files refusal"
+    ;;
+esac
+
+## Phase C: unstage + drop the surprise, add a fresh untracked cache -> clean run
+## exit 0, tree cache-free, the plain file untouched.
+git -C "${root}" rm --quiet --cached --force -- tracked/__pycache__/committed.pyc
+safe-rm --recursive --force -- "${root}/tracked/__pycache__"
+mkdir --parents -- "${root}/d/__pycache__"
+printf '%s' 'y' > "${root}/d/__pycache__/n.pyc"
+run -- "${root}"
+check "C: clean run exit 0" "${RC}" "0"
+check "C: removed all caches" "$(has_cache "${root}")" "0"
+check "C: plain file untouched" "$(file_state "${root}/plain/file.txt")" "present"
+
+## Phase D: no caches at all -> exit 0 (nothing to do).
+run -- "${root}"
+check "D: no-cache run exit 0" "${RC}" "0"
+
+## Phase E: usage errors -> exit 2.
+run
+check "E: no argument -> exit 2" "${RC}" "2"
+run -- "/nonexistent/does/not/exist"
+check "E: non-existent dir -> exit 2" "${RC}" "2"
+run --bogus -- "${root}"
+check "E: unknown option -> exit 2" "${RC}" "2"
+
+if [ "${test_failures}" -ne 0 ]; then
+  printf '%s\n' "FAILED: ${test_failures} assertion(s)." >&2
+  exit 1
+fi
+printf '%s\n' "OK: dm-clean-regenerable-caches auto-clean + wiring."
