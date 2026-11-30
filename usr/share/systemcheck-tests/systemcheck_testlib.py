@@ -552,13 +552,13 @@ def exec_launcher_forced_fallback(args, timeout: int = 150,
         systemctl = os.path.join(stub_bin, 'systemctl')
         with open(systemctl, 'w', encoding='utf-8') as fh:
             fh.write('#!/bin/bash\nexit 1\n')  # no reachable per-user manager
-        os.chmod(systemctl, 0o755)  # nosec B103 -- stub must be executable; in an ephemeral TemporaryDirectory
+        os.chmod(systemctl, 0o700)  # owner-exec only: same uid in-sandbox (no --uid remap), not world-readable
         orch = os.path.join(tmp, 'orchestrator')
         with open(orch, 'w', encoding='utf-8') as fh:
             fh.write('#!/bin/bash\n'
                      f'printf "{LAUNCHER_ORCH_SENTINEL} args=[%s]\\n" "$*"\n'
                      'exit 0\n')
-        os.chmod(orch, 0o755)  # nosec B103 -- stub must be executable; in an ephemeral TemporaryDirectory
+        os.chmod(orch, 0o700)  # owner-exec only: same uid in-sandbox (no --uid remap), not world-readable
         ## _bwrap_base already overlays /tmp with a tmpfs; add the runtime dir in it.
         ## The systemctl stub MUST be bound in, not just PATH'd: PATH is resolved at
         ## runtime inside the sandbox, where the `--tmpfs /tmp` masks the host temp
