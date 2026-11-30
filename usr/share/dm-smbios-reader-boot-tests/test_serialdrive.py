@@ -104,6 +104,23 @@ class _FakeGetty:
         raise pexpect.TIMEOUT("no data")
 
 
+class _FakeAutologin(_FakeGetty):
+    """pexpect.spawn stand-in for a SYSMAINT AUTO-LOGIN console: NO 'login:' prompt ever, a
+    ready shell already bound to the serial console. The Kicksecure user-sysmaint-split
+    maintenance session auto-logs-in the boot-role account, so a driver attaches straight to
+    a shell. Starts in 'shell' state with a logged-in grml-zsh prompt on the wire; it answers
+    the split-token probe and the exec sentinel (inherited), so login() -> exec_line run end
+    to end once login() detects the ready shell instead of waiting for a prompt that never
+    comes.
+    """
+
+    def __init__(self, pid, exec_rc=0):
+        super().__init__(pid, account="sysmaint", password="", exec_rc=exec_rc)
+        self.state = "shell"
+        ## A logged-in sysmaint shell prompt is already on the wire; no 'login:' anywhere.
+        self.buf = "\n[gateway sysmaint ~]% "
+
+
 def _session(child, timeout=30):
     return serialdrive.SerialSession(child, timeout=timeout)
 
@@ -154,6 +171,19 @@ def test_login_success_survives_last_login_motd():
     getty = _FakeGetty(os.getpid(), account="user", password="")
     session = _session(getty)
     assert session.login("user", "") is True
+
+
+def test_login_autologin_console_no_login_prompt():
+    ## RED on the old login(): a SYSMAINT-session boot AUTO-LOGS-IN the boot-role account on
+    ## the console, so there is NEVER a 'login:' prompt -- just a ready shell. The old login()
+    ## hard-required 'login:' and returned False on the timeout (live-caught: dev-root 'force'
+    ## could not reach the auto-logged-in sysmaint shell on a KVM Gateway). login() must fall
+    ## back to probing for a live shell, succeed, and exec_line then runs end to end.
+    con = _FakeAutologin(os.getpid(), exec_rc=0)
+    session = _session(con)
+    assert session.login("sysmaint", "", login_timeout=1) is True
+    rc, _output = session.exec_line("true")
+    assert rc == 0
 
 
 def test_login_wrong_password_rejected_fast():

@@ -215,7 +215,18 @@ class SerialSession:
         ## prompt (boot may still be in progress).
         self.send_line("")
         if self.read_until(r"[Ll]ogin:", login_timeout, regex=True) is None:
-            return False
+            ## No 'login:' within the window. A SYSMAINT-session boot AUTO-LOGS-IN the
+            ## boot-role account on the console (the Kicksecure user-sysmaint-split
+            ## maintenance console has no login prompt), so there is a ready shell and no
+            ## credential phase at all. The domain is already up by the time a caller drives
+            ## it (login_timeout is short), so a missing prompt is auto-login or a dead getty,
+            ## never mid-boot -- probe for a live shell: it answers ONLY if we are already at
+            ## one (auto-login -> True) and fails closed otherwise (no getty -> False). Safe
+            ## because the probe runs only AFTER the full login wait elapsed, so it cannot
+            ## type into a 'login:' that appears late. The boot-role invariant still holds:
+            ## the auto-logged-in account IS the selected boot role (the caller's grubenv
+            ## sysmaint selection), which is what <account> must match.
+            return self._probe_shell_ready(rounds, probe_timeout)
         ## Prompt reached: drop the boot noise so the credential phase starts clean.
         self._accum[0] = ""
         self.send_line(account)
