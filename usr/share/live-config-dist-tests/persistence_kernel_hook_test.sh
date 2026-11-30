@@ -116,6 +116,13 @@ printf '%s\n' 'BOOT_IMAGE=/live/vmlinuz root=live:CDLABEL=DM_LIVE rd.live.image 
 ## A different label that merely has 'persistence' as a prefix must NOT match.
 cmd_substr="${work}/cmd_substr"
 printf '%s\n' 'BOOT_IMAGE=/live/vmlinuz rd.live.image rd.live.overlay=LABEL=persistence-old:/x rd.live.overlay.overlayfs=1 quiet' > "${cmd_substr}"
+## A different label that merely ENDS with 'persistence' (get-kernel-param returns
+## 'LABEL=mypersistence:/x') must NOT match either -- the SUFFIX case. An unanchored
+## '=~ persistence(:|...)' false-matches this (persistence is at the tail before ':'),
+## which is why the gate anchors on '^LABEL=persistence'. This canary fails on the
+## unanchored regex (hook would mount+sync) and passes on the anchored one.
+cmd_suffix="${work}/cmd_suffix"
+printf '%s\n' 'BOOT_IMAGE=/live/vmlinuz rd.live.image rd.live.overlay=LABEL=mypersistence:/x rd.live.overlay.overlayfs=1 quiet' > "${cmd_suffix}"
 
 ## Run the hook with the mount stubs on PATH, the boot device forced via the seam,
 ## the cmdline and kernel source pointed at the fixtures. TMPDIR stays in the
@@ -222,6 +229,15 @@ if [ ! -r "${work}/mountdir" ]; then
    pass "gate: 'persistence-old' does not match the exact label"
 else
    fail "gate: prefix label wrongly matched"
+fi
+
+## --- gate: a suffix label (mypersistence) is NOT matched (anchor regression) -
+run_hook "${cmd_suffix}" "${HELPER_SCRIPTS_PATH}"
+assert_rc0 'gate-suffix'
+if [ ! -r "${work}/mountdir" ]; then
+   pass "gate: 'mypersistence' does not match the exact label"
+else
+   fail "gate: suffix label wrongly matched (unanchored regex?)"
 fi
 
 ## --- best-effort: a missing helper never aborts (and does not mount) --------
