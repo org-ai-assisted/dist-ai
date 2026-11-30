@@ -64,6 +64,9 @@ QEMU_IMG="${QEMU_IMG:-qemu-img}"
 ## libguestfs offline-image tools for the clean-live bake (overridable so the unit test stubs them).
 VIRT_CUSTOMIZE="${VIRT_CUSTOMIZE:-virt-customize}"
 VIRT_CAT="${VIRT_CAT:-virt-cat}"
+## Fixed libguestfs appliance dir (server-provisioned by provision-server-guestfs-appliance.sh).
+## Overridable so the unit test points the existence-guard at a temp dir.
+LIBGUESTFS_APPLIANCE="${LIBGUESTFS_APPLIANCE:-/var/lib/image-tests/guestfs-appliance}"
 KVM_DOM_LEAK_EDIT="${KVM_DOM_LEAK_EDIT:-$(dirname -- "$(readlink --canonicalize -- "${BASH_SOURCE[0]}")")/../libexec/dist-ai/kvm-dom-leak-edit.py}"
 [ -e "${KVM_DOM_LEAK_EDIT}" ] || KVM_DOM_LEAK_EDIT='/usr/libexec/dist-ai/kvm-dom-leak-edit.py'
 ## libvirt storage pool holding the pristine base volumes; the disposable overlay is created
@@ -447,13 +450,16 @@ resolve_backend() {
    [ -n "${VBOX_EXEC_LOCAL_ENV}" ] || VBOX_EXEC_LOCAL='kvm-exec-local'
    ## Default the libguestfs appliance path for the offline bake (virt-customize/virt-cat in
    ## kvm_bake_serial_console/kvm_assert_nullok). It is otherwise exported ONLY by the login-shell
-   ## profile.d drop-in (private-ai-config provision-server-guestfs-appliance.sh writes
-   ## /var/lib/image-tests/guestfs-appliance there); a NON-login invocation (systemd --user,
-   ## qemu:///session, or across the dm-vm-lock re-exec) never sources profile.d, so LIBGUESTFS_PATH
-   ## is unset and libguestfs falls back to BUILDING a supermin appliance -- which dies SETUP reading
-   ## security-misc's 0700 /boot + /lib/modules as the non-root test user. Make the safe value the
-   ## DEFAULT (nothing to recall); an explicit env override still wins.
-   [ -n "${LIBGUESTFS_PATH:-}" ] || export LIBGUESTFS_PATH='/var/lib/image-tests/guestfs-appliance'
+   ## profile.d drop-in (private-ai-config provision-server-guestfs-appliance.sh); a NON-login
+   ## invocation (systemd --user, qemu:///session, or across the dm-vm-lock re-exec) never sources
+   ## profile.d, so without this the fixed appliance is unused and libguestfs builds a supermin
+   ## appliance -- which dies SETUP reading security-misc's 0700 /boot + /lib/modules as the non-root
+   ## test user. GATE on the dir EXISTING, exactly like the profile.d drop-in: LIBGUESTFS_PATH REPLACES
+   ## libguestfs's compiled-in search path, so pointing it at an ABSENT dir would turn a would-be-working
+   ## bake into "cannot find supermin on LIBGUESTFS_PATH". Safe value is the DEFAULT; an explicit override wins.
+   if [ -z "${LIBGUESTFS_PATH:-}" ] && [ -d "${LIBGUESTFS_APPLIANCE}" ]; then
+      export LIBGUESTFS_PATH="${LIBGUESTFS_APPLIANCE}"
+   fi
 }
 
 ## Current run-state of a VM/domain ('running', 'poweroff', 'aborted', ...); empty if the query

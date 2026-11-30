@@ -96,20 +96,35 @@ assert "kvm resolve respects a VBOX_EXEC_LOCAL env override" test "${VBOX_EXEC_L
 
 ## resolve_backend (kvm): default LIBGUESTFS_PATH to the fixed appliance so a NON-login invocation
 ## (systemd --user / qemu:///session / across the dm-vm-lock re-exec) does not lose the login-shell
-## profile.d export and fall back to a supermin build that dies SETUP reading 0700 /boot. A prior
-## kvm resolve_backend above already set it, so unset first to exercise the unset->default path.
-## Canary-RED on code with no LIBGUESTFS_PATH default (it stays unset).
+## profile.d export and fall back to a supermin build that dies SETUP reading 0700 /boot. GATED on the
+## appliance dir EXISTING, exactly like the profile.d drop-in: LIBGUESTFS_PATH REPLACES libguestfs's
+## compiled-in search path, so an ABSENT dir must NOT be set. LIBGUESTFS_APPLIANCE is overridden to a
+## real temp dir here; a prior kvm resolve_backend above already set LIBGUESTFS_PATH, so unset first.
+lg_dir="$(mktemp -d -t dmwp-appliance.XXXXXX)"
 target='kvm'
+LIBGUESTFS_APPLIANCE="${lg_dir}"
 unset LIBGUESTFS_PATH
 resolve_backend
-assert "kvm defaults LIBGUESTFS_PATH to the fixed appliance" \
-   test "${LIBGUESTFS_PATH:-}" = '/var/lib/image-tests/guestfs-appliance'
+assert "kvm defaults LIBGUESTFS_PATH to the appliance when the dir EXISTS" \
+   test "${LIBGUESTFS_PATH:-}" = "${lg_dir}"
 ## it must be EXPORTED, or the value never reaches the virt-customize/virt-cat child.
 assert "kvm exports LIBGUESTFS_PATH (reaches the libguestfs child)" \
    grep --quiet --fixed-strings -- 'declare -x LIBGUESTFS_PATH=' <<< "$(declare -p LIBGUESTFS_PATH 2>/dev/null)"
 
+## appliance dir ABSENT: must NOT set LIBGUESTFS_PATH -- pointing it at a missing dir REPLACES
+## libguestfs's compiled-in appliance search path, turning a would-be-working bake into a
+## "cannot find supermin on LIBGUESTFS_PATH" SETUP death (grok ai-review). Canary-RED on an
+## unconditional export.
+target='kvm'
+LIBGUESTFS_APPLIANCE="${lg_dir}/absent"
+unset LIBGUESTFS_PATH
+resolve_backend
+assert "kvm does NOT set LIBGUESTFS_PATH when the appliance dir is ABSENT (fallback preserved)" \
+   test -z "${LIBGUESTFS_PATH:-}"
+
 ## an explicit LIBGUESTFS_PATH wins over the default (override-respecting, like GUESTCTL above).
 target='kvm'
+LIBGUESTFS_APPLIANCE="${lg_dir}"
 LIBGUESTFS_PATH='/custom/appliance'
 resolve_backend
 assert "kvm preserves an explicit LIBGUESTFS_PATH" test "${LIBGUESTFS_PATH:-}" = '/custom/appliance'
@@ -119,6 +134,7 @@ target='virtualbox'
 unset LIBGUESTFS_PATH
 resolve_backend
 assert "virtualbox leaves LIBGUESTFS_PATH unset" test -z "${LIBGUESTFS_PATH:-}"
+safe-rm --recursive --force -- "${lg_dir}"
 
 ## env-default target typo: DM_WHONIX_PAIR_TARGET bypasses parse_args, so resolve_backend -- the
 ## one gate main() runs before any VM work -- must fail-closed on an unknown EFFECTIVE target
