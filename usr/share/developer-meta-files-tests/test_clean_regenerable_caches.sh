@@ -90,12 +90,14 @@ file_state() {
 ## References to the tool by basename, excluding comment lines; both the --dry-run
 ## and the real invocation must be present, or check_prerequisites would still
 ## FATAL on the caches instead of auto-cleaning them.
-## Join shell line-continuations first, so an invocation wrapped across lines is
-## seen whole -- else a '--dry-run' sitting on a continuation line would read as
-## unwired purely from the helper's formatting.
-helper_joined="$( sed -e ':a' -e '/\\$/{N;s/\\\n/ /;ba}' -- "${helper}" )"
-wire_lines="$( printf '%s\n' "${helper_joined}" | grep -nE 'dm-clean-regenerable-caches' \
-  | grep -vE ':[[:space:]]*#' || true )"
+## Strip comment-only lines FIRST, THEN join shell line-continuations, so a
+## wrapped invocation is seen whole while a comment line ending in a backslash
+## (NOT a continuation in shell) cannot fuse onto -- and hide -- the real
+## invocation below it. A line-leading '#' (after optional whitespace) is
+## unambiguously a comment: a simple match, not a shell parser.
+helper_code="$( grep -vE '^[[:space:]]*#' -- "${helper}" )"
+helper_joined="$( printf '%s\n' "${helper_code}" | sed -e ':a' -e '/\\$/{N;s/\\\n/ /;ba}' )"
+wire_lines="$( printf '%s\n' "${helper_joined}" | grep -E 'dm-clean-regenerable-caches' || true )"
 if [ -n "${wire_lines}" ]; then
   pass "dm-packaging-helper-script invokes dm-clean-regenerable-caches (wired, not just shipped)"
 else
