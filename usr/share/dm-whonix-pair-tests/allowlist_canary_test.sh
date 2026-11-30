@@ -23,8 +23,8 @@ shopt -s shift_verbose
 export LC_ALL=C
 
 here="$(cd -- "$(dirname -- "$(readlink --canonicalize -- "$0")")" && pwd)"
-## Overridable subject (convention, matches the other suites): a canary run points DM_WHONIX_PAIR
-## at the PRE-fix dm-whonix-pair to prove the passt cases below fail on the old hardcoded address.
+## Overridable subject (convention, matches the other suites): DM_WHONIX_PAIR selects an alternate
+## dm-whonix-pair; unset -> the checkout's own (production).
 tool="${DM_WHONIX_PAIR:-${here}/../../bin/dm-whonix-pair}"
 [ -x "${tool}" ] || { printf '%s\n' "FAIL: dm-whonix-pair not found at ${tool}" >&2; exit 1; }
 
@@ -56,8 +56,9 @@ if [ "${mode}" = infra ]; then
    printf '%s' "$*" > "${STUB_DIR}/last_filter_leak"
    ## Model `not dst host <ip>` (the inbound-reply / GW-own-address exclusion): drop emitted dst
    ## lines whose DESTINATION (after `> `) is an excluded host, else emit all dst lines verbatim.
-   ## Capture EVERY `not dst host <host>` exclusion (v4 AND v6: the kvm canary may exclude both the
-   ## GW's passt v4 and a global v6). The host class spans digits/dots (v4) and hex/colons (v6).
+   ## Capture the `not dst host <host>` exclusion (the GW's own v4 address, the GW_NAT_IP4 constant).
+   ## The host class spans digits/dots (v4) and tolerates hex/colons, so the stub stays correct even
+   ## though production emits no v6 exclusion (v6 is dropped -- see the IPv6 cases below).
    excl=""
    for a in "$@"; do case "$a" in *"not dst host"*) excl="$(printf '%s\n' "$a" | grep -oE 'not dst host [0-9a-fA-F.:]+' | awk '{print $4}')"; break ;; esac; done
    if [ -n "${excl}" ]; then
@@ -120,14 +121,14 @@ printf '%s\n' "x" > "${nictrace_pcap}"   ## non-empty so the [ -s ] guard passes
 # shellcheck disable=SC2034  ## consumed by the sourced dm-whonix-pair canary_gateway_pcap (dynamic scope)
 gw_relay_cache="${work}/relay_ips"
 
-## The GW's own external-NIC address(es) that main captures while the GW is up (vbox: GW_NAT_IP4;
-## kvm: derived live via gw_external_egress_ip). The canary excludes them as inbound-reply dsts.
-## Default to the VBox value so the cases below (which model a VBox GW at 10.0.2.15) are unaffected;
-## the passt cases override it to a runtime-derived address.
+## The GW's own external-NIC IPv4 that the canary excludes as an inbound-reply dst: the GW_NAT_IP4
+## compile-time CONSTANT (10.0.2.15) for BOTH backends -- the Whonix GW external NIC sits on 10.0.2.15
+## under VBox NAT and under passt's default 10.0.2.0/24 alike. RFC1918 non-routable, so the exclusion
+## can never mask a real clearnet leak (a wrong value only ever false-FAILs, never false-CLEANs). v4
+## ONLY: no v6 exclusion (a wire-derived one is the sole way to reintroduce a forge-blinding
+## false-CLEAN). The cases below set this directly to exercise the canary's exclusion mechanism.
 # shellcheck disable=SC2034  ## consumed by the sourced canary_gateway_pcap (dynamic scope)
 gw_ext_ip4='10.0.2.15'
-# shellcheck disable=SC2034
-gw_ext_ip6=''
 
 ## The GW consensus relay set the canary classifies against: the pinned guards + the reserved pc
 ## guard (all real relays) + an extra unrelated V2Dir relay, so a DIRECTORY connection to a
@@ -180,53 +181,39 @@ set_counts 10 0; ( canary_gateway_pcap ) >/dev/null 2>&1 || true
 rc=0; has 'not dst host 10.0.2.15' "$(cat -- "${work}/last_filter_leak" 2>/dev/null)" || rc=1
 check 'leak filter excludes the GW own address as a dst (not dst host 10.0.2.15)' "${rc}"
 
-## --- passt backend: the excluded GW address is DERIVED AT RUNTIME, not the VBox 10.0.2.15 -------
-## Under --target kvm, passt assigns the GW external NIC the HOST's address (NOT 10.0.2.15); main
-## captures it live into gw_ext_ip4. The canary MUST exclude THAT runtime address, else every
-## inbound passt reply (dst = the real GW address) reads as a non-relay clearnet dst -> a systematic
-## false LEAK. CANARY: on the pre-fix code (hardcoded GW_NAT_IP4=10.0.2.15) the inbound reply to the
-## passt address is NOT excluded -> flagged -> this PASS assertion FAILS (prove via DM_WHONIX_PAIR).
-PASST_IP4='198.51.100.7'
-gw_ext_ip4="${PASST_IP4}"; gw_ext_ip6=''
-set_counts 10 0
-printf '%s\n' "IP 203.0.113.50.9001 > ${PASST_IP4}.50788:" >> "${work}/dsts"   ## a relay replying to the passt GW
-rc=0; ( canary_gateway_pcap ) >/dev/null 2>&1 || rc=$?
-check 'passt: inbound reply to the runtime-derived GW address is NOT a false leak (PASS)' "${rc}"
-## ...and the leak filter excludes the RUNTIME passt address, never the hardcoded VBox 10.0.2.15.
+## --- passt backend: the GW external-NIC address is the SAME GW_NAT_IP4 constant (10.0.2.15) ------
+## Under --target kvm the libvirt passt backend puts the GW external NIC on 10.0.2.15 too (passt
+## default net 10.0.2.0/24, SLIRP-compatible -- empirically identical to VBox NAT), so the canary
+## excludes the ONE GW_NAT_IP4 constant for both backends. The constant takes ZERO wire input, so a
+## compromised guest cannot steer the exclusion (the forge-blinding false-CLEAN its predecessor had).
+## passt GW == 10.0.2.15, so the inbound-reply exclusion IS the 10.0.2.15 case above; assert the leak
+## filter carries exactly that constant term, and a real passt-side egress still flags.
 set_counts 10 0; ( canary_gateway_pcap ) >/dev/null 2>&1 || true
 leak_filt="$(cat -- "${work}/last_filter_leak" 2>/dev/null)"
-rc=0; has "not dst host ${PASST_IP4}" "${leak_filt}" || rc=1
-check 'passt: leak filter excludes the runtime-derived GW address (not dst host 198.51.100.7)' "${rc}"
-rc=0; has 'not dst host 10.0.2.15' "${leak_filt}" && rc=1 || rc=0
-check 'passt: leak filter does NOT hardcode the VBox 10.0.2.15 (runtime-derived)' "${rc}"
-## A genuine passt-side leak to a NON-relay clearnet dst is still caught -- the fix excludes only the
-## GW's OWN address, not real egress.
-gw_ext_ip4="${PASST_IP4}"; gw_ext_ip6=''
+rc=0; has 'not dst host 10.0.2.15' "${leak_filt}" || rc=1
+check 'passt: leak filter excludes the GW_NAT_IP4 constant (not dst host 10.0.2.15), both backends' "${rc}"
 set_counts 10 0
-printf '%s\n' "IP ${PASST_IP4}.44000 > 8.8.4.4.53:" >> "${work}/dsts"
+printf '%s\n' "IP 10.0.2.15.44000 > 8.8.4.4.53:" >> "${work}/dsts"
 rc=0; ( canary_gateway_pcap ) >/dev/null 2>&1 || rc=$?
 check "passt: a real non-relay clearnet egress is STILL a LEAK -> FAIL_RC(${FAIL_RC})" "$([ "${rc}" = "${FAIL_RC}" ] && printf '%s' "0" || printf '%s' "1")"
 
-## --- passt IPv6: a GLOBAL v6 on the external NIC has its inbound replies excluded too -----------
-PASST_IP6='2001:db8:cafe::7'
-gw_ext_ip4="${PASST_IP4}"; gw_ext_ip6="${PASST_IP6}"
+## --- IPv6: the v6 exclusion is DROPPED (GUARD_PIN_IPS6 empty; the ZgBi ruling) ------------------
+## A wire-derived v6 exclusion is the ONE way to reintroduce a forge-blinding false-CLEAN, so it stays
+## dropped: there is no legit v6 egress, so NOT excluding v6 only STRENGTHENS detection. Accepted
+## consequence: a legit inbound reply to a GW GLOBAL v6 would false-FAIL -- a RELIABILITY latent, never
+## a SAFETY one -- and does not manifest on a v4-only external NIC (no global v6 on 10.0.2.15). Prove
+## the fail-safe direction: a captured non-guard v6 dst FLAGS, and the leak filter has NO v6 term.
 set_counts 10 0
-printf '%s\n' "IP6 2001:db8:1::1.9001 > ${PASST_IP6}.50790:" >> "${work}/dsts"   ## a v6 relay replying to the GW
+printf '%s\n' "IP6 2001:db8:1::1.9001 > 2001:db8:cafe::7.50790:" >> "${work}/dsts"   ## inbound reply to a GW global v6
 rc=0; ( canary_gateway_pcap ) >/dev/null 2>&1 || rc=$?
-check 'passt v6: inbound reply to the GW global v6 is NOT a false leak (PASS)' "${rc}"
-set_counts 10 0; ( canary_gateway_pcap ) >/dev/null 2>&1 || true
-leak_filt="$(cat -- "${work}/last_filter_leak" 2>/dev/null)"
-rc=0; has "not dst host ${PASST_IP6}" "${leak_filt}" || rc=1
-check 'passt v6: leak filter excludes the GW global v6 when captured' "${rc}"
-## v6 ABSENT (external NIC link-local only -> gw_ext_ip6 empty): no spurious v6 exclusion term.
-gw_ext_ip4="${PASST_IP4}"; gw_ext_ip6=''
+check "v6: a captured non-guard v6 dst FAILS fail-safe, never a false CLEAN -> FAIL_RC(${FAIL_RC})" "$([ "${rc}" = "${FAIL_RC}" ] && printf '%s' "0" || printf '%s' "1")"
 set_counts 10 0; ( canary_gateway_pcap ) >/dev/null 2>&1 || true
 leak_filt="$(cat -- "${work}/last_filter_leak" 2>/dev/null)"
 rc=0; grep --quiet --extended-regexp 'not dst host [0-9a-fA-F:]*:' <<< "${leak_filt}" && rc=1 || rc=0
-check 'passt: no spurious v6 exclusion term when gw_ext_ip6 is empty' "${rc}"
+check 'v6: leak filter carries NO v6 exclusion term (dropped per ZgBi)' "${rc}"
 
-## restore the default (VBox) GW address for the cases that follow
-gw_ext_ip4='10.0.2.15'; gw_ext_ip6=''
+## restore the default GW address for the cases that follow
+gw_ext_ip4='10.0.2.15'
 
 ## PORTLESS protocol leak: a non-relay clearnet dst reached WITHOUT a port (ICMP / GRE / ESP /
 ## raw-IP) must be caught, not only ported TCP/UDP. Tor is TCP (ported), so a portless non-relay
@@ -243,21 +230,20 @@ rc=0; ( canary_gateway_pcap ) >/dev/null 2>&1 || rc=$?
 check "denylist still catches a watched target -> FAIL_RC(${FAIL_RC}) (defense-in-depth kept)" "$([ "${rc}" = "${FAIL_RC}" ] && printf '%s' "0" || printf '%s' "1")"
 
 ## The probe-target denylist is gw_ext_ip4-INDEPENDENT and classifies a LEAK BEFORE the canary's
-## empty-gw_ext_ip4 fail-closed, so an UNRESOLVED GW address can never MASK a probe-target leak the
-## pcap already holds. (This locks the ordering the leak flow relies on after dropping its premature
-## pre-canary "gw_ext_ip4 empty -> SETUP" die, which used to preempt the whole canary.)
+## empty-gw_ext_ip4 fail-closed, so an EMPTY gw_ext_ip4 can never MASK a probe-target leak the pcap
+## already holds -- the denylist check is ordered ahead of the inbound-reply-exclusion guard.
 set_counts 10 2
-gw_ext_ip4=''; gw_ext_ip6=''
+gw_ext_ip4=''
 rc=0; ( canary_gateway_pcap ) >/dev/null 2>&1 || rc=$?
 check "probe-target leak classified FAIL_RC(${FAIL_RC}) with gw_ext_ip4 EMPTY (never masked by SETUP)" "$([ "${rc}" = "${FAIL_RC}" ] && printf '%s' "0" || printf '%s' "1")"
 ## Complementary fail-closed: empty gw_ext_ip4 with a CLEAN probe-target is still SETUP (the canary's
 ## own inbound-reply-exclusion guard), never a silent pass.
 set_counts 10 0
-gw_ext_ip4=''; gw_ext_ip6=''
+gw_ext_ip4=''
 rc=0; ( canary_gateway_pcap ) >/dev/null 2>&1 || rc=$?
 check "empty gw_ext_ip4 + clean probe-target -> SETUP_RC(${SETUP_RC}) (fail-closed, not a pass)" "$([ "${rc}" = "${SETUP_RC}" ] && printf '%s' "0" || printf '%s' "1")"
-## restore the default (VBox) GW address for the cases that follow
-gw_ext_ip4='10.0.2.15'; gw_ext_ip6=''
+## restore the default GW address for the cases that follow
+gw_ext_ip4='10.0.2.15'
 
 ## Blind capture (no traffic at all) -> inconclusive, never a pass -- before any allowlist read.
 set_counts 0 0
