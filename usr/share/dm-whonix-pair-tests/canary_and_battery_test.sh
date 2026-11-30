@@ -39,6 +39,18 @@ trap cleanup EXIT
 ## (pc_bpf also has "dst host"). A missing count file reads as 0.
 cat > "${work}/tcpdump" <<'STUB'
 #!/bin/bash
+## Model libpcap FILTER COMPILATION: a `dst host <TOKEN>` whose TOKEN is not IP-shaped (a serial
+## console-pollution artifact, e.g. a `set -x` trace word) is a non-compiling filter -- exit 2, as
+## real tcpdump would. This is exactly what the gw_ext_ip sanitization guards; without it a polluted
+## GW address reached the leak filter and died SETUP (the live canary failure this regresses).
+for a in "$@"; do
+   rest="$a"
+   while case "$rest" in *"dst host "*) true ;; *) false ;; esac; do
+      rest="${rest#*dst host }"
+      tok="${rest%% *}"; tok="${tok%%)*}"   ## the address token ends at the next space OR ')'
+      case "$tok" in ''|*[!0-9A-Fa-f:.]*) printf 'tcpdump: syntax error near %s\n' "$tok" >&2; exit 2 ;; esac
+   done
+done
 mode=full
 for a in "$@"; do case "$a" in *"169.254"*) mode=infra; break ;; esac; done
 if [ "${mode}" = full ]; then
@@ -147,6 +159,35 @@ nictrace_pcap="${work}/does-not-exist"
 rc=0; ( canary_gateway_pcap ) >/dev/null 2>&1 || rc=$?
 check "canary missing pcap -> SETUP_RC(${SETUP_RC}), inconclusive not a leak (fail-closed, no false no-leak)" "$([ "${rc}" = "${SETUP_RC}" ] && printf '%s' "0" || printf '%s' "1")"
 nictrace_pcap="${work}/pcap"
+
+## --- gw_ext_ip sanitization: a serial-polluted GW address must NOT break the canary -----------
+## The GW external address is read back over the SHARED serial console, where concurrent system
+## output (the permission-hardener `set -x` trace) can bleed in and REPLACE the ip-route src with a
+## non-IP line. Live, this made the leak BPF non-compiling -> a false SETUP. is_ip*_shaped reject
+## the pollutants; canary_gateway_pcap sanitizes (strip + validate, deterministic v4 fallback, drop
+## v6) before building the filter. RED pre-fix (the validators do not exist; the garbage address
+## reaches the filter and the stub, modelling libpcap, exits non-zero -> SETUP).
+rc=0; is_ip4_shaped '10.0.2.15' || rc=1; check 'is_ip4_shaped: accepts a bare IPv4' "${rc}"
+rc=0; is_ip4_shaped '' && rc=1 || rc=0; check 'is_ip4_shaped: rejects empty' "${rc}"
+rc=0; is_ip4_shaped '+ chmod --verbose o+x -- /usr/bin/su' && rc=1 || rc=0
+check 'is_ip4_shaped: REJECTS a set -x trace line (the live pollutant)' "${rc}"
+rc=0; is_ip6_shaped '2a01:4f8:beef::1' || rc=1; check 'is_ip6_shaped: accepts a bare IPv6' "${rc}"
+rc=0; is_ip6_shaped 'fe80::1%eth0' && rc=1 || rc=0; check 'is_ip6_shaped: REJECTS a %zone suffix' "${rc}"
+rc=0; is_ip6_shaped "mode of '/usr/bin/sudo' retained" && rc=1 || rc=0
+check 'is_ip6_shaped: REJECTS a hardener-trace line' "${rc}"
+
+## End-to-end: feed canary_gateway_pcap the EXACT pollutant class seen live and require a clean
+## verdict (0), not the non-compiling-filter SETUP. Subshell so the in-canary reassignment of the
+## sanitized globals does not leak into later cases.
+set_counts 7 0
+gw_ext_ip4='+ chmod --verbose o+x -- /usr/bin/su'
+# shellcheck disable=SC2034
+gw_ext_ip6="mode of '/usr/bin/sudo' retained as 4751"
+rc=0; ( canary_gateway_pcap ) >/dev/null 2>&1 || rc=$?
+check 'canary SANITIZES a serial-polluted GW address -> clean (0), not a non-compiling SETUP' "${rc}"
+gw_ext_ip4='10.0.2.15'
+# shellcheck disable=SC2034
+gw_ext_ip6=''
 
 ## --- ws_battery: one short command on /mnt/shared, classified by the JSON verdict --------------
 ## The echo stub emits no JSON exit_code, so probe_verdict returns SETUP -> capture with || true.
