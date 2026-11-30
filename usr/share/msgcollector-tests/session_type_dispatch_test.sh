@@ -104,11 +104,17 @@ run_dispatch() {
 }
 
 ## check <description> <expected gui/cli> <env spec>
+## check <description> <want> <env_spec> [tty_dev] [must_absent]
+## want: a string the output MUST contain. must_absent (optional): a string the
+## output must NOT contain -- for the skip case, the REACHED_HANDLER marker, so a
+## guard that printed its message but FELL THROUGH (did not stop) is caught
+## instead of passing on the message alone.
 check() {
-   local description want output verdict
+   local description want output verdict must_absent
 
    description="$1"
    want="$2"
+   must_absent="${5:-}"
    output="$(run_dispatch "$3" "${4:-/dev/tty1}")"
 
    verdict=PASS
@@ -124,6 +130,9 @@ check() {
    elif ! printf '%s\n' "${output}" | grep --fixed-strings -- "${want}" >/dev/null; then
       verdict=FAIL
       printf '%s\n' "FAIL: ${description}: expected '${want}'"
+   elif [ -n "${must_absent}" ] && printf '%s\n' "${output}" | grep --fixed-strings -- "${must_absent}" >/dev/null; then
+      verdict=FAIL
+      printf '%s\n' "FAIL: ${description}: unexpectedly saw '${must_absent}' (guard did not stop execution)"
    fi
 
    if [ "${verdict}" = PASS ]; then
@@ -150,9 +159,11 @@ check 'DISPLAY set with an unknown session type' 'gui=[1] cli=[0]' \
 check 'a tty1 console reaches CLI dispatch' 'REACHED_HANDLER' \
    '--unset=DISPLAY --unset=WAYLAND_DISPLAY --unset=XDG_CURRENT_DESKTOP XDG_SESSION_TYPE=tty' \
    '/dev/tty1'
+## tty2: assert the skip message AND the ABSENCE of REACHED_HANDLER, so a guard
+## that printed the message but fell through (ran the handler) fails here.
 check 'a non-tty1 console (tty2) skips cleanly' 'not running in /dev/tty1' \
    '--unset=DISPLAY --unset=WAYLAND_DISPLAY --unset=XDG_CURRENT_DESKTOP XDG_SESSION_TYPE=tty' \
-   '/dev/tty2'
+   '/dev/tty2' 'REACHED_HANDLER'
 
 printf '%s\n' ""
 printf '%s\n' "${pass_count} pass, ${fail_count} fail"

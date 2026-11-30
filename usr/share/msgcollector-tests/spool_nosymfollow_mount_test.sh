@@ -271,11 +271,18 @@ elif [ -n "$(findmnt --noheadings --output TARGET -- "${decoy}" 2>/dev/null || t
 else
   ipass "helper refused a symlinked per-uid entry on mount"
 fi
-if "${helper}" --umount "${testuid}" >/dev/null 2>&1; then
-  ifail "--umount acted through a symlinked per-uid entry"
+## umount must REFUSE, not follow. Mount a tmpfs on the decoy target so a FOLLOWED
+## umount would remove a mount we can detect; a refusal leaves it intact. (A bare
+## exit-code check could not tell refusal from a traversal that failed because the
+## decoy was never mounted.)
+mount --types tmpfs tmpfs "${decoy}"
+"${helper}" --umount "${testuid}" >/dev/null 2>&1 || true
+if [ -z "$(findmnt --noheadings --output TARGET -- "${decoy}" 2>/dev/null || true)" ]; then
+  ifail "--umount followed the symlinked entry and unmounted the decoy target"
 else
-  ipass "--umount refused a symlinked per-uid entry"
+  ipass "--umount refused the symlinked entry (decoy mount intact)"
 fi
+umount -- "${decoy}" 2>/dev/null || true
 if [ -L "${spool}" ]; then
   ipass "the symlinked entry was left untouched"
 else
@@ -301,11 +308,18 @@ elif [ "$(stat --format='%a' -- "${victim}")" != "700" ]; then
 else
   ipass "symlinked parent refused on mount WITHOUT widening its target"
 fi
-if "${helper}" --umount "${testuid}" >/dev/null 2>&1; then
-  ifail "--umount proceeded on a symlinked parent"
+## umount must REFUSE a symlinked parent, not follow it. Mount a tmpfs at the
+## resolved per-uid path so a FOLLOWED umount would remove a detectable mount; a
+## refusal leaves it intact.
+mkdir --parents -- "${victim}/${testuid}"
+mount --types tmpfs tmpfs "${victim}/${testuid}"
+"${helper}" --umount "${testuid}" >/dev/null 2>&1 || true
+if [ -z "$(findmnt --noheadings --output TARGET -- "${victim}/${testuid}" 2>/dev/null || true)" ]; then
+  ifail "--umount followed the symlinked parent and unmounted the target"
 else
-  ipass "symlinked parent refused on --umount"
+  ipass "symlinked parent refused on --umount (target mount intact)"
 fi
+umount -- "${victim}/${testuid}" 2>/dev/null || true
 rm -- "${run_base}" 2>/dev/null || true
 rm --recursive --force -- "${victim}" 2>/dev/null || true
 
