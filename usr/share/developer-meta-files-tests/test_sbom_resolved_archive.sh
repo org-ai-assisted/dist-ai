@@ -531,17 +531,23 @@ crash_archive="${workdir}/crash-archive"
 ## function in a SEPARATE 'bash' process (its own errexit) via a runner that SOURCES
 ## the real subject -- no copy, no errexit toggle (R-011). An external process's
 ## '|| rc=$?' capture does not touch the child's errexit.
+## QUOTED heredoc: the runner is fixed shell, and every fixture path is passed in as a
+## positional PARAMETER, never interpolated into the source. A path containing shell
+## metacharacters (e.g. '$(...)') is then data, not code -- so it cannot make the child
+## exit before sbom_archive_one and masquerade as the "crash" the assertion checks for.
 crash_runner="${workdir}/crash-runner.bash"
-cat > "${crash_runner}" <<RUNNER
+cat > "${crash_runner}" <<'RUNNER'
 set -o errexit
 set -o pipefail
 shopt -s inherit_errexit
-source "${subject}"
-sbom_archive_one "${repo}" "${codename}" "${pkg}" "${version}" "${arch}" "${arch}" "${source_date_epoch}" "${crash_archive}"
+source "$1"
+sbom_archive_one "$2" "$3" "$4" "$5" "$6" "$6" "$7" "$8"
 RUNNER
 crash_rc=0
 # shellcheck disable=SC2031  # reads the outer PATH; an earlier subshell's scoped override is irrelevant here
-PATH="${crash_bin}:${PATH}" bash "${crash_runner}" >/dev/null 2>&1 || crash_rc=$?
+PATH="${crash_bin}:${PATH}" bash "${crash_runner}" \
+   "${subject}" "${repo}" "${codename}" "${pkg}" "${version}" "${arch}" "${source_date_epoch}" "${crash_archive}" \
+   >/dev/null 2>&1 || crash_rc=$?
 crash_residue=0
 [ -d "${crash_archive}" ] && crash_residue="$(find "${crash_archive}" -type f | wc -l)"
 if [ "${crash_rc}" -ne 0 ] && [ "${crash_residue}" -eq 0 ]; then

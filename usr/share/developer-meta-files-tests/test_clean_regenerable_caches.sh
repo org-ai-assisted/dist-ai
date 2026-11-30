@@ -36,6 +36,11 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
+## GIT_DIR and friends override 'git -C'; a caller with them set (a hook, a submodule
+## foreach) would make the fixture's git ops touch the CALLER's repo instead of the
+## temp tree. Scrub them before any git command.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+
 if [ -n "${DERIVATIVE_MAKER_DIR:-}" ]; then
   dm_checkout="${DERIVATIVE_MAKER_DIR}"
 else
@@ -171,6 +176,8 @@ check "B: removed untracked __pycache__" "$(dir_state "${root}/a/__pycache__")" 
 check "B: removed untracked .mypy_cache" "$(dir_state "${root}/b/.mypy_cache")" "gone"
 check "B: removed untracked .pytest_cache" "$(dir_state "${root}/c/.pytest_cache")" "gone"
 check "B: PRESERVED the tracked cache dir" "$(dir_state "${root}/tracked/__pycache__")" "present"
+check "B: PRESERVED the tracked cache FILE content" \
+  "$(cat -- "${root}/tracked/__pycache__/committed.pyc" 2>/dev/null)" "realsource"
 check "B: preserved the plain dir" "$(dir_state "${root}/plain")" "present"
 case "${OUT}" in
   *'git-tracked files'*)
@@ -215,6 +222,8 @@ run -- "${nogit}"
 check "F: non-git tree refuses (exit 1)" "${RC}" "1"
 check "F: non-git tree PRESERVES the unverifiable cache" \
   "$(dir_state "${nogit}/a/__pycache__")" "present"
+check "F: non-git tree PRESERVES the unverifiable cache FILE content" \
+  "$(cat -- "${nogit}/a/__pycache__/m.pyc" 2>/dev/null)" "x"
 case "${OUT}" in
   *'git query failed'*)
     pass "F: message names the git-query-failed reason"
