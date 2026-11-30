@@ -139,19 +139,23 @@ rc=0; DM_VM_LOCK_WORK_SLOTS=2 DM_VM_LOCK_DIR="${d4}" "${TOOL}" acquire --class w
 if [ "${rc}" -eq 69 ]; then r=0; else r=1; fi
 check 'a missing slot file is rejected (69), not silently capped lower' "${r}"
 
-## --- --wait is a true DEADLINE, not rounded up to the poll interval. With poll (10s) >> wait
+## --- --wait is a true DEADLINE, not rounded up to the poll interval. With poll (60s) >> wait
 ##     (2s) and the only slot held, the cap must return 75 at ~wait, NOT ~poll. FAILS on the old
-##     code that always slept a full poll before re-checking the deadline. ---
+##     code that always slept a full poll before re-checking the deadline. The poll/threshold gap
+##     is deliberately wide (poll 60, threshold 30): heavy concurrent-VM-load scheduling slop on
+##     the ~2s deadline path cannot cross into the ~60s old-behavior band and false-fail (a full
+##     --all run on an oversubscribed guest stretched the ~2s wake to ~9s), while 60s still
+##     unambiguously flags the full-poll regression. ---
 d5="$(new_lockdir)"; dirs+=("${d5}")
 bg_hold work "${d5}" 1
 if wait_for_ready "${held_marker}"; then r=0; else r=1; fi
 check 'one work holder under N=1 (deadline test setup)' "${r}"
 start_s=${SECONDS}
-rc=0; DM_VM_LOCK_WORK_SLOTS=1 DM_VM_LOCK_SLOT_POLL=10 DM_VM_LOCK_DIR="${d5}" \
+rc=0; DM_VM_LOCK_WORK_SLOTS=1 DM_VM_LOCK_SLOT_POLL=60 DM_VM_LOCK_DIR="${d5}" \
    "${TOOL}" acquire --class work --wait 2 -- true 2>/dev/null || rc=$?
 dur_s=$(( SECONDS - start_s ))
-if [ "${rc}" -eq 75 ] && [ "${dur_s}" -lt 6 ]; then r=0; else r=1; fi
-check "the slot wait honors --wait as a deadline (75 at ~2s, not ~10s; got rc=${rc} dur=${dur_s}s)" "${r}"
+if [ "${rc}" -eq 75 ] && [ "${dur_s}" -lt 30 ]; then r=0; else r=1; fi
+check "the slot wait honors --wait as a deadline (75 at ~2s, not ~60s; got rc=${rc} dur=${dur_s}s)" "${r}"
 
 ## --- a work waiter polling for a slot holds the shared lock, so `status` MUST show it (its
 ##     holder record is written BEFORE the poll). Otherwise a blocked leak sees "no holders".

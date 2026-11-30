@@ -34,9 +34,13 @@ trap cleanup EXIT
 d1="${tmp}/d1"; mkdir -- "${d1}"; materialize_lockdir "${d1}"
 export DM_VM_LOCK_DIR="${d1}"
 start=${SECONDS}
-rc=0; "${TOOL}" acquire --class leak --ttl 1 --wait 5 -- sleep 10 2>/dev/null || rc=$?
+## Command sleep (60s) >> threshold (30s) >> ttl kill (~1s): rc=124 proves the ttl killed the
+## command; the wide dur margin tolerates heavy concurrent-VM-load scheduling slop on the kill
+## path (a full --all run can stretch a sub-second wake by several seconds) without false-failing,
+## while 30s still sits far below the 60s the command would need to finish on its own.
+rc=0; "${TOOL}" acquire --class leak --ttl 1 --wait 5 -- sleep 60 2>/dev/null || rc=$?
 dur=$(( SECONDS - start ))
-if [ "${rc}" -eq 124 ] && [ "${dur}" -lt 5 ]; then r=0; else r=1; fi
+if [ "${rc}" -eq 124 ] && [ "${dur}" -lt 30 ]; then r=0; else r=1; fi
 check 'TTL kills a wedged holder (exit 124, well before the command would finish)' "${r}"
 rc=0; "${TOOL}" acquire --class leak --nonblock -- true || rc=$?
 check 'the lock is free after a TTL kill' "${rc}"
