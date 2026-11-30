@@ -129,7 +129,12 @@ HOOK_RC=0
 run_hook() {
    HOOK_RC=0
    safe-rm --force -- "${work}/mountdir"
-   PATH="${sb}:${PATH}" \
+   ## Drive the CHECKOUT's get-kernel-param: the subject invokes it as a bare /usr/bin
+   ## binary via PATH (production installs it from helper-scripts), with its kernel_cmdline
+   ## module on PYTHONPATH. Wire both from HELPER_SCRIPTS_PATH so the suite tests the source
+   ## under test, never a system install that may be absent or drifted.
+   PATH="${sb}:${2}/usr/bin:${PATH}" \
+      PYTHONPATH="${2}/usr/lib/python3/dist-packages${PYTHONPATH:+:${PYTHONPATH}}" \
       TMPDIR="${work}" \
       HELPER_SCRIPTS_PATH="${2}" \
       LIVE_PERSISTENCE_KERNEL_SRC="${srcboot}" \
