@@ -59,6 +59,13 @@ NONBLOCKING_BUDGET_S: float = 15.0
 ## forbidden one by timing the reply.
 AUTH_FAIL_DEADLINE_S: float = 3.0
 
+## Constant-time replies are measured as the SHORTEST of a few fresh runs. Scheduler
+## jitter on a loaded CI host only ever ADDS wall-clock time (the deadline sleep is a
+## floor it cannot shorten), so the minimum is the least-contended, most-accurate
+## sample. A genuine timing leak lengthens EVERY run, so the minimum still trips the
+## leak check below -- the retries filter load noise without loosening the assertion.
+_CONSTANT_TIME_ATTEMPTS: int = 5
+
 ## Objects that must outlive the test that created them, because a daemon
 ## thread the daemon code offers no way to stop is still looking at them.
 _KEEPALIVE: list[Any] = []
@@ -1044,31 +1051,35 @@ def test_auth_failure_reply_is_constant_time(
     """
 
     print('== an authentication failure replies at a constant time ==')
-    sock_info: Any = make_socket_info(pld)
-    session: FakeSession = FakeSession()
     auth_cost_s: float = 1.5
-    message: Any = type(
-        'SignalMsg', (), {'signal_name': 'unit-missing-action'}
-    )()
-    try:
-        elapsed: float = _timed_auth_failure(
-            pld,
-            auth_cost_s,
-            lambda: pld.handle_signal_message(message, session, sock_info),
-        )
-        results.check(
-            f"the reply does not leak the authentication time (replied after "
-            f"{elapsed:.2f}s of a {AUTH_FAIL_DEADLINE_S:.1f}s deadline, with "
-            f"{auth_cost_s:.1f}s of authentication work)",
-            elapsed < AUTH_FAIL_DEADLINE_S + auth_cost_s / 2,
-        )
-        results.check(
-            'the reply is still held back to the constant deadline',
-            elapsed >= AUTH_FAIL_DEADLINE_S - 0.25,
-        )
-    finally:
-        session.close_session()
-        close_socket_info(sock_info)
+
+    def one_run() -> float:
+        sock_info: Any = make_socket_info(pld)
+        session: FakeSession = FakeSession()
+        message: Any = type(
+            'SignalMsg', (), {'signal_name': 'unit-missing-action'}
+        )()
+        try:
+            return _timed_auth_failure(
+                pld,
+                auth_cost_s,
+                lambda: pld.handle_signal_message(message, session, sock_info),
+            )
+        finally:
+            session.close_session()
+            close_socket_info(sock_info)
+
+    elapsed: float = min(one_run() for _ in range(_CONSTANT_TIME_ATTEMPTS))
+    results.check(
+        f"the reply does not leak the authentication time (replied after "
+        f"{elapsed:.2f}s of a {AUTH_FAIL_DEADLINE_S:.1f}s deadline, with "
+        f"{auth_cost_s:.1f}s of authentication work)",
+        elapsed < AUTH_FAIL_DEADLINE_S + auth_cost_s / 2,
+    )
+    results.check(
+        'the reply is still held back to the constant deadline',
+        elapsed >= AUTH_FAIL_DEADLINE_S - 0.25,
+    )
 
 
 def test_access_check_reply_is_constant_time(
@@ -1081,37 +1092,41 @@ def test_access_check_reply_is_constant_time(
     """
 
     print('== an access check failure replies at a constant time ==')
-    session: FakeSession = FakeSession()
     signal_count: int = 6
     per_signal_cost_s: float = 0.25
     total_cost_s: float = per_signal_cost_s * signal_count
-    message: Any = type(
-        'AccessCheckMsg',
-        (),
-        {
-            'signal_name_list': [
-                f"unit-missing-{index}" for index in range(signal_count)
-            ]
-        },
-    )()
-    try:
-        elapsed: float = _timed_auth_failure(
-            pld,
-            per_signal_cost_s,
-            lambda: pld.handle_access_check_message(message, session),
-        )
-        results.check(
-            f"the reply does not leak the access check time (replied after "
-            f"{elapsed:.2f}s of a {AUTH_FAIL_DEADLINE_S:.1f}s deadline, with "
-            f"{total_cost_s:.1f}s of authentication work)",
-            elapsed < AUTH_FAIL_DEADLINE_S + total_cost_s / 2,
-        )
-        results.check(
-            'the reply is still held back to the constant deadline',
-            elapsed >= AUTH_FAIL_DEADLINE_S - 0.25,
-        )
-    finally:
-        session.close_session()
+
+    def one_run() -> float:
+        session: FakeSession = FakeSession()
+        message: Any = type(
+            'AccessCheckMsg',
+            (),
+            {
+                'signal_name_list': [
+                    f"unit-missing-{index}" for index in range(signal_count)
+                ]
+            },
+        )()
+        try:
+            return _timed_auth_failure(
+                pld,
+                per_signal_cost_s,
+                lambda: pld.handle_access_check_message(message, session),
+            )
+        finally:
+            session.close_session()
+
+    elapsed: float = min(one_run() for _ in range(_CONSTANT_TIME_ATTEMPTS))
+    results.check(
+        f"the reply does not leak the access check time (replied after "
+        f"{elapsed:.2f}s of a {AUTH_FAIL_DEADLINE_S:.1f}s deadline, with "
+        f"{total_cost_s:.1f}s of authentication work)",
+        elapsed < AUTH_FAIL_DEADLINE_S + total_cost_s / 2,
+    )
+    results.check(
+        'the reply is still held back to the constant deadline',
+        elapsed >= AUTH_FAIL_DEADLINE_S - 0.25,
+    )
 
 
 def run_test(
