@@ -226,8 +226,12 @@ class AppArmorSpoolPath(unittest.TestCase):
 
     def test_spool_abstraction_included(self) -> None:
         rules = _apparmor_rule_lines()
+        ## Anchor at EOL: unanchored, re.match would pass
+        ## 'include <abstractions/msgcollector-spool>/' and '... GARBAGE', both of
+        ## which apparmor_parser REJECTS (profile fails to load -> no spool grant) --
+        ## a false green on a broken profile.
         included = [r for r in rules
-                    if re.match(r'include\s+<abstractions/msgcollector-spool>', r)]
+                    if re.match(r'include\s+<abstractions/msgcollector-spool>\s*$', r)]
         self.assertTrue(
             included,
             'AppArmor profile does not include <abstractions/msgcollector-spool>; '
