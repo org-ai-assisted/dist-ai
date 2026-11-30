@@ -62,9 +62,15 @@ def runuser_role_wrapper(role, command):
 ## so a small finite login_timeout still spends most of its budget waiting for a possibly-slow
 ## getty instead of collapsing that wait and dumping a still-booting console into recovery.
 _SHELL_RECOVERY_RESERVE_S = 40
-## Rounds to confirm a leftover shell is live before logging it out; a healthy shell answers
-## the first, so keep it small (a dead console must fail fast, not burn the reserve).
-_SHELL_DETECT_ROUNDS = 2
+## A SINGLE leftover-shell detection round: a healthy shell answers the first probe at once.
+## More rounds would RACE -- a later round could type its printf into a getty 'login:' that
+## appeared since the previous round (a still-booting domain whose prompt is merely late),
+## corrupting the prompt into a bogus username and starving the login that follows.
+_SHELL_DETECT_ROUNDS = 1
+## Per-round wait for the leftover-shell detection probe. SHORT: a live shell answers at once,
+## so a long per-round wait would only starve the remaining 'login:' wait that follows (a slow
+## boot's late prompt must still have budget to arrive). Distinct from a caller's probe_timeout.
+_SHELL_DETECT_PROBE_S = 2
 
 
 class SerialSession:
@@ -245,18 +251,23 @@ class SerialSession:
         reserve = min(_SHELL_RECOVERY_RESERVE_S, remaining / 3.0)
         getty_wait = min(login_timeout, max(1.0, remaining - reserve))
         if self.read_until(r"[Ll]ogin:", getty_wait, regex=True) is None:
-            ## No fresh prompt -> a leftover logged-in shell from a prior invocation, or a
-            ## dead getty. Probe for a live shell; only its real token OUTPUT answers (a getty
-            ## would not, so we never mistake one for a shell). If a shell is there, LOG IT
-            ## OUT so serial-getty respawns 'login:' and we re-login cleanly below -- the
-            ## getty re-enforces the boot role, so the recovered session is not a reused shell
-            ## of unverified identity. Fail closed if there is neither a shell to log out nor,
-            ## afterwards, a getty: a dead console must not read as success.
-            if not self._probe_shell_ready(_SHELL_DETECT_ROUNDS, probe_timeout):
-                return False
-            self.send_line("exit")
-            self._accum[0] = ""
-            if self.read_until(r"[Ll]ogin:", getty_wait, regex=True) is None:
+            ## No fresh 'login:' within the getty wait. The console is NOT at a prompt (just
+            ## verified -- no 'login:' in the buffer), so it is either a leftover logged-in shell
+            ## from a prior invocation or a domain still BOOTING whose getty 'login:' is merely
+            ## late. ONE fail-fast token probe tells them apart: a live shell answers at once; a
+            ## still-booting console drops the probe (no process yet) and a dead one never answers.
+            ## A single round is deliberate -- a second round could type its printf into a 'login:'
+            ## that appeared between rounds and corrupt it (see _SHELL_DETECT_ROUNDS). If it IS a
+            ## leftover shell, LOG IT OUT so serial-getty respawns 'login:' (the getty re-enforces
+            ## the boot role, so the recovered session is never a reused shell of unverified
+            ## identity). THEN wait out the REMAINING budget for 'login:': a late-booting prompt is
+            ## caught here instead of being mistaken for a dead console -- the false-negative that
+            ## read a usable login as SETUP. Fail closed only if no prompt ever arrives.
+            if self._probe_shell_ready(_SHELL_DETECT_ROUNDS, _SHELL_DETECT_PROBE_S):
+                self.send_line("exit")
+                self._accum[0] = ""
+            remaining = self._overall_deadline - time.time()
+            if self.read_until(r"[Ll]ogin:", remaining, regex=True) is None:
                 return False
         ## Prompt reached: drop the boot noise so the credential phase starts clean.
         self._accum[0] = ""

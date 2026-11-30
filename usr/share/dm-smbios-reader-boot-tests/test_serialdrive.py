@@ -42,16 +42,19 @@ class _FakeGetty:
     the exec sentinel, so login() then exec_line() run end to end.
     """
 
-    def __init__(self, pid, account="user", password="", exec_rc=0):
+    def __init__(self, pid, account="user", password="", exec_rc=0,
+                 state="login", buf=None):
         self.pid = pid
         self.account = account
         self.password = password
         self.exec_rc = exec_rc
-        self.state = "login"
+        ## state/buf are params (not set-then-overwritten by a subclass): a leftover shell
+        ## starts in 'shell', a still-booting getty starts with an empty wire.
+        self.state = state
         self.entered_user = None
         self._pending = ""
         ## The getty prompt is already on the wire when the driver attaches.
-        self.buf = "\nhostname login: "
+        self.buf = "\nhostname login: " if buf is None else buf
 
     def send(self, data):
         ## Model a raw-mode interactive shell's line discipline: CR (^M) is the ONLY
@@ -121,10 +124,9 @@ class _FakeLeftoverShell(_FakeGetty):
     """
 
     def __init__(self, pid, account="sysmaint", password="", exec_rc=0):
-        super().__init__(pid, account=account, password=password, exec_rc=exec_rc)
-        self.state = "shell"
         ## A logged-in shell prompt is already on the wire; no 'login:' anywhere.
-        self.buf = "\n[gateway %s ~]%% " % account
+        super().__init__(pid, account=account, password=password, exec_rc=exec_rc,
+                         state="shell", buf="\n[gateway %s ~]%% " % account)
 
 
 class _FakeBootingGetty(_FakeGetty):
@@ -136,10 +138,10 @@ class _FakeBootingGetty(_FakeGetty):
     """
 
     def __init__(self, pid, account="user", password="", boot_delay=5.0):
-        super().__init__(pid, account=account, password=password)
+        ## Nothing on the wire until the getty starts (empty initial buf, not overwritten).
+        super().__init__(pid, account=account, password=password, buf="")
         self._booted_at = time.time() + boot_delay
         self._boot_emitted = False
-        self.buf = ""  ## nothing on the wire until the getty starts
 
     def _accept_line(self, line):
         if time.time() < self._booted_at:
@@ -245,6 +247,34 @@ def test_login_booting_getty_within_timeout_not_hijacked_by_recovery():
     con = _FakeBootingGetty(os.getpid(), account="user", boot_delay=5.0)
     session = _session(con, timeout=30)
     assert session.login("user", "", login_timeout=30) is True
+
+
+def test_login_booting_getty_late_prompt_after_getty_wait():
+    ## Regression (YJ-M, live-path): a SLOW boot whose getty 'login:' arrives AFTER the
+    ## reserve-clamped getty wait (~20s of a 30s session) still logs in. The old recovery
+    ## assumed "no 'login:' in the getty wait" meant a leftover shell or a dead console: it
+    ## ran the shell probe (which a still-booting console never answers), exhausted the
+    ## deadline, and returned False though the prompt was seconds away -- on kvm-exec-local's
+    ## serial path that false-negative reads a usable login as SETUP (a wasted re-take). The
+    ## recovery now probes fail-fast WITHOUT typing into the late prompt, then waits out the
+    ## remaining budget for 'login:'. boot_delay=22 > the ~20s getty wait, so it exercises the
+    ## recovery path, not the primary wait. RED on the old login() (starved probe -> False).
+    con = _FakeBootingGetty(os.getpid(), account="user", boot_delay=22.0)
+    session = _session(con, timeout=30)
+    assert session.login("user", "", login_timeout=30) is True
+
+
+def test_login_leftover_shell_full_session_budget():
+    ## Regression (YJ-H): a leftover shell with login_timeout == the full session deadline.
+    ## The getty wait burns its whole clamped window (a leftover shell never prints 'login:'),
+    ## so the recovery must still have budget to detect the shell, log it out, and re-login
+    ## within the credential-prompt window. The fail-fast detect probe + remaining-budget
+    ## 'login:' wait keep that window funded; the old fixed-cost probe could starve it.
+    con = _FakeLeftoverShell(os.getpid(), account="sysmaint", exec_rc=0)
+    session = _session(con, timeout=30)
+    assert session.login("sysmaint", "", login_timeout=30) is True
+    rc, _output = session.exec_line("true")
+    assert rc == 0
 
 
 def test_login_leftover_shell_wrong_role_rejected():
