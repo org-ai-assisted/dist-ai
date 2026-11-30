@@ -605,9 +605,10 @@ kvm_restore_fresh() {
       || die "${SETUP_RC}" "${dom}: cannot resolve the domain disk source -- a provisioning failure, not a WS leak"
    if [ "${cur}" = "${overlay}" ]; then
       ## A prior run left the domain on our overlay (crashed before teardown): recover the true
-      ## pristine base from the overlay's own backing so we never overlay-on-overlay.
-      base="$(kvm_overlay_backing "${overlay}")"
-      [ -n "${base}" ] \
+      ## pristine base from the overlay's own backing so we never overlay-on-overlay. Assign on the
+      ## LHS of `|| die` -- a BARE assignment would abort under errexit on the function's non-zero
+      ## (no-backing) return BEFORE any net ran, turning a SETUP failure into a misclassified rc=1.
+      base="$(kvm_overlay_backing "${overlay}")" \
          || die "${SETUP_RC}" "${dom}: cannot resolve the pristine base from the stale overlay -- re-provision the pair"
    else
       ## Three-layer (leak lane): back the per-run overlay onto the PREPARED-CLEAN-LIVE base baked by

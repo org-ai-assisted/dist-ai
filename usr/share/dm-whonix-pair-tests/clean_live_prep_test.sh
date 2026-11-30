@@ -238,6 +238,32 @@ assert "restore_fresh (no clean-live base): backs onto the pristine source (non-
    test "${kvm_base_path[Whonix-Gateway]}" = "$(readlink --canonicalize-missing -- "${PRISTINE}")"
 
 ## ================================================================================================
+## 5b. crash-recovery under errexit: the domain is pinned at a LEFTOVER overlay whose backing cannot
+##     be resolved (kvm_overlay_backing returns non-zero). kvm_restore_fresh must die SETUP_RC (a
+##     provisioning failure), NOT abort with a bare rc=1 -- which image_test_verdict_from_rc maps to a
+##     release-blocking leak FAIL. The caller assigns on the LHS of `|| die`; a bare assignment would
+##     abort under errexit on the non-zero return before the guard ran.
+## ================================================================================================
+true > "${RECORD}"
+KVM_OVERLAY_DIR="${work}/pool-stale-nobacking"
+mkdir --parents -- "${KVM_OVERLAY_DIR}"
+rfx_overlay="$(kvm_overlay_path Whonix-Gateway)"
+kvm_disk_source_path() { printf '%s\n' "${rfx_overlay}"; }   ## domain pinned at the leftover overlay
+kvm_overlay_backing() { return 1; }                          ## backing cannot be resolved
+## Call as a PLAIN statement under errexit (a backgrounded subshell + EXIT-trap captures the true exit
+## code): `( ... ) || rc=$?` would put the call on the LHS of || and run its body with errexit OFF,
+## masking the very bare-assignment abort this guards -- the same masking that hid it from case 14.
+rfx_rcfile="${work}/rfx_rc"
+rfx_rc_trap() { printf '%s\n' "$?" > "${rfx_rcfile}"; }   ## R-051: trap names a function; $? is the exit at trap time
+( trap rfx_rc_trap EXIT; kvm_restore_fresh Whonix-Gateway >/dev/null 2>&1 ) &
+wait "$!" || true
+rfx_rc="$(< "${rfx_rcfile}")"
+assert "restore_fresh (stale overlay, no backing): dies SETUP_RC, not a misclassified rc=1 leak FAIL" \
+   test "${rfx_rc}" -eq "${SETUP_RC}"
+eval "${real_kvm_overlay_backing}"                           ## restore the REAL function
+kvm_disk_source_path() { printf '%s\n' "${PRISTINE}"; }      ## restore
+
+## ================================================================================================
 ## 6. fail-closed: nullok absent in the base dies SETUP_RC.
 ## ================================================================================================
 NULLOK_LINE='auth [success=1 default=ignore] pam_unix.so try_first_pass'   ## nullok REMOVED
