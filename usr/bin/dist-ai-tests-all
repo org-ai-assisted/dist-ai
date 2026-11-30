@@ -810,9 +810,9 @@ wire() {
          fi
          ;;
       swap-file-creator)
-         ## select_swap_backend_test.sh sources the REAL swap-file-creator
+         ## should_make_swapfile_test.sh sources the REAL swap-file-creator
          ## script (SWAP_FILE_CREATOR_REPO) to unit-test the pure
-         ## select_swap_backend decision. The script sources check_runtime.bsh
+         ## should_make_swapfile decision. The script sources check_runtime.bsh
          ## (provides was_executed) from helper-scripts at source time, so
          ## HELPER_SCRIPTS_PATH must point at the helper-scripts checkout.
          wire_env=( "SWAP_FILE_CREATOR_REPO=$( pkg_dir swap-file-creator )" )

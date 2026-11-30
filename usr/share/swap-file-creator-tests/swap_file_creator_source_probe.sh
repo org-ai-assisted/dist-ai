@@ -7,16 +7,16 @@
 
 ## style-ok: no-strict -- deliberately NON-strict: this probe must start with
 ## errexit OFF to observe whether sourcing SUBJECT (or calling the pure function)
-## turns it ON. Run by select_swap_backend_test.sh, which asserts on its stdout
+## turns it ON. Run by should_make_swapfile_test.sh, which asserts on its stdout
 ## and exit code. arg1: 'source' (just source) or 'call' (source, then call
-## select_swap_backend once).
+## should_make_swapfile once).
 ##
 ## The subject sources check_runtime.bsh at source time via HELPER_SCRIPTS_PATH
 ## (inherited from the parent test env), and does NOT auto-run main() when
 ## sourced (its was_executed guard is false).
 ##
-## Exit: 0 no leak and select_swap_backend is defined; 1 sourcing or the call
-## enabled errexit (leak); 3 select_swap_backend is undefined.
+## Exit: 0 no leak and should_make_swapfile is defined; 1 sourcing or the call
+## enabled errexit (leak); 3 should_make_swapfile is undefined.
 
 ## Clear positional args BEFORE sourcing, exactly as the caller test does, so the
 ## subject sees the same ${#} here as in the real source (a subject gated on $#, e.g.
@@ -38,21 +38,25 @@ set --
 # shellcheck disable=SC1090,SC1091,SC2154  # SUBJECT: the swap-file-creator path, from the env
 source "${SUBJECT}"
 
-if ! declare -F select_swap_backend >/dev/null ; then
+if ! declare -F should_make_swapfile >/dev/null ; then
    exit 3
 fi
 
 if [ "${__probe_mode}" = "call" ]; then
-   select_swap_backend no '' '' >/dev/null 2>&1 || true
+   should_make_swapfile false '' '' >/dev/null 2>&1 || true
 fi
 
-## Positive sentinel: main() must NOT have auto-run on source. main()'s first act
-## is to source live-mode.sh, which sets live_status_detected; a plain source
-## never does. So a set live_status_detected means the was_executed gate failed.
-if [ -n "${live_status_detected+x}" ]; then
-   printf '%s\n' "LEAK: main() auto-ran on source (live_status_detected is set)" >&2
-   exit 1
-fi
+## main() must NOT have auto-run on source. There is no main-only state sentinel:
+## the subject sources live-mode.sh (sets live_status_detected), check_runtime,
+## strings and has at TOP LEVEL, so those are set by a plain source too. Instead
+## auto-run is caught by the checks that follow plus the caller's marker gate,
+## which together cover every path main() can take with the args cleared (set --):
+##  - main()'s first lines set errexit/nounset/pipefail/errtrace -> the option-leak
+##    loop below flags them if main ran and did not exit;
+##  - main() installs ERR + EXIT traps -> the pre/post trap-compare below flags them;
+##  - with no args main() always exits non-zero (root check, else "No arguments
+##    provided") BEFORE any real swap I/O -> the source returns non-zero and the
+##    SOURCE_COMPLETE_MARKER is never written, which the caller asserts on.
 
 ## No strict-mode option may have leaked from the subject into this shell
 ## (errexit is covered by the false/true oracle below too; pipefail/nounset/

@@ -7,7 +7,7 @@
 
 ## swap-file-creator do_start / do_stop command-trace lane. Drives the REAL
 ## do_start / do_stop (sourced from the subject) with every side-effecting
-## external command replaced by a PATH shim that records its invocation to a
+## external command shadowed by a PATH shim that records its invocation to a
 ## trace file. No root, no loop devices -- it verifies CONTROL FLOW and ORDER
 ## that a pure-function unit test cannot:
 ##   (A) non-btrfs create order: fallocate -> chown -> chmod -> mkswap -> swapon,
@@ -107,7 +107,7 @@ if [ ! -r "${libdir}/check_runtime.bsh" ]; then
    printf '%s\n' "FATAL: check_runtime.bsh not readable under '${libdir}'" >&2
    exit 1
 fi
-if ! grep --quiet -e 'do_start' -- "${subject}" || ! grep --quiet -e 'select_swap_backend' -- "${subject}"; then
+if ! grep --quiet -e 'do_start' -- "${subject}" || ! grep --quiet -e 'should_make_swapfile' -- "${subject}"; then
    printf '%s\n' "FATAL: subject at '${subject}' is not the source-able version" >&2
    exit 1
 fi
@@ -265,14 +265,14 @@ trace="${work}/trace-a"
 true > "${trace}"
 rc=0
 TRACE="${trace}" FAKE_FSTYPE=ext4 FAKE_SWAPON_LIST="" FAKE_SWAPON_SHOW="${SWAPFILE} 1024M" \
-   DRIVE_SWAPFILE="${SWAPFILE}" DRIVE_DO_PRE_CHECK=no PATH="${bindir}:${PATH}" \
+   DRIVE_SWAPFILE="${SWAPFILE}" DRIVE_DO_PRE_CHECK=false PATH="${bindir}:${PATH}" \
    bash "${drive}" start >/dev/null 2>&1 || rc=$?
 check "(A) do_start succeeds (non-btrfs)"         "${rc}" "0"
 check "(A) fallocate called"                      "$(traced '^fallocate ' && printf '%s' y || printf '%s' n)" "y"
 check "(A) mkswap called"                          "$(traced '^mkswap ' && printf '%s' y || printf '%s' n)"   "y"
 check "(A) swapon enable called"                   "$(traced '^swapon ' && printf '%s' y || printf '%s' n)"   "y"
 check "(A) chmod before swapon (no world-readable window)" "$(ordered_before '^chmod ' '^swapon ' && printf '%s' y || printf '%s' n)" "y"
-check "(A) chown before mkswap"                    "$(ordered_before '^chown ' '^mkswap ' && printf '%s' y || printf '%s' n)" "y"
+check "(A) mkswap before chown (ownership set on the formatted file)" "$(ordered_before '^mkswap ' '^chown ' && printf '%s' y || printf '%s' n)" "y"
 check "(A) fallocate before mkswap"                "$(ordered_before '^fallocate ' '^mkswap ' && printf '%s' y || printf '%s' n)" "y"
 
 ## --- (B) btrfs allocator branch; size passed in BYTES, never rounded to 0G ---
@@ -280,7 +280,7 @@ trace="${work}/trace-b"
 true > "${trace}"
 rc=0
 TRACE="${trace}" FAKE_FSTYPE=btrfs FAKE_SWAPON_LIST="" FAKE_SWAPON_SHOW="${SWAPFILE} 512M" \
-   DRIVE_SWAPFILE="${SWAPFILE}" DRIVE_SIZE_MB=512 DRIVE_DO_PRE_CHECK=no PATH="${bindir}:${PATH}" \
+   DRIVE_SWAPFILE="${SWAPFILE}" DRIVE_SIZE_MB=512 DRIVE_DO_PRE_CHECK=false PATH="${bindir}:${PATH}" \
    bash "${drive}" start >/dev/null 2>&1 || rc=$?
 check "(B) do_start succeeds (btrfs, 512 MiB)"    "${rc}" "0"
 check "(B) btrfs mkswapfile used"                 "$(traced '^btrfs filesystem mkswapfile' && printf '%s' y || printf '%s' n)" "y"
@@ -329,7 +329,7 @@ trace="${work}/trace-e"
 true > "${trace}"
 rc=0
 TRACE="${trace}" FAKE_FSTYPE=ext4 FAKE_SWAPON_LIST="" FAKE_SWAPON_SHOW="${SWAPFILE} 5G" \
-   DRIVE_SWAPFILE="${SWAPFILE}" DRIVE_SIZE_MB=5120 DRIVE_DO_PRE_CHECK=no PATH="${bindir}:${PATH}" \
+   DRIVE_SWAPFILE="${SWAPFILE}" DRIVE_SIZE_MB=5120 DRIVE_DO_PRE_CHECK=false PATH="${bindir}:${PATH}" \
    bash "${drive}" start >/dev/null 2>&1 || rc=$?
 check "(E) 5 GiB swap allowed (df -P read free space)" "${rc}" "0"
 check "(E) fallocate reached (sufficiency check passed)" "$(traced '^fallocate ' && printf '%s' y || printf '%s' n)" "y"
@@ -376,7 +376,7 @@ rc=0
 free3g=$(( 3 * 1024 * 1024 * 1024 ))
 TRACE="${trace}" FAKE_FSTYPE=ext4 FAKE_SWAPON_LIST="" FAKE_SWAPON_SHOW="${SWAPFILE} 4G" \
    FAKE_FREE_BYTES="${free3g}" \
-   DRIVE_SWAPFILE="${SWAPFILE}" DRIVE_SIZE_MB=4096 DRIVE_DO_PRE_CHECK=no PATH="${bindir}:${PATH}" \
+   DRIVE_SWAPFILE="${SWAPFILE}" DRIVE_SIZE_MB=4096 DRIVE_DO_PRE_CHECK=false PATH="${bindir}:${PATH}" \
    bash "${drive}" start >/dev/null 2>&1 || rc=$?
 check "(H) do_start FAILS (4 GiB swap, only 3 GiB free)" "${rc}" "1"
 check "(H) fallocate NOT reached (rejected pre-alloc)"   "$(traced '^fallocate ' && printf '%s' y || printf '%s' n)" "n"
@@ -396,26 +396,26 @@ req_i=$(( 1024 * 1048576 + 2 * 1024 * 1024 * 1024 ))
 free_i=$(( req_i - 52428800 + 1 ))
 TRACE="${trace}" FAKE_FSTYPE=ext4 FAKE_SWAPON_LIST="" FAKE_SWAPON_SHOW="${SWAPFILE} 1G" \
    FAKE_FREE_BYTES="${free_i}" \
-   DRIVE_SWAPFILE="${SWAPFILE}" DRIVE_SIZE_MB=1024 DRIVE_DO_PRE_CHECK=no PATH="${bindir}:${PATH}" \
+   DRIVE_SWAPFILE="${SWAPFILE}" DRIVE_SIZE_MB=1024 DRIVE_DO_PRE_CHECK=false PATH="${bindir}:${PATH}" \
    bash "${drive}" start >/dev/null 2>&1 || rc=$?
 check "(I) do_start succeeds (existing 50 MiB allocation credited)" "${rc}" "0"
 check "(I) fallocate reached (restart not falsely blocked)"         "$(traced '^fallocate ' && printf '%s' y || printf '%s' n)" "y"
 
-## --- (J) #8: a post-enable failure rolls the swap back. swapon enables
-## successfully, but the size self-check sees the kernel-reported size (1 GiB)
-## far below the 5 GiB target, so do_start must swapoff (roll back) the swap it
-## just enabled before failing -- not leave a mis-sized active swap behind. No
-## existing file (no do_stop swapoff), so the ONLY swapoff is the rollback. Old
-## code logged the mismatch and exited WITHOUT any swapoff. ---
+## --- (J) post-enable size self-check mismatch: do_start FAILS (nonzero) but by
+## design does NOT roll back. swapon enables successfully, the self-check sees the
+## kernel-reported size (1 GiB) far below the 5 GiB target, so do_start exits 1 --
+## and deliberately leaves the (undersized) swap ACTIVE: the subject's documented
+## policy is "too little swap is better than no swap, therefore no rollback". No
+## existing file (no do_stop swapoff), so NO swapoff must appear at all. ---
 trace="${work}/trace-j"
 true > "${trace}"
 safe-rm --force -- "${SWAPFILE}"
 rc=0
 TRACE="${trace}" FAKE_FSTYPE=ext4 FAKE_SWAPON_LIST="" FAKE_SWAPON_SHOW="${SWAPFILE} 1G" \
-   DRIVE_SWAPFILE="${SWAPFILE}" DRIVE_SIZE_MB=5120 DRIVE_DO_PRE_CHECK=no PATH="${bindir}:${PATH}" \
+   DRIVE_SWAPFILE="${SWAPFILE}" DRIVE_SIZE_MB=5120 DRIVE_DO_PRE_CHECK=false PATH="${bindir}:${PATH}" \
    bash "${drive}" start >/dev/null 2>&1 || rc=$?
-check "(J) do_start FAILS (size self-check mismatch)"   "${rc}" "1"
-check "(J) rollback swapoff called after failed check"  "$(traced '^swapoff ' && printf '%s' y || printf '%s' n)" "y"
+check "(J) do_start FAILS (size self-check mismatch)"       "${rc}" "1"
+check "(J) NO rollback swapoff (too little swap beats none)" "$(traced '^swapoff ' && printf '%s' y || printf '%s' n)" "n"
 
 ## --- (K) #7: do_start must ABORT before overwriting a swap it could not
 ## deactivate. The existing managed file is an ACTIVE swap and swapoff fails, so
@@ -428,7 +428,7 @@ true > "${SWAPFILE}"
 rc=0
 TRACE="${trace}" FAKE_FSTYPE=ext4 SWAPOFF_RC=32 FAKE_SWAPON_LIST="${SWAPFILE} file 1024M" \
    FAKE_SWAPON_SHOW="${SWAPFILE} 5G" \
-   DRIVE_SWAPFILE="${SWAPFILE}" DRIVE_SIZE_MB=5120 DRIVE_DO_PRE_CHECK=no PATH="${bindir}:${PATH}" \
+   DRIVE_SWAPFILE="${SWAPFILE}" DRIVE_SIZE_MB=5120 DRIVE_DO_PRE_CHECK=false PATH="${bindir}:${PATH}" \
    bash "${drive}" start >/dev/null 2>&1 || rc=$?
 check "(K) do_start FAILS (could not deactivate active swap)" "${rc}" "1"
 check "(K) fallocate NOT reached (no overwrite of live swap)" "$(traced '^fallocate ' && printf '%s' y || printf '%s' n)" "n"
@@ -447,7 +447,7 @@ safe-rm --force -- "${SWAPFILE}"
 rc=0
 TRACE="${trace}" FAKE_FSTYPE=ext4 FAKE_SWAPON_LIST="" FAKE_SWAPON_SHOW="" SWAPON_SHOW_RC=1 \
    DRIVE_INSTALL_ERR_TRAP=yes \
-   DRIVE_SWAPFILE="${SWAPFILE}" DRIVE_SIZE_MB=5120 DRIVE_DO_PRE_CHECK=no PATH="${bindir}:${PATH}" \
+   DRIVE_SWAPFILE="${SWAPFILE}" DRIVE_SIZE_MB=5120 DRIVE_DO_PRE_CHECK=false PATH="${bindir}:${PATH}" \
    bash "${drive}" start >/dev/null 2>&1 || rc=$?
 check "(L) do_start SUCCEEDS (size-probe failure tolerated)" "${rc}" "0"
 check "(L) swap KEPT: enabling swapon reached"               "$(traced '^swapon ' && printf '%s' y || printf '%s' n)" "y"
@@ -481,38 +481,38 @@ true > "${SWAPFILE}"
 rc=0
 TRACE="${trace}" FAKE_FSTYPE=ext4 FAKE_SWAPON_LIST="" SAFE_RM_RC=1 \
    FAKE_SWAPON_SHOW="${SWAPFILE} 1024M" \
-   DRIVE_SWAPFILE="${SWAPFILE}" DRIVE_SIZE_MB=1024 DRIVE_DO_PRE_CHECK=no PATH="${bindir}:${PATH}" \
+   DRIVE_SWAPFILE="${SWAPFILE}" DRIVE_SIZE_MB=1024 DRIVE_DO_PRE_CHECK=false PATH="${bindir}:${PATH}" \
    bash "${drive}" start >/dev/null 2>&1 || rc=$?
 check "(N) do_start FAILS when safe-rm of the old file fails" "${rc}" "1"
 check "(N) safe-rm was attempted (reached removal)"           "$(traced '^safe-rm ' && printf '%s' y || printf '%s' n)" "y"
 check "(N) fallocate NOT reached (do_stop failure not swallowed)" "$(traced '^fallocate ' && printf '%s' y || printf '%s' n)" "n"
 
-## --- (O) a failing logger must NOT abort a critical path. log() ends with
-## 'return 0' but pipes through systemd-cat; under pipefail+errexit+errtrace a
-## systemd-cat failure would fire the ERR trap on that pipeline BEFORE the
-## return, killing do_start mid-rollback (swap_rollback logs before it swapoffs).
-## This drives the (J) size-mismatch rollback with VERBOSE=no (log hits the
-## systemd-cat branch), systemd-cat failing, and the production ERR trap
-## installed: the rollback swapoff must STILL run. Old code (unguarded pipeline)
-## aborted via error_handler before any rollback swapoff. ---
+## --- (O) a failing logger must NOT abort do_start's path. log() ends with
+## '|| true; return 0' but pipes through systemd-cat; under pipefail+errexit+
+## errtrace an UNGUARDED systemd-cat failure would fire the ERR trap on that
+## pipeline and kill do_start early. This drives the (J) size-mismatch path with
+## VERBOSE=no (log hits the systemd-cat branch), systemd-cat failing, and the
+## production ERR trap installed: do_start must reach its own exit 1 cleanly
+## (swapon enabled, no rollback -- same no-rollback policy as (J)), NOT be aborted
+## by error_handler on the failing log pipeline. ---
 trace="${work}/trace-o"
 true > "${trace}"
 safe-rm --force -- "${SWAPFILE}"
 rc=0
 TRACE="${trace}" FAKE_FSTYPE=ext4 FAKE_SWAPON_LIST="" FAKE_SWAPON_SHOW="${SWAPFILE} 1G" \
    DRIVE_VERBOSE=no SYSTEMD_CAT_RC=1 DRIVE_INSTALL_ERR_TRAP=yes \
-   DRIVE_SWAPFILE="${SWAPFILE}" DRIVE_SIZE_MB=5120 DRIVE_DO_PRE_CHECK=no PATH="${bindir}:${PATH}" \
+   DRIVE_SWAPFILE="${SWAPFILE}" DRIVE_SIZE_MB=5120 DRIVE_DO_PRE_CHECK=false PATH="${bindir}:${PATH}" \
    bash "${drive}" start >/dev/null 2>&1 || rc=$?
 check "(O) do_start FAILS (size mismatch)"                     "${rc}" "1"
 check "(O) enabling swapon reached despite failing logger"     "$(traced '^swapon ' && printf '%s' y || printf '%s' n)" "y"
-check "(O) rollback swapoff STILL called though systemd-cat fails" "$(traced '^swapoff ' && printf '%s' y || printf '%s' n)" "y"
+check "(O) no abort/rollback though systemd-cat fails (log guarded)" "$(traced '^swapoff ' && printf '%s' y || printf '%s' n)" "n"
 
-## --- (P) #8 logger fail-safe on the VERBOSE=yes branch. Drive the (J)
-## size-mismatch rollback with VERBOSE=yes, the production ERR trap, and the
-## drive's stderr pointed at /dev/full: the error logs at 561-563 and the
-## rollback's own log at 71 all write to the full device, but the rollback
-## swapoff at 72 must STILL run. Old code (unguarded 'printf' on line 19) fired
-## the ERR trap on the first failed write and aborted before any rollback. ---
+## --- (P) logger fail-safe on the VERBOSE=true (plain 'printf') branch. Drive the
+## (J) size-mismatch path with VERBOSE=true (log hits the printf branch, not the
+## systemd-cat pipeline), the production ERR trap, and the drive's stderr pointed
+## at /dev/full so every log write FAILS. log()'s '|| true' must keep that failed
+## printf from firing the ERR trap: do_start must reach its own exit 1 cleanly
+## (swapon enabled, no rollback -- the (J) policy), not abort via error_handler. ---
 if [ ! -c /dev/full ]; then
    printf '%s\n' "FATAL: /dev/full missing (required for (P))" >&2
    exit 1
@@ -522,12 +522,12 @@ true > "${trace}"
 safe-rm --force -- "${SWAPFILE}"
 rc=0
 TRACE="${trace}" FAKE_FSTYPE=ext4 FAKE_SWAPON_LIST="" FAKE_SWAPON_SHOW="${SWAPFILE} 1G" \
-   DRIVE_VERBOSE=yes DRIVE_INSTALL_ERR_TRAP=yes \
-   DRIVE_SWAPFILE="${SWAPFILE}" DRIVE_SIZE_MB=5120 DRIVE_DO_PRE_CHECK=no PATH="${bindir}:${PATH}" \
+   DRIVE_VERBOSE=true DRIVE_INSTALL_ERR_TRAP=yes \
+   DRIVE_SWAPFILE="${SWAPFILE}" DRIVE_SIZE_MB=5120 DRIVE_DO_PRE_CHECK=false PATH="${bindir}:${PATH}" \
    bash "${drive}" start 1>/dev/null 2>/dev/full || rc=$?
 check "(P) do_start FAILS (size mismatch)"                     "${rc}" "1"
 check "(P) enabling swapon reached despite failing logger"     "$(traced '^swapon ' && printf '%s' y || printf '%s' n)" "y"
-check "(P) rollback swapoff STILL called though stderr is full" "$(traced '^swapoff ' && printf '%s' y || printf '%s' n)" "y"
+check "(P) no abort/rollback though stderr is full (printf guarded)" "$(traced '^swapoff ' && printf '%s' y || printf '%s' n)" "n"
 
 ## --- (Q) size validation before do_stop. A zero SWAP_FILE_SIZE would pass the
 ## free gate (required = 2 GiB headroom only) and the old swap would be deleted
@@ -538,8 +538,8 @@ err="${work}/err-q"
 true > "${trace}"
 true > "${SWAPFILE}"
 rc=0
-TRACE="${trace}" FAKE_FSTYPE=ext4 FAKE_SWAPON_LIST="" DRIVE_VERBOSE=yes \
-   DRIVE_SWAPFILE="${SWAPFILE}" DRIVE_SIZE_MB=0 DRIVE_DO_PRE_CHECK=no PATH="${bindir}:${PATH}" \
+TRACE="${trace}" FAKE_FSTYPE=ext4 FAKE_SWAPON_LIST="" DRIVE_VERBOSE=true \
+   DRIVE_SWAPFILE="${SWAPFILE}" DRIVE_SIZE_MB=0 DRIVE_DO_PRE_CHECK=false PATH="${bindir}:${PATH}" \
    bash "${drive}" start >/dev/null 2>"${err}" || rc=$?
 check "(Q) do_start FAILS (zero size rejected)"          "${rc}" "1"
 ## Same class as (V): exit 1 + trace-absence alone would false-GREEN on any
@@ -549,18 +549,23 @@ check "(Q) rejected by the out-of-range check (not an unrelated early exit)" \
 check "(Q) safe-rm NOT reached (old swap not destroyed)" "$(traced '^safe-rm ' && printf '%s' y || printf '%s' n)" "n"
 check "(Q) fallocate NOT reached"                        "$(traced '^fallocate ' && printf '%s' y || printf '%s' n)" "n"
 
-## --- (R) #11 octal: a leading-zero size is DECIMAL. '001024' MiB must allocate
-## 1073741824 bytes (1 GiB); old code read it as octal 532 -> 557842432 bytes. ---
+## --- (R) a leading-zero size is REJECTED as ambiguous, never silently parsed.
+## is_whole_number_int64 rejects '001024' (leading zero), so do_start fails up
+## front with "not a non-negative integer" -- the value is NOT normalized to
+## decimal and NOT misread as octal 532; nothing is allocated. Fail-safe: an
+## ambiguous size is refused rather than turned into the wrong swap size. ---
 trace="${work}/trace-r"
+err="${work}/err-r"
 true > "${trace}"
 safe-rm --force -- "${SWAPFILE}"
 rc=0
-TRACE="${trace}" FAKE_FSTYPE=ext4 FAKE_SWAPON_LIST="" FAKE_SWAPON_SHOW="${SWAPFILE} 1024M" \
-   DRIVE_SWAPFILE="${SWAPFILE}" DRIVE_SIZE_MB=001024 DRIVE_DO_PRE_CHECK=no PATH="${bindir}:${PATH}" \
-   bash "${drive}" start >/dev/null 2>&1 || rc=$?
-check "(R) do_start succeeds (001024 normalized to decimal)"    "${rc}" "0"
-check "(R) fallocate uses decimal 1 GiB (1073741824 bytes)"     "$(traced 'fallocate --length 1073741824' && printf '%s' y || printf '%s' n)" "y"
-check "(R) fallocate NOT the octal-532 byte count (557842432)"  "$(traced 'fallocate --length 557842432' && printf '%s' y || printf '%s' n)" "n"
+TRACE="${trace}" FAKE_FSTYPE=ext4 FAKE_SWAPON_LIST="" FAKE_SWAPON_SHOW="${SWAPFILE} 1024M" DRIVE_VERBOSE=true \
+   DRIVE_SWAPFILE="${SWAPFILE}" DRIVE_SIZE_MB=001024 DRIVE_DO_PRE_CHECK=false PATH="${bindir}:${PATH}" \
+   bash "${drive}" start >/dev/null 2>"${err}" || rc=$?
+check "(R) do_start FAILS (leading-zero size rejected)"          "${rc}" "1"
+check "(R) rejected as non-integer (not normalized, not octal)" \
+   "$(grep --quiet -F -e 'is not a non-negative integer' -- "${err}" && printf '%s' y || printf '%s' n)" "y"
+check "(R) nothing allocated (no fallocate)"                     "$(traced '^fallocate ' && printf '%s' y || printf '%s' n)" "n"
 
 ## --- (S) #4 UUID validation before do_stop. An invalid UUID only fails at
 ## 'mkswap --uuid' AFTER do_stop removed the old swap. Reject it up front:
@@ -571,7 +576,7 @@ true > "${SWAPFILE}"
 rc=0
 TRACE="${trace}" FAKE_FSTYPE=ext4 FAKE_SWAPON_LIST="" \
    DRIVE_UUID="not-a-valid-uuid" \
-   DRIVE_SWAPFILE="${SWAPFILE}" DRIVE_SIZE_MB=1024 DRIVE_DO_PRE_CHECK=no PATH="${bindir}:${PATH}" \
+   DRIVE_SWAPFILE="${SWAPFILE}" DRIVE_SIZE_MB=1024 DRIVE_DO_PRE_CHECK=false PATH="${bindir}:${PATH}" \
    bash "${drive}" start >/dev/null 2>&1 || rc=$?
 check "(S) do_start FAILS (invalid UUID rejected)"       "${rc}" "1"
 check "(S) safe-rm NOT reached (old swap not destroyed)" "$(traced '^safe-rm ' && printf '%s' y || printf '%s' n)" "n"
@@ -597,34 +602,34 @@ check "(T) safe-rm NOT called (live swap not deleted)"       "$(traced '^safe-rm
 check "(T) swap file still present"                          "$([ -e "${SWAPFILE}" ] && printf '%s' y || printf '%s' n)" "y"
 
 ## --- (V) size overflow must be rejected, not wrapped. A value above signed
-## 64-bit (2^64 + 2048) would wrap in $((10#...)) back to 2048 (a valid-looking
-## size) and proceed to destroy the old swap. The arbitrary-precision bc range
-## check rejects it before do_stop. Old code (shell-arithmetic range check only)
-## wrapped it into range and reached do_stop + fallocate. ---
+## 64-bit would wrap in $((...)) back into the valid range and proceed to destroy
+## the old swap. is_whole_number_int64 bounds the value to int64 BEFORE any
+## arithmetic, so the overflow is refused up front ("not a non-negative integer")
+## and $((...)) never sees it -- do_stop and fallocate are never reached. ---
 trace="${work}/trace-v"
 err="${work}/err-v"
 true > "${trace}"
 true > "${SWAPFILE}"
 rc=0
-TRACE="${trace}" FAKE_FSTYPE=ext4 FAKE_SWAPON_LIST="" DRIVE_VERBOSE=yes \
-   DRIVE_SWAPFILE="${SWAPFILE}" DRIVE_SIZE_MB=18446744073709553664 DRIVE_DO_PRE_CHECK=no PATH="${bindir}:${PATH}" \
+TRACE="${trace}" FAKE_FSTYPE=ext4 FAKE_SWAPON_LIST="" DRIVE_VERBOSE=true \
+   DRIVE_SWAPFILE="${SWAPFILE}" DRIVE_SIZE_MB=18446744073709553664 DRIVE_DO_PRE_CHECK=false PATH="${bindir}:${PATH}" \
    bash "${drive}" start >/dev/null 2>"${err}" || rc=$?
 check "(V) do_start FAILS (overflow size rejected, not wrapped)" "${rc}" "1"
-## Exit 1 + no safe-rm/fallocate is NOT enough: any unrelated early failure (a
-## missing bc, another pre-do_stop validation) exits the same way, false-GREENing
-## the overflow contract. Assert the range-check's own diagnostic so only the bc
-## out-of-range rejection passes. (VERBOSE=yes routes log to stderr.)
-check "(V) rejected by the out-of-range check (not an unrelated early exit)" \
-   "$(grep --quiet -F -e 'is out of range (1..1048576 MiB)' -- "${err}" && printf '%s' y || printf '%s' n)" "y"
+## Exit 1 + no safe-rm/fallocate is NOT enough: any unrelated early failure exits
+## the same way, false-GREENing the overflow contract. Assert the int64
+## validator's own diagnostic so only the pre-arithmetic rejection passes.
+## (VERBOSE=true routes log to stderr.)
+check "(V) rejected by the int64 validator (not an unrelated early exit)" \
+   "$(grep --quiet -F -e 'is not a non-negative integer' -- "${err}" && printf '%s' y || printf '%s' n)" "y"
 check "(V) safe-rm NOT reached (old swap not destroyed)"         "$(traced '^safe-rm ' && printf '%s' y || printf '%s' n)" "n"
 check "(V) fallocate NOT reached"                                "$(traced '^fallocate ' && printf '%s' y || printf '%s' n)" "n"
 
-## --- (W) #4 sparse credit: a sparse existing file frees only its allocated
-## blocks when removed, so it must be credited by st_blocks (~0), not apparent
-## size. truncate 7 GiB is 0 blocks allocated; with 5 GiB free and a 5 GiB target
-## (+2 GiB headroom = 7 GiB required) the gate must FAIL (removing the sparse file
-## frees ~0) BEFORE do_stop -- never deleting it. Old code credited the apparent
-## 7 GiB, passed, deleted the sparse file, then fallocate of 5 GiB hit ENOSPC. ---
+## --- (W) existing-file reclaim credits the file's LOGICAL size (stat %s), by
+## design: "we want the logical size of the swapfile, not the physical size". A
+## managed swap file is never sparse, so logical == allocated in practice. Here a
+## 7 GiB (apparent) file is credited: 5 GiB free + 7 GiB reclaim = 12 GiB
+## effective, so a 5 GiB target (+2 GiB headroom = 7 GiB required) fits and
+## do_start proceeds -- do_stop removes the old file, then fallocate allocates. ---
 trace="${work}/trace-w"
 true > "${trace}"
 safe-rm --force -- "${SWAPFILE}"
@@ -633,11 +638,11 @@ rc=0
 free5g=$(( 5 * 1024 * 1024 * 1024 ))
 TRACE="${trace}" FAKE_FSTYPE=ext4 FAKE_SWAPON_LIST="" FAKE_SWAPON_SHOW="${SWAPFILE} 5G" \
    FAKE_FREE_BYTES="${free5g}" \
-   DRIVE_SWAPFILE="${SWAPFILE}" DRIVE_SIZE_MB=5120 DRIVE_DO_PRE_CHECK=no PATH="${bindir}:${PATH}" \
+   DRIVE_SWAPFILE="${SWAPFILE}" DRIVE_SIZE_MB=5120 DRIVE_DO_PRE_CHECK=false PATH="${bindir}:${PATH}" \
    bash "${drive}" start >/dev/null 2>&1 || rc=$?
-check "(W) do_start FAILS (sparse file credited by allocation, not apparent)" "${rc}" "1"
-check "(W) fallocate NOT reached"                           "$(traced '^fallocate ' && printf '%s' y || printf '%s' n)" "n"
-check "(W) safe-rm NOT reached (sparse file not destroyed)" "$(traced '^safe-rm ' && printf '%s' y || printf '%s' n)" "n"
+check "(W) do_start SUCCEEDS (logical-size reclaim credit)"  "${rc}" "0"
+check "(W) fallocate reached (gate passed on credited size)" "$(traced '^fallocate ' && printf '%s' y || printf '%s' n)" "y"
+check "(W) old file removed via safe-rm (reclaimed)"         "$(traced '^safe-rm ' && printf '%s' y || printf '%s' n)" "y"
 
 ## --- (X) a zero safe-rm status is not proof of removal. safe-rm FILTERS a
 ## protected operand (SWAPFILE listed in safe-rm config) and runs 'rm --force'
@@ -654,7 +659,7 @@ true > "${SWAPFILE}"
 rc=0
 TRACE="${trace}" FAKE_FSTYPE=ext4 FAKE_SWAPON_LIST="" SAFE_RM_SKIP=1 \
    FAKE_SWAPON_SHOW="${SWAPFILE} 1024M" \
-   DRIVE_SWAPFILE="${SWAPFILE}" DRIVE_SIZE_MB=1024 DRIVE_DO_PRE_CHECK=no PATH="${bindir}:${PATH}" \
+   DRIVE_SWAPFILE="${SWAPFILE}" DRIVE_SIZE_MB=1024 DRIVE_DO_PRE_CHECK=false PATH="${bindir}:${PATH}" \
    bash "${drive}" start >/dev/null 2>&1 || rc=$?
 check "(X) do_start FAILS when safe-rm leaves the file behind" "${rc}" "1"
 check "(X) safe-rm was attempted (reached removal)"            "$(traced '^safe-rm ' && printf '%s' y || printf '%s' n)" "y"
