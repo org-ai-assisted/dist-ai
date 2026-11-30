@@ -56,6 +56,34 @@ command -v ssh-keygen >/dev/null || fail "ssh-keygen not found (openssh-client)"
 command -v ssh >/dev/null || fail "ssh not found (openssh-client)"
 command -v python3 >/dev/null || fail "python3 not found (free-port picker)"
 
+## --- source the REAL dm-upload-images FIRST, before any leakable resource exists --------------
+## The dm build scripts ALWAYS run their sourced bootstrap (help-steps/pre + variables, which pull
+## in parse-cmd) whether executed OR sourced -- and that bootstrap can EXIT mid-source: root_check
+## runs `sudo --non-interactive -- test -d /usr`, so on a non-root, no-passwordless-sudo,
+## non-interactive host (CI=true) it fails and pre's error handler exits 1 WHILE pre's own
+## `trap exithandler EXIT` is active, NOT ours. Sourcing BEFORE we create the sshd + the
+## key-bearing ${work} means such a mid-source exit has nothing to leak. dist_build_source_run=true
+## is parse-cmd's documented source-run signal (skips its "No option chosen!" arg check); main()
+## stays guarded by was_executed and does not auto-run.
+# shellcheck disable=SC2034
+dist_build_source_run=true
+## Fail fast if the subject is NOT source-able (no was_executed guard): a version whose main()
+## auto-runs on source would run the upload loop on source. The landed gitlink points at the
+## source-able refactor; this guards a stale / un-bumped tree before we ever source it.
+grep --quiet 'was_executed' "${subject}" || fail "dm-upload-images is not source-able (no was_executed guard) -- is the developer-meta-files gitlink bumped to the refactor?"
+# shellcheck disable=SC1090
+source "${subject}"
+
+## pre ran `set +o errexit` and installed `trap exithandler EXIT` during the source. Re-assert OUR
+## strict mode now; OUR EXIT trap (cleanup) is claimed below, once ${work} exists to clean up.
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+
+[ "$(type -t show_files)" = "function" ] || fail "sourcing dm-upload-images did not define show_files (not source-able?)"
+[ "$(type -t upload_files)" = "function" ] || fail "sourcing dm-upload-images did not define upload_files"
+
 work="$(mktemp --directory)"
 sshd_pid=""
 # shellcheck disable=SC2317  ## runs via the EXIT trap
@@ -166,33 +194,6 @@ dist_build_installer_dist="false"
 dist_server_with_upload_location_item="$(id -un)@localhost:${dest}"
 # shellcheck disable=SC2034
 dist_build_upload_locations=("$(id -un)@localhost:${dest}")
-
-## --- source the REAL dm-upload-images (source-able: defines functions, does NOT run main) ------
-## The dm build scripts ALWAYS run their sourced bootstrap (help-steps/pre + variables, which pulls
-## in parse-cmd) whether executed or sourced; dist_build_source_run=true is parse-cmd's documented
-## source-run signal, so the bootstrap skips its "No option chosen!" arg check instead of aborting.
-## Set it BEFORE sourcing; main() itself stays guarded by was_executed and does not auto-run.
-# shellcheck disable=SC2034
-dist_build_source_run=true
-## Fail fast if the subject is NOT source-able (no was_executed guard): a version whose main()
-## auto-runs on source would run the upload loop AND install help-steps/pre's `trap exithandler
-## EXIT`, clobbering our cleanup (leaking the sshd + key). The landed gitlink points at the
-## source-able refactor; this guards a stale / un-bumped tree before we ever source it.
-grep --quiet 'was_executed' "${subject}" || fail "dm-upload-images is not source-able (no was_executed guard) -- is the developer-meta-files gitlink bumped to the refactor?"
-# shellcheck disable=SC1090
-source "${subject}"
-
-## help-steps/pre (sourced by the subject's bootstrap) tears down our shell invariants at source
-## time: it installs its own `trap exithandler EXIT` (clobbering our `trap cleanup EXIT`, so the
-## sshd + the key-bearing ${work} dir would leak) and runs `set +o errexit`. Re-assert both so the
-## rest of the test keeps OUR cleanup and OUR strict mode.
-trap cleanup EXIT
-set -o errexit
-set -o nounset
-set -o pipefail
-
-[ "$(type -t show_files)" = "function" ] || fail "sourcing dm-upload-images did not define show_files (not source-able?)"
-[ "$(type -t upload_files)" = "function" ] || fail "sourcing dm-upload-images did not define upload_files"
 
 ## --- drive the REAL file-list build + the REAL rsync-over-ssh upload loop ----------------------
 upload_file_list=()
