@@ -384,7 +384,7 @@ async def check(base, paths, settle_ms=3000, budget=0, hard_timeout=70):
             return 2
         relaunch_failed = False
         try:
-            for path in paths:
+            for idx, path in enumerate(paths):
                 url = page_url(base, path)
                 results = []
                 wedge = ext = False
@@ -441,12 +441,6 @@ async def check(base, paths, settle_ms=3000, budget=0, hard_timeout=70):
                         wedge = True
                         continue
                     results.append((label, res["forced"], res["ms"]))
-                if relaunch_failed:
-                    # No live browser left: count this page as an unauditable infra wedge and stop.
-                    # The verdict maps to exit 2 (wedged) unless a real forced-layout finding was
-                    # already seen on an earlier page, which still dominates (exit 1, never masked).
-                    wedged_pages += 1
-                    break
                 # A PURE external redirect (no wedge, no first-party forced layout recorded) is not
                 # gated -- its reflow is not ours. A wedge on either viewport still fails, so a real
                 # error is never masked by an external redirect on the sibling viewport.
@@ -475,6 +469,14 @@ async def check(base, paths, settle_ms=3000, budget=0, hard_timeout=70):
                     forced_pages += 1
                 elif wedge:
                     wedged_pages += 1
+                if relaunch_failed:
+                    # The wedge-recovery relaunch failed on THIS page: no browser remains, so the
+                    # pages not yet probed cannot be audited either. The current page was ALREADY
+                    # tallied above (a real forced layout on an earlier viewport still DOMINATES the
+                    # wedge -> exit 1, never masked as infra); count each remaining unprobed path as
+                    # an unauditable wedge -- never a silent skip/pass -- then stop.
+                    wedged_pages += len(paths) - idx - 1
+                    break
         finally:
             try:
                 if browser is not None:

@@ -15,8 +15,9 @@ layouts, fail-closed on a lossy/incomplete trace), the crash/wedge-vs-finding ex
 unauditable wedge/crash is infra exit 2, a real forced layout is finding exit 1, a finding is never
 masked by a sibling wedge), the double-launch policy driven through check() with a fake playwright (a
 failed wedge-recovery relaunch OR a present-engine initial-launch failure is infra exit 2, never a
-finding or crash; an absent engine still skips 77), the engine-absent-vs-launch-failure classifier,
-the empty-page-list
+finding or crash; a real forced finding on the aborting page's earlier viewport still DOMINATES the
+wedge as exit 1; the unprobed remaining pages are counted unauditable, not skipped; an absent engine
+still skips 77), the engine-absent-vs-launch-failure classifier, the empty-page-list
 rejection, and the two required mutually-exclusive argparse groups. Run by the website-tests launcher
 (a required unit) or directly: ./check_forced_reflow_test.py"""
 import asyncio
@@ -238,10 +239,14 @@ def run() -> int:
         async def __aexit__(self, *exc):
             return False
 
-    def _drive_check(launch_effects):
-        """Run check() over one page with _launch's per-call results scripted (a value -> a fake
-        browser, an Exception -> raised) and _probe forced to wedge. Returns check()'s exit code, or
-        the string 'crashed' if it raised -- the pre-fix behaviour on a relaunch/initial failure."""
+    async def _wedge_probe(_browser, _url, _settle_ms, _base, _viewport):
+        raise RuntimeError("probe wedged")
+
+    def _drive_check(launch_effects, probe=_wedge_probe, paths=("/",)):
+        """Run check() with _launch's per-call results scripted (a value -> a fake browser, an
+        Exception -> raised) and `probe` installed (default: always wedge). Returns check()'s exit
+        code, or the string 'crashed' if it raised -- the pre-fix behaviour on a relaunch/initial
+        failure. SystemExit/KeyboardInterrupt propagate (the engine-absent SKIP is asserted separately)."""
         closed: list = []
         calls = {"n": 0}
 
@@ -253,15 +258,14 @@ def run() -> int:
                 raise eff
             return _FakeBrowser(closed)
 
-        async def _fake_probe(_browser, _url, _settle_ms, _base, _viewport):
-            raise RuntimeError("probe wedged")
-
         saved = (fr._playwright_cm, fr._launch, fr._probe)
         fr._playwright_cm = lambda: _FakePWCtx()
         fr._launch = _fake_launch
-        fr._probe = _fake_probe
+        fr._probe = probe
         try:
-            return asyncio.run(fr.check(BASE, ["/"], settle_ms=0, hard_timeout=5))
+            return asyncio.run(fr.check(BASE, list(paths), settle_ms=0, budget=0, hard_timeout=5))
+        except (KeyboardInterrupt, SystemExit):
+            raise
         except BaseException:  # noqa: BLE001 -- the pre-fix uncaught relaunch/launch crash lands here
             return "crashed"
         finally:
@@ -273,6 +277,35 @@ def run() -> int:
     # Same class on the INITIAL launch: a present-engine failure is infra exit 2, not exit 1 / a crash.
     ck(_drive_check([RuntimeError("Failed to launch: Timeout 30000ms exceeded")]) == 2,
        "check(): an INITIAL launch failure with the engine PRESENT is INFRA (exit 2), not a finding or crash")
+
+    # A real forced layout on the aborting page's EARLIER viewport still DOMINATES the relaunch wedge:
+    # the finding (exit 1) must never be masked as infra (exit 2). _VIEWPORTS runs mobile first, so a
+    # mobile forced layout is buffered, desktop then wedges, and the recovery relaunch fails.
+    async def _mobile_forced_then_wedge(_browser, _url, _settle_ms, _base, viewport):
+        if viewport[0] == "mobile":
+            return {"forced": [("/app.min.js:1:1 (sync)", 5.0)], "ms": 5.0}
+        raise RuntimeError("desktop probe wedged")
+    ck(_drive_check([None, RuntimeError("relaunch: cannot start a second renderer")],
+                    probe=_mobile_forced_then_wedge) == 1,
+       "check(): a forced finding on the aborting page's earlier viewport DOMINATES the relaunch wedge "
+       "(exit 1, never masked as infra 2)")
+
+    # After a mid-run relaunch failure the pages NOT yet probed are counted as unauditable, never
+    # silently dropped from the tally: two paths, page 1 wedges + relaunch fails -> BOTH land in the
+    # 'unauditable' bucket and page 2 is never probed (no browser remains).
+    import contextlib
+    import io
+    probe_calls = {"n": 0}
+
+    async def _count_then_wedge(_browser, _url, _settle_ms, _base, _viewport):
+        probe_calls["n"] += 1
+        raise RuntimeError("probe wedged")
+    _buf = io.StringIO()
+    with contextlib.redirect_stdout(_buf):
+        _rc_multi = _drive_check([None, RuntimeError("relaunch: cannot start a second renderer")],
+                                 probe=_count_then_wedge, paths=("/", "/wiki/Other"))
+    ck(_rc_multi == 2 and "2 unauditable" in _buf.getvalue() and probe_calls["n"] == 1,
+       "check(): a mid-run relaunch failure counts the unprobed remaining page as unauditable, not a skip")
     # Guard the one legitimate SKIP: an ABSENT engine on the initial launch still exits 77 (not infra-2,
     # not a pass) -- the infra-2 change must not swallow the engine-absent skip.
     _saved = (fr._playwright_cm, fr._launch)
@@ -281,13 +314,13 @@ def run() -> int:
     async def _launch_absent(_p):
         raise RuntimeError("Executable doesn't exist at /ms-playwright/chromium/chrome")
     fr._launch = _launch_absent
+    _code = None
     try:
         asyncio.run(fr.check(BASE, ["/"], settle_ms=0, hard_timeout=5))
-        _code = None
     except SystemExit as e:
+        # Only the engine-absent SKIP is expected here; any other exception propagates and fails
+        # the suite loudly (no broad BaseException catch -> no CodeQL 'handles BaseException' flag).
         _code = e.code
-    except BaseException:  # noqa: BLE001
-        _code = "crashed"
     finally:
         fr._playwright_cm, fr._launch = _saved
     ck(_code == 77,
