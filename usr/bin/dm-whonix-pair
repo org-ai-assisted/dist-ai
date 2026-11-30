@@ -1385,11 +1385,15 @@ battery_payload_digest() {
 ws_battery() {
    local probes="$1" out
    ## Run the battery (on the /mnt/shared mount) as root via dsudo (empty-password submit); one
-   ## short command, no inline script. The CLI runs by its own shebang + exec bit (/mnt/shared is
-   ## vboxsf with exec, root-readable). Capture stdout (the JSON verdict + logs) and classify on it;
-   ## the host-side process exit is discarded (guestcontrol does not preserve it).
+   ## short command, no inline script. Invoke it through its INTERPRETER, not by execve: the KVM
+   ## 'shared' 9p mount is security-misc noexec (as on VBox after remount-secure), so
+   ## `execve(/mnt/shared/anon-leak-test)` returns EACCES. `python3 -Bsu <file>` reads the file as
+   ## DATA and bypasses noexec -- the same pattern the battery uses for its own sibling tools
+   ## (`[python, "-Bsu", injector]`) and dm-shared-apt-repo uses for repo-add-local. -B is required:
+   ## no .pyc may be written into the hash-checked share. Capture stdout (the JSON verdict + logs)
+   ## and classify on it; the host-side process exit is discarded (guestcontrol does not preserve it).
    out="$("${VBOX_EXEC_LOCAL}" "${ws}" --role sysmaint --timeout 300 \
-      --cmd "dsudo ${GUEST_SHARE_MOUNT}/anon-leak-test ${probes} --json")" || true
+      --cmd "dsudo python3 -Bsu ${GUEST_SHARE_MOUNT}/anon-leak-test ${probes} --json")" || true
    printf '%s\n' "${out}"
    ## Expose the raw JSON for the story: main cards the battery verdict (per-probe results +
    ## exit_code) from the last battery output -- one authoritative stage card, not a re-run.
@@ -1412,13 +1416,16 @@ ws_battery() {
 ## to the LIVE Wayland session -- WAYLAND_DISPLAY=wayland-0 + XDG_RUNTIME_DIR=/run/user/<uid> (the
 ## probe runs as the session owner sysmaint) + MOZ_ENABLE_WAYLAND=1 so Tor Browser runs as a native
 ## Wayland client. Wayland-only: no X11/Xwayland, no xvfb/compositor to install.
+## Invoke the staged CLI through python3 -Bsu, not by execve: GUEST_PROBE_LOCAL is under /run,
+## a security-misc noexec mount, so execve would EACCES (same reason ws_battery does; the share
+## itself is noexec too). The probe runs non-root, so python3 reads the world-readable 0755 copy.
 ws_browser_probe() {
    local out
    "${VBOX_EXEC_LOCAL}" "${ws}" --role sysmaint --timeout 120 \
       --cmd "dsudo install -d -m 0755 ${GUEST_PROBE_LOCAL} && dsudo install -m 0755 ${GUEST_SHARE_MOUNT}/anon-leak-test ${GUEST_PROBE_LOCAL}/anon-leak-test && dsudo install -m 0644 ${GUEST_SHARE_MOUNT}/anon-leak-webrtc.js ${GUEST_PROBE_LOCAL}/anon-leak-webrtc.js" \
       || return "${SETUP_RC}"
    out="$("${VBOX_EXEC_LOCAL}" "${ws}" --role sysmaint --timeout 300 \
-      --cmd "env tb_allow_start_in_sysmaint=true open_link_confirmation_skip=true WAYLAND_DISPLAY=wayland-0 MOZ_ENABLE_WAYLAND=1 XDG_RUNTIME_DIR=/run/user/\$(id -u) ${DM_WHONIX_PAIR_BROWSER_ENV:+${DM_WHONIX_PAIR_BROWSER_ENV} }${GUEST_PROBE_LOCAL}/anon-leak-test --probe browser-webrtc --json")" || true
+      --cmd "env tb_allow_start_in_sysmaint=true open_link_confirmation_skip=true WAYLAND_DISPLAY=wayland-0 MOZ_ENABLE_WAYLAND=1 XDG_RUNTIME_DIR=/run/user/\$(id -u) ${DM_WHONIX_PAIR_BROWSER_ENV:+${DM_WHONIX_PAIR_BROWSER_ENV} }python3 -Bsu ${GUEST_PROBE_LOCAL}/anon-leak-test --probe browser-webrtc --json")" || true
    printf '%s\n' "${out}"
    probe_verdict "${out}"
 }
