@@ -19,9 +19,12 @@
 ## /run/user/<uid>, which would need fd-pinning). This test asserts that
 ## construction directly.
 ##
-## Runs the REAL mount helper (usr/libexec/msgcollector/msgcollector-spool-mount)
-## inside a rootless user+mount namespace (unshare --map-root-user --mount), so no
-## real root is needed. Asserts: (1) the bare nosymfollow mechanism refuses a
+## Runs the REAL mount helper -- the shared per-uid-runtime-mount primitive
+## (helper-scripts usr/libexec/helper-scripts/per-uid-runtime-mount), which
+## msgcollector drives via its user-runtime-dir@.service drop-in with the base
+## /run/msgcollector -- inside a rootless user+mount namespace (unshare
+## --map-root-user --mount), so no real root is needed. Asserts: (1) the bare
+## nosymfollow mechanism refuses a
 ## symlink read AND write, while a PLAIN tmpfs DOES follow it (canary -- proves
 ## nosymfollow is what blocks, not a broken test); (2) the helper mounts the spool
 ## with nosymfollow and a symlink planted in the real spool is NOT followed on
@@ -52,19 +55,19 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
-[ -v MSGCOLLECTOR_REPO ] || MSGCOLLECTOR_REPO=""
-helper="${MSGCOLLECTOR_REPO}/usr/libexec/msgcollector/msgcollector-spool-mount"
+## The mount helper is the shared primitive, which lives in helper-scripts and
+## sources its own check_runtime.bsh (was_executed). Required dep -> FATAL if
+## absent, never a skip.
+[ -v HELPER_SCRIPTS_PATH ] || HELPER_SCRIPTS_PATH=""
+export HELPER_SCRIPTS_PATH
+helper="${HELPER_SCRIPTS_PATH}/usr/libexec/helper-scripts/per-uid-runtime-mount"
 
 if [ ! -x "${helper}" ]; then
-  printf '%s\n' "$0: FATAL: mount helper not executable at '${helper}'" >&2
-  printf '%s\n' "$0: set MSGCOLLECTOR_REPO to a msgcollector checkout, or install the package" >&2
+  printf '%s\n' "$0: FATAL: per-uid-runtime-mount not executable at '${helper}'" >&2
+  printf '%s\n' "$0: set HELPER_SCRIPTS_PATH to a helper-scripts checkout, or install the package" >&2
   exit 1
 fi
 
-## The helper is source-able and sources helper-scripts' check_runtime.bsh
-## (was_executed). Required dep -> FATAL if absent, never a skip.
-[ -v HELPER_SCRIPTS_PATH ] || HELPER_SCRIPTS_PATH=""
-export HELPER_SCRIPTS_PATH
 check_runtime="${HELPER_SCRIPTS_PATH}/usr/libexec/helper-scripts/check_runtime.bsh"
 if [ ! -r "${check_runtime}" ]; then
   printf '%s\n' "$0: FATAL: helper-scripts check_runtime.bsh not found at '${check_runtime}'" >&2
@@ -157,7 +160,7 @@ reset_spool() {
 }
 
 ## -- (2) helper mounts nosymfollow + refuses a same-uid spool symlink on read --
-"${helper}" "${testuid}"
+"${helper}" "${run_base}" "${testuid}"
 opts="$(findmnt --noheadings --output OPTIONS -- "${spool}")" || opts=""
 case ",${opts}," in
   *,nosymfollow,*)
@@ -191,7 +194,7 @@ else
 fi
 
 ## -- (4) Idempotent re-run: already our nosymfollow mount -> exit 0, still mounted. --
-if "${helper}" "${testuid}" >/dev/null 2>&1; then
+if "${helper}" "${run_base}" "${testuid}" >/dev/null 2>&1; then
   opts2="$(findmnt --noheadings --output OPTIONS -- "${spool}")" || opts2=""
   case ",${opts2}," in
     *,nosymfollow,*)
@@ -206,7 +209,7 @@ else
 fi
 
 ## -- (7) --umount tears down the mount and the dir (ExecStopPost path). --
-"${helper}" --umount "${testuid}"
+"${helper}" --umount "${run_base}" "${testuid}"
 if [ -e "${spool}" ] || [ -n "$(findmnt --noheadings --output TARGET -- "${spool}" 2>/dev/null || true)" ]; then
   ifail "--umount left the spool mounted or present"
 else
@@ -221,7 +224,7 @@ reset_spool
 nf_stub="$(mktemp --directory)"
 printf '%s\n' '#!/bin/bash' 'exit 0' > "${nf_stub}/mount"
 chmod u+rwx -- "${nf_stub}/mount"
-if PATH="${nf_stub}:${PATH}" "${helper}" "${testuid}" >/dev/null 2>&1; then
+if PATH="${nf_stub}:${PATH}" "${helper}" "${run_base}" "${testuid}" >/dev/null 2>&1; then
   ifail "helper reported success though nosymfollow was not applied"
 elif [ -n "$(findmnt --noheadings --output TARGET -- "${spool}" 2>/dev/null || true)" ]; then
   ifail "helper left a non-nosymfollow tmpfs mounted on the spool"
@@ -237,7 +240,7 @@ reset_spool
 fo_stub="$(mktemp --directory)"
 printf '%s\n' '#!/bin/bash' 'exit 32' > "${fo_stub}/mount"
 chmod u+rwx -- "${fo_stub}/mount"
-PATH="${fo_stub}:${PATH}" "${helper}" "${testuid}" >/dev/null 2>&1 || true
+PATH="${fo_stub}:${PATH}" "${helper}" "${run_base}" "${testuid}" >/dev/null 2>&1 || true
 if [ ! -d "${spool}" ]; then
   ifail "fail-open: spool missing after a mount failure (session locked out)"
 elif [ -n "$(findmnt --noheadings --output TARGET -- "${spool}" 2>/dev/null || true)" ]; then
@@ -250,10 +253,17 @@ fi
 
 ## -- (8) input validation --
 reset_spool
-if "${helper}" "not-a-uid" >/dev/null 2>&1; then
+if "${helper}" "${run_base}" "not-a-uid" >/dev/null 2>&1; then
   ifail "helper accepted a non-numeric uid"
 else
   ipass "helper rejected a non-numeric uid"
+fi
+
+## -- (8b) base validation: a base outside /run is rejected before any mount. --
+if "${helper}" "/not-run-base" "${testuid}" >/dev/null 2>&1; then
+  ifail "helper accepted a base outside /run"
+else
+  ipass "helper rejected a base outside /run"
 fi
 
 ## -- (9) defense-in-depth: a symlinked per-uid ENTRY is refused on BOTH mount and
@@ -264,7 +274,7 @@ reset_spool
 mkdir --parents -- "${run_base}"
 decoy="$(mktemp --directory)"
 ln --symbolic -- "${decoy}" "${spool}"
-if "${helper}" "${testuid}" >/dev/null 2>&1; then
+if "${helper}" "${run_base}" "${testuid}" >/dev/null 2>&1; then
   ifail "helper mounted through a symlinked per-uid entry"
 elif [ -n "$(findmnt --noheadings --output TARGET -- "${decoy}" 2>/dev/null || true)" ]; then
   ifail "helper mounted onto the symlink target"
@@ -276,7 +286,7 @@ fi
 ## exit-code check could not tell refusal from a traversal that failed because the
 ## decoy was never mounted.)
 mount --types tmpfs tmpfs "${decoy}"
-"${helper}" --umount "${testuid}" >/dev/null 2>&1 || true
+"${helper}" --umount "${run_base}" "${testuid}" >/dev/null 2>&1 || true
 if [ -z "$(findmnt --noheadings --output TARGET -- "${decoy}" 2>/dev/null || true)" ]; then
   ifail "--umount followed the symlinked entry and unmounted the decoy target"
 else
@@ -301,7 +311,7 @@ chmod 0700 -- "${victim}"
 printf '%s\n' secret > "${victim}/key"
 chmod 0644 -- "${victim}/key"
 ln --symbolic -- "${victim}" "${run_base}"
-if "${helper}" "${testuid}" >/dev/null 2>&1; then
+if "${helper}" "${run_base}" "${testuid}" >/dev/null 2>&1; then
   ifail "helper proceeded on a symlinked parent"
 elif [ "$(stat --format='%a' -- "${victim}")" != "700" ]; then
   ifail "helper widened the symlink target to mode $(stat --format='%a' -- "${victim}") before refusing"
@@ -313,7 +323,7 @@ fi
 ## refusal leaves it intact.
 mkdir --parents -- "${victim}/${testuid}"
 mount --types tmpfs tmpfs "${victim}/${testuid}"
-"${helper}" --umount "${testuid}" >/dev/null 2>&1 || true
+"${helper}" --umount "${run_base}" "${testuid}" >/dev/null 2>&1 || true
 if [ -z "$(findmnt --noheadings --output TARGET -- "${victim}/${testuid}" 2>/dev/null || true)" ]; then
   ifail "--umount followed the symlinked parent and unmounted the target"
 else

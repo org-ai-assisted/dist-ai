@@ -8,9 +8,9 @@
 ## Regression: helper-scripts lockfile.sh is the per-user single-instance lock
 ## (flock(1) FLOCKER re-exec) that dist-installer-cli now sources instead of an
 ## inline holder subshell. Drives the REAL lockfile.sh in its documented execute
-## mode -- 'lockfile.sh <key> -- <command>' -- under a private, owned
-## XDG_RUNTIME_DIR, so nothing touches the caller's real runtime dir. No root, no
-## network.
+## mode -- 'lockfile.sh <key> -- <command>' -- under a private FLOCKER_RUN_DIR_BASE
+## (a test tmpdir), so the lock lives there, not under the real /run/flocker. No
+## root, no network.
 ##
 ## Assertions (each a canary -- a missing subject is FATAL, never a skip):
 ##   1. a FREE lock is acquired and the command runs;
@@ -61,9 +61,14 @@ if [ ! -r "${subject}" ]; then
 fi
 
 work="$(mktemp --directory)"
-## Private, owned runtime dir so the lock lives here, not the caller's real one.
-export XDG_RUNTIME_DIR="${work}/xdg"
-mkdir --mode=0700 -- "${XDG_RUNTIME_DIR}"
+## Private lock base so the lock lives here, not under the real /run/flocker.
+## lockfile.sh only self-creates the per-uid dir when run as root; as a non-root
+## test we pre-create it (test-user-owned, 0700) so the '-O' ownership gate passes
+## -- the same shape the per-uid-runtime-mount primitive yields in production.
+euid="$(id --user)"
+export FLOCKER_RUN_DIR_BASE="${work}/flockerbase"
+mkdir --mode=0711 -- "${FLOCKER_RUN_DIR_BASE}"
+mkdir --mode=0700 -- "${FLOCKER_RUN_DIR_BASE}/${euid}"
 
 holder_pid=""
 gchild_pid=""
@@ -82,7 +87,7 @@ trap cleanup EXIT
 ## the lock file path is predictable for a direct flock probe.
 key_one="guardkeyone"
 key_two="guardkeytwo"
-lockfile_one="${XDG_RUNTIME_DIR}/flocker-temp-folder/${key_one}"
+lockfile_one="${FLOCKER_RUN_DIR_BASE}/${euid}/${key_one}"
 
 pass_count=0
 fail_count=0
@@ -123,8 +128,8 @@ wait_holder_ready() {
 }
 
 ## --- Assertion 1: lockfile.sh acquires a free lock and runs the command -------
-## This also creates the flocker-temp-folder and the key_one lock file that the
-## holder below opens directly.
+## This also creates the key_one lock file (inside the pre-created per-uid dir)
+## that the holder below opens directly.
 if bash "${subject}" "${key_one}" -- true >/dev/null 2>&1; then
    ok "free lock acquired and command ran"
 else
@@ -205,7 +210,7 @@ fi
 ## pre-check 'flock' failed under errexit and fired the trap (a spurious error
 ## dialog), which is why the lock was disabled in systemcheck.
 key_src="guardkeysource"
-lockfile_src="${XDG_RUNTIME_DIR}/flocker-temp-folder/${key_src}"
+lockfile_src="${FLOCKER_RUN_DIR_BASE}/${euid}/${key_src}"
 
 ## Hold the key_src lock directly (same fd-holder pattern as assertion 2); the '>'
 ## redirect creates the lock file, so no prior lockfile.sh run is needed. The ready

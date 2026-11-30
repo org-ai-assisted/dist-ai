@@ -24,15 +24,19 @@
 ##     level runs with BASH_SOURCE[0]==$0, which must NOT mis-fire wrap mode and
 ##     eat the host's own first argument; the host must still self-lock.
 ##
-##   * NO-FALLBACK (by design) -- the lock dir lives ONLY under the per-user
-##     runtime dir (XDG_RUNTIME_DIR, else /run/user/$EUID), owned by $EUID and not
-##     a symlink. There is NO /tmp, 1777-dir or ${HOME}/.cache fallback: such a
-##     fallback would reopen the TOCTOU + pre-login/post-login double-run hole the
-##     comment in lockfile.sh spells out. When the runtime dir is absent, symlinked
-##     or not owned, the helper HARD-EXITS 'no per-user runtime dir' and creates NO
-##     lock anywhere -- never silently relocating the lock. These legs are the
-##     canary: reintroducing a cache/tmp fallback, or following a symlinked runtime
-##     dir, flips them RED.
+##   * NO-FALLBACK (by design) -- the lock dir is ONLY the per-uid dir
+##     <base>/$EUID under the root-owned /run/flocker (base overridable for tests
+##     via FLOCKER_RUN_DIR_BASE), and it must be a real directory, not a symlink,
+##     owned by $EUID. There is NO /tmp, 1777-dir or ${HOME}/.cache fallback: such
+##     a fallback would reopen the TOCTOU + pre-login/post-login double-run hole the
+##     comment in lockfile.sh spells out. When the per-uid dir is absent (and the
+##     caller is not root, so it is not self-created) or is a symlink, the helper
+##     HARD-EXITS 'no per-user lock dir with proper ownership' and creates NO lock
+##     anywhere -- never silently relocating the lock. These legs are the canary:
+##     reintroducing a cache/tmp fallback, or following a symlinked lock dir, flips
+##     them RED. The not-owned ('-O') gate needs a dir owned by another uid, which a
+##     non-root test cannot fabricate; it is exercised by the root-capable
+##     per-uid-runtime-mount sandbox test instead.
 ##
 ## A fuzz phase hammers random keys through wrap mode and asserts per-key
 ## isolation against a key-equality oracle.
@@ -47,7 +51,6 @@
 
 import argparse
 import os
-import pwd
 import random
 import select
 import stat
@@ -83,6 +86,17 @@ def run(argv, timeout=30):
 def bg(argv):
     return subprocess.Popen(argv, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, text=True)
+
+
+def make_lock_base(tmp):
+    """Create a test lock base <tmp>/flockerbase with a per-uid dir (0700, owned by
+    the test euid) -- the shape per-uid-runtime-mount yields in production, so the
+    non-root helper's ownership gate passes. lockfile.sh self-creates the per-uid
+    dir only as root; a non-root test pre-creates it. Returns the base path."""
+    base = os.path.join(tmp, 'flockerbase')
+    os.mkdir(base, 0o711)
+    os.mkdir(os.path.join(base, str(os.geteuid())), 0o700)
+    return base
 
 
 def wait_for_locked(proc, timeout=10):
@@ -268,9 +282,9 @@ def inline_safety_tests(lockfile_sh, check):
     level: wrap mode must stay off (not eat the host's $1) and the host must still
     self-lock. Pre-fix, an inlined host aborted on ANY argument."""
     tmp = tempfile.mkdtemp(prefix='lockfile-inline-')
-    runtime = os.path.join(tmp, 'xdg')
-    os.mkdir(runtime, 0o700)
-    env = dict(os.environ, XDG_RUNTIME_DIR=runtime)
+    ## Inherits the global FLOCKER_RUN_DIR_BASE (per-uid dir pre-created in main);
+    ## the inlined body reads it from env like the standalone shipped build would.
+    env = dict(os.environ)
     host = make_inlined_host(tmp, lockfile_sh)
 
     def hrun(args):
@@ -311,145 +325,89 @@ def inline_safety_tests(lockfile_sh, check):
 
 
 def security_tests(lockfile_sh, check):
-    """The lock directory must live under the caller's per-user runtime dir
-    (XDG_RUNTIME_DIR), never /tmp, and a symlinked lock dir must be refused --
-    the /tmp-symlink attack class the per-user /run design closes."""
-    ## 1) honors XDG_RUNTIME_DIR: the lock dir is <runtime>/flocker-temp-folder,
-    ##    not /tmp.
+    """The lock lives ONLY in the per-uid dir <base>/$EUID, never /tmp, and a
+    symlinked per-uid dir must be refused and NOT followed -- the /tmp-symlink
+    attack class the root-owned-parent /run/flocker design closes."""
+    ## 1) honors FLOCKER_RUN_DIR_BASE: the lock file lands in <base>/<euid>, not
+    ##    /tmp. The per-uid dir is pre-created (as per-uid-runtime-mount does in
+    ##    production); lockfile.sh touches the lock file inside it.
     tmp = tempfile.mkdtemp(prefix='lockfile-sec-')
     src = make_source_script(tmp, lockfile_sh)
-    runtime = os.path.join(tmp, 'xdg')
-    os.mkdir(runtime, 0o700)
-    env = dict(os.environ, XDG_RUNTIME_DIR=runtime)
+    base = make_lock_base(tmp)
+    per_uid = os.path.join(base, str(os.geteuid()))
+    env = dict(os.environ, FLOCKER_RUN_DIR_BASE=base)
     res = subprocess.run([src, '', '0'], capture_output=True, text=True,
                          timeout=30, env=env)
-    lockdir = os.path.join(runtime, 'flocker-temp-folder')
-    check('security: lock dir under XDG_RUNTIME_DIR, not /tmp',
-          'LOCKED' in res.stdout and os.path.isdir(lockdir),
-          '%r isdir=%s' % (res.stdout.strip(), os.path.isdir(lockdir)))
+    lock_in_base = os.path.isdir(per_uid) and os.listdir(per_uid) != []
+    check('security: lock file under FLOCKER_RUN_DIR_BASE/<uid>, not /tmp',
+          'LOCKED' in res.stdout and lock_in_base,
+          '%r lock_in_base=%s' % (res.stdout.strip(), lock_in_base))
 
-    ## 2) a symlinked lock dir is refused (mkdir -p would otherwise follow it).
+    ## 2) a symlinked per-uid dir is refused by the '-L' gate and NOT followed: the
+    ##    symlink target stays empty (no lock file created inside it). A helper that
+    ##    followed the symlink would touch a lock file in the attacker-pointed dir.
     tmp2 = tempfile.mkdtemp(prefix='lockfile-sec2-')
     src2 = make_source_script(tmp2, lockfile_sh)
-    runtime2 = os.path.join(tmp2, 'xdg')
-    os.mkdir(runtime2, 0o700)
+    base2 = os.path.join(tmp2, 'flockerbase')
+    os.mkdir(base2, 0o711)
     evil = os.path.join(tmp2, 'evil')
     os.mkdir(evil)
-    os.symlink(evil, os.path.join(runtime2, 'flocker-temp-folder'))
-    env2 = dict(os.environ, XDG_RUNTIME_DIR=runtime2)
+    os.symlink(evil, os.path.join(base2, str(os.geteuid())))
+    env2 = dict(os.environ, FLOCKER_RUN_DIR_BASE=base2)
     res2 = subprocess.run([src2, '', '0'], capture_output=True, text=True,
                           timeout=30, env=env2)
     combined = (res2.stdout + res2.stderr).lower()
-    check('security: symlinked lock dir refused',
+    check('security: symlinked per-uid dir refused, not followed',
           'LOCKED' not in res2.stdout and res2.returncode != 0
-          and 'symlink' in combined,
-          '%r rc=%d' % ((res2.stdout + res2.stderr).strip()[:120],
-                        res2.returncode))
+          and 'no per-user lock dir' in combined and os.listdir(evil) == [],
+          '%r rc=%d evil=%r' % ((res2.stdout + res2.stderr).strip()[:120],
+                                res2.returncode, os.listdir(evil)))
 
 
 def no_fallback_tests(lockfile_sh, check):
-    """By design lockfile.sh has NO fallback outside the per-user runtime dir -- no
-    /tmp, no 1777 dir, no ${HOME}/.cache (lockfile.sh's own comment spells out the
-    TOCTOU + pre-login/post-login double-run concurrency reasons). When the runtime
-    dir is unusable the helper HARD-EXITS 'no per-user runtime dir' and creates NO
-    lock anywhere. These legs are the canary for that guarantee: a build that
-    reintroduces an XDG_CACHE_HOME (or /tmp) fallback, or follows a symlinked runtime
-    dir, flips them RED."""
-    ## 1) runtime dir absent -> hard exit, NO lock created under the cache dir.
-    ##    XDG_CACHE_HOME + HOME are redirected into the temp tree so a (wrongly
-    ##    reintroduced) cache fallback would materialise a lock dir HERE and be
-    ##    caught, while the real ~/.cache is never touched.
+    """By design lockfile.sh has NO fallback outside the per-uid dir <base>/$EUID --
+    no /tmp, no 1777 dir, no ${HOME}/.cache (lockfile.sh's own comment spells out the
+    TOCTOU + pre-login/post-login double-run concurrency reasons). When the per-uid
+    dir is absent (and the non-root caller does not self-create it) the helper
+    HARD-EXITS 'no per-user lock dir with proper ownership' and creates NO lock
+    anywhere. These legs are the canary: a build that reintroduces an XDG_CACHE_HOME
+    (or /tmp) fallback, or dereferences HOME, flips them RED. The '-O' not-owned gate
+    needs a dir owned by another uid -- a non-root test cannot fabricate one, so it
+    is exercised by the root-capable per-uid-runtime-mount sandbox test."""
+    ## 1) per-uid dir absent -> hard exit, NO lock created under the cache dir.
+    ##    The base exists (root-owned parent is present in production) but its <euid>
+    ##    entry does not, and a non-root caller does not self-create it. XDG_CACHE_HOME
+    ##    + HOME are redirected into the temp tree so a (wrongly reintroduced) cache
+    ##    fallback would materialise a lock HERE and be caught, while the real ~/.cache
+    ##    is never touched.
     tmp = tempfile.mkdtemp(prefix='lockfile-nofb-')
     src = make_source_script(tmp, lockfile_sh)
+    base = os.path.join(tmp, 'flockerbase')
+    os.mkdir(base, 0o711)
     cache = os.path.join(tmp, 'cache')
     os.mkdir(cache, 0o700)
-    env = dict(os.environ, XDG_RUNTIME_DIR=os.path.join(tmp, 'absent'),
+    env = dict(os.environ, FLOCKER_RUN_DIR_BASE=base,
                XDG_CACHE_HOME=cache, HOME=tmp)
     res = subprocess.run([src, '', '0'], capture_output=True, text=True,
                          timeout=30, env=env)
     combined = (res.stdout + res.stderr).lower()
-    cache_lock = os.path.exists(os.path.join(cache, 'flocker-temp-folder'))
-    check('no-fallback: absent runtime dir hard-exits, no cache lock',
+    per_uid_absent = not os.path.exists(os.path.join(base, str(os.geteuid())))
+    check('no-fallback: absent per-uid dir hard-exits, no cache lock',
           'LOCKED' not in res.stdout and res.returncode != 0
-          and 'no per-user runtime dir' in combined and not cache_lock,
-          '%r rc=%d cache_lock=%s' % ((res.stdout + res.stderr).strip()[:120],
-                                      res.returncode, cache_lock))
+          and 'no per-user lock dir' in combined
+          and os.listdir(cache) == [] and per_uid_absent,
+          '%r rc=%d cache=%r per_uid_absent=%s'
+          % ((res.stdout + res.stderr).strip()[:120], res.returncode,
+             os.listdir(cache), per_uid_absent))
 
-    ## 2) a symlinked runtime dir is refused by the '! -L' gate AND not followed:
-    ##    the symlink target dir stays empty (no lock dir created inside it). A stub
-    ##    that followed the symlink would create flocker-temp-folder in the target.
-    tmp2 = tempfile.mkdtemp(prefix='lockfile-nofb2-')
-    src2 = make_source_script(tmp2, lockfile_sh)
-    target = os.path.join(tmp2, 'target')
-    os.mkdir(target)
-    runtime2 = os.path.join(tmp2, 'runtime-link')
-    os.symlink(target, runtime2)
-    env2 = dict(os.environ, XDG_RUNTIME_DIR=runtime2,
-                XDG_CACHE_HOME=os.path.join(tmp2, 'cache'), HOME=tmp2)
-    res2 = subprocess.run([src2, '', '0'], capture_output=True, text=True,
-                          timeout=30, env=env2)
-    combined2 = (res2.stdout + res2.stderr).lower()
-    target_entries = os.listdir(target)
-    check('no-fallback: symlinked runtime dir refused, not followed',
-          'LOCKED' not in res2.stdout and res2.returncode != 0
-          and 'no per-user runtime dir' in combined2 and target_entries == [],
-          '%r rc=%d target=%r' % ((res2.stdout + res2.stderr).strip()[:120],
-                                  res2.returncode, target_entries))
-
-    ## 3) a runtime dir that exists but is NOT owned by the caller (an inherited
-    ##    XDG_RUNTIME_DIR under 'sudo -u') is refused by the '-O' gate -- it must
-    ##    hard-exit, NOT relocate the lock to the cache dir. This closes the TOCTOU
-    ##    hole of trusting a dir another uid controls. The precondition is a dir the
-    ##    EUID does NOT own, and -- crucially -- one that is WRITABLE, so OWNERSHIP is
-    ##    the only thing triggering rejection: a read-only not-owned dir (e.g. '/usr')
-    ##    would, against a helper MISSING the '-O' gate, fail with a misleading
-    ##    'read-only file system' mkdir error instead of exposing that the lock was
-    ##    placed in a dir another uid controls. As root: create a dir and chown it to
-    ##    'nobody'. Unprivileged: a sticky, root-owned, world-writable dir (/tmp,
-    ##    ...), verified not-owned + writable at runtime; against the real helper the
-    ##    '-O' gate refuses it BEFORE any mkdir, while a helper lacking the gate would
-    ##    create a lock there and print LOCKED (the vulnerability signal this asserts
-    ##    against). Fall back to a read-only not-owned dir only if none qualifies
-    ##    (e.g. a user-owned /tmp in a rootless environment).
-    tmp3 = tempfile.mkdtemp(prefix='lockfile-nofb3-')
-    src3 = make_source_script(tmp3, lockfile_sh)
-    cache3 = os.path.join(tmp3, 'cache')
-    os.mkdir(cache3, 0o700)
-    if os.geteuid() == 0:
-        nobody = pwd.getpwnam('nobody')
-        runtime3 = os.path.join(tmp3, 'notowned')
-        os.mkdir(runtime3, 0o755)
-        os.chown(runtime3, nobody.pw_uid, nobody.pw_gid)
-    else:
-        ## Default to a read-only not-owned dir; prefer a writable one when present.
-        ## The /tmp-class dirs are probed read-only for the not-owned + writable
-        ## property -- nothing is created in them (the real helper refuses before any
-        ## mkdir), so this is not an insecure tempfile use.
-        runtime3 = '/usr'
-        for cand in ('/tmp', '/var/tmp', '/dev/shm'):  # nosec B108
-            if (os.path.isdir(cand) and not os.path.islink(cand)
-                    and os.stat(cand).st_uid != os.geteuid()
-                    and os.access(cand, os.W_OK)):
-                runtime3 = cand
-                break
-    env3 = dict(os.environ, XDG_RUNTIME_DIR=runtime3,
-                XDG_CACHE_HOME=cache3, HOME=tmp3)
-    res3 = subprocess.run([src3, '', '0'], capture_output=True, text=True,
-                          timeout=30, env=env3)
-    combined3 = (res3.stdout + res3.stderr).lower()
-    cache3_lock = os.path.exists(os.path.join(cache3, 'flocker-temp-folder'))
-    check('no-fallback: non-owned runtime dir hard-exits, no cache lock',
-          'LOCKED' not in res3.stdout and res3.returncode != 0
-          and 'no per-user runtime dir' in combined3 and not cache3_lock,
-          '%r rc=%d cache_lock=%s' % ((res3.stdout + res3.stderr).strip()[:120],
-                                      res3.returncode, cache3_lock))
-
-    ## 4) unset HOME under the caller's 'set -o nounset' must still reach the clean
-    ##    'no per-user runtime dir' exit, NOT abort with 'HOME: unbound variable':
-    ##    the helper has no cache fallback, so it must never dereference HOME.
+    ## 2) unset HOME under the caller's 'set -o nounset' must still reach the clean
+    ##    'no per-user lock dir' exit, NOT abort with 'HOME: unbound variable': the
+    ##    helper has no cache fallback, so it must never dereference HOME.
     tmp4 = tempfile.mkdtemp(prefix='lockfile-nofb4-')
     src4 = make_source_script(tmp4, lockfile_sh)
-    env4 = dict(os.environ, XDG_RUNTIME_DIR=os.path.join(tmp4, 'absent'))
+    base4 = os.path.join(tmp4, 'flockerbase')
+    os.mkdir(base4, 0o711)
+    env4 = dict(os.environ, FLOCKER_RUN_DIR_BASE=base4)
     env4.pop('XDG_CACHE_HOME', None)
     env4.pop('HOME', None)
     res4 = subprocess.run([src4, '', '0'], capture_output=True, text=True,
@@ -458,7 +416,7 @@ def no_fallback_tests(lockfile_sh, check):
     check('no-fallback: unset HOME under nounset errors cleanly',
           'LOCKED' not in res4.stdout and res4.returncode != 0
           and 'unbound variable' not in combined4
-          and 'no per-user runtime dir' in combined4,
+          and 'no per-user lock dir' in combined4,
           '%r rc=%d' % ((res4.stdout + res4.stderr).strip()[:120],
                         res4.returncode))
 
@@ -499,6 +457,14 @@ def main():
     ## ambient LC_ALL cannot translate it and spuriously fail -- every subprocess env
     ## here derives from os.environ, so this covers them all.
     os.environ['LC_ALL'] = 'C'
+
+    ## Every non-security leg needs a usable per-uid lock dir. lockfile.sh now locks
+    ## under <base>/$EUID (default /run/flocker, which a non-root test cannot write);
+    ## export a private FLOCKER_RUN_DIR_BASE with the per-uid dir pre-created so every
+    ## subprocess (each derives its env from os.environ) locks there, not under the
+    ## real /run/flocker. The security/no-fallback legs override it with crafted bases.
+    base_tmp = tempfile.mkdtemp(prefix='lockfile-base-')
+    os.environ['FLOCKER_RUN_DIR_BASE'] = make_lock_base(base_tmp)
 
     lockfile_sh = lockfile_sh_path()
     print('lockfile.sh: %s' % lockfile_sh)

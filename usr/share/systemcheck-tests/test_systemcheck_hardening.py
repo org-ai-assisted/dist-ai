@@ -257,8 +257,8 @@ class AppArmorSpoolPath(unittest.TestCase):
     def test_old_run_user_spool_path_absent(self) -> None:
         ## Spool moved OFF /run/user; no legacy. A lingering /run/user msgcollector
         ## rule is dead grant (and misleads the next reader into thinking the spool
-        ## still lives there). The flock /run/user/*/flocker-temp-folder rule is a
-        ## DIFFERENT path and stays.
+        ## still lives there). The flock self-lock rule likewise moved to
+        ## /run/flocker/<uid> -- no /run/user rule remains for either.
         stale = [r for r in _apparmor_rule_lines()
                  if re.search(r'/run/\S*msgcollector', r)
                  and 'run/msgcollector' not in r]
@@ -268,14 +268,53 @@ class AppArmorSpoolPath(unittest.TestCase):
             'path; the spool moved to /run/msgcollector/<uid>:\n%r' % (stale,))
 
 
+class AppArmorFlockPath(unittest.TestCase):
+    """The AppArmor profile must grant the flock self-lock dir at its CURRENT
+    root-owned location /run/flocker/<uid> (lockfile.sh). A confined systemcheck
+    re-execs itself under flock, so a profile missing this grant would DENY the lock
+    and silently disable single-instance protection. The lock files need the 'k'
+    (lock) permission specifically. Static text-scan, the non-bwrap suite's model."""
+
+    def test_flock_dir_rules_present(self) -> None:
+        rules = _apparmor_rule_lines()
+        dir_rule = [r for r in rules
+                    if re.match(r'owner\s+/run/flocker/\*/\s+[a-z]*w[a-z]*\s*,\s*$',
+                                r)]
+        lock_rule = [r for r in rules
+                     if re.match(r'owner\s+/run/flocker/\*/\*\s+[a-z]*k[a-z]*\s*,'
+                                 r'\s*$', r)]
+        self.assertTrue(
+            dir_rule,
+            'AppArmor profile lacks a writable owner rule for the flock dir '
+            '/run/flocker/<uid>; the confined self-lock cannot create its lock '
+            'files:\n%r' % (_apparmor_path(),))
+        self.assertTrue(
+            lock_rule,
+            "AppArmor profile lacks the 'k' (lock) permission on "
+            '/run/flocker/<uid>/*; flock() on the lock file would be DENIED:\n%r'
+            % (_apparmor_path(),))
+
+    def test_old_run_user_flock_path_absent(self) -> None:
+        ## The old flock dir lived under the user-owned /run/user/<uid> as
+        ## 'flocker-temp-folder'. It moved to the root-owned /run/flocker; a lingering
+        ## reference is dead grant and misleads the next reader. Fails on the old
+        ## code, whose profile carried the flocker-temp-folder rules.
+        stale = [r for r in _apparmor_rule_lines() if 'flocker-temp-folder' in r]
+        self.assertEqual(
+            stale, [],
+            'AppArmor profile still references the old /run/user flock dir '
+            "'flocker-temp-folder'; it moved to /run/flocker/<uid>:\n%r" % (stale,))
+
+
 class FsViewConfinement(unittest.TestCase):
     """The single-source hardening drop-in must confine the FS view: /usr /boot /etc
     read-only (ProtectSystem=full) and /home + /run/user read-only
-    (ProtectHome=read-only), with the flock self-lock dir carved back writable via
-    RuntimeDirectory=flocker-temp-folder (+ Preserve for cross-run lock stability).
-    This pins the VALUES in the one source, so a future edit cannot silently drop a
-    protection. (ProtectHome is safe only because the msgcollector spool moved OFF
-    /run/user to /run/msgcollector -- see the rationale in the drop-in.)"""
+    (ProtectHome=read-only), with NO RuntimeDirectory carve-out: both the
+    msgcollector spool (/run/msgcollector/<uid>) and the flock self-lock dir
+    (/run/flocker/<uid>) live under root-owned /run parents that stay writable under
+    ProtectSystem=full, so nothing under the now-read-only /run/user needs carving
+    back. This pins the VALUES in the one source, so a future edit cannot silently
+    drop a protection or re-introduce a /run/user dependency."""
 
     @staticmethod
     def _directives() -> dict:
@@ -296,14 +335,20 @@ class FsViewConfinement(unittest.TestCase):
         self.assertEqual(
             self._directives().get('ProtectHome'), ['read-only'])
 
-    def test_flock_dir_carved_back_writable(self) -> None:
-        ## ProtectHome makes /run/user read-only; the flock self-lock dir lives there
-        ## (lockfile.sh), so RuntimeDirectory carves exactly it back writable and
-        ## Preserve keeps the lock inode stable for cross-run mutual exclusion.
-        self.assertEqual(
-            self._directives().get('RuntimeDirectory'), ['flocker-temp-folder'])
-        self.assertEqual(
-            self._directives().get('RuntimeDirectoryPreserve'), ['yes'])
+    def test_no_runtime_dir_carveout(self) -> None:
+        ## The flock self-lock dir moved OFF the user-owned /run/user to the
+        ## root-owned /run/flocker/<uid> (lockfile.sh), joining the msgcollector spool
+        ## under /run/msgcollector/<uid>. Both ride /run, which ProtectSystem=full
+        ## leaves writable, so NO RuntimeDirectory carve-out is needed -- and a
+        ## lingering one would wrongly re-assert a /run/user dependency. Fails on the
+        ## old code, which carved RuntimeDirectory=flocker-temp-folder back writable.
+        self.assertIsNone(
+            self._directives().get('RuntimeDirectory'),
+            'RuntimeDirectory carve-out is obsolete: the flock dir lives under the '
+            'root-owned /run/flocker, not /run/user')
+        self.assertIsNone(
+            self._directives().get('RuntimeDirectoryPreserve'),
+            'RuntimeDirectoryPreserve is obsolete with no RuntimeDirectory carve-out')
 
     def test_dropin_is_flat(self) -> None:
         ## The file-based guard reads flat KEY=value lines; it does NOT emulate
