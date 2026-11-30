@@ -30,6 +30,20 @@ tool="${here}/../../bin/dm-whonix-pair"
 # shellcheck source=../../bin/dm-whonix-pair
 source "${tool}"
 
+## Pre-flight (R-091): ws_func_enable_local_repo needs the local-apt-repo stanza generators --
+## local_apt_repo_sources_stanza (helper-scripts local-apt-repo-sources.bsh, resolved via
+## HELPER_SCRIPTS_PATH) and local_apt_repo_base_stanza (dist-ai local-apt-repo-base.bsh). The
+## dist-ai-tests-all wire exports HELPER_SCRIPTS_PATH at the checkout; a direct/bare runner
+## invocation without it leaves the generators unloaded. A REQUIRED dependency's absence is a
+## FATAL env bug surfaced LOUD and EARLY here (exit 1) -- NOT discovered lazily mid-run as an
+## opaque SETUP_RC=2 abort deep inside the function (which the runner would conflate with a real
+## test FAILURE). Mirrors the generator check the function itself makes.
+if [ "$(type -t local_apt_repo_sources_stanza)" != 'function' ] \
+   || [ "$(type -t local_apt_repo_base_stanza)" != 'function' ]; then
+   printf '%s\n' "FATAL: local-apt-repo stanza generators not loaded -- set HELPER_SCRIPTS_PATH to the helper-scripts checkout (dist-ai-tests-all wires this) or install helper-scripts, and ensure dist-ai local-apt-repo-base.bsh is resolvable. Required dependency, not an optional target." >&2
+   exit 1
+fi
+
 pass=0
 fail=0
 assert() {
