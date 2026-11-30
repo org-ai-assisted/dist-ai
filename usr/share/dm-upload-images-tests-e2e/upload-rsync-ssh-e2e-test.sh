@@ -181,6 +181,16 @@ dist_build_source_run=true
 grep --quiet 'was_executed' "${subject}" || fail "dm-upload-images is not source-able (no was_executed guard) -- is the developer-meta-files gitlink bumped to the refactor?"
 # shellcheck disable=SC1090
 source "${subject}"
+
+## help-steps/pre (sourced by the subject's bootstrap) tears down our shell invariants at source
+## time: it installs its own `trap exithandler EXIT` (clobbering our `trap cleanup EXIT`, so the
+## sshd + the key-bearing ${work} dir would leak) and runs `set +o errexit`. Re-assert both so the
+## rest of the test keeps OUR cleanup and OUR strict mode.
+trap cleanup EXIT
+set -o errexit
+set -o nounset
+set -o pipefail
+
 [ "$(type -t show_files)" = "function" ] || fail "sourcing dm-upload-images did not define show_files (not source-able?)"
 [ "$(type -t upload_files)" = "function" ] || fail "sourcing dm-upload-images did not define upload_files"
 
