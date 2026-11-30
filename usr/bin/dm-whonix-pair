@@ -1697,9 +1697,20 @@ canary_gateway_pcap() {
          || die "${SETUP_RC}" "canary: positive-control src read failed (unreadable pcap / non-compiling filter) -- inconclusive, not a leak verdict"
       ## src = the token after "IP " (space-anchored, so it never matches an "IP6 " line); the greedy
       ## 4-octet match stops at the 4th octet, dropping the ".port". v6: the token after "IP6 ", the
-      ## hex/colon class stops at the ".port". head -n1: one GW address even with retransmits.
-      gw_ext_ip4="$(printf '%s\n' "${pc_src_out}" | grep -oE 'IP ([0-9]{1,3}[.]){3}[0-9]{1,3}' | sed 's/^IP //' | head -n1)"
-      gw_ext_ip6="$(printf '%s\n' "${pc_src_out}" | grep -oiE 'IP6 [0-9a-f:]+:[0-9a-f:]+' | sed 's/^IP6 //' | head -n1)"
+      ## hex/colon class stops at the ".port". sort -u, NOT head -n1: the reserved positive-control
+      ## guard is a DEDICATED dst, so its ONLY legitimate emitter is gw_positive_control (GW-emitted ->
+      ## src = the GW address), and retransmits repeat that one src. DISTINCT srcs therefore mean a
+      ## FORGED pc-flow packet -- an adversarial guest spoofing src = its exfil target to seed
+      ## `not dst host ${gw_ext_ip4}` and blind the leak filter. Fail CLOSED on ambiguity (a head -n1
+      ## would silently derive the attacker's value); never derive a pass from a tampered set.
+      pc_src4="$(printf '%s\n' "${pc_src_out}" | grep -oE 'IP ([0-9]{1,3}[.]){3}[0-9]{1,3}' | sed 's/^IP //' | sort -u)"
+      pc_src6="$(printf '%s\n' "${pc_src_out}" | grep -oiE 'IP6 [0-9a-f:]+:[0-9a-f:]+' | sed 's/^IP6 //' | sort -u)"
+      [ "$(printf '%s\n' "${pc_src4}" | grep -c .)" -le 1 ] \
+         || die "${SETUP_RC}" "canary: positive-control flow carries MULTIPLE distinct v4 srcs -- a forged pc-flow packet may be spoofing the GW external address (inconclusive, never a derived pass)"
+      [ "$(printf '%s\n' "${pc_src6}" | grep -c .)" -le 1 ] \
+         || die "${SETUP_RC}" "canary: positive-control flow carries MULTIPLE distinct v6 srcs -- a forged pc-flow packet may be spoofing the GW external address (inconclusive, never a derived pass)"
+      gw_ext_ip4="${pc_src4}"
+      gw_ext_ip6="${pc_src6}"
    fi
    [ -n "${gw_ext_ip4}" ] \
       || die "${SETUP_RC}" "canary: GW external-NIC address not derivable (no positive-control egress in the pcap) -- cannot exclude inbound-reply dsts (inconclusive, not a pass)"

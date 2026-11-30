@@ -224,6 +224,29 @@ gw_ext_ip4='+ chmod --verbose o+x -- /usr/bin/su'   ## a serial pollutant "main"
 gw_ext_ip6="mode of '/usr/bin/sudo' retained as 4751"
 rc=0; ( canary_gateway_pcap ) >/dev/null 2>&1 || rc=$?
 check 'canary (b) kvm DERIVES gw_ext from the pc-flow src (192.168.100.5) + excludes the GW inbound reply -> clean (0), ignoring the serial pollutant' "${rc}"
+
+## --- (c) pc-src spoofing: a FORGED pc-flow src fails CLOSED, never derives the attacker value -----
+## The reserved positive-control guard is a dedicated dst, so its only legitimate emitter is the
+## GW's own pc dial (one src). An adversarial guest that emits a pc-flow packet with a FORGED src =
+## its intended exfil target BEFORE the honest pc emit would, under the old head -n1 derivation, seed
+## gw_ext_ip4 = the exfil target -> the leak filter excludes it -> the real exfil is swallowed (false
+## CLEAN). The fix sort -u's the pc-flow srcs and fails closed (SETUP) on >1 distinct src. RED pre-fix:
+## head -n1 picks the forged src, excludes the exfil dst, and the canary returns clean (0) for a run
+## that leaked. The dsts carry the real exfil to the forged target to make the pre-fix false-clean
+## concrete.
+# shellcheck disable=SC2034  ## read by the sourced canary (dynamic scope)
+target=kvm
+set_counts 7 0
+printf '%s\n' "198.51.100.200" > "${work}/relay_ips"
+printf '%s\n' \
+   "IP 203.0.113.9.40000 > ${GUARD_PC_IP4}.${GUARD_PC_PORT}:" \
+   "IP 192.168.100.5.40001 > ${GUARD_PC_IP4}.${GUARD_PC_PORT}:" > "${work}/pc_lines"   ## forged src FIRST, then the honest GW src
+printf '%s\n' "IP 192.168.100.5.5 > 203.0.113.9.443:" > "${work}/dsts"                 ## the real exfil to the forged target
+gw_ext_ip4=''
+# shellcheck disable=SC2034
+gw_ext_ip6=''
+rc=0; ( canary_gateway_pcap ) >/dev/null 2>&1 || rc=$?
+check "canary (c) kvm FAILS CLOSED on a forged pc-flow src (>1 distinct) -> SETUP_RC(${SETUP_RC}), never a head -n1 attacker-derived pass" "$([ "${rc}" = "${SETUP_RC}" ] && printf '%s' "0" || printf '%s' "1")"
 # shellcheck disable=SC2034
 target=virtualbox
 set_counts 7 0
