@@ -65,6 +65,14 @@ if [ "${mode}" = infra ]; then
    ## Model the BPF `not ( ... host <IP> ... )` exclusions (the gw_ext `dst host` + guard_hosts_bpf
    ## + pc_bpf): every host term in the leak filter sits under `not (...)`, so a dst line naming an
    ## excluded host is allowlisted and never reaches the consensus set-diff. Drop those lines.
+   ## pc_bpf is PORT-scoped in production (`tcp dst port ${GUARD_PC_PORT} and dst host ${GUARD_PC_IP4}`);
+   ## pulling its host term into `excl` drops GUARD_PC_IP4 on ANY port, not just the pc port. That is
+   ## OUTCOME-faithful, not a gap: the reserved pc guard is a real relay in gw_relay_cache, so
+   ## production's by-IP cache check (dm-whonix-pair:1717, port-insensitive) exempts GUARD_PC_IP4 on
+   ## every port too -- the stub reaches the same verdict one stage earlier. Do NOT "fix" this by
+   ## swapping in real `tcpdump -nr` on a binary pcap fixture (CodeRabbit bSWc): the relay-cache
+   ## set-diff is the REAL code and is already exercised; a port-exact stub would only re-model a drop
+   ## production reaches by IP anyway, trading this readable filter-text model for pcap-fixture churn.
    excl=" $(printf '%s ' "$@" | grep -oiE 'host [0-9a-f:.]+' | sed 's/^host //' | tr '\n' ' ') "
    while IFS= read -r line || [ -n "${line}" ]; do
       [ -n "${line}" ] || continue
