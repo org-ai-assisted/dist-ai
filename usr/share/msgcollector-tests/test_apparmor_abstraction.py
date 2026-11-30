@@ -14,8 +14,15 @@ root-owned /run/msgcollector/<uid> (per-uid 0700 tmpfs). An AppArmor-confined
 consumer that execs the msgcollector client (e.g. systemcheck, rix) writes the
 spool under its OWN profile, so the grant is a single shared fragment the
 consumers include -- not a per-profile copy that drifts. This asserts the
-shipped fragment grants both the spool directory and its contents. Static
-text-scan (no live AppArmor kernel), the suite's model for profile checks.
+shipped fragment grants WRITE (rwk) on both the spool directory and its
+contents -- a read-only / append-only rule leaves the client EACCES.
+
+Scope: static text-scan (no live AppArmor kernel), the suite's model for
+profile checks. It asserts the granting rules are PRESENT and well-formed; it
+does NOT model AppArmor rule precedence (a later same-priority deny, an include
+nested in a deny{} block or a ^hat/preamble that re-targets the rules). Modeling
+that is reinventing the parser; apparmor_parser rejects or neutralizes those at
+build/load, so they cannot ship silently.
 """
 
 import os
@@ -37,17 +44,20 @@ def _rule_lines() -> list:
             if ln.strip() and not ln.strip().startswith('#')]
 
 
+## Require the exact rwk grant (anchored): path-only would pass a read-only
+## 'r,' or append-only 'a,' rule that cannot create/write the spool, and an
+## unanchored match would pass a malformed 'rwk, GARBAGE' trailing the perms.
 def test_spool_dir_granted() -> None:
     rules = _rule_lines()
-    assert any(re.match(r'owner\s+/run/msgcollector/\[0-9\]\*/\s', r)
+    assert any(re.match(r'owner\s+/run/msgcollector/\[0-9\]\*/\s+rwk,\s*$', r)
                for r in rules), \
-        ('abstraction does not grant the spool directory '
+        ('abstraction does not grant rwk on the spool directory '
          '/run/msgcollector/<uid>/:\n%r' % (rules,))
 
 
 def test_spool_contents_granted() -> None:
     rules = _rule_lines()
-    assert any(re.match(r'owner\s+/run/msgcollector/\[0-9\]\*/\*\*\s', r)
+    assert any(re.match(r'owner\s+/run/msgcollector/\[0-9\]\*/\*\*\s+rwk,\s*$', r)
                for r in rules), \
-        ('abstraction does not grant the spool contents '
+        ('abstraction does not grant rwk on the spool contents '
          '/run/msgcollector/<uid>/**:\n%r' % (rules,))
