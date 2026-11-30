@@ -245,9 +245,10 @@ class TestNounsetGlobalRegistry(OrchestratorTestBase):
 
     ## Globals the error/status DUMP paths (tor-bootstrap ERR handler, anondate
     ## blocks) and optional-env reads depend on, which a check -- or a sourced
-    ## helper -- reads while possibly unset. Each MUST keep a `[ -v <var> ]`
-    ## baseline in systemcheck_main; dropping one reintroduces the 'unbound
-    ## variable' abort a confined-minimal-env run surfaces.
+    ## helper -- reads while possibly unset. Each MUST keep a `[ -v <var> ] ||
+    ## <var>=` baseline in systemcheck_main that actually INITIALIZES the var;
+    ## dropping one -- or gutting its assignment to a no-op (`|| :`) -- reintroduces
+    ## the 'unbound variable' abort a confined-minimal-env run surfaces.
     _BASELINED = (
         'anondate_issue', 'anondate_recommendation',
         'anondate_debugging_information', 'tor_bootstrap_percent',
@@ -279,8 +280,9 @@ class TestNounsetGlobalRegistry(OrchestratorTestBase):
         body = self._systemcheck_main_body()
         for var in self._BASELINED:
             self.assertRegex(
-                body, r'\[ -v %s \][^\n]*\|\|' % re.escape(var),
-                f'{var} lost its executable nounset baseline in systemcheck_main')
+                body, r'\[ -v %s \][^\n]*\|\|\s*%s=' % (re.escape(var), re.escape(var)),
+                f'{var} lost its executable nounset baseline (presence-check '
+                f'without a `|| {var}=` init) in systemcheck_main')
 
 
 class TestTorBootstrapWhonixWsNounset(OrchestratorTestBase):
