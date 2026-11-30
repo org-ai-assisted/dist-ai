@@ -104,6 +104,17 @@ EOF
 chmod +x "${pair_stub}" "${shared_stub}"
 
 export PAIR_ARGV="${pair_argv}"
+## Shot gate (rt_publish_result) is NOT this test's subject -- image_blank_check_test.sh /
+## image_dup_check_test.sh / shot_publish_test.sh cover it. The inst lane reaches rt_publish_result
+## with an EMPTY headless shot_dir (no VM), which a correct env no-ops to PASS; but image-blank-check
+## imports PIL at load, so on a host without PIL it exits non-zero AT IMPORT and the gate false-bumps
+## the lane rc 0 -> FAIL_RC(5), masking the local-repo wiring this test pins. Force both tools to a
+## deterministic no-op (matching the empty-dir pass) so the lane rc reflects its LOGIC, not the host's
+## image tooling.
+# shellcheck disable=SC2034
+IMAGE_BLANK_CHECK='true'
+# shellcheck disable=SC2034
+IMAGE_DUP_CHECK='true'
 ## Read as globals by the sourced rt_lane_whonix_inst / rt_build_local_repo_snapshot (invisible
 ## to shellcheck here).
 # shellcheck disable=SC2034
