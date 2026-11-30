@@ -337,28 +337,48 @@ assert "dirty-overlay: seeded from the overlay BACKING, never the dirty overlay 
    test "${kvm_base_path[Whonix-Gateway]}" = "$(readlink --canonicalize-missing -- "${dirty_backing}")"
 
 ## ================================================================================================
-## 12. Provenance auto-invalidation (make fresh-bake the DEFAULT -- no manual nuke to recall): a marker
-##     written by an OLDER bake (a DIFFERENT script sha) must NOT be reused even when the domain still
-##     points at the prepared base (its overlay) -- staleness ALONE would reuse. The corrected tool
-##     re-bakes fresh, so a tool-only redeploy cannot silently validate a base baked by a buggy version.
+## 12. Provenance invalidation FAILS CLOSED at the prepared base (never a wedge, never a silent reuse):
+##     a marker from an OLDER bake (a DIFFERENT script sha) while the domain still points at the prepared
+##     base -- via a live overlay backing it (a), or DIRECTLY (b) -- must NOT be reused (staleness alone
+##     WOULD reuse) AND must NOT delete the base. There is no recoverable pristine when pinned at the base,
+##     so it dies SETUP with the base intact; a re-import (re-provision) is what re-bakes. Deleting the base
+##     here would brick the exact tool-redeploy steady state the stamp targets.
 ## ================================================================================================
+prov_stale='sha-from-an-older-buggy-bake'
+## (a) domain pinned at a live overlay whose REAL backing is the clean-live base.
 true > "${RECORD}"
-KVM_OVERLAY_DIR="${work}/pool-prov"
+KVM_OVERLAY_DIR="${work}/pool-prov-a"
 mkdir --parents -- "${KVM_OVERLAY_DIR}"
-prov_clean_live="$(kvm_clean_live_path Whonix-Gateway)"
-prov_marker="$(kvm_clean_live_marker Whonix-Gateway)"
-prov_overlay="$(readlink --canonicalize-missing -- "$(kvm_overlay_path Whonix-Gateway)")"
-true > "${prov_clean_live}"; true > "${prov_overlay}"
-printf '%s\n' 'sha-from-an-older-buggy-bake' > "${prov_marker}"   ## a marker baked by a DIFFERENT script
-prov_backing="${work}/prov-backing-pool.qcow2"; true > "${prov_backing}"
-kvm_disk_source_path() { printf '%s\n' "${prov_overlay}"; }   ## domain at the base's overlay (staleness would REUSE)
-kvm_overlay_backing() { printf '%s\n' "${prov_backing}"; }    ## its backing = a real pool volume to re-bake from
-prov_rc=0
-kvm_ensure_clean_live Whonix-Gateway warm || prov_rc=$?
-assert "provenance: re-bake succeeds" test "${prov_rc}" -eq 0
-assert "provenance: an older-bake marker is NOT reused despite the base being pointed-at -- re-baked (convert)" has 'qemu-convert'
-assert "provenance: the fresh marker records the CURRENT bake-code sha" \
-   test "$(< "${prov_marker}")" = "$(sha256sum -- "${tool}" | cut -d' ' -f1)"
+prova_clean_live="$(readlink --canonicalize-missing -- "$(kvm_clean_live_path Whonix-Gateway)")"
+prova_marker="$(kvm_clean_live_marker Whonix-Gateway)"
+prova_overlay="$(readlink --canonicalize-missing -- "$(kvm_overlay_path Whonix-Gateway)")"
+true > "${prova_clean_live}"; true > "${prova_overlay}"
+printf '%s\n' "${prov_stale}" > "${prova_marker}"
+kvm_disk_source_path() { printf '%s\n' "${prova_overlay}"; }     ## at the base's overlay (staleness would REUSE)
+kvm_overlay_backing() { printf '%s\n' "${prova_clean_live}"; }   ## its REAL backing = the clean-live base
+prova_rc=0
+( kvm_ensure_clean_live Whonix-Gateway warm ) >/dev/null 2>&1 || prova_rc=$?
+assert "provenance: stale marker at the base's overlay is NOT reused -- fails closed (SETUP_RC)" \
+   test "${prova_rc}" -eq "${SETUP_RC}"
+assert "provenance: fail-closed does NOT delete the base (overlay backing it; re-import recovers)" \
+   test -f "${prova_clean_live}"
+assert "provenance: no re-bake from a non-resolvable pristine (no convert)" hasnt 'qemu-convert'
+## (b) domain pinned DIRECTLY at the clean-live base.
+true > "${RECORD}"
+KVM_OVERLAY_DIR="${work}/pool-prov-b"
+mkdir --parents -- "${KVM_OVERLAY_DIR}"
+provb_clean_live="$(readlink --canonicalize-missing -- "$(kvm_clean_live_path Whonix-Gateway)")"
+provb_marker="$(kvm_clean_live_marker Whonix-Gateway)"
+true > "${provb_clean_live}"
+printf '%s\n' "${prov_stale}" > "${provb_marker}"
+kvm_disk_source_path() { printf '%s\n' "${provb_clean_live}"; }   ## pinned DIRECTLY at the base
+provb_rc=0
+( kvm_ensure_clean_live Whonix-Gateway warm ) >/dev/null 2>&1 || provb_rc=$?
+assert "provenance: stale marker at the base directly is NOT reused -- fails closed (SETUP_RC)" \
+   test "${provb_rc}" -eq "${SETUP_RC}"
+assert "provenance: fail-closed does NOT delete the base (pinned directly; re-import recovers)" \
+   test -f "${provb_clean_live}"
+kvm_disk_source_path() { printf '%s\n' "${PRISTINE}"; }   ## restore
 
 ## ================================================================================================
 ## 13. Canonicalization: a SYMLINK component in KVM_OVERLAY_DIR must not make the idempotent compare

@@ -725,16 +725,21 @@ kvm_ensure_clean_live() {
    marker="$(kvm_clean_live_marker "${dom}")"
    overlay="$(readlink --canonicalize-missing -- "$(kvm_overlay_path "${dom}")")"
    ## Provenance = the sha of THIS script. A marker baked by a DIFFERENT (e.g. pre-fix) dm-whonix-pair is
-   ## NOT reused: the corrected tool re-bakes FRESH, so a tool redeploy cannot silently validate a base
-   ## baked by a buggy version -- fresh-bake is the DEFAULT with nothing to recall (no manual pre-flight).
-   ## Err toward over-re-bake: ANY bake-code change re-bakes (cheap + safe); a MISSED re-bake is a
-   ## false-green. The whole-script sha needs no function list to maintain (that list is a recall-trap too).
+   ## NOT reused: a tool redeploy cannot silently validate a base baked by a buggy version. A stale base is
+   ## never silently reused -- it re-bakes when a fresh pristine is RESOLVABLE (the domain points at a
+   ## distinct disk, e.g. a re-imported pool volume), else FAILS CLOSED with the base intact (re-provision
+   ## recovers). Never a false-green, never a silent reuse. Err toward over-re-bake: ANY bake-code change
+   ## invalidates (cheap + safe); a MISSED re-bake is the false-green a leak oracle must never emit. The
+   ## whole-script sha needs no function list to maintain (that list is a recall-trap too).
    provenance="$(sha256sum -- "${BASH_SOURCE[0]}" | cut -d' ' -f1)"
    ## Idempotent -- BUT only while the bake code is UNCHANGED (provenance match) AND the domain is still
    ## defined at the prepared base (or a live overlay backing it), the steady state after a prepared run.
    ## A provenance mismatch (corrected tool / new build) OR a domain re-pointed at a DIFFERENT disk (a
    ## freshly placed pool volume) means the prepared base is STALE: reusing it would boot the OLD image and
-   ## silently PASS a leaking new one. Invalidate + re-bake. An unreadable disk also falls through fail-closed.
+   ## silently PASS a leaking new one. Clear ONLY the marker -- NOT the base: the bake below deletes + rebuilds
+   ## the base from a resolvable pristine, and a domain still pinned at the base must keep it (the wedge guard
+   ## fails closed, so re-provision recovers). Deleting it here would brick that pinned steady state. An
+   ## unreadable disk also falls through fail-closed.
    if [ -f "${marker}" ] && [ -f "${clean_live}" ]; then
       if [ "$(< "${marker}")" = "${provenance}" ] \
          && cur="$(kvm_disk_source_path "${dom}")"; then
@@ -743,7 +748,7 @@ kvm_ensure_clean_live() {
             return 0
          fi
       fi
-      safe-rm --force -- "${marker}" "${clean_live}" 2>/dev/null || true
+      safe-rm --force -- "${marker}" 2>/dev/null || true
    fi
    ## The domain is defined at its pristine pool volume (no overlay swapped yet). If it instead points at
    ## a leftover disposable overlay (a prior run SIGKILLed before on_exit cleaned up), seed from the
