@@ -31,7 +31,9 @@
 ## FAILS LOUD and unmounts if nosymfollow is silently dropped (a plain tmpfs never
 ## passes as success); (6) fail-open -- a mount failure leaves the spool as a
 ## usable USER-OWNED plain dir (no nosymfollow, but not locked out); (7) --umount
-## tears the mount and dir down; (8) a non-numeric uid is rejected.
+## tears the mount and dir down; (8) a non-numeric uid is rejected; (9) a
+## symlinked per-uid entry is refused on BOTH mount and --umount (defense-in-depth
+## -- never canonicalize the target), leaving the symlink untouched.
 ## Canaried (verified to flip): dropping 'nosymfollow' flips 1-2; a 0777 parent
 ## flips 3. The ownership half of 5-6 (dir left USER-owned, not root-owned) holds
 ## positively on the real helper but is not canaryable rootless: --map-root-user
@@ -250,6 +252,32 @@ if "${helper}" "not-a-uid" >/dev/null 2>&1; then
   ifail "helper accepted a non-numeric uid"
 else
   ipass "helper rejected a non-numeric uid"
+fi
+
+## -- (9) defense-in-depth: a symlinked per-uid ENTRY is refused on BOTH mount and
+## --umount, so the helper never mounts through / tears down a canonicalized
+## target. Planting it needs root (the parent is root-owned 0711); the helper
+## refuses regardless, and leaves the symlink itself untouched. --
+reset_spool
+mkdir --parents -- "${run_base}"
+decoy="$(mktemp --directory)"
+ln --symbolic -- "${decoy}" "${spool}"
+if "${helper}" "${testuid}" >/dev/null 2>&1; then
+  ifail "helper mounted through a symlinked per-uid entry"
+elif [ -n "$(findmnt --noheadings --output TARGET -- "${decoy}" 2>/dev/null || true)" ]; then
+  ifail "helper mounted onto the symlink target"
+else
+  ipass "helper refused a symlinked per-uid entry on mount"
+fi
+if "${helper}" --umount "${testuid}" >/dev/null 2>&1; then
+  ifail "--umount acted through a symlinked per-uid entry"
+else
+  ipass "--umount refused a symlinked per-uid entry"
+fi
+if [ -L "${spool}" ]; then
+  ipass "the symlinked entry was left untouched"
+else
+  ifail "the helper modified or removed the symlinked entry"
 fi
 
 if [ "${fail_count}" -ne 0 ]; then
