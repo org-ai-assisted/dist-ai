@@ -87,17 +87,20 @@ file_state() {
 }
 
 ## ---- INTEGRATION: dm-packaging-helper-script WIRES the tool ------------------
-## Confirm the helper INVOKES dm-clean-regenerable-caches by its PATH
-## ("${MYDIR}/dm-clean-regenerable-caches") for BOTH the --dry-run and the real
-## path, or check_prerequisites would still FATAL on the caches instead of auto-
-## cleaning them. Match '/dm-clean-regenerable-caches' (path-invoked), NOT the bare
-## basename -- an echo / usage string merely NAMING the tool must not read as wired.
-## Strip comment-only lines FIRST, THEN join shell line-continuations, so a wrapped
-## invocation is seen whole while a comment line ending in a backslash (NOT a shell
-## continuation) cannot fuse onto -- and hide -- the real invocation below it. A
-## line-leading '#' is unambiguously a comment: a simple match, not a shell parser.
-## '|| true' on the strip: grep exits 1 for an all-comment/empty helper, which under
-## errexit would abort the whole runner before any case could fail-report cleanly.
+## STRUCTURAL smoke-test (NOT a proof of invocation): confirm the helper references
+## dm-clean-regenerable-caches by its path-call ("${MYDIR}/...") and that --dry-run
+## reaches it, so the realistic regressions -- tool shipped-but-unwired, or the
+## --dry-run flag dropped -- are caught before check_prerequisites FATALs on caches.
+## Deliberately a DEAD-SIMPLE grep, NOT a shell parser: it CAN be fooled by crafted
+## non-invocations (a string echoing the path form, a trailing '# --dry-run' comment,
+## a one-branch helper, a '/'-split line continuation) and does not prove BOTH code
+## paths invoke the tool. Growing the matcher to chase those just reinvents a shell
+## parser -- each patch surfaces the next edge; full invocation proof is the
+## BEHAVIORAL follow-up (see CLAUDE.md: recorder stub + run check_prerequisites).
+## Match '/dm-clean-regenerable-caches' not the bare basename so a bare-word MENTION
+## is not read as wired; strip comment-only lines before joining continuations so a
+## comment backslash cannot fuse onto the real line; '|| true' so an all-comment /
+## empty helper fails cleanly instead of aborting the runner under errexit.
 helper_code="$( grep -vE '^[[:space:]]*#' -- "${helper}" || true )"
 helper_joined="$( printf '%s\n' "${helper_code}" | sed -e ':a' -e '/\\$/{N;s/\\\n/ /;ba}' )"
 wire_lines="$( printf '%s\n' "${helper_joined}" | grep -E '/dm-clean-regenerable-caches' || true )"
