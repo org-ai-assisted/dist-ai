@@ -27,9 +27,14 @@ SINGLE source dist_ai_seccomp, imported identically by
 privleap-tests/service_hardening_test.py (no hand-synced copy to drift).
 
 Scope (units whose process tree includes a DIRECT memfd-using GUI child):
-  * updatecheck.service -- forks one-time-popup.py (PyQt5) directly.
-  * systemcheck.service -- the --progressbarx path forks yad (GTK3) directly
-                           (msgcollector -> msgprogressbar -> yad).
+  * updatecheck.service -- forks one-time-popup.py (PyQt5) directly; memfd policy
+                           inline in the unit.
+  * systemcheck-autostart.service -- the --progressbarx path forks yad (GTK3)
+                           directly (msgcollector -> msgprogressbar -> yad); memfd
+                           policy comes from the shared single-source drop-in
+                           systemcheck-.service.d/hardening.conf. So the check reads
+                           the EFFECTIVE merged [Service] (unit + its drop-ins), as
+                           systemd does -- the verdict must survive the de-duplication.
 canary.service is intentionally EXCLUDED: it is a bash+curl system daemon with
 no GUI child, where the aggressive SIGSYS kill on an anomalous memfd_create is a
 deliberate, sound choice -- so this lint does not require a soft errno there.
@@ -38,6 +43,7 @@ Resolves units via SYSTEMCHECK_REPO (dist-ai/CLAUDE.md).
 """
 
 import errno
+import glob
 import os
 import sys
 import unittest
@@ -59,7 +65,7 @@ from dist_ai_seccomp import (  # noqa: E402
     errno_is_soft, memfd_denial, service_lines, service_values)
 
 ## user-scope units that spawn a memfd-using GUI helper as a direct child.
-GUI_UNITS = ('updatecheck.service', 'systemcheck.service')
+GUI_UNITS = ('updatecheck.service', 'systemcheck-autostart.service')
 
 
 def _usr_dir() -> str:
@@ -67,18 +73,55 @@ def _usr_dir() -> str:
     return os.path.dirname(os.path.dirname(systemcheck_dir()))
 
 
+def _dropin_paths(usr_dir: str, unit: str) -> list:
+    """Drop-in .conf paths systemd merges into `unit`, in lexical order. Matches
+    the two directory forms systemd uses -- the exact `<unit>.d` and the dash-prefix
+    TEMPLATE `<prefix->.service.d` (applies to every `<prefix->*.service`, how
+    systemcheck's single hardening source reaches both the autostart unit and the
+    transient systemcheck-run-<pid> scope). Filename SELECTION only; the directive
+    grammar stays in dist_ai_seccomp. Drop-ins are optional, so a unit with none
+    yields []."""
+    user_dir = os.path.join(usr_dir, 'lib', 'systemd', 'user')
+    confs: list = []
+    if not os.path.isdir(user_dir):
+        return confs
+    for entry in sorted(os.listdir(user_dir)):
+        full = os.path.join(user_dir, entry)
+        if not entry.endswith('.service.d') or not os.path.isdir(full):
+            continue
+        target = entry[:-len('.d')]  ## '<name>.service' the dir drops into
+        exact = unit == target
+        template = (target.endswith('-.service')
+                    and unit.startswith(target[:-len('.service')])
+                    and unit.endswith('.service'))
+        if exact or template:
+            confs.extend(sorted(glob.glob(os.path.join(full, '*.conf'))))
+    return confs
+
+
 class WxSeccompErrnoTest(unittest.TestCase):
-    def _unit_text(self, unit: str) -> str:
-        ## systemcheck_dir() is FATAL without SYSTEMCHECK_REPO, so this always runs
-        ## against the checkout, which ships these units. A missing REQUIRED unit is
-        ## a broken subject -> read() raises (FAIL), never a vacuous skip.
-        path = os.path.join(_usr_dir(), 'lib', 'systemd', 'user', unit)
-        return read(path)
+    def _effective_text(self, unit: str) -> str:
+        ## systemd's MERGED [Service] for `unit`: the unit file first, then its
+        ## drop-ins in lexical order. systemcheck_dir() is FATAL without
+        ## SYSTEMCHECK_REPO, so this always runs against the checkout, which ships
+        ## these units. The unit file is REQUIRED -- read() raises (FAIL) if absent,
+        ## never a vacuous skip; drop-ins are optional. Each file's logical lines are
+        ## resolved INDEPENDENTLY (service_lines: a continuation / comment does NOT
+        ## cross a file boundary, matching systemd), then re-wrapped under one
+        ## [Service] header so memfd_denial sees the merged effective policy -- the
+        ## memfd filter now lives in systemcheck's drop-in, not the unit body.
+        usr_dir = _usr_dir()
+        paths = [os.path.join(usr_dir, 'lib', 'systemd', 'user', unit)]
+        paths.extend(_dropin_paths(usr_dir, unit))
+        merged: list = []
+        for path in paths:
+            merged.extend(service_lines(read(path)))
+        return '[Service]\n' + '\n'.join(merged)
 
     def test_gui_units_deny_memfd_soft_not_sigsys(self) -> None:
         for unit in GUI_UNITS:
             with self.subTest(unit=unit):
-                text = self._unit_text(unit)
+                text = self._effective_text(unit)
                 self.assertEqual(
                     memfd_denial(text), 'soft',
                     f"{unit}: memfd_create must be denied via a soft errno "
@@ -226,7 +269,7 @@ class WxParserFidelityTest(unittest.TestCase):
         ## A missing REQUIRED unit must be an error, never a vacuous skip.
         probe = WxSeccompErrnoTest('test_gui_units_deny_memfd_soft_not_sigsys')
         try:
-            probe._unit_text('definitely-not-a-real-unit.service')  # pylint: disable=protected-access
+            probe._effective_text('definitely-not-a-real-unit.service')  # pylint: disable=protected-access
         except unittest.SkipTest:
             self.fail('a missing REQUIRED unit raised SkipTest (vacuous skip)')
         except FileNotFoundError:

@@ -7,13 +7,16 @@
 
 """
 Regression: systemcheck's W^X self-confinement -- the hardening self-check, the
-launcher's transient-scope drift guard, and the re-exec skip logic.
+single-source hardening drop-in, and the re-exec skip logic.
 
 The interactive 'systemcheck' launcher re-execs into a transient hardened
-'systemd --user' scope (same seccomp W^X policy as systemcheck.service), so a
-manually started run is sandboxed like the autostart one. It is best-effort: a
-run that could not be confined (no reachable user manager) continues UNCONFINED,
-and check_systemcheck_hardening reports that honestly instead of passing silently.
+'systemd --user' scope named systemcheck-run-<pid>; both it and the autostart unit
+systemcheck-autostart.service inherit ONE hardening source -- the dash-prefix
+drop-in systemcheck-.service.d/hardening.conf, which systemd merges into every
+systemcheck-*.service. So a manually started run is sandboxed like the autostart
+one from the same policy, with no second copy to drift. It is best-effort: a run
+that could not be confined (no reachable user manager) continues UNCONFINED, and
+check_systemcheck_hardening reports that honestly instead of passing silently.
 
 NoNewPrivileges is deliberately NOT part of the policy: it makes the kernel deny
 the AppArmor profile's helper transitions (man Px, pw-play Ux). W^X comes from
@@ -24,16 +27,17 @@ Locked here:
   * check_systemcheck_hardening: OK (no warning) when a seccomp filter is active
     (Seccomp: 2); a WARNING when not (Seccomp: 0) -- via the SYSTEMCHECK_PROC_STATUS
     test seam.
-  * DRIFT GUARD: the launcher's transient --property hardening set
-    (usr/bin/systemcheck) stays identical to systemcheck.service's hardening
-    directives -- two copies of one W^X policy that must not diverge.
+  * SINGLE SOURCE: the hardening lives ONLY in the drop-in; the launcher carries
+    NO --property hardening and names its transient unit with the systemcheck-run-
+    prefix so the drop-in merges in. One policy, inherited by both entries, so
+    there is nothing to keep in sync.
   * the re-exec SKIP guards: the launcher does NOT re-confine (no exec loop)
     when already confined / the autostart service (SYSTEMCHECK_HARDENED=1), or
     opted out (SYSTEMCHECK_CONFINE=0).
   * FS-view confinement: ProtectSystem=full with NO ReadWritePaths / BindPaths
-    carve-out and NO unmerged drop-in. The unit is read as flat KEY=value lines;
-    a line continuation (which could hide the [Service] header) is REFUSED rather
-    than emulated, and the merged-config ground truth is `systemctl --user show`.
+    carve-out. The drop-in is read as flat KEY=value lines; a line continuation
+    (which could hide the [Service] header) is REFUSED rather than emulated, and
+    the merged-config ground truth is `systemctl --user show`.
 """
 
 import glob
@@ -59,9 +63,17 @@ def _launcher_path() -> str:
     return os.path.join(_repo_root(), 'usr', 'bin', 'systemcheck')
 
 
-def _service_path() -> str:
+def _autostart_unit_path() -> str:
+    ## Renamed WITH a dash so the dash-prefix drop-in systemcheck-.service.d/ matches it.
     return os.path.join(_repo_root(), 'usr', 'lib', 'systemd', 'user',
-                        'systemcheck.service')
+                        'systemcheck-autostart.service')
+
+
+def _dropin_path() -> str:
+    ## The SINGLE hardening source: systemd merges this dash-prefix drop-in into every
+    ## systemcheck-*.service (the autostart unit AND the transient systemcheck-run-<pid>).
+    return os.path.join(_repo_root(), 'usr', 'lib', 'systemd', 'user',
+                        'systemcheck-.service.d', 'hardening.conf')
 
 
 def _apparmor_path() -> str:
@@ -79,15 +91,16 @@ def _apparmor_rule_lines() -> list:
         return out
 
 
-## systemd unit keys that are NOT hardening (lifecycle/metadata); every other
-## [Service] directive is a hardening property the launcher must mirror.
+## systemd [Service] keys that are NOT hardening (lifecycle/metadata). The drop-in
+## holds only hardening, but keeping this set makes the reader robust if a lifecycle
+## key ever shares the file; every other [Service] directive is a hardening property.
 _NON_HARDENING_KEYS = {'Type', 'ExecStart', 'RemainAfterExit', 'Description',
                        'Environment'}
 
 
-def _service_lines() -> list:
-    """Physical lines of the shipped unit, newline-stripped."""
-    with open(_service_path(), encoding='utf-8') as fh:
+def _dropin_lines() -> list:
+    """Physical lines of the shipped hardening drop-in, newline-stripped."""
+    with open(_dropin_path(), encoding='utf-8') as fh:
         return [raw.rstrip('\n') for raw in fh]
 
 
@@ -97,12 +110,12 @@ def _line_continuations(lines: list) -> list:
     grammar (comment-line skipping across a join, backslash->space, leading-
     whitespace trimming): reproducing it faithfully is the reinvent-a-parser trap,
     and getting it wrong is itself a false-green (a '\\' on a [Unit] value can hide
-    the [Service] header, making an UNCONFINED unit look confined). So the guard
-    REFUSES a unit that uses continuation (FsViewConfinement.test_service_unit_is_flat
+    the [Service] header, making an UNCONFINED drop-in look confined). So the guard
+    REFUSES a drop-in that uses continuation (FsViewConfinement.test_dropin_is_flat
     fails loud) and points at the effective-config ground truth,
-    `systemctl --user show systemcheck.service -p ...` (it needs a live --user
-    manager this strict no-skip CI suite cannot assume, hence the file check). The
-    shipped unit is flat KEY=value lines, so this never fires in practice."""
+    `systemctl --user show systemcheck-autostart.service -p ...` (it needs a live
+    --user manager this strict no-skip CI suite cannot assume, hence the file check).
+    The shipped drop-in is flat KEY=value lines, so this never fires in practice."""
     return [ln for ln in lines if (len(ln) - len(ln.rstrip('\\'))) % 2 == 1]
 
 
@@ -113,7 +126,7 @@ def _hardening_directives(lines: list) -> dict:
     divergence in an earlier occurrence. Flat-line reading matching systemd: skip
     a line whose first non-whitespace char is '#' or ';', and strip whitespace
     around the KEY=VALUE '=' (the continuation case this does not join is refused
-    by test_service_unit_is_flat)."""
+    by test_dropin_is_flat)."""
     out: dict = {}
     in_service = False
     for raw in lines:
@@ -167,37 +180,36 @@ class SystemcheckHardeningSelfCheck(ScenarioTestBase):
         self.assertIn('WITHOUT', r.joined())
 
 
-class LauncherHardeningDriftGuard(unittest.TestCase):
-    """The launcher's transient --property hardening set must match
-    systemcheck.service's hardening directives exactly."""
+class LauncherSingleSource(unittest.TestCase):
+    """The hardening is expressed ONCE (the drop-in), so this replaces the old
+    drift guard: there is nothing to keep in sync. Instead, pin that the launcher
+    RELIES on the drop-in rather than re-specifying -- it must carry NO --property
+    hardening of its own and must name its transient unit with the systemcheck-run-
+    prefix, which is what makes systemd merge the shared drop-in into it."""
 
-    @staticmethod
-    def _service_hardening() -> dict:
-        ## Flat-line read (the shipped unit uses no continuation -- asserted by
-        ## FsViewConfinement.test_service_unit_is_flat), then the [Service] keys.
-        return _hardening_directives(_service_lines())
-
-    @staticmethod
-    def _launcher_hardening() -> dict:
-        out: dict = {}
+    def _launcher_text(self) -> str:
         with open(_launcher_path(), encoding='utf-8') as fh:
-            for line in fh:
-                ## '*' (not '+') so an empty-valued directive (CapabilityBoundingSet=,
-                ## RestrictAddressFamilies=) matches, like the service parser's split.
-                m = re.search(r'--property="?([A-Za-z]+)=([^"\\]*)"?', line)
-                if m:
-                    out.setdefault(m.group(1), []).append(m.group(2).strip())
-        return out
+            return fh.read()
 
-    def test_launcher_matches_service_hardening(self) -> None:
-        service = self._service_hardening()
-        launcher = self._launcher_hardening()
-        self.assertTrue(service, 'no hardening directives found in the service')
+    def test_launcher_carries_no_property_hardening(self) -> None:
+        ## A --property=<Key>=... line would be a SECOND copy of the policy -- the
+        ## exact drift the single-source drop-in removes. None may exist.
+        props = re.findall(r'--property=?"?([A-Za-z]+)=', self._launcher_text())
         self.assertEqual(
-            service, launcher,
-            'the launcher transient --property hardening has drifted from '
-            'systemcheck.service; keep them identical:\n'
-            'service=%r\nlauncher=%r' % (service, launcher))
+            props, [],
+            'launcher re-specifies hardening via --property (%r); the drop-in is the '
+            'single source -- drop these and rely on the systemcheck-run- unit name'
+            % props)
+
+    def test_launcher_names_prefixed_transient_unit(self) -> None:
+        ## The transient unit must be named systemcheck-run-<...> so the dash-prefix
+        ## drop-in systemcheck-.service.d/ merges into it -- that IS how it gets
+        ## hardened now (no --property). An unprefixed name would run UNCONFINED.
+        self.assertRegex(
+            self._launcher_text(),
+            r'--unit=["\']?systemcheck-run-',
+            'launcher does not name its transient unit systemcheck-run-<pid>; the '
+            'shared hardening drop-in would NOT merge into an unprefixed unit')
 
 
 class AppArmorSpoolPath(unittest.TestCase):
@@ -237,19 +249,19 @@ class AppArmorSpoolPath(unittest.TestCase):
 
 
 class FsViewConfinement(unittest.TestCase):
-    """systemcheck.service must confine the FS view: /usr /boot /etc read-only
-    (ProtectSystem=full) and /home + /run/user read-only (ProtectHome=read-only),
-    with the flock self-lock dir carved back writable via
+    """The single-source hardening drop-in must confine the FS view: /usr /boot /etc
+    read-only (ProtectSystem=full) and /home + /run/user read-only
+    (ProtectHome=read-only), with the flock self-lock dir carved back writable via
     RuntimeDirectory=flocker-temp-folder (+ Preserve for cross-run lock stability).
-    The launcher parity is LauncherHardeningDriftGuard's job; this pins the VALUES
-    so a future edit cannot drop a protection in BOTH places at once and still
-    pass. (ProtectHome is safe only because the msgcollector spool moved OFF
-    /run/user to /run/msgcollector -- see the rationale in systemcheck.service.)"""
+    This pins the VALUES in the one source, so a future edit cannot silently drop a
+    protection. (ProtectHome is safe only because the msgcollector spool moved OFF
+    /run/user to /run/msgcollector -- see the rationale in the drop-in.)"""
 
     @staticmethod
     def _directives() -> dict:
-        # pylint: disable=protected-access
-        return LauncherHardeningDriftGuard._service_hardening()
+        ## Flat-line read of the single-source drop-in (no continuation -- asserted
+        ## by test_dropin_is_flat), then its [Service] hardening keys.
+        return _hardening_directives(_dropin_lines())
 
     def test_system_tree_read_only(self) -> None:
         ## full: /usr /boot /etc read-only (integrity); /run + /tmp + /var writable,
@@ -273,16 +285,16 @@ class FsViewConfinement(unittest.TestCase):
         self.assertEqual(
             self._directives().get('RuntimeDirectoryPreserve'), ['yes'])
 
-    def test_service_unit_is_flat(self) -> None:
+    def test_dropin_is_flat(self) -> None:
         ## The file-based guard reads flat KEY=value lines; it does NOT emulate
         ## systemd's line-continuation grammar (a '\' hiding [Service] is a
         ## false-green vector, and a wrong emulation is one too). Refuse a
-        ## continued unit here -- fail loud -- rather than mis-read it; validate
-        ## such a unit via `systemctl --user show`.
-        cont = _line_continuations(_service_lines())
+        ## continued drop-in here -- fail loud -- rather than mis-read it; validate
+        ## such a file via `systemctl --user show`.
+        cont = _line_continuations(_dropin_lines())
         self.assertEqual(
             cont, [],
-            'systemcheck.service uses line continuation this guard does not '
+            'the hardening drop-in uses line continuation this guard does not '
             'emulate (%r); un-wrap it or validate via `systemctl --user show`'
             % cont)
 
@@ -291,9 +303,9 @@ class FsViewConfinement(unittest.TestCase):
         ## read-only-mounts /usr /boot /etc, but a ReadWritePaths= (systemd
         ## applies the longer path LAST, so it wins) or a writable BindPaths=
         ## binds the integrity tree back read-write and silently defeats the
-        ## protection. The design needs NONE, so assert both absent at this site
-        ## (the drift guard keeps the launcher in step, so a mirrored carve-out
-        ## cannot slip through as "matching").
+        ## protection. The design needs NONE -- the single drop-in is the only
+        ## source, so assert both absent here and nothing can reintroduce them
+        ## elsewhere.
         h = self._directives()
         for key in ('ReadWritePaths', 'BindPaths'):
             carve = [v for v in h.get(key, []) if v.strip()]
@@ -302,19 +314,37 @@ class FsViewConfinement(unittest.TestCase):
                 '%s carves the ProtectSystem=full tree back writable: %r'
                 % (key, carve))
 
-    def test_no_unmerged_dropins(self) -> None:
-        ## This guard and the drift guard read ONLY the main unit file. A
-        ## systemcheck.service.d/*.conf drop-in would REPLACE scalar keys in the
-        ## merged unit (ProtectSystem=false, ...) -- the service runs unconfined
-        ## while the main file still carries the pinned lines. systemcheck ships
-        ## none; assert that, so a future drop-in fails HERE and forces folding it
-        ## in (merged ground truth: `systemctl --user show systemcheck.service`).
-        drops = sorted(glob.glob(_service_path() + '.d/*.conf'))
+    def test_dropin_is_the_only_hardening_source(self) -> None:
+        ## Single-source invariant -- hardening lives ONLY in the one drop-in:
+        ##  (a) the drop-in exists and is the ONLY *.conf in systemcheck-.service.d/
+        ##      (a second .conf scalar-overrides it and this guard reads only the
+        ##      first);
+        ##  (b) no separate systemcheck-autostart.service.d/ override dir (this guard
+        ##      does not merge a unit-specific drop-in);
+        ##  (c) the autostart UNIT file carries NO inline [Service] hardening -- that
+        ##      would be a second copy, the exact drift the drop-in removes.
+        ## Merged ground truth stays `systemctl --user show systemcheck-autostart.service`.
+        unit_dir = os.path.dirname(_autostart_unit_path())
+        confs = sorted(glob.glob(os.path.join(
+            unit_dir, 'systemcheck-.service.d', '*.conf')))
         self.assertEqual(
-            drops, [],
-            'systemcheck.service.d drop-in(s) present (%r); this file-based guard '
-            'does not merge them -- validate the merged config via '
-            '`systemctl --user show` and fold the check in' % drops)
+            confs, [_dropin_path()],
+            'expected exactly one hardening drop-in (%r); found %r -- a second .conf '
+            'scalar-overrides and this guard reads only the first'
+            % (_dropin_path(), confs))
+        extra = sorted(glob.glob(os.path.join(
+            unit_dir, 'systemcheck-autostart.service.d', '*.conf')))
+        self.assertEqual(
+            extra, [],
+            'a systemcheck-autostart.service.d override dir is present (%r); fold it '
+            'into the shared drop-in -- this guard does not merge it' % extra)
+        with open(_autostart_unit_path(), encoding='utf-8') as fh:
+            unit_lines = [raw.rstrip('\n') for raw in fh]
+        inline = _hardening_directives(unit_lines)
+        self.assertEqual(
+            inline, {},
+            'the autostart unit carries inline [Service] hardening (%r); it must live '
+            'ONLY in the drop-in (single source), not be duplicated here' % inline)
 
 
 class ServiceUnitParseRobustness(unittest.TestCase):
@@ -325,7 +355,7 @@ class ServiceUnitParseRobustness(unittest.TestCase):
 
     def test_line_continuation_is_detected(self) -> None:
         ## A '\'-continued line (here a [Unit] value that would swallow the
-        ## [Service] header) is FLAGGED so test_service_unit_is_flat fails loud --
+        ## [Service] header) is FLAGGED so test_dropin_is_flat fails loud --
         ## the guard refuses it rather than mis-emulate systemd's join.
         cont = _line_continuations(
             '[Unit]\nDescription=p \\\n[Service]\nProtectSystem=full'.split('\n'))
