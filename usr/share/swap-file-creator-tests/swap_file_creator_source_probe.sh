@@ -48,15 +48,20 @@ fi
 
 ## main() must NOT have auto-run on source. There is no main-only state sentinel:
 ## the subject sources live-mode.sh (sets live_status_detected), check_runtime,
-## strings and has at TOP LEVEL, so those are set by a plain source too. Instead
-## auto-run is caught by the checks that follow plus the caller's marker gate,
-## which together cover every path main() can take with the args cleared (set --):
+## strings and has at TOP LEVEL, so those are set by a plain source too. The checks
+## that follow catch an auto-run that LEAVES OBSERVABLE STATE in this shell, with
+## the args cleared (set --):
 ##  - main()'s first lines set errexit/nounset/pipefail/errtrace -> the option-leak
 ##    loop below flags them if main ran and did not exit;
 ##  - main() installs ERR + EXIT traps -> the pre/post trap-compare below flags them;
-##  - with no args main() always exits non-zero (root check, else "No arguments
-##    provided") BEFORE any real swap I/O -> the source returns non-zero and the
-##    SOURCE_COMPLETE_MARKER is never written, which the caller asserts on.
+##  - with no args main() exits non-zero (root check, else "No arguments provided")
+##    BEFORE any real swap I/O -> it 'exit's mid-source, so SOURCE_COMPLETE_MARKER is
+##    never written, which the caller asserts on.
+## LIMIT (honest scope): a main() that merely RETURNs rather than exits -- with
+## side effects outside this shell's options/traps/stdout -- is NOT distinguishable
+## here (source rc is ignored and the marker is still written). That regression is
+## caught structurally by the caller, which greps the subject for its `was_executed`
+## main-guard before trusting any source at all.
 
 ## No strict-mode option may have leaked from the subject into this shell
 ## (errexit is covered by the false/true oracle below too; pipefail/nounset/

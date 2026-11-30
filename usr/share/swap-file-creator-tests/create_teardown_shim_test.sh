@@ -415,6 +415,10 @@ TRACE="${trace}" FAKE_FSTYPE=ext4 FAKE_SWAPON_LIST="" FAKE_SWAPON_SHOW="${SWAPFI
    DRIVE_SWAPFILE="${SWAPFILE}" DRIVE_SIZE_MB=5120 DRIVE_DO_PRE_CHECK=false PATH="${bindir}:${PATH}" \
    bash "${drive}" start >/dev/null 2>&1 || rc=$?
 check "(J) do_start FAILS (size self-check mismatch)"       "${rc}" "1"
+## Guard against a vacuous pass: rc=1 alone is also produced by any EARLIER exit
+## (free-space gate, UUID, do_stop). Require that swapon was actually reached, so
+## the failure is the POST-ENABLE size self-check and not an upstream bail.
+check "(J) swapon reached (size-mismatch path, not an earlier exit)" "$(traced '^swapon ' && printf '%s' y || printf '%s' n)" "y"
 check "(J) NO rollback swapoff (too little swap beats none)" "$(traced '^swapoff ' && printf '%s' y || printf '%s' n)" "n"
 
 ## --- (K) #7: do_start must ABORT before overwriting a swap it could not
@@ -625,11 +629,21 @@ check "(V) safe-rm NOT reached (old swap not destroyed)"         "$(traced '^saf
 check "(V) fallocate NOT reached"                                "$(traced '^fallocate ' && printf '%s' y || printf '%s' n)" "n"
 
 ## --- (W) existing-file reclaim credits the file's LOGICAL size (stat %s), by
-## design: "we want the logical size of the swapfile, not the physical size". A
-## managed swap file is never sparse, so logical == allocated in practice. Here a
-## 7 GiB (apparent) file is credited: 5 GiB free + 7 GiB reclaim = 12 GiB
-## effective, so a 5 GiB target (+2 GiB headroom = 7 GiB required) fits and
-## do_start proceeds -- do_stop removes the old file, then fallocate allocates. ---
+## Pins the subject's reclaim credit: it adds the EXISTING swapfile's LOGICAL size
+## (stat %s, subject ~line 309) to free space. A managed swapfile is never sparse,
+## so logical == allocated and the credit is correct for every file this tool
+## creates. This case uses a SPARSE 7 GiB proxy (truncate, cheap) only to obtain a
+## large logical size without consuming disk: 5 GiB free + 7 GiB logical = 12 GiB
+## effective, so a 5 GiB target (+2 GiB headroom = 7 GiB required) fits, do_stop
+## removes the old file and fallocate proceeds.
+## KNOWN LATENT EDGE (flagged to the maintainer, NOT fixed here -- subject behavior
+## change is a product decision): for a genuinely SPARSE existing file, removal
+## reclaims only the ALLOCATED blocks (0 here), so crediting the logical size
+## over-counts -- the gate passes, then the real allocation consumes all free space
+## and violates the tool's own 2 GiB headroom. The safe credit is allocated blocks
+## (st_blocks*512), not logical. The tool never creates sparse swapfiles so it does
+## not bite in practice; when the subject is hardened, update this case to assert the
+## space-insufficient rejection instead. ---
 trace="${work}/trace-w"
 true > "${trace}"
 safe-rm --force -- "${SWAPFILE}"

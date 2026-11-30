@@ -73,8 +73,13 @@ fi
 ## runs its top-level body on source (live-mode exit, root check, even do_start/
 ## do_stop with real I/O), which would false-pass or delete/allocate swap. Static
 ## check first -- fail loud instead of sourcing the wrong script. (R-220.)
-if ! grep --quiet -e 'should_make_swapfile' -- "${subject}"; then
-   printf '%s\n' "FATAL: subject at '${subject}' is not the source-able version (no should_make_swapfile)" >&2
+## Require BOTH the renamed predicate AND the `was_executed` main-guard: the probe's
+## behavioral checks catch an auto-run that EXITS or leaks strict-mode/traps, but a
+## `main` that merely RETURNs (unguarded `main "$@"` at top level) writes no marker-
+## suppressing exit and would slip past them -- so assert the guard directly here.
+if ! grep --quiet -e 'should_make_swapfile' -- "${subject}" \
+   || ! grep --quiet -e 'was_executed' -- "${subject}"; then
+   printf '%s\n' "FATAL: subject at '${subject}' is not the source-able version (needs should_make_swapfile + a was_executed main-guard)" >&2
    printf '%s\n' "needs swap-file-creator with the source-able refactor; a pre-refactor script must not be sourced" >&2
    exit 1
 fi
