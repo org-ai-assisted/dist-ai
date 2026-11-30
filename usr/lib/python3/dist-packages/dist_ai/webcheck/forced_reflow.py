@@ -326,6 +326,16 @@ async def _launch(p):
     return await p.chromium.launch(chromium_sandbox=True, args=chromium_launch_args())
 
 
+def _playwright_cm():
+    """The async_playwright() context manager, behind a module seam so check()'s launch/relaunch
+    INFRA policy (a failed initial launch or a failed wedge-recovery relaunch is exit 2, never a
+    forced-reflow finding) is unit-testable with a FAKE playwright + patched _launch/_probe -- the
+    gate's exit-code contract verified with NO real chromium, matching the module's
+    browser-free-logic-is-unit-tested rule."""
+    from playwright.async_api import async_playwright
+    return async_playwright()
+
+
 def _classify_verdict(n_paths, forced_pages, wedged_pages, n_external):
     """Pure verdict: map the per-page tallies to (exit_code, kind). A browser WEDGE/crash (also an
     HTTP-error page or a lossy trace) is an INFRA failure the gate could not audit -> exit 2, the same
@@ -353,19 +363,26 @@ async def check(base, paths, settle_ms=3000, budget=0, hard_timeout=70):
         print("check-forced-reflow: FAIL -- no pages to check (empty page list); nothing was gated",
               flush=True)
         return 1
-    from playwright.async_api import async_playwright
     forced_pages = 0
     wedged_pages = 0
     external: list = []
-    async with async_playwright() as p:
+    async with _playwright_cm() as p:
         try:
             browser = await _launch(p)
         except Exception as exc:          # noqa: BLE001
             if _is_engine_absent(exc):
                 _skip('chromium engine unavailable: %s' % exc)
-            # A launch failure with the engine PRESENT (timeout, sandbox/namespace error) is a real
-            # error, not an absent-engine skip: fail loud rather than exit 77 and read as "no browser".
-            raise RuntimeError("chromium launch failed (engine present): %s" % exc) from exc
+            # A launch failure with the engine PRESENT (timeout, sandbox/namespace error, a
+            # RAM-starved renderer that cannot start) is an INFRA failure the gate could not audit
+            # -> exit 2, the same 'cannot audit' code _classify_verdict gives a wedge/crash. NEVER
+            # exit 1 (the 'force synchronous layout' FINDING) and never an uncaught crash: an
+            # unaudited gate must masquerade as neither a clean run nor a page defect.
+            print("check-forced-reflow: ERROR -- chromium launch failed (engine present): %s; this "
+                  "is an INFRA failure, not a forced-reflow finding (e.g. the renderer cannot start "
+                  "in a RAM-capped sandbox -- re-run on a host with more memory)."
+                  % safe_terminal(exc), flush=True)
+            return 2
+        relaunch_failed = False
         try:
             for path in paths:
                 url = page_url(base, path)
@@ -387,7 +404,23 @@ async def check(base, paths, settle_ms=3000, budget=0, hard_timeout=70):
                             # Best-effort close of the wedged browser before relaunching; a failure
                             # here is immaterial -- the fresh _launch below is what must succeed.
                             pass
-                        browser = await _launch(p)
+                        try:
+                            browser = await _launch(p)
+                        except Exception as relaunch_exc:  # noqa: BLE001
+                            # The wedge-recovery RELAUNCH itself failed: no browser remains to audit
+                            # the rest of the run. The engine was present at the initial launch, so
+                            # this is an INFRA failure (a RAM-starved second renderer, a crashed
+                            # engine), NEVER an absent-engine skip and NEVER a forced-reflow finding.
+                            # Abort and surface exit 2 via the wedged tally -- an uncaught relaunch
+                            # exception would otherwise propagate out of check() and exit 1, the exact
+                            # 'force synchronous layout' FINDING code, misreading infra as a page defect.
+                            print("WEDGE     %s [%s]: wedge-recovery relaunch failed: %s: %s -- "
+                                  "aborting run (infra)"
+                                  % (safe_terminal(path), label, type(relaunch_exc).__name__,
+                                     safe_terminal(relaunch_exc)), flush=True)
+                            browser = None
+                            relaunch_failed = True
+                            break
                         continue
                     if "external" in res:
                         ext = True
@@ -408,6 +441,12 @@ async def check(base, paths, settle_ms=3000, budget=0, hard_timeout=70):
                         wedge = True
                         continue
                     results.append((label, res["forced"], res["ms"]))
+                if relaunch_failed:
+                    # No live browser left: count this page as an unauditable infra wedge and stop.
+                    # The verdict maps to exit 2 (wedged) unless a real forced-layout finding was
+                    # already seen on an earlier page, which still dominates (exit 1, never masked).
+                    wedged_pages += 1
+                    break
                 # A PURE external redirect (no wedge, no first-party forced layout recorded) is not
                 # gated -- its reflow is not ours. A wedge on either viewport still fails, so a real
                 # error is never masked by an external redirect on the sibling viewport.
@@ -438,10 +477,12 @@ async def check(base, paths, settle_ms=3000, budget=0, hard_timeout=70):
                     wedged_pages += 1
         finally:
             try:
-                await asyncio.wait_for(browser.close(), timeout=5)
+                if browser is not None:
+                    await asyncio.wait_for(browser.close(), timeout=5)
             except Exception:
                 # Best-effort teardown of the shared browser at the end of the run; a close failure
-                # does not change the already-computed verdict.
+                # does not change the already-computed verdict. (browser is None after a failed
+                # wedge-recovery relaunch -- nothing to close.)
                 pass
 
     print("\n%d page(s) checked; %d forced-reflow, %d unauditable (wedge/crash), %d external-redirect."

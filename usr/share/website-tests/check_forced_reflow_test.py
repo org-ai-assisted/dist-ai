@@ -13,7 +13,10 @@ enumeration (filesystem names percent-encoded into URL paths), the post-settle v
 (classify_probe: same-host error validation, off-host redirect still gating pre-redirect forced
 layouts, fail-closed on a lossy/incomplete trace), the crash/wedge-vs-finding exit-code verdict (an
 unauditable wedge/crash is infra exit 2, a real forced layout is finding exit 1, a finding is never
-masked by a sibling wedge), the engine-absent-vs-launch-failure classifier, the empty-page-list
+masked by a sibling wedge), the double-launch policy driven through check() with a fake playwright (a
+failed wedge-recovery relaunch OR a present-engine initial-launch failure is infra exit 2, never a
+finding or crash; an absent engine still skips 77), the engine-absent-vs-launch-failure classifier,
+the empty-page-list
 rejection, and the two required mutually-exclusive argparse groups. Run by the website-tests launcher
 (a required unit) or directly: ./check_forced_reflow_test.py"""
 import asyncio
@@ -212,6 +215,83 @@ def run() -> int:
        "_classify_verdict: every page off-origin -> nothing gated (exit 1, check the base)")
     ck(fr._classify_verdict(2, 0, 0, 1) == (0, "pass"),
        "_classify_verdict: one off-origin page alongside a clean page still PASSES (exit 0)")
+
+    # --- double-launch failure is INFRA (exit 2), not a forced-reflow finding or a crash ---
+    # When a probe wedges, check() closes the browser and RELAUNCHES chromium to keep going. If that
+    # SECOND launch ALSO fails (a RAM-starved sandbox that cannot start a second renderer, a crashed
+    # engine), no browser remains to audit the run. Pre-fix the relaunch was un-try/except'd, so the
+    # exception propagated out of check() and the gate exited 1 (the exact 'force synchronous layout'
+    # FINDING code) or crashed -- infra misread as a page defect. It must surface exit 2 (the 'cannot
+    # audit' infra code _classify_verdict already gives a wedge). Driven through the _playwright_cm
+    # seam with a FAKE playwright + patched _launch/_probe, so NO real chromium is needed.
+    class _FakeBrowser:
+        def __init__(self, closed):
+            self._closed = closed
+
+        async def close(self):
+            self._closed.append(True)
+
+    class _FakePWCtx:
+        async def __aenter__(self):
+            return object()  # the 'p' handed to _launch, which we patch (p is never touched)
+
+        async def __aexit__(self, *exc):
+            return False
+
+    def _drive_check(launch_effects):
+        """Run check() over one page with _launch's per-call results scripted (a value -> a fake
+        browser, an Exception -> raised) and _probe forced to wedge. Returns check()'s exit code, or
+        the string 'crashed' if it raised -- the pre-fix behaviour on a relaunch/initial failure."""
+        closed: list = []
+        calls = {"n": 0}
+
+        async def _fake_launch(_p):
+            i = calls["n"]
+            calls["n"] += 1
+            eff = launch_effects[i] if i < len(launch_effects) else launch_effects[-1]
+            if isinstance(eff, BaseException):
+                raise eff
+            return _FakeBrowser(closed)
+
+        async def _fake_probe(_browser, _url, _settle_ms, _base, _viewport):
+            raise RuntimeError("probe wedged")
+
+        saved = (fr._playwright_cm, fr._launch, fr._probe)
+        fr._playwright_cm = lambda: _FakePWCtx()
+        fr._launch = _fake_launch
+        fr._probe = _fake_probe
+        try:
+            return asyncio.run(fr.check(BASE, ["/"], settle_ms=0, hard_timeout=5))
+        except BaseException:  # noqa: BLE001 -- the pre-fix uncaught relaunch/launch crash lands here
+            return "crashed"
+        finally:
+            fr._playwright_cm, fr._launch, fr._probe = saved
+
+    # First launch OK -> probe wedges -> recovery relaunch RAISES (engine present): INFRA exit 2.
+    ck(_drive_check([None, RuntimeError("Target crashed: cannot start a second renderer")]) == 2,
+       "check(): a wedge-recovery RELAUNCH failure is INFRA (exit 2), never a finding (exit 1) or a crash")
+    # Same class on the INITIAL launch: a present-engine failure is infra exit 2, not exit 1 / a crash.
+    ck(_drive_check([RuntimeError("Failed to launch: Timeout 30000ms exceeded")]) == 2,
+       "check(): an INITIAL launch failure with the engine PRESENT is INFRA (exit 2), not a finding or crash")
+    # Guard the one legitimate SKIP: an ABSENT engine on the initial launch still exits 77 (not infra-2,
+    # not a pass) -- the infra-2 change must not swallow the engine-absent skip.
+    _saved = (fr._playwright_cm, fr._launch)
+    fr._playwright_cm = lambda: _FakePWCtx()
+
+    async def _launch_absent(_p):
+        raise RuntimeError("Executable doesn't exist at /ms-playwright/chromium/chrome")
+    fr._launch = _launch_absent
+    try:
+        asyncio.run(fr.check(BASE, ["/"], settle_ms=0, hard_timeout=5))
+        _code = None
+    except SystemExit as e:
+        _code = e.code
+    except BaseException:  # noqa: BLE001
+        _code = "crashed"
+    finally:
+        fr._playwright_cm, fr._launch = _saved
+    ck(_code == 77,
+       "check(): an ABSENT engine on the initial launch still SKIPs (77), not an infra-2 or a pass")
 
     # --- _serve_tree readiness: bounded wait + announced-port verification (no browser) ---
     def _serve_raises(body, label):
