@@ -60,5 +60,12 @@ Runners: `usr/bin/<component>-tests*`. Orchestrator: `usr/bin/dist-ai-tests-all`
 - `dist-ai-registry-tests/wire_absent_auxiliary_checkout_test.sh` awk-extracts `pkg_dir()`/`wire()`
   from `dist-ai-tests-all` because the orchestrator runs top-level (no `main()` guard, not
   source-able). Wanted: a `main` guard so the test can source the real file and drop `extract_fn`.
+- `test_clean_regenerable_caches.sh` asserts the helper WIRES dm-clean-regenerable-caches via a
+  static path-invocation grep (`/dm-clean-regenerable-caches`) -- a static match approximates a
+  parser (2 edge rounds already: comment-line fusion, basename-mention false-green). Wanted once
+  `dm-packaging-helper-script` is source-able (the `main` guard above): BEHAVIORAL -- a recorder
+  stub for the tool on `${MYDIR}` + run `check_prerequisites`, assert it was invoked (dry-run vs
+  real). No parse, no false-green class. Until then keep the static match DEAD SIMPLE; NOTIFY on a
+  shape too complex to match simply rather than growing the matcher.
 - Reimplemented `has` remains in `anon-gw-anonymizer-config-tests`, `setup-dist-tests`;
   a stub-mode `validate_safe_filename` in `onion_grater_profile_test.sh` -- require + skip 77 instead.
