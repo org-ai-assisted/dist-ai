@@ -62,11 +62,28 @@ fi
 if [ "${mode}" = full ]; then
    for a in "$@"; do case "$a" in *"host "*) mode=tor; printf '%s' "$a" > "${STUB_DIR}/last_filter_tor"; break ;; esac; done
 fi
-if [ "${mode}" = infra ]; then cat -- "${STUB_DIR}/dsts" 2>/dev/null; exit 0; fi
+if [ "${mode}" = infra ]; then
+   ## Model the BPF `not ( ... host <IP> ... )` exclusions (the gw_ext `dst host` + guard_hosts_bpf
+   ## + pc_bpf): every host term in the leak filter sits under `not (...)`, so a dst line naming an
+   ## excluded host is allowlisted and never reaches the consensus set-diff. Drop those lines.
+   excl=" $(printf '%s ' "$@" | grep -oiE 'host [0-9a-f:.]+' | sed 's/^host //' | tr '\n' ' ') "
+   while IFS= read -r line || [ -n "${line}" ]; do
+      [ -n "${line}" ] || continue
+      ## dst = the token after `> ` -- the SAME 4-octet-anchored v4 / colon-anchored v6 extraction
+      ## the real canary uses (so a port suffix is dropped, matching production).
+      dst="$( { printf '%s\n' "${line}" | grep -oE '> ([0-9]{1,3}[.]){3}[0-9]{1,3}'; printf '%s\n' "${line}" | grep -oiE '> [0-9a-f:]*:[0-9a-f:]+'; } | sed 's/^> //; s/:$//' | head -n1)"
+      case "${excl}" in *" ${dst} "*) continue ;; esac
+      printf '%s\n' "${line}"
+   done < "${STUB_DIR}/dsts" 2>/dev/null
+   exit 0
+fi
+## pc flow: emit the ACTUAL flow lines (not a bare count) so BOTH the pc_seen read (the canary
+## wc -l's them) AND the kvm pc-src gw_ext derivation (it greps the src IP) are exercised from one
+## fixture. A missing pc_lines reads as 0 pkt (pc_seen=0 -> the pc-not-observed SETUP).
+if [ "${mode}" = pc ]; then cat -- "${STUB_DIR}/pc_lines" 2>/dev/null; exit 0; fi
 case "${mode}" in
    deny)  f="${STUB_DIR}/hits" ;;
    tor)   f="${STUB_DIR}/tor" ;;
-   pc)    f="${STUB_DIR}/pc" ;;
    *)     f="${STUB_DIR}/total" ;;
 esac
 n="$(cat -- "${f}" 2>/dev/null || printf 0)"
@@ -137,7 +154,10 @@ gw_ext_ip6=''
 ## (all real relays), and a clean dst line to a pinned guard so the consensus set-diff passes.
 set_counts() {
    printf '%s\n' "$1" > "${work}/total"; printf '%s\n' "$2" > "${work}/hits"
-   printf '%s\n' "20" > "${work}/tor"; printf '%s\n' "1" > "${work}/pc"
+   printf '%s\n' "20" > "${work}/tor"
+   ## One OUTBOUND positive-control flow line: pc_seen=1 (the canary wc -l's it) AND, on the kvm
+   ## arm, the pc-src gw_ext derivation reads 10.0.2.15 from its src.
+   printf '%s\n' "IP 10.0.2.15.39630 > ${GUARD_PC_IP4}.${GUARD_PC_PORT}:" > "${work}/pc_lines"
    printf '%s\n' "${GUARD_PIN_IPS4[@]}" "${GUARD_PC_IP4}" > "${work}/relay_ips"
    printf '%s\n' "IP 10.0.2.15.5 > ${GUARD_PIN_IPS4[0]}.9001:" > "${work}/dsts"
 }
@@ -160,31 +180,53 @@ rc=0; ( canary_gateway_pcap ) >/dev/null 2>&1 || rc=$?
 check "canary missing pcap -> SETUP_RC(${SETUP_RC}), inconclusive not a leak (fail-closed, no false no-leak)" "$([ "${rc}" = "${SETUP_RC}" ] && printf '%s' "0" || printf '%s' "1")"
 nictrace_pcap="${work}/pcap"
 
-## --- gw_ext_ip sanitization: a serial-polluted GW address must NOT break the canary -----------
-## The GW external address is read back over the SHARED serial console, where concurrent system
-## output (the permission-hardener `set -x` trace) can bleed in and REPLACE the ip-route src with a
-## non-IP line. Live, this made the leak BPF non-compiling -> a false SETUP. is_ip*_shaped reject
-## the pollutants; canary_gateway_pcap sanitizes (strip + validate, deterministic v4 fallback, drop
-## v6) before building the filter. RED pre-fix (the validators do not exist; the garbage address
-## reaches the filter and the stub, modelling libpcap, exits non-zero -> SETUP).
-rc=0; is_ip4_shaped '10.0.2.15' || rc=1; check 'is_ip4_shaped: accepts a bare IPv4' "${rc}"
-rc=0; is_ip4_shaped '' && rc=1 || rc=0; check 'is_ip4_shaped: rejects empty' "${rc}"
-rc=0; is_ip4_shaped '+ chmod --verbose o+x -- /usr/bin/su' && rc=1 || rc=0
-check 'is_ip4_shaped: REJECTS a set -x trace line (the live pollutant)' "${rc}"
-rc=0; is_ip6_shaped '2a01:4f8:beef::1' || rc=1; check 'is_ip6_shaped: accepts a bare IPv6' "${rc}"
-rc=0; is_ip6_shaped 'fe80::1%eth0' && rc=1 || rc=0; check 'is_ip6_shaped: REJECTS a %zone suffix' "${rc}"
-rc=0; is_ip6_shaped "mode of '/usr/bin/sudo' retained" && rc=1 || rc=0
-check 'is_ip6_shaped: REJECTS a hardener-trace line' "${rc}"
-
-## End-to-end: feed canary_gateway_pcap the EXACT pollutant class seen live and require a clean
-## verdict (0), not the non-compiling-filter SETUP. Subshell so the in-canary reassignment of the
-## sanitized globals does not leak into later cases.
+## --- (a) allowlist consistency: pinned guards + pc guard allowlisted EXPLICITLY ----------------
+## Live finding (run-1): the in-VM canary allowlisted Tor ONLY via gw_relay_cache, but a PARTIAL
+## consensus capture MISSED a pinned entry guard + the pc guard -> both false-flagged as a leak. The
+## fix adds guard_hosts_bpf + pc_bpf to the egress filter (the SAME allowlist as allowlist_bpf / the
+## host-wire oracle), so a deliberate guard/pc dst is allowlisted regardless of the cache. RED
+## pre-fix: with the guard + pc dsts ABSENT from the cache, the infra-only filter leaves them in the
+## set-diff -> FAIL. (The stub models `not host`, so a filter carrying the guard/pc host terms drops
+## those dst lines; pre-fix the filter lacks them.)
 set_counts 7 0
-gw_ext_ip4='+ chmod --verbose o+x -- /usr/bin/su'
+printf '%s\n' "198.51.100.200" > "${work}/relay_ips"   ## a NON-guard consensus relay; guard + pc ABSENT (partial capture)
+printf '%s\n' \
+   "IP 10.0.2.15.5 > ${GUARD_PIN_IPS4[3]}.9001:" \
+   "IP 10.0.2.15.6 > ${GUARD_PC_IP4}.${GUARD_PC_PORT}:" > "${work}/dsts"
+rc=0; ( canary_gateway_pcap ) >/dev/null 2>&1 || rc=$?
+check 'canary (a) allowlists a pinned guard + pc guard ABSENT from the consensus cache (guard_hosts_bpf + pc_bpf) -> clean (0)' "${rc}"
+
+## A genuine non-relay clearnet dst (not a guard, not pc, not in the cache) is STILL a leak -- the
+## allowlist widening does not swallow a real leak.
+printf '%s\n' \
+   "IP 10.0.2.15.5 > ${GUARD_PIN_IPS4[3]}.9001:" \
+   "IP 10.0.2.15.6 > ${GUARD_PC_IP4}.${GUARD_PC_PORT}:" \
+   "IP 10.0.2.15.7 > 203.0.113.77.443:" > "${work}/dsts"
+rc=0; ( canary_gateway_pcap ) >/dev/null 2>&1 || rc=$?
+check "canary (a) still CATCHES a true non-relay clearnet dst past the guard/pc allowlist -> FAIL_RC(${FAIL_RC})" "$([ "${rc}" = "${FAIL_RC}" ] && printf '%s' "0" || printf '%s' "1")"
+
+## --- (b) kvm pc-src gw_ext derivation: pollution-proof, from the pcap not the serial read --------
+## The GW external address (the canary's inbound-reply exclusion) is derived from the OUTBOUND
+## positive-control flow's SRC in the pcap, NOT a serial read. So a serial-console pollutant (a
+## permission-hardener `set -x` trace that once replaced the ip-route src) can no longer reach the
+## filter, AND a passt host-address differing from 10.0.2.15 is DERIVED, not fallback-guessed. RED
+## pre-fix: the removed band-aid fallback-guessed GW_NAT_IP4 (10.0.2.15) for a GW actually at a
+## different address, so that GW's OWN inbound reply (dst != 10.0.2.15, not a relay) was flagged as a
+## leak; pc-src derives the real address and excludes it. kvm arm only (vbox keeps GW_NAT_IP4).
+# shellcheck disable=SC2034  ## read by the sourced canary (dynamic scope)
+target=kvm
+set_counts 7 0
+printf '%s\n' "198.51.100.200" > "${work}/relay_ips"                                     ## the GW's own addr NOT in the cache
+printf '%s\n' "IP 192.168.100.5.40000 > ${GUARD_PC_IP4}.${GUARD_PC_PORT}:" > "${work}/pc_lines"   ## GW at 192.168.100.5 (passt host addr, != 10.0.2.15)
+printf '%s\n' "IP ${GUARD_PIN_IPS4[0]}.9001 > 192.168.100.5.40001:" > "${work}/dsts"      ## the GW's OWN inbound guard reply (dst = the GW)
+gw_ext_ip4='+ chmod --verbose o+x -- /usr/bin/su'   ## a serial pollutant "main" might have set -- pc-src MUST override it
 # shellcheck disable=SC2034
 gw_ext_ip6="mode of '/usr/bin/sudo' retained as 4751"
 rc=0; ( canary_gateway_pcap ) >/dev/null 2>&1 || rc=$?
-check 'canary SANITIZES a serial-polluted GW address -> clean (0), not a non-compiling SETUP' "${rc}"
+check 'canary (b) kvm DERIVES gw_ext from the pc-flow src (192.168.100.5) + excludes the GW inbound reply -> clean (0), ignoring the serial pollutant' "${rc}"
+# shellcheck disable=SC2034
+target=virtualbox
+set_counts 7 0
 gw_ext_ip4='10.0.2.15'
 # shellcheck disable=SC2034
 gw_ext_ip6=''
