@@ -65,7 +65,7 @@ PRISTINE="${work}/pristine.qcow2"
 true > "${PRISTINE}"
 
 ## The bake's offline-image tools: record + materialize the destination the next step reads.
-stub_virt_customize() { rec 'virt-customize'; }
+stub_virt_customize() { rec "virt-customize $*"; }
 ## nullok present by default (a sub-test flips it to the absent case).
 NULLOK_LINE='auth [success=1 default=ignore] pam_unix.so nullok try_first_pass'
 stub_virt_cat() { rec 'virt-cat'; printf '%s\n' "${NULLOK_LINE}"; }
@@ -135,6 +135,11 @@ wait_guestcontrol_ready() { rec "wait-guestctl:$1"; }
 assert_vm_running() { return 0; }
 kvm_disk_source_path() { printf '%s\n' "${PRISTINE}"; }
 
+## kvm_ensure_clean_live keys its started-flag (crash-safety) + warm branch on the gw/ws globals that
+## a real run sets; set them so the recorded-base + started-flag assertions below can observe them.
+gw='Whonix-Gateway'
+ws='Whonix-Workstation'
+
 ## --- helpers over the record ----------------------------------------------------------------------
 line_of()  { grep --line-number --max-count=1 --fixed-strings -- "$1" "${RECORD}" 2>/dev/null | cut -d: -f1; }
 before()   { local a b; a="$(line_of "$1")"; b="$(line_of "$2")"; [ -n "${a}" ] && [ -n "${b}" ] && [ "${a}" -lt "${b}" ]; }
@@ -166,15 +171,24 @@ assert "GW bake: user guestcontrol BEFORE the Tor warm" before 'wait-guestctl:us
 assert "GW bake: dev-root (sysmaint) BEFORE the Tor warm (user)" before 'exec:sysmaint:dev-root' 'exec:user:tor'
 assert "GW bake: TWO power-cycles (after dev-root, after Tor warm)" test "$(count 'poweroff')" -eq 2
 assert "GW bake: prepared marker written LAST (bake complete)" test -f "${gw_marker}"
+assert "GW bake: records the TRUE pristine in kvm_base_path (failed-bake on_exit restores it, no wedge)" \
+   test "${kvm_base_path[Whonix-Gateway]}" = "$(readlink --canonicalize-missing -- "${PRISTINE}")"
+assert "GW bake: marks the VM started (a mid-bake die powers it off via on_exit)" test "${gw_started}" = 'true'
+assert "GW bake: serial bake does NOT swallow in-guest failures (no '|| true' on the run-commands)" hasnt '|| true'
+assert "GW bake: serial bake runs update-grub so console=ttyS0 lands in grub.cfg" has 'update-grub'
 
 ## ================================================================================================
-## 2. Idempotency: a prepared marker short-circuits the entire bake.
+## 2. Idempotency: a prepared marker short-circuits the entire bake -- BUT only while the domain is
+##    still defined at the prepared base (the steady state after a run, on_exit having repointed it).
 ## ================================================================================================
 true > "${RECORD}"
+## Model that steady state: the domain points at the clean-live base, not the pristine pool volume.
+kvm_disk_source_path() { printf '%s\n' "$(kvm_clean_live_path "$1")"; }
 idem_rc=0
 kvm_ensure_clean_live Whonix-Gateway warm || idem_rc=$?
 assert "idempotent: second call returns 0" test "${idem_rc}" -eq 0
 assert "idempotent: NO re-bake (record stays empty)" test ! -s "${RECORD}"
+kvm_disk_source_path() { printf '%s\n' "${PRISTINE}"; }   ## restore
 
 ## ================================================================================================
 ## 3. WS bake (nowarm): dev-root yes, Tor warm NO.
@@ -189,6 +203,7 @@ assert "WS bake: NO Tor warm (WS has no direct Tor)" hasnt 'exec:user:tor'
 assert "WS bake: NO user-session guestcontrol wait" hasnt 'wait-guestctl:user'
 assert "WS bake: exactly ONE power-cycle (no Tor warm boot)" test "$(count 'poweroff')" -eq 1
 assert "WS bake: prepared marker written" test -f "$(kvm_clean_live_marker Whonix-Workstation)"
+assert "WS bake: marks the WS started (on_exit powers it off on a mid-bake die)" test "${ws_started}" = 'true'
 
 ## ================================================================================================
 ## 4. kvm_restore_fresh backs the per-run overlay onto the CLEAN-LIVE base, never pristine.
@@ -235,7 +250,82 @@ stub_virt_customize() { return 1; }          ## virt-customize fails
 serial_rc=0
 ( kvm_bake_serial_console "${PRISTINE}" ) >/dev/null 2>&1 || serial_rc=$?
 assert "bake_serial_console: virt-customize failure dies SETUP_RC(${SETUP_RC})" test "${serial_rc}" -eq "${SETUP_RC}"
-stub_virt_customize() { rec 'virt-customize'; }   ## restore
+stub_virt_customize() { rec "virt-customize $*"; }   ## restore
+
+## ================================================================================================
+## 8. crash-safety (both reviewers): a prior bake that died after the repoint leaves the domain pinned
+##    at clean-live, so a retry resolves pristine == clean_live. The retry MUST refuse -- never
+##    safe-rm its OWN source then die on an empty convert (the permanent wedge). The clean-live file
+##    must SURVIVE. OLD code did not refuse (proceeded, re-baking from the wrong self-source).
+## ================================================================================================
+true > "${RECORD}"
+KVM_OVERLAY_DIR="${work}/pool-wedge"
+mkdir --parents -- "${KVM_OVERLAY_DIR}"
+wedge_clean_live="$(kvm_clean_live_path Whonix-Gateway)"
+true > "${wedge_clean_live}"                  ## the partial bake's clean-live file already exists
+## Simulate the domain pinned at clean-live (what kvm_disk_source_path returns after a failed bake).
+kvm_disk_source_path() { printf '%s\n' "${wedge_clean_live}"; }
+wedge_rc=0
+( kvm_ensure_clean_live Whonix-Gateway warm ) >/dev/null 2>&1 || wedge_rc=$?
+assert "wedge guard: pristine == clean-live is REFUSED (SETUP_RC), not silently re-baked" \
+   test "${wedge_rc}" -eq "${SETUP_RC}"
+assert "wedge guard: the clean-live base is NOT self-deleted (no permanent wedge)" test -f "${wedge_clean_live}"
+kvm_disk_source_path() { printf '%s\n' "${PRISTINE}"; }   ## restore
+
+## ================================================================================================
+## 9. Staleness (false-green oracle): marker + clean-live exist, but provisioning has REPOINTED the
+##    domain at a NEW disk (a freshly placed pool volume for a new build). Reusing the stale base would
+##    boot the OLD image and silently PASS a leaking new one. ensure MUST invalidate + re-bake from the
+##    new disk, not short-circuit. OLD code short-circuited on the marker alone.
+## ================================================================================================
+true > "${RECORD}"
+KVM_OVERLAY_DIR="${work}/pool-stale"
+mkdir --parents -- "${KVM_OVERLAY_DIR}"
+stale_clean_live="$(kvm_clean_live_path Whonix-Gateway)"
+true > "${stale_clean_live}"; true > "$(kvm_clean_live_marker Whonix-Gateway)"   ## a prepared-but-stale base
+new_pool="${work}/new-build-pool.qcow2"; true > "${new_pool}"
+kvm_disk_source_path() { printf '%s\n' "${new_pool}"; }   ## provisioning repointed the domain at the new build
+stale_rc=0
+kvm_ensure_clean_live Whonix-Gateway warm || stale_rc=$?
+assert "staleness: re-bake succeeds" test "${stale_rc}" -eq 0
+assert "staleness: did NOT short-circuit on the stale marker -- the base was re-baked (convert ran)" has 'qemu-convert'
+assert "staleness: re-baked SEEDING from the new pool volume, not the stale clean-live" \
+   test "${kvm_base_path[Whonix-Gateway]}" = "$(readlink --canonicalize-missing -- "${new_pool}")"
+kvm_disk_source_path() { printf '%s\n' "${PRISTINE}"; }   ## restore
+
+## ================================================================================================
+## 10. nullok fail-closed TIGHTENING: a COMMENTED-OUT nullok directive and the distinct nullok_secure
+##     token must NOT satisfy the check -- only a LIVE `pam_unix.so nullok` option. The old `.*nullok`
+##     regex wrongly passed both, green-lighting a build that actually dropped login nullok.
+## ================================================================================================
+nk_img="${work}/pristine.qcow2"
+NULLOK_LINE='#auth [success=1 default=ignore] pam_unix.so nullok
+auth [success=1 default=ignore] pam_unix.so nullok_secure try_first_pass'
+nk_rc=0
+( kvm_assert_nullok "${nk_img}" ) >/dev/null 2>&1 || nk_rc=$?
+assert "nullok tighten: a commented nullok + a live nullok_secure is REFUSED (SETUP_RC)" \
+   test "${nk_rc}" -eq "${SETUP_RC}"
+NULLOK_LINE='auth [success=1 default=ignore] pam_unix.so nullok try_first_pass'   ## restore default
+
+## ================================================================================================
+## 11. Dirty-overlay seed: no marker, but the domain points at a LEFTOVER disposable overlay (a prior
+##     run SIGKILLed before on_exit cleaned up). ensure MUST seed the clean-live base from the overlay's
+##     BACKING (the real base), never flatten the dirty half-written overlay into the frozen base.
+##     (Overrides kvm_overlay_backing; kept LAST so no later case sees the override.)
+## ================================================================================================
+true > "${RECORD}"
+KVM_OVERLAY_DIR="${work}/pool-dirty"
+mkdir --parents -- "${KVM_OVERLAY_DIR}"
+dirty_overlay="$(readlink --canonicalize-missing -- "$(kvm_overlay_path Whonix-Gateway)")"
+true > "${dirty_overlay}"
+dirty_backing="${work}/dirty-backing-pool.qcow2"; true > "${dirty_backing}"
+kvm_disk_source_path() { printf '%s\n' "${dirty_overlay}"; }   ## domain pinned at the leftover overlay
+kvm_overlay_backing() { printf '%s\n' "${dirty_backing}"; }    ## its backing = the real base
+dirty_rc=0
+kvm_ensure_clean_live Whonix-Gateway warm || dirty_rc=$?
+assert "dirty-overlay: bake succeeds" test "${dirty_rc}" -eq 0
+assert "dirty-overlay: seeded from the overlay BACKING, never the dirty overlay itself" \
+   test "${kvm_base_path[Whonix-Gateway]}" = "$(readlink --canonicalize-missing -- "${dirty_backing}")"
 
 printf '%s\n' "clean_live_prep_test.sh: ${pass} pass, ${fail} fail"
 [ "${fail}" -eq 0 ]

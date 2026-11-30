@@ -284,8 +284,11 @@ STUB_EXT_IFACE_TYPE='user'
 ## to the NIC/pin/attach mechanics under test here, so stub it to a recorded no-op (no VM, no
 ## virt-customize) and assert the hook fires with the right warm/nowarm role.
 clean_live_calls="${work}/clean_live_calls"; true > "${clean_live_calls}"
+## Materialize the clean-live base like the real bake does, so kvm_restore_fresh backs the overlay onto
+## it (the production path) rather than falling back to the pristine pool volume -- otherwise the pinned
+## base below would assert a pre-clean-live behavior the live tool never takes.
 # shellcheck disable=SC2317  ## called by the sourced kvm_boot_* functions
-kvm_ensure_clean_live() { printf '%s\n' "$1 $2" >> "${clean_live_calls}"; }
+kvm_ensure_clean_live() { printf '%s\n' "$1 $2" >> "${clean_live_calls}"; true > "$(kvm_clean_live_path "$1")"; }
 
 ## 3. boot_gateway kvm: boot 1 = link down + NO filter-dump; boot 2 = link up + the filter-dump
 ## oracle; two virsh starts; the pin rides the exec seam (no die).
@@ -317,8 +320,8 @@ assert "boot_workstation_sysmaint delegates the kvm share attach" \
    contains "${share_log}" '--target kvm attach'
 assert "share attach is steered at the battery dir (LOCAL_APT_REPOSITORY_BASE=share_dir)" \
    contains "${share_log}" "base=${share_dir}"
-assert "boot_workstation_sysmaint selects SYSMAINT offline on the overlay + pinned base" \
-   test "$(cat -- "${sso_log}")" = "${ws_overlay}  qcow2 /pool/Whonix-Workstation.qcow2"
+assert "boot_workstation_sysmaint selects SYSMAINT offline on the overlay + the CLEAN-LIVE base" \
+   test "$(cat -- "${sso_log}")" = "${ws_overlay}  qcow2 $(readlink --canonicalize-missing -- "$(kvm_clean_live_path "${ws}")")"
 assert "boot_workstation_sysmaint marks the Workstation started" test "${ws_started}" = 'true'
 assert "boot_workstation_sysmaint prepares the WS clean-live base first (no Tor warm)" \
    contains "${clean_live_calls}" "${ws} nowarm"
@@ -341,7 +344,10 @@ assert "story_pair_defined queries virsh dominfo (not VBoxManage)" contains "${v
 true > "${virsh_log}"; true > "${defines}"
 ( on_exit ) >/dev/null 2>&1 || true
 assert "on_exit kvm destroys the Workstation" contains "${virsh_log}" "destroy ${ws}"
-assert "on_exit kvm restores a disk back to the pristine base" contains "${defines}" '<source file="/pool/'
+## #50 steady state: the per-run overlay backs onto the prepared CLEAN-LIVE base, so teardown repoints
+## the disk to that base (not the pristine pool volume) -- the next run reuses it with no re-point. The
+## overlay absorbs every run's writes, so the clean-live base stays immutable between runs.
+assert "on_exit kvm restores each disk to its clean-live base" contains "${defines}" '-dmwp-clean-live.qcow2"'
 last_define "${defines}" > "${work}/last-define.xml"
 ## Anchor the isolated define to the WORKSTATION by name FIRST: the GW --link up define (produced by
 ## kvm_restore_disks just before the WS detach) also has a pool-volume disk and no 'shared' fs, so

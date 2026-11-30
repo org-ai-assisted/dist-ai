@@ -661,10 +661,14 @@ kvm_bake_serial_console() {
    # shellcheck disable=SC2016
    printf '%s\n' 'GRUB_CMDLINE_LINUX="$GRUB_CMDLINE_LINUX console=tty0 console=ttyS0,115200"' \
       > "${td}/50_serial_console.cfg"
+   ## NO `|| true` on the run-commands: a failed update-grub (no console=ttyS0 in grub.cfg) or a failed
+   ## enable (no serial-getty symlink) must FAIL virt-customize so this dies SETUP_RC -- swallowing it
+   ## bakes a console-less base that bricks the later guestcontrol wait AFTER the domain is repointed,
+   ## which is unrecoverable, not a clean retry-from-pristine.
    "${VIRT_CUSTOMIZE}" -a "${img}" \
       --copy-in "${td}/50_serial_console.cfg:/etc/default/grub.d" \
-      --run-command 'update-grub || true' \
-      --run-command 'systemctl enable serial-getty@ttyS0.service || true' >/dev/null 2>&1 || rc=$?
+      --run-command 'update-grub' \
+      --run-command 'systemctl enable serial-getty@ttyS0.service' >/dev/null 2>&1 || rc=$?
    safe-rm --recursive --force -- "${td}" 2>/dev/null || true
    [ "${rc}" -eq 0 ] \
       || die "${SETUP_RC}" "clean-live: cannot bake the serial console into '${img}' (virt-customize) -- a provisioning failure, not a WS leak"
@@ -676,7 +680,10 @@ kvm_assert_nullok() {
    local img="$1" auth
    auth="$("${VIRT_CAT}" -a "${img}" /etc/pam.d/common-auth 2>/dev/null)" \
       || die "${SETUP_RC}" "clean-live: cannot read common-auth from '${img}' (virt-cat) -- a provisioning failure, not a WS leak"
-   grep --quiet --extended-regexp 'pam_unix\.so.*nullok' <<< "${auth}" \
+   ## A LIVE line only (first non-blank char not '#', so a commented-out directive does not count) whose
+   ## pam_unix.so carries `nullok` as a WHOLE space-delimited option -- `.*nullok` alone also matched a
+   ## comment and the distinct `nullok_secure` token, passing a build that actually dropped login nullok.
+   grep --quiet --extended-regexp '^[[:space:]]*[^#[:space:]].*pam_unix\.so.*[[:space:]]nullok([[:space:]]|$)' <<< "${auth}" \
       || die "${SETUP_RC}" "clean-live: pam_unix nullok absent in '${img}' -- the serial getty cannot auto-auth the empty-password account (test-provisioning requirement)"
 }
 
@@ -703,17 +710,45 @@ kvm_warm_tor() {
 ## user session and warm Tor; mark prepared only after every step succeeded. warm='warm' runs the
 ## Tor warm (GW); 'nowarm' skips it (WS has no direct Tor).
 kvm_ensure_clean_live() {
-   local dom="$1" warm="$2" clean_live marker pristine
+   local dom="$1" warm="$2" clean_live marker pristine cur overlay
    clean_live="$(kvm_clean_live_path "${dom}")"
    marker="$(kvm_clean_live_marker "${dom}")"
-   ## Idempotent: a prior run already baked + marked this base.
+   overlay="$(readlink --canonicalize-missing -- "$(kvm_overlay_path "${dom}")")"
+   ## Idempotent -- BUT only while the domain is still defined at the prepared base (or a live overlay
+   ## backing it), the steady state after a prepared run. If provisioning has since repointed the domain
+   ## at a DIFFERENT disk (a freshly placed pool volume for a NEW build), the prepared base is STALE:
+   ## reusing it would boot the OLD image and silently PASS a leaking new one (a false-green leak oracle).
+   ## Invalidate + re-bake from the new disk. An unreadable disk also falls through to a fail-closed re-bake.
    if [ -f "${marker}" ] && [ -f "${clean_live}" ]; then
-      return 0
+      if cur="$(kvm_disk_source_path "${dom}")"; then
+         cur="$(readlink --canonicalize-missing -- "${cur}")"
+         if [ "${cur}" = "${clean_live}" ] || [ "${cur}" = "${overlay}" ]; then
+            return 0
+         fi
+      fi
+      safe-rm --force -- "${marker}" "${clean_live}" 2>/dev/null || true
    fi
-   ## The domain is still defined at its pristine pool volume (no overlay swapped yet).
+   ## The domain is defined at its pristine pool volume (no overlay swapped yet). If it instead points at
+   ## a leftover disposable overlay (a prior run SIGKILLed before on_exit cleaned up), seed from the
+   ## overlay's BACKING -- never flatten a dirty half-written overlay into the clean-live base.
    pristine="$(kvm_disk_source_path "${dom}")" \
       || die "${SETUP_RC}" "clean-live: cannot resolve the pristine base for '${dom}' -- a provisioning failure, not a WS leak"
    pristine="$(readlink --canonicalize-missing -- "${pristine}")"
+   if [ "${pristine}" = "${overlay}" ]; then
+      pristine="$(kvm_overlay_backing "${overlay}")" \
+         || die "${SETUP_RC}" "clean-live: '${dom}' points at a leftover overlay with no resolvable backing -- re-provision the pair"
+      pristine="$(readlink --canonicalize-missing -- "${pristine}")"
+   fi
+   ## CRASH-SAFETY: a prior bake that died AFTER the repoint below leaves the domain pinned at the
+   ## clean-live path, so a naive retry would resolve pristine == clean_live, safe-rm its OWN source at
+   ## the next line, and die on an empty convert forever (a permanent wedge). Refuse that explicitly --
+   ## never auto-delete the only remaining base -- and RECORD the true pristine in kvm_base_path so a
+   ## failed bake's on_exit -> kvm_restore_disks repoints the domain back to it (the retry then resolves
+   ## pristine correctly instead of re-hitting this state). On SUCCESS, kvm_restore_fresh overwrites
+   ## kvm_base_path with the clean-live base, as normal.
+   [ "${pristine}" != "${clean_live}" ] \
+      || die "${SETUP_RC}" "clean-live: '${dom}' is pinned at the clean-live base '${clean_live}' from an INCOMPLETE prior bake -- re-provision the pristine pool volume (refusing to delete the only remaining base)"
+   kvm_base_path["${dom}"]="${pristine}"
    ## Standalone full copy (not an overlay): the per-run overlay then backs onto a SINGLE absolute
    ## base (the self-containment guard admits one pinned backing) and the shipped pristine is never mutated.
    safe-rm --force -- "${clean_live}" 2>/dev/null || true
@@ -724,9 +759,21 @@ kvm_ensure_clean_live() {
    ## Boot SYSMAINT on the clean-live base, enable dev-root, confirm root.
    kvm_dom_edit "${dom}" --disk-file "${clean_live}" \
       || die "${SETUP_RC}" "clean-live: cannot point '${dom}' at the clean-live base for the bake"
-   select_installed_sysmaint_offline "${clean_live}" '' qcow2
+   ## Subshell so its internal die (FAIL_RC=5 via select_installed_mode_offline, e.g. the boot-mode
+   ## action absent) is REMAPPED to SETUP_RC here: a bake-time provisioning failure must record
+   ## INCONCLUSIVE, not a leak FAIL (image_test_verdict_from_rc maps any non-0/non-2 rc to FAIL).
+   ( select_installed_sysmaint_offline "${clean_live}" '' qcow2 ) \
+      || die "${SETUP_RC}" "clean-live: cannot select sysmaint offline on '${clean_live}' -- a provisioning failure, not a WS leak"
    virsh_session start "${dom}" >/dev/null 2>&1 \
       || die "${SETUP_RC}" "clean-live: cannot boot '${dom}' into sysmaint for dev-root -- a provisioning failure, not a WS leak"
+   ## Mark the bake VM started so a LATER die powers it OFF via on_exit -- otherwise a mid-bake failure
+   ## leaves a VM running on clean-live and the retry's own virsh start fails. The real boot functions
+   ## set this again after the bake; setting it now is idempotent.
+   if [ "${dom}" = "${gw}" ]; then
+      gw_started='true'
+   else
+      ws_started='true'
+   fi
    vm="${dom}"
    wait_guestcontrol_ready sysmaint 300 \
       || die "${SETUP_RC}" "clean-live: '${dom}' guestcontrol not ready as sysmaint for dev-root -- a provisioning failure, not a WS leak"
