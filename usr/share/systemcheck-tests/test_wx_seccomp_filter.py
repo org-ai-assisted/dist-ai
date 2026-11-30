@@ -43,12 +43,11 @@ Resolves units via SYSTEMCHECK_REPO (dist-ai/CLAUDE.md).
 """
 
 import errno
-import glob
 import os
 import sys
 import unittest
 
-from systemcheck_testlib import read, systemcheck_dir
+from systemcheck_testlib import applicable_dropin_confs, read, systemcheck_dir
 
 ## The seccomp policy model (memfd_denial / errno_is_soft / the directive parser) is a
 ## SINGLE source shared with privleap-tests, shipped in dist-ai's dist-packages tree.
@@ -73,46 +72,25 @@ def _usr_dir() -> str:
     return os.path.dirname(os.path.dirname(systemcheck_dir()))
 
 
-def _dropin_paths(usr_dir: str, unit: str) -> list:
-    """Drop-in .conf paths systemd merges into `unit`, in lexical order. Matches
-    the two directory forms systemd uses -- the exact `<unit>.d` and the dash-prefix
-    TEMPLATE `<prefix->.service.d` (applies to every `<prefix->*.service`, how
-    systemcheck's single hardening source reaches both the autostart unit and the
-    transient systemcheck-run-<pid> scope). Filename SELECTION only; the directive
-    grammar stays in dist_ai_seccomp. Drop-ins are optional, so a unit with none
-    yields []."""
-    user_dir = os.path.join(usr_dir, 'lib', 'systemd', 'user')
-    confs: list = []
-    if not os.path.isdir(user_dir):
-        return confs
-    for entry in sorted(os.listdir(user_dir)):
-        full = os.path.join(user_dir, entry)
-        if not entry.endswith('.service.d') or not os.path.isdir(full):
-            continue
-        target = entry[:-len('.d')]  ## '<name>.service' the dir drops into
-        exact = unit == target
-        template = (target.endswith('-.service')
-                    and unit.startswith(target[:-len('.service')])
-                    and unit.endswith('.service'))
-        if exact or template:
-            confs.extend(sorted(glob.glob(os.path.join(full, '*.conf'))))
-    return confs
-
-
 class WxSeccompErrnoTest(unittest.TestCase):
     def _effective_text(self, unit: str) -> str:
-        ## systemd's MERGED [Service] for `unit`: the unit file first, then its
-        ## drop-ins in lexical order. systemcheck_dir() is FATAL without
-        ## SYSTEMCHECK_REPO, so this always runs against the checkout, which ships
-        ## these units. The unit file is REQUIRED -- read() raises (FAIL) if absent,
-        ## never a vacuous skip; drop-ins are optional. Each file's logical lines are
-        ## resolved INDEPENDENTLY (service_lines: a continuation / comment does NOT
-        ## cross a file boundary, matching systemd), then re-wrapped under one
-        ## [Service] header so memfd_denial sees the merged effective policy -- the
-        ## memfd filter now lives in systemcheck's drop-in, not the unit body.
-        usr_dir = _usr_dir()
-        paths = [os.path.join(usr_dir, 'lib', 'systemd', 'user', unit)]
-        paths.extend(_dropin_paths(usr_dir, unit))
+        ## systemd's MERGED [Service] for `unit`: the unit file first, then every
+        ## applicable drop-in (applicable_dropin_confs: the service.d catch-all, the
+        ## exact <unit>.d, and the dash-prefix templates). systemcheck_dir() is FATAL
+        ## without SYSTEMCHECK_REPO, so this always runs against the checkout, which
+        ## ships these units. The unit file is REQUIRED -- read() raises (FAIL) if
+        ## absent, never a vacuous skip; drop-ins are optional. Each file's logical
+        ## lines are resolved INDEPENDENTLY (service_lines: a continuation / comment
+        ## does NOT cross a file boundary, matching systemd), then re-wrapped under
+        ## one [Service] header so memfd_denial sees the merged effective policy --
+        ## the memfd filter now lives in systemcheck's drop-in, not the unit body.
+        ## Merge ORDER / basename-dedup are not modeled: the suite's
+        ## test_dropin_is_the_only_hardening_source guarantees at most one applicable
+        ## drop-in for a systemcheck unit (so nothing to order or dedup), and
+        ## updatecheck ships none.
+        user_dir = os.path.join(_usr_dir(), 'lib', 'systemd', 'user')
+        paths = [os.path.join(user_dir, unit)]
+        paths.extend(applicable_dropin_confs(user_dir, unit))
         merged: list = []
         for path in paths:
             merged.extend(service_lines(read(path)))

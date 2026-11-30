@@ -40,7 +40,6 @@ Locked here:
     the merged-config ground truth is `systemctl --user show`.
 """
 
-import glob
 import os
 import re
 import subprocess
@@ -49,6 +48,7 @@ import unittest
 
 from systemcheck_testlib import (
     ScenarioTestBase,
+    applicable_dropin_confs,
     run_check_scenario,
     systemcheck_dir,
 )
@@ -192,24 +192,39 @@ class LauncherSingleSource(unittest.TestCase):
             return fh.read()
 
     def test_launcher_carries_no_property_hardening(self) -> None:
-        ## A --property=<Key>=... line would be a SECOND copy of the policy -- the
-        ## exact drift the single-source drop-in removes. None may exist.
-        props = re.findall(r'--property=?"?([A-Za-z]+)=', self._launcher_text())
+        ## A systemd-run property line would be a SECOND copy of the policy -- the
+        ## exact drift the single-source drop-in removes. None may exist, in ANY of
+        ## systemd-run's property spellings: the long --property (with '=' or a
+        ## space) AND its short alias -p, each optionally quoted. Matching only
+        ## --property= missed `-p Key=` and `--property Key=` (grok #4).
+        props = re.findall(
+            r'(?:--property|-p)(?:=|\s+)["\']?([A-Za-z]+)=', self._launcher_text())
         self.assertEqual(
             props, [],
-            'launcher re-specifies hardening via --property (%r); the drop-in is the '
-            'single source -- drop these and rely on the systemcheck-run- unit name'
-            % props)
+            'launcher re-specifies hardening via a systemd-run property (%r); the '
+            'drop-in is the single source -- drop these and rely on the '
+            'systemcheck-run-<pid>.service unit name' % props)
 
-    def test_launcher_names_prefixed_transient_unit(self) -> None:
-        ## The transient unit must be named systemcheck-run-<...> so the dash-prefix
-        ## drop-in systemcheck-.service.d/ merges into it -- that IS how it gets
-        ## hardened now (no --property). An unprefixed name would run UNCONFINED.
+    def test_launcher_names_prefixed_transient_service_unit(self) -> None:
+        ## The transient unit must be named systemcheck-run-<pid>.SERVICE so the
+        ## dash-prefix drop-in systemcheck-.service.d/ merges into it -- that IS how
+        ## it gets hardened now (no property lines). Two ways it could silently run
+        ## UNCONFINED, both pinned here:
+        ##  - an unprefixed / non-.service unit name: the .service.d drop-in would
+        ##    not match it;
+        ##  - systemd-run --scope: a transient SCOPE loads .scope.d drop-ins, never
+        ##    the .service.d one (grok #5), so --scope must be absent.
+        text = self._launcher_text()
         self.assertRegex(
-            self._launcher_text(),
-            r'--unit=["\']?systemcheck-run-',
-            'launcher does not name its transient unit systemcheck-run-<pid>; the '
-            'shared hardening drop-in would NOT merge into an unprefixed unit')
+            text,
+            r'--unit=["\']?systemcheck-run-[^"\'\s]*\.service\b',
+            'launcher does not name its transient unit systemcheck-run-<pid>.service;'
+            ' the shared .service.d hardening drop-in would NOT merge into an '
+            'unprefixed or non-.service unit')
+        self.assertNotRegex(
+            text, r'(?<!\S)--scope(?!\S)',
+            'launcher uses systemd-run --scope; a transient scope loads .scope.d '
+            'drop-ins, not systemcheck-.service.d -- the run would be UNCONFINED')
 
 
 class AppArmorSpoolPath(unittest.TestCase):
@@ -319,29 +334,29 @@ class FsViewConfinement(unittest.TestCase):
                 % (key, carve))
 
     def test_dropin_is_the_only_hardening_source(self) -> None:
-        ## Single-source invariant -- hardening lives ONLY in the one drop-in:
-        ##  (a) the drop-in exists and is the ONLY *.conf in systemcheck-.service.d/
-        ##      (a second .conf scalar-overrides it and this guard reads only the
-        ##      first);
-        ##  (b) no separate systemcheck-autostart.service.d/ override dir (this guard
-        ##      does not merge a unit-specific drop-in);
-        ##  (c) the autostart UNIT file carries NO inline [Service] hardening -- that
-        ##      would be a second copy, the exact drift the drop-in removes.
-        ## Merged ground truth stays `systemctl --user show systemcheck-autostart.service`.
-        unit_dir = os.path.dirname(_autostart_unit_path())
-        confs = sorted(glob.glob(os.path.join(
-            unit_dir, 'systemcheck-.service.d', '*.conf')))
+        ## Single-source invariant: the ONLY drop-in systemd merges into ANY of
+        ## systemcheck's confinement units is systemcheck-.service.d/hardening.conf.
+        ## Enumerate EVERY applicable drop-in (the service.d catch-all, the exact
+        ## <unit>.d, and every dash-prefix template) for BOTH the autostart unit AND
+        ## a representative transient systemcheck-run-<pid>.service, and assert the
+        ## set is exactly {hardening.conf}. This closes the masking/clearing vectors
+        ## a narrow single-dir glob missed: a more-specific systemcheck-autostart.
+        ## service.d or systemcheck-run-.service.d (basename-masks the shared file),
+        ## or a top-level service.d carrying SystemCallFilter= (clears it) -- systemd
+        ## WOULD apply any of them, so any such dir must fail HERE. Merged ground
+        ## truth stays `systemctl --user show systemcheck-autostart.service`.
+        user_dir = os.path.dirname(_autostart_unit_path())
+        confs = set(applicable_dropin_confs(user_dir, 'systemcheck-autostart.service'))
+        confs |= set(applicable_dropin_confs(user_dir, 'systemcheck-run-0.service'))
         self.assertEqual(
-            confs, [_dropin_path()],
-            'expected exactly one hardening drop-in (%r); found %r -- a second .conf '
-            'scalar-overrides and this guard reads only the first'
-            % (_dropin_path(), confs))
-        extra = sorted(glob.glob(os.path.join(
-            unit_dir, 'systemcheck-autostart.service.d', '*.conf')))
-        self.assertEqual(
-            extra, [],
-            'a systemcheck-autostart.service.d override dir is present (%r); fold it '
-            'into the shared drop-in -- this guard does not merge it' % extra)
+            sorted(confs), [_dropin_path()],
+            'expected the single drop-in %r to be the ONLY hardening source systemd '
+            'merges into systemcheck-autostart.service or systemcheck-run-<pid>.'
+            'service; found %r -- a second/overriding drop-in dir (basename-mask or '
+            'a service.d clear) defeats the single source'
+            % (_dropin_path(), sorted(confs)))
+        ## The autostart UNIT body itself carries NO inline [Service] hardening -- a
+        ## second copy would be the exact drift the drop-in removes.
         with open(_autostart_unit_path(), encoding='utf-8') as fh:
             unit_lines = [raw.rstrip('\n') for raw in fh]
         inline = _hardening_directives(unit_lines)

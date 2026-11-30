@@ -20,6 +20,7 @@ child bash inherits from this environment, so a checkout runs in place.
 """
 
 import base64
+import glob
 import os
 import re
 import shlex
@@ -294,6 +295,49 @@ def launcher_path() -> str:
     then runs the orchestrator. It lives at <repo>/usr/bin/systemcheck."""
     return os.path.join(os.path.dirname(os.path.dirname(systemcheck_dir())),
                         'bin', 'systemcheck')
+
+
+def applicable_dropin_confs(user_dir: str, unit: str) -> list[str]:
+    """Absolute paths of the drop-in .conf files systemd would merge into `unit`,
+    from EVERY applicable directory under `user_dir` (the systemd/user dir):
+      * the top-level `<type>.d` catch-all -- `service.d` applies to every
+        *.service, `scope.d` to every *.scope;
+      * the exact `<unit>.d`;
+      * each dash-prefix TEMPLATE `<prefix->.<type>.d` whose prefix is a leading
+        dash-delimited segment of the unit name (systemd truncates at each '-'),
+        e.g. systemcheck-run-123.service is matched by systemcheck-run-.service.d,
+        systemcheck-.service.d and service.d.
+    SELECTION only (which files apply), returned sorted for a stable SET. It does
+    NOT reproduce systemd's merge ORDER or its one-file-per-basename dedup across
+    dirs: a caller needing the EFFECTIVE policy relies on there being at most ONE
+    applicable file (systemcheck's single-source invariant test enforces that), so
+    order and dedup are moot. Use it to prove nothing OTHER than the one drop-in
+    applies, and to resolve that one drop-in."""
+    if '.' not in unit:
+        raise ValueError(f"unit must carry a type suffix (e.g. .service): {unit!r}")
+    stem, _dot, utype = unit.rpartition('.')
+    out: list[str] = []
+    if not os.path.isdir(user_dir):
+        return out
+    for entry in sorted(os.listdir(user_dir)):
+        full = os.path.join(user_dir, entry)
+        if not entry.endswith('.d') or not os.path.isdir(full):
+            continue
+        target = entry[:-len('.d')]
+        if target == utype:
+            applies = True                       # 'service.d' / 'scope.d' catch-all
+        elif target == unit:
+            applies = True                       # exact '<unit>.d'
+        elif target.endswith('.' + utype):
+            prefix = target[:-len('.' + utype)]  # candidate '<name>' / '<name->'
+            ## systemd truncates the unit name at each '-'; a template prefix must
+            ## end in '-' AND be a leading dash-delimited segment of the name.
+            applies = prefix.endswith('-') and (stem + '-').startswith(prefix)
+        else:
+            applies = False
+        if applies:
+            out.extend(glob.glob(os.path.join(full, '*.conf')))
+    return sorted(out)
 
 
 def _bwrap_base(hs: str) -> list[str]:
