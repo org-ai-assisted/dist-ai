@@ -669,6 +669,25 @@ kvm_restore_fresh() {
 ## Prepared-clean-live base + its done-marker (beside the pristine base / per-run overlay).
 kvm_clean_live_path()   { printf '%s\n' "${KVM_OVERLAY_DIR}/${1}-dmwp-clean-live.qcow2"; }
 kvm_clean_live_marker() { printf '%s\n' "${KVM_OVERLAY_DIR}/${1}-dmwp-clean-live.prepared"; }
+## Durable record of the TRUE pristine the clean-live base was baked from, written BEFORE the
+## destructive convert so a SIGKILL mid-bake (on_exit never runs -> the in-memory kvm_base_path is
+## lost) stays recoverable on the next run instead of a permanent wedge. See kvm_clean_live_recover_pristine.
+kvm_clean_live_origin() { printf '%s\n' "${KVM_OVERLAY_DIR}/${1}-dmwp-clean-live.origin"; }
+
+## Recover the TRUE pristine for a domain pinned at the clean-live base by an INCOMPLETE prior bake.
+## Reads the durable origin record (above) and prints the pristine to re-point to, or returns non-zero
+## when none is usable -- the caller then fails closed (never deletes the only base). Pure path logic,
+## no VM, unit-testable. Usable = the record names a readable, DISTINCT disk; a missing/empty record,
+## or one naming the clean-live base itself, is not recoverable.
+kvm_clean_live_recover_pristine() {
+   local origin="$1" clean_live="$2" recovered
+   recovered="$(cat -- "${origin}" 2>/dev/null)" || return 1
+   [ -n "${recovered}" ] || return 1
+   recovered="$(readlink --canonicalize-missing -- "${recovered}")"
+   [ "${recovered}" != "${clean_live}" ] || return 1
+   [ -r "${recovered}" ] || return 1
+   printf '%s\n' "${recovered}"
+}
 
 ## Bake console=ttyS0 + serial-getty@ttyS0 into the offline base (deterministic drop-in name, so a
 ## re-bake overwrites rather than accumulates). Idempotent.
@@ -740,13 +759,14 @@ kvm_warm_tor() {
 ## user session and warm Tor; mark prepared only after every step succeeded. warm='warm' runs the
 ## Tor warm (GW); 'nowarm' skips it (WS has no direct Tor).
 kvm_ensure_clean_live() {
-   local dom="$1" warm="$2" clean_live marker pristine cur overlay provenance
+   local dom="$1" warm="$2" clean_live marker pristine cur overlay provenance origin recovered
    ## Canonicalize clean_live to the SAME form as cur/overlay below (readlink) -- a symlink component or
    ## trailing slash in KVM_OVERLAY_DIR otherwise makes the raw string != the canonical domain path, so the
    ## idempotent compare mis-fires (deletes the base) AND the wedge guard's pristine!=clean_live mis-passes.
    clean_live="$(readlink --canonicalize-missing -- "$(kvm_clean_live_path "${dom}")")"
    marker="$(kvm_clean_live_marker "${dom}")"
    overlay="$(readlink --canonicalize-missing -- "$(kvm_overlay_path "${dom}")")"
+   origin="$(kvm_clean_live_origin "${dom}")"
    ## Provenance = the sha of THIS script. A marker baked by a DIFFERENT (e.g. pre-fix) dm-whonix-pair is
    ## NOT reused: a tool redeploy cannot silently validate a base baked by a buggy version. A stale base is
    ## never silently reused -- it re-bakes when a fresh pristine is RESOLVABLE (the domain points at a
@@ -785,15 +805,32 @@ kvm_ensure_clean_live() {
       pristine="$(readlink --canonicalize-missing -- "${pristine}")"
    fi
    ## CRASH-SAFETY: a prior bake that died AFTER the repoint below leaves the domain pinned at the
-   ## clean-live path, so a naive retry would resolve pristine == clean_live, safe-rm its OWN source at
-   ## the next line, and die on an empty convert forever (a permanent wedge). Refuse that explicitly --
-   ## never auto-delete the only remaining base -- and RECORD the true pristine in kvm_base_path so a
-   ## failed bake's on_exit -> kvm_restore_disks repoints the domain back to it (the retry then resolves
-   ## pristine correctly instead of re-hitting this state). On SUCCESS, kvm_restore_fresh overwrites
-   ## kvm_base_path with the clean-live base, as normal.
-   [ "${pristine}" != "${clean_live}" ] \
-      || die "${SETUP_RC}" "clean-live: '${dom}' is pinned at the clean-live base '${clean_live}' from an INCOMPLETE prior bake -- re-provision the pristine pool volume (refusing to delete the only remaining base)"
+   ## clean-live path, so a retry resolves pristine == clean_live. A naive retry would safe-rm its OWN
+   ## source and die on an empty convert forever (a permanent wedge). Two recovery layers, both keyed
+   ## off the TRUE pristine and never auto-deleting the only remaining base:
+   ##   - a failed bake whose on_exit RAN: kvm_restore_disks already repointed the domain back to the
+   ##     pristine recorded in the in-memory kvm_base_path, so the retry resolves pristine correctly.
+   ##   - a SIGKILLed bake (on_exit never ran -> the in-memory kvm_base_path is lost): recover the true
+   ##     pristine from the DURABLE origin record (written below, before the convert) and re-point the
+   ##     domain back to it HERE, then re-bake. The original pristine disk still exists -- the convert
+   ##     reads FROM it, never deletes it -- so re-baking from it is correct and idempotent, not a
+   ##     manual-unwedge. Only fail closed when NO usable origin is recorded (the true base is then
+   ##     genuinely unknown). On SUCCESS, kvm_restore_fresh overwrites kvm_base_path with the clean-live
+   ##     base, as normal.
+   if [ "${pristine}" = "${clean_live}" ]; then
+      if recovered="$(kvm_clean_live_recover_pristine "${origin}" "${clean_live}")"; then
+         kvm_dom_edit "${dom}" --disk-file "${recovered}" \
+            || die "${SETUP_RC}" "clean-live: '${dom}' pinned at clean-live from an incomplete bake; cannot re-point to the recorded pristine '${recovered}' -- re-provision the pair"
+         pristine="${recovered}"
+      else
+         die "${SETUP_RC}" "clean-live: '${dom}' is pinned at the clean-live base '${clean_live}' from an INCOMPLETE prior bake and no usable pristine-origin is recorded -- re-provision the pristine pool volume (refusing to delete the only remaining base)"
+      fi
+   fi
    kvm_base_path["${dom}"]="${pristine}"
+   ## Persist the true pristine DURABLY before the destructive convert below, so a SIGKILL mid-bake is
+   ## recoverable on the next run (above) instead of a permanent wedge needing a manual re-provision.
+   printf '%s\n' "${pristine}" > "${origin}" \
+      || die "${SETUP_RC}" "clean-live: cannot write the pristine-origin record '${origin}'"
    ## Standalone full copy (not an overlay): the per-run overlay then backs onto a SINGLE absolute
    ## base (the self-containment guard admits one pinned backing) and the shipped pristine is never mutated.
    safe-rm --force -- "${clean_live}" 2>/dev/null || true

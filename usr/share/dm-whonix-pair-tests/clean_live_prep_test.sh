@@ -302,6 +302,59 @@ assert "wedge guard: the clean-live base is NOT self-deleted (no permanent wedge
 kvm_disk_source_path() { printf '%s\n' "${PRISTINE}"; }   ## restore
 
 ## ================================================================================================
+## 8b. kvm_clean_live_recover_pristine (pure, no VM): the durable-origin recovery decision. A usable
+##     origin names a readable DISTINCT disk; a missing/empty record, one naming the clean-live base
+##     itself, or one naming a vanished disk is NOT recoverable (the caller then fails closed).
+## ================================================================================================
+rec_dir="$(mktemp -d -t dmwp-recover.XXXXXX)"
+rec_clean_live="$(readlink --canonicalize-missing -- "${rec_dir}/clean-live.qcow2")"; true > "${rec_clean_live}"
+rec_true="${rec_dir}/true-pristine.qcow2"; true > "${rec_true}"
+rec_origin="${rec_dir}/origin"
+printf '%s\n' "${rec_true}" > "${rec_origin}"
+rec_rc=0; rec_out="$(kvm_clean_live_recover_pristine "${rec_origin}" "${rec_clean_live}")" || rec_rc=$?
+assert "recover: a readable DISTINCT origin is returned" \
+   test "${rec_out}" = "$(readlink --canonicalize-missing -- "${rec_true}")"
+safe-rm --force -- "${rec_origin}"; rec_rc=0
+( kvm_clean_live_recover_pristine "${rec_origin}" "${rec_clean_live}" ) >/dev/null 2>&1 || rec_rc=$?
+assert "recover: a MISSING origin record is not recoverable (non-zero)" test "${rec_rc}" -ne 0
+true > "${rec_origin}"; rec_rc=0
+( kvm_clean_live_recover_pristine "${rec_origin}" "${rec_clean_live}" ) >/dev/null 2>&1 || rec_rc=$?
+assert "recover: an EMPTY origin record is not recoverable (non-zero)" test "${rec_rc}" -ne 0
+printf '%s\n' "${rec_clean_live}" > "${rec_origin}"; rec_rc=0
+( kvm_clean_live_recover_pristine "${rec_origin}" "${rec_clean_live}" ) >/dev/null 2>&1 || rec_rc=$?
+assert "recover: an origin naming the clean-live base itself is refused (non-zero)" test "${rec_rc}" -ne 0
+printf '%s\n' "${rec_dir}/gone.qcow2" > "${rec_origin}"; rec_rc=0
+( kvm_clean_live_recover_pristine "${rec_origin}" "${rec_clean_live}" ) >/dev/null 2>&1 || rec_rc=$?
+assert "recover: an origin naming a VANISHED disk is not recoverable (non-zero)" test "${rec_rc}" -ne 0
+safe-rm --recursive --force -- "${rec_dir}"
+
+## ================================================================================================
+## 8c. crash-recovery via the durable origin: the domain is pinned at clean-live by a SIGKILLed bake
+##     (on_exit never repointed it, so the in-memory kvm_base_path is lost), BUT the origin record
+##     names the true pristine (still on disk). ensure MUST recover -- re-point to the recorded
+##     pristine and re-bake -- instead of case 8's permanent wedge. Re-bake seeds from the RECORDED
+##     pristine, and that pristine (the convert source) is preserved.
+## ================================================================================================
+true > "${RECORD}"
+KVM_OVERLAY_DIR="${work}/pool-recover"
+mkdir --parents -- "${KVM_OVERLAY_DIR}"
+rcv_clean_live="$(readlink --canonicalize-missing -- "$(kvm_clean_live_path Whonix-Gateway)")"
+true > "${rcv_clean_live}"                           ## the partial bake's clean-live file already exists
+rcv_true="${work}/recover-true-pristine.qcow2"; true > "${rcv_true}"   ## the real pristine still on disk
+printf '%s\n' "${rcv_true}" > "$(kvm_clean_live_origin Whonix-Gateway)"   ## durable origin from the pre-kill bake
+kvm_disk_source_path() { printf '%s\n' "${rcv_clean_live}"; }   ## domain pinned at clean-live (post-SIGKILL)
+rcv_rc=0
+kvm_ensure_clean_live Whonix-Gateway warm || rcv_rc=$?
+assert "crash-recovery: pinned-at-clean-live WITH a valid origin RECOVERS (re-bake, not a wedge)" \
+   test "${rcv_rc}" -eq 0
+assert "crash-recovery: re-baked SEEDING from the RECORDED pristine, not the clean-live self-source" \
+   test "${kvm_base_path[Whonix-Gateway]}" = "$(readlink --canonicalize-missing -- "${rcv_true}")"
+assert "crash-recovery: the re-bake ran (convert), not a short-circuit" has 'qemu-convert'
+assert "crash-recovery: the recorded true pristine is preserved (convert source, never deleted)" \
+   test -f "${rcv_true}"
+kvm_disk_source_path() { printf '%s\n' "${PRISTINE}"; }   ## restore
+
+## ================================================================================================
 ## 9. Staleness (false-green oracle): marker + clean-live exist, but provisioning has REPOINTED the
 ##    domain at a NEW disk (a freshly placed pool volume for a new build). Reusing the stale base would
 ##    boot the OLD image and silently PASS a leaking new one. ensure MUST invalidate + re-bake from the
@@ -366,9 +419,10 @@ assert "dirty-overlay: seeded from the overlay BACKING, never the dirty overlay 
 ## 12. Provenance invalidation FAILS CLOSED at the prepared base (never a wedge, never a silent reuse):
 ##     a marker from an OLDER bake (a DIFFERENT script sha) while the domain still points at the prepared
 ##     base -- via a live overlay backing it (a), or DIRECTLY (b) -- must NOT be reused (staleness alone
-##     WOULD reuse) AND must NOT delete the base. There is no recoverable pristine when pinned at the base,
-##     so it dies SETUP with the base intact; a re-import (re-provision) is what re-bakes. Deleting the base
-##     here would brick the exact tool-redeploy steady state the stamp targets.
+##     WOULD reuse) AND must NOT delete the base. No durable origin is recorded in THIS scenario (contrast
+##     case 8c), so there is no recoverable pristine when pinned at the base: it dies SETUP with the base
+##     intact; a re-import (re-provision) or a recorded origin is what re-bakes. Deleting the base here
+##     would brick the exact tool-redeploy steady state the stamp targets.
 ## ================================================================================================
 prov_stale='sha-from-an-older-buggy-bake'
 ## (a) domain pinned at a live overlay whose REAL backing is the clean-live base.
