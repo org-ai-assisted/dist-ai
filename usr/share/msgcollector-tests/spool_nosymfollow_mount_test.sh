@@ -160,7 +160,7 @@ reset_spool() {
 }
 
 ## -- (2) helper mounts nosymfollow + refuses a same-uid spool symlink on read --
-"${helper}" "${run_base}" "${testuid}"
+"${helper}" --mount "${run_base}" "${testuid}"
 opts="$(findmnt --noheadings --output OPTIONS -- "${spool}")" || opts=""
 case ",${opts}," in
   *,nosymfollow,*)
@@ -194,7 +194,7 @@ else
 fi
 
 ## -- (4) Idempotent re-run: already our nosymfollow mount -> exit 0, still mounted. --
-if "${helper}" "${run_base}" "${testuid}" >/dev/null 2>&1; then
+if "${helper}" --mount "${run_base}" "${testuid}" >/dev/null 2>&1; then
   opts2="$(findmnt --noheadings --output OPTIONS -- "${spool}")" || opts2=""
   case ",${opts2}," in
     *,nosymfollow,*)
@@ -224,7 +224,7 @@ reset_spool
 nf_stub="$(mktemp --directory)"
 printf '%s\n' '#!/bin/bash' 'exit 0' > "${nf_stub}/mount"
 chmod u+rwx -- "${nf_stub}/mount"
-if PATH="${nf_stub}:${PATH}" "${helper}" "${run_base}" "${testuid}" >/dev/null 2>&1; then
+if PATH="${nf_stub}:${PATH}" "${helper}" --mount "${run_base}" "${testuid}" >/dev/null 2>&1; then
   ifail "helper reported success though nosymfollow was not applied"
 elif [ -n "$(findmnt --noheadings --output TARGET -- "${spool}" 2>/dev/null || true)" ]; then
   ifail "helper left a non-nosymfollow tmpfs mounted on the spool"
@@ -240,7 +240,7 @@ reset_spool
 fo_stub="$(mktemp --directory)"
 printf '%s\n' '#!/bin/bash' 'exit 32' > "${fo_stub}/mount"
 chmod u+rwx -- "${fo_stub}/mount"
-PATH="${fo_stub}:${PATH}" "${helper}" "${run_base}" "${testuid}" >/dev/null 2>&1 || true
+PATH="${fo_stub}:${PATH}" "${helper}" --mount "${run_base}" "${testuid}" >/dev/null 2>&1 || true
 if [ ! -d "${spool}" ]; then
   ifail "fail-open: spool missing after a mount failure (session locked out)"
 elif [ -n "$(findmnt --noheadings --output TARGET -- "${spool}" 2>/dev/null || true)" ]; then
@@ -253,14 +253,14 @@ fi
 
 ## -- (8) input validation --
 reset_spool
-if "${helper}" "${run_base}" "not-a-uid" >/dev/null 2>&1; then
+if "${helper}" --mount "${run_base}" "not-a-uid" >/dev/null 2>&1; then
   ifail "helper accepted a non-numeric uid"
 else
   ipass "helper rejected a non-numeric uid"
 fi
 
 ## -- (8b) base validation: a base outside /run is rejected before any mount. --
-if "${helper}" "/not-run-base" "${testuid}" >/dev/null 2>&1; then
+if "${helper}" --mount "/not-run-base" "${testuid}" >/dev/null 2>&1; then
   ifail "helper accepted a base outside /run"
 else
   ipass "helper rejected a base outside /run"
@@ -274,7 +274,7 @@ reset_spool
 mkdir --parents -- "${run_base}"
 decoy="$(mktemp --directory)"
 ln --symbolic -- "${decoy}" "${spool}"
-if "${helper}" "${run_base}" "${testuid}" >/dev/null 2>&1; then
+if "${helper}" --mount "${run_base}" "${testuid}" >/dev/null 2>&1; then
   ifail "helper mounted through a symlinked per-uid entry"
 elif [ -n "$(findmnt --noheadings --output TARGET -- "${decoy}" 2>/dev/null || true)" ]; then
   ifail "helper mounted onto the symlink target"
@@ -311,7 +311,7 @@ chmod 0700 -- "${victim}"
 printf '%s\n' secret > "${victim}/key"
 chmod 0644 -- "${victim}/key"
 ln --symbolic -- "${victim}" "${run_base}"
-if "${helper}" "${run_base}" "${testuid}" >/dev/null 2>&1; then
+if "${helper}" --mount "${run_base}" "${testuid}" >/dev/null 2>&1; then
   ifail "helper proceeded on a symlinked parent"
 elif [ "$(stat --format='%a' -- "${victim}")" != "700" ]; then
   ifail "helper widened the symlink target to mode $(stat --format='%a' -- "${victim}") before refusing"
@@ -332,6 +332,32 @@ fi
 umount -- "${victim}/${testuid}" 2>/dev/null || true
 rm -- "${run_base}" 2>/dev/null || true
 rm --recursive --force -- "${victim}" 2>/dev/null || true
+
+## -- (11) verb REQUIRED: a bare invocation (no verb) is refused -- no implicit
+## mount default, so neither mount nor teardown is the bare case. --
+reset_spool
+rm --recursive --force -- "${run_base}" 2>/dev/null || true
+if "${helper}" "${run_base}" "${testuid}" >/dev/null 2>&1; then
+  ifail "helper accepted a bare invocation with no verb (implicit mode not dropped)"
+else
+  ipass "missing verb refused (no implicit mount)"
+fi
+
+## -- (12) --mkdir-only: provisions the root-owned base + user-owned per-uid dir
+## WITHOUT mounting (the chroot / image-build-safe form, no tmpfs). --
+reset_spool
+rm --recursive --force -- "${run_base}" 2>/dev/null || true
+if ! "${helper}" --mkdir-only "${run_base}" "${testuid}" >/dev/null 2>&1; then
+  ifail "--mkdir-only failed to provision the dirs"
+elif [ -n "$(findmnt --noheadings --output TARGET -- "${run_base}/${testuid}" 2>/dev/null || true)" ]; then
+  ifail "--mkdir-only mounted a tmpfs (expected plain dirs only)"
+elif [ "$(stat --format='%u' -- "${run_base}")" != "0" ] || [ "$(stat --format='%a' -- "${run_base}")" != "711" ]; then
+  ifail "--mkdir-only base not root-owned 0711 (owner $(stat --format='%u' -- "${run_base}"), mode $(stat --format='%a' -- "${run_base}"))"
+elif [ "$(stat --format='%u' -- "${run_base}/${testuid}")" != "${testuid}" ] || [ "$(stat --format='%a' -- "${run_base}/${testuid}")" != "700" ]; then
+  ifail "--mkdir-only per-uid dir not owner ${testuid} mode 0700"
+else
+  ipass "--mkdir-only provisioned root-owned 0711 base + user-owned 0700 per-uid dir, no mount"
+fi
 
 if [ "${fail_count}" -ne 0 ]; then
   exit 1

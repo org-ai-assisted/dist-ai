@@ -51,7 +51,7 @@ start_ok=0
 stop_ok=0
 for line in "${lines[@]}"; do
   case "${line}" in
-    'ExecStartPost=-/usr/libexec/helper-scripts/per-uid-runtime-mount /run/flocker %i')
+    'ExecStartPost=-/usr/libexec/helper-scripts/per-uid-runtime-mount --mount /run/flocker %i')
       start_ok=1
       ;;
     'ExecStopPost=-/usr/libexec/helper-scripts/per-uid-runtime-mount --umount /run/flocker %i')
@@ -63,7 +63,7 @@ done
 if [ "${start_ok}" = "1" ]; then
   ok "ExecStartPost mounts /run/flocker via per-uid-runtime-mount (%i, best-effort)"
 else
-  notok "ExecStartPost does not best-effort invoke per-uid-runtime-mount /run/flocker %i"
+  notok "ExecStartPost does not best-effort invoke per-uid-runtime-mount --mount /run/flocker %i"
 fi
 if [ "${stop_ok}" = "1" ]; then
   ok "ExecStopPost tears down /run/flocker via per-uid-runtime-mount --umount"
