@@ -501,10 +501,15 @@ def exec_launcher_clean_env(args, timeout: int = 150):
 LAUNCHER_ORCH_SENTINEL = 'SYSTEMCHECK-ORCH-REACHED'
 
 
-def exec_launcher_forced_fallback(args, timeout: int = 150):
+def exec_launcher_forced_fallback(args, timeout: int = 150,
+                                  extra_env: "dict | None" = None):
     """EXECUTE the real launcher on the UNCONFINABLE path, end to end THROUGH the
     lockfile.sh self-lock re-exec, with a STUB orchestrator so a test can prove the
     run reached it (and with which args).
+
+    extra_env overlays extra variables on the minimal env (e.g. an inherited FLOCKER
+    from an outer flock/lockfile.sh user, or a caller-preset SYSTEMCHECK_ALLOW_UNCONFINED)
+    so a test can assert the authorization rides argv, not the environment.
 
     exec_launcher_clean_env's `env -i` has NO XDG_RUNTIME_DIR, so lockfile.sh aborts
     creating its lock dir BEFORE the `exec env FLOCKER=...` re-exec -- the
@@ -545,11 +550,14 @@ def exec_launcher_forced_fallback(args, timeout: int = 150):
         cmd += ['--ro-bind', launcher, '/usr/bin/systemcheck']
         cmd += ['--ro-bind', orch, '/usr/libexec/systemcheck/systemcheck']
         cmd += ['--dir', '/tmp/xdg']
-        cmd += ['/usr/bin/env', '-i',
-                f'PATH={stub_bin}:/usr/bin:/bin',
-                'HOME=/tmp/xdg',
-                'XDG_RUNTIME_DIR=/tmp/xdg',
-                '/usr/bin/systemcheck', *args]
+        env_assignments = [
+            f'PATH={stub_bin}:/usr/bin:/bin',
+            'HOME=/tmp/xdg',
+            'XDG_RUNTIME_DIR=/tmp/xdg',
+        ]
+        for key, val in (extra_env or {}).items():
+            env_assignments.append(f'{key}={val}')
+        cmd += ['/usr/bin/env', '-i', *env_assignments, '/usr/bin/systemcheck', *args]
         return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
 
 

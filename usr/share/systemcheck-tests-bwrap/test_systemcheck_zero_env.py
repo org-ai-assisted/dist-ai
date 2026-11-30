@@ -132,6 +132,44 @@ class TestForcedFallbackReexec(unittest.TestCase):
             LAUNCHER_ORCH_SENTINEL, out,
             f'the orchestrator must NOT run when confinement is refused:\n{out}')
 
+    def test_inherited_flocker_does_not_break_the_override(self) -> None:
+        ## An outer flock/lockfile.sh user EXPORTS FLOCKER (its own $0), so a
+        ## descendant systemcheck sees FLOCKER already set on its first pass. The
+        ## --allow-unconfined override must still reach the orchestrator: the flag
+        ## rides the lockfile re-exec in argv, so the re-run re-authorizes. Regression
+        ## for the FLOCKER-gated marker, which dropped the authorization across the
+        ## re-exec under an inherited FLOCKER and fail-closed exit 1'd despite the flag.
+        proc = exec_launcher_forced_fallback(
+            ['--allow-unconfined', '--verbose', '--ci'],
+            extra_env={'FLOCKER': '/usr/bin/some-parent-wrapper'})
+        out = proc.stdout + proc.stderr
+        self.assertIn(
+            LAUNCHER_ORCH_SENTINEL, out,
+            f'inherited FLOCKER broke --allow-unconfined (rc={proc.returncode}):\n{out}')
+        self.assertEqual(proc.returncode, 0, out)
+        self.assertNotIn('cannot establish', out, out)
+        self.assertEqual(
+            out.count('running UNCONFINED'), 1,
+            f'the unconfined warning must print exactly once:\n{out}')
+
+    def test_preset_env_marker_cannot_bypass_fail_closed(self) -> None:
+        ## No --allow-unconfined flag, but a caller presets both FLOCKER and the
+        ## internal marker SYSTEMCHECK_ALLOW_UNCONFINED=1. Fail-closed must HOLD: the
+        ## authorization is argv-only, so the env cannot flip it. Regression for the
+        ## FLOCKER-gated marker, which this exact input bypassed (ran unconfined,
+        ## silently). (Not a real boundary gain either way -- SYSTEMCHECK_CONFINE=0 is
+        ## the documented opt-out -- but the fail-closed default must not be
+        ## env-flippable through the internal marker.)
+        proc = exec_launcher_forced_fallback(
+            ['--verbose', '--ci'],
+            extra_env={'FLOCKER': 'x', 'SYSTEMCHECK_ALLOW_UNCONFINED': '1'})
+        out = proc.stdout + proc.stderr
+        self.assertNotEqual(proc.returncode, 0, out)
+        self.assertIn('cannot establish', out, out)
+        self.assertNotIn(
+            LAUNCHER_ORCH_SENTINEL, out,
+            f'preset env marker reached the orchestrator unconfined:\n{out}')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -555,8 +555,9 @@ class LauncherAllowUnconfinedExtraction(unittest.TestCase):
     def _extract(self, args: list, env: "dict | None" = None) -> tuple:
         ## Source the launcher (was_executed guard -> main() does not run), call the
         ## extractor, and print the resulting globals for parsing. `env`, if given,
-        ## is overlaid on the child environment (e.g. to preset the re-exec marker
-        ## and/or the lockfile.sh FLOCKER sentinel).
+        ## is overlaid on the child environment (e.g. to assert that a caller-preset
+        ## SYSTEMCHECK_ALLOW_UNCONFINED / FLOCKER never changes the parse -- the
+        ## extractor reads authorization only from argv).
         hs = os.environ.get('HELPER_SCRIPTS_PATH', '')
         quoted = ' '.join(shlex.quote(a) for a in args)
         script = (
@@ -599,25 +600,31 @@ class LauncherAllowUnconfinedExtraction(unittest.TestCase):
         self.assertEqual(allow, '0')
         self.assertEqual(fwd, '-- --allow-unconfined')
 
-    def test_preset_marker_without_flocker_is_ignored(self) -> None:
-        ## A caller-preset SYSTEMCHECK_ALLOW_UNCONFINED=1 on a FIRST pass (no
-        ## lockfile.sh re-exec, so no FLOCKER) must NOT authorize -- it is a
-        ## launcher-internal re-exec marker, not a user override. Honoring it here
-        ## would silently bypass the fail-closed default (the documented overrides
-        ## are the --allow-unconfined flag and SYSTEMCHECK_CONFINE=0).
-        allow, fwd = self._extract(
-            ['--verbose'], env={'SYSTEMCHECK_ALLOW_UNCONFINED': '1'})
-        self.assertEqual(allow, '0')
-        self.assertEqual(fwd, '--verbose')
+    def test_env_never_authorizes_regardless_of_flocker(self) -> None:
+        ## Authorization is read ONLY from the --allow-unconfined flag, NEVER from the
+        ## environment. A caller-preset SYSTEMCHECK_ALLOW_UNCONFINED=1 must not
+        ## authorize, at ANY FLOCKER value -- unset, a parent's path, or systemcheck's
+        ## own $0 (a forged lockfile.sh sentinel). Regression for the FLOCKER-gated
+        ## marker that a caller could flip with FLOCKER + the preset marker (the gate
+        ## was no boundary anyway: SYSTEMCHECK_CONFINE=0 is the documented opt-out).
+        for flocker in (None, '/usr/bin/some-parent-wrapper', '/usr/bin/systemcheck'):
+            env = {'SYSTEMCHECK_ALLOW_UNCONFINED': '1'}
+            if flocker is not None:
+                env['FLOCKER'] = flocker
+            allow, fwd = self._extract(['--verbose'], env=env)
+            self.assertEqual(allow, '0', f'env authorized with FLOCKER={flocker!r}')
+            self.assertEqual(fwd, '--verbose')
 
-    def test_marker_honored_under_flocker_reexec(self) -> None:
-        ## Inside the lockfile.sh re-exec (FLOCKER set by its exec), the marker IS
-        ## honored: that is how the stripped flag's intent survives the re-exec so
-        ## the re-run authorizes without the (now-absent) --allow-unconfined.
-        allow, _fwd = self._extract(
-            ['--verbose'],
-            env={'SYSTEMCHECK_ALLOW_UNCONFINED': '1', 'FLOCKER': '/usr/bin/systemcheck'})
-        self.assertEqual(allow, '1')
+    def test_flag_authorizes_regardless_of_inherited_flocker(self) -> None:
+        ## The flag authorizes even when FLOCKER is already set by an outer
+        ## flock/lockfile.sh user (a realistic inherited value). Regression for the
+        ## gate that dropped authorization across the re-exec when FLOCKER was
+        ## inherited -> a false fail-closed exit 1 despite --allow-unconfined.
+        for flocker in ('/usr/bin/some-parent-wrapper', '/usr/bin/systemcheck'):
+            allow, fwd = self._extract(
+                ['--allow-unconfined', '--verbose'], env={'FLOCKER': flocker})
+            self.assertEqual(allow, '1', f'flag dropped with FLOCKER={flocker!r}')
+            self.assertEqual(fwd, '--verbose')
 
 
 class LauncherCleanEnvAllowlist(unittest.TestCase):
