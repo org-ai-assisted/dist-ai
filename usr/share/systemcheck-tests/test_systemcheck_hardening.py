@@ -30,9 +30,10 @@ Locked here:
   * the re-exec SKIP guards: the launcher does NOT re-confine (no exec loop)
     when already confined / the autostart service (SYSTEMCHECK_HARDENED=1), or
     opted out (SYSTEMCHECK_CONFINE=0).
-  * FS-view confinement: ProtectSystem=full with NO ReadWritePaths carve-out and
-    NO unmerged drop-in -- read via systemd's line-continuation rule so a '\'
-    hiding the [Service] header cannot false-green an unconfined unit.
+  * FS-view confinement: ProtectSystem=full with NO ReadWritePaths / BindPaths
+    carve-out and NO unmerged drop-in. The unit is read as flat KEY=value lines;
+    a line continuation (which could hide the [Service] header) is REFUSED rather
+    than emulated, and the merged-config ground truth is `systemctl --user show`.
 """
 
 import glob
@@ -69,58 +70,49 @@ _NON_HARDENING_KEYS = {'Type', 'ExecStart', 'RemainAfterExit', 'Description',
                        'Environment'}
 
 
-def _logical_lines(path: str) -> list:
-    """Read a systemd unit as systemd reads it: join a physical line ending in an
-    ODD number of backslashes with the next (line continuation). Without this a
-    trailing '\\' on a [Unit] value swallows the following '[Service]' header --
-    systemd then attributes the directives below it to [Unit] and IGNORES them,
-    while a naive line-by-line scan still counts them as [Service]: a false green
-    where the real unit runs UNCONFINED. The join also keeps a legitimately
-    continued directive (a wrapped SystemCallFilter=) a single value.
+def _service_lines() -> list:
+    """Physical lines of the shipped unit, newline-stripped."""
+    with open(_service_path(), encoding='utf-8') as fh:
+        return [raw.rstrip('\n') for raw in fh]
 
-    Whitespace is deliberately NOT normalized here: the shipped unit is ASCII (the
-    systemcheck repo's R-001 style gate rejects a non-ASCII leading space / NBSP
-    at commit), so Python str.strip()'s wider whitespace set cannot diverge from
-    systemd's ASCII-only stripping on a COMMITTED file. A non-ASCII-whitespace
-    directive is both gate-blocked and adversarial -- outside this guard's
-    AI-accident scope. The effective-config ground truth, which also covers
-    drop-ins and carve-outs, is `systemctl --user show systemcheck.service -p
-    ...`; it needs a live --user manager this strict (no-skip) suite cannot
-    assume on a CI runner, so this stays a file check honest about its scope."""
-    out: list = []
-    pending = ''
-    with open(path, encoding='utf-8') as fh:
-        for raw in fh:
-            phys = raw.rstrip('\n')
-            trailing = len(phys) - len(phys.rstrip('\\'))
-            if trailing % 2 == 1:
-                ## odd trailing backslash: continuation -- drop it, accumulate.
-                pending += phys[:-1]
-                continue
-            out.append(pending + phys)
-            pending = ''
-    if pending:
-        out.append(pending)
-    return out
+
+def _line_continuations(lines: list) -> list:
+    """Physical lines ending in an ODD number of backslashes -- a systemd line
+    continuation. This guard deliberately does NOT emulate systemd's continuation
+    grammar (comment-line skipping across a join, backslash->space, leading-
+    whitespace trimming): reproducing it faithfully is the reinvent-a-parser trap,
+    and getting it wrong is itself a false-green (a '\\' on a [Unit] value can hide
+    the [Service] header, making an UNCONFINED unit look confined). So the guard
+    REFUSES a unit that uses continuation (FsViewConfinement.test_service_unit_is_flat
+    fails loud) and points at the effective-config ground truth,
+    `systemctl --user show systemcheck.service -p ...` (it needs a live --user
+    manager this strict no-skip CI suite cannot assume, hence the file check). The
+    shipped unit is flat KEY=value lines, so this never fires in practice."""
+    return [ln for ln in lines if (len(ln) - len(ln.rstrip('\\'))) % 2 == 1]
 
 
 def _hardening_directives(lines: list) -> dict:
     """{key: [values]} for every [Service] directive that is not lifecycle/
     metadata. Per-key LIST (not last-write-wins): systemd directives repeat with
     append semantics (two SystemCallFilter= lines), and a dict would hide
-    divergence in an earlier occurrence -- the exact drift the guard catches."""
+    divergence in an earlier occurrence. Flat-line reading matching systemd: skip
+    a line whose first non-whitespace char is '#' or ';', and strip whitespace
+    around the KEY=VALUE '=' (the continuation case this does not join is refused
+    by test_service_unit_is_flat)."""
     out: dict = {}
     in_service = False
     for raw in lines:
         line = raw.strip()
+        if not line or line.startswith('#') or line.startswith(';'):
+            continue
         if line.startswith('['):
             in_service = line == '[Service]'
             continue
-        if not in_service or line.startswith('#') or '=' not in line:
+        if not in_service or '=' not in line:
             continue
         key, val = line.split('=', 1)
-        if key not in _NON_HARDENING_KEYS:
-            out.setdefault(key, []).append(val)
+        if key.strip() not in _NON_HARDENING_KEYS:
+            out.setdefault(key.strip(), []).append(val.strip())
     return out
 
 
@@ -166,9 +158,9 @@ class LauncherHardeningDriftGuard(unittest.TestCase):
 
     @staticmethod
     def _service_hardening() -> dict:
-        ## Read via systemd's continuation rule (a trailing '\' hiding [Service]
-        ## is a false-green vector), then collect the [Service] hardening keys.
-        return _hardening_directives(_logical_lines(_service_path()))
+        ## Flat-line read (the shipped unit uses no continuation -- asserted by
+        ## FsViewConfinement.test_service_unit_is_flat), then the [Service] keys.
+        return _hardening_directives(_service_lines())
 
     @staticmethod
     def _launcher_hardening() -> dict:
@@ -214,19 +206,34 @@ class FsViewConfinement(unittest.TestCase):
             self._directives().get('ProtectSystem'), ['full'],
             'ProtectSystem=full makes the integrity-critical tree read-only')
 
+    def test_service_unit_is_flat(self) -> None:
+        ## The file-based guard reads flat KEY=value lines; it does NOT emulate
+        ## systemd's line-continuation grammar (a '\' hiding [Service] is a
+        ## false-green vector, and a wrong emulation is one too). Refuse a
+        ## continued unit here -- fail loud -- rather than mis-read it; validate
+        ## such a unit via `systemctl --user show`.
+        cont = _line_continuations(_service_lines())
+        self.assertEqual(
+            cont, [],
+            'systemcheck.service uses line continuation this guard does not '
+            'emulate (%r); un-wrap it or validate via `systemctl --user show`'
+            % cont)
+
     def test_no_writable_carveout(self) -> None:
         ## A present-keys check alone misses a carve-out: ProtectSystem=full
         ## read-only-mounts /usr /boot /etc, but a ReadWritePaths= (systemd
-        ## applies the longer path LAST, so it wins) binds the integrity tree back
-        ## read-write and silently defeats the protection. The design needs NONE,
-        ## so assert absent at both sites (the drift guard keeps the launcher in
-        ## step, so a mirrored carve-out cannot slip through as "matching").
-        carve = [v for v in self._directives().get('ReadWritePaths', [])
-                 if v.strip()]
-        self.assertEqual(
-            carve, [],
-            'ReadWritePaths carves the ProtectSystem=full tree back writable: %r'
-            % carve)
+        ## applies the longer path LAST, so it wins) or a writable BindPaths=
+        ## binds the integrity tree back read-write and silently defeats the
+        ## protection. The design needs NONE, so assert both absent at this site
+        ## (the drift guard keeps the launcher in step, so a mirrored carve-out
+        ## cannot slip through as "matching").
+        h = self._directives()
+        for key in ('ReadWritePaths', 'BindPaths'):
+            carve = [v for v in h.get(key, []) if v.strip()]
+            self.assertEqual(
+                carve, [],
+                '%s carves the ProtectSystem=full tree back writable: %r'
+                % (key, carve))
 
     def test_no_unmerged_dropins(self) -> None:
         ## This guard and the drift guard read ONLY the main unit file. A
@@ -244,46 +251,39 @@ class FsViewConfinement(unittest.TestCase):
 
 
 class ServiceUnitParseRobustness(unittest.TestCase):
-    """The service-unit reader must agree with systemd on the EFFECTIVE config,
-    not a naive physical-line scan. Regression for the false-green paths grok
-    flagged: a backslash continuation that hides the [Service] header, and a
-    wrapped directive value."""
+    """The reader must match systemd on the flat shipped shape AND refuse the one
+    construct it does not emulate (line continuation). Regression for the
+    false-green paths grok/agy flagged: a '\' hiding [Service], a '#'/';' comment
+    counted as a directive, and whitespace around '='."""
 
-    def _hardening(self, body: str) -> dict:
-        fd, path = tempfile.mkstemp(suffix='.service')
-        try:
-            with os.fdopen(fd, 'w', encoding='utf-8') as fh:
-                fh.write(body)
-            return _hardening_directives(_logical_lines(path))
-        finally:
-            os.unlink(path)
+    def test_line_continuation_is_detected(self) -> None:
+        ## A '\'-continued line (here a [Unit] value that would swallow the
+        ## [Service] header) is FLAGGED so test_service_unit_is_flat fails loud --
+        ## the guard refuses it rather than mis-emulate systemd's join.
+        cont = _line_continuations(
+            '[Unit]\nDescription=p \\\n[Service]\nProtectSystem=full'.split('\n'))
+        self.assertTrue(cont, 'a trailing-backslash continuation must be detected')
 
-    def test_continuation_hiding_service_header_not_counted(self) -> None:
-        ## A [Unit] value ending in '\' swallows the [Service] header; systemd
-        ## leaves ProtectSystem orphaned in [Unit] (effective ProtectSystem=no),
-        ## so the reader must NOT report it as a [Service] directive. A naive
-        ## per-line scan sees the literal '[Service]' line and counts it: green
-        ## while the real unit is unconfined.
-        h = self._hardening(
-            '[Unit]\nDescription=p \\\n[Service]\n'
-            'Type=oneshot\nExecStart=/bin/true\nProtectSystem=full\n')
-        self.assertNotIn('ProtectSystem', h, h)
+    def test_comment_lines_not_counted(self) -> None:
+        ## '#' and ';' comments (systemd skips either, leading whitespace and all)
+        ## must not be parsed as directives -- a naive '=' split made '; Key=val'
+        ## a bogus key.
+        h = _hardening_directives(
+            '[Service]\n  ; ProtectSystem=full\n  # ProtectHome=yes'.split('\n'))
+        self.assertEqual(h, {}, h)
 
-    def test_wrapped_directive_value_joined(self) -> None:
-        ## A legitimately backslash-continued directive joins into ONE value, as
-        ## systemd sees it -- not a truncated '...\\' plus a dropped tail.
-        h = self._hardening(
-            '[Service]\nType=oneshot\nExecStart=/bin/true\n'
-            'SystemCallFilter=~memfd_create \\\n@clock\n')
-        self.assertEqual(h.get('SystemCallFilter'), ['~memfd_create @clock'], h)
+    def test_whitespace_around_equals_stripped(self) -> None:
+        ## systemd strips around '='; 'ProtectSystem = full' is ProtectSystem,
+        ## not 'ProtectSystem ' -> a key the asserts would never match.
+        h = _hardening_directives('[Service]\nProtectSystem = full'.split('\n'))
+        self.assertEqual(h.get('ProtectSystem'), ['full'], h)
 
-    def test_writable_carveout_is_captured(self) -> None:
-        ## A ReadWritePaths carve-out must be captured so FsViewConfinement can
-        ## reject it (it defeats ProtectSystem=full).
-        h = self._hardening(
-            '[Service]\nType=oneshot\nExecStart=/bin/true\n'
-            'ProtectSystem=full\nReadWritePaths=/usr/bin /etc\n')
-        self.assertEqual(h.get('ReadWritePaths'), ['/usr/bin /etc'], h)
+    def test_flat_directives_captured(self) -> None:
+        ## the shipped flat shape: keys collected, carve-out visible for rejection.
+        h = _hardening_directives(
+            '[Service]\nProtectSystem=full\nReadWritePaths=/usr/bin'.split('\n'))
+        self.assertEqual(h.get('ProtectSystem'), ['full'], h)
+        self.assertEqual(h.get('ReadWritePaths'), ['/usr/bin'], h)
 
 
 class LauncherConfineSkipLogic(unittest.TestCase):
@@ -388,6 +388,7 @@ class LauncherCleanEnvAllowlist(unittest.TestCase):
         ## (nothing exec'd before it), and no assignment may carry an injection-var name.
         prog_idx = next((i for i, a in enumerate(after_i) if '=' not in a), None)
         self.assertIsNotNone(prog_idx, 'no program after env -i: %r' % after_i)
+        assert prog_idx is not None  ## narrow for mypy; assertIsNotNone is the test
         self.assertEqual(
             after_i[prog_idx], '/usr/bin/systemcheck',
             'first non-assignment must be systemcheck, nothing exec d before it: %r'
