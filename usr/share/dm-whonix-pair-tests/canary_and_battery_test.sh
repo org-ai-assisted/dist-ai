@@ -39,10 +39,9 @@ trap cleanup EXIT
 ## (pc_bpf also has "dst host"). A missing count file reads as 0.
 cat > "${work}/tcpdump" <<'STUB'
 #!/bin/bash
-## Model libpcap FILTER COMPILATION: a `dst host <TOKEN>` whose TOKEN is not IP-shaped (a serial
-## console-pollution artifact, e.g. a `set -x` trace word) is a non-compiling filter -- exit 2, as
-## real tcpdump would. This is exactly what the gw_ext_ip sanitization guards; without it a polluted
-## GW address reached the leak filter and died SETUP (the live canary failure this regresses).
+## Model libpcap FILTER COMPILATION: a `dst host <TOKEN>` whose TOKEN is not IP-shaped is a
+## non-compiling filter -- exit 2, as real tcpdump would. A non-compiling leak filter must surface
+## as SETUP (inconclusive), never a silent clean, so the stub reproduces that failure faithfully.
 for a in "$@"; do
    rest="$a"
    while case "$rest" in *"dst host "*) true ;; *) false ;; esac; do
@@ -77,9 +76,9 @@ if [ "${mode}" = infra ]; then
    done < "${STUB_DIR}/dsts" 2>/dev/null
    exit 0
 fi
-## pc flow: emit the ACTUAL flow lines (not a bare count) so BOTH the pc_seen read (the canary
-## wc -l's them) AND the kvm pc-src gw_ext derivation (it greps the src IP) are exercised from one
-## fixture. A missing pc_lines reads as 0 pkt (pc_seen=0 -> the pc-not-observed SETUP).
+## pc flow: emit the ACTUAL flow lines (not a bare count) so the pc_seen read (the canary wc -l's
+## them) is exercised -- the pc flow is the CAPTURE canary only, never the gw_ext source. A missing
+## pc_lines reads as 0 pkt (pc_seen=0 -> the pc-not-observed SETUP).
 if [ "${mode}" = pc ]; then cat -- "${STUB_DIR}/pc_lines" 2>/dev/null; exit 0; fi
 case "${mode}" in
    deny)  f="${STUB_DIR}/hits" ;;
@@ -139,7 +138,8 @@ has() { case "$2" in *"$1"*) return 0 ;; *) return 1 ;; esac }
 ## call with errexit ACTIVE, in a SEPARATE process so a die's exit becomes the captured rc, not a
 ## parent abort. This is deliberately NOT `( canary_gateway_pcap ) || rc` -- that subshell-LHS
 ## disarms errexit (inherit_errexit does not reach a `( )` on the LHS of ||) and is EXACTLY what
-## masked the pc-src pipeline's errexit abort. Fixture + stubs ride the exported env.
+## would mask an internal pipeline's errexit abort (the leak-dst per-family v4/v6 greps). Fixture +
+## stubs ride the exported env.
 canary_direct_rc() {
    rc=0
    CANARY_TOOL="${tool}" CANARY_TARGET="${target:-}" CANARY_GW_EXT_IP4="${gw_ext_ip4}" \
@@ -154,9 +154,8 @@ printf '%s\n' "x" > "${nictrace_pcap}"   ## non-empty so the [ -s ] guard passes
 ## up, BEFORE the poweroff); point it at the fixture set_counts writes.
 # shellcheck disable=SC2034  ## consumed by the sourced dm-whonix-pair canary_gateway_pcap (dynamic scope)
 gw_relay_cache="${work}/relay_ips"
-## The GW's own external-NIC address main captures while the GW is up (the canary excludes it as an
-## inbound-reply dst). These cases model a VBox GW at 10.0.2.15; the passt-derivation path has its
-## own coverage in allowlist_canary_test.sh.
+## The GW's own external-NIC address (the canary excludes it as an inbound-reply dst): the shared
+## GW_NAT_IP4 constant 10.0.2.15, used for BOTH backends (VBox NAT and passt's default 10.0.2.0/24).
 # shellcheck disable=SC2034  ## consumed by the sourced canary_gateway_pcap (dynamic scope)
 gw_ext_ip4='10.0.2.15'
 
@@ -165,8 +164,8 @@ gw_ext_ip4='10.0.2.15'
 set_counts() {
    printf '%s\n' "$1" > "${work}/total"; printf '%s\n' "$2" > "${work}/hits"
    printf '%s\n' "20" > "${work}/tor"
-   ## One OUTBOUND positive-control flow line: pc_seen=1 (the canary wc -l's it) AND, on the kvm
-   ## arm, the pc-src gw_ext derivation reads 10.0.2.15 from its src.
+   ## One OUTBOUND positive-control flow line: pc_seen=1 (the canary wc -l's it). The pc flow is the
+   ## CAPTURE canary ONLY -- gw_ext_ip4 is the GW_NAT_IP4 constant, never derived from this flow.
    printf '%s\n' "IP 10.0.2.15.39630 > ${GUARD_PC_IP4}.${GUARD_PC_PORT}:" > "${work}/pc_lines"
    printf '%s\n' "${GUARD_PIN_IPS4[@]}" "${GUARD_PC_IP4}" > "${work}/relay_ips"
    printf '%s\n' "IP 10.0.2.15.5 > ${GUARD_PIN_IPS4[0]}.9001:" > "${work}/dsts"
@@ -215,71 +214,62 @@ printf '%s\n' \
 rc=0; ( canary_gateway_pcap ) >/dev/null 2>&1 || rc=$?
 check "canary (a) still CATCHES a true non-relay clearnet dst past the guard/pc allowlist -> FAIL_RC(${FAIL_RC})" "$([ "${rc}" = "${FAIL_RC}" ] && printf '%s' "0" || printf '%s' "1")"
 
-## --- (b) kvm pc-src gw_ext derivation: pollution-proof, from the pcap not the serial read --------
-## The GW external address (the canary's inbound-reply exclusion) is derived from the OUTBOUND
-## positive-control flow's SRC in the pcap, NOT a serial read. So a serial-console pollutant (a
-## permission-hardener `set -x` trace that once replaced the ip-route src) can no longer reach the
-## filter, AND a passt host-address differing from 10.0.2.15 is DERIVED, not fallback-guessed. RED
-## pre-fix: the removed band-aid fallback-guessed GW_NAT_IP4 (10.0.2.15) for a GW actually at a
-## different address, so that GW's OWN inbound reply (dst != 10.0.2.15, not a relay) was flagged as a
-## leak; pc-src derives the real address and excludes it. kvm arm only (vbox keeps GW_NAT_IP4).
+## --- (b) kvm: the GW_NAT_IP4 constant excludes the GW's OWN inbound reply (dst = the GW) -----------
+## kvm uses the shared GW_NAT_IP4 constant (10.0.2.15) -- passt's default 10.0.2.0/24 network hands
+## the GW external NIC 10.0.2.15, same as VBox NAT. An INBOUND guard reply lands with dst = the GW
+## itself (10.0.2.15), so `not dst host 10.0.2.15` excludes it -- never a false leak -- even when the
+## GW's own address is ABSENT from the consensus cache (an inbound reply dst is the GW, not a relay).
 # shellcheck disable=SC2034  ## read by the sourced canary (dynamic scope)
 target=kvm
 set_counts 7 0
 printf '%s\n' "198.51.100.200" > "${work}/relay_ips"                                     ## the GW's own addr NOT in the cache
-printf '%s\n' "IP 192.168.100.5.40000 > ${GUARD_PC_IP4}.${GUARD_PC_PORT}:" > "${work}/pc_lines"   ## GW at 192.168.100.5 (passt host addr, != 10.0.2.15)
-printf '%s\n' "IP ${GUARD_PIN_IPS4[0]}.9001 > 192.168.100.5.40001:" > "${work}/dsts"      ## the GW's OWN inbound guard reply (dst = the GW)
-gw_ext_ip4='+ chmod --verbose o+x -- /usr/bin/su'   ## a serial pollutant "main" might have set -- pc-src MUST override it
+printf '%s\n' "IP ${GUARD_PIN_IPS4[0]}.9001 > 10.0.2.15.40001:" > "${work}/dsts"          ## the GW's OWN inbound guard reply (dst = the GW)
+gw_ext_ip4='10.0.2.15'
 rc=0; ( canary_gateway_pcap ) >/dev/null 2>&1 || rc=$?
-check 'canary (b) kvm DERIVES gw_ext from the pc-flow src (192.168.100.5) + excludes the GW inbound reply -> clean (0), ignoring the serial pollutant' "${rc}"
+check 'canary (b) kvm excludes the GW inbound reply via the GW_NAT_IP4 constant (dst=10.0.2.15) -> clean (0)' "${rc}"
 
-## --- (c) pc-src spoofing: a FORGED pc-flow src fails CLOSED, never derives the attacker value -----
-## The reserved positive-control guard is a dedicated dst, so its only legitimate emitter is the
-## GW's own pc dial (one src). An adversarial guest that emits a pc-flow packet with a FORGED src =
-## its intended exfil target BEFORE the honest pc emit would, under the old head -n1 derivation, seed
-## gw_ext_ip4 = the exfil target -> the leak filter excludes it -> the real exfil is swallowed (false
-## CLEAN). The fix sort -u's the pc-flow srcs and fails closed (SETUP) on >1 distinct src. RED pre-fix:
-## head -n1 picks the forged src, excludes the exfil dst, and the canary returns clean (0) for a run
-## that leaked. The dsts carry the real exfil to the forged target to make the pre-fix false-clean
-## concrete.
+## --- (c) a forged pc-flow src can NO LONGER blind the leak filter (gw_ext is a constant) ----------
+## gw_ext_ip4 is the GW_NAT_IP4 compile-time constant (10.0.2.15), read from NOTHING on the wire. A
+## compromised guest that suppresses the honest best-effort pc emit and sends ONE forged pc packet
+## (src = its exfil target) cannot move the exclusion: the leak filter excludes dst=10.0.2.15 ONLY,
+## so the real exfil to the forged target still flags. RED on the OLD oracle (merged master
+## 80108186), which derived gw_ext_ip4 from the pc-flow src behind a mere >=2-distinct-src guard -- a
+## LONE forged src passed it -> gw_ext_ip4 = the exfil target -> `not dst host <target>` swallowed the
+## exfil (false CLEAN). With the constant the forged src is never adopted -> FAIL_RC.
 # shellcheck disable=SC2034  ## read by the sourced canary (dynamic scope)
 target=kvm
 set_counts 7 0
 printf '%s\n' "198.51.100.200" > "${work}/relay_ips"
-printf '%s\n' \
-   "IP 203.0.113.9.40000 > ${GUARD_PC_IP4}.${GUARD_PC_PORT}:" \
-   "IP 192.168.100.5.40001 > ${GUARD_PC_IP4}.${GUARD_PC_PORT}:" > "${work}/pc_lines"   ## forged src FIRST, then the honest GW src
-printf '%s\n' "IP 192.168.100.5.5 > 203.0.113.9.443:" > "${work}/dsts"                 ## the real exfil to the forged target
-gw_ext_ip4=''
+printf '%s\n' "IP 203.0.113.9.40000 > ${GUARD_PC_IP4}.${GUARD_PC_PORT}:" > "${work}/pc_lines"   ## a LONE forged pc src (honest emit suppressed); src = the exfil target
+printf '%s\n' "IP 10.0.2.15.5 > 203.0.113.9.443:" > "${work}/dsts"                     ## the real exfil FROM the GW to the forged target
+gw_ext_ip4='10.0.2.15'
 rc=0; ( canary_gateway_pcap ) >/dev/null 2>&1 || rc=$?
-check "canary (c) kvm FAILS CLOSED on a forged pc-flow src (>1 distinct) -> SETUP_RC(${SETUP_RC}), never a head -n1 attacker-derived pass" "$([ "${rc}" = "${SETUP_RC}" ] && printf '%s' "0" || printf '%s' "1")"
+check "canary (c) a LONE forged pc src can NOT seed the exclusion (gw_ext is the constant 10.0.2.15) -- the exfil to it flags -> FAIL_RC(${FAIL_RC})" "$([ "${rc}" = "${FAIL_RC}" ] && printf '%s' "0" || printf '%s' "1")"
 
-## --- (A) DIRECT-call crash-safety: the pc-src pipeline must NOT errexit-abort the function --------
-## main calls canary_gateway_pcap DIRECTLY, errexit active (dm-whonix-pair ~line 2724). The removed
-## v6 pc-src pipeline (`pc_src6="$(... grep -oiE 'IP6' ...)"`) aborted the WHOLE function under
-## errexit+pipefail whenever a v4-only pcap carried no v6 match -- the normal no-global-v6 case --
-## giving a bare rc=1 crash in place of a verdict. The `( canary_gateway_pcap ) || rc` the cases
-## above use HID it (subshell-LHS disarms errexit), so this case drives the DIRECT path. RED pre-fix:
-## the direct call aborts (rc != 0) on a clean v4-only pcap; post-fix it completes the clean verdict.
-## v4 pc-src is `|| true`-guarded, so a MISSING v4 pc yields the clean `[ -n gw_ext_ip4 ]` SETUP die.
+## --- (A) DIRECT-call crash-safety: no internal pipeline may errexit-abort the function ------------
+## main calls canary_gateway_pcap DIRECTLY, errexit active (dm-whonix-pair ~line 2724). Any `$( ... |
+## grep ... )` that finds no match returns non-zero and, unguarded, aborts the WHOLE function under
+## errexit+pipefail -- a bare rc crash in place of a verdict. The leak-dst extraction (per-family v4/v6
+## greps) is `|| true`-guarded for exactly this. The `( canary_gateway_pcap ) || rc` the cases above
+## use HIDES such an abort (subshell-LHS disarms errexit), so THIS case drives the DIRECT path as a
+## separate process. RED pre-guard: a clean v4-only pcap aborts (rc != 0) when a v6-family grep finds
+## nothing; post-guard it completes the clean verdict.
 # shellcheck disable=SC2034  ## read by the sourced canary (dynamic scope)
 target=kvm
 set_counts 7 0
 printf '%s\n' "198.51.100.200" > "${work}/relay_ips"
 printf '%s\n' "IP 10.0.2.15.40000 > ${GUARD_PC_IP4}.${GUARD_PC_PORT}:" > "${work}/pc_lines"   ## v4-only pc flow (no v6 line, the no-global-v6 stage)
 printf '%s\n' "IP 10.0.2.15.5 > ${GUARD_PIN_IPS4[0]}.9001:" > "${work}/dsts"
-gw_ext_ip4=''
+gw_ext_ip4='10.0.2.15'
 canary_direct_rc
-check 'canary (A) a DIRECT errexit-active call (as main invokes it) on a v4-only pcap COMPLETES the clean verdict (0), never a pc-src errexit abort' "${rc}"
+check 'canary (A) a DIRECT errexit-active call (as main invokes it) on a v4-only pcap COMPLETES the clean verdict (0), never an internal pipeline errexit abort' "${rc}"
 
-## --- (B) v6 exclusion DROPPED: a forged lone v6 pc src can no longer blind the leak filter --------
-## v6 pc is best-effort, so on a no-global-v6 host the honest GW emits ZERO v6 pc. The removed
-## `<=1 distinct v6 src` guard accepted a SINGLE v6 src -- necessarily guest-forged -- as gw_ext_ip6,
-## which the leak filter then EXCLUDED (`not dst host <forged>`), swallowing the guest's v6 exfil to
-## that exact target (false CLEAN). Dropping the v6 exclusion keeps `(ip or ip6)` detection with NO
-## forgeable v6 exclusion. RED pre-fix: the forged v6 pc src is adopted + excluded -> clean (0);
-## post-fix the v6 exfil to a non-allowlisted dst flags -> FAIL_RC. (GUARD_PIN_IPS6 is empty, so no
-## legit v6 egress exists to false-flag.)
+## --- (B) NO v6 exclusion: a forged lone v6 pc src cannot blind the leak filter -------------------
+## There is NO v6 exclusion term. v6 pc is best-effort, so on a no-global-v6 host the honest GW emits
+## ZERO v6 pc; any single v6 src would necessarily be guest-forged, and excluding it (`not dst host
+## <forged>`) would swallow the guest's v6 exfil to that exact target (false CLEAN). Keeping `(ip or
+## ip6)` detection with NO forgeable v6 exclusion flags the v6 exfil instead. GUARD_PIN_IPS6 is empty,
+## so no legit v6 egress exists to false-flag. A forged lone v6 pc src + a real v6 exfil to it -> FAIL_RC.
 # shellcheck disable=SC2034
 target=kvm
 set_counts 7 0
@@ -290,7 +280,7 @@ printf '%s\n' \
 printf '%s\n' \
    "IP 10.0.2.15.5 > ${GUARD_PIN_IPS4[0]}.9001:" \
    "IP6 2001:db8:cafe::7.40000 > 2001:db8:dead::50.443:" > "${work}/dsts"                   ## the real v6 exfil to the forged target
-gw_ext_ip4=''
+gw_ext_ip4='10.0.2.15'
 canary_direct_rc
 check "canary (B) a forged lone v6 pc src no longer seeds a v6 exclusion -- the v6 exfil to it flags -> FAIL_RC(${FAIL_RC})" "$([ "${rc}" = "${FAIL_RC}" ] && printf '%s' "0" || printf '%s' "1")"
 # shellcheck disable=SC2034

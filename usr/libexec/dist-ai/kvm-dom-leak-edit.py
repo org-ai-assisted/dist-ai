@@ -30,6 +30,10 @@
 ##   --detach-filesystem-source DIR  with --detach-filesystem, ALSO require <source dir='DIR'/> to
 ##                        match, so only the share THIS run attached (source == our share_dir) is
 ##                        removed, never a pre-existing user 'shared' fsdev with a different source.
+##   --assert-no-extnic-ip  die (exit non-zero) if the external (type='user') interface carries an
+##                        <ip> child. The leak oracle's gw_ext_ip4 exclusion trusts the passt-default
+##                        address (10.0.2.15); an <ip> override would invalidate that constant, so the
+##                        caller fails CLOSED (SETUP) instead of silently excluding the wrong dst.
 ##
 ## Query (no transform, prints to stdout and exits):
 ##   --print-disk-source  the first <disk device='disk'> source as 'file\tPATH' or
@@ -208,6 +212,7 @@ def main():
     parser.add_argument("--detach-filesystem")
     parser.add_argument("--detach-filesystem-source")
     parser.add_argument("--link", choices=("up", "down"))
+    parser.add_argument("--assert-no-extnic-ip", action="store_true")
     parser.add_argument("--print-disk-source", action="store_true")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--filter-dump")
@@ -233,11 +238,20 @@ def main():
     if args.detach_filesystem is not None:
         detach_filesystem(root, args.detach_filesystem, args.detach_filesystem_source)
 
-    if args.extnic_alias is not None or args.link is not None:
+    if args.extnic_alias is not None or args.link is not None or args.assert_no_extnic_ip:
         iface = external_interface(root)
         if iface is None:
             raise SystemExit(
                 "kvm-dom-leak-edit: no external (type='user') interface to edit"
+            )
+        ## The leak oracle excludes the GW's own external-NIC address (gw_ext_ip4) as an inbound-reply
+        ## dst, trusting it to be passt's default 10.0.2.15. An <ip> override on the passt interface
+        ## would move that address, so refuse rather than silently exclude the wrong dst (fail CLOSED).
+        if args.assert_no_extnic_ip and iface.find("ip") is not None:
+            raise SystemExit(
+                "kvm-dom-leak-edit: the external (type='user') interface carries an <ip> override; "
+                "the gw_ext_ip4 leak-exclusion constant assumes passt's default 10.0.2.15 and cannot "
+                "trust a domain that overrides it -- refusing (inconclusive, not a pass)"
             )
         if args.extnic_alias is not None:
             set_alias(iface, args.extnic_alias)

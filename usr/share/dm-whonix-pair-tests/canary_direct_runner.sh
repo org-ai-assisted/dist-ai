@@ -7,10 +7,11 @@
 
 ## Invoke canary_gateway_pcap EXACTLY as main does (dm-whonix-pair ~line 2724): a BARE, DIRECT call
 ## with errexit ACTIVE -- never a `( canary_gateway_pcap ) || rc` subshell-LHS, which disarms errexit
-## (inherit_errexit does not reach a `( )` group on the LHS of ||) and so HID the pc-src pipeline's
-## errexit abort. The canary test drives this as a separate PROCESS: a die's exit is then captured as
-## the process rc, not an abort of the parent. Fixture + stubs arrive via the exported env the parent
-## set up; the four canary-local shell vars arrive as CANARY_* env.
+## (inherit_errexit does not reach a `( )` group on the LHS of ||) and so would HIDE an internal
+## pipeline's errexit abort (the leak-dst per-family v4/v6 greps). The canary test drives this as a
+## separate PROCESS: a die's exit is then captured as the process rc, not an abort of the parent.
+## Fixture + stubs arrive via the exported env the parent set up; the canary-local shell vars arrive
+## as CANARY_* env.
 set -o errexit
 set -o nounset
 set -o pipefail
