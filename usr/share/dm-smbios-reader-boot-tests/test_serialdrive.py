@@ -95,6 +95,12 @@ class _FakeGetty:
             assert match is not None
             sentinel = match.group(0)
             self.buf += "%s:%d:%s\n" % (sentinel, self.exec_rc, sentinel)
+        elif line.strip() == "exit":
+            ## login()'s logout of a leftover shell: the login shell exits and serial-getty
+            ## respawns a fresh prompt, so the next thing on the wire is 'login:' again.
+            self.state = "login"
+            self.entered_user = None
+            self.buf += "\nhostname login: "
 
     def read_nonblocking(self, size=1, timeout=None):
         if self.buf:
@@ -104,21 +110,21 @@ class _FakeGetty:
         raise pexpect.TIMEOUT("no data")
 
 
-class _FakeAutologin(_FakeGetty):
-    """pexpect.spawn stand-in for a SYSMAINT AUTO-LOGIN console: NO 'login:' prompt ever, a
-    ready shell already bound to the serial console. The Kicksecure user-sysmaint-split
-    maintenance session auto-logs-in the boot-role account, so a driver attaches straight to
-    a shell. Starts in 'shell' state with a logged-in grml-zsh prompt on the wire; it answers
-    the split-token probe and the exec sentinel (inherited), so login() -> exec_line run end
-    to end once login() detects the ready shell instead of waiting for a prompt that never
-    comes.
+class _FakeLeftoverShell(_FakeGetty):
+    """pexpect.spawn stand-in for a leftover LOGGED-IN shell on the PERSISTENT serial
+    console -- what a prior kvm-exec-local invocation leaves behind, because closing the
+    host-side PTY does not log the guest out. There is NO fresh 'login:' prompt, just a ready
+    shell on the wire. login() must detect it, log it OUT ('exit' -> the getty respawns a
+    prompt), and re-login through the getty, which re-enforces the boot role. Inherits the
+    getty credential state machine for that re-login: <account>/<password> are the role the
+    respawned getty will accept, so a login() asking for a different role is rejected.
     """
 
-    def __init__(self, pid, exec_rc=0):
-        super().__init__(pid, account="sysmaint", password="", exec_rc=exec_rc)
+    def __init__(self, pid, account="sysmaint", password="", exec_rc=0):
+        super().__init__(pid, account=account, password=password, exec_rc=exec_rc)
         self.state = "shell"
-        ## A logged-in sysmaint shell prompt is already on the wire; no 'login:' anywhere.
-        self.buf = "\n[gateway sysmaint ~]% "
+        ## A logged-in shell prompt is already on the wire; no 'login:' anywhere.
+        self.buf = "\n[gateway %s ~]%% " % account
 
 
 def _session(child, timeout=30):
@@ -173,17 +179,44 @@ def test_login_success_survives_last_login_motd():
     assert session.login("user", "") is True
 
 
-def test_login_autologin_console_no_login_prompt():
-    ## RED on the old login(): a SYSMAINT-session boot AUTO-LOGS-IN the boot-role account on
-    ## the console, so there is NEVER a 'login:' prompt -- just a ready shell. The old login()
-    ## hard-required 'login:' and returned False on the timeout (live-caught: dev-root 'force'
-    ## could not reach the auto-logged-in sysmaint shell on a KVM Gateway). login() must fall
-    ## back to probing for a live shell, succeed, and exec_line then runs end to end.
-    con = _FakeAutologin(os.getpid(), exec_rc=0)
+def test_login_leftover_shell_logs_out_and_relogins():
+    ## Live-caught: the serial console is PERSISTENT, so a prior invocation (a sysmaint
+    ## readiness probe) leaves a logged-in shell with NO fresh 'login:' -- closing the host
+    ## PTY does not log the guest out. The old login() waited the whole login window for a
+    ## prompt that never came, exhausted the overall deadline, and its shell-probe fallback
+    ## then had zero budget -> dev-root 'force' read a usable sysmaint shell as a login
+    ## failure. login() must detect the leftover shell, log it OUT so the getty respawns,
+    ## re-login, and reach a ready shell -- so exec_line runs end to end.
+    con = _FakeLeftoverShell(os.getpid(), account="sysmaint", exec_rc=0)
     session = _session(con)
     assert session.login("sysmaint", "", login_timeout=1) is True
     rc, _output = session.exec_line("true")
     assert rc == 0
+
+
+def test_login_leftover_shell_survives_login_timeout_equal_to_deadline():
+    ## Regression canary for the REAL failure: kvm-exec-local passes login_timeout == the
+    ## session's overall --timeout. On a leftover shell the OLD login() spent the ENTIRE
+    ## deadline in read_until('login:'), so its shell-probe fallback hit the already-expired
+    ## overall deadline and returned without ever sending the probe (DMRDY=0) -> a usable
+    ## sysmaint shell read as a login failure and dev-root 'force' aborted SETUP. login() now
+    ## RESERVES budget for the logout+relogin recovery, so it succeeds even when the getty
+    ## wait and the session share one deadline. RED on the old login() (fallback starved ->
+    ## False); the reserve clamps the getty wait on this short budget, keeping it fast.
+    con = _FakeLeftoverShell(os.getpid(), account="sysmaint", exec_rc=0)
+    session = _session(con, timeout=5)
+    assert session.login("sysmaint", "", login_timeout=5) is True
+
+
+def test_login_leftover_shell_wrong_role_rejected():
+    ## A leftover shell must NOT be trusted by its mere presence: login() logs it out and
+    ## re-logins through the getty, which re-enforces the boot role. Here the respawned getty
+    ## accepts only 'user' (the boot role), so a login() asking for 'sysmaint' is REJECTED
+    ## even though a shell was already on the console -- no wrong-identity reuse, exactly the
+    ## guarantee a reviewer flagged the earlier no-confirmation fallback for losing.
+    con = _FakeLeftoverShell(os.getpid(), account="user")
+    session = _session(con)
+    assert session.login("sysmaint", "", probe_timeout=2) is False
 
 
 def test_login_wrong_password_rejected_fast():

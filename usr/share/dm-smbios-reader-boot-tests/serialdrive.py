@@ -56,6 +56,15 @@ def runuser_role_wrapper(role, command):
     return "runuser -u %s -- bash -lc %s" % (shlex.quote(role), shlex.quote(command))
 
 
+## login()'s leftover-shell recovery (a prior invocation's shell still on the persistent
+## console) needs budget AFTER the getty wait fails: reserve this many seconds of the overall
+## deadline for the detect-logout-relogin path so the getty wait cannot consume all of it.
+_SHELL_RECOVERY_RESERVE_S = 40
+## Rounds to confirm a leftover shell is live before logging it out; a healthy shell answers
+## the first, so keep it small (a dead console must fail fast, not burn the reserve).
+_SHELL_DETECT_ROUNDS = 2
+
+
 class SerialSession:
     """Drive a login-free ROOT serial shell already bound to the console.
 
@@ -194,6 +203,15 @@ class SerialSession:
         libvirt-dist Kicksecure/Whonix domain boots to a getty login prompt, unlike the
         --test-console login-free root shell establish_root_shell drives.
 
+        The serial console is a PERSISTENT channel: closing the host-side PTY does NOT log
+        the guest out, so a PRIOR invocation (e.g. a readiness probe) leaves a logged-in
+        shell with no fresh 'login:' prompt -- unlike a stateless guest-agent exec. login()
+        drives the console to the SAME known state either way: a fresh getty credential
+        login. If no 'login:' appears it logs any leftover shell out ('exit' -> serial-getty
+        respawns a prompt), then logs in. Every success is thus a credential-authenticated
+        shell whose identity the GETTY enforces (block-unsafe-logins rejects an account not
+        matching the boot role) -- never a reused shell of unverified role or inherited env.
+
         Waits for 'login:' (the domain may still be booting), sends <account>, answers an
         optional 'Password:' with <password>, then confirms an interactive shell. An
         empty password is the pam_unix nullok channel: security-misc block-unsafe-logins
@@ -201,8 +219,8 @@ class SerialSession:
         account is permitted. <account> MUST match the domain's boot role (user session
         rejects sysmaint and vice versa), exactly as vbox-exec-local's --role must.
 
-        Returns True on a ready shell, False on a rejected login or no prompt; on False
-        the caller logs .transcript.
+        Returns True on a ready shell, False on a rejected login, a dead console, or a getty
+        that never respawns; on False the caller logs .transcript.
         """
         if login_timeout is None:
             login_timeout = self._timeout
@@ -211,22 +229,29 @@ class SerialSession:
             raise ValueError(
                 "refusing account %r: a leading '-' is unsafe at a login prompt"
                 % account)
-        ## Nudge a getty that printed its prompt before we attached, then wait for the
-        ## prompt (boot may still be in progress).
+        ## Nudge a getty that printed its prompt before we attached, then wait for 'login:'.
+        ## RESERVE budget for the leftover-shell recovery below, so the getty wait cannot
+        ## consume the whole overall deadline: a caller's --timeout maps login_timeout == the
+        ## session timeout, and without the reserve the recovery probe gets zero budget and a
+        ## perfectly usable shell reads as a login failure.
         self.send_line("")
-        if self.read_until(r"[Ll]ogin:", login_timeout, regex=True) is None:
-            ## No 'login:' within the window. A SYSMAINT-session boot AUTO-LOGS-IN the
-            ## boot-role account on the console (the Kicksecure user-sysmaint-split
-            ## maintenance console has no login prompt), so there is a ready shell and no
-            ## credential phase at all. The domain is already up by the time a caller drives
-            ## it (login_timeout is short), so a missing prompt is auto-login or a dead getty,
-            ## never mid-boot -- probe for a live shell: it answers ONLY if we are already at
-            ## one (auto-login -> True) and fails closed otherwise (no getty -> False). Safe
-            ## because the probe runs only AFTER the full login wait elapsed, so it cannot
-            ## type into a 'login:' that appears late. The boot-role invariant still holds:
-            ## the auto-logged-in account IS the selected boot role (the caller's grubenv
-            ## sysmaint selection), which is what <account> must match.
-            return self._probe_shell_ready(rounds, probe_timeout)
+        getty_wait = min(
+            login_timeout,
+            max(1.0, self._overall_deadline - time.time() - _SHELL_RECOVERY_RESERVE_S))
+        if self.read_until(r"[Ll]ogin:", getty_wait, regex=True) is None:
+            ## No fresh prompt -> a leftover logged-in shell from a prior invocation, or a
+            ## dead getty. Probe for a live shell; only its real token OUTPUT answers (a getty
+            ## would not, so we never mistake one for a shell). If a shell is there, LOG IT
+            ## OUT so serial-getty respawns 'login:' and we re-login cleanly below -- the
+            ## getty re-enforces the boot role, so the recovered session is not a reused shell
+            ## of unverified identity. Fail closed if there is neither a shell to log out nor,
+            ## afterwards, a getty: a dead console must not read as success.
+            if not self._probe_shell_ready(_SHELL_DETECT_ROUNDS, probe_timeout):
+                return False
+            self.send_line("exit")
+            self._accum[0] = ""
+            if self.read_until(r"[Ll]ogin:", getty_wait, regex=True) is None:
+                return False
         ## Prompt reached: drop the boot noise so the credential phase starts clean.
         self._accum[0] = ""
         self.send_line(account)
