@@ -661,8 +661,9 @@ kvm_clean_live_marker() { printf '%s\n' "${KVM_OVERLAY_DIR}/${1}-dmwp-clean-live
 ## Bake console=ttyS0 + serial-getty@ttyS0 into the offline base (deterministic drop-in name, so a
 ## re-bake overwrites rather than accumulates). Idempotent.
 kvm_bake_serial_console() {
-   local img="$1" td rc=0
+   local img="$1" td rc=0 errlog
    td="$(mktemp --directory)"
+   errlog="$(mktemp)"
    ## $GRUB_CMDLINE_LINUX is LITERAL here -- it is the guest's grub.d shell, expanded in the image by
    ## update-grub, not in this host shell.
    # shellcheck disable=SC2016
@@ -675,10 +676,19 @@ kvm_bake_serial_console() {
    "${VIRT_CUSTOMIZE}" -a "${img}" \
       --copy-in "${td}/50_serial_console.cfg:/etc/default/grub.d" \
       --run-command 'update-grub' \
-      --run-command 'systemctl enable serial-getty@ttyS0.service' >/dev/null 2>&1 || rc=$?
+      --run-command 'systemctl enable serial-getty@ttyS0.service' >/dev/null 2>"${errlog}" || rc=$?
    safe-rm --recursive --force -- "${td}" 2>/dev/null || true
-   [ "${rc}" -eq 0 ] \
-      || die "${SETUP_RC}" "clean-live: cannot bake the serial console into '${img}' (virt-customize) -- a provisioning failure, not a WS leak"
+   if [ "${rc}" -ne 0 ]; then
+      ## SURFACE virt-customize's own stderr -- swallowing it (2>&1 to /dev/null) hides the root
+      ## cause (e.g. supermin cannot read a 0700 /boot or /lib/modules as the non-root user) and
+      ## turns a one-line fix into a diagnostic round. Keep the SUCCESS path quiet (stdout is noise).
+      local err_tail
+      err_tail="$(tail -n 20 -- "${errlog}" 2>/dev/null)"
+      safe-rm --force -- "${errlog}" 2>/dev/null || true
+      die "${SETUP_RC}" "clean-live: cannot bake the serial console into '${img}' (virt-customize rc=${rc}) -- a provisioning failure, not a WS leak. virt-customize stderr:
+${err_tail}"
+   fi
+   safe-rm --force -- "${errlog}" 2>/dev/null || true
 }
 
 ## Assert the empty-password serial-getty prerequisite (pam_unix nullok) is present -- fail-closed if

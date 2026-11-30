@@ -446,5 +446,22 @@ assert "overlay_backing: a backed image returns its backing path (rc 0)" \
    test "$(kvm_overlay_backing /some/overlay.qcow2)" = '/pool/base.qcow2'
 QEMU_IMG="${saved_qemu_img}"
 
+## ================================================================================================
+## 15. serial-console bake SURFACES virt-customize's stderr on failure instead of swallowing it.
+##     The real root cause (supermin cannot read a 0700 /boot or /lib/modules as the non-root user)
+##     was hidden by `>/dev/null 2>&1`, turning a one-line fix into a diagnostic round. A re-added
+##     swallow must FAIL this (canary: the stub's stderr marker is absent from the surfaced failure).
+## ================================================================================================
+vc_stderr_fail() {
+   printf '%s\n' 'VCUSTOMIZE_STDERR_CANARY supermin Sys_error /boot Permission denied' >&2
+   return 1
+}
+grep_has() { grep --quiet --fixed-strings -- "$1" <<< "$2"; }
+bake_rc=0
+bake_out="$( ( VIRT_CUSTOMIZE='vc_stderr_fail' kvm_bake_serial_console "${work}/fake-bake.qcow2" ) 2>&1 )" || bake_rc=$?
+assert "serial bake: virt-customize stderr is SURFACED on failure (not swallowed to /dev/null)" \
+   grep_has 'VCUSTOMIZE_STDERR_CANARY' "${bake_out}"
+assert "serial bake: a failed serial bake still dies SETUP_RC" test "${bake_rc}" -eq "${SETUP_RC}"
+
 printf '%s\n' "clean_live_prep_test.sh: ${pass} pass, ${fail} fail"
 [ "${fail}" -eq 0 ]
