@@ -64,6 +64,21 @@ def _service_path() -> str:
                         'systemcheck.service')
 
 
+def _apparmor_path() -> str:
+    return os.path.join(_repo_root(), 'etc', 'apparmor.d', 'usr.bin.systemcheck')
+
+
+def _apparmor_rule_lines() -> list:
+    """Non-comment, non-blank rule lines of the shipped AppArmor profile."""
+    with open(_apparmor_path(), encoding='utf-8') as fh:
+        out = []
+        for raw in fh:
+            line = raw.strip()
+            if line and not line.startswith('#'):
+                out.append(line)
+        return out
+
+
 ## systemd unit keys that are NOT hardening (lifecycle/metadata); every other
 ## [Service] directive is a hardening property the launcher must mirror.
 _NON_HARDENING_KEYS = {'Type', 'ExecStart', 'RemainAfterExit', 'Description',
@@ -183,6 +198,39 @@ class LauncherHardeningDriftGuard(unittest.TestCase):
             'the launcher transient --property hardening has drifted from '
             'systemcheck.service; keep them identical:\n'
             'service=%r\nlauncher=%r' % (service, launcher))
+
+
+class AppArmorSpoolPath(unittest.TestCase):
+    """The AppArmor profile must grant the msgcollector spool at its CURRENT
+    root-owned location /run/msgcollector/<uid>. systemcheck execs the msgcollector
+    client under its OWN profile (rix), so a profile that still only allows the old
+    /run/user/<uid>/msgcollector path DENIES (EACCES) every spool write once the
+    spool-pivoted msgcollector is installed -- a silent autostart break independent
+    of the systemd FS confinement. Static text-scan (no live AppArmor needed), the
+    non-bwrap suite's model for profile checks."""
+
+    def test_new_spool_path_granted(self) -> None:
+        rules = _apparmor_rule_lines()
+        granted = [r for r in rules
+                   if re.match(r'owner\s+/run/msgcollector/\[0-9\]\*/\*\*\s', r)]
+        self.assertTrue(
+            granted,
+            'AppArmor profile does not grant the root-owned spool '
+            '/run/msgcollector/<uid>/**; the confined msgcollector client cannot '
+            'write the spool:\n%r' % (_apparmor_path(),))
+
+    def test_old_run_user_spool_path_absent(self) -> None:
+        ## Spool moved OFF /run/user; no legacy. A lingering /run/user msgcollector
+        ## rule is dead grant (and misleads the next reader into thinking the spool
+        ## still lives there). The flock /run/user/*/flocker-temp-folder rule is a
+        ## DIFFERENT path and stays.
+        stale = [r for r in _apparmor_rule_lines()
+                 if re.search(r'/run/\S*msgcollector', r)
+                 and 'run/msgcollector' not in r]
+        self.assertEqual(
+            stale, [],
+            'AppArmor profile still references an old /run/user msgcollector spool '
+            'path; the spool moved to /run/msgcollector/<uid>:\n%r' % (stale,))
 
 
 class FsViewConfinement(unittest.TestCase):
