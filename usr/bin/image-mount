@@ -150,25 +150,44 @@ main() {
    ## Mountpoint inside a 0700 parent (shared helper: keeps the decrypted tree off other local
    ## users once the mount takes the guest root's 0755 mode).
    make_private_mountpoint
-   local fs mounted='false'
+   ## Mount the OS ROOT filesystem, not merely the first mountable one. A GPT image with a
+   ## separate EFI System Partition lists the ESP (vfat, mountable) BEFORE the ext4 root, so
+   ## "first mountable" would mount the ESP -- and every caller that expects the installed root
+   ## (grub-select-next-boot-mode's /boot/grub, a remount-secure check's /etc) would then see a
+   ## tree with no /etc and no /boot. Probe each candidate for a Linux root marker and mount
+   ## that; fall back to the first mountable fs so a plain single-filesystem image still mounts.
+   local fs mounted='false' fallback_fs=''
+   ## Harden every guest mount: nodev (no live guest device nodes), nosuid, noexec, and
+   ## nosymfollow -- the caller's command runs as ROOT with CWD in the mount, so without
+   ## nosymfollow a guest symlink (grubenv -> /etc/...) would redirect a root write onto a HOST
+   ## path. Writable so the journal REPLAYS (the read-only 'noload' trick risks corruption on a
+   ## dirty journal). A real failure to mount is tolerated per-candidate (try the next); only an
+   ## image with NO mountable fs at all is the hard error below.
+   local -r mnt_opts='nodev,nosuid,noexec,nosymfollow'
    ## candidate_filesystems in THIS shell via a file (not '< <()'): a procsub subshell would
    ## discard its vg_activated assignment, leaking the VG cleanup turned on.
    fs_list="$(mktemp)"
    candidate_filesystems > "${fs_list}"
    while read -r fs; do
       [ -n "${fs}" ] || continue
-      ## Writable mount: let the journal REPLAY (do NOT use the read-only 'noload' trick --
-      ## mounting a dirty journal writable with noload risks corruption). Harden against a
-      ## hostile guest filesystem: nodev (no live guest device nodes), nosuid, noexec, and
-      ## nosymfollow -- the caller's command runs as ROOT with CWD in the mount, so without
-      ## nosymfollow a guest symlink (e.g. grubenv -> /etc/...) would redirect a root write onto
-      ## a HOST path. A real failure to mount read-write is a hard error, fail-closed -- see below.
       # shellcheck disable=SC2154  ## mnt_dir is set by make_private_mountpoint (sourced vbox-disk-lib.bsh)
-      if mount --options nodev,nosuid,noexec,nosymfollow -- "${fs}" "${mnt_dir}" 2>/dev/null; then
+      mount --options "${mnt_opts}" -- "${fs}" "${mnt_dir}" 2>/dev/null || continue
+      ## A Linux OS root carries /etc AND /usr (both REAL dirs, so nosymfollow does not hide
+      ## them); an ESP (vfat) or a separate /boot has neither -- so this selects the installed
+      ## root even when the ESP sorts first in the partition glob.
+      if [ -d "${mnt_dir}/etc" ] && [ -d "${mnt_dir}/usr" ]; then
          mounted='true'
          break
       fi
+      ## Not the root -- remember the FIRST mountable fs as a fallback, unmount, keep probing.
+      [ -n "${fallback_fs}" ] || fallback_fs="${fs}"
+      umount -- "${mnt_dir}" || die "probe unmount failed (writes may be unflushed): '${mnt_dir}'"
    done < "${fs_list}"
+   ## No candidate carried a root marker: mount the first mountable fs (prior behavior), so a
+   ## plain single-filesystem image with an unusual root still mounts.
+   if [ "${mounted}" != 'true' ] && [ -n "${fallback_fs}" ]; then
+      mount --options "${mnt_opts}" -- "${fallback_fs}" "${mnt_dir}" 2>/dev/null && mounted='true'
+   fi
    [ "${mounted}" = 'true' ] || die "no mountable filesystem found on '${disk}'"
 
    ## Run the caller's command against the mounted tree. CMD is a TRUSTED harness literal

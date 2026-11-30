@@ -17,8 +17,14 @@
 ## settle_partitions waiting for the partition node rather than returning on the whole-disk
 ## PTTYPE signature. A raw image would trip qemu-nbd's raw-probe block-0 write restriction.
 ##
-## Needs root + qemu-nbd + qemu-img + cryptsetup + mkfs.ext4 + parted + a working nbd
-## module, so it SKIPS (exit 77) on the plain host suite and RUNS in the sandbox (root).
+## SECOND case: a MULTI-filesystem image whose OS root is NOT the first mountable fs -- an
+## EFI System Partition (vfat) sorts BEFORE the ext4 root, exactly the GPT layout the Whonix
+## KVM qcow2 build emits (ESP + bios_grub + root). image-mount must mount the ROOT (the fs
+## carrying /etc + /usr), not the first mountable fs (the ESP). RED on the old "first
+## mountable" selector, which mounted the ESP and left every caller without /etc or /boot.
+##
+## Needs root + qemu-nbd + qemu-img + cryptsetup + mkfs.ext4 + mkfs.vfat + parted + a working
+## nbd module, so it SKIPS (exit 77) on the plain host suite and RUNS in the sandbox (root).
 
 set -o errexit
 set -o nounset
@@ -32,7 +38,7 @@ if [ "$(id -u)" != '0' ]; then
    printf '%s\n' "SKIP: real LUKS+nbd mount needs root; run in the sandbox" >&2
    exit 77  ## style-ok: allow-skip: real LUKS+nbd read-write mount needs root (sandbox lane)
 fi
-for tool in qemu-nbd qemu-img cryptsetup mkfs.ext4 parted losetup; do
+for tool in qemu-nbd qemu-img cryptsetup mkfs.ext4 mkfs.vfat parted losetup; do
    if ! type -P "${tool}" >/dev/null 2>&1; then
       printf '%s\n' "SKIP: '${tool}' absent" >&2
       exit 77  ## style-ok: allow-skip: qemu-utils/cryptsetup/mkfs.ext4/parted are an nbd-capable-env dependency
@@ -97,11 +103,11 @@ check() {
 ## no-op, since this function is called in a $(...) command substitution (a subshell), so the
 ## parent loop_devs would stay empty and the EXIT trap would detach nothing (loop-device leak).
 loop_partscan() {
-   local file="$1" dev i
+   local file="$1" nparts="${2:-1}" dev i
    dev="$(losetup --find --partscan --show -- "${file}")"
    for ((i = 0; i < 40; i++)); do
       udevadm settle 2>/dev/null || true
-      if [ -b "${dev}p1" ]; then
+      if [ -b "${dev}p${nparts}" ]; then
          break
       fi
       sleep 0.25
@@ -155,6 +161,33 @@ else
 fi
 umount -- "${work}/mnt"
 cryptsetup close -- "${verify_name}"
+
+## --- SECOND case: OS-root selection on a multi-filesystem image (ESP sorts before root) ---
+mp_raw="${work}/mp.raw"
+mp_img="${work}/mp.qcow2"
+## p1 = 64MiB ESP (vfat), p2 = the ext4 root. The ESP sorts FIRST, matching the Whonix KVM
+## qcow2 GPT layout; under the old "first mountable" selector image-mount mounted p1 (vfat).
+truncate --size=192M -- "${mp_raw}"
+parted --script -- "${mp_raw}" mklabel gpt \
+   mkpart ESP fat32 1MiB 65MiB \
+   mkpart root ext4 65MiB 100%
+mp_loop="$(loop_partscan "${mp_raw}" 2)"
+loop_devs+=( "${mp_loop}" )
+mkfs.vfat -F 32 -- "${mp_loop}p1" >/dev/null
+mkfs.ext4 -q -- "${mp_loop}p2"
+## Plant the Linux root markers (/etc + /usr) on the ROOT partition ONLY; the ESP has neither.
+mkdir -- "${work}/mpmnt"
+mount -- "${mp_loop}p2" "${work}/mpmnt"
+mkdir -- "${work}/mpmnt/etc" "${work}/mpmnt/usr"
+umount -- "${work}/mpmnt"
+losetup --detach "${mp_loop}"
+qemu-img convert -f raw -O qcow2 -- "${mp_raw}" "${mp_img}"
+
+## Act: the run command reports ROOT only if it landed on the fs carrying /etc + /usr. The old
+## selector mounts the ESP (vfat, no /etc) -> prints nothing; the fix mounts the ext4 root.
+mp_out="$("${subject}" run --disk "${mp_img}" --format qcow2 -- \
+   sh -c '[ -d etc ] && [ -d usr ] && printf ROOT' 2>/dev/null || true)"
+check 'image-mount mounts the OS root (etc+usr), not the ESP, on a multi-fs image' "${mp_out}" 'ROOT'
 
 printf '%s\n' "" "${pass} pass, ${fail} fail"
 [ "${fail}" -eq 0 ] || exit 1
