@@ -3465,6 +3465,23 @@ def run():
               _good_head.replace(
                   '<meta property="og:url" content="https://wiki.example/wiki/Page">', ''),
               _good_body)))
+    # An empty-href <link rel=canonical> is not the canonical (matches _CanonicalParser); the
+    # next real one is -- so it must not mask the live canonical (reviewer grok #2).
+    check('an empty-href canonical is skipped; the next real canonical is used',
+          not any('og-url-match' in f for f in _wiki_failures(
+              _good_head.replace(
+                  '<link rel="canonical" href="https://wiki.example/wiki/Page">',
+                  '<link rel="canonical" href="">'
+                  '<link rel="canonical" href="https://wiki.example/wiki/Page">'),
+              _good_body)))
+    # An empty og:url content is treated as ABSENT (not compared), so it cannot false-match an
+    # empty canonical nor false-fail against a real one.
+    check('an empty og:url content is treated as absent (not compared)',
+          not any('og-url-match' in f for f in _wiki_failures(
+              _good_head.replace(
+                  '<meta property="og:url" content="https://wiki.example/wiki/Page">',
+                  '<meta property="og:url" content="">'),
+              _good_body)))
 
     # check_wiki_assets: the shared minified style.min.css / app.min.js invariants -- a print
     # stylesheet, a dark-mode block and :focus-visible rings in the CSS, and NO console.* left in
@@ -3511,6 +3528,45 @@ def run():
     check('a missing app.min.js is flagged',
           any('missing the shipped minified script' in f for f in
               _asset_failures(_good_css, _good_js, write_js=False)))
+    # Reviewer-driven hardening (grok round): CSS media types / feature values / pseudo-classes
+    # are ASCII case-insensitive, comments must not satisfy a check, `dark` needs a word boundary,
+    # the console count is a CALL count with a leading boundary, and a mis-encoded asset must not
+    # abort the run.
+    _upper_css = ('@media PRINT{body{color:#000}}:FOCUS-VISIBLE{outline:2px solid}'
+                  '@media(prefers-color-scheme:Dark){body{background:#111}}')
+    check('CSS checks are case-insensitive (uppercase PRINT/Dark/FOCUS-VISIBLE clean)',
+          _asset_failures(_upper_css, _good_js) == [], _asset_failures(_upper_css, _good_js))
+    check('@media print only inside a CSS comment does NOT satisfy css-print (canary)',
+          any('css-print' in f for f in _asset_failures(
+              '/* @media print{body{color:#000}} */@media screen{body{color:#000}}'
+              ':focus-visible{outline:2px solid}'
+              '@media(prefers-color-scheme:dark){body{background:#111}}', _good_js)))
+    check('prefers-color-scheme:darkroom does NOT satisfy dark-mode-css (word boundary canary)',
+          any('dark-mode-css' in f for f in _asset_failures(
+              '@media print{body{color:#000}}:focus-visible{outline:2px solid}'
+              '@media(prefers-color-scheme:darkroom){body{background:#111}}', _good_js)))
+    check('console count reports CALLS not distinct methods (3 calls -> "3 console.* call")',
+          any('3 console.* call' in f for f in _asset_failures(
+              _good_css, _good_js + 'console.log(1);console.log(2);console.warn(3);')))
+    check('an identifier ending in "console" (myconsole.log) is NOT flagged (boundary canary)',
+          not any('console-cleanup' in f for f in _asset_failures(
+              _good_css, _good_js + 'var myconsole={log:function(){}};myconsole.log(1);')))
+
+    def _asset_failures_raw(css_bytes, js_text):
+        with tempfile.TemporaryDirectory() as root:
+            with open(os.path.join(root, 'style.min.css'), 'wb') as handle:
+                handle.write(css_bytes)
+            _write(root, 'app.min.js', js_text)
+            failures: list[str] = []
+            check_site.check_wiki_assets(root, failures)
+            return failures
+
+    check('a stray non-UTF-8 byte in style.min.css does not crash + rules still detected',
+          _asset_failures_raw(b'\xff' + _good_css.encode('utf-8'), _good_js) == [],
+          _asset_failures_raw(b'\xff' + _good_css.encode('utf-8'), _good_js))
+    check('a UTF-16-BOM style.min.css is decoded (rules detected), not a crash',
+          _asset_failures_raw(_good_css.encode('utf-16'), _good_js) == [],
+          _asset_failures_raw(_good_css.encode('utf-16'), _good_js))
     check('check_wiki_assets is invoked from main() under the wiki policy',
           'check_wiki_assets(root' in inspect.getsource(check_site.main))
 

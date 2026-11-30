@@ -4066,16 +4066,23 @@ class _WikiHeadAudit(html.parser.HTMLParser):
             elif name == 'description':
                 if attr.get('content', '').strip():
                     self.has_description = True
-            # og:url rides property=, not name=; keep the FIRST like a browser.
+            # og:url rides property=, not name=; keep the FIRST NON-EMPTY like a browser (an
+            # empty content= is not a URL, so it does not block a later real one).
             if self.og_url is None and attr.get('property', '').lower() == 'og:url':
-                self.og_url = attr.get('content', '')
+                content = attr.get('content', '')
+                if content:
+                    self.og_url = content
         elif tag == 'a' and 'skip-link' in attr.get('class', '').split():
             self.skip_hrefs.append(attr.get('href', ''))
         elif tag == 'main':
             self.main_ids.append(attr.get('id', ''))
         elif (tag == 'link' and self.canonical is None
                 and 'canonical' in attr.get('rel', '').lower().split()):
-            self.canonical = attr.get('href', '')
+            # An empty/missing href is not a hyperlink (as _CanonicalParser also skips) -- not the
+            # canonical; the next <link rel=canonical> with a real href is.
+            href = attr.get('href', '')
+            if href:
+                self.canonical = href
         if _html_tabindex_positive(attr.get('tabindex', '')):
             self.positive_tabindex += 1
         # SCOPE (settled, matching _csp_meta_and_order): this gate validates our GENERATOR's
@@ -4109,7 +4116,7 @@ def check_wiki_conformance(root, failures, pages=None):
     for page in (html_files(root) if pages is None else pages):
         rel = os.path.relpath(page, root)
         audit = _WikiHeadAudit()
-        with open(page, encoding='utf-8') as handle:
+        with open(page, encoding='utf-8', errors='replace') as handle:
             audit.feed(handle.read())
         # A redirect stub (<meta http-equiv=refresh>) carries a deliberately minimal head -- it
         # redirects to the real page (which DOES carry the full a11y/SEO set), so the skip-link /
@@ -4143,7 +4150,10 @@ def check_wiki_conformance(root, failures, pages=None):
                 '%s: %d element(s) with a positive tabindex (breaks focus order; use '
                 'tabindex="0"/"-1")' % (rel, audit.positive_tabindex))
         # Exactly one <main> landmark (a11y landmark-one-main): zero leaves no main-content
-        # target (also flagged above), more than one breaks the single-main contract.
+        # target (also flagged above), more than one breaks the single-main contract. SCOPE: a
+        # <main>-tag count, not axe's landmark model -- the generator emits exactly one <main
+        # id="main-content"> with no role override and never a div[role=main], so the tag count
+        # equals the landmark count for our output (not a WHATWG/ARIA landmark resolver).
         if len(audit.main_ids) != 1:
             failures.append(
                 '%s: expected exactly one <main> landmark, found %d (a11y landmark-one-main)'
@@ -4162,11 +4172,14 @@ def check_wiki_conformance(root, failures, pages=None):
                 % (rel, audit.og_url, audit.canonical))
 
 
-# A console.* method call left in a SHIPPED bundle. Named methods only (not a bare `console`
-# identifier in a string / comment), so the match means a real debug call, not an incidental
-# substring. Minified output drops whitespace, so no \s* between console/./method is needed.
+# A console.* method call left in a SHIPPED bundle. Named methods only, and a leading
+# (?<![\w$.]) boundary (as _VOID_REFLOW_RE uses) so `myconsole.log` / `x.console.log` -- a
+# member access that merely ENDS in `console` -- is not a match. Minified output drops
+# whitespace, so no \s* between console/./method is needed. SCOPE: catches the literal
+# `console.method(` form the minifier preserves; deliberately NOT a JS parser, so an obfuscated
+# `console["log"]` / `console?.log` is out of scope (our first-party app.js writes none).
 _CONSOLE_CALL_RE = re.compile(
-    r'console\.(log|warn|error|info|debug|trace|dir|dirxml|table|group|groupEnd|'
+    r'(?<![\w$.])console\.(log|warn|error|info|debug|trace|dir|dirxml|table|group|groupEnd|'
     r'groupCollapsed|assert|count|countReset|time|timeEnd|timeLog|profile|profileEnd)\b')
 
 
@@ -4176,33 +4189,39 @@ def check_wiki_assets(root, failures):
     invariants so they cannot silently regress: a print stylesheet (@media print), a dark-mode
     block (prefers-color-scheme: dark) and :focus-visible focus rings in the CSS, and NO console.*
     debug calls left in the shipped JS. The assets are shared, so this runs ONCE per site (not per
-    page); a missing asset is itself a failure (every page links it)."""
+    page); a missing asset is itself a failure (every page links it). CSS is read through the
+    shared BOM-aware reader (errors='replace', so a stray byte never aborts the run) with comments
+    stripped (a commented-out rule cannot satisfy a check), and matched case-insensitively since
+    CSS media types / feature values / pseudo-classes are ASCII case-insensitive. SCOPE: a positive
+    presence scan of the minifier's output, not a CSS/JS parser -- a rule hidden only inside a
+    string literal, or a @media NEGATION (`@media not print`), is out of scope (the generator
+    emits neither)."""
     css_path = os.path.join(root, 'style.min.css')
     try:
-        with open(css_path, encoding='utf-8') as handle:
-            css = handle.read()
+        css = _strip_css_comments(_read_css_text(css_path))
     except OSError:
         failures.append('style.min.css: missing the shipped minified stylesheet at the tree root')
     else:
-        if not re.search(r'@media[^{]*\bprint\b', css):
+        if not re.search(r'@media[^{]*\bprint\b', css, re.IGNORECASE):
             failures.append('style.min.css: no "@media print" rules (css-print)')
-        if not re.search(r'prefers-color-scheme\s*:\s*dark', css):
+        if not re.search(r'prefers-color-scheme\s*:\s*dark\b', css, re.IGNORECASE):
             failures.append(
                 'style.min.css: no "prefers-color-scheme: dark" rules (dark-mode-css)')
-        if ':focus-visible' not in css:
+        if not re.search(r':focus-visible\b', css, re.IGNORECASE):
             failures.append('style.min.css: no ":focus-visible" focus rings (focus-visible)')
     js_path = os.path.join(root, 'app.min.js')
     try:
-        with open(js_path, encoding='utf-8') as handle:
+        with open(js_path, encoding='utf-8', errors='replace') as handle:
             js = handle.read()
     except OSError:
         failures.append('app.min.js: missing the shipped minified script at the tree root')
     else:
-        hits = sorted(set(_CONSOLE_CALL_RE.findall(js)))
+        hits = _CONSOLE_CALL_RE.findall(js)
         if hits:
+            names = ', '.join(sorted(set(hits)))
             failures.append(
                 'app.min.js: %d console.* call(s) left in the shipped bundle (%s) '
-                '(console-cleanup)' % (len(hits), ', '.join(hits)))
+                '(console-cleanup)' % (len(hits), names))
 
 
 class _OgImageAudit(html.parser.HTMLParser):
