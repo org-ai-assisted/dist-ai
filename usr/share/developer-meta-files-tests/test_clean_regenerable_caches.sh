@@ -90,7 +90,11 @@ file_state() {
 ## References to the tool by basename, excluding comment lines; both the --dry-run
 ## and the real invocation must be present, or check_prerequisites would still
 ## FATAL on the caches instead of auto-cleaning them.
-wire_lines="$( grep -nE 'dm-clean-regenerable-caches' -- "${helper}" \
+## Join shell line-continuations first, so an invocation wrapped across lines is
+## seen whole -- else a '--dry-run' sitting on a continuation line would read as
+## unwired purely from the helper's formatting.
+helper_joined="$( sed -e ':a' -e '/\\$/{N;s/\\\n/ /;ba}' -- "${helper}" )"
+wire_lines="$( printf '%s\n' "${helper_joined}" | grep -nE 'dm-clean-regenerable-caches' \
   | grep -vE ':[[:space:]]*#' || true )"
 if [ -n "${wire_lines}" ]; then
   pass "dm-packaging-helper-script invokes dm-clean-regenerable-caches (wired, not just shipped)"
