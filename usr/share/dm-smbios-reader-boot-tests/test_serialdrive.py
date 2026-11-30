@@ -127,6 +127,32 @@ class _FakeLeftoverShell(_FakeGetty):
         self.buf = "\n[gateway %s ~]%% " % account
 
 
+class _FakeBootingGetty(_FakeGetty):
+    """pexpect.spawn stand-in for a domain STILL BOOTING: no getty yet, so nothing is on the
+    wire and input is dropped (no process to receive it) until boot_delay elapses, when the
+    serial getty starts and its 'login:' appears. Models the docstring's 'may still be
+    booting' case -- login() must keep waiting for the late prompt, NOT collapse the getty
+    wait and type its shell-probe into the console that has no shell yet.
+    """
+
+    def __init__(self, pid, account="user", password="", boot_delay=5.0):
+        super().__init__(pid, account=account, password=password)
+        self._booted_at = time.time() + boot_delay
+        self._boot_emitted = False
+        self.buf = ""  ## nothing on the wire until the getty starts
+
+    def _accept_line(self, line):
+        if time.time() < self._booted_at:
+            return  ## still booting: no getty to receive the line
+        super()._accept_line(line)
+
+    def read_nonblocking(self, size=1, timeout=None):
+        if not self._boot_emitted and time.time() >= self._booted_at:
+            self.buf += "\nhostname login: "
+            self._boot_emitted = True
+        return super().read_nonblocking(size=size, timeout=timeout)
+
+
 def _session(child, timeout=30):
     return serialdrive.SerialSession(child, timeout=timeout)
 
@@ -206,6 +232,19 @@ def test_login_leftover_shell_survives_login_timeout_equal_to_deadline():
     con = _FakeLeftoverShell(os.getpid(), account="sysmaint", exec_rc=0)
     session = _session(con, timeout=5)
     assert session.login("sysmaint", "", login_timeout=5) is True
+
+
+def test_login_booting_getty_within_timeout_not_hijacked_by_recovery():
+    ## Regression canary (ai-review): the recovery reserve must NOT collapse the primary
+    ## getty wait. A domain still booting shows 'login:' a few seconds after attach; login()
+    ## must keep waiting for it (the docstring's 'may still be booting' promise), not time out
+    ## in ~1s and dump the still-booting console into the leftover-shell recovery -- which
+    ## would type the shell probe into the late-arriving login prompt and fail. With a fixed
+    ## 40s reserve on a 30s session the getty wait collapsed to the 1s floor (RED); capping
+    ## the reserve at a third of the budget keeps ~20s of real getty wait here.
+    con = _FakeBootingGetty(os.getpid(), account="user", boot_delay=5.0)
+    session = _session(con, timeout=30)
+    assert session.login("user", "", login_timeout=30) is True
 
 
 def test_login_leftover_shell_wrong_role_rejected():

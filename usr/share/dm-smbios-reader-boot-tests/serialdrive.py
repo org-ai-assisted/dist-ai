@@ -57,8 +57,10 @@ def runuser_role_wrapper(role, command):
 
 
 ## login()'s leftover-shell recovery (a prior invocation's shell still on the persistent
-## console) needs budget AFTER the getty wait fails: reserve this many seconds of the overall
-## deadline for the detect-logout-relogin path so the getty wait cannot consume all of it.
+## console) needs budget AFTER the getty wait fails. Reserve for the detect-logout-relogin
+## path is CAPPED at this many seconds AND at a third of the remaining deadline (see login),
+## so a small finite login_timeout still spends most of its budget waiting for a possibly-slow
+## getty instead of collapsing that wait and dumping a still-booting console into recovery.
 _SHELL_RECOVERY_RESERVE_S = 40
 ## Rounds to confirm a leftover shell is live before logging it out; a healthy shell answers
 ## the first, so keep it small (a dead console must fail fast, not burn the reserve).
@@ -232,12 +234,16 @@ class SerialSession:
         ## Nudge a getty that printed its prompt before we attached, then wait for 'login:'.
         ## RESERVE budget for the leftover-shell recovery below, so the getty wait cannot
         ## consume the whole overall deadline: a caller's --timeout maps login_timeout == the
-        ## session timeout, and without the reserve the recovery probe gets zero budget and a
-        ## perfectly usable shell reads as a login failure.
+        ## session timeout, and without a reserve the recovery probe gets zero budget and a
+        ## perfectly usable shell reads as a login failure. CAP the reserve at a third of the
+        ## remaining budget so a SMALL finite timeout still spends most of it on the getty wait
+        ## -- a fixed reserve larger than the budget would collapse that wait to the floor and
+        ## send a still-booting getty (no leftover shell) into recovery, where the probe would
+        ## type into the late-arriving login prompt.
         self.send_line("")
-        getty_wait = min(
-            login_timeout,
-            max(1.0, self._overall_deadline - time.time() - _SHELL_RECOVERY_RESERVE_S))
+        remaining = self._overall_deadline - time.time()
+        reserve = min(_SHELL_RECOVERY_RESERVE_S, remaining / 3.0)
+        getty_wait = min(login_timeout, max(1.0, remaining - reserve))
         if self.read_until(r"[Ll]ogin:", getty_wait, regex=True) is None:
             ## No fresh prompt -> a leftover logged-in shell from a prior invocation, or a
             ## dead getty. Probe for a live shell; only its real token OUTPUT answers (a getty
