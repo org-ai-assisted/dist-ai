@@ -190,7 +190,7 @@ else
 fi
 check_regular_bytes "#1 unknown-ownership file left byte-intact (not seized/wiped)" "${sources_file}" "${ref_sentinel}"
 check "#1 no backup created for an unknown-ownership file" ! -e "${backup_file}"
-check "#1 marker written (do-once: the attempt is made once)" -e "${marker}"
+check "#1 marker NOT written (dpkg-query failed; do-once left unset to retry later)" ! -e "${marker}"
 
 ## ---- Test #2: the do-once marker short-circuits a second run --------------
 ## The marker is written unconditionally after the first attempt, so a second
