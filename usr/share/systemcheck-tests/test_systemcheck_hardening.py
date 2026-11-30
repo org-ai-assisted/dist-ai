@@ -206,18 +206,21 @@ class AppArmorSpoolPath(unittest.TestCase):
     client under its OWN profile (rix), so a profile that still only allows the old
     /run/user/<uid>/msgcollector path DENIES (EACCES) every spool write once the
     spool-pivoted msgcollector is installed -- a silent autostart break independent
-    of the systemd FS confinement. Static text-scan (no live AppArmor needed), the
-    non-bwrap suite's model for profile checks."""
+    of the systemd FS confinement. The grant is the shared fragment
+    <abstractions/msgcollector-spool> shipped by the msgcollector package (single
+    source of truth), which systemcheck includes -- NOT a per-profile inline copy
+    that would drift. Static text-scan (no live AppArmor needed), the non-bwrap
+    suite's model for profile checks."""
 
-    def test_new_spool_path_granted(self) -> None:
+    def test_spool_abstraction_included(self) -> None:
         rules = _apparmor_rule_lines()
-        granted = [r for r in rules
-                   if re.match(r'owner\s+/run/msgcollector/\[0-9\]\*/\*\*\s', r)]
+        included = [r for r in rules
+                    if re.match(r'include\s+<abstractions/msgcollector-spool>', r)]
         self.assertTrue(
-            granted,
-            'AppArmor profile does not grant the root-owned spool '
-            '/run/msgcollector/<uid>/**; the confined msgcollector client cannot '
-            'write the spool:\n%r' % (_apparmor_path(),))
+            included,
+            'AppArmor profile does not include <abstractions/msgcollector-spool>; '
+            'the confined msgcollector client cannot write the root-owned spool '
+            '/run/msgcollector/<uid>:\n%r' % (_apparmor_path(),))
 
     def test_old_run_user_spool_path_absent(self) -> None:
         ## Spool moved OFF /run/user; no legacy. A lingering /run/user msgcollector
