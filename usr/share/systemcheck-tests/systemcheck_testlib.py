@@ -330,9 +330,11 @@ def applicable_dropin_confs(user_dir: str, unit: str) -> list[str]:
             applies = True                       # exact '<unit>.d'
         elif target.endswith('.' + utype):
             prefix = target[:-len('.' + utype)]  # candidate '<name>' / '<name->'
-            ## systemd truncates the unit name at each '-'; a template prefix must
-            ## end in '-' AND be a leading dash-delimited segment of the name.
-            applies = prefix.endswith('-') and (stem + '-').startswith(prefix)
+            ## systemd derives drop-in dirs by truncating the unit name at EXISTING
+            ## dashes (never by appending one), so a template prefix must end in '-'
+            ## AND the name must literally start with it. Appending '-' to the stem
+            ## would wrongly accept e.g. updatecheck.service <- updatecheck-.service.d.
+            applies = prefix.endswith('-') and stem.startswith(prefix)
         else:
             applies = False
         if applies:
@@ -379,6 +381,21 @@ def _bwrap_base(hs: str) -> list[str]:
                 'refusing to fall back to the host copy (a version-skew '
                 'false-green). Point it at a helper-scripts checkout, or unset it.')
         cmd += ['--ro-bind', hs_libexec, '/usr/libexec/helper-scripts']
+    ## msgcollector dispatches its client spool to ${MSGCOLLECTOR_RUN_DIR_BASE:-
+    ## /run/msgcollector}/<uid> (the spool pivot off /run/user). In production the
+    ## per-uid dir is created ROOT-OWNED by the user-runtime-dir@.service drop-in --
+    ## msgcollector itself never mkdir's it (that root ownership is the #14 security
+    ## property). A standalone bwrap run has no systemd, so supply a writable per-uid
+    ## spool here and point the overridable base at it. The real base /run is
+    ## root-owned in the user namespace, so bwrap cannot create /run/msgcollector
+    ## there; overlay /tmp (an existing mountpoint, safe to replace for these three
+    ## callers -- the scenario runner builds its own bwrap cmd) and put the spool in
+    ## it. Without this the orchestrator's first msgcollector emission fails on the
+    ## missing dir, and under nounset the msgcollector error_handler then aborts,
+    ## masking the real test as a spurious "unbound variable".
+    cmd += ['--tmpfs', '/tmp',
+            '--dir', '/tmp/msgcollector-spool/%d' % os.getuid(),
+            '--setenv', 'MSGCOLLECTOR_RUN_DIR_BASE', '/tmp/msgcollector-spool']
     return cmd
 
 

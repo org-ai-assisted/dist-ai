@@ -11,6 +11,11 @@
 ## 'echo' inside a payload string is not a command (R-034).
 # shellcheck disable=SC2016
 ## style-ok: allow-echo
+## These unit tests SOURCE the real msgcollector scripts and run a function in a
+## clean child shell with controlled strict-mode (e.g. run_sourced, and the
+## error_handler nounset regression) -- the multi-statement `bash -c` IS the test
+## isolation, not hidden business logic, so R-192 is waived for this suite file.
+## style-ok: R-192
 
 set -o errexit
 set -o nounset
@@ -611,23 +616,27 @@ test_src_translate_color_enabled() {
 }
 
 test_src_error_handler_unset_parentpid() {
-  ## Regression: error_handler must not itself abort under nounset when
-  ## parentpid is empty. ps_p_parentpid is only assigned when parentpid is a
-  ## real PID; with the empty default it stays '', so the diagnostic block that
-  ## prints ${ps_p_parentpid} must find it defined. On the buggy code the msg
-  ## assembly aborts with 'ps_p_parentpid: unbound variable' before the
-  ## 'No panic' banner is ever printed.
+  ## Regression: error_handler must not itself abort under nounset. Two classes,
+  ## both reproduced here by calling it as an ERR trap does -- WITH NO positional
+  ## args, under the CALLER's live nounset:
+  ##   * $1: a bare error_text="$1" aborts with '$1: unbound variable';
+  ##   * ps_p_parentpid: only assigned when parentpid is a real PID, so with the
+  ##     empty default it must be baselined or the diagnostic dump aborts.
+  ## nounset must be ON for the CALL (the real caller's strict mode) but OFF for
+  ## the source (so the handler is defined, not aborted mid-definition). On the
+  ## buggy code the handler aborts before the 'No panic' banner is ever printed.
   local out
   out="$(MSGC="${MSGCOLLECTOR_SCRIPT}" bash -c '
     source "${MSGC}" </dev/null >/dev/null 2>&1 || true
+    set -o nounset
     parentpid=""
     error_handler
   ' 2>&1 || true)"
   if grep --fixed-strings --quiet 'No panic' <<< "${out}" \
      && ! grep --fixed-strings --quiet 'unbound variable' <<< "${out}"; then
-    pass "error_handler: empty parentpid does not trip nounset"
+    pass "error_handler: no-arg call under nounset does not abort"
   else
-    fail "error_handler: nounset abort on empty parentpid (got '${out}')"
+    fail "error_handler: nounset abort on no-arg call (got '${out}')"
   fi
 }
 

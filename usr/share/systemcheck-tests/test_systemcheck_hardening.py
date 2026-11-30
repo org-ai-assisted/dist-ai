@@ -367,6 +367,44 @@ class FsViewConfinement(unittest.TestCase):
             'ONLY in the drop-in (single source), not be duplicated here' % inline)
 
 
+class DropinTemplateMatching(unittest.TestCase):
+    """applicable_dropin_confs must match systemd's dash-prefix template rule:
+    systemd derives a drop-in dir by truncating the unit name at an EXISTING dash,
+    never by appending one. Hermetic (a tmp user dir), so it guards the matcher
+    itself independent of the shipped units."""
+
+    @staticmethod
+    def _mk(user_dir: str, dirname: str) -> str:
+        d = os.path.join(user_dir, dirname)
+        os.mkdir(d)
+        conf = os.path.join(d, 'z.conf')
+        with open(conf, 'w', encoding='utf-8') as fh:
+            fh.write('[Service]\n')
+        return conf
+
+    def test_dash_template_matches_only_on_a_real_dash_boundary(self) -> None:
+        with tempfile.TemporaryDirectory() as user_dir:
+            catch = self._mk(user_dir, 'service.d')
+            tmpl = self._mk(user_dir, 'updatecheck-.service.d')
+
+            ## A name WITHOUT a dash before the suffix must NOT match the dash
+            ## template -- the regression: (stem + '-').startswith(prefix) wrongly
+            ## accepted updatecheck.service <- updatecheck-.service.d.
+            self.assertEqual(
+                sorted(applicable_dropin_confs(user_dir, 'updatecheck.service')),
+                sorted([catch]),
+                'updatecheck.service must match only the service.d catch-all, '
+                'never the updatecheck-.service.d template')
+
+            ## A name truncating at a REAL dash to the template prefix DOES match.
+            self.assertEqual(
+                sorted(applicable_dropin_confs(
+                    user_dir, 'updatecheck-daemon.service')),
+                sorted([catch, tmpl]),
+                'updatecheck-daemon.service must match the updatecheck-.service.d '
+                'template (truncation at its dash)')
+
+
 class ServiceUnitParseRobustness(unittest.TestCase):
     """The reader must match systemd on the flat shipped shape AND refuse the one
     construct it does not emulate (line continuation). Regression for the

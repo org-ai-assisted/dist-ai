@@ -57,6 +57,16 @@ class TestZeroEnvNounsetSurvival(unittest.TestCase):
         self.assertTrue(
             0 <= proc.returncode < 128,
             f'not a clean exit (rc={proc.returncode}); signal kill or crash:\n{out}')
+        ## --allow-unconfined must REACH the orchestrator, not merely print a warning
+        ## and then refuse. The lockfile.sh self-lock re-exec drops the stripped CLI
+        ## flag from "$@"; the launcher persists the intent via the exported
+        ## SYSTEMCHECK_ALLOW_UNCONFINED marker so the re-exec'd pass runs on instead of
+        ## re-entering the fail-closed refuse. Absence of the refusal text is the
+        ## discriminator: with the bug, pass 2 refuses here with 'cannot establish'.
+        self.assertNotIn(
+            'cannot establish', out,
+            '--allow-unconfined must survive the lockfile.sh re-exec and reach the '
+            f'orchestrator, not refuse on the second pass (rc={proc.returncode}):\n{out}')
 
     def test_launcher_fails_closed_without_override(self) -> None:
         ## Fail-closed default: no user manager + no --allow-unconfined -> the
