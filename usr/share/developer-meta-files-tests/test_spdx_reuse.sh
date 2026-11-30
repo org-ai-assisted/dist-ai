@@ -195,6 +195,12 @@ assert_eq "Copyright: Alice, 2026 ENCRYPTED SUPPORT LLC <x@y.z>" \
 assert_eq "Copyright: ENCRYPTED SUPPORT LLC <x@y.z>, 2020 Bob" \
    "$(fix_dep5_one "Copyright: 2019 ENCRYPTED SUPPORT LLC <x@y.z>, 2020 Bob" "${K}")" \
    "fix_dep5: company-first multi-holder field keeps the co-holder"
+## A SINGLE company holder whose YEARS are a DEP5 comma list (e.g. "2012, 2013") is NOT
+## multi-holder: the comma is between years, so it must still collapse + normalize the
+## email, not be mis-read as a second holder and mangled into ", 2013 ENCRYPTED ...".
+assert_eq "Copyright: ENCRYPTED SUPPORT LLC <${K}>" \
+   "$(fix_dep5_one "Copyright: 2012, 2013 ENCRYPTED SUPPORT LLC <${W}>" "${K}")" \
+   "fix_dep5: single company with comma-separated years collapses (not mis-split on the year comma)"
 
 ## --- INTEGRATION: convert a git fixture tree end to end ---------------------
 workdir="$(mktemp --directory)"
