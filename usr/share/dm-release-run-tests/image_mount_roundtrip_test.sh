@@ -34,21 +34,27 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
+## ENV GATE (genuine optional-lane skips): this real LUKS+nbd E2E runs ONLY in the root,
+## nbd-capable sandbox lane. A non-root host suite, or an env that cannot load the nbd module,
+## genuinely cannot run it -> SKIP.
 if [ "$(id -u)" != '0' ]; then
    printf '%s\n' "SKIP: real LUKS+nbd mount needs root; run in the sandbox" >&2
    exit 77  ## style-ok: allow-skip: real LUKS+nbd read-write mount needs root (sandbox lane)
 fi
-for tool in qemu-nbd qemu-img cryptsetup mkfs.ext4 mkfs.vfat parted losetup; do
-   if ! type -P "${tool}" >/dev/null 2>&1; then
-      printf '%s\n' "SKIP: '${tool}' absent" >&2
-      exit 77  ## style-ok: allow-skip: qemu-utils/cryptsetup/mkfs.ext4/parted are an nbd-capable-env dependency
-   fi
-done
 modprobe nbd max_part=16 2>/dev/null || true
 if [ ! -b /dev/nbd0 ]; then
    printf '%s\n' "SKIP: nbd module unavailable (no /dev/nbd0)" >&2
    exit 77  ## style-ok: allow-skip: the nbd kernel module is not loadable in this environment
 fi
+## REQUIRED TOOLS: past the gate we ARE in the provisioned root nbd lane, so a missing
+## formatter/util is an ENVIRONMENT BUG, not a skip -- fail loud. A silent skip here would stop
+## gating the real mount path the moment a provisioning dependency regressed.
+for tool in qemu-nbd qemu-img cryptsetup mkfs.ext4 mkfs.vfat parted losetup; do
+   if ! type -P "${tool}" >/dev/null 2>&1; then
+      printf '%s\n' "FATAL: required tool '${tool}' absent in the root nbd lane (provisioning bug)" >&2
+      exit 1
+   fi
+done
 
 test_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
 subject="${IMAGE_MOUNT_BIN:-}"
@@ -185,9 +191,13 @@ qemu-img convert -f raw -O qcow2 -- "${mp_raw}" "${mp_img}"
 
 ## Act: the run command reports ROOT only if it landed on the fs carrying /etc + /usr. The old
 ## selector mounts the ESP (vfat, no /etc) -> prints nothing; the fix mounts the ext4 root.
+mp_rc=0
 mp_out="$("${subject}" run --disk "${mp_img}" --format qcow2 -- \
-   sh -c '[ -d etc ] && [ -d usr ] && printf ROOT' 2>/dev/null || true)"
-check 'image-mount mounts the OS root (etc+usr), not the ESP, on a multi-fs image' "${mp_out}" 'ROOT'
+   sh -c '[ -d etc ] && [ -d usr ] && printf ROOT' 2>/dev/null)" || mp_rc=$?
+## Require BOTH the ROOT marker AND a clean exit: a non-zero rc (e.g. a failed final unmount
+## leaving nbd/dm residue) must FAIL the check, never pass on the stdout alone.
+[ "${mp_rc}" -eq 0 ] || mp_out="rc=${mp_rc}(${mp_out})"
+check 'image-mount mounts the OS root (etc+usr), not the ESP, and tears down clean' "${mp_out}" 'ROOT'
 
 printf '%s\n' "" "${pass} pass, ${fail} fail"
 [ "${fail}" -eq 0 ] || exit 1
