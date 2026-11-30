@@ -187,12 +187,13 @@ class LauncherHardeningDriftGuard(unittest.TestCase):
 
 class FsViewConfinement(unittest.TestCase):
     """systemcheck.service must confine the FS view: /usr /boot /etc read-only
-    (ProtectSystem=full), while /run (spool + flock), /tmp and /var stay writable.
-    The launcher parity is LauncherHardeningDriftGuard's job; this pins the VALUE
-    so a future edit cannot drop the integrity protection in BOTH places at once
-    and still pass. ProtectHome is a DEFERRED follow-up (it would read-only-mount
-    /run/user, which the msgcollector spool still uses until the /run/msgcollector
-    pivot is pinned) -- see the rationale in systemcheck.service."""
+    (ProtectSystem=full) and /home + /run/user read-only (ProtectHome=read-only),
+    with the flock self-lock dir carved back writable via
+    RuntimeDirectory=flocker-temp-folder (+ Preserve for cross-run lock stability).
+    The launcher parity is LauncherHardeningDriftGuard's job; this pins the VALUES
+    so a future edit cannot drop a protection in BOTH places at once and still
+    pass. (ProtectHome is safe only because the msgcollector spool moved OFF
+    /run/user to /run/msgcollector -- see the rationale in systemcheck.service.)"""
 
     @staticmethod
     def _directives() -> dict:
@@ -205,6 +206,21 @@ class FsViewConfinement(unittest.TestCase):
         self.assertEqual(
             self._directives().get('ProtectSystem'), ['full'],
             'ProtectSystem=full makes the integrity-critical tree read-only')
+
+    def test_home_and_runtime_dir_read_only(self) -> None:
+        ## read-only (NOT tmpfs/yes): check_logs READS ~/.msgcollector + ~/.cache/tb;
+        ## hiding $HOME would make those existence tests false-report "absent".
+        self.assertEqual(
+            self._directives().get('ProtectHome'), ['read-only'])
+
+    def test_flock_dir_carved_back_writable(self) -> None:
+        ## ProtectHome makes /run/user read-only; the flock self-lock dir lives there
+        ## (lockfile.sh), so RuntimeDirectory carves exactly it back writable and
+        ## Preserve keeps the lock inode stable for cross-run mutual exclusion.
+        self.assertEqual(
+            self._directives().get('RuntimeDirectory'), ['flocker-temp-folder'])
+        self.assertEqual(
+            self._directives().get('RuntimeDirectoryPreserve'), ['yes'])
 
     def test_service_unit_is_flat(self) -> None:
         ## The file-based guard reads flat KEY=value lines; it does NOT emulate
