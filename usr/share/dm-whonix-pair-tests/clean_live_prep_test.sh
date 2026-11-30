@@ -140,6 +140,9 @@ kvm_disk_source_path() { printf '%s\n' "${PRISTINE}"; }
 gw='Whonix-Gateway'
 ws='Whonix-Workstation'
 
+## Capture the REAL kvm_overlay_backing so case 14 can unit-test it after cases 11/12 override it.
+real_kvm_overlay_backing="$(declare -f kvm_overlay_backing)"
+
 ## --- helpers over the record ----------------------------------------------------------------------
 line_of()  { grep --line-number --max-count=1 --fixed-strings -- "$1" "${RECORD}" 2>/dev/null | cut -d: -f1; }
 before()   { local a b; a="$(line_of "$1")"; b="$(line_of "$2")"; [ -n "${a}" ] && [ -n "${b}" ] && [ "${a}" -lt "${b}" ]; }
@@ -305,6 +308,12 @@ nk_rc=0
 ( kvm_assert_nullok "${nk_img}" ) >/dev/null 2>&1 || nk_rc=$?
 assert "nullok tighten: a commented nullok + a live nullok_secure is REFUSED (SETUP_RC)" \
    test "${nk_rc}" -eq "${SETUP_RC}"
+## A '#' MID-LINE starts a PAM comment, so a nullok after it is commentary, not an option.
+NULLOK_LINE='auth [success=1 default=ignore] pam_unix.so try_first_pass # nullok'
+nk2_rc=0
+( kvm_assert_nullok "${nk_img}" ) >/dev/null 2>&1 || nk2_rc=$?
+assert "nullok tighten: a nullok after a MID-LINE '#' comment is REFUSED (SETUP_RC)" \
+   test "${nk2_rc}" -eq "${SETUP_RC}"
 NULLOK_LINE='auth [success=1 default=ignore] pam_unix.so nullok try_first_pass'   ## restore default
 
 ## ================================================================================================
@@ -350,6 +359,46 @@ assert "provenance: re-bake succeeds" test "${prov_rc}" -eq 0
 assert "provenance: an older-bake marker is NOT reused despite the base being pointed-at -- re-baked (convert)" has 'qemu-convert'
 assert "provenance: the fresh marker records the CURRENT bake-code sha" \
    test "$(< "${prov_marker}")" = "$(sha256sum -- "${tool}" | cut -d' ' -f1)"
+
+## ================================================================================================
+## 13. Canonicalization: a SYMLINK component in KVM_OVERLAY_DIR must not make the idempotent compare
+##     mis-fire. clean_live is canonicalized to the SAME form as the domain's (canonical) disk path, so a
+##     prepared base is REUSED, not deleted + re-baked (which on the raw-string compare also wedged).
+## ================================================================================================
+true > "${RECORD}"
+canon_real="${work}/canon-real"
+mkdir --parents -- "${canon_real}"
+ln --symbolic --force --no-dereference -- "${canon_real}" "${work}/canon-link"
+KVM_OVERLAY_DIR="${work}/canon-link"                       ## a SYMLINKED overlay dir
+canon_clean_live="$(readlink --canonicalize-missing -- "$(kvm_clean_live_path Whonix-Gateway)")"   ## CANONICAL
+true > "${canon_clean_live}"
+printf '%s\n' "$(sha256sum -- "${tool}" | cut -d' ' -f1)" > "$(kvm_clean_live_marker Whonix-Gateway)"   ## current provenance
+## steady state: the domain is defined at the CANONICAL clean-live path (what on_exit stores).
+kvm_disk_source_path() { printf '%s\n' "${canon_clean_live}"; }
+canon_rc=0
+kvm_ensure_clean_live Whonix-Gateway warm || canon_rc=$?
+assert "canonicalize: reuse succeeds despite the symlinked KVM_OVERLAY_DIR" test "${canon_rc}" -eq 0
+assert "canonicalize: the prepared base is REUSED, not deleted + re-baked (RECORD empty)" test ! -s "${RECORD}"
+assert "canonicalize: the clean-live base is NOT deleted" test -f "${canon_clean_live}"
+kvm_disk_source_path() { printf '%s\n' "${PRISTINE}"; }    ## restore
+
+## ================================================================================================
+## 14. kvm_overlay_backing FAILS (non-zero) on a backing-LESS image, so every caller's `|| die` fires.
+##     The sed|head pipe alone exits 0 on no match -> empty -> the caller runs readlink on '' (exit 1 ->
+##     a FAIL verdict for what is actually a provisioning SETUP failure).
+## ================================================================================================
+eval "${real_kvm_overlay_backing}"   ## restore the REAL function (cases 11/12 overrode it)
+qemu_info_json() { case "$1" in info) printf '%s\n' "${OVERLAY_INFO_JSON}" ;; *) return 0 ;; esac; }
+saved_qemu_img="${QEMU_IMG}"
+QEMU_IMG='qemu_info_json'
+OVERLAY_INFO_JSON='{ "format": "qcow2" }'                  ## NO full-backing-filename
+ob_rc=0
+kvm_overlay_backing /some/overlay.qcow2 >/dev/null 2>&1 || ob_rc=$?
+assert "overlay_backing: a backing-LESS image returns NON-ZERO (the caller's || die fires)" test "${ob_rc}" -ne 0
+OVERLAY_INFO_JSON='{ "full-backing-filename": "/pool/base.qcow2" }'
+assert "overlay_backing: a backed image returns its backing path (rc 0)" \
+   test "$(kvm_overlay_backing /some/overlay.qcow2)" = '/pool/base.qcow2'
+QEMU_IMG="${saved_qemu_img}"
 
 printf '%s\n' "clean_live_prep_test.sh: ${pass} pass, ${fail} fail"
 [ "${fail}" -eq 0 ]

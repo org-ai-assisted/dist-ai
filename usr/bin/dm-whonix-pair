@@ -565,9 +565,15 @@ kvm_disk_source_path() {
 
 ## The pristine base an existing overlay is backed by (full-backing-filename), so a crashed prior
 ## run that left the domain on the overlay still resolves the TRUE base, never the stale overlay.
+## Resolve the overlay's backing file; FAIL (non-zero) when there is none, so every caller's `|| die`
+## actually fires -- the sed|head pipe alone exits 0 on no match (empty output), silently masking a
+## backing-less/standalone qcow2 and leaving the caller to run readlink on '' (exit 1 -> FAIL verdict).
 kvm_overlay_backing() {
-   "${QEMU_IMG}" info --output=json -U -- "$1" 2>/dev/null \
-      | sed -n 's/.*"full-backing-filename": "\([^"]*\)".*/\1/p' | head -1
+   local backing
+   backing="$("${QEMU_IMG}" info --output=json -U -- "$1" 2>/dev/null \
+      | sed -n 's/.*"full-backing-filename": "\([^"]*\)".*/\1/p' | head -1)"
+   [ -n "${backing}" ] || return 1
+   printf '%s\n' "${backing}"
 }
 
 ## Shut a domain down CLEANLY (ACPI) and wait for poweroff, so an on-disk write (the torrc pin) is
@@ -680,10 +686,11 @@ kvm_assert_nullok() {
    local img="$1" auth
    auth="$("${VIRT_CAT}" -a "${img}" /etc/pam.d/common-auth 2>/dev/null)" \
       || die "${SETUP_RC}" "clean-live: cannot read common-auth from '${img}' (virt-cat) -- a provisioning failure, not a WS leak"
-   ## A LIVE line only (first non-blank char not '#', so a commented-out directive does not count) whose
-   ## pam_unix.so carries `nullok` as a WHOLE space-delimited option -- `.*nullok` alone also matched a
-   ## comment and the distinct `nullok_secure` token, passing a build that actually dropped login nullok.
-   grep --quiet --extended-regexp '^[[:space:]]*[^#[:space:]].*pam_unix\.so.*[[:space:]]nullok([[:space:]]|$)' <<< "${auth}" \
+   ## A LIVE line whose pam_unix.so carries `nullok` as a WHOLE space-delimited option, with NO '#' anywhere
+   ## before it ([^#]* not .*): a '#' starts a PAM comment, so a nullok after a mid-line '#' is commentary,
+   ## not an option. This rejects a commented-out directive, a mid-line `# ... nullok`, and nullok_secure;
+   ## it accepts a real `pam_unix.so nullok` -- passing a build that actually dropped login nullok is the bug.
+   grep --quiet --extended-regexp '^[[:space:]]*[^#[:space:]][^#]*pam_unix\.so[^#]*[[:space:]]nullok([[:space:]]|$)' <<< "${auth}" \
       || die "${SETUP_RC}" "clean-live: pam_unix nullok absent in '${img}' -- the serial getty cannot auto-auth the empty-password account (test-provisioning requirement)"
 }
 
@@ -711,7 +718,10 @@ kvm_warm_tor() {
 ## Tor warm (GW); 'nowarm' skips it (WS has no direct Tor).
 kvm_ensure_clean_live() {
    local dom="$1" warm="$2" clean_live marker pristine cur overlay provenance
-   clean_live="$(kvm_clean_live_path "${dom}")"
+   ## Canonicalize clean_live to the SAME form as cur/overlay below (readlink) -- a symlink component or
+   ## trailing slash in KVM_OVERLAY_DIR otherwise makes the raw string != the canonical domain path, so the
+   ## idempotent compare mis-fires (deletes the base) AND the wedge guard's pristine!=clean_live mis-passes.
+   clean_live="$(readlink --canonicalize-missing -- "$(kvm_clean_live_path "${dom}")")"
    marker="$(kvm_clean_live_marker "${dom}")"
    overlay="$(readlink --canonicalize-missing -- "$(kvm_overlay_path "${dom}")")"
    ## Provenance = the sha of THIS script. A marker baked by a DIFFERENT (e.g. pre-fix) dm-whonix-pair is
