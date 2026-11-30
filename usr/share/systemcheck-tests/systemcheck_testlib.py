@@ -517,9 +517,10 @@ def exec_launcher_forced_fallback(args, timeout: int = 150,
     orchestrator' assertion on that path is vacuous. Here the env is minimal but
     VALID so the re-exec actually happens:
       * XDG_RUNTIME_DIR -> a writable tmpfs dir, so lockfile.sh locks and re-execs;
-      * a `systemctl` stub that exits 1 FIRST on PATH, so systemcheck_confine_maybe
-        takes the no-manager fallback deterministically, independent of any user
-        manager the bound host /run might expose;
+      * a `systemctl` stub that exits 1 FIRST on PATH -- BOUND into the sandbox (not
+        merely PATH'd from the host /tmp, which _bwrap_base's `--tmpfs /tmp` masks),
+        so systemcheck_confine_maybe takes the no-manager fallback deterministically,
+        independent of any user manager the bound host /run might expose;
       * a stub at /usr/libexec/systemcheck/systemcheck that prints
         LAUNCHER_ORCH_SENTINEL + its args -- so reaching it (past the re-exec, with
         --allow-unconfined stripped) is observable without the real orchestrator's
@@ -546,12 +547,19 @@ def exec_launcher_forced_fallback(args, timeout: int = 150,
                      'exit 0\n')
         os.chmod(orch, 0o755)
         ## _bwrap_base already overlays /tmp with a tmpfs; add the runtime dir in it.
+        ## The systemctl stub MUST be bound in, not just PATH'd: PATH is resolved at
+        ## runtime inside the sandbox, where the `--tmpfs /tmp` masks the host temp
+        ## dir, so a bare `PATH=<host /tmp>/minbin` entry would not exist and the real
+        ## /usr/bin/systemctl would run instead. Bind the stub dir onto a fixed
+        ## in-sandbox path (applied AFTER the tmpfs) and PATH that.
+        stub_bin_in = '/tmp/systemctl-stub'
         cmd = _bwrap_base(hs)
         cmd += ['--ro-bind', launcher, '/usr/bin/systemcheck']
         cmd += ['--ro-bind', orch, '/usr/libexec/systemcheck/systemcheck']
+        cmd += ['--ro-bind', stub_bin, stub_bin_in]
         cmd += ['--dir', '/tmp/xdg']
         env_assignments = [
-            f'PATH={stub_bin}:/usr/bin:/bin',
+            f'PATH={stub_bin_in}:/usr/bin:/bin',
             'HOME=/tmp/xdg',
             'XDG_RUNTIME_DIR=/tmp/xdg',
         ]
