@@ -9,16 +9,17 @@
 ## has.bsh is not sourced here, to keep the throwaway-sshd harness standalone).
 
 ## e2e for the derivative-maker REAL image-upload path: drives the ACTUAL dm-upload-images
-## show_files + upload_files (sourced from the dm tree -- it is source-able, so main()'s
-## build-variable bootstrap is skipped) against a THROWAWAY localhost sshd, authenticated with a
+## show_files + upload_files (sourced from the dm tree -- it is source-able: main() does not
+## auto-run, and dist_build_source_run=true tells the sourced bootstrap this is a source run)
+## against a THROWAWAY localhost sshd, authenticated with a
 ## freshly auto-generated ed25519 key, via real `rsync` over ssh in --dry-run (rsync's own -n, so
 ## nothing is written). This exercises the real file-list build + the real rsync-over-ssh loop +
 ## ssh key auth end to end, which the simulate-by-default build mocks. No root, no network beyond
 ## localhost; teardown kills the sshd and removes the scratch tree.
 ##
-## CANARY: on a dm-upload-images that is NOT source-able (main auto-runs on source), sourcing it
-## would run parse-cmd ("No option chosen") and abort here -- so this test also guards the
-## source-able refactor.
+## SOURCE-ABILITY GUARD: the was_executed grep below + the show_files/upload_files function-defined
+## checks after sourcing fail loud on a dm-upload-images whose main() auto-runs instead of being
+## guarded -- so this test also guards the source-able refactor.
 
 set -o errexit
 set -o nounset
@@ -167,10 +168,16 @@ dist_server_with_upload_location_item="$(id -un)@localhost:${dest}"
 dist_build_upload_locations=("$(id -un)@localhost:${dest}")
 
 ## --- source the REAL dm-upload-images (source-able: defines functions, does NOT run main) ------
-## Fail fast if the subject is NOT source-able (no was_executed guard): sourcing a version that
-## auto-runs main would run parse-cmd AND install help-steps/pre's `trap exithandler EXIT`,
-## clobbering our cleanup (leaking the sshd + key). The landed gitlink points at the source-able
-## refactor; this guards a stale / un-bumped tree before we ever source it.
+## The dm build scripts ALWAYS run their sourced bootstrap (help-steps/pre + variables, which pulls
+## in parse-cmd) whether executed or sourced; dist_build_source_run=true is parse-cmd's documented
+## source-run signal, so the bootstrap skips its "No option chosen!" arg check instead of aborting.
+## Set it BEFORE sourcing; main() itself stays guarded by was_executed and does not auto-run.
+# shellcheck disable=SC2034
+dist_build_source_run=true
+## Fail fast if the subject is NOT source-able (no was_executed guard): a version whose main()
+## auto-runs on source would run the upload loop AND install help-steps/pre's `trap exithandler
+## EXIT`, clobbering our cleanup (leaking the sshd + key). The landed gitlink points at the
+## source-able refactor; this guards a stale / un-bumped tree before we ever source it.
 grep --quiet 'was_executed' "${subject}" || fail "dm-upload-images is not source-able (no was_executed guard) -- is the developer-meta-files gitlink bumped to the refactor?"
 # shellcheck disable=SC1090
 source "${subject}"
