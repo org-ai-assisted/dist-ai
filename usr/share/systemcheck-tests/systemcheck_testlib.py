@@ -392,7 +392,10 @@ def _bwrap_base(hs: str) -> list[str]:
     ## callers -- the scenario runner builds its own bwrap cmd) and put the spool in
     ## it. Without this the orchestrator's first msgcollector emission fails on the
     ## missing dir, and under nounset the msgcollector error_handler then aborts,
-    ## masking the real test as a spurious "unbound variable".
+    ## masking the real test as a spurious "unbound variable". This serves the
+    ## orchestrator callers (exec_orchestrator / source_orchestrator); an `env -i`
+    ## caller (exec_launcher_clean_env) wipes the setenv, but that path aborts at the
+    ## lockfile step before any msgcollector emission, so the spool is moot there.
     cmd += ['--tmpfs', '/tmp',
             '--dir', '/tmp/msgcollector-spool/%d' % os.getuid(),
             '--setenv', 'MSGCOLLECTOR_RUN_DIR_BASE', '/tmp/msgcollector-spool']
@@ -490,6 +493,64 @@ def exec_launcher_clean_env(args, timeout: int = 150):
     cmd += ['--ro-bind', launcher, '/usr/bin/systemcheck']
     cmd += ['/usr/bin/env', '-i', '/usr/bin/systemcheck', *args]
     return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+
+
+## The stub orchestrator exec_launcher_forced_fallback stages prints this, so a
+## test can PROVE the launcher reached it (past the lockfile.sh re-exec) and see
+## the forwarded args.
+LAUNCHER_ORCH_SENTINEL = 'SYSTEMCHECK-ORCH-REACHED'
+
+
+def exec_launcher_forced_fallback(args, timeout: int = 150):
+    """EXECUTE the real launcher on the UNCONFINABLE path, end to end THROUGH the
+    lockfile.sh self-lock re-exec, with a STUB orchestrator so a test can prove the
+    run reached it (and with which args).
+
+    exec_launcher_clean_env's `env -i` has NO XDG_RUNTIME_DIR, so lockfile.sh aborts
+    creating its lock dir BEFORE the `exec env FLOCKER=...` re-exec -- the
+    orchestrator never starts there, and a 'did --allow-unconfined reach the
+    orchestrator' assertion on that path is vacuous. Here the env is minimal but
+    VALID so the re-exec actually happens:
+      * XDG_RUNTIME_DIR -> a writable tmpfs dir, so lockfile.sh locks and re-execs;
+      * a `systemctl` stub that exits 1 FIRST on PATH, so systemcheck_confine_maybe
+        takes the no-manager fallback deterministically, independent of any user
+        manager the bound host /run might expose;
+      * a stub at /usr/libexec/systemcheck/systemcheck that prints
+        LAUNCHER_ORCH_SENTINEL + its args -- so reaching it (past the re-exec, with
+        --allow-unconfined stripped) is observable without the real orchestrator's
+        checks.
+    Returns the CompletedProcess."""
+    if not bwrap_available():
+        raise unittest.SkipTest(
+            'bubblewrap unavailable or unprivileged user namespaces disabled')
+    launcher = launcher_path()
+    if not os.path.isfile(launcher):
+        raise AssertionError(f"launcher missing at {launcher!r}")
+    hs = os.environ.get('HELPER_SCRIPTS_PATH', '').strip()
+    with tempfile.TemporaryDirectory() as tmp:
+        stub_bin = os.path.join(tmp, 'minbin')
+        os.mkdir(stub_bin)
+        systemctl = os.path.join(stub_bin, 'systemctl')
+        with open(systemctl, 'w', encoding='utf-8') as fh:
+            fh.write('#!/bin/bash\nexit 1\n')  # no reachable per-user manager
+        os.chmod(systemctl, 0o755)
+        orch = os.path.join(tmp, 'orchestrator')
+        with open(orch, 'w', encoding='utf-8') as fh:
+            fh.write('#!/bin/bash\n'
+                     f'printf "{LAUNCHER_ORCH_SENTINEL} args=[%s]\\n" "$*"\n'
+                     'exit 0\n')
+        os.chmod(orch, 0o755)
+        ## _bwrap_base already overlays /tmp with a tmpfs; add the runtime dir in it.
+        cmd = _bwrap_base(hs)
+        cmd += ['--ro-bind', launcher, '/usr/bin/systemcheck']
+        cmd += ['--ro-bind', orch, '/usr/libexec/systemcheck/systemcheck']
+        cmd += ['--dir', '/tmp/xdg']
+        cmd += ['/usr/bin/env', '-i',
+                f'PATH={stub_bin}:/usr/bin:/bin',
+                'HOME=/tmp/xdg',
+                'XDG_RUNTIME_DIR=/tmp/xdg',
+                '/usr/bin/systemcheck', *args]
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
 
 
 ## Records every message emission. $output_x / $output_cli are variables holding

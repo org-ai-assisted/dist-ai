@@ -31,7 +31,11 @@ orchestrator ever runs.
 
 import unittest
 
-from systemcheck_testlib import exec_launcher_clean_env
+from systemcheck_testlib import (
+    LAUNCHER_ORCH_SENTINEL,
+    exec_launcher_clean_env,
+    exec_launcher_forced_fallback,
+)
 
 
 class TestZeroEnvNounsetSurvival(unittest.TestCase):
@@ -57,16 +61,11 @@ class TestZeroEnvNounsetSurvival(unittest.TestCase):
         self.assertTrue(
             0 <= proc.returncode < 128,
             f'not a clean exit (rc={proc.returncode}); signal kill or crash:\n{out}')
-        ## --allow-unconfined must REACH the orchestrator, not merely print a warning
-        ## and then refuse. The lockfile.sh self-lock re-exec drops the stripped CLI
-        ## flag from "$@"; the launcher persists the intent via the exported
-        ## SYSTEMCHECK_ALLOW_UNCONFINED marker so the re-exec'd pass runs on instead of
-        ## re-entering the fail-closed refuse. Absence of the refusal text is the
-        ## discriminator: with the bug, pass 2 refuses here with 'cannot establish'.
-        self.assertNotIn(
-            'cannot establish', out,
-            '--allow-unconfined must survive the lockfile.sh re-exec and reach the '
-            f'orchestrator, not refuse on the second pass (rc={proc.returncode}):\n{out}')
+        ## This path does NOT prove --allow-unconfined reaches the orchestrator: with
+        ## env -i there is no XDG_RUNTIME_DIR, so lockfile.sh aborts creating its lock
+        ## dir BEFORE the re-exec and the orchestrator never starts. The re-exec carry
+        ## is covered honestly by TestForcedFallbackReexec below (valid XDG_RUNTIME_DIR
+        ## + stub orchestrator). Here the guarantee is only nounset survival.
 
     def test_launcher_fails_closed_without_override(self) -> None:
         ## Fail-closed default: no user manager + no --allow-unconfined -> the
@@ -83,6 +82,55 @@ class TestZeroEnvNounsetSurvival(unittest.TestCase):
         self.assertIn(
             '--allow-unconfined', out,
             f'the refusal must show the override:\n{out}')
+
+
+class TestForcedFallbackReexec(unittest.TestCase):
+    """--allow-unconfined must survive the lockfile.sh self-lock re-exec and reach
+    the orchestrator. Driven on a minimal-but-VALID env (writable XDG_RUNTIME_DIR so
+    lockfile.sh locks + re-execs; a systemctl stub forcing the no-manager fallback)
+    with a stub orchestrator, so reaching it past the re-exec is OBSERVABLE."""
+
+    def test_allow_unconfined_reaches_orchestrator_across_reexec(self) -> None:
+        proc = exec_launcher_forced_fallback(
+            ['--allow-unconfined', '--verbose', '--ci'])
+        out = proc.stdout + proc.stderr
+        ## The load-bearing proof: the stub orchestrator's sentinel is present, so
+        ## the run reached it AFTER the lockfile.sh re-exec (not merely warned then
+        ## died at the lock step). Regression for '--allow-unconfined defeated by the
+        ## re-exec' -- the marker must ride SYSTEMCHECK_ALLOW_UNCONFINED across it.
+        self.assertIn(
+            LAUNCHER_ORCH_SENTINEL, out,
+            f'--allow-unconfined did not reach the orchestrator past the lockfile.sh '
+            f're-exec (rc={proc.returncode}):\n{out}')
+        self.assertEqual(
+            proc.returncode, 0,
+            f'the unconfined run should complete via the stub orchestrator:\n{out}')
+        ## The launcher-only flag is stripped before the orchestrator (and the
+        ## confined re-exec) -- neither accepts it.
+        sentinel_line = next(
+            (ln for ln in out.splitlines() if LAUNCHER_ORCH_SENTINEL in ln), '')
+        self.assertNotIn(
+            '--allow-unconfined', sentinel_line,
+            f'the launcher must strip --allow-unconfined before the orchestrator:\n{out}')
+        ## Warn exactly ONCE across the two passes (first pass warns; the re-exec'd
+        ## pass finds FLOCKER set and does not repeat it).
+        self.assertEqual(
+            out.count('running UNCONFINED'), 1,
+            f'the unconfined warning must print exactly once, not per pass:\n{out}')
+        self.assertNotIn(
+            'cannot establish', out,
+            f'with the override it must not refuse:\n{out}')
+
+    def test_forced_fallback_refuses_without_override(self) -> None:
+        ## Same unconfinable env, NO override -> fail closed: refuse, and the stub
+        ## orchestrator is never reached.
+        proc = exec_launcher_forced_fallback(['--verbose', '--ci'])
+        out = proc.stdout + proc.stderr
+        self.assertNotEqual(proc.returncode, 0, out)
+        self.assertIn('cannot establish', out, out)
+        self.assertNotIn(
+            LAUNCHER_ORCH_SENTINEL, out,
+            f'the orchestrator must NOT run when confinement is refused:\n{out}')
 
 
 if __name__ == '__main__':
