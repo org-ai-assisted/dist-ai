@@ -106,6 +106,25 @@ test_collect_messagecli() {
   fi
 }
 
+test_messagecli_direct_echo() {
+  ## A CLI message is echoed DIRECTLY to stdout by the client (printf), so it
+  ## reaches the terminal with no dispatcher daemon and on ANY tty -- this is the
+  ## path that makes systemcheck work on a SERIAL CONSOLE or a non-tty1 virtual
+  ## terminal, where the tty1-only dispatcher never runs. Assert the printed
+  ## stdout (not the spool file): the message, its identifier, and the INFO type.
+  local out
+  out="$(${MSGCOLLECTOR} \
+    --identifier cliecho \
+    --messagecli --typecli info --message "serial console hello" 2>/dev/null)" || true
+  if printf '%s\n' "${out}" | grep --fixed-strings -- "serial console hello" >/dev/null \
+    && printf '%s\n' "${out}" | grep --fixed-strings -- "[cliecho]" >/dev/null \
+    && printf '%s\n' "${out}" | grep --fixed-strings -- "INFO" >/dev/null; then
+    pass "messagecli: client echoes directly to stdout (serial/any-tty CLI path)"
+  else
+    fail "messagecli: client did not echo to stdout: '$(printf '%s' "${out}" | tr '\n' '|' | head -c 200)'"
+  fi
+}
+
 test_collect_messagecli_type() {
   ## Type file should be created.
   local file
@@ -1273,6 +1292,7 @@ printf '%s\n' "$0: === Run all tests ==="
 
 test_collect_messagecli
 test_collect_messagecli_type
+test_messagecli_direct_echo
 test_collect_messagex
 test_collect_messagex_type
 test_collect_titlex
