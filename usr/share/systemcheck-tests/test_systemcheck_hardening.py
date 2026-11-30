@@ -552,9 +552,11 @@ class LauncherAllowUnconfinedExtraction(unittest.TestCase):
     --allow-unconfined out of the args (it is NOT an orchestrator option) and keeps
     everything else, honoring '--' as end-of-options."""
 
-    def _extract(self, args: list) -> tuple:
+    def _extract(self, args: list, env: "dict | None" = None) -> tuple:
         ## Source the launcher (was_executed guard -> main() does not run), call the
-        ## extractor, and print the resulting globals for parsing.
+        ## extractor, and print the resulting globals for parsing. `env`, if given,
+        ## is overlaid on the child environment (e.g. to preset the re-exec marker
+        ## and/or the lockfile.sh FLOCKER sentinel).
         hs = os.environ.get('HELPER_SCRIPTS_PATH', '')
         quoted = ' '.join(shlex.quote(a) for a in args)
         script = (
@@ -564,8 +566,14 @@ class LauncherAllowUnconfinedExtraction(unittest.TestCase):
             'printf "ALLOW\\t%s\\n" "$systemcheck_allow_unconfined"\n'
             'printf "FWD\\t%s\\n" "${systemcheck_forward_args[*]}"\n'
         )
+        child_env = dict(os.environ)
+        ## A caller-preset marker must not leak in from the test runner's own env.
+        child_env.pop('SYSTEMCHECK_ALLOW_UNCONFINED', None)
+        child_env.pop('FLOCKER', None)
+        if env:
+            child_env.update(env)
         res = subprocess.run(['bash', '-c', script], capture_output=True,
-                             text=True, timeout=30)
+                             text=True, timeout=30, env=child_env)
         allow = fwd = None
         for line in res.stdout.splitlines():
             if line.startswith('ALLOW\t'):
@@ -590,6 +598,26 @@ class LauncherAllowUnconfinedExtraction(unittest.TestCase):
         allow, fwd = self._extract(['--', '--allow-unconfined'])
         self.assertEqual(allow, '0')
         self.assertEqual(fwd, '-- --allow-unconfined')
+
+    def test_preset_marker_without_flocker_is_ignored(self) -> None:
+        ## A caller-preset SYSTEMCHECK_ALLOW_UNCONFINED=1 on a FIRST pass (no
+        ## lockfile.sh re-exec, so no FLOCKER) must NOT authorize -- it is a
+        ## launcher-internal re-exec marker, not a user override. Honoring it here
+        ## would silently bypass the fail-closed default (the documented overrides
+        ## are the --allow-unconfined flag and SYSTEMCHECK_CONFINE=0).
+        allow, fwd = self._extract(
+            ['--verbose'], env={'SYSTEMCHECK_ALLOW_UNCONFINED': '1'})
+        self.assertEqual(allow, '0')
+        self.assertEqual(fwd, '--verbose')
+
+    def test_marker_honored_under_flocker_reexec(self) -> None:
+        ## Inside the lockfile.sh re-exec (FLOCKER set by its exec), the marker IS
+        ## honored: that is how the stripped flag's intent survives the re-exec so
+        ## the re-run authorizes without the (now-absent) --allow-unconfined.
+        allow, _fwd = self._extract(
+            ['--verbose'],
+            env={'SYSTEMCHECK_ALLOW_UNCONFINED': '1', 'FLOCKER': '/usr/bin/systemcheck'})
+        self.assertEqual(allow, '1')
 
 
 class LauncherCleanEnvAllowlist(unittest.TestCase):
