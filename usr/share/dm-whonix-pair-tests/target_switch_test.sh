@@ -94,6 +94,32 @@ resolve_backend
 assert "kvm resolve respects a GUESTCTL env override" test "${GUESTCTL}" = 'my-ctl-stub'
 assert "kvm resolve respects a VBOX_EXEC_LOCAL env override" test "${VBOX_EXEC_LOCAL}" = 'my-exec-stub'
 
+## resolve_backend (kvm): default LIBGUESTFS_PATH to the fixed appliance so a NON-login invocation
+## (systemd --user / qemu:///session / across the dm-vm-lock re-exec) does not lose the login-shell
+## profile.d export and fall back to a supermin build that dies SETUP reading 0700 /boot. A prior
+## kvm resolve_backend above already set it, so unset first to exercise the unset->default path.
+## Canary-RED on code with no LIBGUESTFS_PATH default (it stays unset).
+target='kvm'
+unset LIBGUESTFS_PATH
+resolve_backend
+assert "kvm defaults LIBGUESTFS_PATH to the fixed appliance" \
+   test "${LIBGUESTFS_PATH:-}" = '/var/lib/image-tests/guestfs-appliance'
+## it must be EXPORTED, or the value never reaches the virt-customize/virt-cat child.
+assert "kvm exports LIBGUESTFS_PATH (reaches the libguestfs child)" \
+   grep --quiet --fixed-strings -- 'declare -x LIBGUESTFS_PATH=' <<< "$(declare -p LIBGUESTFS_PATH 2>/dev/null)"
+
+## an explicit LIBGUESTFS_PATH wins over the default (override-respecting, like GUESTCTL above).
+target='kvm'
+LIBGUESTFS_PATH='/custom/appliance'
+resolve_backend
+assert "kvm preserves an explicit LIBGUESTFS_PATH" test "${LIBGUESTFS_PATH:-}" = '/custom/appliance'
+
+## the virtualbox lane never touches LIBGUESTFS_PATH (it returns before the kvm-only defaults).
+target='virtualbox'
+unset LIBGUESTFS_PATH
+resolve_backend
+assert "virtualbox leaves LIBGUESTFS_PATH unset" test -z "${LIBGUESTFS_PATH:-}"
+
 ## env-default target typo: DM_WHONIX_PAIR_TARGET bypasses parse_args, so resolve_backend -- the
 ## one gate main() runs before any VM work -- must fail-closed on an unknown EFFECTIVE target
 ## rather than silently take the destructive virtualbox path. Fleet-wide parity. Canary-RED on

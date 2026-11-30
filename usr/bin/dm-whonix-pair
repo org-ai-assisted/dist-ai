@@ -445,6 +445,15 @@ resolve_backend() {
    [ "${target}" = kvm ] || return 0
    [ -n "${GUESTCTL_ENV}" ] || GUESTCTL='kvm-ctl-local'
    [ -n "${VBOX_EXEC_LOCAL_ENV}" ] || VBOX_EXEC_LOCAL='kvm-exec-local'
+   ## Default the libguestfs appliance path for the offline bake (virt-customize/virt-cat in
+   ## kvm_bake_serial_console/kvm_assert_nullok). It is otherwise exported ONLY by the login-shell
+   ## profile.d drop-in (private-ai-config provision-server-guestfs-appliance.sh writes
+   ## /var/lib/image-tests/guestfs-appliance there); a NON-login invocation (systemd --user,
+   ## qemu:///session, or across the dm-vm-lock re-exec) never sources profile.d, so LIBGUESTFS_PATH
+   ## is unset and libguestfs falls back to BUILDING a supermin appliance -- which dies SETUP reading
+   ## security-misc's 0700 /boot + /lib/modules as the non-root test user. Make the safe value the
+   ## DEFAULT (nothing to recall); an explicit env override still wins.
+   [ -n "${LIBGUESTFS_PATH:-}" ] || export LIBGUESTFS_PATH='/var/lib/image-tests/guestfs-appliance'
 }
 
 ## Current run-state of a VM/domain ('running', 'poweroff', 'aborted', ...); empty if the query
