@@ -87,17 +87,20 @@ file_state() {
 }
 
 ## ---- INTEGRATION: dm-packaging-helper-script WIRES the tool ------------------
-## References to the tool by basename, excluding comment lines; both the --dry-run
-## and the real invocation must be present, or check_prerequisites would still
-## FATAL on the caches instead of auto-cleaning them.
-## Strip comment-only lines FIRST, THEN join shell line-continuations, so a
-## wrapped invocation is seen whole while a comment line ending in a backslash
-## (NOT a continuation in shell) cannot fuse onto -- and hide -- the real
-## invocation below it. A line-leading '#' (after optional whitespace) is
-## unambiguously a comment: a simple match, not a shell parser.
-helper_code="$( grep -vE '^[[:space:]]*#' -- "${helper}" )"
+## Confirm the helper INVOKES dm-clean-regenerable-caches by its PATH
+## ("${MYDIR}/dm-clean-regenerable-caches") for BOTH the --dry-run and the real
+## path, or check_prerequisites would still FATAL on the caches instead of auto-
+## cleaning them. Match '/dm-clean-regenerable-caches' (path-invoked), NOT the bare
+## basename -- an echo / usage string merely NAMING the tool must not read as wired.
+## Strip comment-only lines FIRST, THEN join shell line-continuations, so a wrapped
+## invocation is seen whole while a comment line ending in a backslash (NOT a shell
+## continuation) cannot fuse onto -- and hide -- the real invocation below it. A
+## line-leading '#' is unambiguously a comment: a simple match, not a shell parser.
+## '|| true' on the strip: grep exits 1 for an all-comment/empty helper, which under
+## errexit would abort the whole runner before any case could fail-report cleanly.
+helper_code="$( grep -vE '^[[:space:]]*#' -- "${helper}" || true )"
 helper_joined="$( printf '%s\n' "${helper_code}" | sed -e ':a' -e '/\\$/{N;s/\\\n/ /;ba}' )"
-wire_lines="$( printf '%s\n' "${helper_joined}" | grep -E 'dm-clean-regenerable-caches' || true )"
+wire_lines="$( printf '%s\n' "${helper_joined}" | grep -E '/dm-clean-regenerable-caches' || true )"
 if [ -n "${wire_lines}" ]; then
   pass "dm-packaging-helper-script invokes dm-clean-regenerable-caches (wired, not just shipped)"
 else
