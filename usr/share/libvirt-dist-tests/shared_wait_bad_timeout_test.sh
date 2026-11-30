@@ -8,11 +8,12 @@
 ## Regression test for libvirt-dist user-setup's shared-folder wait timeout guard.
 ##
 ## wait_for_shared_dir bounds its poll loop with LIBVIRT_DIST_SHARED_WAIT (default
-## 60). A non-integer value (e.g. a "60s" typo) makes the `[ waited -ge timeout ]`
-## test error with status 2 every pass; inside the if-condition errexit swallows it
-## and the loop never exits -- a silent hang until systemd SIGTERMs the unit. The
-## guard must reject a non-integer loudly. This drives user-setup with a non-integer
-## timeout and the share ABSENT and asserts a prompt exit 1, not a hang.
+## 60). A value the `[ waited -ge timeout ]` test cannot evaluate -- a non-digit
+## ("60s" typo) or 10+ digits that overflow bash's 64-bit `[` -- errors with status 2
+## every pass; inside the if-condition errexit swallows it and the loop never exits,
+## a silent hang until systemd SIGTERMs the unit. The guard must reject both loudly.
+## This drives user-setup with each bad value and the share ABSENT and asserts a
+## prompt exit 1, not a hang.
 ##
 ## No virsh stubs: the guard runs before any virsh call, so user-setup exits first.
 ##
@@ -54,31 +55,30 @@ shared_dir="${work_dir}/shared"
 ## Share deliberately absent, so a working guard must reach its timeout branch.
 mkdir --parents -- "${sandbox_home}"
 
-## Bound the run well above a correct guard's instant exit but below any real wait:
-## the fixed guard rejects the non-integer and exits 1 at once; the unfixed loop
-## spins forever and is killed by this timeout (exit 124/137).
-status=0
-env -u XDG_CONFIG_HOME -u XDG_STATE_HOME \
-   HOME="${sandbox_home}" \
-   LIBVIRT_DIST_SHARED_DIR="${shared_dir}" \
-   LIBVIRT_DIST_SHARED_WAIT=60s \
-   timeout --kill-after=2 5 bash "${libexec_source}/user-setup" \
-   > "${work_dir}/run.log" 2>&1 || status="$?"
-
+## Bound each run well above a correct guard's instant exit but below any real wait:
+## the fixed guard rejects the value and exits 1 at once; the unfixed loop spins
+## forever and is killed by this timeout (exit 124/137).
 failures=0
-if [ "${status}" -ne 1 ]; then
-   printf '%s\n' "FAIL: expected exit 1 (loud rejection); got ${status} (124/137 = the guard hung and was killed)." >&2
-   failures=$(( failures + 1 ))
-fi
-if ! grep --fixed-strings "LIBVIRT_DIST_SHARED_WAIT" -- "${work_dir}/run.log" >/dev/null 2>&1; then
-   printf '%s\n' "FAIL: no LIBVIRT_DIST_SHARED_WAIT rejection message; the non-integer was not caught." >&2
-   failures=$(( failures + 1 ))
-fi
+for bad in '60s' '99999999999999999999'; do
+   status=0
+   env -u XDG_CONFIG_HOME -u XDG_STATE_HOME \
+      HOME="${sandbox_home}" \
+      LIBVIRT_DIST_SHARED_DIR="${shared_dir}" \
+      LIBVIRT_DIST_SHARED_WAIT="${bad}" \
+      timeout --kill-after=2 5 bash "${libexec_source}/user-setup" \
+      > "${work_dir}/run.log" 2>&1 || status="$?"
+   if [ "${status}" -ne 1 ]; then
+      printf '%s\n' "FAIL: LIBVIRT_DIST_SHARED_WAIT='${bad}' -> exit ${status}, expected 1 (124/137 = hung and killed)." >&2
+      sed 's/^/    /' -- "${work_dir}/run.log" >&2
+      failures=$(( failures + 1 ))
+   elif ! grep --fixed-strings "LIBVIRT_DIST_SHARED_WAIT" -- "${work_dir}/run.log" >/dev/null 2>&1; then
+      printf '%s\n' "FAIL: LIBVIRT_DIST_SHARED_WAIT='${bad}' produced no rejection message." >&2
+      failures=$(( failures + 1 ))
+   fi
+done
 
 if [ "${failures}" -ne 0 ]; then
-   printf '%s\n' "--- user-setup output ---" >&2
-   sed 's/^/    /' -- "${work_dir}/run.log" >&2
    exit 1
 fi
 
-printf '%s\n' "OK: non-integer LIBVIRT_DIST_SHARED_WAIT is rejected promptly, not hung."
+printf '%s\n' "OK: non-integer and overflow LIBVIRT_DIST_SHARED_WAIT are rejected promptly, not hung."
