@@ -4022,18 +4022,22 @@ _META_REFRESH_URL_RE = re.compile(r'url\s*=\s*\S', re.IGNORECASE)
 
 class _WikiHeadAudit(html.parser.HTMLParser):
     """Collect the mw-static-generator head + a11y conformance signals for ONE page: the
-    skip-to-content link + its <main> target id, the theme-color metas' media= values, the
-    twitter:card meta, the viewport content, any <meta> that appears inside <body>, and any
-    positive tabindex. The wiki-policy conformance check asserts presence/absence of these."""
+    skip-to-content link + its <main> target id, the count of <main> landmarks, the theme-color
+    metas' media= values, the twitter:card meta, the viewport content, the description meta, the
+    canonical + og:url URLs, any <meta> that appears inside <body>, and any positive tabindex. The
+    wiki-policy conformance check asserts presence/absence/agreement of these."""
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.in_body = False
         self.skip_hrefs: list[str] = []      # href of every <a class~=skip-link>
-        self.main_ids: list[str] = []        # id of every <main>
+        self.main_ids: list[str] = []        # id of every <main> (its LENGTH = <main> count)
         self.theme_media: list[str] = []     # media= of every <meta name=theme-color>
         self.has_twitter_card = False
         self.viewport = None                 # content= of <meta name=viewport> (None = absent)
+        self.has_description = False         # a non-empty <meta name=description> is present
+        self.canonical = None                # href of the FIRST <link rel=canonical> (None = absent)
+        self.og_url = None                   # content of the FIRST <meta property=og:url> (None = absent)
         self.meta_in_body = 0
         self.positive_tabindex = 0
         self.is_redirect = False             # <meta http-equiv=refresh> -> a redirect stub
@@ -4059,10 +4063,19 @@ class _WikiHeadAudit(html.parser.HTMLParser):
                 self.has_twitter_card = True
             elif name == 'viewport':
                 self.viewport = attr.get('content', '')
+            elif name == 'description':
+                if attr.get('content', '').strip():
+                    self.has_description = True
+            # og:url rides property=, not name=; keep the FIRST like a browser.
+            if self.og_url is None and attr.get('property', '').lower() == 'og:url':
+                self.og_url = attr.get('content', '')
         elif tag == 'a' and 'skip-link' in attr.get('class', '').split():
             self.skip_hrefs.append(attr.get('href', ''))
         elif tag == 'main':
             self.main_ids.append(attr.get('id', ''))
+        elif (tag == 'link' and self.canonical is None
+                and 'canonical' in attr.get('rel', '').lower().split()):
+            self.canonical = attr.get('href', '')
         if _html_tabindex_positive(attr.get('tabindex', '')):
             self.positive_tabindex += 1
         # SCOPE (settled, matching _csp_meta_and_order): this gate validates our GENERATOR's
@@ -4089,9 +4102,10 @@ def check_wiki_conformance(root, failures, pages=None):
     """mw-static-generator head + a11y invariants, asserted on each audited (curated, REAL)
     page -- redirect stubs carry a deliberately minimal head and are not in the curated audit
     set, so they are never scanned here. Locks in the frontend-checklist conformance fixes so
-    they cannot silently regress: a focus-visible skip link to <main id="main-content">, BOTH a
-    light and a dark theme-color meta, a twitter:card meta, a zoom-ALLOWING viewport, no <meta>
-    stranded in <body>, and no positive tabindex."""
+    they cannot silently regress: a focus-visible skip link to <main id="main-content">, EXACTLY
+    one <main> landmark, BOTH a light and a dark theme-color meta, a twitter:card meta, a
+    zoom-ALLOWING viewport, a non-empty description meta, an og:url that matches the canonical URL,
+    no <meta> stranded in <body>, and no positive tabindex."""
     for page in (html_files(root) if pages is None else pages):
         rel = os.path.relpath(page, root)
         audit = _WikiHeadAudit()
@@ -4128,6 +4142,67 @@ def check_wiki_conformance(root, failures, pages=None):
             failures.append(
                 '%s: %d element(s) with a positive tabindex (breaks focus order; use '
                 'tabindex="0"/"-1")' % (rel, audit.positive_tabindex))
+        # Exactly one <main> landmark (a11y landmark-one-main): zero leaves no main-content
+        # target (also flagged above), more than one breaks the single-main contract.
+        if len(audit.main_ids) != 1:
+            failures.append(
+                '%s: expected exactly one <main> landmark, found %d (a11y landmark-one-main)'
+                % (rel, len(audit.main_ids)))
+        # A non-empty description meta (SEO meta-description; the generator derives one from the
+        # lead when #seo omits it, so a real article page must never be description-less).
+        if not audit.has_description:
+            failures.append(
+                '%s: missing a non-empty <meta name="description"> (SEO meta-description)' % rel)
+        # og:url must agree with the canonical URL when present (SEO og-url-match): a social
+        # share and the canonical signal must name the SAME page. Only compared when og:url is
+        # emitted -- its mere presence without a matching canonical is the defect caught here.
+        if audit.og_url is not None and audit.og_url != audit.canonical:
+            failures.append(
+                '%s: og:url (%s) does not match the canonical URL (%s) (SEO og-url-match)'
+                % (rel, audit.og_url, audit.canonical))
+
+
+# A console.* method call left in a SHIPPED bundle. Named methods only (not a bare `console`
+# identifier in a string / comment), so the match means a real debug call, not an incidental
+# substring. Minified output drops whitespace, so no \s* between console/./method is needed.
+_CONSOLE_CALL_RE = re.compile(
+    r'console\.(log|warn|error|info|debug|trace|dir|dirxml|table|group|groupEnd|'
+    r'groupCollapsed|assert|count|countReset|time|timeEnd|timeLog|profile|profileEnd)\b')
+
+
+def check_wiki_assets(root, failures):
+    """mw-static-generator ships ONE minified stylesheet (style.min.css) and ONE minified script
+    (app.min.js) at the tree root, referenced by every page. Pin the frontend-checklist asset
+    invariants so they cannot silently regress: a print stylesheet (@media print), a dark-mode
+    block (prefers-color-scheme: dark) and :focus-visible focus rings in the CSS, and NO console.*
+    debug calls left in the shipped JS. The assets are shared, so this runs ONCE per site (not per
+    page); a missing asset is itself a failure (every page links it)."""
+    css_path = os.path.join(root, 'style.min.css')
+    try:
+        with open(css_path, encoding='utf-8') as handle:
+            css = handle.read()
+    except OSError:
+        failures.append('style.min.css: missing the shipped minified stylesheet at the tree root')
+    else:
+        if not re.search(r'@media[^{]*\bprint\b', css):
+            failures.append('style.min.css: no "@media print" rules (css-print)')
+        if not re.search(r'prefers-color-scheme\s*:\s*dark', css):
+            failures.append(
+                'style.min.css: no "prefers-color-scheme: dark" rules (dark-mode-css)')
+        if ':focus-visible' not in css:
+            failures.append('style.min.css: no ":focus-visible" focus rings (focus-visible)')
+    js_path = os.path.join(root, 'app.min.js')
+    try:
+        with open(js_path, encoding='utf-8') as handle:
+            js = handle.read()
+    except OSError:
+        failures.append('app.min.js: missing the shipped minified script at the tree root')
+    else:
+        hits = sorted(set(_CONSOLE_CALL_RE.findall(js)))
+        if hits:
+            failures.append(
+                'app.min.js: %d console.* call(s) left in the shipped bundle (%s) '
+                '(console-cleanup)' % (len(hits), ', '.join(hits)))
 
 
 class _OgImageAudit(html.parser.HTMLParser):
@@ -4351,6 +4426,9 @@ def main():
         # curated real pages only -- redirect stubs are not in the audit set.
         if policy == 'wiki':
             check_wiki_conformance(root, failures, pages)
+            # Shared minified style.min.css / app.min.js invariants (print + dark-mode + focus
+            # rings; no console.* in the bundle) -- once per site, the assets every page links.
+            check_wiki_assets(root, failures)
             # og:image social-preview coverage over the WHOLE tree (regular + Special:* + File:*),
             # not just the curated audit set -- a special/File: page missing its preview must fail.
             check_og_image(root, failures)

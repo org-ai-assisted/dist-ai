@@ -2512,6 +2512,13 @@ def run():
         _write(root, 'wiki/ISO.html', _wiki_page('ISO', 'wiki/ISO', csp, mw))
         # the generated social-preview card every _wiki_page's og:image points at
         _write(root, 'media/cards/og.jpg', 'JPEGBYTES')
+        # the two shared minified assets check_wiki_assets pins: a print stylesheet, a dark-mode
+        # block and :focus-visible rings in the CSS, and NO console.* in the JS.
+        _write(root, 'style.min.css',
+               'body{color:#000}:focus-visible{outline:2px solid}'
+               '@media print{body{color:#000}}'
+               '@media(prefers-color-scheme:dark){body{background:#16181b}}')
+        _write(root, 'app.min.js', '(function(){"use strict";})();')
         host = 'wiki.example'
         _write(root, 'sitemap.xml', check_site.render_sitemap(root, host))
         _write(root, 'robots.txt',
@@ -3337,9 +3344,12 @@ def run():
     _good_head = (
         '<meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        '<meta name="description" content="A representative page description.">'
         '<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">'
         '<meta name="theme-color" content="#16181b" media="(prefers-color-scheme: dark)">'
-        '<meta name="twitter:card" content="summary">')
+        '<meta name="twitter:card" content="summary">'
+        '<meta property="og:url" content="https://wiki.example/wiki/Page">'
+        '<link rel="canonical" href="https://wiki.example/wiki/Page">')
     _good_body = (
         '<a class="skip-link" href="#main-content">Skip to main content</a>'
         '<main id="main-content"><p>ok</p></main>')
@@ -3420,6 +3430,90 @@ def run():
     check('a duplicated tabindex uses the FIRST value (not flagged when the first is -1)',
           _wiki_failures(_good_head, _good_body
                          + '<div tabindex="-1" tabindex="1">x</div>') == [])
+    # landmark-one-main: EXACTLY one <main> landmark. A second <main> is flagged (zero is already
+    # caught by the skip-to-content assertion, which needs 'main-content' among the <main> ids).
+    check('two <main> landmarks flagged (landmark-one-main)',
+          any('landmark-one-main' in f for f in _wiki_failures(
+              _good_head, _good_body + '<main id="extra"><p>y</p></main>')))
+    check('exactly one <main> is NOT flagged for landmark-one-main (canary)',
+          not any('landmark-one-main' in f for f in _wiki_failures(_good_head, _good_body)))
+    # meta-description: a real page must carry a NON-EMPTY description meta (the generator derives
+    # one from the lead when #seo omits it).
+    check('missing meta-description flagged',
+          any('meta-description' in f for f in _wiki_failures(
+              _good_head.replace(
+                  '<meta name="description" content="A representative page description.">', ''),
+              _good_body)))
+    check('an all-whitespace description meta is still flagged (canary)',
+          any('meta-description' in f for f in _wiki_failures(
+              _good_head.replace(
+                  'content="A representative page description."', 'content="   "'),
+              _good_body)))
+    # og:url must byte-match the canonical URL when emitted (SEO og-url-match).
+    check('og:url that disagrees with the canonical URL flagged (og-url-match)',
+          any('og-url-match' in f for f in _wiki_failures(
+              _good_head.replace(
+                  '<meta property="og:url" content="https://wiki.example/wiki/Page">',
+                  '<meta property="og:url" content="https://wiki.example/wiki/OTHER">'),
+              _good_body)))
+    check('a matching og:url + canonical is clean (canary)',
+          not any('og-url-match' in f for f in _wiki_failures(_good_head, _good_body)))
+    # A page with NO og:url is NOT compared (presence-gated) -- only a present-and-mismatched
+    # og:url is the defect, so a canonical-only page does not false-fail here.
+    check('a page without og:url is not flagged for og-url-match (canary)',
+          not any('og-url-match' in f for f in _wiki_failures(
+              _good_head.replace(
+                  '<meta property="og:url" content="https://wiki.example/wiki/Page">', ''),
+              _good_body)))
+
+    # check_wiki_assets: the shared minified style.min.css / app.min.js invariants -- a print
+    # stylesheet, a dark-mode block and :focus-visible rings in the CSS, and NO console.* left in
+    # the JS. Runs once per site (the assets every page links), so its fixture writes the files.
+    _good_css = (
+        'body{color:#000}:focus-visible{outline:2px solid}'
+        '@media print{body{color:#000}}'
+        '@media(prefers-color-scheme:dark){body{background:#16181b}}')
+    _good_js = '(function(){"use strict";var x=1;return x;})();'
+
+    def _asset_failures(css, js, write_css=True, write_js=True):
+        with tempfile.TemporaryDirectory() as root:
+            if write_css:
+                _write(root, 'style.min.css', css)
+            if write_js:
+                _write(root, 'app.min.js', js)
+            failures: list[str] = []
+            check_site.check_wiki_assets(root, failures)
+            return failures
+
+    check('wiki assets: a conformant style.min.css + app.min.js are clean',
+          _asset_failures(_good_css, _good_js) == [], _asset_failures(_good_css, _good_js))
+    check('no "@media print" rules flagged (css-print)',
+          any('css-print' in f for f in _asset_failures(
+              _good_css.replace('@media print{body{color:#000}}', ''), _good_js)))
+    check('no "prefers-color-scheme: dark" rules flagged (dark-mode-css)',
+          any('dark-mode-css' in f for f in _asset_failures(
+              _good_css.replace(
+                  '@media(prefers-color-scheme:dark){body{background:#16181b}}', ''), _good_js)))
+    check('no ":focus-visible" rings flagged (focus-visible)',
+          any('focus-visible' in f for f in _asset_failures(
+              _good_css.replace(':focus-visible{outline:2px solid}', ''), _good_js)))
+    check('a console.* call in app.min.js flagged (console-cleanup)',
+          any('console-cleanup' in f for f in _asset_failures(
+              _good_css, _good_js + 'console.warn("x");')))
+    # Canary: a bare "console." substring inside a STRING (not a method call) is NOT flagged --
+    # the regex matches named method calls only, so it does not false-fire on prose/data.
+    check('a "console." substring that is not a method call is NOT flagged (canary)',
+          not any('console-cleanup' in f for f in _asset_failures(
+              _good_css, 'var s="open the console.";')))
+    check('a missing style.min.css is flagged',
+          any('missing the shipped minified stylesheet' in f for f in
+              _asset_failures(_good_css, _good_js, write_css=False)))
+    check('a missing app.min.js is flagged',
+          any('missing the shipped minified script' in f for f in
+              _asset_failures(_good_css, _good_js, write_js=False)))
+    check('check_wiki_assets is invoked from main() under the wiki policy',
+          'check_wiki_assets(root' in inspect.getsource(check_site.main))
+
     check('check_wiki_conformance is invoked from main() under the wiki policy',
           'check_wiki_conformance(root' in inspect.getsource(check_site.main))
 
