@@ -56,26 +56,56 @@ command -v ssh-keygen >/dev/null || fail "ssh-keygen not found (openssh-client)"
 command -v ssh >/dev/null || fail "ssh not found (openssh-client)"
 command -v python3 >/dev/null || fail "python3 not found (free-port picker)"
 
-## --- source the REAL dm-upload-images FIRST, before any leakable resource exists --------------
-## The dm build scripts ALWAYS run their sourced bootstrap (help-steps/pre + variables, which pull
-## in parse-cmd) whether executed OR sourced -- and that bootstrap can EXIT mid-source: root_check
-## runs `sudo --non-interactive -- test -d /usr`, so on a non-root, no-passwordless-sudo,
-## non-interactive host (CI=true) it fails and pre's error handler exits 1 WHILE pre's own
-## `trap exithandler EXIT` is active, NOT ours. Sourcing BEFORE we create the sshd + the
+## --- pin the vars the sourced bootstrap reads BEFORE sourcing ---------------------------------
+## The dm bootstrap (help-steps/pre + variables.d, pulled in whether executed OR sourced) reads
+## these DURING the source. Pin them so the source is deterministic: an UNSET dist_build_version
+## makes variables.d compute one via `git describe` -- a real version string, so a real versioned
+## build dir, and an ABORT if the resolved tag carries a char outside [A-Za-z0-9._-]. error() and
+## the colors are the fallbacks the sourced show_files/upload_files reference at drive time. None
+## of these need ${work}, so they are safe to set before the leakable resources exist.
+# shellcheck disable=SC2034
+dist_build_version="testver"
+# shellcheck disable=SC2034
+build_upload_noninteractive="true"
+# shellcheck disable=SC2034
+dist_build_installer_dist="false"
+# shellcheck disable=SC2034
+rsync_cmd="rsync"
+# shellcheck disable=SC2034,SC2317
+error() { printf '%s\n' "dm-upload-images-e2e: dm error(): $*" >&2; exit 1; }
+# shellcheck disable=SC2034
+cyan=""
+# shellcheck disable=SC2034
+reset=""
+# shellcheck disable=SC2034
+bold=""
+# shellcheck disable=SC2034
+red=""
+
+## --- source the REAL dm-upload-images, before any leakable resource exists --------------------
+## The bootstrap can EXIT mid-source (root_check runs `sudo --non-interactive -- test -d /usr`; on
+## a non-root, no-passwordless-sudo, CI=true host it fails and pre's handler exits 1 WHILE pre's
+## own `trap exithandler EXIT` is active, NOT ours). Sourcing BEFORE we create the sshd + the
 ## key-bearing ${work} means such a mid-source exit has nothing to leak. dist_build_source_run=true
-## is parse-cmd's documented source-run signal (skips its "No option chosen!" arg check); main()
-## stays guarded by was_executed and does not auto-run.
+## is parse-cmd's documented source-run signal (skips its "No option chosen!" arg check).
 # shellcheck disable=SC2034
 dist_build_source_run=true
-## Fail fast if the subject is NOT source-able (no was_executed guard): a version whose main()
-## auto-runs on source would run the upload loop on source. The landed gitlink points at the
-## source-able refactor; this guards a stale / un-bumped tree before we ever source it.
-grep --quiet 'was_executed' "${subject}" || fail "dm-upload-images is not source-able (no was_executed guard) -- is the developer-meta-files gitlink bumped to the refactor?"
+## Fail fast if the subject is NOT source-able: match the ACTUAL main-guard invocation
+## (`was_executed "${BASH_SOURCE`), never a bare 'was_executed' substring a comment or error
+## string could carry while main() still runs unconditionally. An unguarded main() would auto-run
+## the upload loop during the source -- with the bootstrap's PRODUCTION rsync opts (no -n, no test
+## wrapper), a REAL upload to the configured host -- which the rest of this test cannot prevent.
+## -F: the pattern is a LITERAL (the `${BASH_SOURCE` is a dollar-brace, not a regex/expansion).
+# shellcheck disable=SC2016
+grep --quiet -F -e 'was_executed "${BASH_SOURCE' "${subject}" || fail "dm-upload-images is not source-able (no was_executed main-guard) -- is the developer-meta-files gitlink bumped to the refactor?"
 # shellcheck disable=SC1090
 source "${subject}"
 
-## pre ran `set +o errexit` and installed `trap exithandler EXIT` during the source. Re-assert OUR
-## strict mode now; OUR EXIT trap (cleanup) is claimed below, once ${work} exists to clean up.
+## The bootstrap ran `set +o errexit` and installed its OWN EXIT + ERR + INT/TERM traps during the
+## source. DROP all of them (our cleanup EXIT trap is claimed below, once ${work} exists) and
+## re-assert OUR strict mode -- otherwise the sshd/keygen below would run under pre's ERR handler
+## (auto-retry, an interactive prompt on a TTY, and an eval of dist_build_dispatch_before_retry).
+trap - ERR INT TERM EXIT
 set -o errexit
 set -o nounset
 set -o pipefail
@@ -164,31 +194,14 @@ done
 dest="${work}/dest"
 mkdir -p -- "${dest}"
 
-## --- provide the few vars/functions the sourced functions read (main() -- hence pre/variables --
-## does NOT run on source, so error()/colors/rsync_* come from here) ----------------------------
+## --- the remaining vars the sourced functions read AT DRIVE TIME that need ${work}/${dest} -----
+## (dist_build_version, colors, error(), rsync_cmd and the flags are pinned BEFORE the source,
+## above -- these three cannot be, since they reference the just-created ${work}/${dest}.)
 ## shellcheck cannot see these are read by the sourced dm-upload-images functions at runtime.
-# shellcheck disable=SC2034,SC2317
-error() { printf '%s\n' "dm-upload-images-e2e: dm error(): $*" >&2; exit 1; }
-# shellcheck disable=SC2034
-cyan=""
-# shellcheck disable=SC2034
-reset=""
-# shellcheck disable=SC2034
-bold=""
-# shellcheck disable=SC2034
-red=""
-# shellcheck disable=SC2034
-rsync_cmd="rsync"
 ## -n: BOTH dm's --dry-run pass AND its subsequent "real" pass stay dry-run (nothing written).
 ## -e <wrapper>: ssh with the auto-gen key + the test port + a throwaway known_hosts.
 # shellcheck disable=SC2034
 rsync_opts="--archive -n -e ${work}/ssh-wrap"
-# shellcheck disable=SC2034
-build_upload_noninteractive="true"
-# shellcheck disable=SC2034
-dist_build_version="testver"
-# shellcheck disable=SC2034
-dist_build_installer_dist="false"
 ## The rsync target base + the DNS-probe list (dm appends /${dist_build_version}/).
 # shellcheck disable=SC2034
 dist_server_with_upload_location_item="$(id -un)@localhost:${dest}"
