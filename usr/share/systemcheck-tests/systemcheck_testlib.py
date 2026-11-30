@@ -396,7 +396,7 @@ def _bwrap_base(hs: str) -> list[str]:
     ## orchestrator callers (exec_orchestrator / source_orchestrator); an `env -i`
     ## caller (exec_launcher_clean_env) wipes the setenv, but that path aborts at the
     ## lockfile step before any msgcollector emission, so the spool is moot there.
-    cmd += ['--tmpfs', '/tmp',
+    cmd += ['--tmpfs', '/tmp',  # nosec B108 -- bwrap mount targets inside the namespace, not host temp paths
             '--dir', '/tmp/msgcollector-spool/%d' % os.getuid(),
             '--setenv', 'MSGCOLLECTOR_RUN_DIR_BASE', '/tmp/msgcollector-spool']
     return cmd
@@ -539,25 +539,25 @@ def exec_launcher_forced_fallback(args, timeout: int = 150,
         systemctl = os.path.join(stub_bin, 'systemctl')
         with open(systemctl, 'w', encoding='utf-8') as fh:
             fh.write('#!/bin/bash\nexit 1\n')  # no reachable per-user manager
-        os.chmod(systemctl, 0o755)
+        os.chmod(systemctl, 0o755)  # nosec B103 -- stub must be executable; in an ephemeral TemporaryDirectory
         orch = os.path.join(tmp, 'orchestrator')
         with open(orch, 'w', encoding='utf-8') as fh:
             fh.write('#!/bin/bash\n'
                      f'printf "{LAUNCHER_ORCH_SENTINEL} args=[%s]\\n" "$*"\n'
                      'exit 0\n')
-        os.chmod(orch, 0o755)
+        os.chmod(orch, 0o755)  # nosec B103 -- stub must be executable; in an ephemeral TemporaryDirectory
         ## _bwrap_base already overlays /tmp with a tmpfs; add the runtime dir in it.
         ## The systemctl stub MUST be bound in, not just PATH'd: PATH is resolved at
         ## runtime inside the sandbox, where the `--tmpfs /tmp` masks the host temp
         ## dir, so a bare `PATH=<host /tmp>/minbin` entry would not exist and the real
         ## /usr/bin/systemctl would run instead. Bind the stub dir onto a fixed
         ## in-sandbox path (applied AFTER the tmpfs) and PATH that.
-        stub_bin_in = '/tmp/systemctl-stub'
+        stub_bin_in = '/tmp/systemctl-stub'  # nosec B108 -- in-sandbox tmpfs mount target, not a host temp path
         cmd = _bwrap_base(hs)
         cmd += ['--ro-bind', launcher, '/usr/bin/systemcheck']
         cmd += ['--ro-bind', orch, '/usr/libexec/systemcheck/systemcheck']
         cmd += ['--ro-bind', stub_bin, stub_bin_in]
-        cmd += ['--dir', '/tmp/xdg']
+        cmd += ['--dir', '/tmp/xdg']  # nosec B108 -- in-sandbox tmpfs dir, not a host temp path
         env_assignments = [
             f'PATH={stub_bin_in}:/usr/bin:/bin',
             'HOME=/tmp/xdg',
