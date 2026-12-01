@@ -84,14 +84,19 @@ class TestMsgdispatcherSpoolFailClosed(SystemcheckTestBase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn('SURVIVED', proc.stdout, proc.stderr)
 
-    def test_daemon_x_absent_spool_errors_with_restart_advice(self) -> None:
+    def test_daemon_x_absent_spool_errors_with_relogin_advice(self) -> None:
+        ## The new spool is a per-login mount, NOT provisioned by the user
+        ## daemon -- so the advice must be re-login / reboot, never a daemon
+        ## restart (which would only crash-loop it against the missing dir).
         with tempfile.TemporaryDirectory() as tmp:
             absent = os.path.join(tmp, 'does-not-exist')
             proc = self._run('true', 'false', absent)
         self.assertNotEqual(proc.returncode, 0, proc.stdout)
         self.assertNotIn('SURVIVED', proc.stdout)
-        self.assertIn('systemctl --user restart msgcollector-gui.service', proc.stderr)
+        self.assertIn('Log out and', proc.stderr)
         self.assertIn('reboot', proc.stderr)
+        ## Must NOT advise a user-daemon restart (ineffective, crash-loops).
+        self.assertNotIn('systemctl --user restart', proc.stderr)
 
     def test_daemon_cli_absent_spool_errors(self) -> None:
         ## A CLI-only live daemon (no GUI) is just as load-bearing.
@@ -99,7 +104,7 @@ class TestMsgdispatcherSpoolFailClosed(SystemcheckTestBase):
             absent = os.path.join(tmp, 'does-not-exist')
             proc = self._run('false', 'true', absent)
         self.assertNotEqual(proc.returncode, 0, proc.stdout)
-        self.assertIn('systemctl --user restart msgcollector-gui.service', proc.stderr)
+        self.assertIn('Log out and', proc.stderr)
 
     def test_unset_liveness_globals_do_not_abort_under_nounset(self) -> None:
         ## Regression: systemcheck runs under nounset, and the three globals this
