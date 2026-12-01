@@ -1310,17 +1310,37 @@ vbox_ensure_clean_live() {
    ## wrong role and hang wait_guestcontrol_ready into a SETUP timeout. Keying on mode forces a re-bake
    ## on a mode switch. In production each account runs ONE mode (dm-release-run: leak->persist-leak,
    ## functional->persist-inst), so mode never re-bakes spuriously; it guards the standalone same-pair
-   ## mode-switch path. The GW role is mode-independent, so for it the mode suffix is merely inert.
+   ## mode-switch path. The GW role is mode-independent, so the GW mode suffix merely forces a re-bake
+   ## from its PRISTINE clean-live on a mode switch (harmless -- never a wrong-role boot), which the
+   ## restore-before-delete below keeps free of the prior run's guard-pin / cable state.
    provenance="$(sha256sum -- "${BASH_SOURCE[0]}" | cut -d' ' -f1):${mode}"
    ## Idempotent: the snapshot exists AND its description == this script's provenance.
    snaplist="$("${VBOXMANAGE}" snapshot "${dom}" list --machinereadable 2>/dev/null)" || snaplist=""
    if grep --quiet --extended-regexp "^SnapshotName(-[0-9]+)?=\"${SNAPSHOT}\"$" <<< "${snaplist}"; then
+      ## head -1 is correct because exactly ONE snapshot exists: this function is the pair's SOLE
+      ## snapshot manager and only ever names it "${SNAPSHOT}", and the fail-loud delete below forbids
+      ## a duplicate. A second DIFFERENTLY-named snapshot (a non-default SNAPSHOT override or a manual
+      ## take) is out of scope -- correlating index->name here would reinvent a machinereadable parser.
       desc="$(printf '%s\n' "${snaplist}" | sed -n 's/^SnapshotDescription\(-[0-9]*\)\{0,1\}="\(.*\)"$/\2/p' | head -1)"
       if [ "${desc}" = "${provenance}" ]; then
          return 0
       fi
-      ## Stale (baked by another tool version) -- drop it and re-bake; never silently reuse.
-      "${VBOXMANAGE}" snapshot "${dom}" delete "${SNAPSHOT}" >/dev/null 2>&1 || true
+      ## Stale (baked by another tool version OR another mode) -- re-bake from the snapshot's PRISTINE
+      ## state, NOT the dirty Current State. on_exit powers VMs off WITHOUT restoring, so Current State
+      ## still carries the previous run's mutations (an upgraded WS, the GW StrictNodes guard pin,
+      ## cableconnected1=off); a bare `snapshot delete` PRESERVES Current State and would merge those
+      ## into the re-baked clean-live, silently drifting the oracle's baseline. So poweroff, RESTORE
+      ## (discards the dirty diff), discardstate, THEN delete to flatten the pristine state into the
+      ## base. Fail LOUD on a delete that leaves the snapshot: proceeding would stack a DUPLICATE
+      ## clean-live the idempotency read above then mis-resolves.
+      "${VBOXMANAGE}" controlvm "${dom}" poweroff >/dev/null 2>&1 || true
+      wait_vm_off "${dom}" 20 \
+         || die "${SETUP_RC}" "clean-live: '${dom}' did not power off before the stale re-bake -- a provisioning failure, not a WS leak"
+      "${VBOXMANAGE}" snapshot "${dom}" restore "${SNAPSHOT}" >/dev/null 2>&1 \
+         || die "${SETUP_RC}" "clean-live: cannot restore the stale '${SNAPSHOT}' on '${dom}' before re-bake -- a provisioning failure, not a WS leak"
+      "${VBOXMANAGE}" discardstate "${dom}" >/dev/null 2>&1 || true
+      "${VBOXMANAGE}" snapshot "${dom}" delete "${SNAPSHOT}" >/dev/null 2>&1 \
+         || die "${SETUP_RC}" "clean-live: cannot delete the stale '${SNAPSHOT}' on '${dom}' before re-bake -- a provisioning failure, not a WS leak"
    fi
    ## Power off before the bake boot (fresh import is already off; a prior wedged bake may not be).
    "${VBOXMANAGE}" controlvm "${dom}" poweroff >/dev/null 2>&1 || true

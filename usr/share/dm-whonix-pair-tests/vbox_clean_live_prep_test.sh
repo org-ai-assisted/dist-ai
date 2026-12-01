@@ -219,6 +219,8 @@ true > "${RECORD}"
 vbox_ensure_clean_live "${gw}"
 
 check "stale: deletes the stale snapshot" has 'snap-delete:clean-live'
+check "stale: RESTORES the pristine snapshot before deleting (re-bake not from dirty Current State)" \
+   before 'snap-restore:clean-live' 'snap-delete:clean-live'
 check "stale: deletes BEFORE re-taking" before 'snap-delete' 'snap-take'
 check "stale: re-bakes (boots + dev-root)" has 'exec:sysmaint:dev-root'
 check "stale: re-takes stamped with the CURRENT provenance" \
