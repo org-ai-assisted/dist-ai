@@ -1445,7 +1445,11 @@ boot_workstation_sysmaint() {
    restore_fresh "${ws}"
    ## Attach the battery share BEFORE boot (name 'shared', read-only) so the guest's
    ## mnt-shared-vbox.service auto-mounts it at /mnt/shared as root. Snapshot restore reverts
-   ## it, so (re)attach every run.
+   ## it, so (re)attach every run. REMOVE-THEN-ADD (idempotent, matching dm-shared-apt-repo): a
+   ## 'shared' mapping can survive into clean-live (a pair provisioned/upgraded with an apt-repo
+   ## 'shared' attached bakes it into the snapshot restore_fresh restores) or linger from a crashed
+   ## run, and a plain `add` then dies VBOX_E_OBJECT_IN_USE. Remove first (best-effort; VM is off).
+   "${VBOXMANAGE}" sharedfolder remove "${ws}" --name shared >/dev/null 2>&1 || true
    "${VBOXMANAGE}" sharedfolder add "${ws}" --name shared --hostpath "${share_dir}" --readonly \
       || die "${SETUP_RC}" "${ws}: cannot attach the battery shared folder"
    ## Select "PERSISTENT Mode | SYSMAINT Session" DETERMINISTICALLY offline (grubenv next_entry)
