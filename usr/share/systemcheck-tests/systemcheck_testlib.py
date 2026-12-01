@@ -20,14 +20,17 @@ child bash inherits from this environment, so a checkout runs in place.
 """
 
 import base64
+import contextlib
 import glob
 import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 
 
@@ -222,6 +225,66 @@ def _assert_source_able(path: str) -> None:
             'it.')
 
 
+def _run_capture(cmd, *, timeout, text: bool = True, stdin=None):
+    """Capture a child's output bounded by `timeout`, without being held hostage by
+    a LINGERING grandchild that outlives the direct child holding the pipe open.
+
+    The failure this replaces (it wedged systemcheck-tests-bwrap): our bwrap runs
+    WITHOUT --unshare-pid, so a backgrounded grandchild (a msgcollector/updatecheck
+    daemon a check spawns) is reparented into the HOST pid namespace and keeps the
+    stdout/stderr write-end open after the direct child (bwrap) exits. A plain
+    subprocess.run then reads that pipe until EOF, so it waits out the ENTIRE
+    per-call timeout (up to 150s) on a run that finished in a second -- repeated
+    across the suite, that blows the suite budget and reads as a hang. (It also
+    LEAKS the grandchild: subprocess.run's timeout path waits the direct child, it
+    does not reap the group.)
+
+    Fix: run the child as its own session leader, DRAIN both pipes in reader threads
+    (so a chatty child never blocks on a full pipe), and wait for the DIRECT CHILD.
+    Once it exits -- or the timeout elapses -- SIGKILL the whole process group so
+    every lingering write-end closes promptly; the readers then hit EOF. Return the
+    captured output as subprocess.run would, raising TimeoutExpired on a genuine
+    overrun. The join is itself bounded, so a process that escapes the group kill
+    (a setsid double-fork) caps the wait instead of reintroducing the hang."""
+    empty = '' if text else b''
+    captured: "dict[str, object]" = {}
+
+    def _drain(name, stream):
+        try:
+            captured[name] = stream.read()
+        except (ValueError, OSError):
+            captured[name] = empty
+
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          stdin=stdin, text=text,
+                          start_new_session=True) as proc:
+        readers = []
+        for name, stream in (('out', proc.stdout), ('err', proc.stderr)):
+            thread = threading.Thread(target=_drain, args=(name, stream),
+                                      daemon=True)
+            thread.start()
+            readers.append(thread)
+        timed_out = False
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+        ## The direct child is done (or overran). SIGKILL the whole session group
+        ## (start_new_session makes proc the group leader, pgid == pid) so a
+        ## lingering grandchild cannot hold the pipe open -- this both unblocks the
+        ## readers and reaps the subtree. Bound the join so an escapee cannot hang.
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        for thread in readers:
+            thread.join(timeout=10)
+        proc.wait()
+    out = captured.get('out', empty)
+    err = captured.get('err', empty)
+    if timed_out:
+        raise subprocess.TimeoutExpired(cmd, timeout, output=out, stderr=err)
+    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+
+
 def run_sourced(sources, call: str, setup: str = '') -> str:
     """Source the real `sources`, run `setup` (stubs / globals; AFTER the source
     so a stub shadows the real definition), then `call`; return stdout stripped.
@@ -237,8 +300,7 @@ def run_sourced(sources, call: str, setup: str = '') -> str:
     script = '\n'.join([
         'set -o errexit', 'set -o pipefail', _source_block(sources), setup, call,
     ])
-    proc = subprocess.run(['bash', '-c', script], capture_output=True,
-                          text=True, timeout=30)
+    proc = _run_capture(['bash', '-c', script], timeout=30)
     if proc.returncode != 0:
         raise AssertionError(
             f"bash exited {proc.returncode}: {proc.stderr.strip()}")
@@ -363,7 +425,13 @@ def _bwrap_base(hs: str) -> list[str]:
     ## A not-explicitly-requested msgcollector/helper-scripts keeps the host copy the
     ## loop re-bound (the fall-back the resolvers already allow; absent on the VM -> a
     ## test needing it fails honestly).
-    cmd = ['bwrap', '--bind', '/', '/', '--dev', '/dev', '--proc', '/proc',
+    ## --die-with-parent: if the test HARNESS (bwrap's parent) is killed -- e.g. by
+    ## dist-ai-tests-all's per-suite budget -- bwrap tears its sandbox subtree down
+    ## rather than orphaning it. (The lingering-grandchild-holds-the-pipe hang is
+    ## handled in _run_capture's group kill; a clean bwrap exit does NOT reap a
+    ## reparented grandchild, so this flag is not that fix.)
+    cmd = ['bwrap', '--die-with-parent',
+           '--bind', '/', '/', '--dev', '/dev', '--proc', '/proc',
            '--tmpfs', '/usr/libexec']
     for entry in sorted(os.listdir('/usr/libexec')):
         path = os.path.join('/usr/libexec', entry)
@@ -454,7 +522,7 @@ def source_orchestrator(body: str, stubs: str = '', strings: bool = False,
     lines += [stubs, body]
     cmd = _bwrap_base(hs)
     cmd += ['bash', '-c', '\n'.join(lines)]
-    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    return _run_capture(cmd, timeout=timeout)
 
 
 def exec_orchestrator(args, timeout: int = 45):
@@ -475,7 +543,7 @@ def exec_orchestrator(args, timeout: int = 45):
     hs = os.environ.get('HELPER_SCRIPTS_PATH', '').strip()
     cmd = _bwrap_base(hs)
     cmd += ['bash', '/usr/libexec/systemcheck/systemcheck', *args]
-    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    return _run_capture(cmd, timeout=timeout)
 
 
 def exec_launcher_clean_env(args, timeout: int = 150):
@@ -503,7 +571,7 @@ def exec_launcher_clean_env(args, timeout: int = 150):
     cmd = _bwrap_base(hs)
     cmd += ['--ro-bind', launcher, '/usr/bin/systemcheck']
     cmd += ['/usr/bin/env', '-i', '/usr/bin/systemcheck', *args]
-    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    return _run_capture(cmd, timeout=timeout)
 
 
 ## The stub orchestrator exec_launcher_forced_fallback stages prints this, so a
@@ -583,7 +651,7 @@ def exec_launcher_forced_fallback(args, timeout: int = 150,
         for key, val in (extra_env or {}).items():
             env_assignments.append(f'{key}={val}')
         cmd += ['/usr/bin/env', '-i', *env_assignments, '/usr/bin/systemcheck', *args]
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return _run_capture(cmd, timeout=timeout)
 
 
 ## Records every message emission. $output_x / $output_cli are variables holding
@@ -715,8 +783,7 @@ def run_check_scenario(check_file: str, call: str, env_setup: str = '',
                                        nounset=nounset)
     ## timeout so a check that blocks on a missing stub (or a bad parse) fails
     ## the test loudly instead of wedging the whole suite/CI run.
-    proc = subprocess.run(['bash', '-c', script],
-                          capture_output=True, text=True, timeout=30)
+    proc = _run_capture(['bash', '-c', script], timeout=30)
     return _parse_scenario_output(proc)
 
 
@@ -731,11 +798,11 @@ def bwrap_available() -> bool:
         _BWRAP_OK = False
         if shutil.which('bwrap'):
             try:
-                probe = subprocess.run(
-                    ['bwrap', '--bind', '/', '/', '--dev', '/dev',
+                probe = _run_capture(
+                    ['bwrap', '--die-with-parent', '--bind', '/', '/', '--dev', '/dev',
                      '--proc', '/proc', '--tmpfs', '/tmp',  # nosec B108 -- bwrap --tmpfs mount target inside the namespace, not a host temp path
                      'bash', '-c', 'true'],
-                    capture_output=True, timeout=15)
+                    timeout=15, text=False)
                 _BWRAP_OK = probe.returncode == 0
             except (OSError, subprocess.SubprocessError):
                 _BWRAP_OK = False
@@ -889,7 +956,8 @@ def run_check_scenario_isolated(check_file: str, call: str, env_setup: str = '',
     script = _assemble_scenario_script(check_file, call, env_setup, stubs,
                                        prefix='\n'.join(prefix_lines),
                                        nounset=nounset)
-    cmd = ['bwrap', '--bind', '/', '/', '--dev', '/dev', '--proc', '/proc']
+    cmd = ['bwrap', '--die-with-parent',
+           '--bind', '/', '/', '--dev', '/dev', '--proc', '/proc']
     for directory in tmpfs_dirs:
         cmd += ['--tmpfs', directory]
 
@@ -906,7 +974,7 @@ def run_check_scenario_isolated(check_file: str, call: str, env_setup: str = '',
 
     cmd += ['bash', '-c', script]
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=45)
+        proc = _run_capture(cmd, timeout=45)
     finally:
         for tmp in tmp_paths:
             try:
@@ -971,7 +1039,8 @@ class LogCheckerHardeningBase(SystemcheckTestBase):
         if not bwrap_available():
             raise unittest.SkipTest(
                 'bubblewrap unavailable; cannot isolate ' + ' '.join(dirs))
-        prefix = ['bwrap', '--bind', '/', '/', '--dev', '/dev', '--proc', '/proc']
+        prefix = ['bwrap', '--die-with-parent',
+                  '--bind', '/', '/', '--dev', '/dev', '--proc', '/proc']
         for directory in dirs:
             prefix += ['--tmpfs', directory]
         return prefix + cmd
@@ -997,8 +1066,7 @@ class LogCheckerHardeningBase(SystemcheckTestBase):
         cmd = self._wrap(['bash', '-c', script], tmpfs_dirs)
         ## stdin=DEVNULL so nothing can block on a terminal; timeout fails a hang
         ## loudly instead of wedging CI.
-        return subprocess.run(cmd, capture_output=True, text=True,
-                              stdin=subprocess.DEVNULL, timeout=30)
+        return _run_capture(cmd, timeout=30, stdin=subprocess.DEVNULL)
 
     ## Stub ONLY leaprun -- the privleap client, a genuine external (talks to
     ## privleapd). sanitize-string / stcatn are REAL helper-scripts CLIs on PATH
