@@ -50,7 +50,9 @@
 ## AMBIGUITY RULE -- (13) a user NAME is resolved via 'getent passwd' to its
 ## numeric uid (the dir is number-keyed, not name-keyed), (14) an all-digit value
 ## is ALWAYS a numeric uid verbatim (no name lookup), (15) an unknown name is a
-## loud error provisioning nothing.
+## loud error provisioning nothing, (16) a getent-strtoul token ('+0', ' 0') is
+## NOT a user name and is refused (getent passwd is not getpwnam), (17) a
+## leading-'-' --uid is refused so it cannot be read as a getent option.
 ##
 ## Needs user+mount namespaces; where unavailable the core lane skips (the
 ## sandbox/e2e lane has them).
@@ -421,6 +423,46 @@ elif [ -e "${run_base}" ]; then
   ifail "helper created the base while failing on an unknown user name"
 else
   ipass "unknown user name refused, nothing provisioned"
+fi
+
+## -- (16) getent-not-getpwnam guard: a NON-numeric token that 'getent passwd'
+## would strtoul() into a UID ('+0', leading whitespace) is NOT a user name and
+## must be refused, never silently provisioned for the resolved account. Each
+## must leave nothing behind. --
+reset_spool
+rm --recursive --force -- "${run_base}" 2>/dev/null || true
+getent_guard_ok=1
+for bad in '+0' ' 0' '+1'; do
+  if "${helper}" --mkdir-only --path "${run_base}" --uid "${bad}" >/dev/null 2>&1; then
+    ifail "helper accepted '${bad}' as a user name (getent strtoul uid lookup)"
+    getent_guard_ok=0
+  elif [ -e "${run_base}" ]; then
+    ifail "helper provisioned something for the non-name '${bad}'"
+    getent_guard_ok=0
+    rm --recursive --force -- "${run_base}" 2>/dev/null || true
+  fi
+done
+if [ "${getent_guard_ok}" = "1" ]; then
+  ipass "getent-strtoul tokens ('+0', ' 0', '+1') refused, nothing provisioned"
+fi
+
+## -- (17) a --uid starting with '-' is refused up front, so it can never be read
+## as a 'getent' option (e.g. '-i' / '--service=files' dump passwd rows). --
+reset_spool
+rm --recursive --force -- "${run_base}" 2>/dev/null || true
+dash_guard_ok=1
+for bad in '-i' '--service=files'; do
+  if "${helper}" --mkdir-only --path "${run_base}" --uid "${bad}" >/dev/null 2>&1; then
+    ifail "helper accepted a --uid option-injection token '${bad}'"
+    dash_guard_ok=0
+  elif [ -e "${run_base}" ]; then
+    ifail "helper provisioned something for the option-injection token '${bad}'"
+    dash_guard_ok=0
+    rm --recursive --force -- "${run_base}" 2>/dev/null || true
+  fi
+done
+if [ "${dash_guard_ok}" = "1" ]; then
+  ipass "leading-dash --uid tokens ('-i', '--service=files') refused"
 fi
 
 if [ "${fail_count}" -ne 0 ]; then
