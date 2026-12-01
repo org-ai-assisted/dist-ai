@@ -67,6 +67,17 @@ command -v python3 >/dev/null || fail "python3 not found (free-port picker)"
 # shellcheck disable=SC2034
 dist_build_version="testver"
 
+## Pin the per-build image folder to a THROWAWAY dir too (another RESPECTED pre-set --
+## default_if_empty in variables.d/40_version-paths.bsh). The real dm-upload-images mkdir's it at
+## source time; its default is the HOME-relative ~/derivative-binary, which on a shared/CI host is
+## often root-owned (a prior root build) -> `mkdir --parents` Permission denied. A test-owned temp
+## dir makes this hermetic. The path MUST contain 'derivative-binary' or the source's anti-
+## traversal guard aborts; it is not key-bearing, so (like dist_build_version) creating it before
+## the leakable ${work} exists is safe.
+binary_build_root="$(mktemp --directory)"
+# shellcheck disable=SC2034
+dist_binary_build_folder="${binary_build_root}/derivative-binary/testver"
+
 ## --- source the REAL dm-upload-images, before any leakable resource exists --------------------
 ## The bootstrap can EXIT mid-source (root_check runs `sudo --non-interactive -- test -d /usr`; on
 ## a non-root, no-passwordless-sudo, CI=true host it fails and pre's handler exits 1 WHILE pre's
@@ -111,6 +122,7 @@ cleanup() {
    ## Best-effort: a cleanup failure must not become the script's exit status (errexit +
    ## inherit_errexit are on) and so flip a PASS to a failure. Not a safe-rm||rm fallback.
    safe-rm --recursive --force -- "${work}" || true
+   [ -z "${binary_build_root:-}" ] || safe-rm --recursive --force -- "${binary_build_root}" || true
    return 0
 }
 trap cleanup EXIT
