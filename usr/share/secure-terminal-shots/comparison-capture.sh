@@ -2126,6 +2126,49 @@ if [ "${jobs}" -gt 1 ]; then
    exit "${rc}"
 fi
 
+## Finalize + VALIDATE the terminal/case lists FIRST, before any capture work (reaping, payload
+## generation, the compositor bringup). Both reach shoot()'s `safe-rm --force
+## "${out}/${e}.${case}..."` (the discard paths AND the no-window early-return), so a malformed env
+## token must be rejected before any destructive op -- and rejecting it up front means a bad token
+## never spends a compositor bringup + capture on input that will be refused anyway.
+## lxterminal is omitted: its single-instance startup maps no window headless.
+## TERMINALS can be overridden to trial a subset (e.g. TERMINALS='xterm st').
+## A MISSING terminal is a HARD ERROR, not a silent skip -- an incomplete grid
+## would misrepresent the comparison. Install the emulator, or set ALLOW_SKIP=1 to
+## deliberately authorize skipping (it is then logged, never silent).
+if [ -n "${st_only}" ]; then
+   TERMINALS=''
+elif [ -n "${only_terminals}" ]; then
+   TERMINALS="${only_terminals}"
+else
+   TERMINALS="${TERMINALS:-${DEFAULT_TERMINALS}}"
+fi
+## read -ra splits on whitespace WITHOUT globbing, so an exported CASES='*' / TERMINALS='*'
+## (the env path) stays literal here instead of glob-expanding the $HOME payload files through
+## these unquoted loops.
+read -ra _terminals_arr <<< "${TERMINALS}"
+read -ra _cases_arr <<< "${CASES}"
+## The --case FLAG is membership-checked (at parse time); the CASES ENV VAR must be too. An
+## unrecognized case is not just a typo: shoot() concatenates it straight into an output path fed
+## to `safe-rm --force` (e.g. CASES='../../../tmp/x' -> safe-rm on a path OUTSIDE shots/), so an
+## env-supplied traversal token would delete files outside the output dir. Reject any unknown
+## token up front, exactly as the flag does -- glob-safety (read -ra) alone does not stop '../'.
+for c in "${_cases_arr[@]}"; do
+   _known "${c}" "${all_cases}" \
+      || { printf '%s\n' "comparison-capture: unknown case '${c}' in CASES (known: ${all_cases})" >&2; exit 2; }
+done
+## Same traversal guard for the emulator name: shoot() concatenates ${e} straight into the output
+## path fed to `safe-rm --force` (both the discard paths and the no-window early-return), so an
+## env-supplied TERMINALS traversal token (e.g. '../../../tmp/x', which `type -P` resolves relative
+## to CWD and accepts) would delete files OUTSIDE shots/. --only is allow-listed against
+## DEFAULT_TERMINALS already; the env TERMINALS path was not. Reject any non-member up front,
+## exactly as CASES and --only do. Preserves a legitimate subset override (TERMINALS='xterm st');
+## a bad token is a HARD error (exit 2), never ALLOW_SKIP-able -- that is for an absent KNOWN one.
+for e in "${_terminals_arr[@]}"; do
+   _known "${e}" "${DEFAULT_TERMINALS}" \
+      || { printf '%s\n' "comparison-capture: unknown terminal '${e}' in TERMINALS (known: ${DEFAULT_TERMINALS})" >&2; exit 2; }
+done
+
 ## Reliable reaping REQUIRES the safe-pgrep/safe-pkill wrappers -- fail loudly, never fall back.
 shots_require_safe_ps || exit 1
 ## Pre-clean: reap orphaned groups left by any PRIOR crashed run (marker-scoped -- it can never
@@ -2291,32 +2334,6 @@ if [ -n "${compat}" ]; then
    exit "${compat_rc}"
 fi
 
-## lxterminal is omitted: its single-instance startup maps no window headless.
-## TERMINALS can be overridden to trial a subset (e.g. TERMINALS='xterm st').
-## A MISSING terminal is a HARD ERROR, not a silent skip -- an incomplete grid
-## would misrepresent the comparison. Install the emulator, or set ALLOW_SKIP=1 to
-## deliberately authorize skipping (it is then logged, never silent).
-if [ -n "${st_only}" ]; then
-   TERMINALS=''
-elif [ -n "${only_terminals}" ]; then
-   TERMINALS="${only_terminals}"
-else
-   TERMINALS="${TERMINALS:-${DEFAULT_TERMINALS}}"
-fi
-## read -ra splits on whitespace WITHOUT globbing, so an exported CASES='*' / TERMINALS='*'
-## (the env path) stays literal here instead of glob-expanding the $HOME payload files through
-## these unquoted loops.
-read -ra _terminals_arr <<< "${TERMINALS}"
-read -ra _cases_arr <<< "${CASES}"
-## The --case FLAG is membership-checked (line ~1476); the CASES ENV VAR must be too. An
-## unrecognized case is not just a typo: shoot() concatenates it straight into an output path fed
-## to `safe-rm --force` (e.g. CASES='../../../tmp/x' -> safe-rm on a path OUTSIDE shots/), so an
-## env-supplied traversal token would delete files outside the output dir. Reject any unknown
-## token up front, exactly as the flag does -- glob-safety (read -ra) alone does not stop '../'.
-for c in "${_cases_arr[@]}"; do
-   _known "${c}" "${all_cases}" \
-      || { printf '%s\n' "comparison-capture: unknown case '${c}' in CASES (known: ${all_cases})" >&2; exit 2; }
-done
 for e in "${_terminals_arr[@]}"; do
    ## `type -P` finds a binary that is on PATH and carries SOME exec bit, but that does
    ## not mean the CURRENT user may run it: a hardened Kicksecure/Whonix permission-hardener
