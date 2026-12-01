@@ -55,7 +55,8 @@
 ## leading-'-' --uid is refused so it cannot be read as a getent option. (18)
 ## --mount refuses to cover a POPULATED plain per-uid dir (never hides pending
 ## spool content / orphans the inotify watch under a fresh tmpfs). (19) the spool
-## tmpfs is DoS-bounded (size= + nr_inodes=), not the 50%-RAM unsized default.
+## tmpfs has a finite, small data+inode budget (statfs), not the 50%-RAM unsized
+## default nor an uncapped size=0 / size=50%.
 ##
 ## Needs user+mount namespaces; where unavailable the core lane skips (the
 ## sandbox/e2e lane has them).
@@ -184,16 +185,24 @@ case ",${opts}," in
     ;;
 esac
 
-## -- (19) DoS cap: the spool tmpfs is BOUNDED (size= AND nr_inodes=), not the
-## unsized default (50% of RAM for data + unbounded inodes), so the per-uid owner
-## cannot exhaust host memory. Keys on presence, not the exact numbers, so tuning
-## the caps does not churn the test. Flips on the pre-fix code (no size/inodes). --
-case ",${opts}," in *,size=*) size_capped=yes ;; *) size_capped=no ;; esac
-case ",${opts}," in *,nr_inodes=*) inode_capped=yes ;; *) inode_capped=no ;; esac
-if [ "${size_capped}" = yes ] && [ "${inode_capped}" = yes ]; then
-  ipass "spool tmpfs is DoS-bounded (size= and nr_inodes= present: ${opts})"
+## -- (19) DoS cap: the spool tmpfs must have a FINITE, small data AND inode
+## budget, verified via statfs on the EFFECTIVE top mount. A presence-only
+## size=/nr_inodes= glob is too weak -- it passes size=0 / nr_inodes=0 (which mean
+## UNLIMITED) and size=50% (still ~half RAM), and a stacked lower mount can pollute
+## the newline-joined OPTIONS string. statfs reads the real mounted fs, so it is
+## immune to all three. Flips on the pre-fix unsized mount (~50% RAM). --
+read -r fs_blocks fs_bsize fs_inodes < <(stat --file-system --format='%b %S %c' -- "${spool}")
+total_bytes=$(( fs_blocks * fs_bsize ))
+## Ceilings ~16x / 64x the shipped 16m / 16384 caps: generous for an IPC spool /
+## lock dir, far below the ~50%-RAM unsized default and any DoS. A 0 budget (from
+## size=0 / nr_inodes=0, i.e. unlimited) is caught by the '> 0' lower bound.
+max_bytes=$(( 256 * 1024 * 1024 ))
+max_inodes=1048576
+if [ "${total_bytes}" -gt 0 ] && [ "${total_bytes}" -le "${max_bytes}" ] \
+   && [ "${fs_inodes}" -gt 0 ] && [ "${fs_inodes}" -le "${max_inodes}" ]; then
+  ipass "spool tmpfs is DoS-bounded (${total_bytes} bytes, ${fs_inodes} inodes)"
 else
-  ifail "spool tmpfs lacks a size=/nr_inodes= cap (defaults to 50% RAM; options: '${opts}')"
+  ifail "spool tmpfs not DoS-bounded (${total_bytes} bytes, ${fs_inodes} inodes; unsized ~= 50% RAM, 0 = unlimited)"
 fi
 
 ln --symbolic -- "${secret}" "${spool}/evil_titlex"
