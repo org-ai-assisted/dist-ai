@@ -338,9 +338,13 @@ def xtrace_tests(lockfile_sh, check):
     xtrace.bsh' leaves shellopts_with_xtrace undefined, SHELLOPTS is dropped, and
     the re-exec'd child runs WITHOUT xtrace -> XTRACE_OFF.
 
-    A free self-lock (no contention) still re-execs exactly once via FLOCKER, so a
-    one-shot caller exercises the path. The caller echoes XTRACE_ON/XTRACE_OFF only
-    on the re-exec'd pass (the first pass exec's away before reaching it). Needs the
+    Run under 'bash -x' with a caller that does NOT 'set -x' itself. The self-lock
+    re-exec re-runs the caller from the top, so a self-set -x would turn xtrace back
+    on in the child regardless of whether lockfile.sh propagated SHELLOPTS -- a false
+    canary that passes for a broken subject too. Under 'bash -x' the re-exec runs $0
+    via its shebang (no -x), so the child's xtrace comes ONLY from the SHELLOPTS the
+    re-exec propagated: a subject that drops SHELLOPTS yields XTRACE_OFF (and one that
+    aborts yields neither token), which is the regression this guards. Needs the
     checkout's xtrace.bsh resolvable via HELPER_SCRIPTS_PATH (the wire exports it)."""
     tmp = tempfile.mkdtemp(prefix='lockfile-xtrace-')
     caller = os.path.join(tmp, 'xtrace_caller.sh')
@@ -348,12 +352,11 @@ def xtrace_tests(lockfile_sh, check):
                '#!/bin/bash\n'
                'set -o errexit\n'
                'set -o nounset\n'
-               'set -x\n'
                'source %s\n'
                'case $- in *x*) echo XTRACE_ON;; *) echo XTRACE_OFF;; esac\n'
                % lockfile_sh)
-    ## 'set -x' trace lines go to stderr; the XTRACE_ token goes to stdout.
-    res = run([caller])
+    ## 'bash -x' trace lines go to stderr; the XTRACE_ token goes to stdout.
+    res = run(['bash', '-x', caller])
     check('xtrace: self-lock re-exec preserves xtrace in the child',
           'XTRACE_ON' in res.stdout and 'XTRACE_OFF' not in res.stdout,
           '%r rc=%d' % ((res.stdout + res.stderr).strip()[-200:], res.returncode))
