@@ -180,6 +180,25 @@ if [ "$(id -u)" -ne 0 ]; then
    fi
 fi
 
+## ---- multiple repo-roots: the union spans ALL roots -------------------------
+## A full run scans the monorepo PLUS sibling repos that live outside it (e.g.
+## secure-terminal); their deps must join the union or the sibling suite FATALs on a
+## declared-but-never-installed tool (the real secure-terminal qt6/ncurses/vim cluster).
+root="${work_dir}/multi-a"
+mkdir -p -- "${root}"
+write_component 'alpha' $'dist-ai-tests:\n  apt-packages: "gcc"\n'
+root="${work_dir}/multi-b"
+mkdir -p -- "${root}"
+write_component 'bravo' $'dist-ai-tests:\n  apt-packages: "clang make"\n'
+multi_rc=0
+multi_out="$(bash -- "${aggregator}" "${work_dir}/multi-a" "${work_dir}/multi-b" 2>/dev/null)" || multi_rc=$?
+if [ "${multi_rc}" -ne 0 ]; then
+   fail "multi-root aggregation exited '${multi_rc}'"
+fi
+if [ "${multi_out}" != $'clang\ngcc\nmake' ]; then
+   fail "multi-root union must span both roots -- got $(printf '%q' "${multi_out}")"
+fi
+
 if [ "${failures}" -ne 0 ]; then
    printf '%s\n' "dm-consumer-apt-packages-test: ${failures} failure(s)" >&2
    exit 1

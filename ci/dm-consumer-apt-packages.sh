@@ -35,16 +35,21 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
-if [ "$#" -ne 1 ]; then
-   printf '%s\n' "usage: dm-consumer-apt-packages.sh <repo-root>" >&2
+if [ "$#" -lt 1 ]; then
+   printf '%s\n' "usage: dm-consumer-apt-packages.sh <repo-root> [<repo-root> ...]" >&2
    exit 64
 fi
 
-repo_root="$1"
-if [ ! -d "${repo_root}" ]; then
-   printf '%s\n' "FATAL: repo-root not a directory: ${repo_root}" >&2
-   exit 1
-fi
+## One or more repo-roots: the monorepo plus any sibling repos that are not monorepo
+## packages but whose suites a full run drives (e.g. secure-terminal, terminal-poc-corpus).
+## Their dm-consumer.yml deps must join the union too, or the sibling suite FATALs on a
+## tool that was declared-but-never-installed because its repo was outside the scan.
+for repo_root in "$@"; do
+   if [ ! -d "${repo_root}" ]; then
+      printf '%s\n' "FATAL: repo-root not a directory: ${repo_root}" >&2
+      exit 1
+   fi
+done
 
 here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 loader="${here}/dm-consumer-load.sh"
@@ -64,14 +69,18 @@ trap cleanup EXIT
 all_pkgs="${work}/all"
 printf '%s' '' >"${all_pkgs}"
 
-## Discover every component's dm-consumer.yml. Capture find's status via a FILE, not a
-## `< <(find ...)` process substitution whose exit is invisible: a traversal/permission
-## failure makes find emit a PARTIAL list then exit non-zero, which must not pass as success.
+## Discover every component's dm-consumer.yml under EACH repo-root. Capture find's status
+## via a FILE, not a `< <(find ...)` process substitution whose exit is invisible: a
+## traversal/permission failure makes find emit a PARTIAL list then exit non-zero, which
+## must not pass as success. Append (>>) across roots -- the NUL-delimited lists concatenate.
 cfg_list="${work}/cfgs"
-if ! find "${repo_root}" -type f -path '*/.github/dm-consumer.yml' -print0 >"${cfg_list}"; then
-   printf '%s\n' "FATAL: dm-consumer.yml discovery failed under ${repo_root} (partial tree)" >&2
-   exit 1
-fi
+printf '%s' '' >"${cfg_list}"
+for repo_root in "$@"; do
+   if ! find "${repo_root}" -type f -path '*/.github/dm-consumer.yml' -print0 >>"${cfg_list}"; then
+      printf '%s\n' "FATAL: dm-consumer.yml discovery failed under ${repo_root} (partial tree)" >&2
+      exit 1
+   fi
+done
 
 ## Run the loader in each component dir (its cwd convention) and harvest the emitted
 ## 'apt_packages=' line. The section is OPTIONAL, so a component without it soft-skips.
