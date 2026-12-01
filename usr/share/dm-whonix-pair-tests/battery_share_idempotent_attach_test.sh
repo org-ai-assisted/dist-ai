@@ -40,7 +40,7 @@ if [ "\$1" = "sharedfolder" ]; then
 fi
 exit 0
 STUB
-chmod +x "${work}/VBoxManage"
+chmod +x -- "${work}/VBoxManage"
 
 export VBOXMANAGE="${work}/VBoxManage"
 export SNAPSHOT="clean-live"
@@ -85,8 +85,8 @@ boot_workstation_sysmaint >/dev/null 2>&1
 ## The stub records the full subcommand line ('sharedfolder remove ws-vm --name shared'). Guard
 ## each grep with '|| true' so a no-match (the bug) yields an empty line number under errexit
 ## instead of aborting the test silently.
-remove_line="$(grep -n 'sharedfolder remove ws-vm --name shared' "${record}" | head -1 | cut -d: -f1 || true)"
-add_line="$(grep -n 'sharedfolder add ws-vm --name shared' "${record}" | head -1 | cut -d: -f1 || true)"
+remove_line="$(grep -n -- 'sharedfolder remove ws-vm --name shared' "${record}" | head -1 | cut -d: -f1 || true)"
+add_line="$(grep -n -- 'sharedfolder add ws-vm --name shared' "${record}" | head -1 | cut -d: -f1 || true)"
 
 check "battery attach issues 'sharedfolder remove --name shared'" \
   "$([ -n "${remove_line}" ] && printf '%s' 0 || printf '%s' 1)"
