@@ -23,7 +23,7 @@ log-checker is source-able (was_executed guard), so the tests SOURCE the real
 script -- defining its functions (and the real strings.bsh helpers) without
 running it or inheriting strict-mode -- then call the function under test. Only
 leaprun (the privleap client, which talks to privleapd) is stubbed; the REAL
-sanitize-string / stcatn / br_add run, so the sanitize -> ANSI-strip -> <br />
+sanitize-string / stcatn / br_add run, so the sanitize -> ANSI-strip -> <br>
 pipeline is exercised rather than reimplemented. Absolute-path state (the Qubes
 marker-vm, the /etc config
 dirs) is neutralized with a bubblewrap tmpfs only where it EXISTS on the host,

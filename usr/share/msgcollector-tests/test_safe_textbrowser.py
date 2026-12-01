@@ -94,7 +94,7 @@ def test_sethtml_adversarial_no_crash() -> None:
         '<img src="http://evil.example/x">',
         '<a href="file:///etc/passwd">click</a>',
         '<img src=http://x><style>@import url(http://y)</style>',
-        '<font color="green">OK.</font><br/>' * 50,
+        '<font color="green">OK.</font><br>' * 50,
         '<' * 200,
         '<img src="data:image/png;base64,AAAA">',
     ]:

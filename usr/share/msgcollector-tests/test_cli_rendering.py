@@ -116,8 +116,8 @@ def test_translate_line_leading_br_collapses_source_newline() -> None:
     ## newline, not a blank line. Mirrors systemcheck's "Time Synchronization
     ## Result" message shape.
     msg = ('<p>Result: OK.\n'
-           '<br/>status: <code>success</code>\n'
-           '<br/>sdwdate reports: <code>done</code></p>')
+           '<br>status: <code>success</code>\n'
+           '<br>sdwdate reports: <code>done</code></p>')
     ## <p>/<code> are removed by strip-markup downstream; here we only assert the
     ## line-break translation leaves single newlines between the fields.
     out = _run_translate(msg).stdout
@@ -128,7 +128,7 @@ def test_translate_line_leading_br_collapses_source_newline() -> None:
 def test_translate_intentional_double_br_keeps_blank_line() -> None:
     ## An explicit blank line (<br><br> with no whitespace between) must survive
     ## the whitespace-absorbing collapse as two newlines.
-    assert _run_translate('a<br/><br/>b').stdout == 'a\n\nb'
+    assert _run_translate('a<br><br>b').stdout == 'a\n\nb'
 
 
 def test_translate_preserves_plain_text() -> None:

@@ -1071,7 +1071,7 @@ class LogCheckerHardeningBase(SystemcheckTestBase):
     ## Stub ONLY leaprun -- the privleap client, a genuine external (talks to
     ## privleapd). sanitize-string / stcatn are REAL helper-scripts CLIs on PATH
     ## and br_add is the REAL strings.bsh function (log-checker sources strings.bsh
-    ## itself), so the pipeline runs the actual sanitize -> ANSI-strip -> <br />
+    ## itself), so the pipeline runs the actual sanitize -> ANSI-strip -> <br>
     ## path, not a reimplementation -- a dropped-sanitization regression is caught.
     ## leaprun is defined AFTER the source so it shadows the real definition.
     @staticmethod

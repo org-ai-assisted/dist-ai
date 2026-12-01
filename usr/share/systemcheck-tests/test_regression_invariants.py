@@ -49,19 +49,20 @@ class TestRegressionInvariants(SystemcheckTestBase):
                 )
 
     def test_no_break_after_paragraph_close(self) -> None:
-        """A '<br/>' on the line right after a '</p>' is a line break outside
+        """A '<br>' on the line right after a '</p>' is a line break outside
         the just-closed paragraph; it renders as an extra blank line -- the
         double-newline reported in check_qubes_vm_type and found in
         check_pvclock. Keep content inside one <p>, or open a new <p> for the
         next paragraph."""
-        br_open = re.compile(r'^\s*<br\s*/>')
+        ## '/?>' also catches the self-closing spellings, not just the bare tag.
+        br_open = re.compile(r'^\s*<br\s*/?>')
         p_close = re.compile(r'</p>\s*$')
         for path in self.files:
             lines = read(path).split('\n')
             for idx in range(1, len(lines)):
                 if p_close.search(lines[idx - 1]) and br_open.match(lines[idx]):
                     self.fail(
-                        f"{os.path.basename(path)}:{idx + 1} '<br/>' directly "
+                        f"{os.path.basename(path)}:{idx + 1} '<br>' directly "
                         "after '</p>' renders as a double blank line"
                     )
 
@@ -118,12 +119,12 @@ class TestRegressionInvariants(SystemcheckTestBase):
         """Behavioral: run the REAL log-checker check_service_logs over crafted
         journal content carrying HTML-active bytes ('<script>', '<a href>') and
         assert the rendered output is HTML-neutralized (no active '<tag>'
-        survives) yet newlines still became '<br />'. A source-order lint (the
+        survives) yet newlines still became '<br>'. A source-order lint (the
         old test) passes even when a reorder leaves the sanitize-string output
         unused, so drive the real code and observe what it emits.
 
         Collaborators stubbed (non-subject): leaprun (privileged journal read).
-        The sanitizer (sanitize-string) and the '<br />' inserter (br_add) are
+        The sanitizer (sanitize-string) and the '<br>' inserter (br_add) are
         the REAL helper-scripts tools; safe-rm (a declared systemcheck Depends,
         in the CI baseline) runs for real -- so the path is exercised end to end.
         """
@@ -185,13 +186,13 @@ class TestRegressionInvariants(SystemcheckTestBase):
         self.assertIn(marker_two, out,
                       f"fixture did not reach the output; got: {out!r}")
 
-        ## Newlines were converted to '<br />' tags.
-        self.assertIn('<br />', out, f"no '<br />' in rendered output: {out!r}")
+        ## Newlines were converted to '<br>' tags.
+        self.assertIn('<br>', out, f"no '<br>' in rendered output: {out!r}")
 
         ## HTML neutralized: no active tag from the journal content survives. The
-        ## only legitimate '<' is the injected '<br />'; strip those, then any
+        ## only legitimate '<' is the injected '<br>'; strip those, then any
         ## remaining '<' is raw journal markup that reached the GUI setHtml path.
-        residue = out.replace('<br />', '')
+        residue = out.replace('<br>', '')
         self.assertNotIn('<', residue,
                          f"raw journal markup survived sanitization: {out!r}")
         self.assertNotIn('<script', out,

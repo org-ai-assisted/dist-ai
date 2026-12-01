@@ -808,10 +808,10 @@ test_br_add() {
     local output input
     input=$'line1\nline2\nline3'
     output="$("${msgcollector_libexec}/br_add.py" "${input}")"
-    if printf '%s\n' "${output}" | grep '<br />' &>/dev/null; then
-      pass "br_add: inserts <br /> tags"
+    if printf '%s\n' "${output}" | grep '<br>' &>/dev/null; then
+      pass "br_add: inserts <br> tags"
     else
-      fail "br_add: expected <br /> tags, got: '${output}'"
+      fail "br_add: expected <br> tags, got: '${output}'"
     fi
   else
     fail "br_add: missing"

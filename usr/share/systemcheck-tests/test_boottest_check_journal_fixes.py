@@ -187,7 +187,7 @@ class TestSpiceVdagentdJournalIgnore(SystemcheckTestBase):
 
 class TestJournalIgnoreCliEndAnchored(SystemcheckTestBase):
     """apply_journal_ignore_cli filters the REAL journal content, not the
-    HTML-ified ('<br />'-suffixed) text. br_add inserts '<br />' only BETWEEN
+    HTML-ified ('<br>'-suffixed) text. br_add inserts '<br>' only BETWEEN
     lines, so the bare last line would match an end-anchored pattern the earlier
     tagged lines cannot -- silently dropping ONLY the last match. The fix strips
     the render tags before grep and re-adds them after. Drives the REAL function
@@ -208,7 +208,7 @@ class TestJournalIgnoreCliEndAnchored(SystemcheckTestBase):
         ## Two lines; an end-anchored ignore on the FIRST. The filter must drop
         ## the first (its real EOL) and KEEP the second -- proving it matches
         ## line CONTENT, not the HTML form where only the last line is bare.
-        ## RED on the pre-fix code: grep saw 'error: alpha<br />', the anchor
+        ## RED on the pre-fix code: grep saw 'error: alpha<br>', the anchor
         ## never matched, and NOTHING was dropped.
         out = self._filter(['error: alpha', 'error: beta'], 'error: alpha$')
         self.assertNotIn('error: alpha', out,
@@ -339,11 +339,11 @@ class TestLogCheckerCriticalKernelStream(SystemcheckTestBase):
                          'every matched catastrophe line must be shown, none dropped')
         ## Distinct-line guard: the total count alone passes even if one line were omitted
         ## and another duplicated (both among the unprobed indices). Assert EACH of the 250
-        ## lines appears EXACTLY once. br_add JOINS lines with '<br />' (no trailing delimiter
-        ## on the lexically-last line), so split on '<br />' and match each segment at its END:
+        ## lines appears EXACTLY once. br_add JOINS lines with '<br>' (no trailing delimiter
+        ## on the lexically-last line), so split on '<br>' and match each segment at its END:
         ## endswith disambiguates 'number 9' from 'number 99', so exactly-one means
         ## present-and-not-duplicated while zero or >=2 is caught.
-        shown = [seg.strip() for seg in out.replace('<br />', '\n').split('\n') if seg.strip()]
+        shown = [seg.strip() for seg in out.replace('<br>', '\n').split('\n') if seg.strip()]
         for i in range(250):
             needle = 'synthetic oops number %d' % i
             self.assertEqual(sum(1 for seg in shown if seg.endswith(needle)), 1,
