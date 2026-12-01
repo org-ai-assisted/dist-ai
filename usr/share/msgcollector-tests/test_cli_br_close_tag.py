@@ -68,6 +68,17 @@ class CliBrCloseTag(unittest.TestCase):
             out, 'first\n\nsecond',
             f"two explicit breaks must stay two newlines: {out!r}")
 
+    def test_whitespace_between_tags_is_one_break(self) -> None:
+        ## codex/grok: HTML whitespace between the open and close ('<br> </br>')
+        ## missed the tight pair match, leaving a stray close / extra blank line.
+        ## The pair tolerates whitespace, so it stays exactly one break.
+        rc, out = _translate('first<br> </br>\nsecond')
+        self.assertEqual(rc, 0, f"exit {rc}")
+        self.assertNotIn('</br>', out, f"stray </br> survived: {out!r}")
+        self.assertEqual(
+            out, 'first\nsecond',
+            f"'<br> </br>' must be exactly one newline, no blank line: {out!r}")
+
     def test_split_close_tag_does_not_forge_newline(self) -> None:
         ## grok: a GLOBAL '</br>' delete would glue '<' + '</br>' + 'br>' into a
         ## '<br>' and forge a newline the raw text never had -- in CLI mode only the
