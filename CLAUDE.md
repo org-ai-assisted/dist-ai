@@ -69,3 +69,9 @@ Runners: `usr/bin/<component>-tests*`. Orchestrator: `usr/bin/dist-ai-tests-all`
   shape too complex to match simply rather than growing the matcher.
 - Reimplemented `has` remains in `anon-gw-anonymizer-config-tests`, `setup-dist-tests`;
   a stub-mode `validate_safe_filename` in `onion_grater_profile_test.sh` -- require + skip 77 instead.
+- Per-file `sys.path.insert(HERE)` boilerplate repeats in every python `test_*.py` (pytest
+  `--import-mode=importlib` does NOT add the test dir). A file omitting it passes the full-dir
+  sweep only by alphabetical luck -- an earlier test mutates global sys.path -- and fails in
+  isolation. Wanted: a per-tests-dir `conftest.py` adding its own dir to sys.path, so the safe
+  path is the DEFAULT (no line to remember). The `#!/usr/bin/python3 -Bsu` standalone path
+  already resolves via python's script-dir auto-add, so only the pytest path needs this.

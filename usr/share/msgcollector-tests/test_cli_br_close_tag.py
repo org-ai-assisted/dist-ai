@@ -22,7 +22,13 @@ Drives the REAL cli_translate_gui_markup via msgcollector_testlib (the fuzzer's
 run_translate entry), color disabled. No synthetic copy.
 """
 
+import os
+import sys
 import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
 
 import msgcollector_testlib as T
 
