@@ -543,17 +543,107 @@ shopt -s inherit_errexit
 source "$1"
 sbom_archive_one "$2" "$3" "$4" "$5" "$6" "$6" "$7" "$8"
 RUNNER
+## FINDING F4 (tmp leak): under errexit the failing debsbom pipe must leak NO temp tree.
+## Point TMPDIR at a fresh empty dir for the crashing run: new code stages UNDER the archive
+## (TMPDIR untouched) and cleans the stage on the failure path, so TMPDIR stays empty; old
+## code staged in TMPDIR with mktemp and aborted before cleanup, leaking both the apt-root
+## and the staging tree there. Repeated failures would then exhaust the filesystem.
+crash_tmpdir="${workdir}/crash-tmpdir"
+mkdir --parents -- "${crash_tmpdir}"
 crash_rc=0
 # shellcheck disable=SC2031  # reads the outer PATH; an earlier subshell's scoped override is irrelevant here
-PATH="${crash_bin}:${PATH}" bash "${crash_runner}" \
+PATH="${crash_bin}:${PATH}" TMPDIR="${crash_tmpdir}" bash "${crash_runner}" \
    "${subject}" "${repo}" "${codename}" "${pkg}" "${version}" "${arch}" "${source_date_epoch}" "${crash_archive}" \
    >/dev/null 2>&1 || crash_rc=$?
 crash_residue=0
 [ -d "${crash_archive}" ] && crash_residue="$(find "${crash_archive}" -type f | wc -l)"
-if [ "${crash_rc}" -ne 0 ] && [ "${crash_residue}" -eq 0 ]; then
-   pass "a debsbom crash leaves no partial SBOM in the archive (validated before move)"
+crash_tmp_leak="$(find "${crash_tmpdir}" -mindepth 1 | wc -l)"
+if [ "${crash_rc}" -ne 0 ] && [ "${crash_residue}" -eq 0 ] && [ "${crash_tmp_leak}" -eq 0 ]; then
+   pass "a debsbom crash leaves no partial SBOM in the archive and leaks no temp tree"
 else
-   fail "a debsbom crash left ${crash_residue} file(s) in the archive (rc ${crash_rc})"
+   fail "a debsbom crash left ${crash_residue} archive file(s), ${crash_tmp_leak} temp entr(ies) (rc ${crash_rc})"
+fi
+
+## FINDING F2 (type-safe publish): a non-regular file already at the target path must make
+## the publish FAIL, not become a destination DIRECTORY the SBOM is moved INTO (which escapes
+## the archive tree while the function still reports the ${out} path where nothing exists).
+## Pre-create the target as a directory and confirm the archive refuses it and writes nothing
+## inside it. Old 'mv --' moved the SBOM to <target>/sbom.cdx.json and returned 0.
+f2_archive="${workdir}/f2-archive"
+mkdir --parents -- "${f2_archive}"
+f2_target="${f2_archive}/${pkg}_${version}_${arch}.cdx.json"
+mkdir --parents -- "${f2_target}"
+f2_rc=0
+sbom_archive_one \
+   "${repo}" "${codename}" "${pkg}" "${version}" "${arch}" "${arch}" \
+   "${source_date_epoch}" "${f2_archive}" >/dev/null 2>&1 || f2_rc=$?
+if [ "${f2_rc}" -ne 0 ] && [ -z "$(ls -A -- "${f2_target}" 2>/dev/null)" ]; then
+   pass "publish refuses a non-regular-file target (no escape into a directory)"
+else
+   fail "publish did not refuse a directory target (rc ${f2_rc}); SBOM may have escaped into it"
+fi
+
+## FINDING F3 (data integrity): the resolved SBOM must be STAGED on the same filesystem as
+## the archive -- realized as a staging dir UNDER archive_dir -- so the final publish is an
+## atomic same-fs rename, never a cross-fs copy an interrupt could truncate (destroying an
+## existing valid SBOM). A debsbom recorder writes a minimal hashed SBOM to its --out AND
+## records that --out's REAL directory; the assertion is that debsbom staged INSIDE the
+## archive subtree. Old code staged with 'mktemp' in TMPDIR -> a different tree -> fails.
+## The record path is passed via an exported F3_RECORD env var, so the QUOTED stub (fixed
+## shell) interpolates no fixture data. The stub drains stdin so the pkglist 'printf' never
+## races a SIGPIPE under pipefail.
+f3_bin="${workdir}/f3-bin"
+mkdir --parents -- "${f3_bin}"
+f3_record="${workdir}/f3-stage-parent"
+cat > "${f3_bin}/debsbom" <<'STUB'
+#!/bin/bash
+cat >/dev/null 2>&1 || true
+out=""
+while [ "$#" -gt 0 ]; do
+   case "$1" in
+      --out) out="$2"; shift 2 ;;
+      *) shift ;;
+   esac
+done
+printf '%s\n' "$(cd -- "$(dirname -- "${out}")" && pwd -P)" > "${F3_RECORD}"
+printf '%s' '{"components":[{"name":"x","version":"1","hashes":[{"alg":"SHA-256","content":"00"}]}]}' > "${out}.cdx.json"
+STUB
+chmod +x -- "${f3_bin}/debsbom"
+f3_archive="${workdir}/f3-archive"
+(
+   # shellcheck disable=SC2030,SC2031  # PATH/env scoped to this subshell on purpose
+   export PATH="${f3_bin}:${PATH}"
+   export F3_RECORD="${f3_record}"
+   sbom_archive_one "${repo}" "${codename}" "${pkg}" "${version}" "${arch}" "${arch}" \
+      "${source_date_epoch}" "${f3_archive}" >/dev/null
+)
+f3_stage_parent="$(cat -- "${f3_record}")"
+f3_archive_real="$(cd -- "${f3_archive}" && pwd -P)"
+case "${f3_stage_parent}/" in
+   "${f3_archive_real}/"*)
+      pass "resolved SBOM is staged under the archive (same-fs atomic publish)"
+      ;;
+   *)
+      fail "SBOM staged outside the archive (${f3_stage_parent}); publish is a cross-fs move"
+      ;;
+esac
+
+## Staging sweep: sbom_archive_commit must drop staging residue a hard-killed run left inside
+## the archive, so 'git add --all' never commits it. Pre-seed a stale staging dir beside a
+## real SBOM and confirm the residue is removed and NOT in the HEAD tree, while the real SBOM
+## is committed. Old sbom_archive_commit had no sweep -> it committed the residue.
+sweep_archive="${workdir}/sweep-archive"
+mkdir --parents -- "${sweep_archive}/.dm-sbom-stage.FAKE"
+printf '%s' '{"partial":true}' > "${sweep_archive}/.dm-sbom-stage.FAKE/sbom.cdx.json"
+printf '%s' '{"real":true}' > "${sweep_archive}/real_1.0_all.cdx.json"
+DEBFULLNAME='Test' DEBEMAIL='test@example.com' \
+   sbom_archive_commit "${sweep_archive}" "sbom: sweep test"
+if [ ! -e "${sweep_archive}/.dm-sbom-stage.FAKE" ] \
+      && ! git -C "${sweep_archive}" cat-file -e 'HEAD:.dm-sbom-stage.FAKE/sbom.cdx.json' 2>/dev/null \
+      && git -C "${sweep_archive}" cat-file -e 'HEAD:real_1.0_all.cdx.json' 2>/dev/null; then
+   pass "sbom_archive_commit sweeps stale staging residue (not committed), keeps real SBOMs"
+else
+   fail "sbom_archive_commit committed or kept stale staging residue"
 fi
 
 printf '%s\n' "RESULT: ${pass_count} pass, ${fail_count} fail, 0 skip"
