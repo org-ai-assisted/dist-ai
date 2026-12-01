@@ -56,10 +56,10 @@ start_ok=0
 stop_ok=0
 for line in "${lines[@]}"; do
   case "${line}" in
-    'ExecStartPost=-/usr/libexec/helper-scripts/per-uid-runtime-mount --mount /run/msgcollector %i')
+    'ExecStartPost=-/usr/libexec/helper-scripts/per-uid-runtime-mount --mount --path /run/msgcollector --uid %i')
       start_ok=1
       ;;
-    'ExecStopPost=-/usr/libexec/helper-scripts/per-uid-runtime-mount --umount /run/msgcollector %i')
+    'ExecStopPost=-/usr/libexec/helper-scripts/per-uid-runtime-mount --umount --path /run/msgcollector --uid %i')
       stop_ok=1
       ;;
   esac
@@ -68,12 +68,12 @@ done
 if [ "${start_ok}" = "1" ]; then
   ok "ExecStartPost mounts /run/msgcollector via per-uid-runtime-mount (%i, best-effort)"
 else
-  notok "ExecStartPost does not best-effort invoke per-uid-runtime-mount --mount /run/msgcollector %i"
+  notok "ExecStartPost does not best-effort invoke per-uid-runtime-mount --mount --path /run/msgcollector --uid %i"
 fi
 if [ "${stop_ok}" = "1" ]; then
   ok "ExecStopPost tears down /run/msgcollector via per-uid-runtime-mount --umount"
 else
-  notok "ExecStopPost does not best-effort invoke per-uid-runtime-mount --umount /run/msgcollector %i"
+  notok "ExecStopPost does not best-effort invoke per-uid-runtime-mount --umount --path /run/msgcollector --uid %i"
 fi
 
 if [ "${fail_count}" -eq 0 ]; then
