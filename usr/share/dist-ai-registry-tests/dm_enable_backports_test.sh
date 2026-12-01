@@ -23,8 +23,6 @@
 ##   Signed-By) and leaves the broken .list on disk, wedging every later apt call.
 ## - so once trixie-backports is configured at ALL (any component/type, incl. deb-src-only),
 ##   the enabler must add NOTHING: writing a second, differently-keyed stanza would wedge apt.
-## - self-heal: the enabler reclaims its OWN private list before the refresh, so a prior run's
-##   .pgp stanza cannot wedge the update if the base later gains a .gpg backports stanza.
 ## - not-configured: it writes the stanza (0644, key-pinned to the canonical .pgp), THEN
 ##   refreshes again so the new suite is indexed.
 ##
@@ -188,8 +186,6 @@ run_enabler() {  ## $1=STUB_BASE_BACKPORTS  $2=backports-list path  $3=update-ma
     DM_BACKPORTS_LIST="$2" bash -- "${enabler}"
 }
 
-pgp_stanza='deb [signed-by=/usr/share/keyrings/debian-archive-keyring.pgp] http://deb.debian.org/debian trixie-backports main'
-
 ## assert the enabler SKIPS (configured): exits 0, writes no stanza, still refreshes.
 assert_skip() {  ## $1=label  $2=base-mode
   local label="$1" base="$2"
@@ -216,25 +212,6 @@ assert_skip configured-alias stablealias
 ## base configured deb-src only: writing a binary stanza would hit the SAME Signed-By conflict
 ## (apt enforces it across deb and deb-src), so the enabler must skip, not write. CANARY.
 assert_skip configured-srconly srconly
-
-## ---- self-heal: a prior run's own .pgp list must be reclaimed before the refresh ---------
-## CANARY: without the reclaim, the first apt-get update sees our .pgp list beside the base's
-## .gpg stanza -> Signed-By conflict -> exit 100 -> wedged target.
-list_h="${work_dir}/heal.list"
-marker_h="${work_dir}/heal.update"
-install --mode=0644 -- /dev/null "${list_h}"
-printf '%s\n' "${pgp_stanza}" >"${list_h}"
-rc_h=0
-run_enabler yes "${list_h}" "${marker_h}" || rc_h=$?
-if [ "${rc_h}" -ne 0 ]; then
-  fail "self-heal: enabler exited '${rc_h}' (want 0 -- its own prior list must be reclaimed before the refresh)"
-fi
-if [ -e "${list_h}" ]; then
-  fail "self-heal: the enabler's own prior list was not reclaimed (it would wedge the refresh against the base's .gpg stanza)"
-fi
-if [ ! -s "${marker_h}" ]; then
-  fail "self-heal: apt-get update never ran"
-fi
 
 ## ---- not configured: enabler writes the stanza, 0644, pinned to the canonical .pgp -------
 list_b="${work_dir}/b.list"

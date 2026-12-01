@@ -23,8 +23,6 @@ export LC_ALL=C
 
 ## A SCRIPT-PRIVATE path (not the generic trixie-backports.list a base image or admin may
 ## own): we only ever create/own this file, so we never clobber a hand-managed source.
-## Runs ONLY via dist-ai-run-all-sandbox on a provisioned sandbox (private-ai-config, hence
-## safe-rm, is installed before this runs); CI enables backports inline, not via this script.
 ## Overridable so a host-safe regression test can point it at a scratch file (no root).
 backports_list="${DM_BACKPORTS_LIST:-/etc/apt/sources.list.d/dist-ai-trixie-backports.list}"
 
@@ -34,14 +32,18 @@ backports_list="${DM_BACKPORTS_LIST:-/etc/apt/sources.list.d/dist-ai-trixie-back
 ## (our canonical .pgp vs the base's .gpg SYMLINK) HARD-FAILS apt-get update (E: Conflicting
 ## values set for option Signed-By ...) AND leaves the broken .list on disk, wedging every
 ## later apt call. So we must NEVER write a second stanza once backports is configured --
-## detection has to be reliable.
+## detection (below) has to be reliable.
 ##
-## Reclaim OUR OWN private list first: idempotent self-heal. If an earlier run wrote this
-## .pgp stanza (base lacked backports then) and the base LATER gains a .gpg backports stanza,
-## leaving ours in place would make the very refresh below conflict and wedge the target.
-## Removing only our own file cannot touch a hand-managed source.
-safe-rm --force -- "${backports_list}"
-
+## We do NOT reclaim (delete) our own list first. The guard below writes ONLY when NO
+## trixie-backports is configured, so our file -- when it exists -- is the SOLE backports
+## source and cannot have a Signed-By conflict. A conflict could arise only if the base GAINED
+## a differently-keyed backports stanza AFTER we wrote: a base-config change between runs,
+## which cannot happen on this script's only callers (dist-ai-run-all-sandbox's local sandbox,
+## whose base already ships backports so we never write, and the DISPOSABLE OVH guest, one
+## lifecycle). An unconditional pre-update reclaim would instead turn any TRANSIENT apt-get
+## update failure into a destroyed working source for the whole run (the caller only warns and
+## continues), so reclaiming costs more than it could ever save here.
+##
 ## Refresh FIRST: apt-get indextargets enumerates NOTHING until an update has populated the
 ## lists cache (verified against apt 3.0.4 -- a fresh / empty-lists target returns zero
 ## targets for every field), so a deb822-configured trixie-backports is invisible to the
