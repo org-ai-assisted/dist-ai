@@ -71,7 +71,7 @@ def _set_winsize(fd, rows, cols):
 
 
 def run_in_pty(argv, feed=b'', feed2=b'', feed2_delay=0.4, tty_stdin=True,
-               settle=0.8, feed_delay=0.0,
+               settle=0.8, feed_delay=0.0, feed_ready_marker=None,
                winsize=None, close_stdin=False, send_winsize=False,
                send_sigint=False):
     """Run cli.main(argv) on THIS thread with fd 0/1/2 redirected to a pty (or,
@@ -106,7 +106,31 @@ def run_in_pty(argv, feed=b'', feed2=b'', feed2_delay=0.4, tty_stdin=True,
         signal.signal(signal.SIGINT, signal.default_int_handler)
 
     def driver():
-        if feed_delay:
+        if feed_ready_marker is not None:
+            # DETERMINISTIC readiness: wait until the wrapper has emitted the marker
+            # (e.g. _BP_ENABLE, written right after tty.setraw) before feeding. setraw
+            # uses TCSAFLUSH, which DISCARDS input queued before it runs, so a blind
+            # feed_delay sleep can lose the feed under load -- hanging a read-child.
+            # Gating on the marker proves setraw already ran, so the feed survives.
+            seen = b''
+            ready_deadline = time.monotonic() + max(feed_delay, 2.0) + settle
+            while (feed_ready_marker not in seen
+                   and time.monotonic() < ready_deadline):
+                try:
+                    r, _, _ = select.select([out_master], [], [], 0.1)
+                except OSError:
+                    break
+                if not r:
+                    continue
+                try:
+                    c = os.read(out_master, 65536)
+                except OSError:
+                    break
+                if not c:
+                    break
+                seen += c
+                chunks.append(c)
+        elif feed_delay:
             time.sleep(feed_delay)             # let the wrapper install handlers
         if send_winsize:
             os.kill(os.getpid(), signal.SIGWINCH)
@@ -563,19 +587,27 @@ _ps_o, _ps_rc = run_in_pty([], feed=b'\x1b[200~exit 4', feed2=b'\x1b[201~\r',
 eq(_ps_rc, 4, 'a paste split across reads waits un-submitted; a later typed Enter '
               'runs it (rc 4)')
 
-# END-TO-END (reviewdrain3): a lone interactive ESC is HELD, then flushed to the child
-# after the bounded _ESC_HOLD_TIMEOUT when no paste continuation arrives -- so an
-# interactive Escape is not swallowed and reaches the child. Exercises the _run
-# ESC-hold-and-flush path (set esc_deadline, then forward on deadline).
-# DETERMINISTIC, not timing-raced: the child BLOCKS on `read` until the newline
-# fed below, so the hold+flush runs whatever the scheduling load. A `sleep N; exit`
-# child raced the ESC feed and DROPPED this coverage on a heavily parallel run (the
-# child exited on its timer before the delayed ESC was read/held/flushed).
-_esc_o, _esc_rc = run_in_pty(['--', 'sh', '-c', 'read _x; exit 7'],
-                             feed=b'\x1b', feed_delay=0.2,
-                             feed2=b'\r', feed2_delay=0.4, settle=1.5)
-eq(_esc_rc, 7, 'a held lone ESC is flushed after the timeout and reaches the child '
-               '(its read returns on the later newline); the run completes (rc 7)')
+# END-TO-END (reviewdrain3): a lone interactive ESC is HELD, then flushed to the
+# child after _ESC_HOLD_TIMEOUT when no paste continuation arrives. Exercises the
+# _run ESC-hold path (set esc_deadline; forward on deadline), DETERMINISTICALLY:
+#  - feed_ready_marker gates the feed on the wrapper's _BP_ENABLE (written right
+#    after tty.setraw's TCSAFLUSH), so the ESC lands AFTER setraw and is NOT
+#    discarded -- the child's read cannot hang however heavy the scheduling load.
+#  - the child PROVES it received the flushed ESC: its read line must be exactly the
+#    ESC byte, so exit 7 means the deadline-flush delivered it. A discarded or
+#    never-flushed ESC leaves the child reading only the later '\r' (empty line) ->
+#    exit 8, failing the test. Asserting rc 7 alone would pass even without a flush
+#    (read returns on the '\r' regardless), so the child-side check is the real canary.
+#  - feed2_delay (0.4s) >> _ESC_HOLD_TIMEOUT (0.05s) on purpose: the deadline fires
+#    and flushes the ESC ALONE before '\r' arrives, so delivery is via the deadline
+#    path (lines ~299-305), not feed_stdin_paste merge-forwarding a held ESC + later
+#    byte as one write (which a feed2_delay below the timeout would instead exercise).
+_esc_prog = r'''IFS= read -r x; [ "$x" = "$(printf '\033')" ] && exit 7 || exit 8'''
+_esc_o, _esc_rc = run_in_pty(['--', 'sh', '-c', _esc_prog],
+                             feed=b'\x1b', feed2=b'\r', feed2_delay=0.4,
+                             feed_ready_marker=cli._BP_ENABLE, settle=1.5)
+eq(_esc_rc, 7, 'a held lone ESC is flushed on the deadline and reaches the child as '
+               'exactly the ESC byte (exit 7); a dropped/unflushed ESC would exit 8')
 
 # the wrapper enables bracketed paste on a tty OUTER terminal, and disables it on
 # teardown -- so a paste is framed and can be told from typing

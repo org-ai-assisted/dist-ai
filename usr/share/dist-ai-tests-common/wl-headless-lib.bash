@@ -404,12 +404,15 @@ wl_headless_stop() {
       ## N iterations inflate far past the intended ~5s (observed ~11s on a loaded
       ## VBox guest). /proc/uptime is also immune to wall-clock/NTP steps. Poll
       ## liveness until ~5s of real time elapse, force-kill, then reap (the child is
-      ## already dead, so this wait returns at once).
+      ## already dead, so this wait returns at once). The deadline adds 6, not 5:
+      ## '%%.*' floors the fractional uptime, so a bare +5 could SIGKILL as early as
+      ## ~4.0s (when the sampled fraction is ~0.9); +6 keeps the grace at ~5-6s so a
+      ## slow-but-responsive labwc is never force-killed before the intended ~5s.
       kill "${WL_HEADLESS_LABWC_PID}" 2>/dev/null || true
       local _wl_now _wl_deadline
       read -r _wl_now _ < /proc/uptime
       _wl_now="${_wl_now%%.*}"
-      _wl_deadline=$(( _wl_now + 5 ))
+      _wl_deadline=$(( _wl_now + 6 ))
       while kill -0 "${WL_HEADLESS_LABWC_PID}" 2>/dev/null; do
          read -r _wl_now _ < /proc/uptime
          _wl_now="${_wl_now%%.*}"
