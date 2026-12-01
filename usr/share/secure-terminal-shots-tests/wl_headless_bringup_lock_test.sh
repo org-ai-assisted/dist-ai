@@ -68,12 +68,15 @@ else
    check 'the bringup flock is bounded with -w (no indefinite deadlock)' ''
 fi
 
-## 3. a caller-supplied --runtime is mkdir'd before the chmod, so a chmod of a missing dir cannot
-## abort the caller's set -e shell.
-if grep --extended-regexp --quiet 'mkdir --parents -- "\$\{runtime\}"' "${lib}"; then
-   check 'a caller-supplied --runtime is created before chmod (no set -e abort)' '1'
+## 3. a caller-supplied --runtime is created atomically at mode 700 (install -d -m 700), so there
+## is no window where it exists with the wrong perms and no chmod-of-a-missing-dir that could
+## abort the caller's set -e shell. Lock the invariant: the atomic create-with-mode is present
+## AND there is no separate post-create chmod of ${runtime}.
+if grep --extended-regexp --quiet 'install -d -m 700 -- "\$\{runtime\}"' "${lib}" \
+   && ! grep --extended-regexp --quiet 'chmod [0-7]+ -- "\$\{runtime\}"' "${lib}"; then
+   check 'a caller-supplied --runtime is created atomically at mode 700 (no chmod-after TOCTOU)' '1'
 else
-   check 'a caller-supplied --runtime is created before chmod (no set -e abort)' ''
+   check 'a caller-supplied --runtime is created atomically at mode 700 (no chmod-after TOCTOU)' ''
 fi
 
 ## 4. the fallback /tmp lock dir is created with mkdir --mode=700 (atomic) and NOT a separate
