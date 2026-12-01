@@ -660,7 +660,14 @@ class LauncherConfineSkipLogic(unittest.TestCase):
                 f'export HELPER_SCRIPTS_PATH={hs!r}\n'
                 f'source {_launcher_path()!r}\n'
                 f'{env_line}\n'
-                'systemcheck_confine_maybe arg1 arg2 && printf "RETURNED\\n"\n'
+                ## Faithful to main(): errexit ARMED before confine runs. On a '&&'
+                ## condition LHS the whole body runs errexit-OFF, so an unguarded
+                ## failing command in the skip/fallback path is swallowed here while
+                ## the real `#!/bin/bash -e` launcher ABORTS. Separate statements keep
+                ## errexit live; RETURNED prints only if confine returned 0 cleanly.
+                'set -o errexit\n'
+                'systemcheck_confine_maybe arg1 arg2\n'
+                'printf "RETURNED\\n"\n'
             )
             res = subprocess.run(['bash', '-c', script],
                                  capture_output=True, text=True, timeout=30)
@@ -705,7 +712,13 @@ class LauncherFailClosedWhenUnconfinable(unittest.TestCase):
                 f'export HELPER_SCRIPTS_PATH={hs!r}\n'
                 f'source {_launcher_path()!r}\n'
                 f'{allow_line}\n'
-                'systemcheck_confine_maybe --ci && printf "RETURNED\\n"\n'
+                ## Faithful to main(): errexit ARMED (a '&&' LHS runs the body
+                ## errexit-OFF, hiding an aborting command the real launcher hits).
+                ## Refuse path exits/returns non-zero -> no RETURNED; warn-and-run
+                ## path returns 0 -> RETURNED prints.
+                'set -o errexit\n'
+                'systemcheck_confine_maybe --ci\n'
+                'printf "RETURNED\\n"\n'
             )
             return subprocess.run(['bash', '-c', script],
                                   capture_output=True, text=True, timeout=30)
@@ -755,9 +768,21 @@ class LauncherAllowUnconfinedExtraction(unittest.TestCase):
         script = (
             f'export HELPER_SCRIPTS_PATH={hs!r}\n'
             f'source {_launcher_path()!r}\n'
+            ## Faithful to the launcher's main(): it runs the extractor with errexit
+            ## ARMED, so a non-zero return must ABORT here -- not be swallowed by the
+            ## following printf, which would reset $? and hide it. Armed AFTER the
+            ## source (sourcing a fragment need not be errexit-clean).
+            'set -o errexit\n'
             f'systemcheck_extract_allow_unconfined {quoted}\n'
             'printf "ALLOW\\t%s\\n" "$systemcheck_allow_unconfined"\n'
-            'printf "FWD\\t%s\\n" "${systemcheck_forward_args[*]}"\n'
+            ## Emit the forwarded args ONE PER LINE, not "${arr[*]}" (which space-joins
+            ## so a collapsed argv boundary -- a single element "--verbose --ci" --
+            ## is byte-identical to two elements "--verbose" "--ci"). COUNT pins the
+            ## array arity so an empty array and a lone empty-string element differ too.
+            'printf "FWDCOUNT\\t%s\\n" "${#systemcheck_forward_args[@]}"\n'
+            'for __a in '
+            '${systemcheck_forward_args[@]+"${systemcheck_forward_args[@]}"}; '
+            'do printf "FWD\\t%s\\n" "$__a"; done\n'
         )
         child_env = dict(os.environ)
         ## A caller-preset marker must not leak in from the test runner's own env.
@@ -767,30 +792,43 @@ class LauncherAllowUnconfinedExtraction(unittest.TestCase):
             child_env.update(env)
         res = subprocess.run(['bash', '-c', script], capture_output=True,
                              text=True, timeout=30, env=child_env)
-        allow = fwd = None
+        self.assertEqual(
+            res.returncode, 0,
+            f'extractor aborted under errexit (rc={res.returncode}):\n'
+            f'{res.stdout}{res.stderr}')
+        allow = None
+        fwd: "list[str]" = []
+        fwd_count = None
         for line in res.stdout.splitlines():
             if line.startswith('ALLOW\t'):
                 allow = line.split('\t', 1)[1]
+            elif line.startswith('FWDCOUNT\t'):
+                fwd_count = int(line.split('\t', 1)[1])
             elif line.startswith('FWD\t'):
-                fwd = line.split('\t', 1)[1]
+                fwd.append(line.split('\t', 1)[1])
+        ## The number of FWD lines must equal the array length the shell reported, so
+        ## a boundary collapse cannot hide behind the line-parsing.
+        self.assertEqual(
+            len(fwd), fwd_count,
+            f'forward-arg count {fwd_count} != emitted lines {fwd!r}')
         return allow, fwd
 
     def test_flag_extracted_and_removed(self) -> None:
         allow, fwd = self._extract(['--allow-unconfined', '--verbose', '--ci'])
         self.assertEqual(allow, '1')
-        self.assertEqual(fwd, '--verbose --ci')
+        self.assertEqual(fwd, ['--verbose', '--ci'])
 
     def test_absent_flag_is_zero_and_args_untouched(self) -> None:
         allow, fwd = self._extract(['--verbose', '--ci'])
         self.assertEqual(allow, '0')
-        self.assertEqual(fwd, '--verbose --ci')
+        self.assertEqual(fwd, ['--verbose', '--ci'])
 
     def test_double_dash_protects_literal(self) -> None:
         ## After '--', an --allow-unconfined is a literal argument: kept, and NOT
         ## treated as the launcher override.
         allow, fwd = self._extract(['--', '--allow-unconfined'])
         self.assertEqual(allow, '0')
-        self.assertEqual(fwd, '-- --allow-unconfined')
+        self.assertEqual(fwd, ['--', '--allow-unconfined'])
 
     def test_env_never_authorizes_regardless_of_flocker(self) -> None:
         ## Authorization is read ONLY from the --allow-unconfined flag, NEVER from the
@@ -805,7 +843,7 @@ class LauncherAllowUnconfinedExtraction(unittest.TestCase):
                 env['FLOCKER'] = flocker
             allow, fwd = self._extract(['--verbose'], env=env)
             self.assertEqual(allow, '0', f'env authorized with FLOCKER={flocker!r}')
-            self.assertEqual(fwd, '--verbose')
+            self.assertEqual(fwd, ['--verbose'])
 
     def test_flag_authorizes_regardless_of_inherited_flocker(self) -> None:
         ## The flag authorizes even when FLOCKER is already set by an outer
@@ -816,7 +854,7 @@ class LauncherAllowUnconfinedExtraction(unittest.TestCase):
             allow, fwd = self._extract(
                 ['--allow-unconfined', '--verbose'], env={'FLOCKER': flocker})
             self.assertEqual(allow, '1', f'flag dropped with FLOCKER={flocker!r}')
-            self.assertEqual(fwd, '--verbose')
+            self.assertEqual(fwd, ['--verbose'])
 
 
 class LauncherCleanEnvAllowlist(unittest.TestCase):
