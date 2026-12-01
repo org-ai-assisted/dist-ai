@@ -681,5 +681,67 @@ else
    fail "sbom_archive_commit committed staging residue (or dropped the real SBOM)"
 fi
 
+## Empty archive_dir must be REJECTED, not silently rewritten to "${PWD}/" and published into
+## the cwd. Run in a throwaway cwd so a regression pollutes only the scratch dir, not $PWD.
+empty_cwd="${workdir}/empty-archive-cwd"
+mkdir --parents -- "${empty_cwd}"
+empty_rc=0
+( cd -- "${empty_cwd}" \
+   && sbom_archive_one "${repo}" "${codename}" "${pkg}" "${version}" "${arch}" "${arch}" \
+      1700000000 "" >/dev/null 2>&1 ) || empty_rc=$?
+if [ "${empty_rc}" -ne 0 ] && [ -z "$(find "${empty_cwd}" -mindepth 1 -name '*.cdx.json')" ]; then
+   pass "empty archive_dir is rejected (no SBOM written into the cwd)"
+else
+   fail "empty archive_dir not rejected (rc ${empty_rc}); may have written into the cwd"
+fi
+
+## A pre-existing .gitignore with NO trailing newline must not have the ignore rule glued onto
+## its last line -- that would break both that line and the stage-residue rule, letting residue
+## be committed. Old code appended with no newline guard.
+glue_archive="${workdir}/gitignore-glue-archive"
+mkdir --parents -- "${glue_archive}/.dm-sbom-stage.GLUE"
+printf '%s' '{"partial":true}' > "${glue_archive}/.dm-sbom-stage.GLUE/sbom.cdx.json"
+printf '%s' 'secrets/' > "${glue_archive}/.gitignore"
+printf '%s' '{"real":true}' > "${glue_archive}/real_2.0_all.cdx.json"
+DEBFULLNAME='Test' DEBEMAIL='test@example.com' \
+   sbom_archive_commit "${glue_archive}" "sbom: gitignore glue test"
+glue_head="$(git -C "${glue_archive}" ls-tree -r --name-only HEAD)"
+if ! grep --quiet --fixed-strings '.dm-sbom-stage.' <<< "${glue_head}" \
+      && grep --quiet --line-regexp --fixed-strings 'secrets/' -- "${glue_archive}/.gitignore"; then
+   pass "sbom_archive_commit preserves a newline-less .gitignore rule and still ignores residue"
+else
+   fail "sbom_archive_commit glued the ignore rule (residue committed or 'secrets/' corrupted)"
+fi
+
+## A bad repo_dir must fail loudly as "apt-root build failed", not be masked into a downstream
+## "did not resolve" misdiagnosis. Exercises sbom_archive_apt_root's explicit failure return and
+## its placement inside the error ladder (caught regardless of the caller's errexit state).
+aptfail_archive="${workdir}/aptfail-archive"
+aptfail_rc=0
+aptfail_err="$(sbom_archive_one "${workdir}/no-such-repo" "${codename}" "${pkg}" \
+   "${version}" "${arch}" "${arch}" 1700000000 "${aptfail_archive}" 2>&1 1>/dev/null)" \
+   || aptfail_rc=$?
+if [ "${aptfail_rc}" -ne 0 ] \
+      && grep --quiet --fixed-strings 'apt-root build failed' <<< "${aptfail_err}"; then
+   pass "a bad repo_dir fails as 'apt-root build failed' (not masked as 'did not resolve')"
+else
+   fail "a bad repo_dir was misdiagnosed (rc ${aptfail_rc}): ${aptfail_err}"
+fi
+
+## A symlinked .gitignore must be REFUSED, not followed: git ignores a symlinked ignore file,
+## and the append would write THROUGH the link, outside the archive. Old code followed it.
+symgi_archive="${workdir}/symgi-archive"
+mkdir --parents -- "${symgi_archive}"
+ln -s "${workdir}/surely-absent-gitignore-target" "${symgi_archive}/.gitignore"
+symgi_rc=0
+DEBFULLNAME='Test' DEBEMAIL='test@example.com' \
+   sbom_archive_commit "${symgi_archive}" "sbom: symlink gitignore test" >/dev/null 2>&1 \
+   || symgi_rc=$?
+if [ "${symgi_rc}" -ne 0 ] && [ ! -e "${workdir}/surely-absent-gitignore-target" ]; then
+   pass "sbom_archive_commit refuses a symlinked .gitignore (no write through the link)"
+else
+   fail "sbom_archive_commit followed a symlinked .gitignore (rc ${symgi_rc})"
+fi
+
 printf '%s\n' "RESULT: ${pass_count} pass, ${fail_count} fail, 0 skip"
 [ "${fail_count}" -eq 0 ]
