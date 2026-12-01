@@ -56,31 +56,16 @@ command -v ssh-keygen >/dev/null || fail "ssh-keygen not found (openssh-client)"
 command -v ssh >/dev/null || fail "ssh not found (openssh-client)"
 command -v python3 >/dev/null || fail "python3 not found (free-port picker)"
 
-## --- pin the vars the sourced bootstrap reads BEFORE sourcing ---------------------------------
-## The dm bootstrap (help-steps/pre + variables.d, pulled in whether executed OR sourced) reads
-## these DURING the source. Pin them so the source is deterministic: an UNSET dist_build_version
-## makes variables.d compute one via `git describe` -- a real version string, so a real versioned
-## build dir, and an ABORT if the resolved tag carries a char outside [A-Za-z0-9._-]. error() and
-## the colors are the fallbacks the sourced show_files/upload_files reference at drive time. None
-## of these need ${work}, so they are safe to set before the leakable resources exist.
+## --- pin dist_build_version BEFORE sourcing ---------------------------------------------------
+## variables.d/40_version-paths.bsh RESPECTS a pre-set dist_build_version but COMPUTES one via
+## `git describe` when it is unset -- a real version string (so a real versioned build dir, and an
+## ABORT if the resolved tag carries a char outside [A-Za-z0-9._-]). Pin it so the source is
+## deterministic. It does not need ${work}, so it is safe before the leakable resources exist.
+## NOTE the asymmetry: vars the bootstrap FORCE-overrides during the source (rsync_cmd ->
+## `echo simulate-only rsync` under CI/build_dry_run; error(); colors) must be set AFTER the
+## source to win -- see the drive-time block below. Only a RESPECTED pre-set belongs here.
 # shellcheck disable=SC2034
 dist_build_version="testver"
-# shellcheck disable=SC2034
-build_upload_noninteractive="true"
-# shellcheck disable=SC2034
-dist_build_installer_dist="false"
-# shellcheck disable=SC2034
-rsync_cmd="rsync"
-# shellcheck disable=SC2034,SC2317
-error() { printf '%s\n' "dm-upload-images-e2e: dm error(): $*" >&2; exit 1; }
-# shellcheck disable=SC2034
-cyan=""
-# shellcheck disable=SC2034
-reset=""
-# shellcheck disable=SC2034
-bold=""
-# shellcheck disable=SC2034
-red=""
 
 ## --- source the REAL dm-upload-images, before any leakable resource exists --------------------
 ## The bootstrap can EXIT mid-source (root_check runs `sudo --non-interactive -- test -d /usr`; on
@@ -91,10 +76,13 @@ red=""
 # shellcheck disable=SC2034
 dist_build_source_run=true
 ## Fail fast if the subject is NOT source-able: match the ACTUAL main-guard invocation
-## (`was_executed "${BASH_SOURCE`), never a bare 'was_executed' substring a comment or error
-## string could carry while main() still runs unconditionally. An unguarded main() would auto-run
-## the upload loop during the source -- with the bootstrap's PRODUCTION rsync opts (no -n, no test
-## wrapper), a REAL upload to the configured host -- which the rest of this test cannot prevent.
+## (`was_executed "${BASH_SOURCE`), not a bare 'was_executed' word a comment or error string could
+## carry. SCOPE: this catches the realistic regression -- a STALE / un-refactored dm-upload-images
+## that has no such guard at all (its main() auto-runs on source and, with no -n/wrapper yet set,
+## could upload for REAL). It is a static heuristic, NOT proof: a subject carrying this exact text
+## in a COMMENT while ALSO running `main "$@"` unguarded would pass -- that crafted shape is out of
+## scope (an accidental stale subject has no guard text and IS caught; a hard guarantee would need
+## sourcing in an isolated subprocess first, as swap_file_creator_source_probe.sh does).
 ## -F: the pattern is a LITERAL (the `${BASH_SOURCE` is a dollar-brace, not a regex/expansion).
 # shellcheck disable=SC2016
 grep --quiet -F -e 'was_executed "${BASH_SOURCE' "${subject}" || fail "dm-upload-images is not source-able (no was_executed main-guard) -- is the developer-meta-files gitlink bumped to the refactor?"
@@ -118,7 +106,7 @@ work="$(mktemp --directory)"
 sshd_pid=""
 # shellcheck disable=SC2317  ## runs via the EXIT trap
 cleanup() {
-   trap "" EXIT
+   trap "" EXIT INT TERM
    [ -z "${sshd_pid}" ] || kill "${sshd_pid}" 2>/dev/null || true
    ## Best-effort: a cleanup failure must not become the script's exit status (errexit +
    ## inherit_errexit are on) and so flip a PASS to a failure. Not a safe-rm||rm fallback.
@@ -126,6 +114,16 @@ cleanup() {
    return 0
 }
 trap cleanup EXIT
+## Clean up on a signal too (e.g. a suite-level timeout SIGTERM, or Ctrl-C): we dropped pre's
+## INT/TERM handlers after the source, and an EXIT trap alone does NOT fire on an untrapped
+## signal. Route each signal through `exit` -- which DOES run the EXIT trap -- so the sshd + the
+## key-bearing ${work} are never orphaned. (128 + signal number: SIGTERM 15, SIGINT 2.)
+# shellcheck disable=SC2317  ## runs via the signal traps below
+on_term() { exit 143; }
+# shellcheck disable=SC2317  ## runs via the signal traps below
+on_int() { exit 130; }
+trap on_term TERM
+trap on_int INT
 
 ## --- throwaway sshd on a free port, authorized with a freshly auto-gen ed25519 key ------------
 ## The build key idiom (ssh_key_create): `ssh-keygen -o -a 100 -t ed25519 -N ''`.
@@ -194,10 +192,33 @@ done
 dest="${work}/dest"
 mkdir -p -- "${dest}"
 
-## --- the remaining vars the sourced functions read AT DRIVE TIME that need ${work}/${dest} -----
-## (dist_build_version, colors, error(), rsync_cmd and the flags are pinned BEFORE the source,
-## above -- these three cannot be, since they reference the just-created ${work}/${dest}.)
+## --- the vars the sourced functions read AT DRIVE TIME -- set AFTER the source on purpose ------
 ## shellcheck cannot see these are read by the sourced dm-upload-images functions at runtime.
+## These MUST come after the source: the bootstrap FORCE-overrides them during it, so a pre-source
+## value loses.
+##  - rsync_cmd: variables.d/35_rsync.bsh fail-closed-replaces it with `echo simulate-only rsync`
+##    whenever CI=true (ambient in GitHub Actions) / build_dry_run / build_remote_derivative_pkgs.
+##    If we did not reclaim it here, upload_files would word-split that echo, exit 0, write nothing,
+##    and the e2e would PASS without ever running rsync or the ssh key -- a vacuous no-op.
+##  - error(): help-steps/pre defines its own error() that does NOT exit (it trips the ERR trap,
+##    which we cleared above). Ours must win so a failed upload actually aborts the test (exit 1)
+##    instead of returning 0 and letting upload_files retry ~100x with growing backoff.
+# shellcheck disable=SC2034
+rsync_cmd="rsync"
+# shellcheck disable=SC2034,SC2317
+error() { printf '%s\n' "dm-upload-images-e2e: dm error(): $*" >&2; exit 1; }
+# shellcheck disable=SC2034
+cyan=""
+# shellcheck disable=SC2034
+reset=""
+# shellcheck disable=SC2034
+bold=""
+# shellcheck disable=SC2034
+red=""
+# shellcheck disable=SC2034
+build_upload_noninteractive="true"
+# shellcheck disable=SC2034
+dist_build_installer_dist="false"
 ## -n: BOTH dm's --dry-run pass AND its subsequent "real" pass stay dry-run (nothing written).
 ## -e <wrapper>: ssh with the auto-gen key + the test port + a throwaway known_hosts.
 # shellcheck disable=SC2034
@@ -219,6 +240,16 @@ show_files "${img}"
 preflight_rc=0
 preflight_out="$("${work}/ssh-wrap" "$(id -un)@localhost" true 2>&1)" || preflight_rc=$?
 [ "${preflight_rc}" -eq 0 ] || fail "pre-flight ssh to localhost failed (key/sshd/port) rc=${preflight_rc}: ${preflight_out}"
+
+## The ssh check does NOT exercise rsync, yet upload_files word-splits ${rsync_cmd}/${rsync_opts}
+## and retries a FAILED rsync attempts_max=100 times with linear backoff (~7h, far past the suite
+## timeout) before it calls error(). A broken rsync (wrong binary, bad opts, dead transport) would
+## therefore HANG the suite, not fail it. Do one real rsync --dry-run over the SAME transport the
+## loop uses, so any broken-rsync condition fails here in seconds. -n (in rsync_opts) writes nothing.
+rsync_preflight_rc=0
+# shellcheck disable=SC2086  ## rsync_cmd + rsync_opts are word-split on purpose, exactly as upload_files runs them
+rsync_preflight_out="$(${rsync_cmd} ${rsync_opts} "${img}" "$(id -un)@localhost:${dest}/" 2>&1)" || rsync_preflight_rc=$?
+[ "${rsync_preflight_rc}" -eq 0 ] || fail "pre-flight rsync over localhost ssh failed (rsync/opts/transport) rc=${rsync_preflight_rc}: ${rsync_preflight_out}"
 
 rc=0
 upload_out="$(upload_files 2>&1)" || rc=$?
