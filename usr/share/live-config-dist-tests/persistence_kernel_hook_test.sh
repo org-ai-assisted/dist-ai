@@ -35,6 +35,14 @@ if [ ! -r "${subject}" ]; then
    printf '%s\n' "FATAL: persistence-boot-sync not readable: ${subject}" >&2
    exit 1
 fi
+## The hook invokes /usr/bin/persistence-boot-sync DIRECTLY (not `bash <path>`), so a
+## lost +x bit makes the real hook exit 126 and ABORT the kernel upgrade. run_hook
+## drives the subject by direct exec for that exact fidelity; assert +x up front too
+## so the regression fails with a clear message instead of a bare 126.
+if [ ! -x "${subject}" ]; then
+   printf '%s\n' "FATAL: persistence-boot-sync not executable: ${subject}" >&2
+   exit 1
+fi
 ## The hook must stay a THIN delegate to persistence-boot-sync: this suite only runs
 ## the subject (where the behaviour lives), so the hook itself is covered ONLY here.
 ## Guard the contract STRUCTURALLY -- after dropping the shebang, comments, blank lines
@@ -151,7 +159,7 @@ run_hook() {
       LIVE_PERSISTENCE_KERNEL_SRC="${srcboot}" \
       PERSISTENT_BOOT_CMDLINE_FILE="${1}" \
       PERSISTENT_BOOT_DEVICE=/dev/fake-persistbootx \
-      bash "${subject}" 9.9.9 > /dev/null 2>&1 || HOOK_RC=$?
+      "${subject}" 9.9.9 > /dev/null 2>&1 || HOOK_RC=$?
 }
 assert_rc0() {
    if [ "${HOOK_RC}" -eq 0 ]; then
