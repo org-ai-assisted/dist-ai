@@ -782,7 +782,12 @@ wire() {
          wire_env=( "GRUB_LIVE_REPO=$( pkg_dir grub-live )" )
          ;;
       live-config-dist)
+         ## The persistence-boot-sync hook's overlay gate calls the REAL get-kernel-param
+         ## (helper-scripts); the suite must reach it from the checkout, not a stale /usr copy.
          wire_env=( "LIVE_CONFIG_DIST_REPO=$( pkg_dir live-config-dist )" )
+         if [ -n "${hs}" ]; then
+            wire_env+=( "HELPER_SCRIPTS_PATH=${hs}" )
+         fi
          ;;
       setup-dist)
          wire_env=( "SETUP_DIST_REPO=$( pkg_dir setup-dist )" )

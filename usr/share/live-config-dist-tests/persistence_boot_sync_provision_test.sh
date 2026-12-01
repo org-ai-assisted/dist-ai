@@ -41,6 +41,14 @@ if [ ! -r "${subject}" ]; then
    exit 1
 fi
 
+## The hook's overlay gate runs the REAL get-kernel-param (a helper-scripts python CLI).
+## Capture the orchestrator-provided helper-scripts checkout root BEFORE run_sync reuses
+## HELPER_SCRIPTS_PATH for the stubbed persistent-boot tree; empty -> the installed /usr CLI.
+## run_sync puts ${real_hs}/usr/bin on PATH + its dist-packages on PYTHONPATH so the gate
+## actually evaluates (a sealed env with neither made the gate a no-op -> false exit 0).
+[ -v HELPER_SCRIPTS_PATH ] || HELPER_SCRIPTS_PATH=""
+real_hs="${HELPER_SCRIPTS_PATH}"
+
 work="$(mktemp --directory --tmpdir persistence-boot-sync.XXXXXX)"
 # shellcheck disable=SC2317  ## EXIT trap
 cleanup() { safe-rm --recursive --force -- "${work}"; }
@@ -105,7 +113,8 @@ run_sync() {
    ## $1=provision(true/false) $2=helper_path $3=cmdline_file ; STUB_* come from env.
    local prov="$1" hp="$2" cf="$3" rc=0
    safe-rm --force -- "${marker}"
-   env -i PATH="${shimdir}:/usr/bin:/bin" \
+   env -i PATH="${shimdir}:${real_hs}/usr/bin:/usr/bin:/bin" \
+      PYTHONPATH="${real_hs}/usr/lib/python3/dist-packages" \
       HELPER_SCRIPTS_PATH="${hp}" \
       PERSISTENCE_BOOT_SYNC_PROVISION="${prov}" \
       PERSISTENCE_BOOT_SYNC_LUKS_UUID="${PROV_UUID:-}" \
