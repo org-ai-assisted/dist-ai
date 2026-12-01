@@ -89,13 +89,18 @@ git -C "${seed}" push --quiet -- "${companion_remote}" master ai
 git -C "${seed}" -c core.hooksPath=/dev/null tag 'refs/heads/tagbait' ai
 git -C "${seed}" push --quiet -- "${companion_remote}" 'refs/tags/refs/heads/tagbait'
 
-## Bait for the C-unescape hole: a real branch 'a/i'. ls-remote's
-## wildmatch unescapes the pattern 'refs/heads/a\/i' to 'refs/heads/a/i'
-## and returns this branch, so a compare target that ALSO unescapes the
-## backslash (the old 'awk -v ref=') false-matches and emits the invalid
-## raw name 'a\/i'. A byte-exact bash compare keeps the backslash.
-git -C "${seed}" -c core.hooksPath=/dev/null branch 'a/i' ai
-git -C "${seed}" push --quiet -- "${companion_remote}" 'a/i'
+## Bait for the C-unescape hole: a real branch 'a"i' (a double quote is a
+## valid refname char). ls-remote's wildmatch unescapes the pattern
+## 'refs/heads/a\"i' to 'refs/heads/a"i' and returns this branch, so a
+## compare target that ALSO unescapes the backslash (the old
+## 'awk -v ref=') false-matches and emits the invalid raw name 'a\"i'. A
+## byte-exact bash compare keeps the backslash and falls through.
+## '\"' not '\/': mawk -- the default /usr/bin/awk on the Debian/Ubuntu CI
+## images -- does NOT unescape '\/' (so a '\/' canary silently passes even
+## on the regressed awk there), while '\"' is a standard escape unescaped
+## by mawk, gawk, busybox awk AND git wildmatch alike.
+git -C "${seed}" -c core.hooksPath=/dev/null branch 'a"i' ai
+git -C "${seed}" push --quiet -- "${companion_remote}" 'a"i'
 
 ## Run the resolver and echo the ref it chose.
 ## Args: repo, sha, branch, companion-repo, [remote-url].
@@ -151,12 +156,12 @@ check 'an unreachable remote falls back, does not fail' 'master' \
 check 'a tag tail-matching refs/heads/<branch> does not false-positive' 'master' \
    'org-ai-assisted/some-consumer' 'sha1' 'tagbait' 'org-ai-assisted/dist-ai' "${companion_remote}"
 ## A backslash in the branch name must NOT C-unescape into a different ref.
-## ls-remote returns the real 'refs/heads/a/i', but the probed name is the
-## literal 'a\/i' -- a byte-exact compare keeps the backslash and falls to
-## 'master'; the old 'awk -v ref=' unescaped '\/' to '/', false-matched,
-## and emitted the invalid raw 'a\/i'.
+## ls-remote returns the real 'refs/heads/a"i', but the probed name is the
+## literal 'a\"i' -- a byte-exact compare keeps the backslash and falls to
+## 'master'; the old 'awk -v ref=' unescaped '\"' to '"', false-matched,
+## and emitted the invalid raw 'a\"i'.
 check 'a backslash branch name does not C-unescape into a different ref' 'master' \
-   'org-ai-assisted/some-consumer' 'sha1' 'a\/i' 'org-ai-assisted/dist-ai' "${companion_remote}"
+   'org-ai-assisted/some-consumer' 'sha1' 'a\"i' 'org-ai-assisted/dist-ai' "${companion_remote}"
 
 printf '%s\n' '' "${pass_count} pass, ${fail_count} fail, 0 skip"
 [ "${fail_count}" -eq 0 ]
