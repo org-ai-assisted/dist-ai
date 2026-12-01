@@ -103,20 +103,22 @@ git -C "${seed}" -c core.hooksPath=/dev/null branch 'a"i' ai
 git -C "${seed}" push --quiet -- "${companion_remote}" 'a"i'
 
 ## Run the resolver and echo the ref it chose.
-## Args: repo, sha, branch, companion-repo, [remote-url].
+## Args: repo, sha, branch, companion-repo, [remote-url], [path-prefix].
+## path-prefix (6th, optional) is prepended to PATH so a test can shim 'git'.
 resolve() {
    local out
    out="${work}/github_output"
    ## Truncate with printf, not ':' -- R-130 forbids ':' as a command.
    printf '%s' '' > "${out}"
    GITHUB_OUTPUT="${out}" \
+   PATH="${6:+$6:}${PATH}" \
    THIS_REPO="$1" THIS_SHA="$2" BRANCH_NAME="$3" COMPANION_REPO="$4" \
    COMPANION_REMOTE_URL="${5:-}" \
       "${resolver}" 2>/dev/null || true
    sed -n 's/^ref=//p' "${out}"
 }
 
-## Args: description, expected, then the four resolve() arguments.
+## Args: description, expected, then up to six resolve() arguments.
 check() {
    local desc want got
    desc="$1"
@@ -162,6 +164,22 @@ check 'a tag tail-matching refs/heads/<branch> does not false-positive' 'master'
 ## and emitted the invalid raw 'a\"i'.
 check 'a backslash branch name does not C-unescape into a different ref' 'master' \
    'org-ai-assisted/some-consumer' 'sha1' 'a\"i' 'org-ai-assisted/dist-ai' "${companion_remote}"
+## A probe that prints a matching ref line and THEN fails must still fall to
+## 'master': git can emit matched refs before detecting a mid-stream
+## transport disconnect, so the resolver must gate the match on ls-remote's
+## EXIT STATUS, not trust partial stdout. A fake 'git' on PATH forces the
+## print-then-fail: it writes refs/heads/topic, then exits 1.
+probe_shim="${work}/probe-shim"
+mkdir -p "${probe_shim}"
+cat > "${probe_shim}/git" <<'SHIM'
+#!/bin/bash
+printf '%s\t%s\n' '0000000000000000000000000000000000000001' 'refs/heads/topic'
+exit 1
+SHIM
+chmod +x "${probe_shim}/git"
+check 'a probe that prints a ref then fails falls back to master' 'master' \
+   'org-ai-assisted/some-consumer' 'sha1' 'topic' 'org-ai-assisted/dist-ai' \
+   'https://example.invalid/x.git' "${probe_shim}"
 
 printf '%s\n' '' "${pass_count} pass, ${fail_count} fail, 0 skip"
 [ "${fail_count}" -eq 0 ]
