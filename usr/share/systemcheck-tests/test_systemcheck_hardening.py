@@ -107,6 +107,14 @@ def _dropin_lines() -> list:
         return [raw.rstrip('\n') for raw in fh]
 
 
+def _autostart_lines() -> list:
+    """Physical lines of the shipped autostart unit, newline-stripped. utf-8-sig for
+    the same leading-BOM reason as _dropin_lines (a BOM before [Service] would hide the
+    header); every caller refuses a residual mid-file BOM via _residual_bom_lines."""
+    with open(_autostart_unit_path(), encoding='utf-8-sig') as fh:
+        return [raw.rstrip('\n') for raw in fh]
+
+
 def _line_continuations(lines: list) -> list:
     """Physical lines ending in an ODD number of backslashes -- a systemd line
     continuation. This guard deliberately does NOT emulate systemd's continuation
@@ -509,8 +517,16 @@ class FsViewConfinement(unittest.TestCase):
             % (_dropin_path(), sorted(confs)))
         ## The autostart UNIT body itself carries NO inline [Service] hardening -- a
         ## second copy would be the exact drift the drop-in removes.
-        with open(_autostart_unit_path(), encoding='utf-8') as fh:
-            unit_lines = [raw.rstrip('\n') for raw in fh]
+        unit_lines = _autostart_lines()
+        ## utf-8-sig stripped any file-leading BOM (so [Service] is recognized); refuse
+        ## a residual mid-file BOM that would still hide the header or an inline key from
+        ## this flat read while systemd strips it -- the same fail-closed vector as
+        ## test_dropin_is_flat, which would otherwise read inline hardening as absent.
+        bom = _residual_bom_lines(unit_lines)
+        self.assertEqual(
+            bom, [],
+            'the autostart unit has a U+FEFF BOM mid-file this flat read does not strip '
+            '(%r); remove it or validate via `systemctl --user show`' % bom)
         inline = _hardening_directives(unit_lines)
         self.assertEqual(
             inline, {},
@@ -590,6 +606,31 @@ class ServiceUnitParseRobustness(unittest.TestCase):
             '[Service]\nProtectSystem=full\nReadWritePaths=/usr/bin'.split('\n'))
         self.assertEqual(h.get('ProtectSystem'), ['full'], h)
         self.assertEqual(h.get('ReadWritePaths'), ['/usr/bin'], h)
+
+    def test_leading_bom_does_not_hide_service_header(self) -> None:
+        ## Same '[Service]-hiding' class as the continuation case: the single-source
+        ## check (test_dropin_is_the_only_hardening_source) once read the autostart unit
+        ## as plain utf-8, so a file-leading BOM left '\ufeff[Service]' unmatched (U+FEFF
+        ## is not Python whitespace, so .strip() keeps it) -- inline [Service] hardening
+        ## read as ABSENT (false-green) while systemd strips the BOM and honors it. The
+        ## shared _autostart_lines reader uses utf-8-sig; drive the REAL reader against a
+        ## crafted leading-BOM unit and assert the hidden hardening is seen. Fails on the
+        ## old plain-utf-8 read.
+        with tempfile.NamedTemporaryFile(
+                'wb', suffix='.service', delete=False) as fh:
+            fh.write(b'\xef\xbb\xbf[Service]\nProtectSystem=full\n')
+            crafted = fh.name
+        orig = globals()['_autostart_unit_path']
+        globals()['_autostart_unit_path'] = lambda: crafted
+        try:
+            self.assertEqual(
+                _hardening_directives(_autostart_lines()),
+                {'ProtectSystem': ['full']},
+                'the autostart reader must strip a file-leading BOM (utf-8-sig) so inline '
+                '[Service] hardening is detected, not hidden under the BOM')
+        finally:
+            globals()['_autostart_unit_path'] = orig
+            os.unlink(crafted)
 
 
 class LauncherConfineSkipLogic(unittest.TestCase):
@@ -1064,10 +1105,7 @@ class ExecStartNoPrivilegeBypassPrefix(unittest.TestCase):
 
     def test_autostart_exec_no_bypass_prefix(self) -> None:
         path = _autostart_unit_path()
-        ## utf-8-sig strips a leading BOM like systemd does (a BOM before [Service]
-        ## would otherwise hide the header and skip the whole section scan).
-        with open(path, encoding='utf-8-sig') as fh:
-            lines = [raw.rstrip('\n') for raw in fh]
+        lines = _autostart_lines()
         self.assertTrue(
             [v for v in _exec_start_values(lines) if v],
             'systemcheck-autostart.service has no non-empty ExecStart -- the hardened '
