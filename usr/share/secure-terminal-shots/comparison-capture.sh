@@ -1637,6 +1637,67 @@ PROMPT_COMMAND='__shots_log'
 RC
 }
 
+## Validate the TERMINALS + CASES token lists BEFORE any token can reach shoot()'s
+## `safe-rm --force "${out}/${e}.${case}..."` (its discard paths and the no-window early-return).
+## $1=TERMINALS $2=CASES $3=known terminals $4=known cases. Returns 2 (caller exits 2) + a reason on:
+##  - a NEWLINE in either: `read -ra <<<` stops at the first newline, so a multiline value silently
+##    drops every token after line 1 -- which bypasses the membership check for later tokens AND,
+##    for a LEADING newline, leaves an EMPTY set that runs 0 shots and exits 0 (a false green).
+##    These are space-separated lists; a newline is malformed input, so reject it.
+##  - a case not in <known cases> / a terminal not in <known terminals>: --only is allow-listed at
+##    parse time; the env CASES/TERMINALS paths must be too, else a traversal token (e.g.
+##    '../../../x', which `type -P` accepts as executable) reaches safe-rm on a path OUTSIDE shots/.
+## Membership is matched over a read -ra array (NOT an unquoted `for`), so an exported CASES='*' /
+## TERMINALS='*' stays literal instead of glob-expanding against the cwd. Self-contained (inlines
+## membership rather than calling _known, which is defined below the source-safe boundary) so the
+## unit test can source this file and exercise it directly.
+shots_validate_token_lists() {  ## $1=TERMINALS $2=CASES $3=known-terminals $4=known-cases
+   local terminals cases known_t known_c tok nl
+   local -a tarr carr
+   terminals="$1"
+   cases="$2"
+   known_t="$3"
+   known_c="$4"
+   nl=$'\n'
+   case "${terminals}" in
+      *"${nl}"*)
+         printf '%s\n' 'comparison-capture: TERMINALS must not contain a newline' >&2
+         return 2
+         ;;
+   esac
+   case "${cases}" in
+      *"${nl}"*)
+         printf '%s\n' 'comparison-capture: CASES must not contain a newline' >&2
+         return 2
+         ;;
+   esac
+   read -ra tarr <<< "${terminals}"
+   read -ra carr <<< "${cases}"
+   for tok in "${carr[@]}"; do
+      case " ${known_c} " in
+         *" ${tok} "*)
+            continue
+            ;;
+         *)
+            printf '%s\n' "comparison-capture: unknown case '${tok}' in CASES (known: ${known_c})" >&2
+            return 2
+            ;;
+      esac
+   done
+   for tok in "${tarr[@]}"; do
+      case " ${known_t} " in
+         *" ${tok} "*)
+            continue
+            ;;
+         *)
+            printf '%s\n' "comparison-capture: unknown terminal '${tok}' in TERMINALS (known: ${known_t})" >&2
+            return 2
+            ;;
+      esac
+   done
+   return 0
+}
+
 ## Strict mode ONLY when executed, so sourcing this file (a test reusing the functions above)
 ## does not inherit errexit/nounset into the caller's shell.
 if was_executed "${BASH_SOURCE[0]}"; then
@@ -2127,9 +2188,9 @@ if [ "${jobs}" -gt 1 ]; then
 fi
 
 ## Finalize + VALIDATE the terminal/case lists FIRST, before any capture work (reaping, payload
-## generation, the compositor bringup). Both reach shoot()'s `safe-rm --force
+## generation, the compositor bringup): both reach shoot()'s `safe-rm --force
 ## "${out}/${e}.${case}..."` (the discard paths AND the no-window early-return), so a malformed env
-## token must be rejected before any destructive op -- and rejecting it up front means a bad token
+## token must be rejected before any destructive op -- rejecting it up front also means a bad token
 ## never spends a compositor bringup + capture on input that will be refused anyway.
 ## lxterminal is omitted: its single-instance startup maps no window headless.
 ## TERMINALS can be overridden to trial a subset (e.g. TERMINALS='xterm st').
@@ -2143,31 +2204,12 @@ elif [ -n "${only_terminals}" ]; then
 else
    TERMINALS="${TERMINALS:-${DEFAULT_TERMINALS}}"
 fi
-## read -ra splits on whitespace WITHOUT globbing, so an exported CASES='*' / TERMINALS='*'
-## (the env path) stays literal here instead of glob-expanding the $HOME payload files through
-## these unquoted loops.
+shots_validate_token_lists "${TERMINALS}" "${CASES}" "${DEFAULT_TERMINALS}" "${all_cases}" || exit "$?"
+## Validated above (members only, no newline); read -ra splits on whitespace WITHOUT globbing, so an
+## exported CASES='*' / TERMINALS='*' stays literal instead of glob-expanding the $HOME payload
+## files through the unquoted loops below.
 read -ra _terminals_arr <<< "${TERMINALS}"
 read -ra _cases_arr <<< "${CASES}"
-## The --case FLAG is membership-checked (at parse time); the CASES ENV VAR must be too. An
-## unrecognized case is not just a typo: shoot() concatenates it straight into an output path fed
-## to `safe-rm --force` (e.g. CASES='../../../tmp/x' -> safe-rm on a path OUTSIDE shots/), so an
-## env-supplied traversal token would delete files outside the output dir. Reject any unknown
-## token up front, exactly as the flag does -- glob-safety (read -ra) alone does not stop '../'.
-for c in "${_cases_arr[@]}"; do
-   _known "${c}" "${all_cases}" \
-      || { printf '%s\n' "comparison-capture: unknown case '${c}' in CASES (known: ${all_cases})" >&2; exit 2; }
-done
-## Same traversal guard for the emulator name: shoot() concatenates ${e} straight into the output
-## path fed to `safe-rm --force` (both the discard paths and the no-window early-return), so an
-## env-supplied TERMINALS traversal token (e.g. '../../../tmp/x', which `type -P` resolves relative
-## to CWD and accepts) would delete files OUTSIDE shots/. --only is allow-listed against
-## DEFAULT_TERMINALS already; the env TERMINALS path was not. Reject any non-member up front,
-## exactly as CASES and --only do. Preserves a legitimate subset override (TERMINALS='xterm st');
-## a bad token is a HARD error (exit 2), never ALLOW_SKIP-able -- that is for an absent KNOWN one.
-for e in "${_terminals_arr[@]}"; do
-   _known "${e}" "${DEFAULT_TERMINALS}" \
-      || { printf '%s\n' "comparison-capture: unknown terminal '${e}' in TERMINALS (known: ${DEFAULT_TERMINALS})" >&2; exit 2; }
-done
 
 ## Reliable reaping REQUIRES the safe-pgrep/safe-pkill wrappers -- fail loudly, never fall back.
 shots_require_safe_ps || exit 1

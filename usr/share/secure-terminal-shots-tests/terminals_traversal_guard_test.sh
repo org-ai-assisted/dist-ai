@@ -5,18 +5,19 @@
 
 ## AI-Assisted
 
-## Regression: the TERMINALS env var must be membership-checked against DEFAULT_TERMINALS before it
-## reaches shoot(), exactly as --only and the CASES env var already are. shoot() concatenates ${e}
-## straight into `safe-rm --force "${out}/${e}.${case}..."` (the discard paths AND the no-window
-## early-return), so an unvalidated traversal token (e.g. TERMINALS='../../../x', which `type -P`
-## resolves relative to CWD and accepts as executable) would run safe-rm on a path OUTSIDE shots/.
-## --only and CASES were guarded; the env TERMINALS path was not -- and the stale-shot cleanup added
-## to the no-window early-return made that gap reachable without a mapped window.
+## Regression: the TERMINALS + CASES env lists must be membership-checked (and newline-rejected)
+## before any token reaches shoot()'s `safe-rm --force "${out}/${e}.${case}..."` (the discard paths
+## AND the no-window early-return). --only is allow-listed at parse time; the env paths were not --
+## so a traversal token like TERMINALS='../../../x' (which `type -P` accepts as executable) would run
+## safe-rm on a path OUTSIDE shots/, and the no-window stale-shot cleanup made that reachable with no
+## mapped window. A multiline value is worse than useless: `read -ra <<<` stops at the first newline,
+## so later tokens are silently dropped (bypassing the check) and a LEADING newline yields an empty
+## set that runs 0 shots and exits 0 -- a false green.
 ##
-## Drives the REAL script with a traversal TERMINALS token and asserts it is rejected (exit 2, with
-## the "unknown terminal" diagnostic) BEFORE any capture work -- the guard runs first, so no
-## compositor / payload generation is needed and this is hermetic (no display, milliseconds). FAILS
-## on the pre-fix code, which accepted the token (exit != 2, no diagnostic) and would reach safe-rm.
+## Drives the REAL validator shots_validate_token_lists() -- sourced from comparison-capture.sh
+## (source-safe below its boundary), exercised directly. No display, no capture, no filesystem,
+## milliseconds. FAILS on the pre-fix code (the function did not exist / did not reject newlines or
+## non-member TERMINALS), so it is a real tripwire.
 ##
 ## Subject: comparison-capture.sh, resolved from SECURE_TERMINAL_SHOTS_DIR, a checkout default, or
 ## the installed path. Absent -> exit 1 (FATAL): a required subject is an environment bug (R-220).
@@ -47,76 +48,62 @@ if [ -z "${cap}" ]; then
   exit 1
 fi
 
+# shellcheck source=../secure-terminal-shots/comparison-capture.sh
+source "${cap}"
+
 pass=0
 fail=0
-check() {  ## $1=got $2=want $3=label
-  if [ "$1" = "$2" ]; then
-    printf '%s\n' "PASS: $3"
-    pass=$(( pass + 1 ))
-  else
-    printf '%s\n' "FAIL: $3"
-    printf '%s\n' "  got : $1"
-    printf '%s\n' "  want: $2"
+
+## The validator MUST exist -- absent means the pre-fix harness with no token guard, a regression trip.
+if ! declare -F shots_validate_token_lists >/dev/null 2>&1; then
+  printf '%s\n' 'FAIL: shots_validate_token_lists not defined -- old harness has no TERMINALS/CASES guard'
+  printf '%s\n' '' '0 pass, 1 fail, 0 skip'
+  exit 1
+fi
+
+## Representative allow-lists (the real caller passes DEFAULT_TERMINALS / all_cases, which live
+## below the source-safe boundary and are deliberately not set when sourced). The LOGIC under test
+## -- newline rejection, non-member rejection, glob-safety -- is independent of the exact lists.
+KT='xterm urxvt st konsole'
+KC='escape contrast title'
+
+## $1=label $2=TERMINALS $3=CASES $4=want-rc $5=want-substring-in-stderr ('' = none required)
+expect() {
+  local label terminals cases want_rc want_sub out rc
+  label="$1"; terminals="$2"; cases="$3"; want_rc="$4"; want_sub="$5"
+  rc=0
+  out="$(shots_validate_token_lists "${terminals}" "${cases}" "${KT}" "${KC}" 2>&1)" || rc="$?"
+  if [ "${rc}" != "${want_rc}" ]; then
+    printf '%s\n' "FAIL: ${label} (rc ${rc}, want ${want_rc}) :: ${out}"
     fail=$(( fail + 1 ))
+    return
   fi
+  if [ -n "${want_sub}" ] && case "${out}" in *"${want_sub}"*) false ;; *) true ;; esac; then
+    printf '%s\n' "FAIL: ${label} (rc ok but missing '${want_sub}') :: ${out}"
+    fail=$(( fail + 1 ))
+    return
+  fi
+  printf '%s\n' "PASS: ${label}"
+  pass=$(( pass + 1 ))
 }
 
-tmp="$(mktemp --directory)"
-cleanup() { safe-rm --recursive --force -- "${tmp}" 2>/dev/null || true; }
-trap cleanup EXIT
-
-## A victim outside any shots/ dir: an EXECUTABLE 'terminal' (so `type -P` + `[ -x ]` accept the
-## token on the pre-fix path) plus its would-be shot files. The traversal token is a relative path
-## from CWD (the script runs from its own dir / $HOME); point it at the victim so the pre-fix code
-## would resolve + delete the victim's shot files, while the fixed code rejects it before safe-rm.
-victim="${tmp}/victim"
-mkdir --parents -- "${victim}"
-ln --symbolic -- /bin/true "${victim}/target"
-touch -- "${victim}/target.escape.png" "${victim}/target.escape.webp" "${victim}/target.escape.avif"
-## A relative traversal path from CWD to the executable victim: `type -P` resolves it (the pre-fix
-## path accepts it as an executable terminal); the fixed guard rejects it as a non-member first.
-## --no-symlinks keeps the token pointing at the symlink path, not its /bin/true target.
-token="$(realpath --no-symlinks --relative-to="${PWD}" -- "${victim}/target")"
-
-out=''
-rc=0
-out="$(TERMINALS="${token}" CASES='escape' "${cap}" --no-st 2>&1)" || rc="$?"
-
-## Rejected with the dedicated hard-error exit (2), not accepted (0) and not some other failure.
-check "${rc}" '2' 'a traversal TERMINALS token is rejected with exit 2'
-
-## The rejection is the TERMINALS guard specifically (names the var), not an incidental later error.
-## case-match the captured string (no `grep --quiet` consuming a pipe); the diagnostic reads
-## "unknown terminal '<token>' in TERMINALS (known: ...)", so both substrings appear in order.
-case "${out}" in
-  *"unknown terminal"*"in TERMINALS"*)
-    check present present 'rejection names the unknown TERMINALS token'
-    ;;
-  *)
-    printf '%s\n' "  script output was: ${out}" >&2
-    check absent present 'rejection names the unknown TERMINALS token'
-    ;;
-esac
-
-## The guard runs BEFORE any capture work: no payload generation, no compositor bringup.
-case "${out}" in
-  *"wrote "*"payload"*|*labwc*)
-    check reached-work rejected-first 'guard rejects before payload-gen / compositor bringup'
-    ;;
-  *)
-    check rejected-first rejected-first 'guard rejects before payload-gen / compositor bringup'
-    ;;
-esac
-
-## No file outside shots/ was deleted.
-survivors=''
-for ext in png webp avif; do
-  [ -e "${victim}/target.escape.${ext}" ] || survivors="${survivors:+${survivors} }MISSING:${ext}"
-done
-check "${survivors}" '' 'no victim file outside shots/ was deleted'
+## Valid lists pass.
+expect 'a valid terminal+case list is accepted'            'xterm st' 'escape'        '0' ''
+expect 'a valid subset override is accepted'               'xterm urxvt st' 'escape'  '0' ''
+## A traversal (or any non-member) token is rejected with exit 2 before it can reach safe-rm.
+expect 'a traversal TERMINALS token is rejected'           '../../../x' 'escape'      '2' "unknown terminal '../../../x' in TERMINALS"
+expect 'a traversal CASES token is rejected'               'xterm' '../../../x'        '2' "unknown case '../../../x' in CASES"
+## A newline must be rejected: read -ra would truncate at it, dropping/ hiding later tokens.
+expect 'a newline in TERMINALS is rejected'                $'xterm\n../x' 'escape'     '2' 'TERMINALS must not contain a newline'
+expect 'a LEADING newline in TERMINALS is rejected'        $'\nxterm' 'escape'         '2' 'TERMINALS must not contain a newline'
+expect 'a newline in CASES is rejected'                    'xterm' $'escape\n../x'     '2' 'CASES must not contain a newline'
+## Glob-safety: an exported '*' stays LITERAL (membership-checked), never expanded against the cwd.
+expect "CASES='*' stays literal (no cwd glob-expansion)"   'xterm' '*'                '2' "unknown case '*' in CASES"
+## An empty TERMINALS (the --st-only path sets it) is valid: no emulator tokens to check.
+expect 'an empty TERMINALS list is accepted (st-only)'     '' 'escape'                '0' ''
 
 printf '%s\n' '' "${pass} pass, ${fail} fail, 0 skip"
 if [ "${fail}" -ne 0 ]; then
   exit 1
 fi
-printf '%s\n' 'OK: TERMINALS traversal token rejected before reaching safe-rm'
+printf '%s\n' 'OK: TERMINALS/CASES token lists validated (members only, no newline) before safe-rm'
