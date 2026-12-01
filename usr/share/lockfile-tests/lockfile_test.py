@@ -329,6 +329,36 @@ def inline_safety_tests(lockfile_sh, check):
         holder.wait()
 
 
+def xtrace_tests(lockfile_sh, check):
+    """Under 'set -x' the self-lock re-exec must PRESERVE xtrace in the child:
+    lockfile.sh passes SHELLOPTS (with 'xtrace' present exactly once, via
+    xtrace.bsh's shellopts_with_xtrace) to the flock re-exec, so the re-exec'd
+    instance keeps tracing. This is the canary for the sourced-helper path that
+    replaced lockfile.sh's hand-rolled SHELLOPTS case-block: a broken 'source
+    xtrace.bsh' leaves shellopts_with_xtrace undefined, SHELLOPTS is dropped, and
+    the re-exec'd child runs WITHOUT xtrace -> XTRACE_OFF.
+
+    A free self-lock (no contention) still re-execs exactly once via FLOCKER, so a
+    one-shot caller exercises the path. The caller echoes XTRACE_ON/XTRACE_OFF only
+    on the re-exec'd pass (the first pass exec's away before reaching it). Needs the
+    checkout's xtrace.bsh resolvable via HELPER_SCRIPTS_PATH (the wire exports it)."""
+    tmp = tempfile.mkdtemp(prefix='lockfile-xtrace-')
+    caller = os.path.join(tmp, 'xtrace_caller.sh')
+    write_exec(caller,
+               '#!/bin/bash\n'
+               'set -o errexit\n'
+               'set -o nounset\n'
+               'set -x\n'
+               'source %s\n'
+               'case $- in *x*) echo XTRACE_ON;; *) echo XTRACE_OFF;; esac\n'
+               % lockfile_sh)
+    ## 'set -x' trace lines go to stderr; the XTRACE_ token goes to stdout.
+    res = run([caller])
+    check('xtrace: self-lock re-exec preserves xtrace in the child',
+          'XTRACE_ON' in res.stdout and 'XTRACE_OFF' not in res.stdout,
+          '%r rc=%d' % ((res.stdout + res.stderr).strip()[-200:], res.returncode))
+
+
 def security_tests(lockfile_sh, check):
     """The lock lives ONLY in the per-uid dir <base>/$EUID, never /tmp, and a
     symlinked per-uid dir must be refused and NOT followed -- the /tmp-symlink
@@ -511,6 +541,7 @@ def main():
         source_mode_tests(lockfile_sh, check)
         wrap_mode_tests(lockfile_sh, check)
         inline_safety_tests(lockfile_sh, check)
+        xtrace_tests(lockfile_sh, check)
         security_tests(lockfile_sh, check)
         no_fallback_tests(lockfile_sh, check)
     fuzz(lockfile_sh, args.iterations, args.seed, check)
