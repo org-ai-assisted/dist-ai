@@ -1746,10 +1746,10 @@ mkdir --parents -- "${out}"
 
 ## Fail BEFORE the expensive capture if the bundled avif optimizer is missing -- a direct
 ## run (not via the secure-terminal-shots wrapper) resolves it checkout-relative, not by PATH.
-## A dry-run does no capture or optimize, so it must not require the optimizer to be present.
-if [ -z "${SHOTS_LANE_DRY_RUN:-}" ]; then
-   shots_require_image_optimize || exit 1
-fi
+## Checked unconditionally: it is bundled (usr/bin/image-optimize), and the leaf path captures +
+## optimizes even under SHOTS_LANE_DRY_RUN (which only the --jobs orchestrator honors), so gating
+## the check on the dry-run env would skip the fast-fail yet still run a full capture that dies late.
+shots_require_image_optimize || exit 1
 
 ## Resolve the corpus NOW, while HOME is still the operator's -- the reassignment
 ## below would otherwise hide the documented ~/private-sources default from the

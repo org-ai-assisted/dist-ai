@@ -55,13 +55,16 @@ pass=0
 fail=0
 
 ## $1=label  $2=want-rc  $3..=VAR=VALUE env assignments  --  then '--jobs 2'
-## Runs the real script in dry-run with a fresh out-dir; asserts the exit code.
+## Runs the real script in dry-run with a fresh out-dir; asserts the exit code. Ambient TERMINALS
+## and CASES are UNSET first (env --unset before the operands), so a case overriding only one of
+## them does not inherit the other from the caller's environment and fail spuriously.
 expect() {
   local label want_rc rc
   label="$1"; want_rc="$2"
   shift 2
   rc=0
-  env "$@" SHOTS_LANE_DRY_RUN=1 SHOTS_OUT_DIR="${tmp}/out.${pass}.${fail}" \
+  env --unset=TERMINALS --unset=CASES "$@" SHOTS_LANE_DRY_RUN=1 \
+    SHOTS_OUT_DIR="${tmp}/out.${pass}.${fail}" \
     bash "${cap}" --jobs 2 >/dev/null 2>&1 || rc="$?"
   if [ "${rc}" != "${want_rc}" ]; then
     printf '%s\n' "FAIL: ${label} (rc ${rc}, want ${want_rc})"
