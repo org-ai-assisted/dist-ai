@@ -36,13 +36,6 @@ if [ ! -x "${subject}" ]; then
   exit 1
 fi
 
-if [ ! -d /run/systemd/system ]; then
-  ## The helper no-ops without a running systemd; this suite asserts the
-  ## active-session path, which requires systemd present.
-  printf '%s\n' "FATAL: /run/systemd/system absent; cannot exercise the active-session path." >&2
-  exit 1
-fi
-
 workdir="$(mktemp -d -- "${TMP}/reprovision_spool.XXXXXX")"
 cleanup() {
   safe-rm --recursive --force -- "${workdir}"
@@ -82,7 +75,13 @@ exit 0
 STUB
 chmod +x -- "${puh_dir}/per-uid-runtime-mount"
 
-PATH="${stub_bin}:${PATH}" HELPER_SCRIPTS_PATH="${helper_tree}" "${subject}"
+## Fake the systemd-running marker so the helper's active-session path runs even
+## in a systemd-less CI container (systemctl itself is already stubbed above).
+systemd_marker="${workdir}/systemd-system"
+mkdir --parents -- "${systemd_marker}"
+
+PATH="${stub_bin}:${PATH}" HELPER_SCRIPTS_PATH="${helper_tree}" \
+  SYSTEMD_SYSTEM_DIR="${systemd_marker}" "${subject}"
 
 ## Assert: exactly one --mount call per active uid, correct path and uid.
 expected="$(printf '%s\n' \
