@@ -1283,6 +1283,65 @@ on_exit() {
    fi
 }
 
+## Bake the '${SNAPSHOT}' (clean-live) snapshot for a VBox VM ONCE (idempotent), the vbox parallel
+## of kvm_ensure_clean_live: the leak battery restores this snapshot every run and needs a pristine,
+## root-capable (dev-root) pair. dev-root force enables leaprun sudo in the user session (GW guard-pin
+## + killswitch, WS root probes) and only PERSISTS on-disk config, so a one-time scripted bake --
+## boot sysmaint, dev-root force, confirm root, clean power off, snapshot the powered-off BIOS state --
+## is byte-equivalent to the human step dm-release-run used to print, with no manual step to recall.
+## PROVENANCE: the snapshot DESCRIPTION is stamped with THIS script's sha (snapshot metadata survives
+## a restore, unlike extradata); a snapshot baked by a DIFFERENT (e.g. pre-fix) dm-whonix-pair is NOT
+## trusted -- it is deleted and re-baked. A leak oracle must never restore a base baked by a buggy
+## version. Runs AS the VM-owner fleet user (per-$HOME VBox state), like every other vbox op here.
+## The one-shot grubenv select is consumed by the bake boot, so the snapshot still defaults to USER
+## (GW runs user; the WS lane re-selects sysmaint offline every run) -- see grub-select-next-boot-mode.
+vbox_ensure_clean_live() {
+   local dom="$1" provenance snaplist desc disk
+   provenance="$(sha256sum -- "${BASH_SOURCE[0]}" | cut -d' ' -f1)"
+   ## Idempotent: the snapshot exists AND its description == this script's provenance.
+   snaplist="$("${VBOXMANAGE}" snapshot "${dom}" list --machinereadable 2>/dev/null)" || snaplist=""
+   if grep --quiet --extended-regexp "^SnapshotName(-[0-9]+)?=\"${SNAPSHOT}\"$" <<< "${snaplist}"; then
+      desc="$(printf '%s\n' "${snaplist}" | sed -n 's/^SnapshotDescription\(-[0-9]*\)\{0,1\}="\(.*\)"$/\2/p' | head -1)"
+      if [ "${desc}" = "${provenance}" ]; then
+         return 0
+      fi
+      ## Stale (baked by another tool version) -- drop it and re-bake; never silently reuse.
+      "${VBOXMANAGE}" snapshot "${dom}" delete "${SNAPSHOT}" >/dev/null 2>&1 || true
+   fi
+   ## Power off before the bake boot (fresh import is already off; a prior wedged bake may not be).
+   "${VBOXMANAGE}" controlvm "${dom}" poweroff >/dev/null 2>&1 || true
+   wait_vm_off "${dom}" 20 \
+      || die "${SETUP_RC}" "clean-live: '${dom}' did not power off before the bake -- a provisioning failure, not a WS leak"
+   disk="$(installed_disk_path "${dom}")" \
+      || die "${SETUP_RC}" "clean-live: cannot resolve the system disk for '${dom}' -- a provisioning failure, not a WS leak"
+   ## Boot SYSMAINT (one-shot offline grubenv select; the unencrypted .vmdk needs no passphrase) and
+   ## enable dev-root; set the started flag so a later die powers it off via on_exit. Named global 'vm'
+   ## is what wait_guestcontrol_ready / clean_poweroff read.
+   select_installed_sysmaint_offline "${disk}" "" vmdk
+   "${VBOXMANAGE}" startvm "${dom}" --type headless >/dev/null \
+      || die "${SETUP_RC}" "clean-live: cannot boot '${dom}' into sysmaint for dev-root -- a provisioning failure, not a WS leak"
+   if [ "${dom}" = "${gw}" ]; then
+      gw_started='true'
+   else
+      ws_started='true'
+   fi
+   vm="${dom}"
+   wait_guestcontrol_ready sysmaint 300 \
+      || die "${SETUP_RC}" "clean-live: '${dom}' guestcontrol not ready as sysmaint for dev-root -- a provisioning failure, not a WS leak"
+   ## Confirm dsudo yields root so a failed dev-root fails HERE (clear), not mid-run on a GW guard-pin.
+   "${VBOX_EXEC_LOCAL}" "${dom}" --role sysmaint --timeout 120 \
+      --cmd "dsudo dev-root force && [ \"\$(dsudo whoami)\" = root ]" \
+      || die "${SETUP_RC}" "clean-live: 'dev-root force' did not enable root on '${dom}' -- a provisioning failure, not a WS leak"
+   ## CLEAN (ACPI) power off so the dev-root drop-in is flushed, then WAIT for a settled off-state
+   ## (clean_poweroff's hard fallback returns without waiting; the snapshot needs the VM fully stopped).
+   clean_poweroff || true
+   wait_vm_off "${dom}" 20 \
+      || die "${SETUP_RC}" "clean-live: '${dom}' did not power off after dev-root -- a provisioning failure, not a WS leak"
+   ## Snapshot the powered-off, dev-root'd, BIOS-firmware state; stamp provenance in the description.
+   "${VBOXMANAGE}" snapshot "${dom}" take "${SNAPSHOT}" --description "${provenance}" >/dev/null 2>&1 \
+      || die "${SETUP_RC}" "clean-live: cannot take the '${SNAPSHOT}' snapshot on '${dom}' -- a provisioning failure, not a WS leak"
+}
+
 ## Power off, restore the clean snapshot, then discardstate so the next start is a FRESH
 ## boot (reaches GRUB) rather than a live-snapshot RESUME -- required to pick a boot role
 ## and to (re)apply a NIC trace the snapshot would otherwise revert.
@@ -1295,6 +1354,9 @@ restore_fresh() {
    ## vm_state dispatches on -- a local 'target' here would force vm_state's vbox branch even under
    ## --target kvm (dynamic scoping). Matches wait_vm_off / assert_vm_running.
    local vm="$1"
+   ## Self-bake the clean-live snapshot on first use (idempotent), so no manual provisioning step is
+   ## needed -- symmetric with the kvm arm's kvm_ensure_clean_live. A no-op once baked.
+   vbox_ensure_clean_live "${vm}"
    "${VBOXMANAGE}" controlvm "${vm}" poweroff >/dev/null 2>&1 || true
    for _ in $(seq 1 20); do
       case "$(vm_state "${vm}")" in poweroff|aborted|'') break ;; esac

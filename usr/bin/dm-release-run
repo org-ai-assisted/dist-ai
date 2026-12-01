@@ -12,7 +12,7 @@
 ##
 ## --source (MANDATORY, no default) picks the image under test: official downloads a published
 ## release (origin=downloaded); built tests a LOCAL artifact (origin=built) -- a kicksecure
-## --iso, or a whonix --ova-gw/--ova-ws pair imported DIRECTLY via VBoxManage (no download).
+## --iso, or a whonix --ova unified appliance imported DIRECTLY via VBoxManage (no download).
 ## A built run carries a build-distinct --version LABEL (never a release-shaped pure-dotted
 ## one) so it can never overwrite an official-release results cell.
 ##
@@ -198,17 +198,17 @@ dry_run='false'
 do_provision='false'
 ## --source official|built: MANDATORY, no default (absence fails loud, never a silently-picked
 ## source). official = download a published release (--channel picks the stream); built = test a
-## LOCAL artifact (kicksecure --iso, whonix --ova-gw/--ova-ws). Validated + coupled to the
+## LOCAL artifact (kicksecure --iso, whonix --ova). Validated + coupled to the
 ## artifact flags by rt_resolve_origin, which also derives rt_origin.
 source_mode=""
 ## --iso PATH (kicksecure --source built only): the LOCALLY-BUILT ISO to install instead of a
 ## downloaded release. Empty = not a kicksecure built run.
 local_iso=""
-## --ova-gw / --ova-ws PATH (whonix --source built only): the locally-built Gateway and
-## Workstation OVAs, imported DIRECTLY via VBoxManage (no dist-installer-cli, no download) under
-## the same persistent account the official lane uses. Empty = not a whonix built run.
-ova_gw=""
-ova_ws=""
+## --ova PATH (whonix --source built only): the locally-built UNIFIED Whonix appliance (one .ova,
+## vsys 0 = Gateway, vsys 1 = Workstation -- exactly what the build emits and what users download),
+## imported DIRECTLY via VBoxManage (no dist-installer-cli, no download) under the same persistent
+## account the official lane uses. Empty = not a whonix built run.
+ova=""
 ## --coreboot-rom PATH (kicksecure only): run the SAME default-EFI full Calamares install story,
 ## with ONLY the firmware swapped to the coreboot+UefiPayload ROM (a generic EFI firmware). Empty
 ## = the normal lanes, byte-unchanged. Forwarded to dm-calamares-install, which needs --firmware
@@ -267,7 +267,7 @@ print_usage() {
    printf '%s\n' "Usage:
   ${me} GUEST INTERFACE --source official|built [--lane inst|leak]
         [--channel stable|developers] [--version VER] [--firmware bios|efi|efi-secureboot]
-        [--iso PATH] [--ova-gw PATH --ova-ws PATH] [--checks] [--dry-run]
+        [--iso PATH] [--ova PATH] [--checks] [--dry-run]
         [--coreboot-rom PATH] [--local-repo kicksecure|whonix] [--provision]
         [--target virtualbox|kvm]
 
@@ -275,11 +275,12 @@ print_usage() {
   INTERFACE  lxqt | cli (the published desktop flavor)
   --source   MANDATORY (no default). Picks the image under test:
                official  download a published release (--channel picks the stream);
-                         origin=downloaded. NO artifact flag (--iso/--ova-*) may be set.
+                         origin=downloaded. NO artifact flag (--iso/--ova) may be set.
                built     test a LOCAL artifact; origin=built. One shape per guest:
                            kicksecure -- --iso PATH (the locally-built ISO)
-                           whonix     -- --ova-gw PATH --ova-ws PATH (the built GW+WS pair,
-                                         imported DIRECTLY via VBoxManage; no download)
+                           whonix     -- --ova PATH (the built UNIFIED appliance: one .ova,
+                                         vsys 0 = Gateway, vsys 1 = Workstation, imported
+                                         DIRECTLY via VBoxManage; no download)
                          A build-distinct --version LABEL is required for whonix built and
                          for a non-derivable kicksecure ISO name; a release-shaped (pure
                          dotted) label is rejected so a built run can never overwrite an
@@ -290,13 +291,12 @@ print_usage() {
   --iso PATH kicksecure --source built only: the locally-built ISO to install. Version LABEL
              is derived from the filename (override with --version); the run uses a disposable
              eph-inst-GUEST-built account.
-  --ova-gw / --ova-ws PATH
-             whonix --source built --provision ONLY: the locally-built Gateway/Workstation OVAs,
-             imported directly (no dist-installer-cli) under the SAME persistent account the
-             official lane uses (leak -> persist-leak-GUEST, inst -> persist-inst-GUEST). A
-             --source built TEST run takes NO ovas -- it only verifies the pinned marker (pass
-             --version). Pass the Gateway OVA to --ova-gw and the Workstation OVA to --ova-ws for
-             this INTERFACE (a built OVA filename is arbitrary, so it is not validated).
+  --ova PATH whonix --source built --provision ONLY: the locally-built UNIFIED appliance (one
+             .ova, vsys 0 = Gateway, vsys 1 = Workstation -- what the build emits), imported
+             directly (no dist-installer-cli) under the SAME persistent account the official lane
+             uses (leak -> persist-leak-GUEST, inst -> persist-inst-GUEST). A --source built TEST
+             run takes NO ova -- it only verifies the pinned marker (pass --version). A built OVA
+             filename is arbitrary, so it is not validated.
 
 --local-repo kicksecure|whonix (whonix cli inst lane ONLY): run the functional battery against the
 fast LOCAL apt repo (THIS build's freshly-built packages, delivered over the 'shared' vboxsf) so
@@ -314,9 +314,9 @@ whonix inst lane uses the pre-provisioned persist-inst-GUEST pair (blessed offic
 --provision (whonix only) is the one-time setup of a persistent pair for the selected lane
 (persist-leak-GUEST for leak, persist-inst-GUEST for a blessed inst or a built pair): create
 the clean account, import the GW+WS pair under it (via dist-installer-cli for --source
-official, or a direct VBoxManage import of --ova-gw/--ova-ws for --source built), and pin the
-version marker each run then verifies; it prints the remaining one-time dev-root/clean-live
-snapshot step.
+official, or a direct VBoxManage import of the --ova unified appliance for --source built), and
+pin the version marker each run then verifies. The clean-live (dev-root) snapshot is baked
+automatically on the first dm-whonix-pair run (vbox_ensure_clean_live) -- no manual step.
 --coreboot-rom PATH (kicksecure only) runs the SAME default-EFI full Calamares install story
 with ONLY the firmware swapped to the coreboot+UefiPayload ROM at PATH (a generic EFI firmware,
 a drop-in for VBox's OVMF). Needs --firmware efi and the patched CorebootRom-aware VBoxManage:
@@ -758,31 +758,30 @@ rt_select_account() {
 ## Validate the MANDATORY --source and its artifact-flag coupling by GUEST, and echo the origin
 ## (downloaded for official, built for built). Pure (no FS/VM/root); unit-tested.
 ## Rules (no default -- an empty source is rejected):
-##   - official: a published-release download; NO artifact flag (--iso/--ova-*) may be set.
-##   - built kicksecure: --iso (the ISO installed every run); --ova-* is whonix-only.
-##   - built whonix: --iso is kicksecure-only. The --ova pair is a PROVISION-only input (the
+##   - official: a published-release download; NO artifact flag (--iso/--ova) may be set.
+##   - built kicksecure: --iso (the ISO installed every run); --ova is whonix-only.
+##   - built whonix: --iso is kicksecure-only. The --ova appliance is a PROVISION-only input (the
 ##     two-phase flow: --provision imports the pair, a test run only verifies the pinned marker),
 ##     so its presence is enforced by main against --provision, NOT here.
-## $1=source $2=guest $3=iso $4=ova_gw $5=ova_ws.
+## $1=source $2=guest $3=iso $4=ova.
 rt_resolve_origin() {
-   local source guest iso ova_gw ova_ws
+   local source guest iso ova
    source="$1"
    guest="$2"
    iso="$3"
-   ova_gw="$4"
-   ova_ws="$5"
+   ova="$4"
    case "${source}" in
       official)
          ## No artifact flag may be set under official.
-         [ -z "${iso}${ova_gw}${ova_ws}" ] || return 1
+         [ -z "${iso}${ova}" ] || return 1
          printf '%s\n' "downloaded"
          ;;
       built)
          case "${guest}" in
             kicksecure)
-               ## kicksecure built = --iso; --ova-* is whonix-only.
+               ## kicksecure built = --iso; --ova is whonix-only.
                [ -n "${iso}" ] || return 1
-               [ -z "${ova_gw}${ova_ws}" ] || return 1
+               [ -z "${ova}" ] || return 1
                ;;
             whonix)
                ## whonix built uses the --ova pair (provision-only, checked in main); --iso is
@@ -1010,10 +1009,14 @@ rt_kvm_domain_teardown() {
 }
 
 rt_import_one_ova() {
-   local account ova vm emitted
+   ## $4 (ws_vm) OPTIONAL: when set, ${ova} is the UNIFIED Whonix appliance and the import also
+   ## names its second virtual system (vsys 1 = Workstation) -- one `VBoxManage import` call for
+   ## the whole pair. Unset = a single-vsys import (vsys 0 only).
+   local account ova vm ws_vm emitted
    account="$1"
    ova="$2"
    vm="$3"
+   ws_vm="${4:-}"
    if [ "${target}" = kvm ]; then
       ## KVM import define is staged WIP: it needs a build that emits a qcow2/raw disk (OVA->libvirt
       ## is NOT native; only virt-v2v converts) placed as a libvirt POOL volume, plus the per-account
@@ -1027,49 +1030,55 @@ rt_import_one_ova() {
       esac
       die "${SETUP_RC}" "under construction: kvm import define (needs the qcow2-emitting build + libvirt pool; OVA->libvirt is not native) -- blocked on the build GAP + image-test-gc 3d; teardown/marker/firmware-query are implemented"
    fi
-   ## Idempotent re-provision: drop any same-named VM first (best-effort; a fresh account has
+   ## Idempotent re-provision: drop any same-named VM(s) first (best-effort; a fresh account has
    ## none). Mirrors dist-installer-cli --destroy-existing-guest so a re-import never collides.
-   sudo -u "${account}" -- "${VBOXMANAGE}" controlvm "${vm}" poweroff >/dev/null 2>&1 || true
-   sudo -u "${account}" -- "${VBOXMANAGE}" unregistervm "${vm}" --delete >/dev/null 2>&1 || true
+   local drop
+   for drop in "${vm}" ${ws_vm:+"${ws_vm}"}; do
+      sudo -u "${account}" -- "${VBOXMANAGE}" controlvm "${drop}" poweroff >/dev/null 2>&1 || true
+      sudo -u "${account}" -- "${VBOXMANAGE}" unregistervm "${drop}" --delete >/dev/null 2>&1 || true
+   done
    emitted="$("${DM_SMBIOS_READER_VBOX}" emit-argv --op import --ova "${ova}" --vm "${vm}")" \
       || die "${SETUP_RC}" "could not build the import argv ('${DM_SMBIOS_READER_VBOX}' emit-argv --op import failed for '${ova}')"
    local -a imp=()
    mapfile -t imp <<< "${emitted}"
    ## imp[0] is the literal 'VBoxManage' binary name; run the import with THIS harness's
    ## overridable VBOXMANAGE (honors the unit-test stub / a dasharo build) plus the remaining
-   ## argv, as the account.
+   ## argv, as the account. For the unified appliance, append the second virtual system.
    { [ "${#imp[@]}" -ge 2 ] && [ -n "${imp[0]}" ]; } \
       || die "${SETUP_RC}" "unexpected import argv for '${ova}': '${emitted}'"
-   sudo -u "${account}" -- "${VBOXMANAGE}" "${imp[@]:1}" \
-      || die "${SETUP_RC}" "VBoxManage import of '${ova}' as '${vm}' failed"
+   if [ -n "${ws_vm}" ]; then
+      sudo -u "${account}" -- "${VBOXMANAGE}" "${imp[@]:1}" --vsys 1 --vmname "${ws_vm}" \
+         || die "${SETUP_RC}" "VBoxManage unified import of '${ova}' (vsys 0 -> '${vm}', vsys 1 -> '${ws_vm}') failed"
+   else
+      sudo -u "${account}" -- "${VBOXMANAGE}" "${imp[@]:1}" \
+         || die "${SETUP_RC}" "VBoxManage import of '${ova}' as '${vm}' failed"
+   fi
 }
 
-## Import a locally-built GW+WS OVA pair directly under ACCOUNT. $1=account $2=gw $3=ws.
+## Import the locally-built UNIFIED Whonix appliance (one .ova, vsys 0 = Gateway, vsys 1 =
+## Workstation -- exactly what the build emits) directly under ACCOUNT. $1=account $2=gw $3=ws.
 rt_import_built_pair() {
-   local account gw ws ova
+   local account gw ws
    account="$1"
    gw="$2"
    ws="$3"
-   { [ -n "${ova_gw}" ] && [ -n "${ova_ws}" ]; } \
-      || die "${SETUP_RC}" "built-pair provisioning needs --ova-gw and --ova-ws"
-   ## Verify BOTH ovas are readable BY THE IMPORT ACCOUNT before importing EITHER. The import
-   ## runs `sudo -u account` (VBox state is per-$HOME) and rt_import_one_ova deletes any existing
-   ## same-named VM first, so an ova the account cannot read (mode-0600 under /root, a 0700 build
-   ## home) would otherwise destroy the existing pair and THEN fail -- a root `[ -f ]` does not
-   ## prove the dropped account can read it.
-   for ova in "${ova_gw}" "${ova_ws}"; do
-      sudo -u "${account}" -- test -r "${ova}" \
-         || die "${SETUP_RC}" "ova '${ova}' is not readable by the import account '${account}' -- place it where that account can read it"
-   done
-   rt_import_one_ova "${account}" "${ova_gw}" "${gw}"
-   rt_import_one_ova "${account}" "${ova_ws}" "${ws}"
+   [ -n "${ova}" ] \
+      || die "${SETUP_RC}" "built-pair provisioning needs --ova (the unified Whonix appliance)"
+   ## Verify the ova is readable BY THE IMPORT ACCOUNT before importing. The import runs
+   ## `sudo -u account` (VBox state is per-$HOME) and drops any existing same-named VMs first, so
+   ## an ova the account cannot read (mode-0600 under /root, a 0700 build home) would otherwise
+   ## destroy the existing pair and THEN fail -- a root `[ -f ]` does not prove the dropped
+   ## account can read it.
+   sudo -u "${account}" -- test -r "${ova}" \
+      || die "${SETUP_RC}" "ova '${ova}' is not readable by the import account '${account}' -- place it where that account can read it"
+   rt_import_one_ova "${account}" "${ova}" "${gw}" "${ws}"
 }
 
 ## Provision a persistent pair end to end (leak, blessed inst, OR a built pair): create the
 ## clean account, import the GW+WS pair under it, and pin the version marker on both VMs. The
 ## import path follows the ORIGIN:
 ##   - downloaded (official): dist-installer-cli (which self-locks + downloads + verifies).
-##   - built: the local --ova-gw/--ova-ws imported DIRECTLY via VBoxManage (no download).
+##   - built: the local --ova unified appliance imported DIRECTLY via VBoxManage (no download).
 ## The one-time 'clean-live' snapshot bake (and dev-root, needed by the leak lane; harmless
 ## for inst) still runs on the live guests (printed as the next step) -- it needs a booted
 ## sysmaint session, not scriptable headless from here. Needs root.
@@ -1092,7 +1101,7 @@ rt_provision_pair() {
    rt_lock_account "${account}"
    rt_create_clean_account "${account}"
    if [ "${rt_origin}" = 'built' ]; then
-      log info "importing built whonix pair under ${account} via direct VBoxManage import (gw='${ova_gw}' ws='${ova_ws}')"
+      log info "importing built whonix unified appliance under ${account} via direct VBoxManage import (ova='${ova}' -> gw/ws)"
       rt_import_built_pair "${account}" "${gw}" "${ws}"
    else
       ## dist-installer-cli runs the download AND import AS the target account
@@ -1131,8 +1140,7 @@ rt_provision_pair() {
    fi
    rt_set_pair_version "${account}" "${gw}" "${version}"
    rt_set_pair_version "${account}" "${ws}" "${version}"
-   log info "pair ${version} imported + firmware '${firmware}' applied + version-pinned under ${account}"
-   log info "NEXT (one-time, per VM, in a booted sysmaint session): run 'dev-root force' (needed by the leak lane; harmless for inst), power off, then '${VBOXMANAGE} snapshot <vm> take clean-live' so dm-whonix-pair restore_fresh has a pristine, root-capable pair"
+   log info "pair ${version} imported + firmware '${firmware}' applied + version-pinned under ${account}; the clean-live snapshot (dev-root + pristine) is baked automatically on the first dm-whonix-pair run (vbox_ensure_clean_live) -- no manual step"
 }
 
 ## Marker recording a kept run's staged ISO dir (the VM still has the ISO attached), so
@@ -1760,7 +1768,7 @@ rt_whonix_pair_require() {
    local target_hint=""
    [ "${target}" = kvm ] && target_hint=" --target kvm"
    if [ "${rt_origin}" = 'built' ]; then
-      reprovision="${me} whonix ${interface} --lane ${lane}${target_hint} --source built --ova-gw <gw.ova> --ova-ws <ws.ova> --version ${version} --provision"
+      reprovision="${me} whonix ${interface} --lane ${lane}${target_hint} --source built --ova <unified.ova> --version ${version} --provision"
    else
       reprovision="${me} whonix ${interface} --lane ${lane}${target_hint} --source official --version ${version} --provision"
    fi
@@ -2192,48 +2200,28 @@ parse_args() {
             local_iso="$2"
             shift 2
             ;;
-         --ova-gw)
-            [ "$#" -ge 2 ] || die "${SETUP_RC}" "missing value for --ova-gw"
-            [ -n "$2" ] || die "${SETUP_RC}" "empty value for --ova-gw"
+         --ova)
+            [ "$#" -ge 2 ] || die "${SETUP_RC}" "missing value for --ova"
+            [ -n "$2" ] || die "${SETUP_RC}" "empty value for --ova"
             ## A newline/control char would split the one-token-per-line emit-argv output
             ## (mapfile) and inject extra VBoxManage args; a real OVA path carries none.
             case "$2" in
                *[[:cntrl:]]*)
-                  die "${SETUP_RC}" "--ova-gw path contains a control character"
+                  die "${SETUP_RC}" "--ova path contains a control character"
                   ;;
             esac
-            ## Canonicalize to an ABSOLUTE path (lexical: -m does not require existence, so a
-            ## missing file is still reported by the dedicated readability check, not here). A
-            ## relative path passes the root-side `[ -f ]`/readability precheck relative to root's
-            ## CWD but then fails in VBoxManage run as the account (different CWD) AFTER the import
-            ## has already deleted the existing VM -- #814.
             ## Canonicalize to an ABSOLUTE path (lexical -m: existence not required, so a missing
-            ## file is still reported by the dedicated readability check). -z + read -d '' so a
-            ## TRAILING newline in a symlink target survives (command substitution would strip it,
-            ## letting a crafted sibling through -- #814 / codex), then reject any control char on
-            ## the resolved path (it would split the one-token-per-line emit-argv output).
-            IFS= read -r -d '' ova_gw < <(realpath -mz -- "$2") \
-               || die "${SETUP_RC}" "cannot canonicalize --ova-gw path '$2'"
-            case "${ova_gw}" in
+            ## file is still reported by the dedicated readability check). A relative path passes
+            ## the root-side `[ -f ]`/readability precheck relative to root's CWD but then fails in
+            ## VBoxManage run as the account (different CWD) AFTER the import has deleted the
+            ## existing VMs -- #814. -z + read -d '' so a TRAILING newline in a symlink target
+            ## survives (command substitution would strip it, letting a crafted sibling through --
+            ## #814 / codex), then reject any control char on the resolved path.
+            IFS= read -r -d '' ova < <(realpath -mz -- "$2") \
+               || die "${SETUP_RC}" "cannot canonicalize --ova path '$2'"
+            case "${ova}" in
                *[[:cntrl:]]*)
-                  die "${SETUP_RC}" "--ova-gw resolves to a path containing a control character"
-                  ;;
-            esac
-            shift 2
-            ;;
-         --ova-ws)
-            [ "$#" -ge 2 ] || die "${SETUP_RC}" "missing value for --ova-ws"
-            [ -n "$2" ] || die "${SETUP_RC}" "empty value for --ova-ws"
-            case "$2" in
-               *[[:cntrl:]]*)
-                  die "${SETUP_RC}" "--ova-ws path contains a control character"
-                  ;;
-            esac
-            IFS= read -r -d '' ova_ws < <(realpath -mz -- "$2") \
-               || die "${SETUP_RC}" "cannot canonicalize --ova-ws path '$2'"
-            case "${ova_ws}" in
-               *[[:cntrl:]]*)
-                  die "${SETUP_RC}" "--ova-ws resolves to a path containing a control character"
+                  die "${SETUP_RC}" "--ova resolves to a path containing a control character"
                   ;;
             esac
             shift 2
@@ -2357,8 +2345,8 @@ main() {
    ## Resolve + couple the MANDATORY --source to the artifact flags, deriving the origin
    ## (downloaded|built). rt_resolve_origin rejects an absent/invalid source and any
    ## source+artifact mismatch; the per-guest FS checks + version resolution follow here.
-   rt_origin="$(rt_resolve_origin "${source_mode}" "${guest}" "${local_iso}" "${ova_gw}" "${ova_ws}")" \
-      || { print_usage >&2; die "${SETUP_RC}" "invalid --source/artifact combination (source='${source_mode}' guest='${guest}' iso='${local_iso}' ova-gw='${ova_gw}' ova-ws='${ova_ws}'): --source is mandatory (official|built); official forbids --iso/--ova-gw/--ova-ws; kicksecure built needs --iso; whonix built needs --ova-gw + --ova-ws. If this lane came from vbox-image-test-run/vbox-image-test-batch and --source is MISSING entirely, your LOCAL dist-ai is likely STALE (predates mandatory --source): rebuild and 'dpkg -i' the dist-ai .deb on THIS machine -- deploy-dist-ai-to-server / boot-durable-deb refresh the server / boot cache, NOT the running local /usr/bin that emits the lanes"; }
+   rt_origin="$(rt_resolve_origin "${source_mode}" "${guest}" "${local_iso}" "${ova}")" \
+      || { print_usage >&2; die "${SETUP_RC}" "invalid --source/artifact combination (source='${source_mode}' guest='${guest}' iso='${local_iso}' ova='${ova}'): --source is mandatory (official|built); official forbids --iso/--ova; kicksecure built needs --iso; whonix built needs --ova. If this lane came from vbox-image-test-run/vbox-image-test-batch and --source is MISSING entirely, your LOCAL dist-ai is likely STALE (predates mandatory --source): rebuild and 'dpkg -i' the dist-ai .deb on THIS machine -- deploy-dist-ai-to-server / boot-durable-deb refresh the server / boot cache, NOT the running local /usr/bin that emits the lanes"; }
 
    if [ "${rt_origin}" = 'built' ] && [ "${guest}" = 'kicksecure' ]; then
       ## Built-ISO lane (kicksecure): no download. A disposable eph-inst-kicksecure-built
@@ -2392,17 +2380,16 @@ main() {
       ## a build-distinct --version LABEL (REQUIRED; no OVA-filename derivation -- out of scope)
       ## distinguishes its results cell AND pins the marker each run verifies, so a built run can
       ## never overwrite an official-release cell or boot a stale/official pair. NOTE: the OPERATOR
-      ## is responsible for passing the Gateway OVA to --ova-gw and the Workstation OVA to --ova-ws
-      ## for this INTERFACE -- a built OVA filename is arbitrary (binary_image_ova_file), so there
-      ## is no canonical name to validate against (unlike the kicksecure ISO).
+      ## passes the UNIFIED Whonix appliance for this INTERFACE to --ova -- a built OVA filename is
+      ## arbitrary (binary_image_ova_file), so there is no canonical name to validate against
+      ## (unlike the kicksecure ISO).
       if [ "${do_provision}" = 'true' ]; then
-         { [ -n "${ova_gw}" ] && [ -n "${ova_ws}" ]; } \
-            || { print_usage >&2; die "${SETUP_RC}" "whonix --source built --provision requires --ova-gw PATH --ova-ws PATH"; }
-         [ -f "${ova_gw}" ] || die "${SETUP_RC}" "--ova-gw '${ova_gw}' is not a regular file"
-         [ -f "${ova_ws}" ] || die "${SETUP_RC}" "--ova-ws '${ova_ws}' is not a regular file"
+         [ -n "${ova}" ] \
+            || { print_usage >&2; die "${SETUP_RC}" "whonix --source built --provision requires --ova PATH (the unified appliance)"; }
+         [ -f "${ova}" ] || die "${SETUP_RC}" "--ova '${ova}' is not a regular file"
       else
-         [ -z "${ova_gw}${ova_ws}" ] \
-            || { print_usage >&2; die "${SETUP_RC}" "--ova-gw/--ova-ws are only for --provision; a whonix --source built TEST run verifies the pre-imported pair (pass --version only)"; }
+         [ -z "${ova}" ] \
+            || { print_usage >&2; die "${SETUP_RC}" "--ova is only for --provision; a whonix --source built TEST run verifies the pre-imported pair (pass --version only)"; }
       fi
       version="${version_override}"
       [ -n "${version}" ] || { print_usage >&2; die "${SETUP_RC}" "whonix --source built requires --version <build-distinct label>"; }
@@ -2469,7 +2456,7 @@ main() {
          "  guest=${guest} interface=${interface} desktop=${desktop} lane=${lane}" \
          "  channel=${channel} resolved=${version} stable=${stable} state=${account_kind}" \
          "  origin=${rt_origin} source=${source_mode}" \
-         "  iso=${local_iso:-<none>} ova_gw=${ova_gw:-<none>} ova_ws=${ova_ws:-<none>}" \
+         "  iso=${local_iso:-<none>} ova=${ova:-<none>}" \
          "  account=${account} firmware=${firmware} checks=${run_checks}" \
          "  mode=$([ "${do_provision}" = 'true' ] && printf '%s' "provision" || printf '%s' "test")" \
          "  iso_dir=${ISO_DIR} results_root=${RESULTS_ROOT}"
@@ -2538,7 +2525,7 @@ main() {
    ## the version marker (not the account) is what distinguishes a built pair from an official one.
    if [ "${account_kind}" = 'built' ]; then
       id "${account}" >/dev/null 2>&1 \
-         || die "${SETUP_RC}" "built pair account '${account}' does not exist -- provision it: ${me} whonix ${interface} --lane inst${target_args[*]:+ ${target_args[*]}} --source built --ova-gw <gw.ova> --ova-ws <ws.ova> --version ${version} --provision"
+         || die "${SETUP_RC}" "built pair account '${account}' does not exist -- provision it: ${me} whonix ${interface} --lane inst${target_args[*]:+ ${target_args[*]}} --source built --ova <unified.ova> --version ${version} --provision"
       rt_require_account_unprivileged "${account}" built
    fi
 

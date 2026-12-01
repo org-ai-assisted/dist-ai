@@ -368,19 +368,18 @@ check "provision: WS marker set to the version" \
 check "provision: dist-installer-cli invoked via sudo -u (not as root)" \
    "$(grep --quiet --extended-regexp -- '-u .*dist-installer-cli' "${SUDO_LOG}" && printf '%s' "true" || printf '%s' "false")"
 
-## Case H (built pair): rt_origin=built provisions by importing the LOCAL OVAs DIRECTLY via
-## VBoxManage (reusing dm-smbios-reader-vbox's build_import_argv shape), never dist-installer-cli
-## -- no download, no wrong-subject risk. Both VMs are imported + version-pinned with the build
-## label. Canary: a revert to the dist-installer-cli path leaves VBOX_LOG without the imports (and
-## DIST_ARGV non-empty).
-## rt_origin + ova_gw/ova_ws are globals the sourced rt_provision_pair reads; export so a
-## standalone shellcheck of this file sees them used (SC2034), matching interface/desktop above.
+## Case H (built pair): rt_origin=built provisions by importing the LOCAL UNIFIED appliance
+## DIRECTLY via VBoxManage (reusing dm-smbios-reader-vbox's build_import_argv shape for vsys 0 and
+## appending vsys 1), never dist-installer-cli -- no download, no wrong-subject risk. Both virtual
+## systems are imported in ONE call + version-pinned with the build label. Canary: a revert to the
+## dist-installer-cli path leaves VBOX_LOG without the import (and DIST_ARGV non-empty).
+## rt_origin + ova are globals the sourced rt_provision_pair reads; export so a standalone
+## shellcheck of this file sees them used (SC2034), matching interface/desktop above.
 export rt_origin='built'
-export ova_gw="${work}/Whonix-Gateway-CLI-build.ova"
-export ova_ws="${work}/Whonix-Workstation-CLI-build.ova"
-## The ovas must EXIST + be readable: rt_import_built_pair prechecks `sudo -u account test -r`
-## on both before importing either (so an unreadable ova never destroys the existing pair).
-touch -- "${ova_gw}" "${ova_ws}"
+export ova="${work}/Whonix-CLI-build.ova"
+## The ova must EXIST + be readable: rt_import_built_pair prechecks `sudo -u account test -r`
+## before importing (so an unreadable ova never destroys the existing pair).
+touch -- "${ova}"
 printf '%s' "" > "${DIST_ARGV}"
 printf '%s' "" > "${SETEXTRA_LOG}"
 printf '%s' "" > "${VBOX_LOG}"
@@ -390,10 +389,8 @@ export rt_origin='downloaded'
 check "built provision: returns 0" "$([ "${rc_h}" = '0' ] && printf '%s' "true" || printf '%s' "false")"
 check "built provision: dist-installer-cli NOT invoked (no download)" \
    "$([ ! -s "${DIST_ARGV}" ] && printf '%s' "true" || printf '%s' "false")"
-check "built provision: imported the GW ova via VBoxManage" \
-   "$(grep --quiet --fixed-strings -- "import ${ova_gw} --vsys 0 --vmname Whonix-Gateway-CLI" "${VBOX_LOG}" && printf '%s' "true" || printf '%s' "false")"
-check "built provision: imported the WS ova via VBoxManage" \
-   "$(grep --quiet --fixed-strings -- "import ${ova_ws} --vsys 0 --vmname Whonix-Workstation-CLI" "${VBOX_LOG}" && printf '%s' "true" || printf '%s' "false")"
+check "built provision: imported the unified appliance (GW=vsys0, WS=vsys1) in one VBoxManage call" \
+   "$(grep --quiet --fixed-strings -- "import ${ova} --vsys 0 --vmname Whonix-Gateway-CLI --vsys 1 --vmname Whonix-Workstation-CLI" "${VBOX_LOG}" && printf '%s' "true" || printf '%s' "false")"
 check "built provision: GW marker set to the build label" \
    "$(grep --quiet -- 'Whonix-Gateway-CLI leaktest/pair-version 18.2.3.0-g9999' "${SETEXTRA_LOG}" && printf '%s' "true" || printf '%s' "false")"
 check "built provision: WS marker set to the build label" \
@@ -420,9 +417,9 @@ check "whonix rejects an explicit non-bios --firmware (SETUP_RC)" \
 
 ## Case H2 (built pair, unreadable ova): the account-readability precheck must abort SETUP_RC
 ## BEFORE any destructive unregister/import, so an unreadable ova never destroys the existing
-## pair. Point --ova-gw at a MISSING path so the stubbed `sudo -u account test -r` fails.
+## pair. Point --ova at a MISSING path so the stubbed `sudo -u account test -r` fails.
 export rt_origin='built'
-export ova_gw="${work}/missing-gw.ova"
+export ova="${work}/missing.ova"
 printf '%s' "" > "${VBOX_LOG}"
 rc_h2=0
 ( rt_provision_pair persist-inst-whonix 18.2.3.0-g9999 ) >/dev/null 2>&1 || rc_h2=$?

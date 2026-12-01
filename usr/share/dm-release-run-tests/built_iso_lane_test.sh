@@ -9,7 +9,7 @@
 ## kicksecure built = --iso (a git-describe build version 18.2.3.0-222-g<sha> is NOT a release
 ## token, so it must NOT flow through rt_version_token / the eph account-name ceiling -- a built
 ## run uses a FIXED eph-inst-GUEST-built account and records origin=built). whonix built =
-## --ova-gw/--ova-ws under the persistent persist-inst-/persist-leak- account. --source is
+## --ova (the unified appliance) under the persistent persist-inst-/persist-leak- account. --source is
 ## MANDATORY and coupled to the artifact flags. Canary: on the old (no --source) code the flag
 ## is unknown and the coupling rejections do not exist.
 
@@ -184,11 +184,10 @@ else
    ok 'interface/desktop mismatch rejected'
 fi
 
-## --- whonix --source built (two-phase: --provision imports the --ova pair; a TEST run carries
-##     NO ovas and only verifies the pinned marker, like the official lane) ---
-ova_gw="${d}/Whonix-Gateway-CLI-build.ova"
-ova_ws="${d}/Whonix-Workstation-CLI-build.ova"
-touch -- "${ova_gw}" "${ova_ws}"
+## --- whonix --source built (two-phase: --provision imports the --ova unified appliance; a TEST
+##     run carries NO ova and only verifies the pinned marker, like the official lane) ---
+ova="${d}/Whonix-LXQt-build.ova"
+touch -- "${ova}"
 
 ## inst TEST run (no ovas): plan records origin=built, state=built, the persist-inst- account
 ## (shared with the official blessed lane; the build-distinct marker distinguishes the pair).
@@ -201,23 +200,23 @@ if grep --quiet 'account=persist-inst-whonix' <<<"${winst_plan}"; then ok 'whoni
 wleak_plan="$("${subject}" whonix cli --lane leak --source built --version 18.2.3.0-g9999 --dry-run 2>&1)"
 if grep --quiet 'account=persist-leak-whonix' <<<"${wleak_plan}" && grep --quiet 'state=leak' <<<"${wleak_plan}"; then ok 'whonix built leak stays persist-leak-whonix (account_kind=leak)'; else bad "whonix built leak plan: ${wleak_plan}"; fi
 
-## a TEST run must REJECT --ova-* (they are a provision-only input; carrying them on a test run
-## is the misleading decorative-path the review flagged -- the run tests the pre-imported pair).
-if "${subject}" whonix cli --lane inst --source built --ova-gw "${ova_gw}" --ova-ws "${ova_ws}" --version 18.2.3.0-g9999 --dry-run >/dev/null 2>&1; then
-   bad 'whonix built TEST run wrongly accepted --ova-* (provision-only)'
+## a TEST run must REJECT --ova (it is a provision-only input; carrying it on a test run is the
+## misleading decorative-path the review flagged -- the run tests the pre-imported pair).
+if "${subject}" whonix cli --lane inst --source built --ova "${ova}" --version 18.2.3.0-g9999 --dry-run >/dev/null 2>&1; then
+   bad 'whonix built TEST run wrongly accepted --ova (provision-only)'
 else
-   ok 'whonix built TEST run rejects --ova-* (provision-only)'
+   ok 'whonix built TEST run rejects --ova (provision-only)'
 fi
 
-## --provision imports the pair: plan records mode=provision + the ova paths.
-wprov_plan="$("${subject}" whonix cli --lane inst --source built --ova-gw "${ova_gw}" --ova-ws "${ova_ws}" --version 18.2.3.0-g9999 --provision --dry-run 2>&1)"
-if grep --quiet 'mode=provision' <<<"${wprov_plan}" && grep --quiet "ova_gw=${ova_gw}" <<<"${wprov_plan}"; then ok 'whonix built --provision plan records the ova pair'; else bad "whonix built provision plan: ${wprov_plan}"; fi
+## --provision imports the appliance: plan records mode=provision + the ova path.
+wprov_plan="$("${subject}" whonix cli --lane inst --source built --ova "${ova}" --version 18.2.3.0-g9999 --provision --dry-run 2>&1)"
+if grep --quiet 'mode=provision' <<<"${wprov_plan}" && grep --quiet "ova=${ova}" <<<"${wprov_plan}"; then ok 'whonix built --provision plan records the ova'; else bad "whonix built provision plan: ${wprov_plan}"; fi
 
-## --provision needs BOTH ovas.
-if "${subject}" whonix cli --lane inst --source built --ova-gw "${ova_gw}" --version 18.2.3.0-g9999 --provision --dry-run >/dev/null 2>&1; then
-   bad 'whonix built --provision with only --ova-gw wrongly accepted'
+## --provision needs --ova.
+if "${subject}" whonix cli --lane inst --source built --version 18.2.3.0-g9999 --provision --dry-run >/dev/null 2>&1; then
+   bad 'whonix built --provision without --ova wrongly accepted'
 else
-   ok 'whonix built --provision requires both --ova-gw and --ova-ws'
+   ok 'whonix built --provision requires --ova'
 fi
 
 ## whonix --source built requires an explicit build-distinct --version (no OVA-name derivation).
@@ -237,11 +236,11 @@ for rel in 18.2.3.0 18-2-3-0; do
    fi
 done
 
-## --ova flags are built-only: --source official + --ova-gw is rejected.
-if "${subject}" whonix cli --lane inst --source official --ova-gw "${ova_gw}" --ova-ws "${ova_ws}" --dry-run >/dev/null 2>&1; then
-   bad '--source official + --ova pair wrongly accepted'
+## --ova is built-only: --source official + --ova is rejected.
+if "${subject}" whonix cli --lane inst --source official --ova "${ova}" --dry-run >/dev/null 2>&1; then
+   bad '--source official + --ova wrongly accepted'
 else
-   ok '--source official forbids --ova-gw/--ova-ws (coupling)'
+   ok '--source official forbids --ova (coupling)'
 fi
 
 if [ "${failures}" -ne 0 ]; then

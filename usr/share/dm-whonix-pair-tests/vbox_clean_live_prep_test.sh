@@ -1,0 +1,223 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## Pins dm-whonix-pair's VBOX clean-live snapshot bake (vbox_ensure_clean_live), the vbox parallel
+## of kvm_ensure_clean_live. The live bake BOOTS a guest (sysmaint, dev-root) and runs only where
+## AMD-V is available; this suite stubs the external seams (VBoxManage, the sysmaint-select /
+## guestcontrol / poweroff / disk-path helpers, the guest-exec channel) and asserts the
+## ORCHESTRATION a no-VM unit test CAN pin:
+##   - bake-step ORDER (snapshot absent): power off -> sysmaint select -> boot -> wait sysmaint ->
+##     dev-root force -> clean power off -> snapshot take (stamped with this script's provenance).
+##   - IDEMPOTENCY: a clean-live snapshot whose description == this script's provenance short-
+##     circuits the whole bake (no boot, no take, no delete).
+##   - STALE provenance (a snapshot baked by a different tool version): deleted, then re-baked --
+##     a leak oracle must never restore a base baked by a buggy version.
+## Sources the REAL script define-only (the BASH_SOURCE==$0 guard); no VM, no root.
+
+## style-ok: R-003 -- 3-space indent to match the existing dm-whonix-pair-tests siblings.
+## every stub below is reached indirectly (the sourced tool, or a "${VBOXMANAGE}" /
+## "${VBOX_EXEC_LOCAL}" command-name seam), so SC2317 "unreachable" is expected file-wide.
+# shellcheck disable=SC2317
+
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+here="$(cd -- "$(dirname -- "$(readlink --canonicalize -- "$0")")" && pwd)"
+tool="${here}/../../bin/dm-whonix-pair"
+[ -x "${tool}" ] || { printf '%s\n' "FAIL: dm-whonix-pair not found at ${tool}" >&2; exit 1; }
+
+# shellcheck source=../../bin/dm-whonix-pair
+source "${tool}"
+
+pass=0
+fail=0
+## check LABEL CMD... -- runs the predicate directly (no printf true/false subshell), mirroring
+## clean_live_prep_test.sh.
+check() {
+   local label="$1"
+   shift
+   if "$@"; then
+      pass=$(( pass + 1 ))
+      printf '%s\n' "PASS: ${label}"
+   else
+      fail=$(( fail + 1 ))
+      printf '%s\n' "FAIL: ${label}"
+   fi
+}
+is_true() { [ "$1" = 'true' ]; }
+
+## --- recording stubs for the external seams -------------------------------------------------------
+work="$(mktemp --directory)"
+cleanup() { safe-rm --recursive --force -- "${work}" 2>/dev/null || true; }
+trap cleanup EXIT
+RECORD="${work}/record"
+true > "${RECORD}"
+rec() { printf '%s\n' "$1" >> "${RECORD}"; }
+
+## This script's provenance -- what vbox_ensure_clean_live stamps the snapshot description with and
+## re-reads to decide idempotency (BASH_SOURCE[0] inside the function is the tool file, not us).
+PROV="$(sha256sum -- "${tool}" | cut -d' ' -f1)"
+
+## Controllable `snapshot <dom> list --machinereadable` output (empty = no snapshot).
+SNAPLIST=""
+
+## VBoxManage seam: record the mutating ops; answer `snapshot ... list` from SNAPLIST.
+stub_vboxmanage() {
+   case "$1" in
+      snapshot)
+         ## argv: snapshot <dom> <sub> [name] [--description <desc>]
+         case "$3" in
+            list)
+               printf '%s\n' "${SNAPLIST}"
+               ;;
+            delete)
+               rec "snap-delete:$4"
+               ;;
+            take)
+               ## snapshot <dom> take <name> --description <desc>
+               rec "snap-take:$4:desc=$6"
+               ;;
+            restore)
+               rec "snap-restore:$4"
+               ;;
+            *)
+               rec "snap:$3"
+               ;;
+         esac
+         ;;
+      controlvm)
+         rec "controlvm:$2:$3"
+         ;;
+      unregistervm)
+         rec "unregistervm:$2"
+         ;;
+      startvm)
+         rec "startvm:$2"
+         ;;
+      *)
+         rec "vbox:$*"
+         ;;
+   esac
+}
+
+stub_vbox_exec() {
+   local role='' cmd=''
+   while [ "$#" -gt 0 ]; do
+      case "$1" in
+         --role)
+            role="$2"
+            shift 2
+            ;;
+         --cmd)
+            cmd="$2"
+            shift 2
+            ;;
+         *)
+            shift
+            ;;
+      esac
+   done
+   case "${cmd}" in
+      *dev-root*)
+         rec "exec:${role}:dev-root"
+         ;;
+      *)
+         rec "exec:${role}:other"
+         ;;
+   esac
+}
+
+VBOXMANAGE='stub_vboxmanage'
+VBOX_EXEC_LOCAL='stub_vbox_exec'
+
+## The orchestration helpers vbox_ensure_clean_live calls -- record + succeed.
+installed_disk_path() { printf '%s\n' "${work}/disk.vmdk"; }
+select_installed_sysmaint_offline() { rec "sysmaint-select:$3"; }
+wait_vm_off() { rec "wait-off:$1"; }
+wait_guestcontrol_ready() { rec "wait-guestctl:$1"; }
+clean_poweroff() { rec "clean-poweroff"; }
+
+## Globals a real run sets; vbox_ensure_clean_live keys its started-flag + the gw/ws branch on them.
+gw='Whonix-Gateway-LXQt'
+ws='Whonix-Workstation-LXQt'
+gw_started='false'
+ws_started='false'
+## This suite exercises the VBOX lane.
+target='virtualbox'
+
+## --- helpers over the record ----------------------------------------------------------------------
+line_of() { grep --line-number --max-count=1 --fixed-strings -- "$1" "${RECORD}" 2>/dev/null | cut -d: -f1; }
+before()  { local a b; a="$(line_of "$1")"; b="$(line_of "$2")"; [ -n "${a}" ] && [ -n "${b}" ] && [ "${a}" -lt "${b}" ]; }
+has()     { grep --quiet --fixed-strings -- "$1" "${RECORD}"; }
+hasnt()   { ! grep --quiet --fixed-strings -- "$1" "${RECORD}"; }
+
+## ================================================================================================
+## 1. Snapshot ABSENT -> full bake, correct step ORDER, provenance-stamped take.
+## ================================================================================================
+SNAPLIST=""
+gw_started='false'
+true > "${RECORD}"
+vbox_ensure_clean_live "${gw}"
+
+check "absent: powers off before the bake boot" before 'wait-off' 'startvm'
+check "absent: selects sysmaint offline before boot" before 'sysmaint-select:vmdk' 'startvm'
+check "absent: boots then waits for guestcontrol as sysmaint" before "startvm:${gw}" 'wait-guestctl:sysmaint'
+check "absent: runs dev-root as sysmaint" has 'exec:sysmaint:dev-root'
+check "absent: dev-root runs before the clean power off" before 'exec:sysmaint:dev-root' 'clean-poweroff'
+check "absent: clean power off before the snapshot take" before 'clean-poweroff' 'snap-take'
+check "absent: takes the clean-live snapshot stamped with this tool's provenance" \
+   has "snap-take:clean-live:desc=${PROV}"
+check "absent: does NOT delete a snapshot (none existed)" hasnt 'snap-delete'
+check "absent: marks the GW started (so a later die powers it off via on_exit)" \
+   is_true "${gw_started}"
+
+## ================================================================================================
+## 2. Snapshot PRESENT, provenance MATCH -> no-op (idempotent).
+## ================================================================================================
+SNAPLIST="$(printf '%s\n' 'CurrentSnapshotName="clean-live"' 'SnapshotName="clean-live"' "SnapshotDescription=\"${PROV}\"")"
+gw_started='false'
+true > "${RECORD}"
+vbox_ensure_clean_live "${gw}"
+
+check "match: no boot (bake short-circuited)" hasnt 'startvm'
+check "match: no snapshot take" hasnt 'snap-take'
+check "match: no snapshot delete" hasnt 'snap-delete'
+check "match: no dev-root" hasnt 'exec:sysmaint:dev-root'
+
+## ================================================================================================
+## 3. Snapshot PRESENT, STALE provenance -> delete + re-bake (never silently reuse).
+## ================================================================================================
+SNAPLIST="$(printf '%s\n' 'SnapshotName="clean-live"' 'SnapshotDescription="0000000000000000000000000000000000000000000000000000000000000000"')"
+gw_started='false'
+true > "${RECORD}"
+vbox_ensure_clean_live "${gw}"
+
+check "stale: deletes the stale snapshot" has 'snap-delete:clean-live'
+check "stale: deletes BEFORE re-taking" before 'snap-delete' 'snap-take'
+check "stale: re-bakes (boots + dev-root)" has 'exec:sysmaint:dev-root'
+check "stale: re-takes stamped with the CURRENT provenance" \
+   has "snap-take:clean-live:desc=${PROV}"
+
+## ================================================================================================
+## 4. The WS bakes the same way + marks ws_started (per-VM started flag).
+## ================================================================================================
+SNAPLIST=""
+ws_started='false'
+true > "${RECORD}"
+vbox_ensure_clean_live "${ws}"
+
+check "ws: takes the clean-live snapshot" has "snap-take:clean-live:desc=${PROV}"
+check "ws: marks the WS started" is_true "${ws_started}"
+
+printf '%s\n' "" "$(basename -- "$0"): ${pass} pass, ${fail} fail"
+[ "${fail}" -eq 0 ] || exit 1
+exit 0

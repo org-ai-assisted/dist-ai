@@ -111,21 +111,21 @@ assert_reject "select unknown state" rt_select_account kicksecure bogus 18-2-3-5
 
 ## rt_resolve_origin: the MANDATORY --source gate + artifact coupling. Echoes downloaded|built.
 ## Canaries: an absent/invalid source must REJECT (no default); official must forbid every
-## artifact flag; each built guest has exactly ONE shape (kicksecure=--iso, whonix=--ova pair),
-## and the wrong-guest shape is rejected. $args: source guest iso ova_gw ova_ws.
-assert_out "origin official kicksecure" "downloaded" rt_resolve_origin official kicksecure "" "" ""
-assert_out "origin official whonix" "downloaded" rt_resolve_origin official whonix "" "" ""
-assert_out "origin built kicksecure iso" "built" rt_resolve_origin built kicksecure /b.iso "" ""
-## whonix built: ovas are a provision-only input (enforced in main), so the pure gate accepts
-## both the test-run shape (no ovas) and the provision shape (ovas present).
-assert_out "origin built whonix test (no ova)" "built" rt_resolve_origin built whonix "" "" ""
-assert_out "origin built whonix provision (ova pair)" "built" rt_resolve_origin built whonix "" /g.ova /w.ova
-assert_reject "origin empty source (mandatory)" rt_resolve_origin "" kicksecure /b.iso "" ""
-assert_reject "origin bogus source" rt_resolve_origin bogus kicksecure /b.iso "" ""
-assert_reject "origin official forbids --iso" rt_resolve_origin official kicksecure /b.iso "" ""
-assert_reject "origin official forbids --ova-gw" rt_resolve_origin official whonix "" /g.ova ""
-assert_reject "origin built kicksecure needs --iso" rt_resolve_origin built kicksecure "" "" ""
-assert_reject "origin built kicksecure forbids --ova" rt_resolve_origin built kicksecure /b.iso /g.ova ""
+## artifact flag; each built guest has exactly ONE shape (kicksecure=--iso, whonix=--ova unified
+## appliance), and the wrong-guest shape is rejected. $args: source guest iso ova.
+assert_out "origin official kicksecure" "downloaded" rt_resolve_origin official kicksecure "" ""
+assert_out "origin official whonix" "downloaded" rt_resolve_origin official whonix "" ""
+assert_out "origin built kicksecure iso" "built" rt_resolve_origin built kicksecure /b.iso ""
+## whonix built: the ova is a provision-only input (enforced in main), so the pure gate accepts
+## both the test-run shape (no ova) and the provision shape (ova present).
+assert_out "origin built whonix test (no ova)" "built" rt_resolve_origin built whonix "" ""
+assert_out "origin built whonix provision (ova)" "built" rt_resolve_origin built whonix "" /unified.ova
+assert_reject "origin empty source (mandatory)" rt_resolve_origin "" kicksecure /b.iso ""
+assert_reject "origin bogus source" rt_resolve_origin bogus kicksecure /b.iso ""
+assert_reject "origin official forbids --iso" rt_resolve_origin official kicksecure /b.iso ""
+assert_reject "origin official forbids --ova" rt_resolve_origin official whonix "" /unified.ova
+assert_reject "origin built kicksecure needs --iso" rt_resolve_origin built kicksecure "" ""
+assert_reject "origin built kicksecure forbids --ova" rt_resolve_origin built kicksecure /b.iso /g.ova
 assert_reject "origin built whonix forbids --iso" rt_resolve_origin built whonix /b.iso /g.ova /w.ova
 assert_reject "origin built unknown guest" rt_resolve_origin built debian /b.iso "" ""
 

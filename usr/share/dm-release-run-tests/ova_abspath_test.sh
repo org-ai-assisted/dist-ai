@@ -5,7 +5,7 @@
 
 ## AI-Assisted
 
-## Regression for #814: a RELATIVE --ova-gw/--ova-ws must be canonicalized to an ABSOLUTE path at
+## Regression for #814: a RELATIVE --ova must be canonicalized to an ABSOLUTE path at
 ## parse time. A relative path passes the root-side readability precheck (relative to root's CWD)
 ## but then fails in VBoxManage run as the drop account (a different CWD) AFTER the import already
 ## deleted the existing VM. parse_args now realpath -m's each value. Drives the REAL parse_args
@@ -48,42 +48,25 @@ check() {
 ## reported by the dedicated readability check, not here). cd into the temp dir and pass a path
 ## relative to it.
 cd -- "${work}"
-parse_args whonix cli --source built --ova-gw sub/gw.ova --ova-ws deeper/ws.ova \
+parse_args whonix cli --source built --ova sub/unified.ova \
    --lane inst --version 18.2.3.0-g1 --provision
 
-## ova_gw/ova_ws are set by the sourced parse_args above (shellcheck cannot see that).
+## ova is set by the sourced parse_args above (shellcheck cannot see that).
 # shellcheck disable=SC2154
-case "${ova_gw}" in
+case "${ova}" in
    /*)
-      check "--ova-gw canonicalized to an absolute path" true
+      check "--ova canonicalized to an absolute path" true
       ;;
    *)
-      check "--ova-gw canonicalized to an absolute path" false "${ova_gw}"
+      check "--ova canonicalized to an absolute path" false "${ova}"
       ;;
 esac
-case "${ova_gw}" in
-   */sub/gw.ova)
-      check "--ova-gw preserves the given basename/subpath" true
+case "${ova}" in
+   */sub/unified.ova)
+      check "--ova preserves the given basename/subpath" true
       ;;
    *)
-      check "--ova-gw preserves the given basename/subpath" false "${ova_gw}"
-      ;;
-esac
-# shellcheck disable=SC2154
-case "${ova_ws}" in
-   /*)
-      check "--ova-ws canonicalized to an absolute path" true
-      ;;
-   *)
-      check "--ova-ws canonicalized to an absolute path" false "${ova_ws}"
-      ;;
-esac
-case "${ova_ws}" in
-   */deeper/ws.ova)
-      check "--ova-ws preserves the given basename/subpath" true
-      ;;
-   *)
-      check "--ova-ws preserves the given basename/subpath" false "${ova_ws}"
+      check "--ova preserves the given basename/subpath" false "${ova}"
       ;;
 esac
 
@@ -96,7 +79,7 @@ nl_target="${work}/gwtrail.ova"$'\n'
 touch -- "${nl_target}"
 ln --symbolic -- "${nl_target}" "${work}/gw-link.ova"
 nl_rc=0
-( parse_args whonix cli --source built --ova-gw "${work}/gw-link.ova" --ova-ws plain.ova \
+( parse_args whonix cli --source built --ova "${work}/gw-link.ova" \
    --lane inst --version 18.2.3.0-g1 --provision ) >/dev/null 2>&1 || nl_rc=$?
 case "${nl_rc}" in
    2)

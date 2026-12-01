@@ -54,6 +54,11 @@ source "${tool}"
 ## FW_MODE drives (the poll otherwise reads showvminfo too and would see the firmware stub).
 vm_state() { printf '%s' "poweroff"; }
 
+## Shadow the clean-live self-bake to a no-op: this suite locks the post-restore firmware-verify
+## tail, and the bake (its own VBoxManage reads of installed_disk_path etc.) is covered separately
+## by vbox_clean_live_prep_test.sh. Isolation shadow, same role as vm_state above.
+vbox_ensure_clean_live() { :; }
+
 pass=0
 fail=0
 check() { if [ "$2" -eq 0 ]; then pass=$(( pass + 1 )); printf '%s\n' "PASS: ${1}"; else fail=$(( fail + 1 )); printf '%s\n' "FAIL: ${1}"; fi }
