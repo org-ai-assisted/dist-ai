@@ -69,6 +69,10 @@ check "dmf: exactly 900 stays 900" \
 ## 0 would DISABLE timeout(1) -- the floor rescues the named suite from that.
 check "dmf: 0 (timeout-disabling) is raised to the floor" \
    "$(effective_timeout developer-meta-files-tests 0)" '900'
+## The website-tests delegation suite drives the real website-tests wrapper 4x end to
+## end (~400-500s); its 300 core budget is likewise floored to 900.
+check "delegation: 300 core budget is floored to 900" \
+   "$(effective_timeout website-tests-delegation-test 300)" '900'
 ## An unrelated suite has no floor: its budget passes through unchanged.
 check "other suite: 300 passes through unchanged" \
    "$(effective_timeout lockfile-tests 300)" '300'

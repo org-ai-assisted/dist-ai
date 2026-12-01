@@ -1635,6 +1635,14 @@ effective_timeout() {
          ## core cap. 900s clears it with margin while still catching a wedged suite.
          floor=900
          ;;
+      website-tests-delegation-test)
+         ## Drives the REAL website-tests wrapper end to end across its four delegation
+         ## scenarios; each run pays the wrapper's own ~25 unit regressions plus its full
+         ## lane battery (~95s/run on a dedicated sandbox), so the suite lands ~400-500s --
+         ## past the 300s core cap, and longer on a contended/provisioned guest. 900s
+         ## clears it with the same margin as the siblings while still catching a wedge.
+         floor=900
+         ;;
    esac
    case "${tmo}" in
       *[!0-9]*)
