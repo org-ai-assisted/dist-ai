@@ -1640,17 +1640,21 @@ RC
 ## Validate the TERMINALS + CASES token lists BEFORE any token can reach shoot()'s
 ## `safe-rm --force "${out}/${e}.${case}..."` (its discard paths and the no-window early-return).
 ## $1=TERMINALS $2=CASES $3=known terminals $4=known cases. Returns 2 (caller exits 2) + a reason on:
-##  - a NEWLINE in either: `read -ra <<<` stops at the first newline, so a multiline value silently
-##    drops every token after line 1 -- which bypasses the membership check for later tokens AND,
-##    for a LEADING newline, leaves an EMPTY set that runs 0 shots and exits 0 (a false green).
-##    These are space-separated lists; a newline is malformed input, so reject it.
+##  - CASES, or a NON-EMPTY TERMINALS, that splits to ZERO tokens (whitespace-only, e.g. ' ' or a
+##    tab): `${VAR:-default}` keeps it (non-null, so no fall-back to the default list) yet it names
+##    no shot -- the run would capture NOTHING and still exit 0, a false green. An EMPTY ('')
+##    TERMINALS is allowed: it is the --st-only sentinel (no emulator grid). CASES always needs >=1.
+##  - a NEWLINE in either: splitting is pinned to IFS=' ' so a newline (or tab) never separates
+##    tokens -- a multiline/tab value would otherwise read as a single bogus token or be truncated,
+##    and the space-bounded downstream `case " ${CASES} "` consumers only honour ASCII spaces. These
+##    are space-separated lists; reject a newline outright (clearer message than "unknown token").
 ##  - a case not in <known cases> / a terminal not in <known terminals>: --only is allow-listed at
 ##    parse time; the env CASES/TERMINALS paths must be too, else a traversal token (e.g.
 ##    '../../../x', which `type -P` accepts as executable) reaches safe-rm on a path OUTSIDE shots/.
-## Membership is matched over a read -ra array (NOT an unquoted `for`), so an exported CASES='*' /
-## TERMINALS='*' stays literal instead of glob-expanding against the cwd. Self-contained (inlines
-## membership rather than calling _known, which is defined below the source-safe boundary) so the
-## unit test can source this file and exercise it directly.
+## Membership is matched over an IFS=' ' read -ra array (NOT an unquoted `for`), so an exported
+## CASES='*' / TERMINALS='*' stays literal instead of glob-expanding against the cwd, and the split
+## is independent of the caller's ambient IFS. Self-contained (inlines membership rather than
+## calling _known, defined below the source-safe boundary) so the unit test can source + call it.
 shots_validate_token_lists() {  ## $1=TERMINALS $2=CASES $3=known-terminals $4=known-cases
    local terminals cases known_t known_c tok nl
    local -a tarr carr
@@ -1671,8 +1675,20 @@ shots_validate_token_lists() {  ## $1=TERMINALS $2=CASES $3=known-terminals $4=k
          return 2
          ;;
    esac
-   read -ra tarr <<< "${terminals}"
-   read -ra carr <<< "${cases}"
+   ## Pin IFS=' ' so only ASCII spaces separate tokens (a tab stays INSIDE a token and fails
+   ## membership, matching the space-bounded downstream consumers), regardless of ambient IFS.
+   IFS=' ' read -ra tarr <<< "${terminals}"
+   IFS=' ' read -ra carr <<< "${cases}"
+   ## A non-empty-but-tokenless TERMINALS (' '/tab) is garbage; empty '' is the --st-only sentinel.
+   if [ -n "${terminals}" ] && [ "${#tarr[@]}" -eq 0 ]; then
+      printf '%s\n' 'comparison-capture: TERMINALS is set but names no terminal (whitespace-only)' >&2
+      return 2
+   fi
+   ## CASES must always name at least one case (empty or whitespace-only would capture nothing).
+   if [ "${#carr[@]}" -eq 0 ]; then
+      printf '%s\n' 'comparison-capture: CASES names no case (empty or whitespace-only)' >&2
+      return 2
+   fi
    for tok in "${carr[@]}"; do
       case " ${known_c} " in
          *" ${tok} "*)
@@ -2205,11 +2221,12 @@ else
    TERMINALS="${TERMINALS:-${DEFAULT_TERMINALS}}"
 fi
 shots_validate_token_lists "${TERMINALS}" "${CASES}" "${DEFAULT_TERMINALS}" "${all_cases}" || exit "$?"
-## Validated above (members only, no newline); read -ra splits on whitespace WITHOUT globbing, so an
-## exported CASES='*' / TERMINALS='*' stays literal instead of glob-expanding the $HOME payload
-## files through the unquoted loops below.
-read -ra _terminals_arr <<< "${TERMINALS}"
-read -ra _cases_arr <<< "${CASES}"
+## Validated above (members only; no newline, tab, or empty/whitespace-only set). Split with the
+## SAME IFS=' ' the validator used, so these arrays carry exactly the validated token set; read -ra
+## splits WITHOUT globbing, so an exported CASES='*' / TERMINALS='*' stays literal instead of
+## glob-expanding the $HOME payload files through the unquoted loops below.
+IFS=' ' read -ra _terminals_arr <<< "${TERMINALS}"
+IFS=' ' read -ra _cases_arr <<< "${CASES}"
 
 ## Reliable reaping REQUIRES the safe-pgrep/safe-pkill wrappers -- fail loudly, never fall back.
 shots_require_safe_ps || exit 1

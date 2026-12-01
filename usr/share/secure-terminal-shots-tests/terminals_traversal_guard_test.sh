@@ -99,8 +99,18 @@ expect 'a LEADING newline in TERMINALS is rejected'        $'\nxterm' 'escape'  
 expect 'a newline in CASES is rejected'                    'xterm' $'escape\n../x'     '2' 'CASES must not contain a newline'
 ## Glob-safety: an exported '*' stays LITERAL (membership-checked), never expanded against the cwd.
 expect "CASES='*' stays literal (no cwd glob-expansion)"   'xterm' '*'                '2' "unknown case '*' in CASES"
+## A whitespace-only value is non-null (so ${VAR:-default} keeps it) yet names no token: it must be
+## rejected, not accepted into a 0-shot exit-0 (false green).
+expect 'a whitespace-only TERMINALS is rejected'           ' ' 'escape'               '2' 'TERMINALS is set but names no terminal'
+expect 'a whitespace-only CASES is rejected'               'xterm' ' '                '2' 'CASES names no case'
+expect 'an empty CASES is rejected'                        'xterm' ''                 '2' 'CASES names no case'
+## A tab does not separate tokens (IFS=' '), matching the space-bounded downstream consumers: a
+## tab-joined value is one non-member token, rejected -- never silently split + half-skipped.
+expect 'a tab in CASES is rejected (not split on tab)'     'xterm' $'escape\tcontrast' '2' 'unknown case'
 ## An empty TERMINALS (the --st-only path sets it) is valid: no emulator tokens to check.
 expect 'an empty TERMINALS list is accepted (st-only)'     '' 'escape'                '0' ''
+## Extra ASCII spacing around valid tokens is fine (IFS=' ' collapses runs).
+expect 'extra spaces around valid tokens are accepted'     '  xterm   st ' 'escape'   '0' ''
 
 printf '%s\n' '' "${pass} pass, ${fail} fail, 0 skip"
 if [ "${fail}" -ne 0 ]; then
