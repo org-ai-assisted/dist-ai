@@ -1680,6 +1680,14 @@ effective_timeout() {
          ## while still catching a genuinely wedged registry run.
          floor=1800
          ;;
+      systemcheck-tests-bwrap)
+         ## 13 scenario modules, each case spawning an unprivileged bwrap sandbox; the
+         ## per-case spawn cost dominates, so the suite makes STEADY progress (dots) yet
+         ## is nowhere near done at the 300s core cap on a contended OVH guest (killed
+         ## mid-run). 1200s lets it complete and report its real verdict while still
+         ## catching a genuinely wedged case.
+         floor=1200
+         ;;
    esac
    case "${tmo}" in
       *[!0-9]*)
