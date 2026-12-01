@@ -5,14 +5,19 @@
 
 ## AI-Assisted
 
-## Regression test for dm-check-unicode's Unicode allow-list mechanism.
+## Regression test for dm-check-unicode's Unicode allow-list mechanism. Sources
+## the REAL (source-able) gate and drives its check_unicode() directly, with the
+## Unicode wrapper replaced by a stub that emits canned bare filenames -- so the
+## test exercises the ACTUAL allow-list filter, not a reimplementation.
 ##
-## Some vendored / upstream files legitimately carry non-ASCII (e.g. translated
-## manpages), are not ours to change, and must not trip the Unicode check. This
-## drives the REAL 'whitelist_list' array and the REAL 'whitelist_pattern'
-## construction line out of the script (no drift), then applies the exact
-## production filter to assert a whitelisted path is excluded while a
-## non-whitelisted path is still reported (canary: the filter is not blanket-off).
+## Guards:
+##   1. the allow-list is non-empty (an emptied list = blanket pass).
+##   2. an EXACT allow-listed path is excluded, a non-allow-listed path survives.
+##   3. a sibling path that merely CONTAINS an allow-listed path (e.g.
+##      '<allow-listed>.bak') is NOT dropped -- the substring-match Trojan-Source
+##      bypass. check_unicode uses --fixed-strings --line-regexp (whole-line exact),
+##      so the sibling survives; the pre-fix unanchored ERE dropped it.
+##   4. the scan FAILS CLOSED: a wrapper error (exit >1) must not read as "clean".
 
 set -o errexit
 set -o nounset
@@ -29,9 +34,23 @@ else
 fi
 ## Standalone dmf component checkout wins (DEVELOPER_META_FILES_DIR); else the
 ## derivative-maker submodule path.
-script="${DEVELOPER_META_FILES_DIR:-${dm_checkout}/packages/kicksecure/developer-meta-files}/usr/bin/dm-check-unicode"
+dmf_dir="${DEVELOPER_META_FILES_DIR:-${dm_checkout}/packages/kicksecure/developer-meta-files}"
+script="${dmf_dir}/usr/bin/dm-check-unicode"
 if [ ! -r "${script}" ]; then
    printf '%s\n' "FATAL: dm-check-unicode not found at '${script}' (set DEVELOPER_META_FILES_DIR or DERIVATIVE_MAKER_DIR)." >&2
+   exit 1
+fi
+
+## Sourcing the gate sources helper-scripts' check_runtime.bsh (the was_executed
+## provider) via HELPER_SCRIPTS_PATH. Prefer a wired value; else the submodule
+## sibling of developer-meta-files. Its absence is an ENVIRONMENT bug -> FATAL.
+if [ -z "${HELPER_SCRIPTS_PATH:-}" ]; then
+   HELPER_SCRIPTS_PATH="$(cd -- "${dmf_dir}/.." && pwd)/helper-scripts"
+fi
+export HELPER_SCRIPTS_PATH
+check_runtime="${HELPER_SCRIPTS_PATH}/usr/libexec/helper-scripts/check_runtime.bsh"
+if [ ! -r "${check_runtime}" ]; then
+   printf '%s\n' "FATAL: check_runtime.bsh not readable at '${check_runtime}' (set HELPER_SCRIPTS_PATH)." >&2
    exit 1
 fi
 
@@ -44,83 +63,97 @@ fail() {
    test_failures=$((test_failures + 1))
 }
 
-## Materialize the production allow-list + pattern EXACTLY as the script builds them.
-## Reads the current script text, so the test cannot drift from the code it guards.
-## Pre-init both so a script that no longer defines them (renamed/refactored, the sed
-## matching nothing) leaves an EMPTY list/pattern -- a clean structural fail below --
-## rather than tripping 'set -o nounset' with an 'unbound variable' crash.
-whitelist_list=()
-whitelist_pattern=''
-eval "$( sed -n '/^whitelist_list=(/,/^)/p' -- "${script}" )"
-eval "$( sed -n '/^whitelist_pattern=/p' -- "${script}" )"
+## Source the REAL gate (was_executed guard keeps the scan from running).
+# shellcheck disable=SC1090  # subject path resolved at runtime from DEVELOPER_META_FILES_DIR
+source "${script}"
+
+if [ "$(type -t check_unicode)" = 'function' ]; then
+   pass "check_unicode() sourced from dm-check-unicode"
+else
+   fail "check_unicode() not defined after sourcing -- the Unicode check is not a source-able function"
+fi
+
+## Densely re-index the sourced allow-list (shellcheck cannot see a symbol defined
+## by a dynamically-resolved source), so later refs use 'dense', not whitelist_list.
+# shellcheck disable=SC2154  # whitelist_list is defined by the sourced dm-check-unicode
+dense=("${whitelist_list[@]}")
 
 ## Structural: the allow-list is NOT empty. An emptied list would turn the Unicode
-## check into a blanket pass for every path -- that is the regression this guards.
-## WHICH paths are whitelisted is dm-check-unicode's call; the test tracks the LIVE
-## list (see the behavioral check) rather than mandating a historical entry, so a
-## legitimate allow-list edit never false-fails it.
-if [ "${#whitelist_list[@]}" -ge 1 ]; then
-   pass "whitelist_list is non-empty (${#whitelist_list[@]} entries)"
+## check into a blanket pass. WHICH paths are allow-listed is dm-check-unicode's
+## call; the behavioral checks below track the LIVE list.
+if [ "${#dense[@]}" -ge 1 ]; then
+   pass "whitelist_list is non-empty (${#dense[@]} entries)"
 else
    fail "whitelist_list is empty -- the Unicode allow-list would blanket-pass"
 fi
 
-## Behavioral: run the SAME invert-match filter production uses. A non-whitelisted
-## hit must SURVIVE the filter; a whitelisted hit must be EXCLUDED. Uses the LIVE
-## pattern so the test cannot drift from the script's actual list.
-if [ "${#whitelist_list[@]}" -ge 1 ]; then
-   ## Re-index densely so the first element is [0] even if the source array was
-   ## sparse (a '[0]' read on a sparse/empty array crashes under nounset).
-   dense=("${whitelist_list[@]}")
-   entry="${dense[0]}"
-   ## A path no legitimate allow-list entry names.
-   other_hit='./not-whitelisted/unicode-check-canary:1: emoji here'
-
-   ## CANARY -- runs UNCONDITIONALLY. A non-whitelisted hit MUST survive the filter.
-   ## This is the load-bearing assertion: it fails on a blanket pattern (matches
-   ## everything), an over-broad '^./.*', AND a malformed ERE (grep errors -> empty
-   ## invert output -> the hit is dropped), each of which makes production's
-   ## 'grep -v -E ... || true' silently drop every Unicode hit. It must NOT be gated
-   ## behind the positive check below, or those cases slip through as a SKIP.
-   canary_filtered="$( printf '%s\n' "${other_hit}" \
-      | grep --invert-match --extended-regexp -- "${whitelist_pattern}" 2>/dev/null \
-      || true )"
-   case "${canary_filtered}" in
-      *"${other_hit}"*)
-         pass "a non-whitelisted unicode hit survives the filter (not blanket/over-matching)"
-         ;;
-      *)
-         fail "a non-whitelisted hit was filtered out -- the pattern is blanket, over-broad, or a malformed ERE"
-         ;;
-   esac
-
-   ## POSITIVE (best-effort) -- a path the first entry's ERE matches MUST be excluded.
-   ## Synthesize by dropping a trailing '.*' (the ':94:' suffix then satisfies it) and
-   ## keeping a literal path as-is; CONFIRM the live pattern matches it, else skip (an
-   ## unusual ERE form this cannot synthesize is not a false fail -- the canary above
-   ## already enforces the dangerous direction).
-   sample_base="${entry%.\*}"
-   sample_hit="${sample_base}:94: emoji here"
-   if grep --quiet --extended-regexp -- "${whitelist_pattern}" <<< "${sample_hit}" \
-      2>/dev/null; then
-      pos_filtered="$( printf '%s\n' "${sample_hit}" \
-         | grep --invert-match --extended-regexp -- "${whitelist_pattern}" 2>/dev/null \
-         || true )"
-      case "${pos_filtered}" in
-         *"${sample_hit}"*)
-            fail "whitelisted hit was NOT excluded by the whitelist"
-            ;;
-         *)
-            pass "whitelisted hit is excluded by the whitelist"
-            ;;
-      esac
-   elif ! grep --quiet -- '[][(){}.^$*+?|\]' <<< "${sample_base}"; then
-      ## A plain-literal entry (no ERE metacharacters) MUST match its own generated
-      ## pattern; a non-match there is a real regression, not an unsynthesizable form.
-      fail "supported literal entry '${entry}' no longer matches its own whitelist pattern"
-   else
-      printf '%s\n' "SKIP: could not synthesize a positive sample for entry '${entry}' (unusual ERE form); negative canary still enforced"
+## Stub the Unicode wrapper: emit STUB_UNICODE_OUTPUT (bare filenames, as the real
+## grep -l wrapper does) and return STUB_UNICODE_RC. A shell function is a valid
+## command for check_unicode's '"${grep_find_unicode_wrapper}" ...' call, so no
+## temp file is needed.
+stub_wrapper() {
+   if [ -n "${STUB_UNICODE_OUTPUT:-}" ]; then
+      printf '%s\n' "${STUB_UNICODE_OUTPUT}"
    fi
+   return "${STUB_UNICODE_RC:-0}"
+}
+## Consumed by the sourced check_unicode via dynamic scope (global override).
+# shellcheck disable=SC2034  # read by check_unicode() in the sourced subject
+grep_find_unicode_wrapper='stub_wrapper'
+
+entry="${dense[0]}"
+not_whitelisted='./not-whitelisted/unicode-check-canary'
+sibling="${entry}.bak"
+
+## BYPASS REGRESSION (finding #5): a non-allow-listed hit AND a sibling that only
+## CONTAINS an allow-listed path must both SURVIVE; the exact entry must not.
+export STUB_UNICODE_RC='0'
+STUB_UNICODE_OUTPUT="$(printf '%s\n' "${entry}" "${not_whitelisted}" "${sibling}")"
+export STUB_UNICODE_OUTPUT
+rc=0
+out="$( check_unicode 2>&1 )" || rc=$?
+
+if [ "${rc}" -ne 0 ]; then
+   pass "non-allow-listed Unicode hits make check_unicode fail (exit ${rc})"
+else
+   fail "check_unicode passed despite non-allow-listed hits -- allow-list over-matches"
+fi
+if grep --quiet --fixed-strings -- "${not_whitelisted}" <<< "${out}"; then
+   pass "a non-allow-listed hit survives the filter"
+else
+   fail "a non-allow-listed hit was filtered out -- allow-list is blanket/over-broad"
+fi
+if grep --quiet --fixed-strings -- "${sibling}" <<< "${out}"; then
+   pass "a sibling that merely contains an allow-listed path survives (no substring bypass)"
+else
+   fail "sibling '${sibling}' was dropped -- substring-match Trojan-Source bypass"
+fi
+if grep --quiet --line-regexp --fixed-strings -- "${entry}" <<< "${out}"; then
+   fail "the exact allow-listed entry was NOT excluded by the whitelist"
+else
+   pass "the exact allow-listed entry is excluded by the whitelist"
+fi
+
+## CLEAN: output containing ONLY allow-listed exact paths is OK (exit 0).
+STUB_UNICODE_OUTPUT="${entry}"
+export STUB_UNICODE_OUTPUT STUB_UNICODE_RC='0'
+rc=0
+check_unicode >/dev/null 2>&1 || rc=$?
+if [ "${rc}" -eq 0 ]; then
+   pass "output with only allow-listed paths is clean (exit 0)"
+else
+   fail "an all-allow-listed scan wrongly failed (exit ${rc})"
+fi
+
+## FAIL CLOSED (finding #4): a wrapper scan error (exit >1) must NOT read as clean.
+STUB_UNICODE_OUTPUT=''
+export STUB_UNICODE_OUTPUT STUB_UNICODE_RC='2'
+rc=0
+check_unicode >/dev/null 2>&1 || rc=$?
+if [ "${rc}" -ne 0 ]; then
+   pass "a Unicode scan error fails closed (exit ${rc}, not a false clean)"
+else
+   fail "a Unicode scan error (wrapper exit 2) read as clean -- fail-open gate"
 fi
 
 if [ "${test_failures}" -ne 0 ]; then

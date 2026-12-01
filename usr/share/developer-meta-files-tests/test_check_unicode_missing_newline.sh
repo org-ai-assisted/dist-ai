@@ -80,6 +80,25 @@ else
   fail "check_missing_newline() not defined -- the missing-newline check is not a source-able function"
 fi
 
+## ACE REGRESSION (declare -gA, not -A): the assoc arrays must stay GLOBAL even
+## when the gate is sourced from INSIDE a function. A plain 'declare -A' makes
+## git_symlink_paths function-local; it vanishes on return, and the later
+## '${git_symlink_paths[name]+_}' on the now-undeclared name makes bash evaluate
+## the subscript in ARITHMETIC context -- command execution via a crafted
+## filename (e.g. 'a[$(cmd)]'). Done in a subshell that first unsets the arrays,
+## so this shell's already-global copy cannot mask a non-global re-declaration.
+if ( unset git_symlink_paths symlink_whitelist
+     source_in_function() {
+       # shellcheck disable=SC1090  # subject path resolved at runtime from DEVELOPER_META_FILES_DIR
+       source "${script}"
+     }
+     source_in_function
+     declare -p git_symlink_paths >/dev/null 2>&1 ); then
+  pass "assoc arrays stay global when sourced inside a function (declare -gA)"
+else
+  fail "git_symlink_paths not global after in-function source -- declare -A not -gA, arithmetic-eval ACE risk"
+fi
+
 tmp_dir="$(mktemp --directory)"
 nl_dir=""
 cleanup_handler() {
