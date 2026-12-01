@@ -25,6 +25,12 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
+## Hermetic: clear EVERY ambient TEST_RESULTS_* so a caller's environment cannot steer the subject
+## (e.g. TEST_RESULTS_MIRROR_DIR redirecting the mirror install -d outside the work dir, or a
+## TEST_RESULTS_SITE_*=/nonexistent dying before rsync and voiding the positive control). run_subject
+## then sets ONLY the knobs each case needs. `${!TEST_RESULTS_@}` is empty-safe under set -u.
+unset "${!TEST_RESULTS_@}"
+
 script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
 repo_root="$(cd -- "${script_dir}/../../.." && pwd)"
 subject="${repo_root}/usr/bin/test-results-deploy"
