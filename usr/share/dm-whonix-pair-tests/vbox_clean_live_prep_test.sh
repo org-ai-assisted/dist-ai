@@ -159,6 +159,18 @@ line_of() { grep --line-number --max-count=1 --fixed-strings -- "$1" "${RECORD}"
 before()  { local a b; a="$(line_of "$1")"; b="$(line_of "$2")"; [ -n "${a}" ] && [ -n "${b}" ] && [ "${a}" -lt "${b}" ]; }
 has()     { grep --quiet --fixed-strings -- "$1" "${RECORD}"; }
 hasnt()   { ! grep --quiet --fixed-strings -- "$1" "${RECORD}"; }
+count()        { grep --count --fixed-strings -- "$1" "${RECORD}" || true; }
+last_line_of() { grep --line-number --fixed-strings -- "$1" "${RECORD}" | tail -1 | cut -d: -f1; }
+## The LEAK WS bakes a SECOND sysmaint-select (next_entry=persistent-sysmaint) into the flat base
+## AFTER the clean power off and BEFORE the snapshot take, so the restored snapshot boots sysmaint
+## with no per-run offline select on the unreadable diff child.
+ws_presnap_select() {
+   local sel pow take
+   sel="$(last_line_of 'sysmaint-select:vmdk')"
+   pow="$(line_of 'clean-poweroff')"
+   take="$(line_of 'snap-take')"
+   [ -n "${sel}" ] && [ -n "${pow}" ] && [ -n "${take}" ] && [ "${sel}" -gt "${pow}" ] && [ "${sel}" -lt "${take}" ]
+}
 
 ## ================================================================================================
 ## 1. Snapshot ABSENT -> full bake, correct step ORDER, provenance-stamped take.
@@ -179,6 +191,8 @@ check "absent: takes the clean-live snapshot stamped with this tool's provenance
 check "absent: does NOT delete a snapshot (none existed)" hasnt 'snap-delete'
 check "absent: marks the GW started (so a later die powers it off via on_exit)" \
    is_true "${gw_started}"
+check "absent(gw): no pre-snapshot sysmaint-select baked (count == 1; the GW defaults to user)" \
+   [ "$(count 'sysmaint-select:vmdk')" = 1 ]
 
 ## ================================================================================================
 ## 2. Snapshot PRESENT, provenance MATCH -> no-op (idempotent).
@@ -217,6 +231,10 @@ vbox_ensure_clean_live "${ws}"
 
 check "ws: takes the clean-live snapshot" has "snap-take:clean-live:desc=${PROV}"
 check "ws: marks the WS started" is_true "${ws_started}"
+check "ws(leak): bakes a SECOND sysmaint-select into the snapshot (count == 2)" \
+   [ "$(count 'sysmaint-select:vmdk')" = 2 ]
+check "ws(leak): the pre-snapshot sysmaint-select runs after the clean power off, before the take" \
+   ws_presnap_select
 
 ## ================================================================================================
 ## 5. A bake-time sysmaint-select provisioning failure must REMAP to SETUP_RC (INCONCLUSIVE), never
@@ -234,6 +252,20 @@ rc=0
 check "sysmaint-select failure remaps to SETUP_RC (not a false leak FAIL)" [ "${rc}" = "${SETUP_RC}" ]
 ## Restore the succeeding stub (harmless for the final summary, but keep the seam consistent).
 select_installed_sysmaint_offline() { rec "sysmaint-select:$3"; }
+
+## ================================================================================================
+## 6. The WS under mode=functional (the inst lane boots USER first) must NOT bake sysmaint-default --
+##    only the leak WS does. Guards the mode gate: a dom==ws-only gate would wrongly bake here and
+##    break boot_workstation_user.
+## ================================================================================================
+SNAPLIST=""
+ws_started='false'
+mode='functional'
+true > "${RECORD}"
+vbox_ensure_clean_live "${ws}"
+check "ws(functional): no sysmaint pre-select baked (count == 1; the inst lane boots user)" \
+   [ "$(count 'sysmaint-select:vmdk')" = 1 ]
+mode='leak'
 
 printf '%s\n' "" "$(basename -- "$0"): ${pass} pass, ${fail} fail"
 [ "${fail}" -eq 0 ] || exit 1

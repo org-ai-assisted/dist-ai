@@ -54,8 +54,17 @@ target="virtualbox"
 ws="ws-vm"
 share_dir="${work}/share"
 restore_fresh() { printf '%s' ""; }
+## Defensive seam: current boot_workstation_sysmaint does NOT resolve a disk, but a regression that
+## reintroduces the per-run offline select would call installed_disk_path first -- shadow it so that
+## call is isolated to the stubs (not the real VBoxManage) and the select.called sensor below fires.
+## Unreachable until such a regression (SC2317), BY DESIGN -- that is exactly what it guards.
+# shellcheck disable=SC2317
 installed_disk_path() { printf '%s\n' "${work}/disk.vmdk"; }
-select_installed_sysmaint_offline() { printf '%s' ""; }
+## boot_workstation_sysmaint no longer per-run offline-selects (the leak clean-live is baked to boot
+## sysmaint by default): record ANY call so the assertion below catches a regression that reintroduces
+## the offline mount of the restored differencing child, which qemu-nbd cannot read.
+# shellcheck disable=SC2317
+select_installed_sysmaint_offline() { printf '%s\n' 'CALLED' > "${work}/select.called"; }
 wait_guestcontrol_ready() { return 0; }
 story_snap() { printf '%s' ""; }
 
@@ -85,6 +94,11 @@ check "battery attach issues 'sharedfolder add --name shared'" \
   "$([ -n "${add_line}" ] && printf '%s' 0 || printf '%s' 1)"
 check "remove precedes add (idempotent re-attach, no VBOX_E_OBJECT_IN_USE)" \
   "$([ -n "${remove_line}" ] && [ -n "${add_line}" ] && [ "${remove_line}" -lt "${add_line}" ] && printf '%s' 0 || printf '%s' 1)"
+
+## The clean-live snapshot boots sysmaint by default, so the per-run offline select (an image-mount
+## of the restored differencing child that qemu-nbd cannot read) MUST be gone.
+check "boot_workstation_sysmaint does NOT per-run offline-select (unreadable diff-child mount eliminated)" \
+  "$([ ! -f "${work}/select.called" ] && printf '%s' 0 || printf '%s' 1)"
 
 printf '%s\n' "" "$(basename -- "$0"): ${pass} pass, ${fail} fail"
 [ "${fail}" -eq 0 ] || exit 1

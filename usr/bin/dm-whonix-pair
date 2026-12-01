@@ -1293,8 +1293,14 @@ on_exit() {
 ## a restore, unlike extradata); a snapshot baked by a DIFFERENT (e.g. pre-fix) dm-whonix-pair is NOT
 ## trusted -- it is deleted and re-baked. A leak oracle must never restore a base baked by a buggy
 ## version. Runs AS the VM-owner fleet user (per-$HOME VBox state), like every other vbox op here.
-## The one-shot grubenv select is consumed by the bake boot, so the snapshot still defaults to USER
-## (GW runs user; the WS lane re-selects sysmaint offline every run) -- see grub-select-next-boot-mode.
+## The bake boot consumes its own one-shot grubenv select. For the GW (and the functional WS) the
+## snapshot then defaults to USER. For the LEAK WS (mode=leak) a SECOND one-shot
+## next_entry=persistent-sysmaint is written offline into the still-FLAT base AFTER the bake boot,
+## just before the snapshot, so the snapshot carries an UNCONSUMED next_entry and every restore_fresh
+## boots sysmaint with NO per-run offline select. That is the whole point: qemu-nbd cannot read a VBox
+## differencing VMDK (its parent linkage is VBox-internal), so a per-run select on the RESTORED diff
+## child finds no filesystem -- baking it on the flat base here is the only place the offline mount
+## works. The leak WS boots exactly ONCE, so a one-shot selection is sufficient. See grub-select-next-boot-mode.
 vbox_ensure_clean_live() {
    local dom="$1" provenance snaplist desc disk
    provenance="$(sha256sum -- "${BASH_SOURCE[0]}" | cut -d' ' -f1)"
@@ -1341,6 +1347,16 @@ vbox_ensure_clean_live() {
    clean_poweroff || true
    wait_vm_off "${dom}" 20 \
       || die "${SETUP_RC}" "clean-live: '${dom}' did not power off after dev-root -- a provisioning failure, not a WS leak"
+   ## LEAK WS only: bake next_entry=persistent-sysmaint into the (still flat, powered-off) base so the
+   ## snapshot boots sysmaint on restore with NO per-run offline select on the unreadable diff child
+   ## (see the function header). The GW and the functional WS default to USER (they boot user first),
+   ## so this is gated on mode=leak AND dom=ws. Subshell remaps the offline-select FAIL_RC to SETUP_RC
+   ## here, like the bake-boot select above -- a bake-time provisioning failure is INCONCLUSIVE, never
+   ## a leak FAIL. 'disk' is still the flat base (the snapshot is not taken until the next line).
+   if [ "${dom}" = "${ws}" ] && [ "${mode}" = 'leak' ]; then
+      ( select_installed_sysmaint_offline "${disk}" "" vmdk ) \
+         || die "${SETUP_RC}" "clean-live: cannot pre-select sysmaint for the leak WS snapshot on '${dom}' -- a provisioning failure, not a WS leak"
+   fi
    ## Snapshot the powered-off, dev-root'd, BIOS-firmware state; stamp provenance in the description.
    "${VBOXMANAGE}" snapshot "${dom}" take "${SNAPSHOT}" --description "${provenance}" >/dev/null 2>&1 \
       || die "${SETUP_RC}" "clean-live: cannot take the '${SNAPSHOT}' snapshot on '${dom}' -- a provisioning failure, not a WS leak"
@@ -1452,14 +1468,11 @@ boot_workstation_sysmaint() {
    "${VBOXMANAGE}" sharedfolder remove "${ws}" --name shared >/dev/null 2>&1 || true
    "${VBOXMANAGE}" sharedfolder add "${ws}" --name shared --hostpath "${share_dir}" --readonly \
       || die "${SETUP_RC}" "${ws}: cannot attach the battery shared folder"
-   ## Select "PERSISTENT Mode | SYSMAINT Session" DETERMINISTICALLY offline (grubenv next_entry)
-   ## BEFORE power-on -- no OCR, no ~5s live-menu race into USER. The Workstation OVA disk is an
-   ## UNENCRYPTED .vmdk (no passphrase; format vmdk); restore_fresh left the VM powered off, so
-   ## the current disk is unlocked for the offline mount.
-   local ws_disk
-   ws_disk="$(installed_disk_path "${ws}")" \
-      || die "${SETUP_RC}" "${ws}: cannot resolve the system disk for offline SYSMAINT selection"
-   select_installed_sysmaint_offline "${ws_disk}" "" vmdk
+   ## No per-run offline SYSMAINT select: vbox_ensure_clean_live (mode=leak) baked an unconsumed
+   ## one-shot next_entry=persistent-sysmaint into the base grubenv, so this fresh restore boots
+   ## sysmaint on its own. A per-run select here would have to mount the restored DIFFERENCING child,
+   ## which qemu-nbd cannot read (VBox parent linkage is VBox-internal) -- it finds no filesystem.
+   ## Baking the selection on the flat base in the clean-live bake sidesteps that entirely.
    "${VBOXMANAGE}" startvm "${ws}" --type headless >/dev/null
    ws_started='true'
    wait_guestcontrol_ready sysmaint 300 \
