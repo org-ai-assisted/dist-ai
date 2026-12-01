@@ -225,35 +225,39 @@ else
 fi
 
 ## A non-ready, non-empty state ('starting', exit!=0) is NOT accepted: the loop
-## keeps re-probing until the cap, then returns 0 (best-effort). Assert it PROBED
-## AGAIN (>=2 probes) -- a subject that treats any non-empty output as ready
-## returns after ONE probe. The cap is 5s (not 2s) so >=2 probes occur reliably
-## even on a loaded runner: under a 2s cap a slow first probe plus the 1s
-## light_sleep could overrun it after a single probe and flake this assertion.
+## keeps re-probing. Proven DETERMINISTICALLY -- the stub returns 'starting' on
+## probe 1 and flips to 'running' on probe 2 (LEAPRUN_READY_ON_CALL=2), so a correct
+## whole-line subject rejects probe 1, re-probes, and returns 0 after EXACTLY 2
+## probes; a subject that treats any non-empty output as ready returns after 1.
+## No wall-clock dependence -- the old sleeps-to-cap >=2 assertion flaked under a
+## loaded runner (a scheduling stall exhausted the cap after a single probe).
 reset_stub
 export LEAPRUN_FAKE_RESULT='starting'
+export LEAPRUN_READY_ON_CALL='2'
 rc=0
-system_ready_wait_max_seconds=5 try_wait_for_system_ready || rc="$?"
+system_ready_wait_max_seconds=10 try_wait_for_system_ready || rc="$?"
 probe_calls="$(wc -l <"${probe_log}")"
-if [ "${rc}" = '0' ] && [ "${probe_calls}" -ge 2 ]; then
-   pass "'starting' not accepted -> kept probing to cap (${probe_calls} probes)"
+if [ "${rc}" = '0' ] && [ "${probe_calls}" = '2' ]; then
+   pass "'starting' not accepted -> re-probed, ready on 2nd (exactly 2 probes)"
 else
-   fail "'starting' -> rc=${rc}, probes=${probe_calls} (want 0, >=2)"
+   fail "'starting' -> rc=${rc}, probes=${probe_calls} (want 0, 2)"
 fi
 
 ## A state that merely CONTAINS 'running' as a substring ('not-running') is NOT
 ## ready: the match is whole-line. Regression: a subject using an unanchored
-## 'grep -E running|degraded' accepts it and returns after 1 probe. Cap 5s for
-## the same load-robust >=2-probe reason as the 'starting' case.
+## 'grep -E running|degraded' accepts it and returns after 1 probe. Same
+## deterministic 2-probe proof as the 'starting' case (stub flips to 'running' on
+## probe 2), not a wall-clock sleeps-to-cap assertion.
 reset_stub
 export LEAPRUN_FAKE_RESULT='not-running'
+export LEAPRUN_READY_ON_CALL='2'
 rc=0
-system_ready_wait_max_seconds=5 try_wait_for_system_ready || rc="$?"
+system_ready_wait_max_seconds=10 try_wait_for_system_ready || rc="$?"
 probe_calls="$(wc -l <"${probe_log}")"
-if [ "${rc}" = '0' ] && [ "${probe_calls}" -ge 2 ]; then
-   pass "'not-running' (substring) not accepted -> kept probing (${probe_calls} probes)"
+if [ "${rc}" = '0' ] && [ "${probe_calls}" = '2' ]; then
+   pass "'not-running' (substring) not accepted -> re-probed, ready on 2nd (exactly 2 probes)"
 else
-   fail "'not-running' -> rc=${rc}, probes=${probe_calls} (want 0, >=2)"
+   fail "'not-running' -> rc=${rc}, probes=${probe_calls} (want 0, 2)"
 fi
 
 ## CANARY (wall-clock): never ready, each probe SLOW (3s), cap 3s. A monotonic
