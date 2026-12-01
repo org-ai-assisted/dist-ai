@@ -257,7 +257,7 @@ class SystemcheckHardeningSelfCheck(ScenarioTestBase):
         self.assertFalse(
             r.has_severity('warning'),
             'a confined run (Seccomp: 2) must not warn: %r' % r.joined())
-        self.assertIn('confined', r.joined())
+        self.assertIn('seccomp filter is active', r.joined())
 
     def test_unconfined_seccomp0_warns_not_silent(self) -> None:
         r = self._run_with_seccomp('0')
