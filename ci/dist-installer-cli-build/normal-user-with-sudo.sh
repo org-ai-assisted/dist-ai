@@ -30,11 +30,16 @@ else
 fi
 
 ## The installer takes a per-user concurrency lock (helper-scripts lockfile.sh)
-## that needs a runtime dir. A CI container has no logind session to create
-## /run/user/<uid>, and 'sudo -u user' does not pass XDG_RUNTIME_DIR, so the
-## installer falls back to /run/user/${EUID} -- which must exist and be owned by
-## 'user'. Create it here (lockfile.sh documents that a pre-login caller must).
+## whose self-lock dir is /run/flocker/${EUID} under the ROOT-OWNED /run/flocker
+## (mode 0711), NOT the user-owned /run/user/${EUID}. A CI container has no logind
+## session + user-runtime-dir@.service to provision it, and a non-root caller fails
+## closed by design, so create it here as root -- what the drop-in does in production.
 user_uid="$(id --user user)"
-mkdir --parents -- "/run/user/${user_uid}"
-chown user -- "/run/user/${user_uid}"
-chmod 0700 -- "/run/user/${user_uid}"
+## -m applies to the deepest component only; /run exists and /run/flocker is made
+## first, so no intermediate dir takes a default mode here.
+# shellcheck disable=SC2174
+mkdir --parents --mode=0711 -- /run/flocker
+# shellcheck disable=SC2174
+mkdir --parents --mode=0700 -- "/run/flocker/${user_uid}"
+chown user -- "/run/flocker/${user_uid}"
+chmod 0700 -- "/run/flocker/${user_uid}"
