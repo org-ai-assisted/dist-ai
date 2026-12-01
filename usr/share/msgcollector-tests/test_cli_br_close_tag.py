@@ -58,6 +58,18 @@ class CliBrCloseTag(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(out, 'alpha\nbeta', f"{out!r}")
 
+    def test_split_close_tag_does_not_forge_newline(self) -> None:
+        ## grok: a GLOBAL '</br>' delete would glue '<' + '</br>' + 'br>' into a
+        ## '<br>' and forge a newline the raw text never had -- in CLI mode only the
+        ## first line gets the '[TYPE] [id]' prefix, so a forged second line reads as
+        ## an unprefixed status line. The pair-collapse (vs global delete) must NOT
+        ## synthesize a break here: the input has no literal '<br>'/'<br></br>'.
+        rc, out = _translate('status OK<</br>br>ERROR: compromised')
+        self.assertEqual(rc, 0, f"exit {rc}")
+        self.assertNotIn(
+            '\n', out,
+            f"must not forge a line break from a split close tag: {out!r}")
+
 
 if __name__ == '__main__':
     unittest.main()
