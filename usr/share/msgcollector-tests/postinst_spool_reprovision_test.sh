@@ -75,6 +75,17 @@ exit 0
 STUB
 chmod +x -- "${puh_dir}/per-uid-runtime-mount"
 
+## reprovision-active-spools sources check_runtime.bsh (for was_executed) via
+## HELPER_SCRIPTS_PATH. The fake tree overrides HELPER_SCRIPTS_PATH to stub
+## per-uid-runtime-mount, so the REAL check_runtime.bsh must resolve there too --
+## symlink the real lib in (a symlink, not a drifting copy).
+real_check_runtime="${HELPER_SCRIPTS_PATH:-}/usr/libexec/helper-scripts/check_runtime.bsh"
+if [ ! -r "${real_check_runtime}" ]; then
+  printf '%s\n' "FATAL: check_runtime.bsh not readable at ${real_check_runtime}." >&2
+  exit 1
+fi
+ln --symbolic -- "${real_check_runtime}" "${puh_dir}/check_runtime.bsh"
+
 ## Fake the systemd-running marker so the helper's active-session path runs even
 ## in a systemd-less CI container (systemctl itself is already stubbed above).
 systemd_marker="${workdir}/systemd-system"
