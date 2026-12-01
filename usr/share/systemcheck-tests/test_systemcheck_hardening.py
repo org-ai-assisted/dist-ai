@@ -285,7 +285,10 @@ class SystemcheckHardeningSelfCheck(ScenarioTestBase):
             r.has_severity('warning'),
             'an unconfined run (Seccomp: 0) must warn, not pass silently: %r'
             % r.joined())
-        self.assertIn('WITHOUT', r.joined())
+        ## Name the condition, not a stale token: the single unconfined branch
+        ## says "no seccomp sandbox active" (same wording whether Seccomp:0 or no
+        ## user manager was reachable).
+        self.assertIn('no seccomp sandbox active', r.joined())
 
 
 class LauncherSingleSource(unittest.TestCase):
