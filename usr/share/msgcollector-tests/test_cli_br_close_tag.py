@@ -58,6 +58,16 @@ class CliBrCloseTag(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(out, 'alpha\nbeta', f"{out!r}")
 
+    def test_adjacent_breaks_not_merged(self) -> None:
+        ## codex/grok: collapsing '<br></br>' straight to a newline let the next
+        ## rule's leading whitespace eat it, merging two explicit breaks into one.
+        ## '<br></br>' must reduce to a single '<br>' so the blank line survives.
+        rc, out = _translate('first<br></br><br>second')
+        self.assertEqual(rc, 0, f"exit {rc}")
+        self.assertEqual(
+            out, 'first\n\nsecond',
+            f"two explicit breaks must stay two newlines: {out!r}")
+
     def test_split_close_tag_does_not_forge_newline(self) -> None:
         ## grok: a GLOBAL '</br>' delete would glue '<' + '</br>' + 'br>' into a
         ## '<br>' and forge a newline the raw text never had -- in CLI mode only the
