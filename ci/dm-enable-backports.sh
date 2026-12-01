@@ -29,14 +29,28 @@ backports_list="${DM_BACKPORTS_LIST:-/etc/apt/sources.list.d/trixie-backports.li
 ## canonicalization, so a SECOND stanza for the same (URI,suite) that pins the .gpg SYMLINK
 ## while the base pins the canonical .pgp HARD-FAILS apt-get update (E: Conflicting values
 ## set for option Signed-By ...) AND leaves the broken .list on disk, wedging every later
-## apt call. Let apt itself enumerate configured suites -- no sources-file parsing -- and
-## skip the add when backports is present; the refresh below still runs either way.
-## '$(SUITE)' is apt-get's OWN format placeholder (expanded by apt, not the shell), so it
-## MUST stay single-quoted and literal. Do NOT add --no-release-info to "catch" a configured-
-## but-not-yet-updated suite: it drops $(SUITE) entirely (the Suite name comes from release
-## info), so the guard would then detect nothing. The worst case without it is a duplicate
-## IDENTICAL stanza (same canonical .pgp Signed-By) that apt dedups -- never the hard Signed-By
-## conflict this guards against.
+## apt call. So detection must be RELIABLE: a missed guard is not harmless here.
+##
+## Reclaim THIS enabler's own list FIRST. A prior run that wrote the conflicting .pgp stanza
+## leaves it on disk; left in place it would wedge the very refresh below (the conflict is
+## fatal) and could mask the base's deb822 suite in the guard. Removing our own target makes
+## the run idempotent and self-healing. backports_list is specifically the path THIS script
+## writes, so we only ever reclaim our own output.
+safe-rm --force -- "${backports_list}"
+
+## Refresh BEFORE the guard. apt-get indextargets' '$(SUITE)' is sourced from cached Release
+## info, which is ABSENT on a fresh target that has not yet run update -- so a trixie-backports
+## configured ONLY in a deb822 debian.sources is INVISIBLE to the guard pre-update, and the
+## add path would wrongly fire and write the conflicting stanza. One refresh first populates
+## the cache so the guard sees a deb822-configured suite; it also serves as the suite-enable
+## refresh for the already-configured branch (no second update needed there). The reclaim
+## above guarantees no conflicting .list wedges this call.
+## style-ok: allow-apt-get  -- 'apt-get update' never prompts.
+apt-get update --quiet
+
+## Let apt itself enumerate configured suites -- no sources-file parsing. '$(SUITE)' is
+## apt-get's OWN format placeholder (expanded by apt, not the shell), so it MUST stay
+## single-quoted and literal.
 # shellcheck disable=SC2016
 configured_suites="$(apt-get indextargets --format '$(SUITE)')"
 if grep --quiet --line-regexp -- 'trixie-backports' <<< "${configured_suites}"; then
@@ -55,7 +69,8 @@ else
    printf '%s\n' \
       'deb [signed-by=/usr/share/keyrings/debian-archive-keyring.pgp] http://deb.debian.org/debian trixie-backports main' \
       >"${backports_list}"
+   ## Refresh again to pick up the just-added suite. Only the add path needs this second
+   ## update; the skip path was already refreshed above.
+   ## style-ok: allow-apt-get  -- 'apt-get update' never prompts.
+   apt-get update --quiet
 fi
-
-## style-ok: allow-apt-get  -- 'apt-get update' never prompts.
-apt-get update --quiet

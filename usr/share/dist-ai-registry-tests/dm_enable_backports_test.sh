@@ -10,15 +10,22 @@
 ## is locatable.
 ##
 ## WHY the edges matter:
-## - already-configured: a base image that ALREADY ships trixie-backports pins Signed-By to
-##   the canonical debian-archive-keyring.pgp. APT compares Signed-By as a LITERAL string, so
-##   a SECOND stanza for the same (URI,suite) pinning the .gpg symlink HARD-FAILS apt-get
-##   update (E: Conflicting values ... Signed-By) and leaves the broken .list on disk, wedging
-##   every later apt call. The enabler must detect the configured suite and add nothing.
+## - already-configured via deb822, PRE-UPDATE: a base image that ships trixie-backports in
+##   its deb822 debian.sources pins Signed-By to the .gpg SYMLINK. apt-get indextargets'
+##   $(SUITE) is sourced from CACHED Release info, which is ABSENT on a fresh target that has
+##   not yet run update -- so the suite is INVISIBLE to a naive guard pre-update. If the guard
+##   then falls through and writes a SECOND stanza pinning the canonical .pgp real file, APT
+##   (literal-string Signed-By compare, no symlink canonicalization) HARD-FAILS apt-get update
+##   (E: Conflicting values ... Signed-By) and leaves the broken .list on disk, wedging every
+##   later apt call. The enabler must detect the configured suite and add nothing.
+## - recovery: a prior run's leftover conflicting .pgp .list must be reclaimed BEFORE the
+##   refresh, or it wedges the very update the enabler depends on.
 ## - not-configured: it must write the stanza, 0644, key-pinned to the canonical .pgp path.
 ##
 ## Drives the REAL script with apt-get STUBBED (so no root/network) and DM_BACKPORTS_LIST
-## pointed at a scratch file. No source tree is FATAL (exit 1), not a skip. No root, no network.
+## pointed at a scratch file. The stub models the two behaviors the enabler must survive:
+## $(SUITE) is empty until an update has run, and a Signed-By conflict fails the update.
+## No source tree is FATAL (exit 1), not a skip. No root, no network.
 
 set -o errexit
 set -o nounset
@@ -69,47 +76,91 @@ fail() {
   failures=$(( failures + 1 ))
 }
 
-## A stubbed 'apt-get' on PATH: 'indextargets' prints the suites named in STUB_SUITES (one per
-## line), 'update' records that it ran, everything else is a no-op. The enabler must consult the
-## real apt (no sources-file parsing of our own) AND still refresh regardless of the branch taken.
+## A stubbed 'apt-get' on PATH modelling the REAL behavior the enabler must survive (the
+## enabler must consult the real apt -- no sources-file parsing of its own):
+##  - indextargets: $(SUITE) comes from CACHED Release info -> EMPTY until an update has run,
+##    even for a suite configured ONLY in a deb822 debian.sources (STUB_BASE_BACKPORTS=yes).
+##    This reproduces the pre-update race. After an update it enumerates the configured suites
+##    (base deb822 + any .list present).
+##  - update: a Signed-By conflict (base deb822 pins the .gpg symlink for trixie-backports
+##    while a second .list pins the .pgp real file) makes apt-get update HARD-FAIL non-zero and
+##    does NOT refresh the cache -- exactly the wedge a missed guard triggers. Otherwise it
+##    records that it ran (the update-marker gates indextargets' post-update visibility).
 stub_dir="${work_dir}/stub"
 mkdir -p -- "${stub_dir}"
 cat > "${stub_dir}/apt-get" <<'STUB'
 #!/bin/bash
 set -o nounset
+backports_list="${DM_BACKPORTS_LIST:-}"
 case "${1:-}" in
-  indextargets) printf '%s' "${STUB_SUITES:-}" ;;
-  update) printf 'ran\n' >> "${STUB_UPDATE_MARKER}" ;;
+  indextargets)
+    ## pre-update: no cached Release info -> nothing (the race this test reproduces).
+    [ -s "${STUB_UPDATE_MARKER}" ] || exit 0
+    printf '%s\n' 'trixie' 'trixie-updates'
+    if [ "${STUB_BASE_BACKPORTS:-no}" = 'yes' ] || [ -e "${backports_list}" ]; then
+      printf '%s\n' 'trixie-backports'
+    fi
+    ;;
+  update)
+    if [ "${STUB_BASE_BACKPORTS:-no}" = 'yes' ] && [ -e "${backports_list}" ] \
+       && grep --quiet -- 'debian-archive-keyring.pgp' "${backports_list}"; then
+      printf '%s\n' 'E: Conflicting values set for option Signed-By regarding source http://deb.debian.org/debian trixie-backports' >&2
+      exit 100
+    fi
+    printf 'ran\n' >> "${STUB_UPDATE_MARKER}"
+    ;;
   *) ;;
 esac
 STUB
 chmod +x -- "${stub_dir}/apt-get"
 
-run_enabler() {  ## $1=STUB_SUITES value  $2=backports-list path  $3=update-marker path
-  PATH="${stub_dir}:${PATH}" STUB_SUITES="$1" STUB_UPDATE_MARKER="$3" \
+run_enabler() {  ## $1=STUB_BASE_BACKPORTS (yes|no)  $2=backports-list path  $3=update-marker path
+  PATH="${stub_dir}:${PATH}" STUB_BASE_BACKPORTS="$1" STUB_UPDATE_MARKER="$3" \
     DM_BACKPORTS_LIST="$2" bash -- "${enabler}"
 }
 
-## ---- already configured: enabler must NOT write a second (conflicting) stanza -----------
+## ---- pre-update deb822 base: the enabler must NOT write a conflicting second stanza -------
+## CANARY: on the current/broken code the pre-update indextargets is empty, the guard misses
+## the deb822-configured suite, a .pgp stanza is written, and the next update HARD-FAILS.
 list_a="${work_dir}/a.list"
 marker_a="${work_dir}/a.update"
 rc_a=0
-run_enabler $'trixie\ntrixie-updates\ntrixie-backports' "${list_a}" "${marker_a}" || rc_a=$?
+run_enabler yes "${list_a}" "${marker_a}" || rc_a=$?
 if [ "${rc_a}" -ne 0 ]; then
-  fail "already-configured path exited '${rc_a}' (want 0)"
+  fail "pre-update deb822 base: enabler exited '${rc_a}' (want 0 -- the pre-update indextargets race must not wedge apt)"
 fi
 if [ -e "${list_a}" ]; then
-  fail "a second trixie-backports stanza was written despite it already being configured (Signed-By conflict risk)"
+  fail "pre-update deb822 base: a conflicting .pgp stanza was written though the base already configures trixie-backports via deb822"
 fi
 if [ ! -s "${marker_a}" ]; then
-  fail "already-configured path skipped the apt-get update refresh"
+  fail "pre-update deb822 base: apt-get update never ran"
+fi
+
+## ---- recovery: a prior run's conflicting .pgp .list must be reclaimed first --------------
+list_c="${work_dir}/c.list"
+marker_c="${work_dir}/c.update"
+## Simulate the leftover a prior buggy run wrote: a .pgp stanza conflicting with the deb822 base.
+install --mode=0644 /dev/null "${list_c}"
+printf '%s\n' \
+  'deb [signed-by=/usr/share/keyrings/debian-archive-keyring.pgp] http://deb.debian.org/debian trixie-backports main' \
+  >"${list_c}"
+rc_c=0
+run_enabler yes "${list_c}" "${marker_c}" || rc_c=$?
+if [ "${rc_c}" -ne 0 ]; then
+  fail "recovery: enabler exited '${rc_c}' (want 0 -- a prior conflicting .list must be reclaimed, not wedge the refresh)"
+fi
+if [ -e "${list_c}" ]; then
+  fail "recovery: a prior conflicting .pgp .list was not reclaimed (it would wedge every later apt call)"
+fi
+if [ ! -s "${marker_c}" ]; then
+  fail "recovery: apt-get update never ran"
 fi
 
 ## ---- not configured: enabler writes the stanza, 0644, pinned to the canonical .pgp ------
 list_b="${work_dir}/b.list"
 marker_b="${work_dir}/b.update"
 rc_b=0
-run_enabler $'trixie\ntrixie-updates' "${list_b}" "${marker_b}" || rc_b=$?
+run_enabler no "${list_b}" "${marker_b}" || rc_b=$?
 if [ "${rc_b}" -ne 0 ]; then
   fail "not-configured path exited '${rc_b}' (want 0)"
 fi
