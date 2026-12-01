@@ -82,6 +82,13 @@ git -C "${seed}" \
 git -C "${seed}" -c core.hooksPath=/dev/null branch ai
 git -C "${seed}" push --quiet -- "${companion_remote}" master ai
 
+## Bait for the ls-remote tail-match hole: a TAG literally named
+## 'refs/heads/tagbait' (stored at refs/tags/refs/heads/tagbait) with NO branch
+## of that name. An exit-code-only probe of pattern 'refs/heads/tagbait'
+## tail-matches this tag and false-positives; an exact field compare must not.
+git -C "${seed}" -c core.hooksPath=/dev/null tag 'refs/heads/tagbait' ai
+git -C "${seed}" push --quiet -- "${companion_remote}" 'refs/tags/refs/heads/tagbait'
+
 ## Run the resolver and echo the ref it chose.
 ## Args: repo, sha, branch, companion-repo, [remote-url].
 resolve() {
@@ -131,6 +138,10 @@ check 'the branch literally named master falls back' 'master' \
    'org-ai-assisted/some-consumer' 'sha1' 'master' 'org-ai-assisted/dist-ai'
 check 'an unreachable remote falls back, does not fail' 'master' \
    'org-ai-assisted/some-consumer' 'sha1' 'ai' 'org-ai-assisted/dist-ai' "${work}/no-such-repo-9f3a2b"
+## A tag whose name tail-matches refs/heads/<branch> must NOT be taken for the
+## branch -- only an exact refs/heads/<branch> output line counts.
+check 'a tag tail-matching refs/heads/<branch> does not false-positive' 'master' \
+   'org-ai-assisted/some-consumer' 'sha1' 'tagbait' 'org-ai-assisted/dist-ai' "${companion_remote}"
 
 printf '%s\n' '' "${pass_count} pass, ${fail_count} fail, 0 skip"
 [ "${fail_count}" -eq 0 ]
