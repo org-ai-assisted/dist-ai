@@ -87,16 +87,20 @@ fi
 ## the subscript in ARITHMETIC context -- command execution via a crafted
 ## filename (e.g. 'a[$(cmd)]'). Done in a subshell that first unsets the arrays,
 ## so this shell's already-global copy cannot mask a non-global re-declaration.
+## The ACE-relevant property is ASSOCIATIVE, not merely set: an indexed array
+## '${arr[key]+_}' still arithmetic-evaluates the subscript. So assert the '-A'
+## attribute in 'declare -p' (prints 'declare -A name=...'), not just that the name
+## is set -- a global INDEXED array would satisfy a bare success and false-pass.
 if ( unset git_symlink_paths symlink_whitelist
      source_in_function() {
        # shellcheck disable=SC1090  # subject path resolved at runtime from DEVELOPER_META_FILES_DIR
        source "${script}"
      }
      source_in_function
-     declare -p git_symlink_paths >/dev/null 2>&1 ); then
-  pass "assoc arrays stay global when sourced inside a function (declare -gA)"
+     [[ "$(declare -p git_symlink_paths 2>/dev/null)" == "declare -A"* ]] ); then
+  pass "git_symlink_paths stays a global ASSOCIATIVE array when sourced inside a function (declare -gA)"
 else
-  fail "git_symlink_paths not global after in-function source -- declare -A not -gA, arithmetic-eval ACE risk"
+  fail "git_symlink_paths not a global associative array after in-function source -- indexed/local/missing, arithmetic-eval ACE risk"
 fi
 
 tmp_dir="$(mktemp --directory)"
