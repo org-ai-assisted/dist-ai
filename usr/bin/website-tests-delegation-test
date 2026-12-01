@@ -227,7 +227,7 @@ driver_env="WEBSITE_TESTS_SANDBOX_DRIVER=${stub_dir}/driver"
 safe-rm --force -- "${marker}"
 rc="$(run_wrapper "${driver_env}" 'DRIVER_RC=1')"
 if [ "${rc}" != '0' ]; then pass 'delegated failure -> wrapper non-zero'; else fail "delegated failure swallowed to green (rc=${rc})"; fi
-if [ -f "${marker}" ]; then pass 'driver invoked on delegation'; else fail 'driver not invoked (no delegation happened)'; fi
+if [ -f "${marker}" ]; then pass 'driver invoked on delegation'; else fail 'driver not invoked (no delegation happened)'; printf '%s\n' '--- wrapper output (an earlier required lane likely FATALed before delegation) ---' >&2; cat -- "${out}" >&2; fi
 if ! grep --quiet 'no sandbox' -- "${out}"; then pass 'no false SKIP emitted while delegating'; else fail 'wrapper printed the no-sandbox SKIP while a driver was available'; fi
 
 ## Scenario 2: delegated SUCCESS must pass (and confirms check_site passes on these

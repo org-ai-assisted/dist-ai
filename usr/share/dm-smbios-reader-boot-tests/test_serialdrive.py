@@ -52,6 +52,9 @@ class _FakeGetty:
         ## starts in 'shell', a still-booting getty starts with an empty wire.
         self.state = state
         self.entered_user = None
+        ## Count split-token probe rounds the driver sends, so a test can assert the
+        ## fast-reject bailed EARLY (deterministic) instead of racing a wall clock.
+        self.probe_rounds = 0
         self._pending = ""
         ## The getty prompt is already on the wire when the driver attaches.
         self.buf = "\nhostname login: " if buf is None else buf
@@ -68,6 +71,10 @@ class _FakeGetty:
             self._accept_line(line)
 
     def _accept_line(self, line):
+        ## Every shell-readiness probe round sends the split-token printf, regardless of the
+        ## current state -- count them here so a test can bound the number of rounds.
+        if "DM<>" in line and "printf" in line:
+            self.probe_rounds += 1
         if self.state == "shell":
             self._shell_sendline(line)
         elif self.state == "login":
@@ -293,10 +300,11 @@ def test_login_wrong_password_rejected_fast():
     ## the 'Login incorrect' fail_re, not burn every probe round.
     getty = _FakeGetty(os.getpid(), account="user", password="secret")
     session = _session(getty)
-    start = time.monotonic()
     assert session.login("user", "", probe_timeout=2) is False
-    ## Fails within a couple of short probes, not the full rounds*probe_timeout.
-    assert time.monotonic() - start < 15
+    ## Bailed via the 'Login incorrect' fail_re within a round or two -- did NOT burn every
+    ## probe round. A round COUNT, not wall-clock: a contended host inflates elapsed time
+    ## (the overall deadline already caps it), so the clock flakes while the count does not.
+    assert getty.probe_rounds <= 2, getty.probe_rounds
 
 
 def test_login_wrong_account_rejected():

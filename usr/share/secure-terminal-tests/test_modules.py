@@ -1376,7 +1376,11 @@ def _wd_wait(path, want, timeout=5.0):
     _end = time.monotonic() + timeout
     while time.monotonic() < _end:
         _txt = _wd_read(path)
-        if _txt.count('hang detected') >= want:
+        ## Require the faulthandler stack too, not just the banner: _dump writes the
+        ## banner+'stalled' line (write #1) and the all-thread stack (write #2) as SEPARATE
+        ## flushes, so under coverage load the reader can observe the banner before the stack
+        ## lands -- waiting only on the banner then asserting on the stack is a race.
+        if _txt.count('hang detected') >= want and ('Thread' in _txt or 'File "' in _txt):
             return _txt
         time.sleep(0.05)
     return _wd_read(path)

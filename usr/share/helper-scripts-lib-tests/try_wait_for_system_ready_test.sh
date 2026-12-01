@@ -110,7 +110,15 @@ if [ "$*" != 'system-ready-check' ]; then
 fi
 printf '%s\n' 'call' >>"${LEAPRUN_PROBE_LOG}"
 if [ "${LEAPRUN_FAKE_DELAY:-0}" -gt 0 ]; then
-   sleep "${LEAPRUN_FAKE_DELAY}"
+   ## Model production (systemctl): die PROMPTLY on SIGTERM. A FOREGROUND 'sleep' in a
+   ## non-interactive bash defers the signal until it returns, so the subject's
+   ## 'timeout --kill-after=3' could not actually bound the probe and a loaded runner
+   ## overshot the wall-clock band. Background the sleep + kill it on TERM so the configured
+   ## probe timeout genuinely holds.
+   sleep "${LEAPRUN_FAKE_DELAY}" &
+   _sp="$!"
+   trap 'kill "${_sp}" 2>/dev/null || true; exit 143' TERM
+   wait "${_sp}"
 fi
 out="${LEAPRUN_FAKE_RESULT:-}"
 calls="$(wc -l <"${LEAPRUN_PROBE_LOG}")"
