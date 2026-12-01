@@ -420,5 +420,40 @@ assert "the raw-JSON fallback card redacts its addresses" no_dotted_quad "${shot
 assert "the raw-JSON fallback card keeps the non-address context" \
    grep --quiet --fixed-strings --recursive 'unsplittable capture' "${shot_dir}"
 
+## --- ip-redact edge cases (direct filter): terminal punctuation + wide IPv6 ------------------
+## CodeRabbit (Major, privacy): an IP ending a sentence ("exit IP 204.8.96.109.") was NOT redacted
+## -- the trailing '.' broke the lookahead -- and a compressed 8-colon IPv6 exceeded the candidate
+## pattern; both leaked the raw address. A 5-component build token must still NOT be partial-matched.
+redact_one() { printf '%s' "$1" | "${IP_REDACT}"; }
+assert "an IPv4 ending a sentence is redacted (period preserved)" \
+   test "$(redact_one 'exit IP 204.8.96.109.')" = 'exit IP [ip redacted].'
+assert "IPv4s before commas are redacted" \
+   test "$(redact_one 'targets 1.1.1.1, 8.8.8.8 done')" = 'targets [ip redacted], [ip redacted] done'
+assert "an IPv6 ending a sentence is redacted (period preserved)" \
+   test "$(redact_one 'saw 2001:db8::1.')" = 'saw [ip redacted].'
+assert "a compressed 8-colon IPv6 is redacted" \
+   test "$(redact_one 'addr 2001:db8:1:2:3:4:5:: end')" = 'addr [ip redacted] end'
+assert "a full 8-group IPv6 is redacted" \
+   test "$(redact_one 'addr 2001:db8:1:2:3:4:5:6 end')" = 'addr [ip redacted] end'
+assert "a :port after an IPv4 is preserved" \
+   test "$(redact_one 'from 162.159.200.123:123 now')" = 'from [ip redacted]:123 now'
+assert "a 5-component dotted build token is NOT partial-matched as an IP" \
+   test "$(redact_one 'build 18.2.1.9.0 tag')" = 'build 18.2.1.9.0 tag'
+
+## --- fail-closed: a non-runnable redactor WITHHOLDS (never publishes raw / never silent-empty) --
+## CodeRabbit (Minor): a failed filter made the substitutions empty and story_card published a blank
+## body -- silently losing the evidence AND risking a raw leak. Now the field is withheld with an
+## honest marker and the raw input is NEVER published. CANARY: pre-fix published raw/empty.
+shot_dir="${work}/redaction-failclosed"
+mkdir --parents -- "${shot_dir}"
+## Subshell so the IP_REDACT override does not leak into later assertions (a prefix on a FUNCTION
+## call persists in the shell); /bin/false stands in for a redactor that cannot run.
+( IP_REDACT=/bin/false story_battery_cards 60 leak-battery "${redaction_json}" ) 2>/dev/null
+assert "a failed redactor publishes NO raw address (no dotted-quad)" no_dotted_quad "${shot_dir}"
+assert "a failed redactor withholds the body with an honest marker (not silent-empty)" \
+   grep --quiet --fixed-strings --recursive 'IP redaction failed' "${shot_dir}"
+assert "a failed redactor still writes the cards (evidence structure not dropped)" \
+   test "$(card_count "${shot_dir}")" -gt 1
+
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ] || exit 1

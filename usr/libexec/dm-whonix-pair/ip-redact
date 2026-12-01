@@ -32,19 +32,26 @@ import sys
 
 PLACEHOLDER = "[ip redacted]"
 
-## Candidate IPv4: four dotted 1-3 digit groups, not glued to a surrounding word/dot (so a
-## 5-component token or an identifier is not partially matched). Validated below before masking.
-_IPV4 = re.compile(r"(?<![\w.])\d{1,3}(?:\.\d{1,3}){3}(?![\w.])")
+## Candidate IPv4: four dotted 1-3 digit groups, not glued to a LEADING word/dot (no partial match
+## inside a longer token). The trailing guard is `(?!\d)(?!\.\d)`, NOT `(?![\w.])`: a terminal
+## period is sentence punctuation to PRESERVE ("exit IP 204.8.96.109." must still redact the
+## address), while `.<digit>` means a 5th octet (a longer dotted token like a 18.2.1.9.0 build
+## string), which must NOT be partially matched. Validated with ipaddress below before masking.
+_IPV4 = re.compile(r"(?<![\w.])\d{1,3}(?:\.\d{1,3}){3}(?!\d)(?!\.\d)")
 
 ## Candidate IPv6: at least two colon-separated hex groups (so a lone "a:b" time/ratio is not a
 ## candidate), allowing "::" compression via empty groups; an optional %zone is captured so it is
-## masked with the address. Not glued to a surrounding hex/colon/dot run. Validated below.
+## masked with the address. Up to 8 colon-groups -- a full 8-group address has 7 separators, but a
+## trailing "::" compression adds one (2001:db8:1:2:3:4:5::), so {2,7} dropped it; {2,8} covers it.
+## Not glued to a LEADING hex/colon/dot run. Trailing guard `(?![0-9A-Fa-f:])(?!\.\d)`: a terminal
+## period is preserved (redact "2001:db8::1."), `.<digit>` (an IPv4-mapped tail) is not split.
+## Validated with ipaddress below (an over-broad candidate that is not a real address is left as-is).
 _IPV6 = re.compile(
     r"(?<![0-9A-Fa-f:.])"
     r"(?=[0-9A-Fa-f:]*:)"
-    r"(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}"
+    r"(?:[0-9A-Fa-f]{0,4}:){2,8}[0-9A-Fa-f]{0,4}"
     r"(?:%[0-9A-Za-z._-]+)?"
-    r"(?![0-9A-Fa-f:.])")
+    r"(?![0-9A-Fa-f:])(?!\.\d)")
 
 
 def _v4(match):
