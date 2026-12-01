@@ -76,6 +76,16 @@ cleanup() {
 }
 trap cleanup EXIT
 
+## Point the standalone's flock lock-dir at a test-owned tmpdir (the seam the subject
+## documents, FLOCKER_RUN_DIR_BASE). This test EXECUTES the standalone, so its flock
+## re-exec gate runs; the gate auto-creates the per-uid dir only for root, so a non-root
+## test must pre-create a caller-owned one -- else it fails closed "no per-user lock dir
+## with proper ownership at /run/flocker/<uid>" (the sibling lockfile suites do the same).
+FLOCKER_RUN_DIR_BASE="${work}/flockerbase"
+export FLOCKER_RUN_DIR_BASE
+mkdir --mode=0711 -- "${FLOCKER_RUN_DIR_BASE}"
+mkdir --mode=0700 -- "${FLOCKER_RUN_DIR_BASE}/$(id --user)"
+
 ## PATH 'sudo' stub: drop sudo's own options up to '--' and exec the command
 ## directly. root_cmd always invokes 'sudo [--user U] [--chdir D] -- cmd ...', so
 ## the real privileged commands run as the test user; a genuinely-absent command
