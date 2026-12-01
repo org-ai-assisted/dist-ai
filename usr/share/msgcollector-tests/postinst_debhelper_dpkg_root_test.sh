@@ -69,6 +69,36 @@ condition_has() {
   return 1
 }
 
+## True iff NEEDLE (the teardown/reprovision call's absolute path) appears on EXACTLY
+## ONE code line of FILE (comments stripped) AND that line is INDENTED -- nested inside
+## a block, not a column-0 unconditional statement. Paired with condition_has (the
+## guard text present on a code line), this catches the realistic un-gating accident:
+## a SECOND unconditional call added beside the guarded one (count != 1), or the sole
+## call demoted to an unconditional column-0 statement (not indented). NOT a bash
+## control-flow parser: a call cosmetically indented yet gated by a sibling/no-op block
+## is out of scope (same AI-accident model as condition_has) -- proving the call sits in
+## the SAME block as the guard would need to reproduce bash's grammar (the parser trap).
+## The shipped scripts are a single guarded if-block with the call indented inside it.
+call_indented_once() {
+  local file="$1" needle="$2"
+  local line stripped count=0 all_indented=1
+  while IFS= read -r line || [ -n "${line}" ]; do
+    stripped="${line#"${line%%[![:space:]]*}"}"
+    if [ -z "${stripped}" ] || [ "${stripped:0:1}" = "#" ]; then
+      continue
+    fi
+    case "${line}" in
+      *"${needle}"*)
+        count=$(( count + 1 ))
+        if [ "${line}" = "${stripped}" ]; then
+          all_indented=0
+        fi
+        ;;
+    esac
+  done < "${file}"
+  [ "${count}" -eq 1 ] && [ "${all_indented}" -eq 1 ]
+}
+
 ## -- (1) no stray debhelper token in ANY maintainer script. Every occurrence must
 ## be the standalone marker line. The token is assembled from two string literals
 ## so this test file does not itself contain the contiguous literal (which a
@@ -112,6 +142,13 @@ if ! condition_has "${postinst}" "${dpkg_root_guard}"; then
     "FAIL: msgcollector.postinst: active-session reprovision guard missing ${dpkg_root_guard} on a code line (chrootless install would run against the host)." >&2
   fail=1
 fi
+## The reprovision call must be GATED (nested in the guarded block), not merely present
+## alongside the guard text -- exactly one call, indented.
+if ! call_indented_once "${postinst}" "/usr/libexec/msgcollector/reprovision-active-spools"; then
+  printf '%s\n' \
+    "FAIL: msgcollector.postinst: reprovision-active-spools is not a single indented (gated) call -- an unconditional or duplicated call would run against the host on upgrade/chrootless." >&2
+  fail=1
+fi
 
 ## -- (3) the prerm removal-time spool teardown carries the SAME DPKG_ROOT guard
 ## plus the remove-only gate (a chrootless removal must not tear down the build
@@ -132,6 +169,13 @@ else
   if ! condition_has "${prerm}" "${remove_gate}"; then
     printf '%s\n' \
       "FAIL: msgcollector.prerm: teardown not gated on ${remove_gate} on a code line (would tear down a logged-in spool on upgrade)." >&2
+    fail=1
+  fi
+  ## The teardown call must be GATED (nested in the guarded block), not merely present
+  ## alongside the guard text -- exactly one call, indented.
+  if ! call_indented_once "${prerm}" "/usr/libexec/msgcollector/deprovision-active-spools"; then
+    printf '%s\n' \
+      "FAIL: msgcollector.prerm: deprovision-active-spools is not a single indented (gated) call -- an unconditional or duplicated call would tear down live host mounts on upgrade/chrootless." >&2
     fail=1
   fi
 fi
