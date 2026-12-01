@@ -22,13 +22,17 @@ shopt -s shift_verbose
 export LC_ALL=C
 
 backports_list=/etc/apt/sources.list.d/trixie-backports.list
+## Force mode 0644 BEFORE any content exists: install sets the mode at create time
+## regardless of umask AND resets a pre-existing world-writable file, then the '>' write
+## inherits that 0644 (a redirect does not change an existing file's mode). A plain
+## '>' alone would briefly create the file 0666 under a loose umask -- and leave a stale
+## 0666 file world-writable -- letting a local '[trusted=yes]' rewrite reach the root
+## 'apt-get update'; chmod AFTER the write is too late (it cannot revoke an open fd).
+install --mode=0644 /dev/null "${backports_list}"
 ## signed-by pins THIS source to Debian's own archive key, so a third-party key in
 ## trusted.gpg.d cannot validate it. Mirrors the CI trixie-backports enable, key-pinned.
 printf '%s\n' \
    'deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] http://deb.debian.org/debian trixie-backports main' \
    >"${backports_list}"
-## 0644, never world-writable: a 0666 file under a loose umask could be rewritten with a
-## [trusted=yes] malicious repo before the root apt install trusts it.
-chmod 0644 -- "${backports_list}"
 ## style-ok: allow-apt-get  -- 'apt-get update' never prompts.
 apt-get update --quiet
