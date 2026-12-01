@@ -55,8 +55,8 @@
 ## leading-'-' --uid is refused so it cannot be read as a getent option. (18)
 ## --mount refuses to cover a POPULATED plain per-uid dir (never hides pending
 ## spool content / orphans the inotify watch under a fresh tmpfs). (19) the spool
-## tmpfs has a finite, small data+inode budget (statfs), not the 50%-RAM unsized
-## default nor an uncapped size=0 / size=50%.
+## tmpfs budget (statfs) is strictly below the unsized ~50%-RAM default -- RAM-
+## independent, overflow-free -- rejecting unsized / size=0 / size=50%.
 ##
 ## Needs user+mount namespaces; where unavailable the core lane skips (the
 ## sandbox/e2e lane has them).
@@ -185,24 +185,26 @@ case ",${opts}," in
     ;;
 esac
 
-## -- (19) DoS cap: the spool tmpfs must have a FINITE, small data AND inode
-## budget, verified via statfs on the EFFECTIVE top mount. A presence-only
-## size=/nr_inodes= glob is too weak -- it passes size=0 / nr_inodes=0 (which mean
-## UNLIMITED) and size=50% (still ~half RAM), and a stacked lower mount can pollute
-## the newline-joined OPTIONS string. statfs reads the real mounted fs, so it is
-## immune to all three. Flips on the pre-fix unsized mount (~50% RAM). --
-read -r fs_blocks fs_bsize fs_inodes < <(stat --file-system --format='%b %S %c' -- "${spool}")
-total_bytes=$(( fs_blocks * fs_bsize ))
-## Ceilings ~16x / 64x the shipped 16m / 16384 caps: generous for an IPC spool /
-## lock dir, far below the ~50%-RAM unsized default and any DoS. A 0 budget (from
-## size=0 / nr_inodes=0, i.e. unlimited) is caught by the '> 0' lower bound.
-max_bytes=$(( 256 * 1024 * 1024 ))
-max_inodes=1048576
-if [ "${total_bytes}" -gt 0 ] && [ "${total_bytes}" -le "${max_bytes}" ] \
-   && [ "${fs_inodes}" -gt 0 ] && [ "${fs_inodes}" -le "${max_inodes}" ]; then
-  ipass "spool tmpfs is DoS-bounded (${total_bytes} bytes, ${fs_inodes} inodes)"
+## -- (19) DoS cap: the spool tmpfs budget must be strictly BELOW the kernel's
+## UNSIZED default (~50% RAM data, ~pages/2 inodes), measured via statfs against a
+## live throwaway unsized reference tmpfs. RAM-INDEPENDENT by construction -- a
+## fixed byte ceiling false-passes on a small-RAM host (e.g. a 512 MiB Gateway VM)
+## where 50% RAM is itself small, the exact pre-fix case it must reject. Compare
+## block and inode COUNTS, never bytes: blocks*bsize overflows 64-bit bash for a
+## huge mount and can wrap a vast tmpfs down into the "small" range (false PASS).
+## A 0 budget means UNLIMITED (size=0 / nr_inodes=0) -- rejected by the > 0 bound.
+## Flips on the pre-fix unsized mount. --
+ref_dir="$(mktemp --directory)"
+mount --types tmpfs tmpfs "${ref_dir}"
+read -r ref_blocks _ ref_inodes < <(stat --file-system --format='%b %S %c' -- "${ref_dir}")
+umount -- "${ref_dir}"
+rmdir -- "${ref_dir}"
+read -r sp_blocks _ sp_inodes < <(stat --file-system --format='%b %S %c' -- "${spool}")
+if [ "${sp_blocks}" -gt 0 ] && [ "${sp_inodes}" -gt 0 ] \
+   && [ "${sp_blocks}" -lt "${ref_blocks}" ] && [ "${sp_inodes}" -lt "${ref_inodes}" ]; then
+  ipass "spool tmpfs budget (${sp_blocks} blk / ${sp_inodes} inodes) strictly below the unsized default (${ref_blocks} blk / ${ref_inodes} inodes)"
 else
-  ifail "spool tmpfs not DoS-bounded (${total_bytes} bytes, ${fs_inodes} inodes; unsized ~= 50% RAM, 0 = unlimited)"
+  ifail "spool tmpfs budget (${sp_blocks} blk / ${sp_inodes} inodes) NOT strictly below the unsized ~50%-RAM default (${ref_blocks} blk / ${ref_inodes} inodes; 0 = unlimited)"
 fi
 
 ln --symbolic -- "${secret}" "${spool}/evil_titlex"
