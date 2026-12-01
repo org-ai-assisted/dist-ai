@@ -101,6 +101,18 @@ for directive in \
   fi
 done
 
+## Documentation guard: the mount-ns block (ProtectSystem/NoExecPaths/ProtectKernel*)
+## works in this `systemd --user` unit only via systemd's implicitly-enabled
+## PrivateUsers=self, which needs unprivileged userns; if that is ever restricted the
+## directives are SILENTLY skipped (a false hardening claim), so the dependency must
+## stay recorded in the unit. Canary: deleting the note flips this to FAIL.
+if grep --quiet --extended-regexp -- '^[[:space:]]*##.*[Uu]nprivileged userns' "${unit}" \
+   && grep --quiet --fixed-strings -- 'PrivateUsers' "${unit}"; then
+  pass "documented: userns / PrivateUsers dependency of the mount-ns block"
+else
+  fail "missing the userns / PrivateUsers dependency note for the mount-ns block"
+fi
+
 printf '%s\n' "$0: SUMMARY: PASS=${PASS} FAIL=${FAIL}"
 if [ "${FAIL}" -ne 0 ]; then
   exit 1
