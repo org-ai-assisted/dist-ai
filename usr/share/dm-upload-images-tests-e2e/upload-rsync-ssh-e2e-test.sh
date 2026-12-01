@@ -67,16 +67,19 @@ command -v python3 >/dev/null || fail "python3 not found (free-port picker)"
 # shellcheck disable=SC2034
 dist_build_version="testver"
 
-## Pin the per-build image folder to a THROWAWAY dir too (another RESPECTED pre-set --
-## default_if_empty in variables.d/40_version-paths.bsh). The real dm-upload-images mkdir's it at
-## source time; its default is the HOME-relative ~/derivative-binary, which on a shared/CI host is
-## often root-owned (a prior root build) -> `mkdir --parents` Permission denied. A test-owned temp
-## dir makes this hermetic. The path MUST contain 'derivative-binary' or the source's anti-
-## traversal guard aborts; it is not key-bearing, so (like dist_build_version) creating it before
-## the leakable ${work} exists is safe.
+## Pin the derivative-binary OUTPUT ROOT to a THROWAWAY dir (a RESPECTED pre-set --
+## variables.d/05_load-config.bsh keeps a pre-set binary_build_folder_dist; its default is the
+## HOME-relative ~/derivative-binary[/<slot>], which on a shared/CI host is often root-owned from a
+## prior root build -> the source-time `mkdir --parents` + the pbuilder.conf atomic-write hit
+## Permission denied). pbuilder.conf, the cowbuilder cache, and the per-build dist_binary_build_folder
+## ALL derive from this ROOT (70_cowbuilder.bsh:14,31; 40_version-paths.bsh:79), so pinning the root
+## alone keeps the whole build tree under the temp dir -- pinning only the per-build child (as this
+## did before) still left pbuilder.conf landing in the real ~/derivative-binary. The derived
+## dist_binary_build_folder keeps 'derivative-binary' for the source's anti-traversal guard
+## (40_version-paths.bsh:84). Not key-bearing, so creating it before the leakable ${work} exists is safe.
 binary_build_root="$(mktemp --directory)"
 # shellcheck disable=SC2034
-dist_binary_build_folder="${binary_build_root}/derivative-binary/testver"
+binary_build_folder_dist="${binary_build_root}/derivative-binary"
 
 ## --- source the REAL dm-upload-images, before any leakable resource exists --------------------
 ## The bootstrap can EXIT mid-source (root_check runs `sudo --non-interactive -- test -d /usr`; on
@@ -112,6 +115,17 @@ set -o errtrace
 
 [ "$(type -t show_files)" = "function" ] || fail "sourcing dm-upload-images did not define show_files (not source-able?)"
 [ "$(type -t upload_files)" = "function" ] || fail "sourcing dm-upload-images did not define upload_files"
+
+## Canary (fails on the old child-only pin): the leak this guards is pinning only the per-build
+## child while the OUTPUT ROOT (binary_build_folder_dist) defaults to ~/derivative-binary, so
+## pbuilder.conf + the cowbuilder cache land in the real (often root-owned) tree -> Permission
+## denied. Assert every root-derived build path lives under our throwaway root.
+for leak_var in dist_build_pbuilder_config_file dist_binary_build_folder; do
+   leak_val="${!leak_var}"
+   if [ "${leak_val#"${binary_build_root}/"}" = "${leak_val}" ]; then
+      fail "${leak_var} leaked outside the test root (${binary_build_root}): ${leak_val}"
+   fi
+done
 
 work="$(mktemp --directory)"
 sshd_pid=""
