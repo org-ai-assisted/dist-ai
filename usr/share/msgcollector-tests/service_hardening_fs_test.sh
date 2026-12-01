@@ -107,7 +107,7 @@ done
 ## directives are SILENTLY skipped (a false hardening claim), so the dependency must
 ## stay recorded in the unit. Canary: deleting the note flips this to FAIL.
 if grep --quiet --extended-regexp -- '^[[:space:]]*##.*[Uu]nprivileged userns' "${unit}" \
-   && grep --quiet --fixed-strings -- 'PrivateUsers' "${unit}"; then
+   && grep --quiet --extended-regexp -- '^[[:space:]]*##.*PrivateUsers' "${unit}"; then
   pass "documented: userns / PrivateUsers dependency of the mount-ns block"
 else
   fail "missing the userns / PrivateUsers dependency note for the mount-ns block"
