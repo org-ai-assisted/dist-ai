@@ -18,6 +18,23 @@ set -o errtrace
 shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
+## Make pip --user console scripts reachable. Verify lanes drive pip-only CLIs
+## installed user-site (crosshair for sdwdate-gui-tests-verify; any future one is
+## covered too). A login shell gets ~/.local/bin on PATH via ~/.profile, but this
+## orchestrator commonly runs under a systemd --user unit (the durable sandbox run) or a
+## CI runner, whose PATH is the minimal /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
+## -- there a lane's `command -v crosshair` FATALs though provisioning installed it.
+## Prepend it once (idempotent; a missing dir is harmless) so every lane inherits it.
+if [ -n "${HOME:-}" ]; then
+   case ":${PATH}:" in
+      *":${HOME}/.local/bin:"*)
+         ;;
+      *)
+         PATH="${HOME}/.local/bin:${PATH}"
+         ;;
+   esac
+   export PATH
+fi
 ## Never write .pyc into a subject CHECKOUT: suites import package modules from
 ## the checkout (on PYTHONPATH), and a pytest/import lane whose python lacks -B
 ## would drop __pycache__ into the source tree, which then trips dm-preflight /
