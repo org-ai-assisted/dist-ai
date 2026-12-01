@@ -654,22 +654,24 @@ case "${f3_stage_parent}/" in
       ;;
 esac
 
-## Staging sweep: sbom_archive_commit must drop staging residue a hard-killed run left inside
-## the archive, so 'git add --all' never commits it. Pre-seed a stale staging dir beside a
-## real SBOM and confirm the residue is removed and NOT in the HEAD tree, while the real SBOM
-## is committed. Old sbom_archive_commit had no sweep -> it committed the residue.
+## Staging-residue exclusion: sbom_archive_commit must NOT commit a '.dm-sbom-stage.*' tree a
+## hard-killed run left inside the archive -- including a dangling symlink -- while committing
+## the real SBOMs. It EXCLUDES the residue from 'git add' via pathspec rather than deleting it
+## (a destructive sweep in the shared archive could race a concurrent run's live stage), so the
+## residue may remain ON DISK; the contract is only that it never reaches a commit. Old
+## 'git add --all' committed it (partial file AND the dangling symlink as mode 120000).
 sweep_archive="${workdir}/sweep-archive"
-mkdir --parents -- "${sweep_archive}/.dm-sbom-stage.FAKE"
+mkdir --parents -- "${sweep_archive}/.dm-sbom-stage.FAKE/aptroot"
 printf '%s' '{"partial":true}' > "${sweep_archive}/.dm-sbom-stage.FAKE/sbom.cdx.json"
+ln -s /nonexistent-target "${sweep_archive}/.dm-sbom-stage.DEAD"
 printf '%s' '{"real":true}' > "${sweep_archive}/real_1.0_all.cdx.json"
 DEBFULLNAME='Test' DEBEMAIL='test@example.com' \
-   sbom_archive_commit "${sweep_archive}" "sbom: sweep test"
-if [ ! -e "${sweep_archive}/.dm-sbom-stage.FAKE" ] \
-      && ! git -C "${sweep_archive}" cat-file -e 'HEAD:.dm-sbom-stage.FAKE/sbom.cdx.json' 2>/dev/null \
+   sbom_archive_commit "${sweep_archive}" "sbom: residue test"
+if [ -z "$(git -C "${sweep_archive}" ls-files -- '.dm-sbom-stage.*')" ] \
       && git -C "${sweep_archive}" cat-file -e 'HEAD:real_1.0_all.cdx.json' 2>/dev/null; then
-   pass "sbom_archive_commit sweeps stale staging residue (not committed), keeps real SBOMs"
+   pass "sbom_archive_commit excludes staging residue from the commit, keeps real SBOMs"
 else
-   fail "sbom_archive_commit committed or kept stale staging residue"
+   fail "sbom_archive_commit committed staging residue (or dropped the real SBOM)"
 fi
 
 printf '%s\n' "RESULT: ${pass_count} pass, ${fail_count} fail, 0 skip"
