@@ -3407,7 +3407,14 @@ if tui_available():
     _ft = SecureTerminal(command=_fprog, tui=True)
     _ft.resize(600, 300)
     _ft.show()
-    pump(1100)
+    # Two-phase readiness wait, NOT a fixed pump: coverage tracing + a slow 2GB guest make a
+    # fixed-time wait race the alt-screen leave (it flaked here). Phase 1 confirms the frame
+    # actually painted (alt-screen entered); phase 2 confirms it was restored. A single
+    # "primary present and frame absent" predicate would pass VACUOUSLY -- primary-content
+    # echoes BEFORE the alt-screen is entered, so it is already satisfied at startup.
+    wait_for(lambda: 'FULLSCREEN-FRAME' in _ft.toPlainText())
+    wait_for(lambda: 'FULLSCREEN-FRAME' not in _ft.toPlainText()
+             and 'primary-content' in _ft.toPlainText())
     _ftext = _ft.toPlainText()
     ok('FULLSCREEN-FRAME' not in _ftext,
        'a full-screen program frame does not pollute the scrollback on exit')
@@ -3439,7 +3446,10 @@ if tui_available():
     _pt = SecureTerminal(command=_pprog, tui=True)
     _pt.resize(600, 300)
     _pt.show()
-    pump(900)
+    # Readiness wait, NOT a fixed pump (same slow-guest + coverage race). PROMPT-AFTER-LEAVE
+    # is emitted only in the SAME write as the alt-screen leave, so waiting on it is not
+    # vacuous: its presence proves the enter/leave cycle ran and the post-leave bytes landed.
+    wait_for(lambda: 'PROMPT-AFTER-LEAVE' in _pt.toPlainText())
     ok('PROMPT-AFTER-LEAVE' in _pt.toPlainText(),
        'bytes after an alt-screen leave (the next prompt) land on the restored screen')
     # a scrollback cap smaller than the grid must not wipe the document (codex P2:
