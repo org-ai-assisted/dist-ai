@@ -428,6 +428,11 @@ rc=0; { has "host ${GUARD_PC_IP4}" "${pc_out}" && has "tcp dst port ${GUARD_PC_P
 check '--print-pc-filter names the reserved pc guard on its ORPort' "${rc}"
 rc=0; [ "${pc_out}" = "$(pc_bpf)" ] || rc=1
 check '--print-pc-filter output is byte-identical to pc_bpf (single source)' "${rc}"
+## v4 ONLY: nothing emits a v6 positive control, so pc_bpf must carry NO v6 host term -- a v6 arm
+## would be a DEAD exemption masking a real leak to the reserved guard's v6 ORPort (a false-negative).
+## A v6 host token is the only `host` arg containing a colon; this FAILS on the pre-fix v6 pc_bpf.
+rc=0; grep --quiet --extended-regexp 'host [0-9a-fA-F:]*:' <<< "${pc_out}" && rc=1 || rc=0
+check '--print-pc-filter is v4-only: no v6 reserved-guard host term' "${rc}"
 
 printf '%s\n' "" "$(basename -- "$0"): ${pass} pass, ${fail} fail"
 [ "${fail}" -eq 0 ] || exit 1

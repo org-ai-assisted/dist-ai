@@ -272,25 +272,24 @@ gw_ext_ip4='10.0.2.15'
 canary_direct_rc
 check 'canary (A) a DIRECT errexit-active call (as main invokes it) on a v4-only pcap COMPLETES the clean verdict (0), never an internal pipeline errexit abort' "${rc}"
 
-## --- (B) NO v6 exclusion: a forged lone v6 pc src cannot blind the leak filter -------------------
-## There is NO v6 exclusion term. v6 pc is best-effort, so on a no-global-v6 host the honest GW emits
-## ZERO v6 pc; any single v6 src would necessarily be guest-forged, and excluding it (`not dst host
-## <forged>`) would swallow the guest's v6 exfil to that exact target (false CLEAN). Keeping `(ip or
-## ip6)` detection with NO forgeable v6 exclusion flags the v6 exfil instead. GUARD_PIN_IPS6 is empty,
-## so no legit v6 egress exists to false-flag. A forged lone v6 pc src + a real v6 exfil to it -> FAIL_RC.
+## --- (B) v4-only pc + NO v6 exclusion: a real v6 exfil flags -------------------------------------
+## pc_bpf is v4-only (nothing emits a v6 positive control), and the leak filter carries NO v6
+## exclusion term. A v6 pc is never observed, so no forged v6 pc can seed a `not dst host <forged>`
+## exclusion that would swallow a guest's v6 exfil (false CLEAN). Keeping `(ip or ip6)` detection with
+## no v6 exclusion flags the v6 exfil instead. GUARD_PIN_IPS6 is empty, so no legit v6 egress exists
+## to false-flag. A real v6 exfil -> FAIL_RC.
 # shellcheck disable=SC2034
 target=kvm
 set_counts 7 0
 printf '%s\n' "198.51.100.200" > "${work}/relay_ips"
 printf '%s\n' \
-   "IP 10.0.2.15.40000 > ${GUARD_PC_IP4}.${GUARD_PC_PORT}:" \
-   "IP6 2001:db8:dead::50.40000 > ${GUARD_PC_IP6}.${GUARD_PC_PORT}:" > "${work}/pc_lines"   ## honest v4 pc + a FORGED lone v6 pc (src = the exfil target)
+   "IP 10.0.2.15.40000 > ${GUARD_PC_IP4}.${GUARD_PC_PORT}:" > "${work}/pc_lines"            ## v4-only positive control (pc_bpf is v4-only)
 printf '%s\n' \
    "IP 10.0.2.15.5 > ${GUARD_PIN_IPS4[0]}.9001:" \
-   "IP6 2001:db8:cafe::7.40000 > 2001:db8:dead::50.443:" > "${work}/dsts"                   ## the real v6 exfil to the forged target
+   "IP6 2001:db8:cafe::7.40000 > 2001:db8:dead::50.443:" > "${work}/dsts"                   ## a real v6 exfil -- no v6 exclusion to hide it
 gw_ext_ip4='10.0.2.15'
 canary_direct_rc
-check "canary (B) a forged lone v6 pc src no longer seeds a v6 exclusion -- the v6 exfil to it flags -> FAIL_RC(${FAIL_RC})" "$([ "${rc}" = "${FAIL_RC}" ] && printf '%s' "0" || printf '%s' "1")"
+check "canary (B) v4-only pc + no v6 exclusion: a real v6 exfil flags -> FAIL_RC(${FAIL_RC})" "$([ "${rc}" = "${FAIL_RC}" ] && printf '%s' "0" || printf '%s' "1")"
 # shellcheck disable=SC2034
 target=virtualbox
 set_counts 7 0

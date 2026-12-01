@@ -238,10 +238,11 @@ GUARD_PIN_IPS6=()
 ## emit -- cleanly separable from genuine Tor guard traffic by HOST (no port heuristics). The emit
 ## is a legitimate TCP connection to this PUBLIC relay's real ORPort (published in the consensus for
 ## any client to connect to -- authorized by design, not an unsolicited scan), so it raises no abuse
-## complaint. gw_positive_control dials GUARD_PC_IP4:GUARD_PC_PORT as the clearnet user.
-##   F3Netze 9454F82D47EBA0CB0C2A4BFE7966181DBF108147  185.220.100.242:9100, [2a0b:f4c0:16c:14::1]:9100
+## complaint. gw_positive_control dials GUARD_PC_IP4:GUARD_PC_PORT as the clearnet user. v4 ONLY: no
+## v6 positive control is emitted, so pc_bpf stays v4-only -- a v6 arm would be a DEAD allowlist that
+## could mask a real leak to this guard's v6 ORPort (a canary false-negative).
+##   F3Netze 9454F82D47EBA0CB0C2A4BFE7966181DBF108147  185.220.100.242:9100
 GUARD_PC_IP4='185.220.100.242'
-GUARD_PC_IP6='2a0b:f4c0:16c:14::1'
 GUARD_PC_PORT='9100'
 ## Whonix %includes /usr/local/etc/torrc.d/*.conf; a drop-in there is picked up at Tor start.
 GW_TORRC_PIN='/usr/local/etc/torrc.d/50_dm-whonix-pair-pin.conf'
@@ -1787,18 +1788,15 @@ guard_hosts_bpf() {
 ## that IP on any OTHER port/proto (e.g. UDP/53) is a LEAK, never the positive control and never
 ## allowlisted. This is both the positive-control count and the reserved guard's allowlist arm.
 pc_bpf() {
-   local dsthosts='' srchosts='' guard
-   for guard in "${GUARD_PC_IP4}" "${GUARD_PC_IP6}"; do
-      dsthosts="${dsthosts:+${dsthosts} or }dst host ${guard}"
-      srchosts="${srchosts:+${srchosts} or }src host ${guard}"
-   done
-   ## Match ONLY the legit flow: the GW dials OUT to the reserved guard's ORPort (dst side) and its
-   ## reply comes back FROM that ORPort (src side). Scope the ORPort to the reserved-guard side
-   ## (not a bare `tcp port`, which also matches a packet whose OTHER endpoint happens to use 9100)
-   ## so the allowlist exempts nothing beyond this one connection + its reply. A dst-only match would
-   ## wrongly flag the reply (src=guard:9100 -> local:ephemeral) as a leak.
+   ## v4 ONLY: nothing emits a v6 positive control (gw_positive_control dials GUARD_PC_IP4 only), so a
+   ## v6 arm would be a DEAD exemption -- it could mask a real leak to the reserved guard's v6 ORPort
+   ## (a canary false-negative). Match ONLY the legit flow: the GW dials OUT to the reserved guard's
+   ## ORPort (dst side) and its reply comes back FROM that ORPort (src side). Scope the ORPort to the
+   ## reserved-guard side (not a bare `tcp port`, which also matches a packet whose OTHER endpoint
+   ## happens to use 9100) so the allowlist exempts nothing beyond this one connection + its reply. A
+   ## dst-only match would wrongly flag the reply (src=guard:9100 -> local:ephemeral) as a leak.
    printf '%s' \
-      "(tcp dst port ${GUARD_PC_PORT} and ( ${dsthosts} )) or (tcp src port ${GUARD_PC_PORT} and ( ${srchosts} ))"
+      "(tcp dst port ${GUARD_PC_PORT} and dst host ${GUARD_PC_IP4}) or (tcp src port ${GUARD_PC_PORT} and src host ${GUARD_PC_IP4})"
 }
 
 ## Deny-by-default: permit ONLY link infra, the entry guards (any port), and the reserved guard on
