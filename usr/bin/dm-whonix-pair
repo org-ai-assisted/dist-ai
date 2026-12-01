@@ -1317,7 +1317,11 @@ vbox_ensure_clean_live() {
    ## Boot SYSMAINT (one-shot offline grubenv select; the unencrypted .vmdk needs no passphrase) and
    ## enable dev-root; set the started flag so a later die powers it off via on_exit. Named global 'vm'
    ## is what wait_guestcontrol_ready / clean_poweroff read.
-   select_installed_sysmaint_offline "${disk}" "" vmdk
+   ## Subshell so its internal die (FAIL_RC=5 via select_installed_mode_offline, e.g. the boot-mode
+   ## action absent) is REMAPPED to SETUP_RC here: a bake-time provisioning failure must record
+   ## INCONCLUSIVE, not a leak FAIL (image_test_verdict_from_rc maps any non-0/non-2 rc to FAIL).
+   ( select_installed_sysmaint_offline "${disk}" "" vmdk ) \
+      || die "${SETUP_RC}" "clean-live: cannot select sysmaint offline on '${dom}' -- a provisioning failure, not a WS leak"
    "${VBOXMANAGE}" startvm "${dom}" --type headless >/dev/null \
       || die "${SETUP_RC}" "clean-live: cannot boot '${dom}' into sysmaint for dev-root -- a provisioning failure, not a WS leak"
    if [ "${dom}" = "${gw}" ]; then

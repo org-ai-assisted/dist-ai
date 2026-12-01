@@ -218,6 +218,23 @@ vbox_ensure_clean_live "${ws}"
 check "ws: takes the clean-live snapshot" has "snap-take:clean-live:desc=${PROV}"
 check "ws: marks the WS started" is_true "${ws_started}"
 
+## ================================================================================================
+## 5. A bake-time sysmaint-select provisioning failure must REMAP to SETUP_RC (INCONCLUSIVE), never
+##    leak through as the raw FAIL_RC -- a provisioning failure is not an anonymity leak, and
+##    image_test_verdict_from_rc maps any non-0/non-2 rc to FAIL. Canary: the pre-fix UNWRAPPED
+##    call let select_installed_sysmaint_offline's internal die FAIL_RC exit 5 straight out.
+## ================================================================================================
+SNAPLIST=""
+gw_started='false'
+true > "${RECORD}"
+## Fail the offline sysmaint-select the way select_installed_mode_offline does (die FAIL_RC).
+select_installed_sysmaint_offline() { die "${FAIL_RC}" "stub: boot-mode action absent"; }
+rc=0
+( vbox_ensure_clean_live "${gw}" ) >/dev/null 2>&1 || rc=$?
+check "sysmaint-select failure remaps to SETUP_RC (not a false leak FAIL)" [ "${rc}" = "${SETUP_RC}" ]
+## Restore the succeeding stub (harmless for the final summary, but keep the seam consistent).
+select_installed_sysmaint_offline() { rec "sysmaint-select:$3"; }
+
 printf '%s\n' "" "$(basename -- "$0"): ${pass} pass, ${fail} fail"
 [ "${fail}" -eq 0 ] || exit 1
 exit 0
