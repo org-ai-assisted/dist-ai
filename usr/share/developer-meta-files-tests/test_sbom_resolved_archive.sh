@@ -656,19 +656,26 @@ esac
 
 ## Staging-residue exclusion: sbom_archive_commit must NOT commit a '.dm-sbom-stage.*' tree a
 ## hard-killed run left inside the archive -- including a dangling symlink -- while committing
-## the real SBOMs. It EXCLUDES the residue from 'git add' via pathspec rather than deleting it
+## the real SBOMs. It IGNORES the residue via a committed .gitignore rather than deleting it
 ## (a destructive sweep in the shared archive could race a concurrent run's live stage), so the
 ## residue may remain ON DISK; the contract is only that it never reaches a commit. Old
 ## 'git add --all' committed it (partial file AND the dangling symlink as mode 120000).
 sweep_archive="${workdir}/sweep-archive"
 mkdir --parents -- "${sweep_archive}/.dm-sbom-stage.FAKE/aptroot"
 printf '%s' '{"partial":true}' > "${sweep_archive}/.dm-sbom-stage.FAKE/sbom.cdx.json"
-ln -s /nonexistent-target "${sweep_archive}/.dm-sbom-stage.DEAD"
+## Point at a path we never create, so the symlink is reliably dangling regardless of what
+## the host '/' holds (a real '/nonexistent-target' would let a '[ -e ]'-style sweep delete it).
+ln -s "${workdir}/surely-absent-residue-target" "${sweep_archive}/.dm-sbom-stage.DEAD"
 printf '%s' '{"real":true}' > "${sweep_archive}/real_1.0_all.cdx.json"
 DEBFULLNAME='Test' DEBEMAIL='test@example.com' \
    sbom_archive_commit "${sweep_archive}" "sbom: residue test"
-if [ -z "$(git -C "${sweep_archive}" ls-files -- '.dm-sbom-stage.*')" ] \
-      && git -C "${sweep_archive}" cat-file -e 'HEAD:real_1.0_all.cdx.json' 2>/dev/null; then
+## Inspect the COMMIT (HEAD tree), never the index: a commit-then-unstage would false-pass an
+## index check. Capture OUTSIDE the 'if' so a non-zero git exit trips errexit instead of
+## reading as an empty (false-pass) result, and list the whole tree with NO '.dm-sbom-stage.*'
+## pathspec (GIT_GLOB/NOGLOB/LITERAL_PATHSPECS would distort a wildcard pathspec).
+sweep_head_files="$(git -C "${sweep_archive}" ls-tree -r --name-only HEAD)"
+if grep --quiet --line-regexp --fixed-strings 'real_1.0_all.cdx.json' <<< "${sweep_head_files}" \
+      && ! grep --quiet --fixed-strings '.dm-sbom-stage.' <<< "${sweep_head_files}"; then
    pass "sbom_archive_commit excludes staging residue from the commit, keeps real SBOMs"
 else
    fail "sbom_archive_commit committed staging residue (or dropped the real SBOM)"
