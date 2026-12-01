@@ -91,6 +91,8 @@ stub_vboxmanage() {
                ;;
             restore)
                rec "snap-restore:$4"
+               ## Restoring the offline clean-live leaves the VM powered off.
+               VMSTATE='poweroff'
                ;;
             *)
                rec "snap:$3"
@@ -99,6 +101,14 @@ stub_vboxmanage() {
          ;;
       controlvm)
          rec "controlvm:$2:$3"
+         ## Model VBox: `controlvm poweroff` needs a RUNNING session; it does NOT clear a
+         ## saved/aborted-saved VM (only discardstate does), so only running -> poweroff here.
+         if [ "$3" = poweroff ] && [ "${VMSTATE}" = running ]; then VMSTATE='poweroff'; fi
+         ;;
+      discardstate)
+         rec "discardstate:$2"
+         ## saved/aborted-saved -> poweroff (what lets wait_vm_off settle).
+         VMSTATE='poweroff'
          ;;
       unregistervm)
          rec "unregistervm:$2"
@@ -156,6 +166,9 @@ gw_started='false'
 ws_started='false'
 ## This suite exercises the VBOX lane.
 target='virtualbox'
+## Modeled VM power state (stub_vboxmanage transitions it; the gated wait_vm_off in case 8 reads it).
+## Default poweroff: cases 1-7 import/leave the VM off, so the simple wait_vm_off stub always settles.
+VMSTATE='poweroff'
 
 ## --- helpers over the record ----------------------------------------------------------------------
 line_of() { grep --line-number --max-count=1 --fixed-strings -- "$1" "${RECORD}" 2>/dev/null | cut -d: -f1; }
@@ -298,6 +311,30 @@ vbox_ensure_clean_live "${ws}"
 check "cross-mode: a leak-baked snapshot is DELETED by a functional run (not reused into the wrong role)" \
    has 'snap-delete:clean-live'
 mode='leak'
+
+## ================================================================================================
+## 8. SAVED / ABORTED-SAVED stale VM -> discardstate must run BEFORE the off-wait, else the re-bake
+##    wedges. `controlvm poweroff` needs a running session and cannot clear a saved VM, and wait_vm_off
+##    accepts only poweroff/aborted, so without the pre-wait discardstate it dies SETUP_RC on every
+##    retry (reachable: a stale ONLINE snapshot, a run interrupted between restore and discardstate,
+##    or a savestate). Canary: the pre-fix code (no pre-wait discardstate) leaves VMSTATE=saved, so the
+##    gated wait_vm_off below fails and vbox_ensure_clean_live dies SETUP_RC (rc != 0).
+## ================================================================================================
+SNAPLIST="$(printf '%s\n' 'SnapshotName="clean-live"' 'SnapshotDescription="0000000000000000000000000000000000000000000000000000000000000000"')"
+gw_started='false'
+mode='leak'
+VMSTATE='saved'
+true > "${RECORD}"
+## Gated off-wait: settles only once something (discardstate / restore) took the VM to poweroff.
+wait_vm_off() { [ "${VMSTATE}" = 'poweroff' ] || return 1; rec "wait-off:$1"; }
+rc=0
+( vbox_ensure_clean_live "${gw}" ) >/dev/null 2>&1 || rc=$?
+check "saved-state stale VM re-bakes without wedging (rc 0, not a SETUP wedge)" [ "${rc}" = 0 ]
+check "saved-state: discardstate precedes the off-wait (clears saved -> poweroff first)" \
+   before 'discardstate:' 'wait-off'
+## Restore the unconditional off-wait stub + default power state (defensive; this is the last case).
+wait_vm_off() { rec "wait-off:$1"; }
+VMSTATE='poweroff'
 
 printf '%s\n' "" "$(basename -- "$0"): ${pass} pass, ${fail} fail"
 [ "${fail}" -eq 0 ] || exit 1

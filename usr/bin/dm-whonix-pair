@@ -1334,6 +1334,11 @@ vbox_ensure_clean_live() {
       ## base. Fail LOUD on a delete that leaves the snapshot: proceeding would stack a DUPLICATE
       ## clean-live the idempotency read above then mis-resolves.
       "${VBOXMANAGE}" controlvm "${dom}" poweroff >/dev/null 2>&1 || true
+      ## discardstate transitions a saved/aborted-saved VM to poweroff. `controlvm poweroff` CANNOT
+      ## (it needs a running session and fails VBOX_E_INVALID_VM_STATE on a saved VM), so without this
+      ## wait_vm_off below -- which only accepts poweroff/aborted -- would wedge every retry on a stale
+      ## ONLINE snapshot or a run interrupted between restore and the post-restore discardstate.
+      "${VBOXMANAGE}" discardstate "${dom}" >/dev/null 2>&1 || true
       wait_vm_off "${dom}" 20 \
          || die "${SETUP_RC}" "clean-live: '${dom}' did not power off before the stale re-bake -- a provisioning failure, not a WS leak"
       "${VBOXMANAGE}" snapshot "${dom}" restore "${SNAPSHOT}" >/dev/null 2>&1 \
@@ -1344,6 +1349,9 @@ vbox_ensure_clean_live() {
    fi
    ## Power off before the bake boot (fresh import is already off; a prior wedged bake may not be).
    "${VBOXMANAGE}" controlvm "${dom}" poweroff >/dev/null 2>&1 || true
+   ## A wedged prior bake can leave the VM saved/aborted-saved, which `controlvm poweroff` cannot
+   ## clear; discardstate takes it to poweroff so wait_vm_off does not wedge (see the stale branch).
+   "${VBOXMANAGE}" discardstate "${dom}" >/dev/null 2>&1 || true
    wait_vm_off "${dom}" 20 \
       || die "${SETUP_RC}" "clean-live: '${dom}' did not power off before the bake -- a provisioning failure, not a WS leak"
    disk="$(installed_disk_path "${dom}")" \
