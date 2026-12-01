@@ -1303,7 +1303,15 @@ on_exit() {
 ## works. The leak WS boots exactly ONCE, so a one-shot selection is sufficient. See grub-select-next-boot-mode.
 vbox_ensure_clean_live() {
    local dom="$1" provenance snaplist desc disk
-   provenance="$(sha256sum -- "${BASH_SOURCE[0]}" | cut -d' ' -f1)"
+   ## Provenance stamps the snapshot so a DIFFERENT tool version re-bakes instead of reusing a base
+   ## baked by buggy code. It ALSO includes ${mode}: the baked WS boot role is mode-dependent (leak
+   ## bakes next_entry=persistent-sysmaint; functional leaves the USER default), so a leak-baked
+   ## snapshot must NOT be silently reused by a functional run on the SAME pair -- it would boot the
+   ## wrong role and hang wait_guestcontrol_ready into a SETUP timeout. Keying on mode forces a re-bake
+   ## on a mode switch. In production each account runs ONE mode (dm-release-run: leak->persist-leak,
+   ## functional->persist-inst), so mode never re-bakes spuriously; it guards the standalone same-pair
+   ## mode-switch path. The GW role is mode-independent, so for it the mode suffix is merely inert.
+   provenance="$(sha256sum -- "${BASH_SOURCE[0]}" | cut -d' ' -f1):${mode}"
    ## Idempotent: the snapshot exists AND its description == this script's provenance.
    snaplist="$("${VBOXMANAGE}" snapshot "${dom}" list --machinereadable 2>/dev/null)" || snaplist=""
    if grep --quiet --extended-regexp "^SnapshotName(-[0-9]+)?=\"${SNAPSHOT}\"$" <<< "${snaplist}"; then

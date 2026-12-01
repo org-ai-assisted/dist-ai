@@ -65,7 +65,10 @@ rec() { printf '%s\n' "$1" >> "${RECORD}"; }
 
 ## This script's provenance -- what vbox_ensure_clean_live stamps the snapshot description with and
 ## re-reads to decide idempotency (BASH_SOURCE[0] inside the function is the tool file, not us).
-PROV="$(sha256sum -- "${tool}" | cut -d' ' -f1)"
+PROV_SHA="$(sha256sum -- "${tool}" | cut -d' ' -f1)"
+## vbox_ensure_clean_live folds ${mode} into the provenance (the baked WS boot role is mode-dependent),
+## so the stamp is "<sha>:<mode>". Cases 1-5 run with the sourced default mode=leak; case 6/7 flip it.
+PROV="${PROV_SHA}:leak"
 
 ## Controllable `snapshot <dom> list --machinereadable` output (empty = no snapshot).
 SNAPLIST=""
@@ -265,6 +268,33 @@ true > "${RECORD}"
 vbox_ensure_clean_live "${ws}"
 check "ws(functional): no sysmaint pre-select baked (count == 1; the inst lane boots user)" \
    [ "$(count 'sysmaint-select:vmdk')" = 1 ]
+check "ws(functional): snapshot stamped with the functional-mode provenance" \
+   has "snap-take:clean-live:desc=${PROV_SHA}:functional"
+mode='leak'
+
+## ================================================================================================
+## 7. CROSS-MODE REUSE GUARD -- a LEAK-baked clean-live must NOT be silently reused by a FUNCTIONAL
+##    run on the SAME pair: the baked WS boot role is mode-dependent, so reuse would boot the wrong
+##    role and hang into a SETUP timeout. mode is folded into the provenance, so the functional run
+##    sees a mismatch and re-bakes. Canary: capture the desc LEAK actually stamped under THIS code,
+##    feed it back as the present snapshot, switch to functional, require a delete. Without mode in
+##    the provenance the two descs are byte-identical -> the snapshot is reused (no delete).
+## ================================================================================================
+SNAPLIST=""
+ws_started='false'
+mode='leak'
+true > "${RECORD}"
+vbox_ensure_clean_live "${ws}"
+leak_desc="$(grep --only-matching --max-count=1 --extended-regexp 'snap-take:clean-live:desc=.*' "${RECORD}" | sed 's/^snap-take:clean-live:desc=//')"
+check "cross-mode: leak stamped a non-empty provenance desc" [ -n "${leak_desc}" ]
+## Present that leak-baked snapshot to a functional run on the same pair.
+SNAPLIST="$(printf '%s\n' 'SnapshotName="clean-live"' "SnapshotDescription=\"${leak_desc}\"")"
+ws_started='false'
+mode='functional'
+true > "${RECORD}"
+vbox_ensure_clean_live "${ws}"
+check "cross-mode: a leak-baked snapshot is DELETED by a functional run (not reused into the wrong role)" \
+   has 'snap-delete:clean-live'
 mode='leak'
 
 printf '%s\n' "" "$(basename -- "$0"): ${pass} pass, ${fail} fail"
