@@ -556,7 +556,9 @@ PATH="${crash_bin}:${PATH}" TMPDIR="${crash_tmpdir}" bash "${crash_runner}" \
    "${subject}" "${repo}" "${codename}" "${pkg}" "${version}" "${arch}" "${source_date_epoch}" "${crash_archive}" \
    >/dev/null 2>&1 || crash_rc=$?
 crash_residue=0
-[ -d "${crash_archive}" ] && crash_residue="$(find "${crash_archive}" -type f | wc -l)"
+## -mindepth 1 (not -type f): the apt-root is only directories + symlinks, so a leaked
+## staging tree carries zero regular files -- counting files alone would miss it.
+[ -d "${crash_archive}" ] && crash_residue="$(find "${crash_archive}" -mindepth 1 | wc -l)"
 crash_tmp_leak="$(find "${crash_tmpdir}" -mindepth 1 | wc -l)"
 if [ "${crash_rc}" -ne 0 ] && [ "${crash_residue}" -eq 0 ] && [ "${crash_tmp_leak}" -eq 0 ]; then
    pass "a debsbom crash leaves no partial SBOM in the archive and leaks no temp tree"
@@ -568,16 +570,22 @@ fi
 ## the publish FAIL, not become a destination DIRECTORY the SBOM is moved INTO (which escapes
 ## the archive tree while the function still reports the ${out} path where nothing exists).
 ## Pre-create the target as a directory and confirm the archive refuses it and writes nothing
-## inside it. Old 'mv --' moved the SBOM to <target>/sbom.cdx.json and returned 0.
+## inside it. Old 'mv --' moved the SBOM to <target>/sbom.cdx.json and returned 0. Drive the
+## REAL function through the same separate-process runner the crash test uses, so it runs
+## under production errexit (a same-shell '|| f2_rc=$?' would suppress errexit inside the
+## function and mis-test an implementation that relies on it; R-011). The assertion requires
+## the target to STILL be an empty, real directory (not deleted, not replaced by a symlink),
+## so a buggy path that destroyed it cannot read as a clean refusal.
 f2_archive="${workdir}/f2-archive"
 mkdir --parents -- "${f2_archive}"
 f2_target="${f2_archive}/${pkg}_${version}_${arch}.cdx.json"
 mkdir --parents -- "${f2_target}"
 f2_rc=0
-sbom_archive_one \
-   "${repo}" "${codename}" "${pkg}" "${version}" "${arch}" "${arch}" \
-   "${source_date_epoch}" "${f2_archive}" >/dev/null 2>&1 || f2_rc=$?
-if [ "${f2_rc}" -ne 0 ] && [ -z "$(ls -A -- "${f2_target}" 2>/dev/null)" ]; then
+bash "${crash_runner}" \
+   "${subject}" "${repo}" "${codename}" "${pkg}" "${version}" "${arch}" "${source_date_epoch}" "${f2_archive}" \
+   >/dev/null 2>&1 || f2_rc=$?
+if [ "${f2_rc}" -ne 0 ] && [ -d "${f2_target}" ] && [ ! -L "${f2_target}" ] \
+      && [ -z "$(ls -A -- "${f2_target}")" ]; then
    pass "publish refuses a non-regular-file target (no escape into a directory)"
 else
    fail "publish did not refuse a directory target (rc ${f2_rc}); SBOM may have escaped into it"
@@ -589,24 +597,41 @@ fi
 ## existing valid SBOM). A debsbom recorder writes a minimal hashed SBOM to its --out AND
 ## records that --out's REAL directory; the assertion is that debsbom staged INSIDE the
 ## archive subtree. Old code staged with 'mktemp' in TMPDIR -> a different tree -> fails.
-## The record path is passed via an exported F3_RECORD env var, so the QUOTED stub (fixed
-## shell) interpolates no fixture data. The stub drains stdin so the pkglist 'printf' never
-## races a SIGPIPE under pipefail.
+## The recorder DELEGATES to the real debsbom (exec) after noting the --out directory, so
+## the staged SBOM is genuinely valid -- the resolution guard passes no matter how strict it
+## becomes, with no schema-fragile fake. The record + real-debsbom paths cross via exported
+## env (F3_RECORD, F3_REAL_DEBSBOM), so the QUOTED stub (fixed shell) interpolates no fixture
+## data. The match requires a STRICT subdirectory ('?*', at least one char after the slash):
+## a bare-archive-root parent -- an in-place writer that never staged -- must NOT pass.
 f3_bin="${workdir}/f3-bin"
 mkdir --parents -- "${f3_bin}"
 f3_record="${workdir}/f3-stage-parent"
+f3_real_debsbom="$(command -v debsbom)"
 cat > "${f3_bin}/debsbom" <<'STUB'
 #!/bin/bash
-cat >/dev/null 2>&1 || true
+args=( "$@" )
 out=""
 while [ "$#" -gt 0 ]; do
    case "$1" in
-      --out) out="$2"; shift 2 ;;
-      *) shift ;;
+      --out)
+         if [ "$#" -ge 2 ]; then
+            out="$2"
+            shift 2
+         else
+            shift
+         fi
+         ;;
+      --out=*)
+         out="${1#--out=}"
+         shift
+         ;;
+      *)
+         shift
+         ;;
    esac
 done
 printf '%s\n' "$(cd -- "$(dirname -- "${out}")" && pwd -P)" > "${F3_RECORD}"
-printf '%s' '{"components":[{"name":"x","version":"1","hashes":[{"alg":"SHA-256","content":"00"}]}]}' > "${out}.cdx.json"
+exec "${F3_REAL_DEBSBOM}" "${args[@]}"
 STUB
 chmod +x -- "${f3_bin}/debsbom"
 f3_archive="${workdir}/f3-archive"
@@ -614,13 +639,14 @@ f3_archive="${workdir}/f3-archive"
    # shellcheck disable=SC2030,SC2031  # PATH/env scoped to this subshell on purpose
    export PATH="${f3_bin}:${PATH}"
    export F3_RECORD="${f3_record}"
+   export F3_REAL_DEBSBOM="${f3_real_debsbom}"
    sbom_archive_one "${repo}" "${codename}" "${pkg}" "${version}" "${arch}" "${arch}" \
       "${source_date_epoch}" "${f3_archive}" >/dev/null
 )
 f3_stage_parent="$(cat -- "${f3_record}")"
 f3_archive_real="$(cd -- "${f3_archive}" && pwd -P)"
 case "${f3_stage_parent}/" in
-   "${f3_archive_real}/"*)
+   "${f3_archive_real}/"?*)
       pass "resolved SBOM is staged under the archive (same-fs atomic publish)"
       ;;
    *)
