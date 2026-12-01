@@ -56,7 +56,7 @@ cleanup_handler() {
 trap cleanup_handler EXIT
 
 test_safe_file_write_does_not_hang_on_readerless_fifo() {
-  local func fifo runner start end elapsed
+  local func fifo runner
 
   func="$(sed -n '/^safe_file_write() {/,/^}/p' "${msgcollector_libexec}/msgprogress")"
   if [ -z "${func}" ]; then
@@ -67,28 +67,35 @@ test_safe_file_write_does_not_hang_on_readerless_fifo() {
   fifo="${work_dir}/readerless_fifo"
   mkfifo -- "${fifo}"
 
-  ## Run the extracted function in a child; give it a generous OUTER timeout that
-  ## only fires if the function itself froze (the bug). The function's own inner
-  ## timeout should return in ~1s; the outer window is 6s.
+  ## Time ONLY the safe_file_write call, not this runner's startup/setup. The call's own
+  ## inner timeout bounds it to ~1-2s WALL regardless of host load (timeout is wall-clock),
+  ## so the delta is load-independent -- whereas bracketing the whole `timeout <outer> runner`
+  ## folded the runner's fork/exec/source setup into the measurement, which on a saturated CI
+  ## guest crept past a tight threshold and flaked a correctly-fixed subject. The runner writes
+  ## the call delta to a file; on the BUGGY form the caller-shell open() of the reader-less FIFO
+  ## blocks and the OUTER timeout kills the runner BEFORE the delta is ever written -- so an
+  ## absent delta file is the hang signal.
   runner="${work_dir}/run_sfw.sh"
+  local delta_file="${work_dir}/sfw_delta"
   {
     printf '%s\n' '#!/bin/bash'
     printf '%s\n' "${func}"
+    printf '%s\n' "__sfw_start=\$(date +%s)"
     printf '%s\n' "safe_file_write 'payload' '${fifo}'"
+    printf '%s\n' "printf '%s\\n' \"\$(( \$(date +%s) - __sfw_start ))\" > '${delta_file}'"
   } > "${runner}"
   chmod +x -- "${runner}"
 
-  start="$(date +%s)"
-  timeout --kill-after=2 6 "${runner}" >/dev/null 2>&1 || true
-  end="$(date +%s)"
-  elapsed=$(( end - start ))
+  ## Generous OUTER window: the fixed call returns in ~1-2s; the window only has to be long
+  ## enough for the runner to reach the call under load, and to end a genuine open() freeze.
+  timeout --kill-after=5 15 "${runner}" >/dev/null 2>&1 || true
 
-  ## Fixed: the inner 1s timeout fires, so the child returns in ~1-2s. Buggy: the
-  ## caller-shell open() blocks and only the 6s OUTER timeout ends it.
-  if [ "${elapsed}" -lt 4 ]; then
-    pass "safe_file_write returns promptly (~${elapsed}s) on a reader-less FIFO"
+  ## Fixed: the inner 1s timeout fires, the call returns, and the runner records the delta.
+  ## Buggy: the caller-shell open() blocks, the runner is killed, no delta is written.
+  if [ -r "${delta_file}" ] && [ "$(cat -- "${delta_file}")" -lt 4 ]; then
+    pass "safe_file_write returns promptly (~$(cat -- "${delta_file}")s) on a reader-less FIFO"
   else
-    fail "safe_file_write hung (~${elapsed}s) on a reader-less FIFO -- redirect not under the inner timeout"
+    fail "safe_file_write hung on a reader-less FIFO (no prompt return) -- redirect not under the inner timeout"
   fi
 }
 
