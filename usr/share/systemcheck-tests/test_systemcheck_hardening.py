@@ -120,6 +120,50 @@ def _line_continuations(lines: list) -> list:
     return [ln for ln in lines if (len(ln) - len(ln.rstrip('\\'))) % 2 == 1]
 
 
+## systemd ExecStart prefix chars (a leading run before the command path). '+' and
+## '!'/'!!' run the command with FULL privileges and NONE of the namespacing/sandboxing
+## options (ProtectSystem/ProtectHome/seccomp/... all skipped), so they VOID the drop-in
+## hardening. '@' (argv0 override), '-' (ignore failure), ':' (no env-var substitution)
+## do NOT weaken confinement, so they are allowed (asserting against '@' would wrongly
+## block a legitimate argv0 override).
+_EXEC_PREFIX_CHARS = set('@-:+!')
+_BYPASS_PREFIX_CHARS = set('+!')
+
+
+def _exec_start_values(lines: list) -> list:
+    """Every ExecStart= value under [Service] (flat read, same grammar as
+    _hardening_directives: skip '#'/';' comments, strip around '=')."""
+    out = []
+    in_service = False
+    for raw in lines:
+        line = raw.strip()
+        if not line or line.startswith('#') or line.startswith(';'):
+            continue
+        if line.startswith('['):
+            in_service = line == '[Service]'
+            continue
+        if not in_service or '=' not in line:
+            continue
+        key, val = line.split('=', 1)
+        if key.strip() == 'ExecStart':
+            out.append(val.strip())
+    return out
+
+
+def _bypass_prefix(value: str) -> set:
+    """The confinement-bypass prefix chars ('+','!') at the head of an ExecStart
+    value, if any. Scans the leading run of known prefix chars (@ - : + !) and stops
+    at the first non-prefix char (the command). Not a parser -- a leading-char scan of
+    a fixed set; '!!' yields {'!'}."""
+    found = set()
+    for char in value:
+        if char not in _EXEC_PREFIX_CHARS:
+            break
+        if char in _BYPASS_PREFIX_CHARS:
+            found.add(char)
+    return found
+
+
 def _hardening_directives(lines: list) -> dict:
     """{key: [values]} for every [Service] directive that is not lifecycle/
     metadata. Per-key LIST (not last-write-wins): systemd directives repeat with
@@ -883,6 +927,60 @@ class LauncherCleanEnvAllowlist(unittest.TestCase):
         self.assertEqual(argv[0], '-i', 'env must run with -i: %r' % argv)
         self._assert_clean_env_i(argv[1:])
         self.assertEqual(argv[-2:], ['arg1', 'arg2'])
+
+
+class ExecStartNoPrivilegeBypassPrefix(unittest.TestCase):
+    """A systemd ExecStart '+'/'!'/'!!' privilege prefix runs the command with full
+    privileges and NONE of the namespacing/sandboxing options -- it would VOID the
+    whole drop-in hardening (ProtectSystem/ProtectHome/seccomp) while the directive
+    guard, which parses only the hardening KEYS (ExecStart is in _NON_HARDENING_KEYS),
+    still reports green. Pin that neither the hardened autostart unit NOR the single-
+    source drop-in ships such a prefix (a drop-in ExecStart would override the unit
+    command too). '@'/'-'/':' are benign and allowed. The transient
+    systemcheck-run-<pid>.service's ExecStart is built by the launcher's systemd-run
+    command (env -i ... /usr/bin/systemcheck -- no prefix) and pinned by
+    LauncherSingleSource, so it needs no separate file check here."""
+
+    def test_detector_flags_bypass_prefixes(self) -> None:
+        ## Hermetic canary for the detector: '+' and '!'/'!!' are caught anywhere in
+        ## the leading prefix run; benign prefixes and a bare path are clean.
+        self.assertEqual(_bypass_prefix('+systemcheck --autostart'), {'+'})
+        self.assertEqual(_bypass_prefix('!systemcheck'), {'!'})
+        self.assertEqual(_bypass_prefix('!!systemcheck'), {'!'})
+        self.assertEqual(_bypass_prefix('@-:+/usr/bin/systemcheck'), {'+'})
+        self.assertEqual(_bypass_prefix('systemcheck --autostart'), set())
+        self.assertEqual(_bypass_prefix('@/usr/bin/systemcheck'), set())
+        self.assertEqual(_bypass_prefix('-/usr/bin/systemcheck'), set())
+        self.assertEqual(_bypass_prefix(':/usr/bin/systemcheck'), set())
+
+    def test_autostart_execstart_has_no_bypass_prefix(self) -> None:
+        with open(_autostart_unit_path(), encoding='utf-8') as fh:
+            lines = [raw.rstrip('\n') for raw in fh]
+        values = _exec_start_values(lines)
+        self.assertTrue(
+            values,
+            'systemcheck-autostart.service has no ExecStart -- the hardened unit '
+            'must still define its command: %r' % (_autostart_unit_path(),))
+        for val in values:
+            bad = _bypass_prefix(val)
+            self.assertEqual(
+                bad, set(),
+                'systemcheck-autostart.service ExecStart carries a privilege-bypass '
+                'prefix %r (%r) -- systemd would skip ALL drop-in sandboxing '
+                '(ProtectSystem/ProtectHome/seccomp) for it while this guard stays '
+                'green' % (sorted(bad), val))
+
+    def test_dropin_execstart_has_no_bypass_prefix(self) -> None:
+        ## The drop-in currently sets no ExecStart (hardening-only); a future edit that
+        ## added 'ExecStart=+...' would override the unit command AND void the sandbox,
+        ## so pin it in the single source too.
+        for val in _exec_start_values(_dropin_lines()):
+            bad = _bypass_prefix(val)
+            self.assertEqual(
+                bad, set(),
+                'hardening drop-in sets ExecStart with a privilege-bypass prefix '
+                '%r (%r) -- it would override the unit command and void the sandboxing'
+                % (sorted(bad), val))
 
 
 if __name__ == '__main__':
