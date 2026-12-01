@@ -32,13 +32,22 @@ from systemcheck_testlib import _run_capture
 
 
 def _pid_alive(pid: int) -> bool:
+    ## A killed-but-unreaped ZOMBIE is dead, yet os.kill(pid, 0) still succeeds for
+    ## it -- so under a slow-reaping container PID 1 a correctly-reaped grandchild
+    ## flakes as a false survivor. Read /proc/<pid>/stat and count a zombie (state
+    ## Z) or dead (X/x) process as gone. Mirrors proc_dead in
+    ## dist-ai-tests-common/proc-lib.bash.
     try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
+        with open(f'/proc/{pid}/stat', 'rb') as handle:
+            data = handle.read()
+    except (FileNotFoundError, ProcessLookupError):
         return False
-    except PermissionError:
-        return True
-    return True
+    ## Field 3 is the state char; it follows comm (field 2), which is parenthesized
+    ## and may itself contain ')', so take everything after the LAST ')'.
+    fields = data.rpartition(b')')[2].split()
+    if not fields:
+        return False
+    return fields[0] not in (b'Z', b'X', b'x')
 
 
 class TestRunCaptureNoDeadlock(unittest.TestCase):
