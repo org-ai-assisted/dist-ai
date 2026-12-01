@@ -26,6 +26,12 @@
 ##      This is the systemcheck regression -- a bare pre-check 'flock' fired the
 ##      sourcing script's ERR trap (a spurious error dialog), so the lock was
 ##      disabled. FAILS on the old code (ERR trap fires, exit != 75).
+##   6. The xtrace re-exec must PRESERVE errexit. Run under SHELLOPTS=errexit:xtrace
+##      wrapping 'false; <sentinel>': the sentinel must NOT be created and exit must
+##      be non-zero. The old code captured SHELLOPTS via $(shellopts_with_xtrace) --
+##      a command-substitution subshell that, without inherit_errexit (this no-strict
+##      helper sets none), UNSETS errexit, so the re-exec'd command ran FAIL-OPEN and
+##      'false' did NOT abort it. FAILS on the old code (sentinel created, exit 0).
 ##
 ## Exit: 0 pass | 1 fail.
 
@@ -260,6 +266,28 @@ fi
 
 if [ -n "${holder_pid}" ]; then kill -s KILL -- "${holder_pid}" 2>/dev/null || true; fi
 holder_pid=""
+
+## --- Assertion 6: the xtrace re-exec preserves errexit (no fail-open) ----------
+## Drive lockfile.sh in execute/wrap mode under SHELLOPTS=errexit:xtrace (set via
+## 'env' so bash applies it at startup, sidestepping the readonly-SHELLOPTS pitfall
+## of a bare prefix assignment). The wrapped command runs 'false' then touches a
+## sentinel; with errexit preserved through the re-exec, 'false' aborts and the
+## sentinel is never created. On the old $(...)-capture code errexit was stripped in
+## the comsub subshell, so the command ran fail-open and created the sentinel.
+key_errexit="guardkeyerrexit"
+sentinel="${work}/errexit_reached"
+safe-rm --force -- "${sentinel}" 2>/dev/null || true
+errexit_rc=0
+env SHELLOPTS=errexit:xtrace bash "${subject}" "${key_errexit}" -- \
+   bash -c "false; touch -- '${sentinel}'" >/dev/null 2>&1 || errexit_rc=$?
+sentinel_state="absent"
+[ -e "${sentinel}" ] && sentinel_state="created"
+if [ "${sentinel_state}" = "absent" ] && [ "${errexit_rc}" -ne 0 ]; then
+   ok "xtrace re-exec preserves errexit (command fail-closed, exit ${errexit_rc})"
+else
+   notok "xtrace re-exec ran fail-open -- SHELLOPTS lost errexit" \
+      "errexit_rc=${errexit_rc} sentinel=${sentinel_state}"
+fi
 
 printf '%s\n' ""
 printf '%s\n' "===== lockfile.sh: ${pass_count} pass, ${fail_count} fail ====="
