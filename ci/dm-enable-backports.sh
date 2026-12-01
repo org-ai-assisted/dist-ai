@@ -21,7 +21,14 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
-printf '%s\n' 'deb http://deb.debian.org/debian trixie-backports main' \
-   >/etc/apt/sources.list.d/trixie-backports.list
-## style-ok: allow-apt-get  -- 'apt-get update' never prompts; mirrors the CI step verbatim.
+backports_list=/etc/apt/sources.list.d/trixie-backports.list
+## signed-by pins THIS source to Debian's own archive key, so a third-party key in
+## trusted.gpg.d cannot validate it. Mirrors the CI trixie-backports enable, key-pinned.
+printf '%s\n' \
+   'deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] http://deb.debian.org/debian trixie-backports main' \
+   >"${backports_list}"
+## 0644, never world-writable: a 0666 file under a loose umask could be rewritten with a
+## [trusted=yes] malicious repo before the root apt install trusts it.
+chmod 0644 -- "${backports_list}"
+## style-ok: allow-apt-get  -- 'apt-get update' never prompts.
 apt-get update --quiet

@@ -199,6 +199,25 @@ if [ "${multi_out}" != $'clang\ngcc\nmake' ]; then
    fail "multi-root union must span both roots -- got $(printf '%q' "${multi_out}")"
 fi
 
+## ---- a non-absolute '-'-leading root is REFUSED (no destructive find expression) --
+## find reads a leading-'-' start as an expression (a dir named '-delete' -> find '.'
+## -delete), so the aggregator must reject a non-absolute root before find runs.
+rel_rc=0
+bash -- "${aggregator}" -delete >/dev/null 2>&1 || rel_rc=$?
+if [ "${rel_rc}" -eq 0 ]; then
+   fail "a non-absolute '-delete' root was accepted (destructive-find footgun)"
+fi
+
+## ---- a SYMLINKED repo-root is traversed (deps not silently dropped) ---------------
+root="${work_dir}/symreal"
+mkdir -p -- "${root}"
+write_component 'zeta' $'dist-ai-tests:\n  apt-packages: "symdep"\n'
+ln -s -- "${work_dir}/symreal" "${work_dir}/symlink"
+sym_out="$(bash -- "${aggregator}" "${work_dir}/symlink" 2>/dev/null)" || true
+if [ "${sym_out}" != 'symdep' ]; then
+   fail "a symlinked repo-root was not traversed (got $(printf '%q' "${sym_out}"))"
+fi
+
 if [ "${failures}" -ne 0 ]; then
    printf '%s\n' "dm-consumer-apt-packages-test: ${failures} failure(s)" >&2
    exit 1

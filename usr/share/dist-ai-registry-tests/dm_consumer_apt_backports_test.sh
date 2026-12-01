@@ -187,6 +187,24 @@ if [ "${got}" != 'true' ]; then
    fail "an opt-in in a second (sibling) root must yield 'true' (got '${got}')"
 fi
 
+## ---- a non-absolute '-'-leading root is REFUSED (no destructive find expression) --
+rel_rc=0
+bash -- "${aggregator}" -delete >/dev/null 2>&1 || rel_rc=$?
+if [ "${rel_rc}" -eq 0 ]; then
+   fail "a non-absolute '-delete' root was accepted (destructive-find footgun)"
+fi
+
+## ---- a SYMLINKED repo-root is traversed (opt-in not silently dropped) -------------
+root="${work_dir}/symreal"
+mkdir -p -- "${root}"
+write_component 'zeta' $'dist-ai-tests:\n  apt-backports: true\n'
+ln -s -- "${work_dir}/symreal" "${work_dir}/symlink"
+bash -- "${aggregator}" "${work_dir}/symlink" >"${agg_out}" 2>/dev/null || true
+sym_got="$(cat -- "${agg_out}")"
+if [ "${sym_got}" != 'true' ]; then
+   fail "a symlinked opt-in root was not traversed (got $(printf '%q' "${sym_got}"))"
+fi
+
 if [ "${failures}" -ne 0 ]; then
    printf '%s\n' "dm-consumer-apt-backports-test: ${failures} failure(s)" >&2
    exit 1

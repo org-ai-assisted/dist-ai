@@ -45,6 +45,17 @@ fi
 ## Their dm-consumer.yml deps must join the union too, or the sibling suite FATALs on a
 ## tool that was declared-but-never-installed because its repo was outside the scan.
 for repo_root in "$@"; do
+   ## Absolute path required. A relative root beginning with '-' (e.g. a dir named
+   ## '-delete') is read by find as an EXPRESSION, not a path -- find then defaults its
+   ## start to '.' and could run a destructive action against the cwd. Every real caller
+   ## passes an absolute checkout path, so reject anything else up front.
+   case "${repo_root}" in
+      /*) ;;
+      *)
+         printf '%s\n' "FATAL: repo-root must be an absolute path: ${repo_root}" >&2
+         exit 1
+         ;;
+   esac
    if [ ! -d "${repo_root}" ]; then
       printf '%s\n' "FATAL: repo-root not a directory: ${repo_root}" >&2
       exit 1
@@ -76,7 +87,10 @@ printf '%s' '' >"${all_pkgs}"
 cfg_list="${work}/cfgs"
 printf '%s' '' >"${cfg_list}"
 for repo_root in "$@"; do
-   if ! find "${repo_root}" -type f -path '*/.github/dm-consumer.yml' -print0 >>"${cfg_list}"; then
+   ## Trailing slash: find does NOT descend into a symlinked START path unless it ends in
+   ## '/'. A sibling checkout can be a symlink; without this its dm-consumer.yml would be
+   ## silently skipped -- the exact silent-omission this aggregator exists to prevent.
+   if ! find "${repo_root%/}/" -type f -path '*/.github/dm-consumer.yml' -print0 >>"${cfg_list}"; then
       printf '%s\n' "FATAL: dm-consumer.yml discovery failed under ${repo_root} (partial tree)" >&2
       exit 1
    fi
