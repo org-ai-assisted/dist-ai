@@ -467,6 +467,14 @@ def _bwrap_base(hs: str) -> list[str]:
     cmd += ['--tmpfs', '/tmp',  # nosec B108 -- bwrap mount targets inside the namespace, not host temp paths
             '--dir', '/tmp/msgcollector-spool/%d' % os.getuid(),
             '--setenv', 'MSGCOLLECTOR_RUN_DIR_BASE', '/tmp/msgcollector-spool']
+    ## The fresh /tmp tmpfs above HIDES the host /tmp subtree, so a TMPDIR the host
+    ## env carries (libpam-tmpdir sets TMPDIR=/tmp/user/<uid>, the Kicksecure default)
+    ## now names a path that does NOT exist in the sandbox. The orchestrator's
+    ## preparation `mktemp --directory` then fails, the nounset error_handler fires,
+    ## and cleanup reads its not-yet-set TEMP_DIR/TITLE_X -- masking the real run as a
+    ## spurious "unbound variable" (same class the spool/flocker setenv above avoid).
+    ## Point TMPDIR at the tmpfs root so mktemp lands in the sandbox /tmp.
+    cmd += ['--setenv', 'TMPDIR', '/tmp']
     ## Same story for lockfile.sh's self-lock dir, pivoted off /run/user to the
     ## root-owned /run/flocker/<uid> (helper-scripts lockfile.sh). In production the
     ## per-uid dir is created root-owned by the user-runtime-dir@.service drop-in;
