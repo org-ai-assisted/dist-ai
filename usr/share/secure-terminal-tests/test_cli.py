@@ -565,11 +565,17 @@ eq(_ps_rc, 4, 'a paste split across reads waits un-submitted; a later typed Ente
 
 # END-TO-END (reviewdrain3): a lone interactive ESC is HELD, then flushed to the child
 # after the bounded _ESC_HOLD_TIMEOUT when no paste continuation arrives -- so an
-# interactive Escape is not swallowed and the run still completes. Exercises the _run
-# ESC-hold-and-flush path (the child ignores the ESC and exits on its own).
-_esc_o, _esc_rc = run_in_pty(['--', 'sh', '-c', 'sleep 0.4; exit 7'],
-                             feed=b'\x1b', feed_delay=0.2, settle=1.2)
-eq(_esc_rc, 7, 'a held lone ESC is flushed after the timeout; the run completes (rc 7)')
+# interactive Escape is not swallowed and reaches the child. Exercises the _run
+# ESC-hold-and-flush path (set esc_deadline, then forward on deadline).
+# DETERMINISTIC, not timing-raced: the child BLOCKS on `read` until the newline
+# fed below, so the hold+flush runs whatever the scheduling load. A `sleep N; exit`
+# child raced the ESC feed and DROPPED this coverage on a heavily parallel run (the
+# child exited on its timer before the delayed ESC was read/held/flushed).
+_esc_o, _esc_rc = run_in_pty(['--', 'sh', '-c', 'read _x; exit 7'],
+                             feed=b'\x1b', feed_delay=0.2,
+                             feed2=b'\r', feed2_delay=0.4, settle=1.5)
+eq(_esc_rc, 7, 'a held lone ESC is flushed after the timeout and reaches the child '
+               '(its read returns on the later newline); the run completes (rc 7)')
 
 # the wrapper enables bracketed paste on a tty OUTER terminal, and disables it on
 # teardown -- so a paste is framed and can be told from typing

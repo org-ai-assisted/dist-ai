@@ -70,6 +70,12 @@ fail_count=0
 pass() { pass_count=$((pass_count + 1)); printf '%s\n' "PASS: $*"; }
 fail() { fail_count=$((fail_count + 1)); printf '%s\n' "FAIL: $*" >&2; }
 
+## Elapsed seconds via /proc/uptime -- the SAME monotonic clock the subject bounds
+## on. `date +%s` is wall-clock: an sdwdate/NTP step mid-probe (routine on a
+## Kicksecure/Whonix guest) jumps it forward, inflating a correct ~4s wait to >7s
+## and flaking the wall-clock canaries below. uptime is immune to that step.
+mono_s() { local u; read -r u _ < /proc/uptime; printf '%s' "${u%%.*}"; }
+
 work_dir="$(mktemp --directory)"
 # shellcheck disable=SC2317  # reached via the EXIT trap
 ## Best-effort removal: '|| true' keeps a cleanup failure from firing errexit
@@ -275,9 +281,9 @@ fi
 reset_stub
 export LEAPRUN_FAKE_DELAY='3'
 rc=0
-t0="$(date +%s)"
+t0="$(mono_s)"
 system_ready_wait_max_seconds=3 try_wait_for_system_ready || rc="$?"
-t1="$(date +%s)"
+t1="$(mono_s)"
 elapsed=$(( t1 - t0 ))
 if [ "${rc}" = '0' ] && [ "${elapsed}" -ge 2 ] && [ "${elapsed}" -le 7 ]; then
    pass "wall-clock cap honoured -> exit 0 in ${elapsed}s (slow probe, cap=3)"
@@ -292,10 +298,10 @@ fi
 reset_stub
 export LEAPRUN_FAKE_DELAY='5'
 rc=0
-t0="$(date +%s)"
+t0="$(mono_s)"
 system_ready_wait_max_seconds=1 system_ready_probe_timeout=1 \
    try_wait_for_system_ready || rc="$?"
-t1="$(date +%s)"
+t1="$(mono_s)"
 elapsed=$(( t1 - t0 ))
 probe_calls="$(wc -l <"${probe_log}")"
 if [ "${rc}" = '0' ] && [ "${probe_calls}" -ge 1 ] && [ "${elapsed}" -ge 1 ] && [ "${elapsed}" -le 3 ]; then

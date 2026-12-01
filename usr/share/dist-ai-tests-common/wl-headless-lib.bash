@@ -188,8 +188,7 @@ wl_headless_start() {
    ## Create a caller-supplied --runtime that does not exist yet, so the chmod (and everything
    ## below) has a dir to act on -- otherwise, under the caller's set -e (this fragment runs
    ## without its own), a chmod of a missing path aborts the WHOLE calling shell.
-   mkdir --parents -- "${runtime}"
-   chmod 700 -- "${runtime}"
+   install -d -m 700 -- "${runtime}"
    WL_HEADLESS_RUNTIME="${runtime}"
    export XDG_RUNTIME_DIR="${runtime}"
    export WLR_BACKENDS='headless'
@@ -398,19 +397,27 @@ wl_headless_start() {
 
 wl_headless_stop() {
    if [ -n "${WL_HEADLESS_LABWC_PID:-}" ]; then
-      ## SIGTERM, then a BOUNDED wait, then SIGKILL: a wedged labwc that ignores
-      ## SIGTERM must not HANG the lane on an unbounded `wait`. Poll liveness for up
-      ## to ~5s, then force-kill, then reap (the child is already dead, so this wait
-      ## returns at once).
+      ## SIGTERM, then a BOUNDED wait on a MONOTONIC deadline, then SIGKILL: a
+      ## wedged labwc that ignores SIGTERM must not HANG the lane on an unbounded
+      ## `wait`. Bound by /proc/uptime elapsed, never an iteration count: a fixed
+      ## count of `sleep 0.1` + `kill -0` fork overruns 0.1s per pass under load, so
+      ## N iterations inflate far past the intended ~5s (observed ~11s on a loaded
+      ## VBox guest). /proc/uptime is also immune to wall-clock/NTP steps. Poll
+      ## liveness until ~5s of real time elapse, force-kill, then reap (the child is
+      ## already dead, so this wait returns at once).
       kill "${WL_HEADLESS_LABWC_PID}" 2>/dev/null || true
-      local _wl_waited=0
+      local _wl_now _wl_deadline
+      read -r _wl_now _ < /proc/uptime
+      _wl_now="${_wl_now%%.*}"
+      _wl_deadline=$(( _wl_now + 5 ))
       while kill -0 "${WL_HEADLESS_LABWC_PID}" 2>/dev/null; do
-         if [ "${_wl_waited}" -ge 50 ]; then
+         read -r _wl_now _ < /proc/uptime
+         _wl_now="${_wl_now%%.*}"
+         if [ "${_wl_now}" -ge "${_wl_deadline}" ]; then
             kill -KILL "${WL_HEADLESS_LABWC_PID}" 2>/dev/null || true
             break
          fi
          sleep 0.1
-         _wl_waited=$(( _wl_waited + 1 ))
       done
       wait "${WL_HEADLESS_LABWC_PID}" 2>/dev/null || true
       WL_HEADLESS_LABWC_PID=''
