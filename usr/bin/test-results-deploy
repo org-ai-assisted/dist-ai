@@ -33,6 +33,32 @@ export LC_ALL=C
 
 me="${0##*/}"
 
+die() {
+   printf '%s\n' "${me}: ERROR: $1" >&2
+   exit 1
+}
+
+## Takes NO positional arguments -- every input is a TEST_RESULTS_* env knob (see the header).
+## Accept ONLY an explicit help request; reject anything else BEFORE any side effect, so an
+## accidental or unknown argument can never fall through to a full publish (a bare `--help`
+## used to run the entire deploy -- sync, regenerate, commit, push). FIRST, before even the knob
+## defaults below, so a help/usage request never depends on (or dies on, under set -u) ${HOME}.
+if [ "${#}" -ne 0 ]; then
+   case "${1}" in
+      -h | --help)
+         [ "${#}" -eq 1 ] || die "usage: ${me} [--help] -- takes no arguments"
+         printf '%s\n' \
+            "usage: ${me} [--help]" \
+            "Deploy the image-test results plane to the GitHub Pages site, end to end." \
+            "Takes no arguments; inputs are TEST_RESULTS_* environment knobs (see script header)."
+         exit 0
+         ;;
+      *)
+         die "unexpected argument '${1}' -- ${me} takes no arguments (inputs are TEST_RESULTS_* env knobs)"
+         ;;
+   esac
+fi
+
 ## Overridable knobs (defaults match the live setup).
 target="${TEST_RESULTS_DEPLOY_TARGET:-server-admin}"
 results_remote="${TEST_RESULTS_REMOTE:-/var/www/results}"
@@ -53,31 +79,6 @@ confirm_timeout="${TEST_RESULTS_CONFIRM_TIMEOUT:-1200}"
 ## Seconds between build-API polls. Prod keeps 15s; a hermetic test overrides it so the
 ## multi-poll path (a stale errored build clearing before our commit builds) runs in ~1s.
 confirm_poll_interval="${TEST_RESULTS_CONFIRM_POLL_INTERVAL:-15}"
-
-die() {
-   printf '%s\n' "${me}: ERROR: $1" >&2
-   exit 1
-}
-
-## Takes NO positional arguments -- every input is a TEST_RESULTS_* env knob (see the header).
-## Accept ONLY an explicit help request; reject anything else BEFORE any side effect, so an
-## accidental or unknown argument can never fall through to a full publish (a bare `--help`
-## used to run the entire deploy -- sync, regenerate, commit, push).
-if [ "${#}" -ne 0 ]; then
-   case "${1}" in
-      -h | --help)
-         [ "${#}" -eq 1 ] || die "usage: ${me} [--help] -- takes no arguments"
-         printf '%s\n' \
-            "usage: ${me} [--help]" \
-            "Deploy the image-test results plane to the GitHub Pages site, end to end." \
-            "Takes no arguments; inputs are TEST_RESULTS_* environment knobs (see script header)."
-         exit 0
-         ;;
-      *)
-         die "unexpected argument '${1}' -- ${me} takes no arguments (inputs are TEST_RESULTS_* env knobs)"
-         ;;
-   esac
-fi
 
 ## Confirm the pushed commit is LIVE, via the shared pages-confirm lib (sourced below) so this and
 ## site-deploy cannot drift. owner/repo is an explicit override (a non-github mirror, or a test),

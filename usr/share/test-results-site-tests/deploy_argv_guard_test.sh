@@ -6,15 +6,16 @@
 ## AI-Assisted
 
 ## Guards that test-results-deploy takes NO positional arguments: an explicit `--help` prints
-## usage and exits 0, and ANY other argument is a usage error -- BOTH decided before any side
-## effect (sync/regenerate/commit/push). CANARY: the pre-fix script ignored argv entirely, so
-## `--help` fell through to a full deploy; here `--help` must exit 0 WITH usage text (old code
-## instead errors out at the later git-checkout probe without ever printing usage) and a bad
-## argument must be rejected by name.
+## usage and exits 0, and ANY other argument (or `--help` with an operand) is a usage error --
+## ALL decided before any side effect (sync/regenerate/commit/push). CANARY: the pre-fix script
+## ignored argv entirely, so `--help` fell through to a full deploy.
 ##
-## Drives the REAL test-results-deploy (no copy). TEST_RESULTS_PAGES_REPO points at a non-git
-## temp dir so the pre-fix fall-through is contained (it dies at the "not a git checkout" probe,
-## which is BEFORE the flock + rsync), and an rsync recorder on PATH proves no side effect runs.
+## Drives the REAL test-results-deploy (no copy) under a hermetic env that mirrors deploy_test.sh:
+## pages_repo is a VALID checkout (.git + automated-test-results dirs) so a guard fall-through
+## actually REACHES the rsync sync step, where a recording stub (exit 7) fires -- making the
+## "no side effect" assertion a real canary rather than a vacuous one that dies earlier at the
+## git-checkout probe. A positive control proves the harness CAN reach rsync, so "rsync not
+## reached" for the guarded cases is meaningful.
 
 set -o errexit
 set -o nounset
@@ -51,31 +52,47 @@ cleanup() {
 }
 trap cleanup EXIT
 
-## Non-git pages repo: contains any pre-fix fall-through at the git-checkout probe (no network).
+## VALID pages checkout (dirs only -- the driver checks `[ -d .git ]` / `[ -d automated-test-results ]`,
+## not a real repo), so a pre-fix fall-through passes those probes and reaches the rsync sync step.
 pages_repo="${work}/pages"
-mkdir --parents -- "${pages_repo}"
+mkdir --parents -- "${pages_repo}/.git" "${pages_repo}/automated-test-results"
 
-## rsync recorder on PATH: if the guard ever let a run reach the sync step, this fires.
+## Stubs on PATH: rsync records it was reached then FAILS (exit 7) so a fall-through dies at the
+## sync `|| die` and never touches the network or the real generator / site-deploy. generate +
+## site-deploy stubs exit 0 (belt-and-suspenders; rsync dies first anyway).
 bin="${work}/bin"
 mkdir --parents -- "${bin}"
 rsync_calls="${work}/rsync.calls"
 cat > "${bin}/rsync" <<STUB
 #!/bin/bash
 printf '%s\n' "called" >> "${rsync_calls}"
-exit 0
+exit 7
 STUB
 chmod +x -- "${bin}/rsync"
+for stub in site-deploy test-results-site-generate; do
+   cat > "${bin}/${stub}" <<'STUB'
+#!/bin/bash
+exit 0
+STUB
+   chmod +x -- "${bin}/${stub}"
+done
 
 run_subject() {
-   ## Capture stdout, stderr and rc of the subject under the hermetic env. Never touches network:
-   ## the guard exits first (new code), or the git-checkout probe dies first (old code).
-   PATH="${bin}:${PATH}" \
+   ## HOME set so the knob defaults never trip set -u; the rsync/generate/site-deploy stubs are on
+   ## PATH; pages_repo is the valid checkout; staging lands under the throwaway work dir.
+   PATH="${bin}:${PATH}" HOME="${work}" \
    TEST_RESULTS_PAGES_REPO="${pages_repo}" \
    TEST_RESULTS_STAGING_DIR="${work}/staging" \
       "${subject}" "$@"
 }
 
-## Case 1: --help -> exit 0 + usage on stdout. (Old code: exit != 0, no usage.)
+## Positive control: a NO-ARG run must REACH rsync (proves the harness reaches the sync step, so a
+## later "rsync not reached" is not vacuous). rsync stub exits 7 -> the driver dies at the sync.
+run_subject >/dev/null 2>&1 || true
+if [ -e "${rsync_calls}" ]; then ok "positive control: a no-arg run reaches the rsync sync step"; else no "positive control: a no-arg run never reached rsync (harness broken; later checks vacuous)"; fi
+safe-rm --force -- "${rsync_calls}"
+
+## Case 1: --help -> exit 0 + usage on stdout. (Old code: fell through to a deploy, no usage.)
 out="$(run_subject --help 2>"${work}/help.err")" && rc=0 || rc=$?
 if [ "${rc}" -eq 0 ]; then ok "--help exits 0 (not a full deploy)"; else no "--help exits 0 (not a full deploy); rc=${rc}"; fi
 case "${out}" in
@@ -99,12 +116,23 @@ case "${err}" in
       ;;
 esac
 
-## Case 3: --help with an extra argument is a usage error (help takes no operand).
-run_subject --help extra >/dev/null 2>&1 && rc=0 || rc=$?
-if [ "${rc}" -ne 0 ]; then ok "--help with an extra argument is rejected"; else no "--help with an extra argument is rejected"; fi
+## Case 3: --help with an extra argument is a usage error. Assert the GUARD's message, not just a
+## non-zero rc -- a fall-through also exits non-zero (dies at the rsync stub), so rc alone cannot
+## tell rejection from a deploy attempt.
+err="$(run_subject --help extra 2>&1 >/dev/null)" && rc=0 || rc=$?
+if [ "${rc}" -ne 0 ]; then ok "--help with an extra argument exits non-zero"; else no "--help with an extra argument exits non-zero"; fi
+case "${err}" in
+   *"takes no arguments"*)
+      ok "--help with an extra argument is rejected by the guard (not a deploy)"
+      ;;
+   *)
+      no "--help with an extra argument is rejected by the guard (not a deploy)"
+      ;;
+esac
 
-## Safety: NONE of the above reached the sync step.
-if [ ! -e "${rsync_calls}" ]; then ok "no run reached the rsync side effect"; else no "no run reached the rsync side effect"; fi
+## Safety: NONE of the three guarded invocations reached the sync step. Real canary now -- the
+## pages checkout is valid, so a pre-fix fall-through WOULD have recorded an rsync call here.
+if [ ! -e "${rsync_calls}" ]; then ok "no guarded invocation reached the rsync side effect"; else no "no guarded invocation reached the rsync side effect"; fi
 
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ]
