@@ -12,13 +12,16 @@
 ## changed /run ITSELF 0755 -> 0711, stripping read/list from every non-root user
 ## system-wide.
 ##
-## The --path case runs BEFORE the 'must run as root' check, so these canaries need
-## NO root and never touch /run: a rejected path dies at validation; an accepted path
-## dies at the later root check. Drives the REAL script via HELPER_SCRIPTS_REPO.
+## Every case feeds a BOGUS --uid, so the subject stops at uid resolution -- AFTER
+## --path validation but BEFORE the root check and any install/mount. That makes the
+## canaries uid-independent (safe even when the suite runs as root) and guarantees no
+## filesystem side effect: a rejected path dies at validation; an accepted path dies
+## at uid resolution. Neither leg ever reaches install. Drives the REAL script via
+## HELPER_SCRIPTS_REPO.
 ##
 ## Canary (FAIL-on-old / PASS-on-new): '/run/' must be rejected with the VALIDATION
-## message. A tree without the fix passes '/run/' through validation and dies instead
-## at the root check -- so the validation-message assertion fails there.
+## message. A tree without the fix passes '/run/' through validation (the next error
+## is the uid one, not the path one) -- so the validation-message assertion fails.
 ##
 ## Exit: 0 pass | 1 fail.
 
@@ -54,36 +57,42 @@ notok() {
   fail_count=$(( fail_count + 1 ))
 }
 
-## Run the real script as the current (non-root) user with the given --path; set rc
-## and msg. The '|| rc=$?' keeps errexit from aborting on the expected non-zero.
+## A username that cannot resolve, so the subject fails at uid resolution (before the
+## root check and any install/mount), regardless of the caller's uid. Contains a
+## non-digit so it is treated as a name (not a numeric uid) and looked up via getent.
+bogus_uid="nosuchuser_peruidtest"
+
+## Run the real script with the given --path and the bogus --uid; set rc and msg. The
+## '|| rc=$?' keeps errexit from aborting on the expected non-zero.
 run_rc=0
 run_msg=""
 run_path() {
   run_rc=0
-  run_msg="$(bash "${subject}" --mount --path "${1}" --uid 1000 2>&1 >/dev/null)" || run_rc=$?
+  run_msg="$(bash "${subject}" --mount --path "${1}" --uid "${bogus_uid}" 2>&1 >/dev/null)" || run_rc=$?
 }
 
 ## A path that must be REJECTED AT VALIDATION: non-zero exit and the "/run/<name>"
-## validation message (NOT the later "must run as root").
+## validation message (the bogus-uid error would be different, so a passed path fails
+## this assertion).
 expect_validation_reject() {
   run_path "${2}"
   if [ "${run_rc}" -ne 0 ] \
-    && [[ "${run_msg}" == *'must be /run/<name>'* ]] \
-    && [[ "${run_msg}" != *'must run as root'* ]]; then
+    && [[ "${run_msg}" == *'must be /run/<name>'* ]]; then
     ok "${1}: rejected at --path validation"
   else
     notok "${1}: not rejected at validation" "rc=${run_rc} msg=[${run_msg}]"
   fi
 }
 
-## A path that must PASS validation (then die at the root check as non-root): proves
-## the tightening did not over-reject a legitimate '/run/<name>'.
+## A path that must PASS validation: it then dies at the bogus-uid resolution, so the
+## error is NOT the "/run/<name>" one. Proves the tightening did not over-reject a
+## legitimate '/run/<name>'.
 expect_passes_validation() {
   run_path "${2}"
-  if [ "${run_rc}" -ne 0 ] && [[ "${run_msg}" == *'must run as root'* ]]; then
-    ok "${1}: passed validation, stopped at root check"
+  if [ "${run_rc}" -ne 0 ] && [[ "${run_msg}" != *'must be /run/<name>'* ]]; then
+    ok "${1}: passed --path validation"
   else
-    notok "${1}: did not pass validation as expected" "rc=${run_rc} msg=[${run_msg}]"
+    notok "${1}: wrongly rejected at validation" "rc=${run_rc} msg=[${run_msg}]"
   fi
 }
 
