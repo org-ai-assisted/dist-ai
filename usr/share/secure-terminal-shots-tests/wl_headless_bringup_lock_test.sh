@@ -71,9 +71,12 @@ fi
 ## 3. a caller-supplied --runtime is created atomically at mode 700 (install -d -m 700), so there
 ## is no window where it exists with the wrong perms and no chmod-of-a-missing-dir that could
 ## abort the caller's set -e shell. Lock the invariant: the atomic create-with-mode is present
-## AND there is no separate post-create chmod of ${runtime}.
+## AND there is no separate post-create chmod of ${runtime}. The no-chmod check is a simple
+## line-anchored grep for a chmod COMMAND (^whitespace chmod, so a '#'-leading comment that merely
+## mentions chmod does not false-match); crafted multi-line continuations or alternate $runtime
+## spellings are out of its scope by design -- a simple honest heuristic, not a bash parser.
 if grep --extended-regexp --quiet 'install -d -m 700 -- "\$\{runtime\}"' "${lib}" \
-   && ! grep --extended-regexp --quiet 'chmod .*"\$\{runtime\}"' "${lib}"; then
+   && ! grep --extended-regexp --quiet '^[[:space:]]*chmod .*"\$\{runtime\}"' "${lib}"; then
    check 'a caller-supplied --runtime gets its mode at creation (install -d -m 700), no separate post-create chmod of it (no mkdir-then-chmod window)' '1'
 else
    check 'a caller-supplied --runtime gets its mode at creation (install -d -m 700), no separate post-create chmod of it (no mkdir-then-chmod window)' ''

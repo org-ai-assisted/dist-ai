@@ -41,12 +41,15 @@ class DeterministicVerdictExit(unittest.TestCase):
                 self.assertRegex(
                     src, r'(?m)^import os$',
                     f'{path}: must import os for the deterministic verdict exit')
-                ## Match UNCOMMENTED statements only (a leading '#' breaks the `^[ \t]*os` anchor)
-                ## and require flush BEFORE os._exit: a plain substring check passes on commented-
-                ## out or mis-ordered tokens while the verdict still falls through app.exec_() into
-                ## the teardown crash this guards.
-                exit_m = re.search(r'(?m)^[ \t]*os\._exit\(code\)[ \t]*$', src)
-                flush_m = re.search(r'(?m)^[ \t]*sys\.stdout\.flush\(\)[ \t]*$', src)
+                ## Match UNCOMMENTED statements: a leading '#' breaks the `^[ \t]*` anchor, while a
+                ## TRAILING inline comment (e.g. '# pylint: disable=protected-access' on os._exit --
+                ## the harnesses already carry pylint pragmas) is allowed via the optional `(#.*)?`.
+                ## Require flush BEFORE os._exit. SCOPE: a text scan cannot prove REACHABILITY, so a
+                ## verdict placed after an earlier return/sys.exit or wrapped in a string is out of
+                ## scope (a refactor does not do that by accident); it catches the realistic drop,
+                ## comment-out, or mis-order of the verdict exit.
+                exit_m = re.search(r'(?m)^[ \t]*os\._exit\(code\)[ \t]*(#.*)?$', src)
+                flush_m = re.search(r'(?m)^[ \t]*sys\.stdout\.flush\(\)[ \t]*(#.*)?$', src)
                 self.assertIsNotNone(
                     exit_m,
                     f'{path}: the verdict must exit via an UNCOMMENTED os._exit(code), not fall '
