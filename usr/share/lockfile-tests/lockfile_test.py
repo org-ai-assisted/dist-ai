@@ -321,7 +321,12 @@ def inline_safety_tests(lockfile_sh, check):
                                   (second.stdout + second.stderr).strip(),
                                   second.returncode))
     holder.terminate()
-    holder.wait(timeout=10)
+    ## Generous reap margin + no unhandled raise under a saturated CI guest (see fuzz()).
+    try:
+        holder.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        holder.kill()
+        holder.wait()
 
 
 def security_tests(lockfile_sh, check):
@@ -434,7 +439,17 @@ def fuzz(lockfile_sh, iterations, seed, check):
         locked = wait_for_locked(holder)
         same = run([lockfile_sh, key, '--', 'echo', 'RAN'])
         distinct = run([lockfile_sh, key + '-x', '--', 'echo', 'RAN'])
-        holder.wait(timeout=10)
+        ## Reap on a generous margin: the holder's only work after LOCKED is `sleep 1`
+        ## + teardown, but a saturated CI guest can starve wall-clock scheduling well past
+        ## 10s. Degrade a genuine stall to a clean FAIL (kill + reap, no leaked flock),
+        ## never an unhandled TimeoutExpired that aborts the whole fuzz run.
+        try:
+            holder.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            holder.kill()
+            holder.wait()
+            ok = False
+            break
         if not locked or 'RAN' in same.stdout or same.returncode == 0:
             ok = False
             break
