@@ -70,10 +70,18 @@ if [ ! -x "${loader}" ]; then
 fi
 
 work="$(mktemp --directory)"
-## shellcheck disable=SC2317  -- invoked via the EXIT trap, not inline.
+## Preserve the REAL exit status, then clean up. safe-rm is a REQUIRED dependency (R-220),
+## so its failure is FATAL + surfaced, never swallowed -- a leaked ${work} with no signal is
+## exactly the masked environment bug this avoids. (bash preserves $? across an EXIT trap, so
+## the explicit capture is belt-and-suspenders, but the FATAL-on-failure is the real fix.)
+# shellcheck disable=SC2317  ## invoked via the EXIT trap, not inline.
 cleanup() {
-   # shellcheck disable=SC2317
-   safe-rm -rf -- "${work}"
+   local rc=$?
+   if ! safe-rm --recursive --force -- "${work}"; then
+      printf '%s\n' 'FATAL: safe-rm cleanup failed (safe-rm is a required dependency)' >&2
+      rc=1
+   fi
+   exit "${rc}"
 }
 trap cleanup EXIT
 

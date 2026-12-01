@@ -119,9 +119,23 @@ trap cleanup EXIT
 ## signal. Route each signal through `exit` -- which DOES run the EXIT trap -- so the sshd + the
 ## key-bearing ${work} are never orphaned. (128 + signal number: SIGTERM 15, SIGINT 2.)
 # shellcheck disable=SC2317  ## runs via the signal traps below
-on_term() { exit 143; }
+## Run cleanup EXPLICITLY, then reset the handler and RE-RAISE, so the process dies BY the
+## signal (WIFSIGNALED) and a parent can tell a signal-kill from a normal exit -- a bare
+## `exit 143/130` cannot. cleanup() disarms the EXIT/INT/TERM traps (trap "" ...) so it does
+## not re-run; it MUST run here because re-raising alone would skip it (an EXIT trap does not
+## fire on signal death), orphaning the sshd + the key-bearing ${work}.
 # shellcheck disable=SC2317  ## runs via the signal traps below
-on_int() { exit 130; }
+on_term() {
+   cleanup
+   trap - TERM
+   kill -TERM "$$"
+}
+# shellcheck disable=SC2317  ## runs via the signal traps below
+on_int() {
+   cleanup
+   trap - INT
+   kill -INT "$$"
+}
 trap on_term TERM
 trap on_int INT
 
