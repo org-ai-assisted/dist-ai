@@ -47,6 +47,28 @@ fi
 
 fail=0
 
+## True if NEEDLE (a literal) appears on a CODE line of FILE -- comment lines are
+## stripped first, so a guard present ONLY in an explanatory comment does NOT count
+## (that is the exact false-green: an unguarded script whose comment still mentions
+## the guard must FAIL). Full-line comments only; a trailing comment on a code line
+## is out of scope (AI-accident model -- the realistic regression is the guard moved
+## into / left only as prose, not hidden after a live statement). Not a parser: the
+## guard text is a verbatim fixed string, matched after dropping '#'-first lines.
+condition_has() {
+  local file="$1" needle="$2" code
+  ## Drop full-line comments, capture into a var (no 'grep -q' consuming a pipe,
+  ## which could SIGPIPE the upstream grep under pipefail -- R-161). The quoted
+  ## needle in the case pattern is a LITERAL substring match, so the '['/']' in
+  ## '[ -z "${DPKG_ROOT:-}" ]' are literal, not glob.
+  code="$(grep -v '^[[:space:]]*#' -- "${file}")" || true
+  case "${code}" in
+    *"${needle}"*)
+      return 0
+      ;;
+  esac
+  return 1
+}
+
 ## -- (1) no stray debhelper token in ANY maintainer script. Every occurrence must
 ## be the standalone marker line. The token is assembled from two string literals
 ## so this test file does not itself contain the contiguous literal (which a
@@ -80,13 +102,14 @@ for script in "${maint_scripts[@]}"; do
   done < "${script}"
 done
 
-## -- (2) the reprovision guard carries the DPKG_ROOT check. The guard text is a
+## -- (2) the reprovision guard carries the DPKG_ROOT check -- on a CODE line (the
+## real gating condition), not merely somewhere in the file. The guard text is a
 ## LITERAL searched for in the postinst, not a shell expansion here.
 # shellcheck disable=SC2016
 dpkg_root_guard='[ -z "${DPKG_ROOT:-}" ]'
-if ! grep --quiet --fixed-strings -- "${dpkg_root_guard}" "${postinst}"; then
+if ! condition_has "${postinst}" "${dpkg_root_guard}"; then
   printf '%s\n' \
-    "FAIL: msgcollector.postinst: active-session reprovision guard missing ${dpkg_root_guard} (chrootless install would run against the host)." >&2
+    "FAIL: msgcollector.postinst: active-session reprovision guard missing ${dpkg_root_guard} on a code line (chrootless install would run against the host)." >&2
   fail=1
 fi
 
@@ -101,14 +124,14 @@ if [ ! -r "${prerm}" ]; then
     "FAIL: msgcollector.prerm not readable at ${prerm} (removal-time spool teardown missing)." >&2
   fail=1
 else
-  if ! grep --quiet --fixed-strings -- "${dpkg_root_guard}" "${prerm}"; then
+  if ! condition_has "${prerm}" "${dpkg_root_guard}"; then
     printf '%s\n' \
-      "FAIL: msgcollector.prerm: removal teardown guard missing ${dpkg_root_guard} (chrootless removal would run against the host)." >&2
+      "FAIL: msgcollector.prerm: removal teardown guard missing ${dpkg_root_guard} on a code line (chrootless removal would run against the host)." >&2
     fail=1
   fi
-  if ! grep --quiet --fixed-strings -- "${remove_gate}" "${prerm}"; then
+  if ! condition_has "${prerm}" "${remove_gate}"; then
     printf '%s\n' \
-      "FAIL: msgcollector.prerm: teardown not gated on ${remove_gate} (would tear down a logged-in spool on upgrade)." >&2
+      "FAIL: msgcollector.prerm: teardown not gated on ${remove_gate} on a code line (would tear down a logged-in spool on upgrade)." >&2
     fail=1
   fi
 fi

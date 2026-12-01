@@ -34,6 +34,15 @@ shopt -s shift_verbose
 export LC_ALL=C
 
 hs_root="${HELPER_SCRIPTS_REPO:-}"
+## Reject an empty HELPER_SCRIPTS_REPO BEFORE building subject: an unset repo would
+## leave subject at '/usr/libexec/helper-scripts/per-uid-runtime-mount' (the INSTALLED
+## copy), which can exist and pass the readability check -- exercising a stale install
+## instead of the checkout under test (dist-ai CLAUDE.md: drive the ACTUAL scripts from
+## the checkout, never a copy). A required base unset is FATAL, never a silent fallback.
+if [ -z "${hs_root}" ]; then
+  printf '%s\n' "FATAL: HELPER_SCRIPTS_REPO unset -- refusing to fall back to the installed /usr/libexec copy; set it to a helper-scripts checkout." >&2
+  exit 1
+fi
 subject="${hs_root}/usr/libexec/helper-scripts/per-uid-runtime-mount"
 if [ ! -r "${subject}" ]; then
   printf '%s\n' "FATAL: per-uid-runtime-mount not readable: '${subject}'" >&2
