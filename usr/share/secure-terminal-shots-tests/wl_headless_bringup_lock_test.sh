@@ -73,10 +73,10 @@ fi
 ## abort the caller's set -e shell. Lock the invariant: the atomic create-with-mode is present
 ## AND there is no separate post-create chmod of ${runtime}.
 if grep --extended-regexp --quiet 'install -d -m 700 -- "\$\{runtime\}"' "${lib}" \
-   && ! grep --extended-regexp --quiet 'chmod [0-7]+ -- "\$\{runtime\}"' "${lib}"; then
-   check 'a caller-supplied --runtime is created atomically at mode 700 (no chmod-after TOCTOU)' '1'
+   && ! grep --extended-regexp --quiet 'chmod .*"\$\{runtime\}"' "${lib}"; then
+   check 'a caller-supplied --runtime gets its mode at creation (install -d -m 700), no separate post-create chmod of it (no mkdir-then-chmod window)' '1'
 else
-   check 'a caller-supplied --runtime is created atomically at mode 700 (no chmod-after TOCTOU)' ''
+   check 'a caller-supplied --runtime gets its mode at creation (install -d -m 700), no separate post-create chmod of it (no mkdir-then-chmod window)' ''
 fi
 
 ## 4. the fallback /tmp lock dir is created with mkdir --mode=700 (atomic) and NOT a separate

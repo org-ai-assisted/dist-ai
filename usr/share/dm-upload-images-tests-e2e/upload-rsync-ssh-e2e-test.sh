@@ -100,6 +100,11 @@ dist_build_source_run=true
 ## -F: the pattern is a LITERAL (the `${BASH_SOURCE` is a dollar-brace, not a regex/expansion).
 # shellcheck disable=SC2016
 grep --quiet -F -e 'was_executed "${BASH_SOURCE' "${subject}" || fail "dm-upload-images is not source-able (no was_executed main-guard) -- is the developer-meta-files gitlink bumped to the refactor?"
+## Hermetic: clear any AMBIENT derived build paths so they derive SOLELY from our pinned
+## binary_build_folder_dist root. variables.d default_if_empty RESPECTS a non-empty pre-set, so an
+## inherited dist_binary_build_folder / pbuilder.conf path / cowbuilder cache would otherwise make
+## the source-time mkdir land OUTSIDE our throwaway root before the canary below could reject it.
+unset dist_binary_build_folder dist_build_pbuilder_config_file cowbuilder_cache_dir
 # shellcheck disable=SC1090
 source "${subject}"
 
@@ -120,10 +125,15 @@ set -o errtrace
 ## child while the OUTPUT ROOT (binary_build_folder_dist) defaults to ~/derivative-binary, so
 ## pbuilder.conf + the cowbuilder cache land in the real (often root-owned) tree -> Permission
 ## denied. Assert every root-derived build path lives under our throwaway root.
-for leak_var in dist_build_pbuilder_config_file dist_binary_build_folder; do
-   leak_val="${!leak_var}"
-   if [ "${leak_val#"${binary_build_root}/"}" = "${leak_val}" ]; then
-      fail "${leak_var} leaked outside the test root (${binary_build_root}): ${leak_val}"
+for leak_var in dist_build_pbuilder_config_file dist_binary_build_folder cowbuilder_cache_dir; do
+   leak_val="${!leak_var:-}"
+   [ -n "${leak_val}" ] || continue
+   ## realpath -m canonicalizes `..` / symlink escapes lexically (no existence needed) so a
+   ## non-literal path cannot slip past the prefix test; the prefix's trailing '/' stops a sibling
+   ## like <root>-evil from matching <root>.
+   leak_real="$(realpath -m -- "${leak_val}")"
+   if [ "${leak_real#"${binary_build_root}/"}" = "${leak_real}" ]; then
+      fail "${leak_var} leaked outside the test root (${binary_build_root}): ${leak_val} -> ${leak_real}"
    fi
 done
 

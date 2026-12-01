@@ -131,7 +131,7 @@ class OrchExecTimeout(unittest.TestCase):
         self.assertEqual(orch_exec_timeout(), 240)
 
     def test_malformed_env_falls_back(self) -> None:
-        for bad in ('bogus', '0', '-5', ''):
+        for bad in ('bogus', '0', '-5', '', chr(0xb2)):  ## chr(0xb2) superscript two: isdigit() True, int() raises
             with self.subTest(value=bad):
                 os.environ['SYSTEMCHECK_TEST_ORCH_TIMEOUT'] = bad
                 self.assertGreaterEqual(orch_exec_timeout(), 90)

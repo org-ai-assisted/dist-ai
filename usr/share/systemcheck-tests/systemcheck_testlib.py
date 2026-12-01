@@ -539,7 +539,9 @@ def orch_exec_timeout() -> int:
     an idle box (45s proved too tight under ovh load). Generous default; override with
     SYSTEMCHECK_TEST_ORCH_TIMEOUT (e.g. a tighter local bound)."""
     raw = os.environ.get('SYSTEMCHECK_TEST_ORCH_TIMEOUT', '').strip()
-    if raw.isdigit() and int(raw) > 0:
+    ## isascii() first: str.isdigit() is True for non-ASCII digits (e.g. superscript '2') that
+    ## int() then REJECTS with ValueError -- isascii() restricts to [0-9] so int() is safe.
+    if raw.isascii() and raw.isdigit() and int(raw) > 0:
         return int(raw)
     return 120
 

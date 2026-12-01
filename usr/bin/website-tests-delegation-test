@@ -214,9 +214,11 @@ run_wrapper(){
    ## below, that overran the 900s suite cap (SIGKILL mid-scenario-4). NO_LOCAL diverts those lanes
    ## off the real-tool path -- the test's own cspell block already uses this idiom -- WITHOUT
    ## touching the delegation branch under test (website-tests lines 493-533), so all four asserted
-   ## exit codes are preserved. The `timeout` bounds a future heavy/slow lane to a loud per-call
-   ## failure instead of silently eating the whole suite budget (defense-in-depth for this class).
-   timeout --kill-after=180 180 \
+   ## exit codes are preserved. The `timeout` (TERM at 180s, KILL 5s later) bounds a future
+   ## heavy/slow lane to a loud per-call failure instead of silently eating the whole suite budget;
+   ## scenario 1 excludes the timeout exit codes (124/137) so a wrapper HANG cannot masquerade as
+   ## the expected delegated non-zero (defense-in-depth for this class).
+   timeout --kill-after=5 180 \
        env --unset=DIST_AI_IN_SANDBOX \
        WEBCHECK_NO_LOCAL=1 \
        PATH="${stub_dir}:${PATH}" \
@@ -236,7 +238,7 @@ driver_env="WEBSITE_TESTS_SANDBOX_DRIVER=${stub_dir}/driver"
 ## containing a space cannot split mid-value.
 safe-rm --force -- "${marker}"
 rc="$(run_wrapper "${driver_env}" 'DRIVER_RC=1')"
-if [ "${rc}" != '0' ]; then pass 'delegated failure -> wrapper non-zero'; else fail "delegated failure swallowed to green (rc=${rc})"; fi
+if [ "${rc}" != '0' ] && [ "${rc}" != '124' ] && [ "${rc}" != '137' ]; then pass 'delegated failure -> wrapper non-zero (not a timeout kill)'; else fail "delegated failure swallowed to green or hung (rc=${rc})"; fi
 if [ -f "${marker}" ]; then pass 'driver invoked on delegation'; else fail 'driver not invoked (no delegation happened)'; printf '%s\n' '--- wrapper output (an earlier required lane likely FATALed before delegation) ---' >&2; cat -- "${out}" >&2; fi
 if ! grep --quiet 'no sandbox' -- "${out}"; then pass 'no false SKIP emitted while delegating'; else fail 'wrapper printed the no-sandbox SKIP while a driver was available'; fi
 

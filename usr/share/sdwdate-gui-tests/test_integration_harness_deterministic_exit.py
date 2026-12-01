@@ -22,6 +22,7 @@ crash. Non-tautological: drop the os._exit / flush and this fails.
 """
 
 import os
+import re
 import unittest
 
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -40,13 +41,23 @@ class DeterministicVerdictExit(unittest.TestCase):
                 self.assertRegex(
                     src, r'(?m)^import os$',
                     f'{path}: must import os for the deterministic verdict exit')
-                self.assertIn(
-                    'os._exit(code)', src,
-                    f'{path}: the verdict must exit via os._exit(code), not fall through to '
-                    f'sys.exit(app.exec_()) and PyQt5 teardown')
-                self.assertIn(
-                    'sys.stdout.flush()', src,
-                    f'{path}: must flush stdout before os._exit (it skips stdio buffering)')
+                ## Match UNCOMMENTED statements only (a leading '#' breaks the `^[ \t]*os` anchor)
+                ## and require flush BEFORE os._exit: a plain substring check passes on commented-
+                ## out or mis-ordered tokens while the verdict still falls through app.exec_() into
+                ## the teardown crash this guards.
+                exit_m = re.search(r'(?m)^[ \t]*os\._exit\(code\)[ \t]*$', src)
+                flush_m = re.search(r'(?m)^[ \t]*sys\.stdout\.flush\(\)[ \t]*$', src)
+                self.assertIsNotNone(
+                    exit_m,
+                    f'{path}: the verdict must exit via an UNCOMMENTED os._exit(code), not fall '
+                    f'through to sys.exit(app.exec_()) and PyQt5 teardown')
+                self.assertIsNotNone(
+                    flush_m,
+                    f'{path}: must flush stdout on an UNCOMMENTED line (it skips stdio buffering)')
+                assert exit_m is not None and flush_m is not None
+                self.assertLess(
+                    flush_m.start(), exit_m.start(),
+                    f'{path}: sys.stdout.flush() must come BEFORE os._exit(code)')
 
 
 if __name__ == '__main__':
