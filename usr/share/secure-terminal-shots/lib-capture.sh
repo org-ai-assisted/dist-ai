@@ -429,13 +429,14 @@ shots_missing_emulator_shots() {  ## $1=out-dir  $2=emulators (space-sep)  $3=ca
    local out_dir e c
    local -a _emus_arr _cases_arr
    out_dir="$1"
-   ## Split the space-separated args into arrays with NO glob/word-split (read -ra), matching the
-   ## defensive idiom the main capture loop already uses: an unvalidated CASES='*' (reachable when
-   ## CASES is exported instead of passed via --case) must stay LITERAL here, not glob-expand the
-   ## launch-time CWD. Otherwise the real case names go unchecked and this fail-loud missing-shot
-   ## guard is silently defeated (a genuinely failed grab passes the re-capture net unnoticed).
-   read -ra _emus_arr <<< "$2"
-   read -ra _cases_arr <<< "$3"
+   ## Split the args with NO glob/word-split (read -ra) and IFS=' ' PINNED, matching the validated
+   ## space-delimited token set the callers pass (shots_validate_token_lists uses the same IFS=' ').
+   ## Pinning keeps a tab/newline from splitting a token differently here than the validator saw it,
+   ## and an unvalidated CASES='*' (reachable when CASES is exported instead of passed via --case)
+   ## stays LITERAL, not glob-expanding the launch-time CWD -- otherwise the real case names go
+   ## unchecked and this fail-loud missing-shot guard is silently defeated.
+   IFS=' ' read -ra _emus_arr <<< "$2"
+   IFS=' ' read -ra _cases_arr <<< "$3"
    for e in "${_emus_arr[@]}"; do
       for c in "${_cases_arr[@]}"; do
          case "${SHOTS_EMULATOR_SKIP_CASES}" in *" ${c} "*) continue ;; esac

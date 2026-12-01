@@ -1738,13 +1738,18 @@ was_executed "${BASH_SOURCE[0]}" || return 0
 ## for the sudo-free Qt test suites (wl-headless-run). secure-terminal-shots-sandbox passes
 ## --no-pidns for every capture lane.
 
-out="${here}/shots"
+## Default the output dir to the checkout's shots/; SHOTS_OUT_DIR overrides it so a dry-run
+## (SHOTS_LANE_DRY_RUN) scope/validation check can run without writing into the checkout.
+out="${SHOTS_OUT_DIR:-${here}/shots}"
 mkdir --parents -- "${out}"
 
 
 ## Fail BEFORE the expensive capture if the bundled avif optimizer is missing -- a direct
 ## run (not via the secure-terminal-shots wrapper) resolves it checkout-relative, not by PATH.
-shots_require_image_optimize || exit 1
+## A dry-run does no capture or optimize, so it must not require the optimizer to be present.
+if [ -z "${SHOTS_LANE_DRY_RUN:-}" ]; then
+   shots_require_image_optimize || exit 1
+fi
 
 ## Resolve the corpus NOW, while HOME is still the operator's -- the reassignment
 ## below would otherwise hide the documented ~/private-sources default from the
@@ -2017,6 +2022,26 @@ if [ -n "${optimize_only}" ]; then
    exit 0
 fi
 
+## Finalize + VALIDATE the terminal/case lists HERE, before the --jobs orchestrator AND the
+## single-lane leaf consume them: the orchestrator splits CASES in its re-capture net and forwards
+## tokens to child lanes, the leaf reaches shoot()'s `safe-rm --force "${out}/${e}.${case}..."`
+## (its discard paths AND the no-window early-return). A malformed env token -- a non-member, a
+## newline, a tab, or an empty/whitespace-only set that would capture nothing yet exit 0 -- must be
+## rejected up front on EITHER path, before any lane spawn or destructive op. --optimize-only
+## (above) is a pure PNG merge with no token input, so it is deliberately not gated here.
+## st-only clears TERMINALS (no emulator grid); --only overrides it; else the default set.
+## lxterminal is omitted: its single-instance startup maps no window headless. A MISSING terminal
+## is a HARD ERROR, not a silent skip (an incomplete grid misrepresents the comparison) -- install
+## it, or set ALLOW_SKIP=1 to deliberately authorize + log the skip.
+if [ -n "${st_only}" ]; then
+   TERMINALS=''
+elif [ -n "${only_terminals}" ]; then
+   TERMINALS="${only_terminals}"
+else
+   TERMINALS="${TERMINALS:-${DEFAULT_TERMINALS}}"
+fi
+shots_validate_token_lists "${TERMINALS}" "${CASES}" "${DEFAULT_TERMINALS}" "${all_cases}" || exit "$?"
+
 ## --jobs N (N>1): orchestrator. Partition the grid across N concurrent lanes, each a full
 ## comparison-capture.sh run over a scope subset in its OWN private headless labwc compositor (no
 ## host X; the bringup + Xwayland-socket discovery is flock-serialized in wl_headless_start, so
@@ -2029,13 +2054,9 @@ if [ "${jobs}" -gt 1 ]; then
    safe-rm --recursive --force -- "${runtime_dir}" 2>/dev/null || true
    fwd_case=()
    for fc in ${cases_sel}; do fwd_case+=(--case "${fc}"); done
-   if [ -n "${st_only}" ]; then
-      emu_set=''
-   elif [ -n "${only_terminals}" ]; then
-      emu_set="${only_terminals}"
-   else
-      emu_set="${DEFAULT_TERMINALS}"
-   fi
+   ## TERMINALS is finalized + validated above (st-only -> '', --only subset, else default), so the
+   ## emulator set reuses it rather than recomputing the same selection.
+   emu_set="${TERMINALS}"
    ## Pre-generate the payloads + icon theme ONCE into a shared dir; lanes copy from it via
    ## --prep-dir instead of each running reproduce.py + rasterising the icon (the concurrent,
    ## memory-spiking setup that OOM-killed a lane). Not in dry-run (no capture happens).
@@ -2198,30 +2219,16 @@ if [ "${jobs}" -gt 1 ]; then
    if [ -n "${orch_prep}" ]; then
       safe-rm --recursive --force -- "${orch_prep}" 2>/dev/null || true
    fi
-   "${self}" --optimize-only || true
+   ## A dry-run captured nothing, so skip the final merge pass (no PNGs to optimize).
+   if [ -z "${SHOTS_LANE_DRY_RUN:-}" ]; then
+      "${self}" --optimize-only || true
+   fi
    printf '%s\n' "done; emulators parallel + secure-terminal sequential; shots in ${out}"
    exit "${rc}"
 fi
 
-## Finalize + VALIDATE the terminal/case lists FIRST, before any capture work (reaping, payload
-## generation, the compositor bringup): both reach shoot()'s `safe-rm --force
-## "${out}/${e}.${case}..."` (the discard paths AND the no-window early-return), so a malformed env
-## token must be rejected before any destructive op -- rejecting it up front also means a bad token
-## never spends a compositor bringup + capture on input that will be refused anyway.
-## lxterminal is omitted: its single-instance startup maps no window headless.
-## TERMINALS can be overridden to trial a subset (e.g. TERMINALS='xterm st').
-## A MISSING terminal is a HARD ERROR, not a silent skip -- an incomplete grid
-## would misrepresent the comparison. Install the emulator, or set ALLOW_SKIP=1 to
-## deliberately authorize skipping (it is then logged, never silent).
-if [ -n "${st_only}" ]; then
-   TERMINALS=''
-elif [ -n "${only_terminals}" ]; then
-   TERMINALS="${only_terminals}"
-else
-   TERMINALS="${TERMINALS:-${DEFAULT_TERMINALS}}"
-fi
-shots_validate_token_lists "${TERMINALS}" "${CASES}" "${DEFAULT_TERMINALS}" "${all_cases}" || exit "$?"
-## Validated above (members only; no newline, tab, or empty/whitespace-only set). Split with the
+## TERMINALS + CASES were finalized and validated above (members only; no newline, tab, or
+## empty/whitespace-only set), before the orchestrator/leaf split. Split with the
 ## SAME IFS=' ' the validator used, so these arrays carry exactly the validated token set; read -ra
 ## splits WITHOUT globbing, so an exported CASES='*' / TERMINALS='*' stays literal instead of
 ## glob-expanding the $HOME payload files through the unquoted loops below.
