@@ -282,6 +282,17 @@ class TestUnwantedPackagesScenarios(ScenarioTestBase):
         self.assertTrue(r.has_severity('warning'))
         self.assertIn('unwanted package', r.joined())
 
+    def test_warning_names_the_packages_inline(self) -> None:
+        ## The summary line NAMES the installed packages, not only the purge
+        ## command (which always carried them): the old code read
+        ## "...installed. It is recommended..." with no inline names.
+        r = run_check_scenario(self.check(self.FILE), 'check_unwanted_packages',
+                               env_setup='systemcheck_unwanted_package="badpkg otherpkg"\n'
+                                         'qubes_detected=false',
+                               stubs='dpkg-query() { echo "install ok installed"; }')
+        self.assertTrue(r.has_severity('warning'))
+        self.assertIn('installed: <code>badpkg otherpkg</code>', r.joined())
+
 
 class TestTempdirScenarios(ScenarioTestBase):
     FILE = 'check_tempdir.bsh'
