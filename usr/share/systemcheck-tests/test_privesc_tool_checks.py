@@ -15,8 +15,10 @@ so the tools are run via leaprun (a non-setuid socket client that works under th
 sandbox); the UNCONFINED privleapd runs each action.
 
 Locked here:
-  * the privleap stack always runs (privleapd --check-config, leaprun
-    check-privleap, leaprun check-privleap-environment-variables);
+  * the privleap stack always runs (leaprun privleapd-check-config, leaprun
+    check-privleap, leaprun check-privleap-environment-variables) -- --check-config
+    via the UNCONFINED daemon, not a direct privleapd call (which the confinement
+    userns would make false-fail on conf.d ownership);
   * per tool, gated on the tool's PRESENCE at its fixed path (NOT on
     caller-executability -- under user-sysmaint-split sudo/pkexec are mode 4750
     root:sysmaint, so account 'user' cannot exec them, yet the root invariant and
@@ -52,9 +54,12 @@ from systemcheck_testlib import (
     systemcheck_dir,
 )
 
-## Always-run privleap-stack checks (not gated by tool presence).
+## Always-run privleap-stack checks (not gated by tool presence). --check-config
+## runs via leaprun (privleapd-check-config action), NOT a direct privleapd call:
+## a direct 'privleapd --check-config' inside the confinement userns reads conf.d
+## as nobody-owned and false-reports "insecure permissions".
 PRIVLEAP_STACK = (
-    'privleapd --check-config',
+    'leaprun privleapd-check-config',
     'leaprun check-privleap',
     'leaprun check-privleap-environment-variables',
 )
@@ -74,14 +79,13 @@ PKEXEC_SETUID = 'pkexec setuid bit'
 DIRECT_SUDO = "'<code>sudo</code>'"
 DIRECT_PKEXEC = 'pkexec /usr/libexec/systemcheck/pkexec-test'
 
-## privleapd/leaprun succeed SILENTLY: the worker treats ANY output as failure, so
-## a passing stub emits nothing and exits 0. Variants fail a selected action.
+## leaprun succeeds SILENTLY: the worker treats ANY output as failure, so a passing
+## stub emits nothing and exits 0. Variants fail a selected action. (--check-config
+## now runs via leaprun privleapd-check-config, so no direct privleapd stub is needed.)
 STUB_ALL_OK = (
-    'privleapd() { return 0; }\n'
     'leaprun() { return 0; }\n'
 )
 STUB_USER_DENIED = (
-    'privleapd() { return 0; }\n'
     'leaprun() {\n'
     '  case "$1" in\n'
     '    check-sudo-user|check-pkexec-user) printf "%s\\n" "not authorized"; return 1 ;;\n'
@@ -93,7 +97,6 @@ STUB_USER_DENIED = (
 ## ONLY error is the root invariant -- keeps test_root_failure_always_errors
 ## single-cause now that a 'user' that CAN escalate under the split also errors.
 STUB_ROOT_BROKEN = (
-    'privleapd() { return 0; }\n'
     'leaprun() {\n'
     '  case "$1" in\n'
     '    check-sudo-root|check-pkexec-root) printf "%s\\n" "sudo broken"; return 1 ;;\n'
@@ -108,7 +111,6 @@ STUB_ROOT_BROKEN = (
 ## mount or non-root owner): 'user' correctly denied, root OK, but sysmaint cannot
 ## elevate -- a real bug the root/mode-bit checks miss.
 STUB_SYSMAINT_BROKEN = (
-    'privleapd() { return 0; }\n'
     'leaprun() {\n'
     '  case "$1" in\n'
     '    check-sudo-sysmaint|check-pkexec-sysmaint)'
@@ -122,7 +124,6 @@ STUB_SYSMAINT_BROKEN = (
 ## unresolvable host. Success must be judged by the exit code, not emptiness of
 ## output, or this leaks past the split's -user check. host.invalid is RFC 6761.
 STUB_USER_NOISY_SUCCESS = (
-    'privleapd() { return 0; }\n'
     'leaprun() {\n'
     '  case "$1" in\n'
     '    check-sudo-user|check-pkexec-user)'
@@ -136,7 +137,6 @@ STUB_USER_NOISY_SUCCESS = (
 ## warning to stderr -- a successful escalation that must NOT be reported as a
 ## misconfiguration. User probes deny (expected under the split).
 STUB_SYSMAINT_NOISY_SUCCESS = (
-    'privleapd() { return 0; }\n'
     'leaprun() {\n'
     '  case "$1" in\n'
     '    check-sudo-sysmaint)'
