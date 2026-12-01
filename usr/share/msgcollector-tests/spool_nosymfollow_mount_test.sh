@@ -262,12 +262,18 @@ else
 fi
 
 ## -- (8) input validation: an unresolvable --uid (a non-numeric token that is
-## not a known user name) is refused before any mount. --
+## not a known user name) is refused BEFORE any mount -- assert exit non-zero AND
+## that no tmpfs was mounted and no per-uid entry was created for it. --
 reset_spool
+rm --recursive --force -- "${run_base}" 2>/dev/null || true
 if "${helper}" --mount --path "${run_base}" --uid "not-a-uid" >/dev/null 2>&1; then
   ifail "helper accepted an unresolvable uid/name"
+elif [ -n "$(findmnt --noheadings --output TARGET -- "${run_base}/not-a-uid" 2>/dev/null || true)" ]; then
+  ifail "helper mounted a tmpfs for the rejected uid/name"
+elif [ -e "${run_base}/not-a-uid" ] || [ -L "${run_base}/not-a-uid" ]; then
+  ifail "helper created a per-uid entry for the rejected uid/name"
 else
-  ipass "helper rejected an unresolvable uid/name"
+  ipass "helper rejected an unresolvable uid/name, mounting/creating nothing"
 fi
 
 ## -- (8b) base validation: a --path outside /run is rejected before any mount. --
@@ -363,10 +369,33 @@ if "${helper}" --mkdir-only --path "${run_base}" >/dev/null 2>&1; then
 else
   ipass "missing --uid refused"
 fi
-if "${helper}" --mkdir-only "${run_base}" "${testuid}" >/dev/null 2>&1; then
-  ifail "helper accepted positional operands (old CLI not removed)"
-else
-  ipass "positional operands refused (named options required)"
+## The OLD positional CLI -- the bare '<base> <uid>' AND every '<verb> <base>
+## <uid>' form -- must be fully GONE: each is refused and mounts/creates nothing.
+reset_spool
+rm --recursive --force -- "${run_base}" 2>/dev/null || true
+old_cli_ok=1
+for old in \
+  "${run_base} ${testuid}" \
+  "--mount ${run_base} ${testuid}" \
+  "--umount ${run_base} ${testuid}" \
+  "--mkdir-only ${run_base} ${testuid}"; do
+  ## Intentional word-split of the old positional argv.
+  # shellcheck disable=SC2086
+  if "${helper}" ${old} >/dev/null 2>&1; then
+    ifail "helper accepted the removed positional form: '${old}'"
+    old_cli_ok=0
+  elif [ -n "$(findmnt --noheadings --output TARGET -- "${run_base}/${testuid}" 2>/dev/null || true)" ]; then
+    ifail "removed positional form '${old}' mounted a tmpfs"
+    old_cli_ok=0
+  elif [ -e "${run_base}/${testuid}" ] || [ -L "${run_base}/${testuid}" ]; then
+    ifail "removed positional form '${old}' created a per-uid entry"
+    old_cli_ok=0
+  fi
+  reset_spool
+  rm --recursive --force -- "${run_base}" 2>/dev/null || true
+done
+if [ "${old_cli_ok}" = "1" ]; then
+  ipass "removed positional CLI (bare + --mount/--umount/--mkdir-only <base> <uid>) refused"
 fi
 
 ## -- (12) --mkdir-only: provisions the root-owned base + user-owned per-uid dir
@@ -395,8 +424,8 @@ if ! "${helper}" --mkdir-only --path "${run_base}" --uid root >/dev/null 2>&1; t
   ifail "--uid root (user name) was not accepted/resolved"
 elif [ ! -d "${run_base}/0" ]; then
   ifail "--uid root did not provision the numeric ${run_base}/0"
-elif [ -e "${run_base}/root" ]; then
-  ifail "--uid root created a name-keyed dir ${run_base}/root (name not resolved to uid)"
+elif [ -e "${run_base}/root" ] || [ -L "${run_base}/root" ]; then
+  ifail "--uid root created a name-keyed entry ${run_base}/root (name not resolved to uid)"
 else
   ipass "--uid root resolved to numeric uid 0 (dir ${run_base}/0, not /root)"
 fi
@@ -419,7 +448,7 @@ reset_spool
 rm --recursive --force -- "${run_base}" 2>/dev/null || true
 if "${helper}" --mkdir-only --path "${run_base}" --uid no-such-user-xyz >/dev/null 2>&1; then
   ifail "helper accepted an unknown user name"
-elif [ -e "${run_base}" ]; then
+elif [ -e "${run_base}" ] || [ -L "${run_base}" ]; then
   ifail "helper created the base while failing on an unknown user name"
 else
   ipass "unknown user name refused, nothing provisioned"
@@ -436,7 +465,7 @@ for bad in '+0' ' 0' '+1'; do
   if "${helper}" --mkdir-only --path "${run_base}" --uid "${bad}" >/dev/null 2>&1; then
     ifail "helper accepted '${bad}' as a user name (getent strtoul uid lookup)"
     getent_guard_ok=0
-  elif [ -e "${run_base}" ]; then
+  elif [ -e "${run_base}" ] || [ -L "${run_base}" ]; then
     ifail "helper provisioned something for the non-name '${bad}'"
     getent_guard_ok=0
     rm --recursive --force -- "${run_base}" 2>/dev/null || true
@@ -455,7 +484,7 @@ for bad in '-i' '--service=files'; do
   if "${helper}" --mkdir-only --path "${run_base}" --uid "${bad}" >/dev/null 2>&1; then
     ifail "helper accepted a --uid option-injection token '${bad}'"
     dash_guard_ok=0
-  elif [ -e "${run_base}" ]; then
+  elif [ -e "${run_base}" ] || [ -L "${run_base}" ]; then
     ifail "helper provisioned something for the option-injection token '${bad}'"
     dash_guard_ok=0
     rm --recursive --force -- "${run_base}" 2>/dev/null || true
