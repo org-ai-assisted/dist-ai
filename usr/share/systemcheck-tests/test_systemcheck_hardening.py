@@ -122,6 +122,17 @@ def _line_continuations(lines: list) -> list:
     return [ln for ln in lines if (len(ln) - len(ln.rstrip('\\'))) % 2 == 1]
 
 
+def _residual_bom_lines(lines: list) -> list:
+    """Lines still containing a U+FEFF BOM after decode. utf-8-sig strips only a
+    FILE-leading BOM, but systemd 257 strips a BOM at the start of ANY line, so a
+    `<BOM>ExecStartPost=+...` or `<BOM>[Service]` line reads as an unknown key / a
+    non-header to this flat scan while systemd honors it -- a fail-closed vector (a
+    privileged Exec* or a hidden [Service] header slips the guard). Refuse it loud
+    (like _line_continuations) rather than emulate systemd's per-line BOM stripping;
+    the shipped units carry no BOM, so this never fires."""
+    return [ln for ln in lines if '\ufeff' in ln]
+
+
 ## systemd ExecStart prefix chars (a leading run before the command path). ONLY '+'
 ## voids the namespacing/sandboxing: it runs the command fully privileged with
 ## ProtectSystem/ProtectHome/seccomp/... all skipped (systemd reports ExecStartEx
@@ -450,6 +461,13 @@ class FsViewConfinement(unittest.TestCase):
             'the hardening drop-in uses line continuation this guard does not '
             'emulate (%r); un-wrap it or validate via `systemctl --user show`'
             % cont)
+        ## Same fail-closed reason: a mid-file BOM systemd strips (honoring the line)
+        ## would hide a [Service] header or a hardening key from this flat read.
+        bom = _residual_bom_lines(_dropin_lines())
+        self.assertEqual(
+            bom, [],
+            'the hardening drop-in has a U+FEFF BOM mid-file this flat guard does not '
+            'strip (%r); remove it or validate via `systemctl --user show`' % bom)
 
     def test_no_writable_carveout(self) -> None:
         ## A present-keys check alone misses a carve-out: ProtectSystem=full
@@ -998,6 +1016,13 @@ class ExecStartNoPrivilegeBypassPrefix(unittest.TestCase):
             cont, [],
             '%s uses a line continuation this flat scan cannot classify (%r); validate '
             'via `systemctl --user show -p ExecStartEx`: %r' % (label, cont, path))
+        bom = _residual_bom_lines(lines)
+        self.assertEqual(
+            bom, [],
+            '%s has a U+FEFF BOM mid-file that systemd would strip (honoring the line) '
+            'but this flat scan would not (%r) -- a BOM-prefixed Exec* key would slip '
+            'the prefix guard; validate via `systemctl --user show -p ExecStartEx`: %r'
+            % (label, bom, path))
         for key, val in _exec_directives(lines):
             reason = _unclassifiable_exec_shape(val)
             self.assertIsNone(
@@ -1028,6 +1053,14 @@ class ExecStartNoPrivilegeBypassPrefix(unittest.TestCase):
         self.assertIsNotNone(_unclassifiable_exec_shape('"+systemcheck"'))
         self.assertIsNotNone(_unclassifiable_exec_shape('; +systemcheck'))
         self.assertIsNone(_unclassifiable_exec_shape('systemcheck --autostart'))
+        ## BOM-refusal canary: a residual U+FEFF (mid-file) line is flagged; clean lines
+        ## are not. utf-8-sig removed any FILE-leading BOM, so a remaining one is the
+        ## systemd-strips-but-we-do-not vector.
+        self.assertEqual(
+            _residual_bom_lines(['[Service]', '\ufeffExecStartPost=+/bin/true']),
+            ['\ufeffExecStartPost=+/bin/true'])
+        self.assertEqual(
+            _residual_bom_lines(['[Service]', 'ExecStart=/usr/bin/systemcheck']), [])
 
     def test_autostart_exec_no_bypass_prefix(self) -> None:
         path = _autostart_unit_path()
