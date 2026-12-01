@@ -23,36 +23,47 @@ export LC_ALL=C
 
 ## A SCRIPT-PRIVATE path (not the generic trixie-backports.list a base image or admin may
 ## own): we only ever create/own this file, so we never clobber a hand-managed source.
+## Runs ONLY via dist-ai-run-all-sandbox on a provisioned sandbox (private-ai-config, hence
+## safe-rm, is installed before this runs); CI enables backports inline, not via this script.
 ## Overridable so a host-safe regression test can point it at a scratch file (no root).
 backports_list="${DM_BACKPORTS_LIST:-/etc/apt/sources.list.d/dist-ai-trixie-backports.list}"
 
-## Add nothing when trixie-backports is ALREADY a configured apt suite (e.g. a base image's
-## deb822 debian.sources). APT compares Signed-By as a LITERAL string with no symlink
-## canonicalization, so a SECOND stanza for the same (URI,suite) that pins the .gpg SYMLINK
-## while the base pins the canonical .pgp HARD-FAILS apt-get update (E: Conflicting values
-## set for option Signed-By ...) AND leaves the broken .list on disk, wedging every later
-## apt call. So detection must be RELIABLE: a missed guard is NOT harmless here.
+## Add nothing when trixie-backports is ALREADY configured (e.g. a base image's deb822
+## debian.sources). APT compares Signed-By as a LITERAL string with no symlink
+## canonicalization, so a SECOND stanza for the same (URI,suite) pinning a DIFFERENT key
+## (our canonical .pgp vs the base's .gpg SYMLINK) HARD-FAILS apt-get update (E: Conflicting
+## values set for option Signed-By ...) AND leaves the broken .list on disk, wedging every
+## later apt call. So we must NEVER write a second stanza once backports is configured --
+## detection has to be reliable.
 ##
+## Reclaim OUR OWN private list first: idempotent self-heal. If an earlier run wrote this
+## .pgp stanza (base lacked backports then) and the base LATER gains a .gpg backports stanza,
+## leaving ours in place would make the very refresh below conflict and wedge the target.
+## Removing only our own file cannot touch a hand-managed source.
+safe-rm --force -- "${backports_list}"
+
 ## Refresh FIRST: apt-get indextargets enumerates NOTHING until an update has populated the
 ## lists cache (verified against apt 3.0.4 -- a fresh / empty-lists target returns zero
 ## targets for every field), so a deb822-configured trixie-backports is invisible to the
 ## guard pre-update and the add path would wrongly fire. This one refresh also fetches the
-## backports Packages index itself (so a backports-only dep is locatable) -- the skip branch
-## needs no second update.
+## backports Packages index (so a backports-only dep is locatable) -- the skip branch needs
+## no second update.
 ## style-ok: allow-apt-get  -- 'apt-get update' never prompts.
 apt-get update --quiet
 
-## Let apt enumerate the configured targets -- no sources-file parsing. Match on $(RELEASE)
-## (the suite name from the sources ENTRY, 'trixie-backports') plus the 'Packages' index
-## identifier (a BINARY deb target). NOT $(SUITE): that is the downloaded Release file's Suite
-## field, which for backports is 'stable-backports' and NEVER equals 'trixie-backports', so a
-## $(SUITE) guard never matches and always falls through to the conflicting write. The
-## 'Packages' filter means a deb-src-ONLY stanza does not count as configured (binary
-## backports packages would still be unlocatable). '$(RELEASE)'/'$(IDENTIFIER)' are apt-get's
-## OWN format placeholders (expanded by apt, not the shell), so they MUST stay single-quoted.
+## Let apt enumerate the configured targets -- no sources-file parsing. Match on $(CODENAME),
+## the Release file's Codename: it is 'trixie-backports' whether the base configured the suite
+## as 'trixie-backports' OR via the 'stable-backports' alias. NOT $(SUITE) (the Release Suite
+## field is 'stable-backports', never matches) and NOT $(RELEASE) (the sources-entry suite
+## name, which is 'stable-backports' under that alias and would miss it). Match ANY
+## component/type: if backports is configured at all we must not add a second (key-conflicting)
+## stanza, so a partial base config (e.g. deb-src-only, or no 'main') is deliberately treated
+## as configured -- writing there would wedge apt, and such a config does not occur on our
+## targets (where the base ships binary main backports). '$(CODENAME)' is apt-get's OWN format
+## placeholder (expanded by apt, not the shell), so it MUST stay single-quoted.
 # shellcheck disable=SC2016
-configured_targets="$(apt-get indextargets --format '$(RELEASE) $(IDENTIFIER)')"
-if grep --quiet --line-regexp --fixed-strings -- 'trixie-backports Packages' <<< "${configured_targets}"; then
+configured_codenames="$(apt-get indextargets --format '$(CODENAME)')"
+if grep --quiet --line-regexp --fixed-strings -- 'trixie-backports' <<< "${configured_codenames}"; then
    printf '%s\n' 'dm-enable-backports: trixie-backports already configured; leaving it untouched' >&2
 else
    ## Force mode 0644 BEFORE any content exists: install sets the mode at create time
@@ -61,7 +72,7 @@ else
    ## '>' alone would briefly create the file 0666 under a loose umask -- and leave a stale
    ## 0666 file world-writable -- letting a local '[trusted=yes]' rewrite reach the root
    ## 'apt-get update'; chmod AFTER the write is too late (it cannot revoke an open fd).
-   install --mode=0644 /dev/null "${backports_list}"
+   install --mode=0644 -- /dev/null "${backports_list}"
    ## signed-by pins THIS source to Debian's own archive key -- the canonical .pgp real file
    ## (matching Debian's own deb822 debian.sources), so a third-party key in trusted.gpg.d
    ## cannot validate it. Mirrors the CI trixie-backports enable, key-pinned.
