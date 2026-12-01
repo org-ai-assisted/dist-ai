@@ -1,0 +1,93 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## Two regressions on msgcollector's debian maintainer scripts:
+##
+## (1) dh_installdeb substitutes EVERY literal '#DEBHELPER#' token TEXTUALLY (it
+##     does not skip shell comments). A second occurrence -- e.g. one buried in a
+##     comment -- injects the autoscript block a SECOND time and in the wrong
+##     place (the block's middle lines run as code at the stray site, before the
+##     real marker), corrupting the generated maintainer script. Invariant: every
+##     line that contains the token is EXACTLY the standalone marker line
+##     '#DEBHELPER#'. A dead-simple exact line match, not a parser: a full canary
+##     (dpkg-buildpackage + bash -n the generated DEBIAN/postinst) needs the whole
+##     build toolchain and its failure symptom is shape-dependent on which
+##     autoscripts dh injects; the stray-token invariant is the exact ROOT cause
+##     and is environment-independent.
+##
+## (2) The postinst's active-session reprovision must be guarded by
+##     '[ -z "${DPKG_ROOT:-}" ]'. On a chrootless install (dpkg --root / mmdebstrap
+##     --mode=chrootless) on a systemd-booted build host, /run/systemd/system is
+##     the HOST's, so an unguarded reprovision would mount spools on the build host
+##     instead of skipping the offline target. The postinst hardcodes the literal
+##     /run/systemd/system (correct for production, no test seam), so a behavioral
+##     false-branch test is environment-fragile (needs /run/systemd/system present
+##     and cannot fake it without a namespace); the exact guard-substring invariant
+##     fails on the old code and is environment-independent.
+## style-ok: no-has
+
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+debian_dir="${MSGCOLLECTOR_REPO:-}/debian"
+postinst="${debian_dir}/msgcollector.postinst"
+if [ ! -r "${postinst}" ]; then
+  printf '%s\n' "FATAL: msgcollector.postinst not readable at ${postinst}." >&2
+  exit 1
+fi
+
+fail=0
+
+## -- (1) no stray debhelper token in ANY maintainer script. Every occurrence must
+## be the standalone marker line. Build the token at runtime so this test file does
+## not itself contain the literal (which a naive scan of the suite would flag).
+debhelper_token="#DEBHELPER#"
+shopt -s nullglob
+maint_scripts=(
+  "${debian_dir}/msgcollector.postinst"
+  "${debian_dir}/msgcollector.preinst"
+  "${debian_dir}/msgcollector.postrm"
+  "${debian_dir}/msgcollector.prerm"
+)
+for script in "${maint_scripts[@]}"; do
+  [ -r "${script}" ] || continue
+  while IFS= read -r line; do
+    case "${line}" in
+      *"${debhelper_token}"*)
+        ## Trim leading/trailing whitespace; the marker is the whole line.
+        trimmed="${line#"${line%%[![:space:]]*}"}"
+        trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
+        if [ "${trimmed}" != "${debhelper_token}" ]; then
+          printf '%s\n' \
+            "FAIL: ${script##*/}: debhelper token on a non-marker line (dh_installdeb would mis-inject): ${line}" >&2
+          fail=1
+        fi
+        ;;
+    esac
+  done < "${script}"
+done
+
+## -- (2) the reprovision guard carries the DPKG_ROOT check. The guard text is a
+## LITERAL searched for in the postinst, not a shell expansion here.
+# shellcheck disable=SC2016
+dpkg_root_guard='[ -z "${DPKG_ROOT:-}" ]'
+if ! grep --quiet --fixed-strings -- "${dpkg_root_guard}" "${postinst}"; then
+  printf '%s\n' \
+    "FAIL: msgcollector.postinst: active-session reprovision guard missing ${dpkg_root_guard} (chrootless install would run against the host)." >&2
+  fail=1
+fi
+
+if [ "${fail}" -ne 0 ]; then
+  exit 1
+fi
+
+printf '%s\n' "OK: msgcollector postinst has no stray debhelper token and guards reprovision with DPKG_ROOT."
