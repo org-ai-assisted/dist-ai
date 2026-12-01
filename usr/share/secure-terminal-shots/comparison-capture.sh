@@ -1495,6 +1495,14 @@ shoot() {  ## $1=emulator  $2=case
       if [ -s "${emu_err}" ]; then
          sed "s/^/warn ${e}.${case} stderr: /" -- "${emu_err}" >&2 || true
       fi
+      ## No window mapped -> no fresh shot. A STALE shot for this pair (a prior run's .webp/.avif,
+      ## or a .png) would make the re-capture net's missing-check (png||webp||avif) count the pair
+      ## as PRESENT -- the orchestrator then exits 0 with a stale artifact, and a direct run (no
+      ## net) never notices either. Discard all three local formats so the net re-shoots and, if
+      ## still absent, fails hard; set emu_window_failed so a direct run fails loud (shoot()'s
+      ## return 1 is swallowed by the `|| true` in the direct loop, same as the content-verify path).
+      safe-rm --force -- "${out}/${e}.${case}.png" "${out}/${e}.${case}.webp" "${out}/${e}.${case}.avif" 2>/dev/null || true
+      emu_window_failed=1
       shots_watchdog_cancel "${wdog}"
       epgid="$(cat "${pgf}" 2>/dev/null || true)"
       shots_reap_group "${epgid}"
@@ -1772,6 +1780,12 @@ board_wrap_failed=''
 ## with a shot silently missing/stale, so this forces a NON-ZERO exit in a direct single-process
 ## run. (In the --jobs orchestrator the discarded shot is also caught as a missing shot -> rc=1.)
 content_verify_failed=''
+## Set by shoot() when an emulator window never mapped, so no shot was captured. Distinct from
+## content_verify_failed (a dropped keystroke -> shell error in a shot that DID render): the cause
+## and remedy differ, so the exit messages are kept separate for an honest failure report. Like
+## the flags above it forces a NON-ZERO exit in a direct single-process run (the --jobs
+## orchestrator catches the now-removed stale shot as a missing shot -> rc=1).
+emu_window_failed=''
 ## Set when a secure-terminal spec's shot could not be captured (window never appeared, injected
 ## content never rendered after retries, or the privileged remote_control drop-in could not be
 ## created so `ctl` never worked). The ST main-capture loop only WARNED on these, so a run that
@@ -2687,6 +2701,14 @@ fi
 ## re-capture net + secure-terminal-shots-inventory are the deploy-time backstops.
 if [ -n "${content_verify_failed}" ]; then
    printf '%s\n' 'ERROR: emulator shot(s) FAILED content-verify -- the injected command did not run cleanly (a dropped keystroke -> shell error) and the shot(s) were discarded, not published. Re-run; a persistent failure means the injection/verify path needs attention.' >&2
+   exit 1
+fi
+
+## An emulator window that never mapped leaves its required shot uncaptured; shoot() discards any
+## stale shot for that pair, so in a direct run (no re-capture net) a green exit would report
+## success with the shot absent. Fail loud.
+if [ -n "${emu_window_failed}" ]; then
+   printf '%s\n' 'ERROR: emulator window(s) never appeared -- the emulator failed to map a window and no shot was captured (any stale shot for the pair was discarded, not published). Re-run; a persistent failure means the emulator launch/compositor path needs attention.' >&2
    exit 1
 fi
 
