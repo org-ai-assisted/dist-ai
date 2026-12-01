@@ -101,6 +101,39 @@ class TestMsgdispatcherSpoolFailClosed(SystemcheckTestBase):
         self.assertNotEqual(proc.returncode, 0, proc.stdout)
         self.assertIn('systemctl --user restart msgcollector-gui.service', proc.stderr)
 
+    def test_unset_liveness_globals_do_not_abort_under_nounset(self) -> None:
+        ## Regression: systemcheck runs under nounset, and the three globals this
+        ## function reads are set only by msgdispatcher_init -- which honors
+        ## --skip. 'systemcheck --skip msgdispatcher_init' leaves them unset, so
+        ## bare reads would abort with a raw 'unbound variable' (not caught by
+        ## set +e, no ERR trap). With defaults, it must instead return cleanly.
+        script = '\n'.join([
+            'set -o errexit',
+            'set -o nounset',
+            'set -o pipefail',
+            'set -o errtrace',
+            'shopt -s inherit_errexit',
+            'export LC_ALL=C',
+            'source "${HELPER_SCRIPTS_PATH:-}/usr/libexec/helper-scripts/has.bsh"',
+            'systemcheck_autostart_functions=""',
+            'input_auto=""',
+            'input_msg=""',
+            'output_x=""',
+            'output_cli=""',
+            f'source {shlex.quote(self.preparation)}',
+            ## Deliberately do NOT set msgdispatcher_running_x / _cli /
+            ## msgcollector_run_dir -- the skipped-msgdispatcher_init state.
+            'set +e',
+            'trap "echo TRAP_FIRED" ERR',
+            'msgdispatcher_spool_fail_closed',
+            'printf "SURVIVED rc=%s\\n" "$?"',
+        ])
+        proc = subprocess.run(['bash', '-c', script], capture_output=True,
+                              text=True, stdin=subprocess.DEVNULL, timeout=30)
+        self.assertNotIn('unbound variable', proc.stderr, proc.stderr)
+        self.assertIn('SURVIVED rc=0', proc.stdout,
+                      f'stdout={proc.stdout!r} stderr={proc.stderr!r}')
+
     def test_daemon_usable_spool_survives(self) -> None:
         ## Healthy post-pivot state: daemon live, new spool present + writable.
         with tempfile.TemporaryDirectory() as tmp:
