@@ -54,7 +54,8 @@
 ## NOT a user name and is refused (getent passwd is not getpwnam), (17) a
 ## leading-'-' --uid is refused so it cannot be read as a getent option. (18)
 ## --mount refuses to cover a POPULATED plain per-uid dir (never hides pending
-## spool content / orphans the inotify watch under a fresh tmpfs).
+## spool content / orphans the inotify watch under a fresh tmpfs). (19) the spool
+## tmpfs is DoS-bounded (size= + nr_inodes=), not the 50%-RAM unsized default.
 ##
 ## Needs user+mount namespaces; where unavailable the core lane skips (the
 ## sandbox/e2e lane has them).
@@ -182,6 +183,18 @@ case ",${opts}," in
     ifail "helper spool mount lacks nosymfollow (options: '${opts}')"
     ;;
 esac
+
+## -- (19) DoS cap: the spool tmpfs is BOUNDED (size= AND nr_inodes=), not the
+## unsized default (50% of RAM for data + unbounded inodes), so the per-uid owner
+## cannot exhaust host memory. Keys on presence, not the exact numbers, so tuning
+## the caps does not churn the test. Flips on the pre-fix code (no size/inodes). --
+case ",${opts}," in *,size=*) size_capped=yes ;; *) size_capped=no ;; esac
+case ",${opts}," in *,nr_inodes=*) inode_capped=yes ;; *) inode_capped=no ;; esac
+if [ "${size_capped}" = yes ] && [ "${inode_capped}" = yes ]; then
+  ipass "spool tmpfs is DoS-bounded (size= and nr_inodes= present: ${opts})"
+else
+  ifail "spool tmpfs lacks a size=/nr_inodes= cap (defaults to 50% RAM; options: '${opts}')"
+fi
 
 ln --symbolic -- "${secret}" "${spool}/evil_titlex"
 if cat -- "${spool}/evil_titlex" >/dev/null 2>&1; then
