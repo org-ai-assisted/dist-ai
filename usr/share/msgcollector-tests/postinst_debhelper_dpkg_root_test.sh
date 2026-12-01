@@ -48,9 +48,10 @@ fi
 fail=0
 
 ## -- (1) no stray debhelper token in ANY maintainer script. Every occurrence must
-## be the standalone marker line. Build the token at runtime so this test file does
-## not itself contain the literal (which a naive scan of the suite would flag).
-debhelper_token="#DEBHELPER#"
+## be the standalone marker line. The token is assembled from two string literals
+## so this test file does not itself contain the contiguous literal (which a
+## suite-wide token scan would otherwise false-flag).
+debhelper_token="#DEB""HELPER#"
 shopt -s nullglob
 maint_scripts=(
   "${debian_dir}/msgcollector.postinst"
@@ -60,7 +61,10 @@ maint_scripts=(
 )
 for script in "${maint_scripts[@]}"; do
   [ -r "${script}" ] || continue
-  while IFS= read -r line; do
+  ## '|| [ -n "${line}" ]' also processes a final line with NO trailing newline:
+  ## plain 'read' returns non-zero at EOF on an unterminated last line, which would
+  ## otherwise skip a stray token sitting on it.
+  while IFS= read -r line || [ -n "${line}" ]; do
     case "${line}" in
       *"${debhelper_token}"*)
         ## Trim leading/trailing whitespace; the marker is the whole line.
