@@ -32,7 +32,11 @@ backports_list="${DM_BACKPORTS_LIST:-/etc/apt/sources.list.d/trixie-backports.li
 ## apt call. Let apt itself enumerate configured suites -- no sources-file parsing -- and
 ## skip the add when backports is present; the refresh below still runs either way.
 ## '$(SUITE)' is apt-get's OWN format placeholder (expanded by apt, not the shell), so it
-## MUST stay single-quoted and literal.
+## MUST stay single-quoted and literal. Do NOT add --no-release-info to "catch" a configured-
+## but-not-yet-updated suite: it drops $(SUITE) entirely (the Suite name comes from release
+## info), so the guard would then detect nothing. The worst case without it is a duplicate
+## IDENTICAL stanza (same canonical .pgp Signed-By) that apt dedups -- never the hard Signed-By
+## conflict this guards against.
 # shellcheck disable=SC2016
 configured_suites="$(apt-get indextargets --format '$(SUITE)')"
 if grep --quiet --line-regexp -- 'trixie-backports' <<< "${configured_suites}"; then
