@@ -78,11 +78,16 @@ STUB
 done
 
 run_subject() {
-   ## HOME set so the knob defaults never trip set -u; the rsync/generate/site-deploy stubs are on
-   ## PATH; pages_repo is the valid checkout; staging lands under the throwaway work dir.
+   ## HOME set so the knob defaults never trip set -u; pages_repo is the valid checkout; staging
+   ## lands under the throwaway work dir. rsync resolves via PATH (the stub), but generate/site-deploy
+   ## resolve from TEST_RESULTS_SITE_* -> sibling binary -> PATH, so pin them to the stubs explicitly
+   ## -- else the REAL checkout siblings win (or an ambient TEST_RESULTS_SITE_*=/nonexistent dies at
+   ## `command -v` before rsync, making the positive control vacuous regardless of PATH).
    PATH="${bin}:${PATH}" HOME="${work}" \
    TEST_RESULTS_PAGES_REPO="${pages_repo}" \
    TEST_RESULTS_STAGING_DIR="${work}/staging" \
+   TEST_RESULTS_SITE_GENERATE="${bin}/test-results-site-generate" \
+   TEST_RESULTS_SITE_DEPLOY="${bin}/site-deploy" \
       "${subject}" "$@"
 }
 
