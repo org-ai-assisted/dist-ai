@@ -28,7 +28,7 @@ import tempfile
 import time
 import unittest
 
-from systemcheck_testlib import _run_capture
+from systemcheck_testlib import _run_capture, orch_exec_timeout
 
 
 def _pid_alive(pid: int) -> bool:
@@ -106,6 +106,35 @@ class TestRunCaptureNoDeadlock(unittest.TestCase):
         with self.assertRaises(subprocess.TimeoutExpired) as ctx:
             _run_capture(['bash', '-c', 'echo partial; sleep 30'], timeout=2)
         self.assertIn('partial', ctx.exception.output)
+
+
+class OrchExecTimeout(unittest.TestCase):
+    """exec_orchestrator's per-check budget must stay generous by DEFAULT (a dist-ai --all run
+    serializes many suites, so 45s proved too tight under ovh load) and honor an env override,
+    with a malformed value falling back to the default rather than crashing the suite."""
+
+    def setUp(self) -> None:
+        self._saved = os.environ.pop('SYSTEMCHECK_TEST_ORCH_TIMEOUT', None)
+
+    def tearDown(self) -> None:
+        if self._saved is None:
+            os.environ.pop('SYSTEMCHECK_TEST_ORCH_TIMEOUT', None)
+        else:
+            os.environ['SYSTEMCHECK_TEST_ORCH_TIMEOUT'] = self._saved
+
+    def test_generous_default(self) -> None:
+        ## Floor well above the old tight 45s cap that timed out under ovh load.
+        self.assertGreaterEqual(orch_exec_timeout(), 90)
+
+    def test_env_override(self) -> None:
+        os.environ['SYSTEMCHECK_TEST_ORCH_TIMEOUT'] = '240'
+        self.assertEqual(orch_exec_timeout(), 240)
+
+    def test_malformed_env_falls_back(self) -> None:
+        for bad in ('bogus', '0', '-5', ''):
+            with self.subTest(value=bad):
+                os.environ['SYSTEMCHECK_TEST_ORCH_TIMEOUT'] = bad
+                self.assertGreaterEqual(orch_exec_timeout(), 90)
 
 
 if __name__ == '__main__':

@@ -533,7 +533,18 @@ def source_orchestrator(body: str, stubs: str = '', strings: bool = False,
     return _run_capture(cmd, timeout=timeout)
 
 
-def exec_orchestrator(args, timeout: int = 45):
+def orch_exec_timeout() -> int:
+    """Seconds to allow one orchestrator `--cli --function <check>` exec. A dist-ai --all run
+    serializes many suites on one host, so a single check under bwrap can take far longer than on
+    an idle box (45s proved too tight under ovh load). Generous default; override with
+    SYSTEMCHECK_TEST_ORCH_TIMEOUT (e.g. a tighter local bound)."""
+    raw = os.environ.get('SYSTEMCHECK_TEST_ORCH_TIMEOUT', '').strip()
+    if raw.isdigit() and int(raw) > 0:
+        return int(raw)
+    return 120
+
+
+def exec_orchestrator(args, timeout: int | None = None):
     """EXECUTE the real `systemcheck` orchestrator binary with `args`.
 
     Unlike source_orchestrator (which only SOURCES, so main() never runs), this
@@ -545,6 +556,8 @@ def exec_orchestrator(args, timeout: int = 45):
     (the checkout bound at the hardcoded /usr/libexec paths, msgcollector and
     helper-scripts staged there too when set), since the orchestrator sources its
     ~40 fragments + msgcollector at module top level via those absolute paths."""
+    if timeout is None:
+        timeout = orch_exec_timeout()
     if not bwrap_available():
         raise unittest.SkipTest(
             'bubblewrap unavailable or unprivileged user namespaces disabled')

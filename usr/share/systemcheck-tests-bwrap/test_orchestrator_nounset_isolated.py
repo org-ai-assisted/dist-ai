@@ -61,7 +61,7 @@ class OrchestratorNounsetClean(unittest.TestCase):
     without an unbound-variable abort."""
 
     def _assert_nounset_clean(self, check: str) -> None:
-        res = exec_orchestrator(['--cli', '--function', check], timeout=45)
+        res = exec_orchestrator(['--cli', '--function', check])
         combined = res.stdout + res.stderr
         self.assertNotIn(
             'unbound variable', combined,
