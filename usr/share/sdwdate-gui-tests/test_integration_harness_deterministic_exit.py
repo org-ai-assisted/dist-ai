@@ -22,7 +22,6 @@ crash. Non-tautological: drop the os._exit / flush and this fails.
 """
 
 import os
-import re
 import unittest
 
 HERE = os.path.dirname(os.path.realpath(__file__))
