@@ -1,0 +1,57 @@
+#!/usr/bin/python3 -Bsu
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+"""
+Regression: msgcollector's CLI markup translator (cli_translate_gui_markup) must
+render a '<br></br>' break as a single newline and leave NO literal '</br>' in the
+terminal output.
+
+THE BUG: the translator turned '<br>'/'<br/>'/'<br />' into a newline with
+`sed 's#...<br ?/?>...#\\n#'`, which does NOT match the separate close tag
+'</br>'. Several callers write the break as '<br></br>' (msgcollector's own
+error_handler and msgdispatcher, and a systemcheck hardening message), so the
+close tag printed LITERALLY as '</br>' in the terminal. Fixed by deleting a stray
+'</br>' BEFORE the '<br>'-to-newline pass (deleting after would eat the inserted
+newline as the close tag's leading whitespace).
+
+Drives the REAL cli_translate_gui_markup via msgcollector_testlib (the fuzzer's
+run_translate entry), color disabled. No synthetic copy.
+"""
+
+import unittest
+
+import msgcollector_testlib as T
+
+
+def _translate(message: str):
+    body = ('green="" yellow="" red="" reset=""\n'
+            'cli_translate_gui_markup "$1"')
+    proc = T.run_sourced(T.msgcollector_script(), ('cli_translate_gui_markup',),
+                         body, message)
+    return proc.returncode, proc.stdout
+
+
+class CliBrCloseTag(unittest.TestCase):
+    def test_br_close_tag_is_one_newline_no_literal(self) -> None:
+        rc, out = _translate('alpha<br></br>beta')
+        self.assertEqual(rc, 0, f"cli_translate_gui_markup exit {rc}")
+        self.assertNotIn(
+            '</br>', out,
+            f"literal </br> survived into CLI output: {out!r}")
+        self.assertEqual(
+            out, 'alpha\nbeta',
+            f"'<br></br>' must become exactly one newline: {out!r}")
+
+    def test_self_closing_br_unaffected(self) -> None:
+        ## The already-correct form stays a single newline (no regression).
+        rc, out = _translate('alpha<br/>beta')
+        self.assertEqual(rc, 0)
+        self.assertEqual(out, 'alpha\nbeta', f"{out!r}")
+
+
+if __name__ == '__main__':
+    unittest.main()
