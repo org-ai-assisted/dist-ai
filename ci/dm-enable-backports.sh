@@ -21,39 +21,38 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
+## A SCRIPT-PRIVATE path (not the generic trixie-backports.list a base image or admin may
+## own): we only ever create/own this file, so we never clobber a hand-managed source.
 ## Overridable so a host-safe regression test can point it at a scratch file (no root).
-backports_list="${DM_BACKPORTS_LIST:-/etc/apt/sources.list.d/trixie-backports.list}"
+backports_list="${DM_BACKPORTS_LIST:-/etc/apt/sources.list.d/dist-ai-trixie-backports.list}"
 
 ## Add nothing when trixie-backports is ALREADY a configured apt suite (e.g. a base image's
 ## deb822 debian.sources). APT compares Signed-By as a LITERAL string with no symlink
 ## canonicalization, so a SECOND stanza for the same (URI,suite) that pins the .gpg SYMLINK
 ## while the base pins the canonical .pgp HARD-FAILS apt-get update (E: Conflicting values
 ## set for option Signed-By ...) AND leaves the broken .list on disk, wedging every later
-## apt call. So detection must be RELIABLE: a missed guard is not harmless here.
+## apt call. So detection must be RELIABLE: a missed guard is NOT harmless here.
 ##
-## Reclaim THIS enabler's own list FIRST. A prior run that wrote the conflicting .pgp stanza
-## leaves it on disk; left in place it would wedge the very refresh below (the conflict is
-## fatal) and could mask the base's deb822 suite in the guard. Removing our own target makes
-## the run idempotent and self-healing. backports_list is specifically the path THIS script
-## writes, so we only ever reclaim our own output.
-safe-rm --force -- "${backports_list}"
-
-## Refresh BEFORE the guard. apt-get indextargets' '$(SUITE)' is sourced from cached Release
-## info, which is ABSENT on a fresh target that has not yet run update -- so a trixie-backports
-## configured ONLY in a deb822 debian.sources is INVISIBLE to the guard pre-update, and the
-## add path would wrongly fire and write the conflicting stanza. One refresh first populates
-## the cache so the guard sees a deb822-configured suite; it also serves as the suite-enable
-## refresh for the already-configured branch (no second update needed there). The reclaim
-## above guarantees no conflicting .list wedges this call.
+## Refresh FIRST: apt-get indextargets enumerates NOTHING until an update has populated the
+## lists cache (verified against apt 3.0.4 -- a fresh / empty-lists target returns zero
+## targets for every field), so a deb822-configured trixie-backports is invisible to the
+## guard pre-update and the add path would wrongly fire. This one refresh also fetches the
+## backports Packages index itself (so a backports-only dep is locatable) -- the skip branch
+## needs no second update.
 ## style-ok: allow-apt-get  -- 'apt-get update' never prompts.
 apt-get update --quiet
 
-## Let apt itself enumerate configured suites -- no sources-file parsing. '$(SUITE)' is
-## apt-get's OWN format placeholder (expanded by apt, not the shell), so it MUST stay
-## single-quoted and literal.
+## Let apt enumerate the configured targets -- no sources-file parsing. Match on $(RELEASE)
+## (the suite name from the sources ENTRY, 'trixie-backports') plus the 'Packages' index
+## identifier (a BINARY deb target). NOT $(SUITE): that is the downloaded Release file's Suite
+## field, which for backports is 'stable-backports' and NEVER equals 'trixie-backports', so a
+## $(SUITE) guard never matches and always falls through to the conflicting write. The
+## 'Packages' filter means a deb-src-ONLY stanza does not count as configured (binary
+## backports packages would still be unlocatable). '$(RELEASE)'/'$(IDENTIFIER)' are apt-get's
+## OWN format placeholders (expanded by apt, not the shell), so they MUST stay single-quoted.
 # shellcheck disable=SC2016
-configured_suites="$(apt-get indextargets --format '$(SUITE)')"
-if grep --quiet --line-regexp -- 'trixie-backports' <<< "${configured_suites}"; then
+configured_targets="$(apt-get indextargets --format '$(RELEASE) $(IDENTIFIER)')"
+if grep --quiet --line-regexp --fixed-strings -- 'trixie-backports Packages' <<< "${configured_targets}"; then
    printf '%s\n' 'dm-enable-backports: trixie-backports already configured; leaving it untouched' >&2
 else
    ## Force mode 0644 BEFORE any content exists: install sets the mode at create time
