@@ -47,6 +47,22 @@ MATCH_LINE = 'testhost app[1]: this is an error sample'
 ## old identity stub ('sanitize-string() { cat; }') passed them through verbatim.
 CONTROL_LINE = 'testhost app[1]: error \x1b[31mBOOM\x1b[0m <script>'
 
+## Active markup that Python's html.parser does NOT treat as a tag but
+## QTextDocument.setHtml renders live: '<' followed by whitespace, and an
+## entity-encoded '<'. A '<script>'-only assertion misses these; the real
+## sanitize-string must still strip every '<', '>' and '&'.
+ACTIVE_MARKUP_LINE = (
+    "testhost app[1]: error BOOM < a href='https://example.com/'>CLICK</a>"
+    ' &lt;script&gt;')
+
+## Two journal records, the FIRST ending in an UNCLOSED '<script' tag. A
+## whole-blob sanitize-string pass deletes from that '<' to EOF, eating the
+## second record -- silently hiding a later matched error from this security
+## report. Per-line (--no-block) must keep the second record.
+TWO_RECORD_UNCLOSED_MARKUP = (
+    'testhost app[1]: error \x1b[31mBOOM\x1b[0m <script\n'
+    'testhost app[2]: error SECOND_RECORD_VISIBLE')
+
 
 class TestLogCheckerRealSanitization(LogCheckerHardeningBase):
     """The pipeline runs the REAL sanitize-string -> stcatn -> br_add, so an
@@ -63,6 +79,30 @@ class TestLogCheckerRealSanitization(LogCheckerHardeningBase):
                          'raw ESC must be neutralized by the real sanitize-string')
         self.assertNotIn('<script>', proc.stdout,
                          '<script> markup must be neutralized by sanitize-string')
+
+    def test_active_markup_variants_neutralized(self) -> None:
+        ## Beyond literal '<script>': whitespace-after-'<' and entity-encoded '<'
+        ## are the Qt-active forms html.parser misses. The real sanitize-string
+        ## must leave no '<', '>' or '&' for QTextDocument to render live.
+        proc = self._run_check_service_logs(ACTIVE_MARKUP_LINE, [], [])
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn('BOOM', proc.stdout, proc.stdout)
+        for char in ('<', '>', '&'):
+            self.assertNotIn(
+                char, proc.stdout,
+                f'{char!r} must not survive to the GUI: {proc.stdout!r}')
+
+    def test_unclosed_markup_does_not_hide_later_record(self) -> None:
+        ## Regression: an unclosed '<script' in the first record must not delete
+        ## the second (later matched error lines must stay visible in the
+        ## security report). Canary: fails on a whole-blob sanitize pass, which
+        ## eats from the '<' to EOF.
+        proc = self._run_check_service_logs(TWO_RECORD_UNCLOSED_MARKUP, [], [])
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn('BOOM', proc.stdout, proc.stdout)
+        self.assertIn('SECOND_RECORD_VISIBLE', proc.stdout,
+                      f'a later journal record must not be hidden by an earlier '
+                      f'unclosed tag: {proc.stdout!r}')
 
 
 class TestLogCheckerEmptyIgnoreLists(LogCheckerHardeningBase):
