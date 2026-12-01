@@ -208,7 +208,17 @@ out="${stub_dir}/out.log"
 run_wrapper(){
    local rc
    rc=0
-   env --unset=DIST_AI_IN_SANDBOX \
+   ## WEBCHECK_NO_LOCAL=1: this regression exercises ONLY the sandbox-DELEGATION branch, but the
+   ## real wrapper otherwise fires all 8 lanes per call and the 6 local-first drivers do heavy real
+   ## work (lint/vnu/taptarget/cspell/jscov/jsfuzz over the 3 site checkouts, ~250s/pass). Driven 4x
+   ## below, that overran the 900s suite cap (SIGKILL mid-scenario-4). NO_LOCAL diverts those lanes
+   ## off the real-tool path -- the test's own cspell block already uses this idiom -- WITHOUT
+   ## touching the delegation branch under test (website-tests lines 493-533), so all four asserted
+   ## exit codes are preserved. The `timeout` bounds a future heavy/slow lane to a loud per-call
+   ## failure instead of silently eating the whole suite budget (defense-in-depth for this class).
+   timeout --kill-after=180 180 \
+       env --unset=DIST_AI_IN_SANDBOX \
+       WEBCHECK_NO_LOCAL=1 \
        PATH="${stub_dir}:${PATH}" \
        OUTPUT_LIES_REPO="${OUTPUT_LIES_REPO}" \
        SECURE_TERMINAL_SITE_REPO="${SECURE_TERMINAL_SITE_REPO}" \
