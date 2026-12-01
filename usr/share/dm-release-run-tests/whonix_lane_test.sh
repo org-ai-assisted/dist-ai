@@ -38,6 +38,25 @@ if [ -z "${subject}" ]; then
    fi
 fi
 [ -r "${subject}" ] || { printf '%s\n' "FATAL: dm-release-run not found at ${subject}" >&2; exit 1; }
+
+## Pin the subject's blank/stuck-screenshot-gate tool seams to the in-tree copies
+## (same /usr/bin fallback as image_blank_check_test.sh). The gate invokes
+## image-blank-check / image-dup-check by BARE NAME via these seams; on a
+## checkout-only host (the OVH sandbox, where dist-ai is not installed to /usr/bin)
+## a bare lookup misses -> exit 127 -> the gate flips a PASS rc 0 -> FAIL_RC, so a
+## correct lane reads as "lane returns non-zero". Resolve them from the checkout.
+export IMAGE_BLANK_CHECK IMAGE_DUP_CHECK
+if [ -f "${test_dir}/../../bin/image-blank-check" ]; then
+   IMAGE_BLANK_CHECK="$(readlink --canonicalize -- "${test_dir}/../../bin/image-blank-check")"
+else
+   IMAGE_BLANK_CHECK='/usr/bin/image-blank-check'
+fi
+if [ -f "${test_dir}/../../bin/image-dup-check" ]; then
+   IMAGE_DUP_CHECK="$(readlink --canonicalize -- "${test_dir}/../../bin/image-dup-check")"
+else
+   IMAGE_DUP_CHECK='/usr/bin/image-dup-check'
+fi
+
 # shellcheck disable=SC1090
 source "${subject}"
 
