@@ -187,11 +187,31 @@ if [ "${got}" != 'true' ]; then
    fail "an opt-in in a second (sibling) root must yield 'true' (got '${got}')"
 fi
 
-## ---- a non-absolute '-'-leading root is REFUSED (no destructive find expression) --
+## ---- the absolute-path guard REFUSES a non-absolute root (NON-vacuously + isolated) --
+## Run from a scratch cwd holding BOTH a './-delete' dir and a canary, so:
+##  - '-delete' does NOT fall through the aggregator's [ ! -d ] fallback (the dir exists),
+##    leaving ONLY the absolute-path guard before find -- and the canary proves no
+##    destructive find ran against the cwd. (A bare '-delete' run in the caller's own cwd
+##    would risk the caller's files; isolate it here.)
+##  - an ORDINARY EXISTING relative dir ('reldir') is still refused: were the guard gone,
+##    find would traverse it and exit 0, so this is what FAILS the test on a guard regression
+##    (the old bare '-delete' assertion passed via the -d fallback whether or not the guard
+##    existed -- it was vacuous).
+guard_cwd="${work_dir}/guard-cwd"
+mkdir -p -- "${guard_cwd}/-delete" "${guard_cwd}/reldir"
+printf '%s' 'survive' > "${guard_cwd}/canary"
 rel_rc=0
-bash -- "${aggregator}" -delete >/dev/null 2>&1 || rel_rc=$?
+( cd -- "${guard_cwd}" && bash -- "${aggregator}" -delete ) >/dev/null 2>&1 || rel_rc=$?
 if [ "${rel_rc}" -eq 0 ]; then
-   fail "a non-absolute '-delete' root was accepted (destructive-find footgun)"
+   fail "a '-'-leading relative root was accepted (destructive-find footgun)"
+fi
+if [ ! -e "${guard_cwd}/canary" ]; then
+   fail "a '-delete' root reached a destructive find (canary gone -- absolute-path guard missing)"
+fi
+relexist_rc=0
+( cd -- "${guard_cwd}" && bash -- "${aggregator}" reldir ) >/dev/null 2>&1 || relexist_rc=$?
+if [ "${relexist_rc}" -eq 0 ]; then
+   fail "an EXISTING relative root was accepted (absolute-path guard missing/regressed)"
 fi
 
 ## ---- a SYMLINKED repo-root is traversed (opt-in not silently dropped) -------------
@@ -199,7 +219,10 @@ root="${work_dir}/symreal"
 mkdir -p -- "${root}"
 write_component 'zeta' $'dist-ai-tests:\n  apt-backports: true\n'
 ln -s -- "${work_dir}/symreal" "${work_dir}/symlink"
-bash -- "${aggregator}" "${work_dir}/symlink" >"${agg_out}" 2>/dev/null || true
+run_agg "${work_dir}/symlink"
+if [ "${agg_rc}" -ne 0 ]; then
+   fail "a symlinked opt-in root exited non-zero (got '${agg_rc}')"
+fi
 sym_got="$(cat -- "${agg_out}")"
 if [ "${sym_got}" != 'true' ]; then
    fail "a symlinked opt-in root was not traversed (got $(printf '%q' "${sym_got}"))"
