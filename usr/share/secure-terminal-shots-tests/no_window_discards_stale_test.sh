@@ -71,7 +71,17 @@ if ! declare -F shoot >/dev/null 2>&1; then
 fi
 
 tmp="$(mktemp --directory)"
-cleanup() { safe-rm --recursive --force -- "${tmp}" 2>/dev/null || true; }
+cleanup() {
+  local rc=$?
+  ## safe-rm is a required dependency; swallowing its failure (2>/dev/null || true) would leak the
+  ## temp dir AND let the suite still exit 0 with safe-rm absent -- a masked environment bug. Make a
+  ## cleanup failure FATAL, while preserving a real test-failure exit code captured above.
+  if ! safe-rm --recursive --force -- "${tmp}"; then
+    printf '%s\n' 'FATAL: safe-rm cleanup failed (safe-rm is a required dependency)' >&2
+    rc=1
+  fi
+  exit "${rc}"
+}
 trap cleanup EXIT
 
 ## Variables shoot() reads on the no-window path.
