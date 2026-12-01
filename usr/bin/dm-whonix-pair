@@ -95,6 +95,15 @@ LEAK_EXIT_CLASSIFY="${LEAK_EXIT_CLASSIFY:-$(
 [ -x "${LEAK_EXIT_CLASSIFY}" ] \
    || LEAK_EXIT_CLASSIFY='/usr/libexec/dm-whonix-pair/leak-exit-classify'
 export LEAK_EXIT_CLASSIFY
+## Redacts every IP literal from the PUBLISHED leak-battery card text (probe message + detail):
+## address-bearing probe output, never a version, so masking is unambiguous and honest here (a
+## site-wide scrub would mangle a dotted-quad Kicksecure version). Same checkout-sibling resolution
+## + override as BATTERY_STORY_CARDS.
+IP_REDACT="${IP_REDACT:-$(
+   dirname -- "$(readlink --canonicalize -- "${BASH_SOURCE[0]}")"
+)/../libexec/dm-whonix-pair/ip-redact}"
+[ -x "${IP_REDACT}" ] \
+   || IP_REDACT='/usr/libexec/dm-whonix-pair/ip-redact'
 ## Where a leak's GW-NIC capture is preserved for forensics (see on_exit).
 LEAK_ARTIFACT_DIR="${LEAK_ARTIFACT_DIR:-${HOME:-${TMP:-}}}"
 
@@ -335,15 +344,20 @@ story_battery_cards() {
    [ -n "${shot_dir:-}" ] || return 0
    records="$(printf '%s' "${json}" | "${BATTERY_STORY_CARDS}" "${base}" "${summary_name}")" \
       || records=''
+   ## Every published leak card's text is IP-redacted before it is written (both the per-probe
+   ## split below and this raw-JSON fallback): the probe output is address-bearing, so no literal
+   ## address -- a clearnet target, a Tor-exit IP, an interface/nameserver address -- reaches the
+   ## public site, while the probe name/status/verdict wording that proves a leak survives.
    if [ -z "${records}" ]; then
       story_card "${base}" "${summary_name}" \
-         "anon-leak-test battery output (raw JSON -- per-probe split unavailable)" "${json}"
+         "anon-leak-test battery output (raw JSON -- per-probe split unavailable)" \
+         "$(printf '%s' "${json}" | "${IP_REDACT}")"
       return 0
    fi
    while read -r nn name b64title b64body; do
       story_card "${nn}" "${name}" \
-         "$(printf '%s' "${b64title}" | base64 --decode)" \
-         "$(printf '%s' "${b64body}" | base64 --decode)"
+         "$(printf '%s' "${b64title}" | base64 --decode | "${IP_REDACT}")" \
+         "$(printf '%s' "${b64body}" | base64 --decode | "${IP_REDACT}")"
    done <<< "${records}"
 }
 

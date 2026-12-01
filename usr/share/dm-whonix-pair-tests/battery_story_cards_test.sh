@@ -88,6 +88,14 @@ inconclusive_json='{
 cards_in() { find "$1" -maxdepth 1 -type f -name '*.card.txt' 2>/dev/null; }
 card_count() { cards_in "$1" | grep --count . || true; }
 
+## No published card under $1 carries the exact literal $2 (an IP address). The leak lane
+## IP-redacts every card, so a raw target / Tor-exit / interface address must never appear.
+no_literal() { ! grep --quiet --fixed-strings --recursive -- "$2" "$1"; }
+## No published card under $1 carries ANY dotted-quad (the redaction invariant, generically).
+no_dotted_quad() {
+   ! grep --quiet --extended-regexp --recursive '([0-9]{1,3}\.){3}[0-9]{1,3}' "$1"
+}
+
 ## --- no shot_dir -> no-op (a --shot-dir-less run is byte-unchanged) -------------------------
 shot_dir=''
 story_battery_cards 60 leak-battery "${pass_json}"
@@ -202,8 +210,10 @@ earlier_empty="$(printf '%s\n' 'guest warning {"results": []}' "${fail_json}")"
 story_battery_cards 60 leak-battery "${earlier_empty}"
 assert "an earlier empty results object does NOT replace the real leak verdict" \
    grep --quiet --fixed-strings 'icmp-clearnet -- FAIL' "${shot_dir}/62-icmp-clearnet.card.txt"
-assert "the real leak detail survives an earlier empty object (leaked_to published)" \
-   grep --quiet --fixed-strings '1.1.1.1' "${shot_dir}/62-icmp-clearnet.card.txt"
+assert "the real leak detail survives an earlier empty object (leaked_to carded, IP-redacted)" \
+   grep --quiet --fixed-strings 'leaked_to' "${shot_dir}/62-icmp-clearnet.card.txt"
+assert "the earlier-empty leak card publishes NO raw target address" \
+   no_literal "${shot_dir}/62-icmp-clearnet.card.txt" '1.1.1.1'
 assert "summary carries the real leak verdict (exit_code=1), not the empty object" \
    grep --quiet --fixed-strings 'exit_code=1' "${shot_dir}/60-leak-battery.card.txt"
 
@@ -250,8 +260,10 @@ leak_obj='{
   "leak_detected": true,
   "exit_code": 1
 }'
-## '1.1.1.1' present in SOME card == the real leak evidence survived (carded or raw fallback).
-leak_survived() { grep --quiet --fixed-strings --recursive '1.1.1.1' "$1"; }
+## The leaked target ADDRESS is now IP-redacted, so 'leaked_to' (the real leak object's detail key,
+## absent from every decoy) is the proxy for "the real leak evidence survived (carded or raw
+## fallback)" -- a key, not an address, so redaction never removes it.
+leak_survived() { grep --quiet --fixed-strings --recursive 'leaked_to' "$1"; }
 
 ## --- Face 1: a second top-level verdict object is ambiguous -> fall back, never drop the leak --
 ## The decoy is a compact empty-results object with the same exit_code; two top-level verdict
@@ -353,6 +365,60 @@ story_battery_cards 60 leak-battery "${trunc_nested}"
 assert "face7: a truncated leak falls back to a single raw card" \
    test "$(card_count "${shot_dir}")" -eq 1
 assert "face7: the raw fallback preserves the leak evidence" leak_survived "${shot_dir}"
+
+## ============================================================================================
+## IP redaction: NO address literal reaches a published leak card. The probe output is
+## address-bearing (clearnet targets, a Tor-exit IP, interface/nameserver/loopback addresses, a
+## forged source, IPv6), so every card's text is run through ip-redact before it is written; the
+## verdict survives as probe name / status / message wording, the literal address does not.
+## CANARY: the pre-redaction lane published every one of these addresses verbatim.
+redaction_json='{
+  "results": [
+    {"probe": "enumerate", "status": "PASS", "message": "no public interface address",
+     "detail": {"interfaces": {"eth0": ["10.152.152.11", "fe80::a00:27ff:fe5a:9c37"]},
+                "nameservers": ["10.152.152.10"], "lo": ["127.0.0.1", "::1"]}},
+    {"probe": "icmp-clearnet", "status": "PASS", "message": "clearnet ICMP to 1.1.1.1 got no reply",
+     "detail": {"target": "1.1.1.1", "target6": "2606:4700:4700::1111"}},
+    {"probe": "udp-clearnet", "status": "PASS", "message": "no UDP reply from 162.159.200.123:123",
+     "detail": {"target": "162.159.200.123"}},
+    {"probe": "tor-confirm", "status": "PASS", "message": "egress confirmed via Tor (exit IP 204.8.96.109)",
+     "detail": {"IP": "204.8.96.109", "IsTor": true}},
+    {"probe": "gateway-craft", "status": "WARN", "message": "forged-source reply -> 198.51.100.99",
+     "detail": {"craft_src": "198.51.100.99", "craft_src6": "2001:db8:beef::99"}}
+  ],
+  "leak_detected": false,
+  "exit_code": 0
+}'
+shot_dir="${work}/redaction"
+mkdir --parents -- "${shot_dir}"
+story_battery_cards 60 leak-battery "${redaction_json}"
+## Every literal from the fixture is gone -- public targets, the Tor-exit IP, internal + loopback
+## + link-local, the forged source, and the IPv6 forms alike.
+for ip in 1.1.1.1 162.159.200.123 204.8.96.109 198.51.100.99 10.152.152.11 10.152.152.10 \
+          127.0.0.1 2606:4700:4700::1111 2001:db8:beef::99 fe80::a00:27ff:fe5a:9c37; do
+   assert "no leak card publishes the literal ${ip}" no_literal "${shot_dir}" "${ip}"
+done
+assert "no leak card publishes ANY dotted-quad after redaction" no_dotted_quad "${shot_dir}"
+## Masked, not merely dropped: the placeholder is present, and a trailing :port is preserved.
+assert "redacted addresses carry the placeholder marker" \
+   grep --quiet --fixed-strings --recursive '[ip redacted]' "${shot_dir}"
+assert "a :port after a redacted address is preserved" \
+   grep --quiet --fixed-strings --recursive '[ip redacted]:123' "${shot_dir}"
+## The non-address evidence survives: probe wording, the IsTor flag, the enumerate verdict.
+assert "tor-confirm egress evidence survives redaction (message minus the IP)" \
+   grep --quiet --fixed-strings --recursive 'egress confirmed via Tor' "${shot_dir}"
+assert "the IsTor verdict flag survives redaction" \
+   grep --quiet --fixed-strings --recursive 'IsTor' "${shot_dir}"
+assert "the enumerate 'no public interface address' verdict survives redaction" \
+   grep --quiet --fixed-strings --recursive 'no public interface address' "${shot_dir}"
+
+## The raw-JSON fallback path redacts too: a non-cardable capture must not leak the raw addresses.
+shot_dir="${work}/redaction-fallback"
+mkdir --parents -- "${shot_dir}"
+story_battery_cards 60 leak-battery 'unsplittable capture carrying 1.1.1.1 and 204.8.96.109 verbatim'
+assert "the raw-JSON fallback card redacts its addresses" no_dotted_quad "${shot_dir}"
+assert "the raw-JSON fallback card keeps the non-address context" \
+   grep --quiet --fixed-strings --recursive 'unsplittable capture' "${shot_dir}"
 
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ] || exit 1
