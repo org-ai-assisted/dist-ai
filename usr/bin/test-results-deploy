@@ -59,6 +59,26 @@ die() {
    exit 1
 }
 
+## Takes NO positional arguments -- every input is a TEST_RESULTS_* env knob (see the header).
+## Accept ONLY an explicit help request; reject anything else BEFORE any side effect, so an
+## accidental or unknown argument can never fall through to a full publish (a bare `--help`
+## used to run the entire deploy -- sync, regenerate, commit, push).
+if [ "${#}" -ne 0 ]; then
+   case "${1}" in
+      -h | --help)
+         [ "${#}" -eq 1 ] || die "usage: ${me} [--help] -- takes no arguments"
+         printf '%s\n' \
+            "usage: ${me} [--help]" \
+            "Deploy the image-test results plane to the GitHub Pages site, end to end." \
+            "Takes no arguments; inputs are TEST_RESULTS_* environment knobs (see script header)."
+         exit 0
+         ;;
+      *)
+         die "unexpected argument '${1}' -- ${me} takes no arguments (inputs are TEST_RESULTS_* env knobs)"
+         ;;
+   esac
+fi
+
 ## Confirm the pushed commit is LIVE, via the shared pages-confirm lib (sourced below) so this and
 ## site-deploy cannot drift. owner/repo is an explicit override (a non-github mirror, or a test),
 ## else derived from origin's github URL. Returns 0 on a confirmed-success github-pages deployment
