@@ -62,10 +62,11 @@ class TestZeroEnvNounsetSurvival(unittest.TestCase):
             0 <= proc.returncode < 128,
             f'not a clean exit (rc={proc.returncode}); signal kill or crash:\n{out}')
         ## This path does NOT prove --allow-unconfined reaches the orchestrator: with
-        ## env -i there is no XDG_RUNTIME_DIR, so lockfile.sh aborts creating its lock
-        ## dir BEFORE the re-exec and the orchestrator never starts. The re-exec carry
-        ## is covered honestly by TestForcedFallbackReexec below (valid XDG_RUNTIME_DIR
-        ## + stub orchestrator). Here the guarantee is only nounset survival.
+        ## env -i there is no provisioned /run/flocker/${EUID} (and FLOCKER_RUN_DIR_BASE
+        ## is stripped), so lockfile.sh aborts creating its lock dir BEFORE the re-exec
+        ## and the orchestrator never starts. The re-exec carry is covered honestly by
+        ## TestForcedFallbackReexec below (provisioned FLOCKER_RUN_DIR_BASE + stub
+        ## orchestrator). Here the guarantee is only nounset survival.
 
     def test_launcher_fails_closed_without_override(self) -> None:
         ## Fail-closed default: no user manager + no --allow-unconfined -> the
@@ -86,9 +87,10 @@ class TestZeroEnvNounsetSurvival(unittest.TestCase):
 
 class TestForcedFallbackReexec(unittest.TestCase):
     """--allow-unconfined must survive the lockfile.sh self-lock re-exec and reach
-    the orchestrator. Driven on a minimal-but-VALID env (writable XDG_RUNTIME_DIR so
-    lockfile.sh locks + re-execs; a systemctl stub forcing the no-manager fallback)
-    with a stub orchestrator, so reaching it past the re-exec is OBSERVABLE."""
+    the orchestrator. Driven on a minimal-but-VALID env (a provisioned
+    FLOCKER_RUN_DIR_BASE per-uid lock dir so lockfile.sh locks + re-execs; a systemctl
+    stub forcing the no-manager fallback) with a stub orchestrator, so reaching it past
+    the re-exec is OBSERVABLE."""
 
     def test_allow_unconfined_reaches_orchestrator_across_reexec(self) -> None:
         proc = exec_launcher_forced_fallback(
