@@ -52,7 +52,9 @@
 ## is ALWAYS a numeric uid verbatim (no name lookup), (15) an unknown name is a
 ## loud error provisioning nothing, (16) a getent-strtoul token ('+0', ' 0') is
 ## NOT a user name and is refused (getent passwd is not getpwnam), (17) a
-## leading-'-' --uid is refused so it cannot be read as a getent option.
+## leading-'-' --uid is refused so it cannot be read as a getent option. (18)
+## --mount refuses to cover a POPULATED plain per-uid dir (never hides pending
+## spool content / orphans the inotify watch under a fresh tmpfs).
 ##
 ## Needs user+mount namespaces; where unavailable the core lane skips (the
 ## sandbox/e2e lane has them).
@@ -492,6 +494,24 @@ for bad in '-i' '--service=files'; do
 done
 if [ "${dash_guard_ok}" = "1" ]; then
   ipass "leading-dash --uid tokens ('-i', '--service=files') refused"
+fi
+
+## -- (18) --mount must NOT cover a POPULATED plain per-uid dir: a fresh tmpfs
+## would hide pending spool/message files and orphan msgdispatcher's inotify watch
+## on the now-covered inode. The helper refuses, leaving the plain dir and its
+## content UNCOVERED (the drop-in's '-' prefix keeps login safe). --
+reset_spool
+rm --recursive --force -- "${run_base}" 2>/dev/null || true
+"${helper}" --mkdir-only --path "${run_base}" --uid "${testuid}" >/dev/null 2>&1
+printf '%s\n' PENDING-MESSAGE > "${spool}/pending_msg"
+if "${helper}" --mount --path "${run_base}" --uid "${testuid}" >/dev/null 2>&1; then
+  ifail "--mount succeeded over a populated plain dir (would hide content)"
+elif [ -n "$(findmnt --noheadings --output TARGET -- "${spool}" 2>/dev/null || true)" ]; then
+  ifail "--mount mounted a tmpfs over the populated plain dir (content hidden)"
+elif [ "$(cat -- "${spool}/pending_msg" 2>/dev/null)" != "PENDING-MESSAGE" ]; then
+  ifail "--mount hid or lost the pre-existing spool content"
+else
+  ipass "--mount refused to cover a populated plain dir; content left intact"
 fi
 
 if [ "${fail_count}" -ne 0 ]; then
