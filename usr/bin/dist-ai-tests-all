@@ -506,8 +506,14 @@ wire() {
          ;;
       lockfile)
          ## lockfile.sh ships in helper-scripts; the suite takes either a file
-         ## (LOCKFILE_SH) or a checkout it resolves the file from.
-         wire_env=( "LOCKFILE_SH_REPO=${hs}" )
+         ## (LOCKFILE_SH) or a checkout it resolves the file from (LOCKFILE_SH_REPO).
+         ## lockfile.sh sources a sibling (xtrace.bsh) on its xtrace re-exec path,
+         ## so HELPER_SCRIPTS_PATH must point at the checkout too, else that source
+         ## hits the absent /usr/libexec and the xtrace leg dies mid-source.
+         wire_env=(
+            "LOCKFILE_SH_REPO=${hs}"
+            "HELPER_SCRIPTS_PATH=${hs}"
+         )
          ;;
       lock-screen)
          ## lock-screen ships in helper-scripts too; the suite resolves
@@ -1647,6 +1653,15 @@ effective_timeout() {
          ## past the 300s core cap, and longer on a contended/provisioned guest. 900s
          ## clears it with the same margin as the siblings while still catching a wedge.
          floor=900
+         ;;
+      dist-ai-registry-tests)
+         ## Dominated by shellcheck_clean_tree_test.sh, which runs dist-ai-style --check
+         ## over the WHOLE tree; that payload self-bounds at its own 1200s internal
+         ## deadline (DIST_AI_CLEAN_TREE_DEADLINE) and the ~45 other payloads add ~200s,
+         ## so the suite lands well past the 300s core cap and longer on a contended OVH
+         ## guest. 1800s clears the 1200s internal backstop plus the siblings with margin
+         ## while still catching a genuinely wedged registry run.
+         floor=1800
          ;;
    esac
    case "${tmo}" in

@@ -73,6 +73,13 @@ check "dmf: 0 (timeout-disabling) is raised to the floor" \
 ## end (~400-500s); its 300 core budget is likewise floored to 900.
 check "delegation: 300 core budget is floored to 900" \
    "$(effective_timeout website-tests-delegation-test 300)" '900'
+## The registry suite is dominated by the whole-tree style check (1200s internal
+## backstop) plus ~45 other payloads; its 300 core budget is floored to 1800.
+check "registry: 300 core budget is floored to 1800" \
+   "$(effective_timeout dist-ai-registry-tests 300)" '1800'
+## A larger operator budget is kept (max semantics, not clamped to the floor).
+check "registry: a larger operator budget (2400) is kept" \
+   "$(effective_timeout dist-ai-registry-tests 2400)" '2400'
 ## An unrelated suite has no floor: its budget passes through unchanged.
 check "other suite: 300 passes through unchanged" \
    "$(effective_timeout lockfile-tests 300)" '300'
