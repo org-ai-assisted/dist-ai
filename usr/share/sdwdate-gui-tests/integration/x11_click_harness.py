@@ -26,6 +26,7 @@ sdwdate-gui-tests-integration orchestrator.
 # pylint: disable=wrong-import-position,no-name-in-module,duplicate-code
 
 import json
+import os
 import subprocess
 import sys
 
@@ -131,10 +132,18 @@ def check() -> None:
 
     if failures:
         print("FAIL: " + "; ".join(failures))
-        app.exit(1)
+        code = 1
     else:
         print("PASS")
-        app.exit(0)
+        code = 0
+    ## The verdict is final here. Exit on it deterministically with os._exit, BEFORE app.exec_()
+    ## returns into the QApplication/QSystemTrayIcon/QMenu teardown -- a PyQt5 tray-teardown
+    ## segfault on interpreter shutdown would otherwise override this exit code, and the bash
+    ## orchestrator keys pass/fail off the process exit code, so a passed test would be counted
+    ## a product failure. Flush first: os._exit skips stdio buffering and stdout is block-buffered
+    ## to the capture pipe.
+    sys.stdout.flush()
+    os._exit(code)
 
 
 QTimer.singleShot(2500, do_click)
