@@ -90,8 +90,31 @@ if ! grep --quiet --fixed-strings -- "${dpkg_root_guard}" "${postinst}"; then
   fail=1
 fi
 
+## -- (3) the prerm removal-time spool teardown carries the SAME DPKG_ROOT guard
+## plus the remove-only gate (a chrootless removal must not tear down the build
+## host's live mounts; an upgrade must not tear down a logged-in user's spool).
+prerm="${debian_dir}/msgcollector.prerm"
+# shellcheck disable=SC2016
+remove_gate='[ "$1" = "remove" ]'
+if [ ! -r "${prerm}" ]; then
+  printf '%s\n' \
+    "FAIL: msgcollector.prerm not readable at ${prerm} (removal-time spool teardown missing)." >&2
+  fail=1
+else
+  if ! grep --quiet --fixed-strings -- "${dpkg_root_guard}" "${prerm}"; then
+    printf '%s\n' \
+      "FAIL: msgcollector.prerm: removal teardown guard missing ${dpkg_root_guard} (chrootless removal would run against the host)." >&2
+    fail=1
+  fi
+  if ! grep --quiet --fixed-strings -- "${remove_gate}" "${prerm}"; then
+    printf '%s\n' \
+      "FAIL: msgcollector.prerm: teardown not gated on ${remove_gate} (would tear down a logged-in spool on upgrade)." >&2
+    fail=1
+  fi
+fi
+
 if [ "${fail}" -ne 0 ]; then
   exit 1
 fi
 
-printf '%s\n' "OK: msgcollector postinst has no stray debhelper token and guards reprovision with DPKG_ROOT."
+printf '%s\n' "OK: msgcollector postinst/prerm have no stray debhelper token and guard spool (re)provision/teardown with DPKG_ROOT."
