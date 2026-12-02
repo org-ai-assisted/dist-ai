@@ -230,25 +230,63 @@ fi
 ## root and dd then stripped the real partition, yet the tool exited 0. This is
 ## a DIFFERENT code path from check 10 (which fails the mcopy EXTRACTION, before
 ## any enumeration): here the extraction succeeds and 'find' fails. 'find' is
-## used by the tool ONLY in the two enumeration pipelines, so a failing stub
-## isolates exactly this path; the fixture above is built with the real tools.
+## used by the tool ONLY in the two enumeration pipelines ('-type d' for dirs
+## then '-type f' for files), so a failing stub isolates exactly this path.
+##
+## Both pipelines (both 'if !' guards) are canaried, each red on the pre-fix
+## code, via two legs:
+##   all = fail every 'find' -> the FIRST (directory) pipeline errors, so the
+##         pre-fix process-sub rebuilt an empty root and dd stripped the image;
+##   f   = fail only 'find -type f', real find for '-type d' -> the directory
+##         pipeline succeeds (dirs recreated) but the file pipeline errors, so
+##         the pre-fix code dropped every FILE and dd stripped them -- the path
+##         an unconditional stub never reaches (it aborts at the dir pipeline).
+## A '-type d'-only stub is NOT a clean canary: a missing dir makes the later
+## mcopy fail loudly on the pre-fix code too, masking the silent strip. Each leg
+## must abort non-zero AND leave the image byte-unchanged.
 stub_find_dir="${work_dir}/stub-find"
 mkdir -p -- "${stub_find_dir}"
-printf '%s\n' '#!/bin/sh' 'exit 1' > "${stub_find_dir}/find"
+## FIND_FAIL_TYPE: 'all' fails every find; otherwise fail only 'find -type <it>'
+## and delegate the rest to the real find (absolute path, as the stub dir is
+## first on PATH).
+cat > "${stub_find_dir}/find" <<'STUB'
+#!/bin/sh
+fail_type=""
+prev=""
+for arg in "$@"; do
+   if [ "${prev}" = "-type" ]; then fail_type="${arg}"; fi
+   prev="${arg}"
+done
+if [ "${FIND_FAIL_TYPE}" = "all" ] || [ "${fail_type}" = "${FIND_FAIL_TYPE}" ]; then
+   exit 1
+fi
+exec /usr/bin/find "$@"
+STUB
 chmod +x -- "${stub_find_dir}/find"
-make_fat "${work_dir}/enumfail.img" EFI/BOOT/grubx64.efi
-cp "${work_dir}/enumfail.img" "${work_dir}/enumfail.before"
-status=0
-PATH="${stub_find_dir}:${PATH}" "${tool}" "${work_dir}/enumfail.img" >/dev/null 2>&1 || status="$?"
-enumfail_state="MODIFIED"
-if cmp --quiet "${work_dir}/enumfail.before" "${work_dir}/enumfail.img"; then
-   enumfail_state="unchanged"
-fi
-if [ "${status}" -ne 0 ] && [ "${enumfail_state}" = "unchanged" ]; then
-   pass 'a failed enumeration (find) aborts and leaves the image unchanged (no silent strip)'
-else
-   fail "enumeration failure: status=${status}, image ${enumfail_state} (old code exits 0 and strips it)"
-fi
+for find_fail_type in all f; do
+   case "${find_fail_type}" in
+      all)
+         leg_desc='directory (first) enumeration'
+         ;;
+      f)
+         leg_desc='file enumeration'
+         ;;
+   esac
+   make_fat "${work_dir}/enumfail-${find_fail_type}.img" EFI/BOOT/grubx64.efi
+   cp "${work_dir}/enumfail-${find_fail_type}.img" "${work_dir}/enumfail-${find_fail_type}.before"
+   status=0
+   FIND_FAIL_TYPE="${find_fail_type}" PATH="${stub_find_dir}:${PATH}" \
+      "${tool}" "${work_dir}/enumfail-${find_fail_type}.img" >/dev/null 2>&1 || status="$?"
+   enumfail_state="MODIFIED"
+   if cmp --quiet "${work_dir}/enumfail-${find_fail_type}.before" "${work_dir}/enumfail-${find_fail_type}.img"; then
+      enumfail_state="unchanged"
+   fi
+   if [ "${status}" -ne 0 ] && [ "${enumfail_state}" = "unchanged" ]; then
+      pass "a failed ${leg_desc} aborts, image unchanged (no silent strip)"
+   else
+      fail "${leg_desc}: status=${status}, image ${enumfail_state} (old code exits 0 and strips it)"
+   fi
+done
 
 printf '%s\n' "===== dm-normalize-fat-partition: ${pass_count} pass, ${fail_count} fail ====="
 if [ "${fail_count}" -gt 0 ]; then
