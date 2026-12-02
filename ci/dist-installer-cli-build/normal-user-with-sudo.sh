@@ -37,7 +37,6 @@ fi
 user_uid="$(id --user user)"
 ## -m applies to the deepest component only; /run exists and /run/flocker is made
 ## first, so no intermediate dir takes a default mode here.
-# shellcheck disable=SC2174
 ## style-ok: allow-mkdir-then-chmod -- /run pre-exists so this is a single-component create (no parent widened); the chmod below enforces 0711 on a pre-existing dir that mkdir --parents --mode leaves unchanged
 # shellcheck disable=SC2174
 mkdir --parents --mode=0711 -- /run/flocker
