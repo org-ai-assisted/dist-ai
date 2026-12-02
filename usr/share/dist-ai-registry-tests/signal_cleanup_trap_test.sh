@@ -11,6 +11,9 @@
 ## on EXIT), which can march a killed hung test on to a false PASS. The CANARY below runs that
 ## bad pattern and pins that it DOES continue (writes the post-signal marker, exits 0) WHERE the
 ## helper exits 143 and never continues -- if the helper ever regresses to the bad shape, this fails.
+## The child's `sleep` models a FINITE foreground command (the signal is handled when it returns);
+## this tests the swallow-vs-terminate contract, NOT interrupting a hung foreground command (bash
+## defers a trap until the running command returns -- out of the helper's scope, see signal-cleanup.bash).
 
 set -o errexit
 set -o nounset
