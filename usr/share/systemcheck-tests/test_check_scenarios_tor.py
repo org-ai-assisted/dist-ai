@@ -140,5 +140,40 @@ class TestTorBootstrapLeaprunGuard(ScenarioTestBase):
         self.assertEqual(status, 'RET:nonzero')
 
 
+class TestTorBootstrapLoopStateNounsetInit(ScenarioTestBase):
+    """check_tor_bootstrap_init must initialize every persistent loop-state flag
+    that the later wait-path functions read BARE (no ${x:-}) on the first loop
+    iteration. systemcheck runs under `set -o nounset`, so an uninitialized flag
+    read ABORTS systemcheck mid-run -- and under --gui the user then never gets a
+    result popup. Two flags shipped unguarded and crashed a live --gui run on a
+    Tor-waiting Kicksecure qube:
+      - TOR_BOOTSTRAP_PERCENT_OLD (read in check_tor_bootstrap_wait_longer_maybe)
+      - tor_bootstrap_in_progress_passive_popup_shown (read in
+        check_tor_bootstrap_show_wait_notification_maybe)
+    The loop (check_tor_bootstrap) calls check_tor_bootstrap_init before both, so
+    the fix initializes them there, beside PROGRESS / started_* / the
+    systemcheck_tor_bootstrap_* vars.
+
+    Static (function_definition) like test_guard_is_wired_before_tor_query: a
+    behavioral full-loop drive needs the bwrap orchestrator suite --
+    check_tor_bootstrap_init sources a HARDCODED /usr/libexec/helper-scripts path
+    and queries Tor, so it cannot run in this non-bwrap suite. Pre-fix the `[ -v
+    FLAG ]` guards are absent from check_tor_bootstrap_init and assertIn fails
+    (canary)."""
+
+    FILE = 'check_tor_bootstrap.bsh'
+
+    def test_init_guards_wait_path_loop_state_flags(self) -> None:
+        init_body = function_definition(
+            fragment_sources(self.check(self.FILE)), 'check_tor_bootstrap_init')
+        for flag in ('TOR_BOOTSTRAP_PERCENT_OLD',
+                     'tor_bootstrap_in_progress_passive_popup_shown'):
+            self.assertIn(
+                '[ -v {} ]'.format(flag), init_body,
+                '{} must be initialized in check_tor_bootstrap_init: systemcheck '
+                'runs under nounset and the wait-path functions read it bare on '
+                'the first loop iteration'.format(flag))
+
+
 if __name__ == '__main__':
     unittest.main()
