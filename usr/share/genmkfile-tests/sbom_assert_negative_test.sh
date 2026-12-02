@@ -330,6 +330,98 @@ else
   fail "F12: a scalar dependencies did not fail-clean (rc=${assert_rc}; pre-fix 'or []'-only coercion crashes)"
 fi
 
+## --- F13: a non-string (int) excluded bom-ref is UNVERIFIABLE -> check 6 must FAIL ---
+cat > "${workdir}/f13.json" <<'EOF'
+{
+  "metadata": {
+    "timestamp": "1970-01-01T00:00:00+00:00",
+    "component": {"type": "library", "name": "demo", "bom-ref": "root-ref"}
+  },
+  "components": [
+    {"type": "library", "name": "debhelper-compat", "scope": "excluded", "bom-ref": 1},
+    {"type": "library", "name": "bash", "bom-ref": "bash-ref"}
+  ],
+  "dependencies": [
+    {"ref": "root-ref", "dependsOn": ["bash-ref"]}
+  ]
+}
+EOF
+run_assert "${workdir}/f13.json"
+if [ "${assert_rc}" -ne 0 ]; then
+  pass "F13: a non-string excluded bom-ref fails closed (not matchable, not a vacuous pass)"
+else
+  fail "F13: the assert PASSED an int excluded bom-ref (is-None-only missing check still live)"
+fi
+
+## --- F14: an EMPTY "" excluded bom-ref is UNVERIFIABLE -> check 6 must FAIL ---
+cat > "${workdir}/f14.json" <<'EOF'
+{
+  "metadata": {
+    "timestamp": "1970-01-01T00:00:00+00:00",
+    "component": {"type": "library", "name": "demo", "bom-ref": "root-ref"}
+  },
+  "components": [
+    {"type": "library", "name": "debhelper-compat", "scope": "excluded", "bom-ref": ""},
+    {"type": "library", "name": "bash", "bom-ref": "bash-ref"}
+  ],
+  "dependencies": [
+    {"ref": "root-ref", "dependsOn": ["bash-ref"]}
+  ]
+}
+EOF
+run_assert "${workdir}/f14.json"
+if [ "${assert_rc}" -ne 0 ]; then
+  pass "F14: an empty-string excluded bom-ref fails closed (not None, but unusable)"
+else
+  fail "F14: the assert PASSED an empty-string excluded bom-ref (vacuous pass still live)"
+fi
+
+## --- F15: a dict excluded bom-ref must fail-clean WITH RESULT, not crash on `in` ---
+cat > "${workdir}/f15.json" <<'EOF'
+{
+  "metadata": {
+    "timestamp": "1970-01-01T00:00:00+00:00",
+    "component": {"type": "library", "name": "demo", "bom-ref": "root-ref"}
+  },
+  "components": [
+    {"type": "library", "name": "debhelper-compat", "scope": "excluded", "bom-ref": {"x": 1}},
+    {"type": "library", "name": "bash", "bom-ref": "bash-ref"}
+  ],
+  "dependencies": [
+    {"ref": "root-ref", "dependsOn": ["bash-ref"]}
+  ]
+}
+EOF
+run_assert "${workdir}/f15.json"
+if [ "${assert_rc}" -ne 0 ] && grep --quiet '^RESULT:' <<< "${assert_out}"; then
+  pass "F15: a dict excluded bom-ref fails-clean WITH RESULT (no unhashable 'in' crash)"
+else
+  fail "F15: a dict excluded bom-ref did not fail-clean (rc=${assert_rc}; pre-fix TypeError aborts before RESULT)"
+fi
+
+## --- F16: a non-string dependsOn LIST member hiding a leak edge -> check 6 must FAIL ---
+cat > "${workdir}/f16.json" <<'EOF'
+{
+  "metadata": {
+    "timestamp": "1970-01-01T00:00:00+00:00",
+    "component": {"type": "library", "name": "demo", "bom-ref": "root-ref"}
+  },
+  "components": [
+    {"type": "library", "name": "debhelper-compat", "scope": "excluded", "bom-ref": "bd-ref"},
+    {"type": "library", "name": "bash", "bom-ref": "bash-ref"}
+  ],
+  "dependencies": [
+    {"ref": "root-ref", "dependsOn": [{"ref": "bd-ref"}, "bash-ref"]}
+  ]
+}
+EOF
+run_assert "${workdir}/f16.json"
+if [ "${assert_rc}" -ne 0 ]; then
+  pass "F16: a non-string dependsOn member makes the graph unverifiable -> FAIL (no dropped leak edge)"
+else
+  fail "F16: the assert PASSED a dict dependsOn member (silently-dropped leak edge still live)"
+fi
+
 if [ "${test_failures}" -ne 0 ]; then
   printf '%s\n' "FAILED: ${test_failures} assertion(s) (${pass_count} passed)." >&2
   exit 1

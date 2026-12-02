@@ -109,6 +109,16 @@ def main():
     if not isinstance(deps_graph, list):
         deps_graph = []
 
+    ## A dependsOn LIST member must be a string ref (CycloneDX). A non-string member
+    ## ({"ref": x}, a nested list, ...) is silently dropped by deps_of, which would
+    ## hide a leak EDGE -- so such a malformed graph is unverifiable and fails closed.
+    graph_malformed = any(
+        isinstance(entry, dict)
+        and isinstance(entry.get("dependsOn"), list)
+        and any(not isinstance(one, str) for one in entry["dependsOn"])
+        for entry in deps_graph
+    )
+
     def deps_of(ref):
         ## Union of the dependsOn of EVERY dependencies entry for <ref>, each coerced to a list
         ## of string refs. A duplicate entry for the same ref cannot hide a leak in a second copy.
@@ -145,15 +155,21 @@ def main():
     excluded_refs = [
         one.get("bom-ref") for one in build_deps if one.get("scope") == "excluded"
     ]
-    missing_ref = any(ref is None for ref in excluded_refs)
-    leaked = sorted(ref for ref in excluded_refs if ref is not None and ref in reachable)
+    ## A usable excluded bom-ref is a NON-EMPTY STRING: absent (None), empty "", or a
+    ## non-string (int/dict -- a dict would even crash the `in` test) cannot be matched
+    ## against the reachable set, so it is UNVERIFIABLE and must fail closed.
+    usable_refs = [ref for ref in excluded_refs if isinstance(ref, str) and ref]
+    missing_ref = len(usable_refs) != len(excluded_refs)
+    leaked = sorted(ref for ref in usable_refs if ref in reachable)
     check(
-        bool(excluded_refs) and not missing_ref and not leaked,
+        bool(excluded_refs) and not missing_ref and not leaked and not graph_malformed,
         "every build dependency absent from the root runtime dependency closure",
         (
             f"build dependency bom-ref(s) reachable in the root runtime graph: {leaked}"
             if leaked
-            else f"an excluded build dependency has no bom-ref (cannot verify): {excluded_refs}"
+            else "a dependsOn list holds a non-string ref -- graph unverifiable"
+            if graph_malformed
+            else f"an excluded build dependency has no usable bom-ref (cannot verify): {excluded_refs}"
             if missing_ref
             else "no excluded build dependency component to verify"
         ),
