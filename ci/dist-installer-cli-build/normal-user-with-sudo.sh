@@ -40,9 +40,12 @@ user_uid="$(id --user user)"
 ## style-ok: allow-mkdir-then-chmod -- /run pre-exists so this is a single-component create (no parent widened); the chmod below enforces 0711 on a pre-existing dir that mkdir --parents --mode leaves unchanged
 # shellcheck disable=SC2174
 mkdir --parents --mode=0711 -- /run/flocker
-## mkdir --parents does NOT reset the mode of an already-existing dir, so enforce 0711 on
-## a pre-existing /run/flocker (belt-and-suspenders, like the per-uid subdir's chmod below).
+## mkdir --parents does NOT reset mode OR ownership of an already-existing dir, so enforce both
+## on a pre-existing /run/flocker (belt-and-suspenders, like the per-uid subdir below). The lock
+## dir's security invariant is a ROOT-owned 0711 parent: a pre-existing user-owned /run/flocker
+## would otherwise let that user create/replace the per-uid lock dirs under it.
 chmod 0711 -- /run/flocker
+chown root:root -- /run/flocker
 # shellcheck disable=SC2174
 mkdir --parents --mode=0700 -- "/run/flocker/${user_uid}"
 chown user -- "/run/flocker/${user_uid}"
