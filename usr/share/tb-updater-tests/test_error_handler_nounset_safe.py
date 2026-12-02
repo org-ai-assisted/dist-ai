@@ -24,10 +24,17 @@ This sources the REAL script and invokes tb_error_handler directly under
 nounset, WITHOUT assigning the three vars (mirroring an early trap fire). On the
 pre-fix script the vars are unset after sourcing and the handler aborts with
 "unbound variable"; with the pre-init present the handler runs to completion.
+
+tb_error_handler also calls the REAL output_gui, whose gui branch expands
+${IDENTIFIER} -- likewise assigned only in tb_preparation. The first two tests
+stub output_gui, so they do NOT cover that reference; the third drives the real
+output_gui (msgcollector binary stubbed) to catch an unbound IDENTIFIER there.
 """
 
 import os
+import shutil
 import sys
+import tempfile
 
 import pytest
 
@@ -100,3 +107,51 @@ def test_error_handler_preserves_wrapper_exports():
         "wrapper-exported tb_wiki / tb_documentation_base_url_clearnet did not "
         "survive the ${VAR:-} pre-init:\n" + combined
     )
+
+
+## The gui branch of output_gui runs `msgcollector --identifier "${IDENTIFIER}"`;
+## IDENTIFIER is assigned only in tb_preparation, so an early trap fire reaches it
+## unset. The two tests above STUB output_gui, so only this one -- driving the REAL
+## output_gui with the msgcollector binary stubbed via MSGCOLLECTOR_PATH -- covers
+## that reference. SETUP deliberately leaves IDENTIFIER unset and does NOT stub
+## output_gui; sourcing alone must leave IDENTIFIER bound (the fix).
+REAL_GUI_SETUP = (
+    'append() { :; }\n'
+    'tb_exit_function() { return 0; }\n'
+    'tb_user_home="$(mktemp -d)"\n'
+    'set -o nounset\n'
+)
+
+
+def _msgcollector_stub_dir():
+    base = tempfile.mkdtemp()
+    libexec = os.path.join(base, "usr", "libexec", "msgcollector")
+    os.makedirs(libexec)
+    stub = os.path.join(libexec, "msgcollector")
+    with open(stub, "w", encoding="ascii") as handle:
+        handle.write("#!/bin/bash\nprintf '%s\\n' \"$*\"\nexit 0\n")
+    os.chmod(stub, 0o755)
+    return base
+
+
+def test_error_handler_real_output_gui_identifier_bound():
+    stub_dir = _msgcollector_stub_dir()
+    try:
+        proc = T.drive_sourced_function(
+            SCRIPT, "tb_error_handler", setup=REAL_GUI_SETUP,
+            env={"MSGCOLLECTOR_PATH": stub_dir})
+        combined = proc.stdout + proc.stderr
+        assert "unbound variable" not in combined, (
+            "the REAL output_gui hit an unbound variable under nounset "
+            "(IDENTIFIER or another output_gui global is not pre-initialized):\n"
+            + combined
+        )
+        ## Positive signal: the stubbed msgcollector ran with the handler's
+        ## --identifier flag, proving output_gui expanded ${IDENTIFIER} and
+        ## reached the external call rather than aborting before it.
+        assert "--identifier" in combined, (
+            "output_gui did not reach the msgcollector --identifier call:\n"
+            + combined
+        )
+    finally:
+        shutil.rmtree(stub_dir, ignore_errors=True)

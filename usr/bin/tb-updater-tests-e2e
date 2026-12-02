@@ -27,6 +27,7 @@ set -o pipefail
 set -o errtrace
 shopt -s inherit_errexit
 shopt -s shift_verbose
+export LC_ALL=C
 
 ## style-ok: no-has -- test entrypoint; probes for sqop with 'command -v'
 ## rather than helper-scripts' 'has', which is not guaranteed on PATH here.
@@ -41,11 +42,40 @@ fi
 
 if [ ! -x /usr/bin/update-torbrowser ]; then
    printf '%s\n' 'tb-updater-tests-e2e: /usr/bin/update-torbrowser not installed; skipping.' >&2
+   ## style-ok: allow-skip: install-based target -- no installed subject to drive (a PRESENT subject missing a Depend is FATAL below; an absent subject is no install context).
    exit 77
 fi
 if ! command -v sqop >/dev/null; then
    printf '%s\n' 'tb-updater-tests-e2e: sqop not installed (Debian: sqop); skipping.' >&2
+   ## style-ok: allow-skip: sqop signs the local fixtures -- absent, there is nothing to drive (optional, not a sweep dep).
    exit 77
+fi
+## update-torbrowser is installed, so its Depends must be too. Its tb_sanity_tests
+## requires these runtime tools and, missing one, aborts via its ERR trap -- an
+## opaque per-scenario sweep that reads as a logic failure, not the provisioning
+## gap it is. A missing REQUIRED dep is an environment bug (R-220): fail LOUD and
+## NAMED here. Source of truth: update-torbrowser's tb_sanity_tests `has` list.
+missing_tool=''
+for _tool in pidof killall pv mkfifo jq sanitize-string sq; do
+   if ! command -v "${_tool}" >/dev/null 2>&1; then
+      missing_tool="${_tool}"
+      break
+   fi
+done
+if [ -n "${missing_tool}" ]; then
+   printf '%s\n' "tb-updater-tests-e2e: required tool missing: ${missing_tool} -- an update-torbrowser Depend (e.g. killall=psmisc, pidof=procps). Environment bug, not a skip." >&2
+   exit 1
+fi
+## update-torbrowser SOURCEs dist-system-metadata's hardcoded-version file
+## unconditionally (tb_local_version_detection, stable path); absent, EVERY scenario
+## dies with an opaque "No such file" from deep inside the script rather than a named
+## provisioning gap. dist-system-metadata is an update-torbrowser Depend the sandbox
+## sweep must provision; the e2e's fixture feed overrides the version, so only the
+## file's presence matters. Fail LOUD + NAMED here (R-220: an env bug, not a skip).
+hardcoded_version_file='/usr/share/dist-system-metadata/tb-updater/tbb_hardcoded_version_stable'
+if [ ! -r "${hardcoded_version_file}" ]; then
+   printf '%s\n' "tb-updater-tests-e2e: required file missing: ${hardcoded_version_file} -- shipped by the dist-system-metadata Depend. Environment bug, not a skip." >&2
+   exit 1
 fi
 ## update-torbrowser refuses to run as root, so the scenarios drive it as the
 ## current user. The gui scenario needs no root either: it runs the real
