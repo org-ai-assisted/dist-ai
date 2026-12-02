@@ -1,0 +1,75 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## Host-side entry point for the faithful systemcheck GUI dogfood: stage the in-qube
+## payload `systemcheck-gui-e2e.sh` into a Kicksecure qube and run it through `sandbox
+## run --pid-scope host` (the payload needs the user systemd manager for systemd-run +
+## msgcollector-gui.service), then pull back the captured popup PNG and print
+## `PNG=<path>`.
+##
+## The payload drives the REAL installed systemcheck + msgcollector GUI chain in the qube
+## (no synthetic copy): systemcheck --gui -> /run/msgcollector spool -> msgdispatcher ->
+## msgdispatcher_dispatch_x.py popup, on a headless labwc Wayland session, grim-captured.
+##
+## Usage: systemcheck-gui-dogfood [--target QUBE]   (default target: temp-claude)
+
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+main() {
+  local target="temp-claude"
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --target)
+        target="$2"
+        shift 2
+        ;;
+      *)
+        printf '%s\n' "unknown argument: $1" >&2
+        return 64
+        ;;
+    esac
+  done
+
+  ## Resolve the payload relative to this script (git checkout: ../share/<tool>/), with
+  ## the installed /usr/share/<tool>/ fallback -- the dist-ai usr/bin convention.
+  local script_dir tool_name payload
+  script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
+  tool_name="$(basename -- "$0")"
+  if [ -r "${script_dir}/../share/${tool_name}/systemcheck-gui-e2e.sh" ]; then
+    payload="${script_dir}/../share/${tool_name}/systemcheck-gui-e2e.sh"
+  else
+    payload="/usr/share/${tool_name}/systemcheck-gui-e2e.sh"
+  fi
+  if [ ! -r "${payload}" ]; then
+    printf '%s\n' "payload not found: ${payload}" >&2
+    return 1
+  fi
+
+  ## A system temp dir (libpam-tmpdir points TMPDIR at /tmp/user/<uid>) is refused by
+  ## `sandbox run` -- stage under the user cache instead.
+  mkdir --parents -- "${HOME}/.cache"
+  local work
+  work="$(mktemp --directory "${HOME}/.cache/sc-gui-dogfood.XXXXXX")"
+  cp -- "${payload}" "${work}/systemcheck-gui-e2e.sh"
+
+  sandbox --target "${target}" run --pid-scope host --sync-pull "${work}" -- bash systemcheck-gui-e2e.sh
+
+  local png="${work}/out/popup.png"
+  if [ ! -f "${png}" ]; then
+    printf '%s\n' "no popup captured; see ${work}/out/" >&2
+    return 1
+  fi
+  printf '%s\n' "PNG=${png}"
+}
+
+main "$@"
