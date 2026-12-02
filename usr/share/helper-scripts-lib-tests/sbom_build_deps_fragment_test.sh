@@ -135,6 +135,12 @@ check "fragment: components sorted by bom-ref (reproducible order)" \
 check "fragment: valid CycloneDX envelope" \
    "$(jq -r '.bomFormat + " " + .specVersion' "${out}")" "CycloneDX 1.6"
 
+## the fragments.d output directory may not pre-exist -- the generator creates it.
+nested_out="${test_dir}/fresh/sub/dir/build-deps.cdx.json"
+"${subject}" --distdir "${distdir}" --dpkg-status "${status}" --out "${nested_out}" 2>/dev/null
+check "generator creates a missing output directory" \
+   "$([ -f "${nested_out}" ] && printf '%s' yes || printf '%s' no)" "yes"
+
 ## determinism: a second run is byte-identical.
 rerun="${test_dir}/rerun.cdx.json"
 "${subject}" --distdir "${distdir}" --dpkg-status "${status}" --out "${rerun}" 2>/dev/null
