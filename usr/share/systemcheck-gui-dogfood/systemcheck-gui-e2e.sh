@@ -40,16 +40,27 @@ cleanup() {
   ## Restore the user manager's env to its pre-run state (set-to-prior or unset), then
   ## restart the daemon so it picks the restored env back up -- only if we wired it.
   if [ "${env_wired}" = "yes" ]; then
-    local var line
+    local var line teardown_failed="no"
     for var in WAYLAND_DISPLAY QT_QPA_PLATFORM XDG_RUNTIME_DIR; do
       line="$(printf '%s\n' "${saved_show}" | grep -E "^${var}=" || true)"
       if [ -n "${line}" ]; then
-        systemctl --user set-environment "${line}" >/dev/null 2>&1 || true
+        systemctl --user set-environment "${line}" >/dev/null 2>&1 \
+          || { teardown_failed="yes"; printf '%s\n' "WARN: could not restore ${var} in the user manager env" >&2; }
       else
-        systemctl --user unset-environment "${var}" >/dev/null 2>&1 || true
+        systemctl --user unset-environment "${var}" >/dev/null 2>&1 \
+          || { teardown_failed="yes"; printf '%s\n' "WARN: could not unset ${var} from the user manager env" >&2; }
       fi
     done
-    systemctl --user restart msgcollector-gui.service >/dev/null 2>&1 || true
+    ## A failed env restore leaves the daemon about to be restarted pointed at the headless
+    ## display we then kill -- surface it rather than reporting a clean capture over a now-
+    ## broken msgcollector-gui.service.
+    if ! systemctl --user restart msgcollector-gui.service >/dev/null 2>&1; then
+      teardown_failed="yes"
+      printf '%s\n' "WARN: could not restart msgcollector-gui.service after env restore" >&2
+    fi
+    if [ "${teardown_failed}" = "yes" ]; then
+      printf '%s\n' "WARN: GUI daemon env teardown incomplete; msgcollector-gui.service may be left pointed at the killed headless display" >&2
+    fi
   fi
   ## Kill ONLY our own labwc, and WAIT for it so it is gone (and done writing its log)
   ## before the wrapper's `--sync-pull` reads the tree.
@@ -57,6 +68,28 @@ cleanup() {
     kill "${labwc_pid}" >/dev/null 2>&1 || true
     wait "${labwc_pid}" 2>/dev/null || true
   fi
+}
+
+## Confirm the tall custom mode actually applied. grim captures the WHOLE output, so a
+## probe frame's height equals the live display height; if wlr-randr silently failed to
+## set the mode the display stays ~720 and a scrolled/clipped popup would still clear the
+## h>300 capture gate -- a false-green capture with checks scrolled off. Fail loud instead.
+verify_display_tall() {
+  local out="$1" want_h="$2" min_h probe ph
+  min_h=$(( want_h * 3 / 4 ))
+  if ! wlr-randr --output HEADLESS-1 --custom-mode "1280x${want_h}" >"${out}/wlr-randr.log" 2>&1; then
+    printf '%s\n' "wlr-randr could not set the 1280x${want_h} mode (see ${out}/wlr-randr.log)" >&2
+    return 1
+  fi
+  sleep 1   ## let the mode settle before probing the live height
+  probe="${out}/mode-probe.png"
+  grim -t png "${probe}" >/dev/null 2>&1 || true
+  ph="$(identify -format '%h' "${probe}" 2>/dev/null || printf '%s' 0)"
+  if [ "${ph:-0}" -lt "${min_h}" ]; then
+    printf '%s\n' "display height ${ph} below the ${want_h} tall mode (min ${min_h}); mode did not apply" >&2
+    return 1
+  fi
+  return 0
 }
 
 main() {
@@ -116,7 +149,10 @@ main() {
   fi
   export WAYLAND_DISPLAY="${wd}" QT_QPA_PLATFORM=wayland
   printf '%s\n' "WAYLAND_DISPLAY=${wd}"
-  wlr-randr --output HEADLESS-1 --custom-mode 1280x2600 >/dev/null 2>&1 || true
+  if ! verify_display_tall "${out}" 2600; then
+    printf '%s\n' "tall mode did not apply; a capture would clip checks out of the popup; see ${out}/" >&2
+    return 0
+  fi
 
   ## 2. wire the GUI daemon to THIS display + restart so its popup subprocess inherits
   ## it. Save the daemon's prior env FIRST so the EXIT trap restores it (a non-throwaway
@@ -168,4 +204,6 @@ main() {
   fi
 }
 
-main "$@"
+if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
+  main "$@"
+fi

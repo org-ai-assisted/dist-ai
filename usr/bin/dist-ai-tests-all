@@ -216,6 +216,7 @@ core_suites=(
    stdisplay-tests
    stdisplay-tests-verify
    strip-markup-tests
+   systemcheck-gui-dogfood-tests
    systemcheck-tests
    systemcheck-tests-bwrap
    tb-starter-tests
