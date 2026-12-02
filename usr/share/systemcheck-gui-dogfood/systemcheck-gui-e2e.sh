@@ -13,7 +13,15 @@
 ##   msgcollector-gui.service in the qube (no synthetic copy).
 ##
 ## Staged + run by the host wrapper `systemcheck-gui-dogfood` via `sandbox run
-## --pid-scope host` (needs the user systemd manager). Writes ./out/popup.png.
+## --pid-scope host` (needs the user systemd manager). Writes ./out/popup.png ONLY on a
+## real capture; diagnostics (labwc.log, systemcheck.log, frame.png) always land in
+## ./out/ so the wrapper's `--sync-pull` brings them back even when no popup rendered.
+##
+## Isolation (so it is safe against a concurrent compositor on the SAME qube, and a
+## non-throwaway --target): kills ONLY the labwc it started (never a name pattern),
+## binds + captures ONLY the wayland socket that labwc newly created, runs labwc with an
+## isolated -C config dir (no autostart false-positive), and an EXIT trap restores the
+## daemon's prior environment + restarts it, whatever the exit path.
 
 set -o errexit
 set -o nounset
@@ -23,32 +31,78 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
+## trap state (set by main, read by cleanup)
+labwc_pid=""
+env_wired="no"
+saved_show=""
+
+cleanup() {
+  ## Restore the user manager's env to its pre-run state (set-to-prior or unset), then
+  ## restart the daemon so it picks the restored env back up -- only if we wired it.
+  if [ "${env_wired}" = "yes" ]; then
+    local var line
+    for var in WAYLAND_DISPLAY QT_QPA_PLATFORM XDG_RUNTIME_DIR; do
+      line="$(printf '%s\n' "${saved_show}" | grep -E "^${var}=" || true)"
+      if [ -n "${line}" ]; then
+        systemctl --user set-environment "${line}" >/dev/null 2>&1 || true
+      else
+        systemctl --user unset-environment "${var}" >/dev/null 2>&1 || true
+      fi
+    done
+    systemctl --user restart msgcollector-gui.service >/dev/null 2>&1 || true
+  fi
+  ## Kill ONLY our own labwc, and WAIT for it so it is gone (and done writing its log)
+  ## before the wrapper's `--sync-pull` reads the tree.
+  if [ -n "${labwc_pid}" ]; then
+    kill "${labwc_pid}" >/dev/null 2>&1 || true
+    wait "${labwc_pid}" 2>/dev/null || true
+  fi
+}
+
 main() {
+  trap cleanup EXIT
+
+  ## A fresh work dir is staged per run, so ./out starts empty -- popup.png exists ONLY
+  ## if this run writes it (on a confirmed capture), which is how the wrapper judges
+  ## success. The poll trims into a scratch frame; popup.png is the authoritative copy.
   local out="./out"
   mkdir --parents -- "${out}"
 
   : "${XDG_RUNTIME_DIR:=/run/user/$(id -u)}"
   export XDG_RUNTIME_DIR
 
-  ## A stale labwc from a prior run holds the wayland/X socket -> clean first. This runs
-  ## in a DEDICATED single-user qube, so an exact-name match is safe here (NOT on the
-  ## shared host, where safe-pkill is mandatory).
-  pkill -x labwc >/dev/null 2>&1 || true
-  sleep 1
+  ## Snapshot pre-existing wayland sockets so we can pick the one OUR labwc creates --
+  ## never a stale socket or a foreign/live compositor's (which grim would capture and
+  ## the wrapper would ship to the host).
+  local s b
+  local -A pre_sockets=()
+  for s in "${XDG_RUNTIME_DIR}"/wayland-[0-9]*; do
+    if [ -S "${s}" ]; then
+      pre_sockets["$(basename -- "${s}")"]=1
+    fi
+  done
+
+  ## Isolated config dir: bare labwc would load ~/.config/labwc + /etc/xdg/labwc
+  ## autostart (panel/wallpaper), inflating the trim into a false-positive capture.
+  local cfg="${out}/labwc-config"
+  mkdir --parents -- "${cfg}"
 
   ## 1. headless labwc Wayland session. Tall output so the dialog auto-sizes to the FULL
   ## message: msgdispatcher_dispatch_x.py setSize() grows the dialog to content height
   ## when it fits availableGeometry.height-25 -> no scrollbar, every line in one grab.
   export WLR_BACKENDS=headless WLR_RENDERER=pixman
-  labwc >"${out}/labwc.log" 2>&1 &
-  local labwc_pid="$!"
+  labwc -C "${cfg}" >"${out}/labwc.log" 2>&1 &
+  labwc_pid="$!"
 
-  local wd="" s _
+  local wd="" _
   for _ in $(seq 1 60); do
     for s in "${XDG_RUNTIME_DIR}"/wayland-[0-9]*; do
       if [ -S "${s}" ]; then
-        wd="$(basename -- "${s}")"
-        break
+        b="$(basename -- "${s}")"
+        if [ -z "${pre_sockets[${b}]:-}" ]; then
+          wd="${b}"
+          break
+        fi
       fi
     done
     if [ -n "${wd}" ]; then
@@ -57,16 +111,18 @@ main() {
     sleep 0.2
   done
   if [ -z "${wd}" ]; then
-    printf '%s\n' "no wayland socket appeared" >&2
-    return 1
+    printf '%s\n' "no NEW wayland socket appeared; labwc failed to start (see ${out}/labwc.log)" >&2
+    return 0
   fi
   export WAYLAND_DISPLAY="${wd}" QT_QPA_PLATFORM=wayland
   printf '%s\n' "WAYLAND_DISPLAY=${wd}"
   wlr-randr --output HEADLESS-1 --custom-mode 1280x2600 >/dev/null 2>&1 || true
 
-  ## 2. wire the GUI daemon to THIS display + restart so its popup subprocess inherits it.
-  ## systemcheck itself strips DISPLAY/WAYLAND on purpose -- the UNCONFINED daemon owns
-  ## the display, so this is where it must be set.
+  ## 2. wire the GUI daemon to THIS display + restart so its popup subprocess inherits
+  ## it. Save the daemon's prior env FIRST so the EXIT trap restores it (a non-throwaway
+  ## --target may have a real session env we must not clobber).
+  saved_show="$(systemctl --user show-environment 2>/dev/null || true)"
+  env_wired="yes"
   systemctl --user set-environment WAYLAND_DISPLAY="${wd}" QT_QPA_PLATFORM=wayland XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR}"
   systemctl --user restart msgcollector-gui.service
   sleep 1
@@ -78,31 +134,34 @@ main() {
   printf '%s\n' "systemcheck finished; polling for the popup to render..."
 
   ## 4. poll for the daemon-drawn popup to appear + settle, then capture it.
-  local captured="no" h
+  local captured="no" h h2
   for _ in $(seq 1 40); do
     sleep 1
     grim -t png "${out}/frame.png" >/dev/null 2>&1 || continue
-    convert "${out}/frame.png" -fuzz 8% -trim +repage "${out}/popup.png" >/dev/null 2>&1 || continue
-    h="$(identify -format '%h' "${out}/popup.png" 2>/dev/null || true)"
+    convert "${out}/frame.png" -fuzz 8% -trim +repage "${out}/trim.png" >/dev/null 2>&1 || continue
+    h="$(identify -format '%h' "${out}/trim.png" 2>/dev/null || true)"
     if [ "${h:-0}" -gt 300 ]; then
       sleep 2   ## let the Qt dialog finish painting
       grim -t png "${out}/frame.png" >/dev/null 2>&1 || true
-      convert "${out}/frame.png" -fuzz 8% -trim +repage "${out}/popup.png" >/dev/null 2>&1 || true
-      captured="yes"
-      break
+      convert "${out}/frame.png" -fuzz 8% -trim +repage "${out}/trim.png" >/dev/null 2>&1 || true
+      ## Re-validate after the settle: a transient window (closing progress bar, passive
+      ## notification) can inflate iteration 1 then vanish during the sleep.
+      h2="$(identify -format '%h' "${out}/trim.png" 2>/dev/null || true)"
+      if [ "${h2:-0}" -gt 300 ]; then
+        cp -- "${out}/trim.png" "${out}/popup.png"
+        captured="yes"
+        break
+      fi
     fi
   done
   printf '%s\n' "captured=${captured}"
-  identify -format 'popup size: %wx%h\n' "${out}/popup.png" 2>/dev/null || true
 
-  ## 5. teardown: clear the daemon env back to clean, stop labwc.
-  systemctl --user unset-environment WAYLAND_DISPLAY QT_QPA_PLATFORM >/dev/null 2>&1 || true
-  systemctl --user restart msgcollector-gui.service >/dev/null 2>&1 || true
-  kill "${labwc_pid}" >/dev/null 2>&1 || true
-
-  if [ "${captured}" != "yes" ]; then
-    printf '%s\n' "no popup captured; see ${out}/" >&2
-    return 1
+  if [ "${captured}" = "yes" ]; then
+    identify -format 'popup size: %wx%h\n' "${out}/popup.png" 2>/dev/null || true
+  else
+    ## No popup.png is written, so the wrapper reports failure; return 0 so --sync-pull
+    ## still brings the diagnostics in ./out/ back to the host.
+    printf '%s\n' "no popup captured; see ${out}/ (labwc.log, systemcheck.log, frame.png)" >&2
   fi
 }
 
