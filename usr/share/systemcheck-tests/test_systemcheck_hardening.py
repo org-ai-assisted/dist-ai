@@ -165,6 +165,16 @@ _EXEC_KEYS = frozenset({
 })
 
 
+def _code_only(text: str) -> str:
+    """Drop full-line comments (first non-whitespace char # or ;) so a
+    commented-out command cannot spoof a presence / absence / order regex run
+    over the text. Mirrors the comment-skipping in _hardening_directives /
+    _exec_directives. An inline trailing comment on a real command line is kept."""
+    return '\n'.join(
+        line for line in text.split('\n')
+        if line.strip() and not line.lstrip().startswith(('#', ';')))
+
+
 def _exec_directives(lines: list) -> list:
     """[(key, value)] for every Exec* command directive under [Service] (flat read,
     same grammar as _hardening_directives: skip '#'/';' comment lines, strip around
@@ -299,8 +309,11 @@ class LauncherSingleSource(unittest.TestCase):
     prefix, which is what makes systemd merge the shared drop-in into it."""
 
     def _launcher_text(self) -> str:
+        """The launcher's CODE text -- full-line comments stripped (see
+        _code_only) so a commented-out command cannot spoof the presence /
+        absence / order regexes run over it (mirrors _hardening_directives)."""
         with open(_launcher_path(), encoding='utf-8') as fh:
-            return fh.read()
+            return _code_only(fh.read())
 
     def test_launcher_carries_no_property_hardening(self) -> None:
         ## A systemd-run property line would be a SECOND copy of the policy -- the
@@ -362,6 +375,30 @@ class LauncherSingleSource(unittest.TestCase):
             reset.start(), unit_arg.start(),
             'reset-failed must PRECEDE the systemd-run --unit invocation; a reset '
             'after the run cannot clear the stale unit before the colliding start')
+
+    def test_launcher_text_strips_commented_commands(self) -> None:
+        ## Guards the spoofable checks above: _launcher_text must hand them CODE
+        ## only, so a launcher that COMMENTED OUT its reset-failed / --unit /
+        ## --scope reads as ABSENT, not present. Point the launcher at a fixture
+        ## whose live commands are all commented; none may survive into the text,
+        ## while a real command line (even with an inline comment) is kept.
+        from unittest import mock
+        raw = ('#!/bin/bash\n'
+               '  ## systemctl --user reset-failed systemcheck-run-$$.service\n'
+               '  # systemd-run --unit=systemcheck-run-$$.service --scope\n'
+               'echo real  ## inline comment kept\n')
+        with tempfile.NamedTemporaryFile(
+                'w', suffix='.sh', delete=False, encoding='utf-8') as fh:
+            fh.write(raw)
+            fixture = fh.name
+        self.addCleanup(os.unlink, fixture)
+        with mock.patch('{}._launcher_path'.format(__name__),
+                        return_value=fixture):
+            text = self._launcher_text()
+        self.assertIn('echo real', text)
+        self.assertNotIn('reset-failed', text)
+        self.assertNotIn('--unit=', text)
+        self.assertNotIn('--scope', text)
 
 
 class AppArmorSpoolPath(unittest.TestCase):

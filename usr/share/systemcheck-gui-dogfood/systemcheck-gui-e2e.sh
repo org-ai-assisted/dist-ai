@@ -142,8 +142,11 @@ main() {
     h="$(identify -format '%h' "${out}/trim.png" 2>/dev/null || true)"
     if [ "${h:-0}" -gt 300 ]; then
       sleep 2   ## let the Qt dialog finish painting
-      grim -t png "${out}/frame.png" >/dev/null 2>&1 || true
-      convert "${out}/frame.png" -fuzz 8% -trim +repage "${out}/trim.png" >/dev/null 2>&1 || true
+      ## || continue (NOT || true): a failed settle re-capture must NOT fall
+      ## through to re-read this iteration's PRE-settle trim.png (still h>300) and
+      ## publish without a validated settled capture -- match the first-capture guard.
+      grim -t png "${out}/frame.png" >/dev/null 2>&1 || continue
+      convert "${out}/frame.png" -fuzz 8% -trim +repage "${out}/trim.png" >/dev/null 2>&1 || continue
       ## Re-validate after the settle: a transient window (closing progress bar, passive
       ## notification) can inflate iteration 1 then vanish during the sleep.
       h2="$(identify -format '%h' "${out}/trim.png" 2>/dev/null || true)"
