@@ -99,6 +99,17 @@ if [ "${run_local}" != '1' ]; then
    fi
    : "${QUBE_CTL_TARGET:=temp-claude}"
    export QUBE_CTL_TARGET
+   ## A sandbox CLI with no USABLE target (present for a different target, or none
+   ## configured -- e.g. a server carrying the CLI for the reviewers but no
+   ## temp-claude qube) is env-unmet, not a misconfiguration: skip (77) per the "no
+   ## usable sandbox -> 77, NEVER die 1" contract above. Probe reachability FIRST so
+   ## an unreachable target does not fall through to the 'type sandbox-confine' die.
+   ## Only a REACHABLE sandbox that still lacks sandbox-confine is a real misconfig.
+   if ! sandbox exec --pid-scope private -- true >/dev/null 2>&1; then
+      printf '%s\n' 'webcheck-jsfuzz-sandbox: sandbox CLI present but no usable target -- SKIP (77)' >&2
+      ## style-ok: allow-skip: env-unmet -- sandbox target unreachable; delegate_sandbox_lane maps 77 to SKIP
+      exit 77
+   fi
    sandbox exec --pid-scope private -- type sandbox-confine >/dev/null 2>&1 \
       || die 'sandbox is missing sandbox-confine (bwrap confinement)'
 fi
