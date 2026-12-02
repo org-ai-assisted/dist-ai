@@ -35,17 +35,31 @@ fi
 ## session + user-runtime-dir@.service to provision it, and a non-root caller fails
 ## closed by design, so create it here as root -- what the drop-in does in production.
 user_uid="$(id --user user)"
+## Refuse a pre-planted symlink at the lock path: the chmod/chown below DEREFERENCE a symlink
+## (default chown/chmod follow links), so a `/run/flocker -> /home` link would hand the TARGET
+## to root:root 0711. A symlink here is never legitimate in the fresh build container -- FAIL
+## LOUD on the anomaly rather than silently following or deleting it.
+if [ -L /run/flocker ]; then
+  printf '%s\n' "refusing: /run/flocker is a symlink (unexpected in the build container)" >&2
+  exit 1
+fi
 ## -m applies to the deepest component only; /run exists and /run/flocker is made
 ## first, so no intermediate dir takes a default mode here.
 ## style-ok: allow-mkdir-then-chmod -- /run pre-exists so this is a single-component create (no parent widened); the chmod below enforces 0711 on a pre-existing dir that mkdir --parents --mode leaves unchanged
 # shellcheck disable=SC2174
 mkdir --parents --mode=0711 -- /run/flocker
 ## mkdir --parents does NOT reset mode OR ownership of an already-existing dir, so enforce both
-## on a pre-existing /run/flocker (belt-and-suspenders, like the per-uid subdir below). The lock
-## dir's security invariant is a ROOT-owned 0711 parent: a pre-existing user-owned /run/flocker
-## would otherwise let that user create/replace the per-uid lock dirs under it.
-chmod 0711 -- /run/flocker
+## on a pre-existing /run/flocker. The lock dir's security invariant is a ROOT-owned 0711 parent
+## (else a pre-existing owner could swap the per-uid lock dirs). chown BEFORE chmod: once root
+## owns it the prior owner can no longer race a `chmod 0777` into the window between the two root
+## steps, which would leave the dir root:root but world-writable.
 chown root:root -- /run/flocker
+chmod 0711 -- /run/flocker
+## Same symlink refusal for the per-uid leaf before its chown/chmod dereference it.
+if [ -L "/run/flocker/${user_uid}" ]; then
+  printf '%s\n' "refusing: /run/flocker/${user_uid} is a symlink (unexpected in the build container)" >&2
+  exit 1
+fi
 # shellcheck disable=SC2174
 mkdir --parents --mode=0700 -- "/run/flocker/${user_uid}"
 chown user -- "/run/flocker/${user_uid}"
