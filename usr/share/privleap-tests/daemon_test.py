@@ -410,6 +410,47 @@ def test_expected_disallowed_matches_by_name_or_uid_when_resolution_fails(
             pld.uid_matches_name_list = saved_uid_match
 
 
+def test_resolved_deny_matches_a_name_outside_the_username_regex(
+    results: Results, pl: ModuleType, pld: ModuleType
+) -> None:
+    """
+    A canonical NSS name that is VALID on the system but falls OUTSIDE privleap's
+    USER_GROUP_NAME regex -- uppercase, a dot, a trailing '$' Samba machine
+    account -- must still match a deny entry. The canonical-name compare in
+    resolved_user_in_name_list must be a plain string compare of EVERY entry, not
+    gated on USER_GROUP_NAME: gating silently drops such a name and the DENY fails
+    open (a comm socket is created for a user the admin listed as disallowed).
+    uid_matches_name_list is forced False so ONLY the resolution-independent direct
+    name compare can carry the match. Canary: each name is asserted to FAIL
+    USER_GROUP_NAME, so reintroducing the gate drops it and the match assertion
+    fails.
+    """
+
+    print('== deny matches a canonical name outside the username regex ==')
+    saved_uid_match: Any = pld.uid_matches_name_list
+    try:
+        pld.uid_matches_name_list = lambda _uid, _names: False
+        for odd_name in ('WORKSTATION$', 'john.doe', 'Alice'):
+            results.expect_eq(
+                f'{odd_name!r} is outside the USER_GROUP_NAME regex (gate canary)',
+                pl.PrivleapCommon.validate_id(
+                    odd_name, pl.PrivleapValidateType.USER_GROUP_NAME
+                ),
+                False,
+            )
+            info: pwd.struct_passwd = pwd.struct_passwd(
+                (odd_name, 'x', 4000, 4000, '', '/nonexistent',
+                 '/usr/sbin/nologin')
+            )
+            results.expect_eq(
+                f'deny still matches the resolved name {odd_name!r}',
+                pld.resolved_user_in_name_list(info, [odd_name]),
+                True,
+            )
+    finally:
+        pld.uid_matches_name_list = saved_uid_match
+
+
 def test_destroy_survives_a_missing_socket_file(
     results: Results, pl: ModuleType, pld: ModuleType
 ) -> None:
@@ -1361,6 +1402,12 @@ def main() -> int:
     run_test(
         results,
         test_expected_disallowed_matches_by_name_or_uid_when_resolution_fails,
+        pl,
+        pld,
+    )
+    run_test(
+        results,
+        test_resolved_deny_matches_a_name_outside_the_username_regex,
         pl,
         pld,
     )
