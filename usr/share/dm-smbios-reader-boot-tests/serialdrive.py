@@ -82,13 +82,19 @@ class SerialSession:
     timeout cannot still run minutes through the probe plus a full per-command wait each.
     """
 
-    def __init__(self, child, timeout, role_wrapper=su_role_wrapper, log=None):
+    def __init__(self, child, timeout, role_wrapper=su_role_wrapper, log=None,
+                 clock=time.time):
         self._child = child
         self._timeout = timeout
         self._role_wrapper = role_wrapper
         self._log = log if log is not None else (lambda _message: None)
         self._accum = [""]
-        self._overall_deadline = time.time() + timeout
+        ## All deadline/interval math reads self._clock (default: the real wall
+        ## clock). A test injects a virtual clock so the timing is deterministic
+        ## regardless of host load -- the budget math must not depend on real
+        ## elapsed wall time, or a scheduling stall starves the recovery reserve.
+        self._clock = clock
+        self._overall_deadline = self._clock() + timeout
         ## Tokens are per-PROCESS: the host side and (for a fake child) the test share one
         ## PID, so the sentinel the guest echoes is the one this side greps for.
         self._pid = os.getpid()
@@ -149,9 +155,9 @@ class SerialSession:
         the overall deadline, whichever is first. Returns the re.Match (regex) / True
         (substring) / None on timeout|EOF."""
         import pexpect
-        deadline = min(time.time() + timeout, self._overall_deadline)
+        deadline = min(self._clock() + timeout, self._overall_deadline)
         pattern = re.compile(needle) if regex else None
-        while time.time() < deadline:
+        while self._clock() < deadline:
             try:
                 self._accum[0] += self._child.read_nonblocking(size=4096, timeout=1)
             except pexpect.TIMEOUT:
@@ -188,7 +194,7 @@ class SerialSession:
         needle = "DM<>%s<>" % token
         compiled_fail = re.compile(fail_re) if fail_re is not None else None
         for _ in range(rounds):
-            if time.time() >= self._overall_deadline:
+            if self._clock() >= self._overall_deadline:
                 break
             self.send_line("printf 'DM<>%%s<>\\n' %s" % token)
             if self.read_until(needle, probe_timeout):
@@ -247,7 +253,7 @@ class SerialSession:
         ## send a still-booting getty (no leftover shell) into recovery, where the probe would
         ## type into the late-arriving login prompt.
         self.send_line("")
-        remaining = self._overall_deadline - time.time()
+        remaining = self._overall_deadline - self._clock()
         reserve = min(_SHELL_RECOVERY_RESERVE_S, remaining / 3.0)
         getty_wait = min(login_timeout, max(1.0, remaining - reserve))
         if self.read_until(r"[Ll]ogin:", getty_wait, regex=True) is None:
@@ -266,7 +272,7 @@ class SerialSession:
             if self._probe_shell_ready(_SHELL_DETECT_ROUNDS, _SHELL_DETECT_PROBE_S):
                 self.send_line("exit")
                 self._accum[0] = ""
-            remaining = self._overall_deadline - time.time()
+            remaining = self._overall_deadline - self._clock()
             if self.read_until(r"[Ll]ogin:", remaining, regex=True) is None:
                 return False
         ## Prompt reached: drop the boot noise so the credential phase starts clean.

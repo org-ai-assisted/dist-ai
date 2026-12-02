@@ -33,6 +33,23 @@ import serialdrive  # noqa: E402
 import pexpect  # noqa: E402
 
 
+class _VirtualClock:
+    """Deterministic monotonic clock shared by a fake transport and the
+    SerialSession under test. now() reads virtual time; sleep(dt) advances it.
+    An idle poll (empty wire) advances the clock; a synchronous fake response
+    advances it by 0 -- so budget math is independent of real wall time and the
+    result is the same regardless of host load."""
+
+    def __init__(self):
+        self.t = 0.0
+
+    def now(self):
+        return self.t
+
+    def sleep(self, dt):
+        self.t += dt
+
+
 class _FakeGetty:
     """pexpect.spawn stand-in simulating a getty -> login -> shell conversation.
 
@@ -43,11 +60,14 @@ class _FakeGetty:
     """
 
     def __init__(self, pid, account="user", password="", exec_rc=0,
-                 state="login", buf=None):
+                 state="login", buf=None, clock=None):
         self.pid = pid
         self.account = account
         self.password = password
         self.exec_rc = exec_rc
+        ## Optional shared virtual clock; None keeps the real wall clock, so tests
+        ## that do not opt in are unchanged.
+        self._clock = clock
         ## state/buf are params (not set-then-overwritten by a subclass): a leftover shell
         ## starts in 'shell', a still-booting getty starts with an empty wire.
         self.state = state
@@ -112,11 +132,22 @@ class _FakeGetty:
             self.entered_user = None
             self.buf += "\nhostname login: "
 
+    def _now(self):
+        return self._clock.now() if self._clock is not None else time.time()
+
+    def _idle(self):
+        ## A quiet poll: advance the (virtual or real) clock a tick, then signal
+        ## no-data exactly as pexpect does.
+        if self._clock is not None:
+            self._clock.sleep(0.02)
+        else:
+            time.sleep(0.02)
+
     def read_nonblocking(self, size=1, timeout=None):
         if self.buf:
             chunk, self.buf = self.buf[:size], self.buf[size:]
             return chunk
-        time.sleep(0.02)
+        self._idle()
         raise pexpect.TIMEOUT("no data")
 
 
@@ -130,10 +161,11 @@ class _FakeLeftoverShell(_FakeGetty):
     respawned getty will accept, so a login() asking for a different role is rejected.
     """
 
-    def __init__(self, pid, account="sysmaint", password="", exec_rc=0):
+    def __init__(self, pid, account="sysmaint", password="", exec_rc=0, clock=None):
         ## A logged-in shell prompt is already on the wire; no 'login:' anywhere.
         super().__init__(pid, account=account, password=password, exec_rc=exec_rc,
-                         state="shell", buf="\n[gateway %s ~]%% " % account)
+                         state="shell", buf="\n[gateway %s ~]%% " % account,
+                         clock=clock)
 
 
 class _FakeBootingGetty(_FakeGetty):
@@ -144,26 +176,28 @@ class _FakeBootingGetty(_FakeGetty):
     wait and type its shell-probe into the console that has no shell yet.
     """
 
-    def __init__(self, pid, account="user", password="", boot_delay=5.0):
+    def __init__(self, pid, account="user", password="", boot_delay=5.0, clock=None):
         ## Nothing on the wire until the getty starts (empty initial buf, not overwritten).
-        super().__init__(pid, account=account, password=password, buf="")
-        self._booted_at = time.time() + boot_delay
+        super().__init__(pid, account=account, password=password, buf="", clock=clock)
+        self._booted_at = self._now() + boot_delay
         self._boot_emitted = False
 
     def _accept_line(self, line):
-        if time.time() < self._booted_at:
+        if self._now() < self._booted_at:
             return  ## still booting: no getty to receive the line
         super()._accept_line(line)
 
     def read_nonblocking(self, size=1, timeout=None):
-        if not self._boot_emitted and time.time() >= self._booted_at:
+        if not self._boot_emitted and self._now() >= self._booted_at:
             self.buf += "\nhostname login: "
             self._boot_emitted = True
         return super().read_nonblocking(size=size, timeout=timeout)
 
 
-def _session(child, timeout=30):
-    return serialdrive.SerialSession(child, timeout=timeout)
+def _session(child, timeout=30, clock=None):
+    if clock is None:
+        return serialdrive.SerialSession(child, timeout=timeout)
+    return serialdrive.SerialSession(child, timeout=timeout, clock=clock.now)
 
 
 def test_login_empty_password_reaches_shell_then_exec():
@@ -237,9 +271,15 @@ def test_login_leftover_shell_survives_login_timeout_equal_to_deadline():
     ## sysmaint shell read as a login failure and dev-root 'force' aborted SETUP. login() now
     ## RESERVES budget for the logout+relogin recovery, so it succeeds even when the getty
     ## wait and the session share one deadline. RED on the old login() (fallback starved ->
-    ## False); the reserve clamps the getty wait on this short budget, keeping it fast.
-    con = _FakeLeftoverShell(os.getpid(), account="sysmaint", exec_rc=0)
-    session = _session(con, timeout=5)
+    ## False); the reserve clamps the getty wait on this short budget.
+    ##
+    ## Driven by a shared VIRTUAL clock: the getty wait advances it in idle-poll ticks while
+    ## the synchronous recovery advances it by zero, so the reserve is spent deterministically
+    ## regardless of host load. On real wall-clock math a scheduling stall inside the getty
+    ## wait could eat the reserve and flake this False under a busy CI host.
+    clock = _VirtualClock()
+    con = _FakeLeftoverShell(os.getpid(), account="sysmaint", exec_rc=0, clock=clock)
+    session = _session(con, timeout=5, clock=clock)
     assert session.login("sysmaint", "", login_timeout=5) is True
 
 
