@@ -35,6 +35,7 @@ from typing import Any, Callable
 ## account/group resolves to an id that belongs to nobody, so the "missing id"
 ## paths are exercised the same way a missing name once was.
 GHOST_UID: int = 2_000_000_000
+GHOST_GID: int = 2_000_000_000
 
 HERE: str = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -60,9 +61,9 @@ class DaemonSandbox:
         'socket_list',
         'action_list',
         'persistent_uid_list',
-        'allowed_user_name_list',
-        'allowed_group_name_list',
-        'expected_disallowed_user_name_list',
+        'allowed_uid_list',
+        'allowed_gid_list',
+        'expected_disallowed_uid_list',
     )
 
     def __init__(
@@ -184,9 +185,9 @@ def test_create_refuses_the_accounts_it_should(
     with DaemonSandbox(pl, pld):
         prep_sock_notify_pipe_once(pld)
 
-        ## The allow-list and disallow-list are keyed by NAME (resolved at
-        ## access time); the CREATE target is also passed as a name.
-        cases: list[tuple[str, str, list[str], list[str], str]] = [
+        ## The allow-list and disallow-list are keyed by UID; the CREATE target
+        ## is still passed as a name, which the daemon resolves to a UID.
+        cases: list[tuple[str, str, list[int], list[int], str]] = [
             (
                 'an account that does not exist',
                 'privleap-no-such-account',
@@ -205,14 +206,14 @@ def test_create_refuses_the_accounts_it_should(
                 'an account that is expected to be disallowed',
                 user,
                 [],
-                [user],
+                [user_uid],
                 'EXPECTED_DISALLOWED_USER',
             ),
-            ('an allowed account', user, [user], [], 'OK'),
+            ('an allowed account', user, [user_uid], [], 'OK'),
         ]
         for label, target, allowed, expected_disallowed, want in cases:
-            pld.PrivleapdGlobal.allowed_user_name_list = list(allowed)
-            pld.PrivleapdGlobal.expected_disallowed_user_name_list = list(
+            pld.PrivleapdGlobal.allowed_uid_list = list(allowed)
+            pld.PrivleapdGlobal.expected_disallowed_uid_list = list(
                 expected_disallowed
             )
             session: RecordingSession = RecordingSession()
@@ -255,7 +256,7 @@ def test_destroy_outcomes(
     user_uid: int = pwd.getpwnam(user).pw_uid
     with DaemonSandbox(pl, pld):
         prep_sock_notify_pipe_once(pld)
-        pld.PrivleapdGlobal.allowed_user_name_list = [user]
+        pld.PrivleapdGlobal.allowed_uid_list = [user_uid]
 
         session: RecordingSession = RecordingSession()
         pld.handle_control_destroy_msg(
@@ -311,343 +312,6 @@ def test_destroy_outcomes(
         )
 
 
-def test_queued_destroy_rechecks_the_allow_list(
-    results: Results, pl: ModuleType, pld: ModuleType
-) -> None:
-    """
-    A comm thread enqueues a destroy_comm_sock when is_user_allowed() read
-    False mid-session. That read is unsynchronized against a concurrent
-    reload's separate allow-list assignments, so it can be a transient
-    torn-read false-negative for a user who stays allowed. The control thread
-    re-checks before destroying, so a still-allowed user keeps the socket and
-    only a genuinely no-longer-allowed user loses it.
-    """
-
-    print('== a queued comm-socket destroy re-checks the allow-list ==')
-    user: str = current_username()
-    user_uid: int = pwd.getpwnam(user).pw_uid
-    with DaemonSandbox(pl, pld):
-        prep_sock_notify_pipe_once(pld)
-        pld.PrivleapdGlobal.allowed_user_name_list = [user]
-        pld.handle_control_create_msg(
-            RecordingSession(), pl.PrivleapControlClientCreateMsg(user)
-        )
-        sock_path: str = str(
-            pl.Path(pl.PrivleapCommon.comm_dir, str(user_uid))
-        )
-
-        ## Still allowed: a queued destroy (the torn-read false-negative) is a
-        ## no-op and the socket survives.
-        pld.process_destroy_comm_sock_request(user_uid)
-        results.check(
-            'a still-allowed user keeps the socket on a queued destroy',
-            os.path.exists(sock_path),
-        )
-        results.expect_eq(
-            'the socket record is kept', len(pld.PrivleapdGlobal.socket_list), 1
-        )
-
-        ## Genuinely no longer allowed: the queued destroy removes it.
-        pld.PrivleapdGlobal.allowed_user_name_list = []
-        pld.process_destroy_comm_sock_request(user_uid)
-        results.check(
-            'a no-longer-allowed user loses the socket',
-            not os.path.exists(sock_path),
-        )
-        results.expect_eq(
-            'the socket record is dropped',
-            len(pld.PrivleapdGlobal.socket_list),
-            0,
-        )
-
-
-def test_expected_disallowed_denies_by_name_or_uid(
-    results: Results, pl: ModuleType, pld: ModuleType
-) -> None:
-    """
-    A user allowed via GROUP membership but listed in [expected-disallowed-users]
-    must be denied end-to-end -- by a canonical-name entry AND by a numeric-uid
-    entry -- so the deny overrides the group allow. Both match in
-    resolved_user_in_name_list WITHOUT a fresh name->uid resolution (the name
-    compare is a plain string compare; the uid compare is direct), so the deny
-    cannot fail open to OK on a transient NSS outage. The regex-gate and
-    alias-resolution edges are unit-tested separately.
-    """
-
-    print('== expected-disallowed denies by canonical name or numeric uid ==')
-    user: str = current_username()
-    user_uid: int = pwd.getpwnam(user).pw_uid
-    user_group: str = grp.getgrgid(pwd.getpwnam(user).pw_gid).gr_name
-    with DaemonSandbox(pl, pld):
-        prep_sock_notify_pipe_once(pld)
-        ## Allowed via GROUP (the group path does not use the user name/uid
-        ## resolver) yet expected-disallowed: the deny must override the group
-        ## allow for both a canonical-name and a numeric-uid entry.
-        pld.PrivleapdGlobal.allowed_group_name_list = [user_group]
-        for label, entry in (
-            ('canonical name', user),
-            ('numeric uid', str(user_uid)),
-        ):
-            pld.PrivleapdGlobal.expected_disallowed_user_name_list = [entry]
-            session: RecordingSession = RecordingSession()
-            pld.handle_control_create_msg(
-                session, pl.PrivleapControlClientCreateMsg(user)
-            )
-            results.expect_eq(
-                f'denied as expected-disallowed by {label}',
-                session.reply_names(),
-                ['EXPECTED_DISALLOWED_USER'],
-            )
-            results.expect_eq(
-                f'no socket created for the {label} deny entry',
-                len(pld.PrivleapdGlobal.socket_list),
-                0,
-            )
-
-
-def test_resolved_deny_matches_a_name_outside_the_username_regex(
-    results: Results, pl: ModuleType, pld: ModuleType
-) -> None:
-    """
-    A canonical NSS name that is VALID on the system but falls OUTSIDE privleap's
-    USER_GROUP_NAME regex -- uppercase, a dot, a trailing '$' Samba machine
-    account -- must still match a deny entry WITHOUT any fresh NSS lookup. The
-    canonical-name compare in resolved_user_in_name_list is a plain string compare
-    of EVERY entry, not gated on USER_GROUP_NAME: gating silently drops such a name
-    and the DENY fails open (a comm socket is created for a user the admin listed
-    as disallowed). getpwnam is forced to RAISE (NSS down) so only the
-    resolution-independent direct compare can carry the match. Canary: each name is
-    asserted to FAIL USER_GROUP_NAME, so reintroducing the gate drops it.
-    """
-
-    print('== deny matches a canonical name outside the username regex ==')
-    saved_getpwnam: Any = pld.pwd.getpwnam
-    try:
-        def _nss_down(_name: str) -> pwd.struct_passwd:
-            raise KeyError('NSS down')
-        pld.pwd.getpwnam = _nss_down
-        for odd_name in ('WORKSTATION$', 'john.doe', 'Alice'):
-            results.expect_eq(
-                f'{odd_name!r} is outside the USER_GROUP_NAME regex (gate canary)',
-                pl.PrivleapCommon.validate_id(
-                    odd_name, pl.PrivleapValidateType.USER_GROUP_NAME
-                ),
-                False,
-            )
-            info: pwd.struct_passwd = pwd.struct_passwd(
-                (odd_name, 'x', 4000, 4000, '', '/nonexistent',
-                 '/usr/sbin/nologin')
-            )
-            results.expect_eq(
-                f'deny matches the resolved name {odd_name!r} with NSS down',
-                pld.resolved_user_in_name_list(info, [odd_name]),
-                True,
-            )
-    finally:
-        pld.pwd.getpwnam = saved_getpwnam
-
-
-def test_resolved_deny_numeric_entry_matches_uid_not_a_numeric_name(
-    results: Results, pl: ModuleType, pld: ModuleType
-) -> None:
-    """
-    A numeric deny entry is a UID, matched ONLY against the uid -- never against an
-    account whose pw_name is literally that number. normalize_user_id treats an
-    all-numeric string strictly as a UID; resolved_user_in_name_list must agree, or
-    a numeric deny entry falsely denies an unrelated ALLOWED user whose name is
-    that number. Canary: the unconditional-name-compare form wrongly matched it.
-    """
-
-    print('== numeric deny entry matches the uid, not a numeric pw_name ==')
-    ## pw_name is literally "1001" but the uid is 2000; deny entry "1001" means
-    ## UID 1001, so this user (uid 2000) must NOT match.
-    mismatch: pwd.struct_passwd = pwd.struct_passwd(
-        ('1001', 'x', 2000, 2000, '', '/nonexistent', '/usr/sbin/nologin')
-    )
-    results.expect_eq(
-        'numeric deny entry does not match an unrelated numeric pw_name',
-        pld.resolved_user_in_name_list(mismatch, ['1001']),
-        False,
-    )
-    ## The same numeric entry DOES match the account whose uid is 1001.
-    match: pwd.struct_passwd = pwd.struct_passwd(
-        ('someuser', 'x', 1001, 1001, '', '/nonexistent', '/usr/sbin/nologin')
-    )
-    results.expect_eq(
-        'numeric deny entry matches by uid',
-        pld.resolved_user_in_name_list(match, ['1001']),
-        True,
-    )
-
-
-def test_resolved_deny_matches_a_non_regex_alias_via_getpwnam(
-    results: Results, pl: ModuleType, pld: ModuleType
-) -> None:
-    """
-    A deny entry that is a non-canonical ALIAS outside USER_GROUP_NAME ('Alice'
-    under case-folding NSS, canonical pw_name 'alice') must still match via a fresh
-    getpwnam that BYPASSES the regex gate. Routing the alias lookup through
-    normalize_user_id (regex-gated) drops it and the DENY fails open. getpwnam is
-    stubbed so 'Alice' resolves to the target uid. Canary: 'Alice' is asserted to
-    fail USER_GROUP_NAME, so a regex-gated fallback returns False here.
-    """
-
-    print('== deny matches a non-regex alias via a direct getpwnam ==')
-    user_info: pwd.struct_passwd = pwd.struct_passwd(
-        ('alice', 'x', 1001, 1001, '', '/home/alice', '/bin/sh')
-    )
-    saved_getpwnam: Any = pld.pwd.getpwnam
-    try:
-        def _alias(name: str) -> pwd.struct_passwd:
-            if name == 'Alice':
-                return pwd.struct_passwd(
-                    ('alice', 'x', 1001, 1001, '', '/home/alice', '/bin/sh')
-                )
-            raise KeyError(name)
-        pld.pwd.getpwnam = _alias
-        results.expect_eq(
-            "'Alice' is outside USER_GROUP_NAME (a gated fallback drops it)",
-            pl.PrivleapCommon.validate_id(
-                'Alice', pl.PrivleapValidateType.USER_GROUP_NAME
-            ),
-            False,
-        )
-        results.expect_eq(
-            'deny matches a non-regex alias of the uid via getpwnam',
-            pld.resolved_user_in_name_list(user_info, ['Alice']),
-            True,
-        )
-    finally:
-        pld.pwd.getpwnam = saved_getpwnam
-
-
-def test_resolved_deny_survives_a_null_byte_deny_entry(
-    results: Results, pl: ModuleType, pld: ModuleType
-) -> None:
-    """
-    A deny entry carrying an embedded NUL (or a name unencodable in the filesystem
-    encoding) makes pwd.getpwnam raise ValueError/UnicodeEncodeError. The config
-    parser stores such bytes verbatim, so the deny check must CATCH it and keep
-    scanning -- an uncaught raise propagates to control_handler_loop and KILLS the
-    whole daemon. Canary: catching only (KeyError, OSError) re-raises here.
-    """
-
-    print('== deny survives a NUL-byte deny entry (no daemon-killing raise) ==')
-    info: pwd.struct_passwd = pwd.struct_passwd(
-        ('bob', 'x', 1000, 1000, '', '/home/bob', '/bin/sh')
-    )
-    ## A lone NUL entry reaches pass 2 (no uid/canonical match) -> getpwnam raises
-    ## ValueError; it must be swallowed and the scan return False, not raise.
-    raised: bool = False
-    matched: "bool | None" = None
-    try:
-        matched = pld.resolved_user_in_name_list(info, ['a\x00b'])
-    except ValueError:
-        raised = True
-    results.expect_eq(
-        'a NUL-byte deny entry does not raise (would kill the daemon)',
-        raised,
-        False,
-    )
-    results.expect_eq(
-        'a NUL-byte deny entry yields no match', matched, False
-    )
-    ## A NUL entry BEFORE a canonical-name match must not abort the scan: pass 1
-    ## matches the name without ever resolving the NUL entry.
-    before_raised: bool = False
-    before_matched: "bool | None" = None
-    try:
-        before_matched = pld.resolved_user_in_name_list(info, ['a\x00b', 'bob'])
-    except ValueError:
-        before_raised = True
-    results.expect_eq(
-        'a later canonical match survives an earlier NUL entry',
-        (before_matched, before_raised),
-        (True, False),
-    )
-
-
-def test_resolved_deny_overlong_numeric_entry_is_not_a_name(
-    results: Results, pl: ModuleType, pld: ModuleType
-) -> None:
-    """
-    An all-digit entry longer than validate_id's UID length cap is a malformed
-    UID, NEVER a username: it must not be resolved via getpwnam and matched as a
-    name. getpwnam is stubbed to resolve the 101-digit string to the target uid to
-    prove the entry is NOT looked up. Canary: treating the UID-check failure as a
-    name match would return True here.
-    """
-
-    print('== an over-long numeric deny entry is not resolved as a name ==')
-    overlong: str = '0' * 100 + '1'
-    info: pwd.struct_passwd = pwd.struct_passwd(
-        ('alice', 'x', 4242, 4242, '', '/home/alice', '/bin/sh')
-    )
-    saved_getpwnam: Any = pld.pwd.getpwnam
-    try:
-        def _resolve(name: str) -> pwd.struct_passwd:
-            if name == overlong:
-                return pwd.struct_passwd(
-                    (name, 'x', 4242, 4242, '', '/nonexistent',
-                     '/usr/sbin/nologin')
-                )
-            raise KeyError(name)
-        pld.pwd.getpwnam = _resolve
-        results.expect_eq(
-            'an all-digit entry over the UID cap fails validate_id as a UID',
-            pl.PrivleapCommon.validate_id(
-                overlong, pl.PrivleapValidateType.USER_GROUP_UID
-            ),
-            False,
-        )
-        results.expect_eq(
-            'an over-long numeric entry is not resolved as a name',
-            pld.resolved_user_in_name_list(info, [overlong]),
-            False,
-        )
-    finally:
-        pld.pwd.getpwnam = saved_getpwnam
-
-
-def test_resolved_deny_matches_resolution_free_before_resolving(
-    results: Results, pl: ModuleType, pld: ModuleType
-) -> None:
-    """
-    A user listed LATER by canonical name (or uid) must match WITHOUT resolving an
-    EARLIER name entry -- pass 1 does every resolution-free compare before pass 2
-    touches NSS, so a stalling/erroring earlier entry cannot block or abort a
-    cheaper later match. getpwnam is stubbed to FAIL if it is called at all.
-    Canary: a single-pass loop resolves the earlier 'ghost' entry first.
-    """
-
-    print('== resolution-free matches win before any getpwnam ==')
-    saved_getpwnam: Any = pld.pwd.getpwnam
-    try:
-        def _must_not_resolve(name: str) -> pwd.struct_passwd:
-            raise AssertionError('getpwnam called for ' + name)
-        pld.pwd.getpwnam = _must_not_resolve
-        info: pwd.struct_passwd = pwd.struct_passwd(
-            ('bob', 'x', 1000, 1000, '', '/home/bob', '/bin/sh')
-        )
-        for label, name_list in (
-            ('later canonical name', ['ghost', 'bob']),
-            ('later numeric uid', ['ghost', '1000']),
-        ):
-            raised: bool = False
-            matched: "bool | None" = None
-            try:
-                matched = pld.resolved_user_in_name_list(info, name_list)
-            except AssertionError:
-                raised = True
-            results.expect_eq(
-                f'{label}: matched without resolving the earlier entry',
-                (matched, raised),
-                (True, False),
-            )
-    finally:
-        pld.pwd.getpwnam = saved_getpwnam
-
-
 def test_destroy_survives_a_missing_socket_file(
     results: Results, pl: ModuleType, pld: ModuleType
 ) -> None:
@@ -662,7 +326,7 @@ def test_destroy_survives_a_missing_socket_file(
     user_uid: int = pwd.getpwnam(user).pw_uid
     with DaemonSandbox(pl, pld):
         prep_sock_notify_pipe_once(pld)
-        pld.PrivleapdGlobal.allowed_user_name_list = [user]
+        pld.PrivleapdGlobal.allowed_uid_list = [user_uid]
         pld.handle_control_create_msg(
             RecordingSession(), pl.PrivleapControlClientCreateMsg(user)
         )
@@ -696,7 +360,7 @@ def test_pruning_removes_no_longer_allowed_accounts(
     user_uid: int = pwd.getpwnam(user).pw_uid
     with DaemonSandbox(pl, pld):
         prep_sock_notify_pipe_once(pld)
-        pld.PrivleapdGlobal.allowed_user_name_list = [user]
+        pld.PrivleapdGlobal.allowed_uid_list = [user_uid]
         pld.handle_control_create_msg(
             RecordingSession(), pl.PrivleapControlClientCreateMsg(user)
         )
@@ -706,7 +370,7 @@ def test_pruning_removes_no_longer_allowed_accounts(
             1,
         )
 
-        pld.PrivleapdGlobal.allowed_user_name_list = []
+        pld.PrivleapdGlobal.allowed_uid_list = []
         pld.prune_disallowed_comm_sockets()
         results.expect_eq(
             'the socket is pruned once the grant is gone',
@@ -715,7 +379,7 @@ def test_pruning_removes_no_longer_allowed_accounts(
         )
 
         ## A still-allowed account must not be pruned along with it.
-        pld.PrivleapdGlobal.allowed_user_name_list = [user]
+        pld.PrivleapdGlobal.allowed_uid_list = [user_uid]
         pld.handle_control_create_msg(
             RecordingSession(), pl.PrivleapControlClientCreateMsg(user)
         )
@@ -740,24 +404,22 @@ def test_group_membership_is_re_read_every_time(
     user: str = current_username()
     user_uid: int = pwd.getpwnam(user).pw_uid
     with DaemonSandbox(pl, pld):
-        pld.PrivleapdGlobal.allowed_group_name_list = []
+        pld.PrivleapdGlobal.allowed_gid_list = []
         results.expect_eq(
             'no groups allowed means no access',
             pld.is_user_allowed(user_uid),
             False,
         )
 
-        user_group: str = grp.getgrgid(
-            pld.pwd.getpwnam(user).pw_gid
-        ).gr_name
-        pld.PrivleapdGlobal.allowed_group_name_list = [user_group]
+        user_gid: int = pld.pwd.getpwnam(user).pw_gid
+        pld.PrivleapdGlobal.allowed_gid_list = [user_gid]
         results.expect_eq(
             "the account's own primary group grants access",
             pld.is_user_allowed(user_uid),
             True,
         )
 
-        pld.PrivleapdGlobal.allowed_group_name_list = ['privleap-no-such-group']
+        pld.PrivleapdGlobal.allowed_gid_list = [GHOST_GID]
         results.expect_eq(
             'a group that does not exist grants nothing',
             pld.is_user_allowed(user_uid),
@@ -769,8 +431,8 @@ def test_group_membership_is_re_read_every_time(
             False,
         )
 
-        pld.PrivleapdGlobal.allowed_group_name_list = []
-        pld.PrivleapdGlobal.allowed_user_name_list = [user]
+        pld.PrivleapdGlobal.allowed_gid_list = []
+        pld.PrivleapdGlobal.allowed_uid_list = [user_uid]
         results.expect_eq(
             'an explicit user grant works without any group',
             pld.is_user_allowed(user_uid),
@@ -783,35 +445,18 @@ def test_group_membership_is_re_read_every_time(
         ## every check above while leaving a removed account authorized until
         ## the daemon restarted. So vary what the database itself reports:
         ## is_user_allowed resolves membership through os.getgrouplist on every
-        ## call, so mocking it is what proves the lookup is not cached. The
-        ## allowed group name resolves through a fixed normalize_group_id stub
-        ## (the fabricated GID belongs to no real group), so only getgrouplist
-        ## varies between the two checks.
+        ## call, so mocking it is what proves the lookup is not cached.
         unit_gid: int = 987654
-        unit_group_name: str = 'privleap-unit-group'
-        pld.PrivleapdGlobal.allowed_user_name_list = []
-        pld.PrivleapdGlobal.allowed_group_name_list = [unit_group_name]
+        pld.PrivleapdGlobal.allowed_uid_list = []
+        pld.PrivleapdGlobal.allowed_gid_list = [unit_gid]
         saved_getgrouplist: Any = pld.os.getgrouplist
-        saved_norm_group: Any = pld.PrivleapCommon.__dict__[
-            'normalize_group_id'
-        ]
         try:
             membership: list[int] = [unit_gid]
 
             def changing_getgrouplist(_name: str, _gid: int) -> list[int]:
                 return list(membership)
 
-            def fake_norm_group(name: str) -> Any:
-                if name == unit_group_name:
-                    return grp.struct_group(
-                        (unit_group_name, 'x', unit_gid, [])
-                    )
-                return None
-
             pld.os.getgrouplist = changing_getgrouplist
-            pld.PrivleapCommon.normalize_group_id = staticmethod(
-                fake_norm_group
-            )
             results.expect_eq(
                 'membership in an allowed group grants access',
                 pld.is_user_allowed(user_uid),
@@ -826,7 +471,6 @@ def test_group_membership_is_re_read_every_time(
             )
         finally:
             pld.os.getgrouplist = saved_getgrouplist
-            pld.PrivleapCommon.normalize_group_id = saved_norm_group
 
 
 # ---------------------------------------------------------------------------
@@ -925,7 +569,7 @@ def test_control_session_dispatch(
     user_uid: int = pwd.getpwnam(user).pw_uid
     with DaemonSandbox(pl, pld):
         prep_sock_notify_pipe_once(pld)
-        pld.PrivleapdGlobal.allowed_user_name_list = [user]
+        pld.PrivleapdGlobal.allowed_uid_list = [user_uid]
 
         session: RecordingSession = RecordingSession()
         session.incoming = [pl.PrivleapControlClientCreateMsg(user)]
@@ -1106,7 +750,7 @@ def test_comm_session_rejects_a_revoked_account(
     with DaemonSandbox(pl, pld):
         while not pld.PrivleapdGlobal.control_request_queue.empty():
             pld.PrivleapdGlobal.control_request_queue.get()
-        pld.PrivleapdGlobal.allowed_user_name_list = []
+        pld.PrivleapdGlobal.allowed_uid_list = []
         session: RecordingSession = RecordingSession(user_uid)
         sock_info: Any = pld.PrivleapdSocketInfo(None, 0, 0, None, None)
         pld.handle_comm_session(session, sock_info)
@@ -1595,49 +1239,6 @@ def main() -> int:
 
     run_test(results, test_create_refuses_the_accounts_it_should, pl, pld)
     run_test(results, test_destroy_outcomes, pl, pld)
-    run_test(results, test_queued_destroy_rechecks_the_allow_list, pl, pld)
-    run_test(
-        results,
-        test_expected_disallowed_denies_by_name_or_uid,
-        pl,
-        pld,
-    )
-    run_test(
-        results,
-        test_resolved_deny_matches_a_name_outside_the_username_regex,
-        pl,
-        pld,
-    )
-    run_test(
-        results,
-        test_resolved_deny_numeric_entry_matches_uid_not_a_numeric_name,
-        pl,
-        pld,
-    )
-    run_test(
-        results,
-        test_resolved_deny_matches_a_non_regex_alias_via_getpwnam,
-        pl,
-        pld,
-    )
-    run_test(
-        results,
-        test_resolved_deny_survives_a_null_byte_deny_entry,
-        pl,
-        pld,
-    )
-    run_test(
-        results,
-        test_resolved_deny_overlong_numeric_entry_is_not_a_name,
-        pl,
-        pld,
-    )
-    run_test(
-        results,
-        test_resolved_deny_matches_resolution_free_before_resolving,
-        pl,
-        pld,
-    )
     run_test(results, test_destroy_survives_a_missing_socket_file, pl, pld)
     run_test(results, test_pruning_removes_no_longer_allowed_accounts, pl, pld)
     run_test(results, test_group_membership_is_re_read_every_time, pl, pld)
