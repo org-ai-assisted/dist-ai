@@ -56,14 +56,30 @@ main() {
       return 64
    fi
 
-   local genmkfile_bin
+   ## Resolve genmkfile + DESTDIR to ABSOLUTE up front: each install cd's INTO the
+   ## component root, so a relative GENMKFILE_BIN (one with a '/') or a relative DESTDIR
+   ## would resolve inside that dir (wrong binary / wrong target). A bare name stays a
+   ## PATH lookup. DESTDIR default '/' is already absolute; -m tolerates a not-yet-made
+   ## target (genmkfile mkdirs it).
+   local genmkfile_bin destdir_abs
    genmkfile_bin="${GENMKFILE_BIN:-genmkfile}"
+   case "${genmkfile_bin}" in
+      */*)
+         genmkfile_bin="$( realpath -- "${genmkfile_bin}" )"
+         ;;
+   esac
+   destdir_abs="$( realpath -m -- "${DESTDIR:-/}" )"
 
-   ## Collect component roots (dedup) shipping a privleap action config.
+   ## Collect component roots (dedup) shipping a privleap action config. realpath each
+   ## scan root: it FOLLOWS a symlinked root (plain `find <link>` would not descend),
+   ## yields an ABSOLUTE path (so a root whose name starts with '-' cannot be parsed as
+   ## a find predicate), and canonicalizes for the dedup below.
    local -a comps=()
-   local root conf comp
+   local root root_abs conf comp
    for root in "$@"; do
-      [ -d "${root}" ] || continue
+      [ -e "${root}" ] || continue
+      root_abs="$( realpath -- "${root}" )"
+      [ -d "${root_abs}" ] || continue
       while IFS= read -r conf; do
          case "${conf}" in
             */usr/lib/privleap/conf.d/*)
@@ -76,10 +92,13 @@ main() {
                continue
                ;;
          esac
-         ## A component root is genmkfile-installable only with a debian/ dir.
+         ## Never an empty comp (a root-level conf path) -- `cd ""` would stay put and
+         ## install the caller's cwd. A component is genmkfile-installable only with a
+         ## debian/ dir.
+         [ -n "${comp}" ] || continue
          [ -d "${comp}/debian" ] || continue
          comps+=( "${comp}" )
-      done < <( find "${root}" \
+      done < <( find "${root_abs}" \
          \( -path '*/usr/lib/privleap/conf.d/*.conf' -o -path '*/etc/privleap/conf.d/*.conf' \) \
          -type f -print )
    done
@@ -96,7 +115,10 @@ main() {
    local rc=0 c
    for c in "${uniq[@]}"; do
       printf '%s\n' "${me}: installing privleap-escape component over host: ${c}" >&2
-      if ! ( cd "${c}" && "${genmkfile_bin}" install ); then
+      ## `cd --` so a component dir named '-...' is a path, not an option; CDPATH
+      ## cleared so a relative ${c} is never resolved via it. genmkfile_bin + destdir
+      ## are already absolute (above), so they survive the cd.
+      if ! ( CDPATH='' cd -- "${c}" && DESTDIR="${destdir_abs}" "${genmkfile_bin}" install ); then
          printf '%s\n' "${me}: WARN: genmkfile install failed for ${c}; its privleap-gated suite may test stale installed code" >&2
          rc=1
       fi

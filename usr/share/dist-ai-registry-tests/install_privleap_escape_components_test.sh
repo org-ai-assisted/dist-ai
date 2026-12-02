@@ -35,7 +35,7 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
-[ -v TMP ] || TMP=/tmp
+[ -n "${TMP:-}" ] || TMP=/tmp
 
 script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
 
@@ -77,13 +77,23 @@ fail() {
 stub_bin="${work_dir}/bin"
 mkdir --parents -- "${stub_bin}"
 record_log="${work_dir}/genmkfile-install.log"
-cat >"${stub_bin}/genmkfile" <<EOF
+## The stub reads the record-log path from the RECORD_LOG env (NOT baked into the
+## script body), so a work_dir containing a single quote cannot break out of the
+## heredoc / inject a command.
+cat >"${stub_bin}/genmkfile" <<'EOF'
 #!/bin/bash
-if [ "\${1:-}" = 'install' ]; then
-   printf '%s\n' "\$(pwd)" >>'${record_log}'
+if [ "${1:-}" = 'install' ]; then
+   printf '%s\n' "$(pwd)" >> "${RECORD_LOG}"
 fi
 EOF
 chmod +x -- "${stub_bin}/genmkfile"
+
+## Pin the installer to the recorder stub by ABSOLUTE path (the subject honors
+## GENMKFILE_BIN before PATH) so an inherited GENMKFILE_BIN -- dist-ai-tests-all's
+## genmkfile suite exports one -- cannot make the subject run the REAL genmkfile
+## install against /. Export the record-log path for the stub.
+export GENMKFILE_BIN="${stub_bin}/genmkfile"
+export RECORD_LOG="${record_log}"
 
 ## ---- fixtures ---------------------------------------------------------------
 ## comp_a: debian/ + usr/lib/privleap action config          -> INSTALL
@@ -103,7 +113,9 @@ make_comp() {
       mkdir --parents -- "$(dirname -- "${base}/${conf}")"
       printf '%s\n' "[allow]" >"${base}/${conf}"
    done
-   printf '%s' "${base}"
+   ## Canonical: the subject realpaths each root, so it records the canonical
+   ## component path -- match it even when TMP is a symlink (e.g. /tmp -> /private/tmp).
+   printf '%s' "$(realpath -- "${base}")"
 }
 
 a="$(make_comp comp_a debian    usr/lib/privleap/conf.d/a.conf)"
@@ -114,7 +126,7 @@ e="$(make_comp comp_e debian    usr/lib/privleap/conf.d/e1.conf usr/lib/privleap
 
 ## ---- run the subject over the monorepo --------------------------------------
 run_rc=0
-PATH="${stub_bin}:${PATH}" "${subject}" "${mono}" >/dev/null 2>&1 || run_rc=$?
+"${subject}" "${mono}" >/dev/null 2>&1 || run_rc=$?
 [ "${run_rc}" -eq 0 ] || fail "subject exited ${run_rc} on a monorepo with shippers (wanted 0)"
 
 installed=""
@@ -142,7 +154,7 @@ empty_root="${work_dir}/empty"
 mkdir --parents -- "${empty_root}/packages/plain"
 printf '%s' '' >"${record_log}"
 noop_rc=0
-PATH="${stub_bin}:${PATH}" "${subject}" "${empty_root}" >/dev/null 2>&1 || noop_rc=$?
+"${subject}" "${empty_root}" >/dev/null 2>&1 || noop_rc=$?
 [ "${noop_rc}" -eq 0 ] || fail "no-shipper root exit ${noop_rc} (wanted 0)"
 [ ! -s "${record_log}" ] || fail "no-shipper root still invoked genmkfile install"
 
