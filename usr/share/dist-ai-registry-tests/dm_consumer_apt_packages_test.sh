@@ -240,6 +240,27 @@ if [ "${sym_out}" != 'symdep' ]; then
    fail "a symlinked repo-root was not traversed (got $(printf '%q' "${sym_out}"))"
 fi
 
+## ---- sandbox-apt-packages: the sweep-only key joins the union ---------------
+## A kicksecure-only e2e Depend lives in dist-ai-tests.sandbox-apt-packages, which the
+## debian:trixie-slim core CI (dist-ai-tests-ci-config.sh) never reads -- only this
+## full-run aggregator does. It must union BOTH keys, or the e2e's dep goes
+## uninstalled and the suite FATALs. Canary: the old aggregator read only apt-packages,
+## so 'sboxdep' would be absent from the union.
+root="${work_dir}/sbox"
+mkdir -p -- "${root}"
+write_component 'delta' $'dist-ai-tests:\n  apt-packages: "aptdep"\n  sandbox-apt-packages: "sboxdep"\n'
+sbox_rc=0
+sbox_out="$(bash -- "${aggregator}" "${root}" 2>/dev/null)" || sbox_rc=$?
+if [ "${sbox_rc}" -ne 0 ]; then
+   fail "sandbox-apt-packages aggregation exited '${sbox_rc}'"
+fi
+if [ "${sbox_out}" != $'aptdep\nsboxdep' ]; then
+   fail "sandbox-apt-packages not unioned with apt-packages -- got $(printf '%q' "${sbox_out}")"
+fi
+if grep --quiet -- 'sandbox_apt_packages' <<< "${sbox_out}"; then
+   fail "stray 'sandbox_apt_packages=' token leaked into the union"
+fi
+
 if [ "${failures}" -ne 0 ]; then
    printf '%s\n' "dm-consumer-apt-packages-test: ${failures} failure(s)" >&2
    exit 1
