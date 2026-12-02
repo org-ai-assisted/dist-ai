@@ -91,37 +91,10 @@ file_state() {
   if [ -f "$1" ]; then printf '%s' present; else printf '%s' gone; fi
 }
 
-## ---- INTEGRATION: dm-packaging-helper-script WIRES the tool ------------------
-## STRUCTURAL smoke-test (NOT a proof of invocation): confirm the helper references
-## dm-clean-regenerable-caches by its path-call ("${MYDIR}/...") and that --dry-run
-## reaches it, so the realistic regressions -- tool shipped-but-unwired, or the
-## --dry-run flag dropped -- are caught before check_prerequisites FATALs on caches.
-## Deliberately a DEAD-SIMPLE grep, NOT a shell parser: it CAN be fooled by crafted
-## non-invocations (a string echoing the path form, a trailing '# --dry-run' comment,
-## a one-branch helper, a '/'-split line continuation) and does not prove BOTH code
-## paths invoke the tool. Growing the matcher to chase those just reinvents a shell
-## parser -- each patch surfaces the next edge; full invocation proof is the
-## BEHAVIORAL follow-up (see CLAUDE.md: recorder stub + run check_prerequisites).
-## Match '/dm-clean-regenerable-caches' not the bare basename so a bare-word MENTION
-## is not read as wired; strip comment-only lines before joining continuations so a
-## comment backslash cannot fuse onto the real line; '|| true' so an all-comment /
-## empty helper fails cleanly instead of aborting the runner under errexit.
-helper_code="$( grep -vE '^[[:space:]]*#' -- "${helper}" || true )"
-helper_joined="$( printf '%s\n' "${helper_code}" | sed -e ':a' -e '/\\$/{N;s/\\\n/ /;ba}' )"
-wire_lines="$( printf '%s\n' "${helper_joined}" | grep -E '/dm-clean-regenerable-caches' || true )"
-if [ -n "${wire_lines}" ]; then
-  pass "dm-packaging-helper-script invokes dm-clean-regenerable-caches (wired, not just shipped)"
-else
-  fail "dm-packaging-helper-script never calls dm-clean-regenerable-caches -- the auto-clean is unwired"
-fi
-case "${wire_lines}" in
-  *'--dry-run'*)
-    pass "dm-packaging-helper-script wires the --dry-run path (batch_meta_dry_run)"
-    ;;
-  *)
-    fail "dm-packaging-helper-script does not wire the --dry-run path of the tool"
-    ;;
-esac
+## ---- INTEGRATION: dm-packaging-helper-script WIRES the tool (BEHAVIORAL) ------
+## Proven by driving the real helper, not a static grep. See the WIRING section just
+## below the temp-tree setup -- it sources the (source-able) helper and asserts
+## check_prerequisites actually INVOKES dm-clean-regenerable-caches on both paths.
 
 ## ---- BEHAVIORAL: drive the real tool ----------------------------------------
 work="$(mktemp --directory)"
@@ -129,6 +102,81 @@ test_cleanup_handler() {
   safe-rm --recursive --force -- "${work}"
 }
 trap test_cleanup_handler EXIT
+
+## ---- WIRING (behavioral): dm-packaging-helper-script INVOKES the tool ---------
+## The helper is source-able (strict-in-main + was_executed guard), so source it and
+## drive check_prerequisites with the EXTERNAL tools it shells out to replaced by
+## recorder stubs on a reassigned MYDIR, `has` stubbed, and a throwaway source dir.
+## This proves BOTH paths (dry-run and real) actually RUN dm-clean-regenerable-caches
+## -- the invocation proof the old static grep could only approximate. Sourcing the
+## helper runs its top-level, which sources siblings relative to a real
+## derivative-maker tree, so a full checkout is required (the orchestrator wire sets
+## DERIVATIVE_MAKER_DIR); a standalone dmf-only checkout cannot source it.
+if [ ! -d "${dm_checkout}/packages/kicksecure/helper-scripts" ]; then
+  printf '%s\n' "FATAL: behavioral wiring test needs a full derivative-maker checkout; '${dm_checkout}/packages/kicksecure/helper-scripts' absent (set DERIVATIVE_MAKER_DIR)." >&2
+  exit 1
+fi
+wire_stub_bin="${work}/stubbin"
+wire_rec="${work}/clean-invocations"
+mkdir --parents -- "${wire_stub_bin}"
+cat > "${wire_stub_bin}/dm-clean-regenerable-caches" <<REC
+#!/bin/bash
+printf '%s\n' "\$*" >> "${wire_rec}"
+exit 0
+REC
+## check_prerequisites also shells out to dm-check-unicode (after the cleaner); stub
+## it so the probe never scans a tree.
+cat > "${wire_stub_bin}/dm-check-unicode" <<'UNI'
+#!/bin/bash
+exit 0
+UNI
+chmod +x -- "${wire_stub_bin}/dm-clean-regenerable-caches" "${wire_stub_bin}/dm-check-unicode"
+## A throwaway source dir satisfying check_prerequisites' structural checks: a
+## helper-scripts subdir, an existing binary dir, and NO empty dirs (its own gate).
+wire_src="${work}/wire-src"
+mkdir --parents -- "${wire_src}/packages/kicksecure/helper-scripts" "${wire_src}/bin"
+printf '%s' x > "${wire_src}/packages/kicksecure/helper-scripts/.keep"
+printf '%s' x > "${wire_src}/bin/.keep"
+printf '%s' x > "${wire_src}/.keep"
+
+## Source the real helper in a subshell, then reassign its globals + stub `has` so
+## check_prerequisites reaches the cleaner against our stubs, not the real tree.
+## Called on the LHS of `|| true` below, so its whole body (the source included) runs
+## with errexit suppressed -- the helper's top-level is strict-mode-free (strict lives
+## in main) and the invocation we observe is control flow, not exit status.
+run_wire_check() {
+  ## SC2034/SC2317: the reassigned globals and stubbed `has` are read/called by the
+  ## sourced check_prerequisites, which shellcheck cannot follow; SC1090: dynamic source.
+  # shellcheck disable=SC1090,SC2034,SC2317
+  (
+    source "${helper}" >/dev/null 2>&1
+    MYDIR="${wire_stub_bin}"
+    derivative_maker_source_code_dir="${wire_src}"
+    derivative_binary_dir="${wire_src}/bin"
+    has() { return 0; }
+    check_prerequisites "$@"
+  )
+}
+
+## check_prerequisites takes the SCRIPT's own args and reads the reassigned
+## derivative_maker_source_code_dir global for the tree -- not a '-- <dir>' (parse_args
+## rejects a bare '--'). --dry-run selects the dry path; no args selects the real path.
+printf '%s' '' > "${wire_rec}"
+run_wire_check --dry-run >/dev/null 2>&1 || true
+if grep --quiet -- '--dry-run' "${wire_rec}"; then
+  pass "WIRING: check_prerequisites INVOKES dm-clean-regenerable-caches --dry-run (behavioral)"
+else
+  fail "WIRING: dm-clean-regenerable-caches not invoked on the --dry-run path (recorded: '$(cat -- "${wire_rec}" 2>/dev/null)')"
+fi
+
+printf '%s' '' > "${wire_rec}"
+run_wire_check >/dev/null 2>&1 || true
+if [ -s "${wire_rec}" ] && ! grep --quiet -- '--dry-run' "${wire_rec}"; then
+  pass "WIRING: check_prerequisites INVOKES dm-clean-regenerable-caches on the real path (behavioral)"
+else
+  fail "WIRING: dm-clean-regenerable-caches not invoked on the real path (recorded: '$(cat -- "${wire_rec}" 2>/dev/null)')"
+fi
+
 root="${work}/tree"
 mkdir --parents -- "${root}"
 git -C "${root}" init --quiet

@@ -81,14 +81,15 @@ fat=usr/bin/dm-normalize-fat-partition
 assert_has "${fat}" 'find .*-type d -print0' "FAT dir enumeration is NUL-delimited (-print0)"
 assert_has "${fat}" 'find .*-type f -print0' "FAT file enumeration is NUL-delimited (-print0)"
 assert_has "${fat}" "IFS= read -r -d ''" "FAT re-image loops read NUL records with IFS="
-assert_absent "${fat}" 'while read -r (directory|file); do' \
-   "no bare 'while read -r' over find output in the ESP re-image loops"
+assert_absent "${fat}" 'while read -r [A-Za-z_][A-Za-z0-9_]*; do' \
+   "no bare 'while read -r <var>' (any name) over find output in the ESP re-image loops"
 
 pkg=usr/bin/dm-packaging-helper-script
-## Every description-text loop keeps leading whitespace. A bare 'while read -r
-## line' (no IFS=) strips it; the word-splitting 'read -r first second _' is fine.
-assert_absent "${pkg}" '^[[:space:]]*while read -r line; do' \
-   "description loops use 'IFS= read -r line', not a whitespace-stripping bare read"
+## Every description-text loop keeps leading whitespace. A bare single-var 'while
+## read -r <var>' (no IFS=, any name) strips it; the word-splitting 'read -r first
+## second _' is fine (its '; do' does not follow a single identifier, so it is not matched).
+assert_absent "${pkg}" '^[[:space:]]*while read -r [A-Za-z_][A-Za-z0-9_]*; do' \
+   "description loops use 'IFS= read -r <var>' (any name), not a whitespace-stripping bare read"
 
 if [ "${test_failures}" -ne 0 ]; then
    printf '%s\n' "FAILED: ${test_failures} assertion(s)." >&2
