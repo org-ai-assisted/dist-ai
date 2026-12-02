@@ -311,6 +311,98 @@ def test_destroy_outcomes(
         )
 
 
+def test_queued_destroy_rechecks_the_allow_list(
+    results: Results, pl: ModuleType, pld: ModuleType
+) -> None:
+    """
+    A comm thread enqueues a destroy_comm_sock when is_user_allowed() read
+    False mid-session. That read is unsynchronized against a concurrent
+    reload's separate allow-list assignments, so it can be a transient
+    torn-read false-negative for a user who stays allowed. The control thread
+    re-checks before destroying, so a still-allowed user keeps the socket and
+    only a genuinely no-longer-allowed user loses it.
+    """
+
+    print('== a queued comm-socket destroy re-checks the allow-list ==')
+    user: str = current_username()
+    user_uid: int = pwd.getpwnam(user).pw_uid
+    with DaemonSandbox(pl, pld):
+        prep_sock_notify_pipe_once(pld)
+        pld.PrivleapdGlobal.allowed_user_name_list = [user]
+        pld.handle_control_create_msg(
+            RecordingSession(), pl.PrivleapControlClientCreateMsg(user)
+        )
+        sock_path: str = str(
+            pl.Path(pl.PrivleapCommon.comm_dir, str(user_uid))
+        )
+
+        ## Still allowed: a queued destroy (the torn-read false-negative) is a
+        ## no-op and the socket survives.
+        pld.process_destroy_comm_sock_request(user_uid)
+        results.check(
+            'a still-allowed user keeps the socket on a queued destroy',
+            os.path.exists(sock_path),
+        )
+        results.expect_eq(
+            'the socket record is kept', len(pld.PrivleapdGlobal.socket_list), 1
+        )
+
+        ## Genuinely no longer allowed: the queued destroy removes it.
+        pld.PrivleapdGlobal.allowed_user_name_list = []
+        pld.process_destroy_comm_sock_request(user_uid)
+        results.check(
+            'a no-longer-allowed user loses the socket',
+            not os.path.exists(sock_path),
+        )
+        results.expect_eq(
+            'the socket record is dropped',
+            len(pld.PrivleapdGlobal.socket_list),
+            0,
+        )
+
+
+def test_expected_disallowed_matches_by_name_when_resolution_fails(
+    results: Results, pl: ModuleType, pld: ModuleType
+) -> None:
+    """
+    The expected-disallowed deny check must not fail open if a listed name
+    transiently fails to resolve: the resolved target's canonical name is
+    matched directly, independent of a fresh uid resolution.
+    """
+
+    print('== expected-disallowed denies by name despite a resolution miss ==')
+    user: str = current_username()
+    user_group: str = grp.getgrgid(pwd.getpwnam(user).pw_gid).gr_name
+    with DaemonSandbox(pl, pld):
+        prep_sock_notify_pipe_once(pld)
+        ## The user is allowed via GROUP membership (the group path does not use
+        ## uid_matches_name_list), and expected-disallowed by name. Simulate a
+        ## transient NSS failure of every name->uid resolution: without the
+        ## canonical-name match the deny check misses and the group allow rule
+        ## fails the request OPEN to OK; the name match must keep it denied.
+        pld.PrivleapdGlobal.allowed_group_name_list = [user_group]
+        pld.PrivleapdGlobal.expected_disallowed_user_name_list = [user]
+        saved_uid_match: Any = pld.uid_matches_name_list
+        try:
+            pld.uid_matches_name_list = lambda _uid, _names: False
+            session: RecordingSession = RecordingSession()
+            pld.handle_control_create_msg(
+                session, pl.PrivleapControlClientCreateMsg(user)
+            )
+            results.expect_eq(
+                'denied as expected-disallowed by canonical name',
+                session.reply_names(),
+                ['EXPECTED_DISALLOWED_USER'],
+            )
+        finally:
+            pld.uid_matches_name_list = saved_uid_match
+        results.expect_eq(
+            'no socket was created for the denied account',
+            len(pld.PrivleapdGlobal.socket_list),
+            0,
+        )
+
+
 def test_destroy_survives_a_missing_socket_file(
     results: Results, pl: ModuleType, pld: ModuleType
 ) -> None:
@@ -1258,6 +1350,13 @@ def main() -> int:
 
     run_test(results, test_create_refuses_the_accounts_it_should, pl, pld)
     run_test(results, test_destroy_outcomes, pl, pld)
+    run_test(results, test_queued_destroy_rechecks_the_allow_list, pl, pld)
+    run_test(
+        results,
+        test_expected_disallowed_matches_by_name_when_resolution_fails,
+        pl,
+        pld,
+    )
     run_test(results, test_destroy_survives_a_missing_socket_file, pl, pld)
     run_test(results, test_pruning_removes_no_longer_allowed_accounts, pl, pld)
     run_test(results, test_group_membership_is_re_read_every_time, pl, pld)
