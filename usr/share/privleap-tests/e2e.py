@@ -126,6 +126,11 @@ def main() -> int:
     os.makedirs('/etc/privleap', exist_ok=True)
     e2e_lib.mount_tmpfs('/etc/privleap')
     e2e_lib.write_config('/etc/privleap/conf.d', user, workdir)
+    ## privleapd also reads /usr/lib and /usr/local/etc config dirs. In a full run
+    ## a sibling package's config there (a persistent user the install never
+    ## created) would abort the daemon's config load. Expose only privleap's own
+    ## base config, confined to this namespace.
+    e2e_lib.isolate_aux_config_dirs()
     ## privleapd runs the shim from a hardcoded absolute path, which is right
     ## for a privilege-escalation daemon but means a checkout's shim is never
     ## the one executed. Bind the checkout's copy over the installed path, so

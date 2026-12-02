@@ -241,6 +241,9 @@ def main() -> int:
     os.makedirs("/etc/privleap", exist_ok=True)
     e2e_lib.mount_tmpfs("/etc/privleap")
     e2e_lib.write_config("/etc/privleap/conf.d", user, workdir)
+    ## Expose only privleap's own base config from /usr/lib (+ empty /usr/local/etc),
+    ## so a sibling package's config there cannot abort the daemon's config load.
+    e2e_lib.isolate_aux_config_dirs()
     ## privleapd runs the shim from a hardcoded absolute path, so a checkout run
     ## would otherwise exercise the INSTALLED shim; bind the checkout's copy so
     ## the post-fuzz authorized-action check tests the shim under test.

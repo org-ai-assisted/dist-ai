@@ -223,6 +223,12 @@ def install_repo_dropin(repo: str, restorer: Restorer) -> None:
     repo_bin: str = os.path.join(repo, 'usr/bin/privleapd')
     repo_pp: str = os.path.join(repo, 'usr/lib/python3/dist-packages')
     repo_shim: str = os.path.join(repo, 'usr/libexec/privleap/shim.py')
+    ## The checkout's base config dir holds ONLY privleap.conf. Binding it over
+    ## /usr/lib/privleap/conf.d (same namespace trick as the shim) hides any
+    ## sibling package's config installed there in a full run -- whose unknown
+    ## persistent user would otherwise abort privleapd's config load. /etc is
+    ## already moved aside and restored below.
+    repo_confdir: str = os.path.join(repo, 'usr/lib/privleap/conf.d')
     ## privleapd runs the shim from a hardcoded absolute path, so overriding
     ## ExecStart alone still leaves the INSTALLED shim executing every action.
     ## BindPaths gives the unit its own mount namespace with the checkout's
@@ -248,6 +254,13 @@ def install_repo_dropin(repo: str, restorer: Restorer) -> None:
             file=sys.stderr,
         )
         raise SystemExit(2)
+    if not os.path.isfile(os.path.join(repo_confdir, 'privleap.conf')):
+        print(
+            f"FATAL: PRIVLEAP_REPO='{repo}' has no usr/lib/privleap/conf.d/"
+            'privleap.conf; cannot isolate the base config dir.',
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
     dropin_preexisted: bool = os.path.isdir(DROPIN_DIR)
     os.makedirs(DROPIN_DIR, exist_ok=True)
     with open(DROPIN_FILE, 'w', encoding='utf-8') as handle:
@@ -257,6 +270,7 @@ def install_repo_dropin(repo: str, restorer: Restorer) -> None:
             f"ExecStart={repo_bin}\n"
             f"Environment=PYTHONPATH={repo_pp}\n"
             f"BindPaths={repo_shim}:{INSTALLED_SHIM}\n"
+            f"BindPaths={repo_confdir}:{e2e_lib.BASE_CONFDIR}\n"
         )
 
     def restore_dropin() -> None:
@@ -356,9 +370,18 @@ def main() -> int:
                  check=False).stdout)
         return results.report('live-daemon e2e (systemd)')
 
-    sock_path: str = f"/run/privleapd/comm/{user}"
-    if not e2e_lib.wait_for_socket(sock_path):
+    ## privleapd names each comm socket by the caller's UID, not username
+    ## (matches e2e.py / session_fuzz.py).
+    sock_path: str = f"/run/privleapd/comm/{info.pw_uid}"
+    socket_created: bool = e2e_lib.wait_for_socket(sock_path)
+    ## Record it as a check: a bare FATAL+return here passes report() with only
+    ## the service-start check counted -> a false green that hid both this and
+    ## the username/UID socket-path bug for every run.
+    results.check('privleapd created the caller comm socket', socket_created)
+    if not socket_created:
         print('FATAL: privleapd did not create the comm socket in time.')
+        print(sh(['journalctl', '-u', 'privleapd', '-n', '30', '--no-pager'],
+                 check=False).stdout)
         return results.report('live-daemon e2e (systemd)')
 
     baseline_restarts: int = svc_nrestarts()
