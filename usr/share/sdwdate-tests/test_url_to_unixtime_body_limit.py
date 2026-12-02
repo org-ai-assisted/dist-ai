@@ -16,32 +16,21 @@ with stream=True and a 'response' hook that closes every response (terminal and
 redirect) before any caller reads its body, so only the already-parsed headers
 are retained.
 
-Two layers:
-  * static -- the request is wired with stream=True + the close hook, and the
-    hook function exists;
-  * functional -- the real close_response_body hook closes the response it is
-    handed and returns it (requests keeps the returned response).
+The core test drives the REAL request entrypoint
+(request_data_from_remote_server) with the network boundary replaced by a
+recorder, and asserts the arguments it actually hands requests.get: streaming
+on, and the close hook installed. That binds the guarantee to the live call, so
+a request that silently reverted to stream=False / hooks={} fails -- unlike a
+source-text match, which a comment could satisfy. A direct hook unit test
+confirms the hook truly closes the body.
 
 Subject resolved via fuzz_sdwdate (SDWDATE_REPO -> checkout, else installed),
 the single source the suite uses to import url_to_unixtime.
 """
 
-import os
 import unittest
 
 import fuzz_sdwdate
-
-U2U_REL = "usr/bin/url_to_unixtime"
-
-
-def _read_source() -> str:
-    repo = os.environ.get("SDWDATE_REPO", "").strip()
-    path = os.path.join(repo if repo else "/", U2U_REL)
-    if not os.path.exists(path):
-        raise AssertionError(
-            "%s not found -- install sdwdate or set SDWDATE_REPO" % path)
-    with open(path, "r", encoding="ascii") as handle:
-        return handle.read()
 
 
 class _RecordingResponse:
@@ -58,32 +47,18 @@ class _RecordingResponse:
         raise AssertionError("response body was read instead of closed")
 
 
-class UrlToUnixtimeBodyLimitStaticTest(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.text = _read_source()
+class _FakeRequests:
+    """Captures the kwargs of the single requests.get the entrypoint makes."""
 
-    def test_request_streams(self) -> None:
-        self.assertIn(
-            "stream=True", self.text,
-            "request_data_from_remote_server must pass stream=True so the "
-            "body is not auto-downloaded")
+    def __init__(self) -> None:
+        self.calls = []
 
-    def test_request_wires_close_hook(self) -> None:
-        self.assertIn(
-            "hooks=", self.text,
-            "request must install a response hook")
-        self.assertIn(
-            "close_response_body", self.text,
-            "the response hook must be close_response_body")
-
-    def test_close_hook_defined(self) -> None:
-        self.assertIn(
-            "def close_response_body", self.text,
-            "close_response_body hook function must exist")
+    def get(self, url, **kwargs):
+        self.calls.append((url, kwargs))
+        return _RecordingResponse()
 
 
-class UrlToUnixtimeBodyLimitFunctionalTest(unittest.TestCase):
+class _U2UBase(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         try:
@@ -96,9 +71,40 @@ class UrlToUnixtimeBodyLimitFunctionalTest(unittest.TestCase):
             self.fail(
                 "could not import url_to_unixtime -- python3-requests is a "
                 "declared test dependency and must be present")
-        if not hasattr(self.u2u, "close_response_body"):
-            self.fail("url_to_unixtime lacks the close_response_body hook")
 
+
+class UrlToUnixtimeRequestStreamsTest(_U2UBase):
+    def test_entrypoint_streams_and_installs_close_hook(self) -> None:
+        self.assertTrue(
+            hasattr(self.u2u, "request_data_from_remote_server"),
+            "url_to_unixtime must expose request_data_from_remote_server")
+        self.assertTrue(
+            hasattr(self.u2u, "close_response_body"),
+            "url_to_unixtime must expose the close_response_body hook")
+
+        fake = _FakeRequests()
+        original = self.u2u.requests
+        self.u2u.requests = fake
+        try:
+            self.u2u.request_data_from_remote_server(
+                "127.0.0.1", 9050, "http://example.invalid/")
+        finally:
+            self.u2u.requests = original
+
+        self.assertEqual(
+            len(fake.calls), 1,
+            "entrypoint must issue exactly one requests.get")
+        _url, kwargs = fake.calls[0]
+        self.assertIs(
+            kwargs.get("stream"), True,
+            "request must set stream=True so the body is not auto-downloaded")
+        hooks = kwargs.get("hooks") or {}
+        self.assertIs(
+            hooks.get("response"), self.u2u.close_response_body,
+            "request must install close_response_body as the response hook")
+
+
+class UrlToUnixtimeCloseHookTest(_U2UBase):
     def test_hook_closes_response(self) -> None:
         response = _RecordingResponse()
         self.u2u.close_response_body(response)

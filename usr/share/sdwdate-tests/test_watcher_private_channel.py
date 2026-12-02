@@ -19,52 +19,69 @@ The fix (org-ai-assisted/sdwdate PR #18) replaces the FIFO with a bash coproc:
 an anonymous pipe owned by the shell, read through its file descriptor. There
 is no pathname for another user to open.
 
-Static assertions over the shipped script (SDWDATE_REPO -> that checkout, else
-the installed copy).
+A full run needs inotifywait plus the /run/sdwdate owner setup (root), so these
+assertions read the shipped script (SDWDATE_REPO -> that checkout, else the
+installed copy). The reader check binds to the coproc's own fd, so a bare `<&`
+(e.g. the `<&0` stdin trap) cannot satisfy it; comments are stripped first.
 """
 
 import os
+import re
 import unittest
 
 WATCHER_REL = "usr/libexec/sdwdate/sdwdate-start-anondate-set-file-watcher"
 
 
-def _read_watcher() -> str:
+def _read_watcher():
     repo = os.environ.get("SDWDATE_REPO", "").strip()
     path = os.path.join(repo if repo else "/", WATCHER_REL)
     if not os.path.exists(path):
         raise AssertionError(
             "%s not found -- install sdwdate or set SDWDATE_REPO" % path)
     with open(path, "r", encoding="ascii") as handle:
-        return handle.read()
+        text = handle.read()
+    code = "\n".join(
+        ln for ln in text.splitlines() if not ln.strip().startswith("#"))
+    return code
 
 
 class WatcherPrivateChannelTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cls.text = _read_watcher()
+        cls.code = _read_watcher()
 
     def test_no_named_fifo(self) -> None:
         self.assertNotIn(
-            "mkfifo", self.text,
+            "mkfifo", self.code,
             "watcher must not create a named FIFO -- a predictable pathname "
             "lets a local user open the channel and steal events")
 
     def test_no_temp_path_channel(self) -> None:
         self.assertNotIn(
-            "mktemp", self.text,
+            "mktemp", self.code,
             "watcher must not source its event channel from a temp pathname")
 
     def test_uses_private_coproc(self) -> None:
-        self.assertIn(
-            "coproc", self.text,
-            "watcher must relay events over a private coproc pipe")
+        self.assertTrue(
+            re.search(r"\bcoproc\s+(\w+)", self.code),
+            "watcher must relay events over a named private coproc pipe")
 
-    def test_reads_from_descriptor(self) -> None:
-        ## The reader loop consumes the coproc's stdout fd, not a path.
-        self.assertIn(
-            "<&", self.text,
-            "watcher reader loop must read from the coproc file descriptor")
+    def test_reader_consumes_coproc_fd(self) -> None:
+        ## The coproc fd is captured from the coproc array, and the reader loop
+        ## redirects from THAT fd variable -- not an arbitrary descriptor.
+        fd_assign = re.search(
+            r"(\w+)=\"?\$\{(\w+)\[0\]\}", self.code)
+        self.assertIsNotNone(
+            fd_assign,
+            "watcher must capture the coproc read fd from ${<coproc>[0]}")
+        fd_var, coproc_name = fd_assign.group(1), fd_assign.group(2)
+        self.assertTrue(
+            re.search(r"\bcoproc\s+%s\b" % re.escape(coproc_name), self.code),
+            "the fd must come from the coproc named %r" % coproc_name)
+        self.assertTrue(
+            re.search(r"<&\s*\"?\$\{%s\}" % re.escape(fd_var), self.code),
+            "the reader loop must read from the coproc fd ${%s}, not a bare "
+            "descriptor such as <&0" % fd_var)
 
 
 if __name__ == "__main__":
