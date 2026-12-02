@@ -226,8 +226,8 @@ def phase_named_properties(results: Results) -> None:
     bare: Any = pl.PrivleapAction.__new__(pl.PrivleapAction)
     bare.action_name = "unrestricted"
     bare.action_command = "echo x"
-    bare.auth_uids = []
-    bare.auth_gids = []
+    bare.auth_user_names = []
+    bare.auth_group_names = []
     bare.target_uid = None
     bare.target_gid = None
     bare.auth_restricted = False
@@ -267,6 +267,44 @@ def phase_named_properties(results: Results) -> None:
         "P5 nonexistent caller -> USER_MISSING",
         d.authorize_user(act_root_only, caller_uid("definitely-no-such-user-zzz")),
         status.USER_MISSING,
+    )
+
+
+def phase_dynamic_resolution(results: Results) -> None:
+    """Regression: AuthorizedUsers is resolved at AUTHORIZATION time, not frozen
+    when the action is built. A name that is unresolvable at build time (an
+    account created later, or privleapd parsing its config in an early-boot / NSS
+    window) must still authorize once the account is resolvable -- the old
+    parse-time-freeze silently dropped it and denied that account EVERY action
+    until a `leapctl --reload`. Build an action authorizing an existing non-root
+    user while normalize_user_id is forced to return None (the account looks
+    unresolvable at build), then restore it and confirm the REAL authorize_user
+    authorizes that user. Pre-fix the UID list is frozen empty -> UNAUTHORIZED."""
+
+    print("== dynamic (non-frozen) user resolution ==")
+    status = d.PrivleapdAuthStatus
+    target: str | None = None
+    for name in real_usernames():
+        if pwd.getpwnam(name).pw_uid != 0:
+            target = name
+            break
+    if target is None:
+        results.check("dynamic-resolution: a non-root user exists", False)
+        return
+
+    ## Save the real staticmethod descriptor and force every resolution during
+    ## construction to fail, i.e. the account is unresolvable at build time.
+    saved: Any = pl.PrivleapCommon.__dict__["normalize_user_id"]
+    pl.PrivleapCommon.normalize_user_id = staticmethod(lambda _id: None)
+    try:
+        action: Any = make_action([target], None)
+    finally:
+        pl.PrivleapCommon.normalize_user_id = saved
+
+    results.expect_eq(
+        f"user '{target}' unresolvable at build still authorized afterwards",
+        d.authorize_user(action, caller_uid(target)),
+        status.AUTHORIZED,
     )
 
 
@@ -454,6 +492,7 @@ def run(seed: int, iterations: int, results: Results) -> None:
 
     rng: random.Random = random.Random(seed)
     phase_named_properties(results)
+    phase_dynamic_resolution(results)
     phase_oracle_hardening(results)
     phase_is_user_allowed(results)
     phase_random_equivalence(results, rng, iterations)

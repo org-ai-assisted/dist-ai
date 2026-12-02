@@ -500,7 +500,7 @@ def _authz_model_py(exists, is_root, restricted, in_uids, in_gid):
     return AuthStatus.UNAUTHORIZED
 
 
-def _make_authz_action(restricted, in_uids, in_gid, uid):
+def _make_authz_action(restricted, in_uids, in_gid):
     ## The constructor mandates at least one auth user/group (every real action
     ## is restricted); pass a placeholder to get a valid object, then set the
     ## three decision inputs authorize_user actually reads. This exercises
@@ -515,8 +515,12 @@ def _make_authz_action(restricted, in_uids, in_gid, uid):
         target_group_id=None,
     )
     action.auth_restricted = restricted
-    action.auth_uids = [uid] if in_uids else []
-    action.auth_gids = [7] if in_gid else []
+    ## auth_uids / auth_gids resolve FRESH from the name lists (properties), so
+    ## drive the two decision inputs via names; _authz_enumerate mocks
+    ## normalize_user_id / normalize_group_id to resolve a non-empty list to the
+    ## caller uid / gid 7 (matching fake_getgrouplist), so in_uids / in_gid hold.
+    action.auth_user_names = ["verify-authz-u"] if in_uids else []
+    action.auth_group_names = ["verify-authz-g"] if in_gid else []
     return action
 
 
@@ -528,9 +532,15 @@ def _authz_enumerate(report=True):
     than printed as a FAIL.
     """
     import pwd as real_pwd  # pylint: disable=import-outside-toplevel
+    import grp as real_grp  # pylint: disable=import-outside-toplevel
 
     orig_getpwuid = privleapd.pwd.getpwuid
     orig_getgrouplist = privleapd.os.getgrouplist
+    ## auth_uids / auth_gids are properties resolving the name lists via these
+    ## staticmethods; mock them so a non-empty list resolves to the caller uid /
+    ## gid 7. Save the raw staticmethod descriptors for an exact restore.
+    orig_norm_user = PrivleapCommon.__dict__["normalize_user_id"]
+    orig_norm_group = PrivleapCommon.__dict__["normalize_group_id"]
     try:
         for exists in (False, True):
             for is_root in (False, True):
@@ -553,10 +563,26 @@ def _authz_enumerate(report=True):
                             ):
                                 return [7] if _in_gid else [99]
 
+                            def fake_norm_user(_name, _uid=uid):
+                                return real_pwd.struct_passwd(
+                                    ("verifyuser", "x", _uid, 500, "", "", "")
+                                )
+
+                            def fake_norm_group(_name):
+                                return real_grp.struct_group(
+                                    ("verifygroup", "x", 7, [])
+                                )
+
                             privleapd.pwd.getpwuid = fake_getpwuid
                             privleapd.os.getgrouplist = fake_getgrouplist
+                            PrivleapCommon.normalize_user_id = staticmethod(
+                                fake_norm_user
+                            )
+                            PrivleapCommon.normalize_group_id = staticmethod(
+                                fake_norm_group
+                            )
                             action = _make_authz_action(
-                                restricted, in_uids, in_gid, uid
+                                restricted, in_uids, in_gid
                             )
                             real = privleapd.authorize_user(action, uid)
                             model = _authz_model_py(
@@ -583,6 +609,8 @@ def _authz_enumerate(report=True):
     finally:
         privleapd.pwd.getpwuid = orig_getpwuid
         privleapd.os.getgrouplist = orig_getgrouplist
+        PrivleapCommon.normalize_user_id = orig_norm_user
+        PrivleapCommon.normalize_group_id = orig_norm_group
     return False
 
 
