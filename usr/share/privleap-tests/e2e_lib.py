@@ -277,93 +277,62 @@ def bind_repo_shim() -> bool:
 ## privleapd reads THREE config directories (hardcoded, no override):
 ## /usr/lib/privleap/conf.d, /etc/privleap/conf.d, /usr/local/etc/privleap/conf.d.
 ## The suites control only /etc. In a full dist-ai run a sibling package installs
-## its own config into the shared /usr/lib/privleap/conf.d (e.g. systemcheck.conf,
-## whose persistent user the file-tree install never created via adduser), and
-## privleapd treats a persistent-user-not-found as a fatal parse error and aborts
-## the WHOLE initial config load -- so the test daemon never starts. Isolate the
-## auxiliary dirs so no foreign config can reach the test daemon.
+## its own config into the shared /usr/lib/privleap/conf.d (e.g. a [persistent-users]
+## entry for a user the file-tree install never created via adduser), and privleapd
+## treats a persistent-user-not-found as a fatal parse error and aborts the WHOLE
+## initial config load -- so the test daemon never starts. EMPTY the auxiliary dirs
+## so only the /etc test config reaches the daemon.
+##
+## privleap's own /usr/lib/privleap/conf.d/privleap.conf only marks root (User=0)
+## persistent; the suites attribute requests to an unprivileged caller and never
+## need root's persistent socket, so dropping it is harmless and far simpler than
+## re-exposing it root:root across every lane.
 BASE_CONFDIR: str = '/usr/lib/privleap/conf.d'
 LOCAL_CONFDIR: str = '/usr/local/etc/privleap/conf.d'
 
 
-def _reduce_confdir_to_base(target_dir: str, base_conf_src: str) -> None:
-    """Make target_dir hold EXACTLY privleap.conf, copied from base_conf_src
-    (root-owned 0644). Removes every other entry. The disposable-env isolation
-    path (no mount namespace); unit-testable on any directory. os.chown is
-    best-effort so a non-root unit test can exercise the reduction logic; the
-    e2e lane runs as root and gets the production ownership."""
-    os.makedirs(target_dir, exist_ok=True)
+def _clear_confdir(target_dir: str) -> None:
+    """Remove every entry in target_dir (a real directory). Refuses a SYMLINKED
+    target_dir so a planted symlink cannot redirect the deletion to another
+    tree, and unlinks a child symlink rather than following it. No-op if the
+    directory does not exist. Unit-testable on any directory."""
+    if os.path.islink(target_dir):
+        raise RuntimeError(
+            f"refusing to clear a symlinked config dir: {target_dir}")
+    if not os.path.isdir(target_dir):
+        return
     for name in os.listdir(target_dir):
         victim: str = os.path.join(target_dir, name)
-        if os.path.isdir(victim) and not os.path.islink(victim):
-            shutil.rmtree(victim)
-        else:
+        if os.path.islink(victim) or not os.path.isdir(victim):
             os.unlink(victim)
-    dst: str = os.path.join(target_dir, 'privleap.conf')
-    shutil.copyfile(base_conf_src, dst)
-    try:
-        os.chown(dst, 0, 0)
-    except PermissionError:
-        pass
-    ## 0644 root:root is what privleapd's check_secure_file_permissions requires.
-    os.chmod(dst, 0o644)  # nosec B103 -- root-owned base config, matches production
-
-
-def _base_config_source() -> str:
-    """The authoritative privleap.conf to expose: the checkout's when
-    PRIVLEAP_REPO is set (the suites are checkout-driven), else the installed
-    one. FATAL if the checkout lacks it -- running with a different base config
-    and reporting a pass is worse than not running."""
-    repo: str | None = os.environ.get('PRIVLEAP_REPO')
-    if repo:
-        candidate: str = os.path.join(repo, 'usr/lib/privleap/conf.d/privleap.conf')
-        if not os.path.isfile(candidate):
-            print(
-                f"FATAL: PRIVLEAP_REPO='{repo}' has no usr/lib/privleap/conf.d/"
-                'privleap.conf; cannot isolate the base config dir.',
-                file=sys.stderr,
-            )
-            raise SystemExit(2)
-        return candidate
-    return os.path.join(BASE_CONFDIR, 'privleap.conf')
+        else:
+            shutil.rmtree(victim)
 
 
 def isolate_aux_config_dirs() -> None:
-    """Expose ONLY privleap's own privleap.conf from /usr/lib/privleap/conf.d and
-    empty /usr/local/etc/privleap/conf.d, so a sibling package's config installed
-    there cannot leak into the test daemon. Mirrors bind_repo_shim's
-    namespace-vs-disposable split; call AFTER write_config and BEFORE any home
-    tmpfs that would hide the checkout."""
-    base_src: str = _base_config_source()
-    ## Read the base config NOW: a later tmpfs over the mount point (or a home
-    ## remount hiding the checkout) must not make the source unreadable.
-    with open(base_src, 'rb') as handle:
-        base_bytes: bytes = handle.read()
-
+    """Empty /usr/lib/privleap/conf.d and /usr/local/etc/privleap/conf.d so a
+    sibling package's config there cannot abort the test daemon's config load.
+    Mirrors bind_repo_shim's namespace-vs-disposable split; call AFTER
+    write_config. /etc is isolated separately by the caller."""
     if disposable_env():
         ## No namespace: the container is disposable and suites run serially, so
-        ## reducing the real dirs is safe (a real host would never do this).
-        _reduce_confdir_to_base(BASE_CONFDIR, base_src)
-        if os.path.isdir(LOCAL_CONFDIR):
-            for name in os.listdir(LOCAL_CONFDIR):
-                victim: str = os.path.join(LOCAL_CONFDIR, name)
-                if os.path.isdir(victim) and not os.path.islink(victim):
-                    shutil.rmtree(victim)
-                else:
-                    os.unlink(victim)
+        ## clearing the real dirs is safe (a real host would never do this).
+        _clear_confdir(BASE_CONFDIR)
+        _clear_confdir(LOCAL_CONFDIR)
         return
 
-    ## Namespace: lay a fresh tmpfs over each aux dir (confined to this run) and
-    ## write only the base config into /usr/lib's shadow.
-    os.makedirs(BASE_CONFDIR, exist_ok=True)
-    subprocess.run(['mount', '-t', 'tmpfs', 'tmpfs', BASE_CONFDIR], check=True)
-    dst: str = os.path.join(BASE_CONFDIR, 'privleap.conf')
-    with open(dst, 'wb') as handle:
-        handle.write(base_bytes)
-    os.chown(dst, 0, 0)
-    os.chmod(dst, 0o644)  # nosec B103 -- root-owned base config, matches production
-    if os.path.isdir(LOCAL_CONFDIR):
-        subprocess.run(['mount', '-t', 'tmpfs', 'tmpfs', LOCAL_CONFDIR], check=True)
+    ## Namespace: an empty tmpfs over each dir shadows the real one for this run
+    ## only. mode=0755 root:root (tmpfs defaults to a world-writable 1777, which
+    ## privleapd's check_secure_file_permissions rejects -- it would skip the
+    ## dir rather than read it empty, and leave a surprising insecure-dir log).
+    ## LOCAL_CONFDIR usually does not exist; only shadow it when it does, so this
+    ## never creates a stray real directory that outlives the namespace.
+    for confdir in (BASE_CONFDIR, LOCAL_CONFDIR):
+        if not os.path.isdir(confdir):
+            continue
+        subprocess.run(
+            ['mount', '-t', 'tmpfs', '-o', 'mode=0755', 'tmpfs', confdir],
+            check=True)
 
 
 def daemon_env() -> dict[str, str]:

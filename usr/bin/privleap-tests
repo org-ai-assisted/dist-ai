@@ -149,6 +149,13 @@ printf '%s\n' '############### Hypothesis property tests ##################'
 run_pytest "${tests_dir}/test_property.py"
 
 printf '%s\n' ''
+printf '%s\n' '############### aux config-dir isolation ##################'
+## Separate run_pytest: test_property module-skips when privleap is absent
+## (pytest rc=5 -> suite SKIP); this unit test needs no daemon and always runs,
+## so mixing them would mask that skip semantics.
+run_pytest "${tests_dir}/test_base_config_isolation.py"
+
+printf '%s\n' ''
 if [ "${overall}" != '0' ]; then
   printf '%s\n' 'privleap-tests: OVERALL RESULT: FAIL'
   exit 1
