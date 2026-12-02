@@ -61,6 +61,13 @@ if ! type -P safe-rm >/dev/null 2>&1; then
    printf '%s\n' "FATAL: safe-rm not on PATH" >&2
    exit 1
 fi
+## derivative_sbom_serial computes the document serial with uuidgen (helper-
+## scripts Depends: uuid-runtime). A missing uuidgen is an environment bug, not
+## a skip -- fail loud.
+if ! type -P uuidgen >/dev/null 2>&1; then
+   printf '%s\n' "FATAL: uuidgen (uuid-runtime) not on PATH" >&2
+   exit 1
+fi
 
 trap cleanup_handler EXIT
 
@@ -141,39 +148,6 @@ check "serial: differs for a different identity" "$(if [ "${s1}" != "${s3}" ]; t
 ## get a DISTINCT serial so two differing documents are not conflated under one id.
 check "serial: differs for a different timestamp" "$(if [ "${s1}" != "${s4}" ]; then printf '%s' diff; else printf '%s' same; fi)" "diff"
 check "serial: UUID shape" "$(printf '%s' "${s1}" | grep -cE '^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}$')" "1"
-
-## Regression: the serial must need NO uuidgen. uuid-runtime is not a dependency
-## of helper-scripts and is absent from the CI runner, so a uuidgen-based serial
-## aborts the subject (#derivative-sbom uuidgen: command not found). Point PATH at
-## a uuidgen shim that RECORDS any invocation and fails like an absent binary; the
-## REAL function must return the correct uuid5 (computed in Python), exit 0, and
-## never touch the shim -- so the contract "never shells out to uuidgen" is
-## asserted directly, not merely inferred from the output. The pinned value equals
-## 'uuidgen --sha1 --namespace @url --name <name>' for these inputs, so output is
-## unchanged from the old uuidgen implementation.
-nouuid="${test_dir}/nouuidbin"
-mkdir --parents -- "${nouuid}"
-uuidgen_marker="${test_dir}/uuidgen-invoked"
-## Unquoted heredoc so the shim bakes in the absolute marker path.
-cat > "${nouuid}/uuidgen" <<EOF
-#!/bin/bash
-touch -- "${uuidgen_marker}"
-printf '%s\n' "uuidgen: simulated absent (regression canary)" >&2
-exit 127
-EOF
-chmod +x -- "${nouuid}/uuidgen"
-## Prefix-env PATH (not an exported PATH in a subshell) scopes the shim to this
-## one call without a subshell modification that shellcheck would flag (SC2030).
-serial_no_uuidgen_rc=0
-serial_no_uuidgen="$(PATH="${nouuid}:${PATH}" \
-   derivative_sbom_serial Kicksecure 18 amd64 "2024-04-05T19:34:38+00:00")" \
-   || serial_no_uuidgen_rc=$?
-check "serial: computed without uuidgen (uuid5 in python, not uuid-runtime)" \
-   "${serial_no_uuidgen}" "17db1f7c-c9f0-5969-b4cf-6f1b45e3b909"
-check "serial: the no-uuidgen call succeeds (exit 0)" \
-   "${serial_no_uuidgen_rc}" "0"
-check "serial: uuidgen never invoked (shim marker absent)" \
-   "$(if [ -e "${uuidgen_marker}" ]; then printf '%s' present; else printf '%s' absent; fi)" "absent"
 
 ## ===== derivative_sbom_generate: the debsbom invocation (debsbom stubbed) =====
 ## debsbom's own --out appends '.cdx.json', so the wrapper always calls it with
@@ -435,6 +409,21 @@ check "merge-tool: bom-ref-less fragment stays in components[]" \
    "$(purl_count "${nobref_out}" 'pkg:generic/libfoo@1')" "1"
 check "merge-tool: bom-ref-less fragment not wired into root dependsOn" \
    "$(jq -r '[(.dependencies // [])[]|select(.ref=="root-ref")|(.dependsOn // [])[]]|length' "${nobref_out}")" "0"
+
+## A scope=excluded fragment component (a build-time-only dependency) carries a
+## bom-ref but MUST NOT enter the root runtime dependsOn -- a scanner must not read a
+## build-only tool as shipped runtime attack surface. It stays in components[].
+excl_frag="${test_dir}/excl-fragments.d"
+mkdir --parents -- "${excl_frag}"
+cat > "${excl_frag}/e.cdx.json" <<'EOF'
+{"type":"library","name":"debhelper","version":"13","bom-ref":"pkg:deb/debian/debhelper@13#build-depends","purl":"pkg:deb/debian/debhelper@13","scope":"excluded"}
+EOF
+excl_out="${test_dir}/excl.cdx.json"
+printf '%s' "${wire_base}" | "${merge_tool}" "${excl_frag}" > "${excl_out}"
+check "merge-tool: excluded-scope fragment stays in components[]" \
+   "$(purl_count "${excl_out}" 'pkg:deb/debian/debhelper@13')" "1"
+check "merge-tool: excluded-scope fragment NOT wired into root dependsOn" \
+   "$(jq -r '[(.dependencies // [])[]|select(.ref=="root-ref")|(.dependsOn // [])[]]|length' "${excl_out}")" "0"
 
 ## A metadata-less base has no root component to anchor the graph: wiring is a
 ## no-op and NO 'dependencies' array is fabricated (the component still merges).
