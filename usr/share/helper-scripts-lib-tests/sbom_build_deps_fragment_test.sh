@@ -265,6 +265,16 @@ check "symlink safety: pre-planted <out>.tmp symlink target untouched" \
 check "symlink safety: output is a real fragment, not the symlink target" \
    "$(jq -r '.components | length' "${sym_out}")" "5"
 
+## stray temp reclaim: a '.build-deps-*.tmp' from an abnormally-killed prior run must
+## be removed, so a reused rootfs never ships an orphaned partial fragment.
+tmp_dir="${test_dir}/tmpdir"
+mkdir --parents -- "${tmp_dir}"
+printf '%s' "PARTIAL" > "${tmp_dir}/.build-deps-deadbeef.tmp"
+"${subject}" --distdir "${distdir}" --dpkg-status "${status}" \
+   --out "${tmp_dir}/build-deps.cdx.json" 2>/dev/null
+check "stray-tmp reclaim: orphaned .build-deps-*.tmp removed" \
+   "$(find "${tmp_dir}" -maxdepth 1 -name '.build-deps-*.tmp' | wc -l)" "0"
+
 ## --require-nonempty: hard error when no installed package has a .buildinfo.
 empty_status="${test_dir}/empty-status"
 printf '%s\n' 'Package: unrelated' 'Status: install ok installed' 'Version: 1' 'Architecture: amd64' '' \
