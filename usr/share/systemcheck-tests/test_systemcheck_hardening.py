@@ -371,6 +371,9 @@ class LauncherSingleSource(unittest.TestCase):
             r'--unit=["\']?systemcheck-run-\$\$\.service', text)
         self.assertIsNotNone(
             unit_arg, 'launcher has no systemd-run --unit=systemcheck-run-<pid>')
+        ## assertIsNotNone above already fails the test if either is None; narrow
+        ## for mypy (assertIsNotNone is not a type guard) before .start().
+        assert reset is not None and unit_arg is not None
         self.assertLess(
             reset.start(), unit_arg.start(),
             'reset-failed must PRECEDE the systemd-run --unit invocation; a reset '

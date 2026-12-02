@@ -246,8 +246,8 @@ def _run_capture(cmd, *, timeout, text: bool = True, stdin=None):
     captured output as subprocess.run would, raising TimeoutExpired on a genuine
     overrun. The join is itself bounded, so a process that escapes the group kill
     (a setsid double-fork) caps the wait instead of reintroducing the hang."""
-    empty = '' if text else b''
-    captured: "dict[str, object]" = {}
+    empty: "str | bytes" = '' if text else b''
+    captured: "dict[str, str | bytes]" = {}
 
     def _drain(name, stream):
         try:
@@ -844,6 +844,9 @@ def bwrap_available() -> bool:
                 _BWRAP_OK = probe.returncode == 0
             except (OSError, subprocess.SubprocessError):
                 _BWRAP_OK = False
+    ## The guard above sets it on every path; narrow for mypy (a `global` is not
+    ## narrowed across the function body).
+    assert _BWRAP_OK is not None
     return _BWRAP_OK
 
 
@@ -871,6 +874,8 @@ def bwrap_overlay_available() -> bool:
                 _BWRAP_OVERLAY_OK = probe.returncode == 0
             except (OSError, subprocess.SubprocessError):
                 _BWRAP_OVERLAY_OK = False
+    ## Set on every path above; narrow for mypy (a `global` is not narrowed).
+    assert _BWRAP_OVERLAY_OK is not None
     return _BWRAP_OVERLAY_OK
 
 
