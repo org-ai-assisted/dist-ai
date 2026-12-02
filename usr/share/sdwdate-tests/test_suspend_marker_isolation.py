@@ -116,6 +116,23 @@ class SuspendMarkerIsolationTest(unittest.TestCase):
                     "%s still references the daemon-writable /run/sdwdate/%s"
                     % (name, marker))
 
+    def test_os_open_call_declares_both_flags(self) -> None:
+        ## O_EXCL alone already refuses a symlink or an existing file, so the
+        ## behavioral checks cannot isolate O_NOFOLLOW removal. Require BOTH
+        ## flags in the real os.open() argument text (inline comments stripped,
+        ## so a flag surviving only in a comment does not count) -- this is what
+        ## detects dropping either flag by itself.
+        code = _code("usr/libexec/sdwdate/suspend-pre")
+        match = re.search(r"os\.open\((?P<args>.*?)\)", code, re.DOTALL)
+        self.assertIsNotNone(
+            match, "suspend-pre must create markers via os.open()")
+        args = match.group("args")
+        for flag in ("O_EXCL", "O_NOFOLLOW"):
+            self.assertIn(
+                flag, args,
+                "suspend-pre os.open() must pass %s (removing it alone must "
+                "fail this test)" % flag)
+
 
 class SuspendMarkerCreationBehaviorTest(unittest.TestCase):
     """Run the REAL creation program; prove O_EXCL + O_NOFOLLOW semantics."""
