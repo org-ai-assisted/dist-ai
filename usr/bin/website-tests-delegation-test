@@ -167,17 +167,35 @@ else
    fail 'webcheck-cspell-sandbox not found for the delegation-contract check'
 fi
 
-## The delegation branch fires only when the local mobile probe returns 77 (no local
-## Playwright). If a local browser is present the branch is unreachable here.
+## The sandbox-delegation and in-sandbox-guard branches fire only when the local mobile
+## probe returns 77 (no local Playwright). That probe is NOT ambient-stable: chromium
+## launchability varies with DIST_AI_IN_SANDBOX and with whatever the orchestrated run
+## exposes on the subprocess python path, so an ambient browser -- or the in-sandbox
+## scenario enabling one that a DIST_AI_IN_SANDBOX-free preflight could not predict --
+## silently pushes scenario 4 onto the live-lane path, which FAILs(1) in this stubbed
+## context instead of exercising the guard. ENFORCE the documented precondition with a
+## playwright-shadow on PYTHONPATH: an empty `playwright` package makes
+## `from playwright.sync_api import ...` fail in check_mobile's python, so the probe
+## returns 77 deterministically for every scenario, immune to the ambient. Fed to every
+## run_wrapper call below; verified here so a shadow that fails to bite FATALs loud
+## rather than letting a scenario run the live lanes.
+pyshadow="$(mktemp --directory)"
+mkdir --parents -- "${pyshadow}/playwright"
+touch -- "${pyshadow}/playwright/__init__.py"
+pyshadow_path="${pyshadow}${PYTHONPATH:+:${PYTHONPATH}}"
 probe_rc=0
-"${tests_dir}/check_mobile.py" "${roots[@]}" >/dev/null 2>&1 || probe_rc="$?"
-[ "${probe_rc}" = '77' ] || skip 'local Playwright present; delegation path not reachable'
+PYTHONPATH="${pyshadow_path}" "${tests_dir}/check_mobile.py" "${roots[@]}" >/dev/null 2>&1 || probe_rc="$?"
+if [ "${probe_rc}" != '77' ]; then
+   printf '%s\n' "playwright-shadow did not force the no-browser probe (rc=${probe_rc}, want 77) -- cannot isolate the delegation branch" >&2
+   safe-rm --recursive --force -- "${pyshadow}"
+   exit 1
+fi
 
 ## Sandbox stubs: a `sandbox` on PATH (only its existence is probed by the wrapper)
 ## and a driver stub that records its invocation and returns a configurable code.
 stub_dir="$(mktemp --directory)"
 marker="${stub_dir}/driver-invoked"
-cleanup(){ safe-rm --recursive --force -- "${stub_dir}"; }
+cleanup(){ safe-rm --recursive --force -- "${stub_dir}" "${pyshadow}"; }
 trap cleanup EXIT
 printf '%s\n' '#!/bin/bash' 'exit 0' > "${stub_dir}/sandbox"
 cat > "${stub_dir}/driver" <<'STUB'
@@ -223,6 +241,7 @@ run_wrapper(){
        env --unset=DIST_AI_IN_SANDBOX \
        WEBCHECK_NO_LOCAL=1 \
        PATH="${stub_dir}:${PATH}" \
+       PYTHONPATH="${pyshadow_path}" \
        OUTPUT_LIES_REPO="${OUTPUT_LIES_REPO}" \
        SECURE_TERMINAL_SITE_REPO="${SECURE_TERMINAL_SITE_REPO}" \
        ORG_AI_ASSISTED_REPO="${ORG_AI_ASSISTED_REPO}" \
