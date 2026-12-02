@@ -310,6 +310,26 @@ else
   fail "F11: a non-list dependsOn crashed before RESULT (pre-fix 'or []'-only coercion still live)"
 fi
 
+## --- F12: a TRUTHY non-list (scalar) dependencies must fail-clean WITH RESULT, not crash ---
+cat > "${workdir}/f12.json" <<'EOF'
+{
+  "metadata": {
+    "timestamp": "1970-01-01T00:00:00+00:00",
+    "component": {"type": "library", "name": "demo", "bom-ref": "root-ref"}
+  },
+  "components": [
+    {"type": "library", "name": "debhelper-compat", "scope": "excluded", "bom-ref": "bd-ref"}
+  ],
+  "dependencies": 1
+}
+EOF
+run_assert "${workdir}/f12.json"
+if [ "${assert_rc}" -ne 0 ] && grep --quiet '^RESULT:' <<< "${assert_out}"; then
+  pass "F12: a truthy non-list dependencies fails-clean WITH the RESULT line (no 'in 1' crash)"
+else
+  fail "F12: a scalar dependencies did not fail-clean (rc=${assert_rc}; pre-fix 'or []'-only coercion crashes)"
+fi
+
 if [ "${test_failures}" -ne 0 ]; then
   printf '%s\n' "FAILED: ${test_failures} assertion(s) (${pass_count} passed)." >&2
   exit 1

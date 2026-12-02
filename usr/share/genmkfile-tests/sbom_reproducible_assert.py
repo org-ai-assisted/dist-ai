@@ -103,7 +103,11 @@ def main():
         "root component carries a bom-ref",
         "root component has no bom-ref (cannot verify its runtime dependency graph)",
     )
-    deps_graph = document.get("dependencies") or []
+    ## Coerce to a list as robustly as dependsOn below: a truthy NON-list
+    ## "dependencies" (e.g. a scalar) would otherwise crash the iterations.
+    deps_graph = document.get("dependencies")
+    if not isinstance(deps_graph, list):
+        deps_graph = []
 
     def deps_of(ref):
         ## Union of the dependsOn of EVERY dependencies entry for <ref>, each coerced to a list
