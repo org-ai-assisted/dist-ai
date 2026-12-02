@@ -208,6 +208,25 @@ elif [ -n "$(find "${perm_installed}" -maxdepth 0 ! -perm -o+rx)" ]; then
    fail "installed dir not world-traversable (mode $(stat -c %a -- "${perm_installed}")); a non-root suite cannot reach its contents -- the dh_fixperms-faithful fixup is missing"
 fi
 
+## ---- perms: a PRE-EXISTING restricted dest dir is NOT widened ----------------
+## dh_fixperms normalizes only the package's OWN freshly-staged dirs, never a
+## pre-existing dest dir. Under a real DESTDIR=/ a component's path can overlap a
+## deliberately-restricted dir (e.g. 0700); the fixup must leave its mode alone and
+## open only the dirs this install CREATED. Pre-create the dest dir 0700 BEFORE the
+## install (still using the perm-preserving cp -a stub above); it must stay 0700.
+## Canary: the unguarded fixup chmod go+rx'd EVERY shipped dir -> widened it to 0755.
+preexist_destdir="${work_dir}/preexist-dest"
+preexist_installed="${preexist_destdir}/usr/libexec/comp_pre"
+install -d -m 0700 -- "${preexist_installed}"
+preexist_comp="$(make_comp comp_pre debian usr/lib/privleap/conf.d/pre.conf)"
+chmod 0700 -- "${preexist_comp}/usr/libexec/comp_pre"
+preexist_rc=0
+DESTDIR="${preexist_destdir}" "${subject}" "${preexist_comp}" >/dev/null 2>&1 || preexist_rc=$?
+[ "${preexist_rc}" -eq 0 ] || fail "subject exited ${preexist_rc} installing comp_pre (wanted 0)"
+if [ -n "$(find "${preexist_installed}" -maxdepth 0 -perm -o+rx)" ]; then
+   fail "a PRE-EXISTING 0700 dest dir was widened (mode $(stat -c %a -- "${preexist_installed}")); the fixup must touch only dirs it created"
+fi
+
 ## ---- result -----------------------------------------------------------------
 if [ "${failures}" -ne 0 ]; then
    printf '%s\n' "install-privleap-escape-components-test: ${failures} fail" >&2

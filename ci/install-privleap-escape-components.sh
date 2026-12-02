@@ -61,20 +61,48 @@ me="${0##*/}"
 ## 0755 -- the install lands them non-traversable and a NON-ROOT suite cannot reach
 ## the component's sourced helpers / python packages (the tb-updater e2e saw every
 ## scenario die on an unreadable /usr/libexec/tb-updater and an unimportable
-## kernel_cmdline). dh_fixperms-equivalent fixup: after install, make each dest dir
-## the component just shipped world-traversable. go+rx is ADDITIVE -- it never
-## removes a bit and leaves an already-0755 system dir unchanged (so it stays
-## perms-safe), and it maps source dir -> dest so only the component's own dirs are
-## touched, never an unrelated path under DESTDIR.
-fixperms_installed_dirs() {
+## kernel_cmdline).
+##
+## dh_fixperms-equivalent fixup, with dh_fixperms' SCOPE: it normalizes only the
+## package's OWN freshly-staged dirs, never a pre-existing dest dir. So widen only
+## the dirs THIS install CREATED -- snapshot the dest dirs that already exist BEFORE
+## the install, then skip them in the fixup. A pre-existing restricted dir under a
+## real DESTDIR=/ (e.g. a deliberately 0700 dir the component's path overlaps) thus
+## keeps its mode; only the umask-crippled NEW dirs are opened. go+rx is ADDITIVE
+## (never removes a bit) and maps source dir -> dest, so only the component's own
+## dirs are ever considered.
+## Print (one per line) the dest dirs the component ships that ALREADY exist, for the
+## fixup to skip. Newline-delimited to match this tool's conf-discovery convention; a
+## package dir path never contains a newline.
+snapshot_existing_dest_dirs() {
    local comp="$1" destdir="$2" sub srcdir dest
    for sub in usr etc; do
       [ -d "${comp}/${sub}" ] || continue
       while IFS= read -r -d '' srcdir; do
          dest="${destdir%/}/${srcdir#"${comp}/"}"
          if [ -d "${dest}" ]; then
-            chmod go+rx -- "${dest}" || true
+            printf '%s\n' "${dest}"
          fi
+      done < <( find "${comp}/${sub}" -type d -print0 )
+   done
+}
+
+fixperms_installed_dirs() {
+   local comp="$1" destdir="$2" pre_snapshot="$3" sub srcdir dest line
+   local -A pre_existing=()
+   while IFS= read -r line; do
+      [ -n "${line}" ] || continue
+      pre_existing["${line}"]=1
+   done <<< "${pre_snapshot}"
+   for sub in usr etc; do
+      [ -d "${comp}/${sub}" ] || continue
+      while IFS= read -r -d '' srcdir; do
+         dest="${destdir%/}/${srcdir#"${comp}/"}"
+         [ -d "${dest}" ] || continue
+         if [ -n "${pre_existing["${dest}"]:-}" ]; then
+            continue
+         fi
+         chmod go+rx -- "${dest}" || true
       done < <( find "${comp}/${sub}" -type d -print0 )
    done
 }
@@ -161,9 +189,12 @@ main() {
    local -a uniq=()
    mapfile -t uniq < <( printf '%s\n' "${comps[@]}" | sort -u )
 
-   local rc="${scan_rc}" c
+   local rc="${scan_rc}" c pre_snapshot
    for c in "${uniq[@]}"; do
       printf '%s\n' "${me}: installing privleap-escape component over host: ${c}" >&2
+      ## Snapshot the dest dirs that EXIST before this install, so the fixup widens
+      ## only the dirs genmkfile creates (dh_fixperms scope), never a pre-existing one.
+      pre_snapshot="$( snapshot_existing_dest_dirs "${c}" "${destdir_abs}" )"
       ## `cd --` so a component dir named '-...' is a path, not an option; CDPATH
       ## cleared so a relative ${c} is never resolved via it. genmkfile_bin + destdir
       ## are already absolute (above), so they survive the cd.
@@ -171,7 +202,7 @@ main() {
          printf '%s\n' "${me}: WARN: genmkfile install failed for ${c}; its privleap-gated suite may test stale installed code" >&2
          rc=1
       fi
-      fixperms_installed_dirs "${c}" "${destdir_abs}"
+      fixperms_installed_dirs "${c}" "${destdir_abs}" "${pre_snapshot}"
    done
    return "${rc}"
 }
