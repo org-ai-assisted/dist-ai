@@ -7,8 +7,9 @@
 
 ## helper-scripts 'sbom-build-deps-fragment': from the built packages' '.buildinfo'
 ## in DISTDIR, emit ONE deduped CycloneDX fragment of their Installed-Build-Depends
-## as scope=excluded components, scoped to the packages installed in the image
-## (the chroot dpkg status DB) by name + version + architecture. Drives the REAL
+## as scope=excluded components, scoped to the packages installed in the image (the
+## chroot dpkg status DB) by the artifacts the build actually produced -- the
+## name+version+arch parsed from the Checksums '.deb' filenames. Drives the REAL
 ## script with fixture inputs.
 ##
 ## A missing subject is a HARD FAIL (exit 1). No root, no net.
@@ -34,14 +35,15 @@ if [ ! -r "${subject}" ]; then
    exit 1
 fi
 
-test_dir="$(mktemp --directory)"
-cleanup_handler() {
-   safe-rm --recursive --force -- "${test_dir}" || true
-}
 if ! type -P safe-rm >/dev/null 2>&1; then
    printf '%s\n' "FATAL: safe-rm not on PATH" >&2
    exit 1
 fi
+
+test_dir="$(mktemp --directory)"
+cleanup_handler() {
+   safe-rm --recursive --force -- "${test_dir}" || true
+}
 trap cleanup_handler EXIT
 
 pass=0
@@ -56,18 +58,23 @@ check() {
    fi
 }
 
+## A dummy 64-hex Checksums-Sha256 digest; only the trailing filename is parsed.
+h='0000000000000000000000000000000000000000000000000000000000000000'
+
 ## ===== fixtures =====
 distdir="${test_dir}/distdir"
 mkdir --parents -- "${distdir}"
 
-## aout: installed (1-1/amd64). Shares debhelper with bout (dedup); carries an
-## epoch version (zlib1g-dev) and a multiarch pair (libc6 + libc6:i386).
-cat > "${distdir}/aout_1-1_amd64.buildinfo" <<'EOF'
+## aout: installed (1-1/amd64). Shares debhelper with bout (dedup); carries an epoch
+## version (zlib1g-dev) and a multiarch pair (libc6 + libc6:i386 -> ONE bare purl).
+cat > "${distdir}/aout_1-1_amd64.buildinfo" <<EOF
 Format: 1.0
 Source: aout
 Binary: aout-bin
 Architecture: amd64
 Version: 1-1
+Checksums-Sha256:
+ ${h} 100 aout-bin_1-1_amd64.deb
 Installed-Build-Depends:
  debhelper (= 13.1),
  zlib1g-dev (= 1:1.3-1),
@@ -76,69 +83,113 @@ Installed-Build-Depends:
 EOF
 
 ## bout: installed (1-1/amd64). Trailing comma in the field must not crash.
-cat > "${distdir}/bout_1-1_amd64.buildinfo" <<'EOF'
+cat > "${distdir}/bout_1-1_amd64.buildinfo" <<EOF
 Format: 1.0
 Source: bout
 Binary: bout-bin
 Architecture: amd64
 Version: 1-1
+Checksums-Sha256:
+ ${h} 100 bout-bin_1-1_amd64.deb
 Installed-Build-Depends:
  debhelper (= 13.1),
  libfoo-dev (= 2.0),
 EOF
 
 ## cout: NOT installed -> scoping must drop its unique dep.
-cat > "${distdir}/cout_1-1_amd64.buildinfo" <<'EOF'
+cat > "${distdir}/cout_1-1_amd64.buildinfo" <<EOF
 Format: 1.0
 Source: cout
 Binary: cout-bin
 Architecture: amd64
 Version: 1-1
+Checksums-Sha256:
+ ${h} 100 cout-bin_1-1_amd64.deb
 Installed-Build-Depends:
  unique-dep (= 9.9)
 EOF
 
-## aout at a STALE version: a cached DISTDIR leftover. aout-bin is installed at
-## 1-1, not 0.9, so this build's deps must be excluded.
-cat > "${distdir}/aout_0.9_amd64.buildinfo" <<'EOF'
+## aout at a STALE version: a cached DISTDIR leftover. aout-bin is installed at 1-1,
+## not 0.9, so this build's deps must be excluded.
+cat > "${distdir}/aout_0.9_amd64.buildinfo" <<EOF
 Format: 1.0
 Source: aout
 Binary: aout-bin
 Architecture: amd64
 Version: 0.9
+Checksums-Sha256:
+ ${h} 100 aout-bin_0.9_amd64.deb
 Installed-Build-Depends:
  stale-dep (= 0.1)
 EOF
 
-## bout for a FOREIGN architecture (same version). The image installs amd64, so
-## the arm64 build's deps must be excluded.
-cat > "${distdir}/bout_1-1_arm64.buildinfo" <<'EOF'
+## bout for a FOREIGN architecture (same version). The image installs amd64, so the
+## arm64 build's deps must be excluded.
+cat > "${distdir}/bout_1-1_arm64.buildinfo" <<EOF
 Format: 1.0
 Source: bout
 Binary: bout-bin
 Architecture: arm64
 Version: 1-1
+Checksums-Sha256:
+ ${h} 100 bout-bin_1-1_arm64.deb
 Installed-Build-Depends:
  arm-only-dep (= 5.5)
 EOF
 
-## dout: installed, with an EMPTY Installed-Build-Depends -- must not crash.
-cat > "${distdir}/dout_1-1_amd64.buildinfo" <<'EOF'
+## dout: installed, EMPTY Installed-Build-Depends -- must not crash.
+cat > "${distdir}/dout_1-1_amd64.buildinfo" <<EOF
 Format: 1.0
 Source: dout
 Binary: dout-bin
 Architecture: amd64
 Version: 1-1
+Checksums-Sha256:
+ ${h} 100 dout-bin_1-1_amd64.deb
 Installed-Build-Depends:
 EOF
 
-## dpkg status: aout-bin, bout-bin, dout-bin installed at 1-1/amd64; cout-bin only
-## config-files (removed, not purged -> NOT installed).
+## gout: a build that produced only 'gout' (gout-extra is a control stanza excluded
+## by a build profile -- listed in Binary + its arch in the build-wide Architecture,
+## but NOT in Checksums). Only gout-extra is installed. Matching on produced
+## artifacts must NOT admit this build via the unrelated installed gout-extra.
+cat > "${distdir}/gout_1-1_amd64.buildinfo" <<EOF
+Format: 1.0
+Source: gout
+Binary: gout gout-extra
+Architecture: amd64
+Version: 1-1
+Checksums-Sha256:
+ ${h} 100 gout_1-1_amd64.deb
+Installed-Build-Depends:
+ injected-dep (= 9.9.9)
+EOF
+
+## hout-legacy: a per-binary version override (dpkg-gencontrol -v) PLUS an epoch in
+## dpkg status. The '.buildinfo' Version header is the source changelog version
+## (1.0-1), but the produced '.deb' and dpkg status carry 2.0-1. Matching on the
+## filename (epoch-stripped) must still recognise it.
+cat > "${distdir}/hout_1.0-1_amd64.buildinfo" <<EOF
+Format: 1.0
+Source: hout
+Binary: hout-legacy
+Architecture: amd64
+Version: 1.0-1
+Checksums-Sha256:
+ ${h} 100 hout-legacy_2.0-1_amd64.deb
+Installed-Build-Depends:
+ base-files (= 13)
+EOF
+
+## dpkg status: aout-bin, bout-bin, dout-bin installed 1-1/amd64; gout-extra and
+## hout-legacy installed; cout-bin only config-files (removed, not purged).
 status="${test_dir}/status"
 printf '%s\n' \
    'Package: aout-bin' 'Status: install ok installed' 'Version: 1-1' 'Architecture: amd64' '' \
    'Package: bout-bin' 'Status: install ok installed' 'Version: 1-1' 'Architecture: amd64' '' \
    'Package: dout-bin' 'Status: install ok installed' 'Version: 1-1' 'Architecture: amd64' '' \
+   'Package: gout-extra' 'Status: install ok installed' 'Version: 1-1' 'Architecture: amd64' '' \
+   'Package: hout-legacy' 'Status: install ok installed' 'Version: 5:2.0-1' 'Architecture: amd64' '' \
    'Package: cout-bin' 'Status: deinstall ok config-files' 'Version: 1-1' 'Architecture: amd64' '' \
    > "${status}"
 
@@ -147,8 +198,8 @@ out="${test_dir}/build-deps.cdx.json"
 "${subject}" --distdir "${distdir}" --dpkg-status "${status}" --out "${out}" \
    --require-nonempty 2>/dev/null
 
-## installed aout + bout (amd64, 1-1), deduped: debhelper, zlib1g-dev, libc6,
-## libc6:i386, libfoo-dev = 5. (dout adds none; cout/stale/arm64 excluded.)
+## installed+matched aout, bout, dout, hout-legacy, deduped: debhelper, zlib1g-dev,
+## libc6, libfoo-dev, base-files = 5. (dout none; cout/stale/arm64/gout excluded.)
 check "fragment: deduped, scoped component count" \
    "$(jq -r '.components | length' "${out}")" "5"
 check "fragment: every component scope=excluded" \
@@ -163,12 +214,22 @@ check "version match: stale aout 0.9 excluded -> stale-dep absent" \
    "$(jq -r 'any(.components[]; .purl | contains("stale-dep"))' "${out}")" "false"
 check "arch match: arm64 build excluded on amd64 image -> arm-only-dep absent" \
    "$(jq -r 'any(.components[]; .purl | contains("arm-only-dep"))' "${out}")" "false"
-## multiarch: the native and the :i386 dep are DISTINCT components (distinct purls,
-## so the merge never sees a duplicate), the foreign one carrying ?arch=i386.
-check "multiarch: native libc6 purl is bare" \
-   "$(jq -r '.components[] | select(.purl == "pkg:deb/debian/libc6@2.40-5") | .name' "${out}")" "libc6"
-check "multiarch: foreign libc6 carries ?arch=i386" \
-   "$(jq -r '[.components[] | select(.purl == "pkg:deb/debian/libc6@2.40-5?arch=i386")] | length' "${out}")" "1"
+## produced-artifact scoping: an installed control-stanza sibling (gout-extra) that
+## this build did NOT actually produce must not admit the build.
+check "produced-artifact: unbuilt Binary sibling -> injected-dep absent" \
+   "$(jq -r 'any(.components[]; .purl | contains("injected-dep"))' "${out}")" "false"
+## per-binary version override + epoch: matched via the Checksums filename.
+check "version override+epoch: hout-legacy matched -> base-files present" \
+   "$(jq -r 'any(.components[]; .name == "base-files")' "${out}")" "true"
+## multiarch collapses to ONE BARE purl (no ?arch=) -- adding ?arch= would collide
+## with debsbom's runtime purl and abort the merge.
+check "multiarch: libc6 is one bare purl, no qualifier" \
+   "$(jq -r '[.components[] | select(.name == "libc6")] | length' "${out}")" "1"
+check "multiarch: libc6 purl is exactly the bare form" \
+   "$(jq -r '.components[] | select(.name == "libc6") | .purl' "${out}")" \
+   "pkg:deb/debian/libc6@2.40-5"
+check "no purl carries any ?qualifier (distinct from debsbom's ?arch= purls)" \
+   "$(jq -r 'any(.components[]; .purl | contains("?"))' "${out}")" "false"
 check "purl: epoch ':' preserved literally" \
    "$(jq -r '.components[] | select(.name == "zlib1g-dev") | .purl' "${out}")" \
    "pkg:deb/debian/zlib1g-dev@1:1.3-1"
@@ -176,6 +237,8 @@ check "fragment: components sorted by bom-ref" \
    "$(jq -r '[.components[]."bom-ref"] == ([.components[]."bom-ref"] | sort)' "${out}")" "true"
 check "fragment: valid CycloneDX envelope" \
    "$(jq -r '.bomFormat + " " + .specVersion' "${out}")" "CycloneDX 1.6"
+check "output is world-readable mode 0644" \
+   "$(stat -c '%a' "${out}")" "644"
 
 ## the fragments.d output directory may not pre-exist -- the generator creates it.
 nested_out="${test_dir}/fresh/sub/dir/build-deps.cdx.json"
