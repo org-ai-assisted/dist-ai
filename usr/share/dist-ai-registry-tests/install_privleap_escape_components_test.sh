@@ -158,6 +158,23 @@ noop_rc=0
 [ "${noop_rc}" -eq 0 ] || fail "no-shipper root exit ${noop_rc} (wanted 0)"
 [ ! -s "${record_log}" ] || fail "no-shipper root still invoked genmkfile install"
 
+## ---- canonical dedup across differently-spelled roots -----------------------
+## The same monorepo passed as '${mono}' AND '${mono}/' must install each
+## component ONCE (roots are canonicalized before dedup).
+printf '%s' '' >"${record_log}"
+"${subject}" "${mono}" "${mono}/" >/dev/null 2>&1 || true
+dedup_installed=""
+[ ! -f "${record_log}" ] || dedup_installed="$(cat -- "${record_log}")"
+a_count="$(grep --count --line-regexp --fixed-strings -- "${a}" <<< "${dedup_installed}" || true)"
+[ "${a_count}" -eq 1 ] || fail "comp_a installed ${a_count} times across '${mono}' + '${mono}/' (wanted 1 -- canonical dedup)"
+
+## ---- an invalid (non-existent) root is a loud failure, not a silent no-op ----
+## A caller typo must NOT read as a clean empty scan (which would leave stale
+## components installed); exit nonzero.
+badroot_rc=0
+"${subject}" "${work_dir}/does-not-exist" >/dev/null 2>&1 || badroot_rc=$?
+[ "${badroot_rc}" -ne 0 ] || fail "non-existent root exited 0 (wanted nonzero -- caller typo must fail)"
+
 ## ---- result -----------------------------------------------------------------
 if [ "${failures}" -ne 0 ]; then
    printf '%s\n' "install-privleap-escape-components-test: ${failures} fail" >&2

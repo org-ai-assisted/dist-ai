@@ -50,7 +50,9 @@ class LogCheckerJournalBoundBase(LogCheckerHardeningBase):
         stub = os.path.join(stubdir, 'leaprun')
         with open(stub, 'w', encoding='utf-8') as handle:
             handle.write(STUB)
-        os.chmod(stub, 0o755)
+        ## 0o700, not 0o755: the stub runs as the same UID, so group/other bits are
+        ## needless and trip Bandit B103 (world-accessible mode).
+        os.chmod(stub, 0o700)
         env = f'STUB_LINES={shlex.quote(str(stub_lines))}'
         if stub_sleep != '':
             env += f' STUB_SLEEP={shlex.quote(str(stub_sleep))}'

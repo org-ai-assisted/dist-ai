@@ -74,13 +74,35 @@ main() {
    ## scan root: it FOLLOWS a symlinked root (plain `find <link>` would not descend),
    ## yields an ABSOLUTE path (so a root whose name starts with '-' cannot be parsed as
    ## a find predicate), and canonicalizes for the dedup below.
+   ## scan_rc separates a VALID empty scan (exit 0) from a scan that could not be
+   ## trusted -- an invalid root (caller typo: silently skipping it would leave stale
+   ## components installed) or a find that errored on a subtree (components possibly
+   ## MISSED). A process substitution would swallow find's exit status, so discover
+   ## into a temp file and check it.
    local -a comps=()
-   local root root_abs conf comp
+   local root root_abs conf comp find_out find_rc
+   local scan_rc=0
    for root in "$@"; do
-      [ -e "${root}" ] || continue
+      if [ ! -e "${root}" ]; then
+         printf '%s\n' "${me}: WARN: scan root does not exist: '${root}'" >&2
+         scan_rc=1
+         continue
+      fi
       root_abs="$( realpath -- "${root}" )"
       [ -d "${root_abs}" ] || continue
+      ## Command substitution (not a process substitution) so find's exit status is
+      ## visible: a process sub would swallow it, reporting a clean empty scan when a
+      ## subtree was unreadable and components were missed.
+      find_rc=0
+      find_out="$( find "${root_abs}" \
+         \( -path '*/usr/lib/privleap/conf.d/*.conf' -o -path '*/etc/privleap/conf.d/*.conf' \) \
+         -type f -print )" || find_rc="$?"
+      if [ "${find_rc}" -ne 0 ]; then
+         printf '%s\n' "${me}: WARN: scan of '${root_abs}' errored; a component may be missed" >&2
+         scan_rc=1
+      fi
       while IFS= read -r conf; do
+         [ -n "${conf}" ] || continue
          case "${conf}" in
             */usr/lib/privleap/conf.d/*)
                comp="${conf%/usr/lib/privleap/conf.d/*}"
@@ -98,21 +120,19 @@ main() {
          [ -n "${comp}" ] || continue
          [ -d "${comp}/debian" ] || continue
          comps+=( "${comp}" )
-      done < <( find "${root_abs}" \
-         \( -path '*/usr/lib/privleap/conf.d/*.conf' -o -path '*/etc/privleap/conf.d/*.conf' \) \
-         -type f -print )
+      done <<< "${find_out}"
    done
 
    if [ "${#comps[@]}" -eq 0 ]; then
       printf '%s\n' "${me}: no privleap-shipping component checkouts found; nothing to install" >&2
-      return 0
+      return "${scan_rc}"
    fi
 
    ## Dedup (a component may ship several action configs).
    local -a uniq=()
    mapfile -t uniq < <( printf '%s\n' "${comps[@]}" | sort -u )
 
-   local rc=0 c
+   local rc="${scan_rc}" c
    for c in "${uniq[@]}"; do
       printf '%s\n' "${me}: installing privleap-escape component over host: ${c}" >&2
       ## `cd --` so a component dir named '-...' is a path, not an option; CDPATH
