@@ -1,0 +1,157 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## Negative-input regression for sbom_reproducible_assert.py checks 5 + 6. The sibling
+## sbom_reproducible_test.sh drives the REAL emitter on a GOOD package (the assert passes);
+## this feeds the assert crafted BAD SBOMs that each trip exactly one defect the hardening
+## closed, so the assert's defect-detection cannot silently rot into a false green:
+##   F1 -- no root dependency graph must FAIL check 6 (was a vacuous pass: depends_on=[])
+##   F2 -- build dep leaked under an OPAQUE bom-ref must FAIL (was a name-substring miss)
+##   F3 -- a duplicate UNLABELED debhelper-compat component must FAIL check 5 (next() took
+##         only the first, excluded one; the unlabeled one defaults scope=required in 1.6)
+##   F4 -- a root with NO bom-ref must NOT crash: report a check failure and still print
+##         RESULT (was a KeyError that aborted before RESULT, dropping every diagnostic)
+## Each fixture passes checks 1-4 so only the target defect decides the outcome -- a true
+## canary: it PASSES (or, F4, crashes WITHOUT a RESULT line) on the pre-hardening assert and
+## FAILS cleanly on the fixed one. python3 is always present (genmkfile Depends) -> no skip.
+
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+## Drive the REAL sibling assert (no copy), resolved beside this test.
+test_dir="$(dirname -- "$(readlink --canonicalize -- "${BASH_SOURCE[0]}")")"
+assert_py="${test_dir}/sbom_reproducible_assert.py"
+if [ ! -x "${assert_py}" ]; then
+  printf '%s\n' "FATAL: sbom_reproducible_assert.py not found/executable beside the test: ${assert_py}" >&2
+  exit 1
+fi
+
+workdir="$(mktemp --directory)"
+cleanup() { safe-rm --recursive --force -- "${workdir}"; }
+trap cleanup EXIT
+
+## epoch 0 -> the assert's expected timestamp 1970-01-01T00:00:00+00:00, which every fixture
+## embeds verbatim in metadata.timestamp so check 2 passes and only the target defect decides.
+epoch=0
+
+test_failures=0
+pass_count=0
+pass() { pass_count=$(( pass_count + 1 )); printf '%s\n' "PASS: $*"; }
+fail() { test_failures=$(( test_failures + 1 )); printf '%s\n' "FAIL: $*" >&2; }
+
+## Run the assert on a fixture (same bytes for run1+run2 so check 1 passes). Captures rc + stdout.
+assert_rc=0
+assert_out=''
+run_assert() {
+  local fixture="$1"
+  cp -- "${fixture}" "${workdir}/run1.json"
+  cp -- "${fixture}" "${workdir}/run2.json"
+  assert_rc=0
+  assert_out="$("${assert_py}" "${workdir}/run1.json" "${workdir}/run2.json" "${epoch}" 2>/dev/null)" \
+    || assert_rc="$?"
+}
+
+## --- F1: no root dependency graph -> check 6 must FAIL (not vacuously pass) ---
+cat > "${workdir}/f1.json" <<'EOF'
+{
+  "metadata": {
+    "timestamp": "1970-01-01T00:00:00+00:00",
+    "component": {"type": "library", "name": "demo", "bom-ref": "root-ref"}
+  },
+  "components": [
+    {"type": "library", "name": "debhelper-compat", "scope": "excluded", "bom-ref": "bd-ref"},
+    {"type": "library", "name": "bash", "bom-ref": "bash-ref"}
+  ]
+}
+EOF
+run_assert "${workdir}/f1.json"
+if [ "${assert_rc}" -ne 0 ]; then
+  pass "F1: a missing root dependency graph FAILS the assert (no vacuous check-6 pass)"
+else
+  fail "F1: the assert PASSED an SBOM with no root dependency graph (vacuous check 6 still live)"
+fi
+
+## --- F2: build dep leaked into root dependsOn under an OPAQUE bom-ref -> check 6 must FAIL ---
+cat > "${workdir}/f2.json" <<'EOF'
+{
+  "metadata": {
+    "timestamp": "1970-01-01T00:00:00+00:00",
+    "component": {"type": "library", "name": "demo", "bom-ref": "root-ref"}
+  },
+  "components": [
+    {"type": "library", "name": "debhelper-compat", "scope": "excluded", "bom-ref": "urn:uuid:11111111-1111-1111-1111-111111111111"},
+    {"type": "library", "name": "bash", "bom-ref": "bash-ref"}
+  ],
+  "dependencies": [
+    {"ref": "root-ref", "dependsOn": ["bash-ref", "urn:uuid:11111111-1111-1111-1111-111111111111"]}
+  ]
+}
+EOF
+run_assert "${workdir}/f2.json"
+if [ "${assert_rc}" -ne 0 ]; then
+  pass "F2: a build dep leaked under an opaque bom-ref FAILS the assert (bom-ref match, not substring)"
+else
+  fail "F2: the assert PASSED an opaque-ref build-dep leak (substring-only check 6 still live)"
+fi
+
+## --- F3: duplicate UNLABELED debhelper-compat component -> check 5 must FAIL ---
+cat > "${workdir}/f3.json" <<'EOF'
+{
+  "metadata": {
+    "timestamp": "1970-01-01T00:00:00+00:00",
+    "component": {"type": "library", "name": "demo", "bom-ref": "root-ref"}
+  },
+  "components": [
+    {"type": "library", "name": "debhelper-compat", "scope": "excluded", "bom-ref": "bd-ref-1"},
+    {"type": "library", "name": "debhelper-compat", "bom-ref": "bd-ref-2"},
+    {"type": "library", "name": "bash", "bom-ref": "bash-ref"}
+  ],
+  "dependencies": [
+    {"ref": "root-ref", "dependsOn": ["bash-ref"]}
+  ]
+}
+EOF
+run_assert "${workdir}/f3.json"
+if [ "${assert_rc}" -ne 0 ]; then
+  pass "F3: a second UNLABELED debhelper-compat component FAILS check 5 (all instances inspected)"
+else
+  fail "F3: the assert PASSED a duplicate unlabeled build-dep component (next()-first check 5 still live)"
+fi
+
+## --- F4: root with NO bom-ref must fail-clean WITH a RESULT line, not crash ---
+cat > "${workdir}/f4.json" <<'EOF'
+{
+  "metadata": {
+    "timestamp": "1970-01-01T00:00:00+00:00",
+    "component": {"type": "library", "name": "demo"}
+  },
+  "components": [
+    {"type": "library", "name": "debhelper-compat", "scope": "excluded", "bom-ref": "bd-ref"},
+    {"type": "library", "name": "bash", "bom-ref": "bash-ref"}
+  ],
+  "dependencies": [
+    {"ref": "root-ref", "dependsOn": ["bash-ref"]}
+  ]
+}
+EOF
+run_assert "${workdir}/f4.json"
+if [ "${assert_rc}" -ne 0 ] && grep --quiet '^RESULT:' <<< "${assert_out}"; then
+  pass "F4: a root with no bom-ref reports a clean failure WITH the RESULT line (no KeyError crash)"
+else
+  fail "F4: missing-bom-ref did not fail-clean (rc=${assert_rc}; a pre-fix KeyError aborts before RESULT)"
+fi
+
+if [ "${test_failures}" -ne 0 ]; then
+  printf '%s\n' "FAILED: ${test_failures} assertion(s) (${pass_count} passed)." >&2
+  exit 1
+fi
+printf '%s\n' "OK: sbom assert negative-input regressions (${pass_count} assertions)."

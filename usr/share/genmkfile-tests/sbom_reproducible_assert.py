@@ -70,31 +70,62 @@ def main():
         "serialNumber present (non-reproducible)",
     )
 
-    ## 5. Build-Depends emitted as a scope=excluded component (build-supply-chain
+    ## 5. Build-Depends emitted as scope=excluded component(s) (build-supply-chain
     ## transparency without runtime false positives). FAILS on the pre-change emitter,
-    ## which emitted no build-dependency component at all -- true regression.
+    ## which emitted no build-dependency component at all -- true regression. EVERY
+    ## debhelper-compat instance must be excluded: a duplicate UNLABELED component (scope
+    ## defaults to "required" in CycloneDX 1.6) would otherwise re-admit the build tool as
+    ## shipped runtime surface, so inspect all instances, not just the first.
     components = document.get("components", [])
-    build_dep = next(
-        (one for one in components if one.get("name") == "debhelper-compat"), None
-    )
+    build_deps = [one for one in components if one.get("name") == "debhelper-compat"]
     check(
-        build_dep is not None and build_dep.get("scope") == "excluded",
-        "Build-Depends 'debhelper-compat' present as scope=excluded component",
-        f"Build-Depends 'debhelper-compat' missing or not scope=excluded (got: {build_dep})",
+        bool(build_deps)
+        and all(one.get("scope") == "excluded" for one in build_deps),
+        "Build-Depends 'debhelper-compat' present, every instance scope=excluded",
+        "Build-Depends 'debhelper-compat' missing or an instance not scope=excluded "
+        f"(got: {build_deps})",
+    )
+    ## The excluded build-dep component whose bom-ref check 6 keeps out of the runtime
+    ## graph (None if check 5 failed -- check 6 then reports its own failure, never crashes).
+    build_dep = next(
+        (one for one in build_deps if one.get("scope") == "excluded"), None
     )
 
     ## 6. A build dependency must NOT appear in the root's RUNTIME dependency graph
-    ## (dependsOn), else a scanner treats a build-only tool as shipped runtime attack surface.
-    root_ref = document["metadata"]["component"]["bom-ref"]
-    depends_on = []
-    for entry in document.get("dependencies", []):
-        if entry.get("ref") == root_ref:
-            depends_on = entry.get("dependsOn", [])
-            break
+    ## (dependsOn), else a scanner treats a build-only tool as shipped runtime attack
+    ## surface. The root's bom-ref AND its dependency node must EXIST -- a missing bom-ref
+    ## (optional in CycloneDX 1.6) or an absent dependencies graph must FAIL, never let the
+    ## invariant pass vacuously. The leak is matched by the build dep's ACTUAL bom-ref, not
+    ## a name substring: an opaque-ref (UUID5/hash) emitter leaking it carries no name text.
+    root_ref = document.get("metadata", {}).get("component", {}).get("bom-ref")
     check(
-        not any("debhelper-compat" in ref for ref in depends_on),
+        root_ref is not None,
+        "root component carries a bom-ref",
+        "root component has no bom-ref (cannot verify its runtime dependency graph)",
+    )
+    root_entry = None
+    if root_ref is not None:
+        root_entry = next(
+            (
+                entry
+                for entry in document.get("dependencies", [])
+                if entry.get("ref") == root_ref
+            ),
+            None,
+        )
+    check(
+        root_entry is not None,
+        "root component has a dependencies graph entry",
+        "no dependencies entry for the root component -- the build-dep leak check "
+        "would pass vacuously",
+    )
+    depends_on = root_entry.get("dependsOn", []) if root_entry is not None else []
+    build_dep_ref = build_dep.get("bom-ref") if build_dep is not None else None
+    check(
+        build_dep_ref is not None and build_dep_ref not in depends_on,
         "build dependency absent from root runtime dependsOn",
-        f"build dependency leaked into root runtime dependsOn: {depends_on}",
+        f"build dependency bom-ref {build_dep_ref!r} leaked into root runtime "
+        f"dependsOn: {depends_on}",
     )
 
     for fail_message in fails:
