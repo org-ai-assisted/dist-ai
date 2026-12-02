@@ -93,7 +93,6 @@ def user_group_names(user: str) -> set[str]:
 ## with no account resolves to an id that belongs to nobody, so the missing-id
 ## path the engine takes matches the missing-name path the reference takes.
 GHOST_UID: int = 2_000_000_000
-GHOST_GID: int = 2_000_000_000
 
 
 def user_group_gids(user: str) -> set[int]:
@@ -110,15 +109,6 @@ def caller_uid(user: str) -> int:
         return pwd.getpwnam(user).pw_uid
     except KeyError:
         return GHOST_UID
-
-
-def group_gid(group: str) -> int:
-    """Resolve a group name to its GID, or a nonexistent GID if absent."""
-
-    try:
-        return grp.getgrnam(group).gr_gid
-    except KeyError:
-        return GHOST_GID
 
 
 def make_action(
@@ -357,40 +347,46 @@ def phase_is_user_allowed(results: Results) -> None:
     in_group: str | None = next(iter(target_groups), None)
 
     target_uid: int = caller_uid(target)
-    saved_u: list[int] = d.PrivleapdGlobal.allowed_uid_list
-    saved_g: list[int] = d.PrivleapdGlobal.allowed_gid_list
+    ## Allowed users/groups are configured by NAME and resolved fresh on each
+    ## is_user_allowed call; persistent users (a separate uid list) are also
+    ## consulted, so clear it too to isolate the allow-list behavior.
+    saved_u: list[str] = d.PrivleapdGlobal.allowed_user_name_list
+    saved_g: list[str] = d.PrivleapdGlobal.allowed_group_name_list
+    saved_p: list[int] = d.PrivleapdGlobal.persistent_uid_list
     try:
-        d.PrivleapdGlobal.allowed_uid_list = []
-        d.PrivleapdGlobal.allowed_gid_list = []
+        d.PrivleapdGlobal.persistent_uid_list = []
+        d.PrivleapdGlobal.allowed_user_name_list = []
+        d.PrivleapdGlobal.allowed_group_name_list = []
         results.check(
             "empty allow-lists deny target", not d.is_user_allowed(target_uid)
         )
-        d.PrivleapdGlobal.allowed_uid_list = [target_uid]
+        d.PrivleapdGlobal.allowed_user_name_list = [target]
         results.check(
             "named user is allowed", d.is_user_allowed(target_uid)
         )
-        d.PrivleapdGlobal.allowed_uid_list = []
+        d.PrivleapdGlobal.allowed_user_name_list = []
         if in_group is not None:
-            d.PrivleapdGlobal.allowed_gid_list = [group_gid(in_group)]
+            d.PrivleapdGlobal.allowed_group_name_list = [in_group]
             results.check(
                 f"user in allowed group '{in_group}' is allowed",
                 d.is_user_allowed(target_uid),
             )
         if out_group is not None:
-            d.PrivleapdGlobal.allowed_gid_list = [group_gid(out_group)]
+            d.PrivleapdGlobal.allowed_group_name_list = [out_group]
             results.check(
                 f"user not in group '{out_group}' is denied",
                 not d.is_user_allowed(target_uid),
             )
-        ## A configured allowed group that no longer exists must not crash.
-        d.PrivleapdGlobal.allowed_gid_list = [GHOST_GID]
+        ## A configured allowed group that does not resolve must not crash.
+        d.PrivleapdGlobal.allowed_group_name_list = ["privleap-no-such-group"]
         results.check(
-            "vanished allowed group handled gracefully",
+            "unresolvable allowed group handled gracefully",
             not d.is_user_allowed(target_uid),
         )
     finally:
-        d.PrivleapdGlobal.allowed_uid_list = saved_u
-        d.PrivleapdGlobal.allowed_gid_list = saved_g
+        d.PrivleapdGlobal.allowed_user_name_list = saved_u
+        d.PrivleapdGlobal.allowed_group_name_list = saved_g
+        d.PrivleapdGlobal.persistent_uid_list = saved_p
 
 
 def phase_random_equivalence(

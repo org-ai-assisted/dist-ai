@@ -35,7 +35,6 @@ from typing import Any, Callable
 ## account/group resolves to an id that belongs to nobody, so the "missing id"
 ## paths are exercised the same way a missing name once was.
 GHOST_UID: int = 2_000_000_000
-GHOST_GID: int = 2_000_000_000
 
 HERE: str = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -61,9 +60,9 @@ class DaemonSandbox:
         'socket_list',
         'action_list',
         'persistent_uid_list',
-        'allowed_uid_list',
-        'allowed_gid_list',
-        'expected_disallowed_uid_list',
+        'allowed_user_name_list',
+        'allowed_group_name_list',
+        'expected_disallowed_user_name_list',
     )
 
     def __init__(
@@ -185,9 +184,9 @@ def test_create_refuses_the_accounts_it_should(
     with DaemonSandbox(pl, pld):
         prep_sock_notify_pipe_once(pld)
 
-        ## The allow-list and disallow-list are keyed by UID; the CREATE target
-        ## is still passed as a name, which the daemon resolves to a UID.
-        cases: list[tuple[str, str, list[int], list[int], str]] = [
+        ## The allow-list and disallow-list are keyed by NAME (resolved at
+        ## access time); the CREATE target is also passed as a name.
+        cases: list[tuple[str, str, list[str], list[str], str]] = [
             (
                 'an account that does not exist',
                 'privleap-no-such-account',
@@ -206,14 +205,14 @@ def test_create_refuses_the_accounts_it_should(
                 'an account that is expected to be disallowed',
                 user,
                 [],
-                [user_uid],
+                [user],
                 'EXPECTED_DISALLOWED_USER',
             ),
-            ('an allowed account', user, [user_uid], [], 'OK'),
+            ('an allowed account', user, [user], [], 'OK'),
         ]
         for label, target, allowed, expected_disallowed, want in cases:
-            pld.PrivleapdGlobal.allowed_uid_list = list(allowed)
-            pld.PrivleapdGlobal.expected_disallowed_uid_list = list(
+            pld.PrivleapdGlobal.allowed_user_name_list = list(allowed)
+            pld.PrivleapdGlobal.expected_disallowed_user_name_list = list(
                 expected_disallowed
             )
             session: RecordingSession = RecordingSession()
@@ -256,7 +255,7 @@ def test_destroy_outcomes(
     user_uid: int = pwd.getpwnam(user).pw_uid
     with DaemonSandbox(pl, pld):
         prep_sock_notify_pipe_once(pld)
-        pld.PrivleapdGlobal.allowed_uid_list = [user_uid]
+        pld.PrivleapdGlobal.allowed_user_name_list = [user]
 
         session: RecordingSession = RecordingSession()
         pld.handle_control_destroy_msg(
@@ -326,7 +325,7 @@ def test_destroy_survives_a_missing_socket_file(
     user_uid: int = pwd.getpwnam(user).pw_uid
     with DaemonSandbox(pl, pld):
         prep_sock_notify_pipe_once(pld)
-        pld.PrivleapdGlobal.allowed_uid_list = [user_uid]
+        pld.PrivleapdGlobal.allowed_user_name_list = [user]
         pld.handle_control_create_msg(
             RecordingSession(), pl.PrivleapControlClientCreateMsg(user)
         )
@@ -360,7 +359,7 @@ def test_pruning_removes_no_longer_allowed_accounts(
     user_uid: int = pwd.getpwnam(user).pw_uid
     with DaemonSandbox(pl, pld):
         prep_sock_notify_pipe_once(pld)
-        pld.PrivleapdGlobal.allowed_uid_list = [user_uid]
+        pld.PrivleapdGlobal.allowed_user_name_list = [user]
         pld.handle_control_create_msg(
             RecordingSession(), pl.PrivleapControlClientCreateMsg(user)
         )
@@ -370,7 +369,7 @@ def test_pruning_removes_no_longer_allowed_accounts(
             1,
         )
 
-        pld.PrivleapdGlobal.allowed_uid_list = []
+        pld.PrivleapdGlobal.allowed_user_name_list = []
         pld.prune_disallowed_comm_sockets()
         results.expect_eq(
             'the socket is pruned once the grant is gone',
@@ -379,7 +378,7 @@ def test_pruning_removes_no_longer_allowed_accounts(
         )
 
         ## A still-allowed account must not be pruned along with it.
-        pld.PrivleapdGlobal.allowed_uid_list = [user_uid]
+        pld.PrivleapdGlobal.allowed_user_name_list = [user]
         pld.handle_control_create_msg(
             RecordingSession(), pl.PrivleapControlClientCreateMsg(user)
         )
@@ -404,22 +403,24 @@ def test_group_membership_is_re_read_every_time(
     user: str = current_username()
     user_uid: int = pwd.getpwnam(user).pw_uid
     with DaemonSandbox(pl, pld):
-        pld.PrivleapdGlobal.allowed_gid_list = []
+        pld.PrivleapdGlobal.allowed_group_name_list = []
         results.expect_eq(
             'no groups allowed means no access',
             pld.is_user_allowed(user_uid),
             False,
         )
 
-        user_gid: int = pld.pwd.getpwnam(user).pw_gid
-        pld.PrivleapdGlobal.allowed_gid_list = [user_gid]
+        user_group: str = grp.getgrgid(
+            pld.pwd.getpwnam(user).pw_gid
+        ).gr_name
+        pld.PrivleapdGlobal.allowed_group_name_list = [user_group]
         results.expect_eq(
             "the account's own primary group grants access",
             pld.is_user_allowed(user_uid),
             True,
         )
 
-        pld.PrivleapdGlobal.allowed_gid_list = [GHOST_GID]
+        pld.PrivleapdGlobal.allowed_group_name_list = ['privleap-no-such-group']
         results.expect_eq(
             'a group that does not exist grants nothing',
             pld.is_user_allowed(user_uid),
@@ -431,8 +432,8 @@ def test_group_membership_is_re_read_every_time(
             False,
         )
 
-        pld.PrivleapdGlobal.allowed_gid_list = []
-        pld.PrivleapdGlobal.allowed_uid_list = [user_uid]
+        pld.PrivleapdGlobal.allowed_group_name_list = []
+        pld.PrivleapdGlobal.allowed_user_name_list = [user]
         results.expect_eq(
             'an explicit user grant works without any group',
             pld.is_user_allowed(user_uid),
@@ -445,18 +446,35 @@ def test_group_membership_is_re_read_every_time(
         ## every check above while leaving a removed account authorized until
         ## the daemon restarted. So vary what the database itself reports:
         ## is_user_allowed resolves membership through os.getgrouplist on every
-        ## call, so mocking it is what proves the lookup is not cached.
+        ## call, so mocking it is what proves the lookup is not cached. The
+        ## allowed group name resolves through a fixed normalize_group_id stub
+        ## (the fabricated GID belongs to no real group), so only getgrouplist
+        ## varies between the two checks.
         unit_gid: int = 987654
-        pld.PrivleapdGlobal.allowed_uid_list = []
-        pld.PrivleapdGlobal.allowed_gid_list = [unit_gid]
+        unit_group_name: str = 'privleap-unit-group'
+        pld.PrivleapdGlobal.allowed_user_name_list = []
+        pld.PrivleapdGlobal.allowed_group_name_list = [unit_group_name]
         saved_getgrouplist: Any = pld.os.getgrouplist
+        saved_norm_group: Any = pld.PrivleapCommon.__dict__[
+            'normalize_group_id'
+        ]
         try:
             membership: list[int] = [unit_gid]
 
             def changing_getgrouplist(_name: str, _gid: int) -> list[int]:
                 return list(membership)
 
+            def fake_norm_group(name: str) -> Any:
+                if name == unit_group_name:
+                    return grp.struct_group(
+                        (unit_group_name, 'x', unit_gid, [])
+                    )
+                return None
+
             pld.os.getgrouplist = changing_getgrouplist
+            pld.PrivleapCommon.normalize_group_id = staticmethod(
+                fake_norm_group
+            )
             results.expect_eq(
                 'membership in an allowed group grants access',
                 pld.is_user_allowed(user_uid),
@@ -471,6 +489,7 @@ def test_group_membership_is_re_read_every_time(
             )
         finally:
             pld.os.getgrouplist = saved_getgrouplist
+            pld.PrivleapCommon.normalize_group_id = saved_norm_group
 
 
 # ---------------------------------------------------------------------------
@@ -569,7 +588,7 @@ def test_control_session_dispatch(
     user_uid: int = pwd.getpwnam(user).pw_uid
     with DaemonSandbox(pl, pld):
         prep_sock_notify_pipe_once(pld)
-        pld.PrivleapdGlobal.allowed_uid_list = [user_uid]
+        pld.PrivleapdGlobal.allowed_user_name_list = [user]
 
         session: RecordingSession = RecordingSession()
         session.incoming = [pl.PrivleapControlClientCreateMsg(user)]
@@ -750,7 +769,7 @@ def test_comm_session_rejects_a_revoked_account(
     with DaemonSandbox(pl, pld):
         while not pld.PrivleapdGlobal.control_request_queue.empty():
             pld.PrivleapdGlobal.control_request_queue.get()
-        pld.PrivleapdGlobal.allowed_uid_list = []
+        pld.PrivleapdGlobal.allowed_user_name_list = []
         session: RecordingSession = RecordingSession(user_uid)
         sock_info: Any = pld.PrivleapdSocketInfo(None, 0, 0, None, None)
         pld.handle_comm_session(session, sock_info)
