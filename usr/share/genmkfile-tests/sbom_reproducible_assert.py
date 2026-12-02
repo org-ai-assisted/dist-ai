@@ -85,47 +85,55 @@ def main():
         "Build-Depends 'debhelper-compat' missing or an instance not scope=excluded "
         f"(got: {build_deps})",
     )
-    ## The excluded build-dep component whose bom-ref check 6 keeps out of the runtime
-    ## graph (None if check 5 failed -- check 6 then reports its own failure, never crashes).
-    build_dep = next(
-        (one for one in build_deps if one.get("scope") == "excluded"), None
-    )
-
-    ## 6. A build dependency must NOT appear in the root's RUNTIME dependency graph
-    ## (dependsOn), else a scanner treats a build-only tool as shipped runtime attack
-    ## surface. The root's bom-ref AND its dependency node must EXIST -- a missing bom-ref
-    ## (optional in CycloneDX 1.6) or an absent dependencies graph must FAIL, never let the
-    ## invariant pass vacuously. The leak is matched by the build dep's ACTUAL bom-ref, not
-    ## a name substring: an opaque-ref (UUID5/hash) emitter leaking it carries no name text.
+    ## 6. NO build dependency may appear in the root's RUNTIME dependency graph (dependsOn),
+    ## else a scanner treats a build-only tool as shipped runtime attack surface. Matched by the
+    ## build deps' ACTUAL bom-refs (an opaque UUID5/hash ref carries no name text), across EVERY
+    ## excluded instance and EVERY root dependencies entry -- a SECOND excluded component, or a
+    ## SECOND entry for the root ref, must not smuggle a leak past a first-only check. The root's
+    ## bom-ref AND a dependencies graph entry for it must EXIST -- a missing bom-ref (optional in
+    ## CycloneDX 1.6) or an absent graph must FAIL, never pass vacuously. A present-but-null
+    ## dependencies / dependsOn (JSON null) coerces to [] -- "nothing declared", not a TypeError
+    ## crash before the RESULT line.
     root_ref = document.get("metadata", {}).get("component", {}).get("bom-ref")
     check(
         root_ref is not None,
         "root component carries a bom-ref",
         "root component has no bom-ref (cannot verify its runtime dependency graph)",
     )
-    root_entry = None
-    if root_ref is not None:
-        root_entry = next(
-            (
-                entry
-                for entry in document.get("dependencies", [])
-                if entry.get("ref") == root_ref
-            ),
-            None,
-        )
+    deps_graph = document.get("dependencies") or []
+    root_entries = (
+        [
+            entry
+            for entry in deps_graph
+            if isinstance(entry, dict) and entry.get("ref") == root_ref
+        ]
+        if root_ref is not None
+        else []
+    )
     check(
-        root_entry is not None,
+        bool(root_entries),
         "root component has a dependencies graph entry",
         "no dependencies entry for the root component -- the build-dep leak check "
         "would pass vacuously",
     )
-    depends_on = root_entry.get("dependsOn", []) if root_entry is not None else []
-    build_dep_ref = build_dep.get("bom-ref") if build_dep is not None else None
+    depends_on: set[str] = set()
+    for entry in root_entries:
+        depends_on.update(entry.get("dependsOn") or [])
+    excluded_refs = [
+        one.get("bom-ref") for one in build_deps if one.get("scope") == "excluded"
+    ]
+    missing_ref = any(ref is None for ref in excluded_refs)
+    leaked = sorted(ref for ref in excluded_refs if ref is not None and ref in depends_on)
     check(
-        build_dep_ref is not None and build_dep_ref not in depends_on,
-        "build dependency absent from root runtime dependsOn",
-        f"build dependency bom-ref {build_dep_ref!r} leaked into root runtime "
-        f"dependsOn: {depends_on}",
+        bool(excluded_refs) and not missing_ref and not leaked,
+        "every build dependency absent from root runtime dependsOn",
+        (
+            f"build dependency bom-ref(s) leaked into root runtime dependsOn: {leaked}"
+            if leaked
+            else f"an excluded build dependency has no bom-ref (cannot verify): {excluded_refs}"
+            if missing_ref
+            else "no excluded build dependency component to verify"
+        ),
     )
 
     for fail_message in fails:

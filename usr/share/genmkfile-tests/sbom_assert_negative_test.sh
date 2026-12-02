@@ -150,6 +150,96 @@ else
   fail "F4: missing-bom-ref did not fail-clean (rc=${assert_rc}; a pre-fix KeyError aborts before RESULT)"
 fi
 
+## --- F5: a SECOND excluded debhelper-compat whose bom-ref leaks -> check 6 must FAIL ---
+cat > "${workdir}/f5.json" <<'EOF'
+{
+  "metadata": {
+    "timestamp": "1970-01-01T00:00:00+00:00",
+    "component": {"type": "library", "name": "demo", "bom-ref": "root-ref"}
+  },
+  "components": [
+    {"type": "library", "name": "debhelper-compat", "scope": "excluded", "bom-ref": "bd-ref-1"},
+    {"type": "library", "name": "debhelper-compat", "scope": "excluded", "bom-ref": "bd-ref-2"},
+    {"type": "library", "name": "bash", "bom-ref": "bash-ref"}
+  ],
+  "dependencies": [
+    {"ref": "root-ref", "dependsOn": ["bash-ref", "bd-ref-2"]}
+  ]
+}
+EOF
+run_assert "${workdir}/f5.json"
+if [ "${assert_rc}" -ne 0 ]; then
+  pass "F5: a leak from a SECOND excluded build-dep FAILS check 6 (all excluded instances inspected)"
+else
+  fail "F5: the assert PASSED a second-excluded-dep leak (next()-first check 6 still live)"
+fi
+
+## --- F6: a DUPLICATE root-ref dependencies entry leaking a build dep -> check 6 must FAIL ---
+cat > "${workdir}/f6.json" <<'EOF'
+{
+  "metadata": {
+    "timestamp": "1970-01-01T00:00:00+00:00",
+    "component": {"type": "library", "name": "demo", "bom-ref": "root-ref"}
+  },
+  "components": [
+    {"type": "library", "name": "debhelper-compat", "scope": "excluded", "bom-ref": "bd-ref"},
+    {"type": "library", "name": "bash", "bom-ref": "bash-ref"}
+  ],
+  "dependencies": [
+    {"ref": "root-ref", "dependsOn": ["bash-ref"]},
+    {"ref": "root-ref", "dependsOn": ["bd-ref"]}
+  ]
+}
+EOF
+run_assert "${workdir}/f6.json"
+if [ "${assert_rc}" -ne 0 ]; then
+  pass "F6: a leak in a SECOND root-ref dependencies entry FAILS check 6 (all root entries aggregated)"
+else
+  fail "F6: the assert PASSED a leak hidden in a duplicate root dependencies entry (first-entry-only still live)"
+fi
+
+## --- F7: JSON null dependsOn must coerce to [] (no runtime deps) -> RESULT, never a crash ---
+cat > "${workdir}/f7.json" <<'EOF'
+{
+  "metadata": {
+    "timestamp": "1970-01-01T00:00:00+00:00",
+    "component": {"type": "library", "name": "demo", "bom-ref": "root-ref"}
+  },
+  "components": [
+    {"type": "library", "name": "debhelper-compat", "scope": "excluded", "bom-ref": "bd-ref"}
+  ],
+  "dependencies": [
+    {"ref": "root-ref", "dependsOn": null}
+  ]
+}
+EOF
+run_assert "${workdir}/f7.json"
+if grep --quiet '^RESULT:' <<< "${assert_out}"; then
+  pass "F7: a JSON null dependsOn coerces to [] and reaches RESULT (no TypeError crash)"
+else
+  fail "F7: a null dependsOn crashed before RESULT (pre-fix 'in None' TypeError still live)"
+fi
+
+## --- F8: JSON null dependencies must fail-clean WITH a RESULT line, not crash or pass vacuously ---
+cat > "${workdir}/f8.json" <<'EOF'
+{
+  "metadata": {
+    "timestamp": "1970-01-01T00:00:00+00:00",
+    "component": {"type": "library", "name": "demo", "bom-ref": "root-ref"}
+  },
+  "components": [
+    {"type": "library", "name": "debhelper-compat", "scope": "excluded", "bom-ref": "bd-ref"}
+  ],
+  "dependencies": null
+}
+EOF
+run_assert "${workdir}/f8.json"
+if [ "${assert_rc}" -ne 0 ] && grep --quiet '^RESULT:' <<< "${assert_out}"; then
+  pass "F8: a JSON null dependencies fails-clean WITH the RESULT line (no vacuous pass, no crash)"
+else
+  fail "F8: null dependencies did not fail-clean (rc=${assert_rc}; pre-fix 'for ... in None' crash or vacuous pass)"
+fi
+
 if [ "${test_failures}" -ne 0 ]; then
   printf '%s\n' "FAILED: ${test_failures} assertion(s) (${pass_count} passed)." >&2
   exit 1
