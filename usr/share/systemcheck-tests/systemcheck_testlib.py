@@ -1114,7 +1114,10 @@ class LogCheckerHardeningBase(SystemcheckTestBase):
     ## and br_add is the REAL strings.bsh function (log-checker sources strings.bsh
     ## itself), so the pipeline runs the actual sanitize -> ANSI-strip -> <br>
     ## path, not a reimplementation -- a dropped-sanitization regression is caught.
-    ## leaprun is defined AFTER the source so it shadows the real definition.
+    ## leaprun is defined AFTER the source so it shadows the real definition. (A
+    ## function stub is fine even with the journal-read timeout backstop: the
+    ## helper applies 'timeout' only to the REAL external client, never a function
+    ## -- the backstop itself is exercised in test_log_checker_journal_bound.)
     @staticmethod
     def _stubs(journal_line: str) -> str:
         return (

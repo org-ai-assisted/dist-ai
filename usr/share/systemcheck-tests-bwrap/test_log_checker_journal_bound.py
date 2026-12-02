@@ -1,0 +1,119 @@
+#!/usr/bin/python3 -Bsu
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+"""
+Regression tests for log-checker's journal-read bound (read_journal_bounded).
+
+The systemd journal read is O(journal size); on a long-lived machine the full
+read makes the leak-test appear to hang (systemcheck #53). The fix HEAD-bounds
+the read -- journalctl --boot is chronological, so 'head -n N' keeps the
+security-crucial boot section and SIGPIPEs the reader so it STOPS early (the
+read is O(N), not O(journal size)) -- with a generous wall-clock timeout
+backstop for a wedged reader.
+
+Only leaprun is stubbed, as an EXTERNAL script on PATH (not a bash function) so
+the real 'timeout ... leaprun' wrapper can exec it; read_journal_bounded itself
+is the REAL log-checker function (sourced via the source-able guard). These FAIL
+on the pre-fix log-checker, which has no read_journal_bounded and reads the whole
+journal unbounded.
+"""
+
+import os
+import shlex
+import shutil
+import tempfile
+import unittest
+
+from systemcheck_testlib import LogCheckerHardeningBase
+
+## External leaprun stub: optional pre-sleep (to exercise the timeout backstop),
+## then emit STUB_LINES numbered lines (1..N) for the journal-read action. seq is
+## used so the FIRST line is '1' and the LAST is the count -- a head bound keeps
+## '1' and drops the tail, a tail bound would do the opposite.
+STUB = """#!/bin/bash
+[ -z "${STUB_SLEEP:-}" ] || sleep "${STUB_SLEEP}"
+case "${1:-}" in
+  read-journalctl-logs-this-boot) seq 1 "${STUB_LINES:-1000}" ;;
+  *) : ;;
+esac
+"""
+
+
+class LogCheckerJournalBoundBase(LogCheckerHardeningBase):
+    def _run_bounded(self, max_lines, timeout, stub_lines=1000, stub_sleep=''):
+        stubdir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, stubdir, ignore_errors=True)
+        stub = os.path.join(stubdir, 'leaprun')
+        with open(stub, 'w', encoding='utf-8') as handle:
+            handle.write(STUB)
+        os.chmod(stub, 0o755)
+        env = f'STUB_LINES={shlex.quote(str(stub_lines))}'
+        if stub_sleep != '':
+            env += f' STUB_SLEEP={shlex.quote(str(stub_sleep))}'
+        ## read_journal_bounded resolves leaprun via PATH (the external stub shadows
+        ## the real client) and reads its bound from the config vars source_config
+        ## would set. RC captures a backstop-timeout return; the summary lines let
+        ## the assertions check the head bound deterministically.
+        body = (
+            f'export PATH={shlex.quote(stubdir)}:"${{PATH}}"\n'
+            f'export {env}\n'
+            f'systemcheck_journal_max_lines={shlex.quote(str(max_lines))}\n'
+            f'systemcheck_journal_read_timeout={shlex.quote(str(timeout))}\n'
+            'rc=0\n'
+            'out="$(read_journal_bounded read-journalctl-logs-this-boot)" || rc="$?"\n'
+            'printf "RC=%s\\n" "${rc}"\n'
+            "printf 'LINES=%s\\n' \"$(printf '%s' \"${out}\" | grep -c . || true)\"\n"
+            "printf 'FIRST=%s\\n' \"$(printf '%s\\n' \"${out}\" | head -n1)\"\n"
+            "printf 'HASLAST=%s\\n' \"$(printf '%s' \"${out}\" | grep -c '^1000$' || true)\"\n"
+        )
+        proc = self._run(body, [])
+        fields = {}
+        for line in (proc.stdout + proc.stderr).splitlines():
+            if '=' in line and line.split('=', 1)[0] in (
+                    'RC', 'LINES', 'FIRST', 'HASLAST'):
+                key, val = line.split('=', 1)
+                fields[key] = val
+        return proc, fields
+
+
+class TestJournalReadBound(LogCheckerJournalBoundBase):
+    def test_head_cap_keeps_first_n_drops_tail(self) -> None:
+        ## 1000-line journal, cap 100 -> exactly the FIRST 100 lines (boot section);
+        ## the tail (line 1000) is dropped. Fails on the pre-fix log-checker (no
+        ## read_journal_bounded -> the sourced body errors).
+        proc, f = self._run_bounded(max_lines=100, timeout=0, stub_lines=1000)
+        self.assertEqual(f.get('RC'), '0', f'bounded read should succeed:\n{proc.stdout}')
+        self.assertEqual(f.get('LINES'), '100',
+                         f'head cap must keep exactly 100 lines:\n{proc.stdout}')
+        self.assertEqual(f.get('FIRST'), '1',
+                         f'head bound must keep the FIRST line (boot):\n{proc.stdout}')
+        self.assertEqual(f.get('HASLAST'), '0',
+                         f'head bound must DROP the tail (line 1000):\n{proc.stdout}')
+
+    def test_zero_is_unlimited(self) -> None:
+        ## max_lines=0 is the explicit escape hatch: no cap, the whole read passes.
+        proc, f = self._run_bounded(max_lines=0, timeout=0, stub_lines=1000)
+        self.assertEqual(f.get('RC'), '0', f'unlimited read should succeed:\n{proc.stdout}')
+        self.assertEqual(f.get('LINES'), '1000',
+                         f'0 must read every line:\n{proc.stdout}')
+        self.assertEqual(f.get('HASLAST'), '1',
+                         f'0 must keep the tail (line 1000):\n{proc.stdout}')
+
+    def test_timeout_backstop_cuts_a_wedged_read(self) -> None:
+        ## No line cap (max_lines=0) + a reader that sleeps 5s + a 1s timeout: the
+        ## backstop must cut it and return non-zero (so the caller WARNS, never a
+        ## false OK), not block for the full sleep.
+        proc, f = self._run_bounded(max_lines=0, timeout=1, stub_lines=10,
+                                    stub_sleep=5)
+        self.assertIn(f.get('RC'), ('124', '137'),
+                      f'timeout backstop must return 124/137:\n{proc.stdout}')
+        self.assertEqual(f.get('LINES'), '0',
+                         f'a wedged read yields no journal lines:\n{proc.stdout}')
+
+
+if __name__ == '__main__':
+    unittest.main()
