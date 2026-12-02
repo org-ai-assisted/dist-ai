@@ -70,3 +70,33 @@ def test_error_handler_nounset_safe():
     assert "script bug" in combined, (
         "tb_error_handler produced no bug-report message:\n" + combined
     )
+
+
+## The pre-init uses the ${VAR:-} form, not VAR="", specifically so a WRAPPER
+## (update-mullvadbrowser / update-i2pbrowser) that exports these before sourcing
+## keeps its values. A plain VAR="" pre-init would satisfy the nounset test above
+## while silently wiping the wrapper's export, so the handler would emit an empty
+## title and a bare /wiki/ URL. These are exported into the child env BEFORE the
+## source runs, mirroring how a wrapper sets them.
+WRAPPER_ENV = {
+    "TITLE": "Mullvad Browser Downloader",
+    "tb_wiki": "Mullvad_Browser",
+    "tb_documentation_base_url_clearnet": "https://www.example.test",
+}
+
+
+def test_error_handler_preserves_wrapper_exports():
+    proc = T.drive_sourced_function(
+        SCRIPT, "tb_error_handler", setup=SETUP, env=WRAPPER_ENV)
+    combined = proc.stdout + proc.stderr
+    ## The ${VAR:-} pre-init must have kept the wrapper's values, so the handler's
+    ## title and the wiki URL it builds carry them (a VAR="" pre-init would blank
+    ## both while still passing test_error_handler_nounset_safe).
+    assert "Mullvad Browser Downloader" in combined, (
+        "wrapper-exported TITLE did not survive the ${VAR:-} pre-init:\n"
+        + combined
+    )
+    assert "https://www.example.test/wiki/Mullvad_Browser" in combined, (
+        "wrapper-exported tb_wiki / tb_documentation_base_url_clearnet did not "
+        "survive the ${VAR:-} pre-init:\n" + combined
+    )
