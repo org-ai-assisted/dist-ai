@@ -337,6 +337,32 @@ class LauncherSingleSource(unittest.TestCase):
             'launcher uses systemd-run --scope; a transient scope loads .scope.d '
             'drop-ins, not systemcheck-.service.d -- the run would be UNCONFINED')
 
+    def test_launcher_clears_stale_transient_unit_before_run(self) -> None:
+        ## A systemd-run client killed mid-run leaves a 'failed' transient
+        ## systemcheck-run-<pid>.service; a later run that REUSES that pid then hits
+        ## 'unit already exists' and runs NO checks -- a SILENT skip (no error, no
+        ## output). The launcher must reset-failed the same-named unit BEFORE the
+        ## systemd-run so the collision self-heals; a reset AFTER the run cannot clear
+        ## the stale unit before the colliding start. Pin both the clear AND its order.
+        text = self._launcher_text()
+        reset = re.search(
+            r'systemctl\s+--user\s+reset-failed\s+'
+            r'["\']?systemcheck-run-\$\$\.service',
+            text)
+        self.assertIsNotNone(
+            reset,
+            'launcher does not reset-failed the stale transient '
+            'systemcheck-run-<pid>.service; a lingering failed unit from a killed '
+            'client + pid reuse yields "unit already exists" and NO checks run')
+        unit_arg = re.search(
+            r'--unit=["\']?systemcheck-run-\$\$\.service', text)
+        self.assertIsNotNone(
+            unit_arg, 'launcher has no systemd-run --unit=systemcheck-run-<pid>')
+        self.assertLess(
+            reset.start(), unit_arg.start(),
+            'reset-failed must PRECEDE the systemd-run --unit invocation; a reset '
+            'after the run cannot clear the stale unit before the colliding start')
+
 
 class AppArmorSpoolPath(unittest.TestCase):
     """The AppArmor profile must grant the msgcollector spool at its CURRENT
