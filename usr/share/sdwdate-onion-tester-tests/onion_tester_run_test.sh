@@ -160,8 +160,8 @@ case_budget_floor_not_started() {
    ONION_TESTER_NEWNYM_BIN="${work_dir}/mock-newnym" \
    ONION_TESTER_ATTEMPTS=3 \
    ONION_TESTER_RETRY_SLEEP=0 \
-   ONION_TESTER_DEADLINE=8 \
-   ONION_TESTER_MIN_ATTEMPT=5 \
+   ONION_TESTER_DEADLINE=20 \
+   ONION_TESTER_MIN_ATTEMPT=16 \
    ONION_TESTER_WARMUP_MAX=0 \
       "${runner}" > "${work_dir}/out.log" 2>&1 || rc=$?
 
