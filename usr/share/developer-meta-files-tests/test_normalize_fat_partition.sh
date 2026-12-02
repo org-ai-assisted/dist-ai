@@ -288,6 +288,40 @@ for find_fail_type in all f; do
    fi
 done
 
+## --- 12. a noclobber environment must NOT cause a silent wipe ---------------
+## The enumeration redirects into the pre-created mktemp listing files. A bare
+## '>' under noclobber (SHELLOPTS=noclobber in the environment) cannot overwrite
+## them; tested with 'if ! ( ... ) >file' the open failure skips the abort and dd
+## writes an EMPTY image over the partition at exit 0. The tool uses '>|' plus an
+## explicit rc capture, so a non-empty FAT survives a noclobber run intact.
+make_fat "${work_dir}/noclobber.img" EFI/BOOT/grubx64.efi
+status=0
+env SHELLOPTS=noclobber "${tool}" "${work_dir}/noclobber.img" >/dev/null 2>&1 || status="$?"
+## '|| true': on the pre-fix (wiped) image mdir exits non-zero on the missing
+## path; without it pipefail+errexit would abort the suite before the assertion.
+noclobber_files="$( mdir -i "${work_dir}/noclobber.img" -b ::/EFI/BOOT 2>/dev/null | LC_ALL=C sort | tr '\n' ' ' || true )"
+if [[ "${noclobber_files}" == *grubx64.efi* ]]; then
+   pass 'a noclobber environment does not wipe the image (>| + explicit rc)'
+else
+   fail "noclobber wiped the image: status=${status}, files=[${noclobber_files}]"
+fi
+
+## --- 13. CDPATH + a relative TMPDIR must not corrupt the listing ------------
+## With CDPATH set (e.g. '.') and a relative TMPDIR, the tool's 'cd' into its
+## relative staging dir prints the resolved path onto the redirected stdout and
+## prepends it to the first NUL record, so the rebuild mangles the first entry
+## and aborts. 'CDPATH= cd' suppresses the print.
+mkdir -p -- "${work_dir}/reltmp"
+make_fat "${work_dir}/cdpath.img" EFI/BOOT/grubx64.efi
+status=0
+( cd -- "${work_dir}" && env TMPDIR=reltmp CDPATH=. "${tool}" "${work_dir}/cdpath.img" ) >/dev/null 2>&1 || status="$?"
+cdpath_files="$( mdir -i "${work_dir}/cdpath.img" -b ::/EFI/BOOT 2>/dev/null | LC_ALL=C sort | tr '\n' ' ' || true )"
+if [ "${status}" -eq 0 ] && [[ "${cdpath_files}" == *grubx64.efi* ]]; then
+   pass 'CDPATH + relative TMPDIR does not corrupt enumeration (cd print suppressed)'
+else
+   fail "CDPATH/relative-TMPDIR: status=${status}, files=[${cdpath_files}]"
+fi
+
 printf '%s\n' "===== dm-normalize-fat-partition: ${pass_count} pass, ${fail_count} fail ====="
 if [ "${fail_count}" -gt 0 ]; then
    exit 1
