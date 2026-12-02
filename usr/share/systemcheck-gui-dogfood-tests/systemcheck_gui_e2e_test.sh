@@ -142,31 +142,44 @@ else
   fail "N1: verify_display_tall passed despite grim failing (ignored-capture-failure still live)"
 fi
 unset STUB_GRIM_FAIL
+## An over-wide all-digit height (corrupted/concatenated identify output) overflows bash's
+## 64-bit `[ -lt ]` (exits 2 -> fail-open). It is all-digits so the numeric case accepts it;
+## the digit-length guard must still reject it.
+export STUB_PROBE_H=99999999999999999999
+n1w_rc=0
+verify_display_tall "${workdir}" 2600 >/dev/null 2>&1 || n1w_rc="$?"
+if [ "${n1w_rc}" -ne 0 ]; then
+  pass "N1: an over-wide numeric height fails closed (no [ -lt ] overflow fail-open)"
+else
+  fail "N1: verify_display_tall passed a >64-bit height (overflow fail-open still live)"
+fi
 
-## --- N3: cleanup FAILS the run on a failed env teardown -----------------------
-## saved_show empty -> the restore loop takes the unset-environment branch; make that fail and
-## assert cleanup both WARNs AND exits non-zero. cleanup now `exit 1`s from the EXIT trap on a
-## teardown failure, so run it in a SUBSHELL to capture that exit WITHOUT terminating this test.
-## labwc_pid empty -> kill block skipped.
+## --- N3: a failed env teardown is surfaced via the ${out}/teardown-failed marker ----------
+## The payload must still exit 0 so `sandbox run --sync-pull` brings ./out back (10-F5); cleanup
+## surfaces a broken teardown by dropping ${out}/teardown-failed (the wrapper turns that into a
+## run failure) AND a WARN -- never a swallowed WARN that reads as a clean capture. saved_show
+## empty -> the restore loop takes the unset-environment branch; make that fail. labwc_pid empty
+## -> kill block skipped. `out` is the subject's module global; point it at a writable scratch.
+out="${workdir}/n3out"
+mkdir --parents -- "${out}"
 env_wired="yes"
 saved_show=""
 labwc_pid=""
 export STUB_SYSTEMCTL_FAIL_UNSET=yes
-n3_rc=0
-n3_warn="$( ( cleanup ) 2>&1 >/dev/null )" || n3_rc="$?"
-if [ "${n3_rc}" -ne 0 ] && grep --quiet 'WARN' <<< "${n3_warn}"; then
-  pass "N3: a failed env teardown FAILS the run (non-zero exit) and is surfaced as WARN"
+n3_warn="$(cleanup 2>&1 >/dev/null || true)"
+if [ -f "${out}/teardown-failed" ] && grep --quiet 'WARN' <<< "${n3_warn}"; then
+  pass "N3: a failed env teardown drops the teardown-failed marker and WARNs (surfaced, not swallowed)"
 else
-  fail "N3: cleanup did not fail-closed on a failed unset-environment (rc=${n3_rc}; WARN-only or swallowed -> false green)"
+  fail "N3: cleanup did not surface a failed unset-environment (marker=$([ -f "${out}/teardown-failed" ] && printf '%s' yes || printf '%s' no); no false green allowed)"
 fi
-## CANARY: a clean teardown exits 0 with no WARN -- proves the failure is condition-driven.
+## CANARY: a clean teardown drops NO marker and emits no WARN -- proves it is condition-driven.
+safe-rm --force -- "${out}/teardown-failed"
 export STUB_SYSTEMCTL_FAIL_UNSET=no
-n3c_rc=0
-n3c_warn="$( ( cleanup ) 2>&1 >/dev/null )" || n3c_rc="$?"
-if [ "${n3c_rc}" -eq 0 ] && ! grep --quiet 'WARN' <<< "${n3c_warn}"; then
-  pass "canary: a clean env teardown exits 0 with no WARN"
+n3c_warn="$(cleanup 2>&1 >/dev/null || true)"
+if [ ! -f "${out}/teardown-failed" ] && ! grep --quiet 'WARN' <<< "${n3c_warn}"; then
+  pass "canary: a clean env teardown drops no marker and no WARN"
 else
-  fail "canary: a clean teardown did not exit cleanly (rc=${n3c_rc}) or emitted a WARN (not condition-driven)"
+  fail "canary: a clean teardown dropped a marker or WARNed (not condition-driven)"
 fi
 
 ## --- S1: socket_live (a stale wayland socket must not count as our display) ---

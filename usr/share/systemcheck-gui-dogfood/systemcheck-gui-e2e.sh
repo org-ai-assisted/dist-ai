@@ -35,9 +35,13 @@ export LC_ALL=C
 labwc_pid=""
 env_wired="no"
 saved_show=""
-## Set by cleanup when GUI-daemon env teardown fails; the EXIT trap then FAILS the run -- a
-## half-restored daemon env is not a clean capture (report failures as failures).
+## Set by cleanup when GUI-daemon env teardown fails; cleanup then drops a ${out}/teardown-failed
+## marker that the wrapper turns into a run failure (report failures as failures -- a
+## half-restored daemon env is not a clean capture).
 teardown_failed="no"
+## The run's artifact dir (global so the EXIT-trap cleanup can drop its marker there). main
+## re-creates it; the wrapper judges success by ${out}/popup.png and syncs ${out} back.
+out="./out"
 
 cleanup() {
   ## Restore the user manager's env to its pre-run state (set-to-prior or unset), then
@@ -71,10 +75,15 @@ cleanup() {
     kill "${labwc_pid}" >/dev/null 2>&1 || true
     wait "${labwc_pid}" 2>/dev/null || true
   fi
-  ## A teardown failure FAILS the run (even over an otherwise-clean capture): an exit from the
-  ## EXIT trap overrides the script's status, so a WARN-only teardown can no longer read as PASS.
+  ## Surface a broken teardown WITHOUT breaking the harness: the payload must still exit 0 so
+  ## `sandbox run --sync-pull` (rc-0-only) brings ./out back with its diagnostics, exactly as a
+  ## failed capture does. Drop a marker the wrapper turns into a run failure, so a broken
+  ## msgcollector-gui.service can no longer read as a clean capture (a non-zero EXIT-trap exit
+  ## would instead abort the pull and lose every diagnostic).
   if [ "${teardown_failed}" = "yes" ]; then
-    exit 1
+    mkdir --parents -- "${out}" 2>/dev/null || true
+    printf '%s\n' "GUI daemon env teardown FAILED; msgcollector-gui.service may be left pointed at the killed headless display" \
+      > "${out}/teardown-failed" 2>/dev/null || true
   fi
 }
 
@@ -108,6 +117,14 @@ verify_display_tall() {
       return 1
       ;;
   esac
+  ## A real display height is a few digits; a very long all-digit string (corrupted/concatenated
+  ## identify output) overflows bash's signed-64-bit `[ -lt ]`, which then exits 2 -- read by the
+  ## `if` as "not less", i.e. fail-OPEN. Reject an implausibly long value (identify prints no
+  ## leading zeros, so length is the digit count).
+  if [ "${#ph}" -gt 7 ]; then
+    printf '%s\n' "implausible probe height '${ph}' (>7 digits); refusing rather than overflowing the compare" >&2
+    return 1
+  fi
   if [ "${ph}" -lt "${want_h}" ]; then
     printf '%s\n' "display height ${ph} below the requested ${want_h} tall mode; mode did not apply" >&2
     return 1
@@ -136,7 +153,8 @@ main() {
   ## A fresh work dir is staged per run, so ./out starts empty -- popup.png exists ONLY
   ## if this run writes it (on a confirmed capture), which is how the wrapper judges
   ## success. The poll trims into a scratch frame; popup.png is the authoritative copy.
-  local out="./out"
+  ## `out` is a module global (the EXIT-trap cleanup drops its teardown marker there).
+  out="./out"
   mkdir --parents -- "${out}"
 
   : "${XDG_RUNTIME_DIR:=/run/user/$(id -u)}"

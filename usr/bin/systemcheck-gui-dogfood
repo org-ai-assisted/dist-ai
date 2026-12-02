@@ -73,6 +73,14 @@ main() {
   ## machine-readable `PNG=<path>` line this wrapper prints on stdout below.
   sandbox --target "${target}" run --pid-scope host --sync-pull "${work}" -- bash systemcheck-gui-e2e.sh >&2
 
+  ## The payload exits 0 even on failure so --sync-pull always brings ./out back; a teardown
+  ## failure is surfaced via this marker, NOT the exit code. Report it as a run failure even if
+  ## a popup WAS captured -- the capture is not trustworthy over a left-broken GUI daemon.
+  if [ -f "${work}/out/teardown-failed" ]; then
+    printf '%s\n' "GUI daemon env teardown failed; msgcollector-gui.service may be left pointed at a dead display -- see ${work}/out/" >&2
+    return 1
+  fi
+
   local png="${work}/out/popup.png"
   if [ ! -f "${png}" ]; then
     printf '%s\n' "no popup captured; see ${work}/out/" >&2
