@@ -240,6 +240,74 @@ else
   fail "F8: null dependencies did not fail-clean (rc=${assert_rc}; pre-fix 'for ... in None' crash or vacuous pass)"
 fi
 
+## --- F9: a SCALAR dependsOn that IS the leaked ref -> check 6 must FAIL (not char-iterate) ---
+cat > "${workdir}/f9.json" <<'EOF'
+{
+  "metadata": {
+    "timestamp": "1970-01-01T00:00:00+00:00",
+    "component": {"type": "library", "name": "demo", "bom-ref": "bd-ref"}
+  },
+  "components": [
+    {"type": "library", "name": "debhelper-compat", "scope": "excluded", "bom-ref": "bd-ref"}
+  ],
+  "dependencies": [
+    {"ref": "bd-ref", "dependsOn": "bd-ref"}
+  ]
+}
+EOF
+run_assert "${workdir}/f9.json"
+if [ "${assert_rc}" -ne 0 ]; then
+  pass "F9: a scalar dependsOn equal to the leaked ref FAILS check 6 (coerced to one ref, not characters)"
+else
+  fail "F9: the assert PASSED a scalar-dependsOn leak (set.update char-iteration still live)"
+fi
+
+## --- F10: a TRANSITIVE build-dep edge (root -> bash -> bd) -> check 6 must FAIL ---
+cat > "${workdir}/f10.json" <<'EOF'
+{
+  "metadata": {
+    "timestamp": "1970-01-01T00:00:00+00:00",
+    "component": {"type": "library", "name": "demo", "bom-ref": "root-ref"}
+  },
+  "components": [
+    {"type": "library", "name": "debhelper-compat", "scope": "excluded", "bom-ref": "bd-ref"},
+    {"type": "library", "name": "bash", "bom-ref": "bash-ref"}
+  ],
+  "dependencies": [
+    {"ref": "root-ref", "dependsOn": ["bash-ref"]},
+    {"ref": "bash-ref", "dependsOn": ["bd-ref"]}
+  ]
+}
+EOF
+run_assert "${workdir}/f10.json"
+if [ "${assert_rc}" -ne 0 ]; then
+  pass "F10: a build dep reachable TRANSITIVELY from root FAILS check 6 (full closure, not direct-only)"
+else
+  fail "F10: the assert PASSED a transitive build-dep leak (direct-edge-only check 6 still live)"
+fi
+
+## --- F11: a non-list (scalar int) dependsOn must coerce to [] -> RESULT, never a crash ---
+cat > "${workdir}/f11.json" <<'EOF'
+{
+  "metadata": {
+    "timestamp": "1970-01-01T00:00:00+00:00",
+    "component": {"type": "library", "name": "demo", "bom-ref": "root-ref"}
+  },
+  "components": [
+    {"type": "library", "name": "debhelper-compat", "scope": "excluded", "bom-ref": "bd-ref"}
+  ],
+  "dependencies": [
+    {"ref": "root-ref", "dependsOn": 1}
+  ]
+}
+EOF
+run_assert "${workdir}/f11.json"
+if grep --quiet '^RESULT:' <<< "${assert_out}"; then
+  pass "F11: a non-list dependsOn coerces to [] and reaches RESULT (no 'int not iterable' crash)"
+else
+  fail "F11: a non-list dependsOn crashed before RESULT (pre-fix 'or []'-only coercion still live)"
+fi
+
 if [ "${test_failures}" -ne 0 ]; then
   printf '%s\n' "FAILED: ${test_failures} assertion(s) (${pass_count} passed)." >&2
   exit 1

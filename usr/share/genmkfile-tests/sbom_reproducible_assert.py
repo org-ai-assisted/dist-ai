@@ -85,15 +85,18 @@ def main():
         "Build-Depends 'debhelper-compat' missing or an instance not scope=excluded "
         f"(got: {build_deps})",
     )
-    ## 6. NO build dependency may appear in the root's RUNTIME dependency graph (dependsOn),
-    ## else a scanner treats a build-only tool as shipped runtime attack surface. Matched by the
-    ## build deps' ACTUAL bom-refs (an opaque UUID5/hash ref carries no name text), across EVERY
-    ## excluded instance and EVERY root dependencies entry -- a SECOND excluded component, or a
-    ## SECOND entry for the root ref, must not smuggle a leak past a first-only check. The root's
-    ## bom-ref AND a dependencies graph entry for it must EXIST -- a missing bom-ref (optional in
-    ## CycloneDX 1.6) or an absent graph must FAIL, never pass vacuously. A present-but-null
-    ## dependencies / dependsOn (JSON null) coerces to [] -- "nothing declared", not a TypeError
-    ## crash before the RESULT line.
+    ## 6. NO build dependency may appear in the root's RUNTIME dependency graph -- the set of
+    ## components REACHABLE from the root via dependsOn edges, DIRECT or TRANSITIVE: a scanner
+    ## treats everything reachable from the root as shipped runtime attack surface, so a build
+    ## tool pulled in through an intermediate runtime dep leaks just as a direct edge does.
+    ## Matched by the build deps' ACTUAL bom-refs (an opaque UUID5/hash ref carries no name
+    ## text), across EVERY excluded instance and EVERY dependencies entry. The root's bom-ref
+    ## AND a dependencies entry for it must EXIST -- a missing bom-ref (optional in CycloneDX
+    ## 1.6) or an absent graph must FAIL, never pass vacuously. dependsOn is coerced ROBUSTLY so
+    ## a malformed SBOM neither crashes before the RESULT line nor sneaks a leak past the check:
+    ## JSON null -> [] (nothing declared); a bare string -> that one ref (NOT iterated as its
+    ## characters, which `set.update` would do, missing an exact-ref leak); a non-list of any
+    ## other type -> []; a non-string element dropped (never an unhashable-list TypeError).
     root_ref = document.get("metadata", {}).get("component", {}).get("bom-ref")
     check(
         root_ref is not None,
@@ -101,34 +104,50 @@ def main():
         "root component has no bom-ref (cannot verify its runtime dependency graph)",
     )
     deps_graph = document.get("dependencies") or []
-    root_entries = (
-        [
-            entry
-            for entry in deps_graph
-            if isinstance(entry, dict) and entry.get("ref") == root_ref
-        ]
-        if root_ref is not None
-        else []
+
+    def deps_of(ref):
+        ## Union of the dependsOn of EVERY dependencies entry for <ref>, each coerced to a list
+        ## of string refs. A duplicate entry for the same ref cannot hide a leak in a second copy.
+        found: set[str] = set()
+        for entry in deps_graph:
+            if not isinstance(entry, dict) or entry.get("ref") != ref:
+                continue
+            raw = entry.get("dependsOn") or []
+            if isinstance(raw, str):
+                raw = [raw]
+            elif not isinstance(raw, list):
+                raw = []
+            found.update(one for one in raw if isinstance(one, str))
+        return found
+
+    root_has_entry = root_ref is not None and any(
+        isinstance(entry, dict) and entry.get("ref") == root_ref for entry in deps_graph
     )
     check(
-        bool(root_entries),
+        root_has_entry,
         "root component has a dependencies graph entry",
         "no dependencies entry for the root component -- the build-dep leak check "
         "would pass vacuously",
     )
-    depends_on: set[str] = set()
-    for entry in root_entries:
-        depends_on.update(entry.get("dependsOn") or [])
+    ## BFS the runtime closure reachable from the root (the root itself excluded).
+    reachable: set[str] = set()
+    if root_ref is not None:
+        frontier = [root_ref]
+        while frontier:
+            for nxt in deps_of(frontier.pop()):
+                if nxt not in reachable:
+                    reachable.add(nxt)
+                    frontier.append(nxt)
     excluded_refs = [
         one.get("bom-ref") for one in build_deps if one.get("scope") == "excluded"
     ]
     missing_ref = any(ref is None for ref in excluded_refs)
-    leaked = sorted(ref for ref in excluded_refs if ref is not None and ref in depends_on)
+    leaked = sorted(ref for ref in excluded_refs if ref is not None and ref in reachable)
     check(
         bool(excluded_refs) and not missing_ref and not leaked,
-        "every build dependency absent from root runtime dependsOn",
+        "every build dependency absent from the root runtime dependency closure",
         (
-            f"build dependency bom-ref(s) leaked into root runtime dependsOn: {leaked}"
+            f"build dependency bom-ref(s) reachable in the root runtime graph: {leaked}"
             if leaked
             else f"an excluded build dependency has no bom-ref (cannot verify): {excluded_refs}"
             if missing_ref
