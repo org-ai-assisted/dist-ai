@@ -19,10 +19,12 @@ The fix (org-ai-assisted/sdwdate PR #18) replaces the FIFO with a bash coproc:
 an anonymous pipe owned by the shell, read through its file descriptor. There
 is no pathname for another user to open.
 
-A full run needs inotifywait plus the /run/sdwdate owner setup (root), so these
-assertions read the shipped script (SDWDATE_REPO -> that checkout, else the
-installed copy). The reader check binds to the coproc's own fd, so a bare `<&`
-(e.g. the `<&0` stdin trap) cannot satisfy it; comments are stripped first.
+A full inotify create -> anondate-set run needs root and the /run/sdwdate owner
+setup, so it is out of scope for this headless unit suite. These assertions read
+the shipped script (SDWDATE_REPO -> that checkout, else installed): comments
+(whole-line and inline) are stripped, and the reader check is anchored to the
+`done <&` of the loop and bound to the coproc's own captured fd -- so neither a
+bare `<&0` nor a stray redirection of the fd elsewhere satisfies it.
 """
 
 import os
@@ -30,9 +32,10 @@ import re
 import unittest
 
 WATCHER_REL = "usr/libexec/sdwdate/sdwdate-start-anondate-set-file-watcher"
+_INLINE_COMMENT = re.compile(r"\s#.*$")
 
 
-def _read_watcher():
+def _read_watcher() -> str:
     repo = os.environ.get("SDWDATE_REPO", "").strip()
     path = os.path.join(repo if repo else "/", WATCHER_REL)
     if not os.path.exists(path):
@@ -40,9 +43,12 @@ def _read_watcher():
             "%s not found -- install sdwdate or set SDWDATE_REPO" % path)
     with open(path, "r", encoding="ascii") as handle:
         text = handle.read()
-    code = "\n".join(
-        ln for ln in text.splitlines() if not ln.strip().startswith("#"))
-    return code
+    lines = []
+    for line in text.splitlines():
+        if line.strip().startswith("#"):
+            continue
+        lines.append(_INLINE_COMMENT.sub("", line))
+    return "\n".join(lines)
 
 
 class WatcherPrivateChannelTest(unittest.TestCase):
@@ -63,14 +69,14 @@ class WatcherPrivateChannelTest(unittest.TestCase):
 
     def test_uses_private_coproc(self) -> None:
         self.assertTrue(
-            re.search(r"\bcoproc\s+(\w+)", self.code),
+            re.search(r"\bcoproc\s+\w+", self.code),
             "watcher must relay events over a named private coproc pipe")
 
-    def test_reader_consumes_coproc_fd(self) -> None:
-        ## The coproc fd is captured from the coproc array, and the reader loop
-        ## redirects from THAT fd variable -- not an arbitrary descriptor.
-        fd_assign = re.search(
-            r"(\w+)=\"?\$\{(\w+)\[0\]\}", self.code)
+    def test_reader_loop_consumes_coproc_fd(self) -> None:
+        ## The coproc fd is captured from the coproc array, and the reader LOOP
+        ## (done <&) redirects from THAT fd variable -- not an arbitrary
+        ## descriptor and not some unrelated command using the fd.
+        fd_assign = re.search(r"(\w+)=\"?\$\{(\w+)\[0\]\}", self.code)
         self.assertIsNotNone(
             fd_assign,
             "watcher must capture the coproc read fd from ${<coproc>[0]}")
@@ -79,9 +85,10 @@ class WatcherPrivateChannelTest(unittest.TestCase):
             re.search(r"\bcoproc\s+%s\b" % re.escape(coproc_name), self.code),
             "the fd must come from the coproc named %r" % coproc_name)
         self.assertTrue(
-            re.search(r"<&\s*\"?\$\{%s\}" % re.escape(fd_var), self.code),
-            "the reader loop must read from the coproc fd ${%s}, not a bare "
-            "descriptor such as <&0" % fd_var)
+            re.search(r"\bdone\s*<&\s*\"?\$\{%s\}" % re.escape(fd_var),
+                      self.code),
+            "the reader loop (done <&) must read from the coproc fd ${%s}, not "
+            "a bare descriptor such as <&0" % fd_var)
 
 
 if __name__ == "__main__":

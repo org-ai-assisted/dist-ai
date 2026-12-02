@@ -6,8 +6,9 @@
 ## AI-Assisted
 
 """
-Regression: the privileged suspend markers must live in a root-only directory,
-never in the daemon-writable /run/sdwdate.
+Regression: the privileged suspend markers must live in a root-only directory
+and be created so a symlink cannot be followed, never in the daemon-writable
+/run/sdwdate with a plain touch.
 
 suspend-pre / suspend-post run as root and consume the two restart markers
 (sdwdate_was_running.status, tor_was_running.status). When those markers lived
@@ -20,23 +21,31 @@ The fix (org-ai-assisted/sdwdate PR #17):
   * tmpfiles provisions /run/sdwdate-suspend as a 0700 root:root directory,
   * both scripts bind every marker path to that directory via one
     suspend_state_dir assignment,
-  * suspend-pre creates each marker with O_EXCL + O_NOFOLLOW so a planted
-    symlink or pre-existing entry is refused, not followed.
+  * suspend-pre creates each marker with O_EXCL + O_NOFOLLOW.
 
-A full suspend/resume cycle needs root + systemd, so these assertions read the
-shipped scripts (SDWDATE_REPO -> that checkout, else the installed copy). To
-stay robust against the vacuous-pass traps (a forbidden path or a dropped flag
-surviving only in a comment, or suspend_state_dir reassigned to /run/sdwdate),
-comments are stripped first and the checks bind to the EFFECTIVE assignment and
-the actual os.open() call, not to a bare name appearing anywhere.
+The O_EXCL/O_NOFOLLOW guarantee is checked BEHAVIORALLY: the real creation
+program embedded in suspend-pre is executed against a fresh path, a pre-existing
+file and a symlink, so a dropped flag (even one left in a comment) fails. The
+directory-binding checks read the shipped scripts (SDWDATE_REPO -> that
+checkout, else installed); whole-line AND inline '#' comments are stripped so a
+commented-out reassignment cannot hide the effective path. A full suspend cycle
+needs root + systemd, so it is out of scope for this headless unit suite.
 """
 
 import os
 import re
+import subprocess
+import sys
+import tempfile
 import unittest
 
 MARKERS = ("sdwdate_was_running.status", "tor_was_running.status")
 SUSPEND_DIR = "/run/sdwdate-suspend"
+## Conservative: drop a whole-line comment, and cut an inline comment at the
+## first whitespace-'#'. Over-stripping a '#' inside a quoted string can only
+## cause a false FAILURE (safe for a security gate), never a false pass; these
+## scripts carry no such '#'.
+_INLINE_COMMENT = re.compile(r"\s#.*$")
 
 
 def _path(rel: str) -> str:
@@ -56,19 +65,16 @@ def _read(rel: str) -> str:
 
 
 def _code_lines(text: str):
-    """Script lines with whole-line '#' comments dropped (keeps shebang off)."""
     out = []
     for line in text.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("#"):
+        if line.strip().startswith("#"):
             continue
-        out.append(line)
+        out.append(_INLINE_COMMENT.sub("", line))
     return out
 
 
-def _script(name: str):
-    text = _read(os.path.join("usr/libexec/sdwdate", name))
-    return text, _code_lines(text)
+def _code(rel: str) -> str:
+    return "\n".join(_code_lines(_read(rel)))
 
 
 class SuspendMarkerIsolationTest(unittest.TestCase):
@@ -81,29 +87,25 @@ class SuspendMarkerIsolationTest(unittest.TestCase):
             "tmpfiles.d/sdwdate.conf must provision %s as 0700 root:root; the "
             "daemon must not be able to write there" % SUSPEND_DIR)
 
-    def test_state_dir_bound_once_to_root_only_dir(self) -> None:
-        ## Exactly one suspend_state_dir assignment per script, and it must be
-        ## the root-only dir -- so a later reassignment to /run/sdwdate cannot
-        ## hide behind a retained first assignment.
-        assign = re.compile(r"""^\s*suspend_state_dir=(['"]?)(\S*?)\1\s*$""")
+    def test_state_dir_bound_only_to_root_only_dir(self) -> None:
+        ## Every suspend_state_dir assignment (comments stripped, so a trailing
+        ## '# fallback' reassignment is counted) must be the root-only dir.
+        assign = re.compile(r"""^\s*suspend_state_dir=(['"]?)(\S*)\1\s*$""")
         for name in ("suspend-pre", "suspend-post"):
-            _text, lines = _script(name)
-            rhs = [m.group(2) for m in (assign.match(ln) for ln in lines) if m]
-            self.assertEqual(
-                len(rhs), 1,
-                "%s must assign suspend_state_dir exactly once (got %r)"
-                % (name, rhs))
-            self.assertEqual(
-                rhs[0], SUSPEND_DIR,
-                "%s must bind suspend_state_dir to %s (got %r)"
-                % (name, SUSPEND_DIR, rhs[0]))
+            rhs = [m.group(2) for m in
+                   (assign.match(ln) for ln in _code(
+                       os.path.join("usr/libexec/sdwdate", name)).splitlines())
+                   if m]
+            self.assertTrue(
+                rhs, "%s must assign suspend_state_dir" % name)
+            self.assertTrue(
+                all(value == SUSPEND_DIR for value in rhs),
+                "%s must bind suspend_state_dir only to %s (got %r)"
+                % (name, SUSPEND_DIR, rhs))
 
     def test_markers_consumed_through_state_dir(self) -> None:
-        ## Positive binding: every marker is referenced via the variable, and
-        ## the daemon-writable literal path never appears in code.
         for name in ("suspend-pre", "suspend-post"):
-            _text, lines = _script(name)
-            code = "\n".join(lines)
+            code = _code(os.path.join("usr/libexec/sdwdate", name))
             for marker in MARKERS:
                 self.assertIn(
                     "${suspend_state_dir}/%s" % marker, code,
@@ -114,30 +116,54 @@ class SuspendMarkerIsolationTest(unittest.TestCase):
                     "%s still references the daemon-writable /run/sdwdate/%s"
                     % (name, marker))
 
-    def test_suspend_pre_creates_markers_no_follow_exclusive(self) -> None:
-        ## Bind to the actual os.open() call, not to a flag name sitting in a
-        ## comment. The creation runs a python3 one-liner embedded in the
-        ## script; grab the os.open(...) argument text and require both flags.
-        _text, lines = _script("suspend-pre")
-        code = "\n".join(lines)
-        match = re.search(r"os\.open\((?P<args>.*?)\)", code, re.DOTALL)
-        self.assertIsNotNone(
-            match, "suspend-pre must create markers via os.open()")
-        args = match.group("args")
-        for flag in ("O_EXCL", "O_NOFOLLOW"):
-            self.assertIn(
-                flag, args,
-                "suspend-pre os.open() must pass %s so a planted symlink or "
-                "pre-existing entry is refused, not followed" % flag)
 
-    def test_markers_still_handled(self) -> None:
-        ## Guard against a vacuous pass: the restart logic must still name both
-        ## markers (creation in pre, consumption in post).
-        pre = "\n".join(_script("suspend-pre")[1])
-        post = "\n".join(_script("suspend-post")[1])
-        for marker in MARKERS:
-            self.assertIn(marker, pre, "suspend-pre dropped %s" % marker)
-            self.assertIn(marker, post, "suspend-post dropped %s" % marker)
+class SuspendMarkerCreationBehaviorTest(unittest.TestCase):
+    """Run the REAL creation program; prove O_EXCL + O_NOFOLLOW semantics."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        text = _read("usr/libexec/sdwdate/suspend-pre")
+        ## The single-quoted python program suspend-pre runs to create a marker.
+        match = re.search(
+            r"python3\s+-c\s*\\?\s*'(?P<prog>[^']*os\.open[^']*)'", text,
+            re.DOTALL)
+        if match is None:
+            raise AssertionError(
+                "suspend-pre must create markers via a python3 -c os.open() "
+                "program (none found)")
+        cls.prog = match.group("prog")
+
+    def _run(self, target: str) -> int:
+        return subprocess.run(
+            [sys.executable, "-c", self.prog, target],
+            capture_output=True, check=False).returncode
+
+    def test_fresh_path_created_as_regular_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = os.path.join(tmp, "m.status")
+            self.assertEqual(self._run(marker), 0, "fresh marker must create")
+            self.assertTrue(os.path.isfile(marker) and
+                            not os.path.islink(marker))
+
+    def test_pre_existing_file_refused_exclusive(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = os.path.join(tmp, "m.status")
+            open(marker, "w", encoding="ascii").close()
+            self.assertNotEqual(
+                self._run(marker), 0,
+                "O_EXCL must refuse a pre-existing marker")
+
+    def test_symlink_refused_no_follow(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            outside = os.path.join(tmp, "outside")
+            marker = os.path.join(tmp, "m.status")
+            os.symlink(outside, marker)
+            self.assertNotEqual(
+                self._run(marker), 0,
+                "O_NOFOLLOW must refuse a symlinked marker")
+            self.assertFalse(
+                os.path.exists(outside),
+                "the symlink target must not be created through the marker")
 
 
 if __name__ == "__main__":
