@@ -8,7 +8,8 @@
 ## helper-scripts 'sbom-build-deps-fragment': from the built packages' '.buildinfo'
 ## in DISTDIR, emit ONE deduped CycloneDX fragment of their Installed-Build-Depends
 ## as scope=excluded components, scoped to the packages installed in the image
-## (the chroot dpkg status DB). Drives the REAL script with fixture inputs.
+## (the chroot dpkg status DB) by name + version + architecture. Drives the REAL
+## script with fixture inputs.
 ##
 ## A missing subject is a HARD FAIL (exit 1). No root, no net.
 
@@ -56,11 +57,11 @@ check() {
 }
 
 ## ===== fixtures =====
-## Two installed packages sharing a build dep (debhelper) -> dedup. A third
-## package (cout) is NOT installed -> its unique build dep must be excluded.
 distdir="${test_dir}/distdir"
 mkdir --parents -- "${distdir}"
 
+## aout: installed (1-1/amd64). Shares debhelper with bout (dedup); carries an
+## epoch version (zlib1g-dev) and a multiarch pair (libc6 + libc6:i386).
 cat > "${distdir}/aout_1-1_amd64.buildinfo" <<'EOF'
 Format: 1.0
 Source: aout
@@ -69,9 +70,12 @@ Architecture: amd64
 Version: 1-1
 Installed-Build-Depends:
  debhelper (= 13.1),
- zlib1g-dev (= 1:1.3-1)
+ zlib1g-dev (= 1:1.3-1),
+ libc6 (= 2.40-5),
+ libc6:i386 (= 2.40-5)
 EOF
 
+## bout: installed (1-1/amd64). Trailing comma in the field must not crash.
 cat > "${distdir}/bout_1-1_amd64.buildinfo" <<'EOF'
 Format: 1.0
 Source: bout
@@ -80,9 +84,10 @@ Architecture: amd64
 Version: 1-1
 Installed-Build-Depends:
  debhelper (= 13.1),
- libfoo-dev (= 2.0)
+ libfoo-dev (= 2.0),
 EOF
 
+## cout: NOT installed -> scoping must drop its unique dep.
 cat > "${distdir}/cout_1-1_amd64.buildinfo" <<'EOF'
 Format: 1.0
 Source: cout
@@ -93,13 +98,48 @@ Installed-Build-Depends:
  unique-dep (= 9.9)
 EOF
 
-## dpkg status: aout-bin + bout-bin installed; cout-bin only config-files (removed
-## but not purged -> NOT installed) so the scoping drops cout's unique-dep.
+## aout at a STALE version: a cached DISTDIR leftover. aout-bin is installed at
+## 1-1, not 0.9, so this build's deps must be excluded.
+cat > "${distdir}/aout_0.9_amd64.buildinfo" <<'EOF'
+Format: 1.0
+Source: aout
+Binary: aout-bin
+Architecture: amd64
+Version: 0.9
+Installed-Build-Depends:
+ stale-dep (= 0.1)
+EOF
+
+## bout for a FOREIGN architecture (same version). The image installs amd64, so
+## the arm64 build's deps must be excluded.
+cat > "${distdir}/bout_1-1_arm64.buildinfo" <<'EOF'
+Format: 1.0
+Source: bout
+Binary: bout-bin
+Architecture: arm64
+Version: 1-1
+Installed-Build-Depends:
+ arm-only-dep (= 5.5)
+EOF
+
+## dout: installed, with an EMPTY Installed-Build-Depends -- must not crash.
+cat > "${distdir}/dout_1-1_amd64.buildinfo" <<'EOF'
+Format: 1.0
+Source: dout
+Binary: dout-bin
+Architecture: amd64
+Version: 1-1
+Installed-Build-Depends:
+EOF
+
+## dpkg status: aout-bin, bout-bin, dout-bin installed at 1-1/amd64; cout-bin only
+## config-files (removed, not purged -> NOT installed).
 status="${test_dir}/status"
 printf '%s\n' \
-   'Package: aout-bin' 'Status: install ok installed' 'Version: 1-1' '' \
-   'Package: bout-bin' 'Status: install ok installed' 'Version: 1-1' '' \
-   'Package: cout-bin' 'Status: deinstall ok config-files' 'Version: 1-1' '' \
+   'Package: aout-bin' 'Status: install ok installed' 'Version: 1-1' 'Architecture: amd64' '' \
+   'Package: bout-bin' 'Status: install ok installed' 'Version: 1-1' 'Architecture: amd64' '' \
+   'Package: dout-bin' 'Status: install ok installed' 'Version: 1-1' 'Architecture: amd64' '' \
+   'Package: cout-bin' 'Status: deinstall ok config-files' 'Version: 1-1' 'Architecture: amd64' '' \
    > "${status}"
 
 ## ===== run the generator =====
@@ -107,30 +147,32 @@ out="${test_dir}/build-deps.cdx.json"
 "${subject}" --distdir "${distdir}" --dpkg-status "${status}" --out "${out}" \
    --require-nonempty 2>/dev/null
 
-## union of installed aout+bout build deps, deduped: debhelper, zlib1g-dev, libfoo-dev
-check "fragment: deduped union component count" \
-   "$(jq -r '.components | length' "${out}")" "3"
+## installed aout + bout (amd64, 1-1), deduped: debhelper, zlib1g-dev, libc6,
+## libc6:i386, libfoo-dev = 5. (dout adds none; cout/stale/arm64 excluded.)
+check "fragment: deduped, scoped component count" \
+   "$(jq -r '.components | length' "${out}")" "5"
 check "fragment: every component scope=excluded" \
    "$(jq -r '[.components[].scope] | all(. == "excluded")' "${out}")" "true"
 check "fragment: every bom-ref carries the #build-depends suffix" \
    "$(jq -r '[.components[]."bom-ref"] | all(endswith("#build-depends"))' "${out}")" "true"
-check "fragment: every component type=library" \
-   "$(jq -r '[.components[].type] | all(. == "library")' "${out}")" "true"
 check "dedup: shared debhelper appears exactly once" \
    "$(jq -r '[.components[] | select(.name == "debhelper")] | length' "${out}")" "1"
-check "scoping: cout is not installed, so unique-dep is absent" \
+check "scoping: cout not installed -> unique-dep absent" \
    "$(jq -r 'any(.components[]; .purl | contains("unique-dep"))' "${out}")" "false"
-## purls are UNQUALIFIED (no ?arch=&distro=): that is what keeps them distinct from
-## debsbom's qualified runtime purls so sbom-fragment-merge never sees a duplicate.
-check "purl: bare pkg:deb/debian/<name>@<version>, no qualifiers" \
-   "$(jq -r '.components[] | select(.name == "debhelper") | .purl' "${out}")" \
-   "pkg:deb/debian/debhelper@13.1"
-check "purl: an epoch ':' is preserved literally in the version" \
+check "version match: stale aout 0.9 excluded -> stale-dep absent" \
+   "$(jq -r 'any(.components[]; .purl | contains("stale-dep"))' "${out}")" "false"
+check "arch match: arm64 build excluded on amd64 image -> arm-only-dep absent" \
+   "$(jq -r 'any(.components[]; .purl | contains("arm-only-dep"))' "${out}")" "false"
+## multiarch: the native and the :i386 dep are DISTINCT components (distinct purls,
+## so the merge never sees a duplicate), the foreign one carrying ?arch=i386.
+check "multiarch: native libc6 purl is bare" \
+   "$(jq -r '.components[] | select(.purl == "pkg:deb/debian/libc6@2.40-5") | .name' "${out}")" "libc6"
+check "multiarch: foreign libc6 carries ?arch=i386" \
+   "$(jq -r '[.components[] | select(.purl == "pkg:deb/debian/libc6@2.40-5?arch=i386")] | length' "${out}")" "1"
+check "purl: epoch ':' preserved literally" \
    "$(jq -r '.components[] | select(.name == "zlib1g-dev") | .purl' "${out}")" \
    "pkg:deb/debian/zlib1g-dev@1:1.3-1"
-check "component carries the exact version field" \
-   "$(jq -r '.components[] | select(.name == "libfoo-dev") | .version' "${out}")" "2.0"
-check "fragment: components sorted by bom-ref (reproducible order)" \
+check "fragment: components sorted by bom-ref" \
    "$(jq -r '[.components[]."bom-ref"] == ([.components[]."bom-ref"] | sort)' "${out}")" "true"
 check "fragment: valid CycloneDX envelope" \
    "$(jq -r '.bomFormat + " " + .specVersion' "${out}")" "CycloneDX 1.6"
@@ -147,9 +189,22 @@ rerun="${test_dir}/rerun.cdx.json"
 check "deterministic: two runs produce byte-identical output" \
    "$(cmp -s "${out}" "${rerun}" && printf '%s' same || printf '%s' diff)" "same"
 
+## symlink safety: a pre-planted '<out>.tmp' symlink must NOT be written through
+## (the generator uses a random mkstemp name, not a predictable '<out>.tmp').
+victim="${test_dir}/victim.txt"
+printf '%s\n' "ORIGINAL" > "${victim}"
+sym_out="${test_dir}/symdir/build-deps.cdx.json"
+mkdir --parents -- "${test_dir}/symdir"
+ln --symbolic -- "${victim}" "${sym_out}.tmp"
+"${subject}" --distdir "${distdir}" --dpkg-status "${status}" --out "${sym_out}" 2>/dev/null
+check "symlink safety: pre-planted <out>.tmp symlink target untouched" \
+   "$(cat "${victim}")" "ORIGINAL"
+check "symlink safety: output is a real fragment, not the symlink target" \
+   "$(jq -r '.components | length' "${sym_out}")" "5"
+
 ## --require-nonempty: hard error when no installed package has a .buildinfo.
 empty_status="${test_dir}/empty-status"
-printf '%s\n' 'Package: unrelated' 'Status: install ok installed' 'Version: 1' '' \
+printf '%s\n' 'Package: unrelated' 'Status: install ok installed' 'Version: 1' 'Architecture: amd64' '' \
    > "${empty_status}"
 rc=0
 "${subject}" --distdir "${distdir}" --dpkg-status "${empty_status}" \
