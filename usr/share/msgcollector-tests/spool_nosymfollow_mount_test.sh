@@ -101,12 +101,20 @@ fi
 ## is armed BEFORE the capability probe so even an early skip-exit cleans up.
 inner_tmp_base="$(mktemp --directory)"
 export TMPDIR="${inner_tmp_base}"
+## dist-ai-tests-common (checkout layout first, installed path fallback) for the shared
+## signal-cleanup trap helper.
+common_dir="$(dirname -- "$(readlink --canonicalize -- "${BASH_SOURCE[0]}")")/../dist-ai-tests-common"
+[ -d "${common_dir}" ] || common_dir='/usr/share/dist-ai-tests-common'
+# shellcheck source=../dist-ai-tests-common/signal-cleanup.bash
+source "${common_dir}/signal-cleanup.bash"
 cleanup() {
   ## Invoked via trap, not called directly.
   # shellcheck disable=SC2317
   safe-rm --recursive --force -- "${inner_tmp_base}" 2>/dev/null || true
 }
-trap cleanup EXIT INT TERM
+## INT/TERM via the shared helper (routes through `exit`) so a kill mid-run removes the temp
+## base AND terminates -- a bare `trap cleanup EXIT INT TERM` runs cleanup then CONTINUES.
+dist_ai_trap_cleanup cleanup
 
 # shellcheck disable=SC2016
 if ! unshare --map-root-user --mount --fork bash -c '

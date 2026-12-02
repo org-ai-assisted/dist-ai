@@ -112,9 +112,12 @@ cleanup() {
   # shellcheck disable=SC2317
   safe-rm --force -- "${marker}" "${XDG_RUNTIME_DIR}/dispatcher.log"
 }
-## EXIT INT TERM, not EXIT alone: a Ctrl-C / kill mid-run must still reap the spawned
-## dispatcher + caller and remove this test's own temp files, not only a clean exit.
-trap cleanup EXIT INT TERM
+## Reap + clean on a Ctrl-C / kill mid-run too, not only a clean exit -- via the shared helper,
+## which routes INT/TERM through `exit` so the signal is not swallowed (a bare
+## `trap cleanup EXIT INT TERM` runs cleanup then CONTINUES the script).
+# shellcheck source=../dist-ai-tests-common/signal-cleanup.bash
+source "${common_dir}/signal-cleanup.bash"
+dist_ai_trap_cleanup cleanup
 
 safe-rm --force -- "${marker}"
 
