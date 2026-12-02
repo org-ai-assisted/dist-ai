@@ -361,53 +361,48 @@ def test_queued_destroy_rechecks_the_allow_list(
         )
 
 
-def test_expected_disallowed_matches_by_name_or_uid_when_resolution_fails(
+def test_expected_disallowed_denies_by_name_or_uid(
     results: Results, pl: ModuleType, pld: ModuleType
 ) -> None:
     """
-    The expected-disallowed deny check must not fail open if a listed entry
-    transiently fails to resolve. The resolved target is matched directly --
-    a name entry against the canonical name, a numeric entry against the uid --
-    independent of a fresh name->uid resolution.
+    A user allowed via GROUP membership but listed in [expected-disallowed-users]
+    must be denied end-to-end -- by a canonical-name entry AND by a numeric-uid
+    entry -- so the deny overrides the group allow. Both match in
+    resolved_user_in_name_list WITHOUT a fresh name->uid resolution (the name
+    compare is a plain string compare; the uid compare is direct), so the deny
+    cannot fail open to OK on a transient NSS outage. The regex-gate and
+    alias-resolution edges are unit-tested separately.
     """
 
-    print('== expected-disallowed denies by name or uid despite a miss ==')
+    print('== expected-disallowed denies by canonical name or numeric uid ==')
     user: str = current_username()
     user_uid: int = pwd.getpwnam(user).pw_uid
     user_group: str = grp.getgrgid(pwd.getpwnam(user).pw_gid).gr_name
     with DaemonSandbox(pl, pld):
         prep_sock_notify_pipe_once(pld)
-        ## The user is allowed via GROUP membership (the group path does not use
-        ## the user name/uid resolver), and expected-disallowed. Simulate a
-        ## transient NSS failure of every name/uid resolution: without the
-        ## resolution-independent match the deny check misses and the group
-        ## allow rule fails the request OPEN to OK. Both a canonical-name entry
-        ## and a numeric-uid entry must keep it denied.
+        ## Allowed via GROUP (the group path does not use the user name/uid
+        ## resolver) yet expected-disallowed: the deny must override the group
+        ## allow for both a canonical-name and a numeric-uid entry.
         pld.PrivleapdGlobal.allowed_group_name_list = [user_group]
-        saved_uid_match: Any = pld.uid_matches_name_list
-        try:
-            pld.uid_matches_name_list = lambda _uid, _names: False
-            for label, entry in (
-                ('canonical name', user),
-                ('numeric uid', str(user_uid)),
-            ):
-                pld.PrivleapdGlobal.expected_disallowed_user_name_list = [entry]
-                session: RecordingSession = RecordingSession()
-                pld.handle_control_create_msg(
-                    session, pl.PrivleapControlClientCreateMsg(user)
-                )
-                results.expect_eq(
-                    f'denied as expected-disallowed by {label}',
-                    session.reply_names(),
-                    ['EXPECTED_DISALLOWED_USER'],
-                )
-                results.expect_eq(
-                    f'no socket created for the {label} deny entry',
-                    len(pld.PrivleapdGlobal.socket_list),
-                    0,
-                )
-        finally:
-            pld.uid_matches_name_list = saved_uid_match
+        for label, entry in (
+            ('canonical name', user),
+            ('numeric uid', str(user_uid)),
+        ):
+            pld.PrivleapdGlobal.expected_disallowed_user_name_list = [entry]
+            session: RecordingSession = RecordingSession()
+            pld.handle_control_create_msg(
+                session, pl.PrivleapControlClientCreateMsg(user)
+            )
+            results.expect_eq(
+                f'denied as expected-disallowed by {label}',
+                session.reply_names(),
+                ['EXPECTED_DISALLOWED_USER'],
+            )
+            results.expect_eq(
+                f'no socket created for the {label} deny entry',
+                len(pld.PrivleapdGlobal.socket_list),
+                0,
+            )
 
 
 def test_resolved_deny_matches_a_name_outside_the_username_regex(
@@ -416,20 +411,21 @@ def test_resolved_deny_matches_a_name_outside_the_username_regex(
     """
     A canonical NSS name that is VALID on the system but falls OUTSIDE privleap's
     USER_GROUP_NAME regex -- uppercase, a dot, a trailing '$' Samba machine
-    account -- must still match a deny entry. The canonical-name compare in
-    resolved_user_in_name_list must be a plain string compare of EVERY entry, not
-    gated on USER_GROUP_NAME: gating silently drops such a name and the DENY fails
-    open (a comm socket is created for a user the admin listed as disallowed).
-    uid_matches_name_list is forced False so ONLY the resolution-independent direct
-    name compare can carry the match. Canary: each name is asserted to FAIL
-    USER_GROUP_NAME, so reintroducing the gate drops it and the match assertion
-    fails.
+    account -- must still match a deny entry WITHOUT any fresh NSS lookup. The
+    canonical-name compare in resolved_user_in_name_list is a plain string compare
+    of EVERY entry, not gated on USER_GROUP_NAME: gating silently drops such a name
+    and the DENY fails open (a comm socket is created for a user the admin listed
+    as disallowed). getpwnam is forced to RAISE (NSS down) so only the
+    resolution-independent direct compare can carry the match. Canary: each name is
+    asserted to FAIL USER_GROUP_NAME, so reintroducing the gate drops it.
     """
 
     print('== deny matches a canonical name outside the username regex ==')
-    saved_uid_match: Any = pld.uid_matches_name_list
+    saved_getpwnam: Any = pld.pwd.getpwnam
     try:
-        pld.uid_matches_name_list = lambda _uid, _names: False
+        def _nss_down(_name: str) -> pwd.struct_passwd:
+            raise KeyError('NSS down')
+        pld.pwd.getpwnam = _nss_down
         for odd_name in ('WORKSTATION$', 'john.doe', 'Alice'):
             results.expect_eq(
                 f'{odd_name!r} is outside the USER_GROUP_NAME regex (gate canary)',
@@ -443,12 +439,86 @@ def test_resolved_deny_matches_a_name_outside_the_username_regex(
                  '/usr/sbin/nologin')
             )
             results.expect_eq(
-                f'deny still matches the resolved name {odd_name!r}',
+                f'deny matches the resolved name {odd_name!r} with NSS down',
                 pld.resolved_user_in_name_list(info, [odd_name]),
                 True,
             )
     finally:
-        pld.uid_matches_name_list = saved_uid_match
+        pld.pwd.getpwnam = saved_getpwnam
+
+
+def test_resolved_deny_numeric_entry_matches_uid_not_a_numeric_name(
+    results: Results, pl: ModuleType, pld: ModuleType
+) -> None:
+    """
+    A numeric deny entry is a UID, matched ONLY against the uid -- never against an
+    account whose pw_name is literally that number. normalize_user_id treats an
+    all-numeric string strictly as a UID; resolved_user_in_name_list must agree, or
+    a numeric deny entry falsely denies an unrelated ALLOWED user whose name is
+    that number. Canary: the unconditional-name-compare form wrongly matched it.
+    """
+
+    print('== numeric deny entry matches the uid, not a numeric pw_name ==')
+    ## pw_name is literally "1001" but the uid is 2000; deny entry "1001" means
+    ## UID 1001, so this user (uid 2000) must NOT match.
+    mismatch: pwd.struct_passwd = pwd.struct_passwd(
+        ('1001', 'x', 2000, 2000, '', '/nonexistent', '/usr/sbin/nologin')
+    )
+    results.expect_eq(
+        'numeric deny entry does not match an unrelated numeric pw_name',
+        pld.resolved_user_in_name_list(mismatch, ['1001']),
+        False,
+    )
+    ## The same numeric entry DOES match the account whose uid is 1001.
+    match: pwd.struct_passwd = pwd.struct_passwd(
+        ('someuser', 'x', 1001, 1001, '', '/nonexistent', '/usr/sbin/nologin')
+    )
+    results.expect_eq(
+        'numeric deny entry matches by uid',
+        pld.resolved_user_in_name_list(match, ['1001']),
+        True,
+    )
+
+
+def test_resolved_deny_matches_a_non_regex_alias_via_getpwnam(
+    results: Results, pl: ModuleType, pld: ModuleType
+) -> None:
+    """
+    A deny entry that is a non-canonical ALIAS outside USER_GROUP_NAME ('Alice'
+    under case-folding NSS, canonical pw_name 'alice') must still match via a fresh
+    getpwnam that BYPASSES the regex gate. Routing the alias lookup through
+    normalize_user_id (regex-gated) drops it and the DENY fails open. getpwnam is
+    stubbed so 'Alice' resolves to the target uid. Canary: 'Alice' is asserted to
+    fail USER_GROUP_NAME, so a regex-gated fallback returns False here.
+    """
+
+    print('== deny matches a non-regex alias via a direct getpwnam ==')
+    user_info: pwd.struct_passwd = pwd.struct_passwd(
+        ('alice', 'x', 1001, 1001, '', '/home/alice', '/bin/sh')
+    )
+    saved_getpwnam: Any = pld.pwd.getpwnam
+    try:
+        def _alias(name: str) -> pwd.struct_passwd:
+            if name == 'Alice':
+                return pwd.struct_passwd(
+                    ('alice', 'x', 1001, 1001, '', '/home/alice', '/bin/sh')
+                )
+            raise KeyError(name)
+        pld.pwd.getpwnam = _alias
+        results.expect_eq(
+            "'Alice' is outside USER_GROUP_NAME (a gated fallback drops it)",
+            pl.PrivleapCommon.validate_id(
+                'Alice', pl.PrivleapValidateType.USER_GROUP_NAME
+            ),
+            False,
+        )
+        results.expect_eq(
+            'deny matches a non-regex alias of the uid via getpwnam',
+            pld.resolved_user_in_name_list(user_info, ['Alice']),
+            True,
+        )
+    finally:
+        pld.pwd.getpwnam = saved_getpwnam
 
 
 def test_destroy_survives_a_missing_socket_file(
@@ -1401,13 +1471,25 @@ def main() -> int:
     run_test(results, test_queued_destroy_rechecks_the_allow_list, pl, pld)
     run_test(
         results,
-        test_expected_disallowed_matches_by_name_or_uid_when_resolution_fails,
+        test_expected_disallowed_denies_by_name_or_uid,
         pl,
         pld,
     )
     run_test(
         results,
         test_resolved_deny_matches_a_name_outside_the_username_regex,
+        pl,
+        pld,
+    )
+    run_test(
+        results,
+        test_resolved_deny_numeric_entry_matches_uid_not_a_numeric_name,
+        pl,
+        pld,
+    )
+    run_test(
+        results,
+        test_resolved_deny_matches_a_non_regex_alias_via_getpwnam,
         pl,
         pld,
     )
