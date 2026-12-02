@@ -489,6 +489,22 @@ def _bwrap_base(hs: str) -> list[str]:
     return cmd
 
 
+def _overlay_usr_bin(cmd: list[str]) -> None:
+    """Give /usr/bin a writable overlay so bwrap can CREATE the /usr/bin/systemcheck
+    launcher mountpoint when the host has NO installed systemcheck (the disposable
+    test VM, where a plain `--ro-bind ... /usr/bin/systemcheck` dies 'Can't create
+    file /usr/bin/systemcheck: Permission denied' -- /usr/bin is root-owned and the
+    run is non-root). The lower layer keeps every host binary (bash/env/flock/
+    systemd-run the launcher + orchestrator exec); the tmpfs upper takes the new
+    file. Overlay-based, not the /usr/libexec tmpfs+rebind trick, so the ~2000 host
+    /usr/bin entries are not individually re-bound. Applied UNCONDITIONALLY (not only
+    when the host lacks systemcheck) so the path is identical with or without an
+    installed copy -- no env-dependent branch that one environment never exercises.
+    The caller binds the launcher at /usr/bin/systemcheck AFTER this; a later bind
+    lands in the overlay's upper layer."""
+    cmd += ['--overlay-src', '/usr/bin', '--tmp-overlay', '/usr/bin']
+
+
 def source_orchestrator(body: str, stubs: str = '', strings: bool = False,
                         strict: bool = True, timeout: int = 45):
     """Source the REAL `systemcheck` orchestrator, then run `body`.
@@ -592,6 +608,7 @@ def exec_launcher_clean_env(args, timeout: int = 150):
         raise AssertionError(f"launcher missing at {launcher!r}")
     hs = os.environ.get('HELPER_SCRIPTS_PATH', '').strip()
     cmd = _bwrap_base(hs)
+    _overlay_usr_bin(cmd)
     cmd += ['--ro-bind', launcher, '/usr/bin/systemcheck']
     cmd += ['/usr/bin/env', '-i', '/usr/bin/systemcheck', *args]
     return _run_capture(cmd, timeout=timeout)
@@ -658,6 +675,7 @@ def exec_launcher_forced_fallback(args, timeout: int = 150,
         ## in-sandbox path (applied AFTER the tmpfs) and PATH that.
         stub_bin_in = '/tmp/systemctl-stub'  # nosec B108 -- in-sandbox tmpfs mount target, not a host temp path
         cmd = _bwrap_base(hs)
+        _overlay_usr_bin(cmd)
         cmd += ['--ro-bind', launcher, '/usr/bin/systemcheck']
         cmd += ['--ro-bind', orch, '/usr/libexec/systemcheck/systemcheck']
         cmd += ['--ro-bind', stub_bin, stub_bin_in]
