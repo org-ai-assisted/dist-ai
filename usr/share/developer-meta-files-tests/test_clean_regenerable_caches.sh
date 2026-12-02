@@ -161,20 +161,31 @@ run_wire_check() {
 ## check_prerequisites takes the SCRIPT's own args and reads the reassigned
 ## derivative_maker_source_code_dir global for the tree -- not a '-- <dir>' (parse_args
 ## rejects a bare '--'). --dry-run selects the dry path; no args selects the real path.
-printf '%s' '' > "${wire_rec}"
-run_wire_check --dry-run >/dev/null 2>&1 || true
-if grep --quiet -- '--dry-run' "${wire_rec}"; then
-  pass "WIRING: check_prerequisites INVOKES dm-clean-regenerable-caches --dry-run (behavioral)"
+## SAFETY + COUPLING: the probe SOURCES the helper, which only DEFINES its functions
+## (rather than RUNNING the whole tool) once the helper is source-able (was_executed
+## auto-run guard). If the coupled developer-meta-files source-ability change has not
+## landed/pinned yet, fail LOUD without ever sourcing -- never execute the tool.
+## SC2016: the literal guard text is the search pattern on purpose, not an expansion.
+# shellcheck disable=SC2016
+if ! grep --quiet --fixed-strings -- 'was_executed "${BASH_SOURCE[0]}"' "${helper}"; then
+  fail "WIRING: ${helper} not source-able yet (was_executed guard absent) -- the developer-meta-files source-ability change must land/pin before this behavioral probe can source it (dry-run path)"
+  fail "WIRING: ${helper} not source-able yet (was_executed guard absent) -- same for the real path"
 else
-  fail "WIRING: dm-clean-regenerable-caches not invoked on the --dry-run path (recorded: '$(cat -- "${wire_rec}" 2>/dev/null)')"
-fi
+  printf '%s' '' > "${wire_rec}"
+  run_wire_check --dry-run >/dev/null 2>&1 || true
+  if grep --quiet -- '--dry-run' "${wire_rec}"; then
+    pass "WIRING: check_prerequisites INVOKES dm-clean-regenerable-caches --dry-run (behavioral)"
+  else
+    fail "WIRING: dm-clean-regenerable-caches not invoked on the --dry-run path (recorded: '$(cat -- "${wire_rec}" 2>/dev/null)')"
+  fi
 
-printf '%s' '' > "${wire_rec}"
-run_wire_check >/dev/null 2>&1 || true
-if [ -s "${wire_rec}" ] && ! grep --quiet -- '--dry-run' "${wire_rec}"; then
-  pass "WIRING: check_prerequisites INVOKES dm-clean-regenerable-caches on the real path (behavioral)"
-else
-  fail "WIRING: dm-clean-regenerable-caches not invoked on the real path (recorded: '$(cat -- "${wire_rec}" 2>/dev/null)')"
+  printf '%s' '' > "${wire_rec}"
+  run_wire_check >/dev/null 2>&1 || true
+  if [ -s "${wire_rec}" ] && ! grep --quiet -- '--dry-run' "${wire_rec}"; then
+    pass "WIRING: check_prerequisites INVOKES dm-clean-regenerable-caches on the real path (behavioral)"
+  else
+    fail "WIRING: dm-clean-regenerable-caches not invoked on the real path (recorded: '$(cat -- "${wire_rec}" 2>/dev/null)')"
+  fi
 fi
 
 root="${work}/tree"
