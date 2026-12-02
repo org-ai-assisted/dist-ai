@@ -15,8 +15,11 @@
 ##   - a wall-clock datetime.now() timestamp  -> two runs differ, build non-reproducible
 ##   - a random uuid4 serialNumber            -> same
 ##   - the root component typed 'application'  -> non-uniform vs the 'library' deps
+##   - Build-Depends dropped, or emitted unlabeled -> build-only tooling invisible, or
+##     leaked into the runtime graph where a scanner counts it as shipped attack surface
 ## The timestamp and type checks FAIL on the pre-change emitter (which emitted no timestamp and
-## typed the root 'application'), so this is a true regression test, not a tautology.
+## typed the root 'application'); the build-dep checks FAIL on the emitter that omitted
+## Build-Depends entirely -- so this is a true regression test, not a tautology.
 ##
 ## Hermetic: a throwaway source package (debian/control + debian/changelog, NO REUSE metadata
 ## so the opt-in 'reuse' license path stays off). Only python3-cyclonedx-lib + python3-packageurl

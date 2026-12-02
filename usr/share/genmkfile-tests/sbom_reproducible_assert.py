@@ -70,6 +70,33 @@ def main():
         "serialNumber present (non-reproducible)",
     )
 
+    ## 5. Build-Depends emitted as a scope=excluded component (build-supply-chain
+    ## transparency without runtime false positives). FAILS on the pre-change emitter,
+    ## which emitted no build-dependency component at all -- true regression.
+    components = document.get("components", [])
+    build_dep = next(
+        (one for one in components if one.get("name") == "debhelper-compat"), None
+    )
+    check(
+        build_dep is not None and build_dep.get("scope") == "excluded",
+        "Build-Depends 'debhelper-compat' present as scope=excluded component",
+        f"Build-Depends 'debhelper-compat' missing or not scope=excluded (got: {build_dep})",
+    )
+
+    ## 6. A build dependency must NOT appear in the root's RUNTIME dependency graph
+    ## (dependsOn), else a scanner treats a build-only tool as shipped runtime attack surface.
+    root_ref = document["metadata"]["component"]["bom-ref"]
+    depends_on = []
+    for entry in document.get("dependencies", []):
+        if entry.get("ref") == root_ref:
+            depends_on = entry.get("dependsOn", [])
+            break
+    check(
+        not any("debhelper-compat" in ref for ref in depends_on),
+        "build dependency absent from root runtime dependsOn",
+        f"build dependency leaked into root runtime dependsOn: {depends_on}",
+    )
+
     for fail_message in fails:
         print(f"FAIL: {fail_message}", file=sys.stderr)
     print(f"RESULT: {passes} pass, {len(fails)} fail, 0 skip")
