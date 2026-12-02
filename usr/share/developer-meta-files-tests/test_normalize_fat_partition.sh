@@ -221,6 +221,35 @@ else
    fail 'the tool exited 0 despite mcopy failing -- files would be silently dropped'
 fi
 
+## --- 11. a failed ENUMERATION aborts, not silently drops files --------------
+## Regression for the enumeration FIXME: after the root is extracted into a
+## staging dir, the rebuild walks it with 'cd staging && find ... | sort' to
+## recreate dirs/files in the fresh image. That walk once ran inside a
+## '< <( ... )' process substitution whose non-zero exit errexit/pipefail could
+## not see -- a failed cd/find/sort listed nothing, so the loop rebuilt an EMPTY
+## root and dd then stripped the real partition, yet the tool exited 0. This is
+## a DIFFERENT code path from check 10 (which fails the mcopy EXTRACTION, before
+## any enumeration): here the extraction succeeds and 'find' fails. 'find' is
+## used by the tool ONLY in the two enumeration pipelines, so a failing stub
+## isolates exactly this path; the fixture above is built with the real tools.
+stub_find_dir="${work_dir}/stub-find"
+mkdir -p -- "${stub_find_dir}"
+printf '%s\n' '#!/bin/sh' 'exit 1' > "${stub_find_dir}/find"
+chmod +x -- "${stub_find_dir}/find"
+make_fat "${work_dir}/enumfail.img" EFI/BOOT/grubx64.efi
+cp "${work_dir}/enumfail.img" "${work_dir}/enumfail.before"
+status=0
+PATH="${stub_find_dir}:${PATH}" "${tool}" "${work_dir}/enumfail.img" >/dev/null 2>&1 || status="$?"
+enumfail_state="MODIFIED"
+if cmp --quiet "${work_dir}/enumfail.before" "${work_dir}/enumfail.img"; then
+   enumfail_state="unchanged"
+fi
+if [ "${status}" -ne 0 ] && [ "${enumfail_state}" = "unchanged" ]; then
+   pass 'a failed enumeration (find) aborts and leaves the image unchanged (no silent strip)'
+else
+   fail "enumeration failure: status=${status}, image ${enumfail_state} (old code exits 0 and strips it)"
+fi
+
 printf '%s\n' "===== dm-normalize-fat-partition: ${pass_count} pass, ${fail_count} fail ====="
 if [ "${fail_count}" -gt 0 ]; then
    exit 1
