@@ -130,6 +130,46 @@ else
   pass "canary: a clean env teardown emits no WARN"
 fi
 
+## --- S1: socket_live (a stale wayland socket must not count as our display) ---
+## A stale leftover socket still passes -S, so the pre-run snapshot and the discovery
+## loop gate on socket_live: a HELD companion `<name>.lock` means a real compositor is
+## behind it. flock here is the REAL flock (not stubbed).
+s_sock="${workdir}/wayland-9"
+s_lock="${s_sock}.lock"
+
+## stale: a lock file no one holds -> NOT live.
+touch -- "${s_lock}"
+s_stale_rc=0
+socket_live "${s_sock}" || s_stale_rc="$?"
+if [ "${s_stale_rc}" -ne 0 ]; then
+  pass "S1: an unheld (stale) wayland lock is not live"
+else
+  fail "S1: socket_live called a stale (unheld-lock) socket live -- labwc reusing a freed name would be missed, or a stale socket captured"
+fi
+
+## live CANARY: hold the lock on a fd in THIS shell; socket_live's own fresh flock -n is a
+## separate open description and must be denied. Proves the check is not simply always-stale.
+exec {s_fd}>"${s_lock}"
+flock "${s_fd}"
+s_live_rc=0
+socket_live "${s_sock}" || s_live_rc="$?"
+if [ "${s_live_rc}" -eq 0 ]; then
+  pass "canary: a held wayland lock is live"
+else
+  fail "canary: socket_live rejected a HELD-lock socket (rc=${s_live_rc}) -- it would never detect our own labwc"
+fi
+flock -u "${s_fd}"
+exec {s_fd}>&-
+
+## no companion lock at all -> not live (junk socket, never a real session).
+s_nl_rc=0
+socket_live "${workdir}/wayland-8" || s_nl_rc="$?"
+if [ "${s_nl_rc}" -ne 0 ]; then
+  pass "S1: a socket with no companion lock is not live"
+else
+  fail "S1: socket_live treated a lock-less socket as live"
+fi
+
 if [ "${test_failures}" -ne 0 ]; then
   printf '%s\n' "FAILED: ${test_failures} assertion(s) (${pass_count} passed)." >&2
   exit 1

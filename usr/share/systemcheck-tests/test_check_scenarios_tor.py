@@ -168,11 +168,16 @@ class TestTorBootstrapLoopStateNounsetInit(ScenarioTestBase):
             fragment_sources(self.check(self.FILE)), 'check_tor_bootstrap_init')
         for flag in ('TOR_BOOTSTRAP_PERCENT_OLD',
                      'tor_bootstrap_in_progress_passive_popup_shown'):
+            ## Match the test-and-INITIALIZE idiom `[ -v FLAG ] || FLAG=`, not a bare
+            ## `[ -v FLAG ]`: a read-only guard elsewhere in the function also contains
+            ## the latter, so the weaker substring would pass even if the flag is never
+            ## actually initialized -- the exact nounset gap this test exists to catch.
             self.assertIn(
-                '[ -v {} ]'.format(flag), init_body,
-                '{} must be initialized in check_tor_bootstrap_init: systemcheck '
-                'runs under nounset and the wait-path functions read it bare on '
-                'the first loop iteration'.format(flag))
+                '[ -v {0} ] || {0}='.format(flag), init_body,
+                '{0} must be INITIALIZED (`[ -v {0} ] || {0}=...`) in '
+                'check_tor_bootstrap_init: systemcheck runs under nounset and the '
+                'wait-path functions read it bare on the first loop '
+                'iteration'.format(flag))
 
 
 class TestTorBootstrapUnknownFailureNounset(ScenarioTestBase):

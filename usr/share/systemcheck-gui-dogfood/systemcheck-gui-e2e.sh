@@ -92,6 +92,21 @@ verify_display_tall() {
   return 0
 }
 
+## A wayland socket is LIVE only while a compositor holds its companion `<name>.lock`
+## (libwayland flocks it for the socket's lifetime). A non-blocking flock that SUCCEEDS
+## means NO holder -- the socket is a crashed compositor's STALE leftover, not a live
+## session. Used to exclude stale sockets from BOTH the pre-run snapshot and discovery,
+## so a stale `wayland-0` neither hides OUR labwc (when labwc reuses that freed name) nor
+## is itself mistaken for the new socket. No lock file -> treat as not-live (junk).
+socket_live() {
+  local lock="${1}.lock"
+  [ -e "${lock}" ] || return 1
+  if flock -n "${lock}" true >/dev/null 2>&1; then
+    return 1
+  fi
+  return 0
+}
+
 main() {
   trap cleanup EXIT
 
@@ -110,7 +125,9 @@ main() {
   local s b
   local -A pre_sockets=()
   for s in "${XDG_RUNTIME_DIR}"/wayland-[0-9]*; do
-    if [ -S "${s}" ]; then
+    ## Record only LIVE foreign compositors; a STALE leftover must NOT be recorded, or
+    ## labwc reusing its freed name below would be misread as "no new socket appeared".
+    if [ -S "${s}" ] && socket_live "${s}"; then
       pre_sockets["$(basename -- "${s}")"]=1
     fi
   done
@@ -130,7 +147,9 @@ main() {
   local wd="" _
   for _ in $(seq 1 60); do
     for s in "${XDG_RUNTIME_DIR}"/wayland-[0-9]*; do
-      if [ -S "${s}" ]; then
+      ## Only a LIVE socket is a candidate: a stale leftover still passes -S but has no
+      ## compositor behind it, so it must never be picked as OUR new display.
+      if [ -S "${s}" ] && socket_live "${s}"; then
         b="$(basename -- "${s}")"
         if [ -z "${pre_sockets[${b}]:-}" ]; then
           wd="${b}"
@@ -157,7 +176,10 @@ main() {
   ## 2. wire the GUI daemon to THIS display + restart so its popup subprocess inherits
   ## it. Save the daemon's prior env FIRST so the EXIT trap restores it (a non-throwaway
   ## --target may have a real session env we must not clobber).
-  saved_show="$(systemctl --user show-environment 2>/dev/null || true)"
+  if ! saved_show="$(systemctl --user show-environment 2>/dev/null)"; then
+    printf '%s\n' "systemctl --user show-environment failed; the user manager is unusable so the GUI daemon cannot be wired -- skipping capture rather than clobbering its env; see ${out}/" >&2
+    return 0
+  fi
   env_wired="yes"
   systemctl --user set-environment WAYLAND_DISPLAY="${wd}" QT_QPA_PLATFORM=wayland XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR}"
   systemctl --user restart msgcollector-gui.service
