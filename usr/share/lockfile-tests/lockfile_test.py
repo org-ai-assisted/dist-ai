@@ -361,6 +361,27 @@ def xtrace_tests(lockfile_sh, check):
           'XTRACE_ON' in res.stdout and 'XTRACE_OFF' not in res.stdout,
           '%r rc=%d' % ((res.stdout + res.stderr).strip()[-200:], res.returncode))
 
+    ## errexit must survive the re-exec too: the SAME SHELLOPTS propagation carries it, and the
+    ## fail-open regression this guards -- rebuilding shellopts_with_xtrace via a $(...) capture
+    ## that keeps 'xtrace' but drops 'errexit' -- would still print XTRACE_ON and pass the check
+    ## above UNDETECTED. The errexit canary mirrors the xtrace one: the caller must NOT 'set -o
+    ## errexit' itself (a self-set would re-enable it in the re-exec'd child regardless of
+    ## propagation -- a false canary that passes for a broken subject too), so run under 'bash -ex'
+    ## and let BOTH options enter the child ONLY via the SHELLOPTS the re-exec propagates. A subject
+    ## that drops errexit yields ERREXIT_OFF; one that aborts yields neither token.
+    ecaller = os.path.join(tmp, 'errexit_caller.sh')
+    write_exec(ecaller,
+               '#!/bin/bash\n'
+               'source %s\n'
+               'case $- in *x*) echo XTRACE_ON;; *) echo XTRACE_OFF;; esac\n'
+               'case $- in *e*) echo ERREXIT_ON;; *) echo ERREXIT_OFF;; esac\n'
+               % lockfile_sh)
+    eres = run(['bash', '-ex', ecaller])
+    check('xtrace: self-lock re-exec preserves errexit in the child',
+          'ERREXIT_ON' in eres.stdout and 'ERREXIT_OFF' not in eres.stdout
+          and 'XTRACE_ON' in eres.stdout,
+          '%r rc=%d' % ((eres.stdout + eres.stderr).strip()[-200:], eres.returncode))
+
 
 def security_tests(lockfile_sh, check):
     """The lock lives ONLY in the per-uid dir <base>/$EUID, never /tmp, and a
