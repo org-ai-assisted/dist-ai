@@ -146,15 +146,39 @@ bl_nbd_attach_rootfs() {
   blockdev --rereadpt "${bl_nbd_dev}" &>/dev/null || true
   partprobe "${bl_nbd_dev}" &>/dev/null || true
   sleep 1
-  ## The Whonix/Kicksecure image is GPT: p1 ESP, p2 bios_grub, p3 ext4 root. A
-  ## generic cloud image may carry the ext4 root on p1; probe p3/p2/p1 in order.
-  root_part=''
+  ## The Whonix/Kicksecure image is GPT: p1 ESP, p2 bios_grub, p3 ext4 root. A generic
+  ## cloud image may carry the ext4 root on p1; probe p3/p2/p1 in order. A single ext4 IS
+  ## the root (the only shape our images and every fixture produce). With MORE THAN ONE
+  ## ext4 (e.g. a separate ext4 /boot beside the root) positional-first could pick the
+  ## non-root one, so disambiguate by the OS-root marker: mount each candidate read-only
+  ## and prefer the one carrying both /etc and /usr (mirrors usr/bin/image-mount); fall
+  ## back to the first in p-order if none carries it or the probe mount cannot run.
+  local -a ext4_parts=()
   for part in "${bl_nbd_dev}p3" "${bl_nbd_dev}p2" "${bl_nbd_dev}p1"; do
     if [ "$(blkid -o value -s TYPE "${part}" 2>/dev/null)" = 'ext4' ]; then
-      root_part="${part}"
-      break
+      ext4_parts+=( "${part}" )
     fi
   done
+  root_part=''
+  if [ "${#ext4_parts[@]}" -eq 1 ]; then
+    root_part="${ext4_parts[0]}"
+  elif [ "${#ext4_parts[@]}" -gt 1 ]; then
+    local probe_dir cand
+    if probe_dir="$(mktemp --directory)"; then
+      for cand in "${ext4_parts[@]}"; do
+        if mount -o ro,nodev,nosuid,noexec,nosymfollow "${cand}" "${probe_dir}" 2>/dev/null; then
+          if [ -d "${probe_dir}/etc" ] && [ -d "${probe_dir}/usr" ]; then
+            umount "${probe_dir}" &>/dev/null || true
+            root_part="${cand}"
+            break
+          fi
+          umount "${probe_dir}" &>/dev/null || true
+        fi
+      done
+      rmdir "${probe_dir}" &>/dev/null || true
+    fi
+    [ -n "${root_part}" ] || root_part="${ext4_parts[0]}"
+  fi
   if [ -z "${root_part}" ]; then
     ## No ext4 root is an ENVIRONMENT gap (rc 1). But if the rollback cannot release the
     ## device that is OPERATIONAL (rc 2) -- escalate so the caller FAILs over a stranded
@@ -262,9 +286,16 @@ bl_seed_observer_unit() {
   local base exec_guest unit
   base="$(basename -- "${guest_exec_host_path}")"
   exec_guest="/usr/local/bin/${base}"
+  ## The rootfs is an untrusted mounted guest image: a symlink planted at a leaf we write
+  ## would be FOLLOWED by install/redirect, redirecting the write onto a HOST path. Remove
+  ## any symlink sitting at each exact target first (rm removes the link, never follows it),
+  ## then create. Intermediate parent dirs are out of scope (our own built test images).
   mkdir --parents "${rootfs}/usr/local/bin"
+  safe-rm --force -- "${rootfs}${exec_guest}"
   install -m 0755 -- "${guest_exec_host_path}" "${rootfs}${exec_guest}"
   unit="${rootfs}/etc/systemd/system/${unit_name}.service"
+  mkdir --parents "${rootfs}/etc/systemd/system"
+  safe-rm --force -- "${unit}"
   {
     printf '%s\n' '[Unit]'
     printf '%s\n' "Description=${unit_name} (dist-ai boot observer)"

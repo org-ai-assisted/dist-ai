@@ -550,6 +550,106 @@ nbd_lifecycle_tests() {
 }
 nbd_lifecycle_tests
 
+## --- bl_seed_observer_unit: symlink-safe leaf writes --------------------------
+## The rootfs is an untrusted mounted guest image. A symlink planted at a seed leaf (the
+## installed exec, the .service unit) must NOT be followed -- following it redirects a
+## write onto a HOST path outside the rootfs. Plant a symlink at each exact leaf pointing
+## at an out-of-rootfs sentinel and assert the sentinel is untouched.
+seed_root="$(mktemp --directory)"
+seed_outside="$(mktemp --directory)"
+printf '%s' 'SENTINEL-UNIT' > "${seed_outside}/unit-victim"
+printf '%s' 'SENTINEL-EXEC' > "${seed_outside}/exec-victim"
+printf '%s\n' '#!/bin/sh' > "${seed_root}/observer.sh"
+mkdir --parents "${seed_root}/usr/local/bin" "${seed_root}/etc/systemd/system"
+ln --symbolic -- "${seed_outside}/exec-victim" "${seed_root}/usr/local/bin/observer.sh"
+ln --symbolic -- "${seed_outside}/unit-victim" "${seed_root}/etc/systemd/system/obs-probe.service"
+bl_seed_observer_unit "${seed_root}" "${seed_root}/observer.sh" 'obs-probe' >/dev/null 2>&1 || true
+if [ "$(cat -- "${seed_outside}/unit-victim")" = 'SENTINEL-UNIT' ] \
+  && [ "$(cat -- "${seed_outside}/exec-victim")" = 'SENTINEL-EXEC' ]; then
+  pass "bl_seed_observer_unit does not follow a symlink planted at a seed leaf (host file untouched)"
+else
+  fail "bl_seed_observer_unit followed a planted symlink and clobbered a host file outside the rootfs"
+fi
+## CANARY: after seeding, each leaf is a REGULAR file, not the planted symlink (the link was
+## removed, not followed). The pre-fix plain '>'/install followed it, clobbering the sentinel.
+if [ -f "${seed_root}/etc/systemd/system/obs-probe.service" ] \
+  && [ ! -L "${seed_root}/etc/systemd/system/obs-probe.service" ] \
+  && [ ! -L "${seed_root}/usr/local/bin/observer.sh" ]; then
+  pass "canary: bl_seed_observer_unit replaces a symlinked leaf with a real file"
+else
+  fail "canary: a seed leaf remained a symlink after seeding"
+fi
+safe-rm --recursive --force -- "${seed_root}" "${seed_outside}"
+
+## --- bl_nbd_attach_rootfs: multi-ext4 root disambiguation by OS marker ---------
+## With MORE THAN ONE ext4 partition, positional-first (p3>p2>p1) could pick a non-root
+## ext4 (e.g. a separate /boot). The selector must mount-probe and prefer the ext4 carrying
+## the OS-root marker (/etc + /usr). Fixture: ext4 on BOTH p2 and p3, marker ONLY on p2 --
+## a correct selector picks p2, while the pre-fix positional pick took the first ext4, p3.
+# shellcheck disable=SC2317  ## stubs invoked indirectly via the sourced subject
+twoext4_marker_test() {
+  local last_src rc
+  BL_NBD_SYS_BLOCK="${sha_dir}/sysblock2"
+  sleep() { :; }
+  blockdev() { return 0; }
+  partprobe() { return 0; }
+  bl_pick_free_nbd() { printf '%s\n' /dev/nbd5; }
+  qemu-nbd() { return 0; }
+  ## ext4 on p2 and p3; p1 is not ext4.
+  blkid() {
+    case "$*" in
+      *'/dev/nbd5p2'* | *'/dev/nbd5p3'*)
+        printf '%s\n' 'ext4'
+        ;;
+      *)
+        printf '%s\n' ''
+        ;;
+    esac
+  }
+  last_src=''
+  ## Record the last-mounted source; the OS-root marker (/etc + /usr) lives ONLY on p2.
+  mount() {
+    local -a margs=( "$@" )
+    local src="${margs[-2]}" tgt="${margs[-1]}"
+    last_src="${src}"
+    if [ "${src}" = '/dev/nbd5p2' ]; then
+      mkdir --parents "${tgt}/etc" "${tgt}/usr"
+    fi
+    return 0
+  }
+  umount() {
+    safe-rm --recursive --force -- "${1}/etc" "${1}/usr" 2>/dev/null || true
+    return 0
+  }
+  mktemp() {
+    local d="${sha_dir}/nbdmnt2"
+    mkdir --parents "${d}"
+    printf '%s\n' "${d}"
+  }
+  rmdir() { return 0; }
+  bl_nbd_dev=''
+  bl_nbd_mnt=''
+  rc=0
+  bl_nbd_attach_rootfs /fake/overlay.qcow2 >/dev/null 2>&1 || rc="$?"
+  if [ "${rc}" -eq 0 ] && [ "${last_src}" = '/dev/nbd5p2' ]; then
+    pass "bl_nbd_attach_rootfs picks the OS-root (marker-bearing) ext4 p2 over the positional-first p3"
+  else
+    fail "multi-ext4 select rc=${rc} mounted='${last_src}' (expected the marker-bearing /dev/nbd5p2)"
+  fi
+  ## CANARY: p3 sorts first in p3>p2>p1, so a positional-first pick (the pre-fix behavior)
+  ## would mount p3 -- the assertion above is sensitive to that regression.
+  if [ "${last_src}" != '/dev/nbd5p3' ]; then
+    pass "canary: selection is NOT the positional-first ext4 (p3); the marker decided it"
+  else
+    fail "canary: selection fell back to positional-first p3 (marker probe ineffective)"
+  fi
+  unset -f sleep blockdev partprobe bl_pick_free_nbd qemu-nbd blkid mount umount mktemp rmdir
+  unset BL_NBD_SYS_BLOCK
+  bl_nbd_dev=''
+  bl_nbd_mnt=''
+}
+twoext4_marker_test
+
 if [ "${test_failures}" -ne 0 ]; then
   printf '%s\n' "FAILED: ${test_failures} assertion(s) (${pass_count} passed)." >&2
   exit 1
