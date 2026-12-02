@@ -191,7 +191,15 @@ def drive_sourced_function(path: str, name: str, *, setup: str = "",
     if bindir:
         child_env["PATH"] = bindir + os.pathsep + child_env.get("PATH", "")
     if env:
-        child_env.update(env)
+        ## A None value DELETES the key from the child env (dict.update cannot
+        ## remove an inherited var). A test that asserts the SOURCED script binds a
+        ## global must ensure the child does not INHERIT it from the runner, or the
+        ## assertion passes vacuously on an exported value.
+        for _k, _v in env.items():
+            if _v is None:
+                child_env.pop(_k, None)
+            else:
+                child_env[_k] = _v
     return subprocess.run(
         ["bash", "-c", driver, "bash", path, name],
         input=stdin,

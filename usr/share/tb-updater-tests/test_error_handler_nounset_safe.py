@@ -44,6 +44,17 @@ if HERE not in sys.path:
 
 import tb_updater_testlib as T  # noqa: E402
 
+## Handler-referenced globals the script pre-initializes (the fix). A child that
+## INHERITS any of these from the runner would bind it by inheritance, so the
+## nounset / IDENTIFIER assertions below would pass VACUOUSLY -- proving nothing
+## about the script's own pre-init. Deleting them from the child env (None sentinel)
+## forces the sourced script to be the ONLY thing that can bind them.
+_HANDLER_GLOBALS = (
+    "TITLE", "tb_wiki", "tb_documentation_base_url_clearnet",
+    "IDENTIFIER", "output_opts", "progressbaridx",
+)
+_CLEAR_HANDLER_GLOBALS = {_name: None for _name in _HANDLER_GLOBALS}
+
 try:
     SCRIPT = T.update_torbrowser_script()
 except SystemExit as exc:
@@ -66,7 +77,8 @@ SETUP = (
 
 
 def test_error_handler_nounset_safe():
-    proc = T.drive_sourced_function(SCRIPT, "tb_error_handler", setup=SETUP)
+    proc = T.drive_sourced_function(
+        SCRIPT, "tb_error_handler", setup=SETUP, env=_CLEAR_HANDLER_GLOBALS)
     combined = proc.stdout + proc.stderr
     assert "unbound variable" not in combined, (
         "tb_error_handler hit an unbound variable under nounset "
@@ -130,7 +142,9 @@ def _msgcollector_stub_dir():
     stub = os.path.join(libexec, "msgcollector")
     with open(stub, "w", encoding="ascii") as handle:
         handle.write("#!/bin/bash\nprintf '%s\\n' \"$*\"\nexit 0\n")
-    os.chmod(stub, 0o755)
+    ## 0o700: the stub is exec'd by the SAME user that drives the handler; owner-exec
+    ## suffices and avoids a world-exec bit (Bandit/CodeQL B103) on a test artifact.
+    os.chmod(stub, 0o700)
     return base
 
 
@@ -139,7 +153,7 @@ def test_error_handler_real_output_gui_identifier_bound():
     try:
         proc = T.drive_sourced_function(
             SCRIPT, "tb_error_handler", setup=REAL_GUI_SETUP,
-            env={"MSGCOLLECTOR_PATH": stub_dir})
+            env={**_CLEAR_HANDLER_GLOBALS, "MSGCOLLECTOR_PATH": stub_dir})
         combined = proc.stdout + proc.stderr
         assert "unbound variable" not in combined, (
             "the REAL output_gui hit an unbound variable under nounset "
