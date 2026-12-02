@@ -22,13 +22,17 @@
 ## even though the checkout fixed it. Install the checkout over the host so the two
 ## agree.
 ##
-## genmkfile install is the installer: it is .deb-faithful and perms-SAFE -- it
-## rsyncs `usr`/`etc` into / WITHOUT --perms/--owner, so it never clobbers an existing
-## system dir's perms the way `cp -a <src>/. /usr/` does (which resets /usr to the
-## source's non-root 0770 and breaks all non-root exec). The action's Command path is
-## stable and privleapd re-execs that file per call, so replacing the file suffices --
-## no privleapd reload. A component that CHANGES an action DEFINITION (not just the
-## invoked script) would additionally need a reload; out of scope until one does.
+## genmkfile install is the installer: it rsyncs `usr`/`etc` into / WITHOUT
+## --perms/--owner, so it never clobbers an EXISTING system dir's perms the way
+## `cp -a <src>/. /usr/` does (which resets /usr to the source's non-root 0770 and
+## breaks all non-root exec). But rsync-without-perms gives a NEW dest dir the SOURCE
+## checkout's mode, and a dev umask (0077/0027) ships usr/libexec/<c> etc. go-less
+## (0700/0750) -- so unlike a .deb (dh_fixperms -> 0755) the install lands them
+## non-traversable; fixperms_installed_dirs restores .deb-faithful world-traverse after
+## each install (see its comment). The action's Command path is stable and privleapd
+## re-execs that file per call, so replacing the file suffices -- no privleapd reload. A
+## component that CHANGES an action DEFINITION (not just the invoked script) would
+## additionally need a reload; out of scope until one does.
 ##
 ## Usage:
 ##   install-privleap-escape-components.sh <root>...
@@ -49,6 +53,31 @@ shopt -s shift_verbose
 export LC_ALL=C
 
 me="${0##*/}"
+
+## genmkfile install rsyncs usr/etc into DESTDIR WITHOUT --perms, so a NEW dest
+## directory inherits the SOURCE checkout's dir mode. A dev checkout's umask
+## (0077/0027) leaves usr/libexec/<c>, usr/lib/python3/dist-packages/<pkg> etc.
+## go-less (0700/0750), so -- unlike a .deb, whose dh_fixperms normalizes dirs to
+## 0755 -- the install lands them non-traversable and a NON-ROOT suite cannot reach
+## the component's sourced helpers / python packages (the tb-updater e2e saw every
+## scenario die on an unreadable /usr/libexec/tb-updater and an unimportable
+## kernel_cmdline). dh_fixperms-equivalent fixup: after install, make each dest dir
+## the component just shipped world-traversable. go+rx is ADDITIVE -- it never
+## removes a bit and leaves an already-0755 system dir unchanged (so it stays
+## perms-safe), and it maps source dir -> dest so only the component's own dirs are
+## touched, never an unrelated path under DESTDIR.
+fixperms_installed_dirs() {
+   local comp="$1" destdir="$2" sub srcdir dest
+   for sub in usr etc; do
+      [ -d "${comp}/${sub}" ] || continue
+      while IFS= read -r -d '' srcdir; do
+         dest="${destdir%/}/${srcdir#"${comp}/"}"
+         if [ -d "${dest}" ]; then
+            chmod go+rx -- "${dest}" || true
+         fi
+      done < <( find "${comp}/${sub}" -type d -print0 )
+   done
+}
 
 main() {
    if [ "$#" -lt 1 ]; then
@@ -142,6 +171,7 @@ main() {
          printf '%s\n' "${me}: WARN: genmkfile install failed for ${c}; its privleap-gated suite may test stale installed code" >&2
          rc=1
       fi
+      fixperms_installed_dirs "${c}" "${destdir_abs}"
    done
    return "${rc}"
 }

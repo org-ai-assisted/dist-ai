@@ -175,6 +175,39 @@ badroot_rc=0
 "${subject}" "${work_dir}/does-not-exist" >/dev/null 2>&1 || badroot_rc=$?
 [ "${badroot_rc}" -ne 0 ] || fail "non-existent root exited 0 (wanted nonzero -- caller typo must fail)"
 
+## ---- perms: a go-less source dir installs world-traversable (dh_fixperms-faithful) ----
+## genmkfile install rsyncs WITHOUT --perms, so a NEW dest dir inherits the dev
+## checkout's umask-derived mode (0700/0750); a .deb's dh_fixperms makes dirs 0755. The
+## subject must match, or a NON-ROOT suite cannot traverse the installed
+## /usr/libexec/<c> (or dist-packages/<pkg>) to reach the component's sourced helpers /
+## python packages. A COPYING genmkfile stub (DESTDIR-aware) mimics genmkfile install's
+## perm-preserving `cp -a` of a NEW dir, so the installed dir keeps the source 0700 --
+## exactly the bug -- and the subject's post-install fixup must restore world-traverse.
+perm_destdir="${work_dir}/perm-dest"
+mkdir --parents -- "${perm_destdir}"
+cat >"${stub_bin}/genmkfile" <<'EOF'
+#!/bin/bash
+if [ "${1:-}" = 'install' ]; then
+   for sub in usr etc; do
+      [ -d "${sub}" ] || continue
+      cp -a -- "${sub}" "${DESTDIR%/}/"
+   done
+fi
+EOF
+chmod +x -- "${stub_bin}/genmkfile"
+perm_comp="$(make_comp comp_perm debian usr/lib/privleap/conf.d/p.conf)"
+## A dev-umask checkout leaves the shipped dir go-less; recreate that exactly.
+chmod 0700 -- "${perm_comp}/usr/libexec/comp_perm"
+perm_rc=0
+DESTDIR="${perm_destdir}" "${subject}" "${perm_comp}" >/dev/null 2>&1 || perm_rc=$?
+[ "${perm_rc}" -eq 0 ] || fail "subject exited ${perm_rc} installing comp_perm (wanted 0)"
+perm_installed="${perm_destdir}/usr/libexec/comp_perm"
+if [ ! -d "${perm_installed}" ]; then
+   fail "comp_perm usr/libexec dir not installed to DESTDIR (copying stub failed)"
+elif [ -n "$(find "${perm_installed}" -maxdepth 0 ! -perm -o+rx)" ]; then
+   fail "installed dir not world-traversable (mode $(stat -c %a -- "${perm_installed}")); a non-root suite cannot reach its contents -- the dh_fixperms-faithful fixup is missing"
+fi
+
 ## ---- result -----------------------------------------------------------------
 if [ "${failures}" -ne 0 ]; then
    printf '%s\n' "install-privleap-escape-components-test: ${failures} fail" >&2
