@@ -2298,7 +2298,7 @@ printf '%s\n' \
 ## precedes a '#include \"/dev/zero\"'. A quote-AWARE neuter would let the comment
 ## quote flip its in-quote state and leave this '#include' LIVE -> apt follows
 ## /dev/zero and the gate HANGS. The unconditional neuter has no such hole; the
-## real hook below must still be flagged (and the timeout above proves no hang).
+## real hook below must still be flagged (and the CPU-time bound below proves no hang).
 printf '%s\n' \
    "// note with an unmatched \" quote" \
    "#include \"/dev/zero\"" \
@@ -2377,17 +2377,23 @@ printf '%s\n' \
    > "${apt_repo}/etc/apt/apt.conf.d/60good-keyword-in-value"
 git -C "${apt_repo}" add --all
 git -C "${apt_repo}" commit --quiet --no-verify --message apt
-## '--kill-after' + a bound: if the '#include' XXE neuter ever regresses, a fixture
-## with '#include "/dev/zero"' would HANG the gate -- fail the test, do not hang it.
+## Anti-hang guard for the '#include "/dev/zero"' neuter regression: a LIVE
+## include pegs a CPU (comment above), so bound CPU TIME, not wall-clock. A
+## '/dev/zero' spin accrues CPU fast and SIGXCPU-kills at the limit; a run merely
+## CPU-STARVED under this suite's nproc-parallel pool accrues little CPU and is
+## NEVER killed. CPU time (unlike wall-clock) does not inflate under contention,
+## so this cannot false-fail "no final verdict" when the box is loaded. 300s is
+## ~35x a real '--check --range' run (~8.5 CPU-s), so only an unbounded spin reaches it.
 # shellcheck disable=SC2015  # guarded capture: trailing || true is the intended fallthrough
-apt_out="$( cd -- "${apt_repo}" && timeout --kill-after=5s 60s "${GATE}" --check --range "${apt_base}" 2>&1 || true )"
+apt_out="$( ulimit -t 300; cd -- "${apt_repo}" && "${GATE}" --check --range "${apt_base}" 2>&1 || true )"
 ## Scope to the R-194 FAILURE text: the 'R-194 skipped: ... waiver' note names
 ## the waived file, which a bare rule-id match would misread as a violation.
 apt_hits="$( printf '%s\n' "${apt_out}" \
    | grep --fixed-strings -- 'R-194 apt hook embeds' || true )"
-## Liveness: the gate run above (line ~1640, `|| true`) could crash or be
-## timeout-killed, leaving apt_out empty -- which would make every ABSENCE ('good'
-## fixture) assertion below PASS spuriously. Require the gate's final verdict first.
+## Liveness: the gate run above (`|| true`) could crash or be SIGXCPU-killed (a
+## neuter regression pegging a CPU), leaving apt_out empty -- which would make
+## every ABSENCE ('good' fixture) assertion below PASS spuriously. Require the
+## gate's final verdict first.
 if ! grep --quiet --extended-regexp \
    'all static checks passed|[0-9]+ check\(s\) failed' <<< "${apt_out}"; then
    printf '%s\n' 'FAIL: R-194 apt gate run produced no final verdict (crashed or killed)' >&2
