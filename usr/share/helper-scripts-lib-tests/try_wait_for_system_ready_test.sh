@@ -275,9 +275,15 @@ else
 fi
 
 ## CANARY (wall-clock): never ready, each probe SLOW (3s), cap 3s. A monotonic
-## wall-clock cap runs ~1 probe and stops at ~4s; a loop that treats the cap as
-## an iteration count runs cap probes = cap*3s (>=9s even with no sleep) -> over
-## the upper bound. The old fixed count runs far longer still.
+## wall-clock cap runs 1 probe and stops at ~4s; a loop that treats the cap as an
+## ITERATION count runs cap=3 probes (~9s), and an old fixed count runs longer
+## still. The TEETH are the probe COUNT, not a wall-clock band: a loaded all-suite
+## runner inflates the single slow-probe wait (an 'elapsed <= 7' band flaked at
+## 8s), but a wall-clock-bounded subject still issues < cap probes while an
+## iteration-count loop issues exactly cap. Probe count is deterministic and
+## load-immune -- the same migration already applied to the 'starting' /
+## 'not-running' cases above. A loose lower wall-clock bound only confirms it
+## actually waited out the slow probe.
 reset_stub
 export LEAPRUN_FAKE_DELAY='3'
 rc=0
@@ -285,10 +291,11 @@ t0="$(mono_s)"
 system_ready_wait_max_seconds=3 try_wait_for_system_ready || rc="$?"
 t1="$(mono_s)"
 elapsed=$(( t1 - t0 ))
-if [ "${rc}" = '0' ] && [ "${elapsed}" -ge 2 ] && [ "${elapsed}" -le 7 ]; then
-   pass "wall-clock cap honoured -> exit 0 in ${elapsed}s (slow probe, cap=3)"
+probe_calls="$(wc -l <"${probe_log}")"
+if [ "${rc}" = '0' ] && [ "${probe_calls}" -lt 3 ] && [ "${elapsed}" -ge 2 ]; then
+   pass "wall-clock cap honoured -> exit 0 after ${probe_calls} probe(s) in ${elapsed}s (slow probe, cap=3)"
 else
-   fail "wall-clock cap -> rc=${rc}, elapsed=${elapsed}s (want 2..7)"
+   fail "wall-clock cap -> rc=${rc}, probes=${probe_calls}, elapsed=${elapsed}s (want rc 0, <3 probes, >=2s)"
 fi
 
 ## CANARY (probe-timeout): a probe that hangs (5s) with probe_timeout=1 and cap
