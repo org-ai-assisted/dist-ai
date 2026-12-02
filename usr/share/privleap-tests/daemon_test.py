@@ -361,46 +361,53 @@ def test_queued_destroy_rechecks_the_allow_list(
         )
 
 
-def test_expected_disallowed_matches_by_name_when_resolution_fails(
+def test_expected_disallowed_matches_by_name_or_uid_when_resolution_fails(
     results: Results, pl: ModuleType, pld: ModuleType
 ) -> None:
     """
-    The expected-disallowed deny check must not fail open if a listed name
-    transiently fails to resolve: the resolved target's canonical name is
-    matched directly, independent of a fresh uid resolution.
+    The expected-disallowed deny check must not fail open if a listed entry
+    transiently fails to resolve. The resolved target is matched directly --
+    a name entry against the canonical name, a numeric entry against the uid --
+    independent of a fresh name->uid resolution.
     """
 
-    print('== expected-disallowed denies by name despite a resolution miss ==')
+    print('== expected-disallowed denies by name or uid despite a miss ==')
     user: str = current_username()
+    user_uid: int = pwd.getpwnam(user).pw_uid
     user_group: str = grp.getgrgid(pwd.getpwnam(user).pw_gid).gr_name
     with DaemonSandbox(pl, pld):
         prep_sock_notify_pipe_once(pld)
         ## The user is allowed via GROUP membership (the group path does not use
-        ## uid_matches_name_list), and expected-disallowed by name. Simulate a
-        ## transient NSS failure of every name->uid resolution: without the
-        ## canonical-name match the deny check misses and the group allow rule
-        ## fails the request OPEN to OK; the name match must keep it denied.
+        ## the user name/uid resolver), and expected-disallowed. Simulate a
+        ## transient NSS failure of every name/uid resolution: without the
+        ## resolution-independent match the deny check misses and the group
+        ## allow rule fails the request OPEN to OK. Both a canonical-name entry
+        ## and a numeric-uid entry must keep it denied.
         pld.PrivleapdGlobal.allowed_group_name_list = [user_group]
-        pld.PrivleapdGlobal.expected_disallowed_user_name_list = [user]
         saved_uid_match: Any = pld.uid_matches_name_list
         try:
             pld.uid_matches_name_list = lambda _uid, _names: False
-            session: RecordingSession = RecordingSession()
-            pld.handle_control_create_msg(
-                session, pl.PrivleapControlClientCreateMsg(user)
-            )
-            results.expect_eq(
-                'denied as expected-disallowed by canonical name',
-                session.reply_names(),
-                ['EXPECTED_DISALLOWED_USER'],
-            )
+            for label, entry in (
+                ('canonical name', user),
+                ('numeric uid', str(user_uid)),
+            ):
+                pld.PrivleapdGlobal.expected_disallowed_user_name_list = [entry]
+                session: RecordingSession = RecordingSession()
+                pld.handle_control_create_msg(
+                    session, pl.PrivleapControlClientCreateMsg(user)
+                )
+                results.expect_eq(
+                    f'denied as expected-disallowed by {label}',
+                    session.reply_names(),
+                    ['EXPECTED_DISALLOWED_USER'],
+                )
+                results.expect_eq(
+                    f'no socket created for the {label} deny entry',
+                    len(pld.PrivleapdGlobal.socket_list),
+                    0,
+                )
         finally:
             pld.uid_matches_name_list = saved_uid_match
-        results.expect_eq(
-            'no socket was created for the denied account',
-            len(pld.PrivleapdGlobal.socket_list),
-            0,
-        )
 
 
 def test_destroy_survives_a_missing_socket_file(
@@ -1353,7 +1360,7 @@ def main() -> int:
     run_test(results, test_queued_destroy_rechecks_the_allow_list, pl, pld)
     run_test(
         results,
-        test_expected_disallowed_matches_by_name_when_resolution_fails,
+        test_expected_disallowed_matches_by_name_or_uid_when_resolution_fails,
         pl,
         pld,
     )
