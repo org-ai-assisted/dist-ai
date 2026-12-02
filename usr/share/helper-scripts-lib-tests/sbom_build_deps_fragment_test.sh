@@ -181,8 +181,52 @@ Installed-Build-Depends:
  base-files (= 13)
 EOF
 
+## eout: a STALE build at a different EPOCH. Header epoch 1, installed epoch 0 (same
+## epoch-less version + arch). The .deb filename omits the epoch, so matching must
+## fall back on the header epoch and REJECT the mismatch.
+cat > "${distdir}/eout_9-1_amd64.buildinfo" <<EOF
+Format: 1.0
+Source: eout
+Binary: eout-bin
+Architecture: amd64
+Version: 1:9-1
+Checksums-Sha256:
+ ${h} 100 eout-bin_9-1_amd64.deb
+Installed-Build-Depends:
+ epoch-mismatch-dep (= 7)
+EOF
+
+## jout: epoch present and EQUAL on both header and dpkg status -- must match.
+cat > "${distdir}/jout_5-1_amd64.buildinfo" <<EOF
+Format: 1.0
+Source: jout
+Binary: jout-bin
+Architecture: amd64
+Version: 2:5-1
+Checksums-Sha256:
+ ${h} 100 jout-bin_5-1_amd64.deb
+Installed-Build-Depends:
+ jout-dep (= 4)
+EOF
+
+## iout: a build producing a regular .deb AND a dbgsym .ddeb. Only the dbgsym is
+## installed -- the .ddeb artifact must be recognised, not skipped.
+cat > "${distdir}/iout_1-1_amd64.buildinfo" <<EOF
+Format: 1.0
+Source: iout
+Binary: iout-bin iout-bin-dbgsym
+Architecture: amd64
+Version: 1-1
+Checksums-Sha256:
+ ${h} 100 iout-bin_1-1_amd64.deb
+ ${h} 100 iout-bin-dbgsym_1-1_amd64.ddeb
+Installed-Build-Depends:
+ ddeb-dep (= 2)
+EOF
+
 ## dpkg status: aout-bin, bout-bin, dout-bin installed 1-1/amd64; gout-extra and
-## hout-legacy installed; cout-bin only config-files (removed, not purged).
+## hout-legacy installed; jout-bin (epoch 2) and iout-bin-dbgsym installed; eout-bin
+## installed at epoch 0 (mismatch); cout-bin only config-files (removed, not purged).
 status="${test_dir}/status"
 printf '%s\n' \
    'Package: aout-bin' 'Status: install ok installed' 'Version: 1-1' 'Architecture: amd64' '' \
@@ -190,6 +234,9 @@ printf '%s\n' \
    'Package: dout-bin' 'Status: install ok installed' 'Version: 1-1' 'Architecture: amd64' '' \
    'Package: gout-extra' 'Status: install ok installed' 'Version: 1-1' 'Architecture: amd64' '' \
    'Package: hout-legacy' 'Status: install ok installed' 'Version: 5:2.0-1' 'Architecture: amd64' '' \
+   'Package: jout-bin' 'Status: install ok installed' 'Version: 2:5-1' 'Architecture: amd64' '' \
+   'Package: iout-bin-dbgsym' 'Status: install ok installed' 'Version: 1-1' 'Architecture: amd64' '' \
+   'Package: eout-bin' 'Status: install ok installed' 'Version: 9-1' 'Architecture: amd64' '' \
    'Package: cout-bin' 'Status: deinstall ok config-files' 'Version: 1-1' 'Architecture: amd64' '' \
    > "${status}"
 
@@ -198,10 +245,11 @@ out="${test_dir}/build-deps.cdx.json"
 "${subject}" --distdir "${distdir}" --dpkg-status "${status}" --out "${out}" \
    --require-nonempty 2>/dev/null
 
-## installed+matched aout, bout, dout, hout-legacy, deduped: debhelper, zlib1g-dev,
-## libc6, libfoo-dev, base-files = 5. (dout none; cout/stale/arm64/gout excluded.)
+## matched aout, bout, dout, hout-legacy, jout, iout -> debhelper, zlib1g-dev, libc6,
+## libfoo-dev, base-files, jout-dep, ddeb-dep = 7. (dout none; cout/stale/arm64/gout/
+## epoch-mismatch excluded.)
 check "fragment: deduped, scoped component count" \
-   "$(jq -r '.components | length' "${out}")" "5"
+   "$(jq -r '.components | length' "${out}")" "7"
 check "fragment: every component scope=excluded" \
    "$(jq -r '[.components[].scope] | all(. == "excluded")' "${out}")" "true"
 check "fragment: every bom-ref carries the #build-depends suffix" \
@@ -221,6 +269,15 @@ check "produced-artifact: unbuilt Binary sibling -> injected-dep absent" \
 ## per-binary version override + epoch: matched via the Checksums filename.
 check "version override+epoch: hout-legacy matched -> base-files present" \
    "$(jq -r 'any(.components[]; .name == "base-files")' "${out}")" "true"
+## epoch match: header+status both epoch 2 -> jout matched.
+check "epoch match: jout (epoch 2 both sides) matched -> jout-dep present" \
+   "$(jq -r 'any(.components[]; .name == "jout-dep")' "${out}")" "true"
+## epoch mismatch: header epoch 1 vs installed epoch 0 -> rejected (filename omits it).
+check "epoch mismatch: stale epoch excluded -> epoch-mismatch-dep absent" \
+   "$(jq -r 'any(.components[]; .purl | contains("epoch-mismatch-dep"))' "${out}")" "false"
+## .ddeb artifact recognised: only the dbgsym is installed, yet its build is matched.
+check "ddeb: dbgsym .ddeb artifact matched -> ddeb-dep present" \
+   "$(jq -r 'any(.components[]; .name == "ddeb-dep")' "${out}")" "true"
 ## multiarch collapses to ONE BARE purl (no ?arch=) -- adding ?arch= would collide
 ## with debsbom's runtime purl and abort the merge.
 check "multiarch: libc6 is one bare purl, no qualifier" \
@@ -263,7 +320,7 @@ ln --symbolic -- "${victim}" "${sym_out}.tmp"
 check "symlink safety: pre-planted <out>.tmp symlink target untouched" \
    "$(cat "${victim}")" "ORIGINAL"
 check "symlink safety: output is a real fragment, not the symlink target" \
-   "$(jq -r '.components | length' "${sym_out}")" "5"
+   "$(jq -r '.components | length' "${sym_out}")" "7"
 
 ## stray temp reclaim: a '.build-deps-*.tmp' from an abnormally-killed prior run must
 ## be removed, so a reused rootfs never ships an orphaned partial fragment.
