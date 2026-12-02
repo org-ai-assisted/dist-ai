@@ -7263,6 +7263,13 @@ if tui_available():
     _blink_p = _blink._blink_pos
     ok(_blink_p is not None, 'the output-cursor position is tracked for the blink')
     _blink._cursor_on = False                    # simulate the blink OFF half-cycle
+    # Stop the live blink QTimer (started by the first caret-move _restart_blink): this case
+    # verifies the no-MOVE render path, not the timer. pump() runs the event loop, so under load
+    # the 500ms half-cycle can elapse inside the pump below and flip _cursor_on back to True -- a
+    # false red. A wrong no-move redraw still trips the assertion (it would call _restart_blink,
+    # setting _cursor_on=True). The timer's own toggle (_blink_cursor) is covered elsewhere; these
+    # 120ms pumps never fire it, so stopping it here changes no coverage.
+    _blink._blink_timer.stop()
     # a redraw that leaves the caret where it was (draw elsewhere, return the caret to the
     # SAME cell) must NOT force the cursor solid -- else a spinner pins it and it never blinks.
     feed_output(_blink, b'\x1b[9;1Hspin\x1b[3;5H')

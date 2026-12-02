@@ -194,9 +194,14 @@ if [ "${#work_recs[@]}" -eq 2 ]; then r=0; else r=1; fi
 check 'a live work waiter past its --ttl is NOT reaped (deadline covers the slot wait)' "${r}"
 
 ## --- a slot freed DURING the wait (before --wait expires) must be CLAIMED by the scan at the
-##     deadline, not missed. With poll (10s) >> wait (3s) there is no mid-wait retry, so only the
+##     deadline, not missed. With poll (30s) >> wait (20s) there is no mid-wait retry, so only the
 ##     final scan can catch a slot the holder frees at ~1s. FAILS on code that returns 75 after
-##     the last sleep without a final scan. ---
+##     the last sleep without a final scan. The wait/free margin is WIDE for the same reason d5 is
+##     (above): the holder frees at ~1s nominal, but its multi-step teardown (sleep exit -> timeout
+##     reap -> wait loop -> EXIT-trap safe-rm -> flock release) slips multiple seconds under an
+##     oversubscribed --all run (a ~2s wake measured ~9s), so a tight --wait would false-red at the
+##     hard integer-second deadline. --wait 20 keeps the free well inside the budget while poll 30
+##     stays above wait, preserving the single-final-scan invariant this case exists to prove. ---
 d8="$(new_lockdir)"; dirs+=("${d8}")
 DM_VM_LOCK_WORK_SLOTS=1 DM_VM_LOCK_DIR="${d8}" \
    "${TOOL}" acquire --class work --ttl 30 --wait 10 -- sh -c "touch '${d8}/aheld'; exec sleep 1" &
@@ -206,8 +211,8 @@ pids+=("$!")
 ## would "pass" without ever exercising the deadline scan.
 if wait_for_ready "${d8}/aheld"; then r=0; else r=1; fi
 check 'holder took the only slot then frees it at ~1s (deadline-scan setup)' "${r}"
-rc=0; DM_VM_LOCK_WORK_SLOTS=1 DM_VM_LOCK_SLOT_POLL=10 DM_VM_LOCK_DIR="${d8}" \
-   "${TOOL}" acquire --class work --ttl 10 --wait 3 -- true 2>/dev/null || rc=$?
+rc=0; DM_VM_LOCK_WORK_SLOTS=1 DM_VM_LOCK_SLOT_POLL=30 DM_VM_LOCK_DIR="${d8}" \
+   "${TOOL}" acquire --class work --ttl 30 --wait 20 -- true 2>/dev/null || rc=$?
 if [ "${rc}" -eq 0 ]; then r=0; else r=1; fi
 check "a slot freed during the wait is claimed by the deadline scan, not missed (rc=${rc})" "${r}"
 
