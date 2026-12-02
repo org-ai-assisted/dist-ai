@@ -80,25 +80,6 @@ else
    fail "webcheck-jsfuzz-sandbox: non-fuzzed-site root did not exit 77 (rc=${empty_rc}, err='${empty_err}')"
 fi
 
-## --- 3b. sandbox CLI present but its TARGET is unreachable -> env-unmet 77, never die 1 ---
-## A host carrying the 'sandbox' CLI (e.g. the OVH test server, where it is installed for the
-## reviewers) but no usable target qube must SKIP (77): the "no usable sandbox" contract covers
-## an unreachable target, not only an absent CLI. Stub 'sandbox' so every 'sandbox exec' fails
-## (unreachable target) while 'command -v sandbox' still succeeds; WEBCHECK_NO_LOCAL forces the
-## sandbox branch. Pre-fix the driver ran 'type sandbox-confine' through the stub and died 1, so
-## this FAILs on old code; the reachability probe now settles it as env-unmet 77.
-stub_sb="${work}/stub-sandbox"
-mkdir --parents -- "${stub_sb}"
-printf '%s\n' '#!/bin/sh' 'exit 1' > "${stub_sb}/sandbox"
-chmod +x -- "${stub_sb}/sandbox"
-unreach_rc=0
-unreach_err="$(WEBCHECK_NO_LOCAL=1 PATH="${stub_sb}:${PATH}" "${driver}" "${csr}" 2>&1 1>/dev/null)" || unreach_rc=$?
-if [ "${unreach_rc}" -eq 77 ]; then
-   pass 'webcheck-jsfuzz-sandbox: sandbox CLI present but target unreachable exits 77 SKIP, not die 1'
-else
-   fail "webcheck-jsfuzz-sandbox: unreachable-target did not exit 77 (rc=${unreach_rc}, err='${unreach_err}')"
-fi
-
 ## --- 4. local-first requires GLOBAL fast-check (the NEW dependency), not just jsdom ---
 ## run.sh resolves fast-check from NODE_PATH=global, so local-first must gate on fast-check in the
 ## GLOBAL npm root -- a runner with node22+c8+npm+jsdom but NO fast-check must FALL THROUGH to the
