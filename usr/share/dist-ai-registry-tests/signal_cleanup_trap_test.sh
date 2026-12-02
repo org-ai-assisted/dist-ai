@@ -38,8 +38,10 @@ cleanup_outer() { safe-rm --recursive --force -- "${work}" 2>/dev/null || true; 
 trap cleanup_outer EXIT
 
 ## Drive the child to a known pre-signal point, SIGTERM it, and report via the globals below
-## what the trap <trap_setup> actually did under the signal.
-child_rc=0 child_ran=no child_continued=no
+## what the trap <trap_setup> actually did under the signal. cleanup APPENDS one byte per call
+## so child_ran_count catches a DOUBLE cleanup (the bad pattern runs it on the signal AND again
+## on EXIT) -- the helper must run it exactly once.
+child_rc=0 child_ran_count=0 child_continued=no
 run_child() {
   local label="$1" trap_setup="$2" dir script
   dir="${work}/${label}"
@@ -52,7 +54,7 @@ run_child() {
     printf '%s\n' "dir='${dir}'"
     printf '%s\n' "source '${lib}'"
     # shellcheck disable=SC2016  ## literal child-script text; ${dir} expands in the child
-    printf '%s\n' 'cleanup() { printf ran > "${dir}/ran"; }'
+    printf '%s\n' 'cleanup() { printf x >> "${dir}/ran"; }'
     printf '%s\n' "${trap_setup}"
     # shellcheck disable=SC2016  ## literal child-script text; ${dir} expands in the child
     printf '%s\n' 'printf started > "${dir}/started"'
@@ -72,7 +74,7 @@ run_child() {
       fail "${label}: child never reached 'started'"
       kill -KILL "${child_pid}" 2>/dev/null || true
       wait "${child_pid}" 2>/dev/null || true
-      child_rc=-1 child_ran=no child_continued=no
+      child_rc=-1 child_ran_count=0 child_continued=no
       return 0
     fi
   done
@@ -80,25 +82,30 @@ run_child() {
   kill -TERM "${child_pid}" 2>/dev/null || true
   child_rc=0
   wait "${child_pid}" 2>/dev/null || child_rc=$?
-  [ -f "${dir}/ran" ] && child_ran=yes || child_ran=no
+  if [ -f "${dir}/ran" ]; then
+    child_ran_count="$(wc -c < "${dir}/ran" | tr -d ' ')"
+  else
+    child_ran_count=0
+  fi
   [ -f "${dir}/continued" ] && child_continued=yes || child_continued=no
 }
 
-## 1. The helper: SIGTERM -> cleanup runs, script exits 143, does NOT continue.
+## 1. The helper: SIGTERM -> cleanup runs EXACTLY ONCE, script exits 143, does NOT continue.
 run_child helper "dist_ai_trap_cleanup cleanup"
-if [ "${child_rc}" -eq 143 ] && [ "${child_ran}" = yes ] && [ "${child_continued}" = no ]; then
-  pass "helper: SIGTERM runs cleanup then exits 143 without continuing"
+if [ "${child_rc}" -eq 143 ] && [ "${child_ran_count}" -eq 1 ] && [ "${child_continued}" = no ]; then
+  pass "helper: SIGTERM runs cleanup exactly once then exits 143 without continuing"
 else
-  fail "helper: expected rc=143 ran=yes continued=no; got rc=${child_rc} ran=${child_ran} continued=${child_continued}"
+  fail "helper: expected rc=143 ran_count=1 continued=no; got rc=${child_rc} ran_count=${child_ran_count} continued=${child_continued}"
 fi
 
-## 2. CANARY: the bad `trap cleanup EXIT INT TERM` swallows SIGTERM -- cleanup runs but the script
-## CONTINUES past the sleep and exits 0. Proves the helper's exit-routing is load-bearing.
+## 2. CANARY: the bad `trap cleanup EXIT INT TERM` swallows SIGTERM -- cleanup runs on the signal,
+## the script CONTINUES past the sleep, THEN cleanup runs a SECOND time on EXIT (count=2) and it
+## exits 0. Pins both halves of the bug (swallow-and-continue + double cleanup).
 run_child badtrap "trap cleanup EXIT INT TERM"
-if [ "${child_continued}" = yes ] && [ "${child_rc}" -ne 143 ]; then
-  pass "canary: a bare EXIT INT TERM trap swallows the signal (continues, exits ${child_rc})"
+if [ "${child_continued}" = yes ] && [ "${child_rc}" -ne 143 ] && [ "${child_ran_count}" -eq 2 ]; then
+  pass "canary: a bare EXIT INT TERM trap swallows the signal (continues, exits ${child_rc}, cleanup runs twice)"
 else
-  fail "canary: bad trap did not swallow (rc=${child_rc} continued=${child_continued}); check not real"
+  fail "canary: bad trap did not swallow/double-run (rc=${child_rc} continued=${child_continued} ran_count=${child_ran_count}); check not real"
 fi
 
 if [ "${failures}" -ne 0 ]; then

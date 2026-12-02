@@ -214,10 +214,12 @@ cat > "${workdir}/f7.json" <<'EOF'
 }
 EOF
 run_assert "${workdir}/f7.json"
-if grep --quiet '^RESULT:' <<< "${assert_out}"; then
-  pass "F7: a JSON null dependsOn coerces to [] and reaches RESULT (no TypeError crash)"
+## The null-dependsOn fixture is VALID (nothing leaked) -> the assert must PASS (rc 0), not merely
+## reach RESULT: a rc-1 rejection that still prints RESULT would wrongly read as handled here.
+if [ "${assert_rc}" -eq 0 ] && grep --quiet '^RESULT:' <<< "${assert_out}"; then
+  pass "F7: a JSON null dependsOn coerces to [] and the valid SBOM PASSES (rc 0, no TypeError crash)"
 else
-  fail "F7: a null dependsOn crashed before RESULT (pre-fix 'in None' TypeError still live)"
+  fail "F7: a null dependsOn did not pass clean (rc=${assert_rc}; pre-fix 'in None' crash or wrong rejection)"
 fi
 
 ## --- F8: JSON null dependencies must fail-clean WITH a RESULT line, not crash or pass vacuously ---
