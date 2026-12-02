@@ -35,12 +35,15 @@ export LC_ALL=C
 labwc_pid=""
 env_wired="no"
 saved_show=""
+## Set by cleanup when GUI-daemon env teardown fails; the EXIT trap then FAILS the run -- a
+## half-restored daemon env is not a clean capture (report failures as failures).
+teardown_failed="no"
 
 cleanup() {
   ## Restore the user manager's env to its pre-run state (set-to-prior or unset), then
   ## restart the daemon so it picks the restored env back up -- only if we wired it.
   if [ "${env_wired}" = "yes" ]; then
-    local var line teardown_failed="no"
+    local var line
     for var in WAYLAND_DISPLAY QT_QPA_PLATFORM XDG_RUNTIME_DIR; do
       line="$(printf '%s\n' "${saved_show}" | grep -E "^${var}=" || true)"
       if [ -n "${line}" ]; then
@@ -68,6 +71,11 @@ cleanup() {
     kill "${labwc_pid}" >/dev/null 2>&1 || true
     wait "${labwc_pid}" 2>/dev/null || true
   fi
+  ## A teardown failure FAILS the run (even over an otherwise-clean capture): an exit from the
+  ## EXIT trap overrides the script's status, so a WARN-only teardown can no longer read as PASS.
+  if [ "${teardown_failed}" = "yes" ]; then
+    exit 1
+  fi
 }
 
 ## Confirm the tall custom mode actually applied. grim captures the WHOLE output, so a
@@ -75,18 +83,33 @@ cleanup() {
 ## set the mode the display stays ~720 and a scrolled/clipped popup would still clear the
 ## h>300 capture gate -- a false-green capture with checks scrolled off. Fail loud instead.
 verify_display_tall() {
-  local out="$1" want_h="$2" min_h probe ph
-  min_h=$(( want_h * 3 / 4 ))
+  local out="$1" want_h="$2" probe ph
   if ! wlr-randr --output HEADLESS-1 --custom-mode "1280x${want_h}" >"${out}/wlr-randr.log" 2>&1; then
     printf '%s\n' "wlr-randr could not set the 1280x${want_h} mode (see ${out}/wlr-randr.log)" >&2
     return 1
   fi
   sleep 1   ## let the mode settle before probing the live height
   probe="${out}/mode-probe.png"
-  grim -t png "${probe}" >/dev/null 2>&1 || true
-  ph="$(identify -format '%h' "${probe}" 2>/dev/null || printf '%s' 0)"
-  if [ "${ph:-0}" -lt "${min_h}" ]; then
-    printf '%s\n' "display height ${ph} below the ${want_h} tall mode (min ${min_h}); mode did not apply" >&2
+  ## FAIL CLOSED. Drop any stale probe first (a leftover from a prior call in this out dir would
+  ## be read as the live height), require grim to actually capture, require a PURELY-numeric
+  ## height, and require it to MATCH the requested tall mode. A 3/4 floor accepted a clipped
+  ## shorter display (e.g. 2048 for a 2600 request), and a non-numeric / partial / concatenated
+  ## identify result under `[ -lt ]` exits 2 -- which an `if` reads as false, i.e. "tall". None
+  ## of those may read as a tall display: a clipped popup must not pass as a successful capture.
+  safe-rm --force -- "${probe}"
+  if ! grim -t png "${probe}" >/dev/null 2>&1; then
+    printf '%s\n' "grim could not capture the mode-probe frame" >&2
+    return 1
+  fi
+  ph="$(identify -format '%h\n' "${probe}" 2>/dev/null | head -n1 || true)"
+  case "${ph}" in
+    ''|*[!0-9]*)
+      printf '%s\n' "could not read a numeric probe height (identify gave: ${ph:-<empty>})" >&2
+      return 1
+      ;;
+  esac
+  if [ "${ph}" -lt "${want_h}" ]; then
+    printf '%s\n' "display height ${ph} below the requested ${want_h} tall mode; mode did not apply" >&2
     return 1
   fi
   return 0

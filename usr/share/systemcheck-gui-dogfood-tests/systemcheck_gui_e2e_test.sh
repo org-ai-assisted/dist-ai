@@ -60,6 +60,10 @@ exit 0
 EOF
 cat > "${stubdir}/grim" <<'EOF'
 #!/bin/bash
+[ "${STUB_GRIM_FAIL:-no}" = 'yes' ] && exit 1
+## create the probe file grim is told to write (its last arg), so the subject's rm-then-capture
+## leaves a real file for identify.
+printf '' > "${!#}" 2>/dev/null || true
 exit 0
 EOF
 cat > "${stubdir}/identify" <<'EOF'
@@ -107,27 +111,62 @@ if [ "${n1c_rc}" -eq 0 ]; then
 else
   fail "canary: verify_display_tall rejected a correct 2600 display (rc=${n1c_rc})"
 fi
+## A height BELOW the requested mode fails even if it clears the OLD 3/4 floor (2048 >= 1950 for
+## a 2600 request) -- a clipped-but-tall display must not pass as the full tall mode.
+export STUB_PROBE_H=2048
+n1t_rc=0
+verify_display_tall "${workdir}" 2600 >/dev/null 2>&1 || n1t_rc="$?"
+if [ "${n1t_rc}" -ne 0 ]; then
+  pass "N1: a 2048 display for a 2600 request fails (threshold is >=want_h, not a lax 3/4 floor)"
+else
+  fail "N1: verify_display_tall passed a 2048 display for 2600 (lax 3/4 threshold still live)"
+fi
+## A non-numeric identify result must fail closed -- a bare `[ ${ph} -lt N ]` exits 2 on
+## non-numeric input, which an `if` reads as false, i.e. "tall enough" (fail-open).
+export STUB_PROBE_H="not-a-number"
+n1n_rc=0
+verify_display_tall "${workdir}" 2600 >/dev/null 2>&1 || n1n_rc="$?"
+if [ "${n1n_rc}" -ne 0 ]; then
+  pass "N1: a non-numeric probe height fails closed (not read as tall)"
+else
+  fail "N1: verify_display_tall passed a non-numeric height (fail-open numeric test still live)"
+fi
+## A failed grim capture must fail closed, not read a stale/absent probe as the live height.
+export STUB_PROBE_H=2600
+export STUB_GRIM_FAIL=yes
+n1g_rc=0
+verify_display_tall "${workdir}" 2600 >/dev/null 2>&1 || n1g_rc="$?"
+if [ "${n1g_rc}" -ne 0 ]; then
+  pass "N1: a failed grim capture fails closed (capture failure not ignored)"
+else
+  fail "N1: verify_display_tall passed despite grim failing (ignored-capture-failure still live)"
+fi
+unset STUB_GRIM_FAIL
 
-## --- N3: cleanup surfaces a failed env teardown -------------------------------
-## saved_show empty -> the restore loop takes the unset-environment branch; make that
-## fail and assert cleanup WARNs (does not swallow it). labwc_pid empty -> kill block skipped.
+## --- N3: cleanup FAILS the run on a failed env teardown -----------------------
+## saved_show empty -> the restore loop takes the unset-environment branch; make that fail and
+## assert cleanup both WARNs AND exits non-zero. cleanup now `exit 1`s from the EXIT trap on a
+## teardown failure, so run it in a SUBSHELL to capture that exit WITHOUT terminating this test.
+## labwc_pid empty -> kill block skipped.
 env_wired="yes"
 saved_show=""
 labwc_pid=""
 export STUB_SYSTEMCTL_FAIL_UNSET=yes
-n3_warn="$(cleanup 2>&1 >/dev/null || true)"
-if grep --quiet 'WARN' <<< "${n3_warn}"; then
-  pass "N3: a failed env teardown is surfaced as WARN, not swallowed"
+n3_rc=0
+n3_warn="$( ( cleanup ) 2>&1 >/dev/null )" || n3_rc="$?"
+if [ "${n3_rc}" -ne 0 ] && grep --quiet 'WARN' <<< "${n3_warn}"; then
+  pass "N3: a failed env teardown FAILS the run (non-zero exit) and is surfaced as WARN"
 else
-  fail "N3: cleanup swallowed a failed unset-environment (no WARN -> false green over a broken GUI service)"
+  fail "N3: cleanup did not fail-closed on a failed unset-environment (rc=${n3_rc}; WARN-only or swallowed -> false green)"
 fi
-## CANARY: when teardown succeeds there is no WARN -- proves the WARN is condition-driven.
+## CANARY: a clean teardown exits 0 with no WARN -- proves the failure is condition-driven.
 export STUB_SYSTEMCTL_FAIL_UNSET=no
-n3c_warn="$(cleanup 2>&1 >/dev/null || true)"
-if grep --quiet 'WARN' <<< "${n3c_warn}"; then
-  fail "canary: cleanup WARNed on a clean teardown (WARN is not condition-driven)"
+n3c_rc=0
+n3c_warn="$( ( cleanup ) 2>&1 >/dev/null )" || n3c_rc="$?"
+if [ "${n3c_rc}" -eq 0 ] && ! grep --quiet 'WARN' <<< "${n3c_warn}"; then
+  pass "canary: a clean env teardown exits 0 with no WARN"
 else
-  pass "canary: a clean env teardown emits no WARN"
+  fail "canary: a clean teardown did not exit cleanly (rc=${n3c_rc}) or emitted a WARN (not condition-driven)"
 fi
 
 ## --- S1: socket_live (a stale wayland socket must not count as our display) ---
