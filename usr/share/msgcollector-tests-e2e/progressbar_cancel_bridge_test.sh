@@ -96,6 +96,7 @@ fail() { printf '%s\n' "$0: FAIL: $1" >&2; FAIL=$(( FAIL + 1 )); }
 
 dispatcher_pid=''
 caller_pid=''
+caller_script=''
 cleanup() {
   ## Invoked via trap.
   # shellcheck disable=SC2317
@@ -104,8 +105,16 @@ cleanup() {
   [ -z "${dispatcher_pid}" ] || kill "${dispatcher_pid}" 2>/dev/null || true
   # shellcheck disable=SC2317
   wait 2>/dev/null || true
+  ## Remove the artifacts THIS test created (never the harness-owned spool/runtime
+  ## dir): the generated caller script, the daemon log, and the sigusr2 marker.
+  # shellcheck disable=SC2317
+  [ -z "${caller_script}" ] || safe-rm --force -- "${caller_script}"
+  # shellcheck disable=SC2317
+  safe-rm --force -- "${marker}" "${XDG_RUNTIME_DIR}/dispatcher.log"
 }
-trap cleanup EXIT
+## EXIT INT TERM, not EXIT alone: a Ctrl-C / kill mid-run must still reap the spawned
+## dispatcher + caller and remove this test's own temp files, not only a clean exit.
+trap cleanup EXIT INT TERM
 
 safe-rm --force -- "${marker}"
 

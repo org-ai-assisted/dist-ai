@@ -94,6 +94,20 @@ fi
 ## feature are required).
 ## SC2016: the body is LITERAL -- its expansions run in the inner namespaced
 ## bash, not here.
+## Every mktemp --directory in this test -- here, and INSIDE the mount namespaces below --
+## lands under ONE cleaned-up base. The inner namespaces remount only /run, so a bare mktemp
+## otherwise leaves its dir on the host /tmp after the namespace exits (a leak). Exporting
+## TMPDIR makes the cleaned base the DEFAULT so no mktemp site must remember it, and the trap
+## is armed BEFORE the capability probe so even an early skip-exit cleans up.
+inner_tmp_base="$(mktemp --directory)"
+export TMPDIR="${inner_tmp_base}"
+cleanup() {
+  ## Invoked via trap, not called directly.
+  # shellcheck disable=SC2317
+  safe-rm --recursive --force -- "${inner_tmp_base}" 2>/dev/null || true
+}
+trap cleanup EXIT INT TERM
+
 # shellcheck disable=SC2016
 if ! unshare --map-root-user --mount --fork bash -c '
       base="$(mktemp --directory)"
@@ -106,13 +120,6 @@ fi
 secret_dir="$(mktemp --directory)"
 printf '%s\n' "SPOOL-CANARY-SENTINEL" > "${secret_dir}/secret"
 export helper secret_dir
-
-cleanup() {
-  ## Invoked via trap, not called directly.
-  # shellcheck disable=SC2317
-  safe-rm --recursive --force -- "${secret_dir}" 2>/dev/null || true
-}
-trap cleanup EXIT INT TERM
 
 ## All assertions run inside ONE namespace; the inner script prints PASS/FAIL and
 ## exits non-zero if any assertion failed. $helper and $secret_dir reach it via
@@ -544,12 +551,26 @@ fi
 exit 0
 INNER
 
-if [ "${inner_rc}" -eq 0 ]; then
+## Regression guard (finding: inner-namespace mktemp dirs leaked to the host /tmp): every
+## scratch dir must have landed under the cleaned base -- proving the TMPDIR redirect held.
+## Reverting the `export TMPDIR` above leaves this base EMPTY (dirs leak to /tmp) -> FAIL.
+tmp_redirect_ok=0
+if [ -n "$(find "${inner_tmp_base}" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null || true)" ]; then
+  tmp_redirect_ok=1
+fi
+
+if [ "${inner_rc}" -eq 0 ] && [ "${tmp_redirect_ok}" -eq 1 ]; then
   printf '%s\n' "$0: PASS: nosymfollow spool mount, root-owned-parent construction, fail-open (helper + mechanism + canary)"
-  printf '%s\n' "$0: SUMMARY: PASS=1 FAIL=0"
+  printf '%s\n' "$0: PASS: scratch dirs confined to the cleaned temp base (no host-tmpdir leak)"
+  printf '%s\n' "$0: SUMMARY: PASS=2 FAIL=0"
   exit 0
 fi
 
-printf '%s\n' "$0: FAIL: nosymfollow spool-mount assertions failed (see inner FAIL lines above)" >&2
+if [ "${inner_rc}" -ne 0 ]; then
+  printf '%s\n' "$0: FAIL: nosymfollow spool-mount assertions failed (see inner FAIL lines above)" >&2
+fi
+if [ "${tmp_redirect_ok}" -ne 1 ]; then
+  printf '%s\n' "$0: FAIL: inner-namespace scratch dirs leaked outside the cleaned temp base (host tmpdir)" >&2
+fi
 printf '%s\n' "$0: SUMMARY: PASS=0 FAIL=1" >&2
 exit 1
