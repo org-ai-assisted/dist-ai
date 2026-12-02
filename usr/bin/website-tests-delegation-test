@@ -180,13 +180,30 @@ fi
 ## run_wrapper call below; verified here so a shadow that fails to bite FATALs loud
 ## rather than letting a scenario run the live lanes.
 pyshadow="$(mktemp --directory)"
+## A ':' in the shadow dir (TMPDIR carrying one) would split it as a PYTHONPATH entry,
+## silently defeating the shadow AND injecting a truncated + a CWD-relative sys.path dir
+## into every check_mobile subprocess. The shadow cannot work from such a path -> FATAL.
+case "${pyshadow}" in
+   *:*)
+      printf '%s\n' "playwright-shadow dir contains ':' (TMPDIR?): '${pyshadow}' -- cannot form a PYTHONPATH entry" >&2
+      safe-rm --recursive --force -- "${pyshadow}"
+      exit 1
+      ;;
+esac
 mkdir --parents -- "${pyshadow}/playwright"
 touch -- "${pyshadow}/playwright/__init__.py"
 pyshadow_path="${pyshadow}${PYTHONPATH:+:${PYTHONPATH}}"
+## Verify the shadow actually BITES: check_mobile must exit 77 AND say so via the import
+## path ('python3-playwright not installed'). check_mobile also exits 77 for a genuinely
+## absent browser, so exit 77 alone would false-green a shadow that failed to win sys.path
+## (a .pth/sitecustomize venv ahead of PYTHONPATH) while the ambient browser merely could
+## not launch -- then scenario 4 would still run the live lanes. Match the message -> FATAL.
 probe_rc=0
-PYTHONPATH="${pyshadow_path}" "${tests_dir}/check_mobile.py" "${roots[@]}" >/dev/null 2>&1 || probe_rc="$?"
-if [ "${probe_rc}" != '77' ]; then
-   printf '%s\n' "playwright-shadow did not force the no-browser probe (rc=${probe_rc}, want 77) -- cannot isolate the delegation branch" >&2
+probe_out="$(PYTHONPATH="${pyshadow_path}" "${tests_dir}/check_mobile.py" "${roots[@]}" 2>&1)" || probe_rc="$?"
+shadow_bit=''
+case "${probe_out}" in *'python3-playwright not installed'*) shadow_bit='1' ;; esac
+if [ "${probe_rc}" != '77' ] || [ -z "${shadow_bit}" ]; then
+   printf '%s\n' "playwright-shadow did not force the no-browser probe via the import path (rc=${probe_rc}, want 77 + 'python3-playwright not installed') -- cannot isolate the delegation branch; got: ${probe_out}" >&2
    safe-rm --recursive --force -- "${pyshadow}"
    exit 1
 fi
