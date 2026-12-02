@@ -600,9 +600,7 @@ def exec_launcher_clean_env(args, timeout: int = 150):
     Stages the launcher over /usr/bin/systemcheck (plus the usual orchestrator /
     msgcollector / helper-scripts binds) so the CHECKOUT's launcher runs, not the
     host's. `env -i` sits INSIDE bwrap so only systemcheck's env is emptied."""
-    if not bwrap_available():
-        raise unittest.SkipTest(
-            'bubblewrap unavailable or unprivileged user namespaces disabled')
+    _skip_unless_launcher_overlay()
     launcher = launcher_path()
     if not os.path.isfile(launcher):
         raise AssertionError(f"launcher missing at {launcher!r}")
@@ -647,9 +645,7 @@ def exec_launcher_forced_fallback(args, timeout: int = 150,
         --allow-unconfined stripped) is observable without the real orchestrator's
         checks.
     Returns the CompletedProcess."""
-    if not bwrap_available():
-        raise unittest.SkipTest(
-            'bubblewrap unavailable or unprivileged user namespaces disabled')
+    _skip_unless_launcher_overlay()
     launcher = launcher_path()
     if not os.path.isfile(launcher):
         raise AssertionError(f"launcher missing at {launcher!r}")
@@ -829,6 +825,7 @@ def run_check_scenario(check_file: str, call: str, env_setup: str = '',
 
 
 _BWRAP_OK = None
+_BWRAP_OVERLAY_OK = None
 
 
 def bwrap_available() -> bool:
@@ -848,6 +845,46 @@ def bwrap_available() -> bool:
             except (OSError, subprocess.SubprocessError):
                 _BWRAP_OK = False
     return _BWRAP_OK
+
+
+def bwrap_overlay_available() -> bool:
+    """True if bwrap can mount a --tmp-overlay over /usr/bin here (unprivileged
+    overlayfs-in-userns -- needs a recent kernel + bwrap). SEPARATE from
+    bwrap_available(): only the launcher-exec helpers add
+    --overlay-src/--tmp-overlay /usr/bin (to CREATE the /usr/bin/systemcheck
+    mountpoint on a host with no installed systemcheck). On an overlay-reject host
+    bwrap fails BEFORE the launcher starts, so a launcher test would otherwise pass
+    VACUOUSLY -- gate those tests on this, and ONLY those (the orchestrator helpers
+    use a plain bind and must not over-skip on an overlay-reject host). Cached."""
+    global _BWRAP_OVERLAY_OK
+    if _BWRAP_OVERLAY_OK is None:
+        _BWRAP_OVERLAY_OK = False
+        if bwrap_available():
+            try:
+                probe = _run_capture(
+                    ['bwrap', '--die-with-parent', '--bind', '/', '/',
+                     '--dev', '/dev', '--proc', '/proc',
+                     '--tmpfs', '/tmp',  # nosec B108 -- bwrap --tmpfs mount target inside the namespace, not a host temp path
+                     '--overlay-src', '/usr/bin', '--tmp-overlay', '/usr/bin',
+                     'bash', '-c', 'true'],
+                    timeout=15, text=False)
+                _BWRAP_OVERLAY_OK = probe.returncode == 0
+            except (OSError, subprocess.SubprocessError):
+                _BWRAP_OVERLAY_OK = False
+    return _BWRAP_OVERLAY_OK
+
+
+def _skip_unless_launcher_overlay() -> None:
+    """SkipTest unless bwrap can both run AND overlay /usr/bin -- the precondition
+    for the launcher-exec helpers (which overlay /usr/bin to create the launcher
+    mountpoint). Authorized within systemcheck-tests-bwrap (--allow-skip)."""
+    if not bwrap_available():
+        raise unittest.SkipTest(
+            'bubblewrap unavailable or unprivileged user namespaces disabled')
+    if not bwrap_overlay_available():
+        raise unittest.SkipTest(
+            'unprivileged bwrap overlay unsupported (--tmp-overlay /usr/bin); '
+            'the /usr/bin/systemcheck launcher mountpoint cannot be created here')
 
 
 def _nearest_existing_dir(path: str) -> str:
