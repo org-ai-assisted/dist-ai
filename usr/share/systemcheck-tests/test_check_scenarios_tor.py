@@ -175,5 +175,47 @@ class TestTorBootstrapLoopStateNounsetInit(ScenarioTestBase):
                 'the first loop iteration'.format(flag))
 
 
+class TestTorBootstrapUnknownFailureNounset(ScenarioTestBase):
+    """check_tor_bootstrap_unknown_failure_cases builds a bug-report message that
+    NAMES the privleap action that failed. The helper (tor_bootstrap_check.bsh)
+    sets that name in check_bootstrap_privleap_action, but a stale `## sets:`
+    comment and the message referenced the OLD name check_bootstrap_script, which
+    nothing sets any more. On the unknown-exit-code path (circuit-check exit code
+    >100 -- e.g. 126 from an exec/permission failure) systemcheck, running under
+    `set -o nounset`, then ABORTED on `check_bootstrap_script: unbound variable`
+    (exit 127) instead of emitting the error + closing the progress bar.
+
+    Behavioral: this is a LEAF function (reads globals, no hardcoded helper
+    source), so run_check_scenario drives it directly under nounset with every
+    OTHER read satisfied -- the action name is the only variable in play. New code
+    emits an error naming the action; pre-fix code aborts on the unbound
+    check_bootstrap_script (assertCleanRun canary)."""
+
+    FILE = 'check_tor_bootstrap.bsh'
+    ## exit code 126 (>100) selects the unknown-failure error branch; every other
+    ## global the branch reads is set so only the action name differs old-vs-new.
+    ## started_..._progress_bar=0 skips the progressbar emit. The recording
+    ## output_x/output_cli stubs, output_opts and EXIT_CODE come from the scenario
+    ## preamble -- do NOT override them here, or emit_message records nothing.
+    ## emit_message is the REAL preparation.bsh helper.
+    ENV = '\n'.join([
+        'tor_circuit_established_check_exit_code=126',
+        'check_bootstrap_privleap_action=tor-circuit-established-check',
+        'tor_bootstrap_status=stub-status',
+        'check_socks_port_open_test=stub-socks',
+        'tor_circuit_established_word="not established"',
+        'started_tor_bootstrap_progress_bar=0',
+    ])
+
+    def test_unknown_failure_names_action_not_unbound(self) -> None:
+        r = run_check_scenario(
+            self.check(self.FILE), 'check_tor_bootstrap_unknown_failure_cases',
+            env_setup=self.ENV, stubs='cleanup() { :; }', nounset=True)
+        self.assertCleanRun(r)
+        self.assertTrue(r.has_severity('error'))
+        self.assertIn('tor-circuit-established-check', r.joined())
+        self.assertEqual(r.exit_code, '1')
+
+
 if __name__ == '__main__':
     unittest.main()
