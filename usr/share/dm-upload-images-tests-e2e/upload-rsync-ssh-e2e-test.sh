@@ -78,6 +78,10 @@ dist_build_version="testver"
 ## dist_binary_build_folder keeps 'derivative-binary' for the source's anti-traversal guard
 ## (40_version-paths.bsh:84). Not key-bearing, so creating it before the leakable ${work} exists is safe.
 binary_build_root="$(mktemp --directory)"
+## Canonicalize now: a symlinked TMPDIR makes mktemp return a path THROUGH the symlink, but the
+## variables.d-derived child paths are realpath-resolved in the canary below -- the prefix test
+## must compare against the same canonical root, or valid in-root paths spuriously fail.
+binary_build_root="$(realpath -- "${binary_build_root}")"
 # shellcheck disable=SC2034
 binary_build_folder_dist="${binary_build_root}/derivative-binary"
 
@@ -105,6 +109,13 @@ grep --quiet -F -e 'was_executed "${BASH_SOURCE' "${subject}" || fail "dm-upload
 ## inherited dist_binary_build_folder / pbuilder.conf path / cowbuilder cache would otherwise make
 ## the source-time mkdir land OUTSIDE our throwaway root before the canary below could reject it.
 unset dist_binary_build_folder dist_build_pbuilder_config_file cowbuilder_cache_dir
+## cowbuilder_cache_dir is root-derived (follows binary_build_folder_dist) ONLY in reuse mode
+## (70_cowbuilder.bsh:14); otherwise variables.d fixes it at /var/cache/pbuilder -- a system path
+## NOT derived from our pinned root, so the canary below would reject the default config. Force
+## reuse so the derived cache lands under binary_build_folder_dist, exactly the leak this guards
+## (the cache following the output root into the real tree).
+# shellcheck disable=SC2034
+dist_build_reuse_cowbuilder_base=true
 # shellcheck disable=SC1090
 source "${subject}"
 

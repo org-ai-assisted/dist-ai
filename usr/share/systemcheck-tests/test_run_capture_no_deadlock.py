@@ -131,10 +131,14 @@ class OrchExecTimeout(unittest.TestCase):
         self.assertEqual(orch_exec_timeout(), 240)
 
     def test_malformed_env_falls_back(self) -> None:
+        ## A malformed override must fall back to the EXACT default, not merely clear a floor: a
+        ## wrong fallback (e.g. 100 when the default is 120) would slip past a lower-bound assert.
+        os.environ.pop('SYSTEMCHECK_TEST_ORCH_TIMEOUT', None)
+        default = orch_exec_timeout()
         for bad in ('bogus', '0', '-5', '', chr(0xb2)):  ## chr(0xb2) superscript two: isdigit() True, int() raises
             with self.subTest(value=bad):
                 os.environ['SYSTEMCHECK_TEST_ORCH_TIMEOUT'] = bad
-                self.assertGreaterEqual(orch_exec_timeout(), 90)
+                self.assertEqual(orch_exec_timeout(), default)
 
 
 if __name__ == '__main__':
