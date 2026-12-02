@@ -306,13 +306,16 @@ class TestTempdirScenarios(ScenarioTestBase):
     ## different builtins, so stubbing a `test` function steers only the
     ## directory probes, not the emit helpers' `[`.
     ID = 'id() { printf "1000\\n"; }\n'
-    ## Safe layout: base /tmp/user root-owned (%u=0) mode 0711 (%a=711), per-user
-    ## /tmp/user/1000 mode 0700 (%a on a path containing /tmp/user/); nothing is a
-    ## symlink (-h false), dirs present and owned (-d/-O true).
-    STAT_OK = ('stat() { case "$*" in *--format=%u*) printf "0\\n" ;; '
-               '*--format=%a*/tmp/user/*) printf "700\\n" ;; '
-               '*--format=%a*/tmp/user) printf "711\\n" ;; '
-               '*--format=%a*/tmp) printf "1777\\n" ;; esac; }\n')
+    ## Safe layout, read through systemcheck_stat_trusted's UNCONFINED branch (no
+    ## SYSTEMCHECK_HARDENED): one combined `stat --format=%U<tab>%u<tab>%G<tab>%g<tab>%a`
+    ## per path -- /tmp root-owned (uid 0) mode 1777, /tmp/user root-owned mode 711.
+    ## The per-user /tmp/user/1000 mode still comes from a single `stat --format=%a`
+    ## (check_tempdir line ~73); nothing is a symlink (-h false), dirs present and
+    ## owned (-d/-O true). Longest path matched first so /tmp does not shadow /tmp/user.
+    STAT_OK = ('stat() { case "$*" in '
+               '*--format=%U*/tmp/user) printf "root\\t0\\troot\\t0\\t711\\n" ;; '
+               '*--format=%U*/tmp) printf "root\\t0\\troot\\t0\\t1777\\n" ;; '
+               '*--format=%a*/tmp/user/*) printf "700\\n" ;; esac; }\n')
     TEST_OK = ('test() { case "$1" in -L) return 1 ;; -d|-O) return 0 ;; '
                '*) builtin test "$@" ;; esac; }\n')
 
@@ -369,12 +372,12 @@ class TestTempdirScenarios(ScenarioTestBase):
         self.assertEqual(r.exit_code, '1')
 
     def test_base_dir_not_root_owned_warns(self) -> None:
-        ## Variables correct, per-user dir fine, but /tmp/user is not root-owned.
-        stat_base_bad = ('stat() { case "$*" in *--format=%u*/tmp/user) printf "1000\\n" ;; '
-                         '*--format=%u*) printf "0\\n" ;; '
-                         '*--format=%a*/tmp/user/*) printf "700\\n" ;; '
-                         '*--format=%a*/tmp/user) printf "711\\n" ;; '
-                         '*--format=%a*/tmp) printf "1777\\n" ;; esac; }\n')
+        ## Variables correct, per-user dir fine, but /tmp/user is not root-owned
+        ## (uid 1000 in its combined trusted-facts read).
+        stat_base_bad = ('stat() { case "$*" in '
+                         '*--format=%U*/tmp/user) printf "user\\t1000\\tuser\\t1000\\t711\\n" ;; '
+                         '*--format=%U*/tmp) printf "root\\t0\\troot\\t0\\t1777\\n" ;; '
+                         '*--format=%a*/tmp/user/*) printf "700\\n" ;; esac; }\n')
         r = run_check_scenario(self.check(self.FILE), 'check_tempdir',
                                env_setup=self.GOOD_ENV,
                                stubs=self.ID + stat_base_bad + self.TEST_OK)
@@ -395,11 +398,11 @@ class TestTempdirScenarios(ScenarioTestBase):
         self.assertEqual(r.exit_code, '1')
 
     def test_wrong_mode_peruser_dir_warns(self) -> None:
-        ## Base fine; the per-user dir is mode 0755, not 0700.
-        stat_peruser_bad = ('stat() { case "$*" in *--format=%u*) printf "0\\n" ;; '
-                            '*--format=%a*/tmp/user/*) printf "755\\n" ;; '
-                            '*--format=%a*/tmp/user) printf "711\\n" ;; '
-                            '*--format=%a*/tmp) printf "1777\\n" ;; esac; }\n')
+        ## Base fine; the per-user dir is mode 0755, not 0700 (single %a read).
+        stat_peruser_bad = ('stat() { case "$*" in '
+                            '*--format=%U*/tmp/user) printf "root\\t0\\troot\\t0\\t711\\n" ;; '
+                            '*--format=%U*/tmp) printf "root\\t0\\troot\\t0\\t1777\\n" ;; '
+                            '*--format=%a*/tmp/user/*) printf "755\\n" ;; esac; }\n')
         r = run_check_scenario(self.check(self.FILE), 'check_tempdir',
                                env_setup=self.GOOD_ENV,
                                stubs=self.ID + stat_peruser_bad + self.TEST_OK)
