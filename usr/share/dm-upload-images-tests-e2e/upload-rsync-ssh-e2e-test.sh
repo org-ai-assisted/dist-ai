@@ -68,15 +68,16 @@ command -v python3 >/dev/null || fail "python3 not found (free-port picker)"
 dist_build_version="testver"
 
 ## Pin the derivative-binary OUTPUT ROOT to a THROWAWAY dir (a RESPECTED pre-set --
-## variables.d/05_load-config.bsh keeps a pre-set binary_build_folder_dist; its default is the
-## HOME-relative ~/derivative-binary[/<slot>], which on a shared/CI host is often root-owned from a
-## prior root build -> the source-time `mkdir --parents` + the pbuilder.conf atomic-write hit
-## Permission denied). pbuilder.conf, the cowbuilder cache, and the per-build dist_binary_build_folder
-## ALL derive from this ROOT (70_cowbuilder.bsh:14,31; 40_version-paths.bsh:79), so pinning the root
-## alone keeps the whole build tree under the temp dir -- pinning only the per-build child (as this
-## did before) still left pbuilder.conf landing in the real ~/derivative-binary. The derived
-## dist_binary_build_folder keeps 'derivative-binary' for the source's anti-traversal guard
-## (40_version-paths.bsh:84). Not key-bearing, so creating it before the leakable ${work} exists is safe.
+## variables.d/05_load-config.bsh keeps a pre-set binary_build_folder_dist even when a
+## dist_build_slot is set; its default is the HOME-relative ~/derivative-binary[/<slot>], which on a
+## shared/CI host is often root-owned from a prior root build -> the source-time effects
+## (99_effects.bsh: `mkdir --parents ${binary_build_folder_dist}` + the pbuilder.conf atomic-write)
+## hit Permission denied). pbuilder.conf and the per-build dist_binary_build_folder both derive from
+## this ROOT (70_cowbuilder.bsh:31; 40_version-paths.bsh:79), so pinning the root alone keeps every
+## SOURCE-WRITTEN path under the temp dir -- pinning only the per-build child (as this did before)
+## still left pbuilder.conf landing in the real ~/derivative-binary. The derived dist_binary_build_folder
+## keeps 'derivative-binary' for the source's anti-traversal guard (40_version-paths.bsh:84). Not
+## key-bearing, so creating it before the leakable ${work} exists is safe.
 binary_build_root="$(mktemp --directory)"
 ## Canonicalize now: a symlinked TMPDIR makes mktemp return a path THROUGH the symlink, but the
 ## variables.d-derived child paths are realpath-resolved in the canary below -- the prefix test
@@ -106,16 +107,14 @@ dist_build_source_run=true
 grep --quiet -F -e 'was_executed "${BASH_SOURCE' "${subject}" || fail "dm-upload-images is not source-able (no was_executed main-guard) -- is the developer-meta-files gitlink bumped to the refactor?"
 ## Hermetic: clear any AMBIENT derived build paths so they derive SOLELY from our pinned
 ## binary_build_folder_dist root. variables.d default_if_empty RESPECTS a non-empty pre-set, so an
-## inherited dist_binary_build_folder / pbuilder.conf path / cowbuilder cache would otherwise make
-## the source-time mkdir land OUTSIDE our throwaway root before the canary below could reject it.
-unset dist_binary_build_folder dist_build_pbuilder_config_file cowbuilder_cache_dir
-## cowbuilder_cache_dir is root-derived (follows binary_build_folder_dist) ONLY in reuse mode
-## (70_cowbuilder.bsh:14); otherwise variables.d fixes it at /var/cache/pbuilder -- a system path
-## NOT derived from our pinned root, so the canary below would reject the default config. Force
-## reuse so the derived cache lands under binary_build_folder_dist, exactly the leak this guards
-## (the cache following the output root into the real tree).
-# shellcheck disable=SC2034
-dist_build_reuse_cowbuilder_base=true
+## inherited dist_binary_build_folder / pbuilder.conf path would otherwise make the source-time
+## mkdir + pbuilder.conf write land OUTSIDE our throwaway root before the canary below could reject it.
+## NOT cowbuilder_cache_dir: the cowbuilder BASE cache is never written during this source (no build
+## runs; 70_cowbuilder.bsh only computes its path + defines set_cowbuilder_folders, called at build
+## time in build-steps.d/1300), and on a real host with a --build-slot it legitimately resolves to
+## /var/cache/pbuilder/<slot> -- a shared, persistent base chroot cache that does NOT belong in an
+## ephemeral test root. So it is neither cleared here nor canary-checked below.
+unset dist_binary_build_folder dist_build_pbuilder_config_file
 # shellcheck disable=SC1090
 source "${subject}"
 
@@ -133,10 +132,12 @@ set -o errtrace
 [ "$(type -t upload_files)" = "function" ] || fail "sourcing dm-upload-images did not define upload_files"
 
 ## Canary (fails on the old child-only pin): the leak this guards is pinning only the per-build
-## child while the OUTPUT ROOT (binary_build_folder_dist) defaults to ~/derivative-binary, so
-## pbuilder.conf + the cowbuilder cache land in the real (often root-owned) tree -> Permission
-## denied. Assert every root-derived build path lives under our throwaway root.
-for leak_var in dist_build_pbuilder_config_file dist_binary_build_folder cowbuilder_cache_dir; do
+## child while the OUTPUT ROOT (binary_build_folder_dist) defaults to ~/derivative-binary, so the
+## SOURCE-WRITTEN pbuilder.conf + the mkdir'd per-build folder (99_effects.bsh) land in the real
+## (often root-owned) tree -> Permission denied. Assert every SOURCE-WRITTEN build path lives under
+## our throwaway root. (cowbuilder_cache_dir is excluded on purpose -- see the unset note above: it
+## is not written during this source and is legitimately /var/cache/pbuilder/<slot> on a real host.)
+for leak_var in dist_build_pbuilder_config_file dist_binary_build_folder; do
    leak_val="${!leak_var:-}"
    [ -n "${leak_val}" ] || continue
    ## realpath -m canonicalizes `..` / symlink escapes lexically (no existence needed) so a
