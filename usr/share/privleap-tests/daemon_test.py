@@ -521,6 +521,133 @@ def test_resolved_deny_matches_a_non_regex_alias_via_getpwnam(
         pld.pwd.getpwnam = saved_getpwnam
 
 
+def test_resolved_deny_survives_a_null_byte_deny_entry(
+    results: Results, pl: ModuleType, pld: ModuleType
+) -> None:
+    """
+    A deny entry carrying an embedded NUL (or a name unencodable in the filesystem
+    encoding) makes pwd.getpwnam raise ValueError/UnicodeEncodeError. The config
+    parser stores such bytes verbatim, so the deny check must CATCH it and keep
+    scanning -- an uncaught raise propagates to control_handler_loop and KILLS the
+    whole daemon. Canary: catching only (KeyError, OSError) re-raises here.
+    """
+
+    print('== deny survives a NUL-byte deny entry (no daemon-killing raise) ==')
+    info: pwd.struct_passwd = pwd.struct_passwd(
+        ('bob', 'x', 1000, 1000, '', '/home/bob', '/bin/sh')
+    )
+    ## A lone NUL entry reaches pass 2 (no uid/canonical match) -> getpwnam raises
+    ## ValueError; it must be swallowed and the scan return False, not raise.
+    raised: bool = False
+    matched: "bool | None" = None
+    try:
+        matched = pld.resolved_user_in_name_list(info, ['a\x00b'])
+    except ValueError:
+        raised = True
+    results.expect_eq(
+        'a NUL-byte deny entry does not raise (would kill the daemon)',
+        raised,
+        False,
+    )
+    results.expect_eq(
+        'a NUL-byte deny entry yields no match', matched, False
+    )
+    ## A NUL entry BEFORE a canonical-name match must not abort the scan: pass 1
+    ## matches the name without ever resolving the NUL entry.
+    before_raised: bool = False
+    before_matched: "bool | None" = None
+    try:
+        before_matched = pld.resolved_user_in_name_list(info, ['a\x00b', 'bob'])
+    except ValueError:
+        before_raised = True
+    results.expect_eq(
+        'a later canonical match survives an earlier NUL entry',
+        (before_matched, before_raised),
+        (True, False),
+    )
+
+
+def test_resolved_deny_overlong_numeric_entry_is_not_a_name(
+    results: Results, pl: ModuleType, pld: ModuleType
+) -> None:
+    """
+    An all-digit entry longer than validate_id's UID length cap is a malformed
+    UID, NEVER a username: it must not be resolved via getpwnam and matched as a
+    name. getpwnam is stubbed to resolve the 101-digit string to the target uid to
+    prove the entry is NOT looked up. Canary: treating the UID-check failure as a
+    name match would return True here.
+    """
+
+    print('== an over-long numeric deny entry is not resolved as a name ==')
+    overlong: str = '0' * 100 + '1'
+    info: pwd.struct_passwd = pwd.struct_passwd(
+        ('alice', 'x', 4242, 4242, '', '/home/alice', '/bin/sh')
+    )
+    saved_getpwnam: Any = pld.pwd.getpwnam
+    try:
+        def _resolve(name: str) -> pwd.struct_passwd:
+            if name == overlong:
+                return pwd.struct_passwd(
+                    (name, 'x', 4242, 4242, '', '/nonexistent',
+                     '/usr/sbin/nologin')
+                )
+            raise KeyError(name)
+        pld.pwd.getpwnam = _resolve
+        results.expect_eq(
+            'an all-digit entry over the UID cap fails validate_id as a UID',
+            pl.PrivleapCommon.validate_id(
+                overlong, pl.PrivleapValidateType.USER_GROUP_UID
+            ),
+            False,
+        )
+        results.expect_eq(
+            'an over-long numeric entry is not resolved as a name',
+            pld.resolved_user_in_name_list(info, [overlong]),
+            False,
+        )
+    finally:
+        pld.pwd.getpwnam = saved_getpwnam
+
+
+def test_resolved_deny_matches_resolution_free_before_resolving(
+    results: Results, pl: ModuleType, pld: ModuleType
+) -> None:
+    """
+    A user listed LATER by canonical name (or uid) must match WITHOUT resolving an
+    EARLIER name entry -- pass 1 does every resolution-free compare before pass 2
+    touches NSS, so a stalling/erroring earlier entry cannot block or abort a
+    cheaper later match. getpwnam is stubbed to FAIL if it is called at all.
+    Canary: a single-pass loop resolves the earlier 'ghost' entry first.
+    """
+
+    print('== resolution-free matches win before any getpwnam ==')
+    saved_getpwnam: Any = pld.pwd.getpwnam
+    try:
+        def _must_not_resolve(name: str) -> pwd.struct_passwd:
+            raise AssertionError('getpwnam called for ' + name)
+        pld.pwd.getpwnam = _must_not_resolve
+        info: pwd.struct_passwd = pwd.struct_passwd(
+            ('bob', 'x', 1000, 1000, '', '/home/bob', '/bin/sh')
+        )
+        for label, name_list in (
+            ('later canonical name', ['ghost', 'bob']),
+            ('later numeric uid', ['ghost', '1000']),
+        ):
+            raised: bool = False
+            matched: "bool | None" = None
+            try:
+                matched = pld.resolved_user_in_name_list(info, name_list)
+            except AssertionError:
+                raised = True
+            results.expect_eq(
+                f'{label}: matched without resolving the earlier entry',
+                (matched, raised),
+                (True, False),
+            )
+    finally:
+        pld.pwd.getpwnam = saved_getpwnam
+
+
 def test_destroy_survives_a_missing_socket_file(
     results: Results, pl: ModuleType, pld: ModuleType
 ) -> None:
@@ -1490,6 +1617,24 @@ def main() -> int:
     run_test(
         results,
         test_resolved_deny_matches_a_non_regex_alias_via_getpwnam,
+        pl,
+        pld,
+    )
+    run_test(
+        results,
+        test_resolved_deny_survives_a_null_byte_deny_entry,
+        pl,
+        pld,
+    )
+    run_test(
+        results,
+        test_resolved_deny_overlong_numeric_entry_is_not_a_name,
+        pl,
+        pld,
+    )
+    run_test(
+        results,
+        test_resolved_deny_matches_resolution_free_before_resolving,
         pl,
         pld,
     )
