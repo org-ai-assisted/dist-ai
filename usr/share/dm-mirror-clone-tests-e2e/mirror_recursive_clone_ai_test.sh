@@ -17,12 +17,33 @@
 ##
 ## Reproduces the operator report AND guards the fix: if a future parent-'ai'
 ## re-pin ever lands an unpublished / unreachable submodule gitlink, the recursive
-## clone here fails -- the same 'not our ref' this test's clean-'ai' baseline must
+## clone here fails with the same 'not our ref' this test's clean-'ai' baseline must
 ## never show.
 ##
-## NETWORK e2e: clones ~60 submodules from github over the wire. Unreachable github
-## or absent git -> SKIP env-unmet (78), never a false FAIL. Runs the REAL mirror
-## config the cloned tree ships (ci/configure-fork-mirror), nothing hand-rolled.
+## NETWORK e2e: clones ~60 submodules from github over the wire. Runs the REAL mirror
+## config the cloned tree ships (ci/configure-fork-mirror), nothing hand-rolled. The
+## whole flow runs under a PRISTINE, ANONYMOUS git context (see below), so it tests the
+## TRUE external invariant -- that anyone can recursively clone the PUBLIC mirror's 'ai'
+## clean -- not an artifact of the operator's personal ssh key / cached token.
+##
+## FAIL vs SKIP -- the detectability boundary (do NOT "improve" this by adding a
+## 'repository not found' pattern; see WHY):
+##  - FAIL only on a signal that UNAMBIGUOUSLY means a workflow regression and that
+##    actually SURVIVES to stderr: 'not our ref <sha>' (a reachable remote missing a
+##    pinned object -- the operator's exact report), 'No url found for submodule path'
+##    (a gitlink with no '.gitmodules' URL), or a reachable mirror missing the 'ai' ref.
+##  - SKIP (env-unmet) on ANY inability to REACH a remote. No git access mode yields an
+##    unambiguous "deleted" signal, so a deletion cannot be told apart from a transient
+##    outage and must NOT red the build:
+##      * anonymous https to an absent/private repo -> github answers 401 (auth
+##        required, to not leak existence), so git emits 'could not read Username ...
+##        terminal prompts disabled', NEVER 'Repository not found'.
+##      * authenticated access to an absent repo -> 'Repository not found', but that
+##        SAME text is also a bad/stale/underscoped token on a repo that still exists.
+##      * on the recursive submodule path git SWALLOWS the per-submodule cause (bad
+##        transport, 404, DNS, refused, timeout) into one ambiguous wrapper, 'could not
+##        get a repository handle for submodule <name>' -- so no stderr pattern there
+##        can separate a structural defect from a flaky network.
 
 set -o errexit
 set -o nounset
@@ -45,8 +66,6 @@ branch='ai'
 ## repo (e.g. run from a git hook); scrub them before any git call.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
   GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_NAMESPACE
-## No interactive credential prompt may wedge the clone.
-export GIT_TERMINAL_PROMPT=0
 
 ## git is a hard dependency -- its ABSENCE is an ENVIRONMENT BUG (FATAL), never a
 ## skip (dist-ai rule: a required dependency that vanished must red the build, not
@@ -54,28 +73,6 @@ export GIT_TERMINAL_PROMPT=0
 ## (exit 127) is not swallowed into env-unmet by the ls-remote guard below. No
 ## 'command -v' (R-090) -- a bare version call fails just as loud.
 git --version >/dev/null 2>&1 || result_fail "git not installed -- required dependency absent (ENVIRONMENT BUG, not a skip)"
-
-## Reachability + branch-presence probe, three OUTCOMES kept distinct so a real
-## regression is never masked as a tolerated skip:
-##  - ls-remote itself fails (rc != 0)   -> mirror unreachable: env-unmet (no
-##    network -> cannot prove the invariant; must not red the build).
-##  - reachable but NO '${branch}' ref    -> the clean workflow branch is gone /
-##    renamed: FAIL. This is the exact regression the suite guards, and
-##    'git clone --branch' would otherwise fall through to the env-unmet path.
-##  - reachable WITH the ref              -> proceed to the clone.
-## The refspec is ANCHORED to refs/heads/${branch}: a bare '${branch}' pattern
-## tail-matches (ls-remote matches the last path component), so 'ai' would also
-## match a stray 'refs/heads/backup/ai' and mask a genuinely-missing refs/heads/ai
-## as present. Require the EXACT ref line, so branch-absent still FAILs.
-heads=""
-ls_rc=0
-heads="$(git ls-remote --heads -- "${mirror_url}" "refs/heads/${branch}" 2>/dev/null)" || ls_rc=$?
-if [ "${ls_rc}" -ne 0 ]; then
-  result_skip_env_unmet "github mirror unreachable: ${mirror_url}"
-fi
-if ! grep --quiet --extended-regexp -- "[[:space:]]refs/heads/${branch}\$" <<< "${heads}"; then
-  result_fail "mirror reachable but branch 'refs/heads/${branch}' absent on ${mirror_url}: the clean workflow branch is gone/renamed (workflow regression, not a network issue)"
-fi
 
 tmp_root="$(mktemp -d)"
 # shellcheck disable=SC2317  # reached only via the EXIT trap
@@ -85,26 +82,53 @@ cleanup() {
 trap cleanup EXIT
 
 clone_dir="${tmp_root}/dm"
-## Scratch global config (git creates it on first write); isolates the fork-mirror
-## rewrite from the operator's ~/.gitconfig.
-gc="${tmp_root}/gitconfig-global"
 log="${tmp_root}/clone.log"
+probe_err="${tmp_root}/ls-remote.err"
+
+## PRISTINE, ANONYMOUS, isolated git context for the ENTIRE flow:
+##  - GIT_CONFIG_GLOBAL -> scratch file: drops the operator's url.insteadOf ssh rewrite
+##    (which would otherwise clone as the bot over ssh) and their credential.helper, so
+##    access is anonymous https -- the real external invariant. ci/configure-fork-mirror
+##    writes its https rewrites HERE, keeping the operator's ~/.gitconfig untouched.
+##  - GIT_CONFIG_NOSYSTEM -> ignore /etc/gitconfig (no system-wide rewrite/cred).
+##  - credential.helper '' -> reset the helper list to empty: no stored/cached token.
+##  - GIT_TERMINAL_PROMPT=0 -> an auth prompt can never wedge the clone.
+gc="${tmp_root}/gitconfig-global"
+export GIT_CONFIG_GLOBAL="${gc}"
+export GIT_CONFIG_NOSYSTEM=1
+export GIT_TERMINAL_PROMPT=0
+git config --global credential.helper ''
+
+## Reachability + branch-presence probe:
+##  - ls-remote fails (rc != 0) -> mirror unreachable (network, or absent/private which
+##    anonymously is indistinguishable from an outage): env-unmet, never a FAIL.
+##  - reachable but NO '${branch}' ref -> the clean workflow branch is gone/renamed:
+##    FAIL. The exact regression the suite guards; 'git clone --branch' alone would
+##    fall through to the env-unmet path, so the ref is asserted here while reachable.
+##  - reachable WITH the ref -> proceed to the clone.
+## The refspec is ANCHORED to refs/heads/${branch}: a bare '${branch}' pattern
+## tail-matches (ls-remote matches the last path component), so 'ai' would also
+## match a stray 'refs/heads/backup/ai' and mask a genuinely-missing refs/heads/ai
+## as present. Require the EXACT ref line, so branch-absent still FAILs.
+heads=""
+ls_rc=0
+heads="$(git ls-remote --heads -- "${mirror_url}" "refs/heads/${branch}" 2>"${probe_err}")" || ls_rc=$?
+if [ "${ls_rc}" -ne 0 ]; then
+  result_skip_env_unmet "github mirror unreachable: ${mirror_url}: $(grep --ignore-case --extended-regexp 'fatal|error' "${probe_err}" | head -1)"
+fi
+if ! grep --quiet --extended-regexp -- "[[:space:]]refs/heads/${branch}\$" <<< "${heads}"; then
+  result_fail "mirror reachable but branch 'refs/heads/${branch}' absent on ${mirror_url}: the clean workflow branch is gone/renamed (workflow regression, not a network issue)"
+fi
 
 ## Shallow superproject (history irrelevant; the pinned gitlink SHAs ride the tree),
 ## then the REAL fork-mirror rewrite the cloned tree ships, then a full recursive
 ## submodule update -- the step that fetches each pinned gitlink from its resolved
 ## fork remote and surfaces 'not our ref' on an unreachable pin.
 if ! git clone --quiet --depth 1 --branch "${branch}" -- "${mirror_url}" "${clone_dir}" > "${log}" 2>&1; then
-  ## A transient network drop mid-clone is env, not a defect; a hard ref error is a FAIL.
+  ## A hard ref error is a FAIL; any other clone failure is treated as network (the
+  ## probe above already proved the mirror reachable + branch present).
   if grep --quiet --fixed-strings -- 'not our ref' "${log}"; then
     result_fail "superproject clone of '${branch}' hit 'not our ref' (mirror pin unreachable): $(grep --only-matching --extended-regexp 'not our ref [0-9a-f]{40}' "${log}" | sort -u | tr '\n' ' ')"
-  fi
-  ## A DELETED/RENAMED required mirror is a STRUCTURAL defect, not transient: git's 404
-  ## ('Repository not found' / "repository '...' not found" / 'remote: Not Found') is distinct
-  ## from the transient signals below (DNS, 5xx, timeouts, 'unable to access'). The suite
-  ## REQUIRES every pinned mirror reachable, so a permanently-absent one must FAIL, not skip.
-  if grep --quiet --ignore-case --extended-regexp "repository not found|repository '.*' not found|remote: not found" "${log}"; then
-    result_fail "superproject clone of '${branch}': required mirror absent (deleted/renamed, not transient): $(grep --ignore-case --extended-regexp 'repository .*not found|remote: not found' "${log}" | head -1)"
   fi
   result_skip_env_unmet "superproject clone failed (treated as network): $(grep --ignore-case --extended-regexp 'fatal|error' "${log}" | head -1)"
 fi
@@ -112,34 +136,31 @@ fi
 configure_fork_mirror="${clone_dir}/ci/configure-fork-mirror"
 [ -x "${configure_fork_mirror}" ] || result_fail "cloned tree lacks executable ci/configure-fork-mirror"
 
-## Single-org mirror: rewrite BOTH Kicksecure/* and Whonix/* to the one fork org,
-## isolated to a scratch global config so the operator's ~/.gitconfig is untouched.
-GIT_CONFIG_GLOBAL="${gc}" "${configure_fork_mirror}" "${mirror_org}" "${mirror_org}" >> "${log}" 2>&1
+## Single-org mirror: rewrite BOTH Kicksecure/* and Whonix/* to the one fork org.
+## Writes its https rewrites into GIT_CONFIG_GLOBAL (the scratch config above), so the
+## operator's ~/.gitconfig is untouched and resolution stays anonymous https.
+"${configure_fork_mirror}" "${mirror_org}" "${mirror_org}" >> "${log}" 2>&1
 
 sub_rc=0
-GIT_CONFIG_GLOBAL="${gc}" git -C "${clone_dir}" submodule update --init --recursive --jobs 6 >> "${log}" 2>&1 || sub_rc=$?
+git -C "${clone_dir}" submodule update --init --recursive --jobs 6 >> "${log}" 2>&1 || sub_rc=$?
 
+## 'not our ref' survives the recursive path (it comes from a reachable remote whose
+## pinned object is missing -- the operator's report) and is UNAMBIGUOUSLY structural.
 if grep --quiet --fixed-strings -- 'not our ref' "${log}"; then
   result_fail "recursive submodule update hit 'not our ref' on '${branch}' (unreachable fork pin): $(grep --only-matching --extended-regexp 'not our ref [0-9a-f]{40}' "${log}" | sort -u | tr '\n' ' ')"
 fi
 if [ "${sub_rc}" -ne 0 ]; then
-  ## No 'not our ref' but non-zero: FAIL only on an UNAMBIGUOUS structural defect.
-  ## 'No url found for submodule path' = a gitlink with no '.gitmodules' URL (broken
-  ## submodule registration), which this suite must FAIL on, never mask as a skip.
-  ## Everything else here -- 'unable to access'/HTTP 5xx, 'could not read', DNS
-  ## failures, a bare 'Failed to clone' -- is TRANSIENT/network and must stay
-  ## env-unmet (the suite's stated bias: never a false FAIL on a flaky network).
-  ## The unreachable-pin structural case ('not our ref') is already FAILed above.
+  ## No 'not our ref' but non-zero. The ONLY other structural signal that reliably
+  ## survives is 'No url found for submodule path' (a gitlink with no '.gitmodules'
+  ## URL), raised at the superproject level before the per-submodule clone. Every
+  ## per-submodule cause (bad transport, 404, DNS, refused, timeout) is collapsed by
+  ## git into the ambiguous 'could not get a repository handle for submodule <name>'
+  ## and cannot be classified from stderr -- so anything else stays env-unmet (the
+  ## suite's stated bias: never a false FAIL on a flaky network). See the header.
   if grep --quiet --fixed-strings -- 'No url found for submodule path' "${log}"; then
     result_fail "recursive submodule update hit a structural defect (rc=${sub_rc}): $(grep --fixed-strings 'No url found for submodule path' "${log}" | head -1)"
   fi
-  ## A deleted/renamed REQUIRED submodule fork mirror 404s ('Repository not found' / "repository
-  ## '...' not found" / 'remote: Not Found') -- structural (the pinned mirror does not exist),
-  ## distinct from the transient signals that stay env-unmet below. Must FAIL, never mask.
-  if grep --quiet --ignore-case --extended-regexp "repository not found|repository '.*' not found|remote: not found" "${log}"; then
-    result_fail "recursive submodule update: a required fork mirror is absent (deleted/renamed, rc=${sub_rc}): $(grep --ignore-case --extended-regexp 'repository .*not found|remote: not found' "${log}" | head -1)"
-  fi
-  result_skip_env_unmet "recursive submodule update failed, no structural error (treated as network, rc=${sub_rc})"
+  result_skip_env_unmet "recursive submodule update failed, no structural signal (treated as network, rc=${sub_rc}): $(grep --ignore-case --extended-regexp 'fatal|error' "${log}" | tail -1)"
 fi
 
 printf '%s\n' "PASS: ${mirror_org}/derivative-maker @ ${branch} recursively cloned clean (no 'not our ref')"
