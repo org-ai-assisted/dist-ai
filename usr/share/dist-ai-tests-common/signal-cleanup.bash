@@ -25,31 +25,40 @@
 ## script terminates rather than continuing past the signal.
 dist_ai_trap_cleanup() {
   local cleanup_fn="$1"
-  ## Carry <cleanup_fn> as a trap-string ARGUMENT, never a global: a global is shadowable by a
-  ## caller's like-named `local` (dynamic scoping), which would run the WRONG cleanup on the signal.
-  ## <cleanup_fn> is a bare function name.
+  ## <cleanup_fn> is interpolated into the EXIT trap string that `trap` later EVALUATES, so reject
+  ## anything that is not a bare function identifier -- else a name like `$(cmd)` would inject code
+  ## or mis-split. Carrying it in the trap string (not a global) also keeps it unshadowable by a
+  ## caller's like-named `local` (dynamic scoping).
+  case "${cleanup_fn}" in
+    '' | *[!A-Za-z0-9_]*)
+      printf '%s\n' "dist_ai_trap_cleanup: cleanup must be a function name, got '${cleanup_fn}'" >&2
+      return 1
+      ;;
+  esac
   trap -- "dist_ai_run_cleanup ${cleanup_fn}" EXIT
   trap -- 'exit 130' INT
   trap -- 'exit 143' TERM
 }
 
-## EXIT-trap wrapper ($1 = cleanup fn): run cleanup to COMPLETION and preserve the pending exit
-## status even under the caller's errexit. On INT/TERM the pending status is 130/143; without this a
-## non-zero command inside cleanup would (under `set -o errexit` + inherit_errexit) ABORT the rest
-## of cleanup AND replace that status with the failed command's (e.g. 1) -- the signal's exit code
-## lost and teardown left half-done. `__dist_ai_rc` is namespaced so a cleanup assigning a plain
-## `rc` (dynamic scoping) cannot clobber the saved status. `exit` in an EXIT trap does not re-fire it.
+## EXIT-trap wrapper ($1 = cleanup fn). Pass the PENDING exit status on to the invoker as a
+## POSITIONAL argument -- never a named variable -- so a cleanup callback cannot clobber it via
+## dynamic scoping and turn a signalled 130/143 into a false 0.
+## Reached only via the EXIT-trap string, so shellcheck sees the body as unreachable.
+# shellcheck disable=SC2317
 dist_ai_run_cleanup() {
-  local __dist_ai_rc=$?
-  dist_ai_invoke_cleanup "$1" "${__dist_ai_rc}" || true
-  exit "${__dist_ai_rc}"
+  dist_ai_invoke_cleanup "$1" "$?" || true
 }
 
-## Invoked on the LHS of `||`, so bash runs its WHOLE body with errexit OFF (no `set +o errexit`
-## toggle, which R-011 bans): neither the status-restore nor a failing cleanup command aborts.
-## `( exit "$2" )` re-establishes the pending status so the cleanup callback sees it in `$?` (as a
-## bare EXIT-trap handler would); then cleanup runs to completion.
+## $1 = cleanup fn, $2 = pending exit status. Invoked on the LHS of `||`, so bash runs its WHOLE
+## body with errexit OFF (no `set +o errexit` toggle, which R-011 bans): neither the status-restore
+## nor a failing cleanup command aborts. `( exit "$2" )` re-establishes the pending status so the
+## cleanup callback sees it in `$?` (as a bare EXIT-trap handler would); then cleanup runs to
+## COMPLETION and the shell exits with the pending status. `$2` is positional -- the callback cannot
+## reach it. `exit` in an EXIT trap does not re-fire the trap.
+## Reached only indirectly (dist_ai_run_cleanup, itself trap-invoked), hence SC2317-exempt.
+# shellcheck disable=SC2317
 dist_ai_invoke_cleanup() {
   ( exit "$2" )
   "$1"
+  exit "$2"
 }

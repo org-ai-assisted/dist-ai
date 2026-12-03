@@ -14,7 +14,8 @@
 ## It ALSO pins the errexit contract: under a caller's `set -o errexit` a non-zero command inside
 ## cleanup must not abort cleanup or replace the 143/130 exit with its own status (assertion 3), the
 ## cleanup callback must see the pending status in $?, and a cleanup assigning a plain `rc` must not
-## clobber the preserved exit via dynamic scoping (assertion 4).
+## clobber the preserved exit via dynamic scoping (assertion 4). A non-identifier cleanup name is
+## refused, since it is interpolated into the eval'd EXIT trap string (assertion 5).
 ## The child's `sleep` models a FINITE foreground command (the signal is handled when it returns);
 ## this tests the swallow-vs-terminate contract, NOT interrupting a hung foreground command (bash
 ## defers a trap until the running command returns -- out of the helper's scope, see signal-cleanup.bash).
@@ -150,6 +151,21 @@ if [ "${child_rc}" -eq 143 ] && [ "${seen_status}" = 143 ]; then
   pass "errexit caller: signal exit survives a cleanup 'rc=0' clobber and cleanup sees \$?=143"
 else
   fail "errexit caller: expected rc=143 seen_status=143; got rc=${child_rc} seen_status=${seen_status}"
+fi
+
+## 5. dist_ai_trap_cleanup must REJECT a non-identifier cleanup name. The name is interpolated into
+## the EXIT trap string that `trap` later EVALUATES, so a `$(...)` name would inject code. Run the
+## call in a subshell: if it WRONGLY installs the trap, the subshell's own exit fires it and the
+## injected command creates the marker. Assert non-zero return AND no injection.
+inj_marker="${work}/injected"
+inj_rc=0
+# shellcheck source=../dist-ai-tests-common/signal-cleanup.bash
+( source "${lib}"; dist_ai_trap_cleanup "\$(printf pwned > '${inj_marker}') cleanup"; ) >/dev/null 2>&1 || inj_rc=$?
+if [ "${inj_rc}" -ne 0 ] && [ ! -e "${inj_marker}" ]; then
+  pass "dist_ai_trap_cleanup rejects a non-identifier cleanup name (no command injected)"
+else
+  injected=no; [ -e "${inj_marker}" ] && injected=yes
+  fail "dist_ai_trap_cleanup accepted a non-identifier name (rc=${inj_rc}, injected=${injected})"
 fi
 
 if [ "${failures}" -ne 0 ]; then
