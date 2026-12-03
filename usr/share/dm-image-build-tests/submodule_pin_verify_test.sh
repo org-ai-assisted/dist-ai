@@ -193,6 +193,21 @@ vrc=0; ( cd -- "${NTOP}" && verify_submodules_at_pins ) >/dev/null 2>&1 || vrc=$
 rc=0; [ "${vrc}" -ne 0 ] || rc=1
 check 'nested inactive submodule at WRONG commit -> verify rejects (stale caught)' "${rc}"
 
+## --- '-' submodule whose PATH contains ' (' -> parsed whole, not truncated (grok #3/#4) ---------
+## A '-' status line carries NO ' (describe)' suffix (git appends that only to ' '/'+' lines), so the
+## path must not be ' ('-stripped. A deactivated submodule at a paren-containing path, AT its pin,
+## must be ACCEPTED. Pre-fix stripped the path to before ' (', looked up the wrong dir (have=''),
+## and FALSELY aborted -> this case red-aborts on the pre-fix parser.
+make_super 7
+git -C "${SUPER}" -c protocol.file.allow=always submodule add --quiet "file://${work}/sub-7.git" 'odd (x)'
+git -C "${SUPER}" commit --quiet -m add-paren-sub
+git -C "${SUPER}" config 'submodule.odd (x).active' false
+sm_prefix="$( ( cd -- "${SUPER}" && git submodule status --recursive ) | sed -n "s|^\(.\).* odd (x).*|\1|p" )"
+rc=0; [ "${sm_prefix}" = '-' ] || rc=1
+check "paren-path submodule: status prefixes - for 'odd (x)' (non-vacuous)" "${rc}"
+rc=0; ( cd -- "${SUPER}" && verify_submodules_at_pins ) >/dev/null 2>&1 || rc=$?
+check "inactive submodule at a ' ('-containing path, AT pin -> verify accepts (path not truncated)" "${rc}"
+
 ## --- the rejection message names the offending submodule, not a bare nonzero --------------------
 make_super 4
 git -C "${SUPER}/sub" checkout --quiet --detach "${SUB_A}"

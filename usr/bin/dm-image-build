@@ -195,9 +195,6 @@ verify_submodules_at_pins() {
    while IFS= read -r line; do
       [ -n "${line}" ] || continue
       prefix="${line:0:1}"
-      path="${line:1}"
-      path="${path#* }"
-      path="${path%% (*}"
       case "${prefix}" in
          "+" | "U")
             ## checked-out commit differs from the pin / merge conflict -> definite stale-or-broken pin.
@@ -213,8 +210,18 @@ verify_submodules_at_pins() {
             ## submodule alike. HEAD:<path> would resolve only a top-level gitlink, so a nested
             ## deactivated-but-pinned submodule (path 'midsub/leafsub') got an empty pin and falsely
             ## aborted the build.
+            ## A '-' line is '-<sha> <path>' with NO ' (describe)' suffix (git appends that only to
+            ## ' '/'+' lines), so take the WHOLE path after the sha -- stripping ' (...)' here would
+            ## corrupt a submodule path that itself contains ' ('.
+            ## SCOPE: 'git submodule status --recursive' does NOT descend a submodule marked
+            ## active=false, so a stale NESTED submodule under a DELIBERATELY-deactivated parent is
+            ## not examined here. That is the local-config case this guard excludes (an accidental
+            ## unreachable --ref pin leaves the ACTIVE submodule set stale, which IS caught);
+            ## descending an inactive subtree would reimplement git's own recursion.
             pin="${line:1}"
             pin="${pin%% *}"
+            path="${line:1}"
+            path="${path#* }"
             have="$(git --no-replace-objects -C "${path}" rev-parse --verify --quiet HEAD 2>/dev/null)" || have=""
             if [ -z "${have}" ] || [ "${have}" != "${pin}" ]; then
                printf '%s\n' "${line}" >&2
