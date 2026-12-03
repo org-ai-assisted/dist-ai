@@ -63,14 +63,18 @@ git --version >/dev/null 2>&1 || result_fail "git not installed -- required depe
 ##    renamed: FAIL. This is the exact regression the suite guards, and
 ##    'git clone --branch' would otherwise fall through to the env-unmet path.
 ##  - reachable WITH the ref              -> proceed to the clone.
+## The refspec is ANCHORED to refs/heads/${branch}: a bare '${branch}' pattern
+## tail-matches (ls-remote matches the last path component), so 'ai' would also
+## match a stray 'refs/heads/backup/ai' and mask a genuinely-missing refs/heads/ai
+## as present. Require the EXACT ref line, so branch-absent still FAILs.
 heads=""
 ls_rc=0
-heads="$(git ls-remote --heads -- "${mirror_url}" "${branch}" 2>/dev/null)" || ls_rc=$?
+heads="$(git ls-remote --heads -- "${mirror_url}" "refs/heads/${branch}" 2>/dev/null)" || ls_rc=$?
 if [ "${ls_rc}" -ne 0 ]; then
   result_skip_env_unmet "github mirror unreachable: ${mirror_url}"
 fi
-if [ -z "${heads}" ]; then
-  result_fail "mirror reachable but branch '${branch}' absent on ${mirror_url}: the clean workflow branch is gone/renamed (workflow regression, not a network issue)"
+if ! grep --quiet --extended-regexp -- "[[:space:]]refs/heads/${branch}\$" <<< "${heads}"; then
+  result_fail "mirror reachable but branch 'refs/heads/${branch}' absent on ${mirror_url}: the clean workflow branch is gone/renamed (workflow regression, not a network issue)"
 fi
 
 tmp_root="$(mktemp -d)"
@@ -112,15 +116,17 @@ if grep --quiet --fixed-strings -- 'not our ref' "${log}"; then
   result_fail "recursive submodule update hit 'not our ref' on '${branch}' (unreachable fork pin): $(grep --only-matching --extended-regexp 'not our ref [0-9a-f]{40}' "${log}" | sort -u | tr '\n' ' ')"
 fi
 if [ "${sub_rc}" -ne 0 ]; then
-  ## No 'not our ref' but non-zero: distinguish a network/transient failure (env)
-  ## from a genuine STRUCTURAL defect. A reachability error naming a submodule, OR
-  ## a gitlink with no '.gitmodules' URL ('No url found for submodule path' -- a
-  ## broken submodule registration, exactly the structural breakage this suite must
-  ## FAIL on, never mask as a skip), is a FAIL.
-  if grep --quiet --ignore-case --extended-regexp -- 'fatal: (clone of|unable to access|could not read)|Failed to clone|No url found for submodule path' "${log}"; then
-    result_fail "recursive submodule update failed (rc=${sub_rc}): $(grep --ignore-case --extended-regexp 'Failed to clone|fatal: clone of|could not|No url found for submodule path' "${log}" | head -1)"
+  ## No 'not our ref' but non-zero: FAIL only on an UNAMBIGUOUS structural defect.
+  ## 'No url found for submodule path' = a gitlink with no '.gitmodules' URL (broken
+  ## submodule registration), which this suite must FAIL on, never mask as a skip.
+  ## Everything else here -- 'unable to access'/HTTP 5xx, 'could not read', DNS
+  ## failures, a bare 'Failed to clone' -- is TRANSIENT/network and must stay
+  ## env-unmet (the suite's stated bias: never a false FAIL on a flaky network).
+  ## The unreachable-pin structural case ('not our ref') is already FAILed above.
+  if grep --quiet --fixed-strings -- 'No url found for submodule path' "${log}"; then
+    result_fail "recursive submodule update hit a structural defect (rc=${sub_rc}): $(grep --fixed-strings 'No url found for submodule path' "${log}" | head -1)"
   fi
-  result_skip_env_unmet "recursive submodule update failed, no ref/structural error (treated as network, rc=${sub_rc})"
+  result_skip_env_unmet "recursive submodule update failed, no structural error (treated as network, rc=${sub_rc})"
 fi
 
 printf '%s\n' "PASS: ${mirror_org}/derivative-maker @ ${branch} recursively cloned clean (no 'not our ref')"

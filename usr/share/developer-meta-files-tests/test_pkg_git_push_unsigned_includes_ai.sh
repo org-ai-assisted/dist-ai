@@ -70,6 +70,26 @@ fi
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
   GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_NAMESPACE
 
+## Source-safety probe. dm-packaging-helper-script sources its helper-scripts +
+## genmkfile SIBLING packages at top level, OUTSIDE the was_executed guard, from a
+## dir it derives itself: $HOME/derivative-maker when run from /usr/bin, else five
+## levels up from its own usr/bin. So sourcing it needs a FULL derivative-maker
+## checkout, not a lone developer-meta-files tree -- otherwise the top-level
+## 'source .../helper-scripts/...' aborts THIS test under errexit with only git's
+## terse 'No such file'. Mirror that derivation and turn an absent dependency into a
+## clear FATAL naming the cause (dist-ai rule: a required dep absent is a loud FATAL).
+subject_dir="$(cd -- "$(dirname -- "${subject}")" && pwd)"
+if [ "${subject_dir}" = '/usr/bin' ]; then
+  dm_src_dir="${HOME}/derivative-maker"
+else
+  dm_src_dir="$(cd -- "${subject_dir}/../../../../.." 2>/dev/null && pwd)" || dm_src_dir=''
+fi
+helper_probe="${dm_src_dir}/packages/kicksecure/helper-scripts/usr/libexec/helper-scripts/has.bsh"
+if [ -z "${dm_src_dir}" ] || [ ! -r "${helper_probe}" ]; then
+  printf '%s\n' "FATAL: cannot source '${subject}': its helper-scripts sibling ('${helper_probe}') is absent. It sources helper-scripts + genmkfile sibling packages at top level, so point DEVELOPER_META_FILES_DIR (or DM_PACKAGING_HELPER_SCRIPT) at a developer-meta-files checkout INSIDE a full derivative-maker tree, or install the helper-scripts package." >&2
+  exit 1
+fi
+
 ## Source the real script. The was_executed guard means sourcing defines its
 ## functions and globals without running main(); top-level strict mode is armed
 ## only on the executed path, so this test's own options are unaffected.
