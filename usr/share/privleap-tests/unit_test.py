@@ -148,6 +148,70 @@ class FakeSession:
         self._peer.close()
 
 
+# pylint: disable=too-few-public-methods
+class _ActionSpec:
+    """
+    Minimal stand-in for a PrivleapAction. monitor_action_ipc reads only
+    action_name and stream_stdin from the action it is handed.
+    """
+
+    def __init__(self, action_name: str, stream_stdin: bool) -> None:
+        self.action_name: str = action_name
+        self.stream_stdin: bool = stream_stdin
+
+
+class _StreamSession:
+    """
+    A comm-session double for driving monitor_action_ipc directly. A real
+    server-side PrivleapSession parses client messages off one end of a
+    socketpair; the test pushes STDIN / STDIN_EOF in through the other end via
+    client_send(). Replies the daemon sends are recorded rather than written,
+    so a test can inspect the RESULT_STDOUT / RESULT_STDERR stream.
+    """
+
+    def __init__(self, pl: ModuleType) -> None:
+        uid: int = pwd.getpwnam(current_username()).pw_uid
+        daemon_sock: socket.socket
+        client_sock: socket.socket
+        daemon_sock, client_sock = socket.socketpair(
+            socket.AF_UNIX, socket.SOCK_STREAM
+        )
+        self._rx: Any = pl.PrivleapSession(
+            daemon_sock, user_id=uid, is_control_session=False
+        )
+        self._client: Any = pl.PrivleapSession(
+            client_sock, is_control_session=False
+        )
+        ## Wrapping an existing socket always marks a session server-side;
+        ## flip it so the client end's send_msg validates (and is accepted) as
+        ## the client messages a real leaprun would send.
+        self._client.is_server_side = False
+        self.backend_socket: socket.socket = daemon_sock
+        self.user_uid: int = uid
+        self.sent: list[Any] = []
+
+    def get_msg(self) -> Any:
+        """Parse one client message off the wire (daemon side)."""
+
+        return self._rx.get_msg()
+
+    def send_msg(self, msg: Any) -> None:
+        """Record a reply the daemon chose to send."""
+
+        self.sent.append(msg)
+
+    def client_send(self, msg: Any) -> None:
+        """Send a client message to the daemon end."""
+
+        self._client.send_msg(msg)
+
+    def close_session(self) -> None:
+        """Release both ends of the socketpair."""
+
+        self._rx.close_session()
+        self._client.close_session()
+
+
 def call_with_deadline(
     func: Callable[[], Any], budget_s: float = NONBLOCKING_BUDGET_S
 ) -> tuple[bool, Any, BaseException | None]:
@@ -985,8 +1049,11 @@ def test_action_output_pump_is_not_a_busy_loop(
         def run_pump() -> None:
             started: float = time.thread_time()
             try:
-                pld.send_action_results(
-                    session, 'unit-action', action, sock_info
+                pld.monitor_action_ipc(
+                    session,
+                    _ActionSpec('unit-action', stream_stdin=False),
+                    action,
+                    sock_info,
                 )
             finally:
                 pump_cpu.append(time.thread_time() - started)
@@ -999,6 +1066,127 @@ def test_action_output_pump_is_not_a_busy_loop(
             f"the pump stayed idle while waiting (used {cpu_s:.2f}s of "
             'processor time over ~2s)',
             cpu_s < 0.5,
+        )
+    finally:
+        session.close_session()
+        close_socket_info(sock_info)
+        if action.poll() is None:
+            action.kill()
+            action.wait()
+
+
+def test_streamed_stdin_eof_closes_action(
+    results: Results, pl: ModuleType, pld: ModuleType
+) -> None:
+    """
+    For a StreamStdin action the daemon must forward the client's stdin and, on
+    STDIN_EOF, close the action's stdin so an action that reads to EOF (here
+    cat) finishes rather than blocking on a read forever.
+    """
+
+    print('== a streamed action sees stdin EOF and finishes ==')
+    cat_path: str = shutil.which('cat') or '/bin/cat'
+    action: Any = pld.subprocess.Popen(
+        [cat_path],
+        stdout=pld.subprocess.PIPE,
+        stderr=pld.subprocess.PIPE,
+        stdin=pld.subprocess.PIPE,
+    )
+    os.set_blocking(action.stdout.fileno(), False)
+    os.set_blocking(action.stderr.fileno(), False)
+    os.set_blocking(action.stdin.fileno(), False)
+    session: _StreamSession = _StreamSession(pl)
+    sock_info: Any = make_socket_info(pld)
+    try:
+        session.client_send(pl.PrivleapCommClientStdinMsg(b'hello\n'))
+        session.client_send(pl.PrivleapCommClientStdinCloseMsg())
+
+        def run_pump() -> None:
+            pld.monitor_action_ipc(
+                session,
+                _ActionSpec('stream-act', stream_stdin=True),
+                action,
+                sock_info,
+            )
+
+        finished: bool
+        exception: BaseException | None
+        finished, _r, exception = call_with_deadline(run_pump, budget_s=15.0)
+        results.check('the streamed action finished', finished)
+        results.check('the stream pump did not raise', exception is None)
+        results.check(
+            'the action saw EOF and exited', action.poll() is not None
+        )
+        echoed: bytes = b''.join(
+            msg.stdout_bytes
+            for msg in session.sent
+            if msg.name == 'RESULT_STDOUT'
+        )
+        results.expect_eq(
+            'the piped stdin was forwarded and echoed back', echoed, b'hello\n'
+        )
+    finally:
+        session.close_session()
+        close_socket_info(sock_info)
+        if action.poll() is None:
+            action.kill()
+            action.wait()
+
+
+def test_stray_stdin_does_not_kill_plain_action(
+    results: Results, pl: ModuleType, pld: ModuleType
+) -> None:
+    """
+    leaprun always streams stdin because it cannot know whether an action sets
+    StreamStdin. A stray STDIN sent to a non-streaming action must be ignored,
+    not treated as a reason to drop the connection and terminate a still-running
+    action early.
+    """
+
+    print('== a stray stdin does not terminate a non-streaming action ==')
+    bash_path: str = shutil.which('bash') or '/bin/bash'
+    action: Any = pld.subprocess.Popen(
+        [bash_path, '-c', '--', 'printf part1; sleep 0.4; printf part2'],
+        stdout=pld.subprocess.PIPE,
+        stderr=pld.subprocess.PIPE,
+        stdin=pld.subprocess.PIPE,
+    )
+    os.set_blocking(action.stdout.fileno(), False)
+    os.set_blocking(action.stderr.fileno(), False)
+    ## A non-streaming action has its stdin closed by run_action.
+    action.stdin.close()
+    session: _StreamSession = _StreamSession(pl)
+    sock_info: Any = make_socket_info(pld)
+    try:
+        session.client_send(pl.PrivleapCommClientStdinMsg(b'stray-input'))
+
+        def run_pump() -> None:
+            pld.monitor_action_ipc(
+                session,
+                _ActionSpec('plain-act', stream_stdin=False),
+                action,
+                sock_info,
+            )
+
+        finished: bool
+        exception: BaseException | None
+        finished, _r, exception = call_with_deadline(run_pump, budget_s=15.0)
+        results.check('the plain action finished', finished)
+        results.check('the plain pump did not raise', exception is None)
+        results.expect_eq(
+            'the action ran to completion (exit 0), not killed early',
+            action.poll(),
+            0,
+        )
+        produced: bytes = b''.join(
+            msg.stdout_bytes
+            for msg in session.sent
+            if msg.name == 'RESULT_STDOUT'
+        )
+        results.expect_eq(
+            'all stdout was delivered despite the stray stdin',
+            produced,
+            b'part1part2',
         )
     finally:
         session.close_session()
@@ -1169,6 +1357,8 @@ def main() -> int:
     run_test(results, test_stale_ready_event_does_not_hang_daemon, pl, pld)
     run_test(results, test_early_terminate_keeps_shared_term_notify_open, pld)
     run_test(results, test_action_output_pump_is_not_a_busy_loop, pld)
+    run_test(results, test_streamed_stdin_eof_closes_action, pl, pld)
+    run_test(results, test_stray_stdin_does_not_kill_plain_action, pl, pld)
     run_test(results, test_auth_failure_reply_is_constant_time, pld)
     run_test(results, test_access_check_reply_is_constant_time, pld)
     ## The main_loop driver patches select.epoll and the sd-notify object

@@ -27,9 +27,9 @@ import sys
 import tempfile
 import threading
 import time
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from types import ModuleType
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 HERE: str = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -1184,6 +1184,164 @@ def test_leaprun_terminate_send_failure(
             )
 
 
+class _FakeStdin:
+    """
+    A stand-in for sys.stdin exposing a chosen descriptor as fileno(). leaprun
+    reads stdin by descriptor (os.read / os.set_blocking on sys.stdin.fileno()),
+    so a test only has to point fileno() at a pipe it controls.
+    """
+
+    def __init__(self, fd: int) -> None:
+        self._fd: int = fd
+
+    def fileno(self) -> int:
+        """Return the descriptor leaprun should treat as stdin."""
+
+        return self._fd
+
+
+@contextmanager
+def _stdin_pipe(data: bytes, send_eof: bool) -> Iterator[int]:
+    """
+    Replace sys.stdin with a pipe whose read end leaprun will read. Writes
+    `data`, optionally closes the write end to present EOF, and starts the read
+    end in BLOCKING mode so a test can prove leaprun put it back. Restores
+    sys.stdin and closes the descriptors on exit.
+    """
+
+    read_fd: int
+    write_fd: int
+    read_fd, write_fd = os.pipe()
+    os.set_blocking(read_fd, True)
+    saved_stdin: Any = sys.stdin
+    try:
+        if data:
+            os.write(write_fd, data)
+        if send_eof:
+            os.close(write_fd)
+            write_fd = -1
+        sys.stdin = _FakeStdin(read_fd)  # type: ignore[assignment]
+        yield read_fd
+    finally:
+        sys.stdin = saved_stdin
+        os.close(read_fd)
+        if write_fd != -1:
+            os.close(write_fd)
+
+
+def test_leaprun_restores_stdin_blocking(
+    results: Results, pl: ModuleType, leaprun: ModuleType
+) -> None:
+    """
+    leaprun reads stdin non-blocking, but O_NONBLOCK lives on the open file
+    description shared with the calling shell. Leaving it set breaks the
+    shell's next read (EAGAIN), so leaprun must restore the mode it found on
+    every exit path.
+    """
+
+    print('== leaprun restores stdin blocking mode on exit ==')
+    user: str = current_username()
+    with ClientSandbox(pl):
+        server: ScriptedServer
+        with ScriptedServer(
+            pl, _comm_socket_path(pl, user), is_control=False
+        ) as server:
+            server.reply_for = lambda _msg: [
+                pl.PrivleapCommServerTriggerMsg(),
+                pl.PrivleapCommServerResultExitcodeMsg(0),
+            ]
+            with _stdin_pipe(b'', send_eof=False) as read_fd:
+                run: ClientRun = run_client(
+                    leaprun, ['leaprun', 'act'], _reset_leaprun(leaprun, user)
+                )
+                blocking_after: bool = os.get_blocking(read_fd)
+            results.expect_eq(
+                "the action's exit code is adopted", run.exit_code, 0
+            )
+            results.check(
+                'stdin is left blocking as it was found (O_NONBLOCK not leaked '
+                'to the shared open file description)',
+                blocking_after,
+            )
+
+
+def test_leaprun_signals_stdin_eof(
+    results: Results, pl: ModuleType, leaprun: ModuleType
+) -> None:
+    """
+    When the client's stdin reaches EOF, leaprun must forward the buffered
+    input and then announce EOF with STDIN_EOF, so the daemon can close the
+    action's stdin. Without the announcement the action blocks on a read
+    forever and leaprun spins on the permanently-ready EOF descriptor.
+
+    This drives a patient, daemon-faithful server that holds the connection
+    open and sends the exit code only after it has seen STDIN_EOF. The generic
+    ScriptedServer stops reading on the first 0.1s gap, which would close the
+    connection before STDIN_EOF (sent one iteration after STDIN) ever arrived.
+    """
+
+    print('== leaprun announces stdin EOF to the daemon ==')
+    user: str = current_username()
+    uid: int = pwd.getpwnam(user).pw_uid
+    seen: list[str] = []
+
+    with ClientSandbox(pl):
+        listener: socket.socket = socket.socket(socket.AF_UNIX)
+        listener.bind(_comm_socket_path(pl, user))
+        listener.listen(1)
+        listener.settimeout(10.0)
+
+        def serve() -> None:
+            conn, _addr = listener.accept()
+            session: Any = pl.PrivleapSession(
+                conn, user_id=uid, is_control_session=False
+            )
+            session.get_msg()  # the initial SIGNAL
+            session.send_msg(pl.PrivleapCommServerTriggerMsg())
+            deadline: float = time.monotonic() + 8.0
+            while time.monotonic() < deadline and 'STDIN_EOF' not in seen:
+                try:
+                    msg: Any = session.get_msg()
+                except ConnectionAbortedError:
+                    ## A read gap (the client has nothing to send yet) raises
+                    ## the same error as a close; keep waiting until the
+                    ## deadline. The client stays connected until it is sent an
+                    ## exit code, so a real close cannot happen here first.
+                    continue
+                except Exception:  # pylint: disable=broad-exception-caught
+                    break
+                seen.append(msg.name)
+            ## Only now that EOF has been announced, release the client.
+            session.send_msg(pl.PrivleapCommServerResultExitcodeMsg(0))
+            conn.close()
+
+        thread: threading.Thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        try:
+            with _stdin_pipe(b'piped-input\n', send_eof=True):
+                run: ClientRun = run_client(
+                    leaprun, ['leaprun', 'act'], _reset_leaprun(leaprun, user)
+                )
+        finally:
+            thread.join(10.0)
+            listener.close()
+
+        results.check(
+            'the piped stdin was forwarded to the daemon', 'STDIN' in seen
+        )
+        results.check(
+            'end-of-file on stdin was announced with STDIN_EOF',
+            'STDIN_EOF' in seen,
+        )
+        results.expect_eq(
+            'leaprun adopted the exit code sent after EOF', run.exit_code, 0
+        )
+        results.check(
+            'leaprun did not crash on stdin EOF',
+            'Traceback' not in run.stderr,
+        )
+
+
 def run_test(
     results: Results, test: Callable[..., None], *args: Any
 ) -> None:
@@ -1228,6 +1386,8 @@ def main() -> int:
     run_test(results, test_leaprun_truncated_action_output, pl, leaprun)
     run_test(results, test_leaprun_option_parsing, pl, leaprun)
     run_test(results, test_leaprun_terminate_send_failure, pl, leaprun)
+    run_test(results, test_leaprun_restores_stdin_blocking, pl, leaprun)
+    run_test(results, test_leaprun_signals_stdin_eof, pl, leaprun)
     run_test(results, test_leapctl_send_failure, pl, leapctl)
 
     print('')
