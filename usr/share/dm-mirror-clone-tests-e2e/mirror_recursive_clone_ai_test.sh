@@ -85,19 +85,37 @@ clone_dir="${tmp_root}/dm"
 log="${tmp_root}/clone.log"
 probe_err="${tmp_root}/ls-remote.err"
 
-## PRISTINE, ANONYMOUS, isolated git context for the ENTIRE flow:
-##  - GIT_CONFIG_GLOBAL -> scratch file: drops the operator's url.insteadOf ssh rewrite
-##    (which would otherwise clone as the bot over ssh) and their credential.helper, so
-##    access is anonymous https -- the real external invariant. ci/configure-fork-mirror
-##    writes its https rewrites HERE, keeping the operator's ~/.gitconfig untouched.
-##  - GIT_CONFIG_NOSYSTEM -> ignore /etc/gitconfig (no system-wide rewrite/cred).
-##  - credential.helper '' -> reset the helper list to empty: no stored/cached token.
-##  - GIT_TERMINAL_PROMPT=0 -> an auth prompt can never wedge the clone.
+## FORCE a pristine, ANONYMOUS git context for the ENTIRE flow, closing EVERY ambient
+## channel that could inject a credential or rewrite the mirror URL. The test's whole
+## value is proving PUBLIC anonymous cloneability, so any leaked credential/rewrite would
+## either hang it on a prompt or let a NON-public pin clone as some identity -- a false
+## PASS. Belt-and-braces, because git takes credentials / URL rewrites from many places:
+##  - HOME -> scratch: drops ~/.gitconfig, ~/.netrc (a 'default'/'machine' entry
+##    authenticates after a 401), ~/.ssh keys, ~/.config/git credential helpers.
+##  - GIT_CONFIG_GLOBAL -> scratch (ci/configure-fork-mirror writes its https rewrites
+##    HERE); GIT_CONFIG_NOSYSTEM=1 -> ignore /etc/gitconfig.
+##  - unset GIT_CONFIG_COUNT / GIT_CONFIG_PARAMETERS -> drop command-scope '-c' config
+##    injected via env, which OUTRANKS the scratch global (an insteadOf / credential.helper
+##    there would otherwise win).
+##  - GIT_CEILING_DIRECTORIES + run from the scratch dir -> no surrounding checkout's
+##    repo-local .git/config is discovered (its insteadOf would rewrite the mirror URL;
+##    NOSYSTEM / the scratch global do not cover local scope).
+##  - unset GIT_ASKPASS / SSH_ASKPASS + SSH_ASKPASS_REQUIRE=never + GIT_TERMINAL_PROMPT=0
+##    -> no askpass/prompt can authenticate OR block (GIT_TERMINAL_PROMPT=0 ALONE does
+##    NOT stop askpass; a token-printer authenticates, a GUI / 'sleep' askpass hangs).
+##  - credential.helper '' -> empty helper list (no stored/cached token).
+##  - GIT_SSH_COMMAND BatchMode -> even a stray ssh URL fails fast, never prompts/hangs.
 gc="${tmp_root}/gitconfig-global"
+export HOME="${tmp_root}"
 export GIT_CONFIG_GLOBAL="${gc}"
 export GIT_CONFIG_NOSYSTEM=1
 export GIT_TERMINAL_PROMPT=0
+export GIT_CEILING_DIRECTORIES="${tmp_root}"
+export GIT_SSH_COMMAND='ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20'
+export SSH_ASKPASS_REQUIRE='never'
+unset GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS GIT_ASKPASS SSH_ASKPASS NETRC
 git config --global credential.helper ''
+cd -- "${tmp_root}"
 
 ## Reachability + branch-presence probe:
 ##  - ls-remote fails (rc != 0) -> mirror unreachable (network, or absent/private which
