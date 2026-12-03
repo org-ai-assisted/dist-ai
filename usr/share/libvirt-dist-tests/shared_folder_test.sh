@@ -174,13 +174,17 @@ if [ "$(id -u)" -eq 0 ]; then
   ## root's private /tmp/user/0, which the throwaway user cannot write -- its
   ## mktemp would fail. /tmp (sticky, world-writable) is always reachable.
   acl_grant_repo_access "${test_user}" "${LIBVIRT_DIST_REPO:-}"
+  ## Revoke on ANY exit (error or signal included), so a failed/interrupted run never
+  ## leaves the throwaway user's ACL grant on the checkout.
+  # shellcheck disable=SC2317  # invoked indirectly via the EXIT trap below
+  acl_revoke_on_exit() { acl_revoke_repo_access "${test_user}" "${LIBVIRT_DIST_REPO:-}"; }
+  trap acl_revoke_on_exit EXIT
   reexec_rc=0
   runuser -u "${test_user}" -- env \
     LIBVIRT_DIST_REPO="${LIBVIRT_DIST_REPO:-}" \
     XDG_RUNTIME_DIR="${runtime_dir}" \
     TMPDIR=/tmp \
     "$(readlink --canonicalize -- "$0")" "$@" || reexec_rc="$?"
-  acl_revoke_repo_access "${test_user}" "${LIBVIRT_DIST_REPO:-}"
   exit "${reexec_rc}"
 fi
 
