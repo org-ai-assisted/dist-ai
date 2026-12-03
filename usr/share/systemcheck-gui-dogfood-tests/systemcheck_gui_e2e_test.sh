@@ -83,6 +83,11 @@ for arg in "$@"; do
       ;;
   esac
 done
+## Record the full argv when a test asks (default off), so a test can assert whether a
+## given systemctl call (e.g. a daemon restart) was issued.
+if [ -n "${STUB_SYSTEMCTL_RECORD:-}" ]; then
+  printf '%s\n' "$*" >> "${STUB_SYSTEMCTL_RECORD}"
+fi
 exit 0
 EOF
 ## mktemp: delegates to the real tool, EXCEPT when armed (STUB_MKTEMP_FAIL_STASH=yes) it fails
@@ -202,6 +207,26 @@ if [ -f "${out}/teardown-ok" ]; then
   pass "N3: a clean teardown drops the positive teardown-ok confirmation"
 else
   fail "N3: a clean teardown left no teardown-ok marker (wrapper would fail-close a good run, or a lost negative marker would read clean)"
+fi
+
+## --- N3b: cleanup issues NO daemon restart when the env was never wired (env_wired=no) --------
+## The data-loss half of S2 Ge: a stash-fail abort leaves env_wired=no, and cleanup must then NOT
+## `systemctl restart msgcollector-gui.service`. If it did, msgdispatcher's startup
+## parse_existing_files would dispatch AND unlink the user's still-queued spool pair (drawn onto the
+## about-to-be-killed headless display, then deleted) -- silent popup loss. Guards cleanup's
+## env_wired gate so the restart can never fire on a run that did not wire the env.
+n3b_rec="${workdir}/n3b-systemctl-calls"
+printf '%s' '' > "${n3b_rec}"
+export STUB_SYSTEMCTL_RECORD="${n3b_rec}"
+out="${workdir}/n3bout"
+mkdir --parents -- "${out}"
+env_wired="no"; saved_show=""; labwc_pid=""; teardown_failed="no"; gui_spool_stash=""
+cleanup >/dev/null 2>&1 || true
+unset STUB_SYSTEMCTL_RECORD
+if grep --quiet 'restart msgcollector-gui.service' -- "${n3b_rec}"; then
+  fail "N3b: cleanup restarted the daemon though env_wired=no -- a stash-fail abort would make the restart consume+delete the user's queued popups"
+else
+  pass "N3b: cleanup issues no daemon restart when env_wired=no (a stash-fail abort cannot consume the user's queue)"
 fi
 
 ## --- S1: socket_live (a stale wayland socket must not count as our display) ---
@@ -641,6 +666,48 @@ if grep --quiet 'exit 1' <<< "${s4_hits}" \
   pass "S4 teeth: detector flags a forbidden exit sharing a line with exit 0, spares exit 0 / return"
 else
   fail "S4 teeth: detector mis-classified (hits=[${s4_hits}]) -- S4 per-line-blind / vacuous"
+fi
+
+## S5: main's TOP-LEVEL aborts must `return 0`, never a nonzero `return`. main runs as `main "$@"`
+## under errexit, so a nonzero return from main becomes the SCRIPT exit and short-circuits the
+## rc-0-only --sync-pull exactly like `exit 1` (the #976 fix converted aborts to `return 0` -- this
+## keeps them that way). Scoped to MAIN's body ONLY: the helpers legitimately `return 1` to their
+## callers, so a whole-file return scan would false-flag every one of them. main is extracted by the
+## COLUMN-0 `}` that closes it (every inner block closes indented), a simple range -- not a parser.
+## (The S4 exit check stays whole-file: an `exit` anywhere kills the script, whatever function.)
+nonzero_returns_in_main() {  ## $1 = file; prints nonzero `return` occurrences inside main()'s body
+  sed -n '/^main() {/,/^}/p' -- "${1}" \
+    | grep -vE '^[[:space:]]*#' \
+    | grep -oE '\breturn([[:space:]]+[0-9]+)?' \
+    | grep -vE '\breturn[[:space:]]+0\b' \
+    || true
+}
+s5_found="$(nonzero_returns_in_main "${subject}")"
+if [ -z "${s5_found}" ]; then
+  pass "S5: main has no nonzero top-level return (every abort returns 0 -> --sync-pull keeps diagnostics)"
+else
+  printf '%s\n' "nonzero return(s) in main: ${s5_found}" >&2
+  fail "S5: a nonzero return in main short-circuits --sync-pull (abort via return 0 like the others)"
+fi
+
+## S5 teeth: the detector MUST flag a nonzero return INSIDE main and spare both a helper's return 1
+## (defined before main, outside the extracted body) and main's own `return 0`.
+s5_bad="${workdir}/return_sample.bash"
+cat > "${s5_bad}" <<'SAMPLE'
+helper() { foo || return 1; }
+main() {
+  bar || return 0
+  if baz; then return 1; fi
+}
+main "$@"
+SAMPLE
+s5_hits="$(nonzero_returns_in_main "${s5_bad}")"
+## the helper's `return 1` must NOT appear; main's `return 1` must; main's `return 0` must not.
+if [ "$(grep -c 'return 1' <<< "${s5_hits}")" -eq 1 ] \
+   && ! grep --quiet 'return 0' <<< "${s5_hits}"; then
+  pass "S5 teeth: detector flags main's nonzero return, spares the helper's return 1 and main's return 0"
+else
+  fail "S5 teeth: detector mis-classified (hits=[${s5_hits}]) -- S5 would be vacuous / helper-blind"
 fi
 
 ## --- W1: the wrapper (systemcheck-gui-dogfood) judges a run by MARKERS, fail CLOSED --------
