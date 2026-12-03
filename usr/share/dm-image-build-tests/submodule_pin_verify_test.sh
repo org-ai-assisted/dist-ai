@@ -31,6 +31,12 @@ export LC_ALL=C
 export GIT_AUTHOR_NAME=dm-image-build-tests GIT_AUTHOR_EMAIL=test@example.invalid
 export GIT_COMMITTER_NAME=dm-image-build-tests GIT_COMMITTER_EMAIL=test@example.invalid
 
+## Clear any repo-selecting git env the CALLER may export (a ci lane, a wrapping test): with
+## GIT_DIR / GIT_WORK_TREE / GIT_INDEX_FILE / GIT_OBJECT_DIRECTORY set, this suite's own 'git -C'
+## commands would operate on the CALLER's repo (committing its uncommitted change) instead of the
+## hermetic fixtures. Unset them so every git call resolves against the fixture it cd's into.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR GIT_NAMESPACE
+
 work="$(mktemp --directory)"
 # shellcheck disable=SC2317  ## runs via the EXIT trap
 cleanup() { safe-rm --recursive --force -- "${work}"; }
@@ -113,6 +119,18 @@ check 'uninitialized submodule (status -) -> verify rejects (nonzero)' "${rc}"
 make_super 3
 rc=0; ( cd -- "${SUPER}" && verify_submodules_at_pins ) >/dev/null 2>&1 || rc=$?
 check 'submodule at its pin (status space) -> verify accepts (rc 0)' "${rc}"
+
+## --- submodule AT its pin but submodule.<name>.active=false -> status '-', content CORRECT -------
+## '-' is overloaded: genuinely not-checked-out OR merely deactivated. A deactivated submodule still
+## AT its pin is NOT a stale-source risk, so verify must ACCEPT it. Pre-fix code grepped '^-' and
+## rejected -> a FALSE build abort; the fix confirms the checked-out HEAD against HEAD:<path> on '-'.
+make_super 6
+git -C "${SUPER}" config submodule.sub.active false
+sm_prefix="$( ( cd -- "${SUPER}" && git submodule status --recursive ) | sed -n '1s/^\(.\).*/\1/p' )"
+rc=0; [ "${sm_prefix}" = '-' ] || rc=1
+check 'inactive-but-pinned: git submodule status prefixes - (non-vacuous)' "${rc}"
+rc=0; ( cd -- "${SUPER}" && verify_submodules_at_pins ) >/dev/null 2>&1 || rc=$?
+check 'inactive submodule still AT its pin -> verify accepts (no false abort)' "${rc}"
 
 ## --- the rejection message names the offending submodule, not a bare nonzero --------------------
 make_super 4

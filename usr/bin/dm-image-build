@@ -176,19 +176,55 @@ verify_submodules_at_pins() {
    ## (checked-out commit != the pin), '-' (not initialized) or 'U' (merge conflict) on any
    ## mismatch; a fully-synced tree is all ' ' (space). Hard-fail (return nonzero -> caller
    ## exits 2) naming the offenders, so an unreachable pin stops the build LOUDLY, up front.
-   local status_out mismatch
-   status_out="$(git submodule status --recursive)" || {
-      printf '%s\n' "${me}: ERROR: 'git submodule status --recursive' failed -- cannot confirm submodule pins before building" >&2
+   ##
+   ## SCOPE: this guards against an UNREACHABLE/stale --ref pin (the accident '--no-recurse-submodules'
+   ## + '|| true' silently masks), NOT deliberate LOCAL tampering -- a writer who can dirty a submodule
+   ## worktree, forge the index, or add replace-refs can equally dirty the build output, a different
+   ## threat. '--no-replace-objects' closes the cheap 'git replace' case; byte-level content tamper is
+   ## out of scope.
+   local status_out status_rc=0 line prefix path pin have mismatch=0
+   status_out="$(git --no-replace-objects submodule status --recursive 2>/dev/null)" || status_rc=$?
+   if [ "${status_rc}" -ne 0 ]; then
+      printf '%s\n' "${me}: ERROR: 'git submodule status --recursive' failed (rc ${status_rc}) -- cannot confirm submodule pins before building" >&2
       return 1
-   }
-   mismatch="$(printf '%s\n' "${status_out}" | grep -E '^[-+U]' || true)"
-   [ -z "${mismatch}" ] || {
+   fi
+   ## Empty output = no submodules -> nothing to verify.
+   [ -n "${status_out}" ] || return 0
+   ## Iterate + classify, NOT 'grep -E ... || true' -- that masks grep's ERROR exit (>=2) as a
+   ## no-match and FAILS OPEN (a broken grep would pass the build). Line: '<prefix><sha> <path>[ (desc)]'.
+   while IFS= read -r line; do
+      [ -n "${line}" ] || continue
+      prefix="${line:0:1}"
+      path="${line:1}"
+      path="${path#* }"
+      path="${path%% (*}"
+      case "${prefix}" in
+         "+" | "U")
+            ## checked-out commit differs from the pin / merge conflict -> definite stale-or-broken pin.
+            printf '%s\n' "${line}" >&2
+            mismatch=1
+            ;;
+         "-")
+            ## '-' is OVERLOADED: genuinely not-checked-out (a real unreachable-pin failure) OR merely
+            ## submodule.<name>.active=false, which can still hold the CORRECT content. Confirm the
+            ## checked-out HEAD against the pin the BUILT commit records (HEAD:<path>) before failing,
+            ## else a deactivated-but-correctly-pinned submodule is a FALSE build abort.
+            pin="$(git --no-replace-objects rev-parse --verify --quiet "HEAD:${path}" 2>/dev/null)" || pin=""
+            have="$(git --no-replace-objects -C "${path}" rev-parse --verify --quiet HEAD 2>/dev/null)" || have=""
+            if [ -z "${have}" ] || [ "${have}" != "${pin}" ]; then
+               printf '%s\n' "${line}" >&2
+               mismatch=1
+            fi
+            ;;
+      esac
+   done <<< "${status_out}"
+   if [ "${mismatch}" -ne 0 ]; then
       printf '%s\n' \
-         "${me}: ERROR: submodule(s) NOT at their recorded gitlink pin after sync -- refusing to build STALE/WRONG source (an unpublished or unreachable --ref submodule pin?):" \
-         "${mismatch}" \
-         "${me}:   '+' = checked-out commit differs from the pin; '-' = not initialized; 'U' = merge conflict." >&2
+         "${me}: ERROR: submodule(s) NOT at their recorded gitlink pin after sync -- refusing to build STALE/WRONG source (an unpublished or unreachable --ref submodule pin?); offending status line(s) above." \
+         "${me}:   '+' = checked-out commit differs from the pin; '-' = not checked out at the pin; 'U' = merge conflict." >&2
       return 1
-   }
+   fi
+   return 0
 }
 
 main() {
