@@ -152,6 +152,11 @@ root_host_checks() {
   return "${rc}"
 }
 
+## ACL grant/revoke so the throwaway user can read the LIBVIRT_DIST_REPO checkout
+## (sibling test-common lib, like boot-lib.bash -- not a helper-scripts dependency).
+# shellcheck source=../dist-ai-tests-common/repo-acl-lib.bash
+source "$(dirname -- "$(readlink --canonicalize -- "$0")")/../dist-ai-tests-common/repo-acl-lib.bash"
+
 ## qemu:///session needs a non-root user; re-exec as a throwaway one when root.
 if [ "$(id -u)" -eq 0 ]; then
   if ! root_host_checks; then
@@ -168,12 +173,14 @@ if [ "$(id -u)" -eq 0 ]; then
   ## TMPDIR=/tmp: when invoked as root, libpam-tmpdir leaves TMPDIR pointing at
   ## root's private /tmp/user/0, which the throwaway user cannot write -- its
   ## mktemp would fail. /tmp (sticky, world-writable) is always reachable.
+  acl_grant_repo_access "${test_user}" "${LIBVIRT_DIST_REPO:-}"
   reexec_rc=0
   runuser -u "${test_user}" -- env \
     LIBVIRT_DIST_REPO="${LIBVIRT_DIST_REPO:-}" \
     XDG_RUNTIME_DIR="${runtime_dir}" \
     TMPDIR=/tmp \
     "$(readlink --canonicalize -- "$0")" "$@" || reexec_rc="$?"
+  acl_revoke_repo_access "${test_user}" "${LIBVIRT_DIST_REPO:-}"
   exit "${reexec_rc}"
 fi
 

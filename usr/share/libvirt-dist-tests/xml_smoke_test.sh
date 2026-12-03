@@ -47,6 +47,11 @@ if [ -n "${missing}" ]; then
    exit 77  ## style-ok: allow-skip: libvirt/qemu stack is an opt-in apt set, absent in the core lane
 fi
 
+## ACL grant/revoke so the throwaway user can read the LIBVIRT_DIST_REPO checkout
+## (sibling test-common lib, like boot-lib.bash -- not a helper-scripts dependency).
+# shellcheck source=../dist-ai-tests-common/repo-acl-lib.bash
+source "$(dirname -- "$(readlink --canonicalize -- "$0")")/../dist-ai-tests-common/repo-acl-lib.bash"
+
 ## qemu:///session needs a non-root user; re-exec as a throwaway one when root.
 if [ "$(id -u)" -eq 0 ]; then
    test_user='libvirtdisttest'
@@ -56,12 +61,18 @@ if [ "$(id -u)" -eq 0 ]; then
    fi
    runtime_dir="/run/user/$(id -u "${test_user}")"
    install -d -m 0700 -o "${test_user}" -g "${test_user}" "${runtime_dir}"
+   acl_grant_repo_access "${test_user}" "${LIBVIRT_DIST_REPO:-}"
    reexec_rc=0
+   ## TMPDIR=/tmp: when invoked as root, libpam-tmpdir leaves TMPDIR pointing at
+   ## root's private /tmp/user/0, which the throwaway user cannot write -- its
+   ## mktemp would fail. /tmp (sticky, world-writable) is always reachable.
    runuser -u "${test_user}" -- env \
       LIBVIRT_DIST_REPO="${LIBVIRT_DIST_REPO:-}" \
       XDG_RUNTIME_DIR="${runtime_dir}" \
       HOME="/home/${test_user}" \
+      TMPDIR=/tmp \
       "$(readlink --canonicalize -- "$0")" "$@" || reexec_rc="$?"
+   acl_revoke_repo_access "${test_user}" "${LIBVIRT_DIST_REPO:-}"
    exit "${reexec_rc}"
 fi
 
