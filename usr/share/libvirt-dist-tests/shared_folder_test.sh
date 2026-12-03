@@ -6,40 +6,32 @@
 ## AI-Assisted
 
 ## dist-ai behaviour test for libvirt-dist's per-user setup (user-setup) + root
-## install, HOST side, no boot. The multi-account model: the root libvirt-dist
-## install creates group kvmsf and the shared folder at ${LIBVIRT_DIST_SHARED_DIR
-## :-/mnt/shared} owned root:kvmsf mode 2770 (setgid + group rwx, NO world,
-## NON-sticky) -- a system path both "user" and "sysmaint" reach via the group (a
-## $HOME dir could not be cross-account traversable). NON-sticky: under 9p
-## accessmode=mapped qemu runs as the kvmsf-member "user" and records guest perms
-## as user.virtfs.* xattrs here, and the kernel blocks a non-owner's user.* xattr
-## write ONLY on a STICKY dir -- so a sticky share would EPERM and lose group
-## access. ROOT-owned: a member cannot chmod the host dir open. user-setup no
-## longer creates the dir: it requires it and attaches it (9p
-## accessmode='mapped,fmode=0640,dmode=0750') to all three domains.
+## install, HOST side, no boot. The per-vm + per-account isolation model: the root
+## libvirt-dist install creates the shared-folder ROOT at ${LIBVIRT_DIST_SHARED_DIR
+## :-/mnt/shared} owned user:user mode 0700 and hands it to the desktop user.
+## user-setup (per user, qemu:///session) then creates a PER-VM subdir
+## ${shared_dir}/<domain> (0700) and attaches ONLY that subtree as the source to
+## its domain, so each guest is isolated from the others. There is NO shared group:
+## inside each guest the per-account 0700 subdirs (made by mount-shared) keep the
+## accounts isolated. 9p attach uses accessmode='mapped,fmode=0640,dmode=0750'.
 ##
 ## Two lanes:
-##   ROOT lane (CI/sandbox only, root_host_checks + xattr_sticky_regression_check)
-##   -- runs the REAL install against a throwaway LIBVIRT_DIST_SHARED_DIR (never
-##   real /mnt/shared) and asserts:
-##     - install makes the share root:kvmsf 2770 (non-sticky);
-##     - the mapped-9p host-dir rule at the VFS level (no boot): on the shipped
-##       root:kvmsf 2770 non-sticky dir a non-owner kvmsf member CAN write
-##       user.virtfs.* xattrs (canary: setting the sticky bit BLOCKS it, EPERM --
-##       the mapped-break); and a member CANNOT chmod the root-owned dir open
-##       (canary: a user-owned dir lets the member chmod it -- the chmod-open
-##       hole). A root-run qemu would mask the xattr rule via CAP_FOWNER;
-##     - install is an idempotent self-heal: a member dropped from kvmsf is
-##       re-added by a second install run, and install.service carries no
-##       run-once guard (so ExecStart re-applies every boot).
-##   UNPRIVILEGED lane (also the dev-host path) -- drives only user-setup's
-##   attach via qemu:///session, non-invasive (no real group/mnt mutation):
-##     - the shared dir keeps mode 2770 (setgid, no world bit, non-sticky);
-##     - user-setup attaches ONE 9p accessmode='mapped' filesystem per domain;
+##   ROOT lane (CI/sandbox only, root_host_checks) -- runs the REAL install against
+##   a throwaway LIBVIRT_DIST_SHARED_DIR (never real /mnt/shared) and asserts:
+##     - install makes the share root user:user 0700;
+##     - install is idempotent: a second run leaves it user:user 0700 and exits 0,
+##       and install.service carries no run-once guard (so ExecStart re-applies the
+##       owner/mode every boot).
+##   UNPRIVILEGED lane (also the dev-host path) -- drives only user-setup's attach
+##   via qemu:///session, non-invasive (no real /mnt mutation):
+##     - the shared root keeps mode 0700 (no world bit); user-setup only attaches;
+##     - user-setup attaches ONE 9p accessmode='mapped' filesystem per domain whose
+##       source is that domain's OWN per-vm subtree ${shared_dir}/<domain>;
+##     - the attach emits fmode=0640,dmode=0750 on that per-vm device;
 ##     - a same-source re-run adds no duplicate device (dup guard);
 ##     - a DIFFERENT-source re-run adds no second <target dir='shared'/> device
-##       (agy finding: the guard keys on the target mount tag, not the source);
-##     - user-setup FAILS LOUD (non-zero) when the shared dir is missing.
+##       (the guard keys on the target mount tag, not the source);
+##     - user-setup FAILS LOUD (non-zero) when the shared root is missing.
 ##
 ## Drives the REAL user-setup via qemu:///session (define/attach never open an
 ## image, so no VM images and no KVM are needed; user-setup rewrites 'kvm' ->
@@ -84,7 +76,7 @@ fi
 ## with command -v rather than has():
 ## style-ok: no-has
 missing=''
-for cmd in virsh virt-xml qemu-img runuser safe-rm setfattr; do
+for cmd in virsh virt-xml qemu-img runuser safe-rm; do
   command -v "${cmd}" >/dev/null 2>&1 || missing="${missing} ${cmd}"
 done
 if [ -n "${missing}" ]; then
@@ -92,44 +84,23 @@ if [ -n "${missing}" ]; then
   exit 77  ## style-ok: allow-skip: libvirt/qemu stack is an opt-in apt set, absent in the core lane
 fi
 
-## True when account 'user' is a member of group kvmsf. Avoids `id | grep -q`
-## (a quiet grep consuming a pipe masks a producer failure -- R-161).
-user_in_kvmsf() {
-  local groups_of_user
-  groups_of_user="$(id -nG user)"
-  case " ${groups_of_user} " in
-    *' kvmsf '*)
-      return 0
-      ;;
-    *)
-      return 1
-      ;;
-  esac
-}
-
-## Privileged host-logic lane (CI/sandbox): the REAL install's idempotent group
-## re-apply and the root:kvmsf 2770 dir need root AND mutate system groups, so
-## they run ONLY as root, against a throwaway LIBVIRT_DIST_SHARED_DIR (never the
-## real /mnt/shared). Exits non-zero on any failure; returns 0 otherwise.
+## Privileged host-logic lane (CI/sandbox): the REAL install creates the shared
+## root owned user:user 0700. Needs root, runs against a throwaway
+## LIBVIRT_DIST_SHARED_DIR (never the real /mnt/shared). Exits non-zero on any
+## failure; returns 0 otherwise.
 root_host_checks() {
-  local idem_parent idem_dir owner group mode inst_rc rc=0
-  ## install presence is guaranteed by the top-level FATAL check.
+  local idem_parent idem_dir owner mode inst_rc rc=0
+  ## install presence is guaranteed by the top-level FATAL check. The owner/mode
+  ## assertions need the 'user' account (install chowns to it only when present).
   if ! getent passwd user >/dev/null; then
-    printf '%s\n' "NOTE: account 'user' absent; skipping the root install-idempotency lane"
+    printf '%s\n' "NOTE: account 'user' absent; skipping the root install lane"
     return 0
   fi
-  ## Nothing non-root traverses idem_dir (the chmod-denial check lives in the
-  ## xattr regression lane), so the default mktemp base is fine.
+  ## Nothing non-root traverses idem_dir, so the default mktemp base is fine.
   idem_parent="$(mktemp --directory)"
   idem_dir="${idem_parent}/shared"
 
-  ## A. install makes the share ROOT:kvmsf 2770 -- NON-sticky. Under 9p
-  ##    accessmode=mapped qemu runs as the kvmsf-member "user" and records guest
-  ##    perms as user.virtfs.* xattrs here; the kernel blocks a non-owner's
-  ##    user.* xattr write ONLY on a STICKY dir, so 2770 (no sticky) lets the
-  ##    mapped fixup through while ROOT ownership stops a member chmod-ing the
-  ##    host dir open to all local uids (see xattr_sticky_regression_check). The
-  ##    guest-side view stays 3770-sticky via the mapped xattrs (mount-shared).
+  ## A. install makes the shared ROOT user:user 0700 (no shared group, no world).
   ## rc captured EXPLICITLY: this function is called under `if !`, which disables
   ## errexit inside it, so a failing install would otherwise be silently ignored.
   inst_rc=0
@@ -139,41 +110,36 @@ root_host_checks() {
     rc=1
   fi
   owner="$(stat --format='%U' -- "${idem_dir}")"
-  group="$(stat --format='%G' -- "${idem_dir}")"
   mode="$(stat --format='%a' -- "${idem_dir}")"
-  if [ "${owner}" = 'root' ] && [ "${group}" = 'kvmsf' ] && [ "${mode}" = '2770' ]; then
-    printf '%s\n' "PASS: install made ${idem_dir} owner root, group kvmsf, mode 2770 (non-sticky)"
+  if [ "${owner}" = 'user' ] && [ "${mode}" = '700' ]; then
+    printf '%s\n' "PASS: install made ${idem_dir} owner user, mode 0700 (no world, no shared group)"
   else
-    printf '%s\n' "FAIL: install left ${idem_dir} owner=${owner} group=${group} mode=${mode} (want root kvmsf 2770)" >&2
+    printf '%s\n' "FAIL: install left ${idem_dir} owner=${owner} mode=${mode} (want user 700)" >&2
     rc=1
   fi
 
-  ## C. Idempotent re-apply / self-heal: install.service carries no run-once
-  ##    guard, so ExecStart re-runs every boot and an account that was not a
-  ##    member yet (created after first boot, or dropped) is re-added. Simulate a
-  ##    fresh/drifted account by dropping 'user' from kvmsf, then re-run install.
-  user_in_kvmsf \
-    || { printf '%s\n' "FAIL: install did not add 'user' to kvmsf" >&2; rc=1; }
-  deluser user kvmsf >/dev/null 2>&1 || gpasswd --delete user kvmsf >/dev/null 2>&1 || true
-  if user_in_kvmsf; then
-    printf '%s\n' "FAIL: could not drop 'user' from kvmsf to simulate a fresh account" >&2
-    rc=1
-  fi
+  ## B. Idempotent re-apply: install.service carries no run-once guard, so
+  ##    ExecStart re-runs every boot and must re-assert owner/mode without error.
+  ##    Perturb owner+mode, then re-run install and confirm it heals back.
+  chown root:root -- "${idem_dir}"
+  chmod 0755 -- "${idem_dir}"
   inst_rc=0
   LIBVIRT_DIST_SHARED_DIR="${idem_dir}" "${install_script}" || inst_rc="$?"
   if [ "${inst_rc}" -ne 0 ]; then
-    printf '%s\n' "FAIL: install exited ${inst_rc} (self-heal re-run)" >&2
+    printf '%s\n' "FAIL: install exited ${inst_rc} (idempotent re-run)" >&2
     rc=1
   fi
-  if user_in_kvmsf; then
-    printf '%s\n' "PASS: re-running install re-adds the dropped member to kvmsf (self-heal)"
+  owner="$(stat --format='%U' -- "${idem_dir}")"
+  mode="$(stat --format='%a' -- "${idem_dir}")"
+  if [ "${owner}" = 'user' ] && [ "${mode}" = '700' ]; then
+    printf '%s\n' "PASS: re-running install re-asserts owner user, mode 0700 (self-heal)"
   else
-    printf '%s\n' "FAIL: re-running install did NOT re-add 'user' to kvmsf (no self-heal)" >&2
+    printf '%s\n' "FAIL: re-run left ${idem_dir} owner=${owner} mode=${mode} (self-heal broken)" >&2
     rc=1
   fi
 
-  ## C (static). The self-heal depends on install.service having NO run-once
-  ##    guard (ConditionPathExists / an install.done touch would stop re-runs).
+  ## B (static). The self-heal depends on install.service having NO run-once guard
+  ##    (ConditionPathExists / an install.done touch would stop re-runs).
   if [ -r "${install_service}" ] \
     && ! grep --extended-regexp --quiet 'ConditionPathExists|install\.done' "${install_service}"; then
     printf '%s\n' "PASS: install.service has no run-once guard (re-applies each boot)"
@@ -186,247 +152,10 @@ root_host_checks() {
   return "${rc}"
 }
 
-## The mapped-9p host-dir config, at the VFS level (no qemu boot needed -- a
-## root-run qemu would MASK the xattr rule via CAP_FOWNER, exactly the bug this
-## guards). qemu:///session runs qemu UNPRIVILEGED (as the kvmsf-member "user")
-## and records guest perms as user.virtfs.* xattrs on the host share. Two kernel
-## rules decide the one correct host-dir config (root:kvmsf 2770, NON-sticky):
-##  - a non-owner's user.* xattr write is blocked ONLY by the STICKY bit (not by
-##    ownership), so the share MUST be non-sticky or the mapped fixup EPERMs and
-##    loses group access;
-##  - chmod needs ownership, so ROOT ownership stops a kvmsf member chmod-ing the
-##    host dir open to all local uids (a user-owned share is a local-exposure
-##    hole). Assert both directly + CANARY each against its regression.
-xattr_sticky_regression_check() {
-  local base shipped tg='libvirtdist-xattrtest' tu='libvirtdist-xattrprobe' rc=0
-  ## This fn runs under `if !` (errexit OFF), so EVERY setup step's rc is checked
-  ## explicitly -- an unchecked failure would make a probe fail for the WRONG
-  ## reason and masquerade as a real (or a false-skip) result.
-  ## mktemp FIRST: an empty base would make the setfattr probe below fail and look
-  ## like "fs lacks xattr support" -- a false SKIP. mktemp failure is FATAL here.
-  if ! base="$(mktemp --directory -- /var/lib/libvirt-dist-xattr.XXXXXX)" \
-    || [ -z "${base}" ]; then
-    printf '%s\n' "FAIL: mktemp could not create the xattr probe dir under /var/lib" >&2
-    return 1
-  fi
-  chmod 0755 -- "${base}"
-  ## setfattr is a REQUIRED command (checked at startup), so a failure HERE is a
-  ## genuine fs limitation (tmpfs often lacks user.* xattrs), not a missing tool.
-  if ! setfattr --name user.probe --value x -- "${base}" 2>/dev/null; then
-    safe-rm --recursive --force -- "${base}"
-    printf '%s\n' "SKIP: /var/lib fs lacks user.* xattr support (cannot test the mapped-9p host-dir rule)" >&2
-    exit 77  ## style-ok: allow-skip: the mapped user.virtfs xattr rule needs a user-xattr-capable fs
-  fi
-  setfattr --remove user.probe -- "${base}" 2>/dev/null || true
-  ## Probe group + user, with MEMBERSHIP asserted: a pre-existing tu with a
-  ## different group would skip useradd and NOT be in tg, so the group-write probe
-  ## would fail for not-a-member rather than the sticky/ownership rule. usermod
-  ## guarantees membership; the case test (pipe-free, R-161) asserts it.
-  groupadd --force "${tg}"
-  id "${tu}" >/dev/null 2>&1 \
-    || useradd --no-create-home --no-user-group --gid "${tg}" "${tu}"
-  usermod --append --groups "${tg}" "${tu}" >/dev/null 2>&1 || true
-  case " $(id -nG "${tu}" 2>/dev/null) " in
-    *" ${tg} "*)
-      ;;
-    *)
-      printf '%s\n' "FAIL: probe user ${tu} is not a member of ${tg} -- cannot test the group-write rule" >&2
-      safe-rm --recursive --force -- "${base}"
-      userdel "${tu}" >/dev/null 2>&1 || true
-      groupdel "${tg}" >/dev/null 2>&1 || true
-      return 1
-      ;;
-  esac
-  ## The SHIPPED host-dir config: root:kvmsf 2770 (setgid, group rwx, NON-sticky).
-  ## Each setup step's rc checked so a failed chown/chmod cannot make the sticky /
-  ## chmod-open conclusions fire for the wrong reason.
-  shipped="${base}/shipped"
-  if ! mkdir "${shipped}" \
-    || ! chown "root:${tg}" "${shipped}" \
-    || ! chmod 2770 "${shipped}"; then
-    printf '%s\n' "FAIL: could not set up the root:kvmsf 2770 probe dir" >&2
-    safe-rm --recursive --force -- "${base}"
-    userdel "${tu}" >/dev/null 2>&1 || true
-    groupdel "${tg}" >/dev/null 2>&1 || true
-    return 1
-  fi
-
-  ## 1. SHIPPED (root:kvmsf 2770, non-sticky): a non-owner kvmsf member CAN set
-  ##    user.virtfs.* -- so the mapped fixup qemu-as-"user" performs works.
-  if runuser -u "${tu}" -- setfattr --name user.virtfs.mode --value testval -- "${shipped}" 2>/dev/null; then
-    printf '%s\n' "PASS: non-owner member CAN set user.virtfs xattr on the shipped root:kvmsf 2770 non-sticky dir (mapped fixup works)"
-  else
-    printf '%s\n' "FAIL: non-owner member BLOCKED from user.virtfs xattr on root:kvmsf 2770 (mapped share would lose group access)" >&2
-    rc=1
-  fi
-
-  ## 2. CANARY for the STICKY regression: set the sticky bit (-> 3770 root-owned)
-  ##    and confirm the SAME xattr write now BLOCKS (EPERM) -- the exact config
-  ##    that breaks mapped-9p. Reset to 2770 afterwards for assertion 3.
-  chmod 3770 "${shipped}"
-  if runuser -u "${tu}" -- setfattr --name user.virtfs.mode --value testval2 -- "${shipped}" 2>/dev/null; then
-    printf '%s\n' "FAIL: canary -- xattr write still succeeded after setting the sticky bit (test is INSENSITIVE to the sticky regression)" >&2
-    rc=1
-  else
-    printf '%s\n' "PASS: canary -- setting the sticky bit (3770) BLOCKS the member xattr write (EPERM); test catches the mapped-break regression"
-  fi
-  chmod 2770 "${shipped}"
-
-  ## 3. CHMOD-OPEN protection (root ownership): a non-owner member CANNOT chmod
-  ##    the root-owned 2770 dir open -- only the owner (root) or CAP_FOWNER may.
-  if runuser -u "${tu}" -- chmod 0755 "${shipped}" 2>/dev/null; then
-    printf '%s\n' "FAIL: non-owner member chmod-ed the ROOT-owned share open (root ownership not protecting it)" >&2
-    rc=1
-  else
-    printf '%s\n' "PASS: non-owner member is BLOCKED (EPERM) from chmod-ing the root-owned 2770 share open"
-  fi
-
-  ## 4. CANARY for the CHMOD-OPEN hole: chown the dir to the member (the round-6
-  ##    user:kvmsf config) and confirm the member's chmod now SUCCEEDS -- proving
-  ##    this test detects the local-exposure regression a user-owned share is.
-  chown "${tu}:${tg}" "${shipped}"
-  if runuser -u "${tu}" -- chmod 0755 "${shipped}" 2>/dev/null; then
-    printf '%s\n' "PASS: canary -- a user-owned share lets the member chmod it open; test catches the chmod-open hole"
-  else
-    printf '%s\n' "FAIL: canary -- member could NOT chmod even a user-owned dir (test is INSENSITIVE to the chmod-open hole)" >&2
-    rc=1
-  fi
-
-  safe-rm --recursive --force -- "${base}"
-  userdel "${tu}" >/dev/null 2>&1 || true
-  groupdel "${tg}" >/dev/null 2>&1 || true
-  return "${rc}"
-}
-
-## HOST-side group-read (sysmaint via the kvmsf 2770 model): under 9p mapped a
-## guest-written file lands host-side group kvmsf mode 0640 (user-setup's
-## fmode=0640), so a HOST kvmsf non-owner member -- "sysmaint" in production --
-## can READ another member's file via the group but NOT write it. The booted lane
-## (boot_shared_mount_test.sh step 4h) proves this on a guest-written inode; this
-## is the non-invasive host-side twin: no boot, a root:GROUP 0640 file in a
-## root:GROUP 2770 dir, read+write probed AS a dropped group member. A throwaway
-## group avoids mutating the real kvmsf; the reader is the REAL "sysmaint" account
-## when present (the production reader), else a throwaway member -- the permission
-## semantics are identical. Runs under `if !` (errexit OFF), so every setup step's
-## rc is checked explicitly.
-host_kvmsf_group_read_check() {
-  local base rg='libvirtdist-readtest' ru='libvirtdist-readprobe' reader rc=0 made_ru=0 added_sysmaint=0
-  ## Under /var/lib (world-traversable), not the default mktemp base: libpam-tmpdir
-  ## makes root's default base root-only, which would block the dropped reader from
-  ## traversing to the probe dir on the HOST (the xattr lane uses /var/lib too).
-  if ! base="$(mktemp --directory -- /var/lib/libvirt-dist-readprobe.XXXXXX)" || [ -z "${base}" ]; then
-    printf '%s\n' "FAIL: mktemp could not create the host-read probe dir under /var/lib" >&2
-    return 1
-  fi
-  chmod 0755 -- "${base}"
-  ## Exclusive create (no --force): adopt NO pre-existing group, so the cleanup paths
-  ## below never groupdel host group config this check did not create.
-  if ! groupadd "${rg}"; then
-    printf '%s\n' "FAIL: probe group ${rg} exists or could not be created (refusing to adopt/delete a host group)" >&2
-    safe-rm --recursive --force -- "${base}"
-    return 1
-  fi
-  ## Pick the reader: the real sysmaint account (added to the throwaway group for
-  ## the probe, removed after) when it exists, else a throwaway member.
-  if getent passwd sysmaint >/dev/null 2>&1; then
-    reader='sysmaint'
-    usermod --append --groups "${rg}" sysmaint >/dev/null 2>&1 || true
-    added_sysmaint=1
-  else
-    reader="${ru}"
-    if ! id "${ru}" >/dev/null 2>&1; then
-      useradd --no-create-home --no-user-group --gid "${rg}" "${ru}"
-      made_ru=1
-    else
-      usermod --append --groups "${rg}" "${ru}" >/dev/null 2>&1 || true
-    fi
-  fi
-  ## Membership asserted (pipe-free, R-161): a reader not actually in the group
-  ## would fail the read for the WRONG reason.
-  case " $(id -nG "${reader}" 2>/dev/null) " in
-    *" ${rg} "*)
-      ;;
-    *)
-      printf '%s\n' "FAIL: reader ${reader} is not a member of ${rg} -- cannot test the group-read rule" >&2
-      safe-rm --recursive --force -- "${base}"
-      [ "${added_sysmaint}" -eq 0 ] || gpasswd --delete sysmaint "${rg}" >/dev/null 2>&1 || true
-      [ "${made_ru}" -eq 0 ] || userdel "${ru}" >/dev/null 2>&1 || true
-      groupdel "${rg}" >/dev/null 2>&1 || true
-      return 1
-      ;;
-  esac
-  ## The shipped model: a root:GROUP 2770 dir (setgid, group rwx, no world,
-  ## NON-sticky), traversable by a group member.
-  local shared="${base}/shared"
-  if ! mkdir "${shared}" \
-    || ! chown "root:${rg}" "${shared}" \
-    || ! chmod 2770 "${shared}"; then
-    printf '%s\n' "FAIL: could not set up the root:${rg} 2770 host-read probe dir" >&2
-    safe-rm --recursive --force -- "${base}"
-    [ "${added_sysmaint}" -eq 0 ] || gpasswd --delete sysmaint "${rg}" >/dev/null 2>&1 || true
-    [ "${made_ru}" -eq 0 ] || userdel "${ru}" >/dev/null 2>&1 || true
-    groupdel "${rg}" >/dev/null 2>&1 || true
-    return 1
-  fi
-  ## A file owned by ANOTHER account (root), group rg, mode 0640 -- what an
-  ## fmode=0640 guest-written inode looks like host-side.
-  local ro_file="${shared}/root-0640.txt"
-  printf '%s\n' 'host-read-probe' > "${ro_file}"
-  chown "root:${rg}" -- "${ro_file}"
-  chmod 0640 -- "${ro_file}"
-
-  ## 1. The dropped member CAN read another member's 0640 group file.
-  if runuser -u "${reader}" -- cat -- "${ro_file}" >/dev/null 2>&1; then
-    printf '%s\n' "PASS: host kvmsf member '${reader}' can READ a root-owned group 0640 file in the 2770 dir"
-  else
-    printf '%s\n' "FAIL: host kvmsf member '${reader}' CANNOT read a root-owned group 0640 file (group-read broken)" >&2
-    rc=1
-  fi
-
-  ## 2. The dropped member CANNOT write it (0640 = group-read, no group-write).
-  ##    An append is a faithful write probe here: the dir is NON-sticky, so
-  ##    fs.protected_regular never blocks the open -- only the file's group-write
-  ##    bit governs. tee --append with no stdin opens O_WRONLY|O_APPEND and fails
-  ##    (EACCES) at 0640.
-  if runuser -u "${reader}" -- tee --append -- "${ro_file}" >/dev/null 2>&1 </dev/null; then
-    printf '%s\n' "FAIL: host kvmsf member '${reader}' could WRITE a root-owned group 0640 file (group-write leaked)" >&2
-    rc=1
-  else
-    printf '%s\n' "PASS: host kvmsf member '${reader}' is DENIED write to a root-owned group 0640 file"
-  fi
-
-  ## 3. CANARY: a 0660 file IS group-writable by the member -- proves the write
-  ##    probe reflects the group-write bit (not a tautology that always denies).
-  local rw_file="${shared}/root-0660.txt"
-  printf '%s\n' 'host-write-probe' > "${rw_file}"
-  chown "root:${rg}" -- "${rw_file}"
-  chmod 0660 -- "${rw_file}"
-  if runuser -u "${reader}" -- tee --append -- "${rw_file}" >/dev/null 2>&1 </dev/null; then
-    printf '%s\n' "PASS: canary -- host kvmsf member '${reader}' CAN write a root-owned group 0660 file (write probe discriminates group-write)"
-  else
-    printf '%s\n' "FAIL: canary -- member '${reader}' could not write even a group-writable 0660 file (write probe is insensitive)" >&2
-    rc=1
-  fi
-
-  safe-rm --recursive --force -- "${base}"
-  [ "${added_sysmaint}" -eq 0 ] || gpasswd --delete sysmaint "${rg}" >/dev/null 2>&1 || true
-  [ "${made_ru}" -eq 0 ] || userdel "${ru}" >/dev/null 2>&1 || true
-  groupdel "${rg}" >/dev/null 2>&1 || true
-  return "${rc}"
-}
-
 ## qemu:///session needs a non-root user; re-exec as a throwaway one when root.
 if [ "$(id -u)" -eq 0 ]; then
   if ! root_host_checks; then
     printf '%s\n' "FAILED: root host-logic assertions" >&2
-    exit 1
-  fi
-  if ! xattr_sticky_regression_check; then
-    printf '%s\n' "FAILED: mapped-9p xattr ownership regression check" >&2
-    exit 1
-  fi
-  if ! host_kvmsf_group_read_check; then
-    printf '%s\n' "FAILED: host-side kvmsf group-read (sysmaint via 2770) check" >&2
     exit 1
   fi
   test_user='libvirtdisttest'
@@ -472,7 +201,7 @@ cleanup() {
   [ -z "${test_home}" ] || safe-rm --recursive --force -- "${test_home}"
 }
 
-## Count filesystem devices on a domain whose source dir is the shared folder.
+## Count filesystem devices on a domain whose source dir is the given path.
 shared_fs_count() {
   local vm="$1" dir="$2"
   virsh -c qemu:///session dumpxml --inactive "${vm}" \
@@ -503,52 +232,55 @@ main() {
   test_home="$(mktemp --directory)"
   local shared_dir="${test_home}/shared"
 
-  ## Stand in for the root install WITHOUT touching real groups or /mnt: a temp
-  ## dir at the model's mode 3770 (setgid + sticky). Pointing
-  ## LIBVIRT_DIST_SHARED_DIR here drives user-setup's attach against it.
-  install --directory --mode 2770 -- "${shared_dir}"
+  ## Stand in for the root install WITHOUT touching real /mnt: a temp dir at the
+  ## model's mode 0700, owned by this (test) user -- exactly what install hands to
+  ## the desktop user. user-setup then creates the per-vm subdirs under it and
+  ## attaches each as its domain's source.
+  install --directory --mode 0700 -- "${shared_dir}"
   export LIBVIRT_DIST_SHARED_DIR="${shared_dir}"
 
   ## Drive the real user-setup (attach only) with an isolated HOME.
   HOME="${test_home}" XDG_STATE_HOME="${test_home}/.local/state" "${user_setup}"
 
-  ## 1. Shared dir keeps mode 2770 (setgid, group rwx, no world, NON-sticky):
-  ##    mirrors the shipped host dir; user-setup only ATTACHES and must not alter
-  ##    it. Host dir is non-sticky by design (the guest view is sticky 3770 via
-  ##    the mapped xattrs); world access is never opened.
+  ## 1. Shared root keeps mode 0700 (no world bit); user-setup only ATTACHES and
+  ##    must not alter the root it was handed.
   local mode
   mode="$(stat --format='%a' -- "${shared_dir}")"
-  if [ "${mode}" = "2770" ]; then
-    pass "shared dir ${shared_dir} is mode 2770 (setgid, no world bit, non-sticky); user-setup left it unchanged"
+  if [ "${mode}" = "700" ]; then
+    pass "shared root ${shared_dir} is mode 0700 (no world bit); user-setup left it unchanged"
   else
-    fail "shared dir mode is ${mode}, want 2770 (setgid, no world, non-sticky)"
+    fail "shared root mode is ${mode}, want 700 (no world)"
   fi
 
-  ## 2. Attached once per domain, accessmode='mapped', source=shared_dir.
+  ## 2. Attached once per domain, accessmode='mapped', source = the domain's OWN
+  ##    per-vm subtree ${shared_dir}/<domain> (per-vm isolation).
   for vm in "${domain_list[@]}"; do
-    local xml count
+    local xml count vm_src
+    vm_src="${shared_dir}/${vm}"
     xml="$(virsh -c qemu:///session dumpxml --inactive "${vm}")"
-    count="$(shared_fs_count "${vm}" "${shared_dir}")"
+    count="$(shared_fs_count "${vm}" "${vm_src}")"
     if [ "${count}" = "1" ] \
       && grep --quiet --fixed-strings "accessmode='mapped'" <<< "${xml}"; then
-      pass "${vm}: one mapped filesystem on ${shared_dir}"
+      pass "${vm}: one mapped filesystem on its per-vm source ${vm_src}"
     else
-      fail "${vm}: want 1 mapped filesystem on ${shared_dir}, got count=${count}"
+      fail "${vm}: want 1 mapped filesystem on ${vm_src}, got count=${count}"
     fi
   done
 
   ## 2b. user-setup's attach must EMIT fmode=0640,dmode=0750 in the domain XML.
   ##     Without this the boot test's fmode check would only exercise the test's
   ##     OWN qemu line, never catching user-setup dropping fmode (so a guest-
-  ##     written host inode would be 0600, host "sysmaint" could not read it).
-  ##     ANCHORED: extract the <filesystem> block whose <source dir> is shared_dir
-  ##     and assert BOTH attrs ON THAT element -- unanchored whole-XML greps would
-  ##     false-pass if fmode/dmode landed on a different device or were absent from
-  ##     the shared one. Quote-agnostic: libvirt may emit single or double quotes.
+  ##     written host inode would be 0600 instead of the host-hardening 0640).
+  ##     ANCHORED: extract the <filesystem> block whose <source dir> is the per-vm
+  ##     source and assert BOTH attrs ON THAT element -- unanchored whole-XML greps
+  ##     would false-pass if fmode/dmode landed on a different device or were absent
+  ##     from the shared one. Quote-agnostic: libvirt may emit single or double
+  ##     quotes.
   for vm in "${domain_list[@]}"; do
-    local xml fsblock
+    local xml fsblock vm_src
+    vm_src="${shared_dir}/${vm}"
     xml="$(virsh -c qemu:///session dumpxml --inactive "${vm}")"
-    fsblock="$(awk -v sd="${shared_dir}" '
+    fsblock="$(awk -v sd="${vm_src}" '
       index($0, "<filesystem") { infs = 1; buf = $0; hassrc = 0; next }
       infs { buf = buf ORS $0 }
       infs && (index($0, "dir=\"" sd "\"") || index($0, "dir=\047" sd "\047")) { hassrc = 1 }
@@ -557,17 +289,18 @@ main() {
     if [ -n "${fsblock}" ] \
       && grep --quiet --extended-regexp "fmode=['\"]0640['\"]" <<< "${fsblock}" \
       && grep --quiet --extended-regexp "dmode=['\"]0750['\"]" <<< "${fsblock}"; then
-      pass "${vm}: user-setup emitted fmode=0640,dmode=0750 on the shared-dir mapped device"
+      pass "${vm}: user-setup emitted fmode=0640,dmode=0750 on the per-vm mapped device"
     else
-      fail "${vm}: the shared-dir <filesystem> device is missing fmode=0640/dmode=0750 in the domain XML"
+      fail "${vm}: the per-vm <filesystem> device is missing fmode=0640/dmode=0750 in the domain XML"
     fi
   done
 
   ## 3. Dup guard: a second run adds no duplicate filesystem device.
   HOME="${test_home}" XDG_STATE_HOME="${test_home}/.local/state" "${user_setup}"
   for vm in "${domain_list[@]}"; do
-    local count
-    count="$(shared_fs_count "${vm}" "${shared_dir}")"
+    local count vm_src
+    vm_src="${shared_dir}/${vm}"
+    count="$(shared_fs_count "${vm}" "${vm_src}")"
     if [ "${count}" = "1" ]; then
       pass "${vm}: re-run did not duplicate the filesystem device"
     else
@@ -575,13 +308,13 @@ main() {
     fi
   done
 
-  ## 3b. Target-tag dup guard (agy finding): the guard keys on the <target
-  ##     dir='shared'/> MOUNT TAG, not the source. Re-running with a DIFFERENT
-  ##     source must NOT add a second target='shared' device (two would make the
-  ##     domain fail to start: "target 'shared' duplicated"). A count of 1 also
-  ##     confirms virsh dumpxml actually emits <target dir='shared'/>.
+  ## 3b. Target-tag dup guard: the guard keys on the <target dir='shared'/> MOUNT
+  ##     TAG, not the source. Re-running with a DIFFERENT root must NOT add a second
+  ##     target='shared' device (two would make the domain fail to start: "target
+  ##     'shared' duplicated"). A count of 1 also confirms virsh dumpxml actually
+  ##     emits <target dir='shared'/>.
   local shared_dir2="${test_home}/shared2"
-  install --directory --mode 3770 -- "${shared_dir2}"
+  install --directory --mode 0700 -- "${shared_dir2}"
   HOME="${test_home}" XDG_STATE_HOME="${test_home}/.local/state" \
     LIBVIRT_DIST_SHARED_DIR="${shared_dir2}" "${user_setup}"
   for vm in "${domain_list[@]}"; do
@@ -594,16 +327,16 @@ main() {
     fi
   done
 
-  ## 4. Fail loud: user-setup must refuse a missing shared dir (the root install
+  ## 4. Fail loud: user-setup must refuse a missing shared root (the root install
   ##    is a prerequisite), not attach a dangling source. Sub-run pointed at a
   ##    nonexistent path; user-setup exits non-zero before defining/attaching.
   local missing_dir="${test_home}/absent" missing_rc=0
   HOME="${test_home}" XDG_STATE_HOME="${test_home}/.local/state" \
     LIBVIRT_DIST_SHARED_DIR="${missing_dir}" "${user_setup}" >/dev/null 2>&1 || missing_rc="$?"
   if [ "${missing_rc}" -ne 0 ]; then
-    pass "user-setup fails loud (rc=${missing_rc}) when the shared dir is missing"
+    pass "user-setup fails loud (rc=${missing_rc}) when the shared root is missing"
   else
-    fail "user-setup did not fail on a missing shared dir (want non-zero)"
+    fail "user-setup did not fail on a missing shared root (want non-zero)"
   fi
 
   if [ "${test_failures}" -ne 0 ]; then

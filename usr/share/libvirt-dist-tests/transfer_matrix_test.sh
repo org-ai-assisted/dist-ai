@@ -9,22 +9,29 @@
 ## share intact, in BOTH directions, AS each account, over each transport -- with
 ## independent host+guest sha256 integrity, not just "a file appeared".
 ##
+## Per-vm + per-account isolation model: mount-shared gives each guest account its
+## OWN /mnt/shared/<account> subdir (0700, owned by that account), no shared group.
+## So every account reads/writes its own subdir, and NO account can reach another's.
+##
 ## Matrix: transport{9p, virtiofs} x account{user, sysmaint} x direction{h2g, g2h}
-## = 8 KVM cells, plus the 4 vbox cells (vboxsf) to the corrected single-mount
-## contract. Each KVM cell:
+## = 8 KVM cells, plus the 4 vbox cells (vboxsf) to the single-mount contract, plus a
+## per-transport CROSS-ACCOUNT isolation check. Each KVM cell:
 ##   - a DISTINCT random payload (cross-cell distinctness asserted);
 ##   - absent-before / present + sha-MATCHING-after;
 ##   - independent sha256 BOTH sides (host computes its own; the guest computes its
 ##     own IN-GUEST);
 ##   - PER-ACCOUNT GUARDRAIL: the read/write AND its sha run UNDER runuser -u
-##     <account> against the REAL /mnt/shared; the observer records the id it acted
-##     as, and the cell FAILS unless it ran as the expected non-root account. Root's
-##     own access never substitutes -- a broken kvmsf/2770 per-account perm goes RED.
+##     <account> against the REAL /mnt/shared/<account>; the observer records the id
+##     it acted as, and the cell FAILS unless it ran as the expected non-root account.
+##     Root's own access never substitutes -- a broken per-account 0700 perm goes RED.
 ##   - a host-side byte-flip NEGATIVE CONTROL + guest sha discriminator (different
 ##     bytes -> different digest, so a corruption WOULD be caught; not a tautology);
 ##   - an OBSERVER-COMPLETE sentinel whose ABSENCE is a HARD FAIL (so a crashed
 ##     observer that evaluated no cells can never read as a green pass);
 ##   - a CLEAN host share dir per run (no stale / other-transport file masquerades).
+## CROSS-ACCOUNT isolation (9p): "user" attempting to read "sysmaint"'s subdir MUST be
+## DENIED -- the per-account 0700 dirs provide the isolation, proven as a real access
+## failure (not just an assumed perm).
 ##
 ## Mechanism: like boot_shared_mount_test.sh, a throwaway qcow2 OVERLAY over a
 ## Kicksecure/Whonix base image (LIBVIRT_DIST_GENERIC_QCOW2, else
@@ -33,15 +40,21 @@
 ## direct qemu whose 9p/virtiofs device is assembled by the shared boot-lib, and the
 ## observer records every cell's evidence into the share + powers off. The observer
 ## drives mount-shared itself, so the lane does not depend on the image's
-## mnt-shared-kvm.service wiring. qemu runs as root (the overlay seed needs
-## qemu-nbd), so a kvmsf member is a genuine NON-owner -- group access, not owner.
+## mnt-shared-kvm.service wiring.
 ##
-## virtiofs is NOT wired in libvirt-dist and its multi-account posix-acl idmap is
-## unverified, so the virtiofs sysmaint cells SKIP (env-unmet, idmap waiver) and the
-## whole virtiofs lane SKIPs when no virtiofsd is installed. The vbox cells need a
-## real VirtualBox guest (vboxsf cannot mount under nested KVM), so they SKIP here
-## (env-unmet) and ride the OVH VBox lane; the single-vboxsf+nosymfollow contract
-## discriminator is still exercised host-side with canned findmnt inputs below.
+## IMPORTANT -- this harness boots as ROOT (the overlay seed needs qemu-nbd), so qemu
+## and virtiofsd run as ROOT. That matches production for 9p (accessmode=mapped is
+## owner-independent: guest-side chown is stored in xattrs). It does NOT match
+## production for virtiofs: production uses qemu:///session with an UNPRIVILEGED
+## virtiofsd that presents every inode as the one session uid, so only "user" reaches
+## its subdir and "sysmaint" needs virtiofsd idmap. Therefore virtiofs here tests
+## ONLY the "user" account; the virtiofs sysmaint cells SKIP (env-unmet) with the
+## session-mode-idmap waiver -- a root-virtiofsd PASS would NOT prove the production
+## session-mode contract, so it is never claimed. The whole virtiofs lane SKIPs when
+## no virtiofsd is installed. The vbox cells need a real VirtualBox guest (vboxsf
+## cannot mount under nested KVM), so they SKIP here (env-unmet) and ride the OVH VBox
+## lane; the single-vboxsf+nosymfollow contract discriminator is still exercised
+## host-side with canned findmnt inputs below.
 
 set -o errexit
 set -o nounset
@@ -310,7 +323,7 @@ reconcile_cell() {
     ## Guest (as the account) wrote the payload; it must now be present host-side
     ## (absent-before guaranteed by the clean dir) and the host's independent sha
     ## must equal the guest's.
-    local landed="${share}/g2h-${acct}.bin"
+    local landed="${share}/${acct}/g2h.bin"
     if [ ! -f "${landed}" ]; then
       fail "${id}: guest->host file did not land host-side (${landed} absent)"
       return
@@ -331,7 +344,7 @@ reconcile_cell() {
 ## reconcile every cell for that transport.
 run_kvm_transport() {
   local transport="$1"
-  local -a accounts dir_mode
+  local -a accounts
   if [ "${transport}" = 'virtiofs' ]; then
     ## No virtiofsd -> the whole virtiofs lane is env-unmet.
     if ! bl_virtiofsd_locate >/dev/null 2>&1; then
@@ -341,48 +354,53 @@ run_kvm_transport() {
       skip_env "virtiofs-sysmaint-g2h: virtiofsd not installed"
       return
     fi
-    ## virtiofs multi-account posix-acl idmap is unverified -> sysmaint cells waived.
-    skip_env "virtiofs-sysmaint-h2g: virtiofs multi-account idmap unverified"
-    skip_env "virtiofs-sysmaint-g2h: virtiofs multi-account idmap unverified"
+    ## This harness runs virtiofsd as ROOT; production uses an unprivileged
+    ## qemu:///session virtiofsd presenting every inode as the one session uid, so
+    ## only "user" reaches its subdir and "sysmaint" needs virtiofsd idmap. A
+    ## root-virtiofsd PASS would NOT prove the production session-mode contract, so the
+    ## sysmaint cells are waived here rather than falsely claimed.
+    skip_env "virtiofs-sysmaint-h2g: needs virtiofsd idmap under qemu:///session (unverified by this root-virtiofsd harness)"
+    skip_env "virtiofs-sysmaint-g2h: needs virtiofsd idmap under qemu:///session (unverified by this root-virtiofsd harness)"
     accounts=( user )
-    ## virtiofs is passthrough (no guest kvmsf fixup); a world-accessible host dir
-    ## lets the single account transfer. The perm model is out of scope (waived).
-    dir_mode=( 0777 )
   else
     accounts=( user sysmaint )
-    ## 9p mapped: mount-shared re-applies kvmsf 3770 guest-side via mapped xattrs,
-    ## so the host backing dir only needs to exist (qemu-as-root writes the xattrs).
-    dir_mode=( 0755 )
   fi
 
   ## R2: a CLEAN host share dir per run -- no stale or other-transport file can
-  ## masquerade as this run's transfer.
+  ## masquerade as this run's transfer. The share IS the guest's /mnt/shared mount
+  ## root; 0711 so EACH account can TRAVERSE into its own 0700 per-account subdir (the
+  ## isolation is at the 0700 leaf, not the shared parent). Mirrors the per-vm mount
+  ## root user-setup hands the guest; mount-shared then creates + chowns the
+  ## per-account subdirs inside.
   local share="${share_base}/${transport}"
   safe-rm --recursive --force -- "${share}"
-  install -d -m "${dir_mode[0]}" -- "${share}"
+  install -d -m 0711 -- "${share}"
 
-  ## Stage the host->guest payloads (distinct randoms) + the negative-control pair.
-  ## 0644 so an xattr-less host file presents readable to the dropped account under 9p
-  ## mapped. Whether qemu honors the host mode (world-read) or falls back to fmode/root
-  ## for a file with no user.virtfs.* xattrs is version-dependent, so the real OVH boot
+  ## Stage each account's host->guest payload inside its OWN per-account subdir
+  ## (/mnt/shared/<account>/h2g.bin in the guest), plus the negative-control pair in
+  ## the negacct subdir. 0644 so an xattr-less host file presents readable to the
+  ## dropped account under 9p mapped (whether qemu honors the host mode or falls back
+  ## to fmode/root for an xattr-less file is version-dependent, so the real OVH boot
   ## settles it -- cell_read emits the in-guest stat on a read failure to make the
-  ## presented owner/group/mode conclusive rather than a bare READFAIL.
+  ## presented owner/group/mode conclusive rather than a bare READFAIL). mount-shared
+  ## chowns the per-account DIR to the account 0700 guest-side (mapped xattrs).
   local acct h2g_sha_user='' h2g_sha_sysmaint='' neg_clean_sha neg_flip_sha
   for acct in "${accounts[@]}"; do
-    gen_payload "${share}/h2g-${acct}.bin" 4096
-    chmod 0644 -- "${share}/h2g-${acct}.bin"
+    install -d -m 0700 -- "${share}/${acct}"
+    gen_payload "${share}/${acct}/h2g.bin" 4096
+    chmod 0644 -- "${share}/${acct}/h2g.bin"
     if [ "${acct}" = 'user' ]; then
-      h2g_sha_user="$(bl_sha256 "${share}/h2g-${acct}.bin")"
+      h2g_sha_user="$(bl_sha256 "${share}/${acct}/h2g.bin")"
     else
-      h2g_sha_sysmaint="$(bl_sha256 "${share}/h2g-${acct}.bin")"
+      h2g_sha_sysmaint="$(bl_sha256 "${share}/${acct}/h2g.bin")"
     fi
   done
-  gen_payload "${share}/neg-clean.bin" 4096
-  chmod 0644 -- "${share}/neg-clean.bin"
-  flip_byte "${share}/neg-clean.bin" "${share}/neg-flip.bin"
-  chmod 0644 -- "${share}/neg-flip.bin"
-  neg_clean_sha="$(bl_sha256 "${share}/neg-clean.bin")"
-  neg_flip_sha="$(bl_sha256 "${share}/neg-flip.bin")"
+  gen_payload "${share}/${negacct}/neg-clean.bin" 4096
+  chmod 0644 -- "${share}/${negacct}/neg-clean.bin"
+  flip_byte "${share}/${negacct}/neg-clean.bin" "${share}/${negacct}/neg-flip.bin"
+  chmod 0644 -- "${share}/${negacct}/neg-flip.bin"
+  neg_clean_sha="$(bl_sha256 "${share}/${negacct}/neg-clean.bin")"
+  neg_flip_sha="$(bl_sha256 "${share}/${negacct}/neg-flip.bin")"
 
   ## Fresh overlay (backing base stays pristine), then attach its rootfs. The attach is
   ## graded (bl_nbd_attach_rootfs, mirroring boot_shared_mount_test): rc 1 = env gap (no
@@ -477,6 +495,25 @@ run_kvm_transport() {
     fi
   fi
 
+  ## Cross-account isolation (9p): "user" reading "sysmaint"'s per-account subdir MUST
+  ## be DENIED -- a READFAIL is the PASS. A successful read (a sha) means the 0700
+  ## per-account isolation leaked. Absent when both accounts are not present.
+  if [ "${transport}" = '9p' ]; then
+    local xacct
+    xacct="$(sed -n 's/^XACCT '"${transport}"' //p' "${result}" | head -n 1)"
+    case "${xacct}" in
+      '')
+        skip_env "${transport}: cross-account isolation -- both accounts not present in the guest"
+        ;;
+      READFAIL*)
+        pass "${transport}: cross-account isolation -- 'user' is DENIED reading 'sysmaint' subdir (${xacct})"
+        ;;
+      *)
+        fail "${transport}: cross-account isolation BROKEN -- 'user' read into 'sysmaint' subdir (${xacct})"
+        ;;
+    esac
+  fi
+
   ## Each transport's overlay is single-use; drop it before the next transport.
   safe-rm --force -- "${overlay}"
   overlay=''
@@ -548,18 +585,28 @@ for acct in ${accounts}; do
     printf 'CELL %s-%s-g2h SKIP account-absent\n' "${transport}" "${acct}" >> "${res}"
     continue
   fi
-  printf 'CELL %s-%s-h2g %s\n' "${transport}" "${acct}" "$(cell_read "${acct}" "${mp}/h2g-${acct}.bin")" >> "${res}"
-  printf 'CELL %s-%s-g2h %s\n' "${transport}" "${acct}" "$(cell_write "${acct}" "${mp}/g2h-${acct}.bin")" >> "${res}"
+  printf 'CELL %s-%s-h2g %s\n' "${transport}" "${acct}" "$(cell_read "${acct}" "${mp}/${acct}/h2g.bin")" >> "${res}"
+  printf 'CELL %s-%s-g2h %s\n' "${transport}" "${acct}" "$(cell_write "${acct}" "${mp}/${acct}/g2h.bin")" >> "${res}"
 done
 
 ## Negative control: only an ABSENT account is a skip; a present account that cannot
 ## read a fixture leaves an empty sha the host treats as a FAILURE, not a skip.
 if getent passwd "${negacct}" >/dev/null 2>&1; then
   printf 'NEG %s clean=%s flip=%s\n' "${transport}" \
-    "$(cell_read "${negacct}" "${mp}/neg-clean.bin" | sed -n 's/.*sha=//p')" \
-    "$(cell_read "${negacct}" "${mp}/neg-flip.bin" | sed -n 's/.*sha=//p')" >> "${res}"
+    "$(cell_read "${negacct}" "${mp}/${negacct}/neg-clean.bin" | sed -n 's/.*sha=//p')" \
+    "$(cell_read "${negacct}" "${mp}/${negacct}/neg-flip.bin" | sed -n 's/.*sha=//p')" >> "${res}"
 else
   printf 'NEG %s SKIP account-absent\n' "${transport}" >> "${res}"
+fi
+
+## Cross-account isolation (9p, both accounts present): "user" reading "sysmaint"'s
+## subdir MUST be DENIED. Recorded as XACCT; a READFAIL is the PASS condition host-side
+## (the 0700 per-account dirs isolate the accounts). Only 9p: the virtiofs lane runs
+## "user" alone, so there is no sysmaint subdir to probe.
+if [ "${transport}" = '9p' ] \
+  && getent passwd user >/dev/null 2>&1 \
+  && getent passwd sysmaint >/dev/null 2>&1; then
+  printf 'XACCT %s %s\n' "${transport}" "$(cell_read user "${mp}/sysmaint/g2h.bin")" >> "${res}"
 fi
 
 sync
@@ -590,8 +637,7 @@ main() {
   ## The guest reaches the share through the 9p/virtiofs MOUNT, and every host-side
   ## accessor (the root-run qemu/virtiofsd, the reconcile) is root -- so the share
   ## needs NO world-traversable ancestor. A root-only base (default mktemp) stops
-  ## another local account reaching, and tampering with, the evidence share (the
-  ## virtiofs lane's 0777 dir would otherwise be writable through a 0711 parent).
+  ## another local account reaching, and tampering with, the evidence share.
   share_base="$(mktemp --directory)"
 
   ## The 8 KVM cells, two boots (one per transport).

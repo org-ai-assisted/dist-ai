@@ -7,25 +7,27 @@
 
 ## style-ok: R-003 -- 3-space to match the vm-config-dist-tests siblings.
 
-## vm-config-dist's mount-shared, kvm branch, 9p (accessmode=mapped) transport:
-## after the mount it re-applies the kvmsf group + 3770 to the mounted root so both
-## "user" and "sysmaint" reach the share. A FAILED chown/chmod there must be
-## reported LOUDLY -- a silently swallowed failure leaves the share mounted but with
-## group access NOT applied, so kvmsf members (incl. sysmaint) cannot enter, a
-## regression invisible in the journal. (The pre-fix code was `chown ... || true` /
-## `chmod ... || true`, which hid exactly this.)
+## vm-config-dist's mount-shared, kvm branch: after the mount it gives EACH guest
+## account its own isolated per-account subdir /mnt/shared/<account> (chown to that
+## account, chmod 0700) so the accounts cannot read each other and no shared group
+## is needed. A FAILED chown/chmod there must be reported LOUDLY -- a silently
+## swallowed failure leaves that account's subdir unowned, so the account cannot
+## reach its share, a regression invisible in the journal. (On virtiofs under
+## qemu:///session the chown of a non-"user" account's subdir legitimately fails;
+## that failure MUST surface as a warning, not vanish.)
 ##
 ## This guard RUNS the real mount-shared kvm branch under stubs and asserts on the
-## ACTUAL behavior -- the warnings bash emits when the fixup chown/chmod fail -- NOT
-## a text grep of the source (a grep cannot tell a comment from a live command and
-## green-lights an insecure refactor; the vbox sibling test documents the same
-## reasoning). The mount stub fails virtiofs and succeeds 9p, forcing the 9p branch;
-## the chown/chmod stubs fail ONLY the fixup call (root:kvmsf / 3770), never the
-## bare-mountpoint setup (root:root / 0755), so each failure is isolated.
+## ACTUAL behavior -- the warnings bash emits when a per-account chown/chmod fails --
+## NOT a text grep of the source (a grep cannot tell a comment from a live command
+## and green-lights an insecure refactor; the vbox sibling test documents the same
+## reasoning). The mount stub fails virtiofs and succeeds 9p, so the mounted-transport
+## branch runs; the chown/chmod stubs fail ONLY a per-account subdir call
+## (/mnt/shared/<account>) when toggled, never the bare-mountpoint setup
+## (/mnt/shared root:root 0755), so each failure is isolated.
 ##
-## CANARY: reverting the fixup to a silent `|| true` (no warning) FAILS scenarios
-## B/C/D below. Dropping the fixup entirely (no root:kvmsf chown) FAILS the "9p
-## branch ran" assertion.
+## CANARY: reverting the per-account chown/chmod to a silent `|| true` (no warning)
+## FAILS scenarios B/C/D below. Dropping the per-account fixup entirely (no
+## /mnt/shared/<account> chown) FAILS the "per-account branch ran" assertion.
 ##
 ## Runs headless as a normal user: `id -u` and every privileged command are
 ## stubbed, so nothing touches the real /mnt/shared.
@@ -62,7 +64,7 @@ if [ ! -r "${as_root_lib}" ]; then
    exit 1
 fi
 
-work_dir="$(mktemp --directory -- "${TMP}/mount-shared-9p-warn-test.XXXXXX")"
+work_dir="$(mktemp --directory -- "${TMP}/mount-shared-perm-warn-test.XXXXXX")"
 test_cleanup_handler() {
    safe-rm --recursive --force -- "${work_dir}"
 }
@@ -84,12 +86,13 @@ create_stubs() {
       printf '%s\n' 'exec /usr/bin/id "$@"'
    } >"${stub_dir}/id"
 
-   ## Group exists (skip addgroup); users not members (skip adduser).
+   ## Every account exists (is-user succeeds) so the per-account loop processes it;
+   ## groups report present (kvm branch needs no group, but keep it generic).
    {
       printf '%s\n' '#!/bin/bash'
       printf '%s\n' 'case "${2:-}" in'
       printf '%s\n' '   is-group) exit 0 ;;'
-      printf '%s\n' '   is-user) exit 1 ;;'
+      printf '%s\n' '   is-user) exit 0 ;;'
       printf '%s\n' '   get-entry) printf "%s\n" 990; exit 0 ;;'
       printf '%s\n' 'esac'
       printf '%s\n' 'exit 0'
@@ -98,7 +101,7 @@ create_stubs() {
    ## Not mounted -> the setup + mount path runs.
    printf '%s\n' '#!/bin/bash' 'exit 1' >"${stub_dir}/mountpoint"
 
-   ## virtiofs mount fails, 9p mount succeeds -> forces the 9p branch + its fixup.
+   ## virtiofs mount fails, 9p mount succeeds -> the mounted-transport branch runs.
    {
       printf '%s\n' '#!/bin/bash'
       printf '%s\n' 'args="$*"'
@@ -109,22 +112,24 @@ create_stubs() {
       printf '%s\n' 'exit 0'
    } >"${stub_dir}/mount"
 
-   ## Record every chown; fail ONLY the fixup call (root:kvmsf) when toggled, so the
-   ## bare-mountpoint setup chown (root:root) always succeeds.
+   ## Record every chown; fail ONLY a per-account subdir call (/mnt/shared/<account>)
+   ## when toggled, so the bare-mountpoint setup chown (/mnt/shared root:root) always
+   ## succeeds.
    {
       printf '%s\n' '#!/bin/bash'
       printf '%s\n' 'printf "%s\n" "$*" >> "${CHOWN_CALLS}"'
       printf '%s\n' 'case "$*" in'
-      printf '%s\n' '   *kvmsf*) if [ "${STUB_CHOWN_FAIL:-0}" = 1 ]; then printf "%s\n" "chown: stub Operation not permitted" >&2; exit 1; fi ;;'
+      printf '%s\n' '   */mnt/shared/*) if [ "${STUB_CHOWN_FAIL:-0}" = 1 ]; then printf "%s\n" "chown: stub Operation not permitted" >&2; exit 1; fi ;;'
       printf '%s\n' 'esac'
       printf '%s\n' 'exit 0'
    } >"${stub_dir}/chown"
 
-   ## Fail ONLY the fixup chmod (3770) when toggled; the setup chmod (0755) succeeds.
+   ## Fail ONLY a per-account subdir chmod (/mnt/shared/<account>) when toggled; the
+   ## bare-mountpoint setup chmod (/mnt/shared) succeeds.
    {
       printf '%s\n' '#!/bin/bash'
       printf '%s\n' 'case "$*" in'
-      printf '%s\n' '   *3770*) if [ "${STUB_CHMOD_FAIL:-0}" = 1 ]; then printf "%s\n" "chmod: stub Operation not permitted" >&2; exit 1; fi ;;'
+      printf '%s\n' '   */mnt/shared/*) if [ "${STUB_CHMOD_FAIL:-0}" = 1 ]; then printf "%s\n" "chmod: stub Operation not permitted" >&2; exit 1; fi ;;'
       printf '%s\n' 'esac'
       printf '%s\n' 'exit 0'
    } >"${stub_dir}/chmod"
@@ -163,11 +168,11 @@ refute_contains() {
    fi
 }
 
-group_warn='WARNING: could not set group ownership on /mnt/shared'
-mode_warn='WARNING: could not set mode 3770 on /mnt/shared'
+own_warn='WARNING: could not set ownership on /mnt/shared/'
+mode_warn='WARNING: could not set mode 0700 on /mnt/shared/'
 
-## Run the REAL kvm branch with the given fixup-failure toggles; echo its combined
-## output. A fresh chown record per run.
+## Run the REAL kvm branch with the given per-account-fixup-failure toggles; echo
+## its combined output. A fresh chown record per run.
 run_case() {
    local chown_fail="$1" chmod_fail="$2"
    printf '%s' '' >"${chown_calls}"
@@ -176,27 +181,27 @@ run_case() {
       bash "${subject}" kvm 2>&1 || true
 }
 
-## --- A: both succeed -> 9p fixup ran, NO warnings ---
+## --- A: both succeed -> per-account fixup ran, NO warnings ---
 out_a="$(run_case 0 0)"
-assert_contains "9p branch ran (fixup chown root:kvmsf attempted)" \
-   "$(cat -- "${chown_calls}")" "root:kvmsf"
-refute_contains "A: no group-ownership warning when chown succeeds" "${out_a}" "${group_warn}"
-refute_contains "A: no mode-3770 warning when chmod succeeds" "${out_a}" "${mode_warn}"
+assert_contains "per-account branch ran (chown of /mnt/shared/user attempted)" \
+   "$(cat -- "${chown_calls}")" "/mnt/shared/user"
+refute_contains "A: no ownership warning when chown succeeds" "${out_a}" "${own_warn}"
+refute_contains "A: no mode warning when chmod succeeds" "${out_a}" "${mode_warn}"
 
-## --- B: chown fails -> group-ownership warning, no mode warning ---
+## --- B: chown fails -> ownership warning, no mode warning ---
 out_b="$(run_case 1 0)"
-assert_contains "B: group-ownership warning on failed fixup chown" "${out_b}" "${group_warn}"
+assert_contains "B: ownership warning on failed per-account chown" "${out_b}" "${own_warn}"
 refute_contains "B: no mode warning when only chown fails" "${out_b}" "${mode_warn}"
 
-## --- C: chmod fails -> mode-3770 warning, no group warning ---
+## --- C: chmod fails -> mode warning, no ownership warning ---
 out_c="$(run_case 0 1)"
-refute_contains "C: no group warning when only chmod fails" "${out_c}" "${group_warn}"
-assert_contains "C: mode-3770 warning on failed fixup chmod" "${out_c}" "${mode_warn}"
+refute_contains "C: no ownership warning when only chmod fails" "${out_c}" "${own_warn}"
+assert_contains "C: mode warning on failed per-account chmod" "${out_c}" "${mode_warn}"
 
 ## --- D: both fail -> both warnings ---
 out_d="$(run_case 1 1)"
-assert_contains "D: group-ownership warning when both fail" "${out_d}" "${group_warn}"
-assert_contains "D: mode-3770 warning when both fail" "${out_d}" "${mode_warn}"
+assert_contains "D: ownership warning when both fail" "${out_d}" "${own_warn}"
+assert_contains "D: mode warning when both fail" "${out_d}" "${mode_warn}"
 
 printf '%s\n' "" "${pass_count} pass, ${fail_count} fail, 0 skip"
 if [ "${fail_count}" -ne 0 ]; then
