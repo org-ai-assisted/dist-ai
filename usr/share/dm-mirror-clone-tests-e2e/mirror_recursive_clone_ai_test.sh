@@ -113,11 +113,14 @@ if grep --quiet --fixed-strings -- 'not our ref' "${log}"; then
 fi
 if [ "${sub_rc}" -ne 0 ]; then
   ## No 'not our ref' but non-zero: distinguish a network/transient failure (env)
-  ## from a genuine clone defect. A reachability error naming a submodule is a FAIL.
-  if grep --quiet --ignore-case --extended-regexp -- 'fatal: (clone of|unable to access|could not read)|Failed to clone' "${log}"; then
-    result_fail "recursive submodule update failed (rc=${sub_rc}): $(grep --ignore-case --extended-regexp 'Failed to clone|fatal: clone of|could not' "${log}" | head -1)"
+  ## from a genuine STRUCTURAL defect. A reachability error naming a submodule, OR
+  ## a gitlink with no '.gitmodules' URL ('No url found for submodule path' -- a
+  ## broken submodule registration, exactly the structural breakage this suite must
+  ## FAIL on, never mask as a skip), is a FAIL.
+  if grep --quiet --ignore-case --extended-regexp -- 'fatal: (clone of|unable to access|could not read)|Failed to clone|No url found for submodule path' "${log}"; then
+    result_fail "recursive submodule update failed (rc=${sub_rc}): $(grep --ignore-case --extended-regexp 'Failed to clone|fatal: clone of|could not|No url found for submodule path' "${log}" | head -1)"
   fi
-  result_skip_env_unmet "recursive submodule update failed, no ref error (treated as network, rc=${sub_rc})"
+  result_skip_env_unmet "recursive submodule update failed, no ref/structural error (treated as network, rc=${sub_rc})"
 fi
 
 printf '%s\n' "PASS: ${mirror_org}/derivative-maker @ ${branch} recursively cloned clean (no 'not our ref')"

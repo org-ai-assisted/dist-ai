@@ -105,6 +105,12 @@ make_repo() {
   # shellcheck disable=SC2154
   git -C "${repo}" remote add "${DM_GITHUB_MIRROR}" \
     "git@github.com:${DM_GITHUB_MIRROR}/testrepo.git"
+  ## The real upstream remotes the SIGNED all-remotes path fans out to. The
+  ## unsigned path must NEVER push here, so their presence is the regression
+  ## guard: if the function ever fanned out, their names would surface in the
+  ## recorded pushes and the mirror-ONLY assertion below would catch it.
+  git -C "${repo}" remote add github-kicksecure "git@github.com:Kicksecure/testrepo.git"
+  git -C "${repo}" remote add github-whonix "git@github.com:Whonix/testrepo.git"
   printf '%s\n' "${repo}"
 }
 
@@ -134,12 +140,28 @@ else
 fi
 
 ## 2. The push target is the bot mirror org ONLY -- never an upstream remote.
+## Both halves matter: the mirror MUST be a target, and NO upstream remote may be.
+## A remote name appears in the recorded argv only as a push target (the refspecs
+## are 'refs/heads/...', never remote names), so an upstream name surfacing here
+## means the function fanned out -- the exact leak the unsigned path must prevent.
 ## DM_GITHUB_MIRROR provided by the sourced dm-packaging-helper-script.
 # shellcheck disable=SC2154
-if grep --quiet --extended-regexp -- "[[:space:]]${DM_GITHUB_MIRROR}[[:space:]]" <<< "${recorded_ai}"; then
-  pass "unsigned push targets the bot mirror org '${DM_GITHUB_MIRROR}'"
-else
+mirror_targeted='false'
+grep --quiet --extended-regexp -- "(^|[[:space:]])${DM_GITHUB_MIRROR}([[:space:]]|\$)" <<< "${recorded_ai}" \
+  && mirror_targeted='true'
+upstream_leak=''
+for upstream_remote in github-kicksecure github-whonix; do
+  if grep --quiet --extended-regexp -- "(^|[[:space:]])${upstream_remote}([[:space:]]|\$)" <<< "${recorded_ai}"; then
+    upstream_leak="${upstream_remote}"
+    break
+  fi
+done
+if [ "${mirror_targeted}" = 'true' ] && [ -z "${upstream_leak}" ]; then
+  pass "unsigned push targets the bot mirror org '${DM_GITHUB_MIRROR}' ONLY (no upstream remote)"
+elif [ "${mirror_targeted}" != 'true' ]; then
   fail "unsigned push did not target '${DM_GITHUB_MIRROR}' (recorded: '${recorded_ai}')"
+else
+  fail "unsigned push leaked to upstream remote '${upstream_leak}' -- must push the mirror ONLY (recorded: '${recorded_ai}')"
 fi
 
 ## 3. 'ai' is NOT in the shared universe the SIGNED all-remotes path fans out to
