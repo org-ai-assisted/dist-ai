@@ -204,8 +204,8 @@ DESTDIR="${perm_destdir}" "${subject}" "${perm_comp}" >/dev/null 2>&1 || perm_rc
 perm_installed="${perm_destdir}/usr/libexec/comp_perm"
 if [ ! -d "${perm_installed}" ]; then
    fail "comp_perm usr/libexec dir not installed to DESTDIR (copying stub failed)"
-elif [ -n "$(find "${perm_installed}" -maxdepth 0 ! -perm -o+rx)" ]; then
-   fail "installed dir not world-traversable (mode $(stat -c %a -- "${perm_installed}")); a non-root suite cannot reach its contents -- the dh_fixperms-faithful fixup is missing"
+elif [ "$(stat -c %a -- "${perm_installed}")" != 755 ]; then
+   fail "installed dir mode $(stat -c %a -- "${perm_installed}"), want EXACTLY 0755 (dh_fixperms-faithful fixup); a go-less dir blocks a non-root suite, a wider mode is an over-widen"
 fi
 
 ## ---- perms: a PRE-EXISTING restricted dest dir is NOT widened ----------------
@@ -223,9 +223,10 @@ chmod 0700 -- "${preexist_comp}/usr/libexec/comp_pre"
 preexist_rc=0
 DESTDIR="${preexist_destdir}" "${subject}" "${preexist_comp}" >/dev/null 2>&1 || preexist_rc=$?
 [ "${preexist_rc}" -eq 0 ] || fail "subject exited ${preexist_rc} installing comp_pre (wanted 0)"
-if [ -n "$(find "${preexist_installed}" -maxdepth 0 -perm -o+rx)" ]; then
-   fail "a PRE-EXISTING 0700 dest dir was widened (mode $(stat -c %a -- "${preexist_installed}")); the fixup must touch only dirs it created"
-fi
+## Exact mode (not `-perm -o+rx`, which tests only other-bits): the dir must stay
+## EXACTLY 0700, so a group-only widen (0750/0710) is caught too, not just an other widen.
+preexist_mode="$(stat -c %a -- "${preexist_installed}")"
+[ "${preexist_mode}" = 700 ] || fail "a PRE-EXISTING 0700 dest dir changed to mode ${preexist_mode} (must stay EXACTLY 0700); the fixup must touch only dirs it created"
 
 ## ---- perms: a PRE-EXISTING restricted dir whose path embeds a NEWLINE is NOT widened ----
 ## The pre-existing-dir set must carry each dir path NUL-exact, never split on newlines:
@@ -249,9 +250,8 @@ install -d -m 0700 -- "${nl_installed}"
 nl_rc=0
 DESTDIR="${nl_destdir}" "${subject}" "${nl_comp}" >/dev/null 2>&1 || nl_rc=$?
 [ "${nl_rc}" -eq 0 ] || fail "subject exited ${nl_rc} installing the newline component (wanted 0)"
-if [ -n "$(find "${nl_installed}" -maxdepth 0 -perm -o+rx)" ]; then
-   fail "a PRE-EXISTING 0700 dest dir with a newline in its path was widened (mode $(stat -c %a -- "${nl_installed}")); the pre-existing set must be carried NUL-exact, not split on newlines"
-fi
+nl_mode="$(stat -c %a -- "${nl_installed}")"
+[ "${nl_mode}" = 700 ] || fail "a PRE-EXISTING 0700 dest dir with a newline in its path changed to mode ${nl_mode} (must stay EXACTLY 0700); the pre-existing set must be carried NUL-exact, not split on newlines"
 
 ## ---- perms: a world-writable NEW dir is normalized to 0755, never left 0777 ----
 ## The fixup must set EXACTLY 0755 on dirs THIS install created, not an additive `go+rx`
@@ -270,8 +270,29 @@ DESTDIR="${ww_destdir}" "${subject}" "${ww_comp}" >/dev/null 2>&1 || ww_rc=$?
 ww_installed="${ww_destdir}/usr/libexec/comp_ww"
 if [ ! -d "${ww_installed}" ]; then
    fail "comp_ww usr/libexec dir not installed to DESTDIR (copying stub failed)"
-elif [ -n "$(find "${ww_installed}" -maxdepth 0 -perm /g+w,o+w)" ]; then
-   fail "a NEW install-created dir is group/other-writable (mode $(stat -c %a -- "${ww_installed}")); a world-writable dir holding a root-run privleap Command is an LPE -- the fixup must set 0755, not additive go+rx"
+elif [ "$(stat -c %a -- "${ww_installed}")" != 755 ]; then
+   fail "a NEW install-created dir is mode $(stat -c %a -- "${ww_installed}"), want EXACTLY 0755; a group/other-writable dir holding a root-run privleap Command is an LPE -- the fixup must set 0755, not additive go+rx"
+fi
+
+## ---- perms: a setgid NEW dir is normalized to EXACTLY 0755, special bit cleared ----
+## The fixup must CLEAR setuid/setgid/sticky, not only set the low bits. GNU chmod with a
+## 4-digit `0755` PRESERVES a directory's setgid bit, so a 2xxx source dir (or a new dir
+## created under a setgid dest parent) would land 2755 -- a setgid dir privleapd's root-run
+## Command writes into stamps its gid onto attacker-controlled files. The fixup uses 5-digit
+## `00755` (special-bits digit 0). cp -a preserves the source mode, so a 2755 source dir
+## reproduces the setgid NEW-dest case. Canary: a 4-digit `chmod 0755` leaves this 2755.
+sg_destdir="${work_dir}/setgid-dest"
+mkdir --parents -- "${sg_destdir}"
+sg_comp="$(make_comp comp_sg debian usr/lib/privleap/conf.d/sg.conf)"
+chmod 2755 -- "${sg_comp}/usr/libexec/comp_sg"
+sg_rc=0
+DESTDIR="${sg_destdir}" "${subject}" "${sg_comp}" >/dev/null 2>&1 || sg_rc=$?
+[ "${sg_rc}" -eq 0 ] || fail "subject exited ${sg_rc} installing comp_sg (wanted 0)"
+sg_installed="${sg_destdir}/usr/libexec/comp_sg"
+if [ ! -d "${sg_installed}" ]; then
+   fail "comp_sg usr/libexec dir not installed to DESTDIR (copying stub failed)"
+elif [ "$(stat -c %a -- "${sg_installed}")" != 755 ]; then
+   fail "a NEW install-created dir is mode $(stat -c %a -- "${sg_installed}"), want EXACTLY 0755 with special bits CLEARED; GNU chmod's 4-digit 0755 leaves setgid (2755) -- the fixup must use 5-digit 00755"
 fi
 
 ## ---- result -----------------------------------------------------------------

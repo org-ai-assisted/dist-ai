@@ -112,16 +112,32 @@ trap test_cleanup_handler EXIT
 ## TWO places (a strict-mode block AND the auto-run guard), so a token grep passes even
 ## when only the auto-run tail is regressed to an unguarded `main "$@"` (codex F10).
 _main_tripwire() {
-  ## DEBUG handler: abort (exit 97) the instant a top-level `main` INVOCATION is about to
-  ## run. BASH_COMMAND is the about-to-run command; its first word is `main` only for an
-  ## invocation (`main "$@"` / `main`), never a `main() {` definition (first word `main()`).
-  ## The DEBUG trap does not re-enter while this handler runs.
-  [ "${BASH_COMMAND%% *}" = main ] && exit 97
+  ## DEBUG handler: abort (exit 97) the instant a `main` function DEFINED IN the candidate
+  ## runs. Detect it by the CALL STACK, not by parsing BASH_COMMAND's first word (which a
+  ## `"main"` / `X=1 main` spelling evades). Under functrace bash labels the TOP-LEVEL script
+  ## scope itself as a synthetic "main" FUNCNAME frame, so a name-only `*" main "*` test fires
+  ## on every command -- the BASH_SOURCE pin is what distinguishes the HELPER's own main()
+  ## (defined in the candidate file) from that synthetic frame and from any runner frame.
+  ## FUNCNAME[i]'s defining file is BASH_SOURCE[i]. A `main() {` DEFINITION adds no frame, so
+  ## only an actual invocation trips this; the trap does not re-enter while the handler runs.
+  local n=${#FUNCNAME[@]} i
+  for (( i=0; i<n; i++ )); do
+    if [ "${FUNCNAME[i]}" = main ] && [ "${BASH_SOURCE[i]}" = "${_helper_under_probe}" ]; then
+      exit 97
+    fi
+  done
   return 0
 }
 
 helper_source_safe() {
-  local candidate="$1" rc
+  ## Echoes "safe" | "ranmain" | "sourcefail:<rc>" and returns 0 only for "safe". Source-safe
+  ## means sourcing BOTH never runs the candidate's main AND completes cleanly (rc 0): a helper
+  ## that exits non-zero on source (syntax error, failed dependency source, top-level `exit 1`)
+  ## is NOT source-safe either -- sourcing it would abort/corrupt the caller -- so any non-97
+  ## non-zero rc is a failure too, never silently accepted (the old `rc != 97` test did).
+  local candidate="$1" rc _helper_under_probe
+  ## The tripwire reads _helper_under_probe (subshell-local; visible to the DEBUG handler).
+  _helper_under_probe="${candidate}"
   ## set -o functrace is REQUIRED for the DEBUG trap to fire on a SOURCED file's commands
   ## (without it the handler never sees the sourced top-level `main`). Subshell-local.
   (
@@ -131,7 +147,20 @@ helper_source_safe() {
     source "${candidate}" >/dev/null 2>&1
   )
   rc=$?
-  [ "${rc}" -ne 97 ]
+  case "${rc}" in
+    0)
+      printf '%s' safe
+      return 0
+      ;;
+    97)
+      printf '%s' ranmain
+      return 1
+      ;;
+    *)
+      printf '%s' "sourcefail:${rc}"
+      return 1
+      ;;
+  esac
 }
 
 ## ---- WIRING (behavioral SUB-CHECK): dm-packaging-helper-script INVOKES the tool ---------
@@ -197,10 +226,8 @@ UNI
   ## (rather than RUNNING the whole tool) once the helper is source-able (was_executed
   ## auto-run guard). If the coupled developer-meta-files source-ability change has not
   ## landed/pinned yet, fail LOUD without ever sourcing -- never execute the tool.
-  if ! helper_source_safe "${helper}"; then
-    fail "WIRING: ${helper} is NOT source-safe -- sourcing it reaches an UNGUARDED top-level 'main' (the was_executed auto-run guard is missing/broken); refusing to drive it, as sourcing would run the real packaging tool (dry-run path)"
-    fail "WIRING: ${helper} is NOT source-safe -- same for the real path"
-  else
+  ## `if cmd` captures stdout AND neutralizes errexit on the non-safe verdict.
+  if helper_safety="$(helper_source_safe "${helper}")"; then
     printf '%s' '' > "${wire_rec}"
     run_wire_check --dry-run >/dev/null 2>&1 || true
     if grep --quiet -- '--dry-run' "${wire_rec}"; then
@@ -216,24 +243,63 @@ UNI
     else
       fail "WIRING: dm-clean-regenerable-caches not invoked on the real path (recorded: '$(cat -- "${wire_rec}" 2>/dev/null)')"
     fi
+  else
+    case "${helper_safety}" in
+      ranmain)
+        fail "WIRING: ${helper} is NOT source-safe -- sourcing it reaches an UNGUARDED top-level 'main' (the was_executed auto-run guard is missing/broken); refusing to drive it, as sourcing would run the real packaging tool"
+        ;;
+      sourcefail:*)
+        fail "WIRING: ${helper} is NOT source-safe -- sourcing it exits non-zero (rc=${helper_safety#sourcefail:}: a syntax error, a failed dependency source, or a top-level exit); refusing to drive it"
+        ;;
+      *)
+        fail "WIRING: ${helper} source-safety check returned an unexpected verdict '${helper_safety}'"
+        ;;
+    esac
   fi
 }
 
-if [ ! -d "${dm_checkout}/packages/kicksecure/helper-scripts" ]; then
-  if [ -n "${DERIVATIVE_MAKER_DIR:-}" ]; then
-    ## Explicitly pointed at a full checkout, yet the fragment is missing: a real
-    ## broken/partial checkout, not an absent superproject -> FATAL.
-    printf '%s\n' "FATAL: DERIVATIVE_MAKER_DIR='${DERIVATIVE_MAKER_DIR}' lacks packages/kicksecure/helper-scripts; the behavioral wiring test needs a full derivative-maker checkout." >&2
-    exit 1
+## Whether the WIRING sub-check can RUN is decided by the HELPER's OWN superproject, never
+## by ${HOME}/derivative-maker: dm-packaging-helper-script sources helper-scripts from
+## <helper-dir>/../../../../.. (5 levels up from usr/bin to the derivative-maker root), so
+## the sub-check is drivable iff THAT path carries packages/kicksecure/helper-scripts. Keying
+## on ${dm_checkout} (=${HOME}/derivative-maker when DERIVATIVE_MAKER_DIR is unset) wrongly
+## ENTERS the sub-check for a STANDALONE dmf checkout whenever ~/derivative-maker also exists,
+## then sourcing the standalone helper fails to find helper-scripts and both asserts falsely
+## fail. Echoes run | skip | fatal; reads only the helper path + the two env vars.
+wiring_subcheck_decision() {
+  local h="$1" superproject
+  superproject="$(cd -- "$(dirname -- "${h}")/../../../../.." 2>/dev/null && pwd)" || superproject=""
+  if [ -n "${superproject}" ] && [ -d "${superproject}/packages/kicksecure/helper-scripts" ]; then
+    printf '%s' run
+    return 0
   fi
-  ## Standalone dmf-only checkout (the sandbox sweep wires DEVELOPER_META_FILES_DIR, not
-  ## DERIVATIVE_MAKER_DIR): the helper sources helper-scripts from the superproject, so
-  ## SKIP ONLY this wiring sub-check. The behavioral safety phases below STILL RUN (they
-  ## are the whole point; an early exit here once masked every one of them).
-  printf '%s\n' "NOTE: skipping the dm-packaging-helper-script WIRING sub-check; '${dm_checkout}/packages/kicksecure/helper-scripts' absent (standalone dmf checkout; set DERIVATIVE_MAKER_DIR to include it). The behavioral safety phases still run." >&2
-else
-  run_wiring_sub_check
-fi
+  ## DERIVATIVE_MAKER_DIR explicitly points at a full checkout (and the helper resolves under
+  ## it, i.e. DEVELOPER_META_FILES_DIR did not redirect the helper elsewhere), yet the fragment
+  ## is missing: a real broken/partial checkout -> FATAL, not an absent-superproject skip.
+  if [ -n "${DERIVATIVE_MAKER_DIR:-}" ] && [ -z "${DEVELOPER_META_FILES_DIR:-}" ]; then
+    printf '%s' fatal
+    return 0
+  fi
+  printf '%s' skip
+  return 0
+}
+
+case "$(wiring_subcheck_decision "${helper}")" in
+  run)
+    run_wiring_sub_check
+    ;;
+  fatal)
+    printf '%s\n' "FATAL: DERIVATIVE_MAKER_DIR='${DERIVATIVE_MAKER_DIR:-}' but the helper's superproject lacks packages/kicksecure/helper-scripts; the behavioral wiring test needs a full derivative-maker checkout." >&2
+    exit 1
+    ;;
+  skip)
+    ## Standalone dmf-only checkout (the sandbox sweep wires DEVELOPER_META_FILES_DIR, not
+    ## DERIVATIVE_MAKER_DIR): the helper's superproject carries no helper-scripts, so SKIP ONLY
+    ## this wiring sub-check. The behavioral safety phases below STILL RUN (they are the whole
+    ## point; an early exit here once masked every one of them).
+    printf '%s\n' "NOTE: skipping the dm-packaging-helper-script WIRING sub-check; the helper's superproject carries no packages/kicksecure/helper-scripts (standalone dmf checkout; set DERIVATIVE_MAKER_DIR to a full checkout to include it). The behavioral safety phases still run." >&2
+    ;;
+esac
 
 root="${work}/tree"
 mkdir --parents -- "${root}"
@@ -383,21 +449,92 @@ was_executed() { [ "${BASH_SOURCE[0]}" = "${0}" ]; }
 main() { printf '%s' ran > "${SENTINEL}"; }
 main "$@"
 UNG
+## A non-bare `main` invocation (quoted or var-prefixed): a BASH_COMMAND first-word match
+## misses these; the FUNCNAME-stack tripwire catches main whatever the spelling.
+cat > "${htmp}/quoted-main" <<'QM'
+#!/bin/bash
+main() { printf '%s' ran > "${SENTINEL}"; }
+"main" "$@"
+QM
+cat > "${htmp}/prefixed-main" <<'PM'
+#!/bin/bash
+main() { printf '%s' ran > "${SENTINEL}"; }
+X=1 main "$@"
+PM
+## A helper that EXITS non-zero on source (here before an unguarded main): not source-safe
+## either -- sourcing it would abort the caller -- so it must be REJECTED, not accepted as
+## "not 97". The old `rc != 97` test accepted this.
+cat > "${htmp}/exits-first" <<'EF'
+#!/bin/bash
+main() { printf '%s' ran > "${SENTINEL}"; }
+source /nonexistent/helper-xyz 2>/dev/null || exit 1
+main "$@"
+EF
+
+## helper_source_safe echoes a verdict; capture it (quiet via command sub) and use its rc.
+## SENTINEL is a command-prefix assignment on helper_source_safe (visible to the sourced
+## candidate as a shell variable, the proven F10 pattern).
 sent_g="${htmp}/ran-guarded"
-sent_u="${htmp}/ran-unguarded"
-if SENTINEL="${sent_g}" helper_source_safe "${htmp}/guarded"; then
+if v="$(SENTINEL="${sent_g}" helper_source_safe "${htmp}/guarded")"; then
   pass "H: source-safety gate ACCEPTS a was_executed-guarded helper"
 else
-  fail "H: source-safety gate wrongly REJECTED a properly guarded helper"
+  fail "H: source-safety gate wrongly REJECTED a properly guarded helper (verdict '${v}')"
 fi
 check "H: guarded helper's main did NOT run on source" "$(file_state "${sent_g}")" "gone"
-if SENTINEL="${sent_u}" helper_source_safe "${htmp}/unguarded"; then
-  fail "H: source-safety gate ACCEPTED an UNGUARDED top-level main (token-grep false pass)"
-else
-  pass "H: source-safety gate REJECTS an unguarded top-level main"
-fi
-check "H: unguarded helper's main did NOT execute (trap aborted before it)" "$(file_state "${sent_u}")" "gone"
+
+## Each of these MUST be rejected AND must not have run main.
+h_reject() {
+  ## $1 label, $2 sentinel, $3 fixture, $4 expected-verdict
+  local label="$1" sent="$2" fixture="$3" want="$4" v
+  if v="$(SENTINEL="${sent}" helper_source_safe "${fixture}")"; then
+    fail "H: source-safety gate ACCEPTED ${label} (should reject; verdict '${v}')"
+  else
+    if [ "${v}" = "${want}" ]; then
+      pass "H: source-safety gate REJECTS ${label} (verdict ${v})"
+    else
+      fail "H: ${label} rejected but verdict '${v}' != expected '${want}'"
+    fi
+  fi
+  check "H: ${label} main did NOT execute during the probe" "$(file_state "${sent}")" "gone"
+}
+h_reject "an unguarded bare top-level main"  "${htmp}/ran-u"  "${htmp}/unguarded"      ranmain
+h_reject "an unguarded quoted \"main\""       "${htmp}/ran-q"  "${htmp}/quoted-main"    ranmain
+h_reject "an unguarded var-prefixed main"    "${htmp}/ran-p"  "${htmp}/prefixed-main"  ranmain
+h_reject "a helper that exits non-zero on source" "${htmp}/ran-e" "${htmp}/exits-first" sourcefail:1
 safe-rm --recursive --force -- "${htmp}"
+
+## Phase I: the WIRING sub-check gate keys on the HELPER's OWN superproject, never on
+## ${HOME}/derivative-maker (agy). A standalone helper (its 5-up carries no helper-scripts)
+## must SKIP even when a ~/derivative-maker with helper-scripts exists; a helper inside a
+## full checkout must RUN. HOME is set per-call so the canary is deterministic: the OLD
+## dm_checkout-keyed gate consulted ${HOME}/derivative-maker and would return 'run' here.
+itmp="$(mktemp --directory)"
+## Full checkout: helper 5-up (itmp/full) carries packages/kicksecure/helper-scripts.
+mkdir --parents -- "${itmp}/full/packages/kicksecure/helper-scripts"
+mkdir --parents -- "${itmp}/full/packages/kicksecure/developer-meta-files/usr/bin"
+full_helper="${itmp}/full/packages/kicksecure/developer-meta-files/usr/bin/dm-packaging-helper-script"
+printf '%s' x > "${full_helper}"
+## Standalone checkout: helper 5-up (itmp/standalone) has NO helper-scripts.
+mkdir --parents -- "${itmp}/standalone/packages/kicksecure/developer-meta-files/usr/bin"
+stand_helper="${itmp}/standalone/packages/kicksecure/developer-meta-files/usr/bin/dm-packaging-helper-script"
+printf '%s' x > "${stand_helper}"
+## A fake HOME that DOES carry the fragment -- the OLD gate would have used it to decide 'run'.
+fake_home="${itmp}/fakehome"
+mkdir --parents -- "${fake_home}/derivative-maker/packages/kicksecure/helper-scripts"
+
+check "I: full-checkout helper -> run" \
+  "$(wiring_subcheck_decision "${full_helper}")" "run"
+## Standalone helper, DEVELOPER_META_FILES_DIR set (standalone), DERIVATIVE_MAKER_DIR unset,
+## and a HOME that WOULD satisfy the old gate -> must still SKIP (not run, not fatal).
+check "I: standalone helper + present ~/derivative-maker -> skip (not keyed on HOME)" \
+  "$(HOME="${fake_home}" DEVELOPER_META_FILES_DIR="${itmp}/standalone" DERIVATIVE_MAKER_DIR="" \
+     wiring_subcheck_decision "${stand_helper}")" "skip"
+## Standalone helper under an EXPLICIT DERIVATIVE_MAKER_DIR (no DEVELOPER_META_FILES_DIR
+## redirect) -> broken full-checkout -> fatal.
+check "I: explicit DERIVATIVE_MAKER_DIR, fragment absent -> fatal" \
+  "$(HOME="${fake_home}" DEVELOPER_META_FILES_DIR="" DERIVATIVE_MAKER_DIR="${itmp}/standalone" \
+     wiring_subcheck_decision "${stand_helper}")" "fatal"
+safe-rm --recursive --force -- "${itmp}"
 
 if [ "${test_failures}" -ne 0 ]; then
   printf '%s\n' "FAILED: ${test_failures} assertion(s)." >&2

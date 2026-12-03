@@ -60,8 +60,23 @@ def _strip_token(tok: str) -> str:
     return tok.strip().strip('"').strip("'")
 
 
+## `has` invoked somewhere OTHER than a plain leading `has <tool>` -- a conditional
+## (`if ! has X`), a chained call (`cmd && has X`), a mid-line call. These are shapes
+## this simple matcher does not track; per no-reinvent-a-parser they are FAILED LOUDLY
+## as unparsed, never silently skipped (the drift guard must not let an untracked
+## required dep pass). `has` as a bare word (`[^\w./-]` or line start before it, then
+## whitespace + an arg) -- not `has_foo`, not `$has`.
+_HAS_CALL = re.compile(r"(?:^|[^\w./-])has\s+\S")
+_SHELL_OPS = frozenset({";", "|", "||", "&", "&&"})
+
+
 def _sanity_has_tokens(src: str) -> list[str]:
-    """Every `has <arg>` token inside the tb_sanity_tests() function body."""
+    """Every `has <arg>` token inside the tb_sanity_tests() function body.
+
+    Only the plain `has <args>` line shape is read. A `has` invocation in any other
+    shape is FAILED LOUDLY as unparsed (the untracked-dep guarantee), never silently
+    skipped -- a silent skip would let a required dep drift past this gate.
+    """
     lines = src.splitlines()
     start = None
     for i, line in enumerate(lines):
@@ -73,20 +88,54 @@ def _sanity_has_tokens(src: str) -> list[str]:
     for line in lines[start + 1:]:
         if re.match(r"^\}", line):  # closing brace at column 0 ends the function
             break
+        if not line.strip() or re.match(r"^\s*#", line):
+            continue  # blank or pure-comment line
         m = re.match(r"^\s*has\s+(\S.*?)\s*$", line)
-        if not m:
+        if m:
+            parts = m.group(1).split()
+            bad = [p for p in parts if p in _SHELL_OPS]
+            assert not bad, (
+                "tb_sanity_tests has a COMPOUND `has` line this drift guard cannot track "
+                f"simply (shell operator {bad}): {line.strip()!r} -- reduce it to a plain "
+                "`has <tool>` line, or extend this matcher")
+            for tok in parts:
+                stripped = _strip_token(tok)
+                if stripped:
+                    tokens.append(stripped)
             continue
-        for tok in m.group(1).split():
-            stripped = _strip_token(tok)
-            if stripped:
-                tokens.append(stripped)
+        ## Not the plain shape, yet it still INVOKES `has` -> an untracked required dep.
+        ## FAIL loudly (the guarantee), never silently skip.
+        assert not _HAS_CALL.search(line), (
+            "tb_sanity_tests invokes `has` in a shape this drift guard does not track "
+            f"(only a plain leading `has <tool>` is read): {line.strip()!r} -- reduce it "
+            "to a plain `has <tool>` line, or extend this matcher")
     return tokens
+
+
+## Strip shell `#` comments line by line: cut from the first `#` that starts a line (after
+## optional whitespace) or follows whitespace -- a comment boundary. A `#` inside `$#` /
+## `${#x}` (preceded by `$`/`{`, not whitespace) is left intact. Simple by design (the gate
+## files carry no `#` inside quoted strings); per no-reinvent-a-parser this handles the plain
+## case and does not try to model full shell quoting.
+_SHELL_COMMENT = re.compile(r"(^|\s)#.*$")
+
+
+def _strip_shell_comments(src: str) -> str:
+    return "\n".join(
+        _SHELL_COMMENT.sub(lambda m: m.group(1), line, count=1)
+        for line in src.splitlines()
+    )
 
 
 def _gate_covered_tokens(src: str) -> set[str]:
     """Tokens the gate checks: every `for _tool in ... do` list entry, plus any single
-    `command -v <literal>` probe (this is how sqop's separate SKIP check counts as coverage)."""
+    `command -v <literal>` probe (this is how sqop's separate SKIP check counts as coverage).
+
+    Comments are stripped FIRST: a commented-out `# command -v sqop` or `# for _tool in ...`
+    must NOT register as coverage, or the drift guard would falsely pass after the gate stops
+    enforcing that dependency."""
     covered: set[str] = set()
+    src = _strip_shell_comments(src)
     for block in re.findall(r"for\s+_tool\s+in(.*?)\bdo\b", src, re.DOTALL):
         for tok in block.replace("\\", " ").replace(";", " ").split():
             stripped = _strip_token(tok)
@@ -108,3 +157,42 @@ def test_every_sanity_tool_is_named_by_the_gate() -> None:
         "missing one would abort every e2e scenario opaquely instead of failing named: "
         + ", ".join(missing)
     )
+
+
+def test_unsupported_has_shape_fails_loudly() -> None:
+    ## The guarantee: a `has` call in a shape this matcher does not track is FAILED, never
+    ## silently skipped (a silent skip lets an untracked required dep drift past the gate).
+    ## RED on the old `if not m: continue` matcher, which skipped these shapes.
+    plain = "tb_sanity_tests() {\n   has id\n   has grep\n}\n"
+    assert _sanity_has_tokens(plain) == ["id", "grep"]
+    ## A pure comment mentioning the word is not a call -> still just the plain tokens.
+    commented = "tb_sanity_tests() {\n   ## the updater has to check these\n   has id\n}\n"
+    assert _sanity_has_tokens(commented) == ["id"]
+    ## A conditional `if ! has X` is an untracked shape -> loud failure.
+    cond = "tb_sanity_tests() {\n   has id\n   if ! has newtool; then :; fi\n}\n"
+    with pytest.raises(AssertionError):
+        _sanity_has_tokens(cond)
+    ## A chained `has X || die` is likewise untracked -> loud failure.
+    chained = "tb_sanity_tests() {\n   has id\n   has newtool || die\n}\n"
+    with pytest.raises(AssertionError):
+        _sanity_has_tokens(chained)
+
+
+def test_gate_coverage_ignores_commented_checks() -> None:
+    ## The guarantee: a COMMENTED-OUT gate check is NOT coverage. RED on the old regexes,
+    ## which scanned raw source and counted `# command -v sqop` / `# for _tool in curl`.
+    src = (
+        "# command -v sqop\n"
+        "## for _tool in curl gpg; do\n"
+        "for _tool in id grep; do\n"
+        "command -v sha256sum\n"
+        'msg="count is $# with ${#args} items"  # command -v decoy\n'
+    )
+    covered = _gate_covered_tokens(src)
+    ## Commented tokens must be absent; the decoy after a real `#` comment too.
+    assert "sqop" not in covered
+    assert "curl" not in covered
+    assert "gpg" not in covered
+    assert "decoy" not in covered
+    ## Real (uncommented) checks still register.
+    assert {"id", "grep", "sha256sum"} <= covered

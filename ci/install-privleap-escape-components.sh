@@ -72,8 +72,13 @@ me="${0##*/}"
 ## 0755 (the dh_fixperms target), which opens world-traverse AND clears any group/other WRITE
 ## bit. A plain additive `go+rx` would not: a permissive install umask (umask 000 -> a new
 ## rsync dir lands 0777) would leave a world-WRITABLE dir holding a root-run privleap Command,
-## an LPE (any user could swap the binary privleapd runs as root). The find maps source dir ->
-## dest, so only the component's own dirs are ever touched.
+## an LPE (any user could swap the binary privleapd runs as root). The chmod is 5-digit
+## `00755`, NOT 4-digit `0755`: GNU chmod PRESERVES a directory's setuid/setgid bits for a
+## 4-digit octal, so a 2xxx source dir (or a new dir created under a setgid dest parent)
+## would land 2755 -- a setgid dir privleapd's root Command writes into would stamp its gid
+## onto attacker-controlled files. The leading 0 of `00755` sets the special-bits digit to 0,
+## clearing setuid/setgid/sticky. The find maps source dir -> dest, so only the component's
+## own dirs are ever touched.
 ## Record (into pre_existing_dest_dirs) the dest dirs the component ships that ALREADY
 ## exist, for the fixup to skip. A module-global associative array carries the set
 ## across the install with NO serialization: `find -print0` feeds EXACT keys on BOTH
@@ -106,7 +111,7 @@ fixperms_installed_dirs() {
          if [ -n "${pre_existing_dest_dirs["${dest}"]:-}" ]; then
             continue
          fi
-         chmod 0755 -- "${dest}" || true
+         chmod 00755 -- "${dest}" || true
       done < <( find "${comp}/${sub}" -type d -print0 )
    done
 }
