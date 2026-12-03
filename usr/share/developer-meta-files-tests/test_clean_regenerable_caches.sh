@@ -318,6 +318,12 @@ wiring_subcheck_decision() {
   ##     checkout) to a masking 'skip' (codex + grok);
   ##   * CDPATH= : a RELATIVE dir arg otherwise resolves via an ambient CDPATH to the WRONG
   ##     tree, which also flips fatal -> skip (grok).
+  ## SCOPE (grok, low-confidence): the real dm-packaging-helper-script resolves its root
+  ## LOGICALLY (cd+pwd, no -P) and sources helper-scripts from it, so a dmf dir SYMLINKED OUT
+  ## of the checkout would make this RUN check's physical climb land off-tree and conservatively
+  ## 'skip' where the helper would 'run'. Accepted: the helper's own dir is never symlinked out
+  ## of our trees (there physical==logical), the miss is fail-safe (a skip, never a false
+  ## pass/fail), and -P stays required for the same-checkout identity compare above.
   superproject="$(CDPATH='' cd -P -- "$(dirname -- "${h}")/../../../../.." 2>/dev/null && pwd -P)" || superproject=""
   if [ -n "${superproject}" ] && [ -d "${superproject}/packages/kicksecure/helper-scripts" ]; then
     printf '%s' run
