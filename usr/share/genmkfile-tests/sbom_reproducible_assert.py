@@ -85,6 +85,19 @@ def main():
         "Build-Depends 'debhelper-compat' missing or an instance not scope=excluded "
         f"(got: {build_deps})",
     )
+    ## 5b. Build-Depends-Arch AND Build-Depends-Indep read too, not just plain Build-Depends.
+    ## Each sentinel (distinctive names set in the fixture control) must surface as an
+    ## excluded component. FAILS on the emitter that read only the Build-Depends field --
+    ## true regression for the arch/indep-only build-dependency completeness fix.
+    for sentinel in ("sbom-arch-builddep", "sbom-indep-builddep"):
+        instances = [one for one in components if one.get("name") == sentinel]
+        check(
+            bool(instances)
+            and all(one.get("scope") == "excluded" for one in instances),
+            f"arch/indep build dep '{sentinel}' present, every instance scope=excluded",
+            f"arch/indep build dep '{sentinel}' missing or an instance not scope=excluded "
+            f"(Build-Depends-Arch/Build-Depends-Indep dropped? got: {instances})",
+        )
     ## 6. NO build dependency may appear in the root's RUNTIME dependency graph -- the set of
     ## components REACHABLE from the root via dependsOn edges, DIRECT or TRANSITIVE: a scanner
     ## treats everything reachable from the root as shipped runtime attack surface, so a build

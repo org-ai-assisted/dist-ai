@@ -17,9 +17,12 @@
 ##   - the root component typed 'application'  -> non-uniform vs the 'library' deps
 ##   - Build-Depends dropped, or emitted unlabeled -> build-only tooling invisible, or
 ##     leaked into the runtime graph where a scanner counts it as shipped attack surface
+##   - only Build-Depends read, Build-Depends-Arch / Build-Depends-Indep dropped -> an
+##     arch- or indep-only build dependency silently missing from the build-supply-chain record
 ## The timestamp and type checks FAIL on the pre-change emitter (which emitted no timestamp and
 ## typed the root 'application'); the build-dep checks FAIL on the emitter that omitted
-## Build-Depends entirely -- so this is a true regression test, not a tautology.
+## Build-Depends entirely; the arch/indep check FAILS on the emitter that read only the plain
+## Build-Depends field -- so this is a true regression test, not a tautology.
 ##
 ## Hermetic: a throwaway source package (debian/control + debian/changelog, NO REUSE metadata
 ## so the opt-in 'reuse' license path stays off). Only python3-cyclonedx-lib + python3-packageurl
@@ -52,13 +55,18 @@ trap cleanup EXIT
 mkdir -- "${workdir}/debian"
 
 ## Section drives the component 'section' property; the two Depends become two dependency
-## components. No REUSE.toml -> the license path stays off.
+## components. No REUSE.toml -> the license path stays off. Build-Depends-Arch and
+## Build-Depends-Indep carry distinctive sentinel names: the emitter must read all three
+## build-dependency fields, so both sentinels must surface as excluded components. On the
+## pre-fix emitter (plain Build-Depends only) they are absent -> the arch/indep check fails.
 cat > "${workdir}/debian/control" <<'EOF'
 Source: sbomreprodemo
 Section: net
 Priority: optional
 Maintainer: Test <test@example.com>
 Build-Depends: debhelper-compat (= 13)
+Build-Depends-Arch: sbom-arch-builddep
+Build-Depends-Indep: sbom-indep-builddep
 Standards-Version: 4.7.2
 
 Package: sbomreprodemo
