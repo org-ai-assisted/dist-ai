@@ -170,12 +170,17 @@ def source_mode_tests(lockfile_sh, check):
           third.stdout.strip())
 
     ## LOCK_NAME per-key: same key skips, different key runs concurrently.
+    ## Sync on the holder's LOCKED line (wait_for_locked), NOT a fixed sleep: a
+    ## loaded host can leave the holder un-acquired past any fixed wait, so the
+    ## contender wins keyA and prints LOCKED -> a false FAIL. `locked and ...`
+    ## also pins non-vacuity (the holder must truly hold before we contend).
     holder = bg([src, 'keyA', '2'])
-    time.sleep(0.6)
+    locked = wait_for_locked(holder)
     same = run([src, 'keyA', '0'])
     other = run([src, 'keyB', '0'])
-    check('source: LOCK_NAME same key skips', 'LOCKED' not in same.stdout,
-          same.stdout.strip())
+    check('source: LOCK_NAME same key skips',
+          locked and 'LOCKED' not in same.stdout,
+          'locked=%s %r' % (locked, same.stdout.strip()))
     check('source: LOCK_NAME different key concurrent', 'LOCKED' in other.stdout,
           other.stdout.strip())
     holder.wait(timeout=15)
@@ -243,11 +248,15 @@ def wrap_mode_tests(lockfile_sh, check):
     ## collision-resistance: two keys that a naive '/'->'_slash_' substitution
     ## would alias ('a/b' vs the literal 'a_slash_b') must NOT share a lock, so
     ## a holder of one lets the other run concurrently.
-    holder = bg([lockfile_sh, 'cr/b', '--', 'sleep', '2'])
-    time.sleep(0.6)
+    ## Hold under 'cr/b' and sync on the held command's LOCKED line (wait_for_locked),
+    ## NOT a fixed sleep: a holder that has not yet acquired would let the twin run
+    ## with no contention at all, passing this VACUOUSLY. `locked and ...` pins that
+    ## the alias key really is held while the twin runs concurrently.
+    holder = bg([lockfile_sh, 'cr/b', '--', 'bash', '-c', 'echo LOCKED; sleep 2'])
+    locked = wait_for_locked(holder)
     twin = run([lockfile_sh, 'cr_slash_b', '--', 'echo', 'RAN'])
-    check('wrap: aliasing keys do not collide', 'RAN' in twin.stdout,
-          '%r rc=%d' % (twin.stdout.strip(), twin.returncode))
+    check('wrap: aliasing keys do not collide', locked and 'RAN' in twin.stdout,
+          'locked=%s %r rc=%d' % (locked, twin.stdout.strip(), twin.returncode))
     holder.wait(timeout=15)
 
 
