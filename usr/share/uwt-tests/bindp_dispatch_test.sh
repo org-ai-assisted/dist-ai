@@ -51,24 +51,10 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
-## bindp selection depends on uwtwrapper's default dispatch state. The wrapper
-## sources /etc/uwt.d/*.conf and /usr/local/etc/uwt.d/*.conf from HARDCODED
-## paths (deliberately not env-overridable, so a torification wrapper cannot be
-## pointed at rogue config). Host config present here would make the test
-## non-hermetic.
-## Mask the installed /etc/uwt.d hermetically (uwt-hermetic.bash): re-exec under a mount
-## namespace with the hardcoded uwt config dirs emptied, or SKIP where the kernel forbids
-## it. The guard loop below then sees empty dirs (and stays a safety net).
-# shellcheck source=./uwt-hermetic.bash
-source "$(dirname -- "$(readlink --canonicalize -- "$0")")/uwt-hermetic.bash"
-uwt_reexec_hermetic "$@"
-
-for host_conf in /etc/uwt.d/*.conf /usr/local/etc/uwt.d/*.conf; do
-   [ -e "${host_conf}" ] || continue
-   printf '%s\n' "FATAL: host uwt config present ('${host_conf}'); test is not hermetic against it" >&2
-   exit 1
-done
-
+## Resolve the subject + helper library and FATAL on an unreadable one BEFORE the
+## hermetic re-exec (matching the sibling lanes' check-then-reexec order): a missing
+## REQUIRED dependency is an environment bug -> exit 1, and that must win over the
+## kernel-cannot-unshare SKIP(77) uwt_reexec_hermetic would otherwise return first.
 [ -v UWT_REPO ] || UWT_REPO=""
 if [ -n "${UWT_REPO}" ]; then
    libexec_dir="${UWT_REPO}/usr/libexec/uwt"
@@ -90,6 +76,24 @@ if [ ! -r "${strings_bsh}" ]; then
    printf '%s\n' "set HELPER_SCRIPTS_PATH to a helper-scripts checkout, or install helper-scripts" >&2
    exit 1
 fi
+
+## bindp selection depends on uwtwrapper's default dispatch state. The wrapper
+## sources /etc/uwt.d/*.conf and /usr/local/etc/uwt.d/*.conf from HARDCODED
+## paths (deliberately not env-overridable, so a torification wrapper cannot be
+## pointed at rogue config). Host config present here would make the test
+## non-hermetic.
+## Mask the installed /etc/uwt.d hermetically (uwt-hermetic.bash): re-exec under a mount
+## namespace with the hardcoded uwt config dirs emptied, or SKIP where the kernel forbids
+## it. The guard loop below then sees empty dirs (and stays a safety net).
+# shellcheck source=./uwt-hermetic.bash
+source "$(dirname -- "$(readlink --canonicalize -- "$0")")/uwt-hermetic.bash"
+uwt_reexec_hermetic "$@"
+
+for host_conf in /etc/uwt.d/*.conf /usr/local/etc/uwt.d/*.conf; do
+   [ -e "${host_conf}" ] || continue
+   printf '%s\n' "FATAL: host uwt config present ('${host_conf}'); test is not hermetic against it" >&2
+   exit 1
+done
 
 test_dir="$(mktemp --directory)"
 cleanup_handler() {

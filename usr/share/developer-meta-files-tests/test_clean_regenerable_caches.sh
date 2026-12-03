@@ -103,15 +103,93 @@ test_cleanup_handler() {
 }
 trap test_cleanup_handler EXIT
 
-## ---- WIRING (behavioral): dm-packaging-helper-script INVOKES the tool ---------
+## ---- WIRING (behavioral SUB-CHECK): dm-packaging-helper-script INVOKES the tool ---------
 ## The helper is source-able (strict-in-main + was_executed guard), so source it and
 ## drive check_prerequisites with the EXTERNAL tools it shells out to replaced by
 ## recorder stubs on a reassigned MYDIR, `has` stubbed, and a throwaway source dir.
 ## This proves BOTH paths (dry-run and real) actually RUN dm-clean-regenerable-caches
 ## -- the invocation proof the old static grep could only approximate. Sourcing the
-## helper runs its top-level, which sources siblings relative to a real
-## derivative-maker tree, so a full checkout is required (the orchestrator wire sets
-## DERIVATIVE_MAKER_DIR); a standalone dmf-only checkout cannot source it.
+## helper runs its top-level, which sources siblings relative to a real derivative-maker
+## tree, so this is a SUB-CHECK that needs a full checkout. The orchestrator wires
+## DEVELOPER_META_FILES_DIR only (standalone), so it is the sweep that skips it.
+## It is ONLY a sub-check: the behavioral safety phases below need just ${tool} and MUST
+## run regardless -- an early `exit 77` here once aborted the whole test in a standalone
+## checkout, SILENTLY skipping every one of them.
+run_wiring_sub_check() {
+  local wire_stub_bin wire_rec wire_src
+  wire_stub_bin="${work}/stubbin"
+  wire_rec="${work}/clean-invocations"
+  mkdir --parents -- "${wire_stub_bin}"
+  cat > "${wire_stub_bin}/dm-clean-regenerable-caches" <<REC
+#!/bin/bash
+printf '%s\n' "\$*" >> "${wire_rec}"
+exit 0
+REC
+  ## check_prerequisites also shells out to dm-check-unicode (after the cleaner); stub
+  ## it so the probe never scans a tree.
+  cat > "${wire_stub_bin}/dm-check-unicode" <<'UNI'
+#!/bin/bash
+exit 0
+UNI
+  chmod +x -- "${wire_stub_bin}/dm-clean-regenerable-caches" "${wire_stub_bin}/dm-check-unicode"
+  ## A throwaway source dir satisfying check_prerequisites' structural checks: a
+  ## helper-scripts subdir, an existing binary dir, and NO empty dirs (its own gate).
+  wire_src="${work}/wire-src"
+  mkdir --parents -- "${wire_src}/packages/kicksecure/helper-scripts" "${wire_src}/bin"
+  printf '%s' x > "${wire_src}/packages/kicksecure/helper-scripts/.keep"
+  printf '%s' x > "${wire_src}/bin/.keep"
+  printf '%s' x > "${wire_src}/.keep"
+
+  ## Source the real helper in a subshell, then reassign its globals + stub `has` so
+  ## check_prerequisites reaches the cleaner against our stubs, not the real tree.
+  ## Called on the LHS of `|| true` below, so its whole body (the source included) runs
+  ## with errexit suppressed -- the helper's top-level is strict-mode-free (strict lives
+  ## in main) and the invocation we observe is control flow, not exit status.
+  run_wire_check() {
+    ## SC2034/SC2317: the reassigned globals and stubbed `has` are read/called by the
+    ## sourced check_prerequisites, which shellcheck cannot follow; SC1090: dynamic source.
+    # shellcheck disable=SC1090,SC2034,SC2317
+    (
+      source "${helper}" >/dev/null 2>&1
+      MYDIR="${wire_stub_bin}"
+      derivative_maker_source_code_dir="${wire_src}"
+      derivative_binary_dir="${wire_src}/bin"
+      has() { return 0; }
+      check_prerequisites "$@"
+    )
+  }
+
+  ## check_prerequisites takes the SCRIPT's own args and reads the reassigned
+  ## derivative_maker_source_code_dir global for the tree -- not a '-- <dir>' (parse_args
+  ## rejects a bare '--'). --dry-run selects the dry path; no args selects the real path.
+  ## SAFETY + COUPLING: the probe SOURCES the helper, which only DEFINES its functions
+  ## (rather than RUNNING the whole tool) once the helper is source-able (was_executed
+  ## auto-run guard). If the coupled developer-meta-files source-ability change has not
+  ## landed/pinned yet, fail LOUD without ever sourcing -- never execute the tool.
+  ## SC2016: the literal guard text is the search pattern on purpose, not an expansion.
+  # shellcheck disable=SC2016
+  if ! grep --quiet --fixed-strings -- 'was_executed "${BASH_SOURCE[0]}"' "${helper}"; then
+    fail "WIRING: ${helper} not source-able yet (was_executed guard absent) -- the developer-meta-files source-ability change must land/pin before this behavioral probe can source it (dry-run path)"
+    fail "WIRING: ${helper} not source-able yet (was_executed guard absent) -- same for the real path"
+  else
+    printf '%s' '' > "${wire_rec}"
+    run_wire_check --dry-run >/dev/null 2>&1 || true
+    if grep --quiet -- '--dry-run' "${wire_rec}"; then
+      pass "WIRING: check_prerequisites INVOKES dm-clean-regenerable-caches --dry-run (behavioral)"
+    else
+      fail "WIRING: dm-clean-regenerable-caches not invoked on the --dry-run path (recorded: '$(cat -- "${wire_rec}" 2>/dev/null)')"
+    fi
+
+    printf '%s' '' > "${wire_rec}"
+    run_wire_check >/dev/null 2>&1 || true
+    if [ -s "${wire_rec}" ] && ! grep --quiet -- '--dry-run' "${wire_rec}"; then
+      pass "WIRING: check_prerequisites INVOKES dm-clean-regenerable-caches on the real path (behavioral)"
+    else
+      fail "WIRING: dm-clean-regenerable-caches not invoked on the real path (recorded: '$(cat -- "${wire_rec}" 2>/dev/null)')"
+    fi
+  fi
+}
+
 if [ ! -d "${dm_checkout}/packages/kicksecure/helper-scripts" ]; then
   if [ -n "${DERIVATIVE_MAKER_DIR:-}" ]; then
     ## Explicitly pointed at a full checkout, yet the fragment is missing: a real
@@ -119,84 +197,13 @@ if [ ! -d "${dm_checkout}/packages/kicksecure/helper-scripts" ]; then
     printf '%s\n' "FATAL: DERIVATIVE_MAKER_DIR='${DERIVATIVE_MAKER_DIR}' lacks packages/kicksecure/helper-scripts; the behavioral wiring test needs a full derivative-maker checkout." >&2
     exit 1
   fi
-  ## No DERIVATIVE_MAKER_DIR and the superproject fragment is genuinely absent (a
-  ## standalone dmf-only checkout, e.g. the sandbox sweep without the full tree):
-  ## the helper's wiring sources helper-scripts from the superproject, so it cannot
-  ## run -> SKIP, exactly as test_determine_build_user does for the same absence.
-  printf '%s\n' "SKIP: behavioral wiring test needs a full derivative-maker checkout; '${dm_checkout}/packages/kicksecure/helper-scripts' absent (set DERIVATIVE_MAKER_DIR); a superproject fragment, absent in a standalone dmf component checkout." >&2
-  ## style-ok: allow-skip: dm-packaging-helper-script sources helper-scripts from the derivative-maker superproject, absent in a standalone dmf component checkout (DERIVATIVE_MAKER_DIR unset)
-  exit 77
-fi
-wire_stub_bin="${work}/stubbin"
-wire_rec="${work}/clean-invocations"
-mkdir --parents -- "${wire_stub_bin}"
-cat > "${wire_stub_bin}/dm-clean-regenerable-caches" <<REC
-#!/bin/bash
-printf '%s\n' "\$*" >> "${wire_rec}"
-exit 0
-REC
-## check_prerequisites also shells out to dm-check-unicode (after the cleaner); stub
-## it so the probe never scans a tree.
-cat > "${wire_stub_bin}/dm-check-unicode" <<'UNI'
-#!/bin/bash
-exit 0
-UNI
-chmod +x -- "${wire_stub_bin}/dm-clean-regenerable-caches" "${wire_stub_bin}/dm-check-unicode"
-## A throwaway source dir satisfying check_prerequisites' structural checks: a
-## helper-scripts subdir, an existing binary dir, and NO empty dirs (its own gate).
-wire_src="${work}/wire-src"
-mkdir --parents -- "${wire_src}/packages/kicksecure/helper-scripts" "${wire_src}/bin"
-printf '%s' x > "${wire_src}/packages/kicksecure/helper-scripts/.keep"
-printf '%s' x > "${wire_src}/bin/.keep"
-printf '%s' x > "${wire_src}/.keep"
-
-## Source the real helper in a subshell, then reassign its globals + stub `has` so
-## check_prerequisites reaches the cleaner against our stubs, not the real tree.
-## Called on the LHS of `|| true` below, so its whole body (the source included) runs
-## with errexit suppressed -- the helper's top-level is strict-mode-free (strict lives
-## in main) and the invocation we observe is control flow, not exit status.
-run_wire_check() {
-  ## SC2034/SC2317: the reassigned globals and stubbed `has` are read/called by the
-  ## sourced check_prerequisites, which shellcheck cannot follow; SC1090: dynamic source.
-  # shellcheck disable=SC1090,SC2034,SC2317
-  (
-    source "${helper}" >/dev/null 2>&1
-    MYDIR="${wire_stub_bin}"
-    derivative_maker_source_code_dir="${wire_src}"
-    derivative_binary_dir="${wire_src}/bin"
-    has() { return 0; }
-    check_prerequisites "$@"
-  )
-}
-
-## check_prerequisites takes the SCRIPT's own args and reads the reassigned
-## derivative_maker_source_code_dir global for the tree -- not a '-- <dir>' (parse_args
-## rejects a bare '--'). --dry-run selects the dry path; no args selects the real path.
-## SAFETY + COUPLING: the probe SOURCES the helper, which only DEFINES its functions
-## (rather than RUNNING the whole tool) once the helper is source-able (was_executed
-## auto-run guard). If the coupled developer-meta-files source-ability change has not
-## landed/pinned yet, fail LOUD without ever sourcing -- never execute the tool.
-## SC2016: the literal guard text is the search pattern on purpose, not an expansion.
-# shellcheck disable=SC2016
-if ! grep --quiet --fixed-strings -- 'was_executed "${BASH_SOURCE[0]}"' "${helper}"; then
-  fail "WIRING: ${helper} not source-able yet (was_executed guard absent) -- the developer-meta-files source-ability change must land/pin before this behavioral probe can source it (dry-run path)"
-  fail "WIRING: ${helper} not source-able yet (was_executed guard absent) -- same for the real path"
+  ## Standalone dmf-only checkout (the sandbox sweep wires DEVELOPER_META_FILES_DIR, not
+  ## DERIVATIVE_MAKER_DIR): the helper sources helper-scripts from the superproject, so
+  ## SKIP ONLY this wiring sub-check. The behavioral safety phases below STILL RUN (they
+  ## are the whole point; an early exit here once masked every one of them).
+  printf '%s\n' "NOTE: skipping the dm-packaging-helper-script WIRING sub-check; '${dm_checkout}/packages/kicksecure/helper-scripts' absent (standalone dmf checkout; set DERIVATIVE_MAKER_DIR to include it). The behavioral safety phases still run." >&2
 else
-  printf '%s' '' > "${wire_rec}"
-  run_wire_check --dry-run >/dev/null 2>&1 || true
-  if grep --quiet -- '--dry-run' "${wire_rec}"; then
-    pass "WIRING: check_prerequisites INVOKES dm-clean-regenerable-caches --dry-run (behavioral)"
-  else
-    fail "WIRING: dm-clean-regenerable-caches not invoked on the --dry-run path (recorded: '$(cat -- "${wire_rec}" 2>/dev/null)')"
-  fi
-
-  printf '%s' '' > "${wire_rec}"
-  run_wire_check >/dev/null 2>&1 || true
-  if [ -s "${wire_rec}" ] && ! grep --quiet -- '--dry-run' "${wire_rec}"; then
-    pass "WIRING: check_prerequisites INVOKES dm-clean-regenerable-caches on the real path (behavioral)"
-  else
-    fail "WIRING: dm-clean-regenerable-caches not invoked on the real path (recorded: '$(cat -- "${wire_rec}" 2>/dev/null)')"
-  fi
+  run_wiring_sub_check
 fi
 
 root="${work}/tree"
@@ -330,4 +337,4 @@ if [ "${test_failures}" -ne 0 ]; then
   printf '%s\n' "FAILED: ${test_failures} assertion(s)." >&2
   exit 1
 fi
-printf '%s\n' "OK: dm-clean-regenerable-caches auto-clean + wiring."
+printf '%s\n' "OK: dm-clean-regenerable-caches auto-clean (wiring sub-check where the superproject is present)."

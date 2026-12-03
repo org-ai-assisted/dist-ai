@@ -227,6 +227,32 @@ if [ -n "$(find "${preexist_installed}" -maxdepth 0 -perm -o+rx)" ]; then
    fail "a PRE-EXISTING 0700 dest dir was widened (mode $(stat -c %a -- "${preexist_installed}")); the fixup must touch only dirs it created"
 fi
 
+## ---- perms: a PRE-EXISTING restricted dir whose path embeds a NEWLINE is NOT widened ----
+## The pre-existing-dir set must carry each dir path NUL-exact, never split on newlines:
+## a newline-split snapshot key cannot match the full dest path, so the fixup would widen
+## (0755) a pre-existing restricted dir whose path contains a newline. Build the component
+## by hand (a newline would mangle make_comp's package path) with the perm-preserving cp -a
+## stub still active. Canary: the old newline-delimited snapshot split the path -> 0755.
+nl_destdir="${work_dir}/newline-dest"
+nl_comp="${work_dir}/comp_nl"
+mkdir --parents -- "${nl_comp}/debian"
+mkdir --parents -- "$(dirname -- "${nl_comp}/usr/lib/privleap/conf.d/nl.conf")"
+printf '%s\n' "[allow]" >"${nl_comp}/usr/lib/privleap/conf.d/nl.conf"
+## A shipped dir whose name embeds a literal newline (ANSI-C quoting, no printf format).
+nl_dir="${nl_comp}/usr/libexec/comp"$'\n'"nl"
+mkdir --parents -- "${nl_dir}"
+printf '%s\n' "sentinel" >"${nl_dir}/marker"
+chmod 0700 -- "${nl_dir}"
+## Pre-create the matching dest dir 0700 BEFORE the install; it must stay 0700.
+nl_installed="${nl_destdir}/usr/libexec/comp"$'\n'"nl"
+install -d -m 0700 -- "${nl_installed}"
+nl_rc=0
+DESTDIR="${nl_destdir}" "${subject}" "${nl_comp}" >/dev/null 2>&1 || nl_rc=$?
+[ "${nl_rc}" -eq 0 ] || fail "subject exited ${nl_rc} installing the newline component (wanted 0)"
+if [ -n "$(find "${nl_installed}" -maxdepth 0 -perm -o+rx)" ]; then
+   fail "a PRE-EXISTING 0700 dest dir with a newline in its path was widened (mode $(stat -c %a -- "${nl_installed}")); the pre-existing set must be carried NUL-exact, not split on newlines"
+fi
+
 ## ---- perms: a world-writable NEW dir is normalized to 0755, never left 0777 ----
 ## The fixup must set EXACTLY 0755 on dirs THIS install created, not an additive `go+rx`
 ## (which never clears the WRITE bit). A permissive install umask (umask 000 -> a new

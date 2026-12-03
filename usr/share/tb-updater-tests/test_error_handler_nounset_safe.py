@@ -134,6 +134,22 @@ REAL_GUI_SETUP = (
     'set -o nounset\n'
 )
 
+## Refuse an output_gui that no longer reaches the msgcollector --identifier call
+## via MSGCOLLECTOR_PATH: the stub tree below only isolates msgcollector if the real
+## output_gui routes through it, and the IDENTIFIER-unbound canary only bites on that
+## exact branch. A changed/older output_gui would otherwise drive the REAL binary (or
+## skip --identifier) and the test would pass vacuously -> DRIVE_UNUSABLE instead.
+REQUIRE_OUTPUT_GUI = (
+    'declare -f output_gui | grep --quiet --fixed-strings MSGCOLLECTOR_PATH || {\n'
+    '   printf \'%s\\n\' "output_gui no longer routes via MSGCOLLECTOR_PATH" >&2\n'
+    f'   exit {T.DRIVE_UNUSABLE}\n'
+    '}\n'
+    'declare -f output_gui | grep --quiet --fixed-strings -- --identifier || {\n'
+    '   printf \'%s\\n\' "output_gui no longer passes --identifier" >&2\n'
+    f'   exit {T.DRIVE_UNUSABLE}\n'
+    '}'
+)
+
 
 def _msgcollector_stub_dir():
     base = tempfile.mkdtemp()
@@ -151,9 +167,21 @@ def _msgcollector_stub_dir():
 def test_error_handler_real_output_gui_identifier_bound():
     stub_dir = _msgcollector_stub_dir()
     try:
+        ## TB_USE_MSGCOLLECTOR=None deletes any inherited value: output_gui takes the
+        ## CLI branch (which never references IDENTIFIER) when it is "false", so an
+        ## ambient "false" would route around the very reference under test and the
+        ## canary would pass vacuously. Cleared, output_gui defaults it to "" and
+        ## reaches the msgcollector --identifier branch deterministically.
         proc = T.drive_sourced_function(
             SCRIPT, "tb_error_handler", setup=REAL_GUI_SETUP,
-            env={**_CLEAR_HANDLER_GLOBALS, "MSGCOLLECTOR_PATH": stub_dir})
+            require=REQUIRE_OUTPUT_GUI,
+            env={**_CLEAR_HANDLER_GLOBALS,
+                 "TB_USE_MSGCOLLECTOR": None,
+                 "MSGCOLLECTOR_PATH": stub_dir})
+        assert proc.returncode != T.DRIVE_UNUSABLE, (
+            "output_gui no longer routes msgcollector --identifier via "
+            "MSGCOLLECTOR_PATH:\n" + proc.stderr
+        )
         combined = proc.stdout + proc.stderr
         assert "unbound variable" not in combined, (
             "the REAL output_gui hit an unbound variable under nounset "

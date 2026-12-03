@@ -83,6 +83,6 @@ uwt_reexec_hermetic() {
             mount -t tmpfs none "${_d}" || exit 99
          fi
       done
-      exec bash "$@"
+      exec bash -- "$@"
    ' bash "$0" "$@"
 }

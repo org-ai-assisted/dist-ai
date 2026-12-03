@@ -74,35 +74,36 @@ me="${0##*/}"
 ## rsync dir lands 0777) would leave a world-WRITABLE dir holding a root-run privleap Command,
 ## an LPE (any user could swap the binary privleapd runs as root). The find maps source dir ->
 ## dest, so only the component's own dirs are ever touched.
-## Print (one per line) the dest dirs the component ships that ALREADY exist, for the
-## fixup to skip. Newline-delimited to match this tool's conf-discovery convention; a
-## package dir path never contains a newline.
+## Record (into pre_existing_dest_dirs) the dest dirs the component ships that ALREADY
+## exist, for the fixup to skip. A module-global associative array carries the set
+## across the install with NO serialization: `find -print0` feeds EXACT keys on BOTH
+## sides, so a dir path containing any byte (a newline included) stays an exact key and
+## a pre-existing restricted dir is never widened by a split-path near-miss. (A string
+## return cannot carry NUL, so the set could not pass as a function argument NUL-safe.)
+declare -A pre_existing_dest_dirs=()
+
 snapshot_existing_dest_dirs() {
    local comp="$1" destdir="$2" sub srcdir dest
+   pre_existing_dest_dirs=()
    for sub in usr etc; do
       [ -d "${comp}/${sub}" ] || continue
       while IFS= read -r -d '' srcdir; do
          dest="${destdir%/}/${srcdir#"${comp}/"}"
          if [ -d "${dest}" ]; then
-            printf '%s\n' "${dest}"
+            pre_existing_dest_dirs["${dest}"]=1
          fi
       done < <( find "${comp}/${sub}" -type d -print0 )
    done
 }
 
 fixperms_installed_dirs() {
-   local comp="$1" destdir="$2" pre_snapshot="$3" sub srcdir dest line
-   local -A pre_existing=()
-   while IFS= read -r line; do
-      [ -n "${line}" ] || continue
-      pre_existing["${line}"]=1
-   done <<< "${pre_snapshot}"
+   local comp="$1" destdir="$2" sub srcdir dest
    for sub in usr etc; do
       [ -d "${comp}/${sub}" ] || continue
       while IFS= read -r -d '' srcdir; do
          dest="${destdir%/}/${srcdir#"${comp}/"}"
          [ -d "${dest}" ] || continue
-         if [ -n "${pre_existing["${dest}"]:-}" ]; then
+         if [ -n "${pre_existing_dest_dirs["${dest}"]:-}" ]; then
             continue
          fi
          chmod 0755 -- "${dest}" || true
@@ -192,12 +193,12 @@ main() {
    local -a uniq=()
    mapfile -t uniq < <( printf '%s\n' "${comps[@]}" | sort -u )
 
-   local rc="${scan_rc}" c pre_snapshot
+   local rc="${scan_rc}" c
    for c in "${uniq[@]}"; do
       printf '%s\n' "${me}: installing privleap-escape component over host: ${c}" >&2
       ## Snapshot the dest dirs that EXIST before this install, so the fixup widens
       ## only the dirs genmkfile creates (dh_fixperms scope), never a pre-existing one.
-      pre_snapshot="$( snapshot_existing_dest_dirs "${c}" "${destdir_abs}" )"
+      snapshot_existing_dest_dirs "${c}" "${destdir_abs}"
       ## `cd --` so a component dir named '-...' is a path, not an option; CDPATH
       ## cleared so a relative ${c} is never resolved via it. genmkfile_bin + destdir
       ## are already absolute (above), so they survive the cd.
@@ -205,7 +206,7 @@ main() {
          printf '%s\n' "${me}: WARN: genmkfile install failed for ${c}; its privleap-gated suite may test stale installed code" >&2
          rc=1
       fi
-      fixperms_installed_dirs "${c}" "${destdir_abs}" "${pre_snapshot}"
+      fixperms_installed_dirs "${c}" "${destdir_abs}"
    done
    return "${rc}"
 }
