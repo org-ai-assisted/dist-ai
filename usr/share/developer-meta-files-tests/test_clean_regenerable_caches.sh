@@ -103,6 +103,37 @@ test_cleanup_handler() {
 }
 trap test_cleanup_handler EXIT
 
+## Source-safety gate (BEHAVIORAL, not a token grep): source the candidate helper in a
+## subshell under a DEBUG trap that ABORTS the instant a top-level `main` invocation is
+## about to run. A properly guarded helper (was_executed false when sourced) never reaches
+## main, so the source completes (rc != 97); a regressed UNGUARDED `main "$@"` is caught
+## BEFORE it executes -- the trap exits 97 and the real packaging tool never runs.
+## WHY not grep the guard token: the helper carries `was_executed "${BASH_SOURCE[0]}"` in
+## TWO places (a strict-mode block AND the auto-run guard), so a token grep passes even
+## when only the auto-run tail is regressed to an unguarded `main "$@"` (codex F10).
+_main_tripwire() {
+  ## DEBUG handler: abort (exit 97) the instant a top-level `main` INVOCATION is about to
+  ## run. BASH_COMMAND is the about-to-run command; its first word is `main` only for an
+  ## invocation (`main "$@"` / `main`), never a `main() {` definition (first word `main()`).
+  ## The DEBUG trap does not re-enter while this handler runs.
+  [ "${BASH_COMMAND%% *}" = main ] && exit 97
+  return 0
+}
+
+helper_source_safe() {
+  local candidate="$1" rc
+  ## set -o functrace is REQUIRED for the DEBUG trap to fire on a SOURCED file's commands
+  ## (without it the handler never sees the sourced top-level `main`). Subshell-local.
+  (
+    set -o functrace
+    trap '_main_tripwire' DEBUG
+    # shellcheck disable=SC1090
+    source "${candidate}" >/dev/null 2>&1
+  )
+  rc=$?
+  [ "${rc}" -ne 97 ]
+}
+
 ## ---- WIRING (behavioral SUB-CHECK): dm-packaging-helper-script INVOKES the tool ---------
 ## The helper is source-able (strict-in-main + was_executed guard), so source it and
 ## drive check_prerequisites with the EXTERNAL tools it shells out to replaced by
@@ -166,11 +197,9 @@ UNI
   ## (rather than RUNNING the whole tool) once the helper is source-able (was_executed
   ## auto-run guard). If the coupled developer-meta-files source-ability change has not
   ## landed/pinned yet, fail LOUD without ever sourcing -- never execute the tool.
-  ## SC2016: the literal guard text is the search pattern on purpose, not an expansion.
-  # shellcheck disable=SC2016
-  if ! grep --quiet --fixed-strings -- 'was_executed "${BASH_SOURCE[0]}"' "${helper}"; then
-    fail "WIRING: ${helper} not source-able yet (was_executed guard absent) -- the developer-meta-files source-ability change must land/pin before this behavioral probe can source it (dry-run path)"
-    fail "WIRING: ${helper} not source-able yet (was_executed guard absent) -- same for the real path"
+  if ! helper_source_safe "${helper}"; then
+    fail "WIRING: ${helper} is NOT source-safe -- sourcing it reaches an UNGUARDED top-level 'main' (the was_executed auto-run guard is missing/broken); refusing to drive it, as sourcing would run the real packaging tool (dry-run path)"
+    fail "WIRING: ${helper} is NOT source-safe -- same for the real path"
   else
     printf '%s' '' > "${wire_rec}"
     run_wire_check --dry-run >/dev/null 2>&1 || true
@@ -332,6 +361,43 @@ check "G: unrelated 'scratch' dir SURVIVES the newline split" \
 check "G: the newline cache dir was removed" \
   "$(dir_state "${weird}/__pycache__")" "gone"
 safe-rm --recursive --force -- "${gtree}"
+
+## Phase H: the source-safety gate is BEHAVIORAL, not a token grep (codex F10). A
+## was_executed-guarded helper is ACCEPTED; an UNGUARDED top-level `main` is REJECTED
+## WITHOUT the real main ever running (the DEBUG trap aborts the source first). The
+## unguarded fixture carries the guard STRING in a comment, so a token grep would wrongly
+## accept it -- this phase FAILS if the gate ever regresses back to a grep.
+htmp="$(mktemp --directory)"
+cat > "${htmp}/guarded" <<'GRD'
+#!/bin/bash
+was_executed() { [ "${BASH_SOURCE[0]}" = "${0}" ]; }
+main() { printf '%s' ran > "${SENTINEL}"; }
+if was_executed "${BASH_SOURCE[0]}"; then
+   main "$@"
+fi
+GRD
+cat > "${htmp}/unguarded" <<'UNG'
+#!/bin/bash
+## guard string present so a naive grep still matches: was_executed "${BASH_SOURCE[0]}"
+was_executed() { [ "${BASH_SOURCE[0]}" = "${0}" ]; }
+main() { printf '%s' ran > "${SENTINEL}"; }
+main "$@"
+UNG
+sent_g="${htmp}/ran-guarded"
+sent_u="${htmp}/ran-unguarded"
+if SENTINEL="${sent_g}" helper_source_safe "${htmp}/guarded"; then
+  pass "H: source-safety gate ACCEPTS a was_executed-guarded helper"
+else
+  fail "H: source-safety gate wrongly REJECTED a properly guarded helper"
+fi
+check "H: guarded helper's main did NOT run on source" "$(file_state "${sent_g}")" "gone"
+if SENTINEL="${sent_u}" helper_source_safe "${htmp}/unguarded"; then
+  fail "H: source-safety gate ACCEPTED an UNGUARDED top-level main (token-grep false pass)"
+else
+  pass "H: source-safety gate REJECTS an unguarded top-level main"
+fi
+check "H: unguarded helper's main did NOT execute (trap aborted before it)" "$(file_state "${sent_u}")" "gone"
+safe-rm --recursive --force -- "${htmp}"
 
 if [ "${test_failures}" -ne 0 ]; then
   printf '%s\n' "FAILED: ${test_failures} assertion(s)." >&2
