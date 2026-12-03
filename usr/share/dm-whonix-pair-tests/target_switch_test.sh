@@ -13,10 +13,10 @@
 ##   - vm_state's kvm arm maps libvirt domstate onto the vbox vocabulary ('shut off'->poweroff,
 ##     'shut off'->poweroff, 'crashed'/running passthrough) via a virsh stub.
 ##   - virsh_session targets the per-user session (qemu:///session).
-##   - gating: --target kvm --mode functional dies SETUP_RC before any VM work (boots unported);
-##     --mode leak passes that gate and reaches the dm-vm-lock re-exec (construction is ported).
-##     The kvm leak LIVE-detection Phase-4 gate sits AFTER the boots (past the re-exec), so this
-##     define-only suite cannot reach it; it is covered by code review, not a no-VM unit test.
+##   - gating: BOTH kvm lanes (leak + functional) pass the top target dispatch and reach the
+##     dm-vm-lock re-exec with NO under-construction gate (the functional boot backends are ported).
+##     The live detection / boots sit AFTER the re-exec, so this define-only suite cannot reach
+##     them; they are covered by code review + the kvm_backend unit suite, not a no-VM unit test.
 ## Sources the REAL script define-only (EOF guard); no VM, no root.
 
 ## style-ok: R-003 -- 3-space indent to match the existing dm-whonix-pair-tests siblings.
@@ -183,19 +183,10 @@ vs_out="$(VIRSH='echo' LIBVIRT_URI='qemu:///session' virsh_session domstate dom0
 assert "virsh_session uses --connect qemu:///session" \
    grep --quiet --fixed-strings -- '--connect qemu:///session domstate dom0' <<< "${vs_out}"
 
-## Gate narrowing: the kvm FUNCTIONAL lane is still honestly WIP-gated before any VM work; the kvm
-## LEAK lane is LIVE (no under-construction gate) -- it passes the top target dispatch and reaches
-## the dm-vm-lock re-exec (this test stops at the stubbed re-exec, before any VM work).
-## functional+kvm: dies SETUP_RC "under construction" before any VM work.
-gate_out=''
-gate_rc=0
-gate_out="$( "${tool}" --target kvm --mode functional 2>&1 )" || gate_rc=$?
-assert "--target kvm --mode functional dies SETUP_RC (WIP boot gate)" test "${gate_rc}" -eq 2
-assert "--target kvm --mode functional reports 'under construction'" \
-   grep --quiet --fixed-strings -- 'under construction' <<< "${gate_out}"
-
-## leak+kvm: NO under-construction gate -- it proceeds to the dm-vm-lock re-exec. A dm-vm-lock
-## stub on PATH intercepts the exec and proves the gate was passed, with no real VM work.
+## Both kvm lanes are now LIVE: leak AND functional pass the top target dispatch and reach the
+## dm-vm-lock re-exec with NO under-construction gate (the functional boot backends are ported).
+## A dm-vm-lock stub on PATH intercepts the exec and proves the gate was passed, with no real VM
+## work. This define-only/no-VM suite cannot go past the re-exec; the boots are covered by review.
 not_grep() { ! grep --quiet --fixed-strings -- "$1" <<< "$2"; }
 lock_stub_dir="$(mktemp -d -t dmwp-lock.XXXXXX)"
 cat > "${lock_stub_dir}/dm-vm-lock" <<'LOCK'
@@ -203,13 +194,15 @@ cat > "${lock_stub_dir}/dm-vm-lock" <<'LOCK'
 printf '%s\n' 'LOCK-REEXEC-REACHED'
 LOCK
 chmod +x "${lock_stub_dir}/dm-vm-lock"
-leak_out=''
-leak_out="$( PATH="${lock_stub_dir}:${PATH}" "${tool}" --target kvm 2>&1 )" || true
+for gate_mode in leak functional; do
+   gate_out=''
+   gate_out="$( PATH="${lock_stub_dir}:${PATH}" "${tool}" --target kvm --mode "${gate_mode}" 2>&1 )" || true
+   assert "--target kvm --mode ${gate_mode} reaches the vm-lock re-exec (no WIP gate)" \
+      grep --quiet --fixed-strings -- 'LOCK-REEXEC-REACHED' <<< "${gate_out}"
+   assert "--target kvm --mode ${gate_mode} does NOT report 'under construction'" \
+      not_grep 'under construction' "${gate_out}"
+done
 safe-rm --recursive --force -- "${lock_stub_dir}"
-assert "--target kvm (leak) passes the WIP gate (reaches the vm-lock re-exec)" \
-   grep --quiet --fixed-strings -- 'LOCK-REEXEC-REACHED' <<< "${leak_out}"
-assert "--target kvm (leak) does NOT report 'under construction'" \
-   not_grep 'under construction' "${leak_out}"
 
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ] || exit 1

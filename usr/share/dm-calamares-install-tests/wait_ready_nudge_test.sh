@@ -78,9 +78,11 @@ chmod +x "${guestctl_stub}" "${vbox_stub}"
 source "${subject}"
 
 ## Drive the real wait_ready with a no-op keypress + fast clock, and catch die instead of exiting.
+## wait_ready wakes the display via the backend-aware gui_dpms_wake seam (gui-drive.bsh), so stub
+## THAT (not the raw gui_scan the pre-port lib used) -- otherwise the keypress is an undefined call.
 died=0
 # shellcheck disable=SC2317  ## called indirectly by the sourced wait_ready
-gui_scan() { :; }
+gui_dpms_wake() { :; }
 # shellcheck disable=SC2317  ## called indirectly by the sourced wait_ready
 sleep() { command sleep 0.2; }
 # shellcheck disable=SC2317  ## called indirectly by the sourced wait_ready

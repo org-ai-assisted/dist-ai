@@ -54,9 +54,10 @@ FAIL_RC=5
 GUESTCTL="${work}/guestctl"
 VBOXMANAGE="${work}/vboxmanage"
 export DM_CALAMARES_RESIZE_NUDGE_AFTER=0   ## nudge on the first poll
-## die() and gui_scan() the lib calls (gui-drive.bsh is NOT sourced here).
+## die() and gui_dpms_wake() the lib calls (gui-drive.bsh is NOT sourced here). wait_ready wakes
+## the display via the backend-aware gui_dpms_wake seam, not the raw gui_scan the pre-port lib used.
 die() { printf '%s\n' "${me}: DIE ${1}: ${2}" >&2; exit "${1}"; }
-gui_scan() { :; }
+gui_dpms_wake() { :; }
 
 # shellcheck source=../dm-smbios-reader-boot-tests/ocr-session.bsh
 source "${lib}"

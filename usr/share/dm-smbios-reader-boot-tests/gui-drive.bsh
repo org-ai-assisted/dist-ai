@@ -13,8 +13,12 @@
 ## The caller sets these globals before sourcing / calling:
 ##   vm         -- the target VM name (reassign to retarget, e.g. GW then WS)
 ##   me         -- program name (for messages / stuck-shot filenames)
-##   GUESTCTL   -- vbox-ctl-local path
-##   VBOXMANAGE -- VBoxManage path
+##   GUESTCTL   -- vbox-ctl-local (vbox) or kvm-ctl-local (kvm) path; both share the
+##                set1_scancodes tables + a name-based `chord`, so keyboard chords by NAME
+##                work on either backend with no raw-scancode replay.
+##   VBOXMANAGE -- VBoxManage path (vbox arm only)
+##   target     -- virtualbox (default) | kvm: selects the keyboard seam. Unset => virtualbox,
+##                so a caller that never sets it keeps the exact vbox scancode path.
 ##   TESSERACT  -- tesseract path
 ##   FAIL_RC    -- exit code used by die() on a GUI timeout
 ## and must define die() (printf to stderr + exit).
@@ -27,11 +31,45 @@
 ## style-ok: no-strict -- sourced-only fragment; a top-level 'set -o errexit'/
 ## 'nounset'/'pipefail' would leak into (and could kill) the sourcing shell.
 ## The caller-provided globals below are intentionally not assigned here.
-# shellcheck disable=SC2154  ## vm/me/GUESTCTL/VBOXMANAGE/TESSERACT/FAIL_RC are set by the sourcing tool
+# shellcheck disable=SC2154  ## vm/me/GUESTCTL/VBOXMANAGE/TESSERACT/FAIL_RC/target are set by the sourcing tool
 
-## Raw keyboard scancodes (make/break pairs), e.g. `gui_scan 1c 9c` = Enter.
+## Raw keyboard scancodes (make/break pairs), e.g. `gui_scan 1c 9c` = Enter. VBOX ONLY: a raw
+## set-1 stream (incl. held-modifier chords + e0-extended keys) that putScancodes replays
+## literally. The kvm backend has no equivalent raw-stream replay (kvm-ctl-local `key` auto-
+## releases + refuses break codes), so a kvm caller must drive the keyboard by NAME via the
+## chord helpers below, NOT gui_scan. Reserved for the vbox Calamares lane's arrow/alt-key nav.
 gui_scan() {
    "${VBOXMANAGE}" controlvm "${vm}" keyboardputscancode "$@" >/dev/null
+}
+
+## Shift-tap to keep a DPMS-blanked display awake. Backend seam: vbox replays the raw make/break
+## pair (byte-identical to the pre-port stream); kvm presses+releases Shift by name via the shared
+## chord verb. Best-effort on kvm (a transient console-not-ready must not abort an errexit caller).
+gui_dpms_wake() {
+   if [ "${target:-virtualbox}" = kvm ]; then
+      "${GUESTCTL}" "${vm}" chord shift >/dev/null 2>&1 || true
+   else
+      "${VBOXMANAGE}" controlvm "${vm}" keyboardputscancode 2a aa >/dev/null
+   fi
+}
+
+## Press Enter. vbox: raw make/break (1c 9c); kvm: the `enter` chord.
+gui_press_enter() {
+   if [ "${target:-virtualbox}" = kvm ]; then
+      "${GUESTCTL}" "${vm}" chord enter >/dev/null
+   else
+      "${VBOXMANAGE}" controlvm "${vm}" keyboardputscancode 1c 9c >/dev/null
+   fi
+}
+
+## Fire the Ctrl+Alt+T open-terminal global shortcut. vbox: the raw held-chord stream
+## (ctrl+alt+t make, then break in reverse); kvm: the `ctrl alt t` named chord.
+gui_open_terminal_shortcut() {
+   if [ "${target:-virtualbox}" = kvm ]; then
+      "${GUESTCTL}" "${vm}" chord ctrl alt t >/dev/null
+   else
+      "${VBOXMANAGE}" controlvm "${vm}" keyboardputscancode 1d 38 14 94 b8 9d >/dev/null
+   fi
 }
 
 ## Screenshot the guest and return its OCR text (plain) on stdout. A shot can fail
@@ -57,7 +95,7 @@ gui_wait_for() {
    local regex="$1" timeout="$2" what="$3" abort_regex="${4:-}" deadline text
    deadline=$(( SECONDS + timeout ))
    while [ "${SECONDS}" -lt "${deadline}" ]; do
-      "${VBOXMANAGE}" controlvm "${vm}" keyboardputscancode 2a aa >/dev/null
+      gui_dpms_wake
       text="$(gui_ocr)"
       if [[ "${text,,}" =~ ${regex} ]]; then
          return 0
@@ -111,7 +149,7 @@ gui_click_word() {
    local timeout="$2" nth="${3:-1}" what="${4:-${word}}" deadline coords cx cy
    deadline=$(( SECONDS + timeout ))
    while [ "${SECONDS}" -lt "${deadline}" ]; do
-      "${VBOXMANAGE}" controlvm "${vm}" keyboardputscancode 2a aa >/dev/null
+      gui_dpms_wake
       if coords="$(gui_locate_word "${word}" "${nth}")"; then
          read -r cx cy <<< "${coords}"
          "${GUESTCTL}" "${vm}" click "${cx}" "${cy}" >/dev/null

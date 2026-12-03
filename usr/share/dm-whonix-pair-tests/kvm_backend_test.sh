@@ -22,6 +22,9 @@
 ##     as the share source, and select_installed_sysmaint_offline(overlay, '', qcow2, base).
 ##   - on_exit kvm -> virsh destroy (not sharedfolder remove); disks restored to the base.
 ##   - story_pair_defined kvm -> virsh facts, not VBoxManage.
+##   - FUNCTIONAL arms: boot_gateway_functional (single boot, link up, NO filter-dump, warm clean-
+##     live), boot_workstation_user (user boot, NO sysmaint select; --local-repo -> kvm 9p attach),
+##     ws_func_reboot_sysmaint (clean-poweroff + sysmaint offline select on the overlay + restart).
 
 ## style-ok: R-003 -- 3-space indent to match the existing dm-whonix-pair-tests siblings.
 
@@ -483,6 +486,62 @@ kvm_restore_disks
 assert "kvm_restore_disks keeps the overlay when no base was recorded" test -e "${orphan_overlay}"
 assert "kvm_restore_disks does not repoint a disk whose base it cannot resolve" \
    absent "${defines}" '<source file='
+
+## === FUNCTIONAL lane kvm arms (boot_gateway_functional / boot_workstation_user / the functional
+## ws_func_reboot_sysmaint). Same stubs; the GUI terminal-reach (wait_ready/open_terminal) is
+## orthogonal OCR plumbing, so stub it to a no-op and assert the boot/NIC/select mechanics. ===
+
+## F1. boot_gateway_functional kvm: a SINGLE plain boot with the external NIC UP and NO filter-dump
+## (functional runs no leak oracle -- no two-boot pin dance, no trace), warm clean-live.
+true > "${virsh_log}"; true > "${defines}"; true > "${qemu_log}"; true > "${clean_live_calls}"
+gw_started='false'
+boot_gateway_functional
+assert "boot_gateway_functional marks the Gateway started" test "${gw_started}" = 'true'
+assert "boot_gateway_functional defines the external NIC link UP" contains "${defines}" '<link state="up"'
+assert "boot_gateway_functional attaches NO filter-dump (no leak oracle)" absent "${defines}" 'filter-dump'
+assert "boot_gateway_functional starts the Gateway ONCE (no pin dance)" \
+   test "$(grep -c "start ${gw}" "${virsh_log}")" -eq 1
+assert "boot_gateway_functional prepares the GW clean-live base warm" \
+   contains "${clean_live_calls}" "${gw} warm"
+
+## F2. boot_workstation_user kvm: boots the DEFAULT user session -- NO sysmaint grubenv select -- and
+## without --local-repo performs NO share attach. nowarm clean-live.
+true > "${sso_log}"; true > "${share_log}"; true > "${virsh_log}"; true > "${clean_live_calls}"
+ws_started='false'
+local_repo=""
+boot_workstation_user
+assert "boot_workstation_user marks the Workstation started" test "${ws_started}" = 'true'
+assert "boot_workstation_user does NOT select the SYSMAINT entry (boots user)" test ! -s "${sso_log}"
+assert "boot_workstation_user attaches NO share without --local-repo" test ! -s "${share_log}"
+assert "boot_workstation_user prepares the WS clean-live base nowarm" \
+   contains "${clean_live_calls}" "${ws} nowarm"
+
+## F2b. boot_workstation_user --local-repo: the kvm (9p) share attach is delegated via --target kvm,
+## steered at the resolved repo base.
+true > "${share_log}"; true > "${virsh_log}"
+local_repo='whonix'
+local_repo_base="${work}/localrepo"
+boot_workstation_user
+assert "boot_workstation_user --local-repo delegates the kvm (9p) share attach" \
+   contains "${share_log}" '--target kvm attach'
+assert "boot_workstation_user --local-repo steers the attach at the resolved base" \
+   contains "${share_log}" "base=${work}/localrepo"
+local_repo=""
+local_repo_base=""
+
+## F3. ws_func_reboot_sysmaint kvm: clean-poweroff the WS, reselect SYSMAINT offline on the overlay
+## (qcow2 + the clean-live base), restart, reach a terminal (stubbed). Only the WS is touched.
+# shellcheck disable=SC2317  ## called by ws_func_reboot_sysmaint
+wait_ready() { :; }
+# shellcheck disable=SC2317  ## called by ws_func_reboot_sysmaint
+open_terminal() { :; }
+true > "${sso_log}"; true > "${virsh_log}"
+STUB_DOMSTATE='running' ws_func_reboot_sysmaint
+assert "ws_func_reboot_sysmaint kvm clean-powers-off the WS (shutdown)" \
+   contains "${virsh_log}" "shutdown ${ws}"
+assert "ws_func_reboot_sysmaint kvm reselects SYSMAINT offline on the overlay + clean-live base" \
+   test "$(cat -- "${sso_log}")" = "${ws_overlay}  qcow2 $(readlink --canonicalize-missing -- "$(kvm_clean_live_path "${ws}")")"
+assert "ws_func_reboot_sysmaint kvm restarts the Workstation" contains "${virsh_log}" "start ${ws}"
 
 ## 10. NOTHING in the kvm path shelled VBoxManage: the recorder stub above captured every call, so an
 ## empty vbox_log is PROOF of absence (not the vacuous grep of logs a VBoxManage call never reaches).

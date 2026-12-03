@@ -20,9 +20,10 @@
 ## open_terminal), then drive run_release_check_battery with an exec_fn that calls run_check.
 ##
 ## This is a pure library: it defines functions only, no top-level code. The caller MUST
-## already source gui-drive.bsh (gui_scan/gui_ocr), vbox-session.bsh (gc_run) and
+## already source gui-drive.bsh (the gui_* helpers + the backend-aware keyboard seam
+## gui_dpms_wake/gui_press_enter/gui_open_terminal_shortcut), vbox-session.bsh (gc_run) and
 ## release-checks.bsh (RELEASE_CHECK_SESSION/RELEASE_CHECK_DESC), and set the globals these
-## read: vm, GUESTCTL, VBOXMANAGE, me, FAIL_RC, and optionally shot_dir + check_log (both
+## read: vm, GUESTCTL, VBOXMANAGE, target, me, FAIL_RC, and optionally shot_dir + check_log (both
 ## referenced as ${x:-}, so a caller that leaves them UNSET is fine even under nounset --
 ## dm-whonix-pair --mode functional sets neither). The resize-nudge env knob keeps its dm-calamares name
 ## (DM_CALAMARES_RESIZE_NUDGE_AFTER) for its existing callers/tests.
@@ -30,7 +31,7 @@
 ## style-ok: no-strict -- sourced-only fragment; a top-level 'set -o errexit'/
 ## 'nounset'/'pipefail' would leak into (and could kill) the sourcing shell.
 ## The caller-provided globals below are intentionally not assigned here.
-# shellcheck disable=SC2154  ## vm/me/GUESTCTL/VBOXMANAGE/FAIL_RC/shot_dir/check_log are set by the sourcing tool
+# shellcheck disable=SC2154  ## vm/me/GUESTCTL/VBOXMANAGE/target/FAIL_RC/shot_dir/check_log are set by the sourcing tool
 
 ## Poll until the guest desktop reaches a full-resolution mode (past the 800x600 software
 ## framebuffer), Shift-tapping each round to defeat DPMS blanking. Resize-nudge fallback:
@@ -43,7 +44,7 @@ wait_ready() {
    nudge_after="${DM_CALAMARES_RESIZE_NUDGE_AFTER:-$(( timeout / 3 ))}"
    deadline=$(( start + timeout ))
    while [ "${SECONDS}" -lt "${deadline}" ]; do
-      gui_scan 2a aa
+      gui_dpms_wake
       res="$("${GUESTCTL}" "${vm}" res 2>/dev/null || true)"
       width="${res% *}"
       if [[ "${width}" =~ ^[0-9]+$ ]] && [ "${width}" -ge 1024 ]; then
@@ -52,7 +53,12 @@ wait_ready() {
       ## One-shot on SUCCESS only: if the host rejects the hint (VM transiently locked / not
       ## running) leave nudged=0 so the next poll retries, and do NOT write the marker -- it
       ## must record a nudge that actually fired, never a failed attempt (no fabricated signal).
-      if [ "${nudged}" -eq 0 ] && [ "$(( SECONDS - start ))" -ge "${nudge_after}" ]; then
+      ## VBOX ONLY: the resize nudge is a VBoxManage setvideomodehint, which has no libvirt/QMP
+      ## equivalent. A kvm guest resizes via its own virtio-gpu/agent (and its default console is
+      ## not the vbox 800x600 software framebuffer), so skip the nudge there and let the full-res
+      ## gate decide on its own -- never a fabricated videomode signal.
+      if [ "${target:-virtualbox}" != kvm ] \
+         && [ "${nudged}" -eq 0 ] && [ "$(( SECONDS - start ))" -ge "${nudge_after}" ]; then
          printf '%s\n' "${me}: NOTICE: full-res auto-resize not reached after ${nudge_after}s -- issuing one-shot setvideomodehint 1280x800 fallback nudge (GA must still honour it; the non-degenerate full-res shot gate still decides)"
          if "${VBOXMANAGE}" controlvm "${vm}" setvideomodehint 1280 800 32 >/dev/null 2>&1; then
             nudged=1
@@ -78,8 +84,8 @@ open_terminal() {
    deadline=$(( SECONDS + 150 ))
    while [ "${SECONDS}" -lt "${deadline}" ]; do
       if [ "$(( SECONDS - last_fire ))" -ge 20 ]; then
-         gui_scan 2a aa
-         gui_scan 1d 38 14 94 b8 9d
+         gui_dpms_wake
+         gui_open_terminal_shortcut
          last_fire="${SECONDS}"
       fi
       sleep 5
@@ -139,7 +145,7 @@ run_check() {
    session="${RELEASE_CHECK_SESSION[${num}]}"
    printf '%s' "clear; M=CHK; rm -f /var/tmp/dmcheck-${num}.rc; ${cmd} > /var/tmp/dmcheck-${num}.out 2>&1; rc=\$?; echo \${rc} > /var/tmp/dmcheck-${num}.rc; sync; if [ \${rc} -eq 0 ]; then echo DM\${M}PASSMARK; else echo DM\${M}FAILMARK; fi" \
       | "${GUESTCTL}" "${vm}" type-stdin >/dev/null
-   gui_scan 1c 9c
+   gui_press_enter
    ## let `clear` + the rm + the command start before the first poll (so the command echo,
    ## which holds the literal-var marker, is gone and the stale .rc is already removed).
    sleep 3
@@ -170,7 +176,7 @@ run_check() {
          return 1
       fi
       ## FALLBACK: OCR the marker, for a GA-less image where gc_run cannot reach the guest.
-      gui_scan 2a aa
+      gui_dpms_wake
       text="$(gui_ocr)"
       if [[ "${text,,}" =~ dmchkpassmark ]]; then
          printf '%s\n' "${me}: check ${num} PASS"

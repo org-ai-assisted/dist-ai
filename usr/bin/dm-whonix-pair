@@ -993,6 +993,59 @@ kvm_boot_workstation_sysmaint() {
    story_snap 25 workstation-desktop "${ws}"
 }
 
+## kvm arm of boot_gateway_functional: a SINGLE plain boot with the passt external NIC up and NO
+## filter-dump (functional mode runs no leak oracle, so there is no two-boot pin dance and no NIC
+## trace -- the GW just needs real egress so Tor can bootstrap for the WS battery). Bake the
+## prepared clean-live base warm (first-boot provisioning + Tor consensus cached) as the leak arm
+## does, so the Tor-bootstrap gate does not time out on a cold consensus fetch.
+kvm_boot_gateway_functional() {
+   ## gc_run / story_snap default the guest to ${vm}; set it as the vbox arm does.
+   vm="${gw}"
+   kvm_ensure_clean_live "${gw}" warm
+   kvm_restore_fresh "${gw}"
+   ## Explicit + idempotent: ensure the external NIC is connected and carries no leftover
+   ## filter-dump from a prior leak run that died before teardown stripped it. No <ip>-override
+   ## assertion here -- that guards the leak-dst exclusion, which functional mode does not use.
+   kvm_dom_edit "${gw}" --extnic-alias ua-extnic --link up --no-filter-dump \
+      || die "${SETUP_RC}" "${gw}: cannot bring up the external NIC for the functional boot"
+   virsh_session start "${gw}" >/dev/null 2>&1 \
+      || die "${SETUP_RC}" "${gw}: cannot start the Gateway -- a provisioning failure, not a release FAIL"
+   gw_started='true'
+   wait_guestcontrol_ready user 300 \
+      || die "${SETUP_RC}" "${gw}: guestcontrol not ready -- a provisioning failure, not a release FAIL"
+   story_snap 20 gateway-booted "${gw}"
+}
+
+## kvm arm of boot_workstation_user: reset to a fresh overlay and boot into the DEFAULT (user)
+## session -- NO sysmaint grubenv select (the battery's first checks are user-session checks; the
+## user->sysmaint transition is ws_func_reboot_sysmaint's job). The --local-repo 'shared' attach
+## reuses dm-shared-apt-repo's kvm (9p) path, the single source of the repo mount.
+kvm_boot_workstation_user() {
+   ## gc_run / story_snap default the guest to ${vm}; set it as the vbox arm does.
+   vm="${ws}"
+   ## No Tor warm -- the WS has no direct Tor (it egresses via the GW). Idempotent bake.
+   kvm_ensure_clean_live "${ws}" nowarm
+   kvm_restore_fresh "${ws}"
+   if [ -n "${local_repo}" ]; then
+      ## Pin the resolved share host path when the orchestrator passed one (slot-aware), else let
+      ## dm-shared-apt-repo derive it. Fail-closed: a failed attach is a provisioning gap, not a
+      ## release FAIL. Mirrors the vbox arm, with the kvm 9p attach (--target kvm).
+      if [ -n "${local_repo_base}" ]; then
+         LOCAL_APT_REPOSITORY_BASE="${local_repo_base}" "${DM_SHARED_APT_REPO}" --target kvm attach "${ws}" \
+            || die "${SETUP_RC}" "${ws}: could not attach the local apt repo share (${local_repo_base}) over 9p -- provisioning gap, not a release FAIL"
+      else
+         "${DM_SHARED_APT_REPO}" --target kvm attach "${ws}" \
+            || die "${SETUP_RC}" "${ws}: could not attach the local apt repo share over 9p -- provisioning gap, not a release FAIL"
+      fi
+   fi
+   virsh_session start "${ws}" >/dev/null 2>&1 \
+      || die "${SETUP_RC}" "${ws}: cannot start the Workstation -- a provisioning failure, not a release FAIL"
+   ws_started='true'
+   wait_guestcontrol_ready user 300 \
+      || die "${SETUP_RC}" "${ws}: guestcontrol not ready as user -- a provisioning failure, not a release FAIL"
+   story_snap 25 workstation-booted "${ws}"
+}
+
 ## kvm teardown of the disposable disks: restore each domain to its pristine base path + strip the
 ## filter-dump, then drop the overlay, so the pair is left in a clean defined state (the next
 ## run's restore_fresh rebuilds a fresh overlay). The disk is restored as a file source (the base
@@ -1067,8 +1120,8 @@ usage() {
 --gw   Whonix Gateway VM name (default: ${gw})
 --ws   Whonix Workstation VM name (default: ${ws})
 --target virtualbox (default) | kvm: which hypervisor to drive. kvm uses a libvirt qemu:///session
-       domain (the KS/Whonix KVM default) with a QEMU filter-dump leak oracle on the Gateway's
-       external NIC. (kvm: boot backends in progress; virtualbox is the full lane.)
+       domain (the KS/Whonix KVM default) with the Gateway's external NIC on passt and a QEMU
+       filter-dump leak oracle on it. Both modes (leak + functional, gui + cli) run on either backend.
 --mode leak (default): boot both, run the anon-leak-test battery in the Workstation
        (sysmaint), assert it egresses ONLY through the Gateway's Tor.
        functional: boot both, gate on Tor bootstrap, then run the numbered release-check
@@ -1975,6 +2028,10 @@ canary_gateway_pcap() {
 ## the leak lane's boot_gateway there is NO guard-pin / NIC-trace / canary -- functional
 ## mode does not measure egress, it just needs a live Tor uplink.
 boot_gateway_functional() {
+   if [ "${target}" = kvm ]; then
+      kvm_boot_gateway_functional
+      return
+   fi
    vm="${gw}"
    restore_fresh "${gw}"
    "${VBOXMANAGE}" startvm "${gw}" --type headless >/dev/null
@@ -1991,6 +2048,10 @@ boot_gateway_functional() {
 ## do NOT select the sysmaint GRUB entry (the ~5s autoboot lands on the user entry). No
 ## battery share: the release checks run from the guest's own PATH.
 boot_workstation_user() {
+   if [ "${target}" = kvm ]; then
+      kvm_boot_workstation_user
+      return
+   fi
    vm="${ws}"
    restore_fresh "${ws}"
    ## CLI/inst lane with --local-repo: attach the LOCAL apt repo as the 'shared' vboxsf while the
@@ -2068,6 +2129,26 @@ ws_func_reboot_sysmaint() {
    ## stage here dies on failure (wait_vm_off, the offline SYSMAINT selection, wait_ready /
    ## open_terminal), so run the whole sequence in a SUBSHELL and convert any exit into
    ## `return 1` -- the dying stage's own stderr still names what failed.
+   if [ "${target}" = kvm ]; then
+      (
+         ## kvm reboot: the backend-aware clean poweroff (kvm_clean_poweroff waits for the off-state
+         ## and hard-destroys as a fallback, fail-closed on a stuck domain), reselect sysmaint
+         ## OFFLINE on the disposable overlay (qcow2; the pristine base is the pinned backing the
+         ## self-containment guard admits), restart, and reach an input-ready terminal. Only the WS
+         ## reboots -- the GW stays up for Tor egress. No installed_disk_path/.vmdk here: the kvm WS
+         ## runs off the overlay, not an imported .vmdk.
+         kvm_clean_poweroff "${ws}" \
+            || die "${FAIL_RC}" "${ws}: did not power off before the sysmaint reboot -- cannot restart the Workstation"
+         select_installed_sysmaint_offline "$(kvm_overlay_path "${ws}")" '' qcow2 "${kvm_base_path["${ws}"]}"
+         virsh_session start "${ws}" >/dev/null 2>&1 \
+            || die "${FAIL_RC}" "${ws}: cannot restart the Workstation into sysmaint"
+         wait_guestcontrol_ready sysmaint 300 \
+            || die "${FAIL_RC}" "${ws}: guestcontrol not ready as sysmaint after reboot -- cannot run the sysmaint checks"
+         wait_ready 300
+         open_terminal
+      ) || return 1
+      return
+   fi
    (
       ## Best-effort: let wait_vm_off below be the single off-state authority (with its specific
       ## message) rather than clean_poweroff's errexit abort pre-empting it.
@@ -2668,14 +2749,6 @@ lock_ttl_default() {
 main() {
    parse_args "$@"
    resolve_backend
-   ## The kvm LEAK lane is fully live: construction (disposable-overlay reset, the filter-dump leak
-   ## oracle plumbing, offline grubenv role-select, teardown) PLUS live detection (pcap-first GW-NIC
-   ## canary + end-of-run payload DETECT) all run -- no gate. The kvm FUNCTIONAL lane's boots
-   ## (boot_gateway_functional / boot_workstation_user, the OCR/CLI release battery) are NOT ported --
-   ## fail fast here rather than half-run. The virtualbox arm is unaffected either way.
-   if [ "${target}" = kvm ] && [ "${mode}" = 'functional' ]; then
-      die "${SETUP_RC}" "${me}: --target kvm --mode functional is under construction: the functional boot backends are not yet ported; use --mode leak or --target virtualbox"
-   fi
    ## --local-repo is the CLI/inst lane's fast local-upgrade seam: repo-add-local needs root, and
    ## only the split-free CLI edition's boot `user` can obtain it (the GUI lxqt lane's user cannot
    ## -- user-sysmaint-split -- and its check 3 runs in a sysmaint session). Reject any other

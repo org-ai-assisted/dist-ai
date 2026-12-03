@@ -60,16 +60,17 @@ export GUESTCTL="${work}/guestctl"
 # shellcheck disable=SC1090
 source "${subject}"
 
-## Stub the in-guest boundaries. gui_scan sends scancodes; sleep paces the real poll -- both
-## no-ops here. gc_run serves the .rc (completion) and .out (failure output); gui_ocr serves
-## the fallback marker. Values are controlled per-case via TEST_RC / TEST_OUT / TEST_OCR.
+## Stub the in-guest boundaries. run_check presses Enter via gui_press_enter and wakes the display
+## via gui_dpms_wake (the backend-aware gui-drive.bsh seam -- not the raw gui_scan of the pre-port
+## lib); sleep paces the real poll -- all no-ops here. gc_run serves the .rc (completion) and .out
+## (failure output); gui_ocr serves the fallback marker. Controlled per-case via TEST_RC/OUT/OCR.
 TEST_RC=""
 TEST_OUT=""
 TEST_OCR=""
 # shellcheck disable=SC2317
-gui_scan() {
-   return 0
-}
+gui_press_enter() { return 0; }
+# shellcheck disable=SC2317
+gui_dpms_wake() { return 0; }
 # shellcheck disable=SC2317
 sleep() {
    return 0
