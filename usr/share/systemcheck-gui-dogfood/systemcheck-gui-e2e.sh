@@ -241,19 +241,24 @@ holder_is_labwc() {
 ## `<spool>/*_messagex` glob, and never pulled back into ./out. Progressbar fifos are untouched.
 ## Records the stash path in the gui_spool_stash global for cleanup's restore_gui_spool.
 stash_gui_spool() {
-  local spool="${1}" stash f base
+  local spool="${1}" stash="" f base
   gui_spool_stash=""
   [ -d "${spool}" ] || return 0
-  stash="${spool}/.dogfood-stash"
   for f in "${spool}"/*_messagex "${spool}"/*_passivepopupqueuex; do
     [ -e "${f}" ] || continue
-    mkdir --parents -- "${stash}" 2>/dev/null || return 0
+    if [ -z "${stash}" ]; then
+      ## Per-run unique dir (mktemp) so a prior run's un-restored popup is never
+      ## clobbered by this run's stash. Hidden + not matched by the daemon glob.
+      stash="$(mktemp --directory -- "${spool}/.dogfood-stash.XXXXXX")" || return 1
+      ## Record NOW (before the moves) so cleanup restores partial moves on abort.
+      gui_spool_stash="${stash}"
+    fi
     base="$(basename -- "${f}")"
-    mv -- "${f}" "${stash}/${base}" 2>/dev/null || true
+    ## Fail-closed: a popup we cannot move OUT of the spool would be redrawn and
+    ## captured as a false success, so a stash failure MUST abort the run (the
+    ## caller exits non-zero), never return 0 leaving a dirty spool.
+    mv -- "${f}" "${stash}/${base}" || return 1
   done
-  if [ -d "${stash}" ]; then
-    gui_spool_stash="${stash}"
-  fi
   return 0
 }
 
@@ -268,8 +273,14 @@ restore_gui_spool() {
   for f in "${stash}"/*_messagex "${stash}"/*_passivepopupqueuex; do
     [ -e "${f}" ] || continue
     base="$(basename -- "${f}")"
-    mv -- "${f}" "${spool}/${base}" 2>/dev/null \
-      || printf '%s\n' "WARN: could not restore stashed popup ${base} to ${spool} (left in ${stash})" >&2
+    ## --no-clobber: a NEWER popup of the same id written to the spool during the
+    ## capture window WINS -- never overwrite it with our older stashed copy.
+    mv --no-clobber -- "${f}" "${spool}/${base}" 2>/dev/null || true
+    ## Source still present => skipped (collision) or move failed: leave it in the
+    ## stash (recoverable) and WARN. Never delete a user's popup.
+    if [ -e "${f}" ]; then
+      printf '%s\n' "WARN: did not restore ${base} to ${spool} (newer popup present or move failed; left in ${stash})" >&2
+    fi
   done
   ## Drop the stash dir only if now empty (everything restored); keep it + contents otherwise.
   rmdir -- "${stash}" 2>/dev/null || true
@@ -338,7 +349,10 @@ main() {
   env_wired="yes"
   ## Stash any queued popup aside BEFORE the restart, so the restarted daemon starts with an empty
   ## spool and the only popup drawn is the systemcheck run's own (step 3). cleanup restores them.
-  stash_gui_spool "/run/msgcollector/$(id -u)"
+  if ! stash_gui_spool "/run/msgcollector/$(id -u)"; then
+    printf '%s\n' "ERROR: could not stash pre-existing GUI popups out of the spool; aborting to avoid capturing a stale popup as a false success" >&2
+    exit 1
+  fi
   systemctl --user set-environment WAYLAND_DISPLAY="${wd}" QT_QPA_PLATFORM=wayland XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR}"
   systemctl --user restart msgcollector-gui.service
   sleep 1

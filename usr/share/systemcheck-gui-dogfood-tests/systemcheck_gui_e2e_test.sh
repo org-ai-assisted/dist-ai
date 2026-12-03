@@ -85,6 +85,15 @@ for arg in "$@"; do
 done
 exit 0
 EOF
+## mktemp: delegates to the real tool, EXCEPT when armed (STUB_MKTEMP_FAIL_STASH=yes) it fails
+## ONLY the stash-dir creation, to force stash_gui_spool's fail-closed branch in S2 Gf.
+cat > "${stubdir}/mktemp" <<'EOF'
+#!/bin/bash
+if [ "${STUB_MKTEMP_FAIL_STASH:-no}" = 'yes' ]; then
+  case "$*" in *dogfood-stash*) exit 1 ;; esac
+fi
+exec /usr/bin/mktemp "$@"
+EOF
 chmod u+rwx -- "${stubdir}"/*
 PATH="${stubdir}:${PATH}"
 
@@ -431,11 +440,67 @@ restore_gui_spool "${gui_spool_stash}"
 f5b_ok=yes
 if [ ! -e "${f5_spool}/apt-updates_messagex" ]; then f5b_ok=no; fi
 if [ ! -e "${f5_spool}/foo_passivepopupqueuex" ]; then f5b_ok=no; fi
-if [ -e "${f5_spool}/.dogfood-stash" ]; then f5b_ok=no; fi
+## per-run mktemp stash dir is rmdir'd after a clean restore (nothing left behind)
+if [ -d "${gui_spool_stash}" ]; then f5b_ok=no; fi
 if [ "${f5b_ok}" = yes ]; then
   pass "S2 F5b: restore brings the user's queued popups back (no data loss on a real spool)"
 else
   fail "S2 F5b: restore_gui_spool did not restore the stashed popups -- a dogfood run would destroy a user's genuine queued popups"
+fi
+
+## --- S2 Gf: stash_gui_spool FAILS CLOSED when it cannot clear the spool (finding 1, MAJOR) -----
+## A popup it cannot move OUT of the spool would be redrawn and grim-captured as a false success,
+## so a stash failure MUST return non-zero (the caller aborts), never 0 with a dirty spool. The
+## armed mktemp stub forces failure at the stash-dir creation; the popup is left in the spool.
+## RED on the old `mkdir ... || return 0` / `mv ... || true` (returned 0 -> stale popup = false green).
+gf_spool="${workdir}/spool_failclosed"
+mkdir --parents -- "${gf_spool}"
+touch -- "${gf_spool}/apt-updates_messagex"
+export STUB_MKTEMP_FAIL_STASH=yes
+if stash_gui_spool "${gf_spool}"; then gf_rc=0; else gf_rc=1; fi
+unset STUB_MKTEMP_FAIL_STASH
+if [ "${gf_rc}" -ne 0 ] && [ -e "${gf_spool}/apt-updates_messagex" ]; then
+  pass "S2 Gf: stash_gui_spool fails closed (non-zero) when it cannot clear a popup from the spool"
+else
+  fail "S2 Gf: stash_gui_spool returned success despite a popup left in the spool -- a stale popup would false-green the capture"
+fi
+
+## --- S2 Gu: per-run UNIQUE stash dir, no cross-run clobber (finding 2) -------------------------
+## A prior run that did not restore leaves its popup in its OWN stash dir; a later run must NOT
+## clobber it. RED on the old fixed `${spool}/.dogfood-stash` (the second run overwrote the first).
+gu_spool="${workdir}/spool_unique"
+mkdir --parents -- "${gu_spool}"
+printf '%s\n' 'RUN1' > "${gu_spool}/apt-updates_messagex"
+stash_gui_spool "${gu_spool}"; gu_stash1="${gui_spool_stash}"
+printf '%s\n' 'RUN2' > "${gu_spool}/apt-updates_messagex"
+stash_gui_spool "${gu_spool}"; gu_stash2="${gui_spool_stash}"
+gu_ok=yes
+[ -n "${gu_stash1}" ] && [ -n "${gu_stash2}" ] && [ "${gu_stash1}" != "${gu_stash2}" ] || gu_ok=no
+[ "$(cat -- "${gu_stash1}/apt-updates_messagex" 2>/dev/null)" = 'RUN1' ] || gu_ok=no
+[ "$(cat -- "${gu_stash2}/apt-updates_messagex" 2>/dev/null)" = 'RUN2' ] || gu_ok=no
+if [ "${gu_ok}" = yes ]; then
+  pass "S2 Gu: each run stashes to a unique dir -- a prior run's un-restored popup is not clobbered"
+else
+  fail "S2 Gu: a second stash reused/clobbered the first run's stash -- a prior run's queued popup would be lost"
+fi
+
+## --- S2 Gn: restore uses --no-clobber -- a newer popup written during capture WINS (finding 3) -
+## Between stash (pre-run) and restore (post-capture) the user's session can queue a NEWER popup of
+## the same id; restore must NOT overwrite it with the older stashed copy, and must leave that copy
+## recoverable. RED on the old bare `mv` (overwrote the newer popup, consumed the stashed copy).
+gn_spool="${workdir}/spool_noclobber"
+mkdir --parents -- "${gn_spool}"
+printf '%s\n' 'OLD' > "${gn_spool}/apt-updates_messagex"
+stash_gui_spool "${gn_spool}"; gn_stash="${gui_spool_stash}"
+printf '%s\n' 'NEW' > "${gn_spool}/apt-updates_messagex"
+restore_gui_spool "${gn_stash}"
+gn_ok=yes
+[ "$(cat -- "${gn_spool}/apt-updates_messagex")" = 'NEW' ] || gn_ok=no
+[ -e "${gn_stash}/apt-updates_messagex" ] || gn_ok=no
+if [ "${gn_ok}" = yes ]; then
+  pass "S2 Gn: restore keeps a newer spool popup (--no-clobber) and leaves the stashed copy recoverable"
+else
+  fail "S2 Gn: restore overwrote a newer spool popup with the older stashed copy -- data loss in the capture window"
 fi
 
 ## --- S3: the payload must carry NO bare `exec {fd}<redir> 2>/dev/null` persist-trap ----------
