@@ -84,13 +84,16 @@ fi
 
 ## 4. The source-guard must not abort when the script is EXECUTED via stdin (`bash < script.sh`):
 ## BASH_SOURCE is unset there, so a `${BASH_SOURCE[0]}` guard dies under `set -o nounset` before any
-## setup runs. Drive the REAL script on stdin with an empty PATH so it gets no further than the first
-## CI command (`adduser`, command-not-found) -- no root action runs, nothing is mutated. The guard is
-## correct iff execution reaches that command (stderr names adduser) and NOT the unbound-variable
-## abort. CANARY: the old `[ "${BASH_SOURCE[0]}" = "${0}" ]` guard aborts here with 'unbound variable'.
+## setup runs. Drive the REAL script on stdin with a non-existent PATH so no CI command resolves and
+## nothing is created. `env -i` scrubs the environment first: a stray BASH_ENV, or an exported
+## BASH_FUNC_adduser, would otherwise let `adduser` actually run (mutating the host if the suite runs
+## as root). Assert only the ABSENCE of the unbound-variable abort -- the distro-INDEPENDENT signal:
+## what the script does after the guard (adduser-not-found on Debian/Fedora, or the unsupported-distro
+## `exit 1`) varies by host, so requiring `adduser` in stderr would false-FAIL on e.g. Arch/Alpine.
+## CANARY: the old `[ "${BASH_SOURCE[0]}" = "${0}" ]` guard aborts here with 'unbound variable'.
 guard_err="${work}/guard_stderr"
-PATH=/nonexistent/dist-ai-stub /bin/bash < "${subject}" >/dev/null 2>"${guard_err}" || true
-if ! grep --quiet 'unbound variable' -- "${guard_err}" && grep --quiet 'adduser' -- "${guard_err}"; then
+env -i PATH=/nonexistent/dist-ai-stub LC_ALL=C /bin/bash < "${subject}" >/dev/null 2>"${guard_err}" || true
+if ! grep --quiet 'unbound variable' -- "${guard_err}"; then
   pass "source-guard lets stdin-fed execution past it under nounset (no BASH_SOURCE abort)"
 else
   fail "source-guard aborted stdin-fed execution: $(tr '\n' ' ' < "${guard_err}")"
