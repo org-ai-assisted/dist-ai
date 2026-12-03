@@ -1284,6 +1284,10 @@ def test_leaprun_signals_stdin_eof(
     user: str = current_username()
     uid: int = pwd.getpwnam(user).pw_uid
     seen: list[str] = []
+    ## STDIN payloads as received, so the test can assert the bytes actually
+    ## forwarded -- not merely that some STDIN frame arrived. Kept as a list
+    ## because the client may split the input across several STDIN messages.
+    payloads: list[bytes] = []
 
     with ClientSandbox(pl):
         listener: socket.socket = socket.socket(socket.AF_UNIX)
@@ -1311,6 +1315,8 @@ def test_leaprun_signals_stdin_eof(
                 except Exception:  # pylint: disable=broad-exception-caught
                     break
                 seen.append(msg.name)
+                if msg.name == 'STDIN':
+                    payloads.append(msg.stdin_bytes)
             ## Only now that EOF has been announced, release the client.
             session.send_msg(pl.PrivleapCommServerResultExitcodeMsg(0))
             conn.close()
@@ -1326,8 +1332,10 @@ def test_leaprun_signals_stdin_eof(
             thread.join(10.0)
             listener.close()
 
-        results.check(
-            'the piped stdin was forwarded to the daemon', 'STDIN' in seen
+        results.expect_eq(
+            'the piped stdin was forwarded to the daemon verbatim',
+            b''.join(payloads),
+            b'piped-input\n',
         )
         results.check(
             'end-of-file on stdin was announced with STDIN_EOF',
