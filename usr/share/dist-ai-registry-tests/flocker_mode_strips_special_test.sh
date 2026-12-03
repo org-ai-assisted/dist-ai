@@ -22,7 +22,7 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
-test_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+test_dir="$(dirname -- "$(readlink --canonicalize -- "${BASH_SOURCE[0]}")")"
 ## usr/share/dist-ai-registry-tests -> repo root is three levels up (installed: '/').
 repo="${DIST_AI_REPO:-${test_dir}/../../..}"
 subject="${repo}/ci/dist-installer-cli-build/normal-user-with-sudo.sh"
