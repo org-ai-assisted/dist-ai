@@ -1344,6 +1344,17 @@ on_exit() {
       if [ -n "${share_dir}" ]; then
          kvm_dom_edit "${ws}" --detach-filesystem shared --detach-filesystem-source "${share_dir}" \
             >/dev/null 2>&1 || share_detached='false'
+      elif [ -n "${local_repo}" ]; then
+         ## functional --local-repo (kvm): kvm_boot_workstation_user attached a PERSISTENT 9p
+         ## 'shared' fsdev whose source is the REAL local repo dir (not our mktemp share_dir, which
+         ## is empty in functional mode). Detach it by TAG -- dm-shared-apt-repo's attach is
+         ## remove-then-add, so ours is the only 'shared' fsdev, and we KNOW we attached it
+         ## (local_repo set) -- else a later `virsh start` fails on a dangling source once the repo
+         ## path rotates. local_repo is set at parse time, so this fires even if the run was killed
+         ## before any mid-run bookkeeping. The repo dir is REAL -- NEVER deleted (share_dir stays
+         ## empty, so the safe-rm below is skipped). Mirrors the vbox arm's unconditional
+         ## 'sharedfolder remove --name shared'.
+         kvm_dom_edit "${ws}" --detach-filesystem shared >/dev/null 2>&1 || true
       fi
    else
       "${VBOXMANAGE}" sharedfolder remove "${ws}" --name shared >/dev/null 2>&1 || true

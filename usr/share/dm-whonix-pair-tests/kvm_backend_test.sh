@@ -415,6 +415,32 @@ STUB_DOMSTATE='crashed'
 STUB_DOMSTATE='shut off'
 assert "on_exit KEEPS share_dir when the WS is crashed (QEMU may still hold the 9p source)" test -d "${share_dir}"
 
+## 6g. FUNCTIONAL --local-repo teardown: kvm_boot_workstation_user attaches a PERSISTENT 9p 'shared'
+## fsdev whose source is the REAL repo dir, and share_dir is EMPTY in functional mode -- so the
+## share_dir-keyed detach above never fires. on_exit must still detach the 'shared' fsdev (by TAG,
+## since we attached it) so a later virsh start does not dangle, and must NOT delete the repo dir.
+## Canary-RED on the pre-fix on_exit (no local_repo branch): the leaked fsdev stays in the WS config.
+real_repo="${work}/real-local-repo"
+mkdir -p -- "${real_repo}"
+save_share_dir="${share_dir}"
+share_dir=''          ## functional mode: share_dir is never set
+local_repo='whonix'   ## we attached the 'shared' fsdev
+true > "${defines}"
+STUB_DOMSTATE='shut off'
+( on_exit ) >/dev/null 2>&1 || true
+## Isolate the LAST define naming the WORKSTATION (kvm_restore_disks re-defines both domains and
+## the GW link-up define carries no 'shared' either, so the global last_define would pass vacuously
+## on pre-fix code). Pre-fix: the last WS define is the disk-repoint, which KEEPS 'shared' -> RED.
+awk -v ws="<name>${ws}</name>" 'BEGIN { RS = "\n--DEFINE--\n" } index($0, ws) { last = $0 } END { printf "%s", last }' \
+   "${defines}" > "${work}/last-ws-define-lr.xml"
+assert "on_exit (functional --local-repo) re-defines the WS (the detach ran)" \
+   contains "${work}/last-ws-define-lr.xml" "<name>${ws}</name>"
+assert "on_exit (functional --local-repo) detaches the leaked 'shared' fsdev by tag" \
+   absent "${work}/last-ws-define-lr.xml" 'target dir="shared"'
+assert "on_exit (functional --local-repo) NEVER deletes the real repo dir" test -d "${real_repo}"
+local_repo=''
+share_dir="${save_share_dir}"
+
 ## 7. kvm-dom-leak-edit.py edge cases (the REAL helper, crafted input): the filter-dump edits work
 ## at ARG level inside ONE shared qemu:commandline (libvirt permits a single one), QEMU-escape the
 ## pcap, and never clobber an unrelated commandline. Each is canary-RED on the pre-fix helper.
