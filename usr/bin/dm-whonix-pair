@@ -479,6 +479,13 @@ resolve_backend() {
    [ "${target}" = kvm ] || return 0
    [ -n "${GUESTCTL_ENV}" ] || GUESTCTL='kvm-ctl-local'
    [ -n "${VBOX_EXEC_LOCAL_ENV}" ] || VBOX_EXEC_LOCAL='kvm-exec-local'
+   ## The per-run overlay, the clean-live base, and its durable origin/marker records all live
+   ## under KVM_OVERLAY_DIR (the qemu:///session default image pool). A fresh session user has
+   ## never created that pool, so the dir is absent and the first origin-record write dies. Ensure
+   ## it here -- the one kvm gate main() runs before any disk write -- so the safe path needs no
+   ## pre-provisioning step the caller must remember.
+   mkdir -p -- "${KVM_OVERLAY_DIR}" \
+      || die "${SETUP_RC}" "cannot create the kvm overlay dir '${KVM_OVERLAY_DIR}'"
    ## Default the libguestfs appliance path for the offline bake (virt-customize/virt-cat in
    ## kvm_bake_serial_console/kvm_assert_nullok). It is otherwise exported ONLY by the login-shell
    ## profile.d drop-in (private-ai-config provision-server-guestfs-appliance.sh); a NON-login

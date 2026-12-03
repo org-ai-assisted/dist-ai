@@ -202,6 +202,20 @@ last_define() { awk 'BEGIN { RS = "\n--DEFINE--\n" } NF { last = $0 } END { prin
 gw_overlay="$(kvm_overlay_path "${gw}")"
 ws_overlay="$(kvm_overlay_path "${ws}")"
 
+## 0. resolve_backend CREATES an absent KVM_OVERLAY_DIR. It is the qemu:///session default image
+## pool -- absent until a volume is created, so a fresh session user hits it empty and the first
+## clean-live origin-record write died SETUP. resolve_backend mkdir -p's it (the one kvm gate main()
+## runs before any disk write), so the safe path needs no pre-provision step. Isolated nested path +
+## save/restore so the suite's own overlay writes still land in work/images. Canary-RED on the
+## pre-fix resolve_backend (no mkdir -> the dir stays absent).
+save_overlay_dir="${KVM_OVERLAY_DIR}"
+KVM_OVERLAY_DIR="${work}/fresh-session/nested/images"
+[ ! -d "${KVM_OVERLAY_DIR}" ] || { printf '%s\n' "FAIL: precondition -- fresh overlay dir already exists" >&2; exit 1; }
+resolve_backend
+assert "resolve_backend creates an absent KVM_OVERLAY_DIR (fresh session, no pre-provision)" \
+   test -d "${KVM_OVERLAY_DIR}"
+KVM_OVERLAY_DIR="${save_overlay_dir}"
+
 ## 1. vm_poweroff kvm -> virsh destroy, never VBoxManage.
 true > "${virsh_log}"
 vm_poweroff "${gw}"
