@@ -350,8 +350,10 @@ main() {
   ## Stash any queued popup aside BEFORE the restart, so the restarted daemon starts with an empty
   ## spool and the only popup drawn is the systemcheck run's own (step 3). cleanup restores them.
   if ! stash_gui_spool "/run/msgcollector/$(id -u)"; then
-    printf '%s\n' "ERROR: could not stash pre-existing GUI popups out of the spool; aborting to avoid capturing a stale popup as a false success" >&2
-    exit 1
+    ## Capture stays blocked (no popup.png written -> the wrapper reports failure), but return 0
+    ## like every other abort path so the rc-0-only --sync-pull still brings ./out diagnostics back.
+    printf '%s\n' "ERROR: could not stash pre-existing GUI popups out of the spool; aborting to avoid capturing a stale popup as a false success; see ${out}/" >&2
+    return 0
   fi
   systemctl --user set-environment WAYLAND_DISPLAY="${wd}" QT_QPA_PLATFORM=wayland XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR}"
   systemctl --user restart msgcollector-gui.service

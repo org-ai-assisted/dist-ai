@@ -539,6 +539,41 @@ else
   fail "S3 teeth: detector mis-classified (hits=[${s3_hits}]) -- S3 would be vacuous"
 fi
 
+## --- S4: the payload aborts via `return`, NEVER a non-zero `exit` ------------------------------
+## The whole payload runs under `sandbox run --sync-pull`, which retrieves the ./out diagnostics
+## ONLY on rc 0. So every abort in main MUST `return 0` (capture stays blocked -> the missing
+## popup.png reports the failure), never `exit` non-zero -- an `exit 1` short-circuits --sync-pull
+## and LOSES the diagnostics. Mirrors S3: a grep guard over the non-comment payload, with teeth.
+nonzero_exits() {  ## $1 = file; prints offending (non-comment) `exit` lines that are not `exit 0`
+  grep -vE '^[[:space:]]*#' -- "${1}" \
+    | grep -nE '\bexit\b' \
+    | grep -vE '\bexit[[:space:]]+0\b' \
+    || true
+}
+s4_found="$(nonzero_exits "${subject}")"
+if [ -z "${s4_found}" ]; then
+  pass "S4: the payload has no non-zero exit (all aborts return 0 so --sync-pull keeps diagnostics)"
+else
+  printf '%s\n' "non-zero exit line(s) in the payload:" "${s4_found}" >&2
+  fail "S4: a non-zero exit re-appeared in the payload -- it short-circuits --sync-pull, losing ./out diagnostics"
+fi
+
+## S4 teeth: the detector MUST flag `exit 1` and spare `exit 0` / `return`, else S4 is vacuous.
+s4_bad="${workdir}/exit_sample.bash"
+cat > "${s4_bad}" <<'SAMPLE'
+if ! foo; then exit 1; fi
+bar || exit 0
+baz && return 0
+SAMPLE
+s4_hits="$(nonzero_exits "${s4_bad}")"
+if grep --quiet 'exit 1' <<< "${s4_hits}" \
+   && ! grep --quiet 'exit 0' <<< "${s4_hits}" \
+   && ! grep --quiet 'return 0' <<< "${s4_hits}"; then
+  pass "S4 teeth: detector flags a non-zero exit and spares exit 0 / return"
+else
+  fail "S4 teeth: detector mis-classified (hits=[${s4_hits}]) -- S4 would be vacuous"
+fi
+
 ## --- W1: the wrapper (systemcheck-gui-dogfood) judges a run by MARKERS, fail CLOSED --------
 ## Drive the REAL wrapper with the external `sandbox` transport stubbed to fabricate ./out:
 ## success needs popup.png AND the positive teardown-ok, with NO teardown-failed of any type.
