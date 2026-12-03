@@ -80,8 +80,9 @@ fail=0
 ## same win (and pattern) the developer-meta-files-tests runner applies across
 ## files. Output is captured per job and replayed in REGISTRATION order, so the
 ## log stays byte-deterministic regardless of finish order. Bounded to
-## DMF_R200_JOBS (default nproc); a non-numeric / empty override falls back to
-## serial rather than erroring under errexit.
+## DMF_R200_JOBS (default nproc -- an empty or unset value both take that
+## default via ':-'); only a non-numeric override falls back to serial rather
+## than erroring under errexit.
 jobs_max="${DMF_R200_JOBS:-"$(nproc)"}"
 [ "${jobs_max}" -ge 1 ] 2>/dev/null || jobs_max=1
 jobdir="${test_dir}/.jobs"
