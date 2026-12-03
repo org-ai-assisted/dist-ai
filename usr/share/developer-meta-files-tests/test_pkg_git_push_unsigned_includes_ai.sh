@@ -1,0 +1,161 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## Guards dm-packaging-helper-script's AI mirror-push path:
+## - pkg_git_push_atomic_unsigned (the unsigned, bot-mirror-ONLY push "for the
+##   AI model") MUST push the 'ai' work branch. Regression: the branch universe
+##   once omitted 'ai' (iterated DM_PUSH_BRANCHES_UNIVERSE = main master trixie),
+##   so the batch push silently mirrored no AI work at all -- defeating the
+##   function's whole purpose.
+## - 'ai' MUST stay OUT of the shared DM_PUSH_BRANCHES_UNIVERSE. The signed path
+##   (internal_git_push_atomic_all_remotes) fans that universe out to EVERY
+##   remote, including the real upstreams (github-kicksecure / github-whonix);
+##   re-adding 'ai' there would leak AI commits upstream -- a standing-rule
+##   violation. This test fails if someone "fixes" the gap by widening the shared
+##   universe instead of the mirror-only one.
+##
+## Sources the REAL script (source-able via was_executed) and drives the REAL
+## function against a throwaway git repo. No root, no network, no build, no push
+## (dry_run_or_run is overridden with a recording sink).
+
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+if [ -n "${DERIVATIVE_MAKER_DIR:-}" ]; then
+  dm_checkout="${DERIVATIVE_MAKER_DIR}"
+else
+  dm_checkout="${HOME}/derivative-maker"
+fi
+
+pass_count=0
+pass() {
+  pass_count=$(( pass_count + 1 ))
+  printf '%s\n' "PASS: $*"
+}
+test_failures=0
+fail() {
+  test_failures=$(( test_failures + 1 ))
+  printf '%s\n' "FAIL: $*" >&2
+}
+
+rel='usr/bin/dm-packaging-helper-script'
+candidates=()
+[ -z "${DM_PACKAGING_HELPER_SCRIPT:-}" ] || candidates+=( "${DM_PACKAGING_HELPER_SCRIPT}" )
+[ -z "${DEVELOPER_META_FILES_DIR:-}" ] || candidates+=( "${DEVELOPER_META_FILES_DIR}/${rel}" )
+candidates+=( "${dm_checkout}/packages/kicksecure/developer-meta-files/${rel}" )
+candidates+=( "/${rel}" )
+subject=""
+for candidate in "${candidates[@]}"; do
+  if [ -r "${candidate}" ]; then
+    subject="${candidate}"
+    break
+  fi
+done
+if [ -z "${subject}" ]; then
+  printf '%s\n' "FATAL: dm-packaging-helper-script not found (set DM_PACKAGING_HELPER_SCRIPT)." >&2
+  exit 1
+fi
+
+## Scrub inherited git location vars BEFORE sourcing: run from a git hook, an
+## inherited GIT_DIR makes every 'git -C "${repo}"' operate on the hook's repo.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
+  GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_NAMESPACE
+
+## Source the real script. The was_executed guard means sourcing defines its
+## functions and globals without running main(); top-level strict mode is armed
+## only on the executed path, so this test's own options are unaffected.
+# shellcheck disable=SC1090  # subject path resolved at runtime from DEVELOPER_META_FILES_DIR
+source "${subject}"
+
+## Fail with a clear cause (not a misleading push assertion) if the resolved
+## subject predates the dedicated AI push universe.
+if [ -z "${DM_AI_PUSH_BRANCHES_UNIVERSE+x}" ]; then
+  printf '%s\n' "FATAL: resolved dm-packaging-helper-script ('${subject}') predates DM_AI_PUSH_BRANCHES_UNIVERSE; point DEVELOPER_META_FILES_DIR at a developer-meta-files checkout that has it." >&2
+  exit 1
+fi
+
+tmp_root="$(mktemp -d)"
+# shellcheck disable=SC2317  # reached only via the EXIT trap
+cleanup() {
+  safe-rm --recursive --force -- "${tmp_root}"
+}
+trap cleanup EXIT
+
+## A throwaway repo with the given branches and a bot-mirror remote whose URL
+## passes pkg_git_push_atomic_unsigned's org-ai-assisted URL whitelist. Nothing
+## is ever pushed: dry_run_or_run is overridden below to record, not run.
+make_repo() {
+  local repo branch
+  repo="$(mktemp -d -p "${tmp_root}")"
+  git -C "${repo}" init -q -b master
+  git -C "${repo}" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init
+  for branch in "$@"; do
+    [ "${branch}" = "master" ] || git -C "${repo}" branch "${branch}"
+  done
+  ## DM_GITHUB_MIRROR provided by the sourced dm-packaging-helper-script.
+  # shellcheck disable=SC2154
+  git -C "${repo}" remote add "${DM_GITHUB_MIRROR}" \
+    "git@github.com:${DM_GITHUB_MIRROR}/testrepo.git"
+  printf '%s\n' "${repo}"
+}
+
+## Run the real pkg_git_push_atomic_unsigned in ${repo}; echo the command it
+## WOULD push (captured by the recording override).
+run_unsigned_push() {
+  local repo="${1}"
+  (
+    cd -- "${repo}"
+    ## Read by the real pkg_git_push_atomic_unsigned (derivative-maker skip + messages).
+    # shellcheck disable=SC2034
+    batch_current_package_reponame='testrepo'
+    ## Recording sink (allowed stub): capture the push argv instead of running it.
+    # shellcheck disable=SC2317  # invoked indirectly by the sourced function
+    dry_run_or_run() { printf '%s\n' "$*"; }
+    pkg_git_push_atomic_unsigned
+  )
+}
+
+## 1. 'ai' present -> it is pushed, to the mirror remote.
+repo_ai="$(make_repo master ai)"
+recorded_ai="$(run_unsigned_push "${repo_ai}")"
+if grep --quiet --fixed-strings -- 'refs/heads/ai:refs/heads/ai' <<< "${recorded_ai}"; then
+  pass "pkg_git_push_atomic_unsigned pushes the 'ai' branch"
+else
+  fail "pkg_git_push_atomic_unsigned did NOT push 'ai' (recorded: '${recorded_ai}')"
+fi
+
+## 2. The push target is the bot mirror org ONLY -- never an upstream remote.
+## DM_GITHUB_MIRROR provided by the sourced dm-packaging-helper-script.
+# shellcheck disable=SC2154
+if grep --quiet --extended-regexp -- "[[:space:]]${DM_GITHUB_MIRROR}[[:space:]]" <<< "${recorded_ai}"; then
+  pass "unsigned push targets the bot mirror org '${DM_GITHUB_MIRROR}'"
+else
+  fail "unsigned push did not target '${DM_GITHUB_MIRROR}' (recorded: '${recorded_ai}')"
+fi
+
+## 3. 'ai' is NOT in the shared universe the SIGNED all-remotes path fans out to
+##    upstream. Widening that universe instead of the mirror-only one would leak
+##    AI commits to github-kicksecure / github-whonix.
+leak='false'
+## DM_PUSH_BRANCHES_UNIVERSE provided by the sourced dm-packaging-helper-script.
+# shellcheck disable=SC2154
+for branch in "${DM_PUSH_BRANCHES_UNIVERSE[@]}"; do
+  [ "${branch}" = "ai" ] && leak='true'
+done
+if [ "${leak}" = 'false' ]; then
+  pass "'ai' absent from the shared DM_PUSH_BRANCHES_UNIVERSE (no upstream leak)"
+else
+  fail "'ai' present in DM_PUSH_BRANCHES_UNIVERSE: the signed all-remotes path would push it upstream"
+fi
+
+printf '%s\n' "${pass_count} pass, ${test_failures} fail, 0 skip"
+[ "${test_failures}" -eq 0 ]
