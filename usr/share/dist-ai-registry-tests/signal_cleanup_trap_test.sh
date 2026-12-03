@@ -17,7 +17,9 @@
 ## clobber the preserved exit via dynamic scoping (assertion 4). A non-identifier cleanup name is
 ## refused, since it is interpolated into the eval'd EXIT trap string (assertion 5). The preserved
 ## status also survives a cleanup that rewrites positional params (a DEBUG-trap `set --`, assertion
-## 6), and a 0-argument call is reported rather than aborting under nounset (assertion 7).
+## 6), a 0-argument call is reported rather than aborting under nounset (assertion 7), extra arguments
+## are refused (assertion 8), and the generated child sources the lib from a path containing a single
+## quote (assertion 9).
 ## The child's `sleep` models a FINITE foreground command (the signal is handled when it returns);
 ## this tests the swallow-vs-terminate contract, NOT interrupting a hung foreground command (bash
 ## defers a trap until the running command returns -- out of the helper's scope, see signal-cleanup.bash).
@@ -71,7 +73,8 @@ run_child() {
       printf '%s\n' 'set -o errexit'
       printf '%s\n' 'shopt -s inherit_errexit'
     fi
-    printf '%s\n' "source '${lib}'"
+    # shellcheck disable=SC2016  ## literal child text; $1 is the lib path, passed as the child's argv
+    printf '%s\n' 'source "$1"'  ## not `source '\''${lib}'\''`: a `'\''`-containing checkout path would break the literal
     ## cleanup_body carries literal ${dir}/ran (expanded in the child) plus any cleanup_extra.
     printf '%s\n' "cleanup() { ${cleanup_body}; }"
     printf '%s\n' "${trap_setup}"
@@ -82,7 +85,7 @@ run_child() {
     printf '%s\n' 'printf continued > "${dir}/continued"'
   } > "${script}"
 
-  bash "${script}" &
+  bash "${script}" "${lib}" &
   local child_pid="$!"
   ## Wait until the child has armed its trap and entered the sleep (bounded).
   local waited=0
@@ -193,7 +196,8 @@ mkdir -- "${zero_dir}"
 zero_script="${zero_dir}/child.sh"
 {
   printf '%s\n' '#!/bin/bash' 'set -o nounset'
-  printf '%s\n' "source '${lib}'"
+  # shellcheck disable=SC2016  ## literal child text; $1 is the lib path, passed as the child's argv
+  printf '%s\n' 'source "$1"'
   # shellcheck disable=SC2016  ## literal child text; ${rc}/$? expand in the child
   printf '%s\n' 'rc=0; dist_ai_trap_cleanup || rc=$?; printf "survived rc=%s" "${rc}"'
 } > "${zero_script}"
@@ -201,11 +205,52 @@ zero_script="${zero_dir}/child.sh"
 ## `var=$(child)` under this test's errexit would then abort the TEST instead of letting the `if`
 ## report the FAIL. The LHS-of-`||` form suppresses errexit and captures the child's exit.
 zero_rc=0
-zero_out="$(bash "${zero_script}" 2>/dev/null)" || zero_rc=$?
+zero_out="$(bash "${zero_script}" "${lib}" 2>/dev/null)" || zero_rc=$?
 if [ "${zero_out}" = "survived rc=1" ] && [ "${zero_rc}" -eq 0 ]; then
   pass "dist_ai_trap_cleanup reports a 0-argument call (return 1) without aborting the caller under nounset"
 else
   fail "0-arg: expected 'survived rc=1' rc 0; got out='${zero_out}' rc=${zero_rc} (caller aborted on unbound \$1?)"
+fi
+
+## 8. dist_ai_trap_cleanup must take EXACTLY one argument. Extra args would otherwise be dropped
+## silently -- `dist_ai_trap_cleanup rm -rf x` installing a bare `rm` is a dangerous surprise. A child
+## guards a 2-arg call with `|| rc=$?` and prints rc. OLD-fix regression (no `$# -ne 1` check): the
+## call returns 0 and installs a bare trap -> prints argc_rc=0, so this FAILS.
+argc_dir="${work}/argc"
+mkdir -- "${argc_dir}"
+argc_script="${argc_dir}/child.sh"
+{
+  printf '%s\n' '#!/bin/bash'
+  # shellcheck disable=SC2016  ## literal child text; $1 is the lib path, passed as the child's argv
+  printf '%s\n' 'source "$1"'
+  # shellcheck disable=SC2016  ## literal child text; ${rc}/$? expand in the child
+  printf '%s\n' 'cleanup() { :; }; rc=0; dist_ai_trap_cleanup cleanup extra || rc=$?; printf "argc_rc=%s" "${rc}"'
+} > "${argc_script}"
+argc_rc=0
+argc_out="$(bash "${argc_script}" "${lib}" 2>/dev/null)" || argc_rc=$?
+if [ "${argc_out}" = "argc_rc=1" ]; then
+  pass "dist_ai_trap_cleanup rejects a call with extra arguments (return 1)"
+else
+  fail "extra-args: expected argc_rc=1; got out='${argc_out}' rc=${argc_rc}"
+fi
+
+## 9. run_child's GENERATED child must source the lib even when the checkout path contains a single
+## quote -- the real production hazard (DIST_AI_REPO on a `'`-containing path). Point `lib` at a
+## `'`-containing symlink to the REAL lib (no synthetic copy) and drive the basic helper assertion
+## through run_child. OLD-fix regression (`source '${lib}'` interpolation): the child dies on the quote
+## and never reaches 'started', so run_child reports child_rc=-1 and this FAILS.
+odd_dir="${work}/od'd"
+mkdir -- "${odd_dir}"
+odd_lib="${odd_dir}/signal-cleanup.bash"
+ln --symbolic -- "${lib}" "${odd_lib}"
+saved_lib="${lib}"
+lib="${odd_lib}"
+run_child oddpath "dist_ai_trap_cleanup cleanup"
+lib="${saved_lib}"
+if [ "${child_rc}" -eq 143 ] && [ "${child_ran_count}" -eq 1 ]; then
+  pass "run_child sources the lib from a path containing a single quote (positional-arg source)"
+else
+  fail "apostrophe path: expected rc=143 ran_count=1; got rc=${child_rc} ran_count=${child_ran_count}"
 fi
 
 if [ "${failures}" -ne 0 ]; then
