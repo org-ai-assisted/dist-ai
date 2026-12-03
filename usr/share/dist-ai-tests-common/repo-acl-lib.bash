@@ -21,6 +21,9 @@ acl_grant_repo_access() {
   local user="$1" repo="$2" p
   [ -n "${repo}" ] || return 0
   repo="$(readlink --canonicalize -- "${repo}")"
+  ## Never ACL the whole filesystem: a misconfigured repo canonicalizing to / would
+  ## recursively setfacl all of /. Absurd input, catastrophic blast radius, one-line guard.
+  [ "${repo}" = / ] && return 0
   setfacl --recursive --modify "u:${user}:rX" -- "${repo}"
   p="${repo}"
   while [ "${p}" != '/' ]; do
@@ -33,6 +36,7 @@ acl_revoke_repo_access() {
   local user="$1" repo="$2" p
   [ -n "${repo}" ] || return 0
   repo="$(readlink --canonicalize -- "${repo}")"
+  [ "${repo}" = / ] && return 0
   setfacl --recursive --remove "u:${user}" -- "${repo}" 2>/dev/null || true
   p="${repo}"
   while [ "${p}" != '/' ]; do
