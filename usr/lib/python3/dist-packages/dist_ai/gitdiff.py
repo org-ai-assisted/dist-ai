@@ -31,12 +31,14 @@ class BaseRefError(Exception):
 
 
 @functools.lru_cache(maxsize=None)
-def _repo_root_for(cwd, git_dir, git_work_tree):
-    ## git_dir / git_work_tree are CACHE-KEY components only -- the child inherits
-    ## them from the live environment, not from these parameters. show-toplevel's
-    ## answer is a function of (cwd, GIT_DIR, GIT_WORK_TREE) -- the same env
-    ## repo_toplevel strips for its re-anchor case -- so all three must be in the
-    ## key or a reused cwd hands back a root resolved under a now-changed hook env.
+def _repo_root_for(cwd, git_env):
+    ## git_env is a CACHE-KEY component only -- the whole GIT_* environment, which
+    ## is the full set 'git rev-parse --show-toplevel' reads for work-tree
+    ## discovery (GIT_DIR, GIT_WORK_TREE, GIT_COMMON_DIR, GIT_CEILING_DIRECTORIES,
+    ## GIT_DISCOVERY_ACROSS_FILESYSTEM, ...). The child inherits it live, not from
+    ## this parameter; keying on the ENTIRE set rather than a hand-picked subset is
+    ## what makes the memo correct -- no discovery variable can go stale at a
+    ## reused cwd, and there is no "which vars matter" list to keep in sync.
     out = subprocess.run(
         ["git", "rev-parse", "--show-toplevel"],
         capture_output=True, check=True, cwd=cwd)
@@ -45,21 +47,22 @@ def _repo_root_for(cwd, git_dir, git_work_tree):
 
 def _repo_root():
     """The git work-tree top-level of the current directory. MEMOIZED on the full
-    set of inputs that determine the answer -- cwd plus GIT_DIR / GIT_WORK_TREE --
-    because ~5-6 callers in one gate run would each re-fork 'git rev-parse
-    --show-toplevel' (~0.15s apiece). The gate is a single invocation that never
-    chdir's and never rewrites that env, so this collapses to one fork; keying on
-    all three keeps a test harness driving main() from several directories, or
-    under different hook env, in ONE process correct -- a cwd-only key would hand
-    a reused cwd a root it resolved before GIT_DIR changed. NOT keyed on the
-    filesystem repo topology: a repo created or removed at an ALREADY-RESOLVED path
-    mid-process is not reflected, which neither a gate run nor a harness does (it
-    would have to git-init, or drop a .git, at the very cwd it just resolved). A
-    git failure raises (check=True) and is NOT cached, so the next call retries."""
-    return _repo_root_for(
-        os.getcwd(),
-        os.environ.get("GIT_DIR"),
-        os.environ.get("GIT_WORK_TREE"))
+    set of inputs that determine the answer -- cwd plus the entire GIT_*
+    environment -- because ~5-6 callers in one gate run would each re-fork 'git
+    rev-parse --show-toplevel' (~0.15s apiece). The gate is a single invocation
+    that never chdir's and never rewrites that env, so this collapses to one fork;
+    keying on cwd + all GIT_* keeps a test harness driving main() from several
+    directories, or under different hook env, in ONE process correct -- a cwd-only
+    (or a hand-picked-vars) key would hand a reused cwd a root it resolved before
+    the git environment changed. NOT keyed on filesystem / config state: a repo
+    created or removed, or a core.worktree rewritten, at an ALREADY-RESOLVED path
+    mid-process is not reflected -- which neither a gate run nor a harness does (it
+    would have to mutate the repo at the very cwd it just resolved). A git failure
+    raises (check=True) and is NOT cached, so the next call retries."""
+    git_env = tuple(sorted(
+        (key, value) for key, value in os.environ.items()
+        if key.startswith("GIT_")))
+    return _repo_root_for(os.getcwd(), git_env)
 
 
 def repo_toplevel(start_dir):
