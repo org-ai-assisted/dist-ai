@@ -26,8 +26,11 @@ import inspect
 import io
 import os
 import pwd
+import socket
+import subprocess
 import sys
 import tempfile
+from threading import Thread
 from types import ModuleType
 from typing import Any, Callable
 
@@ -922,6 +925,134 @@ def test_midaction_client_msg_handling(
         )
 
 
+## Resources (two sockets, a subprocess, a notify pipe) are owned across a
+## worker thread and torn down in finally, so a with-block does not fit and the
+## local count is inherent to the fixture.
+# pylint: disable=too-many-locals, consider-using-with
+def test_stdin_backpressure_bounds_the_daemon_buffer(
+    results: Results, pl: ModuleType, pld: ModuleType
+) -> None:
+    """
+    An authorized client may stream stdin to an action whose command never
+    reads it. The action's stdin pipe fills and parks on EPOLLOUT; the monitor
+    loop must then STOP consuming the client socket rather than appending every
+    further STDIN message to an uncapped buffer in the root daemon. Without the
+    cap the daemon drains the socket forever and its staging buffer -- so its
+    RSS -- grows with whatever the client sends (a local OOM DoS). With it, the
+    client's writes block once the kernel socket buffer fills.
+
+    This drives the REAL monitor_action_ipc over a socketpair against a real
+    deaf-stdin subprocess. Canary: the client offers many times the cap; the
+    assertion is that backpressure stops it well below that. On the unbounded
+    pre-fix loop the daemon keeps reading and the client sends everything,
+    which fails the bound.
+    """
+
+    print('== a deaf-stdin action is backpressured, not buffered unbounded ==')
+    user: str = current_username()
+
+    ## Small, symmetric socket buffers make the bound deterministic: once the
+    ## daemon stops reading, only about a buffer's worth more is accepted
+    ## before the client's write blocks.
+    server_sock: socket.socket
+    client_sock: socket.socket
+    server_sock, client_sock = socket.socketpair()
+    for one_sock in (server_sock, client_sock):
+        one_sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 65536)
+        one_sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 65536)
+
+    comm_session: Any = pl.PrivleapSession(server_sock, user_id=user)
+    running_action: Any = pl.PrivleapAction(
+        action_name='act',
+        action_command='true',
+        auth_user_ids=[user],
+        stream_stdin=True,
+    )
+    ## sleep never reads stdin, so its stdin pipe fills and stays full.
+    action_process: Any = subprocess.Popen(
+        ['sleep', '30'],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    ## The same non-blocking pipe setup run_action gives a streaming action, so
+    ## the monitor loop's own reads/writes never block (fixture plumbing, not a
+    ## second copy of run_action, which drops privileges and needs root).
+    os.set_blocking(action_process.stdout.fileno(), False)
+    os.set_blocking(action_process.stderr.fileno(), False)
+    os.set_blocking(action_process.stdin.fileno(), False)
+
+    term_read_fd: int
+    term_write_fd: int
+    term_read_fd, term_write_fd = os.pipe()
+    sock_info: Any = pld.PrivleapdSocketInfo(
+        None, term_read_fd, term_write_fd, None, None
+    )
+
+    monitor_thread: Thread = Thread(
+        target=pld.monitor_action_ipc,
+        args=(comm_session, running_action, action_process, sock_info),
+        daemon=True,
+    )
+    monitor_thread.start()
+
+    client: Any = pl.PrivleapSession(client_sock, user_id=user)
+    ## Wrapping an existing socket yields a server-side session; this fixture
+    ## plays the client, which is the only side allowed to send STDIN. The wire
+    ## framing is identical, so only the send-direction gate has to be flipped.
+    client.is_server_side = False
+    ## Long enough that only a permanent stall (post-cap, daemon stopped
+    ## reading) trips it; transient lag while the daemon drains does not.
+    client.backend_socket.settimeout(2)
+    ## Independent of the daemon's own cap constant, so this is a behavioral
+    ## canary: the pre-fix loop buffers everything and sends the whole offer,
+    ## failing the bound -- it does not merely trip over a missing symbol. The
+    ## offer is many times any sane cap; the bound sits well above the real cap
+    ## (1 MiB) plus the small socket buffers, and far below the offer.
+    offer_bytes: int = 16 * 1024 * 1024
+    bound_bytes: int = 4 * 1024 * 1024
+    ## Server-side messages are capped at 4096 bytes including framing; real
+    ## stdin forwarding chunks the same way. Stay under it.
+    chunk: bytes = b'x' * 3900
+    sent: int = 0
+    try:
+        while sent < offer_bytes:
+            client.send_msg(pl.PrivleapCommClientStdinMsg(chunk))
+            sent += len(chunk)
+    except (TimeoutError, OSError):
+        ## The client socket filled and the write blocked -- backpressure.
+        pass
+    finally:
+        sock_info.should_terminate = True
+        try:
+            os.write(term_write_fd, b'\0')
+        except OSError:
+            pass
+        monitor_thread.join(timeout=15)
+        for closer in (
+            action_process.kill,
+            action_process.wait,
+            client_sock.close,
+            server_sock.close,
+            lambda: os.close(term_read_fd),
+            lambda: os.close(term_write_fd),
+        ):
+            try:
+                closer()
+            except Exception:  # pylint: disable=broad-exception-caught
+                pass
+
+    results.check(
+        'the monitor thread stopped once told to terminate',
+        not monitor_thread.is_alive(),
+    )
+    results.check(
+        'stdin backpressure bounds what the daemon will buffer '
+        f'(accepted {sent} of {offer_bytes} offered bytes, bound {bound_bytes})',
+        sent < bound_bytes,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Startup lifecycle
 # ---------------------------------------------------------------------------
@@ -1319,6 +1450,7 @@ def main() -> int:
     run_test(results, test_comm_session_rejects_a_revoked_account, pl, pld)
     run_test(results, test_first_message_must_be_a_request, pl, pld)
     run_test(results, test_midaction_client_msg_handling, pl, pld)
+    run_test(results, test_stdin_backpressure_bounds_the_daemon_buffer, pl, pld)
     run_test(results, test_startup_refuses_a_second_daemon, pl, pld)
     run_test(results, test_state_dir_lifecycle, pl, pld)
     run_test(results, test_persistent_sockets_are_opened, pl, pld)
