@@ -73,11 +73,14 @@ main() {
   ## machine-readable `PNG=<path>` line this wrapper prints on stdout below.
   sandbox --target "${target}" run --pid-scope host --sync-pull "${work}" -- bash systemcheck-gui-e2e.sh >&2
 
-  ## The payload exits 0 even on failure so --sync-pull always brings ./out back; a teardown
-  ## failure is surfaced via this marker, NOT the exit code. Report it as a run failure even if
+  ## The payload exits 0 even on failure so --sync-pull always brings ./out back; the run is
+  ## judged by MARKERS, fail CLOSED. A teardown-failed marker of ANY type ([ -e ], so a
+  ## directory is caught too) is a failure, AND the positive teardown-ok confirmation MUST be
+  ## present -- a failure-only marker that could not be written (ENOSPC / read-only fs) would
+  ## otherwise let a broken teardown read as a clean capture. Report it as a run failure even if
   ## a popup WAS captured -- the capture is not trustworthy over a left-broken GUI daemon.
-  if [ -f "${work}/out/teardown-failed" ]; then
-    printf '%s\n' "GUI daemon env teardown failed; msgcollector-gui.service may be left pointed at a dead display -- see ${work}/out/" >&2
+  if [ -e "${work}/out/teardown-failed" ] || [ ! -f "${work}/out/teardown-ok" ]; then
+    printf '%s\n' "GUI daemon env teardown failed or unconfirmed; msgcollector-gui.service may be left pointed at a dead display -- see ${work}/out/" >&2
     return 1
   fi
 

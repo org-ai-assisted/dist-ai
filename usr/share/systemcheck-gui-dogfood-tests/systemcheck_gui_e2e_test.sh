@@ -172,14 +172,27 @@ if [ -f "${out}/teardown-failed" ] && grep --quiet 'WARN' <<< "${n3_warn}"; then
 else
   fail "N3: cleanup did not surface a failed unset-environment (marker=$([ -f "${out}/teardown-failed" ] && printf '%s' yes || printf '%s' no); no false green allowed)"
 fi
-## CANARY: a clean teardown drops NO marker and emits no WARN -- proves it is condition-driven.
+## The failure path must NOT drop the positive teardown-ok confirmation: its absence is exactly
+## what lets the wrapper fail closed when the negative marker cannot be written.
+if [ ! -e "${out}/teardown-ok" ]; then
+  pass "N3: a failed teardown writes no teardown-ok confirmation"
+else
+  fail "N3: a failed teardown wrongly dropped teardown-ok (would mask the failure as clean)"
+fi
+## CANARY: a clean teardown drops NO failure marker, emits no WARN, AND drops the positive
+## teardown-ok confirmation the wrapper requires -- proves both are condition-driven.
 safe-rm --force -- "${out}/teardown-failed"
 export STUB_SYSTEMCTL_FAIL_UNSET=no
 n3c_warn="$(cleanup 2>&1 >/dev/null || true)"
 if [ ! -f "${out}/teardown-failed" ] && ! grep --quiet 'WARN' <<< "${n3c_warn}"; then
-  pass "canary: a clean env teardown drops no marker and no WARN"
+  pass "canary: a clean env teardown drops no failure marker and no WARN"
 else
-  fail "canary: a clean teardown dropped a marker or WARNed (not condition-driven)"
+  fail "canary: a clean teardown dropped a failure marker or WARNed (not condition-driven)"
+fi
+if [ -f "${out}/teardown-ok" ]; then
+  pass "N3: a clean teardown drops the positive teardown-ok confirmation"
+else
+  fail "N3: a clean teardown left no teardown-ok marker (wrapper would fail-close a good run, or a lost negative marker would read clean)"
 fi
 
 ## --- S1: socket_live (a stale wayland socket must not count as our display) ---
@@ -220,6 +233,98 @@ if [ "${s_nl_rc}" -ne 0 ]; then
   pass "S1: a socket with no companion lock is not live"
 else
   fail "S1: socket_live treated a lock-less socket as live"
+fi
+
+## An UNTESTABLE lock (open fails) must read as NOT live, not as held: flock on a chmod-000
+## lock exits nonzero (e.g. 66) exactly as a held lock does, and the old bare `flock -n <path>`
+## conflated them, so a stale/unrelated socket whose lock cannot be tested was taken for the
+## live display. Reproducible only as non-root (root's CAP_DAC_OVERRIDE opens a 000 file anyway).
+if [ "$(id -u)" -ne 0 ]; then
+  s_perm="${workdir}/wayland-7"
+  touch -- "${s_perm}.lock"
+  chmod 000 -- "${s_perm}.lock"
+  s_perm_rc=0
+  socket_live "${s_perm}" || s_perm_rc="$?"
+  if [ "${s_perm_rc}" -ne 0 ]; then
+    pass "S1: an untestable (chmod-000) lock is not live (not conflated with held)"
+  else
+    fail "S1: socket_live called an untestable lock live -- a stale/unrelated socket could be taken for the live display"
+  fi
+else
+  ## style-ok: allow-skip: root bypasses DAC (CAP_DAC_OVERRIDE), so the open-failure path cannot be exercised as root
+  printf '%s\n' "SKIP: S1 untestable-lock canary needs non-root (root opens a chmod-000 lock regardless)"
+fi
+
+## --- W1: the wrapper (systemcheck-gui-dogfood) judges a run by MARKERS, fail CLOSED --------
+## Drive the REAL wrapper with the external `sandbox` transport stubbed to fabricate ./out:
+## success needs popup.png AND the positive teardown-ok, with NO teardown-failed of any type.
+## A teardown-failed DIRECTORY (an old `-f` missed it) and a MISSING teardown-ok (a negative
+## marker lost to ENOSPC/RO-fs) must both fail -- the two false-greens this closes.
+wrapper="$(dirname -- "$(readlink --canonicalize -- "$0")")/../../bin/systemcheck-gui-dogfood"
+if [ ! -x "${wrapper}" ]; then
+  wrapper='/usr/bin/systemcheck-gui-dogfood'
+fi
+cat > "${stubdir}/sandbox" <<'EOF'
+#!/bin/bash
+## Stub the external sandbox transport: fabricate <--sync-pull dir>/out per STUB_SC_SCENARIO,
+## exit 0 (as the real payload does even on failure, so --sync-pull always brings ./out back).
+syncdir=""
+prev=""
+for a in "$@"; do
+  [ "${prev}" = "--sync-pull" ] && syncdir="${a}"
+  prev="${a}"
+done
+[ -n "${syncdir}" ] || exit 0
+od="${syncdir}/out"
+mkdir --parents -- "${od}"
+case "${STUB_SC_SCENARIO:-ok}" in
+  ok)          printf '' > "${od}/popup.png"; printf 'ok\n' > "${od}/teardown-ok" ;;
+  failed-file) printf '' > "${od}/popup.png"; printf 'ok\n' > "${od}/teardown-ok"; printf 'x\n' > "${od}/teardown-failed" ;;
+  failed-dir)  printf '' > "${od}/popup.png"; printf 'ok\n' > "${od}/teardown-ok"; mkdir --parents -- "${od}/teardown-failed" ;;
+  no-ok)       printf '' > "${od}/popup.png" ;;
+  no-popup)    printf 'ok\n' > "${od}/teardown-ok" ;;
+esac
+exit 0
+EOF
+chmod u+rwx -- "${stubdir}/sandbox"
+## Contain the wrapper's $HOME/.cache staging in the test workdir so test_cleanup removes it.
+wrh="${workdir}/wrapper-home"
+mkdir --parents -- "${wrh}"
+
+run_wrapper() {  ## $1 scenario -> sets w_rc, w_out
+  w_out="$(STUB_SC_SCENARIO="$1" HOME="${wrh}" "${wrapper}" --target dummy 2>/dev/null)" \
+    && w_rc=0 || w_rc="$?"
+}
+
+run_wrapper ok
+if [ "${w_rc}" -eq 0 ] && [[ "${w_out}" == PNG=* ]]; then
+  pass "W1: popup + teardown-ok, no teardown-failed -> success with PNG="
+else
+  fail "W1: a clean run did not succeed (rc=${w_rc}, out='${w_out}')"
+fi
+run_wrapper failed-file
+if [ "${w_rc}" -ne 0 ]; then
+  pass "W1: a teardown-failed marker fails the run even with a popup"
+else
+  fail "W1: wrapper reported success over a teardown-failed marker (false green)"
+fi
+run_wrapper failed-dir
+if [ "${w_rc}" -ne 0 ]; then
+  pass "W1: a teardown-failed DIRECTORY fails the run (-e, not -f)"
+else
+  fail "W1: wrapper missed a directory teardown-failed marker (old -f false green)"
+fi
+run_wrapper no-ok
+if [ "${w_rc}" -ne 0 ]; then
+  pass "W1: a missing teardown-ok fails the run (unconfirmed teardown, fail closed)"
+else
+  fail "W1: wrapper reported success with no teardown-ok confirmation (lost-marker false green)"
+fi
+run_wrapper no-popup
+if [ "${w_rc}" -ne 0 ]; then
+  pass "W1: a missing popup.png fails the run"
+else
+  fail "W1: wrapper reported success with no popup captured"
 fi
 
 if [ "${test_failures}" -ne 0 ]; then

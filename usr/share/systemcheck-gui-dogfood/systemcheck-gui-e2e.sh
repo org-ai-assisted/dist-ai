@@ -80,10 +80,16 @@ cleanup() {
   ## failed capture does. Drop a marker the wrapper turns into a run failure, so a broken
   ## msgcollector-gui.service can no longer read as a clean capture (a non-zero EXIT-trap exit
   ## would instead abort the pull and lose every diagnostic).
+  mkdir --parents -- "${out}" 2>/dev/null || true
   if [ "${teardown_failed}" = "yes" ]; then
-    mkdir --parents -- "${out}" 2>/dev/null || true
     printf '%s\n' "GUI daemon env teardown FAILED; msgcollector-gui.service may be left pointed at the killed headless display" \
       > "${out}/teardown-failed" 2>/dev/null || true
+  else
+    ## POSITIVE confirmation the teardown completed. The wrapper requires it, so a
+    ## failure-only marker that could not be written (ENOSPC / read-only fs) or
+    ## that is a directory its `-f` test misses can no longer read as a clean
+    ## capture -- absence of this marker fails the run CLOSED.
+    printf '%s\n' "ok" > "${out}/teardown-ok" 2>/dev/null || true
   fi
 }
 
@@ -139,11 +145,22 @@ verify_display_tall() {
 ## so a stale `wayland-0` neither hides OUR labwc (when labwc reuses that freed name) nor
 ## is itself mistaken for the new socket. No lock file -> treat as not-live (junk).
 socket_live() {
-  local lock="${1}.lock"
+  local lock="${1}.lock" fd
   [ -e "${lock}" ] || return 1
-  if flock -n "${lock}" true >/dev/null 2>&1; then
+  ## Open the lock OURSELVES, so "no holder" (our non-blocking flock ACQUIRES ->
+  ## stale) is told apart from "cannot even test it" (open fails: a permission
+  ## denial on the lock, or a non-regular/odd path). A bare `flock -n <path> true`
+  ## conflated the two -- flock exits nonzero BOTH when the lock is held AND when
+  ## it cannot open the file (e.g. exit 66 on a chmod-000 lock), so an UNTESTABLE
+  ## lock read as HELD and a stale/unrelated socket could be taken for the live
+  ## display. An untestable lock is treated as NOT live, never as held.
+  exec {fd}<"${lock}" 2>/dev/null || return 1
+  if flock -n "${fd}" 2>/dev/null; then
+    ## acquired -> no compositor holds it -> stale leftover (closing releases it)
+    exec {fd}<&- 2>/dev/null || true
     return 1
   fi
+  exec {fd}<&- 2>/dev/null || true
   return 0
 }
 
