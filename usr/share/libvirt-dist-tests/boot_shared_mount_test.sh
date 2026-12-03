@@ -304,6 +304,22 @@ printf 'PROBE-BEGIN\n'
   else
     printf 'XACCT-USER-READ-SYSMAINT: sysmaint-absent\n'
   fi
+  ## Mount-ROOT ownership + the rename vector: the root must be root-owned, else a
+  ## non-owner account can rename/replace a SIBLING's 0700 subdir (write is on the
+  ## PARENT, not the sibling, so the 0700 mode does not stop it). Record the root
+  ## owner; as "user" attempt to rename "sysmaint"'s subdir -- a DENIED rename
+  ## (non-zero) is the GOOD outcome. Restore on the bad path so later checks stand.
+  printf 'MOUNTROOT-STAT: '; stat -c 'owner=%U mode=%a' "${mp}" 2>&1
+  if getent passwd sysmaint >/dev/null 2>&1; then
+    if runuser -u user -- mv "${mp}/sysmaint" "${mp}/sysmaint.stolen" 2>/dev/null; then
+      printf 'XACCT-USER-RENAME-SYSMAINT: yes-BAD\n'
+      runuser -u user -- mv "${mp}/sysmaint.stolen" "${mp}/sysmaint" 2>/dev/null || true
+    else
+      printf 'XACCT-USER-RENAME-SYSMAINT: no-good\n'
+    fi
+  else
+    printf 'XACCT-USER-RENAME-SYSMAINT: sysmaint-absent\n'
+  fi
   ## finding (fmode host-hardening) probe: "user" creates a file it intends
   ## group-WRITABLE (umask 0002 -> 0664) in its own subdir, so the host backing mode
   ## is decided by fmode, not masked. fmode=0640 -> host 0640 (guest cannot create a
@@ -486,6 +502,31 @@ main() {
       ;;
     *)
       fail "cross-account isolation BROKEN: 'user' read into 'sysmaint' subdir (${xacct})"
+      ;;
+  esac
+
+  ## 4c-bis. Mount ROOT must be root-owned so a non-owner account cannot rename/replace
+  ## a sibling's 0700 subdir (write on the parent). Owner + the rename attempt.
+  local mountroot_owner xrename
+  mountroot_owner="$(bl_probe_field MOUNTROOT-STAT "${result}")"
+  case "${mountroot_owner}" in
+    owner=root\ *)
+      pass "mount root is root-owned (${mountroot_owner}); no account can manipulate a sibling subdir"
+      ;;
+    *)
+      fail "mount root NOT root-owned (${mountroot_owner}); a guest account may rename/replace a sibling's subdir"
+      ;;
+  esac
+  xrename="$(bl_probe_field XACCT-USER-RENAME-SYSMAINT "${result}")"
+  case "${xrename}" in
+    no-good)
+      pass "cross-account isolation: 'user' is DENIED renaming 'sysmaint' subdir"
+      ;;
+    sysmaint-absent)
+      note "cross-account rename: 'sysmaint' absent in the guest; check skipped"
+      ;;
+    *)
+      fail "cross-account isolation BROKEN: 'user' renamed 'sysmaint' subdir (${xrename})"
       ;;
   esac
 
