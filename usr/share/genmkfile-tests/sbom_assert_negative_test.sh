@@ -447,6 +447,62 @@ else
   fail "F17: a dict dependsOn did not fail-clean (rc=${assert_rc}; pre-fix list-only graph_malformed passes vacuously)"
 fi
 
+## --- F18: a NON-DICT dependencies entry (a bare list) makes the graph unverifiable -> check 6 FAIL
+## deps_of / root_has_entry both guard `isinstance(entry, dict)`, so a non-dict entry is SILENTLY
+## skipped -- it could be the root's own edge-set, making the BFS under-reach and the leak pass
+## vacuously. CANARY: the pre-fix graph_malformed only inspected dict entries, so the valid root
+## entry made the whole SBOM pass clean (rc 0) despite the junk entry.
+cat > "${workdir}/f18.json" <<'EOF'
+{
+  "metadata": {
+    "timestamp": "1970-01-01T00:00:00+00:00",
+    "component": {"type": "library", "name": "demo", "bom-ref": "root-ref"}
+  },
+  "components": [
+    {"type": "library", "name": "debhelper-compat", "scope": "excluded", "bom-ref": "bd-ref"},
+    {"type": "library", "name": "bash", "bom-ref": "bash-ref"}
+  ],
+  "dependencies": [
+    {"ref": "root-ref", "dependsOn": ["bash-ref"]},
+    ["bd-ref"]
+  ]
+}
+EOF
+run_assert "${workdir}/f18.json"
+if [ "${assert_rc}" -ne 0 ] && grep --quiet '^RESULT:' <<< "${assert_out}"; then
+  pass "F18: a non-dict dependencies entry makes the graph unverifiable -> FAIL CLEAN WITH RESULT"
+else
+  fail "F18: a non-dict dependencies entry did not fail-clean (rc=${assert_rc}; pre-fix dict-only graph_malformed passes vacuously)"
+fi
+
+## --- F19: a dependencies entry with a NON-STRING ref HIDES a leak edge -> check 6 FAIL
+## The entry {"ref": 123, "dependsOn": ["bd-ref"]} declares the excluded bd-ref as a runtime edge, but
+## deps_of matches on `entry.get("ref") == ref` (a str), so a non-str ref never matches and the edge is
+## DROPPED. CANARY: pre-fix graph_malformed inspected only dependsOn shape (here a clean list), so the
+## leak was invisible and the SBOM passed (rc 0).
+cat > "${workdir}/f19.json" <<'EOF'
+{
+  "metadata": {
+    "timestamp": "1970-01-01T00:00:00+00:00",
+    "component": {"type": "library", "name": "demo", "bom-ref": "root-ref"}
+  },
+  "components": [
+    {"type": "library", "name": "debhelper-compat", "scope": "excluded", "bom-ref": "bd-ref"},
+    {"type": "library", "name": "bash", "bom-ref": "bash-ref"}
+  ],
+  "dependencies": [
+    {"ref": "root-ref", "dependsOn": ["bash-ref"]},
+    {"ref": 123, "dependsOn": ["bd-ref"]}
+  ]
+}
+EOF
+run_assert "${workdir}/f19.json"
+if [ "${assert_rc}" -ne 0 ] && grep --quiet '^RESULT:' <<< "${assert_out}"; then
+  pass "F19: a non-string entry ref makes the graph unverifiable -> FAIL CLEAN WITH RESULT (dropped leak edge caught)"
+else
+  fail "F19: a non-string entry ref did not fail-clean (rc=${assert_rc}; pre-fix ref-shape-blind graph_malformed hides the leak)"
+fi
+
 if [ "${test_failures}" -ne 0 ]; then
   printf '%s\n' "FAILED: ${test_failures} assertion(s) (${pass_count} passed)." >&2
   exit 1

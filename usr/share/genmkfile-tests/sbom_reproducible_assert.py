@@ -122,10 +122,20 @@ def main():
             return any(not isinstance(one, str) for one in raw)
         return True
 
-    graph_malformed = any(
-        isinstance(entry, dict) and dependson_malformed(entry.get("dependsOn"))
-        for entry in deps_graph
-    )
+    ## Every dependencies ENTRY must itself be well-formed, else the graph is unverifiable and must
+    ## fail closed. deps_of / root_has_entry both guard `isinstance(entry, dict)` and match on
+    ## `entry.get("ref")`, so a NON-dict entry (a bare list / scalar) or a dict with a NON-STRING or
+    ## EMPTY ref is SILENTLY skipped -- and a skipped entry could be the root's own edge-set, making
+    ## the BFS under-reach and the leak check pass VACUOUSLY (fail-open). Flag any such entry.
+    def entry_malformed(entry):
+        if not isinstance(entry, dict):
+            return True
+        ref = entry.get("ref")
+        if not isinstance(ref, str) or not ref:
+            return True
+        return dependson_malformed(entry.get("dependsOn"))
+
+    graph_malformed = any(entry_malformed(entry) for entry in deps_graph)
 
     def deps_of(ref):
         ## Union of the dependsOn of EVERY dependencies entry for <ref>, each coerced to a list
@@ -175,7 +185,7 @@ def main():
         (
             f"build dependency bom-ref(s) reachable in the root runtime graph: {leaked}"
             if leaked
-            else "a dependsOn list holds a non-string ref -- graph unverifiable"
+            else "the dependencies graph is malformed (bad entry or non-string ref) -- graph unverifiable"
             if graph_malformed
             else f"an excluded build dependency has no usable bom-ref (cannot verify): {excluded_refs}"
             if missing_ref

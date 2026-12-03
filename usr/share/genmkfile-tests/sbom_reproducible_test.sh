@@ -124,8 +124,12 @@ source_date_epoch="$(dpkg-parsechangelog --file="${workdir}/debian/changelog" --
 ## also drives with fixtures that carry no such sentinels. FAILS on the pre-fix genmkfile emitter that
 ## read only the plain Build-Depends field (the arch/indep sentinels would then be absent).
 for sentinel in sbom-arch-builddep sbom-indep-builddep; do
+   ## Require the sentinel to be PRESENT and EVERY instance of it scope=excluded -- not merely one
+   ## (a bare `any` passes on a single excluded instance while a second unlabeled copy leaks as a
+   ## non-excluded component). Matches the all-instances rule the debhelper-compat check already uses.
    present="$(jq -r --arg n "${sentinel}" \
-      'any(.components[]?; .name == $n and .scope == "excluded")' "${workdir}/run1.json")"
+      '[.components[]? | select(.name == $n)] as $m | (($m | length) > 0) and ($m | all(.scope == "excluded"))' \
+      "${workdir}/run1.json")"
    if [ "${present}" = "true" ]; then
       printf '%s\n' "PASS: arch/indep build dep '${sentinel}' present as scope=excluded"
    else

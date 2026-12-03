@@ -321,6 +321,12 @@ check "escape: a symlinked output parent escaping --out-base is REFUSED (nonzero
    "$([ "${esc_rc}" -ne 0 ] && printf '%s' nonzero || printf '%s' zero)" "nonzero"
 check "escape: nothing was written into the symlink's escape target" \
    "$([ -e "${escape_dir}/fragments.d/build-deps.cdx.json" ] && printf '%s' leaked || printf '%s' clean)" "clean"
+## Stronger than the leaf-file check: the containment refusal must happen BEFORE any os.makedirs, so
+## not even the fragments.d DIRECTORY may appear in the escape target. A generator that created the
+## escaped dir and only then bailed would leave that dir behind (and the pre-#17 generator, which
+## followed the symlink, created it outright) -- caught here.
+check "escape: not even the fragments.d directory was created in the escape target" \
+   "$([ -e "${escape_dir}/fragments.d" ] && printf '%s' leaked || printf '%s' clean)" "clean"
 
 ## --require-nonempty: hard error when no installed package has a .buildinfo.
 empty_status="${test_dir}/empty-status"
