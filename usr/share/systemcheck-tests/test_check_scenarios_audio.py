@@ -59,6 +59,24 @@ class TestAudioScenarios(ScenarioTestBase):
         self.assertIn('pw-play', r.joined())
         self.assertEqual(r.exit_code, '0')
 
+    def test_ci_skips_before_playback(self) -> None:
+        ## --ci (ci=true) -> skip BEFORE the pw-play logic: a CI/headless host has no
+        ## audio hardware, so playback would spuriously warn. The distinctive "--ci"
+        ## skip message proves the early return fired; old code (no --ci branch) would
+        ## instead fall through to the pw-play-absent skip, which carries no "--ci".
+        ## pw-play kept OFF PATH so this stays in the non-bwrap suite and old code would
+        ## still take a (different) info branch rather than erroring -- a clean canary.
+        r = run_check_scenario(self.check(FILE), 'check_audio',
+                               env_setup='verbose=1\nci=true\n'
+                               + PATH_WITHOUT_PW_PLAY)
+        self.assertCleanRun(r)
+        self.assertTrue(r.has_severity('info'))
+        self.assertFalse(r.has_severity('warning'))
+        self.assertIn('Skipped', r.joined())
+        self.assertIn('--ci', r.joined())
+        self.assertNotIn('pw-play', r.joined())
+        self.assertEqual(r.exit_code, '0')
+
 
 if __name__ == '__main__':
     unittest.main()
