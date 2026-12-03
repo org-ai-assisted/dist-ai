@@ -127,7 +127,7 @@ case "${block}" in
       ;;
 esac
 case "${block}" in
-   *"Set 'DERIVATIVE_MAKER_ROOT' or 'source_code_folder_dist'"*)
+   *"Set 'source_code_folder_dist' to the checkout"*)
       pass "the error says what to set"
       ;;
    *)
