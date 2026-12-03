@@ -321,26 +321,67 @@ else
   fail "S1 F1: socket_live aborted rc=${f1_rc} under errexit on a held lock -- a direct call crashes / leaks its fd"
 fi
 
+## S1 G1 CANARY: a SYMLINKED lock must read as NOT live. libwayland's `<name>.lock` is a regular
+## file IT creates; a planted `wayland-N.lock` symlinked onto OUR labwc's real (flock-held) lock
+## would make `-f` (which dereferences) pass AND flock see the real conflict -> the decoy socket,
+## sorting ahead by glob, gets captured (codex/grok F1). socket_live must reject the symlink itself.
+## RED on old code (follows the symlink, sees the conflict -> live, rc=0), GREEN now (`-L` -> not-live).
+g1_real="${workdir}/wayland-10.lock"
+g1_sock="${workdir}/wayland-11"
+touch -- "${g1_real}"
+ln -s -- "${g1_real}" "${g1_sock}.lock"
+exec {g1_fd}>"${g1_real}"
+flock "${g1_fd}"
+g1_rc=0
+socket_live "${g1_sock}" || g1_rc="$?"
+flock -u "${g1_fd}"
+exec {g1_fd}>&-
+if [ "${g1_rc}" -ne 0 ]; then
+  pass "S1 G1: a symlinked lock (decoy onto our real lock) is not live"
+else
+  fail "S1 G1: socket_live followed a symlinked lock to a held real lock and called it live -- a decoy socket would be captured"
+fi
+
 ## --- S2 F4: holder_is_labwc (the chosen socket must be OUR labwc's, not a foreign one) -------
 ## The discovery loop binds "new + live" only; a concurrent foreign compositor can win the sorted
-## glob. holder_is_labwc ties the socket to our labwc_pid via /proc/<pid>/fd. Prove it discriminates:
-## a process that HOLDS the lock open is recognized; one that does not is rejected.
-## Hold one lock open in THIS shell (so $$ is a real holder via /proc/$$/fd) and leave a second
-## lock un-opened. No background process -- the suite stubs `sleep`, so a sleeping holder would
-## die at once. The subject reads /proc/<pid>/fd, which works for our own readable process.
+## glob. holder_is_labwc ties the socket to our labwc_pid via /proc/<pid>/fd AND an actual flock.
+## Prove it discriminates: a process that HOLDS the lock's flock is recognized; one that does
+## not is rejected. Hold one lock's flock in THIS shell (so $$ is a real holder via /proc/$$/fd
+## + fdinfo) and leave a second lock un-opened. No background process -- the suite stubs `sleep`,
+## so a sleeping holder would die at once. The subject reads /proc/<pid>/fd, which works for our
+## own readable process.
 h_lock="${workdir}/wayland-3.lock"
 h_other="${workdir}/wayland-4.lock"
 touch -- "${h_lock}" "${h_other}"
 exec {h_myfd}<"${h_lock}"
+flock "${h_myfd}"
 f4_hold_rc=0
 holder_is_labwc "${h_lock}" "$$" || f4_hold_rc="$?"
 f4_non_rc=0
 holder_is_labwc "${h_other}" "$$" || f4_non_rc="$?"
+flock -u "${h_myfd}"
 exec {h_myfd}<&-
 if [ "${f4_hold_rc}" -eq 0 ] && [ "${f4_non_rc}" -ne 0 ]; then
   pass "S2 F4: holder_is_labwc binds only the holder (recognizes a held lock, rejects an un-held one)"
 else
   fail "S2 F4: holder_is_labwc hold_rc=${f4_hold_rc} non_rc=${f4_non_rc} (want 0 and non-0) -- a foreign compositor's socket could be captured"
+fi
+
+## S2 F-own CANARY: OWNERSHIP, not mere fd resolution. A fd merely OPEN to the lock path (no
+## flock) must be REJECTED -- codex/grok: holder_is_labwc that only checked readlink-resolves
+## would accept an inherited/duplicated open-but-unlocked fd, binding a foreign display. Hold
+## the path OPEN in $$ WITHOUT flocking it; the subject must return non-0 (it holds no lock).
+## RED on the old resolution-only code (returns 0, a match), GREEN now (fdinfo has no `lock:`).
+fo_lock="${workdir}/wayland-12.lock"
+touch -- "${fo_lock}"
+exec {fo_fd}<"${fo_lock}"
+fo_rc=0
+holder_is_labwc "${fo_lock}" "$$" || fo_rc="$?"
+exec {fo_fd}<&-
+if [ "${fo_rc}" -ne 0 ]; then
+  pass "S2 F-own: holder_is_labwc rejects an OPEN-but-unlocked fd (ownership, not fd resolution)"
+else
+  fail "S2 F-own: holder_is_labwc accepted a fd that resolves to the path but holds no flock -- a foreign/inherited fd would bind a foreign display"
 fi
 
 ## S2 F-canon CANARY: holder_is_labwc must match a NON-canonical path spelling. The fd readlink is
@@ -349,8 +390,10 @@ fi
 fc_lock="${workdir}/wayland-1.lock"
 touch -- "${fc_lock}"
 exec {fc_fd}<"${fc_lock}"
+flock "${fc_fd}"
 fc_rc=0
 holder_is_labwc "${workdir}//wayland-1.lock" "$$" || fc_rc="$?"
+flock -u "${fc_fd}"
 exec {fc_fd}<&-
 if [ "${fc_rc}" -eq 0 ]; then
   pass "S2 F-canon: holder_is_labwc matches a non-canonical path spelling (double slash) to the canonical fd"

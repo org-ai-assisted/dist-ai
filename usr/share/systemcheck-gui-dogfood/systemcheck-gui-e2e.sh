@@ -146,16 +146,24 @@ verify_display_tall() {
 ## is itself mistaken for the new socket. No lock file -> treat as not-live (junk).
 socket_live() {
   local lock="${1}.lock" fd rc
-  ## Require a REGULAR lock file. `[ -e ]` would accept a FIFO, and the blocking
-  ## `exec {fd}<` below would then wait forever for a writer -- hanging the whole
-  ## e2e. libwayland's lock is always a regular file; `-f` also dereferences, so a
-  ## symlink pointing at a FIFO is rejected too. Anything else -> not-live (junk).
+  ## Require a REGULAR, NON-SYMLINK lock file. `[ -e ]` would accept a FIFO, and the
+  ## blocking `exec {fd}<` below would then wait forever for a writer -- hanging the
+  ## whole e2e. `-f` dereferences, so ALSO reject a symlink (`-L`): libwayland's lock
+  ## is a regular file IT creates in XDG_RUNTIME_DIR, never a symlink. A planted
+  ## `wayland-N.lock` symlinked onto OUR labwc's real lock would otherwise pass this
+  ## liveness probe (the flock conflict is real -- labwc holds it) AND holder_is_labwc
+  ## (readlink canonicalizes to labwc's own lock), binding us to the attacker's decoy
+  ## SOCKET that sorts ahead by glob order. Anything but a real regular file -> not-live.
   [ -f "${lock}" ] || return 1
+  if [ -L "${lock}" ]; then return 1; fi
   ## Open the lock OURSELVES, so "no holder" (our non-blocking flock ACQUIRES ->
   ## stale) is told apart from "cannot even test it" (open fails: a permission
   ## denial on the lock, e.g. a chmod-000 lock -> return 1 here). An untestable
-  ## lock is treated as NOT live, never as held.
-  exec {fd}<"${lock}" 2>/dev/null || return 1
+  ## lock is treated as NOT live, never as held. The `2>/dev/null` is GROUP-SCOPED:
+  ## a command-less `exec <redir> 2>/dev/null` makes BOTH redirections PERMANENT in the
+  ## current shell, silently pointing our OWN fd 2 at /dev/null for the rest of the run
+  ## (swallowing every later diagnostic -- and, in the test harness, every `fail`).
+  { exec {fd}<"${lock}"; } 2>/dev/null || return 1
   ## `-E 42`: with `-n`, a CONFLICT (another process holds the lock) exits 42, and
   ## acquisition exits 0. Any OTHER non-zero is an flock ERROR (binary missing ->
   ## 127, usage, OS error) -- untestable, NOT a held lock. Branching only on
@@ -167,7 +175,9 @@ socket_live() {
   ## in an `if` so errexit is already suppressed, but a direct call must not leak the fd).
   rc=0
   flock -n -E 42 "${fd}" 2>/dev/null || rc="$?"
-  exec {fd}<&- 2>/dev/null || true
+  ## Group-scoped, same reason as the open above: a bare `exec {fd}<&- 2>/dev/null`
+  ## would make fd 2 -> /dev/null permanent for the whole shell.
+  { exec {fd}<&-; } 2>/dev/null || true
   case "${rc}" in
     0)
       ## acquired -> no compositor holds it -> stale leftover
@@ -184,11 +194,14 @@ socket_live() {
   esac
 }
 
-## True if PID holds PATH open (an fd in /proc/<pid>/fd resolves to it). Ties the chosen
-## wayland socket to OUR labwc: libwayland keeps `<name>.lock` open (a REGULAR file, so its
-## fd readlinks to the path -- the listening socket fd would only show `socket:[inode]`) for
-## the display's lifetime. socket_live proves SOME holder exists; this proves it is ours, so a
-## concurrent FOREIGN compositor that wins the sorted glob is never bound-to and captured.
+## True if PID actually HOLDS the flock on PATH -- an fd in /proc/<pid>/fd resolves to PATH
+## *and* that fd holds a FLOCK. Ties the chosen wayland socket to OUR labwc: libwayland keeps
+## `<name>.lock` flock-held (a REGULAR file, so its fd readlinks to the path -- the listening
+## socket fd would only show `socket:[inode]`) for the display's lifetime. socket_live proves
+## SOME holder exists; this proves OUR labwc is that holder, so a concurrent FOREIGN compositor
+## that wins the sorted glob is never bound-to and captured. Resolution ALONE is insufficient:
+## an inherited/duplicated OPEN-but-unlocked fd (or PATH symlinked onto another file labwc merely
+## has open, e.g. its own log) would match on readlink; the flock check is the ownership proof.
 holder_is_labwc() {
   local path="${1}" pid="${2}" fd target want
   [ -n "${pid}" ] || return 1
@@ -200,7 +213,10 @@ holder_is_labwc() {
   [ -n "${want}" ] || want="${path}"
   for fd in "/proc/${pid}/fd"/*; do
     target="$(readlink -- "${fd}" 2>/dev/null)" || continue
-    if [ "${target}" = "${want}" ]; then
+    [ "${target}" = "${want}" ] || continue
+    ## OWNERSHIP, not mere resolution: fdinfo prints a `lock:` line IFF this fd holds a
+    ## lock; FLOCK is libwayland's type. The fd number is the basename of the fd entry.
+    if grep --quiet --no-messages '^lock:.*FLOCK' "/proc/${pid}/fdinfo/${fd##*/}"; then
       return 0
     fi
   done
