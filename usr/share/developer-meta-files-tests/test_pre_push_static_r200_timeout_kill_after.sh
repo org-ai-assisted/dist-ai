@@ -72,6 +72,49 @@ trap cleanup_handler EXIT
 
 fail=0
 
+## Each gate assertion builds its own one-file repo and forks the dist-ai-style
+## gate -- subprocess-spawn-bound work (~13s apiece), and there are many. The
+## assertions are INDEPENDENT (each run_gate_on_body mktemps a uniquely-named
+## subdir; the only shared state is read-only), so run them in a BOUNDED pool: the
+## wall-clock falls from their serial sum to the slowest single assertion, the
+## same win (and pattern) the developer-meta-files-tests runner applies across
+## files. Output is captured per job and replayed in REGISTRATION order, so the
+## log stays byte-deterministic regardless of finish order. Bounded to
+## DMF_R200_JOBS (default nproc); a non-numeric / empty override falls back to
+## serial rather than erroring under errexit.
+jobs_max="${DMF_R200_JOBS:-"$(nproc)"}"
+[ "${jobs_max}" -ge 1 ] 2>/dev/null || jobs_max=1
+jobdir="${test_dir}/.jobs"
+mkdir --parents -- "${jobdir}"
+job_idx=0
+
+## Dispatch one assertion as a background job, capturing its combined output and
+## exit status to index-keyed files. Throttle to jobs_max concurrent jobs. The
+## assertion runs in the '{ ...; } &' subshell, so its globals (gate_output,
+## gate_rc, fix_result) stay local to the job and cannot race a sibling.
+dispatch() {
+   local idx="${job_idx}"
+   job_idx=$(( job_idx + 1 ))
+   { "$@" >"${jobdir}/${idx}.out" 2>&1; printf '%s' "$?" >"${jobdir}/${idx}.rc"; } &
+   ## '|| true': wait -n must not abort the pool under errexit when a reaped job
+   ## exited non-zero (a failing assertion returns 1) or no job is left to reap.
+   while [ "$(jobs -r -p | wc -l)" -ge "${jobs_max}" ]; do
+      wait -n || true
+   done
+}
+
+## Replay every dispatched job's output in registration order and fold its status
+## into fail -- fail-closed (treat as failure) on a missing status file.
+reap_jobs() {
+   wait || true
+   local i rc
+   for (( i = 0; i < job_idx; i++ )); do
+      cat -- "${jobdir}/${i}.out"
+      rc="$(cat -- "${jobdir}/${i}.rc" 2>/dev/null || printf '%s' 1)"
+      [ "${rc}" = "0" ] || fail=1
+   done
+}
+
 ## Fragments, assembled so a command-position 'timeout <N>' never appears
 ## literally on a source line of this file.
 tmo='timeout'
@@ -130,129 +173,138 @@ run_gate_on_body() {
 ## assert_spared) closes the decoupling where a refactor prints 'FAIL R-200' but
 ## still exits 0 -- a push-blocking gate that no longer blocks, invisible to a
 ## message-only assertion.
+## Dispatched via 'dispatch', so it signals pass/fail by RETURN code (reap_jobs
+## folds that into fail) rather than touching the shared 'fail' across a subshell.
 assert_flagged() {
    run_gate_on_body "$1" "$2"
    if grep --fixed-strings -- "FAIL R-200" <<< "${gate_output}" >/dev/null \
       && [ "${gate_rc}" -ne 0 ]; then
       printf '%s\n' "PASS: R-200 flagged ${1}"
-   else
-      printf '%s\n' "FAIL: R-200 did NOT block ${1} (gate_rc=${gate_rc})"
-      printf '%s\n' "${gate_output}" | tail -5
-      fail=1
+      return 0
    fi
+   printf '%s\n' "FAIL: R-200 did NOT block ${1} (gate_rc=${gate_rc})"
+   printf '%s\n' "${gate_output}" | tail -5
+   return 1
 }
 
 ## assert_spared <name> <body> -- R-200 must NOT appear and the gate must be
 ## green (a spared construct is a valid one, so the whole fixture must pass).
+## Dispatched via 'dispatch'; signals by RETURN code (see assert_flagged).
 assert_spared() {
    run_gate_on_body "$1" "$2"
    if grep --fixed-strings -- "FAIL R-200" <<< "${gate_output}" >/dev/null; then
       printf '%s\n' "FAIL: R-200 wrongly flagged ${1}"
       printf '%s\n' "${gate_output}" | grep --fixed-strings -- 'FAIL R-200' | head -2
-      fail=1
-   elif [ "${gate_rc}" -ne 0 ]; then
+      return 1
+   fi
+   if [ "${gate_rc}" -ne 0 ]; then
       printf '%s\n' "FAIL: gate not green on spared fixture ${1} (rc=${gate_rc})"
       printf '%s\n' "${gate_output}" | tail -5
-      fail=1
-   else
-      printf '%s\n' "PASS: R-200 spared ${1}"
+      return 1
    fi
+   printf '%s\n' "PASS: R-200 spared ${1}"
+   return 0
 }
 
 ## --- (1) bare timeout in command position is FLAGGED ---
-assert_flagged "bare"          "$(body_of "${tmo} 5 do_thing")"
-assert_flagged "suffix"        "$(body_of "${tmo} 30s do_thing")"
-assert_flagged "if"            "$(body_of "if ${tmo} 5 do_thing${sc} then" '   true' 'fi')"
-assert_flagged "after-sep"     "$(body_of "seq 5${sc} ${tmo} 5 do_thing")"
-assert_flagged "assign-prefix" "$(body_of "LC_ALL=C ${tmo} 5 do_thing")"
-assert_flagged "signal-no-ka"  "$(body_of "${tmo} ${sig} 5 do_thing")"
-assert_flagged "cmd-subst"     "$(body_of "printf '%s' \"\$(${tmo} 5 do_thing)\"")"
+dispatch assert_flagged "bare"          "$(body_of "${tmo} 5 do_thing")"
+dispatch assert_flagged "suffix"        "$(body_of "${tmo} 30s do_thing")"
+dispatch assert_flagged "if"            "$(body_of "if ${tmo} 5 do_thing${sc} then" '   true' 'fi')"
+dispatch assert_flagged "after-sep"     "$(body_of "seq 5${sc} ${tmo} 5 do_thing")"
+dispatch assert_flagged "assign-prefix" "$(body_of "LC_ALL=C ${tmo} 5 do_thing")"
+dispatch assert_flagged "signal-no-ka"  "$(body_of "${tmo} ${sig} 5 do_thing")"
+dispatch assert_flagged "cmd-subst"     "$(body_of "printf '%s' \"\$(${tmo} 5 do_thing)\"")"
 
 ## --- (1) a wrapper-hidden timeout is FLAGGED: sudo/env/command do not bypass.
 ## CANARY: the pre-effective_call gate keyed on the wrapper basename and MISSED
 ## every wrapped form, so a 'sudo timeout 5 cmd' with no --kill-after evaded R-200.
-assert_flagged "sudo-wrap"     "$(body_of "sudo ${tmo} 5 do_thing")"
-assert_flagged "sudo-opt-wrap" "$(body_of "sudo -u www-data ${tmo} 5 do_thing")"
-assert_flagged "env-wrap"      "$(body_of "env VAR=1 ${tmo} 5 do_thing")"
-assert_flagged "command-wrap"  "$(body_of "command ${tmo} 5 do_thing")"
+dispatch assert_flagged "sudo-wrap"     "$(body_of "sudo ${tmo} 5 do_thing")"
+dispatch assert_flagged "sudo-opt-wrap" "$(body_of "sudo -u www-data ${tmo} 5 do_thing")"
+dispatch assert_flagged "env-wrap"      "$(body_of "env VAR=1 ${tmo} 5 do_thing")"
+dispatch assert_flagged "command-wrap"  "$(body_of "command ${tmo} 5 do_thing")"
 
 ## --- (1) a kill-after option, a string, an argument, and the waiver SPARED ---
-assert_spared "ka-long"        "$(body_of "${tmo} ${ka}=5 5 do_thing")"
-assert_spared "ka-short"       "$(body_of "${tmo} ${ks} 5 10 do_thing")"
-assert_spared "ka-after-signal" "$(body_of "${tmo} ${sig} ${ka}=5 5 do_thing")"
+dispatch assert_spared "ka-long"        "$(body_of "${tmo} ${ka}=5 5 do_thing")"
+dispatch assert_spared "ka-short"       "$(body_of "${tmo} ${ks} 5 10 do_thing")"
+dispatch assert_spared "ka-after-signal" "$(body_of "${tmo} ${sig} ${ka}=5 5 do_thing")"
 ## An UNAMBIGUOUS getopt_long abbreviation of '--kill-after' carries the kill-after
 ## just as the full spelling does, so the timeout is SPARED -- '--kill-af=5' and
 ## the space form '--kill-af 5' (whose '5' the scan must skip as the option's
 ## value, not read as the duration/operand). CANARY: the pre-abbrev exact-match
 ## code missed '--kill-af', wrongly flagging a compliant timeout (a false
 ## positive).
-assert_spared "ka-abbrev-eq"    "$(body_of "${tmo} --kill-af=5 5 do_thing")"
-assert_spared "ka-abbrev-space" "$(body_of "${tmo} --kill-af 5 5 do_thing")"
+dispatch assert_spared "ka-abbrev-eq"    "$(body_of "${tmo} --kill-af=5 5 do_thing")"
+dispatch assert_spared "ka-abbrev-space" "$(body_of "${tmo} --kill-af 5 5 do_thing")"
 ## A COMPLIANT wrapped timeout stays spared: peeling the wrapper must not
 ## invent a false positive on a form that already carries --kill-after.
-assert_spared "sudo-ka"         "$(body_of "sudo ${tmo} ${ka}=5 5 do_thing")"
+dispatch assert_spared "sudo-ka"         "$(body_of "sudo ${tmo} ${ka}=5 5 do_thing")"
 ## GNU-BUNDLED short -k ('-vk 10' = -v -k 10, '-vk5' = -v -k5) carries the
 ## kill-after, so the timeout is SPARED. CANARY: a first-char-only 'startswith
 ## -k' test missed the bundled forms, wrongly flagging a VALID command it cannot
 ## fix. A value-taking 's' before 'k' ('-sk') makes 'k' the signal's value, not
 ## -k, so that one is (correctly) still flagged as lacking kill-after.
-assert_spared "ka-short-bundled"        "$(body_of "${tmo} -vk 10 5 do_thing")"
-assert_spared "ka-short-bundled-jammed" "$(body_of "${tmo} -vk5 5 do_thing")"
-assert_flagged "sk-signal-not-kill"     "$(body_of "${tmo} -sk 5 do_thing")"
+dispatch assert_spared "ka-short-bundled"        "$(body_of "${tmo} -vk 10 5 do_thing")"
+dispatch assert_spared "ka-short-bundled-jammed" "$(body_of "${tmo} -vk5 5 do_thing")"
+dispatch assert_flagged "sk-signal-not-kill"     "$(body_of "${tmo} -sk 5 do_thing")"
 ## Valid GNU syntax with SPACE-separated option values, long and short: a
 ## '--signal TERM'/'-s TERM' before the kill-after must not hide it (the value
 ## 'TERM' is not the kill-after, but the option run still carries one).
-assert_spared "ka-space"       "$(body_of "${tmo} --signal TERM ${ka} 1 5 do_thing")"
-assert_spared "ka-short-space" "$(body_of "${tmo} -s TERM ${ks} 1 5 do_thing")"
+dispatch assert_spared "ka-space"       "$(body_of "${tmo} --signal TERM ${ka} 1 5 do_thing")"
+dispatch assert_spared "ka-short-space" "$(body_of "${tmo} -s TERM ${ks} 1 5 do_thing")"
 ## The deferred 'x="timeout 5"' spelling -- timeout is string data, not a command.
-assert_spared "in-string" \
+dispatch assert_spared "in-string" \
    "$(body_of "deferred=${dq}${tmo} 5${dq}" "printf '%s' ${dq}\${deferred}${dq}")"
 ## timeout as another command's argument, not a command word.
-assert_spared "as-argument"    "$(body_of "printf '%s' ${tmo} 5")"
+dispatch assert_spared "as-argument"    "$(body_of "printf '%s' ${tmo} 5")"
 ## Per-script waiver exempts an otherwise-flagged bare timeout.
-assert_spared "waiver" \
+dispatch assert_spared "waiver" \
    "$(body_of "## style-ok: allow-bare-timeout" "${tmo} 5 do_thing")"
 ## An array ELEMENT: the '(' in 'cmd=(...)' is array syntax, not a command
 ## separator, so 'timeout' there is DATA, not a bare invocation.
-assert_spared "array-element" \
+dispatch assert_spared "array-element" \
    "$(body_of "cmd=(${tmo} 5 sleep 10)" "printf '%s' ${dq}\${cmd[@]}${dq}")"
 ## A timeout whose invocation is CONTINUED to the next line (the options, maybe
 ## '--kill-after', follow) must not be flagged on the 'timeout \\' line alone.
-assert_spared "multiline" \
+dispatch assert_spared "multiline" \
    "$(body_of "${tmo} ${bs}" "   ${ka}=5 5 do_thing")"
 ## Informational runs time no child and need no kill-after.
-assert_spared "help"    "$(body_of "${tmo} --help")"
-assert_spared "version" "$(body_of "${tmo} --version")"
+dispatch assert_spared "help"    "$(body_of "${tmo} --help")"
+dispatch assert_spared "version" "$(body_of "${tmo} --version")"
 ## A function DEFINITION named timeout is not a timeout invocation.
-assert_spared "funcdef" "$(body_of "${tmo} () {" '   true' '}')"
+dispatch assert_spared "funcdef" "$(body_of "${tmo} () {" '   true' '}')"
 ## A ZERO-duration timeout ('timeout 0') is a no-op -- it bounds nothing, so there
 ## is no SIGTERM to back with a kill-after; flagging it would demand a kill-after
 ## the fixer (rightly) will not add.
-assert_spared "zero-duration" "$(body_of "${tmo} 0 do_thing")"
+dispatch assert_spared "zero-duration" "$(body_of "${tmo} 0 do_thing")"
 ## The no-op exemption covers EVERY all-zero GNU duration spelling, not only a
 ## bare '0': a leading-dot '.0' and a trailing-dot '0.' are zero too. Flagging
 ## them would demand a kill-after the fixer (rightly) refuses to add.
-assert_spared "zero-leading-dot"  "$(body_of "${tmo} .0 do_thing")"
-assert_spared "zero-trailing-dot" "$(body_of "${tmo} 0. do_thing")"
+dispatch assert_spared "zero-leading-dot"  "$(body_of "${tmo} .0 do_thing")"
+dispatch assert_spared "zero-trailing-dot" "$(body_of "${tmo} 0. do_thing")"
 ## A file defining its OWN timeout() function: a BARE 'timeout' call targets that
 ## function, not coreutils, so R-200 spares it. The wrapper body reaches coreutils
 ## via 'command timeout' (bypassing the function), so it must itself carry
 ## --kill-after to stay green -- effective_call now inspects it like any coreutils
 ## timeout, per the path-qualified canary's principle below.
-assert_spared "local-timeout-def" \
+dispatch assert_spared "local-timeout-def" \
    "$(body_of "${tmo} () { command ${tmo} ${ka}=5 ${dq}\${@}${dq}${sc} }" "${tmo} 5 do_thing")"
 ## The same self-wrapper WITHOUT --kill-after reaches coreutils just as
 ## '/usr/bin/timeout' does, so it is FLAGGED. CANARY: the wrapper basename hid
 ## 'command timeout' from R-200 before effective_call peeled it.
-assert_flagged "funcdef-wrapper-no-ka" \
+dispatch assert_flagged "funcdef-wrapper-no-ka" \
    "$(body_of "${tmo} () { command ${tmo} ${dq}\${@}${dq}${sc} }")"
 ## CANARY: a PATH-QUALIFIED '/usr/bin/timeout' bypasses the script's own timeout()
 ## function (a '/' makes bash skip the function and reach coreutils), so it still
 ## needs '--kill-after' and MUST be flagged EVEN in a file defining timeout(). The
 ## former file-wide exemption returned before inspecting any call, letting a
 ## wedge-prone coreutils invocation evade the gate.
-assert_flagged "path-qualified-funcdef" \
+dispatch assert_flagged "path-qualified-funcdef" \
    "$(body_of "${tmo} () { command ${tmo} ${dq}\${@}${dq}${sc} }" "/usr/bin/${tmo} 5 do_thing")"
+
+## Collect every dispatched gate assertion before the (cheap, serial) fixer
+## section: print their captured output in registration order and fold failures
+## into fail.
+reap_jobs
 
 ## --- (2) pre-push-fix behaviour ---
 run_fix() {
