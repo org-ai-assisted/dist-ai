@@ -636,10 +636,14 @@ nonzero_exits() {  ## $1 = file; prints offending (non-comment) `exit` OCCURRENC
   ## Match PER OCCURRENCE (grep -oE), not per line: a line carrying BOTH a forbidden exit and an
   ## `exit 0` (e.g. `if ...; then exit 1; else exit 0; fi`) must still be flagged -- a per-line
   ## `grep -v exit.0` would drop the whole line and miss the reachable exit 1. A bare `exit` or
-  ## `exit $var` yields the `exit` token (flagged); we do not parse the arg (NOTIFY, not parse).
+  ## `exit $var` yields a non-`exit 0` token (flagged); we do not parse the arg (NOTIFY, not parse).
+  ## Capture the arg as the WHOLE shell word (up to whitespace / ; & | )), then spare ONLY a literal
+  ## `0` (optionally quoted): a leading-[0-9] match truncates `exit 0x0` / `exit 08` to a clean
+  ## `exit 0` and wrongly spares it, yet bash runs those as a NON-zero status (rc 2 / rc 8) that
+  ## kills --sync-pull -- the exact silent ./out loss this guard exists to catch.
   grep -vE '^[[:space:]]*#' -- "${1}" \
-    | grep -oE '\bexit([[:space:]]+[0-9]+)?' \
-    | grep -vE '\bexit[[:space:]]+0\b' \
+    | grep -oE '\bexit([[:space:]]+[^[:space:];&|)]+)?' \
+    | grep -vE "^exit[[:space:]]+[\"']?0[\"']?\$" \
     || true
 }
 s4_found="$(nonzero_exits "${subject}")"
@@ -658,14 +662,18 @@ cat > "${s4_bad}" <<'SAMPLE'
 bar || exit 0
 baz && return 0
 if true; then exit 1; else exit 0; fi
+qux || exit 0x0
 SAMPLE
 s4_hits="$(nonzero_exits "${s4_bad}")"
-if grep --quiet 'exit 1' <<< "${s4_hits}" \
-   && ! grep --quiet 'exit 0' <<< "${s4_hits}" \
+## -x (whole-line) match: `exit 0x0` CONTAINS the substring `exit 0`, so a substring test would
+## mis-assert. The `exit 0x0` case canaries the truncation bug (old leading-[0-9] match spared it).
+if grep --line-regexp --quiet 'exit 1' <<< "${s4_hits}" \
+   && grep --line-regexp --quiet 'exit 0x0' <<< "${s4_hits}" \
+   && ! grep --line-regexp --quiet 'exit 0' <<< "${s4_hits}" \
    && ! grep --quiet 'return' <<< "${s4_hits}"; then
-  pass "S4 teeth: detector flags a forbidden exit sharing a line with exit 0, spares exit 0 / return"
+  pass "S4 teeth: flags exit 1 (shares a line with exit 0) and exit 0x0 (bash numeric-arg rc 2); spares exit 0 / return"
 else
-  fail "S4 teeth: detector mis-classified (hits=[${s4_hits}]) -- S4 per-line-blind / vacuous"
+  fail "S4 teeth: detector mis-classified (hits=[${s4_hits}]) -- S4 per-line-blind / truncation-blind / vacuous"
 fi
 
 ## S5: main's TOP-LEVEL aborts must `return 0`, never a nonzero `return`. main runs as `main "$@"`
@@ -676,10 +684,13 @@ fi
 ## COLUMN-0 `}` that closes it (every inner block closes indented), a simple range -- not a parser.
 ## (The S4 exit check stays whole-file: an `exit` anywhere kills the script, whatever function.)
 nonzero_returns_in_main() {  ## $1 = file; prints nonzero `return` occurrences inside main()'s body
+  ## Same whole-word capture as nonzero_exits: spare ONLY a literal `0` (optionally quoted), so a
+  ## malformed `return 0x0` / `return 08` (bash numeric-arg -> rc 2 / rc 8) is not truncated to a
+  ## clean `return 0` and wrongly spared -- under errexit that nonzero return from main kills --sync-pull.
   sed -n '/^main() {/,/^}/p' -- "${1}" \
     | grep -vE '^[[:space:]]*#' \
-    | grep -oE '\breturn([[:space:]]+[0-9]+)?' \
-    | grep -vE '\breturn[[:space:]]+0\b' \
+    | grep -oE '\breturn([[:space:]]+[^[:space:];&|)]+)?' \
+    | grep -vE "^return[[:space:]]+[\"']?0[\"']?\$" \
     || true
 }
 s5_found="$(nonzero_returns_in_main "${subject}")"
@@ -698,16 +709,20 @@ helper() { foo || return 1; }
 main() {
   bar || return 0
   if baz; then return 1; fi
+  if quux; then return 0x0; fi
 }
 main "$@"
 SAMPLE
 s5_hits="$(nonzero_returns_in_main "${s5_bad}")"
-## the helper's `return 1` must NOT appear; main's `return 1` must; main's `return 0` must not.
-if [ "$(grep -c 'return 1' <<< "${s5_hits}")" -eq 1 ] \
-   && ! grep --quiet 'return 0' <<< "${s5_hits}"; then
-  pass "S5 teeth: detector flags main's nonzero return, spares the helper's return 1 and main's return 0"
+## helper's `return 1` must NOT appear (outside main's sed range); main's `return 1` and the malformed
+## `return 0x0` must; main's `return 0` must not. -x (whole-line): `return 0x0` CONTAINS `return 0`,
+## and `return 0x0` canaries the truncation bug (old leading-[0-9] match spared it).
+if [ "$(grep -xc 'return 1' <<< "${s5_hits}")" -eq 1 ] \
+   && grep --line-regexp --quiet 'return 0x0' <<< "${s5_hits}" \
+   && ! grep --line-regexp --quiet 'return 0' <<< "${s5_hits}"; then
+  pass "S5 teeth: flags main's return 1 and return 0x0 (bash numeric-arg rc 2); spares the helper's return 1 and main's return 0"
 else
-  fail "S5 teeth: detector mis-classified (hits=[${s5_hits}]) -- S5 would be vacuous / helper-blind"
+  fail "S5 teeth: detector mis-classified (hits=[${s5_hits}]) -- S5 vacuous / helper-blind / truncation-blind"
 fi
 
 ## --- W1: the wrapper (systemcheck-gui-dogfood) judges a run by MARKERS, fail CLOSED --------
