@@ -183,7 +183,12 @@ mkdir --parents -- "${multi}/usr/share/sbomreusedemo-extra"
 printf '%s\n' extra > "${multi}/usr/share/sbomreusedemo-extra/data#sbomreusedemo-extra"
 run_sbom "${multi}"
 
-if compgen -G "${multi}/usr/share/sbom/*.cdx.json.license" >/dev/null; then
+## Catch BOTH sidecar shapes: the untagged '*.cdx.json.license' AND the actually-emitted
+## '#<pkg>'-tagged '*.cdx.json#<pkg>.license' (the SBOM file itself carries the install-hash tag,
+## line below). A glob of only '*.cdx.json.license' is VACUOUS here -- it can never match the
+## tagged name, so it would pass even if the single-package guard were removed and a tagged
+## sidecar emitted. '*.cdx.json*.license' matches both.
+if compgen -G "${multi}/usr/share/sbom/*.cdx.json*.license" >/dev/null; then
    die "multi-package: a '.license' sidecar was emitted -- its '#<pkg>'-tagged name is a build-breaker"
 else
    pass "multi-package: no sidecar emitted (keeps the REUSE.toml glob path)"
