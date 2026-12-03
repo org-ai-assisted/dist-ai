@@ -79,6 +79,7 @@ fi
 # shellcheck disable=SC2174
 mkdir --parents --mode=0700 -- "/run/flocker/${user_uid}"
 ## Set the group too (not a bare `chown user`): a pre-existing group on a pre-existing leaf would
-## otherwise survive the hardening. Mirrors the root:root parent above.
-chown user:user -- "/run/flocker/${user_uid}"
+## otherwise survive. The trailing-colon form sets the user's PRIMARY group -- NOT a hardcoded
+## `user:user`, which fails under errexit where adduser USERGROUPS=no gives no same-named group.
+chown user: -- "/run/flocker/${user_uid}"
 enforce_dir_mode "/run/flocker/${user_uid}" 0700
