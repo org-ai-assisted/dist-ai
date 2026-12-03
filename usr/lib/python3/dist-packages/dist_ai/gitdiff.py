@@ -12,6 +12,7 @@ passes), while its bytes are read from the absolute path. A file named directly
 on the command line keeps the spelling the caller gave (relative stays relative,
 so a 'usr/bin/dist-ai-style' argument keeps its exact repo-relative spelling)."""
 
+import functools
 import os
 import subprocess
 
@@ -29,11 +30,23 @@ class BaseRefError(Exception):
     (an unresolvable base would otherwise diff an empty range and pass)."""
 
 
-def _repo_root():
+@functools.lru_cache(maxsize=None)
+def _repo_root_for(cwd):
     out = subprocess.run(
         ["git", "rev-parse", "--show-toplevel"],
-        capture_output=True, check=True)
+        capture_output=True, check=True, cwd=cwd)
     return os.fsdecode(out.stdout.strip())
+
+
+def _repo_root():
+    """The git work-tree top-level of the current directory. MEMOIZED per CWD:
+    the root is invariant for a directory, but ~5-6 callers in one gate run would
+    each re-fork 'git rev-parse --show-toplevel' (~0.15s apiece). The gate never
+    chdir's, so within one invocation this collapses to a single fork. Keyed on
+    os.getcwd() (not cached unconditionally) so a test harness driving main() from
+    several directories in ONE process still resolves each root correctly. A git
+    failure raises (check=True) and is NOT cached, so the next call retries."""
+    return _repo_root_for(os.getcwd())
 
 
 def repo_toplevel(start_dir):
