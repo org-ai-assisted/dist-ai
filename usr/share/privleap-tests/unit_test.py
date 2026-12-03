@@ -719,7 +719,7 @@ class InProcessDaemon:
         pld: ModuleType = self.pld
         self.sandbox.activate()
         pld.PrivleapdGlobal.socket_list = []
-        pld.PrivleapdGlobal.allowed_user_name_list = [self.user]
+        pld.PrivleapdGlobal.allowed_uid_list = [self.user_uid]
         ## An action the probe below is allowed to ask about. Probing an
         ## unknown action instead would make the daemon hold every single
         ## reply for its constant-time authentication failure delay, turning

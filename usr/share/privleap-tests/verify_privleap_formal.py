@@ -500,7 +500,7 @@ def _authz_model_py(exists, is_root, restricted, in_uids, in_gid):
     return AuthStatus.UNAUTHORIZED
 
 
-def _make_authz_action(restricted, in_uids, in_gid):
+def _make_authz_action(restricted, in_uids, in_gid, caller_uid):
     ## The constructor mandates at least one auth user/group (every real action
     ## is restricted); pass a placeholder to get a valid object, then set the
     ## three decision inputs authorize_user actually reads. This exercises
@@ -515,12 +515,12 @@ def _make_authz_action(restricted, in_uids, in_gid):
         target_group_id=None,
     )
     action.auth_restricted = restricted
-    ## auth_uids / auth_gids resolve FRESH from the name lists (properties), so
-    ## drive the two decision inputs via names; _authz_enumerate mocks
-    ## normalize_user_id / normalize_group_id to resolve a non-empty list to the
-    ## caller uid / gid 7 (matching fake_getgrouplist), so in_uids / in_gid hold.
-    action.auth_user_names = ["verify-authz-u"] if in_uids else []
-    action.auth_group_names = ["verify-authz-g"] if in_gid else []
+    ## auth_uids / auth_gids are the numeric lists authorize_user reads (resolved
+    ## once at parse, not per call). Drive the two decision inputs directly: the
+    ## caller's uid in auth_uids iff in_uids, and gid 7 (matching
+    ## fake_getgrouplist) in auth_gids iff in_gid.
+    action.auth_uids = [caller_uid] if in_uids else []
+    action.auth_gids = [7] if in_gid else []
     return action
 
 
@@ -582,7 +582,7 @@ def _authz_enumerate(report=True):
                                 fake_norm_group
                             )
                             action = _make_authz_action(
-                                restricted, in_uids, in_gid
+                                restricted, in_uids, in_gid, uid
                             )
                             real = privleapd.authorize_user(action, uid)
                             model = _authz_model_py(

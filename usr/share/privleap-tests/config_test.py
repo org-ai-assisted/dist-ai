@@ -111,12 +111,10 @@ def test_valid_config_is_parsed_exactly(
 
     print('== a valid config is parsed exactly ==')
     user: str = current_username()
-    ## Allowed users/groups and expected-disallowed users are recorded by NAME
-    ## (resolved to ids at access time, so a late-appearing account is honored
-    ## without a reload); persistent users are recorded by numeric id (a comm
-    ## socket is pre-created for them at daemon start, so they must resolve now).
-    ## An action's own auth_uids / auth_gids / target_uid stay id-based (the
-    ## properties resolve names; TargetUser must exist at parse), hence the ids.
+    ## Every identity is resolved to a numeric id at parse time: allowed and
+    ## expected-disallowed users by uid, allowed groups by gid, persistent
+    ## users by uid, and an action's own auth_uids / auth_gids / target_uid.
+    ## An unresolvable name is dropped at parse, not recorded.
     user_uid: int = pwd.getpwnam(user).pw_uid
     root_uid: int = pwd.getpwnam('root').pw_uid
     root_gid: int = grp.getgrnam('root').gr_gid
@@ -164,15 +162,15 @@ TargetGroup=root
             'the persistent user is listed', persistent, [user_uid]
         )
         results.expect_eq(
-            'the allowed user is listed by name', allowed_users, [user]
+            'the allowed user is listed by uid', allowed_users, [user_uid]
         )
         results.expect_eq(
-            'the allowed group is listed by name', allowed_groups, ['root']
+            'the allowed group is listed by gid', allowed_groups, [root_gid]
         )
         results.expect_eq(
-            'the expected-disallowed user is listed by name',
+            'the expected-disallowed user is listed by uid',
             disallowed,
-            ['root'],
+            [root_uid],
         )
         by_name: dict[str, Any] = {
             action.action_name: action for action in actions
@@ -382,15 +380,16 @@ def test_unknown_identities_are_skipped_not_fatal(
     results: Results, pl: ModuleType
 ) -> None:
     """
-    A config may name an account that does not exist yet, which is why an
-    unknown allowed user or group is not treated as an error. The name is
-    recorded verbatim and resolved at ACCESS time; an unresolvable name simply
-    never resolves to a grant (exercised at the gate in
-    test_is_user_allowed_resolves_dynamically), so recording it is not granting.
+    A config may name an account or group that does not exist. That is not a
+    fatal parse error -- the file still loads -- but an unresolvable name is
+    dropped at parse (resolution happens at parse time), so it contributes no
+    grant. Recording nothing for it is how "naming an unknown account is not
+    granting it" is enforced.
     """
 
-    print('== unknown accounts in a grant are recorded, not granted ==')
+    print('== unknown accounts in a grant are skipped, not fatal ==')
     user: str = current_username()
+    user_uid: int = pwd.getpwnam(user).pw_uid
     with ConfigDir(pl) as conf:
         result: Any = parse(
             pl,
@@ -412,14 +411,14 @@ AuthorizedUsers={user}
             return
         _actions, _persistent, allowed_users, allowed_groups, _dis = result
         results.expect_eq(
-            'every listed user name is recorded, real and not-yet-existing',
+            'an unresolvable user name is dropped; only the real account remains',
             allowed_users,
-            ['privleap-no-such-account', user],
+            [user_uid],
         )
         results.expect_eq(
-            'the not-yet-existing group name is recorded',
+            'an unresolvable group name is dropped',
             allowed_groups,
-            ['privleap-no-such-group'],
+            [],
         )
 
         ## An action whose target account does not exist is dropped entirely
@@ -452,6 +451,8 @@ def test_duplicate_entries_are_collapsed(
     print('== repeated users and groups are collapsed ==')
     user: str = current_username()
     user_uid: int = pwd.getpwnam(user).pw_uid
+    root_uid: int = pwd.getpwnam('root').pw_uid
+    root_gid: int = grp.getgrnam('root').gr_gid
     with ConfigDir(pl) as conf:
         result: Any = parse(
             pl,
@@ -482,13 +483,13 @@ User=root
             'persistent users are unique', persistent, [user_uid]
         )
         results.expect_eq(
-            'allowed users are unique', allowed_users, [user]
+            'allowed users are unique', allowed_users, [user_uid]
         )
         results.expect_eq(
-            'allowed groups are unique', allowed_groups, ['root']
+            'allowed groups are unique', allowed_groups, [root_gid]
         )
         results.expect_eq(
-            'expected-disallowed users are unique', disallowed, ['root']
+            'expected-disallowed users are unique', disallowed, [root_uid]
         )
 
 
@@ -593,9 +594,9 @@ def test_daemon_config_loading(
                 'config_dir_list',
                 'action_list',
                 'persistent_uid_list',
-                'allowed_user_name_list',
-                'allowed_group_name_list',
-                'expected_disallowed_user_name_list',
+                'allowed_uid_list',
+                'allowed_gid_list',
+                'expected_disallowed_uid_list',
             )
         }
         try:
@@ -636,8 +637,8 @@ def test_daemon_config_loading(
             results.expect_eq(
                 'users from every file are merged, and the file with the '
                 'rejected name contributed nothing',
-                pld.PrivleapdGlobal.allowed_user_name_list,
-                [user],
+                pld.PrivleapdGlobal.allowed_uid_list,
+                [user_uid],
             )
 
             good_actions: list[Any] = pld.PrivleapdGlobal.action_list
@@ -711,10 +712,10 @@ def test_insecure_config_dir_is_ignored(
         ) as handle:
             handle.write('[allowed-users]\nUser=root\n')
         saved_dirs: Any = pld.PrivleapdGlobal.config_dir_list
-        saved_allowed: Any = pld.PrivleapdGlobal.allowed_user_name_list
+        saved_allowed: Any = pld.PrivleapdGlobal.allowed_uid_list
         try:
             pld.PrivleapdGlobal.config_dir_list = [pl.Path(conf_path)]
-            pld.PrivleapdGlobal.allowed_user_name_list = []
+            pld.PrivleapdGlobal.allowed_uid_list = []
             results.expect_eq(
                 'a world-writable config directory yields no configuration',
                 pld.parse_config_files(),
@@ -725,12 +726,12 @@ def test_insecure_config_dir_is_ignored(
             ## that the planted grant never reached the allow list.
             results.expect_eq(
                 'the planted account was not granted access',
-                pld.PrivleapdGlobal.allowed_user_name_list,
+                pld.PrivleapdGlobal.allowed_uid_list,
                 [],
             )
         finally:
             pld.PrivleapdGlobal.config_dir_list = saved_dirs
-            pld.PrivleapdGlobal.allowed_user_name_list = saved_allowed
+            pld.PrivleapdGlobal.allowed_uid_list = saved_allowed
         results.expect_eq(
             'the directory permission check agrees it is unsafe',
             pl.PrivleapCommon.check_secure_file_permissions(conf_path),
@@ -740,57 +741,6 @@ def test_insecure_config_dir_is_ignored(
             'the planted file really was world-writable directory content',
             bool(os.stat(conf_path).st_mode & stat.S_IWOTH),
         )
-
-
-def test_is_user_allowed_resolves_dynamically(
-    results: Results, pl: ModuleType, pld: ModuleType
-) -> None:
-    """
-    is_user_allowed resolves allowed user names FRESH on each call (never frozen
-    at config parse): an unresolvable name grants nobody, a resolvable one grants
-    its account. This is where the "recording an unknown name is not granting it"
-    guarantee now lives (the parser records names verbatim -- see
-    test_unknown_identities_are_skipped_not_fatal), and it is what lets a
-    late-created account reach a comm socket without a leapctl --reload.
-    """
-
-    del pl
-    print('== is_user_allowed resolves allowed user names at call time ==')
-    user: str = current_username()
-    user_uid: int = pwd.getpwnam(user).pw_uid
-    saved: dict[str, Any] = {
-        name: getattr(pld.PrivleapdGlobal, name)
-        for name in (
-            'persistent_uid_list',
-            'allowed_user_name_list',
-            'allowed_group_name_list',
-        )
-    }
-    try:
-        pld.PrivleapdGlobal.persistent_uid_list = []
-        pld.PrivleapdGlobal.allowed_group_name_list = []
-        ## An unresolvable allowed-user name must grant nobody.
-        pld.PrivleapdGlobal.allowed_user_name_list = ['privleap-no-such-account']
-        results.expect_eq(
-            'an unresolvable allowed user name grants nobody',
-            pld.is_user_allowed(user_uid),
-            False,
-        )
-        ## The SAME daemon state, now with the real account resolvable, grants
-        ## it -- no reparse, so resolution must be happening per call, not at
-        ## load (the parse-time freeze this change removes).
-        pld.PrivleapdGlobal.allowed_user_name_list = [
-            'privleap-no-such-account',
-            user,
-        ]
-        results.expect_eq(
-            'a resolvable allowed user name grants its account',
-            pld.is_user_allowed(user_uid),
-            True,
-        )
-    finally:
-        for key, value in saved.items():
-            setattr(pld.PrivleapdGlobal, key, value)
 
 
 def run_test(
@@ -830,7 +780,6 @@ def main() -> int:
     run_test(results, test_daemon_config_loading, pl, pld)
     run_test(results, test_daemon_config_loading_with_no_files, pl, pld)
     run_test(results, test_insecure_config_dir_is_ignored, pl, pld)
-    run_test(results, test_is_user_allowed_resolves_dynamically, pl, pld)
 
     print('')
     return results.report('config parser test')

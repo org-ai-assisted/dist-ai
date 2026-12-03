@@ -216,8 +216,8 @@ def phase_named_properties(results: Results) -> None:
     bare: Any = pl.PrivleapAction.__new__(pl.PrivleapAction)
     bare.action_name = "unrestricted"
     bare.action_command = "echo x"
-    bare.auth_user_names = []
-    bare.auth_group_names = []
+    bare.auth_uids = []
+    bare.auth_gids = []
     bare.target_uid = None
     bare.target_gid = None
     bare.auth_restricted = False
@@ -260,44 +260,6 @@ def phase_named_properties(results: Results) -> None:
     )
 
 
-def phase_dynamic_resolution(results: Results) -> None:
-    """Regression: AuthorizedUsers is resolved at AUTHORIZATION time, not frozen
-    when the action is built. A name that is unresolvable at build time (an
-    account created later, or privleapd parsing its config in an early-boot / NSS
-    window) must still authorize once the account is resolvable -- the old
-    parse-time-freeze silently dropped it and denied that account EVERY action
-    until a `leapctl --reload`. Build an action authorizing an existing non-root
-    user while normalize_user_id is forced to return None (the account looks
-    unresolvable at build), then restore it and confirm the REAL authorize_user
-    authorizes that user. Pre-fix the UID list is frozen empty -> UNAUTHORIZED."""
-
-    print("== dynamic (non-frozen) user resolution ==")
-    status = d.PrivleapdAuthStatus
-    target: str | None = None
-    for name in real_usernames():
-        if pwd.getpwnam(name).pw_uid != 0:
-            target = name
-            break
-    if target is None:
-        results.check("dynamic-resolution: a non-root user exists", False)
-        return
-
-    ## Save the real staticmethod descriptor and force every resolution during
-    ## construction to fail, i.e. the account is unresolvable at build time.
-    saved: Any = pl.PrivleapCommon.__dict__["normalize_user_id"]
-    pl.PrivleapCommon.normalize_user_id = staticmethod(lambda _id: None)
-    try:
-        action: Any = make_action([target], None)
-    finally:
-        pl.PrivleapCommon.normalize_user_id = saved
-
-    results.expect_eq(
-        f"user '{target}' unresolvable at build still authorized afterwards",
-        d.authorize_user(action, caller_uid(target)),
-        status.AUTHORIZED,
-    )
-
-
 def phase_oracle_hardening(results: Results) -> None:
     """auth_signal_request must not let a caller distinguish 'no such action'
     from 'not allowed': both return None."""
@@ -335,57 +297,64 @@ def phase_oracle_hardening(results: Results) -> None:
 
 
 def phase_is_user_allowed(results: Results) -> None:
-    """is_user_allowed honours the configured allowed user/group lists."""
+    """is_user_allowed honours the configured allowed uid / gid lists."""
 
     print("== is_user_allowed: allow-list and group membership ==")
     users: list[str] = real_usernames()
     target: str = "user" if "user" in users else users[-1]
-    target_groups: set[str] = user_group_names(target)
-    out_group: str | None = next(
-        (g for g in real_groupnames() if g not in target_groups), None
-    )
-    in_group: str | None = next(iter(target_groups), None)
-
     target_uid: int = caller_uid(target)
-    ## Allowed users/groups are configured by NAME and resolved fresh on each
-    ## is_user_allowed call; persistent users (a separate uid list) are also
-    ## consulted, so clear it too to isolate the allow-list behavior.
-    saved_u: list[str] = d.PrivleapdGlobal.allowed_user_name_list
-    saved_g: list[str] = d.PrivleapdGlobal.allowed_group_name_list
+    target_gids: set[int] = user_group_gids(target)
+    in_gid: int | None = next(iter(target_gids), None)
+    out_gid: int | None = next(
+        (
+            grp.getgrnam(g).gr_gid
+            for g in real_groupnames()
+            if grp.getgrnam(g).gr_gid not in target_gids
+        ),
+        None,
+    )
+
+    ## allowed_uid_list / allowed_gid_list hold ids resolved once at config
+    ## parse; group membership is re-checked live per call. persistent users
+    ## (a separate uid list) are also consulted, so clear it too to isolate
+    ## the allow-list behavior.
+    saved_u: list[int] = d.PrivleapdGlobal.allowed_uid_list
+    saved_g: list[int] = d.PrivleapdGlobal.allowed_gid_list
     saved_p: list[int] = d.PrivleapdGlobal.persistent_uid_list
     try:
         d.PrivleapdGlobal.persistent_uid_list = []
-        d.PrivleapdGlobal.allowed_user_name_list = []
-        d.PrivleapdGlobal.allowed_group_name_list = []
+        d.PrivleapdGlobal.allowed_uid_list = []
+        d.PrivleapdGlobal.allowed_gid_list = []
         results.check(
             "empty allow-lists deny target", not d.is_user_allowed(target_uid)
         )
-        d.PrivleapdGlobal.allowed_user_name_list = [target]
+        d.PrivleapdGlobal.allowed_uid_list = [target_uid]
         results.check(
-            "named user is allowed", d.is_user_allowed(target_uid)
+            "allowed uid is allowed", d.is_user_allowed(target_uid)
         )
-        d.PrivleapdGlobal.allowed_user_name_list = []
-        if in_group is not None:
-            d.PrivleapdGlobal.allowed_group_name_list = [in_group]
+        d.PrivleapdGlobal.allowed_uid_list = []
+        if in_gid is not None:
+            d.PrivleapdGlobal.allowed_gid_list = [in_gid]
             results.check(
-                f"user in allowed group '{in_group}' is allowed",
+                f"user in allowed gid '{in_gid}' is allowed",
                 d.is_user_allowed(target_uid),
             )
-        if out_group is not None:
-            d.PrivleapdGlobal.allowed_group_name_list = [out_group]
+        if out_gid is not None:
+            d.PrivleapdGlobal.allowed_gid_list = [out_gid]
             results.check(
-                f"user not in group '{out_group}' is denied",
+                f"user not in gid '{out_gid}' is denied",
                 not d.is_user_allowed(target_uid),
             )
-        ## A configured allowed group that does not resolve must not crash.
-        d.PrivleapdGlobal.allowed_group_name_list = ["privleap-no-such-group"]
+        ## A gid in the allow-list the user is not a member of (including one
+        ## resolving to no group) must not crash and must deny.
+        d.PrivleapdGlobal.allowed_gid_list = [2 ** 31 - 1]
         results.check(
-            "unresolvable allowed group handled gracefully",
+            "nonmember / unresolvable allowed gid handled gracefully",
             not d.is_user_allowed(target_uid),
         )
     finally:
-        d.PrivleapdGlobal.allowed_user_name_list = saved_u
-        d.PrivleapdGlobal.allowed_group_name_list = saved_g
+        d.PrivleapdGlobal.allowed_uid_list = saved_u
+        d.PrivleapdGlobal.allowed_gid_list = saved_g
         d.PrivleapdGlobal.persistent_uid_list = saved_p
 
 
@@ -488,7 +457,6 @@ def run(seed: int, iterations: int, results: Results) -> None:
 
     rng: random.Random = random.Random(seed)
     phase_named_properties(results)
-    phase_dynamic_resolution(results)
     phase_oracle_hardening(results)
     phase_is_user_allowed(results)
     phase_random_equivalence(results, rng, iterations)
