@@ -603,10 +603,15 @@ fi
 ## subdir MUST be DENIED. Recorded as XACCT; a READFAIL is the PASS condition host-side
 ## (the 0700 per-account dirs isolate the accounts). Only 9p: the virtiofs lane runs
 ## "user" alone, so there is no sysmaint subdir to probe.
+## Probe h2g.bin, NOT g2h.bin: the probe must be sensitive to the DIR mode alone. h2g.bin is
+## staged 0644 (world-readable), so a correct 0700 dir denies "user" by traversal (READFAIL =
+## pass) while a regressed 0755 dir exposes the file (read succeeds = correctly fails). g2h.bin
+## is 0600 (cell_write cp's a 0600 mktemp source), so "user" is denied by FILE mode regardless
+## of the dir -- READFAIL always, a silent green that misses a 0700->0755 regression.
 if [ "${transport}" = '9p' ] \
   && getent passwd user >/dev/null 2>&1 \
   && getent passwd sysmaint >/dev/null 2>&1; then
-  printf 'XACCT %s %s\n' "${transport}" "$(cell_read user "${mp}/sysmaint/g2h.bin")" >> "${res}"
+  printf 'XACCT %s %s\n' "${transport}" "$(cell_read user "${mp}/sysmaint/h2g.bin")" >> "${res}"
 fi
 
 sync
