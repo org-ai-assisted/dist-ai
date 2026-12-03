@@ -15,7 +15,9 @@
 ## cleanup must not abort cleanup or replace the 143/130 exit with its own status (assertion 3), the
 ## cleanup callback must see the pending status in $?, and a cleanup assigning a plain `rc` must not
 ## clobber the preserved exit via dynamic scoping (assertion 4). A non-identifier cleanup name is
-## refused, since it is interpolated into the eval'd EXIT trap string (assertion 5).
+## refused, since it is interpolated into the eval'd EXIT trap string (assertion 5). The preserved
+## status also survives a cleanup that rewrites positional params (a DEBUG-trap `set --`, assertion
+## 6), and a 0-argument call is reported rather than aborting under nounset (assertion 7).
 ## The child's `sleep` models a FINITE foreground command (the signal is handled when it returns);
 ## this tests the swallow-vs-terminate contract, NOT interrupting a hung foreground command (bash
 ## defers a trap until the running command returns -- out of the helper's scope, see signal-cleanup.bash).
@@ -166,6 +168,44 @@ if [ "${inj_rc}" -ne 0 ] && [ ! -e "${inj_marker}" ]; then
 else
   injected=no; [ -e "${inj_marker}" ] && injected=yes
   fail "dist_ai_trap_cleanup accepted a non-identifier name (rc=${inj_rc}, injected=${injected})"
+fi
+
+## 6. The preserved signal status must survive a cleanup that mutates POSITIONAL parameters in the
+## wrapper's scope. cleanup installs a DEBUG trap running `set --`; it fires in dist_ai_invoke_cleanup
+## AFTER cleanup returns and BEFORE the final `exit`. A wrapper carrying the status in a positional
+## `$2` sees `$2` rewritten and exits 0/corrupt; the fix holds the status in a READONLY local, immune
+## to positional mutation. OLD-fix regression (status in $2): rc=0 here, so this assertion FAILS.
+run_child posparam_corrupt "dist_ai_trap_cleanup cleanup" yes 'trap "set -- ignored 0" DEBUG'
+if [ "${child_rc}" -eq 143 ] && [ "${child_ran_count}" -eq 1 ] && [ "${child_continued}" = no ]; then
+  pass "signal status survives a cleanup that rewrites positional params via a DEBUG trap (exit 143)"
+else
+  fail "posparam corrupt: expected rc=143 ran_count=1 continued=no; got rc=${child_rc} ran_count=${child_ran_count} continued=${child_continued}"
+fi
+
+## 7. A 0-argument call must RETURN 1, not abort the caller, under `set -o nounset`. An unguarded
+## `local cleanup_fn="$1"` triggers a FATAL unbound-variable abort that `||` does NOT catch, so it
+## kills the caller before it can handle the error. A subshell `( ... ) || rc=$?` would MASK this (the
+## abort just exits the subshell, caught by the parent) -- so drive a real child shell that guards the
+## call with `|| rc=$?` and prints a survival marker AFTER it. The child reaches the marker iff the
+## call returned. OLD-fix regression (unguarded $1): the child dies, prints no marker -> this FAILS.
+zero_dir="${work}/zeroarg"
+mkdir -- "${zero_dir}"
+zero_script="${zero_dir}/child.sh"
+{
+  printf '%s\n' '#!/bin/bash' 'set -o nounset'
+  printf '%s\n' "source '${lib}'"
+  # shellcheck disable=SC2016  ## literal child text; ${rc}/$? expand in the child
+  printf '%s\n' 'rc=0; dist_ai_trap_cleanup || rc=$?; printf "survived rc=%s" "${rc}"'
+} > "${zero_script}"
+## `|| zero_rc=$?` (not `; zero_rc=$?`): the child aborts non-zero on the OLD helper, and a bare
+## `var=$(child)` under this test's errexit would then abort the TEST instead of letting the `if`
+## report the FAIL. The LHS-of-`||` form suppresses errexit and captures the child's exit.
+zero_rc=0
+zero_out="$(bash "${zero_script}" 2>/dev/null)" || zero_rc=$?
+if [ "${zero_out}" = "survived rc=1" ] && [ "${zero_rc}" -eq 0 ]; then
+  pass "dist_ai_trap_cleanup reports a 0-argument call (return 1) without aborting the caller under nounset"
+else
+  fail "0-arg: expected 'survived rc=1' rc 0; got out='${zero_out}' rc=${zero_rc} (caller aborted on unbound \$1?)"
 fi
 
 if [ "${failures}" -ne 0 ]; then

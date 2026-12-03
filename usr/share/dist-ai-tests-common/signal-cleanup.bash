@@ -24,7 +24,9 @@
 ## the hung child killed, not a trap. What it guarantees is that WHEN the handler runs, the
 ## script terminates rather than continuing past the signal.
 dist_ai_trap_cleanup() {
-  local cleanup_fn="$1"
+  ## `${1:-}` not `$1`: a 0-argument call under the caller's `set -o nounset` would otherwise abort
+  ## the shell on the unbound `$1` BEFORE the validation below can report it and return 1.
+  local cleanup_fn="${1:-}"
   ## <cleanup_fn> is interpolated into the EXIT trap string that `trap` later EVALUATES, so reject
   ## anything that is not a bare function identifier -- else a name like `$(cmd)` would inject code
   ## or mis-split. Carrying it in the trap string (not a global) also keeps it unshadowable by a
@@ -40,10 +42,8 @@ dist_ai_trap_cleanup() {
   trap -- 'exit 143' TERM
 }
 
-## EXIT-trap wrapper ($1 = cleanup fn). Pass the PENDING exit status on to the invoker as a
-## POSITIONAL argument -- never a named variable -- so a cleanup callback cannot clobber it via
-## dynamic scoping and turn a signalled 130/143 into a false 0.
-## Reached only via the EXIT-trap string, so shellcheck sees the body as unreachable.
+## EXIT-trap shim ($1 = cleanup fn). Hand the PENDING exit status ($? at trap entry) and the fn to
+## the errexit-off invoker. Reached only via the EXIT-trap string, so shellcheck sees it unreachable.
 # shellcheck disable=SC2317
 dist_ai_run_cleanup() {
   dist_ai_invoke_cleanup "$1" "$?" || true
@@ -51,14 +51,20 @@ dist_ai_run_cleanup() {
 
 ## $1 = cleanup fn, $2 = pending exit status. Invoked on the LHS of `||`, so bash runs its WHOLE
 ## body with errexit OFF (no `set +o errexit` toggle, which R-011 bans): neither the status-restore
-## nor a failing cleanup command aborts. `( exit "$2" )` re-establishes the pending status so the
-## cleanup callback sees it in `$?` (as a bare EXIT-trap handler would); then cleanup runs to
-## COMPLETION and the shell exits with the pending status. `$2` is positional -- the callback cannot
-## reach it. `exit` in an EXIT trap does not re-fire the trap.
+## nor a failing cleanup command aborts. Capture BOTH args into READONLY locals BEFORE running the
+## callback: positional `$2` alone is NOT safe to carry across the callback -- a cleanup that mutates
+## positional params (a `shift`/`set --` builtin passed as the name, or a DEBUG trap it installs that
+## runs `set --`) would rewrite `$2` and turn a signalled 143 into a false 0. A readonly NAMED var is
+## immune to positional mutation AND, being readonly, to a dynamic-scope assignment from the callback.
+## `( exit "${__dist_ai_status}" )` re-establishes the pending status so the callback sees it in `$?`
+## (as a bare EXIT-trap handler would). `exit` in an EXIT trap does not re-fire the trap.
+## Out of scope (the base bare-EXIT-trap handler could not defend it either): a cleanup that itself
+## calls `exit` -- directly or via a DEBUG trap running `exit` -- sets the exit code by definition.
 ## Reached only indirectly (dist_ai_run_cleanup, itself trap-invoked), hence SC2317-exempt.
 # shellcheck disable=SC2317
 dist_ai_invoke_cleanup() {
-  ( exit "$2" )
-  "$1"
-  exit "$2"
+  local -r __dist_ai_cleanup_fn="$1" __dist_ai_status="$2"
+  ( exit "${__dist_ai_status}" )
+  "${__dist_ai_cleanup_fn}"
+  exit "${__dist_ai_status}"
 }
