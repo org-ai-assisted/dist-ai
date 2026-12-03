@@ -421,6 +421,42 @@ else
   fail "S2 F5: preclear_gui_spool did not clear exactly the popup drawers -- a stale popup could false-green the capture"
 fi
 
+## --- S3: the payload must carry NO bare `exec {fd}<redir> 2>/dev/null` persist-trap ----------
+## `exec` with redirections and NO command applies them to the shell PERMANENTLY; a trailing
+## 2>/dev/null there does not just hush the fd-open, it points fd 2 at /dev/null for the REST of
+## the run -- silently swallowing every later diagnostic (in the dogfood payload: its own stderr;
+## in a sourcing test: every fail()). The safe form group-scopes it: `{ exec {fd}<redir>; }
+## 2>/dev/null`. This guards the fix against regression, mirroring the identical persist-trap
+## guard on dist-ai-tests-common/wl-headless-lib.bash (the sibling headless-capture harness).
+persist_traps() {  ## $1 = file; prints offending (non-comment) lines, empty when clean
+  grep -vE '^[[:space:]]*#' -- "${1}" \
+    | grep -nE 'exec[[:space:]]+\{[A-Za-z_]+\}[^;]*2>/dev/null' \
+    || true
+}
+s3_found="$(persist_traps "${subject}")"
+if [ -z "${s3_found}" ]; then
+  pass "S3: the payload has no bare exec-with-2>/dev/null stderr persist-trap"
+else
+  printf '%s\n' "persist-trap line(s) in the payload:" "${s3_found}" >&2
+  fail "S3: a bare exec-with-2>/dev/null persist-trap re-appeared -- fd 2 silently lost for the run"
+fi
+
+## S3 teeth: the detector MUST flag a known-bad sample, else S3 is vacuous (a detector matching
+## nothing passes on any file). The bare form must be caught; the group-wrapped safe form (a `;`
+## before the group-close keeps 2>/dev/null outside the [^;]* reach) must NOT be.
+s3_bad="${workdir}/persist_sample.bash"
+cat > "${s3_bad}" <<'SAMPLE'
+if exec {barefd}<>"${x}" 2>/dev/null; then :; fi
+{ exec {safefd}<>"${x}"; } 2>/dev/null
+SAMPLE
+s3_hits="$(persist_traps "${s3_bad}")"
+if grep --quiet 'barefd' <<< "${s3_hits}" \
+   && ! grep --quiet 'safefd' <<< "${s3_hits}"; then
+  pass "S3 teeth: detector flags the bare persist-trap and spares the group-wrapped form"
+else
+  fail "S3 teeth: detector mis-classified (hits=[${s3_hits}]) -- S3 would be vacuous"
+fi
+
 ## --- W1: the wrapper (systemcheck-gui-dogfood) judges a run by MARKERS, fail CLOSED --------
 ## Drive the REAL wrapper with the external `sandbox` transport stubbed to fabricate ./out:
 ## success needs popup.png AND the positive teardown-ok, with NO teardown-failed of any type.
