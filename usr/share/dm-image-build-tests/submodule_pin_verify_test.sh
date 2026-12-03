@@ -100,6 +100,44 @@ make_super() {
    SUPER="${super}"
 }
 
+## make_nested N: a NESTED tree top -> midsub -> leafsub, leafsub pinned at its tip (B). Sets
+## NTOP (superproject) and NLEAF_A (the OLDER leaf commit, to detach onto for a stale case).
+## 'git submodule status --recursive' lists leafsub with the superproject-root-relative path
+## 'midsub/leafsub'; HEAD:midsub/leafsub does NOT resolve (that gitlink lives in midsub's tree,
+## not the superproject's), which is exactly the nested-pin case the verify must not mishandle.
+make_nested() {
+   local n="$1"
+   local leafseed="${work}/nleafseed-${n}" leafbare="${work}/nleaf-${n}.git"
+   local midseed="${work}/nmidseed-${n}" midbare="${work}/nmid-${n}.git"
+   local top="${work}/ntop-${n}"
+   git init --quiet "${leafseed}"
+   printf '%s\n' a > "${leafseed}/f"
+   git -C "${leafseed}" add f
+   git -C "${leafseed}" commit --quiet -m leafA
+   NLEAF_A="$(git -C "${leafseed}" rev-parse HEAD)"
+   printf '%s\n' b > "${leafseed}/f"
+   git -C "${leafseed}" add f
+   git -C "${leafseed}" commit --quiet -m leafB
+   git init --quiet --bare "${leafbare}"
+   git -C "${leafseed}" push --quiet "${leafbare}" HEAD:refs/heads/master
+   git init --quiet "${midseed}"
+   printf '%s\n' root > "${midseed}/top"
+   git -C "${midseed}" add top
+   git -C "${midseed}" commit --quiet -m mid-root
+   git -C "${midseed}" -c protocol.file.allow=always submodule add --quiet "file://${leafbare}" leafsub
+   git -C "${midseed}" commit --quiet -m add-leaf
+   git init --quiet --bare "${midbare}"
+   git -C "${midseed}" push --quiet "${midbare}" HEAD:refs/heads/master
+   git init --quiet "${top}"
+   printf '%s\n' root > "${top}/top"
+   git -C "${top}" add top
+   git -C "${top}" commit --quiet -m top-root
+   git -C "${top}" -c protocol.file.allow=always submodule add --quiet "file://${midbare}" midsub
+   git -C "${top}" -c protocol.file.allow=always submodule update --quiet --init --recursive
+   git -C "${top}" commit --quiet -m add-mid
+   NTOP="${top}"
+}
+
 ## --- submodule at the WRONG commit (gitlink mismatch, status '+') -> reject --------------------
 make_super 1
 ## Detach the submodule working tree to the OLDER commit while the parent gitlink still pins B.
@@ -131,6 +169,29 @@ rc=0; [ "${sm_prefix}" = '-' ] || rc=1
 check 'inactive-but-pinned: git submodule status prefixes - (non-vacuous)' "${rc}"
 rc=0; ( cd -- "${SUPER}" && verify_submodules_at_pins ) >/dev/null 2>&1 || rc=$?
 check 'inactive submodule still AT its pin -> verify accepts (no false abort)' "${rc}"
+
+## --- NESTED inactive-but-pinned submodule -> accept (regression: HEAD:<nested> is empty) --------
+## 'git submodule status --recursive' lists a NESTED submodule as '-<pin> midsub/leafsub'. The pin
+## must be read from that status line, not re-derived via HEAD:midsub/leafsub (which resolves only a
+## TOP-LEVEL gitlink and comes back empty), else a nested deactivated-but-correctly-pinned submodule
+## is a FALSE build abort. Pre-fix code used HEAD:<path>, so this case red-aborts on it.
+make_nested 10
+git -C "${NTOP}/midsub" config submodule.leafsub.active false
+sm_prefix="$( ( cd -- "${NTOP}" && git submodule status --recursive ) | sed -n 's|^\(.\).* midsub/leafsub.*|\1|p' )"
+rc=0; [ "${sm_prefix}" = '-' ] || rc=1
+check 'nested inactive-but-pinned: status prefixes - for midsub/leafsub (non-vacuous)' "${rc}"
+rc=0; ( cd -- "${NTOP}" && verify_submodules_at_pins ) >/dev/null 2>&1 || rc=$?
+check 'nested inactive submodule AT its pin -> verify accepts (no false abort)' "${rc}"
+
+## --- NESTED inactive submodule at the WRONG commit -> reject (fix still catches real staleness) --
+## git prints the RECORDED pin on the '-' line even when the working tree is stale, so comparing the
+## checked-out HEAD to the line's pin still rejects a genuinely stale nested submodule.
+make_nested 11
+git -C "${NTOP}/midsub/leafsub" checkout --quiet --detach "${NLEAF_A}"
+git -C "${NTOP}/midsub" config submodule.leafsub.active false
+vrc=0; ( cd -- "${NTOP}" && verify_submodules_at_pins ) >/dev/null 2>&1 || vrc=$?
+rc=0; [ "${vrc}" -ne 0 ] || rc=1
+check 'nested inactive submodule at WRONG commit -> verify rejects (stale caught)' "${rc}"
 
 ## --- the rejection message names the offending submodule, not a bare nonzero --------------------
 make_super 4

@@ -207,9 +207,14 @@ verify_submodules_at_pins() {
          "-")
             ## '-' is OVERLOADED: genuinely not-checked-out (a real unreachable-pin failure) OR merely
             ## submodule.<name>.active=false, which can still hold the CORRECT content. Confirm the
-            ## checked-out HEAD against the pin the BUILT commit records (HEAD:<path>) before failing,
-            ## else a deactivated-but-correctly-pinned submodule is a FALSE build abort.
-            pin="$(git --no-replace-objects rev-parse --verify --quiet "HEAD:${path}" 2>/dev/null)" || pin=""
+            ## checked-out HEAD against the recorded pin before failing, else a deactivated-but-
+            ## correctly-pinned submodule is a FALSE build abort. git prints that pin sha on the '-'
+            ## status line ITSELF, so take it from there -- it is correct for a TOP-LEVEL and a NESTED
+            ## submodule alike. HEAD:<path> would resolve only a top-level gitlink, so a nested
+            ## deactivated-but-pinned submodule (path 'midsub/leafsub') got an empty pin and falsely
+            ## aborted the build.
+            pin="${line:1}"
+            pin="${pin%% *}"
             have="$(git --no-replace-objects -C "${path}" rev-parse --verify --quiet HEAD 2>/dev/null)" || have=""
             if [ -z "${have}" ] || [ "${have}" != "${pin}" ]; then
                printf '%s\n' "${line}" >&2
