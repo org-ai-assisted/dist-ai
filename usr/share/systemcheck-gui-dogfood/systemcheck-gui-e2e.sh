@@ -162,8 +162,11 @@ socket_live() {
   ## success-vs-failure (the old `if flock ...`) wrongly read every such error as
   ## "held/live", so a stale socket plus a broken flock could be taken for the live
   ## display. Classify explicitly; an error is treated as NOT live, never as held.
-  flock -n -E 42 "${fd}" 2>/dev/null
-  rc="$?"
+  ## `|| rc="$?"`: capture the status WITHOUT letting errexit abort a DIRECT socket_live
+  ## call on the conflict (42) path before the fd is closed below (in-script callers run it
+  ## in an `if` so errexit is already suppressed, but a direct call must not leak the fd).
+  rc=0
+  flock -n -E 42 "${fd}" 2>/dev/null || rc="$?"
   exec {fd}<&- 2>/dev/null || true
   case "${rc}" in
     0)
@@ -187,12 +190,17 @@ socket_live() {
 ## the display's lifetime. socket_live proves SOME holder exists; this proves it is ours, so a
 ## concurrent FOREIGN compositor that wins the sorted glob is never bound-to and captured.
 holder_is_labwc() {
-  local path="${1}" pid="${2}" fd target
+  local path="${1}" pid="${2}" fd target want
   [ -n "${pid}" ] || return 1
   [ -d "/proc/${pid}/fd" ] || return 1
+  ## Canonicalize PATH to match the kernel-canonical readlink of the fd: a trailing slash
+  ## (/run/user/1000//wayland-0.lock) or a symlinked prefix (/var/run -> /run) in
+  ## XDG_RUNTIME_DIR would otherwise never string-equal the target, rejecting our own labwc.
+  want="$(readlink --canonicalize -- "${path}" 2>/dev/null)" || want="${path}"
+  [ -n "${want}" ] || want="${path}"
   for fd in "/proc/${pid}/fd"/*; do
     target="$(readlink -- "${fd}" 2>/dev/null)" || continue
-    if [ "${target}" = "${path}" ]; then
+    if [ "${target}" = "${want}" ]; then
       return 0
     fi
   done
@@ -226,19 +234,6 @@ main() {
   : "${XDG_RUNTIME_DIR:=/run/user/$(id -u)}"
   export XDG_RUNTIME_DIR
 
-  ## Snapshot pre-existing wayland sockets so we can pick the one OUR labwc creates --
-  ## never a stale socket or a foreign/live compositor's (which grim would capture and
-  ## the wrapper would ship to the host).
-  local s b
-  local -A pre_sockets=()
-  for s in "${XDG_RUNTIME_DIR}"/wayland-[0-9]*; do
-    ## Record only LIVE foreign compositors; a STALE leftover must NOT be recorded, or
-    ## labwc reusing its freed name below would be misread as "no new socket appeared".
-    if [ -S "${s}" ] && socket_live "${s}"; then
-      pre_sockets["$(basename -- "${s}")"]=1
-    fi
-  done
-
   ## Isolated config dir: bare labwc would load ~/.config/labwc + /etc/xdg/labwc
   ## autostart (panel/wallpaper), inflating the trim into a false-positive capture.
   local cfg="${out}/labwc-config"
@@ -251,19 +246,16 @@ main() {
   labwc -C "${cfg}" >"${out}/labwc.log" 2>&1 &
   labwc_pid="$!"
 
-  local wd="" _
+  local wd="" _ s
   for _ in $(seq 1 60); do
     for s in "${XDG_RUNTIME_DIR}"/wayland-[0-9]*; do
-      ## Only a LIVE socket is a candidate: a stale leftover still passes -S but has no
-      ## compositor behind it, so it must never be picked as OUR new display.
-      if [ -S "${s}" ] && socket_live "${s}"; then
-        b="$(basename -- "${s}")"
-        ## New AND live is not enough: a concurrent foreign compositor can create a socket
-        ## after the snapshot and win the sorted glob. Require OUR labwc to be the lock holder.
-        if [ -z "${pre_sockets[${b}]:-}" ] && holder_is_labwc "${s}.lock" "${labwc_pid}"; then
-          wd="${b}"
-          break
-        fi
+      ## OWNERSHIP is the decisive test: the socket whose `.lock` OUR labwc holds. More precise
+      ## than a pre-run snapshot -- it ACCEPTS a freed name our labwc reused, and REJECTS a
+      ## concurrent foreign compositor's socket, with no snapshot to go stale. socket_live stays
+      ## as a cheap liveness pre-filter (a stale leftover has no holder, so no labwc lock either).
+      if [ -S "${s}" ] && socket_live "${s}" && holder_is_labwc "${s}.lock" "${labwc_pid}"; then
+        wd="$(basename -- "${s}")"
+        break
       fi
     done
     if [ -n "${wd}" ]; then

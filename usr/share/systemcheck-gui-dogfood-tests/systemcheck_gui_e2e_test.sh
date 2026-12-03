@@ -299,6 +299,28 @@ else
   fail "S1: socket_live on a FIFO lock returned rc=${f3_rc} (expected 1, not-live)"
 fi
 
+## S1 F1 CANARY: a DIRECT socket_live call must not abort (or leak its fd) under errexit on a HELD
+## lock. The conflict path exits 42; without `|| rc=...` errexit aborts before the fd is closed and
+## 0 returned. In-script callers use `if`, which suppresses errexit, so this only bites a direct
+## call -- exercise exactly that: hold the lock here, call socket_live in a child `bash -e`.
+f1_sock="${workdir}/wayland-2"
+touch -- "${f1_sock}.lock"
+exec {f1_fd}>"${f1_sock}.lock"
+flock "${f1_fd}"
+export -f socket_live
+f1_rc=0
+## single statement so the inline-shell gate is satisfied; -e enables errexit so the unguarded-flock
+## abort reproduces on old code. $1 expands in the CHILD shell, hence the single quotes.
+# shellcheck disable=SC2016
+bash -ec 'socket_live "$1"' _ "${f1_sock}" || f1_rc="$?"
+flock -u "${f1_fd}" 2>/dev/null || true
+exec {f1_fd}>&-
+if [ "${f1_rc}" -eq 0 ]; then
+  pass "S1 F1: socket_live returns cleanly on a held lock under errexit (no 42 abort / fd leak)"
+else
+  fail "S1 F1: socket_live aborted rc=${f1_rc} under errexit on a held lock -- a direct call crashes / leaks its fd"
+fi
+
 ## --- S2 F4: holder_is_labwc (the chosen socket must be OUR labwc's, not a foreign one) -------
 ## The discovery loop binds "new + live" only; a concurrent foreign compositor can win the sorted
 ## glob. holder_is_labwc ties the socket to our labwc_pid via /proc/<pid>/fd. Prove it discriminates:
@@ -319,6 +341,21 @@ if [ "${f4_hold_rc}" -eq 0 ] && [ "${f4_non_rc}" -ne 0 ]; then
   pass "S2 F4: holder_is_labwc binds only the holder (recognizes a held lock, rejects an un-held one)"
 else
   fail "S2 F4: holder_is_labwc hold_rc=${f4_hold_rc} non_rc=${f4_non_rc} (want 0 and non-0) -- a foreign compositor's socket could be captured"
+fi
+
+## S2 F-canon CANARY: holder_is_labwc must match a NON-canonical path spelling. The fd readlink is
+## always kernel-canonical; a trailing/double slash (or symlinked prefix) in XDG_RUNTIME_DIR would
+## otherwise never string-equal it, rejecting our own labwc. Hold a lock, query via a `//` spelling.
+fc_lock="${workdir}/wayland-1.lock"
+touch -- "${fc_lock}"
+exec {fc_fd}<"${fc_lock}"
+fc_rc=0
+holder_is_labwc "${workdir}//wayland-1.lock" "$$" || fc_rc="$?"
+exec {fc_fd}<&-
+if [ "${fc_rc}" -eq 0 ]; then
+  pass "S2 F-canon: holder_is_labwc matches a non-canonical path spelling (double slash) to the canonical fd"
+else
+  fail "S2 F-canon: holder_is_labwc rejected our own held lock via a non-canonical path -- discovery would time out"
 fi
 
 ## --- S2 F5: preclear_gui_spool (only systemcheck's OWN popup may satisfy the capture) ---------
