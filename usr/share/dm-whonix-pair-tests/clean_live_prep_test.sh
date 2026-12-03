@@ -128,7 +128,9 @@ VBOX_EXEC_LOCAL='stub_vbox_exec'
 ## The orchestration helpers kvm_ensure_clean_live / kvm_restore_fresh call -- record + succeed. Real
 ## safe-rm (the shadow) handles the bake's temp cleanup, so no stub is needed for it.
 kvm_clean_poweroff() { rec 'poweroff'; }
-kvm_dom_edit() { rec 'dom-edit'; }
+## Record the ARGS: the warm-boot NIC link-up edit is a kvm_dom_edit, so its argv is what pins the
+## codex-found ordering (link up BEFORE the Tor warm boot).
+kvm_dom_edit() { rec "dom-edit $*"; }
 select_installed_sysmaint_offline() { rec 'sysmaint-select'; }
 ## domstate emits 'shut off' so vm_state resolves to poweroff -> the pre-rebuild poweroff guard in
 ## kvm_ensure_clean_live is a no-op in the normal cases (case 8d overrides this to model a live domain).
@@ -177,6 +179,14 @@ assert "GW bake: dev-root BEFORE the power off" before 'exec:sysmaint:dev-root' 
 assert "GW bake: Tor warmed in the USER session" has 'exec:user:tor'
 assert "GW bake: user guestcontrol BEFORE the Tor warm" before 'wait-guestctl:user' 'exec:user:tor'
 assert "GW bake: dev-root (sysmaint) BEFORE the Tor warm (user)" before 'exec:sysmaint:dev-root' 'exec:user:tor'
+## codex-found fail-closed edge: the warm boot needs real egress, but a prior leak run leaves the
+## external NIC link DOWN in the persistent config; a provenance re-bake would then warm Tor with the
+## NIC down and time out (SETUP). The bake must force the NIC up BEFORE the warm boot.
+assert "GW bake: external NIC forced UP before the Tor warm boot (link-up edit present)" has 'ua-extnic --link up'
+assert "GW bake: the link-up edit runs AFTER dev-root (it is warm-boot prep, not an earlier edit)" \
+   before 'exec:sysmaint:dev-root' 'ua-extnic --link up'
+assert "GW bake: the link-up edit runs BEFORE the Tor warm (so Tor can bootstrap)" \
+   before 'ua-extnic --link up' 'exec:user:tor'
 assert "GW bake: TWO power-cycles (after dev-root, after Tor warm)" test "$(count 'poweroff')" -eq 2
 assert "GW bake: prepared marker written LAST (bake complete)" test -f "${gw_marker}"
 assert "GW bake: records the TRUE pristine in kvm_base_path (failed-bake on_exit restores it, no wedge)" \
@@ -209,6 +219,7 @@ kvm_ensure_clean_live Whonix-Workstation nowarm
 assert "WS bake: dev-root still provisioned (sysmaint session)" has 'exec:sysmaint:dev-root'
 assert "WS bake: NO Tor warm (WS has no direct Tor)" hasnt 'exec:user:tor'
 assert "WS bake: NO user-session guestcontrol wait" hasnt 'wait-guestctl:user'
+assert "WS bake: NO external-NIC link-up edit (nowarm needs no egress)" hasnt 'ua-extnic --link up'
 assert "WS bake: exactly ONE power-cycle (no Tor warm boot)" test "$(count 'poweroff')" -eq 1
 assert "WS bake: prepared marker written" test -f "$(kvm_clean_live_marker Whonix-Workstation)"
 assert "WS bake: marks the WS started (on_exit powers it off on a mid-bake die)" test "${ws_started}" = 'true'

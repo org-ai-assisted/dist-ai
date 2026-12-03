@@ -920,6 +920,13 @@ kvm_ensure_clean_live() {
       || die "${SETUP_RC}" "clean-live: '${dom}' did not power off after dev-root -- a provisioning failure, not a WS leak"
    ## GW only: warm Tor so the measured run has a cached consensus (no cold bootstrap via fallback dirs).
    if [ "${warm}" = warm ]; then
+      ## The warm boot's whole purpose is a Tor bootstrap, which needs real egress. A prior leak run
+      ## leaves the external NIC link DOWN in the persistent config (the pin-boot edit at kvm_boot_gateway);
+      ## if a tool-provenance change then invalidates the marker and re-bakes HERE, warming Tor with the
+      ## NIC down would time out (SETUP). Force it up first -- idempotent, and --no-filter-dump strips any
+      ## leftover trace from a leak run that died before teardown. (The dev-root boot above needs no egress.)
+      kvm_dom_edit "${dom}" --extnic-alias ua-extnic --link up --no-filter-dump \
+         || die "${SETUP_RC}" "clean-live: cannot bring the external NIC up for the Tor warm boot on '${dom}' -- a provisioning failure, not a WS leak"
       virsh_session start "${dom}" >/dev/null 2>&1 \
          || die "${SETUP_RC}" "clean-live: cannot boot '${dom}' to warm Tor -- a provisioning failure, not a WS leak"
       vm="${dom}"
