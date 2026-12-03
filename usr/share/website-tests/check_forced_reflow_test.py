@@ -331,12 +331,13 @@ def run() -> int:
         # Drive _serve_tree against a fake WEBCHECK_SERVE helper; a short ready-timeout keeps it fast.
         # It MUST raise (never hang) and return within the bound -- a hang here fails the whole suite.
         import time as _time
+        ready_timeout_s = 1.5
         with tempfile.TemporaryDirectory() as td:
             helper = Path(td) / "fake-serve.py"
             helper.write_text(body, encoding="utf-8")
             old = {k: os.environ.get(k) for k in ("WEBCHECK_SERVE", "WEBCHECK_SERVE_READY_TIMEOUT")}
             os.environ["WEBCHECK_SERVE"] = str(helper)
-            os.environ["WEBCHECK_SERVE_READY_TIMEOUT"] = "1.5"
+            os.environ["WEBCHECK_SERVE_READY_TIMEOUT"] = str(ready_timeout_s)
             t0 = _time.time()
             try:
                 fr._serve_tree(Path(td))
@@ -349,7 +350,12 @@ def run() -> int:
                         os.environ.pop(k, None)
                     else:
                         os.environ[k] = v
-            ck(raised and (_time.time() - t0) < 8, label)
+            # Worst legitimate path: the ready wait, then _terminate_serve's 5s SIGTERM grace before
+            # SIGKILL. A flat 8s left almost no headroom over that 6.5s floor, so a RAM-capped /
+            # swap-thrashing guest tripped it. Size the bound off the real timeouts plus a wide margin,
+            # still far under the helper's 60s sleep so a true hang (the deadline never firing) is caught.
+            bound = ready_timeout_s + 5 + 20
+            ck(raised and (_time.time() - t0) < bound, label)
     # A: a server that binds-but-never-announces (version skew / stderr-only) must not let a blocking
     # read defeat the deadline -- _serve_tree raises within the bound instead of hanging forever.
     _serve_raises("import time\ntime.sleep(60)\n",
