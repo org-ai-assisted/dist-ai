@@ -26,8 +26,10 @@
 ## (/mnt/shared root:root 0755), so each failure is isolated.
 ##
 ## CANARY: reverting the per-account chown/chmod to a silent `|| true` (no warning)
-## FAILS scenarios B/C/D below. Dropping the per-account fixup entirely (no
-## /mnt/shared/<account> chown) FAILS the "per-account branch ran" assertion.
+## FAILS scenarios B/C/D below. Leaving the per-account mkdir UNGUARDED (errexit
+## aborts the whole service on the first account's failure) FAILS scenario E.
+## Dropping the per-account fixup entirely (no /mnt/shared/<account> chown) FAILS
+## the "per-account branch ran" assertion.
 ##
 ## Runs headless as a normal user: `id -u` and every privileged command are
 ## stubbed, so nothing touches the real /mnt/shared.
@@ -134,9 +136,19 @@ create_stubs() {
       printf '%s\n' 'exit 0'
    } >"${stub_dir}/chmod"
 
-   ## Privileged no-ops: never touch the real filesystem.
+   ## Fail ONLY a per-account subdir mkdir (/mnt/shared/<account>) when toggled; the
+   ## bare-mountpoint setup mkdir (/mnt/shared) succeeds. A failed per-account mkdir
+   ## must WARN and continue to the next account, never abort the service.
+   {
+      printf '%s\n' '#!/bin/bash'
+      printf '%s\n' 'case "$*" in'
+      printf '%s\n' '   */mnt/shared/*) if [ "${STUB_MKDIR_FAIL:-0}" = 1 ]; then printf "%s\n" "mkdir: stub cannot create directory" >&2; exit 1; fi ;;'
+      printf '%s\n' 'esac'
+      printf '%s\n' 'exit 0'
+   } >"${stub_dir}/mkdir"
+
+   ## Privileged no-op: never touch the real filesystem.
    printf '%s\n' '#!/bin/bash' 'exit 0' >"${stub_dir}/cp"
-   printf '%s\n' '#!/bin/bash' 'exit 0' >"${stub_dir}/mkdir"
 
    chmod +x "${stub_dir}"/*
 }
@@ -174,9 +186,10 @@ mode_warn='WARNING: could not set mode 0700 on /mnt/shared/'
 ## Run the REAL kvm branch with the given per-account-fixup-failure toggles; echo
 ## its combined output. A fresh chown record per run.
 run_case() {
-   local chown_fail="$1" chmod_fail="$2"
+   local chown_fail="$1" chmod_fail="$2" mkdir_fail="${3:-0}"
    printf '%s' '' >"${chown_calls}"
    STUB_CHOWN_FAIL="${chown_fail}" STUB_CHMOD_FAIL="${chmod_fail}" \
+      STUB_MKDIR_FAIL="${mkdir_fail}" \
       CHOWN_CALLS="${chown_calls}" PATH="${stub_dir}:${PATH}" \
       bash "${subject}" kvm 2>&1 || true
 }
@@ -202,6 +215,16 @@ assert_contains "C: mode warning on failed per-account chmod" "${out_c}" "${mode
 out_d="$(run_case 1 1)"
 assert_contains "D: ownership warning when both fail" "${out_d}" "${own_warn}"
 assert_contains "D: mode warning when both fail" "${out_d}" "${mode_warn}"
+
+## --- E: per-account mkdir fails -> a warning for EACH account AND the loop
+##        CONTINUES, rather than errexit aborting the service on the first account.
+##        CANARY: an UNGUARDED mkdir aborts the script on the first account under
+##        errexit, so NEITHER per-account warning is emitted.
+out_e="$(run_case 0 0 1)"
+assert_contains "E: mkdir warning for 'user' on failed per-account mkdir" \
+   "${out_e}" "could not create /mnt/shared/user"
+assert_contains "E: mkdir warning for 'sysmaint' (loop continued past the first failure)" \
+   "${out_e}" "could not create /mnt/shared/sysmaint"
 
 printf '%s\n' "" "${pass_count} pass, ${fail_count} fail, 0 skip"
 if [ "${fail_count}" -ne 0 ]; then
