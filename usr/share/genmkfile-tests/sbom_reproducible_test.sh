@@ -117,3 +117,19 @@ source_date_epoch="$(dpkg-parsechangelog --file="${workdir}/debian/changelog" --
 ## fire to remove the workdir. errexit propagates a non-zero helper exit as the test's own.
 "${test_dir}/sbom_reproducible_assert.py" \
    "${workdir}/run1.json" "${workdir}/run2.json" "${source_date_epoch}"
+
+## Build-Depends-Arch / Build-Depends-Indep completeness: both sentinels declared in the fixture
+## control (above) must surface as scope=excluded components. This is a FIXTURE-SPECIFIC assertion,
+## so it lives here -- NOT in the shared sbom_reproducible_assert.py, which sbom_assert_negative_test
+## also drives with fixtures that carry no such sentinels. FAILS on the pre-fix genmkfile emitter that
+## read only the plain Build-Depends field (the arch/indep sentinels would then be absent).
+for sentinel in sbom-arch-builddep sbom-indep-builddep; do
+   present="$(jq -r --arg n "${sentinel}" \
+      'any(.components[]?; .name == $n and .scope == "excluded")' "${workdir}/run1.json")"
+   if [ "${present}" = "true" ]; then
+      printf '%s\n' "PASS: arch/indep build dep '${sentinel}' present as scope=excluded"
+   else
+      printf '%s\n' "FAIL: arch/indep build dep '${sentinel}' missing or not scope=excluded -- the emitter must read Build-Depends-Arch/Build-Depends-Indep" >&2
+      exit 1
+   fi
+done

@@ -347,10 +347,10 @@ cat > "${workdir}/f13.json" <<'EOF'
 }
 EOF
 run_assert "${workdir}/f13.json"
-if [ "${assert_rc}" -ne 0 ]; then
-  pass "F13: a non-string excluded bom-ref fails closed (not matchable, not a vacuous pass)"
+if [ "${assert_rc}" -ne 0 ] && grep --quiet '^RESULT:' <<< "${assert_out}"; then
+  pass "F13: a non-string excluded bom-ref fails CLEAN WITH RESULT (not matchable, not a vacuous pass, no crash)"
 else
-  fail "F13: the assert PASSED an int excluded bom-ref (is-None-only missing check still live)"
+  fail "F13: an int excluded bom-ref did not fail-clean (rc=${assert_rc}; a pass or a pre-RESULT crash both fail here)"
 fi
 
 ## --- F14: an EMPTY "" excluded bom-ref is UNVERIFIABLE -> check 6 must FAIL ---
@@ -370,10 +370,10 @@ cat > "${workdir}/f14.json" <<'EOF'
 }
 EOF
 run_assert "${workdir}/f14.json"
-if [ "${assert_rc}" -ne 0 ]; then
-  pass "F14: an empty-string excluded bom-ref fails closed (not None, but unusable)"
+if [ "${assert_rc}" -ne 0 ] && grep --quiet '^RESULT:' <<< "${assert_out}"; then
+  pass "F14: an empty-string excluded bom-ref fails CLEAN WITH RESULT (not None, but unusable; no crash)"
 else
-  fail "F14: the assert PASSED an empty-string excluded bom-ref (vacuous pass still live)"
+  fail "F14: an empty-string excluded bom-ref did not fail-clean (rc=${assert_rc}; a pass or a pre-RESULT crash both fail here)"
 fi
 
 ## --- F15: a dict excluded bom-ref must fail-clean WITH RESULT, not crash on `in` ---
@@ -416,10 +416,35 @@ cat > "${workdir}/f16.json" <<'EOF'
 }
 EOF
 run_assert "${workdir}/f16.json"
-if [ "${assert_rc}" -ne 0 ]; then
-  pass "F16: a non-string dependsOn member makes the graph unverifiable -> FAIL (no dropped leak edge)"
+if [ "${assert_rc}" -ne 0 ] && grep --quiet '^RESULT:' <<< "${assert_out}"; then
+  pass "F16: a non-string dependsOn member makes the graph unverifiable -> FAIL CLEAN WITH RESULT (no dropped leak edge, no crash)"
 else
-  fail "F16: the assert PASSED a dict dependsOn member (silently-dropped leak edge still live)"
+  fail "F16: a dict dependsOn member did not fail-clean (rc=${assert_rc}; a pass or a pre-RESULT crash both fail here)"
+fi
+
+## --- F17: a dependsOn that is a DICT (not a list) must make the graph unverifiable -> check 6 FAIL
+## Distinct from F16 (a list with a dict MEMBER): here dependsOn ITSELF is a dict, so deps_of coerces
+## the whole edge-set to [] and would DROP a leak edge expressed that way. CANARY: the pre-fix
+## graph_malformed only inspected a dependsOn LIST, so a dict dependsOn passed vacuously (8 pass, 0 fail).
+cat > "${workdir}/f17.json" <<'EOF'
+{
+  "metadata": {
+    "timestamp": "1970-01-01T00:00:00+00:00",
+    "component": {"type": "library", "name": "demo", "bom-ref": "root-ref"}
+  },
+  "components": [
+    {"type": "library", "name": "debhelper-compat", "scope": "excluded", "bom-ref": "bd-ref"}
+  ],
+  "dependencies": [
+    {"ref": "root-ref", "dependsOn": {"ref": "bd-ref"}}
+  ]
+}
+EOF
+run_assert "${workdir}/f17.json"
+if [ "${assert_rc}" -ne 0 ] && grep --quiet '^RESULT:' <<< "${assert_out}"; then
+  pass "F17: a dict dependsOn (not a list) makes the graph unverifiable -> FAIL CLEAN WITH RESULT"
+else
+  fail "F17: a dict dependsOn did not fail-clean (rc=${assert_rc}; pre-fix list-only graph_malformed passes vacuously)"
 fi
 
 if [ "${test_failures}" -ne 0 ]; then

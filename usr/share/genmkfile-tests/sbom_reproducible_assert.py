@@ -85,19 +85,6 @@ def main():
         "Build-Depends 'debhelper-compat' missing or an instance not scope=excluded "
         f"(got: {build_deps})",
     )
-    ## 5b. Build-Depends-Arch AND Build-Depends-Indep read too, not just plain Build-Depends.
-    ## Each sentinel (distinctive names set in the fixture control) must surface as an
-    ## excluded component. FAILS on the emitter that read only the Build-Depends field --
-    ## true regression for the arch/indep-only build-dependency completeness fix.
-    for sentinel in ("sbom-arch-builddep", "sbom-indep-builddep"):
-        instances = [one for one in components if one.get("name") == sentinel]
-        check(
-            bool(instances)
-            and all(one.get("scope") == "excluded" for one in instances),
-            f"arch/indep build dep '{sentinel}' present, every instance scope=excluded",
-            f"arch/indep build dep '{sentinel}' missing or an instance not scope=excluded "
-            f"(Build-Depends-Arch/Build-Depends-Indep dropped? got: {instances})",
-        )
     ## 6. NO build dependency may appear in the root's RUNTIME dependency graph -- the set of
     ## components REACHABLE from the root via dependsOn edges, DIRECT or TRANSITIVE: a scanner
     ## treats everything reachable from the root as shipped runtime attack surface, so a build
@@ -122,13 +109,21 @@ def main():
     if not isinstance(deps_graph, list):
         deps_graph = []
 
-    ## A dependsOn LIST member must be a string ref (CycloneDX). A non-string member
-    ## ({"ref": x}, a nested list, ...) is silently dropped by deps_of, which would
-    ## hide a leak EDGE -- so such a malformed graph is unverifiable and fails closed.
+    ## A dependsOn edge-set must be a LIST of string refs (CycloneDX), a bare string (one ref),
+    ## or absent/null (nothing declared). ANY other shape is unverifiable: deps_of silently
+    ## coerces it to [] and would DROP a leak edge expressed that way, so the graph fails closed.
+    ##   - a LIST with a non-string member ({"ref": x}, a nested list, ...): the bad member is
+    ##     dropped, hiding its edge;
+    ##   - a dict or a scalar dependsOn (NOT a list, NOT a string): the whole edge-set is dropped.
+    def dependson_malformed(raw):
+        if raw is None or isinstance(raw, str):
+            return False
+        if isinstance(raw, list):
+            return any(not isinstance(one, str) for one in raw)
+        return True
+
     graph_malformed = any(
-        isinstance(entry, dict)
-        and isinstance(entry.get("dependsOn"), list)
-        and any(not isinstance(one, str) for one in entry["dependsOn"])
+        isinstance(entry, dict) and dependson_malformed(entry.get("dependsOn"))
         for entry in deps_graph
     )
 
