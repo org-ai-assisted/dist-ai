@@ -74,36 +74,39 @@ assert() {
    if "$@"; then pass=$(( pass + 1 )); printf '%s\n' "PASS: ${label}"
    else fail=$(( fail + 1 )); printf '%s\n' "FAIL: ${label}"; fi
 }
-has()    { grep --quiet --fixed-strings -- "$2" "$1"; }
-absent() { ! grep --quiet --fixed-strings -- "$2" "$1"; }
+## EXACT whole-log match. Each assertion truncates the log and drives ONE helper, so the log holds
+## exactly the one command that helper ran -- comparing the COMPLETE recorded log rejects an extra
+## key (a doubled scancode) and an extra recorder call alike. A substring check would pass a
+## `keyboardputscancode 1c 9c 1c 9c` (Enter twice) regression; this does not.
+equals() { local got; got="$(cat -- "$1")"; [ "${got}" = "$2" ]; }
 
 ## === vbox arm: raw make/break scancodes via VBoxManage, byte-identical to the pre-port stream. ===
 target='virtualbox'
 true > "${ctl_log}"; true > "${vbox_log}"
 gui_dpms_wake
-assert "vbox gui_dpms_wake -> keyboardputscancode 2a aa" \
-   has "${vbox_log}" "controlvm ${vm} keyboardputscancode 2a aa"
+assert "vbox gui_dpms_wake -> ONLY keyboardputscancode 2a aa" \
+   equals "${vbox_log}" "controlvm ${vm} keyboardputscancode 2a aa"
 true > "${vbox_log}"
 gui_press_enter
-assert "vbox gui_press_enter -> keyboardputscancode 1c 9c" \
-   has "${vbox_log}" "controlvm ${vm} keyboardputscancode 1c 9c"
+assert "vbox gui_press_enter -> ONLY keyboardputscancode 1c 9c" \
+   equals "${vbox_log}" "controlvm ${vm} keyboardputscancode 1c 9c"
 true > "${vbox_log}"
 gui_open_terminal_shortcut
-assert "vbox gui_open_terminal_shortcut -> keyboardputscancode 1d 38 14 94 b8 9d" \
-   has "${vbox_log}" "controlvm ${vm} keyboardputscancode 1d 38 14 94 b8 9d"
+assert "vbox gui_open_terminal_shortcut -> ONLY keyboardputscancode 1d 38 14 94 b8 9d" \
+   equals "${vbox_log}" "controlvm ${vm} keyboardputscancode 1d 38 14 94 b8 9d"
 assert "vbox arm never routes keyboard through GUESTCTL" test ! -s "${ctl_log}"
 
 ## === kvm arm: the shared name-based chord via GUESTCTL; NEVER VBoxManage. ===
 target='kvm'
 true > "${ctl_log}"; true > "${vbox_log}"
 gui_dpms_wake
-assert "kvm gui_dpms_wake -> GUESTCTL chord shift" has "${ctl_log}" "${vm} chord shift"
+assert "kvm gui_dpms_wake -> ONLY GUESTCTL chord shift" equals "${ctl_log}" "${vm} chord shift"
 true > "${ctl_log}"
 gui_press_enter
-assert "kvm gui_press_enter -> GUESTCTL chord enter" has "${ctl_log}" "${vm} chord enter"
+assert "kvm gui_press_enter -> ONLY GUESTCTL chord enter" equals "${ctl_log}" "${vm} chord enter"
 true > "${ctl_log}"
 gui_open_terminal_shortcut
-assert "kvm gui_open_terminal_shortcut -> GUESTCTL chord ctrl alt t" has "${ctl_log}" "${vm} chord ctrl alt t"
+assert "kvm gui_open_terminal_shortcut -> ONLY GUESTCTL chord ctrl alt t" equals "${ctl_log}" "${vm} chord ctrl alt t"
 assert "kvm keyboard arm never shells VBoxManage" test ! -s "${vbox_log}"
 
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
