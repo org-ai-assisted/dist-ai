@@ -503,6 +503,69 @@ else
   fail "S2 Gn: restore overwrote a newer spool popup with the older stashed copy -- data loss in the capture window"
 fi
 
+## --- S2 Gd: restore REFUSES a directory target (--no-target-directory), no silent loss ---------
+## If a DIRECTORY whose name matches a stashed popup sits at the restore destination, a plain
+## `mv --no-clobber` would move the file INTO it (${base}/${base}) -- source gone, so the `[ -e ]`
+## recoverability WARN never fires, the stash is rmdir'd, the popup is silently lost. -T refuses a
+## directory target: the source stays recoverable and the WARN fires. RED on a restore lacking
+## --no-target-directory (file moved into the dir, no WARN, stash removed).
+gd_spool="${workdir}/spool_dirtarget"
+mkdir --parents -- "${gd_spool}"
+printf '%s\n' 'STASHED' > "${gd_spool}/apt-updates_messagex"
+stash_gui_spool "${gd_spool}"; gd_stash="${gui_spool_stash}"
+## A directory now occupies the restore destination (same name as the stashed popup).
+mkdir --parents -- "${gd_spool}/apt-updates_messagex"
+gd_warn="$(restore_gui_spool "${gd_stash}" 2>&1 >/dev/null || true)"
+gd_ok=yes
+## source stays recoverable in the stash (NOT moved into the dir)
+[ "$(cat -- "${gd_stash}/apt-updates_messagex" 2>/dev/null)" = 'STASHED' ] || gd_ok=no
+## nothing was moved INTO the directory
+[ ! -e "${gd_spool}/apt-updates_messagex/apt-updates_messagex" ] || gd_ok=no
+## the recoverability WARN fired
+grep --quiet 'did not restore' <<< "${gd_warn}" || gd_ok=no
+if [ "${gd_ok}" = yes ]; then
+  pass "S2 Gd: restore refuses a directory target, leaves the popup recoverable + WARNs (no silent loss)"
+else
+  fail "S2 Gd: restore moved the popup into a same-named directory -- silent data loss, no WARN (needs --no-target-directory)"
+fi
+
+## --- S2 Ge: env_wired is marked only AFTER the stash, not before (abort ordering) --------------
+## cleanup restores the saved env + restarts the daemon IFF env_wired=yes. If main set
+## env_wired=yes BEFORE stash_gui_spool, a stash-FAIL abort (return) would run cleanup with
+## env_wired=yes and clobber a (possibly concurrently-changed) user-manager env back to the stale
+## pre-run snapshot, though this run never wired it. So the env_wired="yes" assignment MUST come
+## AFTER the stash call. Structural, like S3/S4 -- RED on the old order (env_wired set right after
+## show-environment, before the stash).
+wired_after_stash() {  ## $1 = file; 0 = env_wired="yes" line is after the stash call, 1 = before/absent
+  local f="${1}" sl wl
+  sl="$(grep -nE 'stash_gui_spool[[:space:]]+"/run/msgcollector' -- "${f}" | head -n1 | cut -d: -f1)"
+  wl="$(grep -nE '^[[:space:]]+env_wired="yes"' -- "${f}" | head -n1 | cut -d: -f1)"
+  [ -n "${sl}" ] && [ -n "${wl}" ] || return 1
+  [ "${wl}" -gt "${sl}" ] || return 1
+  return 0
+}
+if wired_after_stash "${subject}"; then
+  pass "S2 Ge: env_wired=\"yes\" is set AFTER the stash call -- a stash-fail abort restores no untouched env"
+else
+  fail "S2 Ge: env_wired=\"yes\" precedes the stash call -- a stash-fail abort would clobber an untouched user-manager env"
+fi
+
+## S2 Ge teeth: the detector MUST flag the old ordering (env_wired before the stash), else Ge is vacuous.
+ge_bad="${workdir}/order_sample.sh"
+cat > "${ge_bad}" <<'SAMPLE'
+main() {
+  env_wired="yes"
+  if ! stash_gui_spool "/run/msgcollector/$(id -u)"; then
+    return 0
+  fi
+}
+SAMPLE
+if wired_after_stash "${ge_bad}"; then
+  fail "S2 Ge teeth: the ordering detector passed a sample with env_wired BEFORE the stash -- Ge is vacuous"
+else
+  pass "S2 Ge teeth: the ordering detector flags env_wired set before the stash"
+fi
+
 ## --- S3: the payload must carry NO bare `exec {fd}<redir> 2>/dev/null` persist-trap ----------
 ## `exec` with redirections and NO command applies them to the shell PERMANENTLY; a trailing
 ## 2>/dev/null there does not just hush the fd-open, it points fd 2 at /dev/null for the REST of
@@ -544,9 +607,13 @@ fi
 ## ONLY on rc 0. So every abort in main MUST `return 0` (capture stays blocked -> the missing
 ## popup.png reports the failure), never `exit` non-zero -- an `exit 1` short-circuits --sync-pull
 ## and LOSES the diagnostics. Mirrors S3: a grep guard over the non-comment payload, with teeth.
-nonzero_exits() {  ## $1 = file; prints offending (non-comment) `exit` lines that are not `exit 0`
+nonzero_exits() {  ## $1 = file; prints offending (non-comment) `exit` OCCURRENCES that are not `exit 0`
+  ## Match PER OCCURRENCE (grep -oE), not per line: a line carrying BOTH a forbidden exit and an
+  ## `exit 0` (e.g. `if ...; then exit 1; else exit 0; fi`) must still be flagged -- a per-line
+  ## `grep -v exit.0` would drop the whole line and miss the reachable exit 1. A bare `exit` or
+  ## `exit $var` yields the `exit` token (flagged); we do not parse the arg (NOTIFY, not parse).
   grep -vE '^[[:space:]]*#' -- "${1}" \
-    | grep -nE '\bexit\b' \
+    | grep -oE '\bexit([[:space:]]+[0-9]+)?' \
     | grep -vE '\bexit[[:space:]]+0\b' \
     || true
 }
@@ -558,20 +625,22 @@ else
   fail "S4: a non-zero exit re-appeared in the payload -- it short-circuits --sync-pull, losing ./out diagnostics"
 fi
 
-## S4 teeth: the detector MUST flag `exit 1` and spare `exit 0` / `return`, else S4 is vacuous.
+## S4 teeth: the detector MUST flag a forbidden exit PER OCCURRENCE and spare `exit 0` / `return`.
+## The ONLY forbidden `exit 1` here shares its line with an `exit 0`, so a per-LINE filter drops the
+## whole line and flags nothing (the bug this fixture pins); a per-occurrence scan still catches it.
 s4_bad="${workdir}/exit_sample.bash"
 cat > "${s4_bad}" <<'SAMPLE'
-if ! foo; then exit 1; fi
 bar || exit 0
 baz && return 0
+if true; then exit 1; else exit 0; fi
 SAMPLE
 s4_hits="$(nonzero_exits "${s4_bad}")"
 if grep --quiet 'exit 1' <<< "${s4_hits}" \
    && ! grep --quiet 'exit 0' <<< "${s4_hits}" \
-   && ! grep --quiet 'return 0' <<< "${s4_hits}"; then
-  pass "S4 teeth: detector flags a non-zero exit and spares exit 0 / return"
+   && ! grep --quiet 'return' <<< "${s4_hits}"; then
+  pass "S4 teeth: detector flags a forbidden exit sharing a line with exit 0, spares exit 0 / return"
 else
-  fail "S4 teeth: detector mis-classified (hits=[${s4_hits}]) -- S4 would be vacuous"
+  fail "S4 teeth: detector mis-classified (hits=[${s4_hits}]) -- S4 per-line-blind / vacuous"
 fi
 
 ## --- W1: the wrapper (systemcheck-gui-dogfood) judges a run by MARKERS, fail CLOSED --------

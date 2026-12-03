@@ -275,7 +275,11 @@ restore_gui_spool() {
     base="$(basename -- "${f}")"
     ## --no-clobber: a NEWER popup of the same id written to the spool during the
     ## capture window WINS -- never overwrite it with our older stashed copy.
-    mv --no-clobber -- "${f}" "${spool}/${base}" 2>/dev/null || true
+    ## --no-target-directory: if ${spool}/${base} is a DIRECTORY, plain mv would move
+    ## the file INTO it (${base}/${base}) -- source gone, so the recoverability WARN
+    ## below never fires and the popup is silently lost; -T refuses a dir target
+    ## instead, leaving the source in the stash for the WARN to report.
+    mv --no-clobber --no-target-directory -- "${f}" "${spool}/${base}" 2>/dev/null || true
     ## Source still present => skipped (collision) or move failed: leave it in the
     ## stash (recoverable) and WARN. Never delete a user's popup.
     if [ -e "${f}" ]; then
@@ -346,7 +350,6 @@ main() {
     printf '%s\n' "systemctl --user show-environment failed; the user manager is unusable so the GUI daemon cannot be wired -- skipping capture rather than clobbering its env; see ${out}/" >&2
     return 0
   fi
-  env_wired="yes"
   ## Stash any queued popup aside BEFORE the restart, so the restarted daemon starts with an empty
   ## spool and the only popup drawn is the systemcheck run's own (step 3). cleanup restores them.
   if ! stash_gui_spool "/run/msgcollector/$(id -u)"; then
@@ -355,6 +358,12 @@ main() {
     printf '%s\n' "ERROR: could not stash pre-existing GUI popups out of the spool; aborting to avoid capturing a stale popup as a false success; see ${out}/" >&2
     return 0
   fi
+  ## Mark wired RIGHT BEFORE the env actually changes -- not earlier. cleanup restores the saved
+  ## env + restarts the daemon only when env_wired=yes, so an abort BEFORE this point (e.g. a stash
+  ## failure) must NOT trigger a restore of an env this run never touched (that would clobber a
+  ## concurrently-changed user-manager env back to a stale snapshot). Set it BEFORE the call (not
+  ## after) so even a partial set-environment is still torn down.
+  env_wired="yes"
   systemctl --user set-environment WAYLAND_DISPLAY="${wd}" QT_QPA_PLATFORM=wayland XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR}"
   systemctl --user restart msgcollector-gui.service
   sleep 1
