@@ -99,6 +99,13 @@ if ! git clone --quiet --depth 1 --branch "${branch}" -- "${mirror_url}" "${clon
   if grep --quiet --fixed-strings -- 'not our ref' "${log}"; then
     result_fail "superproject clone of '${branch}' hit 'not our ref' (mirror pin unreachable): $(grep --only-matching --extended-regexp 'not our ref [0-9a-f]{40}' "${log}" | sort -u | tr '\n' ' ')"
   fi
+  ## A DELETED/RENAMED required mirror is a STRUCTURAL defect, not transient: git's 404
+  ## ('Repository not found' / "repository '...' not found" / 'remote: Not Found') is distinct
+  ## from the transient signals below (DNS, 5xx, timeouts, 'unable to access'). The suite
+  ## REQUIRES every pinned mirror reachable, so a permanently-absent one must FAIL, not skip.
+  if grep --quiet --ignore-case --extended-regexp "repository not found|repository '.*' not found|remote: not found" "${log}"; then
+    result_fail "superproject clone of '${branch}': required mirror absent (deleted/renamed, not transient): $(grep --ignore-case --extended-regexp 'repository .*not found|remote: not found' "${log}" | head -1)"
+  fi
   result_skip_env_unmet "superproject clone failed (treated as network): $(grep --ignore-case --extended-regexp 'fatal|error' "${log}" | head -1)"
 fi
 
@@ -125,6 +132,12 @@ if [ "${sub_rc}" -ne 0 ]; then
   ## The unreachable-pin structural case ('not our ref') is already FAILed above.
   if grep --quiet --fixed-strings -- 'No url found for submodule path' "${log}"; then
     result_fail "recursive submodule update hit a structural defect (rc=${sub_rc}): $(grep --fixed-strings 'No url found for submodule path' "${log}" | head -1)"
+  fi
+  ## A deleted/renamed REQUIRED submodule fork mirror 404s ('Repository not found' / "repository
+  ## '...' not found" / 'remote: Not Found') -- structural (the pinned mirror does not exist),
+  ## distinct from the transient signals that stay env-unmet below. Must FAIL, never mask.
+  if grep --quiet --ignore-case --extended-regexp "repository not found|repository '.*' not found|remote: not found" "${log}"; then
+    result_fail "recursive submodule update: a required fork mirror is absent (deleted/renamed, rc=${sub_rc}): $(grep --ignore-case --extended-regexp 'repository .*not found|remote: not found' "${log}" | head -1)"
   fi
   result_skip_env_unmet "recursive submodule update failed, no structural error (treated as network, rc=${sub_rc})"
 fi

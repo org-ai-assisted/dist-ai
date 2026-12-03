@@ -273,10 +273,12 @@ wiring_subcheck_decision() {
     printf '%s' run
     return 0
   fi
-  ## DERIVATIVE_MAKER_DIR explicitly points at a full checkout (and the helper resolves under
-  ## it, i.e. DEVELOPER_META_FILES_DIR did not redirect the helper elsewhere), yet the fragment
-  ## is missing: a real broken/partial checkout -> FATAL, not an absent-superproject skip.
-  if [ -n "${DERIVATIVE_MAKER_DIR:-}" ] && [ -z "${DEVELOPER_META_FILES_DIR:-}" ]; then
+  ## The helper resolved under a derivative-maker checkout -- the DEFAULT ${HOME}/derivative-maker
+  ## or an explicit DERIVATIVE_MAKER_DIR -- without DEVELOPER_META_FILES_DIR redirecting it
+  ## elsewhere, yet the helper-scripts fragment is missing: a real broken/partial FULL checkout
+  ## -> FATAL (a required dep's absence is an env bug, never a skip). Only a DEVELOPER_META_FILES_DIR
+  ## redirect (a standalone dmf checkout with no sibling helper-scripts) legitimately skips.
+  if [ -z "${DEVELOPER_META_FILES_DIR:-}" ]; then
     printf '%s' fatal
     return 0
   fi

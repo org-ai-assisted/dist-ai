@@ -61,12 +61,13 @@ def _strip_token(tok: str) -> str:
 
 
 ## `has` invoked somewhere OTHER than a plain leading `has <tool>` -- a conditional
-## (`if ! has X`), a chained call (`cmd && has X`), a mid-line call. These are shapes
+## (`if ! has X`), a chained call (`cmd && has X`), a mid-line call, OR a quoted literal
+## command name (`"has" X` / `'has' X`, which Bash still runs as `has`). These are shapes
 ## this simple matcher does not track; per no-reinvent-a-parser they are FAILED LOUDLY
-## as unparsed, never silently skipped (the drift guard must not let an untracked
-## required dep pass). `has` as a bare word (`[^\w./-]` or line start before it, then
-## whitespace + an arg) -- not `has_foo`, not `$has`.
-_HAS_CALL = re.compile(r"(?:^|[^\w./-])has\s+\S")
+## as unparsed, never silently skipped (the drift guard must not let an untracked required
+## dep pass). `has` as a bare word (`[^\w./-]` or line start before it, an OPTIONAL wrapping
+## quote, then whitespace + an arg) -- not `has_foo`, not `$has`.
+_HAS_CALL = re.compile(r"""(?:^|[^\w./-])["']?has["']?\s+\S""")
 _SHELL_OPS = frozenset({";", "|", "||", "&", "&&"})
 
 
@@ -112,12 +113,13 @@ def _sanity_has_tokens(src: str) -> list[str]:
     return tokens
 
 
-## Strip shell `#` comments line by line: cut from the first `#` that starts a line (after
-## optional whitespace) or follows whitespace -- a comment boundary. A `#` inside `$#` /
-## `${#x}` (preceded by `$`/`{`, not whitespace) is left intact. Simple by design (the gate
+## Strip shell `#` comments line by line: cut from the first `#` at a word boundary -- line
+## start, after whitespace, OR immediately after a command separator (`;`, `&`, `|`, `(`, `)`),
+## since `cmd ;# note` begins a comment at `#` with no space before it. A `#` inside `$#` /
+## `${#x}` (preceded by `$`/`{`, not a boundary char) is left intact. Simple by design (the gate
 ## files carry no `#` inside quoted strings); per no-reinvent-a-parser this handles the plain
 ## case and does not try to model full shell quoting.
-_SHELL_COMMENT = re.compile(r"(^|\s)#.*$")
+_SHELL_COMMENT = re.compile(r"(^|[\s;&|()])#.*$")
 
 
 def _strip_shell_comments(src: str) -> str:
@@ -176,6 +178,12 @@ def test_unsupported_has_shape_fails_loudly() -> None:
     chained = "tb_sanity_tests() {\n   has id\n   has newtool || die\n}\n"
     with pytest.raises(AssertionError):
         _sanity_has_tokens(chained)
+    ## A QUOTED literal command name still runs `has` (Bash drops the quotes) but is not the
+    ## plain shape -> untracked -> loud failure. RED on the old `_HAS_CALL` (no optional quote),
+    ## which let `"has" newtool` slip through silently, dropping `newtool` from the required set.
+    quoted = 'tb_sanity_tests() {\n   has id\n   "has" newtool\n}\n'
+    with pytest.raises(AssertionError):
+        _sanity_has_tokens(quoted)
 
 
 def test_gate_coverage_ignores_commented_checks() -> None:
@@ -187,6 +195,7 @@ def test_gate_coverage_ignores_commented_checks() -> None:
         "for _tool in id grep; do\n"
         "command -v sha256sum\n"
         'msg="count is $# with ${#args} items"  # command -v decoy\n'
+        ":;# command -v postop\n"
     )
     covered = _gate_covered_tokens(src)
     ## Commented tokens must be absent; the decoy after a real `#` comment too.
@@ -194,5 +203,9 @@ def test_gate_coverage_ignores_commented_checks() -> None:
     assert "curl" not in covered
     assert "gpg" not in covered
     assert "decoy" not in covered
+    ## A comment opened right after a `;` separator (no space) is still a comment. RED on the
+    ## old `_SHELL_COMMENT` ((^|\s)#), which required whitespace/line-start before `#`, so it
+    ## left `;# command -v postop` intact and counted `postop` as coverage.
+    assert "postop" not in covered
     ## Real (uncommented) checks still register.
     assert {"id", "grep", "sha256sum"} <= covered
