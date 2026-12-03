@@ -119,7 +119,25 @@ def test_accepted_user_name_is_safe(s: str) -> None:
         assert 1 <= len(s) <= 100
         import re  # pylint: disable=import-outside-toplevel
 
-        assert re.fullmatch(r'[a-z_][-a-z0-9_]*\$?', s) is not None
+        assert re.fullmatch(r'[a-zA-Z_][-a-zA-Z0-9_]*\$?', s) is not None
+
+
+def test_uppercase_user_name_is_accepted() -> None:
+    """
+    A username with uppercase letters -- valid under Debian adduser's default
+    NAME_REGEX -- must pass USER_GROUP_NAME validation, so the account can be
+    granted a comm socket instead of being reported as nonexistent. Invalid
+    shapes (leading digit or hyphen, embedded space) stay rejected.
+    """
+
+    for name in ('Example_User', 'A', '_sysacct', 'Mixed-Case_1', 'nss$'):
+        assert PrivleapCommon.validate_id(
+            name, PrivleapValidateType.USER_GROUP_NAME
+        ), name
+    for name in ('1abc', '-leading', 'has space', 'tab\tname', ''):
+        assert not PrivleapCommon.validate_id(
+            name, PrivleapValidateType.USER_GROUP_NAME
+        ), name
 
 
 @given(st.text(), st.sampled_from(list(PrivleapValidateType)))
