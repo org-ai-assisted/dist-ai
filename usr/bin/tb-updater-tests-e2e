@@ -55,15 +55,33 @@ fi
 ## opaque per-scenario sweep that reads as a logic failure, not the provisioning
 ## gap it is. A missing REQUIRED dep is an environment bug (R-220): fail LOUD and
 ## NAMED here. Source of truth: update-torbrowser's tb_sanity_tests `has` list.
+## The list MUST mirror tb_sanity_tests' `has` calls exactly; tb_sanity_tools_gate_drift_test.sh
+## FAILS if the two diverge, so a new `has` in update-torbrowser cannot silently slip past this
+## NAMED gate. sqop is the one deliberate omission -- its absence is the e2e's own SKIP above (no
+## fixtures to sign => no test context), not a provisioning bug -- and the drift guard knows it.
+## The two msgcollector/pv_wrapper absolute paths are checked after the loop (same ${MSGCOLLECTOR_PATH:-}
+## base update-torbrowser resolves). safe-rm (a wrapper) and those paths were the real misses.
 missing_tool=''
-for _tool in pidof killall pv mkfifo jq sanitize-string sq; do
+for _tool in \
+   id basename touch uname mkdir pidof chmod cp mv killall safe-rm head tar date \
+   grep sed sort pv mkfifo jq sanitize-string sq; do
    if ! command -v "${_tool}" >/dev/null 2>&1; then
       missing_tool="${_tool}"
       break
    fi
 done
+if [ -z "${missing_tool}" ]; then
+   for _tool in \
+      "${MSGCOLLECTOR_PATH:-}/usr/libexec/msgcollector/msgcollector" \
+      "${MSGCOLLECTOR_PATH:-}/usr/libexec/msgcollector/pv_wrapper"; do
+      if ! command -v "${_tool}" >/dev/null 2>&1; then
+         missing_tool="${_tool}"
+         break
+      fi
+   done
+fi
 if [ -n "${missing_tool}" ]; then
-   printf '%s\n' "tb-updater-tests-e2e: required tool missing: ${missing_tool} -- an update-torbrowser Depend (e.g. killall=psmisc, pidof=procps). Environment bug, not a skip." >&2
+   printf '%s\n' "tb-updater-tests-e2e: required tool missing: ${missing_tool} -- an update-torbrowser Depend (e.g. killall=psmisc, pidof=procps, safe-rm=dist-base-files, msgcollector/pv_wrapper=msgcollector). Environment bug, not a skip." >&2
    exit 1
 fi
 ## update-torbrowser SOURCEs dist-system-metadata's hardcoded-version file
