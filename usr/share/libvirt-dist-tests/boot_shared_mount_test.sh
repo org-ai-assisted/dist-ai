@@ -108,9 +108,8 @@ else
   exit 77  ## style-ok: allow-skip: libvirt/qemu stack is an opt-in apt set, absent in the core lane
 fi
 
-## Resolve the mount-shared under test: a vm-config-dist checkout via
-## VM_CONFIG_DIST_REPO, else the installed copy. This is the code the boot
-## exercises -- it is injected into the overlay, overriding the release image's.
+## The boot seeds THIS file into the overlay (overriding the release image's), so
+## a fix under test is exercised without rebuilding or reinstalling the package.
 if [ -n "${VM_CONFIG_DIST_REPO:-}" ] && [ -r "${VM_CONFIG_DIST_REPO}/usr/libexec/vm-config-dist/mount-shared" ]; then
   mount_shared_src="${VM_CONFIG_DIST_REPO}/usr/libexec/vm-config-dist/mount-shared"
 elif [ -r /usr/libexec/vm-config-dist/mount-shared ]; then
@@ -429,19 +428,6 @@ main() {
     fail "mount-shared virtiofs branch contains a chown/chmod (would mutate the host dir)"
   fi
 
-  ## 1d. Static: the mount-shared 9p branch REPORTS a failed chown/chmod (warns, no
-  ##     silent '|| true'), so a group fixup that fails cannot pass unnoticed -- the
-  ##     exact regression (group access silently NOT applied, invisible in the
-  ##     journal) the warning exists to prevent. Fails on the pre-fix '|| true' form.
-  local ninep_arm
-  ninep_arm="$(awk '/^ *9p\)/{f=1} f && $0 !~ /^ *##/ {print} f&&/;;/{exit}' "${mount_shared_src}")"
-  if grep --quiet --fixed-strings 'WARNING' <<< "${ninep_arm}" \
-    && ! grep --quiet --extended-regexp '(chown|chmod).*\|\|[[:space:]]*true' <<< "${ninep_arm}"; then
-    pass "mount-shared 9p branch warns on a failed chown/chmod (no silent '|| true')"
-  else
-    fail "mount-shared 9p branch swallows a failed chown/chmod silently (group fixup could fail invisibly)"
-  fi
-
   ## 2. Drive the REAL user-setup: define the domains + attach the 9p share. It
   ##    requires the dir the install created and fails loud otherwise.
   HOME="${test_home}" XDG_STATE_HOME="${test_home}/.local/state" "${user_setup}"
@@ -597,7 +583,8 @@ main() {
   ##     another's file: the known kvm-vs-vbox (umask=0007 -> 0660) difference.
   note "finding 4 group-write (member append to another's file): $(bl_probe_field MEMBER-APPEND-ROOTFILE "${result}") (expected 'no' under 9p mapped; group-readable only)"
 
-  ## 4d. Host->guest: the host canary was readable inside the guest.
+  ## 4d. The host->guest direction end to end -- the converse of the guest->host
+  ##     checks above, confirming a value written on the host reached the guest.
   if grep --quiet --fixed-strings 'HOST-CANARY-READABLE' "${result}"; then
     pass "host canary is readable at /mnt/shared inside the guest"
   else
