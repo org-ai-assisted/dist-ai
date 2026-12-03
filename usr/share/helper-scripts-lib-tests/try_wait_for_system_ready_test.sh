@@ -298,10 +298,13 @@ else
    fail "wall-clock cap -> rc=${rc}, probes=${probe_calls}, elapsed=${elapsed}s (want rc 0, exactly 1 probe, >=2s)"
 fi
 
-## CANARY (probe-timeout): a probe that hangs (5s) with probe_timeout=1 and cap
-## 1s must be bounded by the CONFIGURED timeout -> total ~2s (1s probe + 1s
-## sleep). Regressions caught: an unbounded probe (~6s) and one that ignores the
-## configured value and hardcodes a larger timeout (~4s) both exceed the bound.
+## CANARY (probe-timeout): a probe that HANGS (5s) with probe_timeout=1 and cap 1s must be
+## bounded by the CONFIGURED timeout. TEETH are the recorded 'timeout' DURATION operand (==1,
+## deterministic, load-immune), NOT a wall-clock ceiling -- a loaded all-suite runner inflates
+## the single bounded wait ('elapsed <= 3' flaked at 12s) while the passed timeout value stays
+## exact. Regressions caught: an UNBOUNDED probe (no 'timeout' wrap -> empty arg log, recorded
+## != 1) and one that IGNORES the configured value and hardcodes a larger timeout (recorded !=
+## 1). The loose lower wall-clock bound only confirms it actually waited out the bounded probe.
 reset_stub
 export LEAPRUN_FAKE_DELAY='5'
 rc=0
@@ -311,10 +314,11 @@ system_ready_wait_max_seconds=1 system_ready_probe_timeout=1 \
 t1="$(mono_s)"
 elapsed=$(( t1 - t0 ))
 probe_calls="$(wc -l <"${probe_log}")"
-if [ "${rc}" = '0' ] && [ "${probe_calls}" -ge 1 ] && [ "${elapsed}" -ge 1 ] && [ "${elapsed}" -le 3 ]; then
-   pass "hung probe bounded by configured timeout -> exit 0 in ${elapsed}s (${probe_calls} probes)"
+recorded_timeout="$(head -n1 "${timeout_arg_log}")"
+if [ "${rc}" = '0' ] && [ "${probe_calls}" -ge 1 ] && [ "${elapsed}" -ge 1 ] && [ "${recorded_timeout}" = '1' ]; then
+   pass "hung probe bounded by configured timeout -> 'timeout ${recorded_timeout}', exit 0 in ${elapsed}s (${probe_calls} probes)"
 else
-   fail "probe-timeout -> rc=${rc}, elapsed=${elapsed}s, probes=${probe_calls} (want 0, >=1, 1..3)"
+   fail "probe-timeout -> rc=${rc}, elapsed=${elapsed}s, probes=${probe_calls}, timeout-arg='${recorded_timeout}' (want rc 0, >=1 probe, >=1s, timeout-arg 1)"
 fi
 
 ## Configured per-probe timeout is passed through verbatim. With max_seconds >
