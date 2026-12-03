@@ -106,12 +106,21 @@ def _sanity_has_tokens(src: str) -> list[str]:
             continue
         ## Not the plain shape, yet it still INVOKES `has` -> an untracked required dep.
         ## FAIL loudly (the guarantee), never silently skip. Probe a fragment-normalized copy
-        ## too (quotes + backslashes removed): bash runs `ha"s"`, `h\as`, `"h"as`, `h'a's` all
-        ## as `has`, but none holds a literal `has` substring, so the raw regex misses them and
-        ## the line would be SILENTLY skipped -- breaking the never-silently-skipped guarantee
-        ## (codex / grok). Stripping quotes+backslashes is bounded de-quoting, not a shell parse;
-        ## it only STRENGTHENS the loud-fail backstop (tokens are still never extracted here).
-        fragment = line.replace('"', "").replace("'", "").replace("\\", "")
+        ## too: bash runs `ha"s"`, `h\as`, `"h"as`, `h'a's`, and the EMPTY ANSI-C / locale
+        ## splices `h$''as` / `h$""as` all as `has`, but none holds a literal `has` substring,
+        ## so the raw regex misses them and the line would be SILENTLY skipped -- breaking the
+        ## never-silently-skipped guarantee (codex / grok / coderabbit). Drop the `$` that
+        ## prefixes a `$'...'` / `$"..."` quote FIRST (folds `h$''as` -> `h''as`), then strip
+        ## quotes + backslashes. Bounded de-quoting, not a shell parse; it only STRENGTHENS the
+        ## loud-fail backstop (tokens are still never extracted from this shape).
+        ## SCOPE (honest): this folds the EMPTY-splice forms ONLY. It does NOT expand ANSI-C
+        ## ESCAPE sequences -- `$'\x68\x61\x73'`, `$'\150\141\163'`, `$'has'`
+        ## all run as `has` yet normalize to `x68...` / `150...` with no `has` substring, so
+        ## they would slip past SILENTLY. Left uncovered deliberately (no-reinvent-a-parser):
+        ## expanding ANSI-C escapes is a shell-grammar de-quoter, and such an obfuscated `has`
+        ## spelling cannot occur in our own authored gate files (the only input). Extend the
+        ## matcher if that ever stops holding.
+        fragment = re.sub(r"\$(?=[\"'])", "", line).replace('"', "").replace("'", "").replace("\\", "")
         assert not (_HAS_CALL.search(line) or _HAS_CALL.search(fragment)), (
             "tb_sanity_tests invokes `has` in a shape this drift guard does not track "
             f"(only a plain leading `has <tool>` is read): {line.strip()!r} -- reduce it "
