@@ -16,6 +16,22 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
+## enforce_dir_mode <dir> <numeric-mode>: set the permission bits AND strip setuid/setgid.
+## GNU chmod PRESERVES a directory's setuid/setgid bits even for a numeric mode with an explicit
+## leading zero -- `chmod 0711` on a dir that is 2711/6711 leaves the special bits in place -- so a
+## numeric chmod ALONE cannot guarantee the lock-dir parent is free of an inherited (setgid parent)
+## or pre-planted 06000. Clear them with a symbolic op so the hardening is absolute. The strip is
+## baked in here so no caller has to remember it.
+enforce_dir_mode() {
+  local dir="$1" mode="$2"
+  chmod "${mode}" -- "${dir}"
+  chmod u-s,g-s -- "${dir}"
+}
+
+## The regression test (dist-ai-registry-tests/flocker_mode_strips_special_test.sh) SOURCES this
+## script to exercise enforce_dir_mode in isolation; stop before the root-only CI setup.
+[ "${BASH_SOURCE[0]}" = "${0}" ] || return 0
+
 if test -f /etc/debian_version; then
    ## Debian trixie needs "--comment"; older Debian needs "--gecos".
    adduser --comment "" --disabled-password user || adduser --gecos "" --disabled-password user
@@ -54,7 +70,7 @@ mkdir --parents --mode=0711 -- /run/flocker
 ## owns it the prior owner can no longer race a `chmod 0777` into the window between the two root
 ## steps, which would leave the dir root:root but world-writable.
 chown root:root -- /run/flocker
-chmod 0711 -- /run/flocker
+enforce_dir_mode /run/flocker 0711
 ## Same symlink refusal for the per-uid leaf before its chown/chmod dereference it.
 if [ -L "/run/flocker/${user_uid}" ]; then
   printf '%s\n' "refusing: /run/flocker/${user_uid} is a symlink (unexpected in the build container)" >&2
@@ -63,4 +79,4 @@ fi
 # shellcheck disable=SC2174
 mkdir --parents --mode=0700 -- "/run/flocker/${user_uid}"
 chown user -- "/run/flocker/${user_uid}"
-chmod 0700 -- "/run/flocker/${user_uid}"
+enforce_dir_mode "/run/flocker/${user_uid}" 0700
