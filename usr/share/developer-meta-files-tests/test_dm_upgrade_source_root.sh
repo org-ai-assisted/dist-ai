@@ -7,22 +7,28 @@
 
 ## style-ok: no-safe-rm (rm -rf of our own mktemp work dir only)
 
-## Behavioral regression test for developer-meta-files'
-## dm-upgrade-from-local-repository source-root resolution.
+## Behavioral regression test for developer-meta-files' source-tree-lib.bsh
+## source-root resolution, as used by every tool that sources it
+## (dm-upgrade/-install-from-local-repository, dm-interactive-chroot-raw, ...).
 ##
-## Bug: the tool derives the derivative-maker root as '${MYDIR}/../../../../..'
-## (five levels up from .../developer-meta-files/usr/bin). Installed at /usr/bin
-## that resolves to '/', so the tool died sourcing '//help-steps/pre' with a
-## confusing "No such file" instead of a clear diagnostic. Fix: validate the
-## derived root and fall back to DERIVATIVE_MAKER_ROOT / source_code_folder_dist /
-## $HOME/derivative-maker, else fail with an actionable error.
+## Bug: a tool derives the derivative-maker root as '${MYDIR}/../../../../..' (five
+## levels up from .../developer-meta-files/usr/bin). Installed at /usr/bin that
+## resolves to '/', so the tool died sourcing '//help-steps/pre' with a confusing
+## "No such file" instead of a clear diagnostic. source-tree-lib.bsh fixes this:
+## validate the derived root and fall back to source_code_folder_dist / the
+## invocation pwd / $HOME/derivative-maker, else fail with an actionable error.
 ##
-## The REAL tool is driven via a SYMLINK placed at a shallow path: the tool does
-## NOT canonicalize BASH_SOURCE, so its own-location derivation uses the symlink's
+## The invocation-pwd fallback captures ${PWD} at SOURCE time, so a tool must source
+## the library BEFORE it cd's to its own MYDIR -- otherwise it records the install
+## bin dir and loses a caller's checkout. This test drives EACH tool through that
+## path, so a tool that re-introduces a cd-before-source regresses here.
+##
+## The REAL tools are driven via a SYMLINK at a shallow path: a tool does NOT
+## canonicalize BASH_SOURCE, so its own-location derivation uses the symlink's
 ## directory and lands outside any checkout -- exactly the installed-layout
 ## condition -- with NO copy of the script (dist-ai rule: drive the real subject).
-## The fixture 'help-steps/pre' is a resolution SINK (marks that it was sourced
-## and stops), not a reimplementation of the real pre.
+## The fixture 'help-steps/pre' is a resolution SINK (marks that it was sourced and
+## stops), not a reimplementation of the real pre.
 ##
 ## Self-contained; no root, no network, no build.
 
@@ -35,23 +41,23 @@ shopt -s shift_verbose
 export LC_ALL=C
 
 dm_checkout="${DERIVATIVE_MAKER_DIR:-${HOME}/derivative-maker}"
-rel='packages/kicksecure/developer-meta-files/usr/bin/dm-upgrade-from-local-repository'
-subject=""
-for candidate in \
-   "${DM_UPGRADE_FROM_LOCAL_REPOSITORY:-}" \
-   "${DEVELOPER_META_FILES_DIR:+${DEVELOPER_META_FILES_DIR}/usr/bin/dm-upgrade-from-local-repository}" \
-   "${dm_checkout}/${rel}" \
-   "/usr/bin/dm-upgrade-from-local-repository"; do
-   [ -n "${candidate}" ] || continue
-   if [ -r "${candidate}" ]; then
-      subject="$( readlink --canonicalize -- "${candidate}" )"
-      break
-   fi
-done
-if [ -z "${subject}" ]; then
-   printf '%s\n' "FATAL: dm-upgrade-from-local-repository not found (set DM_UPGRADE_FROM_LOCAL_REPOSITORY)." >&2
+dmf_bin="${DEVELOPER_META_FILES_DIR:+${DEVELOPER_META_FILES_DIR}/usr/bin}"
+[ -n "${dmf_bin}" ] || dmf_bin="${dm_checkout}/packages/kicksecure/developer-meta-files/usr/bin"
+
+## Primary subject drives the resolver-branch scenarios (A, B). All three tools that
+## carry the fix share the identical source-tree-lib usage and are each driven
+## through the invocation-pwd branch (scenario C) -- the exact path the fix repairs.
+primary="${DM_UPGRADE_FROM_LOCAL_REPOSITORY:-${dmf_bin}/dm-upgrade-from-local-repository}"
+touched_subjects=(
+   "${dmf_bin}/dm-upgrade-from-local-repository"
+   "${dmf_bin}/dm-install-from-local-repository"
+   "${dmf_bin}/dm-interactive-chroot-raw"
+)
+if [ ! -r "${primary}" ]; then
+   printf '%s\n' "FATAL: dm-upgrade-from-local-repository not found at '${primary}' (set DEVELOPER_META_FILES_DIR or DERIVATIVE_MAKER_DIR)." >&2
    exit 1
 fi
+primary="$( readlink --canonicalize -- "${primary}" )"
 
 pass_count=0
 pass() {
@@ -70,47 +76,37 @@ cleanup() {
 }
 trap cleanup EXIT
 
-## Symlink nested five dirs below work so the tool's five-levels-up derivation
-## lands ON work (a real, non-checkout dir), never on '/' under a shallow TMPDIR.
-## With the subject's set -x on, a derived '/' prints '//help-steps/pre' in the
-## trace and would trip the regression regex below even though the tool errors
-## cleanly.
-linkdir="${work}/a/b/install/usr/bin"
-mkdir -p -- "${linkdir}"
-ln -s -- "${subject}" "${linkdir}/dm-upgrade-from-local-repository"
-link="${linkdir}/dm-upgrade-from-local-repository"
-
-## The tool sources its library via '${MYDIR}/../libexec/...' and does NOT
-## canonicalize BASH_SOURCE, so from the symlink it looks beside the symlink, not
-## beside the real script. Stage the REAL library there (symlink, no copy) so the
-## tool reaches the resolver instead of dying at its 'source' line.
-lib_rel='usr/libexec/developer-meta-files/source-tree-lib.bsh'
-lib_src="$( cd -- "$( dirname -- "${subject}" )/../libexec/developer-meta-files" && pwd )/source-tree-lib.bsh"
-mkdir -p -- "${work}/a/b/install/usr/libexec/developer-meta-files"
-ln -s -- "${lib_src}" "${work}/a/b/install/${lib_rel}"
-
-## Fixture checkout whose help-steps/pre only proves it was reached, then stops
-## the tool before it sources variables / runs main (which need root + a raw).
+## Fixture checkout whose help-steps/pre only proves it was reached, then stops the
+## tool before it sources variables / runs main (which need root + a raw).
 fixture="${work}/fixture-checkout"
 mkdir -p -- "${fixture}/help-steps"
 printf '%s\n' 'printf "%s\n" FIXTURE_PRE_SOURCED' 'exit 0' > "${fixture}/help-steps/pre"
 touch -- "${fixture}/help-steps/variables"
 
-## Scenario 1: installed outside a checkout, DERIVATIVE_MAKER_ROOT points at one.
-rc=0
-out="$( DERIVATIVE_MAKER_ROOT="${fixture}" HOME="${work}/nohome" \
-   bash "${link}" 2>&1 )" || rc=$?
-if [ "${rc}" -eq 0 ] && grep --quiet --fixed-strings -- 'FIXTURE_PRE_SOURCED' <<< "${out}"; then
-   pass "resolves the checkout via DERIVATIVE_MAKER_ROOT when installed outside a checkout"
-else
-   fail "DERIVATIVE_MAKER_ROOT fallback did not resolve (rc=${rc})"
-fi
+## Build an INSTALLED-layout harness for a subject under 'root': a symlink five dirs
+## below a non-checkout dir (so the five-levels-up derivation lands on a real,
+## non-checkout dir, never '/' under a shallow TMPDIR), with the REAL
+## source-tree-lib.bsh staged beside it (symlink, no copy) so the tool reaches the
+## resolver instead of dying at its 'source' line. Echoes the link path.
+make_installed_link() {
+   local subject="$1" root="$2" base linkdir lib_src
+   base="$( basename -- "${subject}" )"
+   linkdir="${root}/a/b/install/usr/bin"
+   mkdir -p -- "${linkdir}"
+   ln -s -- "${subject}" "${linkdir}/${base}"
+   lib_src="$( cd -- "$( dirname -- "${subject}" )/../libexec/developer-meta-files" && pwd )/source-tree-lib.bsh"
+   mkdir -p -- "${root}/a/b/install/usr/libexec/developer-meta-files"
+   ln -s -- "${lib_src}" "${root}/a/b/install/usr/libexec/developer-meta-files/source-tree-lib.bsh"
+   printf '%s' "${linkdir}/${base}"
+}
 
-## Scenario 1b: resolves via source_code_folder_dist -- the project's canonical
-## source-tree variable (help-steps/variables honors a pre-set value), so an
-## operator pointing it at a checkout must be honored like DERIVATIVE_MAKER_ROOT.
+link="$( make_installed_link "${primary}" "${work}/primary" )"
+
+## Scenario A: resolves via source_code_folder_dist -- the project's canonical
+## source-tree variable (help-steps/variables honors a pre-set value) -- when
+## installed outside a checkout.
 rc=0
-out="$( env --unset=DERIVATIVE_MAKER_ROOT source_code_folder_dist="${fixture}" HOME="${work}/nohome" \
+out="$( source_code_folder_dist="${fixture}" HOME="${work}/nohome" \
    bash "${link}" 2>&1 )" || rc=$?
 if [ "${rc}" -eq 0 ] && grep --quiet --fixed-strings -- 'FIXTURE_PRE_SOURCED' <<< "${out}"; then
    pass "resolves the checkout via source_code_folder_dist when installed outside a checkout"
@@ -118,10 +114,10 @@ else
    fail "source_code_folder_dist fallback did not resolve (rc=${rc})"
 fi
 
-## Scenario 2: nothing resolvable -> a clear, actionable error, and NOT the old
+## Scenario B: nothing resolvable -> a clear, actionable error, and NOT the old
 ## '//help-steps/pre' confusion.
 rc=0
-out="$( env --unset=DERIVATIVE_MAKER_ROOT --unset=source_code_folder_dist HOME="${work}/nohome" \
+out="$( env --unset=source_code_folder_dist HOME="${work}/nohome" \
    bash "${link}" 2>&1 )" || rc=$?
 if [ "${rc}" -ne 0 ] && grep --quiet --fixed-strings -- 'cannot locate the derivative-maker checkout' <<< "${out}"; then
    pass "unresolvable install location fails with a clear, actionable error"
@@ -134,22 +130,31 @@ else
    pass "no longer dies sourcing a mis-derived '//help-steps/pre'"
 fi
 
-## Scenario 3: no env override, but the user INVOKES the tool from inside a checkout.
-## source-tree-lib records ${PWD} as the invocation dir AT SOURCE TIME, so the tool
-## must source the library BEFORE it cd's to its own MYDIR -- otherwise it records the
-## install bin dir and loses the caller's checkout. Run from the fixture checkout and
-## confirm it resolves there via the invocation-pwd branch.
-rc=0
-out="$( cd -- "${fixture}" && env --unset=DERIVATIVE_MAKER_ROOT --unset=source_code_folder_dist \
-   HOME="${work}/nohome" bash "${link}" 2>&1 )" || rc=$?
-if [ "${rc}" -eq 0 ] && grep --quiet --fixed-strings -- 'FIXTURE_PRE_SOURCED' <<< "${out}"; then
-   pass "resolves via the invocation pwd when run from a checkout (cd after the capture)"
-else
-   fail "invocation-pwd resolution failed; a cd before the source-time capture lost the checkout (rc=${rc})"
-fi
+## Scenario C (the fix, per touched tool): run as the installed copy from INSIDE a
+## checkout with no env override. source-tree-lib records ${PWD} at source time, so
+## each tool must source the library BEFORE it cd's to its own MYDIR; otherwise it
+## records the install bin dir and loses the caller's checkout.
+idx=0
+for subject in "${touched_subjects[@]}"; do
+   idx=$(( idx + 1 ))
+   name="$( basename -- "${subject}" )"
+   if [ ! -r "${subject}" ]; then
+      fail "touched subject not found: ${subject}"
+      continue
+   fi
+   sub_link="$( make_installed_link "$( readlink --canonicalize -- "${subject}" )" "${work}/sub${idx}" )"
+   rc=0
+   out="$( cd -- "${fixture}" && env --unset=source_code_folder_dist \
+      HOME="${work}/nohome" bash "${sub_link}" 2>&1 )" || rc=$?
+   if [ "${rc}" -eq 0 ] && grep --quiet --fixed-strings -- 'FIXTURE_PRE_SOURCED' <<< "${out}"; then
+      pass "${name}: resolves via the invocation pwd when run from a checkout (cd after the source capture)"
+   else
+      fail "${name}: invocation-pwd resolution failed; a cd before the source-time capture lost the checkout (rc=${rc})"
+   fi
+done
 
 if [ "${test_failures}" -ne 0 ]; then
    printf '%s\n' "FAILED: ${test_failures} assertion(s) (${pass_count} passed)." >&2
    exit 1
 fi
-printf '%s\n' "OK: dm-upgrade-from-local-repository source-root resolution (${pass_count} assertions)."
+printf '%s\n' "OK: source-tree-lib.bsh source-root resolution across touched tools (${pass_count} assertions)."
