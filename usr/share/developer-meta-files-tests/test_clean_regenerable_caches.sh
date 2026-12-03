@@ -113,8 +113,19 @@ trap test_cleanup_handler EXIT
 ## derivative-maker tree, so a full checkout is required (the orchestrator wire sets
 ## DERIVATIVE_MAKER_DIR); a standalone dmf-only checkout cannot source it.
 if [ ! -d "${dm_checkout}/packages/kicksecure/helper-scripts" ]; then
-  printf '%s\n' "FATAL: behavioral wiring test needs a full derivative-maker checkout; '${dm_checkout}/packages/kicksecure/helper-scripts' absent (set DERIVATIVE_MAKER_DIR)." >&2
-  exit 1
+  if [ -n "${DERIVATIVE_MAKER_DIR:-}" ]; then
+    ## Explicitly pointed at a full checkout, yet the fragment is missing: a real
+    ## broken/partial checkout, not an absent superproject -> FATAL.
+    printf '%s\n' "FATAL: DERIVATIVE_MAKER_DIR='${DERIVATIVE_MAKER_DIR}' lacks packages/kicksecure/helper-scripts; the behavioral wiring test needs a full derivative-maker checkout." >&2
+    exit 1
+  fi
+  ## No DERIVATIVE_MAKER_DIR and the superproject fragment is genuinely absent (a
+  ## standalone dmf-only checkout, e.g. the sandbox sweep without the full tree):
+  ## the helper's wiring sources helper-scripts from the superproject, so it cannot
+  ## run -> SKIP, exactly as test_determine_build_user does for the same absence.
+  printf '%s\n' "SKIP: behavioral wiring test needs a full derivative-maker checkout; '${dm_checkout}/packages/kicksecure/helper-scripts' absent (set DERIVATIVE_MAKER_DIR); a superproject fragment, absent in a standalone dmf component checkout." >&2
+  ## style-ok: allow-skip: dm-packaging-helper-script sources helper-scripts from the derivative-maker superproject, absent in a standalone dmf component checkout (DERIVATIVE_MAKER_DIR unset)
+  exit 77
 fi
 wire_stub_bin="${work}/stubbin"
 wire_rec="${work}/clean-invocations"
