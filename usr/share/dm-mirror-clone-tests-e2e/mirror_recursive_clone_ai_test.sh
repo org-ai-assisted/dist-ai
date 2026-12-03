@@ -97,30 +97,31 @@ probe_err="${tmp_root}/ls-remote.err"
 ##  - unset GIT_CONFIG_COUNT / GIT_CONFIG_PARAMETERS -> drop command-scope '-c' config
 ##    injected via env, which OUTRANKS the scratch global (an insteadOf / credential.helper
 ##    there would otherwise win).
-##  - GIT_CEILING_DIRECTORIES=PARENT of the scratch dir + run from the scratch dir -> no
-##    surrounding checkout's repo-local .git/config is discovered even if TMPDIR put the
-##    scratch dir INSIDE a repo. It must name the PARENT: a directory is not its own
-##    ancestor, so naming the scratch dir itself blocks nothing (git still ascends into
-##    the parent). NOSYSTEM / the scratch global do not cover repo-local scope.
+##  - git init the scratch dir + run from it -> the scratch dir is its OWN repo boundary,
+##    so git never ascends to a surrounding checkout's repo-local .git/config (whose
+##    insteadOf would rewrite the mirror URL; NOSYSTEM / the scratch global do not cover
+##    repo-local scope). A boundary repo is colon-proof, unlike GIT_CEILING_DIRECTORIES --
+##    a colon-separated list with no escaping, so a ':' anywhere in the scratch path
+##    silently disables it.
 ##  - GIT_SSH_COMMAND=/bin/false -> ssh is never needed (anonymous https only); forbid it
-##    OUTRIGHT so no ssh-agent key, default key, host-key-accept, or ssh-askpass path can
-##    authenticate OR hang (BatchMode alone does NOT disable agent/key auth). This is why
-##    SSH_AUTH_SOCK / SSH_ASKPASS need no separate handling: ssh never runs.
-##  - unset GIT_ASKPASS + GIT_TERMINAL_PROMPT=0 -> no https credential prompt/helper can
-##    authenticate (GIT_TERMINAL_PROMPT=0 ALONE does NOT stop askpass; a token-printer
-##    authenticates).
+##    OUTRIGHT so no ssh-agent key, default key, or host-key path can authenticate OR hang
+##    (BatchMode alone does NOT disable agent/key auth; SSH_AUTH_SOCK is then moot).
+##  - unset GIT_ASKPASS + SSH_ASKPASS + GIT_TERMINAL_PROMPT=0 -> no credential prompt can
+##    authenticate. BOTH askpass vars matter: git also falls back to SSH_ASKPASS for HTTPS
+##    prompts (not only ssh), and GIT_TERMINAL_PROMPT=0 ALONE does NOT stop askpass.
 ##  - unset GIT_TEMPLATE_DIR -> git clone would otherwise copy its config (incl. an
 ##    insteadOf) into the new repo and rewrite the fetch (the ls-remote probe does not
-##    use the template, so the probe passes and the clone silently goes elsewhere).
+##    use the template, so the probe passes and the clone silently goes elsewhere). Unset
+##    BEFORE 'git init' below so the boundary repo gets no hostile template config either.
 ##  - credential.helper '' -> empty helper list (no stored/cached token).
 gc="${tmp_root}/gitconfig-global"
 export HOME="${tmp_root}"
 export GIT_CONFIG_GLOBAL="${gc}"
 export GIT_CONFIG_NOSYSTEM=1
 export GIT_TERMINAL_PROMPT=0
-export GIT_CEILING_DIRECTORIES="${tmp_root%/*}"
 export GIT_SSH_COMMAND='/bin/false'
-unset GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS GIT_ASKPASS GIT_TEMPLATE_DIR NETRC
+unset GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS GIT_ASKPASS SSH_ASKPASS GIT_TEMPLATE_DIR NETRC
+git init --quiet "${tmp_root}"
 git config --global credential.helper ''
 cd -- "${tmp_root}"
 
