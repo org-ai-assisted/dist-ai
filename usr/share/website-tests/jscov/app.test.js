@@ -608,12 +608,16 @@ test("popover tether: RTL anchors the inline-start edge to the opener (right edg
   Object.defineProperty(w.document.documentElement, "clientWidth", { value: 1000, configurable: true });
   Object.defineProperty(w, "innerHeight", { value: 768, configurable: true });
   const pop = w.document.getElementById("p1");
+  // jsdom reports offsetWidth 0, which would let `r.right - pw` read as `r.right` and pass even if
+  // the `- pw` were dropped. Stub a nonzero width so the assertion proves the RIGHT-EDGE alignment
+  // (left = opener.right - pw), not merely left == opener.right.
+  Object.defineProperty(pop, "offsetWidth", { value: 80, configurable: true });
   w.document.getElementById("b1").getBoundingClientRect =
     () => ({ top: 100, bottom: 120, left: 200, right: 240, width: 40, height: 20 });
   const e = new w.Event("toggle"); e.newState = "open"; pop.dispatchEvent(e);
-  // RTL mirrors the anchor: left = opener.right - popover.width (pw=0 in jsdom) = 240, where LTR
-  // would use opener.left (200). Drives place()'s RTL arm.
-  assert.equal(pop.style.left, "240px", "RTL anchors the popover's right edge to the opener's right");
+  // RTL mirrors the anchor: left = opener.right(240) - popover.width(80) = 160, where LTR would use
+  // opener.left (200). Drives place()'s RTL arm; a regression dropping `- pw` reads 240 and fails.
+  assert.equal(pop.style.left, "160px", "RTL anchors the popover's right edge (left = opener.right - pw)");
   assert.equal(pop.style.top, "126px", "vertical placement is direction-independent");
 });
 
@@ -625,10 +629,13 @@ test("popover tether: honours a LOCAL dir=rtl section (opener in an RTL block of
   Object.defineProperty(w.document.documentElement, "clientWidth", { value: 1000, configurable: true });
   Object.defineProperty(w, "innerHeight", { value: 768, configurable: true });
   const pop = w.document.getElementById("p1");
+  // nonzero width so the assertion proves right-edge alignment (left = opener.right - pw), not just
+  // left == opener.right (jsdom offsetWidth is 0, which would mask a dropped `- pw`).
+  Object.defineProperty(pop, "offsetWidth", { value: 80, configurable: true });
   w.document.getElementById("b1").getBoundingClientRect =
     () => ({ top: 100, bottom: 120, left: 200, right: 240, width: 40, height: 20 });
   const e = new w.Event("toggle"); e.newState = "open"; pop.dispatchEvent(e);
-  assert.equal(pop.style.left, "240px", "local dir=rtl mirrors the anchor (right edges align) though the root is LTR");
+  assert.equal(pop.style.left, "160px", "local dir=rtl mirrors the anchor (left = opener.right - pw) though the root is LTR");
 });
 
 test("popover tether: centres the confirm on a phone viewport", () => {
