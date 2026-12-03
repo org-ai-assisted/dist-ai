@@ -68,9 +68,12 @@ me="${0##*/}"
 ## the dirs THIS install CREATED -- snapshot the dest dirs that already exist BEFORE
 ## the install, then skip them in the fixup. A pre-existing restricted dir under a
 ## real DESTDIR=/ (e.g. a deliberately 0700 dir the component's path overlaps) thus
-## keeps its mode; only the umask-crippled NEW dirs are opened. go+rx is ADDITIVE
-## (never removes a bit) and maps source dir -> dest, so only the component's own
-## dirs are ever considered.
+## keeps its mode; only the NEW dirs THIS install created are normalized -- set to EXACTLY
+## 0755 (the dh_fixperms target), which opens world-traverse AND clears any group/other WRITE
+## bit. A plain additive `go+rx` would not: a permissive install umask (umask 000 -> a new
+## rsync dir lands 0777) would leave a world-WRITABLE dir holding a root-run privleap Command,
+## an LPE (any user could swap the binary privleapd runs as root). The find maps source dir ->
+## dest, so only the component's own dirs are ever touched.
 ## Print (one per line) the dest dirs the component ships that ALREADY exist, for the
 ## fixup to skip. Newline-delimited to match this tool's conf-discovery convention; a
 ## package dir path never contains a newline.
@@ -102,7 +105,7 @@ fixperms_installed_dirs() {
          if [ -n "${pre_existing["${dest}"]:-}" ]; then
             continue
          fi
-         chmod go+rx -- "${dest}" || true
+         chmod 0755 -- "${dest}" || true
       done < <( find "${comp}/${sub}" -type d -print0 )
    done
 }

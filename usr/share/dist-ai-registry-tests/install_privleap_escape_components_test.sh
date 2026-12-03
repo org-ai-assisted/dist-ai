@@ -227,6 +227,27 @@ if [ -n "$(find "${preexist_installed}" -maxdepth 0 -perm -o+rx)" ]; then
    fail "a PRE-EXISTING 0700 dest dir was widened (mode $(stat -c %a -- "${preexist_installed}")); the fixup must touch only dirs it created"
 fi
 
+## ---- perms: a world-writable NEW dir is normalized to 0755, never left 0777 ----
+## The fixup must set EXACTLY 0755 on dirs THIS install created, not an additive `go+rx`
+## (which never clears the WRITE bit). A permissive install umask (umask 000 -> a new
+## rsync dir lands 0777) would otherwise leave a world-WRITABLE dir holding a root-run
+## privleap Command: any user could swap the binary privleapd runs as root (LPE). cp -a
+## preserves the source mode, so a 0777 source dir reproduces the 0777 new-dest case.
+## Canary: the old `chmod go+rx` left this 0777 (g+w,o+w still set).
+ww_destdir="${work_dir}/worldwritable-dest"
+mkdir --parents -- "${ww_destdir}"
+ww_comp="$(make_comp comp_ww debian usr/lib/privleap/conf.d/ww.conf)"
+chmod 0777 -- "${ww_comp}/usr/libexec/comp_ww"
+ww_rc=0
+DESTDIR="${ww_destdir}" "${subject}" "${ww_comp}" >/dev/null 2>&1 || ww_rc=$?
+[ "${ww_rc}" -eq 0 ] || fail "subject exited ${ww_rc} installing comp_ww (wanted 0)"
+ww_installed="${ww_destdir}/usr/libexec/comp_ww"
+if [ ! -d "${ww_installed}" ]; then
+   fail "comp_ww usr/libexec dir not installed to DESTDIR (copying stub failed)"
+elif [ -n "$(find "${ww_installed}" -maxdepth 0 -perm /g+w,o+w)" ]; then
+   fail "a NEW install-created dir is group/other-writable (mode $(stat -c %a -- "${ww_installed}")); a world-writable dir holding a root-run privleap Command is an LPE -- the fixup must set 0755, not additive go+rx"
+fi
+
 ## ---- result -----------------------------------------------------------------
 if [ "${failures}" -ne 0 ]; then
    printf '%s\n' "install-privleap-escape-components-test: ${failures} fail" >&2
