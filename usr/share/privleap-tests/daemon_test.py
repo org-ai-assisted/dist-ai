@@ -119,12 +119,30 @@ class DaemonSandbox:
             self.tmpdir = None
 
 
+class _FakeBackendSocket:
+    """A backend socket stand-in that only has to answer fileno()."""
+
+    def __init__(self, fd: int) -> None:
+        self._fd: int = fd
+
+    def fileno(self) -> int:
+        """Return the descriptor number this fake stands in for."""
+
+        return self._fd
+
+
 class RecordingSession:
     """A session that records the replies the daemon chose to send."""
 
-    def __init__(self, user_uid: int | None = None) -> None:
+    def __init__(
+        self, user_uid: int | None = None, backend_fd: int | None = None
+    ) -> None:
         self.user_uid: int | None = user_uid
-        self.backend_socket: Any = None
+        ## check_client_ipc_msg gates its read on backend_socket.fileno() being
+        ## in the ready set; give it a stand-in fd when a test drives that path.
+        self.backend_socket: Any = (
+            None if backend_fd is None else _FakeBackendSocket(backend_fd)
+        )
         self.sent: list[Any] = []
         self.closed: bool = False
         self.incoming: list[Any] = []
@@ -813,42 +831,92 @@ def test_first_message_must_be_a_request(
         )
 
 
-def test_terminate_assertion(
+def test_midaction_client_msg_handling(
     results: Results, pl: ModuleType, pld: ModuleType
 ) -> None:
     """
-    Once an action is running, TERMINATE is the only message the client may
-    send. Anything else is logged and ignored rather than acted on.
+    While an action runs, check_client_ipc_msg decides what the client's next
+    message means: TERMINATE and any unrecognized type both say "tear the action
+    down" (return True), STDIN/STDIN_EOF are handed back to be streamed, and
+    nothing-ready means nothing happened (return False). Every path consumes
+    exactly what it read and sends no reply.
     """
 
-    print('== only TERMINATE is accepted while an action runs ==')
+    print('== mid-action client messages are classified, not replied to ==')
     user: str = current_username()
     user_uid: int = pwd.getpwnam(user).pw_uid
+    ready: list[int] = [7]
     with DaemonSandbox(pl, pld):
-        session: RecordingSession = RecordingSession(user_uid)
+        session: RecordingSession = RecordingSession(user_uid, backend_fd=7)
         session.incoming = [pl.PrivleapCommClientTerminateMsg()]
-        pld.assert_action_terminate(session, 'act')
         results.expect_eq(
-            'a TERMINATE produces no reply', session.reply_names(), []
+            'a TERMINATE says terminate',
+            pld.check_client_ipc_msg(session, ready, 'act'),
+            True,
         )
         ## Consumption is what separates reading the message from ignoring it:
-        ## a function body of 'return' would satisfy the no-reply check alone.
+        ## a body of 'return True' would satisfy the verdict check alone.
         results.expect_eq(
             'the TERMINATE was actually read', session.incoming, []
         )
+        results.expect_eq(
+            'a TERMINATE produces no reply', session.reply_names(), []
+        )
 
-        session = RecordingSession(user_uid)
+        session = RecordingSession(user_uid, backend_fd=7)
         session.incoming = [pl.PrivleapCommClientSignalMsg('act')]
-        pld.assert_action_terminate(session, 'act')
         results.expect_eq(
-            'a wrong message produces no reply', session.reply_names(), []
+            'an unrecognized mid-action message says terminate',
+            pld.check_client_ipc_msg(session, ready, 'act'),
+            True,
         )
         results.expect_eq(
-            'the wrong message was actually read', session.incoming, []
+            'the unrecognized message was actually read', session.incoming, []
+        )
+        results.expect_eq(
+            'an unrecognized message produces no reply',
+            session.reply_names(),
+            [],
         )
 
-        session = RecordingSession(user_uid)
-        pld.assert_action_terminate(session, 'act')
+        stdin_msg: Any = pl.PrivleapCommClientStdinMsg(b'payload')
+        session = RecordingSession(user_uid, backend_fd=7)
+        session.incoming = [stdin_msg]
+        results.check(
+            'an STDIN message is handed back verbatim',
+            pld.check_client_ipc_msg(session, ready, 'act') is stdin_msg,
+        )
+        results.expect_eq(
+            'the STDIN message was actually read', session.incoming, []
+        )
+
+        eof_msg: Any = pl.PrivleapCommClientStdinCloseMsg()
+        session = RecordingSession(user_uid, backend_fd=7)
+        session.incoming = [eof_msg]
+        results.check(
+            'an STDIN_EOF message is handed back verbatim',
+            pld.check_client_ipc_msg(session, ready, 'act') is eof_msg,
+        )
+
+        session = RecordingSession(user_uid, backend_fd=7)
+        session.incoming = [pl.PrivleapCommClientTerminateMsg()]
+        results.expect_eq(
+            'nothing ready reads nothing and says nothing happened',
+            pld.check_client_ipc_msg(session, [], 'act'),
+            False,
+        )
+        results.expect_eq(
+            'a not-ready socket leaves its message unread',
+            len(session.incoming),
+            1,
+        )
+
+        session = RecordingSession(user_uid, backend_fd=7)
+        results.expect_eq(
+            'a hung-up client (read raises) says terminate',
+            pld.check_client_ipc_msg(session, ready, 'act'),
+            True,
+        )
         results.expect_eq(
             'a hung-up client produces no reply', session.reply_names(), []
         )
@@ -1250,7 +1318,7 @@ def main() -> int:
     run_test(results, test_send_failures_are_survivable, pl, pld)
     run_test(results, test_comm_session_rejects_a_revoked_account, pl, pld)
     run_test(results, test_first_message_must_be_a_request, pl, pld)
-    run_test(results, test_terminate_assertion, pl, pld)
+    run_test(results, test_midaction_client_msg_handling, pl, pld)
     run_test(results, test_startup_refuses_a_second_daemon, pl, pld)
     run_test(results, test_state_dir_lifecycle, pl, pld)
     run_test(results, test_persistent_sockets_are_opened, pl, pld)

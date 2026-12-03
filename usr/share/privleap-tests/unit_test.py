@@ -292,15 +292,29 @@ class _FakeBackendSocket:
         return self._fd
 
 
-class _TermCommSession:
+class _NoInitialMsgSession:
     """
-    Minimal comm-session double for check_early_action_terminate: it only needs
-    a backend_socket exposing fileno() and a user_uid for logging.
+    Comm-session double that hangs up before sending a valid first message.
+
+    handle_comm_session reads the initial SIGNAL/ACCESS_CHECK via get_msg();
+    raising there drives get_client_initial_msg to None, which is the shortest
+    real path to handle_comm_session's pipe-ref-count teardown finally. Records
+    that close_session() ran so a test can confirm the session was torn down.
     """
 
-    def __init__(self, fd: int, user_uid: int = 4321) -> None:
-        self.backend_socket: _FakeBackendSocket = _FakeBackendSocket(fd)
+    def __init__(self, user_uid: int) -> None:
         self.user_uid: int = user_uid
+        self.closed: bool = False
+
+    def get_msg(self) -> Any:
+        """Act like a client that hung up before its first message."""
+
+        raise ConnectionAbortedError('unit-injected hangup')
+
+    def close_session(self) -> None:
+        """Record that handle_comm_session tore the session down."""
+
+        self.closed = True
 
 
 class _FakeListenSocket:
@@ -518,86 +532,126 @@ def test_stale_ready_event_does_not_hang_daemon(
             comm_socket.close()
 
 
-def test_early_terminate_keeps_shared_term_notify_open(
-    results: Results, pld: ModuleType
-) -> None:
+def _run_comm_session_teardown(
+    pld: ModuleType,
+    *,
+    should_terminate: bool,
+    other_siblings: int,
+) -> tuple[bool, bool, bool, int]:
     """
-    A sibling that terminates on should_terminate must not close the term_notify
-    pipes it shares with the account's other comm threads.
+    Drive one REAL handle_comm_session to its pipe-ref-count teardown and report
+    whether the shared term_notify pipes ended up closed.
 
-    Several comm threads for one account share a single PrivleapdSocketInfo and
-    each epolls its term_notify_read_fd. When should_terminate is set,
-    check_early_action_terminate must return True WITHOUT closing the shared
-    pipes -- otherwise the first sibling to terminate yanks the read fd out from
-    under a still-blocking sibling, which could then miss its terminate wake.
-    This drives two sibling calls against the SAME socket_info (real os.pipe()-
-    backed pipes): both must return True and the pipes must stay open.
+    The session hangs up before its first message, so handle_comm_session takes
+    its shortest path: increment the ref count, read None, fall into the finally.
+    ``other_siblings`` seeds pipe_ref_count to stand in for that many comm
+    threads still in flight on the same account, so the finally only reaches a
+    zero ref count (and closes the shared pipes) when none remain. Returns the
+    read- and write-pipe closed flags (captured before this helper's own
+    cleanup), whether the session was closed, and the ref count left behind.
     """
 
-    print('== an early terminate keeps the shared term_notify pipes open ==')
     read_fd, write_fd = os.pipe()
     os.set_blocking(write_fd, False)
     read_pipe: Any = os.fdopen(read_fd, 'rb', buffering=0)
     write_pipe: Any = os.fdopen(write_fd, 'wb', buffering=0)
-    ## One wake byte, never consumed, so the read fd stays level-triggered
-    ## readable for every sibling.
-    write_pipe.write(b'\x00')
     sock_info: Any = pld.PrivleapdSocketInfo(
         _FakeListenSocket(50, pld.PrivleapSocketType.COMMUNICATION),
         read_fd,
         write_fd,
         read_pipe,
         write_pipe,
-        should_terminate=True,
+        should_terminate=should_terminate,
+        pipe_ref_count=other_siblings,
     )
+    user_uid: int = os.getuid()
+    saved_allowed: list[int] = list(pld.PrivleapdGlobal.allowed_uid_list)
+    pld.PrivleapdGlobal.allowed_uid_list = [user_uid]
+    session: _NoInitialMsgSession = _NoInitialMsgSession(user_uid)
     try:
-        session_a: _TermCommSession = _TermCommSession(60)
-        session_b: _TermCommSession = _TermCommSession(61)
-        ## The sessions' backend fds are deliberately NOT in ready_fds, so the
-        ## should_terminate branch (not the client-TERMINATE branch) is what
-        ## returns True.
-        ready_fds: list[int] = []
-
-        result_a: bool = pld.check_early_action_terminate(
-            sock_info, ready_fds, session_a, 'testaction'
-        )
-        results.check(
-            'the first sibling observes should_terminate and returns True',
-            result_a is True,
-        )
-        results.expect_eq(
-            'the first sibling does not close the shared read pipe',
+        pld.handle_comm_session(session, sock_info)
+        ## Capture the pipes' state NOW -- the cleanup below closes whatever
+        ## handle_comm_session left open, which would otherwise mask the result.
+        return (
             read_pipe.closed,
-            False,
-        )
-        results.expect_eq(
-            'the first sibling does not close the shared write pipe',
             write_pipe.closed,
-            False,
-        )
-
-        result_b: bool = pld.check_early_action_terminate(
-            sock_info, ready_fds, session_b, 'testaction'
-        )
-        results.check(
-            'the second sibling also returns True on the still-open pipes',
-            result_b is True,
-        )
-        results.expect_eq(
-            'the shared read pipe stays open after both siblings terminate',
-            read_pipe.closed,
-            False,
-        )
-        results.expect_eq(
-            'the shared write pipe stays open after both siblings terminate',
-            write_pipe.closed,
-            False,
+            session.closed,
+            sock_info.pipe_ref_count,
         )
     finally:
+        pld.PrivleapdGlobal.allowed_uid_list = saved_allowed
         if not read_pipe.closed:
             read_pipe.close()
         if not write_pipe.closed:
             write_pipe.close()
+
+
+def test_early_terminate_keeps_shared_term_notify_open(
+    results: Results, pld: ModuleType
+) -> None:
+    """
+    The shared term_notify pipes close only when the LAST comm thread of a
+    terminating account exits.
+
+    Several comm threads for one account share a single PrivleapdSocketInfo and
+    each epolls its term_notify_read_fd. handle_comm_session ref-counts the live
+    threads and closes the shared pipes in its finally ONLY when the count hits
+    zero AND should_terminate is set -- otherwise an exiting thread would yank
+    the read fd out from under a still-blocking sibling, which could then miss
+    its terminate wake. Drives the REAL handle_comm_session for the three cases:
+    a sibling still in flight (pipes stay open), the last thread while
+    terminating (pipes close), and the last thread while NOT terminating (pipes
+    stay open).
+    """
+
+    print('== term_notify pipes close only on the last terminating thread ==')
+
+    read_closed, write_closed, closed, ref_left = _run_comm_session_teardown(
+        pld, should_terminate=True, other_siblings=1
+    )
+    results.expect_eq(
+        'a sibling still in flight keeps the shared read pipe open',
+        read_closed,
+        False,
+    )
+    results.expect_eq(
+        'a sibling still in flight keeps the shared write pipe open',
+        write_closed,
+        False,
+    )
+    results.check('the exiting thread was torn down', closed)
+    results.expect_eq(
+        'the ref count drops back to the remaining sibling', ref_left, 1
+    )
+
+    read_closed, write_closed, _closed, ref_left = _run_comm_session_teardown(
+        pld, should_terminate=True, other_siblings=0
+    )
+    results.expect_eq(
+        'the last terminating thread closes the shared read pipe',
+        read_closed,
+        True,
+    )
+    results.expect_eq(
+        'the last terminating thread closes the shared write pipe',
+        write_closed,
+        True,
+    )
+    results.expect_eq('the ref count reaches zero', ref_left, 0)
+
+    read_closed, write_closed, _closed, _ref = _run_comm_session_teardown(
+        pld, should_terminate=False, other_siblings=0
+    )
+    results.expect_eq(
+        'the last thread without should_terminate leaves the read pipe open',
+        read_closed,
+        False,
+    )
+    results.expect_eq(
+        'the last thread without should_terminate leaves the write pipe open',
+        write_closed,
+        False,
+    )
 
 
 def test_main_loop_exits_when_it_loses_track_of_a_socket(
