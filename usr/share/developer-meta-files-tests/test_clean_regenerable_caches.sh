@@ -122,6 +122,13 @@ _main_tripwire() {
   ##    after the redirection already truncated victim (grok). This catches the realistic
   ##    unquoted tail (`main`, `main "$@"`, `main > f`); a `main() {` DEFINITION has first
   ##    word `main()`, not `main`, so it is not mistaken for an invocation.
+  ##    DELIBERATELY UNPINNED (grok): check 1 also fires if the candidate SOURCES a dep whose
+  ##    OWN top-level `main` runs during the source, labeling the candidate "ranmain". Kept
+  ##    broad on purpose -- fail-SAFE: a dep running main WHILE we source the candidate IS a
+  ##    real source-time side effect, so an over-strict FAIL is the right answer; pinning this
+  ##    to BASH_SOURCE==candidate would instead read "safe" and HIDE it. (A DEBUG-trap pin
+  ##    would need BASH_SOURCE[1], the about-to-run frame -- BASH_SOURCE[0] is THIS handler's
+  ##    own file, not the command's.)
   ## 2. FUNCNAME == main AND BASH_SOURCE == the candidate. Catches spellings the first-word
   ##    test misses (`"main"`, `X=1 main`): once inside main's body "main" is on the stack
   ##    whatever the spelling. Under functrace bash labels the TOP-LEVEL scope itself a
@@ -147,18 +154,27 @@ helper_source_safe() {
   ## is NOT source-safe either -- sourcing it would abort/corrupt the caller -- so any non-97
   ## non-zero rc is a failure too, never silently accepted (the old `rc != 97` test did).
   ##
-  ## Returns 0 unconditionally so the CALLER reads the verdict from a PLAIN assignment, never a
-  ## condition. Running this fn as an `if`/`&&`/`||`/`$()`-tested command would make bash ignore
-  ## errexit throughout its body -- the subshell INCLUDED, even with inherit_errexit -- so a
-  ## candidate that sources a failing dep (no explicit `exit`) then runs a success would NOT
-  ## abort and would mis-classify "safe" (codex). The subshell sets its OWN errexit so that a
-  ## failing command mid-source aborts it -> a non-zero rc -> "sourcefail".
-  local candidate="$1" rc _helper_under_probe
+  ## Returns 0 unconditionally so the CALLER reads the verdict from its stdout. The caller
+  ## captures it via command substitution ("$(helper_source_safe ...)"), whose body runs WITH
+  ## errexit under this file's inherit_errexit. The probe subshell can exit non-zero (ranmain
+  ## 97, or a sourcefail), which under the outer errexit would abort this function before rc is
+  ## read. So the capture DISABLES the outer errexit around a STANDALONE subshell
+  ## (set +o errexit; ( ... ); rc=$?; set -o errexit) -- NOT `( ... ) || rc=$?`: a subshell on
+  ## the LHS of `||` (or in an if/while condition) runs with set -e SUPPRESSED inside, EVEN
+  ## when it sets its own errexit, so a dep source failing MID-body with no explicit exit would
+  ## not abort -> a false "safe" (the exact baddep miss). Standalone, the inner errexit is
+  ## active and aborts at the failing command -> a non-zero rc -> "sourcefail", matching what a
+  ## real caller's standalone `source helper` under errexit does.
+  local candidate="$1" rc=0 _helper_under_probe
   ## The tripwire reads _helper_under_probe (subshell-local; visible to the DEBUG handler).
   _helper_under_probe="${candidate}"
   ## set -o functrace is REQUIRED for the DEBUG trap to fire on a SOURCED file's commands
   ## (without it the handler never sees the sourced top-level `main`). errexit makes a failing
-  ## command mid-source abort. Subshell-local.
+  ## command mid-source abort. Subshell-local. Run STANDALONE with the outer errexit off (see
+  ## above) so the inner errexit is actually in force.
+  ## style-ok: R-011 -- the toggle is R-014's SANCTIONED form: a `( ... ) || rc=$?` capture would
+  ## disable the inner errexit, so a dep source failing mid-body would read a false "safe".
+  set +o errexit
   (
     set -o errexit
     set -o functrace
@@ -167,6 +183,7 @@ helper_source_safe() {
     source "${candidate}" >/dev/null 2>&1
   )
   rc=$?
+  set -o errexit
   case "${rc}" in
     0)
       printf '%s' safe
@@ -233,13 +250,17 @@ UNI
       derivative_maker_source_code_dir="${wire_src}"
       derivative_binary_dir="${wire_src}/bin"
       has() { return 0; }
-      check_prerequisites "$@"
+      parse_args "$@"
+      check_prerequisites
     )
   }
 
-  ## check_prerequisites takes the SCRIPT's own args and reads the reassigned
-  ## derivative_maker_source_code_dir global for the tree -- not a '-- <dir>' (parse_args
-  ## rejects a bare '--'). --dry-run selects the dry path; no args selects the real path.
+  ## parse_args "$@" is the ONLY setter of the global parsed_dry_run, which check_prerequisites
+  ## then READS -- check_prerequisites no longer parses its own args (parse_args was consolidated
+  ## to a single top-level call). Drive the real sequence here: --dry-run -> parsed_dry_run=true
+  ## (dry path), no args -> false (real path). check_prerequisites reads the reassigned
+  ## derivative_maker_source_code_dir global for the tree. A bare '-- <dir>' is not used
+  ## (parse_args rejects an unknown '--' flag).
   ## SAFETY + COUPLING: the probe SOURCES the helper, which only DEFINES its functions
   ## (rather than RUNNING the whole tool) once the helper is source-able (was_executed
   ## auto-run guard). If the coupled developer-meta-files source-ability change has not
@@ -291,7 +312,13 @@ UNI
 ## tell a broken FULL checkout (fatal) from a standalone one (skip). Echoes run | skip | fatal.
 wiring_subcheck_decision() {
   local h="$1" superproject
-  superproject="$(cd -- "$(dirname -- "${h}")/../../../../.." 2>/dev/null && pwd)" || superproject=""
+  ## superproject and selected_full below are compared for identity. Resolve BOTH robustly:
+  ##   * cd -P + pwd -P (PHYSICAL): a symlink alias to the same physical checkout otherwise
+  ##     compares UNEQUAL under logical pwd and flips the required 'fatal' (broken full
+  ##     checkout) to a masking 'skip' (codex + grok);
+  ##   * CDPATH= : a RELATIVE dir arg otherwise resolves via an ambient CDPATH to the WRONG
+  ##     tree, which also flips fatal -> skip (grok).
+  superproject="$(CDPATH='' cd -P -- "$(dirname -- "${h}")/../../../../.." 2>/dev/null && pwd -P)" || superproject=""
   if [ -n "${superproject}" ] && [ -d "${superproject}/packages/kicksecure/helper-scripts" ]; then
     printf '%s' run
     return 0
@@ -305,7 +332,7 @@ wiring_subcheck_decision() {
   ##     required component -> FATAL (a required dep's absence is an env bug, never a skip);
   ##   * otherwise the helper is a standalone dmf checkout elsewhere -> legitimately SKIP.
   local selected_full
-  selected_full="$(cd -- "${DERIVATIVE_MAKER_DIR:-${HOME}/derivative-maker}" 2>/dev/null && pwd)" || selected_full=""
+  selected_full="$(CDPATH='' cd -P -- "${DERIVATIVE_MAKER_DIR:-${HOME}/derivative-maker}" 2>/dev/null && pwd -P)" || selected_full=""
   if [ -n "${superproject}" ] && [ -n "${selected_full}" ] && [ "${superproject}" = "${selected_full}" ]; then
     printf '%s' fatal
     return 0
@@ -592,6 +619,26 @@ check "I: DEVELOPER_META_FILES_DIR inside an explicit DERIVATIVE_MAKER_DIR -> fa
   "$(HOME="${fake_home}" DERIVATIVE_MAKER_DIR="${itmp}/standalone" \
      DEVELOPER_META_FILES_DIR="${itmp}/standalone/packages/kicksecure/developer-meta-files" \
      wiring_subcheck_decision "${stand_helper}")" "fatal"
+## codex canary: DERIVATIVE_MAKER_DIR reached via a SYMLINK alias to the SAME physical checkout
+## as the helper's superproject -> the identity compare must still recognise them as one checkout
+## and report fatal (broken full checkout), never a masking skip. RED on the old logical `pwd`
+## (the symlink path != the physical path -> unequal -> skip); GREEN with `pwd -P` (both resolve
+## to the physical dir). The helper reaches its superproject physically; DERIVATIVE_MAKER_DIR
+## points at the alias.
+ln --symbolic -- "${itmp}/standalone" "${itmp}/standalone-link"
+check "I: DERIVATIVE_MAKER_DIR via a symlink alias to the helper's superproject -> fatal" \
+  "$(HOME="${fake_home}" DEVELOPER_META_FILES_DIR="" DERIVATIVE_MAKER_DIR="${itmp}/standalone-link" \
+     wiring_subcheck_decision "${stand_helper}")" "fatal"
+## grok canary: a RELATIVE DERIVATIVE_MAKER_DIR plus a HOSTILE ambient CDPATH pointing at a DECOY
+## tree that also holds a 'standalone' entry. Without `CDPATH=`, `cd standalone` resolves via
+## CDPATH to ${itmp}/decoy/standalone (a DIFFERENT physical dir) -> selected_full != superproject
+## -> masking skip. `CDPATH=` forces the relative arg to resolve against cwd (the real
+## ${itmp}/standalone == superproject) -> fatal. The subshell cwd is ${itmp}; the helper path
+## stays absolute so its superproject is unaffected.
+mkdir --parents -- "${itmp}/decoy/standalone"
+check "I: relative DERIVATIVE_MAKER_DIR with a hostile CDPATH -> fatal (CDPATH ignored)" \
+  "$(cd -- "${itmp}" && HOME="${fake_home}" DEVELOPER_META_FILES_DIR="" CDPATH="${itmp}/decoy" \
+     DERIVATIVE_MAKER_DIR="standalone" wiring_subcheck_decision "${stand_helper}")" "fatal"
 safe-rm --recursive --force -- "${itmp}"
 
 if [ "${test_failures}" -ne 0 ]; then
