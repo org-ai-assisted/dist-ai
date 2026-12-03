@@ -48,14 +48,29 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
 ## No interactive credential prompt may wedge the clone.
 export GIT_TERMINAL_PROMPT=0
 
-## git is a hard dependency of a clone test -- call it directly, no has/command-v
-## probe (an absent git fails loud, never a silent skip). Only NETWORK absence is
-## env-unmet below.
-##
-## Cheap reachability probe: no mirror -> env-unmet, not a FAIL (the suite cannot
-## prove the invariant with no network, and must not red the build for it).
-if ! git ls-remote --heads -- "${mirror_url}" "${branch}" >/dev/null 2>&1; then
+## git is a hard dependency -- its ABSENCE is an ENVIRONMENT BUG (FATAL), never a
+## skip (dist-ai rule: a required dependency that vanished must red the build, not
+## quietly stop gating). Assert it loud BEFORE the network probe, so an absent git
+## (exit 127) is not swallowed into env-unmet by the ls-remote guard below. No
+## 'command -v' (R-090) -- a bare version call fails just as loud.
+git --version >/dev/null 2>&1 || result_fail "git not installed -- required dependency absent (ENVIRONMENT BUG, not a skip)"
+
+## Reachability + branch-presence probe, three OUTCOMES kept distinct so a real
+## regression is never masked as a tolerated skip:
+##  - ls-remote itself fails (rc != 0)   -> mirror unreachable: env-unmet (no
+##    network -> cannot prove the invariant; must not red the build).
+##  - reachable but NO '${branch}' ref    -> the clean workflow branch is gone /
+##    renamed: FAIL. This is the exact regression the suite guards, and
+##    'git clone --branch' would otherwise fall through to the env-unmet path.
+##  - reachable WITH the ref              -> proceed to the clone.
+heads=""
+ls_rc=0
+heads="$(git ls-remote --heads -- "${mirror_url}" "${branch}" 2>/dev/null)" || ls_rc=$?
+if [ "${ls_rc}" -ne 0 ]; then
   result_skip_env_unmet "github mirror unreachable: ${mirror_url}"
+fi
+if [ -z "${heads}" ]; then
+  result_fail "mirror reachable but branch '${branch}' absent on ${mirror_url}: the clean workflow branch is gone/renamed (workflow regression, not a network issue)"
 fi
 
 tmp_root="$(mktemp -d)"

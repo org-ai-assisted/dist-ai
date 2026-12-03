@@ -98,6 +98,7 @@ allowed_no_component=(
    'iso-boot'
    'dm-smbios-reader-boot'
    'dm-gitlink-upstream-check'
+   'dm-mirror-clone'
 )
 
 script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
