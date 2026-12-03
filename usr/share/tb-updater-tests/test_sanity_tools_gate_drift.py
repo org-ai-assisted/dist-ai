@@ -105,8 +105,14 @@ def _sanity_has_tokens(src: str) -> list[str]:
                     tokens.append(stripped)
             continue
         ## Not the plain shape, yet it still INVOKES `has` -> an untracked required dep.
-        ## FAIL loudly (the guarantee), never silently skip.
-        assert not _HAS_CALL.search(line), (
+        ## FAIL loudly (the guarantee), never silently skip. Probe a fragment-normalized copy
+        ## too (quotes + backslashes removed): bash runs `ha"s"`, `h\as`, `"h"as`, `h'a's` all
+        ## as `has`, but none holds a literal `has` substring, so the raw regex misses them and
+        ## the line would be SILENTLY skipped -- breaking the never-silently-skipped guarantee
+        ## (codex / grok). Stripping quotes+backslashes is bounded de-quoting, not a shell parse;
+        ## it only STRENGTHENS the loud-fail backstop (tokens are still never extracted here).
+        fragment = line.replace('"', "").replace("'", "").replace("\\", "")
+        assert not (_HAS_CALL.search(line) or _HAS_CALL.search(fragment)), (
             "tb_sanity_tests invokes `has` in a shape this drift guard does not track "
             f"(only a plain leading `has <tool>` is read): {line.strip()!r} -- reduce it "
             "to a plain `has <tool>` line, or extend this matcher")
@@ -184,6 +190,18 @@ def test_unsupported_has_shape_fails_loudly() -> None:
     quoted = 'tb_sanity_tests() {\n   has id\n   "has" newtool\n}\n'
     with pytest.raises(AssertionError):
         _sanity_has_tokens(quoted)
+    ## FRAGMENT-assembled command names: bash runs `ha"s"`, `h\as`, `"h"as`, `h'a's` all as
+    ## `has`, but none holds a literal `has` substring, so the raw regex misses them. The
+    ## fragment-normalized backstop (quotes+backslashes stripped) must still FAIL LOUDLY rather
+    ## than silently drop `newtool`. RED before the backstop normalization (codex F7 / grok#3).
+    for frag in (
+        'tb_sanity_tests() {\n   has id\n   ha"s" newtool\n}\n',
+        "tb_sanity_tests() {\n   has id\n   h\\as newtool\n}\n",
+        'tb_sanity_tests() {\n   has id\n   "h"as newtool\n}\n',
+        "tb_sanity_tests() {\n   has id\n   h'a's newtool\n}\n",
+    ):
+        with pytest.raises(AssertionError):
+            _sanity_has_tokens(frag)
 
 
 def test_gate_coverage_ignores_commented_checks() -> None:

@@ -112,14 +112,25 @@ trap test_cleanup_handler EXIT
 ## TWO places (a strict-mode block AND the auto-run guard), so a token grep passes even
 ## when only the auto-run tail is regressed to an unguarded `main "$@"` (codex F10).
 _main_tripwire() {
-  ## DEBUG handler: abort (exit 97) the instant a `main` function DEFINED IN the candidate
-  ## runs. Detect it by the CALL STACK, not by parsing BASH_COMMAND's first word (which a
-  ## `"main"` / `X=1 main` spelling evades). Under functrace bash labels the TOP-LEVEL script
-  ## scope itself as a synthetic "main" FUNCNAME frame, so a name-only `*" main "*` test fires
-  ## on every command -- the BASH_SOURCE pin is what distinguishes the HELPER's own main()
-  ## (defined in the candidate file) from that synthetic frame and from any runner frame.
-  ## FUNCNAME[i]'s defining file is BASH_SOURCE[i]. A `main() {` DEFINITION adds no frame, so
-  ## only an actual invocation trips this; the trap does not re-enter while the handler runs.
+  ## DEBUG handler: abort (exit 97) the instant the candidate's top-level `main` is about to
+  ## run -- BEFORE its side effects. Two complementary checks, order matters:
+  ##
+  ## 1. BASH_COMMAND first-word == main. The DEBUG trap fires for the INVOCATION command
+  ##    itself (in the sourced top-level frame) BEFORE bash applies that command's
+  ##    redirections, so `main "$@" > victim` is aborted here with victim UNTOUCHED. A
+  ##    FUNCNAME check alone fires only on main's first INNER command -- after entry, i.e.
+  ##    after the redirection already truncated victim (grok). This catches the realistic
+  ##    unquoted tail (`main`, `main "$@"`, `main > f`); a `main() {` DEFINITION has first
+  ##    word `main()`, not `main`, so it is not mistaken for an invocation.
+  ## 2. FUNCNAME == main AND BASH_SOURCE == the candidate. Catches spellings the first-word
+  ##    test misses (`"main"`, `X=1 main`): once inside main's body "main" is on the stack
+  ##    whatever the spelling. Under functrace bash labels the TOP-LEVEL scope itself a
+  ##    synthetic "main" frame, so the BASH_SOURCE pin (FUNCNAME[i]'s defining file is
+  ##    BASH_SOURCE[i]) is what distinguishes the HELPER's own main() from that synthetic
+  ##    frame and from any runner frame. This fires after entry, so a redirection on a
+  ##    quoted/prefixed invocation is not prevented -- an unrealistic guard-regression combo.
+  ## The trap does not re-enter while the handler runs.
+  [ "${BASH_COMMAND%% *}" = main ] && exit 97
   local n=${#FUNCNAME[@]} i
   for (( i=0; i<n; i++ )); do
     if [ "${FUNCNAME[i]}" = main ] && [ "${BASH_SOURCE[i]}" = "${_helper_under_probe}" ]; then
@@ -130,17 +141,26 @@ _main_tripwire() {
 }
 
 helper_source_safe() {
-  ## Echoes "safe" | "ranmain" | "sourcefail:<rc>" and returns 0 only for "safe". Source-safe
-  ## means sourcing BOTH never runs the candidate's main AND completes cleanly (rc 0): a helper
+  ## Echoes the verdict "safe" | "ranmain" | "sourcefail:<rc>" and ALWAYS returns 0. Source-safe
+  ## means sourcing both never runs the candidate's main AND completes cleanly (rc 0): a helper
   ## that exits non-zero on source (syntax error, failed dependency source, top-level `exit 1`)
   ## is NOT source-safe either -- sourcing it would abort/corrupt the caller -- so any non-97
   ## non-zero rc is a failure too, never silently accepted (the old `rc != 97` test did).
+  ##
+  ## Returns 0 unconditionally so the CALLER reads the verdict from a PLAIN assignment, never a
+  ## condition. Running this fn as an `if`/`&&`/`||`/`$()`-tested command would make bash ignore
+  ## errexit throughout its body -- the subshell INCLUDED, even with inherit_errexit -- so a
+  ## candidate that sources a failing dep (no explicit `exit`) then runs a success would NOT
+  ## abort and would mis-classify "safe" (codex). The subshell sets its OWN errexit so that a
+  ## failing command mid-source aborts it -> a non-zero rc -> "sourcefail".
   local candidate="$1" rc _helper_under_probe
   ## The tripwire reads _helper_under_probe (subshell-local; visible to the DEBUG handler).
   _helper_under_probe="${candidate}"
   ## set -o functrace is REQUIRED for the DEBUG trap to fire on a SOURCED file's commands
-  ## (without it the handler never sees the sourced top-level `main`). Subshell-local.
+  ## (without it the handler never sees the sourced top-level `main`). errexit makes a failing
+  ## command mid-source abort. Subshell-local.
   (
+    set -o errexit
     set -o functrace
     trap '_main_tripwire' DEBUG
     # shellcheck disable=SC1090
@@ -150,17 +170,15 @@ helper_source_safe() {
   case "${rc}" in
     0)
       printf '%s' safe
-      return 0
       ;;
     97)
       printf '%s' ranmain
-      return 1
       ;;
     *)
       printf '%s' "sourcefail:${rc}"
-      return 1
       ;;
   esac
+  return 0
 }
 
 ## ---- WIRING (behavioral SUB-CHECK): dm-packaging-helper-script INVOKES the tool ---------
@@ -226,8 +244,12 @@ UNI
   ## (rather than RUNNING the whole tool) once the helper is source-able (was_executed
   ## auto-run guard). If the coupled developer-meta-files source-ability change has not
   ## landed/pinned yet, fail LOUD without ever sourcing -- never execute the tool.
-  ## `if cmd` captures stdout AND neutralizes errexit on the non-safe verdict.
-  if helper_safety="$(helper_source_safe "${helper}")"; then
+  ## PLAIN assignment, never `if helper_safety="$(...)"`: the fn always returns 0 and its
+  ## verdict is the stdout string, so this neither tests its status (which would suppress
+  ## errexit inside it) nor aborts this errexit shell.
+  local helper_safety
+  helper_safety="$(helper_source_safe "${helper}")"
+  if [ "${helper_safety}" = safe ]; then
     printf '%s' '' > "${wire_rec}"
     run_wire_check --dry-run >/dev/null 2>&1 || true
     if grep --quiet -- '--dry-run' "${wire_rec}"; then
@@ -258,14 +280,15 @@ UNI
   fi
 }
 
-## Whether the WIRING sub-check can RUN is decided by the HELPER's OWN superproject, never
-## by ${HOME}/derivative-maker: dm-packaging-helper-script sources helper-scripts from
-## <helper-dir>/../../../../.. (5 levels up from usr/bin to the derivative-maker root), so
-## the sub-check is drivable iff THAT path carries packages/kicksecure/helper-scripts. Keying
-## on ${dm_checkout} (=${HOME}/derivative-maker when DERIVATIVE_MAKER_DIR is unset) wrongly
-## ENTERS the sub-check for a STANDALONE dmf checkout whenever ~/derivative-maker also exists,
-## then sourcing the standalone helper fails to find helper-scripts and both asserts falsely
-## fail. Echoes run | skip | fatal; reads only the helper path + the two env vars.
+## Whether the WIRING sub-check can RUN is decided by the HELPER's OWN superproject:
+## dm-packaging-helper-script sources helper-scripts from <helper-dir>/../../../../.. (5 levels
+## up from usr/bin to the derivative-maker root), so the sub-check is drivable iff THAT path
+## carries packages/kicksecure/helper-scripts. Keying the RUN test on ${dm_checkout}
+## (=${HOME}/derivative-maker when DERIVATIVE_MAKER_DIR is unset) wrongly ENTERS the sub-check
+## for a STANDALONE dmf checkout whenever ~/derivative-maker also exists, then sourcing the
+## standalone helper fails to find helper-scripts and both asserts falsely fail. When the
+## fragment is absent, ${HOME}/derivative-maker (or DERIVATIVE_MAKER_DIR) is consulted ONLY to
+## tell a broken FULL checkout (fatal) from a standalone one (skip). Echoes run | skip | fatal.
 wiring_subcheck_decision() {
   local h="$1" superproject
   superproject="$(cd -- "$(dirname -- "${h}")/../../../../.." 2>/dev/null && pwd)" || superproject=""
@@ -273,12 +296,17 @@ wiring_subcheck_decision() {
     printf '%s' run
     return 0
   fi
-  ## The helper resolved under a derivative-maker checkout -- the DEFAULT ${HOME}/derivative-maker
-  ## or an explicit DERIVATIVE_MAKER_DIR -- without DEVELOPER_META_FILES_DIR redirecting it
-  ## elsewhere, yet the helper-scripts fragment is missing: a real broken/partial FULL checkout
-  ## -> FATAL (a required dep's absence is an env bug, never a skip). Only a DEVELOPER_META_FILES_DIR
-  ## redirect (a standalone dmf checkout with no sibling helper-scripts) legitimately skips.
-  if [ -z "${DEVELOPER_META_FILES_DIR:-}" ]; then
+  ## No helper-scripts under the helper's superproject. Tell a broken FULL checkout from a
+  ## standalone dmf checkout by WHETHER the helper sits in the SELECTED full checkout --
+  ## DERIVATIVE_MAKER_DIR if set, else the default ${HOME}/derivative-maker -- NOT merely by
+  ## whether DEVELOPER_META_FILES_DIR is set (which skips even when DEVELOPER_META_FILES_DIR
+  ## redirected the helper INTO the selected full checkout, masking a broken one; codex):
+  ##   * helper's superproject IS the selected full checkout -> a real full checkout missing a
+  ##     required component -> FATAL (a required dep's absence is an env bug, never a skip);
+  ##   * otherwise the helper is a standalone dmf checkout elsewhere -> legitimately SKIP.
+  local selected_full
+  selected_full="$(cd -- "${DERIVATIVE_MAKER_DIR:-${HOME}/derivative-maker}" 2>/dev/null && pwd)" || selected_full=""
+  if [ -n "${superproject}" ] && [ -n "${selected_full}" ] && [ "${superproject}" = "${selected_full}" ]; then
     printf '%s' fatal
     return 0
   fi
@@ -472,44 +500,64 @@ main() { printf '%s' ran > "${SENTINEL}"; }
 source /nonexistent/helper-xyz 2>/dev/null || exit 1
 main "$@"
 EF
+## A helper whose sourcing FAILS a command (a missing dep) WITHOUT an explicit `exit`: under a
+## broken probe (errexit suppressed) it would continue to the trailing success and mis-classify
+## "safe". The subshell's own errexit must abort it -> sourcefail (codex F3).
+cat > "${htmp}/baddep" <<'BD'
+#!/bin/bash
+main() { printf '%s' ran > "${SENTINEL}"; }
+source /nonexistent/dep-xyz 2>/dev/null
+true
+BD
+## An unguarded main with an OUTPUT REDIRECTION on the invocation. The tripwire must abort
+## BEFORE the redirection truncates its target (grok); a FUNCNAME-only check fires only inside
+## main, after bash already applied the redirection.
+cat > "${htmp}/redir-main" <<'RM'
+#!/bin/bash
+main() { :; }
+main "$@" > "${VICTIM}"
+RM
 
-## helper_source_safe echoes a verdict; capture it (quiet via command sub) and use its rc.
-## SENTINEL is a command-prefix assignment on helper_source_safe (visible to the sourced
-## candidate as a shell variable, the proven F10 pattern).
+## helper_source_safe ALWAYS returns 0; the verdict is its stdout. Read it from a PLAIN
+## assignment (never `if $()`), exactly as the caller does -- testing its status would suppress
+## errexit inside it (codex F3). SENTINEL is a command-prefix assignment visible to the sourced
+## candidate as a shell variable (the proven F10 pattern).
 sent_g="${htmp}/ran-guarded"
-if v="$(SENTINEL="${sent_g}" helper_source_safe "${htmp}/guarded")"; then
-  pass "H: source-safety gate ACCEPTS a was_executed-guarded helper"
-else
-  fail "H: source-safety gate wrongly REJECTED a properly guarded helper (verdict '${v}')"
-fi
+vg="$(SENTINEL="${sent_g}" helper_source_safe "${htmp}/guarded")"
+check "H: a was_executed-guarded helper -> safe" "${vg}" "safe"
 check "H: guarded helper's main did NOT run on source" "$(file_state "${sent_g}")" "gone"
 
-## Each of these MUST be rejected AND must not have run main.
+## Each MUST yield the expected non-safe verdict AND must not have run main. The unguarded
+## fixture carries the guard STRING in a comment, so a token grep would wrongly accept it --
+## these FAIL if the gate ever regresses back to a grep.
 h_reject() {
   ## $1 label, $2 sentinel, $3 fixture, $4 expected-verdict
   local label="$1" sent="$2" fixture="$3" want="$4" v
-  if v="$(SENTINEL="${sent}" helper_source_safe "${fixture}")"; then
-    fail "H: source-safety gate ACCEPTED ${label} (should reject; verdict '${v}')"
-  else
-    if [ "${v}" = "${want}" ]; then
-      pass "H: source-safety gate REJECTS ${label} (verdict ${v})"
-    else
-      fail "H: ${label} rejected but verdict '${v}' != expected '${want}'"
-    fi
-  fi
+  v="$(SENTINEL="${sent}" helper_source_safe "${fixture}")"
+  check "H: ${label} -> ${want}" "${v}" "${want}"
   check "H: ${label} main did NOT execute during the probe" "$(file_state "${sent}")" "gone"
 }
-h_reject "an unguarded bare top-level main"  "${htmp}/ran-u"  "${htmp}/unguarded"      ranmain
-h_reject "an unguarded quoted \"main\""       "${htmp}/ran-q"  "${htmp}/quoted-main"    ranmain
-h_reject "an unguarded var-prefixed main"    "${htmp}/ran-p"  "${htmp}/prefixed-main"  ranmain
-h_reject "a helper that exits non-zero on source" "${htmp}/ran-e" "${htmp}/exits-first" sourcefail:1
+h_reject "an unguarded bare top-level main"   "${htmp}/ran-u"  "${htmp}/unguarded"      ranmain
+h_reject "an unguarded quoted \"main\""        "${htmp}/ran-q"  "${htmp}/quoted-main"    ranmain
+h_reject "an unguarded var-prefixed main"     "${htmp}/ran-p"  "${htmp}/prefixed-main"  ranmain
+h_reject "exit-before-main (explicit exit 1)" "${htmp}/ran-e"  "${htmp}/exits-first"    sourcefail:1
+h_reject "a failing dep source, no explicit exit" "${htmp}/ran-b" "${htmp}/baddep"      sourcefail:1
+
+## grok: a redirection on the main invocation must NOT truncate its target during the probe.
+printf '%s' 'VICTIM-INTACT' > "${htmp}/victim"
+vr="$(VICTIM="${htmp}/victim" SENTINEL="${htmp}/ran-redir" helper_source_safe "${htmp}/redir-main")"
+check "H: unguarded main-with-redirection -> ranmain" "${vr}" "ranmain"
+check "H: the redirection victim was NOT truncated during the probe" \
+  "$(cat -- "${htmp}/victim" 2>/dev/null)" "VICTIM-INTACT"
 safe-rm --recursive --force -- "${htmp}"
 
-## Phase I: the WIRING sub-check gate keys on the HELPER's OWN superproject, never on
-## ${HOME}/derivative-maker (agy). A standalone helper (its 5-up carries no helper-scripts)
-## must SKIP even when a ~/derivative-maker with helper-scripts exists; a helper inside a
-## full checkout must RUN. HOME is set per-call so the canary is deterministic: the OLD
-## dm_checkout-keyed gate consulted ${HOME}/derivative-maker and would return 'run' here.
+## Phase I: the WIRING sub-check gate. The RUN decision keys on the HELPER's OWN superproject,
+## never on ${HOME}/derivative-maker (agy): a standalone helper (its 5-up carries no
+## helper-scripts) must SKIP even when a ~/derivative-maker with helper-scripts exists; a helper
+## inside a full checkout must RUN. When the fragment is absent, skip-vs-fatal keys on whether
+## the helper's superproject IS the selected full checkout (DERIVATIVE_MAKER_DIR or default
+## ${HOME}/derivative-maker) -- a redirect INTO the selected checkout is still fatal (codex F4),
+## not skip. HOME is set per-call so the canary is deterministic.
 itmp="$(mktemp --directory)"
 ## Full checkout: helper 5-up (itmp/full) carries packages/kicksecure/helper-scripts.
 mkdir --parents -- "${itmp}/full/packages/kicksecure/helper-scripts"
@@ -535,6 +583,14 @@ check "I: standalone helper + present ~/derivative-maker -> skip (not keyed on H
 ## redirect) -> broken full-checkout -> fatal.
 check "I: explicit DERIVATIVE_MAKER_DIR, fragment absent -> fatal" \
   "$(HOME="${fake_home}" DEVELOPER_META_FILES_DIR="" DERIVATIVE_MAKER_DIR="${itmp}/standalone" \
+     wiring_subcheck_decision "${stand_helper}")" "fatal"
+## codex F4 canary: DEVELOPER_META_FILES_DIR redirects the helper INTO the selected
+## DERIVATIVE_MAKER_DIR full checkout (superproject == selected_full), fragment absent -> a
+## broken FULL checkout -> fatal, NOT skip. RED on the old `[ -z DEVELOPER_META_FILES_DIR ]`
+## gate, which saw DEVELOPER_META_FILES_DIR set and skipped, masking the broken checkout.
+check "I: DEVELOPER_META_FILES_DIR inside an explicit DERIVATIVE_MAKER_DIR -> fatal" \
+  "$(HOME="${fake_home}" DERIVATIVE_MAKER_DIR="${itmp}/standalone" \
+     DEVELOPER_META_FILES_DIR="${itmp}/standalone/packages/kicksecure/developer-meta-files" \
      wiring_subcheck_decision "${stand_helper}")" "fatal"
 safe-rm --recursive --force -- "${itmp}"
 
