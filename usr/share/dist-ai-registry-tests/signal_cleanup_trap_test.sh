@@ -12,7 +12,9 @@
 ## bad pattern and pins that it DOES continue (writes the post-signal marker, exits 0) WHERE the
 ## helper exits 143 and never continues -- if the helper ever regresses to the bad shape, this fails.
 ## It ALSO pins the errexit contract: under a caller's `set -o errexit` a non-zero command inside
-## cleanup must not abort cleanup or replace the 143/130 exit with its own status (assertion 3).
+## cleanup must not abort cleanup or replace the 143/130 exit with its own status (assertion 3), the
+## cleanup callback must see the pending status in $?, and a cleanup assigning a plain `rc` must not
+## clobber the preserved exit via dynamic scoping (assertion 4).
 ## The child's `sleep` models a FINITE foreground command (the signal is handled when it returns);
 ## this tests the swallow-vs-terminate contract, NOT interrupting a hung foreground command (bash
 ## defers a trap until the running command returns -- out of the helper's scope, see signal-cleanup.bash).
@@ -43,17 +45,19 @@ trap cleanup_outer EXIT
 ## what the trap <trap_setup> actually did under the signal. cleanup APPENDS one byte per call
 ## so child_ran_count catches a DOUBLE cleanup (the bad pattern runs it on the signal AND again
 ## on EXIT) -- the helper must run it exactly once.
-## run_child <label> <trap_setup> [strict] [cleanup_extra]: strict=yes emits the caller's
-## `set -o errexit` + inherit_errexit; cleanup_extra is appended inside cleanup() (e.g. a failing
-## command plus a second `ran` byte) to exercise a non-zero cleanup command under errexit.
+## run_child <label> <trap_setup> [strict] [cleanup_extra] [cleanup_prefix]: strict=yes emits the
+## caller's `set -o errexit` + inherit_errexit; cleanup_prefix runs FIRST inside cleanup() (e.g. to
+## record $? at entry) and cleanup_extra LAST (e.g. a failing command, or an `rc=0` clobber), to
+## exercise cleanup under errexit and the wrapper's $?-visibility + variable hygiene.
 child_rc=0 child_ran_count=0 child_continued=no
 run_child() {
-  local label="$1" trap_setup="$2" strict="${3:-no}" cleanup_extra="${4:-}" dir script cleanup_body
+  local label="$1" trap_setup="$2" strict="${3:-no}" cleanup_extra="${4:-}" cleanup_prefix="${5:-}" dir script cleanup_body
   dir="${work}/${label}"
   mkdir -- "${dir}"
   script="${dir}/child.sh"
   # shellcheck disable=SC2016  ## literal child-script text; ${dir} expands in the child
   cleanup_body='printf x >> "${dir}/ran"'
+  [ -z "${cleanup_prefix}" ] || cleanup_body="${cleanup_prefix}; ${cleanup_body}"
   [ -z "${cleanup_extra}" ] || cleanup_body="${cleanup_body}; ${cleanup_extra}"
   ## The child-script body is LITERAL text -- `${dir}` is expanded in the CHILD (it sets its own
   ## `dir=` first), never here, so these are deliberately single-quoted.
@@ -132,6 +136,20 @@ if [ "${child_rc}" -eq 143 ] && [ "${child_ran_count}" -eq 2 ] && [ "${child_con
   pass "errexit caller: a failing cleanup command neither aborts cleanup nor masks the 143 exit (ran twice, exit 143)"
 else
   fail "errexit caller: expected rc=143 ran_count=2 continued=no; got rc=${child_rc} ran_count=${child_ran_count} continued=${child_continued}"
+fi
+
+## 4. Wrapper variable hygiene + $?-visibility. The cleanup callback must SEE the pending status in
+## $? (as a bare EXIT trap would), and a cleanup assigning a plain `rc` must NOT clobber the signal
+## exit (bash locals are dynamically scoped, so a naive wrapper local named `rc` would be reachable
+## -- the wrapper namespaces it). cleanup records $? FIRST, then assigns `rc=0`. OLD-fix regressions:
+## a `local rc=$?` wrapper makes the recorded status 0; a `local rc` (un-namespaced) exits 0 here.
+# shellcheck disable=SC2016  ## literal cleanup prefix/extra; $? and ${dir} expand in the child
+run_child errexit_vars "dist_ai_trap_cleanup cleanup" yes 'rc=0' 'printf "%s" "$?" > "${dir}/seen_status"'
+seen_status="$(cat -- "${work}/errexit_vars/seen_status" 2>/dev/null || printf '%s' MISSING)"
+if [ "${child_rc}" -eq 143 ] && [ "${seen_status}" = 143 ]; then
+  pass "errexit caller: signal exit survives a cleanup 'rc=0' clobber and cleanup sees \$?=143"
+else
+  fail "errexit caller: expected rc=143 seen_status=143; got rc=${child_rc} seen_status=${seen_status}"
 fi
 
 if [ "${failures}" -ne 0 ]; then
