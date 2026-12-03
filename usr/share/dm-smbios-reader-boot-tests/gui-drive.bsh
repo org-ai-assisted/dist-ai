@@ -63,10 +63,13 @@ gui_press_enter() {
 }
 
 ## Fire the Ctrl+Alt+T open-terminal global shortcut. vbox: the raw held-chord stream
-## (ctrl+alt+t make, then break in reverse); kvm: the `ctrl alt t` named chord.
+## (ctrl+alt+t make, then break in reverse); kvm: the `ctrl alt t` named chord. Best-effort
+## on kvm (like gui_dpms_wake): the caller is open_terminal's retry loop under active errexit,
+## which re-fires until OCR sees the terminal -- a transient console-not-ready chord failure
+## must not abort that loop (and the retry is what handles readiness).
 gui_open_terminal_shortcut() {
    if [ "${target:-virtualbox}" = kvm ]; then
-      "${GUESTCTL}" "${vm}" chord ctrl alt t >/dev/null
+      "${GUESTCTL}" "${vm}" chord ctrl alt t >/dev/null 2>&1 || true
    else
       "${VBOXMANAGE}" controlvm "${vm}" keyboardputscancode 1d 38 14 94 b8 9d >/dev/null
    fi

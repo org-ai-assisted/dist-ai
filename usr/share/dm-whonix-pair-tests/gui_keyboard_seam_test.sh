@@ -109,5 +109,22 @@ gui_open_terminal_shortcut
 assert "kvm gui_open_terminal_shortcut -> ONLY GUESTCTL chord ctrl alt t" equals "${ctl_log}" "${vm} chord ctrl alt t"
 assert "kvm keyboard arm never shells VBoxManage" test ! -s "${vbox_log}"
 
+## REGRESSION (errexit-safety): open_terminal's retry loop re-fires gui_open_terminal_shortcut as
+## a BARE call under active errexit; a GUESTCTL chord returning nonzero before the guest console is
+## ready must NOT abort the loop (the retry is what handles readiness). The kvm branch is best-effort
+## (|| true on the GUESTCTL call), so the function returns 0 even when the chord fails -- a function
+## that always succeeds cannot abort an errexit caller. CANARY: remove that `|| true` from the SUBJECT
+## (gui-drive.bsh) and the function returns the chord's nonzero -> rc != 0 -> this FAILs.
+cat > "${stub}/guestctl-fail" <<'STUB'
+#!/bin/bash
+exit 7
+STUB
+chmod +x "${stub}/guestctl-fail"
+GUESTCTL="${stub}/guestctl-fail"
+rc=0
+gui_open_terminal_shortcut || rc=$?
+assert "kvm gui_open_terminal_shortcut is errexit-safe (returns 0 when the chord fails)" \
+   test "${rc}" -eq 0
+
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ] || exit 1
