@@ -21,6 +21,7 @@ directory and the ownership calls only root may make are stubbed.
 """
 
 import argparse
+import contextlib
 import grp
 import inspect
 import io
@@ -1024,23 +1025,23 @@ def test_stdin_backpressure_bounds_the_daemon_buffer(
         pass
     finally:
         sock_info.should_terminate = True
-        try:
+        ## Wake the monitor if it is parked in epoll so it sees the flag; the
+        ## pipe may already be gone on a teardown race, which is harmless.
+        with contextlib.suppress(OSError):
             os.write(term_write_fd, b'\0')
-        except OSError:
-            pass
         monitor_thread.join(timeout=15)
-        for closer in (
-            action_process.kill,
-            action_process.wait,
-            client_sock.close,
-            server_sock.close,
-            lambda: os.close(term_read_fd),
-            lambda: os.close(term_write_fd),
-        ):
-            try:
-                closer()
-            except Exception:  # pylint: disable=broad-exception-caught
-                pass
+        ## Best-effort teardown; the verdict is already decided, and a double
+        ## close or an already-reaped process is harmless.
+        with contextlib.suppress(Exception):
+            action_process.kill()
+        with contextlib.suppress(Exception):
+            action_process.wait()
+        for one_sock in (client_sock, server_sock):
+            with contextlib.suppress(OSError):
+                one_sock.close()
+        for one_fd in (term_read_fd, term_write_fd):
+            with contextlib.suppress(OSError):
+                os.close(one_fd)
 
     results.check(
         'the monitor thread stopped once told to terminate',
