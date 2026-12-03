@@ -617,6 +617,20 @@ test("popover tether: RTL anchors the inline-start edge to the opener (right edg
   assert.equal(pop.style.top, "126px", "vertical placement is direction-independent");
 });
 
+test("popover tether: honours a LOCAL dir=rtl section (opener in an RTL block of an LTR page)", () => {
+  // root stays LTR; only the wrapping section is RTL. place() must read the opener's OWN effective
+  // direction (nearest [dir]), not document.documentElement.dir. CANARY: the root-dir code anchored
+  // left=200 (LTR) here, mis-placing the panel for a locally-RTL opener.
+  const w = load('<div dir="rtl"><button id="b1" popovertarget="p1">Open</button><div id="p1" popover>hi</div></div>');
+  Object.defineProperty(w.document.documentElement, "clientWidth", { value: 1000, configurable: true });
+  Object.defineProperty(w, "innerHeight", { value: 768, configurable: true });
+  const pop = w.document.getElementById("p1");
+  w.document.getElementById("b1").getBoundingClientRect =
+    () => ({ top: 100, bottom: 120, left: 200, right: 240, width: 40, height: 20 });
+  const e = new w.Event("toggle"); e.newState = "open"; pop.dispatchEvent(e);
+  assert.equal(pop.style.left, "240px", "local dir=rtl mirrors the anchor (right edges align) though the root is LTR");
+});
+
 test("popover tether: centres the confirm on a phone viewport", () => {
   const w = load('<button id="b1" popovertarget="p1">Open</button><div id="p1" popover>hi</div>');
   Object.defineProperty(w.document.documentElement, "clientWidth", { value: 400, configurable: true });
@@ -844,6 +858,20 @@ test("tab controller: Arrow/Home/End move focus and activate (roving tabindex)",
   assert.ok(secs[2].classList.contains("active"), "End activates the last tab");
   ul.dispatchEvent(new w.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
   assert.ok(secs[0].classList.contains("active"), "ArrowRight wraps to the first");
+});
+
+test("tab controller: honours a LOCAL dir=rtl section for arrow direction (RTL block in an LTR page)", () => {
+  // root stays LTR; the tablist sits in an RTL section, so a visual ArrowRight moves to the PREVIOUS
+  // item in reading order (mirrored) -- wrapping to the last. CANARY: the root-dir code read LTR and
+  // advanced to the next tab for a locally-RTL tablist.
+  const w = load('<div dir="rtl">' + tcc([
+    { id: "a", label: "A", active: true }, { id: "b", label: "B" }, { id: "c", label: "C" },
+  ]) + '</div>');
+  const ctrl = w.document.querySelector(".tab-content-controller");
+  const ul = ctrl.querySelector(".mininav > ul");
+  const secs = ctrl.querySelectorAll(".tcc-content > .tcc-section");
+  ul.dispatchEvent(new w.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+  assert.ok(secs[2].classList.contains("active"), "local RTL: ArrowRight from the first wraps to the last (mirrored)");
 });
 
 test("tab click anchors location.hash to the chosen section id", () => {
