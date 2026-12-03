@@ -38,6 +38,12 @@ export LC_ALL=C
 ## Deterministic commit identity for the throwaway repos (no dependence on global git config).
 export GIT_AUTHOR_NAME=dm-image-build-tests GIT_AUTHOR_EMAIL=test@example.invalid
 export GIT_COMMITTER_NAME=dm-image-build-tests GIT_COMMITTER_EMAIL=test@example.invalid
+## Hermetic fixtures: neutralize the user/system git config so the operator's global
+## core.hooksPath pre-commit (dist-ai-style, branch/gitlink guards) does NOT fire on the throwaway
+## fixture commits -- the suite is not testing the operator's hooks, and on the HOST they would
+## otherwise abort the first fixture commit before any assertion runs. The subject's own git plumbing
+## then runs against each fixture's LOCAL config only, which is what we exercise.
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
 
 ## This suite drives the REAL binary (not a sourced override) in the sandbox qube, incl.
 ## '--check-only --ref' which is a MUTATING path now refused in a qube. Assert the build-host
@@ -296,6 +302,32 @@ rc=0; [ "$(git -C "${REPO}" config --local core.autocrlf)" = "true" ] || rc=1
 check '--check-only leaves core.autocrlf UNCHANGED (read-only; no config write)' "${rc}"
 rc=0; if grep --quiet -- '--configure' "${work}/sudo-calls.log"; then rc=1; fi
 check '--check-only does NOT run sudo dpkg --configure (mutation gated to build path)' "${rc}"
+
+## --- every --ref upstream fetch must carry --no-recurse-submodules (structural guard) -------------
+## git's default fetch.recurseSubmodules=on-demand makes 'git fetch <upstream> +refs/heads/*' try to
+## fetch EVERY submodule pin referenced across the fetched branches -- including a STALE pin no longer
+## on the submodule's remote (an old helper-scripts/bindp commit) -- and ONE "upload-pack: not our
+## ref" aborts the whole --ref fetch, blocking the build. The fix passes --no-recurse-submodules on
+## the parent fetches; submodules are synced to THIS ref's own pins later, on the build path. A
+## faithful behavioral repro needs a submodule remote that actively REJECTS the stale ref, which a
+## local bare fixture does not do, so this guards the fix STRUCTURALLY: every upstream fetch on the
+## --ref path must carry the flag. CANARY: pre-fix the fetches lack it -> a flagless line -> FAIL.
+## Match the real fetch COMMANDS (all use 'git fetch --quiet'), not the error-message string that
+## merely mentions "git fetch ${upstream_remote}".
+# shellcheck disable=SC2016  ## intentional: grep for the LITERAL '${upstream_remote}' token in the subject
+mapfile -t ref_fetches < <(grep -F 'git fetch --quiet' "${subject}" | grep -F '${upstream_remote}')
+rc=0
+[ "${#ref_fetches[@]}" -ge 2 ] || rc=1
+for fl in "${ref_fetches[@]}"; do
+   case "${fl}" in
+      *--no-recurse-submodules*)
+         ;;
+      *)
+         rc=1
+         ;;
+   esac
+done
+check 'every --ref upstream git fetch carries --no-recurse-submodules (no stale-pin recursion abort)' "${rc}"
 
 printf '%s\n' "" "$(basename -- "$0"): ${pass} pass, ${fail} fail"
 [ "${fail}" -eq 0 ] || exit 1

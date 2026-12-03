@@ -306,12 +306,20 @@ main() {
       printf '%s\n' "${me}: --ref ${ref}: fetch ${upstream_remote} (branches pruned + tags forced) + git reset --hard"
       ## Prune-fetch BRANCHES (so a deleted-upstream branch cannot resolve to a leftover
       ## remote-tracking ref) -- fatal, since a --ref sync needs the remote reachable.
-      git fetch --quiet --prune "${upstream_remote}" "+refs/heads/*:refs/remotes/${upstream_remote}/*" \
+      ## --no-recurse-submodules: this parent fetch must NEVER trigger submodule fetches. git's
+      ## default fetch.recurseSubmodules=on-demand would otherwise try to fetch EVERY submodule pin
+      ## newly referenced across the '+refs/heads/*' wildcard (all branches) -- including stale ones
+      ## (an old helper-scripts/bindp commit no longer on its remote) -- and ONE "not our ref" aborts
+      ## the whole fetch. Submodules are synced to THIS ref's own pins later by 'git submodule update',
+      ## so recursion here is both wrong and fragile. The flag makes the safe path the default,
+      ## independent of the checkout's inherited git config.
+      git fetch --quiet --no-recurse-submodules --prune "${upstream_remote}" "+refs/heads/*:refs/remotes/${upstream_remote}/*" \
          || { printf '%s\n' "${me}: ERROR: --ref given but 'git fetch ${upstream_remote}' failed -- cannot sync to ${ref}" >&2; exit 2; }
       ## Force-fetch TAGS separately (NON-fatal, no prune): '+' so a moved remote tag updates AND a
       ## DIVERGENT local tag does not reject the fetch and abort an unrelated branch --ref. A tag
-      ## --ref that genuinely cannot be fetched still fails below at the resolve step.
-      git fetch --quiet "${upstream_remote}" "+refs/tags/*:refs/tags/*" || true
+      ## --ref that genuinely cannot be fetched still fails below at the resolve step. Same
+      ## --no-recurse-submodules rationale as the branch fetch above.
+      git fetch --quiet --no-recurse-submodules "${upstream_remote}" "+refs/tags/*:refs/tags/*" || true
       local resolved_ref=""
       resolved_ref="$(git rev-parse --verify --quiet "${ref}^{commit}")" || resolved_ref=""
       [ -n "${resolved_ref}" ] \
@@ -328,7 +336,7 @@ main() {
       current_branch="$(git rev-parse --abbrev-ref HEAD 2>/dev/null)" || current_branch=""
       if [ -z "${current_branch}" ] || [ "${current_branch}" = "HEAD" ]; then
          printf '%s\n' "${me}: WARNING: detached HEAD -- cannot check freshness against ${upstream_remote}; proceeding (use --ref to pin a commit)" >&2
-      elif ! git fetch --quiet "${upstream_remote}" "refs/heads/${current_branch}" 2>/dev/null; then
+      elif ! git fetch --quiet --no-recurse-submodules "${upstream_remote}" "refs/heads/${current_branch}" 2>/dev/null; then
          printf '%s\n' "${me}: WARNING: could not fetch ${upstream_remote} ${current_branch} (offline, or no such remote/branch) -- skipping freshness check; proceeding" >&2
       else
          local behind_count=0
