@@ -428,7 +428,13 @@ def test_leapctl_unknown_account(
         run: ClientRun = run_client(
             leapctl, ['leapctl', '--create', missing], _reset_leapctl(leapctl)
         )
-        results.expect_eq('create for a missing account fails', run.exit_code, 1)
+        ## Exit 2 is leapctl@.service's RestartPreventExitStatus: a
+        ## permanently-missing account must stop the unit's restart loop.
+        results.expect_eq(
+            'create for a missing account exits 2 to stop the restart loop',
+            run.exit_code,
+            2,
+        )
         results.check(
             'create for a missing account says so',
             'does not exist' in run.stderr,
