@@ -602,6 +602,21 @@ test("popover tether: geometry -- below the opener + clamp, flip above, no-room 
   assert.ok(parseFloat(pop.style.top) <= 760, "clamped to the bottom margin when neither side has room");
 });
 
+test("popover tether: RTL anchors the inline-start edge to the opener (right edges align)", () => {
+  const w = load('<button id="b1" popovertarget="p1">Open</button><div id="p1" popover>hi</div>');
+  w.document.documentElement.setAttribute("dir", "rtl");
+  Object.defineProperty(w.document.documentElement, "clientWidth", { value: 1000, configurable: true });
+  Object.defineProperty(w, "innerHeight", { value: 768, configurable: true });
+  const pop = w.document.getElementById("p1");
+  w.document.getElementById("b1").getBoundingClientRect =
+    () => ({ top: 100, bottom: 120, left: 200, right: 240, width: 40, height: 20 });
+  const e = new w.Event("toggle"); e.newState = "open"; pop.dispatchEvent(e);
+  // RTL mirrors the anchor: left = opener.right - popover.width (pw=0 in jsdom) = 240, where LTR
+  // would use opener.left (200). Drives place()'s RTL arm.
+  assert.equal(pop.style.left, "240px", "RTL anchors the popover's right edge to the opener's right");
+  assert.equal(pop.style.top, "126px", "vertical placement is direction-independent");
+});
+
 test("popover tether: centres the confirm on a phone viewport", () => {
   const w = load('<button id="b1" popovertarget="p1">Open</button><div id="p1" popover>hi</div>');
   Object.defineProperty(w.document.documentElement, "clientWidth", { value: 400, configurable: true });
