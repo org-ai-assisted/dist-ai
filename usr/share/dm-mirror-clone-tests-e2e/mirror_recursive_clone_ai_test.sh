@@ -157,6 +157,16 @@ configure_fork_mirror="${clone_dir}/ci/configure-fork-mirror"
 ## Single-org mirror: rewrite BOTH Kicksecure/* and Whonix/* to the one fork org.
 ## Writes its https rewrites into GIT_CONFIG_GLOBAL (the scratch config above), so the
 ## operator's ~/.gitconfig is untouched and resolution stays anonymous https.
+##
+## ACCEPTED, documented boundary -- this EXECUTES a script from the freshly-cloned
+## mirror tree as the test user, UNSANDBOXED, on purpose. The trust boundary is the ORG
+## ACCOUNT, not the ref: the only way a malicious configure-fork-mirror reaches this line
+## is a push to org-ai-assisted/derivative-maker@ai, i.e. org write access -- at which
+## point the attacker already owns derivative-maker's OWN CI, which clones this same tree
+## and runs its ci/* helpers + full build unconfined. Confining this one exec while the
+## project runs the whole cloned tree would be theater, and the suite's POINT is to run
+## the REAL shipped ci/configure-fork-mirror, not a hand-rolled rewrite. (Same class as
+## the settled cross-repo SHA-pin false positive: org account == trust boundary.)
 "${configure_fork_mirror}" "${mirror_org}" "${mirror_org}" >> "${log}" 2>&1
 
 sub_rc=0
