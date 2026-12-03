@@ -273,6 +273,7 @@ e2e_suites=(
    privleap-tests-e2e-systemd
    tb-updater-tests-e2e
    dm-upload-images-tests-e2e
+   dm-mirror-clone-tests-e2e
    tirdad-isn-nat-tests
    kloak-tests-e2e
    msgcollector-tests-e2e
@@ -1039,6 +1040,14 @@ wire() {
          ## drives it over a throwaway localhost sshd; without the tree it falls back to
          ## '${HOME}/derivative-maker', absent on any CI runner, and FATAL.
          wire_env=( "DERIVATIVE_MAKER_DIR=$( pkg_dir derivative-maker )" )
+         ;;
+      dm-mirror-clone)
+         ## NETWORK-only e2e: clones the PUBLISHED org-ai-assisted mirror over
+         ## github and drives the cloned tree's own ci/configure-fork-mirror. It
+         ## validates the published remote, NOT any local checkout, so nothing is
+         ## wired -- an empty env with a 0 return (the '*)' default returns 1, which
+         ## run_suite treats as UNWIRED and skips).
+         wire_env=()
          ;;
       dm-reprepro-tracking)
          wire_env=( "DM_SOURCE_DIR=$( pkg_dir derivative-maker )" )
