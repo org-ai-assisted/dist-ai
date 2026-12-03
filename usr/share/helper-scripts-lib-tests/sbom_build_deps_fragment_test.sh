@@ -228,7 +228,7 @@ printf '%s\n' \
 ## ===== run the generator =====
 out="${test_dir}/build-deps.cdx.json"
 "${subject}" --distdir "${distdir}" --dpkg-status "${status}" --out "${out}" \
-   --require-nonempty 2>/dev/null
+   --out-base "${test_dir}" --require-nonempty 2>/dev/null
 
 ## matched aout, bout, dout, hout-legacy, jout, iout -> debhelper, zlib1g-dev, libc6,
 ## libfoo-dev, base-files, jout-dep, ddeb-dep = 7. (dout none; cout/stale/arm64/gout
@@ -281,13 +281,13 @@ check "output is world-readable mode 0644" \
 
 ## the fragments.d output directory may not pre-exist -- the generator creates it.
 nested_out="${test_dir}/fresh/sub/dir/build-deps.cdx.json"
-"${subject}" --distdir "${distdir}" --dpkg-status "${status}" --out "${nested_out}" 2>/dev/null
+"${subject}" --distdir "${distdir}" --dpkg-status "${status}" --out "${nested_out}" --out-base "${test_dir}" 2>/dev/null
 check "generator creates a missing output directory" \
    "$([ -f "${nested_out}" ] && printf '%s' yes || printf '%s' no)" "yes"
 
 ## determinism: a second run is byte-identical.
 rerun="${test_dir}/rerun.cdx.json"
-"${subject}" --distdir "${distdir}" --dpkg-status "${status}" --out "${rerun}" 2>/dev/null
+"${subject}" --distdir "${distdir}" --dpkg-status "${status}" --out "${rerun}" --out-base "${test_dir}" 2>/dev/null
 check "deterministic: two runs produce byte-identical output" \
    "$(cmp -s "${out}" "${rerun}" && printf '%s' same || printf '%s' diff)" "same"
 
@@ -298,11 +298,29 @@ printf '%s\n' "ORIGINAL" > "${victim}"
 sym_out="${test_dir}/symdir/build-deps.cdx.json"
 mkdir --parents -- "${test_dir}/symdir"
 ln --symbolic -- "${victim}" "${sym_out}.tmp"
-"${subject}" --distdir "${distdir}" --dpkg-status "${status}" --out "${sym_out}" 2>/dev/null
+"${subject}" --distdir "${distdir}" --dpkg-status "${status}" --out "${sym_out}" --out-base "${test_dir}" 2>/dev/null
 check "symlink safety: pre-planted <out>.tmp symlink target untouched" \
    "$(cat "${victim}")" "ORIGINAL"
 check "symlink safety: output is a real fragment, not the symlink target" \
    "$(jq -r '.components | length' "${sym_out}")" "7"
+
+## #17 symlink ESCAPE: a package-planted directory symlink in the output PATH (here
+## 'usr/share/sbom -> <escape>', as a chroot postinst could plant) must NOT let the
+## host-side write escape the trusted --out-base. The generator resolves the real output
+## dir and REFUSES when it falls outside the base. CANARY: the pre-fix generator (no
+## --out-base containment) followed the symlink and wrote into the escape target.
+escape_dir="${test_dir}/escape-target"
+base_dir="${test_dir}/chrootbase"
+mkdir --parents -- "${escape_dir}" "${base_dir}/usr/share"
+ln --symbolic -- "${escape_dir}" "${base_dir}/usr/share/sbom"
+esc_rc=0
+"${subject}" --distdir "${distdir}" --dpkg-status "${status}" \
+   --out "${base_dir}/usr/share/sbom/fragments.d/build-deps.cdx.json" \
+   --out-base "${base_dir}" 2>/dev/null || esc_rc=$?
+check "escape: a symlinked output parent escaping --out-base is REFUSED (nonzero exit)" \
+   "$([ "${esc_rc}" -ne 0 ] && printf '%s' nonzero || printf '%s' zero)" "nonzero"
+check "escape: nothing was written into the symlink's escape target" \
+   "$([ -e "${escape_dir}/fragments.d/build-deps.cdx.json" ] && printf '%s' leaked || printf '%s' clean)" "clean"
 
 ## --require-nonempty: hard error when no installed package has a .buildinfo.
 empty_status="${test_dir}/empty-status"
@@ -310,13 +328,13 @@ printf '%s\n' 'Package: unrelated' 'Status: install ok installed' 'Version: 1' '
    > "${empty_status}"
 rc=0
 "${subject}" --distdir "${distdir}" --dpkg-status "${empty_status}" \
-   --out "${test_dir}/should-not-exist.json" --require-nonempty 2>/dev/null || rc=$?
+   --out "${test_dir}/should-not-exist.json" --out-base "${test_dir}" --require-nonempty 2>/dev/null || rc=$?
 check "--require-nonempty: non-zero exit when no build-dep component is produced" \
    "$([ "${rc}" -ne 0 ] && printf '%s' nonzero || printf '%s' zero)" "nonzero"
 
 ## without --require-nonempty: empty fragment, clean exit.
 empty_out="${test_dir}/empty.cdx.json"
-"${subject}" --distdir "${distdir}" --dpkg-status "${empty_status}" --out "${empty_out}" 2>/dev/null
+"${subject}" --distdir "${distdir}" --dpkg-status "${empty_status}" --out "${empty_out}" --out-base "${test_dir}" 2>/dev/null
 check "no --require-nonempty: empty components, exit 0" \
    "$(jq -r '.components | length' "${empty_out}")" "0"
 
