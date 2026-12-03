@@ -401,24 +401,41 @@ else
   fail "S2 F-canon: holder_is_labwc rejected our own held lock via a non-canonical path -- discovery would time out"
 fi
 
-## --- S2 F5: preclear_gui_spool (only systemcheck's OWN popup may satisfy the capture) ---------
+## --- S2 F5: stash_gui_spool + restore_gui_spool (OWN popup satisfies the capture WITHOUT
+## destroying a real user's queued popups) -----------------------------------------------------
 ## The capture gate is height-only; a stale/queued popup redrawn by the restarted daemon would
-## false-green it. preclear_gui_spool removes the popup-DRAWING spool files before the run; a
-## progressbar fifo and unrelated files must survive.
+## false-green it. stash_gui_spool MOVES the popup-DRAWING spool files aside before the run (spool
+## empty of drawers during capture); a progressbar fifo and unrelated files stay. restore_gui_spool
+## (run in cleanup) MUST bring the user's drawers BACK -- a dogfood run on a real system must not
+## permanently destroy genuine queued popups. apt-updates_messagex stands in for such a popup.
 f5_spool="${workdir}/spool"
 mkdir --parents -- "${f5_spool}"
-touch -- "${f5_spool}/systemcheck_messagex" "${f5_spool}/foo_passivepopupqueuex" "${f5_spool}/bar_other"
+touch -- "${f5_spool}/apt-updates_messagex" "${f5_spool}/foo_passivepopupqueuex" "${f5_spool}/bar_other"
 mkfifo -- "${f5_spool}/baz_0_fifo"
-preclear_gui_spool "${f5_spool}"
+stash_gui_spool "${f5_spool}"
 f5_ok=yes
-if [ -e "${f5_spool}/systemcheck_messagex" ]; then f5_ok=no; fi
+if [ -e "${f5_spool}/apt-updates_messagex" ]; then f5_ok=no; fi
 if [ -e "${f5_spool}/foo_passivepopupqueuex" ]; then f5_ok=no; fi
 if [ ! -e "${f5_spool}/bar_other" ]; then f5_ok=no; fi
 if [ ! -p "${f5_spool}/baz_0_fifo" ]; then f5_ok=no; fi
 if [ "${f5_ok}" = yes ]; then
-  pass "S2 F5: preclear removes queued popup drawers, keeps fifos and unrelated files"
+  pass "S2 F5: stash empties the spool of popup drawers, keeps fifos and unrelated files"
 else
-  fail "S2 F5: preclear_gui_spool did not clear exactly the popup drawers -- a stale popup could false-green the capture"
+  fail "S2 F5: stash_gui_spool did not move exactly the popup drawers aside -- a stale popup could false-green the capture, or an unrelated file was disturbed"
+fi
+
+## F5b (data-loss canary): restore brings the user's genuine popups BACK. gui_spool_stash is the
+## global stash_gui_spool set; cleanup passes it to restore_gui_spool exactly this way. RED on the
+## old preclear (which safe-rm'd the drawers with no restore -> permanent loss).
+restore_gui_spool "${gui_spool_stash}"
+f5b_ok=yes
+if [ ! -e "${f5_spool}/apt-updates_messagex" ]; then f5b_ok=no; fi
+if [ ! -e "${f5_spool}/foo_passivepopupqueuex" ]; then f5b_ok=no; fi
+if [ -e "${f5_spool}/.dogfood-stash" ]; then f5b_ok=no; fi
+if [ "${f5b_ok}" = yes ]; then
+  pass "S2 F5b: restore brings the user's queued popups back (no data loss on a real spool)"
+else
+  fail "S2 F5b: restore_gui_spool did not restore the stashed popups -- a dogfood run would destroy a user's genuine queued popups"
 fi
 
 ## --- S3: the payload must carry NO bare `exec {fd}<redir> 2>/dev/null` persist-trap ----------

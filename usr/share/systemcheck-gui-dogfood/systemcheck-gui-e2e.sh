@@ -35,6 +35,9 @@ export LC_ALL=C
 labwc_pid=""
 env_wired="no"
 saved_show=""
+## Where stash_gui_spool moved the user's queued popups (empty = nothing stashed); cleanup
+## restores them. A dogfood run must not destroy a real user's genuine queued popups.
+gui_spool_stash=""
 ## Set by cleanup when GUI-daemon env teardown fails; cleanup then drops a ${out}/teardown-failed
 ## marker that the wrapper turns into a run failure (report failures as failures -- a
 ## half-restored daemon env is not a clean capture).
@@ -91,6 +94,11 @@ cleanup() {
     ## capture -- absence of this marker fails the run CLOSED.
     printf '%s\n' "ok" > "${out}/teardown-ok" 2>/dev/null || true
   fi
+  ## Restore the user's stashed popups LAST -- after the daemon is back on its own env (so they
+  ## are redrawn by the user's real session, not consumed by our headless daemon). Independent of
+  ## the teardown markers: a restore failure leaves the popups recoverable in the stash, it does
+  ## not turn a clean capture into a failed one.
+  restore_gui_spool "${gui_spool_stash}"
 }
 
 ## Confirm the tall custom mode actually applied. grim captures the WHOLE output, so a
@@ -223,18 +231,48 @@ holder_is_labwc() {
   return 1
 }
 
-## Remove any QUEUED GUI popup spool files for our uid before the systemcheck run, so the only
-## popup the daemon draws (and grim captures) is systemcheck's OWN output. Without this a
-## stale/queued popup of ANY identifier, redrawn by the restarted daemon, clears the height-only
-## capture gate -- a false success unrelated to systemcheck. Scoped to the popup-DRAWING files
-## (`_messagex`, `_passivepopupqueuex`); progressbar fifos are left untouched.
-preclear_gui_spool() {
-  local spool="${1}" f
+## Move (NOT delete) any QUEUED GUI popup spool drawers aside before the systemcheck run, so the
+## restarted daemon starts with an empty spool and the ONLY popup it draws (and grim captures) is
+## systemcheck's OWN output. A stale/queued popup of ANY identifier would otherwise be redrawn and
+## clear the height-only capture gate -- a false success unrelated to systemcheck. We STASH rather
+## than remove (cleanup restores): a dogfood run on a REAL system must not permanently destroy a
+## user's genuine queued popups (e.g. apt-updates). The stash is a hidden subdir of the spool
+## itself -- same filesystem (atomic rename), user-owned, NOT matched by the daemon's
+## `<spool>/*_messagex` glob, and never pulled back into ./out. Progressbar fifos are untouched.
+## Records the stash path in the gui_spool_stash global for cleanup's restore_gui_spool.
+stash_gui_spool() {
+  local spool="${1}" stash f base
+  gui_spool_stash=""
   [ -d "${spool}" ] || return 0
+  stash="${spool}/.dogfood-stash"
   for f in "${spool}"/*_messagex "${spool}"/*_passivepopupqueuex; do
     [ -e "${f}" ] || continue
-    safe-rm --force -- "${f}"
+    mkdir --parents -- "${stash}" 2>/dev/null || return 0
+    base="$(basename -- "${f}")"
+    mv -- "${f}" "${stash}/${base}" 2>/dev/null || true
   done
+  if [ -d "${stash}" ]; then
+    gui_spool_stash="${stash}"
+  fi
+  return 0
+}
+
+## Restore the stashed popups after the capture + daemon teardown, so a real user's queued popups
+## survive the dogfood run (redrawn by the user's own next msgdispatcher session). Best-effort: on
+## any failure leave the file IN the stash (recoverable) and WARN -- NEVER delete a user's popup.
+restore_gui_spool() {
+  local stash="${1}" spool f base
+  [ -n "${stash}" ] || return 0
+  [ -d "${stash}" ] || return 0
+  spool="$(dirname -- "${stash}")"
+  for f in "${stash}"/*_messagex "${stash}"/*_passivepopupqueuex; do
+    [ -e "${f}" ] || continue
+    base="$(basename -- "${f}")"
+    mv -- "${f}" "${spool}/${base}" 2>/dev/null \
+      || printf '%s\n' "WARN: could not restore stashed popup ${base} to ${spool} (left in ${stash})" >&2
+  done
+  ## Drop the stash dir only if now empty (everything restored); keep it + contents otherwise.
+  rmdir -- "${stash}" 2>/dev/null || true
 }
 
 main() {
@@ -298,9 +336,9 @@ main() {
     return 0
   fi
   env_wired="yes"
-  ## Clear any queued popup BEFORE the restart, so the restarted daemon starts with an empty
-  ## spool and the only popup drawn is the systemcheck run's own (step 3).
-  preclear_gui_spool "/run/msgcollector/$(id -u)"
+  ## Stash any queued popup aside BEFORE the restart, so the restarted daemon starts with an empty
+  ## spool and the only popup drawn is the systemcheck run's own (step 3). cleanup restores them.
+  stash_gui_spool "/run/msgcollector/$(id -u)"
   systemctl --user set-environment WAYLAND_DISPLAY="${wd}" QT_QPA_PLATFORM=wayland XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR}"
   systemctl --user restart msgcollector-gui.service
   sleep 1
