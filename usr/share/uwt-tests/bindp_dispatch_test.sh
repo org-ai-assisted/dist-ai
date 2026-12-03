@@ -56,6 +56,13 @@ export LC_ALL=C
 ## paths (deliberately not env-overridable, so a torification wrapper cannot be
 ## pointed at rogue config). Host config present here would make the test
 ## non-hermetic.
+## Mask the installed /etc/uwt.d hermetically (uwt-hermetic.bash): re-exec under a mount
+## namespace with the hardcoded uwt config dirs emptied, or SKIP where the kernel forbids
+## it. The guard loop below then sees empty dirs (and stays a safety net).
+# shellcheck source=./uwt-hermetic.bash
+source "$(dirname -- "$(readlink --canonicalize -- "$0")")/uwt-hermetic.bash"
+uwt_reexec_hermetic "$@"
+
 for host_conf in /etc/uwt.d/*.conf /usr/local/etc/uwt.d/*.conf; do
    [ -e "${host_conf}" ] || continue
    printf '%s\n' "FATAL: host uwt config present ('${host_conf}'); test is not hermetic against it" >&2
