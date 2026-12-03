@@ -165,6 +165,32 @@ assert_build_host() {
    fi
 }
 
+verify_submodules_at_pins() {
+   ## Confirm every submodule is checked out AT its recorded gitlink pin after the sync. The
+   ## 'git submodule update --init --recursive --force' that precedes this is deliberately
+   ## non-fatal (|| true): a benign per-submodule hiccup must not abort when the tree still
+   ## ends correct, AND the parent fetch runs --no-recurse-submodules so the submodule objects
+   ## are fetched HERE. But that means a --ref whose submodule pin is unpublished/unreachable
+   ## leaves that submodule at the WRONG (old) commit, and silently building stale source is a
+   ## source-integrity hole. 'git submodule status --recursive' prefixes a line with '+'
+   ## (checked-out commit != the pin), '-' (not initialized) or 'U' (merge conflict) on any
+   ## mismatch; a fully-synced tree is all ' ' (space). Hard-fail (return nonzero -> caller
+   ## exits 2) naming the offenders, so an unreachable pin stops the build LOUDLY, up front.
+   local status_out mismatch
+   status_out="$(git submodule status --recursive)" || {
+      printf '%s\n' "${me}: ERROR: 'git submodule status --recursive' failed -- cannot confirm submodule pins before building" >&2
+      return 1
+   }
+   mismatch="$(printf '%s\n' "${status_out}" | grep -E '^[-+U]' || true)"
+   [ -z "${mismatch}" ] || {
+      printf '%s\n' \
+         "${me}: ERROR: submodule(s) NOT at their recorded gitlink pin after sync -- refusing to build STALE/WRONG source (an unpublished or unreachable --ref submodule pin?):" \
+         "${mismatch}" \
+         "${me}:   '+' = checked-out commit differs from the pin; '-' = not initialized; 'U' = merge conflict." >&2
+      return 1
+   }
+}
+
 main() {
    while [ "$#" -ge 1 ]; do
       case "$1" in
@@ -402,6 +428,9 @@ main() {
    git clean -dfx || true
    git submodule foreach --recursive 'git reset --hard >/dev/null 2>&1 || true; git clean -dfx >/dev/null 2>&1 || true' || true
    git submodule update --init --recursive --force || true
+   ## FATAL if the sync left any submodule off its pin (e.g. an unreachable --ref pin): building
+   ## stale source silently is a source-integrity hole. See verify_submodules_at_pins.
+   verify_submodules_at_pins || exit 2
    printf '%s\n' "${me}: tree status (expect empty):"
    git status --porcelain=v1 | head
 
