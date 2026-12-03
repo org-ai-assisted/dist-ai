@@ -25,7 +25,22 @@
 ## script terminates rather than continuing past the signal.
 dist_ai_trap_cleanup() {
   local cleanup_fn="$1"
-  trap -- "${cleanup_fn}" EXIT
+  dist_ai_cleanup_fn="${cleanup_fn}"
+  trap -- 'dist_ai_run_cleanup' EXIT
   trap -- 'exit 130' INT
   trap -- 'exit 143' TERM
+}
+
+## EXIT-trap wrapper: run <cleanup_fn> to COMPLETION and preserve the pending exit status even
+## under the caller's errexit. On INT/TERM the pending status is 130/143; without this a non-zero
+## command inside cleanup would (under `set -o errexit` + inherit_errexit) ABORT the rest of cleanup
+## AND replace that status with the failed command's (e.g. 1) -- the signal's exit code lost and
+## teardown left half-done. Calling cleanup on the LHS of `||` runs its WHOLE body with errexit OFF
+## (bash disables errexit for a function invoked in a `||`/`&&`/`if` condition), so cleanup is
+## best-effort with no errexit toggle and no per-command `|| true` in the cleanup body. `exit`
+## inside an EXIT trap does not re-fire the trap.
+dist_ai_run_cleanup() {
+  local rc=$?
+  "${dist_ai_cleanup_fn}" || true
+  exit "${rc}"
 }

@@ -108,9 +108,9 @@ cleanup() {
   ## Remove the artifacts THIS test created (never the harness-owned spool/runtime
   ## dir): the generated caller script, the daemon log, and the sigusr2 marker.
   # shellcheck disable=SC2317
-  [ -z "${caller_script}" ] || safe-rm --force -- "${caller_script}"
+  [ -z "${caller_script}" ] || safe-rm --force -- "${caller_script}" || true
   # shellcheck disable=SC2317
-  safe-rm --force -- "${marker}" "${XDG_RUNTIME_DIR}/dispatcher.log"
+  safe-rm --force -- "${marker}" "${XDG_RUNTIME_DIR}/dispatcher.log" || true
 }
 ## Reap + clean on a Ctrl-C / kill mid-run too, not only a clean exit -- via the shared helper,
 ## which routes INT/TERM through `exit` so the signal is not swallowed (a bare

@@ -11,6 +11,8 @@
 ## on EXIT), which can march a killed hung test on to a false PASS. The CANARY below runs that
 ## bad pattern and pins that it DOES continue (writes the post-signal marker, exits 0) WHERE the
 ## helper exits 143 and never continues -- if the helper ever regresses to the bad shape, this fails.
+## It ALSO pins the errexit contract: under a caller's `set -o errexit` a non-zero command inside
+## cleanup must not abort cleanup or replace the 143/130 exit with its own status (assertion 3).
 ## The child's `sleep` models a FINITE foreground command (the signal is handled when it returns);
 ## this tests the swallow-vs-terminate contract, NOT interrupting a hung foreground command (bash
 ## defers a trap until the running command returns -- out of the helper's scope, see signal-cleanup.bash).
@@ -41,20 +43,30 @@ trap cleanup_outer EXIT
 ## what the trap <trap_setup> actually did under the signal. cleanup APPENDS one byte per call
 ## so child_ran_count catches a DOUBLE cleanup (the bad pattern runs it on the signal AND again
 ## on EXIT) -- the helper must run it exactly once.
+## run_child <label> <trap_setup> [strict] [cleanup_extra]: strict=yes emits the caller's
+## `set -o errexit` + inherit_errexit; cleanup_extra is appended inside cleanup() (e.g. a failing
+## command plus a second `ran` byte) to exercise a non-zero cleanup command under errexit.
 child_rc=0 child_ran_count=0 child_continued=no
 run_child() {
-  local label="$1" trap_setup="$2" dir script
+  local label="$1" trap_setup="$2" strict="${3:-no}" cleanup_extra="${4:-}" dir script cleanup_body
   dir="${work}/${label}"
   mkdir -- "${dir}"
   script="${dir}/child.sh"
+  # shellcheck disable=SC2016  ## literal child-script text; ${dir} expands in the child
+  cleanup_body='printf x >> "${dir}/ran"'
+  [ -z "${cleanup_extra}" ] || cleanup_body="${cleanup_body}; ${cleanup_extra}"
   ## The child-script body is LITERAL text -- `${dir}` is expanded in the CHILD (it sets its own
   ## `dir=` first), never here, so these are deliberately single-quoted.
   {
     printf '%s\n' '#!/bin/bash'
     printf '%s\n' "dir='${dir}'"
+    if [ "${strict}" = yes ]; then
+      printf '%s\n' 'set -o errexit'
+      printf '%s\n' 'shopt -s inherit_errexit'
+    fi
     printf '%s\n' "source '${lib}'"
-    # shellcheck disable=SC2016  ## literal child-script text; ${dir} expands in the child
-    printf '%s\n' 'cleanup() { printf x >> "${dir}/ran"; }'
+    ## cleanup_body carries literal ${dir}/ran (expanded in the child) plus any cleanup_extra.
+    printf '%s\n' "cleanup() { ${cleanup_body}; }"
     printf '%s\n' "${trap_setup}"
     # shellcheck disable=SC2016  ## literal child-script text; ${dir} expands in the child
     printf '%s\n' 'printf started > "${dir}/started"'
@@ -106,6 +118,20 @@ if [ "${child_continued}" = yes ] && [ "${child_rc}" -ne 143 ] && [ "${child_ran
   pass "canary: a bare EXIT INT TERM trap swallows the signal (continues, exits ${child_rc}, cleanup runs twice)"
 else
   fail "canary: bad trap did not swallow/double-run (rc=${child_rc} continued=${child_continued} ran_count=${child_ran_count}); check not real"
+fi
+
+## 3. errexit caller: under `set -o errexit` + inherit_errexit a FAILING command inside cleanup must
+## neither abort the rest of cleanup nor replace the signal's exit code. cleanup is `printf x; false;
+## printf x` -- a failing command (models a safe-rm/kill that returns non-zero) with a byte on EITHER
+## side -- so ran_count=2 proves cleanup ran PAST the failure and rc=143 proves the signal status
+## survived. The OLD helper (cleanup run directly in the EXIT trap) aborts at `false` under errexit:
+## ran_count=1, exits 1 not 143 -- this assertion FAILS on it, so it is a real canary.
+# shellcheck disable=SC2016  ## literal cleanup_extra; ${dir} expands in the child
+run_child errexit_fail "dist_ai_trap_cleanup cleanup" yes 'false; printf x >> "${dir}/ran"'
+if [ "${child_rc}" -eq 143 ] && [ "${child_ran_count}" -eq 2 ] && [ "${child_continued}" = no ]; then
+  pass "errexit caller: a failing cleanup command neither aborts cleanup nor masks the 143 exit (ran twice, exit 143)"
+else
+  fail "errexit caller: expected rc=143 ran_count=2 continued=no; got rc=${child_rc} ran_count=${child_ran_count} continued=${child_continued}"
 fi
 
 if [ "${failures}" -ne 0 ]; then
