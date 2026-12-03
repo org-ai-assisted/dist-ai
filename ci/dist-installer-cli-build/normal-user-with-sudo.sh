@@ -29,8 +29,14 @@ enforce_dir_mode() {
 }
 
 ## The regression test (dist-ai-registry-tests/flocker_mode_strips_special_test.sh) SOURCES this
-## script to exercise enforce_dir_mode in isolation; stop before the root-only CI setup.
-[ "${BASH_SOURCE[0]}" = "${0}" ] || return 0
+## script to exercise enforce_dir_mode in isolation; stop before the root-only CI setup. Probe
+## sourced-vs-executed with a subshell `return` rather than `${BASH_SOURCE[0]}`: BASH_SOURCE is
+## UNSET when the script is fed on stdin (`bash < script.sh`), which `set -o nounset` aborts on,
+## and a bare top-level `return` is itself invalid when executed. The probe reads no variable and
+## runs the `return` only in the sourced case.
+if (return 0 2>/dev/null); then
+  return 0
+fi
 
 if test -f /etc/debian_version; then
    ## Debian trixie needs "--comment"; older Debian needs "--gecos".

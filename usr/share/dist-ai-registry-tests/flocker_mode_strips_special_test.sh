@@ -12,7 +12,8 @@
 ## REAL CI script (its source-guard stops before the root-only adduser setup) and drive the real
 ## enforce_dir_mode on scratch dirs -- no root needed (chmod on our own dir, no chown). The CANARY
 ## runs the bare `chmod 0711` idiom and pins that it does NOT clear setgid, so the main assertion
-## cannot silently go insensitive.
+## cannot silently go insensitive. Assertion 4 pins the script's source-guard: executing it on stdin
+## under `set -o nounset` must not abort on an unset BASH_SOURCE.
 
 set -o errexit
 set -o nounset
@@ -81,8 +82,22 @@ else
   fail "canary: 'chmod 0711' already cleared setgid (got ${got}); the test cannot prove the fix"
 fi
 
+## 4. The source-guard must not abort when the script is EXECUTED via stdin (`bash < script.sh`):
+## BASH_SOURCE is unset there, so a `${BASH_SOURCE[0]}` guard dies under `set -o nounset` before any
+## setup runs. Drive the REAL script on stdin with an empty PATH so it gets no further than the first
+## CI command (`adduser`, command-not-found) -- no root action runs, nothing is mutated. The guard is
+## correct iff execution reaches that command (stderr names adduser) and NOT the unbound-variable
+## abort. CANARY: the old `[ "${BASH_SOURCE[0]}" = "${0}" ]` guard aborts here with 'unbound variable'.
+guard_err="${work}/guard_stderr"
+PATH=/nonexistent/dist-ai-stub /bin/bash < "${subject}" >/dev/null 2>"${guard_err}" || true
+if ! grep --quiet 'unbound variable' -- "${guard_err}" && grep --quiet 'adduser' -- "${guard_err}"; then
+  pass "source-guard lets stdin-fed execution past it under nounset (no BASH_SOURCE abort)"
+else
+  fail "source-guard aborted stdin-fed execution: $(tr '\n' ' ' < "${guard_err}")"
+fi
+
 if [ "${failures}" -ne 0 ]; then
   printf '%s\n' "FAILED: ${failures} assertion(s)." >&2
   exit 1
 fi
-printf '%s\n' "OK: enforce_dir_mode strips setuid/setgid from lock dirs."
+printf '%s\n' "OK: enforce_dir_mode strips setuid/setgid from lock dirs; source-guard is stdin-safe."
