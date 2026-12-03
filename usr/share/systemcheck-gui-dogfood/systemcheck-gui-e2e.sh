@@ -145,23 +145,40 @@ verify_display_tall() {
 ## so a stale `wayland-0` neither hides OUR labwc (when labwc reuses that freed name) nor
 ## is itself mistaken for the new socket. No lock file -> treat as not-live (junk).
 socket_live() {
-  local lock="${1}.lock" fd
-  [ -e "${lock}" ] || return 1
+  local lock="${1}.lock" fd rc
+  ## Require a REGULAR lock file. `[ -e ]` would accept a FIFO, and the blocking
+  ## `exec {fd}<` below would then wait forever for a writer -- hanging the whole
+  ## e2e. libwayland's lock is always a regular file; `-f` also dereferences, so a
+  ## symlink pointing at a FIFO is rejected too. Anything else -> not-live (junk).
+  [ -f "${lock}" ] || return 1
   ## Open the lock OURSELVES, so "no holder" (our non-blocking flock ACQUIRES ->
   ## stale) is told apart from "cannot even test it" (open fails: a permission
-  ## denial on the lock, or a non-regular/odd path). A bare `flock -n <path> true`
-  ## conflated the two -- flock exits nonzero BOTH when the lock is held AND when
-  ## it cannot open the file (e.g. exit 66 on a chmod-000 lock), so an UNTESTABLE
-  ## lock read as HELD and a stale/unrelated socket could be taken for the live
-  ## display. An untestable lock is treated as NOT live, never as held.
+  ## denial on the lock, e.g. a chmod-000 lock -> return 1 here). An untestable
+  ## lock is treated as NOT live, never as held.
   exec {fd}<"${lock}" 2>/dev/null || return 1
-  if flock -n "${fd}" 2>/dev/null; then
-    ## acquired -> no compositor holds it -> stale leftover (closing releases it)
-    exec {fd}<&- 2>/dev/null || true
-    return 1
-  fi
+  ## `-E 42`: with `-n`, a CONFLICT (another process holds the lock) exits 42, and
+  ## acquisition exits 0. Any OTHER non-zero is an flock ERROR (binary missing ->
+  ## 127, usage, OS error) -- untestable, NOT a held lock. Branching only on
+  ## success-vs-failure (the old `if flock ...`) wrongly read every such error as
+  ## "held/live", so a stale socket plus a broken flock could be taken for the live
+  ## display. Classify explicitly; an error is treated as NOT live, never as held.
+  flock -n -E 42 "${fd}" 2>/dev/null
+  rc="$?"
   exec {fd}<&- 2>/dev/null || true
-  return 0
+  case "${rc}" in
+    0)
+      ## acquired -> no compositor holds it -> stale leftover
+      return 1
+      ;;
+    42)
+      ## conflict -> a compositor holds it -> live
+      return 0
+      ;;
+    *)
+      ## flock error -> untestable -> NOT live, never held
+      return 1
+      ;;
+  esac
 }
 
 main() {

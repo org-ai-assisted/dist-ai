@@ -255,6 +255,50 @@ else
   printf '%s\n' "SKIP: S1 untestable-lock canary needs non-root (root opens a chmod-000 lock regardless)"
 fi
 
+## socket_live runs in a CHILD shell for the two canaries below, so a broken-flock PATH and a
+## potential hang are isolated from THIS test shell. Export the already-sourced subject function.
+export -f socket_live
+
+## S1 F2 CANARY: a broken flock (missing/usage/OS error -> any non-conflict exit) must read as
+## NOT live. socket_live's `flock -n -E 42` makes a CONFLICT exit 42; any other non-zero is an
+## flock error, not a held lock. The old `if flock ...; then` branched only on success, so EVERY
+## error (e.g. flock missing -> 127) wrongly read as held/live -- a stale socket plus a broken
+## flock taken for the live display. Reproduce with an erroring flock stub FIRST on PATH (the real
+## flock used by the held-lock canary above is untouched -- a child shell sees only the stub).
+s_err="${workdir}/wayland-6"
+touch -- "${s_err}.lock"
+s_stub="${workdir}/flock-stub"
+mkdir --parents -- "${s_stub}"
+printf '%s\n' '#!/bin/sh' 'exit 127' > "${s_stub}/flock"
+chmod +x -- "${s_stub}/flock"
+s_err_rc=0
+## $1 is the CHILD shell's positional parameter -- single-quoted so it expands there, not here.
+# shellcheck disable=SC2016
+env PATH="${s_stub}:${PATH}" bash -c 'socket_live "$1"' _ "${s_err}" || s_err_rc="$?"
+if [ "${s_err_rc}" -ne 0 ]; then
+  pass "S1: an flock error (untestable) is not live (not conflated with held)"
+else
+  fail "S1: socket_live called a socket live when flock errored -- a stale socket plus a broken flock would be taken for the live display"
+fi
+
+## S1 F3 CANARY: a FIFO at the lock path must not hang. The old `[ -e ]` accepted a FIFO, then the
+## blocking `exec {fd}<` waited forever for a writer -> socket_live and the whole e2e hang (never
+## reach cleanup). Run under `timeout` in a child shell so the OLD hang is caught as rc 124 instead
+## of wedging THIS test. The fix requires a regular file (`-f`), so a FIFO returns not-live at once.
+f3_sock="${workdir}/wayland-5"
+mkfifo -- "${f3_sock}.lock"
+f3_rc=0
+## $1 is the CHILD shell's positional parameter -- single-quoted so it expands there, not here.
+# shellcheck disable=SC2016
+timeout --kill-after=5 5 bash -c 'socket_live "$1"' _ "${f3_sock}" || f3_rc="$?"
+if [ "${f3_rc}" -eq 124 ]; then
+  fail "S1: socket_live HANGS on a FIFO lock (blocking open never returns) -- the whole e2e would hang"
+elif [ "${f3_rc}" -eq 1 ]; then
+  pass "S1: a FIFO at the lock path is rejected (not-live) without hanging"
+else
+  fail "S1: socket_live on a FIFO lock returned rc=${f3_rc} (expected 1, not-live)"
+fi
+
 ## --- W1: the wrapper (systemcheck-gui-dogfood) judges a run by MARKERS, fail CLOSED --------
 ## Drive the REAL wrapper with the external `sandbox` transport stubbed to fabricate ./out:
 ## success needs popup.png AND the positive teardown-ok, with NO teardown-failed of any type.
