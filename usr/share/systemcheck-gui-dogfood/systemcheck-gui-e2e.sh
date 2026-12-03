@@ -181,6 +181,38 @@ socket_live() {
   esac
 }
 
+## True if PID holds PATH open (an fd in /proc/<pid>/fd resolves to it). Ties the chosen
+## wayland socket to OUR labwc: libwayland keeps `<name>.lock` open (a REGULAR file, so its
+## fd readlinks to the path -- the listening socket fd would only show `socket:[inode]`) for
+## the display's lifetime. socket_live proves SOME holder exists; this proves it is ours, so a
+## concurrent FOREIGN compositor that wins the sorted glob is never bound-to and captured.
+holder_is_labwc() {
+  local path="${1}" pid="${2}" fd target
+  [ -n "${pid}" ] || return 1
+  [ -d "/proc/${pid}/fd" ] || return 1
+  for fd in "/proc/${pid}/fd"/*; do
+    target="$(readlink -- "${fd}" 2>/dev/null)" || continue
+    if [ "${target}" = "${path}" ]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+## Remove any QUEUED GUI popup spool files for our uid before the systemcheck run, so the only
+## popup the daemon draws (and grim captures) is systemcheck's OWN output. Without this a
+## stale/queued popup of ANY identifier, redrawn by the restarted daemon, clears the height-only
+## capture gate -- a false success unrelated to systemcheck. Scoped to the popup-DRAWING files
+## (`_messagex`, `_passivepopupqueuex`); progressbar fifos are left untouched.
+preclear_gui_spool() {
+  local spool="${1}" f
+  [ -d "${spool}" ] || return 0
+  for f in "${spool}"/*_messagex "${spool}"/*_passivepopupqueuex; do
+    [ -e "${f}" ] || continue
+    safe-rm --force -- "${f}"
+  done
+}
+
 main() {
   trap cleanup EXIT
 
@@ -226,7 +258,9 @@ main() {
       ## compositor behind it, so it must never be picked as OUR new display.
       if [ -S "${s}" ] && socket_live "${s}"; then
         b="$(basename -- "${s}")"
-        if [ -z "${pre_sockets[${b}]:-}" ]; then
+        ## New AND live is not enough: a concurrent foreign compositor can create a socket
+        ## after the snapshot and win the sorted glob. Require OUR labwc to be the lock holder.
+        if [ -z "${pre_sockets[${b}]:-}" ] && holder_is_labwc "${s}.lock" "${labwc_pid}"; then
           wd="${b}"
           break
         fi
@@ -256,6 +290,9 @@ main() {
     return 0
   fi
   env_wired="yes"
+  ## Clear any queued popup BEFORE the restart, so the restarted daemon starts with an empty
+  ## spool and the only popup drawn is the systemcheck run's own (step 3).
+  preclear_gui_spool "/run/msgcollector/$(id -u)"
   systemctl --user set-environment WAYLAND_DISPLAY="${wd}" QT_QPA_PLATFORM=wayland XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR}"
   systemctl --user restart msgcollector-gui.service
   sleep 1
@@ -263,8 +300,14 @@ main() {
 
   ## 3. the real full systemcheck GUI run. Synchronous: it writes every spool message
   ## then exits; the daemon draws the popup ASYNCHRONOUSLY afterwards.
-  systemcheck --verbose --leak-tests --gui >"${out}/systemcheck.log" 2>&1 || true
-  printf '%s\n' "systemcheck finished; polling for the popup to render..."
+  local sc_rc=0
+  systemcheck --verbose --leak-tests --gui >"${out}/systemcheck.log" 2>&1 || sc_rc="$?"
+  printf '%s\n' "${sc_rc}" > "${out}/systemcheck.rc"
+  ## Record rc for diagnostics but do NOT gate the capture on sc_rc==0: systemcheck exits 1
+  ## for BENIGN findings (pending apt updates, a degraded service) -- the normal case this
+  ## tool captures. The false-green defense is the spool PRE-CLEAR above (the captured popup
+  ## is necessarily systemcheck's own output), not the exit status. Do NOT add an rc==0 gate.
+  printf '%s\n' "systemcheck finished (rc=${sc_rc}); polling for the popup to render..."
 
   ## 4. poll for the daemon-drawn popup to appear + settle, then capture it.
   local captured="no" h h2

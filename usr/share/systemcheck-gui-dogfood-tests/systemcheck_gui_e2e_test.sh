@@ -299,6 +299,48 @@ else
   fail "S1: socket_live on a FIFO lock returned rc=${f3_rc} (expected 1, not-live)"
 fi
 
+## --- S2 F4: holder_is_labwc (the chosen socket must be OUR labwc's, not a foreign one) -------
+## The discovery loop binds "new + live" only; a concurrent foreign compositor can win the sorted
+## glob. holder_is_labwc ties the socket to our labwc_pid via /proc/<pid>/fd. Prove it discriminates:
+## a process that HOLDS the lock open is recognized; one that does not is rejected.
+## Hold one lock open in THIS shell (so $$ is a real holder via /proc/$$/fd) and leave a second
+## lock un-opened. No background process -- the suite stubs `sleep`, so a sleeping holder would
+## die at once. The subject reads /proc/<pid>/fd, which works for our own readable process.
+h_lock="${workdir}/wayland-3.lock"
+h_other="${workdir}/wayland-4.lock"
+touch -- "${h_lock}" "${h_other}"
+exec {h_myfd}<"${h_lock}"
+f4_hold_rc=0
+holder_is_labwc "${h_lock}" "$$" || f4_hold_rc="$?"
+f4_non_rc=0
+holder_is_labwc "${h_other}" "$$" || f4_non_rc="$?"
+exec {h_myfd}<&-
+if [ "${f4_hold_rc}" -eq 0 ] && [ "${f4_non_rc}" -ne 0 ]; then
+  pass "S2 F4: holder_is_labwc binds only the holder (recognizes a held lock, rejects an un-held one)"
+else
+  fail "S2 F4: holder_is_labwc hold_rc=${f4_hold_rc} non_rc=${f4_non_rc} (want 0 and non-0) -- a foreign compositor's socket could be captured"
+fi
+
+## --- S2 F5: preclear_gui_spool (only systemcheck's OWN popup may satisfy the capture) ---------
+## The capture gate is height-only; a stale/queued popup redrawn by the restarted daemon would
+## false-green it. preclear_gui_spool removes the popup-DRAWING spool files before the run; a
+## progressbar fifo and unrelated files must survive.
+f5_spool="${workdir}/spool"
+mkdir --parents -- "${f5_spool}"
+touch -- "${f5_spool}/systemcheck_messagex" "${f5_spool}/foo_passivepopupqueuex" "${f5_spool}/bar_other"
+mkfifo -- "${f5_spool}/baz_0_fifo"
+preclear_gui_spool "${f5_spool}"
+f5_ok=yes
+if [ -e "${f5_spool}/systemcheck_messagex" ]; then f5_ok=no; fi
+if [ -e "${f5_spool}/foo_passivepopupqueuex" ]; then f5_ok=no; fi
+if [ ! -e "${f5_spool}/bar_other" ]; then f5_ok=no; fi
+if [ ! -p "${f5_spool}/baz_0_fifo" ]; then f5_ok=no; fi
+if [ "${f5_ok}" = yes ]; then
+  pass "S2 F5: preclear removes queued popup drawers, keeps fifos and unrelated files"
+else
+  fail "S2 F5: preclear_gui_spool did not clear exactly the popup drawers -- a stale popup could false-green the capture"
+fi
+
 ## --- W1: the wrapper (systemcheck-gui-dogfood) judges a run by MARKERS, fail CLOSED --------
 ## Drive the REAL wrapper with the external `sandbox` transport stubbed to fabricate ./out:
 ## success needs popup.png AND the positive teardown-ok, with NO teardown-failed of any type.
