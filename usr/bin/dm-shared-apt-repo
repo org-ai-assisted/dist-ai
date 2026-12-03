@@ -348,7 +348,7 @@ do_attach_kvm() {
    esac
    ## The guest mounts the 'shared' TAG at ${guest_mount} via mnt-shared-kvm.service ->
    ## mount-shared kvm. The share is READ-WRITE mapped, NOT read-only like the vbox arm:
-   ## mount-shared's 9p arm chown/chmods the mounted root to re-apply the kvmsf group, and a
+   ## mount-shared's 9p arm chown/chmods the mount root and the per-account subdirs, and a
    ## <readonly/> device would make that EROFS -> the shipped guest service fails. accessmode=
    ## mapped virtualizes only ownership/mode/special-file METADATA into host user.virtfs.*
    ## xattrs; file DATA writes DO pass through to the backing repo files -- so a guest CAN mutate

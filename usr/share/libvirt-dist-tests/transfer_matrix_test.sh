@@ -178,8 +178,7 @@ if [ -n "${missing_qemu}" ]; then
   exit 78  ## style-ok: allow-skip: the qemu/libvirt stack is an opt-in apt set, absent in the core lane
 fi
 
-## Seeding the overlay (qemu-nbd attach + partition mount) needs root; running as
-## root also makes user/sysmaint genuine NON-owner kvmsf members (group access).
+## Seeding the overlay (qemu-nbd attach + partition mount) needs root.
 if [ "$(id -u)" -ne 0 ]; then
   printf '%s\n' "SKIP: the transfer matrix needs root to seed the disk image via qemu-nbd" >&2
   exit 78  ## style-ok: allow-skip: a boot+nbd lane cannot run unprivileged
