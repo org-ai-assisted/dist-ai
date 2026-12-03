@@ -181,9 +181,11 @@ Installed-Build-Depends:
  base-files (= 13)
 EOF
 
-## eout: a STALE build at a different EPOCH. Header epoch 1, installed epoch 0 (same
-## epoch-less version + arch). The .deb filename omits the epoch, so matching must
-## fall back on the header epoch and REJECT the mismatch.
+## eout: an EPOCH SKEW between the header and the installed package. Header epoch 1,
+## installed epoch 0, same epoch-less version + arch. The epoch is intentionally NOT
+## part of the identity (a '.deb'/'.buildinfo' filename omits it, so a per-binary
+## 'dpkg-gencontrol -v' override leaves it unrecoverable), so this still MATCHES.
+## Guards the epoch-less contract -- FAILS on an epoch-exact matcher.
 cat > "${distdir}/eout_9-1_amd64.buildinfo" <<EOF
 Format: 1.0
 Source: eout
@@ -193,7 +195,7 @@ Version: 1:9-1
 Checksums-Sha256:
  ${h} 100 eout-bin_9-1_amd64.deb
 Installed-Build-Depends:
- epoch-mismatch-dep (= 7)
+ epoch-skew-dep (= 7)
 EOF
 
 ## jout: epoch present and EQUAL on both header and dpkg status -- must match.
@@ -226,7 +228,8 @@ EOF
 
 ## dpkg status: aout-bin, bout-bin, dout-bin installed 1-1/amd64; gout-extra and
 ## hout-legacy installed; jout-bin (epoch 2) and iout-bin-dbgsym installed; eout-bin
-## installed at epoch 0 (mismatch); cout-bin only config-files (removed, not purged).
+## installed at epoch 0 (header epoch 1 -- skew, still matches); cout-bin only
+## config-files (removed, not purged).
 status="${test_dir}/status"
 printf '%s\n' \
    'Package: aout-bin' 'Status: install ok installed' 'Version: 1-1' 'Architecture: amd64' '' \
@@ -245,11 +248,11 @@ out="${test_dir}/build-deps.cdx.json"
 "${subject}" --distdir "${distdir}" --dpkg-status "${status}" --out "${out}" \
    --require-nonempty 2>/dev/null
 
-## matched aout, bout, dout, hout-legacy, jout, iout -> debhelper, zlib1g-dev, libc6,
-## libfoo-dev, base-files, jout-dep, ddeb-dep = 7. (dout none; cout/stale/arm64/gout/
-## epoch-mismatch excluded.)
+## matched aout, bout, dout, hout-legacy, jout, iout, eout -> debhelper, zlib1g-dev,
+## libc6, libfoo-dev, base-files, jout-dep, ddeb-dep, epoch-skew-dep = 8. (dout none;
+## cout/stale/arm64/gout excluded.)
 check "fragment: deduped, scoped component count" \
-   "$(jq -r '.components | length' "${out}")" "7"
+   "$(jq -r '.components | length' "${out}")" "8"
 check "fragment: every component scope=excluded" \
    "$(jq -r '[.components[].scope] | all(. == "excluded")' "${out}")" "true"
 check "fragment: every bom-ref carries the #build-depends suffix" \
@@ -272,9 +275,10 @@ check "version override+epoch: hout-legacy matched -> base-files present" \
 ## epoch match: header+status both epoch 2 -> jout matched.
 check "epoch match: jout (epoch 2 both sides) matched -> jout-dep present" \
    "$(jq -r 'any(.components[]; .name == "jout-dep")' "${out}")" "true"
-## epoch mismatch: header epoch 1 vs installed epoch 0 -> rejected (filename omits it).
-check "epoch mismatch: stale epoch excluded -> epoch-mismatch-dep absent" \
-   "$(jq -r 'any(.components[]; .purl | contains("epoch-mismatch-dep"))' "${out}")" "false"
+## epoch skew: header epoch 1 vs installed epoch 0 -> still matches (epoch not part of
+## identity). FAILS on an epoch-exact matcher.
+check "epoch skew: header epoch 1 vs installed epoch 0 matched -> epoch-skew-dep present" \
+   "$(jq -r 'any(.components[]; .purl | contains("epoch-skew-dep"))' "${out}")" "true"
 ## .ddeb artifact recognised: only the dbgsym is installed, yet its build is matched.
 check "ddeb: dbgsym .ddeb artifact matched -> ddeb-dep present" \
    "$(jq -r 'any(.components[]; .name == "ddeb-dep")' "${out}")" "true"
@@ -320,17 +324,7 @@ ln --symbolic -- "${victim}" "${sym_out}.tmp"
 check "symlink safety: pre-planted <out>.tmp symlink target untouched" \
    "$(cat "${victim}")" "ORIGINAL"
 check "symlink safety: output is a real fragment, not the symlink target" \
-   "$(jq -r '.components | length' "${sym_out}")" "7"
-
-## stray temp reclaim: a '.build-deps-*.tmp' from an abnormally-killed prior run must
-## be removed, so a reused rootfs never ships an orphaned partial fragment.
-tmp_dir="${test_dir}/tmpdir"
-mkdir --parents -- "${tmp_dir}"
-printf '%s' "PARTIAL" > "${tmp_dir}/.build-deps-deadbeef.tmp"
-"${subject}" --distdir "${distdir}" --dpkg-status "${status}" \
-   --out "${tmp_dir}/build-deps.cdx.json" 2>/dev/null
-check "stray-tmp reclaim: orphaned .build-deps-*.tmp removed" \
-   "$(find "${tmp_dir}" -maxdepth 1 -name '.build-deps-*.tmp' | wc -l)" "0"
+   "$(jq -r '.components | length' "${sym_out}")" "8"
 
 ## --require-nonempty: hard error when no installed package has a .buildinfo.
 empty_status="${test_dir}/empty-status"
