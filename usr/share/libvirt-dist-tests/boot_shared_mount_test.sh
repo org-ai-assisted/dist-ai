@@ -429,6 +429,19 @@ main() {
     fail "mount-shared virtiofs branch contains a chown/chmod (would mutate the host dir)"
   fi
 
+  ## 1d. Static: the mount-shared 9p branch REPORTS a failed chown/chmod (warns, no
+  ##     silent '|| true'), so a group fixup that fails cannot pass unnoticed -- the
+  ##     exact regression (group access silently NOT applied, invisible in the
+  ##     journal) the warning exists to prevent. Fails on the pre-fix '|| true' form.
+  local ninep_arm
+  ninep_arm="$(awk '/^ *9p\)/{f=1} f && $0 !~ /^ *##/ {print} f&&/;;/{exit}' "${mount_shared_src}")"
+  if grep --quiet --fixed-strings 'WARNING' <<< "${ninep_arm}" \
+    && ! grep --quiet --extended-regexp '(chown|chmod).*\|\|[[:space:]]*true' <<< "${ninep_arm}"; then
+    pass "mount-shared 9p branch warns on a failed chown/chmod (no silent '|| true')"
+  else
+    fail "mount-shared 9p branch swallows a failed chown/chmod silently (group fixup could fail invisibly)"
+  fi
+
   ## 2. Drive the REAL user-setup: define the domains + attach the 9p share. It
   ##    requires the dir the install created and fails loud otherwise.
   HOME="${test_home}" XDG_STATE_HOME="${test_home}/.local/state" "${user_setup}"
