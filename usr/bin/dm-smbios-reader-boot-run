@@ -129,11 +129,11 @@ if [ "${arch}" != 'amd64' ] && [ "${arch}" != 'arm64' ]; then
    exit 2
 fi
 if [ "${backend}" = 'virtualbox' ]; then
-   ## VBox is pre-provisioned on the image-test server (see the vbox-image-testing
+   ## VBox is pre-provisioned on the image-test server (see the vbox-kvm-image-testing
    ## skill), never apt-installed here -- require it LOUDLY (hard dependency, not a
    ## skip) and install no qemu runtime.
    if ! type -P VBoxManage >/dev/null 2>&1; then
-      printf '%s\n' "${BASH_SOURCE[0]}: --target virtualbox needs VBoxManage (install VirtualBox; see the vbox-image-testing skill); a hard dependency, not a skip." >&2
+      printf '%s\n' "${BASH_SOURCE[0]}: --target virtualbox needs VBoxManage (install VirtualBox; see the vbox-kvm-image-testing skill); a hard dependency, not a skip." >&2
       exit 2
    fi
 else

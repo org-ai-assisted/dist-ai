@@ -72,7 +72,7 @@ is booted and how the serial console is reached.
 ### VBox lane: items to confirm in the live server integration test
 
 The pure logic + argv builders are unit-tested without a VBox host; these need the
-real VirtualBox 7.x server (see the `vbox-image-testing` skill) to confirm:
+real VirtualBox 7.x server (see the `vbox-kvm-image-testing` skill) to confirm:
 
 - **EFI DMI.** The `pcbios` DMI extradata keys supply SeaBIOS; whether an EFI /
   efi-secureboot guest reads the SAME keys is VBox-version-dependent. If it does not,
