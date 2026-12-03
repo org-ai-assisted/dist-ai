@@ -61,12 +61,13 @@ if [ "$(id -u)" -eq 0 ]; then
    fi
    runtime_dir="/run/user/$(id -u "${test_user}")"
    install -d -m 0700 -o "${test_user}" -g "${test_user}" "${runtime_dir}"
-   acl_grant_repo_access "${test_user}" "${LIBVIRT_DIST_REPO:-}"
-   ## Revoke on ANY exit (error or signal included), so a failed/interrupted run never
-   ## leaves the throwaway user's ACL grant on the checkout.
+   ## Revoke on ANY exit (error or signal included). Armed BEFORE the grant so a grant
+   ## that fails partway under errexit still cleans up (revoke tolerates an empty/partial
+   ## grant), never leaving the throwaway user's ACL on the checkout.
    # shellcheck disable=SC2317  # invoked indirectly via the EXIT trap below
    acl_revoke_on_exit() { acl_revoke_repo_access "${test_user}" "${LIBVIRT_DIST_REPO:-}"; }
    trap acl_revoke_on_exit EXIT
+   acl_grant_repo_access "${test_user}" "${LIBVIRT_DIST_REPO:-}"
    reexec_rc=0
    ## TMPDIR=/tmp: when invoked as root, libpam-tmpdir leaves TMPDIR pointing at
    ## root's private /tmp/user/0, which the throwaway user cannot write -- its
