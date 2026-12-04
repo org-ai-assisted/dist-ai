@@ -209,6 +209,17 @@ repo3="$(make_repo)"
 git -C "${repo3}" remote add "${DM_GITHUB_MIRROR}" "git@github.com:${DM_GITHUB_MIRROR}/testrepo.git"
 run_mirror_push "${repo3}" false
 assert_rejected "unsigned branch tip is rejected by the push-time signature gate"
+## Bind the rejection to the SIGNATURE gate itself, not just any nonzero exit:
+## the valid url passes step 1/2, so a nonzero-without-push could otherwise come
+## from an unrelated failure in the push path and still read as a signature
+## rejection. Require the gate's own diagnostic. (The gate fails closed on ANY
+## verify-commit non-zero, including a missing verify dependency -- that is the
+## intended behavior, so matching this message is sufficient.)
+if grep --quiet --fixed-strings -- 'commit signature verification failed' <<< "${run_out}"; then
+  pass "the unsigned-tip rejection came from the signature gate (its diagnostic is present)"
+else
+  fail "unsigned-tip rejection did not originate in the signature gate: '${run_out}'"
+fi
 
 ## 4. Each known-good mirror url FORM is accepted and reaches the push (verify
 ##    stubbed). Guards against the anchored match over-rejecting a real remote.
