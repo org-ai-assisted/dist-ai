@@ -17,6 +17,11 @@ future change.
 
 --e2e category: requires clearnet egress to port 22. A connection failure fails
 the gate (never a silent pass); reachability plus hardening is the contract.
+
+The scan forces IPv4 (-4): the production hosts serve ssh on IPv4 but REFUSE
+IPv6:22, so an IPv6-capable scanner that let ssh-audit default to the AAAA address
+would get ECONNREFUSED and false-fail the gate (observed from the IPv6-enabled OVH
+test sandbox; the hardened policy passes cleanly over IPv4).
 """
 
 import os
@@ -60,8 +65,11 @@ def _scan_host(ssh_audit, host, timeout=SSH_AUDIT_TIMEOUT):
     """Scan one host against the hardened policy. Return a failure description, or
     None on an exact policy match. A timeout (stalled host) is a FAILURE, not a hang."""
     try:
+        ## -4: force IPv4. The production hosts serve ssh on IPv4 and refuse IPv6:22, so
+        ## without this an IPv6-capable scanner defaults to the AAAA address and gets
+        ## ECONNREFUSED -- a false gate failure, not a hardening regression.
         result = subprocess.run(
-            [ssh_audit, "--policy", SERVER_POLICY, "--", host],
+            [ssh_audit, "-4", "--policy", SERVER_POLICY, "--", host],
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -114,3 +122,18 @@ def test_stalled_host_fails_not_hangs(tmp_path):
     assert elapsed < 4, (
         f"the scan did not bound the stall (took {elapsed:.1f}s); the timeout is not enforced"
     )
+
+
+def test_scan_forces_ipv4(tmp_path):
+    """REGRESSION: the production hosts serve ssh on IPv4 but REFUSE IPv6:22, so an IPv6-capable
+    scanner that lets ssh-audit default to the AAAA address gets ECONNREFUSED and FALSE-FAILS the
+    gate (seen from the OVH sandbox). _scan_host must invoke ssh-audit with -4. No egress: a stub
+    records its argv. CANARY: drop -4 from _scan_host and the argv assertion goes RED."""
+    argv_log = tmp_path / "argv.log"
+    stub = tmp_path / "ssh-audit-stub"
+    stub.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{argv_log}"\nexit 0\n')
+    stub.chmod(0o755)
+    result = _scan_host(str(stub), "example.test")
+    assert result is None, f"a policy-matching (rc 0) scan must report no failure, got: {result!r}"
+    recorded = argv_log.read_text().splitlines()
+    assert "-4" in recorded, f"ssh-audit must be invoked with -4 (IPv4); got argv: {recorded}"
