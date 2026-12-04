@@ -194,6 +194,26 @@ class _FakeBootingGetty(_FakeGetty):
         return super().read_nonblocking(size=size, timeout=timeout)
 
 
+class _EchoingGetty(_FakeGetty):
+    """A shell that ECHOES each submitted line back (a cooked-mode serial tty), until
+    `stty -echo` turns it off -- models the real console whose echo pollutes exec_line
+    output. disable_echo() must silence it so exec_line returns the command's stdout only.
+    """
+
+    def __init__(self, pid, exec_rc=0, **kw):
+        super().__init__(pid, exec_rc=exec_rc, state="shell", buf="\nhostname% ", **kw)
+        self.echo = True
+
+    def _accept_line(self, line):
+        if "stty -echo" in line:
+            self.echo = False
+            return
+        if self.echo:
+            ## a cooked-mode tty echoes the typed line back onto the wire
+            self.buf += line + "\n"
+        super()._accept_line(line)
+
+
 def _session(child, timeout=30, clock=None):
     if clock is None:
         return serialdrive.SerialSession(child, timeout=timeout)
@@ -441,3 +461,17 @@ def test_close_process_backed_session_uses_force():
     fake = _FakeSpawn()
     serialdrive.SerialSession(fake, timeout=1).close()
     assert fake.force is True
+
+
+def test_disable_echo_cleans_exec_output():
+    ## A getty login lands in a cooked-mode shell that ECHOES the typed command, so exec_line
+    ## output is polluted with the echoed command line (the sentinel printf's literal is the
+    ## tell). disable_echo() runs `stty -echo` so subsequent exec_line output is the real
+    ## stdout only. RED on the old code: SerialSession has no disable_echo (AttributeError).
+    getty = _EchoingGetty(os.getpid(), exec_rc=0)
+    session = _session(getty)
+    assert session.disable_echo() is True
+    rc, output = session.exec_line("true")
+    assert rc == 0
+    assert "printf" not in output
+    assert "stty -echo" not in output

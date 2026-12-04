@@ -305,6 +305,18 @@ class SerialSession:
             "systemctl is-system-running --wait >/dev/null 2>&1; printf '%s\\n'" % token)
         self.read_until(token, timeout)
 
+    def disable_echo(self):
+        """Turn OFF the guest tty echo so exec_line output is not polluted by the echoed
+        command (a getty login lands in a cooked-mode shell that echoes its input). Resync via
+        the split-token probe, then drop the accumulated echo/probe noise so the next exec_line
+        reads real output only. Best-effort: an in-guest stty failure is swallowed; a dead shell
+        surfaces as the probe returning False. Callers that need clean stdout (kvm-exec-local)
+        invoke this once after login; the boot-test lane does not."""
+        self.send_line("stty -echo 2>/dev/null")
+        ok = self._probe_shell_ready(_SHELL_DETECT_ROUNDS, _SHELL_DETECT_PROBE_S)
+        self._accum[0] = ""
+        return ok
+
     def exec_line(self, payload, timeout=None):
         """Run a pre-built shell line and return (rc, output). rc is the authoritative
         exit code; output is the text emitted before the sentinel. Returns (None, "") on
