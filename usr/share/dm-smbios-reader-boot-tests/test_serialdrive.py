@@ -65,6 +65,8 @@ class _FakeGetty:
         self.account = account
         self.password = password
         self.exec_rc = exec_rc
+        ## Payload stdout the shell emits BETWEEN the START and rc markers (default: none).
+        self._exec_output = ""
         ## Optional shared virtual clock; None keeps the real wall clock, so tests
         ## that do not opt in are unchanged.
         self._clock = clock
@@ -121,10 +123,18 @@ class _FakeGetty:
             assert match is not None
             self.buf += "DM<>%s<>\n" % match.group(0)
         elif "DMRC" in line:
-            match = re.search(r"DMRC\d+", line)
-            assert match is not None
-            sentinel = match.group(0)
-            self.buf += "%s:%d:%s\n" % (sentinel, self.exec_rc, sentinel)
+            ## exec_line brackets the payload between a START marker and the rc marker. Emit the
+            ## executed OUTPUT of both printfs (the ':<digits>:' form the marker regex matches),
+            ## with the payload stdout in between -- the echoed command (literal '%s') is left to
+            ## the echoing subclass and is NOT reproduced here. Tolerant of the old single-marker
+            ## form (no START) so the pre-fix exec_line still drives the fake for the canary.
+            rc = re.search(r"DMRC(\d+(?:_\d+)?)", line)
+            assert rc is not None
+            start = re.search(r"DMSTART(\d+(?:_\d+)?)", line)
+            if start is not None:
+                self.buf += "DMSTART%s:%s:\n" % (start.group(1), start.group(1).split("_")[-1])
+            self.buf += self._exec_output
+            self.buf += "DMRC%s:%d:DMRC%s\n" % (rc.group(1), self.exec_rc, rc.group(1))
         elif line.strip() == "exit":
             ## login()'s logout of a leftover shell: the login shell exits and serial-getty
             ## respawns a fresh prompt, so the next thing on the wire is 'login:' again.
@@ -195,22 +205,17 @@ class _FakeBootingGetty(_FakeGetty):
 
 
 class _EchoingGetty(_FakeGetty):
-    """A shell that ECHOES each submitted line back (a cooked-mode serial tty), until
-    `stty -echo` turns it off -- models the real console whose echo pollutes exec_line
-    output. disable_echo() must silence it so exec_line returns the command's stdout only.
-    """
+    """A shell that ECHOES each submitted line back onto the wire -- a cooked-mode serial tty, or
+    the grml-zsh zle line editor. Models the real console whose command echo would pollute
+    exec_line output; exec_line must exclude it by BRACKETING the payload between its START and rc
+    markers, with NO reliance on an echo-off step."""
 
     def __init__(self, pid, exec_rc=0, **kw):
         super().__init__(pid, exec_rc=exec_rc, state="shell", buf="\nhostname% ", **kw)
-        self.echo = True
 
     def _accept_line(self, line):
-        if "stty -echo" in line:
-            self.echo = False
-            return
-        if self.echo:
-            ## a cooked-mode tty echoes the typed line back onto the wire
-            self.buf += line + "\n"
+        ## a cooked-mode / zle tty echoes the typed line back onto the wire, verbatim
+        self.buf += line + "\n"
         super()._accept_line(line)
 
 
@@ -451,15 +456,20 @@ def test_close_process_backed_session_uses_force():
     assert fake.force is True
 
 
-def test_disable_echo_cleans_exec_output():
-    ## A getty login lands in a cooked-mode shell that ECHOES the typed command, so exec_line
-    ## output is polluted with the echoed command line (the sentinel printf's literal is the
-    ## tell). disable_echo() runs `stty -echo` so subsequent exec_line output is the real
-    ## stdout only. RED on the old code: SerialSession has no disable_echo (AttributeError).
+def test_exec_line_excludes_echoed_command():
+    ## A getty login lands in a shell that ECHOES the typed command (cooked tty, or the grml-zsh
+    ## zle editor that `stty -echo` cannot silence). exec_line must return ONLY the payload's
+    ## stdout, not the echoed command line -- by bracketing the payload between its START and rc
+    ## markers, with NO echo-off step. RED on the pre-fix exec_line (output = everything before
+    ## the rc marker, so the echoed `printf ... ( cmd ) ...` line leaks into output).
     getty = _EchoingGetty(os.getpid(), exec_rc=0)
+    getty._exec_output = "payload-stdout\n"
     session = _session(getty)
-    assert session.disable_echo() is True
-    rc, output = session.exec_line("true")
+    rc, output = session.exec_line("some-cmd --flag")
     assert rc == 0
+    ## the real stdout is returned...
+    assert output.strip() == "payload-stdout"
+    ## ...and NONE of the echoed command line (its printf/subshell/marker text) leaks in.
     assert "printf" not in output
-    assert "stty -echo" not in output
+    assert "some-cmd" not in output
+    assert "DMSTART" not in output and "DMRC" not in output

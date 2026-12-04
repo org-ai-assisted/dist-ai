@@ -11,7 +11,9 @@ Shared by dm-smbios-reader-image-test (qemu/vbox boot-and-check) and kvm-exec-lo
 (virsh ttyconsole), so the proven pexpect machinery lives in ONE place:
 - match on our OWN accumulated buffer (read_nonblocking, not pexpect.expect, which is
   unreliable on a noisy console),
-- read each command's AUTHORITATIVE exit code from a unique per-process sentinel,
+- read each command's AUTHORITATIVE exit code from a unique per-command sentinel, bracketing
+  its stdout so the shell's command echo (incl. zsh zle, which `stty -echo` cannot silence) is
+  excluded,
 - pace input past the guest line editor, decode leniently (the console emits non-UTF-8
   framing noise and read_nonblocking chops multi-byte chars at the byte boundary).
 
@@ -75,6 +77,9 @@ class SerialSession:
         ## Tokens are per-PROCESS: the host side and (for a fake child) the test share one
         ## PID, so the sentinel the guest echoes is the one this side greps for.
         self._pid = os.getpid()
+        ## ...and per-COMMAND: each exec_line bumps this so its START/rc markers are unique,
+        ## and a stale marker left in the buffer by an earlier command cannot be re-matched.
+        self._exec_seq = 0
 
     @classmethod
     def from_argv(cls, argv, timeout, log=None):
@@ -282,42 +287,44 @@ class SerialSession:
             "systemctl is-system-running --wait >/dev/null 2>&1; printf '%s\\n'" % token)
         self.read_until(token, timeout)
 
-    def disable_echo(self):
-        """Turn OFF the guest tty echo so exec_line output is not polluted by the echoed
-        command (a getty login lands in a cooked-mode shell that echoes its input). Resync via
-        the split-token probe, then drop the accumulated echo/probe noise so the next exec_line
-        reads real output only. Best-effort: an in-guest stty failure is swallowed; a dead shell
-        surfaces as the probe returning False. Callers that need clean stdout (kvm-exec-local)
-        invoke this once after login; the boot-test lane does not."""
-        self.send_line("stty -echo 2>/dev/null")
-        ok = self._probe_shell_ready(_SHELL_DETECT_ROUNDS, _SHELL_DETECT_PROBE_S)
-        self._accum[0] = ""
-        return ok
-
     def exec_line(self, payload, timeout=None):
-        """Run a pre-built shell line and return (rc, output). rc is the authoritative
-        exit code; output is the text emitted before the sentinel. Returns (None, "") on
-        timeout / guest death.
+        """Run a pre-built shell line and return (rc, output). rc is the authoritative exit
+        code; output is ONLY the payload's stdout. Returns (None, "") on timeout / guest death.
 
-        The payload runs in a SUBSHELL so a command ending in 'exit N' exits the subshell,
-        not this debug-shell -- otherwise the shell dies before the sentinel printf runs
-        and the read stalls to the timeout. The '$?' the printf reports is the subshell's
-        exit code. The echoed command carries a literal '%s'/'$?', so only the real
-        OUTPUT (digits) matches the sentinel regex, never the command echo.
+        The output is BRACKETED between a START marker and the rc marker, both emitted by printf
+        AROUND the payload, so whatever the shell echoed of the typed command (a cooked-mode tty,
+        or the grml-zsh zle line editor that `stty -echo` does NOT silence) falls BEFORE the START
+        marker and is excluded -- no reliance on turning echo off.
+
+        The payload runs in a SUBSHELL so a command ending in 'exit N' exits the subshell, not
+        this debug-shell -- otherwise the shell dies before the rc printf runs and the read stalls
+        to the timeout. The '$?' the printf reports is the subshell's exit code.
+
+        Every marker carries a ':%s:' field the printf fills with digits, while the ECHOED command
+        shows the literal '%s' -- so a marker regex (digits) matches ONLY the executed output,
+        never the echo. The per-command counter makes both markers unique, so a marker left in the
+        buffer by an earlier command cannot be re-matched.
         """
         if timeout is None:
             timeout = self._timeout
-        sentinel = "DMRC%d" % self._pid
-        rc_re = r"%s:(-?\d+):%s" % (sentinel, sentinel)
+        self._exec_seq += 1
+        tag = "%d_%d" % (self._pid, self._exec_seq)
+        start_re = r"DMSTART%s:\d+:\r?\n" % tag
+        rc_re = r"DMRC%s:(-?\d+):DMRC%s" % (tag, tag)
         self.send_line(
-            "( %s ); printf '%s:%%s:%s\\n' \"$?\"" % (payload, sentinel, sentinel))
+            "printf 'DMSTART%s:%%s:\\n' %d; ( %s ); printf 'DMRC%s:%%s:DMRC%s\\n' \"$?\""
+            % (tag, self._exec_seq, payload, tag, tag))
+        start = self.read_until(start_re, timeout, regex=True)
+        if start is None:
+            return None, ""
+        ## Drop the echo + START marker; the payload's stdout begins right after it.
+        self._accum[0] = self._accum[0][start.end():]
         match = self.read_until(rc_re, timeout, regex=True)
         if match is None:
             return None, ""
         rc = int(match.group(1))
-        ## Output is everything before the sentinel; then drop consumed output THROUGH the
-        ## sentinel so the next command's sentinel is unambiguous (two different offsets:
-        ## output ends at match.start(), consumption advances past match.end()).
+        ## Output is the payload stdout between the two markers; advance past the rc marker so the
+        ## next command's markers are unambiguous.
         output = self._accum[0][:match.start()]
         self._accum[0] = self._accum[0][match.end():]
         return rc, output
