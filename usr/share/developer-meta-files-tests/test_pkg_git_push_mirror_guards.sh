@@ -222,6 +222,17 @@ for form_url in \
   assert_pushed_mirror "valid mirror url form accepted and pushed: '${form_url}'"
 done
 
+## 4b. The accepted push carries EXACTLY the verified branch refspecs: it must
+##     pin off ambient 'push.followTags' (would drag an unverified tag along) and
+##     'push.recurseSubmodules=on-demand' (would push a submodule to an
+##     unvalidated remote). run_out holds the last accepted push from case 4.
+if grep --quiet --fixed-strings -- '--no-follow-tags' <<< "${run_out}" \
+  && grep --quiet --fixed-strings -- '--recurse-submodules=no' <<< "${run_out}"; then
+  pass "mirror push pins off tag-follow and submodule recursion"
+else
+  fail "mirror push does not pin off push.followTags / push.recurseSubmodules: '${run_out}'"
+fi
+
 ## 5. A push url that passes the host+org PREFIX but carries a dot-segment
 ##    ('..' / '%2e%2e') or an extra path component. git/libcurl normalizes the
 ##    dot-segment AFTER the check and would reach another org, so the remainder
@@ -259,6 +270,33 @@ if [ -s "${ctx_rec}" ]; then
   fail "errexit-suppressed caller context still pushed an unsigned tip (fail-open): $(cat -- "${ctx_rec}")"
 else
   pass "unsigned tip rejected even in an errexit-suppressed ('||'/'if') caller context"
+fi
+
+## 7. DM_GITHUB_MIRROR is interpolated into the url prefix, so it must itself be
+##    ONE clean org component. A value carrying a path separator (here
+##    'org-ai-assisted/sub') makes the prefix strip leave a clean-looking repo
+##    name while the push lands under a different path -- it must be rejected
+##    BEFORE any push. The scp form avoids an ambient insteadOf rewrite.
+repo_org="$(make_repo)"
+git -C "${repo_org}" remote add 'org-ai-assisted/sub' \
+  'git@github.com:org-ai-assisted/sub/testrepo.git'
+org_rec="$(mktemp -p "${tmp_root}")"
+(
+  cd -- "${repo_org}"
+  # shellcheck disable=SC2030
+  DM_GITHUB_MIRROR='org-ai-assisted/sub'
+  # shellcheck disable=SC2034
+  batch_current_package_reponame='testrepo'
+  # shellcheck disable=SC2317  # invoked indirectly by the sourced function
+  dry_run_or_run() { printf '%s\n' "PUSH $*" >> "${org_rec}"; }
+  # shellcheck disable=SC2317  # invoked indirectly by the sourced function
+  internal_git_verify_ref() { :; }
+  pkg_git_push_atomic_mirror
+) || true
+if [ -s "${org_rec}" ]; then
+  fail "a DM_GITHUB_MIRROR with a path separator was accepted (should die before push): $(cat -- "${org_rec}")"
+else
+  pass "DM_GITHUB_MIRROR with a path separator is rejected before any push"
 fi
 
 printf '%s\n' "${pass_count} pass, ${test_failures} fail, 0 skip"
