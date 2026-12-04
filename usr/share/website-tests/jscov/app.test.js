@@ -5002,26 +5002,28 @@ test("book-nav: rtl swaps the arrows (Left->next on a rtl document)", () => {
 
 test("book-nav: honours <body dir=rtl> though the root stays LTR", () => {
   // CANARY for bug D: initBookNav read document.documentElement (LTR here), so a body-level RTL was
-  // ignored and Right still meant next. The direction now comes from the book-nav control, falling
-  // back to <body> (no .wiki-book-index here): body dir=rtl -> Left=next, Right=prev.
+  // ignored and Right still meant next. The page-turn direction now follows <body>:
+  // body dir=rtl -> Left=next, Right=prev.
   const w = load("<p>b</p>", { headExtra: BK_NEXT, preEval: (win) => { win.document.body.dir = "rtl"; } });
   assert.equal(bookKey(w, w.document.body, "ArrowLeft"), true, "body dir=rtl: Left goes to the next carrier");
   assert.equal(bookKey(w, w.document.body, "ArrowRight"), false, "body dir=rtl: Right has no prev target");
 });
 
-test("book-nav: honours a locally dir-scoped .wiki-book-index control on an LTR page", () => {
-  // CANARY for bug D: the page-turn follows the book-nav CONTROL's direction, so a .wiki-book-index
-  // with its own dir=rtl mirrors the arrows though root + body stay LTR (old code read
-  // document.documentElement -> LTR -> no mirror).
+test("book-nav: a dir=rtl .wiki-book-index control does NOT flip the turn on an LTR page (body wins)", () => {
+  // DESIGN: the page-turn follows <body> reading direction, NOT a .wiki-book-index control's own dir.
+  // The book-nav emits two controls (hoisted firstheading + footer) with only one shown per viewport,
+  // and the firstheading one is display:contents (its arrows are placed by the <main> grid, not the
+  // span), so no single control's own direction tracks the visible arrows across viewports. On an LTR
+  // page a control's local dir=rtl must NOT mirror the turn (guards against reading the control).
   const w = load('<span class="wiki-book-index" dir="rtl"></span><p>b</p>', { headExtra: BK_NEXT });
-  assert.equal(bookKey(w, w.document.body, "ArrowLeft"), true, "rtl index: Left goes to the next carrier");
-  assert.equal(bookKey(w, w.document.body, "ArrowRight"), false, "rtl index: Right has no prev target");
+  assert.equal(bookKey(w, w.document.body, "ArrowRight"), true, "LTR body: Right advances despite a rtl control");
+  assert.equal(bookKey(w, w.document.body, "ArrowLeft"), false, "LTR body: Left has no prev target");
 });
 
-test("book-nav: an incidental RTL run does not flip the page-turn (control/body wins over focus)", () => {
+test("book-nav: an incidental RTL run does not flip the page-turn (body wins over focus)", () => {
   // GUARD: a focusable link inside an incidental dir=rtl phrase on an LTR page must NOT mirror the
-  // whole-page turn -- direction comes from the book-nav control / <body> (both LTR here), never the
-  // focused element, so a visual ArrowRight still advances, matching the visible Prev/Next buttons.
+  // whole-page turn -- direction comes from <body> (LTR here), never the focused element, so a visual
+  // ArrowRight still advances, matching the visible Prev/Next buttons.
   const w = load('<p dir="rtl"><a id="lnk" href="/wiki/Foo">x</a></p>', { headExtra: BK_NEXT });
   const lnk = w.document.getElementById("lnk");
   assert.equal(bookKey(w, lnk, "ArrowRight"), true, "incidental RTL: ArrowRight still goes to the next carrier");
