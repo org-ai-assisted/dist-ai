@@ -14,17 +14,21 @@ Mechanics (all via `virsh`, the ecosystem-idiomatic libvirt CLI):
                     device on the domain -- `<input type='tablet'/>` -- for absolute
                     coordinates, as the VBox arm needs --mouse usbtablet). Mouse + screenshot
                     share ONE pixel space, so a caller clicks where the screenshot shows.
-  type/type-stdin/key/chord -- `virsh send-key --codeset atset1 <make codes>`: send-key
-                    PRESSES the given set-1 scancodes and RELEASES them itself, so only make
-                    codes are sent (no break bit, unlike the VBox putScancodes path). The
-                    set-1 tables are shared with vbox-ctl-local (set1_scancodes), one home.
+  type/type-stdin/key/chord -- QMP `input-send-event` key events (same channel as the mouse),
+                    each a QKeyCode NAME ('a', 'ret', 'up', 'ctrl') with an explicit down/up
+                    (make/break) flag. TRUE make+break: `type` wraps Shift around a shifted
+                    char, `chord` holds modifiers around an inner key, `key` taps named keys
+                    (incl. arrows / Home-End / PgUp-PgDn) in turn. QKeyCode names are this
+                    channel's native language (qkeycodes), so no set-1 scancode layer here --
+                    unlike `virsh send-key`, which was a keyboard-only TIMED TAP (no make/break,
+                    no navigation keys). Mouse + keyboard share the one QMP socket.
   poweroff       -- `virsh destroy` (hard power off, like VBox controlvm poweroff).
 
 No `smbios` verb: KVM DMI/cmdline injection at boot is owned by the serial-reader lane
 (dm-smbios-reader-qemu's -smbios / libvirt <sysinfo>); a second path here would duplicate it.
 
 Usage: kvm-ctl-local <domain> <res | shot PATH | click X Y [button] | move X Y
-                               | type TEXT | type-stdin | key CODE... | chord KEY...
+                               | type TEXT | type-stdin | key KEY... | chord KEY...
                                | poweroff>
 button bitmask: 1=left 2=right 4=middle (release is automatic).
 
@@ -41,16 +45,22 @@ import time
 import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-## Shared US set-1 make-code tables + char/key lookups (ONE home, no drift with vbox-ctl-local).
-import set1_scancodes
+## US-keyboard char/key -> QEMU QKeyCode NAME lookups for the QMP input path.
+import qkeycodes
 
-CODESET = 'atset1'
+
+class DisplayNotReady(Exception):
+    """The guest display has no framebuffer yet (reports 0 in a dimension). Early boot
+    (pre-EFI/-VGA framebuffer) renders at 0x0, so res/shot/click surface this as a clean
+    exit 3 for a caller POLLING for readiness -- parity with vbox-ctl-local's 0x0 guard,
+    never a parse traceback on a degenerate screenshot."""
+
+
 ## QMP abs axis range: INPUT_EVENT_ABS_MAX. A screenshot pixel maps linearly onto [0, this].
 ABS_MAX = 0x7fff
-## send-key keycode arrays are capped by libvirt (VIR_DOMAIN_SEND_KEY_MAX_KEYS); a chord or a
-## shifted char is well under it, but refuse loudly rather than silently truncate a huge chord.
-SEND_KEY_MAX = 16
-## QMP button names by the VBox-compatible bitmask (1=left 2=right 4=middle); low bit wins.
+## QMP button names by the VBox-compatible bitmask (1=left 2=right 4=middle). button_events
+## presses EVERY set bit (a combined mask like 3 = left+right presses both), matching the
+## VBox putMouseEventAbsolute bitmask -- not a single "winning" bit.
 _BUTTON_NAME = {1: 'left', 2: 'right', 4: 'middle'}
 
 
@@ -80,33 +90,50 @@ def _virsh(args):
     return ['virsh', '--connect', _connect_uri()] + args
 
 
-def send_key_argv(domain, codes):
-    """virsh argv to press+release the set-1 make CODES together (one send-key). Codes are
-    decimal keycodes under --codeset atset1. Pure (no I/O) so it is unit-testable."""
-    if not codes:
-        raise ValueError('send_key_argv: no codes')
-    if len(codes) > SEND_KEY_MAX:
-        raise ValueError('send_key_argv: %d keys exceeds libvirt send-key max %d'
-                         % (len(codes), SEND_KEY_MAX))
-    return _virsh(['send-key', domain, '--codeset', CODESET] + [str(code) for code in codes])
+def key_event(qcode, down):
+    """A QMP input-send-event `key` event pressing (down=True) or releasing a QKeyCode NAME.
+    Pure/unit-testable."""
+    return {'type': 'key', 'data': {'down': bool(down), 'key': {'type': 'qcode', 'data': qcode}}}
 
 
-def type_keyseqs(text):
-    """Per-char set-1 make-code lists to type TEXT: [[0x2a, 0x1e]] for 'A' (shift+a),
-    [[0x1e]] for 'a'. Each inner list is ONE send-key (keys held together, released by
-    send-key). Raises ValueError on a char with no US-keyboard scancode."""
+def type_events(text):
+    """Per-char input-send-event lists to type TEXT via QKeyCode make+break: [[down a, up a]]
+    for 'a'; a shifted char wraps Shift AROUND the key -- [[down shift, down '4', up '4', up
+    shift]] for '$'. Each inner list is ONE input-send-event (its events delivered together).
+    Raises ValueError (char NOT echoed, CWE-532) on a char with no US-keyboard scancode."""
     seqs = []
     for char in text:
-        make, shift = set1_scancodes.char_make(char)
-        seqs.append([set1_scancodes.SHIFT_MAKE, make] if shift else [make])
+        qcode, shift = qkeycodes.char_qcode(char)
+        events = []
+        if shift:
+            events.append(key_event(qkeycodes.SHIFT_QCODE, True))
+        events += [key_event(qcode, True), key_event(qcode, False)]
+        if shift:
+            events.append(key_event(qkeycodes.SHIFT_QCODE, False))
+        seqs.append(events)
     return seqs
 
 
-def chord_keyseq(keys):
-    """Set-1 make codes to press KEYS together (send-key releases them). A KEY is a name
-    from set1_scancodes.CHORD_MAKE (modifier / function / navigation) or a single printable
-    key, e.g. ['ctrl', 'alt', 'f2']. Raises ValueError on an unknown key."""
-    return [set1_scancodes.chord_key_make(key) for key in keys]
+def chord_events(keys):
+    """ONE input-send-event list pressing KEYS together then releasing in REVERSE (a modifier
+    is held around the inner key and released last), e.g. ['ctrl', 'alt', 'f2']. A KEY is a
+    name from qkeycodes.NAMED_QCODE (modifier / function / navigation) or a single printable
+    key. Raises ValueError on an unknown key."""
+    qcodes = [qkeycodes.chord_key_qcode(key) for key in keys]
+    return ([key_event(qcode, True) for qcode in qcodes]
+            + [key_event(qcode, False) for qcode in reversed(qcodes)])
+
+
+def key_events(names):
+    """Per-key input-send-event lists, each a make+break TAP in turn (a sequence, not held
+    together -- use chord for that), e.g. ['down', 'down', 'ret'] to navigate a menu. A NAME
+    is a QKeyCode name from qkeycodes (NOT a raw scancode -- the KVM channel speaks QKeyCode).
+    Raises ValueError on an unknown key."""
+    seqs = []
+    for name in names:
+        qcode = qkeycodes.chord_key_qcode(name)
+        seqs.append([key_event(qcode, True), key_event(qcode, False)])
+    return seqs
 
 
 def abs_value(pixel, span):
@@ -275,24 +302,27 @@ def _screenshot_bytes(domain):
 
 
 def _resolution(domain):
-    return _image_size(_screenshot_bytes(domain))
+    width, height = _image_size(_screenshot_bytes(domain))
+    if not width or not height:
+        raise DisplayNotReady('display not ready (%dx%d)' % (width, height))
+    return width, height
 
 
-def _send_keyseqs(domain, seqs):
-    """Inject each send-key keycode list in order, paced so a fast guest tty does not drop
-    keys between presses (mirrors the VBox putScancodes pacing)."""
-    for codes in seqs:
-        _run(send_key_argv(domain, codes), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+def _send_event_seqs(domain, seqs):
+    """Issue each input-send-event list (one QMP call each) in order, paced so a fast guest
+    tty does not drop keys between presses. _qmp fails LOUDLY on a QMP-level error."""
+    for events in seqs:
+        _qmp(domain, events)
         time.sleep(0.03)
 
 
-def _keyseqs_or_redact(verb, text):
-    """type_keyseqs(text), or None after a REDACTED stderr note when a char has no US
-    scancode. char_make's ValueError echoes the offending char, which may be a LUKS passphrase
-    byte (CWE-532/214); BOTH `type` and `type-stdin` route through here so neither can leak
-    that byte to stderr/a log nor dump an uncaught traceback on an unmappable input."""
+def _events_or_redact(verb, text):
+    """type_events(TEXT), or None after a REDACTED stderr note when a char has no US scancode.
+    char_qcode raises a SANITIZED ValueError (it never echoes the char, which may be a LUKS
+    passphrase byte -- CWE-532/214); BOTH `type` and `type-stdin` route through here so neither
+    dumps an uncaught traceback nor leaks that byte."""
     try:
-        return type_keyseqs(text)
+        return type_events(text)
     except ValueError:
         print('%s: input has a character with no US-keyboard scancode (redacted)' % (verb,),
               file=sys.stderr)
@@ -336,10 +366,10 @@ def _build_parser():
     typ.add_argument('text')
     sub.add_parser('type-stdin',
                    help='type text read from stdin (keeps secrets out of argv/proc)')
-    key = sub.add_parser('key', help='inject raw set-1 MAKE scancodes, each pressed+released '
-                                     'in turn (decimal or 0x hex; send-key adds the release, '
-                                     'so NO break codes)')
-    key.add_argument('codes', nargs='+', metavar='CODE')
+    key = sub.add_parser('key', help='tap named QKeyCode keys in turn, each pressed+released '
+                                     '(e.g. "key down down ret" to navigate; arrows, Home/End, '
+                                     'f1-f12, letters -- NOT raw scancodes)')
+    key.add_argument('keys', nargs='+', metavar='KEY')
     chord = sub.add_parser('chord',
                            help='press named keys together then release '
                                 '(e.g. "chord ctrl alt f2" to switch virtual terminal)')
@@ -350,6 +380,14 @@ def _build_parser():
 
 def main(argv=None):
     args = _build_parser().parse_args(argv)
+    try:
+        return _dispatch(args)
+    except DisplayNotReady as exc:
+        print(str(exc), file=sys.stderr)
+        return 3
+
+
+def _dispatch(args):
     domain = args.domain
     if args.cmd == 'res':
         width, height = _resolution(domain)
@@ -357,6 +395,10 @@ def main(argv=None):
     elif args.cmd == 'shot':
         raw = _screenshot_bytes(domain)
         width, height = _image_size(raw)
+        if not width or not height:
+            ## early boot (pre-framebuffer) captures a 0x0 image; a clean exit 3 for a
+            ## poller, and NEVER write a degenerate PNG that reads as a ready screen.
+            raise DisplayNotReady('display not ready (%dx%d)' % (width, height))
         with open(args.path, 'wb') as handle:
             handle.write(_to_png(raw))
         print('shot %dx%d -> %s' % (width, height, args.path))
@@ -366,10 +408,10 @@ def main(argv=None):
     elif args.cmd == 'type':
         ## route through the same redact-on-unmappable helper as type-stdin: a CRLF or any char
         ## with no US scancode is a clean non-zero exit, never a traceback echoing the char.
-        seqs = _keyseqs_or_redact('type', args.text)
+        seqs = _events_or_redact('type', args.text)
         if seqs is None:
             return 2
-        _send_keyseqs(domain, seqs)
+        _send_event_seqs(domain, seqs)
         ## NEVER echo the typed text -- it may be a LUKS passphrase (CWE-532); report length.
         print('type: %d char(s)' % (len(args.text),))
     elif args.cmd == 'type-stdin':
@@ -378,28 +420,18 @@ def main(argv=None):
         text = sys.stdin.read()
         if text.endswith('\n'):
             text = text[:-1]
-        seqs = _keyseqs_or_redact('type-stdin', text)
+        seqs = _events_or_redact('type-stdin', text)
         if seqs is None:
             return 2
-        _send_keyseqs(domain, seqs)
+        _send_event_seqs(domain, seqs)
         print('type-stdin: %d char(s)' % (len(text),))
     elif args.cmd == 'key':
-        codes = [int(code, 0) for code in args.codes]
-        ## send-key PRESSES and RELEASES each keycode itself, so a set-1 BREAK code (make |
-        ## 0x80, e.g. 0x9e) is never valid here -- a fleet script carried over from the VBox
-        ## `key` verb (raw make+break via putScancodes) would pass them. Refuse loudly so it
-        ## cannot silently mis-deliver as a chord. No single-byte set-1 make code has 0x80 set.
-        bad = [code for code in codes if code & set1_scancodes.BREAK_BIT]
-        if bad:
-            print('key: %s look like set-1 BREAK codes; pass MAKE codes only (send-key releases)'
-                  % (' '.join('0x%02x' % code for code in bad),), file=sys.stderr)
-            return 2
-        ## each make code is its own press+release, in order (a sequence, like the VBox raw
-        ## putScancodes stream) -- use `chord` to hold keys together.
-        _send_keyseqs(domain, [[code] for code in codes])
-        print('key %s' % (' '.join(args.codes),))
+        ## each named key is its own make+break TAP, in order (a sequence) -- use `chord` to
+        ## hold keys together. chord_key_qcode raises on an unknown name (clean non-zero exit).
+        _send_event_seqs(domain, key_events(args.keys))
+        print('key %s' % (' '.join(args.keys),))
     elif args.cmd == 'chord':
-        _send_keyseqs(domain, [chord_keyseq(args.keys)])
+        _qmp(domain, chord_events(args.keys))
         print('chord %s' % (' '.join(args.keys),))
     elif args.cmd == 'poweroff':
         _run(_virsh(['destroy', domain]), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)

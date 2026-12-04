@@ -107,6 +107,21 @@ def text_scancodes(text):
     return codes
 
 
+def text_scancodes_or_redact(verb, text):
+    """text_scancodes(TEXT), or None after a REDACTED stderr note when a char has no US
+    scancode. char_make raises a SANITIZED ValueError (it never echoes the char), and
+    catching it here keeps `type`/`type-stdin` from dumping an uncaught traceback that
+    would surface the offending byte -- a LUKS passphrase char is a CWE-532 disclosure.
+    Reports nothing but the generic note; parity with kvm-ctl-local's _keyseqs_or_redact.
+    Pure (no VM) so it is unit-testable without the vboxapi bindings."""
+    try:
+        return text_scancodes(text)
+    except ValueError:
+        print('%s: input has a character with no US-keyboard scancode (redacted)' % (verb,),
+              file=sys.stderr)
+        return None
+
+
 def chord_scancodes(keys):
     """Set-1 scancodes to press KEYS together then release them: MAKE in the given order,
     BREAK in REVERSE order (so a modifier is held around the inner key's press+release and
@@ -250,7 +265,12 @@ def main(argv=None):
                             args.button)
             print('%s %d %d' % (args.cmd, args.x, args.y))
         elif args.cmd == 'type':
-            send_scancodes(console.keyboard, text_scancodes(args.text))
+            ## route through the redact-on-unmappable helper: a char with no US scancode
+            ## is a clean non-zero exit, never a traceback echoing the char (CWE-532).
+            codes = text_scancodes_or_redact('type', args.text)
+            if codes is None:
+                return 2
+            send_scancodes(console.keyboard, codes)
             ## NEVER echo the typed text -- it may be a LUKS passphrase (CWE-532);
             ## report only the length.
             print('type: %d char(s)' % (len(args.text),))
@@ -260,7 +280,10 @@ def main(argv=None):
             text = sys.stdin.read()
             if text.endswith('\n'):
                 text = text[:-1]
-            send_scancodes(console.keyboard, text_scancodes(text))
+            codes = text_scancodes_or_redact('type-stdin', text)
+            if codes is None:
+                return 2
+            send_scancodes(console.keyboard, codes)
             print('type-stdin: %d char(s)' % (len(text),))
         elif args.cmd == 'key':
             send_scancodes(console.keyboard, [int(code, 16) for code in args.codes])

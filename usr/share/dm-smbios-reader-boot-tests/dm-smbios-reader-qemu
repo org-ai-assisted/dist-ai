@@ -783,21 +783,18 @@ if [ -n "${screendump}" ]; then
       { kill -0 "${qemu_pid}" 2>/dev/null && kill "${qemu_pid}" 2>/dev/null; } || true
    fi
    wait "${qemu_pid}" 2>/dev/null || true
-   ## Corroborate with the serial log: screendump mode still captures serial, so a login/systemd
-   ## marker means the guest DID boot even when the framebuffer heuristic did not latch (e.g. an
-   ## animated greeter). Present only when the image exposes a serial console.
-   reached="$(grep -ioE 'login:|Reached target|systemd\[1\]|Welcome to' "${serial_log}" 2>/dev/null | sort -u | tr '\n' ' ' || true)"
+   ## Screendump mode wires NO '-serial' (it is the full-framebuffer chain: firmware -> GRUB
+   ## -> kernel rendered to VGA/virtio-gpu), so the guest console is NOT in ${serial_log} --
+   ## that file holds only qemu's own stdout. The verdict is therefore the framebuffer
+   ## heuristic (watch_rc) ALONE; grepping the serial log for a boot marker here would be a
+   ## false-pass-shaped no-op (it cannot match the guest console it never received).
    case "${watch_rc}" in
       0)
          printf '%s\n' "dm-smbios-reader-qemu: PASS -- guest reached a rendered greeter/desktop (frames in ${screendump})" >&2
          exit 0
          ;;
       5)
-         if [ -n "${reached}" ]; then
-            printf '%s\n' "dm-smbios-reader-qemu: PASS -- serial log confirms boot (${reached}); framebuffer heuristic did not latch (frames in ${screendump})" >&2
-            exit 0
-         fi
-         printf '%s\n' "dm-smbios-reader-qemu: PARTIAL -- no greeter/desktop within ${timeout_secs}s and no serial boot marker (frames in ${screendump})" >&2
+         printf '%s\n' "dm-smbios-reader-qemu: PARTIAL -- no greeter/desktop within ${timeout_secs}s (frames in ${screendump})" >&2
          exit 5
          ;;
       *)

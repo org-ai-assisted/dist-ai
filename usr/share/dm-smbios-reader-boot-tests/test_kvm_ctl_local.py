@@ -39,64 +39,84 @@ def _load(name, path):
 KC = _load('kvm_ctl_local', TOOL)
 
 
-# --- set-1 keycode encoding (make-only; send-key releases) -- shared tables, kvm sequencing --
-def test_type_keyseqs_make_only():
-    ## one send-key per char: make code only (no break bit), shift prepended for upper/symbol.
-    assert KC.type_keyseqs('a') == [[0x1e]]
-    assert KC.type_keyseqs('A') == [[0x2a, 0x1e]]
-    assert KC.type_keyseqs('$') == [[0x2a, 0x05]]
-    assert KC.type_keyseqs('>') == [[0x2a, 0x34]]
-    assert KC.type_keyseqs(';') == [[0x27]]
-    assert KC.type_keyseqs('') == []
-    ## a word is a list of per-char presses.
-    assert KC.type_keyseqs('ab') == [[0x1e], [0x30]]
+# --- QKeyCode make+break encoding (input-send-event; kvm speaks qcodes, not set-1) -----------
+def _keys(events):
+    """(qcode, down) pairs from a list of input-send-event key events, for ordering asserts."""
+    return [(e['data']['key']['data'], e['data']['down']) for e in events]
 
 
-def test_type_keyseqs_rejects_unmapped():
+def test_type_events_make_then_break():
+    ## 'a' = down a, up a; a shifted char wraps Shift AROUND the key.
+    assert _keys(KC.type_events('a')[0]) == [('a', True), ('a', False)]
+    assert _keys(KC.type_events('A')[0]) == [
+        ('shift', True), ('a', True), ('a', False), ('shift', False)]
+    assert _keys(KC.type_events('$')[0]) == [
+        ('shift', True), ('4', True), ('4', False), ('shift', False)]
+    assert _keys(KC.type_events(';')[0]) == [('semicolon', True), ('semicolon', False)]
+    assert KC.type_events('') == []
+    ## a word is a list of per-char event lists.
+    assert [_keys(seq) for seq in KC.type_events('ab')] == [
+        [('a', True), ('a', False)], [('b', True), ('b', False)]]
+
+
+def test_type_events_rejects_unmapped_without_echoing_char():
+    ## a tab has no US scancode; the ValueError must NOT carry the offending char (it could be
+    ## a LUKS passphrase byte -- CWE-532), so the sanitized message never echoes it.
+    with pytest.raises(ValueError) as exc:
+        KC.type_events('\t')
+    assert '\t' not in str(exc.value)
+
+
+def test_chord_events_make_forward_break_reverse():
+    ## makes in order, breaks in REVERSE so a modifier is held around + released last.
+    assert _keys(KC.chord_events(['ctrl', 'alt', 'f2'])) == [
+        ('ctrl', True), ('alt', True), ('f2', True),
+        ('f2', False), ('alt', False), ('ctrl', False)]
+    assert _keys(KC.chord_events(['Ctrl', 'C'])) == [
+        ('ctrl', True), ('c', True), ('c', False), ('ctrl', False)]
+
+
+def test_chord_events_rejects_unmapped():
     with pytest.raises(ValueError):
-        KC.type_keyseqs('\t')
+        KC.chord_events(['ctrl', 'nope'])
 
 
-def test_chord_keyseq():
-    ## chord = all make codes held together (send-key releases); matches the vbox make set.
-    assert KC.chord_keyseq(['ctrl', 'alt', 'f2']) == [0x1d, 0x38, 0x3c]
-    assert KC.chord_keyseq(['Ctrl', 'C']) == [0x1d, 0x2e]
-    assert KC.chord_keyseq(['enter']) == [0x1c]
+def test_key_events_sequential_taps_incl_navigation():
+    ## each named key is its own make+break TAP, in turn -- and navigation keys now work
+    ## (send-key's make-only timed tap could not express arrows / Home-End / PgUp-PgDn).
+    assert [_keys(s) for s in KC.key_events(['down', 'down', 'ret'])] == [
+        [('down', True), ('down', False)],
+        [('down', True), ('down', False)],
+        [('ret', True), ('ret', False)]]
+    ## usability aliases resolve to their QKeyCode (enter->ret, super->meta_l).
+    assert _keys(KC.key_events(['enter'])[0]) == [('ret', True), ('ret', False)]
+    assert _keys(KC.key_events(['super'])[0]) == [('meta_l', True), ('meta_l', False)]
 
 
-def test_chord_keyseq_rejects_unmapped():
+def test_key_events_rejects_unknown():
     with pytest.raises(ValueError):
-        KC.chord_keyseq(['ctrl', 'nope'])
+        KC.key_events(['nope'])
 
 
-# --- shared tables: kvm make codes agree with the vbox driver (no drift) ----------------------
-def test_shared_tables_match_vbox_make_codes():
+# --- coverage parity: kvm (qcodes) + vbox (set-1) use different ENCODINGS, SAME char set ------
+def test_qcode_covers_same_printable_set_as_vbox_set1():
+    import string
     VC = _load('vbox_ctl_local_cmp', HERE / 'vbox-ctl-local')
-    ## vbox text_scancodes('A') = [shift_make, a_make, a_break, shift_break]; the MAKE codes
-    ## it uses must equal the kvm per-char make codes -- both import set1_scancodes.
-    assert VC.text_scancodes('A')[:2] == [0x2a, 0x1e]
-    assert KC.type_keyseqs('A') == [[0x2a, 0x1e]]
-    ## vbox chord makes (first half) == kvm chord makes.
-    vbox_chord = VC.chord_scancodes(['ctrl', 'alt', 'f2'])
-    assert vbox_chord[:3] == KC.chord_keyseq(['ctrl', 'alt', 'f2'])
-
-
-# --- virsh send-key argv ----------------------------------------------------------------------
-def test_send_key_argv():
-    argv = KC.send_key_argv('Whonix-Workstation', [0x2a, 0x1e])
-    assert argv[0] == 'virsh'
-    assert 'send-key' in argv and 'Whonix-Workstation' in argv
-    i = argv.index('--codeset')
-    assert argv[i + 1] == 'atset1'
-    ## codes are decimal strings after the codeset.
-    assert argv[-2:] == ['42', '30']
-
-
-def test_send_key_argv_rejects_empty_and_overflow():
-    with pytest.raises(ValueError):
-        KC.send_key_argv('d', [])
-    with pytest.raises(ValueError):
-        KC.send_key_argv('d', list(range(KC.SEND_KEY_MAX + 1)))
+    ## the two backends no longer share a table (kvm = QKeyCode names, vbox = set-1 scancodes),
+    ## but they MUST cover the same US printable set -- else a passphrase typeable on one
+    ## backend silently fails on the other.
+    for ch in string.printable:
+        try:
+            KC.qkeycodes.char_qcode(ch)
+            kvm_ok = True
+        except ValueError:
+            kvm_ok = False
+        try:
+            VC.text_scancodes(ch)
+            vbox_ok = True
+        except ValueError:
+            vbox_ok = False
+        assert kvm_ok == vbox_ok, 'coverage drift on %r' % (ch,)
 
 
 def test_connect_uri_default_and_override(monkeypatch):
@@ -239,7 +259,7 @@ def test_parser_verbs():
     ns = p.parse_args(['d', 'click', '10', '20'])
     assert (ns.x, ns.y, ns.button) == (10, 20, 1)
     assert p.parse_args(['d', 'click', '1', '2', '2']).button == 2
-    assert p.parse_args(['d', 'key', '0x1e', '0x9e']).codes == ['0x1e', '0x9e']
+    assert p.parse_args(['d', 'key', 'up', 'ret']).keys == ['up', 'ret']
     assert p.parse_args(['d', 'chord', 'ctrl', 'c']).keys == ['ctrl', 'c']
     assert p.parse_args(['d', 'poweroff']).cmd == 'poweroff'
 
@@ -251,10 +271,11 @@ def test_main_type_sends_per_char_and_never_echoes(monkeypatch, capsys):
     monkeypatch.setattr(KC.time, 'sleep', lambda _s: None)
     rc = KC.main(['Whonix-Workstation', 'type', 'aB'])
     assert rc == 0
-    ## two send-key hops (one per char); 'B' carries the shift make.
-    sendkeys = [a for a in sent if 'send-key' in a]
-    assert len(sendkeys) == 2
-    assert sendkeys[1][-2:] == ['42', '48']  # shift(0x2a=42), b(0x30=48)
+    ## two input-send-event hops (one per char); 'B' wraps Shift around b (make+break).
+    ise = [a for a in sent if 'qemu-monitor-command' in a]
+    assert len(ise) == 2
+    assert _keys(_events_of(ise[1])) == [
+        ('shift', True), ('b', True), ('b', False), ('shift', False)]
     out = capsys.readouterr().out
     assert 'type: 2 char(s)' in out and 'aB' not in out
 
@@ -267,27 +288,30 @@ def test_main_poweroff_calls_destroy(monkeypatch, capsys):
     assert 'poweroff: ok' in capsys.readouterr().out
 
 
-def test_main_key_make_codes_per_press(monkeypatch):
+def test_main_key_taps_named_keys(monkeypatch):
     sent: list = []
     monkeypatch.setattr(KC, '_run', _recorder(sent))
     monkeypatch.setattr(KC.time, 'sleep', lambda _s: None)
-    KC.main(['dom', 'key', '0x1e', '0x30'])
-    sendkeys = [a for a in sent if 'send-key' in a]
-    ## each make code is its OWN send-key (a sequence, not a chord), decimal keycodes.
-    assert len(sendkeys) == 2
-    assert sendkeys[0][-1] == '30' and sendkeys[1][-1] == '48'
+    KC.main(['dom', 'key', 'down', 'ret'])
+    ise = [a for a in sent if 'qemu-monitor-command' in a]
+    ## each named key is its OWN make+break tap (a sequence, not a chord).
+    assert len(ise) == 2
+    assert _keys(_events_of(ise[0])) == [('down', True), ('down', False)]
+    assert _keys(_events_of(ise[1])) == [('ret', True), ('ret', False)]
 
 
-def test_main_key_rejects_break_codes(monkeypatch, capsys):
+def test_main_chord_holds_together_then_releases(monkeypatch, capsys):
     sent: list = []
     monkeypatch.setattr(KC, '_run', _recorder(sent))
     monkeypatch.setattr(KC.time, 'sleep', lambda _s: None)
-    ## 0x9c = 0x1c | 0x80 (Enter break): a VBox-style make+break stream must be REFUSED, not
-    ## silently mis-delivered to send-key (which does its own release).
-    rc = KC.main(['dom', 'key', '0x1c', '0x9c'])
-    assert rc == 2
-    assert not [a for a in sent if 'send-key' in a]  # nothing injected
-    assert 'BREAK' in capsys.readouterr().err
+    KC.main(['dom', 'chord', 'ctrl', 'alt', 'f2'])
+    ise = [a for a in sent if 'qemu-monitor-command' in a]
+    ## ONE input-send-event: all keys held together, released in reverse.
+    assert len(ise) == 1
+    assert _keys(_events_of(ise[0])) == [
+        ('ctrl', True), ('alt', True), ('f2', True),
+        ('f2', False), ('alt', False), ('ctrl', False)]
+    assert 'chord ctrl alt f2' in capsys.readouterr().out
 
 
 # --- helpers ----------------------------------------------------------------------------------
@@ -388,6 +412,33 @@ def test_main_shot_reencodes_ppm_screenshot(monkeypatch, capsys, tmp_path):
     assert 'shot 5x4' in capsys.readouterr().out
 
 
+# --- early-boot display-not-ready: res/shot/click clean-exit 3, never a traceback / 0x0 PNG ---
+def test_main_res_display_not_ready(monkeypatch, capsys):
+    ## a pre-framebuffer guest captures a 0x0 image; res must clean-exit 3 for a poller,
+    ## not print "0 0" (a false "ready") nor traceback.
+    monkeypatch.setattr(KC, '_screenshot_bytes', lambda domain: _ppm(0, 0))
+    assert KC.main(['dom', 'res']) == 3
+    assert 'not ready' in capsys.readouterr().err
+
+
+def test_main_shot_display_not_ready_writes_nothing(monkeypatch, capsys, tmp_path):
+    ## shot on a 0x0 framebuffer must exit 3 and write NO file -- a degenerate 0x0 PNG on
+    ## disk would read as a captured (ready) screen to a caller polling for readiness.
+    monkeypatch.setattr(KC, '_screenshot_bytes', lambda domain: _ppm(0, 0))
+    out = tmp_path / 'shot.png'
+    assert KC.main(['dom', 'shot', str(out)]) == 3
+    assert not out.exists()
+    assert 'not ready' in capsys.readouterr().err
+
+
+def test_perform_pointer_display_not_ready(monkeypatch):
+    ## click/move read the resolution from a screenshot; a 0x0 capture surfaces as
+    ## DisplayNotReady (caught by main -> exit 3), never a divide/parse traceback.
+    monkeypatch.setattr(KC, '_screenshot_bytes', lambda domain: _ppm(0, 0))
+    with pytest.raises(KC.DisplayNotReady):
+        KC.perform_pointer('dom', 1, 1, False, 1, sleep=lambda _s: None)
+
+
 # --- `type` redacts an unmappable char like type-stdin (clean exit 2, no traceback, no echo) --
 def test_main_type_redacts_unmappable_char(monkeypatch, capsys):
     sent: list = []
@@ -399,7 +450,7 @@ def test_main_type_redacts_unmappable_char(monkeypatch, capsys):
     assert rc == 2
     err = capsys.readouterr().err
     assert 'redacted' in err and 'Traceback' not in err and '\t' not in err
-    assert not [a for a in sent if 'send-key' in a]  # nothing injected
+    assert not [a for a in sent if 'qemu-monitor-command' in a]  # nothing injected
 
 
 # --- type-stdin never echoes an unmappable secret byte ----------------------------------------
@@ -413,7 +464,7 @@ def test_main_type_stdin_redacts_unmappable_char(monkeypatch, capsys):
     assert rc == 2
     err = capsys.readouterr().err
     assert 'redacted' in err and '\t' not in err and 'word' not in err
-    assert not [a for a in sent if 'send-key' in a]  # nothing injected
+    assert not [a for a in sent if 'qemu-monitor-command' in a]  # nothing injected
 
 
 class _Ok:
@@ -441,3 +492,9 @@ def _event_kind(argv):
     if event['type'] == 'abs':
         return 'abs'
     return 'btn-down' if event['data']['down'] else 'btn-up'
+
+
+def _events_of(argv):
+    """The input-send-event `events` list carried by a recorded virsh qemu-monitor-command argv."""
+    import json
+    return json.loads(argv[-1])['arguments']['events']

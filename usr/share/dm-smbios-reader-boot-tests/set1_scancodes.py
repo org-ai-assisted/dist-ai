@@ -53,7 +53,11 @@ CHORD_MAKE = {
 
 def char_make(char):
     """(make_code, needs_shift) for a printable CHAR. Uppercase letters and the shifted
-    symbol set need Shift held. Raises ValueError on a char with no US-keyboard scancode."""
+    symbol set need Shift held. Raises ValueError on a char with no US-keyboard scancode.
+
+    The ValueError message NEVER echoes the offending char: this runs on in-guest `type`
+    input that may be a LUKS passphrase, so a leaked byte in an exception / log is a
+    CWE-532 disclosure. Callers that need to report which char is theirs to add safely."""
     if char in SHIFTED:
         base, shift = SHIFTED[char], True
     elif char.isupper():
@@ -62,7 +66,7 @@ def char_make(char):
         base, shift = char, False
     make = MAKE.get(base)
     if make is None:
-        raise ValueError('no scancode for %r' % (char,))
+        raise ValueError('character has no US-keyboard scancode')
     return make, shift
 
 
