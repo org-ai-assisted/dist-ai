@@ -947,6 +947,11 @@ def test_stdin_backpressure_bounds_the_daemon_buffer(
     assertion is that backpressure stops it well below that. On the unbounded
     pre-fix loop the daemon keeps reading and the client sends everything,
     which fails the bound.
+
+    Accepted RED in our fork: the daemon fix is tracked upstream at
+    Kicksecure/privleap#8 and privleapd.py is kept pure-upstream here by
+    decision. Do not diverge the daemon or waive this canary to go green --
+    it clears when the upstream fix lands.
     """
 
     print('== a deaf-stdin action is backpressured, not buffered unbounded ==')
