@@ -124,14 +124,17 @@ def test_stalled_host_fails_not_hangs(tmp_path):
     )
 
 
-def test_scan_forces_ipv4(tmp_path):
+def test_scan_forces_ipv4(tmp_path, monkeypatch):
     """REGRESSION: the production hosts serve ssh on IPv4 but REFUSE IPv6:22, so an IPv6-capable
     scanner that lets ssh-audit default to the AAAA address gets ECONNREFUSED and FALSE-FAILS the
     gate (seen from the OVH sandbox). _scan_host must invoke ssh-audit with -4. No egress: a stub
     records its argv. CANARY: drop -4 from _scan_host and the argv assertion goes RED."""
     argv_log = tmp_path / "argv.log"
+    ## pass the log path via env, never interpolated into the stub's shell source: a tmp path
+    ## with a quote or $(...) would otherwise break the stub or inject a command substitution.
+    monkeypatch.setenv("SSH_AUDIT_STUB_ARGV_LOG", str(argv_log))
     stub = tmp_path / "ssh-audit-stub"
-    stub.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{argv_log}"\nexit 0\n')
+    stub.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$SSH_AUDIT_STUB_ARGV_LOG"\nexit 0\n')
     stub.chmod(0o755)
     result = _scan_host(str(stub), "example.test")
     assert result is None, f"a policy-matching (rc 0) scan must report no failure, got: {result!r}"
