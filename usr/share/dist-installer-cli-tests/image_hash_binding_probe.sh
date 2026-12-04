@@ -11,7 +11,8 @@
 ## standalone's strict preamble is inert when sourced (guarded by was_executed).
 ##
 ## Env: STANDALONE (standalone path), CASEDIR (a per-case image dir).
-## Arg $1: 'match' | 'mismatch' | 'wrongversion' | 'selftest'.
+## Arg $1: 'match' | 'mismatch' | 'wrongversion' | 'bsdsep' | 'commentline' |
+##         'selftest'.
 ## Prints 'accept'/'reject' (check_hash) or 'selftest-ok'/'selftest-bad'.
 ##
 ## target_user empty -> check_hash / check_hash_test exec directly (the pushd
@@ -55,6 +56,31 @@ if [ "${mode}" = "wrongversion" ]; then
   ## requested-image name-binding catches the mismatch.
   printf '%s\n' "a different release image" > "${directory_prefix}/other-release.dat"
   ( cd -- "${directory_prefix}" && sha512sum -- "other-release.dat" > "${shafile}" )
+fi
+
+if [ "${mode}" = "bsdsep" ]; then
+  ## BSD one-space separator bypass: sha512sum --check --strict accepts
+  ## '<hash> <name>' with ONE space. A decoy 'X<requested>' is cached + matches;
+  ## a naive column-131 slice drops the leading 'X' and wrongly matches the
+  ## requested name. check_hash must read sha512sum's OWN 'X<requested>: OK' and
+  ## reject (the requested image itself is never verified).
+  decoy="X${guest_file}.${guest_file_ext}"
+  printf '%s\n' "decoy cached bytes" > "${directory_prefix}/${decoy}"
+  ( cd -- "${directory_prefix}" \
+    && decoy_hash="$(sha512sum -- "${decoy}" | cut -d' ' -f1)" \
+    && printf '%s\n' "${decoy_hash} ${decoy}" > "${shafile}" )
+fi
+
+if [ "${mode}" = "commentline" ]; then
+  ## Comment-line bypass: sha512sum --strict SKIPS a '#' line, but a naive
+  ## column-131 slice still extracts a name from it. A real line verifies a
+  ## DIFFERENT cached file; the requested name rides only in an ignored comment
+  ## (padded so the name starts at column 131). check_hash must reject.
+  printf '%s\n' "a different release image" > "${directory_prefix}/other-release.dat"
+  comment_prefix="$(head -c 130 /dev/zero | tr '\0' '#')"
+  ( cd -- "${directory_prefix}" \
+    && sha512sum -- "other-release.dat" > "${shafile}" \
+    && printf '%s\n' "${comment_prefix}${guest_file}.${guest_file_ext}" >> "${shafile}" )
 fi
 
 if [ "${mode}" = "selftest" ]; then

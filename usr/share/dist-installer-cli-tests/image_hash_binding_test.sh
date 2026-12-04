@@ -121,7 +121,28 @@ else
    notok "check_hash accepted a manifest naming a different file (got '${decision}'); a signed wrong-version image would pass"
 fi
 
-## D. The built-in check_hash_test self-canary: a corrupted manifest MUST be
+## D. BSD one-space separator: sha512sum --check accepts '<hash> <name>' (one
+##    space) and a naive column-131 slice would drop the leading char of the
+##    name, matching 'X<requested>' as the requested image -> reject. Canary:
+##    the column-131-slice form accepts this.
+decision="$( run_hash_case bsdsep )"
+if [ "${decision}" = "reject" ]; then
+   ok "check_hash rejects a one-space BSD-format line naming a decoy, not the requested image"
+else
+   notok "check_hash accepted a BSD one-space decoy line (got '${decision}'); a name-slice bypass"
+fi
+
+## E. Comment line: sha512sum --strict skips a '#' line but a naive column-131
+##    slice would still read the requested name from it, while only a different
+##    cached file is actually verified -> reject. Canary: the slice form accepts.
+decision="$( run_hash_case commentline )"
+if [ "${decision}" = "reject" ]; then
+   ok "check_hash rejects a manifest that names the requested image only in an ignored comment line"
+else
+   notok "check_hash accepted a comment-line-only name (got '${decision}'); a name-slice bypass"
+fi
+
+## F. The built-in check_hash_test self-canary: a corrupted manifest MUST be
 ##    rejected, else check_hash_test die()s. It returning is the pass.
 decision="$( run_hash_case selftest )"
 if [ "${decision}" = "selftest-ok" ]; then
