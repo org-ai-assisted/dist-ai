@@ -9,7 +9,7 @@ the CLI lacks. Needs the VM defined with --mouse usbtablet + a USB controller
 (build_install_vm_plan does this) so putMouseEventAbsolute works pre-Guest-Additions.
 
 Usage: vbox-ctl-local <vm> <res | shot PATH | click X Y [button] | move X Y
-                             | type TEXT | key HEXSCANCODE... | chord KEY...
+                             | type TEXT | key KEY... | scancode HEX... | chord KEY...
                              | poweroff | smbios CMDLINE | smbios --clear>
 button bitmask: 1=left 2=right 4=middle (0 = release).
 
@@ -135,6 +135,20 @@ def chord_scancodes(keys):
     return makes + breaks
 
 
+def key_scancodes(names):
+    """Set-1 scancodes to TAP each named key in turn -- make then break per key, a SEQUENCE
+    not held together (use chord for a combo), e.g. ['down', 'down', 'enter'] to walk a menu.
+    A NAME is any chord-key name (modifier/function/navigation) or a single printable key.
+    Parity with kvm-ctl-local's key_events (named, not raw); raw hex is the `scancode` verb.
+    Raises ValueError on an unknown key."""
+    codes = []
+    for name in names:
+        make = set1_scancodes.chord_key_make_bytes(name)
+        codes.extend(make)
+        codes.extend(set1_scancodes.break_bytes(make))
+    return codes
+
+
 def send_scancodes(keyboard, codes):
     """Inject scancodes PACED in small chunks: one big putScancodes overruns the
     guest input buffer and silently DROPS keys (e.g. 'calamares' -> 'calaares'),
@@ -174,8 +188,10 @@ def _build_parser():
     typ.add_argument('text')
     sub.add_parser('type-stdin',
                    help='type text read from stdin (keeps secrets out of argv/proc)')
-    key = sub.add_parser('key', help='inject raw hex scancodes')
-    key.add_argument('codes', nargs='+', metavar='HEX')
+    key = sub.add_parser('key', help='tap named keys in turn (e.g. "key down down enter")')
+    key.add_argument('keys', nargs='+', metavar='KEY')
+    scancode = sub.add_parser('scancode', help='inject raw hex set-1 scancodes (escape hatch)')
+    scancode.add_argument('codes', nargs='+', metavar='HEX')
     chord = sub.add_parser('chord',
                            help='press named keys together then release '
                                 '(e.g. "chord ctrl alt f2" to switch virtual terminal)')
@@ -288,8 +304,11 @@ def main(argv=None):
             send_scancodes(console.keyboard, codes)
             print('type-stdin: %d char(s)' % (len(text),))
         elif args.cmd == 'key':
+            send_scancodes(console.keyboard, key_scancodes(args.keys))
+            print('key %s' % (' '.join(args.keys),))
+        elif args.cmd == 'scancode':
             send_scancodes(console.keyboard, [int(code, 16) for code in args.codes])
-            print('key %s' % (' '.join(args.codes),))
+            print('scancode %s' % (' '.join(args.codes),))
         elif args.cmd == 'chord':
             send_scancodes(console.keyboard, chord_scancodes(args.keys))
             print('chord %s' % (' '.join(args.keys),))

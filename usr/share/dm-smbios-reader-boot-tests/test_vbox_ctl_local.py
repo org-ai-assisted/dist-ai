@@ -67,6 +67,19 @@ def test_chord_scancodes_rejects_unmapped():
         VC.chord_scancodes(['ctrl', 'nope'])
 
 
+def test_key_scancodes_taps_named_keys_in_turn():
+    ## `key` now takes NAMED keys (parity with KVM key_events), each a make+break tap in turn;
+    ## a nav key keeps its E0 prefix. Raw hex moved to the `scancode` verb. (Old `key` took raw
+    ## hex and key_scancodes did not exist.)
+    assert VC.key_scancodes(['down', 'enter']) == [
+        0xe0, 0x50, 0xe0, 0x50 | BREAK, 0x1c, 0x1c | BREAK]
+
+
+def test_key_scancodes_rejects_unmapped():
+    with pytest.raises(ValueError):
+        VC.key_scancodes(['nope'])
+
+
 # --- redact-on-unmappable: type/type-stdin never echo a secret byte (CWE-532) -----------------
 def test_text_scancodes_or_redact_passthrough():
     ## a mappable string returns exactly text_scancodes(text) -- the guard is transparent.
