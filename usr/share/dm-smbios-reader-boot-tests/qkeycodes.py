@@ -56,7 +56,12 @@ NAMED_QCODE = {
 
 
 def _unshifted_qcode(base):
-    """QKeyCode for a single UNSHIFTED printable BASE char ('a', '4', '-'), or None."""
+    """QKeyCode for a single UNSHIFTED printable BASE char ('a', '4', '-'), or None.
+    Rejects a BASE that is not exactly one char: some Unicode lowercases to MULTIPLE code
+    points (e.g. U+0130 -> 'i' + U+0307), which must NOT pass the a-z range test as a bogus
+    multi-char qcode -- QEMU would reject it and its error would echo the normalized secret."""
+    if len(base) != 1:
+        return None
     if base in _PUNCT_QCODE:
         return _PUNCT_QCODE[base]
     if ('a' <= base <= 'z') or ('0' <= base <= '9'):

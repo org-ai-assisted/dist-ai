@@ -115,13 +115,17 @@ def type_events(text):
 
 
 def chord_events(keys):
-    """ONE input-send-event list pressing KEYS together then releasing in REVERSE (a modifier
-    is held around the inner key and released last), e.g. ['ctrl', 'alt', 'f2']. A KEY is a
-    name from qkeycodes.NAMED_QCODE (modifier / function / navigation) or a single printable
-    key. Raises ValueError on an unknown key."""
+    """TWO input-send-event lists -- [all makes], then [all breaks in REVERSE] -- pressing KEYS
+    together then releasing (a modifier is held around the inner key and released last), e.g.
+    ['ctrl', 'alt', 'f2']. SPLIT make-batch then break-batch (not one combined list) so the
+    guest's PS/2 keyboard queue drains the makes before the breaks arrive: QEMU delivers one
+    input-send-event synchronously, and a single list of many make+break events can overflow
+    the 16-byte PS/2 queue -- the trailing breaks are then silently dropped, leaving keys stuck
+    down while the tool still exits 0. A KEY is a name from qkeycodes.NAMED_QCODE (modifier /
+    function / navigation) or a single printable key. Raises ValueError on an unknown key."""
     qcodes = [qkeycodes.chord_key_qcode(key) for key in keys]
-    return ([key_event(qcode, True) for qcode in qcodes]
-            + [key_event(qcode, False) for qcode in reversed(qcodes)])
+    return [[key_event(qcode, True) for qcode in qcodes],
+            [key_event(qcode, False) for qcode in reversed(qcodes)]]
 
 
 def key_events(names):
@@ -316,6 +320,19 @@ def _send_event_seqs(domain, seqs):
         time.sleep(0.03)
 
 
+def _send_secret_seqs(domain, seqs, verb):
+    """Send secret-derived key seqs (type/type-stdin), REDACTING any drive failure. The virsh
+    argv (CalledProcessError) and a QMP error desc (RuntimeError, e.g. a rejected KeyValue)
+    both carry the secret-derived QKeyCode names -- a LUKS passphrase byte -- so neither may
+    reach stderr/logs (CWE-532). Returns True on success, False after a redacted note."""
+    try:
+        _send_event_seqs(domain, seqs)
+        return True
+    except (subprocess.CalledProcessError, RuntimeError):
+        print('%s: QMP keyboard injection failed (redacted)' % (verb,), file=sys.stderr)
+        return False
+
+
 def _events_or_redact(verb, text):
     """type_events(TEXT), or None after a REDACTED stderr note when a char has no US scancode.
     char_qcode raises a SANITIZED ValueError (it never echoes the char, which may be a LUKS
@@ -365,7 +382,7 @@ def _build_parser():
     typ = sub.add_parser('type', help='type a literal string')
     typ.add_argument('text')
     sub.add_parser('type-stdin',
-                   help='type text read from stdin (keeps secrets out of argv/proc)')
+                   help="type text read from stdin (keeps the secret out of THIS command's argv)")
     key = sub.add_parser('key', help='tap named QKeyCode keys in turn, each pressed+released '
                                      '(e.g. "key down down ret" to navigate; arrows, Home/End, '
                                      'f1-f12, letters -- NOT raw scancodes)')
@@ -411,19 +428,26 @@ def _dispatch(args):
         seqs = _events_or_redact('type', args.text)
         if seqs is None:
             return 2
-        _send_event_seqs(domain, seqs)
+        if not _send_secret_seqs(domain, seqs, 'type'):
+            return 1
         ## NEVER echo the typed text -- it may be a LUKS passphrase (CWE-532); report length.
         print('type: %d char(s)' % (len(args.text),))
     elif args.cmd == 'type-stdin':
-        ## secret text (LUKS passphrase) from stdin so it never lands in argv/proc (CWE-214);
-        ## strip one trailing newline a shell may add.
+        ## secret text (LUKS passphrase) from stdin so it stays out of THIS command's argv
+        ## (where `type TEXT` would expose it for the whole process lifetime); strip one
+        ## trailing newline a shell may add. KNOWN RESIDUAL (CWE-214): each per-char QMP call
+        ## still passes its KeyValue through the virsh argv, briefly visible in
+        ## /proc/<virsh-pid>/cmdline -- same exposure the old send-key scancode path had.
+        ## Closing it fully needs a non-argv channel (python-libvirt domain.qemuMonitorCommand
+        ## over the libvirt socket), which also moves the mouse/screenshot paths off virsh.
         text = sys.stdin.read()
         if text.endswith('\n'):
             text = text[:-1]
         seqs = _events_or_redact('type-stdin', text)
         if seqs is None:
             return 2
-        _send_event_seqs(domain, seqs)
+        if not _send_secret_seqs(domain, seqs, 'type-stdin'):
+            return 1
         print('type-stdin: %d char(s)' % (len(text),))
     elif args.cmd == 'key':
         ## each named key is its own make+break TAP, in order (a sequence) -- use `chord` to
@@ -431,7 +455,9 @@ def _dispatch(args):
         _send_event_seqs(domain, key_events(args.keys))
         print('key %s' % (' '.join(args.keys),))
     elif args.cmd == 'chord':
-        _qmp(domain, chord_events(args.keys))
+        ## chord_events yields [makes],[breaks]: _send_event_seqs paces them apart so the
+        ## guest drains the makes before the breaks (no PS/2-queue overflow dropping breaks).
+        _send_event_seqs(domain, chord_events(args.keys))
         print('chord %s' % (' '.join(args.keys),))
     elif args.cmd == 'poweroff':
         _run(_virsh(['destroy', domain]), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)

@@ -18,6 +18,7 @@ import importlib.util
 import io
 import os
 import struct
+import subprocess
 import zlib
 from pathlib import Path
 
@@ -67,18 +68,39 @@ def test_type_events_rejects_unmapped_without_echoing_char():
     assert '\t' not in str(exc.value)
 
 
-def test_chord_events_make_forward_break_reverse():
-    ## makes in order, breaks in REVERSE so a modifier is held around + released last.
-    assert _keys(KC.chord_events(['ctrl', 'alt', 'f2'])) == [
-        ('ctrl', True), ('alt', True), ('f2', True),
-        ('f2', False), ('alt', False), ('ctrl', False)]
-    assert _keys(KC.chord_events(['Ctrl', 'C'])) == [
-        ('ctrl', True), ('c', True), ('c', False), ('ctrl', False)]
+def test_chord_events_splits_makes_then_breaks():
+    ## TWO batches: all makes (in order), then all breaks (REVERSE, so a modifier is held
+    ## around the inner key + released last). SPLIT so the guest PS/2 queue drains the makes
+    ## before the breaks arrive -- one combined make+break list can overflow the 16-byte queue
+    ## and silently drop the trailing breaks, leaving keys stuck down.
+    seqs = KC.chord_events(['ctrl', 'alt', 'f2'])
+    assert len(seqs) == 2
+    assert _keys(seqs[0]) == [('ctrl', True), ('alt', True), ('f2', True)]
+    assert _keys(seqs[1]) == [('f2', False), ('alt', False), ('ctrl', False)]
+    ## each batch is pure make OR pure break (no same-key make+break crammed into one delivery).
+    for seq in seqs:
+        assert len({e['data']['down'] for e in seq}) == 1
+    seqs2 = KC.chord_events(['Ctrl', 'C'])
+    assert _keys(seqs2[0]) == [('ctrl', True), ('c', True)]
+    assert _keys(seqs2[1]) == [('c', False), ('ctrl', False)]
 
 
 def test_chord_events_rejects_unmapped():
     with pytest.raises(ValueError):
         KC.chord_events(['ctrl', 'nope'])
+
+
+def test_char_qcode_rejects_multicodepoint_lowercase():
+    ## U+0130 (LATIN CAPITAL I WITH DOT ABOVE) lowercases to the TWO code points 'i' + U+0307.
+    ## The a-z range test must NOT accept that multi-char string as a bogus qcode (QEMU would
+    ## reject it and its error would echo the normalized secret form) -- it is a clean
+    ## redactable ValueError that NEVER echoes the char (CWE-532).
+    dotted_i = chr(0x0130)        ## kept out of the source bytes (ASCII-only policy)
+    combining = chr(0x0307)
+    with pytest.raises(ValueError) as exc:
+        KC.qkeycodes.char_qcode(dotted_i)
+    ## neither the original char nor its normalized 'i' + U+0307 form may appear.
+    assert dotted_i not in str(exc.value) and combining not in str(exc.value)
 
 
 def test_key_events_sequential_taps_incl_navigation():
@@ -306,12 +328,27 @@ def test_main_chord_holds_together_then_releases(monkeypatch, capsys):
     monkeypatch.setattr(KC.time, 'sleep', lambda _s: None)
     KC.main(['dom', 'chord', 'ctrl', 'alt', 'f2'])
     ise = [a for a in sent if 'qemu-monitor-command' in a]
-    ## ONE input-send-event: all keys held together, released in reverse.
-    assert len(ise) == 1
-    assert _keys(_events_of(ise[0])) == [
-        ('ctrl', True), ('alt', True), ('f2', True),
-        ('f2', False), ('alt', False), ('ctrl', False)]
+    ## TWO input-send-events: makes held together (batch 1), then breaks in reverse (batch 2),
+    ## paced apart so the guest PS/2 queue drains the makes before the breaks (no dropped break).
+    assert len(ise) == 2
+    assert _keys(_events_of(ise[0])) == [('ctrl', True), ('alt', True), ('f2', True)]
+    assert _keys(_events_of(ise[1])) == [('f2', False), ('alt', False), ('ctrl', False)]
     assert 'chord ctrl alt f2' in capsys.readouterr().out
+
+
+def test_main_type_redacts_virsh_drive_failure(monkeypatch, capsys):
+    ## a virsh failure mid-type must NOT propagate the CalledProcessError: its argv carries the
+    ## secret-derived QKeyCode names (a LUKS passphrase byte -- CWE-532). main returns non-zero
+    ## with a redacted note, and neither the key names nor the raw argv reach stderr.
+    def _boom(argv, **_kw):
+        raise subprocess.CalledProcessError(1, argv)
+    monkeypatch.setattr(KC, '_run', _boom)
+    monkeypatch.setattr(KC.time, 'sleep', lambda _s: None)
+    rc = KC.main(['dom', 'type', 'S'])
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert 'redacted' in err
+    assert 'shift' not in err and 'input-send-event' not in err
 
 
 # --- helpers ----------------------------------------------------------------------------------
