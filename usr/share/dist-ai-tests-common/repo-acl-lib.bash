@@ -58,6 +58,13 @@ acl_revoke_repo_access() {
   ## leave ACLs on surviving higher ancestors). The loop below then removes u:user from every
   ## surviving ancestor; a --remove on an already-gone one is a harmless swallowed no-op.
   repo="$(readlink --canonicalize-missing -- "${repo}")" || return 0
+  ## '/' guard = a genuine repo=/ misconfig. A repo LEAF swapped to a symlink -> / between
+  ## grant and revoke ALSO resolves here and bails, stranding grant-time ancestor ACLs on
+  ## /tmp/... (grok, verified). OUT of scope: not adversary-reachable -- the throwaway user
+  ## holds rX on the subtree + traverse (x, never w) on ancestors, so it cannot replace the
+  ## dev-owned leaf nor write its parent; the harness only REMOVES the workdir (the handled
+  ## case), never swaps it for a symlink. Recovering the original ancestors after such a swap
+  ## would need grant to persist the canonical path -- unwarranted for an input no test produces.
   [ "${repo}" = / ] && return 0
   setfacl --recursive --remove "u:${user}" -- "${repo}" 2>/dev/null || true
   p="${repo}"
