@@ -94,9 +94,13 @@ probe_err="${tmp_root}/ls-remote.err"
 ##    authenticates after a 401), ~/.ssh keys, ~/.config/git credential helpers.
 ##  - GIT_CONFIG_GLOBAL -> scratch (ci/configure-fork-mirror writes its https rewrites
 ##    HERE); GIT_CONFIG_NOSYSTEM=1 -> ignore /etc/gitconfig.
+##  - unset GIT_CONFIG (singular) -> an old-style single-file override that CONFLICTS with
+##    GIT_CONFIG_GLOBAL, so `git config --global` below aborts "only one config file at a
+##    time" (exit 129) if inherited -> a spurious FAIL before the probe even runs.
 ##  - unset GIT_CONFIG_COUNT / GIT_CONFIG_PARAMETERS -> drop command-scope '-c' config
 ##    injected via env, which OUTRANKS the scratch global (an insteadOf / credential.helper
-##    there would otherwise win).
+##    there would otherwise win). Unsetting COUNT disables the GIT_CONFIG_KEY_*/VALUE_* pairs
+##    (git reads no keys without a count), so no per-key unset is needed.
 ##  - git init the scratch dir + run from it -> the scratch dir is its OWN repo boundary,
 ##    so git never ascends to a surrounding checkout's repo-local .git/config (whose
 ##    insteadOf would rewrite the mirror URL; NOSYSTEM / the scratch global do not cover
@@ -120,7 +124,7 @@ export GIT_CONFIG_GLOBAL="${gc}"
 export GIT_CONFIG_NOSYSTEM=1
 export GIT_TERMINAL_PROMPT=0
 export GIT_SSH_COMMAND='/bin/false'
-unset GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS GIT_ASKPASS SSH_ASKPASS GIT_TEMPLATE_DIR NETRC
+unset GIT_CONFIG GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS GIT_ASKPASS SSH_ASKPASS GIT_TEMPLATE_DIR NETRC
 git init --quiet "${tmp_root}"
 git config --global credential.helper ''
 cd -- "${tmp_root}"
