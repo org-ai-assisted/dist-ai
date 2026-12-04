@@ -14,10 +14,12 @@
 ## ARGS_FILE (where to record the argv provision_flocker_lock_dir hands root).
 ##
 ## root_cmd is stubbed to a recording sink (a sanctioned stub for a root action):
-## the test needs no privilege and nothing is created under /run. It records the
-## FULL argv NUL-delimited so the test can see arg boundaries unambiguously (the
-## program body spans newlines; the base may carry spaces/metacharacters). A
-## no-op decision never calls root_cmd, so ARGS_FILE stays empty.
+## the test needs no privilege and nothing is created under /run. It APPENDS the
+## FULL argv NUL-delimited (the test pre-truncates ARGS_FILE per run) so the test
+## sees arg boundaries unambiguously AND every call: a stray second privileged
+## call accumulates rather than overwriting the first, and the test's exact-arg-
+## count assertion then catches it. A no-op decision never calls root_cmd, so
+## ARGS_FILE stays empty.
 
 ## FLOCKER_RUN_DIR_BASE below is READ by the sourced standalone's
 ## provision_flocker_lock_dir, not by this probe -- shellcheck cannot see across
@@ -36,7 +38,7 @@ if ! declare -F provision_flocker_lock_dir >/dev/null; then
 fi
 
 root_cmd() {
-  printf '%s\0' "$@" > "${ARGS_FILE}"
+  printf '%s\0' "$@" >> "${ARGS_FILE}"
 }
 
 FLOCKER_RUN_DIR_BASE="${CASE_BASE}"

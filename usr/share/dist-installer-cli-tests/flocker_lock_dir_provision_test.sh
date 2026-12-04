@@ -89,36 +89,43 @@ notok() {
 }
 
 ## Run provision for ${1}=base, recording the root argv NUL-delimited into ${2}.
-## The probe's exit code is deliberately ignored (|| true): under this script's
-## errexit a fail-closed provision (non-zero) -- or a probe exit 77/78 -- must not
-## abort before the recorded argv is inspected, nor be misread as SKIP.
+## Captures the probe's exit status in the global 'probe_rc' rather than aborting
+## (|| probe_rc=$?): under this script's errexit a fail-closed provision (non-zero)
+## or a probe exit 77/78 must not abort before the recording is inspected. A
+## NON-zero probe_rc means the probe did not complete -- distinct from a genuine
+## no-op (rc 0, empty recording), so a crash cannot masquerade as a no-op.
 run_provision() {
    local base="${1}" args_file="${2}"
    ## Pre-create empty: a no-op case never has the probe write it, and the reader
    ## must still find an (empty) file.
    printf '%s' '' > "${args_file}"
+   probe_rc=0
    env STANDALONE="${standalone}" CASE_BASE="${base}" ARGS_FILE="${args_file}" \
-      /usr/bin/bash -- "${probe}" || true
+      /usr/bin/bash -- "${probe}" || probe_rc=$?
 }
 
-## Assert the recorded argv is the injection-SAFE shape for ${1}=base:
-##   bash -c <program> _ <base> <uid>
-## i.e. the program references "$1"/"$2" and does NOT contain the base value,
-## and the base arrives verbatim as the second-to-last (data) arg. ${2} labels
-## the case in PASS/FAIL output.
-assert_positional_invocation() {
-   local base="${1}" label="${2}" args_file="${3}"
+## Predicate: is the recorded argv the injection-SAFE shape for ${1}=base?
+##   bash -c <program> _ <base> <uid>   (EXACTLY 6 args)
+## The program must reference the inner positionals "$1"/"$2", must NOT contain
+## the base value, and base/uid must sit at the FIXED data positions [4]/[5] --
+## not merely at the tail. A 7-arg layout 'bash -c prog _ EXTRA base uid' keeps
+## base/uid at the tail yet feeds EXTRA as the inner $1, misrouting positionals;
+## requiring exactly 6 args at fixed positions rejects it. Sets 'pos_reason';
+## returns 0 (safe) / 1 (not).
+positional_invocation_ok() {
+   local base="${1}" args_file="${2}"
    local -a argv=()
    mapfile -d '' -t argv < "${args_file}"
-   local prog base_arg uid_arg
-   if [ "${#argv[@]}" -lt 6 ]; then
-      notok "${label}: too few args (base spliced into the program?)" \
-         "got ${#argv[@]} args: $( printf '%s' "${argv[*]}" | cut -c1-200 )"
-      return
+   pos_reason=""
+   if [ "${#argv[@]}" -ne 6 ]; then
+      pos_reason="expected exactly 6 args (bash -c prog _ base uid), got ${#argv[@]}: $( printf '%s' "${argv[*]}" | cut -c1-200 )"
+      return 1
    fi
-   prog="${argv[2]}"
-   base_arg="${argv[-2]}"
-   uid_arg="${argv[-1]}"
+   if [ "${argv[0]}" != "bash" ] || [ "${argv[1]}" != "-c" ] || [ "${argv[3]}" != "_" ]; then
+      pos_reason="unexpected invocation frame '${argv[0]} ${argv[1]} <prog> ${argv[3]}'"
+      return 1
+   fi
+   local prog="${argv[2]}" base_arg="${argv[4]}" uid_arg="${argv[5]}"
    ## The pattern intentionally matches the LITERAL "$1"/"$2" the program hands
    ## the inner shell; they must not expand here.
    # shellcheck disable=SC2016
@@ -126,22 +133,36 @@ assert_positional_invocation() {
       *'per_uid_runtime_mount_main --mkdir-only --path "$1" --uid "$2"'*)
          ;;
       *)
-         notok "${label}: program does not call the primitive with positional \"\$1\"/\"\$2\""
-         return
+         pos_reason="program does not call the primitive with positional \"\$1\"/\"\$2\""
+         return 1
          ;;
    esac
    case "${prog}" in
       *"${base}"*)
-         notok "${label}: base value is INTERPOLATED into the program text (injection surface)"
-         return
+         pos_reason="base value is INTERPOLATED into the program text (injection surface)"
+         return 1
          ;;
    esac
    if [ "${base_arg}" != "${base}" ] || [ "${uid_arg}" != "${EUID}" ]; then
-      notok "${label}: base/uid not passed verbatim as data args" \
-         "base_arg='${base_arg}' uid_arg='${uid_arg}'"
+      pos_reason="base/uid not at fixed data positions [4]/[5]: base_arg='${base_arg}' uid_arg='${uid_arg}'"
+      return 1
+   fi
+   return 0
+}
+
+## Run a case: the probe must have completed (probe_rc 0), then the argv must be
+## the injection-safe positional shape. ${2} labels the case.
+assert_positional_invocation() {
+   local base="${1}" label="${2}" args_file="${3}"
+   if [ "${probe_rc}" -ne 0 ]; then
+      notok "${label}: probe did not complete (rc=${probe_rc})"
       return
    fi
-   ok "${label}"
+   if positional_invocation_ok "${base}" "${args_file}"; then
+      ok "${label}"
+   else
+      notok "${label}: ${pos_reason}"
+   fi
 }
 
 ## A. Missing lock dir (vanilla host / no session): provision must invoke the
@@ -160,10 +181,11 @@ mkdir --mode=0711 -- "${present_base}"
 mkdir --mode=0700 -- "${present_base}/${EUID}"
 args_b="${work}/args-b"
 run_provision "${present_base}" "${args_b}"
-if [ ! -s "${args_b}" ]; then
+if [ "${probe_rc}" -eq 0 ] && [ ! -s "${args_b}" ]; then
    ok "provision is a no-op (no sudo) when the lock dir already exists"
 else
-   notok "provision ran a privileged command for an already-present lock dir"
+   notok "provision did not cleanly no-op for an already-present lock dir" \
+      "rc=${probe_rc}; recording $( wc -c < "${args_b}" ) bytes (a crash before root_cmd also lands here)"
 fi
 
 ## C. Injection canary: a base carrying shell metacharacters must arrive as a
@@ -198,6 +220,25 @@ run_provision "${symlink_base}" "${args_e}"
 assert_positional_invocation "${symlink_base}" \
    "provision fires when the caller's uid dir is a symlink (present-dir fast path requires -d && ! -L && -O)" \
    "${args_e}"
+
+## F. Canary for the assertion itself: a 7-arg layout
+##    'bash -c prog _ EXTRA base uid' keeps base/uid at the tail but misroutes
+##    the inner positionals (EXTRA becomes $1). positional_invocation_ok MUST
+##    reject it; otherwise the injection-safety checks above could pass a
+##    misrouted call. Craft the recording directly (no provision run).
+args_f="${work}/args-f"
+## The program field embeds the literal inner positionals "$1"/"$2"; they must
+## not expand here.
+# shellcheck disable=SC2016
+printf '%s\0' \
+   'bash' '-c' \
+   'per_uid_runtime_mount_main --mkdir-only --path "$1" --uid "$2"' \
+   '_' 'EXTRA' '/run/flocker' "${EUID}" > "${args_f}"
+if positional_invocation_ok "/run/flocker" "${args_f}"; then
+   notok "assertion wrongly accepts a 7-arg (misrouted-positional) layout"
+else
+   ok "assertion rejects a 7-arg misrouted-positional layout (${pos_reason})"
+fi
 
 printf '%s\n' ""
 printf '%s\n' "===== dist-installer-cli flocker lock-dir provisioning: ${pass_count} pass, ${fail_count} fail ====="
