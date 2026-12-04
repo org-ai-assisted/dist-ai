@@ -34,7 +34,9 @@ work="$(mktemp --directory -t repo-acl-guard.XXXXXX)"
 # shellcheck disable=SC2317  ## runs via the EXIT trap
 cleanup() {
    local rc=$?
-   safe-rm --recursive --force -- "${work}" || true
+   ## surface a teardown failure but keep the original rc (never mask the test result).
+   safe-rm --recursive --force -- "${work}" \
+      || printf '%s\n' "WARN: cleanup could not remove ${work}" >&2
    return "${rc}"
 }
 trap cleanup EXIT
@@ -80,10 +82,12 @@ assert "acl_revoke on / makes no setfacl call" test ! -s "${facl_log}"
 ##    guard is specific to '/' and did not disable normal operation.
 realdir="${work}/repo"
 mkdir --parents -- "${realdir}"
+## match the lib's canonicalized log form; a symlinked TMPDIR component else false-fails the grep.
+realdir_canon="$(readlink --canonicalize -- "${realdir}")"
 true > "${facl_log}"
 acl_grant_repo_access "${user}" "${realdir}"
 assert "acl_grant on a real dir calls setfacl --recursive on it" \
-   grep --quiet --fixed-strings -- "--recursive --modify u:${user}:rX -- ${realdir}" "${facl_log}"
+   grep --quiet --fixed-strings -- "--recursive --modify u:${user}:rX -- ${realdir_canon}" "${facl_log}"
 
 ## 4. NONEXISTENT repo (a stale *_REPO override pointing at a removed checkout): a clean no-op,
 ##    no setfacl call -- source-resolution falls back to the installed files. CANARY: without the
