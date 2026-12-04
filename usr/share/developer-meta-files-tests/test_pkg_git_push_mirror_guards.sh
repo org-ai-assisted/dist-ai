@@ -222,15 +222,17 @@ for form_url in \
   assert_pushed_mirror "valid mirror url form accepted and pushed: '${form_url}'"
 done
 
-## 4b. The accepted push carries EXACTLY the verified branch refspecs: it must
-##     pin off ambient 'push.followTags' (would drag an unverified tag along) and
-##     'push.recurseSubmodules=on-demand' (would push a submodule to an
-##     unvalidated remote). run_out holds the last accepted push from case 4.
-if grep --quiet --fixed-strings -- '--no-follow-tags' <<< "${run_out}" \
+## 4b. The accepted push carries EXACTLY the verified branch refspecs, to EXACTLY
+##     the validated url: it must disable server redirects (github 301-redirects a
+##     transferred repo) and pin off ambient 'push.followTags' (unverified tag) and
+##     'push.recurseSubmodules=on-demand' (unvalidated submodule remote). run_out
+##     holds the last accepted push from case 4.
+if grep --quiet --fixed-strings -- '-c http.followRedirects=false' <<< "${run_out}" \
+  && grep --quiet --fixed-strings -- '--no-follow-tags' <<< "${run_out}" \
   && grep --quiet --fixed-strings -- '--recurse-submodules=no' <<< "${run_out}"; then
-  pass "mirror push pins off tag-follow and submodule recursion"
+  pass "mirror push disables redirects and pins off tag-follow / submodule recursion"
 else
-  fail "mirror push does not pin off push.followTags / push.recurseSubmodules: '${run_out}'"
+  fail "mirror push does not fail closed on redirect / tag-follow / submodule recursion: '${run_out}'"
 fi
 
 ## 5. A push url that passes the host+org PREFIX but carries a dot-segment
@@ -297,6 +299,23 @@ if [ -s "${org_rec}" ]; then
   fail "a DM_GITHUB_MIRROR with a path separator was accepted (should die before push): $(cat -- "${org_rec}")"
 else
   pass "DM_GITHUB_MIRROR with a path separator is rejected before any push"
+fi
+
+## 8. The signature gate must resolve the SAME object the push sends: verify runs
+##    with --no-replace-objects, so a 'git replace' ref cannot swap a signed
+##    object in for the unsigned tip that is actually pushed. Captured via a
+##    recording stub -- no signing key or replace ref needed, and portable in CI.
+verify_rec="$(mktemp -p "${tmp_root}")"
+(
+  # shellcheck disable=SC2317  # invoked indirectly by internal_git_verify_ref
+  log_run_silent_if_success() { printf '%s\n' "$*" >> "${verify_rec}"; }
+  internal_git_verify_ref 'refs/heads/ai'
+  internal_git_verify_ref 'refs/tags/v1'
+) || true
+if [ "$(grep --count --fixed-strings -- '--no-replace-objects' "${verify_rec}")" -eq 2 ]; then
+  pass "signature verification runs with --no-replace-objects (commit and tag)"
+else
+  fail "signature verification does not disable replacement refs: $(cat -- "${verify_rec}")"
 fi
 
 printf '%s\n' "${pass_count} pass, ${test_failures} fail, 0 skip"
