@@ -222,5 +222,44 @@ for form_url in \
   assert_pushed_mirror "valid mirror url form accepted and pushed: '${form_url}'"
 done
 
+## 5. A push url that passes the host+org PREFIX but carries a dot-segment
+##    ('..' / '%2e%2e') or an extra path component. git/libcurl normalizes the
+##    dot-segment AFTER the check and would reach another org, so the remainder
+##    after '<org>/' must be a single clean repo component. 'other-org' is a
+##    neutral placeholder.
+for bad_url in \
+  "https://github.com/${DM_GITHUB_MIRROR}/../other-org/testrepo.git" \
+  "https://github.com/${DM_GITHUB_MIRROR}/%2e%2e/other-org/testrepo.git" \
+  "git@github.com:${DM_GITHUB_MIRROR}/../other-org/testrepo.git"; do
+  repo_bad="$(make_repo)"
+  git -C "${repo_bad}" remote add "${DM_GITHUB_MIRROR}" "${bad_url}"
+  run_mirror_push "${repo_bad}" true
+  assert_rejected "dot-segment / multi-path push url rejected: '${bad_url}'"
+done
+
+## 6. Fail CLOSED even when the caller SUPPRESSES errexit. A function called on
+##    the LHS of '||' (or an 'if'/'while' condition) runs its whole body with
+##    errexit disabled, even under inherit_errexit -- so a gate that relies on
+##    errexit alone would push regardless. Running pkg_git_push_atomic_mirror in
+##    exactly that '( ... ) || true' context, an unsigned tip must still be
+##    rejected (no push recorded). The sink appends to a file because the
+##    suppressed subshell's own stdout is not captured here.
+repo_ctx="$(make_repo)"
+git -C "${repo_ctx}" remote add "${DM_GITHUB_MIRROR}" "git@github.com:${DM_GITHUB_MIRROR}/testrepo.git"
+ctx_rec="$(mktemp -p "${tmp_root}")"
+(
+  cd -- "${repo_ctx}"
+  # shellcheck disable=SC2034
+  batch_current_package_reponame='testrepo'
+  # shellcheck disable=SC2317  # invoked indirectly by the sourced function
+  dry_run_or_run() { printf '%s\n' "PUSH $*" >> "${ctx_rec}"; }
+  pkg_git_push_atomic_mirror
+) || true
+if [ -s "${ctx_rec}" ]; then
+  fail "errexit-suppressed caller context still pushed an unsigned tip (fail-open): $(cat -- "${ctx_rec}")"
+else
+  pass "unsigned tip rejected even in an errexit-suppressed ('||'/'if') caller context"
+fi
+
 printf '%s\n' "${pass_count} pass, ${test_failures} fail, 0 skip"
 [ "${test_failures}" -eq 0 ]
