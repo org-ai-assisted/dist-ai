@@ -88,16 +88,16 @@ run_should_download() {
 ##    re-download (the regression returned "skip" here).
 decision="$( run_should_download "flag" )"
 if [ "${decision}" = "download" ]; then
-   ok "should_download re-downloads a legacy cache (flag + image, missing .asc/.sha512sums)"
+   ok "should_download re-downloads a legacy cache (flag + image, missing .asc)"
 else
    notok "should_download skipped a legacy cache lacking the verification files (got '${decision}'); every rerun would die in check_integrity"
 fi
 
-## B. Complete cache: flag + image + all four verification files present. Must
+## B. Complete cache: flag + image + the detached '.asc' signature present. Must
 ##    skip (no needless re-download).
-decision="$( run_should_download "flag asc sha512sums sha512sums.asc" )"
+decision="$( run_should_download "flag asc" )"
 if [ "${decision}" = "skip" ]; then
-   ok "should_download skips a complete cache (flag + image + .asc + .sha512sums + .sha512sums.asc)"
+   ok "should_download skips a complete cache (flag + image + .asc)"
 else
    notok "should_download re-downloaded a complete, verified cache (got '${decision}')"
 fi
