@@ -65,6 +65,10 @@ if [ -z "${subject}" ]; then
    printf '%s\n' "FATAL: dm-packaging-helper-script CHECKOUT not found -- set DEVELOPER_META_FILES_DIR (or DM_PACKAGING_HELPER_SCRIPT)." >&2
    exit 1
 fi
+## Absolutize: a relative candidate (e.g. a relative DEVELOPER_META_FILES_DIR) is
+## readable from the cwd, but stored as a relative SYMLINK target below it would
+## resolve against the symlink's own dir (${work}/usr/bin) and point elsewhere.
+subject="$(readlink --canonicalize -- "${subject}")"
 
 ## Real helper-scripts + genmkfile roots: the wired overrides (standalone CI), else
 ## the superproject layout derived from the subject (local full-checkout run).
