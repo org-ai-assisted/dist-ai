@@ -9,7 +9,7 @@ Mechanics (all in-process via python-libvirt -- the libvirt binding, no `virsh` 
   res / shot     -- domain.screenshot() over a libvirt stream -> PNG (modern libvirt/qemu) or
                     a P6 PPM (older); res prints its WxH, shot writes/re-encodes a PNG at PATH
                     (parity with the VBox PNG screenshot). No temp file.
-  click / move   -- QMP `input-send-event` via domain.qemuMonitorCommand: absolute pointer in
+  click / move   -- QMP `input-send-event` via libvirt_qemu.qemuMonitorCommand: absolute pointer in
                     the normalized [0, 0x7fff] axis range (needs a tablet input device on the
                     domain -- `<input type='tablet'/>` -- for absolute coordinates, as the VBox
                     arm needs --mouse usbtablet). Mouse + screenshot share ONE pixel space, so a
@@ -263,13 +263,17 @@ def _domain(name):
 
 
 def _monitor(dom, command):
-    """Send a QMP COMMAND dict to DOM via domain.qemuMonitorCommand (in-process, over the
+    """Send a QMP COMMAND dict to DOM via libvirt_qemu.qemuMonitorCommand (in-process, over the
     libvirt socket -- the command JSON never touches an argv, closing the CWE-214 exposure a
-    `virsh qemu-monitor-command <json>` had) and return the parsed reply dict. Any failure
-    becomes a REDACTABLE RuntimeError carrying libvirt's message (the secret key paths catch +
-    redact it in _send_secret_seqs). The one seam the unit tests monkeypatch."""
+    `virsh qemu-monitor-command <json>` had) and return the parsed reply dict. The QMP passthrough
+    is a QEMU-driver function in the separate libvirt_qemu binding, NOT a virDomain method;
+    imported lazily so the pure helpers + unit tests need no binding (they inject a fake module).
+    Any failure becomes a REDACTABLE RuntimeError carrying libvirt's message (the secret key paths
+    catch + redact it in _send_secret_seqs). The one seam the unit tests monkeypatch."""
+    import libvirt_qemu
     try:
-        text = dom.qemuMonitorCommand(json.dumps(command), 0)
+        text = libvirt_qemu.qemuMonitorCommand(
+            dom, json.dumps(command), libvirt_qemu.VIR_DOMAIN_QEMU_MONITOR_COMMAND_DEFAULT)
     except Exception as exc:  # noqa: BLE001 -- any qemuMonitorCommand failure is a QMP/transport error
         raise RuntimeError('%s' % (exc,)) from None
     try:
@@ -450,7 +454,7 @@ def _dispatch(args):
         ## secret text (LUKS passphrase) from stdin so it stays out of THIS command's argv
         ## (where `type TEXT` would expose it for the whole process lifetime); strip one
         ## trailing newline a shell may add. The per-char QMP call rides the libvirt socket
-        ## (domain.qemuMonitorCommand), NOT a virsh argv, so the key events are never visible in
+        ## (libvirt_qemu.qemuMonitorCommand), NOT a virsh argv, so the key events are never visible in
         ## /proc (CWE-214 closed, vs the old `virsh qemu-monitor-command <json>`).
         text = sys.stdin.read()
         if text.endswith('\n'):

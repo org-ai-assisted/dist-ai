@@ -19,6 +19,7 @@ import io
 import json
 import os
 import struct
+import sys
 import zlib
 from pathlib import Path
 
@@ -42,29 +43,44 @@ KC = _load('kvm_ctl_local', TOOL)
 
 # --- fake libvirt domain: the one seam (python-libvirt) is replaced, never a real connection --
 class _FakeDom:
-    """Stand-in for a python-libvirt virDomain: records each qemuMonitorCommand's parsed JSON
-    and destroy(), and can be told to raise or to return a canned reply. No libvirt binding."""
+    """Stand-in for a python-libvirt virDomain: records destroy() and carries the canned QMP
+    reply / raise that the injected fake libvirt_qemu reads. It deliberately does NOT expose a
+    `qemuMonitorCommand` method -- a real virDomain has none (the QMP passthrough is a function in
+    the separate libvirt_qemu binding), so the old buggy `dom.qemuMonitorCommand(...)` call
+    AttributeErrors here exactly as it does live. No libvirt binding needed."""
 
     def __init__(self, reply='{}', raise_on_monitor=None):
         self.commands: list = []      # parsed QMP command dicts, in call order
         self.destroyed = False
-        self._reply = reply
-        self._raise = raise_on_monitor
-
-    def qemuMonitorCommand(self, command_json, _flags):
-        self.commands.append(json.loads(command_json))
-        if self._raise is not None:
-            raise self._raise
-        return self._reply
+        self.reply = reply
+        self.raise_on_monitor = raise_on_monitor
 
     def destroy(self):
         self.destroyed = True
 
 
+class _FakeLibvirtQemu:
+    """Stand-in for the libvirt_qemu module: the QMP passthrough is the module FUNCTION
+    qemuMonitorCommand(domain, cmd, flags), NOT a virDomain method. Injected into sys.modules so
+    _monitor's lazy `import libvirt_qemu` resolves without the real binding; records into the
+    domain so the command-ordering asserts keep working."""
+
+    VIR_DOMAIN_QEMU_MONITOR_COMMAND_DEFAULT = 0
+
+    @staticmethod
+    def qemuMonitorCommand(domain, command_json, _flags):
+        domain.commands.append(json.loads(command_json))
+        if domain.raise_on_monitor is not None:
+            raise domain.raise_on_monitor
+        return domain.reply
+
+
 @pytest.fixture(autouse=True)
 def _default_fake_domain(monkeypatch):
-    """By default _domain returns a fresh _FakeDom so NO test opens a real libvirt connection.
-    A test that needs to inspect the domain installs its own handle with another setattr."""
+    """By default _domain returns a fresh _FakeDom and libvirt_qemu resolves to the fake module,
+    so NO test opens a real libvirt connection or needs the binding. A test that needs to inspect
+    the domain installs its own handle with another setattr."""
+    monkeypatch.setitem(sys.modules, 'libvirt_qemu', _FakeLibvirtQemu)
     monkeypatch.setattr(KC, '_domain', lambda name: _FakeDom())
 
 
