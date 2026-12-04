@@ -641,11 +641,12 @@ nonzero_exits() {  ## $1 = file; prints offending (non-comment) `exit` OCCURRENC
   ## `0` (optionally quoted): a leading-[0-9] match truncates `exit 0x0` / `exit 08` to a clean
   ## `exit 0` and wrongly spares it, yet bash runs those as a NON-zero status (rc 2 / rc 8) that
   ## kills --sync-pull -- the exact silent ./out loss this guard exists to catch.
-  ## The TRAILING \b anchors the verb on a word boundary: without it `exits 2` / `exit_code=1`
-  ## match the bare `exit` prefix, survive the zero-filter, and FALSE-POSITIVE on an ordinary
-  ## identifier (the inverse of the exit-0x0 false negative above; same missing-boundary root).
+  ## The \b RIGHT AFTER the verb (NOT after the optional arg) anchors it on a word boundary two
+  ## ways: `exits 2` / `exit_code=1` do not match the bare `exit` prefix (FALSE POSITIVE); and --
+  ## unlike a TRAILING \b -- a non-word-ending arg (`exit 0.`, `exit "0!"`) is not backtracked down
+  ## to a spared `exit 0` (FALSE NEGATIVE). Same boundary root as the exit-0x0 truncation above.
   grep -vE '^[[:space:]]*#' -- "${1}" \
-    | grep -oE '\bexit([[:space:]]+[^[:space:];&|)]+)?\b' \
+    | grep -oE '\bexit\b([[:space:]]+[^[:space:];&|)]+)?' \
     | grep -vE "^exit[[:space:]]+[\"']?0[\"']?\$" \
     || true
 }
@@ -666,20 +667,23 @@ bar || exit 0
 baz && return 0
 if true; then exit 1; else exit 0; fi
 qux || exit 0x0
+corge || exit 0.
 exits 2
 exit_code=1
 SAMPLE
 s4_hits="$(nonzero_exits "${s4_bad}")"
 ## -x (whole-line) match: `exit 0x0` CONTAINS the substring `exit 0`, so a substring test would
-## mis-assert. The `exit 0x0` case canaries the truncation bug (old leading-[0-9] match spared it);
-## `exits 2` / `exit_code=1` canary the missing-trailing-boundary FALSE POSITIVE (the bare-`exit`
-## token they emit without the trailing \b must NOT survive -- no whole-line `exit` may appear).
+## mis-assert. `exit 0x0` canaries the truncation bug (leading-[0-9] match spared it); `exit 0.`
+## (non-word-ending arg) canaries the MIS-PLACED \b -- a \b AFTER the optional arg backtracks it to
+## a spared `exit 0`; `exits 2` / `exit_code=1` canary the FALSE POSITIVE (the bare-`exit` token
+## must NOT survive -- no whole-line `exit` may appear). `-F` on `exit 0.`: `.` is a regex metachar.
 if grep --line-regexp --quiet 'exit 1' <<< "${s4_hits}" \
    && grep --line-regexp --quiet 'exit 0x0' <<< "${s4_hits}" \
+   && grep --line-regexp --fixed-strings --quiet 'exit 0.' <<< "${s4_hits}" \
    && ! grep --line-regexp --quiet 'exit 0' <<< "${s4_hits}" \
    && ! grep --line-regexp --quiet 'exit' <<< "${s4_hits}" \
    && ! grep --quiet 'return' <<< "${s4_hits}"; then
-  pass "S4 teeth: flags exit 1 (shares a line with exit 0) and exit 0x0 (bash numeric-arg rc 2); spares exit 0 / return / exits 2 / exit_code=1"
+  pass "S4 teeth: flags exit 1 (shares a line with exit 0), exit 0x0 (rc 2), exit 0. (non-word-ending arg); spares exit 0 / return / exits 2 / exit_code=1"
 else
   fail "S4 teeth: detector mis-classified (hits=[${s4_hits}]) -- S4 per-line-blind / truncation-blind / boundary-blind / vacuous"
 fi
@@ -695,11 +699,12 @@ nonzero_returns_in_main() {  ## $1 = file; prints nonzero `return` occurrences i
   ## Same whole-word capture as nonzero_exits: spare ONLY a literal `0` (optionally quoted), so a
   ## malformed `return 0x0` / `return 08` (bash numeric-arg -> rc 2 / rc 8) is not truncated to a
   ## clean `return 0` and wrongly spared -- under errexit that nonzero return from main kills --sync-pull.
-  ## The TRAILING \b likewise anchors the verb: without it `returns 2` / `return_code=1` match the
-  ## bare `return` prefix and FALSE-POSITIVE on an ordinary identifier.
+  ## The \b RIGHT AFTER the verb (NOT after the optional arg) likewise anchors it: `returns 2` /
+  ## `return_code=1` do not match the bare `return` prefix (FALSE POSITIVE), and a non-word-ending
+  ## arg (`return 0.`) is not backtracked down to a spared `return 0` (FALSE NEGATIVE).
   sed -n '/^main() {/,/^}/p' -- "${1}" \
     | grep -vE '^[[:space:]]*#' \
-    | grep -oE '\breturn([[:space:]]+[^[:space:];&|)]+)?\b' \
+    | grep -oE '\breturn\b([[:space:]]+[^[:space:];&|)]+)?' \
     | grep -vE "^return[[:space:]]+[\"']?0[\"']?\$" \
     || true
 }
@@ -720,6 +725,7 @@ main() {
   bar || return 0
   if baz; then return 1; fi
   if quux; then return 0x0; fi
+  if grault; then return 0.; fi
   returns 2
   return_code=1
 }
@@ -729,13 +735,15 @@ s5_hits="$(nonzero_returns_in_main "${s5_bad}")"
 ## helper's `return 1` must NOT appear (outside main's sed range); main's `return 1` and the malformed
 ## `return 0x0` must; main's `return 0` must not. -x (whole-line): `return 0x0` CONTAINS `return 0`,
 ## and `return 0x0` canaries the truncation bug (old leading-[0-9] match spared it). `returns 2` /
-## `return_code=1` canary the missing-trailing-boundary FALSE POSITIVE: the bare-`return` token they
-## emit without the trailing \b must NOT survive -- no whole-line `return` (bare verb) may appear.
+## `return_code=1` canary the FALSE POSITIVE: the bare-`return` token must NOT survive -- no whole-line
+## `return` may appear. `return 0.` (non-word-ending arg) canaries the MIS-PLACED \b -- a \b AFTER the
+## optional arg backtracks it to a spared `return 0`. `-F` on `return 0.`: `.` is a regex metachar.
 if [ "$(grep -xc 'return 1' <<< "${s5_hits}")" -eq 1 ] \
    && grep --line-regexp --quiet 'return 0x0' <<< "${s5_hits}" \
+   && grep --line-regexp --fixed-strings --quiet 'return 0.' <<< "${s5_hits}" \
    && ! grep --line-regexp --quiet 'return 0' <<< "${s5_hits}" \
    && ! grep --line-regexp --quiet 'return' <<< "${s5_hits}"; then
-  pass "S5 teeth: flags main's return 1 and return 0x0 (bash numeric-arg rc 2); spares the helper's return 1, main's return 0, returns 2 and return_code=1"
+  pass "S5 teeth: flags main's return 1, return 0x0 (rc 2), return 0. (non-word-ending arg); spares the helper's return 1, main's return 0, returns 2 and return_code=1"
 else
   fail "S5 teeth: detector mis-classified (hits=[${s5_hits}]) -- S5 vacuous / helper-blind / truncation-blind / boundary-blind"
 fi
