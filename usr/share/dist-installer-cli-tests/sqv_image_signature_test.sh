@@ -155,6 +155,24 @@ else
    notok "check_signature_test failed: the verifier did not reject modified data"
 fi
 
+## 3. The embedded key must carry its FULL self-signature history, not a
+## minimized export. sqv validates a subkey binding AS OF the signature's
+## creation time, so a release signed before the key's most recent
+## re-certification fails with "No binding signature at time ..." under a
+## minimized export (only the newest self-sig survives). This genuine, same-key
+## signature was made before the current embedded re-certification, so it is
+## accepted ONLY when the full self-sig history is embedded -- the canary for a
+## minimized-key regression (the whole-fleet verification break it caused).
+pre_recert_image="${directory_prefix}/whonix-image-pre-recert.dat"
+cp -- "${fixtures_dir}/whonix-release-pre-recert.sha512sums" "${pre_recert_image}"
+cp -- "${fixtures_dir}/whonix-release-pre-recert.sha512sums.asc" "${pre_recert_image}.asc"
+if check_signature "${pre_recert_image}" >/dev/null 2>&1; then
+   ok "check_signature accepts a genuine signature predating the key's last re-certification (full self-sig history embedded)"
+else
+   notok "check_signature rejected a pre-re-certification signature" \
+      "the embedded key is likely a minimized export lacking the binding valid at signing time"
+fi
+
 printf '%s\n' ""
 printf '%s\n' "===== dist-installer-cli sqv verification: ${pass_count} pass, ${fail_count} fail ====="
 [ "${fail_count}" -eq 0 ]
