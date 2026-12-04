@@ -462,7 +462,10 @@ snap() {
    [ "${mode}" = 'rich' ] && tries=6
    for (( i = 1; i <= tries; i++ )); do
       "${GUESTCTL}" "${vm}" move 450 350 >/dev/null 2>&1 || true
-      "${GUESTCTL}" "${vm}" key 2a aa >/dev/null 2>&1 || true
+      ## Shift-tap DPMS wake via the backend-aware helper: kvm presses `shift` by name, vbox
+      ## replays the raw 2a/aa scancodes -- a raw `key 2a aa` breaks on vbox-ctl-local (its `key`
+      ## verb now takes NAMED keys; raw hex moved to `scancode`, which kvm-ctl-local lacks).
+      gui_dpms_wake || true
       ## Settle: let the compositor repaint the cleared surfaces (and the wake) before the frame.
       sleep 1
       capture_frame "${out}" >/dev/null 2>&1 || true
@@ -572,7 +575,7 @@ story_snap_nonblank() {
    [ "${check}" = 'content' ] && ibc_args=( --min-content-frac "${DM_CALAMARES_MIN_CONTENT_FRAC:-0.01}" )
    while : ; do
       if [ "${check}" = 'rich' ]; then
-         "${GUESTCTL}" "${vm}" key 2a aa >/dev/null 2>&1 || true
+         gui_dpms_wake || true  # backend-aware Shift-tap wake (raw `key 2a aa` breaks on vbox)
       fi
       capture_frame "${dest}" >/dev/null 2>&1 || true
       ## image-blank-check exits 0 when the frame is NOT degenerate (content present). Check the
