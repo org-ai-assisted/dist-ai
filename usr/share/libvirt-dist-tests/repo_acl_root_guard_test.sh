@@ -85,5 +85,18 @@ acl_grant_repo_access "${user}" "${realdir}"
 assert "acl_grant on a real dir calls setfacl --recursive on it" \
    grep --quiet --fixed-strings -- "--recursive --modify u:${user}:rX -- ${realdir}" "${facl_log}"
 
+## 4. NONEXISTENT repo (a stale *_REPO override pointing at a removed checkout): a clean no-op,
+##    no setfacl call -- source-resolution falls back to the installed files. CANARY: without the
+##    `[ -e ] || return 0` guard, the code runs setfacl on the absent path (log non-empty) or the
+##    readlink aborts the errexit caller. `|| true` catches a pre-guard abort; the distinguishing
+##    assertion is the EMPTY setfacl log.
+nonexistent="${work}/stale-removed-checkout"
+true > "${facl_log}"
+acl_grant_repo_access "${user}" "${nonexistent}" || true
+assert "acl_grant on a nonexistent repo makes no setfacl call" test ! -s "${facl_log}"
+true > "${facl_log}"
+acl_revoke_repo_access "${user}" "${nonexistent}" || true
+assert "acl_revoke on a nonexistent repo makes no setfacl call" test ! -s "${facl_log}"
+
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ]
