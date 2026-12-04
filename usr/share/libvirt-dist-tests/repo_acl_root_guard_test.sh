@@ -114,5 +114,18 @@ acl_revoke_repo_access "${user}" "${revdir}"
 assert "acl_revoke after the checkout is removed still removes the ancestor ACL" \
    grep --line-regexp --fixed-strings -- "--remove u:${user} -- ${work_canon}" "${facl_log}"
 
+## 6. SECURITY (deeper): when MULTIPLE subtree levels are removed (the checkout AND its parent),
+##    revoke must STILL clean the surviving grandparent. Grant on <work>/sub/deep, remove
+##    <work>/sub entirely, revoke -- the ancestor loop must emit `--remove u:user` on <work>.
+##    CANARY: `readlink --canonicalize` (plain -f) FAILS on the missing non-leaf `sub` and bails,
+##    leaking <work>'s ACL -> empty log for <work> -> RED. `--canonicalize-missing` resolves it.
+mkdir --parents -- "${work}/sub/deep"
+acl_grant_repo_access "${user}" "${work}/sub/deep"
+safe-rm --recursive --force -- "${work}/sub"   ## checkout AND its parent both vanish
+true > "${facl_log}"
+acl_revoke_repo_access "${user}" "${work}/sub/deep"
+assert "acl_revoke after a multi-level removal still removes the surviving-ancestor ACL" \
+   grep --line-regexp --fixed-strings -- "--remove u:${user} -- ${work_canon}" "${facl_log}"
+
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ]

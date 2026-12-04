@@ -16,10 +16,11 @@
 ## path resolves to a world-readable /usr) OR does not exist (a stale *_REPO override:
 ## source-resolution falls back to the installed files, nothing to grant; and the readlink
 ## must not abort the caller under errexit). REVOKE must NOT no-op on a removed checkout:
-## grant placed traverse ACLs on the ANCESTORS (/tmp, ...), so revoke canonicalizes (readlink
-## -f tolerates a missing leaf, resolving via the existing parent) and still runs the ancestor
-## removal, bailing only if the path is wholly unresolvable -- else those ACLs leak (residual
-## access for a recycled uid). setfacl is assumed present (acl is base on Debian/Kicksecure);
+## grant placed traverse ACLs on the ANCESTORS (/tmp, ...), so revoke canonicalizes with
+## readlink --canonicalize-missing (resolves regardless of how much of the subtree was removed;
+## plain -f FAILS on a missing non-leaf component) and removes u:user from every SURVIVING
+## ancestor -- else those ACLs leak (residual access for a recycled uid). setfacl is assumed
+## present (acl is base on Debian/Kicksecure);
 ## it fails loud if absent.
 ##
 ## ACL MODEL (why the simple add/remove is exact here): the user is a FRESH throwaway (no
@@ -52,9 +53,11 @@ acl_revoke_repo_access() {
   local user="$1" repo="$2" p
   [ -n "${repo}" ] || return 0
   ## Do NOT bail when the checkout is gone: grant placed traverse ACLs on the ancestors,
-  ## which must still be removed. readlink -f tolerates a missing leaf (resolves via the
-  ## existing parent); bail only if the path is wholly unresolvable.
-  repo="$(readlink --canonicalize -- "${repo}")" || return 0
+  ## which must still be removed. --canonicalize-missing resolves REGARDLESS of how much of
+  ## the subtree was removed (readlink -f FAILS when a non-leaf component is gone -> would
+  ## leave ACLs on surviving higher ancestors). The loop below then removes u:user from every
+  ## surviving ancestor; a --remove on an already-gone one is a harmless swallowed no-op.
+  repo="$(readlink --canonicalize-missing -- "${repo}")" || return 0
   [ "${repo}" = / ] && return 0
   setfacl --recursive --remove "u:${user}" -- "${repo}" 2>/dev/null || true
   p="${repo}"
