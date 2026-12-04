@@ -47,7 +47,7 @@ VBOXMANAGE="${VBOXMANAGE:-VBoxManage}"
 ## the VMs/images/share are owned by the desktop user, exactly as libvirt-dist ships them.
 VIRSH="${VIRSH:-virsh}"
 VIRT_XML="${VIRT_XML:-virt-xml}"
-LIBVIRT_URI="${LIBVIRT_URI:-qemu:///session}"
+LIBVIRT_DEFAULT_URI="${LIBVIRT_DEFAULT_URI:-qemu:///session}"
 ## Backend selector (the fleet-wide --target switch). Default virtualbox: the established
 ## backend; the KVM arm is additive, selected with --target kvm.
 target="${DM_SHARED_APT_REPO_TARGET:-virtualbox}"
@@ -251,7 +251,7 @@ do_prepare() {
       "${me}: prepared ${rd} (codename ${codename}); guest: run 'sudo bash /mnt/shared/repo-add-local ${d}'"
 }
 
-virsh_session() { "${VIRSH}" --connect "${LIBVIRT_URI}" "$@"; }
+virsh_session() { "${VIRSH}" --connect "${LIBVIRT_DEFAULT_URI}" "$@"; }
 
 ## Print the VM/domain's power state in the VBox VMState vocabulary the callers compare
 ## against ('running' / 'poweroff' / other / empty-if-unknown). Must never return non-zero: a
@@ -368,10 +368,10 @@ do_attach_kvm() {
    ## only relaxes the state rule (attach while running), it is never live for a kvm 9p share.
    if virsh_session dumpxml --inactive "${vm}" 2>/dev/null \
       | grep --fixed-strings "target dir='shared'" >/dev/null 2>&1; then
-      "${VIRT_XML}" --connect "${LIBVIRT_URI}" "${vm}" --remove-device \
+      "${VIRT_XML}" --connect "${LIBVIRT_DEFAULT_URI}" "${vm}" --remove-device \
          --filesystem target=shared >/dev/null 2>&1 || true
    fi
-   "${VIRT_XML}" --connect "${LIBVIRT_URI}" "${vm}" --add-device --filesystem \
+   "${VIRT_XML}" --connect "${LIBVIRT_DEFAULT_URI}" "${vm}" --add-device --filesystem \
       "source=${repo_parent},target=shared,type=mount,accessmode=mapped,fmode=0640,dmode=0750"
 }
 

@@ -125,7 +125,7 @@ rb_rc=0
 assert "resolve_backend rejects an unknown (env typo) target (SETUP_RC)" test "${rb_rc}" -eq 2
 
 ## virsh_session targets the per-user session; assert it carries --connect qemu:///session.
-vs_out="$(VIRSH='echo' LIBVIRT_URI='qemu:///session' virsh_session domstate dom0)"
+vs_out="$(VIRSH='echo' LIBVIRT_DEFAULT_URI='qemu:///session' virsh_session domstate dom0)"
 assert "virsh_session uses --connect qemu:///session" \
    grep --quiet --fixed-strings -- '--connect qemu:///session domstate dom0' <<< "${vs_out}"
 

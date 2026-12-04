@@ -179,7 +179,7 @@ STUB_DOMSTATE='crashed'
 assert "vm_state kvm passes 'crashed' through (not folded into 'aborted')" test "$(vm_state somedom)" = 'crashed'
 
 ## virsh_session targets the per-user session; assert it carries --connect qemu:///session.
-vs_out="$(VIRSH='echo' LIBVIRT_URI='qemu:///session' virsh_session domstate dom0)"
+vs_out="$(VIRSH='echo' LIBVIRT_DEFAULT_URI='qemu:///session' virsh_session domstate dom0)"
 assert "virsh_session uses --connect qemu:///session" \
    grep --quiet --fixed-strings -- '--connect qemu:///session domstate dom0' <<< "${vs_out}"
 

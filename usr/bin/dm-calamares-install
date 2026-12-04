@@ -45,7 +45,7 @@ VBOX_EXEC_LOCAL="${VBOX_EXEC_LOCAL:-vbox-exec-local}"
 ## kvm-ctl-local) share the vbox tools' exact CLI, so call sites stay backend-agnostic.
 target="${DM_CALAMARES_INSTALL_TARGET:-virtualbox}"
 VIRSH="${VIRSH:-virsh}"
-LIBVIRT_URI="${LIBVIRT_URI:-qemu:///session}"
+LIBVIRT_DEFAULT_URI="${LIBVIRT_DEFAULT_URI:-qemu:///session}"
 PASS_RC=0
 FAIL_RC=5
 SETUP_RC=2
@@ -158,7 +158,7 @@ die() {
 
 ## virsh on the per-user libvirt session (qemu:///session, the KS/Whonix KVM default).
 virsh_session() {
-   "${VIRSH}" --connect "${LIBVIRT_URI}" "$@"
+   "${VIRSH}" --connect "${LIBVIRT_DEFAULT_URI}" "$@"
 }
 
 ## Bind the guest exec/console primitives once --target is known. Only --target kvm changes the

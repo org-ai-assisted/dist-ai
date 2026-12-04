@@ -131,17 +131,17 @@ VBOX_IPC_BASE="${VBOX_IPC_BASE:-/tmp}"
 
 ## KVM backend seams (parallel to VBOXMANAGE), selected by --target kvm. libvirt is per-user
 ## (qemu:///session) -- the domains/disks are owned by the test account, mirroring the per-$HOME
-## VBox state model (account ops inline `sudo -u <account> -- "${VIRSH}" --connect "${LIBVIRT_URI}"`,
+## VBox state model (account ops inline `sudo -u <account> -- "${VIRSH}" --connect "${LIBVIRT_DEFAULT_URI}"`,
 ## exactly as the VBox arms inline `sudo -u <account> -- "${VBOXMANAGE}"`). Overridable for the unit
 ## test. The KVM arm is additive: with the default target=virtualbox none of this is reached and the
 ## VBox path is byte-identical.
 VIRSH="${VIRSH:-virsh}"
-LIBVIRT_URI="${LIBVIRT_URI:-qemu:///session}"
+LIBVIRT_DEFAULT_URI="${LIBVIRT_DEFAULT_URI:-qemu:///session}"
 ## Forward the libvirt seams across the sudo drop into the delegates (sudo strips inherited
 ## env), so a kvm delegate drives the SAME virsh binary + URI the orchestrator read the pair
-## marker and firmware with -- otherwise an overridden VIRSH/LIBVIRT_URI splits the orchestrator
+## marker and firmware with -- otherwise an overridden VIRSH/LIBVIRT_DEFAULT_URI splits the orchestrator
 ## and delegate onto different endpoints. Inert on the vbox path (the delegate ignores them).
-rt_session_env+=("VIRSH=${VIRSH}" "LIBVIRT_URI=${LIBVIRT_URI}")
+rt_session_env+=("VIRSH=${VIRSH}" "LIBVIRT_DEFAULT_URI=${LIBVIRT_DEFAULT_URI}")
 ## Checked-in libvirt-dist domain templates (Whonix-Gateway.xml / Whonix-Workstation.xml /
 ## Kicksecure.xml) -- the KVM import defines a domain from these (OVA->libvirt is not native).
 KVM_XML_TEMPLATE_DIR="${KVM_XML_TEMPLATE_DIR:-/usr/share/libvirt-dist/xml}"
@@ -332,9 +332,9 @@ firmware-query/coreboot are implemented."
 
 ## virsh on the per-user libvirt session (qemu:///session, the KS/Whonix KVM default). Used for the
 ## few non-account probes; account-scoped domain ops inline `sudo -u <account> -- "${VIRSH}"
-## --connect "${LIBVIRT_URI}"` (state is per-$HOME, mirroring the VBox arms).
+## --connect "${LIBVIRT_DEFAULT_URI}"` (state is per-$HOME, mirroring the VBox arms).
 virsh_session() {
-   "${VIRSH}" --connect "${LIBVIRT_URI}" "$@"
+   "${VIRSH}" --connect "${LIBVIRT_DEFAULT_URI}" "$@"
 }
 
 ## Resolve the backend once --target is known (called in main after parse_args). virtualbox is a
@@ -968,7 +968,7 @@ rt_pair_version() {
    if [ "${target}" = kvm ]; then
       ## KVM: read the per-domain metadata element (--config = the inactive/persistent config,
       ## matching VBox extradata which is domain-persistent, not per-boot).
-      out="$(sudo -u "$1" -- "${VIRSH}" --connect "${LIBVIRT_URI}" metadata "$2" --config --uri "${KVM_META_URI}" 2>/dev/null)" || return 1
+      out="$(sudo -u "$1" -- "${VIRSH}" --connect "${LIBVIRT_DEFAULT_URI}" metadata "$2" --config --uri "${KVM_META_URI}" 2>/dev/null)" || return 1
       rt_parse_metadata "${out}"
       return
    fi
@@ -981,7 +981,7 @@ rt_set_pair_version() {
    if [ "${target}" = kvm ]; then
       ## KVM: set the per-domain metadata element on the persistent config. --key is the namespace
       ## prefix virsh requires; the element text carries the version.
-      sudo -u "$1" -- "${VIRSH}" --connect "${LIBVIRT_URI}" metadata "$2" --config \
+      sudo -u "$1" -- "${VIRSH}" --connect "${LIBVIRT_DEFAULT_URI}" metadata "$2" --config \
          --uri "${KVM_META_URI}" --key "${KVM_META_KEY}" \
          --set "<${KVM_META_KEY}>$3</${KVM_META_KEY}>" \
          || die "${SETUP_RC}" "failed to set ${KVM_META_URI} marker on '$2'"
@@ -1004,8 +1004,8 @@ rt_kvm_domain_teardown() {
    local account vm
    account="$1"
    vm="$2"
-   sudo -u "${account}" -- "${VIRSH}" --connect "${LIBVIRT_URI}" destroy "${vm}" >/dev/null 2>&1 || true
-   sudo -u "${account}" -- "${VIRSH}" --connect "${LIBVIRT_URI}" undefine "${vm}" --nvram >/dev/null 2>&1 || true
+   sudo -u "${account}" -- "${VIRSH}" --connect "${LIBVIRT_DEFAULT_URI}" destroy "${vm}" >/dev/null 2>&1 || true
+   sudo -u "${account}" -- "${VIRSH}" --connect "${LIBVIRT_DEFAULT_URI}" undefine "${vm}" --nvram >/dev/null 2>&1 || true
 }
 
 rt_import_one_ova() {
@@ -1795,7 +1795,7 @@ rt_vm_firmware() {
    account="$1"
    vm="$2"
    if [ "${target}" = kvm ]; then
-      xml="$(sudo -u "${account}" -- "${VIRSH}" --connect "${LIBVIRT_URI}" dumpxml "${vm}" 2>/dev/null)" || xml=""
+      xml="$(sudo -u "${account}" -- "${VIRSH}" --connect "${LIBVIRT_DEFAULT_URI}" dumpxml "${vm}" 2>/dev/null)" || xml=""
       ## Fail CLOSED on a failed / empty dumpxml: emit NOTHING, exactly as the VBox arm prints
       ## nothing on a failed showvminfo. Empty is not 'BIOS', so rt_whonix_pair_require's
       ## `= BIOS` check fails and it dies SETUP_RC rather than attributing BIOS to an unreadable

@@ -27,7 +27,7 @@ VBOXMANAGE="${VBOXMANAGE:-VBoxManage}"
 ## kvm backend seams (mirror the fleet: dm-whonix-pair, dm-shared-apt-repo). The eph
 ## user's libvirt state is per-user under qemu:///session.
 VIRSH="${VIRSH:-virsh}"
-LIBVIRT_URI="${LIBVIRT_URI:-qemu:///session}"
+LIBVIRT_DEFAULT_URI="${LIBVIRT_DEFAULT_URI:-qemu:///session}"
 ## Base dir for VBoxXPCOMIPCD's per-user IPC socket dir (.vbox-<user>-ipc). VBox
 ## puts it at /tmp/.vbox-<user>-ipc for the sudo'd eph account (env_reset strips
 ## TMPDIR); its fixed socket location, not a redirectable temp path. Test overrides.
@@ -41,13 +41,13 @@ die() {
 
 ## Run virsh as the ephemeral user against its per-user session libvirt -- the IDENTICAL
 ## form dm-release-run uses for the same account-scoped teardown (sudo -u <account> --
-## VIRSH --connect LIBVIRT_URI). No explicit XDG_RUNTIME_DIR: libvirt falls back to the
+## VIRSH --connect LIBVIRT_DEFAULT_URI). No explicit XDG_RUNTIME_DIR: libvirt falls back to the
 ## user's /run/user/<uid> (present whenever the account has session-libvirt state to
 ## clean), and persistent domains load from the user's config home regardless.
 virsh_eph() {
    local u="$1"
    shift
-   sudo -u "${u}" -- "${VIRSH}" --connect "${LIBVIRT_URI}" "$@"
+   sudo -u "${u}" -- "${VIRSH}" --connect "${LIBVIRT_DEFAULT_URI}" "$@"
 }
 
 main() {
@@ -115,7 +115,7 @@ main() {
    if [ "${target}" = 'kvm' ]; then
       local doms_raw dom images_dir leftover_raw
       local -a doms=() leftover=()
-      printf '%s\n' "${me}: wiping libvirt (${LIBVIRT_URI}) state for ${user}"
+      printf '%s\n' "${me}: wiping libvirt (${LIBVIRT_DEFAULT_URI}) state for ${user}"
       ## Capture the domain list with an rc-checked command substitution (NOT process
       ## substitution, whose failure never reaches errexit) -- a broken `list` must abort
       ## BEFORE the images wipe, never fall through to a false "done" with domains alive.

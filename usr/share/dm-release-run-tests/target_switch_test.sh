@@ -96,8 +96,8 @@ assert "kvm sets target_args to (--target kvm)" \
 ## and firmware with. Canary-RED on code where rt_session_env carried only the session identity.
 assert "rt_session_env forwards VIRSH to the delegate" \
    grep --quiet --fixed-strings -- 'VIRSH=' <<< "${rt_session_env[*]}"
-assert "rt_session_env forwards LIBVIRT_URI to the delegate" \
-   grep --quiet --fixed-strings -- 'LIBVIRT_URI=' <<< "${rt_session_env[*]}"
+assert "rt_session_env forwards LIBVIRT_DEFAULT_URI to the delegate" \
+   grep --quiet --fixed-strings -- 'LIBVIRT_DEFAULT_URI=' <<< "${rt_session_env[*]}"
 
 ## resolve_backend validates the EFFECTIVE target: an env-default typo (bypasses parse_args) is
 ## rejected fail-closed, not silently taken as virtualbox.
@@ -108,7 +108,7 @@ assert "resolve_backend rejects a bogus target (env typo) with SETUP_RC" test "$
 target='virtualbox'
 
 ## virsh_session targets the per-user session; assert it carries --connect qemu:///session.
-vs_out="$(VIRSH='echo' LIBVIRT_URI='qemu:///session' virsh_session metadata dom0)"
+vs_out="$(VIRSH='echo' LIBVIRT_DEFAULT_URI='qemu:///session' virsh_session metadata dom0)"
 assert "virsh_session uses --connect qemu:///session" \
    grep --quiet --fixed-strings -- '--connect qemu:///session metadata dom0' <<< "${vs_out}"
 

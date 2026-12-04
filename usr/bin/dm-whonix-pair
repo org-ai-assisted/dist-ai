@@ -56,7 +56,7 @@ VBOX_EXEC_LOCAL="${VBOX_EXEC_LOCAL:-vbox-exec-local}"
 ## kvm-ctl-local) share the vbox tools' exact CLI, so call sites stay backend-agnostic.
 target="${DM_WHONIX_PAIR_TARGET:-virtualbox}"
 VIRSH="${VIRSH:-virsh}"
-LIBVIRT_URI="${LIBVIRT_URI:-qemu:///session}"
+LIBVIRT_DEFAULT_URI="${LIBVIRT_DEFAULT_URI:-qemu:///session}"
 ## kvm-arm tooling seams (overridable so a unit test asserts the construction with stubs). The
 ## leak-config XML transform (disk overlay swap + external-NIC alias/link/filter-dump) is a
 ## dedicated helper so the multi-NIC Gateway edit is keyed on the external interface's identity.
@@ -458,7 +458,7 @@ story_pair_defined() {
 
 ## virsh on the per-user libvirt session (qemu:///session, the KS/Whonix KVM default).
 virsh_session() {
-   "${VIRSH}" --connect "${LIBVIRT_URI}" "$@"
+   "${VIRSH}" --connect "${LIBVIRT_DEFAULT_URI}" "$@"
 }
 
 ## Bind the guest exec/console primitives once --target is known. Only --target kvm changes the
