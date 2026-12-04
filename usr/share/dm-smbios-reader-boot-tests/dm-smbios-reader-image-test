@@ -218,15 +218,6 @@ def parse_args():
         help="which session to boot into (default: user)",
     )
     parser.add_argument("--login-user", default="user", help="serial login account")
-    ## TODO(dm-smbios-reader-boot-tests): --login-pass is accepted but NEVER read -- the serial
-    ## login flow assumes a passwordless console and never sends a password at the prompt.
-    ## Either wire it into the pexpect login (send it when a Password: prompt appears) or
-    ## drop the flag. Verifying a real password prompt needs an actual image boot +
-    ## serial console, so this is left documented, not fixed here.
-    parser.add_argument(
-        "--login-pass", default="",
-        help="serial login password; empty means no password is expected",
-    )
     parser.add_argument(
         "--run", action="append", metavar="CMD", default=None,
         help="command to run after login (repeatable). "

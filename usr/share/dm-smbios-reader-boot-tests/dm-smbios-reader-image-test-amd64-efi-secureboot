@@ -7,7 +7,7 @@
 
 ## Thin wrapper: boot-test an amd64 disk image through OVMF with Secure Boot via dm-smbios-reader-image-test (boot + login + functional checks).
 ## First argument is the disk image (qcow2/raw/vdi/vmdk); any further arguments are
-## forwarded to dm-smbios-reader-image-test unchanged (e.g. --session, --login-pass, --run, --timeout).
+## forwarded to dm-smbios-reader-image-test unchanged (e.g. --session, --run, --timeout).
 
 set -o errexit
 set -o nounset

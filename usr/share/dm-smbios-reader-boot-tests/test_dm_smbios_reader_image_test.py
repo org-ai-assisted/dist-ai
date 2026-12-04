@@ -759,7 +759,7 @@ def test_boot_match_sentinels_require_zero_regardless_of_expect_rc():
 
 def _plan_args(**kw):
     base: dict[str, object] = dict(disk='/x.qcow2', iso=None, arch='', firmware='bios', session='user',
-                login_user='user', login_pass='', run=None, expect_rc=0,
+                login_user='user', run=None, expect_rc=0,
                 timeout=1800, smbios_append='', serial_log='', dm_smbios_reader_qemu='dm-smbios-reader-qemu',
                 dm_smbios_reader_qemu_args=[])
     base.update(kw)

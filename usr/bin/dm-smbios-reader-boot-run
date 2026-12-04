@@ -36,7 +36,6 @@ session="user"
 ## 'user' account, the sysmaint session as the 'sysmaint' account (both exist under
 ## user-sysmaint-split). An explicit --login-user overrides.
 login_user=""
-login_pass=""
 serial_log=""
 backend="auto"
 while [ "$#" -gt 0 ]; do
@@ -64,11 +63,6 @@ while [ "$#" -gt 0 ]; do
       --login-user)
          [ "$#" -ge 2 ] || { printf '%s\n' "${BASH_SOURCE[0]}: --login-user requires a value" >&2 ; exit 2 ; }
          login_user="$2"
-         shift 2
-         ;;
-      --login-pass)
-         [ "$#" -ge 2 ] || { printf '%s\n' "${BASH_SOURCE[0]}: --login-pass requires a value" >&2 ; exit 2 ; }
-         login_pass="$2"
          shift 2
          ;;
       --serial-log)
@@ -237,7 +231,6 @@ test_args+=(
    --login-user "${login_user}"
 )
 [ -n "${firmware}" ]   && test_args+=(--firmware "${firmware}")
-[ -n "${login_pass}" ] && test_args+=(--login-pass "${login_pass}")
 [ -n "${serial_log}" ] && test_args+=(--serial-log "${serial_log}")
 
 printf '%s\n' "${BASH_SOURCE[0]}: boot-testing ${image} (arch=${arch} firmware=${firmware:-default} session=${session})"
