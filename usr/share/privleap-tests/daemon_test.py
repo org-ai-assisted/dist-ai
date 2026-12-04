@@ -952,6 +952,11 @@ def test_stdin_backpressure_bounds_the_daemon_buffer(
     Kicksecure/privleap#8 and privleapd.py is kept pure-upstream here by
     decision. Do not diverge the daemon or waive this canary to go green --
     it clears when the upstream fix lands.
+
+    Expires 2026-12-07: the upstream fix is expected within ~3 days. If this
+    canary is still red after that date, re-question the decision on #8 (chase
+    upstream, or reconsider fixing privleapd.py in our fork) -- do not let this
+    waiver outlive its deadline.
     """
 
     print('== a deaf-stdin action is backpressured, not buffered unbounded ==')
