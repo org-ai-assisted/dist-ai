@@ -107,16 +107,20 @@ standalone_subject="${work}/usr/bin/dm-packaging-helper-script"
 ## base is treated as unset by the subject's ${VAR:-default}, so it falls back to
 ## the (absent) superproject layout. Scrub the subject-locating vars so resolution
 ## is purely the symlink's own location. Returns the subshell's exit status.
+##
+## Each step is an EXPLICIT '|| exit 1' rather than relying on 'set -o errexit': a
+## subshell invoked in an 'if' condition / '||' list (as below) runs with errexit
+## SUPPRESSED, so a 'set -o errexit' here would be a no-op and a failed source would
+## not abort. An explicit exit is honored regardless.
 probe_source() {
    (
-      set -o errexit
       export HELPER_SCRIPTS_PATH="$1"
       export GENMKFILE_PATH="$2"
       unset DEVELOPER_META_FILES_DIR DM_PACKAGING_HELPER_SCRIPT DERIVATIVE_MAKER_DIR
       # shellcheck disable=SC1090  # relocated subject path resolved at runtime
-      source "${standalone_subject}"
-      declare -F was_executed >/dev/null
-      declare -F git_remote_is_noop >/dev/null
+      source "${standalone_subject}" || exit 1
+      declare -F was_executed >/dev/null || exit 1
+      declare -F git_remote_is_noop >/dev/null || exit 1
    ) >/dev/null 2>&1
 }
 
