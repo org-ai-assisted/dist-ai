@@ -486,6 +486,12 @@ resolve_backend() {
    ## pre-provisioning step the caller must remember.
    mkdir -p -- "${KVM_OVERLAY_DIR}" \
       || die "${SETUP_RC}" "cannot create the kvm overlay dir '${KVM_OVERLAY_DIR}'"
+   ## The overlays here carry guest filesystem contents; keep the pool PRIVATE to this user.
+   ## umask would otherwise leave a fresh dir 0755 (and the qcow2s 0644), letting another local
+   ## user read VM disks. It is this user's qemu:///session pool, so 0700 is safe (and fixes an
+   ## already-0755 dir from a prior umask-022 run too).
+   chmod 0700 -- "${KVM_OVERLAY_DIR}" \
+      || die "${SETUP_RC}" "cannot restrict the kvm overlay dir '${KVM_OVERLAY_DIR}'"
    ## Default the libguestfs appliance path for the offline bake (virt-customize/virt-cat in
    ## kvm_bake_serial_console/kvm_assert_nullok). It is otherwise exported ONLY by the login-shell
    ## profile.d drop-in (private-ai-config provision-server-guestfs-appliance.sh); a NON-login

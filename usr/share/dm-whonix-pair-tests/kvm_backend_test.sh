@@ -214,6 +214,14 @@ KVM_OVERLAY_DIR="${work}/fresh-session/nested/images"
 resolve_backend
 assert "resolve_backend creates an absent KVM_OVERLAY_DIR (fresh session, no pre-provision)" \
    test -d "${KVM_OVERLAY_DIR}"
+## 0b. FINDING #5: the pool holds guest-disk overlays, so resolve_backend must keep it PRIVATE to
+## this user -- umask 022 would leave it 0755 (and the qcow2s 0644), letting another local user read
+## VM disks. Deterministic canary (umask-independent): force 0755, re-run, require 0700. Canary-RED
+## on the pre-fix resolve_backend (no chmod -> stays 0755).
+chmod 0755 -- "${KVM_OVERLAY_DIR}"
+resolve_backend
+assert "resolve_backend keeps KVM_OVERLAY_DIR mode 0700 (guest disks not world-readable)" \
+   test "$(stat -c '%a' -- "${KVM_OVERLAY_DIR}")" = 700
 KVM_OVERLAY_DIR="${save_overlay_dir}"
 
 ## 1. vm_poweroff kvm -> virsh destroy, never VBoxManage.
