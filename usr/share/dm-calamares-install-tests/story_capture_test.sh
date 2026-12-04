@@ -183,21 +183,23 @@ check "story_snap does one grab + gate shot, no quiesce move/key" "${got}"
 
 ## --- story_snap_nonblank rich: poll with the near-blank (rich) check + a DPMS Shift tap --------
 story_capture="window"
-true > "${grim_log}"; true > "${guestctl_log}"; true > "${ibc_log}"
+true > "${grim_log}"; true > "${guestctl_log}"; true > "${ibc_log}"; true > "${vbox_log}"
 story_snap_nonblank 73 vt-graphical-restored 5 1 rich
 got=0; [ -s "${shot_dir}/73-vt-graphical-restored.png" ] || got=1
 check "story_snap_nonblank rich writes the published milestone" "${got}"
-got=0; has 'testvm key 2a aa' "$(cat -- "${guestctl_log}")" || got=1
-check "story_snap_nonblank rich taps Shift to wake a DPMS-blanked panel" "${got}"
+## gui_dpms_wake is backend-aware; target is unset here (vbox), so the Shift tap is the raw
+## make/break scancode via VBoxManage, not a GUESTCTL `key`.
+got=0; has 'controlvm testvm keyboardputscancode 2a aa' "$(cat -- "${vbox_log}")" || got=1
+check "story_snap_nonblank rich taps Shift to wake a DPMS-blanked panel (vbox scancode path)" "${got}"
 ## rich uses image-blank-check's near-blank mode (NO --uniform-only), matching main's rich gate.
 got=0; ! grep --quiet -- '--uniform-only' "${ibc_log}" || got=1
 check "story_snap_nonblank rich checks near-blank (no --uniform-only)" "${got}"
 ## control: the DEFAULT (uniform) mode passes --uniform-only and does NOT tap Shift.
-true > "${ibc_log}"; true > "${guestctl_log}"
+true > "${ibc_log}"; true > "${guestctl_log}"; true > "${vbox_log}"
 story_snap_nonblank 11 firmware-logo 5 1
 got=0; grep --quiet -- '--uniform-only' "${ibc_log}" || got=1
 check "story_snap_nonblank default mode checks uniform-only" "${got}"
-got=0; ! grep --quiet --extended-regexp 'key 2a aa' "${guestctl_log}" || got=1
+got=0; ! grep --quiet -- 'keyboardputscancode 2a aa' "${vbox_log}" || got=1
 check "story_snap_nonblank default mode does NOT tap Shift" "${got}"
 
 ## --- story_snap_nonblank capture-mode override ($7) -------------------------------------------

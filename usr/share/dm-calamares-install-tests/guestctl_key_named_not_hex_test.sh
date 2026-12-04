@@ -51,13 +51,36 @@ done
 
 ## A GUESTCTL `key` call whose first argument is a 2-digit hex scancode. Requires the literal
 ## "${GUESTCTL}" token on the line, so the explanatory comments (which mention `key 2a aa` but
-## not "${GUESTCTL}") do not false-match.
-pattern='"\$\{GUESTCTL\}".*[[:space:]]key[[:space:]]+[0-9a-fA-F][0-9a-fA-F]([[:space:]]|$)'
+## not "${GUESTCTL}") do not false-match. The 2-hex byte is `[0-9a-e].` OR `f[0a-f]` -- i.e. it
+## CARVES OUT f1..f9, which look like 2 hex digits but are the NAMED function keys F1..F9, valid
+## on both backends (f10..f12 are 3 chars, so the trailing (space|EOL) anchor already excludes
+## them). A real set-1 scancode never spells f1..f9 (F1's make code is 3b).
+pattern='"\$\{GUESTCTL\}".*[[:space:]]key[[:space:]]+([0-9a-eA-E][0-9a-fA-F]|[fF][0a-fA-F])([[:space:]]|$)'
 
 if hits="$(grep -nEH "${pattern}" "${scan[@]}")"; then
   printf '%s\n' "FAIL: raw-hex GUESTCTL 'key' call(s) -- the key verb is named-only (use gui_dpms_wake / 'key <name>'):" >&2
   printf '%s\n' "${hits}" >&2
   exit 1
 fi
+
+## Self-test the hex-vs-named discrimination directly (the real files carry no `key f1` call to
+## scan). A raw scancode byte must trip the guard; a valid NAMED key must not -- especially the
+## f1..f9 function keys. RED on the old `[0-9a-fA-F][0-9a-fA-F]` pattern (it flagged `key f1`).
+## Here-strings (not pipes) so the quiet grep has no upstream producer to SIGPIPE; the lines are
+## double-quoted with escaped `$` so the literal "${GUESTCTL}" text is matched (not expanded).
+st=0
+for scancode in "2a aa" "e0"; do
+  line="\"\${GUESTCTL}\" \"\${vm}\" key ${scancode}"
+  grep --quiet --extended-regexp "${pattern}" <<< "${line}" \
+    || { st=1; printf '%s\n' "  self-test MISS: key ${scancode} (a scancode must trip)" >&2; }
+done
+for named in f1 f9 shift up enter; do
+  line="\"\${GUESTCTL}\" \"\${vm}\" key ${named}"
+  if grep --quiet --extended-regexp "${pattern}" <<< "${line}"; then
+    st=1; printf '%s\n' "  self-test FALSE-POSITIVE: key ${named} (a named key must NOT trip)" >&2
+  fi
+done
+[ "${st}" -eq 0 ] || { printf '%s\n' "FAIL: hex-vs-named self-test" >&2; exit 1; }
+printf '%s\n' "ok: hex-vs-named self-test (raw scancodes trip, named keys incl. f1..f9 pass)"
 
 printf '%s\n' "ok: no raw-hex GUESTCTL 'key' calls (scanned ${#scan[@]} files)"
