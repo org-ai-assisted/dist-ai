@@ -4,21 +4,21 @@
 
 ## AI-Assisted
 
-"""Unit tests for kvm-ctl-local: the pure, host-only logic -- set-1 keycode encoding
-(shared with vbox-ctl-local via set1_scancodes), virsh argv building, QMP input-send-event
-construction + coordinate normalization, PPM parsing and PPM->PNG re-encoding, the click
-press/release ordering, and the arg parser. No libvirt, no running domain: the one
-subprocess seam (`_run`) is monkeypatched. Live key/mouse DELIVERY to a real SPICE domain
-is covered by the on-OVH boot-and-drive test, not here.
+"""Unit tests for kvm-ctl-local: the pure, host-only logic -- QKeyCode encoding (shared char
+set with vbox-ctl-local via set1_scancodes), QMP input-send-event construction + coordinate
+normalization, PPM parsing and PPM->PNG re-encoding, the click press/release ordering, and
+the arg parser. No libvirt, no running domain: the domain is a FAKE (`_FakeDom`) and the QMP
+monitor call records instead of hitting a hypervisor. Live key/mouse DELIVERY to a real SPICE
+domain is covered by the on-OVH boot-and-drive test, not here.
 
 Loaded with SourceFileLoader because kvm-ctl-local is an executable with no .py extension.
 """
 import importlib.machinery
 import importlib.util
 import io
+import json
 import os
 import struct
-import subprocess
 import zlib
 from pathlib import Path
 
@@ -38,6 +38,39 @@ def _load(name, path):
 
 
 KC = _load('kvm_ctl_local', TOOL)
+
+
+# --- fake libvirt domain: the one seam (python-libvirt) is replaced, never a real connection --
+class _FakeDom:
+    """Stand-in for a python-libvirt virDomain: records each qemuMonitorCommand's parsed JSON
+    and destroy(), and can be told to raise or to return a canned reply. No libvirt binding."""
+
+    def __init__(self, reply='{}', raise_on_monitor=None):
+        self.commands: list = []      # parsed QMP command dicts, in call order
+        self.destroyed = False
+        self._reply = reply
+        self._raise = raise_on_monitor
+
+    def qemuMonitorCommand(self, command_json, _flags):
+        self.commands.append(json.loads(command_json))
+        if self._raise is not None:
+            raise self._raise
+        return self._reply
+
+    def destroy(self):
+        self.destroyed = True
+
+
+@pytest.fixture(autouse=True)
+def _default_fake_domain(monkeypatch):
+    """By default _domain returns a fresh _FakeDom so NO test opens a real libvirt connection.
+    A test that needs to inspect the domain installs its own handle with another setattr."""
+    monkeypatch.setattr(KC, '_domain', lambda name: _FakeDom())
+
+
+def _install_dom(monkeypatch, dom):
+    """Make _domain return DOM so main()'s single lookup is the one the test inspects."""
+    monkeypatch.setattr(KC, '_domain', lambda name: dom)
 
 
 # --- QKeyCode make+break encoding (input-send-event; kvm speaks qcodes, not set-1) -----------
@@ -180,16 +213,13 @@ def test_button_events():
             KC.button_events(bad, True)
 
 
-def test_input_send_event_argv():
-    argv = KC.input_send_event_argv('dom', KC.move_events(1, 2, 100, 100))
-    assert 'qemu-monitor-command' in argv and 'dom' in argv
-    import json
-    payload = json.loads(argv[-1])
-    assert payload['execute'] == 'input-send-event'
-    assert payload['arguments']['events'][0]['type'] == 'abs'
+def test_input_send_event_command():
+    command = KC.input_send_event_command(KC.move_events(1, 2, 100, 100))
+    assert command['execute'] == 'input-send-event'
+    assert command['arguments']['events'][0]['type'] == 'abs'
 
 
-# --- PPM parsing (virsh screenshot output) ----------------------------------------------------
+# --- PPM parsing (screenshot output) ----------------------------------------------------------
 def _ppm(width, height, fill=b'\x11\x22\x33'):
     return b'P6\n%d %d\n255\n' % (width, height) + fill * (width * height)
 
@@ -201,7 +231,7 @@ def test_parse_ppm_basic():
 
 
 def test_parse_ppm_with_comment():
-    data = b'P6\n# virsh screenshot\n4 2\n255\n' + b'\x00' * (4 * 2 * 3)
+    data = b'P6\n# libvirt screenshot\n4 2\n255\n' + b'\x00' * (4 * 2 * 3)
     w, h, _maxval, _pixels = KC.parse_ppm(data)
     assert (w, h) == (4, 2)
 
@@ -235,19 +265,16 @@ def test_ppm_to_png_rejects_non_8bit():
 
 # --- click press/release ordering (never strands the button) ----------------------------------
 def test_perform_pointer_press_release_order(monkeypatch):
-    calls: list = []
-    monkeypatch.setattr(KC, '_resolution', lambda domain: (1920, 1080))
-    monkeypatch.setattr(KC, '_run', _recorder(calls))
-    KC.perform_pointer('dom', 100, 200, True, 1, settle=0, hold=0, sleep=lambda _s: None)
-    kinds = [_event_kind(a) for a in calls]
+    dom = _FakeDom()
+    monkeypatch.setattr(KC, '_resolution', lambda d: (1920, 1080))
+    KC.perform_pointer(dom, 100, 200, True, 1, settle=0, hold=0, sleep=lambda _s: None)
     ## move (abs), then button down, then button up -- in that order.
-    assert kinds == ['abs', 'btn-down', 'btn-up']
+    assert [_event_kind(c) for c in dom.commands] == ['abs', 'btn-down', 'btn-up']
 
 
 def test_perform_pointer_releases_even_if_hold_raises(monkeypatch):
-    calls: list = []
-    monkeypatch.setattr(KC, '_resolution', lambda domain: (800, 600))
-    monkeypatch.setattr(KC, '_run', _recorder(calls))
+    dom = _FakeDom()
+    monkeypatch.setattr(KC, '_resolution', lambda d: (800, 600))
 
     ## raise on the HOLD (2nd sleep), AFTER the press dispatched -- so only the finally can
     ## still send the release. (A raise on the settle, before any press, correctly releases
@@ -260,17 +287,16 @@ def test_perform_pointer_releases_even_if_hold_raises(monkeypatch):
             raise KeyboardInterrupt
 
     with pytest.raises(KeyboardInterrupt):
-        KC.perform_pointer('dom', 1, 1, True, 1, settle=0, hold=0, sleep=_boom)
+        KC.perform_pointer(dom, 1, 1, True, 1, settle=0, hold=0, sleep=_boom)
     ## move, press, then the finally's release -- the button never strands down.
-    assert [_event_kind(a) for a in calls] == ['abs', 'btn-down', 'btn-up']
+    assert [_event_kind(c) for c in dom.commands] == ['abs', 'btn-down', 'btn-up']
 
 
 def test_move_makes_no_button_event(monkeypatch):
-    calls: list = []
-    monkeypatch.setattr(KC, '_resolution', lambda domain: (640, 480))
-    monkeypatch.setattr(KC, '_run', _recorder(calls))
-    KC.perform_pointer('dom', 10, 10, False, 1, sleep=lambda _s: None)
-    assert [_event_kind(a) for a in calls] == ['abs']
+    dom = _FakeDom()
+    monkeypatch.setattr(KC, '_resolution', lambda d: (640, 480))
+    KC.perform_pointer(dom, 10, 10, False, 1, sleep=lambda _s: None)
+    assert [_event_kind(c) for c in dom.commands] == ['abs']
 
 
 # --- parser -----------------------------------------------------------------------------------
@@ -286,134 +312,148 @@ def test_parser_verbs():
     assert p.parse_args(['d', 'poweroff']).cmd == 'poweroff'
 
 
-# --- main dispatch: keystrokes never echo text; verbs hit the right virsh subcommand ----------
+# --- main dispatch: keystrokes never echo text; the QMP command goes over the libvirt socket --
 def test_main_type_sends_per_char_and_never_echoes(monkeypatch, capsys):
-    sent: list = []
-    monkeypatch.setattr(KC, '_run', _recorder(sent))
+    dom = _FakeDom()
+    _install_dom(monkeypatch, dom)
     monkeypatch.setattr(KC.time, 'sleep', lambda _s: None)
     rc = KC.main(['Whonix-Workstation', 'type', 'aB'])
     assert rc == 0
     ## two input-send-event hops (one per char); 'B' wraps Shift around b (make+break).
-    ise = [a for a in sent if 'qemu-monitor-command' in a]
-    assert len(ise) == 2
-    assert _keys(_events_of(ise[1])) == [
+    assert len(dom.commands) == 2
+    assert _keys(_events_of(dom.commands[1])) == [
         ('shift', True), ('b', True), ('b', False), ('shift', False)]
     out = capsys.readouterr().out
     assert 'type: 2 char(s)' in out and 'aB' not in out
 
 
 def test_main_poweroff_calls_destroy(monkeypatch, capsys):
-    sent: list = []
-    monkeypatch.setattr(KC, '_run', _recorder(sent))
+    dom = _FakeDom()
+    _install_dom(monkeypatch, dom)
     KC.main(['dom', 'poweroff'])
-    assert any('destroy' in a and 'dom' in a for a in sent)
+    assert dom.destroyed is True
     assert 'poweroff: ok' in capsys.readouterr().out
 
 
 def test_main_key_taps_named_keys(monkeypatch):
-    sent: list = []
-    monkeypatch.setattr(KC, '_run', _recorder(sent))
+    dom = _FakeDom()
+    _install_dom(monkeypatch, dom)
     monkeypatch.setattr(KC.time, 'sleep', lambda _s: None)
     KC.main(['dom', 'key', 'down', 'ret'])
-    ise = [a for a in sent if 'qemu-monitor-command' in a]
     ## each named key is its OWN make+break tap (a sequence, not a chord).
-    assert len(ise) == 2
-    assert _keys(_events_of(ise[0])) == [('down', True), ('down', False)]
-    assert _keys(_events_of(ise[1])) == [('ret', True), ('ret', False)]
+    assert len(dom.commands) == 2
+    assert _keys(_events_of(dom.commands[0])) == [('down', True), ('down', False)]
+    assert _keys(_events_of(dom.commands[1])) == [('ret', True), ('ret', False)]
 
 
 def test_main_chord_holds_together_then_releases(monkeypatch, capsys):
-    sent: list = []
-    monkeypatch.setattr(KC, '_run', _recorder(sent))
+    dom = _FakeDom()
+    _install_dom(monkeypatch, dom)
     monkeypatch.setattr(KC.time, 'sleep', lambda _s: None)
     KC.main(['dom', 'chord', 'ctrl', 'alt', 'f2'])
-    ise = [a for a in sent if 'qemu-monitor-command' in a]
     ## TWO input-send-events: makes held together (batch 1), then breaks in reverse (batch 2),
     ## paced apart so the guest PS/2 queue drains the makes before the breaks (no dropped break).
-    assert len(ise) == 2
-    assert _keys(_events_of(ise[0])) == [('ctrl', True), ('alt', True), ('f2', True)]
-    assert _keys(_events_of(ise[1])) == [('f2', False), ('alt', False), ('ctrl', False)]
+    assert len(dom.commands) == 2
+    assert _keys(_events_of(dom.commands[0])) == [('ctrl', True), ('alt', True), ('f2', True)]
+    assert _keys(_events_of(dom.commands[1])) == [('f2', False), ('alt', False), ('ctrl', False)]
     assert 'chord ctrl alt f2' in capsys.readouterr().out
 
 
-def test_main_type_redacts_virsh_drive_failure(monkeypatch, capsys):
-    ## a virsh failure mid-type must NOT propagate the CalledProcessError: its argv carries the
+def test_main_type_redacts_qmp_drive_failure(monkeypatch, capsys):
+    ## a QMP failure mid-type must NOT propagate: libvirt's error message can carry the
     ## secret-derived QKeyCode names (a LUKS passphrase byte -- CWE-532). main returns non-zero
-    ## with a redacted note, and neither the key names nor the raw argv reach stderr.
-    def _boom(argv, **_kw):
-        raise subprocess.CalledProcessError(1, argv)
-    monkeypatch.setattr(KC, '_run', _boom)
+    ## with a redacted note, and neither the key names nor the error text reach stderr.
+    dom = _FakeDom(raise_on_monitor=RuntimeError("rejected KeyValue 'shift'"))
+    _install_dom(monkeypatch, dom)
     monkeypatch.setattr(KC.time, 'sleep', lambda _s: None)
     rc = KC.main(['dom', 'type', 'S'])
     assert rc == 1
     err = capsys.readouterr().err
     assert 'redacted' in err
-    assert 'shift' not in err and 'input-send-event' not in err
+    assert 'shift' not in err and 'KeyValue' not in err
 
 
 def test_main_unknown_key_name_is_clean_exit_not_traceback(monkeypatch, capsys):
     ## an unknown key/chord NAME is a clean input error (exit 2, like argparse), never an
     ## uncaught ValueError traceback. key/chord names are non-secret, so the message echoes them.
-    sent: list = []
-    monkeypatch.setattr(KC, '_run', _recorder(sent))
+    dom = _FakeDom()
+    _install_dom(monkeypatch, dom)
     assert KC.main(['dom', 'key', 'nope']) == 2
     assert 'nope' in capsys.readouterr().err
     assert KC.main(['dom', 'chord', 'ctrl', 'bogus']) == 2
-    ## nothing was sent to virsh -- the key list is built (and rejected) before any event.
-    assert not sent
+    ## nothing was sent -- the key list is built (and rejected) before any QMP command.
+    assert not dom.commands
 
 
-# --- helpers ----------------------------------------------------------------------------------
-# --- QMP error reply is NOT a silent no-op (virsh exits 0 even on a QMP error) --------------
+# --- QMP error is NOT a silent no-op (a domain with no tablet answers an error reply) ----------
 def test_qmp_raises_on_qmp_error_reply(monkeypatch):
-    class _Err:
-        returncode = 0
-        stdout = b'{"error": {"class": "GenericError", "desc": "Input handler not found for abs"}}'
-        stderr = b''
-
-    monkeypatch.setattr(KC, '_run', lambda argv, **kw: _Err())
+    ## qemuMonitorCommand may RETURN an {"error": ...} reply rather than raise -- _qmp must still
+    ## fail loudly (else a click/move silently no-ops on a domain lacking an absolute device).
+    dom = _FakeDom(reply=json.dumps(
+        {"error": {"class": "GenericError", "desc": "Input handler not found for abs"}}))
     with pytest.raises(RuntimeError):
-        KC._qmp('dom', KC.move_events(1, 1, 100, 100))
+        KC._qmp(dom, KC.move_events(1, 1, 100, 100))
+
+
+def test_qmp_raises_when_monitor_raises(monkeypatch):
+    ## qemuMonitorCommand may RAISE (libvirtError) instead -- _monitor turns it into a
+    ## RuntimeError and _qmp wraps it with the tablet hint; both routes fail loudly.
+    dom = _FakeDom(raise_on_monitor=RuntimeError('unable to execute QMP command'))
+    with pytest.raises(RuntimeError):
+        KC._qmp(dom, KC.move_events(1, 1, 100, 100))
 
 
 def test_perform_pointer_propagates_qmp_error(monkeypatch):
-    class _Err:
-        returncode = 0
-        stdout = b'{"error": {"desc": "Input handler not found for abs"}}'
-        stderr = b''
-
-    monkeypatch.setattr(KC, '_resolution', lambda domain: (800, 600))
-    monkeypatch.setattr(KC, '_run', lambda argv, **kw: _Err())
+    dom = _FakeDom(reply=json.dumps({"error": {"desc": "Input handler not found for abs"}}))
+    monkeypatch.setattr(KC, '_resolution', lambda d: (800, 600))
     ## a domain with no tablet device must FAIL, not silently no-op the move.
     with pytest.raises(RuntimeError):
-        KC.perform_pointer('dom', 1, 1, False, 1, sleep=lambda _s: None)
+        KC.perform_pointer(dom, 1, 1, False, 1, sleep=lambda _s: None)
 
 
-# --- screenshot stage must NOT pre-exist (O_EXCL-safe) ----------------------------------------
-def test_screenshot_bytes_does_not_precreate_file(monkeypatch):
-    seen = {}
+# --- screenshot via the libvirt stream API (no temp file, no virsh) ---------------------------
+def test_screenshot_bytes_reads_the_stream():
+    ## domain.screenshot(stream, 0, 0) then stream.recvAll collects the bytes -- no file staging.
+    payload = _ppm(2, 2)
 
-    def fake_run(argv, **kw):
-        ## virsh ... screenshot DOMAIN PATH --screen 0 : the output path must not yet exist.
-        path = argv[argv.index('screenshot') + 2]
-        seen['pre_exists'] = os.path.exists(path)
-        with open(path, 'wb') as fh:
-            fh.write(_ppm(2, 2))
-        return _Ok()
+    class _Stream:
+        def __init__(self):
+            self.finished = False
 
-    monkeypatch.setattr(KC, '_run', fake_run)
-    data = KC._screenshot_bytes('dom')
-    assert seen['pre_exists'] is False
-    assert KC.parse_ppm(data)[:2] == (2, 2)
+        def recvAll(self, handler, opaque):
+            ## libvirt hands the data to the handler in one or more chunks.
+            handler(self, payload[:3], opaque)
+            handler(self, payload[3:], opaque)
+
+        def finish(self):
+            self.finished = True
+
+    stream = _Stream()
+
+    class _Conn:
+        def newStream(self):
+            return stream
+
+    class _Dom:
+        def connect(self):
+            return _Conn()
+
+        def screenshot(self, s, screen, flags):
+            assert (screen, flags) == (0, 0)
+            return 'image/x-portable-pixmap'
+
+    data = KC._screenshot_bytes(_Dom())
+    assert data == payload
+    assert stream.finished is True
 
 
-# --- screenshot format detection: virsh emits PNG (modern libvirt/qemu) OR P6 PPM (older) -----
+# --- screenshot format detection: host emits PNG (modern libvirt/qemu) OR P6 PPM (older) -------
 def _png(width, height):
     return KC.ppm_to_png(_ppm(width, height))
 
 
 def test_image_size_png():
-    ## libvirt 11 `virsh screenshot` returns a PNG; dims come from its IHDR, not a PPM header.
+    ## libvirt 11 screenshot returns a PNG; dims come from its IHDR, not a PPM header.
     assert KC._image_size(_png(7, 5)) == (7, 5)
 
 
@@ -439,14 +479,14 @@ def test_to_png_reencodes_ppm():
 
 def test_main_res_from_png_screenshot(monkeypatch, capsys):
     ## res must read dims from a PNG screenshot (the live libvirt-11 format), not assume PPM.
-    monkeypatch.setattr(KC, '_screenshot_bytes', lambda domain: _png(640, 480))
+    monkeypatch.setattr(KC, '_screenshot_bytes', lambda d: _png(640, 480))
     assert KC.main(['dom', 'res']) == 0
     assert capsys.readouterr().out.strip() == '640 480'
 
 
 def test_main_shot_writes_png_from_png_screenshot(monkeypatch, capsys, tmp_path):
     png = _png(16, 9)
-    monkeypatch.setattr(KC, '_screenshot_bytes', lambda domain: png)
+    monkeypatch.setattr(KC, '_screenshot_bytes', lambda d: png)
     out = tmp_path / 'shot.png'
     assert KC.main(['dom', 'shot', str(out)]) == 0
     assert out.read_bytes() == png  # PNG screenshot written through byte-for-byte
@@ -454,7 +494,7 @@ def test_main_shot_writes_png_from_png_screenshot(monkeypatch, capsys, tmp_path)
 
 
 def test_main_shot_reencodes_ppm_screenshot(monkeypatch, capsys, tmp_path):
-    monkeypatch.setattr(KC, '_screenshot_bytes', lambda domain: _ppm(5, 4))
+    monkeypatch.setattr(KC, '_screenshot_bytes', lambda d: _ppm(5, 4))
     out = tmp_path / 'shot.png'
     assert KC.main(['dom', 'shot', str(out)]) == 0
     assert out.read_bytes()[:8] == b'\x89PNG\r\n\x1a\n'
@@ -465,7 +505,7 @@ def test_main_shot_reencodes_ppm_screenshot(monkeypatch, capsys, tmp_path):
 def test_main_res_display_not_ready(monkeypatch, capsys):
     ## a pre-framebuffer guest captures a 0x0 image; res must clean-exit 3 for a poller,
     ## not print "0 0" (a false "ready") nor traceback.
-    monkeypatch.setattr(KC, '_screenshot_bytes', lambda domain: _ppm(0, 0))
+    monkeypatch.setattr(KC, '_screenshot_bytes', lambda d: _ppm(0, 0))
     assert KC.main(['dom', 'res']) == 3
     assert 'not ready' in capsys.readouterr().err
 
@@ -473,7 +513,7 @@ def test_main_res_display_not_ready(monkeypatch, capsys):
 def test_main_shot_display_not_ready_writes_nothing(monkeypatch, capsys, tmp_path):
     ## shot on a 0x0 framebuffer must exit 3 and write NO file -- a degenerate 0x0 PNG on
     ## disk would read as a captured (ready) screen to a caller polling for readiness.
-    monkeypatch.setattr(KC, '_screenshot_bytes', lambda domain: _ppm(0, 0))
+    monkeypatch.setattr(KC, '_screenshot_bytes', lambda d: _ppm(0, 0))
     out = tmp_path / 'shot.png'
     assert KC.main(['dom', 'shot', str(out)]) == 3
     assert not out.exists()
@@ -483,15 +523,15 @@ def test_main_shot_display_not_ready_writes_nothing(monkeypatch, capsys, tmp_pat
 def test_perform_pointer_display_not_ready(monkeypatch):
     ## click/move read the resolution from a screenshot; a 0x0 capture surfaces as
     ## DisplayNotReady (caught by main -> exit 3), never a divide/parse traceback.
-    monkeypatch.setattr(KC, '_screenshot_bytes', lambda domain: _ppm(0, 0))
+    monkeypatch.setattr(KC, '_screenshot_bytes', lambda d: _ppm(0, 0))
     with pytest.raises(KC.DisplayNotReady):
-        KC.perform_pointer('dom', 1, 1, False, 1, sleep=lambda _s: None)
+        KC.perform_pointer(_FakeDom(), 1, 1, False, 1, sleep=lambda _s: None)
 
 
 # --- `type` redacts an unmappable char like type-stdin (clean exit 2, no traceback, no echo) --
 def test_main_type_redacts_unmappable_char(monkeypatch, capsys):
-    sent: list = []
-    monkeypatch.setattr(KC, '_run', _recorder(sent))
+    dom = _FakeDom()
+    _install_dom(monkeypatch, dom)
     monkeypatch.setattr(KC.time, 'sleep', lambda _s: None)
     ## a tab has no US scancode; `type` must clean-exit 2 like type-stdin -- never an uncaught
     ## traceback that echoes the offending byte (it could be a passphrase char; CWE-532/214).
@@ -499,13 +539,13 @@ def test_main_type_redacts_unmappable_char(monkeypatch, capsys):
     assert rc == 2
     err = capsys.readouterr().err
     assert 'redacted' in err and 'Traceback' not in err and '\t' not in err
-    assert not [a for a in sent if 'qemu-monitor-command' in a]  # nothing injected
+    assert not dom.commands  # nothing injected
 
 
 # --- type-stdin never echoes an unmappable secret byte ----------------------------------------
 def test_main_type_stdin_redacts_unmappable_char(monkeypatch, capsys):
-    sent: list = []
-    monkeypatch.setattr(KC, '_run', _recorder(sent))
+    dom = _FakeDom()
+    _install_dom(monkeypatch, dom)
     monkeypatch.setattr(KC.time, 'sleep', lambda _s: None)
     ## a tab has no US scancode; it stands in for a secret byte. The error must NOT echo it.
     monkeypatch.setattr('sys.stdin', io.StringIO('pw\tword'))
@@ -513,37 +553,18 @@ def test_main_type_stdin_redacts_unmappable_char(monkeypatch, capsys):
     assert rc == 2
     err = capsys.readouterr().err
     assert 'redacted' in err and '\t' not in err and 'word' not in err
-    assert not [a for a in sent if 'qemu-monitor-command' in a]  # nothing injected
+    assert not dom.commands  # nothing injected
 
 
-class _Ok:
-    returncode = 0
-    stdout = b''  # _qmp reads the QMP reply off stdout; an empty reply = no error
-    stderr = b''
-
-
-def _recorder(sink):
-    """A `_run` stand-in that records each argv into SINK and returns a rc-0 result. (A
-    lambda doing `sink.append(x) or _Ok()` trips mypy func-returns-value: append returns
-    None.)"""
-    def run(argv, **_kw):
-        sink.append(argv)
-        return _Ok()
-
-    return run
-
-
-def _event_kind(argv):
-    """Classify an input-send-event argv by its single event for ordering assertions."""
-    import json
-    payload = json.loads(argv[-1])
-    event = payload['arguments']['events'][0]
+# --- helpers ----------------------------------------------------------------------------------
+def _event_kind(command):
+    """Classify an input-send-event command dict by its single event for ordering assertions."""
+    event = command['arguments']['events'][0]
     if event['type'] == 'abs':
         return 'abs'
     return 'btn-down' if event['data']['down'] else 'btn-up'
 
 
-def _events_of(argv):
-    """The input-send-event `events` list carried by a recorded virsh qemu-monitor-command argv."""
-    import json
-    return json.loads(argv[-1])['arguments']['events']
+def _events_of(command):
+    """The input-send-event `events` list carried by a recorded QMP command dict."""
+    return command['arguments']['events']
