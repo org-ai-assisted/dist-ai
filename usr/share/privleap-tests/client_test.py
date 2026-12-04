@@ -90,6 +90,12 @@ class ScriptedServer:
         self.reply_for: Callable[[Any], list[Any]] = lambda _msg: []
         self.read_request: bool = True
         self.read_trailing: bool = False
+        ## Drain (and discard) whatever the client sends after the reply, then
+        ## close. leaprun always announces stdin end with a trailing STDIN_END
+        ## once it sees TRIGGER; the real daemon stays connected and ignores it
+        ## for a non-stream action. A server that closed first would make
+        ## leaprun's STDIN_END send fail and mask the real outcome.
+        self.absorb_trailing: bool = False
         self.listener: socket.socket | None = None
         self.thread: threading.Thread | None = None
         self.stop: threading.Event = threading.Event()
@@ -164,6 +170,15 @@ class ScriptedServer:
             while True:
                 try:
                     self.received.append(session.get_msg())
+                except Exception:  # nosec B112 # pylint: disable=broad-exception-caught
+                    break
+        elif self.absorb_trailing:
+            ## Read and discard the trailing STDIN_END (and any STDIN) the
+            ## client sends, matching the daemon ignoring it, then fall through
+            ## to close. Not recorded, so received stays the request alone.
+            while True:
+                try:
+                    session.get_msg()
                 except Exception:  # nosec B112 # pylint: disable=broad-exception-caught
                     break
 
@@ -603,6 +618,7 @@ def test_leaprun_action_run(
             _comm_socket_path(pl, user),
             is_control=False,
         ) as server:
+            server.absorb_trailing = True
             server.reply_for = lambda _msg: [
                 pl.PrivleapCommServerTriggerMsg(),
                 pl.PrivleapCommServerResultStdoutMsg(b'out-payload\n'),
@@ -1026,6 +1042,7 @@ def test_leaprun_truncated_action_output(
             is_control=False,
         ) as server:
             ## TRIGGER and some output, then hang up with no exit code.
+            server.absorb_trailing = True
             server.reply_for = lambda _msg: [
                 pl.PrivleapCommServerTriggerMsg(),
                 pl.PrivleapCommServerResultStdoutMsg(b'partial\n'),
@@ -1064,6 +1081,7 @@ def test_leaprun_option_parsing(
             _comm_socket_path(pl, user),
             is_control=False,
         ) as server:
+            server.absorb_trailing = True
             server.reply_for = lambda _msg: [
                 pl.PrivleapCommServerTriggerMsg(),
                 pl.PrivleapCommServerResultExitcodeMsg(0),
@@ -1190,15 +1208,33 @@ def test_leaprun_terminate_send_failure(
             )
 
 
-class _FakeStdin:
+class _FakeStdinBuffer:
     """
-    A stand-in for sys.stdin exposing a chosen descriptor as fileno(). leaprun
-    reads stdin by descriptor (os.read / os.set_blocking on sys.stdin.fileno()),
-    so a test only has to point fileno() at a pipe it controls.
+    The binary buffer leaprun reads with sys.stdin.buffer.read(n). Backed by
+    the same descriptor fileno() exposes, returning each block as os.read gives
+    it, matching leaprun's deliberate unbuffered per-block forwarding.
     """
 
     def __init__(self, fd: int) -> None:
         self._fd: int = fd
+
+    def read(self, size: int) -> bytes:
+        """Return up to size bytes from the descriptor (b'' at EOF)."""
+
+        return os.read(self._fd, size)
+
+
+class _FakeStdin:
+    """
+    A stand-in for sys.stdin. leaprun drives stdin by descriptor
+    (os.set_blocking / epoll on sys.stdin.fileno()) and reads blocks through
+    sys.stdin.buffer.read(), so the fake exposes fileno() and a matching binary
+    buffer over one pipe the test controls.
+    """
+
+    def __init__(self, fd: int) -> None:
+        self._fd: int = fd
+        self.buffer: _FakeStdinBuffer = _FakeStdinBuffer(fd)
 
     def fileno(self) -> int:
         """Return the descriptor leaprun should treat as stdin."""
@@ -1276,14 +1312,14 @@ def test_leaprun_signals_stdin_eof(
 ) -> None:
     """
     When the client's stdin reaches EOF, leaprun must forward the buffered
-    input and then announce EOF with STDIN_EOF, so the daemon can close the
+    input and then announce it with STDIN_END, so the daemon can close the
     action's stdin. Without the announcement the action blocks on a read
     forever and leaprun spins on the permanently-ready EOF descriptor.
 
     This drives a patient, daemon-faithful server that holds the connection
-    open and sends the exit code only after it has seen STDIN_EOF. The generic
+    open and sends the exit code only after it has seen STDIN_END. The generic
     ScriptedServer stops reading on the first 0.1s gap, which would close the
-    connection before STDIN_EOF (sent one iteration after STDIN) ever arrived.
+    connection before STDIN_END (sent one iteration after STDIN) ever arrived.
     """
 
     print('== leaprun announces stdin EOF to the daemon ==')
@@ -1309,7 +1345,7 @@ def test_leaprun_signals_stdin_eof(
             session.get_msg()  # the initial SIGNAL
             session.send_msg(pl.PrivleapCommServerTriggerMsg())
             deadline: float = time.monotonic() + 8.0
-            while time.monotonic() < deadline and 'STDIN_EOF' not in seen:
+            while time.monotonic() < deadline and 'STDIN_END' not in seen:
                 try:
                     msg: Any = session.get_msg()
                 except ConnectionAbortedError:
@@ -1344,8 +1380,8 @@ def test_leaprun_signals_stdin_eof(
             b'piped-input\n',
         )
         results.check(
-            'end-of-file on stdin was announced with STDIN_EOF',
-            'STDIN_EOF' in seen,
+            'end-of-file on stdin was announced with STDIN_END',
+            'STDIN_END' in seen,
         )
         results.expect_eq(
             'leaprun adopted the exit code sent after EOF', run.exit_code, 0

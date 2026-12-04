@@ -164,7 +164,7 @@ class _StreamSession:
     """
     A comm-session double for driving monitor_action_ipc directly. A real
     server-side PrivleapSession parses client messages off one end of a
-    socketpair; the test pushes STDIN / STDIN_EOF in through the other end via
+    socketpair; the test pushes STDIN / STDIN_END in through the other end via
     client_send(). Replies the daemon sends are recorded rather than written,
     so a test can inspect the RESULT_STDOUT / RESULT_STDERR stream.
     """
@@ -1134,7 +1134,7 @@ def test_streamed_stdin_eof_closes_action(
 ) -> None:
     """
     For a StreamStdin action the daemon must forward the client's stdin and, on
-    STDIN_EOF, close the action's stdin so an action that reads to EOF (here
+    STDIN_END, close the action's stdin so an action that reads to EOF (here
     cat) finishes rather than blocking on a read forever.
     """
 
@@ -1153,7 +1153,7 @@ def test_streamed_stdin_eof_closes_action(
     sock_info: Any = make_socket_info(pld)
     try:
         session.client_send(pl.PrivleapCommClientStdinMsg(b'hello\n'))
-        session.client_send(pl.PrivleapCommClientStdinCloseMsg())
+        session.client_send(pl.PrivleapCommClientStdinEndMsg())
 
         def run_pump() -> None:
             pld.monitor_action_ipc(

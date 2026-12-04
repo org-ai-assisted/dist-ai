@@ -841,7 +841,7 @@ def test_midaction_client_msg_handling(
     """
     While an action runs, check_client_ipc_msg decides what the client's next
     message means: TERMINATE and any unrecognized type both say "tear the action
-    down" (return True), STDIN/STDIN_EOF are handed back to be streamed, and
+    down" (return True), STDIN/STDIN_END are handed back to be streamed, and
     nothing-ready means nothing happened (return False). Every path consumes
     exactly what it read and sends no reply.
     """
@@ -894,12 +894,12 @@ def test_midaction_client_msg_handling(
             'the STDIN message was actually read', session.incoming, []
         )
 
-        eof_msg: Any = pl.PrivleapCommClientStdinCloseMsg()
+        end_msg: Any = pl.PrivleapCommClientStdinEndMsg()
         session = RecordingSession(user_uid, backend_fd=7)
-        session.incoming = [eof_msg]
+        session.incoming = [end_msg]
         results.check(
-            'an STDIN_EOF message is handed back verbatim',
-            pld.check_client_ipc_msg(session, ready, 'act') is eof_msg,
+            'an STDIN_END message is handed back verbatim',
+            pld.check_client_ipc_msg(session, ready, 'act') is end_msg,
         )
 
         session = RecordingSession(user_uid, backend_fd=7)
