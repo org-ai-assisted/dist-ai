@@ -64,6 +64,7 @@ fi
 apt_packages_base='python3 python3-pytest python3-hypothesis safe-rm'
 apt_packages="${apt_packages_base}"
 helper_scripts='false'
+genmkfile='false'
 terminal_poc_corpus='false'
 terminal_safe_corpus='false'
 secure_terminal='false'
@@ -92,6 +93,15 @@ if [ -f "${cfg}" ]; then
    fi
    if [ "$(yq -r '.["dist-ai-tests"]["helper-scripts"] // ""' "${cfg}")" = 'true' ]; then
       helper_scripts='true'
+   fi
+   ## Opt-in checkout of genmkfile: a source-based suite that sources a package
+   ## script which in turn sources genmkfile's make-helper-one.bsh
+   ## (developer-meta-files-tests source dm-packaging-helper-script) needs the
+   ## checkout, else the top-level source aborts. Per-repo rather than
+   ## unconditional: cloning genmkfile for every consumer costs a checkout none but
+   ## these suites need.
+   if [ "$(yq -r '.["dist-ai-tests"].genmkfile // ""' "${cfg}")" = 'true' ]; then
+      genmkfile='true'
    fi
    ## Opt-in: enable trixie-backports before the test-deps install, for a suite whose
    ## required tool is packaged only there (e.g. debsbom). Deps still resolve from main;
@@ -253,6 +263,7 @@ fi
 {
    printf '%s\n' "apt_packages=${apt_packages}"
    printf '%s\n' "helper_scripts=${helper_scripts}"
+   printf '%s\n' "genmkfile=${genmkfile}"
    printf '%s\n' "terminal_poc_corpus=${terminal_poc_corpus}"
    printf '%s\n' "terminal_safe_corpus=${terminal_safe_corpus}"
    printf '%s\n' "secure_terminal=${secure_terminal}"
@@ -266,5 +277,11 @@ fi
       printf '%s\n' "hs_arg=--helper-scripts-root ${GITHUB_WORKSPACE}/helper-scripts"
    else
       printf '%s\n' "hs_arg="
+   fi
+   if [ "${genmkfile}" = 'true' ]; then
+      # shellcheck disable=SC2154  # GITHUB_WORKSPACE: set by GitHub Actions
+      printf '%s\n' "gm_arg=--genmkfile-root ${GITHUB_WORKSPACE}/genmkfile"
+   else
+      printf '%s\n' "gm_arg="
    fi
 } >> "${GITHUB_OUTPUT}"

@@ -35,12 +35,6 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
-if [ -n "${DERIVATIVE_MAKER_DIR:-}" ]; then
-  dm_checkout="${DERIVATIVE_MAKER_DIR}"
-else
-  dm_checkout="${HOME}/derivative-maker"
-fi
-
 pass_count=0
 pass() {
   pass_count=$(( pass_count + 1 ))
@@ -52,50 +46,13 @@ fail() {
   printf '%s\n' "FAIL: $*" >&2
 }
 
-rel='usr/bin/dm-packaging-helper-script'
-candidates=()
-[ -z "${DM_PACKAGING_HELPER_SCRIPT:-}" ] || candidates+=( "${DM_PACKAGING_HELPER_SCRIPT}" )
-[ -z "${DEVELOPER_META_FILES_DIR:-}" ] || candidates+=( "${DEVELOPER_META_FILES_DIR}/${rel}" )
-candidates+=( "${dm_checkout}/packages/kicksecure/developer-meta-files/${rel}" )
-candidates+=( "/${rel}" )
-subject=""
-for candidate in "${candidates[@]}"; do
-  if [ -r "${candidate}" ]; then
-    subject="${candidate}"
-    break
-  fi
-done
-if [ -z "${subject}" ]; then
-  printf '%s\n' "FATAL: dm-packaging-helper-script not found (set DM_PACKAGING_HELPER_SCRIPT)." >&2
-  exit 1
-fi
-
-## Scrub inherited git location vars BEFORE sourcing: run from a git hook, an
-## inherited GIT_DIR makes every 'git -C "${repo}"' operate on the hook's repo.
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
-  GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_NAMESPACE
-
-## Source-safety probe (see the sibling includes-ai test): the script sources its
-## helper-scripts + genmkfile siblings at top level from a dir it derives itself,
-## so sourcing needs a FULL derivative-maker checkout, not a lone tree. Turn an
-## absent dependency into a clear FATAL naming the cause.
-subject_dir="$(cd -- "$(dirname -- "${subject}")" && pwd)"
-if [ "${subject_dir}" = '/usr/bin' ]; then
-  dm_src_dir="${HOME}/derivative-maker"
-else
-  dm_src_dir="$(cd -- "${subject_dir}/../../../../.." 2>/dev/null && pwd)" || dm_src_dir=''
-fi
-helper_probe="${dm_src_dir}/packages/kicksecure/helper-scripts/usr/libexec/helper-scripts/has.bsh"
-if [ -z "${dm_src_dir}" ] || [ ! -r "${helper_probe}" ]; then
-  printf '%s\n' "FATAL: cannot source '${subject}': its helper-scripts sibling ('${helper_probe}') is absent. Point DEVELOPER_META_FILES_DIR (or DM_PACKAGING_HELPER_SCRIPT) at a developer-meta-files checkout INSIDE a full derivative-maker tree, or install the helper-scripts package." >&2
-  exit 1
-fi
-
-## Source the real script. was_executed means sourcing defines its functions and
-## globals without running main(); top-level strict mode is armed only on the
-## executed path, so this test's own options are unaffected.
-# shellcheck disable=SC1090  # subject path resolved at runtime from DEVELOPER_META_FILES_DIR
-source "${subject}"
+## Resolve + source the real dm-packaging-helper-script via the shared fragment
+## (candidate resolution, git-var scrub, override-aware helper-scripts + genmkfile
+## dep probe, then source). Accept the installed /usr copy as a last resort too.
+dm_helper_allow_installed='true'
+dm_helper_dir="$(cd -- "$(dirname -- "$(readlink --canonicalize -- "$0")")" && pwd)"
+# shellcheck source=../dist-ai-tests-common/dm-helper-source.bash
+source "${dm_helper_dir}/../dist-ai-tests-common/dm-helper-source.bash"
 
 ## Fail with a clear cause if the resolved subject predates the dedicated AI push
 ## universe (and thus the mirror push this test drives).

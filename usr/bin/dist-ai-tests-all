@@ -101,6 +101,7 @@ repo_root=""
 component=""
 component_root=""
 helper_scripts_root=""
+genmkfile_root=""
 list_components="false"
 skip_suites=()
 allow_skip_suites=()
@@ -301,6 +302,7 @@ Usage:
                     [--repo-root DIR]
                     [--component NAME [--component-root DIR]]
                     [--helper-scripts-root DIR]
+                    [--genmkfile-root DIR]
                     [--progress FILE]
                     [--timeout-core N] [--timeout-fuzz N] [--timeout-heavy N]
                     [--list]
@@ -324,6 +326,11 @@ itself, not a monorepo subpath -- which is the per-repo CI entry point.
 whose suites drive a helper-scripts tool (open-link-confirmation ->
 sanitize-string), needed in standalone-component mode where no sibling
 helper-scripts checkout exists.
+
+--genmkfile-root DIR supplies a genmkfile checkout for components whose suites
+source a genmkfile library (developer-meta-files-tests source
+dm-packaging-helper-script, which sources make-helper-one.bsh), needed in
+standalone-component mode where no sibling genmkfile checkout exists.
 
 --skip NAME drops the suite entrypoint NAME from the run (repeatable), e.g. a
 suite temporarily broken or pending a merge, so a component's other suites can
@@ -378,6 +385,14 @@ pkg_dir() {
       printf '%s' "${helper_scripts_root}"
       return 0
    fi
+   ## Auxiliary genmkfile checkout: the developer-meta-files-tests source
+   ## dm-packaging-helper-script, which sources make-helper-one.bsh. In
+   ## standalone-component mode there is no sibling genmkfile, so accept its root
+   ## explicitly via --genmkfile-root.
+   if [ -n "${genmkfile_root}" ] && [ "${name}" = 'genmkfile' ]; then
+      printf '%s' "${genmkfile_root}"
+      return 0
+   fi
    [ -n "${repo_root}" ] || return 0
    case "${name}" in
       ## derivative-maker is the monorepo itself, not a packages/ subpath.
@@ -409,9 +424,10 @@ wire() {
    wire_args=()
    [ -n "${repo_root}" ] || [ -n "${component_root}" ] || return 0
 
-   local hs dmf suite_path st_repo det
+   local hs dmf gm suite_path st_repo det
    hs="$( pkg_dir helper-scripts )"
    dmf="$( pkg_dir developer-meta-files )"
+   gm="$( pkg_dir genmkfile )"
    ## Do NOT existence-check hs/dmf: pkg_dir yields the checkout path (non-empty) even when the
    ## checkout is absent, and that is DELIBERATE. The consuming suites treat a non-empty but
    ## unreadable *_PATH/*_REPO as a FAIL-CLOSED signal -- they refuse to silently fall back to
@@ -431,6 +447,12 @@ wire() {
          wire_env=( "DEVELOPER_META_FILES_DIR=${dmf}" )
          if [ -n "${hs}" ]; then
             wire_env+=( "HELPER_SCRIPTS_PATH=${hs}" )
+         fi
+         ## The source-based suites source dm-packaging-helper-script, which sources
+         ## genmkfile's make-helper-one.bsh via GENMKFILE_PATH (else the superproject
+         ## layout); point it at the checkout so the source resolves in standalone CI.
+         if [ -n "${gm}" ]; then
+            wire_env+=( "GENMKFILE_PATH=${gm}" )
          fi
          ;;
       github-org-tools)
@@ -1935,6 +1957,11 @@ while [ "$#" -gt 0 ]; do
       --helper-scripts-root)
          require_value "$@"
          helper_scripts_root="$2"
+         shift
+         ;;
+      --genmkfile-root)
+         require_value "$@"
+         genmkfile_root="$2"
          shift
          ;;
       --skip)

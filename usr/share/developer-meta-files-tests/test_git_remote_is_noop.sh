@@ -32,12 +32,6 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
-if [ -n "${DERIVATIVE_MAKER_DIR:-}" ]; then
-   dm_checkout="${DERIVATIVE_MAKER_DIR}"
-else
-   dm_checkout="${HOME}/derivative-maker"
-fi
-
 pass_count=0
 pass() {
    pass_count=$(( pass_count + 1 ))
@@ -49,51 +43,15 @@ fail() {
    printf '%s\n' "FAIL: $*" >&2
 }
 
-## Resolve a CHECKOUT subject ONLY. The installed /usr/bin copy is deliberately NOT a candidate:
-## production is byte-identical, but the point of this suite is to gate the CHECKOUT before it
-## ships -- falling back to the installed file would silently test the wrong tree once the
-## idempotency change is released. dist-ai-tests-all's wire sets DEVELOPER_META_FILES_DIR.
-rel='usr/bin/dm-packaging-helper-script'
-candidates=()
-[ -z "${DM_PACKAGING_HELPER_SCRIPT:-}" ] || candidates+=( "${DM_PACKAGING_HELPER_SCRIPT}" )
-[ -z "${DEVELOPER_META_FILES_DIR:-}" ] || candidates+=( "${DEVELOPER_META_FILES_DIR}/${rel}" )
-candidates+=( "${dm_checkout}/packages/kicksecure/developer-meta-files/${rel}" )
-subject=""
-for candidate in "${candidates[@]}"; do
-   if [ -r "${candidate}" ]; then
-      subject="${candidate}"
-      break
-   fi
-done
-if [ -z "${subject}" ]; then
-   printf '%s\n' "FATAL: dm-packaging-helper-script CHECKOUT not found -- set DEVELOPER_META_FILES_DIR (or DM_PACKAGING_HELPER_SCRIPT) to a developer-meta-files checkout inside a full derivative-maker tree. The installed /usr copy is intentionally not used." >&2
-   exit 1
-fi
-
-## Scrub inherited git location vars BEFORE sourcing: run from a git hook, an inherited GIT_DIR
-## makes every 'git -C "${repo}"' operate on the hook's repo.
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
-   GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_NAMESPACE
-
-## Source-safety probe. dm-packaging-helper-script sources its helper-scripts + genmkfile SIBLING
-## packages at top level, OUTSIDE the was_executed guard, from a dir it derives itself (five levels
-## up from its own usr/bin). So sourcing it needs a FULL derivative-maker checkout; otherwise the
-## top-level 'source .../helper-scripts/...' aborts THIS test under errexit with git's terse "No
-## such file". Turn an absent dependency into a clear FATAL (dist-ai rule: a required dep absent is
-## a loud FATAL, never a skip).
-subject_dir="$(cd -- "$(dirname -- "${subject}")" && pwd)"
-dm_src_dir="$(cd -- "${subject_dir}/../../../../.." 2>/dev/null && pwd)" || dm_src_dir=''
-helper_probe="${dm_src_dir}/packages/kicksecure/helper-scripts/usr/libexec/helper-scripts/has.bsh"
-if [ -z "${dm_src_dir}" ] || [ ! -r "${helper_probe}" ]; then
-   printf '%s\n' "FATAL: cannot source '${subject}': its helper-scripts sibling ('${helper_probe}') is absent. Point DEVELOPER_META_FILES_DIR at a developer-meta-files checkout INSIDE a full derivative-maker tree, or install the helper-scripts package." >&2
-   exit 1
-fi
-
-## Source the real script. The was_executed guard means sourcing defines its functions + globals
-## (including batch_meta_dry_run) without running main(); top-level strict mode is armed only on
-## the executed path, so this test's own options are unaffected.
-# shellcheck disable=SC1090  # subject path resolved at runtime from DEVELOPER_META_FILES_DIR
-source "${subject}"
+## Resolve + source the real dm-packaging-helper-script CHECKOUT via the shared fragment
+## (candidate resolution, git-var scrub, override-aware helper-scripts + genmkfile dep probe,
+## then source). This suite gates the CHECKOUT before it ships, so it does NOT accept the
+## installed /usr copy (dm_helper_allow_installed left unset): falling back to the installed
+## file would silently test the wrong tree once the idempotency change is released. A pre-fix
+## checkout lacks git_remote_is_noop, so the predates check below then fails loud.
+dm_helper_dir="$(cd -- "$(dirname -- "$(readlink --canonicalize -- "$0")")" && pwd)"
+# shellcheck source=../dist-ai-tests-common/dm-helper-source.bash
+source "${dm_helper_dir}/../dist-ai-tests-common/dm-helper-source.bash"
 
 ## Predates checks: fail with a clear cause (not a misleading assertion) when the resolved subject
 ## lacks the idempotency change or its wiring into dry_run_or_run.
