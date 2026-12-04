@@ -402,6 +402,13 @@ def main(argv=None):
     except DisplayNotReady as exc:
         print(str(exc), file=sys.stderr)
         return 3
+    except ValueError as exc:
+        ## an unknown key/chord name (chord_key_qcode) or a bad button/argument: a clean input
+        ## error (exit 2, matching argparse usage), never a traceback. type/type-stdin's own
+        ## secret-bearing ValueError is REDACTED earlier in _events_or_redact and never reaches
+        ## here, so the key NAME this echoes is always non-secret.
+        print('%s: %s' % (args.cmd, exc), file=sys.stderr)
+        return 2
 
 
 def _dispatch(args):

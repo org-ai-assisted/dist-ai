@@ -351,6 +351,18 @@ def test_main_type_redacts_virsh_drive_failure(monkeypatch, capsys):
     assert 'shift' not in err and 'input-send-event' not in err
 
 
+def test_main_unknown_key_name_is_clean_exit_not_traceback(monkeypatch, capsys):
+    ## an unknown key/chord NAME is a clean input error (exit 2, like argparse), never an
+    ## uncaught ValueError traceback. key/chord names are non-secret, so the message echoes them.
+    sent: list = []
+    monkeypatch.setattr(KC, '_run', _recorder(sent))
+    assert KC.main(['dom', 'key', 'nope']) == 2
+    assert 'nope' in capsys.readouterr().err
+    assert KC.main(['dom', 'chord', 'ctrl', 'bogus']) == 2
+    ## nothing was sent to virsh -- the key list is built (and rejected) before any event.
+    assert not sent
+
+
 # --- helpers ----------------------------------------------------------------------------------
 # --- QMP error reply is NOT a silent no-op (virsh exits 0 even on a QMP error) --------------
 def test_qmp_raises_on_qmp_error_reply(monkeypatch):
