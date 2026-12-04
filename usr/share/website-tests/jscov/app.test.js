@@ -881,6 +881,35 @@ test("tab controller: honours a LOCAL dir=rtl section for arrow direction (RTL b
   assert.ok(secs[2].classList.contains("active"), "local RTL: ArrowRight from the first wraps to the last (mirrored)");
 });
 
+test("tab controller: dir=auto with RTL content resolves RTL arrow direction (isRtl via computed direction)", () => {
+  // CANARY for isRtl bug C: the old closest('[dir]') read node.dir === "auto" (never "rtl") and
+  // drove the tablist LTR, so ArrowRight advanced instead of mirroring. getComputedStyle resolves
+  // dir=auto by content (leading Hebrew -> rtl), so a visual ArrowRight mirrors to the previous
+  // item (wrapping to the last).
+  const w = load('<div dir="auto">\u05d0\u05d1\u05d2 ' + tcc([
+    { id: "a", label: "A", active: true }, { id: "b", label: "B" }, { id: "c", label: "C" },
+  ]) + '</div>');
+  const ctrl = w.document.querySelector(".tab-content-controller");
+  const ul = ctrl.querySelector(".mininav > ul");
+  const secs = ctrl.querySelectorAll(".tcc-content > .tcc-section");
+  ul.dispatchEvent(new w.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+  assert.ok(secs[2].classList.contains("active"), "dir=auto RTL content: ArrowRight wraps to the last (mirrored)");
+});
+
+test("tab controller: an empty [dir] inside an RTL block inherits RTL (isRtl ignores the dropped attribute)", () => {
+  // CANARY for isRtl bug C: the old closest('[dir]') stopped at the empty dir="" wrapper and read
+  // node.dir === "" (never "rtl"), driving LTR though HTML drops an invalid [dir] and the element
+  // inherits RTL from the ancestor. getComputedStyle inherits correctly, so ArrowRight mirrors.
+  const w = load('<div dir="rtl"><div dir="">' + tcc([
+    { id: "a", label: "A", active: true }, { id: "b", label: "B" }, { id: "c", label: "C" },
+  ]) + '</div></div>');
+  const ctrl = w.document.querySelector(".tab-content-controller");
+  const ul = ctrl.querySelector(".mininav > ul");
+  const secs = ctrl.querySelectorAll(".tcc-content > .tcc-section");
+  ul.dispatchEvent(new w.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+  assert.ok(secs[2].classList.contains("active"), "empty [dir] in an RTL block: ArrowRight wraps to the last (mirrored)");
+});
+
 test("tab click anchors location.hash to the chosen section id", () => {
   const w = load(tcc([{ id: "one", label: "One", active: true }, { id: "two", label: "Two" }]));
   const pills = w.document.querySelectorAll(".mininav .tcc-tab");
@@ -4969,6 +4998,24 @@ test("book-nav: rtl swaps the arrows (Left->next on a rtl document)", () => {
   const w = load("<p>b</p>", { headExtra: BK_NEXT, preEval: (win) => { win.document.documentElement.dir = "rtl"; } });
   assert.equal(bookKey(w, w.document.body, "ArrowLeft"), true, "rtl: Left goes to the next carrier");
   assert.equal(bookKey(w, w.document.body, "ArrowRight"), false, "rtl: Right has no prev target");
+});
+
+test("book-nav: honours <body dir=rtl> though the root stays LTR", () => {
+  // CANARY for bug D: initBookNav passed document.documentElement (LTR here), so a body-level RTL
+  // was ignored and Right still meant next. Resolving from the event target honours the body dir:
+  // Left -> next, Right -> prev.
+  const w = load("<p>b</p>", { headExtra: BK_NEXT, preEval: (win) => { win.document.body.dir = "rtl"; } });
+  assert.equal(bookKey(w, w.document.body, "ArrowLeft"), true, "body dir=rtl: Left goes to the next carrier");
+  assert.equal(bookKey(w, w.document.body, "ArrowRight"), false, "body dir=rtl: Right has no prev target");
+});
+
+test("book-nav: honours a locally dir-scoped container (key inside an RTL block, LTR root)", () => {
+  // CANARY for bug D: the page-turn direction comes from the focused element's dir context, not
+  // the LTR root. A key pressed inside a dir=rtl block turns pages mirrored (Left -> next).
+  const w = load('<div dir="rtl"><span id="bk">x</span></div>', { headExtra: BK_NEXT });
+  const bk = w.document.getElementById("bk");
+  assert.equal(bookKey(w, bk, "ArrowLeft"), true, "local RTL: Left turns to the next carrier");
+  assert.equal(bookKey(w, bk, "ArrowRight"), false, "local RTL: Right has no prev target");
 });
 
 test("book-nav: no-op on an un-indexed page (no rel links -> no navigation)", () => {
