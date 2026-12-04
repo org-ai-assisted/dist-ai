@@ -107,6 +107,12 @@ notok() {
 ## guard stops main) and populate the embedded key from source.
 # shellcheck disable=SC1090
 source "${subject}"
+## Clear any inherited derivative_signing_openpgp before set_globals: an env-supplied
+## cert would otherwise satisfy the non-empty guard below even if set_globals stopped
+## embedding the key, so this test would silently validate a CALLER cert as the trust
+## anchor instead of catching the regression. The real set_globals assigns it
+## unconditionally, so this only ever removes an ambient value, never the embedded one.
+unset derivative_signing_openpgp
 set_globals >/dev/null 2>&1 || true
 
 if [ -z "${derivative_signing_openpgp:-}" ]; then
