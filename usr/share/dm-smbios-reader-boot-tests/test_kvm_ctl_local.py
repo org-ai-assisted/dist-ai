@@ -564,7 +564,7 @@ def test_main_type_stdin_redacts_unmappable_char(monkeypatch, capsys):
     _install_dom(monkeypatch, dom)
     monkeypatch.setattr(KC.time, 'sleep', lambda _s: None)
     ## a tab has no US scancode; it stands in for a secret byte. The error must NOT echo it.
-    monkeypatch.setattr('sys.stdin', io.StringIO('pw\tword'))
+    monkeypatch.setattr(KC.sys, 'stdin', _FakeStdin(b'pw\tword'))
     rc = KC.main(['dom', 'type-stdin'])
     assert rc == 2
     err = capsys.readouterr().err
@@ -584,3 +584,59 @@ def _event_kind(command):
 def _events_of(command):
     """The input-send-event `events` list carried by a recorded QMP command dict."""
     return command['arguments']['events']
+
+
+# --- agy findings: KELVIN coercion / non-UTF-8 stdin leak / chord strand on interrupt ---------
+def test_char_qcode_rejects_kelvin_not_coerced_to_K():
+    ## U+212A (KELVIN SIGN) is .isupper() and .lower() == 'k', so a naive uppercase->lower()
+    ## coercion would SILENTLY type it as ASCII 'K'. It has no US-keyboard key -> a clean
+    ## redactable ValueError that never echoes the char (CWE-532), NOT a silent wrong key.
+    kelvin = chr(0x212a)          ## kept out of the source bytes (ASCII-only policy)
+    with pytest.raises(ValueError) as exc:
+        KC.qkeycodes.char_qcode(kelvin)
+    assert kelvin not in str(exc.value)
+
+
+class _FakeStdin:
+    ## .buffer.read() -> raw bytes (the FIXED path reads this); .read() mimics a locale-strict
+    ## UTF-8 TextIOWrapper raising UnicodeDecodeError with the byte+offset (the OLD leaking path).
+    def __init__(self, data):
+        self.buffer = io.BytesIO(data)
+        self._data = data
+
+    def read(self):
+        return self._data.decode('utf-8')
+
+
+def test_main_type_stdin_non_utf8_redacts_byte(monkeypatch, capsys):
+    ## a non-UTF-8 byte on stdin must NOT reach stderr: UnicodeDecodeError's message carries the
+    ## raw byte value + its offset (a LUKS passphrase byte, CWE-532). type-stdin reads
+    ## stdin.buffer (bytes) and redacts the decode failure without echoing the byte.
+    dom = _FakeDom()
+    _install_dom(monkeypatch, dom)
+    monkeypatch.setattr(KC.sys, 'stdin', _FakeStdin(b'ab\xffcd'))
+    rc = KC.main(['dom', 'type-stdin'])
+    assert rc == 2
+    err = capsys.readouterr().err
+    assert '0xff' not in err and 'position' not in err and 'codec' not in err
+    assert 'redacted' in err
+    assert dom.commands == []     ## nothing injected into the guest
+
+
+def test_main_chord_releases_even_if_interrupted_between_make_and_break(monkeypatch):
+    ## an interrupt BETWEEN the make batch and the break batch must never strand a modifier
+    ## held down in the guest -- the breaks go in a finally (mirrors perform_pointer).
+    dom = _FakeDom()
+    _install_dom(monkeypatch, dom)
+
+    ## raise on the pacing sleep AFTER the make batch dispatched, before the break batch.
+    def _boom(_s):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(KC.time, 'sleep', _boom)
+    with pytest.raises(KeyboardInterrupt):
+        KC.main(['dom', 'chord', 'ctrl', 'alt', 'f2'])
+    ## make batch went out, then the finally's break batch -- no key strands down.
+    assert len(dom.commands) == 2
+    assert _keys(_events_of(dom.commands[0])) == [('ctrl', True), ('alt', True), ('f2', True)]
+    assert _keys(_events_of(dom.commands[1])) == [('f2', False), ('alt', False), ('ctrl', False)]

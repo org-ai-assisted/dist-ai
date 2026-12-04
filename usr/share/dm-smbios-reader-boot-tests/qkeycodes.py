@@ -78,7 +78,10 @@ def char_qcode(char):
     CWE-532 disclosure (mirrors set1_scancodes.char_make)."""
     if char in _SHIFTED:
         base, shift = _SHIFTED[char], True
-    elif char.isupper():
+    elif char.isascii() and char.isupper():
+        ## ASCII-only: a non-ASCII uppercase char whose .lower() FOLDS to an ASCII letter
+        ## (U+212A KELVIN SIGN -> 'k', the letterlike-symbols class) must NOT be silently
+        ## coerced to that key -- it has no US-keyboard key, so it falls through to raise.
         base, shift = char.lower(), True
     else:
         base, shift = char, False

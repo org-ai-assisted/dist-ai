@@ -456,7 +456,16 @@ def _dispatch(args):
         ## trailing newline a shell may add. The per-char QMP call rides the libvirt socket
         ## (libvirt_qemu.qemuMonitorCommand), NOT a virsh argv, so the key events are never visible in
         ## /proc (CWE-214 closed, vs the old `virsh qemu-monitor-command <json>`).
-        text = sys.stdin.read()
+        raw = sys.stdin.buffer.read()
+        try:
+            text = raw.decode('utf-8')
+        except UnicodeDecodeError:
+            ## Read BYTES + decode explicitly: a locale-strict sys.stdin.read() raises a
+            ## UnicodeDecodeError whose message carries the raw byte value + its offset -- a
+            ## LUKS passphrase byte (CWE-532) -- and main's `except ValueError` would echo it.
+            ## Redact without echoing the byte, like the no-scancode case.
+            print('type-stdin: input is not valid UTF-8 (redacted)', file=sys.stderr)
+            return 2
         if text.endswith('\n'):
             text = text[:-1]
         seqs = _events_or_redact('type-stdin', text)
@@ -473,7 +482,14 @@ def _dispatch(args):
     elif args.cmd == 'chord':
         ## chord_events yields [makes],[breaks]: _send_event_seqs paces them apart so the
         ## guest drains the makes before the breaks (no PS/2-queue overflow dropping breaks).
-        _send_event_seqs(dom, chord_events(args.keys))
+        ## The breaks go in a finally: an interrupt (signal / KeyboardInterrupt) BETWEEN the
+        ## make batch and the break batch must never strand a modifier held down in the guest
+        ## (mirrors perform_pointer's button release).
+        makes, breaks = chord_events(args.keys)
+        try:
+            _send_event_seqs(dom, [makes])
+        finally:
+            _send_event_seqs(dom, [breaks])
         print('chord %s' % (' '.join(args.keys),))
     elif args.cmd == 'poweroff':
         dom.destroy()
