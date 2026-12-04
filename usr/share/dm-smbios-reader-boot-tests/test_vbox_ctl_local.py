@@ -52,6 +52,16 @@ def test_chord_scancodes_make_forward_break_reverse():
         0x1d, 0x38, 0x3c, 0x3c | BREAK, 0x38 | BREAK, 0x1d | BREAK]
 
 
+def test_chord_scancodes_extended_nav_key():
+    ## A navigation key is E0-prefixed on BOTH make and break (set-1 grey-key escape); the
+    ## prefix never carries the BREAK_BIT. Parity with KVM, whose qkeycodes path already has
+    ## nav keys. (Old code raised ValueError on 'up' -- nav keys were absent from the table.)
+    assert VC.chord_scancodes(['up']) == [0xe0, 0x48, 0xe0, 0x48 | BREAK]
+    ## held around a modifier: ctrl down, E0 up down, E0 up up, ctrl up.
+    assert VC.chord_scancodes(['ctrl', 'up']) == [
+        0x1d, 0xe0, 0x48, 0xe0, 0x48 | BREAK, 0x1d | BREAK]
+
+
 def test_chord_scancodes_rejects_unmapped():
     with pytest.raises(ValueError):
         VC.chord_scancodes(['ctrl', 'nope'])

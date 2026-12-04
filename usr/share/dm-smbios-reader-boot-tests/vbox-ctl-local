@@ -129,8 +129,10 @@ def chord_scancodes(keys):
     OR a single printable key from _MAKE, e.g. ['ctrl','alt','f2'] to switch a virtual
     terminal or ['ctrl','c'] to interrupt a running command. Raises ValueError on an
     unknown key. No VM needed -- unit-testable."""
-    makes = [set1_scancodes.chord_key_make(key) for key in keys]
-    return makes + [code | _BREAK_BIT for code in reversed(makes)]
+    seqs = [set1_scancodes.chord_key_make_bytes(key) for key in keys]
+    makes = [byte for seq in seqs for byte in seq]
+    breaks = [byte for seq in reversed(seqs) for byte in set1_scancodes.break_bytes(seq)]
+    return makes + breaks
 
 
 def send_scancodes(keyboard, codes):

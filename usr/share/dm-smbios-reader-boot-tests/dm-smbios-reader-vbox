@@ -52,6 +52,7 @@ from PIL import Image, ImageChops, ImageStat
 ## path). Single home of the DMI override device choice (pcbios vs efi) + key template.
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import dm_vbox_dmi
+import set1_scancodes
 
 PASS_RC = 0
 FAIL_RC = 5
@@ -621,43 +622,17 @@ def build_modprobe_remove_argv(loaded, euid):
 
 
 ## --- keyboard scancode encoding (pure) --------------------------------------
-## US layout, AT/PS-2 scancode set 1 (a.k.a. XT). Each key has a one-byte MAKE
-## code (key down); the BREAK code (key up) is make | 0x80. VirtualBox's
-## keyboardputscancode consumes these bytes as lowercase hex strings. Extended
-## keys (arrows) are prefixed with 0xe0. This is what types a LUKS passphrase.
+## US layout, AT/PS-2 scancode set 1 (a.k.a. XT). The tables live in the shared
+## set1_scancodes home so this boot-time passphrase typer and vbox-ctl-local cannot drift.
+## Each key has a one-byte MAKE code (key down); the BREAK code (key up) is make | 0x80.
+## VirtualBox's keyboardputscancode consumes these bytes as lowercase hex strings; an
+## extended (navigation/edit) key is 0xe0-prefixed. This is what types a LUKS passphrase.
 
-_MAKE = {
-    '`': 0x29, '1': 0x02, '2': 0x03, '3': 0x04, '4': 0x05, '5': 0x06,
-    '6': 0x07, '7': 0x08, '8': 0x09, '9': 0x0a, '0': 0x0b, '-': 0x0c,
-    '=': 0x0d,
-    'q': 0x10, 'w': 0x11, 'e': 0x12, 'r': 0x13, 't': 0x14, 'y': 0x15,
-    'u': 0x16, 'i': 0x17, 'o': 0x18, 'p': 0x19, '[': 0x1a, ']': 0x1b,
-    '\\': 0x2b,
-    'a': 0x1e, 's': 0x1f, 'd': 0x20, 'f': 0x21, 'g': 0x22, 'h': 0x23,
-    'j': 0x24, 'k': 0x25, 'l': 0x26, ';': 0x27, "'": 0x28,
-    'z': 0x2c, 'x': 0x2d, 'c': 0x2e, 'v': 0x2f, 'b': 0x30, 'n': 0x31,
-    'm': 0x32, ',': 0x33, '.': 0x34, '/': 0x35,
-    ' ': 0x39,
-}
-
-## Shifted printable -> the unshifted key whose scancode yields it with Shift.
-_SHIFTED = {
-    '~': '`', '!': '1', '@': '2', '#': '3', '$': '4', '%': '5', '^': '6',
-    '&': '7', '*': '8', '(': '9', ')': '0', '_': '-', '+': '=',
-    '{': '[', '}': ']', '|': '\\',
-    ':': ';', '"': "'",
-    '<': ',', '>': '.', '?': '/',
-}
-
-_LSHIFT = 0x2a
-
-## Named non-printable keys; _NAMED_EXT keys are E0-prefixed (extended).
-_NAMED = {
-    'enter': 0x1c, 'esc': 0x01, 'backspace': 0x0e, 'tab': 0x0f, 'space': 0x39,
-}
-_NAMED_EXT = {
-    'up': 0x48, 'down': 0x50, 'left': 0x4b, 'right': 0x4d,
-}
+_MAKE = set1_scancodes.MAKE
+_SHIFTED = set1_scancodes.SHIFTED
+_LSHIFT = set1_scancodes.SHIFT_MAKE
+_NAMED = set1_scancodes.NAMED
+_NAMED_EXT = set1_scancodes.NAMED_EXT
 
 
 def _hex(code):
