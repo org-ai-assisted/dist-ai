@@ -425,18 +425,6 @@ def test_establish_root_shell_probe_unchanged():
     assert session.establish_root_shell() is True
 
 
-def test_runuser_role_wrapper_quotes_role_and_command():
-    ## kvm-exec-local's role policy: the '--' ends runuser option parsing and shlex
-    ## quotes both fields so a crafted role or command cannot inject an option.
-    built = serialdrive.runuser_role_wrapper("user", "echo hi; id")
-    assert built == "runuser -u user -- bash -lc 'echo hi; id'"
-
-
-def test_su_role_wrapper_rejects_leading_dash_role():
-    with pytest.raises(ValueError):
-        serialdrive.su_role_wrapper("-x", "whoami")
-
-
 def test_close_fdspawn_backed_session_takes_no_force():
     ## from_fd wraps the fd in a pexpect fdspawn, whose close() takes NO force= kwarg.
     ## session.close() must tear it down cleanly -- the bug was callers doing

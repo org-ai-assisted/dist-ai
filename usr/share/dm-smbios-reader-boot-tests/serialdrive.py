@@ -16,13 +16,12 @@ Shared by dm-smbios-reader-image-test (qemu/vbox boot-and-check) and kvm-exec-lo
   framing noise and read_nonblocking chops multi-byte chars at the byte boundary).
 
 No qemu/vbox/virsh specifics leak in: the CALLER builds the pexpect child (spawn for a
-process, fdspawn for a socket/PTY) and owns the logfile decision. Role switching is a
-pluggable wrapper so each caller keeps its own policy (su - here, runuser for kvm).
+process, fdspawn for a socket/PTY) and owns the logfile decision. A caller needing a
+non-root role logs in AS that account at the getty; this module only drives the shell.
 """
 
 import os
 import re
-import shlex
 import time
 
 ## The shared pexpect option tuple (identical across every backend).
@@ -34,26 +33,6 @@ SPAWN_CODEC_ERRORS = "replace"
 ## Pace input: the guest line editor mangles rapidly-sent lines; a small pre-send delay
 ## lets each line run before the next.
 DELAYBEFORESEND = 0.4
-
-
-def su_role_wrapper(role, command):
-    """Non-interactive 'su -' role switch (the dm-smbios-reader-image-test policy).
-
-    shlex.quote leaves a bare '-x' unquoted, so 'su - -x -c CMD' would parse -x as an su
-    OPTION and silently run the command as ROOT. Reject a role beginning with '-':
-    fail-closed on a malformed name rather than hand it to su.
-    """
-    if role.startswith("-"):
-        raise ValueError(
-            "refusing role %r: a leading '-' would be parsed as an su option" % role)
-    return "su - %s -c %s" % (shlex.quote(role), shlex.quote(command))
-
-
-def runuser_role_wrapper(role, command):
-    """runuser role switch (the kvm-exec-local policy): run the command under a login
-    shell as <role> from the root serial shell. shlex.quote guards the role and the
-    command; '--' ends runuser's option parsing so a crafted role cannot inject one."""
-    return "runuser -u %s -- bash -lc %s" % (shlex.quote(role), shlex.quote(command))
 
 
 ## login()'s leftover-shell recovery (a prior invocation's shell still on the persistent
@@ -82,11 +61,9 @@ class SerialSession:
     timeout cannot still run minutes through the probe plus a full per-command wait each.
     """
 
-    def __init__(self, child, timeout, role_wrapper=su_role_wrapper, log=None,
-                 clock=time.time):
+    def __init__(self, child, timeout, log=None, clock=time.time):
         self._child = child
         self._timeout = timeout
-        self._role_wrapper = role_wrapper
         self._log = log if log is not None else (lambda _message: None)
         self._accum = [""]
         ## All deadline/interval math reads self._clock (default: the real wall
@@ -100,7 +77,7 @@ class SerialSession:
         self._pid = os.getpid()
 
     @classmethod
-    def from_argv(cls, argv, timeout, role_wrapper=su_role_wrapper, log=None):
+    def from_argv(cls, argv, timeout, log=None):
         """Spawn a process (qemu, etc.) and drive its stdio. The caller owns any logfile
         on the spawned process (a chardef logfile= for a lossless copy); do NOT also set
         a pexpect logfile_read here -- two writers would race."""
@@ -109,10 +86,10 @@ class SerialSession:
             argv[0], argv[1:], timeout=timeout,
             encoding=SPAWN_ENCODING, codec_errors=SPAWN_CODEC_ERRORS)
         child.delaybeforesend = DELAYBEFORESEND
-        return cls(child, timeout, role_wrapper, log)
+        return cls(child, timeout, log=log)
 
     @classmethod
-    def from_fd(cls, fd, timeout, logfile=None, role_wrapper=su_role_wrapper, log=None):
+    def from_fd(cls, fd, timeout, logfile=None, log=None):
         """Drive an already-open fd/socket/PTY (a UART UNIX socket, a virsh ttyconsole
         PTY). A socket backpressures the UART rather than dropping bytes, so the lossy-pty
         concern does not apply and the Python side MAY own a logfile_read copy."""
@@ -123,7 +100,7 @@ class SerialSession:
         child.delaybeforesend = DELAYBEFORESEND
         if logfile is not None:
             child.logfile_read = logfile
-        return cls(child, timeout, role_wrapper, log)
+        return cls(child, timeout, log=log)
 
     @property
     def child(self):
@@ -344,10 +321,3 @@ class SerialSession:
         output = self._accum[0][:match.start()]
         self._accum[0] = self._accum[0][match.end():]
         return rc, output
-
-    def run(self, command, timeout=None, role=None):
-        """Run a command as root (role=None) or as <role> via the injected role wrapper,
-        returning (rc, output). Convenience for callers that want role switching without
-        building the su-/runuser payload themselves (kvm-exec-local)."""
-        payload = self._role_wrapper(role, command) if role else command
-        return self.exec_line(payload, timeout)
