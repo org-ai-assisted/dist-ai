@@ -82,7 +82,7 @@ notok() {
 }
 
 ## Drive a check_hash / check_hash_test case in a child bash.
-## $1: 'match' | 'mismatch' | 'selftest'.
+## $1: 'match' | 'mismatch' | 'wrongversion' | 'selftest'.
 ## Echoes 'accept' / 'reject' (check_hash) or 'selftest-ok' / 'selftest-bad'.
 run_hash_case() {
    local mode="${1}"
@@ -109,7 +109,19 @@ else
    notok "check_hash accepted content not matching the manifest (got '${decision}'); a wrong-version or truncated image would pass"
 fi
 
-## C. The built-in check_hash_test self-canary: a corrupted manifest MUST be
+## C. Downgrade: a validly-signed manifest for a DIFFERENT release names another
+##    file that is present + matches (persistent cache), but NOT the requested
+##    image -> reject. 'sha512sum --check' alone passes here (the named file
+##    matches); only binding the REQUESTED image's name to the manifest catches
+##    it. Canary: pre-fix check_hash (no name-binding) returns 'accept'.
+decision="$( run_hash_case wrongversion )"
+if [ "${decision}" = "reject" ]; then
+   ok "check_hash rejects a signed manifest that does not name the requested image (wrong-version downgrade)"
+else
+   notok "check_hash accepted a manifest naming a different file (got '${decision}'); a signed wrong-version image would pass"
+fi
+
+## D. The built-in check_hash_test self-canary: a corrupted manifest MUST be
 ##    rejected, else check_hash_test die()s. It returning is the pass.
 decision="$( run_hash_case selftest )"
 if [ "${decision}" = "selftest-ok" ]; then

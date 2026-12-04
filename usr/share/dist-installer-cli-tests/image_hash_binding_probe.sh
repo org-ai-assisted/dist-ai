@@ -11,7 +11,7 @@
 ## standalone's strict preamble is inert when sourced (guarded by was_executed).
 ##
 ## Env: STANDALONE (standalone path), CASEDIR (a per-case image dir).
-## Arg $1: 'match' | 'mismatch' | 'selftest'.
+## Arg $1: 'match' | 'mismatch' | 'wrongversion' | 'selftest'.
 ## Prints 'accept'/'reject' (check_hash) or 'selftest-ok'/'selftest-bad'.
 ##
 ## target_user empty -> check_hash / check_hash_test exec directly (the pushd
@@ -48,13 +48,22 @@ if [ "${mode}" = "mismatch" ]; then
   printf '%s\n' "tampered image bytes" > "${image}"
 fi
 
+if [ "${mode}" = "wrongversion" ]; then
+  ## Downgrade: a validly-signed manifest for a DIFFERENT release. It names
+  ## another file (present + matching in the persistent cache), NOT the
+  ## requested image. 'sha512sum --check' passes on the named file; only the
+  ## requested-image name-binding catches the mismatch.
+  printf '%s\n' "a different release image" > "${directory_prefix}/other-release.dat"
+  ( cd -- "${directory_prefix}" && sha512sum -- "other-release.dat" > "${shafile}" )
+fi
+
 if [ "${mode}" = "selftest" ]; then
   if check_hash_test >/dev/null 2>&1; then
     printf '%s\n' "selftest-ok"
   else
     printf '%s\n' "selftest-bad"
   fi
-elif check_hash "${shafile}" >/dev/null 2>&1; then
+elif check_hash "${shafile}" "${image}" >/dev/null 2>&1; then
   printf '%s\n' "accept"
 else
   printf '%s\n' "reject"
