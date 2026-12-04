@@ -34,9 +34,9 @@ work="$(mktemp --directory -t repo-acl-guard.XXXXXX)"
 # shellcheck disable=SC2317  ## runs via the EXIT trap
 cleanup() {
    local rc=$?
-   ## surface a teardown failure but keep the original rc (never mask the test result).
-   safe-rm --recursive --force -- "${work}" \
-      || printf '%s\n' "WARN: cleanup could not remove ${work}" >&2
+   ## safe-rm is a required dep: a teardown failure (incl. absent safe-rm) is FATAL under
+   ## errexit, never a silent exit 0 that masks it. On success, preserve the test's real rc.
+   safe-rm --recursive --force -- "${work}"
    return "${rc}"
 }
 trap cleanup EXIT
@@ -89,18 +89,30 @@ acl_grant_repo_access "${user}" "${realdir}"
 assert "acl_grant on a real dir calls setfacl --recursive on it" \
    grep --quiet --fixed-strings -- "--recursive --modify u:${user}:rX -- ${realdir_canon}" "${facl_log}"
 
-## 4. NONEXISTENT repo (a stale *_REPO override pointing at a removed checkout): a clean no-op,
-##    no setfacl call -- source-resolution falls back to the installed files. CANARY: without the
-##    `[ -e ] || return 0` guard, the code runs setfacl on the absent path (log non-empty) or the
-##    readlink aborts the errexit caller. `|| true` catches a pre-guard abort; the distinguishing
-##    assertion is the EMPTY setfacl log.
+## 4. GRANT on a nonexistent repo (a stale *_REPO override pointing at a removed checkout):
+##    a clean no-op, no setfacl call -- source-resolution falls back to the installed files.
+##    Strict mode: no `|| true` (which would run the function errexit-off and mask a bug).
+##    CANARY: drop grant's `[ -e ] || return 0` and it setfacls the absent path -> log non-empty
+##    -> RED.
 nonexistent="${work}/stale-removed-checkout"
 true > "${facl_log}"
-acl_grant_repo_access "${user}" "${nonexistent}" || true
+acl_grant_repo_access "${user}" "${nonexistent}"
 assert "acl_grant on a nonexistent repo makes no setfacl call" test ! -s "${facl_log}"
+
+## 5. SECURITY: REVOKE must still fire after the checkout is removed. Grant places traverse
+##    ACLs on the ancestors (/tmp, ...); if revoke short-circuits on a gone path those ACLs
+##    LEAK (residual access for a recycled uid). Grant on a real dir, remove it, then revoke --
+##    the ancestor loop must still emit `--remove u:user` on the surviving parent.
+##    CANARY: a `[ -e ] || return 0` guard on revoke short-circuits this -> empty log -> RED.
+work_canon="$(readlink --canonicalize -- "${work}")"
+revdir="${work}/revoke-me"
+mkdir --parents -- "${revdir}"
+acl_grant_repo_access "${user}" "${revdir}"
+safe-rm --recursive --force -- "${revdir}"   ## checkout vanishes before the EXIT-trap revoke
 true > "${facl_log}"
-acl_revoke_repo_access "${user}" "${nonexistent}" || true
-assert "acl_revoke on a nonexistent repo makes no setfacl call" test ! -s "${facl_log}"
+acl_revoke_repo_access "${user}" "${revdir}"
+assert "acl_revoke after the checkout is removed still removes the ancestor ACL" \
+   grep --line-regexp --fixed-strings -- "--remove u:${user} -- ${work_canon}" "${facl_log}"
 
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ]

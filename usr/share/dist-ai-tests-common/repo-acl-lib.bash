@@ -12,11 +12,15 @@
 ## it by default -- the exact failure a bare runuser hits. Grant the user explicit
 ## rX on the repo subtree plus traverse (x) on each ancestor up to '/', via ACL --
 ## NOT chmod or a copy: the REAL scripts still run in place, and the grants are
-## removed after the run. A no-op when the repo path is empty (the installed-package
+## removed after the run. GRANT is a no-op when the repo path is empty (the installed-package
 ## path resolves to a world-readable /usr) OR does not exist (a stale *_REPO override:
-## source-resolution then falls back to the installed files, so there is nothing to grant,
-## and the readlink below must not abort the caller under errexit). setfacl is assumed
-## present (the acl package is base on Debian/Kicksecure); it fails loud if absent.
+## source-resolution falls back to the installed files, nothing to grant; and the readlink
+## must not abort the caller under errexit). REVOKE must NOT no-op on a removed checkout:
+## grant placed traverse ACLs on the ANCESTORS (/tmp, ...), so revoke canonicalizes (readlink
+## -f tolerates a missing leaf, resolving via the existing parent) and still runs the ancestor
+## removal, bailing only if the path is wholly unresolvable -- else those ACLs leak (residual
+## access for a recycled uid). setfacl is assumed present (acl is base on Debian/Kicksecure);
+## it fails loud if absent.
 ##
 ## ACL MODEL (why the simple add/remove is exact here): the user is a FRESH throwaway (no
 ## pre-existing ACL entry to preserve) and the ancestors are plain mode-bit dirs (no named
@@ -47,8 +51,10 @@ acl_grant_repo_access() {
 acl_revoke_repo_access() {
   local user="$1" repo="$2" p
   [ -n "${repo}" ] || return 0
-  [ -e "${repo}" ] || return 0   ## nonexistent (stale *_REPO): nothing to revoke; do not let readlink abort
-  repo="$(readlink --canonicalize -- "${repo}")"
+  ## Do NOT bail when the checkout is gone: grant placed traverse ACLs on the ancestors,
+  ## which must still be removed. readlink -f tolerates a missing leaf (resolves via the
+  ## existing parent); bail only if the path is wholly unresolvable.
+  repo="$(readlink --canonicalize -- "${repo}")" || return 0
   [ "${repo}" = / ] && return 0
   setfacl --recursive --remove "u:${user}" -- "${repo}" 2>/dev/null || true
   p="${repo}"
