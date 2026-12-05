@@ -40,6 +40,15 @@ if ! type -P safe-rm >/dev/null 2>&1; then
    exit 1
 fi
 
+## The subject imports python3-debian (deb822) at module load, so a missing dep
+## makes every invocation die at import. Probe it up front (--help loads the
+## module but does no work) so a dependency gap FATALs with a clear message
+## instead of silently aborting a later bare invocation under errexit.
+if ! "${subject}" --help >/dev/null 2>&1; then
+   printf '%s\n' "FATAL: subject '${subject}' failed to load; a dependency is missing (e.g. python3-debian)." >&2
+   exit 1
+fi
+
 test_dir="$(mktemp --directory)"
 cleanup_handler() {
    safe-rm --recursive --force -- "${test_dir}" || true
@@ -227,8 +236,11 @@ printf '%s\n' \
 
 ## ===== run the generator =====
 out="${test_dir}/build-deps.cdx.json"
+## No 2>/dev/null: a dependency or runtime error here must surface a diagnostic,
+## not vanish into a silent errexit abort (the dep precheck above catches the
+## common import gap, but keep the happy path honest).
 "${subject}" --distdir "${distdir}" --dpkg-status "${status}" --out "${out}" \
-   --out-base "${test_dir}" --require-nonempty 2>/dev/null
+   --out-base "${test_dir}" --require-nonempty
 
 ## matched aout, bout, dout, hout-legacy, jout, iout -> debhelper, zlib1g-dev, libc6,
 ## libfoo-dev, base-files, jout-dep, ddeb-dep = 7. (dout none; cout/stale/arm64/gout
