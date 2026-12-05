@@ -106,6 +106,14 @@ else
   fail "3500_install-packages does not install debsbom (image would ship without it: no SBOM hook, no derivative-sbom)"
 fi
 
+## ===== 3b: and its CycloneDX backend (needed by the mandatory 76_sbom hook in
+## flavors that do not pull dist-general-cli; chroot install is --no-install-recommends) =====
+if grep --extended-regexp --quiet '^[[:space:]]*pkg-add-to-install-list[[:space:]]+python3-cyclonedx-lib([[:space:]]|$)' "${install_step}"; then
+  pass "3500_install-packages installs the CycloneDX backend explicitly"
+else
+  fail "3500_install-packages does not install python3-cyclonedx-lib (debsbom cdx generation would fail in ci-tiny: SBOM hook aborts)"
+fi
+
 ## ===== 4+5: the Qubes template builds install debsbom explicitly =====
 if grep --extended-regexp --quiet '^[[:space:]]*aptInstall[[:space:]]+debsbom([[:space:]]|$)' "${qubes_ks}"; then
   pass "qubes-template-kicksecure installs debsbom explicitly"
