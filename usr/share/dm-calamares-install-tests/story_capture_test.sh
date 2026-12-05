@@ -123,6 +123,11 @@ chmod +x "${guestctl_stub}" "${vbox_stub}" "${text_stub}" "${grim_stub}" "${fron
 ## grim is resolved from PATH (capture_frame calls it bare); front-load the stub dir.
 PATH="${work}:${PATH}"
 
+## The subject resolves `target` from DM_CALAMARES_INSTALL_TARGET (default virtualbox) AT SOURCE
+## TIME. This is the VBOX-backend story (it drives the VBOXMANAGE stub), so unset any ambient
+## DM_CALAMARES_INSTALL_TARGET -- a leaked =kvm would route gui_dpms_wake down the GUESTCTL chord
+## path, BREAKING the vbox_log Shift-wake assertion and making its negative control pass VACUOUSLY.
+unset DM_CALAMARES_INSTALL_TARGET
 # shellcheck disable=SC1090
 source "${subject}"
 
@@ -187,8 +192,9 @@ true > "${grim_log}"; true > "${guestctl_log}"; true > "${ibc_log}"; true > "${v
 story_snap_nonblank 73 vt-graphical-restored 5 1 rich
 got=0; [ -s "${shot_dir}/73-vt-graphical-restored.png" ] || got=1
 check "story_snap_nonblank rich writes the published milestone" "${got}"
-## gui_dpms_wake is backend-aware; target is unset here (vbox), so the Shift tap is the raw
-## make/break scancode via VBoxManage, not a GUESTCTL `key`.
+## gui_dpms_wake is backend-aware; target is virtualbox here (DM_CALAMARES_INSTALL_TARGET unset
+## before the source above), so the Shift tap is the raw make/break scancode via VBoxManage, not
+## a GUESTCTL `key`.
 got=0; has 'controlvm testvm keyboardputscancode 2a aa' "$(cat -- "${vbox_log}")" || got=1
 check "story_snap_nonblank rich taps Shift to wake a DPMS-blanked panel (vbox scancode path)" "${got}"
 ## rich uses image-blank-check's near-blank mode (NO --uniform-only), matching main's rich gate.
