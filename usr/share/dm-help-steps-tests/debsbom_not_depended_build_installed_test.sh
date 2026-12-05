@@ -31,6 +31,11 @@ if [ -n "${DERIVATIVE_MAKER_DIR:-}" ]; then
 else
   dm_checkout="${HOME}/derivative-maker"
 fi
+## Canonicalize to an ABSOLUTE path: a relative dir containing '=' would be read by awk
+## as a variable assignment, and one starting with '-' as an option. An absolute path
+## (leading '/') is neither, so every derived subject path is safe to pass to awk/grep.
+dm_checkout="$(cd -- "${dm_checkout}" 2>/dev/null && pwd -P)" \
+  || { printf '%s\n' "FATAL: DERIVATIVE_MAKER_DIR is not a readable directory" >&2; exit 1; }
 
 meta_control="${dm_checkout}/packages/kicksecure/kicksecure-meta-packages/debian/control"
 core_control="${dm_checkout}/packages/kicksecure/developer-meta-files/metapackage-data/core-control-file"
@@ -63,8 +68,9 @@ active_lines() { grep --invert-match --extended-regexp '^[[:space:]]*#' -- "$1" 
 ## both make a package unsatisfiable). The real invariant is that NO shipped
 ## meta-package hard-depends debsbom -- not merely dist-general-cli -- so this
 ## scans all stanzas. RFC822 continuation lines (leading whitespace) are joined;
-## column-zero '#' comment lines (deb822 allows them) are transparent; a blank
-## line or the next 'Package:' ends the stanza.
+## column-zero '#' comment lines (deb822 allows them) are transparent; a blank line
+## (or EOF) ends the stanza, and field order within a stanza does not matter -- a
+## Depends: appearing BEFORE the Package: line still counts.
 ## SCOPE (deliberate, not a gap): canonical deb822 field capitalization and LF
 ## line endings, as dpkg writes and these generated files use. A structural
 ## existence check, not a reachability proof -- see the install-step checks below.
@@ -75,7 +81,10 @@ hard_dep_fields() {
     /^[ \t]*$/ { flush(); pkg = ""; dep = ""; indep = 0; next }
     /^#/       { next }
     /^Package:[ \t]*/ {
-      flush(); dep = ""; indep = 0
+      ## Do NOT reset dep here: a Depends/Pre-Depends may appear BEFORE Package: in the
+      ## stanza. dep accumulates for the whole (blank-separated) stanza and is flushed at
+      ## the blank line / EOF, so field order does not matter.
+      indep = 0
       pkg = $0; sub(/^Package:[ \t]*/, "", pkg); sub(/[ \t]+$/, "", pkg); next
     }
     {
@@ -129,7 +138,7 @@ no_stanza_hard_depends_debsbom "${core_control}" "core-control-file"
 ## report "no hard-dep" wrongly. The migrated stanza must still be present, and
 ## the parser must extract at least one hard-dep field from the meta control. =====
 for f in "${meta_control}" "${core_control}"; do
-  if grep --extended-regexp --quiet '^Package:[[:space:]]*dist-general-cli[[:space:]]*$' "${f}"; then
+  if grep --extended-regexp --quiet -- '^Package:[[:space:]]*dist-general-cli[[:space:]]*$' "${f}"; then
     pass "dist-general-cli stanza present in $(basename -- "${f}")"
   else
     fail "dist-general-cli stanza absent from $(basename -- "${f}") (renamed? the no-hard-dep check would pass vacuously)"
@@ -141,31 +150,39 @@ else
   fail "hard-dep parser extracted nothing from the meta control (parser broke: no-hard-dep check is vacuous)"
 fi
 
-## ===== 3: the VM/ISO/baremetal build installs debsbom explicitly =====
-if grep --extended-regexp --quiet '^[[:space:]]*pkg-add-to-install-list[[:space:]]+debsbom([[:space:]]|$)' "${install_step}"; then
-  pass "3500_install-packages installs debsbom explicitly"
+## ===== 3: the VM/ISO/baremetal build carries the debsbom install directive. It is
+## CONDITIONAL by design -- added only when resolvable, so a --remote-derivative-packages
+## build (no local repo, no backports) does not abort pkg-list-install. This guards that
+## the directive is not DROPPED entirely; whether a remote-packages build must still carry
+## an SBOM (the mandatory 76_sbom hook needs debsbom) is a separate build-policy question. =====
+if grep --extended-regexp --quiet -- '^[[:space:]]*pkg-add-to-install-list[[:space:]]+debsbom([[:space:]]|$)' "${install_step}"; then
+  pass "3500_install-packages has the debsbom install directive (installed when resolvable)"
 else
-  fail "3500_install-packages does not install debsbom (image would ship without it: no SBOM hook, no derivative-sbom)"
+  fail "3500_install-packages dropped the debsbom install directive (image would ship without it: no SBOM hook, no derivative-sbom)"
 fi
 
 ## ===== 3b: and its CycloneDX backend (needed by the mandatory 76_sbom hook in
 ## flavors that do not pull dist-general-cli; chroot install is --no-install-recommends) =====
-if grep --extended-regexp --quiet '^[[:space:]]*pkg-add-to-install-list[[:space:]]+python3-cyclonedx-lib([[:space:]]|$)' "${install_step}"; then
+if grep --extended-regexp --quiet -- '^[[:space:]]*pkg-add-to-install-list[[:space:]]+python3-cyclonedx-lib([[:space:]]|$)' "${install_step}"; then
   pass "3500_install-packages installs the CycloneDX backend explicitly"
 else
   fail "3500_install-packages does not install python3-cyclonedx-lib (debsbom cdx generation would fail in ci-tiny: SBOM hook aborts)"
 fi
 
-## ===== 4+5: the Qubes template builds install debsbom AND its cdx backend. They
-## use a direct 'apt-get install' (not aptInstall) to force --no-install-recommends,
-## so match the install invocation, not a bare aptInstall. Strip whole-line comments
-## FIRST: a commented-out '# apt-get ... install debsbom' line must NOT satisfy the
-## check (it installs nothing), so match active lines only. =====
+## ===== 4+5: the Qubes template builds install debsbom AND its cdx backend. They use a
+## direct 'apt-get install' (not aptInstall) to force --no-install-recommends. Match the
+## install invocation with the package as a WHITESPACE-BOUNDED token (so 'libdebsbom' /
+## 'notdebsbom' do not false-PASS), after stripping whole-line comments (a commented-out
+## install satisfies nothing) and joining shell '\' line-continuations (so a multi-line
+## 'apt-get install \<nl> debsbom' does not false-FAIL). =====
 qubes_installs_debsbom_and_backend() {
-  local file="$1" label="$2" active
+  local file="$1" label="$2" active joined inst
   active="$(active_lines "${file}")"
-  if grep --extended-regexp --quiet 'apt-get.*[[:space:]]install[[:space:]].*debsbom([[:space:]]|$)' <<< "${active}" \
-     && grep --extended-regexp --quiet 'apt-get.*[[:space:]]install[[:space:]].*python3-cyclonedx-lib([[:space:]]|$)' <<< "${active}"; then
+  joined="$(sed ':a;/\\$/{N;s/\\\n/ /;ba}' <<< "${active}")"
+  ## apt-get ... install ... <token>: the pkg name follows 'install' as its own word.
+  inst='apt-get[[:space:]].*install[[:space:]]+([^[:space:]]+[[:space:]]+)*'
+  if grep --extended-regexp --quiet -- "${inst}debsbom([[:space:]]|\$)" <<< "${joined}" \
+     && grep --extended-regexp --quiet -- "${inst}python3-cyclonedx-lib([[:space:]]|\$)" <<< "${joined}"; then
     pass "${label} installs debsbom + CycloneDX backend explicitly"
   else
     fail "${label} does not install debsbom + python3-cyclonedx-lib (template SBOM would be absent or unable to generate cdx)"
@@ -181,12 +198,18 @@ qubes_installs_debsbom_and_backend "${qubes_whonix}" "qubes-template-whonix"
 qubes_backports_pin_uses_codename() {
   local file="$1" label="$2" active
   active="$(active_lines "${file}")"
-  if grep --extended-regexp --quiet 'Pin:[[:space:]]+release[[:space:]]+a=' <<< "${active}"; then
-    fail "${label}: backports pin uses the Suite (a=); backports Release Suite is 'stable-backports' so it matches nothing -- pin on the Codename (n=)"
-  elif grep --extended-regexp --quiet 'Pin:[[:space:]]+release[[:space:]]+n=trixie-backports' <<< "${active}"; then
-    pass "${label}: backports pin matches the Codename (n=trixie-backports)"
+  ## The known regression is specifically 'a=trixie-backports': apt's a= matches the
+  ## Release Suite ('stable-backports'), so the Codename in the Suite field matches
+  ## nothing. Scope the failure to that exact broken form (an unrelated a= pin, e.g.
+  ## a=stable, is not a false alarm). Token-bound the Codename (so 'n=trixie-backports-
+  ## sloppy' does not pass), and require the 'Package: debsbom' allow-stanza too.
+  if grep --extended-regexp --quiet -- 'Pin:[[:space:]]+release[[:space:]]+a=trixie-backports([^-[:alnum:]]|$)' <<< "${active}"; then
+    fail "${label}: backports pinned by Suite field (a=trixie-backports) -- Release Suite is 'stable-backports', so it matches nothing. Pin the Codename (n=trixie-backports)."
+  elif grep --extended-regexp --quiet -- 'Package:[[:space:]]+debsbom([^-[:alnum:]]|$)' <<< "${active}" \
+     && grep --extended-regexp --quiet -- 'Pin:[[:space:]]+release[[:space:]]+n=trixie-backports([^-[:alnum:]]|$)' <<< "${active}"; then
+    pass "${label}: backports pinned by Codename (n=trixie-backports) with a Package: debsbom allow-stanza"
   else
-    fail "${label}: no backports Codename pin (Pin: release n=trixie-backports) found"
+    fail "${label}: missing the Codename backports pin (Package: debsbom + Pin: release n=trixie-backports)"
   fi
 }
 qubes_backports_pin_uses_codename "${qubes_ks}" "qubes-template-kicksecure"
@@ -205,12 +228,14 @@ if grep --fixed-strings --quiet \
 else
   fail "backports source is NOT freshness-selected in 55_apt-sources.bsh (a frozen build would still pull debsbom from the live mirror: not reproducible)"
 fi
-if grep --fixed-strings --quiet \
+frozen_active="$(active_lines "${backports_frozen_in}")"
+if grep --fixed-strings --quiet -- \
      'URIs: http://127.0.0.1:9977/debian-frozen/XXX_TS_XXX' \
-     <<< "$(active_lines "${backports_frozen_in}")"; then
-  pass "frozen backports template points at the snapshot.debian.org (debian-frozen) endpoint"
+     <<< "${frozen_active}" \
+   && grep --extended-regexp --quiet -- '^Enabled:[[:space:]]+yes[[:space:]]*$' <<< "${frozen_active}"; then
+  pass "frozen backports template is an enabled debian-frozen snapshot source"
 else
-  fail "frozen backports template does not use the debian-frozen snapshot endpoint (not reproducible)"
+  fail "frozen backports template is not an ENABLED debian-frozen snapshot source (needs the debian-frozen URI and Enabled: yes) -- not reproducible"
 fi
 
 printf '%s\n' "${pass_count} pass, ${fail_count} fail, 0 skip"
