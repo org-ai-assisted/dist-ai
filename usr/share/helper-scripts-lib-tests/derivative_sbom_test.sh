@@ -97,9 +97,9 @@ check "derivative_sbom_generate defined"  "$(type -t derivative_sbom_generate)" 
 ## ===== missing debsbom binary: fail loud, not a bare 'command not found' =====
 ## The build installs debsbom into the image; if that regresses, the SBOM hook
 ## must refuse with a clear, debsbom-named message rather than abort mid-run on
-## bash's 127 'command not found'. Run in a command-substitution subshell so the
-## function's 'exit' cannot terminate this test; an empty PATH makes debsbom
-## unresolvable (the guard fires before any other tool is needed).
+## bash's 127 'command not found'. Run in a command-substitution subshell to
+## capture its stderr (the guard 'return's nonzero, not exits); an empty PATH
+## makes debsbom unresolvable (the guard fires before any other tool is needed).
 emptypath="${test_dir}/empty-path"
 mkdir --parents -- "${emptypath}"
 nodebsbom_rc=0
