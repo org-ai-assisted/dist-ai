@@ -12,9 +12,10 @@
 ## trixie-backports/sid, so a hard 'Depends: debsbom' is unsatisfiable there and
 ## the whole dry-run/build aborts with "held broken packages". debsbom is needed
 ## only by dm-sbom-archive (a manual maintainer tool, not on the build path);
-## images obtain it via the dist-general-cli metapackage. So debsbom must be a
-## Recommends/Suggests, never a hard Depends. The realistic regression is a
-## control-file sync re-promoting it to Depends.
+## images obtain it via an explicit build-step install (3500_install-packages and
+## the Qubes 04_install_qubes_post.sh hook), never a meta-package dependency. So
+## debsbom must be a Recommends/Suggests here, never a hard Depends. The realistic
+## regression is a control-file sync re-promoting it to Depends.
 ##
 ## Structural only (parses the control file). No root, no network, no build.
 

@@ -94,6 +94,24 @@ check "derivative_sbom_identity defined"  "$(type -t derivative_sbom_identity)" 
 check "derivative_sbom_serial defined"    "$(type -t derivative_sbom_serial)"   "function"
 check "derivative_sbom_generate defined"  "$(type -t derivative_sbom_generate)" "function"
 
+## ===== missing debsbom binary: fail loud, not a bare 'command not found' =====
+## The build installs debsbom into the image; if that regresses, the SBOM hook
+## must refuse with a clear, debsbom-named message rather than abort mid-run on
+## bash's 127 'command not found'. Run in a command-substitution subshell so the
+## function's 'exit' cannot terminate this test; an empty PATH makes debsbom
+## unresolvable (the guard fires before any other tool is needed).
+emptypath="${test_dir}/empty-path"
+mkdir --parents -- "${emptypath}"
+nodebsbom_rc=0
+nodebsbom_err="$(PATH="${emptypath}" derivative_sbom_generate /dev/null "" 2>&1 >/dev/null)" \
+   || nodebsbom_rc=$?
+check "missing debsbom: generate exits nonzero" \
+   "$(if [ "${nodebsbom_rc}" -ne 0 ]; then printf '%s' nonzero; else printf '%s' zero; fi)" "nonzero"
+check "missing debsbom: error message names debsbom" \
+   "$(if [[ "${nodebsbom_err}" == *debsbom* ]]; then printf '%s' named; else printf '%s' silent; fi)" "named"
+check "missing debsbom: clear message, not a bare 'command not found'" \
+   "$(if [[ "${nodebsbom_err}" == *"command not found"* ]]; then printf '%s' bare; else printf '%s' clear; fi)" "clear"
+
 ## ===== derivative_sbom_identity: the marker discriminator =====
 etc="${test_dir}/etc"
 mkdir --parents -- "${etc}"
