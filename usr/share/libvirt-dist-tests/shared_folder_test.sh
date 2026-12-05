@@ -55,10 +55,12 @@ if [ -n "${LIBVIRT_DIST_REPO:-}" ] && [ -x "${LIBVIRT_DIST_REPO}/usr/libexec/lib
   install_script="${LIBVIRT_DIST_REPO}/usr/libexec/libvirt-dist/install"
   install_service="${LIBVIRT_DIST_REPO}/usr/lib/systemd/system/libvirt-dist-install.service"
 elif [ -n "${LIBVIRT_DIST_REPO:-}" ]; then
-  ## An explicit LIBVIRT_DIST_REPO is authoritative: absent user-setup -> SKIP,
-  ## never fall through to the host tree (a different subject = false green).
-  printf '%s\n' "SKIP: LIBVIRT_DIST_REPO set but user-setup absent there (checkout predates the feature)" >&2
-  exit 77  ## style-ok: allow-skip: libvirt/qemu stack is an opt-in apt set, absent in the core lane
+  ## An explicit LIBVIRT_DIST_REPO is authoritative and REQUIRED (the wire always
+  ## sets it): absent user-setup is a broken/stale checkout, not an optional
+  ## target -> FAIL loud. A skip would silently pass the gate, and the host-tree
+  ## fallthrough would test a different subject (a false green).
+  printf '%s\n' "FATAL: LIBVIRT_DIST_REPO set but user-setup absent/non-executable there (broken or stale checkout)." >&2
+  exit 1
 elif [ -x /usr/libexec/libvirt-dist/user-setup ]; then
   user_setup='/usr/libexec/libvirt-dist/user-setup'
   install_script='/usr/libexec/libvirt-dist/install'

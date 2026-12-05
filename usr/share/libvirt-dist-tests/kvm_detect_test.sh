@@ -41,12 +41,14 @@ export LC_ALL=C
 if [ -n "${LIBVIRT_DIST_REPO:-}" ] && [ -x "${LIBVIRT_DIST_REPO}/usr/libexec/libvirt-dist/user-setup" ]; then
    libexec_source="${LIBVIRT_DIST_REPO}/usr/libexec/libvirt-dist"
 elif [ -n "${LIBVIRT_DIST_REPO:-}" ]; then
-   ## An explicit LIBVIRT_DIST_REPO is authoritative: if its user-setup is
-   ## absent (a checkout predating the per-user KVM feature), SKIP -- never
-   ## fall through to the host tree, which would silently test a DIFFERENT
-   ## subject than the one pointed at (a false green).
-   printf '%s\n' "SKIP: LIBVIRT_DIST_REPO set but user-setup absent there (checkout predates the per-user KVM feature)" >&2
-   exit 77  ## style-ok: allow-skip: libvirt/qemu stack is an opt-in apt set, absent in the core lane
+   ## An explicit LIBVIRT_DIST_REPO is authoritative and REQUIRED (the test wire
+   ## always sets it to the libvirt-dist checkout): an absent/non-executable
+   ## user-setup there is a broken or stale checkout, NOT an optional target.
+   ## FAIL loud -- a skip would silently pass the gate (the exact silent-pass the
+   ## exit-77 rule forbids), and the host-tree fallthrough below would test a
+   ## DIFFERENT subject than the one pointed at (a false green).
+   printf '%s\n' "FATAL: LIBVIRT_DIST_REPO set but user-setup absent/non-executable there (broken or stale checkout)." >&2
+   exit 1
 elif [ -x /usr/libexec/libvirt-dist/user-setup ]; then
    libexec_source='/usr/libexec/libvirt-dist'
 else
