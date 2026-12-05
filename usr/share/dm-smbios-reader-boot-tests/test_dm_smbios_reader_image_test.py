@@ -515,9 +515,14 @@ class _FakeChild:
             token = m.group(0)
             self.buf += "%s\n" % token
         elif "DMRC" in line:
-            m = re.search(r"DMRC\d+", line)
-            assert m is not None
-            sentinel = m.group(0)
+            ## exec_line brackets the payload between a START marker
+            ## (DMSTART<tag>:<seq>:) and an rc marker (DMRC<tag>:<rc>:DMRC<tag>),
+            ## tag "<pid>_<seq>". Echo BOTH with the real tag; emitting only the rc
+            ## marker leaves exec_line waiting for the start marker until timeout,
+            ## which run_checks reports as "command timed out or guest died".
+            mt = re.search(r"DMSTART(\S+?):", line)
+            assert mt is not None
+            tag = mt.group(1)
             if "MISSING-HARDENING" in line:
                 rc = self.hardening_rc
             elif ("WRONG-ROLE" in line or "WRONG-FIRMWARE" in line
@@ -530,7 +535,8 @@ class _FakeChild:
                 rc = self.diag_rc
             else:
                 rc = self.systemcheck_rc
-            self.buf += "%s:%d:%s\n" % (sentinel, rc, sentinel)
+            self.buf += "DMSTART%s:0:\n" % tag
+            self.buf += "DMRC%s:%d:DMRC%s\n" % (tag, rc, tag)
 
     def read_nonblocking(self, size=1, timeout=None):
         import pexpect
