@@ -111,28 +111,30 @@ fi
 
 ## 4) Wiring: 1100_sanity-tests must gate git_sanity_test so SKIP means skip. The
 ## full behavioral path (parse-cmd via help-steps/pre) needs root and cannot run
-## headless, so assert the gate STRUCTURE -- enough to catch the two real
-## regressions a token-presence check would miss: a DEAD gate (no
-## dist_build_skip_git_check test) and, worse, an INVERTED gate (the check landing
-## in the skip/then branch). Extract the gate block, split it at 'else', and
-## require the git_sanity_test INVOCATION ('/git_sanity_test"') -- not the word in
-## the then-branch's skip message -- to appear ONLY in the run (else) path.
+## headless, so assert the gate STRUCTURE -- enough to catch the real regressions a
+## token-presence check would miss: a DEAD gate (no dist_build_skip_git_check
+## test); an INVERTED-branch gate (the check in the skip/then branch); and a
+## wrong-POLARITY gate ('!= "true"' with the check in else, which runs
+## git_sanity_test only when the skip flag IS set -- backwards). So the trigger line
+## must compare with '=' not '!=' (badop), and the git_sanity_test INVOCATION
+## ('/git_sanity_test"', not the word in the then-branch skip message) must appear
+## ONLY in the run (else) path.
 sanity_step="${dm_checkout}/build-steps.d/1100_sanity-tests"
 [ -n "${DM_1100_SANITY_TESTS:-}" ] && sanity_step="${DM_1100_SANITY_TESTS}"
 if [ ! -r "${sanity_step}" ]; then
    fail "1100_sanity-tests not readable at '${sanity_step}'"
 else
    gate_verdict="$(awk '
-      /dist_build_skip_git_check/ && /"true"/ { inblock = 1 }
+      /dist_build_skip_git_check/ && /"true"/ { inblock = 1; if ($0 ~ /!=/) { badop = 1 } }
       inblock && /^[[:space:]]*else$/ { section = "else"; next }
       inblock && /^[[:space:]]*fi$/ { inblock = 0 }
       inblock && /\/git_sanity_test"/ { if (section == "else") { elsehit = 1 } else { thenhit = 1 } }
-      END { printf "then=%s else=%s\n", (thenhit ? 1 : 0), (elsehit ? 1 : 0) }
+      END { printf "then=%s else=%s badop=%s\n", (thenhit ? 1 : 0), (elsehit ? 1 : 0), (badop ? 1 : 0) }
    ' "${sanity_step}")"
-   if [ "${gate_verdict}" = "then=0 else=1" ]; then
-      pass "1100_sanity-tests runs git_sanity_test only in the non-skip (else) branch"
+   if [ "${gate_verdict}" = "then=0 else=1 badop=0" ]; then
+      pass "1100_sanity-tests runs git_sanity_test only in the non-skip (= \"true\" else) branch"
    else
-      fail "1100_sanity-tests git gate is dead or inverted (${gate_verdict}); expected 'then=0 else=1'"
+      fail "1100_sanity-tests git gate is dead, inverted, or wrong-polarity (${gate_verdict}); expected 'then=0 else=1 badop=0'"
    fi
 fi
 
@@ -145,12 +147,20 @@ fi
 parse_cmd="$(locate_help_step parse-cmd "${DM_PARSE_CMD:-}" "${test_dir}")" || exit 1
 ## The '--skip-git-check)' case arm: from the label to its terminating ';;'.
 arm="$(awk '/--skip-git-check\)/ { grab = 1 } grab { print } grab && /;;/ { exit }' "${parse_cmd}")"
+## Reject-invalid must be PROVEN by structure, not by an 'error' token existing
+## somewhere: the arm's catch-all 'else' (neither true nor false) must 'exit'
+## non-zero. A parser that silently accepted an invalid value would lack it.
+arm_rejects_invalid="$(awk '
+   /^[[:space:]]*else$/ { inelse = 1 }
+   inelse && /exit 1/ { rejected = 1 }
+   END { print (rejected ? "yes" : "no") }
+' <<< "${arm}")"
 if grep --quiet -- 'dist_build_skip_git_check="true"' <<< "${arm}" \
    && grep --quiet -- 'dist_build_skip_git_check="false"' <<< "${arm}" \
-   && grep --quiet -iE 'error|exit 1' <<< "${arm}"; then
-   pass "parse-cmd --skip-git-check wires both true/false values and rejects invalid"
+   && [ "${arm_rejects_invalid}" = "yes" ]; then
+   pass "parse-cmd --skip-git-check wires both true/false values and rejects invalid via else/exit"
 else
-   fail "parse-cmd --skip-git-check no longer maps the flag to its value with validation"
+   fail "parse-cmd --skip-git-check no longer maps true/false to the value and rejects invalid (reject=${arm_rejects_invalid})"
 fi
 
 ## 6) --skip-sanity-tests true must skip the up-front git check TOO. That flag's
