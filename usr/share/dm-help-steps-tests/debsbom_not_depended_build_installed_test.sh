@@ -52,6 +52,12 @@ fail_count=0
 pass() { pass_count=$(( pass_count + 1 )); printf '%s\n' "PASS: $*"; }
 fail() { fail_count=$(( fail_count + 1 )); printf '%s\n' "FAIL: $*" >&2; }
 
+## A file's ACTIVE (non whole-line-comment) lines. A commented-out directive (install
+## command, apt pin, source URI) installs/configures nothing, so a check must not let
+## one satisfy it (silent green). Consume via here-string, never a quiet grep in a pipe
+## (R-161).
+active_lines() { grep --invert-match --extended-regexp '^[[:space:]]*#' -- "$1" || true; }
+
 ## For EVERY package stanza, print '<package>\t<value>' where <value> is the
 ## joined logical value of its hard-dependency fields (Depends and Pre-Depends;
 ## both make a package unsatisfiable). The real invariant is that NO shipped
@@ -157,7 +163,7 @@ fi
 ## check (it installs nothing), so match active lines only. =====
 qubes_installs_debsbom_and_backend() {
   local file="$1" label="$2" active
-  active="$(grep --invert-match --extended-regexp '^[[:space:]]*#' -- "${file}")" || true
+  active="$(active_lines "${file}")"
   if grep --extended-regexp --quiet 'apt-get.*[[:space:]]install[[:space:]].*debsbom([[:space:]]|$)' <<< "${active}" \
      && grep --extended-regexp --quiet 'apt-get.*[[:space:]]install[[:space:]].*python3-cyclonedx-lib([[:space:]]|$)' <<< "${active}"; then
     pass "${label} installs debsbom + CycloneDX backend explicitly"
@@ -173,10 +179,11 @@ qubes_installs_debsbom_and_backend "${qubes_whonix}" "qubes-template-whonix"
 ## 'a=trixie-backports' silently matches nothing -- leaving BOTH the catch-all deny-pin
 ## and the debsbom allow-pin inert. This regression shipped once (fixed in review). =====
 qubes_backports_pin_uses_codename() {
-  local file="$1" label="$2"
-  if grep --extended-regexp --quiet 'Pin:[[:space:]]+release[[:space:]]+a=' "${file}"; then
+  local file="$1" label="$2" active
+  active="$(active_lines "${file}")"
+  if grep --extended-regexp --quiet 'Pin:[[:space:]]+release[[:space:]]+a=' <<< "${active}"; then
     fail "${label}: backports pin uses the Suite (a=); backports Release Suite is 'stable-backports' so it matches nothing -- pin on the Codename (n=)"
-  elif grep --extended-regexp --quiet 'Pin:[[:space:]]+release[[:space:]]+n=trixie-backports' "${file}"; then
+  elif grep --extended-regexp --quiet 'Pin:[[:space:]]+release[[:space:]]+n=trixie-backports' <<< "${active}"; then
     pass "${label}: backports pin matches the Codename (n=trixie-backports)"
   else
     fail "${label}: no backports Codename pin (Pin: release n=trixie-backports) found"
@@ -193,14 +200,14 @@ qubes_backports_pin_uses_codename "${qubes_whonix}" "qubes-template-whonix"
 # shellcheck disable=SC2016 ## literal grep --fixed-strings pattern, not an expansion
 if grep --fixed-strings --quiet \
      'debian_trixie_backports_${dist_build_apt_freshness_selected}_clearnet.sources' \
-     "${apt_sources_bsh}"; then
+     <<< "$(active_lines "${apt_sources_bsh}")"; then
   pass "backports source is freshness-selected (a frozen build freezes debsbom too)"
 else
   fail "backports source is NOT freshness-selected in 55_apt-sources.bsh (a frozen build would still pull debsbom from the live mirror: not reproducible)"
 fi
 if grep --fixed-strings --quiet \
      'URIs: http://127.0.0.1:9977/debian-frozen/XXX_TS_XXX' \
-     "${backports_frozen_in}"; then
+     <<< "$(active_lines "${backports_frozen_in}")"; then
   pass "frozen backports template points at the snapshot.debian.org (debian-frozen) endpoint"
 else
   fail "frozen backports template does not use the debian-frozen snapshot endpoint (not reproducible)"
