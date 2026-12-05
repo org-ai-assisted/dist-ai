@@ -60,9 +60,9 @@ if [ -z "${subject}" ]; then
    exit 1
 fi
 
-## Drive the REAL forwarding block: extract the CI branch and run it with a
-## 'derivative-update' stub that records the argv it was handed. Extraction
-## rather than a whole-script run, which would need a git checkout and a build.
+## Drive the REAL forwarding function: dm-build-official is source-able, so
+## source it and call ci_derivative_update with a 'derivative-update' stub that
+## records the argv it was handed -- no block extraction, no full build.
 workdir=""
 cleanup() {
    [ -z "${workdir}" ] || safe-rm --recursive --force -- "${workdir}"
@@ -70,10 +70,10 @@ cleanup() {
 trap cleanup EXIT
 workdir="$(mktemp --directory)"
 
-# shellcheck disable=SC2016
-branch_body="$(sed -n '/^if \[ "${CI:-}" = "true" \]; then$/,/^fi$/p' -- "${subject}")"
-if [ -z "${branch_body}" ]; then
-   printf '%s\n' "FAILED: could not extract the CI branch from ${subject}." >&2
+# shellcheck disable=SC1090
+source "${subject}"
+if ! declare -F ci_derivative_update >/dev/null; then
+   printf '%s\n' "FAILED: ci_derivative_update not defined after sourcing ${subject}." >&2
    exit 1
 fi
 
@@ -90,13 +90,11 @@ run_branch() {
    local argv_out="${workdir}/argv.txt"
 
    true > "${argv_out}"
+   ## cwd is the stub dir so the function's './derivative-update' resolves to the
+   ## recording stub; ARGV_OUT tells the stub where to write the argv it saw.
    (
       cd -- "${workdir}/bin" || exit 1
-      CI=true ARGV_OUT="${argv_out}" bash -c "
-         set -o nounset
-         PATH=\"${workdir}/bin:\${PATH}\"
-         ${branch_body}
-      " -- "$@"
+      ARGV_OUT="${argv_out}" ci_derivative_update "$@"
    ) >/dev/null 2>&1 || true
    cat -- "${argv_out}"
 }
