@@ -179,7 +179,13 @@ fi
 ## install invocation with the package as a WHITESPACE-BOUNDED token (so 'libdebsbom' /
 ## 'notdebsbom' do not false-PASS), after stripping whole-line comments (a commented-out
 ## install satisfies nothing) and joining shell '\' line-continuations (so a multi-line
-## 'apt-get install \<nl> debsbom' does not false-FAIL). =====
+## 'apt-get install \<nl> debsbom' does not false-FAIL).
+## SCOPE (deliberate, not a gap): a STRUCTURAL existence check over the CANONICAL generated
+## form -- a single 'apt-get ... install <pkgs>' command with the packages as plain trailing
+## args. It is NOT a shell parser: exotic, non-generated shapes (a package reached only
+## through '$(...)', eval, an array splice, or a deliberately obfuscated separator run) are
+## out of scope. A real build executes this script, so a shape this miss would be caught
+## there, not in this source-only guard. =====
 qubes_installs_debsbom_and_backend() {
   local file="$1" label="$2" raw active inst
   ## Join shell '\'-continuations FIRST, DELETING the backslash-newline exactly as bash
@@ -206,7 +212,13 @@ qubes_installs_debsbom_and_backend "${qubes_whonix}" "qubes-template-whonix"
 ## ===== 6: the build-only backports pin must match the backports Codename (n=), not
 ## the Suite (a=). Debian backports' Release Suite is 'stable-backports', so a pin on
 ## 'a=trixie-backports' silently matches nothing -- leaving BOTH the catch-all deny-pin
-## and the debsbom allow-pin inert. This regression shipped once (fixed in review). =====
+## and the debsbom allow-pin inert. This regression shipped once (fixed in review).
+## SCOPE (deliberate, not a gap): a STRUCTURAL check over the CANONICAL generated form --
+## 'Package: debsbom' immediately followed by a single-attribute 'Pin: release
+## n=trixie-backports' printf arg. It is NOT an apt_preferences(5) parser: a hand-authored
+## preferences file with reordered/comma-split release keys, multi-line stanzas, or inline
+## comments is out of scope -- those forms are not what this generator emits, and a real
+## build would surface a non-matching pin. =====
 qubes_backports_pin_uses_codename() {
   local file="$1" label="$2" raw joined
   ## The pin is emitted as printf args, one per continuation line, so join '\'-continuations
@@ -250,15 +262,18 @@ fi
 ## The frozen template is a SINGLE deb822 source stanza, so a file-wide URI + not-disabled
 ## check needs no per-stanza association. 'Enabled' is optional (sources.list(5): a source
 ## with no Enabled field is enabled), so assert the source is not DISABLED rather than
-## requiring an explicit 'Enabled: yes'.
+## requiring an explicit 'Enabled: yes'. apt parses the value with StringToBool, whose FALSE
+## set is case-insensitive {no,false,0,off,disable,without}; reject that whole set, not just
+## the literal 'no' (the generator could emit 'false'). An unrecognized value is apt's
+## default (enabled), so it is not rejected.
 frozen_active="$(active_lines "${backports_frozen_in}")"
 if grep --fixed-strings --quiet -- \
      'URIs: http://127.0.0.1:9977/debian-frozen/XXX_TS_XXX' \
      <<< "${frozen_active}" \
-   && ! grep --extended-regexp --quiet -- '^Enabled:[[:space:]]+no[[:space:]]*$' <<< "${frozen_active}"; then
+   && ! grep --ignore-case --extended-regexp --quiet -- '^Enabled:[[:space:]]*(no|false|0|off|disable|without)[[:space:]]*$' <<< "${frozen_active}"; then
   pass "frozen backports template is an enabled debian-frozen snapshot source"
 else
-  fail "frozen backports template is not an ENABLED debian-frozen snapshot source (needs the debian-frozen URI and must not be Enabled: no) -- not reproducible"
+  fail "frozen backports template is not an ENABLED debian-frozen snapshot source (needs the debian-frozen URI and must not be disabled: Enabled: no/false/0/off/disable/without) -- not reproducible"
 fi
 
 printf '%s\n' "${pass_count} pass, ${fail_count} fail, 0 skip"
