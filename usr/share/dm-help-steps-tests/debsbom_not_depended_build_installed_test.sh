@@ -50,32 +50,44 @@ fail_count=0
 pass() { pass_count=$(( pass_count + 1 )); printf '%s\n' "PASS: $*"; }
 fail() { fail_count=$(( fail_count + 1 )); printf '%s\n' "FAIL: $*" >&2; }
 
-## Print the logical 'Depends:' value of the 'dist-general-cli' stanza only,
-## joining RFC822 continuation lines. Column-zero '#' comment lines (deb822
-## allows them) are transparent. A non-indented line ends the field; the next
-## 'Package:' ends the stanza.
-dist_general_cli_depends() {
+## For EVERY package stanza, print '<package>\t<value>' where <value> is the
+## joined logical value of its hard-dependency fields (Depends and Pre-Depends;
+## both make a package unsatisfiable). The real invariant is that NO shipped
+## meta-package hard-depends debsbom -- not merely dist-general-cli -- so this
+## scans all stanzas. RFC822 continuation lines (leading whitespace) are joined;
+## column-zero '#' comment lines (deb822 allows them) are transparent; a blank
+## line or the next 'Package:' ends the stanza.
+## SCOPE (deliberate, not a gap): canonical deb822 field capitalization and LF
+## line endings, as dpkg writes and these generated files use. A structural
+## existence check, not a reachability proof -- see the install-step checks below.
+hard_dep_fields() {
   awk '
-    BEGIN { instanza = 0; indep = 0; val = "" }
-    {
-      if ($0 ~ /^Package:[ \t]*dist-general-cli[ \t]*$/) { instanza = 1; next }
-      if (!instanza) { next }
-      if ($0 ~ /^Package:/) { exit }
-      if ($0 ~ /^#/) { next }
-      if (indep) {
-        if ($0 ~ /^[ \t]/) { line = $0; sub(/^[ \t]+/, "", line); val = val " " line; next }
-        indep = 0
-      }
-      if ($0 ~ /^Depends:[ \t]*/) { line = $0; sub(/^Depends:[ \t]*/, "", line); val = val " " line; indep = 1 }
+    function flush(   ) { if (pkg != "" && dep != "") printf "%s\t%s\n", pkg, dep }
+    BEGIN { pkg = ""; dep = ""; indep = 0 }
+    /^[ \t]*$/ { flush(); pkg = ""; dep = ""; indep = 0; next }
+    /^#/       { next }
+    /^Package:[ \t]*/ {
+      flush(); dep = ""; indep = 0
+      pkg = $0; sub(/^Package:[ \t]*/, "", pkg); sub(/[ \t]+$/, "", pkg); next
     }
-    END { print val }
+    {
+      if (indep && $0 ~ /^[ \t]/) { line = $0; sub(/^[ \t]+/, "", line); dep = dep " " line; next }
+      indep = 0
+      if ($0 ~ /^(Pre-)?Depends:[ \t]*/) {
+        line = $0; sub(/^(Pre-)?Depends:[ \t]*/, "", line); dep = dep " " line; indep = 1
+      }
+    }
+    END { flush() }
   ' "$1"
 }
 
 ## True if package NAME is a dependency token in deb822 relationship VALUE. Splits
 ## on ',' and '|' (alternatives), drops version '(...)' and ':arch' qualifiers.
+## 'local -' confines 'set -o noglob' to this call: the token loop must word-split
+## ${value} but must not glob a stray metacharacter against the filesystem.
 value_has_dep() {
-  local value="$1" name="$2" token
+  local - value="$1" name="$2" token
+  set -o noglob
   value="${value//,/ }"
   value="${value//|/ }"
   for token in ${value}; do
@@ -86,17 +98,39 @@ value_has_dep() {
   return 1
 }
 
-## ===== 1+2: dist-general-cli must NOT Depends debsbom (both control sources) =====
-if value_has_dep "$(dist_general_cli_depends "${meta_control}")" debsbom; then
-  fail "kicksecure-meta-packages dist-general-cli Depends on debsbom (unsatisfiable: debsbom is trixie-backports only)"
-else
-  pass "kicksecure-meta-packages dist-general-cli does not Depends debsbom"
-fi
+## Fail if ANY package stanza in FILE hard-depends debsbom; name the offender(s).
+no_stanza_hard_depends_debsbom() {
+  local file="$1" label="$2" pkg value offenders=""
+  while IFS=$'\t' read -r pkg value; do
+    if value_has_dep "${value}" debsbom; then
+      offenders="${offenders:+${offenders}, }${pkg}"
+    fi
+  done < <(hard_dep_fields "${file}")
+  if [ -n "${offenders}" ]; then
+    fail "${label}: package(s) hard-depend debsbom (unsatisfiable, trixie-backports only): ${offenders}"
+  else
+    pass "${label}: no package hard-depends debsbom"
+  fi
+}
 
-if value_has_dep "$(dist_general_cli_depends "${core_control}")" debsbom; then
-  fail "core-control-file dist-general-cli Depends on debsbom (would re-sync the unsatisfiable Depends into the meta package)"
+## ===== 1+2: no shipped meta-package may hard-depend debsbom (both sources) =====
+no_stanza_hard_depends_debsbom "${meta_control}" "kicksecure-meta-packages"
+no_stanza_hard_depends_debsbom "${core_control}" "core-control-file"
+
+## ===== 2b: guard against a VACUOUS pass -- a renamed/empty/unparsed file would
+## report "no hard-dep" wrongly. The migrated stanza must still be present, and
+## the parser must extract at least one hard-dep field from the meta control. =====
+for f in "${meta_control}" "${core_control}"; do
+  if grep --extended-regexp --quiet '^Package:[[:space:]]*dist-general-cli[[:space:]]*$' "${f}"; then
+    pass "dist-general-cli stanza present in $(basename -- "${f}")"
+  else
+    fail "dist-general-cli stanza absent from $(basename -- "${f}") (renamed? the no-hard-dep check would pass vacuously)"
+  fi
+done
+if [ "$(hard_dep_fields "${meta_control}" | wc -l)" -ge 1 ]; then
+  pass "hard-dep parser extracts fields from the meta control (not silently empty)"
 else
-  pass "core-control-file dist-general-cli does not Depends debsbom"
+  fail "hard-dep parser extracted nothing from the meta control (parser broke: no-hard-dep check is vacuous)"
 fi
 
 ## ===== 3: the VM/ISO/baremetal build installs debsbom explicitly =====
