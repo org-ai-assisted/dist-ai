@@ -266,6 +266,9 @@ fi
 ## set is case-insensitive {no,false,0,off,disable,without}; reject that whole set, not just
 ## the literal 'no' (the generator could emit 'false'). An unrecognized value is apt's
 ## default (enabled), so it is not rejected.
+## SCOPE (deliberate, not a gap): covers the named falsy keywords + literal '0'. apt's
+## StringToBool runs strtol, so other integer-zero spellings (00, +0, -0, 0x0, ...) are
+## also false, but the generator never emits them -- out of scope, not re-parsed as ints.
 frozen_active="$(active_lines "${backports_frozen_in}")"
 if grep --fixed-strings --quiet -- \
      'URIs: http://127.0.0.1:9977/debian-frozen/XXX_TS_XXX' \
