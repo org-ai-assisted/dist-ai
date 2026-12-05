@@ -40,21 +40,27 @@ source "${test_dir}/help_steps_test_lib.bsh"
 subject="$(locate_help_step dm-build-official-one "${DM_BUILD_OFFICIAL_ONE:-}" "${test_dir}")" \
    || exit 1
 
-## Capture the orchestration by SOURCING the source-able script and calling main()
-## under TESTING_MODE (run_cmd prints '$*' instead of executing). Two flavors, so
-## the per-flavor skip is proven to apply to EVERY pass, not just the first. cd to
-## the checkout so the './build-steps.d/*_sanity-tests' glob expands as in a real
-## run. errexit is on inside main(); an abort would truncate output and fail the
-## assertions below (never a false pass).
-orchestration="$(
+## Capture the orchestration main() emits under TESTING_MODE (run_cmd prints '$*'
+## instead of executing), for a given set of extra args. Every call is made inside
+## its own '$()' subshell below, so the exports here are deliberately subshell-local
+## -- they never leak between captures or out to the assertions (SC2030/SC2031 is
+## exactly that intent, not a bug). Two flavors, so a per-flavor assertion applies
+## to EVERY pass, not just the first. cd to the checkout so the
+## './build-steps.d/*_sanity-tests' glob expands as in a real run. errexit is on
+## inside main(); an abort would truncate output and fail the assertions (never a
+## false pass).
+# shellcheck disable=SC2030
+capture_orchestration() {
    cd -- "$(dirname -- "${subject}")/.." || exit 1
    export TESTING_MODE=1
    export flavors_list="kicksecure-lxqt kicksecure-ci-tiny-do-not-use"
    export dist_build_multi_target_list="qcow2"
    # shellcheck disable=SC1090
    source "${subject}"
-   main --freshness frozen 2>/dev/null
-)"
+   main "$@" 2>/dev/null
+}
+
+orchestration="$(capture_orchestration --freshness frozen)"
 
 if [ -z "${orchestration}" ]; then
    fail "no orchestration captured from dm-build-official-one --show-steps; assertions below would prove nothing"
@@ -77,7 +83,7 @@ if [ "${git_count}" = "1" ]; then
 else
    fail "expected exactly 1 git_sanity_test call, got ${git_count}"
 fi
-if printf '%s\n' "${git_lines}" | grep --quiet -- '--mode all'; then
+if grep --quiet -- '--mode all' <<< "${git_lines}"; then
    pass "the up-front git check is the full '--mode all' verification"
 else
    fail "the up-front git_sanity_test is not '--mode all' -- verification weakened"
@@ -129,6 +135,21 @@ if grep --quiet -- '--skip-git-check' "${parse_cmd}" \
    pass "parse-cmd recognizes --skip-git-check and exports dist_build_skip_git_check"
 else
    fail "parse-cmd no longer wires --skip-git-check -> dist_build_skip_git_check"
+fi
+
+## 6) --skip-sanity-tests true must skip the up-front git check TOO. That flag's
+## documented contract (parse-cmd) is "skip build-steps.d/*_sanity-tests (incl.
+## git_sanity_test)". Hoisting the git check up front out of 1100_sanity-tests
+## must not resurrect it under --skip-sanity-tests: the up-front call is gated on
+## dist_build_skip_sanity_tests, so the whole flow runs ZERO git checks here.
+orchestration_skip="$(capture_orchestration --skip-sanity-tests true --freshness frozen)"
+skip_git_count="$(printf '%s\n' "${orchestration_skip}" | grep -c -- 'git_sanity_test' || true)"
+if [ -z "${orchestration_skip}" ]; then
+   fail "no orchestration captured with --skip-sanity-tests true; assertion 6 proves nothing"
+elif [ "${skip_git_count}" = "0" ]; then
+   pass "--skip-sanity-tests true skips the up-front git_sanity_test (honors the flag contract)"
+else
+   fail "--skip-sanity-tests true still ran git_sanity_test ${skip_git_count} time(s) -- flag contract violated"
 fi
 
 if [ "${test_failures}" -ne 0 ]; then
