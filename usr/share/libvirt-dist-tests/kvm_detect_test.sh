@@ -34,13 +34,16 @@ shopt -s shift_verbose
 export LC_ALL=C
 
 ## Resolve the shipped scripts: a checkout via LIBVIRT_DIST_REPO, else the
-## installed package.
-if [ -n "${LIBVIRT_DIST_REPO:-}" ] && [ -d "${LIBVIRT_DIST_REPO}/usr/libexec/libvirt-dist" ]; then
+## installed package. Guard on the user-setup SUBJECT being executable (not just
+## the libexec dir existing): a checkout that predates the per-user KVM feature
+## has the dir but no user-setup, and running a non-existent file exits 127 --
+## a false failure where the siblings cleanly skip.
+if [ -n "${LIBVIRT_DIST_REPO:-}" ] && [ -x "${LIBVIRT_DIST_REPO}/usr/libexec/libvirt-dist/user-setup" ]; then
    libexec_source="${LIBVIRT_DIST_REPO}/usr/libexec/libvirt-dist"
-elif [ -d /usr/libexec/libvirt-dist ]; then
+elif [ -x /usr/libexec/libvirt-dist/user-setup ]; then
    libexec_source='/usr/libexec/libvirt-dist'
 else
-   printf '%s\n' "SKIP: libvirt-dist libexec not found (set LIBVIRT_DIST_REPO or install libvirt-dist)" >&2
+   printf '%s\n' "SKIP: libvirt-dist user-setup not found (set LIBVIRT_DIST_REPO or install libvirt-dist)" >&2
    exit 77  ## style-ok: allow-skip: libvirt/qemu stack is an opt-in apt set, absent in the core lane
 fi
 

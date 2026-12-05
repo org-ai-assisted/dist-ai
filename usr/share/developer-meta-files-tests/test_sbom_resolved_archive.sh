@@ -372,7 +372,7 @@ run_archive_dir="${workdir}/run-archive"
 (
    cd -- "${pkgdir}"
    make_cross_build_platform_list="${arch}" DEBFULLNAME='Test' DEBEMAIL='test@example.com' \
-      sbom_archive_run "${repo}" "${run_archive_dir}" runpkg
+      sbom_archive_run "${repo}" "${run_archive_dir}"
 )
 if [ -f "${run_archive_dir}/runbin_1.0-1_${arch}.cdx.json" ] \
       && [ -f "${run_archive_dir}/rundata_1.0-1_all.cdx.json" ]; then
@@ -408,7 +408,7 @@ run_skip_dir="${workdir}/run-skip"
 (
    cd -- "${pkgdir}"
    make_cross_build_platform_list='ppc64el' DEBFULLNAME='Test' DEBEMAIL='test@example.com' \
-      sbom_archive_run "${repo}" "${run_skip_dir}" runpkg
+      sbom_archive_run "${repo}" "${run_skip_dir}"
 )
 if [ ! -e "${run_skip_dir}/runbin_1.0-1_ppc64el.cdx.json" ] \
       && [ ! -e "${run_skip_dir}/runbin_1.0-1_${arch}.cdx.json" ] \
@@ -424,7 +424,7 @@ exec_archive_dir="${workdir}/exec-archive"
 (
    cd -- "${pkgdir}"
    make_cross_build_platform_list="${arch}" DEBFULLNAME='Test' DEBEMAIL='test@example.com' \
-      "${subject}" "${repo}" "${exec_archive_dir}" runpkg
+      "${subject}" "${repo}" "${exec_archive_dir}"
 )
 if git -C "${exec_archive_dir}" cat-file -e "HEAD:runbin_1.0-1_${arch}.cdx.json" 2>/dev/null \
       && git -C "${exec_archive_dir}" cat-file -e "HEAD:rundata_1.0-1_all.cdx.json" 2>/dev/null; then
@@ -433,9 +433,11 @@ else
    fail "standalone execution did not commit both SBOMs"
 fi
 ## Wrong argument count fails loud via the main() usage guard -- assert the Usage: message,
-## not merely a nonzero exit (nounset on a missing arg, or a non-exec file, also exits nonzero).
+## not merely a nonzero exit (a non-exec file also exits nonzero). The interface takes exactly
+## two args (repo_dir, archive_dir; the source name is read from debian/changelog), so a third
+## arg is the wrong-count case.
 usage_rc=0
-usage_err="$("${subject}" "${repo}" "${exec_archive_dir}" 2>&1 1>/dev/null)" || usage_rc=$?
+usage_err="$("${subject}" "${repo}" "${exec_archive_dir}" extra-arg 2>&1 1>/dev/null)" || usage_rc=$?
 if [ "${usage_rc}" -ne 0 ] && grep --quiet 'Usage:' <<< "${usage_err}"; then
    pass "main rejects a wrong argument count with a usage message"
 else
@@ -451,7 +453,7 @@ mkdir --parents -- "${nocontrol_dir}"
 nocontrol_rc=0
 (
    cd -- "${nocontrol_dir}"
-   sbom_archive_run '/no/such/repo' "${workdir}/nocontrol-archive" runpkg
+   sbom_archive_run '/no/such/repo' "${workdir}/nocontrol-archive"
 ) || nocontrol_rc=$?
 if [ "${nocontrol_rc}" -eq 0 ] && [ ! -e "${workdir}/nocontrol-archive" ]; then
    pass "sbom_archive_run is a clean no-op when debian/control is absent"
