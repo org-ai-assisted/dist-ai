@@ -148,18 +148,20 @@ else
   fail "3500_install-packages does not install python3-cyclonedx-lib (debsbom cdx generation would fail in ci-tiny: SBOM hook aborts)"
 fi
 
-## ===== 4+5: the Qubes template builds install debsbom explicitly =====
-if grep --extended-regexp --quiet '^[[:space:]]*aptInstall[[:space:]]+debsbom([[:space:]]|$)' "${qubes_ks}"; then
-  pass "qubes-template-kicksecure installs debsbom explicitly"
-else
-  fail "qubes-template-kicksecure does not install debsbom (template would ship without it)"
-fi
-
-if grep --extended-regexp --quiet '^[[:space:]]*aptInstall[[:space:]]+debsbom([[:space:]]|$)' "${qubes_whonix}"; then
-  pass "qubes-template-whonix installs debsbom explicitly"
-else
-  fail "qubes-template-whonix does not install debsbom (template would ship without it)"
-fi
+## ===== 4+5: the Qubes template builds install debsbom AND its cdx backend. They
+## use a direct 'apt-get install' (not aptInstall) to force --no-install-recommends,
+## so match the install invocation, not a bare aptInstall. =====
+qubes_installs_debsbom_and_backend() {
+  local file="$1" label="$2"
+  if grep --extended-regexp --quiet 'apt-get.*[[:space:]]install[[:space:]].*debsbom([[:space:]]|$)' "${file}" \
+     && grep --extended-regexp --quiet 'apt-get.*[[:space:]]install[[:space:]].*python3-cyclonedx-lib([[:space:]]|$)' "${file}"; then
+    pass "${label} installs debsbom + CycloneDX backend explicitly"
+  else
+    fail "${label} does not install debsbom + python3-cyclonedx-lib (template SBOM would be absent or unable to generate cdx)"
+  fi
+}
+qubes_installs_debsbom_and_backend "${qubes_ks}" "qubes-template-kicksecure"
+qubes_installs_debsbom_and_backend "${qubes_whonix}" "qubes-template-whonix"
 
 printf '%s\n' "${pass_count} pass, ${fail_count} fail, 0 skip"
 [ "${fail_count}" -eq 0 ] || exit 1
