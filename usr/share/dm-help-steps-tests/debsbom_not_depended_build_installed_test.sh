@@ -37,8 +37,10 @@ core_control="${dm_checkout}/packages/kicksecure/developer-meta-files/metapackag
 install_step="${dm_checkout}/build-steps.d/3500_install-packages"
 qubes_ks="${dm_checkout}/qubes/qubes-template-kicksecure/kicksecure/04_install_qubes_post.sh"
 qubes_whonix="${dm_checkout}/qubes/qubes-template-whonix/whonix-gateway/04_install_qubes_post.sh"
+apt_sources_bsh="${dm_checkout}/variables.d/55_apt-sources.bsh"
+backports_frozen_in="${dm_checkout}/build_sources/debian_trixie_backports_frozen_clearnet.sources.in"
 
-for subject in "${meta_control}" "${core_control}" "${install_step}" "${qubes_ks}" "${qubes_whonix}"; do
+for subject in "${meta_control}" "${core_control}" "${install_step}" "${qubes_ks}" "${qubes_whonix}" "${apt_sources_bsh}" "${backports_frozen_in}"; do
   if [ ! -r "${subject}" ]; then
     printf '%s\n' "FATAL: subject not readable at '${subject}' (set DERIVATIVE_MAKER_DIR)" >&2
     exit 1
@@ -162,6 +164,44 @@ qubes_installs_debsbom_and_backend() {
 }
 qubes_installs_debsbom_and_backend "${qubes_ks}" "qubes-template-kicksecure"
 qubes_installs_debsbom_and_backend "${qubes_whonix}" "qubes-template-whonix"
+
+## ===== 6: the build-only backports pin must match the backports Codename (n=), not
+## the Suite (a=). Debian backports' Release Suite is 'stable-backports', so a pin on
+## 'a=trixie-backports' silently matches nothing -- leaving BOTH the catch-all deny-pin
+## and the debsbom allow-pin inert. This regression shipped once (fixed in review). =====
+qubes_backports_pin_uses_codename() {
+  local file="$1" label="$2"
+  if grep --extended-regexp --quiet 'Pin:[[:space:]]+release[[:space:]]+a=' "${file}"; then
+    fail "${label}: backports pin uses the Suite (a=); backports Release Suite is 'stable-backports' so it matches nothing -- pin on the Codename (n=)"
+  elif grep --extended-regexp --quiet 'Pin:[[:space:]]+release[[:space:]]+n=trixie-backports' "${file}"; then
+    pass "${label}: backports pin matches the Codename (n=trixie-backports)"
+  else
+    fail "${label}: no backports Codename pin (Pin: release n=trixie-backports) found"
+  fi
+}
+qubes_backports_pin_uses_codename "${qubes_ks}" "qubes-template-kicksecure"
+qubes_backports_pin_uses_codename "${qubes_whonix}" "qubes-template-whonix"
+
+## ===== 7: a FROZEN non-qubes build must fetch debsbom from the SAME snapshot.debian.org
+## pin as the rest of the build, or the image is not bit-reproducible. Guard the two
+## halves of that wiring: the backports source is freshness-selected (so --freshness
+## frozen picks the frozen file, not the live mirror), and the frozen template resolves
+## to the snapshot ('debian-frozen') endpoint. Fixed-string matches, not a parse. =====
+# shellcheck disable=SC2016 ## literal grep --fixed-strings pattern, not an expansion
+if grep --fixed-strings --quiet \
+     'debian_trixie_backports_${dist_build_apt_freshness_selected}_clearnet.sources' \
+     "${apt_sources_bsh}"; then
+  pass "backports source is freshness-selected (a frozen build freezes debsbom too)"
+else
+  fail "backports source is NOT freshness-selected in 55_apt-sources.bsh (a frozen build would still pull debsbom from the live mirror: not reproducible)"
+fi
+if grep --fixed-strings --quiet \
+     'URIs: http://127.0.0.1:9977/debian-frozen/XXX_TS_XXX' \
+     "${backports_frozen_in}"; then
+  pass "frozen backports template points at the snapshot.debian.org (debian-frozen) endpoint"
+else
+  fail "frozen backports template does not use the debian-frozen snapshot endpoint (not reproducible)"
+fi
 
 printf '%s\n' "${pass_count} pass, ${fail_count} fail, 0 skip"
 [ "${fail_count}" -eq 0 ] || exit 1
