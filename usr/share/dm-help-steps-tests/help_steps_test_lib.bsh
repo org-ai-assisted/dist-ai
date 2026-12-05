@@ -15,6 +15,7 @@
 ## 'nounset'/'pipefail' would leak into (and could kill) the sourcing shell.
 
 test_failures=0
+test_passes=0
 
 ## The derivative-maker checkout under test. An explicitly named tree is the ONLY
 ## answer: falling back to '~/derivative-maker' reports on a DIFFERENT tree than
@@ -28,6 +29,7 @@ fi
 
 pass() {
    printf '%s\n' "PASS: $*"
+   test_passes=$((test_passes + 1))
 }
 
 fail() {

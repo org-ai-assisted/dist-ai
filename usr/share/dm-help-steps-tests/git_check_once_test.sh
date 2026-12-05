@@ -109,32 +109,48 @@ else
    fail "expected every per-flavor sanity pass to carry --skip-git-check true (total=${sanity_total}, with-skip=${sanity_skipped})"
 fi
 
-## 4) Wiring: 1100_sanity-tests must GATE its git_sanity_test on the env var the
-## flag sets, or '--skip-git-check true' would be a silent no-op (check always
-## runs -- safe but the optimization is dead) OR, worse after a refactor, the
-## gate could be inverted. Assert the guard reads 'dist_build_skip_git_check' and
-## still invokes git_sanity_test in the else path.
+## 4) Wiring: 1100_sanity-tests must gate git_sanity_test so SKIP means skip. The
+## full behavioral path (parse-cmd via help-steps/pre) needs root and cannot run
+## headless, so assert the gate STRUCTURE -- enough to catch the two real
+## regressions a token-presence check would miss: a DEAD gate (no
+## dist_build_skip_git_check test) and, worse, an INVERTED gate (the check landing
+## in the skip/then branch). Extract the gate block, split it at 'else', and
+## require the git_sanity_test INVOCATION ('/git_sanity_test"') -- not the word in
+## the then-branch's skip message -- to appear ONLY in the run (else) path.
 sanity_step="${dm_checkout}/build-steps.d/1100_sanity-tests"
 [ -n "${DM_1100_SANITY_TESTS:-}" ] && sanity_step="${DM_1100_SANITY_TESTS}"
-if [ -r "${sanity_step}" ]; then
-   if grep --quiet -- 'dist_build_skip_git_check' "${sanity_step}" \
-      && grep --quiet -- 'git_sanity_test' "${sanity_step}"; then
-      pass "1100_sanity-tests gates git_sanity_test on dist_build_skip_git_check"
-   else
-      fail "1100_sanity-tests no longer gates git_sanity_test on dist_build_skip_git_check"
-   fi
-else
+if [ ! -r "${sanity_step}" ]; then
    fail "1100_sanity-tests not readable at '${sanity_step}'"
+else
+   gate_verdict="$(awk '
+      /dist_build_skip_git_check/ && /"true"/ { inblock = 1 }
+      inblock && /^[[:space:]]*else$/ { section = "else"; next }
+      inblock && /^[[:space:]]*fi$/ { inblock = 0 }
+      inblock && /\/git_sanity_test"/ { if (section == "else") { elsehit = 1 } else { thenhit = 1 } }
+      END { printf "then=%s else=%s\n", (thenhit ? 1 : 0), (elsehit ? 1 : 0) }
+   ' "${sanity_step}")"
+   if [ "${gate_verdict}" = "then=0 else=1" ]; then
+      pass "1100_sanity-tests runs git_sanity_test only in the non-skip (else) branch"
+   else
+      fail "1100_sanity-tests git gate is dead or inverted (${gate_verdict}); expected 'then=0 else=1'"
+   fi
 fi
 
-## 5) Wiring: parse-cmd must recognize '--skip-git-check' and export the env var,
-## else the flag the orchestrator passes dies as an unknown option.
+## 5) Wiring: parse-cmd must map --skip-git-check to the env var's VALUE, not a
+## constant -- token presence alone would pass a parser that always exported
+## 'false'. Driving parse-cmd for real needs the pre+variables (root) bootstrap,
+## not headless, so assert the case ARM's structure: it wires BOTH 'true' and
+## 'false' and rejects anything else. That defeats the constant-export and the
+## missing-validation regressions.
 parse_cmd="$(locate_help_step parse-cmd "${DM_PARSE_CMD:-}" "${test_dir}")" || exit 1
-if grep --quiet -- '--skip-git-check' "${parse_cmd}" \
-   && grep --quiet -- 'dist_build_skip_git_check' "${parse_cmd}"; then
-   pass "parse-cmd recognizes --skip-git-check and exports dist_build_skip_git_check"
+## The '--skip-git-check)' case arm: from the label to its terminating ';;'.
+arm="$(awk '/--skip-git-check\)/ { grab = 1 } grab { print } grab && /;;/ { exit }' "${parse_cmd}")"
+if grep --quiet -- 'dist_build_skip_git_check="true"' <<< "${arm}" \
+   && grep --quiet -- 'dist_build_skip_git_check="false"' <<< "${arm}" \
+   && grep --quiet -iE 'error|exit 1' <<< "${arm}"; then
+   pass "parse-cmd --skip-git-check wires both true/false values and rejects invalid"
 else
-   fail "parse-cmd no longer wires --skip-git-check -> dist_build_skip_git_check"
+   fail "parse-cmd --skip-git-check no longer maps the flag to its value with validation"
 fi
 
 ## 6) --skip-sanity-tests true must skip the up-front git check TOO. That flag's
@@ -153,7 +169,7 @@ else
 fi
 
 if [ "${test_failures}" -ne 0 ]; then
-   printf '%s\n' "FAILED: ${test_failures} assertion(s)." >&2
+   printf '%s\n' "${test_passes} pass, ${test_failures} fail, 0 skip" >&2
    exit 1
 fi
-printf '%s\n' "OK: dm-build-official-one runs git_sanity_test once, up front; per-flavor passes skip it; flag is wired."
+printf '%s\n' "${test_passes} pass, 0 fail, 0 skip"
