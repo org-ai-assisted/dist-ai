@@ -96,17 +96,29 @@ check "derivative_sbom_generate defined"  "$(type -t derivative_sbom_generate)" 
 
 ## ===== missing debsbom binary: fail loud, not a bare 'command not found' =====
 ## The build installs debsbom into the image; if that regresses, the SBOM hook
-## must refuse with a clear, debsbom-named message rather than abort mid-run on
-## bash's 127 'command not found'. Run in a command-substitution subshell to
-## capture its stderr (the guard 'return's nonzero, not exits); an empty PATH
-## makes debsbom unresolvable (the guard fires before any other tool is needed).
+## must REFUSE (return nonzero) with a clear, debsbom-named message rather than
+## abort mid-run on bash's 127 'command not found'. An empty PATH makes debsbom
+## unresolvable (the guard fires before any other tool is needed).
+##
+## The guard must RETURN, not exit: an exit would abort the whole build. A plain
+## command substitution cannot tell the two apart -- a subshell 'exit' and a
+## 'return' both just end the subshell with the same status. So run the guard in
+## its own subshell and write a RETURNED sentinel AFTER the call: a return reaches
+## it, an exit terminates the subshell first and leaves it absent.
 emptypath="${test_dir}/empty-path"
 mkdir --parents -- "${emptypath}"
+returned_sentinel="${test_dir}/sbom-guard-returned"
 nodebsbom_rc=0
-nodebsbom_err="$(PATH="${emptypath}" derivative_sbom_generate /dev/null "" 2>&1 >/dev/null)" \
-   || nodebsbom_rc=$?
+nodebsbom_err="$(
+   PATH="${emptypath}" derivative_sbom_generate /dev/null "" 2>&1 >/dev/null
+   st=$?
+   printf '%s' RETURNED > "${returned_sentinel}"
+   exit "${st}"
+)" || nodebsbom_rc=$?
 check "missing debsbom: generate exits nonzero" \
    "$(if [ "${nodebsbom_rc}" -ne 0 ]; then printf '%s' nonzero; else printf '%s' zero; fi)" "nonzero"
+check "missing debsbom: guard RETURNS (does not exit), so the build can continue" \
+   "$(if [ -f "${returned_sentinel}" ]; then printf '%s' returned; else printf '%s' exited; fi)" "returned"
 check "missing debsbom: error message names debsbom" \
    "$(if [[ "${nodebsbom_err}" == *debsbom* ]]; then printf '%s' named; else printf '%s' silent; fi)" "named"
 check "missing debsbom: clear message, not a bare 'command not found'" \

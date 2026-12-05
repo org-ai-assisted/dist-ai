@@ -16,13 +16,17 @@
 ## companion's OLD state (red), and landing the companion half first breaks its
 ## CI against the consumer's unchanged side (also red).
 ##
-## THE RULE (first match wins): the companion's own commit when it IS the repo
-## under test; else a SAME-NAMED companion branch (so both halves of a
-## coordinated change travel under one branch name); else the companion's 'ai'
-## integration line ('master' is a lagging upstream mirror, so a consumer's
-## master -- and any branch with no same-named companion -- is tested against
-## the live 'ai' line, not stale master); else 'master' as the final safety
-## net, only when 'ai' is absent or unprobeable.
+## THE RULE (first match wins):
+##   1. the companion's own commit when it IS the repo under test;
+##   2. a SAME-NAMED companion branch, so both halves of a coordinated change
+##      travel under one branch name -- EXCEPT the branch name 'master' (and an
+##      empty / unusable name), which is EXEMPT from this same-named lookup and
+##      falls through to step 3 (a consumer's master must test against the live
+##      integration line, not its own stale master);
+##   3. else the companion's 'ai' integration line ('master' is a lagging
+##      upstream mirror);
+##   4. else 'master' as the final safety net, only when 'ai' is absent or
+##      unprobeable.
 ##
 ## The fallback DIRECTION is what actually matters: every probe failure -- an
 ## unreachable repo, a missing git -- must land on a real ref, never fail the
