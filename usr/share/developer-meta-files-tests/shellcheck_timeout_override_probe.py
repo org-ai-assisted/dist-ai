@@ -23,9 +23,10 @@
 ##      fail-fast), while an invalid/unset one leaves it intact.
 ##   5. every hard-coded entry is within [default, ceiling], and an oversized entry
 ##      is CLAMPED to the ceiling (a curated dict typo cannot breach the budget).
-##   6. budget invariant: ceiling x 2 (primary + fallback) stays well under the
-##      120s pre-commit outer hook cap, so an opt-in file cannot reopen the
-##      outer-timeout fail-open hole.
+##   6. budget invariant on the real WALL backstop: a single run's wall timeout is
+##      min(cap x FACTOR, WALL_MAX), and two such runs (primary + fallback) must stay
+##      under the 120s pre-commit outer hook -- the CPU x2 model alone would miss the
+##      x5 wall factor, so assert WALL_MAX (which bounds any cap) x 2 < the outer cap.
 
 import os
 import sys
@@ -113,10 +114,21 @@ try:
 finally:
     e._SHELLCHECK_TIMEOUT_OVERRIDES = saved
 
-## 6. budget invariant: primary + fallback at the ceiling stay under the outer cap.
-check_true("ceiling x 2 stays under the pre-commit outer cap",
-           ceiling * 2 < PRE_COMMIT_OUTER_CAP,
-           "ceiling %r, outer cap %r" % (ceiling, PRE_COMMIT_OUTER_CAP))
+## 6. budget invariant on the real WALL backstop. _run_shellcheck caps a single run's
+## wall timeout at min(cap x FACTOR, WALL_MAX); two stacked runs must stay under the
+## outer cap. Assert against the per-run wall backstop for BOTH the highest override
+## cap and the ceiling (an unbounded cap x FACTOR would already breach it).
+per_run_wall = min(ceiling * e._SHELLCHECK_WALL_BACKSTOP_FACTOR,
+                   e._SHELLCHECK_WALL_BACKSTOP_MAX)
+check_true("per-run wall backstop x 2 stays under the pre-commit outer cap",
+           per_run_wall * 2 < PRE_COMMIT_OUTER_CAP,
+           "per-run wall %r, outer cap %r" % (per_run_wall, PRE_COMMIT_OUTER_CAP))
+check_true("wall backstop is bounded regardless of the CPU cap",
+           ceiling * e._SHELLCHECK_WALL_BACKSTOP_FACTOR
+           >= e._SHELLCHECK_WALL_BACKSTOP_MAX,
+           "ceiling x factor %r, wall max %r"
+           % (ceiling * e._SHELLCHECK_WALL_BACKSTOP_FACTOR,
+              e._SHELLCHECK_WALL_BACKSTOP_MAX))
 
 if fail:
     print("\nFAILED (%d)" % fail)

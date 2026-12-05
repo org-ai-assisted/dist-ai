@@ -320,13 +320,15 @@ _SHELLCHECK_TIMEOUT_OVERRIDES = {
     "usr/share/usability-misc/dist-installer-cli-standalone": 25.0,
 }
 
-## Ceiling on an opt-in cap. The DEFAULT cap is bounded by the 20s PostToolUse outer
-## hook; an opt-in file is bounded instead by the 120s PRE-COMMIT outer hook -- the
-## gate that actually runs on these generated files, which are never hand-edited
-## (NO_MODIFY), so PostToolUse does not fire on them (and if it ever did it
-## fail-OPENS LOUDLY, never a silent pass). primary + fallback each take the per-file
-## cap, so override_max x 2 + the other rules + startup must stay under 120s wall:
-## 30 x 2 = 60s CPU, ample headroom (the cap is CPU time, not inflated by load).
+## Ceiling on an opt-in CPU cap. The DEFAULT cap is bounded by the 20s PostToolUse
+## outer hook; an opt-in file is bounded instead by the 120s PRE-COMMIT outer hook --
+## the gate that actually runs on these generated files, which are never hand-edited
+## (NO_MODIFY), so PostToolUse does not fire on them (and if it ever did it fail-OPENS
+## LOUDLY, never a silent pass). A raised CPU cap does NOT blow the wall budget,
+## because the per-run WALL backstop is separately bounded by
+## _SHELLCHECK_WALL_BACKSTOP_MAX (50s) regardless of the CPU cap -- so primary +
+## fallback wall stays 2 x 50 = 100s < 120s for ANY cap. This ceiling only bounds how
+## much CPU a listed file may burn (RLIMIT_CPU), not the wall budget.
 _SHELLCHECK_TIMEOUT_OVERRIDE_MAX = 30.0
 
 
@@ -376,9 +378,20 @@ def _shellcheck_no_follow_requested():
 ## CPU-bound, so CPU time catches it exactly, while a wall cap also expires a clean
 ## file whenever the host is loaded (a ~2600-line script needs ~8s CPU, which is
 ## 20s+ wall at load 20) -- the gate then fail-closes on load, not on the code. The
-## wall backstop only bounds a run that hangs WITHOUT burning CPU; primary plus
-## fallback at the backstop (2 x 5 x 10s) stays under the 120s pre-commit cap.
+## wall backstop only bounds a run that hangs WITHOUT burning CPU.
 _SHELLCHECK_WALL_BACKSTOP_FACTOR = 5
+
+## Absolute ceiling on a single run's wall backstop (see _run_shellcheck). The
+## backstop is normally cap x FACTOR, but a raised opt-in CPU cap must NOT push the
+## wall backstop past the 120s pre-commit outer hook -- else the OUTER cap (not this
+## tuned inner mechanism) decides the outcome under load/stall, which either
+## fail-OPENS (silent non-gating) or fail-CLOSES a clean file on load. Bounded at the
+## DEFAULT's backstop (10 x 5 = 50s), proven safe: primary + fallback = 2 x 50 = 100s,
+## under 120s with headroom for the other rules. A pure hang burns no CPU regardless
+## of the CPU cap, so the hang-catch needs no more than this; the RAISED CPU cap stays
+## the operative limit (a listed file whose real cost is well under its cap completes
+## inside this window at the loads a commit host actually sees).
+_SHELLCHECK_WALL_BACKSTOP_MAX = _SHELLCHECK_TIMEOUT_MAX * _SHELLCHECK_WALL_BACKSTOP_FACTOR
 
 
 ## Only the SOFT limit is lowered; the inherited hard limit is kept, since an
@@ -431,7 +444,8 @@ def _run_shellcheck(command, timeout, env=None):
     cpu_seconds = max(1, math.ceil(timeout))
     proc = subprocess.run(
         command, capture_output=True, text=True, env=env,
-        timeout=timeout * _SHELLCHECK_WALL_BACKSTOP_FACTOR,
+        timeout=min(timeout * _SHELLCHECK_WALL_BACKSTOP_FACTOR,
+                    _SHELLCHECK_WALL_BACKSTOP_MAX),
         preexec_fn=_limit_cpu_seconds(cpu_seconds))
     if proc.returncode == -signal.SIGXCPU:
         raise subprocess.TimeoutExpired(
