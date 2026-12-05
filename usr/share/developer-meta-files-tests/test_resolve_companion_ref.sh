@@ -5,24 +5,28 @@
 
 ## AI-Assisted
 
-## Pin the companion-branch resolution in developer-meta-files'
+## Pin the companion-ref resolution in developer-meta-files'
 ## .github/actions/resolve-companion-ref/resolve-companion-ref.sh.
 ##
-## WHY IT EXISTS: dist-ai was pinned to 'master' for every consumer.
-## dist-ai holds the tests; consumers hold the behaviour those tests
-## assert. A change altering both could not be tested atomically -- the
-## consumer PR ran against dist-ai@master with the OLD expectations
-## (red), and pushing new expectations to dist-ai master first broke
-## dist-ai's own CI against the consumer's unchanged master (also red).
-## No green path between the two states.
+## WHY IT EXISTS: a companion pinned to a fixed branch cannot test a
+## cross-repo change atomically. dist-ai holds the tests, consumers hold the
+## behaviour those tests assert, and helper-scripts / genmkfile hold libraries
+## the consumer's code builds against. A consumer change needing a matching
+## companion change has no green path: the consumer runs against the
+## companion's OLD state (red), and landing the companion half first breaks its
+## CI against the consumer's unchanged side (also red).
 ##
-## The resolver breaks that: a same-named branch in dist-ai wins, so both
-## halves of a cross-repo change travel under one branch name.
+## THE RULE (first match wins): the companion's own commit when it IS the repo
+## under test; else a SAME-NAMED companion branch (so both halves of a
+## coordinated change travel under one branch name); else the companion's 'ai'
+## integration line ('master' is a lagging upstream mirror, so a consumer's
+## master -- and any branch with no same-named companion -- is tested against
+## the live 'ai' line, not stale master); else 'master' as the final safety
+## net, only when 'ai' is absent or unprobeable.
 ##
-## The fallback direction is what actually matters. Every failure mode --
-## no companion, no branch name, an unreachable repo -- must land on
-## 'master', because this runs in front of unrelated jobs and must never
-## be the thing that fails them.
+## The fallback DIRECTION is what actually matters: every probe failure -- an
+## unreachable repo, a missing git -- must land on a real ref, never fail the
+## unrelated job it runs in front of.
 
 set -o errexit
 set -o nounset
@@ -60,17 +64,22 @@ trap cleanup EXIT
 
 work="$(mktemp --directory)"
 
-## A LOCAL repository standing in for dist-ai, carrying one companion
-## branch named 'ai'.
+## Hermetic LOCAL stand-ins for a companion repo -- no network, no dependence
+## on which branches happen to exist on github.com. An earlier version probed
+## a real branch, and merging the PR that carried it auto-deleted the branch,
+## so the test silently began measuring the fallback and failed. An assertion
+## whose subject can be deleted by unrelated work is not an assertion.
 ##
-## Hermetic on purpose. An earlier version probed github.com for a branch
-## that really existed -- and merging the PR which carried that branch
-## auto-deleted it, so the test silently started measuring the fallback
-## path and failed. An assertion whose subject can be deleted by
-## unrelated work is not an assertion. This also takes the network out of
-## every case.
-companion_remote="${work}/fake-dist-ai"
-git -c init.defaultBranch=master init --quiet --bare -- "${companion_remote}"
+## with_ai:  a companion carrying 'master' + 'ai' + a non-ai coordinated
+##           branch 'coordx' (the common case: the 'ai' integration line is
+##           present, so the 'else ai' fallback is reachable).
+## without_ai: a companion carrying ONLY 'master' (no integration line, so the
+##           'else master' safety net is reached).
+with_ai="${work}/companion-with-ai"
+without_ai="${work}/companion-without-ai"
+git -c init.defaultBranch=master init --quiet --bare -- "${with_ai}"
+git -c init.defaultBranch=master init --quiet --bare -- "${without_ai}"
+
 seed="${work}/seed"
 git -c init.defaultBranch=master init --quiet -- "${seed}"
 printf '%s\n' 'seed' > "${seed}/file"
@@ -80,27 +89,30 @@ git -C "${seed}" \
    -c user.name='test' -c user.email='test@example.com' \
    commit --quiet --message 'seed'
 git -C "${seed}" -c core.hooksPath=/dev/null branch ai
-git -C "${seed}" push --quiet -- "${companion_remote}" master ai
+git -C "${seed}" -c core.hooksPath=/dev/null branch coordx
+## without_ai gets master only; with_ai gets the full set.
+git -C "${seed}" -c core.hooksPath=/dev/null push --quiet -- "${without_ai}" master
+git -C "${seed}" -c core.hooksPath=/dev/null push --quiet -- "${with_ai}" master ai coordx
 
 ## Bait for the ls-remote tail-match hole: a TAG literally named
 ## 'refs/heads/tagbait' (stored at refs/tags/refs/heads/tagbait) with NO branch
 ## of that name. An exit-code-only probe of pattern 'refs/heads/tagbait'
-## tail-matches this tag and false-positives; an exact field compare must not.
+## tail-matches this tag and false-positives; an exact field compare must not
+## (it then falls through to the 'ai' line, not the bait name).
 git -C "${seed}" -c core.hooksPath=/dev/null tag 'refs/heads/tagbait' ai
-git -C "${seed}" push --quiet -- "${companion_remote}" 'refs/tags/refs/heads/tagbait'
+git -C "${seed}" -c core.hooksPath=/dev/null push --quiet -- "${with_ai}" 'refs/tags/refs/heads/tagbait'
 
-## Bait for the C-unescape hole: a real branch 'a"i' (a double quote is a
-## valid refname char). ls-remote's wildmatch unescapes the pattern
-## 'refs/heads/a\"i' to 'refs/heads/a"i' and returns this branch, so a
-## compare target that ALSO unescapes the backslash (the old
-## 'awk -v ref=') false-matches and emits the invalid raw name 'a\"i'. A
-## byte-exact bash compare keeps the backslash and falls through.
-## '\"' not '\/': mawk -- the default /usr/bin/awk on the Debian/Ubuntu CI
-## images -- does NOT unescape '\/' (so a '\/' canary silently passes even
-## on the regressed awk there), while '\"' is a standard escape unescaped
-## by mawk, gawk, busybox awk AND git wildmatch alike.
+## Bait for the C-unescape hole: a real branch 'a"i' (a double quote is a valid
+## refname char). ls-remote's wildmatch unescapes the pattern 'refs/heads/a\"i'
+## to 'refs/heads/a"i' and returns this branch, so a compare target that ALSO
+## unescapes the backslash (the old 'awk -v ref=') false-matches and emits the
+## invalid raw name 'a\"i'. A byte-exact bash compare keeps the backslash and
+## falls through to the 'ai' line. '\"' not '\/': mawk -- the default
+## /usr/bin/awk on the Debian/Ubuntu CI images -- does NOT unescape '\/' (so a
+## '\/' canary silently passes even on the regressed awk), while '\"' is a
+## standard escape unescaped by mawk, gawk, busybox awk AND git wildmatch alike.
 git -C "${seed}" -c core.hooksPath=/dev/null branch 'a"i' ai
-git -C "${seed}" push --quiet -- "${companion_remote}" 'a"i'
+git -C "${seed}" -c core.hooksPath=/dev/null push --quiet -- "${with_ai}" 'a"i'
 
 ## Run the resolver and echo the ref it chose.
 ## Args: repo, sha, branch, companion-repo, [remote-url], [path-prefix].
@@ -134,41 +146,70 @@ check() {
    fi
 }
 
-## dist-ai is the repo under test there, not a dependency.
+## --- step 1: the companion is testing itself -> its own commit -------------
 check 'dist-ai resolves to its own commit' 'deadbeefcafe' \
    'org-ai-assisted/dist-ai' 'deadbeefcafe' 'ai' 'org-ai-assisted/dist-ai'
 
-## The companion hit, against the local stand-in above. A branch that
-## does NOT exist would make this indistinguishable from the fallback,
-## which is the whole point of asserting it.
-check 'an existing companion branch wins' 'ai' \
-   'org-ai-assisted/some-consumer' 'sha1' 'ai' 'org-ai-assisted/dist-ai' "${companion_remote}"
+## --- step 2: a same-named companion branch wins ----------------------------
+## The 'ai' branch under test resolves to the companion 'ai'. (On its own this
+## cannot distinguish step 2 from the step-3 'ai' fallback -- 'coordx' below
+## does, by proving a NON-ai same-named branch wins OVER the 'ai' fallback.)
+check 'the ai branch resolves to the companion ai branch' 'ai' \
+   'org-ai-assisted/some-consumer' 'sha1' 'ai' 'org-ai-assisted/dist-ai' "${with_ai}"
+## Same-named precedence: branch 'coordx' exists in the companion AND so does
+## 'ai'; the same-named branch must win, NOT the 'ai' fallback. got 'ai' here
+## would mean step 2 was skipped.
+check 'a non-ai same-named branch wins over the ai fallback' 'coordx' \
+   'org-ai-assisted/some-consumer' 'sha1' 'coordx' 'org-ai-assisted/dist-ai' "${with_ai}"
 
-## Every fallback path. All must reach 'master' rather than fail.
-check 'no companion branch falls back' 'master' \
-   'org-ai-assisted/some-consumer' 'sha1' 'no-such-branch-9f3a2b' 'org-ai-assisted/dist-ai' "${companion_remote}"
-check 'an empty branch name falls back' 'master' \
-   'org-ai-assisted/some-consumer' 'sha1' '' 'org-ai-assisted/dist-ai'
-check 'the branch literally named master falls back' 'master' \
-   'org-ai-assisted/some-consumer' 'sha1' 'master' 'org-ai-assisted/dist-ai'
-check 'an unreachable remote falls back, does not fail' 'master' \
+## --- step 3: else the companion ai line (CANARIES: old code emitted master) -
+## The core of this change: a consumer's MASTER must resolve to the companion's
+## 'ai' integration line, not stale master -- this is what lets a consumer's
+## master CI see a coordinated library change that has not yet reached the
+## companion's master. Old code short-circuited 'master' straight to 'master'.
+check 'the master branch resolves to the companion ai line' 'ai' \
+   'org-ai-assisted/some-consumer' 'sha1' 'master' 'org-ai-assisted/dist-ai' "${with_ai}"
+## An empty branch name (unusable as a probe pattern) also reaches the ai line.
+## Old code fell straight to 'master'.
+check 'an empty branch name resolves to the companion ai line' 'ai' \
+   'org-ai-assisted/some-consumer' 'sha1' '' 'org-ai-assisted/dist-ai' "${with_ai}"
+## A named branch with NO same-named companion falls through to the ai line
+## (not master). Old code fell to 'master'.
+check 'a branch with no same-named companion resolves to the ai line' 'ai' \
+   'org-ai-assisted/some-consumer' 'sha1' 'no-such-branch-9f3a2b' 'org-ai-assisted/dist-ai' "${with_ai}"
+
+## --- step 4: safety net -> master, only when there is no ai line -----------
+## The companion has master only (no 'ai'); master must be the result -- the
+## fallback is a real ref, never a hard failure.
+check 'master branch falls back to master when the companion has no ai line' 'master' \
+   'org-ai-assisted/some-consumer' 'sha1' 'master' 'org-ai-assisted/dist-ai' "${without_ai}"
+check 'an unresolvable branch falls back to master when there is no ai line' 'master' \
+   'org-ai-assisted/some-consumer' 'sha1' 'no-such-branch-9f3a2b' 'org-ai-assisted/dist-ai' "${without_ai}"
+## An unreachable remote: BOTH the same-named probe and the 'ai' probe fail
+## (fail-open), so the safety net 'master' is reached -- the job is never
+## reddened by the probe.
+check 'an unreachable remote falls back to master, does not fail' 'master' \
    'org-ai-assisted/some-consumer' 'sha1' 'ai' 'org-ai-assisted/dist-ai' "${work}/no-such-repo-9f3a2b"
+
+## --- ls-remote discipline: exact match, no C-unescape, exit-status gate -----
 ## A tag whose name tail-matches refs/heads/<branch> must NOT be taken for the
-## branch -- only an exact refs/heads/<branch> output line counts.
-check 'a tag tail-matching refs/heads/<branch> does not false-positive' 'master' \
-   'org-ai-assisted/some-consumer' 'sha1' 'tagbait' 'org-ai-assisted/dist-ai' "${companion_remote}"
+## branch: only an exact refs/heads/<branch> output line counts. A regression
+## would emit the bait name 'tagbait'; a correct resolver falls through to the
+## companion 'ai' line.
+check 'a tag tail-matching refs/heads/<branch> does not false-positive' 'ai' \
+   'org-ai-assisted/some-consumer' 'sha1' 'tagbait' 'org-ai-assisted/dist-ai' "${with_ai}"
 ## A backslash in the branch name must NOT C-unescape into a different ref.
 ## ls-remote returns the real 'refs/heads/a"i', but the probed name is the
-## literal 'a\"i' -- a byte-exact compare keeps the backslash and falls to
-## 'master'; the old 'awk -v ref=' unescaped '\"' to '"', false-matched,
+## literal 'a\"i'; a byte-exact compare keeps the backslash and falls through
+## to the 'ai' line. The old 'awk -v ref=' unescaped '\"' to '"', false-matched,
 ## and emitted the invalid raw 'a\"i'.
-check 'a backslash branch name does not C-unescape into a different ref' 'master' \
-   'org-ai-assisted/some-consumer' 'sha1' 'a\"i' 'org-ai-assisted/dist-ai' "${companion_remote}"
-## A probe that prints a matching ref line and THEN fails must still fall to
-## 'master': git can emit matched refs before detecting a mid-stream
-## transport disconnect, so the resolver must gate the match on ls-remote's
-## EXIT STATUS, not trust partial stdout. A fake 'git' on PATH forces the
-## print-then-fail: it writes refs/heads/topic, then exits 1.
+check 'a backslash branch name does not C-unescape into a different ref' 'ai' \
+   'org-ai-assisted/some-consumer' 'sha1' 'a\"i' 'org-ai-assisted/dist-ai' "${with_ai}"
+## A probe that prints a matching ref line and THEN fails must NOT select it:
+## git can emit matched refs before detecting a mid-stream transport
+## disconnect, so the resolver gates on ls-remote's EXIT STATUS, not partial
+## stdout. A fake 'git' writes refs/heads/topic then exits 1 regardless of args,
+## so BOTH the same-named and the 'ai' probe fail -> 'master'.
 probe_shim="${work}/probe-shim"
 mkdir -p "${probe_shim}"
 cat > "${probe_shim}/git" <<'SHIM'
