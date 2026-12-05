@@ -83,6 +83,12 @@ with_ai="${work}/companion-with-ai"
 without_ai="${work}/companion-without-ai"
 git -c init.defaultBranch=master init --quiet --bare -- "${with_ai}"
 git -c init.defaultBranch=master init --quiet --bare -- "${without_ai}"
+## core.hooksPath=/dev/null on the sender only covers pre-push; the local-path
+## receiving repos run their OWN receive hooks, and a global ~/.gitconfig
+## core.hooksPath would apply a failing hook here and abort the fixture push
+## under errexit. Pin it off on each bare repo (local config beats global).
+git -C "${with_ai}" config core.hooksPath /dev/null
+git -C "${without_ai}" config core.hooksPath /dev/null
 
 seed="${work}/seed"
 git -c init.defaultBranch=master init --quiet -- "${seed}"
