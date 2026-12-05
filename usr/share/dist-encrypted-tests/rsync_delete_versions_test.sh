@@ -208,10 +208,10 @@ check "main --force keeps the SBOM sidecar"  "$(test -f "${base1}/iso/18.5.0.0/W
 
 ## A whitelisted version is kept ENTIRELY (image kept even with --force).
 base2="${test_dir}/base2"
-make_version "${base2}/iso/18.0.9.5"
+make_version "${base2}/iso/18.2.4.3"
 run_main "${base2}" --force
 check "main skips whitelisted version (rc 0)" "${run_rc}" "0"
-check "main skips whitelisted version (image kept)" "$(test -f "${base2}/iso/18.0.9.5/Whonix.iso" && printf '%s' yes || printf '%s' no)" "yes"
+check "main skips whitelisted version (image kept)" "$(test -f "${base2}/iso/18.2.4.3/Whonix.iso" && printf '%s' yes || printf '%s' no)" "yes"
 check "main reports the whitelist skip" "$(printf '%s' "${run_out}" | grep -c 'Skipping whitelisted version')" "1"
 
 ## The reserved skip-dirs are left untouched.
