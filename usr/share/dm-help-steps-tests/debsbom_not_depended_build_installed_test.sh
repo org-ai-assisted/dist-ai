@@ -152,11 +152,14 @@ fi
 
 ## ===== 4+5: the Qubes template builds install debsbom AND its cdx backend. They
 ## use a direct 'apt-get install' (not aptInstall) to force --no-install-recommends,
-## so match the install invocation, not a bare aptInstall. =====
+## so match the install invocation, not a bare aptInstall. Strip whole-line comments
+## FIRST: a commented-out '# apt-get ... install debsbom' line must NOT satisfy the
+## check (it installs nothing), so match active lines only. =====
 qubes_installs_debsbom_and_backend() {
-  local file="$1" label="$2"
-  if grep --extended-regexp --quiet 'apt-get.*[[:space:]]install[[:space:]].*debsbom([[:space:]]|$)' "${file}" \
-     && grep --extended-regexp --quiet 'apt-get.*[[:space:]]install[[:space:]].*python3-cyclonedx-lib([[:space:]]|$)' "${file}"; then
+  local file="$1" label="$2" active
+  active="$(grep --invert-match --extended-regexp '^[[:space:]]*#' -- "${file}")" || true
+  if grep --extended-regexp --quiet 'apt-get.*[[:space:]]install[[:space:]].*debsbom([[:space:]]|$)' <<< "${active}" \
+     && grep --extended-regexp --quiet 'apt-get.*[[:space:]]install[[:space:]].*python3-cyclonedx-lib([[:space:]]|$)' <<< "${active}"; then
     pass "${label} installs debsbom + CycloneDX backend explicitly"
   else
     fail "${label} does not install debsbom + python3-cyclonedx-lib (template SBOM would be absent or unable to generate cdx)"
