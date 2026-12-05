@@ -57,11 +57,21 @@ done
 ## them). A real set-1 scancode never spells f1..f9 (F1's make code is 3b).
 pattern='"\$\{GUESTCTL\}".*[[:space:]]key[[:space:]]+([0-9a-eA-E][0-9a-fA-F]|[fF][0a-fA-F])([[:space:]]|$)'
 
-if hits="$(grep -nEH "${pattern}" "${scan[@]}")"; then
+## Capture grep's status SEPARATELY: `if hits="$(grep ...)"` would treat ANY non-zero as
+## "no matches -> ok", so a read error (status 2) or a missing grep (127) would silently pass.
+## 1 = no forbidden matches (the clean case); 0 = forbidden hex key found (fail); anything
+## else is a scan error that must FATAL, never read as clean.
+rc=0
+hits="$(grep -nEH "${pattern}" "${scan[@]}")" || rc=$?
+if [ "${rc}" = "0" ]; then
   printf '%s\n' "FAIL: raw-hex GUESTCTL 'key' call(s) -- the key verb is named-only (use gui_dpms_wake / 'key <name>'):" >&2
   printf '%s\n' "${hits}" >&2
   exit 1
+elif [ "${rc}" != "1" ]; then
+  printf '%s\n' "FATAL: grep failed (status ${rc}) scanning: ${scan[*]}" >&2
+  exit 1
 fi
+## rc == 1: no forbidden matches -- the clean case, fall through.
 
 ## Self-test the hex-vs-named discrimination directly (the real files carry no `key f1` call to
 ## scan). A raw scancode byte must trip the guard; a valid NAMED key must not -- especially the
