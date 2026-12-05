@@ -40,15 +40,24 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
-## Isolate every git invocation below from an inherited git environment: GIT_DIR
-## and the GIT_CONFIG* redirects BEAT `git -C` (which only changes the cwd), so an
-## exported GIT_DIR/GIT_CONFIG could make a fixture `git config`/`git` write land in
-## an EXTERNAL repo. Unset the location + config-file overrides once, at the top, so
-## the whole fixture (the seed repo, every push, the hooksPath pins) operates only on
-## its own temp repos. (unset is a no-op under nounset when the var is already unset.)
+## Isolate every git invocation below from an inherited git environment, so the
+## whole fixture (the seed repo, every push, the hooksPath pins) operates only on
+## its own temp repos (matches the sibling idiom in test_pkg_git_* ).
+## - UNSET the location overrides: GIT_DIR and friends BEAT `git -C` (which only
+##   changes the cwd), so an inherited one would misdirect a fixture git write.
+## - UNSET GIT_CONFIG (single-file redirect) and the inline-config vars
+##   GIT_CONFIG_COUNT / GIT_CONFIG_PARAMETERS, which inject command-scope config
+##   that overrides even the /dev/null files below (e.g. core.fsmonitor, a
+##   pushInsteadOf URL rewrite, protocol.file.allow=never).
+## - EXPORT (not unset) GIT_CONFIG_GLOBAL / GIT_CONFIG_SYSTEM = /dev/null: that is
+##   git's mechanism to SUPPRESS user/system config. Unsetting them is backwards --
+##   it drops a caller's isolation and falls back to the real ~/.gitconfig,
+##   $XDG_CONFIG_HOME/git/config and /etc/gitconfig. Exported so child git inherits.
+## (unset is a no-op under nounset when the var is already unset.)
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
    GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR \
-   GIT_CONFIG GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM
+   GIT_CONFIG GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
 
 ## The subject lives in the developer-meta-files checkout, wired by
 ## dist-ai-tests-all via --component developer-meta-files. Absent
