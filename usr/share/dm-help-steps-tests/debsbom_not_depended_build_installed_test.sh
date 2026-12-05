@@ -34,7 +34,9 @@ fi
 ## Canonicalize to an ABSOLUTE path: a relative dir containing '=' would be read by awk
 ## as a variable assignment, and one starting with '-' as an option. An absolute path
 ## (leading '/') is neither, so every derived subject path is safe to pass to awk/grep.
-dm_checkout="$(cd -- "${dm_checkout}" 2>/dev/null && pwd -P)" \
+## Suppress cd STDOUT too: with CDPATH set, cd prints the resolved dir to stdout, which
+## would be captured as a spurious second line of dm_checkout.
+dm_checkout="$(cd -- "${dm_checkout}" >/dev/null 2>&1 && pwd -P)" \
   || { printf '%s\n' "FATAL: DERIVATIVE_MAKER_DIR is not a readable directory" >&2; exit 1; }
 
 meta_control="${dm_checkout}/packages/kicksecure/kicksecure-meta-packages/debian/control"
@@ -81,9 +83,12 @@ hard_dep_fields() {
     /^[ \t]*$/ { flush(); pkg = ""; dep = ""; indep = 0; next }
     /^#/       { next }
     /^Package:[ \t]*/ {
-      ## Do NOT reset dep here: a Depends/Pre-Depends may appear BEFORE Package: in the
-      ## stanza. dep accumulates for the whole (blank-separated) stanza and is flushed at
-      ## the blank line / EOF, so field order does not matter.
+      ## A Depends/Pre-Depends may appear BEFORE Package: in a stanza, so do NOT reset dep
+      ## when opening the FIRST stanza (pkg == ""): dep carries into this package. But when
+      ## a new Package: arrives with a stanza already open (pkg != "", e.g. two stanzas not
+      ## blank-separated), flush the previous package first so its dep is neither dropped
+      ## nor misattributed to this one.
+      if (pkg != "") { flush(); dep = "" }
       indep = 0
       pkg = $0; sub(/^Package:[ \t]*/, "", pkg); sub(/[ \t]+$/, "", pkg); next
     }
@@ -176,13 +181,20 @@ fi
 ## install satisfies nothing) and joining shell '\' line-continuations (so a multi-line
 ## 'apt-get install \<nl> debsbom' does not false-FAIL). =====
 qubes_installs_debsbom_and_backend() {
-  local file="$1" label="$2" active joined inst
-  active="$(active_lines "${file}")"
-  joined="$(sed ':a;/\\$/{N;s/\\\n/ /;ba}' <<< "${active}")"
-  ## apt-get ... install ... <token>: the pkg name follows 'install' as its own word.
-  inst='apt-get[[:space:]].*install[[:space:]]+([^[:space:]]+[[:space:]]+)*'
-  if grep --extended-regexp --quiet -- "${inst}debsbom([[:space:]]|\$)" <<< "${joined}" \
-     && grep --extended-regexp --quiet -- "${inst}python3-cyclonedx-lib([[:space:]]|\$)" <<< "${joined}"; then
+  local file="$1" label="$2" raw active inst
+  ## Join shell '\'-continuations FIRST, DELETING the backslash-newline exactly as bash
+  ## does (a space would split 'debsbom\<nl>-extra' into two tokens -- real: debsbom-extra).
+  ## Join BEFORE dropping comments: stripping comments first could glue a comment-terminated
+  ## line onto the next one, hiding that the comment would have eaten the rest in bash.
+  raw="$(sed ':a;/\\$/{N;s/\\\n//;ba}' -- "${file}")"
+  active="$(grep --invert-match --extended-regexp '^[[:space:]]*#' <<< "${raw}" || true)"
+  ## Match 'apt-get ... install <pkg>': 'install' is a WHOLE word (token-aligned, so it is
+  ## not the tail of 'uninstall'), and the package is a whitespace-bounded token in the
+  ## install arg run. The arg run stops at a command separator (; & | #), so a package after
+  ## '&&' / ';' / a '#' comment is not miscounted as installed.
+  inst='apt-get[[:space:]]+([^[:space:]]+[[:space:]]+)*install[[:space:]]+([^[:space:];&|#]+[[:space:]]+)*'
+  if grep --extended-regexp --quiet -- "${inst}debsbom([[:space:]]|\$)" <<< "${active}" \
+     && grep --extended-regexp --quiet -- "${inst}python3-cyclonedx-lib([[:space:]]|\$)" <<< "${active}"; then
     pass "${label} installs debsbom + CycloneDX backend explicitly"
   else
     fail "${label} does not install debsbom + python3-cyclonedx-lib (template SBOM would be absent or unable to generate cdx)"
@@ -196,20 +208,27 @@ qubes_installs_debsbom_and_backend "${qubes_whonix}" "qubes-template-whonix"
 ## 'a=trixie-backports' silently matches nothing -- leaving BOTH the catch-all deny-pin
 ## and the debsbom allow-pin inert. This regression shipped once (fixed in review). =====
 qubes_backports_pin_uses_codename() {
-  local file="$1" label="$2" active
-  active="$(active_lines "${file}")"
-  ## The known regression is specifically 'a=trixie-backports': apt's a= matches the
-  ## Release Suite ('stable-backports'), so the Codename in the Suite field matches
-  ## nothing. Scope the failure to that exact broken form (an unrelated a= pin, e.g.
-  ## a=stable, is not a false alarm). Token-bound the Codename (so 'n=trixie-backports-
-  ## sloppy' does not pass), and require the 'Package: debsbom' allow-stanza too.
-  if grep --extended-regexp --quiet -- 'Pin:[[:space:]]+release[[:space:]]+a=trixie-backports([^-[:alnum:]]|$)' <<< "${active}"; then
-    fail "${label}: backports pinned by Suite field (a=trixie-backports) -- Release Suite is 'stable-backports', so it matches nothing. Pin the Codename (n=trixie-backports)."
-  elif grep --extended-regexp --quiet -- 'Package:[[:space:]]+debsbom([^-[:alnum:]]|$)' <<< "${active}" \
-     && grep --extended-regexp --quiet -- 'Pin:[[:space:]]+release[[:space:]]+n=trixie-backports([^-[:alnum:]]|$)' <<< "${active}"; then
-    pass "${label}: backports pinned by Codename (n=trixie-backports) with a Package: debsbom allow-stanza"
+  local file="$1" label="$2" raw joined
+  ## The pin is emitted as printf args, one per continuation line, so join '\'-continuations
+  ## (deleting the backslash-newline) to put 'Package: debsbom' and its 'Pin:' arg on one
+  ## logical line, then drop comments. The '([^-._/[:alnum:]]|$)' boundary ends the Codename
+  ## at a non-name char (a trailing quote is fine) so 'n=trixie-backports-sloppy' /
+  ## 'n=trixie-backports/now' do not pass.
+  raw="$(sed ':a;/\\$/{N;s/\\\n//;ba}' -- "${file}")"
+  joined="$(grep --invert-match --extended-regexp '^[[:space:]]*#' <<< "${raw}" || true)"
+  ## Known broken form: the backports Codename placed in the Suite field. apt's a= matches
+  ## Release Suite 'stable-backports', so a=trixie-backports matches nothing. Catch it
+  ## wherever it appears, including a comma-ordered 'release o=..., a=trixie-backports'.
+  if grep --extended-regexp --quiet -- '(^|[^[:alnum:]])a=trixie-backports([^-._/[:alnum:]]|$)' <<< "${joined}"; then
+    fail "${label}: backports pinned by the Suite field (a=trixie-backports) -- Release Suite is 'stable-backports', so it matches nothing. Pin the Codename (n=trixie-backports)."
+  ## Tie the Codename pin to debsbom's OWN stanza: the printf emits 'Package: debsbom'
+  ## immediately followed by its 'Pin: release ...' arg, so match that adjacency (only
+  ## non-alphanumerics -- quotes/whitespace -- may sit between). A debsbom pin of n=stable
+  ## beside an unrelated n=trixie-backports pin therefore cannot satisfy it.
+  elif grep --extended-regexp --quiet -- 'Package:[[:space:]]+debsbom[^[:alnum:]]+Pin:[[:space:]]+release[[:space:]]+n=trixie-backports([^-._/[:alnum:]]|$)' <<< "${joined}"; then
+    pass "${label}: debsbom allow-pin uses the Codename (n=trixie-backports)"
   else
-    fail "${label}: missing the Codename backports pin (Package: debsbom + Pin: release n=trixie-backports)"
+    fail "${label}: debsbom is not pinned by the Codename (expected 'Package: debsbom' followed by 'Pin: release n=trixie-backports')"
   fi
 }
 qubes_backports_pin_uses_codename "${qubes_ks}" "qubes-template-kicksecure"
@@ -228,14 +247,18 @@ if grep --fixed-strings --quiet \
 else
   fail "backports source is NOT freshness-selected in 55_apt-sources.bsh (a frozen build would still pull debsbom from the live mirror: not reproducible)"
 fi
+## The frozen template is a SINGLE deb822 source stanza, so a file-wide URI + not-disabled
+## check needs no per-stanza association. 'Enabled' is optional (sources.list(5): a source
+## with no Enabled field is enabled), so assert the source is not DISABLED rather than
+## requiring an explicit 'Enabled: yes'.
 frozen_active="$(active_lines "${backports_frozen_in}")"
 if grep --fixed-strings --quiet -- \
      'URIs: http://127.0.0.1:9977/debian-frozen/XXX_TS_XXX' \
      <<< "${frozen_active}" \
-   && grep --extended-regexp --quiet -- '^Enabled:[[:space:]]+yes[[:space:]]*$' <<< "${frozen_active}"; then
+   && ! grep --extended-regexp --quiet -- '^Enabled:[[:space:]]+no[[:space:]]*$' <<< "${frozen_active}"; then
   pass "frozen backports template is an enabled debian-frozen snapshot source"
 else
-  fail "frozen backports template is not an ENABLED debian-frozen snapshot source (needs the debian-frozen URI and Enabled: yes) -- not reproducible"
+  fail "frozen backports template is not an ENABLED debian-frozen snapshot source (needs the debian-frozen URI and must not be Enabled: no) -- not reproducible"
 fi
 
 printf '%s\n' "${pass_count} pass, ${fail_count} fail, 0 skip"
