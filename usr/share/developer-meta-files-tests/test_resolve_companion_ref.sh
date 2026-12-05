@@ -40,6 +40,16 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
+## Isolate every git invocation below from an inherited git environment: GIT_DIR
+## and the GIT_CONFIG* redirects BEAT `git -C` (which only changes the cwd), so an
+## exported GIT_DIR/GIT_CONFIG could make a fixture `git config`/`git` write land in
+## an EXTERNAL repo. Unset the location + config-file overrides once, at the top, so
+## the whole fixture (the seed repo, every push, the hooksPath pins) operates only on
+## its own temp repos. (unset is a no-op under nounset when the var is already unset.)
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
+   GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR \
+   GIT_CONFIG GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM
+
 ## The subject lives in the developer-meta-files checkout, wired by
 ## dist-ai-tests-all via --component developer-meta-files. Absent
 ## subject -> exit 1 (FATAL): a required subject absent is an environment
