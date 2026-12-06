@@ -46,8 +46,9 @@ qubes_ks="${dm_checkout}/qubes/qubes-template-kicksecure/kicksecure/04_install_q
 qubes_whonix="${dm_checkout}/qubes/qubes-template-whonix/whonix-gateway/04_install_qubes_post.sh"
 apt_sources_bsh="${dm_checkout}/variables.d/55_apt-sources.bsh"
 backports_frozen_in="${dm_checkout}/build_sources/debian_trixie_backports_frozen_clearnet.sources.in"
+create_debian_packages="${dm_checkout}/build-steps.d/2100_create-debian-packages"
 
-for subject in "${meta_control}" "${core_control}" "${install_step}" "${qubes_ks}" "${qubes_whonix}" "${apt_sources_bsh}" "${backports_frozen_in}"; do
+for subject in "${meta_control}" "${core_control}" "${install_step}" "${qubes_ks}" "${qubes_whonix}" "${apt_sources_bsh}" "${backports_frozen_in}" "${create_debian_packages}"; do
   if [ ! -r "${subject}" ]; then
     printf '%s\n' "FATAL: subject not readable at '${subject}' (set DERIVATIVE_MAKER_DIR)" >&2
     exit 1
@@ -277,6 +278,25 @@ if grep --fixed-strings --quiet -- \
   pass "frozen backports template is an enabled debian-frozen snapshot source"
 else
   fail "frozen backports template is not an ENABLED debian-frozen snapshot source (needs the debian-frozen URI and must not be disabled: Enabled: no/false/0/off/disable/without) -- not reproducible"
+fi
+
+## ===== 8: a --remote-derivative-packages build still fetches debsbom. Remote mode skips
+## the local derivative package BUILD (prebuilt packages come from the remote repo), but
+## debsbom is an UPSTREAM trixie-backports package the mandatory 76_sbom hook needs; if the
+## remote branch skips it too, the hook aborts the build. Guard that 2100's remote-mode
+## branch still invokes the backports debsbom fetch.
+## SCOPE (deliberate, not a gap): a STRUCTURAL check that the remote-mode elif branch (up to
+## its else/fi) names the fetch -- not a shell parser, not a proof the fetch runs. =====
+if awk '
+    /^[[:space:]]*#/ { next }
+    /elif[[:space:]].*build_remote_derivative_pkgs.*=.*"true"/ { inblk = 1; next }
+    inblk && /download_packages_from_debian_trixie_backports/ { found = 1 }
+    inblk && /^[[:space:]]*(else|fi)([[:space:]]|$)/ { inblk = 0 }
+    END { exit (found ? 0 : 1) }
+  ' "${create_debian_packages}"; then
+  pass "remote-derivative-packages build still fetches upstream debsbom for the SBOM hook"
+else
+  fail "2100 remote-derivative-packages branch does not fetch debsbom (the mandatory 76_sbom hook would abort in remote mode)"
 fi
 
 printf '%s\n' "${pass_count} pass, ${fail_count} fail, 0 skip"
