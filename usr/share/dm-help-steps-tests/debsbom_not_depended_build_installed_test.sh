@@ -283,17 +283,13 @@ fi
 ## ===== 8: a --remote-derivative-packages build still fetches debsbom. Remote mode skips
 ## the local derivative package BUILD (prebuilt packages come from the remote repo), but
 ## debsbom is an UPSTREAM trixie-backports package the mandatory 76_sbom hook needs; if the
-## remote branch skips it too, the hook aborts the build. Guard that 2100's remote-mode
-## branch still invokes the backports debsbom fetch.
-## SCOPE (deliberate, not a gap): a STRUCTURAL check that the remote-mode elif branch (up to
-## its else/fi) names the fetch -- not a shell parser, not a proof the fetch runs. =====
-if awk '
-    /^[[:space:]]*#/ { next }
-    /elif[[:space:]].*build_remote_derivative_pkgs.*=.*"true"/ { inblk = 1; next }
-    inblk && /download_packages_from_debian_trixie_backports/ { found = 1 }
-    inblk && /^[[:space:]]*(else|fi)([[:space:]]|$)/ { inblk = 0 }
-    END { exit (found ? 0 : 1) }
-  ' "${create_debian_packages}"; then
+## remote branch skips it too, the hook aborts the build. That fetch is one distinctive line
+## in 2100 (the FUNCTION= single-entry into create-debian-packages); a regression dropping it
+## (reverting to a plain skip) removes the line. Fixed-string match over active (non-comment)
+## lines -- not a parse. =====
+if grep --fixed-strings --quiet \
+     'FUNCTION="download_packages_from_debian_trixie_backports" build_run_function create-debian-packages' \
+     <<< "$(active_lines "${create_debian_packages}")"; then
   pass "remote-derivative-packages build still fetches upstream debsbom for the SBOM hook"
 else
   fail "2100 remote-derivative-packages branch does not fetch debsbom (the mandatory 76_sbom hook would abort in remote mode)"
