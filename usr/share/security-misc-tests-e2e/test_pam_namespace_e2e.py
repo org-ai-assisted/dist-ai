@@ -245,6 +245,36 @@ class PamNamespaceE2E(unittest.TestCase):
             if os.path.exists(ELEV_SUDOERS):
                 os.remove(ELEV_SUDOERS)
 
+    def test_9_run_shared_for_xdg_runtime_dir(self):
+        """Regression: remount-secure must keep /run mount propagation 'shared',
+        not private. logind mounts each login's /run/user/<uid> tmpfs UNDER /run
+        AFTER pam_namespace has unshared the session mount namespace; only shared
+        propagation lets that runtime dir reach the session. A make-private /run
+        severs it -- XDG_RUNTIME_DIR is then empty and greetd autologin dies
+        (compositor cannot start, Calamares never appears). noexec hardening is
+        independent of propagation and must stay enforced."""
+        prop = sh('findmnt -no PROPAGATION /run')
+        self.assertEqual(prop.returncode, 0,
+                         'could not read /run propagation: %s' % prop.stderr)
+        self.assertEqual(
+            prop.stdout.strip(), 'shared',
+            '/run propagation is %r, not shared: logind /run/user/<uid> cannot '
+            'propagate into pam_namespace sessions, so XDG_RUNTIME_DIR breaks and '
+            'greetd autologin fails' % prop.stdout.strip())
+        ## the propagation change must not have dropped the noexec hardening
+        opts = sh('findmnt -no OPTIONS /run')
+        self.assertIn('noexec', opts.stdout,
+                      '/run lost noexec hardening: %s' % opts.stdout.strip())
+        ## direct symptom: a fresh login session actually receives its runtime dir
+        user = USERS[0]
+        uid = _uid(user)
+        sh('loginctl terminate-user %s 2>/dev/null' % user)
+        res = login_sh(user, 'echo "${XDG_RUNTIME_DIR:-}"')
+        self.assertEqual(
+            res.stdout.strip(), '/run/user/%s' % uid,
+            'login XDG_RUNTIME_DIR is %r, expected /run/user/%s (runtime dir did '
+            'not propagate into the session)' % (res.stdout.strip(), uid))
+
 
 if __name__ == '__main__':
     unittest.main()
