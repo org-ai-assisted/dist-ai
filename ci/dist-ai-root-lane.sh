@@ -45,18 +45,25 @@ consumer_apt_packages() {
    local loader="${dist_ai_root}/ci/dm-consumer-load.sh"
    [ -x "${loader}" ] || return 0
    [ -f "${comp_root}/.github/dm-consumer.yml" ] || return 0
-   local out_file
+   local out_file rc=0
    out_file="$(mktemp)"
    ## dm-consumer-load.sh reads ./.github/dm-consumer.yml and writes key=value to
    ## $GITHUB_OUTPUT; run it in the component checkout with a private output file.
+   ## Capture rc rather than let a loader failure abort under errexit (which would
+   ## also leak out_file): always remove the temp file, warn + return empty on
+   ## failure so the baseline install still proceeds.
    (
       cd -- "${comp_root}"
       GITHUB_OUTPUT="${out_file}" bash -- "${loader}" 'dist-ai-tests' '' 'apt-packages'
-   )
+   ) || rc=$?
    ## 'apt_packages=<space separated>' -- the hyphen becomes an underscore.
    local line
    line="$(grep -m1 -- '^apt_packages=' "${out_file}" || true)"
    safe-rm --force -- "${out_file}"
+   if [ "${rc}" -ne 0 ]; then
+      printf '%s\n' "WARN: dm-consumer-load failed (rc ${rc}) for '${comp_root}'; no component apt deps installed." >&2
+      return 0
+   fi
    printf '%s' "${line#apt_packages=}"
 }
 
@@ -113,17 +120,20 @@ main() {
    sudo modprobe uinput || true
 
    ## Baseline + the component's own declared apt deps. yq backs dm-consumer-load.
+   ## DEBIAN_FRONTEND=noninteractive so a debconf prompt cannot hang/fail the run
+   ## on a bare runner.
+   local -a apt_get=( sudo env DEBIAN_FRONTEND=noninteractive apt-get )
    local -a apt_base=( python3-pytest util-linux safe-rm yq )
    local comp_pkgs
-   sudo apt-get update --quiet
-   sudo apt-get install --yes --no-install-recommends -- "${apt_base[@]}"
+   "${apt_get[@]}" update --quiet
+   "${apt_get[@]}" install --yes --no-install-recommends -- "${apt_base[@]}"
    comp_pkgs="$(consumer_apt_packages "${comp_root}" "${dist_ai_root}")"
    local -a comp_pkg_arr=()
    if [ -n "${comp_pkgs}" ]; then
       mapfile -t comp_pkg_arr < <(printf '%s' "${comp_pkgs}" | valid_apt_packages)
    fi
    if [ "${#comp_pkg_arr[@]}" -gt 0 ]; then
-      sudo apt-get install --yes --no-install-recommends -- "${comp_pkg_arr[@]}"
+      "${apt_get[@]}" install --yes --no-install-recommends -- "${comp_pkg_arr[@]}"
    fi
 
    ## helper-scripts runtime at the absolute /usr/libexec path some subjects

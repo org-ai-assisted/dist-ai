@@ -150,15 +150,22 @@ def test_output_unique_and_sorted(
     deadline=None,
     suppress_health_check=[HealthCheck.too_slow],
 )
-@given(handler_mode=handler_modes, uri_list=uri_list_strategy)
+@given(uri_list=uri_list_strategy)
 def test_idempotent_when_paths_are_string_form(
-    handler_mode: str, uri_list: list[str]
+    uri_list: list[str]
 ) -> None:
     ## If we feed the function back its own output (re-encoded as
     ## file:// URIs), the result should be a subset of the original
     ## output (filesystem state may have changed; some entries may
     ## have disappeared, but no NEW entries should appear). This
     ## catches refactors that introduce non-idempotent behavior.
+    ##
+    ## Pinned to --show-folders: --show-items / --show-item-properties
+    ## intentionally return each path's PARENT, so re-feeding their output walks
+    ## up a level (grandparents) -- not a subset, and by design, not a
+    ## non-idempotence bug. Subset-idempotence is the right invariant only for
+    ## --show-folders, which uses the path directly.
+    handler_mode = "--show-folders"
     import urllib.parse as up
     first = get_path_list_from_uris(handler_mode, uri_list)
     re_uris = ["file://" + up.quote(str(p), safe="/-._~") for p in first]

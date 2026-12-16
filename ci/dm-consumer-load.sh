@@ -54,6 +54,37 @@ optional_csv="$3"
 
 cfg_file=".github/dm-consumer.yml"
 
+## Resolve the kislyuk python-yq (the jq-style filter '.[env.X] // ""' below is
+## its syntax). On a GitHub bare ubuntu-24.04 runner the Go mikefarah yq at
+## /usr/local/bin SHADOWS the apt-installed kislyuk yq on PATH and does NOT grok
+## this filter -- it would silently emit nothing and drop every consumer apt dep.
+## Pick the first yq that is NOT the mikefarah build; fail loud if only that one
+## is present. In the debian:trixie-slim container lane bare 'yq' is already the
+## kislyuk one, so this is a no-op there.
+resolve_yq() {
+   local cand resolved ver
+   for cand in yq /usr/bin/yq; do
+      if [ "${cand}" = "${cand#/}" ]; then
+         resolved="$(type -P "${cand}")" || continue
+      else
+         [ -x "${cand}" ] || continue
+         resolved="${cand}"
+      fi
+      [ -n "${resolved}" ] || continue
+      ver="$("${resolved}" --version 2>&1 || true)"
+      case "${ver}" in
+         *mikefarah*)
+            continue
+            ;;
+      esac
+      printf '%s' "${resolved}"
+      return 0
+   done
+   printf '%s\n' "error: kislyuk python-yq required; only the mikefarah Go yq was found on PATH (apt-install yq)." >&2
+   return 1
+}
+yq_bin="$(resolve_yq)"
+
 emit_empty_for() {
    local keys_csv="$1"
    local key out_name
@@ -77,7 +108,7 @@ read_key() {
    ## inject jq (e.g. `x" | env.SOME_SECRET #`) and exfiltrate a secret from the
    ## environment into $GITHUB_OUTPUT. Every arg is data, never query text.
    value="$(DM_SECTION="${section}" DM_KEY="${key}" \
-      yq -r '.[env.DM_SECTION][env.DM_KEY] // ""' "${cfg_file}")"
+      "${yq_bin}" -r '.[env.DM_SECTION][env.DM_KEY] // ""' "${cfg_file}")"
    if [ "${value}" = 'null' ]; then
       value=''
    fi
@@ -106,7 +137,7 @@ if [ ! -f "${cfg_file}" ]; then
    exit 0
 fi
 
-section_value="$(DM_SECTION="${section}" yq -r '.[env.DM_SECTION] // ""' "${cfg_file}")"
+section_value="$(DM_SECTION="${section}" "${yq_bin}" -r '.[env.DM_SECTION] // ""' "${cfg_file}")"
 if [ -z "${section_value}" ] || [ "${section_value}" = 'null' ]; then
    if [ -n "${required_csv}" ]; then
       printf '%s\n' \

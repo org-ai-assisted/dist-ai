@@ -106,10 +106,11 @@ main() {
     return 0
   fi
 
-  sudo apt-get update --quiet
+  ## DEBIAN_FRONTEND=noninteractive so a debconf prompt cannot hang/fail the run.
+  sudo env DEBIAN_FRONTEND=noninteractive apt-get update --quiet
   ## safe-rm: dist-ai suites clean up with it (R-120); it ships as a Debian package,
   ## matching the container lane's apt_packages_base, not the host private-ai-config.
-  sudo apt-get install --yes --no-install-recommends python3-pytest util-linux safe-rm
+  sudo env DEBIAN_FRONTEND=noninteractive apt-get install --yes --no-install-recommends python3-pytest util-linux safe-rm
 
   local -a userns_files
   mapfile -t userns_files < <(discover_userns_test_files "${tests_dir}")
