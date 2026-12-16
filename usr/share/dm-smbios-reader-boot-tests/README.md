@@ -198,18 +198,23 @@ fragment remains available if a stronger boundary is ever needed.
   `${dm_smbios_extra}`, runs `serial --unit=0 ...; terminal_output serial console;
   set timeout=0`. `timeout=0` is essential: a headless tester cannot dismiss the
   GRUB menu, so any countdown hangs the boot. Normal boot keeps `gfxterm`.
-- **The serial log is written by qemu, NOT by the pexpect reader.** `dm-smbios-reader-image-test`
-  reads the console through a pexpect pty only to DRIVE the conversation. A verbose
-  guest burst (`systemcheck`'s ~40 checks) emits faster than the Python reader
-  drains the pty; qemu then DROPS the bytes it cannot hand to the full pty, so the
-  reader sees only the tail (early checks, e.g. the `check_services` failed-unit
-  list, are lost). Fix: `dm-smbios-reader-image-test` passes `dm-smbios-reader-qemu --serial-logfile <log>`,
-  which wires an explicit `-chardev stdio,...,logfile=<log> -serial chardev:...`
-  instead of `-serial mon:stdio`. qemu copies every serial byte to that regular
-  file with a blocking write BEFORE the lossy pty write, so the log is COMPLETE
-  regardless of reader speed. The pty stream still carries the trailing exit-code
-  sentinel (emitted after the burst, when the pty is calm), so driving stays
-  reliable. Do not also write the log from Python -- two writers would race.
+- **Serial rides a BACKPRESSURED unix socket, never a pty.** A pty is lossy: qemu DROPS
+  the serial bytes it cannot hand to a full pty, so when a verbose boot burst
+  (`systemcheck`'s ~40 checks) outruns the Python reader, qemu discards bytes -- and an
+  stdio-`logfile=` copy does NOT save the live driver, because `exec_line` matches on what
+  the READER saw, not the file. A dropped `DMSTART`/`DMRC` sentinel then strands the read
+  until the deadline: a check that PASSED (rc 0, present in the complete log) read as a
+  full-timeout FAIL. Fix: `dm-smbios-reader-image-test` passes
+  `dm-smbios-reader-qemu --serial-socket <path>`, wiring
+  `-chardev socket,id=dmserial,path=<path>,server=on,wait=on -serial chardev:...` (qemu is
+  the server). `start_qemu_backend` launches qemu, connects the socket, and drives it via
+  `serialdrive.from_fd` (fdspawn) -- identical to the vbox backend. `wait=on` makes qemu
+  BLOCK at startup until the driver connects, so no boot byte is emitted into a disconnected
+  socket (which would drop); the socket then BACKPRESSURES the UART (qemu blocks until the
+  reader drains), so nothing is ever dropped -- lossless from byte 0. Python owns the
+  lossless log via `fdspawn.logfile_read` (safe here: one writer, since qemu writes no
+  `logfile=` on the socket chardev). The `--serial-logfile` stdio path remains only for an
+  INTERACTIVE reader (`grub-menu-nav`'s expect/sendline menu nav) whose output never bursts.
 
 ## systemcheck in the boot test: skip environment/timing checks
 

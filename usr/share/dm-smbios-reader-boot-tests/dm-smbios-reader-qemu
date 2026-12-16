@@ -85,7 +85,19 @@ Usage: dm-smbios-reader-qemu --iso PATH [options]
                       through a slow pty keep a lossless capture: qemu logs each byte to the
                       file BEFORE the lossy pty write, so a verbose guest burst is never
                       truncated in the log even when the reader falls behind. No monitor is
-                      muxed in (the caller kills qemu directly).
+                      muxed in (the caller kills qemu directly). For an INTERACTIVE reader
+                      (expect/sendline menu nav) whose output never bursts; a sentinel/exec
+                      driver that reads a verbose boot MUST use --serial-socket instead, or
+                      the pty drop silently eats its match tokens. Mutually exclusive with
+                      --serial-socket.
+  --serial-socket PATH  emit-argv callers that need a LOSSLESS live read: wire the serial
+                      through a UNIX-socket chardev (qemu server, caller connects). qemu
+                      BLOCKS at startup until the caller connects (wait=on) and the socket
+                      then BACKPRESSURES the UART (qemu blocks until the reader drains)
+                      instead of dropping bytes into a full pty, so NOTHING is lost -- from
+                      the first boot byte through a verbose burst. The correct transport for
+                      a sentinel-driven boot test. The caller owns the lossless log (fdspawn
+                      logfile_read); qemu writes no logfile here. Excludes --serial-logfile.
   --timeout SECS      hard qemu time limit (default 1800)
   --direct-kernel     INTERNAL DEBUG (ISO only): extract kernel/initrd from the ISO, strip
                       'quiet'/'loglevel=0'/'splash' and DIRECT-boot the kernel, bypassing
@@ -170,6 +182,7 @@ smbios_append=''
 test_console=''
 firmware='bios'
 serial_logfile=''
+serial_socket=''
 
 while [ "$#" -gt 0 ]; do
    case "$1" in
@@ -226,6 +239,11 @@ while [ "$#" -gt 0 ]; do
       --serial-logfile)
          [ "$#" -ge 2 ] || { printf '%s\n' "dm-smbios-reader-qemu: --serial-logfile needs a value" >&2; exit 2; }
          serial_logfile="${2}"
+         shift 2
+         ;;
+      --serial-socket)
+         [ "$#" -ge 2 ] || { printf '%s\n' "dm-smbios-reader-qemu: --serial-socket needs a value" >&2; exit 2; }
+         serial_socket="${2}"
          shift 2
          ;;
       --timeout)
@@ -549,7 +567,22 @@ else
    ## (labwc). The current boot-test matrix is CLI-only (kicksecure-debug), so this is
    ## safe; if a GUI image is ever added and must boot headless, gate the GPU off for it.
    qemu_opts=(-machine "${machine}" "${accel_opts[@]}" -m "${memory}" -smp "${smp}" -nodefaults -no-reboot -vga none -device virtio-gpu-pci -display none)
-   if [ -n "${serial_logfile}" ]; then
+   if [ -n "${serial_socket}" ] && [ -n "${serial_logfile}" ]; then
+      printf '%s\n' "dm-smbios-reader-qemu: --serial-socket and --serial-logfile are mutually exclusive" >&2
+      exit 2
+   fi
+   if [ -n "${serial_socket}" ]; then
+      ## Backpressured serial: a UNIX socket (qemu is server; the caller connects after
+      ## start). Unlike an stdio chardev to a slow pty -- which qemu DROPS bytes into when
+      ## the pty fills, silently eating a sentinel driver's match tokens during a verbose
+      ## boot burst -- a socket blocks the UART until the reader drains, so NOTHING is lost.
+      ## The caller owns the lossless log (fdspawn logfile_read); qemu writes no logfile here
+      ## (one writer only). 'wait=on' so qemu BLOCKS at startup until the caller connects --
+      ## a disconnected socket chardev DROPS writes, so wait=off could lose the earliest boot
+      ## bytes in the pre-connect window; wait=on makes the capture lossless from byte 0. No
+      ## 'nodelay' -- that is TCP-Nagle only; a UNIX socket has no such buffering delay.
+      qemu_opts+=(-chardev "socket,id=dmserial,path=${serial_socket//,/,,},server=on,wait=on" -serial chardev:dmserial)
+   elif [ -n "${serial_logfile}" ]; then
       ## Lossless serial capture for a caller that reads the console through a slow pty
       ## (dm-smbios-reader-image-test spawns qemu under pexpect and drains it in Python). When that
       ## reader falls behind, the pty backend fills and qemu DROPS the serial bytes it

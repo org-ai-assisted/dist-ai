@@ -264,8 +264,9 @@ def merged_smbios_append(args):
     return " ".join(parts)
 
 
-def build_qemu_argv(args):
-    """Return the qemu argv by asking dm-smbios-reader-qemu to emit it (build-only, no boot)."""
+def build_qemu_argv(args, serial_socket):
+    """Return the qemu argv by asking dm-smbios-reader-qemu to emit it (build-only, no boot).
+    serial_socket is the UNIX-socket path the serial console is wired to (qemu server)."""
     cmd = [args.dm_smbios_reader_qemu]
     if args.disk:
         cmd += ["--disk", args.disk]
@@ -281,14 +282,12 @@ def build_qemu_argv(args):
     ## interactive user zsh (whose line editor corrupts programmatic input).
     cmd += ["--test-console"]
 
-    ## Lossless serial capture: we read the console through a pexpect pty, and a slow
-    ## reader lets qemu drop the serial bytes it cannot hand to a full pty (a verbose
-    ## systemcheck burst loses most of its output that way). Have qemu ALSO copy every
-    ## serial byte to the log file directly (a blocking regular-file write that never
-    ## drops), so the log is complete regardless of reader speed. We therefore do NOT
-    ## open/write the log from Python; qemu owns it.
-    if args.serial_log:
-        cmd += ["--serial-logfile", args.serial_log]
+    ## Lossless serial: wire the console to a UNIX socket (qemu server). A socket
+    ## BACKPRESSURES the UART -- qemu blocks until we drain it -- so a verbose boot burst
+    ## never drops bytes, unlike an stdio chardev to a pty (which qemu silently drops into
+    ## when the reader falls behind, eating the sentinel tokens exec_line waits on). We
+    ## connect it in start_qemu_backend and own the lossless log via fdspawn logfile_read.
+    cmd += ["--serial-socket", serial_socket]
 
     ## Merge the session cmdline with any caller-supplied --smbios-append (shared with
     ## the vbox backend via merged_smbios_append).
@@ -590,9 +589,9 @@ def run_checks(child, args, log):
     """
     import shlex
 
-    ## The backend-neutral serial drive (pexpect spawn/read loop + sentinel rc) lives in
+    ## The backend-neutral serial drive (pexpect read loop + sentinel rc) lives in
     ## serialdrive; this function keeps only the check plan + verdict. child is the
-    ## already-spawned pexpect child (qemu stdio or the vbox UART fdspawn).
+    ## already-spawned pexpect child -- a UART-socket fdspawn either way (qemu or vbox).
     session = serialdrive.SerialSession(child, args.timeout, log=log)
 
     ## 1) Wait for the login-free root shell. systemd's debug-shell binds it to the
@@ -718,55 +717,145 @@ def resolve_backend(args, log):
 
 
 def start_qemu_backend(args, log):
-    """Spawn qemu under pexpect; return (child, cleanup). cleanup SIGKILLs+reaps qemu
-    and removes the per-boot workdir dm-smbios-reader-qemu left for us (OVMF_VARS copy
-    or kernel/initrd extraction) so nothing leaks under /tmp."""
-    import pexpect
-    qemu_argv, qemu_workdir = build_qemu_argv(args)
+    """Launch qemu and drive its serial over a BACKPRESSURED UNIX socket (qemu is the
+    server; we connect). Return (child, cleanup); cleanup SIGKILLs+reaps qemu, closes the
+    socket, flushes the serial log, and removes the per-boot workdir dm-smbios-reader-qemu
+    left for us (OVMF_VARS copy / kernel+initrd extraction) so nothing leaks under /tmp.
 
-    def drop_workdir():
+    A socket, not an stdio pty: qemu DROPS serial bytes a full pty cannot take (a verbose
+    boot burst), silently eating the sentinel tokens exec_line waits on, which strands the
+    read until the deadline. A socket blocks the UART until we drain it, so the read is
+    lossless. Symmetric with start_vbox_backend, which drives VBox's UART socket the same
+    way (serialdrive.from_fd)."""
+    import socket
+    import tempfile
+    import time
+    import pexpect.fdpexpect
+
+    ## qemu creates the socket (server); keep it in a private dir we remove wholesale.
+    sock_dir = tempfile.mkdtemp(prefix="dm-smbios-reader-qemu-serial.")
+    sock_path = os.path.join(sock_dir, "serial.sock")
+    qemu_err_path = os.path.join(sock_dir, "qemu-stderr.log")
+    qemu_argv, qemu_workdir = build_qemu_argv(args, sock_path)
+
+    def drop_dirs():
         if qemu_workdir:
             safe_rmtree_workdir(qemu_workdir, log)
-
-    ## qemu owns the serial log (its chardev 'logfile='): a blocking regular-file copy
-    ## of every serial byte that never drops, so a verbose systemcheck burst is captured
-    ## in full even though the pexpect reader may fall behind and lose bytes to a full
-    ## pty. Truncate it up front so the artifact exists and an unwritable path fails
-    ## early. Do NOT also log the pexpect stream here -- two writers would race.
-    if args.serial_log:
-        try:
-            with open(args.serial_log, "wb"):
-                pass
-        except OSError as exc:
-            drop_workdir()
-            die_setup("cannot open --serial-log %s: %s" % (args.serial_log, exc))
+        safe_rmtree_workdir(sock_dir, log)
 
     print("dm-smbios-reader-image-test: spawning: %s"
           % " ".join(shlex.quote(token) for token in qemu_argv), file=sys.stderr)
+    ## qemu's own stderr (firmware/disk errors) does NOT ride the serial socket; capture it
+    ## so a qemu-level failure stays diagnosable (the serial log would be empty otherwise).
+    try:
+        qemu_err = open(qemu_err_path, "w+b")
+        proc = subprocess.Popen(
+            qemu_argv, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=qemu_err)
+    except OSError as exc:
+        drop_dirs()
+        die_setup("cannot spawn qemu %s: %s" % (qemu_argv[0], exc))
+
+    def reap_qemu():
+        try:
+            proc.kill()
+            proc.wait(timeout=10)
+        except Exception:
+            ## Best-effort kill -- qemu may already be dead; nothing to recover.
+            pass
+
+    def qemu_stderr_tail():
+        try:
+            qemu_err.flush()
+            with open(qemu_err_path, "r", encoding="utf-8", errors="replace") as handle:
+                return handle.read()[-2000:]
+        except OSError:
+            return ""
+
+    ## Connect the serial socket qemu listens on. qemu BLOCKS at startup until we connect
+    ## (chardev wait=on), so the listener is up immediately and the guest emits no serial
+    ## byte before we are attached -- the capture is lossless from byte 0. Bail the moment
+    ## qemu dies, so a boot that never created the socket is a prompt setup error (with
+    ## qemu's stderr), not a 30s stall.
+    sk = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    deadline = time.monotonic() + 30
+    while True:
+        try:
+            sk.connect(sock_path)
+            break
+        except OSError:
+            exited = proc.poll()
+            if exited is not None:
+                sk.close()
+                tail = qemu_stderr_tail()
+                qemu_err.close()
+                drop_dirs()
+                die_setup("qemu exited before its serial socket appeared (rc=%s)%s"
+                          % (exited, ("\n" + tail) if tail else ""))
+            if time.monotonic() >= deadline:
+                sk.close()
+                reap_qemu()
+                tail = qemu_stderr_tail()
+                qemu_err.close()
+                drop_dirs()
+                die_setup("qemu serial socket never appeared: %s%s"
+                          % (sock_path, ("\n" + tail) if tail else ""))
+            time.sleep(0.2)
+
     ## codec_errors="replace": read_nonblocking chops the stream at a byte count, so a
     ## multi-byte char straddling the boundary (or outright non-UTF-8 framing noise) is
     ## routine; strict decoding would raise inside wait_for() and escape as a traceback.
-    try:
-        child = pexpect.spawn(
-            qemu_argv[0], qemu_argv[1:], timeout=args.timeout,
-            encoding="utf-8", codec_errors="replace")
-    except pexpect.ExceptionPexpect as exc:
-        drop_workdir()
-        die_setup("cannot spawn qemu %s: %s" % (qemu_argv[0], exc))
+    child = pexpect.fdpexpect.fdspawn(
+        sk, timeout=args.timeout, encoding="utf-8", codec_errors="replace")
     ## Pace input: the guest zsh line editor mangles rapidly-sent lines; a small
     ## pre-send delay lets each line run before the next.
     child.delaybeforesend = 0.4
+    ## A socket backpressures the UART rather than dropping, so Python owns the lossless
+    ## serial log (no two-writer race the pty path warned of). Truncate up front so the
+    ## artifact exists and an unwritable path fails early.
+    log_fh = None
+    if args.serial_log:
+        try:
+            log_fh = open(args.serial_log, "w", encoding="utf-8")
+        except OSError as exc:
+            try:
+                child.close()
+            except Exception:
+                ## Best-effort teardown while already aborting on a setup failure.
+                pass
+            sk.close()
+            reap_qemu()
+            qemu_err.close()
+            drop_dirs()
+            die_setup("cannot open --serial-log %s: %s" % (args.serial_log, exc))
+        child.logfile_read = log_fh
 
     def cleanup():
-        ## Deterministically kill+reap qemu (close(force=True) SIGKILLs + waits) so
-        ## nothing lingers for the container init to force-reap as a spurious non-zero
-        ## step exit; the image boots with -snapshot, so a hard kill loses nothing.
+        ## Hard-kill+reap qemu so nothing lingers for the container init to force-reap as a
+        ## spurious non-zero step exit; the image boots with -snapshot, so a kill loses nothing.
         try:
-            child.close(force=True)
+            child.close()
         except Exception:
-            ## Best-effort kill in cleanup -- child may already be dead/closed; nothing to recover.
+            ## Best-effort teardown -- fdspawn child may already be closed/dead.
             pass
-        drop_workdir()
+        try:
+            sk.close()
+        except Exception:
+            ## Socket may already be closed by an earlier error path.
+            pass
+        reap_qemu()
+        if log_fh is not None:
+            try:
+                log_fh.close()
+            except Exception:
+                ## Flushing/closing the serial log on exit -- a closed handle is harmless.
+                pass
+        try:
+            qemu_err.close()
+        except Exception:
+            ## Closing the qemu-stderr capture on exit -- a closed handle is harmless.
+            pass
+        drop_dirs()
 
     return child, cleanup
 

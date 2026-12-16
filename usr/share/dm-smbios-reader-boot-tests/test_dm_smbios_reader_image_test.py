@@ -21,6 +21,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import signal
 import socket
 import subprocess
@@ -33,6 +34,7 @@ import pexpect
 import pytest
 
 HARNESS = Path(__file__).resolve().parent / 'dm-smbios-reader-image-test'
+QEMU = Path(__file__).resolve().parent / 'dm-smbios-reader-qemu'
 DMSERIAL = Path(__file__).resolve().parent / 'debug' / 'dmserial.py'
 
 ## dm-smbios-reader-image-test's documented exit codes (PASS = 0, FAIL = 5, SETUP = 2). The
@@ -46,16 +48,16 @@ def test_harness_present():
 
 
 def test_spawn_asks_for_lenient_decoding():
-    """The fix itself: the spawn call must not use pexpect's strict default."""
+    """The fix itself: EVERY serial fdspawn (qemu + vbox, both over a socket) must decode
+    leniently -- pexpect defaults to strict, which raises UnicodeDecodeError on a split or
+    invalid byte sequence and escapes as a traceback instead of a documented exit code."""
     source = HARNESS.read_text(encoding='utf-8')
-    match = re.search(r'child = pexpect\.spawn\((.*?)\)\n', source, re.DOTALL)
-    assert match, 'could not find the pexpect.spawn call in dm-smbios-reader-image-test'
-    call = match.group(1)
-    assert 'encoding="utf-8"' in call, 'spawn should still decode to str'
-    assert 'codec_errors="replace"' in call, (
-        "spawn must pass codec_errors='replace'; pexpect defaults to strict, "
-        'which raises UnicodeDecodeError on a split or invalid byte sequence'
-    )
+    calls = re.findall(r'pexpect\.fdpexpect\.fdspawn\((.*?)\)', source, re.DOTALL)
+    assert calls, 'could not find a pexpect.fdpexpect.fdspawn call in dm-smbios-reader-image-test'
+    for call in calls:
+        assert 'encoding="utf-8"' in call, 'fdspawn should decode to str: %r' % call
+        assert 'codec_errors="replace"' in call, (
+            "fdspawn must pass codec_errors='replace' (pexpect defaults to strict): %r" % call)
 
 
 def test_lenient_decoding_survives_invalid_utf8():
@@ -111,27 +113,41 @@ def test_dm_image_test_survives_split_multibyte(tmp_path):
     ## never a skip -- a skipped check reads as a pass and hides the gap.
     assert HARNESS.is_file(), f'dm-smbios-reader-image-test harness absent: {HARNESS}'
 
-    ## Stub dm-smbios-reader-qemu: ignores every argument and, on the --emit-argv call
-    ## dm-smbios-reader-image-test makes, prints (one token per line) the argv of a fake serial
-    ## source. 0377 is never valid UTF-8; 0303 alone is a truncated two-byte
-    ## sequence -- the exact shape a read-size boundary cut produces. dash printf
-    ## implements the POSIX octal form, so these become real bytes on the pty.
+    ## Stub dm-smbios-reader-qemu: on the --emit-argv call the harness makes, print (one
+    ## token per line) the argv of a fake serial SOURCE that mimics the real qemu socket
+    ## contract -- it BINDS the --serial-socket path as a server, accepts the harness's
+    ## connection, writes the bytes, then idles so no login prompt ever appears. 0377 is
+    ## never valid UTF-8; 0303 alone is a truncated two-byte sequence -- the exact shape a
+    ## read-size boundary cut produces -- so read_nonblocking must survive them via
+    ## codec_errors='replace' instead of raising UnicodeDecodeError inside wait_for().
+    ## ONE line: the emit-argv contract is one token per line, so the -c program must
+    ## contain no newline (only simple semicolon-joinable statements). b'...\xff\xc3...'
+    ## are python SOURCE escapes, decoded to raw bytes when the fake runs.
+    server_py = (
+        "import socket,sys,time; p=sys.argv[1];"
+        " s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); s.bind(p); s.listen(1);"
+        " c,_=s.accept(); c.sendall(b'start\\xff\\xc3 end\\n'); time.sleep(30)"
+    )
     stub = tmp_path / 'dm-smbios-reader-qemu'
     stub.write_text(
         "#!/bin/bash\n"
-        + r'''printf '%s\n' '/bin/sh' '-c' "printf 'start\377\303 end\n'; sleep 30"'''
-        + "\n"
+        "sock=''\n"
+        "while [ \"$#\" -gt 0 ]; do\n"
+        "  case \"$1\" in --serial-socket) sock=\"$2\"; shift 2;; *) shift;; esac\n"
+        "done\n"
+        "printf '%s\\n' python3 -c " + shlex.quote(server_py) + " \"$sock\"\n"
     )
     stub.chmod(0o755)
     disk = tmp_path / 'dummy.qcow2'
     disk.write_bytes(b'')
 
-    ## --target kvm pins the qemu backend: this exercises the qemu read loop, so
+    ## --target kvm pins the qemu backend: this exercises the qemu socket read loop, so
     ## auto-resolution (vbox when VBoxManage is installed and /dev/kvm is unusable)
-    ## must not divert it on a host that happens to have VirtualBox.
+    ## must not divert it on a host that happens to have VirtualBox. --timeout 10 leaves
+    ## headroom for the socket connect + the fake's python startup before the boot deadline.
     proc = subprocess.run(
         [str(HARNESS), '--disk', str(disk), '--dm-smbios-reader-qemu', str(stub),
-         '--target', 'kvm', '--timeout', '8'],
+         '--target', 'kvm', '--timeout', '10'],
         capture_output=True, text=True, timeout=90, check=False,
     )
     tail = proc.stderr[-2000:]
@@ -142,6 +158,32 @@ def test_dm_image_test_survives_split_multibyte(tmp_path):
     assert proc.returncode == FAIL_RC, (
         'expected documented FAIL=%d (login prompt never appeared), got rc=%d\n'
         'stderr tail:\n%s' % (FAIL_RC, proc.returncode, tail))
+
+
+def test_qemu_serial_wired_over_backpressured_socket(tmp_path):
+    """REGRESSION (task #13): dm-smbios-reader-qemu must wire the serial console over a
+    BACKPRESSURED unix socket (qemu server), NOT a lossy stdio-to-pty chardev.
+
+    qemu DROPS serial bytes a full pty cannot take during a verbose boot burst, eating the
+    DMSTART/DMRC sentinels exec_line waits on -- so a check that passed (rc 0, present in
+    qemu's complete logfile) was stranded as a full-timeout FAIL across all legs. A socket
+    blocks the UART until the reader drains, losing nothing. FAILS on the old wiring, which
+    had no --serial-socket and emitted an 'stdio,id=dmserial' chardev the pty drops from."""
+    assert QEMU.is_file(), 'dm-smbios-reader-qemu absent: %s' % QEMU
+    disk = tmp_path / 'dummy.qcow2'
+    disk.write_bytes(b'')
+    sock = tmp_path / 'serial.sock'
+    proc = subprocess.run(
+        [str(QEMU), '--emit-argv', '--disk', str(disk),
+         '--serial-socket', str(sock), '--test-console'],
+        capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, 'emit-argv failed:\n%s' % proc.stderr[-2000:]
+    argv = proc.stdout
+    ## backpressured socket serial, qemu as server (one token per line, so substring match)
+    assert ('socket,id=dmserial,path=%s,server=on' % sock) in argv, argv
+    ## never the droppable stdio chardev
+    assert 'stdio,id=dmserial' not in argv, (
+        'serial must not ride a droppable stdio pty:\n%s' % argv)
 
 
 def _load_dmserial():
@@ -405,7 +447,7 @@ def test_safe_rmtree_workdir(tmp_path, monkeypatch):
 
 def test_missing_qemu_binary_maps_to_setup(tmp_path):
     ## A stub dm-smbios-reader-qemu emits an argv whose qemu binary (argv[0]) does not exist, so
-    ## pexpect.spawn raises pexpect.ExceptionPexpect. That is a setup error -- the
+    ## subprocess.Popen raises FileNotFoundError (an OSError). That is a setup error -- the
     ## harness must exit SETUP(2), not let the exception escape as exit 1.
     stub = tmp_path / 'dm-smbios-reader-qemu'
     stub.write_text(
@@ -466,7 +508,7 @@ def test_emit_argv_preserves_empty_token(tmp_path):
     args = types.SimpleNamespace(
         dm_smbios_reader_qemu=str(stub), disk=str(disk), iso=None, arch="", firmware="",
         serial_log="", session="user", smbios_append="", dm_smbios_reader_qemu_args=[])
-    argv, _workdir = m.build_qemu_argv(args)
+    argv, _workdir = m.build_qemu_argv(args, '/run/dm-smbios-reader-serial.sock')
     assert argv == ['qemu-system-x86_64', '', '-m', '512'], argv
 
 
