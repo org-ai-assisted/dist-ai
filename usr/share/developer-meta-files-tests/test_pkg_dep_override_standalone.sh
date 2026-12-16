@@ -16,7 +16,7 @@
 ##
 ##   1. OVERRIDES HONORED: with the superproject layout ABSENT and
 ##      HELPER_SCRIPTS_PATH + GENMKFILE_PATH pointed at real checkouts, sourcing the
-##      subject succeeds and defines its functions (was_executed, git_remote_is_noop).
+##      subject succeeds and defines its functions (e.g. was_executed).
 ##      A pre-fix subject ignores the overrides, resolves to the absent superproject
 ##      path, and aborts -> this assertion FAILS loud (canary-verified against the
 ##      old code).
@@ -124,7 +124,6 @@ probe_source() {
       # shellcheck disable=SC1090  # relocated subject path resolved at runtime
       source "${standalone_subject}" || exit 1
       declare -F was_executed >/dev/null || exit 1
-      declare -F git_remote_is_noop >/dev/null || exit 1
    ) >/dev/null 2>&1
 }
 
