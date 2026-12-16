@@ -41,7 +41,10 @@ if [ -z "${SECURITY_MISC_REPO:-}" ] \
 fi
 export SECURITY_MISC_REPO
 
-src_dir="${SECURITY_MISC_REPO}/usr/src/security-misc"
+## Canonicalize to absolute: a relative SECURITY_MISC_REPO would make the
+## clean-name symlink (created in a /tmp build dir) point at a path relative to
+## that build dir, dangling -> gcc "header not found".
+src_dir="$(readlink --canonicalize -- "${SECURITY_MISC_REPO}/usr/src/security-misc")"
 
 build_dir="$(mktemp --directory)"
 ## invoked indirectly via 'trap ... EXIT'

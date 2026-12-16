@@ -110,7 +110,10 @@ for _i in {1..5}; do
   if ! kill -0 "${backend_pid}" 2>/dev/null; then
     printf '%s\n' "::error::fm-shim-backend exited during startup"
     cat -- "${backend_log}" || true
-    wait "${backend_pid}" 2>/dev/null
+    ## Guard the reap: under errexit a non-zero child status from wait would
+    ## abort the inner script here (before 'exit 1'), and the outer timeout
+    ## wrapper could then misread the startup failure as a clean budget timeout.
+    wait "${backend_pid}" 2>/dev/null || true
     exit 1
   fi
   name_owner="$(dbus-send --session --print-reply --dest=org.freedesktop.DBus \
@@ -153,8 +156,21 @@ rc=0
 ##     anyway - we want every error reported.
 ## -I  iterations per method.
 ## -v  verbose per-method progress.
-timeout --preserve-status "${seconds}" \
-  dfuzzer \
+##
+## Explicit /usr/local/bin/dfuzzer (where dfuzzer-build.sh installs the pinned
+## build), never a bare 'dfuzzer' that PATH could resolve to a distro package or
+## a stale/stub binary on a persistent runner.
+##
+## No 'timeout --preserve-status': with it, timeout exits 128+SIGTERM (143) on
+## expiry, which the budget case below would misread as a dfuzzer crash. Plain
+## timeout returns 124 on expiry and passes dfuzzer's own status through
+## otherwise (0 clean, 2 crash-finding). The budget is a SAFETY cap: the small
+## FileManager1 surface finishes well within it, so dfuzzer exits on its own and
+## its real crash status is used -- a timeout means fuzzing was cut short, not a
+## clean pass (keep the budget >> the natural runtime so a late crash is not
+## killed before dfuzzer maps it to exit 2).
+timeout "${seconds}" \
+  /usr/local/bin/dfuzzer \
     -n org.freedesktop.FileManager1 \
     -o /org/freedesktop/FileManager1 \
     -s \
@@ -181,10 +197,12 @@ case "${rc}" in
     printf '%s\n' "dfuzzer: completed cleanly; no crashes / exceptions detected."
     ;;
   124)
-    ## 'timeout --preserve-status' surfaces 124 when the wall-
-    ## clock budget is reached. Treat as 'budget reached, no
-    ## crash detected within window'.
-    printf '%s\n' "dfuzzer: ${dfuzzer_seconds}s budget reached; no crash detected within window."
+    ## timeout returns 124 when the wall-clock budget is reached. Fuzzing was cut
+    ## short (not a clean completion): no crash was seen in the window, but a
+    ## crash in the final seconds can be missed (dfuzzer sleeps before it maps a
+    ## fault to exit 2). Warn loudly and pass -- budget-bounded fuzzing is
+    ## best-effort coverage, and on the small surface this budget is rarely hit.
+    printf '%s\n' "::warning::dfuzzer: ${dfuzzer_seconds}s budget reached; fuzzing INCOMPLETE (no crash seen in window; raise DFUZZER_SECONDS if this recurs)."
     rc=0
     ;;
   *)

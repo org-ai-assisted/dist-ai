@@ -47,11 +47,18 @@ fi
 ## helper consumes. ALLOW_LOCAL satisfies their CI guard -- this dist-ai runner
 ## IS the controlled entry point (CI sets CI=true anyway).
 cd -- "${SECURITY_MISC_REPO}"
+if [ ! -x ci/codeql-prepare.sh ]; then
+   printf '%s\n' "${0##*/}: FAIL: ${SECURITY_MISC_REPO}/ci/codeql-prepare.sh missing or not executable." >&2
+   exit 1
+fi
 ./ci/codeql-prepare.sh
 export ALLOW_LOCAL='true'
 
-if ! type -P dfuzzer >/dev/null; then
-   bash -- "${tests_dir}/dfuzzer-build.sh"
-fi
+## Always build the pinned dfuzzer. Skipping when 'dfuzzer' is already on PATH
+## would silently run an unpinned distro build or a stale/stub binary left by a
+## prior run on a persistent runner -- a false pass that never fuzzes the pinned
+## source. dfuzzer-build.sh verifies tag+commit and installs to
+## /usr/local/bin/dfuzzer (idempotent: private mktemp build dir).
+bash -- "${tests_dir}/dfuzzer-build.sh"
 
 bash -- "${tests_dir}/dfuzzer-run.sh"

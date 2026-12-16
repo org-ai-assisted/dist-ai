@@ -734,10 +734,20 @@ wire() {
          wire_env=( "PRIVLEAP_REPO=$( pkg_dir privleap )" )
          ;;
       security-misc)
-         ## The suite reads security-misc's shipped ssh config + ssh-audit
-         ## policies and drives the shipped ssh-audit-test tool, all from the
-         ## checkout, via SECURITY_MISC_REPO.
-         wire_env=( "SECURITY_MISC_REPO=$( pkg_dir security-misc )" )
+         ## Suites read security-misc's shipped config/tools from the checkout
+         ## via SECURITY_MISC_REPO. REMOUNT_SECURE_BIN: the userns check-no-write
+         ## payload's overridable subject (the registry lint requires every
+         ## '<NAME>_BIN' a payload reads be wired here). HELPER_SCRIPTS_PATH:
+         ## fm_shim_frontend (fuzz) imports stdisplay/guimessages and
+         ## permission-hardener (root) sources helper-scripts; the entrypoints
+         ## derive PATH/PYTHONPATH from it.
+         wire_env=(
+            "SECURITY_MISC_REPO=$( pkg_dir security-misc )"
+            "REMOUNT_SECURE_BIN=$( pkg_dir security-misc )/usr/bin/remount-secure#security-misc-shared"
+         )
+         if [ -n "${hs}" ]; then
+            wire_env+=( "HELPER_SCRIPTS_PATH=${hs}" )
+         fi
          ;;
       pyte)
          ## pyte lives in its own repo (a --component checkout of the

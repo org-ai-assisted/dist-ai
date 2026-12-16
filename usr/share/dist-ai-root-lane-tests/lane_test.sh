@@ -54,7 +54,11 @@ work="$(mktemp --directory)"
 cleanup() { safe-rm --recursive --force -- "${work}"; }
 trap cleanup EXIT
 
-dist_ai_root="$(readlink --canonicalize -- "${self_dir}/../../..")"
+## Derive the dist-ai root from the LANE under test, not self_dir: when this test
+## runs installed (/usr/share/dist-ai-root-lane-tests, no ci/ shipped) with a
+## DIST_AI_ROOT_LANE_SCRIPT override, self_dir/../../.. is /usr (no loader),
+## while the lane's own root (<root>/ci/dist-ai-root-lane.sh) has it.
+dist_ai_root="$(readlink --canonicalize -- "$(dirname -- "${lane}")/..")"
 
 ## No dm-consumer.yml -> empty, no error (the early-return path, needs no yq).
 no_cfg="${work}/no-cfg"
@@ -77,6 +81,15 @@ if type -P yq >/dev/null; then
 else
    printf '%s\n' "note: yq absent; skipping the dm-consumer.yml parse assertion" >&2
 fi
+
+## Injection/charset guard: valid_apt_packages drops every token that is not a
+## Debian package name before the root apt-get install (an option, a local
+## '.deb', a '/'-path, a trailing-'-' remove modifier, a glob). Same regex as the
+## canonical ci/dm-consumer-apt-packages.sh union validator -- this is its drift
+## guard: if either regex changes, this assertion catches the divergence.
+inj="$(printf '%s' '-o DPkg::Pre-Invoke::=pwn ./evil.deb util-linux- *.deb good-pkg g++' \
+   | valid_apt_packages | tr '\n' ' ')"
+check 'valid_apt_packages drops injection/non-package tokens' test "${inj}" = 'good-pkg g++ '
 
 ## no-op path: a component with no '-tests-root' runner must exit 0 with a loud
 ## message and reach NO sudo/apt. A fake 'sudo' shim (prepended to PATH, so real

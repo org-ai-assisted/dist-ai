@@ -57,10 +57,17 @@ stub_dir="$(mktemp --directory -t rs-override-stub.XXXXXX)"
 helper_dir="$(mktemp --directory -t rs-override-helper.XXXXXX)"
 dropin_dir="$(mktemp --directory -t rs-override-dropin.XXXXXX)"
 run_dir="$(mktemp --directory -t rs-override-run.XXXXXX)"
+## Real mountpoint dirs the override targets. Production remount_secure
+## short-circuits (returns, recording no mount) when 'test -d "${mount_folder}"'
+## is false, and 'test -d' is a shell builtin the PATH stubs cannot intercept.
+## Hardcoding /opt + /srv reddened the suite on any host lacking them; create our
+## own so the test is hermetic.
+mp_opt="$(mktemp --directory -t rs-override-opt.XXXXXX)"
+mp_srv="$(mktemp --directory -t rs-override-srv.XXXXXX)"
 mount_log="$(mktemp -t rs-override-mount.XXXXXX)"
 cleanup() {
   safe-rm --recursive --force -- \
-    "${stub_dir}" "${helper_dir}" "${dropin_dir}" "${run_dir}"
+    "${stub_dir}" "${helper_dir}" "${dropin_dir}" "${run_dir}" "${mp_opt}" "${mp_srv}"
   safe-rm --force -- "${mount_log}"
 }
 trap cleanup EXIT
@@ -101,15 +108,15 @@ STUB
 
 ## Drop-in: redefine '_opt' to HARDEN (add noexec,ro) and '_srv' to RELAX
 ## (drop nodev). '/etc' is left alone as the untouched baseline.
-cat > "${dropin_dir}/50_override.conf" <<'CONF'
+cat > "${dropin_dir}/50_override.conf" <<CONF
 remount_secure_level=3
 _opt() {
-  mount_folder="/opt"
+  mount_folder="${mp_opt}"
   intended_mount_options="nosuid,nodev,noexec,ro"
   remount_secure
 }
 _srv() {
-  mount_folder="/srv"
+  mount_folder="${mp_srv}"
   intended_mount_options="nosuid"
   remount_secure
 }
@@ -126,11 +133,11 @@ PATH="${stub_dir}:${PATH}" \
 log="$(cat -- "${mount_log}")"
 [ -n "${log}" ] || fail "no mount invocations recorded (dispatch did not run)."
 
-opt_line="$(printf '%s\n' "${log}" | grep -- ' /opt$')" || fail "no /opt mount recorded."
+opt_line="$(printf '%s\n' "${log}" | grep -F -- " ${mp_opt}")" || fail "no opt-override mount recorded."
 assert_contains 'opt override hardens' "${opt_line}" 'nosuid,nodev,noexec,ro'
 
-srv_line="$(printf '%s\n' "${log}" | grep -- ' /srv$')" || fail "no /srv mount recorded."
-assert_contains 'srv override relaxes' "${srv_line}" 'remount,nosuid /srv'
+srv_line="$(printf '%s\n' "${log}" | grep -F -- " ${mp_srv}")" || fail "no srv-override mount recorded."
+assert_contains 'srv override relaxes' "${srv_line}" "remount,nosuid ${mp_srv}"
 assert_absent 'srv override dropped nodev' "${srv_line}" 'nodev'
 
 etc_line="$(printf '%s\n' "${log}" | grep -- ' /etc$')" || fail "no /etc mount recorded."

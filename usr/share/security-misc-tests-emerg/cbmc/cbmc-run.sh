@@ -37,7 +37,10 @@ shopt -s shift_verbose
 export LC_ALL=C
 
 here="$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")"
-src_dir="${SECURITY_MISC_REPO:-}/usr/src/security-misc"
+## Canonicalize to absolute: a relative SECURITY_MISC_REPO would make the
+## clean-name symlink (created in a /tmp include dir) dangle -> cbmc "header not
+## found".
+src_dir="$(readlink --canonicalize -- "${SECURITY_MISC_REPO:-}/usr/src/security-misc")"
 
 ## Clean-named symlink so a harness can #include the '#tag'-suffixed header.
 inc_dir="$(mktemp -d)"

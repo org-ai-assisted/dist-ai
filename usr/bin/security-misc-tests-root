@@ -58,11 +58,13 @@ fi
 passed=0
 failed=0
 skipped=0
+ran=0
 rc=0
 
-## Shell payloads: permission-hardener parsing + remount-secure --check no-write.
+## Shell payloads: permission-hardener parsing.
 shopt -s nullglob
 for payload in "${tests_dir}"/*_test.sh; do
+   ran=$(( ran + 1 ))
    payload_rc=0
    bash -- "${payload}" || payload_rc=$?
    if [ "${payload_rc}" -eq 0 ]; then
@@ -73,25 +75,49 @@ for payload in "${tests_dir}"/*_test.sh; do
    printf '%s\n' "FAIL: security-misc-tests-root: '${payload##*/}' exited ${payload_rc}." >&2
    rc=1
 done
+shopt -u nullglob
 
-## Keyboard hotplug: needs /dev/uinput. Load the module best-effort (we are root);
-## if the capability is genuinely absent (a kernel without uinput), skip JUST this
-## test loudly rather than fail -- the rest of the suite still gates.
-modprobe uinput 2>/dev/null || true
-if [ -e /dev/uinput ]; then
-   kb_rc=0
-   "${tests_dir}/test_keyboard_hotplug.py" || kb_rc=$?
-   if [ "${kb_rc}" -eq 0 ]; then
-      passed=$(( passed + 1 ))
-   else
-      failed=$(( failed + 1 ))
-      printf '%s\n' "FAIL: security-misc-tests-root: 'test_keyboard_hotplug.py' exited ${kb_rc}." >&2
-      rc=1
-   fi
+## Keyboard hotplug: needs /dev/uinput. A broken install (missing/non-exec
+## payload) is an environment bug -> FAIL loud.
+kb_test="${tests_dir}/test_keyboard_hotplug.py"
+if [ ! -x "${kb_test}" ]; then
+   printf '%s\n' "FAIL: security-misc-tests-root: '${kb_test##*/}' missing or not executable (broken install of ${tests_dir})." >&2
+   rc=1
 else
-   skipped=$(( skipped + 1 ))
-   printf '%s\n' "SKIP: security-misc-tests-root: 'test_keyboard_hotplug.py' -- /dev/uinput absent (uinput kernel module unavailable)." >&2
-   ## style-ok: allow-skip: /dev/uinput unavailable -- kernel capability absent in this environment
+   ## Load uinput best-effort (we are root). The bare-runner root lane loads it
+   ## deliberately (dist-ai-root-lane.sh), so under DIST_AI_ROOT_LANE a missing
+   ## /dev/uinput is a lane/env regression -> FAIL, never a silent skip (mirrors
+   ## the userns lane's DIST_AI_USERNS_LANE fail-closed). Off-lane (OVH sandbox,
+   ## or a kernel genuinely without uinput) skip JUST this test loudly.
+   modprobe uinput 2>/dev/null || true
+   if [ -e /dev/uinput ]; then
+      ran=$(( ran + 1 ))
+      kb_rc=0
+      "${kb_test}" || kb_rc=$?
+      if [ "${kb_rc}" -eq 0 ]; then
+         passed=$(( passed + 1 ))
+      else
+         failed=$(( failed + 1 ))
+         printf '%s\n' "FAIL: security-misc-tests-root: 'test_keyboard_hotplug.py' exited ${kb_rc}." >&2
+         rc=1
+      fi
+   elif [ "${DIST_AI_ROOT_LANE:-}" = "1" ]; then
+      ran=$(( ran + 1 ))
+      failed=$(( failed + 1 ))
+      printf '%s\n' "FAIL: security-misc-tests-root: /dev/uinput absent on the root lane (which loads uinput) -- lane/env regression, not a skip." >&2
+      rc=1
+   else
+      skipped=$(( skipped + 1 ))
+      printf '%s\n' "SKIP: security-misc-tests-root: 'test_keyboard_hotplug.py' -- /dev/uinput absent (uinput kernel module unavailable)." >&2
+      ## style-ok: allow-skip: /dev/uinput unavailable -- kernel capability absent off the root lane
+   fi
+fi
+
+## Zero-tests-ran guard: a broken install (empty tests_dir) must FAIL loud, never
+## report a green "0 pass" (the silent-pass the sibling runners also guard).
+if [ "${ran}" -eq 0 ]; then
+   printf '%s\n' "FAIL: security-misc-tests-root: no test payloads ran (broken install of ${tests_dir})." >&2
+   rc=1
 fi
 
 printf '%s\n' "security-misc-tests-root: ${passed} pass, ${failed} fail, ${skipped} skip"

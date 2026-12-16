@@ -32,17 +32,45 @@ else
 fi
 
 ## The property test imports security-misc's fm_shim_frontend python package from
-## the checkout, so a checkout is REQUIRED. Absent it, security-misc is not
-## present to test -- an OPTIONAL target, so skip cleanly.
+## the checkout, so a checkout is REQUIRED. The genmkfile checkout names the
+## package files 'NAME#security-misc-shared', which python cannot import, so key
+## the presence check on the real suffixed source (the clean name does not exist
+## in the checkout). Absent -> security-misc not checked out, an OPTIONAL target
+## -> skip cleanly.
 py_tree="${SECURITY_MISC_REPO:-}/usr/lib/python3/dist-packages"
+pkg_src="${py_tree}/fm_shim_frontend"
 if [ -z "${SECURITY_MISC_REPO:-}" ] \
-   || [ ! -d "${py_tree}/fm_shim_frontend" ]; then
+   || [ ! -e "${pkg_src}/fm_shim_frontend.py#security-misc-shared" ]; then
    printf '%s\n' "${0##*/}: SKIP: security-misc not present (no SECURITY_MISC_REPO checkout)" >&2
    ## style-ok: allow-skip: security-misc not checked out -- optional target
    exit 77
 fi
 
-export PYTHONPATH="${py_tree}${PYTHONPATH:+:${PYTHONPATH}}"
+## Expose clean module names WITHOUT mutating the (possibly read-only) checkout:
+## symlink each 'NAME#security-misc-shared' in the package dir to its stripped
+## NAME inside a private temp package, and import from there. Putting this tree
+## FIRST on PYTHONPATH also guarantees the checkout wins over any installed copy
+## (else python silently imports the installed package -> false coverage).
+clean_tree="$(mktemp --directory)"
+## invoked indirectly via 'trap ... EXIT'
+# shellcheck disable=SC2317
+cleanup() {
+   safe-rm --recursive --force -- "${clean_tree}"
+}
+trap cleanup EXIT
+mkdir -- "${clean_tree}/fm_shim_frontend"
+shopt -s nullglob
+for tagged in "${pkg_src}/"*'#security-misc-shared'; do
+   base="${tagged##*/}"
+   ln --symbolic -- "${tagged}" "${clean_tree}/fm_shim_frontend/${base%#security-misc-shared}"
+done
+shopt -u nullglob
+
+## fm_shim_frontend imports stdisplay + guimessages from helper-scripts (clean
+## names there) and PyQt5 (apt). HELPER_SCRIPTS_PATH is wired by dist-ai-tests-all;
+## the root lane / userns lane wire it too.
+hs_py="${HELPER_SCRIPTS_PATH:-}/usr/lib/python3/dist-packages"
+export PYTHONPATH="${clean_tree}${HELPER_SCRIPTS_PATH:+:${hs_py}}${PYTHONPATH:+:${PYTHONPATH}}"
 
 rc=0
 python3 -m pytest --import-mode=importlib -q "${tests_dir}" "$@" || rc=$?

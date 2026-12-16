@@ -60,6 +60,20 @@ consumer_apt_packages() {
    printf '%s' "${line#apt_packages=}"
 }
 
+## Filter a whitespace-separated package list to the Debian package-name charset,
+## dropping anything else to stderr. The list is spliced into a root 'apt-get
+## install', where apt reads an option ('-o Foo=bar'), a '/'-bearing or '.deb'
+## argument (an unsigned LOCAL package -> maintainer scripts as root), a trailing
+## '-' (REMOVE), or a glob -- so an unvalidated component dm-consumer.yml value
+## is an injection / accidental-removal vector. Same regex as the canonical
+## ci/dm-consumer-apt-packages.sh union validator (kept in sync by lane_test.sh).
+valid_apt_packages() {
+   tr ' ' '\n' | awk '
+      /^[a-z0-9][a-z0-9+.-]*[a-z0-9+]$/ && !/[.]deb$/ { print; next }
+      NF { printf "WARN: dropping invalid apt-package name: %s\n", $0 > "/dev/stderr" }
+   '
+}
+
 main() {
    local component
    component="${DIST_AI_ROOT_COMPONENT:-}"
@@ -68,6 +82,13 @@ main() {
       ## so DIST_AI_ROOT_COMPONENT is the off-CI / unit-test hook.
       : "${GITHUB_REPOSITORY:?set DIST_AI_ROOT_COMPONENT, or run under CI}"
       component="${GITHUB_REPOSITORY##*/}"
+   fi
+   ## The component is interpolated into a runner path executed as root; a stray
+   ## '/' or '..' (a typo'd override) would traverse out of usr/bin. Constrain it
+   ## to the GitHub repo-name charset before it reaches any path.
+   if [[ ! "${component}" =~ ^[a-z0-9][a-z0-9._-]*$ ]]; then
+      printf '%s\n' "FATAL: refusing suspicious component name '${component}' (expected [a-z0-9._-])." >&2
+      return 1
    fi
 
    local script_dir dist_ai_root runner
@@ -95,25 +116,34 @@ main() {
    local -a apt_base=( python3-pytest util-linux safe-rm yq )
    local comp_pkgs
    sudo apt-get update --quiet
-   sudo apt-get install --yes --no-install-recommends "${apt_base[@]}"
+   sudo apt-get install --yes --no-install-recommends -- "${apt_base[@]}"
    comp_pkgs="$(consumer_apt_packages "${comp_root}" "${dist_ai_root}")"
+   local -a comp_pkg_arr=()
    if [ -n "${comp_pkgs}" ]; then
-      # shellcheck disable=SC2086  ## deliberate word-split of the package list
-      sudo apt-get install --yes --no-install-recommends ${comp_pkgs}
+      mapfile -t comp_pkg_arr < <(printf '%s' "${comp_pkgs}" | valid_apt_packages)
+   fi
+   if [ "${#comp_pkg_arr[@]}" -gt 0 ]; then
+      sudo apt-get install --yes --no-install-recommends -- "${comp_pkg_arr[@]}"
    fi
 
    ## helper-scripts runtime at the absolute /usr/libexec path some subjects
    ## source (e.g. permission-hardener), plus the per-suite env bases.
-   local -a run_env=( "${comp_upper}_REPO=${comp_root}" )
+   ## DIST_AI_ROOT_LANE=1: this lane loads the root capabilities (userns, uinput),
+   ## so a '<component>-tests-root' suite that finds a capability it NEEDS absent
+   ## must FAIL loud, never skip (mirrors the userns lane's DIST_AI_USERNS_LANE).
+   ## A fixed secure root PATH (not the unprivileged caller's) so sbin-only root
+   ## tools (modprobe/sysctl/setcap) resolve and no user-writable dir is inherited.
+   local root_path='/usr/local/sbin:/usr/local/bin:/usr/sbin:/sbin:/usr/bin:/bin'
+   local -a run_env=( "${comp_upper}_REPO=${comp_root}" "DIST_AI_ROOT_LANE=1" )
    if [ -d "${hs_root}/usr/libexec/helper-scripts" ]; then
       sudo bash -- "${dist_ai_root}/ci/dist-ai-tests-ci-hs-runtime.sh" "${hs_root}"
       run_env+=(
          "HELPER_SCRIPTS_PATH=${hs_root}"
-         "PATH=${hs_root}/usr/bin:${PATH}"
-         "PYTHONPATH=${hs_root}/usr/lib/python3/dist-packages${PYTHONPATH:+:${PYTHONPATH}}"
+         "PATH=${hs_root}/usr/bin:${root_path}"
+         "PYTHONPATH=${hs_root}/usr/lib/python3/dist-packages"
       )
    else
-      run_env+=( "PATH=${PATH}" )
+      run_env+=( "PATH=${root_path}" )
    fi
 
    ## Run the component's root suite AS ROOT with the subject + helper bases wired.

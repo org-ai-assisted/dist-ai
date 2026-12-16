@@ -112,6 +112,24 @@ class RemountCheckNoWriteTest(unittest.TestCase):
              "remount_secure_cmdline_file": "/dev/null"})
         self._assert_audit_ran_no_write("bare --check", out)
 
+    def test_check_under_unwritable_runtime_dir(self) -> None:
+        ## The audit contract is "runs while /run is read-only." Point the runtime
+        ## dir under the real-root-owned /run, which the --map-root-user process
+        ## CANNOT create into (its owner uid is outside the mapping -- the same
+        ## reason the pre-fix hardcoded /run/remount-secure aborted). A correct
+        ## audit never writes, so --check still runs to completion; ANY write
+        ## attempt (create, OR create-then-delete) aborts before the markers. This
+        ## catches the create-and-delete shape the writable-temp exists() check in
+        ## the two tests above would miss.
+        unwritable = "/run/remount-secure-check-test-%d" % os.getpid()
+        out = self._run_check({"remount_secure_runtime_dir": unwritable}, "3")
+        for needle in ("INFO: --check (audit only)", "INFO: level 3/3"):
+            self.assertIn(
+                needle, out,
+                "audit did not complete with an unwritable runtime dir %r -- a "
+                "write on the --check path breaks the read-only-/run contract.\n"
+                "output:\n%s" % (unwritable, out))
+
 
 if __name__ == "__main__":
     unittest.main()

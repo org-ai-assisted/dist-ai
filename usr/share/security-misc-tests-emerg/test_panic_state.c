@@ -22,9 +22,11 @@
 #include <string.h>
 
 static int failures = 0;
+static int checks = 0;
 
 #define CHECK(cond, msg)                                                    \
   do {                                                                      \
+    checks++;                                                               \
     if (!(cond)) {                                                          \
       fprintf(stderr, "FAIL: %s\n", (msg));                                 \
       failures++;                                                           \
@@ -119,7 +121,7 @@ int main(void) {
   }
 
   if (failures == 0) {
-    printf("PASS: test_panic_state (%d checks ok).\n", 11);
+    printf("PASS: test_panic_state (%d checks ok).\n", checks);
     return 0;
   }
   fprintf(stderr, "FAIL: test_panic_state had %d failing checks.\n", failures);

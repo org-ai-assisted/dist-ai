@@ -37,8 +37,6 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
-## style-ok: no-tmp-hardcode  (ephemeral CI build clone under /tmp/dfuzzer)
-
 if [ "${CI:-}" != "true" ] && [ "${ALLOW_LOCAL:-}" != "true" ]; then
   printf '%s\n' "${BASH_SOURCE[0]}: refusing to run outside CI. Set ALLOW_LOCAL=true to override." >&2
   exit 1
@@ -47,21 +45,29 @@ fi
 DFUZZER_TAG="${DFUZZER_TAG:-v2.6}"
 DFUZZER_COMMIT="${DFUZZER_COMMIT:-a955a80f7dd20fd7aeffad91da1c495aab5dbbd3}"
 
-## Idempotent on a persistent runner/sandbox: a prior partial build leaves
-## /tmp/dfuzzer behind, and 'git clone' refuses a non-empty destination. Clear it
-## first so a re-run cannot fail on stale state.
-safe-rm --recursive --force -- /tmp/dfuzzer
+## Private per-run build dir: a fresh mktemp -d (not a predictable /tmp/dfuzzer)
+## means a re-run cannot fail on stale state, cannot be pre-created by another
+## user to hijack the clone (install from an attacker-seeded tree) or to DoS the
+## clone on a sticky /tmp, and the clone always lands in an empty dir.
+build_dir="$(mktemp --directory)"
+## invoked indirectly via 'trap ... EXIT'
+# shellcheck disable=SC2317
+cleanup() {
+  safe-rm --recursive --force -- "${build_dir}"
+}
+trap cleanup EXIT
+src="${build_dir}/dfuzzer"
 
 git clone --depth 1 --branch "${DFUZZER_TAG}" \
-  https://github.com/dbus-fuzzer/dfuzzer /tmp/dfuzzer
+  https://github.com/dbus-fuzzer/dfuzzer "${src}"
 
-dfuzzer_actual_commit="$(git -C /tmp/dfuzzer rev-parse --verify HEAD)"
+dfuzzer_actual_commit="$(git -C "${src}" rev-parse --verify HEAD)"
 if [ "${dfuzzer_actual_commit}" != "${DFUZZER_COMMIT}" ]; then
   printf '%s\n' "${BASH_SOURCE[0]}: dfuzzer tag ${DFUZZER_TAG} resolved to ${dfuzzer_actual_commit}, expected ${DFUZZER_COMMIT} -- refusing (tag moved?)." >&2
   exit 1
 fi
 
-meson setup --buildtype=release /tmp/dfuzzer/build /tmp/dfuzzer
-ninja -C /tmp/dfuzzer/build -v
-sudo install -m 0755 /tmp/dfuzzer/build/dfuzzer /usr/local/bin/dfuzzer
+meson setup --buildtype=release "${src}/build" "${src}"
+ninja -C "${src}/build" -v
+sudo install -m 0755 "${src}/build/dfuzzer" /usr/local/bin/dfuzzer
 dfuzzer --version || dfuzzer -V || true
