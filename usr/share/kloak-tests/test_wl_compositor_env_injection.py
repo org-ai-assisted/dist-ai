@@ -32,10 +32,10 @@ and pins that the values come from the KERNEL, not the owner:
     no other compositor, writes nothing (the file is unlinked at entry). Requiring
     ABSENCE catches a .match()-for-.fullmatch() regression regardless of python3 -O.
 
-scan() also cross-checks the socket's kernel SO_PEERCRED uid against the compositor's
-/proc owner uid; the test pins that a pid or uid mismatch is rejected, and exercises the
-REAL query_sock_peercred (kernel credential extraction) against a live socket so the
-extraction is not merely mocked away.
+scan() selects the socket by its kernel SO_PEERCRED pid (the listener must be one of the
+active-VT compositors); the peer uid is deliberately NOT compared, since SO_PEERCRED freezes
+it at listen() time. The test pins that a pid mismatch is rejected, and exercises the REAL
+query_sock_pid (kernel pid extraction) against a live socket so it is not merely mocked away.
 
 This drives the REAL scan() of find_wl_compositor end to end (imported from the
 KLOAK_REPO checkout, never a copy). Only /proc and the derived /run/user/<uid> are
@@ -133,7 +133,7 @@ class TestWlCompositorEnvInjection(unittest.TestCase):
         return sock
 
     def _run_scan(
-        self, *, derived_socket=None, environ_socket_dirname=None, peercred=None
+        self, *, derived_socket=None, environ_socket_dirname=None, pid=None
     ):
         """
         Drive the REAL scan() against one compositor on the active VT owned by COMPOSITOR_UID.
@@ -142,12 +142,12 @@ class TestWlCompositorEnvInjection(unittest.TestCase):
             (None leaves that dir empty). environ_socket_dirname: if set, a real directory with
             that (possibly malicious) name gets a 'wayland-0' socket and is planted as
             XDG_RUNTIME_DIR in the fake /proc/<pid>/environ -- which a correct scanner must IGNORE.
-            peercred: the (pid, uid) the socket's SO_PEERCRED reports (default: a match).
+            pid: the pid the socket's SO_PEERCRED reports (default: the compositor's).
 
         Returns the decoded EnvironmentFile, or None if scan() wrote nothing.
         """
-        if peercred is None:
-            peercred = (COMPOSITOR_PID, COMPOSITOR_UID)
+        if pid is None:
+            pid = COMPOSITOR_PID
 
         base = tempfile.mkdtemp(prefix="kloak59-", dir=_clean_tmp_base())
         self.addCleanup(shutil.rmtree, base, ignore_errors=True)
@@ -212,7 +212,7 @@ class TestWlCompositorEnvInjection(unittest.TestCase):
         ), mock.patch.object(
             self.mod, "subprocess", fake_subprocess
         ), mock.patch.object(
-            self.mod, "query_sock_peercred", lambda _sock_path: peercred
+            self.mod, "query_sock_pid", lambda _sock_path: pid
         ), mock.patch.object(
             self.mod, "kloak_env_save_str", out_path
         ):
@@ -296,27 +296,17 @@ class TestWlCompositorEnvInjection(unittest.TestCase):
             text, f"environ fallback produced an EnvironmentFile: {text!r}"
         )
 
-    def test_peercred_uid_mismatch_rejected(self):
-        ## The socket's kernel SO_PEERCRED uid does not match the compositor's /proc owner uid
-        ## (the uid the runtime dir was derived from): reject the candidate, write nothing.
-        text = self._run_scan(
-            derived_socket="wayland-0",
-            peercred=(COMPOSITOR_PID, COMPOSITOR_UID + 1),
-        )
-        self.assertIsNone(text, f"uid-mismatched socket was accepted: {text!r}")
-
     def test_peercred_pid_mismatch_rejected(self):
-        ## The socket's listening peer is not one of the active-VT compositors: reject it.
-        text = self._run_scan(
-            derived_socket="wayland-0",
-            peercred=("9999", COMPOSITOR_UID),
-        )
+        ## The socket's listening peer (kernel SO_PEERCRED pid) is not one of the active-VT
+        ## compositors: reject it, write nothing. (The peer uid is deliberately not compared --
+        ## SO_PEERCRED freezes it at listen() time, so a drop-privileges compositor would report a
+        ## stale uid; pid identity plus the 0700 /run/user/<uid> dir is the authentication.)
+        text = self._run_scan(derived_socket="wayland-0", pid="9999")
         self.assertIsNone(text, f"pid-mismatched socket was accepted: {text!r}")
 
-    def test_query_sock_peercred_reads_kernel_uid(self):
-        ## Exercise the REAL query_sock_peercred (not the mock): it connects to a listening socket
-        ## and reads SO_PEERCRED, which reports the listener's (this process's) kernel pid + uid.
-        ## Pins that the extraction returns the uid (struct field 2), not the gid, and the pid.
+    def test_query_sock_pid_reads_kernel_pid(self):
+        ## Exercise the REAL query_sock_pid (not the mock): it connects to a listening socket and
+        ## reads SO_PEERCRED, which reports the listener's (this process's) kernel pid.
         base = tempfile.mkdtemp(prefix="kloak59-", dir=_clean_tmp_base())
         self.addCleanup(shutil.rmtree, base, ignore_errors=True)
         srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -324,10 +314,7 @@ class TestWlCompositorEnvInjection(unittest.TestCase):
         sock_path = os.path.join(base, "wayland-0")
         srv.bind(sock_path)
         srv.listen(1)
-        cred = self.mod.query_sock_peercred(sock_path)
-        self.assertIsNotNone(cred, "query_sock_peercred returned None for a live socket")
-        pid, uid = cred
-        self.assertEqual(uid, os.getuid())
+        pid = self.mod.query_sock_pid(sock_path)
         self.assertEqual(pid, str(os.getpid()))
 
 
