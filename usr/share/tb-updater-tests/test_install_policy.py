@@ -6,8 +6,9 @@
 ## AI-Assisted
 
 """
-update-torbrowser's --install-policy option carries the Tor Browser install
-policy (closed|open|none) as an ARGUMENT rather than via the environment.
+update-torbrowser's --install-policy option carries the Tor Browser download
+fail mode (closed|open) as an ARGUMENT rather than via the environment. ('none'
+= do not install is decided before the updater runs, not a fail mode.)
 
 Why it must be an argument: update-torbrowser --postinst drops privileges by
 re-executing itself under 'setpriv --reset-env' (via sandbox-update-torbrowser).
@@ -91,13 +92,14 @@ def test_flag_sets_policy():
     assert "POLICY=closed" in proc.stdout, proc.stdout + proc.stderr
 
 
-def test_flag_accepts_none():
-    ## 'none' is a documented value; a parser accepting only closed|open must
-    ## not pass. Env cleared so the value can only come from the flag.
+def test_rejects_none():
+    ## 'none' (do not install at all) is decided before the updater runs -- it
+    ## is not a fail mode, so update-torbrowser rejects it as a value rather
+    ## than accepting it and then installing anyway.
     proc = _drive(_parse_and_show("--install-policy none"),
                   env={"anon_shared_inst_tb": None})
-    assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert "POLICY=none" in proc.stdout, proc.stdout + proc.stderr
+    assert proc.returncode != 0, proc.stdout + proc.stderr
+    assert "POLICY=none" not in proc.stdout, proc.stdout + proc.stderr
 
 
 def test_flag_overrides_env():
@@ -148,7 +150,7 @@ def test_rejects_bad_value():
     proc = _drive(_parse_and_show("--install-policy bogus"),
                   env={"anon_shared_inst_tb": None})
     assert proc.returncode != 0, proc.stdout + proc.stderr
-    assert "install-policy requires one of" in proc.stderr, (
+    assert "install-policy requires" in proc.stderr, (
         proc.stdout + proc.stderr)
     assert "POLICY=bogus" not in proc.stdout, proc.stdout + proc.stderr
 
@@ -158,8 +160,19 @@ def test_rejects_missing_value():
     proc = _drive(_parse_and_show("--install-policy"),
                   env={"anon_shared_inst_tb": None})
     assert proc.returncode != 0, proc.stdout + proc.stderr
-    assert "install-policy requires one of" in proc.stderr, (
+    assert "install-policy requires" in proc.stderr, (
         proc.stdout + proc.stderr)
+
+
+def test_bad_value_hard_fails_even_under_open():
+    ## A malformed value is a usage error and must fail HARD -- never routed
+    ## through tb_exit_function, which fails OPEN (exit 0) under an 'open'
+    ## policy and would silently mask the broken invocation.
+    proc = _drive(_parse_and_show("--install-policy bogus"),
+                  env={"anon_shared_inst_tb": "open"})
+    assert proc.returncode != 0, (
+        "bad value failed open under an 'open' policy:\n"
+        + proc.stdout + proc.stderr)
 
 
 ## ---------------------------------------------------------------------------
@@ -247,6 +260,15 @@ def test_postinst_no_flag_when_policy_unset(tmp_path):
     ## Unset policy -> no flag forwarded; update-torbrowser applies its own
     ## 'open' default. (none is covered by test_postinst_strict_mode.)
     _proc, argv = _run_postinst(tmp_path, {})
+    assert argv is not None, "update-torbrowser was never invoked"
+    assert "--install-policy" not in argv, argv
+
+
+def test_postinst_does_not_forward_garbage(tmp_path):
+    ## Only closed|open are forwarded. A stray value (here one that looks like a
+    ## flag) must NOT be passed through as the --install-policy argument, or a
+    ## downstream naive scanner could mis-read it as an option.
+    _proc, argv = _run_postinst(tmp_path, {"anon_shared_inst_tb": "--input"})
     assert argv is not None, "update-torbrowser was never invoked"
     assert "--install-policy" not in argv, argv
 
