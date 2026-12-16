@@ -59,6 +59,9 @@ FIND_WL_COMPOSITOR_REL = "usr/libexec/kloak/find_wl_compositor"
 COMPOSITOR_COMM = "labwc"
 ACTIVE_VT = 1
 COMPOSITOR_PID = "4242"
+## A second compositor pid that is enumerated but whose /proc/<pid> stat later fails (it exited),
+## standing in for a leaked listening fd or a reused pid.
+LEAKED_DEAD_PID = "100"
 ## The compositor's kernel owner uid, reported by the fake /proc/<pid>.st_uid. Chosen to be
 ## neither 0 (so a root test run is still correct) nor the test-runner uid (so a scanner that
 ## used os.getuid() in place of st_uid derives the wrong /run/user/<uid> and fails).
@@ -100,10 +103,14 @@ class _FakeProcPidPath:
     ## Stand-in for Path("/proc/<pid>"): scan() only calls .stat().st_uid on it, and this lets
     ## the fixture report an owner uid distinct from the test-runner uid without needing root to
     ## chown a real file.
-    def __init__(self, uid: int):
+    def __init__(self, uid: int, raise_on_stat: bool = False):
         self._uid = uid
+        self._raise_on_stat = raise_on_stat
 
     def stat(self):
+        if self._raise_on_stat:
+            ## Model a process that terminated between the /proc enumeration and this stat.
+            raise FileNotFoundError("process terminated")
         return types.SimpleNamespace(st_uid=self._uid)
 
 
@@ -133,7 +140,13 @@ class TestWlCompositorEnvInjection(unittest.TestCase):
         return sock
 
     def _run_scan(
-        self, *, derived_socket=None, environ_socket_dirname=None, pid=None
+        self,
+        *,
+        derived_socket=None,
+        environ_socket_dirname=None,
+        pid=None,
+        symlink_decoy=False,
+        leaked_dead_socket=False,
     ):
         """
         Drive the REAL scan() against one compositor on the active VT owned by COMPOSITOR_UID.
@@ -143,6 +156,12 @@ class TestWlCompositorEnvInjection(unittest.TestCase):
             that (possibly malicious) name gets a 'wayland-0' socket and is planted as
             XDG_RUNTIME_DIR in the fake /proc/<pid>/environ -- which a correct scanner must IGNORE.
             pid: the pid the socket's SO_PEERCRED reports (default: the compositor's).
+            symlink_decoy: bind a real socket in a SIBLING dir and place a SYMLINK named
+            derived_socket in the derived dir pointing to it (an attacker steering root through a
+            symlink in their own runtime dir). leaked_dead_socket: enumerate a SECOND compositor
+            (LEAKED_DEAD_PID) whose /proc/<pid> stat later fails, and bind a 'wayland-0' socket
+            reporting that dead pid in the derived dir alongside the live derived_socket -- a
+            leaked listening fd a correct scan must skip in favour of the live compositor.
 
         Returns the decoded EnvironmentFile, or None if scan() wrote nothing.
         """
@@ -155,8 +174,21 @@ class TestWlCompositorEnvInjection(unittest.TestCase):
         ## The genuine runtime directory scan() reaches at the DERIVED path /run/user/<uid>.
         derived_dir = os.path.join(base, "runtime")
         os.mkdir(derived_dir)
-        if derived_socket is not None:
+        if symlink_decoy:
+            ## A real socket in a sibling dir; the derived dir only holds a SYMLINK to it, as an
+            ## unprivileged owner would plant to borrow another user's compositor.
+            victim_dir = os.path.join(base, "victim")
+            os.mkdir(victim_dir)
+            self._bind_socket(victim_dir, "wayland-0")
+            os.symlink(
+                os.path.join(victim_dir, "wayland-0"),
+                os.path.join(derived_dir, derived_socket or "wayland-0"),
+            )
+        elif derived_socket is not None:
             self._bind_socket(derived_dir, derived_socket)
+        if leaked_dead_socket:
+            ## A real socket in the SAME derived dir, reporting the dead pid (leaked fd).
+            self._bind_socket(derived_dir, "wayland-0")
 
         ## Optional attacker-controlled runtime dir named in environ (a correct scanner never
         ## reads environ, so it never reaches this socket).
@@ -188,6 +220,19 @@ class TestWlCompositorEnvInjection(unittest.TestCase):
                 b"XDG_RUNTIME_DIR=" + environ_xdg + b"\0PATH=/usr/bin\0"
             )
 
+        if leaked_dead_socket:
+            ## Enumerated too (readable stat/comm on the active VT), but its /proc/<pid> stat
+            ## will fail in fake_path, so it must drop out of the live-pid set.
+            dead_dir = os.path.join(proc_root, LEAKED_DEAD_PID)
+            os.makedirs(dead_dir)
+            _RealPath(dead_dir, "stat").write_text(
+                f"{LEAKED_DEAD_PID} ({COMPOSITOR_COMM}) S 1 1 1 {tty_nr} 0 0 0\n",
+                encoding="ascii",
+            )
+            _RealPath(dead_dir, "comm").write_text(
+                COMPOSITOR_COMM + "\n", encoding="ascii"
+            )
+
         def fake_path(*args):
             ## Redirect /proc (fake tree), the exact /proc/<pid> (controlled owner uid), and the
             ## DERIVED /run/user/<uid> (to the genuine fixture dir). Everything else is on-disk.
@@ -197,6 +242,8 @@ class TestWlCompositorEnvInjection(unittest.TestCase):
                     return _RealPath(proc_root)
                 if arg == f"/proc/{COMPOSITOR_PID}":
                     return _FakeProcPidPath(COMPOSITOR_UID)
+                if arg == f"/proc/{LEAKED_DEAD_PID}":
+                    return _FakeProcPidPath(COMPOSITOR_UID, raise_on_stat=True)
                 if arg.startswith("/proc/"):
                     return _RealPath(proc_root + arg[len("/proc"):])
                 if arg == f"/run/user/{COMPOSITOR_UID}":
@@ -207,12 +254,19 @@ class TestWlCompositorEnvInjection(unittest.TestCase):
             run=lambda *a, **k: types.SimpleNamespace(stdout=f"{ACTIVE_VT}\n")
         )
 
+        def fake_query_sock_pid(sock_path):
+            ## The leaked socket 'wayland-0' reports the dead pid; every other socket the
+            ## pid under test (default: the live compositor's).
+            if leaked_dead_socket and os.path.basename(sock_path) == "wayland-0":
+                return LEAKED_DEAD_PID
+            return pid
+
         with mock.patch.object(
             self.mod, "Path", fake_path
         ), mock.patch.object(
             self.mod, "subprocess", fake_subprocess
         ), mock.patch.object(
-            self.mod, "query_sock_pid", lambda _sock_path: pid
+            self.mod, "query_sock_pid", fake_query_sock_pid
         ), mock.patch.object(
             self.mod, "kloak_env_save_str", out_path
         ):
@@ -303,6 +357,32 @@ class TestWlCompositorEnvInjection(unittest.TestCase):
         ## stale uid; pid identity plus the 0700 /run/user/<uid> dir is the authentication.)
         text = self._run_scan(derived_socket="wayland-0", pid="9999")
         self.assertIsNone(text, f"pid-mismatched socket was accepted: {text!r}")
+
+    def test_symlink_decoy_rejected(self):
+        ## The derived runtime dir holds a SYMLINK (named wayland-0) to a real socket elsewhere --
+        ## as an unprivileged owner would plant in their own 0700 dir to borrow another user's
+        ## compositor. find_wl_compositor runs as root; a scan that follows the link (is_socket())
+        ## would authenticate the far socket's pid and write the attacker's dir as XDG_RUNTIME_DIR,
+        ## enabling a cross-uid input hijack after a TOCTOU swap. A correct scan lstat()s the entry,
+        ## sees a symlink (not a socket), and writes nothing.
+        text = self._run_scan(symlink_decoy=True)
+        self.assertIsNone(
+            text, f"a symlink decoy in the runtime dir was accepted: {text!r}"
+        )
+
+    def test_terminated_compositor_pid_not_matched(self):
+        ## Two enumerated compositors in the SAME runtime dir: a live one (derived_socket
+        ## wayland-1, reports COMPOSITOR_PID) and a dead one whose leaked socket wayland-0
+        ## reports LEAKED_DEAD_PID. wayland-0 sorts first; a scan matching the raw enumeration
+        ## would select the dead pid's socket. A correct scan drops the dead pid from the
+        ## live-pid set and selects the live compositor's wayland-1.
+        text = self._run_scan(derived_socket="wayland-1", leaked_dead_socket=True)
+        self.assertIsNotNone(text, "the live compositor socket was not selected")
+        self.assertIn(
+            "WAYLAND_DISPLAY=wayland-1\n",
+            text,
+            f"the dead compositor's leaked socket was selected: {text!r}",
+        )
 
     def test_query_sock_pid_reads_kernel_pid(self):
         ## Exercise the REAL query_sock_pid (not the mock): it connects to a listening socket and
