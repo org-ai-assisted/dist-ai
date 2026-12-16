@@ -6,72 +6,76 @@
 ## AI-Assisted
 
 """
-Headless smoke tests for the PyQt6 GUI dialog (tor_control_panel). Construct the
-main dialog offscreen with the torrc / privileged layer sandboxed, and assert
-its startup wiring: the config is parsed, and the bridge / proxy selectors are
-populated from the shared tcpl_* lists.
+Headless smoke tests for the PyQt6 GUI dialogs. The Qt6 rewrite splits the panel
+into a BasicModeDialog (guided flow) and an ExpertModeDialog (full controls);
+the expert dialog owns the bridge / proxy selectors. Construct both offscreen
+with the torrc / privileged layer sandboxed and assert their startup wiring: the
+config is parsed and the expert selectors are populated from the shared tcpl_*
+data.
+
+The expert dialog starts a TcpTorMonitor that would retry a real Tor control
+connection; start_watch() is stubbed to a no-op so the dialog builds without a
+live Tor. The basic dialog handles an absent controller internally (try/except),
+so it needs no stub.
 """
 
-import tempfile
 import unittest
-from contextlib import contextmanager
-from pathlib import Path
 from unittest import mock
 
 import tcp_testlib
 from tor_control_panel import tor_control_panel_lib as tcpl
-from tor_control_panel import tor_control_panel as tcp_gui
-from tor_control_panel import tor_status_watcher
+from tor_control_panel import tor_control_panel_privlib as tcp_priv
+from tor_control_panel.tcp_expert_mode import ExpertModeDialog
+from tor_control_panel.tcp_basic_mode import BasicModeDialog
 
 tcp_testlib.require_app()
 
 
-@contextmanager
-def _fake_tor_run_dir():
-    ## The status watcher refuses to start unless Tor's runtime dir
-    ## (tcpl_tor_run_path, i.e. /run/tor) already exists, waiting ~10s then
-    ## raising FileNotFoundError -- it is absent on a CI runner with no Tor.
-    ## Point the watcher at an empty temp dir so the headless dialog constructs
-    ## without a live Tor (no pid file in it -> Tor reads as simply not running).
-    with tempfile.TemporaryDirectory() as tmp:
-        with mock.patch.object(tor_status_watcher, 'tcpl_tor_run_path', Path(tmp)), \
-             mock.patch.object(tor_status_watcher, 'tcpl_tor_run_path_str', tmp):
-            yield
+def _combo_texts(combo):
+    ## The combos interleave QComboBox separators (empty-text items) between the
+    ## groups; return only the real, selectable entries.
+    return [
+        combo.itemText(i)
+        for i in range(combo.count())
+        if combo.itemText(i) != ''
+    ]
 
 
 class TestGuiSmoke(unittest.TestCase):
-    def _build(self):
-        ## no_modal keeps any startup dialog from entering a blocking loop.
-        return tcp_gui.TorControlPanelDialog()
-
-    def test_dialog_constructs_and_parses_config(self):
-        with tcp_testlib.sandbox(), tcp_testlib.no_modal(), _fake_tor_run_dir():
-            dialog = self._build()
+    def test_expert_dialog_constructs_and_parses_config(self):
+        with tcp_testlib.sandbox(), tcp_testlib.no_modal(), \
+             mock.patch.object(tcp_priv.TcpTorMonitor, 'start_watch',
+                               lambda self: None):
+            dialog = ExpertModeDialog()
             self.assertIsInstance(dialog.tor_conf_info, tcpl.TcplTorConfInfo)
 
-    def test_bridge_type_selector_populated(self):
-        ## The combo interleaves QComboBox separators (empty-text items) between
-        ## the groups; compare only the real, selectable entries.
-        with tcp_testlib.sandbox(), tcp_testlib.no_modal(), _fake_tor_run_dir():
-            dialog = self._build()
-            items = [
-                dialog.bridges_type_combo_box.itemText(i)
-                for i in range(dialog.bridges_type_combo_box.count())
-            ]
-        self.assertEqual(
-            [i for i in items if i != ''], tcpl.tcpl_bridge_type_list
+    def test_expert_bridge_type_selector_populated(self):
+        with tcp_testlib.sandbox(), tcp_testlib.no_modal(), \
+             mock.patch.object(tcp_priv.TcpTorMonitor, 'start_watch',
+                               lambda self: None):
+            dialog = ExpertModeDialog()
+            items = _combo_texts(dialog.bridges_type_combo_box)
+        expected = (
+            [tcpl.tcpl_bridge_type_none_str]
+            + list(tcpl.tcpl_bridge_name_dict.values())
+            + [tcpl.tcpl_bridge_type_custom_str]
         )
+        self.assertEqual(items, expected)
 
-    def test_proxy_type_selector_populated(self):
-        with tcp_testlib.sandbox(), tcp_testlib.no_modal(), _fake_tor_run_dir():
-            dialog = self._build()
-            items = [
-                dialog.proxy_type_combo_box.itemText(i)
-                for i in range(dialog.proxy_type_combo_box.count())
-            ]
-        self.assertEqual(
-            [i for i in items if i != ''], tcpl.tcpl_proxy_type_list
-        )
+    def test_expert_proxy_type_selector_populated(self):
+        with tcp_testlib.sandbox(), tcp_testlib.no_modal(), \
+             mock.patch.object(tcp_priv.TcpTorMonitor, 'start_watch',
+                               lambda self: None):
+            dialog = ExpertModeDialog()
+            items = _combo_texts(dialog.proxy_type_combo_box)
+        self.assertEqual(items, tcpl.tcpl_proxy_type_list)
+
+    def test_basic_dialog_constructs(self):
+        ## BasicModeDialog connects to the Tor controller in a try/except, so it
+        ## builds even with no live Tor; this is a pure construct smoke test.
+        with tcp_testlib.sandbox(), tcp_testlib.no_modal():
+            dialog = BasicModeDialog()
+            self.assertIsInstance(dialog, BasicModeDialog)
 
 
 if __name__ == '__main__':

@@ -10,25 +10,29 @@ Shared harness for the tor-control-panel regression / fuzz tests.
 
 tor-control-panel is the Qt6 (PyQt6) rewrite that consolidated the former
 anon-connection-wizard / tor_status / torrc_gen / tor_bootstrap modules into:
-  * tor_control_panel_lib  -- pure, Qt-free logic (the tcpl_* API);
-  * tor_control_panel       -- the PyQt6 GUI dialog;
-  * tor_status_watcher      -- a QObject that watches Tor status.
+  * tor_control_panel_lib      -- pure, Qt-free logic (the tcpl_* API);
+  * tor_control_panel_privlib  -- the privileged / Tor-controller Qt layer;
+  * tor_control_panel          -- startup + basic/expert mode switch;
+  * tcp_basic_mode / tcp_expert_mode -- the two PyQt6 GUI dialogs.
 
-In normal operation the logic layer reads/writes a torrc drop-in under a
-system path and pushes the new torrc to a privileged helper (tcp-write-torrc)
-over a root-owned FIFO, and runs other privileged actions (tcp-tor-control,
-tor-config-sane, anon-dns) via leaprun/pkexec. None of that is available or
-desirable in a test/CI sandbox.
+In normal operation the logic layer builds the torrc text in-process
+(tcpl_gen_torrc_contents) and pushes it to the privileged helper
+(tcp-write-torrc) over its STDIN via leaprun/pkexec (privleap StreamStdin);
+tcp-write-torrc validates the payload (unicode-show + tcp-validate-torrc, which
+round-trips it through tcpl_parse_torrc) and installs it. Other privileged
+actions (tcp-tor-control, tor-config-sane, anon-dns) run the same way. None of
+that privilege is available or desirable in a test/CI sandbox.
 
 This module provides:
   * a single offscreen QApplication (QT_QPA_PLATFORM=offscreen);
   * source resolution: the tor_control_panel package is imported from the
     checkout named by TCP_REPO, else from the installed location;
-  * sandbox(): redirects tor_control_panel_lib's torrc / comm-FIFO / bridges
-    path constants into a private temp dir and replaces the privileged-task
-    layer with in-process stubs. The tcp-write-torrc stub reproduces the real
-    helper's observable effect (torrc ends up with the pushed content via the
-    FIFO) with no root, no privleap, no Tor daemon;
+  * sandbox(): redirects tor_control_panel_lib's torrc / bridges path constants
+    into a private temp dir and replaces the privileged-task layer with
+    in-process stubs. The tcp-write-torrc stub reproduces the real helper's
+    observable gate -- empty-check, the REAL unicode-show, the REAL
+    tcp-validate-torrc -- and, only on success, lands the pushed text in the
+    fake torrc (the root mv/chmod is the sole stubbed step);
   * no_modal(): neutralises the blocking modal dialogs so the GUI can be driven
     headless.
 
@@ -36,11 +40,11 @@ No root, no network, no real Tor.
 """
 
 import contextlib
+import io
 import os
 import subprocess
 import sys
 import tempfile
-import threading
 from pathlib import Path
 
 ## Must be set before QApplication is created so the PyQt6 GUI runs with no X
@@ -109,14 +113,15 @@ DEFAULT_TORRC = (
 )
 
 
-def _generator_cli() -> Path:
-    """Resolve the REAL tcp-generate-torrc helper from the checkout / install."""
+def _libexec_cli(name: str) -> Path:
+    """Resolve a REAL tor-control-panel libexec helper from checkout / install."""
     repo = os.environ.get('TCP_REPO', '').strip()
     base = Path(repo) if repo else Path('/')
-    return base / 'usr/libexec/tor-control-panel/tcp-generate-torrc'
+    return base / 'usr/libexec/tor-control-panel' / name
 
 
-def _generator_env() -> dict:
+def _package_env() -> dict:
+    """Env for running a package helper as a subprocess (package on PYTHONPATH)."""
     repo = os.environ.get('TCP_REPO', '').strip()
     env = dict(os.environ)
     if repo:
@@ -124,80 +129,80 @@ def _generator_env() -> dict:
     return env
 
 
-class _FifoWriteStub:
+class _StdinWriteStub:
     """Stand-in for the privileged 'tcp-write-torrc' helper process.
 
-    Mirrors usr/libexec/tor-control-panel/tcp-write-torrc without root: creates
-    the comm FIFO, and on a background thread reads the structured JSON payload
-    the client pushes into it, then runs the REAL privileged generator
-    (tcp-generate-torrc, payload on stdin -> torrc on stdout, exactly as the
-    helper invokes it) and lands its output in the fake torrc file. An empty
-    push, or any payload the generator rejects (non-zero exit), fails with
-    returncode 1, exactly like the helper (no torrc written). The client never
-    sends torrc text.
+    Mirrors usr/libexec/tor-control-panel/tcp-write-torrc without root. The
+    client (tcpl_write_torrc) writes the finished torrc TEXT to .stdin and then
+    communicate()s. On communicate() the stub reproduces the real helper's gate
+    in order -- reject an empty payload, run the REAL unicode-show, run the REAL
+    tcp-validate-torrc (which round-trips the text through tcpl_parse_torrc) --
+    and, only if all pass, lands the text in the fake torrc file (standing in
+    for the real mv + chmod 644, the one step that needs root). Any rejection
+    sets returncode 1 with the helper's own stderr, exactly like the real
+    helper (no torrc written).
     """
 
-    def __init__(self, fifo_path: Path, torrc_file: Path) -> None:
+    def __init__(self, torrc_file: Path) -> None:
         self._torrc_file = torrc_file
+        self.stdin: io.StringIO = io.StringIO()
         self.returncode = 0
-        self._err = ''
-        ## Create the FIFO up front so tcpl_write_torrc's is_fifo()/W_OK wait
-        ## loop succeeds, exactly as the real helper does before the client
-        ## writes.
-        if fifo_path.exists() or fifo_path.is_symlink():
-            fifo_path.unlink()
-        os.mkfifo(fifo_path, mode=0o600)
-        self._thread = threading.Thread(
-            target=self._drain, args=(fifo_path,), daemon=True
-        )
-        self._thread.start()
 
-    def _drain(self, fifo_path: Path) -> None:
-        ## Runs on a side thread, so ANY failure must set a non-zero result --
-        ## never leave returncode 0 on a failed drain (a silent false success).
-        try:
-            ## newline='' so the stub does not translate a bare '\r' (universal
-            ## newlines would); the real helper reads the raw payload too.
-            with open(
-                fifo_path, 'r', encoding='utf-8', newline=''
-            ) as fifo_obj:
-                payload = fifo_obj.read()
-            if payload.strip() == '':
-                self.returncode = 1
-                self._err = 'No Tor configuration provided by client!'
-                return
-            ## Run the REAL tcp-generate-torrc the way tcp-write-torrc does: the
-            ## privileged side validates the structured payload and BUILDS the
-            ## torrc. A rejected payload (non-zero exit) is not installed.
-            result = subprocess.run(
-                [sys.executable, '-Bsu', str(_generator_cli())],
-                input=payload, capture_output=True, text=True,
-                env=_generator_env(), timeout=30, check=False,
+    def _reject(self, message: str) -> tuple[str, str]:
+        self.returncode = 1
+        return ('', message)
+
+    def communicate(self, timeout=None) -> tuple[str, str]:
+        del timeout  ## in-process; nothing to wait on
+        payload = self.stdin.getvalue()
+        if payload.strip() == '':
+            return self._reject(
+                'No Tor configuration provided by client!'
             )
-            if result.returncode != 0:
-                self.returncode = 1
-                self._err = result.stderr or result.stdout
-                return
-            self._torrc_file.write_text(result.stdout, encoding='utf-8')
-            ## Match the real tcp-write-torrc, which chmods the installed file.
-            os.chmod(self._torrc_file, 0o644)
-        except Exception as exc:  # noqa: BLE001
-            self.returncode = 1
-            self._err = str(exc)
+        with tempfile.NamedTemporaryFile(
+            'w', prefix='tcp-write-', suffix='.conf',
+            delete=False, encoding='utf-8', newline='',
+        ) as payload_obj:
+            payload_obj.write(payload)
+            payload_name = payload_obj.name
+        try:
+            ## unicode-show (helper-scripts): rejects malicious Unicode, exactly
+            ## as tcp-write-torrc does before validating.
+            unicode_result = subprocess.run(
+                ['unicode-show', payload_name],
+                capture_output=True, text=True, timeout=30, check=False,
+            )
+            if unicode_result.returncode != 0:
+                return self._reject(
+                    'Tor configuration contains potentially malicious '
+                    'Unicode!'
+                )
+            ## tcp-validate-torrc (round-trips through tcpl_parse_torrc): the
+            ## REAL privileged validator, run exactly as tcp-write-torrc runs it.
+            validate_result = subprocess.run(
+                [sys.executable, '-Bsu',
+                 str(_libexec_cli('tcp-validate-torrc')), payload_name],
+                capture_output=True, text=True,
+                env=_package_env(), timeout=30, check=False,
+            )
+            if validate_result.returncode != 0:
+                return self._reject(
+                    validate_result.stderr or validate_result.stdout
+                )
+        finally:
+            os.unlink(payload_name)
+        ## Success: land the text (stub for the real root-only mv + chmod 644).
+        self._torrc_file.write_text(payload, encoding='utf-8')
+        os.chmod(self._torrc_file, 0o644)
+        return ('', '')
 
-    def communicate(self, timeout=None):
-        ## Mirror subprocess.Popen.communicate's signature: the real client now
-        ## calls communicate(timeout=1). Bound the drain-thread join so a wedged
-        ## test fails rather than hangs; fall back to 30s for a bare call.
-        self._thread.join(timeout=timeout if timeout is not None else 30)
-        if self._thread.is_alive():
-            self.returncode = 1
-            self._err = 'tcp-write-torrc stub timed out'
-        return ('', self._err)
+    def wait(self) -> int:
+        ## tcpl_write_torrc calls wait() only on the write-all failure path,
+        ## before communicate(); nothing to reap for the in-process stub.
+        return self.returncode
 
-    def terminate(self):
-        ## The real client calls terminate() in a finally. The drain thread is a
-        ## daemon already joined by communicate(), so there is nothing to kill.
+    def terminate(self) -> None:
+        ## The client calls terminate() in a finally; nothing to kill.
         return None
 
 
@@ -218,17 +223,17 @@ def sandbox(initial_torrc: str = DEFAULT_TORRC):
     """Redirect torrc paths and neutralise the privileged-task layer.
 
     Within the context tor_control_panel_lib's tcpl_torrc_dir / tcpl_torrc_file
-    / tcpl_torrc_comm_fifo / tcpl_bridges_default_path point inside a private
-    temp dir (torrc seeded with initial_torrc), and tcpl_run_privileged_task_*
-    are replaced with in-process stubs: tcp-write-torrc lands the pushed config
-    in the fake torrc via the FIFO; every other action succeeds as a no-op.
+    / tcpl_bridges_default_path point inside a private temp dir (torrc seeded
+    with initial_torrc), and tcpl_run_privileged_task_async / _sync are replaced
+    with in-process stubs: tcp-write-torrc runs the real validation gate and, on
+    success, lands the pushed text in the fake torrc; every other action
+    succeeds as a no-op.
 
     Yields the pathlib.Path of the fake torrc file.
     """
     saved = {
         'torrc_dir': tcpl.tcpl_torrc_dir,
         'torrc_file': tcpl.tcpl_torrc_file,
-        'comm_fifo': tcpl.tcpl_torrc_comm_fifo,
         'bridges_default': tcpl.tcpl_bridges_default_path,
         'async': tcpl.tcpl_run_privileged_task_async,
         'sync': tcpl.tcpl_run_privileged_task_sync,
@@ -238,12 +243,11 @@ def sandbox(initial_torrc: str = DEFAULT_TORRC):
     with tempfile.TemporaryDirectory(prefix='tcp-test-') as tmp:
         tmp_path = Path(tmp)
         torrc_file = tmp_path / '40_tor_control_panel.conf'
-        fifo_path = tmp_path / 'tcp-write-torrc.fifo'
         torrc_file.write_text(initial_torrc, encoding='utf-8')
 
         def _fake_async(task_name: str):
             if task_name == 'tcp-write-torrc':
-                return _FifoWriteStub(fifo_path, torrc_file)
+                return _StdinWriteStub(torrc_file)
             return _DummyProc()
 
         def _fake_sync(task_name: str) -> subprocess.CompletedProcess:
@@ -253,7 +257,6 @@ def sandbox(initial_torrc: str = DEFAULT_TORRC):
 
         tcpl.tcpl_torrc_dir = tmp_path
         tcpl.tcpl_torrc_file = torrc_file
-        tcpl.tcpl_torrc_comm_fifo = fifo_path
         tcpl.tcpl_bridges_default_path = bridges_default_path()
         tcpl.tcpl_run_privileged_task_async = _fake_async
         tcpl.tcpl_run_privileged_task_sync = _fake_sync
@@ -274,7 +277,6 @@ def sandbox(initial_torrc: str = DEFAULT_TORRC):
             tcpl.tcpl_parse_torrc.__defaults__ = saved_parse_defaults
             tcpl.tcpl_torrc_dir = saved['torrc_dir']
             tcpl.tcpl_torrc_file = saved['torrc_file']
-            tcpl.tcpl_torrc_comm_fifo = saved['comm_fifo']
             tcpl.tcpl_bridges_default_path = saved['bridges_default']
             tcpl.tcpl_run_privileged_task_async = saved['async']
             tcpl.tcpl_run_privileged_task_sync = saved['sync']

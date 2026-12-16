@@ -7,9 +7,11 @@
 
 """
 Tests for tor_control_panel_lib.tcpl_write_torrc() and the parse<->write
-round-trip. The privileged helper is stubbed by tcp_testlib.sandbox(): the
-config the client pushes through the comm FIFO lands in the fake torrc file,
-reproducing the real tcp-write-torrc helper's effect without root.
+round-trip. The panel builds the torrc text with tcpl_gen_torrc_contents() and
+pushes it to tcpl_write_torrc(); the privileged helper is stubbed by
+tcp_testlib.sandbox(), which runs the REAL validation gate (unicode-show +
+tcp-validate-torrc) on the pushed text and, on success, lands it in the fake
+torrc file -- reproducing the real tcp-write-torrc helper's effect without root.
 """
 
 import copy
@@ -30,7 +32,7 @@ class TestWriteTorrc(unittest.TestCase):
         info = _blank()
         info.network_enabled = True
         with tcp_testlib.sandbox() as torrc_file:
-            tcpl.tcpl_write_torrc(info)
+            tcpl.tcpl_write_torrc(tcpl.tcpl_gen_torrc_contents(info))
             written = torrc_file.read_text(encoding='utf-8')
         self.assertIn('DisableNetwork 0', written)
         self.assertIn('UseBridges 0', written)
@@ -40,7 +42,7 @@ class TestWriteTorrc(unittest.TestCase):
         info = _blank()
         info.network_enabled = False
         with tcp_testlib.sandbox() as torrc_file:
-            tcpl.tcpl_write_torrc(info)
+            tcpl.tcpl_write_torrc(tcpl.tcpl_gen_torrc_contents(info))
             written = torrc_file.read_text(encoding='utf-8')
         self.assertIn('DisableNetwork 1', written)
 
@@ -53,7 +55,7 @@ class TestWriteTorrc(unittest.TestCase):
         info.proxy_username = 'alice'
         info.proxy_password = 'wonderland'
         with tcp_testlib.sandbox():
-            tcpl.tcpl_write_torrc(info)
+            tcpl.tcpl_write_torrc(tcpl.tcpl_gen_torrc_contents(info))
             reparsed = tcpl.tcpl_parse_torrc()
         self.assertIsInstance(reparsed, tcpl.TcplTorConfInfo)
         self.assertEqual(reparsed.proxy_type, 'SOCKS5')
@@ -69,7 +71,7 @@ class TestWriteTorrc(unittest.TestCase):
             'Bridge obfs4 10.0.0.1:443 ABCDEF cert=x iat-mode=0'
         ]
         with tcp_testlib.sandbox():
-            tcpl.tcpl_write_torrc(info)
+            tcpl.tcpl_write_torrc(tcpl.tcpl_gen_torrc_contents(info))
             written = tcpl.tcpl_torrc_file.read_text(encoding='utf-8')
             reparsed = tcpl.tcpl_parse_torrc()
         self.assertIn('ClientTransportPlugin obfs4', written)
@@ -86,19 +88,21 @@ class TestWriteTorrc(unittest.TestCase):
         info.proxy_username = 'bob'
         info.proxy_password = 'hunter2'
         with tcp_testlib.sandbox():
-            tcpl.tcpl_write_torrc(info)
+            tcpl.tcpl_write_torrc(tcpl.tcpl_gen_torrc_contents(info))
             reparsed = tcpl.tcpl_parse_torrc()
         self.assertIsInstance(reparsed, tcpl.TcplTorConfInfo)
         self.assertEqual(reparsed.proxy_type, 'HTTP / HTTPS')
         self.assertEqual(reparsed.proxy_username, 'bob')
         self.assertEqual(reparsed.proxy_password, 'hunter2')
 
-    def test_socks5_proxy_credentials_with_space_rejected(self):
-        ## A Socks5 username/password with a space would be written unquoted and
-        ## the panel's reader (tcpl_parse_torrc's `len == 2` guard) could not
-        ## load it back, blanking the config on reload. The privileged generator
-        ## refuses it, so the write fails loudly instead of installing an
-        ## unreadable file (org-ai-assisted/tor-control-panel#6).
+    def test_socks5_proxy_credentials_with_space_round_trip(self):
+        ## A Socks5 username/password containing a space must survive a write ->
+        ## reload cycle. Tor's Socks5ProxyUsername / Socks5ProxyPassword take the
+        ## rest of the line as the value, and tcpl_parse_torrc joins the tokens
+        ## (' '.join(...)) to match, so the spaced credential reads back exactly.
+        ## This is the correct resolution of the former blank-on-reload bug
+        ## (org-ai-assisted/tor-control-panel#6): accept the valid value instead
+        ## of the old reader dropping it.
         info = _blank()
         info.network_enabled = True
         info.proxy_type = 'SOCKS5'
@@ -106,12 +110,12 @@ class TestWriteTorrc(unittest.TestCase):
         info.proxy_port = 1080
         info.proxy_username = 'alice smith'
         info.proxy_password = 'open sesame'
-        with tcp_testlib.sandbox() as torrc_file:
-            before = torrc_file.read_text(encoding='utf-8')
-            with self.assertRaises(RuntimeError):
-                tcpl.tcpl_write_torrc(info)
-            ## The live torrc is left untouched by the rejected write.
-            self.assertEqual(torrc_file.read_text(encoding='utf-8'), before)
+        with tcp_testlib.sandbox():
+            tcpl.tcpl_write_torrc(tcpl.tcpl_gen_torrc_contents(info))
+            reparsed = tcpl.tcpl_parse_torrc()
+        self.assertIsInstance(reparsed, tcpl.TcplTorConfInfo)
+        self.assertEqual(reparsed.proxy_username, 'alice smith')
+        self.assertEqual(reparsed.proxy_password, 'open sesame')
 
 
 if __name__ == '__main__':

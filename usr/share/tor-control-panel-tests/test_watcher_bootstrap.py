@@ -6,7 +6,7 @@
 ## AI-Assisted
 
 """
-Tests for tor_status_watcher.TcplTorMonitor.emit_bootstrap_event_maybe().
+Tests for tor_control_panel_privlib.TcpTorMonitor.emit_bootstrap_event_maybe().
 
 This parses untrusted 'status/bootstrap-phase' data from the Tor control port,
 so it must reject malformed / out-of-range / oversized fields and only emit a
@@ -17,14 +17,14 @@ socket, no live Tor) by feeding argument dicts and recording the signal.
 import unittest
 
 import tcp_testlib
-from tor_control_panel.tor_status_watcher import TcplTorMonitor
+from tor_control_panel.tor_control_panel_privlib import TcpTorMonitor
 
 tcp_testlib.require_app()
 
 
 class TestEmitBootstrapEventMaybe(unittest.TestCase):
     def setUp(self):
-        self.monitor = TcplTorMonitor()
+        self.monitor = TcpTorMonitor()
         self.events: list[tuple[int, str, str]] = []
         self.monitor.torBootstrapChanged.connect(
             lambda pct, tag, summary: self.events.append((pct, tag, summary))

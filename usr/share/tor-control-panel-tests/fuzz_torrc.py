@@ -49,7 +49,11 @@ TORRC_TOKENS = [
     ':', '::1', 'x' * 40,
 ]
 PROXY_TYPES = tcpl.tcpl_proxy_type_list + ['SOCKS4', 'bogus', '', None]
-BRIDGE_TYPES = tcpl.tcpl_bridge_type_list + ['telepathy', '']
+BRIDGE_TYPES = (
+    [tcpl.tcpl_bridge_type_none_str]
+    + list(tcpl.tcpl_bridge_name_dict.keys())
+    + [tcpl.tcpl_bridge_type_custom_str, 'telepathy', '']
+)
 
 
 def _rand_text(rng):
@@ -74,14 +78,10 @@ def _rand_bridge_lines(rng):
 
 
 def _rand_valid_bridge_lines(rng):
-    ## Well-formed bridge lines only, for the make_sane phase. make_sane's bridge
-    ## path is UNHARDENED: it does `assert len(line.split(" ")) > 1`, so a line
-    ## with fewer than two tokens (empty / whitespace-only / single token) raises
-    ## AssertionError instead of returning an error string -- a real bug, see
-    ## BUGS.md ("empty / malformed custom bridge line"). Per the unhardened-parser
-    ## rule we fuzz make_sane over VALID input; the malformed-line crash is
-    ## documented and guarded by test_make_sane (xfail) until it is fixed upstream.
-    recognized = tcpl.tcpl_bridge_type_list[1:-1]
+    ## Well-formed 'Bridge <transport> <addr> <fingerprint>' lines, for the
+    ## make_sane phase: the transport token is a recognized bridge type so the
+    ## line exercises the sane path rather than a rejection.
+    recognized = list(tcpl.tcpl_bridge_name_dict.keys())
     out = []
     for _ in range(rng.randint(0, 3)):
         transport = rng.choice(recognized)
