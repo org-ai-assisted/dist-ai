@@ -201,6 +201,50 @@ TargetGroup=root
         )
 
 
+def test_stream_stdin_is_per_action(
+    results: Results, pl: ModuleType
+) -> None:
+    """
+    StreamStdin applies only to the action that declares it. A following
+    action that omits the key must default to False, not inherit the previous
+    action's value (Kicksecure/privleap#11).
+    """
+
+    print('== StreamStdin does not leak into the next action ==')
+    user: str = current_username()
+    with ConfigDir(pl) as conf:
+        result: Any = parse(
+            pl,
+            conf,
+            f"""
+[action:streamer]
+Command=cat
+AuthorizedUsers={user}
+StreamStdin=true
+
+[action:plain]
+Command=true
+AuthorizedUsers={user}
+""",
+        )
+        if not results.check(
+            'the config parsed without error', not isinstance(result, str)
+        ):
+            print(f"  parser said: {result}")
+            return
+        by_name: dict[str, Any] = {
+            action.action_name: action for action in result[0]
+        }
+        results.check(
+            'the declaring action has StreamStdin set',
+            by_name['streamer'].stream_stdin,
+        )
+        results.check(
+            'the next action does not inherit StreamStdin',
+            not by_name['plain'].stream_stdin,
+        )
+
+
 def rejection_cases(user: str) -> list[tuple[str, str, str]]:
     """
     Every malformed config the parser is documented to reject, with the
@@ -297,6 +341,12 @@ def rejection_cases(user: str) -> list[tuple[str, str, str]]:
             f"[action:act]\nCommand=true\nAuthorizedUsers={user}\n"
             f"TargetGroup=root\nTargetGroup=root\n",
             "Multiple 'TargetGroup' keys",
+        ),
+        (
+            'two StreamStdin keys in one action',
+            f"[action:act]\nCommand=true\nAuthorizedUsers={user}\n"
+            f"StreamStdin=false\nStreamStdin=true\n",
+            "Multiple 'StreamStdin' keys",
         ),
         ## A malformed action followed by another header must still be caught:
         ## the parser closes an action when the next header arrives, which is
@@ -772,6 +822,7 @@ def main() -> int:
     results: Results = Results()
 
     run_test(results, test_valid_config_is_parsed_exactly, pl)
+    run_test(results, test_stream_stdin_is_per_action, pl)
     run_test(results, test_malformed_configs_are_rejected, pl)
     run_test(results, test_config_complaints_are_never_blank, pl)
     run_test(results, test_unknown_identities_are_skipped_not_fatal, pl)
