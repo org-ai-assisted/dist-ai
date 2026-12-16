@@ -12,7 +12,7 @@ tcp-tor-control is a small, non-source-able root helper (run via privleap): a
 flat case statement mapping ONE verb to a systemctl action on tor@default, and
 rejecting a missing or unknown argument before any systemctl runs. The
 security-relevant invariant is that an invalid or missing argument NEVER reaches
-systemctl, and that each verb runs ONLY its own action.
+systemctl, and that each verb runs ONLY its own systemctl action on tor@default.
 
 The rejection paths are driven end-to-end against the REAL script (they exit
 before any systemctl, so they need no root / systemd / Tor). The valid-verb ->
@@ -20,11 +20,15 @@ systemctl mapping cannot be executed here (it would drive the real tor@default)
 and cannot be intercepted with a stub: the script invokes `/usr/bin/systemctl`
 by ABSOLUTE PATH on purpose -- a privileged script must not resolve systemctl
 through a caller-controlled PATH/env, and adding an env seam to allow a stub
-would reintroduce a root privilege-escalation surface. So the mapping and the
-no-systemctl-on-reject invariant are verified STRUCTURALLY, per case arm, over
-the real script text. This is a simple match on the flat single-level case
-statement tcp-tor-control uses, honest about that scope: a nested or compound
-case would need a real parser and is out of scope (revisit the extractor then).
+would reintroduce a root privilege-escalation surface.
+
+So the mapping is verified STRUCTURALLY, over the real script text, by
+enumerating the ACTUAL executed systemctl invocations as (action, unit) tuples
+-- not by matching action substrings, which a commented-out line, a wrong unit,
+an extra invocation, or a command after `esac` would all satisfy. The script is
+the flat single-level case statement tcp-tor-control uses; the extractor is
+honest about that scope: a nested/compound case or a systemctl call spliced into
+a compound command would need a real parser and is out of scope (revisit then).
 """
 
 import os
@@ -40,6 +44,8 @@ VALID_VERB_ACTIONS = {
     'stop': 'stop',
     'status': 'status',
 }
+
+_UNIT = 'tor@default'
 
 
 def _repo() -> Path:
@@ -65,11 +71,33 @@ _ARM_RE = re.compile(
 )
 
 
-def _systemctl_action_re(action: str) -> re.Pattern:
-    ## A systemctl invocation carrying <action> as a word and tor@default.
-    return re.compile(
-        r"systemctl\b[^\n]*\b" + re.escape(action) + r"\b[^\n]*\btor@default\b"
-    )
+def _executed_systemctl_calls(block: str) -> list:
+    """(action, unit) for each EXECUTED systemctl invocation in a text block.
+
+    Skips blank and full-line-comment lines (a commented-out command never
+    counts as executed). For each remaining line that runs systemctl, the first
+    non-option token after `systemctl` is the action and the next is the unit
+    (None if absent). Honest scope: one simple invocation per line, as the flat
+    tcp-tor-control uses -- not a general shell parser.
+    """
+    calls = []
+    for raw_line in block.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith('#'):
+            continue
+        tokens = line.split()
+        index = None
+        for position, token in enumerate(tokens):
+            if token == 'systemctl' or token.endswith('/systemctl'):
+                index = position
+                break
+        if index is None:
+            continue
+        positional = [t for t in tokens[index + 1:] if not t.startswith('-')]
+        action = positional[0] if positional else None
+        unit = positional[1] if len(positional) > 1 else None
+        calls.append((action, unit))
+    return calls
 
 
 def _case_arms(script_text: str) -> dict:
@@ -86,6 +114,13 @@ def _pre_case(script_text: str) -> str:
     ## Everything before the `case` keyword: where the missing-argument guard
     ## runs. A reject here must also never reach systemctl.
     return re.split(r"(?m)^[ \t]*case\b", script_text, maxsplit=1)[0]
+
+
+def _post_esac(script_text: str) -> str:
+    ## Everything after the `esac` keyword: code here runs for every accepted
+    ## verb, so a systemctl spliced in escapes the per-arm mapping.
+    parts = re.split(r"(?m)^[ \t]*esac\b", script_text, maxsplit=1)
+    return parts[1] if len(parts) > 1 else ''
 
 
 def _run(verb_args):
@@ -111,45 +146,50 @@ class TestTorControlDispatch(unittest.TestCase):
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn('Invalid argument', proc.stderr)
 
-    def test_each_verb_maps_to_its_own_systemctl_action(self):
-        ## Per-arm, not a loose whole-file match: each verb's OWN case arm must
-        ## carry its systemctl action on tor@default, and must NOT carry any
-        ## other verb's action -- so a dispatch whose arms all ran the same
-        ## action (e.g. every arm `systemctl stop`) fails here.
+    def test_each_verb_runs_exactly_its_own_systemctl_action(self):
+        ## Each verb's OWN arm must run EXACTLY one systemctl invocation: its
+        ## action on tor@default, nothing else. Enumerating the actual executed
+        ## (action, unit) tuples rejects a commented-out action (0 calls), a
+        ## wrong action, a wrong unit (e.g. `stop ssh`), and an extra invocation
+        ## (e.g. an added `start tor@default`).
         arms = _case_arms(_SCRIPT.read_text(encoding='utf-8'))
         for verb, action in VALID_VERB_ACTIONS.items():
             with self.subTest(verb=verb):
                 self.assertIn(verb, arms, f"no case arm for '{verb}'")
-                body = arms[verb]
-                self.assertRegex(
-                    body,
-                    _systemctl_action_re(action),
-                    f"'{verb}' arm lacks its systemctl {action} tor@default",
+                calls = _executed_systemctl_calls(arms[verb])
+                self.assertEqual(
+                    calls,
+                    [(action, _UNIT)],
+                    f"'{verb}' arm must run exactly systemctl {action} "
+                    f"{_UNIT}; found {calls}",
                 )
-                for other_action in set(VALID_VERB_ACTIONS.values()):
-                    if other_action == action:
-                        continue
-                    self.assertNotRegex(
-                        body,
-                        _systemctl_action_re(other_action),
-                        f"'{verb}' arm also runs systemctl {other_action} "
-                        f"tor@default",
-                    )
 
-    def test_reject_paths_never_invoke_systemctl(self):
-        ## The two reject paths -- the missing-argument guard before the case,
-        ## and the `*)` default arm -- must each exit without ever calling
-        ## systemctl, so a `systemctl ...; printf error; exit 1` reject cannot
-        ## slip through.
+    def test_systemctl_only_inside_verb_arms(self):
+        ## No systemctl anywhere a verb arm does not own it: not in the
+        ## missing-argument guard, not in the `*)` reject arm, and not after
+        ## `esac` (which would run for every accepted verb). Covers both reject
+        ## paths and the fall-through region.
         script_text = _SCRIPT.read_text(encoding='utf-8')
         arms = _case_arms(script_text)
+
         self.assertIn('*', arms, "no default '*)' reject arm found")
-        self.assertNotIn('systemctl', arms['*'])
+        self.assertEqual(
+            _executed_systemctl_calls(arms['*']), [],
+            "default '*)' reject arm must not invoke systemctl",
+        )
         self.assertIn('exit 1', arms['*'])
 
         pre_case = _pre_case(script_text)
-        self.assertNotIn('systemctl', pre_case)
+        self.assertEqual(
+            _executed_systemctl_calls(pre_case), [],
+            "missing-argument guard must not invoke systemctl",
+        )
         self.assertIn('exit 1', pre_case)
+
+        self.assertEqual(
+            _executed_systemctl_calls(_post_esac(script_text)), [],
+            "no systemctl may run after esac",
+        )
 
 
 if __name__ == '__main__':
