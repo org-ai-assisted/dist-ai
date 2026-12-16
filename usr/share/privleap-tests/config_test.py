@@ -771,6 +771,19 @@ def test_missing_persistent_user_fails_closed(
             and 'does not exist' in result,
         )
 
+    ## A MALFORMED persistent-user value (not a valid user name or UID) is a
+    ## DISTINCT fatal error, not a silently-dropped entry: an identifier no
+    ## future reload could ever resolve must not be accepted silently.
+    with ConfigDir(pl) as conf:
+        malformed: Any = parse(
+            pl, conf, '[persistent-users]\nUser=not/a/user\n'
+        )
+        results.check(
+            'a malformed persistent user value is a fatal parse error',
+            isinstance(malformed, str)
+            and 'not a valid user name or UID' in malformed,
+        )
+
     ## Daemon whole-reload: the fatal conf refuses the ENTIRE reload, so a
     ## sibling conf's valid action is not loaded either (fail closed, atomic).
     with ConfigDir(pl) as conf:
