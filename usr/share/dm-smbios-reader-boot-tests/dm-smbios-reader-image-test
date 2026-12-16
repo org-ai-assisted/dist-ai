@@ -818,14 +818,17 @@ def start_qemu_backend(args, log):
         try:
             log_fh = open(args.serial_log, "w", encoding="utf-8")
         except OSError as exc:
-            try:
-                child.close()
-            except Exception:
-                ## Best-effort teardown while already aborting on a setup failure.
-                pass
-            sk.close()
+            ## Best-effort teardown while already aborting on a setup failure. child.close()
+            ## (fdspawn) ALREADY closes the socket fd, so a following bare sk.close() raises
+            ## OSError(EBADF) on modern CPython -- wrap every close so the teardown + the
+            ## die_setup() exit-code contract (SETUP, not an uncaught exit-1 traceback) hold,
+            ## and qemu/dirs are not leaked.
+            for closer in (child.close, sk.close, qemu_err.close):
+                try:
+                    closer()
+                except Exception:
+                    pass
             reap_qemu()
-            qemu_err.close()
             drop_dirs()
             die_setup("cannot open --serial-log %s: %s" % (args.serial_log, exc))
         child.logfile_read = log_fh
@@ -998,12 +1001,15 @@ def start_vbox_backend(args, log):
         try:
             log_fh = open(args.serial_log, "w", encoding="utf-8")
         except OSError as exc:
-            try:
-                child.close()
-            except Exception:
-                ## Best-effort teardown while already aborting on a setup failure.
-                pass
-            sk.close()
+            ## Best-effort teardown while already aborting on a setup failure. child.close()
+            ## (fdspawn) ALREADY closes the socket fd, so a following bare sk.close() raises
+            ## OSError(EBADF) on modern CPython -- which would escape before the VM teardown +
+            ## lock release below, leaking a running VM and wedging the AMD-V lock. Wrap both.
+            for closer in (child.close, sk.close):
+                try:
+                    closer()
+                except Exception:
+                    pass
             _serial_down(vbox, vm, sock, log)
             _release_lock(lock_fh)
             die_setup("cannot open --serial-log %s: %s" % (args.serial_log, exc))

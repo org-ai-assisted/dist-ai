@@ -186,6 +186,47 @@ def test_qemu_serial_wired_over_backpressured_socket(tmp_path):
         'serial must not ride a droppable stdio pty:\n%s' % argv)
 
 
+def test_unwritable_serial_log_maps_to_setup_not_traceback(tmp_path):
+    """REGRESSION: an --serial-log that cannot be opened must map to SETUP(2) with a clean
+    message, NOT an uncaught OSError(EBADF). child.close() (fdspawn) already closes the
+    serial-socket fd, so a following BARE sk.close() in the open-failure teardown raises
+    EBADF on modern CPython and escapes before die_setup() -- breaking the 0/5/2 exit
+    contract and leaking qemu + the temp dir. FAILS on the bare-close code (exit 1)."""
+    ## Stub qemu: BIND the --serial-socket path and accept, so connect succeeds and control
+    ## reaches the log open (where the failure under test lives); then idle.
+    server_py = (
+        "import socket,sys,time; p=sys.argv[1];"
+        " s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); s.bind(p); s.listen(1);"
+        " s.accept(); time.sleep(30)"
+    )
+    stub = tmp_path / 'dm-smbios-reader-qemu'
+    stub.write_text(
+        "#!/bin/bash\n"
+        "sock=''\n"
+        "while [ \"$#\" -gt 0 ]; do\n"
+        "  case \"$1\" in --serial-socket) sock=\"$2\"; shift 2;; *) shift;; esac\n"
+        "done\n"
+        "printf '%s\\n' python3 -c " + shlex.quote(server_py) + " \"$sock\"\n"
+    )
+    stub.chmod(0o755)
+    disk = tmp_path / 'dummy.qcow2'
+    disk.write_bytes(b'')
+    ## Parent dir does not exist -> open() raises ENOENT regardless of uid (robust under a
+    ## root CI container, where a read-only-dir trick would not block the open).
+    serial_log = tmp_path / 'no-such-dir' / 'boot.log'
+    proc = subprocess.run(
+        [str(HARNESS), '--disk', str(disk), '--dm-smbios-reader-qemu', str(stub),
+         '--target', 'kvm', '--serial-log', str(serial_log), '--timeout', '10'],
+        capture_output=True, text=True, timeout=90, check=False)
+    tail = proc.stderr[-2000:]
+    assert 'Traceback' not in proc.stderr, 'uncaught exception in teardown:\n' + tail
+    assert 'Bad file descriptor' not in proc.stderr, 'double-close EBADF escaped:\n' + tail
+    assert proc.returncode == SETUP_RC, (
+        'unwritable --serial-log must map to SETUP=%d, got rc=%d\n%s'
+        % (SETUP_RC, proc.returncode, tail))
+    assert 'cannot open --serial-log' in proc.stderr, tail
+
+
 def _load_dmserial():
     """Import debug/dmserial.py fresh, so it re-reads $DMSERIAL_WORK."""
     spec = importlib.util.spec_from_file_location('dmserial_under_test',
