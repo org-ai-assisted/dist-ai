@@ -891,6 +891,71 @@ def test_insecure_config_dir_is_ignored(
         )
 
 
+def test_invalid_sentinel_id_is_rejected(
+    results: Results, pl: ModuleType
+) -> None:
+    """
+    (uid_t)-1 / (gid_t)-1 (4294967295, surfaced by CPython as -1) must never
+    be accepted as a real account, via ANY path -- a numeric string, an int
+    argument, or a name/uid that a crafted passwd/group entry resolves to a
+    struct carrying -1. os.chown() reads -1 as "leave owner unchanged", so a
+    -1 reaching it leaves a privleap socket root-owned.
+    """
+
+    common = pl.PrivleapCommon
+
+    for value, want in (
+        (0, True), (1000, True), (4294967294, True),
+        (-1, False), (4294967295, False), (4294967296, False),
+    ):
+        results.check(
+            f"id_in_range({value}) is {want}",
+            common.id_in_range(value) is want,
+        )
+
+    ## int-argument path: short-circuits before getpwuid/getgrgid, so no
+    ## crafted entry is needed to exercise it.
+    for value in (-1, 4294967295, 4294967296):
+        results.check(
+            f"normalize_user_id({value}) rejected",
+            common.normalize_user_id(value) is None,
+        )
+        results.check(
+            f"normalize_group_id({value}) rejected",
+            common.normalize_group_id(value) is None,
+        )
+
+    ## resolved-struct path: a name (or uid) resolving to a struct whose
+    ## pw_uid / pw_gid / gr_gid is -1 must be rejected. Patch the lookups to
+    ## return such a struct rather than depend on a crafted system database.
+    sentinel_pw = pl.pwd.struct_passwd(
+        ('bad', 'x', -1, 1000, '', '/nonexistent', '/usr/sbin/nologin'))
+    sentinel_pw_gid = pl.pwd.struct_passwd(
+        ('bad', 'x', 1000, -1, '', '/nonexistent', '/usr/sbin/nologin'))
+    sentinel_gr = pl.grp.struct_group(('bad', 'x', -1, []))
+    saved_getpwnam = pl.pwd.getpwnam
+    saved_getgrnam = pl.grp.getgrnam
+    try:
+        pl.pwd.getpwnam = lambda _name: sentinel_pw
+        results.check(
+            "normalize_user_id(name -> pw_uid=-1) rejected",
+            common.normalize_user_id('bad') is None,
+        )
+        pl.pwd.getpwnam = lambda _name: sentinel_pw_gid
+        results.check(
+            "normalize_user_id(name -> pw_gid=-1) rejected",
+            common.normalize_user_id('bad') is None,
+        )
+        pl.grp.getgrnam = lambda _name: sentinel_gr
+        results.check(
+            "normalize_group_id(name -> gr_gid=-1) rejected",
+            common.normalize_group_id('bad') is None,
+        )
+    finally:
+        pl.pwd.getpwnam = saved_getpwnam
+        pl.grp.getgrnam = saved_getgrnam
+
+
 def run_test(
     results: Results, test: Callable[..., None], *args: Any
 ) -> None:
@@ -924,6 +989,7 @@ def main() -> int:
     run_test(results, test_malformed_configs_are_rejected, pl)
     run_test(results, test_config_complaints_are_never_blank, pl)
     run_test(results, test_unknown_identities_are_skipped_not_fatal, pl)
+    run_test(results, test_invalid_sentinel_id_is_rejected, pl)
     run_test(results, test_duplicate_entries_are_collapsed, pl)
     run_test(results, test_secure_permission_check, pl)
     run_test(results, test_daemon_config_loading, pl, pld)
