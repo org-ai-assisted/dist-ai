@@ -65,6 +65,9 @@ component=''
 component_root=''
 # shellcheck disable=SC2034
 helper_scripts_root=''
+## pkg_dir() dereferences this under nounset; mirror the orchestrator's top-level default.
+# shellcheck disable=SC2034
+genmkfile_root=''
 # shellcheck disable=SC2034
 mydir='/opt/dist-ai/usr/bin'
 wire_env=()
