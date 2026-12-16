@@ -22,6 +22,7 @@ import argparse
 import io
 import os
 import pwd
+import signal
 import socket
 import sys
 import tempfile
@@ -405,8 +406,8 @@ def test_leapctl_argument_handling(
     results: Results, pl: ModuleType, leapctl: ModuleType
 ) -> None:
     """
-    A malformed command line must print usage and fail, never reach the
-    daemon, and never exit zero.
+    A malformed command line must print usage and fail with the usage-error
+    code (2 per exit-codes.md), never reach the daemon, and never exit zero.
     """
 
     print('== leapctl rejects malformed command lines ==')
@@ -422,7 +423,7 @@ def test_leapctl_argument_handling(
                 leapctl, argv, _reset_leapctl(leapctl)
             )
             label: str = f"leapctl {' '.join(argv[1:]) or '(no arguments)'}"
-            results.expect_eq(f"{label}: exit code", run.exit_code, 1)
+            results.expect_eq(f"{label}: exit code", run.exit_code, 2)
             results.check(
                 f"{label}: prints usage", 'leapctl <--create' in run.stdout
             )
@@ -560,6 +561,7 @@ def _reset_leaprun(leaprun: ModuleType, user: str) -> Callable[[], None]:
         leaprun.LeaprunGlobal.output_msg = None
         leaprun.LeaprunGlobal.in_response_handler = False
         leaprun.LeaprunGlobal.terminate_session = False
+        leaprun.LeaprunGlobal.terminate_signal = signal.SIGINT
         leaprun.LeaprunGlobal.comm_session = None
         leaprun.LeaprunGlobal.user_uid = user_uid
 
@@ -573,19 +575,21 @@ def test_leaprun_argument_handling(
 
     print('== leaprun rejects malformed command lines ==')
     user: str = current_username()
-    bad_argvs: list[list[str]] = [
-        ['leaprun'],
-        ['leaprun', '--check'],
-        ['leaprun', 'bad name'],
-        ['leaprun', 'action-one', 'action-two'],
+    ## (argv, expected exit code): a usage error exits 2 per exit-codes.md; an
+    ## invalid signal name is a generic validation failure and exits 1.
+    bad_cases: list[tuple[list[str], int]] = [
+        (['leaprun'], 2),
+        (['leaprun', '--check'], 2),
+        (['leaprun', 'bad name'], 1),
+        (['leaprun', 'action-one', 'action-two'], 2),
     ]
     with ClientSandbox(pl):
-        for argv in bad_argvs:
+        for argv, want in bad_cases:
             run: ClientRun = run_client(
                 leaprun, argv, _reset_leaprun(leaprun, user)
             )
             label: str = f"leaprun {' '.join(argv[1:]) or '(no arguments)'}"
-            results.check(f"{label}: fails", run.exit_code > 0)
+            results.expect_eq(f"{label}: exit code", run.exit_code, want)
             ## Without this the check proves nothing: no daemon is listening
             ## in the sandbox, so ANY command line fails. What is under test
             ## is that leaprun rejects the arguments itself, before it ever
@@ -933,23 +937,33 @@ def test_leaprun_terminates_on_interrupt(
             server.read_trailing = True
             reset: Callable[[], None] = _reset_leaprun(leaprun, user)
 
-            def reset_and_arm() -> None:
-                reset()
-                ## Stand in for the user pressing Ctrl+C while the action runs.
-                leaprun.LeaprunGlobal.terminate_session = True
+            ## SIGINT -> 130, SIGTERM -> 143: the terminate path exits with the
+            ## 128+signal of the signal that aborted the run, not a flat 130.
+            for sig, want in ((signal.SIGINT, 130), (signal.SIGTERM, 143)):
+                ## received accumulates across connections; clear it so the
+                ## TERMINATE check below reflects this iteration's run.
+                server.received.clear()
 
-            run: ClientRun = run_client(
-                leaprun, ['leaprun', 'act'], reset_and_arm
-            )
-            results.expect_eq(
-                'an interrupted run exits with the interrupt code',
-                run.exit_code,
-                130,
-            )
-            results.check(
-                'the daemon was told to terminate the action',
-                server.wait_for('TERMINATE'),
-            )
+                def reset_and_arm(sig: int = sig) -> None:
+                    reset()
+                    ## Stand in for the user pressing Ctrl+C / the service
+                    ## being stopped while the action runs.
+                    leaprun.LeaprunGlobal.terminate_session = True
+                    leaprun.LeaprunGlobal.terminate_signal = sig
+
+                run: ClientRun = run_client(
+                    leaprun, ['leaprun', 'act'], reset_and_arm
+                )
+                results.expect_eq(
+                    f'an interrupted run (signal {sig}) exits 128+signal',
+                    run.exit_code,
+                    want,
+                )
+                results.check(
+                    f'the daemon was told to terminate the action (signal '
+                    f'{sig})',
+                    server.wait_for('TERMINATE'),
+                )
 
 
 def test_leaprun_signal_handler(
@@ -957,33 +971,43 @@ def test_leaprun_signal_handler(
 ) -> None:
     """
     The interrupt handler must arm a terminate while an action is running, and
-    exit outright when there is no action to stop.
+    exit outright when there is no action to stop. Either way the exit status
+    follows the shell convention 128+signal -- SIGINT (2) -> 130, SIGTERM (15)
+    -> 143 -- not a flat 128 nor a hardcoded 130 for every signal.
     """
 
     print('== the interrupt handler picks the right response ==')
     _ = pl
-    reset: Callable[[], None] = _reset_leaprun(leaprun, current_username())
+    for sig, want in ((signal.SIGINT, 130), (signal.SIGTERM, 143)):
+        reset: Callable[[], None] = _reset_leaprun(
+            leaprun, current_username()
+        )
 
-    reset()
-    leaprun.LeaprunGlobal.in_response_handler = True
-    leaprun.signal_handler(2, None)
-    results.check(
-        'an interrupt during an action arms a terminate',
-        leaprun.LeaprunGlobal.terminate_session,
-    )
+        reset()
+        leaprun.LeaprunGlobal.in_response_handler = True
+        leaprun.signal_handler(sig, None)
+        results.check(
+            f'signal {sig} during an action arms a terminate',
+            leaprun.LeaprunGlobal.terminate_session,
+        )
+        results.expect_eq(
+            f'signal {sig} is recorded for the exit status',
+            leaprun.LeaprunGlobal.terminate_signal,
+            sig,
+        )
 
-    reset()
-    leaprun.LeaprunGlobal.in_response_handler = False
-    exit_code: int | None = None
-    try:
-        leaprun.signal_handler(2, None)
-    except SystemExit as exc:
-        exit_code = int(exc.code or 0)
-    results.expect_eq(
-        'an interrupt with no action running exits immediately',
-        exit_code,
-        128,
-    )
+        reset()
+        leaprun.LeaprunGlobal.in_response_handler = False
+        exit_code: int | None = None
+        try:
+            leaprun.signal_handler(sig, None)
+        except SystemExit as exc:
+            exit_code = int(exc.code or 0)
+        results.expect_eq(
+            f'signal {sig} with no action running exits 128+signal',
+            exit_code,
+            want,
+        )
 
 
 def test_leapctl_send_failure(

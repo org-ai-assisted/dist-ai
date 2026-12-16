@@ -27,6 +27,7 @@ import inspect
 import io
 import os
 import pwd
+import signal
 import socket
 import subprocess
 import sys
@@ -1259,7 +1260,7 @@ def test_command_line_handling(
                 (
                     'an unrecognised argument',
                     ['privleapd', '--nonsense'],
-                    1,
+                    2,
                     'Unrecognized argument',
                 ),
             ]
@@ -1419,6 +1420,37 @@ def _exits_with(func: Callable[[], Any], code: int) -> bool:
     return False
 
 
+def test_action_exit_status_normalizes_signal_deaths(
+    results: Results, pl: ModuleType
+) -> None:
+    """
+    The exit status the daemon reports for a finished action must stay within
+    0-255. A normal exit passes through; a signal death (negative Popen
+    returncode) maps to 128+signal as a shell does, so a SIGKILL'd action
+    surfaces to the client as 137, not a byte-wrapped 247.
+    """
+
+    print('== an action exit status maps a signal death to 128+signal ==')
+    common: Any = pl.PrivleapCommon
+    cases: list[tuple[int, int]] = [
+        (0, 0),
+        (1, 1),
+        (255, 255),
+        (-signal.SIGINT, 128 + int(signal.SIGINT)),
+        (-signal.SIGTERM, 128 + int(signal.SIGTERM)),
+        (-signal.SIGKILL, 128 + int(signal.SIGKILL)),
+    ]
+    for returncode, want in cases:
+        got: int = common.exit_status_from_returncode(returncode)
+        results.expect_eq(
+            f'returncode {returncode} -> exit status', got, want
+        )
+        results.check(
+            f'returncode {returncode} stays within 0-255',
+            0 <= got <= 255,
+        )
+
+
 def run_test(
     results: Results, test: Callable[..., None], *args: Any
 ) -> None:
@@ -1468,6 +1500,7 @@ def main() -> int:
     run_test(results, test_root_requirement, pld)
     run_test(results, test_config_list_helpers, pld)
     run_test(results, test_command_line_handling, pl, pld)
+    run_test(results, test_action_exit_status_normalizes_signal_deaths, pl)
 
     print('')
     return results.report('daemon control test')
