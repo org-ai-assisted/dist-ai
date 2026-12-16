@@ -175,6 +175,39 @@ def test_bad_value_hard_fails_even_under_open():
         + proc.stdout + proc.stderr)
 
 
+def test_root_postinst_propagates_inner_code_not_outer_policy():
+    ## The privilege-dropped inner update-torbrowser already applied the policy
+    ## (fail-open -> 0, fail-closed -> non-zero, malformed --install-policy ->
+    ## hard 4). root_check must PROPAGATE that code, not re-run it through
+    ## tb_exit_function -- which would re-apply policy from the OUTER environment
+    ## (never parsed --install-policy here), softening a flag-driven fail-closed
+    ## or a usage error back to 0 under an 'open' env. The robust discriminator
+    ## is whether tb_exit_function is reached at all, so stub it as a detector;
+    ## the inner sandbox call fails (helper absent on a source checkout, or its
+    ## own non-root guard), and the fix exits with that code without re-applying.
+    setup = (
+        SETUP_COMMON
+        + "id() { printf '%s\\n' 0; }\n"
+        + 'tb_exit_function() { printf \'TBEXIT:%s\\n\' "${1:-}"; exit 99; }\n'
+        + "__run() { root_check --postinst; }\n"
+    )
+    require = (
+        'declare -f root_check >/dev/null || {\n'
+        '   printf \'%s\\n\' "root_check missing" >&2\n'
+        f'   exit {T.DRIVE_UNUSABLE}\n'
+        '}'
+    )
+    proc = T.drive_sourced_function(
+        UPDATE_TB, "__run", setup=setup, require=require,
+        env={"anon_shared_inst_tb": "open"})
+    assert proc.returncode != T.DRIVE_UNUSABLE, proc.stdout + proc.stderr
+    combined = proc.stdout + proc.stderr
+    assert "TBEXIT" not in combined, (
+        "root_check re-applied policy via tb_exit_function under 'open':\n"
+        + combined)
+    assert proc.returncode != 99, combined
+
+
 ## ---------------------------------------------------------------------------
 ## Forwarding: drive the REAL postinst and record the argv update-torbrowser is
 ## called with, so removing the postinst's --install-policy forward is caught.
