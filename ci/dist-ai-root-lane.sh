@@ -67,6 +67,27 @@ consumer_apt_packages() {
    printf '%s' "${line#apt_packages=}"
 }
 
+## Resolve the regex-immune apt installer path, failing loud if it contains '='.
+## It is invoked as 'sudo env PATH=... <installer> <pkgs...>'; env parses leading
+## NAME=VALUE operands until the first '='-free word, which it takes as the command.
+## A '=' anywhere in <installer> (a checkout path containing '=') would be mis-read
+## as another assignment, env would run the FIRST untrusted package token as root
+## (bypassing the installer's name gate) with a 0 exit reading as success. Our
+## checkout path never contains '='; fail closed if it ever does rather than mis-exec.
+## Separate + source-able so the unit test can assert the guard without the
+## privileged body.
+component_installer_path() {
+   local dist_ai_root="$1"
+   local installer="${dist_ai_root}/usr/bin/dm-apt-install-best-effort"
+   case "${installer}" in
+      *=*)
+         printf '%s\n' "FATAL: installer path contains '=', refusing (env would mis-parse it): ${installer}" >&2
+         return 1
+         ;;
+   esac
+   printf '%s' "${installer}"
+}
+
 main() {
    local component
    component="${DIST_AI_ROOT_COMPONENT:-}"
@@ -136,8 +157,10 @@ main() {
    local -a comp_pkg_arr=()
    read -r -a comp_pkg_arr <<< "${comp_pkgs}"
    if [ "${#comp_pkg_arr[@]}" -gt 0 ]; then
+      local installer
+      installer="$(component_installer_path "${dist_ai_root}")" || return 1
       sudo env PATH="${hs_root}/usr/bin:${root_path}" \
-         "${dist_ai_root}/usr/bin/dm-apt-install-best-effort" "${comp_pkg_arr[@]}"
+         "${installer}" "${comp_pkg_arr[@]}"
    fi
 
    ## helper-scripts runtime at the absolute /usr/libexec path some subjects

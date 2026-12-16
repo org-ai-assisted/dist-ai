@@ -47,8 +47,9 @@ check() {
 # shellcheck source=../../../ci/dist-ai-root-lane.sh disable=SC1091
 source "${lane}"
 is_defined() { declare -F "$1" >/dev/null; }
-check 'consumer_apt_packages is defined' is_defined consumer_apt_packages
-check 'main is defined'                  is_defined main
+check 'consumer_apt_packages is defined'   is_defined consumer_apt_packages
+check 'component_installer_path is defined' is_defined component_installer_path
+check 'main is defined'                    is_defined main
 
 work="$(mktemp --directory)"
 cleanup() { safe-rm --recursive --force -- "${work}"; }
@@ -59,6 +60,15 @@ trap cleanup EXIT
 ## DIST_AI_ROOT_LANE_SCRIPT override, self_dir/../../.. is /usr (no loader),
 ## while the lane's own root (<root>/ci/dist-ai-root-lane.sh) has it.
 dist_ai_root="$(readlink --canonicalize -- "$(dirname -- "${lane}")/..")"
+
+## component_installer_path: a clean root yields the installer path; a '='-bearing
+## root is REFUSED (invoked as 'env PATH=... <installer> ...', env would mis-parse a
+## '=' in <installer> as an assignment and run the first package token as root).
+inst="$(component_installer_path "${dist_ai_root}")"
+check 'installer path resolves for a clean root' \
+   test "${inst}" = "${dist_ai_root}/usr/bin/dm-apt-install-best-effort"
+installer_guard_rejects_eq() { ! component_installer_path "${work}/has=eq/dist-ai" >/dev/null 2>&1; }
+check 'installer path guard rejects "=" in root' installer_guard_rejects_eq
 
 ## No dm-consumer.yml -> empty, no error (the early-return path, needs no yq).
 no_cfg="${work}/no-cfg"
