@@ -69,33 +69,36 @@ stub_bin="${work_dir}/bin"
 mkdir -p -- "${stub_bin}"
 install_log="${work_dir}/aptget-install.log"
 
-## apt-get-noninteractive stub, covering both uses by the helper:
-##  - 'install --simulate ... -- <pkg>' is the per-package INSTALLABILITY probe: exit 0 only
-##    for a package in ${AVAIL} (read from the env at run time), else non-zero.
-##  - 'install ... -- <pkg>...' (no --simulate) is the real batch install: record the argv.
+## apt-get-noninteractive stub. The helper resolves names via `apt-get satisfy`, which is
+## REGEX-IMMUNE; it must NEVER use the regex-prone `apt-get install` operand path. The stub:
+##  - 'satisfy --simulate ... -- <pkg>' is the per-package INSTALLABILITY probe: exit 0 only for
+##    a package in ${AVAIL} (read from env at run time), else non-zero.
+##  - 'satisfy ... -- <pkg>...' (no --simulate) is the real install: record the argv (a NOINSTALL
+##    member fails even ALONE; a batch naming EVERY CONFLICT member fails, one-at-a-time succeeds).
+##  - 'install ...' is the FORBIDDEN regex-prone path: flag loudly and fail (security canary).
 ##  - 'update' is a no-op.
 cat >"${stub_bin}/apt-get-noninteractive" <<STUB
 #!/bin/bash
-simulate=0
-for arg in "\$@"; do
-   if [ "\${arg}" = "--simulate" ]; then
-      simulate=1
-   fi
-done
-if [ "\${simulate}" = "1" ]; then
-   pkg="\${!#}"
-   case " \${AVAIL} " in
-      *" \${pkg} "*) exit 0 ;;
-      *)             exit 1 ;;
-   esac
-fi
+if [ "\$1" = "update" ]; then exit 0; fi
 if [ "\$1" = "install" ]; then
-   ## A package in NOINSTALL fails to install even ALONE (a genuine apt problem, not a conflict).
+   printf '%s\n' "STUB-FORBIDDEN: apt-get install operand path used (regex-prone); helper must use satisfy" >&2
+   exit 2
+fi
+if [ "\$1" = "satisfy" ]; then
+   simulate=0
+   for arg in "\$@"; do
+      if [ "\${arg}" = "--simulate" ]; then simulate=1; fi
+   done
+   if [ "\${simulate}" = "1" ]; then
+      pkg="\${!#}"
+      case " \${AVAIL} " in
+         *" \${pkg} "*) exit 0 ;;
+         *)             exit 1 ;;
+      esac
+   fi
    for n in \${NOINSTALL:-}; do
       case " \$* " in *" \${n} "*) exit 1 ;; esac
    done
-   ## A batch naming EVERY package in CONFLICT fails, as apt would for two providers of one
-   ## virtual package installed together; installed one-at-a-time each one succeeds.
    if [ -n "\${CONFLICT:-}" ]; then
       all_present=1
       for c in \${CONFLICT}; do
@@ -107,36 +110,7 @@ if [ "\$1" = "install" ]; then
 fi
 exit 0
 STUB
-
 chmod +x "${stub_bin}/apt-get-noninteractive"
-
-## apt-cache stub: records argv, and models the three forms faithfully (no regex -- literal word
-## lists / stanzas, as the real apt-cache is):
-##  - `pkgnames` (plain)     -> ${PKGNAMES}      real installable names (omits pure virtuals).
-##  - `pkgnames --all-names` -> ${PKGNAMES_ALL}  real + virtual + versionless-MISSING names.
-##  - `dumpavail`            -> a Provides: stanza per ${PROVIDES} name (provided virtuals).
-## The gate keys on plain pkgnames + dumpavail Provides; --all-names is modelled too so the
-## security canary can be shown to FAIL against the old --all-names gate (which admits paw++).
-apt_cache_log="${work_dir}/apt-cache.argv"
-printf '%s' '' >"${apt_cache_log}"
-cat >"${stub_bin}/apt-cache" <<STUB
-#!/bin/bash
-printf '%s\n' "\$*" >> $(printf '%q' "${apt_cache_log}")
-if [ "\$1" = "pkgnames" ]; then
-   if [ "\${2:-}" = "--all-names" ]; then
-      printf '%s\n' \${PKGNAMES_ALL:-}
-   else
-      printf '%s\n' \${PKGNAMES:-}
-   fi
-fi
-if [ "\$1" = "dumpavail" ]; then
-   for p in \${PROVIDES:-}; do
-      printf 'Package: provider-of-%s\nProvides: %s\n\n' "\$p" "\$p"
-   done
-fi
-exit 0
-STUB
-chmod +x "${stub_bin}/apt-cache"
 
 ## good1, good2 available; badpkg not. Run the helper.
 printf '%s' '' >"${install_log}"
@@ -198,54 +172,56 @@ if [ "${badinst_rc}" -eq 0 ]; then
    fail "a package that cannot install even alone must propagate non-zero (got 0)"
 fi
 
-## ---- SECURITY CANARY: apt-operand tokens are rejected before apt-get install -------------
-## Each token is something `apt-get install` REINTERPRETS, all as root: a trailing '-' = REMOVE
-## modifier (uninstalls a package), '.' = POSIX-regex substring match (mass install/remove), a
-## '/' or '*.deb' = LOCAL .deb (maintainer scripts run as root), '~pattern' = pattern selection,
-## and 'paw++' = a versionless-MISSING '+'-name that apt '+'-strips then REGEX-mass-installs.
-## AVAIL lists them ALL, so the --simulate probe would ACCEPT every one -- the name gate is the
-## ONLY thing that can stop them. Assert none reaches the real `apt-get install`, while a real
-## metachar name (g++), a provided virtual (blitz++) and a plain name (gcc) still do.
-## ('./evil.deb' is the local-file vector; the leading path separator is what the gate rejects.)
+## ---- SECURITY CANARY: operand reinterpretation cannot reach apt -------------------------
+## Two independent guarantees, both asserted:
+##  (1) The SYNTACTIC gate rejects every token apt would REINTERPRET as other than a plain name:
+##      trailing '-' (REMOVE modifier), '/' (LOCAL .deb, root maintainer scripts), leading '~'
+##      (pattern). These must be REJECTED -- reported, never passed to apt.
+##  (2) Installability is probed AND installed via `apt-get satisfy`, which is REGEX-IMMUNE; the
+##      helper must NEVER use the `apt-get install` OPERAND path (which '+'-strips a no-candidate
+##      name like paw++ and POSIX-regex-mass-installs). The stub makes any `install` use a loud
+##      STUB-FORBIDDEN failure, so a regression to the operand path is caught here -- and ANY
+##      pre-satisfy helper trips it (its install-path probe fails, so the valid packages below
+##      never reach install), making this block the fail-on-old canary.
+## 'a.' and 'paw++' are syntactically valid names that simply do not resolve: AVAIL omits them,
+## so satisfy reports them UNAVAILABLE and they are skipped, never installed. g++ (real), gcc
+## (plain) and blitz++ (single-provider virtual) are in AVAIL and DO reach the real install.
 printf '%s' '' >"${install_log}"
-## Sources modelled faithfully: g++/gcc are REAL (plain pkgnames); blitz++ is a '+'-bearing
-## virtual backed by a provider (dumpavail Provides); paw++ is a versionless-missing '+'-name in
-## --all-names ONLY (no candidate, no provider). Keying on plain pkgnames + Provides admits
-## g++/blitz++ and rejects paw++. PKGNAMES_ALL carries paw++ so this SAME canary FAILS against the
-## old --all-names gate (which would admit paw++ and let it reach a root apt-get install).
-AVAIL='sudo- a. ./evil.deb ~i- g++ gcc blitz++ paw++' \
-   PKGNAMES='g++ gcc' PROVIDES='blitz++' PKGNAMES_ALL='g++ gcc blitz++ paw++' \
-   PATH="${stub_bin}:${PATH}" \
+AVAIL='g++ gcc blitz++' PATH="${stub_bin}:${PATH}" \
    bash -- "${helper}" 'sudo-' 'a.' './evil.deb' '~i-' 'paw++' 'g++' gcc 'blitz++' \
    >"${work_dir}/sec.log" 2>&1 || true
+## The regex-prone operand path must never be used.
+if grep --quiet -- 'STUB-FORBIDDEN' "${work_dir}/sec.log" 2>/dev/null; then
+   fail "helper used the regex-prone 'apt-get install' operand path instead of satisfy"
+fi
+## Nothing dangerous or unresolvable reaches the real install.
 for bad in 'sudo-' 'a.' './evil.deb' '~i-' 'paw++'; do
    if grep --quiet --line-regexp -- "${bad}" "${install_log}" 2>/dev/null; then
-      fail "apt-operand token '${bad}' reached apt-get install (name gate missing)"
+      fail "token '${bad}' reached the real apt install (gate/probe missing)"
    fi
 done
+## Valid names still install, via the regex-immune satisfy path.
 if ! grep --quiet --line-regexp -- 'g++' "${install_log}" 2>/dev/null; then
-   fail "valid real metachar package 'g++' (in plain pkgnames) was wrongly rejected"
+   fail "valid real '+'-package 'g++' was wrongly dropped"
 fi
 if ! grep --quiet --line-regexp -- 'gcc' "${install_log}" 2>/dev/null; then
-   fail "valid plain package 'gcc' was wrongly rejected"
+   fail "valid plain package 'gcc' was wrongly dropped"
 fi
 if ! grep --quiet --line-regexp -- 'blitz++' "${install_log}" 2>/dev/null; then
-   fail "valid '+'-bearing provided virtual 'blitz++' (via dumpavail Provides) was wrongly rejected"
+   fail "valid single-provider virtual 'blitz++' was wrongly dropped"
 fi
-## The gate must load its set via the regex-IMMUNE bulk sources, never --all-names (which lists
-## versionless-missing '+'-names). Each stub invocation records one argv line, so --line-regexp
-## matches the EXACT call: 'pkgnames' (plain) and 'dumpavail', not 'pkgnames --all-names'.
-if ! grep --quiet --line-regexp -- 'pkgnames' "${apt_cache_log}" 2>/dev/null; then
-   fail "the name gate did not load real names via plain 'apt-cache pkgnames'"
-fi
-if ! grep --quiet --line-regexp -- 'dumpavail' "${apt_cache_log}" 2>/dev/null; then
-   fail "the name gate did not load provided virtuals via 'apt-cache dumpavail'"
-fi
+## The syntactic rejects are reported as rejected tokens, by name.
 if ! grep --quiet -- 'rejected tokens' "${work_dir}/sec.log"; then
    fail "rejected apt-operand tokens were not reported"
 fi
-if ! grep --quiet -- 'paw++' "${work_dir}/sec.log"; then
-   fail "rejected versionless-missing '+'-name 'paw++' was not reported by name"
+for bad in 'sudo-' './evil.deb' '~i-'; do
+   if ! grep --quiet --fixed-strings -- "${bad}" "${work_dir}/sec.log"; then
+      fail "syntactically-rejected token '${bad}' was not reported by name"
+   fi
+done
+## The unresolvable '+'-name is reported as skipped, not silently dropped.
+if ! grep --quiet --fixed-strings -- 'paw++' "${work_dir}/sec.log"; then
+   fail "unresolvable '+'-name 'paw++' was not reported"
 fi
 
 if [ "${failures}" -ne 0 ]; then

@@ -11,8 +11,8 @@
 ##
 ## A dm-consumer apt union aggregated across EVERY component can name a package not
 ## present in THIS host's apt suites (only in a suite the host lacks, or pending
-## publication -- e.g. an external dep a component declares). `apt-get install` is ATOMIC:
-## a single unlocatable package aborts the WHOLE batch, so a bare `apt-get install <union>`
+## publication -- e.g. an external dep a component declares). An apt batch install is ATOMIC:
+## a single unlocatable package aborts the WHOLE batch, so a bare batch install of the union
 ## installs NOTHING when any one is missing, silently defeating the provisioning and making
 ## EVERY component's tool absent. Pre-filter to the locatable packages, install those in one
 ## batch, and REPORT the skipped ones by name so the gap is visible, not silent.
@@ -37,53 +37,24 @@ fi
 ## Refresh once so a newly-published package resolves.
 apt-get-noninteractive update || printf '%s\n' "WARN: apt-get update failed; availability may be stale" >&2
 
-## The literal SET of names apt resolves WITHOUT its regex fallback, loaded once into a hash for
-## the name gate below. Union of two BULK, regex-immune sources (neither takes a per-name
-## argument, so neither can itself regex-explode a '+'-name):
-##   - `apt-cache pkgnames` (plain) -- real installable package names (e.g. g++), and
-##   - the Provides: fields of `apt-cache dumpavail` -- virtual names backed by a real provider
-##     (e.g. blitz++, provided by libblitz0-dev).
-## NOT `apt-cache pkgnames --all-names`: that ALSO lists versionless MISSING names -- a dangling
-## Depends target with no candidate and no provider (e.g. paw++). For such a name ending in '+',
-## `apt-get install` finds no literal candidate, STRIPS the trailing '+' modifier, and REGEX-
-## matches the remainder -- a root mass-install. Admitting only literally-resolvable names closes
-## that. This mirrors cloud-init's apt pre-filter, which keys on plain `apt-cache pkgnames` too.
-## Fail-closed: if a source fails (empty output) its names are absent, so a metachar-bearing name
-## is rejected rather than passed through unverified.
-declare -A known_pkg_name=()
-while IFS= read -r _name; do
-   [ -n "${_name}" ] && known_pkg_name["${_name}"]=1
-done < <(apt-cache pkgnames 2>/dev/null)
-while IFS= read -r _name; do
-   [ -n "${_name}" ] && known_pkg_name["${_name}"]=1
-done < <(apt-cache dumpavail 2>/dev/null | sed -n 's/^Provides://p' | tr ',' '\n' | awk '{print $1}')
-
-## AUTHORITATIVE name gate at this PRIVILEGED (root apt) boundary -- every caller's argument must
-## be an EXACT Debian binary package name BEFORE it reaches `apt-get install`. apt-get install
-## REINTERPRETS an operand that is not a literal package: a trailing '-' becomes a REMOVE modifier
-## (uninstalls as root; '--' does NOT disable it), a '.'/'+' regex metacharacter triggers POSIX
-## substring matching (mass install/remove), a '/' or '*.deb' names a LOCAL .deb whose maintainer
-## scripts run as root, a '~pattern' selects by pattern. The gate lives HERE, not only in a
-## producer (ci/dm-consumer-apt-packages.sh), so a sudo/direct call or a sibling producer
-## (ci/dm-control-recommends.sh) cannot bypass it. It admits only: the Debian charset, no trailing
-## '-', and -- for a name carrying a regex metachar -- membership in the literally-resolvable set
-## built above, which forces apt to a literal lookup and disables the regex fallback. A
-## metachar-free name cannot trigger the fallback, so it needs no lookup; a metachar-BEARING
-## virtual (blitz++) is admitted because a real package provides it (it is in the set), while a
-## versionless-missing name (paw++) is absent from the set and rejected. The trailing-'-' reject
-## is unconditional ON PURPOSE: a package literally named with a
-## trailing '-' is effectively nonexistent, and telling such a name apart from apt's remove
-## modifier would require reimplementing apt's own exact-name-before-modifier resolution.
+## AUTHORITATIVE name gate at this PRIVILEGED (root apt) boundary -- every argument must be a
+## SYNTACTICALLY valid Debian binary package name before it reaches apt. apt REINTERPRETS an
+## operand that is not a plain name: a trailing '-' is a REMOVE modifier (uninstalls as root;
+## '--' does NOT disable it), '/' or '*.deb' names a LOCAL .deb whose maintainer scripts run as
+## root, '~'/'?' selects by pattern, '=' pins a version, and '*' is a glob. This gate admits only
+## the Debian package-name charset ([a-z0-9+.-], leading alphanumeric) with no trailing '-',
+## which excludes every one of those. A '.'/'+' is a LEGAL package-name character (g++,
+## libstdc++6), so it is admitted here; its INSTALLABILITY is decided below by `apt-get satisfy`,
+## NOT by a reconstructed name set. The gate lives HERE, not only in a producer
+## (ci/dm-consumer-apt-packages.sh), so a sudo/direct call or a sibling producer
+## (ci/dm-control-recommends.sh) cannot bypass it. The trailing-'-' reject is unconditional ON
+## PURPOSE: a package literally named with a trailing '-' is effectively nonexistent, and telling
+## it apart from apt's remove modifier would mean reimplementing apt's exact-name resolution.
 is_exact_apt_pkg_name() {
    local name="$1"
    case "${name}" in
       '' | [!a-z0-9]* | *[!a-z0-9+.-]* | *-)
          return 1
-         ;;
-   esac
-   case "${name}" in
-      *[.+]*)
-         [ -n "${known_pkg_name[${name}]:-}" ] || return 1
          ;;
    esac
    return 0
@@ -98,12 +69,12 @@ for pkg in "$@"; do
       rejected+=( "${pkg}" )
       continue
    fi
-   ## `apt-get install --simulate` is the INSTALLABILITY test (no lock, no mutation): it
-   ## fails both for a package absent from the index AND for a purely-virtual name with
-   ## multiple providers -- which `apt-cache show` would accept, only for the real batch
-   ## install to then abort on "you should explicitly select". A single-provider virtual
-   ## name still simulates clean (apt auto-selects), so it is correctly kept.
-   if apt-get-noninteractive install --simulate --yes --no-install-recommends -- "${pkg}" >/dev/null 2>&1; then
+   ## `apt-get satisfy --simulate` is the INSTALLABILITY test (no lock, no mutation) and is
+   ## REGEX-IMMUNE: it resolves the name as a dependency RELATIONSHIP (literal Debian-policy name
+   ## matching), so a '+'/'.'-name with no literal candidate is UNSATISFIABLE (non-zero) instead
+   ## of being '+'-stripped and POSIX-regex-matched the way an `apt-get install` OPERAND is. A
+   ## real package -- and a virtual with a provider -- satisfies clean and is kept.
+   if apt-get-noninteractive satisfy --simulate --yes --no-install-recommends -- "${pkg}" >/dev/null 2>&1; then
       available+=( "${pkg}" )
    else
       skipped+=( "${pkg}" )
@@ -123,22 +94,25 @@ if [ "${#available[@]}" -eq 0 ]; then
    exit 0
 fi
 
-## The filtered set is each INDIVIDUALLY installable, but two members can still CONFLICT in
-## ONE batch -- two providers of a virtual package, or a Recommends alternative 'a | b' whose
-## atoms are BOTH available. `apt-get install` is atomic, so one such conflict would abort the
-## WHOLE batch and install nothing, defeating all provisioning. Try the fast single batch; on
-## failure fall back to one-at-a-time so a conflicting pair installs what it can (first wins,
-## the conflicting rest skipped) instead of taking everything down. A package that still cannot
+## Each survivor is INDIVIDUALLY satisfiable, but two can still CONFLICT in ONE batch -- two
+## providers of a virtual package, or a Recommends alternative 'a | b' whose atoms are BOTH
+## available. `apt-get satisfy` is atomic, so one such conflict would abort the WHOLE batch and
+## install nothing, defeating all provisioning. Try the fast single batch; on failure fall back
+## to one-at-a-time so a conflicting pair installs what it can (first wins, the conflicting rest
+## skipped) instead of taking everything down. satisfy (NOT `apt-get install`) is used for the
+## real install too, for the SAME regex-immunity as the probe: a multi-provider or candidate-less
+## '+'-virtual name passed as an `apt-get install` operand would '+'-strip-and-regex even here,
+## whereas satisfy resolves it literally (selecting a provider). A package that still cannot
 ## install (a genuine apt problem, not just a conflict) is reported and propagates non-zero, so
 ## a real failure is not masked (its suite then FATALs honestly).
-if apt-get-noninteractive install --yes --no-install-recommends -- "${available[@]}"; then
+if apt-get-noninteractive satisfy --yes --no-install-recommends -- "${available[@]}"; then
    exit 0
 fi
 
 printf '%s\n' "WARN: batch install failed (a conflict among installable packages?); retrying one-by-one" >&2
 install_rc=0
 for pkg in "${available[@]}"; do
-   if ! apt-get-noninteractive install --yes --no-install-recommends -- "${pkg}"; then
+   if ! apt-get-noninteractive satisfy --yes --no-install-recommends -- "${pkg}"; then
       printf '%s\n' "WARN: could not install (conflict/held/broken): ${pkg}" >&2
       install_rc=1
    fi
