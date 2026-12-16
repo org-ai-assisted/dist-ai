@@ -91,7 +91,7 @@ STUBS = {
     "adduser": "#!/bin/bash\nexit 0\n",
     "mkdir": "#!/bin/bash\nexit 0\n",
     "ischroot": '#!/bin/bash\n[ "${TEST_IN_CHROOT:-0}" = "1" ] && exit 0\nexit 1\n',
-    "update-torbrowser": '#!/bin/bash\nexit "${TEST_UPDATE_RC:-0}"\n',
+    "update-torbrowser": '#!/bin/bash\n[ -n "${TEST_UT_MARKER:-}" ] && : > "${TEST_UT_MARKER}"\nexit "${TEST_UPDATE_RC:-0}"\n',
     "update-mullvadbrowser": '#!/bin/bash\nexit "${TEST_UPDATE_RC:-0}"\n',
     "pam-auth-update": "#!/bin/bash\nexit 0\n",
 }
@@ -169,6 +169,51 @@ def test_unknown_argument(tmp_path):
     proc = _run(tmp_path, "badarg")
     _assert_no_unbound(proc)
     assert proc.returncode == 1, proc.stdout + proc.stderr
+
+
+## Tor Browser install policy (anon_shared_inst_tb / derivative-maker '--tb'):
+## closed = install, fail closed on failure; open = install, fail open;
+## none = do not install Tor Browser at all. The three are enforced in the
+## postinst's download(); these pin all three through the real postinst.
+
+
+def test_configure_tb_none_skips_download(tmp_path):
+    ## none must OMIT Tor Browser: download() returns before invoking
+    ## update-torbrowser. Canary -- fails on a postinst without the 'none' case
+    ## (which would still run the downloader).
+    marker = tmp_path / "ut-invoked"
+    proc = _run(tmp_path, "configure",
+                {"TEST_IN_CHROOT": "1", "anon_shared_inst_tb": "none",
+                 "TEST_UT_MARKER": str(marker)})
+    _assert_no_unbound(proc)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert not marker.exists(), (
+        "update-torbrowser was invoked despite anon_shared_inst_tb=none")
+
+
+def test_configure_tb_closed_runs_download(tmp_path):
+    ## Contrast with 'none': a non-'none' policy still installs. With 'closed'
+    ## and a succeeding download the postinst exits 0 and the downloader ran.
+    marker = tmp_path / "ut-invoked"
+    proc = _run(tmp_path, "configure",
+                {"TEST_IN_CHROOT": "1", "anon_shared_inst_tb": "closed",
+                 "TEST_UT_MARKER": str(marker)})
+    _assert_no_unbound(proc)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert marker.exists(), (
+        "update-torbrowser was not invoked for a non-'none' policy")
+
+
+def test_configure_tb_closed_download_fail_aborts(tmp_path):
+    ## closed + failing download must fail the postinst (non-zero) so an image
+    ## build aborts rather than ship without Tor Browser.
+    proc = _run(tmp_path, "configure",
+                {"TEST_IN_CHROOT": "1", "anon_shared_inst_tb": "closed",
+                 "TEST_UPDATE_RC": "1"})
+    _assert_no_unbound(proc)
+    assert proc.returncode != 0, (
+        "closed policy did not fail closed on a failed download:\n"
+        + proc.stdout + proc.stderr)
 
 
 if __name__ == "__main__":
