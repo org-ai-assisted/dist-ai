@@ -454,6 +454,14 @@ wire() {
          if [ -n "${gm}" ]; then
             wire_env+=( "GENMKFILE_PATH=${gm}" )
          fi
+         ## test_cflite_base_digest_drift.sh's subject is the whole superproject
+         ## (every package's .clusterfuzzlite/Dockerfile), so it needs the monorepo
+         ## root, not just the dmf checkout. Unwired, it silently skipped (77) every
+         ## CI run via its ${HOME} fallback.
+         dm_super="$( pkg_dir derivative-maker )"
+         if [ -n "${dm_super}" ]; then
+            wire_env+=( "DERIVATIVE_MAKER_DIR=${dm_super}" )
+         fi
          ;;
       github-org-tools)
          ## The mock-API suite drives the dm-github-* / github-org-* tools from
