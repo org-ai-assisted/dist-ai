@@ -1416,6 +1416,59 @@ def test_leaprun_signals_stdin_eof(
         )
 
 
+@contextmanager
+def _detached_stdin() -> Iterator[None]:
+    """
+    Present leaprun with sys.stdin is None (stdin fully detached, as for a
+    double-forked daemon), so it takes its no-stdin TRIGGER branch. Restores
+    sys.stdin on exit.
+    """
+
+    saved_stdin: Any = sys.stdin
+    try:
+        sys.stdin = None  # type: ignore[assignment]
+        yield
+    finally:
+        sys.stdin = saved_stdin
+
+
+def test_leaprun_no_stdin_survives_stdin_full(
+    results: Results, pl: ModuleType, leaprun: ModuleType
+) -> None:
+    """
+    With no stdin, leaprun announces STDIN_END immediately and must record
+    that it did, so a later STDIN_FULL/STDIN_FREE from a non-conforming server
+    is ignored instead of tripping `assert stdin_fileno is not None`. Without
+    the record leaprun dies with an AssertionError traceback.
+    """
+
+    print('== leaprun with no stdin ignores a stray STDIN_FULL ==')
+    user: str = current_username()
+    with ClientSandbox(pl):
+        server: ScriptedServer
+        with ScriptedServer(
+            pl, _comm_socket_path(pl, user), is_control=False
+        ) as server:
+            server.reply_for = lambda _msg: [
+                pl.PrivleapCommServerTriggerMsg(),
+                pl.PrivleapCommServerStdinFullMsg(),
+                pl.PrivleapCommServerResultExitcodeMsg(0),
+            ]
+            with _detached_stdin():
+                run: ClientRun = run_client(
+                    leaprun, ['leaprun', 'act'], _reset_leaprun(leaprun, user)
+                )
+    results.expect_eq(
+        "the action's exit code is adopted on the no-stdin path",
+        run.exit_code,
+        0,
+    )
+    results.check(
+        'a stray STDIN_FULL on the no-stdin path did not crash leaprun',
+        'Traceback' not in run.stderr,
+    )
+
+
 def run_test(
     results: Results, test: Callable[..., None], *args: Any
 ) -> None:
@@ -1462,6 +1515,7 @@ def main() -> int:
     run_test(results, test_leaprun_terminate_send_failure, pl, leaprun)
     run_test(results, test_leaprun_restores_stdin_blocking, pl, leaprun)
     run_test(results, test_leaprun_signals_stdin_eof, pl, leaprun)
+    run_test(results, test_leaprun_no_stdin_survives_stdin_full, pl, leaprun)
     run_test(results, test_leapctl_send_failure, pl, leapctl)
 
     print('')
