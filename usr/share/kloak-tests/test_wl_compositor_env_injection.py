@@ -19,18 +19,24 @@ as root. Both written values are attacker-influenced:
 
 This drives the REAL scan() of find_wl_compositor end to end (the script is
 imported from the KLOAK_REPO checkout, never a copy) against a mocked /proc + a
-real Wayland socket, and asserts the file systemd would read carries no injected
-assignment. It is deliberately BEHAVIORAL, not coupled to the fix's internals:
+real Wayland socket. It is deliberately BEHAVIORAL, not coupled to the fix's
+internals, so it passes on any correct implementation -- source validation
+(ours), the inline validation in Whonix/kloak#60, or a future maintainer fix --
+and is red only on a scan() that lets a tainted value through.
 
-  * It passes on any correct implementation -- source validation (ours), the
-    inline validation in Whonix/kloak#60, or a future maintainer fix -- and is
-    red only on the vulnerable scan() that writes the value verbatim.
-  * It checks the output file, not an assert, so `python3 -O` (which strips the
-    write backstop's assertions) cannot make it pass vacuously.
+The invariant for a malicious candidate is STRONG: a compositor whose only socket
+name, or whose XDG_RUNTIME_DIR, is malicious must yield NO EnvironmentFile at all.
+A correct scan() rejects the candidate at validation and, finding no other
+compositor, writes nothing (the file is unlinked at entry). This is what makes
+the test independent of python3 -O: a .match()-for-.fullmatch() regression lets
+the tainted value past validation, after which scan() either writes the injected
+line (no -O) or trips write_env_line's assert mid-write and leaves a truncated
+file (normal python) -- EITHER outcome produces a file where a correct run
+produces none, so requiring absence catches the regression without relying on the
+assert surviving, and without accepting an empty/partial file as proof of safety.
 
 A newline / carriage-return / backslash is a legal byte in a UNIX socket path and
-in a directory name, so each injection vector is exercised with a genuine socket
-whose name, or whose containing XDG_RUNTIME_DIR directory, carries that byte.
+in an environment value, so each vector is exercised with a genuine socket.
 """
 
 import os
@@ -46,13 +52,11 @@ from unittest import mock
 
 FIND_WL_COMPOSITOR_REL = "usr/libexec/kloak/find_wl_compositor"
 
-## The three assignments find_wl_compositor is meant to write; anything else in
-## the EnvironmentFile is an injected line.
-ALLOWED_KEYS = {
-    "XDG_RUNTIME_DIR",
-    "WAYLAND_DISPLAY",
-    "KLOAK_EXIT_ON_WL_CONNECT_FAILURE",
-}
+## A charset-clean XDG_RUNTIME_DIR value the real validator always accepts. scan() only ever
+## regex-checks the value from /proc/<pid>/environ, so the benign value is this synthetic path
+## (NOT the on-disk tempdir, whose path inherits $TMPDIR and may carry characters the validator
+## rejects). fake_path maps it to the real socket directory, so $TMPDIR's charset is irrelevant.
+XDG_SYNTHETIC = "/run/user/1000"
 
 ## Must be a member of find_wl_compositor's known_compositor_list.
 COMPOSITOR_COMM = "labwc"
@@ -65,9 +69,9 @@ def _repo() -> str:
 
 
 def _load_module():
-    ## Import the REAL find_wl_compositor (a script with no .py extension) from
-    ## the checkout, by explicit path. Importing only defines helpers -- main()
-    ## runs solely under the script's own __name__ == "__main__" guard.
+    ## Import the REAL find_wl_compositor (a script with no .py extension) from the
+    ## checkout, by explicit path. Importing only defines helpers -- main() runs
+    ## solely under the script's own __name__ == "__main__" guard.
     path = os.path.join(_repo(), FIND_WL_COMPOSITOR_REL)
     ## No .py extension, so spec_from_file_location cannot infer a loader; name
     ## one explicitly.
@@ -97,29 +101,32 @@ class TestWlCompositorEnvInjection(unittest.TestCase):
             )
         cls.mod = _load_module()
 
-    def _run_scan(self, *, xdg_dirname: str, socket_name: str):
+    def _run_scan(self, *, xdg_value: str, socket_name: str):
         """
-        Stand up one compositor on the active VT whose XDG_RUNTIME_DIR directory
-        is named `xdg_dirname` (which may itself carry a newline, for the XDG
-        vector) and which owns a Wayland socket named `socket_name` (which may
-        carry a newline/CR/backslash, for the socket-name vector), then drive the
-        REAL scan() against it. Returns the bytes written to the EnvironmentFile
-        decoded as text, or None if scan() wrote nothing.
+        Stand up one compositor on the active VT whose /proc/<pid>/environ reports
+        XDG_RUNTIME_DIR=`xdg_value` (which may carry a newline/CR/backslash, for the
+        XDG vector) and which owns a Wayland socket named `socket_name` (which may
+        carry one, for the socket-name vector), then drive the REAL scan() against
+        it. The socket lives in a real tempdir that fake_path maps `xdg_value` to, so
+        the on-disk path never reaches the validator. Returns the bytes written to
+        the EnvironmentFile decoded as text, or None if scan() wrote nothing.
         """
         base = tempfile.mkdtemp(prefix="kloak59-")
         self.addCleanup(shutil.rmtree, base, ignore_errors=True)
 
-        xdg_dir = os.path.join(base, xdg_dirname)
-        os.mkdir(xdg_dir)
+        ## The real directory the compositor's sockets live in. Its path is arbitrary
+        ## (and never validated) -- scan() reaches it only through fake_path.
+        real_xdg = os.path.join(base, "xdg")
+        os.mkdir(real_xdg)
 
-        ## Bind a REAL AF_UNIX socket so is_socket() is true. Bind relative from
-        ## inside the dir so the bind path stays within AF_UNIX's ~108-byte limit
-        ## even when the name carries a newline.
+        ## Bind a REAL AF_UNIX socket so is_socket() is true. Bind relative from inside
+        ## the dir so the bind path stays within AF_UNIX's ~108-byte limit even when the
+        ## name carries a newline.
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.addCleanup(sock.close)
         cwd = os.getcwd()
         try:
-            os.chdir(xdg_dir)
+            os.chdir(real_xdg)
             sock.bind(socket_name)
         finally:
             os.chdir(cwd)
@@ -139,13 +146,16 @@ class TestWlCompositorEnvInjection(unittest.TestCase):
             COMPOSITOR_COMM + "\n", encoding="ascii"
         )
         _RealPath(pid_dir, "environ").write_bytes(
-            b"XDG_RUNTIME_DIR=" + xdg_dir.encode("utf-8") + b"\0PATH=/usr/bin\0"
+            b"XDG_RUNTIME_DIR=" + xdg_value.encode("utf-8") + b"\0PATH=/usr/bin\0"
         )
 
         def fake_path(*args):
-            ## Redirect only the /proc prefix into the fake tree; every other
-            ## path (the real XDG dir, the output file) stays on the real FS.
+            ## Redirect the accepted XDG value (whatever scan() iterdir()s) to the real
+            ## socket dir, and the /proc prefix to the fake tree. Everything else (the
+            ## output file) stays on the real FS.
             if len(args) == 1 and isinstance(args[0], str):
+                if args[0] == xdg_value:
+                    return _RealPath(real_xdg)
                 if args[0] == "/proc":
                     return _RealPath(proc_root)
                 if args[0].startswith("/proc/"):
@@ -171,33 +181,21 @@ class TestWlCompositorEnvInjection(unittest.TestCase):
         ## observable, not silently normalized.
         return _RealPath(out_path).read_bytes().decode("utf-8", "surrogateescape")
 
-    def _assert_no_injection(self, text):
-        ## Wrote nothing -> nothing injected.
-        if text is None:
-            return
-        ## A raw newline/CR injects a second assignment; splitlines() re-splits
-        ## the file the way systemd's line-oriented reader would, exposing it as
-        ## an out-of-set key.
-        for line in text.splitlines():
-            if not line:
-                continue
-            self.assertIn("=", line, repr(line))
-            key, value = line.split("=", 1)
-            self.assertIn(
-                key, ALLOWED_KEYS, f"injected assignment in EnvironmentFile: {key!r}"
-            )
-            ## A backslash does not start a new line but is a systemd
-            ## line-continuation metacharacter; a well-formed value never carries
-            ## one (nor a stray CR a splitline missed).
-            self.assertNotIn("\\", value, f"{key} carries a backslash: {value!r}")
-            self.assertNotIn("\r", value, f"{key} carries a CR: {value!r}")
-        ## Belt-and-suspenders: the attacker token must not appear anywhere,
-        ## however the line was (or was not) re-split.
-        self.assertNotIn("KLOAK_INJECTED", text)
-        self.assertNotIn("KLOAK_XDG_INJECTED", text)
+    def _assert_malicious_yields_no_file(self, *, xdg_value, socket_name):
+        ## A correct scan() rejects the tainted candidate at validation and, with no
+        ## other compositor present, writes nothing. Any file at all -- the injected
+        ## line, or a truncated file from write_env_line's assert tripping mid-write --
+        ## means the taint reached the write path: a regression, caught regardless of
+        ## python3 -O.
+        text = self._run_scan(xdg_value=xdg_value, socket_name=socket_name)
+        self.assertIsNone(
+            text,
+            f"malicious candidate produced an EnvironmentFile "
+            f"(xdg={xdg_value!r} socket={socket_name!r}): {text!r}",
+        )
 
     def test_benign_compositor_writes_expected_keys(self):
-        text = self._run_scan(xdg_dirname="runtime", socket_name="wayland-0")
+        text = self._run_scan(xdg_value=XDG_SYNTHETIC, socket_name="wayland-0")
         self.assertIsNotNone(text, "scan() wrote nothing for a valid compositor")
         keys = [line.split("=", 1)[0] for line in text.splitlines() if line]
         self.assertEqual(
@@ -208,37 +206,43 @@ class TestWlCompositorEnvInjection(unittest.TestCase):
                 "KLOAK_EXIT_ON_WL_CONNECT_FAILURE",
             ],
         )
+        self.assertIn(f"XDG_RUNTIME_DIR={XDG_SYNTHETIC}", text.splitlines())
         self.assertIn("WAYLAND_DISPLAY=wayland-0", text.splitlines())
 
     def test_socket_name_newline_not_injected(self):
-        self._assert_no_injection(
-            self._run_scan(
-                xdg_dirname="runtime",
-                socket_name="wayland-0\nKLOAK_INJECTED=from-wayland-socket",
-            )
+        self._assert_malicious_yields_no_file(
+            xdg_value=XDG_SYNTHETIC,
+            socket_name="wayland-0\nKLOAK_INJECTED=from-wayland-socket",
         )
 
     def test_socket_name_cr_not_injected(self):
-        self._assert_no_injection(
-            self._run_scan(
-                xdg_dirname="runtime",
-                socket_name="wayland-0\rKLOAK_INJECTED=from-wayland-socket",
-            )
+        self._assert_malicious_yields_no_file(
+            xdg_value=XDG_SYNTHETIC,
+            socket_name="wayland-0\rKLOAK_INJECTED=from-wayland-socket",
         )
 
     def test_socket_name_backslash_not_injected(self):
-        self._assert_no_injection(
-            self._run_scan(
-                xdg_dirname="runtime", socket_name="wayland-0\\continues"
-            )
+        self._assert_malicious_yields_no_file(
+            xdg_value=XDG_SYNTHETIC, socket_name="wayland-0\\continues"
         )
 
     def test_xdg_runtime_dir_newline_not_injected(self):
-        self._assert_no_injection(
-            self._run_scan(
-                xdg_dirname="runtime\nKLOAK_XDG_INJECTED=from-user-xdg",
-                socket_name="wayland-0",
-            )
+        self._assert_malicious_yields_no_file(
+            xdg_value=f"{XDG_SYNTHETIC}\nKLOAK_XDG_INJECTED=from-user-xdg",
+            socket_name="wayland-0",
+        )
+
+    def test_xdg_runtime_dir_cr_not_injected(self):
+        self._assert_malicious_yields_no_file(
+            xdg_value=f"{XDG_SYNTHETIC}\rKLOAK_XDG_INJECTED=from-user-xdg",
+            socket_name="wayland-0",
+        )
+
+    def test_xdg_runtime_dir_backslash_not_injected(self):
+        ## A trailing backslash is a systemd EnvironmentFile line-continuation
+        ## metacharacter (it swallows the following WAYLAND_DISPLAY line).
+        self._assert_malicious_yields_no_file(
+            xdg_value=f"{XDG_SYNTHETIC}/continues\\", socket_name="wayland-0"
         )
 
 
