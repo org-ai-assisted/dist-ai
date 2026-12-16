@@ -43,6 +43,13 @@ if [ "${CI:-}" != "true" ] && [ "${ALLOW_LOCAL:-}" != "true" ]; then
 fi
 
 dfuzzer_seconds="${DFUZZER_SECONDS:-60}"
+## Gate the budget to a positive integer: an unvalidated value flows into the
+## inner 'timeout <seconds>' below, where e.g. DFUZZER_SECONDS=--help would be
+## read as a timeout option -> help printed, exit 0 = false clean pass.
+if ! [[ "${dfuzzer_seconds}" =~ ^[1-9][0-9]*$ ]]; then
+  printf '%s\n' "${BASH_SOURCE[0]}: DFUZZER_SECONDS must be a positive integer, got '${dfuzzer_seconds}'." >&2
+  exit 1
+fi
 
 work="$(mktemp -d)"
 
@@ -169,7 +176,7 @@ rc=0
 ## its real crash status is used -- a timeout means fuzzing was cut short, not a
 ## clean pass (keep the budget >> the natural runtime so a late crash is not
 ## killed before dfuzzer maps it to exit 2).
-timeout "${seconds}" \
+timeout -- "${seconds}" \
   /usr/local/bin/dfuzzer \
     -n org.freedesktop.FileManager1 \
     -o /org/freedesktop/FileManager1 \

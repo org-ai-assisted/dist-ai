@@ -127,7 +127,9 @@ main() {
   local comp_root hs_root comp_upper
   comp_root="${DIST_AI_USERNS_COMPONENT_ROOT:-${GITHUB_WORKSPACE:-}/component}"
   hs_root="${DIST_AI_USERNS_HELPER_SCRIPTS:-${GITHUB_WORKSPACE:-}/helper-scripts}"
-  comp_upper="$(printf '%s' "${component}" | tr 'a-z-' 'A-Z_')"
+  ## Map '.' and '-' to '_': a repo name with '.' would otherwise form an invalid
+  ## shell identifier, the export is dropped, and the runner silently skips.
+  comp_upper="$(printf '%s' "${component}" | tr 'a-z.-' 'A-Z__')"
 
   ## DIST_AI_USERNS_LANE=1: the userns tests FAIL (never skip) if userns is still
   ## unavailable -- this lane promised it, so a regressed sysctl step is loud.

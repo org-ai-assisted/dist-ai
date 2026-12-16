@@ -181,7 +181,7 @@ def test_idempotent_when_paths_are_string_form(
 
 @pytest.mark.parametrize("uri", [
     "",                                  # empty
-    "file:///\nevil",                    # newline post-decode
+    "file:///%0Aevil",                   # newline post-decode (literal \n is stripped by urlsplit pre-path)
     "file:///%00etc/passwd",             # NUL post-decode
     "file:///etc/passwd?query=1",        # query component
     "file:///etc/passwd#frag",           # fragment component

@@ -112,7 +112,10 @@ main() {
    hs_root="${DIST_AI_ROOT_HELPER_SCRIPTS:-${GITHUB_WORKSPACE:-}/helper-scripts}"
    ## '<COMPONENT>_REPO' is the subject-wiring convention dist-ai-tests-all uses
    ## (uppercase, '-' -> '_'); the component's '-tests-root' runner reads it.
-   comp_upper="$(printf '%s' "${component}" | tr 'a-z-' 'A-Z_')"
+   ## Map '.' and '-' to '_': a repo name with '.' (e.g. foo.github.io) would
+   ## otherwise form 'FOO.GITHUB.IO_REPO', not a valid shell identifier, so the
+   ## export is dropped and the runner silently takes its no-checkout path.
+   comp_upper="$(printf '%s' "${component}" | tr 'a-z.-' 'A-Z__')"
 
    ## Privileges the root suites need. Best-effort: a given component's suite may
    ## need neither, and the suite itself skips a test whose capability is absent.
