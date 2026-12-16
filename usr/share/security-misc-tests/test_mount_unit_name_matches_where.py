@@ -19,11 +19,18 @@ instead of the required '\\x2d', silently disabling the mount. This asserts, for
 every '.mount' install line, that the installed dest basename equals
 'systemd-escape -p --suffix=mount "$(Where=)"'.
 
-systemd-escape is the oracle (no reimplementation of the escaping). The subject is
-a security-misc SOURCE checkout, resolved by SECURITY_MISC_REPO (wired by
-dist-ai-tests-all; set in CI). Absent that variable the source tree is not present
-and the test skips (allow-skip). When it IS set, a missing path or a missing
-systemd-escape is an environment/subject bug and FAILS, never skips.
+systemd-escape is the oracle (no reimplementation of the escaping). Where= reading
+is a deliberately SMALL match, not a full systemd unit parser: the real units carry
+one absolute literal 'Where=' line. Out of scope (the package has none, and a parser
+is the trap): '%'-specifiers in Where=, drop-ins under '<unit>.d/', and multi-section
+units. Last-wins is honored (systemd's rule) so a second 'Where=' cannot slip past;
+anything subtler is NOT modelled.
+
+The subject is a security-misc SOURCE checkout, resolved by SECURITY_MISC_REPO
+(wired by dist-ai-tests-all; set in CI). Absent that variable the source tree is not
+present and the tests skip (allow-skip). When it IS set, a missing path or a missing
+systemd-escape is an environment/subject bug and FAILS, never skips. systemd-escape
+ships in the 'systemd' package, declared in security-misc's CI apt list.
 """
 
 import glob
@@ -34,8 +41,15 @@ import subprocess
 import tempfile
 import unittest
 
-SYSTEMD_DIR_REL = 'usr/lib/systemd/system'
-INSTALL_GLOB_REL = 'debian/*.install'
+## Directories systemd reads SYSTEM mount units from; a .mount source elsewhere
+## would not be loaded, so the name check need only cover these.
+SYSTEMD_UNIT_DIRS = (
+    'usr/lib/systemd/system',
+    'lib/systemd/system',
+    'usr/local/lib/systemd/system',
+    'etc/systemd/system',
+)
+INSTALL_GLOB_REL = ('debian', '*.install')
 WHERE_RE = re.compile(r'^\s*Where\s*=\s*(\S.*?)\s*$')
 
 
@@ -44,8 +58,8 @@ def _security_misc_repo():
 
 
 def _require_systemd_escape():
-    """systemd-escape is a REQUIRED dependency of this guard (it is the oracle for
-    the expected unit name). Its absence is an environment bug -> fail loudly, per
+    """systemd-escape is a REQUIRED dependency of this guard (the oracle for the
+    expected unit name). Its absence is an environment bug -> fail loudly, per
     dist-ai convention (never a silent skip that stops gating)."""
     if shutil.which('systemd-escape') is None:
         raise AssertionError(
@@ -54,9 +68,11 @@ def _require_systemd_escape():
 
 
 def _escaped_unit_name(where):
-    """Ask systemd itself for the unit filename of a mount point path."""
+    """Ask systemd itself for the unit filename of a mount point path. '--' ends
+    option parsing so a pathological Where= beginning with '-' is a path operand,
+    not a flag."""
     result = subprocess.run(
-        ['systemd-escape', '-p', '--suffix=mount', where],
+        ['systemd-escape', '-p', '--suffix=mount', '--', where],
         check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         encoding='utf-8')
     return result.stdout.strip()
@@ -81,17 +97,21 @@ def _mount_install_rules(install_path):
 
 
 def _read_where(unit_path):
-    """First 'Where=' value in a mount unit body. Mount units have exactly one;
-    its absence is a malformed unit (systemd requires Where=)."""
+    """The effective 'Where=' value of a mount unit: the LAST assignment (systemd's
+    last-wins rule). Returns None when absent (a malformed unit; systemd requires
+    Where=). See the module docstring for the scope boundary."""
+    where = None
     with open(unit_path, encoding='utf-8') as handle:
         for raw in handle:
             match = WHERE_RE.match(raw)
             if match is not None:
-                return match.group(1)
-    return None
+                where = match.group(1)
+    return where
 
 
 class MountUnitNameMatchesWhereTest(unittest.TestCase):
+    repo: str
+
     @classmethod
     def setUpClass(cls):
         repo = _security_misc_repo()
@@ -105,15 +125,29 @@ class MountUnitNameMatchesWhereTest(unittest.TestCase):
     def _mount_rules(self):
         rules = []
         for install_path in sorted(glob.glob(
-                os.path.join(self.repo, INSTALL_GLOB_REL))):
+                os.path.join(glob.escape(self.repo), *INSTALL_GLOB_REL))):
             rules.extend(_mount_install_rules(install_path))
         return rules
+
+    def _on_disk_mount_sources(self):
+        sources = []
+        for unit_dir_rel in SYSTEMD_UNIT_DIRS:
+            unit_dir = os.path.join(self.repo, unit_dir_rel)
+            if not os.path.isdir(unit_dir):
+                continue
+            for entry in os.listdir(unit_dir):
+                if not os.path.isfile(os.path.join(unit_dir, entry)):
+                    continue
+                ## strip the '#<package>' dh-exec install tag to test the unit kind
+                if entry.split('#', 1)[0].endswith('.mount'):
+                    sources.append(os.path.join(unit_dir_rel, entry))
+        return sources
 
     def test_installed_mount_names_match_where(self):
         ## repo IS resolved: a missing file is drift in the subject, NOT a skip.
         rules = self._mount_rules()
         self.assertTrue(
-            rules, 'no ".mount" install rules found in %s' % INSTALL_GLOB_REL)
+            rules, 'no ".mount" install rules found in debian/*.install')
         for src_rel, dest_base in rules:
             unit_path = os.path.join(self.repo, src_rel)
             self.assertTrue(
@@ -122,6 +156,11 @@ class MountUnitNameMatchesWhereTest(unittest.TestCase):
             where = _read_where(unit_path)
             self.assertIsNotNone(
                 where, 'no Where= in mount unit %s' % src_rel)
+            ## systemd requires an absolute Where=; systemd-escape only WARNS on a
+            ## relative path (exit 0), so check here or a broken unit passes.
+            self.assertTrue(
+                where.startswith('/'),
+                'Where= is not an absolute path in %s: %s' % (src_rel, where))
             expected = _escaped_unit_name(where)
             self.assertEqual(
                 dest_base, expected,
@@ -135,20 +174,11 @@ class MountUnitNameMatchesWhereTest(unittest.TestCase):
 
     def test_every_mount_source_is_installed_by_rename(self):
         ## Guards the resolution assumption: a mount unit added without a
-        ## '=>' rename line (or via a 'dir/*' wildcard) would silently escape the
-        ## name check above. Every on-disk .mount source must be a checked rule.
+        ## '=>' rename line (or via a 'dir/*' wildcard), in ANY systemd unit dir,
+        ## would silently escape the name check above. Every on-disk .mount source
+        ## must be a checked rule.
         installed_srcs = {src for src, _ in self._mount_rules()}
-        systemd_dir = os.path.join(self.repo, SYSTEMD_DIR_REL)
-        self.assertTrue(
-            os.path.isdir(systemd_dir),
-            '%s missing in resolved checkout' % SYSTEMD_DIR_REL)
-        on_disk = []
-        for entry in os.listdir(systemd_dir):
-            if not os.path.isfile(os.path.join(systemd_dir, entry)):
-                continue
-            ## strip the '#<package>' dh-exec install tag to test the unit kind
-            if entry.split('#', 1)[0].endswith('.mount'):
-                on_disk.append(os.path.join(SYSTEMD_DIR_REL, entry))
+        on_disk = self._on_disk_mount_sources()
         unchecked = sorted(set(on_disk) - installed_srcs)
         self.assertFalse(
             unchecked,
@@ -163,6 +193,11 @@ class EscapeOracleTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
+        if not _security_misc_repo():
+            ## style-ok: allow-skip: same subject/skip contract as the guard above
+            ## -- without a checkout there is nothing to guard, so skip the oracle
+            ## pin too (and do not require systemd-escape in a checkout-less run)
+            raise unittest.SkipTest('SECURITY_MISC_REPO unset')
         _require_systemd_escape()
 
     def test_nested_path_yields_clean_literal_name(self):
@@ -182,8 +217,8 @@ class EscapeOracleTest(unittest.TestCase):
 
 
 class InstallRuleScanTest(unittest.TestCase):
-    """Unit tests for the small .install-line scan, with synthetic manifest
-    snippets (test inputs, not a copy of a package file)."""
+    """Unit tests for the small .install-line scan and Where= read, with synthetic
+    inputs (test inputs, not a copy of a package file)."""
 
     def _scan(self, text):
         handle = tempfile.NamedTemporaryFile(
@@ -192,6 +227,16 @@ class InstallRuleScanTest(unittest.TestCase):
             handle.write(text)
             handle.close()
             return _mount_install_rules(handle.name)
+        finally:
+            os.unlink(handle.name)
+
+    def _where(self, text):
+        handle = tempfile.NamedTemporaryFile(
+            'w', suffix='.mount', delete=False, encoding='utf-8')
+        try:
+            handle.write(text)
+            handle.close()
+            return _read_where(handle.name)
         finally:
             os.unlink(handle.name)
 
@@ -213,16 +258,15 @@ class InstallRuleScanTest(unittest.TestCase):
                        'a/run-x.mount#pkg => /usr/lib/systemd/system/run-x.mount\n'),
             [('a/run-x.mount#pkg', 'run-x.mount')])
 
-    def test_where_extraction(self):
-        handle = tempfile.NamedTemporaryFile(
-            'w', suffix='.mount', delete=False, encoding='utf-8')
-        try:
-            handle.write('[Mount]\n## Where= in a comment is ignored\n'
-                         'Where=/run/pam/namespace\nType=tmpfs\n')
-            handle.close()
-            self.assertEqual(_read_where(handle.name), '/run/pam/namespace')
-        finally:
-            os.unlink(handle.name)
+    def test_where_comment_ignored_and_value_stripped(self):
+        self.assertEqual(
+            self._where('[Mount]\n## Where=/commented\nWhere=/run/pam/namespace  \n'),
+            '/run/pam/namespace')
+
+    def test_where_last_assignment_wins(self):
+        ## systemd honors the last scalar assignment; the guard must too
+        self.assertEqual(
+            self._where('Where=/run/first\nWhere=/run/second\n'), '/run/second')
 
 
 if __name__ == '__main__':
