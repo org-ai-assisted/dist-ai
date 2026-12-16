@@ -736,7 +736,13 @@ def start_qemu_backend(args, log):
     sock_dir = tempfile.mkdtemp(prefix="dm-smbios-reader-qemu-serial.")
     sock_path = os.path.join(sock_dir, "serial.sock")
     qemu_err_path = os.path.join(sock_dir, "qemu-stderr.log")
-    qemu_argv, qemu_workdir = build_qemu_argv(args, sock_path)
+    ## build_qemu_argv can die_setup (SystemExit) on bad args; drop the just-created sock_dir
+    ## first so a setup failure does not leak it (drop_dirs is not wired up until below).
+    try:
+        qemu_argv, qemu_workdir = build_qemu_argv(args, sock_path)
+    except BaseException:
+        safe_rmtree_workdir(sock_dir, log)
+        raise
 
     def drop_dirs():
         if qemu_workdir:

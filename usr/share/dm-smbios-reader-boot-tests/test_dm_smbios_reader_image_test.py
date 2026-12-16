@@ -533,6 +533,29 @@ def test_nonexecutable_dm_qemu_maps_to_setup(tmp_path):
     assert 'cannot execute dm-smbios-reader-qemu' in proc.stderr, proc.stderr[-2000:]
 
 
+def test_qemu_serial_sock_dir_not_leaked_on_build_qemu_argv_setup_failure(tmp_path):
+    ## start_qemu_backend creates the serial sock_dir BEFORE it calls build_qemu_argv, and
+    ## drop_dirs is wired up only afterwards. A die_setup() inside build_qemu_argv (here: a
+    ## nonexistent --dm-smbios-reader-qemu) must therefore NOT leak that dir. TMPDIR points at
+    ## tmp_path so the sock_dir ('dm-smbios-reader-qemu-serial.' prefix) lands here if leaked.
+    ## Canary: FAILS on the unwrapped build_qemu_argv call (a leaked sock_dir remains).
+    disk = tmp_path / 'dummy.qcow2'
+    disk.write_bytes(b'')
+    env = dict(os.environ, TMPDIR=str(tmp_path))
+    ## --target kvm pins the qemu backend so auto-resolution does not divert to vbox.
+    proc = subprocess.run(
+        [str(HARNESS), '--disk', str(disk),
+         '--dm-smbios-reader-qemu', str(tmp_path / 'nonexistent-qemu'),
+         '--target', 'kvm', '--timeout', '8'],
+        capture_output=True, text=True, timeout=90, check=False, env=env)
+    assert 'Traceback' not in proc.stderr, proc.stderr[-2000:]
+    assert proc.returncode == SETUP_RC, (
+        'a build_qemu_argv setup failure must map to SETUP=%d, got rc=%d\n%s'
+        % (SETUP_RC, proc.returncode, proc.stderr[-2000:]))
+    leaked = list(tmp_path.glob('dm-smbios-reader-qemu-serial.*'))
+    assert not leaked, 'start_qemu_backend leaked serial sock_dir(s): %r' % (leaked,)
+
+
 def test_emit_argv_preserves_empty_token(tmp_path):
     ## dm-smbios-reader-qemu emits one argv token per line; an EMPTY token is legitimate (e.g. an
     ## empty '-append' value). The old parse filtered every empty line, shifting all
