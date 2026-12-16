@@ -37,7 +37,16 @@ fi
 ## the presence check on the real suffixed source (the clean name does not exist
 ## in the checkout). Absent -> security-misc not checked out, an OPTIONAL target
 ## -> skip cleanly.
-py_tree="${SECURITY_MISC_REPO:-}/usr/lib/python3/dist-packages"
+## Canonicalize the repo first: the clean-name symlinks below use ${pkg_src} as the
+## 'ln -s' target, so a RELATIVE SECURITY_MISC_REPO would store a relative target
+## that dangles when resolved from the temp clean_tree -- Python would then silently
+## import the INSTALLED fm_shim_frontend, the exact false coverage this suite catches.
+## Matches the emerg + cbmc sibling runners.
+smr="${SECURITY_MISC_REPO:-}"
+if [ -n "${smr}" ]; then
+   smr="$(readlink --canonicalize -- "${smr}")"
+fi
+py_tree="${smr}/usr/lib/python3/dist-packages"
 pkg_src="${py_tree}/fm_shim_frontend"
 if [ -z "${SECURITY_MISC_REPO:-}" ] \
    || [ ! -e "${pkg_src}/fm_shim_frontend.py#security-misc-shared" ]; then

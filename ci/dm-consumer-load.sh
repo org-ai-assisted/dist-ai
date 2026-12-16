@@ -54,36 +54,37 @@ optional_csv="$3"
 
 cfg_file=".github/dm-consumer.yml"
 
-## Resolve the kislyuk python-yq (the jq-style filter '.[env.X] // ""' below is
-## its syntax). On a GitHub bare ubuntu-24.04 runner the Go mikefarah yq at
+## Resolve a yq that evaluates the kislyuk/jq filter syntax used below
+## ('.[env.X]'). On a GitHub bare ubuntu-24.04 runner the Go mikefarah yq at
 ## /usr/local/bin SHADOWS the apt-installed kislyuk yq on PATH and does NOT grok
-## this filter -- it would silently emit nothing and drop every consumer apt dep.
-## Pick the first yq that is NOT the mikefarah build; fail loud if only that one
-## is present. In the debian:trixie-slim container lane bare 'yq' is already the
-## kislyuk one, so this is a no-op there.
+## that filter -- it would silently emit nothing and drop every consumer apt dep.
+## POSITIVELY probe each yq on PATH (type -aP, all matches) plus an explicit
+## /usr/bin/yq by running the real filter shape against trivial input; the first
+## that returns the expected value is compatible (regex-immune to version-string
+## games, and validates jq/env support rather than merely not-mikefarah). Fail
+## loud if none is. In the debian:trixie-slim container lane bare 'yq' is already
+## the kislyuk one, so the first candidate wins.
 resolve_yq() {
-   local cand resolved ver
-   for cand in yq /usr/bin/yq; do
-      if [ "${cand}" = "${cand#/}" ]; then
-         resolved="$(type -P "${cand}")" || continue
-      else
-         [ -x "${cand}" ] || continue
-         resolved="${cand}"
+   local -a cands=()
+   local cand probe
+   while IFS= read -r cand; do
+      [ -n "${cand}" ] && cands+=( "${cand}" )
+   done < <(type -aP yq 2>/dev/null)
+   cands+=( /usr/bin/yq )
+   for cand in "${cands[@]}"; do
+      [ -x "${cand}" ] || continue
+      ## '.[env.DM_YQ_PROBE]' indexes the input by the env var's value; kislyuk/jq
+      ## returns "hit", the Go mikefarah yq errors on env.X (-> skipped).
+      probe="$(printf '%s\n' 'probe-key: hit' \
+         | DM_YQ_PROBE=probe-key "${cand}" -r '.[env.DM_YQ_PROBE] // "miss"' 2>/dev/null)" || continue
+      if [ "${probe}" = 'hit' ]; then
+         printf '%s' "${cand}"
+         return 0
       fi
-      [ -n "${resolved}" ] || continue
-      ver="$("${resolved}" --version 2>&1 || true)"
-      case "${ver}" in
-         *mikefarah*)
-            continue
-            ;;
-      esac
-      printf '%s' "${resolved}"
-      return 0
    done
-   printf '%s\n' "error: kislyuk python-yq required; only the mikefarah Go yq was found on PATH (apt-install yq)." >&2
+   printf '%s\n' "error: kislyuk python-yq required: no yq on PATH evaluates the jq/env filter (the mikefarah Go yq does not). apt-install yq." >&2
    return 1
 }
-yq_bin="$(resolve_yq)"
 
 emit_empty_for() {
    local keys_csv="$1"
@@ -136,6 +137,11 @@ if [ ! -f "${cfg_file}" ]; then
    emit_empty_for "${optional_csv}"
    exit 0
 fi
+
+## Resolve yq only now that there is a config to parse: the no-config soft-skip
+## above needs no yq, so resolving at top level would wrongly hard-fail a bare
+## runner (only the Go yq present) that legitimately has no dm-consumer.yml.
+yq_bin="$(resolve_yq)"
 
 section_value="$(DM_SECTION="${section}" "${yq_bin}" -r '.[env.DM_SECTION] // ""' "${cfg_file}")"
 if [ -z "${section_value}" ] || [ "${section_value}" = 'null' ]; then
