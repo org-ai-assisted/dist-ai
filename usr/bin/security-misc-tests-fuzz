@@ -37,28 +37,29 @@ fi
 ## the presence check on the real suffixed source (the clean name does not exist
 ## in the checkout). Absent -> security-misc not checked out, an OPTIONAL target
 ## -> skip cleanly.
-## Canonicalize the repo first: the clean-name symlinks below use ${pkg_src} as the
-## 'ln -s' target, so a RELATIVE SECURITY_MISC_REPO would store a relative target
-## that dangles when resolved from the temp clean_tree -- Python would then silently
-## import the INSTALLED fm_shim_frontend, the exact false coverage this suite catches.
-## Matches the emerg + cbmc sibling runners.
+## Check presence on the RAW path and skip BEFORE canonicalizing. readlink -m
+## (--canonicalize-missing) collapses '..' through NONEXISTENT components purely
+## lexically, so a repo path like /absent/../other-tree would resolve to a
+## DIFFERENT, EXISTING tree; the marker check would then pass there and pytest
+## would import+EXECUTE that tree -- the exact false coverage this suite exists to
+## catch. The filesystem refuses to traverse '..' past a missing component, so
+## '[ -e ]' on the raw path gives the correct absent->skip verdict. Matches the
+## emerg + cbmc sibling runners' order.
 smr="${SECURITY_MISC_REPO:-}"
-if [ -n "${smr}" ]; then
-   ## --canonicalize-missing, not --canonicalize: the latter (GNU -f) requires all
-   ## but the last path component to exist and would errexit-abort here on a
-   ## nonexistent SECURITY_MISC_REPO, BEFORE the existence/skip check below -- turning
-   ## a clean SKIP (77) into a hard exit 1. -m never fails and still yields an absolute
-   ## path for the symlink targets; a bogus repo then falls through to the skip check.
-   smr="$(readlink --canonicalize-missing -- "${smr}")"
-fi
-py_tree="${smr}/usr/lib/python3/dist-packages"
-pkg_src="${py_tree}/fm_shim_frontend"
-if [ -z "${SECURITY_MISC_REPO:-}" ] \
-   || [ ! -e "${pkg_src}/fm_shim_frontend.py#security-misc-shared" ]; then
+raw_marker="${smr}/usr/lib/python3/dist-packages/fm_shim_frontend/fm_shim_frontend.py#security-misc-shared"
+if [ -z "${smr}" ] || [ ! -e "${raw_marker}" ]; then
    printf '%s\n' "${0##*/}: SKIP: security-misc not present (no SECURITY_MISC_REPO checkout)" >&2
    ## style-ok: allow-skip: security-misc not checked out -- optional target
    exit 77
 fi
+## Confirmed present. Canonicalize (readlink -f, requires all but the last
+## component to exist -- true here) so the clean-name symlink targets below are
+## ABSOLUTE: a relative SECURITY_MISC_REPO would store a relative 'ln -s' target
+## that dangles from the temp clean_tree, silently importing the INSTALLED
+## fm_shim_frontend instead. '..' now collapses only through REAL components.
+smr="$(readlink --canonicalize -- "${smr}")"
+py_tree="${smr}/usr/lib/python3/dist-packages"
+pkg_src="${py_tree}/fm_shim_frontend"
 
 ## Expose clean module names WITHOUT mutating the (possibly read-only) checkout:
 ## symlink each 'NAME#security-misc-shared' in the package dir to its stripped
