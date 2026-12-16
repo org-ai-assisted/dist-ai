@@ -991,11 +991,22 @@ def test_stdin_backpressure_bounds_the_daemon_buffer(
         None, term_read_fd, term_write_fd, None, None
     )
 
-    monitor_thread: Thread = Thread(
-        target=pld.monitor_action_ipc,
-        args=(comm_session, running_action, action_process, sock_info),
-        daemon=True,
-    )
+    ## Record an uncaught monitor exception rather than let it die silently in
+    ## the thread: a crashed or early-returning monitor stops reading and parks
+    ## the sender on the kernel socket buffer alone, the SAME symptom as the
+    ## 1 MiB app-level cap -- so without this (and the monitor_alive check
+    ## below) the test could pass on a monitor that never applied backpressure.
+    monitor_error: list[Exception] = []
+
+    def run_monitor() -> None:
+        try:
+            pld.monitor_action_ipc(
+                comm_session, running_action, action_process, sock_info
+            )
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            monitor_error.append(exc)
+
+    monitor_thread: Thread = Thread(target=run_monitor, daemon=True)
     monitor_thread.start()
 
     client: Any = pl.PrivleapSession(client_sock, user_id=user)
@@ -1013,6 +1024,14 @@ def test_stdin_backpressure_bounds_the_daemon_buffer(
     ## (1 MiB) plus the small socket buffers, and far below the offer.
     offer_bytes: int = 16 * 1024 * 1024
     bound_bytes: int = 4 * 1024 * 1024
+    ## Floor: the daemon's real backpressure parks the sender only AFTER it has
+    ## buffered its full ~1 MiB app-level cap (observed accepted ~1.09 MiB). A
+    ## monitor that instead returned early or crashed stops reading too, but
+    ## parks the sender on the ~64 KiB kernel socket buffer alone -- a far
+    ## smaller accepted. The floor sits well above that kernel-buffer-only park
+    ## and well below the cap, so only a daemon that actually applied the cap
+    ## clears it. Without it, `0 < accepted` passes on a dead/early monitor.
+    floor_bytes: int = 512 * 1024
     ## Server-side messages are capped at 4096 bytes including framing; real
     ## stdin forwarding chunks the same way. Stay under it.
     chunk: bytes = b'x' * 3900
@@ -1099,22 +1118,29 @@ def test_stdin_backpressure_bounds_the_daemon_buffer(
         'the monitor thread stopped once told to terminate',
         not monitor_thread.is_alive(),
     )
-    ## 0 < accepted: a real backpressured sender parks only AFTER the daemon
-    ## has read ~1 MiB, so accepted == 0 means the fixture never sent (a broken
-    ## setup), not backpressure -- it must NOT read as a pass.
+    ## accepted must clear the floor AND stay under the bound: the floor proves
+    ## the daemon buffered its full app-level cap before parking the sender (not
+    ## merely the kernel socket buffer, which a dead/early-returning monitor
+    ## also fills), and the bound proves it did not buffer the whole offer.
     results.check(
         'stdin backpressure bounds what the daemon will buffer '
         f'(accepted {accepted} of {offer_bytes} offered bytes, '
-        f'bound {bound_bytes})',
-        0 < accepted < bound_bytes,
+        f'floor {floor_bytes}, bound {bound_bytes})',
+        floor_bytes < accepted < bound_bytes,
     )
-    ## Guards the bound above against a false pass: a bounded `accepted` only
-    ## proves backpressure if the sender is PARKED by it, not if it died early
-    ## or finished. Without this, a sender killed after one frame would show a
-    ## small `accepted`, no recorded error, and pass.
+    ## Guards the bound against a sender that died or finished rather than
+    ## parking: the accepted count alone cannot tell a parked sender from one
+    ## that exited, so require it is still alive (blocked) at the bound.
     results.check(
         'the stdin sender is parked by backpressure, not dead or finished',
         parked,
+    )
+    ## A crashed monitor stops reading and parks the sender the same way real
+    ## backpressure does; catch that here so it cannot read as a clean bound.
+    results.check(
+        'the monitor raised no uncaught error '
+        f'({monitor_error[0] if monitor_error else "none"})',
+        not monitor_error,
     )
 
 
