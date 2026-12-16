@@ -116,17 +116,28 @@ main() {
    local comp_pkgs
    "${apt_get[@]}" update --quiet
    "${apt_get[@]}" install --yes --no-install-recommends -- "${apt_base[@]}"
+   ## Fixed secure root PATH (not the unprivileged caller's) so sbin-only root tools
+   ## (modprobe/sysctl/setcap) resolve and no user-writable dir is inherited. Also
+   ## carries the component apt install below: dm-apt-install-best-effort calls the
+   ## apt-get-noninteractive helper-scripts wrapper, which lives in the checkout
+   ## (hs_root/usr/bin), NOT on sudo's secure_path -- without it on PATH every apt
+   ## call 127s and the installer silently classifies all packages as unavailable.
+   local root_path='/usr/local/sbin:/usr/local/bin:/usr/sbin:/sbin:/usr/bin:/bin'
+
    ## Component-declared deps (untrusted dm-consumer.yml) go through the canonical
    ## regex-immune installer: it gates each name AND resolves via 'apt-get satisfy',
    ## so an interior-'.'/'+' operand (a typo'd 'g.t', or a legit 'python3-pyqt5.sip')
    ## is matched as a dependency RELATION -- an unsatisfiable name is skipped, never
-   ## POSIX-regex-expanded into an unbounded root install the way an 'apt-get install'
-   ## operand would be. Reused, not reimplemented: one gate, its own test suite.
+   ## POSIX-regex-expanded into an unbounded root install. Reused, not reimplemented.
+   ## read -r -a (not an unquoted expansion): splits on whitespace WITHOUT pathname
+   ## expansion (a '*' value would otherwise glob to CWD names at the root apt), and a
+   ## whitespace-only value yields zero elements -> skipped, not a $#==0 usage abort.
    comp_pkgs="$(consumer_apt_packages "${comp_root}" "${dist_ai_root}")"
-   if [ -n "${comp_pkgs}" ]; then
-      ## word-split intentional: comp_pkgs is a space-separated list, one arg each.
-      # shellcheck disable=SC2086
-      sudo "${dist_ai_root}/usr/bin/dm-apt-install-best-effort" ${comp_pkgs}
+   local -a comp_pkg_arr=()
+   read -r -a comp_pkg_arr <<< "${comp_pkgs}"
+   if [ "${#comp_pkg_arr[@]}" -gt 0 ]; then
+      sudo env PATH="${hs_root}/usr/bin:${root_path}" \
+         "${dist_ai_root}/usr/bin/dm-apt-install-best-effort" "${comp_pkg_arr[@]}"
    fi
 
    ## helper-scripts runtime at the absolute /usr/libexec path some subjects
@@ -134,9 +145,6 @@ main() {
    ## DIST_AI_ROOT_LANE=1: this lane loads the root capabilities (userns, uinput),
    ## so a '<component>-tests-root' suite that finds a capability it NEEDS absent
    ## must FAIL loud, never skip (mirrors the userns lane's DIST_AI_USERNS_LANE).
-   ## A fixed secure root PATH (not the unprivileged caller's) so sbin-only root
-   ## tools (modprobe/sysctl/setcap) resolve and no user-writable dir is inherited.
-   local root_path='/usr/local/sbin:/usr/local/bin:/usr/sbin:/sbin:/usr/bin:/bin'
    local -a run_env=( "${comp_upper}_REPO=${comp_root}" "DIST_AI_ROOT_LANE=1" )
    if [ -d "${hs_root}/usr/libexec/helper-scripts" ]; then
       sudo bash -- "${dist_ai_root}/ci/dist-ai-tests-ci-hs-runtime.sh" "${hs_root}"

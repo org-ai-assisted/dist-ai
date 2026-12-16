@@ -44,7 +44,12 @@ fi
 ## Matches the emerg + cbmc sibling runners.
 smr="${SECURITY_MISC_REPO:-}"
 if [ -n "${smr}" ]; then
-   smr="$(readlink --canonicalize -- "${smr}")"
+   ## --canonicalize-missing, not --canonicalize: the latter (GNU -f) requires all
+   ## but the last path component to exist and would errexit-abort here on a
+   ## nonexistent SECURITY_MISC_REPO, BEFORE the existence/skip check below -- turning
+   ## a clean SKIP (77) into a hard exit 1. -m never fails and still yields an absolute
+   ## path for the symlink targets; a bogus repo then falls through to the skip check.
+   smr="$(readlink --canonicalize-missing -- "${smr}")"
 fi
 py_tree="${smr}/usr/lib/python3/dist-packages"
 pkg_src="${py_tree}/fm_shim_frontend"
