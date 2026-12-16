@@ -37,13 +37,16 @@ fi
 ## Refresh once so a newly-published package resolves.
 apt-get-noninteractive update || printf '%s\n' "WARN: apt-get update failed; availability may be stale" >&2
 
-## The literal SET of known package names (apt-cache pkgnames does NO regex matching), loaded once
-## into a hash for the name gate below. Fail-closed: if apt-cache fails the set is empty, so a
+## The literal SET of known package names, loaded once into a hash for the name gate below.
+## `apt-cache pkgnames --all-names` does NO regex matching (its optional argument is a literal
+## prefix, not a pattern) and, unlike plain pkgnames, INCLUDES pure virtual packages -- so a
+## '.'/'+'-bearing single-provider virtual (e.g. blitz++, provided only by libblitz0-dev) is a
+## member and passes the gate. Fail-closed: if apt-cache fails the set is empty, so a
 ## metachar-bearing name is rejected rather than passed through unverified.
 declare -A known_pkg_name=()
 while IFS= read -r _name; do
    [ -n "${_name}" ] && known_pkg_name["${_name}"]=1
-done < <(apt-cache pkgnames 2>/dev/null)
+done < <(apt-cache pkgnames --all-names 2>/dev/null)
 
 ## AUTHORITATIVE name gate at this PRIVILEGED (root apt) boundary -- every caller's argument must
 ## be an EXACT Debian binary package name BEFORE it reaches `apt-get install`. apt-get install
@@ -55,8 +58,11 @@ done < <(apt-cache pkgnames 2>/dev/null)
 ## (ci/dm-control-recommends.sh) cannot bypass it. It admits only: the Debian charset, no trailing
 ## '-', and -- for a name carrying a regex metachar -- membership in the known-package set,
 ## which forces apt to a literal lookup and disables the fallback. A metachar-free name cannot
-## trigger the fallback, so it needs no lookup; this also keeps single-provider VIRTUAL names
-## (awk, editor), which are absent from pkgnames but carry no metacharacter.
+## trigger the fallback, so it needs no lookup; a metachar-BEARING virtual (blitz++) is a member
+## of the --all-names set above and admitted, a metachar-free virtual (awk, editor) without a
+## lookup. The trailing-'-' reject is unconditional ON PURPOSE: a package literally named with a
+## trailing '-' is effectively nonexistent, and telling such a name apart from apt's remove
+## modifier would require reimplementing apt's own exact-name-before-modifier resolution.
 is_exact_apt_pkg_name() {
    local name="$1"
    case "${name}" in

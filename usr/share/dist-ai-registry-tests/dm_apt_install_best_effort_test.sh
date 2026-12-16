@@ -110,12 +110,16 @@ STUB
 
 chmod +x "${stub_bin}/apt-get-noninteractive"
 
-## apt-cache stub: 'pkgnames' prints the literal package-name list from ${PKGNAMES} (the name
-## gate consults it for a metacharacter-bearing name). No regex -- a literal word list, as the
-## real apt-cache pkgnames is.
+## apt-cache stub: records its argv, and prints the literal package-name list from ${PKGNAMES}
+## ONLY for 'pkgnames --all-names'. This models the real apt-cache: plain `pkgnames` omits pure
+## virtual packages, so the gate MUST pass --all-names to see a '.'/'+'-bearing virtual. No regex
+## -- a literal word list, as the real apt-cache pkgnames is.
+apt_cache_log="${work_dir}/apt-cache.argv"
+printf '%s' '' >"${apt_cache_log}"
 cat >"${stub_bin}/apt-cache" <<STUB
 #!/bin/bash
-if [ "\$1" = "pkgnames" ]; then
+printf '%s\n' "\$*" >> $(printf '%q' "${apt_cache_log}")
+if [ "\$1" = "pkgnames" ] && [ "\$2" = "--all-names" ]; then
    printf '%s\n' \${PKGNAMES:-}
 fi
 exit 0
@@ -192,8 +196,10 @@ fi
 ## gate, these flowed straight to a root apt-get install. ('./evil.deb' is the local-file vector;
 ## the leading path separator is what the gate rejects, no system temp path is involved.)
 printf '%s' '' >"${install_log}"
-AVAIL='sudo- a. ./evil.deb ~i- g++ gcc' PKGNAMES='g++ gcc' PATH="${stub_bin}:${PATH}" \
-   bash -- "${helper}" 'sudo-' 'a.' './evil.deb' '~i-' 'g++' gcc >"${work_dir}/sec.log" 2>&1 || true
+## blitz++ is a '+'-bearing PURE VIRTUAL: present only via `apt-cache pkgnames --all-names`, so it
+## exercises codex's finding -- plain pkgnames would omit it and the gate would wrongly reject it.
+AVAIL='sudo- a. ./evil.deb ~i- g++ gcc blitz++' PKGNAMES='g++ gcc blitz++' PATH="${stub_bin}:${PATH}" \
+   bash -- "${helper}" 'sudo-' 'a.' './evil.deb' '~i-' 'g++' gcc 'blitz++' >"${work_dir}/sec.log" 2>&1 || true
 for bad in 'sudo-' 'a.' './evil.deb' '~i-'; do
    if grep --quiet --line-regexp -- "${bad}" "${install_log}" 2>/dev/null; then
       fail "apt-operand token '${bad}' reached apt-get install (name gate missing)"
@@ -204,6 +210,12 @@ if ! grep --quiet --line-regexp -- 'g++' "${install_log}" 2>/dev/null; then
 fi
 if ! grep --quiet --line-regexp -- 'gcc' "${install_log}" 2>/dev/null; then
    fail "valid plain package 'gcc' was wrongly rejected"
+fi
+if ! grep --quiet --line-regexp -- 'blitz++' "${install_log}" 2>/dev/null; then
+   fail "valid '+'-bearing virtual 'blitz++' (via pkgnames --all-names) was wrongly rejected"
+fi
+if ! grep --quiet -- 'pkgnames --all-names' "${apt_cache_log}" 2>/dev/null; then
+   fail "the name gate did not load the known set via 'apt-cache pkgnames --all-names'"
 fi
 if ! grep --quiet -- 'rejected tokens' "${work_dir}/sec.log"; then
    fail "rejected apt-operand tokens were not reported"
