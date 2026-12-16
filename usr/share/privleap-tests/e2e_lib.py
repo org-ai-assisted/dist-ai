@@ -370,9 +370,9 @@ INJECT_ETCENV: str = 'EVIL_ETCENV'
 
 
 def config_text(user: str, workdir: str) -> str:
-    """The test privleap configuration: the caller may run e2e-allow and
-    e2e-rootenv, only root may run e2e-deny; each command leaves a distinct
-    trace."""
+    """The test privleap configuration: the caller may run e2e-allow,
+    e2e-rootenv and e2e-signal-death, only root may run e2e-deny; each command
+    leaves a distinct trace."""
 
     allow_sentinel: str = os.path.join(workdir, 'ALLOWED_RAN')
     deny_sentinel: str = os.path.join(workdir, 'DENIED_RAN')
@@ -392,6 +392,10 @@ AuthorizedUsers=root
 
 [action:e2e-rootenv]
 Command=env
+AuthorizedUsers={user}
+
+[action:e2e-signal-death]
+Command=kill -KILL $$
 AuthorizedUsers={user}
 
 """
@@ -623,6 +627,18 @@ def run_security_phases(
         'attacker BASH_ENV hook was NOT sourced by the action',
         not os.path.exists(bashenv_sentinel),
     )
+
+    print('== E: a signal-killed action reports 128+signal ==')
+    ## The shim runs the action as `bash -c -- <Command>`, so `kill -KILL $$`
+    ## makes that bash SIGKILL itself: the shim's own child dies by signal and
+    ## Popen.returncode is -9. shim.py must report 128+9=137 (shell convention),
+    ## never flatten a signal death to 1.
+    _n, _o, _e, death_code = run_action_result(user, 'e2e-signal-death')
+    results.check(
+        'SIGKILL-ed action reports exit 137 (128+9), not a flattened 1',
+        death_code == 137,
+    )
+
     env_keys: list[str] = sorted(
         {
             line.split('=', 1)[0]

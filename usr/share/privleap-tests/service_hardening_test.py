@@ -57,6 +57,13 @@ def service_path() -> str:
         base, 'usr', 'lib', 'systemd', 'system', 'privleapd.service')
 
 
+def leapctl_service_path() -> str:
+    repo = os.environ.get('PRIVLEAP_REPO')
+    base = repo if repo else '/'
+    return os.path.join(
+        base, 'usr', 'lib', 'systemd', 'system', 'leapctl@.service')
+
+
 def main() -> int:
     path = service_path()
     if not os.path.isfile(path):
@@ -89,7 +96,28 @@ def main() -> int:
         'root+CAP_SYS_ADMIN service)',
         effective not in TRUE_VALUES)
 
-    return results.report('privleapd.service static lint')
+    ## leapctl@.service runs `leapctl --create %i` with Restart=on-failure, so
+    ## every PERMANENT-failure exit code (one a retry cannot fix) must be in
+    ## RestartPreventExitStatus, or systemd restart-loops it forever. leapctl
+    ## --create exits 2 for a nonexistent user and 3 for a disallowed user; both
+    ## are permanent. (1 is transient, e.g. the daemon not up yet, and SHOULD
+    ## retry, so it is deliberately absent.)
+    leapctl_path = leapctl_service_path()
+    if not os.path.isfile(leapctl_path):
+        results.check(f'leapctl@.service present at {leapctl_path}', False)
+    else:
+        with open(leapctl_path, encoding='utf-8') as handle:
+            leapctl_lines = service_lines(handle.read())
+        prevent = service_values(leapctl_lines, 'RestartPreventExitStatus')
+        tokens = prevent[-1].split() if prevent else []
+        results.check(
+            'leapctl@.service prevents restart on exit 2 (nonexistent user)',
+            '2' in tokens)
+        results.check(
+            'leapctl@.service prevents restart on exit 3 (disallowed user)',
+            '3' in tokens)
+
+    return results.report('privleap unit static lint')
 
 
 if __name__ == '__main__':

@@ -413,6 +413,8 @@ def test_leapctl_argument_handling(
     print('== leapctl rejects malformed command lines ==')
     bad_argvs: list[list[str]] = [
         ['leapctl'],
+        ['leapctl', '--create'],
+        ['leapctl', '--destroy'],
         ['leapctl', '--create', 'someuser', 'extra'],
         ['leapctl', '--bogus', 'someuser'],
         ['leapctl', '--reload', 'someuser'],
@@ -582,6 +584,7 @@ def test_leaprun_argument_handling(
         (['leaprun', '--check'], 2),
         (['leaprun', 'bad name'], 1),
         (['leaprun', 'action-one', 'action-two'], 2),
+        (['leaprun', '--user-override-fakeroot-only', 'test-act-free'], 2),
     ]
     with ClientSandbox(pl):
         for argv, want in bad_cases:
@@ -597,6 +600,7 @@ def test_leaprun_argument_handling(
             rejected_locally: bool = (
                 'leaprun [-c|--check]' in run.stdout
                 or 'is invalid' in run.stderr
+                or 'is not legal' in run.stderr
             )
             results.check(
                 f"{label}: is rejected by leaprun, not by the missing daemon",

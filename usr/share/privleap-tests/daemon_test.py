@@ -948,16 +948,6 @@ def test_stdin_backpressure_bounds_the_daemon_buffer(
     assertion is that backpressure stops it well below that. On the unbounded
     pre-fix loop the daemon keeps reading and the client sends everything,
     which fails the bound.
-
-    Accepted RED in our fork: the daemon fix is tracked upstream at
-    Kicksecure/privleap#8 and privleapd.py is kept pure-upstream here by
-    decision. Do not diverge the daemon or waive this canary to go green --
-    it clears when the upstream fix lands.
-
-    Expires 2026-12-07: the upstream fix is expected within ~3 days. If this
-    canary is still red after that date, re-question the decision on #8 (chase
-    upstream, or reconsider fixing privleapd.py in our fork) -- do not let this
-    waiver outlive its deadline.
     """
 
     print('== a deaf-stdin action is backpressured, not buffered unbounded ==')
@@ -1027,32 +1017,47 @@ def test_stdin_backpressure_bounds_the_daemon_buffer(
     ## stdin forwarding chunks the same way. Stay under it.
     chunk: bytes = b'x' * 3900
     sent: int = 0
-    try:
-        while sent < offer_bytes:
-            client.send_msg(pl.PrivleapCommClientStdinMsg(chunk))
-            sent += len(chunk)
-    except (TimeoutError, OSError):
-        ## The client socket filled and the write blocked -- backpressure.
-        pass
-    finally:
-        sock_info.should_terminate = True
-        ## Wake the monitor if it is parked in epoll so it sees the flag; the
-        ## pipe may already be gone on a teardown race, which is harmless.
+
+    def offer_stdin() -> None:
+        ## A client-side session IGNORES send timeouts and retries (see
+        ## __send_msg), so once the daemon stops reading, this parks in a full
+        ## socket until teardown -- that block IS the backpressure. It cannot
+        ## surface as an exception, so the offer runs in a thread the main
+        ## thread bounds, not a loop waiting on a raise that never comes.
+        nonlocal sent
+        with contextlib.suppress(OSError, ConnectionAbortedError, ValueError):
+            while sent < offer_bytes:
+                client.send_msg(pl.PrivleapCommClientStdinMsg(chunk))
+                sent += len(chunk)
+
+    sender_thread: Thread = Thread(target=offer_stdin, daemon=True)
+    sender_thread.start()
+    ## Backpressure parks the sender well below the offer; an unbounded daemon
+    ## drains the socket, so the sender streams the whole 16 MiB and finishes.
+    ## 10s dwarfs the time to either park or stream that much locally.
+    sender_thread.join(timeout=10)
+    accepted: int = sent
+
+    sock_info.should_terminate = True
+    ## Wake the monitor if it is parked in epoll so it sees the flag; the pipe
+    ## may already be gone on a teardown race, which is harmless.
+    with contextlib.suppress(OSError):
+        os.write(term_write_fd, b'\0')
+    monitor_thread.join(timeout=15)
+    ## Best-effort teardown; the verdict is already decided, and a double close
+    ## or an already-reaped process is harmless. Closing the sockets also
+    ## unblocks the parked sender so it exits.
+    with contextlib.suppress(Exception):
+        action_process.kill()
+    with contextlib.suppress(Exception):
+        action_process.wait()
+    for one_sock in (client_sock, server_sock):
         with contextlib.suppress(OSError):
-            os.write(term_write_fd, b'\0')
-        monitor_thread.join(timeout=15)
-        ## Best-effort teardown; the verdict is already decided, and a double
-        ## close or an already-reaped process is harmless.
-        with contextlib.suppress(Exception):
-            action_process.kill()
-        with contextlib.suppress(Exception):
-            action_process.wait()
-        for one_sock in (client_sock, server_sock):
-            with contextlib.suppress(OSError):
-                one_sock.close()
-        for one_fd in (term_read_fd, term_write_fd):
-            with contextlib.suppress(OSError):
-                os.close(one_fd)
+            one_sock.close()
+    for one_fd in (term_read_fd, term_write_fd):
+        with contextlib.suppress(OSError):
+            os.close(one_fd)
+    sender_thread.join(timeout=5)
 
     results.check(
         'the monitor thread stopped once told to terminate',
@@ -1060,8 +1065,9 @@ def test_stdin_backpressure_bounds_the_daemon_buffer(
     )
     results.check(
         'stdin backpressure bounds what the daemon will buffer '
-        f'(accepted {sent} of {offer_bytes} offered bytes, bound {bound_bytes})',
-        sent < bound_bytes,
+        f'(accepted {accepted} of {offer_bytes} offered bytes, '
+        f'bound {bound_bytes})',
+        accepted < bound_bytes,
     )
 
 
