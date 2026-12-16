@@ -54,8 +54,13 @@ def _scan(func, args):
         "log() { :; }\n"
         f'__run() {{ {func} {args}; }}\n'
     )
+    ## Delete TB_INPUT from the child env: is_gui_enabled only assigns TB_INPUT
+    ## when it sees --input, so an inherited TB_INPUT=gui would make it return
+    ## 'true' with no --input at all, corrupting the GUI-decision assertions
+    ## (same reason the policy tests unset anon_shared_inst_tb).
     proc = T.drive_sourced_function(
-        SANDBOX, "__run", setup=setup, require=require)
+        SANDBOX, "__run", setup=setup, require=require,
+        env={"TB_INPUT": None})
     assert proc.returncode != T.DRIVE_UNUSABLE, proc.stderr
     return proc.stdout.strip()
 
