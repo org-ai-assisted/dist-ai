@@ -211,29 +211,41 @@ def test_root_postinst_propagates_inner_code_not_outer_policy():
 ## ---------------------------------------------------------------------------
 ## Forwarding: drive the REAL postinst and record the argv update-torbrowser is
 ## called with, so removing the postinst's --install-policy forward is caught.
+##
+## The postinst needs its own subject plus helper-scripts + stecho/sanitize-string.
+## Those are resolved PER-TEST (a function-level skip), NOT at module level: a
+## module-level skip would also drop the parser/enforcement tests above, which
+## depend on none of this -- an unauthorized silent skip of unrelated coverage.
 ## ---------------------------------------------------------------------------
-
-try:
-    POSTINST = T.postinst_script()
-except SystemExit as exc:
-    if exc.code != 77:
-        raise
-    pytest.skip("tb-updater postinst not available", allow_module_level=True)
 
 PRE_BSH = "/usr/libexec/helper-scripts/pre.bsh"
 LOG_RUN_DIE = "/usr/libexec/helper-scripts/log_run_die.sh"
-if not (os.path.isfile(PRE_BSH) and os.path.isfile(LOG_RUN_DIE)):
-    pytest.skip(f"helper-scripts not installed ({PRE_BSH}); skipping",
-                allow_module_level=True)
 
-HELPER_BINDIR = T.sanitize_string_bindir()
-if not (HELPER_BINDIR and os.path.isfile(os.path.join(HELPER_BINDIR, "stecho"))
-        and os.path.isfile(os.path.join(HELPER_BINDIR, "sanitize-string"))):
-    if not (os.path.isfile("/usr/bin/stecho")
-            and os.path.isfile("/usr/bin/sanitize-string")):
-        pytest.skip("stecho / sanitize-string not available; skipping",
-                    allow_module_level=True)
-    HELPER_BINDIR = "/usr/bin"
+
+def _require_postinst_env():
+    ## Resolve the postinst + its runnable deps, skipping THIS test (never the
+    ## module) when a genuinely optional one is absent. A FATAL resolve
+    ## (broken/partial install -> exit != 77) propagates as an error. The
+    ## postinst sources helper-scripts from the INSTALLED path, so the installed
+    ## pre.bsh/log_run_die.sh are what it needs here, not a checkout.
+    try:
+        postinst = T.postinst_script()
+    except SystemExit as exc:
+        if exc.code != 77:
+            raise
+        pytest.skip("tb-updater postinst not available")
+    if not (os.path.isfile(PRE_BSH) and os.path.isfile(LOG_RUN_DIE)):
+        pytest.skip(f"helper-scripts not installed ({PRE_BSH})")
+    helper_bindir = T.sanitize_string_bindir()
+    if not (helper_bindir
+            and os.path.isfile(os.path.join(helper_bindir, "stecho"))
+            and os.path.isfile(os.path.join(helper_bindir, "sanitize-string"))):
+        if not (os.path.isfile("/usr/bin/stecho")
+                and os.path.isfile("/usr/bin/sanitize-string")):
+            pytest.skip("stecho / sanitize-string not available")
+        helper_bindir = "/usr/bin"
+    return postinst, helper_bindir
+
 
 ## Non-chroot run (TEST_IN_CHROOT unset) keeps download() to the plain
 ## update-torbrowser call. The update-torbrowser stub records its argv (one
@@ -256,6 +268,7 @@ STRIP_ENV = ("anon_shared_inst_tb", "DPKG_MAINTSCRIPT_PACKAGE",
 
 
 def _run_postinst(tmp_path, extra_env):
+    postinst, helper_bindir = _require_postinst_env()
     stub_bin = tmp_path / "bin"
     stub_bin.mkdir()
     for name, body in POSTINST_STUBS.items():
@@ -264,19 +277,31 @@ def _run_postinst(tmp_path, extra_env):
         path.chmod(0o755)
     argv_file = tmp_path / "ut-argv"
     env = {k: v for k, v in os.environ.items() if k not in STRIP_ENV}
-    parts = [str(stub_bin)]
-    if HELPER_BINDIR:
-        parts.append(HELPER_BINDIR)
-    parts.append(env.get("PATH", ""))
+    parts = [str(stub_bin), helper_bindir, env.get("PATH", "")]
     env["PATH"] = os.pathsep.join(p for p in parts if p)
     env["TEST_UT_ARGV"] = str(argv_file)
     env.update(extra_env)
     proc = subprocess.run(
-        ["bash", POSTINST, "configure"],
+        ["bash", postinst, "configure"],
         capture_output=True, text=True, env=env, check=False)
-    argv = (argv_file.read_text(encoding="utf-8").split()
+    ## splitlines (NOT split): the stub records one argv token per line, so a
+    ## value that itself contains whitespace (a quoting bug passing
+    ## '--install-policy closed' as ONE arg) stays ONE token and is caught,
+    ## rather than silently re-split into two.
+    argv = (argv_file.read_text(encoding="utf-8").splitlines()
             if argv_file.exists() else None)
     return proc, argv
+
+
+def _policy_value(argv):
+    ## Return the single --install-policy value, asserting EXACTLY one
+    ## occurrence with an adjacent value: a later flag overriding an earlier
+    ## one, or a trailing flag with no value, must not slip through (index()+1
+    ## would read the first occurrence or raise IndexError).
+    assert argv.count("--install-policy") == 1, argv
+    i = argv.index("--install-policy")
+    assert i + 1 < len(argv), f"--install-policy has no value: {argv}"
+    return argv[i + 1]
 
 
 def test_postinst_forwards_closed(tmp_path):
@@ -285,8 +310,7 @@ def test_postinst_forwards_closed(tmp_path):
     ## Removing the forward (policy_args) drops it from the recorded argv.
     _proc, argv = _run_postinst(tmp_path, {"anon_shared_inst_tb": "closed"})
     assert argv is not None, "update-torbrowser was never invoked"
-    assert "--install-policy" in argv, argv
-    assert argv[argv.index("--install-policy") + 1] == "closed", argv
+    assert _policy_value(argv) == "closed", argv
 
 
 def test_postinst_no_flag_when_policy_unset(tmp_path):
