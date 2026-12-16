@@ -18,6 +18,7 @@
    Usage: bindp_probe <mode> [arg]
      bind-inet          AF_INET UDP bind to INADDR_ANY:0 (sa_family AF_INET)
      bind-unspec        same, but the sockaddr's sa_family is AF_UNSPEC
+     bind-inet6         AF_INET6 UDP bind to ::1:0 (reuse options apply to v6 too)
      bind-unix <path>   AF_UNIX bind to <path>
      connect-src        TCP client connect to a local listener; report its source
 
@@ -82,6 +83,29 @@ static int mode_bind_inet(unsigned short family) {
     }
     printf("bind_rc=0\n");
     report_inet(fd);
+    return 0;
+}
+
+static int mode_bind_inet6(void) {
+    int fd = socket(AF_INET6, SOCK_DGRAM, 0);
+    if (fd < 0) {
+        /* No usable IPv6 stack -> a setup failure the test treats as skip-worthy. */
+        fprintf(stderr, "socket AF_INET6: %s\n", strerror(errno));
+        return 2;
+    }
+    struct sockaddr_in6 sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sin6_family = AF_INET6;
+    sa.sin6_addr = in6addr_loopback;
+    sa.sin6_port = 0;
+    if (bind(fd, (struct sockaddr *)&sa, sizeof(sa)) != 0) {
+        printf("bind_rc=%d\n", errno);
+        return 0;
+    }
+    printf("bind_rc=0\n");
+    /* SO_REUSEADDR/SO_REUSEPORT are SOL_SOCKET -- read back the same way as v4. */
+    printf("reuseaddr=%d\n", getopt_int(fd, SO_REUSEADDR));
+    printf("reuseport=%d\n", getopt_int(fd, SO_REUSEPORT));
     return 0;
 }
 
@@ -179,6 +203,9 @@ int main(int argc, char **argv) {
     }
     if (strcmp(mode, "bind-unspec") == 0) {
         return mode_bind_inet(AF_UNSPEC);
+    }
+    if (strcmp(mode, "bind-inet6") == 0) {
+        return mode_bind_inet6();
     }
     if (strcmp(mode, "bind-unix") == 0) {
         return mode_bind_unix(argc >= 3 ? argv[2] : NULL);

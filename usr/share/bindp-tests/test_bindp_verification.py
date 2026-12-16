@@ -38,6 +38,7 @@ CBMC_FUNCTIONS = (
     "verify_get_address_family",
     "verify_bind_inet_memory_safety",
     "verify_bind_ip_applies_options",
+    "verify_bind_inet6_applies_reuse_not_transparent",
     "verify_bind_af_unspec_caller_still_applies_options",
     "verify_bind_non_ip_skips_options",
     "verify_connect_memory_safety",

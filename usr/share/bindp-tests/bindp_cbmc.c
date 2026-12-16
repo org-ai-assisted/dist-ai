@@ -260,6 +260,34 @@ void verify_bind_ip_applies_options(void) {
 }
 
 /*
+   The v6 regression property: an AF_INET6 socket gets the SOL_SOCKET reuse
+   options (they are family-agnostic and worked pre-interposer) but NOT
+   IP_TRANSPARENT -- SOL_IP/IP_TRANSPARENT is the IPv4 level and is a no-op on a
+   v6 socket, and bindp has no v6 bind-address rewrite to pair a v6 transparent
+   option with. RED on an AF_INET-only gate (reuse options skipped for v6).
+*/
+void verify_bind_inet6_applies_reuse_not_transparent(void) {
+    reset_bindp_state();
+    reuse_addr = 1;
+    reuse_port = 1;
+    ip_transparent = 1;                /* requested, but must NOT reach a v6 socket */
+    g_getsockopt_rc = 0;
+    g_sock_domain = AF_INET6;
+
+    struct sockaddr_in6 sa;
+    memset(&sa, 0, sizeof(sa));        /* address content is irrelevant to the gate */
+    sa.sin6_family = AF_INET6;
+    sa.sin6_port = nondet_ushort();
+    bind(nondet_int(), (struct sockaddr *)&sa, sizeof(sa));
+    __CPROVER_assert(g_set_reuseaddr == 1,
+        "SO_REUSEADDR requested on an AF_INET6 socket");
+    __CPROVER_assert(g_set_reuseport == 1,
+        "SO_REUSEPORT requested on an AF_INET6 socket");
+    __CPROVER_assert(g_set_iptransparent == 0,
+        "SOL_IP/IP_TRANSPARENT NOT requested on an AF_INET6 socket");
+}
+
+/*
    The regression property: a caller passing sa_family AF_UNSPEC on a socket
    whose REAL domain is AF_INET (the Linux IPv4 wildcard-bind case) must still
    get the reuse options -- the gate keys on SO_DOMAIN, not the caller family.
