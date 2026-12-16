@@ -50,8 +50,8 @@ import types
 import importlib.util
 import importlib.machinery
 import unittest
+import unittest.mock as mock
 from pathlib import Path as _RealPath
-from unittest import mock
 
 FIND_WL_COMPOSITOR_REL = "usr/libexec/kloak/find_wl_compositor"
 
