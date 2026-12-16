@@ -24,6 +24,7 @@ linger. Runs as root on the target; an authorized skip off-target.
 
 import os
 import subprocess
+import time
 import unittest
 
 HARDENED_TMPFS = '/run/pam-namespace'
@@ -245,35 +246,93 @@ class PamNamespaceE2E(unittest.TestCase):
             if os.path.exists(ELEV_SUDOERS):
                 os.remove(ELEV_SUDOERS)
 
-    def test_9_run_shared_for_xdg_runtime_dir(self):
-        """Regression: remount-secure must keep /run mount propagation 'shared',
-        not private. logind mounts each login's /run/user/<uid> tmpfs UNDER /run
-        AFTER pam_namespace has unshared the session mount namespace; only shared
-        propagation lets that runtime dir reach the session. A make-private /run
-        severs it -- XDG_RUNTIME_DIR is then empty and greetd autologin dies
-        (compositor cannot start, Calamares never appears). noexec hardening is
-        independent of propagation and must stay enforced."""
-        prop = sh('findmnt -no PROPAGATION /run')
-        self.assertEqual(prop.returncode, 0,
-                         'could not read /run propagation: %s' % prop.stderr)
-        self.assertEqual(
-            prop.stdout.strip(), 'shared',
-            '/run propagation is %r, not shared: logind /run/user/<uid> cannot '
-            'propagate into pam_namespace sessions, so XDG_RUNTIME_DIR breaks and '
-            'greetd autologin fails' % prop.stdout.strip())
-        ## the propagation change must not have dropped the noexec hardening
-        opts = sh('findmnt -no OPTIONS /run')
-        self.assertIn('noexec', opts.stdout,
-                      '/run lost noexec hardening: %s' % opts.stdout.strip())
-        ## direct symptom: a fresh login session actually receives its runtime dir
-        user = USERS[0]
+    def test_9_run_user_shared_media_channel_closed(self):
+        """Regression (greetd autologin + exec surface): remount-secure keeps /run
+        MS_PRIVATE but makes /run/user its OWN MS_SHARED mount. That narrowly lets
+        logind's per-login /run/user/<uid> tmpfs propagate into the pam_namespace-
+        unshared session (XDG_RUNTIME_DIR populated, greetd autologin's compositor
+        lives, Calamares appears) WITHOUT the exec channel a blanket-shared /run
+        reopens: a host mount placed under /run AFTER a session starts (e.g. udisks
+        /run/media) would then propagate into every session executable. Both halves
+        are asserted on a live login session's own mount namespace.
+
+        A private /run alone broke autologin (empty XDG); a shared /run fixed
+        autologin but reopened the media channel. Only the fine-grained split passes
+        both checks below."""
+        ## /run stays PRIVATE -- a shared /run is the exec-channel regression. This
+        ## is read in the test's own (init) namespace, the one the su -l session
+        ## below unshares FROM, so the media-probe mount further down lands here too.
+        run_prop = sh('findmnt -no PROPAGATION /run')
+        self.assertEqual(run_prop.returncode, 0,
+                         'could not read /run propagation: %s' % run_prop.stderr)
+        self.assertIn('private', run_prop.stdout.strip(),
+                      '/run propagation is %r, expected private; a shared /run '
+                      'reopens the post-session media exec channel'
+                      % run_prop.stdout.strip())
+        ## /run/user is its OWN shared mount -- the narrow XDG propagation fix.
+        self.assertEqual(sh('mountpoint -q /run/user').returncode, 0,
+                         '/run/user is not its own mount; logind runtime dirs '
+                         'cannot propagate into sessions (XDG breaks)')
+        ru_prop = sh('findmnt -no PROPAGATION /run/user')
+        self.assertIn('shared', ru_prop.stdout.strip(),
+                      '/run/user propagation is %r, expected shared'
+                      % ru_prop.stdout.strip())
+        ## /run keeps its noexec hardening (independent of propagation).
+        self.assertIn('noexec', sh('findmnt -no OPTIONS /run').stdout,
+                      '/run lost noexec hardening: %s'
+                      % sh('findmnt -no OPTIONS /run').stdout.strip())
+
+        ## Live-session checks. Hold a real login session open (pam_namespace
+        ## unshares its mount ns) and inspect it via nsenter. USERS[1] is used so an
+        ## earlier test's lingering user@.service on USERS[0] cannot interfere;
+        ## clear any prior session/linger first so this is a fresh unshare.
+        user = USERS[1]
         uid = _uid(user)
-        sh('loginctl terminate-user %s 2>/dev/null' % user)
-        res = login_sh(user, 'echo "${XDG_RUNTIME_DIR:-}"')
-        self.assertEqual(
-            res.stdout.strip(), '/run/user/%s' % uid,
-            'login XDG_RUNTIME_DIR is %r, expected /run/user/%s (runtime dir did '
-            'not propagate into the session)' % (res.stdout.strip(), uid))
+        sh('loginctl terminate-user %s 2>/dev/null; '
+           'loginctl disable-linger %s 2>/dev/null' % (user, user))
+        time.sleep(1)
+        ## setsid + '&': the login session survives the launching bash's exit, so
+        ## its sleep keeps the unshared mount ns open for inspection.
+        sh('setsid su -l %s -c %s >/dev/null 2>&1 &'
+           % (user, _q('exec sleep 60')))
+        probe = '/run/sm-e2e-media-probe'
+        sess_pid = ''
+        try:
+            for _ in range(20):
+                time.sleep(0.5)
+                found = sh('pgrep -u %s -x sleep' % user).stdout.strip()
+                if found:
+                    sess_pid = found.split()[0]
+                    break
+            self.assertTrue(sess_pid, 'login session did not start for %s' % user)
+            host_ns = os.readlink('/proc/self/ns/mnt')
+            sess_ns = sh('readlink /proc/%s/ns/mnt' % sess_pid).stdout.strip()
+            self.assertNotEqual(sess_ns, host_ns,
+                                'session %s did not unshare its mount namespace '
+                                '(pam_namespace inactive) -- test invalid' % user)
+            ## XDG: the per-login runtime dir reached the session.
+            xdg = sh('nsenter -t %s -m -- findmnt -no TARGET /run/user/%s'
+                     % (sess_pid, uid))
+            self.assertEqual(
+                xdg.returncode, 0,
+                '/run/user/%s did not propagate into the session: XDG_RUNTIME_DIR '
+                'empty, greetd autologin would die' % uid)
+            ## Media channel: a host mount placed under /run AFTER the session
+            ## exists must NOT appear in the session (private /run closes it).
+            sh('mkdir -p %s && mount -t tmpfs -o nosuid,nodev tmpfs %s'
+               % (probe, probe))
+            seen = sh('nsenter -t %s -m -- findmnt -no TARGET %s'
+                      % (sess_pid, probe))
+            self.assertNotEqual(
+                seen.returncode, 0,
+                'post-session host mount %s leaked into the session: /run '
+                'propagation is too broad (exec-channel regression)' % probe)
+        finally:
+            sh('umount %s 2>/dev/null; rmdir %s 2>/dev/null' % (probe, probe))
+            if sess_pid:
+                sh('kill %s 2>/dev/null' % sess_pid)
+            sh('pkill -u %s -x sleep 2>/dev/null' % user)
+            sh('loginctl terminate-user %s 2>/dev/null' % user)
 
 
 if __name__ == '__main__':
