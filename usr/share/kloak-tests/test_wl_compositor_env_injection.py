@@ -83,7 +83,7 @@ def _clean_tmp_base() -> str:
     return os.path.join(os.sep, "tmp")
 
 
-def _load_module():
+def _load_module() -> types.ModuleType:
     ## Import the REAL find_wl_compositor (a script with no .py extension) from the
     ## checkout, by explicit path. Importing only defines helpers -- main() runs
     ## solely under the script's own __name__ == "__main__" guard.
@@ -94,8 +94,12 @@ def _load_module():
     spec = importlib.util.spec_from_file_location(
         "find_wl_compositor", path, loader=loader
     )
+    if spec is None:
+        ## Unreachable: a loader was passed explicitly, so a spec is always produced.
+        raise RuntimeError(f"cannot create import spec for {path}")
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    ## Use the named loader directly, not spec.loader (typed Optional).
+    loader.exec_module(module)
     return module
 
 
@@ -120,6 +124,9 @@ class _FakeProcPidPath:
 
 
 class TestWlCompositorEnvInjection(unittest.TestCase):
+    ## The REAL find_wl_compositor module, loaded once in setUpClass.
+    mod: types.ModuleType
+
     @classmethod
     def setUpClass(cls):
         ## Gate on a SOURCE checkout: debian/ exists only there, so an
