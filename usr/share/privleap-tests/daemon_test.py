@@ -994,8 +994,12 @@ def test_stdin_backpressure_bounds_the_daemon_buffer(
     ## Record an uncaught monitor exception rather than let it die silently in
     ## the thread: a crashed or early-returning monitor stops reading and parks
     ## the sender on the kernel socket buffer alone, the SAME symptom as the
-    ## 1 MiB app-level cap -- so without this (and the monitor_alive check
-    ## below) the test could pass on a monitor that never applied backpressure.
+    ## 1 MiB app-level cap. Two independent guards below stop that reading as a
+    ## clean bound: the `not monitor_error` check catches a monitor that RAISED,
+    ## and the `floor_bytes` floor on `accepted` catches one that returned early
+    ## (it never buffered the full cap, so `accepted` sits far below the floor).
+    ## The final `not monitor_thread.is_alive()` assert is NOT a backpressure
+    ## guard -- it only proves the monitor obeyed should_terminate.
     monitor_error: list[Exception] = []
 
     def run_monitor() -> None:
