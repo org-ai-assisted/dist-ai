@@ -577,19 +577,24 @@ def test_leaprun_argument_handling(
 
     print('== leaprun rejects malformed command lines ==')
     user: str = current_username()
-    ## (argv, expected exit code, stderr needle): a usage error exits 2 per
-    ## exit-codes.md; an invalid signal name is a generic validation failure
-    ## and exits 1. The needle, where given, proves the case was rejected for
-    ## its OWN reason, not a coincidental fallback -- an unrecognised
-    ## --user-override-fakeroot-only would become two positional actions and
-    ## ALSO exit 2 via print_usage, passing a generic check vacuously.
+    ## (argv, expected exit code, stderr needle): every usage error exits 2 per
+    ## exit-codes.md -- an unknown/illegal option, a malformed action name, or a
+    ## nonexistent --user-override account alike. None of these is leaprun's 255
+    ## "could not invoke" sentinel (that is a connect/auth/protocol failure on a
+    ## VALID command line). The needle, where given, proves the case was
+    ## rejected for its OWN reason, not a coincidental fallback -- an
+    ## unrecognised --user-override-fakeroot-only would become two positional
+    ## actions and ALSO exit 2 via print_usage, passing a generic check
+    ## vacuously.
     bad_cases: list[tuple[list[str], int, str]] = [
         (['leaprun'], 2, ''),
         (['leaprun', '--check'], 2, ''),
-        (['leaprun', 'bad name'], 1, ''),
+        (['leaprun', 'bad name'], 2, 'is invalid'),
         (['leaprun', 'action-one', 'action-two'], 2, ''),
         (['leaprun', '--user-override-fakeroot-only', 'test-act-free'], 2,
          'is not legal'),
+        (['leaprun', '--user-override=privleap_no_such_user', 'test-act-free'],
+         2, 'does not exist'),
     ]
     with ClientSandbox(pl):
         for argv, want, needle in bad_cases:
@@ -606,6 +611,7 @@ def test_leaprun_argument_handling(
                 'leaprun [-c|--check]' in run.stdout
                 or 'is invalid' in run.stderr
                 or 'is not legal' in run.stderr
+                or 'does not exist' in run.stderr
             )
             results.check(
                 f"{label}: is rejected by leaprun, not by the missing daemon",
@@ -698,8 +704,9 @@ def test_leaprun_refusals(
                 run: ClientRun = run_client(
                     leaprun, ['leaprun', 'act'], _reset_leaprun(leaprun, user)
                 )
-                results.check(
-                    f"{label}: exit code is non-zero", run.exit_code > 0
+                results.expect_eq(
+                    f"{label}: exits the 255 could-not-invoke sentinel",
+                    run.exit_code, 255
                 )
                 results.check(
                     f"{label}: is reported to stderr",
@@ -742,8 +749,9 @@ def test_leaprun_access_check(
                 'an unauthorized action is listed as unauthorized',
                 'act-no' in run.stderr and 'unauthorized' in run.stderr,
             )
-            results.check(
-                'a partly refused check fails overall', run.exit_code > 0
+            results.expect_eq(
+                'a partly refused check exits 1 (the query result, NOT the 255 '
+                'could-not-invoke sentinel)', run.exit_code, 1
             )
             results.check(
                 'the request was an ACCESS_CHECK',
@@ -771,8 +779,9 @@ def test_leaprun_server_failures(
 ) -> None:
     """
     An absent daemon, a silent one, and one that answers with a message that
-    is legal on the wire but wrong for the request must all end in a clean
-    non-zero exit.
+    is legal on the wire but wrong for the request must all end in leaprun's
+    255 "could not invoke the action" exit -- distinct from any code the action
+    itself could return (issue #9).
     """
 
     print('== leaprun survives a missing, silent or confused daemon ==')
@@ -781,7 +790,10 @@ def test_leaprun_server_failures(
         run: ClientRun = run_client(
             leaprun, ['leaprun', 'act'], _reset_leaprun(leaprun, user)
         )
-        results.check('a missing daemon fails cleanly', run.exit_code > 0)
+        results.expect_eq(
+            'a missing daemon exits the 255 could-not-invoke sentinel',
+            run.exit_code, 255
+        )
 
         server: ScriptedServer
         with ScriptedServer(
@@ -793,7 +805,9 @@ def test_leaprun_server_failures(
             run = run_client(
                 leaprun, ['leaprun', 'act'], _reset_leaprun(leaprun, user)
             )
-            results.check('a silent daemon fails cleanly', run.exit_code > 0)
+            results.expect_eq(
+                'a silent daemon exits 255', run.exit_code, 255
+            )
 
             ## An ACCESS_CHECK answer to a SIGNAL request: wrong, but legal on
             ## the wire, so the client must reject it rather than crash.
@@ -803,8 +817,8 @@ def test_leaprun_server_failures(
             run = run_client(
                 leaprun, ['leaprun', 'act'], _reset_leaprun(leaprun, user)
             )
-            results.check(
-                'a mismatched reply fails cleanly', run.exit_code > 0
+            results.expect_eq(
+                'a mismatched reply exits 255', run.exit_code, 255
             )
             results.check(
                 'a mismatched reply produced no traceback',
@@ -894,8 +908,8 @@ def test_leaprun_rejects_protocol_violations(
     results: Results, pl: ModuleType, leaprun: ModuleType
 ) -> None:
     """
-    Every illegal message sequence must end in a non-zero exit and a stated
-    reason, never a traceback and never a success.
+    Every illegal message sequence must end in leaprun's 255 could-not-invoke
+    exit with a stated reason, never a traceback and never a success.
     """
 
     print('== leaprun rejects illegal message sequences ==')
@@ -912,8 +926,9 @@ def test_leaprun_rejects_protocol_violations(
                 run: ClientRun = run_client(
                     leaprun, argv, _reset_leaprun(leaprun, user)
                 )
-                results.check(
-                    f"{label}: exit code is non-zero", run.exit_code > 0
+                results.expect_eq(
+                    f"{label}: exits the 255 could-not-invoke sentinel",
+                    run.exit_code, 255
                 )
                 results.check(
                     f"{label}: produced no traceback",
@@ -1088,8 +1103,8 @@ def test_leaprun_truncated_action_output(
             run: ClientRun = run_client(
                 leaprun, ['leaprun', 'act'], _reset_leaprun(leaprun, user)
             )
-            results.check(
-                'a truncated action run fails', run.exit_code > 0
+            results.expect_eq(
+                'a truncated action run exits 255', run.exit_code, 255
             )
             results.check(
                 'the truncation is named, not reported as success',
@@ -1231,10 +1246,10 @@ def test_leaprun_terminate_send_failure(
                 attempted[0],
             )
             results.expect_eq(
-                'an undeliverable terminate exits 1, not the 130 of a '
-                'delivered one',
+                'an undeliverable terminate exits 255 (could not invoke/'
+                'complete), not the 130 of a delivered terminate',
                 run.exit_code,
-                1,
+                255,
             )
             results.check(
                 'the failure names the terminate send',
