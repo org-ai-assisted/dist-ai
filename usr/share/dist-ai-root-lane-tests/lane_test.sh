@@ -82,15 +82,6 @@ else
    printf '%s\n' "note: yq absent; skipping the dm-consumer.yml parse assertion" >&2
 fi
 
-## Injection/charset guard: valid_apt_packages drops every token that is not a
-## Debian package name before the root apt-get install (an option, a local
-## '.deb', a '/'-path, a trailing-'-' remove modifier, a glob). Same regex as the
-## canonical ci/dm-consumer-apt-packages.sh union validator -- this is its drift
-## guard: if either regex changes, this assertion catches the divergence.
-inj="$(printf '%s' '-o DPkg::Pre-Invoke::=pwn ./evil.deb util-linux- *.deb good-pkg g++' \
-   | valid_apt_packages | tr '\n' ' ')"
-check 'valid_apt_packages drops injection/non-package tokens' test "${inj}" = 'good-pkg g++ '
-
 ## no-op path: a component with no '-tests-root' runner must exit 0 with a loud
 ## message and reach NO sudo/apt. A fake 'sudo' shim (prepended to PATH, so real
 ## coreutils still resolve) records any call; it must stay un-triggered -- proving

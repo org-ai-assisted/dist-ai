@@ -67,20 +67,6 @@ consumer_apt_packages() {
    printf '%s' "${line#apt_packages=}"
 }
 
-## Filter a whitespace-separated package list to the Debian package-name charset,
-## dropping anything else to stderr. The list is spliced into a root 'apt-get
-## install', where apt reads an option ('-o Foo=bar'), a '/'-bearing or '.deb'
-## argument (an unsigned LOCAL package -> maintainer scripts as root), a trailing
-## '-' (REMOVE), or a glob -- so an unvalidated component dm-consumer.yml value
-## is an injection / accidental-removal vector. Same regex as the canonical
-## ci/dm-consumer-apt-packages.sh union validator (kept in sync by lane_test.sh).
-valid_apt_packages() {
-   tr ' ' '\n' | awk '
-      /^[a-z0-9][a-z0-9+.-]*[a-z0-9+]$/ && !/[.]deb$/ { print; next }
-      NF { printf "WARN: dropping invalid apt-package name: %s\n", $0 > "/dev/stderr" }
-   '
-}
-
 main() {
    local component
    component="${DIST_AI_ROOT_COMPONENT:-}"
@@ -130,13 +116,17 @@ main() {
    local comp_pkgs
    "${apt_get[@]}" update --quiet
    "${apt_get[@]}" install --yes --no-install-recommends -- "${apt_base[@]}"
+   ## Component-declared deps (untrusted dm-consumer.yml) go through the canonical
+   ## regex-immune installer: it gates each name AND resolves via 'apt-get satisfy',
+   ## so an interior-'.'/'+' operand (a typo'd 'g.t', or a legit 'python3-pyqt5.sip')
+   ## is matched as a dependency RELATION -- an unsatisfiable name is skipped, never
+   ## POSIX-regex-expanded into an unbounded root install the way an 'apt-get install'
+   ## operand would be. Reused, not reimplemented: one gate, its own test suite.
    comp_pkgs="$(consumer_apt_packages "${comp_root}" "${dist_ai_root}")"
-   local -a comp_pkg_arr=()
    if [ -n "${comp_pkgs}" ]; then
-      mapfile -t comp_pkg_arr < <(printf '%s' "${comp_pkgs}" | valid_apt_packages)
-   fi
-   if [ "${#comp_pkg_arr[@]}" -gt 0 ]; then
-      "${apt_get[@]}" install --yes --no-install-recommends -- "${comp_pkg_arr[@]}"
+      ## word-split intentional: comp_pkgs is a space-separated list, one arg each.
+      # shellcheck disable=SC2086
+      sudo "${dist_ai_root}/usr/bin/dm-apt-install-best-effort" ${comp_pkgs}
    fi
 
    ## helper-scripts runtime at the absolute /usr/libexec path some subjects
