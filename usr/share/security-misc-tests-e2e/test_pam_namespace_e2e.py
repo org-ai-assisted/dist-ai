@@ -253,9 +253,11 @@ class PamNamespaceE2E(unittest.TestCase):
         populated, greetd autologin's compositor lives, Calamares appears. The exec
         surface a shared /run would otherwise leave open is closed at the two points
         only a per-session/per-mount mechanism can reach: /run/user/<uid> is remounted
-        noexec PER SESSION by the runtime-dir-noexec pam_exec hook (asserted here),
-        and removable media under /run/media by the UDisks2 noexec mount options
-        (test_10). Asserted on a live login session's own mount namespace.
+        noexec PER SESSION by the runtime-dir-noexec pam_exec hook (asserted here, on
+        THIS session's own namespace -- a namespace that unshared before logind mounted
+        the per-user dir keeps it executable, a documented kernel-level gap), and
+        udisks-mounted media (under /media on Debian) by the UDisks2 noexec mount
+        options (test_10). Asserted on a live login session's own mount namespace.
 
         History: a private /run broke autologin (empty XDG); a blanket-shared /run
         fixed autologin but left /run/user and /run/media exec-capable. The shared-/run
@@ -341,12 +343,13 @@ class PamNamespaceE2E(unittest.TestCase):
             sh('loginctl terminate-user %s 2>/dev/null' % user)
 
     def test_10_udisks_mount_options_noexec(self):
-        """Removable media auto-mounted by udisks under /run/media -- now reachable
-        from a session via the shared /run -- is forced noexec by the shipped
-        /etc/udisks2/mount_options.conf: the global 'defaults' carries noexec, and
-        the global 'allow' list omits 'exec' (the ONLY place udisks permits exec --
-        no per-filesystem allow-list contains it), so a file manager cannot turn
-        execution back on."""
+        """Removable media auto-mounted by udisks (under /media on Debian) is a NEW
+        mount at runtime with udisks' own flags -- it does not inherit /media's
+        noexec -- so the shipped /etc/udisks2/mount_options.conf forces it noexec:
+        the global 'defaults' carries noexec, and NO allow-list ('allow=' or a
+        per-filesystem '<fs>_allow=') permits 'exec', so a file manager cannot turn
+        execution back on. Independent of /run propagation (udisks mounts under
+        /media, not /run)."""
         conf = '/etc/udisks2/mount_options.conf'
         ## security-misc-shared always ships this file; setUpClass already gated on
         ## the sibling pam config, so its absence here is a packaging regression.
@@ -359,11 +362,22 @@ class PamNamespaceE2E(unittest.TestCase):
         self.assertTrue(defaults, 'no defaults= line in %s' % conf)
         self.assertIn('noexec', defaults[0].split('=', 1)[1].split(','),
                       'udisks defaults= missing noexec: %s' % defaults[0])
-        allow = [l for l in lines if l.startswith('allow=')]
-        self.assertTrue(allow, 'no allow= line in %s' % conf)
-        self.assertNotIn('exec', allow[0].split('=', 1)[1].split(','),
-                         'udisks allow= still permits exec (media stays executable): '
-                         '%s' % allow[0])
+        ## Every allow-list, not only the global 'allow=': udisks merges a
+        ## per-filesystem '<fs>_allow=' (vfat_allow, ntfs_allow, exfat_allow, ...) with
+        ## the common set, so 'exec' in any of them would re-enable execution. The
+        ## invariant the hardening relies on is that NO allow-list permits exec.
+        allow_lines = []
+        for line in lines:
+            if line.startswith('#') or '=' not in line:
+                continue
+            key = line.split('=', 1)[0]
+            if key == 'allow' or key.endswith('_allow'):
+                allow_lines.append(line)
+        self.assertTrue(allow_lines, 'no allow= line in %s' % conf)
+        for line in allow_lines:
+            values = [v.strip() for v in line.split('=', 1)[1].split(',')]
+            self.assertNotIn('exec', values,
+                             'udisks %r permits exec (media stays executable)' % line)
 
 
 if __name__ == '__main__':
