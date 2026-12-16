@@ -28,16 +28,21 @@ verified STRUCTURALLY over the real script text.
 
 SCOPE (honest, by policy -- CLAUDE.md "never reinvent a parser"): the checker
 handles the ONE canonical form tcp-tor-control uses -- a flat single-level
-`case`, quoted verb labels, one simple unquoted command per physical line,
-command word first. It deliberately does NOT reinvent bash word-splitting:
-a systemctl hidden behind quotes ("/usr/bin/systemctl"), inside a string
-literal, or spliced after `&&`/`|`/`;` into a compound command is OUT OF SCOPE
-and would not be decomposed. That is acceptable because the script's form is
-fixed and reviewed; if it ever grows a compound/quoted invocation, this checker
-must be revisited (it is a regression guard for the canonical form, not a
-general shell validator). What it DOES enforce catches the realistic
-refactor hazards: a wrong/extra action, an extra unit, a non-absolute
-`systemctl`, an extra or renamed case arm, and a duplicate label.
+`case`, one simple command per physical line. It does NOT reinvent bash
+word-splitting, but it does not depend on the command being word-first either:
+a systemctl token ANYWHERE on an executed line is detected (a non-command-first
+one -- an env-assignment or `command`/wrapper prefix, or one spliced after
+`&&`/`|`/`;` -- surfaces as a non-empty `prefix` and fails the mapping check),
+and the loose arm-introducer scan recognizes the `(pattern)` and `pattern )`
+case-arm spellings too, so a non-canonical arm in those forms cannot sit
+uninspected. What stays OUT OF SCOPE is a systemctl hidden INSIDE quotes
+("/usr/bin/systemctl") or a string literal -- token membership does not parse
+quoting, so it would neither recognize that as the command nor decompose it;
+that is acceptable because the script's form is fixed and reviewed (revisit
+this guard if it ever grows a quoted/string-literal invocation). What it
+ENFORCES catches the realistic refactor hazards: a wrong/extra action, an
+extra unit, a non-absolute or non-command-first `systemctl`, an extra or
+renamed case arm (any common spelling), and a duplicate label.
 """
 
 import os
@@ -88,11 +93,14 @@ _ARM_RE = re.compile(
 _CASE_BODY_RE = re.compile(r"(?ms)^[ \t]*case\b.*?^[ \t]*esac\b")
 
 ## A LOOSE arm introducer: any `<word>)` on its own line -- quoted, double
-## quoted, star, or a bare word. Looser than _ARM_RE on purpose: if the loose
-## scan sees MORE introducers than the strict parser recognized, an arm is
-## present in a form the strict parser (and thus the mapping check) would skip.
+## quoted, star, or a bare word, with an OPTIONAL leading `(` and OPTIONAL
+## space before the `)` (both legal bash case-arm spellings). Looser than
+## _ARM_RE on purpose: if the loose scan sees MORE introducers than the strict
+## parser recognized, an arm is present in a form the strict parser (and thus
+## the mapping check) would skip.
 _ARM_INTRO_RE = re.compile(
-    r"(?m)^[ \t]*(?:'[^']*'|\"[^\"]*\"|\*|[A-Za-z0-9_@.:=+-]+)\)[ \t]*$"
+    r"(?m)^[ \t]*\(?[ \t]*(?:'[^']*'|\"[^\"]*\"|\*|[A-Za-z0-9_@.:=+-]+)"
+    r"[ \t]*\)[ \t]*$"
 )
 
 
@@ -118,21 +126,29 @@ def _executed_command_lines(block: str):
 
 
 def _systemctl_calls(block: str) -> list:
-    """(command, options, positionals) for each systemctl invocation in COMMAND
-    position in a text block.
+    """(command, prefix, options, positionals) for each systemctl invocation
+    detected on an executed line in a text block.
 
-    A line counts as a systemctl invocation when its command word is `systemctl`
-    or ends with `/systemctl` -- so a bare PATH-resolved `systemctl` is DETECTED
-    here and then fails the absolute-path assertion, rather than being skipped.
-    `options` are tokens starting with '-', `positionals` the rest.
+    A line counts as a systemctl invocation when ANY token is `systemctl` or
+    ends with `/systemctl` -- so a systemctl that is NOT command-word-first (an
+    env assignment or a `command`/wrapper prefix, or one spliced after a
+    `&&`/`|`/`;`) is DETECTED here via a non-empty `prefix`, instead of being
+    skipped; a bare PATH-resolved `systemctl` is likewise detected and then
+    fails the absolute-path assertion. `command` is the matched systemctl token,
+    `prefix` the tokens before it on the line, `options` the tokens after it
+    starting with '-', `positionals` the rest. First match per line (a second
+    systemctl on one physical line is a form the fixed script never uses).
     """
     calls = []
     for tokens in _executed_command_lines(block):
-        command = tokens[0]
-        if command == 'systemctl' or command.endswith('/systemctl'):
-            options = [t for t in tokens[1:] if t.startswith('-')]
-            positionals = [t for t in tokens[1:] if not t.startswith('-')]
-            calls.append((command, options, positionals))
+        for index, token in enumerate(tokens):
+            if token == 'systemctl' or token.endswith('/systemctl'):
+                prefix = tokens[:index]
+                rest = tokens[index + 1:]
+                options = [t for t in rest if t.startswith('-')]
+                positionals = [t for t in rest if not t.startswith('-')]
+                calls.append((token, prefix, options, positionals))
+                break
     return calls
 
 
@@ -217,10 +233,11 @@ class TestTorControlDispatch(unittest.TestCase):
 
     def test_each_verb_runs_exactly_its_own_systemctl_action(self):
         ## Each verb's arm runs EXACTLY one invocation: `/usr/bin/systemctl`
-        ## (absolute path), its action, the single unit tor@default, and only
+        ## (absolute path, command-word-first -- no env/`command`/compound
+        ## prefix), its action, the single unit tor@default, and only
         ## whitelisted options. Rejects a wrong/extra action, an extra unit
         ## (e.g. `stop tor@default ssh.service`), a stray option, a bare-PATH
-        ## `systemctl`, and any extra invocation.
+        ## or non-command-first `systemctl`, and any extra invocation.
         arms = dict(_case_arms(_SCRIPT.read_text(encoding='utf-8')))
         for verb, action in VALID_VERB_ACTIONS.items():
             with self.subTest(verb=verb):
@@ -230,11 +247,16 @@ class TestTorControlDispatch(unittest.TestCase):
                     len(calls), 1,
                     f"'{verb}' arm must run exactly one systemctl; found {calls}",
                 )
-                command, options, positionals = calls[0]
+                command, prefix, options, positionals = calls[0]
                 self.assertEqual(
                     command, _SYSTEMCTL_ABS,
                     f"'{verb}' arm must call {_SYSTEMCTL_ABS} by absolute path, "
                     f"not {command!r}",
+                )
+                self.assertEqual(
+                    prefix, [],
+                    f"'{verb}' arm must run systemctl as the command word, "
+                    f"not behind a prefix {prefix}",
                 )
                 self.assertEqual(
                     positionals, [action, _UNIT],
