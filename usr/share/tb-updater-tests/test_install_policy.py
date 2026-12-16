@@ -99,6 +99,11 @@ def test_rejects_none():
     proc = _drive(_parse_and_show("--install-policy none"),
                   env={"anon_shared_inst_tb": None})
     assert proc.returncode != 0, proc.stdout + proc.stderr
+    ## Rejected by --install-policy's OWN validation, not the unknown-option
+    ## catch-all (matching test_rejects_bad_value/_missing_value): a pre-feature
+    ## update-torbrowser with no --install-policy would otherwise false-pass via
+    ## that catch-all (non-zero exit, empty stdout, no such diagnostic).
+    assert "install-policy requires" in proc.stderr, proc.stdout + proc.stderr
     assert "POLICY=none" not in proc.stdout, proc.stdout + proc.stderr
 
 
