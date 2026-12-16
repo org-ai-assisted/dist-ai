@@ -30,6 +30,9 @@
 #include <stdint.h>
 #include <string.h>
 
+/* A distinctive caller errno the errno-hygiene proof checks is preserved. */
+#define BINDP_ERRNO_SENTINEL 0x5eed
+
 /* ---- nondet generators (undefined -> CBMC returns a fresh symbolic value) ---- */
 int nondet_int(void);
 unsigned int nondet_uint(void);
@@ -116,6 +119,7 @@ int getsockopt(int fd, int level, int optname, void *optval, socklen_t *optlen) 
         *(int *)optval = g_sock_domain;
         return 0;
     }
+    errno = nondet_int();   /* a denied query sets errno, like the real syscall */
     return -1;
 }
 
@@ -139,7 +143,11 @@ int setsockopt(int fd, int level, int optname, const void *optval,
     if (level == SOL_IPV6 && optname == IPV6_TRANSPARENT) {
         g_set_ipv6transparent = 1;
     }
-    return nondet_int();
+    int rv = nondet_int();
+    if (rv != 0) {
+        errno = nondet_int();   /* a failed best-effort setsockopt sets errno */
+    }
+    return rv;
 }
 
 static int model_real_bind(int fd, const struct sockaddr *sk, socklen_t sl) {
@@ -339,6 +347,34 @@ void verify_bind_non_ip_skips_options(void) {
     __CPROVER_assert(g_set_reuseaddr == 0 && g_set_reuseport == 0
         && g_set_iptransparent == 0,
         "no IP socket option requested on a non-IP socket");
+}
+
+/*
+   errno hygiene: bindp's own best-effort probes -- the SO_DOMAIN query and the
+   ignored option setsockopts -- must not change the caller's errno across a
+   SUCCESSFUL real_bind(). The query may be denied and the setsockopts may fail
+   (both modeled to set errno), over any socket family including non-IP. RED on a
+   save/restore that snapshots errno only AFTER the getsockopt query, or only
+   inside the IP-family branch: both leak the query's errno on a successful bind.
+*/
+void verify_bind_preserves_errno_on_success(void) {
+    reset_bindp_state();
+    reuse_addr = 1;
+    reuse_port = 1;
+    ip_transparent = 1;
+    g_getsockopt_rc = nondet_int() ? 0 : -1;   /* query may be denied */
+    g_sock_domain = nondet_int();              /* any family, incl. non-IP */
+    errno = BINDP_ERRNO_SENTINEL;
+
+    struct sockaddr_in sa;
+    sa.sin_family = AF_INET;
+    sa.sin_addr.s_addr = (in_addr_t)nondet_uint();
+    sa.sin_port = nondet_ushort();
+    int rv = bind(nondet_int(), (struct sockaddr *)&sa, sizeof(sa));
+    if (rv == 0) {
+        __CPROVER_assert(errno == BINDP_ERRNO_SENTINEL,
+            "a successful bind() leaves the caller's errno untouched");
+    }
 }
 
 /*

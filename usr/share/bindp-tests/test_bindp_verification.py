@@ -41,6 +41,7 @@ CBMC_FUNCTIONS = (
     "verify_bind_inet6_applies_options",
     "verify_bind_af_unspec_caller_still_applies_options",
     "verify_bind_non_ip_skips_options",
+    "verify_bind_preserves_errno_on_success",
     "verify_connect_memory_safety",
 )
 
