@@ -53,4 +53,5 @@ rm -- "${tarball}"
 /opt/python/bin/python3 -m pip install --quiet --upgrade pip
 /opt/python/bin/python3 -m pip install --quiet \
   "pyinstaller==${CFLITE_PYINSTALLER}" \
-  "atheris==${CFLITE_ATHERIS}"
+  "atheris==${CFLITE_ATHERIS}" \
+  "coverage==${CFLITE_COVERAGE}"
