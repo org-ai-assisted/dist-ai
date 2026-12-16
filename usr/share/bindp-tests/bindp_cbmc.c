@@ -43,8 +43,9 @@ char nondet_char(void);
    can pin the socket's real family and exercise both the query-ok and
    query-failed (fall back to caller family) paths. g_setsockopt_calls counts
    IP-option applications; g_set_reuseaddr / g_set_reuseport / g_set_iptransparent
-   record WHICH specific option was requested, so a proof asserts each one was
-   applied (not merely that some setsockopt happened).
+   (SOL_IP) / g_set_ipv6transparent (SOL_IPV6) record WHICH specific option AND
+   LEVEL was requested, so a proof asserts each one was applied at the right
+   family level (not merely that some setsockopt happened).
 */
 int g_sock_domain = 0;
 int g_getsockopt_rc = 0;
@@ -52,6 +53,7 @@ int g_setsockopt_calls = 0;
 int g_set_reuseaddr = 0;
 int g_set_reuseport = 0;
 int g_set_iptransparent = 0;
+int g_set_ipv6transparent = 0;
 
 /* ---- libc / syscall models (environment, not bindp logic) ---- */
 
@@ -134,6 +136,9 @@ int setsockopt(int fd, int level, int optname, const void *optval,
     if (level == SOL_IP && optname == IP_TRANSPARENT) {
         g_set_iptransparent = 1;
     }
+    if (level == SOL_IPV6 && optname == IPV6_TRANSPARENT) {
+        g_set_ipv6transparent = 1;
+    }
     return nondet_int();
 }
 
@@ -166,6 +171,7 @@ static void reset_bindp_state(void) {
     g_set_reuseaddr = 0;
     g_set_reuseport = 0;
     g_set_iptransparent = 0;
+    g_set_ipv6transparent = 0;
 }
 
 /* parse_int_flag maps any NUL-terminated string to exactly 0 or 1. */
@@ -256,16 +262,18 @@ void verify_bind_ip_applies_options(void) {
     __CPROVER_assert(g_set_reuseport == 1,
         "SO_REUSEPORT requested on an IP socket");
     __CPROVER_assert(g_set_iptransparent == 1,
-        "IP_TRANSPARENT requested on an IP socket");
+        "SOL_IP/IP_TRANSPARENT requested on an AF_INET socket");
+    __CPROVER_assert(g_set_ipv6transparent == 0,
+        "SOL_IPV6/IPV6_TRANSPARENT (v6 level) NOT requested on an AF_INET socket");
 }
 
 /*
    The v6 regression property: an AF_INET6 socket gets ALL the options an
-   AF_INET socket does. SO_REUSEADDR/SO_REUSEPORT are SOL_SOCKET (family-
-   agnostic); IP_TRANSPARENT is issued at SOL_IP, which the kernel forwards on a
-   non-raw v6 socket to the same transparent flag IPV6_TRANSPARENT sets (so one
-   SOL_IP call covers both families). RED on an AF_INET-only gate (every option
-   skipped for v6).
+   AF_INET socket does, each at the RIGHT level. SO_REUSEADDR/SO_REUSEPORT are
+   SOL_SOCKET (family-agnostic); transparent is issued at SOL_IPV6/IPV6_TRANSPARENT
+   for v6 (NOT the SOL_IP/IP_TRANSPARENT v4 level, whose compat path excludes
+   SOCK_RAW). RED on an AF_INET-only gate (every option skipped for v6) and RED
+   if a build routes the v4 level to a v6 socket.
 */
 void verify_bind_inet6_applies_options(void) {
     reset_bindp_state();
@@ -284,8 +292,10 @@ void verify_bind_inet6_applies_options(void) {
         "SO_REUSEADDR requested on an AF_INET6 socket");
     __CPROVER_assert(g_set_reuseport == 1,
         "SO_REUSEPORT requested on an AF_INET6 socket");
-    __CPROVER_assert(g_set_iptransparent == 1,
-        "SOL_IP/IP_TRANSPARENT requested on an AF_INET6 socket (kernel forwards to v6)");
+    __CPROVER_assert(g_set_ipv6transparent == 1,
+        "SOL_IPV6/IPV6_TRANSPARENT requested on an AF_INET6 socket");
+    __CPROVER_assert(g_set_iptransparent == 0,
+        "SOL_IP/IP_TRANSPARENT (v4 level) NOT requested on an AF_INET6 socket");
 }
 
 /*
