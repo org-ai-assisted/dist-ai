@@ -137,14 +137,16 @@ done <"${cfg_list}"
 
 ## Emit the (possibly partial) deduped, sorted union FIRST, so the caller can still provision
 ## whatever WAS extractable. Validate each token to the Debian source-package-name charset
-## (>=2 chars, a lowercase letter or digit then only [a-z0-9+.-]) and DROP anything else to
-## stderr: a declared value is spliced into an `apt-get install` that runs as root, and apt
-## treats an argument containing '/' or ending '.deb' as a LOCAL PACKAGE FILE -- so an absolute
-## or relative path smuggled into apt-packages would install an unsigned local .deb (running its
-## maintainer scripts as root). awk (not grep -v '^$') so an EMPTY union still exits 0 rather
-## than grep's no-match 1: an empty set is VALID (a repo-root with no declarations).
+## (>=2 chars, a lowercase letter or digit, then only [a-z0-9+.-], ending in a letter/digit or
+## '+') and DROP anything else to stderr: a declared value is spliced into an `apt-get install`
+## that runs as root, and apt treats an argument containing '/' or ENDING '.deb' as a LOCAL
+## PACKAGE FILE, a TRAILING '-' as a REMOVE modifier, and a trailing '+' as a (benign) install
+## modifier. Rejecting '/', a '.deb' suffix and a trailing '-'/'.' blocks a smuggled unsigned
+## local .deb (maintainer scripts as root) and an unintended removal; a trailing '+' is kept
+## (real names end in it, e.g. g++). awk (not grep -v '^$') so an EMPTY union still exits 0
+## rather than grep's no-match 1: an empty set is VALID (a repo-root with no declarations).
 sort -u -- "${all_pkgs}" | awk '
-   /^[a-z0-9][a-z0-9+.-]+$/ { print; next }
+   /^[a-z0-9][a-z0-9+.-]*[a-z0-9+]$/ && !/[.]deb$/ { print; next }
    NF { printf "WARN: dropping invalid apt-package name (not a Debian package name): %s\n", $0 > "/dev/stderr" }
 '
 

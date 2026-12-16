@@ -137,11 +137,13 @@ fi
 valid_root="${work_dir}/validate"
 root="${valid_root}"
 write_component 'evil' \
-   $'dist-ai-tests:\n  apt-packages: "gcc /home/user/evil.deb ./rel.deb BadName cbmc"\n'
+   $'dist-ai-tests:\n  apt-packages: "gcc /home/user/evil.deb ./rel.deb bare.deb remove- g++ BadName cbmc"\n'
 valid_out="$(bash -- "${aggregator}" "${valid_root}" 2>/dev/null)"
-## Exact match: only the two Debian package names survive; the path-like and uppercase tokens
-## (which apt would treat as local .deb files / reject) are dropped.
-valid_expected=$'cbmc\ngcc'
+## Exact match: only the Debian package names survive. Dropped: path-like (/... , ./...), a
+## BARE '.deb' token with no slash (apt still treats it as a local file), a trailing-'-' REMOVE
+## modifier, and an uppercase name. A trailing-'+' name (g++) is KEPT -- the canary that the
+## tightened rule does not over-reject.
+valid_expected=$'cbmc\ng++\ngcc'
 if [ "${valid_out}" != "${valid_expected}" ]; then
    fail "validation union mismatch -- expected $(printf '%q' "${valid_expected}"), got $(printf '%q' "${valid_out}")"
 fi
