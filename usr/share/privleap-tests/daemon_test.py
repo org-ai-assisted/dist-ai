@@ -1018,6 +1018,10 @@ def test_stdin_backpressure_bounds_the_daemon_buffer(
     chunk: bytes = b'x' * 3900
     sent: int = 0
     send_errors: list[Exception] = []
+    ## Flipped true the moment teardown begins, so the sender can tell a socket
+    ## closed BY teardown under its parked send (expected) from a premature
+    ## daemon disconnect mid-stream (a real failure).
+    teardown_started: bool = False
 
     def offer_stdin() -> None:
         ## A client-side session IGNORES send timeouts and retries (see
@@ -1030,10 +1034,13 @@ def test_stdin_backpressure_bounds_the_daemon_buffer(
             while sent < offer_bytes:
                 client.send_msg(pl.PrivleapCommClientStdinMsg(chunk))
                 sent += len(chunk)
-        except (OSError, ConnectionAbortedError):
-            ## Expected only during teardown, when the socket is closed under a
-            ## parked send.
-            pass
+        except (OSError, ConnectionAbortedError) as exc:
+            if not teardown_started:
+                ## A disconnect BEFORE teardown is a premature daemon hangup
+                ## mid-stream, not the expected backpressure-by-parking: record
+                ## it so it fails the test instead of reading as a clean bound.
+                send_errors.append(exc)
+            ## else: expected -- teardown closed the socket under a parked send.
         except Exception as exc:  # pylint: disable=broad-exception-caught
             ## Any OTHER failure (a broken fixture: a send_msg validation
             ## ValueError, a renamed attribute) must FAIL the test, not die
@@ -1045,14 +1052,24 @@ def test_stdin_backpressure_bounds_the_daemon_buffer(
 
     sender_thread: Thread = Thread(target=offer_stdin, daemon=True)
     accepted: int = 0
+    parked: bool = False
     try:
         sender_thread.start()
         ## Backpressure parks the sender well below the offer; an unbounded
         ## daemon drains the socket, so the sender streams the whole 16 MiB and
         ## finishes. 10s dwarfs the time to either park or stream that locally.
         sender_thread.join(timeout=10)
+        ## A genuinely backpressured sender is STILL PARKED (alive) here, blocked
+        ## in a full socket. A sender that instead EXITED -- whether it streamed
+        ## the whole offer (unbounded daemon) or died on a BaseException the
+        ## except ladder does not catch -- is not alive, and a small `sent` from
+        ## such a death must NOT read as a clean backpressure bound.
+        parked = sender_thread.is_alive()
         accepted = sent
     finally:
+        ## Any OSError the sender sees from here on is teardown closing the
+        ## socket under its parked send, not a premature daemon disconnect.
+        teardown_started = True
         sock_info.should_terminate = True
         ## Wake the monitor if it is parked in epoll so it sees the flag; the
         ## pipe may already be gone on a teardown race, which is harmless.
@@ -1090,6 +1107,14 @@ def test_stdin_backpressure_bounds_the_daemon_buffer(
         f'(accepted {accepted} of {offer_bytes} offered bytes, '
         f'bound {bound_bytes})',
         0 < accepted < bound_bytes,
+    )
+    ## Guards the bound above against a false pass: a bounded `accepted` only
+    ## proves backpressure if the sender is PARKED by it, not if it died early
+    ## or finished. Without this, a sender killed after one frame would show a
+    ## small `accepted`, no recorded error, and pass.
+    results.check(
+        'the stdin sender is parked by backpressure, not dead or finished',
+        parked,
     )
 
 
