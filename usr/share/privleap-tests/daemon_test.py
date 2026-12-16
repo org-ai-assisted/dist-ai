@@ -1017,7 +1017,7 @@ def test_stdin_backpressure_bounds_the_daemon_buffer(
     ## stdin forwarding chunks the same way. Stay under it.
     chunk: bytes = b'x' * 3900
     sent: int = 0
-    send_errors: list[BaseException] = []
+    send_errors: list[Exception] = []
 
     def offer_stdin() -> None:
         ## A client-side session IGNORES send timeouts and retries (see
@@ -1034,10 +1034,13 @@ def test_stdin_backpressure_bounds_the_daemon_buffer(
             ## Expected only during teardown, when the socket is closed under a
             ## parked send.
             pass
-        except BaseException as exc:  # pylint: disable=broad-exception-caught
+        except Exception as exc:  # pylint: disable=broad-exception-caught
             ## Any OTHER failure (a broken fixture: a send_msg validation
             ## ValueError, a renamed attribute) must FAIL the test, not die
             ## silently in the thread and read as backpressure at sent == 0.
+            ## BaseException is deliberately NOT caught: SystemExit /
+            ## KeyboardInterrupt / GeneratorExit have no legitimate source in
+            ## this sender thread and must propagate, not be recorded as errors.
             send_errors.append(exc)
 
     sender_thread: Thread = Thread(target=offer_stdin, daemon=True)
