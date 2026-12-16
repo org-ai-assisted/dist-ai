@@ -591,6 +591,10 @@ def test_leaprun_argument_handling(
         (['leaprun', '--check'], 2, ''),
         (['leaprun', 'bad name'], 2, 'is invalid'),
         (['leaprun', 'action-one', 'action-two'], 2, ''),
+        ## An unrecognised option before "--" is a usage error, not an action
+        ## name silently forwarded to the daemon (Kicksecure/privleap#9 review).
+        (['leaprun', '--bogus', 'test-act-free'], 2, 'Unknown option'),
+        (['leaprun', '--help'], 2, 'Unknown option'),
         (['leaprun', '--user-override-fakeroot-only', 'test-act-free'], 2,
          'is not legal'),
         (['leaprun', '--user-override=privleap_no_such_user', 'test-act-free'],
@@ -612,6 +616,7 @@ def test_leaprun_argument_handling(
                 or 'is invalid' in run.stderr
                 or 'is not legal' in run.stderr
                 or 'does not exist' in run.stderr
+                or 'Unknown option' in run.stderr
             )
             results.check(
                 f"{label}: is rejected by leaprun, not by the missing daemon",
