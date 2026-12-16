@@ -293,6 +293,16 @@ def rejection_cases(user: str) -> list[tuple[str, str, str]]:
             'Unrecognized key',
         ),
         (
+            'a persistent user that is syntactically invalid (comma list)',
+            '[persistent-users]\nUser=root,daemon\n',
+            'is not a valid user name or UID',
+        ),
+        (
+            'a persistent user that is syntactically invalid (bad chars)',
+            '[persistent-users]\nUser=bad@user\n',
+            'is not a valid user name or UID',
+        ),
+        (
             'an action with no command',
             f"[action:act]\nAuthorizedUsers={user}\n",
             'No command configured for action',

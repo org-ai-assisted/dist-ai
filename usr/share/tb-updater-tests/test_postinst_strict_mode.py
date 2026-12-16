@@ -82,6 +82,17 @@ UNSET_VARS = (
     "DPKG_MAINTSCRIPT_NAME",
 )
 
+## Stub-control variables the tests set via extra_env. Stripped from the
+## inherited environment too, so a value left in the runner's env cannot leak
+## into a test that does not set it -- e.g. an inherited TEST_UT_MARKER path
+## getting truncated by the update-torbrowser stub, or an inherited
+## TEST_UPDATE_RC=1 forcing a failure into a test that expects success.
+TEST_CONTROL_VARS = (
+    "TEST_IN_CHROOT",
+    "TEST_UPDATE_RC",
+    "TEST_UT_MARKER",
+)
+
 ## Root / network externals the postinst shells out to, stubbed so no user is
 ## created, no /var/cache is touched, and no Tor Browser is downloaded.
 ## 'ischroot' honours TEST_IN_CHROOT; 'update-torbrowser' honours
@@ -104,7 +115,8 @@ def _run(tmp_path, arg, extra_env=None):
         path = stub_bin / name
         path.write_text(body)
         path.chmod(0o755)
-    env = {k: v for k, v in os.environ.items() if k not in UNSET_VARS}
+    stripped = set(UNSET_VARS) | set(TEST_CONTROL_VARS)
+    env = {k: v for k, v in os.environ.items() if k not in stripped}
     ## The postinst's logging (log_run_die.sh) calls the real helper-scripts
     ## binaries stecho / sanitize-string by bare name. When helper-scripts is a
     ## checkout rather than a system install (the CI dist-ai-tests job), they
@@ -158,7 +170,8 @@ def test_configure_in_chroot_download_fails(tmp_path):
     ## / tb_reenable_anon_ws_dns guards, all with the vars unset. Not
     ## anon_shared_inst_tb=closed, so it warns and exits 0.
     proc = _run(tmp_path, "configure",
-                {"TEST_IN_CHROOT": "1", "TEST_UPDATE_RC": "1"})
+                {"TEST_IN_CHROOT": "1", "TEST_UPDATE_RC": "1",
+                 "tb_disable_anon_ws_dns_conf": "false"})
     _assert_no_unbound(proc)
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
@@ -184,6 +197,7 @@ def test_configure_tb_none_skips_download(tmp_path):
     marker = tmp_path / "ut-invoked"
     proc = _run(tmp_path, "configure",
                 {"TEST_IN_CHROOT": "1", "anon_shared_inst_tb": "none",
+                 "tb_disable_anon_ws_dns_conf": "false",
                  "TEST_UT_MARKER": str(marker)})
     _assert_no_unbound(proc)
     assert proc.returncode == 0, proc.stdout + proc.stderr
@@ -197,6 +211,7 @@ def test_configure_tb_closed_runs_download(tmp_path):
     marker = tmp_path / "ut-invoked"
     proc = _run(tmp_path, "configure",
                 {"TEST_IN_CHROOT": "1", "anon_shared_inst_tb": "closed",
+                 "tb_disable_anon_ws_dns_conf": "false",
                  "TEST_UT_MARKER": str(marker)})
     _assert_no_unbound(proc)
     assert proc.returncode == 0, proc.stdout + proc.stderr
@@ -206,13 +221,36 @@ def test_configure_tb_closed_runs_download(tmp_path):
 
 def test_configure_tb_closed_download_fail_aborts(tmp_path):
     ## closed + failing download must fail the postinst (non-zero) so an image
-    ## build aborts rather than ship without Tor Browser.
+    ## build aborts rather than ship without Tor Browser. Assert the failure
+    ## came from the downloader itself (marker present) -- without that check a
+    ## non-zero exit from any earlier step would falsely pass this test.
+    marker = tmp_path / "ut-invoked"
     proc = _run(tmp_path, "configure",
                 {"TEST_IN_CHROOT": "1", "anon_shared_inst_tb": "closed",
-                 "TEST_UPDATE_RC": "1"})
+                 "tb_disable_anon_ws_dns_conf": "false",
+                 "TEST_UPDATE_RC": "1", "TEST_UT_MARKER": str(marker)})
     _assert_no_unbound(proc)
+    assert marker.exists(), (
+        "update-torbrowser was not reached; the non-zero exit came from an "
+        "earlier step, not the download:\n" + proc.stdout + proc.stderr)
     assert proc.returncode != 0, (
         "closed policy did not fail closed on a failed download:\n"
+        + proc.stdout + proc.stderr)
+
+
+def test_configure_tb_open_fails_open(tmp_path):
+    ## open must install but fail OPEN: a failed download warns and the
+    ## postinst still exits 0, with the downloader reached (marker present).
+    marker = tmp_path / "ut-invoked"
+    proc = _run(tmp_path, "configure",
+                {"TEST_IN_CHROOT": "1", "anon_shared_inst_tb": "open",
+                 "tb_disable_anon_ws_dns_conf": "false",
+                 "TEST_UPDATE_RC": "1", "TEST_UT_MARKER": str(marker)})
+    _assert_no_unbound(proc)
+    assert marker.exists(), (
+        "update-torbrowser was not invoked under the 'open' policy")
+    assert proc.returncode == 0, (
+        "open policy did not fail open on a failed download:\n"
         + proc.stdout + proc.stderr)
 
 
