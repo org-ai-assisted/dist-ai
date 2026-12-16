@@ -110,6 +110,18 @@ STUB
 
 chmod +x "${stub_bin}/apt-get-noninteractive"
 
+## apt-cache stub: 'pkgnames' prints the literal package-name list from ${PKGNAMES} (the name
+## gate consults it for a metacharacter-bearing name). No regex -- a literal word list, as the
+## real apt-cache pkgnames is.
+cat >"${stub_bin}/apt-cache" <<STUB
+#!/bin/bash
+if [ "\$1" = "pkgnames" ]; then
+   printf '%s\n' \${PKGNAMES:-}
+fi
+exit 0
+STUB
+chmod +x "${stub_bin}/apt-cache"
+
 ## good1, good2 available; badpkg not. Run the helper.
 printf '%s' '' >"${install_log}"
 helper_rc=0
@@ -168,6 +180,33 @@ AVAIL='bad-inst' NOINSTALL='bad-inst' PATH="${stub_bin}:${PATH}" \
    bash -- "${helper}" bad-inst >/dev/null 2>&1 || badinst_rc=$?
 if [ "${badinst_rc}" -eq 0 ]; then
    fail "a package that cannot install even alone must propagate non-zero (got 0)"
+fi
+
+## ---- SECURITY CANARY: apt-operand tokens are rejected before apt-get install -------------
+## Each token is something `apt-get install` REINTERPRETS, all as root: a trailing '-' = REMOVE
+## modifier (uninstalls a package), '.' = POSIX-regex substring match (mass install/remove), a
+## '/' or '*.deb' = LOCAL .deb (maintainer scripts run as root), '~pattern' = pattern selection.
+## AVAIL lists them ALL, so the --simulate probe would ACCEPT every one -- the name gate is the
+## ONLY thing that can stop them. Assert none reaches the real `apt-get install`, while a valid
+## metachar name (g++, present in pkgnames) and a plain name (gcc) still do. Canary: before the
+## gate, these flowed straight to a root apt-get install. ('./evil.deb' is the local-file vector;
+## the leading path separator is what the gate rejects, no system temp path is involved.)
+printf '%s' '' >"${install_log}"
+AVAIL='sudo- a. ./evil.deb ~i- g++ gcc' PKGNAMES='g++ gcc' PATH="${stub_bin}:${PATH}" \
+   bash -- "${helper}" 'sudo-' 'a.' './evil.deb' '~i-' 'g++' gcc >"${work_dir}/sec.log" 2>&1 || true
+for bad in 'sudo-' 'a.' './evil.deb' '~i-'; do
+   if grep --quiet --line-regexp -- "${bad}" "${install_log}" 2>/dev/null; then
+      fail "apt-operand token '${bad}' reached apt-get install (name gate missing)"
+   fi
+done
+if ! grep --quiet --line-regexp -- 'g++' "${install_log}" 2>/dev/null; then
+   fail "valid metachar package 'g++' (in pkgnames) was wrongly rejected"
+fi
+if ! grep --quiet --line-regexp -- 'gcc' "${install_log}" 2>/dev/null; then
+   fail "valid plain package 'gcc' was wrongly rejected"
+fi
+if ! grep --quiet -- 'rejected tokens' "${work_dir}/sec.log"; then
+   fail "rejected apt-operand tokens were not reported"
 fi
 
 if [ "${failures}" -ne 0 ]; then
