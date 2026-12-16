@@ -15,16 +15,18 @@ re-executing itself under 'setpriv --reset-env' (via sandbox-update-torbrowser).
 env vanishes in the privilege-dropped download, the policy defaults to 'open',
 and 'closed' silently FAILS OPEN (a failed download does not abort the build).
 argv survives setpriv, so the policy carried as --install-policy reaches the
-inner process and 'closed' fails closed as intended. (That setpriv keeps argv
-while clearing the env is asserted in test_setpriv_tb_updater.py.)
+inner process and 'closed' fails closed as intended.
 
-These drive the REAL update-torbrowser (source-able via its was_executed guard):
-tb_parse_cmd_options parses the flag and tb_exit_function enforces the policy.
-The parse runs after tb_config_folder_parser and before the fail-open default,
-so an explicit flag wins over conf.d and over the env.
+The regression spans three links, each canaried here or in a sibling suite:
+  1. the postinst FORWARDS the policy as --install-policy -> the postinst-drive
+     tests below (removing the forward makes update-torbrowser default open);
+  2. update-torbrowser's parser BINDS the policy and tb_exit_function ENFORCES
+     it -> the sourced-function tests below;
+  3. setpriv keeps argv while clearing the env -> test_setpriv_tb_updater.py.
 """
 
 import os
+import subprocess
 import sys
 
 import pytest
@@ -42,6 +44,12 @@ except SystemExit as exc:
         raise
     pytest.skip("update-torbrowser not available", allow_module_level=True)
 
+
+## ---------------------------------------------------------------------------
+## Parser / enforcement: drive the REAL update-torbrowser (source-able via its
+## was_executed guard) through tb_parse_cmd_options + tb_exit_function.
+## ---------------------------------------------------------------------------
+
 ## Fail DRIVE_UNUSABLE (not a wrong-path run) on an older script lacking either
 ## hook the tests depend on.
 REQUIRE = (
@@ -52,83 +60,195 @@ REQUIRE = (
     '}'
 )
 
-## log -> sink; tb_print_help -> sink so --help paths cannot spew. The real
-## tb_parse_cmd_options / tb_exit_function are exercised unchanged.
+## log -> stderr (so an error message stays checkable; the acceptance tests put
+## their result on stdout). tb_print_help -> sink. The real tb_parse_cmd_options
+## and tb_exit_function are exercised unchanged.
 SETUP_COMMON = (
-    "log() { :; }\n"
+    'log() { shift || true; printf \'%s\\n\' "$*" >&2; }\n'
     "tb_print_help() { :; }\n"
 )
 
 
 def _drive(run_body, env=None):
     setup = SETUP_COMMON + "__run() { " + run_body + "; }\n"
-    return T.drive_sourced_function(
+    proc = T.drive_sourced_function(
         UPDATE_TB, "__run", setup=setup, require=REQUIRE, env=env)
+    ## A sourcing / REQUIRE failure exits DRIVE_UNUSABLE; without this guard the
+    ## '!= 0' assertions below would pass vacuously on an unusable subject.
+    assert proc.returncode != T.DRIVE_UNUSABLE, proc.stdout + proc.stderr
+    return proc
+
+
+def _parse_and_show(args):
+    return (f"tb_parse_cmd_options {args}; "
+            'printf "POLICY=%s\\n" "${anon_shared_inst_tb:-UNSET}"')
 
 
 def test_flag_sets_policy():
-    ## The flag sets anon_shared_inst_tb; canary -- an older script without the
-    ## option errors out ("Unknown option") and never prints POLICY=closed.
-    proc = _drive(
-        'tb_parse_cmd_options --install-policy closed; '
-        'printf "POLICY=%s\\n" "${anon_shared_inst_tb:-UNSET}"',
-        env={"anon_shared_inst_tb": None})
+    proc = _drive(_parse_and_show("--install-policy closed"),
+                  env={"anon_shared_inst_tb": None})
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "POLICY=closed" in proc.stdout, proc.stdout + proc.stderr
+
+
+def test_flag_accepts_none():
+    ## 'none' is a documented value; a parser accepting only closed|open must
+    ## not pass. Env cleared so the value can only come from the flag.
+    proc = _drive(_parse_and_show("--install-policy none"),
+                  env={"anon_shared_inst_tb": None})
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "POLICY=none" in proc.stdout, proc.stdout + proc.stderr
 
 
 def test_flag_overrides_env():
     ## Parsed after the env is read, so an explicit flag wins. (In the real
     ## privilege-dropped run the env is already gone; this pins the precedence.)
-    proc = _drive(
-        'tb_parse_cmd_options --install-policy closed; '
-        'printf "POLICY=%s\\n" "${anon_shared_inst_tb:-UNSET}"',
-        env={"anon_shared_inst_tb": "open"})
+    proc = _drive(_parse_and_show("--install-policy closed"),
+                  env={"anon_shared_inst_tb": "open"})
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "POLICY=closed" in proc.stdout, proc.stdout + proc.stderr
 
 
 def test_closed_fails_closed():
-    ## closed + a failure (exit_code 1) must abort: non-zero exit. With the env
-    ## cleared, the policy can ONLY have come from the flag.
+    ## closed + a failure must abort (non-zero). Asserting POLICY=closed was
+    ## printed first makes this non-vacuous: an unknown-option abort (exit 4,
+    ## older script) or a flag that fails to bind the var (POLICY=UNSET) both
+    ## leave POLICY=closed absent, so they FAIL here rather than pass on the
+    ## bare non-zero.
     proc = _drive(
         'tb_parse_cmd_options --postinst --install-policy closed; '
+        'printf "POLICY=%s\\n" "${anon_shared_inst_tb:-UNSET}"; '
         'tb_exit_function 1',
         env={"anon_shared_inst_tb": None})
+    assert "POLICY=closed" in proc.stdout, (
+        "parser did not bind closed from the flag:\n"
+        + proc.stdout + proc.stderr)
     assert proc.returncode != 0, (
         "closed did not fail closed:\n" + proc.stdout + proc.stderr)
 
 
 def test_open_fails_open():
-    ## open + a failure must fail OPEN: exit 0. Canary -- an older script errors
-    ## on the unknown option (non-zero) instead.
+    ## open + a failure must fail OPEN (exit 0), with the policy actually bound.
     proc = _drive(
         'tb_parse_cmd_options --postinst --install-policy open; '
+        'printf "POLICY=%s\\n" "${anon_shared_inst_tb:-UNSET}"; '
         'tb_exit_function 1',
         env={"anon_shared_inst_tb": None})
+    assert "POLICY=open" in proc.stdout, (
+        "parser did not bind open from the flag:\n"
+        + proc.stdout + proc.stderr)
     assert proc.returncode == 0, (
         "open did not fail open:\n" + proc.stdout + proc.stderr)
 
 
 def test_rejects_bad_value():
-    ## Only closed|open|none are accepted; anything else aborts and never binds
-    ## the garbage value.
-    proc = _drive(
-        'tb_parse_cmd_options --install-policy bogus; '
-        'printf "POLICY=%s\\n" "${anon_shared_inst_tb:-UNSET}"',
-        env={"anon_shared_inst_tb": None})
+    ## A bad value is rejected by --install-policy's OWN validation, not merely
+    ## by the unknown-option catch-all: assert the specific diagnostic, so an
+    ## older script (no such option) fails this with "Unknown option" instead.
+    proc = _drive(_parse_and_show("--install-policy bogus"),
+                  env={"anon_shared_inst_tb": None})
     assert proc.returncode != 0, proc.stdout + proc.stderr
+    assert "install-policy requires one of" in proc.stderr, (
+        proc.stdout + proc.stderr)
     assert "POLICY=bogus" not in proc.stdout, proc.stdout + proc.stderr
 
 
 def test_rejects_missing_value():
-    ## A bare --install-policy with no value aborts rather than consuming the
-    ## next token or binding an empty policy.
-    proc = _drive(
-        'tb_parse_cmd_options --install-policy; '
-        'printf "POLICY=%s\\n" "${anon_shared_inst_tb:-UNSET}"',
-        env={"anon_shared_inst_tb": None})
+    ## A bare --install-policy with no value is rejected by its own validation.
+    proc = _drive(_parse_and_show("--install-policy"),
+                  env={"anon_shared_inst_tb": None})
     assert proc.returncode != 0, proc.stdout + proc.stderr
+    assert "install-policy requires one of" in proc.stderr, (
+        proc.stdout + proc.stderr)
+
+
+## ---------------------------------------------------------------------------
+## Forwarding: drive the REAL postinst and record the argv update-torbrowser is
+## called with, so removing the postinst's --install-policy forward is caught.
+## ---------------------------------------------------------------------------
+
+try:
+    POSTINST = T.postinst_script()
+except SystemExit as exc:
+    if exc.code != 77:
+        raise
+    pytest.skip("tb-updater postinst not available", allow_module_level=True)
+
+PRE_BSH = "/usr/libexec/helper-scripts/pre.bsh"
+LOG_RUN_DIE = "/usr/libexec/helper-scripts/log_run_die.sh"
+if not (os.path.isfile(PRE_BSH) and os.path.isfile(LOG_RUN_DIE)):
+    pytest.skip(f"helper-scripts not installed ({PRE_BSH}); skipping",
+                allow_module_level=True)
+
+HELPER_BINDIR = T.sanitize_string_bindir()
+if not (HELPER_BINDIR and os.path.isfile(os.path.join(HELPER_BINDIR, "stecho"))
+        and os.path.isfile(os.path.join(HELPER_BINDIR, "sanitize-string"))):
+    if not (os.path.isfile("/usr/bin/stecho")
+            and os.path.isfile("/usr/bin/sanitize-string")):
+        pytest.skip("stecho / sanitize-string not available; skipping",
+                    allow_module_level=True)
+    HELPER_BINDIR = "/usr/bin"
+
+## Non-chroot run (TEST_IN_CHROOT unset) keeps download() to the plain
+## update-torbrowser call. The update-torbrowser stub records its argv (one
+## token per line) and exits 0 so the postinst runs to completion.
+POSTINST_STUBS = {
+    "adduser": "#!/bin/bash\nexit 0\n",
+    "mkdir": "#!/bin/bash\nexit 0\n",
+    "ischroot": "#!/bin/bash\nexit 1\n",
+    "update-torbrowser": (
+        '#!/bin/bash\n'
+        '[ -n "${TEST_UT_ARGV:-}" ] && printf \'%s\\n\' "$@" '
+        '> "${TEST_UT_ARGV}"\n'
+        'exit 0\n'),
+    "update-mullvadbrowser": "#!/bin/bash\nexit 0\n",
+    "pam-auth-update": "#!/bin/bash\nexit 0\n",
+}
+
+STRIP_ENV = ("anon_shared_inst_tb", "DPKG_MAINTSCRIPT_PACKAGE",
+             "DPKG_MAINTSCRIPT_NAME", "TEST_UT_ARGV")
+
+
+def _run_postinst(tmp_path, extra_env):
+    stub_bin = tmp_path / "bin"
+    stub_bin.mkdir()
+    for name, body in POSTINST_STUBS.items():
+        path = stub_bin / name
+        path.write_text(body)
+        path.chmod(0o755)
+    argv_file = tmp_path / "ut-argv"
+    env = {k: v for k, v in os.environ.items() if k not in STRIP_ENV}
+    parts = [str(stub_bin)]
+    if HELPER_BINDIR:
+        parts.append(HELPER_BINDIR)
+    parts.append(env.get("PATH", ""))
+    env["PATH"] = os.pathsep.join(p for p in parts if p)
+    env["TEST_UT_ARGV"] = str(argv_file)
+    env.update(extra_env)
+    proc = subprocess.run(
+        ["bash", POSTINST, "configure"],
+        capture_output=True, text=True, env=env, check=False)
+    argv = (argv_file.read_text(encoding="utf-8").split()
+            if argv_file.exists() else None)
+    return proc, argv
+
+
+def test_postinst_forwards_closed(tmp_path):
+    ## anon_shared_inst_tb=closed -> the postinst must pass '--install-policy
+    ## closed' to update-torbrowser, so it survives the later reset-env drop.
+    ## Removing the forward (policy_args) drops it from the recorded argv.
+    _proc, argv = _run_postinst(tmp_path, {"anon_shared_inst_tb": "closed"})
+    assert argv is not None, "update-torbrowser was never invoked"
+    assert "--install-policy" in argv, argv
+    assert argv[argv.index("--install-policy") + 1] == "closed", argv
+
+
+def test_postinst_no_flag_when_policy_unset(tmp_path):
+    ## Unset policy -> no flag forwarded; update-torbrowser applies its own
+    ## 'open' default. (none is covered by test_postinst_strict_mode.)
+    _proc, argv = _run_postinst(tmp_path, {})
+    assert argv is not None, "update-torbrowser was never invoked"
+    assert "--install-policy" not in argv, argv
 
 
 if __name__ == "__main__":
