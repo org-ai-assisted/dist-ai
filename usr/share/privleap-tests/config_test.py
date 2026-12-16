@@ -766,7 +766,9 @@ def test_missing_persistent_user_fails_closed(
         )
         results.check(
             'the error names the nonexistent account',
-            isinstance(result, str) and 'does not exist' in result,
+            isinstance(result, str)
+            and 'privleap-no-such-account' in result
+            and 'does not exist' in result,
         )
 
     ## Daemon whole-reload: the fatal conf refuses the ENTIRE reload, so a
@@ -786,14 +788,22 @@ def test_missing_persistent_user_fails_closed(
         try:
             pld.PrivleapdGlobal.config_dir_list = [pl.Path(conf.path)]
             pld.PrivleapdGlobal.action_list = []
+            ## The valid conf sorts FIRST (05- before 10-), so
+            ## parse_config_files stages its action in temp_action_list BEFORE
+            ## it reaches the failing persistent-users conf. A correct atomic
+            ## parser discards the whole temp batch on that failure, leaving
+            ## action_list empty; a non-atomic parser that committed 05-valid
+            ## per-file would leave its action loaded -- so this ordering is
+            ## what gives the assertion below teeth. (parse_config_files sorts
+            ## config files lexicographically.)
+            conf.write(
+                '05-valid.conf',
+                f"[action:act-valid]\nCommand=true\n"
+                f"AuthorizedUsers={user}\n",
+            )
             conf.write(
                 '10-missing-persistent.conf',
                 '[persistent-users]\nUser=privleap-no-such-account\n',
-            )
-            conf.write(
-                '20-valid.conf',
-                f"[action:act-valid]\nCommand=true\n"
-                f"AuthorizedUsers={user}\n",
             )
             results.check(
                 'the reload is refused (fail closed)',
