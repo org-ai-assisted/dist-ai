@@ -998,6 +998,17 @@ class LauncherCleanEnvAllowlist(unittest.TestCase):
         self.assertIn('SYSTEMCHECK_HARDENED', assigns,
                       'SYSTEMCHECK_HARDENED must be set in the confined env: %r'
                       % after_i)
+        ## Pagers are forced OFF in the confined env (next to SYSTEMCHECK_HARDENED): a
+        ## --pty run (serial console: all three std fds are terminals) gives the checks a
+        ## TTY, so systemd clients / man auto-spawn a pager, and that pager exec -- which
+        ## the AppArmor profile does not grant -- is a self-inflicted DENIED that
+        ## check_journal then harvests as a false WARNING. cat is profile-granted; less /
+        ## more are not. RED before the launcher forced these.
+        for forced in ('SYSTEMD_PAGER=', 'PAGER=cat', 'MANPAGER=cat'):
+            self.assertIn(
+                forced, after_i[:prog_idx],
+                'pager must be forced off in the confined env (%s): %r'
+                % (forced, after_i))
 
     def _confine_argv(self, env_line: str):
         ## Stub BOTH exec targets -- systemd-run (interactive path) and env (autostart

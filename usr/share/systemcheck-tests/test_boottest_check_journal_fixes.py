@@ -569,5 +569,54 @@ class TestCheckJournalReadFailure(ScenarioTestBase):
         self.assertNotIn('Could not read the systemd journal', r.joined())
 
 
+class TestCheckManDetachesPtyFds(SystemcheckTestBase):
+    """check_man runs `man` with stdin+stderr detached to /dev/null so man cannot inherit
+    the confined run's --pty (/dev/pts). On a serial-console boot-test all three std fds
+    are a real TTY; an inherited pts trips the distro man profile (no attach_disconnected)
+    with a 'disconnected path' AppArmor DENIED that systemcheck's own check_journal then
+    harvests as a WARNING -> rc=1. Drives the REAL check_man with a `man` stub recording
+    the fds it is handed; the driving call's own fd0/fd2 point at a NON-/dev/null marker,
+    so the pre-fix (no-redirect) code records the marker instead of /dev/null."""
+
+    def _man_fds(self) -> tuple:
+        check_man = os.path.join(self.dir, 'check_man.bsh')
+        with tempfile.TemporaryDirectory() as td:
+            rec0 = os.path.join(td, 'fd0')
+            rec2 = os.path.join(td, 'fd2')
+            marker_in = os.path.join(td, 'marker_in')
+            marker_err = os.path.join(td, 'marker_err')
+            for path in (marker_in, marker_err):
+                open(path, 'w', encoding='utf-8').close()
+            script = '\n'.join([
+                'set -o errexit',
+                'set -o nounset',
+                f'source {shlex.quote(check_man)}',
+                'emit_message() { :; }',
+                'run_if_verbose() { :; }',
+                'status_ok=OK',
+                f'man() {{ readlink /proc/self/fd/0 > {shlex.quote(rec0)}; '
+                f'readlink /proc/self/fd/2 > {shlex.quote(rec2)}; return 0; }}',
+                f'check_man 0< {shlex.quote(marker_in)} 2> {shlex.quote(marker_err)}',
+            ])
+            proc = subprocess.run(['bash', '-c', script], capture_output=True,
+                                  text=True, timeout=30)
+            self.assertEqual(proc.returncode, 0,
+                             f'check_man crashed: {proc.stderr}')
+            with open(rec0, encoding='utf-8') as handle:
+                fd0 = handle.read().strip()
+            with open(rec2, encoding='utf-8') as handle:
+                fd2 = handle.read().strip()
+        return fd0, fd2
+
+    def test_man_fds_detached_to_devnull(self) -> None:
+        fd0, fd2 = self._man_fds()
+        self.assertEqual(
+            fd0, '/dev/null',
+            'man stdin must be detached to /dev/null, not the inherited (pty) fd')
+        self.assertEqual(
+            fd2, '/dev/null',
+            'man stderr must be detached to /dev/null, not the inherited (pty) fd')
+
+
 if __name__ == '__main__':
     unittest.main()
