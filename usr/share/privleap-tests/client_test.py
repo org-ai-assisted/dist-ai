@@ -329,7 +329,7 @@ def leapctl_cases(pl: ModuleType) -> list[tuple[Any, ...]]:
         (
             '--create',
             pl.PrivleapControlServerDisallowedUserMsg(),
-            2,
+            3,
             'not permitted',
         ),
         ('--destroy', pl.PrivleapControlServerOkMsg(), 0, 'destroyed'),
@@ -1444,20 +1444,53 @@ def test_leaprun_no_stdin_survives_stdin_full(
 
     print('== leaprun with no stdin ignores a stray STDIN_FULL ==')
     user: str = current_username()
+    uid: int = pwd.getpwnam(user).pw_uid
+    seen: list[str] = []
+
     with ClientSandbox(pl):
-        server: ScriptedServer
-        with ScriptedServer(
-            pl, _comm_socket_path(pl, user), is_control=False
-        ) as server:
-            server.reply_for = lambda _msg: [
-                pl.PrivleapCommServerTriggerMsg(),
-                pl.PrivleapCommServerStdinFullMsg(),
-                pl.PrivleapCommServerResultExitcodeMsg(0),
-            ]
+        listener: socket.socket = socket.socket(socket.AF_UNIX)
+        listener.bind(_comm_socket_path(pl, user))
+        listener.listen(1)
+        listener.settimeout(10.0)
+
+        ## A patient, daemon-faithful server: the generic ScriptedServer stops
+        ## reading on the first 0.1s gap, which races the STDIN_END the no-stdin
+        ## client sends immediately and makes the run flaky. Send TRIGGER, wait
+        ## for that STDIN_END, then send the stray STDIN_FULL and the exit code.
+        def serve() -> None:
+            conn, _addr = listener.accept()
+            session: Any = pl.PrivleapSession(
+                conn, user_id=uid, is_control_session=False
+            )
+            session.get_msg()  # the initial SIGNAL
+            session.send_msg(pl.PrivleapCommServerTriggerMsg())
+            deadline: float = time.monotonic() + 8.0
+            while time.monotonic() < deadline and 'STDIN_END' not in seen:
+                try:
+                    msg: Any = session.get_msg()
+                except ConnectionAbortedError:
+                    continue
+                except Exception:  # pylint: disable=broad-exception-caught
+                    break
+                seen.append(msg.name)
+            session.send_msg(pl.PrivleapCommServerStdinFullMsg())
+            session.send_msg(pl.PrivleapCommServerResultExitcodeMsg(0))
+            conn.close()
+
+        thread: threading.Thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        try:
             with _detached_stdin():
                 run: ClientRun = run_client(
                     leaprun, ['leaprun', 'act'], _reset_leaprun(leaprun, user)
                 )
+        finally:
+            thread.join(10.0)
+            listener.close()
+
+    results.check(
+        'the no-stdin client announced STDIN_END', 'STDIN_END' in seen
+    )
     results.expect_eq(
         "the action's exit code is adopted on the no-stdin path",
         run.exit_code,
