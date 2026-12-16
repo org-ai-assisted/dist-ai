@@ -105,14 +105,18 @@ fi
 ## whereas satisfy resolves it literally (selecting a provider). A package that still cannot
 ## install (a genuine apt problem, not just a conflict) is reported and propagates non-zero, so
 ## a real failure is not masked (its suite then FATALs honestly).
-if apt-get-noninteractive satisfy --yes --no-install-recommends -- "${available[@]}"; then
+##
+## `APT::Get::Satisfy-Automatic=0`: satisfy marks what it installs AUTO by default, so a later
+## `apt-get autoremove` (routine in image build/cleanup) would silently remove these tools --
+## the exact silent-absence this script prevents. Force MANUAL marking, as `apt-get install` did.
+if apt-get-noninteractive -o APT::Get::Satisfy-Automatic=0 satisfy --yes --no-install-recommends -- "${available[@]}"; then
    exit 0
 fi
 
 printf '%s\n' "WARN: batch install failed (a conflict among installable packages?); retrying one-by-one" >&2
 install_rc=0
 for pkg in "${available[@]}"; do
-   if ! apt-get-noninteractive satisfy --yes --no-install-recommends -- "${pkg}"; then
+   if ! apt-get-noninteractive -o APT::Get::Satisfy-Automatic=0 satisfy --yes --no-install-recommends -- "${pkg}"; then
       printf '%s\n' "WARN: could not install (conflict/held/broken): ${pkg}" >&2
       install_rc=1
    fi

@@ -79,12 +79,19 @@ install_log="${work_dir}/aptget-install.log"
 ##  - 'update' is a no-op.
 cat >"${stub_bin}/apt-get-noninteractive" <<STUB
 #!/bin/bash
-if [ "\$1" = "update" ]; then exit 0; fi
-if [ "\$1" = "install" ]; then
+## The subcommand is the first non-option token (the helper may pass leading '-o KEY=VAL').
+sub=""
+for a in "\$@"; do
+   case "\${a}" in
+      update|install|satisfy) sub="\${a}"; break ;;
+   esac
+done
+if [ "\${sub}" = "update" ]; then exit 0; fi
+if [ "\${sub}" = "install" ]; then
    printf '%s\n' "STUB-FORBIDDEN: apt-get install operand path used (regex-prone); helper must use satisfy" >&2
    exit 2
 fi
-if [ "\$1" = "satisfy" ]; then
+if [ "\${sub}" = "satisfy" ]; then
    simulate=0
    for arg in "\$@"; do
       if [ "\${arg}" = "--simulate" ]; then simulate=1; fi
@@ -141,6 +148,14 @@ fi
 ## ---- the skip is reported by name -----------------------------------------
 if ! grep --quiet -- 'badpkg' "${work_dir}/out.log"; then
    fail "skipped package badpkg was not reported"
+fi
+
+## ---- the real install marks packages MANUAL, not auto ---------------------
+## `apt-get satisfy` marks what it installs AUTO by default, so a later `apt-get autoremove`
+## would silently remove the provisioned tools -- the exact silent-absence this script prevents.
+## The real install must carry APT::Get::Satisfy-Automatic=0 to force manual marking.
+if ! grep --quiet --fixed-strings -- 'APT::Get::Satisfy-Automatic=0' "${install_log}" 2>/dev/null; then
+   fail "real install did not set APT::Get::Satisfy-Automatic=0 (installed tools would be autoremoved)"
 fi
 
 ## ---- CANARY: a batch conflict among installable packages falls back to per-package -------
