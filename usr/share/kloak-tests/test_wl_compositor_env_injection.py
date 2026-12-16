@@ -62,6 +62,11 @@ COMPOSITOR_PID = "4242"
 ## A second compositor pid that is enumerated but whose /proc/<pid> stat later fails (it exited),
 ## standing in for a leaked listening fd or a reused pid.
 LEAKED_DEAD_PID = "100"
+## A victim compositor owned by a DIFFERENT uid, for the cross-uid decoy case: a socket in the
+## attacker's own runtime dir that resolves (via a planted symlink / cross-dir alias) to this
+## victim's pid must be rejected, because the victim's uid owns a different /run/user/<uid>.
+VICTIM_UID = 1001
+VICTIM_PID = "5000"
 ## The compositor's kernel owner uid, reported by the fake /proc/<pid>.st_uid. Chosen to be
 ## neither 0 (so a root test run is still correct) nor the test-runner uid (so a scanner that
 ## used os.getuid() in place of st_uid derives the wrong /run/user/<uid> and fails).
@@ -147,6 +152,7 @@ class TestWlCompositorEnvInjection(unittest.TestCase):
         pid=None,
         symlink_decoy=False,
         leaked_dead_socket=False,
+        cross_uid_decoy=False,
     ):
         """
         Drive the REAL scan() against one compositor on the active VT owned by COMPOSITOR_UID.
@@ -162,6 +168,10 @@ class TestWlCompositorEnvInjection(unittest.TestCase):
             (LEAKED_DEAD_PID) whose /proc/<pid> stat later fails, and bind a 'wayland-0' socket
             reporting that dead pid in the derived dir alongside the live derived_socket -- a
             leaked listening fd a correct scan must skip in favour of the live compositor.
+            cross_uid_decoy: enumerate a victim compositor owned by VICTIM_UID (empty runtime
+            dir) and bind a 'wayland-0' socket in the ATTACKER's derived dir that resolves to the
+            victim's pid -- a cross-uid alias a correct scan must reject (the victim's pid's uid
+            owns /run/user/VICTIM_UID, not the attacker's /run/user/COMPOSITOR_UID).
 
         Returns the decoded EnvironmentFile, or None if scan() wrote nothing.
         """
@@ -189,6 +199,13 @@ class TestWlCompositorEnvInjection(unittest.TestCase):
         if leaked_dead_socket:
             ## A real socket in the SAME derived dir, reporting the dead pid (leaked fd).
             self._bind_socket(derived_dir, "wayland-0")
+        victim_runtime_dir = None
+        if cross_uid_decoy:
+            ## The attacker's own derived dir holds a real socket that (via the query mock) resolves
+            ## to the VICTIM's pid; the victim's own runtime dir is left empty.
+            self._bind_socket(derived_dir, "wayland-0")
+            victim_runtime_dir = os.path.join(base, "victim-runtime")
+            os.mkdir(victim_runtime_dir)
 
         ## Optional attacker-controlled runtime dir named in environ (a correct scanner never
         ## reads environ, so it never reaches this socket).
@@ -233,6 +250,18 @@ class TestWlCompositorEnvInjection(unittest.TestCase):
                 COMPOSITOR_COMM + "\n", encoding="ascii"
             )
 
+        if cross_uid_decoy:
+            ## The victim compositor, owned by a DIFFERENT uid, enumerated on the active VT.
+            victim_pid_dir = os.path.join(proc_root, VICTIM_PID)
+            os.makedirs(victim_pid_dir)
+            _RealPath(victim_pid_dir, "stat").write_text(
+                f"{VICTIM_PID} ({COMPOSITOR_COMM}) S 1 1 1 {tty_nr} 0 0 0\n",
+                encoding="ascii",
+            )
+            _RealPath(victim_pid_dir, "comm").write_text(
+                COMPOSITOR_COMM + "\n", encoding="ascii"
+            )
+
         def fake_path(*args):
             ## Redirect /proc (fake tree), the exact /proc/<pid> (controlled owner uid), and the
             ## DERIVED /run/user/<uid> (to the genuine fixture dir). Everything else is on-disk.
@@ -244,10 +273,14 @@ class TestWlCompositorEnvInjection(unittest.TestCase):
                     return _FakeProcPidPath(COMPOSITOR_UID)
                 if arg == f"/proc/{LEAKED_DEAD_PID}":
                     return _FakeProcPidPath(COMPOSITOR_UID, raise_on_stat=True)
+                if arg == f"/proc/{VICTIM_PID}":
+                    return _FakeProcPidPath(VICTIM_UID)
                 if arg.startswith("/proc/"):
                     return _RealPath(proc_root + arg[len("/proc"):])
                 if arg == f"/run/user/{COMPOSITOR_UID}":
                     return _RealPath(derived_dir)
+                if victim_runtime_dir is not None and arg == f"/run/user/{VICTIM_UID}":
+                    return _RealPath(victim_runtime_dir)
             return _RealPath(*args)
 
         fake_subprocess = types.SimpleNamespace(
@@ -255,10 +288,14 @@ class TestWlCompositorEnvInjection(unittest.TestCase):
         )
 
         def fake_query_sock_pid(sock_path):
-            ## The leaked socket 'wayland-0' reports the dead pid; every other socket the
-            ## pid under test (default: the live compositor's).
-            if leaked_dead_socket and os.path.basename(sock_path) == "wayland-0":
-                return LEAKED_DEAD_PID
+            ## 'wayland-0' reports the dead pid (leaked-fd case) or the victim's pid (cross-uid
+            ## decoy); every other socket reports the pid under test (default: the live
+            ## compositor's).
+            if os.path.basename(sock_path) == "wayland-0":
+                if leaked_dead_socket:
+                    return LEAKED_DEAD_PID
+                if cross_uid_decoy:
+                    return VICTIM_PID
             return pid
 
         with mock.patch.object(
@@ -382,6 +419,18 @@ class TestWlCompositorEnvInjection(unittest.TestCase):
             "WAYLAND_DISPLAY=wayland-1\n",
             text,
             f"the dead compositor's leaked socket was selected: {text!r}",
+        )
+
+    def test_cross_uid_decoy_rejected(self):
+        ## A socket in the attacker's own runtime dir resolves (as a planted symlink / cross-dir
+        ## alias would) to a VICTIM compositor's pid owned by a different uid. The socket's
+        ## listening-pid uid owns /run/user/VICTIM_UID, not the attacker's /run/user/COMPOSITOR_UID
+        ## where the entry lives, so the pid->dir binding must reject it -- otherwise root would
+        ## write the attacker's dir as XDG_RUNTIME_DIR and a TOCTOU swap would hijack kloak's input
+        ## injection across the uid boundary. The victim's own dir is empty, so nothing is written.
+        text = self._run_scan(cross_uid_decoy=True)
+        self.assertIsNone(
+            text, f"a cross-uid decoy socket was accepted: {text!r}"
         )
 
     def test_query_sock_pid_reads_kernel_pid(self):
