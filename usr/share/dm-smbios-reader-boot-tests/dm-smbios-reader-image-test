@@ -506,6 +506,15 @@ def build_check_plan(args):
     ## an actual Tor system.
     systemcheck_cmd += " --journal-ignore-fixed \"anondate-get: WARNING: Could not determine Tor certificate lifetime.\""
     systemcheck_cmd += " --journal-ignore-fixed \"anondate-get: WARNING: Tor certificate lifetime invalid according to Tor log.\""
+    ## The boot-test runs systemcheck via `su - <session> -c` from the root
+    ## debug-shell, not a normal login. That session leaves a privleap comm
+    ## client that closes before sending its first message, so privleapd logs
+    ## get_client_initial_msg ERROR and rejects it -- graceful, expected daemon
+    ## behaviour (privleap's own tests cover this reject path), not an image
+    ## defect. Account-agnostic match (covers user and sysmaint). Ignored on the
+    ## consumer side here, NOT ship-wide in systemcheck: a real client-handshake
+    ## failure on a normal system must still surface.
+    systemcheck_cmd += " --journal-ignore-fixed \"get_client_initial_msg: ERROR: Could not get message from client\""
     ## Under Secure Boot an unsigned out-of-tree module (tirdad) cannot load, so
     ## systemd-modules-load.service fails -- expected there, not an image defect.
     ## This is handled by systemcheck's --ci tolerance (above), which is
