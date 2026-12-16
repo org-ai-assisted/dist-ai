@@ -1,0 +1,125 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## style-ok: R-003 -- 3-space indent to match dist-ai ci/ + suite-runner siblings.
+
+## style-ok: allow-apt-get -- bare GHA runner; dist-ai's apt-get-noninteractive
+## wrapper is not on PATH here, and these installs are already non-interactive.
+
+## Dedicated bare-runner lane for a component's REAL-root dist-ai tests. The
+## hardened dist-ai test container runs suites unprivileged (uid != 0), so tests
+## that must write /etc, load a kernel module, or otherwise need genuine root
+## cannot run there. This runs on the BARE ubuntu-24.04 runner (passwordless
+## sudo), relaxes the unprivileged-userns LSM, loads uinput, provisions the
+## component's declared apt deps + helper-scripts runtime, and runs the
+## component's '<component>-tests-root' suite AS ROOT with the component checkout
+## wired via the conventional '<COMPONENT>_REPO' env var.
+##
+## Thin by design: the reusable workflow (developer-meta-files) only checks out
+## dist-ai, the component and helper-scripts, then calls this, so future lane
+## changes land HERE, not in the workflow. A component with no '-tests-root'
+## runner is a clean no-op.
+##
+## Source-able: the guard at the foot runs main only when executed, so the unit
+## test can source this for consumer_apt_packages without the privileged body.
+
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+## Read the component's own '.github/dm-consumer.yml' dist-ai-tests.apt-packages
+## via the canonical reader (ci/dm-consumer-load.sh), so the root lane installs
+## EXACTLY what the container lane does and cannot drift. Echoes a single
+## space-separated list (empty when the component declares none). apt-packages is
+## OPTIONAL here: a component may ship a root suite that needs no extra apt dep.
+consumer_apt_packages() {
+   local comp_root="$1" dist_ai_root="$2"
+   local loader="${dist_ai_root}/ci/dm-consumer-load.sh"
+   [ -x "${loader}" ] || return 0
+   [ -f "${comp_root}/.github/dm-consumer.yml" ] || return 0
+   local out_file
+   out_file="$(mktemp)"
+   ## dm-consumer-load.sh reads ./.github/dm-consumer.yml and writes key=value to
+   ## $GITHUB_OUTPUT; run it in the component checkout with a private output file.
+   (
+      cd -- "${comp_root}"
+      GITHUB_OUTPUT="${out_file}" bash -- "${loader}" 'dist-ai-tests' '' 'apt-packages'
+   )
+   ## 'apt_packages=<space separated>' -- the hyphen becomes an underscore.
+   local line
+   line="$(grep -m1 -- '^apt_packages=' "${out_file}" || true)"
+   safe-rm --force -- "${out_file}"
+   printf '%s' "${line#apt_packages=}"
+}
+
+main() {
+   local component
+   component="${DIST_AI_ROOT_COMPONENT:-}"
+   if [ -z "${component}" ]; then
+      ## GITHUB_REPOSITORY is a reserved CI variable an 'env:' block cannot set,
+      ## so DIST_AI_ROOT_COMPONENT is the off-CI / unit-test hook.
+      : "${GITHUB_REPOSITORY:?set DIST_AI_ROOT_COMPONENT, or run under CI}"
+      component="${GITHUB_REPOSITORY##*/}"
+   fi
+
+   local script_dir dist_ai_root runner
+   script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
+   dist_ai_root="${script_dir}/.."
+   runner="${dist_ai_root}/usr/bin/${component}-tests-root"
+   if [ ! -x "${runner}" ]; then
+      printf '%s\n' "no '${component}-tests-root' suite; root lane is a no-op."
+      return 0
+   fi
+
+   local comp_root hs_root comp_upper
+   comp_root="${DIST_AI_ROOT_COMPONENT_ROOT:-${GITHUB_WORKSPACE:?set DIST_AI_ROOT_COMPONENT_ROOT, or run under CI}/component}"
+   hs_root="${DIST_AI_ROOT_HELPER_SCRIPTS:-${GITHUB_WORKSPACE:-}/helper-scripts}"
+   ## '<COMPONENT>_REPO' is the subject-wiring convention dist-ai-tests-all uses
+   ## (uppercase, '-' -> '_'); the component's '-tests-root' runner reads it.
+   comp_upper="$(printf '%s' "${component}" | tr 'a-z-' 'A-Z_')"
+
+   ## Privileges the root suites need. Best-effort: a given component's suite may
+   ## need neither, and the suite itself skips a test whose capability is absent.
+   sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0 || true
+   sudo modprobe uinput || true
+
+   ## Baseline + the component's own declared apt deps. yq backs dm-consumer-load.
+   local -a apt_base=( python3-pytest util-linux safe-rm yq )
+   local comp_pkgs
+   sudo apt-get update --quiet
+   sudo apt-get install --yes --no-install-recommends "${apt_base[@]}"
+   comp_pkgs="$(consumer_apt_packages "${comp_root}" "${dist_ai_root}")"
+   if [ -n "${comp_pkgs}" ]; then
+      # shellcheck disable=SC2086  ## deliberate word-split of the package list
+      sudo apt-get install --yes --no-install-recommends ${comp_pkgs}
+   fi
+
+   ## helper-scripts runtime at the absolute /usr/libexec path some subjects
+   ## source (e.g. permission-hardener), plus the per-suite env bases.
+   local -a run_env=( "${comp_upper}_REPO=${comp_root}" )
+   if [ -d "${hs_root}/usr/libexec/helper-scripts" ]; then
+      sudo bash -- "${dist_ai_root}/ci/dist-ai-tests-ci-hs-runtime.sh" "${hs_root}"
+      run_env+=(
+         "HELPER_SCRIPTS_PATH=${hs_root}"
+         "PATH=${hs_root}/usr/bin:${PATH}"
+         "PYTHONPATH=${hs_root}/usr/lib/python3/dist-packages${PYTHONPATH:+:${PYTHONPATH}}"
+      )
+   else
+      run_env+=( "PATH=${PATH}" )
+   fi
+
+   ## Run the component's root suite AS ROOT with the subject + helper bases wired.
+   sudo env "${run_env[@]}" "${runner}"
+}
+
+if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
+   main "$@"
+fi

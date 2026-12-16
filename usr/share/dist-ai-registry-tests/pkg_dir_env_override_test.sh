@@ -49,6 +49,8 @@ component_root=''
 # shellcheck disable=SC2034
 helper_scripts_root=''
 # shellcheck disable=SC2034
+genmkfile_root=''
+# shellcheck disable=SC2034
 repo_root='/fake/monorepo'
 
 pass=0

@@ -1,0 +1,67 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## style-ok: R-003 -- 3-space indent to match dist-ai suite-runner siblings.
+
+## Builds and runs security-misc's emerg-shutdown host-only static tests: the
+## panic-state C unit test and the CBMC proof + canaries. No root, no uinput, no
+## kernel module -- safe to run anywhere a C toolchain and cbmc exist. The uinput
+## integration test needs root + /dev/uinput and lives in security-misc-tests-root.
+## The C sources under test come from the checkout (SECURITY_MISC_REPO, wired by
+## dist-ai-tests-all); the test harnesses live beside this script.
+
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
+
+if [ -d "${script_dir}/../share/security-misc-tests-emerg" ]; then
+   tests_dir="${script_dir}/../share/security-misc-tests-emerg"
+else
+   tests_dir='/usr/share/security-misc-tests-emerg'
+fi
+
+## The tests compile emerg-shutdown's C header from the checkout, so a checkout
+## is REQUIRED. Absent it, security-misc is not present to test -- an OPTIONAL
+## target, so skip cleanly.
+if [ -z "${SECURITY_MISC_REPO:-}" ] \
+   || [ ! -d "${SECURITY_MISC_REPO}/usr/libexec/security-misc" ]; then
+   printf '%s\n' "${0##*/}: SKIP: security-misc not present (no SECURITY_MISC_REPO checkout)" >&2
+   ## style-ok: allow-skip: security-misc not checked out -- optional target
+   exit 77
+fi
+export SECURITY_MISC_REPO
+
+src_dir="${SECURITY_MISC_REPO}/usr/src/security-misc"
+
+build_dir="$(mktemp --directory)"
+## invoked indirectly via 'trap ... EXIT'
+# shellcheck disable=SC2317
+cleanup() {
+   safe-rm --recursive --force -- "${build_dir}"
+}
+trap cleanup EXIT
+
+## Clean-named symlink so the unit test can #include the '#tag'-suffixed header.
+ln -snf -- "${src_dir}/emerg-shutdown-panic-state.h#security-misc-shared" \
+   "${build_dir}/emerg-shutdown-panic-state.h"
+
+printf '%s\n' "=== unit: test_panic_state ==="
+gcc -O2 -Wall -Wextra -Wconversion -Wshadow -std=gnu11 \
+   -I "${build_dir}" "${tests_dir}/test_panic_state.c" \
+   -o "${build_dir}/test_panic_state"
+"${build_dir}/test_panic_state"
+
+printf '%s\n' "=== cbmc proof + canaries ==="
+bash -- "${tests_dir}/cbmc/cbmc-run.sh"
+
+printf '%s\n' "security-misc-tests-emerg: PASS (panic-state unit + CBMC proof + canaries)"

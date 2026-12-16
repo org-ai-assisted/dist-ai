@@ -1,0 +1,57 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## style-ok: R-003 -- 3-space indent to match dist-ai suite-runner siblings.
+
+## Hypothesis property-fuzz of security-misc's fm_shim_frontend
+## get_path_list_from_uris -- the URI-validation chokepoint between the
+## FileManager1 D-Bus surface and the user-facing dialog. Drives the REAL
+## production module from the checkout (SECURITY_MISC_REPO, wired by
+## dist-ai-tests-all) via PYTHONPATH; PyQt5 + helper-scripts' stdisplay are
+## required runtime imports (declared in security-misc's dm-consumer.yml). The
+## heavier process-level D-Bus fuzzing (dfuzzer) is security-misc-tests-fuzz-dbus.
+
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
+
+if [ -d "${script_dir}/../share/security-misc-tests-fuzz" ]; then
+   tests_dir="${script_dir}/../share/security-misc-tests-fuzz"
+else
+   tests_dir='/usr/share/security-misc-tests-fuzz'
+fi
+
+## The property test imports security-misc's fm_shim_frontend python package from
+## the checkout, so a checkout is REQUIRED. Absent it, security-misc is not
+## present to test -- an OPTIONAL target, so skip cleanly.
+py_tree="${SECURITY_MISC_REPO:-}/usr/lib/python3/dist-packages"
+if [ -z "${SECURITY_MISC_REPO:-}" ] \
+   || [ ! -d "${py_tree}/fm_shim_frontend" ]; then
+   printf '%s\n' "${0##*/}: SKIP: security-misc not present (no SECURITY_MISC_REPO checkout)" >&2
+   ## style-ok: allow-skip: security-misc not checked out -- optional target
+   exit 77
+fi
+
+export PYTHONPATH="${py_tree}${PYTHONPATH:+:${PYTHONPATH}}"
+
+rc=0
+python3 -m pytest --import-mode=importlib -q "${tests_dir}" "$@" || rc=$?
+## pytest exit 5 = no tests collected. python3-pytest + python3-hypothesis are in
+## this consumer's CI apt list, so collecting nothing means the suite is not being
+## run at all; record it as a failure rather than a green lane testing nothing.
+if [ "${rc}" = "5" ]; then
+   printf '%s\n' 'FAIL: pytest collected no tests; the suite is not being run.' >&2
+   rc=1
+fi
+
+exit "${rc}"

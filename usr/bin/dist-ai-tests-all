@@ -153,6 +153,7 @@ core_suites=(
    dm-shared-apt-repo-tests
    dm-ci-job-watch-tests
    dist-ai-userns-lane-tests
+   dist-ai-root-lane-tests
    dm-grub-smbios-tests
    dm-grub-theme-tests
    dm-iso-grub-menu-tests
@@ -207,6 +208,9 @@ core_suites=(
    secure-terminal-tests-coverage-chunk7
    secure-terminal-tests-coverage-combine
    security-misc-tests
+   security-misc-tests-remount
+   security-misc-tests-emerg
+   security-misc-tests-codeql-prep
    sdwdate-gui-tests
    sdwdate-gui-tests-coverage
    sdwdate-onion-tester-tests
@@ -254,6 +258,8 @@ fuzz_suites=(
    pyte-tests-fuzz
    qubes-whonix-tests-fuzz
    sanitize-string-tests-fuzz
+   security-misc-tests-fuzz
+   security-misc-tests-fuzz-dbus
    sdwdate-gui-tests-fuzz
    sdwdate-tests-fuzz
    sdwdate-tests-fuzz-atheris
@@ -291,6 +297,7 @@ integration_suites=(
    sdwdate-gui-tests-verify
    secure-terminal-tests-apparmor
    secure-terminal-tests-mutation
+   security-misc-tests-root
    tb-updater-tests-sandbox-resume
    terminal-resilience-tests
 )
@@ -1141,6 +1148,13 @@ wire() {
          wire_env=()
          wire_args=()
          ;;
+      dist-ai-root-lane)
+         ## Self-contained: sources dist-ai-root-lane.sh from this dist-ai
+         ## checkout and drives consumer_apt_packages + the no-op path against
+         ## fixtures it builds itself; no external checkout to point at.
+         wire_env=()
+         wire_args=()
+         ;;
       tirdad-isn-nat)
          ## Self-contained opt-in e2e: it spins up its own network namespaces +
          ## passt / slirp4netns and takes no component checkout, so there is
@@ -1494,7 +1508,7 @@ suite_component() {
       dist-encrypted)
          printf '%s' 'dist-encrypted'
          ;;
-      clusterfuzzlite-lib|dist-ai-registry|sudoers-command-audit|github-api|image-optimize|iso-download|dm-release-run|dm-build-account|dm-calamares-install|dm-image-build|test-results-site|vbox-image-test-run|dm-vm-lock|dm-qubes-template-build|dm-firmware-identity|dm-ci-job-watch|dist-ai-userns-lane|dm-gitlink-upstream-check|dm-gitlink-bump|iso-boot|tirdad-isn-nat|vt-scan-images|webcheck-lint-tidy-honesty-test|dm-shared-apt-repo|systemcheck-gui-dogfood)
+      clusterfuzzlite-lib|dist-ai-registry|sudoers-command-audit|github-api|image-optimize|iso-download|dm-release-run|dm-build-account|dm-calamares-install|dm-image-build|test-results-site|vbox-image-test-run|dm-vm-lock|dm-qubes-template-build|dm-firmware-identity|dm-ci-job-watch|dist-ai-userns-lane|dist-ai-root-lane|dm-gitlink-upstream-check|dm-gitlink-bump|iso-boot|tirdad-isn-nat|vt-scan-images|webcheck-lint-tidy-honesty-test|dm-shared-apt-repo|systemcheck-gui-dogfood)
          printf '%s' 'dist-ai'
          ;;
       anon-apt-sources-list)

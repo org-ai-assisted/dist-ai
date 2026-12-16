@@ -118,10 +118,32 @@ main() {
     return 0
   fi
 
+  ## Wire the component checkout + helper-scripts for a userns test that drives a
+  ## component script (e.g. remount-secure --check) via the '<COMPONENT>_REPO'
+  ## convention + HELPER_SCRIPTS_PATH. A self-contained userns test (ships its own
+  ## probe) ignores these; an absent checkout leaves them unset. Unprivileged, so
+  ## no runtime install -- the overridable bases point the subject at the checkout.
+  local comp_root hs_root comp_upper
+  comp_root="${DIST_AI_USERNS_COMPONENT_ROOT:-${GITHUB_WORKSPACE:-}/component}"
+  hs_root="${DIST_AI_USERNS_HELPER_SCRIPTS:-${GITHUB_WORKSPACE:-}/helper-scripts}"
+  comp_upper="$(printf '%s' "${component}" | tr 'a-z-' 'A-Z_')"
+
   ## DIST_AI_USERNS_LANE=1: the userns tests FAIL (never skip) if userns is still
   ## unavailable -- this lane promised it, so a regressed sysctl step is loud.
+  local -a run_env=( "DIST_AI_USERNS_LANE=1" )
+  if [ -d "${comp_root}" ]; then
+    run_env+=( "${comp_upper}_REPO=${comp_root}" )
+  fi
+  if [ -d "${hs_root}/usr/libexec/helper-scripts" ]; then
+    run_env+=(
+      "HELPER_SCRIPTS_PATH=${hs_root}"
+      "PATH=${hs_root}/usr/bin:${PATH}"
+      "PYTHONPATH=${hs_root}/usr/lib/python3/dist-packages${PYTHONPATH:+:${PYTHONPATH}}"
+    )
+  fi
+
   local rc=0
-  DIST_AI_USERNS_LANE=1 python3 -m pytest -m userns --import-mode=importlib -q \
+  env "${run_env[@]}" python3 -m pytest -m userns --import-mode=importlib -q \
     "${userns_files[@]}" || rc="$?"
   return "${rc}"
 }

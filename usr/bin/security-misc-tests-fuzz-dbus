@@ -1,0 +1,57 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## style-ok: R-003 -- 3-space indent to match dist-ai suite-runner siblings.
+
+## Coverage-guided D-Bus surface fuzzing of security-misc's fm-shim-backend
+## (org.freedesktop.FileManager1 on the session bus) with dfuzzer. Builds dfuzzer
+## from the pinned upstream tag (not Debian-packaged), compiles the REAL backend
+## from the checkout (SECURITY_MISC_REPO, wired by dist-ai-tests-all), boots it
+## under a transient dbus-run-session bus, and walks every method/signal with
+## type-correct adversarial payloads. This is the process-level integration
+## surface an in-process libFuzzer on the parser alone would miss; the in-process
+## URI-validation property fuzz is the sibling security-misc-tests-fuzz suite.
+
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
+
+if [ -d "${script_dir}/../share/security-misc-tests-fuzz-dbus" ]; then
+   tests_dir="${script_dir}/../share/security-misc-tests-fuzz-dbus"
+else
+   tests_dir='/usr/share/security-misc-tests-fuzz-dbus'
+fi
+
+## The fuzz compiles fm-shim-backend from the checkout and drives
+## ci/codeql-prepare.sh, so a checkout is REQUIRED. Absent it, security-misc is
+## not present to test -- an OPTIONAL target, so skip cleanly.
+if [ -z "${SECURITY_MISC_REPO:-}" ] \
+   || [ ! -f "${SECURITY_MISC_REPO}/usr/src/security-misc/fm-shim-backend.c#security-misc-shared" ]; then
+   printf '%s\n' "${0##*/}: SKIP: security-misc not present (no SECURITY_MISC_REPO checkout)" >&2
+   ## style-ok: allow-skip: security-misc not checked out -- optional target
+   exit 77
+fi
+
+## The harness scripts use paths relative to the checkout root and expect
+## ci/codeql-prepare.sh to have created the clean-name '.c' symlink the compile
+## helper consumes. ALLOW_LOCAL satisfies their CI guard -- this dist-ai runner
+## IS the controlled entry point (CI sets CI=true anyway).
+cd -- "${SECURITY_MISC_REPO}"
+./ci/codeql-prepare.sh
+export ALLOW_LOCAL='true'
+
+if ! type -P dfuzzer >/dev/null; then
+   bash -- "${tests_dir}/dfuzzer-build.sh"
+fi
+
+bash -- "${tests_dir}/dfuzzer-run.sh"

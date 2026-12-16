@@ -1,0 +1,67 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## style-ok: R-003 -- 3-space indent to match dist-ai suite-runner siblings.
+
+## Regression test for security-misc's ci/codeql-prepare.sh: the genmkfile
+## '#<tag>'-suffix source-tree prep that symlinks '*.c'/'*.py' to clean names and
+## copies '*.h' to a REAL file for the CodeQL / cppcheck extractors. Drives the
+## REAL script from the checkout (SECURITY_MISC_REPO, wired by dist-ai-tests-all)
+## against a throwaway git fixture. No root, no network.
+
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
+
+if [ -d "${script_dir}/../share/security-misc-tests-codeql-prep" ]; then
+   tests_dir="${script_dir}/../share/security-misc-tests-codeql-prep"
+else
+   tests_dir='/usr/share/security-misc-tests-codeql-prep'
+fi
+
+## The payload drives security-misc's ci/codeql-prepare.sh, so a checkout is
+## REQUIRED. Absent it, security-misc is not present to test -- an OPTIONAL
+## target, so skip cleanly.
+if [ -z "${SECURITY_MISC_REPO:-}" ] \
+   || [ ! -f "${SECURITY_MISC_REPO}/ci/codeql-prepare.sh" ]; then
+   printf '%s\n' "${0##*/}: SKIP: security-misc not present (no SECURITY_MISC_REPO checkout)" >&2
+   ## style-ok: allow-skip: security-misc not checked out -- optional target
+   exit 77
+fi
+export SECURITY_MISC_REPO
+
+rc=0
+ran=0
+passed=0
+failed=0
+shopt -s nullglob
+for payload in "${tests_dir}"/*_test.sh; do
+   ran=$(( ran + 1 ))
+   payload_rc=0
+   bash -- "${payload}" || payload_rc=$?
+   if [ "${payload_rc}" -eq 0 ]; then
+      passed=$(( passed + 1 ))
+      continue
+   fi
+   failed=$(( failed + 1 ))
+   printf '%s\n' "FAIL: security-misc-tests-codeql-prep: '${payload##*/}' exited ${payload_rc}." >&2
+   rc=1
+done
+
+if [ "${ran}" -eq 0 ]; then
+   printf '%s\n' "FAIL: security-misc-tests-codeql-prep: no *_test.sh payload found in '${tests_dir}'." >&2
+   exit 1
+fi
+
+printf '%s\n' "security-misc-tests-codeql-prep: ${passed} pass, ${failed} fail, 0 skip"
+exit "${rc}"

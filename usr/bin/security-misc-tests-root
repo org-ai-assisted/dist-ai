@@ -1,0 +1,98 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## style-ok: R-003 -- 3-space indent to match dist-ai suite-runner siblings.
+
+## security-misc regression tests that need REAL root: permission-hardener config
+## parsing (writes /etc/permission-hardener.d/, runs print-policy), remount-secure
+## --check no-write audit (user namespaces), and the emerg-shutdown keyboard
+## hotplug test (needs /dev/uinput). Drives the REAL shipped scripts from the
+## checkout (SECURITY_MISC_REPO, wired by dist-ai-tests-all).
+##
+## Runs for real in a root context: the OVH sandbox (--integration as root) and
+## the reusable workflow's dedicated bare-runner root lane
+## (dist-ai/ci/dist-ai-root-lane.sh). In a non-root context (the hardened PR
+## container runs uid != 0) it skips cleanly rather than red -- the same split
+## the userns suite uses.
+
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
+
+if [ -d "${script_dir}/../share/security-misc-tests-root" ]; then
+   tests_dir="${script_dir}/../share/security-misc-tests-root"
+else
+   tests_dir='/usr/share/security-misc-tests-root'
+fi
+
+## A checkout is REQUIRED (the scripts carry the genmkfile '#security-misc-shared'
+## suffix, absent from an installed copy). Absent it, security-misc is not present
+## to test -- an OPTIONAL target, so skip cleanly.
+if [ -z "${SECURITY_MISC_REPO:-}" ] \
+   || [ ! -d "${SECURITY_MISC_REPO}/usr/libexec/security-misc" ]; then
+   printf '%s\n' "${0##*/}: SKIP: security-misc not present (no SECURITY_MISC_REPO checkout)" >&2
+   ## style-ok: allow-skip: security-misc not checked out -- optional target
+   exit 77
+fi
+export SECURITY_MISC_REPO
+
+## These tests write /etc and drive root-only kernel paths. Outside a root context
+## (the PR container runs uid != 0) they cannot run -- skip here and run in the
+## root lane / OVH sandbox, mirroring the userns suite's lane split.
+if [ "$(id -u)" -ne 0 ]; then
+   printf '%s\n' "${0##*/}: SKIP: not root; the root-only security-misc tests run in the reusable root lane / OVH sandbox" >&2
+   ## style-ok: allow-skip: needs root -- runs in dist-ai-root-lane.sh / OVH sandbox
+   exit 77
+fi
+
+passed=0
+failed=0
+skipped=0
+rc=0
+
+## Shell payloads: permission-hardener parsing + remount-secure --check no-write.
+shopt -s nullglob
+for payload in "${tests_dir}"/*_test.sh; do
+   payload_rc=0
+   bash -- "${payload}" || payload_rc=$?
+   if [ "${payload_rc}" -eq 0 ]; then
+      passed=$(( passed + 1 ))
+      continue
+   fi
+   failed=$(( failed + 1 ))
+   printf '%s\n' "FAIL: security-misc-tests-root: '${payload##*/}' exited ${payload_rc}." >&2
+   rc=1
+done
+
+## Keyboard hotplug: needs /dev/uinput. Load the module best-effort (we are root);
+## if the capability is genuinely absent (a kernel without uinput), skip JUST this
+## test loudly rather than fail -- the rest of the suite still gates.
+modprobe uinput 2>/dev/null || true
+if [ -e /dev/uinput ]; then
+   kb_rc=0
+   "${tests_dir}/test_keyboard_hotplug.py" || kb_rc=$?
+   if [ "${kb_rc}" -eq 0 ]; then
+      passed=$(( passed + 1 ))
+   else
+      failed=$(( failed + 1 ))
+      printf '%s\n' "FAIL: security-misc-tests-root: 'test_keyboard_hotplug.py' exited ${kb_rc}." >&2
+      rc=1
+   fi
+else
+   skipped=$(( skipped + 1 ))
+   printf '%s\n' "SKIP: security-misc-tests-root: 'test_keyboard_hotplug.py' -- /dev/uinput absent (uinput kernel module unavailable)." >&2
+   ## style-ok: allow-skip: /dev/uinput unavailable -- kernel capability absent in this environment
+fi
+
+printf '%s\n' "security-misc-tests-root: ${passed} pass, ${failed} fail, ${skipped} skip"
+exit "${rc}"

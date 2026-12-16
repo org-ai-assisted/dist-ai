@@ -1,0 +1,73 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## style-ok: R-003 -- 3-space indent to match dist-ai suite-runner siblings.
+
+## Runs security-misc's remount-secure regression tests: option parsing / level
+## resolution, --get-level/--set-level round-trip, --runtime-dir /run/user
+## hardening, and drop-in function override. Each payload drives the REAL shipped
+## remount-secure from the checkout (SECURITY_MISC_REPO, wired by
+## dist-ai-tests-all), stubbing id/findmnt/mount/source_config for host-safe,
+## root-free isolation. The --check no-write audit (needs user namespaces) lives
+## in the security-misc-tests-root suite, not here.
+
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
+
+if [ -d "${script_dir}/../share/security-misc-tests-remount" ]; then
+   tests_dir="${script_dir}/../share/security-misc-tests-remount"
+else
+   tests_dir='/usr/share/security-misc-tests-remount'
+fi
+
+## These payloads drive usr/bin/remount-secure from the checkout (the shipped
+## name carries the genmkfile '#security-misc-shared' suffix, absent from an
+## installed copy), so a checkout is REQUIRED. Absent it, security-misc is not
+## present to test -- an OPTIONAL target, so skip cleanly.
+if [ -z "${SECURITY_MISC_REPO:-}" ] \
+   || [ ! -d "${SECURITY_MISC_REPO}/usr/libexec/security-misc" ]; then
+   printf '%s\n' "${0##*/}: SKIP: security-misc not present (no SECURITY_MISC_REPO checkout)" >&2
+   ## style-ok: allow-skip: security-misc not checked out -- optional target
+   exit 77
+fi
+export SECURITY_MISC_REPO
+
+## Every *_test.sh payload runs, and all of them run: a failing payload must not
+## hide the ones after it, and a payload added to the directory must not need a
+## second edit here to be executed (an unrun test is a silent green).
+rc=0
+ran=0
+passed=0
+failed=0
+shopt -s nullglob
+for payload in "${tests_dir}"/*_test.sh; do
+   ran=$(( ran + 1 ))
+   payload_rc=0
+   bash -- "${payload}" "$@" || payload_rc=$?
+   if [ "${payload_rc}" -eq 0 ]; then
+      passed=$(( passed + 1 ))
+      continue
+   fi
+   failed=$(( failed + 1 ))
+   printf '%s\n' "FAIL: security-misc-tests-remount: '${payload##*/}' exited ${payload_rc}." >&2
+   rc=1
+done
+
+if [ "${ran}" -eq 0 ]; then
+   printf '%s\n' "FAIL: security-misc-tests-remount: no *_test.sh payload found in '${tests_dir}'; the suite ran nothing." >&2
+   exit 1
+fi
+
+printf '%s\n' "security-misc-tests-remount: ${passed} pass, ${failed} fail, 0 skip"
+exit "${rc}"
