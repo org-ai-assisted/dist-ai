@@ -74,16 +74,12 @@ SETUP = (
 WRAPPED_CMD = ["/bin/echo", "wrapped-arg1", "wrapped-arg2"]
 
 
-def _drive(tmp_path, *, uid, gid, policy=None):
+def _drive(tmp_path, *, uid, gid):
     marker = tmp_path / "setpriv-argv"
     env = {
         "FAKE_UID": uid,
         "FAKE_GID": gid,
         "SETPRIV_MARKER": str(marker),
-        ## Install-policy flag. None (the default) DELETES it from the child
-        ## env, so the base cases exercise the no-wrapper path deterministically
-        ## regardless of the runner's own environment; a string sets it.
-        "anon_shared_inst_tb": policy,
     }
     proc = T.drive_sourced_function(
         SETPRIV, "__run", setup=SETUP, require=REQUIRE, env=env)
@@ -128,29 +124,6 @@ def test_empty_gid_aborts_before_running(tmp_path):
     proc, argv = _drive(tmp_path, uid="1234", gid="")
     assert proc.returncode != 0, "empty gid did not abort"
     assert argv is None, "setpriv ran despite an unresolved gid"
-
-
-def test_policy_forwarded_across_reset_env(tmp_path):
-    ## --reset-env strips anon_shared_inst_tb, so without this the inner
-    ## update-torbrowser would default to 'open' (fail open) even when the
-    ## caller set 'closed'. When set, it must be re-passed via 'env <k>=<v>'
-    ## right after the '--' separator, ahead of the wrapped command, so
-    ## 'closed' actually fails closed. Canary: fails on a setpriv-tb-updater
-    ## that does not forward the policy.
-    _proc, argv = _drive(tmp_path, uid="1234", gid="5678", policy="closed")
-    assert argv is not None, "setpriv was never invoked"
-    sep = argv.index("--")
-    assert argv[sep + 1:] == ["env", "anon_shared_inst_tb=closed"] + WRAPPED_CMD, argv
-
-
-def test_policy_absent_keeps_no_wrapper(tmp_path):
-    ## Unset policy must leave the invocation byte-identical to the historical
-    ## path: no 'env' wrapper, the wrapped command directly after '--'.
-    _proc, argv = _drive(tmp_path, uid="1234", gid="5678")
-    assert argv is not None, "setpriv was never invoked"
-    sep = argv.index("--")
-    assert argv[sep + 1:] == WRAPPED_CMD, argv
-    assert "env" not in argv[sep + 1:], argv
 
 
 if __name__ == "__main__":

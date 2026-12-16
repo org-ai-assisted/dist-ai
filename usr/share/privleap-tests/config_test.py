@@ -303,6 +303,16 @@ def rejection_cases(user: str) -> list[tuple[str, str, str]]:
             'is not a valid user name or UID',
         ),
         (
+            'a persistent user UID above uid_t max',
+            '[persistent-users]\nUser=4294967296\n',
+            'is not a valid user name or UID',
+        ),
+        (
+            'a persistent user UID of (uid_t)-1',
+            '[persistent-users]\nUser=4294967295\n',
+            'is not a valid user name or UID',
+        ),
+        (
             'an action with no command',
             f"[action:act]\nAuthorizedUsers={user}\n",
             'No command configured for action',

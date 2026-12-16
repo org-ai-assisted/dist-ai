@@ -170,8 +170,7 @@ def test_configure_in_chroot_download_fails(tmp_path):
     ## / tb_reenable_anon_ws_dns guards, all with the vars unset. Not
     ## anon_shared_inst_tb=closed, so it warns and exits 0.
     proc = _run(tmp_path, "configure",
-                {"TEST_IN_CHROOT": "1", "TEST_UPDATE_RC": "1",
-                 "tb_disable_anon_ws_dns_conf": "false"})
+                {"TEST_IN_CHROOT": "1", "TEST_UPDATE_RC": "1"})
     _assert_no_unbound(proc)
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
@@ -197,7 +196,6 @@ def test_configure_tb_none_skips_download(tmp_path):
     marker = tmp_path / "ut-invoked"
     proc = _run(tmp_path, "configure",
                 {"TEST_IN_CHROOT": "1", "anon_shared_inst_tb": "none",
-                 "tb_disable_anon_ws_dns_conf": "false",
                  "TEST_UT_MARKER": str(marker)})
     _assert_no_unbound(proc)
     assert proc.returncode == 0, proc.stdout + proc.stderr
@@ -211,7 +209,6 @@ def test_configure_tb_closed_runs_download(tmp_path):
     marker = tmp_path / "ut-invoked"
     proc = _run(tmp_path, "configure",
                 {"TEST_IN_CHROOT": "1", "anon_shared_inst_tb": "closed",
-                 "tb_disable_anon_ws_dns_conf": "false",
                  "TEST_UT_MARKER": str(marker)})
     _assert_no_unbound(proc)
     assert proc.returncode == 0, proc.stdout + proc.stderr
@@ -227,7 +224,6 @@ def test_configure_tb_closed_download_fail_aborts(tmp_path):
     marker = tmp_path / "ut-invoked"
     proc = _run(tmp_path, "configure",
                 {"TEST_IN_CHROOT": "1", "anon_shared_inst_tb": "closed",
-                 "tb_disable_anon_ws_dns_conf": "false",
                  "TEST_UPDATE_RC": "1", "TEST_UT_MARKER": str(marker)})
     _assert_no_unbound(proc)
     assert marker.exists(), (
@@ -244,7 +240,6 @@ def test_configure_tb_open_fails_open(tmp_path):
     marker = tmp_path / "ut-invoked"
     proc = _run(tmp_path, "configure",
                 {"TEST_IN_CHROOT": "1", "anon_shared_inst_tb": "open",
-                 "tb_disable_anon_ws_dns_conf": "false",
                  "TEST_UPDATE_RC": "1", "TEST_UT_MARKER": str(marker)})
     _assert_no_unbound(proc)
     assert marker.exists(), (
