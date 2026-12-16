@@ -27,7 +27,7 @@ import subprocess
 import time
 import unittest
 
-HARDENED_TMPFS = '/run/pam-namespace'
+HARDENED_TMPFS = '/run/pam/namespace'
 NS_CONF = '/etc/security/namespace.d/30_security-misc.conf'
 USERS = ('smnse2e1', 'smnse2e2')
 HARDEN_OPTS = ('nosuid', 'nodev', 'noexec')
@@ -246,46 +246,38 @@ class PamNamespaceE2E(unittest.TestCase):
             if os.path.exists(ELEV_SUDOERS):
                 os.remove(ELEV_SUDOERS)
 
-    def test_9_run_user_shared_media_channel_closed(self):
-        """Regression (greetd autologin + exec surface): remount-secure keeps /run
-        MS_PRIVATE but makes /run/user its OWN MS_SHARED mount. That narrowly lets
-        logind's per-login /run/user/<uid> tmpfs propagate into the pam_namespace-
-        unshared session (XDG_RUNTIME_DIR populated, greetd autologin's compositor
-        lives, Calamares appears) WITHOUT the exec channel a blanket-shared /run
-        reopens: a host mount placed under /run AFTER a session starts (e.g. udisks
-        /run/media) would then propagate into every session executable. Both halves
-        are asserted on a live login session's own mount namespace.
+    def test_9_run_shared_run_user_noexec_in_session(self):
+        """Regression (greetd autologin + exec surface). remount-secure leaves /run
+        MS_SHARED (stock systemd), so logind's per-login /run/user/<uid> tmpfs
+        propagates into the pam_namespace-unshared session: XDG_RUNTIME_DIR is
+        populated, greetd autologin's compositor lives, Calamares appears. The exec
+        surface a shared /run would otherwise leave open is closed at the two points
+        only a per-session/per-mount mechanism can reach: /run/user/<uid> is remounted
+        noexec PER SESSION by the runtime-dir-noexec pam_exec hook (asserted here),
+        and removable media under /run/media by the UDisks2 noexec mount options
+        (test_10). Asserted on a live login session's own mount namespace.
 
-        A private /run alone broke autologin (empty XDG); a shared /run fixed
-        autologin but reopened the media channel. Only the fine-grained split passes
-        both checks below."""
-        ## /run stays PRIVATE -- a shared /run is the exec-channel regression. This
-        ## is read in the test's own (init) namespace, the one the su -l session
-        ## below unshares FROM, so the media-probe mount further down lands here too.
+        History: a private /run broke autologin (empty XDG); a blanket-shared /run
+        fixed autologin but left /run/user and /run/media exec-capable. The shared-/run
+        + per-session-noexec + UDisks2-noexec split satisfies both."""
+        ## /run is MS_SHARED (stock systemd) -- this is what lets logind's per-login
+        ## runtime dir reach sessions. A private /run would empty XDG, kill autologin.
         run_prop = sh('findmnt -no PROPAGATION /run')
         self.assertEqual(run_prop.returncode, 0,
                          'could not read /run propagation: %s' % run_prop.stderr)
-        self.assertIn('private', run_prop.stdout.strip(),
-                      '/run propagation is %r, expected private; a shared /run '
-                      'reopens the post-session media exec channel'
+        self.assertIn('shared', run_prop.stdout.strip(),
+                      '/run propagation is %r, expected shared; a private /run '
+                      'empties XDG_RUNTIME_DIR and kills greetd autologin'
                       % run_prop.stdout.strip())
-        ## /run/user is its OWN shared mount -- the narrow XDG propagation fix.
-        self.assertEqual(sh('mountpoint -q /run/user').returncode, 0,
-                         '/run/user is not its own mount; logind runtime dirs '
-                         'cannot propagate into sessions (XDG breaks)')
-        ru_prop = sh('findmnt -no PROPAGATION /run/user')
-        self.assertIn('shared', ru_prop.stdout.strip(),
-                      '/run/user propagation is %r, expected shared'
-                      % ru_prop.stdout.strip())
         ## /run keeps its noexec hardening (independent of propagation).
         self.assertIn('noexec', sh('findmnt -no OPTIONS /run').stdout,
                       '/run lost noexec hardening: %s'
                       % sh('findmnt -no OPTIONS /run').stdout.strip())
 
-        ## Live-session checks. Hold a real login session open (pam_namespace
-        ## unshares its mount ns) and inspect it via nsenter. USERS[1] is used so an
-        ## earlier test's lingering user@.service on USERS[0] cannot interfere;
-        ## clear any prior session/linger first so this is a fresh unshare.
+        ## Live-session checks. Hold a real login session open (pam_namespace unshares
+        ## its mount ns; the pam_exec hook remounts /run/user/<uid> noexec inside it)
+        ## and inspect it via nsenter. USERS[1] so an earlier test's lingering
+        ## user@.service on USERS[0] cannot interfere; clear any prior session first.
         user = USERS[1]
         uid = _uid(user)
         sh('loginctl terminate-user %s 2>/dev/null; '
@@ -295,7 +287,8 @@ class PamNamespaceE2E(unittest.TestCase):
         ## its sleep keeps the unshared mount ns open for inspection.
         sh('setsid su -l %s -c %s >/dev/null 2>&1 &'
            % (user, _q('exec sleep 60')))
-        probe = '/run/sm-e2e-media-probe'
+        runtime = '/run/user/%s' % uid
+        probe = '%s/sm-e2e-x.sh' % runtime
         sess_pid = ''
         try:
             for _ in range(20):
@@ -310,29 +303,67 @@ class PamNamespaceE2E(unittest.TestCase):
             self.assertNotEqual(sess_ns, host_ns,
                                 'session %s did not unshare its mount namespace '
                                 '(pam_namespace inactive) -- test invalid' % user)
-            ## XDG: the per-login runtime dir reached the session.
-            xdg = sh('nsenter -t %s -m -- findmnt -no TARGET /run/user/%s'
-                     % (sess_pid, uid))
+            ## XDG: the per-login runtime dir reached the session (shared /run).
+            xdg = sh('nsenter -t %s -m -- findmnt -no TARGET %s'
+                     % (sess_pid, runtime))
             self.assertEqual(
                 xdg.returncode, 0,
-                '/run/user/%s did not propagate into the session: XDG_RUNTIME_DIR '
-                'empty, greetd autologin would die' % uid)
-            ## Media channel: a host mount placed under /run AFTER the session
-            ## exists must NOT appear in the session (private /run closes it).
-            sh('mkdir -p %s && mount -t tmpfs -o nosuid,nodev tmpfs %s'
-               % (probe, probe))
-            seen = sh('nsenter -t %s -m -- findmnt -no TARGET %s'
-                      % (sess_pid, probe))
+                '%s did not propagate into the session: XDG_RUNTIME_DIR empty, '
+                'greetd autologin would die' % runtime)
+            ## /run/user/<uid> is noexec INSIDE the session (the pam_exec hook ran).
+            opts = sh('nsenter -t %s -m -- findmnt -no OPTIONS %s'
+                      % (sess_pid, runtime)).stdout
+            self.assertIn('noexec', opts,
+                          '%s not noexec in the session: the runtime-dir-noexec pam '
+                          'hook did not run (opts %r)' % (runtime, opts.strip()))
+            ## Enforcement + valid control. The file is root-written into the shared
+            ## tmpfs so the session sees it. QRyRRW: first prove it is a GENUINE
+            ## executable by interpreting it explicitly (noexec does not block a
+            ## reader), so the direct-exec failure below cannot be a vacuous "never
+            ## was runnable"; THEN assert direct execve is refused by noexec.
+            sh('printf "#!/bin/sh\\necho RAN\\n" > %s && chmod 0755 %s'
+               % (_q(probe), _q(probe)))
+            interp = sh('nsenter -t %s -m -- /bin/sh %s' % (sess_pid, _q(probe)))
+            self.assertEqual(interp.stdout.strip(), 'RAN',
+                             'control failed: probe %s is not a valid script '
+                             '(stdout %r stderr %r)'
+                             % (probe, interp.stdout, interp.stderr))
+            direct = sh('nsenter -t %s -m -- %s' % (sess_pid, _q(probe)))
             self.assertNotEqual(
-                seen.returncode, 0,
-                'post-session host mount %s leaked into the session: /run '
-                'propagation is too broad (exec-channel regression)' % probe)
+                direct.returncode, 0,
+                '%s executed inside the session -- /run/user noexec NOT enforced; '
+                'the exec surface a shared /run opens is still open' % probe)
         finally:
-            sh('umount %s 2>/dev/null; rmdir %s 2>/dev/null' % (probe, probe))
+            sh('rm --force -- %s 2>/dev/null' % _q(probe))
             if sess_pid:
                 sh('kill %s 2>/dev/null' % sess_pid)
             sh('pkill -u %s -x sleep 2>/dev/null' % user)
             sh('loginctl terminate-user %s 2>/dev/null' % user)
+
+    def test_10_udisks_mount_options_noexec(self):
+        """Removable media auto-mounted by udisks under /run/media -- now reachable
+        from a session via the shared /run -- is forced noexec by the shipped
+        /etc/udisks2/mount_options.conf: the global 'defaults' carries noexec, and
+        the global 'allow' list omits 'exec' (the ONLY place udisks permits exec --
+        no per-filesystem allow-list contains it), so a file manager cannot turn
+        execution back on."""
+        conf = '/etc/udisks2/mount_options.conf'
+        ## security-misc-shared always ships this file; setUpClass already gated on
+        ## the sibling pam config, so its absence here is a packaging regression.
+        self.assertTrue(os.path.exists(conf),
+                        '%s not installed (security-misc-shared packaging regression)'
+                        % conf)
+        with open(conf, encoding='utf-8') as fh:
+            lines = [l.strip() for l in fh.read().splitlines()]
+        defaults = [l for l in lines if l.startswith('defaults=')]
+        self.assertTrue(defaults, 'no defaults= line in %s' % conf)
+        self.assertIn('noexec', defaults[0].split('=', 1)[1].split(','),
+                      'udisks defaults= missing noexec: %s' % defaults[0])
+        allow = [l for l in lines if l.startswith('allow=')]
+        self.assertTrue(allow, 'no allow= line in %s' % conf)
+        self.assertNotIn('exec', allow[0].split('=', 1)[1].split(','),
+                         'udisks allow= still permits exec (media stays executable): '
+                         '%s' % allow[0])
 
 
 if __name__ == '__main__':
