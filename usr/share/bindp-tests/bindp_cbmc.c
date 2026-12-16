@@ -260,17 +260,18 @@ void verify_bind_ip_applies_options(void) {
 }
 
 /*
-   The v6 regression property: an AF_INET6 socket gets the SOL_SOCKET reuse
-   options (they are family-agnostic and worked pre-interposer) but NOT
-   IP_TRANSPARENT -- SOL_IP/IP_TRANSPARENT is the IPv4 level and is a no-op on a
-   v6 socket, and bindp has no v6 bind-address rewrite to pair a v6 transparent
-   option with. RED on an AF_INET-only gate (reuse options skipped for v6).
+   The v6 regression property: an AF_INET6 socket gets ALL the options an
+   AF_INET socket does. SO_REUSEADDR/SO_REUSEPORT are SOL_SOCKET (family-
+   agnostic); IP_TRANSPARENT is issued at SOL_IP, which the kernel forwards on a
+   non-raw v6 socket to the same transparent flag IPV6_TRANSPARENT sets (so one
+   SOL_IP call covers both families). RED on an AF_INET-only gate (every option
+   skipped for v6).
 */
-void verify_bind_inet6_applies_reuse_not_transparent(void) {
+void verify_bind_inet6_applies_options(void) {
     reset_bindp_state();
     reuse_addr = 1;
     reuse_port = 1;
-    ip_transparent = 1;                /* requested, but must NOT reach a v6 socket */
+    ip_transparent = 1;
     g_getsockopt_rc = 0;
     g_sock_domain = AF_INET6;
 
@@ -283,8 +284,8 @@ void verify_bind_inet6_applies_reuse_not_transparent(void) {
         "SO_REUSEADDR requested on an AF_INET6 socket");
     __CPROVER_assert(g_set_reuseport == 1,
         "SO_REUSEPORT requested on an AF_INET6 socket");
-    __CPROVER_assert(g_set_iptransparent == 0,
-        "SOL_IP/IP_TRANSPARENT NOT requested on an AF_INET6 socket");
+    __CPROVER_assert(g_set_iptransparent == 1,
+        "SOL_IP/IP_TRANSPARENT requested on an AF_INET6 socket (kernel forwards to v6)");
 }
 
 /*

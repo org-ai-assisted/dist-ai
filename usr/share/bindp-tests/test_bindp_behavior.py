@@ -55,7 +55,7 @@ def _ipv6_loopback_available():
     ## The bind-inet6 probe needs a working IPv6 loopback (::1); GitHub runners
     ## and some minimal containers ship without it. Probe once so the v6 cases
     ## skip cleanly there rather than erroring -- the CBMC proof
-    ## verify_bind_inet6_applies_reuse_not_transparent covers the same v6 gate
+    ## verify_bind_inet6_applies_options covers the same v6 gate
     ## with no network, so these end-to-end cases are legitimately optional.
     try:
         with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as sock:
@@ -146,7 +146,7 @@ class BindpBehaviorTest(unittest.TestCase):
         ## that keys on AF_INET only (the v6 regression this fixes).
         if not _ipv6_loopback_available():
             ## style-ok: allow-skip: IPv6 loopback (::1) absent; the CBMC proof
-            ## verify_bind_inet6_applies_reuse_not_transparent covers the v6 gate
+            ## verify_bind_inet6_applies_options covers the v6 gate
             ## without a network, so this end-to-end case is optional here.
             self.skipTest("no IPv6 loopback")
         self.assertEqual(self._probe_run("bind-inet6", REUSE_ADDR=1)["reuseaddr"], "1")
@@ -154,7 +154,7 @@ class BindpBehaviorTest(unittest.TestCase):
     def test_reuseport_applied_for_inet6(self):
         if not _ipv6_loopback_available():
             ## style-ok: allow-skip: IPv6 loopback (::1) absent; covered by the
-            ## CBMC proof verify_bind_inet6_applies_reuse_not_transparent.
+            ## CBMC proof verify_bind_inet6_applies_options.
             self.skipTest("no IPv6 loopback")
         self.assertEqual(self._probe_run("bind-inet6", REUSE_PORT=1)["reuseport"], "1")
 
