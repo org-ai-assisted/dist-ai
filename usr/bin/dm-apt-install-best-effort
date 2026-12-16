@@ -37,16 +37,26 @@ fi
 ## Refresh once so a newly-published package resolves.
 apt-get-noninteractive update || printf '%s\n' "WARN: apt-get update failed; availability may be stale" >&2
 
-## The literal SET of known package names, loaded once into a hash for the name gate below.
-## `apt-cache pkgnames --all-names` does NO regex matching (its optional argument is a literal
-## prefix, not a pattern) and, unlike plain pkgnames, INCLUDES pure virtual packages -- so a
-## '.'/'+'-bearing single-provider virtual (e.g. blitz++, provided only by libblitz0-dev) is a
-## member and passes the gate. Fail-closed: if apt-cache fails the set is empty, so a
-## metachar-bearing name is rejected rather than passed through unverified.
+## The literal SET of names apt resolves WITHOUT its regex fallback, loaded once into a hash for
+## the name gate below. Union of two BULK, regex-immune sources (neither takes a per-name
+## argument, so neither can itself regex-explode a '+'-name):
+##   - `apt-cache pkgnames` (plain) -- real installable package names (e.g. g++), and
+##   - the Provides: fields of `apt-cache dumpavail` -- virtual names backed by a real provider
+##     (e.g. blitz++, provided by libblitz0-dev).
+## NOT `apt-cache pkgnames --all-names`: that ALSO lists versionless MISSING names -- a dangling
+## Depends target with no candidate and no provider (e.g. paw++). For such a name ending in '+',
+## `apt-get install` finds no literal candidate, STRIPS the trailing '+' modifier, and REGEX-
+## matches the remainder -- a root mass-install. Admitting only literally-resolvable names closes
+## that. This mirrors cloud-init's apt pre-filter, which keys on plain `apt-cache pkgnames` too.
+## Fail-closed: if a source fails (empty output) its names are absent, so a metachar-bearing name
+## is rejected rather than passed through unverified.
 declare -A known_pkg_name=()
 while IFS= read -r _name; do
    [ -n "${_name}" ] && known_pkg_name["${_name}"]=1
-done < <(apt-cache pkgnames --all-names 2>/dev/null)
+done < <(apt-cache pkgnames 2>/dev/null)
+while IFS= read -r _name; do
+   [ -n "${_name}" ] && known_pkg_name["${_name}"]=1
+done < <(apt-cache dumpavail 2>/dev/null | sed -n 's/^Provides://p' | tr ',' '\n' | awk '{print $1}')
 
 ## AUTHORITATIVE name gate at this PRIVILEGED (root apt) boundary -- every caller's argument must
 ## be an EXACT Debian binary package name BEFORE it reaches `apt-get install`. apt-get install
@@ -56,11 +66,12 @@ done < <(apt-cache pkgnames --all-names 2>/dev/null)
 ## scripts run as root, a '~pattern' selects by pattern. The gate lives HERE, not only in a
 ## producer (ci/dm-consumer-apt-packages.sh), so a sudo/direct call or a sibling producer
 ## (ci/dm-control-recommends.sh) cannot bypass it. It admits only: the Debian charset, no trailing
-## '-', and -- for a name carrying a regex metachar -- membership in the known-package set,
-## which forces apt to a literal lookup and disables the fallback. A metachar-free name cannot
-## trigger the fallback, so it needs no lookup; a metachar-BEARING virtual (blitz++) is a member
-## of the --all-names set above and admitted, a metachar-free virtual (awk, editor) without a
-## lookup. The trailing-'-' reject is unconditional ON PURPOSE: a package literally named with a
+## '-', and -- for a name carrying a regex metachar -- membership in the literally-resolvable set
+## built above, which forces apt to a literal lookup and disables the regex fallback. A
+## metachar-free name cannot trigger the fallback, so it needs no lookup; a metachar-BEARING
+## virtual (blitz++) is admitted because a real package provides it (it is in the set), while a
+## versionless-missing name (paw++) is absent from the set and rejected. The trailing-'-' reject
+## is unconditional ON PURPOSE: a package literally named with a
 ## trailing '-' is effectively nonexistent, and telling such a name apart from apt's remove
 ## modifier would require reimplementing apt's own exact-name-before-modifier resolution.
 is_exact_apt_pkg_name() {

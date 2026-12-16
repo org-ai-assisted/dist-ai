@@ -110,17 +110,29 @@ STUB
 
 chmod +x "${stub_bin}/apt-get-noninteractive"
 
-## apt-cache stub: records its argv, and prints the literal package-name list from ${PKGNAMES}
-## ONLY for 'pkgnames --all-names'. This models the real apt-cache: plain `pkgnames` omits pure
-## virtual packages, so the gate MUST pass --all-names to see a '.'/'+'-bearing virtual. No regex
-## -- a literal word list, as the real apt-cache pkgnames is.
+## apt-cache stub: records argv, and models the three forms faithfully (no regex -- literal word
+## lists / stanzas, as the real apt-cache is):
+##  - `pkgnames` (plain)     -> ${PKGNAMES}      real installable names (omits pure virtuals).
+##  - `pkgnames --all-names` -> ${PKGNAMES_ALL}  real + virtual + versionless-MISSING names.
+##  - `dumpavail`            -> a Provides: stanza per ${PROVIDES} name (provided virtuals).
+## The gate keys on plain pkgnames + dumpavail Provides; --all-names is modelled too so the
+## security canary can be shown to FAIL against the old --all-names gate (which admits paw++).
 apt_cache_log="${work_dir}/apt-cache.argv"
 printf '%s' '' >"${apt_cache_log}"
 cat >"${stub_bin}/apt-cache" <<STUB
 #!/bin/bash
 printf '%s\n' "\$*" >> $(printf '%q' "${apt_cache_log}")
-if [ "\$1" = "pkgnames" ] && [ "\$2" = "--all-names" ]; then
-   printf '%s\n' \${PKGNAMES:-}
+if [ "\$1" = "pkgnames" ]; then
+   if [ "\${2:-}" = "--all-names" ]; then
+      printf '%s\n' \${PKGNAMES_ALL:-}
+   else
+      printf '%s\n' \${PKGNAMES:-}
+   fi
+fi
+if [ "\$1" = "dumpavail" ]; then
+   for p in \${PROVIDES:-}; do
+      printf 'Package: provider-of-%s\nProvides: %s\n\n' "\$p" "\$p"
+   done
 fi
 exit 0
 STUB
@@ -189,36 +201,51 @@ fi
 ## ---- SECURITY CANARY: apt-operand tokens are rejected before apt-get install -------------
 ## Each token is something `apt-get install` REINTERPRETS, all as root: a trailing '-' = REMOVE
 ## modifier (uninstalls a package), '.' = POSIX-regex substring match (mass install/remove), a
-## '/' or '*.deb' = LOCAL .deb (maintainer scripts run as root), '~pattern' = pattern selection.
+## '/' or '*.deb' = LOCAL .deb (maintainer scripts run as root), '~pattern' = pattern selection,
+## and 'paw++' = a versionless-MISSING '+'-name that apt '+'-strips then REGEX-mass-installs.
 ## AVAIL lists them ALL, so the --simulate probe would ACCEPT every one -- the name gate is the
-## ONLY thing that can stop them. Assert none reaches the real `apt-get install`, while a valid
-## metachar name (g++, present in pkgnames) and a plain name (gcc) still do. Canary: before the
-## gate, these flowed straight to a root apt-get install. ('./evil.deb' is the local-file vector;
-## the leading path separator is what the gate rejects, no system temp path is involved.)
+## ONLY thing that can stop them. Assert none reaches the real `apt-get install`, while a real
+## metachar name (g++), a provided virtual (blitz++) and a plain name (gcc) still do.
+## ('./evil.deb' is the local-file vector; the leading path separator is what the gate rejects.)
 printf '%s' '' >"${install_log}"
-## blitz++ is a '+'-bearing PURE VIRTUAL: present only via `apt-cache pkgnames --all-names`, so it
-## exercises codex's finding -- plain pkgnames would omit it and the gate would wrongly reject it.
-AVAIL='sudo- a. ./evil.deb ~i- g++ gcc blitz++' PKGNAMES='g++ gcc blitz++' PATH="${stub_bin}:${PATH}" \
-   bash -- "${helper}" 'sudo-' 'a.' './evil.deb' '~i-' 'g++' gcc 'blitz++' >"${work_dir}/sec.log" 2>&1 || true
-for bad in 'sudo-' 'a.' './evil.deb' '~i-'; do
+## Sources modelled faithfully: g++/gcc are REAL (plain pkgnames); blitz++ is a '+'-bearing
+## virtual backed by a provider (dumpavail Provides); paw++ is a versionless-missing '+'-name in
+## --all-names ONLY (no candidate, no provider). Keying on plain pkgnames + Provides admits
+## g++/blitz++ and rejects paw++. PKGNAMES_ALL carries paw++ so this SAME canary FAILS against the
+## old --all-names gate (which would admit paw++ and let it reach a root apt-get install).
+AVAIL='sudo- a. ./evil.deb ~i- g++ gcc blitz++ paw++' \
+   PKGNAMES='g++ gcc' PROVIDES='blitz++' PKGNAMES_ALL='g++ gcc blitz++ paw++' \
+   PATH="${stub_bin}:${PATH}" \
+   bash -- "${helper}" 'sudo-' 'a.' './evil.deb' '~i-' 'paw++' 'g++' gcc 'blitz++' \
+   >"${work_dir}/sec.log" 2>&1 || true
+for bad in 'sudo-' 'a.' './evil.deb' '~i-' 'paw++'; do
    if grep --quiet --line-regexp -- "${bad}" "${install_log}" 2>/dev/null; then
       fail "apt-operand token '${bad}' reached apt-get install (name gate missing)"
    fi
 done
 if ! grep --quiet --line-regexp -- 'g++' "${install_log}" 2>/dev/null; then
-   fail "valid metachar package 'g++' (in pkgnames) was wrongly rejected"
+   fail "valid real metachar package 'g++' (in plain pkgnames) was wrongly rejected"
 fi
 if ! grep --quiet --line-regexp -- 'gcc' "${install_log}" 2>/dev/null; then
    fail "valid plain package 'gcc' was wrongly rejected"
 fi
 if ! grep --quiet --line-regexp -- 'blitz++' "${install_log}" 2>/dev/null; then
-   fail "valid '+'-bearing virtual 'blitz++' (via pkgnames --all-names) was wrongly rejected"
+   fail "valid '+'-bearing provided virtual 'blitz++' (via dumpavail Provides) was wrongly rejected"
 fi
-if ! grep --quiet -- 'pkgnames --all-names' "${apt_cache_log}" 2>/dev/null; then
-   fail "the name gate did not load the known set via 'apt-cache pkgnames --all-names'"
+## The gate must load its set via the regex-IMMUNE bulk sources, never --all-names (which lists
+## versionless-missing '+'-names). Each stub invocation records one argv line, so --line-regexp
+## matches the EXACT call: 'pkgnames' (plain) and 'dumpavail', not 'pkgnames --all-names'.
+if ! grep --quiet --line-regexp -- 'pkgnames' "${apt_cache_log}" 2>/dev/null; then
+   fail "the name gate did not load real names via plain 'apt-cache pkgnames'"
+fi
+if ! grep --quiet --line-regexp -- 'dumpavail' "${apt_cache_log}" 2>/dev/null; then
+   fail "the name gate did not load provided virtuals via 'apt-cache dumpavail'"
 fi
 if ! grep --quiet -- 'rejected tokens' "${work_dir}/sec.log"; then
    fail "rejected apt-operand tokens were not reported"
+fi
+if ! grep --quiet -- 'paw++' "${work_dir}/sec.log"; then
+   fail "rejected versionless-missing '+'-name 'paw++' was not reported by name"
 fi
 
 if [ "${failures}" -ne 0 ]; then
