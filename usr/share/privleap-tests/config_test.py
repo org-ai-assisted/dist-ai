@@ -507,29 +507,6 @@ TargetUser=privleap-no-such-account
                 [],
             )
 
-        ## A persistent-user account that does not exist yet is likewise
-        ## skipped, not fatal: a package's privleap conf is unpacked (and the
-        ## conf.d trigger validates it) before the package's postinst creates
-        ## the account. The file still loads and a real sibling account in the
-        ## same section is still recorded.
-        result = parse(
-            pl,
-            conf,
-            f"""[persistent-users]
-User=privleap-no-such-account
-User={user}
-""",
-        )
-        if results.check(
-            'a config with an unresolvable persistent user parses',
-            not isinstance(result, str),
-        ):
-            results.expect_eq(
-                'a missing persistent user is dropped; the real one remains',
-                result[1],
-                [user_uid],
-            )
-
 
 def test_duplicate_entries_are_collapsed(
     results: Results, pl: ModuleType
@@ -760,21 +737,40 @@ def test_daemon_config_loading(
                 setattr(pld.PrivleapdGlobal, key, value)
 
 
-def test_missing_persistent_user_does_not_discard_other_configs(
+def test_missing_persistent_user_fails_closed(
     results: Results, pl: ModuleType, pld: ModuleType
 ) -> None:
     """
-    A conf naming a not-yet-existing [persistent-users] account must not
-    discard the whole reload. Packages ship such a conf and create the account
-    only in their postinst, which runs after the conf.d trigger has already
-    validated it; an atomic refusal would drop every other package's valid
-    actions too, until a later successful reload. The file must load, the
-    missing persistent user must contribute nothing, and a sibling conf's
-    action must still be applied.
+    A [persistent-users] account that does not exist is a broken security
+    carve-out, so privleapd FAILS CLOSED: the conf is a fatal parse error and
+    the entire reload is refused rather than loading a config whose hardening
+    hole is misconfigured. The atomic refusal -- one missing account discards
+    the whole reload, dropping sibling confs too -- is intended: privleap must
+    not run on with a misconfigured carve-out. Packages that ship such a conf
+    create the account in their preinst, before the conf is read, so a correct
+    install never trips this.
     """
 
-    print('== a missing persistent user does not discard other configs ==')
+    print('== a missing persistent user fails closed ==')
     user: str = current_username()
+
+    ## Parse level: a nonexistent persistent user is a FATAL error, not a
+    ## silently-dropped entry.
+    with ConfigDir(pl) as conf:
+        result: Any = parse(
+            pl, conf, '[persistent-users]\nUser=privleap-no-such-account\n'
+        )
+        results.check(
+            'a missing persistent user is a fatal parse error',
+            isinstance(result, str),
+        )
+        results.check(
+            'the error names the nonexistent account',
+            isinstance(result, str) and 'does not exist' in result,
+        )
+
+    ## Daemon whole-reload: the fatal conf refuses the ENTIRE reload, so a
+    ## sibling conf's valid action is not loaded either (fail closed, atomic).
     with ConfigDir(pl) as conf:
         saved: dict[str, Any] = {
             name: getattr(pld.PrivleapdGlobal, name)
@@ -789,6 +785,7 @@ def test_missing_persistent_user_does_not_discard_other_configs(
         }
         try:
             pld.PrivleapdGlobal.config_dir_list = [pl.Path(conf.path)]
+            pld.PrivleapdGlobal.action_list = []
             conf.write(
                 '10-missing-persistent.conf',
                 '[persistent-users]\nUser=privleap-no-such-account\n',
@@ -799,20 +796,15 @@ def test_missing_persistent_user_does_not_discard_other_configs(
                 f"AuthorizedUsers={user}\n",
             )
             results.check(
-                'the reload succeeds despite the missing persistent user',
-                pld.parse_config_files(),
+                'the reload is refused (fail closed)',
+                not pld.parse_config_files(),
             )
             results.expect_eq(
-                "the sibling conf's action is still loaded",
+                'no action is loaded when the reload is refused',
                 [
                     action.action_name
                     for action in pld.PrivleapdGlobal.action_list
                 ],
-                ['act-valid'],
-            )
-            results.expect_eq(
-                'the missing persistent user contributed no uid',
-                pld.PrivleapdGlobal.persistent_uid_list,
                 [],
             )
         finally:
@@ -995,7 +987,7 @@ def main() -> int:
     run_test(results, test_daemon_config_loading, pl, pld)
     run_test(
         results,
-        test_missing_persistent_user_does_not_discard_other_configs,
+        test_missing_persistent_user_fails_closed,
         pl,
         pld,
     )
