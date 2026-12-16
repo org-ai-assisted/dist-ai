@@ -1017,6 +1017,7 @@ def test_stdin_backpressure_bounds_the_daemon_buffer(
     ## stdin forwarding chunks the same way. Stay under it.
     chunk: bytes = b'x' * 3900
     sent: int = 0
+    send_errors: list[BaseException] = []
 
     def offer_stdin() -> None:
         ## A client-side session IGNORES send timeouts and retries (see
@@ -1025,49 +1026,67 @@ def test_stdin_backpressure_bounds_the_daemon_buffer(
         ## surface as an exception, so the offer runs in a thread the main
         ## thread bounds, not a loop waiting on a raise that never comes.
         nonlocal sent
-        with contextlib.suppress(OSError, ConnectionAbortedError, ValueError):
+        try:
             while sent < offer_bytes:
                 client.send_msg(pl.PrivleapCommClientStdinMsg(chunk))
                 sent += len(chunk)
+        except (OSError, ConnectionAbortedError):
+            ## Expected only during teardown, when the socket is closed under a
+            ## parked send.
+            pass
+        except BaseException as exc:  # pylint: disable=broad-exception-caught
+            ## Any OTHER failure (a broken fixture: a send_msg validation
+            ## ValueError, a renamed attribute) must FAIL the test, not die
+            ## silently in the thread and read as backpressure at sent == 0.
+            send_errors.append(exc)
 
     sender_thread: Thread = Thread(target=offer_stdin, daemon=True)
-    sender_thread.start()
-    ## Backpressure parks the sender well below the offer; an unbounded daemon
-    ## drains the socket, so the sender streams the whole 16 MiB and finishes.
-    ## 10s dwarfs the time to either park or stream that much locally.
-    sender_thread.join(timeout=10)
-    accepted: int = sent
-
-    sock_info.should_terminate = True
-    ## Wake the monitor if it is parked in epoll so it sees the flag; the pipe
-    ## may already be gone on a teardown race, which is harmless.
-    with contextlib.suppress(OSError):
-        os.write(term_write_fd, b'\0')
-    monitor_thread.join(timeout=15)
-    ## Best-effort teardown; the verdict is already decided, and a double close
-    ## or an already-reaped process is harmless. Closing the sockets also
-    ## unblocks the parked sender so it exits.
-    with contextlib.suppress(Exception):
-        action_process.kill()
-    with contextlib.suppress(Exception):
-        action_process.wait()
-    for one_sock in (client_sock, server_sock):
+    accepted: int = 0
+    try:
+        sender_thread.start()
+        ## Backpressure parks the sender well below the offer; an unbounded
+        ## daemon drains the socket, so the sender streams the whole 16 MiB and
+        ## finishes. 10s dwarfs the time to either park or stream that locally.
+        sender_thread.join(timeout=10)
+        accepted = sent
+    finally:
+        sock_info.should_terminate = True
+        ## Wake the monitor if it is parked in epoll so it sees the flag; the
+        ## pipe may already be gone on a teardown race, which is harmless.
         with contextlib.suppress(OSError):
-            one_sock.close()
-    for one_fd in (term_read_fd, term_write_fd):
-        with contextlib.suppress(OSError):
-            os.close(one_fd)
-    sender_thread.join(timeout=5)
+            os.write(term_write_fd, b'\0')
+        monitor_thread.join(timeout=15)
+        ## Best-effort teardown; a double close or an already-reaped process is
+        ## harmless. Closing the sockets also unblocks the parked sender.
+        with contextlib.suppress(Exception):
+            action_process.kill()
+        with contextlib.suppress(Exception):
+            action_process.wait()
+        for one_sock in (client_sock, server_sock):
+            with contextlib.suppress(OSError):
+                one_sock.close()
+        for one_fd in (term_read_fd, term_write_fd):
+            with contextlib.suppress(OSError):
+                os.close(one_fd)
+        sender_thread.join(timeout=5)
 
+    results.check(
+        'the stdin sender hit no unexpected error '
+        f'({send_errors[0] if send_errors else "none"})',
+        not send_errors,
+    )
     results.check(
         'the monitor thread stopped once told to terminate',
         not monitor_thread.is_alive(),
     )
+    ## 0 < accepted: a real backpressured sender parks only AFTER the daemon
+    ## has read ~1 MiB, so accepted == 0 means the fixture never sent (a broken
+    ## setup), not backpressure -- it must NOT read as a pass.
     results.check(
         'stdin backpressure bounds what the daemon will buffer '
         f'(accepted {accepted} of {offer_bytes} offered bytes, '
         f'bound {bound_bytes})',
-        accepted < bound_bytes,
+        0 < accepted < bound_bytes,
     )
 
 

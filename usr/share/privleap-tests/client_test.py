@@ -577,17 +577,22 @@ def test_leaprun_argument_handling(
 
     print('== leaprun rejects malformed command lines ==')
     user: str = current_username()
-    ## (argv, expected exit code): a usage error exits 2 per exit-codes.md; an
-    ## invalid signal name is a generic validation failure and exits 1.
-    bad_cases: list[tuple[list[str], int]] = [
-        (['leaprun'], 2),
-        (['leaprun', '--check'], 2),
-        (['leaprun', 'bad name'], 1),
-        (['leaprun', 'action-one', 'action-two'], 2),
-        (['leaprun', '--user-override-fakeroot-only', 'test-act-free'], 2),
+    ## (argv, expected exit code, stderr needle): a usage error exits 2 per
+    ## exit-codes.md; an invalid signal name is a generic validation failure
+    ## and exits 1. The needle, where given, proves the case was rejected for
+    ## its OWN reason, not a coincidental fallback -- an unrecognised
+    ## --user-override-fakeroot-only would become two positional actions and
+    ## ALSO exit 2 via print_usage, passing a generic check vacuously.
+    bad_cases: list[tuple[list[str], int, str]] = [
+        (['leaprun'], 2, ''),
+        (['leaprun', '--check'], 2, ''),
+        (['leaprun', 'bad name'], 1, ''),
+        (['leaprun', 'action-one', 'action-two'], 2, ''),
+        (['leaprun', '--user-override-fakeroot-only', 'test-act-free'], 2,
+         'is not legal'),
     ]
     with ClientSandbox(pl):
-        for argv, want in bad_cases:
+        for argv, want, needle in bad_cases:
             run: ClientRun = run_client(
                 leaprun, argv, _reset_leaprun(leaprun, user)
             )
@@ -606,6 +611,11 @@ def test_leaprun_argument_handling(
                 f"{label}: is rejected by leaprun, not by the missing daemon",
                 rejected_locally,
             )
+            if needle:
+                results.check(
+                    f"{label}: rejected for its own reason ('{needle}')",
+                    needle in run.stderr,
+                )
 
 
 def test_leaprun_action_run(

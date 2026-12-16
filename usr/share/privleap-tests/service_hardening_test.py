@@ -44,7 +44,11 @@ if os.path.isdir(_LIB) and _LIB not in sys.path:
 
 # pylint: disable=wrong-import-position
 from pl_testlib import Results  # noqa: E402
-from dist_ai_seccomp import service_lines, service_values  # noqa: E402
+from dist_ai_seccomp import (  # noqa: E402
+    service_lines,
+    service_values,
+    systemd_fields,
+)
 
 ## systemd's parse_boolean true spellings (case-insensitive).
 TRUE_VALUES = {'1', 'yes', 'y', 'true', 't', 'on'}
@@ -108,14 +112,27 @@ def main() -> int:
     else:
         with open(leapctl_path, encoding='utf-8') as handle:
             leapctl_lines = service_lines(handle.read())
-        prevent = service_values(leapctl_lines, 'RestartPreventExitStatus')
-        tokens = prevent[-1].split() if prevent else []
+        ## Model systemd: RestartPreventExitStatus= ACCUMULATES across repeated
+        ## assignments and an empty value clears the set. Tokenize exactly as
+        ## systemd does (ASCII whitespace only, via systemd_fields) -- Python's
+        ## str.split() also splits on U+00A0/form-feed, which systemd treats as
+        ## one invalid, ignored token, so a naive split would pass a unit
+        ## systemd actually rejects. The lint asserts the two NUMERIC permanent-
+        ## failure codes leapctl --create returns; spelling them as LSB status
+        ## names would need a name table and is out of scope (ours uses digits).
+        prevent_tokens: list[str] = []
+        for value in service_values(leapctl_lines, 'RestartPreventExitStatus'):
+            value_tokens = systemd_fields(value)
+            if not value_tokens:
+                prevent_tokens = []
+            else:
+                prevent_tokens += value_tokens
         results.check(
             'leapctl@.service prevents restart on exit 2 (nonexistent user)',
-            '2' in tokens)
+            '2' in prevent_tokens)
         results.check(
             'leapctl@.service prevents restart on exit 3 (disallowed user)',
-            '3' in tokens)
+            '3' in prevent_tokens)
 
     return results.report('privleap unit static lint')
 
