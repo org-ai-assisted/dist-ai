@@ -7,7 +7,7 @@
 
 ## style-ok: R-003  -- 3-space indent to match the ci/ siblings.
 
-## Regression test for ci/dm-apt-install-best-effort.sh.
+## Regression test for usr/bin/dm-apt-install-best-effort.
 ##
 ## WHY: `apt-get install` is atomic -- one unlocatable package aborts the whole batch, so a
 ## dm-consumer union that names a package absent from the host's suites would install
@@ -32,17 +32,17 @@ script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
 repo="${DIST_AI_REPO:-}"
 if [ -z "${repo}" ]; then
    candidate="${script_dir}/../../.."
-   if [ -f "${candidate}/ci/dm-apt-install-best-effort.sh" ] && [ -d "${candidate}/debian" ]; then
+   if [ -f "${candidate}/usr/bin/dm-apt-install-best-effort" ] && [ -d "${candidate}/debian" ]; then
       repo="$(cd -- "${candidate}" && pwd)"
    fi
 fi
 
-if [ -z "${repo}" ] || [ ! -f "${repo}/ci/dm-apt-install-best-effort.sh" ]; then
+if [ -z "${repo}" ] || [ ! -f "${repo}/usr/bin/dm-apt-install-best-effort" ]; then
    printf '%s\n' 'FATAL: dm-apt-install-best-effort-test: no dist-ai source tree (set DIST_AI_REPO).' >&2
    exit 1
 fi
 
-helper="${repo}/ci/dm-apt-install-best-effort.sh"
+helper="${repo}/usr/bin/dm-apt-install-best-effort"
 
 work_dir="$(mktemp --directory -- "${TMP}/dm-apt-install-best-effort-test.XXXXXX")"
 

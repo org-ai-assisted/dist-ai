@@ -5,7 +5,7 @@
 
 ## AI-Assisted
 
-## style-ok: R-003  -- 3-space indent to match the ci/ siblings.
+## style-ok: R-003  -- 3-space indent.
 
 ## Install the AVAILABLE subset of a package list, skipping + reporting the rest.
 ##

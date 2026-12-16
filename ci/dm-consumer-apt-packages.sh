@@ -136,9 +136,17 @@ while IFS= read -r -d '' cfg; do
 done <"${cfg_list}"
 
 ## Emit the (possibly partial) deduped, sorted union FIRST, so the caller can still provision
-## whatever WAS extractable. awk 'NF' (not grep -v '^$') so an EMPTY union exits 0, not grep's
-## no-match 1: an empty set is VALID (a repo-root with no declarations).
-sort -u -- "${all_pkgs}" | awk 'NF'
+## whatever WAS extractable. Validate each token to the Debian source-package-name charset
+## (>=2 chars, a lowercase letter or digit then only [a-z0-9+.-]) and DROP anything else to
+## stderr: a declared value is spliced into an `apt-get install` that runs as root, and apt
+## treats an argument containing '/' or ending '.deb' as a LOCAL PACKAGE FILE -- so an absolute
+## or relative path smuggled into apt-packages would install an unsigned local .deb (running its
+## maintainer scripts as root). awk (not grep -v '^$') so an EMPTY union still exits 0 rather
+## than grep's no-match 1: an empty set is VALID (a repo-root with no declarations).
+sort -u -- "${all_pkgs}" | awk '
+   /^[a-z0-9][a-z0-9+.-]+$/ { print; next }
+   NF { printf "WARN: dropping invalid apt-package name (not a Debian package name): %s\n", $0 > "/dev/stderr" }
+'
 
 ## THEN fail non-zero if ANY component's loader failed. Swallowing it (a bare `continue`)
 ## drops that component's packages while still exiting 0, so the caller cannot tell an

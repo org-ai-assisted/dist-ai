@@ -129,6 +129,23 @@ if grep --quiet --line-regexp -- 'make' "${out_file}" && \
    fail "a non-dist-ai-tests section leaked into the union"
 fi
 
+## ---- validation: path-like / non-package-name tokens are DROPPED -----------
+## apt-packages is spliced into a root `apt-get install`, and apt treats an argument containing
+## '/' or ending '.deb' as a LOCAL package FILE (running its maintainer scripts as root). The
+## aggregator must emit only Debian package names. Canary: before validation these flowed
+## straight through to the installed command.
+valid_root="${work_dir}/validate"
+root="${valid_root}"
+write_component 'evil' \
+   $'dist-ai-tests:\n  apt-packages: "gcc /home/user/evil.deb ./rel.deb BadName cbmc"\n'
+valid_out="$(bash -- "${aggregator}" "${valid_root}" 2>/dev/null)"
+## Exact match: only the two Debian package names survive; the path-like and uppercase tokens
+## (which apt would treat as local .deb files / reject) are dropped.
+valid_expected=$'cbmc\ngcc'
+if [ "${valid_out}" != "${valid_expected}" ]; then
+   fail "validation union mismatch -- expected $(printf '%q' "${valid_expected}"), got $(printf '%q' "${valid_out}")"
+fi
+
 ## ---- empty repo-root: a VALID empty union exits 0, not grep's no-match 1 ----
 ## The caller treats a non-zero exit as "extractor failed" and warns; an empty set
 ## must therefore be success, or every declaration-free tree reads as a failure.
