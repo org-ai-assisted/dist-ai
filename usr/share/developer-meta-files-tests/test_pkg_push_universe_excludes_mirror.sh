@@ -46,8 +46,11 @@ fail() {
 unset DM_GITHUB_MIRROR DM_PUSH_REMOTES_UNIVERSE
 
 ## Resolve + source the real CHECKOUT subject via the shared fragment. Gates the
-## checkout before it ships, so the installed /usr copy is NOT accepted
-## (dm_helper_allow_installed left unset).
+## checkout before it ships, so the installed /usr copy is explicitly NOT
+## accepted: 'false' pins checkout-only even if a leaked dm_helper_allow_installed
+## would otherwise enable the installed fallback (false coverage against the
+## shipped copy). A missing checkout then FATALs rather than silently passing.
+dm_helper_allow_installed='false'
 dm_helper_dir="$(cd -- "$(dirname -- "$(readlink --canonicalize -- "$0")")" && pwd)"
 # shellcheck source=../dist-ai-tests-common/dm-helper-source.bash
 source "${dm_helper_dir}/../dist-ai-tests-common/dm-helper-source.bash"
