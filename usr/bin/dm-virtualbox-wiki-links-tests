@@ -85,7 +85,7 @@ printf '%s\n' "script under test: ${script}"
 ## (page fetch + upload), keep the real write, and assert the file mw-edit
 ## receives is the content verbatim: no leading blank line, byte-identical.
 ## ---------------------------------------------------------------------------
-printf '%s\n' "" "[1] wiki tmpfile written verbatim (no leading blank line)"
+printf '%s\n' "" "[1] wiki page file written verbatim (no leading blank line)"
 save_src="$(sed -n '/^save_cached_page_to_wiki ()/,/^}/p' "${script}")"
 if [ -z "${save_src}" ]; then
    ## Anti-vacuous: the subject was renamed/refactored out from under us.
@@ -95,32 +95,35 @@ elif ! has overwrite; then
    env_unmet=$((env_unmet + 1))
 else
    eval "${save_src}"
-   wiki_capture="$(mktemp)"
+   wiki_repo="$(mktemp -d)"
    ## content the real write must reproduce verbatim.
    canary_content="CANARY_TOP_LINE
 second line
 third line"
    ## Collaborator stubs. shellcheck cannot see they are called from the
    ## eval'd save_cached_page_to_wiki, hence SC2317.
-   # shellcheck disable=SC2034  # WIKI_URL: consumed by the eval'd save_cached_page_to_wiki
-   WIKI_URL='https://example.com/w'
    # shellcheck disable=SC2317,SC2034  # wiki_content: set here, read by the code under test
    get_wiki_page_cached() { wiki_content="${canary_content}"; }
+   ## Stub the commit: the subject under test is the verbatim FILE WRITE into the
+   ## backup repo, not git. New wiki-edit style -- no live-wiki upload.
    # shellcheck disable=SC2317
-   mw-edit() { cp -- "$2" "${wiki_capture}"; }
-   save_cached_page_to_wiki 'SomePage' >/dev/null
-   cap_lead="$(leading_blank_lines "${wiki_capture}")"
-   ## Pass requires: the marker actually reached the file (anti-vacuous proof the
-   ## real write ran), zero leading blank lines, and byte-identical content
-   ## (command substitution strips the single trailing newline 'overwrite' adds).
-   if grep --quiet 'CANARY_TOP_LINE' "${wiki_capture}" \
-      && [ "${cap_lead}" -eq 0 ] \
+   git() { return 0; }
+   save_cached_page_to_wiki "${wiki_repo}" 'SomePage' >/dev/null
+   wiki_capture="${wiki_repo}/SomePage.mw"
+   ## Pass requires: the '.mw' file was actually written (anti-vacuous proof the
+   ## real write ran), the marker reached it, zero leading blank lines, and
+   ## byte-identical content (command substitution strips the single trailing
+   ## newline 'overwrite' adds).
+   if [ ! -f "${wiki_capture}" ]; then
+      fail "save_cached_page_to_wiki did not write the page '.mw' file"
+   elif grep --quiet 'CANARY_TOP_LINE' "${wiki_capture}" \
+      && [ "$(leading_blank_lines "${wiki_capture}")" -eq 0 ] \
       && [ "$(cat -- "${wiki_capture}")" = "${canary_content}" ]; then
-      pass "save_cached_page_to_wiki writes the page verbatim (no leading blank line, content intact)"
+      pass "save_cached_page_to_wiki writes the page file verbatim (no leading blank line, content intact)"
    else
-      fail "wiki page not written verbatim (leading blank lines=${cap_lead}); leading-newline/content regression on the uploaded page"
+      fail "wiki page file not written verbatim (leading blank lines=$(leading_blank_lines "${wiki_capture}")); leading-newline/content regression on the written .mw page"
    fi
-   safe-rm -f "${wiki_capture}"
+   safe-rm -rf "${wiki_repo}"
 fi
 
 ## ---------------------------------------------------------------------------
@@ -180,8 +183,8 @@ else
    vbox_macos_intel64_regex='x'
    # shellcheck disable=SC2034  # vbox_macos_arm64_regex: consumed by the eval'd main
    vbox_macos_arm64_regex='x'
-   # shellcheck disable=SC2034  # wiki_url_list: consumed by the eval'd main
-   wiki_url_list=('https://example.com/w')
+   # shellcheck disable=SC2034  # wiki_backup_repo: consumed by the eval'd main
+   wiki_backup_repo='/nonexistent-wiki-backup'
    derivative_maker_source_code_dir="$(mktemp -d)"
    ## Collaborator stubs (SC2317: called from the eval'd main). Empty scrape ->
    ## empty 'latest' URLs, which must trip the guard.
