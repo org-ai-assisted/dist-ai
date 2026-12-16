@@ -293,11 +293,6 @@ def rejection_cases(user: str) -> list[tuple[str, str, str]]:
             'Unrecognized key',
         ),
         (
-            'a persistent user that does not exist',
-            '[persistent-users]\nUser=privleap-no-such-account\n',
-            'does not exist',
-        ),
-        (
             'an action with no command',
             f"[action:act]\nAuthorizedUsers={user}\n",
             'No command configured for action',
@@ -490,6 +485,29 @@ TargetUser=privleap-no-such-account
                 'an action with an unresolvable target is dropped',
                 [action.action_name for action in result[0]],
                 [],
+            )
+
+        ## A persistent-user account that does not exist yet is likewise
+        ## skipped, not fatal: a package's privleap conf is unpacked (and the
+        ## conf.d trigger validates it) before the package's postinst creates
+        ## the account. The file still loads and a real sibling account in the
+        ## same section is still recorded.
+        result = parse(
+            pl,
+            conf,
+            f"""[persistent-users]
+User=privleap-no-such-account
+User={user}
+""",
+        )
+        if results.check(
+            'a config with an unresolvable persistent user parses',
+            not isinstance(result, str),
+        ):
+            results.expect_eq(
+                'a missing persistent user is dropped; the real one remains',
+                result[1],
+                [user_uid],
             )
 
 
@@ -722,6 +740,66 @@ def test_daemon_config_loading(
                 setattr(pld.PrivleapdGlobal, key, value)
 
 
+def test_missing_persistent_user_does_not_discard_other_configs(
+    results: Results, pl: ModuleType, pld: ModuleType
+) -> None:
+    """
+    A conf naming a not-yet-existing [persistent-users] account must not
+    discard the whole reload. Packages ship such a conf and create the account
+    only in their postinst, which runs after the conf.d trigger has already
+    validated it; an atomic refusal would drop every other package's valid
+    actions too, until a later successful reload. The file must load, the
+    missing persistent user must contribute nothing, and a sibling conf's
+    action must still be applied.
+    """
+
+    print('== a missing persistent user does not discard other configs ==')
+    user: str = current_username()
+    with ConfigDir(pl) as conf:
+        saved: dict[str, Any] = {
+            name: getattr(pld.PrivleapdGlobal, name)
+            for name in (
+                'config_dir_list',
+                'action_list',
+                'persistent_uid_list',
+                'allowed_uid_list',
+                'allowed_gid_list',
+                'expected_disallowed_uid_list',
+            )
+        }
+        try:
+            pld.PrivleapdGlobal.config_dir_list = [pl.Path(conf.path)]
+            conf.write(
+                '10-missing-persistent.conf',
+                '[persistent-users]\nUser=privleap-no-such-account\n',
+            )
+            conf.write(
+                '20-valid.conf',
+                f"[action:act-valid]\nCommand=true\n"
+                f"AuthorizedUsers={user}\n",
+            )
+            results.check(
+                'the reload succeeds despite the missing persistent user',
+                pld.parse_config_files(),
+            )
+            results.expect_eq(
+                "the sibling conf's action is still loaded",
+                [
+                    action.action_name
+                    for action in pld.PrivleapdGlobal.action_list
+                ],
+                ['act-valid'],
+            )
+            results.expect_eq(
+                'the missing persistent user contributed no uid',
+                pld.PrivleapdGlobal.persistent_uid_list,
+                [],
+            )
+        finally:
+            for key, value in saved.items():
+                setattr(pld.PrivleapdGlobal, key, value)
+
+
 def test_daemon_config_loading_with_no_files(
     results: Results, pl: ModuleType, pld: ModuleType
 ) -> None:
@@ -829,6 +907,12 @@ def main() -> int:
     run_test(results, test_duplicate_entries_are_collapsed, pl)
     run_test(results, test_secure_permission_check, pl)
     run_test(results, test_daemon_config_loading, pl, pld)
+    run_test(
+        results,
+        test_missing_persistent_user_does_not_discard_other_configs,
+        pl,
+        pld,
+    )
     run_test(results, test_daemon_config_loading_with_no_files, pl, pld)
     run_test(results, test_insecure_config_dir_is_ignored, pl, pld)
 
