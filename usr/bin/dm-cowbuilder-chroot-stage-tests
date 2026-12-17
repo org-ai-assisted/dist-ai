@@ -60,34 +60,47 @@ if [ ! -d "${DERIVATIVE_MAKER_DIR}" ]; then
   exit 77
 fi
 
-## Logical-line view: DROP whole-line comments FIRST, THEN join backslash continuations,
-## so a continuation-split command reads as one line while a whole-line comment cannot swallow
-## the next line through a trailing backslash. Order matters: joining first would glue a
-## `\`-terminated comment onto the following code line. Inline (trailing) comments are NOT
-## stripped here (that needs a bash parser); the per-check matchers below are instead anchored so
-## a trailing comment cannot satisfy them.
+## Logical-line view: DROP whole-line comments FIRST, THEN join backslash continuations, so a
+## continuation-split command reads as one line while a `\`-terminated whole-line comment cannot
+## swallow the following code line (join-first would glue the comment onto it). This is a HEURISTIC,
+## not a bash tokenizer: it does not strip INLINE (trailing) comments, and the inverse interleaving
+## (a code line whose continuation is immediately followed by a comment line) is out of scope -- no
+## build step writes either, and the per-check matchers below are anchored against the inline case.
 logical_lines() {
   grep --invert-match --extended-regexp '^[[:space:]]*#' -- "${1}" | sed -e ':a' -e '/\\$/{N;s/\\\n//;ba}'
 }
 
 ## check_runtime.bsh is staged iff some logical line is an ACTIVE cp/install copy (command word
-## cp/install, optionally behind the project's ${SUDO_TO_ROOT}/sudo prefix -- NOT a printf/echo
-## decoy whose argument merely spells 'cp', and NOT a `check_runtime_dist_source=...` assignment)
-## that references check_runtime.bsh AND a destination under ${base_folder}/usr/libexec/helper-scripts.
-## Order-independent on the file/dir target: a file-target copy names the dest file, a dir-target copy
-## names the file in the SOURCE -- both carry check_runtime.bsh + base_folder + the helper-scripts dir
-## somewhere on the line. Scope (honest): a copy behind a wrapper other than ${SUDO_TO_ROOT}/sudo is
-## not recognized (would need a bash parser).
+## cp/install, optionally behind the project's ${SUDO_TO_ROOT}/$SUDO_TO_ROOT/sudo[ options] prefix --
+## NOT a printf/echo decoy whose argument merely spells 'cp', NOT the `check_runtime_dist_source=...`
+## source assignment) whose destination is the chroot's check_runtime.bsh (file-target) OR the chroot
+## helper-scripts dir with check_runtime.bsh as the source (dir-target). The path tokens are
+## boundary-anchored so a near-miss (check_runtime.bsh.old, .../helper-scripts-NOT/, a .../README
+## leaf) does NOT match. Scope (HONEST heuristic, no bash/cp parser): this does not model cp argument
+## ORDER, so a copy whose check_runtime.bsh is a SOURCE being copied OUT (external destination) or a
+## multi-arg cp with the real destination elsewhere is NOT distinguished; and a copy behind a wrapper
+## other than ${SUDO_TO_ROOT}/sudo is not recognized. The regression this guards is accidental
+## removal/breakage of the staging line, not an adversarial lookalike.
 stages_check_runtime() {
-  ## Command word is cp/install, optionally behind a ${SUDO_TO_ROOT}/$SUDO_TO_ROOT/sudo prefix.
-  local copy_cmd_re='^[[:space:]]*(\$\{?SUDO_TO_ROOT\}?[[:space:]]+|sudo[[:space:]]+(--[[:space:]]+)?)?(cp|install)[[:space:]]'
+  ## Command word cp/install, optionally behind ${SUDO_TO_ROOT}/$SUDO_TO_ROOT/sudo + any -options.
+  local copy_cmd_re='^[[:space:]]*((\$\{?SUDO_TO_ROOT\}?|sudo)[[:space:]]+(-[^[:space:]]*[[:space:]]+)*)?(cp|install)[[:space:]]'
+  ## Token boundary: a quote, whitespace, or end-of-line (so .bsh.old / helper-scripts-NOT fail).
+  local b="([\"'[:space:]]|\$)"
+  ## File-target: destination IS the chroot check_runtime.bsh.
+  local file_re="/usr/libexec/helper-scripts/check_runtime\.bsh${b}"
+  ## Dir-target: check_runtime.bsh is the source, destination is the chroot helper-scripts dir.
+  local src_re="/check_runtime\.bsh${b}"
+  local dir_re="/usr/libexec/helper-scripts/${b}"
   local line
   while IFS= read -r line; do
     [[ "${line}" =~ ${copy_cmd_re} ]] || continue
-    [[ "${line}" == *check_runtime.bsh* ]] || continue
     [[ "${line}" == *base_folder* ]] || continue
-    [[ "${line}" == */usr/libexec/helper-scripts* ]] || continue
-    return 0
+    if [[ "${line}" =~ ${file_re} ]]; then
+      return 0
+    fi
+    if [[ "${line}" =~ ${src_re} ]] && [[ "${line}" =~ ${dir_re} ]]; then
+      return 0
+    fi
   done < <(logical_lines "${1}")
   return 1
 }
@@ -104,11 +117,18 @@ else
     "per-uid-runtime-mount hard-sources it; the chroot base has no helper-scripts, so it aborts 'cannot source check_runtime.bsh!'"
 fi
 
-## 2) The REAL invocation (identified by --mkdir-only) must neutralize HELPER_SCRIPTS_PATH -- inline
-##    empty assignment (''/""/bare) or env --unset -- so it resolves to the staged /usr copy, not the
-##    leaked host source path. The neutralizer is a PREFIX before `per-uid-runtime-mount`, so the
-##    match is restricted to that prefix: a trailing `# ...HELPER_SCRIPTS_PATH=...` comment on the
-##    invocation line (which logical_lines does not strip) cannot satisfy it.
+## 2) The REAL invocation (identified by --mkdir-only) must neutralize HELPER_SCRIPTS_PATH -- an empty
+##    inline assignment (''/""/bare) or an `env` unset (--unset=VAR, --unset VAR, -u VAR) -- so it
+##    resolves to the staged /usr copy, not the leaked host source path. The neutralizer is a PREFIX
+##    before `per-uid-runtime-mount`, so the match is restricted to that prefix: a trailing
+##    `# ...HELPER_SCRIPTS_PATH=...` comment (logical_lines keeps inline comments) cannot satisfy it.
+##    Each alternative is boundary-anchored so HELPER_SCRIPTS_PATH_OLD does not match. Scope (HONEST
+##    heuristic, no bash parser): the prefix is sliced at the first textual `per-uid-runtime-mount`
+##    and matched whole, so a neutralizer scoped to a PRECEDING command on the same logical line
+##    (`VAR="" other; mount`), a later assignment overriding an earlier empty one on the same simple
+##    command, or a decoy comment line carrying `per-uid-runtime-mount --mkdir-only` are NOT
+##    distinguished. The regression this guards is accidental loss of the neutralizer, not a crafted
+##    lookalike; the real invocation is a single `HELPER_SCRIPTS_PATH="" <binary> --mkdir-only`.
 if [ ! -r "${vbox_chroot_script}" ]; then
   check_fail "present checkout but ${vbox_chroot_script} is missing/unreadable"
 else
@@ -116,7 +136,9 @@ else
   mkdir_lines="$(grep --extended-regexp 'per-uid-runtime-mount' <<< "${vbox_lines}" | grep --extended-regexp -- '--mkdir-only' || true)"
   invoke_line="${mkdir_lines%%$'\n'*}"
   invoke_prefix="${invoke_line%%per-uid-runtime-mount*}"
-  neutralize_re="(^|[[:space:]])HELPER_SCRIPTS_PATH=(\"\"|'')?([[:space:]]|\$)|--unset=HELPER_SCRIPTS_PATH"
+  neutralize_re="(^|[[:space:]])HELPER_SCRIPTS_PATH=(\"\"|'')?([[:space:]]|\$)"
+  neutralize_re="${neutralize_re}|(^|[[:space:]])--unset[= ]HELPER_SCRIPTS_PATH([[:space:]]|\$)"
+  neutralize_re="${neutralize_re}|(^|[[:space:]])-u[[:space:]]+HELPER_SCRIPTS_PATH([[:space:]]|\$)"
   if [ -z "${invoke_line}" ]; then
     check_fail "no per-uid-runtime-mount --mkdir-only invocation in ${vbox_chroot_script}"
   elif grep --quiet --extended-regexp "${neutralize_re}" <<< "${invoke_prefix}"; then

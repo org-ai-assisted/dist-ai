@@ -138,6 +138,40 @@ run_guard "$(write_fixture \
   "HELPER_SCRIPTS_PATH='' /usr/libexec/helper-scripts/per-uid-runtime-mount --mkdir-only --path /run/flocker --uid \"dm-vbox-temp\"")"
 expect 0 "V2c: single-quoted empty assignment counts as neutralization (no false-fail)"
 
+## --- staging: a sudo invocation WITH options is a valid copy -> guard PASSES ---------------------
+run_guard "$(write_fixture \
+  "   sudo --non-interactive cp -- \"\${src}/check_runtime.bsh\" \"\${base_folder}/usr/libexec/helper-scripts/check_runtime.bsh\"" \
+  "${vbox_valid}")"
+expect 0 "staging: sudo with options is accepted (no false-red)"
+
+## --- staging: near-miss paths must NOT count (boundary-anchored) -> guard FAILS ------------------
+run_guard "$(write_fixture \
+  "   \${SUDO_TO_ROOT} cp -- \"\${src}/check_runtime.bsh.old\" \"\${base_folder}/usr/libexec/helper-scripts/\"" \
+  "${vbox_valid}")"
+expect 1 "staging: check_runtime.bsh.old is NOT check_runtime.bsh (no false-green)"
+run_guard "$(write_fixture \
+  "   \${SUDO_TO_ROOT} cp -- \"\${src}/check_runtime.bsh\" \"\${base_folder}/usr/libexec/helper-scripts/README\"" \
+  "${vbox_valid}")"
+expect 1 "staging: copy landing in README is NOT staging check_runtime.bsh (no false-green)"
+run_guard "$(write_fixture \
+  "   \${SUDO_TO_ROOT} cp -- \"\${src}/check_runtime.bsh\" \"\${base_folder}/usr/libexec/helper-scripts-NOT/\"" \
+  "${vbox_valid}")"
+expect 1 "staging: helper-scripts-NOT dir is NOT the chroot helper-scripts dir (no false-green)"
+
+## --- neutralization: --unset= is boundary-anchored and env space/-u forms count ------------------
+run_guard "$(write_fixture \
+  "${setup_valid}" \
+  'env --unset=HELPER_SCRIPTS_PATH_OLD /usr/libexec/helper-scripts/per-uid-runtime-mount --mkdir-only --path /run/flocker')"
+expect 1 "neutralization: --unset=HELPER_SCRIPTS_PATH_OLD does NOT neutralize (no false-pass)"
+run_guard "$(write_fixture \
+  "${setup_valid}" \
+  'env --unset HELPER_SCRIPTS_PATH /usr/libexec/helper-scripts/per-uid-runtime-mount --mkdir-only --path /run/flocker')"
+expect 0 "neutralization: env --unset VAR (space form) counts (no false-fail)"
+run_guard "$(write_fixture \
+  "${setup_valid}" \
+  'env -u HELPER_SCRIPTS_PATH /usr/libexec/helper-scripts/per-uid-runtime-mount --mkdir-only --path /run/flocker')"
+expect 0 "neutralization: env -u VAR counts (no false-fail)"
+
 printf '%s\n' "" "$(basename -- "$0"): ${pass} pass, ${fail} fail"
 [ "${fail}" -eq 0 ] || exit 1
 exit 0
