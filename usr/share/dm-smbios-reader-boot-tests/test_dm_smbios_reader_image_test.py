@@ -1297,3 +1297,42 @@ def test_no_root_shell_diagnostic_silent_is_generic():
     msg = m.no_root_shell_diagnostic("UEFI firmware\nBdsDxe: starting Boot0001\n")
     assert msg == "root serial shell (--test-console) never came up"
     assert "smbios" not in msg.lower()
+
+
+## --- login_user is a shell token: quoted everywhere, newline rejected --------
+## Guards the reviewdrain finding on the former raw-interpolated privleap ignore:
+## that path is gone (scoping now lives in systemcheck via --boot-test), and
+## login_user must never reach a shell unquoted.
+
+def test_cli_login_check_quotes_shell_metachars():
+    ## cli_login_check runs under `su -c` over the serial console; a metachar
+    ## login must become a byte-exact LITERAL token, never an expandable one.
+    ## 'root$x' would otherwise expand to 'root' and spoof the identity check.
+    m = _load_dm_image_test()
+    evil = 'root$x`id`"y'
+    got = m.cli_login_check(evil)
+    ## The account appears exactly once, shlex-quoted (single-quoted literal).
+    assert got == 'test "$(id -un)" = %s' % shlex.quote(evil)
+    assert shlex.quote(evil) in got
+    ## No raw, shell-active occurrence of the metachars outside the quoting.
+    assert '= root$x' not in got
+
+
+def test_su_payload_quotes_login_user():
+    ## The real su invocation must shlex-quote the account (no raw interpolation).
+    source = HARNESS.read_text(encoding='utf-8')
+    assert 'su - %s -c %s" % (shlex.quote(args.login_user)' in source, \
+        'su payload must shlex.quote the login account'
+
+
+def test_login_user_newline_rejected(monkeypatch):
+    ## A newline in --login-user is nonsense and a future unquoted use would split
+    ## it; fail closed at parse time with SETUP(2), matching --run.
+    m = _load_dm_image_test()
+    monkeypatch.setattr(
+        m.sys, 'argv',
+        ['dm-smbios-reader-image-test', '--disk', '/x.qcow2',
+         '--login-user', 'user\nextra'])
+    with pytest.raises(SystemExit) as exc:
+        m.parse_args()
+    assert exc.value.code == SETUP_RC

@@ -618,5 +618,38 @@ class TestCheckManDetachesPtyFds(SystemcheckTestBase):
             'man stderr must be detached to /dev/null, not the inherited (pty) fd')
 
 
+class TestBootTestFlagEnabled(SystemcheckTestBase):
+    """dm-smbios-reader-image-test enables systemcheck's --boot-test tolerances.
+
+    The benign privleap handshake artifact (get_client_initial_msg ERROR for the
+    su-from-debug-shell login) is tolerated by systemcheck's own
+    systemcheck_boot_test_journal_tolerance, which is gated on --boot-test AND a
+    non-root login. The harness must therefore PASS --boot-test, or check 8
+    fails every non-root leg again. This guards that coupling statically.
+
+    The account scoping + benign-message knowledge deliberately live in
+    systemcheck, NOT here -- so the harness must NOT carry a privleapd-account
+    --journal-ignore-fixed anymore.
+    """
+
+    def _harness_text(self) -> str:
+        path = os.path.normpath(os.path.join(
+            os.path.dirname(os.path.abspath(__file__)),
+            '..', 'dm-smbios-reader-boot-tests', 'dm-smbios-reader-image-test'))
+        return read(path)
+
+    def test_boot_test_flag_passed(self) -> None:
+        self.assertIn(
+            'systemcheck_cmd += " --boot-test"', self._harness_text(),
+            'harness must enable systemcheck --boot-test or check 8 refails')
+
+    def test_no_privleapd_account_ignore_left_in_harness(self) -> None:
+        ## The account-scoped handshake ignore moved into systemcheck; a leftover
+        ## here would mean the complexity was duplicated, not relocated.
+        self.assertNotIn(
+            'get_client_initial_msg', self._harness_text(),
+            'privleapd handshake ignore must live in systemcheck, not the harness')
+
+
 if __name__ == '__main__':
     unittest.main()
