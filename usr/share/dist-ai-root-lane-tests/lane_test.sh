@@ -107,21 +107,44 @@ if type -P yq >/dev/null; then
       "${ord}/comp/.github"
    ord_calls="${ord}/sudo-calls"
    ## Recording sudo shim: log $* (all args), exit 0 -- every privileged step becomes
-   ## a logged no-op, so the log is the real call ORDER. ord_calls is a mktemp path.
-   printf '%s\n' '#!/bin/bash' "printf '%s\\n' \"\$*\" >> '${ord_calls}'" 'exit 0' \
+   ## a logged no-op, so the log is the real call ORDER. The log path is passed via the
+   ## environment (ORD_CALLS), NOT baked into the script text: a baked path containing a
+   ## "'" would break out of the single quotes, so env-passing removes that whole
+   ## injection/quoting class.
+   ## SC2016: '$*'/'${ORD_CALLS}' are DELIBERATELY literal -- they must expand in the
+   ## generated shim at ITS runtime, not here.
+   # shellcheck disable=SC2016
+   printf '%s\n' \
+      '#!/bin/bash' \
+      'printf "%s\n" "$*" >> "${ORD_CALLS}"' \
+      'exit 0' \
       > "${ord}/fakebin/sudo"
    chmod 0755 -- "${ord}/fakebin/sudo"
    printf '%s\n' 'dist-ai-tests:' '  apt-packages: "foo-pkg"' \
       > "${ord}/comp/.github/dm-consumer.yml"
    ## security-misc ships a real '-tests-root' runner, so main() reaches both the link
    ## and the install; the recording shim keeps every sudo step a logged no-op.
+   ## Drives the REAL lane in place (no synthetic copy), so it inherits the global
+   ## dist-ai-suite assumption of a sane checkout path AND $TMPDIR -- no '=' (which the
+   ## lane's own assert_env_safe_path would legitimately refuse) and no ':' (which the
+   ## PATH prepend below cannot carry). The literal-path guard assertions above cover
+   ## assert_env_safe_path's '='-in-path behavior independently of this path.
    PATH="${ord}/fakebin:${PATH}" \
+   ORD_CALLS="${ord_calls}" \
    DIST_AI_ROOT_COMPONENT='security-misc' \
    DIST_AI_ROOT_COMPONENT_ROOT="${ord}/comp" \
    DIST_AI_ROOT_HELPER_SCRIPTS="${ord}/hs" \
    bash -- "${lane}" >/dev/null 2>&1 || true
-   ord_hs="$(grep -n 'dist-ai-tests-ci-hs-runtime.sh' "${ord_calls}" 2>/dev/null | head -1 | cut -d: -f1)"
-   ord_inst="$(grep -n 'dm-apt-install-best-effort' "${ord_calls}" 2>/dev/null | head -1 | cut -d: -f1)"
+   ## '|| true' is REQUIRED on each PLAIN assignment (no 'local' to mask it): a no-match
+   ## grep exits 1, and under errexit+pipefail+inherit_errexit that aborts this whole
+   ## script at a bare 'exit 1' with NO 'FAIL' line -- so a legitimately absent install
+   ## call (Go yq yielding an empty apt list, or a real ordering regression dropping the
+   ## install) would KILL the test instead of REPORTING the failure it exists to catch.
+   ## Empty -> hs_before_install false -> clean FAIL. Anchor each match to the leading
+   ## '/' of the invoked absolute path so a substring in another logged arg cannot
+   ## cross-match the wrong line.
+   ord_hs="$(grep -n '/dist-ai-tests-ci-hs-runtime.sh' "${ord_calls}" 2>/dev/null | head -1 | cut -d: -f1 || true)"
+   ord_inst="$(grep -n '/dm-apt-install-best-effort' "${ord_calls}" 2>/dev/null | head -1 | cut -d: -f1 || true)"
    hs_before_install() {
       [ -n "${ord_hs}" ] && [ -n "${ord_inst}" ] && [ "${ord_hs}" -lt "${ord_inst}" ]
    }
