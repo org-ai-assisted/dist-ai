@@ -147,6 +147,17 @@ check 'inherited dist_build_slot=bar -> reaches the build (bar)' "${rc}"
 rc=0; [ "$(cat -- "${DMBO_COW}")" = "/var/cache/pbuilder/${me_user}/bar" ] || rc=1
 check 'inherited dist_build_slot=bar -> cowbuilder slot-qualified (env footgun closed)' "${rc}"
 
+## --- inherited dist_build_slot with a TRAVERSAL value must be rejected (not routed into paths) ----
+## An inherited value skips the --build-slot parse-time guard; it still flows into the root-run
+## cowbuilder path + the listing glob, so a '..' / '../x' / '.' must exit 2 before the build spine.
+for bad in "../x" ".." "."; do
+  run_main_slot "${bad}"
+  rc=0
+  [ "${MAIN_RC}" -eq 2 ] || rc=1
+  [ ! -s "${DMBO_ARGV}" ] || rc=1
+  check "inherited dist_build_slot='${bad}' -> rejected (exit 2, spine not reached)" "${rc}"
+done
+
 ## --- invalid slot names rejected, build spine NOT reached -----------------------------------------
 for bad in "../x" "-x" ""; do
   run_main --build-slot "${bad}"

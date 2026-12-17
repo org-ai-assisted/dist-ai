@@ -611,6 +611,18 @@ main() {
    ## inherited dist_build_slot): without this the explicit per-user value silently DEFEATS slot
    ## isolation for cowbuilder (the footgun), while output/apt were already slotted.
    local effective_slot="${build_slot:-${dist_build_slot:-}}"
+   ## --build-slot is validated at parse time, but an INHERITED dist_build_slot is not -- and it
+   ## flows into a root-run cowbuilder path below AND the image-listing glob. Re-validate the
+   ## effective slot with the same rule so a traversal value (e.g. '..', '../otheruser', '.')
+   ## cannot escape the per-user cowbuilder cache or list images outside the build output root.
+   if [ -n "${effective_slot}" ]; then
+      case "${effective_slot}" in
+         -* | *[!A-Za-z0-9_-]*)
+            printf '%s\n' "${me}: ERROR: dist_build_slot '${effective_slot}' is invalid: use [A-Za-z0-9_-] only, non-empty, no leading '-'" >&2
+            exit 2
+            ;;
+      esac
+   fi
    export cowbuilder_cache_dir="/var/cache/pbuilder/${build_user}${effective_slot:+/${effective_slot}}"
    ## This is a test/install build on a host with NO release-server credentials; a failed
    ## dm-upload-images connection retries with linear backoff for ~7h. A real upload is an
