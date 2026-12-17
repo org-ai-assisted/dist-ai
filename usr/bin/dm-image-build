@@ -402,6 +402,23 @@ main() {
       exit 2
    fi
 
+   ## Resolve + validate the effective build slot HERE, right after argument parsing, so it is
+   ## checked on EVERY path including read-only --check-only (which exits below, before the build
+   ## block). --build-slot is parse-validated, but an INHERITED dist_build_slot is not -- and it
+   ## flows into the root-run cowbuilder cache path and the image-listing glob. Reject a traversal
+   ## value (e.g. '..', '../otheruser', '.') with the same rule so it cannot escape the per-user
+   ## cowbuilder cache or list images outside the build output root. --build-slot takes precedence
+   ## over an inherited dist_build_slot.
+   local effective_slot="${build_slot:-${dist_build_slot:-}}"
+   if [ -n "${effective_slot}" ]; then
+      case "${effective_slot}" in
+         -* | *[!A-Za-z0-9_-]*)
+            printf '%s\n' "${me}: ERROR: dist_build_slot '${effective_slot}' is invalid: use [A-Za-z0-9_-] only, non-empty, no leading '-'" >&2
+            exit 2
+            ;;
+      esac
+   fi
+
    if [ "${EUID}" = "0" ]; then
       printf '%s\n' "${me}: ERROR: do NOT run as root -- dm's root_check refuses it; run as a sudo-capable NON-root user." >&2
       exit 2
@@ -609,20 +626,8 @@ main() {
    ## dist_build_slot branch), keeping it per-user so two users never clobber the shared
    ## /var/cache/pbuilder base.cow. Qualify it by the effective slot too (--build-slot, else an
    ## inherited dist_build_slot): without this the explicit per-user value silently DEFEATS slot
-   ## isolation for cowbuilder (the footgun), while output/apt were already slotted.
-   local effective_slot="${build_slot:-${dist_build_slot:-}}"
-   ## --build-slot is validated at parse time, but an INHERITED dist_build_slot is not -- and it
-   ## flows into a root-run cowbuilder path below AND the image-listing glob. Re-validate the
-   ## effective slot with the same rule so a traversal value (e.g. '..', '../otheruser', '.')
-   ## cannot escape the per-user cowbuilder cache or list images outside the build output root.
-   if [ -n "${effective_slot}" ]; then
-      case "${effective_slot}" in
-         -* | *[!A-Za-z0-9_-]*)
-            printf '%s\n' "${me}: ERROR: dist_build_slot '${effective_slot}' is invalid: use [A-Za-z0-9_-] only, non-empty, no leading '-'" >&2
-            exit 2
-            ;;
-      esac
-   fi
+   ## isolation for cowbuilder (the footgun), while output/apt were already slotted. effective_slot
+   ## was resolved + validated right after argument parsing above.
    export cowbuilder_cache_dir="/var/cache/pbuilder/${build_user}${effective_slot:+/${effective_slot}}"
    ## This is a test/install build on a host with NO release-server credentials; a failed
    ## dm-upload-images connection retries with linear backoff for ~7h. A real upload is an

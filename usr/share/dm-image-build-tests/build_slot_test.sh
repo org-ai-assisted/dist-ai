@@ -158,6 +158,17 @@ for bad in "../x" ".." "."; do
   check "inherited dist_build_slot='${bad}' -> rejected (exit 2, spine not reached)" "${rc}"
 done
 
+## --- the inherited-slot check runs on the read-only --check-only path too -------------------------
+## Regression: the effective-slot validation sits BEFORE the --check-only early exit, so an inherited
+## traversal value fails CONSISTENTLY whether or not a build follows. Previously the check lived in
+## the build block (after the --check-only exit), so `--check-only` wrongly reported args "validated"
+## and exited 0 for the same invalid value a real build rejected.
+run_main_slot "../x" --check-only
+rc=0
+[ "${MAIN_RC}" -eq 2 ] || rc=1
+[ ! -s "${DMBO_ARGV}" ] || rc=1
+check 'inherited dist_build_slot=../x + --check-only -> rejected (exit 2, not a false "validated")' "${rc}"
+
 ## --- invalid slot names rejected, build spine NOT reached -----------------------------------------
 for bad in "../x" "-x" ""; do
   run_main --build-slot "${bad}"
