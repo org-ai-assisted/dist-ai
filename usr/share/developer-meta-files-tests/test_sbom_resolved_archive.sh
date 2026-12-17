@@ -683,6 +683,31 @@ else
    fail "sbom_archive_commit committed staging residue (or dropped the real SBOM)"
 fi
 
+## Foreign-file exclusion: sbom_archive_commit stages and commits ONLY its own artifacts (the
+## flat SBOMs plus the .gitignore), never an unrelated file that happens to sit in the archive
+## -- whether merely present (untracked) or ALREADY STAGED in the index (e.g. left by an aborted
+## prior run). This is NOT the staging-residue case above: 'notes.txt'/'staged.txt' are not
+## matched by the '.dm-sbom-stage.*' ignore rule, so only the path-scoped add+commit keeps them
+## out. Old 'git add --all' + unscoped commit swept both into the SBOM commit.
+foreign_archive="${workdir}/foreign-archive"
+mkdir --parents -- "${foreign_archive}"
+printf '%s' '{"real":true}' > "${foreign_archive}/real_3.0_all.cdx.json"
+printf '%s' 'operator note' > "${foreign_archive}/notes.txt"
+git -C "${foreign_archive}" init --quiet
+printf '%s' 'staged junk' > "${foreign_archive}/staged.txt"
+git -C "${foreign_archive}" add -- staged.txt
+DEBFULLNAME='Test' DEBEMAIL='test@example.com' \
+   sbom_archive_commit "${foreign_archive}" "sbom: foreign-file test"
+## Inspect the COMMIT (HEAD tree); capture outside the 'if' so a non-zero git exit trips errexit.
+foreign_head="$(git -C "${foreign_archive}" ls-tree -r --name-only HEAD)"
+if grep --quiet --line-regexp --fixed-strings 'real_3.0_all.cdx.json' <<< "${foreign_head}" \
+      && ! grep --quiet --line-regexp --fixed-strings 'notes.txt' <<< "${foreign_head}" \
+      && ! grep --quiet --line-regexp --fixed-strings 'staged.txt' <<< "${foreign_head}"; then
+   pass "sbom_archive_commit commits only its own SBOMs, excluding foreign untracked/staged files"
+else
+   fail "sbom_archive_commit committed an unrelated file (notes.txt or staged.txt)"
+fi
+
 ## Empty archive_dir must be REJECTED, not silently rewritten to "${PWD}/" and published into
 ## the cwd. Run in a throwaway cwd so a regression pollutes only the scratch dir, not $PWD.
 empty_cwd="${workdir}/empty-archive-cwd"
