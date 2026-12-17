@@ -67,13 +67,15 @@ logical_lines() {
   sed -e ':a' -e '/\\$/{N;s/\\\n//;ba}' -- "${1}" | grep --invert-match --extended-regexp '^[[:space:]]*#'
 }
 
-## 1) check_runtime.bsh is COPIED INTO the chroot helper-scripts dir (dest under
-##    ${base_folder}/usr/libexec/helper-scripts), not merely named in a comment.
+## 1) check_runtime.bsh is COPIED INTO the chroot helper-scripts dir by an ACTIVE
+##    copy op (cp/install) whose destination is under
+##    ${base_folder}/usr/libexec/helper-scripts -- not merely named in a comment
+##    or a non-staging line (a printf of the path must NOT satisfy this).
 if [ ! -r "${cowbuilder_setup_file}" ]; then
   check_fail "present checkout but ${cowbuilder_setup_file} is missing/unreadable"
 else
   setup_lines="$(logical_lines "${cowbuilder_setup_file}")"
-  if grep --quiet --extended-regexp 'base_folder.*/usr/libexec/helper-scripts/check_runtime\.bsh' <<< "${setup_lines}"; then
+  if grep --quiet --extended-regexp '(^|[[:space:]])(cp|install)[[:space:]].*base_folder.*/usr/libexec/helper-scripts/check_runtime\.bsh' <<< "${setup_lines}"; then
     check_pass "1300_cowbuilder-setup stages check_runtime.bsh into the chroot"
   else
     check_fail "1300_cowbuilder-setup does NOT stage check_runtime.bsh into the chroot" \
