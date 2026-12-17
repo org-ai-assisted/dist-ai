@@ -651,9 +651,12 @@ main() {
    ## pattern (always >=1, since a build produces only a subset) reaches `ls` as a literal arg,
    ## `ls` exits nonzero, and under pipefail that prints a false "no image found" even when
    ## another kind matched. Collect into an array, then list / report on the count.
+   ## Slot-qualify the base too: --build-slot (or an inherited dist_build_slot) nests output one
+   ## directory deeper (derivative-binary/<slot>/<flavor_arch>/<image>), so a bare two-level glob
+   ## would miss a SUCCESSFUL slotted build and print a false "no image found".
    local -a built_images
    shopt -s nullglob
-   built_images=( "${HOME}/derivative-binary/"*/*.{iso,ova,qcow2,img,raw} )
+   built_images=( "${HOME}/derivative-binary${effective_slot:+/${effective_slot}}/"*/*.{iso,ova,qcow2,img,raw} )
    shopt -u nullglob
    if [ "${#built_images[@]}" -gt 0 ]; then
       # shellcheck disable=SC2012  ## display-only newest-first listing; build-controlled filenames

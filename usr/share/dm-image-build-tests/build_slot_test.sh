@@ -156,6 +156,30 @@ for bad in "../x" "-x" ""; do
   check "--build-slot '${bad}' -> rejected (exit 2, spine not reached)" "${rc}"
 done
 
+## run_main_listing SLOT_DIR ARGS...: pre-create a fake ${HOME}/derivative-binary[/SLOT]/<flavor>/img
+## tree, run main() with that HOME (build spine stubbed -> build_rc 0), and capture the post-build
+## image listing (stdout) into MAIN_OUT. Proves the listing glob matches the ACTUAL output depth --
+## a slot nests one directory deeper (derivative-binary/<slot>/<flavor>/img), so a bare two-level
+## glob would miss a SUCCESSFUL slotted build and print a false "no image found".
+run_main_listing() {
+  local slot_dir="$1"; shift
+  local fakehome="${work}/home"
+  safe-rm --recursive --force -- "${fakehome}"
+  local img_dir="${fakehome}/derivative-binary${slot_dir:+/${slot_dir}}/kicksecure-lxqt_amd64"
+  mkdir -p -- "${img_dir}"
+  true > "${img_dir}/Kicksecure.iso"
+  MAIN_RC=0
+  MAIN_OUT="$( export HOME="${fakehome}"; unset dist_build_slot; main --dir "${fakedir}" "$@" 2>/dev/null )" || MAIN_RC=$?
+}
+
+## --- post-build listing finds the (slot-nested) image -- no false "no image found" ---------------
+run_main_listing foo --build-slot foo
+rc=0; case "${MAIN_OUT}" in *"/derivative-binary/foo/kicksecure-lxqt_amd64/Kicksecure.iso"*) ;; *) rc=1 ;; esac
+check '--build-slot foo -> listing finds the slot-nested image (glob depth matches output)' "${rc}"
+run_main_listing ""
+rc=0; case "${MAIN_OUT}" in *"/derivative-binary/kicksecure-lxqt_amd64/Kicksecure.iso"*) ;; *) rc=1 ;; esac
+check 'default -> listing finds the unslotted image (default depth unbroken)' "${rc}"
+
 ## --- composes with --release-set (orthogonal; NOT mutually exclusive) -----------------------------
 run_main --build-slot rel --release-set
 rc=0; [ "${MAIN_RC}" -eq 0 ] || rc=1
