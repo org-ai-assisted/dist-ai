@@ -49,9 +49,10 @@ consumer_apt_packages() {
    out_file="$(mktemp)"
    ## dm-consumer-load.sh reads ./.github/dm-consumer.yml and writes key=value to
    ## $GITHUB_OUTPUT; run it in the component checkout with a private output file.
-   ## Capture rc rather than let a loader failure abort under errexit (which would
-   ## also leak out_file): always remove the temp file, warn + return empty on
-   ## failure so the baseline install still proceeds.
+   ## Capture rc rather than let the subshell abort under errexit (which would leak
+   ## out_file): always remove the temp file first, then fail closed. The config is
+   ## present (checked above), so a loader failure is genuine -- propagate it rather
+   ## than install an empty dep list (a CI false-green).
    (
       cd -- "${comp_root}"
       GITHUB_OUTPUT="${out_file}" bash -- "${loader}" 'dist-ai-tests' '' 'apt-packages'
@@ -61,8 +62,8 @@ consumer_apt_packages() {
    line="$(grep -m1 -- '^apt_packages=' "${out_file}" || true)"
    safe-rm --force -- "${out_file}"
    if [ "${rc}" -ne 0 ]; then
-      printf '%s\n' "WARN: dm-consumer-load failed (rc ${rc}) for '${comp_root}'; no component apt deps installed." >&2
-      return 0
+      printf '%s\n' "ERROR: dm-consumer-load failed (rc ${rc}) for '${comp_root}'; failing the lane (config present, loader failure is genuine)." >&2
+      return "${rc}"
    fi
    printf '%s' "${line#apt_packages=}"
 }

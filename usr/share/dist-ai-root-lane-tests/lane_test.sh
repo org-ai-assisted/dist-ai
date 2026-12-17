@@ -43,6 +43,9 @@ check() {
    fi
 }
 
+## Invert a command's status so 'check' can assert an EXPECTED non-zero exit.
+expect_nonzero() { ! "$@"; }
+
 ## -- source-able contract: the foot guard must NOT run main on source --
 # shellcheck source=../../../ci/dist-ai-root-lane.sh disable=SC1091
 source "${lane}"
@@ -88,6 +91,16 @@ if type -P yq >/dev/null; then
       > "${cfg}/.github/dm-consumer.yml"
    out="$(consumer_apt_packages "${cfg}" "${dist_ai_root}")"
    check 'dm-consumer.yml apt-packages parsed' test "${out}" = 'foo-pkg bar-pkg'
+
+   ## Malformed dm-consumer.yml (file PRESENT) -> the loader (yq) exits non-zero ->
+   ## fail closed: a genuine loader failure must propagate, never a silent empty dep
+   ## list (CI false-green). Call in-shell (not "$(...)") so the errexit-on test
+   ## shell does not abort on the expected non-zero before 'check' evaluates it.
+   bad="${work}/bad-cfg"
+   mkdir --parents -- "${bad}/.github"
+   printf '%s\n' 'a: b: c' > "${bad}/.github/dm-consumer.yml"
+   check 'malformed dm-consumer.yml -> fail closed (non-zero)' \
+      expect_nonzero consumer_apt_packages "${bad}" "${dist_ai_root}"
 else
    printf '%s\n' "note: yq absent; skipping the dm-consumer.yml parse assertion" >&2
 fi
