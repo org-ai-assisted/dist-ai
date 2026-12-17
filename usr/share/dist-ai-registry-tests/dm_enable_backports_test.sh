@@ -5,7 +5,7 @@
 
 ## AI-Assisted
 
-## Regression test for ci/dm-enable-backports.sh, the root actuator that enables the
+## Regression test for usr/bin/dm-enable-backports, the root actuator that enables the
 ## trixie-backports apt suite on a provisioned sandbox target so a backports-only test dep
 ## (e.g. debsbom) is locatable.
 ##
@@ -48,17 +48,17 @@ script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
 repo="${DIST_AI_REPO:-}"
 if [ -z "${repo}" ]; then
   candidate="${script_dir}/../../.."
-  if [ -f "${candidate}/ci/dm-enable-backports.sh" ] && [ -d "${candidate}/debian" ]; then
+  if [ -f "${candidate}/usr/bin/dm-enable-backports" ] && [ -d "${candidate}/debian" ]; then
     repo="$(cd -- "${candidate}" && pwd)"
   fi
 fi
 
-if [ -z "${repo}" ] || [ ! -f "${repo}/ci/dm-enable-backports.sh" ]; then
+if [ -z "${repo}" ] || [ ! -f "${repo}/usr/bin/dm-enable-backports" ]; then
   printf '%s\n' 'FATAL: dm-enable-backports-test: no dist-ai source tree (set DIST_AI_REPO).' >&2
   exit 1
 fi
 
-enabler="${repo}/ci/dm-enable-backports.sh"
+enabler="${repo}/usr/bin/dm-enable-backports"
 
 work_dir="$(mktemp --directory -- "${TMP}/dm-enable-backports-test.XXXXXX")"
 

@@ -5,6 +5,8 @@
 
 ## AI-Assisted
 
+## style-ok: R-003  -- 3-space indent.
+
 ## Enable the trixie-backports apt suite, then refresh the apt index. Mirrors the CI
 ## step (developer-meta-files .github/workflows/reusable-dist-ai-tests.yml "Enable
 ## trixie-backports") so the local/VM full run installs a backports-only test dep
