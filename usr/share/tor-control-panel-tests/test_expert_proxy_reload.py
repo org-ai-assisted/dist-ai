@@ -18,8 +18,7 @@ the saved values and enabled. On the pre-fix code they are blank and disabled.
 """
 
 import copy
-import unittest
-from unittest import mock
+from unittest import TestCase, main, mock
 
 import tcp_testlib
 from tor_control_panel import tor_control_panel_lib as tcpl
@@ -40,7 +39,7 @@ def _socks5_torrc() -> str:
     return tcpl.tcpl_gen_torrc_contents(info)
 
 
-class TestExpertProxyReload(unittest.TestCase):
+class TestExpertProxyReload(TestCase):
     def test_saved_socks5_proxy_fields_populated_and_enabled(self):
         with tcp_testlib.sandbox(initial_torrc=_socks5_torrc()), \
              tcp_testlib.no_modal(), \
@@ -60,6 +59,31 @@ class TestExpertProxyReload(unittest.TestCase):
         self.assertTrue(host_enabled)
         self.assertTrue(user_enabled)
 
+    def test_none_proxy_resets_widget_clearing_stale_fields(self):
+        ## With tor_conf_info.proxy_type None, sync_config_info must reset the
+        ## widget's internal type too, so stale host/credentials from a
+        ## cancelled/rejected proxy edit are cleared and disabled -- not left
+        ## populated (a credential-hygiene gap, mirror of the saved-proxy bug).
+        with tcp_testlib.sandbox(), tcp_testlib.no_modal(), \
+             mock.patch.object(tcp_priv.TcpTorMonitor, 'start_watch',
+                               lambda self: None):
+            dialog = ExpertModeDialog()
+            self.assertIsNone(dialog.tor_conf_info.proxy_type)
+            ## Simulate a user having configured a SOCKS5 proxy in the widget.
+            widget = dialog.proxy_config_widget
+            widget.set_proxy_type(tcpl.tcpl_proxy_type_socks5_str)
+            widget.set_host('10.0.0.9')
+            widget.set_user('alice')
+            ## Reloading from the (proxyless) config must clear it.
+            dialog.sync_config_info()
+            proxy_type = widget.proxy_type
+            host = widget.get_host()
+            host_enabled = widget.proxy_host_line_edit.isEnabled()
+
+        self.assertEqual(proxy_type, tcpl.tcpl_proxy_type_none_str)
+        self.assertEqual(host, '')
+        self.assertFalse(host_enabled)
+
 
 if __name__ == '__main__':
-    unittest.main()
+    main()

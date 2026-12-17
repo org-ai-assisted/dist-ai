@@ -23,9 +23,8 @@ the async network-test launch is made to raise. anon-dns-remove must still run.
 import copy
 import io
 import subprocess
-import unittest
 from pathlib import Path
-from unittest import mock
+from unittest import TestCase, main, mock
 
 import tcp_testlib
 from tor_control_panel import tor_control_panel_lib as tcpl
@@ -64,7 +63,7 @@ class _NetTestProc:
         return 0
 
 
-class TestConnectionCheckDns(unittest.TestCase):
+class TestConnectionCheckDns(TestCase):
     def test_dns_restored_when_network_test_launch_raises(self):
         calls: list = []
 
@@ -126,6 +125,49 @@ class TestConnectionCheckDns(unittest.TestCase):
 
         self.assertEqual(emitted, [('absent', 'dns remove failed')])
 
+    def test_remove_failure_with_no_output_still_reported(self):
+        ## A nonzero anon-dns-remove with EMPTY stdout/stderr (signal kill,
+        ## silent failure) must still be reported, keyed off the return code --
+        ## not swallowed because the message happened to be empty.
+        emitted: list = []
+
+        def sync_remove_fails_silent(
+            task_name: str,
+        ) -> subprocess.CompletedProcess:
+            if task_name == 'anon-dns-remove':
+                return subprocess.CompletedProcess(
+                    args=[task_name], returncode=1, stdout='', stderr=''
+                )
+            return _ok(task_name)
+
+        checker = tcp_basic_mode.InternetConnectionChecker()
+        checker.connectionPresent.connect(
+            lambda: emitted.append(('present', None))
+        )
+        checker.connectionAbsent.connect(
+            lambda msg: emitted.append(('absent', msg))
+        )
+        saved_conf = tcp_basic_mode.tor_conf_info
+        tcp_basic_mode.tor_conf_info = copy.deepcopy(
+            tcpl.tcpl_blank_tor_conf_info
+        )
+        try:
+            with mock.patch.object(tcp_basic_mode,
+                                   'tcpl_run_privileged_task_sync',
+                                   sync_remove_fails_silent), \
+                 mock.patch.object(tcp_basic_mode,
+                                   'tcpl_run_privileged_task_async',
+                                   lambda name: _NetTestProc()), \
+                 mock.patch.object(Path, 'read_text', return_value=''):
+                checker.run()
+        finally:
+            tcp_basic_mode.tor_conf_info = saved_conf
+
+        ## connectionAbsent, with a non-empty fallback message -- never present.
+        self.assertEqual(len(emitted), 1)
+        self.assertEqual(emitted[0][0], 'absent')
+        self.assertNotEqual(emitted[0][1], '')
+
 
 if __name__ == '__main__':
-    unittest.main()
+    main()

@@ -21,8 +21,7 @@ only (emitted_log,) -- rather than a TypeError, which PyQt6 turns into a process
 abort that would take the whole suite down instead of failing one test.
 """
 
-import unittest
-from unittest import mock
+from unittest import TestCase, main, mock
 
 import tcp_testlib
 from tor_control_panel import tor_control_panel_privlib as tcp_priv
@@ -32,7 +31,7 @@ from tor_control_panel import tcp_expert_mode
 tcp_testlib.require_app()
 
 
-class TestRestartErrorSlot(unittest.TestCase):
+class TestRestartErrorSlot(TestCase):
     def test_basic_disable_restart_error_gets_parent_and_message(self):
         recorded: list = []
         with tcp_testlib.sandbox(), tcp_testlib.no_modal(), \
@@ -62,4 +61,4 @@ class TestRestartErrorSlot(unittest.TestCase):
 
 
 if __name__ == '__main__':
-    unittest.main()
+    main()
