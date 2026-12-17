@@ -228,12 +228,14 @@ POSTINST_STUBS = {
     "ischroot": "#!/bin/bash\nexit 1\n",
     ## Record argv NUL-delimited (see _read_argv). Truncate first so a 0-arg
     ## call leaves an EMPTY file (-> []), distinct from a 1-arg empty string
-    ## ("\0" -> [""]).
+    ## ("\0" -> [""]). Both redirects are >| (clobber-safe): an inherited
+    ## SHELLOPTS=noclobber would make a plain > to the existing file fail,
+    ## leaving a 0-byte argv file -> [] -> the security tests pass VACUOUSLY.
     "update-torbrowser": (
         '#!/bin/bash\n'
         'if [ -n "${TEST_UT_ARGV:-}" ]; then\n'
-        '  : > "${TEST_UT_ARGV}"\n'
-        '  [ "$#" -gt 0 ] && printf \'%s\\0\' "$@" > "${TEST_UT_ARGV}"\n'
+        '  : >| "${TEST_UT_ARGV}"\n'
+        '  [ "$#" -gt 0 ] && printf \'%s\\0\' "$@" >| "${TEST_UT_ARGV}"\n'
         'fi\n'
         'exit 0\n'),
     "update-mullvadbrowser": "#!/bin/bash\nexit 0\n",
@@ -318,6 +320,24 @@ def test_argv_recorder_roundtrips_any_token(tmp_path):
     ## A genuine empty-string argument is distinct from a zero-arg call.
     assert record([""]) == [""]
     assert record([]) == []
+
+
+def test_argv_recorder_survives_inherited_noclobber(tmp_path):
+    ## An inherited SHELLOPTS=noclobber must not disable the recorder: a plain
+    ## '>' to the (truncate-created) file would fail under noclobber, leaving a
+    ## 0-byte argv file -> [] -> test_postinst_does_not_forward_garbage /
+    ## _no_flag pass VACUOUSLY (the security regression check silently off).
+    ## The stub's >| redirects defeat that. SHELLOPTS is inherited by bash, so
+    ## setting it in the child env reproduces a noclobber-enabled builder shell.
+    ut = tmp_path / "update-torbrowser"
+    ut.write_text(POSTINST_STUBS["update-torbrowser"])
+    ut.chmod(0o755)
+    argv_file = tmp_path / "ut-argv"
+    env = {"TEST_UT_ARGV": str(argv_file), "SHELLOPTS": "noclobber"}
+    ## Two invocations: the second proves >| overwrites an already-existing file.
+    subprocess.run([str(ut), "--install-policy", "closed"], env=env, check=True)
+    subprocess.run([str(ut), "--install-policy", "open"], env=env, check=True)
+    assert _read_argv(argv_file) == ["--install-policy", "open"]
 
 
 def test_postinst_forwards_closed(tmp_path):
