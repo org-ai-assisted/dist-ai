@@ -98,9 +98,14 @@ release_set="false"
 flavor_explicit="false"
 target_explicit="false"
 multi_target_explicit="false"
+## --build-slot: opt-in COMPLETE per-slot isolation boundary (output + apt + pbuilder.conf +
+## cowbuilder + signing GPG home). Orthogonal to the per-image selectors -- it composes with
+## both the single-flavor default AND --release-set, so NOT in the mutual-exclusion group.
+## Empty = the DEFAULT per-user, unslotted layout (what dm-release-run + the result harness read).
+build_slot=""
 
 usage() {
-   printf '%s\n' "usage: ${me} [--flavor F] [--target T] [--arch A] [--multi-target LIST] [--release-set] [--freshness frozen|current] [--freedom true|false] [--smbios-reader true|false] [--dry-run true|false] [--dir DIR] [--ref COMMITISH] [--allow-stale] [--check-only]
+   printf '%s\n' "usage: ${me} [--flavor F] [--target T] [--arch A] [--multi-target LIST] [--release-set] [--build-slot NAME] [--freshness frozen|current] [--freedom true|false] [--smbios-reader true|false] [--dry-run true|false] [--dir DIR] [--ref COMMITISH] [--allow-stale] [--check-only]
 
 Build a derivative-maker image on the OVH host, NO docker, from DIR (default
 \${HOME}/derivative-maker). Defaults: --flavor kicksecure-lxqt --target iso
@@ -112,6 +117,11 @@ arm64. --release-set builds the WHOLE idiomatic release set (all flavors, ISO fo
 kicksecure-lxqt only, the per-arch default VM targets) in ONE invocation with the derivative
 packages built ONCE -- use it instead of looping this tool per flavor (each loop re-runs the
 full package build + reprepro republish); mutually exclusive with --flavor/--target/--multi-target.
+--build-slot NAME isolates this build under NAME: the package output
+(\${HOME}/derivative-binary/NAME), the local apt repo (/srv/derivative-maker/NAME), pbuilder.conf
+and the cowbuilder cache are all slot-qualified, so concurrent SAME-USER builds (e.g. the legs of
+a release set) never collide. Opt-in: the default (no --build-slot) keeps the per-user, unslotted
+layout that dm-release-run + the result harness read. NAME: [A-Za-z0-9_-], no leading '-'.
 --smbios-reader true bakes in the GRUB SMBIOS kernel-cmdline reader (REQUIRED for
 the dm-smbios-reader boot-test harness; keep false for any production/shipping image).
 --dry-run true builds dummy images (fast pipeline check). --ref COMMITISH fetches
@@ -287,6 +297,19 @@ main() {
          --release-set)
             release_set="true"
             shift
+            ;;
+         --build-slot)
+            require_value "$1" "$#"
+            ## Same rule as dm's parse-cmd (--build-slot); the value becomes a path component
+            ## built HERE, before dm's own validation runs. A charset match, not a parser.
+            case "$2" in
+               '' | -* | *[!A-Za-z0-9_-]*)
+                  printf '%s\n' "${me}: ERROR: --build-slot name '$2' is invalid: use [A-Za-z0-9_-] only, non-empty, no leading '-'" >&2
+                  exit 2
+                  ;;
+            esac
+            build_slot="$2"
+            shift 2
             ;;
          --freshness)
             require_value "$1" "$#"
@@ -564,10 +587,6 @@ main() {
    if [ "${smbios_reader}" = "true" ]; then
       export dist_build_unlock_dangerous_options=true
    fi
-   ## Per-user cowbuilder base so two users building concurrently do not collide on the shared
-   ## default /var/cache/pbuilder base.cow (one build would clobber the other's chroot). Set the
-   ## cache dir explicitly (honored verbatim by variables.d/70_cowbuilder.bsh) -- NOT --build-slot,
-   ## which would also redirect the OUTPUT path that dm-release-run + the result harness read.
    local build_user
    build_user="$(id -un)"
    ## dm derives user_name (-> HOMEVAR=/home/${user_name} -> the whole build/output/cowbuilder tree)
@@ -579,7 +598,20 @@ main() {
    ## user (dm's default_if_empty then keeps it instead of calling logname). A real admin-login build
    ## is unaffected (id -un == logname there).
    export user_name="${build_user}"
-   export cowbuilder_cache_dir="/var/cache/pbuilder/${build_user}"
+   ## Build isolation. --build-slot NAME opts into a COMPLETE per-slot boundary: exporting
+   ## dist_build_slot slot-qualifies the package output (${HOME}/derivative-binary/NAME), the local
+   ## apt repo and pbuilder.conf (variables.d/05_load-config.bsh, 70_cowbuilder.bsh) AND the
+   ## directly-invoked signing-key-create's GPG home, so concurrent SAME-USER builds never collide.
+   ## The DEFAULT (no slot) keeps the per-user, unslotted layout dm-release-run + the result harness
+   ## read -- so slot isolation is opt-in, not a surprise redirect of the default output path.
+   [ -z "${build_slot}" ] || export dist_build_slot="${build_slot}"
+   ## cowbuilder cache set EXPLICITLY -> honored verbatim FIRST by 70_cowbuilder.bsh:11 (before its
+   ## dist_build_slot branch), keeping it per-user so two users never clobber the shared
+   ## /var/cache/pbuilder base.cow. Qualify it by the effective slot too (--build-slot, else an
+   ## inherited dist_build_slot): without this the explicit per-user value silently DEFEATS slot
+   ## isolation for cowbuilder (the footgun), while output/apt were already slotted.
+   local effective_slot="${build_slot:-${dist_build_slot:-}}"
+   export cowbuilder_cache_dir="/var/cache/pbuilder/${build_user}${effective_slot:+/${effective_slot}}"
    ## This is a test/install build on a host with NO release-server credentials; a failed
    ## dm-upload-images connection retries with linear backoff for ~7h. A real upload is an
    ## explicit opt-in ('--upload true'); the DEFAULT (not passed below) runs the FULL upload
