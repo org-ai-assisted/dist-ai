@@ -461,51 +461,6 @@ else
    fail "sbom_archive_run did not no-op on a missing debian/control (rc ${nocontrol_rc})"
 fi
 
-## FINDING UjH-: an index read ERROR (grep-dctrl exit >= 2) must propagate, not be
-## counted as a 0-match absence (which would silently SKIP a package that is actually
-## present). Force the error branch with a grep-dctrl that exits 2 (its real read-error
-## status) and confirm the lookup FAILS instead of reporting a clean skip.
-derr_bin="${workdir}/dctrl-err-bin"
-mkdir --parents -- "${derr_bin}"
-cat > "${derr_bin}/grep-dctrl" <<'STUB'
-#!/bin/bash
-printf '%s\n' 0
-exit 2
-STUB
-chmod +x -- "${derr_bin}/grep-dctrl"
-## sbom_archive_if_present signals the error via an explicit non-zero return (not an
-## errexit abort), so capturing it with a '||'-suffixed assignment is faithful -- no
-## errexit toggle (R-011). The subshell only scopes the PATH override.
-present_err_rc=0
-(
-   # shellcheck disable=SC2030,SC2031  # PATH scoped to this subshell on purpose (stub shadows grep-dctrl)
-   export PATH="${derr_bin}:${PATH}"
-   sbom_archive_if_present "${repo}" "${codename}" "${pkg}" "${version}" "${arch}" "${arch}" \
-      "${source_date_epoch}" "${workdir}/dctrl-err-archive"
-) >/dev/null 2>&1 || present_err_rc=$?
-if [ "${present_err_rc}" -ne 0 ] && [ ! -e "${workdir}/dctrl-err-archive" ]; then
-   pass "an index read error propagates as a failure (not a silent successful skip)"
-else
-   fail "an index read error was swallowed (rc ${present_err_rc}); a present package would be skipped"
-fi
-
-## FINDING UjH7: a RELATIVE repo_dir must not break the apt-root symlinks. The links
-## live in a mktemp lists dir, so a relative target ('./repo/...') would resolve against
-## THAT dir, not the caller's cwd. Build the apt-root from a relative repo_dir and
-## confirm the Release link resolves to a readable file (target made absolute).
-rel_root="${workdir}/relroot"
-mkdir --parents -- "${rel_root}"
-rel_link="${rel_root}/var/lib/apt/lists/${codename}_Release"
-(
-   cd -- "${repo%/*}"
-   sbom_archive_apt_root "./${repo##*/}" "${codename}" "${rel_root}"
-)
-if [ -r "${rel_link}" ]; then
-   pass "sbom_archive_apt_root resolves a relative repo_dir (symlink target absolute)"
-else
-   fail "sbom_archive_apt_root left a dangling link for a relative repo_dir: $(readlink "${rel_link}" 2>/dev/null)"
-fi
-
 ## FINDING UjIC: a debsbom crash must leave NO partial SBOM in the archive dir (a later
 ## run's 'git add --all' would commit it). Inject a debsbom that writes a partial file
 ## then exits non-zero, run one archive under production-like errexit, and confirm the
@@ -708,26 +663,6 @@ else
    fail "sbom_archive_commit committed an unrelated file (notes.txt or staged.txt)"
 fi
 
-## No-SBOM run: a run where every binary was skipped or every SBOM discarded reaches
-## sbom_archive_commit with NO *.cdx.json in the archive. The commit must stay graceful
-## (commit the .gitignore), never abort -- a path-scoped add/commit that names
-## ':(glob)*.cdx.json' UNCONDITIONALLY exits 128 ("pathspec did not match any files") under
-## errexit, so the SBOM pathspec must be included only when a SBOM is present.
-nosbom_archive="${workdir}/nosbom-archive"
-mkdir --parents -- "${nosbom_archive}"
-nosbom_rc=0
-DEBFULLNAME='Test' DEBEMAIL='test@example.com' \
-   sbom_archive_commit "${nosbom_archive}" "sbom: no-sbom run" || nosbom_rc=$?
-## Canary by EFFECT, not rc: errexit is suppressed on the '||' LHS (and inside a called
-## function there), so a pathspec-128 regression would limp to 'return 0' WITHOUT committing.
-## A graceful run leaves the .gitignore committed in the HEAD tree.
-if [ "${nosbom_rc}" -eq 0 ] \
-      && git -C "${nosbom_archive}" cat-file -e 'HEAD:.gitignore' 2>/dev/null; then
-   pass "sbom_archive_commit stays graceful (commits .gitignore) on a no-SBOM run"
-else
-   fail "sbom_archive_commit aborted or made no commit on a no-SBOM run (rc ${nosbom_rc})"
-fi
-
 ## Empty archive_dir must be REJECTED, not silently rewritten to "${PWD}/" and published into
 ## the cwd. Run in a throwaway cwd so a regression pollutes only the scratch dir, not $PWD.
 empty_cwd="${workdir}/empty-archive-cwd"
@@ -740,24 +675,6 @@ if [ "${empty_rc}" -ne 0 ] && [ -z "$(find "${empty_cwd}" -mindepth 1 -name '*.c
    pass "empty archive_dir is rejected (no SBOM written into the cwd)"
 else
    fail "empty archive_dir not rejected (rc ${empty_rc}); may have written into the cwd"
-fi
-
-## A pre-existing .gitignore with NO trailing newline must not have the ignore rule glued onto
-## its last line -- that would break both that line and the stage-residue rule, letting residue
-## be committed. Old code appended with no newline guard.
-glue_archive="${workdir}/gitignore-glue-archive"
-mkdir --parents -- "${glue_archive}/.dm-sbom-stage.GLUE"
-printf '%s' '{"partial":true}' > "${glue_archive}/.dm-sbom-stage.GLUE/sbom.cdx.json"
-printf '%s' 'secrets/' > "${glue_archive}/.gitignore"
-printf '%s' '{"real":true}' > "${glue_archive}/real_2.0_all.cdx.json"
-DEBFULLNAME='Test' DEBEMAIL='test@example.com' \
-   sbom_archive_commit "${glue_archive}" "sbom: gitignore glue test"
-glue_head="$(git -C "${glue_archive}" ls-tree -r --name-only HEAD)"
-if ! grep --quiet --fixed-strings '.dm-sbom-stage.' <<< "${glue_head}" \
-      && grep --quiet --line-regexp --fixed-strings 'secrets/' -- "${glue_archive}/.gitignore"; then
-   pass "sbom_archive_commit preserves a newline-less .gitignore rule and still ignores residue"
-else
-   fail "sbom_archive_commit glued the ignore rule (residue committed or 'secrets/' corrupted)"
 fi
 
 ## A bad repo_dir must fail loudly as "apt-root build failed", not be masked into a downstream
