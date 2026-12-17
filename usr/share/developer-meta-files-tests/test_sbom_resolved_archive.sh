@@ -708,6 +708,26 @@ else
    fail "sbom_archive_commit committed an unrelated file (notes.txt or staged.txt)"
 fi
 
+## No-SBOM run: a run where every binary was skipped or every SBOM discarded reaches
+## sbom_archive_commit with NO *.cdx.json in the archive. The commit must stay graceful
+## (commit the .gitignore), never abort -- a path-scoped add/commit that names
+## ':(glob)*.cdx.json' UNCONDITIONALLY exits 128 ("pathspec did not match any files") under
+## errexit, so the SBOM pathspec must be included only when a SBOM is present.
+nosbom_archive="${workdir}/nosbom-archive"
+mkdir --parents -- "${nosbom_archive}"
+nosbom_rc=0
+DEBFULLNAME='Test' DEBEMAIL='test@example.com' \
+   sbom_archive_commit "${nosbom_archive}" "sbom: no-sbom run" || nosbom_rc=$?
+## Canary by EFFECT, not rc: errexit is suppressed on the '||' LHS (and inside a called
+## function there), so a pathspec-128 regression would limp to 'return 0' WITHOUT committing.
+## A graceful run leaves the .gitignore committed in the HEAD tree.
+if [ "${nosbom_rc}" -eq 0 ] \
+      && git -C "${nosbom_archive}" cat-file -e 'HEAD:.gitignore' 2>/dev/null; then
+   pass "sbom_archive_commit stays graceful (commits .gitignore) on a no-SBOM run"
+else
+   fail "sbom_archive_commit aborted or made no commit on a no-SBOM run (rc ${nosbom_rc})"
+fi
+
 ## Empty archive_dir must be REJECTED, not silently rewritten to "${PWD}/" and published into
 ## the cwd. Run in a throwaway cwd so a regression pollutes only the scratch dir, not $PWD.
 empty_cwd="${workdir}/empty-archive-cwd"
