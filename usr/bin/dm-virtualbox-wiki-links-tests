@@ -67,6 +67,24 @@ if [ ! -r "${script}" ]; then
    exit 1
 fi
 
+## Canonicalize to an ABSOLUTE path before sourcing: a bare relative name would
+## make 'source' do a $PATH lookup (default shopt sourcepath) and silently source a
+## same-named file from PATH instead of the one validated above, and a leading '-'
+## would be parsed as a 'source' option. An absolute path also keeps
+## BASH_SOURCE-relative resolution inside the subject's main() correct.
+script="$(readlink --canonicalize -- "${script}")"
+
+## The subject MUST be source-able: its auto-run is guarded by was_executed, so
+## sourcing only DEFINES its functions. Sourcing a NON-source-able copy (e.g. a stale
+## install ending in an unguarded 'main "$@"') would EXECUTE main at source time -- a
+## real download-page scrape, writes to the wiki-backup repos and git commits -- and
+## FALSE-GREEN the suite. Refuse loudly; never source-run the subject.
+if ! grep --quiet --extended-regexp '^if was_executed ' -- "${script}"; then
+   printf '%s\n' "ERROR: '${script}' is not source-able (no 'was_executed' auto-run guard)." >&2
+   printf '%s\n' "Refusing to source it: doing so would execute main() (network scrape + writes to wiki repos)." >&2
+   exit 1
+fi
+
 fails=0
 env_unmet=0
 pass() { printf '%s\n' "  PASS: $1"; }
@@ -82,7 +100,7 @@ printf '%s\n' "script under test: ${script}"
 ## NO strict-mode (strict lives inside main()). The checks below override the
 ## subject's collaborators and call its real functions directly.
 # shellcheck disable=SC1090  # dynamic path to the real subject under test
-source "${script}"
+source -- "${script}"
 
 ## Anti-vacuous: the subject was renamed/refactored out from under us, or is not
 ## source-able. A missing function is a hard FAIL (not a silent vacuous pass).
@@ -187,9 +205,13 @@ printf '%s\n' "" "[3] fail-fast on empty scrape"
 # shellcheck disable=SC2034  # wiki_backup_repo_list: consumed by the sourced main
 wiki_backup_repo_list=('/nonexistent-wiki-backup')
 ## Collaborator stubs (SC2317: called from main). Empty scrape -> empty 'latest'
-## URLs, which must trip the guard. str_replace / overwrite / scurl / stsponge /
-## stecho also satisfy main's in-function dep-check ('has' uses 'command -v', so a
-## shell-function stub counts) and keep a guard-removed mutant from doing real work.
+## URLs, which must trip the guard. git / str_replace / overwrite / scurl / stsponge /
+## stecho also satisfy main's in-function dep-check ('git stecho stsponge overwrite
+## str_replace'; 'has' uses 'command -v', so a shell-function stub counts) and keep a
+## guard-removed mutant from doing real work. git is stubbed explicitly here (not
+## relying on a stub leaking from check [1], which may take its env-unmet branch).
+# shellcheck disable=SC2317
+git() { return 0; }
 # shellcheck disable=SC2317,SC2034  # func_result: set by the stub, read by the sourced main
 get_url_from_page() { func_result=''; }
 # shellcheck disable=SC2317,SC2034  # func_result: set by the stub, read by the sourced main
