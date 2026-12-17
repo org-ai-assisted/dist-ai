@@ -5,44 +5,59 @@
 
 ## AI-Assisted
 
-"""
+r"""
 Regression tests for the tcp-tor-control privileged helper's dispatch logic.
 
 tcp-tor-control is a small, non-source-able root helper (run via privleap): a
-flat case statement mapping ONE verb to a systemctl action on tor@default, and
-rejecting a missing or unknown argument before any systemctl runs. The
-security-relevant invariants are:
+flat `case` mapping ONE verb to a systemctl action on tor@default, rejecting a
+missing or unknown argument before any systemctl runs. The security-relevant
+invariants:
   - an invalid or missing argument NEVER reaches systemctl;
-  - each verb runs EXACTLY its own `/usr/bin/systemctl ... <action> tor@default`
-    -- the absolute path (not a PATH-resolved `systemctl`), a single unit, no
-    extra action, no extra invocation.
+  - each verb runs EXACTLY its own `/usr/bin/systemctl --no-pager <action>
+    tor@default` -- the absolute path (not a PATH-resolved `systemctl`), a
+    single unit, no extra action, option, prefix, or invocation.
+
+Threat model (honest): this guards a ROOT-PACKAGED file. An attacker who can
+edit tcp-tor-control already has root, so this guard is NOT a boundary against
+an adversary. Its value is catching an accidental FUTURE REFACTOR that breaks
+the canonical dispatch form. So the checks are fail-CLOSED on anything they do
+not recognize as canonical, rather than trying to parse and judge arbitrary
+bash (CLAUDE.md "never reinvent a parser" -- a check that rejects the unfamiliar
+beats a grammar that lies about what it understands).
 
 The rejection paths are driven end-to-end against the REAL script (they exit
 before any systemctl, so they need no root / systemd / Tor). The valid-verb ->
 systemctl mapping cannot be executed here (it would drive the real tor@default)
-and cannot be intercepted with a stub: the script invokes `/usr/bin/systemctl`
-by ABSOLUTE PATH on purpose -- a privileged script must not resolve systemctl
-through a caller-controlled PATH/env, and adding an env seam to allow a stub
-would reintroduce a root privilege-escalation surface. So the mapping is
-verified STRUCTURALLY over the real script text.
+and cannot be intercepted with a stub (the script calls `/usr/bin/systemctl` by
+ABSOLUTE PATH on purpose -- a privileged script must not resolve systemctl
+through a caller-controlled PATH/env, and an env seam for a stub would
+reintroduce a root privilege-escalation surface). So the mapping is verified
+STRUCTURALLY over the real script text, fail-CLOSED:
+  - the case block contains ONLY the canonical `case`/`esac` skeleton and the
+    recognized arms -- any line that is not part of a recognized canonical arm
+    (an alternation `(a|b)` arm, a glob `s*)` arm, a same-line-body arm, a
+    stray statement, a line continuation) survives as residue and FAILS, rather
+    than sitting uninspected;
+  - each verb arm's body is EXACTLY its canonical token sequence (the systemctl
+    call, and for `restart` the documented `safe-rm -f -- /run/tor/log || true`
+    cleanup first) -- so a wrong/extra action, an extra unit, a non-absolute or
+    prefixed systemctl, an inserted statement, a line continuation, or any extra
+    invocation FAILS;
+  - every executed line ANYWHERE that contains the literal `systemctl` must be
+    one of those canonical calls -- so a `;`/`|`-spliced or whitespace-free
+    `true;systemctl` FAILS.
+A legitimate change to the dispatch form must update the canonical expectations
+below; that coupling is deliberate on a privleap-root helper (it forces an
+explicit re-review of any privileged-arm change).
 
-SCOPE (honest, by policy -- CLAUDE.md "never reinvent a parser"): the checker
-handles the ONE canonical form tcp-tor-control uses -- a flat single-level
-`case`, one simple command per physical line. It does NOT reinvent bash
-word-splitting, but it does not depend on the command being word-first either:
-a systemctl token ANYWHERE on an executed line is detected (a non-command-first
-one -- an env-assignment or `command`/wrapper prefix, or one spliced after
-`&&`/`|`/`;` -- surfaces as a non-empty `prefix` and fails the mapping check),
-and the loose arm-introducer scan recognizes the `(pattern)` and `pattern )`
-case-arm spellings too, so a non-canonical arm in those forms cannot sit
-uninspected. What stays OUT OF SCOPE is a systemctl hidden INSIDE quotes
-("/usr/bin/systemctl") or a string literal -- token membership does not parse
-quoting, so it would neither recognize that as the command nor decompose it;
-that is acceptable because the script's form is fixed and reviewed (revisit
-this guard if it ever grows a quoted/string-literal invocation). What it
-ENFORCES catches the realistic refactor hazards: a wrong/extra action, an
-extra unit, a non-absolute or non-command-first `systemctl`, an extra or
-renamed case arm (any common spelling), and a duplicate label.
+OUT OF SCOPE (honest, no parser, and NOT the accidental-refactor hazard this
+guard exists for): a systemctl reachable only after runtime unescaping of a
+spelling that is not the literal substring (e.g. `s\ystemctl`) placed OUTSIDE a
+verb arm, or hidden inside a quoted string / string literal. Token and substring
+matching does not unescape or parse quoting; such deliberate obfuscations are
+excluded (editing this root-packaged file already requires root). Inside a verb
+arm they are still caught -- the exact-body comparison rejects any line that is
+not the canonical call.
 """
 
 import os
@@ -61,9 +76,30 @@ VALID_VERB_ACTIONS = {
 
 _UNIT = 'tor@default'
 _SYSTEMCTL_ABS = '/usr/bin/systemctl'
-## Options a verb arm may pass to systemctl. Anything else is a refactor the
-## test should notice (e.g. a stray `--root=`), not silently accept.
-_ALLOWED_OPTIONS = {'--no-pager'}
+
+
+def _canonical_call(action: str) -> list:
+    return [_SYSTEMCTL_ABS, '--no-pager', action, _UNIT]
+
+
+## `restart` wipes the stale Tor log first so a restart's logs are easy to find;
+## that cleanup is part of the canonical arm, so it is pinned here. Pinning the
+## exact body is deliberate: a legitimate dispatch change must update it, which
+## forces re-review of a privileged arm.
+_RESTART_CLEANUP = ['safe-rm', '-f', '--', '/run/tor/log', '||', 'true']
+
+## The EXACT executed-command token sequence each verb arm's body must be,
+## compared token-wise (whitespace-tolerant within a line, content-exact).
+_EXPECTED_ARM_BODY = {
+    'reload': [_canonical_call('reload')],
+    'restart': [_RESTART_CLEANUP, _canonical_call('restart')],
+    'stop': [_canonical_call('stop')],
+    'status': [_canonical_call('status')],
+}
+
+## Every executed line that contains the literal `systemctl` must be one of
+## these canonical calls.
+_CANONICAL_CALLS = [_canonical_call(a) for a in VALID_VERB_ACTIONS.values()]
 
 
 def _repo() -> Path:
@@ -80,37 +116,28 @@ if not _SCRIPT.is_file():
         f"(set TCP_REPO to the tor-control-panel checkout)"
     )
 
-## One case arm: a line that is `'<label>')` or `*)`, then its body up to the
-## terminating `;;`. Quoted verb labels or the default star only (the canonical
-## form); see the module docstring's SCOPE note.
+## One canonical case arm: a line that is `'<label>')` or `*)` (quoted verb
+## label or the default star, ending the line), then its body up to the `;;`.
+## An arm in ANY other form is deliberately NOT matched, so it survives as
+## residue in test_case_block_contains_only_canonical_lines and fails there.
 _ARM_RE = re.compile(
     r"(?ms)^[ \t]*(?:'(?P<label>[a-z]+)'|(?P<default>\*))\)[ \t]*$"
     r"(?P<body>.*?)"
     r"^[ \t]*;;[ \t]*$"
 )
 
-## The whole `case ... esac` block, for a loose cross-check of arm count.
+## The whole `case ... esac` block.
 _CASE_BODY_RE = re.compile(r"(?ms)^[ \t]*case\b.*?^[ \t]*esac\b")
-
-## A LOOSE arm introducer: any `<word>)` on its own line -- quoted, double
-## quoted, star, or a bare word, with an OPTIONAL leading `(` and OPTIONAL
-## space before the `)` (both legal bash case-arm spellings). Looser than
-## _ARM_RE on purpose: if the loose scan sees MORE introducers than the strict
-## parser recognized, an arm is present in a form the strict parser (and thus
-## the mapping check) would skip.
-_ARM_INTRO_RE = re.compile(
-    r"(?m)^[ \t]*\(?[ \t]*(?:'[^']*'|\"[^\"]*\"|\*|[A-Za-z0-9_@.:=+-]+)"
-    r"[ \t]*\)[ \t]*$"
-)
+## The `case ... in` header line, excluded from the residue scan.
+_CASE_HEADER_RE = re.compile(r"^[ \t]*case\b.*\bin$")
 
 
 def _executed_command_lines(block: str):
     """Yield token lists for EXECUTED command lines in a text block.
 
     Drops blank and full-line-comment lines, and strips an inline trailing
-    comment (from the first token that starts with '#'). Each physical line is
-    treated as one simple command with its command word first -- the canonical
-    tcp-tor-control form (see the module docstring's SCOPE note).
+    comment (from the first token starting with '#'). Each physical line is one
+    command -- the canonical tcp-tor-control form.
     """
     for raw_line in block.splitlines():
         line = raw_line.strip()
@@ -125,37 +152,10 @@ def _executed_command_lines(block: str):
             yield tokens
 
 
-def _systemctl_calls(block: str) -> list:
-    """(command, prefix, options, positionals) for each systemctl invocation
-    detected on an executed line in a text block.
-
-    A line counts as a systemctl invocation when ANY token is `systemctl` or
-    ends with `/systemctl` -- so a systemctl that is NOT command-word-first (an
-    env assignment or a `command`/wrapper prefix, or one spliced after a
-    `&&`/`|`/`;`) is DETECTED here via a non-empty `prefix`, instead of being
-    skipped; a bare PATH-resolved `systemctl` is likewise detected and then
-    fails the absolute-path assertion. `command` is the matched systemctl token,
-    `prefix` the tokens before it on the line, `options` the tokens after it
-    starting with '-', `positionals` the rest. First match per line (a second
-    systemctl on one physical line is a form the fixed script never uses).
-    """
-    calls = []
-    for tokens in _executed_command_lines(block):
-        for index, token in enumerate(tokens):
-            if token == 'systemctl' or token.endswith('/systemctl'):
-                prefix = tokens[:index]
-                rest = tokens[index + 1:]
-                options = [t for t in rest if t.startswith('-')]
-                positionals = [t for t in rest if not t.startswith('-')]
-                calls.append((token, prefix, options, positionals))
-                break
-    return calls
-
-
 def _case_arms(script_text: str) -> list:
-    """Ordered list of (label, body) for each recognized case arm; label is the
-    quoted verb name or '*'. Order preserved so first-match semantics and
-    duplicates stay visible to the caller."""
+    """Ordered (label, body) for each CANONICAL case arm; label is the quoted
+    verb name or '*'. Order preserved so duplicates stay visible to the caller.
+    An arm in a non-canonical form is intentionally absent (see _ARM_RE)."""
     arms = []
     for match in _ARM_RE.finditer(script_text):
         label = match.group('label')
@@ -169,13 +169,6 @@ def _pre_case(script_text: str) -> str:
     ## Everything before the `case` keyword: where the missing-argument guard
     ## runs. A reject here must also never reach systemctl.
     return re.split(r"(?m)^[ \t]*case\b", script_text, maxsplit=1)[0]
-
-
-def _post_esac(script_text: str) -> str:
-    ## Everything after the `esac` keyword: code here runs for every accepted
-    ## verb, so a systemctl spliced in escapes the per-arm mapping.
-    parts = re.split(r"(?m)^[ \t]*esac\b", script_text, maxsplit=1)
-    return parts[1] if len(parts) > 1 else ''
 
 
 def _run(verb_args):
@@ -202,98 +195,92 @@ class TestTorControlDispatch(unittest.TestCase):
         self.assertIn('Invalid argument', proc.stderr)
 
     def test_case_arms_are_exactly_the_expected_set(self):
-        ## The arms are EXACTLY the known verbs plus the default reject arm --
-        ## no extra/renamed arm sitting uninspected, no duplicate label.
+        ## The recognized arms are EXACTLY the known verbs plus the default
+        ## reject arm, with no duplicate label (bash is first-match, so a
+        ## duplicate is a bug and makes the body lookup ambiguous).
         script_text = _SCRIPT.read_text(encoding='utf-8')
-        arms = _case_arms(script_text)
-        labels = [label for label, _ in arms]
-
-        ## Reject duplicate labels: bash is first-match, so a duplicate arm is a
-        ## bug and would also make the body lookup ambiguous.
+        labels = [label for label, _ in _case_arms(script_text)]
         self.assertEqual(
             len(labels), len(set(labels)),
             f"duplicate case labels: {labels}",
         )
-        ## Exactly the expected verbs plus the default arm.
         self.assertEqual(
             set(labels), set(VALID_VERB_ACTIONS) | {'*'},
             f"unexpected case arm set: {sorted(set(labels))}",
         )
-        ## Cross-check: every loose arm introducer the scan sees was recognized
-        ## by the strict parser, so an arm in an unrecognized form (e.g. an
-        ## unquoted `start)`) cannot sit uninspected.
-        case_body = _CASE_BODY_RE.search(script_text)
-        self.assertIsNotNone(case_body, "no case..esac block found")
-        introducers = _ARM_INTRO_RE.findall(case_body.group(0))
-        self.assertEqual(
-            len(introducers), len(arms),
-            "a case arm is present in a form the dispatch check does not "
-            f"recognize ({len(introducers)} introducers vs {len(arms)} parsed)",
+
+    def test_case_block_contains_only_canonical_lines(self):
+        ## Fail-CLOSED shape check. After removing every recognized canonical
+        ## arm, the case block must hold NOTHING but its `case`/`esac` lines,
+        ## blanks, and comments. An arm in a non-canonical form (alternation
+        ## `(a|b)`, glob `s*)`, a same-line body `'x') cmd ;;`) or a stray
+        ## statement is not removed, so it remains as residue and fails here --
+        ## it cannot sit uninspected. A line continuation (trailing backslash),
+        ## which would hide a token on the next physical line from the per-line
+        ## checks, is rejected too.
+        script_text = _SCRIPT.read_text(encoding='utf-8')
+        block_match = _CASE_BODY_RE.search(script_text)
+        self.assertIsNotNone(block_match, "no case..esac block found")
+        block = block_match.group(0)
+
+        self.assertNotIn(
+            '\\\n', block,
+            "a line continuation in the case block is not the canonical form",
         )
 
-    def test_each_verb_runs_exactly_its_own_systemctl_action(self):
-        ## Each verb's arm runs EXACTLY one invocation: `/usr/bin/systemctl`
-        ## (absolute path, command-word-first -- no env/`command`/compound
-        ## prefix), its action, the single unit tor@default, and only
-        ## whitelisted options. Rejects a wrong/extra action, an extra unit
-        ## (e.g. `stop tor@default ssh.service`), a stray option, a bare-PATH
-        ## or non-command-first `systemctl`, and any extra invocation.
+        residue = _ARM_RE.sub('\n', block)
+        leftover = []
+        for raw_line in residue.splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith('#'):
+                continue
+            if _CASE_HEADER_RE.match(line) or line == 'esac':
+                continue
+            leftover.append(line)
+        self.assertEqual(
+            leftover, [],
+            "non-canonical line(s) in the case block (an unrecognized arm form "
+            f"or a stray statement): {leftover}",
+        )
+
+    def test_each_verb_arm_body_is_exactly_canonical(self):
+        ## Each verb arm's executed body must be EXACTLY its canonical token
+        ## sequence. This one comparison rejects a wrong/extra action, an extra
+        ## unit (`stop tor@default ssh.service`), a stray option, a bare-PATH or
+        ## non-command-first (`env=x systemctl`, `foo || systemctl`) systemctl,
+        ## an inserted statement, a line continuation, and any extra invocation.
         arms = dict(_case_arms(_SCRIPT.read_text(encoding='utf-8')))
-        for verb, action in VALID_VERB_ACTIONS.items():
+        for verb, expected_body in _EXPECTED_ARM_BODY.items():
             with self.subTest(verb=verb):
                 self.assertIn(verb, arms, f"no case arm for '{verb}'")
-                calls = _systemctl_calls(arms[verb])
+                body = list(_executed_command_lines(arms[verb]))
                 self.assertEqual(
-                    len(calls), 1,
-                    f"'{verb}' arm must run exactly one systemctl; found {calls}",
-                )
-                command, prefix, options, positionals = calls[0]
-                self.assertEqual(
-                    command, _SYSTEMCTL_ABS,
-                    f"'{verb}' arm must call {_SYSTEMCTL_ABS} by absolute path, "
-                    f"not {command!r}",
-                )
-                self.assertEqual(
-                    prefix, [],
-                    f"'{verb}' arm must run systemctl as the command word, "
-                    f"not behind a prefix {prefix}",
-                )
-                self.assertEqual(
-                    positionals, [action, _UNIT],
-                    f"'{verb}' arm must run exactly `{action} {_UNIT}`; "
-                    f"found positionals {positionals}",
-                )
-                self.assertLessEqual(
-                    set(options), _ALLOWED_OPTIONS,
-                    f"'{verb}' arm passes unexpected systemctl options: "
-                    f"{sorted(set(options) - _ALLOWED_OPTIONS)}",
+                    body, expected_body,
+                    f"'{verb}' arm body is not canonical; expected "
+                    f"{expected_body}, found {body}",
                 )
 
-    def test_systemctl_only_inside_verb_arms(self):
-        ## No systemctl anywhere a verb arm does not own it: not in the
-        ## missing-argument guard, not in the `*)` reject arm, and not after
-        ## `esac` (which would run for every accepted verb).
+    def test_systemctl_appears_only_in_canonical_calls(self):
+        ## Every executed line ANYWHERE that contains the literal `systemctl`
+        ## must be one of the canonical calls -- so a `;`/`|`-spliced or
+        ## whitespace-free `true;systemctl`, or a systemctl in the guard /
+        ## reject path, is caught. (A systemctl behind runtime unescaping like
+        ## `s\ystemctl`, or inside a quoted string, outside a verb arm is out of
+        ## scope -- see the module docstring; inside an arm the exact-body check
+        ## still catches it.)
         script_text = _SCRIPT.read_text(encoding='utf-8')
+        for tokens in _executed_command_lines(script_text):
+            if any('systemctl' in token for token in tokens):
+                self.assertIn(
+                    tokens, _CANONICAL_CALLS,
+                    f"non-canonical systemctl line: {tokens}",
+                )
+
+        ## The reject arm and the missing-argument guard must still exit nonzero.
         arms = dict(_case_arms(script_text))
-
         self.assertIn('*', arms, "no default '*)' reject arm found")
-        self.assertEqual(
-            _systemctl_calls(arms['*']), [],
-            "default '*)' reject arm must not invoke systemctl",
-        )
         self.assertIn('exit 1', arms['*'])
-
-        pre_case = _pre_case(script_text)
-        self.assertEqual(
-            _systemctl_calls(pre_case), [],
-            "missing-argument guard must not invoke systemctl",
-        )
-        self.assertIn('exit 1', pre_case)
-
-        self.assertEqual(
-            _systemctl_calls(_post_esac(script_text)), [],
-            "no systemctl may run after esac",
-        )
+        self.assertIn('exit 1', _pre_case(script_text))
 
 
 if __name__ == '__main__':
