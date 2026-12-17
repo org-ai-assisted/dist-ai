@@ -83,9 +83,24 @@ allow_stale="false"
 ## no ~1 h build, a pre-build probe of checkout freshness + host dpkg state. READ-ONLY *without*
 ## --ref; WITH --ref it still performs the explicit --ref sync (git reset --hard) before exiting.
 check_only="false"
+## --release-set: build the full IDIOMATIC release set in ONE invocation, so the derivative
+## Debian packages are built ONCE (dm-build-official-one Phase 2) and every flavor/target image
+## is assembled from that single package build (Phase 3). This is the EFFICIENT path: looping
+## dm-image-build once per flavor re-runs the full package build + reprepro republish on each
+## invocation (~N x the package wall-time). The set is dm-build-official-one's committed default
+## (all flavors, ISO for kicksecure-lxqt only, the per-arch default VM targets virtualbox+qcow2
+## on amd64) -- this tool adds no second copy of that matrix. Mutually exclusive with
+## --flavor/--target/--multi-target (the release set owns the whole per-image matrix); --arch,
+## --freshness, --freedom, --ref, --dry-run, --smbios-reader, --dir, --check-only still apply.
+release_set="false"
+## The per-image selectors all have non-empty defaults, so rejecting their combination with
+## --release-set needs their EXPLICIT presence tracked (set in each arm below).
+flavor_explicit="false"
+target_explicit="false"
+multi_target_explicit="false"
 
 usage() {
-   printf '%s\n' "usage: ${me} [--flavor F] [--target T] [--arch A] [--multi-target LIST] [--freshness frozen|current] [--freedom true|false] [--smbios-reader true|false] [--dry-run true|false] [--dir DIR] [--ref COMMITISH] [--allow-stale] [--check-only]
+   printf '%s\n' "usage: ${me} [--flavor F] [--target T] [--arch A] [--multi-target LIST] [--release-set] [--freshness frozen|current] [--freedom true|false] [--smbios-reader true|false] [--dry-run true|false] [--dir DIR] [--ref COMMITISH] [--allow-stale] [--check-only]
 
 Build a derivative-maker image on the OVH host, NO docker, from DIR (default
 \${HOME}/derivative-maker). Defaults: --flavor kicksecure-lxqt --target iso
@@ -93,7 +108,11 @@ Build a derivative-maker image on the OVH host, NO docker, from DIR (default
 --smbios-reader false --dry-run false. --arch arm64 cross-builds on an amd64 host.
 --multi-target sets the VM-image target set (space-separated, e.g. 'virtualbox'); it
 overrides the per-arch default, so '--multi-target virtualbox' forces the OVA even for
-arm64. --smbios-reader true bakes in the GRUB SMBIOS kernel-cmdline reader (REQUIRED for
+arm64. --release-set builds the WHOLE idiomatic release set (all flavors, ISO for
+kicksecure-lxqt only, the per-arch default VM targets) in ONE invocation with the derivative
+packages built ONCE -- use it instead of looping this tool per flavor (each loop re-runs the
+full package build + reprepro republish); mutually exclusive with --flavor/--target/--multi-target.
+--smbios-reader true bakes in the GRUB SMBIOS kernel-cmdline reader (REQUIRED for
 the dm-smbios-reader boot-test harness; keep false for any production/shipping image).
 --dry-run true builds dummy images (fast pipeline check). --ref COMMITISH fetches
 org-ai-assisted and git reset --hard's the checkout to it (a sha, tag, or
@@ -245,11 +264,13 @@ main() {
          --flavor)
             require_value "$1" "$#"
             flavor="$2"
+            flavor_explicit="true"
             shift 2
             ;;
          --target)
             require_value "$1" "$#"
             target="$2"
+            target_explicit="true"
             shift 2
             ;;
          --arch)
@@ -260,7 +281,12 @@ main() {
          --multi-target)
             require_value "$1" "$#"
             multi_target="$2"
+            multi_target_explicit="true"
             shift 2
+            ;;
+         --release-set)
+            release_set="true"
+            shift
             ;;
          --freshness)
             require_value "$1" "$#"
@@ -344,6 +370,14 @@ main() {
             ;;
       esac
    done
+
+   ## --release-set owns the whole per-image matrix (flavors + targets), so combining it with a
+   ## per-image selector is contradictory -- reject it loudly rather than silently letting one win.
+   if [ "${release_set}" = "true" ] \
+      && { [ "${flavor_explicit}" = "true" ] || [ "${target_explicit}" = "true" ] || [ "${multi_target_explicit}" = "true" ]; }; then
+      printf '%s\n' "${me}: ERROR: --release-set is mutually exclusive with --flavor/--target/--multi-target (it builds the whole idiomatic set)" >&2
+      exit 2
+   fi
 
    if [ "${EUID}" = "0" ]; then
       printf '%s\n' "${me}: ERROR: do NOT run as root -- dm's root_check refuses it; run as a sudo-capable NON-root user." >&2
@@ -487,15 +521,30 @@ main() {
    ## Empty --arch -> native. A non-native arch cross-builds (e.g. arm64 on amd64), slow because
    ## the arm64 chroot's binaries run under binfmt/qemu-user TCG.
    [ -n "${arch}" ] || arch="$(dpkg --print-architecture)"
-   printf '%s\n' "${me}: build: flavor=${flavor} target=${target} arch=${arch} multi-target='${multi_target}' freshness=${freshness} freedom=${freedom} dry-run=${dry_run} (direct, no docker, non-CI)"
+   if [ "${release_set}" = "true" ]; then
+      printf '%s\n' "${me}: build: release-set (full idiomatic flavor set) arch=${arch} freshness=${freshness} freedom=${freedom} dry-run=${dry_run} (direct, no docker, non-CI)"
+   else
+      printf '%s\n' "${me}: build: flavor=${flavor} target=${target} arch=${arch} multi-target='${multi_target}' freshness=${freshness} freedom=${freedom} dry-run=${dry_run} (direct, no docker, non-CI)"
+   fi
    unset CI || true
    export dist_build_sign_and_tag=true
    export dist_build_target_arch="${arch}"
-   export flavors_list="${flavor}"
-   ## AUTHORITATIVE VM-target set for every step (dm-build-official-one). Empty = the per-arch
-   ## default; a value overrides it (e.g. 'virtualbox' forces the OVA even where the arch default
-   ## omits it).
-   export dist_build_multi_target_list="${multi_target}"
+   if [ "${release_set}" = "true" ]; then
+      ## Full release set: let dm-build-official-one drive its COMMITTED default flavor list and
+      ## the per-arch default VM targets -- the single source of that matrix, not re-stated here.
+      ## UNSET (never export-empty) both vars so (a) those defaults apply and (b) an inherited value
+      ## from the caller's environment cannot survive. dm-build-official-one tests
+      ## dist_build_multi_target_list with `+x`, so an exported EMPTY string would SUPPRESS every VM
+      ## target (ISO-only), NOT fall back to the arch default -- hence unset, not "".
+      unset flavors_list || true
+      unset dist_build_multi_target_list || true
+   else
+      export flavors_list="${flavor}"
+      ## AUTHORITATIVE VM-target set for every step (dm-build-official-one). Empty = the per-arch
+      ## default; a value overrides it (e.g. 'virtualbox' forces the OVA even where the arch default
+      ## omits it).
+      export dist_build_multi_target_list="${multi_target}"
+   fi
    ## Bake in the GRUB SMBIOS cmdline reader when requested. --smbios-reader is a DANGEROUS
    ## build option (it lets anyone with SMBIOS control inject the kernel cmdline), so when true
    ## route it exactly as CI does: unlock dangerous options here and pass '--smbios-reader true'
@@ -539,13 +588,13 @@ main() {
    ## credential is needed.
 
    ## Top-level args forwarded to dm-build-official (and on, as "$@", to every build step).
-   ## Forward the top-level --target ONLY for the default (empty --multi-target) build. With a
-   ## --multi-target VM set, dm-build-official-one supplies each step's own --target (the
-   ## canonical CI invocation forwards NONE), and a leaked top-level '--target iso' would make the
-   ## per-flavor VM build (e.g. the kicksecure-cli OVA) ALSO build an ISO. Mirror CI: env +
-   ## --freshness/--freedom only.
+   ## Forward the top-level --target ONLY for the default single-flavor build with an empty
+   ## --multi-target. With a --multi-target VM set -- OR --release-set -- dm-build-official-one
+   ## supplies each step's own --target (the canonical CI invocation forwards NONE), and a leaked
+   ## top-level '--target iso' would make the per-flavor VM build (e.g. the kicksecure-cli OVA)
+   ## ALSO build an ISO. Mirror CI: env + --freshness/--freedom only.
    local -a build_args=(--freshness "${freshness}" --freedom "${freedom}")
-   if [ -z "${multi_target}" ]; then
+   if [ "${release_set}" != "true" ] && [ -z "${multi_target}" ]; then
       build_args=(--target "${target}" "${build_args[@]}")
    fi
    ## Forward --dry-run only when true, so the default real-build invocation stays byte-identical.
