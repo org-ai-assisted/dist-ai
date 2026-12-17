@@ -26,7 +26,9 @@ from `id -un` (the orchestrator runs as the login_user), so the tolerance needs
 no account argument -- the test stubs `id` to drive the account.
 """
 
+import os
 import unittest
+from unittest import mock
 
 from systemcheck_testlib import (
     SystemcheckTestBase,
@@ -46,6 +48,12 @@ def _env(boot_test, current_user) -> str:
     )
     if boot_test is not None:
         setup += f'systemcheck_boot_test={boot_test!r}\n'
+    else:
+        ## _run_capture inherits the parent env (no env=), so an ambient
+        ## systemcheck_boot_test would leak into this "never set" case and defeat
+        ## the test. Clear it so the unset path is genuinely unset (unset of an
+        ## already-unset var is clean under errexit, no nounset).
+        setup += 'unset systemcheck_boot_test\n'
     return setup
 
 
@@ -84,6 +92,14 @@ class TestBootTestJournalTolerance(SystemcheckTestBase):
     def test_unset_boot_test_does_not_inject(self) -> None:
         ## Var never set at all (older default path) -> inert, no nounset abort.
         self.assertEqual("JRN=[]", self._inject(None, 'user'))
+
+    def test_unset_ignores_inherited_boot_test_env(self) -> None:
+        ## _run_capture inherits the parent env; an ambient systemcheck_boot_test
+        ## must NOT leak into the "never set" path. Canary: fails on the old _env
+        ## (which omitted the assignment, letting an inherited true leak in and
+        ## inject); the explicit `unset` keeps the None case genuinely unset.
+        with mock.patch.dict(os.environ, {'systemcheck_boot_test': 'true'}):
+            self.assertEqual("JRN=[]", self._inject(None, 'user'))
 
     def test_idempotent_no_duplicate_on_second_call(self) -> None:
         ## check_journal may call it more than once across both-boot handling;

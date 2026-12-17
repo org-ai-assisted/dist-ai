@@ -1336,3 +1336,53 @@ def test_login_user_newline_rejected(monkeypatch):
     with pytest.raises(SystemExit) as exc:
         m.parse_args()
     assert exc.value.code == SETUP_RC
+
+
+def test_login_user_carriage_return_rejected(monkeypatch):
+    ## \r (not just \n) must fail closed at parse time with SETUP(2): CR is a
+    ## line break too (the serial console's icrnl maps it to LF). Canary: the old
+    ## "\n"-only guard let \r through.
+    m = _load_dm_image_test()
+    monkeypatch.setattr(
+        m.sys, 'argv',
+        ['dm-smbios-reader-image-test', '--disk', '/x.qcow2',
+         '--login-user', 'user\rextra'])
+    with pytest.raises(SystemExit) as exc:
+        m.parse_args()
+    assert exc.value.code == SETUP_RC
+
+
+def test_run_carriage_return_rejected():
+    ## A \r in a --run command can split the statement on the serial console
+    ## (icrnl), dropping an earlier line's exit code; it must fail closed like \n.
+    ## Canary: the old "\n"-only guard let \r through and returned a plan.
+    m = _load_dm_image_test()
+    with pytest.raises(SystemExit) as exc:
+        m.build_check_plan(_plan_args(run=['echo hi\rrm -rf /tmp/x']))
+    assert exc.value.code == SETUP_RC
+
+
+def test_run_control_char_rejected():
+    ## A non-linebreak control byte (Ctrl-U here) is still acted on by the
+    ## interactive serial shell's readline/TTY -- it can false-green a leg or erase
+    ## back into the `su - <user> -c '` wrapper and run as root -- so it must fail
+    ## closed like a newline. Canary: the "\n"/"\r"-only guard let every other
+    ## control byte through.
+    m = _load_dm_image_test()
+    with pytest.raises(SystemExit) as exc:
+        m.build_check_plan(_plan_args(run=['false\x15touch /root/x']))
+    assert exc.value.code == SETUP_RC
+
+
+def test_login_user_empty_rejected(monkeypatch):
+    ## An empty --login-user is falsy in run_checks and silently runs the command
+    ## as root instead of the account; reject it at parse time. Canary: a bare
+    ## isprintable() check accepts '' ("".isprintable() is True), as did the old
+    ## "\n"-only guard.
+    m = _load_dm_image_test()
+    monkeypatch.setattr(
+        m.sys, 'argv',
+        ['dm-smbios-reader-image-test', '--disk', '/x.qcow2', '--login-user', ''])
+    with pytest.raises(SystemExit) as exc:
+        m.parse_args()
+    assert exc.value.code == SETUP_RC

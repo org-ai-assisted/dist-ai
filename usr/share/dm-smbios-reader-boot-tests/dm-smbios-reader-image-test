@@ -251,12 +251,17 @@ def parse_args():
     ## Any tokens after '--' are passed straight to dm-smbios-reader-qemu (e.g. --memory, --smp).
     parser.add_argument("dm_smbios_reader_qemu_args", nargs=argparse.REMAINDER)
     args = parser.parse_args()
-    ## A login account is a single token. Reject an embedded newline: every
-    ## login_user use is shlex.quote'd (cli_login_check, the su payload), so a
-    ## newline cannot inject today, but a newline username is nonsense and a
-    ## future unquoted use would split it -- fail closed, matching --run.
-    if "\n" in args.login_user:
-        die_setup("--login-user must be a single line (got an embedded newline)")
+    ## A login account is a NON-EMPTY, single printable token. run_checks sends the
+    ## whole `su - <login_user> -c <cmd>` line to the guest's INTERACTIVE root debug
+    ## shell over the serial TTY, where readline / the TTY line discipline act on
+    ## control bytes (CR/LF submit, Ctrl-U/Ctrl-W/DEL erase, Tab complete) BEFORE the
+    ## shell parses the shlex.quote'd quoting -- so an erase byte could rub out
+    ## `su - <user> -c '` and run the rest as ROOT. An empty login_user is falsy
+    ## downstream (the `args.login_user and ...` su gate) and silently runs the
+    ## command as root too. Reject both in one check: isprintable() accepts a normal
+    ## token (letters, digits, ._-, space) and rejects every control/separator char.
+    if not args.login_user or not args.login_user.isprintable():
+        die_setup("--login-user must be a non-empty, single printable token")
     ## public vocabulary kvm|virtualbox (matches dist-installer-cli); internal backend tokens stay qemu|vbox; translate once here.
     args.backend = {"auto": "auto", "kvm": "qemu", "virtualbox": "vbox"}[args.target]
     return args
@@ -398,13 +403,18 @@ def build_check_plan(args):
         plan.append((cmd, True, 0, None))
 
     if args.run is not None:
-        ## A newline in a --run value would submit each line as its own statement,
-        ## so only the LAST line's exit code reaches the sentinel printf -- a failure
-        ## in any earlier line is silently dropped. Fail closed rather than mislead.
+        ## A --run command is sent as one line to the guest's INTERACTIVE root debug
+        ## shell over the serial TTY (serialdrive.exec_line), so readline / the TTY
+        ## line discipline act on ANY control byte before the shell parses it: CR/LF
+        ## submit the line (dropping a later statement's exit code -> a false green),
+        ## Ctrl-U/Ctrl-W/DEL erase back into the `su - <user> -c '` wrapper (running
+        ## the rest as ROOT), Tab triggers completion. Reject every control char -- a
+        ## single printable line -- matching the --login-user guard. Pass one --run
+        ## per command; use $'\t' and friends inside the command for a literal control.
         for command in args.run:
-            if "\n" in command:
-                die_setup("--run command must be a single line (got an embedded"
-                          " newline); pass one --run per command")
+            if not command.isprintable():
+                die_setup("--run command must be a single printable line (got a"
+                          " control character); pass one --run per command")
             plan.append((command, False, args.expect_rc, None))
         return plan
 
