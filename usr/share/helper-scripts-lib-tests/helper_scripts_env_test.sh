@@ -81,14 +81,19 @@ out="$(printf '%s' 'hello<tag>world' | sanitize-string nolimit)" || import_rc="$
 check "python helper exit 0 (module imported, no ImportError)" "${import_rc}" "0"
 check "python helper sanitized output" "${out}" "helloworld"
 
-## (3) PYTHONPATH points at the checkout dist-packages.
+## (3) PYTHONPATH is EXPORTED with the checkout dist-packages -- read it from a
+## child process, not the shell-local value: a child inherits it only if the
+## fragment exported it, and the child is exactly what the Python helpers are.
+## A set-but-not-exported PYTHONPATH would pass a shell-local check yet leave
+## child helpers without the checkout (relying on the installed module).
 pythonpath_has="no"
-case ":${PYTHONPATH:-}:" in
+child_pythonpath="$(bash -c 'printf "%s" "${PYTHONPATH:-}"')"
+case ":${child_pythonpath}:" in
    *":${HELPER_SCRIPTS_REPO}/usr/lib/python3/dist-packages:"*)
       pythonpath_has="yes"
       ;;
 esac
-check "PYTHONPATH has checkout dist-packages" "${pythonpath_has}" "yes"
+check "PYTHONPATH exported with checkout dist-packages (child inherits)" "${pythonpath_has}" "yes"
 
 ## (4) idempotent: re-sourcing does not grow PATH.
 path_before="${PATH}"
@@ -100,6 +105,11 @@ check "PATH unchanged after re-source" "${PATH}" "${path_before}"
 bin_entry_count="$(awk -v p="${PATH}" -v e="${HELPER_SCRIPTS_REPO}/usr/bin" \
    'BEGIN{ n=split(p,a,":"); c=0; for(i=1;i<=n;i++) if(a[i]==e) c++; print c }')"
 check "exactly one checkout bin entry on PATH" "${bin_entry_count}" "1"
+## PYTHONPATH must be idempotent too (the build re-sources repeatedly) -- the
+## three sources above must leave exactly one checkout dist-packages entry.
+pp_entry_count="$(awk -v p="${PYTHONPATH:-}" -v e="${HELPER_SCRIPTS_REPO}/usr/lib/python3/dist-packages" \
+   'BEGIN{ n=split(p,a,":"); c=0; for(i=1;i<=n;i++) if(a[i]==e) c++; print c }')"
+check "exactly one checkout dist-packages entry on PYTHONPATH" "${pp_entry_count}" "1"
 
 ## (5) empty PATH must not leave a trailing colon / empty element (cwd on PATH).
 ## A ':' anywhere in ":${PATH}:" marks a leading, trailing or internal empty

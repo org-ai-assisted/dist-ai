@@ -99,16 +99,18 @@ check() {
    fi
 }
 
-## Return the PATH=... element of wire_env (value only), or 'NONE'.
+## Return the EFFECTIVE PATH=... value of wire_env, or 'NONE'. env(1) applies
+## duplicate NAME=VALUE args left-to-right, so the LAST PATH= wins -- return that
+## one, not the first. A broken no-clobber guard appends a second PATH=; reading
+## the first would hide it (the effective, central-injected PATH is the last).
 wired_path() {
-   local e
+   local e found='NONE'
    for e in "${wire_env[@]}"; do
       if [[ "${e}" == PATH=* ]]; then
-         printf '%s' "${e#PATH=}"
-         return 0
+         found="${e#PATH=}"
       fi
    done
-   printf '%s' 'NONE'
+   printf '%s' "${found}"
 }
 
 # shellcheck disable=SC2034  # read by the eval'd wire()/pkg_dir() via dynamic scope.

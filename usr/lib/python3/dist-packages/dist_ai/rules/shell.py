@@ -117,12 +117,20 @@ class HelperScriptsPathBin(Rule):
     the installed copy, and /usr/local/bin wins in both). Keep
     '${HELPER_SCRIPTS_PATH:-}' ONLY for SOURCING /usr/libexec helpers -- libexec is
     off PATH by design, so a /usr/libexec command word is not flagged.
-    SCOPE (honest partial check, not a path parser): only the HELPER_SCRIPTS_PATH-
-    prefixed COMMAND-WORD form is caught. An assignment-then-invoke (a var holding
-    the path, e.g. the run-via-helper-scripts wrapper reference) and a plain
-    hardcoded '/usr/bin/<tool>' are out of scope -- the latter has legitimate
-    test-subject and non-helper-scripts (safe-rm) uses a name-blind match cannot
-    tell apart."""
+    SCOPE (honest partial check, not a path parser): only a HELPER_SCRIPTS_PATH-
+    prefixed COMMAND-WORD whose literal segments contain '/usr/bin/' or '/usr/sbin/'
+    is caught -- the common, realistic anti-pattern. Deliberately OUT of scope, to
+    avoid reinventing a path parser that reconstructs runtime expansion:
+    - an exec-wrapper command word (sudo/env/command/doas '${HELPER_SCRIPTS_PATH}
+      /usr/bin/<tool>') -- the command word is the wrapper, the path an argument;
+    - an assignment-then-invoke (a var holding the path, e.g. the run-via-helper-
+      scripts wrapper reference) and a plain hardcoded '/usr/bin/<tool>' (the latter
+      has legitimate test-subject and safe-rm uses a name-blind match cannot tell);
+    - a variable embedded mid-path ('/usr/${sub}bin/') or a ':+' alternate: literal
+      letters are concatenated across expansions, so these can false-match either
+      way. Rare and absent from our tree (a full HSP-file sweep found none); the
+      realistic literal '/usr/bin/<tool>' form is exact.
+    Keep '${HELPER_SCRIPTS_PATH:-}' ONLY for SOURCING /usr/libexec helpers (above)."""
 
     id = "R-221"
     waiver_tag = "allow-helper-abspath"
