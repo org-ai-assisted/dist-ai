@@ -108,6 +108,40 @@ class Rm(Rule):
                 yield _fail(ctx, "R-120", "R-120 rm not safe-rm", call)
 
 
+class HelperScriptsPathBin(Rule):
+    """R-221: call a helper-scripts /usr/bin (or /usr/sbin) tool by BARE NAME, not
+    through a '${HELPER_SCRIPTS_PATH...}/usr/bin/<tool>' command word. An absolute
+    command word bypasses PATH, so a hardened /usr/local/bin drop-in can never
+    shadow it; a bare name resolves via PATH (the build set-sites + run-via-helper-
+    scripts prepend the in-tree bin through helper-scripts-env.bsh, production uses
+    the installed copy, and /usr/local/bin wins in both). Keep
+    '${HELPER_SCRIPTS_PATH:-}' ONLY for SOURCING /usr/libexec helpers -- libexec is
+    off PATH by design, so a /usr/libexec command word is not flagged.
+    SCOPE (honest partial check, not a path parser): only the HELPER_SCRIPTS_PATH-
+    prefixed COMMAND-WORD form is caught. An assignment-then-invoke (a var holding
+    the path, e.g. the run-via-helper-scripts wrapper reference) and a plain
+    hardcoded '/usr/bin/<tool>' are out of scope -- the latter has legitimate
+    test-subject and non-helper-scripts (safe-rm) uses a name-blind match cannot
+    tell apart."""
+
+    id = "R-221"
+    waiver_tag = "allow-helper-abspath"
+
+    def detect(self, ctx):
+        for call in bash_ast.call_exprs(ctx.tree):
+            word = bash_ast.command_word(call)
+            if word is None:
+                continue
+            if "HELPER_SCRIPTS_PATH" not in bash_ast.word_param_names(word):
+                continue
+            letters = bash_ast.word_literal_letters(word)
+            if "/usr/bin/" in letters or "/usr/sbin/" in letters:
+                yield _fail(
+                    ctx, "R-221",
+                    "R-221 call helper-scripts bin tool by bare name, not "
+                    "${HELPER_SCRIPTS_PATH}/usr/bin/<tool>", call)
+
+
 class Echo(Rule):
     """R-034: 'echo' as a command (use printf)."""
 
@@ -3250,6 +3284,7 @@ RULES = (
     CommandV(),
     Exec(),
     Rm(),
+    HelperScriptsPathBin(),
     Echo(),
     PrintfVUnchecked(),
     NullCommand(),

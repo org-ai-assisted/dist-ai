@@ -789,6 +789,18 @@ expect_rule "R-120" "git${sp}-C${sp}x${sp}${del} -f a"           "absent"
 expect_rule "R-120" "git${sp}-c${sp}k=v${sp}${del} b"            "absent"
 expect_rule "R-120" "git${sp}-C${sp}x${sp}log${sp}&&${sp}${del} -rf z" "present"
 
+## R-221: a helper-scripts /usr/bin or /usr/sbin tool invoked through a
+## ${HELPER_SCRIPTS_PATH}-prefixed COMMAND WORD is FLAGGED -- an absolute command
+## word bypasses PATH so a /usr/local/bin override cannot shadow it; call it bare.
+expect_rule "R-221" '"${HELPER_SCRIPTS_PATH:-}"/usr/bin/sanitize-string nolimit x' "present"
+expect_rule "R-221" '"${HELPER_SCRIPTS_PATH}"/usr/sbin/anondate --help' "present"
+## SPARED: SOURCING a /usr/libexec helper keeps the ${HELPER_SCRIPTS_PATH:-} prefix
+## (libexec is off PATH by design); a bare tool name; and an ASSIGNMENT of the path
+## to a variable (the run-via-helper-scripts wrapper reference, invoked via the var).
+expect_rule "R-221" 'source "${HELPER_SCRIPTS_PATH:-}"/usr/libexec/helper-scripts/has.bsh' "absent"
+expect_rule "R-221" 'sanitize-string nolimit x'                 "absent"
+expect_rule "R-221" 'w="${HELPER_SCRIPTS_PATH}/usr/bin/run-via-helper-scripts"' "absent"
+
 ## R-170: a hardcoded temp path must be FLAGGED, including the inline
 ## '${TMPDIR:-/tmp}' fallback idiom the rule exists to retire.
 expect_rule "R-170" "work=${dq}${tmpp}/covwork${dq}"             "present"
