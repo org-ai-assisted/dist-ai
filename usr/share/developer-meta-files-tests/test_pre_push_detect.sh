@@ -51,13 +51,9 @@ note_fail() { printf '%s\n' "FAIL: ${1}" >&2 ; fail=$(( fail + 1 )) ; }
 ## NOTE. Asserted by rule tag plus the ':<line>'' location suffix.
 output=""
 run_det() {
-   ## $1 = fixture text. Optional $2 = subject path relative to test_dir (default
-   ## subject.sh); a debian/ maintainer-script path exercises R-120's PATH-keyed
-   ## exemption, which depends on the file path, not its contents.
-   local rel="${2:-subject.sh}" rc
-   mkdir --parents -- "${test_dir}/$(dirname -- "${rel}")"
-   printf '%s\n' "$1" > "${test_dir}/${rel}"
-   output="$("${DET}" --detect "${test_dir}/${rel}" 2>/dev/null)" && rc=0 || rc=$?
+   local rc
+   printf '%s\n' "$1" > "${test_dir}/subject.sh"
+   output="$("${DET}" --detect "${test_dir}/subject.sh" 2>/dev/null)" && rc=0 || rc=$?
    ## dist-ai-style exits 3 on an INTERNAL crash (distinct from 0 clean / 1 findings).
    ## The old '|| true' swallowed it, flattening `output` to empty so every
    ## assert_not_at below read as a spurious PASS -- a fabricated green. Fail LOUD.
@@ -98,30 +94,6 @@ assert_not_at "R-120 spares rm inside a string"       "R-120" 5
 assert_not_at "R-200 spares timeout in an array"      "R-200" 6
 assert_not_at "R-120 spares rm inside a heredoc body" "R-120" 8
 assert_at     "R-034 flags the echo command"          "R-034" 5
-
-## --- R-120 path exemption: dpkg maintainer scripts --------------------------
-## A maintainer script runs under dpkg, not claude-shell, so the safe-rm shadow
-## does not exist there -- a plain 'rm' is correct, not an R-120 violation.
-run_det "$(printf '%s\n' \
-   '#!/bin/bash' \
-   'rm --force /some/file' \
-   'rm --recursive --force /some/dir')" 'debian/sdwdate.postinst'
-assert_not_at "R-120 exempts a debian/<pkg>.postinst"  "R-120" 2
-assert_not_at "R-120 exempts a debian/<pkg>.postinst"  "R-120" 3
-run_det "$(printf '%s\n' \
-   '#!/bin/bash' \
-   'rm --force /x')" 'debian/preinst'
-assert_not_at "R-120 exempts an un-prefixed debian/preinst" "R-120" 2
-run_det "$(printf '%s\n' \
-   '#!/bin/bash' \
-   'rm --force /x')" 'debian/tb-updater.prerm'
-assert_not_at "R-120 exempts a debian/<pkg>.prerm"     "R-120" 2
-## The exemption is NOT a bare name match: a '.postinst'-named file OUTSIDE a
-## debian/ dir is still a normal script and still flagged.
-run_det "$(printf '%s\n' \
-   '#!/bin/bash' \
-   'rm --force /x')" 'tools/cleanup.postinst'
-assert_at "R-120 still flags a .postinst file outside debian/" "R-120" 2
 
 ## --- ':' null command: statement vs loop condition --------------------------
 run_det "$(printf '%s\n' \

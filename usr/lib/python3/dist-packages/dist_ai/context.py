@@ -165,22 +165,6 @@ def is_cron_table(path):
     return _matches(path, ("*/cron.d/*", "*/crontab", "crontab"))
 
 
-_MAINTSCRIPT_STEMS = ("preinst", "postinst", "prerm", "postrm")
-
-
-def is_debian_maintainer_script(path):
-    """True for a dpkg maintainer script: debian/[<pkg>.]{pre,post}inst or
-    {pre,post}rm. These run under dpkg at package (de)configure time, NOT in an
-    interactive claude-shell, so the safe-* command shadows (safe-rm) do not
-    exist there -- a plain 'rm' is correct and R-120 is a false positive. A
-    'debian' path component is required, so a file that merely ends in
-    '.postinst' outside a debian/ dir is NOT exempted."""
-    parts = path.split("/")
-    if "debian" not in parts[:-1]:
-        return False
-    return parts[-1].rsplit(".", 1)[-1] in _MAINTSCRIPT_STEMS
-
-
 class FileContext:
     """One file under examination.
 

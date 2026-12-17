@@ -14,7 +14,6 @@ import re
 from typing import Any
 
 from dist_ai import bash_ast
-from dist_ai import context as ctxmod
 from dist_ai import model
 from dist_ai.model import Edit, Rule
 from dist_ai.rules import _helpers as h
@@ -101,10 +100,7 @@ class Rm(Rule):
     waiver_tag = "no-safe-rm"
 
     def applies(self, ctx):
-        ## A dpkg maintainer script runs under dpkg, not claude-shell, so the
-        ## safe-rm shadow does not exist there -- plain 'rm' is correct.
-        return (super().applies(ctx)
-                and not ctxmod.is_debian_maintainer_script(ctx.path))
+        return super().applies(ctx)
 
     def detect(self, ctx):
         for call in bash_ast.call_exprs(ctx.tree):
