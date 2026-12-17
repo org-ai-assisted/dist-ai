@@ -19,41 +19,52 @@ accidental FUTURE REFACTOR of the canonical dispatch form.
 Approach -- exact-match, not a bash parser (CLAUDE.md "never reinvent a parser").
 A parse-and-validate checker leaked repeatedly against bash grammar (reordered /
 alternation / glob / same-line arms, a nested case, control-char smuggling, a
-spliced `;systemctl`, a `#` inside a string). So instead the WHOLE dispatch block
-is pinned to exact canonical text, and any deviation fails by construction:
-  - test_dispatch_block_is_canonical: the first `case ... esac` region, after
-    trivial normalization (per-line trailing-space strip; read_text already folds
-    `\r\n`/`\r` to `\n`), must equal _EXPECTED_DISPATCH_BLOCK. This rejects
-    ANYTHING inside the block that is not canonical -- a reordered, alternation,
-    glob, same-line, nested, or extra-statement arm; a line continuation; an
-    embedded control char; a wrong dispatch expression; a systemctl in `*)`.
-  - test_systemctl_only_within_dispatch_block: every literal `systemctl` in the
-    file must fall within that block's span. Pure substring search (no splitlines,
-    no comment/quote parsing), so it catches a systemctl in the guard, after esac,
-    in a second case block, or behind a `#`-in-string splice, and is immune to the
-    control-char / inline-comment tricks that fooled the old line scanners.
-Together: the block equals canonical (its four systemctl calls are exactly the
-canonical ones) AND no systemctl exists anywhere else. The rejection paths are
-additionally driven end-to-end against the REAL script (they exit before any
-systemctl, needing no root / systemd / Tor).
+spliced `;systemctl`, a `#` inside a string). So the dispatch form is pinned and
+any deviation fails by construction. _structural_failures enforces, over the whole
+file read WITHOUT newline translation (a bare `\r` is kept, not folded to `\n`):
+  - the first `case ... esac` region, after trivial normalization (per-line
+    trailing-space strip, surrounding blank lines dropped), equals
+    _EXPECTED_DISPATCH_BLOCK -- rejecting any non-canonical arm (reordered,
+    alternation, glob, same-line, nested, extra statement), a line continuation,
+    an embedded control char, a wrong dispatch expression, or a systemctl in `*)`;
+  - EXACTLY ONE `case`/`esac` -- a second dispatch block, even one that
+    re-dispatches indirectly (e.g. `"$0" stop`, no literal systemctl), is rejected;
+  - NO carriage return anywhere -- bash does not treat `\r` as a line end, so a
+    CRLF / lone-`\r` corruption that Python newline folding would hide (making a
+    byte-different, mis-executing script look canonical) is rejected;
+  - every EXECUTABLE literal `systemctl` lies within that block -- substring
+    search (no quote parsing), so an inline `#`-in-string or control-char splice,
+    a systemctl after esac, or one in the guard is caught. A FULL-LINE comment (a
+    `\n`-delimited line whose first non-blank char is `#`) is exempt: a bash
+    comment runs to the newline, so a systemctl there is a benign textual mention
+    (this file wraps systemctl, so a doc comment naming it must not trip the guard).
+The reject PATHS are additionally driven end-to-end against the REAL script: a
+missing or unknown argument must exit nonzero with its own message and must NOT
+fall through to the other branch (so it never reaches systemctl).
 
 A legitimate dispatch change must update _EXPECTED_DISPATCH_BLOCK; that coupling
 is deliberate on a privleap-root helper (it forces re-review of a privileged arm)
-and is drift-guarded -- the real script is compared to the pin on every run, so
-the pinned text cannot silently diverge from the source.
+and is drift-guarded -- the real script is compared to the pin on every run.
 
-OUT OF SCOPE (honest, no parser): a systemctl reachable only after runtime
-unescaping of a non-literal spelling (e.g. `s\ystemctl`) placed OUTSIDE the block
-is not caught (the literal substring is absent). Closing it would require
-unescaping bash tokens = reinventing a parser; editing this root-packaged file
-already requires root. Inside an arm it IS caught -- the exact-block match rejects
-any line that is not canonical.
+OUT OF SCOPE (honest -- these need a bash parser or a whole-script pin, excluded
+under the accident threat model; editing this root-packaged file already requires
+root):
+  - PRE-CASE / POST-CASE LOGIC that is neither a literal systemctl nor a second
+    case block: an env prefix (`export LD_PRELOAD=...`), a `PATH` rewrite, a
+    `state_arg` remap (`state_arg="${2:-...}"`, a verb-rewriting `if`), or a
+    missing-arg guard that still reaches systemctl via a default. Only the
+    dispatch BLOCK is pinned; pre-case argument handling is not structurally
+    validated (the reject paths are runtime-checked instead).
+  - An OBFUSCATED systemctl spelling that is not the literal substring but bash
+    unescapes/joins to `systemctl` (`s\ystemctl`, `sys''temctl`, variable
+    indirection) placed OUTSIDE the block. Detecting it means unescaping bash
+    tokens = reinventing a parser. Inside an arm it IS caught -- the exact-block
+    match rejects any non-canonical line.
 
-TestDispatchCheckerCanary proves the checker rejects every crafted bypass from
-the two prior review rounds (grok's 6 + agy's 7). Its inputs are adversarial
-INPUT to the checker, each derived by ONE mutation of the single pinned block (no
-second canonical copy to drift); the REAL script is exercised by
-TestTorControlDispatch.
+TestDispatchCheckerCanary proves the checker rejects every crafted bypass from the
+prior review rounds. Its inputs are adversarial INPUT to the checker, each derived
+by ONE mutation of the single pinned block (no second canonical copy to drift);
+the REAL script is exercised by TestTorControlDispatch.
 """
 
 import os
@@ -92,6 +103,9 @@ esac"""
 ## alone (so a nested case truncates the match, and the truncated text then fails
 ## the exact-match). Non-greedy, DOTALL.
 _CASE_BLOCK_RE = re.compile(r"(?ms)^[ \t]*case\b.*?^[ \t]*esac[ \t]*$")
+## Line-anchored `case`/`esac` keywords, to require exactly one dispatch block.
+_CASE_KW_RE = re.compile(r"(?m)^[ \t]*case\b")
+_ESAC_KW_RE = re.compile(r"(?m)^[ \t]*esac[ \t]*$")
 
 
 def _repo() -> Path:
@@ -109,6 +123,13 @@ if not _SCRIPT.is_file():
     )
 
 
+def _script_text() -> str:
+    ## Decode the raw bytes WITHOUT universal-newline translation, so a `\r` is
+    ## preserved (read_text would fold `\r\n`/`\r` to `\n` and hide a CRLF/lone-`\r`
+    ## corruption that bash mis-executes).
+    return _SCRIPT.read_bytes().decode('utf-8')
+
+
 def _normalize_block(text: str) -> str:
     ## Trivial, semantics-preserving normalization: strip only trailing
     ## spaces/tabs per line (an internal control char such as `\f` is kept, so it
@@ -123,22 +144,41 @@ def _normalize_block(text: str) -> str:
 
 
 def _systemctl_outside_block_offsets(script_text: str) -> list:
-    ## Offsets of every literal `systemctl` that is NOT within the dispatch
-    ## block's span. Pure substring search: no line splitting, comment stripping,
-    ## or quote parsing, so control chars and `#`-in-string tricks cannot hide an
-    ## out-of-block systemctl. No block found -> every occurrence is outside.
+    ## Offsets of every EXECUTABLE literal `systemctl` NOT within the dispatch
+    ## block's span. Substring search (no quote parsing), so an inline `#`-in-
+    ## string or control-char splice cannot hide one. A FULL-LINE comment -- a
+    ## `\n`-delimited line whose first non-blank char is `#` -- is exempt: a bash
+    ## comment runs to the newline, so its systemctl is a benign textual mention,
+    ## not an executed call (this file wraps systemctl). Not splitlines: a `\f`/`\v`
+    ## must not break a line. No block found -> every occurrence is outside.
     match = _CASE_BLOCK_RE.search(script_text)
     start, end = (match.start(), match.end()) if match else (0, 0)
-    return [
-        occ.start()
-        for occ in re.finditer(re.escape('systemctl'), script_text)
-        if not (start <= occ.start() and occ.end() <= end)
-    ]
+    offsets = []
+    for occ in re.finditer(re.escape('systemctl'), script_text):
+        pos = occ.start()
+        if start <= pos and occ.end() <= end:
+            continue
+        line_start = script_text.rfind('\n', 0, pos) + 1
+        line_end = script_text.find('\n', line_start)
+        if line_end == -1:
+            line_end = len(script_text)
+        if script_text[line_start:line_end].lstrip(' \t').startswith('#'):
+            continue
+        offsets.append(pos)
+    return offsets
 
 
 def _structural_failures(script_text: str) -> list:
-    ## Combined structural verdict, used by the canary. Empty list == canonical.
+    ## Combined structural verdict, used by the canary and the real-script test.
+    ## Empty list == canonical.
     problems = []
+    if '\r' in script_text:
+        problems.append('carriage return in file (non-canonical line ending)')
+    n_case = len(_CASE_KW_RE.findall(script_text))
+    n_esac = len(_ESAC_KW_RE.findall(script_text))
+    if n_case != 1 or n_esac != 1:
+        problems.append(
+            f'expected exactly one case/esac block, found {n_case}/{n_esac}')
     match = _CASE_BLOCK_RE.search(script_text)
     if match is None:
         problems.append('no case..esac block found')
@@ -162,26 +202,30 @@ def _run(verb_args):
 
 class TestTorControlDispatch(unittest.TestCase):
     def test_missing_argument_rejected(self):
-        ## No argument: the script must exit non-zero with its own message,
-        ## before reaching the case statement (so no systemctl is invoked).
+        ## No argument: the script must exit non-zero with ONLY its own missing-
+        ## argument message, before reaching the case statement. 'Invalid
+        ## argument' in stderr would mean the guard fell through into `*)` (a
+        ## missing-arg refactor that omits exit 1), so no systemctl is reached.
         proc = _run([])
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn('Missing argument', proc.stderr)
+        self.assertNotIn('Invalid argument', proc.stderr)
 
     def test_unknown_argument_rejected(self):
         ## An unknown verb falls to the `*)` arm, which rejects and exits before
-        ## any systemctl call.
+        ## any systemctl call -- and must NOT also hit the missing-arg guard.
         proc = _run(['bogus'])
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn('Invalid argument', proc.stderr)
+        self.assertNotIn('Missing argument', proc.stderr)
 
     def test_dispatch_block_is_canonical(self):
         ## The real dispatch block must be EXACTLY the pinned canonical text.
         ## Also the drift guard: if the source legitimately changes, update
         ## _EXPECTED_DISPATCH_BLOCK (a privileged-arm change to re-review).
-        script_text = _SCRIPT.read_text(encoding='utf-8')
-        match = _CASE_BLOCK_RE.search(script_text)
-        self.assertIsNotNone(match, "no case..esac block found in tcp-tor-control")
+        match = _CASE_BLOCK_RE.search(_script_text())
+        if match is None:
+            self.fail("no case..esac block found in tcp-tor-control")
         self.assertEqual(
             _normalize_block(match.group(0)),
             _normalize_block(_EXPECTED_DISPATCH_BLOCK),
@@ -189,16 +233,12 @@ class TestTorControlDispatch(unittest.TestCase):
             "form; if intended, update _EXPECTED_DISPATCH_BLOCK",
         )
 
-    def test_systemctl_only_within_dispatch_block(self):
-        ## Every literal `systemctl` in the whole file must live inside the
-        ## dispatch block -- catching a systemctl in the guard, after esac, in a
-        ## second case block, or behind a `#`-in-string / control-char splice.
-        script_text = _SCRIPT.read_text(encoding='utf-8')
-        offsets = _systemctl_outside_block_offsets(script_text)
-        self.assertEqual(
-            offsets, [],
-            f"literal 'systemctl' appears outside the dispatch block at {offsets}",
-        )
+    def test_real_script_is_structurally_canonical(self):
+        ## The whole real script must pass every structural check: the canonical
+        ## dispatch block, exactly one case/esac, no carriage return, and no
+        ## systemctl outside the block.
+        problems = _structural_failures(_script_text())
+        self.assertEqual(problems, [], f"tcp-tor-control not canonical: {problems}")
 
 
 ## Scaffolding for the canary: minimal, systemctl-free text wrapped around an
@@ -289,6 +329,16 @@ _TAMPERED_VARIANTS = [
     ## -- substring search does not treat the `#` as a comment).
     ('hash_in_string_splice', _make_script(
         _B, pre='value="a#b"; /usr/bin/systemctl --no-pager stop tor@default\n')),
+    ## codex/grok: a lone `\r` where a `\n` was -- read_text would fold it back to
+    ## canonical, but bash keeps the CR and mis-runs the line. Reading raw bytes
+    ## keeps the `\r`, so the carriage-return check rejects it.
+    ('carriage_return_in_arm', _make_script(
+        _B.replace('reload tor@default\n', 'reload tor@default\r'))),
+    ## codex: a SECOND case block re-dispatching indirectly via `"$0" stop` (no
+    ## literal systemctl, so the span check alone misses it; the old whole-file
+    ## arm scan caught it). The exactly-one-case/esac check rejects it.
+    ('second_case_indirect_dispatch', _make_script(_B, post=(
+        '\ncase "${state_arg}" in\n   \'reload\')\n      "$0" stop\n      ;;\nesac\n'))),
 ]
 
 
@@ -299,6 +349,16 @@ class TestDispatchCheckerCanary(unittest.TestCase):
         self.assertEqual(
             _structural_failures(_make_script(_EXPECTED_DISPATCH_BLOCK)), [],
         )
+
+    def test_benign_systemctl_comment_outside_block_accepted(self):
+        ## A full-line comment OUTSIDE the block that merely names systemctl is a
+        ## textual mention, not an executed call, so the guard must accept it (this
+        ## file wraps systemctl; a doc comment must not fail the suite). Guards the
+        ## full-line-comment exemption against regression.
+        script_text = _make_script(
+            _EXPECTED_DISPATCH_BLOCK,
+            pre='## thin privleap wrapper around systemctl for tor@default\n')
+        self.assertEqual(_structural_failures(script_text), [])
 
     def test_tampered_variants_are_rejected(self):
         ## Every crafted bypass from the prior review rounds must be caught.
