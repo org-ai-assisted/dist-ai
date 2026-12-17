@@ -8,7 +8,9 @@
 ## Regression tests for developer-meta-files'
 ## 'dm-virtualbox-update-local-and-wiki-links'. Each check reproduces the ROOT
 ## CAUSE of a fixed bug (old-broken) and asserts the current script no longer
-## exhibits it (new-fixed).
+## exhibits it (new-fixed). The subject is source-able (strict in main(),
+## auto-run guarded by was_executed), so the tests SOURCE the real file and drive
+## its real functions -- no function-body extraction.
 ##
 ## Usage: dm-virtualbox-wiki-links-tests [/path/to/dm-virtualbox-update-local-and-wiki-links]
 
@@ -75,87 +77,98 @@ leading_blank_lines() { awk 'NF{exit} {c++} END{print c+0}' "$1"; }
 printf '%s\n' "== dm-virtualbox-wiki-links-tests =="
 printf '%s\n' "script under test: ${script}"
 
+## Source the REAL subject: source-able, so this defines its functions + config
+## globals and runs NO scrape/write (main() is guarded by was_executed) and leaks
+## NO strict-mode (strict lives inside main()). The checks below override the
+## subject's collaborators and call its real functions directly.
+# shellcheck disable=SC1090  # dynamic path to the real subject under test
+source "${script}"
+
+## Anti-vacuous: the subject was renamed/refactored out from under us, or is not
+## source-able. A missing function is a hard FAIL (not a silent vacuous pass).
+missing_fn=0
+for fn in get_wiki_page_cached extract_url save_cached_page_to_wiki main; do
+   declare -F "${fn}" >/dev/null \
+      || { fail "subject did not define ${fn}() on source (renamed, refactored, or not source-able)"; missing_fn=1; }
+done
+if [ "${missing_fn}" -ne 0 ]; then
+   printf '%s\n' "" "==== FAILURES: ${fails}, env-unmet: ${env_unmet} ===="
+   suite_exit "${fails}" 0 "${env_unmet}"
+fi
+
 ## ---------------------------------------------------------------------------
-## Bug 1: leading blank lines on the uploaded wiki page.
-## Root cause: the wiki page is staged into a fresh empty mktemp and handed to
-## mw-edit; anything that prepends a newline (or otherwise mangles the content)
-## before the write shows up as a blank line at the top of the uploaded page.
+## Bug 1: leading blank lines / corruption on the written wiki page.
+## Root cause: anything that prepends a newline, or appends instead of
+## overwriting, before the write shows up as wrong content on the '.mw' file.
 ## The fix writes the page verbatim with 'overwrite'. Drive the REAL
-## save_cached_page_to_wiki from the script, stub the non-subject collaborators
-## (page fetch + upload), keep the real write, and assert the file mw-edit
-## receives is the content verbatim: no leading blank line, byte-identical.
+## save_cached_page_to_wiki, stub the non-subject collaborators (page fetch +
+## git commit), keep the real write, and assert the file is the content
+## verbatim: no leading blank line, byte-identical, and it REPLACED the stale
+## pre-existing content (so append / '>>' / no-op are all caught).
 ## ---------------------------------------------------------------------------
 printf '%s\n' "" "[1] wiki page file written verbatim (no leading blank line)"
-save_src="$(sed -n '/^save_cached_page_to_wiki ()/,/^}/p' "${script}")"
-if [ -z "${save_src}" ]; then
-   ## Anti-vacuous: the subject was renamed/refactored out from under us.
-   fail "could not extract save_cached_page_to_wiki() from the script"
-elif ! has overwrite; then
+if ! has overwrite; then
    printf '%s\n' "  SKIP: 'overwrite' not on PATH (cannot drive the real write path)"
    env_unmet=$((env_unmet + 1))
 else
-   eval "${save_src}"
    wiki_repo="$(mktemp -d)"
+   ## Pre-seed stale content so the write is proven an OVERWRITE, not a create.
+   ## On an ABSENT file, overwrite / append / '>>' all yield byte-identical
+   ## output, so a corruption regression would false-pass. Stale content on disk
+   ## makes only a true overwrite reproduce the canary verbatim.
+   printf '%s\n' 'STALE_OLD_CONTENT' > "${wiki_repo}/SomePage.mw"
    ## content the real write must reproduce verbatim.
    canary_content="CANARY_TOP_LINE
 second line
 third line"
-   ## Collaborator stubs. shellcheck cannot see they are called from the
-   ## eval'd save_cached_page_to_wiki, hence SC2317.
+   ## Collaborator stubs override the real functions after sourcing. shellcheck
+   ## cannot see they are called from save_cached_page_to_wiki, hence SC2317.
    # shellcheck disable=SC2317,SC2034  # wiki_content: set here, read by the code under test
    get_wiki_page_cached() { wiki_content="${canary_content}"; }
    ## Stub the commit: the subject under test is the verbatim FILE WRITE into the
-   ## backup repo, not git. New wiki-edit style -- no live-wiki upload.
+   ## backup repo, not git.
    # shellcheck disable=SC2317
    git() { return 0; }
    save_cached_page_to_wiki "${wiki_repo}" 'SomePage' >/dev/null
    wiki_capture="${wiki_repo}/SomePage.mw"
-   ## Pass requires: the '.mw' file was actually written (anti-vacuous proof the
-   ## real write ran), the marker reached it, zero leading blank lines, and
-   ## byte-identical content (command substitution strips the single trailing
-   ## newline 'overwrite' adds).
+   ## Pass requires: the '.mw' file exists, the marker reached it, zero leading
+   ## blank lines, and byte-identical content (command substitution strips the
+   ## single trailing newline 'overwrite' adds) -- which also proves the stale
+   ## pre-seed was REPLACED, not appended to.
    if [ ! -f "${wiki_capture}" ]; then
       fail "save_cached_page_to_wiki did not write the page '.mw' file"
    elif grep --quiet 'CANARY_TOP_LINE' "${wiki_capture}" \
       && [ "$(leading_blank_lines "${wiki_capture}")" -eq 0 ] \
       && [ "$(cat -- "${wiki_capture}")" = "${canary_content}" ]; then
-      pass "save_cached_page_to_wiki writes the page file verbatim (no leading blank line, content intact)"
+      pass "save_cached_page_to_wiki writes the page file verbatim (overwrites stale content, no leading blank line, content intact)"
    else
-      fail "wiki page file not written verbatim (leading blank lines=$(leading_blank_lines "${wiki_capture}")); leading-newline/content regression on the written .mw page"
+      fail "wiki page file not written verbatim (leading blank lines=$(leading_blank_lines "${wiki_capture}")); leading-newline / append / content regression on the written .mw page"
    fi
    safe-rm -rf "${wiki_repo}"
 fi
 
 ## ---------------------------------------------------------------------------
 ## Bug 2: extract_url only returned the LAST match, so the multi-URL ambiguity
-## warning was dead. Extract the function from the script and verify it now
-## emits one line PER match (0 / 1 / many distinguishable).
+## warning was dead. Call the REAL extract_url and verify it now emits one line
+## PER match (0 / 1 / many distinguishable).
 ## ---------------------------------------------------------------------------
 printf '%s\n' "" "[2] extract_url emits every match"
-## stecho is a stub that the eval'd extract_url (pulled from the script under
-## test below) calls; shellcheck cannot see that indirect use.
+## stecho stub: the real extract_url calls stecho to print each match.
 # shellcheck disable=SC2317
 stecho() { printf '%s\n' "$1"; }
-## Pull just the extract_url function definition out of the script and eval it.
-extract_url_src="$(sed -n '/^extract_url ()/,/^}/p' "${script}")"
-if [ -n "${extract_url_src}" ]; then
-   eval "${extract_url_src}"
-   regex='https:\/\/download.virtualbox.org\/virtualbox\/.*\/VirtualBox-.*Win\.exe'
-   two="a https://download.virtualbox.org/virtualbox/7.2.2/VirtualBox-7.2.2-Win.exe a
+regex='https:\/\/download.virtualbox.org\/virtualbox\/.*\/VirtualBox-.*Win\.exe'
+two="a https://download.virtualbox.org/virtualbox/7.2.2/VirtualBox-7.2.2-Win.exe a
 b https://download.virtualbox.org/virtualbox/7.2.3/VirtualBox-7.2.3-Win.exe b"
-   readarray -t got < <(extract_url "${two}" "${regex}")
-   # shellcheck disable=SC2015  # assertion: pass returns 0, so fail runs only when the test fails
-   [ "${#got[@]}" -eq 2 ] && pass "two matching URLs -> 2 results (ambiguity now detectable)" \
-                          || fail "expected 2 results for two matches, got ${#got[@]} (multi-URL warning still dead)"
-   readarray -t one < <(extract_url "x https://download.virtualbox.org/virtualbox/7.2.2/VirtualBox-7.2.2-Win.exe y" "${regex}")
-   # shellcheck disable=SC2015  # assertion: pass returns 0, so fail runs only when the test fails
-   [ "${#one[@]}" -eq 1 ] && pass "one match -> 1 result" || fail "expected 1 result, got ${#one[@]}"
-   readarray -t none < <(extract_url "nothing here" "${regex}")
-   # shellcheck disable=SC2015  # assertion: pass returns 0, so fail runs only when the test fails
-   [ "${#none[@]}" -eq 0 ] && pass "no match -> 0 results" || fail "expected 0 results, got ${#none[@]}"
-else
-   fail "could not extract extract_url() from the script"
-fi
+readarray -t got < <(extract_url "${two}" "${regex}")
+# shellcheck disable=SC2015  # assertion: pass returns 0, so fail runs only when the test fails
+[ "${#got[@]}" -eq 2 ] && pass "two matching URLs -> 2 results (ambiguity now detectable)" \
+                       || fail "expected 2 results for two matches, got ${#got[@]} (multi-URL warning still dead)"
+readarray -t one < <(extract_url "x https://download.virtualbox.org/virtualbox/7.2.2/VirtualBox-7.2.2-Win.exe y" "${regex}")
+# shellcheck disable=SC2015  # assertion: pass returns 0, so fail runs only when the test fails
+[ "${#one[@]}" -eq 1 ] && pass "one match -> 1 result" || fail "expected 1 result, got ${#one[@]}"
+readarray -t none < <(extract_url "nothing here" "${regex}")
+# shellcheck disable=SC2015  # assertion: pass returns 0, so fail runs only when the test fails
+[ "${#none[@]}" -eq 0 ] && pass "no match -> 0 results" || fail "expected 0 results, got ${#none[@]}"
 
 ## ---------------------------------------------------------------------------
 ## Bug 3: an empty scrape ('latest' URL) flowed into the local-file writes and
@@ -163,65 +176,55 @@ fi
 ## clobbered). Drive the REAL main() with the download-page scrape returning
 ## nothing and assert it FAILS FAST -- dies at the guard before any write.
 ## Every collaborator is stubbed so that, WITHOUT the guard, main runs to a
-## clean exit; a missing/disabled guard is then observable as a non-failure,
-## not masked by some unrelated error.
+## clean exit; a missing/disabled guard is then observable as a non-failure
+## (rc 0), not masked by some unrelated error.
 ## ---------------------------------------------------------------------------
 printf '%s\n' "" "[3] fail-fast on empty scrape"
-main_src="$(sed -n '/^main ()/,/^}/p' "${script}")"
-if [ -z "${main_src}" ]; then
-   ## Anti-vacuous: the subject was renamed/refactored out from under us.
-   fail "could not extract main() from the script"
+## Drive the ARRAY main actually iterates (main declares wiki_backup_repo local
+## and loops wiki_backup_repo_list). A scalar wiki_backup_repo would be dead;
+## an UNSET array would crash a guard-removed mutant on nounset instead of the
+## intended clean exit, masking the real signal.
+# shellcheck disable=SC2034  # wiki_backup_repo_list: consumed by the sourced main
+wiki_backup_repo_list=('/nonexistent-wiki-backup')
+## Collaborator stubs (SC2317: called from main). Empty scrape -> empty 'latest'
+## URLs, which must trip the guard. str_replace / overwrite / scurl / stsponge /
+## stecho also satisfy main's in-function dep-check ('has' uses 'command -v', so a
+## shell-function stub counts) and keep a guard-removed mutant from doing real work.
+# shellcheck disable=SC2317,SC2034  # func_result: set by the stub, read by the sourced main
+get_url_from_page() { func_result=''; }
+# shellcheck disable=SC2317,SC2034  # func_result: set by the stub, read by the sourced main
+get_url_from_wiki() { func_result=''; }
+# shellcheck disable=SC2317
+replace_wiki_string() { return 0; }
+# shellcheck disable=SC2317
+save_cached_page_to_wiki() { return 0; }
+# shellcheck disable=SC2317
+overwrite() { return 0; }
+# shellcheck disable=SC2317
+scurl() { return 0; }
+# shellcheck disable=SC2317
+str_replace() { return 0; }
+# shellcheck disable=SC2317
+stsponge() { cat >/dev/null; }
+# shellcheck disable=SC2317
+stecho() { printf '%s\n' "$*"; }
+## Faithful stub of the cross-package 'die' collaborator: preserve its
+## exit-code + message contract so the SUBJECT's guard is what we observe.
+# shellcheck disable=SC2317
+die() { printf '%s\n' "${2}" >&2; exit "${1}"; }
+scrape_err="$(mktemp)"
+scrape_rc=0
+## Left side of '||' runs with errexit disabled, so main runs to its natural
+## end (guard 'die' exits 1; a mutant with no guard exits 0). cd + writes inside
+## main are contained in this subshell / stubbed, so no real tree is touched.
+( main ) >/dev/null 2>"${scrape_err}" || scrape_rc=$?
+if [ "${scrape_rc}" -ne 0 ] \
+   && grep --quiet 'no latest Windows VirtualBox URL scraped' "${scrape_err}"; then
+   pass "empty scrape -> main dies at the guard before any local write"
 else
-   ## Top-level vars main relies on (declared outside main in the script).
-   # shellcheck disable=SC2034  # vbox_download_page: consumed by the eval'd main
-   vbox_download_page='https://www.virtualbox.org/wiki/Downloads'
-   # shellcheck disable=SC2034  # wiki_vbox_page: consumed by the eval'd main
-   wiki_vbox_page='Template:VirtualBox_Host_Software_Installation'
-   # shellcheck disable=SC2034  # vbox_win_regex: consumed by the eval'd main
-   vbox_win_regex='x'
-   # shellcheck disable=SC2034  # vbox_macos_intel64_regex: consumed by the eval'd main
-   vbox_macos_intel64_regex='x'
-   # shellcheck disable=SC2034  # vbox_macos_arm64_regex: consumed by the eval'd main
-   vbox_macos_arm64_regex='x'
-   # shellcheck disable=SC2034  # wiki_backup_repo: consumed by the eval'd main
-   wiki_backup_repo='/nonexistent-wiki-backup'
-   derivative_maker_source_code_dir="$(mktemp -d)"
-   ## Collaborator stubs (SC2317: called from the eval'd main). Empty scrape ->
-   ## empty 'latest' URLs, which must trip the guard.
-   # shellcheck disable=SC2317,SC2034  # func_result: set by the stub, read by the eval'd main
-   get_url_from_page() { func_result=''; }
-   # shellcheck disable=SC2317,SC2034  # func_result: set by the stub, read by the eval'd main
-   get_url_from_wiki() { func_result=''; }
-   # shellcheck disable=SC2317
-   replace_wiki_string() { return 0; }
-   # shellcheck disable=SC2317
-   save_cached_page_to_wiki() { return 0; }
-   # shellcheck disable=SC2317
-   overwrite() { return 0; }
-   # shellcheck disable=SC2317
-   scurl() { return 0; }
-   # shellcheck disable=SC2317
-   stsponge() { cat >/dev/null; }
-   # shellcheck disable=SC2317
-   stecho() { printf '%s\n' "$*"; }
-   ## Faithful stub of the cross-package 'die' collaborator: preserve its
-   ## exit-code + message contract so the SUBJECT's guard is what we observe.
-   # shellcheck disable=SC2317
-   die() { printf '%s\n' "${2}" >&2; exit "${1}"; }
-   eval "${main_src}"
-   scrape_err="$(mktemp)"
-   scrape_rc=0
-   ## Left side of '||' runs with errexit disabled, so main runs to its natural
-   ## end (guard 'die' exits 1; a mutant with no guard exits 0).
-   ( main ) >/dev/null 2>"${scrape_err}" || scrape_rc=$?
-   if [ "${scrape_rc}" -ne 0 ] \
-      && grep --quiet 'no latest Windows VirtualBox URL scraped' "${scrape_err}"; then
-      pass "empty scrape -> main dies at the guard before any local write"
-   else
-      fail "empty scrape did NOT fail-fast (rc=${scrape_rc}); local files can be corrupted"
-   fi
-   safe-rm -rf "${scrape_err}" "${derivative_maker_source_code_dir}"
+   fail "empty scrape did NOT fail-fast (rc=${scrape_rc}); local files can be corrupted"
 fi
+safe-rm -rf "${scrape_err}"
 
 printf '%s\n' "" "==== FAILURES: ${fails}, env-unmet: ${env_unmet} ===="
 ## fail dominates; a check that could not drive its real path surfaces as
