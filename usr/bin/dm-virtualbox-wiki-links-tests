@@ -79,6 +79,11 @@ script="$(readlink --canonicalize -- "${script}")"
 ## install ending in an unguarded 'main "$@"') would EXECUTE main at source time -- a
 ## real download-page scrape, writes to the wiki-backup repos and git commits -- and
 ## FALSE-GREEN the suite. Refuse loudly; never source-run the subject.
+## Scope: a simple match for the canonical was_executed auto-run guard, NOT a bash
+## parse -- it catches the realistic hazard (a stale install with no guard) and errs
+## toward over-refusing (loud), never a silent green. The subject is a trusted pinned
+## sibling, so a contrived file with a was_executed line AND a separate unguarded main
+## is out of scope (would need a real bash parser to distinguish).
 if ! grep --quiet --extended-regexp '^if was_executed ' -- "${script}"; then
    printf '%s\n' "ERROR: '${script}' is not source-able (no 'was_executed' auto-run guard)." >&2
    printf '%s\n' "Refusing to source it: doing so would execute main() (network scrape + writes to wiki repos)." >&2
