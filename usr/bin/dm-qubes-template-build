@@ -27,9 +27,9 @@
 ## absent -- then build the template. Multi-user by design: every path derives from the invoking
 ## user's HOME; nothing is hardcoded to a specific account.
 ##
-## E2E-verified for kicksecure-18 (built on a plain Debian 13 host). whonix-gateway-18 /
-## whonix-workstation-18 are config-complete (use-qubes-repo injected) but NOT yet E2E-verified
-## here.
+## E2E-verified on a plain Debian 13 host via the Docker executor: kicksecure-18,
+## whonix-gateway-18, and whonix-workstation-18 (the whonix flavors need use-qubes-repo
+## injected, which this driver does).
 ##
 ## core.symlinks: a hardened host (security-misc) may set core.symlinks=false, under which the
 ## upstream 'qb' entry point checks out as a dead text file. We invoke qubesbuilder-cli directly
