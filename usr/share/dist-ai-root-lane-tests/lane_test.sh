@@ -92,6 +92,44 @@ else
    printf '%s\n' "note: yq absent; skipping the dm-consumer.yml parse assertion" >&2
 fi
 
+## Ordering lock (functional): the /usr/libexec/helper-scripts runtime link MUST run
+## BEFORE the component apt install. That install reaches apt-get-noninteractive (via
+## dm-apt-install-best-effort), which sources the ABSOLUTE
+## /usr/libexec/helper-scripts/strings.bsh -- nonexistent on a bare runner until the
+## link -- so install-before-link silently installs nothing (exit 0 "all unavailable")
+## and the suite runs without its declared deps. Drive the REAL lane with a recording
+## sudo shim + a component declaring an apt dep, and assert the hs-runtime call
+## precedes the installer call. yq-gated: the real dm-consumer reader needs it to
+## surface the declared dep (else the install block is skipped and there is no order).
+if type -P yq >/dev/null; then
+   ord="${work}/ord"
+   mkdir --parents -- "${ord}/fakebin" "${ord}/hs/usr/libexec/helper-scripts" \
+      "${ord}/comp/.github"
+   ord_calls="${ord}/sudo-calls"
+   ## Recording sudo shim: log $* (all args), exit 0 -- every privileged step becomes
+   ## a logged no-op, so the log is the real call ORDER. ord_calls is a mktemp path.
+   printf '%s\n' '#!/bin/bash' "printf '%s\\n' \"\$*\" >> '${ord_calls}'" 'exit 0' \
+      > "${ord}/fakebin/sudo"
+   chmod 0755 -- "${ord}/fakebin/sudo"
+   printf '%s\n' 'dist-ai-tests:' '  apt-packages: "foo-pkg"' \
+      > "${ord}/comp/.github/dm-consumer.yml"
+   ## security-misc ships a real '-tests-root' runner, so main() reaches both the link
+   ## and the install; the recording shim keeps every sudo step a logged no-op.
+   PATH="${ord}/fakebin:${PATH}" \
+   DIST_AI_ROOT_COMPONENT='security-misc' \
+   DIST_AI_ROOT_COMPONENT_ROOT="${ord}/comp" \
+   DIST_AI_ROOT_HELPER_SCRIPTS="${ord}/hs" \
+   bash -- "${lane}" >/dev/null 2>&1 || true
+   ord_hs="$(grep -n 'dist-ai-tests-ci-hs-runtime.sh' "${ord_calls}" 2>/dev/null | head -1 | cut -d: -f1)"
+   ord_inst="$(grep -n 'dm-apt-install-best-effort' "${ord_calls}" 2>/dev/null | head -1 | cut -d: -f1)"
+   hs_before_install() {
+      [ -n "${ord_hs}" ] && [ -n "${ord_inst}" ] && [ "${ord_hs}" -lt "${ord_inst}" ]
+   }
+   check 'hs runtime link runs before component apt install' hs_before_install
+else
+   printf '%s\n' "note: yq absent; skipping the install-ordering assertion" >&2
+fi
+
 ## no-op path: a component with no '-tests-root' runner must exit 0 with a loud
 ## message and reach NO sudo/apt. A fake 'sudo' shim (prepended to PATH, so real
 ## coreutils still resolve) records any call; it must stay un-triggered -- proving

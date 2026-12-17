@@ -144,6 +144,23 @@ main() {
    ## call 127s and the installer silently classifies all packages as unavailable.
    local root_path='/usr/local/sbin:/usr/local/bin:/usr/sbin:/sbin:/usr/bin:/bin'
 
+   ## Link the helper-scripts runtime at the absolute /usr/libexec path BEFORE the
+   ## component apt install below. That install reaches apt-get-noninteractive (via
+   ## dm-apt-install-best-effort), which UNCONDITIONALLY sources the ABSOLUTE
+   ## /usr/libexec/helper-scripts/strings.bsh (no ${HELPER_SCRIPTS_PATH} override). On
+   ## a bare runner that path does not exist until this link, so install-before-link
+   ## makes every wrapper call die sourcing a missing strings.bsh; the installer
+   ## swallows it, classifies ALL packages unavailable, and exits 0 -- the component's
+   ## declared deps SILENTLY uninstalled and the -tests-root suite run without them
+   ## (false coverage on a green lane). The base apt install above uses plain apt-get,
+   ## not the wrapper, so it is fine before the link. Some subjects (e.g.
+   ## permission-hardener) also source this absolute path at suite time.
+   local hs_linked=0
+   if [ -d "${hs_root}/usr/libexec/helper-scripts" ]; then
+      sudo bash -- "${dist_ai_root}/ci/dist-ai-tests-ci-hs-runtime.sh" "${hs_root}"
+      hs_linked=1
+   fi
+
    ## Component-declared deps (untrusted dm-consumer.yml) go through the canonical
    ## regex-immune installer: it gates each name AND resolves via 'apt-get satisfy',
    ## so an interior-'.'/'+' operand (a typo'd 'g.t', or a legit 'python3-pyqt5.sip')
@@ -162,14 +179,12 @@ main() {
          "${installer}" "${comp_pkg_arr[@]}"
    fi
 
-   ## helper-scripts runtime at the absolute /usr/libexec path some subjects
-   ## source (e.g. permission-hardener), plus the per-suite env bases.
+   ## Per-suite env bases for the runner.
    ## DIST_AI_ROOT_LANE=1: this lane loads the root capabilities (userns, uinput),
    ## so a '<component>-tests-root' suite that finds a capability it NEEDS absent
    ## must FAIL loud, never skip (mirrors the userns lane's DIST_AI_USERNS_LANE).
    local -a run_env=( "${comp_upper}_REPO=${comp_root}" "DIST_AI_ROOT_LANE=1" )
-   if [ -d "${hs_root}/usr/libexec/helper-scripts" ]; then
-      sudo bash -- "${dist_ai_root}/ci/dist-ai-tests-ci-hs-runtime.sh" "${hs_root}"
+   if [ "${hs_linked}" -eq 1 ]; then
       run_env+=(
          "HELPER_SCRIPTS_PATH=${hs_root}"
          "PATH=${hs_root}/usr/bin:${root_path}"
