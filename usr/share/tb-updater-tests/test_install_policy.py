@@ -226,10 +226,15 @@ POSTINST_STUBS = {
     "adduser": "#!/bin/bash\nexit 0\n",
     "mkdir": "#!/bin/bash\nexit 0\n",
     "ischroot": "#!/bin/bash\nexit 1\n",
+    ## Record argv NUL-delimited (see _read_argv). Truncate first so a 0-arg
+    ## call leaves an EMPTY file (-> []), distinct from a 1-arg empty string
+    ## ("\0" -> [""]).
     "update-torbrowser": (
         '#!/bin/bash\n'
-        '[ -n "${TEST_UT_ARGV:-}" ] && printf \'%s\\0\' "$@" '
-        '> "${TEST_UT_ARGV}"\n'
+        'if [ -n "${TEST_UT_ARGV:-}" ]; then\n'
+        '  : > "${TEST_UT_ARGV}"\n'
+        '  [ "$#" -gt 0 ] && printf \'%s\\0\' "$@" > "${TEST_UT_ARGV}"\n'
+        'fi\n'
         'exit 0\n'),
     "update-mullvadbrowser": "#!/bin/bash\nexit 0\n",
     "pam-auth-update": "#!/bin/bash\nexit 0\n",
@@ -240,17 +245,19 @@ STRIP_ENV = ("anon_shared_inst_tb", "DPKG_MAINTSCRIPT_PACKAGE",
 
 
 def _read_argv(argv_file):
-    ## NUL-delimited (NOT newline): the recorder writes printf '%s\0', so a
-    ## token that itself contains whitespace OR a newline round-trips as ONE
-    ## token -- a NUL can never appear inside a C-string argv element, so it is
-    ## an unambiguous boundary. A newline-delimited recorder splits such a token
-    ## in two, which would let test_postinst_does_not_forward_garbage false-pass
-    ## on a garbage variant carrying a newline. Drop the empty element trailing
-    ## the final NUL terminator.
-    argv = argv_file.read_text(encoding="utf-8").split("\0")
-    if argv and argv[-1] == "":
-        argv.pop()
-    return argv
+    ## NUL-delimited, read as BYTES: the recorder writes printf '%s\0', so a
+    ## token containing whitespace, a newline, or a CR round-trips as ONE token
+    ## -- a NUL can never appear inside a C-string argv element, so it is an
+    ## unambiguous boundary. read_bytes (NOT read_text) avoids universal-newline
+    ## translation (which would re-alias \r / \r\n / \n inside a token on the
+    ## read side) and the strict-UTF-8 crash on non-UTF-8 argv bytes (the
+    ## postinst runs under LC_ALL=C); surrogateescape round-trips any byte.
+    ## An empty file is a 0-arg call -> []; otherwise drop the empty element
+    ## trailing the final NUL terminator.
+    tokens = argv_file.read_bytes().split(b"\0")
+    if tokens and tokens[-1] == b"":
+        tokens.pop()
+    return [t.decode("utf-8", errors="surrogateescape") for t in tokens]
 
 
 def _run_postinst(tmp_path, extra_env):
@@ -285,18 +292,32 @@ def _policy_value(argv):
     return argv[i + 1]
 
 
-def test_argv_recorder_roundtrips_embedded_newline(tmp_path):
-    ## Recorder fidelity: a single argv token containing a newline must read
-    ## back as ONE token. Drives the REAL recorder stub (POSTINST_STUBS), so a
-    ## regression to a newline-delimited recorder splits it in two and fails
-    ## here -- the property test_postinst_does_not_forward_garbage relies on.
+def test_argv_recorder_roundtrips_any_token(tmp_path):
+    ## Recorder fidelity: the NUL recorder + _read_argv must round-trip ANY argv
+    ## faithfully -- the security property test_postinst_does_not_forward_garbage
+    ## depends on it. Drives the REAL recorder stub (POSTINST_STUBS); each case
+    ## is RED on a specific regression (newline delimiter, read_text newline
+    ## translation, strict UTF-8, missing 0-arg guard).
     ut = tmp_path / "update-torbrowser"
     ut.write_text(POSTINST_STUBS["update-torbrowser"])
     ut.chmod(0o755)
     argv_file = tmp_path / "ut-argv"
-    subprocess.run([str(ut), "--install-policy\nclosed"],
-                   env={"TEST_UT_ARGV": str(argv_file)}, check=True)
-    assert _read_argv(argv_file) == ["--install-policy\nclosed"]
+
+    def record(args):
+        subprocess.run([str(ut), *args],
+                       env={"TEST_UT_ARGV": str(argv_file)}, check=True)
+        return _read_argv(argv_file)
+
+    ## Embedded newline / CR / CRLF each stay ONE distinct token.
+    assert record(["--install-policy\nclosed"]) == ["--install-policy\nclosed"]
+    assert record(["--install-policy\rclosed"]) == ["--install-policy\rclosed"]
+    assert record(["--p\r\nq"]) == ["--p\r\nq"]
+    ## Non-UTF-8 argv byte (postinst runs LC_ALL=C) round-trips via
+    ## surrogateescape instead of crashing a strict decode.
+    assert record(["x\udcff"]) == ["x\udcff"]
+    ## A genuine empty-string argument is distinct from a zero-arg call.
+    assert record([""]) == [""]
+    assert record([]) == []
 
 
 def test_postinst_forwards_closed(tmp_path):
