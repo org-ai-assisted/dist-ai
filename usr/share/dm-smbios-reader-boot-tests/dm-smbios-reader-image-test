@@ -668,7 +668,18 @@ def run_checks(child, args, log):
                 return FAIL
             payload = "su - %s -c %s" % (shlex.quote(args.login_user),
                                          shlex.quote(command))
+        elif not force_root:
+            ## login_user is root (or empty): a user --run command would otherwise
+            ## run DIRECTLY in the guest's INTERACTIVE debug-shell bash, where an
+            ## unquoted '#' comments out exec_line's trailing rc-sentinel printf
+            ## (unclosed '(' -> hang to --timeout) and '!' triggers history
+            ## expansion. Wrap it in a non-interactive `bash -c <shlex.quote>` --
+            ## mirroring the su path -- so the single-quoting neutralizes '#', '!'
+            ## and parens. (The charset guard already bars control / high bytes.)
+            payload = "bash -c %s" % shlex.quote(command)
         else:
+            ## force_root: a trusted harness-built sentinel (role / firmware /
+            ## hardening / diag), not user input -- run it as-is.
             payload = command
         ## exec_line runs the payload in a subshell and reads its authoritative rc from a
         ## unique sentinel (so a payload ending in 'exit N' exits the subshell, not this

@@ -1421,3 +1421,31 @@ def test_run_empty_rejected():
         with pytest.raises(SystemExit) as exc:
             m.build_check_plan(_plan_args(run=[bad]))
         assert exc.value.code == SETUP_RC, bad
+
+
+def test_root_run_command_wrapped_in_bash_c():
+    ## On the root/empty-login path a user --run command runs directly in the guest's
+    ## INTERACTIVE debug-shell; an unquoted '#' comments out exec_line's rc sentinel
+    ## (unclosed '(' -> hang to --timeout) and '!' triggers history expansion.
+    ## run_checks must wrap it in `bash -c <shlex.quote>` (like the su path) so the
+    ## single-quoting neutralizes '#', '!' and parens. Canary: the raw path
+    ## interpolated the command verbatim into exec_line's `( ... )`.
+    m = _load_dm_image_test()
+
+    class _Recorder(_FakeChild):
+        def __init__(self, *a, **k):
+            super().__init__(*a, **k)
+            self.sent = ""
+
+        def send(self, data):
+            self.sent += data
+            return super().send(data)
+
+    child = _Recorder(os.getpid(), systemcheck_rc=0, diag_rc=0)
+    args = types.SimpleNamespace(
+        timeout=30, run=['echo ok # c'], login_user='root', expect_rc=0,
+        firmware='', iso=None, session='user')
+    assert m.run_checks(child, args, lambda *a: None) == m.PASS
+    assert ('bash -c ' + shlex.quote('echo ok # c')) in child.sent, child.sent
+    ## not interpolated raw (the '#' would otherwise comment out the rc sentinel).
+    assert '( echo ok # c )' not in child.sent
