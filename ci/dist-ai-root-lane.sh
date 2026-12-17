@@ -67,25 +67,24 @@ consumer_apt_packages() {
    printf '%s' "${line#apt_packages=}"
 }
 
-## Resolve the regex-immune apt installer path, failing loud if it contains '='.
-## It is invoked as 'sudo env PATH=... <installer> <pkgs...>'; env parses leading
-## NAME=VALUE operands until the first '='-free word, which it takes as the command.
-## A '=' anywhere in <installer> (a checkout path containing '=') would be mis-read
-## as another assignment, env would run the FIRST untrusted package token as root
-## (bypassing the installer's name gate) with a 0 exit reading as success. Our
-## checkout path never contains '='; fail closed if it ever does rather than mis-exec.
-## Separate + source-able so the unit test can assert the guard without the
-## privileged body.
-component_installer_path() {
-   local dist_ai_root="$1"
-   local installer="${dist_ai_root}/usr/bin/dm-apt-install-best-effort"
-   case "${installer}" in
+## Assert PATH carries no '=' before it is handed as the command word to
+## 'sudo env NAME=VALUE... <PATH> ...'. env parses leading NAME=VALUE operands until
+## the first '='-free word, which it takes as the command. A '=' in <PATH> (a checkout
+## path containing '=') is mis-read as yet another assignment; env then takes the NEXT
+## arg as the command and the intended one never execs -- a 0 exit reading as success
+## (a silent false-green of the root suite, or the first untrusted apt token run as
+## root). Applied at EVERY such call site (the apt installer AND the -tests-root
+## runner). Our checkout path never contains '='; fail closed if it ever does.
+## Source-able so the unit test can assert the guard without the privileged body.
+assert_env_safe_path() {
+   local path="$1"
+   case "${path}" in
       *=*)
-         printf '%s\n' "FATAL: installer path contains '=', refusing (env would mis-parse it): ${installer}" >&2
+         printf '%s\n' "FATAL: path contains '=', refusing (sudo env would mis-parse it as an assignment and never exec it): ${path}" >&2
          return 1
          ;;
    esac
-   printf '%s' "${installer}"
+   return 0
 }
 
 main() {
@@ -157,8 +156,8 @@ main() {
    local -a comp_pkg_arr=()
    read -r -a comp_pkg_arr <<< "${comp_pkgs}"
    if [ "${#comp_pkg_arr[@]}" -gt 0 ]; then
-      local installer
-      installer="$(component_installer_path "${dist_ai_root}")" || return 1
+      local installer="${dist_ai_root}/usr/bin/dm-apt-install-best-effort"
+      assert_env_safe_path "${installer}" || return 1
       sudo env PATH="${hs_root}/usr/bin:${root_path}" \
          "${installer}" "${comp_pkg_arr[@]}"
    fi
@@ -181,6 +180,10 @@ main() {
    fi
 
    ## Run the component's root suite AS ROOT with the subject + helper bases wired.
+   ## Guard the runner path for the SAME env '=' mis-parse hazard as the installer:
+   ## an unguarded '=' here makes env print the environment and exit 0 without ever
+   ## running the suite -- a silent false-green of the real-root tests.
+   assert_env_safe_path "${runner}" || return 1
    sudo env "${run_env[@]}" "${runner}"
 }
 

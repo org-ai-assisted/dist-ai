@@ -47,9 +47,18 @@ check() {
 # shellcheck source=../../../ci/dist-ai-root-lane.sh disable=SC1091
 source "${lane}"
 is_defined() { declare -F "$1" >/dev/null; }
-check 'consumer_apt_packages is defined'   is_defined consumer_apt_packages
-check 'component_installer_path is defined' is_defined component_installer_path
-check 'main is defined'                    is_defined main
+check 'consumer_apt_packages is defined' is_defined consumer_apt_packages
+check 'assert_env_safe_path is defined'  is_defined assert_env_safe_path
+check 'main is defined'                  is_defined main
+
+## assert_env_safe_path guards BOTH 'sudo env ... <path>' sites (the apt installer
+## AND the -tests-root runner): a '='-free path passes, any '=' is refused (env would
+## mis-parse it as an assignment and never exec it -- a silent false-green). Literal
+## paths, so these assertions hold even when the TEST checkout path itself has a '='.
+env_safe_accepts() { assert_env_safe_path '/opt/dist-ai/usr/bin/dm-apt-install-best-effort'; }
+env_safe_rejects() { ! assert_env_safe_path '/opt/has=eq/dist-ai/usr/bin/foo-tests-root' 2>/dev/null; }
+check 'assert_env_safe_path accepts a clean path' env_safe_accepts
+check 'assert_env_safe_path rejects a "=" path'   env_safe_rejects
 
 work="$(mktemp --directory)"
 cleanup() { safe-rm --recursive --force -- "${work}"; }
@@ -60,15 +69,6 @@ trap cleanup EXIT
 ## DIST_AI_ROOT_LANE_SCRIPT override, self_dir/../../.. is /usr (no loader),
 ## while the lane's own root (<root>/ci/dist-ai-root-lane.sh) has it.
 dist_ai_root="$(readlink --canonicalize -- "$(dirname -- "${lane}")/..")"
-
-## component_installer_path: a clean root yields the installer path; a '='-bearing
-## root is REFUSED (invoked as 'env PATH=... <installer> ...', env would mis-parse a
-## '=' in <installer> as an assignment and run the first package token as root).
-inst="$(component_installer_path "${dist_ai_root}")"
-check 'installer path resolves for a clean root' \
-   test "${inst}" = "${dist_ai_root}/usr/bin/dm-apt-install-best-effort"
-installer_guard_rejects_eq() { ! component_installer_path "${work}/has=eq/dist-ai" >/dev/null 2>&1; }
-check 'installer path guard rejects "=" in root' installer_guard_rejects_eq
 
 ## No dm-consumer.yml -> empty, no error (the early-return path, needs no yq).
 no_cfg="${work}/no-cfg"
