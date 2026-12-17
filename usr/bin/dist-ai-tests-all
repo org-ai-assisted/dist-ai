@@ -1083,6 +1083,11 @@ wire() {
          ## script, both in the derivative-maker parent checkout.
          wire_env=( "DERIVATIVE_MAKER_DIR=$( pkg_dir derivative-maker )" )
          ;;
+      dm-cowbuilder-chroot-stage-guard)
+         ## Unit suite for the guard ITSELF: builds its own fixture DERIVATIVE_MAKER_DIR
+         ## trees and drives the real guard against them, so it needs no checkout wiring.
+         wire_env=()
+         ;;
       dm-upload-images)
          ## The e2e sources the REAL dm-upload-images from the dm tree (it is source-able) and
          ## drives it over a throwaway localhost sshd; without the tree it falls back to
@@ -1531,7 +1536,7 @@ suite_component() {
       developer-meta-files|github-org-tools|dm-virtualbox-wiki-links)
          printf '%s' 'developer-meta-files'
          ;;
-      dm-smbios-reader-boot-run|dm-help-steps|dm-cowbuilder-chroot-stage|dm-upload-images|dm-package-depends|dm-approx-curlrc|dm-reprepro-tracking|dm-reproducible-build|dm-grub-smbios|dm-grub-theme|dm-iso-grub-menu|dm-iso-grub-menu-lint|dm-grub-menu-render|dm-smbios-reader-boot|dm-smbios-reader-unit|dm-upgrade-regression|dm-whonix-pair)
+      dm-smbios-reader-boot-run|dm-help-steps|dm-cowbuilder-chroot-stage|dm-cowbuilder-chroot-stage-guard|dm-upload-images|dm-package-depends|dm-approx-curlrc|dm-reprepro-tracking|dm-reproducible-build|dm-grub-smbios|dm-grub-theme|dm-iso-grub-menu|dm-iso-grub-menu-lint|dm-grub-menu-render|dm-smbios-reader-boot|dm-smbios-reader-unit|dm-upgrade-regression|dm-whonix-pair)
          printf '%s' 'derivative-maker'
          ;;
       dist-installer-cli)
