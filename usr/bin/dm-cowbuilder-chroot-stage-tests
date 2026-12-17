@@ -83,7 +83,11 @@ logical_lines() {
 ## removal/breakage of the staging line, not an adversarial lookalike.
 stages_check_runtime() {
   ## Command word cp/install, optionally behind ${SUDO_TO_ROOT}/$SUDO_TO_ROOT/sudo + any -options.
-  local copy_cmd_re='^[[:space:]]*((\$\{?SUDO_TO_ROOT\}?|sudo)[[:space:]]+(-[^[:space:]]*[[:space:]]+)*)?(cp|install)[[:space:]]'
+  ## An option may carry one separate-word operand (so 'sudo -u root cp' is accepted); the operand
+  ## group is optional so an operand-less option ('sudo --non-interactive cp') still matches. This
+  ## is a simple heuristic, NOT sudo's option grammar -- it does not know which options take an
+  ## operand, it just allows up to one word after each.
+  local copy_cmd_re='^[[:space:]]*((\$\{?SUDO_TO_ROOT\}?|sudo)[[:space:]]+(-[^[:space:]]*[[:space:]]+([^-[:space:]][^[:space:]]*[[:space:]]+)?)*)?(cp|install)[[:space:]]'
   ## Token boundary: a quote, whitespace, or end-of-line (so .bsh.old / helper-scripts-NOT fail).
   local b="([\"'[:space:]]|\$)"
   ## File-target: destination IS the chroot check_runtime.bsh.

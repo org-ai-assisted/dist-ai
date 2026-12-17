@@ -144,6 +144,12 @@ run_guard "$(write_fixture \
   "${vbox_valid}")"
 expect 0 "staging: sudo with options is accepted (no false-red)"
 
+## --- staging: a sudo option WITH a separate-word operand (-u root) is a valid copy -> PASSES ------
+run_guard "$(write_fixture \
+  "   sudo -u root cp -- \"\${src}/check_runtime.bsh\" \"\${base_folder}/usr/libexec/helper-scripts/check_runtime.bsh\"" \
+  "${vbox_valid}")"
+expect 0 "staging: sudo -u root cp (option operand) is accepted (no false-red)"
+
 ## --- staging: near-miss paths must NOT count (boundary-anchored) -> guard FAILS ------------------
 run_guard "$(write_fixture \
   "   \${SUDO_TO_ROOT} cp -- \"\${src}/check_runtime.bsh.old\" \"\${base_folder}/usr/libexec/helper-scripts/\"" \
