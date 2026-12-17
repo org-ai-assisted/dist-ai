@@ -228,7 +228,7 @@ POSTINST_STUBS = {
     "ischroot": "#!/bin/bash\nexit 1\n",
     "update-torbrowser": (
         '#!/bin/bash\n'
-        '[ -n "${TEST_UT_ARGV:-}" ] && printf \'%s\\n\' "$@" '
+        '[ -n "${TEST_UT_ARGV:-}" ] && printf \'%s\\0\' "$@" '
         '> "${TEST_UT_ARGV}"\n'
         'exit 0\n'),
     "update-mullvadbrowser": "#!/bin/bash\nexit 0\n",
@@ -237,6 +237,20 @@ POSTINST_STUBS = {
 
 STRIP_ENV = ("anon_shared_inst_tb", "DPKG_MAINTSCRIPT_PACKAGE",
              "DPKG_MAINTSCRIPT_NAME", "TEST_UT_ARGV")
+
+
+def _read_argv(argv_file):
+    ## NUL-delimited (NOT newline): the recorder writes printf '%s\0', so a
+    ## token that itself contains whitespace OR a newline round-trips as ONE
+    ## token -- a NUL can never appear inside a C-string argv element, so it is
+    ## an unambiguous boundary. A newline-delimited recorder splits such a token
+    ## in two, which would let test_postinst_does_not_forward_garbage false-pass
+    ## on a garbage variant carrying a newline. Drop the empty element trailing
+    ## the final NUL terminator.
+    argv = argv_file.read_text(encoding="utf-8").split("\0")
+    if argv and argv[-1] == "":
+        argv.pop()
+    return argv
 
 
 def _run_postinst(tmp_path, extra_env):
@@ -256,12 +270,7 @@ def _run_postinst(tmp_path, extra_env):
     proc = subprocess.run(
         ["bash", postinst, "configure"],
         capture_output=True, text=True, env=env, check=False)
-    ## splitlines (NOT split): the stub records one argv token per line, so a
-    ## value that itself contains whitespace (a quoting bug passing
-    ## '--install-policy closed' as ONE arg) stays ONE token and is caught,
-    ## rather than silently re-split into two.
-    argv = (argv_file.read_text(encoding="utf-8").splitlines()
-            if argv_file.exists() else None)
+    argv = _read_argv(argv_file) if argv_file.exists() else None
     return proc, argv
 
 
@@ -274,6 +283,20 @@ def _policy_value(argv):
     i = argv.index("--install-policy")
     assert i + 1 < len(argv), f"--install-policy has no value: {argv}"
     return argv[i + 1]
+
+
+def test_argv_recorder_roundtrips_embedded_newline(tmp_path):
+    ## Recorder fidelity: a single argv token containing a newline must read
+    ## back as ONE token. Drives the REAL recorder stub (POSTINST_STUBS), so a
+    ## regression to a newline-delimited recorder splits it in two and fails
+    ## here -- the property test_postinst_does_not_forward_garbage relies on.
+    ut = tmp_path / "update-torbrowser"
+    ut.write_text(POSTINST_STUBS["update-torbrowser"])
+    ut.chmod(0o755)
+    argv_file = tmp_path / "ut-argv"
+    subprocess.run([str(ut), "--install-policy\nclosed"],
+                   env={"TEST_UT_ARGV": str(argv_file)}, check=True)
+    assert _read_argv(argv_file) == ["--install-policy\nclosed"]
 
 
 def test_postinst_forwards_closed(tmp_path):
