@@ -101,6 +101,27 @@ bin_entry_count="$(awk -v p="${PATH}" -v e="${HELPER_SCRIPTS_REPO}/usr/bin" \
    'BEGIN{ n=split(p,a,":"); c=0; for(i=1;i<=n;i++) if(a[i]==e) c++; print c }')"
 check "exactly one checkout bin entry on PATH" "${bin_entry_count}" "1"
 
+## (5) empty PATH must not leave a trailing colon / empty element (cwd on PATH).
+## A ':' anywhere in ":${PATH}:" marks a leading, trailing or internal empty
+## element; a clean result has none. Checked in a subshell so an empty PATH does
+## not break the test shell's own command resolution.
+empty_path_elem="$(
+   ## deliberate: exercise the fragment with an empty PATH.
+   # shellcheck disable=SC2123
+   PATH=""
+   # shellcheck disable=SC1090
+   source "${frag}"
+   case ":${PATH}:" in
+      *::*)
+         printf '%s' "has-empty-element"
+         ;;
+      *)
+         printf '%s' "clean"
+         ;;
+   esac
+)"
+check "empty PATH yields no cwd-on-PATH empty element" "${empty_path_elem}" "clean"
+
 if [ "${fail_count}" -ne 0 ]; then
    printf '%s\n' "helper_scripts_env_test: ${fail_count} FAILED" >&2
    exit 1
