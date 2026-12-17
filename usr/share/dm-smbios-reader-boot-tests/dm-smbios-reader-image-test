@@ -510,13 +510,18 @@ def build_check_plan(args):
     ## debug-shell, not a normal login. That session leaves a privleap comm
     ## client that closes before its first message, so privleapd logs
     ## get_client_initial_msg ERROR for THAT account and rejects it -- graceful,
-    ## privleap-tested, not an image defect. SCOPED to the login account (the
-    ## trailing account '<login_user>' is part of the fixed string): a genuine
-    ## handshake abort by root or a service account is NOT hidden and still fails
-    ## check 8. Ignored consumer-side here, never ship-wide in systemcheck.
-    systemcheck_cmd += (" --journal-ignore-fixed \"get_client_initial_msg: ERROR:"
-                        " Could not get message from client run by account '%s'!\""
-                        % args.login_user)
+    ## privleap-tested, not an image defect. Added ONLY for a non-root login and
+    ## SCOPED to that login account (the trailing account '<login_user>' is part
+    ## of the fixed string): root runs check 8 directly (no `su` session, so no
+    ## benign artifact), so a genuine root handshake error is never masked; an
+    ## abort by any other account is likewise not hidden and still fails check 8.
+    ## The fixed string also applies to the previous-boot journal (systemcheck
+    ## checks both boots and has no per-boot ignore), accepted like the sibling
+    ## anondate / mount ignores above. Ignored consumer-side here, never ship-wide.
+    if args.login_user and args.login_user != "root":
+        systemcheck_cmd += (" --journal-ignore-fixed \"get_client_initial_msg: ERROR:"
+                            " Could not get message from client run by account '%s'!\""
+                            % args.login_user)
     ## Under Secure Boot an unsigned out-of-tree module (tirdad) cannot load, so
     ## systemd-modules-load.service fails -- expected there, not an image defect.
     ## This is handled by systemcheck's --ci tolerance (above), which is
