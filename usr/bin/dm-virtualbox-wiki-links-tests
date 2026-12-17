@@ -280,9 +280,10 @@ if [ -z "${VBOX_META_SELFTEST:-}" ]; then
    meta_libexec=''
    for meta_cand in "${HELPER_SCRIPTS_PATH:-}/usr/libexec/helper-scripts" "/usr/libexec/helper-scripts"; do
       if [ -r "${meta_cand}/has.bsh" ]; then
-         ## Absolute: a symlink TARGET placed inside ${meta_root} must not be a
-         ## relative path (a relative HELPER_SCRIPTS_PATH would make it dangle).
-         meta_libexec="$(cd -- "${meta_cand}" && pwd)"
+         ## Absolute real path for the symlink TARGET placed inside ${meta_root}: a
+         ## relative HELPER_SCRIPTS_PATH would dangle. readlink (not 'cd && pwd') avoids
+         ## a CDPATH-set caller printing the resolved dir into the captured value.
+         meta_libexec="$(readlink --canonicalize -- "${meta_cand}")"
          break
       fi
    done
@@ -301,7 +302,9 @@ if [ -z "${VBOX_META_SELFTEST:-}" ]; then
       ## does not drift when those deps change -- a tool missed by an allowlist would be
       ## a false FAIL, never a silent pass. First occurrence wins, matching PATH order.
       ## Reading directory entries also makes this immune to a function/alias shadow of
-      ## a tool name in the invoking shell.
+      ## a tool name in the invoking shell. A POSIX empty PATH field (leading/trailing ':'
+      ## or a '::' pair) means CWD; we skip it -- a malformed PATH is not an orchestrator
+      ## condition, and the worst case is a loud missing-tool FAIL, never a silent pass.
       meta_ifs="${IFS}"
       IFS=':' read -r -a meta_path_dirs <<< "${PATH}"
       IFS="${meta_ifs}"
@@ -309,9 +312,10 @@ if [ -z "${VBOX_META_SELFTEST:-}" ]; then
          if [ ! -d "${meta_dir}" ]; then
             continue
          fi
-         ## Absolute dir: a symlink TARGET must not be relative (a relative PATH entry
-         ## like '.' or 'relbin' would place a dangling link inside ${meta_root}/bin).
-         meta_dir_abs="$(cd -- "${meta_dir}" && pwd)" || continue
+         ## Absolute real dir for the symlink TARGETS: a relative PATH entry (e.g. '.' or
+         ## 'relbin') would dangle. readlink (not 'cd && pwd') is immune to a set CDPATH
+         ## printing the resolved dir into the captured value.
+         meta_dir_abs="$(readlink --canonicalize -- "${meta_dir}")" || continue
          for meta_bin in "${meta_dir_abs}"/*; do
             if [ ! -f "${meta_bin}" ] || [ ! -x "${meta_bin}" ]; then
                continue
@@ -336,10 +340,15 @@ if [ -z "${VBOX_META_SELFTEST:-}" ]; then
       meta_subject="$(readlink --canonicalize -- "${script}")"
       meta_out="$(mktemp)"
       meta_rc=0
+      ## env -i: a HERMETIC child. Without it an EXPORTED git()/overwrite() function or a
+      ## BASH_ENV in the caller's environment would leak in (has() uses command -v, which
+      ## matches a function), silently breaking the no-overwrite/no-git canary. Pass only
+      ## what the suite + subject need (HOME: the subject's wiki_backup_repo_list default).
       ## Child PATH becomes <hs/usr/bin (empty)>:<bin> (the runner prepends hs/usr/bin
-      ## itself); overwrite + git are in NEITHER, so Check [1] skips without defining
-      ## git and Check [3] must stub git itself.
-      env "PATH=${meta_root}/bin" "HELPER_SCRIPTS_PATH=${meta_root}/hs" "LC_ALL=C" "VBOX_META_SELFTEST=1" \
+      ## itself); overwrite + git are in NEITHER, so Check [1] skips without defining git
+      ## and Check [3] must stub git itself. bash resolves via the mirrored child PATH.
+      env -i "PATH=${meta_root}/bin" "HOME=${HOME}" "LC_ALL=C" \
+         "HELPER_SCRIPTS_PATH=${meta_root}/hs" "VBOX_META_SELFTEST=1" \
          bash "${meta_self}" "${meta_subject}" >"${meta_out}" 2>&1 || meta_rc=$?
       if [ "${meta_rc}" -eq 78 ] && grep --quiet 'PASS: empty scrape' "${meta_out}"; then
          pass "restricted env (no overwrite/git) -> suite SKIP:env-unmet (78), Check [3] PASS"
