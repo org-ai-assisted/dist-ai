@@ -144,11 +144,13 @@ run_guard "$(write_fixture \
   "${vbox_valid}")"
 expect 0 "staging: sudo with options is accepted (no false-red)"
 
-## --- staging: a sudo option WITH a separate-word operand (-u root) is a valid copy -> PASSES ------
+## --- staging: an optionless flag + decoy command must NOT false-green (no sudo-operand parsing) ---
+## A matcher that skipped a separate-word operand after each option would read 'echo' as -n's operand
+## and false-green this line, whose real command is 'echo', not a copy. The guard must reject it.
 run_guard "$(write_fixture \
-  "   sudo -u root cp -- \"\${src}/check_runtime.bsh\" \"\${base_folder}/usr/libexec/helper-scripts/check_runtime.bsh\"" \
+  "   sudo --non-interactive echo cp \"\${base_folder}/usr/libexec/helper-scripts/check_runtime.bsh\"" \
   "${vbox_valid}")"
-expect 0 "staging: sudo -u root cp (option operand) is accepted (no false-red)"
+expect 1 "staging: 'sudo <flag> echo cp ...' runs echo, not cp -- NOT staging (no false-green)"
 
 ## --- staging: near-miss paths must NOT count (boundary-anchored) -> guard FAILS ------------------
 run_guard "$(write_fixture \
