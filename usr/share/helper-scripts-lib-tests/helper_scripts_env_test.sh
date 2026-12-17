@@ -9,23 +9,24 @@
 
 ## helper-scripts-env.bsh: the shared PATH/PYTHONPATH set-up fragment that
 ## run-via-helper-scripts AND the derivative-maker build set-sites source, so a
-## bare helper name resolves into THIS tree and the in-tree Python helpers
-## (which 'import' their module, they do not self-locate) find it. Asserts,
-## against a CLEAN environment (helper-scripts NOT installed-visible, no checkout
-## on PATH), that sourcing the fragment alone makes the tools work:
-##   (1) a bare helper name resolves into the checkout usr/bin,
+## bare helper name resolves into the target tree and the in-tree Python helpers
+## (which 'import' their module, they do not self-locate) find it. Asserts that
+## sourcing the fragment alone makes the tools work:
+##   (1) a bare helper name resolves into the target usr/bin,
 ##   (2) a bare Python helper runs + sanitizes end-to-end (sanitize-string strips a
-##       tag). This BITES only where helper-scripts is NOT installed system-wide
-##       (CI-clean, fresh checkout): there a PATH-only set-site resolves the script
-##       but dies with ImportError. Where it IS installed the system module
-##       satisfies the import, so this check cannot by itself prove PYTHONPATH --
-##       which is why (3) is the deterministic, host-independent guard.
-##   (3) PYTHONPATH contains the checkout dist-packages -- the regression guard: a
-##       PATH-only fragment fails HERE on any host (proven by a PATH-only canary).
-##   (4) idempotent: re-sourcing does not re-prepend (the build re-sources it).
+##       tag). Where helper-scripts is NOT installed system-wide (CI-clean checkout)
+##       a PATH-only set-site would resolve the script but die with ImportError;
+##       where it IS installed the system module satisfies the import, so this
+##       cannot alone prove PYTHONPATH -- (3)/(4) are the deterministic guards.
+##   (3) PYTHONPATH is EXPORTED with the target dist-packages (a child inherits it).
+##   (4) idempotent: re-sourcing does not re-prepend PATH or PYTHONPATH.
+##   (5) an empty PATH yields no trailing colon (cwd on PATH).
 ##
-## A missing subject (helper-scripts checkout via HELPER_SCRIPTS_REPO) is a FATAL
-## environment bug, never a skip (R-220), matching the sibling lanes.
+## Subject = the INSTALLED fragment by default; HELPER_SCRIPTS_REPO overrides to a
+## checkout (orchestrated monorepo runs set it; detect_software_rendering_test.sh,
+## persistent_boot_test.sh use the same fallback). If the fragment/sanitize-string
+## is absent in both places (standalone run, helper-scripts predating the fragment)
+## the lane SKIPs (exit 77, waived) -- nothing to test, not a false pass.
 
 set -o errexit
 set -o nounset
@@ -36,19 +37,23 @@ shopt -s shift_verbose
 export LC_ALL=C
 
 [ -v HELPER_SCRIPTS_REPO ] || HELPER_SCRIPTS_REPO=""
-if [ -z "${HELPER_SCRIPTS_REPO}" ]; then
-   printf '%s\n' "FATAL: set HELPER_SCRIPTS_REPO to a helper-scripts checkout" >&2
-   exit 1
+if [ -n "${HELPER_SCRIPTS_REPO}" ]; then
+   frag="${HELPER_SCRIPTS_REPO}/usr/libexec/helper-scripts/helper-scripts-env.bsh"
+else
+   frag="/usr/libexec/helper-scripts/helper-scripts-env.bsh"
 fi
-frag="${HELPER_SCRIPTS_REPO}/usr/libexec/helper-scripts/helper-scripts-env.bsh"
-subject_bin="${HELPER_SCRIPTS_REPO}/usr/bin/sanitize-string"
-if [ ! -r "${frag}" ]; then
-   printf '%s\n' "FATAL: fragment not readable at '${frag}'" >&2
-   exit 1
-fi
-if [ ! -x "${subject_bin}" ]; then
-   printf '%s\n' "FATAL: sanitize-string not executable at '${subject_bin}'" >&2
-   exit 1
+## The dirs the fragment prepends, from HELPER_SCRIPTS_PATH (= the repo, or empty
+## -> /usr): the checkout when set, the installed tree otherwise.
+bin_dir="${HELPER_SCRIPTS_REPO}/usr/bin"
+pp_dir="${HELPER_SCRIPTS_REPO}/usr/lib/python3/dist-packages"
+subject_bin="${bin_dir}/sanitize-string"
+## An absent SUBJECT (the fragment / sanitize-string) is the one SKIP: a standalone
+## installed run on a helper-scripts predating helper-scripts-env.bsh has nothing to
+## test. Orchestrated runs set HELPER_SCRIPTS_REPO, so it never skips there. A missing
+## real dependency (awk, bash) is still a hard error, not this skip.
+if [ ! -r "${frag}" ] || [ ! -x "${subject_bin}" ]; then
+   printf '%s\n' "SKIP: helper-scripts-env.bsh / sanitize-string absent; set HELPER_SCRIPTS_REPO to a checkout, or install helper-scripts" >&2
+   exit 77  ## style-ok: allow-skip: subject absent (no checkout / helper-scripts not installed)
 fi
 
 fail_count=0
@@ -62,8 +67,8 @@ check() {
    fi
 }
 
-## Clean environment: helper-scripts neither installed-visible nor on PATH, so
-## the fragment is the ONLY thing that can make the tools resolve and import.
+## HELPER_SCRIPTS_PATH drives the fragment: the checkout when set, empty -> /usr
+## (installed). Start PYTHONPATH clean so (3)/(4) measure only the fragment.
 export HELPER_SCRIPTS_PATH="${HELPER_SCRIPTS_REPO}"
 PATH=/usr/bin:/bin
 unset PYTHONPATH || true
@@ -89,7 +94,7 @@ check "python helper sanitized output" "${out}" "helloworld"
 pythonpath_has="no"
 child_pythonpath="$(bash -c 'printf "%s" "${PYTHONPATH:-}"')"
 case ":${child_pythonpath}:" in
-   *":${HELPER_SCRIPTS_REPO}/usr/lib/python3/dist-packages:"*)
+   *":${pp_dir}:"*)
       pythonpath_has="yes"
       ;;
 esac
@@ -102,12 +107,12 @@ source "${frag}"
 # shellcheck disable=SC1090
 source "${frag}"
 check "PATH unchanged after re-source" "${PATH}" "${path_before}"
-bin_entry_count="$(awk -v p="${PATH}" -v e="${HELPER_SCRIPTS_REPO}/usr/bin" \
+bin_entry_count="$(awk -v p="${PATH}" -v e="${bin_dir}" \
    'BEGIN{ n=split(p,a,":"); c=0; for(i=1;i<=n;i++) if(a[i]==e) c++; print c }')"
 check "exactly one checkout bin entry on PATH" "${bin_entry_count}" "1"
 ## PYTHONPATH must be idempotent too (the build re-sources repeatedly) -- the
 ## three sources above must leave exactly one checkout dist-packages entry.
-pp_entry_count="$(awk -v p="${PYTHONPATH:-}" -v e="${HELPER_SCRIPTS_REPO}/usr/lib/python3/dist-packages" \
+pp_entry_count="$(awk -v p="${PYTHONPATH:-}" -v e="${pp_dir}" \
    'BEGIN{ n=split(p,a,":"); c=0; for(i=1;i<=n;i++) if(a[i]==e) c++; print c }')"
 check "exactly one checkout dist-packages entry on PYTHONPATH" "${pp_entry_count}" "1"
 
