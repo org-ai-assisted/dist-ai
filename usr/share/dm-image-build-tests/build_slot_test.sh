@@ -19,14 +19,17 @@
 ##   - DEFAULT (no flag): per-user, unslotted (dist_build_slot empty,
 ##     cowbuilder_cache_dir=/var/cache/pbuilder/<user>) -- unchanged for dm-release-run;
 ##   - validate NAME ([A-Za-z0-9_-], non-empty, no leading '-') and reject otherwise, exit 2;
-##   - compose with --release-set (orthogonal isolation axis, NOT mutually exclusive).
+##   - compose with --release-set (orthogonal isolation axis, NOT mutually exclusive);
+##   - slot-qualify the pre-build leaked-loop cleanup prefix too (release_leaked_build_loops),
+##     so a peer SLOT's in-flight loops under derivative-binary/<other-slot>/ are NOT detached.
 ## Drives the REAL main() (sourced define-only); the build spine is a recorder stub capturing the
-## EXPORTED cowbuilder_cache_dir / dist_build_slot / flavors_list + argv, in a fake checkout.
-## No VM, no root, no git repo.
+## EXPORTED cowbuilder_cache_dir / dist_build_slot / flavors_list + argv, and release_leaked_build_loops
+## is a recorder capturing the cleanup prefix, in a fake checkout. No VM, no root, no git repo.
 ## CANARY: pre-change dm-image-build has no --build-slot flag, so `--build-slot foo` is an unknown
 ## argument (exit 2, "unknown argument") and never reaches the recorder; and without the effective-
 ## slot qualification it forces an UNSLOTTED /var/cache/pbuilder/<user> even with an inherited
-## dist_build_slot -- so the slot/footgun assertions below do not hold on the old tool.
+## dist_build_slot, AND passes the UNSLOTTED "${HOME}/derivative-binary/" cleanup prefix -- so the
+## slot/footgun/loop-cleanup assertions below do not hold on the old tool.
 
 set -o errexit
 set -o nounset
@@ -66,6 +69,7 @@ export DMBO_SLOT="${work}/dmbo.slot"
 export DMBO_COW="${work}/dmbo.cow"
 export DMBO_FLAVORS="${work}/dmbo.flavors"
 export DMBO_ARGV="${work}/dmbo.argv"
+export DMBO_LOOP="${work}/dmbo.loop"
 printf '%s\n' '#!/bin/bash' 'exit 0' > "${fakedir}/help-steps/signing-key-create"
 printf '%s\n' '#!/bin/bash' 'exit 0' > "${fakedir}/help-steps/sign-and-tag"
 # shellcheck disable=SC2016  ## recorder body: the vars + $* expand when the STUB runs
@@ -93,6 +97,14 @@ source "${subject}"
 # shellcheck disable=SC2317  ## called by the sourced main()
 running_in_qube() { return 1; }
 
+## Recorder for the pre-build leaked-loop cleanup: capture the prefix main() passes, instead of
+## shelling out to sudo/losetup. The prefix must be slot-qualified (derivative-binary/<slot>/) so a
+## peer slot's loops are never matched; the unslotted default stays derivative-binary/.
+# shellcheck disable=SC2317  ## called by the sourced main()
+release_leaked_build_loops() {
+  printf '%s' "$1" > "${DMBO_LOOP}"
+}
+
 pass=0
 fail=0
 check() { if [ "$2" -eq 0 ]; then pass=$(( pass + 1 )); printf '%s\n' "PASS: $1"; else fail=$(( fail + 1 )); printf '%s\n' "FAIL: $1"; fi; }
@@ -105,6 +117,7 @@ run_main() {
   true > "${DMBO_COW}"
   true > "${DMBO_FLAVORS}"
   true > "${DMBO_ARGV}"
+  true > "${DMBO_LOOP}"
   MAIN_RC=0
   ( unset dist_build_slot; main --dir "${fakedir}" "$@" ) >/dev/null 2>&1 || MAIN_RC=$?
 }
@@ -118,6 +131,7 @@ run_main_slot() {
   true > "${DMBO_COW}"
   true > "${DMBO_FLAVORS}"
   true > "${DMBO_ARGV}"
+  true > "${DMBO_LOOP}"
   MAIN_RC=0
   ( export dist_build_slot="${slot_value}"; main --dir "${fakedir}" "$@" ) >/dev/null 2>&1 || MAIN_RC=$?
 }
@@ -130,6 +144,8 @@ rc=0; [ "$(cat -- "${DMBO_SLOT}")" = "UNSET" ] || rc=1
 check 'default -> dist_build_slot UNSET (no slot exported)' "${rc}"
 rc=0; [ "$(cat -- "${DMBO_COW}")" = "/var/cache/pbuilder/${me_user}" ] || rc=1
 check 'default -> cowbuilder_cache_dir is per-user, unslotted' "${rc}"
+rc=0; [ "$(cat -- "${DMBO_LOOP}")" = "${HOME}/derivative-binary/" ] || rc=1
+check 'default -> leaked-loop cleanup prefix is per-user, unslotted' "${rc}"
 
 ## --- --build-slot foo: complete per-slot isolation ------------------------------------------------
 run_main --build-slot foo
@@ -139,6 +155,11 @@ rc=0; [ "$(cat -- "${DMBO_SLOT}")" = "foo" ] || rc=1
 check '--build-slot foo -> dist_build_slot=foo (slots output/apt/pbuilder.conf/gpg)' "${rc}"
 rc=0; [ "$(cat -- "${DMBO_COW}")" = "/var/cache/pbuilder/${me_user}/foo" ] || rc=1
 check '--build-slot foo -> cowbuilder_cache_dir slot-qualified per-user+per-slot' "${rc}"
+## CANARY: the leaked-loop cleanup prefix must be slot-qualified, so slot foo's cleanup cannot
+## match a peer slot's loops under derivative-binary/<other>/. The old tool passed the unslotted
+## "${HOME}/derivative-binary/", which matched every slot (the cross-slot clobber).
+rc=0; [ "$(cat -- "${DMBO_LOOP}")" = "${HOME}/derivative-binary/foo/" ] || rc=1
+check '--build-slot foo -> leaked-loop cleanup prefix slot-qualified (no cross-slot clobber)' "${rc}"
 
 ## --- inherited dist_build_slot (no flag) must ALSO slot cowbuilder (the footgun) ------------------
 run_main_slot bar
@@ -146,6 +167,8 @@ rc=0; [ "$(cat -- "${DMBO_SLOT}")" = "bar" ] || rc=1
 check 'inherited dist_build_slot=bar -> reaches the build (bar)' "${rc}"
 rc=0; [ "$(cat -- "${DMBO_COW}")" = "/var/cache/pbuilder/${me_user}/bar" ] || rc=1
 check 'inherited dist_build_slot=bar -> cowbuilder slot-qualified (env footgun closed)' "${rc}"
+rc=0; [ "$(cat -- "${DMBO_LOOP}")" = "${HOME}/derivative-binary/bar/" ] || rc=1
+check 'inherited dist_build_slot=bar -> leaked-loop cleanup prefix slot-qualified too' "${rc}"
 
 ## --- inherited dist_build_slot with a TRAVERSAL value must be rejected (not routed into paths) ----
 ## An inherited value skips the --build-slot parse-time guard; it still flows into the root-run

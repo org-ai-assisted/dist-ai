@@ -105,13 +105,14 @@ class RemountCheckNoWriteTest(unittest.TestCase):
         ## '$0: INFO: END' then exits, with no EXIT trap and nothing after. So the
         ## line is present iff the audit ran to completion; a write on the --check
         ## path that aborts under errexit AFTER the earlier markers never reaches
-        ## end(). Match the EXACT end() line ($0 is the invoked rs_bin) so a stray
-        ## 'INFO: END' substring elsewhere in the output cannot satisfy it.
+        ## end(). Match it as a WHOLE OUTPUT LINE (membership in out.splitlines(),
+        ## $0 is the invoked rs_bin) -- a substring test would let a truncated/extended
+        ## line like '<rs_bin>: INFO: END-not-complete' false-pass as completion.
         end_line = "%s: INFO: END" % self.rs_bin
         self.assertIn(
-            end_line, out,
-            "%s: audit did not reach end() (no %r) -- a write on the --check "
-            "path aborted the run after the markers.\noutput:\n%s"
+            end_line, out.splitlines(),
+            "%s: audit did not reach end() (no whole-line %r) -- a write on the "
+            "--check path aborted the run after the markers.\noutput:\n%s"
             % (desc, end_line, out))
         ## A completed --check yields only an audit VERDICT: 0 (compliant) or 1
         ## (deviation found). Any other status is an error/abort on the audit path,
@@ -160,6 +161,36 @@ class RemountCheckNoWriteTest(unittest.TestCase):
         ## aborts before end(); the END marker is the completion signal that shape
         ## cannot fake (independent of the deviation exit code).
         self._assert_audit_completed("unwritable runtime dir", out, rc)
+
+
+class EndMarkerWholeLineTest(unittest.TestCase):
+    """_assert_audit_completed matches the END marker as a WHOLE LINE, not a substring.
+
+    Drives the REAL _assert_audit_completed with crafted output, bypassing the userns/checkout
+    gating of setUp (the method is constructed directly, never run via the test runner, so setUp
+    is not invoked). CANARY: the pre-fix substring check accepts a truncated
+    '<rs_bin>: INFO: END-not-complete' line, so test_truncated_end_marker_rejected sees NO
+    AssertionError and fails there.
+    """
+
+    rs_bin = "/probe/remount-secure"
+
+    def _completer(self) -> "RemountCheckNoWriteTest":
+        ## A RemountCheckNoWriteTest bound to the method under test, with rs_bin set directly.
+        ## Constructed here (not collected), so its setUp never runs.
+        inst = RemountCheckNoWriteTest("_assert_audit_completed")
+        inst.rs_bin = self.rs_bin
+        return inst
+
+    def test_truncated_end_marker_rejected(self) -> None:
+        out = "%s: INFO: level 3/3\n%s: INFO: END-not-complete\n" % (self.rs_bin, self.rs_bin)
+        with self.assertRaises(AssertionError):
+            self._completer()._assert_audit_completed("truncated END decoy", out, 0)
+
+    def test_exact_end_marker_accepted(self) -> None:
+        out = "%s: INFO: level 3/3\n%s: INFO: END\ntrailing noise\n" % (self.rs_bin, self.rs_bin)
+        ## A genuine whole-line END marker must NOT raise.
+        self._completer()._assert_audit_completed("real END", out, 0)
 
 
 if __name__ == "__main__":

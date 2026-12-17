@@ -160,6 +160,7 @@ core_suites=(
    dm-iso-grub-menu-lint-tests
    dm-help-steps-tests
    dm-cowbuilder-chroot-stage-tests
+   dm-cowbuilder-chroot-stage-guard-tests
    dm-package-depends-tests
    dm-approx-curlrc-tests
    dm-reprepro-tracking-tests

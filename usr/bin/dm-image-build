@@ -134,13 +134,20 @@ read-only WITHOUT --ref, but --check-only --ref still performs the --ref sync (g
 which discards tracked edits) before exiting. Run as a sudo-capable NON-root user."
 }
 
-## Release loop/kpartx devices THIS user's own prior failed build leaked: grml-debootstrap's
+## Release loop/kpartx devices THIS build's own prior failed run leaked: grml-debootstrap's
 ## end-of-image `kpartx -d` exits 1 against a stale partition mapping, failing the whole build.
-## Scoped to the invoking user's OWN build-output tree ($1 = "${HOME}/derivative-binary/"),
-## NEVER a global '/derivative-binary/' match: on a shared host a CONCURRENT build by another
-## user owns loops backing files under ITS OWN home, and releasing those would corrupt that
-## peer's in-flight build. losetup -a lists every loop system-wide; we release only the ones
-## whose backing file is under this build's own folder.
+## Scoped to the invoking build's OWN output tree ($1 = "${HOME}/derivative-binary[/<slot>]/"),
+## NEVER a global '/derivative-binary/' match, on BOTH isolation axes:
+##   - cross-USER: another user's concurrent build owns loops under ITS OWN home; a bare
+##     '/derivative-binary/' match would release those, corrupting that peer's in-flight build.
+##   - cross-SLOT: a --build-slot (or inherited dist_build_slot) build nests output under
+##     derivative-binary/<slot>/, so the prefix is slot-qualified too -- a peer slot's loops
+##     under derivative-binary/<other-slot>/ are left alone (matching the slot-qualified cache +
+##     listing-glob paths elsewhere).
+## losetup -a lists every loop system-wide; we release only the ones whose backing file is under
+## this build's own (slot-qualified) folder. Residual: an UNSLOTTED build has no finer anchor
+## than derivative-binary/, so it still matches a concurrent SLOTTED build's loops -- concurrent
+## builds that need isolation must each pass --build-slot.
 release_leaked_build_loops() {
    local prefix="$1" ld
    for ld in $(sudo --non-interactive losetup -a 2>/dev/null | grep -F -- "${prefix}" | cut -d: -f1 || true); do
@@ -530,8 +537,8 @@ main() {
       exit 0
    fi
 
-   printf '%s\n' "${me}: cascade: release leaked build loop/kpartx devices (this user's tree only)"
-   release_leaked_build_loops "${HOME}/derivative-binary/"
+   printf '%s\n' "${me}: cascade: release leaked build loop/kpartx devices (this build's slot-scoped tree only)"
+   release_leaked_build_loops "${HOME}/derivative-binary${effective_slot:+/${effective_slot}}/"
 
    ## Line-ending normalization BEFORE 'git submodule update' re-checks-out the working trees (and
    ## before the parent's own git_sanity_test): a stray core.autocrlf=true CRLF-smudges text files,
