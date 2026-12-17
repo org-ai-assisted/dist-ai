@@ -666,8 +666,15 @@ def run_checks(child, args, log):
                 if num is not None:
                     results[num] = False
                 return FAIL
+            ## Prefix a space so the login shell's `-c <command>` cannot read a
+            ## command beginning with '-'/'+' as a SHELL OPTION instead of the
+            ## command string (the su path has no `--` slot the way `bash -c --`
+            ## does). Without it, `su - user -c '--version'` runs `zsh -c --version`
+            ## -> prints the version and exits 0 (a false PASS); `-e` etc. misparse
+            ## too. A leading space is ignored by every POSIX shell (bash/zsh/dash
+            ## verified), so it disarms the option without changing the command.
             payload = "su - %s -c %s" % (shlex.quote(args.login_user),
-                                         shlex.quote(command))
+                                         shlex.quote(" " + command))
         elif not force_root:
             ## login_user is root (or empty): a user --run command would otherwise
             ## run DIRECTLY in the guest's INTERACTIVE debug-shell bash, where an

@@ -653,6 +653,18 @@ class _FakeChild:
         raise pexpect.TIMEOUT("no data")
 
 
+class _RecordingChild(_FakeChild):
+    ## _FakeChild that also captures every byte run_checks sends, so a test can
+    ## assert the exact PAYLOAD (shell wrapping / quoting) reaching the serial shell.
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.sent = ""
+
+    def send(self, data):
+        self.sent += data
+        return super().send(data)
+
+
 def test_diag_cmd_exempt_from_expect_rc():
     ## The default command list is [systemcheck, diag]; the diag always exits 0.
     ## With --expect-rc 1, systemcheck returning 1 is the PASS, and the diag's rc=0
@@ -1431,17 +1443,7 @@ def test_root_run_command_wrapped_in_bash_c():
     ## single-quoting neutralizes '#', '!' and parens. Canary: the raw path
     ## interpolated the command verbatim into exec_line's `( ... )`.
     m = _load_dm_image_test()
-
-    class _Recorder(_FakeChild):
-        def __init__(self, *a, **k):
-            super().__init__(*a, **k)
-            self.sent = ""
-
-        def send(self, data):
-            self.sent += data
-            return super().send(data)
-
-    child = _Recorder(os.getpid(), systemcheck_rc=0, diag_rc=0)
+    child = _RecordingChild(os.getpid(), systemcheck_rc=0, diag_rc=0)
     args = types.SimpleNamespace(
         timeout=30, run=['echo ok # c'], login_user='root', expect_rc=0,
         firmware='', iso=None, session='user')
@@ -1457,19 +1459,26 @@ def test_root_run_dash_command_uses_option_terminator():
     ## `bash -c '-e'` treats '-e' as an option (false FAIL, or a false PASS when the
     ## option-error rc matches --expect-rc). Canary: the no-`--` wrap omits it.
     m = _load_dm_image_test()
-
-    class _Recorder(_FakeChild):
-        def __init__(self, *a, **k):
-            super().__init__(*a, **k)
-            self.sent = ""
-
-        def send(self, data):
-            self.sent += data
-            return super().send(data)
-
-    child = _Recorder(os.getpid(), systemcheck_rc=0, diag_rc=0)
+    child = _RecordingChild(os.getpid(), systemcheck_rc=0, diag_rc=0)
     args = types.SimpleNamespace(
         timeout=30, run=['-e; echo ok'], login_user='root', expect_rc=0,
         firmware='', iso=None, session='user')
     assert m.run_checks(child, args, lambda *a: None) == m.PASS
     assert ('bash -c -- ' + shlex.quote('-e; echo ok')) in child.sent, child.sent
+
+
+def test_nonroot_run_dash_command_space_prefixed():
+    ## On the non-root su path the login shell runs `-c <command>`; a command
+    ## beginning with '-'/'+' would be read as a SHELL OPTION ('su - user -c
+    ## --version' prints the version and exits 0 -- a false PASS). The su path has
+    ## no `--` slot, so run_checks space-prefixes the command (ignored by every
+    ## POSIX shell). Canary: the raw su payload quoted the command with no space.
+    m = _load_dm_image_test()
+    child = _RecordingChild(os.getpid(), systemcheck_rc=0, diag_rc=0)
+    args = types.SimpleNamespace(
+        timeout=30, run=['--version'], login_user='user', expect_rc=0,
+        firmware='', iso=None, session='user')
+    assert m.run_checks(child, args, lambda *a: None) == m.PASS
+    assert ('-c ' + shlex.quote(' --version')) in child.sent, child.sent
+    ## not quoted without the leading space (which the shell would read as an option).
+    assert ('-c ' + shlex.quote('--version')) not in child.sent
