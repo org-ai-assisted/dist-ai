@@ -78,17 +78,16 @@ class RemountCheckNoWriteTest(unittest.TestCase):
         ## the regression this test catches.
         self.run_dir = os.path.join(self._tmp.name, "run-remount-secure")
 
-    def _run_check(self, extra_env: "dict[str, str]",
-                   *check_args: str) -> "tuple[str, int]":
+    def _run_check(self, extra_env: "dict[str, str]", *check_args: str) -> str:
         env = {"remount_secure_runtime_dir": self.run_dir, **extra_env}
         cmd = ["unshare", "--map-root-user", "--", "env"]
         cmd += ["%s=%s" % (k, v) for k, v in env.items()]
         cmd += ["bash", "--", self.rs_bin, "--check", *check_args]
         result = subprocess.run(cmd, capture_output=True, text=True,
                                 timeout=120, check=False)
-        return result.stdout + result.stderr, result.returncode
+        return result.stdout + result.stderr
 
-    def _assert_audit_ran_no_write(self, desc: str, out: str, rc: int) -> None:
+    def _assert_audit_ran_no_write(self, desc: str, out: str) -> None:
         for needle in ("INFO: --check (audit only)", "INFO: level 3/3"):
             self.assertIn(
                 needle, out,
@@ -98,27 +97,36 @@ class RemountCheckNoWriteTest(unittest.TestCase):
             os.path.exists(self.run_dir),
             "%s: --check created the status dir %r -- audit must not write."
             % (desc, self.run_dir))
-        ## Markers present is not enough: a --check that prints them then exits
-        ## non-zero (e.g. a write attempt AFTER the last marker) must still fail
-        ## the test -- report failures as failures, never a markers-only pass.
-        self.assertEqual(
-            rc, 0,
-            "%s: --check exited %d -- the audit must run to completion with a "
-            "zero status.\noutput:\n%s" % (desc, rc, out))
+        self._assert_audit_completed(desc, out)
+
+    def _assert_audit_completed(self, desc: str, out: str) -> None:
+        ## 'INFO: END' is emitted only by end(), the final line of a completed
+        ## audit. A write on the --check path that aborts under errexit AFTER the
+        ## markers never reaches end(), so END is absent -- this catches the
+        ## write-after-markers shape that the markers-present check alone misses.
+        ## Keyed on the marker, not the exit code: --check exits 1 on a clean
+        ## audit that merely finds a mount-policy deviation (end(): deviation_count
+        ## > 0 -> exit_code=1), so a zero-status assertion would false-fail on any
+        ## non-compliant host.
+        self.assertIn(
+            "INFO: END", out,
+            "%s: audit did not reach end() (no 'INFO: END') -- a write on the "
+            "--check path aborted the run after the markers.\noutput:\n%s"
+            % (desc, out))
 
     def test_explicit_check_level_3(self) -> None:
         ## --check with an explicit level 3, as (mapped) root.
-        out, rc = self._run_check({}, "3")
-        self._assert_audit_ran_no_write("explicit --check 3", out, rc)
+        out = self._run_check({}, "3")
+        self._assert_audit_ran_no_write("explicit --check 3", out)
 
     def test_bare_check_resolves_default_level(self) -> None:
         ## --check with no explicit level resolves the configured default (level 3,
         ## no drop-in). HELPER_SCRIPTS_PATH points nowhere so the drop-in read is
         ## hermetic. Still no write on the audit path.
-        out, rc = self._run_check(
+        out = self._run_check(
             {"HELPER_SCRIPTS_PATH": "/nonexistent",
              "remount_secure_cmdline_file": "/dev/null"})
-        self._assert_audit_ran_no_write("bare --check", out, rc)
+        self._assert_audit_ran_no_write("bare --check", out)
 
     def test_check_under_unwritable_runtime_dir(self) -> None:
         ## The audit contract is "runs while /run is read-only." Point the runtime
@@ -130,21 +138,17 @@ class RemountCheckNoWriteTest(unittest.TestCase):
         ## catches the create-and-delete shape the writable-temp exists() check in
         ## the two tests above would miss.
         unwritable = "/run/remount-secure-check-test-%d" % os.getpid()
-        out, rc = self._run_check(
-            {"remount_secure_runtime_dir": unwritable}, "3")
+        out = self._run_check({"remount_secure_runtime_dir": unwritable}, "3")
         for needle in ("INFO: --check (audit only)", "INFO: level 3/3"):
             self.assertIn(
                 needle, out,
                 "audit did not complete with an unwritable runtime dir %r -- a "
                 "write on the --check path breaks the read-only-/run contract.\n"
                 "output:\n%s" % (unwritable, out))
-        ## A write-then-delete after the markers would leave no dir to detect but
-        ## still abort non-zero; assert the exit status so that shape cannot pass.
-        self.assertEqual(
-            rc, 0,
-            "audit exited %d with an unwritable runtime dir %r -- any write on "
-            "the --check path (even create-then-delete) breaks the read-only-/run "
-            "contract.\noutput:\n%s" % (rc, unwritable, out))
+        ## A write-then-delete after the markers leaves no dir to detect but still
+        ## aborts before end(); the END marker is the completion signal that shape
+        ## cannot fake (independent of the deviation exit code).
+        self._assert_audit_completed("unwritable runtime dir", out)
 
 
 if __name__ == "__main__":
