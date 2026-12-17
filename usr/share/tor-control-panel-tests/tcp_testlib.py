@@ -152,9 +152,13 @@ class _StdinWriteStub:
         self.returncode = 1
         return ('', message)
 
-    def communicate(self, timeout=None) -> tuple[str, str]:
+    def communicate(self, input=None, timeout=None) -> tuple[str, str]:
+        # pylint: disable=redefined-builtin
         del timeout  ## in-process; nothing to wait on
-        payload = self.stdin.getvalue()
+        ## tcpl_write_torrc pushes the torrc via communicate(input=...) so the
+        ## single timeout bounds the whole write; fall back to any pre-written
+        ## stdin for robustness.
+        payload = input if input is not None else self.stdin.getvalue()
         if payload.strip() == '':
             return self._reject(
                 'No Tor configuration provided by client!'

@@ -27,6 +27,36 @@ def _blank():
     return copy.deepcopy(tcpl.tcpl_blank_tor_conf_info)
 
 
+class _RecordingWriteProc:
+    """Records how tcpl_write_torrc pushes the payload to the helper.
+
+    The bounded write sends the torrc via communicate(input=...), so the single
+    timeout covers the whole exchange; a pre-fix client did a separate blocking
+    stdin write first (self.stdin) and called communicate() with no input.
+    """
+
+    returncode = 0
+
+    def __init__(self) -> None:
+        import io
+        self.stdin = io.StringIO()
+        self.input_arg = None
+        self.terminated = False
+
+    def communicate(self, input=None, timeout=None):
+        # pylint: disable=redefined-builtin
+        del timeout
+        self.input_arg = input
+        return ('', '')
+
+    def wait(self, timeout=None):
+        del timeout
+        return 0
+
+    def terminate(self) -> None:
+        self.terminated = True
+
+
 class TestWriteTorrc(unittest.TestCase):
     def test_write_lands_in_torrc_file(self):
         info = _blank()
@@ -116,6 +146,25 @@ class TestWriteTorrc(unittest.TestCase):
         self.assertIsInstance(reparsed, tcpl.TcplTorConfInfo)
         self.assertEqual(reparsed.proxy_username, 'alice smith')
         self.assertEqual(reparsed.proxy_password, 'open sesame')
+
+
+    def test_write_pushes_payload_via_bounded_communicate(self):
+        ## Regression: the 15s deadline must cover the stdin write. The client
+        ## must hand the torrc to communicate(input=...), not pre-write stdin
+        ## and then communicate() (where a non-reading helper could hang the
+        ## write unbounded). Drives the REAL tcpl_write_torrc.
+        proc = _RecordingWriteProc()
+        contents = 'DisableNetwork 0\n'
+        saved_async = tcpl.tcpl_run_privileged_task_async
+        tcpl.tcpl_run_privileged_task_async = lambda name: proc
+        try:
+            tcpl.tcpl_write_torrc(contents)
+        finally:
+            tcpl.tcpl_run_privileged_task_async = saved_async
+        self.assertEqual(proc.input_arg, contents)
+        ## Nothing is pre-written to stdin on the bounded path.
+        self.assertEqual(proc.stdin.getvalue(), '')
+        self.assertTrue(proc.terminated)
 
 
 if __name__ == '__main__':
