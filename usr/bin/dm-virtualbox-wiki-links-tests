@@ -280,7 +280,9 @@ if [ -z "${VBOX_META_SELFTEST:-}" ]; then
    meta_libexec=''
    for meta_cand in "${HELPER_SCRIPTS_PATH:-}/usr/libexec/helper-scripts" "/usr/libexec/helper-scripts"; do
       if [ -r "${meta_cand}/has.bsh" ]; then
-         meta_libexec="${meta_cand}"
+         ## Absolute: a symlink TARGET placed inside ${meta_root} must not be a
+         ## relative path (a relative HELPER_SCRIPTS_PATH would make it dangle).
+         meta_libexec="$(cd -- "${meta_cand}" && pwd)"
          break
       fi
    done
@@ -307,7 +309,10 @@ if [ -z "${VBOX_META_SELFTEST:-}" ]; then
          if [ ! -d "${meta_dir}" ]; then
             continue
          fi
-         for meta_bin in "${meta_dir}"/*; do
+         ## Absolute dir: a symlink TARGET must not be relative (a relative PATH entry
+         ## like '.' or 'relbin' would place a dangling link inside ${meta_root}/bin).
+         meta_dir_abs="$(cd -- "${meta_dir}" && pwd)" || continue
+         for meta_bin in "${meta_dir_abs}"/*; do
             if [ ! -f "${meta_bin}" ] || [ ! -x "${meta_bin}" ]; then
                continue
             fi
@@ -317,7 +322,9 @@ if [ -z "${VBOX_META_SELFTEST:-}" ]; then
                   continue
                   ;;
             esac
-            if [ -e "${meta_root}/bin/${meta_name}" ]; then
+            ## '-L' too: a prior iteration's link is caught even if its target is a
+            ## (broken) symlink, so a duplicate basename never trips 'ln: File exists'.
+            if [ -e "${meta_root}/bin/${meta_name}" ] || [ -L "${meta_root}/bin/${meta_name}" ]; then
                continue
             fi
             ln --symbolic -- "${meta_bin}" "${meta_root}/bin/${meta_name}"
