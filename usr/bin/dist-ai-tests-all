@@ -432,7 +432,7 @@ wire() {
    wire_args=()
    [ -n "${repo_root}" ] || [ -n "${component_root}" ] || return 0
 
-   local hs dmf gm suite_path st_repo det
+   local hs dmf gm suite_path st_repo det wire_hs path_already_set env_entry
    hs="$( pkg_dir helper-scripts )"
    dmf="$( pkg_dir developer-meta-files )"
    gm="$( pkg_dir genmkfile )"
@@ -622,7 +622,6 @@ wire() {
          if [ -n "${hs}" ]; then
             wire_env+=(
                "HELPER_SCRIPTS_PATH=${hs}"
-               "PATH=${hs}/usr/bin:${PATH}"
                "PYTHONPATH=${hs}/usr/lib/python3/dist-packages${PYTHONPATH:+:${PYTHONPATH}}"
             )
          fi
@@ -769,7 +768,6 @@ wire() {
          if [ -n "${hs}" ]; then
             wire_env+=(
                "HELPER_SCRIPTS_PATH=${hs}"
-               "PATH=${hs}/usr/bin:${PATH}"
                "PYTHONPATH=${hs}/usr/lib/python3/dist-packages${PYTHONPATH:+:${PYTHONPATH}}"
             )
          fi
@@ -940,7 +938,6 @@ wire() {
          if [ -n "${hs}" ]; then
             wire_env+=(
                "HELPER_SCRIPTS_PATH=${hs}"
-               "PATH=${hs}/usr/bin:${PATH}"
                "PYTHONPATH=${hs}/usr/lib/python3/dist-packages${PYTHONPATH:+:${PYTHONPATH}}"
             )
          fi
@@ -971,7 +968,6 @@ wire() {
          if [ -n "${hs}" ]; then
             wire_env+=(
                "HELPER_SCRIPTS_PATH=${hs}"
-               "PATH=${hs}/usr/bin:${PATH}"
                "PYTHONPATH=${hs}/usr/lib/python3/dist-packages${PYTHONPATH:+:${PYTHONPATH}}"
             )
          fi
@@ -1000,7 +996,6 @@ wire() {
          if [ -n "${hs}" ]; then
             wire_env+=(
                "HELPER_SCRIPTS_PATH=${hs}"
-               "PATH=${hs}/usr/bin:${PATH}"
                "PYTHONPATH=${hs}/usr/lib/python3/dist-packages${PYTHONPATH:+:${PYTHONPATH}}"
             )
          fi
@@ -1038,7 +1033,6 @@ wire() {
          if [ -n "${hs}" ]; then
             wire_env=(
                "HELPER_SCRIPTS_PATH=${hs}"
-               "PATH=${hs}/usr/bin:${PATH}"
                "PYTHONPATH=${hs}/usr/lib/python3/dist-packages${PYTHONPATH:+:${PYTHONPATH}}"
             )
          fi
@@ -1497,6 +1491,29 @@ wire() {
          return 1
          ;;
    esac
+
+   ## Central PATH wiring: a suite that points the subject at an in-tree
+   ## helper-scripts checkout (HELPER_SCRIPTS_PATH) but sets no PATH of its own
+   ## gets that checkout's tool dirs FIRST on the subject PATH, so a bare-name
+   ## helper (sanitize-string, unicode-show, ...) resolves to the checkout, not
+   ## the installed copy. One place, so every HSP-wired suite gets it with no
+   ## per-case PATH line to forget. A suite with its own explicit PATH keeps its
+   ## hand-tuned bin ordering; a test overriding one tool prepends its own dir.
+   wire_hs=""
+   path_already_set="false"
+   for env_entry in "${wire_env[@]}"; do
+      case "${env_entry}" in
+         HELPER_SCRIPTS_PATH=*)
+            wire_hs="${env_entry#HELPER_SCRIPTS_PATH=}"
+            ;;
+         PATH=*)
+            path_already_set="true"
+            ;;
+      esac
+   done
+   if [ -n "${wire_hs}" ] && [ "${path_already_set}" = "false" ]; then
+      wire_env+=( "PATH=${wire_hs}/usr/bin:${wire_hs}/usr/sbin:${PATH}" )
+   fi
 }
 
 ## Map a suite entrypoint to the standalone component (repo) that ships the
