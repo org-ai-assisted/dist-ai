@@ -67,12 +67,20 @@ if [ ! -r "${script}" ]; then
    exit 1
 fi
 
-## Canonicalize to an ABSOLUTE path before sourcing: a bare relative name would
-## make 'source' do a $PATH lookup (default shopt sourcepath) and silently source a
-## same-named file from PATH instead of the one validated above, and a leading '-'
-## would be parsed as a 'source' option. An absolute path also keeps
-## BASH_SOURCE-relative resolution inside the subject's main() correct.
-script="$(readlink --canonicalize -- "${script}")"
+## Require the subject path to contain a '/'. A bare name is the only way to reach
+## 'source's $PATH lookup (default shopt sourcepath), which would source a same-named
+## file from PATH instead of the arg validated above -- and would leave the guard
+## below checking a DIFFERENT file than the one sourced. Rejecting it keeps the guard
+## and 'source' acting on the SAME file.
+## NOT a security defense: a planted/stale same-named copy on PATH is not a threat
+## model entertained here -- this is a developer-run harness on a trusted PATH, and
+## dist-ai-tests-all always passes an absolute path. This just removes the ambiguous
+## bare-name invocation; it does not harden against an attacker-controlled PATH.
+## No '/' in the arg (stripping to the first '/' leaves it unchanged) -> a bare name.
+if [ "${script}" = "${script#*/}" ]; then
+   printf '%s\n' "ERROR: pass the subject as a path containing '/', not a bare name '${script}'." >&2
+   exit 1
+fi
 
 ## The subject MUST be source-able: its auto-run is guarded by was_executed, so
 ## sourcing only DEFINES its functions. Sourcing a NON-source-able copy (e.g. a stale
@@ -252,6 +260,89 @@ else
    fail "empty scrape did NOT fail-fast (rc=${scrape_rc}); local files can be corrupted"
 fi
 safe-rm -rf "${scrape_err}"
+
+## ---------------------------------------------------------------------------
+## Regression for the bug in Check [3]: its dep-check stubs must be SELF-CONTAINED,
+## not rely on a git() leaking from Check [1] (Check [1] defines git() only on its
+## overwrite-PRESENT branch). Re-invoke THIS suite on the real subject under a PATH
+## with NEITHER overwrite NOR git: Check [1] then skips (env-unmet) without defining
+## git, so Check [3] is the sole definer. The suite must still exit 78
+## (SKIP:env-unmet) with Check [3] PASS -- not 1 (FAIL). Pre-fix (no git stub in
+## Check [3]) that env makes main's 'has git || die' fire -> Check [3] FAIL -> exit 1.
+## VBOX_META_SELFTEST guards the re-invocation so the child never recurses into here.
+## ---------------------------------------------------------------------------
+if [ -z "${VBOX_META_SELFTEST:-}" ]; then
+   printf '%s\n' "" "[4] Check [3] is self-contained (no overwrite/git on PATH -> SKIP:env-unmet, not FAIL)"
+   ## The restricted child still needs the helper-scripts libexec libraries that the
+   ## suite and the subject source at source time (has.bsh, check_runtime.bsh,
+   ## log_run_die.sh, ...). Locate the real libexec dir (wired HELPER_SCRIPTS_PATH,
+   ## else the install), keyed on has.bsh.
+   meta_libexec=''
+   for meta_cand in "${HELPER_SCRIPTS_PATH:-}/usr/libexec/helper-scripts" "/usr/libexec/helper-scripts"; do
+      if [ -r "${meta_cand}/has.bsh" ]; then
+         meta_libexec="${meta_cand}"
+         break
+      fi
+   done
+   if [ -z "${meta_libexec}" ]; then
+      printf '%s\n' "  SKIP: cannot locate helper-scripts libexec to build the restricted env"
+      env_unmet=$((env_unmet + 1))
+   else
+      meta_root="$(mktemp --directory)"
+      mkdir --parents -- "${meta_root}/bin" "${meta_root}/hs/usr/bin" "${meta_root}/hs/usr/libexec"
+      ## Symlink the WHOLE libexec (all sourced .bsh libs); only usr/bin is kept empty,
+      ## since overwrite + git are the two that must be absent from the child's PATH.
+      ln --symbolic -- "${meta_libexec}" "${meta_root}/hs/usr/libexec/helper-scripts"
+      ## Restricted PATH: mirror the parent's own PATH dirs MINUS exactly overwrite and
+      ## git (the two the #5 repro must omit). Mirroring, not a hand-listed allowlist,
+      ## keeps every tool the real source-time helper chain needs (wc, perl, ...) and
+      ## does not drift when those deps change -- a tool missed by an allowlist would be
+      ## a false FAIL, never a silent pass. First occurrence wins, matching PATH order.
+      ## Reading directory entries also makes this immune to a function/alias shadow of
+      ## a tool name in the invoking shell.
+      meta_ifs="${IFS}"
+      IFS=':' read -r -a meta_path_dirs <<< "${PATH}"
+      IFS="${meta_ifs}"
+      for meta_dir in "${meta_path_dirs[@]}"; do
+         if [ ! -d "${meta_dir}" ]; then
+            continue
+         fi
+         for meta_bin in "${meta_dir}"/*; do
+            if [ ! -f "${meta_bin}" ] || [ ! -x "${meta_bin}" ]; then
+               continue
+            fi
+            meta_name="${meta_bin##*/}"
+            case "${meta_name}" in
+               overwrite|git)
+                  continue
+                  ;;
+            esac
+            if [ -e "${meta_root}/bin/${meta_name}" ]; then
+               continue
+            fi
+            ln --symbolic -- "${meta_bin}" "${meta_root}/bin/${meta_name}"
+         done
+      done
+      ## Absolute paths so the child is CWD-independent (self-test robustness, NOT a
+      ## reintroduced source-path canonicalization -- the arg itself is unchanged).
+      meta_self="$(readlink --canonicalize -- "${BASH_SOURCE[0]}")"
+      meta_subject="$(readlink --canonicalize -- "${script}")"
+      meta_out="$(mktemp)"
+      meta_rc=0
+      ## Child PATH becomes <hs/usr/bin (empty)>:<bin> (the runner prepends hs/usr/bin
+      ## itself); overwrite + git are in NEITHER, so Check [1] skips without defining
+      ## git and Check [3] must stub git itself.
+      env "PATH=${meta_root}/bin" "HELPER_SCRIPTS_PATH=${meta_root}/hs" "LC_ALL=C" "VBOX_META_SELFTEST=1" \
+         bash "${meta_self}" "${meta_subject}" >"${meta_out}" 2>&1 || meta_rc=$?
+      if [ "${meta_rc}" -eq 78 ] && grep --quiet 'PASS: empty scrape' "${meta_out}"; then
+         pass "restricted env (no overwrite/git) -> suite SKIP:env-unmet (78), Check [3] PASS"
+      else
+         fail "Check [3] not self-contained (restricted-env rc=${meta_rc}, expected 78 with Check [3] PASS); it relied on a leaked git()"
+      fi
+      safe-rm -rf "${meta_out}"
+      safe-rm -rf "${meta_root}"
+   fi
+fi
 
 printf '%s\n' "" "==== FAILURES: ${fails}, env-unmet: ${env_unmet} ===="
 ## fail dominates; a check that could not drive its real path surfaces as
