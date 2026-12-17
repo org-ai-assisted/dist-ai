@@ -155,6 +155,11 @@ main() {
    ## (false coverage on a green lane). The base apt install above uses plain apt-get,
    ## not the wrapper, so it is fine before the link. Some subjects (e.g.
    ## permission-hardener) also source this absolute path at suite time.
+   ## helper-scripts is CHECKOUT-provided in this lane (this symlink plus the per-suite
+   ## PATH/PYTHONPATH/HELPER_SCRIPTS_PATH wiring), NEVER apt-installed. Keep it so: do not
+   ## add 'helper-scripts' to a component's dist-ai-tests.apt-packages, nor a Kicksecure
+   ## apt source to this lane -- with this symlink in place dpkg would unpack the packaged
+   ## copy THROUGH it into the checkout, corrupting the source tree under test.
    local hs_linked=0
    if [ -d "${hs_root}/usr/libexec/helper-scripts" ]; then
       sudo bash -- "${dist_ai_root}/ci/dist-ai-tests-ci-hs-runtime.sh" "${hs_root}"
