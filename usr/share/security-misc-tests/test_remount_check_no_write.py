@@ -98,13 +98,31 @@ class RemountCheckNoWriteTest(unittest.TestCase):
             os.path.exists(self.run_dir),
             "%s: --check created the status dir %r -- audit must not write."
             % (desc, self.run_dir))
-        ## Markers present is not enough: a --check that prints them then exits
-        ## non-zero (e.g. a write attempt AFTER the last marker) must still fail
-        ## the test -- report failures as failures, never a markers-only pass.
-        self.assertEqual(
-            rc, 0,
-            "%s: --check exited %d -- the audit must run to completion with a "
-            "zero status.\noutput:\n%s" % (desc, rc, out))
+        self._assert_audit_completed(desc, out, rc)
+
+    def _assert_audit_completed(self, desc: str, out: str, rc: int) -> None:
+        ## end() is the sole final step of a completed audit: it prints
+        ## '$0: INFO: END' then exits, with no EXIT trap and nothing after. So the
+        ## line is present iff the audit ran to completion; a write on the --check
+        ## path that aborts under errexit AFTER the earlier markers never reaches
+        ## end(). Match the EXACT end() line ($0 is the invoked rs_bin) so a stray
+        ## 'INFO: END' substring elsewhere in the output cannot satisfy it.
+        end_line = "%s: INFO: END" % self.rs_bin
+        self.assertIn(
+            end_line, out,
+            "%s: audit did not reach end() (no %r) -- a write on the --check "
+            "path aborted the run after the markers.\noutput:\n%s"
+            % (desc, end_line, out))
+        ## A completed --check yields only an audit VERDICT: 0 (compliant) or 1
+        ## (deviation found). Any other status is an error/abort on the audit path,
+        ## never a valid no-write audit -- so assert membership, not rc == 0 (which
+        ## would false-fail the legitimate deviation exit on a non-compliant host).
+        ## The 0-vs-1 verdict itself is test_remount_secure_check_audit.py's job.
+        self.assertIn(
+            rc, (0, 1),
+            "%s: --check exited %d -- a completed audit exits 0 or 1; any other "
+            "status is an error on the audit path.\noutput:\n%s"
+            % (desc, rc, out))
 
     def test_explicit_check_level_3(self) -> None:
         ## --check with an explicit level 3, as (mapped) root.
@@ -138,13 +156,10 @@ class RemountCheckNoWriteTest(unittest.TestCase):
                 "audit did not complete with an unwritable runtime dir %r -- a "
                 "write on the --check path breaks the read-only-/run contract.\n"
                 "output:\n%s" % (unwritable, out))
-        ## A write-then-delete after the markers would leave no dir to detect but
-        ## still abort non-zero; assert the exit status so that shape cannot pass.
-        self.assertEqual(
-            rc, 0,
-            "audit exited %d with an unwritable runtime dir %r -- any write on "
-            "the --check path (even create-then-delete) breaks the read-only-/run "
-            "contract.\noutput:\n%s" % (rc, unwritable, out))
+        ## A write-then-delete after the markers leaves no dir to detect but still
+        ## aborts before end(); the END marker is the completion signal that shape
+        ## cannot fake (independent of the deviation exit code).
+        self._assert_audit_completed("unwritable runtime dir", out, rc)
 
 
 if __name__ == "__main__":
