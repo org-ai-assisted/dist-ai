@@ -366,8 +366,16 @@ void verify_bind_preserves_errno_on_success(void) {
     g_sock_domain = nondet_int();              /* any family, incl. non-IP */
     errno = BINDP_ERRNO_SENTINEL;
 
+    /*
+       Caller sockaddr family is symbolic (not pinned to AF_INET): a denied
+       SO_DOMAIN query falls back to THIS family, so CBMC reaches the path where
+       the option gate is skipped (non-IP) AND the denied query already dirtied
+       errno -- exactly what a restore confined to the IP-family branch leaks.
+       With bind_addr_saddr/bind_port_saddr 0 and debug off (reset_bindp_state),
+       no bind() path reads past the family field for any family value.
+    */
     struct sockaddr_in sa;
-    sa.sin_family = AF_INET;
+    sa.sin_family = nondet_ushort();
     sa.sin_addr.s_addr = (in_addr_t)nondet_uint();
     sa.sin_port = nondet_ushort();
     int rv = bind(nondet_int(), (struct sockaddr *)&sa, sizeof(sa));
