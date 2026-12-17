@@ -676,7 +676,11 @@ def run_checks(child, args, log):
             ## expansion. Wrap it in a non-interactive `bash -c <shlex.quote>` --
             ## mirroring the su path -- so the single-quoting neutralizes '#', '!'
             ## and parens. (The charset guard already bars control / high bytes.)
-            payload = "bash -c %s" % shlex.quote(command)
+            ## `--` ends bash option parsing: without it a command starting with '-'
+            ## or '+' (e.g. '-e') is taken as a bash OPTION, not the command string,
+            ## so it never runs (a false FAIL, or a false PASS when bash's option
+            ## error rc happens to match --expect-rc).
+            payload = "bash -c -- %s" % shlex.quote(command)
         else:
             ## force_root: a trusted harness-built sentinel (role / firmware /
             ## hardening / diag), not user input -- run it as-is.

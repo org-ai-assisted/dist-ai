@@ -1446,6 +1446,30 @@ def test_root_run_command_wrapped_in_bash_c():
         timeout=30, run=['echo ok # c'], login_user='root', expect_rc=0,
         firmware='', iso=None, session='user')
     assert m.run_checks(child, args, lambda *a: None) == m.PASS
-    assert ('bash -c ' + shlex.quote('echo ok # c')) in child.sent, child.sent
+    assert ('bash -c -- ' + shlex.quote('echo ok # c')) in child.sent, child.sent
     ## not interpolated raw (the '#' would otherwise comment out the rc sentinel).
     assert '( echo ok # c )' not in child.sent
+
+
+def test_root_run_dash_command_uses_option_terminator():
+    ## A --run command beginning with '-' (or '+') must still be RUN, not parsed as
+    ## a bash option. run_checks must emit `bash -c -- <quoted>`; without the `--`,
+    ## `bash -c '-e'` treats '-e' as an option (false FAIL, or a false PASS when the
+    ## option-error rc matches --expect-rc). Canary: the no-`--` wrap omits it.
+    m = _load_dm_image_test()
+
+    class _Recorder(_FakeChild):
+        def __init__(self, *a, **k):
+            super().__init__(*a, **k)
+            self.sent = ""
+
+        def send(self, data):
+            self.sent += data
+            return super().send(data)
+
+    child = _Recorder(os.getpid(), systemcheck_rc=0, diag_rc=0)
+    args = types.SimpleNamespace(
+        timeout=30, run=['-e; echo ok'], login_user='root', expect_rc=0,
+        firmware='', iso=None, session='user')
+    assert m.run_checks(child, args, lambda *a: None) == m.PASS
+    assert ('bash -c -- ' + shlex.quote('-e; echo ok')) in child.sent, child.sent
