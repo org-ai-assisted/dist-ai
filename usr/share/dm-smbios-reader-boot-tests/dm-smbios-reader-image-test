@@ -251,17 +251,24 @@ def parse_args():
     ## Any tokens after '--' are passed straight to dm-smbios-reader-qemu (e.g. --memory, --smp).
     parser.add_argument("dm_smbios_reader_qemu_args", nargs=argparse.REMAINDER)
     args = parser.parse_args()
-    ## A login account is a NON-EMPTY, single printable token. run_checks sends the
-    ## whole `su - <login_user> -c <cmd>` line to the guest's INTERACTIVE root debug
-    ## shell over the serial TTY, where readline / the TTY line discipline act on
-    ## control bytes (CR/LF submit, Ctrl-U/Ctrl-W/DEL erase, Tab complete) BEFORE the
-    ## shell parses the shlex.quote'd quoting -- so an erase byte could rub out
-    ## `su - <user> -c '` and run the rest as ROOT. An empty login_user is falsy
-    ## downstream (the `args.login_user and ...` su gate) and silently runs the
-    ## command as root too. Reject both in one check: isprintable() accepts a normal
-    ## token (letters, digits, ._-, space) and rejects every control/separator char.
-    if not args.login_user or not args.login_user.isprintable():
-        die_setup("--login-user must be a non-empty, single printable token")
+    ## A login account must be a NON-EMPTY, single-line, 7-bit-printable-ASCII token.
+    ## run_checks sends the whole `su - <login_user> -c <cmd>` line to the guest's
+    ## INTERACTIVE root debug shell over the serial TTY, where readline edits the
+    ## line BEFORE the shell parses the shlex.quote'd quoting. Two traps:
+    ##  - control bytes (CR/LF submit, Ctrl-U/Ctrl-W/DEL erase, Tab complete) can rub
+    ##    out `su - <user> -c '` and run the rest as ROOT;
+    ##  - debug-shell.service runs bash in the C locale (UnsetEnvironment=LANG LC_*)
+    ##    so readline has `convert-meta on`, and the serial console delivers bytes
+    ##    singly -- a high UTF-8 byte b>=0x80 becomes ESC+(b&0x7F), i.e. a Meta
+    ##    EDITING command (e.g. U+00A3 as 0xC2 0xA3 -> M-# insert-comment, which
+    ##    comments out the `su` prefix and submits), again breaking out to root.
+    ## Also reject empty: an empty login_user is falsy at the `args.login_user` su
+    ## gate downstream and silently runs the command as root. isascii()+isprintable()
+    ## keeps only 0x20..0x7E (letters, digits, ._-, space) -- none of which readline
+    ## edits -- rejecting every control and high byte in one check.
+    if (not args.login_user or not args.login_user.isascii()
+            or not args.login_user.isprintable()):
+        die_setup("--login-user must be a non-empty single-line printable-ASCII token")
     ## public vocabulary kvm|virtualbox (matches dist-installer-cli); internal backend tokens stay qemu|vbox; translate once here.
     args.backend = {"auto": "auto", "kvm": "qemu", "virtualbox": "vbox"}[args.target]
     return args
@@ -404,17 +411,20 @@ def build_check_plan(args):
 
     if args.run is not None:
         ## A --run command is sent as one line to the guest's INTERACTIVE root debug
-        ## shell over the serial TTY (serialdrive.exec_line), so readline / the TTY
-        ## line discipline act on ANY control byte before the shell parses it: CR/LF
-        ## submit the line (dropping a later statement's exit code -> a false green),
-        ## Ctrl-U/Ctrl-W/DEL erase back into the `su - <user> -c '` wrapper (running
-        ## the rest as ROOT), Tab triggers completion. Reject every control char -- a
-        ## single printable line -- matching the --login-user guard. Pass one --run
-        ## per command; use $'\t' and friends inside the command for a literal control.
+        ## shell over the serial TTY (serialdrive.exec_line), so readline edits it
+        ## before the shell parses it -- SAME traps as the --login-user guard above:
+        ## a control byte (CR/LF submit -> drops a later statement's exit code, a
+        ## false green; Ctrl-U/Ctrl-W/DEL erase into the `su - <user> -c '` wrapper
+        ## -> runs as ROOT; Tab completes), OR a high UTF-8 byte that C-locale
+        ## `convert-meta on` turns into a Meta editing command. So require non-empty
+        ## single-line printable ASCII. Empty / whitespace-only also fails fast here:
+        ## `( )` is a bash syntax error that prints no sentinel and hangs to
+        ## --timeout (a slow FAIL), so SETUP-reject it. Pass one --run per command.
         for command in args.run:
-            if not command.isprintable():
-                die_setup("--run command must be a single printable line (got a"
-                          " control character); pass one --run per command")
+            if (not command.strip() or not command.isascii()
+                    or not command.isprintable()):
+                die_setup("--run command must be a non-empty single-line printable-"
+                          "ASCII command; pass one --run per command")
             plan.append((command, False, args.expect_rc, None))
         return plan
 

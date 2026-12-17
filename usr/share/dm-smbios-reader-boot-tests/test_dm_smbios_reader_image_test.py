@@ -1386,3 +1386,38 @@ def test_login_user_empty_rejected(monkeypatch):
     with pytest.raises(SystemExit) as exc:
         m.parse_args()
     assert exc.value.code == SETUP_RC
+
+
+def test_login_user_non_ascii_rejected(monkeypatch):
+    ## A non-ASCII login user passes isprintable() but its high UTF-8 bytes become
+    ## readline Meta edit commands on the C-locale (convert-meta) serial debug shell
+    ## -- breaking out of `su -c` to root. Must fail closed with SETUP(2). Canary:
+    ## an isprintable()-only guard accepts U+00A3 (it is printable but non-ASCII).
+    m = _load_dm_image_test()
+    monkeypatch.setattr(
+        m.sys, 'argv',
+        ['dm-smbios-reader-image-test', '--disk', '/x.qcow2',
+         '--login-user', 'user' + chr(0xA3) + 'x'])
+    with pytest.raises(SystemExit) as exc:
+        m.parse_args()
+    assert exc.value.code == SETUP_RC
+
+
+def test_run_non_ascii_rejected():
+    ## Same convert-meta hazard for a --run command: a high UTF-8 byte edits the
+    ## line on the serial shell. isprintable() alone accepts it; isascii() rejects.
+    m = _load_dm_image_test()
+    with pytest.raises(SystemExit) as exc:
+        m.build_check_plan(_plan_args(run=['echo ' + chr(0xA3)]))
+    assert exc.value.code == SETUP_RC
+
+
+def test_run_empty_rejected():
+    ## An empty / whitespace-only --run yields `( )` on the serial shell -- a bash
+    ## syntax error that prints no sentinel and hangs to --timeout (a slow FAIL).
+    ## Fail fast with SETUP(2). Canary: isprintable() accepts '' and '   '.
+    m = _load_dm_image_test()
+    for bad in ('', '   '):
+        with pytest.raises(SystemExit) as exc:
+            m.build_check_plan(_plan_args(run=[bad]))
+        assert exc.value.code == SETUP_RC, bad
