@@ -1829,6 +1829,10 @@ rt_lane_kvm_boot() {
             ## exit, never be swallowed by an immediate die. Record SETUP worst-wins, stop, publish.
             log error "kvm domain '${vm}' still running after teardown -- retaining overlay '${overlay}', refusing to unlink a live guest's disk"
             cell_rc="$(rt_rc_worst "${cell_rc}" "${SETUP_RC}")"
+            ## Breaking here leaves the remaining pair member(s) unbooted + unread, so the firmware
+            ## evidence is INCOMPLETE -- force the null branch below, never a match on a partial pair
+            ## (a later member we skipped could have mismatched). Mirrors the unreadable-member rule.
+            fw_all_readable=false
             teardown_blocked=true
             break
          fi

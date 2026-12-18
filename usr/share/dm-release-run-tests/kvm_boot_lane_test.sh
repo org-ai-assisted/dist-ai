@@ -679,5 +679,29 @@ assert "teardown-blocked lane stops after the first cell (one boot, no efi)" \
    test "$(wc -l < "${OCR_LOG}")" -eq 1
 unset -f image_test_results_publish
 
+## ---------------------------------------------------------------------------
+## rt_lane_kvm_boot PARTIAL PAIR: a teardown blocked on the GATEWAY leaves the WORKSTATION unbooted,
+## so the firmware evidence is INCOMPLETE -- the cell must publish NO firmware.match (null), never a
+## `match true` inferred from only the member that happened to run. Canary: pre-fix fw_all_readable
+## stays true across the break and the partial pair is published --env-firmware-match true.
+## ---------------------------------------------------------------------------
+image_test_results_publish() { printf '%s\n' "$*" >> "${lane_pub_log}"; printf '%s\n' '/pub'; }
+true >| "${lane_pub_log}"; true >| "${OCR_LOG}"
+guest='whonix'
+interface='cli'
+kvm_disk="${whonix_archive}"
+rt_kvm_base_dir="${pair_base_dir}"
+pp_rc=0
+FAKE_ACTIVE='dist-ai-kvm-whonix-cli-2490-g7911fc2-bios-gateway' \
+IMAGE_BLANK_CHECK='true' IMAGE_DUP_CHECK='true' \
+   rt_lane_kvm_boot "${me_acct}" 2490-g7911fc2 >/dev/null 2>&1 || pp_rc=$?
+assert "partial-pair teardown-blocked lane returns nonzero" test "${pp_rc}" -ne 0
+assert "partial-pair booted ONLY the gateway (workstation skipped by the break)" \
+   test "$(wc -l < "${OCR_LOG}")" -eq 1
+assert "partial-pair published the cell" test "$(wc -l < "${lane_pub_log}")" -eq 1
+assert "partial-pair publishes NO firmware.match true (incomplete evidence -> null)" \
+   test "$(grep -c -- '--env-firmware-match true' "${lane_pub_log}")" -eq 0
+unset -f image_test_results_publish
+
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ] || exit 1

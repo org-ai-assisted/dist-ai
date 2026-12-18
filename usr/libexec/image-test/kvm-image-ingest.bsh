@@ -158,14 +158,14 @@ kvm_ingest_extract() {
    ## --no-same-permissions can leave it root-only (0600) under a restrictive root umask --
    ## kvm_ingest_xml_for's `-r` check passes as ROOT yet the account then EACCES on define. On the
    ## PUBLISHED dir EVERY call (not only fresh extraction, else a cached restrictive tree is never
-   ## fixed), make it account-accessible:
-   ##   - every DIR a+rx so the account can TRAVERSE to the members (a nested subdir created under a
-   ##     restrictive root umask is 0700; without this the a+r XML/0444 disk below it is unreachable --
-   ##     kvm_ingest_find_disk searches subdirs, so a nested layout is supported and must traverse);
-   ##   - the shipped XMLs a+r (ONLY *.xml -- never a blanket chmod of extracted members: a crafted
-   ##     device node / setuid binary must stay private; the disks get 0444 in kvm_ingest_stage_disk).
-   find "${dir}" -type d -exec chmod a+rx -- {} + || return 2
-   find "${dir}" -type f -name '*.xml' -exec chmod a+r -- {} + || return 2
+   ## fixed), open just what the account needs: the top extract dir (a+rx, traverse) and the shipped
+   ## XMLs (a+r). The shipped libvirt archives are FLAT -- disk + *.xml sit at the extract root, no
+   ## subdirs -- so -maxdepth 1 suffices; a NON-blanket chmod deliberately leaves any other extracted
+   ## member private (never world-open a nested dir, exposing a crafted device node / setuid binary),
+   ## and the disks get 0444 in kvm_ingest_stage_disk. A (non-occurring) nested layout EACCES's loudly
+   ## rather than being silently world-opened.
+   chmod a+rx -- "${dir}" || return 2
+   find "${dir}" -maxdepth 1 -type f -name '*.xml' -exec chmod a+r -- {} + || return 2
    printf '%s\n' "${dir}"
 }
 
