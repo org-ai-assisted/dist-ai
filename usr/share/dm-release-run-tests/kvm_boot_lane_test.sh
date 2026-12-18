@@ -131,6 +131,10 @@ case "$(basename -- "${arc}")" in
     qfi "${dir}/disk.qcow2"
     ;;
 esac
+## Simulate a RESTRICTIVE root umask: the real tar runs --no-same-permissions, so the XML lands with
+## the umask's bits. Make them owner-only (0600) so the extract's a+r fix is what makes them
+## account-readable; the test user still owns+reads them, so xml_for's root-side -r check passes.
+chmod 0600 -- "${dir}"/*.xml
 exit 0
 EOF
 
@@ -277,6 +281,10 @@ assert "kvm_make_overlay removes the overlay on probe failure (no leak)" \
 ks_xml="$(kvm_ingest_xml_for "${base_dir}/kicksecure-cli.$(srcid "${archive}")" '')"
 assert "ingest_xml_for returns the shipped single-image XML" \
    test "${ks_xml}" = "${base_dir}/kicksecure-cli.$(srcid "${archive}")/image.xml"
+## The define runs as the unprivileged account; the extracted XML must be account (other) readable
+## even though tar laid it down owner-only under a restrictive umask (stub chmod 0600 above).
+assert "extract makes the shipped XML account-readable (a+r), not root-only" \
+   test -n "$(find "${ks_xml}" -perm -o=r)"
 assert "domain_name_in_xml reads the shipped <name>" \
    test "$(kvm_domain_name_in_xml "${ks_xml}")" = Kicksecure
 

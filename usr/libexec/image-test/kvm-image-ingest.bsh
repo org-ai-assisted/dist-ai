@@ -144,6 +144,17 @@ kvm_ingest_extract() {
          return 2
       fi
       chmod a+rx -- "${tmp}" || return 2
+      ## The domain XML is `virsh define`d AS THE UNPRIVILEGED ACCOUNT (sudo -u), but --no-same-
+      ## permissions means a restrictive root umask can leave the extracted XML root-only (0600) --
+      ## kvm_ingest_xml_for's `-r` check passes as ROOT yet the account then EACCES on define. Make
+      ## the shipped XMLs account-readable (a+r). ONLY *.xml -- never a blanket chmod of extracted
+      ## members (a crafted device node / setuid binary must not be made world-accessible).
+      ## The domain XML is `virsh define`d AS THE UNPRIVILEGED ACCOUNT (sudo -u), but --no-same-
+      ## permissions means a restrictive root umask can leave the extracted XML root-only (0600) --
+      ## kvm_ingest_xml_for's `-r` check passes as ROOT yet the account then EACCES on define. Make
+      ## the shipped XMLs account-readable (a+r). ONLY *.xml -- never a blanket chmod of extracted
+      ## members (a crafted device node / setuid binary must not be made world-accessible).
+      find "${tmp}" -maxdepth 1 -type f -name '*.xml' -exec chmod a+r -- {} + || return 2
       ## Atomic publish. If a concurrent run already published ${dir}, our rename fails -> drop the
       ## temp and reuse theirs (a mv onto an existing directory does not merge).
       if ! mv --no-target-directory -- "${tmp}" "${dir}" 2>/dev/null; then
