@@ -680,15 +680,19 @@ def test_exec_line_returns_buffered_result_despite_trailing_reset():
     ## throw it away. RED on the pre-fix code: read_until read BEFORE searching, so the second
     ## read_until (for the rc marker, already in the buffer) hit the reset and returned None ->
     ## exec_line returned (None, "") despite a complete success already buffered.
-    pid = os.getpid()
-    block = ("DMSTART%d_1:1:\n" % pid) + "payload-out\n" + ("DMRC%d_1:0:DMRC%d_1\n" % (pid, pid))
-
     class _ResetAfterBlock:
         def __init__(self):
-            self._chunks = [block]
+            self._chunks = []
 
         def send(self, data):
-            pass
+            ## exec_line mints a RANDOM per-command tag; echo the block with THAT tag (parsed from
+            ## the sent printf) so the START/rc markers match, then reset on the next read.
+            match = re.search(r"DMSTART(\S+?):", data)
+            if match is not None:
+                tag = match.group(1)
+                self._chunks.append(
+                    "DMSTART%s:1:\n" % tag + "payload-out\n"
+                    + "DMRC%s:0:DMRC%s\n" % (tag, tag))
 
         def read_nonblocking(self, size=1, timeout=None):
             if self._chunks:
@@ -1035,12 +1039,13 @@ def test_establish_root_shell_unique_token_ignores_stale_wire_reply():
     assert session.establish_root_shell(rounds=1, probe_timeout=2) is False
 
 
-def test_probe_token_process_monotonic_across_sessions_on_one_transport():
+def test_probe_token_unique_across_sessions_on_one_transport():
     ## Canary (ai-review: codex/agy/grok). The readiness token must be unique across SESSIONS on a
     ## shared transport, not just within one session: two SerialSessions over the same wire (same
     ## pid) must not re-match each other's stale reply. Session 1 succeeds leaving a duplicate reply
-    ## on the wire; session 2 (shell no longer answering) must return False. RED if _probe_seq reset
-    ## per session -- both first probes would be DMRDY<pid>_1 and session 2 would match the stale one.
+    ## on the wire; session 2 (shell no longer answering) must return False. RED on a token reused
+    ## across sessions (a constant, or a per-session counter reset to the same start) -- both would
+    ## mint the same first token and session 2 would match session 1's stale reply.
     clock = _VirtualClock()
     con = _FakeWireQueuedTokens(clock)
     first = _session(con, timeout=600, clock=clock)
