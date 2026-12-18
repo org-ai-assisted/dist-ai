@@ -408,11 +408,17 @@ def security_tests(lockfile_sh, check):
     res2 = subprocess.run([src2, '', '0'], capture_output=True, text=True,
                           timeout=30, env=env2)
     combined = (res2.stdout + res2.stderr).lower()
+    ## The symlink TARGET must stay EMPTY: a helper that FOLLOWED the link would
+    ## create its flock dir inside 'evil' before erroring, so a non-empty target
+    ## means the symlink was traversed even when the message happens to say
+    ## "symlink". Asserting emptiness is what makes this a real refusal canary.
+    target_empty = (os.listdir(evil) == [])
     check('security: symlinked lock dir refused',
           'LOCKED' not in res2.stdout and res2.returncode != 0
-          and 'symlink' in combined,
-          '%r rc=%d' % ((res2.stdout + res2.stderr).strip()[:120],
-                        res2.returncode))
+          and 'symlink' in combined and target_empty,
+          '%r rc=%d target_empty=%s'
+          % ((res2.stdout + res2.stderr).strip()[:120],
+             res2.returncode, target_empty))
 
 
 def no_fallback_tests(lockfile_sh, check):

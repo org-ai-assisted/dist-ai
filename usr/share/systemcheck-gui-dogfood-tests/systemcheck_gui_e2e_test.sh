@@ -563,7 +563,7 @@ fi
 ## show-environment, before the stash).
 wired_after_stash() {  ## $1 = file; 0 = env_wired="yes" line is after the stash call, 1 = before/absent
   local f="${1}" sl wl
-  sl="$(grep -nE 'stash_gui_spool[[:space:]]+"/run/user/' -- "${f}" | head -n1 | cut -d: -f1)"
+  sl="$(grep -nE 'stash_gui_spool[[:space:]]+"' -- "${f}" | head -n1 | cut -d: -f1)"
   wl="$(grep -nE '^[[:space:]]+env_wired="yes"' -- "${f}" | head -n1 | cut -d: -f1)"
   [ -n "${sl}" ] && [ -n "${wl}" ] || return 1
   [ "${wl}" -gt "${sl}" ] || return 1
@@ -580,7 +580,7 @@ ge_bad="${workdir}/order_sample.sh"
 cat > "${ge_bad}" <<'SAMPLE'
 main() {
   env_wired="yes"
-  if ! stash_gui_spool "/run/user/$(id -u)/msgcollector"; then
+  if ! stash_gui_spool "${XDG_RUNTIME_DIR}/msgcollector"; then
     return 0
   fi
 }
