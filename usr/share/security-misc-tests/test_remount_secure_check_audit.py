@@ -95,12 +95,29 @@ class RemountSecureCheckAuditTest(unittest.TestCase):
                 [self.remount_secure, "--check", "3"],
                 capture_output=True, text=True, env=env, timeout=30, check=False)
 
-    def _run_check(self, rows, findmnt_rc: int = 0):
-        """Drive the audit with a stub findmnt that ignores its arguments and,
-        for every query, prints each option string in `rows` (one line per
-        stacked mount, topmost LAST) then exits findmnt_rc."""
-        body = "".join("printf '%%s\\n' \"%s\"\n" % r for r in rows)
-        return self._run_with_findmnt_stub("%sexit %d\n" % (body, findmnt_rc))
+    def _run_check(self, rows, findmnt_rc: int = 0, propagation: str = "shared"):
+        """Drive the audit with a stub findmnt that BRANCHES on its query.
+
+        The audit runs a SEPARATE `findmnt --noheadings --output PROPAGATION
+        --target /run` for the shared mount and flags a deviation unless the value
+        carries a 'shared'/'slave' token; answer THAT query with `propagation`
+        (default 'shared' -> propagates, no deviation). Every other query (the
+        `--output options` lookups) prints each option string in `rows` (one line
+        per stacked mount, topmost LAST) then exits findmnt_rc. A stub that
+        answered the PROPAGATION query with the option rows would false-DEVIATION
+        on otherwise-compliant options."""
+        option_rows = "".join("printf '%%s\\n' \"%s\"\n" % r for r in rows)
+        body = (
+            'case "$*" in\n'
+            '   *PROPAGATION*)\n'
+            '      printf \'%%s\\n\' "%s"\n'
+            '      exit 0\n'
+            '      ;;\n'
+            'esac\n'
+            '%s'
+            'exit %d\n'
+        ) % (propagation, option_rows, findmnt_rc)
+        return self._run_with_findmnt_stub(body)
 
     def _run_check_covering(self, covering_row):
         """Drive the audit with a stub findmnt that recognizes remount-secure's
@@ -144,6 +161,22 @@ class RemountSecureCheckAuditTest(unittest.TestCase):
             result.returncode, 0,
             "compliant options must exit 0:\n%s%s" % (result.stdout, result.stderr))
         self.assertNotIn("DEVIATION:", result.stdout)
+
+    def test_bare_private_run_propagation_flags_deviation(self) -> None:
+        ## Canary for the SEPARATE --output PROPAGATION audit on the shared /run
+        ## mount: compliant OPTIONS but a bare 'private' propagation (neither
+        ## shared nor slave) severs XDG_RUNTIME_DIR and MUST deviate + exit 1. Also
+        ## proves the stub's PROPAGATION branch really drives the propagation query,
+        ## not the option rows (else this would be indistinguishable from compliant).
+        result = self._run_check([COMPLIANT], propagation="private")
+        self.assertEqual(
+            result.returncode, 1,
+            "a bare-private /run propagation must exit 1:\n%s%s"
+            % (result.stdout, result.stderr))
+        self.assertTrue(
+            any("'/run'" in ln and "propagation" in ln
+                for ln in self._deviation_lines(result.stdout)),
+            "a bare-private /run propagation must deviate:\n%s" % result.stdout)
 
     def test_noncompliant_options_flag_deviation(self) -> None:
         result = self._run_check([NONCOMPLIANT])
