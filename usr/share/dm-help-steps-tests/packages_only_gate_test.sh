@@ -46,7 +46,10 @@ subject="$(locate_help_step dm-build-official-one "${DM_BUILD_OFFICIAL_ONE:-}" "
 OUT=""
 drive() {
    local onlypkg="$1"
-   local -a envset=(dist_build_target_arch=amd64 dist_build_multi_target_list="" flavors_list=source)
+   ## flavors_list=kicksecure-lxqt (an ISO flavor) so the Phase 3 image build + the Phase 4
+   ## image-upload loop WOULD fire if their packages_only gate were missing -- the gate must hold
+   ## for any flavors_list, not only the 'source' pseudo-flavor dm-image-build --only-packages sets.
+   local -a envset=(dist_build_target_arch=amd64 dist_build_multi_target_list="" flavors_list=kicksecure-lxqt)
    if [ -n "${onlypkg}" ]; then
       envset+=("dist_build_only_packages=${onlypkg}")
    fi
@@ -62,11 +65,15 @@ drive tb-updater
 if [ "$(countin create-raw-image)" = "0" ]; then pass "packages-only -> create-raw-image SKIPPED"; else fail "packages-only -> create-raw-image dispatched (gate not applied)"; fi
 if [ "$(countin create-debian-packages)" != "0" ]; then pass "packages-only -> create-debian-packages still built"; else fail "packages-only -> create-debian-packages missing"; fi
 if [ "$(countin 'derivative-maker ')" = "0" ]; then pass "packages-only -> per-flavor image build (Phase 3) SKIPPED"; else fail "packages-only -> Phase 3 image build dispatched"; fi
-if [ "$(countin dm-prepare-release)" = "0" ]; then pass "packages-only -> source release/upload (Phase 4) SKIPPED"; else fail "packages-only -> Phase 4 release dispatched"; fi
+if [ "$(countin dm-prepare-release)" = "0" ]; then pass "packages-only -> source release (Phase 4) SKIPPED"; else fail "packages-only -> Phase 4 source release dispatched"; fi
+## The image-upload loop is a SECOND half of Phase 4 (separate from the source release above); it
+## must be gated too, or packages-only aborts uploading a never-built image.
+if [ "$(countin dm-upload-images)" = "0" ]; then pass "packages-only -> image upload loop (Phase 4) SKIPPED"; else fail "packages-only -> dm-upload-images dispatched on unbuilt images"; fi
 
-## --- normal build (CANARY): create-raw-image IS dispatched ------------------------------------
+## --- normal build (CANARY): create-raw-image AND the image upload ARE dispatched --------------
 drive ""
 if [ "$(countin create-raw-image)" != "0" ]; then pass "normal build -> create-raw-image dispatched (canary)"; else fail "normal build -> create-raw-image missing"; fi
+if [ "$(countin dm-upload-images)" != "0" ]; then pass "normal build -> image upload dispatched (canary)"; else fail "normal build -> dm-upload-images missing"; fi
 
 if [ "${test_failures}" -ne 0 ]; then
    printf '%s\n' "FAILED: ${test_failures} assertion(s)." >&2
