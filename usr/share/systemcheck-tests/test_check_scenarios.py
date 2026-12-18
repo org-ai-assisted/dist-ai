@@ -20,6 +20,9 @@ cannot be steered this way; those run in a bubblewrap mount namespace in the
 systemcheck-tests-bwrap sub-suite (test_check_scenarios_isolated.py).
 """
 
+import os
+import shlex
+import tempfile
 import unittest
 
 from systemcheck_testlib import (
@@ -110,23 +113,33 @@ class TestEnvironmentVariablesScenarios(ScenarioTestBase):
 class TestManScenarios(ScenarioTestBase):
     FILE = 'check_man.bsh'
 
+    def _run_man(self, man_body: str, env_setup: str = ''):
+        """check_man runs `setsid --wait man ...`, which EXECs the real man and so
+        bypasses a shell-FUNCTION stub (a function cannot survive an exec). Install
+        `man` as a real PATH EXECUTABLE instead: write `man_body` to a temp dir,
+        make it executable, and prepend that dir to PATH so setsid resolves it."""
+        with tempfile.TemporaryDirectory() as stub_dir:
+            man = os.path.join(stub_dir, 'man')
+            with open(man, 'w', encoding='utf-8') as handle:
+                handle.write('#!/bin/bash\n%s' % man_body)
+            ## 0o700 (owner-exec only) keeps the Bandit B103 gate quiet.
+            os.chmod(man, 0o700)
+            path_setup = 'PATH=%s:"${PATH}"\n' % shlex.quote(stub_dir)
+            return run_check_scenario(self.check(self.FILE), 'check_man',
+                                      env_setup=path_setup + env_setup)
+
     def test_broken_man_warns(self) -> None:
-        r = run_check_scenario(self.check(self.FILE), 'check_man',
-                               stubs='man() { return 1; }')
+        r = self._run_man('exit 1\n')
         self.assertTrue(r.has_severity('warning'))
         self.assertIn('Broken', r.joined())
 
     def test_working_man_info_when_verbose(self) -> None:
-        r = run_check_scenario(self.check(self.FILE), 'check_man',
-                               env_setup='verbose=1',
-                               stubs='man() { return 0; }')
+        r = self._run_man('exit 0\n', env_setup='verbose=1\n')
         self.assertTrue(r.has_severity('info'))
         self.assertFalse(r.has_severity('warning'))
 
     def test_working_man_silent_when_not_verbose(self) -> None:
-        r = run_check_scenario(self.check(self.FILE), 'check_man',
-                               env_setup='verbose=0',
-                               stubs='man() { return 0; }')
+        r = self._run_man('exit 0\n', env_setup='verbose=0\n')
         self.assertCleanRun(r)
         self.assertEqual(r.records, [])
 

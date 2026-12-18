@@ -587,6 +587,21 @@ class TestCheckManDetachesPtyFds(SystemcheckTestBase):
             marker_err = os.path.join(td, 'marker_err')
             for path in (marker_in, marker_err):
                 open(path, 'w', encoding='utf-8').close()
+            ## check_man runs `setsid --wait man ...`, which EXECs the real man --
+            ## a shell FUNCTION stub cannot survive the exec. Install `man` as a real
+            ## PATH EXECUTABLE that records the fds it is handed, and prepend its dir
+            ## to PATH so setsid resolves it.
+            stub_dir = os.path.join(td, 'bin')
+            os.mkdir(stub_dir)
+            man = os.path.join(stub_dir, 'man')
+            with open(man, 'w', encoding='utf-8') as handle:
+                handle.write(
+                    '#!/bin/bash\n'
+                    f'readlink /proc/self/fd/0 > {shlex.quote(rec0)}\n'
+                    f'readlink /proc/self/fd/2 > {shlex.quote(rec2)}\n'
+                    'exit 0\n')
+            ## 0o700 (owner-exec only) keeps the Bandit B103 gate quiet.
+            os.chmod(man, 0o700)
             script = '\n'.join([
                 'set -o errexit',
                 'set -o nounset',
@@ -594,8 +609,7 @@ class TestCheckManDetachesPtyFds(SystemcheckTestBase):
                 'emit_message() { :; }',
                 'run_if_verbose() { :; }',
                 'status_ok=OK',
-                f'man() {{ readlink /proc/self/fd/0 > {shlex.quote(rec0)}; '
-                f'readlink /proc/self/fd/2 > {shlex.quote(rec2)}; return 0; }}',
+                f'PATH={shlex.quote(stub_dir)}:"${{PATH}}"',
                 f'check_man 0< {shlex.quote(marker_in)} 2> {shlex.quote(marker_err)}',
             ])
             proc = subprocess.run(['bash', '-c', script], capture_output=True,
