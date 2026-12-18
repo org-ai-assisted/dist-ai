@@ -9,11 +9,11 @@
 
 ## Regression: a package that is BOTH a runtime Depends AND a Build-Depends must yield TWO
 ## distinct components in 'genmkfile sbom' output -- one runtime (no scope) and one
-## scope=excluded whose bom-ref is suffixed '#build-depends' -- NOT a single deduped component.
+## scope=excluded whose bom-ref carries a '?build-dep=true' purl qualifier -- NOT a single deduped component.
 ##
 ## Why guard it: the two components share the same package-url (name-only, no version), so
-## their DISTINCTNESS rests on (a) the emitter suffixing the excluded one's bom-ref
-## ('#build-depends', sbom-cyclonedx.py deb_component) and (b) cyclonedx-python-lib's
+## their DISTINCTNESS rests on (a) the emitter qualifying the excluded one's bom-ref
+## ('?build-dep=true', sbom-cyclonedx.py deb_component) and (b) cyclonedx-python-lib's
 ## Component __eq__/__hash__ keeping two same-purl/different-bom-ref/different-scope components
 ## apart in the BOM's component SET. The build pulls whatever cyclonedx version sits in the
 ## cowbuilder chroot; a future upgrade that hashed by purl alone -- or an emitter edit dropping
@@ -21,7 +21,7 @@
 ## build-supply-chain record with no error. This pins the surviving pair.
 ##
 ## FORWARD-GUARD, no red-on-current-code canary: cyclonedx-python-lib 9.1.0 keeps the pair
-## distinct robustly -- even with the emitter's '#build-depends' suffix removed the two survive
+## distinct robustly -- even with the emitter's '?build-dep=true' qualifier removed the two survive
 ## (the lib reassigns the then-colliding bom-ref, non-reproducibly; the reproducible suite guards
 ## THAT). So no current edit collapses the pair to canary against. It trips only if a FUTURE
 ## cyclonedx dedups same-purl components by hashing on purl alone -- the exact silent gate-escape
@@ -110,12 +110,12 @@ check() {
 ## Exactly two components named sbom-dual-dep survived the component set (not deduped to one).
 check "dual dep yields exactly two components (not deduped)" \
    '([.components[]? | select(.name == "sbom-dual-dep")] | length) == 2'
-## Exactly one is the runtime component: NOT scope=excluded, bom-ref NOT the build-depends variant.
+## Exactly one is the runtime component: NOT scope=excluded, bom-ref NOT the build-dep-qualified variant.
 check "one runtime component (no excluded scope, plain bom-ref)" \
-   '([.components[]? | select(.name == "sbom-dual-dep" and (.scope != "excluded") and ((."bom-ref" // "") | endswith("#build-depends") | not))] | length) == 1'
-## Exactly one is the build component: scope=excluded AND bom-ref suffixed '#build-depends'.
-check "one build component (scope=excluded, bom-ref '#build-depends')" \
-   '([.components[]? | select(.name == "sbom-dual-dep" and .scope == "excluded" and ((."bom-ref" // "") | endswith("#build-depends")))] | length) == 1'
+   '([.components[]? | select(.name == "sbom-dual-dep" and (.scope != "excluded") and ((."bom-ref" // "") | contains("build-dep=true") | not))] | length) == 1'
+## Exactly one is the build component: scope=excluded AND bom-ref carrying the '?build-dep=true' purl qualifier.
+check "one build component (scope=excluded, bom-ref '?build-dep=true')" \
+   '([.components[]? | select(.name == "sbom-dual-dep" and .scope == "excluded" and ((."bom-ref" // "") | contains("build-dep=true")))] | length) == 1'
 
 if [ "${fail}" -ne 0 ]; then
    printf '%s\n' "sbom_dual_dep_components_test.sh: FAIL -- dual runtime+build dep did not yield two distinct components" >&2
