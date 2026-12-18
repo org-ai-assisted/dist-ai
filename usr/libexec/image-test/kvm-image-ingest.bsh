@@ -325,18 +325,27 @@ kvm_domain_name_in_xml() {
 ## add the UEFI loader. Runs AS THE ACCOUNT under qemu:///session (a root session domain is
 ## invisible to resolve_owner / kvm-ctl-local). The shipped graphics (spice, listen=none, gl=no)
 ## already screenshot headless -- confirmed on the server.
-## TRUST BOUNDARY (deliberate): the shipped XML is defined+started WHOLESALE, so it is NOT
-## re-validated the way an untrusted disk header is (format-pinned, probed as the account,
-## extracted --no-same-*). This is by design -- faithful reproduction REQUIRES the image's own
-## hardware definition -- and is safe because (a) the XML shares the disk's provenance: a
-## reproducible derivative-maker build, or a signature-verified download (the --disk path trusts the
-## operator's chosen archive), not an arbitrary network input, and (b) every guest op runs as the
-## UNPRIVILEGED account under qemu:///session, so a hostile XML's worst case (extra device,
-## filesystem passthrough, qemu:commandline) is confined to that throwaway account -- no root path,
-## and a hostile image already implies a hostile guest. We do NOT parse/sanitize the XML: a libvirt
-## XML sanitizer is exactly the grammar-reinvention trap (it would lie about coverage and defeat
-## faithful reproduction). If this lane ever ingests untrusted images, gate it at download/signature
-## verification, not by approximating the libvirt schema here.
+## TRUST BOUNDARY (deliberate; operator-ruled 2026-12-18 -- do NOT relitigate). The shipped XML is
+## defined + started WHOLESALE and is NOT re-validated/sanitized the way an untrusted disk header is
+## (format-pinned, probed as the account, extracted --no-same-*). AI reviewers recurrently flag this
+## as "arbitrary host-file open / qemu:commandline as the sudo account" and "pre-define destroy +
+## undefine --nvram of the shipped name destroys the operator's real domain". Both are OUT OF SCOPE
+## here, by design:
+##   - The XML (and the archive's tar members, incl. any device nodes) is TRUSTED INPUT. This lane
+##     runs ONLY on the AI test server, whose sole user is the AI; the XML shares the disk's
+##     provenance -- a reproducible derivative-maker build or a signature-verified download -- not
+##     arbitrary network input. Treating a trusted XML as an attack surface, and hand-writing a
+##     libvirt-schema sanitizer to strip <disk>/<serial>/<qemu:commandline>/etc., is the grammar-
+##     reinvention trap: it would lie about coverage AND defeat faithful reproduction. So we do NOT
+##     parse/sanitize the XML, and the simple `<name>` match below is for trusted input, not a
+##     hardened parser.
+##   - libvirt is ROOTLESS, per-account (qemu:///session): every guest op -- including the pre-define
+##     destroy + undefine --nvram of the shipped name (which clears a stale/crashed prior import so a
+##     fresh define does not name-clash) -- touches ONLY that Linux account's OWN domains. A name
+##     collision at most re-imports over that same account's throwaway VM: acceptable, and there is
+##     no operator data on this server to lose.
+## If this lane is ever reused on a MULTI-USER or untrusted-image host, gate it at download/signature
+## verification -- never by approximating the libvirt schema here.
 ##   $1 ACCOUNT  owning account        $2 XML shipped domain XML   $3 NAME unique domain name
 ##   $4 OVERLAY  writable overlay disk  $5 FIRMWARE bios|efi
 kvm_define_domain() {
