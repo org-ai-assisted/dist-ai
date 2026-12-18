@@ -214,6 +214,18 @@ def run() -> int:
         ck(any("cap" in i for i in _ois),
            f"an over-cap SVG is refused before parse: {_ois}")
 
+        # DTD parse-memory-DoS: an internal <!ATTLIST> default attribute is re-instantiated per
+        # element by expat, so a tiny file expands O(elements x default-length) in RAM UNDER the
+        # byte cap. forbid_dtd=True refuses any DTD. (RED pre-fix: the internal subset carries no
+        # SYSTEM/PUBLIC, so _EXTERNAL_DOCTYPE misses it and forbid_dtd=False parsed it clean -> [].)
+        attlist = root / "attlist.svg"
+        attlist.write_text(
+            f'<!DOCTYPE svg [<!ATTLIST g dx CDATA "AAAA">]><svg {_SVG}><g/></svg>',
+            encoding="utf-8")
+        _ali = svgsafe.scan_svg(attlist)
+        ck(any("forbidden XML construct" in i or "DTD" in i for i in _ali),
+           f"internal DTD subset refused (forbid_dtd): {_ali}")
+
     # Discovery: case-variant .SVG and .svgz in a directory must BOTH be found (not skipped),
     # so main() returns 1 (not "0 SVG(s) clean").
     with tempfile.TemporaryDirectory() as d:

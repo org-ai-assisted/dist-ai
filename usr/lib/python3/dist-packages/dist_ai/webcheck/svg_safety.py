@@ -231,7 +231,12 @@ def _normalize(raw: bytes, path: Path) -> tuple[bytes | None, str | None]:
 def scan_svg(path: Path) -> list[str]:
     """Dangerous-construct issues for one SVG (empty list = clean)."""
     try:
-        raw = path.read_bytes()
+        # BOUNDED read: never load more than the cap + 1 byte, so a multi-GB file cannot OOM at
+        # read time (the oversize reject below then fires on the +1). For .svgz the compressed
+        # bytes are bounded the same way -- a compressed stream over the cap truncates and _gunzip
+        # rejects it as a truncated member.
+        with path.open("rb") as _fh:
+            raw = _fh.read(_MAX_SVG_BYTES + 1)
     except OSError as exc:
         return [f"unreadable: {exc}"]
     data, reason = _normalize(raw, path)
@@ -253,7 +258,15 @@ def scan_svg(path: Path) -> list[str]:
     if _EXTERNAL_DOCTYPE.search(text):
         issues.append("<!DOCTYPE> with external DTD (SYSTEM/PUBLIC) reference")
     try:
-        root = _safe_fromstring(data)
+        # forbid_dtd=True: no legitimate shipped SVG needs a DTD (an external one is already
+        # flagged above and stripped on emit), and an internal subset is a parse-memory-DoS vector
+        # -- an <!ATTLIST> default attribute is re-instantiated per element by expat, so a tiny
+        # file expands O(elements x default-length) in RAM, UNDER the byte cap. Rejecting DTDs
+        # outright closes it. RESIDUAL (not closable by a byte cap, no clean guard without
+        # reinventing an XML tokenizer): a huge namespace-URI (or distinct-tag) document still
+        # expands O(uri x elements) in ElementTree's Clark-name build -- bounded only by the cap,
+        # and in the confined scan an OOM is a failed gate (availability), never a host DoS.
+        root = _safe_fromstring(data, forbid_dtd=True)
     except DefusedXmlException as exc:
         return issues + [f"forbidden XML construct (entity/external/DTD): {type(exc).__name__}"]
     except ParseError as exc:
