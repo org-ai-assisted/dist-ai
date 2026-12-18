@@ -203,6 +203,17 @@ def run() -> int:
         ck(any("trojan-source bidi" in i for i in svgsafe.scan_svg(bidiz)),
            f"bidi control in .svgz caught: {svgsafe.scan_svg(bidiz)}")
 
+        # Build-time memory-DoS: an SVG above _MAX_SVG_BYTES is REFUSED before _safe_fromstring --
+        # millions of empty elements would explode the parse. The body is a tiny valid DOM padded
+        # past the cap, so the PRE-CAP scanner parses it fast and returns [] (clean) = RED; the cap
+        # makes it a refusal. Same unbounded-parse class as mw-static media.py's build parse.
+        oversize = root / "oversize.svg"
+        oversize.write_text(f'<svg {_SVG}><text>' + "a" * (svgsafe._MAX_SVG_BYTES + 1)
+                            + '</text></svg>', encoding="utf-8")
+        _ois = svgsafe.scan_svg(oversize)
+        ck(any("cap" in i for i in _ois),
+           f"an over-cap SVG is refused before parse: {_ois}")
+
     # Discovery: case-variant .SVG and .svgz in a directory must BOTH be found (not skipped),
     # so main() returns 1 (not "0 SVG(s) clean").
     with tempfile.TemporaryDirectory() as d:

@@ -108,7 +108,13 @@ _CSS_REMOTE = re.compile(
 # A remote url()/image-set() inside any (non-style) attribute value -- fill/filter/cursor/mask/...
 _ATTR_URL_REMOTE = re.compile(
     r"image-set\s*\(|url\s*\(\s*['\"]?\s*(?:https?:|//|data:)", re.IGNORECASE)
-_GZIP_LIMIT = 20_000_000   # decompressed .svgz cap; a gzip bomb is refused, not expanded
+# Max bytes of an SVG we will XML-PARSE (plain, or gzip-decompressed). A parser allocates one
+# object per element, so a crafted SVG of millions of empty elements exhausts memory before the
+# scan completes -- a build-time memory-DoS of the SAME class as mw-static media.py's _svg_ascii_
+# bytes parse. One envelope across the family (operator-set 2MB); legitimate SVG (first-party
+# favicons here, wiki vector logos ~<16KB) is orders of magnitude under it. Bounds BOTH the gzip
+# decompressor (a .svgz expanding past it is refused, not expanded) and the plain-byte check below.
+_MAX_SVG_BYTES = 2_000_000
 
 
 def _css_unescape_sub(m: re.Match[str]) -> str:
@@ -190,8 +196,8 @@ def _gunzip(data: bytes) -> bytes:
     REFUSE a truncated stream or trailing/2nd concatenated member -- a browser would decompress
     every member, but the scan only sees the first, so a clean-then-malicious .svgz must not pass."""
     d = zlib.decompressobj(zlib.MAX_WBITS | 16)
-    out = d.decompress(data, _GZIP_LIMIT + 1)
-    if len(out) > _GZIP_LIMIT:
+    out = d.decompress(data, _MAX_SVG_BYTES + 1)
+    if len(out) > _MAX_SVG_BYTES:
         raise ValueError("gzip payload exceeds limit")
     if not d.eof or d.unused_data:
         raise ValueError("truncated or multi-member gzip")
@@ -206,6 +212,12 @@ def _normalize(raw: bytes, path: Path) -> tuple[bytes | None, str | None]:
             data = _gunzip(data)
         except Exception as exc:  # noqa: BLE001 -- any decompress failure/oversize is a reject
             return None, f"unreadable or oversized gzip (.svgz): {type(exc).__name__}"
+    if len(data) > _MAX_SVG_BYTES:
+        # Fail closed BEFORE _safe_fromstring: a huge SVG explodes into millions of Element
+        # objects -> memory-DoS. The .svgz path is already bounded by _gunzip; this covers plain
+        # .svg (and is a cheap belt-and-suspenders for the decompressed case).
+        return None, (f"SVG is {len(data)} bytes (> {_MAX_SVG_BYTES} cap); an XML parse of an "
+                      "SVG this large exhausts memory -- refused")
     if b"\x00" in data:
         # UTF-16/UTF-32 (or binary): the raw-text checks below cannot see its markup, so refuse.
         return None, "contains NUL bytes (non-UTF-8 encoding such as UTF-16/32) -- refused"
