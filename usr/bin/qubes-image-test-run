@@ -1,0 +1,124 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## Dev-VM orchestrator for Qubes TEMPLATE boot-testing + publishing.
+##
+## Runs each qubes-image-test LANE on the OVH server (via server-exec, as root), then ALWAYS
+## publishes the results plane to the public Pages site (test-results-deploy) ONCE, via an EXIT
+## trap -- so publishing (the end goal) is never forgotten, even on a lane failure or an interrupt.
+## The sibling of vbox-image-test-run; see the vbox-kvm-image-testing skill for the shared
+## two-machine rationale (the lane runs ON OVH where the builder artifacts + KVM live; the publish
+## runs HERE on the dev VM, which holds the Pages repo + push creds).
+##
+## A LANE is a single space-joined string whose FIRST token is the FLAVOR and whose remaining tokens
+## are extra qubes-image-test arguments, e.g.:
+##   qubes-image-test-run \
+##     "kicksecure-18 --test-user user" \
+##     "whonix-gateway-18 --test-user user --firmware bios"
+## The run builds `qubes-image-test --flavor FLAVOR <rest>`. (A leading FLAVOR token -- not a leading
+## --flavor -- so a lane never looks like one of THIS tool's own options.) The RPM is resolved on the
+## server from --rpm-dir / QUBES_TEMPLATE_RPM_DIR unless a lane gives --rpm. Lanes run SEQUENTIALLY;
+## each via `server-exec --timeout 0 --wait` (detaches durably on the server, but this tool BLOCKS on
+## the real exit code), so the publish fires only after every lane is terminal.
+##
+## A template boot-test runs several minutes; a multi-flavor batch is long -- drive it durably:
+##   bgjob-run --name qubes-image-test-run --progress ~/private-cache/bgjob/qit.log --max-runtime 0 \
+##     -- qubes-image-test-run '<lane>' '<lane>'
+
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+## style-ok: R-003 -- 3-space indent to match the image-test siblings (vbox-image-test-run)
+
+me="${0##*/}"
+
+publish="true"
+lanes=()
+while [ "$#" -ge 1 ]; do
+   case "$1" in
+      --no-publish)
+         publish="false"
+         shift
+         ;;
+      --)
+         shift
+         break
+         ;;
+      -*)
+         printf '%s\n' "${me}: unknown option '$1'" >&2
+         exit 64
+         ;;
+      *)
+         lanes+=("$1")
+         shift
+         ;;
+   esac
+done
+[ "$#" -eq 0 ] || lanes+=("$@")
+if [ "${#lanes[@]}" -lt 1 ]; then
+   printf '%s\n' "usage: ${me} [--no-publish] 'FLAVOR [qubes-image-test args]' ..." >&2
+   exit 64
+fi
+
+## A lane is whitespace-SPLIT (read -r -a) before each token is %q-quoted for the remote shell, so a
+## newline would truncate the tail and a quote cannot survive the split. Reject both loudly BEFORE
+## the publish trap is armed (so a usage error never triggers a spurious publish). Mirrors
+## vbox-image-test-run; a path in a lane must be space-free.
+nl=$'\n'
+for spec in "${lanes[@]}"; do
+   case "${spec}" in
+      *"${nl}"*)
+         printf '%s\n' "${me}: lane spec must not contain a newline: '${spec}'" >&2
+         exit 64
+         ;;
+      *[\"\']*)
+         printf '%s\n' "${me}: lane spec must not contain quotes; a path in a lane must be space-free: '${spec}'" >&2
+         exit 64
+         ;;
+      '' | -* | ' '*)
+         printf '%s\n' "${me}: lane spec must START with a FLAVOR token (not a dash/empty): '${spec}'" >&2
+         exit 64
+         ;;
+   esac
+done
+
+## Publish exactly once, on ANY exit (success, a lane failure, or an interrupt) -- the operator
+## never has to remember test-results-deploy. A publish failure does NOT mask the lanes' verdict.
+published="false"
+# shellcheck disable=SC2317  # invoked via the EXIT trap, not inline
+do_publish() {
+   [ "${publish}" = "true" ] || return 0
+   [ "${published}" = "false" ] || return 0
+   published="true"
+   printf '%s\n' "${me}: publishing results to the Pages site (test-results-deploy) ..." >&2
+   if ! test-results-deploy; then
+      printf '%s\n' "${me}: WARNING: test-results-deploy FAILED -- results remain on the plane; re-run 'test-results-deploy'" >&2
+   fi
+}
+trap do_publish EXIT
+
+rc=0
+for spec in "${lanes[@]}"; do
+   printf '%s\n' "${me}: lane: qubes-image-test --flavor ${spec}" >&2
+   ## Split the lane LOCALLY into FLAVOR + extra args, then rebuild the remote command with each
+   ## token %q-quoted: server-exec --cmd runs a REMOTE bash script AS ROOT, so an unquoted spec would
+   ## word-split AND interpret shell metachars there; %q neutralizes that. The first token is the
+   ## flavor (passed as --flavor), the rest are qubes-image-test args. --timeout 0: never let
+   ## server-exec kill a running boot-test; --wait: block here on the REAL exit code (sequential +
+   ## no launch-0 false green + publish only after every lane is terminal).
+   # shellcheck disable=SC2086  # the LOCAL word-split of ${spec} into argv is intended
+   read -r -a lane_argv <<< "${spec}"
+   flavor="${lane_argv[0]}"
+   remote_cmd="$(printf '%q ' qubes-image-test --flavor "${flavor}" "${lane_argv[@]:1}")"
+   server-exec --user root --timeout 0 --wait --cmd "${remote_cmd}" || rc=$?
+done
+exit "${rc}"

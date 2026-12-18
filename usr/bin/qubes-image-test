@@ -1,0 +1,367 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## Boot-test ONE freshly-built Qubes template RPM standalone under native KVM and PUBLISH the
+## verdict (screenshot "full story" + an offline-journal evidence log) into the read-only results
+## plane. The handoff point qubes-templates-build stops at: it produces the RPM, this boots it.
+##
+## Flow (the runner is ROOT; the VM runs UNPRIVILEGED, qemu:///session state being per-$HOME):
+##   1. INGEST (root): qubes-template-ingest.bsh transforms the RPM into a standalone-bootable
+##      qcow2 owned by TEST_USER (inject a Debian kernel+grub from the local mirror, neuter the
+##      Qubes Xen/dom0 couplings, keep security-misc intact). See that lib for the five couplings.
+##   2. BOOT (sudo TEST_USER): virt-install --import the qcow2 as a qemu:///session domain, then
+##      kvm-boot-ocr polls the VGA framebuffer + OCR until the login prompt appears; teardown.
+##   3. VERIFY (root): qubes-journal-verify.bsh reads the guest journal OFFLINE (guestfish) and
+##      asserts remount-secure succeeded, pam_namespace granted every session, multi-user reached.
+##   4. worst-wins verdict (boot vs verify) -> image_test_results_publish (shared with the vbox/kvm
+##      lanes): the result.json + the shots + the journal evidence land in the results plane.
+##
+## Scheduling + the dev-VM orchestration (run on OVH, publish to GitHub Pages) are the
+## qubes-image-test-run / qubes-image-test-batch pair; this is the single-run leaf.
+##
+## Binaries are overridable (SUDO/VIRT_INSTALL/VIRSH/SHA256SUM + DM_KVM_BOOT_OCR, plus the libs'
+## own seams) so a unit test sources this define-only and drives recording stubs.
+
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+## style-ok: R-003 -- 3-space indent to match the image-test siblings (image-test-run, dm-release-run)
+
+me="${0##*/}"
+SETUP_RC=2
+
+## Shared results-plane publisher + the two Qubes libs: resolve from the checkout (sibling
+## ../libexec) or the installed path -- same source either way.
+script_dir="$(dirname -- "$(readlink --canonicalize -- "${BASH_SOURCE[0]}")")"
+if [ -d "${script_dir}/../libexec/image-test" ]; then
+   image_test_libexec="${script_dir}/../libexec/image-test"
+else
+   image_test_libexec='/usr/libexec/image-test'
+fi
+# shellcheck source=../libexec/image-test/results-publish.bsh
+source "${image_test_libexec}/results-publish.bsh"
+# shellcheck source=../libexec/image-test/qubes-template-ingest.bsh
+source "${image_test_libexec}/qubes-template-ingest.bsh"
+# shellcheck source=../libexec/image-test/qubes-journal-verify.bsh
+source "${image_test_libexec}/qubes-journal-verify.bsh"
+
+## kvm-boot-ocr lives under usr/share/dm-smbios-reader-boot-tests; resolve the checkout sibling else
+## the installed path, overridable (DM_KVM_BOOT_OCR) so a unit test stubs it. Mirrors dm-release-run.
+if [ -n "${DM_KVM_BOOT_OCR:-}" ]; then
+   kvm_boot_ocr="${DM_KVM_BOOT_OCR}"
+elif [ -x "${script_dir}/../share/dm-smbios-reader-boot-tests/kvm-boot-ocr" ]; then
+   kvm_boot_ocr="${script_dir}/../share/dm-smbios-reader-boot-tests/kvm-boot-ocr"
+else
+   kvm_boot_ocr='/usr/share/dm-smbios-reader-boot-tests/kvm-boot-ocr'
+fi
+
+die() {
+   local code="$1"
+   shift
+   printf '%s\n' "${me}: ERROR: $*" >&2
+   exit "${code}"
+}
+
+usage() {
+   cat >&2 <<EOF
+Usage: ${me} --rpm RPM --flavor FLAVOR --test-user USER [options]
+
+  --rpm RPM         the qubes-template-*.noarch.rpm to boot-test (or resolve via --rpm-dir).
+  --rpm-dir DIR     resolve the NEWEST qubes-template-FLAVOR-*.noarch.rpm under DIR (the builder
+                    artifacts dir). Used when --rpm is not given; default \${QUBES_TEMPLATE_RPM_DIR}.
+  --flavor FLAVOR   kicksecure-18 | whonix-gateway-18 | whonix-workstation-18 (a safe path segment).
+  --test-user USER  the unprivileged Linux account the VM runs as (never root; qemu:///session is
+                    per-\$HOME, so the account IS the isolation boundary).
+  --firmware F      bios (default) | uefi.
+  --timeout N       per-milestone OCR poll budget, seconds (default 600).
+  --mirror DIR      local Debian mirror root (default /srv/debian-mirror).
+  --suite SUITE     Debian suite in the mirror (default trixie).
+  --work-dir DIR    scratch + qcow2 home (default \${QUBES_IMAGE_TEST_DIR:-/var/lib/image-tests/qubes}).
+  --results-root D  results plane (default \${IMAGE_TEST_RESULTS_ROOT:-/var/www/results}).
+EOF
+   exit "${SETUP_RC}"
+}
+
+## Reject anything that is not a single safe path segment (becomes a results-plane dir / a domain
+## name component): '/', '..', empty, or leading-dash are refused before any mkdir/define.
+qit_validate_segment() {
+   local value="$1"
+   case "${value}" in
+      '' | */* | . | .. | -*)
+         die "${SETUP_RC}" "unsafe segment '${value}' -- must be a single safe path segment"
+         ;;
+   esac
+}
+
+## Resolve the NEWEST qubes-template-FLAVOR-*.noarch.rpm in DIR (by mtime). FLAVOR is already a
+## validated safe segment, so it is a safe glob component. Prints the path; non-zero when none.
+##   $1 DIR   $2 FLAVOR
+qit_resolve_rpm() {
+   local dir="$1" flavor="$2" newest
+   newest="$("${FIND:-find}" "${dir}" -maxdepth 1 -type f \
+      -name "qubes-template-${flavor}-*.noarch.rpm" -printf '%T@ %p\n' 2>/dev/null \
+      | sort --numeric-sort --reverse | head -1 | cut -d' ' -f2-)"
+   if [ -z "${newest}" ]; then
+      printf '%s\n' "qit_resolve_rpm: no qubes-template-${flavor}-*.noarch.rpm in ${dir}" >&2
+      return 1
+   fi
+   printf '%s\n' "${newest}"
+}
+
+## The login-milestone OCR marker for kvm-boot-ocr: a LOWERCASE ERE matched against the lowercased
+## on-screen text. A getty login prompt is the standalone text multi-user signal for every flavor.
+qit_boot_marker() {
+   printf '%s\n' 'login:|log ?in:'
+}
+
+## worst-wins verdict merge mirroring image_test_verdict_from_rc: FAIL (any non-0 non-SETUP rc) >
+## INCONCLUSIVE (SETUP_RC 2) > PASS (0). A real FAIL is never downgraded by a later inconclusive leg.
+qit_rc_worst() {
+   local a="$1" b="$2" x
+   for x in "${a}" "${b}"; do
+      if [ "${x}" -ne 0 ] && [ "${x}" -ne "${SETUP_RC}" ]; then
+         printf '%s\n' "${x}"
+         return 0
+      fi
+   done
+   if [ "${a}" -eq "${SETUP_RC}" ] || [ "${b}" -eq "${SETUP_RC}" ]; then
+      printf '%s\n' "${SETUP_RC}"
+      return 0
+   fi
+   printf '%s\n' 0
+}
+
+## Module-level teardown state, read by the EXIT trap so an errexit abort mid-ingest still unmounts
+## + detaches (ingest) and destroys a started domain (boot). Empty = nothing to unwind.
+ingest_mnt=""
+ingest_loop=""
+ingest_src_backup=""
+boot_domain=""
+boot_account=""
+
+# shellcheck disable=SC2317  ## invoked via the EXIT trap
+qit_cleanup() {
+   if [ -n "${ingest_mnt}" ]; then
+      qubes_ingest_teardown "${ingest_mnt}" "${ingest_loop}" "${ingest_src_backup}" || true
+   fi
+   if [ -n "${boot_domain}" ] && [ -n "${boot_account}" ]; then
+      "${SUDO:-sudo}" -u "${boot_account}" -- "${VIRSH:-virsh}" -c qemu:///session \
+         destroy "${boot_domain}" >/dev/null 2>&1 || true
+      "${SUDO:-sudo}" -u "${boot_account}" -- "${VIRSH:-virsh}" -c qemu:///session \
+         undefine --nvram "${boot_domain}" >/dev/null 2>&1 || true
+   fi
+   return 0
+}
+
+## INGEST: drive the qubes-template-ingest.bsh building blocks as root to produce a standalone
+## qcow2 at OUT owned by TEST_USER. Sets the module teardown state so an abort unwinds; clears it
+## after a clean unmount so the EXIT trap does not double-teardown. Prints nothing.
+##   $1 rpm $2 firmware $3 mirror $4 suite $5 work $6 out $7 test_user
+qit_ingest() {
+   local rpm="$1" firmware="$2" mirror="$3" suite="$4" work="$5" out="$6" test_user="$7"
+   local extract raw attach loop rootp espp uuid
+
+   safe-rm --recursive --force -- "${work}"
+   mkdir --parents -- "${work}"
+   extract="${work}/extract"
+   mkdir --parents -- "${extract}"
+   ingest_mnt="${work}/mnt"
+   mkdir --parents -- "${ingest_mnt}"
+   ingest_src_backup="${ingest_mnt}/etc/apt/sources.list.d/.boottest-disabled"
+   raw="${work}/disk.raw"
+
+   qubes_ingest_extract_rpm "${rpm}" "${extract}" "${work}" "${raw}" \
+      || die "${SETUP_RC}" "RPM payload extract/reassemble failed"
+
+   attach="$(qubes_ingest_attach "${raw}")" || die "${SETUP_RC}" "loop attach / root UUID failed"
+   loop="${attach%% *}"
+   ingest_loop="${loop}"
+   rootp="$(printf '%s\n' "${attach}" | cut -d' ' -f2)"
+   espp="$(printf '%s\n' "${attach}" | cut -d' ' -f3)"
+   uuid="$(printf '%s\n' "${attach}" | cut -d' ' -f4)"
+
+   qubes_ingest_mount "${rootp}" "${ingest_mnt}" "${espp}" "${firmware}" "${mirror}"
+   qubes_ingest_swap_apt_sources "${ingest_mnt}" "${ingest_src_backup}" "${suite}"
+   qubes_ingest_neuter_initramfs "${ingest_mnt}"
+   qubes_ingest_install_kernel_grub "${ingest_mnt}" "${firmware}"
+   qubes_ingest_fstab_repoint "${ingest_mnt}/etc/fstab" "${uuid}"
+   qubes_ingest_mask_qubes "${ingest_mnt}"
+   qubes_ingest_write_grub_snippets "${ingest_mnt}" "${uuid}" "${KEEP_QUIET:-0}"
+   qubes_ingest_install_bootloader "${ingest_mnt}" "${firmware}" "${loop}"
+
+   ## Clean unmount + detach BEFORE converting; clear the teardown state so the EXIT trap is a no-op.
+   qubes_ingest_teardown "${ingest_mnt}" "${loop}" "${ingest_src_backup}"
+   ingest_mnt=""
+   ingest_loop=""
+   ingest_src_backup=""
+
+   qubes_ingest_finalize "${raw}" "${out}" "${test_user}"
+}
+
+## BOOT: import OUT as a qemu:///session domain owned by TEST_USER, poll the framebuffer + OCR for
+## the login milestone, tear the domain down. Returns the kvm-boot-ocr verdict rc (0 = login seen).
+##   $1 out $2 test_user $3 domain $4 shot_dir $5 timeout
+qit_boot() {
+   local out="$1" test_user="$2" domain="$3" shot_dir="$4" timeout="$5" uid rc
+   uid="$(id -u -- "${test_user}")"
+   boot_domain="${domain}"
+   boot_account="${test_user}"
+   mkdir --parents -- "${shot_dir}"
+   chown -- "${test_user}:${test_user}" "${shot_dir}"
+
+   ## Import + start the domain AS THE ACCOUNT. --network none (no outbound from a test guest),
+   ## VNC-over-unix-socket + a vga console for the screenshot observer, serial captured to a log.
+   "${SUDO:-sudo}" -u "${test_user}" -- env "XDG_RUNTIME_DIR=/run/user/${uid}" \
+      LIBVIRT_DEFAULT_URI=qemu:///session \
+      "${VIRT_INSTALL:-virt-install}" --connect qemu:///session --import --name "${domain}" \
+      --memory 4096 --vcpus 2 --osinfo detect=on,require=off \
+      --disk "path=${out},format=qcow2,bus=sata" \
+      --network none \
+      --graphics vnc,listen=socket --video model.type=vga \
+      --noautoconsole \
+      || die "${SETUP_RC}" "virt-install --import failed for '${domain}'"
+
+   rc=0
+   "${SUDO:-sudo}" -u "${test_user}" -- env "XDG_RUNTIME_DIR=/run/user/${uid}" \
+      LIBVIRT_DEFAULT_URI=qemu:///session \
+      "${kvm_boot_ocr}" --domain "${domain}" --shot-dir "${shot_dir}" \
+      --expect "login=$(qit_boot_marker)" --timeout "${timeout}" || rc=$?
+
+   "${SUDO:-sudo}" -u "${test_user}" -- "${VIRSH:-virsh}" -c qemu:///session \
+      destroy "${domain}" >/dev/null 2>&1 || true
+   "${SUDO:-sudo}" -u "${test_user}" -- "${VIRSH:-virsh}" -c qemu:///session \
+      undefine --nvram "${domain}" >/dev/null 2>&1 || true
+   boot_domain=""
+   boot_account=""
+   return "${rc}"
+}
+
+main() {
+   local rpm="" rpm_dir="${QUBES_TEMPLATE_RPM_DIR:-}" flavor="" test_user="" firmware="bios" timeout="600"
+   local mirror="/srv/debian-mirror" suite="trixie"
+   local work_root="${QUBES_IMAGE_TEST_DIR:-/var/lib/image-tests/qubes}"
+   local results_root="${IMAGE_TEST_RESULTS_ROOT:-/var/www/results}"
+
+   while [ "$#" -gt 0 ]; do
+      case "$1" in
+         --rpm)
+            rpm="$2"
+            shift 2
+            ;;
+         --rpm-dir)
+            rpm_dir="$2"
+            shift 2
+            ;;
+         --flavor)
+            flavor="$2"
+            shift 2
+            ;;
+         --test-user)
+            test_user="$2"
+            shift 2
+            ;;
+         --firmware)
+            firmware="$2"
+            shift 2
+            ;;
+         --timeout)
+            timeout="$2"
+            shift 2
+            ;;
+         --mirror)
+            mirror="$2"
+            shift 2
+            ;;
+         --suite)
+            suite="$2"
+            shift 2
+            ;;
+         --work-dir)
+            work_root="$2"
+            shift 2
+            ;;
+         --results-root)
+            results_root="$2"
+            shift 2
+            ;;
+         -h | --help)
+            usage
+            ;;
+         *)
+            die "${SETUP_RC}" "unknown argument: $1"
+            ;;
+      esac
+   done
+
+   [ -n "${flavor}" ] || usage
+   [ -n "${test_user}" ] || usage
+   qit_validate_segment "${flavor}"
+   ## --rpm wins; else resolve the newest build from --rpm-dir (the builder artifacts dir).
+   if [ -z "${rpm}" ]; then
+      [ -n "${rpm_dir}" ] || die "${SETUP_RC}" "give --rpm RPM or --rpm-dir DIR (or set QUBES_TEMPLATE_RPM_DIR)"
+      rpm="$(qit_resolve_rpm "${rpm_dir}" "${flavor}")" || die "${SETUP_RC}" "no RPM for ${flavor} in ${rpm_dir}"
+   fi
+   [ -r "${rpm}" ] || die "${SETUP_RC}" "RPM not readable: '${rpm}'"
+   [ "${test_user}" != root ] || die "${SETUP_RC}" "--test-user must not be root (per-\$HOME isolation)"
+   id "${test_user}" >/dev/null 2>&1 || die "${SETUP_RC}" "--test-user '${test_user}' does not exist"
+   case "${firmware}" in
+      bios | uefi)
+         true
+         ;;
+      *)
+         die "${SETUP_RC}" "--firmware must be bios or uefi, got '${firmware}'"
+         ;;
+   esac
+   [ "$(id -u)" -eq 0 ] || die "${SETUP_RC}" "${me} must run as root (loop + chroot + results plane)"
+
+   trap qit_cleanup EXIT
+
+   local name run_dir out shot_dir evidence rpm_sha boot_rc verify_rc rc verdict outdir
+   name="qubes-${flavor}-${firmware}"
+   run_dir="${work_root}/${name}.$$"
+   out="${run_dir}/template-boot.qcow2"
+   shot_dir="${run_dir}/shots"
+   evidence="${run_dir}/journal-verify.log"
+   rpm_sha="$("${SHA256SUM:-sha256sum}" -- "${rpm}" | cut -d' ' -f1)"
+
+   mkdir --parents -- "${run_dir}"
+
+   ## 1. INGEST (root): RPM -> standalone qcow2 owned by TEST_USER.
+   qit_ingest "${rpm}" "${firmware}" "${mirror}" "${suite}" "${run_dir}/ingest" "${out}" "${test_user}"
+
+   ## 2. BOOT (sudo TEST_USER): import + OCR to the login milestone.
+   boot_rc=0
+   qit_boot "${out}" "${test_user}" "${name}-$$" "${shot_dir}" "${timeout}" || boot_rc=$?
+
+   ## 3. VERIFY (root): offline journal assertions -> evidence file published as the step stdout.
+   verify_rc=0
+   qubes_journal_verify "${out}" "${run_dir}/journal" > "${evidence}" 2>&1 || verify_rc=$?
+
+   rc="$(qit_rc_worst "${boot_rc}" "${verify_rc}")"
+
+   ## 4. PUBLISH (root). The shots dir is the "full story"; the journal evidence is the step stdout.
+   ## A publish hiccup must never change the verdict (results-publish keeps rc, leaves latest).
+   outdir="$(image_test_results_publish "${results_root}" "${name}" "${test_user}" boot \
+      "${rc}" "${shot_dir}" --lane "${name}" --builder dm-qubes-image-test --origin built \
+      --target kvm --version "${flavor}" --step-name boot --step-stdout-file "${evidence}" \
+      --provenance-artifact-sha256 "${rpm_sha}")" \
+      || { printf '%s\n' "${me}: WARNING: results publish failed (rc=${rc} preserved)" >&2; outdir='(publish-failed)'; }
+
+   verdict="$(image_test_verdict_from_rc "${rc}")"
+   printf '%s\n' "${me}: ${name} -- ${verdict} (boot=${boot_rc} verify=${verify_rc} -> rc=${rc}) -> ${outdir}"
+   return "${rc}"
+}
+
+## Sourced (qubes-image-test-tests) -> expose the functions without running; executed -> run.
+if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
+   main "$@"
+fi

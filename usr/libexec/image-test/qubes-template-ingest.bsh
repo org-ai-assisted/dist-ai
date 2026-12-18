@@ -1,0 +1,375 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## Transform a Qubes template RPM into a standalone-bootable qcow2 for a native-KVM boot test.
+## A Qubes template RPM ships a rootfs (grub.cfg + a GPT disk skeleton) but NO kernel, NO
+## /lib/modules, NO grub core (ESP + BIOS-boot partitions empty) and an fstab pinned to Qubes
+## paravirt devices -- it boots ONLY under dom0's kernel. To boot one standalone (so a boot
+## EXERCISES security-misc: remount-secure + pam polyinstantiation) we inject a Debian kernel +
+## grub from a local mirror and repoint root at the real partition, keeping security-misc intact.
+##
+## The five couplings that otherwise drop a standalone KVM boot to an initramfs/emergency shell,
+## each handled below:
+##   1. RPM payload is root.img.part.00..NN -> cat -> (GNU tar wrapping) a sparse GPT disk. No
+##      kernel/grub core -- install linux-image-amd64 + grub in a chroot from the local mirror.
+##   2. Initramfs waits for the Xen PV disk /dev/xvda (qubes_cow_setup/scrub_pages local-top, the
+##      qubes_vm hook, conf.d/qubes.conf). REMOVE them (rm, not rename -- run_scripts runs EVERY
+##      file in local-top/ regardless of suffix) and force MODULES=most for a generic initramfs.
+##   3. Kernel root= is hardcoded /dev/mapper/dmroot (Qubes dm). Append root=UUID=<rootfs> LAST on
+##      the grub linux line (the kernel uses the final root=) and repoint fstab off dmroot + xvd*.
+##   4. Qubes bolts dom0/qrexec ExecStartPre onto STOCK units via drop-ins (fatal:
+##      systemd-random-seed.service.d/30_qubes.conf, Before=sysinit.target -> sysinit fails -> boot
+##      stalls). Delete */*.service.d/*qubes*.conf and mask the standalone-unneeded qubes units.
+##   5. (out of scope here) GUI is dom0-mediated (qubes-gui-agent over vchan); standalone text
+##      multi-user boot is what this ingests. qubes-{mount,bind}-dirs (/rw interaction) are masked.
+##
+## RUNS AS ROOT (loop + chroot + mount). Produces a qcow2 owned by the VM user (qemu:///session is
+## per-$HOME), which boot_observe/kvm-boot-ocr then boots UNPRIVILEGED. Does NOT boot anything.
+##
+## A pure sourced library: defines functions only, no top-level strict-mode block (which would leak
+## into the sourcing script). Binaries are overridable (RPM2CPIO/CPIO/LOSETUP/BLKID/PARTPROBE/
+## UDEVADM/QEMU_IMG/CHROOT/FILE/FIND/MOUNT/UMOUNT/MOUNTPOINT) so a unit test drives recording stubs.
+##
+## style-ok: no-strict -- sourced-only fragment; a top-level 'set -o errexit'/'nounset'/'pipefail'
+## would leak into (and could kill) the sourcing shell.
+## style-ok: R-003 -- 3-space indent to match the image-test libexec siblings (kvm-image-ingest.bsh)
+
+## Host units that cannot work without Xen/dom0; masking them lets a standalone boot reach getty so
+## pam-at-login actually runs. qubes-{mount,bind}-dirs ARE the /rw interaction, explicitly out of
+## scope here. Printed one per line so the orchestrator loops and a unit test greps the set.
+qubes_ingest_mask_units() {
+   local u
+   for u in \
+      qubes-db.service qubes-sysinit.service qubes-early-vm-config.service \
+      qubes-setup-minimal-vm.service qubes-meminfo-writer.service \
+      qubes-gui-agent.service qubes-qrexec-agent.service qubes-network.service \
+      qubes-network-uplink.service qubes-firewall.service qubes-iptables.service \
+      qubes-misc-post.service qubes-mount-dirs.service qubes-bind-dirs.service \
+      qubes-rootfs-resize.service qubes-updates-proxy.service qubes-antispoof.service \
+      qubes-updates-proxy-forwarder.socket \
+      xen.service xendomains.service xendriverdomain.service \
+      dev-xvdc1-swap.service
+   do
+      printf '%s\n' "${u}"
+   done
+}
+
+## Initramfs hooks (RELATIVE to /usr/share/initramfs-tools) that wait for the Xen PV disk and narrow
+## MODULES to Xen-only drivers -- removed so update-initramfs builds a generic initramfs mounting
+## /dev/sda by UUID. MUST be removed, not renamed: run_scripts copies+runs EVERY file in local-top/
+## regardless of suffix, so a .disabled rename still runs.
+qubes_ingest_initramfs_hook_paths() {
+   printf '%s\n' \
+      scripts/local-top/qubes_cow_setup \
+      scripts/local-top/scrub_pages \
+      hooks/qubes_vm \
+      conf.d/qubes.conf
+}
+
+## Classify the reassembled root.img payload by `file` output. Current builderv2 wraps the sparse
+## GPT disk in a GNU tar (root.img.part.* cat into a tar); older layouts are a bare disk image.
+##   $1 the `file -b` description string
+qubes_ingest_image_kind() {
+   case "$1" in
+      *"tar archive"*)
+         printf '%s\n' tar
+         ;;
+      *"DOS/MBR"* | *"boot sector"* | *"filesystem data"*)
+         printf '%s\n' raw
+         ;;
+      *)
+         printf '%s\n' "qubes_ingest_image_kind: unrecognised reassembled image type: $1" >&2
+         return 2
+         ;;
+   esac
+}
+
+## The local-mirror apt .sources body that replaces the template's (torified) sources for the
+## in-chroot kernel+grub install. Trusted: yes -- the file:// local mirror is unsigned by design.
+##   $1 SUITE (e.g. trixie)
+qubes_ingest_apt_sources_content() {
+   local suite="$1"
+   cat <<EOF
+Types: deb
+URIs: file:///srv/debian-mirror/debian
+Suites: ${suite} ${suite}-updates
+Components: main contrib non-free-firmware
+Trusted: yes
+
+Types: deb
+URIs: file:///srv/debian-mirror/debian-security
+Suites: ${suite}-security
+Components: main contrib non-free-firmware
+Trusted: yes
+EOF
+}
+
+## Repoint fstab off the Qubes dm/xvd devices to the real root UUID (coupling 3). root was
+## /dev/mapper/dmroot; /dev/xvd* never appear standalone.
+##   $1 FSTAB path   $2 ROOT_UUID
+qubes_ingest_fstab_repoint() {
+   local fstab="$1" uuid="$2"
+   sed --in-place \
+      --expression="s#^/dev/mapper/dmroot[[:space:]].*#UUID=${uuid} / ext4 defaults,noatime 0 1#" \
+      --expression="/^\/dev\/xvd/ s/^/# boottest-disabled: /" \
+      -- "${fstab}"
+}
+
+## grub.d snippet forcing root=UUID LAST on the generated linux line (coupling 3). Without it the
+## generic initramfs ALERTs "/dev/mapper/dmroot does not exist".
+##   $1 ROOT_UUID
+qubes_ingest_grub_root_content() {
+   printf '%s\n' "GRUB_CMDLINE_LINUX=\"\$GRUB_CMDLINE_LINUX root=UUID=$1\""
+}
+
+## grub.d snippet undoing security-misc silent-boot so the VGA console is observable by the
+## screenshot/OCR observer. Does NOT touch remount-secure / pam.
+qubes_ingest_grub_verbose_content() {
+   cat <<'EOF'
+## boot-test only: undo security-misc silent-boot so the VGA console is observable.
+GRUB_CMDLINE_LINUX_DEFAULT="$(echo "$GRUB_CMDLINE_LINUX_DEFAULT" | sed 's/\bquiet\b//g; s/\bloglevel=0\b//g')"
+GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT console=tty0 console=ttyS0"
+GRUB_TERMINAL="console"
+GRUB_TIMEOUT=3
+GRUB_TIMEOUT_STYLE=menu
+EOF
+}
+
+## Resolve the rootfs UUID of a partition node, retrying: a just-created loop partition node can
+## exist a moment before udev has probed its fs UUID. Prints the UUID; non-zero if none appears.
+##   $1 ROOTP partition node
+qubes_ingest_resolve_root_uuid() {
+   local rootp="$1" uuid _
+   for _ in $(seq 1 "${QUBES_INGEST_UUID_RETRIES:-15}"); do
+      uuid="$("${BLKID:-blkid}" -s UUID -o value "${rootp}" 2>/dev/null)"
+      if [ -n "${uuid}" ]; then
+         printf '%s\n' "${uuid}"
+         return 0
+      fi
+      "${UDEVADM:-udevadm}" settle --timeout=5 2>/dev/null || true
+      sleep 1
+   done
+   printf '%s\n' "qubes_ingest_resolve_root_uuid: no UUID on root partition (${rootp})" >&2
+   return 1
+}
+
+## After losetup -P, the pN partition nodes appear ASYNC via udev; re-read the table, settle, and
+## wait for a node to show up (coupling: the loop-device race). Classifies the GPT layout and prints
+## "ROOTP ESPP" (ESPP empty for a bare/legacy layout).
+##   $1 LOOP device
+qubes_ingest_wait_for_partitions() {
+   local loop="$1" _
+   "${PARTPROBE:-partprobe}" "${loop}" 2>/dev/null || true
+   "${UDEVADM:-udevadm}" settle --timeout=30 2>/dev/null || true
+   for _ in $(seq 1 20); do
+      if [ -b "${loop}p3" ] || [ -b "${loop}p1" ]; then
+         break
+      fi
+      sleep 1
+   done
+   if [ -b "${loop}p3" ]; then
+      printf '%s\n' "${loop}p3 ${loop}p1"   ## GPT: ESP(p1) BIOS-boot(p2) ext4 root(p3)
+   elif [ -b "${loop}p1" ]; then
+      printf '%s\n' "${loop}p1 "
+   else
+      printf '%s\n' "${loop} "               ## bare ext4 (legacy layout)
+   fi
+}
+
+## Extract the RPM payload (scriptlets ignored via rpm2cpio) and reassemble root.img.part.* into a
+## raw disk at RAW, resolving the tar-vs-raw wrapping. Prints nothing; non-zero on failure.
+##   $1 RPM   $2 EXTRACT dir (emptied by caller)   $3 WORKDIR scratch   $4 RAW output path
+qubes_ingest_extract_rpm() {
+   local rpm="$1" extract="$2" workdir="$3" raw="$4" partdir inner assembled kind
+   ( cd -- "${extract}" && "${RPM2CPIO:-rpm2cpio}" "${rpm}" | "${CPIO:-cpio}" -idm --quiet )
+   partdir="$(dirname -- "$("${FIND:-find}" "${extract}" -name 'root.img.part.00' | head -1)")"
+   if [ -z "${partdir}" ] || [ "${partdir}" = . ]; then
+      printf '%s\n' "qubes_ingest_extract_rpm: no root.img.part.* in RPM" >&2
+      return 2
+   fi
+   assembled="${workdir}/root.img.assembled"
+   cat "${partdir}"/root.img.part.* > "${assembled}"
+   kind="$(qubes_ingest_image_kind "$("${FILE:-file}" -b "${assembled}")")" || return 2
+   case "${kind}" in
+      tar)
+         "${TAR:-tar}" -C "${extract}" -xf "${assembled}"
+         inner="$("${FIND:-find}" "${extract}" -path '*qubeized_images*/root.img' | head -1)"
+         if [ -z "${inner}" ]; then
+            printf '%s\n' "qubes_ingest_extract_rpm: no inner root.img in tar" >&2
+            return 2
+         fi
+         mv -- "${inner}" "${raw}"
+         ;;
+      raw)
+         mv -- "${assembled}" "${raw}"
+         ;;
+   esac
+   safe-rm --force -- "${assembled}" 2>/dev/null || true
+}
+
+## Mask the Xen/dom0-dependent units and delete the qubes drop-ins bolted onto stock units
+## (couplings 2+4). MNT is the mounted template root. Does NOT touch security-misc units.
+##   $1 MNT
+qubes_ingest_mask_qubes() {
+   local mnt="$1" u
+   while IFS= read -r u; do
+      [ -n "${u}" ] || continue
+      ln --symbolic --force -- /dev/null "${mnt}/etc/systemd/system/${u}"
+   done < <(qubes_ingest_mask_units)
+   ## Qubes bolts dom0/qrexec ExecStartPre onto STOCK units via drop-ins; with no Qubes host these
+   ## fail and take sysinit.target (hence the boot) down. Remove the qubes drop-ins so the stock
+   ## units run standalone (does NOT touch security-misc units).
+   "${FIND:-find}" "${mnt}/usr/lib/systemd/system" "${mnt}/etc/systemd/system" \
+      -type f -path '*.service.d/*' -name '*qubes*.conf' -delete 2>/dev/null || true
+}
+
+## Neuter the Qubes initramfs hooks and force MODULES=most for a generic standalone initramfs
+## (coupling 2). MNT is the mounted template root.
+##   $1 MNT
+qubes_ingest_neuter_initramfs() {
+   local mnt="$1" f
+   while IFS= read -r f; do
+      [ -n "${f}" ] || continue
+      safe-rm --force -- "${mnt}/usr/share/initramfs-tools/${f}"
+   done < <(qubes_ingest_initramfs_hook_paths)
+   printf '%s\n' 'MODULES=most' > "${mnt}/etc/initramfs-tools/conf.d/zz-boottest-most.conf"
+}
+
+## Attach RAW on a loop device (partition scan on), wait out the udev race, resolve the rootfs
+## partition + its UUID. Prints "LOOP ROOTP ESPP ROOT_UUID". The caller OWNS the loop device and
+## must detach it (qubes_ingest_teardown). ESPP is empty for a bare/legacy layout.
+##   $1 RAW
+qubes_ingest_attach() {
+   local raw="$1" loop parts rootp espp uuid
+   loop="$("${LOSETUP:-losetup}" -P -f --show "${raw}")" || return 2
+   if [ -z "${loop}" ]; then
+      printf '%s\n' "qubes_ingest_attach: losetup produced no device for ${raw}" >&2
+      return 2
+   fi
+   parts="$(qubes_ingest_wait_for_partitions "${loop}")"
+   rootp="${parts%% *}"
+   espp="${parts#* }"
+   uuid="$(qubes_ingest_resolve_root_uuid "${rootp}")" || {
+      "${LOSETUP:-losetup}" -d "${loop}" 2>/dev/null || true
+      return 2
+   }
+   printf '%s\n' "${loop} ${rootp} ${espp} ${uuid}"
+}
+
+## Mount the template root + api filesystems + the local mirror under MNT, and ensure a writable
+## 1777 /tmp + /var/tmp for the chroot apt run (the template ships them as empty runtime tmpfs
+## mountpoints, so chroot apt cannot mkstemp its signature temp files without this).
+##   $1 ROOTP   $2 MNT   $3 ESPP (may be empty)   $4 FIRMWARE bios|uefi   $5 MIRROR host mirror root
+qubes_ingest_mount() {
+   local rootp="$1" mnt="$2" espp="$3" firmware="$4" mirror="$5" m
+   "${MOUNT:-mount}" "${rootp}" "${mnt}"
+   for m in dev dev/pts proc sys run; do
+      "${MOUNT:-mount}" --bind "/${m}" "${mnt}/${m}"
+   done
+   if [ "${firmware}" = uefi ] && [ -n "${espp}" ]; then
+      mkdir --parents -- "${mnt}/boot/efi"
+      "${MOUNT:-mount}" "${espp}" "${mnt}/boot/efi"
+   fi
+   mkdir --parents -- "${mnt}/srv/debian-mirror"
+   "${MOUNT:-mount}" --bind "${mirror}" "${mnt}/srv/debian-mirror"
+   mkdir --parents -- "${mnt}/tmp" "${mnt}/var/tmp"
+   chmod 1777 -- "${mnt}/tmp" "${mnt}/var/tmp"
+}
+
+## Swap the image's (torified) apt sources for the local file:// mirror, backing the originals aside
+## into SRC_BACKUP so teardown can restore them. SUITE picks the mirror suite.
+##   $1 MNT   $2 SRC_BACKUP dir   $3 SUITE
+qubes_ingest_swap_apt_sources() {
+   local mnt="$1" src_backup="$2" suite="$3" s
+   mkdir --parents -- "${src_backup}"
+   shopt -s nullglob
+   for s in "${mnt}"/etc/apt/sources.list.d/*.sources "${mnt}"/etc/apt/sources.list.d/*.list; do
+      mv --force -- "${s}" "${src_backup}/"
+   done
+   shopt -u nullglob
+   qubes_ingest_apt_sources_content "${suite}" \
+      > "${mnt}/etc/apt/sources.list.d/zz-boottest-local.sources"
+}
+
+## chroot-install the Debian kernel + grub from the local mirror, leaving security-misc intact
+## (coupling 1). TMPDIR=/tmp overrides the host's inherited libpam-tmpdir TMPDIR (/tmp/user/<uid>),
+## absent in the chroot, which otherwise breaks mktemp in grub-pc's postinst.
+##   $1 MNT   $2 FIRMWARE bios|uefi
+qubes_ingest_install_kernel_grub() {
+   local mnt="$1" firmware="$2"
+   local -a kpkgs=(linux-image-amd64)
+   if [ "${firmware}" = uefi ]; then
+      kpkgs+=(grub-efi-amd64)
+   else
+      kpkgs+=(grub-pc)
+   fi
+   "${CHROOT:-chroot}" "${mnt}" env TMPDIR=/tmp DEBIAN_FRONTEND=noninteractive \
+      APT_LISTCHANGES_FRONTEND=none apt-get -o Dpkg::Options::=--force-confold update
+   "${CHROOT:-chroot}" "${mnt}" env TMPDIR=/tmp DEBIAN_FRONTEND=noninteractive \
+      APT_LISTCHANGES_FRONTEND=none apt-get -y -o Dpkg::Options::=--force-confold \
+      --no-install-recommends install "${kpkgs[@]}"
+}
+
+## Generate grub.cfg (root=UUID) and install the bootloader core (coupling 3). BIOS writes core.img
+## to the BIOS-boot partition on LOOP; UEFI installs removable to the ESP.
+##   $1 MNT   $2 FIRMWARE bios|uefi   $3 LOOP
+qubes_ingest_install_bootloader() {
+   local mnt="$1" firmware="$2" loop="$3"
+   "${CHROOT:-chroot}" "${mnt}" env TMPDIR=/tmp update-grub
+   if [ "${firmware}" = uefi ]; then
+      "${CHROOT:-chroot}" "${mnt}" env TMPDIR=/tmp grub-install --target=x86_64-efi \
+         --efi-directory=/boot/efi --removable --no-nvram
+   else
+      "${CHROOT:-chroot}" "${mnt}" env TMPDIR=/tmp grub-install --target=i386-pc "${loop}"
+   fi
+}
+
+## Write the boot-test grub.d snippets into the mounted root: force root=UUID (always) and console
+## verbosity (unless KEEP_QUIET). Does NOT touch remount-secure / pam.
+##   $1 MNT   $2 ROOT_UUID   $3 KEEP_QUIET (0|1)
+qubes_ingest_write_grub_snippets() {
+   local mnt="$1" uuid="$2" keep_quiet="$3"
+   mkdir --parents -- "${mnt}/etc/default/grub.d"
+   qubes_ingest_grub_root_content "${uuid}" > "${mnt}/etc/default/grub.d/98_boottest_root.cfg"
+   if [ "${keep_quiet}" != 1 ]; then
+      qubes_ingest_grub_verbose_content > "${mnt}/etc/default/grub.d/99_boottest_verbose.cfg"
+   fi
+}
+
+## Unwind an in-progress ingest: restore the image's own apt sources, unmount everything under MNT
+## (lazy), detach LOOP. Idempotent + best-effort -- safe to call from an EXIT trap on any path.
+##   $1 MNT   $2 LOOP (may be empty)   $3 SRC_BACKUP (may be empty)
+qubes_ingest_teardown() {
+   local mnt="$1" loop="$2" src_backup="$3" m
+   if [ -n "${src_backup}" ] && [ -d "${src_backup}" ]; then
+      mv --force -- "${src_backup}"/* "${mnt}/etc/apt/sources.list.d/" 2>/dev/null || true
+      rmdir -- "${src_backup}" 2>/dev/null || true
+   fi
+   safe-rm --force -- "${mnt}/etc/apt/sources.list.d/zz-boottest-local.sources" 2>/dev/null || true
+   for m in srv/debian-mirror boot/efi run sys proc dev/pts dev; do
+      if "${MOUNTPOINT:-mountpoint}" -q "${mnt}/${m}"; then
+         "${UMOUNT:-umount}" -l "${mnt}/${m}" || true
+      fi
+   done
+   if "${MOUNTPOINT:-mountpoint}" -q "${mnt}"; then
+      "${UMOUNT:-umount}" -l "${mnt}" || true
+   fi
+   if [ -n "${loop}" ]; then
+      "${LOSETUP:-losetup}" -d "${loop}" 2>/dev/null || true
+   fi
+   return 0
+}
+
+## Convert the sparse RAW disk to a qcow2 at OUT and hand the whole WORKDIR (root-created) to the VM
+## account -- the qemu:///session VM runs AS that account and writes serial.log + shots under it.
+##   $1 RAW   $2 OUT qcow2   $3 VM_USER
+qubes_ingest_finalize() {
+   local raw="$1" out="$2" vm_user="$3"
+   "${QEMU_IMG:-qemu-img}" convert -f raw -O qcow2 "${raw}" "${out}"
+   safe-rm --force -- "${raw}"
+   chown --recursive -- "${vm_user}:${vm_user}" "$(dirname -- "${out}")"
+}

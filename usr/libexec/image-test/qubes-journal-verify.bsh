@@ -1,0 +1,179 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## Offline verification that a standalone-booted Qubes template actually exercised security-misc.
+## A hardened Kicksecure boot is SILENT on the serial console (security-misc suppresses it), so the
+## screenshot/OCR observer proves it reached a login prompt but NOT that the security machinery ran
+## correctly. systemd-journal-flush persists /var/log/journal DURING boot, so the authoritative
+## evidence is the guest's own journal read OFFLINE: guestfish --ro copy-out /var/log/journal, then
+## journalctl --file=<system.journal>. No live guest, no agent in the VM.
+##
+## Hard assertions (a failure reds the boot test):
+##   - remount-secure.service ran and SUCCEEDED (exit 0 / finished; new mount opts applied).
+##   - pam_namespace granted every PAM session (grantor pam_namespace, res=success; none res=failed).
+##   - the text multi-user target was reached.
+## Benign/expected noise is filtered (security-misc module blacklist retcode 1, 9pnet_virtio,
+## qubes/qrexec/xen/xvd refs, tor@default with no network). The remount-secure drop-in config
+## WARNING is SURFACED as a non-fatal notice (a fresh/unpatched template is fail-closed and still
+## boots securely; the warning is an upstream cosmetic bug, not a boot-test failure).
+##
+## A pure sourced library: defines functions only, no top-level strict-mode block (which would leak
+## into the sourcing script). Binaries are overridable (GUESTFISH/JOURNALCTL/FIND) so a unit test
+## drives recording stubs; LIBGUESTFS_PATH is honored by guestfish (the server's appliance dir).
+##
+## style-ok: no-strict -- sourced-only fragment; a top-level 'set -o errexit'/'nounset'/'pipefail'
+## would leak into (and could kill) the sourcing shell.
+## style-ok: R-003 -- 3-space indent to match the image-test libexec siblings (kvm-image-ingest.bsh)
+
+## ERE of journal lines that are EXPECTED on a standalone boot and must NOT count as failures: the
+## security-misc kernel-module blacklist (retcode 1 is the blacklist WORKING), the 9p virtio
+## transport, and the Qubes/Xen references that are inert without a dom0, plus tor@default (no
+## network standalone). Overridable so a caller can widen it.
+QUBES_JOURNAL_BENIGN_ERE="${QUBES_JOURNAL_BENIGN_ERE:-security-misc|9pnet|qrexec|qubes|xen|xvd|tor@default}"
+
+## Resolve the persisted system journal out of a copied-out /var/log/journal tree. Prefers
+## system.journal, else the first *.journal. Prints the path; non-zero when none is present.
+##   $1 JOURNAL_DIR (the dir guestfish copied /var/log/journal into)
+qubes_journal_find() {
+   local dir="$1" j
+   j="$("${FIND:-find}" "${dir}" -name 'system.journal' | head -1)"
+   if [ -z "${j}" ]; then
+      j="$("${FIND:-find}" "${dir}" -name '*.journal' | head -1)"
+   fi
+   if [ -z "${j}" ]; then
+      printf '%s\n' "qubes_journal_find: no *.journal under ${dir}" >&2
+      return 1
+   fi
+   printf '%s\n' "${j}"
+}
+
+## Copy /var/log/journal out of a qcow2 read-only and print the resolved system.journal path.
+##   $1 QCOW   $2 OUTDIR (created; emptied of a prior copy)
+qubes_journal_copyout() {
+   local qcow="$1" outdir="$2"
+   safe-rm --recursive --force -- "${outdir}" 2>/dev/null || true
+   mkdir --parents -- "${outdir}"
+   if ! "${GUESTFISH:-guestfish}" --ro -a "${qcow}" -i \
+      copy-out /var/log/journal "${outdir}" >/dev/null 2>&1; then
+      printf '%s\n' "qubes_journal_copyout: guestfish copy-out failed for ${qcow}" >&2
+      return 2
+   fi
+   qubes_journal_find "${outdir}"
+}
+
+## Real FAILED units this boot, with the expected standalone noise filtered out. Prints the
+## offending lines (empty = clean). Used both as evidence and for the pass/fail decision.
+##   $1 JOURNAL
+qubes_journal_failed_units() {
+   local journal="$1"
+   "${JOURNALCTL:-journalctl}" --no-pager --file="${journal}" -b -p err -o cat 2>/dev/null \
+      | grep --ignore-case --extended-regexp -- 'failed|error' \
+      | grep --ignore-case --invert-match --extended-regexp -- "${QUBES_JOURNAL_BENIGN_ERE}" \
+      || true
+}
+
+## remount-secure.service ran AND succeeded: a finished/deactivated-successfully line present, and
+## NO failure line. Returns 0 on success.
+##   $1 JOURNAL
+qubes_journal_remount_secure_ok() {
+   local journal="$1" log
+   log="$("${JOURNALCTL:-journalctl}" --no-pager --file="${journal}" -b \
+      -u remount-secure.service -o short-monotonic 2>/dev/null | tr -d '\r')"
+   if ! grep --quiet --extended-regexp -- 'Finished.*remount-secure|Deactivated successfully' <<< "${log}"; then
+      return 1
+   fi
+   if grep --quiet --extended-regexp -- 'remount-secure\.service: Failed|Main process exited, code=exited, status=[1-9]' <<< "${log}"; then
+      return 1
+   fi
+   return 0
+}
+
+## pam_namespace granted every PAM session: at least one pam_namespace success line and NONE that
+## failed. Returns 0 on success.
+##   $1 JOURNAL
+qubes_journal_pam_namespace_ok() {
+   local journal="$1" lines
+   lines="$("${JOURNALCTL:-journalctl}" --no-pager --file="${journal}" -b -o cat 2>/dev/null \
+      | grep --extended-regexp -- 'pam_namespace' || true)"
+   if [ -z "${lines}" ]; then
+      return 1
+   fi
+   if grep --quiet --fixed-strings -- 'res=failed' <<< "${lines}"; then
+      return 1
+   fi
+   grep --quiet --fixed-strings -- 'res=success' <<< "${lines}"
+}
+
+## The text multi-user target was reached this boot. Returns 0 on success.
+##   $1 JOURNAL
+qubes_journal_multiuser_reached() {
+   local journal="$1" lines
+   lines="$("${JOURNALCTL:-journalctl}" --no-pager --file="${journal}" -b -o cat 2>/dev/null)"
+   grep --quiet --extended-regexp -- 'Reached target.*(Multi-User|multi-user\.target)' <<< "${lines}"
+}
+
+## Is the remount-secure drop-in config WARNING present (upstream cosmetic bug: an empty
+## /etc/remount-secure.d makes source_config fail-closed to level 3 + warn)? Surfaced as a
+## non-fatal notice. Returns 0 if the warning IS present.
+##   $1 JOURNAL
+qubes_journal_remount_secure_warned() {
+   local journal="$1" lines
+   lines="$("${JOURNALCTL:-journalctl}" --no-pager --file="${journal}" -b -o cat 2>/dev/null)"
+   grep --quiet --extended-regexp -- 'reading remount-secure drop-in configuration failed|using the most restrictive level' <<< "${lines}"
+}
+
+## Verify a booted template's qcow2 OFFLINE. Copies the journal out, runs the hard assertions,
+## prints a human-readable evidence report to STDOUT (published as the boot-test step evidence),
+## returns 0 iff every hard assertion passed.
+##   $1 QCOW   $2 OUTDIR scratch for the copied-out journal
+qubes_journal_verify() {
+   local qcow="$1" outdir="$2" journal rc failed
+   rc=0
+   journal="$(qubes_journal_copyout "${qcow}" "${outdir}")" || return 2
+
+   printf '%s\n' "== offline journal verification: ${qcow} =="
+
+   if qubes_journal_remount_secure_ok "${journal}"; then
+      printf '%s\n' "PASS remount-secure.service ran and succeeded"
+   else
+      printf '%s\n' "FAIL remount-secure.service missing/failed"
+      rc=1
+   fi
+
+   if qubes_journal_pam_namespace_ok "${journal}"; then
+      printf '%s\n' "PASS pam_namespace granted every PAM session (res=success, none res=failed)"
+   else
+      printf '%s\n' "FAIL pam_namespace absent or a session res=failed"
+      rc=1
+   fi
+
+   if qubes_journal_multiuser_reached "${journal}"; then
+      printf '%s\n' "PASS reached the text multi-user target"
+   else
+      printf '%s\n' "FAIL multi-user target not reached"
+      rc=1
+   fi
+
+   failed="$(qubes_journal_failed_units "${journal}")"
+   if [ -z "${failed}" ]; then
+      printf '%s\n' "PASS no unexpected failed units (benign standalone noise filtered)"
+   else
+      printf '%s\n' "FAIL unexpected failed units:"
+      printf '%s\n' "${failed}"
+      rc=1
+   fi
+
+   ## Non-fatal: surface the upstream remount-secure drop-in config warning so the published page
+   ## records it, without failing a template that is otherwise fail-closed + booting securely.
+   if qubes_journal_remount_secure_warned "${journal}"; then
+      printf '%s\n' "NOTICE remount-secure logged the drop-in config warning (upstream cosmetic bug)"
+   else
+      printf '%s\n' "NOTICE remount-secure drop-in config warning absent"
+   fi
+
+   return "${rc}"
+}

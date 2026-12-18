@@ -1,0 +1,170 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## The DEFAULT Qubes template boot-test batch -- the three freshly-built templates, run + published
+## in one command via qubes-image-test-run. The sibling of vbox-image-test-batch.
+##
+##   DEFAULT (run every batch), each a standalone text multi-user boot + offline-journal verify:
+##     - kicksecure-18
+##     - whonix-gateway-18
+##     - whonix-workstation-18
+##   OPT-IN ONLY (never in the default set): --add 'LANE' (any extra raw qubes-image-test lane).
+##
+## The RPMs must already be built (qubes-templates-build / dm-qubes-template-build on OVH); each
+## lane resolves the NEWEST qubes-template-FLAVOR-*.noarch.rpm on the server from --rpm-dir (or the
+## server's QUBES_TEMPLATE_RPM_DIR). Building is out of scope here -- it runs as the non-root build
+## account and is a different skill's concern.
+##
+## MODE IS EXPLICIT (no silent default): --run (alias --execute) EXECUTES the real OVH server-exec
+## batch; --dry-run (alias --print-lanes) PREVIEWS the resolved lanes (exit 0). NEITHER is a usage
+## error (exit 64) -- so inspecting never fires the batch, and a mode-less call never exits 0 as if
+## it ran+passed (a false green). --dry-run wins if both are given.
+##
+## Usage: qubes-image-test-batch [--firmware bios|uefi] [--test-user USER] [--rpm-dir DIR]
+##                                 [--add 'LANE']... [--no-publish] (--run | --dry-run)
+
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+## style-ok: R-003 -- 3-space indent to match the image-test siblings (vbox-image-test-batch)
+
+me="${0##*/}"
+
+usage() {
+   printf '%s\n' \
+      "Usage: ${me} [--firmware bios|uefi] [--test-user USER] [--rpm-dir DIR] [--add 'LANE']... [--no-publish] (--run | --dry-run)" \
+      "Runs the DEFAULT template batch (kicksecure-18, whonix-gateway-18, whonix-workstation-18) then" \
+      "publishes once (via qubes-image-test-run). RPMs must be pre-built; each lane resolves the newest" \
+      "qubes-template-FLAVOR-*.noarch.rpm on the server from --rpm-dir (else QUBES_TEMPLATE_RPM_DIR there)." \
+      "MODE IS REQUIRED: --run (alias --execute) EXECUTES the OVH batch; --dry-run (alias --print-lanes)" \
+      "PREVIEWS the lanes (exit 0). NEITHER given is a usage error (exit 64), never a false pass." \
+      "Opt-in: --add 'LANE'. A full batch is long -- drive it durably under bgjob-run."
+}
+
+firmware="bios"
+test_user="user"
+rpm_dir=""
+no_publish="false"
+dry_run="false"
+run="false"
+extra=()
+
+while [ "$#" -ge 1 ]; do
+   case "$1" in
+      --firmware)
+         [ "$#" -ge 2 ] || { printf '%s\n' "${me}: --firmware needs bios|uefi" >&2; exit 64; }
+         firmware="$2"
+         shift 2
+         ;;
+      --test-user)
+         [ "$#" -ge 2 ] || { printf '%s\n' "${me}: --test-user needs a value" >&2; exit 64; }
+         case "$2" in
+            *[[:space:]]*)
+               printf '%s\n' "${me}: --test-user must not contain whitespace" >&2
+               exit 64
+               ;;
+         esac
+         test_user="$2"
+         shift 2
+         ;;
+      --rpm-dir)
+         [ "$#" -ge 2 ] || { printf '%s\n' "${me}: --rpm-dir needs a path" >&2; exit 64; }
+         case "$2" in
+            *[[:space:]]*)
+               printf '%s\n' "${me}: --rpm-dir path must not contain whitespace" >&2
+               exit 64
+               ;;
+         esac
+         rpm_dir="$2"
+         shift 2
+         ;;
+      --add)
+         [ "$#" -ge 2 ] || { printf '%s\n' "${me}: --add needs a 'LANE' string" >&2; exit 64; }
+         extra+=("$2")
+         shift 2
+         ;;
+      --no-publish)
+         no_publish="true"
+         shift
+         ;;
+      --dry-run | --print-lanes)
+         dry_run="true"
+         shift
+         ;;
+      --run | --execute)
+         run="true"
+         shift
+         ;;
+      -h | --help)
+         usage
+         exit 0
+         ;;
+      *)
+         printf '%s\n' "${me}: unknown argument '$1' (see --help)" >&2
+         exit 64
+         ;;
+   esac
+done
+
+case "${firmware}" in
+   bios | uefi)
+      true
+      ;;
+   *)
+      printf '%s\n' "${me}: --firmware must be bios|uefi, got '${firmware}'" >&2
+      exit 64
+      ;;
+esac
+
+## A --rpm-dir, when given, is threaded into every lane; empty = the server's QUBES_TEMPLATE_RPM_DIR.
+rpm_dir_arg=""
+[ -z "${rpm_dir}" ] || rpm_dir_arg=" --rpm-dir ${rpm_dir}"
+
+## Lane = FLAVOR (first token) + extra qubes-image-test args; qubes-image-test-run prepends --flavor.
+lanes=(
+   "kicksecure-18 --test-user ${test_user} --firmware ${firmware}${rpm_dir_arg}"
+   "whonix-gateway-18 --test-user ${test_user} --firmware ${firmware}${rpm_dir_arg}"
+   "whonix-workstation-18 --test-user ${test_user} --firmware ${firmware}${rpm_dir_arg}"
+)
+[ "${#extra[@]}" -eq 0 ] || lanes+=( "${extra[@]}" )
+
+args=()
+[ "${no_publish}" = "false" ] || args+=( --no-publish )
+
+## Reject a newline- or quote-bearing lane BEFORE the dry-run preview so --dry-run and a real run
+## AGREE (such an --add otherwise previews exit 0 but a real run's qubes-image-test-run rejects it).
+nl=$'\n'
+for _lane in "${lanes[@]}"; do
+   case "${_lane}" in
+      *"${nl}"*)
+         printf '%s\n' "${me}: lane must not contain a newline: '${_lane}'" >&2
+         exit 64
+         ;;
+      *[\"\']*)
+         printf '%s\n' "${me}: lane must not contain quotes; a path in a lane must be space-free: '${_lane}'" >&2
+         exit 64
+         ;;
+   esac
+done
+
+## Mode must be EXPLICIT. A silent run is a footgun; a silent exit-0 preview is a FALSE GREEN.
+if [ "${run}" != "true" ] && [ "${dry_run}" != "true" ]; then
+   printf '%s\n' "${me}: no mode selected -- pass --run to EXECUTE the OVH batch, or --print-lanes to preview the lanes" >&2
+   exit 64
+fi
+
+if [ "${dry_run}" = "true" ]; then
+   printf '%s\n' "${lanes[@]}"
+   exit 0
+fi
+
+qubes-image-test-run "${args[@]}" "${lanes[@]}"

@@ -164,6 +164,7 @@ core_suites=(
    dm-reprepro-tracking-tests
    dm-release-run-tests
    vbox-image-test-run-tests
+   qubes-image-test-tests
    dm-calamares-install-tests
    dm-image-build-tests
    dm-build-account-tests
@@ -1176,10 +1177,16 @@ wire() {
          wire_args=()
          ;;
       dm-smbios-reader-unit)
-         ## Self-contained: runs the image-free pytests under
-         ## usr/share/dm-smbios-reader-boot-tests; no checkout, VM, root or network.
+         ## Runs the image-free pytests AND *_test.sh under usr/share/dm-smbios-reader-boot-tests.
+         ## kvm_boot_ocr_test drives the real kvm-boot-ocr, which sources helper-scripts strings.bsh
+         ## (validate_safe_filename for --domain) -- strings.bsh resolves its siblings (wc-test.sh)
+         ## via HELPER_SCRIPTS_PATH and shells out to sanitize-echo on a reject. Wire the checkout +
+         ## its bin so the suite drives the TREE, not an installed copy.
          wire_env=()
          wire_args=()
+         if [ -n "${hs}" ]; then
+            wire_env+=( "HELPER_SCRIPTS_PATH=${hs}" "PATH=${hs}/usr/bin:${PATH}" )
+         fi
          ;;
       dm-upgrade-regression)
          ## Self-contained no-VM unit tests: drive the real dm-upgrade-regression
@@ -1469,6 +1476,14 @@ wire() {
          ## satisfies the registry guard.
          wire_env=()
          ;;
+      qubes-image-test)
+         ## Self-contained unit suite for dist-ai's own Qubes template boot-test tooling
+         ## (qubes-template-ingest.bsh + qubes-journal-verify.bsh + the qubes-image-test runner,
+         ## sourced from this tree with recording stubs). No checkout, VM, root or network -- the
+         ## real boot runs live on OVH. Nothing to wire; the case satisfies the registry guard.
+         wire_env=()
+         wire_args=()
+         ;;
       mw-static-image-delivery)
          ## The suite drives mw-static-generator's tools/check-img-compression.py
          ## resolved from MW_STATIC_GENERATOR_REPO (the gate IS the subject). pkg_dir
@@ -1536,7 +1551,7 @@ suite_component() {
       dist-encrypted)
          printf '%s' 'dist-encrypted'
          ;;
-      clusterfuzzlite-lib|dist-ai-registry|sudoers-command-audit|github-api|image-optimize|iso-download|dm-release-run|dm-build-account|dm-calamares-install|dm-image-build|test-results-site|vbox-image-test-run|dm-vm-lock|dm-qubes-template-build|dm-firmware-identity|dm-ci-job-watch|dist-ai-userns-lane|dist-ai-root-lane|dm-gitlink-upstream-check|dm-gitlink-bump|iso-boot|tirdad-isn-nat|vt-scan-images|webcheck-lint-tidy-honesty-test|dm-shared-apt-repo|systemcheck-gui-dogfood)
+      clusterfuzzlite-lib|dist-ai-registry|sudoers-command-audit|github-api|image-optimize|iso-download|dm-release-run|dm-build-account|dm-calamares-install|dm-image-build|test-results-site|vbox-image-test-run|qubes-image-test|dm-vm-lock|dm-qubes-template-build|dm-firmware-identity|dm-ci-job-watch|dist-ai-userns-lane|dist-ai-root-lane|dm-gitlink-upstream-check|dm-gitlink-bump|iso-boot|tirdad-isn-nat|vt-scan-images|webcheck-lint-tidy-honesty-test|dm-shared-apt-repo|systemcheck-gui-dogfood)
          printf '%s' 'dist-ai'
          ;;
       anon-apt-sources-list)
