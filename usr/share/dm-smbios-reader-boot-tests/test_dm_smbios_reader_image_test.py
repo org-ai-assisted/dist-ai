@@ -1127,15 +1127,18 @@ def test_release_check9_sbom_opt_in():
     twice = _order_after('release_check_enable_sbom', 'release_check_enable_sbom').split()
     assert twice == enabled, twice
     ## Check 9 asserts debsbom is present AND derivative-sbom emits a CycloneDX SBOM.
-    ## command -v (not dpkg -s, which passes half-configured) + grep bomFormat (not
-    ## test -s, which passes a regressed '{}'); brace-grouped so the executor's redirect
-    ## captures the whole chain's diagnostics.
+    ## command -v (not dpkg -s, which passes half-configured) + grep the bomFormat VALUE anchored in
+    ## its JSON quotes (grep -Eq, not a bare `grep -q bomFormat` substring, which false-passes '{}',
+    ## SPDX, a near-miss value, or a mere co-mention); brace-grouped so the executor's redirect
+    ## captures the whole chain's diagnostics. Behaviour is pinned by release_checks_sbom_test.sh.
     cmd9 = _release_check_cmds()[9]
     assert cmd9.startswith('{ ') and cmd9.endswith('; }'), cmd9
     assert 'command -v debsbom' in cmd9, cmd9
     assert 'dpkg -s' not in cmd9, cmd9
     assert 'derivative-sbom --out' in cmd9, cmd9
-    assert 'grep -q bomFormat' in cmd9, cmd9
+    assert 'grep -Eq' in cmd9, cmd9
+    assert 'grep -q bomFormat' not in cmd9, cmd9
+    assert 'bomFormat' in cmd9 and 'CycloneDX' in cmd9, cmd9
 
 
 def test_release_check9_enable_fails_closed_when_incomplete():

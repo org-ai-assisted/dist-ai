@@ -114,6 +114,16 @@ gui_save_stuck() {
    ## failure evidence lands uniform-black (an lxqt first-boot desktop did exactly that).
    gui_dpms_wake
    "${GUESTCTL}" "${vm}" shot "${path}" >/dev/null 2>&1 || true
+   ## If the fresh recapture FAILED (no ${path}) but the last-polled frame is still on disk, repurpose
+   ## THAT as the stuck evidence: the poll loop's final frame IS the stuck screen, only under the
+   ## current milestone's name. Moving it to ${path} preserves the evidence AND clears the un-reached
+   ## NN-<label>.png name -- so a recapture failure never both loses the only frame and leaves it
+   ## mislabelled as reached. A SUCCEEDED recapture makes ${path} non-empty, so this is skipped and
+   ## the milestone frame is dropped below instead.
+   if [ ! -s "${path}" ] && [ -n "${GUI_LAST_SHOT:-}" ] && [ -s "${GUI_LAST_SHOT}" ] \
+      && [ "${GUI_LAST_SHOT}" != "${path}" ]; then
+      mv -- "${GUI_LAST_SHOT}" "${path}" 2>/dev/null || true
+   fi
    if [ -s "${path}" ]; then
       "${TESSERACT}" "${path}" stdout > "${path}.ocr.txt" 2>/dev/null || true
       [ -s "${path}.ocr.txt" ] || safe-rm --force -- "${path}.ocr.txt" 2>/dev/null || true
@@ -123,8 +133,8 @@ gui_save_stuck() {
    ## NEVER reached. Left behind, the publisher -- which names every NN-<label>.png a REACHED
    ## milestone -- would present the un-reached screen as reached beside the stuck shot. The success
    ## path (gui_wait_for `return 0`) never calls gui_save_stuck, so genuinely-reached frames survive.
-   ## Guard != path so a differently-named stuck shot is never the one removed; unset (VBox path that
-   ## does not set GUI_LAST_SHOT) = no-op.
+   ## Guard != path so a differently-named stuck shot is never the one removed; a no-op if the mv
+   ## above already consumed it, or (VBox path, GUI_LAST_SHOT unset) if there is nothing to drop.
    if [ -n "${GUI_LAST_SHOT:-}" ] && [ "${GUI_LAST_SHOT}" != "${path}" ]; then
       safe-rm --force -- "${GUI_LAST_SHOT}" 2>/dev/null || true
    fi

@@ -313,6 +313,24 @@ assert "srcid fails closed when realpath fails, even without caller pipefail (rc
 assert "no extract dir keyed by the empty-stdin digest e3b0c44298fc" \
    test ! -d "${rb_base_dir}/rebuild-kicksecure-cli.e3b0c44298fc"
 
+## Canary (finding A -- stat the RESOLVED target, not the symlink): ingest via a STABLE symlink, then
+## REBUILD the target behind it (symlink untouched). The srcid must re-key. stat on the symlink itself
+## returns the LINK's own size+mtime (constant across a target rebuild), so a stat-the-archive key would
+## NOT change and the previous build's disk would be served -- a stale-disk false verdict through a
+## `latest -> build-N` symlink. stat-the-resolved-path catches the rebuild.
+sl_target="${work}/sl-target-kicksecure-cli.qcow2.libvirt.xz"
+sl_link="${work}/sl-latest-kicksecure-cli.qcow2.libvirt.xz"
+sl_base_dir="${work}/sl-base"
+printf '%s\n' 'symlink-first-build-bytes' > "${sl_target}"
+ln --symbolic -- "${sl_target}" "${sl_link}"
+sl_base1="$(kvm_ingest_base "${sl_link}" "${sl_base_dir}" "${me_acct}")"
+true >| "${TAR_LOG}"
+printf '%s\n' 'symlink-rebuilt-bytes-of-a-different-length-than-the-first-write' > "${sl_target}"
+touch --date='2037-02-02T00:00:00Z' -- "${sl_target}"
+sl_base2="$(kvm_ingest_base "${sl_link}" "${sl_base_dir}" "${me_acct}")"
+assert "symlinked rebuild re-keys the base (stat follows the target, not the link)" test "${sl_base2}" != "${sl_base1}"
+assert "symlinked rebuild RE-RAN tar (no stale-disk reuse)" test -s "${TAR_LOG}"
+
 ## ---------------------------------------------------------------------------
 ## kvm_make_overlay
 ## ---------------------------------------------------------------------------

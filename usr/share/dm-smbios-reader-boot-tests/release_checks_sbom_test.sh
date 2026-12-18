@@ -98,5 +98,20 @@ export SBOM_BODY='{"bomFormat": "SPDX", "note": "this is NOT CycloneDX output"}'
 mn_rc=0; run_check9 >/dev/null 2>&1 || mn_rc=$?
 assert "check 9 FAILS when bomFormat!=CycloneDX even if CycloneDX appears elsewhere" test "${mn_rc}" -ne 0
 
+## A near-miss VALUE (CycloneDX as a prefix) must FAIL -- the closing quote anchors the EXACT value.
+export SBOM_BODY='{"bomFormat": "CycloneDX-invalid"}'
+ni_rc=0; run_check9 >/dev/null 2>&1 || ni_rc=$?
+assert "check 9 FAILS a near-miss value 'CycloneDX-invalid' (unanchored value would pass it)" test "${ni_rc}" -ne 0
+
+## A DIFFERENT key ending in bomFormat must FAIL -- the opening quote anchors the EXACT key.
+export SBOM_BODY='{"notbomFormat": "CycloneDX"}'
+nk_rc=0; run_check9 >/dev/null 2>&1 || nk_rc=$?
+assert "check 9 FAILS a different key 'notbomFormat' (unanchored key would pass it)" test "${nk_rc}" -ne 0
+
+## An operator line relating bomFormat and CycloneDX must FAIL -- it is not a quoted key:value pair.
+export SBOM_BODY='{"error": "bomFormat != CycloneDX"}'
+er_rc=0; run_check9 >/dev/null 2>&1 || er_rc=$?
+assert "check 9 FAILS an 'error: bomFormat != CycloneDX' line (not a quoted key:value)" test "${er_rc}" -ne 0
+
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ] || exit 1

@@ -87,17 +87,18 @@ declare -A RELEASE_CHECK_CMD=(
    ## derivative-sbom emits a CycloneDX SBOM. command -v, NOT `dpkg -s` (which exits 0
    ## for half-configured / unpacked / config-files too, false-passing a broken install).
    ## Assert the bomFormat VALUE is CycloneDX, NOT a bare `bomFormat` substring: a regressed
-   ## emitter writing `{}`, `{"bomFormat":"SPDX"}`, or an error line that merely mentions the
-   ## word must FAIL, not pass. The ERE bomFormat[^[:alnum:]]+CycloneDX is value-anchored --
-   ## [^[:alnum:]]+ cannot cross any alphanumeric run, so it matches ONLY when CycloneDX is the
-   ## token immediately after bomFormat (across the `": "` separator), never a later mention.
-   ## A single key:value literal match, no jq dependency in the guest (not a JSON parse). Runs
-   ## unprivileged, writing the SBOM to a mktemp file IN the guest; derivative-sbom redirects
-   ## debsbom's stdout to the exact --out path, so the mktemp name needs no .cdx.json suffix.
-   ## Brace group so the executor's `${cmd} > ...out 2>&1` captures the WHOLE chain's output --
-   ## a bare &&-list binds that redirect to the final command only, losing the real
+   ## emitter writing `{}`, `{"bomFormat":"SPDX"}`, an error line mentioning `bomFormat != CycloneDX`,
+   ## a near-miss value (`CycloneDX-invalid`, `CycloneDX2`), or a different key (`notbomFormat`) must
+   ## all FAIL. The ERE anchors the JSON key AND value in their quotes: `"bomFormat"` needs the quote
+   ## right before the key (so `notbomFormat` cannot match) and `"CycloneDX"` needs the closing quote
+   ## right after (so `CycloneDX-invalid` cannot match); [[:space:]]*:[[:space:]]* ties them as ONE
+   ## key:value pair (a mere co-mention fails). A single key:value literal, no jq dependency in the
+   ## guest (not a JSON parse). Runs unprivileged, writing the SBOM to a mktemp file IN the guest;
+   ## derivative-sbom redirects debsbom's stdout to the exact --out path, so the mktemp name needs no
+   ## .cdx.json suffix. Brace group so the executor's `${cmd} > ...out 2>&1` captures the WHOLE chain's
+   ## output -- a bare &&-list binds that redirect to the final command only, losing the real
    ## diagnostic (dpkg/mktemp/derivative-sbom errors) on failure.
-   [9]='{ command -v debsbom >/dev/null && sbom_f="$(mktemp)" && derivative-sbom --out "$sbom_f" && grep -Eq "bomFormat[^[:alnum:]]+CycloneDX" "$sbom_f"; }'
+   [9]='{ command -v debsbom >/dev/null && sbom_f="$(mktemp)" && derivative-sbom --out "$sbom_f" && grep -Eq "\"bomFormat\"[[:space:]]*:[[:space:]]*\"CycloneDX\"" "$sbom_f"; }'
    [2]='grep -q boot-role=sysmaint /proc/cmdline'
    ## --yes: non-interactive apt (forwarded to apt-get). Without it a pending
    ## upgrade stalls at the [Y/n] prompt -> the check times out, never completing.

@@ -264,8 +264,13 @@ image_test_results_publish() {
          shot_base="${shot_f##*/}"
          shot_milestone="${shot_base%.png}"
          shot_milestone="${shot_milestone#*-}"   ## drop the NN- ordering prefix
+         ## ALLOW '+' (same as ${name} above): the KVM failure frame is ${vm}-stuck.png and ${vm}
+         ## carries the git-describe version (e.g. ...-17-3-0-1+g7911fc2-bios), so rejecting '+' here
+         ## would SKIP the only failure screenshot -- publishing attachments:[] on exactly the runs
+         ## whose evidence matters most. '+' is safe in an attachment filename; the emitter re-checks
+         ## each shot O_NOFOLLOW.
          case "${shot_milestone}" in
-            '' | '.' | '..' | -* | *[!A-Za-z0-9._-]*)
+            '' | '.' | '..' | -* | *[!A-Za-z0-9._+-]*)
                printf '%s\n' \
                   "image_test_results_publish: skipping shot with unusable name: ${shot_base}" >&2
                continue

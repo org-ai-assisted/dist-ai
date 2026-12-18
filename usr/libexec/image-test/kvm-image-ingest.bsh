@@ -120,9 +120,13 @@ kvm_ingest_extract() {
    ## Separate command substitutions, NOT one pipe: a realpath/stat failure MUST return 2 here. In a
    ## pipe the exit status is the last stage (sha256sum), which succeeds on empty stdin (digest
    ## e3b0c442...) and would mask the failure, yielding a colliding bogus srcid.
+   ## stat the RESOLVED target, not ${archive}: when ${archive} is a symlink (e.g. a stable
+   ## latest.qcow2.libvirt.xz -> build-N...), stat on the link returns the LINK's own size+mtime
+   ## (constant across rebuilds), so a rebuild of the target would NOT re-key and the stale disk
+   ## would be served -- the exact bug size+mtime are here to catch. realpath already dereferenced it.
    local srcid resolved meta
    resolved="$(realpath -- "${archive}")" || return 2
-   meta="$(stat --format='%s %Y' -- "${archive}")" || return 2
+   meta="$(stat --format='%s %Y' -- "${resolved}")" || return 2
    srcid="$(printf '%s\n' "${resolved} ${meta}" | sha256sum | cut -c1-12)"
    [ -n "${srcid}" ] || return 2
    dir="${base_dir}/${stem}.${srcid}"

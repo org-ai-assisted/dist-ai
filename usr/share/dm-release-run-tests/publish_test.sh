@@ -168,6 +168,24 @@ p_pos="$(grep --byte-offset --only-matching '"name": "partitions"' -- "${story_j
 f_pos="$(grep --byte-offset --only-matching '"name": "failure"' -- "${story_json}" | head -1 | cut -d: -f1)"
 check "full story: milestones in capture order" "$([ "${w_pos}" -lt "${p_pos}" ] && [ "${p_pos}" -lt "${f_pos}" ] && printf '%s' "true" || printf '%s' "false")"
 
+## Canary (finding D -- a '+'-bearing shot name must be PUBLISHED, not dropped): a KVM failure frame
+## is ${vm}-stuck.png and ${vm} carries the git-describe version (e.g. 17.3.0.1+g7911fc2), so the
+## milestone derived from the shot name contains '+'. The shot-name filter must allow '+' or the only
+## failure screenshot is skipped (attachments:[]) on exactly the '+'-version runs whose evidence
+## matters most. Pre-fix the filter rejected '+'.
+plus="${work}/plus-story"
+mkdir --parents -- "${plus}"
+printf '%s\n' "BOOTFRAME" > "${plus}/01-v17.3.0.1+g7911fc2.png"
+plus_out="$(image_test_results_publish "${results_root}" \
+   "kicksecure-cli-bios-kvm-17-3-0-1+g7911fc2" "eph-inst-kicksecure-cli" "boot" \
+   5 "${plus}" \
+   --lane kicksecure-cli-bios --version 17.3.0.1+g7911fc2 --builder dm-release-run \
+   --origin built --target kvm --expect Kicksecure)"
+plus_json="${plus_out}/result.json"
+check "plus-name shot: result.json written" "$([ -f "${plus_json}" ] && printf '%s' "true" || printf '%s' "false")"
+check "plus-name shot PUBLISHED (not dropped): '+'-version milestone attachment present" "$(grep --quiet '"name": "v17.3.0.1+g7911fc2"' -- "${plus_json}" && printf '%s' "true" || printf '%s' "false")"
+check "plus-name shot stored step-named" "$([ -f "${plus_out}/boot-01-v17.3.0.1+g7911fc2.png" ] && printf '%s' "true" || printf '%s' "false")"
+
 ## Full story is ROBUST to a stray/odd file in the account-owned dir: a 0-byte shot and
 ## an argparse-hostile name (milestone '-x') are SKIPPED, the good milestones still publish,
 ## and result.json IS written -- the account cannot suppress its own result with junk.

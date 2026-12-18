@@ -65,6 +65,15 @@ printf '%s\n' "${verb}" >> "${CALL_LOG:-/dev/null}"
 case "${verb}" in
    shot)
       file="$3"
+      ## STUCK_SHOT_FAIL: simulate a failed RECAPTURE of the stuck frame (target ends -stuck.png) so the
+      ## gui_save_stuck fallback is exercised; ordinary poll shots (NN-<label>.png) still succeed.
+      if [ -n "${STUCK_SHOT_FAIL:-}" ]; then
+         case "${file}" in
+            *-stuck.png)
+               exit 1
+               ;;
+         esac
+      fi
       n="$(cat "${SHOT_COUNT}")"
       n=$(( n + 1 ))
       printf '%s\n' "${n}" > "${SHOT_COUNT}"
@@ -167,6 +176,22 @@ assert "aborted un-reached milestone frame is removed (not published as reached)
    refute test -e "${work}/maint-shots/01-desktop.png"
 assert "abort still published the stuck frame into the shot dir" \
    test -s "${work}/maint-shots/d-stuck.png"
+
+## recapture-failure fallback: if the fresh stuck RECAPTURE fails (STUCK_SHOT_FAIL), gui_save_stuck must
+## REPURPOSE the last polled frame (GUI_LAST_SHOT) as the stuck evidence -- never both drop it AND
+## capture nothing, which would leave the failed boot with ZERO frames. The last polled frame IS the
+## stuck screen. So d-stuck.png must still hold a frame and the un-reached 01-desktop.png must be gone.
+install -d -- "${work}/rescue-shots"
+rescue_rc=0
+OCR_TEXT='give root password for maintenance (or press control-d to continue):' \
+   STUCK_SHOT_FAIL=1 \
+   DM_KVM_CTL_LOCAL="${stub_dir}/kvm-ctl-local" TESSERACT="${stub_dir}/tesseract" \
+   "${driver}" --domain d --shot-dir "${work}/rescue-shots" --expect 'desktop=password|lxqt' >/dev/null 2>&1 || rescue_rc=$?
+assert "recapture-failed abort still FAILs (FAIL_RC)" test "${rescue_rc}" -eq 5
+assert "recapture-failed abort preserved SOME failure frame (not lost to a failed re-shot)" \
+   test -s "${work}/rescue-shots/d-stuck.png"
+assert "recapture-failed abort did NOT leave the un-reached milestone frame" \
+   refute test -e "${work}/rescue-shots/01-desktop.png"
 
 ## ...but a BENIGN frame merely mentioning "maintenance" (e.g. a boot-time service description) must
 ## NOT abort a healthy boot: the abort token is the FULL sulogin prompt, not a bare `maintenance`.
