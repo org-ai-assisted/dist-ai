@@ -523,3 +523,17 @@ def test_read_until_treats_socket_reset_as_eof():
 
     session = serialdrive.SerialSession(_ResettingConsole(), timeout=5)
     assert session.read_until("anything", timeout=5) is None
+
+
+@pytest.mark.parametrize("bad", ["", "   ", "abc"])
+def test_establish_root_shell_malformed_override_falls_back(monkeypatch, bad):
+    ## A present-but-non-numeric DM_SMBIOS_READER_FIRST_OUTPUT_S (including exported-but-empty)
+    ## must NOT crash establish_root_shell with a ValueError -- the same opaque-traceback class
+    ## the fast-fail removes. It falls back to the default window and still returns False on a
+    ## silent console, never raising.
+    monkeypatch.setenv("DM_SMBIOS_READER_FIRST_OUTPUT_S", bad)
+    clock = _VirtualClock()
+    dead = _FakeDeadConsole(os.getpid(), clock=clock)
+    session = _session(dead, timeout=600, clock=clock)
+    assert session.establish_root_shell() is False
+    assert session.transcript == ""

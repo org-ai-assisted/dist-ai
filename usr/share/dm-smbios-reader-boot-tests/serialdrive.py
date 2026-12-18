@@ -222,9 +222,14 @@ class SerialSession:
         Bail in the bounded first-output window (any accumulated byte -- boot noise or the
         probe echo -- cancels it) instead of probing to the full deadline then resetting."""
         if first_output_timeout is None:
-            first_output_timeout = float(
-                os.environ.get("DM_SMBIOS_READER_FIRST_OUTPUT_S",
-                               _FIRST_OUTPUT_TIMEOUT_S))
+            ## Degrade gracefully on a malformed/empty override (e.g. an exported-but-empty
+            ## DM_SMBIOS_READER_FIRST_OUTPUT_S): fall back to the default rather than crash with
+            ## a ValueError -- the exact opaque-traceback class this fast-fail removes.
+            raw = os.environ.get("DM_SMBIOS_READER_FIRST_OUTPUT_S", "")
+            try:
+                first_output_timeout = float(raw) if raw else _FIRST_OUTPUT_TIMEOUT_S
+            except ValueError:
+                first_output_timeout = _FIRST_OUTPUT_TIMEOUT_S
         return self._probe_shell_ready(
             rounds, probe_timeout,
             empty_output_deadline=self._clock() + first_output_timeout)
