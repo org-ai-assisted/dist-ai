@@ -120,7 +120,7 @@ class _FakeGetty:
 
     def _shell_sendline(self, line):
         if "DM<>" in line and "printf" in line:
-            match = re.search(r"DMRDY\d+", line)
+            match = re.search(r"DMRDY\d+(?:_\d+)?", line)
             assert match is not None
             self.buf += "DM<>%s<>\n" % match.group(0)
         elif "DMRC" in line:
@@ -416,7 +416,7 @@ def test_establish_root_shell_probe_unchanged():
             while "\r" in self._pending:
                 line, _, self._pending = self._pending.partition("\r")
                 if "DM<>" in line and "printf" in line:
-                    match = re.search(r"DMRDY\d+", line)
+                    match = re.search(r"DMRDY\d+(?:_\d+)?", line)
                     assert match is not None
                     self.buf += "DM<>%s<>\n" % match.group(0)
 
@@ -770,7 +770,7 @@ class _FakeSlowRootShell(_FakeGetty):
         if self._now() < self._speak_at:
             return  ## still booting: no shell to receive the probe
         if "DM<>" in line and "printf" in line:
-            match = re.search(r"DMRDY\d+", line)
+            match = re.search(r"DMRDY\d+(?:_\d+)?", line)
             assert match is not None
             self.buf += "DM<>%s<>\n" % match.group(0)
 
@@ -835,7 +835,7 @@ class _FakeNoiseThenAnswer:
         while "\r" in self._pending:
             line, _, self._pending = self._pending.partition("\r")
             if "DM<>" in line and "printf" in line:
-                match = re.search(r"DMRDY\d+", line)
+                match = re.search(r"DMRDY\d+(?:_\d+)?", line)
                 assert match is not None
                 self._token = match.group(0)
 
@@ -881,7 +881,7 @@ class _FakeAnswersThenDead:
         while "\r" in self._pending:
             line, _, self._pending = self._pending.partition("\r")
             if "DM<>" in line and "printf" in line:
-                match = re.search(r"DMRDY\d+", line)
+                match = re.search(r"DMRDY\d+(?:_\d+)?", line)
                 assert match is not None
                 self.buf += "DM<>%s<>\n" % match.group(0)
 
@@ -904,3 +904,132 @@ def test_establish_root_shell_stale_token_not_matched_on_dead_transport():
     assert session.establish_root_shell(rounds=1) is True
     con.die = True
     assert session.establish_root_shell(rounds=1) is False
+
+
+def test_read_until_nonfinite_deadline_returns_none_not_infinite_loop():
+    ## Canary (ai-review: agy). A NON-FINITE computed deadline must fail closed, not spin. A NaN
+    ## session timeout makes _overall_deadline NaN; min(clock+inf, nan) keeps +inf, and `now >= inf`
+    ## is never True -> infinite loop. read_until treats any non-finite deadline as expired. RED on
+    ## the pre-fix code: the NaN-only guard (deadline != deadline) missed the +inf deadline (hang).
+    class _Silent:
+        def send(self, data):
+            pass
+
+        def read_nonblocking(self, size=1, timeout=None):
+            raise pexpect.TIMEOUT("no data")
+
+    session = serialdrive.SerialSession(_Silent(), timeout=float("nan"))
+    assert session.read_until("never", float("inf")) is None
+
+
+class _FakeAnswerDuringSendSleep:
+    """Models a real pexpect.spawn: send_line's DELAYBEFORESEND sleep advances wall-clock past a
+    small first-output window WHILE the console emits its reply, so the reply is ALREADY on the
+    wire (unread) when read_until starts and the clock is already past the window. The window must
+    be checked AFTER a read (which drains the reply), not before."""
+
+    def __init__(self, clock, send_sleep):
+        self._clock = clock
+        self._send_sleep = send_sleep
+        self._wire = []
+        self._pending = ""
+
+    def send(self, data):
+        ## The send pacing sleep advances the clock, and the shell's reply lands on the wire during
+        ## it -- so by the time read_until polls, the clock is past a small window but bytes wait.
+        self._clock.sleep(self._send_sleep)
+        self._pending += data
+        while "\r" in self._pending:
+            line, _, self._pending = self._pending.partition("\r")
+            if "DM<>" in line and "printf" in line:
+                match = re.search(r"DMRDY\d+(?:_\d+)?", line)
+                assert match is not None
+                self._wire.append("DM<>%s<>\n" % match.group(0))
+
+    def read_nonblocking(self, size=1, timeout=None):
+        if self._wire:
+            return self._wire.pop(0)
+        self._clock.sleep(0.02)
+        raise pexpect.TIMEOUT("quiet")
+
+
+def test_silent_window_checked_after_read_not_before():
+    ## Canary (ai-review: agy). The first-output window must be evaluated AFTER a read: on a real
+    ## spawn, send_line's DELAYBEFORESEND (0.4s) sleep advances the clock past a small window while
+    ## the console emits its reply, so the reply is already on the wire when read_until polls. A
+    ## read drains it; declaring silence first would false-fail a live, already-speaking console.
+    ## RED on the pre-fix code: the window was checked BEFORE the read, so it bailed without
+    ## draining the queued reply.
+    clock = _VirtualClock()
+    con = _FakeAnswerDuringSendSleep(clock, send_sleep=0.4)
+    session = _session(con, timeout=600, clock=clock)
+    assert session.establish_root_shell(rounds=1, probe_timeout=60,
+                                        first_output_timeout=0.3) is True
+
+
+def test_establish_root_shell_preserves_prior_transcript():
+    ## Canary (ai-review: grok/codex/agy). establish_root_shell must NOT wipe the accumulator at
+    ## entry -- a prior phase's output (a login prompt, boot noise, a kernel panic) is the failure
+    ## diagnostic's evidence. RED on the pre-fix code: the entry `self._accum[0] = ""` erased it, so
+    ## no_root_shell_diagnostic saw an empty transcript and misreported a silent console.
+    class _LoginThenEof:
+        def __init__(self):
+            self._first = True
+
+        def send(self, data):
+            pass
+
+        def read_nonblocking(self, size=1, timeout=None):
+            if self._first:
+                self._first = False
+                return "hostname login: "
+            raise pexpect.EOF("eof")
+
+    session = serialdrive.SerialSession(_LoginThenEof(), timeout=5)
+    assert session.read_until("login:", timeout=5) is True
+    assert session.establish_root_shell(rounds=1, probe_timeout=1) is False
+    assert "login:" in session.transcript, repr(session.transcript)
+
+
+class _FakeWireQueuedTokens:
+    """Queues each probe reply as a separate wire chunk (one per read). Call 1 reads its reply and
+    returns True, leaving a DUPLICATE reply UNREAD on the wire; afterwards the shell stops running
+    probes (sends accepted, no new reply). Clearing _accum would NOT drop the wire-queued reply --
+    only a unique per-call token keeps the second probe from re-matching it."""
+
+    def __init__(self, clock):
+        self._clock = clock
+        self._wire = []
+        self._pending = ""
+        self._live = True
+
+    def send(self, data):
+        self._pending += data
+        while "\r" in self._pending:
+            line, _, self._pending = self._pending.partition("\r")
+            if "DM<>" in line and "printf" in line and self._live:
+                match = re.search(r"DMRDY\d+(?:_\d+)?", line)
+                assert match is not None
+                reply = "DM<>%s<>\n" % match.group(0)
+                self._wire.append(reply)
+                self._wire.append(reply)  # a duplicate reply left queued on the wire
+                self._live = False        # the shell runs the probe only once, ever
+
+    def read_nonblocking(self, size=1, timeout=None):
+        if self._wire:
+            return self._wire.pop(0)
+        self._clock.sleep(0.02)
+        raise pexpect.TIMEOUT("quiet")
+
+
+def test_establish_root_shell_unique_token_ignores_stale_wire_reply():
+    ## Canary (ai-review: codex/grok/agy). A prior probe's reply can linger UNREAD on the wire
+    ## (read_nonblocking reads a bounded chunk), which clearing _accum would NOT remove. A unique
+    ## per-call token must not re-match it: the first establish_root_shell succeeds (leaving a
+    ## duplicate reply on the wire), and a second must return False, not a stale True. RED on the
+    ## pre-fix code: both calls used the same PID-only token, so the second matched the stale reply.
+    clock = _VirtualClock()
+    con = _FakeWireQueuedTokens(clock)
+    session = _session(con, timeout=600, clock=clock)
+    assert session.establish_root_shell(rounds=1, probe_timeout=2) is True
+    assert session.establish_root_shell(rounds=1, probe_timeout=2) is False

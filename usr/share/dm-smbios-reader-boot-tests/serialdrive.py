@@ -134,6 +134,11 @@ class SerialSession:
         ## ...and per-COMMAND: each exec_line bumps this so its START/rc markers are unique,
         ## and a stale marker left in the buffer by an earlier command cannot be re-matched.
         self._exec_seq = 0
+        ## ...and per-PROBE: each _probe_shell_ready call bumps this so its readiness token is
+        ## unique. The console is PERSISTENT, so a prior probe's reply can linger in the accumulator
+        ## OR unread on the wire; a per-call token means a NEW probe never re-matches a stale one
+        ## (a second establish_root_shell, or login()'s detector after establish_root_shell).
+        self._probe_seq = 0
 
     @classmethod
     def from_argv(cls, argv, timeout, log=None):
@@ -208,10 +213,13 @@ class SerialSession:
         phase budget to answer (the window bounds SILENCE, not a round that received output)."""
         import pexpect
         deadline = min(self._clock() + timeout, self._overall_deadline)
-        ## A NaN phase timeout must NOT disable the loop's deadline and spin forever: every
-        ## comparison with NaN is False, so `self._clock() >= deadline` would never fire. Treat it
-        ## as already expired. `deadline != deadline` is True only for NaN (no math import needed).
-        if deadline != deadline:
+        ## A NON-FINITE deadline must NOT disable the loop and spin forever: every comparison with
+        ## NaN is False, and `now >= +inf` is never True, so neither would ever let the loop exit.
+        ## This covers a NaN/inf phase timeout AND a NaN/inf overall deadline that min() keeps (min
+        ## discards a NaN second arg and keeps +inf only when both are +inf). Treat non-finite as
+        ## already expired -- fail closed, a non-finite timeout is a caller error. `x < inf` is
+        ## False for NaN and +inf, True for every finite x (no math import needed).
+        if not deadline < float("inf"):
             deadline = self._clock()
         pattern = re.compile(needle) if regex else None
         while True:
@@ -222,13 +230,7 @@ class SerialSession:
                     return match
             elif needle in self._accum[0]:
                 return True
-            now = self._clock()
-            if self._dead or now >= deadline:
-                return None
-            if (silent_deadline is not None and now >= silent_deadline
-                    and not self._accum[0].strip()):
-                ## Still no meaningful output past the first-output window -- a disabled-reader /
-                ## silent console. Give up now instead of waiting the full phase timeout.
+            if self._dead or self._clock() >= deadline:
                 return None
             try:
                 self._accum[0] += self._child.read_nonblocking(size=4096, timeout=1)
@@ -250,6 +252,14 @@ class SerialSession:
                     self._dead = True
                 else:
                     raise
+            ## First-output window checked AFTER the read: a read drains any bytes that arrived
+            ## while send_line's DELAYBEFORESEND sleep held the fd (or before this call), so a
+            ## console that just spoke is not declared silent without first draining it. Still no
+            ## meaningful (non-whitespace) output past the window -> give up now, don't wait the
+            ## full phase timeout. Lifted the instant any non-whitespace byte lands.
+            if (silent_deadline is not None and self._clock() >= silent_deadline
+                    and not self._accum[0].strip()):
+                return None
 
     def send_line(self, line):
         ## Submit with CR, never LF. An interactive grml-zsh login shell's zle runs the tty
@@ -282,7 +292,12 @@ class SerialSession:
         (non-whitespace) output by then, bail: a guest emitting nothing (or only CR/LF framing
         noise) on ttyS0 (SMBIOS reader disabled, no console=ttyS0) will never answer, so probing
         to the full deadline only hangs. Returns bool."""
-        token = "DMRDY%d" % self._pid
+        ## Unique per CALL: the persistent console can hold a prior probe's reply (in the
+        ## accumulator or still unread on the wire), so a constant token would let read_until's
+        ## buffer search re-match a STALE reply and report a dead/absent shell as ready. A bumped
+        ## token means this call's needle never matches an earlier call's reply.
+        self._probe_seq += 1
+        token = "DMRDY%d_%d" % (self._pid, self._probe_seq)
         needle = "DM<>%s<>" % token
         compiled_fail = re.compile(fail_re) if fail_re is not None else None
         for _ in range(rounds):
@@ -327,11 +342,9 @@ class SerialSession:
         pre-fast-fail behaviour: a slow-but-healthy TCG boot whose first serial byte is minutes
         out (the --test-console cmdline carries no earlycon/earlyprintk) is not false-FAILed.
         A VALID DM_SMBIOS_READER_FIRST_OUTPUT_S override (0 < x < inf) wins and may be smaller,
-        for CI where the first-byte timing is known."""
-        ## Fresh-start probe: drop any buffer a PRIOR establish_root_shell left behind so its
-        ## (PID-only) readiness token is not re-matched now that read_until searches the buffer
-        ## before reading. In the real flow (one call per run_checks) the buffer is already empty.
-        self._accum[0] = ""
+        for CI where the first-byte timing is known. The accumulator is NOT cleared here (that
+        would destroy a prior phase's transcript the failure diagnostic needs); a stale readiness
+        reply cannot be re-matched because each probe uses a unique per-call token."""
         default_window = rounds * probe_timeout
         if first_output_timeout is None:
             ## Default to the probe budget; a valid env override wins. Degrade gracefully on a
