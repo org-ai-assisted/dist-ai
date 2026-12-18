@@ -82,6 +82,15 @@ ORIGIN_BUILT = "built"
 ORIGIN_DOWNLOADED = "downloaded"
 VALID_ORIGIN = (ORIGIN_BUILT, ORIGIN_DOWNLOADED)
 
+## Hypervisor the run executed under. Distinguishes a VirtualBox cell from a native-KVM cell for
+## the SAME lane/version/builder/origin (run_key axis), so one never clobbers the other. Absent on
+## a pre-field record -> virtualbox (the default backend when this field did not exist), so old
+## results and their first post-upgrade reruns stay one cell.
+TARGET_VIRTUALBOX = "virtualbox"
+TARGET_KVM = "kvm"
+VALID_TARGET = (TARGET_VIRTUALBOX, TARGET_KVM)
+TARGET_DEFAULT = TARGET_VIRTUALBOX
+
 
 class ModelError(Exception):
     """A schema violation: invalid input, or summary that disagrees with steps."""
@@ -226,6 +235,7 @@ def build_result(
     generated_unix,
     stop_unix,
     test_user="",
+    target=TARGET_DEFAULT,
     start_unix=None,
     stage=STAGE_FINISHED,
     expect=None,
@@ -252,6 +262,10 @@ def build_result(
         expect = []
     for token in expect:
         _require_token("expect token", token)
+    ## Producer-side safe default: a typo/None lands on virtualbox rather than raising at
+    ## construction. The hard rejection of a STORED bad value is validate()'s job (untrusted
+    ## input), mirroring environment.firmware.match (producer coerces, validator rejects).
+    target = target if target in VALID_TARGET else TARGET_DEFAULT
 
     if provenance is None:
         provenance = {}
@@ -281,6 +295,7 @@ def build_result(
             "lane": lane,
             "version": version if isinstance(version, str) else "",
             "mode": mode,
+            "target": target,
             "test_user": test_user if isinstance(test_user, str) else "",
             "builder": builder,
             "stage": stage,
@@ -320,6 +335,13 @@ def validate(result):
         raise ModelError("run must be an object")
     if run.get("stage") not in VALID_STAGE:
         raise ModelError("run.stage invalid: %r" % (run.get("stage"),))
+    ## run.target is the hypervisor axis (virtualbox|kvm). ABSENT is allowed (a pre-field record
+    ## must stay valid -> treated as virtualbox downstream via TARGET_DEFAULT). A PRESENT value
+    ## outside the enum is a corrupt/hand-edited record -> NO-DATA, never silently coerced, so a
+    ## bad target can neither collapse onto nor mis-group a real cell.
+    target = run.get("target")
+    if target is not None and target not in VALID_TARGET:
+        raise ModelError("run.target invalid: %r" % (target,))
     ## id + lane become path components (output dir, golden path); a '/' or '..'
     ## would escape. Keep them safe components.
     _require_safe_component("run.id", run.get("id"))

@@ -330,7 +330,7 @@ class RunView:
         ## repeated NO-DATA runs of the same lane collapse to the latest and older
         ## ones get pruned -- else every emitter-failure dir would accumulate forever.
         name = os.path.basename(os.path.dirname(self.run_dir))
-        return (name, "", "", "__nodata__")
+        return (name, "", "", "__nodata__", "")
 
 
 def desired_run_id(run_dir, result):
@@ -788,7 +788,7 @@ def store_cached_view(cache_dir, run_id, fingerprint, view, out_root):
 
 
 def select_keep(views, history):
-    """Keep the latest run per (lane, version, builder, provenance) plus the
+    """Keep the latest run per (lane, version, builder, provenance, target) plus the
     `history` most recent runs overall. Deterministic."""
     def sort_key(view):
         stop = 0
@@ -939,6 +939,9 @@ def run_fields(view):
         "lane": run.get("lane", view.run_id),
         "version": run.get("version", ""),
         "builder": run.get("builder", ""),
+        ## Hypervisor the run executed under. Absent on an old record -> virtualbox (the only
+        ## backend before this field), so it renders a value, never a blank cell.
+        "target": run.get("target", model.TARGET_DEFAULT),
         "origin": (prov or {}).get("origin", ""),
         "verdict": run.get("verdict", ""),
         ## The artifact's sha256 (provenance.artifact.digest.sha256) pins the exact ISO a
@@ -962,11 +965,12 @@ def render_overview(views, header, footer, generated_utc):
     for view in views:
         f = run_fields(view)
         rows.append(
-            "<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td>"
+            "<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td>"
             "<td>%s</td><td>%s</td>"
             "<td><a href=\"%s/\" aria-label=\"details for the %s test run\">details</a></td></tr>"
             % (
-                esc(f["lane"]), esc(f["version"]), esc(f["builder"]), esc(f["origin"]),
+                esc(f["lane"]), esc(f["version"]), esc(f["builder"]), esc(f["target"]),
+                esc(f["origin"]),
                 status_chip(view.status), esc(age_text(view.age)),
                 esc(view.run_id), esc(view.run_id),
             )
@@ -975,10 +979,10 @@ def render_overview(views, header, footer, generated_utc):
         '<section class="cat" id="matrix"><div class="wrap">'
         "<h2 class=\"catname\">Runs</h2>"
         '<div class="matrix-wrap"><table class="matrix"><thead><tr><th>lane</th>'
-        "<th>version</th><th>builder</th><th>provenance</th><th>status</th>"
+        "<th>version</th><th>builder</th><th>target</th><th>provenance</th><th>status</th>"
         "<th>age</th><th>details</th></tr></thead><tbody>%s</tbody></table></div>"
         "</div></section>"
-    ) % ("".join(rows) if rows else '<tr><td colspan="7">no runs</td></tr>')
+    ) % ("".join(rows) if rows else '<tr><td colspan="8">no runs</td></tr>')
 
     legend_items = "".join(
         "<li>%s</li>" % status_chip(status) for status, _ in STATUS_LABEL
@@ -1109,8 +1113,8 @@ def render_run(view, header, footer, generated_utc):
         # .runid: a machine run-id is a long unbreakable token; the default hero h1
         # is white-space:nowrap, so it must opt into wrapping or it overflows mobile.
         '<p class="kicker">%s</p><h1 class="runid">%s</h1>'
-        '<p class="line">%s %s &middot; builder %s &middot; provenance %s &middot; '
-        "%s &middot; %s</p>"
+        '<p class="line">%s %s &middot; builder %s &middot; provenance %s &middot; target %s '
+        "&middot; %s &middot; %s</p>"
         "%s%s"
         '<p class="sub"><a href="../">back to all results</a></p>'
         "</div></section>"
@@ -1118,7 +1122,7 @@ def render_run(view, header, footer, generated_utc):
         "%s%s<div class=\"fg\">%s</div></div></section>"
     ) % (
         esc(f["lane"]), esc(view.run_id), esc(f["lane"]), esc(f["version"]),
-        esc(f["builder"]), esc(f["origin"]), status_chip(view.status),
+        esc(f["builder"]), esc(f["origin"]), esc(f["target"]), status_chip(view.status),
         esc(age_text(view.age)), sha_line, tally_line, fw_block, lr_block,
         "".join(step_blocks),
     )

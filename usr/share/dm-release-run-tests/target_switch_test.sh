@@ -17,17 +17,19 @@
 ##       firmware query           -> virsh dumpxml classified BIOS vs EFI.
 ##       coreboot selector        -> forwards --coreboot-rom (cb_arg), no DASHARO/VBoxManage.
 ##       IPC hygiene              -> no-op (a foreign vbox IPC dir is LEFT untouched).
-##   - the heavy paths blocked on a delegate are honestly WIP-gated SETUP_RC: the kvm IMPORT
-##     define (qcow2 build GAP + pool 3d), provisioning a kvm pair (BOTH origins -- the official
-##     dist-installer-cli path too, before any destructive step), and the kicksecure lane.
-##   - RESULTS-PLANE SAFETY (ai-review): rt_publish_result -- the SINGLE publish chokepoint -- refuses
-##     to write the plane under kvm (no hypervisor axis yet), so NO lane (incl. the whonix lanes that
-##     pass rt_whonix_pair_require with a matching marker) can clobber the VBox cell or leak OCR.
+##   - single-image kvm IMPORT is implemented (ingest base -> overlay -> virt-install --import; the
+##     happy path is kvm_boot_lane_test.sh). The remaining WIP-gated SETUP_RC paths are the unified
+##     whonix PAIR import, provisioning a kvm pair (BOTH origins), and the kicksecure ISO/calamares
+##     lane under kvm (the disk-image boot lane is the implemented kvm path, via --disk).
+##   - RESULTS-PLANE target axis (ai-review): rt_publish_result now PUBLISHES a kvm run as its OWN
+##     cell -- run.target=kvm (the grouping axis) + a -kvm SUBTREE name (filesystem `latest` hygiene),
+##     while --lane stays byte-identical to VBox (clean lane -> unchanged mask lookup). So a kvm
+##     publish never clobbers the VBox cell or leaks OCR.
 ##   - fail-closed guards (ai-review): rt_vm_firmware emits NOTHING (not BIOS) on a failed/empty
 ##     dumpxml and errs toward EFI (a pflash loader is EFI); resolve_backend rejects a bogus
 ##     effective target (env-default typo); a marker-miss reprovision hint carries --target kvm.
 ##   - VBox byte-identical canary: with target=virtualbox the marker still goes via VBoxManage, and
-##     the results cell/lane string is unchanged (no hypervisor axis) -- publish_test.sh canaries that.
+##     the results cell/lane string is unchanged (no -kvm) -- publish_test.sh canaries that.
 ## Sources the REAL script define-only (EOF guard); no VM, no root.
 
 ## style-ok: R-003 -- 3-space indent to match the existing dm-release-run-tests siblings.
@@ -60,6 +62,10 @@ assert() {
       printf '%s\n' "FAIL: ${label}"
    fi
 }
+
+## Negative assertions as clean predicates (no `bash -c '! grep ...'` SC2016 dance).
+file_lacks() { ! grep --quiet --fixed-strings -- "$1" "$2"; }
+str_lacks()  { ! grep --quiet --ignore-case --fixed-strings -- "$1" <<< "$2"; }
 
 ## ---------------------------------------------------------------------------
 ## plumbing: default, parse, reject, resolve_backend, virsh_session
@@ -248,21 +254,30 @@ coreboot_rom=''
 ## honest WIP gates (SETUP_RC) + VBox byte-identical canary + IPC no-op
 ## ---------------------------------------------------------------------------
 
-## -- IMPORT define is WIP-gated under kvm (qcow2 GAP + pool 3d).
+## -- single-image IMPORT (kvm): the under-construction gate is GONE. A non-*.qcow2.libvirt.xz
+##    archive is rejected by the ingest (SETUP_RC); the full happy path (xz/qemu-img/virt-install
+##    stubs, both firmware legs, overlay) is kvm_boot_lane_test.sh.
 target='kvm'
 imp_rc=0; imp_out=''
 imp_out="$( rt_import_one_ova acct /path/disk.qcow2 somevm 2>&1 )" || imp_rc=$?
-assert "kvm import define is WIP-gated (SETUP_RC)" test "${imp_rc}" -eq 2
-assert "kvm import gate says 'under construction'" \
-   grep --quiet --fixed-strings -- 'under construction' <<< "${imp_out}"
+assert "kvm import rejects a non-.qcow2.libvirt.xz archive (SETUP_RC)" test "${imp_rc}" -eq 2
+assert "kvm import no longer says 'under construction'" \
+   str_lacks "under construction" "${imp_out}"
 
-## -- IMPORT path-injection guard: a comma/backslash/quote disk path is rejected BEFORE the gate.
+## -- the unified whonix PAIR import (4th arg = the workstation vm) stays WIP-gated under kvm.
+pair_rc=0; pair_out=''
+pair_out="$( rt_import_one_ova acct /path/x.qcow2.libvirt.xz somevm somews 2>&1 )" || pair_rc=$?
+assert "kvm unified PAIR import is WIP-gated (SETUP_RC)" test "${pair_rc}" -eq 2
+assert "kvm pair import gate says 'under construction'" \
+   grep --quiet --fixed-strings -- 'under construction' <<< "${pair_out}"
+
+## -- IMPORT path-injection guard: a comma/backslash/quote disk path is rejected BEFORE the ingest.
 for bad in '/a,b.qcow2' '/a\b.qcow2' "/a'b.qcow2"; do
    g_rc=0; g_out=''
    g_out="$( rt_import_one_ova acct "${bad}" somevm 2>&1 )" || g_rc=$?
    assert "kvm import rejects injection path '${bad}' (SETUP_RC)" test "${g_rc}" -eq 2
-   assert "kvm import injection message names virt-xml for '${bad}'" \
-      grep --quiet --fixed-strings -- 'virt-xml cannot carry' <<< "${g_out}"
+   assert "kvm import injection message names --disk for '${bad}'" \
+      grep --quiet --fixed-strings -- '--disk cannot carry' <<< "${g_out}"
 done
 
 ## -- PROVISION gate (kvm): both origins fail fast BEFORE any destructive step. Covers the official
@@ -285,47 +300,63 @@ assert "kvm kicksecure lane is WIP-gated before staging/publish (SETUP_RC)" test
 assert "kvm kicksecure gate says 'under construction'" \
    grep --quiet --fixed-strings -- 'under construction' <<< "${k_out}"
 
-## -- PUBLISH CHOKEPOINT (kvm): rt_publish_result must NOT write the results plane under kvm, even
-##    for a whonix lane that passed rt_whonix_pair_require. Override the real publisher with a
-##    recorder; a kvm publish leaves it unused, carries rc out via rt_effective_rc, and clears the
-##    one-shot evidence globals. This is the central guard covering EVERY lane (ai-review).
+## -- PUBLISH target axis (kvm): rt_publish_result now WRITES the plane under kvm as its OWN cell.
+##    Override the real publisher with an argv recorder and assert the reconciliation invariant: the
+##    SUBTREE NAME ($2, the token after RESULTS_ROOT) carries -kvm (filesystem `latest` hygiene), the
+##    --lane stays WITHOUT -kvm (clean -> grouping is run.target, mask lookup unchanged), and
+##    --target kvm reaches the emitter.
 publish_log="${stub_dir}/publish.log"
 true >| "${publish_log}"
 # shellcheck disable=SC2317  ## invoked indirectly by rt_publish_result
-image_test_results_publish() { printf '%s\n' "PUBLISHED: $*" >> "${publish_log}"; printf '%s\n' '/x'; }
+image_test_results_publish() { printf '%s\n' "$*" >> "${publish_log}"; printf '%s\n' '/x'; }
 target='kvm'
 interface='lxqt'
+firmware='bios'
 rt_lane_key='leak'
 rt_effective_rc=0
-rt_publish_result whonix 17.4.1 acct whonix-pair 2 '' >/dev/null 2>&1
-assert "kvm rt_publish_result does NOT write the results plane" test ! -s "${publish_log}"
-assert "kvm rt_publish_result carries rc out via rt_effective_rc" test "${rt_effective_rc}" -eq 2
+rt_publish_result whonix 17.4.1 acct whonix-pair 0 '' >/dev/null 2>&1
+assert "kvm rt_publish_result DOES write the results plane" test -s "${publish_log}"
+assert "kvm publish subtree name carries -kvm (before the version)" \
+   grep --quiet --fixed-strings -- 'whonix-lxqt-leak-bios-kvm-17-4-1' "${publish_log}"
+assert "kvm publish --lane stays clean (no -kvm)" \
+   grep --quiet --fixed-strings -- '--lane whonix-lxqt-leak-bios ' "${publish_log}"
+assert "kvm publish does NOT put -kvm on --lane" \
+   file_lacks "--lane whonix-lxqt-leak-bios-kvm" "${publish_log}"
+assert "kvm publish forwards --target kvm to the emitter" \
+   grep --quiet --fixed-strings -- '--target kvm' "${publish_log}"
 assert "kvm rt_publish_result consumes the one-shot lane key" test -z "${rt_lane_key}"
 
-## -- the kvm guard sits AFTER the blank/stuck shot gate: a broken capture (passing rc 0) must still
-##    bump rt_effective_rc to FAIL (an honest non-zero exit), with the publish still skipped. Stub the
-##    blank check to fire; the real shot gate runs because the shot arg is an existing, non-symlink dir.
+## -- the shot gate still applies under kvm: a broken capture (passing rc 0) bumps rt_effective_rc
+##    to FAIL (an honest non-zero), and the cell IS published (as a FAIL with the bad frame -- the
+##    axis no longer skips the publish). The real shot gate runs on an existing non-symlink dir.
 shot_dir="${stub_dir}/shots"
 install -d -- "${shot_dir}"
 true >| "${shot_dir}/20-gateway-booted.png"
 true >| "${publish_log}"
 target='kvm'
 interface='lxqt'
+firmware='bios'
 rt_lane_key='leak'
 rt_effective_rc=0
 IMAGE_BLANK_CHECK='false' IMAGE_DUP_CHECK='true' \
    rt_publish_result whonix 17.4.1 acct whonix-pair 0 "${shot_dir}" >/dev/null 2>&1
 assert "kvm shot gate still bumps rt_effective_rc to FAIL on a broken capture" \
    test "${rt_effective_rc}" -eq "${FAIL_RC}"
-assert "kvm broken-capture run still skips the publish" test ! -s "${publish_log}"
+assert "kvm broken-capture cell is still published (FAIL, not skipped)" test -s "${publish_log}"
 
-## target-conditional canary: under virtualbox the SAME call DOES reach the publisher (the guard is
-## kvm-only, not a blanket skip that would silently drop every vbox result too).
+## target-conditional canary: under virtualbox the subtree name has NO -kvm and NO --target kvm --
+## the VBox cell/lane is byte-identical to before the axis landed.
 true >| "${publish_log}"
 target='virtualbox'
+interface='lxqt'
+firmware='bios'
 rt_lane_key='leak'
 rt_publish_result whonix 17.4.1 acct whonix-pair 0 '' >/dev/null 2>&1
 assert "virtualbox rt_publish_result DOES write the results plane" test -s "${publish_log}"
+assert "virtualbox publish subtree name has NO -kvm" \
+   file_lacks "-kvm-17-4-1" "${publish_log}"
+assert "virtualbox publish forwards --target virtualbox" \
+   grep --quiet --fixed-strings -- '--target virtualbox' "${publish_log}"
 unset -f image_test_results_publish
 
 ## -- REPROVISION HINT (kvm): a marker-miss recovery hint carries --target kvm, so a pasted hint

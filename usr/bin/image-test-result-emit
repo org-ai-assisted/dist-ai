@@ -311,6 +311,9 @@ def parse_args(argv):
     parser.add_argument("--mode", required=True)
     parser.add_argument("--test-user", default="")
     parser.add_argument("--origin", required=True, choices=model.VALID_ORIGIN)
+    ## Hypervisor the run executed under (run.target axis). Default virtualbox so every existing
+    ## caller that omits it is byte-unchanged; the native-KVM lane passes --target kvm.
+    parser.add_argument("--target", default=model.TARGET_DEFAULT, choices=model.VALID_TARGET)
     parser.add_argument("--rc", required=True, type=int)
     parser.add_argument("--stage", default=model.STAGE_FINISHED, choices=model.VALID_STAGE)
     parser.add_argument("--generated-unix", type=int, default=None)
@@ -557,6 +560,7 @@ def main(argv):
             mode=args.mode,
             test_user=args.test_user,
             origin=args.origin,
+            target=args.target,
             rc=args.rc,
             generated_unix=generated_unix,
             stop_unix=stop_unix,

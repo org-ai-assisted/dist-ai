@@ -115,6 +115,29 @@ model.validate(_fw(True))
 check("validate accepts null/bool firmware.match", True)
 check("provenance origin preserved", built["provenance"]["origin"] == model.ORIGIN_DOWNLOADED)
 
+## run.target (the hypervisor axis). Omitted -> virtualbox (the only backend before this field),
+## so every existing caller is byte-unchanged. An explicit value is preserved. The producer
+## COERCES a bogus value to the safe default (never raises at construction); the UNTRUSTED-INPUT
+## rejection of a stored bad value is validate()'s job (below), mirroring firmware.match.
+check("build_result default target is virtualbox", built["run"]["target"] == model.TARGET_VIRTUALBOX)
+
+
+def _with_target(target):
+    return model.build_result(
+        run_id="tgt-1", lane="kicksecure-lxqt", version="18.2.3.5",
+        builder="dm-release-run", mode="calamares-install", origin=model.ORIGIN_DOWNLOADED,
+        rc=0, generated_unix=1700000000, stop_unix=1700000000,
+        steps=[_passed_step()], target=target,
+    )
+
+
+check("build_result preserves target=kvm", _with_target(model.TARGET_KVM)["run"]["target"] == model.TARGET_KVM)
+check("build_result coerces a bogus target to the default",
+      _with_target("qemu-but-not-a-target")["run"]["target"] == model.TARGET_VIRTUALBOX)
+## An OLD record predates run.target entirely; it must stay valid (-> virtualbox downstream).
+model.validate((lambda r: (r["run"].pop("target"), r)[1])(_with_target(model.TARGET_VIRTUALBOX)))
+check("validate accepts an absent run.target (old record)", True)
+
 
 def _tampered_summary():
     bad = model.build_result(
@@ -169,6 +192,10 @@ check_raises("validate refuses a run id with ..",
 ## An attachment NAME feeds the screenshot id -> golden path when a step has >1 shot.
 check_raises("validate refuses an escaping attachment name",
              lambda: _tamper(lambda r: r["steps"][0]["attachments"][0].__setitem__("name", "../../x")))
+## A STORED bad run.target (hand-edited / corrupt record) is NO-DATA, never coerced on the
+## consumer path -- so it can neither collapse onto nor mis-group a real cell.
+check_raises("validate refuses an invalid run.target",
+             lambda: _tamper(lambda r: r["run"].__setitem__("target", "qemu-but-not-a-target")))
 
 ## Malformed STRUCTURE (untrusted result.json) must raise ModelError, never an
 ## AttributeError/TypeError that escapes the consumer's catch and denies the site.

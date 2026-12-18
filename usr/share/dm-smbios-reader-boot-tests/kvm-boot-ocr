@@ -1,0 +1,163 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## Native-KVM boot-to-login/desktop SCREENSHOT+OCR verdict for a release disk image. The image
+## already booted under an imported qemu:///session domain (kvm-image-ingest.bsh + virt-install
+## --import); this polls the VGA framebuffer via `kvm-ctl-local <domain> shot` + tesseract OCR
+## until each expected milestone's text appears, saving the matched frame into a milestone
+## shot-dir (NN-<label>.png, the "full story" image_test_results_publish renders). Release images
+## ship the SMBIOS reader DISABLED, so the serial harness cannot drive them -- the screenshot is
+## the only boot signal; this is the KVM analogue of dm-smbios-reader-vbox's poll+OCR, REUSING
+## gui-drive.bsh's gui_wait_for/gui_ocr (one OCR implementation for both backends).
+##
+## Runs AS THE ACCOUNT that owns the domain (qemu:///session is per-$HOME). Exit 0 iff EVERY
+## milestone was reached; FAIL_RC (5) on the first timeout (gui_wait_for saves the stuck frame).
+
+## style-ok: R-003 -- 3-space indent to match the dm-smbios-reader-boot-tests siblings (gui-drive.bsh)
+
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+me="${0##*/}"
+SETUP_RC=2
+FAIL_RC=5
+
+## gui-drive.bsh requires these globals set before it is sourced/called:
+##   vm        -- the target domain (set per run from --domain)
+##   GUESTCTL  -- the console primitive (kvm-ctl-local); its path is resolved below
+##   target    -- kvm: selects gui-drive.bsh's keyboard-by-name seam
+##   TESSERACT -- the OCR binary
+##   FAIL_RC   -- die() exit on a GUI timeout
+# shellcheck disable=SC2034  ## read by the sourced gui-drive.bsh (kvm branch), not locally
+target='kvm'
+TESSERACT="${TESSERACT:-tesseract}"
+
+## kvm-ctl-local is this script's SIBLING; resolve it there, else the installed path. Overridable
+## (DM_KVM_CTL_LOCAL) so a unit test drives a recording stub.
+self_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
+if [ -n "${DM_KVM_CTL_LOCAL:-}" ]; then
+   GUESTCTL="${DM_KVM_CTL_LOCAL}"
+elif [ -x "${self_dir}/kvm-ctl-local" ]; then
+   GUESTCTL="${self_dir}/kvm-ctl-local"
+else
+   GUESTCTL='/usr/share/dm-smbios-reader-boot-tests/kvm-ctl-local'
+fi
+
+die() {
+   local code="$1"
+   shift
+   printf '%s\n' "${me}: ERROR: $*" >&2
+   exit "${code}"
+}
+
+# shellcheck source=./gui-drive.bsh
+source "${self_dir}/gui-drive.bsh"
+
+usage() {
+   cat >&2 <<EOF
+Usage: ${me} --domain NAME --shot-dir DIR --expect LABEL=REGEX [--expect LABEL=REGEX ...]
+             [--timeout SECONDS]
+
+  --domain   the running qemu:///session domain to screenshot (owned by this account).
+  --shot-dir an existing dir; each reached milestone is saved as NN-<label>.png (+ .ocr.txt).
+  --expect   a milestone LABEL=REGEX, REPEATABLE and ORDERED. LABEL is a safe filename component;
+             REGEX is a LOWERCASE ERE matched against the lowercased on-screen OCR text (so a
+             login prompt is e.g. login='kicksecure.*login|login:' and a desktop is desktop=...).
+  --timeout  per-milestone OCR poll budget in seconds (default 300).
+EOF
+   exit "${SETUP_RC}"
+}
+
+main() {
+   local shot_dir="" timeout=300
+   local -a labels=() regexes=()
+   vm=""
+   while [ "$#" -gt 0 ]; do
+      case "$1" in
+         --domain)
+            [ "$#" -ge 2 ] || usage
+            vm="$2"
+            shift 2
+            ;;
+         --shot-dir)
+            [ "$#" -ge 2 ] || usage
+            shot_dir="$2"
+            shift 2
+            ;;
+         --timeout)
+            [ "$#" -ge 2 ] || usage
+            timeout="$2"
+            shift 2
+            ;;
+         --expect)
+            [ "$#" -ge 2 ] || usage
+            case "$2" in
+               *=*)
+                  ;;
+               *)
+                  die "${SETUP_RC}" "--expect must be LABEL=REGEX, got '$2'"
+                  ;;
+            esac
+            labels+=( "${2%%=*}" )
+            regexes+=( "${2#*=}" )
+            shift 2
+            ;;
+         -h | --help)
+            usage
+            ;;
+         *)
+            die "${SETUP_RC}" "unknown argument: $1"
+            ;;
+      esac
+   done
+
+   [ -n "${vm}" ] || die "${SETUP_RC}" "--domain is required"
+   [ -n "${shot_dir}" ] || die "${SETUP_RC}" "--shot-dir is required"
+   [ -d "${shot_dir}" ] || die "${SETUP_RC}" "--shot-dir does not exist: ${shot_dir}"
+   [ "${#labels[@]}" -ge 1 ] || die "${SETUP_RC}" "at least one --expect LABEL=REGEX is required"
+   case "${timeout}" in
+      '' | *[!0-9]*)
+         die "${SETUP_RC}" "--timeout must be a whole number of seconds: '${timeout}'"
+         ;;
+   esac
+
+   local i label regex nn shot
+   for (( i = 0; i < ${#labels[@]}; i++ )); do
+      label="${labels[i]}"
+      regex="${regexes[i]}"
+      ## Label becomes a filename component the publisher turns into an attachment name; reject an
+      ## unsafe one up front (the publisher would skip it, silently losing the milestone).
+      case "${label}" in
+         '' | '.' | '..' | -* | *[!A-Za-z0-9._-]*)
+            die "${SETUP_RC}" "unsafe milestone label '${label}' (safe component: [A-Za-z0-9._-], no leading dash)"
+            ;;
+      esac
+      printf -v nn '%02d' "$(( i + 1 ))"
+      shot="${shot_dir}/${nn}-${label}.png"
+      ## gui_wait_for polls kvm-ctl-local shot + tesseract until REGEX matches (PASS) or TIMEOUT
+      ## elapses (die FAIL_RC, saving the stuck frame). Reuses the single shared OCR implementation.
+      gui_wait_for "${regex}" "${timeout}" "boot milestone '${label}' (/${regex}/)"
+      ## Save the matched frame into the full-story shot dir. A transient console-not-ready here is
+      ## a genuine capture failure for a milestone we just OCR'd, so fail the run rather than publish
+      ## a storyless pass.
+      "${GUESTCTL}" "${vm}" shot "${shot}" \
+         || die "${FAIL_RC}" "reached milestone '${label}' but could not capture its frame to '${shot}'"
+      ## Best-effort OCR evidence sidecar (no golden -> the publisher reads it as 'unvalidated',
+      ## never green at the content level -- honest). A failed OCR just omits the sidecar.
+      gui_ocr > "${shot}.ocr.txt" 2>/dev/null || true
+      [ -s "${shot}.ocr.txt" ] || safe-rm --force -- "${shot}.ocr.txt" 2>/dev/null || true
+      printf '%s\n' "${me}: reached '${label}' -> ${shot}"
+   done
+   printf '%s\n' "${me}: all ${#labels[@]} milestone(s) reached for domain '${vm}'"
+}
+
+main "$@"

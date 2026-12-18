@@ -46,14 +46,15 @@ NOW = 1_700_000_000
 WINDOW = site.DEFAULT_STALE_SECONDS
 
 
-def make_result(rc=0, stop_unix=NOW, stage=model.STAGE_FINISHED, environment=None):
+def make_result(rc=0, stop_unix=NOW, stage=model.STAGE_FINISHED, environment=None,
+                target=model.TARGET_VIRTUALBOX):
     step = model.make_step(name="r4", status=model.step_status_from_rc(rc), exit_code=rc)
     return model.build_result(
         run_id="kicksecure-lxqt-18-2-3-5-1",
         lane="kicksecure-lxqt", version="18.2.3.5", builder="dm-release-run",
         mode="calamares-install", origin=model.ORIGIN_DOWNLOADED,
         rc=rc, generated_unix=NOW, stop_unix=stop_unix, stage=stage,
-        steps=[step], environment=environment,
+        steps=[step], environment=environment, target=target,
     )
 
 
@@ -131,10 +132,24 @@ check("no STATUS_NEW in site", not hasattr(site, "STATUS_NEW"))
 check("no STATUS_CHANGED in site", not hasattr(site, "STATUS_CHANGED"))
 check("no needs_approval in site", not hasattr(site, "needs_approval"))
 
-## run_key groups the matrix.
+## run_key groups the matrix: now a 5-tuple with the hypervisor target as the trailing axis.
 key = site.run_key(make_result(0))
-check("run_key is (lane, version, builder, origin)",
-      key == ("kicksecure-lxqt", "18.2.3.5", "dm-release-run", model.ORIGIN_DOWNLOADED))
+check("run_key is (lane, version, builder, origin, target)",
+      key == ("kicksecure-lxqt", "18.2.3.5", "dm-release-run", model.ORIGIN_DOWNLOADED,
+              model.TARGET_VIRTUALBOX))
+
+## A KVM run and a VBox run that agree on lane/version/builder/origin get DISTINCT keys, so a
+## KVM publish never collapses onto / clobbers the VirtualBox cell.
+check("KVM vs VBox run_key differ on target alone",
+      site.run_key(make_result(0, target=model.TARGET_KVM))
+      != site.run_key(make_result(0, target=model.TARGET_VIRTUALBOX)))
+
+## An OLD record with no run.target key must coalesce onto the SAME group as an explicit
+## virtualbox run (TARGET_DEFAULT), so an old green and its first post-upgrade rerun stay one cell.
+_no_target = make_result(0)
+del _no_target["run"]["target"]
+check("absent-target run_key == explicit-virtualbox run_key",
+      site.run_key(_no_target) == site.run_key(make_result(0, target=model.TARGET_VIRTUALBOX)))
 
 ## css_class is stable.
 check("css_class(pass) is st-pass", site.css_class(site.STATUS_PASS) == "st-pass")

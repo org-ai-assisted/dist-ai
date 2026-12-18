@@ -121,6 +121,9 @@ check "json has version" "$(grep --quiet '"version": "18.2.3.5"' -- "${json}" &&
 check "json has mode" "$(grep --quiet '"mode": "calamares-install"' -- "${json}" && printf '%s' "true" || printf '%s' "false")"
 check "json has test_user" "$(grep --quiet '"test_user": "eph-inst-kicksecure-18-2-3-5"' -- "${json}" && printf '%s' "true" || printf '%s' "false")"
 check "json has origin downloaded" "$(grep --quiet '"origin": "downloaded"' -- "${json}" && printf '%s' "true" || printf '%s' "false")"
+## run.target DEFAULTS to virtualbox when --target is not passed (A1 producer default; an old
+## result.json simply lacks the key, read as virtualbox downstream).
+check "json target defaults to virtualbox" "$(grep --quiet '"target": "virtualbox"' -- "${json}" && printf '%s' "true" || printf '%s' "false")"
 check "json has verdict PASS" "$(grep --quiet '"verdict": "PASS"' -- "${json}" && printf '%s' "true" || printf '%s' "false")"
 check "json has expect token" "$(grep --quiet '"Kicksecure"' -- "${json}" && printf '%s' "true" || printf '%s' "false")"
 ## steps[] + per-step status + summary agreement (canary: old schema had no steps).
@@ -414,6 +417,34 @@ dangling_latest="${results_root}/whonix-dangling-18-2-3-5"
 mkdir --parents -- "${dangling_latest}"
 ln --symbolic -- 'missing-run-target' "${dangling_latest}/latest"
 check "localRepo: a dangling 'latest' symlink is caught as advanced (not masked by -e)" "$([ ! -e "${dangling_latest}/latest" ] && [ ! -L "${dangling_latest}/latest" ] && printf '%s' false || printf '%s' true)"
+
+## --target round-trip: the publisher forwards --target through to the emitter, which records it as
+## run.target. The caller (dm-release-run) builds a -kvm SUBTREE name; --lane stays clean. Here the
+## test plays the caller: a -kvm subtree name + a clean --lane + --target kvm, asserting the emitted
+## result.json carries run.target=kvm with the lane unchanged.
+kvm_shot="${work}/kvm-shot.png"
+printf '%s\n' "PNGDATA" > "${kvm_shot}"
+kvm_outdir="$(image_test_results_publish "${results_root}" \
+   "kicksecure-lxqt-bios-kvm-18-2-3-5" "eph-kvm-kicksecure" "boot" \
+   0 "${kvm_shot}" \
+   --lane kicksecure-lxqt-bios --version 18.2.3.5 --builder dm-release-run \
+   --origin built --target kvm --expect Kicksecure)"
+kvm_json="${kvm_outdir}/result.json"
+check "kvm target: result.json written" "$([ -f "${kvm_json}" ] && printf '%s' true || printf '%s' false)"
+check "kvm target: run.target is kvm" "$(grep --quiet '"target": "kvm"' -- "${kvm_json}" && printf '%s' true || printf '%s' false)"
+check "kvm target: lane stays clean (no -kvm)" "$(grep --quiet '"lane": "kicksecure-lxqt-bios"' -- "${kvm_json}" && printf '%s' true || printf '%s' false)"
+check "kvm target: origin built" "$(grep --quiet '"origin": "built"' -- "${kvm_json}" && printf '%s' true || printf '%s' false)"
+## The -kvm subtree is its OWN dir with its OWN latest (never the VBox cell's).
+check "kvm target: own subtree dir" "$([ -d "${results_root}/kicksecure-lxqt-bios-kvm-18-2-3-5" ] && printf '%s' true || printf '%s' false)"
+
+## An unknown --target is REJECTED by the emitter (argparse choices) -> the publish fails nonzero,
+## never silently coerced to virtualbox.
+bad_rc=0
+image_test_results_publish "${results_root}" \
+   "kicksecure-bad" "eph" "boot" 0 "${kvm_shot}" \
+   --lane kicksecure-lxqt --version 18.2.3.5 --builder dm-release-run \
+   --origin built --target qemu --expect Kicksecure >/dev/null 2>&1 || bad_rc=$?
+check "unknown --target rejected (nonzero publish)" "$([ "${bad_rc}" -ne 0 ] && printf '%s' true || printf '%s' false)"
 
 if [ "${failures}" -ne 0 ]; then
    printf '%s\n' "" "${failures} publish assertion(s) failed" >&2

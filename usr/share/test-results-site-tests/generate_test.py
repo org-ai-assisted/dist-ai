@@ -85,7 +85,7 @@ def write_png(path, color):
 
 
 def write_result(run_dir, run_id, lane, version, rc, stop_unix, step_name, shot_name,
-                 artifact_sha256=None, stdout_tail=""):
+                 artifact_sha256=None, stdout_tail="", target=model.TARGET_VIRTUALBOX):
     atts = []
     if shot_name:
         atts = [model.make_attachment("screenshot", "image/png", shot_name)]
@@ -98,7 +98,7 @@ def write_result(run_dir, run_id, lane, version, rc, stop_unix, step_name, shot_
         run_id=run_id, lane=lane, version=version, builder="dm-release-run",
         mode="calamares-install", origin=model.ORIGIN_DOWNLOADED, rc=rc,
         generated_unix=stop_unix, stop_unix=stop_unix, steps=[step],
-        provenance=provenance,
+        provenance=provenance, target=target,
     )
     os.makedirs(run_dir, exist_ok=True)
     with open(os.path.join(run_dir, "result.json"), "w", encoding="ascii") as handle:
@@ -135,6 +135,29 @@ def build_plane(root):
     write_result(a_dir, "kicksecure-lxqt-18-2-3-5-1", "kicksecure-lxqt", "18.2.3.5",
                  0, now, "calamares-install", "calamares-install.png",
                  stdout_tail="calamares: install complete\nLUKS unlock OK\nR4 installed boot OK\n")
+
+    ## TGTKVM: a native-KVM twin of run A -- SAME lane/version/builder/origin, target=kvm. The
+    ## hypervisor is a run_key axis, so this must be its OWN overview row (not collapse onto / clobber
+    ## A's VirtualBox cell), and its target column reads 'kvm'. Keystone of the target-axis change.
+    tk_dir = os.path.join(root, "kicksecure-lxqt-18-2-3-5-kvm", "20261006T000000Z")
+    write_png(os.path.join(tk_dir, "calamares-install.png"), (10, 120, 10))
+    write_result(tk_dir, "kicksecure-lxqt-kvm-18-2-3-5-1", "kicksecure-lxqt", "18.2.3.5",
+                 0, now, "calamares-install", "calamares-install.png",
+                 target=model.TARGET_KVM)
+
+    ## TGTOLD: an OLD record that predates run.target -> validate accepts it, and it renders a
+    ## 'virtualbox' target cell (never a blank). Written then stripped of its target line.
+    told_dir = os.path.join(root, "kicksecure-tgtold-18-2-3-5", "20261006T000000Z")
+    write_result(told_dir, "kicksecure-tgtold-18-2-3-5-1", "kicksecure-tgtold", "18.2.3.5",
+                 0, now, "verify-signature", None)
+    _rewrite(os.path.join(told_dir, "result.json"), '"target": "virtualbox",', "")
+
+    ## TGTBAD: a STORED invalid run.target -> validate drops it NO-DATA (never rendered with a
+    ## bogus target). Written valid then tampered to an out-of-enum value.
+    tbad_dir = os.path.join(root, "kicksecure-tgtbad-18-2-3-5", "20261006T000000Z")
+    write_result(tbad_dir, "kicksecure-tgtbad-18-2-3-5-1", "kicksecure-tgtbad", "18.2.3.5",
+                 0, now, "verify-signature", None)
+    _rewrite(os.path.join(tbad_dir, "result.json"), '"target": "virtualbox"', '"target": "qemu"')
 
     ## B: a second PASS lane with a shot -> also green (publishes its shot, no approval).
     b_dir = os.path.join(root, "kicksecure-cli-18-2-3-5", "20261006T000000Z")
@@ -574,6 +597,29 @@ pass_pos = matrix_sec.find("kicksecure-lxqt-18-2-3-5-1")  # run A (pass)
 check("overview lists the FAIL run before the PASS run",
       fail_pos != -1 and pass_pos != -1 and fail_pos < pass_pos)
 
+## TARGET axis (the hypervisor grouping dimension). The overview carries a 'target' column, and a
+## native-KVM run is its OWN row distinct from the VirtualBox run for the same lane/version -- a KVM
+## publish never collapses onto / clobbers the VBox cell. An old record (no run.target) reads
+## virtualbox; a stored bad target is dropped NO-DATA.
+check("overview has a target column header", "<th>target</th>" in overview)
+_a_rows = [r for r in matrix_sec.split("<tr>") if "kicksecure-lxqt-18-2-3-5-1/" in r]
+_k_rows = [r for r in matrix_sec.split("<tr>") if "kicksecure-lxqt-kvm-18-2-3-5-1/" in r]
+check("VBox run A and its KVM twin are TWO separate overview rows (not collapsed)",
+      len(_a_rows) == 1 and len(_k_rows) == 1)
+check("VBox run A row's target cell reads virtualbox",
+      bool(_a_rows) and "<td>virtualbox</td>" in _a_rows[0])
+check("KVM twin row's target cell reads kvm",
+      bool(_k_rows) and "<td>kvm</td>" in _k_rows[0])
+_told_rows = [r for r in matrix_sec.split("<tr>") if "kicksecure-tgtold-18-2-3-5-1/" in r]
+check("old record (no run.target) renders a virtualbox target cell (not blank)",
+      len(_told_rows) == 1 and "<td>virtualbox</td>" in _told_rows[0] and "st-nodata" not in _told_rows[0])
+## A dropped record renders NO-DATA under a DIR-derived id (like the MAL/escape cases), never
+## under its run.id with a bogus target.
+_tbad_page = os.path.join(out1, "kicksecure-tgtbad-18-2-3-5__20261006T000000Z", "index.html")
+check("stored invalid run.target is dropped NO-DATA (not rendered under its run.id)",
+      not os.path.isdir(os.path.join(out1, "kicksecure-tgtbad-18-2-3-5-1"))
+      and os.path.isfile(_tbad_page) and "st-nodata" in read(_tbad_page))
+
 ## The green run (A) page shows a screenshot and is green with NO golden-approval step;
 ## the text-only run (E) page has none.
 a_page = read(os.path.join(out1, "kicksecure-lxqt-18-2-3-5-1", "index.html"))
@@ -1000,10 +1046,14 @@ m1_atts = [model.make_attachment("welcome", "image/png", "01-welcome.png"),
 m1_step = model.make_step(name="calamares-install", status=model.step_status_from_rc(0),
                           exit_code=0, attachments=m1_atts)
 with open(os.path.join(m1, "result.json"), "w", encoding="ascii") as handle:
+    ## target=kvm: privacy masking keys off the LANE string, never the hypervisor, so a native-KVM
+    ## run of a masked lane must mask exactly as the VBox run does. Locks that the target axis did
+    ## NOT start suffixing the lane (which would silently drop the base-lane rects).
     handle.write(model.dumps(model.build_result(
         run_id="kicksecure-masked-18-2-3-5-1", lane="kicksecure-masked", version="18.2.3.5",
         builder="dm-release-run", mode="calamares-install", origin=model.ORIGIN_DOWNLOADED,
-        rc=0, generated_unix=EPOCH, stop_unix=EPOCH, steps=[m1_step])))
+        rc=0, generated_unix=EPOCH, stop_unix=EPOCH, steps=[m1_step],
+        target=model.TARGET_KVM)))
 ## Orphan OCR on a NON-masked lane: a .ocr.txt text attachment with NO matching image shot.
 m2 = os.path.join(mask_plane, "kicksecure-orphan-18-2-3-5", "20261006T000000Z")
 os.makedirs(m2, exist_ok=True)

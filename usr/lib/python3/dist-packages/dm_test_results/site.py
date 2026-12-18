@@ -134,9 +134,11 @@ def run_cell_status(result, now_unix, stale_seconds=DEFAULT_STALE_SECONDS):
 
 
 def run_key(result):
-    """The matrix grouping key: (lane, version, builder, provenance-origin). The
-    overview keeps the latest run per key; pruning keeps latest-per-key plus a
-    bounded recent history."""
+    """The matrix grouping key: (lane, version, builder, provenance-origin, target). The
+    overview keeps the latest run per key; pruning keeps latest-per-key plus a bounded recent
+    history. target (the hypervisor axis) keeps a KVM run in its own cell so it never clobbers
+    the VirtualBox run for the same lane/version/builder/origin; an absent target coalesces to
+    virtualbox so an old record and its first post-upgrade rerun stay one cell."""
     run = result.get("run") or {}
     prov = result.get("provenance") or {}
     return (
@@ -144,4 +146,5 @@ def run_key(result):
         run.get("version", ""),
         run.get("builder", ""),
         prov.get("origin", ""),
+        run.get("target", model.TARGET_DEFAULT),
     )

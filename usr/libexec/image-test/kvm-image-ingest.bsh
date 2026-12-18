@@ -1,0 +1,210 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## Ingest a derivative-maker disk image into a native-KVM boot test: decompress the
+## *.qcow2.libvirt.xz into a read-only BASE, lay a writable per-domain OVERLAY over it, and
+## virt-install --import it as the owning account for a screenshot+OCR boot-to-login/desktop run
+## (release images ship the SMBIOS reader DISABLED, so the serial harness cannot drive them). A
+## pure sourced library: defines functions only, no top-level strict-mode block (which would leak
+## into the sourcing script).
+##
+## Coexistence: every writer touches only ITS OWN overlay; the BASE stays pristine (qemu opens it
+## read-only via the overlay's backing link). UNIQUE domain names + own overlays let a run coexist
+## with other live qemu:///session domains without touching their names/disks/base.
+##
+## Binaries are overridable (QEMU_IMG/VIRT_INSTALL/XZ) so a unit test drives recording stubs with
+## nothing written to /usr -- mirrors dm-release-run's VBOXMANAGE/VIRSH seam. Formats are PINNED
+## everywhere (-f/-F/format=): an unpinned image format is auto-probed, and a crafted image's
+## backing/data pointer could then reach host files.
+##
+## style-ok: no-strict -- sourced-only fragment; a top-level 'set -o errexit'/'nounset'/'pipefail'
+## would leak into (and could kill) the sourcing shell.
+## style-ok: R-003 -- 3-space indent to match the image-test libexec siblings (results-publish.bsh)
+
+## Resolve the self-contained probe (refuses an image whose backing/data ref escapes to a host
+## path) from this lib's sibling, else the installed path. Overridable for a test stub.
+kvm_image_self_contained_bin() {
+   local self bin
+   if [ -n "${QEMU_IMAGE_SELF_CONTAINED:-}" ]; then
+      printf '%s\n' "${QEMU_IMAGE_SELF_CONTAINED}"
+      return 0
+   fi
+   self="$(readlink --canonicalize -- "${BASH_SOURCE[0]}")"
+   bin="$(dirname -- "${self}")/qemu-image-self-contained"
+   if [ -x "${bin}" ]; then
+      printf '%s\n' "${bin}"
+   else
+      printf '%s\n' '/usr/libexec/image-test/qemu-image-self-contained'
+   fi
+}
+
+## Decompress ARCHIVE (*.qcow2.libvirt.xz) into BASE_DIR as a read-only, account-READABLE qcow2
+## base. Idempotent: an already-staged base of non-zero size is reused (a frozen build is
+## immutable, so a present base is the same base). Keeps the compressed original (xz -k). Prints
+## the base path. Runs as root (the caller is root); the base is left root-owned + world-readable
+## so the unprivileged KVM account can open it as a backing file but never write it.
+##   $1 ARCHIVE  absolute path to the *.qcow2.libvirt.xz
+##   $2 BASE_DIR directory to stage the base into (created a+rX)
+kvm_ingest_base() {
+   local archive base_dir base
+   archive="$1"
+   base_dir="$2"
+   if [ -z "${archive}" ]; then
+      printf '%s\n' "kvm_ingest_base: empty archive path" >&2
+      return 2
+   fi
+   if [ -z "${base_dir}" ]; then
+      printf '%s\n' "kvm_ingest_base: empty base dir" >&2
+      return 2
+   fi
+   case "${archive}" in
+      *.qcow2.libvirt.xz)
+         ;;
+      *)
+         printf '%s\n' "kvm_ingest_base: expected a *.qcow2.libvirt.xz archive: ${archive}" >&2
+         return 2
+         ;;
+   esac
+   if [ ! -r "${archive}" ]; then
+      printf '%s\n' "kvm_ingest_base: archive not readable: ${archive}" >&2
+      return 2
+   fi
+
+   mkdir --parents -- "${base_dir}" || return 2
+   ## base = the archive basename minus the .xz suffix (a plain *.qcow2.libvirt, which IS a qcow2).
+   local name
+   name="$(basename -- "${archive}")"
+   base="${base_dir}/${name%.xz}"
+
+   if [ ! -s "${base}" ]; then
+      ## -k keeps the compressed original; -c + redirect writes the decompressed base to the exact
+      ## staged path (xz -d would place it beside the source, inside admin's 0700 home).
+      if ! "${XZ:-xz}" --decompress --keep --stdout -- "${archive}" > "${base}"; then
+         printf '%s\n' "kvm_ingest_base: xz decompress failed: ${archive}" >&2
+         safe-rm --force -- "${base}" 2>/dev/null || true
+         return 2
+      fi
+   fi
+   ## Read-only base, world-readable so the KVM account can open it as a backing file.
+   chmod 0444 -- "${base}" || return 2
+   chmod a+rx -- "${base_dir}" || return 2
+
+   ## A crafted base whose header points a data-file / nested backing at a host path would be
+   ## opened by qemu-nbd/qemu as the account; refuse anything not self-contained (no allowed
+   ## backing -- a base must reference only itself).
+   local probe
+   probe="$(kvm_image_self_contained_bin)"
+   if ! "${probe}" "${base}" qcow2; then
+      printf '%s\n' "kvm_ingest_base: base is not self-contained (external backing/data ref): ${base}" >&2
+      return 2
+   fi
+   printf '%s\n' "${base}"
+}
+
+## Create a writable per-domain OVERLAY over a read-only BASE, AS THE ACCOUNT (the overlay is
+## opened read-write by the account's qemu, so it must be account-owned + account-writable). The
+## backing link resolves OFF-disk by design (to BASE), so the self-contained probe is passed BASE
+## as the one allowed backing. Prints the overlay path.
+##   $1 BASE        the read-only base (from kvm_ingest_base)
+##   $2 ACCOUNT     the owning unprivileged account
+##   $3 OVERLAY_DIR account-writable dir to hold the overlay (created as the account)
+##   $4 NAME        the domain name (overlay basename)
+kvm_make_overlay() {
+   local base account overlay_dir name overlay probe
+   base="$1"
+   account="$2"
+   overlay_dir="$3"
+   name="$4"
+   if ! { [ -n "${base}" ] && [ -n "${account}" ] && [ -n "${overlay_dir}" ] && [ -n "${name}" ]; }; then
+      printf '%s\n' "kvm_make_overlay: usage BASE ACCOUNT OVERLAY_DIR NAME" >&2
+      return 2
+   fi
+   if ! sudo -u "${account}" -- test -r "${base}"; then
+      printf '%s\n' "kvm_make_overlay: base not readable by '${account}': ${base}" >&2
+      return 2
+   fi
+   sudo -u "${account}" -- mkdir --parents -- "${overlay_dir}" || return 2
+   overlay="${overlay_dir}/${name}.overlay.qcow2"
+   ## Drop any stale overlay for this exact name first (idempotent re-provision), then create a
+   ## fresh one. Both -f (overlay) and -F (backing) formats are PINNED.
+   sudo -u "${account}" -- safe-rm --force -- "${overlay}" 2>/dev/null || true
+   if ! sudo -u "${account}" -- "${QEMU_IMG:-qemu-img}" create -f qcow2 -b "${base}" -F qcow2 -- "${overlay}" >/dev/null; then
+      printf '%s\n' "kvm_make_overlay: qemu-img create failed for '${overlay}' over '${base}'" >&2
+      return 2
+   fi
+   ## The overlay must reference ONLY itself + the one pinned base; a crafted overlay header
+   ## pointing a data-file elsewhere is refused. Run as the account (it opens the overlay).
+   probe="$(kvm_image_self_contained_bin)"
+   if ! sudo -u "${account}" -- "${probe}" "${overlay}" qcow2 "${base}"; then
+      printf '%s\n' "kvm_make_overlay: overlay is not self-contained over the allowed base: ${overlay}" >&2
+      return 2
+   fi
+   printf '%s\n' "${overlay}"
+}
+
+## virt-install --import the OVERLAY as the owning ACCOUNT under qemu:///session, for the requested
+## FIRMWARE (bios = virt-install's SeaBIOS default; efi = add --boot uefi). Builds EVERY device at
+## create so nothing must be edited on a running domain. --connect qemu:///session is on the
+## command itself (not just the env) and it runs as the ACCOUNT, NOT root -- a root qemu:///session
+## domain is invisible to the session tools (resolve_owner / kvm-ctl-local).
+##   $1 ACCOUNT  owning account   $2 NAME domain name   $3 OVERLAY writable overlay disk
+##   $4 FIRMWARE bios|efi         $5 HOSTPORT loopback host port forwarded to guest ssh (22)
+kvm_virt_install() {
+   local account name overlay firmware hostport uri
+   account="$1"
+   name="$2"
+   overlay="$3"
+   firmware="$4"
+   hostport="$5"
+   uri="${LIBVIRT_DEFAULT_URI:-qemu:///session}"
+   ## The disk path becomes a comma-separated --disk shlex value; a comma/quote/backslash in it
+   ## would split the option. The caller controls the overlay path, but guard anyway (root-adjacent
+   ## argv built from a name).
+   case "${overlay}" in
+      *,* | *\\* | *"'"* | *'"'*)
+         printf '%s\n' "kvm_virt_install: overlay path carries a character --disk cannot carry: ${overlay}" >&2
+         return 2
+         ;;
+   esac
+   # shellcheck disable=SC2054  # commas are INSIDE quoted --disk/--network values, not array separators
+   local -a args=(
+      --connect "${uri}" --import --name "${name}"
+      --memory 8192 --vcpus 4
+      --osinfo detect=on,require=off
+      --disk "path=${overlay},format=qcow2,bus=sata"
+      --network "backend.type=passt,portForward0.proto=tcp,portForward0.address=127.0.0.1,portForward0.range0.start=${hostport},portForward0.range0.to=22"
+      --graphics vnc,listen=socket --video model.type=vga
+      --console pty,target_type=serial --noautoconsole
+   )
+   ## BIOS = virt-install's default (SeaBIOS); EFI = add --boot uefi. The MANDATORY both-firmware
+   ## coverage drives this with firmware=bios then firmware=efi.
+   case "${firmware}" in
+      efi | efi-secureboot | uefi)
+         args+=( --boot uefi )
+         ;;
+      bios)
+         ;;
+      *)
+         printf '%s\n' "kvm_virt_install: unknown firmware '${firmware}' (bios|efi)" >&2
+         return 2
+         ;;
+   esac
+   if ! sudo -u "${account}" -- "${VIRT_INSTALL:-virt-install}" "${args[@]}"; then
+      printf '%s\n' "kvm_virt_install: virt-install --import failed for '${name}'" >&2
+      return 2
+   fi
+}
+
+## Remove ONLY the per-domain overlay, AS THE ACCOUNT (it owns it). Never the base. Idempotent.
+##   $1 ACCOUNT   $2 OVERLAY
+kvm_remove_overlay() {
+   local account overlay
+   account="$1"
+   overlay="$2"
+   [ -n "${overlay}" ] || return 0
+   sudo -u "${account}" -- safe-rm --force -- "${overlay}" 2>/dev/null || true
+}
