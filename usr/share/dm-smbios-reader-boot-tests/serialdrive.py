@@ -113,6 +113,13 @@ class SerialSession:
     timeout cannot still run minutes through the probe plus a full per-command wait each.
     """
 
+    ## PER-PROCESS monotonic (class-level, NOT reset per session): the readiness-probe
+    ## sequence. Two sessions sharing one transport (or a reused pid across sessions in this
+    ## process) therefore never mint the same DMRDY token, so a stale reply left on the wire by
+    ## one session cannot be re-matched as readiness by another. Mutated via the class name so
+    ## `+= 1` writes the shared attribute, not a per-instance shadow.
+    _probe_seq = 0
+
     def __init__(self, child, timeout, log=None, clock=time.time):
         self._child = child
         self._timeout = timeout
@@ -134,11 +141,11 @@ class SerialSession:
         ## ...and per-COMMAND: each exec_line bumps this so its START/rc markers are unique,
         ## and a stale marker left in the buffer by an earlier command cannot be re-matched.
         self._exec_seq = 0
-        ## ...and per-PROBE: each _probe_shell_ready call bumps this so its readiness token is
-        ## unique. The console is PERSISTENT, so a prior probe's reply can linger in the accumulator
-        ## OR unread on the wire; a per-call token means a NEW probe never re-matches a stale one
-        ## (a second establish_root_shell, or login()'s detector after establish_root_shell).
-        self._probe_seq = 0
+        ## The per-PROBE readiness sequence is the PROCESS-MONOTONIC class attribute above (a
+        ## persistent console can hold a prior probe's reply in the accumulator OR unread on the
+        ## wire; a never-reused token means no probe -- in this or any other session on the same
+        ## transport -- re-matches a stale one, e.g. a second establish_root_shell or login()'s
+        ## detector after establish_root_shell).
 
     @classmethod
     def from_argv(cls, argv, timeout, log=None):
@@ -292,12 +299,13 @@ class SerialSession:
         (non-whitespace) output by then, bail: a guest emitting nothing (or only CR/LF framing
         noise) on ttyS0 (SMBIOS reader disabled, no console=ttyS0) will never answer, so probing
         to the full deadline only hangs. Returns bool."""
-        ## Unique per CALL: the persistent console can hold a prior probe's reply (in the
-        ## accumulator or still unread on the wire), so a constant token would let read_until's
-        ## buffer search re-match a STALE reply and report a dead/absent shell as ready. A bumped
-        ## token means this call's needle never matches an earlier call's reply.
-        self._probe_seq += 1
-        token = "DMRDY%d_%d" % (self._pid, self._probe_seq)
+        ## Unique per CALL and process-monotonic (class-level seq): the persistent console can
+        ## hold a prior probe's reply (in the accumulator or still unread on the wire), so a
+        ## constant token would let read_until's buffer search re-match a STALE reply and report a
+        ## dead/absent shell as ready. A never-reused token means no probe -- this call's, or
+        ## another session's on the same transport -- ever matches an earlier reply.
+        SerialSession._probe_seq += 1
+        token = "DMRDY%d_%d" % (self._pid, SerialSession._probe_seq)
         needle = "DM<>%s<>" % token
         compiled_fail = re.compile(fail_re) if fail_re is not None else None
         for _ in range(rounds):

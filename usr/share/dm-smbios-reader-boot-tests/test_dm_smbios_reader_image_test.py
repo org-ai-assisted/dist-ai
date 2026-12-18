@@ -611,7 +611,10 @@ class _FakeChild:
 
     def sendline(self, line):
         if "DM<>" in line and "printf" in line:
-            m = re.search(r"DMRDY\d+", line)
+            ## The readiness token is per-probe unique: DMRDY<pid>_<seq>. Echo the FULL token
+            ## (optional _<seq> suffix) -- capturing only DMRDY<pid> would answer a stale needle
+            ## and the session would wait out the probe for the real DMRDY<pid>_<seq>.
+            m = re.search(r"DMRDY\d+(?:_\d+)?", line)
             assert m is not None
             token = m.group(0)
             self.buf += "DM<>%s<>\n" % token

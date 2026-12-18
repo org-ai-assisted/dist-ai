@@ -1033,3 +1033,17 @@ def test_establish_root_shell_unique_token_ignores_stale_wire_reply():
     session = _session(con, timeout=600, clock=clock)
     assert session.establish_root_shell(rounds=1, probe_timeout=2) is True
     assert session.establish_root_shell(rounds=1, probe_timeout=2) is False
+
+
+def test_probe_token_process_monotonic_across_sessions_on_one_transport():
+    ## Canary (ai-review: codex/agy/grok). The readiness token must be unique across SESSIONS on a
+    ## shared transport, not just within one session: two SerialSessions over the same wire (same
+    ## pid) must not re-match each other's stale reply. Session 1 succeeds leaving a duplicate reply
+    ## on the wire; session 2 (shell no longer answering) must return False. RED if _probe_seq reset
+    ## per session -- both first probes would be DMRDY<pid>_1 and session 2 would match the stale one.
+    clock = _VirtualClock()
+    con = _FakeWireQueuedTokens(clock)
+    first = _session(con, timeout=600, clock=clock)
+    assert first.establish_root_shell(rounds=1, probe_timeout=2) is True
+    second = _session(con, timeout=600, clock=clock)
+    assert second.establish_root_shell(rounds=1, probe_timeout=2) is False
