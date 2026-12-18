@@ -21,13 +21,13 @@
 ##                                    marker; a key present -> unexpected_key_file.
 ##   - unexpected_key_file            delete the build-clean marker (a baked key
 ##                                    means the image is NOT clean), then 'die'.
-## The marker basename is the shared contract: this test, the subject and the
-## runtime check all read image_builtin_mok_absent_marker_basename from the one
-## fragment, so a rename cannot drift.
+## The marker basename 'image_built_without_mok' is the shared contract between
+## this test, the subject and the runtime check (check-image-builtin-mok); each
+## hardcodes the literal, and the drift-guard below pins it in the subject.
 ##
-## The path globals the test reassigns (legacy_dist_do_once_dir) and the fragment
-## variable are CONSUMED inside the sourced subject, across a boundary shellcheck
-## does not follow -- so its unused-variable warnings are false here.
+## The path global the test reassigns (legacy_dist_do_once_dir) is CONSUMED inside
+## the sourced subject, across a boundary shellcheck does not follow -- so its
+## unused-variable warnings are false here.
 # shellcheck disable=SC2034
 set -o errexit
 set -o nounset
@@ -57,8 +57,8 @@ if [ ! -r "${subject}" ]; then
    exit 1
 fi
 
-## The subject resolves check_runtime.bsh / log_run_die.sh / shim-signed-mok-setup /
-## legacy_dist_do_once_markers.bsh via HELPER_SCRIPTS_PATH.
+## The subject resolves check_runtime.bsh / log_run_die.sh / shim-signed-mok-setup
+## via HELPER_SCRIPTS_PATH.
 export HELPER_SCRIPTS_PATH="${HELPER_SCRIPTS_REPO:-}"
 export PATH="${real_hs_bindir}:${PATH}"
 
@@ -70,10 +70,10 @@ if ! has safe-rm; then
    exit 1
 fi
 
-## Drift-guard: the shared marker basename variable must be present in the subject,
-## else the gate drifted -- a hard error, not a silent pass.
-if ! grep --quiet --fixed-strings -- 'image_builtin_mok_absent_marker_basename' "${subject}"; then
-   printf '%s\n' "FATAL: subject '${subject}' no longer references image_builtin_mok_absent_marker_basename; it drifted." >&2
+## Drift-guard: the build-clean marker basename literal must be present in the
+## subject, else the gate drifted -- a hard error, not a silent pass.
+if ! grep --quiet --fixed-strings -- 'image_built_without_mok' "${subject}"; then
+   printf '%s\n' "FATAL: subject '${subject}' no longer references the image_built_without_mok marker; it drifted." >&2
    exit 1
 fi
 
@@ -127,11 +127,6 @@ for fn in check_no_builtin_mok_and_mark unexpected_key_file; do
       exit 1
    fi
 done
-if [ -z "${image_builtin_mok_absent_marker_basename:-}" ]; then
-   printf '%s\n' "FATAL: subject did not pull in image_builtin_mok_absent_marker_basename (fragment)" >&2
-   exit 1
-fi
-
 work="$(mktemp --directory)"
 cleanup() { safe-rm --recursive --force -- "${work}" || true; }
 trap cleanup EXIT
@@ -139,7 +134,7 @@ trap cleanup EXIT
 do_once="${work}/legacy/do_once"
 dkms="${work}/var/lib/dkms"
 shim_mok="${work}/var/lib/shim-signed/mok"
-marker="${do_once}/${image_builtin_mok_absent_marker_basename}"
+marker="${do_once}/image_built_without_mok"
 
 ## Redirect the subject's path globals at the temp tree. dkms_mok_variables_set
 ## honors the SHIM_SIGNED_MOK_SETUP_DKMS_MOK_DIR prefix -> keys under <prefix>/var/...

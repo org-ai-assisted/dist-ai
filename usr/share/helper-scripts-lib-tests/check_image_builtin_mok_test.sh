@@ -52,7 +52,7 @@ fi
 for sentinel in \
    ' is already enrolled' \
    '_version_1' \
-   'image_builtin_mok_absent_marker_basename'; do
+   'image_built_without_mok'; do
    if ! grep --quiet --fixed-strings -- "${sentinel}" "${subject}"; then
       printf '%s\n' "FATAL: sentinel '${sentinel}' not found in '${subject}'; it drifted -- update this test." >&2
       exit 1
@@ -69,15 +69,11 @@ if [ "$(type -t dkms_mok_variables_set)" != 'function' ]; then
    printf '%s\n' "FATAL: sourcing '${subject}' did not pull in 'dkms_mok_variables_set' (shim-signed-mok-setup)" >&2
    exit 1
 fi
-## The build-clean marker basename is the shared contract between the build and
-## the check. Source it directly so this test holds the SAME value the subject
-## does, and stays runnable (for the canary) against a subject lacking the gate.
-# shellcheck disable=SC1090,SC1091
-source "${HELPER_SCRIPTS_PATH:-}"/usr/libexec/helper-scripts/legacy_dist_do_once_markers.bsh
-if [ -z "${image_builtin_mok_absent_marker_basename:-}" ]; then
-   printf '%s\n' "FATAL: legacy_dist_do_once_markers.bsh set no 'image_builtin_mok_absent_marker_basename'" >&2
-   exit 1
-fi
+## The build-clean marker basename is the shared contract between the build
+## (initializer-dist 20_sanity_checks) and this check; each hardcodes the literal
+## 'image_built_without_mok'. Pin the same value here, and the sentinel above
+## guards the reader against a silent rename.
+image_builtin_mok_absent_marker_basename='image_built_without_mok'
 if ! has safe-rm; then
    printf '%s\n' "FATAL: safe-rm not on PATH" >&2
    exit 1
