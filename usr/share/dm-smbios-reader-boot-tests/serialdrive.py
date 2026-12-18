@@ -186,7 +186,7 @@ class SerialSession:
         caller's no-root-shell / failure diagnostic."""
         return self._accum[0]
 
-    def read_until(self, needle, timeout, regex=False):
+    def read_until(self, needle, timeout, regex=False, silent_deadline=None):
         """Read until 'needle' appears in the accumulated output, or the phase timeout or
         the overall deadline, whichever is first. Returns the re.Match (regex) / True
         (substring) / None on timeout|EOF.
@@ -199,9 +199,20 @@ class SerialSession:
            instead of blocking the whole timeout on a line nothing will ever be sent to.
         End-of-stream (pexpect.EOF, or a read-side connection-gone OSError) sets self._dead
         and falls through to one final buffer search, so a dead console both yields any
-        buffered match and stops every caller from probing/sending to it again."""
+        buffered match and stops every caller from probing/sending to it again.
+
+        silent_deadline (optional): give up early while the buffer holds NO meaningful
+        (non-whitespace) output past this wall-clock time -- the first-output window, honoured
+        on the poll cadence rather than only after the full phase timeout. It is LIFTED the
+        instant any non-whitespace byte lands, so a boot that speaks late still gets its full
+        phase budget to answer (the window bounds SILENCE, not a round that received output)."""
         import pexpect
         deadline = min(self._clock() + timeout, self._overall_deadline)
+        ## A NaN phase timeout must NOT disable the loop's deadline and spin forever: every
+        ## comparison with NaN is False, so `self._clock() >= deadline` would never fire. Treat it
+        ## as already expired. `deadline != deadline` is True only for NaN (no math import needed).
+        if deadline != deadline:
+            deadline = self._clock()
         pattern = re.compile(needle) if regex else None
         while True:
             if regex:
@@ -211,7 +222,13 @@ class SerialSession:
                     return match
             elif needle in self._accum[0]:
                 return True
-            if self._dead or self._clock() >= deadline:
+            now = self._clock()
+            if self._dead or now >= deadline:
+                return None
+            if (silent_deadline is not None and now >= silent_deadline
+                    and not self._accum[0].strip()):
+                ## Still no meaningful output past the first-output window -- a disabled-reader /
+                ## silent console. Give up now instead of waiting the full phase timeout.
                 return None
             try:
                 self._accum[0] += self._child.read_nonblocking(size=4096, timeout=1)
@@ -261,10 +278,10 @@ class SerialSession:
         a live shell's real OUTPUT matches, never the command echo. If fail_re is given
         and appears in the accumulated output, bail early: a rejected login re-prompts
         and never produces the token, so without this a bad login would burn every
-        round. If empty_output_deadline is set and the console has produced NO bytes at all
-        by then, bail: a guest emitting nothing on ttyS0 (SMBIOS reader disabled, no
-        console=ttyS0) will never answer, so probing to the full deadline only hangs. Returns
-        bool."""
+        round. If empty_output_deadline is set and the console has produced NO MEANINGFUL
+        (non-whitespace) output by then, bail: a guest emitting nothing (or only CR/LF framing
+        noise) on ttyS0 (SMBIOS reader disabled, no console=ttyS0) will never answer, so probing
+        to the full deadline only hangs. Returns bool."""
         token = "DMRDY%d" % self._pid
         needle = "DM<>%s<>" % token
         compiled_fail = re.compile(fail_re) if fail_re is not None else None
@@ -275,21 +292,17 @@ class SerialSession:
             ## Zero MEANINGFUL bytes on the console past the first-output window: a disabled-reader
             ## image (no console=ttyS0) or one emitting only CR/LF framing noise. Bail FAST and let
             ## the caller's diagnostic explain, rather than probing to the full deadline (then
-            ## resetting). Checked BEFORE the send/read so the window is honoured promptly (a small
-            ## DM_SMBIOS_READER_FIRST_OUTPUT_S means ~that many seconds, not a whole probe_timeout),
-            ## and `.strip()` matches no_root_shell_diagnostic's `not transcript.strip()` so the
-            ## fast-fail and the diagnostic share one definition of "no meaningful output".
+            ## resetting). `.strip()` matches no_root_shell_diagnostic's `not transcript.strip()` so
+            ## the fast-fail and the diagnostic share one definition of "no meaningful output".
             if (empty_output_deadline is not None and not self._accum[0].strip()
                     and self._clock() >= empty_output_deadline):
                 return False
             self.send_line("printf 'DM<>%%s<>\\n' %s" % token)
-            ## While still silent, bound this round's read by the first-output window so the
-            ## bail above fires near the deadline instead of overshooting by a full probe_timeout.
-            read_timeout = probe_timeout
-            if empty_output_deadline is not None and not self._accum[0].strip():
-                read_timeout = max(
-                    0.0, min(probe_timeout, empty_output_deadline - self._clock()))
-            if self.read_until(needle, read_timeout):
+            ## Pass the window to read_until so it bails as soon as the console is STILL silent
+            ## past it (a small DM_SMBIOS_READER_FIRST_OUTPUT_S is honoured promptly, not after a
+            ## whole probe_timeout) -- WITHOUT truncating a round that already received output: any
+            ## non-whitespace byte lifts the window and the probe gets its full probe_timeout.
+            if self.read_until(needle, probe_timeout, silent_deadline=empty_output_deadline):
                 return True
             if compiled_fail is not None and compiled_fail.search(self._accum[0]):
                 return False
@@ -305,8 +318,9 @@ class SerialSession:
 
         FAST-FAIL a SILENT console first: a release/production image ships the SMBIOS reader
         DISABLED, so no console=ttyS0 is injected and ZERO bytes ever reach the serial socket.
-        Bail in the bounded first-output window (any accumulated byte -- boot noise or the
-        probe echo -- cancels it) instead of probing to the full deadline then resetting.
+        Bail in the bounded first-output window (any accumulated MEANINGFUL (non-whitespace) byte
+        -- boot noise or the probe echo -- cancels it) instead of probing to the full deadline
+        then resetting.
 
         The DEFAULT window is the probe budget (rounds * probe_timeout) -- the same budget the
         probe loop would otherwise spend -- so the fast-fail is NEVER more aggressive than the
@@ -314,23 +328,27 @@ class SerialSession:
         out (the --test-console cmdline carries no earlycon/earlyprintk) is not false-FAILed.
         A VALID DM_SMBIOS_READER_FIRST_OUTPUT_S override (0 < x < inf) wins and may be smaller,
         for CI where the first-byte timing is known."""
+        ## Fresh-start probe: drop any buffer a PRIOR establish_root_shell left behind so its
+        ## (PID-only) readiness token is not re-matched now that read_until searches the buffer
+        ## before reading. In the real flow (one call per run_checks) the buffer is already empty.
+        self._accum[0] = ""
+        default_window = rounds * probe_timeout
         if first_output_timeout is None:
-            ## Default to the probe budget; a valid env override overrides it. Degrade gracefully
-            ## on a malformed/empty override (e.g. an exported-but-empty DM_SMBIOS_READER_FIRST_
-            ## OUTPUT_S) rather than crash with a ValueError -- the opaque-traceback class this
-            ## fast-fail removes.
-            default_window = rounds * probe_timeout
+            ## Default to the probe budget; a valid env override wins. Degrade gracefully on a
+            ## malformed/empty override (e.g. an exported-but-empty DM_SMBIOS_READER_FIRST_OUTPUT_S)
+            ## rather than crash with a ValueError -- the opaque-traceback class this fast-fail
+            ## removes.
             raw = os.environ.get("DM_SMBIOS_READER_FIRST_OUTPUT_S", "")
             try:
-                parsed = float(raw) if raw else default_window
+                first_output_timeout = float(raw) if raw else default_window
             except ValueError:
-                parsed = default_window
-            ## Reject nan/inf/<=0 as well as a non-numeric value: nan fails EVERY comparison, so
-            ## empty_output_deadline would never trip and a silent console would probe to the full
-            ## --timeout; inf never trips; <=0 bails on the first round. `0 < x < inf` is False for
-            ## nan (all nan comparisons are False), so no math import is needed.
-            first_output_timeout = (parsed if 0 < parsed < float("inf")
-                                    else default_window)
+                first_output_timeout = default_window
+        ## Validate the window from EITHER source (arg or env) uniformly -> reject nan/inf/<=0 to
+        ## the derived default: a caller's 0 would otherwise bail before any probe is sent; nan
+        ## fails EVERY comparison, so the window would never trip and a silent console would probe
+        ## to the full --timeout; inf never trips. `0 < x < inf` is False for nan (no math import).
+        if not 0 < first_output_timeout < float("inf"):
+            first_output_timeout = default_window
         return self._probe_shell_ready(
             rounds, probe_timeout,
             empty_output_deadline=self._clock() + first_output_timeout)

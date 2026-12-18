@@ -775,15 +775,132 @@ class _FakeSlowRootShell(_FakeGetty):
             self.buf += "DM<>%s<>\n" % match.group(0)
 
 
-def test_default_first_output_window_does_not_false_fail_slow_boot():
+def test_default_first_output_window_does_not_false_fail_slow_boot(monkeypatch):
     ## Cluster 5b canary. With the DEFAULT window derived from the probe budget (rounds*probe_timeout
     ## = 60*10 = 600s), a healthy boot that stays silent until t~250s and then answers still reaches
     ## a shell. RED on the pre-fix code: the fixed 180s default bailed False at ~180s, false-FAILing a
-    ## slow-but-healthy TCG boot. No env override -> the derived default is in force. Virtual clock.
-    assert "DM_SMBIOS_READER_FIRST_OUTPUT_S" not in os.environ
+    ## slow-but-healthy TCG boot. ISOLATE the env (delenv) so an ambient DM_SMBIOS_READER_FIRST_OUTPUT_S
+    ## in the operator/CI shell cannot perturb the derived-default path under test. Virtual clock.
+    monkeypatch.delenv("DM_SMBIOS_READER_FIRST_OUTPUT_S", raising=False)
     clock = _VirtualClock()
     con = _FakeSlowRootShell(os.getpid(), speak_at=250.0, clock=clock)
     session = _session(con, timeout=1800, clock=clock)
     assert session.establish_root_shell() is True
     ## It answered only after the old 180s window would have bailed.
     assert clock.now() >= 250.0, clock.now()
+
+
+def test_read_until_nan_timeout_returns_none_not_infinite_loop():
+    ## Canary (ai-review: codex/agy/grok). A NaN phase timeout must NOT spin forever: every
+    ## comparison with NaN is False, so the `while True` loop's `clock >= deadline` would never
+    ## fire and even the finite overall deadline is bypassed (min(clock+nan, overall) == nan).
+    ## read_until treats a NaN deadline as already expired and returns None. RED on the pre-fix
+    ## `while True` code: this call never returns (the test hangs).
+    class _Silent:
+        def send(self, data):
+            pass
+
+        def read_nonblocking(self, size=1, timeout=None):
+            raise pexpect.TIMEOUT("no data")
+
+    session = serialdrive.SerialSession(_Silent(), timeout=10)
+    assert session.read_until("never", float("nan")) is None
+
+
+def test_establish_root_shell_zero_first_output_timeout_falls_back():
+    ## Canary (ai-review: grok). A caller-supplied first_output_timeout must be validated like the
+    ## env override: 0 (or nan/inf) must NOT bail before any probe is sent. It falls back to the
+    ## derived default, so a LIVE shell still answers. RED on the pre-fix code: the <=0 reject ran
+    ## only on the env path (first_output_timeout is None), so an explicit 0 set the window to
+    ## "now" and establish_root_shell returned False before probing.
+    con = _FakeSlowRootShell(os.getpid(), speak_at=0.0, clock=None)
+    session = serialdrive.SerialSession(con, timeout=30)
+    assert session.establish_root_shell(first_output_timeout=0) is True
+
+
+class _FakeNoiseThenAnswer:
+    """Emits non-whitespace boot noise immediately, then answers the readiness probe only at
+    answer_at. Models a healthy-but-slow boot: the first-output window must be LIFTED by the boot
+    noise so the single probe round keeps its full probe_timeout for the late answer."""
+
+    def __init__(self, clock, answer_at):
+        self._clock = clock
+        self._answer_at = answer_at
+        self._noise_done = False
+        self._token = None
+        self._pending = ""
+
+    def send(self, data):
+        self._pending += data
+        while "\r" in self._pending:
+            line, _, self._pending = self._pending.partition("\r")
+            if "DM<>" in line and "printf" in line:
+                match = re.search(r"DMRDY\d+", line)
+                assert match is not None
+                self._token = match.group(0)
+
+    def read_nonblocking(self, size=1, timeout=None):
+        if not self._noise_done:
+            self._noise_done = True
+            return "[    0.000000] Linux version\n"
+        if self._token is not None and self._clock.now() >= self._answer_at:
+            tok, self._token = self._token, None
+            return "DM<>%s<>\n" % tok
+        self._clock.sleep(0.02)
+        raise pexpect.TIMEOUT("no data")
+
+
+def test_first_output_window_not_truncated_by_early_boot_noise(monkeypatch):
+    ## Canary (ai-review: agy/grok). Once a round receives real (non-whitespace) output, the
+    ## first-output window must be LIFTED so the probe gets its full probe_timeout to answer --
+    ## the window bounds SILENCE, not a round that received output. With a 5s window, boot noise
+    ## at t~0 and the probe answer at t=6 (inside probe_timeout=60), a SINGLE round must still
+    ## succeed. RED on the pre-fix code: read_timeout was clamped to the window for the whole
+    ## round even after the noise arrived, so the only probe was cut off at t=5 before the answer.
+    monkeypatch.setenv("DM_SMBIOS_READER_FIRST_OUTPUT_S", "5")
+    clock = _VirtualClock()
+    con = _FakeNoiseThenAnswer(clock, answer_at=6.0)
+    session = _session(con, timeout=600, clock=clock)
+    assert session.establish_root_shell(rounds=1, probe_timeout=60) is True
+
+
+class _FakeAnswersThenDead:
+    """Answers the readiness probe (a live shell), then its NEXT send raises BrokenPipeError
+    (transport died). Proves a second establish_root_shell does not re-match the first call's
+    stale PID-only token on the now-dead transport."""
+
+    def __init__(self):
+        self.die = False
+        self.buf = ""
+        self._pending = ""
+
+    def send(self, data):
+        if self.die:
+            raise BrokenPipeError(errno.EPIPE, "peer gone")
+        self._pending += data
+        while "\r" in self._pending:
+            line, _, self._pending = self._pending.partition("\r")
+            if "DM<>" in line and "printf" in line:
+                match = re.search(r"DMRDY\d+", line)
+                assert match is not None
+                self.buf += "DM<>%s<>\n" % match.group(0)
+
+    def read_nonblocking(self, size=1, timeout=None):
+        if self.buf:
+            chunk, self.buf = self.buf[:size], self.buf[size:]
+            return chunk
+        time.sleep(0.01)
+        raise pexpect.TIMEOUT("no data")
+
+
+def test_establish_root_shell_stale_token_not_matched_on_dead_transport():
+    ## Canary (ai-review: codex). read_until searches the buffer BEFORE reading and the readiness
+    ## token is PID-only, so a stale token left by a PRIOR establish_root_shell could be re-matched
+    ## even after the transport died. establish_root_shell clears the buffer at entry, so a second
+    ## call on a now-dead transport returns False, not a false True from the stale token. RED on
+    ## the pre-fix code: the second call matches the stale buffered token and returns True.
+    con = _FakeAnswersThenDead()
+    session = serialdrive.SerialSession(con, timeout=600)
+    assert session.establish_root_shell(rounds=1) is True
+    con.die = True
+    assert session.establish_root_shell(rounds=1) is False
