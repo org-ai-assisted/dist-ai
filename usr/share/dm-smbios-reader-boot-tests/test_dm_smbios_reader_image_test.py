@@ -1138,18 +1138,29 @@ def test_release_check9_sbom_opt_in():
     assert 'grep -q bomFormat' in cmd9, cmd9
 
 
-def test_release_check9_enable_fails_closed_when_undefined():
+def test_release_check9_enable_fails_closed_when_incomplete():
     ## A built-image lane REQUESTS check 9 via release_check_enable_sbom. If the library is
-    ## stale/partial (check 9 not defined), the opt-in must FAIL CLOSED (non-zero + diagnostic),
-    ## never splice a phantom 9 whose empty command passes trivially -- which would publish a
-    ## legacy-battery green as if check 9 ran. Canary: the pre-guard splice returned 0 here.
-    body = '; '.join([f'source "{RELEASE_CHECKS_BSH}"',
-                      'unset "RELEASE_CHECK_CMD[9]"',
-                      'release_check_enable_sbom'])
-    out = subprocess.run(['bash', '-c', body],
-                         capture_output=True, text=True, check=False)
-    assert out.returncode != 0, (out.returncode, out.stdout, out.stderr)
-    assert 'not fully defined' in out.stderr, out.stderr
+    ## stale/partial, the opt-in must FAIL CLOSED at the splice (non-zero + diagnostic), never
+    ## splice a 9 that would either run a no-op (empty/whitespace command -> trivial rc 0 ->
+    ## legacy-battery green as if check 9 ran) or crash release_check_one mid-battery on an
+    ## unbound array under nounset. Cover every array release_check_one reads for 9 without a
+    ## default, plus the whitespace-only command. Canary: the pre-guard splice returned 0 here.
+    perturbations = [
+        'unset "RELEASE_CHECK_CMD[9]"',
+        'RELEASE_CHECK_CMD[9]=" "',   # whitespace-only: a bare redirect, trivially rc 0
+        'unset "RELEASE_CHECK_SESSION[9]"',
+        'unset "RELEASE_CHECK_TIMEOUT[9]"',
+        'unset "RELEASE_CHECK_RETRIES[9]"',
+        'unset "RELEASE_CHECK_DESKTOP[9]"',
+        'unset "RELEASE_CHECK_DESC[9]"',
+    ]
+    for perturb in perturbations:
+        body = '; '.join([f'source "{RELEASE_CHECKS_BSH}"', perturb,
+                          'release_check_enable_sbom'])
+        out = subprocess.run(['bash', '-c', body],
+                             capture_output=True, text=True, check=False)
+        assert out.returncode != 0, (perturb, out.returncode, out.stdout, out.stderr)
+        assert 'not fully defined' in out.stderr, (perturb, out.stderr)
 
 
 ## --- target selection (public --target {auto,kvm,virtualbox}; internal resolve_backend) ---
