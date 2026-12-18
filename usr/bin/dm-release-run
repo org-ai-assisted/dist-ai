@@ -2539,7 +2539,15 @@ main() {
       fi
       [ "$(id -u)" -eq 0 ] || die "${SETUP_RC}" "must run as root (drops to the kvm account, publishes to the web root)"
       id "${kvm_account}" >/dev/null 2>&1 || die "${SETUP_RC}" "kvm boot account '${kvm_account}' does not exist (set KVM_BOOT_ACCOUNT)"
-      rt_require_account_unprivileged "${kvm_account}" kvm-boot
+      ## The kvm boot account is the operator's DESIGNATED qemu:///session owner (the same account
+      ## that already runs the host's other session domains), which legitimately holds passwordless
+      ## sudo for provisioning -- so the vbox eph-account unprivileged gate does NOT apply here. Only
+      ## refuse ROOT: a root qemu:///session domain is invisible to the session tools (resolve_owner
+      ## / kvm-ctl-local), so the boot would capture nothing and look stuck. Isolation is the
+      ## process-wide liveness + name-clash guard and per-domain overlays over read-only bases, not
+      ## account unprivilege.
+      [ "$(id -u "${kvm_account}")" -ne 0 ] \
+         || die "${SETUP_RC}" "kvm boot account '${kvm_account}' is root -- use the unprivileged qemu:///session owner (set KVM_BOOT_ACCOUNT)"
       local kvm_rc=0
       rt_lane_kvm_boot "${kvm_account}" "${version}" || kvm_rc=$?
       return "${kvm_rc}"

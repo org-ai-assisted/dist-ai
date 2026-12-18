@@ -54,6 +54,10 @@ assert() {
 ## Negative assertions as clean predicates (no `bash -c '! grep ...'` SC2016 dance).
 file_lacks() { ! grep --quiet --fixed-strings -- "$1" "$2"; }
 
+## The account the stubbed sudo drops to == this (unprivileged) test user. $USER is a login-shell
+## convenience and may be UNSET under nounset in CI/cron; id -un is the robust source.
+me_acct="$(id -un)"
+
 work="$(mktemp --directory --tmpdir dmrt-kvmboot.XXXXXX)"
 # shellcheck disable=SC2317  ## runs via the EXIT trap
 cleanup() { safe-rm --recursive --force -- "${work}"; }
@@ -170,7 +174,7 @@ assert "ingest reuse does NOT re-run xz" test ! -s "${XZ_LOG}"
 ## ---------------------------------------------------------------------------
 
 true >| "${QEMU_IMG_LOG}"; true >| "${PROBE_LOG}"
-overlay="$(kvm_make_overlay "${base}" "${USER}" "${overlay_dir}" somedom)"
+overlay="$(kvm_make_overlay "${base}" "${me_acct}" "${overlay_dir}" somedom)"
 assert "overlay path is <dir>/<name>.overlay.qcow2" test "${overlay}" = "${overlay_dir}/somedom.overlay.qcow2"
 assert "overlay create pins -f qcow2 -b BASE -F qcow2" \
    grep --quiet --fixed-strings -- "create -f qcow2 -b ${base} -F qcow2 -- ${overlay}" "${QEMU_IMG_LOG}"
@@ -184,7 +188,7 @@ assert "base still 0444 after overlay create" test "$(stat -c '%a' -- "${base}")
 ## ---------------------------------------------------------------------------
 
 true >| "${VIRT_INSTALL_LOG}"
-LIBVIRT_DEFAULT_URI='qemu:///session' kvm_virt_install "${USER}" dombios "${overlay}" bios 21000
+LIBVIRT_DEFAULT_URI='qemu:///session' kvm_virt_install "${me_acct}" dombios "${overlay}" bios 21000
 assert "virt-install bios: --import present" \
    grep --quiet --fixed-strings -- '--import' "${VIRT_INSTALL_LOG}"
 assert "virt-install bios: --disk path=OVERLAY,format=qcow2" \
@@ -195,13 +199,13 @@ assert "virt-install bios: connects qemu:///session" \
    grep --quiet --fixed-strings -- '--connect qemu:///session' "${VIRT_INSTALL_LOG}"
 
 true >| "${VIRT_INSTALL_LOG}"
-LIBVIRT_DEFAULT_URI='qemu:///session' kvm_virt_install "${USER}" domefi "${overlay}" efi 21001
+LIBVIRT_DEFAULT_URI='qemu:///session' kvm_virt_install "${me_acct}" domefi "${overlay}" efi 21001
 assert "virt-install efi: adds --boot uefi" \
    grep --quiet --fixed-strings -- '--boot uefi' "${VIRT_INSTALL_LOG}"
 
 ## an injection char in the overlay path is refused (rc 2), never passed to --disk.
 vi_rc=0
-kvm_virt_install "${USER}" domx "/a,b.overlay.qcow2" bios 21002 >/dev/null 2>&1 || vi_rc=$?
+kvm_virt_install "${me_acct}" domx "/a,b.overlay.qcow2" bios 21002 >/dev/null 2>&1 || vi_rc=$?
 assert "virt-install refuses an injection overlay path (rc 2)" test "${vi_rc}" -eq 2
 
 ## ---------------------------------------------------------------------------
@@ -216,7 +220,7 @@ rt_kvm_hostport='21100'
 firmware='bios'
 rt_kvm_overlay=''
 true >| "${VIRT_INSTALL_LOG}"
-rt_import_one_ova "${USER}" "${archive}" dist-ai-kvm-bios
+rt_import_one_ova "${me_acct}" "${archive}" dist-ai-kvm-bios
 assert "import(bios) records rt_kvm_overlay" test "${rt_kvm_overlay}" = "${overlay_dir}/dist-ai-kvm-bios.overlay.qcow2"
 assert "import(bios) virt-install names the domain" \
    grep --quiet --fixed-strings -- '--name dist-ai-kvm-bios' "${VIRT_INSTALL_LOG}"
@@ -226,13 +230,13 @@ assert "import(bios) virt-install has NO --boot uefi" \
 firmware='efi'
 rt_kvm_overlay=''
 true >| "${VIRT_INSTALL_LOG}"
-rt_import_one_ova "${USER}" "${archive}" dist-ai-kvm-efi
+rt_import_one_ova "${me_acct}" "${archive}" dist-ai-kvm-efi
 assert "import(efi) virt-install adds --boot uefi" \
    grep --quiet --fixed-strings -- '--boot uefi' "${VIRT_INSTALL_LOG}"
 
 ## the unified PAIR import (4th arg) stays WIP-gated under kvm (does not reach virt-install).
 pair_rc=0
-( rt_import_one_ova "${USER}" "${archive}" domgw domws ) >/dev/null 2>&1 || pair_rc=$?
+( rt_import_one_ova "${me_acct}" "${archive}" domgw domws ) >/dev/null 2>&1 || pair_rc=$?
 assert "import pair (kvm) is WIP-gated (SETUP_RC)" test "${pair_rc}" -eq 2
 
 ## ---------------------------------------------------------------------------
@@ -242,13 +246,13 @@ assert "import pair (kvm) is WIP-gated (SETUP_RC)" test "${pair_rc}" -eq 2
 ## clean ps (empty response) + systemd PID1 -> passes.
 true >| "${PS_RESPONSE}"
 lv_rc=0
-rt_kvm_host_liveness "${USER}" dist-ai-kvm-fresh || lv_rc=$?
+rt_kvm_host_liveness "${me_acct}" dist-ai-kvm-fresh || lv_rc=$?
 assert "liveness passes with no clash on a systemd host" test "${lv_rc}" -eq 0
 
 ## a process-wide qemu naming the domain -> REFUSE (SETUP_RC).
 printf '%s\n' "qemu-system-x86_64 -name guest=dist-ai-kvm-clash,debug-threads=on -machine q35" >| "${PS_RESPONSE}"
 cl_rc=0; cl_out=''
-cl_out="$( rt_kvm_host_liveness "${USER}" dist-ai-kvm-clash 2>&1 )" || cl_rc=$?
+cl_out="$( rt_kvm_host_liveness "${me_acct}" dist-ai-kvm-clash 2>&1 )" || cl_rc=$?
 assert "liveness refuses a process-wide domain-name clash (SETUP_RC)" test "${cl_rc}" -eq 2
 assert "liveness clash message says ALREADY running" \
    grep --quiet --fixed-strings -- 'ALREADY running' <<< "${cl_out}"
@@ -258,7 +262,7 @@ assert "liveness clash message says ALREADY running" \
 ## ---------------------------------------------------------------------------
 
 assert "base present before removal" test -f "${base}"
-kvm_remove_overlay "${USER}" "${overlay}"
+kvm_remove_overlay "${me_acct}" "${overlay}"
 assert "overlay removed" test ! -e "${overlay}"
 assert "base UNTOUCHED by overlay removal" test -f "${base}"
 assert "base still 0444 after removal" test "$(stat -c '%a' -- "${base}")" = '444'
@@ -320,7 +324,7 @@ LIBVIRT_DEFAULT_URI='qemu:///session'
 true >| "${PS_RESPONSE}"
 lane_rc=0
 IMAGE_BLANK_CHECK='true' IMAGE_DUP_CHECK='true' \
-   rt_lane_kvm_boot "${USER}" 2490-g7911fc2 >/dev/null 2>&1 || lane_rc=$?
+   rt_lane_kvm_boot "${me_acct}" 2490-g7911fc2 >/dev/null 2>&1 || lane_rc=$?
 assert "lane returns 0 when both legs boot to login" test "${lane_rc}" -eq 0
 assert "lane published exactly TWO cells (bios + efi)" test "$(wc -l < "${lane_pub_log}")" -eq 2
 assert "lane published the BIOS cell (-bios-kvm subtree)" \
