@@ -140,6 +140,17 @@ run_main --only-packages ''
 rc=0; [ "${MAIN_RC}" -eq 2 ] || rc=1
 check "--only-packages '' -> exit 2 (non-empty list required)" "${rc}"
 
+## --- inherited dist_build_only_packages must NOT leak into a normal build (no --only-packages) ---
+## dm-build-official-one's gate reads this var from the env, so a stray inherited value would
+## silently turn a full image build into a packages-only one (no image, misleading banner).
+export dist_build_only_packages=tb-updater
+run_main
+unset dist_build_only_packages
+rc=0; [ "$(cat -- "${DMBO_ONLYPKG}")" != "tb-updater" ] || rc=1
+check 'inherited dist_build_only_packages does NOT reach the build spine on a normal build' "${rc}"
+rc=0; [ "$(cat -- "${DMBO_FLAVORS}")" != "source" ] || rc=1
+check 'inherited dist_build_only_packages does NOT force the source pseudo-flavor on a normal build' "${rc}"
+
 printf '%s\n' "----"
 printf '%s\n' "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ]

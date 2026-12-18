@@ -607,6 +607,12 @@ main() {
    unset CI || true
    export dist_build_sign_and_tag=true
    export dist_build_target_arch="${arch}"
+   ## Clear any inherited dist_build_only_packages FIRST, so a stray value from the caller's
+   ## environment cannot silently turn a normal or --release-set build into a packages-only one
+   ## (dm-build-official-one's gate reads this var from the env). Re-exported just below ONLY for
+   ## --only-packages -- mirrors how flavors_list / dist_build_multi_target_list are cleared on the
+   ## paths that do not set them.
+   unset dist_build_only_packages || true
    if [ -n "${only_packages}" ]; then
       ## Packages-only: build the 'source' pseudo-flavor (dm-build-official-one Phase 2 package
       ## build) for just these packages and assemble NO image. dist_build_only_packages limits the
