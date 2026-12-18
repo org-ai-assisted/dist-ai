@@ -1126,10 +1126,16 @@ def test_release_check9_sbom_opt_in():
     ## Idempotent: a second opt-in does not duplicate 9.
     twice = _order_after('release_check_enable_sbom', 'release_check_enable_sbom').split()
     assert twice == enabled, twice
-    ## Check 9 asserts debsbom is installed AND derivative-sbom emits a non-empty SBOM.
+    ## Check 9 asserts debsbom is present AND derivative-sbom emits a CycloneDX SBOM.
+    ## command -v (not dpkg -s, which passes half-configured) + grep bomFormat (not
+    ## test -s, which passes a regressed '{}'); brace-grouped so the executor's redirect
+    ## captures the whole chain's diagnostics.
     cmd9 = _release_check_cmds()[9]
-    assert 'dpkg -s debsbom' in cmd9, cmd9
-    assert 'derivative-sbom' in cmd9, cmd9
+    assert cmd9.startswith('{ ') and cmd9.endswith('; }'), cmd9
+    assert 'command -v debsbom' in cmd9, cmd9
+    assert 'dpkg -s' not in cmd9, cmd9
+    assert 'derivative-sbom --out' in cmd9, cmd9
+    assert 'grep -q bomFormat' in cmd9, cmd9
 
 
 ## --- target selection (public --target {auto,kvm,virtualbox}; internal resolve_backend) ---

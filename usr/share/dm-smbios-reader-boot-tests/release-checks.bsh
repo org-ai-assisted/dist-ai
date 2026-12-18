@@ -83,12 +83,17 @@ declare -A RELEASE_CHECK_CMD=(
    [4]='curl --silent --fail --max-time 30 --output /dev/null https://deb.debian.org'
    [8]='systemcheck --cli --ci'
    ## dist-general-cli hard-Depends debsbom, and derivative-sbom (the 76_sbom runtime
-   ## tool) treats its presence as a system invariant. Assert debsbom is installed AND
-   ## derivative-sbom emits a non-empty CycloneDX SBOM. Runs unprivileged (reads the dpkg
-   ## db, writes the SBOM to a mktemp file). Runs IN the guest, so mktemp's temp dir is the
-   ## guest's; derivative-sbom redirects debsbom's stdout to the exact --out path, so the
-   ## mktemp name needs no .cdx.json suffix.
-   [9]='dpkg -s debsbom >/dev/null && sbom_f="$(mktemp)" && derivative-sbom --out "$sbom_f" && test -s "$sbom_f"'
+   ## tool) treats its presence as a system invariant. Assert debsbom is present AND
+   ## derivative-sbom emits a CycloneDX SBOM. command -v, NOT `dpkg -s` (which exits 0
+   ## for half-configured / unpacked / config-files too, false-passing a broken install).
+   ## grep the bomFormat marker, NOT `test -s`: it subsumes the non-empty check and
+   ## rejects a regressed emitter writing e.g. `{}` or non-CycloneDX. Runs unprivileged,
+   ## writing the SBOM to a mktemp file IN the guest; derivative-sbom redirects debsbom's
+   ## stdout to the exact --out path, so the mktemp name needs no .cdx.json suffix. Brace
+   ## group so the executor's `${cmd} > ...out 2>&1` captures the WHOLE chain's output --
+   ## a bare &&-list binds that redirect to the final command only, losing the real
+   ## diagnostic (dpkg/mktemp/derivative-sbom errors) on failure.
+   [9]='{ command -v debsbom >/dev/null && sbom_f="$(mktemp)" && derivative-sbom --out "$sbom_f" && grep -q bomFormat "$sbom_f"; }'
    [2]='grep -q boot-role=sysmaint /proc/cmdline'
    ## --yes: non-interactive apt (forwarded to apt-get). Without it a pending
    ## upgrade stalls at the [Y/n] prompt -> the check times out, never completing.
