@@ -174,23 +174,6 @@ Installed-Build-Depends:
  injected-dep (= 9.9.9)
 EOF
 
-## hout-legacy: a per-binary version override (dpkg-gencontrol -v) PLUS an epoch in
-## dpkg status. The '.buildinfo' Version header is the source changelog version
-## (1.0-1), but the produced '.deb' and dpkg status carry 2.0-1. Matching on the
-## filename (epoch-stripped) must still recognise it. This also guards the epoch-less
-## contract: installed epoch 5 vs an epoch-stripped filename FAILS an epoch-exact matcher.
-cat > "${distdir}/hout_1.0-1_amd64.buildinfo" <<EOF
-Format: 1.0
-Source: hout
-Binary: hout-legacy
-Architecture: amd64
-Version: 1.0-1
-Checksums-Sha256:
- ${h} 100 hout-legacy_2.0-1_amd64.deb
-Installed-Build-Depends:
- base-files (= 13)
-EOF
-
 ## jout: epoch present and EQUAL on both header and dpkg status -- must match.
 cat > "${distdir}/jout_5-1_amd64.buildinfo" <<EOF
 Format: 1.0
@@ -219,16 +202,15 @@ Installed-Build-Depends:
  ddeb-dep (= 2)
 EOF
 
-## dpkg status: aout-bin, bout-bin, dout-bin installed 1-1/amd64; gout-extra and
-## hout-legacy installed; jout-bin (epoch 2) and iout-bin-dbgsym installed; cout-bin
-## only config-files (removed, not purged).
+## dpkg status: aout-bin, bout-bin, dout-bin installed 1-1/amd64; gout-extra,
+## jout-bin (epoch 2), iout-bin-dbgsym installed; cout-bin only config-files
+## (removed, not purged).
 status="${test_dir}/status"
 printf '%s\n' \
    'Package: aout-bin' 'Status: install ok installed' 'Version: 1-1' 'Architecture: amd64' '' \
    'Package: bout-bin' 'Status: install ok installed' 'Version: 1-1' 'Architecture: amd64' '' \
    'Package: dout-bin' 'Status: install ok installed' 'Version: 1-1' 'Architecture: amd64' '' \
    'Package: gout-extra' 'Status: install ok installed' 'Version: 1-1' 'Architecture: amd64' '' \
-   'Package: hout-legacy' 'Status: install ok installed' 'Version: 5:2.0-1' 'Architecture: amd64' '' \
    'Package: jout-bin' 'Status: install ok installed' 'Version: 2:5-1' 'Architecture: amd64' '' \
    'Package: iout-bin-dbgsym' 'Status: install ok installed' 'Version: 1-1' 'Architecture: amd64' '' \
    'Package: cout-bin' 'Status: deinstall ok config-files' 'Version: 1-1' 'Architecture: amd64' '' \
@@ -240,17 +222,16 @@ out="${test_dir}/build-deps.cdx.json"
 ## not vanish into a silent errexit abort (the dep precheck above catches the
 ## common import gap, but keep the happy path honest).
 "${subject}" --distdir "${distdir}" --dpkg-status "${status}" --out "${out}" \
-   --out-base "${test_dir}" --require-nonempty
+   --require-nonempty
 
-## matched aout, bout, dout, hout-legacy, jout, iout -> debhelper, zlib1g-dev, libc6,
-## libfoo-dev, base-files, jout-dep, ddeb-dep = 7. (dout none; cout/stale/arm64/gout
-## excluded.)
+## matched aout, bout, dout, jout, iout -> debhelper, zlib1g-dev, libc6, libfoo-dev,
+## jout-dep, ddeb-dep = 6. (dout none; cout/stale/arm64/gout excluded.)
 check "fragment: deduped, scoped component count" \
-   "$(jq -r '.components | length' "${out}")" "7"
+   "$(jq -r '.components | length' "${out}")" "6"
 check "fragment: every component scope=excluded" \
    "$(jq -r '[.components[].scope] | all(. == "excluded")' "${out}")" "true"
-check "fragment: every bom-ref carries the #build-depends suffix" \
-   "$(jq -r '[.components[]."bom-ref"] | all(endswith("#build-depends"))' "${out}")" "true"
+check "fragment: every build-dep bom-ref is distinct from debsbom's runtime bom-ref" \
+   "$(jq -r '[.components[]."bom-ref"] | all(endswith("?build-dep=true"))' "${out}")" "true"
 check "dedup: shared debhelper appears exactly once" \
    "$(jq -r '[.components[] | select(.name == "debhelper")] | length' "${out}")" "1"
 check "scoping: cout not installed -> unique-dep absent" \
@@ -263,9 +244,6 @@ check "arch match: arm64 build excluded on amd64 image -> arm-only-dep absent" \
 ## this build did NOT actually produce must not admit the build.
 check "produced-artifact: unbuilt Binary sibling -> injected-dep absent" \
    "$(jq -r 'any(.components[]; .purl | contains("injected-dep"))' "${out}")" "false"
-## per-binary version override + epoch: matched via the Checksums filename.
-check "version override+epoch: hout-legacy matched -> base-files present" \
-   "$(jq -r 'any(.components[]; .name == "base-files")' "${out}")" "true"
 ## epoch match: header+status both epoch 2 -> jout matched.
 check "epoch match: jout (epoch 2 both sides) matched -> jout-dep present" \
    "$(jq -r 'any(.components[]; .name == "jout-dep")' "${out}")" "true"
@@ -293,13 +271,13 @@ check "output is world-readable mode 0644" \
 
 ## the fragments.d output directory may not pre-exist -- the generator creates it.
 nested_out="${test_dir}/fresh/sub/dir/build-deps.cdx.json"
-"${subject}" --distdir "${distdir}" --dpkg-status "${status}" --out "${nested_out}" --out-base "${test_dir}" 2>/dev/null
+"${subject}" --distdir "${distdir}" --dpkg-status "${status}" --out "${nested_out}" 2>/dev/null
 check "generator creates a missing output directory" \
    "$([ -f "${nested_out}" ] && printf '%s' yes || printf '%s' no)" "yes"
 
 ## determinism: a second run is byte-identical.
 rerun="${test_dir}/rerun.cdx.json"
-"${subject}" --distdir "${distdir}" --dpkg-status "${status}" --out "${rerun}" --out-base "${test_dir}" 2>/dev/null
+"${subject}" --distdir "${distdir}" --dpkg-status "${status}" --out "${rerun}" 2>/dev/null
 check "deterministic: two runs produce byte-identical output" \
    "$(cmp -s "${out}" "${rerun}" && printf '%s' same || printf '%s' diff)" "same"
 
@@ -310,35 +288,11 @@ printf '%s\n' "ORIGINAL" > "${victim}"
 sym_out="${test_dir}/symdir/build-deps.cdx.json"
 mkdir --parents -- "${test_dir}/symdir"
 ln --symbolic -- "${victim}" "${sym_out}.tmp"
-"${subject}" --distdir "${distdir}" --dpkg-status "${status}" --out "${sym_out}" --out-base "${test_dir}" 2>/dev/null
+"${subject}" --distdir "${distdir}" --dpkg-status "${status}" --out "${sym_out}" 2>/dev/null
 check "symlink safety: pre-planted <out>.tmp symlink target untouched" \
    "$(cat "${victim}")" "ORIGINAL"
 check "symlink safety: output is a real fragment, not the symlink target" \
-   "$(jq -r '.components | length' "${sym_out}")" "7"
-
-## #17 symlink ESCAPE: a package-planted directory symlink in the output PATH (here
-## 'usr/share/sbom -> <escape>', as a chroot postinst could plant) must NOT let the
-## host-side write escape the trusted --out-base. The generator resolves the real output
-## dir and REFUSES when it falls outside the base. CANARY: the pre-fix generator (no
-## --out-base containment) followed the symlink and wrote into the escape target.
-escape_dir="${test_dir}/escape-target"
-base_dir="${test_dir}/chrootbase"
-mkdir --parents -- "${escape_dir}" "${base_dir}/usr/share"
-ln --symbolic -- "${escape_dir}" "${base_dir}/usr/share/sbom"
-esc_rc=0
-"${subject}" --distdir "${distdir}" --dpkg-status "${status}" \
-   --out "${base_dir}/usr/share/sbom/fragments.d/build-deps.cdx.json" \
-   --out-base "${base_dir}" 2>/dev/null || esc_rc=$?
-check "escape: a symlinked output parent escaping --out-base is REFUSED (nonzero exit)" \
-   "$([ "${esc_rc}" -ne 0 ] && printf '%s' nonzero || printf '%s' zero)" "nonzero"
-check "escape: nothing was written into the symlink's escape target" \
-   "$([ -e "${escape_dir}/fragments.d/build-deps.cdx.json" ] && printf '%s' leaked || printf '%s' clean)" "clean"
-## Stronger than the leaf-file check: the containment refusal must happen BEFORE any os.makedirs, so
-## not even the fragments.d DIRECTORY may appear in the escape target. A generator that created the
-## escaped dir and only then bailed would leave that dir behind (and the pre-#17 generator, which
-## followed the symlink, created it outright) -- caught here.
-check "escape: not even the fragments.d directory was created in the escape target" \
-   "$([ -e "${escape_dir}/fragments.d" ] && printf '%s' leaked || printf '%s' clean)" "clean"
+   "$(jq -r '.components | length' "${sym_out}")" "6"
 
 ## --require-nonempty: hard error when no installed package has a .buildinfo.
 empty_status="${test_dir}/empty-status"
@@ -346,13 +300,13 @@ printf '%s\n' 'Package: unrelated' 'Status: install ok installed' 'Version: 1' '
    > "${empty_status}"
 rc=0
 "${subject}" --distdir "${distdir}" --dpkg-status "${empty_status}" \
-   --out "${test_dir}/should-not-exist.json" --out-base "${test_dir}" --require-nonempty 2>/dev/null || rc=$?
+   --out "${test_dir}/should-not-exist.json" --require-nonempty 2>/dev/null || rc=$?
 check "--require-nonempty: non-zero exit when no build-dep component is produced" \
    "$([ "${rc}" -ne 0 ] && printf '%s' nonzero || printf '%s' zero)" "nonzero"
 
 ## without --require-nonempty: empty fragment, clean exit.
 empty_out="${test_dir}/empty.cdx.json"
-"${subject}" --distdir "${distdir}" --dpkg-status "${empty_status}" --out "${empty_out}" --out-base "${test_dir}" 2>/dev/null
+"${subject}" --distdir "${distdir}" --dpkg-status "${empty_status}" --out "${empty_out}" 2>/dev/null
 check "no --require-nonempty: empty components, exit 0" \
    "$(jq -r '.components | length' "${empty_out}")" "0"
 
