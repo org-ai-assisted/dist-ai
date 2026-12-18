@@ -56,7 +56,7 @@ jobs:
           persist-credentials: false
 
       - name: Install apt deps
-        uses: org-ai-assisted/developer-meta-files/.github/actions/install-deps@master
+        uses: org-ai-assisted/developer-meta-files/.github/actions/install-deps@ai
         with:
           ## The suite drives the REAL discovery, which runs pytest per file;
           ## safe-rm cleans the fixture dir. No install-self: it runs dist-ai's own

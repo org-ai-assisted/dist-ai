@@ -60,7 +60,7 @@ jobs:
           persist-credentials: false
 
       - name: Install apt deps
-        uses: org-ai-assisted/developer-meta-files/.github/actions/install-deps@master
+        uses: org-ai-assisted/developer-meta-files/.github/actions/install-deps@ai
         with:
           ## The compare lib + generator need Pillow (normalize + lossless webp) and
           ## numpy (pixel diff); safe-rm is used by the suite harness. No install-self:
