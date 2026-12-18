@@ -5,18 +5,23 @@
 
 ## AI-Assisted
 
-## Ingest a derivative-maker disk image into a native-KVM boot test: decompress the
-## *.qcow2.libvirt.xz into a read-only BASE, lay a writable per-domain OVERLAY over it, and
-## virt-install --import it as the owning account for a screenshot+OCR boot-to-login/desktop run
-## (release images ship the SMBIOS reader DISABLED, so the serial harness cannot drive them). A
-## pure sourced library: defines functions only, no top-level strict-mode block (which would leak
-## into the sourcing script).
+## Ingest a derivative-maker disk image into a native-KVM boot test: unpack the *.qcow2.libvirt.xz
+## (a tar.xz carrying the disk(s) + the shipped libvirt domain XML) into a read-only BASE, lay a
+## writable per-domain OVERLAY over it, and FAITHFULLY reproduce the documented KVM install --
+## `virsh define` the SHIPPED domain XML as the owning account -- for a screenshot+OCR
+## boot-to-login/desktop run (release images ship the SMBIOS reader DISABLED, so the serial harness
+## cannot drive them). Defining the shipped XML (vs hand-rolled virt-install flags) is the whole
+## point: the guest gets the EXACT hardware the image is built for, which cannot drift. A pure
+## sourced library: defines functions only, no top-level strict-mode block (which would leak into
+## the sourcing script).
 ##
 ## Coexistence: every writer touches only ITS OWN overlay; the BASE stays pristine (qemu opens it
-## read-only via the overlay's backing link). UNIQUE domain names + own overlays let a run coexist
-## with other live qemu:///session domains without touching their names/disks/base.
+## read-only via the overlay's backing link). UNIQUE domain names (domrename off the shipped name) +
+## own overlays let a run coexist with other live qemu:///session domains without touching their
+## names/disks/base. Cells run SEQUENTIALLY (torn down before the next), so the shipped XML's fixed
+## Whonix GW<->WS UDP-tunnel ports do not collide across cells.
 ##
-## Binaries are overridable (QEMU_IMG/VIRT_INSTALL/XZ) so a unit test drives recording stubs with
+## Binaries are overridable (QEMU_IMG/VIRSH/VIRT_XML/TAR) so a unit test drives recording stubs with
 ## nothing written to /usr -- mirrors dm-release-run's VBOXMANAGE/VIRSH seam. Formats are PINNED
 ## everywhere (-f/-F/format=): an unpinned image format is auto-probed, and a crafted image's
 ## backing/data pointer could then reach host files.
@@ -63,10 +68,11 @@ kvm_image_format_for() {
 ## Pick the single inner disk from an extracted image dir: first *.qcow2/*.raw by sorted name (the
 ## same selection dm-smbios-reader-boot-run makes). Prints the path; non-zero when none is present.
 kvm_ingest_find_disk() {
-   local dir list disk
+   local dir disk
    dir="$1"
-   list="$(find "${dir}" -type f \( -name '*.qcow2' -o -name '*.raw' \) | LC_ALL=C sort)"
-   disk="${list%%$'\n'*}"
+   ## NUL-delimited: an inner filename containing a newline must not split into a wrong (shorter)
+   ## path that a later chmod / qemu-img backing-ref would then act on. Take the first sorted entry.
+   disk="$(find "${dir}" -type f \( -name '*.qcow2' -o -name '*.raw' \) -print0 | LC_ALL=C sort -z | head -z -n 1 | tr -d '\0')"
    [ -n "${disk}" ] || return 1
    printf '%s\n' "${disk}"
 }
@@ -80,7 +86,7 @@ kvm_ingest_find_disk() {
 ##   $1 ARCHIVE  absolute path to the *.qcow2.libvirt.xz
 ##   $2 BASE_DIR parent directory to stage the per-image base subdir into (created a+rX)
 kvm_ingest_extract() {
-   local archive base_dir stem dir
+   local archive base_dir stem dir tmp
    archive="$1"
    base_dir="$2"
    if [ -z "${archive}" ]; then
@@ -106,68 +112,109 @@ kvm_ingest_extract() {
    stem="$(basename -- "${archive}")"
    stem="${stem%.qcow2.libvirt.xz}"
    dir="${base_dir}/${stem}"
-   mkdir --parents -- "${dir}" || return 2
-   ## Reuse an already-extracted tree (immutable frozen build); else unpack the tar.xz.
-   if ! kvm_ingest_find_disk "${dir}" >/dev/null; then
-      if ! "${TAR:-tar}" --extract --xz --file "${archive}" --directory "${dir}"; then
+   mkdir --parents -- "${base_dir}" || return 2
+   chmod a+rx -- "${base_dir}" || return 2
+   ## ${dir} exists ONLY after a COMPLETE extraction (atomic rename below), so its mere presence is
+   ## the completion marker -- a partial/interrupted tree is never reused (it was left under a
+   ## .extract.* temp and dropped). A frozen build is immutable, so a present ${dir} is reused as-is.
+   if [ ! -d "${dir}" ]; then
+      tmp="$(mktemp --directory --tmpdir="${base_dir}" ".extract.${stem}.XXXXXX")" || return 2
+      ## Running as root, DO NOT restore the archive's ownership or permissions
+      ## (--no-same-owner/--no-same-permissions): a crafted member must not land as a setuid-root
+      ## binary / a device node in the world-traversable base. (The disks are re-chmod'd 0444 by
+      ## kvm_ingest_stage_disk regardless.)
+      if ! "${TAR:-tar}" --extract --xz --no-same-owner --no-same-permissions \
+         --file "${archive}" --directory "${tmp}"; then
+         safe-rm --recursive --force -- "${tmp}" 2>/dev/null || true
          printf '%s\n' "kvm_ingest_extract: tar extract failed: ${archive}" >&2
          return 2
       fi
+      if ! kvm_ingest_find_disk "${tmp}" >/dev/null; then
+         safe-rm --recursive --force -- "${tmp}" 2>/dev/null || true
+         printf '%s\n' "kvm_ingest_extract: no inner *.qcow2/*.raw disk in ${archive}" >&2
+         return 2
+      fi
+      chmod a+rx -- "${tmp}" || return 2
+      ## Atomic publish. If a concurrent run already published ${dir}, our rename fails -> drop the
+      ## temp and reuse theirs (a mv onto an existing directory does not merge).
+      if ! mv --no-target-directory -- "${tmp}" "${dir}" 2>/dev/null; then
+         safe-rm --recursive --force -- "${tmp}" 2>/dev/null || true
+         if [ ! -d "${dir}" ]; then
+            printf '%s\n' "kvm_ingest_extract: could not publish extracted tree to ${dir}" >&2
+            return 2
+         fi
+      fi
    fi
-   chmod a+rx -- "${base_dir}" "${dir}" || return 2
+   chmod a+rx -- "${dir}" || return 2
    printf '%s\n' "${dir}"
 }
 
-## Stage a single already-extracted inner DISK as a read-only, account-READABLE base and prove it
-## self-contained as its pinned format; print the disk path. A crafted header pointing a data-file /
-## nested backing at a host path would be opened by qemu-nbd/qemu as the account, so a disk whose
-## refs escape to a host path is refused (no allowed backing -- a base references only itself).
+## Stage a single already-extracted inner DISK as a read-only (0444), account-READABLE base and
+## prove it self-contained as its pinned format; print the disk path. A crafted header pointing a
+## data-file / nested backing at a host path would be opened by qemu as the account, so a disk
+## whose refs escape to a host path is refused (no allowed backing -- a base references only itself).
+##   $1 ACCOUNT  the unprivileged account the probe (and later qemu) runs as   $2 DISK
 kvm_ingest_stage_disk() {
-   local disk fmt probe
-   disk="$1"
+   local account disk fmt probe
+   account="$1"
+   disk="$2"
+   [ -n "${account}" ] || {
+      printf '%s\n' "kvm_ingest_stage_disk: empty account" >&2
+      return 2
+   }
    [ -n "${disk}" ] || {
       printf '%s\n' "kvm_ingest_stage_disk: empty disk path" >&2
       return 2
    }
    fmt="$(kvm_image_format_for "${disk}")" || return 2
    chmod 0444 -- "${disk}" || return 2
+   ## Run the probe AS THE ACCOUNT, not root: qemu-img opens the disk (and would open any crafted
+   ## backing/data ref) BEFORE the ref is rejected, so a ref at a FIFO / device / root-only path must
+   ## be opened with the account's (unprivileged) rights, never root's. Mirrors kvm_make_overlay.
    probe="$(kvm_image_self_contained_bin)"
-   if ! "${probe}" "${disk}" "${fmt}"; then
+   if ! sudo -u "${account}" -- "${probe}" "${disk}" "${fmt}"; then
       printf '%s\n' "kvm_ingest_stage_disk: not self-contained (external backing/data ref): ${disk}" >&2
       return 2
    fi
    printf '%s\n' "${disk}"
 }
 
-## Extract ARCHIVE and stage EVERY inner disk read-only; print them one per line, sorted by name. A
-## single-image archive (Kicksecure) yields one disk; a Whonix archive yields the Gateway + the
-## Workstation disk (the pair ships in one tar.xz). Prints nothing + fails when no disk is present.
-##   $1 ARCHIVE  $2 BASE_DIR
+## Extract ARCHIVE and stage EVERY inner disk read-only AS THE ACCOUNT; print them one per line,
+## sorted by name. A single-image archive (Kicksecure) yields one disk; a Whonix archive yields the
+## Gateway + the Workstation disk (the pair ships in one tar.xz). Prints nothing + fails when no
+## disk is present. NUL-delimited internally so a newline in an inner filename cannot split a path.
+##   $1 ARCHIVE  $2 BASE_DIR  $3 ACCOUNT
 kvm_ingest_disks() {
-   local archive base_dir dir list disk any
+   local archive base_dir account dir disk any
    archive="$1"
    base_dir="$2"
+   account="$3"
    dir="$(kvm_ingest_extract "${archive}" "${base_dir}")" || return 2
-   list="$(find "${dir}" -type f \( -name '*.qcow2' -o -name '*.raw' \) | LC_ALL=C sort)"
-   if [ -z "${list}" ]; then
+   any=0
+   while IFS= read -r -d '' disk; do
+      [ -n "${disk}" ] || continue
+      ## stage_disk prints the staged path on success -- that IS this function's per-disk output.
+      kvm_ingest_stage_disk "${account}" "${disk}" || return 2
+      any=1
+   done < <(find "${dir}" -type f \( -name '*.qcow2' -o -name '*.raw' \) -print0 | LC_ALL=C sort -z)
+   if [ "${any}" -ne 1 ]; then
       printf '%s\n' "kvm_ingest_disks: no *.qcow2/*.raw disk inside ${archive}" >&2
       return 2
    fi
-   any=0
-   while IFS= read -r disk; do
-      [ -n "${disk}" ] || continue
-      kvm_ingest_stage_disk "${disk}" || return 2
-      any=1
-   done <<< "${list}"
-   [ "${any}" -eq 1 ] || return 2
 }
 
 ## Single-image convenience: extract ARCHIVE and print the FIRST inner disk (staged read-only). Used
 ## where exactly one disk is expected (Kicksecure); a pair archive is driven via kvm_ingest_disks.
-##   $1 ARCHIVE  $2 BASE_DIR
+##   $1 ARCHIVE  $2 BASE_DIR  $3 ACCOUNT
 kvm_ingest_base() {
    local -a disks=()
-   mapfile -t disks < <(kvm_ingest_disks "$1" "$2") || return 2
+   local out
+   ## Capture via command substitution so kvm_ingest_disks's EXIT STATUS propagates (`mapfile < <(
+   ## ... )` would mask it -- mapfile itself succeeds, so a failed/empty ingest would slip through
+   ## as a bogus base). On success `out` holds >=1 newline-separated disk paths (non-empty).
+   out="$(kvm_ingest_disks "$1" "$2" "$3")" || return 2
+   [ -n "${out}" ] || return 2
+   mapfile -t disks <<< "${out}"
    [ "${#disks[@]}" -ge 1 ] && [ -n "${disks[0]}" ] || return 2
    printf '%s\n' "${disks[0]}"
 }
@@ -214,55 +261,114 @@ kvm_make_overlay() {
    printf '%s\n' "${overlay}"
 }
 
-## virt-install --import the OVERLAY as the owning ACCOUNT under qemu:///session, for the requested
-## FIRMWARE (bios = virt-install's SeaBIOS default; efi = add --boot uefi). Builds EVERY device at
-## create so nothing must be edited on a running domain. --connect qemu:///session is on the
-## command itself (not just the env) and it runs as the ACCOUNT, NOT root -- a root qemu:///session
-## domain is invisible to the session tools (resolve_owner / kvm-ctl-local).
-##   $1 ACCOUNT  owning account   $2 NAME domain name   $3 OVERLAY writable overlay disk
-##   $4 FIRMWARE bios|efi         $5 HOSTPORT loopback host port forwarded to guest ssh (22)
-kvm_virt_install() {
-   local account name overlay firmware hostport uri
+## Pick the shipped libvirt domain XML for a ROLE out of an extracted image DIR. A derivative-maker
+## *.qcow2.libvirt.xz ships the authoritative domain XML(s) beside the disk(s): one for a single
+## image (Kicksecure), or the Gateway + Workstation pair for Whonix. Matching by filename keeps us
+## off upstream's internal naming; a missing/renamed XML fails loud at define.
+##   $1 DIR   the extracted image dir (dirname of an inner disk)   $2 ROLE gateway|workstation|''
+kvm_ingest_xml_for() {
+   local dir role pat list first
+   dir="$1"
+   role="$2"
+   case "${role}" in
+      gateway)
+         pat='*[Gg]ateway*.xml'
+         ;;
+      workstation)
+         pat='*[Ww]orkstation*.xml'
+         ;;
+      *)
+         pat='*.xml'
+         ;;
+   esac
+   list="$(find "${dir}" -maxdepth 1 -type f -name "${pat}" | LC_ALL=C sort)"
+   first="${list%%$'\n'*}"
+   if [ -z "${first}" ] || [ ! -r "${first}" ]; then
+      printf '%s\n' "kvm_ingest_xml_for: no shipped domain XML for role '${role}' in ${dir}" >&2
+      return 2
+   fi
+   printf '%s\n' "${first}"
+}
+
+## Read the domain's shipped <name> out of its XML (a single, unambiguous element -- a line match,
+## not an XML-grammar parse). Needed to rename the just-defined domain to our unique test name.
+##   $1 XML
+kvm_domain_name_in_xml() {
+   local xml name
+   xml="$1"
+   name="$(sed -n 's@.*<name>\([^<]*\)</name>.*@\1@p' -- "${xml}" | head -1)"
+   if [ -z "${name}" ]; then
+      printf '%s\n' "kvm_domain_name_in_xml: no <name> in ${xml}" >&2
+      return 2
+   fi
+   printf '%s\n' "${name}"
+}
+
+## FAITHFULLY reproduce the documented KVM install (whonix.org/wiki/KVM): `virsh define` the SHIPPED
+## domain XML, so the guest runs the EXACT hardware the image is built for (q35, virtio-blk, a
+## virtio-gpu with accel3d OFF, spice listen=none, the Whonix UDP GW<->WS tunnel) -- no hand-rolled
+## virt-install flags to drift from it (a `vga` guess was exactly why a Wayland desktop read back
+## BLACK). Then adapt ONLY what a headless boot test requires, via libvirt-native tools (NO XML
+## hand-edit): domrename to our UNIQUE name, point the disk at the per-domain OVERLAY, and for EFI
+## add the UEFI loader. Runs AS THE ACCOUNT under qemu:///session (a root session domain is
+## invisible to resolve_owner / kvm-ctl-local). The shipped graphics (spice, listen=none, gl=no)
+## already screenshot headless -- confirmed on the server.
+##   $1 ACCOUNT  owning account        $2 XML shipped domain XML   $3 NAME unique domain name
+##   $4 OVERLAY  writable overlay disk  $5 FIRMWARE bios|efi
+kvm_define_domain() {
+   local account xml name overlay firmware uri shipped d
    account="$1"
-   name="$2"
-   overlay="$3"
-   firmware="$4"
-   hostport="$5"
+   xml="$2"
+   name="$3"
+   overlay="$4"
+   firmware="$5"
    uri="${LIBVIRT_DEFAULT_URI:-qemu:///session}"
-   ## The disk path becomes a comma-separated --disk shlex value; a comma/quote/backslash in it
-   ## would split the option. The caller controls the overlay path, but guard anyway (root-adjacent
-   ## argv built from a name).
+   ## The overlay path becomes a comma-separated virt-xml --disk value; a comma/quote/backslash in
+   ## it would split the option. The caller controls the path, but guard anyway (root-adjacent argv).
    case "${overlay}" in
       *,* | *\\* | *"'"* | *'"'*)
-         printf '%s\n' "kvm_virt_install: overlay path carries a character --disk cannot carry: ${overlay}" >&2
+         printf '%s\n' "kvm_define_domain: overlay path carries a character --disk cannot carry: ${overlay}" >&2
          return 2
          ;;
    esac
-   # shellcheck disable=SC2054  # commas are INSIDE quoted --disk/--network values, not array separators
-   local -a args=(
-      --connect "${uri}" --import --name "${name}"
-      --memory 8192 --vcpus 4
-      --osinfo detect=on,require=off
-      --disk "path=${overlay},format=qcow2,bus=sata"
-      --network "backend.type=passt,portForward0.proto=tcp,portForward0.address=127.0.0.1,portForward0.range0.start=${hostport},portForward0.range0.to=22"
-      --graphics vnc,listen=socket --video model.type=vga
-      --console pty,target_type=serial --noautoconsole
-   )
-   ## BIOS = virt-install's default (SeaBIOS); EFI = add --boot uefi. The MANDATORY both-firmware
-   ## coverage drives this with firmware=bios then firmware=efi.
+   shipped="$(kvm_domain_name_in_xml "${xml}")" || return 2
+   ## Idempotent pre-teardown of BOTH the shipped fixed name (it blocks a fresh define, and a crashed
+   ## run can leave it between define and rename) and our target unique name.
+   for d in "${shipped}" "${name}"; do
+      sudo -u "${account}" -- "${VIRSH:-virsh}" -c "${uri}" destroy "${d}" >/dev/null 2>&1 || true
+      sudo -u "${account}" -- "${VIRSH:-virsh}" -c "${uri}" undefine --nvram "${d}" >/dev/null 2>&1 || true
+   done
+   if ! sudo -u "${account}" -- "${VIRSH:-virsh}" -c "${uri}" define "${xml}"; then
+      printf '%s\n' "kvm_define_domain: virsh define failed for '${xml}'" >&2
+      return 2
+   fi
+   if ! sudo -u "${account}" -- "${VIRSH:-virsh}" -c "${uri}" domrename "${shipped}" "${name}"; then
+      printf '%s\n' "kvm_define_domain: domrename '${shipped}' -> '${name}' failed" >&2
+      return 2
+   fi
+   if ! sudo -u "${account}" -- "${VIRT_XML:-virt-xml}" --connect "${uri}" "${name}" \
+      --edit target=vda --disk "path=${overlay},type=file,format=qcow2,bus=virtio"; then
+      printf '%s\n' "kvm_define_domain: disk re-point to overlay failed for '${name}'" >&2
+      return 2
+   fi
+   ## BIOS = shipped default (SeaBIOS, <boot dev='hd'/>); EFI = add the UEFI loader. MANDATORY
+   ## both-firmware coverage drives this with firmware=bios then firmware=efi.
    case "${firmware}" in
       efi | efi-secureboot | uefi)
-         args+=( --boot uefi )
+         if ! sudo -u "${account}" -- "${VIRT_XML:-virt-xml}" --connect "${uri}" "${name}" --edit --boot uefi; then
+            printf '%s\n' "kvm_define_domain: EFI loader edit failed for '${name}'" >&2
+            return 2
+         fi
          ;;
       bios)
          ;;
       *)
-         printf '%s\n' "kvm_virt_install: unknown firmware '${firmware}' (bios|efi)" >&2
+         printf '%s\n' "kvm_define_domain: unknown firmware '${firmware}' (bios|efi)" >&2
          return 2
          ;;
    esac
-   if ! sudo -u "${account}" -- "${VIRT_INSTALL:-virt-install}" "${args[@]}"; then
-      printf '%s\n' "kvm_virt_install: virt-install --import failed for '${name}'" >&2
+   if ! sudo -u "${account}" -- "${VIRSH:-virsh}" -c "${uri}" start "${name}"; then
+      printf '%s\n' "kvm_define_domain: virsh start failed for '${name}'" >&2
       return 2
    fi
 }

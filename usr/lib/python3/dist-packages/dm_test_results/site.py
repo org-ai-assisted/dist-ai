@@ -146,5 +146,5 @@ def run_key(result):
         run.get("version", ""),
         run.get("builder", ""),
         prov.get("origin", ""),
-        run.get("target", model.TARGET_DEFAULT),
+        model.run_target(run),
     )

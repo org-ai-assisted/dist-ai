@@ -92,6 +92,15 @@ VALID_TARGET = (TARGET_VIRTUALBOX, TARGET_KVM)
 TARGET_DEFAULT = TARGET_VIRTUALBOX
 
 
+def run_target(run):
+    """The run's hypervisor target for grouping/render: absent OR null coalesce to the default,
+    a valid value is itself. The single coalescing point so grouping and the generator never see a
+    phantom None (a plain run.get(..., DEFAULT) returns None for an explicit null key). validate()
+    rejects any present-but-invalid target first, so a bad string never reaches here."""
+    target = run.get("target")
+    return target if target in VALID_TARGET else TARGET_DEFAULT
+
+
 class ModelError(Exception):
     """A schema violation: invalid input, or summary that disagrees with steps."""
 
@@ -335,13 +344,14 @@ def validate(result):
         raise ModelError("run must be an object")
     if run.get("stage") not in VALID_STAGE:
         raise ModelError("run.stage invalid: %r" % (run.get("stage"),))
-    ## run.target is the hypervisor axis (virtualbox|kvm). ABSENT is allowed (a pre-field record
-    ## must stay valid -> treated as virtualbox downstream via TARGET_DEFAULT). A PRESENT value
-    ## outside the enum is a corrupt/hand-edited record -> NO-DATA, never silently coerced, so a
-    ## bad target can neither collapse onto nor mis-group a real cell.
-    target = run.get("target")
-    if target is not None and target not in VALID_TARGET:
-        raise ModelError("run.target invalid: %r" % (target,))
+    ## run.target is the hypervisor axis (virtualbox|kvm). ABSENT (key missing) is allowed -- a
+    ## pre-field record must stay valid, treated as virtualbox downstream via run_target(). A
+    ## PRESENT value outside the enum -- INCLUDING an explicit null -- is a corrupt/hand-edited
+    ## record -> NO-DATA, never silently coerced, so a bad target can neither collapse onto nor
+    ## mis-group a real cell (an explicit null would otherwise slip past a `is not None` guard and
+    ## downstream coalesce to a phantom None group / blank cell).
+    if "target" in run and run["target"] not in VALID_TARGET:
+        raise ModelError("run.target invalid: %r" % (run["target"],))
     ## id + lane become path components (output dir, golden path); a '/' or '..'
     ## would escape. Keep them safe components.
     _require_safe_component("run.id", run.get("id"))

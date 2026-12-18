@@ -18,7 +18,7 @@
 ##       coreboot selector        -> forwards --coreboot-rom (cb_arg), no DASHARO/VBoxManage.
 ##       IPC hygiene              -> no-op (a foreign vbox IPC dir is LEFT untouched).
 ##   - kvm disk-image boot is implemented in rt_lane_kvm_boot (ingest every inner disk -> overlay ->
-##     virt-install --import per disk; Kicksecure single + Whonix GW+WS pair; happy path is
+##     virsh define the shipped XML per disk; Kicksecure single + Whonix GW+WS pair; happy path is
 ##     kvm_boot_lane_test.sh). The remaining WIP-gated SETUP_RC paths are provisioning a kvm pair
 ##     (BOTH origins) and the kicksecure ISO/calamares lane under kvm (--disk is the boot path).
 ##   - RESULTS-PLANE target axis (ai-review): rt_publish_result now PUBLISHES a kvm run as its OWN
@@ -254,9 +254,9 @@ coreboot_rom=''
 ## ---------------------------------------------------------------------------
 
 ## -- kvm IMPORT moved OUT of rt_import_one_ova: the native-KVM boot lane (rt_lane_kvm_boot) drives
-##    ingest -> overlay -> virt-install per inner disk itself (a Whonix archive holds a Gateway + a
+##    ingest -> overlay -> virsh define the shipped XML per inner disk itself (a Whonix archive holds a Gateway + a
 ##    Workstation disk), so rt_import_one_ova is now the VBox-only appliance path. The archive-shape
-##    rejection (kvm_ingest_disks), the overlay-path injection guard (kvm_virt_install), the pair
+##    rejection (kvm_ingest_disks), the overlay-path injection guard (kvm_define_domain), the pair
 ##    boot (two domains, one whonix cell) and both firmware legs all live in kvm_boot_lane_test.sh.
 
 ## -- PROVISION gate (kvm): both origins fail fast BEFORE any destructive step. Covers the official

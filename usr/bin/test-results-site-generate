@@ -941,7 +941,7 @@ def run_fields(view):
         "builder": run.get("builder", ""),
         ## Hypervisor the run executed under. Absent on an old record -> virtualbox (the only
         ## backend before this field), so it renders a value, never a blank cell.
-        "target": run.get("target", model.TARGET_DEFAULT),
+        "target": model.run_target(run),
         "origin": (prov or {}).get("origin", ""),
         "verdict": run.get("verdict", ""),
         ## The artifact's sha256 (provenance.artifact.digest.sha256) pins the exact ISO a

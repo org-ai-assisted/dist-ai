@@ -107,6 +107,9 @@ main() {
                   die "${SETUP_RC}" "--expect must be LABEL=REGEX, got '$2'"
                   ;;
             esac
+            ## An EMPTY regex matches every frame vacuously (even a black screen) -> a milestone that
+            ## is never really reached would still 'pass'. Reject it; a milestone needs real text.
+            [ -n "${2#*=}" ] || die "${SETUP_RC}" "--expect '${2}' has an empty REGEX (would match anything)"
             labels+=( "${2%%=*}" )
             regexes+=( "${2#*=}" )
             shift 2
@@ -144,16 +147,21 @@ main() {
       printf -v nn '%02d' "$(( i + 1 ))"
       shot="${shot_dir}/${nn}-${label}.png"
       ## gui_wait_for polls kvm-ctl-local shot + tesseract until REGEX matches (PASS) or TIMEOUT
-      ## elapses (die FAIL_RC, saving the stuck frame). Reuses the single shared OCR implementation.
-      gui_wait_for "${regex}" "${timeout}" "boot milestone '${label}' (/${regex}/)"
-      ## Save the matched frame into the full-story shot dir. A transient console-not-ready here is
-      ## a genuine capture failure for a milestone we just OCR'd, so fail the run rather than publish
-      ## a storyless pass.
-      "${GUESTCTL}" "${vm}" shot "${shot}" \
-         || die "${FAIL_RC}" "reached milestone '${label}' but could not capture its frame to '${shot}'"
-      ## Best-effort OCR evidence sidecar (no golden -> the publisher reads it as 'unvalidated',
-      ## never green at the content level -- honest). A failed OCR just omits the sidecar.
-      gui_ocr > "${shot}.ocr.txt" 2>/dev/null || true
+      ## elapses (die FAIL_RC, saving the stuck frame). GUI_LAST_SHOT makes it KEEP the exact frame
+      ## it matched on AT ${shot}, so the saved milestone IS the rendered screen we OCR'd -- NOT a
+      ## fresh post-match re-capture, which a DPMS/console blank in the gap can turn black (a
+      ## fast-idling lxqt desktop did exactly that: matched 'desktop', then published an all-black
+      ## frame). The matched frame has the milestone text, so it is self-evidently non-black.
+      GUI_LAST_SHOT="${shot}" gui_wait_for "${regex}" "${timeout}" "boot milestone '${label}' (/${regex}/)"
+      ## gui_wait_for returned 0 only after a successful shot+OCR into ${shot}; a missing/empty file
+      ## would mean the match frame was lost -- fail rather than publish a storyless pass.
+      [ -s "${shot}" ] \
+         || die "${FAIL_RC}" "reached milestone '${label}' but its matched frame was not captured to '${shot}'"
+      ## Best-effort OCR evidence sidecar from the SAME saved frame (no golden -> the publisher reads
+      ## it as 'unvalidated', never green at the content level -- honest). A failed OCR omits it.
+      ## Read the saved frame directly (NOT gui_ocr, which would re-shoot and could overwrite ${shot}
+      ## with a blanked frame).
+      "${TESSERACT}" "${shot}" stdout > "${shot}.ocr.txt" 2>/dev/null || true
       [ -s "${shot}.ocr.txt" ] || safe-rm --force -- "${shot}.ocr.txt" 2>/dev/null || true
       printf '%s\n' "${me}: reached '${label}' -> ${shot}"
    done

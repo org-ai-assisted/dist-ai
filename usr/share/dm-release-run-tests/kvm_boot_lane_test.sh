@@ -14,15 +14,16 @@
 ##     Workstation->interface marker, role-prefixed LABELs so a pair's shots stay distinct.
 ##   - kvm_make_overlay: qemu-img create -f qcow2 -b BASE -F qcow2 AS THE ACCOUNT; the base is
 ##     opened ONLY as a backing file (never rw); the overlay is probed self-contained over the base.
-##   - kvm_virt_install: --import + --disk path=OVERLAY,format=qcow2 AS THE ACCOUNT; --boot uefi ONLY
-##     for the efi leg (bios = SeaBIOS default); an injection char in the overlay path is refused.
+##   - kvm_ingest_xml_for + kvm_define_domain: FAITHFULLY `virsh define` the SHIPPED domain XML AS
+##     THE ACCOUNT, domrename to a unique name, virt-xml re-point the disk at the overlay; --boot
+##     uefi ONLY for the efi leg (bios = shipped SeaBIOS default); an injection overlay path refused.
 ##   - rt_lane_kvm_boot: single-image + Whonix PAIR (GW+WS -> one whonix-<iface> cell per firmware,
 ##     passes iff BOTH boot); both firmware legs; clean --lane + -kvm subtree + --target kvm.
 ##   - rt_kvm_host_liveness: requires the HOST pid namespace (systemd PID1) and refuses a
 ##     process-wide domain-NAME clash (a stubbed ps reporting the name).
 ##   - base is UNTOUCHED by overlay create + removal (coexistence invariant).
 ## Sources the REAL script define-only (EOF guard); no VM, no root, no network -- tar/qemu-img/
-## virt-install/qemu-image-self-contained/sudo/ps are RECORDING stubs on PATH.
+## virsh/virt-xml/qemu-image-self-contained/sudo/ps are RECORDING stubs on PATH.
 
 ## style-ok: R-003 -- 3-space indent to match the existing dm-release-run-tests siblings.
 
@@ -70,19 +71,21 @@ trap cleanup EXIT
 stub_dir="${work}/bin"
 install -d -- "${stub_dir}"
 export QEMU_IMG_LOG="${work}/qemu-img.log"
-export VIRT_INSTALL_LOG="${work}/virt-install.log"
+export VIRSH_LOG="${work}/virsh.log"
+export VIRT_XML_LOG="${work}/virt-xml.log"
 export TAR_LOG="${work}/tar.log"
 export PROBE_LOG="${work}/probe.log"
 export PS_RESPONSE="${work}/ps.response"
 export OCR_LOG="${work}/ocr.log"
-true >| "${QEMU_IMG_LOG}"; true >| "${VIRT_INSTALL_LOG}"; true >| "${TAR_LOG}"
-true >| "${PROBE_LOG}"; true >| "${PS_RESPONSE}"; true >| "${OCR_LOG}"
+export SUDO_LOG="${work}/sudo.log"
+true >| "${QEMU_IMG_LOG}"; true >| "${VIRSH_LOG}"; true >| "${VIRT_XML_LOG}"; true >| "${TAR_LOG}"
+true >| "${PROBE_LOG}"; true >| "${PS_RESPONSE}"; true >| "${OCR_LOG}"; true >| "${SUDO_LOG}"
 
 ## sudo: drop `-u <user>` and a leading `--`, run the rest as THIS user (no root needed). Records
 ## that the drop happened so "AS THE ACCOUNT" is observable.
 cat > "${stub_dir}/sudo" <<'EOF'
 #!/bin/bash
-printf '%s\n' "SUDO $*" >> "${VIRT_INSTALL_LOG}.sudo"
+printf '%s\n' "SUDO $*" >> "${SUDO_LOG}"
 args=()
 while [ "$#" -gt 0 ]; do
   if [ "$1" = "-u" ]; then shift 2; continue; fi
@@ -113,14 +116,14 @@ qfi() { { printf '%s' 'QFI'; printf '\xfb\x00\x00\x00'; } > "$1"; }
 case "$(basename -- "${arc}")" in
   *[Ww]honix*)
     printf '%s\n' 'license' > "${dir}/WHONIX_LICENSE"
-    printf '%s\n' '<domain/>' > "${dir}/Whonix-Gateway.xml"
-    printf '%s\n' '<domain/>' > "${dir}/Whonix-Workstation.xml"
+    printf '%s\n' '<domain><name>Whonix-Gateway</name></domain>' > "${dir}/Whonix-Gateway.xml"
+    printf '%s\n' '<domain><name>Whonix-Workstation</name></domain>' > "${dir}/Whonix-Workstation.xml"
     qfi "${dir}/Whonix-Gateway-CLI.qcow2"
     qfi "${dir}/Whonix-Workstation-CLI.qcow2"
     ;;
   *)
     printf '%s\n' 'license' > "${dir}/LICENSE_AGREEMENT"
-    printf '%s\n' '<domain/>' > "${dir}/image.xml"
+    printf '%s\n' '<domain><name>Kicksecure</name></domain>' > "${dir}/image.xml"
     qfi "${dir}/disk.qcow2"
     ;;
 esac
@@ -146,10 +149,32 @@ printf '%s\n' "$*" >> "${PROBE_LOG}"
 exit 0
 EOF
 
-## virt-install: record argv; succeed.
-cat > "${stub_dir}/virt-install" <<'EOF'
+## virsh: record argv. dumpxml emits EFI markers for an -efi domain, plain SeaBIOS otherwise
+## (firmware evidence); define/domrename/start/destroy/undefine just succeed (recorded for the
+## faithful-define assertions + teardown).
+cat > "${stub_dir}/virsh" <<'EOF'
 #!/bin/bash
-printf '%s\n' "$*" >> "${VIRT_INSTALL_LOG}"
+printf '%s\n' "$*" >> "${VIRSH_LOG}"
+sub=""; dom=""; dom_next=0
+for a in "$@"; do
+  case "$a" in
+    define|domrename|start|dumpxml|destroy|undefine) [ -z "${sub}" ] && sub="$a"; dom_next=1; continue ;;
+  esac
+  if [ "${dom_next}" = 1 ]; then dom="$a"; dom_next=0; fi
+done
+if [ "${sub}" = dumpxml ]; then
+  case "${dom}" in
+    *-efi | *-efi-*) printf '%s\n' "<domain><os firmware='efi'><loader>/usr/share/OVMF/OVMF_CODE.fd</loader></os><nvram>/x.fd</nvram></domain>" ;;
+    *) printf '%s\n' "<domain><os><type>hvm</type></os></domain>" ;;
+  esac
+fi
+exit 0
+EOF
+
+## virt-xml: record argv; succeed (the disk re-point + EFI loader edits).
+cat > "${stub_dir}/virt-xml" <<'EOF'
+#!/bin/bash
+printf '%s\n' "$*" >> "${VIRT_XML_LOG}"
 exit 0
 EOF
 
@@ -164,7 +189,8 @@ export PATH="${stub_dir}:${PATH}"
 ## Point the lib's overridable binaries + probe at the stubs.
 export TAR="${stub_dir}/tar"
 export QEMU_IMG="${stub_dir}/qemu-img"
-export VIRT_INSTALL="${stub_dir}/virt-install"
+export VIRSH="${stub_dir}/virsh"
+export VIRT_XML="${stub_dir}/virt-xml"
 export QEMU_IMAGE_SELF_CONTAINED="${stub_dir}/qemu-image-self-contained"
 
 ## A frozen archive with the required compound suffix.
@@ -180,25 +206,30 @@ install -d -- "${overlay_dir}"
 
 ## wrong extension is rejected (rc 2), before any tar.
 ib_rc=0
-kvm_ingest_base "${work}/notadisk.img" "${base_dir}" >/dev/null 2>&1 || ib_rc=$?
+kvm_ingest_base "${work}/notadisk.img" "${base_dir}" "${me_acct}" >/dev/null 2>&1 || ib_rc=$?
 assert "ingest rejects a non-.qcow2.libvirt.xz archive (rc 2)" test "${ib_rc}" -eq 2
 
 ## happy path: unpacks the tar.xz into a per-image subdir, selects the inner *.qcow2 disk as the
 ## base, probes it self-contained as its pinned (qcow2) format.
-base="$(kvm_ingest_base "${archive}" "${base_dir}")"
+base="$(kvm_ingest_base "${archive}" "${base_dir}" "${me_acct}")"
 assert "ingest returns the inner disk under a per-image subdir" \
    test "${base}" = "${base_dir}/kicksecure-cli/disk.qcow2"
 assert "ingest created the base file" test -s "${base}"
-assert "ingest invoked tar --extract --xz on the archive" \
-   grep --quiet --fixed-strings -- "--extract --xz --file ${archive}" "${TAR_LOG}"
+## tar as root must NOT restore archived ownership/permissions (no setuid/device plant).
+assert "ingest invoked tar --extract --xz with --no-same-owner --no-same-permissions" \
+   grep --quiet --fixed-strings -- "--extract --xz --no-same-owner --no-same-permissions --file ${archive}" "${TAR_LOG}"
 ## base is READ-ONLY (0444) -- a writer can only open it as a backing file.
 assert "ingest left the base mode 0444 (read-only)" test "$(stat -c '%a' -- "${base}")" = '444'
 assert "ingest probed the inner disk self-contained (qcow2)" \
    grep --quiet --fixed-strings -- "${base} qcow2" "${PROBE_LOG}"
+## the self-contained probe runs AS THE ACCOUNT (sudo -u), never root -- a root probe reads a
+## session image as a different user than the one that will own the domain.
+assert "ingest probed the inner disk AS THE ACCOUNT (sudo -u ... -- probe)" \
+   grep --quiet --fixed-strings -- "SUDO -u ${me_acct} -- ${QEMU_IMAGE_SELF_CONTAINED}" "${SUDO_LOG}"
 
-## idempotent: a second ingest reuses the extracted inner disk without re-running tar.
+## idempotent: a second ingest reuses the extracted (atomically published) tree without re-running tar.
 true >| "${TAR_LOG}"
-base2="$(kvm_ingest_base "${archive}" "${base_dir}")"
+base2="$(kvm_ingest_base "${archive}" "${base_dir}" "${me_acct}")"
 assert "ingest is idempotent (same base path)" test "${base2}" = "${base}"
 assert "ingest reuse does NOT re-run tar" test ! -s "${TAR_LOG}"
 
@@ -217,29 +248,42 @@ assert "overlay probed self-contained over the one allowed base" \
 assert "base still 0444 after overlay create" test "$(stat -c '%a' -- "${base}")" = '444'
 
 ## ---------------------------------------------------------------------------
-## kvm_virt_install: firmware legs + injection guard
+## kvm_ingest_xml_for + kvm_define_domain: faithful define of the shipped XML + per-cell adaptation
 ## ---------------------------------------------------------------------------
 
-true >| "${VIRT_INSTALL_LOG}"
-LIBVIRT_DEFAULT_URI='qemu:///session' kvm_virt_install "${me_acct}" dombios "${overlay}" bios 21000
-assert "virt-install bios: --import present" \
-   grep --quiet --fixed-strings -- '--import' "${VIRT_INSTALL_LOG}"
-assert "virt-install bios: --disk path=OVERLAY,format=qcow2" \
-   grep --quiet --fixed-strings -- "--disk path=${overlay},format=qcow2,bus=sata" "${VIRT_INSTALL_LOG}"
-assert "virt-install bios: NO --boot uefi (SeaBIOS default)" \
-   file_lacks "--boot uefi" "${VIRT_INSTALL_LOG}"
-assert "virt-install bios: connects qemu:///session" \
-   grep --quiet --fixed-strings -- '--connect qemu:///session' "${VIRT_INSTALL_LOG}"
+## The shipped single-image domain XML is the one *.xml beside the disk.
+ks_xml="$(kvm_ingest_xml_for "${base_dir}/kicksecure-cli" '')"
+assert "ingest_xml_for returns the shipped single-image XML" \
+   test "${ks_xml}" = "${base_dir}/kicksecure-cli/image.xml"
+assert "domain_name_in_xml reads the shipped <name>" \
+   test "$(kvm_domain_name_in_xml "${ks_xml}")" = Kicksecure
 
-true >| "${VIRT_INSTALL_LOG}"
-LIBVIRT_DEFAULT_URI='qemu:///session' kvm_virt_install "${me_acct}" domefi "${overlay}" efi 21001
-assert "virt-install efi: adds --boot uefi" \
-   grep --quiet --fixed-strings -- '--boot uefi' "${VIRT_INSTALL_LOG}"
+## BIOS leg: virsh define the SHIPPED xml, domrename to our unique name, virt-xml repoints the disk
+## at the OVERLAY (type=file) -- the shipped hardware (virtio-gpu, spice, q35) is NOT hand-rolled.
+true >| "${VIRSH_LOG}"; true >| "${VIRT_XML_LOG}"
+LIBVIRT_DEFAULT_URI='qemu:///session' kvm_define_domain "${me_acct}" "${ks_xml}" dombios "${overlay}" bios
+assert "define bios: virsh define of the shipped XML" \
+   grep --quiet --fixed-strings -- "define ${ks_xml}" "${VIRSH_LOG}"
+assert "define bios: domrename shipped(Kicksecure) -> unique(dombios)" \
+   grep --quiet --fixed-strings -- "domrename Kicksecure dombios" "${VIRSH_LOG}"
+assert "define bios: virt-xml re-points the disk at the overlay (type=file)" \
+   grep --quiet --fixed-strings -- "--edit target=vda --disk path=${overlay},type=file,format=qcow2,bus=virtio" "${VIRT_XML_LOG}"
+assert "define bios: NO --boot uefi (shipped SeaBIOS default)" file_lacks "--boot uefi" "${VIRT_XML_LOG}"
+assert "define bios: virsh start of the unique domain" \
+   grep --quiet --fixed-strings -- 'start dombios' "${VIRSH_LOG}"
+assert "define bios: connects qemu:///session" \
+   grep --quiet --fixed-strings -- '-c qemu:///session' "${VIRSH_LOG}"
 
-## an injection char in the overlay path is refused (rc 2), never passed to --disk.
+## EFI leg: the only hardware delta is the UEFI loader, added via virt-xml (not a second XML).
+true >| "${VIRSH_LOG}"; true >| "${VIRT_XML_LOG}"
+LIBVIRT_DEFAULT_URI='qemu:///session' kvm_define_domain "${me_acct}" "${ks_xml}" domefi "${overlay}" efi
+assert "define efi: adds the UEFI loader via virt-xml --boot uefi" \
+   grep --quiet --fixed-strings -- '--edit --boot uefi' "${VIRT_XML_LOG}"
+
+## an injection char in the overlay path is refused (rc 2), never passed to virt-xml --disk.
 vi_rc=0
-kvm_virt_install "${me_acct}" domx "/a,b.overlay.qcow2" bios 21002 >/dev/null 2>&1 || vi_rc=$?
-assert "virt-install refuses an injection overlay path (rc 2)" test "${vi_rc}" -eq 2
+kvm_define_domain "${me_acct}" "${ks_xml}" domx "/a,b.overlay.qcow2" bios >/dev/null 2>&1 || vi_rc=$?
+assert "define refuses an injection overlay path (rc 2)" test "${vi_rc}" -eq 2
 
 ## ---------------------------------------------------------------------------
 ## kvm_ingest_disks: enumerate EVERY inner disk (single vs Whonix pair)
@@ -250,7 +294,7 @@ assert "virt-install refuses an injection overlay path (rc 2)" test "${vi_rc}" -
 whonix_archive="${work}/whonix-cli.qcow2.libvirt.xz"
 printf '%s\n' 'compressed-bytes' > "${whonix_archive}"
 pair_base_dir="${work}/pairbase"
-mapfile -t pair_disks < <(kvm_ingest_disks "${whonix_archive}" "${pair_base_dir}")
+mapfile -t pair_disks < <(kvm_ingest_disks "${whonix_archive}" "${pair_base_dir}" "${me_acct}")
 assert "ingest_disks returns BOTH pair disks" test "${#pair_disks[@]}" -eq 2
 assert "ingest_disks lists the Gateway first (sorted)" \
    test "${pair_disks[0]}" = "${pair_base_dir}/whonix-cli/Whonix-Gateway-CLI.qcow2"
@@ -258,7 +302,31 @@ assert "ingest_disks lists the Workstation second" \
    test "${pair_disks[1]}" = "${pair_base_dir}/whonix-cli/Whonix-Workstation-CLI.qcow2"
 assert "ingest_disks staged the Gateway disk 0444" test "$(stat -c '%a' -- "${pair_disks[0]}")" = '444'
 assert "ingest_disks on a single-image archive returns exactly one disk" \
-   test "$(kvm_ingest_disks "${archive}" "${work}/onebase" | wc -l)" -eq 1
+   test "$(kvm_ingest_disks "${archive}" "${work}/onebase" "${me_acct}" | wc -l)" -eq 1
+
+## A partial-then-failed pair ingest (Gateway staged OK, Workstation REJECTED by the self-contained
+## probe) must FAIL kvm_ingest_base, never return the partial Gateway base as success. Canary for
+## the `mapfile < <(...)` exit-masking trap: a command substitution propagates the inner exit, a
+## mapfile over a process substitution swallows it.
+probe_fail_ws="${stub_dir}/probe-fail-ws"
+cat > "${probe_fail_ws}" <<'EOF'
+#!/bin/bash
+printf '%s\n' "$*" >> "${PROBE_LOG}"
+case "$1" in *[Ww]orkstation*) exit 1 ;; esac
+exit 0
+EOF
+chmod +x "${probe_fail_ws}"
+fg_rc=0
+QEMU_IMAGE_SELF_CONTAINED="${probe_fail_ws}" \
+   kvm_ingest_base "${whonix_archive}" "${work}/fgbase" "${me_acct}" >/dev/null 2>&1 || fg_rc=$?
+assert "ingest_base propagates a partial-then-failed pair ingest (no mapfile false-green)" \
+   test "${fg_rc}" -ne 0
+
+## kvm_ingest_xml_for picks the role's shipped XML out of a pair's extract dir.
+assert "ingest_xml_for gateway -> the Gateway XML" \
+   test "$(kvm_ingest_xml_for "${pair_base_dir}/whonix-cli" gateway)" = "${pair_base_dir}/whonix-cli/Whonix-Gateway.xml"
+assert "ingest_xml_for workstation -> the Workstation XML" \
+   test "$(kvm_ingest_xml_for "${pair_base_dir}/whonix-cli" workstation)" = "${pair_base_dir}/whonix-cli/Whonix-Workstation.xml"
 
 ## ---------------------------------------------------------------------------
 ## rt_kvm_disk_role + role-aware rt_kvm_boot_markers
@@ -289,19 +357,36 @@ assert "markers: a single-image cli disk keeps the plain (unprefixed) login labe
 ## rt_kvm_host_liveness: host pid ns + process-wide name clash
 ## ---------------------------------------------------------------------------
 
-## clean ps (empty response) + systemd PID1 -> passes.
-true >| "${PS_RESPONSE}"
+## RT_KVM_PID1_COMM pins the PID1 check so the suite is deterministic under ANY host (the review
+## sandbox runs a non-systemd bwrap PID1, which would otherwise abort the pass-path assertion).
+export RT_KVM_PID1_COMM=systemd
+
+## non-empty ps with NO qemu line + systemd PID1 -> passes (no clash).
+printf '%s\n' "systemd /sbin/init" "bash -bash" >| "${PS_RESPONSE}"
 lv_rc=0
 rt_kvm_host_liveness "${me_acct}" dist-ai-kvm-fresh || lv_rc=$?
 assert "liveness passes with no clash on a systemd host" test "${lv_rc}" -eq 0
 
 ## a process-wide qemu naming the domain -> REFUSE (SETUP_RC).
-printf '%s\n' "qemu-system-x86_64 -name guest=dist-ai-kvm-clash,debug-threads=on -machine q35" >| "${PS_RESPONSE}"
+printf '%s\n' "systemd /sbin/init" "qemu-system-x86_64 -name guest=dist-ai-kvm-clash,debug-threads=on -machine q35" >| "${PS_RESPONSE}"
 cl_rc=0; cl_out=''
 cl_out="$( rt_kvm_host_liveness "${me_acct}" dist-ai-kvm-clash 2>&1 )" || cl_rc=$?
 assert "liveness refuses a process-wide domain-name clash (SETUP_RC)" test "${cl_rc}" -eq 2
 assert "liveness clash message says ALREADY running" \
    grep --quiet --fixed-strings -- 'ALREADY running' <<< "${cl_out}"
+
+## a NON-systemd PID1 (private pid ns) -> REFUSE (cannot see host-wide domains). A subshell contains
+## die's exit (like the clash case above).
+printf '%s\n' "systemd /sbin/init" >| "${PS_RESPONSE}"
+ns_rc=0
+( RT_KVM_PID1_COMM=bash rt_kvm_host_liveness "${me_acct}" dist-ai-kvm-fresh ) >/dev/null 2>&1 || ns_rc=$?
+assert "liveness refuses a non-systemd PID1 (SETUP_RC)" test "${ns_rc}" -eq 2
+
+## ps returning NOTHING -> FAIL CLOSED (never read empty as 'no clash').
+true >| "${PS_RESPONSE}"
+pe_rc=0
+( rt_kvm_host_liveness "${me_acct}" dist-ai-kvm-fresh ) >/dev/null 2>&1 || pe_rc=$?
+assert "liveness fails closed when ps returns nothing (SETUP_RC)" test "${pe_rc}" -eq 2
 
 ## ---------------------------------------------------------------------------
 ## coexistence: base untouched by overlay removal
@@ -323,21 +408,6 @@ install -d -- "${acchome}"
 cat > "${stub_dir}/getent" <<EOF
 #!/bin/bash
 [ "\$1" = passwd ] && printf '%s\n' "acct:x:1000:1000::${acchome}:/bin/bash"
-exit 0
-EOF
-## virsh: dumpxml emits EFI markers for an -efi domain, plain SeaBIOS for others (firmware
-## evidence); destroy/undefine just succeed (teardown).
-cat > "${stub_dir}/virsh" <<'EOF'
-#!/bin/bash
-sub=""
-for a in "$@"; do case "$a" in dumpxml|destroy|undefine) sub="$a"; dom_next=1; continue;; esac
-  if [ "${dom_next:-}" = 1 ]; then dom="$a"; dom_next=0; fi; done
-if [ "${sub}" = dumpxml ]; then
-  case "${dom}" in
-    *-efi) printf '%s\n' "<domain><os firmware='efi'><loader>/usr/share/OVMF/OVMF_CODE.fd</loader></os><nvram>/x.fd</nvram></domain>" ;;
-    *) printf '%s\n' "<domain><os><type>hvm</type></os></domain>" ;;
-  esac
-fi
 exit 0
 EOF
 ## kvm-boot-ocr driver stub: record the --domain it booted (so a pair test can prove BOTH the GW
@@ -375,7 +445,7 @@ printf '%s\n' "${dom}" >> "${OCR_LOG}"
 case "${dom}" in *-workstation) exit 1 ;; esac
 exit 0
 EOF
-chmod +x "${stub_dir}/getent" "${stub_dir}/virsh" "${stub_dir}/kvm-boot-ocr-stub" "${stub_dir}/kvm-boot-ocr-wsfail"
+chmod +x "${stub_dir}/getent" "${stub_dir}/kvm-boot-ocr-stub" "${stub_dir}/kvm-boot-ocr-wsfail"
 
 ## Record every publish argv (function override beats the sourced real publisher).
 lane_pub_log="${work}/lane-publish.log"
@@ -393,7 +463,9 @@ rt_kvm_base_dir="${base_dir}"
 VIRSH="${stub_dir}/virsh"
 DM_KVM_BOOT_OCR="${stub_dir}/kvm-boot-ocr-stub"
 LIBVIRT_DEFAULT_URI='qemu:///session'
-true >| "${PS_RESPONSE}"
+## non-empty ps with NO matching qemu line -> the liveness guard sees no clash (empty would now
+## fail CLOSED); RT_KVM_PID1_COMM=systemd (exported above) pins the PID1 check for the lane too.
+printf '%s\n' "systemd /sbin/init" >| "${PS_RESPONSE}"
 lane_rc=0
 IMAGE_BLANK_CHECK='true' IMAGE_DUP_CHECK='true' \
    rt_lane_kvm_boot "${me_acct}" 2490-g7911fc2 >/dev/null 2>&1 || lane_rc=$?
