@@ -80,6 +80,10 @@ check "registry: 300 core budget is floored to 1800" \
 ## A larger operator budget is kept (max semantics, not clamped to the floor).
 check "registry: a larger operator budget (2400) is kept" \
    "$(effective_timeout dist-ai-registry-tests 2400)" '2400'
+## The coverage lane re-runs the ~418-test core lane under a single kcov bash-tracer,
+## well past the 300 core cap; its budget is floored to 1800.
+check "piac-coverage: 300 core budget is floored to 1800" \
+   "$(effective_timeout private-ai-config-tests-coverage 300)" '1800'
 ## An unrelated suite has no floor: its budget passes through unchanged.
 check "other suite: 300 passes through unchanged" \
    "$(effective_timeout lockfile-tests 300)" '300'

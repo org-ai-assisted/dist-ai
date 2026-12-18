@@ -1750,6 +1750,14 @@ effective_timeout() {
          ## core cap. 900s clears it with margin while still catching a wedged suite.
          floor=900
          ;;
+      private-ai-config-tests-coverage)
+         ## The SAME ~418-test core lane re-run under a single kcov bash-tracer (coverage.sh):
+         ## the tracer's per-line xtrace cost multiplies the ~540-600s plain lane well past the
+         ## 300s core cap (the OVH TIMEOUT). Sized from the plain lane + tracer overhead with
+         ## headroom; confirm/tighten against a clean (uncontended) OVH run -- if it still
+         ## times out, shard it like secure-terminal-tests-coverage rather than raising further.
+         floor=1800
+         ;;
       website-tests-delegation-test)
          ## Drives the REAL website-tests wrapper end to end across its four delegation
          ## scenarios; each run pays the wrapper's own ~25 unit regressions plus its full
