@@ -245,6 +245,25 @@ assert "stale-target abort did NOT keep the stale prior-run frame" \
 assert "stale-target abort did NOT leave the un-reached milestone frame" \
    refute test -e "${work}/stale-shots/01-desktop.png"
 
+## agy/grok/codex finding: on TIMEOUT (no abort match) gui_save_stuck takes a FRESH capture of the
+## current stuck screen, after DROPPING any stale pre-existing ${path}. A persistent $HOME (the VBox
+## callers: dm-whonix-pair, dm-upgrade-regression) retains a prior run's ${vm}-stuck.png, which the
+## pre-fix bare `[ -s ${path} ]` recapture guard mistook for a fresh grab -- it skipped the recapture
+## and OCR'd the STALE prior-run frame as this run's evidence. --timeout 0 times out before any poll,
+## so there is no polled frame to prefer and the ONLY correct evidence is a fresh recapture. Pre-fix
+## the stale d-stuck.png survives; the fix clears it and captures the current screen.
+install -d -- "${work}/timeout-shots"
+printf '%s\n' 'STALE_PRIOR_RUN_FRAME' > "${work}/timeout-shots/d-stuck.png"
+to_rc=0
+STUCK_RECAPTURE_TEXT='fresh timeout capture of the stuck screen' \
+   DM_KVM_CTL_LOCAL="${stub_dir}/kvm-ctl-local" TESSERACT="${stub_dir}/tesseract" \
+   "${driver}" --domain d --shot-dir "${work}/timeout-shots" --timeout 0 --expect 'login=login:' >/dev/null 2>&1 || to_rc=$?
+assert "driver times out with no milestone reached (FAIL_RC)" test "${to_rc}" -eq 5
+assert "timeout REPLACED the stale stuck frame with a fresh capture" \
+   grep --quiet --fixed-strings -- 'fresh timeout capture' "${work}/timeout-shots/d-stuck.png"
+assert "timeout did NOT keep the stale prior-run frame" \
+   refute grep --quiet --fixed-strings -- 'STALE_PRIOR_RUN_FRAME' "${work}/timeout-shots/d-stuck.png"
+
 ## ...but a BENIGN frame merely mentioning "maintenance" (e.g. a boot-time service description) must
 ## NOT abort a healthy boot: the abort token is the FULL sulogin prompt, not a bare `maintenance`.
 install -d -- "${work}/benign-shots"

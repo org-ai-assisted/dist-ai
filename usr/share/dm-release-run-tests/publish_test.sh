@@ -465,12 +465,11 @@ image_test_results_publish "${results_root}" \
 check "unknown --target rejected (nonzero publish)" "$([ "${bad_rc}" -ne 0 ] && printf '%s' true || printf '%s' false)"
 
 ## Canary (finding 1): the ${name} subtree positional ($2) is validated BEFORE any root write
-## (mkdir --parents / chown -R). A traversing name is rejected and creates nothing OUTSIDE the
-## results root; names the Python result model ACCEPTS (a git-describe '+' version, and an '@'
-## lane like 'nightly@amd64') must still publish -- the guard MIRRORS the model's
-## _require_safe_component (reject only '/'/'.'/'..'/leading-'-'/control), so it never over-rejects
-## a model-valid name and silently drops the result. Fails on the pre-fix publisher: '../escape'
-## reaches mkdir and creates $(dirname results_root)/escape; the allowlist dropped '@'.
+## (mkdir --parents / chown -R), AND it flows UNENCODED into test-results-site-generate's `<a href>`,
+## so the guard is a URL-safe allowlist [A-Za-z0-9._+@-]. A traversing name is rejected and creates
+## nothing OUTSIDE the results root; names the result model accepts and the site renders cleanly (a
+## git-describe '+' version, an '@' lane like 'nightly@amd64') must still publish. Fails on the
+## pre-fix publisher: '../escape' reaches mkdir and creates $(dirname results_root)/escape.
 name_trav_rc=0
 image_test_results_publish "${results_root}" \
    "../escape" "acct" "calamares-install" 0 "${shot}" \
@@ -495,6 +494,22 @@ at_out="$(image_test_results_publish "${results_root}" \
    --lane "${at_name}" --version 18.2.3.5 --builder dm-release-run \
    --origin built --target kvm --expect Kicksecure)" || at_rc=$?
 check "'@' subtree name accepted (model-consistent, not over-rejected)" "$([ "${at_rc}" -eq 0 ] && [ -f "${at_out}/result.json" ] && printf '%s' true || printf '%s' false)"
+
+## agy finding: because ${name} flows UNENCODED into the site generator's href, a ':' (browser reads
+## 'nightly:amd64-...' as a URI scheme -> open redirect / javascript:), a '#'/'?' (fragment/query ->
+## broken relative link), or a non-ASCII byte (slips a [[:cntrl:]] denylist but the model rejects it
+## downstream only AFTER a root mkdir) must ALL be rejected HERE, before any write. Pre-fix each
+## published: ':' / '#' created a link-breaking subtree, non-ASCII a root-owned orphan + rc 3.
+inj_fail=0
+for bad_name in 'nightly:amd64' 'foo#bar' $'caf\xc3\xa9'; do
+   bad_name_rc=0
+   image_test_results_publish "${results_root}" \
+      "${bad_name}" "acct" "boot" 0 "${shot}" \
+      --lane l --version v --builder b --origin built --expect Kicksecure >/dev/null 2>&1 || bad_name_rc=$?
+   [ "${bad_name_rc}" -ne 0 ] || inj_fail=1
+   [ ! -e "${results_root}/${bad_name}" ] || inj_fail=1
+done
+check "URL-unsafe / non-ASCII subtree names rejected before any write" "$([ "${inj_fail}" -eq 0 ] && printf '%s' true || printf '%s' false)"
 
 if [ "${failures}" -ne 0 ]; then
    printf '%s\n' "" "${failures} publish assertion(s) failed" >&2

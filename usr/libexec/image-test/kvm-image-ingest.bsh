@@ -130,9 +130,14 @@ kvm_ingest_extract() {
    ## latest.qcow2.libvirt.xz -> build-N...), stat on the link returns the LINK's own metadata
    ## (constant across rebuilds), so a rebuild of the target would NOT re-key and the stale disk
    ## would be served -- the exact bug this is here to catch. realpath already dereferenced it.
+   ## Key on size+mtime+ctime+INODE. %Z (ctime) catches an mtime-preserved replace (cp -p/tar -xp),
+   ## but %Y and %Z both truncate to whole seconds, so a same-second same-size rebuild could still
+   ## collide. %i (inode) closes that window: a rebuild writes a NEW file (cp/mv/install/tar -> fresh
+   ## inode), so the key changes even when size+mtime+ctime match to the second. (Only an in-place
+   ## same-inode rewrite escapes it -- which build artifacts never do; they emit a new file.)
    local srcid resolved meta
    resolved="$(realpath -- "${archive}")" || return 2
-   meta="$(stat --format='%s %Y %Z' -- "${resolved}")" || return 2
+   meta="$(stat --format='%s %Y %Z %i' -- "${resolved}")" || return 2
    srcid="$(printf '%s\n' "${resolved} ${meta}" | sha256sum | cut -c1-12)"
    [ -n "${srcid}" ] || return 2
    dir="${base_dir}/${stem}.${srcid}"

@@ -63,13 +63,14 @@ re_match() { [[ "${2,,}" =~ $1 ]]; }
 re_nomatch() { ! [[ "${2,,}" =~ $1 ]]; }
 
 ## The per-archive extract subdir is keyed by the archive's absolute path PLUS its size + mtime +
-## ctime (a rebuild at the same path must re-extract, not serve a stale disk; ctime also catches a
-## replacement whose mtime was preserved), so the expected dir is <stem>.<12-hex hash>. Mirror the
-## lib's keying EXACTLY: hash "<realpath> <size> <mtime> <ctime>\n".
+## ctime+inode (a rebuild at the same path must re-extract, not serve a stale disk; ctime catches an
+## mtime-preserved replace, inode a same-second one), so the expected dir is <stem>.<12-hex hash>.
+## Mirror the lib's keying EXACTLY: hash "<realpath> <size> <mtime> <ctime> <inode>\n", statting the
+## RESOLVED target (not $1), as the lib does -- on a symlink arg the two disagree otherwise.
 srcid() {
    local r m
    r="$(realpath -- "$1")"
-   m="$(stat --format='%s %Y %Z' -- "$1")"
+   m="$(stat --format='%s %Y %Z %i' -- "${r}")"
    printf '%s\n' "${r} ${m}" | sha256sum | cut -c1-12
 }
 
@@ -210,9 +211,9 @@ EOF
 
 ## ps: emit the controlled response. Two readers with DIFFERENT -eo layouts: rt_kvm_host_liveness
 ## uses `comm=,args=` (PS_RESPONSE; empty = no running domain, a line names a clashing guest);
-## rt_kvm_domain_kill uses `pid=,comm=,args=` (PS_KILL_RESPONSE; a `<pid> qemu-system... guest=<vm>,`
-## line is the qemu to SIGKILL). Serve by the requested layout so one scan clash-detects while the
-## other extracts a pid.
+## rt_kvm_domain_kill uses `pid=,comm=` (PS_KILL_RESPONSE; a `<pid> qemu-system...` line is a
+## candidate qemu, then CONFIRMED by matching its real /proc/<pid>/cmdline). Serve by the requested
+## layout so one scan clash-detects while the other extracts candidate pids.
 cat > "${stub_dir}/ps" <<'EOF'
 #!/bin/bash
 case "$*" in
@@ -253,8 +254,10 @@ assert "ingest returns the inner disk under a per-image subdir" \
    test "${base}" = "${base_dir}/kicksecure-cli.$(srcid "${archive}")/disk.qcow2"
 assert "ingest created the base file" test -s "${base}"
 ## tar as root must NOT restore archived ownership/permissions (no setuid/device plant).
+## tar reads the REALPATH'd target (kvm-image-ingest extracts ${resolved}, not the ${archive} arg),
+## so assert on that -- a symlinked work dir would make a literal ${archive} grep spuriously fail.
 assert "ingest invoked tar --extract --xz with --no-same-owner --no-same-permissions" \
-   grep --quiet --fixed-strings -- "--extract --xz --no-same-owner --no-same-permissions --file ${archive}" "${TAR_LOG}"
+   grep --quiet --fixed-strings -- "--extract --xz --no-same-owner --no-same-permissions --file $(realpath -- "${archive}")" "${TAR_LOG}"
 ## base is READ-ONLY (0444) -- a writer can only open it as a backing file.
 assert "ingest left the base mode 0444 (read-only)" test "$(stat -c '%a' -- "${base}")" = '444'
 assert "ingest probed the inner disk self-contained (qcow2)" \
@@ -836,12 +839,30 @@ stuck_vm='dist-ai-kvm-kicksecure-cli-2490-g7911fc2-bios'
 ## reap) so the post-kill stop-check confirms it; -0 (a liveness probe) passes through to the real kill.
 reclaim_active="${work}/reclaim-active.domains"
 printf '%s\n' "${stuck_vm}" >| "${reclaim_active}"
+## rt_kvm_domain_kill matches the domain on NUL-delimited /proc/<pid>/cmdline, so the canary spawns
+## REAL processes carrying the exact qemu argv -- synthetic pids have no /proc entry. fake-qemu blocks
+## on a FIFO open (a bash builtin `read`, NO child to orphan), so it stays alive with a stable cmdline
+## and dies cleanly on the explicit SIGKILL in cleanup below.
+reclaim_fifo="${work}/fake-qemu.fifo"
+mkfifo -- "${reclaim_fifo}"
+cat > "${stub_dir}/fake-qemu" <<EOF
+#!/bin/bash
+read -r _ < "${reclaim_fifo}" || true
+EOF
+chmod +x "${stub_dir}/fake-qemu"
+## Target: libvirt's own '-name' option names THIS domain (argv '-name' then 'guest=<vm>,...'). Killed.
+"${stub_dir}/fake-qemu" -name "guest=${stuck_vm},debug-threads=on" -machine q35 &
+target_pid=$!
+## Decoy: an UNRELATED qemu whose real -name is a DIFFERENT domain and that only MENTIONS this domain's
+## token inside a -drive PATH (one argv element). argv matching must SKIP it; the pre-fix flattened
+## `ps args=` substring scan wrongly SIGKILLed it (terminating an unrelated live VM).
+"${stub_dir}/fake-qemu" -name "guest=unrelated-prod,debug-threads=on" -drive "file=/srv/guest=${stuck_vm},disk.qcow2" &
+decoy_pid=$!
+## ps is stubbed to report both real pids with a qemu comm, so the account+comm prefilter lists them;
+## the argv confirm then reads each one's real /proc/<pid>/cmdline.
 reclaim_ps="${work}/reclaim-ps-kill.response"
-printf '%s\n' "4000001 qemu-system-x86_64 -name guest=${stuck_vm},debug-threads=on -machine q35" >| "${reclaim_ps}"
-## Decoy: an UNRELATED qemu that only MENTIONS this domain's token in a -drive PATH, not in its -name
-## option. The anchored `-name guest=<vm>,` match must SKIP it; the pre-fix unanchored `guest=<vm>,`
-## substring scan would wrongly SIGKILL it (terminating an unrelated live VM).
-printf '%s\n' "4000002 qemu-system-x86_64 -name guest=unrelated-prod,debug-threads=on -drive file=/srv/guest=${stuck_vm},disk.qcow2" >> "${reclaim_ps}"
+printf '%s\n' "${target_pid} qemu-system-x86_64" >| "${reclaim_ps}"
+printf '%s\n' "${decoy_pid} qemu-system-x86_64" >> "${reclaim_ps}"
 reclaim_killlog="${work}/reclaim-kill.log"; true >| "${reclaim_killlog}"
 export RECLAIM_KILLLOG="${reclaim_killlog}" RECLAIM_ACTIVE="${reclaim_active}"
 cat > "${stub_dir}/kill" <<'EOF'
@@ -857,13 +878,15 @@ FAKE_ACTIVE_FILE="${reclaim_active}" PS_KILL_RESPONSE="${reclaim_ps}" RT_KVM_KIL
 IMAGE_BLANK_CHECK='true' IMAGE_DUP_CHECK='true' \
    rt_lane_kvm_boot "${me_acct}" 2490-g7911fc2 >/dev/null 2>&1 || reclaim_rc=$?
 safe-rm --force -- "${stub_dir}/kill"
+## Release the real decoy/target processes (the kill stub only LOGGED, never signalled them).
+builtin kill -KILL "${target_pid}" "${decoy_pid}" 2>/dev/null || true
 assert "reclaim-on-kill: lane completes both legs (rc 0), not a SETUP stop" test "${reclaim_rc}" -eq 0
 assert "reclaim-on-kill: both cells published (not stopped after one)" \
    test "$(wc -l < "${lane_pub_log}")" -eq 2
 assert "reclaim-on-kill: issued a token-scoped SIGKILL of the stuck domain's qemu" \
-   grep --quiet --fixed-strings -- '-KILL 4000001' "${reclaim_killlog}"
+   grep --quiet --fixed-strings -- "-KILL ${target_pid}" "${reclaim_killlog}"
 assert "reclaim-on-kill: did NOT SIGKILL an unrelated qemu (token only in a -drive path, not -name)" \
-   test "$(grep -c --fixed-strings -- '-KILL 4000002' "${reclaim_killlog}")" -eq 0
+   test "$(grep -c --fixed-strings -- "-KILL ${decoy_pid}" "${reclaim_killlog}")" -eq 0
 assert "reclaim-on-kill: the otherwise-retained overlay was reclaimed (removed)" \
    test ! -e "${acchome}/dm-release-run-kvm/${stuck_vm}.overlay.qcow2"
 unset -f image_test_results_publish

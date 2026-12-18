@@ -108,34 +108,43 @@ gui_ocr() {
 ## PUBLISHED shot dir) directs it there so a FAILED boot still ships a screenshot + OCR sidecar for
 ## inspection; unset = a throwaway under $HOME (the original behaviour). Best-effort throughout.
 gui_save_stuck() {
-   local path="$1"
-   ## PREFER the exact frame the poll loop just OCR'd (${GUI_LAST_SHOT}) as the stuck evidence, by
-   ## MOVING it to ${path}. That frame is the authoritative evidence -- the screen that matched
-   ## abort_regex, or the final poll frame on timeout. A fresh recapture here would RACE the screen: a
-   ## transition / animation / DPMS wake in the gap can paint a DIFFERENT, misleading frame (e.g. a
-   ## normal login screen replacing the "give root password for maintenance" screen that actually
-   ## triggered the abort), publishing the wrong evidence while discarding the real one. The move also
-   ## clears the frame's NN-<label>.png name, so this never-reached milestone is not published as
-   ## reached (the publisher names every NN-<label>.png a REACHED milestone). The success path
-   ## (gui_wait_for `return 0`) never calls gui_save_stuck, so genuinely-reached frames survive.
-   if [ -n "${GUI_LAST_SHOT:-}" ] && [ -s "${GUI_LAST_SHOT}" ] && [ "${GUI_LAST_SHOT}" != "${path}" ]; then
-      mv -- "${GUI_LAST_SHOT}" "${path}" 2>/dev/null || true
+   local path="$1" prefer_polled="${2:-0}" moved=0
+   ## ABORT (prefer_polled=1): the poll loop JUST OCR'd the frame that matched abort_regex into
+   ## ${GUI_LAST_SHOT}, so that frame IS the authoritative evidence -- MOVE it to ${path} rather than
+   ## recapture. A fresh grab would RACE the screen: a transition / animation / DPMS wake in the gap
+   ## can paint a DIFFERENT, misleading frame (e.g. a normal login replacing the "give root password
+   ## for maintenance" screen that triggered the abort), publishing the wrong evidence.
+   ## TIMEOUT (prefer_polled=0, the default): the last poll is up to one 10s sleep old, so a FRESH
+   ## capture of the current stuck screen is the better evidence -- fall through to the grab below.
+   if [ "${prefer_polled}" = 1 ] \
+      && [ -n "${GUI_LAST_SHOT:-}" ] && [ -s "${GUI_LAST_SHOT}" ] && [ "${GUI_LAST_SHOT}" != "${path}" ]; then
+      if mv -- "${GUI_LAST_SHOT}" "${path}" 2>/dev/null; then
+         moved=1
+      fi
    fi
-   ## No usable polled frame (the VBox path leaves GUI_LAST_SHOT unset, or the poll capture failed):
-   ## fall back to a fresh capture. Wake the display FIRST -- a timeout capture happens after a 10s
-   ## sleep, long enough for a DPMS/console blank to re-arm (an lxqt first-boot desktop landed
-   ## uniform-black without this).
-   if [ ! -s "${path}" ]; then
+   ## No polled frame moved in (timeout; or the VBox path leaves GUI_LAST_SHOT unset; or the mv
+   ## failed): capture the current screen fresh. DROP any stale/partial pre-existing ${path} FIRST --
+   ## a persistent $HOME (dm-whonix-pair, dm-upgrade-regression) retains a prior run's ${vm}-stuck.png,
+   ## which a bare `[ -s ${path} ]` guard would mistake for a fresh grab and OCR as current evidence.
+   ## Wake the display before the grab -- a timeout capture follows a 10s sleep, long enough for a
+   ## DPMS/console blank to re-arm (an lxqt first-boot desktop landed uniform-black without this).
+   if [ "${moved}" = 0 ]; then
+      safe-rm --force -- "${path}" 2>/dev/null || true
       gui_dpms_wake
       "${GUESTCTL}" "${vm}" shot "${path}" >/dev/null 2>&1 || true
+      ## Fresh grab produced nothing but a polled frame exists: ship it rather than no evidence.
+      if [ ! -s "${path}" ] \
+         && [ -n "${GUI_LAST_SHOT:-}" ] && [ -s "${GUI_LAST_SHOT}" ] && [ "${GUI_LAST_SHOT}" != "${path}" ]; then
+         mv -- "${GUI_LAST_SHOT}" "${path}" 2>/dev/null || true
+      fi
    fi
    if [ -s "${path}" ]; then
       "${TESSERACT}" "${path}" stdout > "${path}.ocr.txt" 2>/dev/null || true
       [ -s "${path}.ocr.txt" ] || safe-rm --force -- "${path}.ocr.txt" 2>/dev/null || true
    fi
-   ## A differently-named polled frame still lingering (the mv was skipped because it equals ${path},
-   ## or the fallback-recapture path left GUI_LAST_SHOT in place) would be published as a reached
-   ## milestone -- drop it. No-op when the mv above already consumed it, or GUI_LAST_SHOT is unset.
+   ## A differently-named polled frame still on disk (mv skipped/failed, or the fresh path was used)
+   ## would be published as a REACHED milestone (the publisher names every NN-<label>.png reached) --
+   ## drop it. No-op when an mv above already consumed it, or GUI_LAST_SHOT is unset.
    if [ -n "${GUI_LAST_SHOT:-}" ] && [ "${GUI_LAST_SHOT}" != "${path}" ] && [ -e "${GUI_LAST_SHOT}" ]; then
       safe-rm --force -- "${GUI_LAST_SHOT}" 2>/dev/null || true
    fi
@@ -160,7 +169,7 @@ gui_wait_for() {
       ## ALSO satisfy the (deliberately broad) success regex -- e.g. "Give root password for
       ## maintenance" matching a bare `password` alternative.
       if [ -n "${abort_regex}" ] && [[ "${text,,}" =~ ${abort_regex} ]]; then
-         gui_save_stuck "${stuck}"
+         gui_save_stuck "${stuck}" 1
          die "${FAIL_RC}" "aborted while waiting for ${what}: screen matched '${abort_regex}' (screen -> ${stuck})"
       fi
       if [[ "${text,,}" =~ ${regex} ]]; then
