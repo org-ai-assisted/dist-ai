@@ -1138,6 +1138,20 @@ def test_release_check9_sbom_opt_in():
     assert 'grep -q bomFormat' in cmd9, cmd9
 
 
+def test_release_check9_enable_fails_closed_when_undefined():
+    ## A built-image lane REQUESTS check 9 via release_check_enable_sbom. If the library is
+    ## stale/partial (check 9 not defined), the opt-in must FAIL CLOSED (non-zero + diagnostic),
+    ## never splice a phantom 9 whose empty command passes trivially -- which would publish a
+    ## legacy-battery green as if check 9 ran. Canary: the pre-guard splice returned 0 here.
+    body = '; '.join([f'source "{RELEASE_CHECKS_BSH}"',
+                      'unset "RELEASE_CHECK_CMD[9]"',
+                      'release_check_enable_sbom'])
+    out = subprocess.run(['bash', '-c', body],
+                         capture_output=True, text=True, check=False)
+    assert out.returncode != 0, (out.returncode, out.stdout, out.stderr)
+    assert 'not fully defined' in out.stderr, out.stderr
+
+
 ## --- target selection (public --target {auto,kvm,virtualbox}; internal resolve_backend) ---
 
 def test_resolve_backend_explicit_qemu():

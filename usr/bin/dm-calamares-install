@@ -1166,7 +1166,8 @@ source "${release_checks_lib}"
 ## debsbom SBOM invariant too (check 9). An official downloaded release predates the
 ## deb.kicksecure.com debsbom mirror, so it opts out (release_check_enable_sbom's WHY).
 if [ "${RELEASE_CHECK_SBOM:-}" = '1' ]; then
-   release_check_enable_sbom
+   release_check_enable_sbom \
+      || die "${SETUP_RC}" "built-image lane requested check 9 (debsbom SBOM) but release-checks.bsh cannot provide it (stale/partial library) -- refusing to publish a legacy-battery green as if check 9 ran"
 fi
 
 ## grub-boot-select.bsh: the single-source offline GRUB boot-mode selector

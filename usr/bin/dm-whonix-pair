@@ -1125,7 +1125,8 @@ source "${lib_base}/release-checks.bsh"
 ## debsbom SBOM invariant too (check 9, in the functional battery). An official downloaded
 ## release predates the deb.kicksecure.com debsbom mirror, so it opts out.
 if [ "${RELEASE_CHECK_SBOM:-}" = '1' ]; then
-   release_check_enable_sbom
+   release_check_enable_sbom \
+      || die "${SETUP_RC}" "built-image pair requested check 9 (debsbom SBOM) but release-checks.bsh cannot provide it (stale/partial library) -- refusing to publish a legacy-battery green as if check 9 ran"
 fi
 # shellcheck source=./usr/share/dm-smbios-reader-boot-tests/ocr-session.bsh
 source "${lib_base}/ocr-session.bsh"

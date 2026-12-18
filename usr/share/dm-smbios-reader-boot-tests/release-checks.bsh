@@ -138,6 +138,14 @@ release_check_cmd() {
 release_check_enable_sbom() {
    local num inserted='false'
    local -a new_order=()
+   ## Fail CLOSED if check 9 is not fully defined. A built-image lane REQUESTED the SBOM check;
+   ## splicing a phantom 9 from a stale/partial library (empty command -> trivial rc 0) would
+   ## publish a legacy-battery green AS IF check 9 ran. The two callers MUST abort on a non-zero
+   ## return (never silently drop the requested check).
+   if [ -z "${RELEASE_CHECK_CMD[9]:-}" ] || [ -z "${RELEASE_CHECK_SESSION[9]:-}" ] || [ -z "${RELEASE_CHECK_TIMEOUT[9]:-}" ]; then
+      printf '%s\n' "release_check_enable_sbom: check 9 (debsbom SBOM) requested but not fully defined in release-checks.bsh (stale/partial library) -- refusing to splice a phantom check" >&2
+      return 1
+   fi
    for num in "${RELEASE_CHECK_ORDER[@]}"; do
       if [ "${num}" = '9' ]; then
          return 0

@@ -77,16 +77,73 @@ fail() { fail_count=$(( fail_count + 1 )); printf '%s\n' "FAIL: $*" >&2; }
 ## (R-161).
 active_lines() { grep --invert-match --extended-regexp '^[[:space:]]*#' -- "$1" || true; }
 
-## True if FILE references debsbom as a package token. Name-char boundaries
-## ([a-z0-9][a-z0-9+.-]) on both sides, so 'libdebsbom' / 'debsbom-extra' do not false-PASS,
-## while a bare continuation entry (' debsbom,'), a version/arch qualifier ('debsbom (>= 1)')
-## and an inline entry ('a, debsbom, b') all match. Comment lines stripped (a commented-out
-## entry declares nothing). Deliberately SIMPLE -- a file-wide token match, no deb822
-## stanza/field parsing: which field or stanza debsbom sits in (Depends vs Recommends, a
-## future reshuffle) is a risk we accept here, not a mistake worth a parser.
-value_has_debsbom() {
-  grep --extended-regexp --quiet -- '(^|[^-+.[:alnum:]])debsbom([^-+.[:alnum:]]|$)' <<< "$(active_lines "$1")"
+## True if FILE declares debsbom as a HARD dependency (Depends / Pre-Depends) of the
+## dist-general-cli stanza specifically. Extract ONLY that stanza's hard-dep field value (the
+## 'Depends:'/'Pre-Depends:' line plus its leading-whitespace continuation lines, ending at the
+## next field, the next stanza, or a blank line), then token-match debsbom in it. Field scoping
+## means a debsbom moved to Recommends/Suggests (a SOFT dep -- apt may skip it: a real
+## regression) or into another package's stanza no longer false-PASSes. Name-char boundaries
+## ([a-z0-9][a-z0-9+.-]) both sides so 'libdebsbom' / 'debsbom-extra' do not match, while a bare
+## continuation entry (' debsbom,'), a version/arch qualifier ('debsbom (>= 1)') and an inline
+## entry ('a, debsbom, b') all match. A bounded stanza+field slice over the generator's canonical
+## deb822 output -- NOT a deb822 parser, same complexity as the '\'-continuation joins below.
+dist_general_cli_hard_depends_debsbom() {
+  local f="$1" deps
+  ## No `--` before the file: awk has no end-of-options marker (it would read '--' as a
+  ## filename). Safe anyway -- the subject paths are canonicalized absolute (see top), which
+  ## awk reads as a filename, never an option or a var=value assignment.
+  deps="$(awk '
+     /^Package:[[:space:]]*dist-general-cli[[:space:]]*$/ { in_s=1; in_d=0; next }
+     /^Package:/                                          { in_s=0; in_d=0; next }
+     in_s && /^[[:space:]]*$/                             { in_s=0; in_d=0; next }
+     in_s && /^(Pre-)?Depends:/ { in_d=1; sub(/^(Pre-)?Depends:/, ""); print; next }
+     in_s && /^[^[:space:]]/                              { in_d=0; next }
+     in_s && in_d                                         { print }
+  ' "${f}")"
+  grep --extended-regexp --quiet -- '(^|[^-+.[:alnum:]])debsbom([^-+.[:alnum:]]|$)' <<< "${deps}"
 }
+
+## Matcher self-test (CANARY: FAILS on the old file-wide grep). The real control files PASS
+## either way (debsbom IS in Depends), so only negative fixtures distinguish the field-scoped
+## matcher from a file-wide one: a debsbom confined to Recommends, or to another package's
+## stanza, must NOT satisfy the dist-general-cli hard-dep check.
+selftest_workdir="$(mktemp --directory)"
+# shellcheck disable=SC2317  # invoked indirectly by the EXIT trap
+cleanup() { [ -z "${selftest_workdir:-}" ] || safe-rm --recursive --force -- "${selftest_workdir}"; }
+trap cleanup EXIT
+matcher_expect() {
+  local label="$1" expect="$2" fx="${selftest_workdir}/fx" got
+  cat > "${fx}"
+  if dist_general_cli_hard_depends_debsbom "${fx}"; then got=match; else got=nomatch; fi
+  if [ "${got}" = "${expect}" ]; then
+    pass "matcher self-test: ${label}"
+  else
+    fail "matcher self-test: ${label} (got ${got}, want ${expect})"
+  fi
+}
+matcher_expect 'debsbom in Depends continuation -> match' match <<'FX'
+Package: dist-general-cli
+Depends: foo,
+ debsbom,
+ bar
+FX
+matcher_expect 'debsbom only in Recommends -> no match' nomatch <<'FX'
+Package: dist-general-cli
+Depends: foo, bar
+Recommends: debsbom
+FX
+matcher_expect 'debsbom in another package stanza -> no match' nomatch <<'FX'
+Package: other-pkg
+Depends: debsbom
+
+Package: dist-general-cli
+Depends: foo, bar
+FX
+matcher_expect 'debsbom in Pre-Depends -> match' match <<'FX'
+Package: dist-general-cli
+Pre-Depends: debsbom
+Depends: foo
+FX
 
 ## ===== 1: both shipped meta control files KEEP debsbom. This is the intentional policy
 ## (debsbom is mirrored into the derivative repo, so the dependency is satisfiable). The
@@ -100,10 +157,10 @@ control_keeps_debsbom_depends() {
     fail "${label}: dist-general-cli stanza absent (renamed? the debsbom check would pass vacuously)"
     return
   fi
-  if value_has_debsbom "${f}"; then
-    pass "${label}: dist-general-cli depends debsbom (intentional; mirrored into the derivative repo)"
+  if dist_general_cli_hard_depends_debsbom "${f}"; then
+    pass "${label}: dist-general-cli hard-depends debsbom (intentional; mirrored into the derivative repo)"
   else
-    fail "${label}: dist-general-cli no longer references debsbom -- end-user apt loses the SBOM tool"
+    fail "${label}: dist-general-cli no longer hard-depends debsbom (moved to Recommends/another stanza?) -- end-user apt loses the SBOM tool"
   fi
 }
 control_keeps_debsbom_depends "${meta_control}" "kicksecure-meta-packages"
