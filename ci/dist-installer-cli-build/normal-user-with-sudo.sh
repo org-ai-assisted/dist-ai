@@ -35,6 +35,16 @@ fi
 ## installer falls back to /run/user/${EUID} -- which must exist and be owned by
 ## 'user'. Create it here (lockfile.sh documents that a pre-login caller must).
 user_uid="$(id --user user)"
-mkdir --parents -- "/run/user/${user_uid}"
-chown user -- "/run/user/${user_uid}"
-chmod 0700 -- "/run/user/${user_uid}"
+run_user_dir="/run/user/${user_uid}"
+## Parent with an EXPLICIT mode: a bare 'mkdir' takes the ambient umask, so a
+## permissive umask (e.g. 000) would leave /run/user world-writable and let any user
+## swap the per-uid dir. /run always exists, so create /run/user itself (no --parents,
+## which would defeat --mode on the deepest dir -- SC2174) with an explicit 0755;
+## idempotent -- skip when the system already provides it.
+test -d /run/user || mkdir --mode=0755 -- /run/user
+## Create the leaf with NO --parents: if anything already exists at the path (a
+## pre-planted symlink or file), mkdir fails (EEXIST) under errexit, so root never
+## chown/chmods a symlink TARGET. --mode=0700 sets the mode explicitly (umask- and
+## setgid-independent), so no separate chmod is needed.
+mkdir --mode=0700 -- "${run_user_dir}"
+chown user -- "${run_user_dir}"
