@@ -53,7 +53,10 @@ drive() {
    if [ -n "${onlypkg}" ]; then
       envset+=("dist_build_only_packages=${onlypkg}")
    fi
-   OUT="$(cd -- "${dm_checkout}" && env "${envset[@]}" bash "${subject}" --show-steps 2>/dev/null)" || true
+   ## -u: the control (drive "") must see dist_build_only_packages UNSET whatever the caller's
+   ## env holds -- an inherited export would force packages-only and defeat the create-raw-image
+   ## canary. envset re-sets it for the packages-only case.
+   OUT="$(cd -- "${dm_checkout}" && env -u dist_build_only_packages "${envset[@]}" bash "${subject}" --show-steps 2>/dev/null)" || true
 }
 
 ## grep -c prints the count (0 on no match) but EXITS 1 on no match; swallow that exit without a
