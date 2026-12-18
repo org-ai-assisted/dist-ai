@@ -136,6 +136,16 @@ OCR_TEXT='give root password for maintenance (or press control-d to continue):' 
 assert "driver ABORTS a maintenance screen that matches the success regex (FAIL_RC, not PASS)" \
    test "${ab_rc}" -eq 5
 
+## ...but a BENIGN frame merely mentioning "maintenance" (e.g. a boot-time service description) must
+## NOT abort a healthy boot: the abort token is the FULL sulogin prompt, not a bare `maintenance`.
+install -d -- "${work}/benign-shots"
+bn_rc=0
+OCR_TEXT='system is running daily maintenance tasks; kicksecure login:' \
+   DM_KVM_CTL_LOCAL="${stub_dir}/kvm-ctl-local" TESSERACT="${stub_dir}/tesseract" \
+   "${driver}" --domain d --shot-dir "${work}/benign-shots" --expect 'login=login:' >/dev/null 2>&1 || bn_rc=$?
+assert "driver does NOT abort a benign frame that merely contains the word 'maintenance'" \
+   test "${bn_rc}" -eq 0
+
 ## -- the timeout-frame-in-shot-dir canary (MPD) ------------------------------------------------
 ## On a TIMEOUT the stuck frame + its OCR must land in the PUBLISHED shot dir (GUI_STUCK_DIR), not
 ## under $HOME -- otherwise a failed boot's cell has no screenshot. --timeout 0 times out at once.
