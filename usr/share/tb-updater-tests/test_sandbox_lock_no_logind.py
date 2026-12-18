@@ -23,7 +23,6 @@
 ## test.
 
 import os
-import shutil
 import subprocess
 import sys
 
@@ -62,13 +61,6 @@ if not os.path.isfile(LOCKFILE):
     pytest.skip(f"helper-scripts lockfile.sh not available ({LOCKFILE})",
                 allow_module_level=True)
 
-## Only meaningful where /run/user/0 is genuinely absent (a build chroot / the CI
-## container). On a real logind system it exists and the bug cannot occur; skip
-## honestly rather than remove a dir logind owns.
-if os.path.isdir("/run/user/0"):
-    pytest.skip("/run/user/0 already exists (logind present); cannot reproduce",
-                allow_module_level=True)
-
 LOCK_ERROR = "no per-user runtime dir"
 
 ## The runtime-dir conditions root hits with no usable logind runtime dir. All
@@ -85,25 +77,38 @@ BROKEN_XDG = ["", "/run/user/0", "/run/user/nonexistent-tb-lock-test"]
 def test_self_lock_without_logind(xdg):
     """The real script must get past its self-lock with no usable runtime dir,
     whether XDG_RUNTIME_DIR is unset or set to a directory that does not exist."""
-    try:
-        proc = subprocess.run(
-            [SANDBOX_BIN, "--postinst"],
-            capture_output=True,
-            text=True,
-            check=False,
-            env=dict(os.environ, XDG_RUNTIME_DIR=xdg),
-        )
-        output = proc.stdout + proc.stderr
-        ## Positive control: lockfile.sh must have created root's runtime dir, which
-        ## proves execution reached the lock (not an earlier source failure).
-        assert os.path.isdir("/run/user/0"), (
-            "sandbox-update-torbrowser did not reach lockfile.sh's root self-lock "
-            f"(no /run/user/0 created, XDG_RUNTIME_DIR={xdg!r}); it likely died "
-            f"earlier. Output:\n{output}")
-        ## The regression itself: the lock must not have failed.
-        assert LOCK_ERROR not in output, (
-            "sandbox-update-torbrowser still fails its self-lock without a usable "
-            f"runtime dir (XDG_RUNTIME_DIR={xdg!r}, {LOCK_ERROR!r} present):"
-            f"\n{output}")
-    finally:
-        shutil.rmtree("/run/user/0", ignore_errors=True)
+    ## Reproduce the no-logind condition in a PRIVATE mount namespace with a fresh
+    ## tmpfs over /run/user: /run/user/0 is guaranteed absent for the subject, and
+    ## neither lockfile.sh's on-demand /run/user/0 nor this test ever touches the
+    ## host's /run/user (which a real root logind session may own). The positive
+    ## control is checked inside the namespace and reported via a marker; the tmpfs
+    ## (and the /run/user/0 created in it) vanishes with the namespace, so there is
+    ## no host cleanup and no collection-time-vs-run-time race.
+    inner = (
+        'mount -t tmpfs tmpfs /run/user || exit 99\n'
+        '"$1" --postinst\n'
+        'rc=$?\n'
+        'test -d /run/user/0 && printf "%s\\n" "DM_RUNUSER0_CREATED"\n'
+        'exit "$rc"\n'
+    )
+    proc = subprocess.run(
+        ["unshare", "--mount", "--propagation", "private", "--",
+         "bash", "-c", inner, "bash", SANDBOX_BIN],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=dict(os.environ, XDG_RUNTIME_DIR=xdg),
+    )
+    output = proc.stdout + proc.stderr
+    ## Positive control: lockfile.sh must have created root's runtime dir (in the
+    ## private tmpfs), proving execution reached the lock, not an earlier source
+    ## failure.
+    assert "DM_RUNUSER0_CREATED" in output, (
+        "sandbox-update-torbrowser did not reach lockfile.sh's root self-lock "
+        f"(no /run/user/0 created, XDG_RUNTIME_DIR={xdg!r}); it likely died "
+        f"earlier. Output:\n{output}")
+    ## The regression itself: the lock must not have failed.
+    assert LOCK_ERROR not in output, (
+        "sandbox-update-torbrowser still fails its self-lock without a usable "
+        f"runtime dir (XDG_RUNTIME_DIR={xdg!r}, {LOCK_ERROR!r} present):"
+        f"\n{output}")

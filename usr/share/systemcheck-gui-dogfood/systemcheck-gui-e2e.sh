@@ -352,7 +352,7 @@ main() {
   fi
   ## Stash any queued popup aside BEFORE the restart, so the restarted daemon starts with an empty
   ## spool and the only popup drawn is the systemcheck run's own (step 3). cleanup restores them.
-  if ! stash_gui_spool "/run/user/$(id -u)/msgcollector"; then
+  if ! stash_gui_spool "${XDG_RUNTIME_DIR}/msgcollector"; then
     ## Capture stays blocked (no popup.png written -> the wrapper reports failure), but return 0
     ## like every other abort path so the rc-0-only --sync-pull still brings ./out diagnostics back.
     printf '%s\n' "ERROR: could not stash pre-existing GUI popups out of the spool; aborting to avoid capturing a stale popup as a false success; see ${out}/" >&2

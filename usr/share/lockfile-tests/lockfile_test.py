@@ -578,6 +578,15 @@ def main():
     ## here derives from os.environ, so this covers them all.
     os.environ['LC_ALL'] = 'C'
 
+    ## Hermetic per-user runtime dir for every subprocess that does not set its own.
+    ## lockfile.sh resolves XDG_RUNTIME_DIR (else /run/user/$EUID) and the no-fallback
+    ## legs assert a hard exit when it is absent, so a direct non-root run with no
+    ## logind session would otherwise fail every other leg. The security / no-fallback
+    ## legs still override this with their own per-case dirs.
+    runtime = tempfile.mkdtemp(prefix='lockfile-xdg-')
+    os.chmod(runtime, 0o700)
+    os.environ['XDG_RUNTIME_DIR'] = runtime
+
     lockfile_sh = lockfile_sh_path()
     print('lockfile.sh: %s' % lockfile_sh)
     if not os.path.exists(lockfile_sh):
