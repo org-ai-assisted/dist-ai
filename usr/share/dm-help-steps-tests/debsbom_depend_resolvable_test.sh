@@ -5,16 +5,27 @@
 
 ## AI-Assisted
 
-## debsbom is packaged in Debian trixie-backports ONLY. A meta-package hard
-## 'Depends: debsbom' bakes an unsatisfiable dependency into the shipped image:
-## end-user apt and the Qubes template build have no backports source, so the
-## dependency cannot resolve and apt breaks. Instead debsbom is installed at BUILD
-## time from a build-only backports source, so the binary ships (for the SBOM hook
-## and the runtime derivative-sbom tool) with no runtime dependency metadata.
+## dist-general-cli hard-'Depends: debsbom' on purpose. debsbom is packaged in
+## Debian trixie-backports ONLY, but ALL of its hard dependencies are in trixie
+## main, so the dependency is satisfiable wherever debsbom itself is available:
+##   - image build: debsbom is carried into the build's local apt repo
+##     (build-steps.d/*_create-debian-packages) for the VM/ISO/baremetal images, or
+##     installed from a build-only trixie-backports source pinned by Codename (n=)
+##     for the Qubes templates, and installed into every image for the 76_sbom hook
+##     and the runtime derivative-sbom tool.
+##   - end-user apt: the SAME carry mirrors debsbom (binary) into the derivative apt
+##     repo (deb.kicksecure.com; Whonix systems enable that repo too), so apt
+##     resolves it from there -- NOT via end-user Debian backports or apt pinning,
+##     which is rejected for a derivative (see kicksecure.com/wiki/Dev/APT_Pinning).
+##     Installed images additionally ship trixie-backports enabled NotAutomatic,
+##     which resolves debsbom (its only candidate) without any pin.
 ##
-## This guards that invariant across the four places it lives. The realistic
-## regression is a control-file sync re-promoting debsbom to a Depends, or the
-## explicit build-step/template install being dropped (debsbom silently missing).
+## This guards that policy across the places it lives: both meta control files KEEP
+## the Depends, the build carries + installs debsbom (plus its CycloneDX backend),
+## the Qubes templates install it under a Codename pin, a frozen build freezes it,
+## and a remote-derivative-packages build still fetches it. The carry function's own
+## knobs (suite, package, binary-only, dispatch) are covered by
+## trixie_backports_download_test.sh; here we guard the call site and the policy.
 ##
 ## Structural only (reads source files). No root, no network, no build.
 
@@ -66,97 +77,40 @@ fail() { fail_count=$(( fail_count + 1 )); printf '%s\n' "FAIL: $*" >&2; }
 ## (R-161).
 active_lines() { grep --invert-match --extended-regexp '^[[:space:]]*#' -- "$1" || true; }
 
-## For EVERY package stanza, print '<package>\t<value>' where <value> is the
-## joined logical value of its hard-dependency fields (Depends and Pre-Depends;
-## both make a package unsatisfiable). The real invariant is that NO shipped
-## meta-package hard-depends debsbom -- not merely dist-general-cli -- so this
-## scans all stanzas. RFC822 continuation lines (leading whitespace) are joined;
-## column-zero '#' comment lines (deb822 allows them) are transparent; a blank line
-## (or EOF) ends the stanza, and field order within a stanza does not matter -- a
-## Depends: appearing BEFORE the Package: line still counts.
-## SCOPE (deliberate, not a gap): canonical deb822 field capitalization and LF
-## line endings, as dpkg writes and these generated files use. A structural
-## existence check, not a reachability proof -- see the install-step checks below.
-hard_dep_fields() {
-  awk '
-    function flush(   ) { if (pkg != "" && dep != "") printf "%s\t%s\n", pkg, dep }
-    BEGIN { pkg = ""; dep = ""; indep = 0 }
-    /^[ \t]*$/ { flush(); pkg = ""; dep = ""; indep = 0; next }
-    /^#/       { next }
-    /^Package:[ \t]*/ {
-      ## A Depends/Pre-Depends may appear BEFORE Package: in a stanza, so do NOT reset dep
-      ## when opening the FIRST stanza (pkg == ""): dep carries into this package. But when
-      ## a new Package: arrives with a stanza already open (pkg != "", e.g. two stanzas not
-      ## blank-separated), flush the previous package first so its dep is neither dropped
-      ## nor misattributed to this one.
-      if (pkg != "") { flush(); dep = "" }
-      indep = 0
-      pkg = $0; sub(/^Package:[ \t]*/, "", pkg); sub(/[ \t]+$/, "", pkg); next
-    }
-    {
-      if (indep && $0 ~ /^[ \t]/) { line = $0; sub(/^[ \t]+/, "", line); dep = dep " " line; next }
-      indep = 0
-      if ($0 ~ /^(Pre-)?Depends:[ \t]*/) {
-        line = $0; sub(/^(Pre-)?Depends:[ \t]*/, "", line); dep = dep " " line; indep = 1
-      }
-    }
-    END { flush() }
-  ' "$1"
+## True if FILE declares debsbom as a dependency token. The generated control files
+## emit one relationship entry per RFC822 continuation line (' debsbom,'), so a
+## comment-stripped line whose whole payload is the debsbom token (optional trailing
+## comma) proves the dependency is declared.
+## SCOPE (deliberate, not a gap): an existence check over the CANONICAL generated form
+## (one dep per continuation line). debsbom appears only in dist-general-cli's Depends
+## in these files, so a file-wide token match is unambiguous; the stanza-present check
+## below pins it to dist-general-cli. Whitespace-bounded whole-line match, so 'libdebsbom'
+## / 'notdebsbom' do not false-PASS. Not a deb822 parser.
+lists_debsbom_dep() {
+  grep --extended-regexp --quiet -- '^[[:space:]]+debsbom,?[[:space:]]*$' <<< "$(active_lines "$1")"
 }
 
-## True if package NAME is a dependency token in deb822 relationship VALUE. Splits
-## on ',' and '|' (alternatives), drops version '(...)' and ':arch' qualifiers.
-## 'local -' confines 'set -o noglob' to this call: the token loop must word-split
-## ${value} but must not glob a stray metacharacter against the filesystem.
-value_has_dep() {
-  local - value="$1" name="$2" token
-  set -o noglob
-  value="${value//,/ }"
-  value="${value//|/ }"
-  for token in ${value}; do
-    token="${token%%(*}"
-    token="${token%%:*}"
-    [ "${token}" = "${name}" ] && return 0
-  done
-  return 1
-}
-
-## Fail if ANY package stanza in FILE hard-depends debsbom; name the offender(s).
-no_stanza_hard_depends_debsbom() {
-  local file="$1" label="$2" pkg value offenders=""
-  while IFS=$'\t' read -r pkg value; do
-    if value_has_dep "${value}" debsbom; then
-      offenders="${offenders:+${offenders}, }${pkg}"
-    fi
-  done < <(hard_dep_fields "${file}")
-  if [ -n "${offenders}" ]; then
-    fail "${label}: package(s) hard-depend debsbom (unsatisfiable, trixie-backports only): ${offenders}"
-  else
-    pass "${label}: no package hard-depends debsbom"
-  fi
-}
-
-## ===== 1+2: no shipped meta-package may hard-depend debsbom (both sources) =====
-no_stanza_hard_depends_debsbom "${meta_control}" "kicksecure-meta-packages"
-no_stanza_hard_depends_debsbom "${core_control}" "core-control-file"
-
-## ===== 2b: guard against a VACUOUS pass -- a renamed/empty/unparsed file would
-## report "no hard-dep" wrongly. The migrated stanza must still be present, and
-## the parser must extract at least one hard-dep field from the meta control. =====
-for f in "${meta_control}" "${core_control}"; do
+## ===== 1: both shipped meta control files KEEP dist-general-cli's debsbom Depends.
+## This is the intentional policy (debsbom is mirrored into the derivative repo, so the
+## dependency is satisfiable). The stanza-present half also guards against a VACUOUS pass:
+## a renamed/empty/unparsed file must not let the Depends check pass by absence. =====
+control_keeps_debsbom_depends() {
+  local f="$1" label="$2"
   if grep --extended-regexp --quiet -- '^Package:[[:space:]]*dist-general-cli[[:space:]]*$' "${f}"; then
-    pass "dist-general-cli stanza present in $(basename -- "${f}")"
+    pass "${label}: dist-general-cli stanza present"
   else
-    fail "dist-general-cli stanza absent from $(basename -- "${f}") (renamed? the no-hard-dep check would pass vacuously)"
+    fail "${label}: dist-general-cli stanza absent (renamed? the Depends check would pass vacuously)"
   fi
-done
-if [ "$(hard_dep_fields "${meta_control}" | wc -l)" -ge 1 ]; then
-  pass "hard-dep parser extracts fields from the meta control (not silently empty)"
-else
-  fail "hard-dep parser extracted nothing from the meta control (parser broke: no-hard-dep check is vacuous)"
-fi
+  if lists_debsbom_dep "${f}"; then
+    pass "${label}: dist-general-cli Depends debsbom (intentional; mirrored into the derivative repo)"
+  else
+    fail "${label}: dist-general-cli no longer Depends debsbom -- dropping it removes the SBOM tool from end-user apt"
+  fi
+}
+control_keeps_debsbom_depends "${meta_control}" "kicksecure-meta-packages"
+control_keeps_debsbom_depends "${core_control}" "core-control-file"
 
-## ===== 3: the VM/ISO/baremetal build carries the debsbom install directive. It is
+## ===== 2: the VM/ISO/baremetal build carries the debsbom install directive. It is
 ## CONDITIONAL by design -- added only when resolvable, so a --remote-derivative-packages
 ## build (no local repo, no backports) does not abort pkg-list-install. This guards that
 ## the directive is not DROPPED entirely; whether a remote-packages build must still carry
@@ -167,7 +121,7 @@ else
   fail "3500_install-packages dropped the debsbom install directive (image would ship without it: no SBOM hook, no derivative-sbom)"
 fi
 
-## ===== 3b: and its CycloneDX backend (needed by the mandatory 76_sbom hook in
+## ===== 2b: and its CycloneDX backend (needed by the mandatory 76_sbom hook in
 ## flavors that do not pull dist-general-cli; chroot install is --no-install-recommends) =====
 if grep --extended-regexp --quiet -- '^[[:space:]]*pkg-add-to-install-list[[:space:]]+python3-cyclonedx-lib([[:space:]]|$)' "${install_step}"; then
   pass "3500_install-packages installs the CycloneDX backend explicitly"
@@ -175,7 +129,7 @@ else
   fail "3500_install-packages does not install python3-cyclonedx-lib (debsbom cdx generation would fail in ci-tiny: SBOM hook aborts)"
 fi
 
-## ===== 4+5: the Qubes template builds install debsbom AND its cdx backend. They use a
+## ===== 3: the Qubes template builds install debsbom AND its cdx backend. They use a
 ## direct 'apt-get install' (not aptInstall) to force --no-install-recommends. Match the
 ## install invocation with the package as a WHITESPACE-BOUNDED token (so 'libdebsbom' /
 ## 'notdebsbom' do not false-PASS), after stripping whole-line comments (a commented-out
@@ -210,7 +164,7 @@ qubes_installs_debsbom_and_backend() {
 qubes_installs_debsbom_and_backend "${qubes_ks}" "qubes-template-kicksecure"
 qubes_installs_debsbom_and_backend "${qubes_whonix}" "qubes-template-whonix"
 
-## ===== 6: the build-only backports pin must match the backports Codename (n=), not
+## ===== 4: the build-only backports pin must match the backports Codename (n=), not
 ## the Suite (a=). Debian backports' Release Suite is 'stable-backports', so a pin on
 ## 'a=trixie-backports' silently matches nothing -- leaving BOTH the catch-all deny-pin
 ## and the debsbom allow-pin inert. This regression shipped once (fixed in review).
@@ -247,7 +201,7 @@ qubes_backports_pin_uses_codename() {
 qubes_backports_pin_uses_codename "${qubes_ks}" "qubes-template-kicksecure"
 qubes_backports_pin_uses_codename "${qubes_whonix}" "qubes-template-whonix"
 
-## ===== 7: a FROZEN non-qubes build must fetch debsbom from the SAME snapshot.debian.org
+## ===== 5: a FROZEN non-qubes build must fetch debsbom from the SAME snapshot.debian.org
 ## pin as the rest of the build, or the image is not bit-reproducible. Guard the two
 ## halves of that wiring: the backports source is freshness-selected (so --freshness
 ## frozen picks the frozen file, not the live mirror), and the frozen template resolves
@@ -280,7 +234,7 @@ else
   fail "frozen backports template is not an ENABLED debian-frozen snapshot source (needs the debian-frozen URI and must not be disabled: Enabled: no/false/0/off/disable/without) -- not reproducible"
 fi
 
-## ===== 8: a --remote-derivative-packages build still fetches debsbom. Remote mode skips
+## ===== 6: a --remote-derivative-packages build still fetches debsbom. Remote mode skips
 ## the local derivative package BUILD (prebuilt packages come from the remote repo), but
 ## debsbom is an UPSTREAM trixie-backports package the mandatory 76_sbom hook needs; if the
 ## remote branch skips it too, the hook aborts the build. That fetch is one distinctive line
@@ -293,6 +247,20 @@ if grep --fixed-strings --quiet \
   pass "remote-derivative-packages build still fetches upstream debsbom for the SBOM hook"
 else
   fail "2100 remote-derivative-packages branch does not fetch debsbom (the mandatory 76_sbom hook would abort in remote mode)"
+fi
+
+## ===== 7: the NORMAL (non-remote) build also carries debsbom into the local apt repo.
+## This is the mirror-into-the-derivative-repo mechanism (reprepro includedeb, the same path
+## that publishes tor) that makes end-user 'apt install dist-general-cli' resolvable. Section
+## 6 guards only the remote branch's single-entry call; this guards the ordinary path's
+## dispatch, so dropping it (images + published repo would lack debsbom) fails loud. The
+## function's own knobs (suite, package=debsbom, binary-only) are covered by
+## trixie_backports_download_test.sh. =====
+if grep --extended-regexp --quiet -- '^[[:space:]]*build_run_function[[:space:]]+download_packages_from_debian_trixie_backports([[:space:]]|$)' \
+     <<< "$(active_lines "${create_debian_packages}")"; then
+  pass "normal build path carries debsbom into the local repo (mirrored to the derivative repo)"
+else
+  fail "2100 create-debian-packages no longer calls download_packages_from_debian_trixie_backports in the normal path (images + derivative repo would lack debsbom)"
 fi
 
 printf '%s\n' "${pass_count} pass, ${fail_count} fail, 0 skip"
