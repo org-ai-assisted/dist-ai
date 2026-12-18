@@ -1,0 +1,75 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## style-ok: R-003 -- 3-space indent matches the dm-help-steps-tests suite + help_steps_test_lib.bsh.
+
+## Regression for derivative-maker 'help-steps/dm-build-official-one' packages-only fast-iteration
+## gate (driven by `dm-image-build --only-packages`, which exports dist_build_only_packages):
+##   - dist_build_only_packages SET -> packages_only path:
+##       * create-raw-image (the slow grml-debootstrap base, Phase 2) is SKIPPED
+##       * create-debian-packages (the actual package build) STILL runs
+##       * per-flavor image assembly (Phase 3, dispatched via ./derivative-maker) is SKIPPED
+##       * source release + upload (Phase 4, dm-prepare-release/dm-upload-images) is SKIPPED
+##   - dist_build_only_packages UNSET -> a normal build still dispatches create-raw-image (CANARY).
+##
+## Drives the REAL shipped script via its OWN '--show-steps' test hook (TESTING_MODE=1 makes the
+## script's run_cmd PRINT each dispatched command instead of running it) -- no monkey-patching, no
+## block extraction, no build/root/network. dm-build-official-one hard-wires HELPER_SCRIPTS_PATH to
+## its own '../packages/kicksecure/helper-scripts', so the subject must be the real in-checkout
+## path (what locate_help_step returns); the build-step globs are expanded from that checkout.
+## CANARY: pre-change dm-build-official-one has no packages_only gate, so create-raw-image is
+## dispatched even in packages-only mode -> the "SKIPPED" assertion FAILS on the old code.
+
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+test_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=./help_steps_test_lib.bsh
+source "${test_dir}/help_steps_test_lib.bsh"
+
+subject="$(locate_help_step dm-build-official-one "${DM_BUILD_OFFICIAL_ONE:-}" "${test_dir}")" \
+   || exit 1
+
+## drive ONLYPKG -> captures the printed step list into OUT. dist_build_multi_target_list is
+## exported SET-EMPTY (as `dm-image-build --only-packages` does): dm-build-official-one tests it
+## with +x, so set-empty yields an empty multi_target_args array (nounset-safe), not a crash.
+## cwd = the checkout so the './build-steps.d/*_X' globs expand to real filenames.
+OUT=""
+drive() {
+   local onlypkg="$1"
+   local -a envset=(dist_build_target_arch=amd64 dist_build_multi_target_list="" flavors_list=source)
+   if [ -n "${onlypkg}" ]; then
+      envset+=("dist_build_only_packages=${onlypkg}")
+   fi
+   OUT="$(cd -- "${dm_checkout}" && env "${envset[@]}" bash "${subject}" --show-steps 2>/dev/null)" || true
+}
+
+## grep -c prints the count (0 on no match) but EXITS 1 on no match; swallow that exit without a
+## second 0 (a `|| printf 0` would make a no-match read "00").
+countin() { local n; n="$(printf '%s\n' "${OUT}" | grep -c -- "$1")" || true; printf '%s' "${n:-0}"; }
+
+## --- packages-only: raw base skipped, packages still built, Phases 3+4 skipped ----------------
+drive tb-updater
+if [ "$(countin create-raw-image)" = "0" ]; then pass "packages-only -> create-raw-image SKIPPED"; else fail "packages-only -> create-raw-image dispatched (gate not applied)"; fi
+if [ "$(countin create-debian-packages)" != "0" ]; then pass "packages-only -> create-debian-packages still built"; else fail "packages-only -> create-debian-packages missing"; fi
+if [ "$(countin 'derivative-maker ')" = "0" ]; then pass "packages-only -> per-flavor image build (Phase 3) SKIPPED"; else fail "packages-only -> Phase 3 image build dispatched"; fi
+if [ "$(countin dm-prepare-release)" = "0" ]; then pass "packages-only -> source release/upload (Phase 4) SKIPPED"; else fail "packages-only -> Phase 4 release dispatched"; fi
+
+## --- normal build (CANARY): create-raw-image IS dispatched ------------------------------------
+drive ""
+if [ "$(countin create-raw-image)" != "0" ]; then pass "normal build -> create-raw-image dispatched (canary)"; else fail "normal build -> create-raw-image missing"; fi
+
+if [ "${test_failures}" -ne 0 ]; then
+   printf '%s\n' "FAILED: ${test_failures} assertion(s)." >&2
+   exit 1
+fi
+printf '%s\n' "OK: dm-build-official-one packages-only gate skips create-raw-image + Phases 3/4, keeps the package build."

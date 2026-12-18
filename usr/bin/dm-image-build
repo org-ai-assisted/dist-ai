@@ -103,9 +103,17 @@ multi_target_explicit="false"
 ## both the single-flavor default AND --release-set, so NOT in the mutual-exclusion group.
 ## Empty = the DEFAULT per-user, unslotted layout (what dm-release-run + the result harness read).
 build_slot=""
+## --only-packages 'p1 p2': build ONLY these derivative source packages into the slot-local repo,
+## NO image. Fast-iteration primitive: runs the Phase-0/2 prereqs (cowbuilder base, local deps) +
+## create-debian-packages for just these packages, skips the raw base + every per-flavor image
+## (dist_build_only_packages set -> dm-build-official-one short-circuits create-raw-image + Phase 3).
+## Reuses the SAME sign+tag spine, so the AI's unsigned commits pass git_sanity_test on a fresh
+## per-session build account. Empty = normal image build. Mutually exclusive with the image
+## selectors (--flavor/--target/--multi-target/--release-set/--smbios-reader); composes with --build-slot.
+only_packages=""
 
 usage() {
-   printf '%s\n' "usage: ${me} [--flavor F] [--target T] [--arch A] [--multi-target LIST] [--release-set] [--build-slot NAME] [--freshness frozen|current] [--freedom true|false] [--smbios-reader true|false] [--dry-run true|false] [--dir DIR] [--ref COMMITISH] [--allow-stale] [--check-only]
+   printf '%s\n' "usage: ${me} [--flavor F] [--target T] [--arch A] [--multi-target LIST] [--release-set] [--only-packages 'P...'] [--build-slot NAME] [--freshness frozen|current] [--freedom true|false] [--smbios-reader true|false] [--dry-run true|false] [--dir DIR] [--ref COMMITISH] [--allow-stale] [--check-only]
 
 Build a derivative-maker image on the OVH host, NO docker, from DIR (default
 \${HOME}/derivative-maker). Defaults: --flavor kicksecure-lxqt --target iso
@@ -122,6 +130,12 @@ full package build + reprepro republish); mutually exclusive with --flavor/--tar
 and the cowbuilder cache are all slot-qualified, so concurrent SAME-USER builds (e.g. the legs of
 a release set) never collide. Opt-in: the default (no --build-slot) keeps the per-user, unslotted
 layout that dm-release-run + the result harness read. NAME: [A-Za-z0-9_-], no leading '-'.
+--only-packages 'P...' builds ONLY the named derivative source packages into the
+slot-local apt repo and NO image (fast iteration): it runs the package-build prerequisites
++ sign+tag, skips the raw base and every per-flavor image, and is minutes not ~1h. The
+built .deb(s) land under /srv/derivative-maker/<slot>/aptrepo_local/kicksecure/pool.
+Mutually exclusive with --flavor/--target/--multi-target/--release-set/--smbios-reader;
+composes with --build-slot (use --build-slot dmb-<session> on a per-session build account).
 --smbios-reader true bakes in the GRUB SMBIOS kernel-cmdline reader (REQUIRED for
 the dm-smbios-reader boot-test harness; keep false for any production/shipping image).
 --dry-run true builds dummy images (fast pipeline check). --ref COMMITISH fetches
@@ -318,6 +332,12 @@ main() {
             build_slot="$2"
             shift 2
             ;;
+         --only-packages)
+            require_value "$1" "$#"
+            [ -n "$2" ] || { printf '%s\n' "${me}: ERROR: --only-packages requires a non-empty package list" >&2; exit 2; }
+            only_packages="$2"
+            shift 2
+            ;;
          --freshness)
             require_value "$1" "$#"
             case "$2" in
@@ -406,6 +426,15 @@ main() {
    if [ "${release_set}" = "true" ] \
       && { [ "${flavor_explicit}" = "true" ] || [ "${target_explicit}" = "true" ] || [ "${multi_target_explicit}" = "true" ]; }; then
       printf '%s\n' "${me}: ERROR: --release-set is mutually exclusive with --flavor/--target/--multi-target (it builds the whole idiomatic set)" >&2
+      exit 2
+   fi
+
+   ## --only-packages builds packages only (no image), so it is contradictory with any image
+   ## selector or the release set; reject the combination loudly. --smbios-reader bakes a reader
+   ## INTO an image, so it is meaningless here too.
+   if [ -n "${only_packages}" ] \
+      && { [ "${release_set}" = "true" ] || [ "${flavor_explicit}" = "true" ] || [ "${target_explicit}" = "true" ] || [ "${multi_target_explicit}" = "true" ] || [ "${smbios_reader}" = "true" ]; }; then
+      printf '%s\n' "${me}: ERROR: --only-packages is mutually exclusive with --flavor/--target/--multi-target/--release-set/--smbios-reader (it builds packages, not an image)" >&2
       exit 2
    fi
 
@@ -568,7 +597,9 @@ main() {
    ## Empty --arch -> native. A non-native arch cross-builds (e.g. arm64 on amd64), slow because
    ## the arm64 chroot's binaries run under binfmt/qemu-user TCG.
    [ -n "${arch}" ] || arch="$(dpkg --print-architecture)"
-   if [ "${release_set}" = "true" ]; then
+   if [ -n "${only_packages}" ]; then
+      printf '%s\n' "${me}: build: only-packages='${only_packages}' arch=${arch} freshness=${freshness} (packages only, no image; direct, no docker, non-CI)"
+   elif [ "${release_set}" = "true" ]; then
       printf '%s\n' "${me}: build: release-set (full idiomatic flavor set) arch=${arch} freshness=${freshness} freedom=${freedom} dry-run=${dry_run} (direct, no docker, non-CI)"
    else
       printf '%s\n' "${me}: build: flavor=${flavor} target=${target} arch=${arch} multi-target='${multi_target}' freshness=${freshness} freedom=${freedom} dry-run=${dry_run} (direct, no docker, non-CI)"
@@ -576,7 +607,18 @@ main() {
    unset CI || true
    export dist_build_sign_and_tag=true
    export dist_build_target_arch="${arch}"
-   if [ "${release_set}" = "true" ]; then
+   if [ -n "${only_packages}" ]; then
+      ## Packages-only: build the 'source' pseudo-flavor (dm-build-official-one Phase 2 package
+      ## build) for just these packages and assemble NO image. dist_build_only_packages limits the
+      ## derivative-package loop to these names AND makes dm-build-official-one short-circuit
+      ## create-raw-image + Phase 3/4 (so no slow raw debootstrap). The exported-EMPTY
+      ## dist_build_multi_target_list is the belt: dm-build-official-one tests it with `+x`, so an
+      ## EMPTY string SUPPRESSES every VM target (never the arch default) -- no image even if a
+      ## future Phase-3 path were reached. No image --target is forwarded below.
+      export flavors_list=source
+      export dist_build_multi_target_list=""
+      export dist_build_only_packages="${only_packages}"
+   elif [ "${release_set}" = "true" ]; then
       ## Full release set: let dm-build-official-one drive its COMMITTED default flavor list and
       ## the per-arch default VM targets -- the single source of that matrix, not re-stated here.
       ## UNSET (never export-empty) both vars so (a) those defaults apply and (b) an inherited value
@@ -650,7 +692,9 @@ main() {
    ## top-level '--target iso' would make the per-flavor VM build (e.g. the kicksecure-cli OVA)
    ## ALSO build an ISO. Mirror CI: env + --freshness/--freedom only.
    local -a build_args=(--freshness "${freshness}" --freedom "${freedom}")
-   if [ "${release_set}" != "true" ] && [ -z "${multi_target}" ]; then
+   ## Packages-only forwards NO image --target (it builds the 'source' pseudo-flavor, assembles no
+   ## image); a leaked '--target iso' would make dm's parse-cmd demand an image build.
+   if [ "${release_set}" != "true" ] && [ -z "${multi_target}" ] && [ -z "${only_packages}" ]; then
       build_args=(--target "${target}" "${build_args[@]}")
    fi
    ## Forward --dry-run only when true, so the default real-build invocation stays byte-identical.
@@ -668,6 +712,23 @@ main() {
    } || build_rc=$?
 
    printf '%s\n' "${me}: build finished rc=${build_rc} $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+   ## Packages-only: there is no image; report the built .deb(s) in the slot-local apt repo pool
+   ## (local_apt_repository_base = /srv/derivative-maker[/<slot>], repo subfolder aptrepo_local/
+   ## kicksecure) so the caller sees exactly what landed for the apt upgrade. find (recursive) --
+   ## reprepro nests under pool/<component>/<p>/<pkg>/.
+   if [ -n "${only_packages}" ]; then
+      printf '%s\n' "${me}: resulting package(s) in the slot-local apt repo (newest first):"
+      local apt_pool="/srv/derivative-maker${effective_slot:+/${effective_slot}}/aptrepo_local/kicksecure/pool"
+      if [ -d "${apt_pool}" ]; then
+         find "${apt_pool}" -name '*.deb' -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -20 | cut -d' ' -f2- || true
+      else
+         printf '%s\n' "${me}: (apt pool ${apt_pool} absent -- inspect the log)"
+      fi
+      printf '%s\n' "DM-IMAGE-BUILD-DONE rc=${build_rc}"
+      exit "${build_rc}"
+   fi
+
    printf '%s\n' "${me}: resulting images (newest first):"
    ## List every image kind, not just .iso: a --multi-target / non-ISO build (virtualbox .ova,
    ## qcow2) produces no .iso, so an .iso-only listing would wrongly read as "nothing built".
