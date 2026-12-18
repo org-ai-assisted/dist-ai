@@ -1071,6 +1071,24 @@ rt_kvm_domain_teardown() {
    sudo -u "${account}" -- "${VIRSH}" --connect "${LIBVIRT_DEFAULT_URI}" undefine "${vm}" --nvram >/dev/null 2>&1 || true
 }
 
+## True (rc 0) iff the domain is confirmed STOPPED after teardown -- the LIBVIRT-authoritative view
+## (`virsh domstate`), not a process-reap race: `destroy` is synchronous, and `undefine` of a still
+## -running domain leaves a TRANSIENT domain that domstate still reports `running`/`paused`, so a
+## failed destroy is caught here. A fully torn-down domain is not found -> empty/error -> stopped.
+## Used to gate overlay removal: never unlink a writable overlay out from under a live guest.
+rt_kvm_domain_stopped() {
+   local account vm state
+   account="$1"
+   vm="$2"
+   state="$(sudo -u "${account}" -- "${VIRSH}" --connect "${LIBVIRT_DEFAULT_URI}" domstate "${vm}" 2>/dev/null || true)"
+   case "${state}" in
+      *running* | *paused* | *"in shutdown"* | *pmsuspended*)
+         return 1
+         ;;
+   esac
+   return 0
+}
+
 rt_import_one_ova() {
    ## $4 (ws_vm) OPTIONAL: when set, ${ova} is the UNIFIED Whonix appliance and the import also
    ## names its second virtual system (vsys 1 = Workstation) -- one `VBoxManage import` call for
@@ -1772,7 +1790,15 @@ rt_lane_kvm_boot() {
             fw_all_readable=false
          fi
          rt_kvm_domain_teardown "${account}" "${vm}"
-         kvm_remove_overlay "${account}" "${overlay}"
+         ## Only unlink the writable overlay once the domain is CONFIRMED stopped (teardown suppresses
+         ## virsh errors, so a failed destroy would otherwise pull the disk out from under a live
+         ## guest). If it is still running, RETAIN the overlay and fail SETUP; image-test-gc reclaims
+         ## the overlay once the domain is gone.
+         if rt_kvm_domain_stopped "${account}" "${vm}"; then
+            kvm_remove_overlay "${account}" "${overlay}"
+         else
+            die "${SETUP_RC}" "kvm domain '${vm}' still running after teardown -- retaining overlay '${overlay}', refusing to unlink a live guest's disk"
+         fi
       done
 
       rt_fw_declared="${fw}"

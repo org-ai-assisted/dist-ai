@@ -196,6 +196,10 @@ check_raises("validate refuses an escaping attachment name",
 ## consumer path -- so it can neither collapse onto nor mis-group a real cell.
 check_raises("validate refuses an invalid run.target",
              lambda: _tamper(lambda r: r["run"].__setitem__("target", "qemu-but-not-a-target")))
+## An explicit null target is PRESENT-but-invalid, not absent: it must be rejected (an `is not None`
+## guard would let it slip through to a phantom None group / blank cell downstream).
+check_raises("validate refuses an explicit null run.target",
+             lambda: _tamper(lambda r: r["run"].__setitem__("target", None)))
 
 ## Malformed STRUCTURE (untrusted result.json) must raise ModelError, never an
 ## AttributeError/TypeError that escapes the consumer's catch and denies the site.

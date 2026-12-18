@@ -183,7 +183,7 @@ main() {
          die 2 "serial tool exited 0 without writing serial output to '${artifact}' (query-only DM_ARGS flag, or no boot) -- refusing to publish an evidence-free PASS"
       fi
       publish_args=( "${RESULTS_ROOT}" "${NAME}" "${TEST_USER}" "${MODE}" \
-         "${rc}" "" --step-stdout-file "${artifact}" "${expect[@]}" )
+         "${rc}" "" --step-stdout-file "${artifact}" --target "${TARGET}" "${expect[@]}" )
    else
       artifact="$(sudo -u "${TEST_USER}" -- mktemp --tmpdir "image-test-${NAME}.XXXXXX.png")"
       ## The VM step may FAIL (that is the signal we publish) -- capture rc, never
@@ -191,7 +191,7 @@ main() {
       sudo -u "${TEST_USER}" -- "${DM_VBOX}" "${MODE}" "${DM_ARGS[@]}" \
          --shot "${artifact}" || rc=$?
       publish_args=( "${RESULTS_ROOT}" "${NAME}" "${TEST_USER}" "${MODE}" \
-         "${rc}" "${artifact}" "${expect[@]}" )
+         "${rc}" "${artifact}" --target "${TARGET}" "${expect[@]}" )
    fi
 
    ## A publish failure must NOT abort the runner or change the VM verdict: keep

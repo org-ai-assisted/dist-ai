@@ -103,23 +103,44 @@ gui_ocr() {
 ## regex, die at once with the on-screen reason instead of waiting out the full timeout
 ## -- e.g. a Calamares "installation failed" dialog, so a failed step reports its real
 ## cause in ~10s rather than after a 20-minute completion poll.
+## Save the current (stuck) frame + its OCR as boot-failure evidence. GUI_STUCK_DIR (the caller's
+## PUBLISHED shot dir) directs it there so a FAILED boot still ships a screenshot + OCR sidecar for
+## inspection; unset = a throwaway under $HOME (the original behaviour). Best-effort throughout.
+gui_save_stuck() {
+   local path="$1"
+   "${GUESTCTL}" "${vm}" shot "${path}" >/dev/null 2>&1 || true
+   if [ -s "${path}" ]; then
+      "${TESSERACT}" "${path}" stdout > "${path}.ocr.txt" 2>/dev/null || true
+      [ -s "${path}.ocr.txt" ] || safe-rm --force -- "${path}.ocr.txt" 2>/dev/null || true
+   fi
+}
+
 gui_wait_for() {
-   local regex="$1" timeout="$2" what="$3" abort_regex="${4:-}" deadline text
+   local regex="$1" timeout="$2" what="$3" abort_regex="${4:-}" deadline text stuck
+   if [ -n "${GUI_STUCK_DIR:-}" ]; then
+      stuck="${GUI_STUCK_DIR}/stuck.png"
+   else
+      stuck="${HOME}/${me}-stuck.png"
+   fi
    deadline=$(( SECONDS + timeout ))
    while [ "${SECONDS}" -lt "${deadline}" ]; do
       gui_dpms_wake
       text="$(gui_ocr)"
+      ## FAIL-CLOSED: a KNOWN failure screen (abort_regex) is checked BEFORE the success regex, so a
+      ## maintenance/emergency/panic frame can never read as the milestone even when its text would
+      ## ALSO satisfy the (deliberately broad) success regex -- e.g. "Give root password for
+      ## maintenance" matching a bare `password` alternative.
+      if [ -n "${abort_regex}" ] && [[ "${text,,}" =~ ${abort_regex} ]]; then
+         gui_save_stuck "${stuck}"
+         die "${FAIL_RC}" "aborted while waiting for ${what}: screen matched '${abort_regex}' (screen -> ${stuck})"
+      fi
       if [[ "${text,,}" =~ ${regex} ]]; then
          return 0
       fi
-      if [ -n "${abort_regex}" ] && [[ "${text,,}" =~ ${abort_regex} ]]; then
-         "${GUESTCTL}" "${vm}" shot "${HOME}/${me}-stuck.png" >/dev/null 2>&1 || true
-         die "${FAIL_RC}" "aborted while waiting for ${what}: screen matched '${abort_regex}' (screen -> ~/${me}-stuck.png)"
-      fi
       sleep 10
    done
-   "${GUESTCTL}" "${vm}" shot "${HOME}/${me}-stuck.png" >/dev/null 2>&1 || true
-   die "${FAIL_RC}" "timed out after ${timeout}s waiting for: ${what} (screen -> ~/${me}-stuck.png)"
+   gui_save_stuck "${stuck}"
+   die "${FAIL_RC}" "timed out after ${timeout}s waiting for: ${what} (screen -> ${stuck})"
 }
 
 ## Emit "CX CY" (screen pixels) for a case-insensitive whole-word match of WORD on

@@ -133,6 +133,16 @@ main() {
          ;;
    esac
 
+   ## On a FAILED boot, publish the stuck frame + its OCR INTO the shot dir (gui_wait_for reads
+   ## GUI_STUCK_DIR) so the FAIL cell still ships evidence; unset it would land under $HOME, outside
+   ## the dir the runner publishes.
+   export GUI_STUCK_DIR="${shot_dir}"
+   ## A terminal FAILURE screen must never read as a reached milestone: abort (FAIL) the moment the
+   ## guest shows an emergency/maintenance/rescue/panic console, even when its text would ALSO satisfy
+   ## the deliberately broad success regex (e.g. "Give root password for maintenance" vs a bare
+   ## `password`). gui_wait_for checks this abort regex BEFORE the success regex (fail-closed).
+   local boot_abort_regex='emergency mode|rescue (mode|shell)|maintenance|kernel panic|press control-d'
+
    local i label regex nn shot
    for (( i = 0; i < ${#labels[@]}; i++ )); do
       label="${labels[i]}"
@@ -152,7 +162,7 @@ main() {
       ## fresh post-match re-capture, which a DPMS/console blank in the gap can turn black (a
       ## fast-idling lxqt desktop did exactly that: matched 'desktop', then published an all-black
       ## frame). The matched frame has the milestone text, so it is self-evidently non-black.
-      GUI_LAST_SHOT="${shot}" gui_wait_for "${regex}" "${timeout}" "boot milestone '${label}' (/${regex}/)"
+      GUI_LAST_SHOT="${shot}" gui_wait_for "${regex}" "${timeout}" "boot milestone '${label}' (/${regex}/)" "${boot_abort_regex}"
       ## gui_wait_for returned 0 only after a successful shot+OCR into ${shot}; a missing/empty file
       ## would mean the match frame was lost -- fail rather than publish a storyless pass.
       [ -s "${shot}" ] \

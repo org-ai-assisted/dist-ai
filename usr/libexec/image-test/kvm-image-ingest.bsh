@@ -111,7 +111,16 @@ kvm_ingest_extract() {
    fi
    stem="$(basename -- "${archive}")"
    stem="${stem%.qcow2.libvirt.xz}"
-   dir="${base_dir}/${stem}"
+   ## Key the per-archive extract dir by the archive's ABSOLUTE PATH, not its basename alone: two
+   ## DIFFERENT archives that share a basename (e.g. /build/a/image.qcow2.libvirt.xz and
+   ## /build/b/image.qcow2.libvirt.xz) must NOT collide on one cached base and have the second
+   ## ingest skip extraction and return the FIRST archive's disk under the second's label. Archives
+   ## are immutable, so same-path == same-content -- path identity is a sufficient cache key. The
+   ## readable stem is kept as a prefix for debuggability; the path hash disambiguates.
+   local srcid
+   srcid="$(realpath -- "${archive}" | sha256sum | cut -c1-12)" || return 2
+   [ -n "${srcid}" ] || return 2
+   dir="${base_dir}/${stem}.${srcid}"
    mkdir --parents -- "${base_dir}" || return 2
    chmod a+rx -- "${base_dir}" || return 2
    ## ${dir} exists ONLY after a COMPLETE extraction (atomic rename below), so its mere presence is
@@ -255,6 +264,9 @@ kvm_make_overlay() {
    ## pointing a data-file elsewhere is refused. Run as the account (it opens the overlay).
    probe="$(kvm_image_self_contained_bin)"
    if ! sudo -u "${account}" -- "${probe}" "${overlay}" qcow2 "${base}"; then
+      ## Remove the overlay we just created -- a probe failure returns before the caller receives the
+      ## path, so nothing else would ever reap it (it would linger until image-test-gc's pool arm).
+      sudo -u "${account}" -- safe-rm --force -- "${overlay}" 2>/dev/null || true
       printf '%s\n' "kvm_make_overlay: overlay is not self-contained over the allowed base: ${overlay}" >&2
       return 2
    fi
@@ -313,6 +325,18 @@ kvm_domain_name_in_xml() {
 ## add the UEFI loader. Runs AS THE ACCOUNT under qemu:///session (a root session domain is
 ## invisible to resolve_owner / kvm-ctl-local). The shipped graphics (spice, listen=none, gl=no)
 ## already screenshot headless -- confirmed on the server.
+## TRUST BOUNDARY (deliberate): the shipped XML is defined+started WHOLESALE, so it is NOT
+## re-validated the way an untrusted disk header is (format-pinned, probed as the account,
+## extracted --no-same-*). This is by design -- faithful reproduction REQUIRES the image's own
+## hardware definition -- and is safe because (a) the XML shares the disk's provenance: a
+## reproducible derivative-maker build, or a signature-verified download (the --disk path trusts the
+## operator's chosen archive), not an arbitrary network input, and (b) every guest op runs as the
+## UNPRIVILEGED account under qemu:///session, so a hostile XML's worst case (extra device,
+## filesystem passthrough, qemu:commandline) is confined to that throwaway account -- no root path,
+## and a hostile image already implies a hostile guest. We do NOT parse/sanitize the XML: a libvirt
+## XML sanitizer is exactly the grammar-reinvention trap (it would lie about coverage and defeat
+## faithful reproduction). If this lane ever ingests untrusted images, gate it at download/signature
+## verification, not by approximating the libvirt schema here.
 ##   $1 ACCOUNT  owning account        $2 XML shipped domain XML   $3 NAME unique domain name
 ##   $4 OVERLAY  writable overlay disk  $5 FIRMWARE bios|efi
 kvm_define_domain() {

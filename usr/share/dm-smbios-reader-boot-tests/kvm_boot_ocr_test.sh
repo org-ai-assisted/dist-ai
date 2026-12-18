@@ -66,7 +66,12 @@ case "${verb}" in
       n="$(cat "${SHOT_COUNT}")"
       n=$(( n + 1 ))
       printf '%s\n' "${n}" > "${SHOT_COUNT}"
-      if [ "${n}" -eq 1 ]; then
+      ## OCR_TEXT (when set) is the frame's OCR text verbatim -- used by the abort/timeout canaries.
+      ## Unset = the near-black counter behavior: frame 1 carries the matching text, every later frame
+      ## is black (so a correct driver that saves the MATCHED frame keeps the text).
+      if [ -n "${OCR_TEXT:-}" ]; then
+         printf '%s\n' "${OCR_TEXT}" > "${file}"
+      elif [ "${n}" -eq 1 ]; then
          printf '%s\n' 'TEXTREADY' > "${file}"
       else
          printf '%s\n' 'BLACKFRAME' > "${file}"
@@ -86,6 +91,11 @@ cat > "${stub_dir}/tesseract" <<'EOF'
 img="$1"
 if grep --quiet --fixed-strings -- 'TEXTREADY' "${img}" 2>/dev/null; then
    printf '%s\n' 'login:'
+elif grep --quiet --fixed-strings -- 'BLACKFRAME' "${img}" 2>/dev/null; then
+   : ## a black frame OCRs to nothing
+else
+   ## an OCR_TEXT frame: its content IS the OCR text.
+   cat -- "${img}" 2>/dev/null || true
 fi
 exit 0
 EOF
@@ -113,6 +123,30 @@ er_rc=0
 DM_KVM_CTL_LOCAL="${stub_dir}/kvm-ctl-local" TESSERACT="${stub_dir}/tesseract" \
    "${driver}" --domain d --shot-dir "${shot_dir}" --expect 'login=' >/dev/null 2>&1 || er_rc=$?
 assert "driver refuses an empty --expect REGEX (would match any frame, SETUP_RC)" test "${er_rc}" -eq 2
+
+## -- the maintenance-abort canary (MOi) --------------------------------------------------------
+## A terminal FAILURE screen ("Give root password for maintenance") must ABORT (FAIL_RC), even when
+## its text also satisfies the broad success regex (a bare `password` alternative). The driver's
+## built-in abort regex is checked BEFORE the success regex, so a failed boot never reads as PASS.
+install -d -- "${work}/maint-shots"
+ab_rc=0
+OCR_TEXT='give root password for maintenance (or press control-d to continue):' \
+   DM_KVM_CTL_LOCAL="${stub_dir}/kvm-ctl-local" TESSERACT="${stub_dir}/tesseract" \
+   "${driver}" --domain d --shot-dir "${work}/maint-shots" --expect 'desktop=password|lxqt' >/dev/null 2>&1 || ab_rc=$?
+assert "driver ABORTS a maintenance screen that matches the success regex (FAIL_RC, not PASS)" \
+   test "${ab_rc}" -eq 5
+
+## -- the timeout-frame-in-shot-dir canary (MPD) ------------------------------------------------
+## On a TIMEOUT the stuck frame + its OCR must land in the PUBLISHED shot dir (GUI_STUCK_DIR), not
+## under $HOME -- otherwise a failed boot's cell has no screenshot. --timeout 0 times out at once.
+install -d -- "${work}/timeout-shots"
+to_rc=0
+OCR_TEXT='still booting, nothing matches here' \
+   DM_KVM_CTL_LOCAL="${stub_dir}/kvm-ctl-local" TESSERACT="${stub_dir}/tesseract" \
+   "${driver}" --domain d --shot-dir "${work}/timeout-shots" --timeout 0 --expect 'login=login:' >/dev/null 2>&1 || to_rc=$?
+assert "driver times out to FAIL_RC when no milestone is reached" test "${to_rc}" -eq 5
+assert "timeout stuck frame is published INTO the shot dir (not \$HOME)" \
+   test -s "${work}/timeout-shots/stuck.png"
 
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ] || exit 1

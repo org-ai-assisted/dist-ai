@@ -150,6 +150,12 @@ _no_target = make_result(0)
 del _no_target["run"]["target"]
 check("absent-target run_key == explicit-virtualbox run_key",
       site.run_key(_no_target) == site.run_key(make_result(0, target=model.TARGET_VIRTUALBOX)))
+## A null target value must ALSO coalesce to the default, never a phantom None group (a plain
+## run.get(..., DEFAULT) returns None for a present-but-null key -- run_target() is the guard).
+_null_target = make_result(0)
+_null_target["run"]["target"] = None
+check("null-target run_key == explicit-virtualbox run_key (no phantom None group)",
+      site.run_key(_null_target) == site.run_key(make_result(0, target=model.TARGET_VIRTUALBOX)))
 
 ## css_class is stable.
 check("css_class(pass) is st-pass", site.css_class(site.STATUS_PASS) == "st-pass")

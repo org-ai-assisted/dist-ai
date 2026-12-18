@@ -146,6 +146,20 @@ def test_target_kvm_publishes(tmp_path):
     assert (env['results'] / 'unit').is_dir(), 'publish did not create the run subtree'
 
 
+def test_target_kvm_records_target_axis(tmp_path):
+    ## REGRESSION: image-test-run must FORWARD TARGET to the publisher, so a KVM run records
+    ## run.target=="kvm". Without the forwarded --target the KVM run defaults to the virtualbox
+    ## axis and masquerades as a VirtualBox cell (clobbering it / mis-grouped in the site).
+    import json
+    env = _make_env(tmp_path, 'TARGET="kvm"', dm_args=['--disk', '/img.qcow2'])
+    res = _run(env)
+    assert res.returncode == 0, res.stdout + res.stderr
+    published = list((env['results'] / 'unit').rglob('result.json'))
+    assert published, 'no result.json published'
+    data = json.loads(published[0].read_text())
+    assert data['run']['target'] == 'kvm', data['run']
+
+
 def test_target_kvm_refuses_evidence_free_pass(tmp_path):
     ## A query-only flag (dm-smbios-reader-image-test --resolve-target, and its argparse
     ## short/abbrev forms) PRINTS and exits 0 WITHOUT booting, so the --serial-log is never

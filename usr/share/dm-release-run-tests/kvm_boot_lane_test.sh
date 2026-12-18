@@ -59,6 +59,10 @@ assert() {
 ## Negative assertions as clean predicates (no `bash -c '! grep ...'` SC2016 dance).
 file_lacks() { ! grep --quiet --fixed-strings -- "$1" "$2"; }
 
+## The per-archive extract subdir is keyed by the archive's absolute path (basename alone collides
+## across builds), so the expected dir is <stem>.<12-hex path hash>. Mirror the lib's keying.
+srcid() { realpath -- "$1" | sha256sum | cut -c1-12; }
+
 ## The account the stubbed sudo drops to == this (unprivileged) test user. $USER is a login-shell
 ## convenience and may be UNSET under nounset in CI/cron; id -un is the robust source.
 me_acct="$(id -un)"
@@ -158,10 +162,14 @@ printf '%s\n' "$*" >> "${VIRSH_LOG}"
 sub=""; dom=""; dom_next=0
 for a in "$@"; do
   case "$a" in
-    define|domrename|start|dumpxml|destroy|undefine) [ -z "${sub}" ] && sub="$a"; dom_next=1; continue ;;
+    define|domrename|start|dumpxml|destroy|undefine|domstate) [ -z "${sub}" ] && sub="$a"; dom_next=1; continue ;;
   esac
   if [ "${dom_next}" = 1 ]; then dom="$a"; dom_next=0; fi
 done
+if [ "${sub}" = domstate ]; then
+  ## FAKE_DOMSTATE drives the teardown stop-gate canary; empty = not-found (undefined -> stopped).
+  printf '%s\n' "${FAKE_DOMSTATE:-}"
+fi
 if [ "${sub}" = dumpxml ]; then
   case "${dom}" in
     *-efi | *-efi-*) printf '%s\n' "<domain><os firmware='efi'><loader>/usr/share/OVMF/OVMF_CODE.fd</loader></os><nvram>/x.fd</nvram></domain>" ;;
@@ -213,7 +221,7 @@ assert "ingest rejects a non-.qcow2.libvirt.xz archive (rc 2)" test "${ib_rc}" -
 ## base, probes it self-contained as its pinned (qcow2) format.
 base="$(kvm_ingest_base "${archive}" "${base_dir}" "${me_acct}")"
 assert "ingest returns the inner disk under a per-image subdir" \
-   test "${base}" = "${base_dir}/kicksecure-cli/disk.qcow2"
+   test "${base}" = "${base_dir}/kicksecure-cli.$(srcid "${archive}")/disk.qcow2"
 assert "ingest created the base file" test -s "${base}"
 ## tar as root must NOT restore archived ownership/permissions (no setuid/device plant).
 assert "ingest invoked tar --extract --xz with --no-same-owner --no-same-permissions" \
@@ -247,14 +255,26 @@ assert "overlay probed self-contained over the one allowed base" \
 ## base stays read-only after the overlay is laid over it (backing-only).
 assert "base still 0444 after overlay create" test "$(stat -c '%a' -- "${base}")" = '444'
 
+## A self-contained-probe FAILURE must REMOVE the just-created overlay: the caller never receives
+## the path on failure, so nothing else would ever reap it (it would linger until image-test-gc).
+fail_probe="${stub_dir}/probe-fail-all"
+printf '%s\n' '#!/bin/bash' 'exit 1' > "${fail_probe}"
+chmod +x "${fail_probe}"
+mo_rc=0
+QEMU_IMAGE_SELF_CONTAINED="${fail_probe}" \
+   kvm_make_overlay "${base}" "${me_acct}" "${overlay_dir}" moleak >/dev/null 2>&1 || mo_rc=$?
+assert "kvm_make_overlay fails when the overlay probe fails" test "${mo_rc}" -ne 0
+assert "kvm_make_overlay removes the overlay on probe failure (no leak)" \
+   test ! -e "${overlay_dir}/moleak.overlay.qcow2"
+
 ## ---------------------------------------------------------------------------
 ## kvm_ingest_xml_for + kvm_define_domain: faithful define of the shipped XML + per-cell adaptation
 ## ---------------------------------------------------------------------------
 
 ## The shipped single-image domain XML is the one *.xml beside the disk.
-ks_xml="$(kvm_ingest_xml_for "${base_dir}/kicksecure-cli" '')"
+ks_xml="$(kvm_ingest_xml_for "${base_dir}/kicksecure-cli.$(srcid "${archive}")" '')"
 assert "ingest_xml_for returns the shipped single-image XML" \
-   test "${ks_xml}" = "${base_dir}/kicksecure-cli/image.xml"
+   test "${ks_xml}" = "${base_dir}/kicksecure-cli.$(srcid "${archive}")/image.xml"
 assert "domain_name_in_xml reads the shipped <name>" \
    test "$(kvm_domain_name_in_xml "${ks_xml}")" = Kicksecure
 
@@ -297,9 +317,9 @@ pair_base_dir="${work}/pairbase"
 mapfile -t pair_disks < <(kvm_ingest_disks "${whonix_archive}" "${pair_base_dir}" "${me_acct}")
 assert "ingest_disks returns BOTH pair disks" test "${#pair_disks[@]}" -eq 2
 assert "ingest_disks lists the Gateway first (sorted)" \
-   test "${pair_disks[0]}" = "${pair_base_dir}/whonix-cli/Whonix-Gateway-CLI.qcow2"
+   test "${pair_disks[0]}" = "${pair_base_dir}/whonix-cli.$(srcid "${whonix_archive}")/Whonix-Gateway-CLI.qcow2"
 assert "ingest_disks lists the Workstation second" \
-   test "${pair_disks[1]}" = "${pair_base_dir}/whonix-cli/Whonix-Workstation-CLI.qcow2"
+   test "${pair_disks[1]}" = "${pair_base_dir}/whonix-cli.$(srcid "${whonix_archive}")/Whonix-Workstation-CLI.qcow2"
 assert "ingest_disks staged the Gateway disk 0444" test "$(stat -c '%a' -- "${pair_disks[0]}")" = '444'
 assert "ingest_disks on a single-image archive returns exactly one disk" \
    test "$(kvm_ingest_disks "${archive}" "${work}/onebase" "${me_acct}" | wc -l)" -eq 1
@@ -322,11 +342,23 @@ QEMU_IMAGE_SELF_CONTAINED="${probe_fail_ws}" \
 assert "ingest_base propagates a partial-then-failed pair ingest (no mapfile false-green)" \
    test "${fg_rc}" -ne 0
 
+## Two DIFFERENT archives that share a basename (staged in different dirs) must key to DISTINCT
+## extract dirs -- never collide on one cached base and silently publish the first's disk under the
+## second's label. Path-keyed, so the realpath hash differs. (Basename-only keying -> same dir.)
+install -d -- "${work}/dirA" "${work}/dirB"
+cp -- "${archive}" "${work}/dirA/collide.qcow2.libvirt.xz"
+cp -- "${archive}" "${work}/dirB/collide.qcow2.libvirt.xz"
+coll_base="${work}/collbase"
+collA="$(kvm_ingest_base "${work}/dirA/collide.qcow2.libvirt.xz" "${coll_base}" "${me_acct}")"
+collB="$(kvm_ingest_base "${work}/dirB/collide.qcow2.libvirt.xz" "${coll_base}" "${me_acct}")"
+assert "same-basename archives in different dirs key to DISTINCT extract dirs (no cache collision)" \
+   test "$(dirname -- "${collA}")" != "$(dirname -- "${collB}")"
+
 ## kvm_ingest_xml_for picks the role's shipped XML out of a pair's extract dir.
 assert "ingest_xml_for gateway -> the Gateway XML" \
-   test "$(kvm_ingest_xml_for "${pair_base_dir}/whonix-cli" gateway)" = "${pair_base_dir}/whonix-cli/Whonix-Gateway.xml"
+   test "$(kvm_ingest_xml_for "${pair_base_dir}/whonix-cli.$(srcid "${whonix_archive}")" gateway)" = "${pair_base_dir}/whonix-cli.$(srcid "${whonix_archive}")/Whonix-Gateway.xml"
 assert "ingest_xml_for workstation -> the Workstation XML" \
-   test "$(kvm_ingest_xml_for "${pair_base_dir}/whonix-cli" workstation)" = "${pair_base_dir}/whonix-cli/Whonix-Workstation.xml"
+   test "$(kvm_ingest_xml_for "${pair_base_dir}/whonix-cli.$(srcid "${whonix_archive}")" workstation)" = "${pair_base_dir}/whonix-cli.$(srcid "${whonix_archive}")/Whonix-Workstation.xml"
 
 ## ---------------------------------------------------------------------------
 ## rt_kvm_disk_role + role-aware rt_kvm_boot_markers
@@ -387,6 +419,28 @@ true >| "${PS_RESPONSE}"
 pe_rc=0
 ( rt_kvm_host_liveness "${me_acct}" dist-ai-kvm-fresh ) >/dev/null 2>&1 || pe_rc=$?
 assert "liveness fails closed when ps returns nothing (SETUP_RC)" test "${pe_rc}" -eq 2
+
+## ---------------------------------------------------------------------------
+## rt_kvm_domain_stopped: libvirt-authoritative stop gate (MOt). The boot lane only unlinks a
+## domain's writable overlay once this confirms the domain stopped -- so a failed teardown
+## (destroy suppressed) never pulls the disk out from under a live guest.
+## ---------------------------------------------------------------------------
+ds_run=0
+FAKE_DOMSTATE='running' VIRSH="${stub_dir}/virsh" LIBVIRT_DEFAULT_URI='qemu:///session' \
+   rt_kvm_domain_stopped "${me_acct}" anydom || ds_run=$?
+assert "domain_stopped reports a still-running domain as NOT stopped" test "${ds_run}" -ne 0
+ds_paused=0
+FAKE_DOMSTATE='paused' VIRSH="${stub_dir}/virsh" LIBVIRT_DEFAULT_URI='qemu:///session' \
+   rt_kvm_domain_stopped "${me_acct}" anydom || ds_paused=$?
+assert "domain_stopped reports a paused domain as NOT stopped" test "${ds_paused}" -ne 0
+ds_off=0
+FAKE_DOMSTATE='shut off' VIRSH="${stub_dir}/virsh" LIBVIRT_DEFAULT_URI='qemu:///session' \
+   rt_kvm_domain_stopped "${me_acct}" anydom || ds_off=$?
+assert "domain_stopped reports a shut-off domain as stopped" test "${ds_off}" -eq 0
+ds_gone=0
+FAKE_DOMSTATE='' VIRSH="${stub_dir}/virsh" LIBVIRT_DEFAULT_URI='qemu:///session' \
+   rt_kvm_domain_stopped "${me_acct}" anydom || ds_gone=$?
+assert "domain_stopped treats a not-found (undefined) domain as stopped" test "${ds_gone}" -eq 0
 
 ## ---------------------------------------------------------------------------
 ## coexistence: base untouched by overlay removal
