@@ -17,10 +17,10 @@
 ##       firmware query           -> virsh dumpxml classified BIOS vs EFI.
 ##       coreboot selector        -> forwards --coreboot-rom (cb_arg), no DASHARO/VBoxManage.
 ##       IPC hygiene              -> no-op (a foreign vbox IPC dir is LEFT untouched).
-##   - single-image kvm IMPORT is implemented (ingest base -> overlay -> virt-install --import; the
-##     happy path is kvm_boot_lane_test.sh). The remaining WIP-gated SETUP_RC paths are the unified
-##     whonix PAIR import, provisioning a kvm pair (BOTH origins), and the kicksecure ISO/calamares
-##     lane under kvm (the disk-image boot lane is the implemented kvm path, via --disk).
+##   - kvm disk-image boot is implemented in rt_lane_kvm_boot (ingest every inner disk -> overlay ->
+##     virt-install --import per disk; Kicksecure single + Whonix GW+WS pair; happy path is
+##     kvm_boot_lane_test.sh). The remaining WIP-gated SETUP_RC paths are provisioning a kvm pair
+##     (BOTH origins) and the kicksecure ISO/calamares lane under kvm (--disk is the boot path).
 ##   - RESULTS-PLANE target axis (ai-review): rt_publish_result now PUBLISHES a kvm run as its OWN
 ##     cell -- run.target=kvm (the grouping axis) + a -kvm SUBTREE name (filesystem `latest` hygiene),
 ##     while --lane stays byte-identical to VBox (clean lane -> unchanged mask lookup). So a kvm
@@ -63,9 +63,8 @@ assert() {
    fi
 }
 
-## Negative assertions as clean predicates (no `bash -c '! grep ...'` SC2016 dance).
+## Negative assertion as a clean predicate (no `bash -c '! grep ...'` SC2016 dance).
 file_lacks() { ! grep --quiet --fixed-strings -- "$1" "$2"; }
-str_lacks()  { ! grep --quiet --ignore-case --fixed-strings -- "$1" <<< "$2"; }
 
 ## ---------------------------------------------------------------------------
 ## plumbing: default, parse, reject, resolve_backend, virsh_session
@@ -254,31 +253,11 @@ coreboot_rom=''
 ## honest WIP gates (SETUP_RC) + VBox byte-identical canary + IPC no-op
 ## ---------------------------------------------------------------------------
 
-## -- single-image IMPORT (kvm): the under-construction gate is GONE. A non-*.qcow2.libvirt.xz
-##    archive is rejected by the ingest (SETUP_RC); the full happy path (tar/qemu-img/virt-install
-##    stubs, both firmware legs, overlay) is kvm_boot_lane_test.sh.
-target='kvm'
-imp_rc=0; imp_out=''
-imp_out="$( rt_import_one_ova acct /path/disk.qcow2 somevm 2>&1 )" || imp_rc=$?
-assert "kvm import rejects a non-.qcow2.libvirt.xz archive (SETUP_RC)" test "${imp_rc}" -eq 2
-assert "kvm import no longer says 'under construction'" \
-   str_lacks "under construction" "${imp_out}"
-
-## -- the unified whonix PAIR import (4th arg = the workstation vm) stays WIP-gated under kvm.
-pair_rc=0; pair_out=''
-pair_out="$( rt_import_one_ova acct /path/x.qcow2.libvirt.xz somevm somews 2>&1 )" || pair_rc=$?
-assert "kvm unified PAIR import is WIP-gated (SETUP_RC)" test "${pair_rc}" -eq 2
-assert "kvm pair import gate says 'under construction'" \
-   grep --quiet --fixed-strings -- 'under construction' <<< "${pair_out}"
-
-## -- IMPORT path-injection guard: a comma/backslash/quote disk path is rejected BEFORE the ingest.
-for bad in '/a,b.qcow2' '/a\b.qcow2' "/a'b.qcow2"; do
-   g_rc=0; g_out=''
-   g_out="$( rt_import_one_ova acct "${bad}" somevm 2>&1 )" || g_rc=$?
-   assert "kvm import rejects injection path '${bad}' (SETUP_RC)" test "${g_rc}" -eq 2
-   assert "kvm import injection message names --disk for '${bad}'" \
-      grep --quiet --fixed-strings -- '--disk cannot carry' <<< "${g_out}"
-done
+## -- kvm IMPORT moved OUT of rt_import_one_ova: the native-KVM boot lane (rt_lane_kvm_boot) drives
+##    ingest -> overlay -> virt-install per inner disk itself (a Whonix archive holds a Gateway + a
+##    Workstation disk), so rt_import_one_ova is now the VBox-only appliance path. The archive-shape
+##    rejection (kvm_ingest_disks), the overlay-path injection guard (kvm_virt_install), the pair
+##    boot (two domains, one whonix cell) and both firmware legs all live in kvm_boot_lane_test.sh.
 
 ## -- PROVISION gate (kvm): both origins fail fast BEFORE any destructive step. Covers the official
 ##    dist-installer-cli path (not just the built rt_import_one_ova), the gap a kvm --provision hit.

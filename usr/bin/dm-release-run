@@ -241,13 +241,12 @@ target_args=()
 ## Native-KVM disk-image boot lane (--disk, --target kvm). The disk archive under test and the
 ## pool dirs the ingest stages into. base_dir is root-staged (a+rX) and read-only; overlay_dir is
 ## per-account writable (set to the account home by the lane). rt_kvm_hostport is the per-domain
-## loopback host port forwarded to guest ssh; rt_kvm_overlay is the current overlay path (set by
-## the import, reaped by the lane; the base is never touched).
+## loopback host port forwarded to guest ssh. The lane owns each per-disk overlay locally (made,
+## booted, reaped inline); the read-only base is never touched.
 kvm_disk=""
 rt_kvm_base_dir="${KVM_IMAGE_BASE_DIR:-/var/lib/image-tests/kvm/base}"
 rt_kvm_overlay_dir=""
 rt_kvm_hostport=""
-rt_kvm_overlay=""
 
 ## Trap state: the ephemeral account to remove on exit (set once created), so an
 ## abort between creation and the normal cleanup never leaks it. Empty => nothing.
@@ -1064,38 +1063,14 @@ rt_import_one_ova() {
    ## $4 (ws_vm) OPTIONAL: when set, ${ova} is the UNIFIED Whonix appliance and the import also
    ## names its second virtual system (vsys 1 = Workstation) -- one `VBoxManage import` call for
    ## the whole pair. Unset = a single-vsys import (vsys 0 only).
+   ## VBox-only: the native-KVM boot lane (rt_lane_kvm_boot) drives ingest -> overlay -> virt-install
+   ## per inner disk itself (a Whonix archive holds a Gateway + a Workstation disk), so it never
+   ## routes through here. This importer stays the VBox appliance path.
    local account ova vm ws_vm emitted
    account="$1"
    ova="$2"
    vm="$3"
    ws_vm="${4:-}"
-   if [ "${target}" = kvm ]; then
-      ## Native-KVM single-image boot import: decompress the frozen *.qcow2.libvirt.xz (${ova} is
-      ## the disk archive here) into a read-only BASE, lay a per-domain writable OVERLAY over it, and
-      ## virt-install --import it AS THE ACCOUNT for the requested firmware (bios = SeaBIOS default;
-      ## efi -> --boot uefi). The base stays pristine; only the overlay is written -- so a run
-      ## coexists with other live qemu:///session domains. The overlay path is recorded in
-      ## rt_kvm_overlay so the lane reaps it (base untouched). A UNIFIED pair import (ws_vm set) is a
-      ## DIFFERENT, destructive path (the whonix KVM pair: pool + marker lifecycle) still WIP; refuse
-      ## it rather than half-import. The disk path becomes a --disk shlex value -- guard it (the lib
-      ## re-guards too).
-      [ -z "${ws_vm}" ] \
-         || die "${SETUP_RC}" "under construction: the unified whonix KVM pair import (libvirt pool + marker lifecycle); the single-image boot lane is the implemented kvm path"
-      case "${ova}" in
-         *,* | *\\* | *"'"* | *'"'*)
-            die "${SETUP_RC}" "kvm: disk path carries a character --disk cannot carry (comma, backslash or quote): ${ova}"
-            ;;
-      esac
-      local kvm_base kvm_overlay
-      kvm_base="$(kvm_ingest_base "${ova}" "${rt_kvm_base_dir}")" \
-         || die "${SETUP_RC}" "kvm ingest of '${ova}' failed"
-      kvm_overlay="$(kvm_make_overlay "${kvm_base}" "${account}" "${rt_kvm_overlay_dir}" "${vm}")" \
-         || die "${SETUP_RC}" "kvm overlay create for '${vm}' failed"
-      rt_kvm_overlay="${kvm_overlay}"
-      kvm_virt_install "${account}" "${vm}" "${kvm_overlay}" "${firmware}" "${rt_kvm_hostport}" \
-         || die "${SETUP_RC}" "kvm virt-install --import of '${vm}' failed"
-      return 0
-   fi
    ## Idempotent re-provision: drop any same-named VM(s) first (best-effort; a fresh account has
    ## none). Mirrors dist-installer-cli --destroy-existing-guest so a re-import never collides.
    local drop
@@ -1636,31 +1611,64 @@ rt_resolve_coreboot() {
    fi
 }
 
-## The OCR milestone(s) that mean "booted to login/desktop" for this guest/interface, as the
-## kvm-boot-ocr driver args (--expect LABEL=REGEX; REGEX is a LOWERCASE ERE vs the lowercased OCR).
-## CLI editions reach a getty login prompt; GUI (lxqt) editions reach the display-manager greeter.
-## Fills the rt_kvm_markers global. The regexes are deliberately broad (OCR is fuzzy) and tuned
-## against real frames during the OVH exercise.
-rt_kvm_boot_markers() {
-   rt_kvm_markers=()
-   case "${interface}" in
-      cli)
-         rt_kvm_markers=( --expect 'login=login:|log ?in:' )
+## The role of a pair-archive disk, inferred from its filename, to pick the right boot marker and
+## name the per-role domain. A Whonix Gateway is headless (reaches a getty login even in an lxqt
+## pair); a Workstation reaches the interface's greeter/desktop. Empty for a single-image disk.
+rt_kvm_disk_role() {
+   case "$(basename -- "$1")" in
+      *[Ww]honix-[Gg]ateway*)
+         printf '%s\n' gateway
+         ;;
+      *[Ww]honix-[Ww]orkstation*)
+         printf '%s\n' workstation
          ;;
       *)
-         rt_kvm_markers=( --expect 'desktop=log ?in|password|username|lightdm|sddm|lxqt' )
+         printf '%s\n' ""
          ;;
    esac
 }
 
+## The OCR milestone that means "booted to login/desktop" for this ROLE/interface, as a kvm-boot-ocr
+## driver arg (--expect LABEL=REGEX; REGEX is a LOWERCASE ERE vs the lowercased OCR). CLI editions
+## (and ANY Gateway -- headless) reach a getty login prompt; a GUI (lxqt) Workstation reaches the
+## display-manager greeter. The LABEL is role-prefixed so a pair's two disks write DISTINCT flat
+## shot filenames (NN-<label>.png) into one cell dir. Fills rt_kvm_markers. Regexes are deliberately
+## broad (OCR is fuzzy) and tuned against real frames during the OVH exercise. $1=role (may be empty).
+rt_kvm_boot_markers() {
+   local role label regex
+   role="$1"
+   if [ "${role}" = gateway ]; then
+      label=login
+      regex='login:|log ?in:'
+   else
+      case "${interface}" in
+         cli)
+            label=login
+            regex='login:|log ?in:'
+            ;;
+         *)
+            label=desktop
+            regex='log ?in|password|username|lightdm|sddm|lxqt'
+            ;;
+      esac
+   fi
+   [ -n "${role}" ] && label="${role}-${label}"
+   rt_kvm_markers=( --expect "${label}=${regex}" )
+}
+
 ## Native-KVM disk-image boot lane: boot the frozen *.qcow2.libvirt.xz (${kvm_disk}) to
 ## login/desktop under BOTH firmwares (MANDATORY) via virt-install --import + screenshot+OCR, and
-## PUBLISH each leg as its own -<firmware> cell carrying run.target=kvm. Each leg boots its OWN
-## writable overlay over the read-only base under a UNIQUE domain name, so it coexists with other
-## live qemu:///session domains and never touches their names/disks/base. Runs the account's
-## qemu:///session, so every guest op drops to ${account}. $1=account $2=version.
+## PUBLISH each firmware as its own -<firmware> cell carrying run.target=kvm. A Kicksecure archive
+## holds one disk; a Whonix archive holds the Gateway + the Workstation (the pair ships in one
+## tar.xz) -- the lane boots EVERY inner disk and the cell passes iff ALL reached their marker (a
+## single whonix-<iface> cell, matching the VBox convention). Each disk boots its OWN writable
+## overlay over its read-only base under a UNIQUE domain name, booted + reaped sequentially, so the
+## run coexists with other live qemu:///session domains and never touches their names/disks/base.
+## Runs the account's qemu:///session, so every guest op drops to ${account}. $1=account $2=version.
 rt_lane_kvm_boot() {
-   local account version fw rc vm shot_dir hostport home declared_token detected guest_expect
+   local account version fw rc vm hostport home declared_token detected guest_expect
+   local cell_shot_dir cell_rc base role overlay disk_idx fw_detected_all fw_match_all fw_saw
+   local -a base_disks=()
    account="$1"
    version="$2"
    [ -n "${kvm_disk}" ] || die "${SETUP_RC}" "kvm boot lane needs --disk <image.qcow2.libvirt.xz>"
@@ -1669,62 +1677,86 @@ rt_lane_kvm_boot() {
    home="$(getent passwd "${account}" | cut -d: -f6)"
    [ -n "${home}" ] || die "${SETUP_RC}" "cannot resolve home for kvm account '${account}'"
    rt_kvm_overlay_dir="${home}/dm-release-run-kvm"
-   rt_kvm_boot_markers
    ## A single expect token for the result record (the real evidence is the shots + OCR sidecars).
    guest_expect="${guest^}"
+
+   ## Enumerate every bootable inner disk ONCE (one for Kicksecure; Gateway + Workstation for a
+   ## Whonix pair). All firmware legs reuse the same read-only bases (an immutable frozen build).
+   mapfile -t base_disks < <(kvm_ingest_disks "${kvm_disk}" "${rt_kvm_base_dir}") \
+      || die "${SETUP_RC}" "kvm ingest of '${kvm_disk}' failed"
+   [ "${#base_disks[@]}" -ge 1 ] || die "${SETUP_RC}" "no bootable disk inside '${kvm_disk}'"
 
    local overall_rc=0
    for fw in bios efi; do
       firmware="${fw}"
-      ## UNIQUE per (guest,interface,version,firmware) -- must not collide with the server's other
-      ## live domains (e.g. sc-repro, ovh-dist-ai-kvm); the liveness guard refuses a running clash.
-      vm="dist-ai-kvm-${guest}-${interface}-${version//./-}-${fw}"
-      ## Per-leg loopback host port forwarded to guest ssh (passt); legs run sequentially (each torn
-      ## down before the next), a high random port avoids colliding with a concurrent invocation.
-      hostport="$(( 20000 + RANDOM % 10000 ))"
-      rt_kvm_hostport="${hostport}"
-      rt_kvm_overlay=""
-      ## Process-wide root liveness + name-clash guard, then drop any stale same-named domain from a
-      ## prior kept/failed run (idempotent) before importing.
-      rt_kvm_host_liveness "${account}" "${vm}"
-      rt_kvm_domain_teardown "${account}" "${vm}"
-      ## Import (ingest base -> overlay -> virt-install --import for this firmware). A hard import
-      ## failure dies SETUP (an infra gap, not a product FAIL) -- honest, and never a false green.
-      rt_import_one_ova "${account}" "${kvm_disk}" "${vm}"
-
-      rc=0
-      if ! shot_dir="$(sudo -u "${account}" -- mktemp --directory --tmpdir "dm-release-run-kvm-shots.XXXXXX")"; then
-         log error "cannot allocate the kvm boot shot dir for '${vm}'"
-         rt_kvm_domain_teardown "${account}" "${vm}"
-         kvm_remove_overlay "${account}" "${rt_kvm_overlay}"
+      [ "${fw}" = efi ] && declared_token=EFI || declared_token=BIOS
+      ## One cell per firmware aggregates every inner disk; shots from all disks land flat in one dir
+      ## (role-prefixed labels keep their filenames distinct), so the published cell shows the whole
+      ## appliance.
+      if ! cell_shot_dir="$(sudo -u "${account}" -- mktemp --directory --tmpdir "dm-release-run-kvm-shots.XXXXXX")"; then
+         log error "cannot allocate the kvm boot shot dir for '${guest}-${interface}-${fw}'"
          rt_publish_result "${guest}" "${version}" "${account}" boot "${SETUP_RC}" "" "${guest_expect}"
          [ "${rt_effective_rc}" -eq 0 ] || overall_rc="${rt_effective_rc}"
          continue
       fi
-      ## Boot-to-login/desktop verdict via screenshot+OCR, AS THE ACCOUNT (reuses gui-drive.bsh).
-      ## LIBVIRT_DEFAULT_URI threads the per-$HOME session so kvm-ctl-local screenshots THIS domain.
-      sudo -u "${account}" -- env LIBVIRT_DEFAULT_URI="${LIBVIRT_DEFAULT_URI}" \
-         "${DM_KVM_BOOT_OCR}" --domain "${vm}" --shot-dir "${shot_dir}" --timeout 600 \
-         "${rt_kvm_markers[@]}" || rc=$?
+      cell_rc=0
+      fw_detected_all=""
+      fw_match_all=true
+      fw_saw=false
+      disk_idx=0
+      for base in "${base_disks[@]}"; do
+         role="$(rt_kvm_disk_role "${base}")"
+         ## UNIQUE per (guest,interface,version,firmware[,role]) -- must not collide with the server's
+         ## other live domains (e.g. sc-repro, ovh-dist-ai-kvm); the liveness guard refuses a clash.
+         vm="dist-ai-kvm-${guest}-${interface}-${version//./-}-${fw}"
+         [ -n "${role}" ] && vm="${vm}-${role}"
+         ## Per-domain loopback host port forwarded to guest ssh (passt); +disk_idx keeps a pair's
+         ## two domains distinct while both are briefly defined.
+         hostport="$(( 20000 + (RANDOM % 9000) + disk_idx ))"
+         rt_kvm_hostport="${hostport}"
+         ## Process-wide root liveness + name-clash guard, then drop any stale same-named domain from
+         ## a prior kept/failed run (idempotent) before importing.
+         rt_kvm_host_liveness "${account}" "${vm}"
+         rt_kvm_domain_teardown "${account}" "${vm}"
+         ## overlay -> virt-install --import this base for this firmware (base stays pristine). A hard
+         ## failure dies SETUP (an infra gap, not a product FAIL) -- honest, never a false green.
+         overlay="$(kvm_make_overlay "${base}" "${account}" "${rt_kvm_overlay_dir}" "${vm}")" \
+            || die "${SETUP_RC}" "kvm overlay create for '${vm}' failed"
+         kvm_virt_install "${account}" "${vm}" "${overlay}" "${firmware}" "${rt_kvm_hostport}" \
+            || die "${SETUP_RC}" "kvm virt-install --import of '${vm}' failed"
+         ## Boot-to-login/desktop verdict via screenshot+OCR, AS THE ACCOUNT (reuses gui-drive.bsh).
+         ## LIBVIRT_DEFAULT_URI threads the per-$HOME session so kvm-ctl-local screenshots THIS domain.
+         rt_kvm_boot_markers "${role}"
+         rc=0
+         sudo -u "${account}" -- env LIBVIRT_DEFAULT_URI="${LIBVIRT_DEFAULT_URI}" \
+            "${DM_KVM_BOOT_OCR}" --domain "${vm}" --shot-dir "${cell_shot_dir}" --timeout 600 \
+            "${rt_kvm_markers[@]}" || rc=$?
+         [ "${rc}" -eq 0 ] || cell_rc="${rc}"
+         ## Firmware EVIDENCE per domain: detected (the imported domain's XML, via rt_vm_firmware) vs
+         ## declared. The cell matches iff EVERY domain's detected firmware == declared; null (never a
+         ## faked match) when no domain's firmware was readable.
+         detected="$(rt_vm_firmware "${account}" "${vm}")"
+         if [ -n "${detected}" ]; then
+            fw_saw=true
+            fw_detected_all="${fw_detected_all:+${fw_detected_all},}${detected}"
+            [ "${detected}" = "${declared_token}" ] || fw_match_all=false
+         fi
+         rt_kvm_domain_teardown "${account}" "${vm}"
+         kvm_remove_overlay "${account}" "${overlay}"
+         disk_idx="$(( disk_idx + 1 ))"
+      done
 
-      ## Firmware EVIDENCE: declared (what we asked virt-install to build) vs detected (the imported
-      ## domain's XML, via rt_vm_firmware). match is honest -- true/false when detected, null when
-      ## unreadable (never a faked match).
-      [ "${fw}" = efi ] && declared_token=EFI || declared_token=BIOS
-      detected="$(rt_vm_firmware "${account}" "${vm}")"
       rt_fw_declared="${fw}"
-      rt_fw_detected="${detected}"
-      rt_fw_evidence="virsh dumpxml ${vm}: firmware marker -> ${detected:-<none>} (declared ${declared_token})"
-      if [ -n "${detected}" ]; then
-         [ "${detected}" = "${declared_token}" ] && rt_fw_match=true || rt_fw_match=false
+      rt_fw_detected="${fw_detected_all}"
+      rt_fw_evidence="virsh dumpxml: firmware marker -> ${fw_detected_all:-<none>} (declared ${declared_token})"
+      if [ "${fw_saw}" = true ]; then
+         [ "${fw_match_all}" = true ] && rt_fw_match=true || rt_fw_match=false
       else
          rt_fw_match=""
       fi
 
-      rt_publish_result "${guest}" "${version}" "${account}" boot "${rc}" "${shot_dir}" "${guest_expect}"
-      rt_kvm_domain_teardown "${account}" "${vm}"
-      kvm_remove_overlay "${account}" "${rt_kvm_overlay}"
-      sudo -u "${account}" -- safe-rm --recursive --force -- "${shot_dir}" 2>/dev/null || true
+      rt_publish_result "${guest}" "${version}" "${account}" boot "${cell_rc}" "${cell_shot_dir}" "${guest_expect}"
+      sudo -u "${account}" -- safe-rm --recursive --force -- "${cell_shot_dir}" 2>/dev/null || true
       [ "${rt_effective_rc}" -eq 0 ] || overall_rc="${rt_effective_rc}"
    done
    return "${overall_rc}"

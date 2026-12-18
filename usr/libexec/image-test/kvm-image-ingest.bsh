@@ -71,72 +71,105 @@ kvm_ingest_find_disk() {
    printf '%s\n' "${disk}"
 }
 
-## Extract ARCHIVE into a per-image subdir of BASE_DIR and stage the inner disk as a read-only,
-## account-READABLE base. A *.qcow2.libvirt.xz is a TAR.xz (not a bare xz-compressed disk): it packs
-## the disk beside a libvirt domain XML + license files, so it is UNPACKED with tar and the inner
-## *.qcow2/*.raw disk is selected -- exactly as dm-smbios-reader-boot-run does. Idempotent: an
-## already-extracted inner disk is reused (a frozen build is immutable). Runs as root (the caller is
-## root); the base is left root-owned + world-readable so the unprivileged KVM account can open it as
-## a backing file but never write it. Prints the inner disk (base) path.
+## Extract ARCHIVE into a per-image subdir of BASE_DIR, idempotently; print the subdir. A
+## *.qcow2.libvirt.xz is a TAR.xz (not a bare xz-compressed disk): it packs the disk(s) beside a
+## libvirt domain XML + license files, so it is UNPACKED with tar -- exactly as dm-smbios-reader-
+## boot-run does. Idempotent: an already-populated subdir (holding at least one inner disk) is
+## reused (a frozen build is immutable). Runs as root; the subdir is made world-traversable so the
+## unprivileged KVM account can open the inner disks as backing files.
 ##   $1 ARCHIVE  absolute path to the *.qcow2.libvirt.xz
 ##   $2 BASE_DIR parent directory to stage the per-image base subdir into (created a+rX)
-kvm_ingest_base() {
-   local archive base_dir stem dir base fmt probe
+kvm_ingest_extract() {
+   local archive base_dir stem dir
    archive="$1"
    base_dir="$2"
    if [ -z "${archive}" ]; then
-      printf '%s\n' "kvm_ingest_base: empty archive path" >&2
+      printf '%s\n' "kvm_ingest_extract: empty archive path" >&2
       return 2
    fi
    if [ -z "${base_dir}" ]; then
-      printf '%s\n' "kvm_ingest_base: empty base dir" >&2
+      printf '%s\n' "kvm_ingest_extract: empty base dir" >&2
       return 2
    fi
    case "${archive}" in
       *.qcow2.libvirt.xz)
          ;;
       *)
-         printf '%s\n' "kvm_ingest_base: expected a *.qcow2.libvirt.xz archive: ${archive}" >&2
+         printf '%s\n' "kvm_ingest_extract: expected a *.qcow2.libvirt.xz archive: ${archive}" >&2
          return 2
          ;;
    esac
    if [ ! -r "${archive}" ]; then
-      printf '%s\n' "kvm_ingest_base: archive not readable: ${archive}" >&2
+      printf '%s\n' "kvm_ingest_extract: archive not readable: ${archive}" >&2
       return 2
    fi
-
    stem="$(basename -- "${archive}")"
    stem="${stem%.qcow2.libvirt.xz}"
    dir="${base_dir}/${stem}"
    mkdir --parents -- "${dir}" || return 2
-
-   ## Reuse an already-extracted inner disk (immutable frozen build); else unpack the tar.xz.
-   base="$(kvm_ingest_find_disk "${dir}")" || base=""
-   if [ -z "${base}" ]; then
+   ## Reuse an already-extracted tree (immutable frozen build); else unpack the tar.xz.
+   if ! kvm_ingest_find_disk "${dir}" >/dev/null; then
       if ! "${TAR:-tar}" --extract --xz --file "${archive}" --directory "${dir}"; then
-         printf '%s\n' "kvm_ingest_base: tar extract failed: ${archive}" >&2
+         printf '%s\n' "kvm_ingest_extract: tar extract failed: ${archive}" >&2
          return 2
       fi
-      base="$(kvm_ingest_find_disk "${dir}")" || {
-         printf '%s\n' "kvm_ingest_base: no *.qcow2/*.raw disk inside ${archive}" >&2
-         return 2
-      }
    fi
-
-   fmt="$(kvm_image_format_for "${base}")" || return 2
-   ## Read-only base, world-readable so the KVM account can open it as a backing file.
-   chmod 0444 -- "${base}" || return 2
    chmod a+rx -- "${base_dir}" "${dir}" || return 2
+   printf '%s\n' "${dir}"
+}
 
-   ## A crafted base whose header points a data-file / nested backing at a host path would be opened
-   ## by qemu-nbd/qemu as the account; refuse anything not self-contained (no allowed backing -- a
-   ## base must reference only itself), interpreting it strictly as its pinned format.
+## Stage a single already-extracted inner DISK as a read-only, account-READABLE base and prove it
+## self-contained as its pinned format; print the disk path. A crafted header pointing a data-file /
+## nested backing at a host path would be opened by qemu-nbd/qemu as the account, so a disk whose
+## refs escape to a host path is refused (no allowed backing -- a base references only itself).
+kvm_ingest_stage_disk() {
+   local disk fmt probe
+   disk="$1"
+   [ -n "${disk}" ] || {
+      printf '%s\n' "kvm_ingest_stage_disk: empty disk path" >&2
+      return 2
+   }
+   fmt="$(kvm_image_format_for "${disk}")" || return 2
+   chmod 0444 -- "${disk}" || return 2
    probe="$(kvm_image_self_contained_bin)"
-   if ! "${probe}" "${base}" "${fmt}"; then
-      printf '%s\n' "kvm_ingest_base: base is not self-contained (external backing/data ref): ${base}" >&2
+   if ! "${probe}" "${disk}" "${fmt}"; then
+      printf '%s\n' "kvm_ingest_stage_disk: not self-contained (external backing/data ref): ${disk}" >&2
       return 2
    fi
-   printf '%s\n' "${base}"
+   printf '%s\n' "${disk}"
+}
+
+## Extract ARCHIVE and stage EVERY inner disk read-only; print them one per line, sorted by name. A
+## single-image archive (Kicksecure) yields one disk; a Whonix archive yields the Gateway + the
+## Workstation disk (the pair ships in one tar.xz). Prints nothing + fails when no disk is present.
+##   $1 ARCHIVE  $2 BASE_DIR
+kvm_ingest_disks() {
+   local archive base_dir dir list disk any
+   archive="$1"
+   base_dir="$2"
+   dir="$(kvm_ingest_extract "${archive}" "${base_dir}")" || return 2
+   list="$(find "${dir}" -type f \( -name '*.qcow2' -o -name '*.raw' \) | LC_ALL=C sort)"
+   if [ -z "${list}" ]; then
+      printf '%s\n' "kvm_ingest_disks: no *.qcow2/*.raw disk inside ${archive}" >&2
+      return 2
+   fi
+   any=0
+   while IFS= read -r disk; do
+      [ -n "${disk}" ] || continue
+      kvm_ingest_stage_disk "${disk}" || return 2
+      any=1
+   done <<< "${list}"
+   [ "${any}" -eq 1 ] || return 2
+}
+
+## Single-image convenience: extract ARCHIVE and print the FIRST inner disk (staged read-only). Used
+## where exactly one disk is expected (Kicksecure); a pair archive is driven via kvm_ingest_disks.
+##   $1 ARCHIVE  $2 BASE_DIR
+kvm_ingest_base() {
+   local -a disks=()
+   mapfile -t disks < <(kvm_ingest_disks "$1" "$2") || return 2
+   [ "${#disks[@]}" -ge 1 ] && [ -n "${disks[0]}" ] || return 2
+   printf '%s\n' "${disks[0]}"
 }
 
 ## Create a writable per-domain OVERLAY over a read-only BASE, AS THE ACCOUNT (the overlay is
