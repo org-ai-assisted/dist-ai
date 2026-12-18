@@ -22,6 +22,7 @@ process, fdspawn for a socket/PTY) and owns the logfile decision. A caller needi
 non-root role logs in AS that account at the getty; this module only drives the shell.
 """
 
+import errno
 import os
 import re
 import time
@@ -61,6 +62,21 @@ _SHELL_DETECT_PROBE_S = 2
 ## Override: DM_SMBIOS_READER_FIRST_OUTPUT_S.
 _FIRST_OUTPUT_TIMEOUT_S = 180
 
+## errnos that mean the CONSOLE/TRANSPORT itself is gone (socket reset, broken pipe, a closed
+## pty master read), as opposed to an UNRELATED host I/O error (e.g. a full serial-log disk)
+## that must surface, not be misread as a dead console.
+_CONNECTION_GONE_ERRNOS = frozenset(
+    (errno.ECONNRESET, errno.EPIPE, errno.EIO, errno.ENXIO, errno.EBADF, errno.ECONNABORTED))
+
+
+def _connection_gone(exc):
+    """True when exc means the serial transport is gone. ConnectionError covers socket
+    reset/broken pipe/abort; the errno set covers a closed pty master. A plain host I/O
+    error (ENOSPC on the serial-log write inside read_nonblocking, etc.) returns False so
+    it propagates rather than being misreported as a silent console."""
+    return isinstance(exc, ConnectionError) or (
+        isinstance(exc, OSError) and exc.errno in _CONNECTION_GONE_ERRNOS)
+
 
 class SerialSession:
     """Drive a login-free ROOT serial shell already bound to the console.
@@ -82,6 +98,10 @@ class SerialSession:
         ## elapsed wall time, or a scheduling stall starves the recovery reserve.
         self._clock = clock
         self._overall_deadline = self._clock() + timeout
+        ## Set once the transport is gone (a connection-gone read/send error). The probe loop
+        ## and send_line consult it so no further bytes are sent to a dead socket -- which would
+        ## raise BrokenPipeError and escape before the caller's diagnostic could run.
+        self._dead = False
         ## Tokens are per-PROCESS: the host side and (for a fake child) the test share one
         ## PID, so the sentinel the guest echoes is the one this side greps for.
         self._pid = os.getpid()
@@ -156,12 +176,17 @@ class SerialSession:
                 pass
             except pexpect.EOF:
                 return None
-            except OSError:
-                ## A socket reset (qemu/VM gone) surfaces as ConnectionResetError, an OSError --
-                ## NOT pexpect.EOF. Treat it as end-of-stream so a dead console yields the
-                ## caller's diagnostic, never an uncaught traceback (the opaque crash a
-                ## disabled-reader release image produced after hanging to the deadline).
-                return None
+            except OSError as exc:
+                ## A transport-gone error (socket reset, closed pty) surfaces as an OSError, NOT
+                ## pexpect.EOF -- mark the session dead and treat it as end-of-stream so a dead
+                ## console yields the caller's diagnostic, never an uncaught traceback (the opaque
+                ## crash a disabled-reader release image produced after hanging to the deadline).
+                ## An UNRELATED host I/O error (e.g. ENOSPC on the serial-log write that
+                ## read_nonblocking performs) is NOT the console dying, so let it propagate.
+                if _connection_gone(exc):
+                    self._dead = True
+                    return None
+                raise
             if regex:
                 assert pattern is not None
                 match = pattern.search(self._accum[0])
@@ -178,7 +203,19 @@ class SerialSession:
         ## accepted by EVERY shell this drives (bash readline, zsh zle) and by the
         ## getty/login cooked-mode line discipline, so it is the one safe default. Route all
         ## line submission through here; do not call pexpect sendline (LF) directly.
-        self._child.send(line + "\r")
+        if self._dead:
+            ## Transport already gone -- do not write to a reset socket (BrokenPipeError).
+            return
+        try:
+            self._child.send(line + "\r")
+        except OSError as exc:
+            ## A send to a just-reset socket raises BrokenPipeError/ConnectionResetError. Mark
+            ## dead and swallow so the probe loop stops and the caller's diagnostic runs; an
+            ## unrelated OSError propagates.
+            if _connection_gone(exc):
+                self._dead = True
+                return
+            raise
 
     def _probe_shell_ready(self, rounds, probe_timeout, fail_re=None,
                            empty_output_deadline=None):
@@ -194,7 +231,8 @@ class SerialSession:
         needle = "DM<>%s<>" % token
         compiled_fail = re.compile(fail_re) if fail_re is not None else None
         for _ in range(rounds):
-            if self._clock() >= self._overall_deadline:
+            if self._dead or self._clock() >= self._overall_deadline:
+                ## Transport gone (detected by a prior send/read) -- stop; do not send again.
                 break
             self.send_line("printf 'DM<>%%s<>\\n' %s" % token)
             if self.read_until(needle, probe_timeout):
@@ -227,9 +265,15 @@ class SerialSession:
             ## a ValueError -- the exact opaque-traceback class this fast-fail removes.
             raw = os.environ.get("DM_SMBIOS_READER_FIRST_OUTPUT_S", "")
             try:
-                first_output_timeout = float(raw) if raw else _FIRST_OUTPUT_TIMEOUT_S
+                parsed = float(raw) if raw else _FIRST_OUTPUT_TIMEOUT_S
             except ValueError:
-                first_output_timeout = _FIRST_OUTPUT_TIMEOUT_S
+                parsed = _FIRST_OUTPUT_TIMEOUT_S
+            ## Reject nan/inf/<=0 as well as a non-numeric value: nan fails EVERY comparison, so
+            ## empty_output_deadline would never trip and a silent console would probe to the full
+            ## --timeout; inf never trips; <=0 bails on the first round. `0 < x < inf` is False for
+            ## nan (all nan comparisons are False), so no math import is needed.
+            first_output_timeout = (parsed if 0 < parsed < float("inf")
+                                    else _FIRST_OUTPUT_TIMEOUT_S)
         return self._probe_shell_ready(
             rounds, probe_timeout,
             empty_output_deadline=self._clock() + first_output_timeout)

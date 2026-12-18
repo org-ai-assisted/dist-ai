@@ -1498,6 +1498,9 @@ def test_no_root_shell_diagnostic_empty_transcript_names_disabled_reader():
         assert "console=ttyS0" in msg, msg
         assert "UNAVAILABLE" in msg, msg
         assert ("screenshot" in msg or "VGA" in msg), msg
+        ## Must QUALIFY, not assert: zero bytes can also be a stalled boot / short --timeout,
+        ## so the message keeps those alternatives rather than declaring the reader disabled.
+        assert "stalled" in msg, msg
         ## It must NOT fall through to the login-prompt / generic wording.
         assert "LOGIN PROMPT" not in msg, msg
         assert msg != "root serial shell (--test-console) never came up", msg

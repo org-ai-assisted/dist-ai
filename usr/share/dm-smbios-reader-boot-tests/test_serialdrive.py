@@ -16,6 +16,7 @@ loop drives to a verdict with no VM. The fake is CR-gated (a raw-mode zle accept
 as accept-line), so a regression to LF submission fails every login test.
 """
 
+import errno
 import os
 import re
 import sys
@@ -525,15 +526,63 @@ def test_read_until_treats_socket_reset_as_eof():
     assert session.read_until("anything", timeout=5) is None
 
 
-@pytest.mark.parametrize("bad", ["", "   ", "abc"])
+@pytest.mark.parametrize("bad", ["", "   ", "abc", "nan", "inf"])
 def test_establish_root_shell_malformed_override_falls_back(monkeypatch, bad):
-    ## A present-but-non-numeric DM_SMBIOS_READER_FIRST_OUTPUT_S (including exported-but-empty)
-    ## must NOT crash establish_root_shell with a ValueError -- the same opaque-traceback class
-    ## the fast-fail removes. It falls back to the default window and still returns False on a
-    ## silent console, never raising.
+    ## A bad DM_SMBIOS_READER_FIRST_OUTPUT_S must NOT defeat the fast-fail:
+    ##  - non-numeric / exported-empty ("", "abc") would crash float() with a ValueError;
+    ##  - "nan" parses but fails every comparison, so the empty-output deadline would NEVER trip
+    ##    and a silent console would probe to the full --timeout;
+    ##  - "inf" never trips either.
+    ## All must fall back to the default window: no raise, still False on a silent console, and
+    ## bailing FAST (near the 180s default) -- far below the 600s overall deadline.
     monkeypatch.setenv("DM_SMBIOS_READER_FIRST_OUTPUT_S", bad)
     clock = _VirtualClock()
     dead = _FakeDeadConsole(os.getpid(), clock=clock)
     session = _session(dead, timeout=600, clock=clock)
+    start = clock.now()
     assert session.establish_root_shell() is False
     assert session.transcript == ""
+    assert clock.now() - start < 300, clock.now() - start
+
+
+def test_probe_stops_after_connection_gone_no_send_crash():
+    ## After the transport dies, read_until / send_line mark the session dead and the probe loop
+    ## must STOP -- never send to the dead socket again. The old read-only catch returned None,
+    ## so the next round sent to the reset socket and raised BrokenPipeError, escaping as a
+    ## traceback before the caller's diagnostic could run.
+    class _DeadPeer:
+        def __init__(self):
+            self.buf = ""
+            self.sends = 0
+
+        def send(self, data):
+            self.sends += 1
+            raise BrokenPipeError("peer gone")
+
+        def read_nonblocking(self, size=1, timeout=None):
+            raise ConnectionResetError("peer reset")
+
+    peer = _DeadPeer()
+    session = serialdrive.SerialSession(peer, timeout=600)
+    assert session.establish_root_shell() is False
+    ## At most one send (the first probe) before death is detected; never looped sending.
+    assert peer.sends <= 1, peer.sends
+
+
+def test_read_until_propagates_non_connection_oserror():
+    ## A host I/O error during read_nonblocking (e.g. ENOSPC on the serial-log write pexpect does)
+    ## is NOT the console dying -- it must PROPAGATE, not be swallowed as end-of-stream (which
+    ## would misreport a silent console and hide the real failure).
+    class _LogDiskFull:
+        def __init__(self):
+            self.buf = ""
+
+        def send(self, data):
+            pass
+
+        def read_nonblocking(self, size=1, timeout=None):
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+    session = serialdrive.SerialSession(_LogDiskFull(), timeout=5)
+    with pytest.raises(OSError):
+        session.read_until("anything", timeout=5)
