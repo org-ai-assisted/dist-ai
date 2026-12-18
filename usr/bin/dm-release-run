@@ -1773,6 +1773,7 @@ rt_lane_kvm_boot() {
       fw_match_all=true
       fw_saw=false
       fw_all_readable=true
+      fw_members_seen=0
       for base in "${base_disks[@]}"; do
          role="$(rt_kvm_disk_role "${base}")"
          ## The shipped libvirt domain XML beside this disk is the authoritative hardware definition
@@ -1816,6 +1817,10 @@ rt_lane_kvm_boot() {
          else
             fw_all_readable=false
          fi
+         ## Count members whose firmware we actually OBSERVED (this disk was defined + read above).
+         ## The match-true branch requires seeing EVERY disk: a teardown break below skips the rest,
+         ## leaving the pair's evidence incomplete -> null, never a match inferred from a prefix.
+         fw_members_seen=$(( fw_members_seen + 1 ))
          rt_kvm_domain_teardown "${account}" "${vm}"
          ## Only unlink the writable overlay once the domain is CONFIRMED stopped (teardown suppresses
          ## virsh errors, so a failed destroy would otherwise pull the disk out from under a live
@@ -1829,10 +1834,9 @@ rt_lane_kvm_boot() {
             ## exit, never be swallowed by an immediate die. Record SETUP worst-wins, stop, publish.
             log error "kvm domain '${vm}' still running after teardown -- retaining overlay '${overlay}', refusing to unlink a live guest's disk"
             cell_rc="$(rt_rc_worst "${cell_rc}" "${SETUP_RC}")"
-            ## Breaking here leaves the remaining pair member(s) unbooted + unread, so the firmware
-            ## evidence is INCOMPLETE -- force the null branch below, never a match on a partial pair
-            ## (a later member we skipped could have mismatched). Mirrors the unreadable-member rule.
-            fw_all_readable=false
+            ## Breaking stops further members; the firmware completeness check (fw_members_seen vs disk
+            ## count, below) nulls the match if this break actually skipped a member -- so a block on the
+            ## LAST (or only) member, whose evidence IS complete, still publishes its true/false verdict.
             teardown_blocked=true
             break
          fi
@@ -1844,11 +1848,13 @@ rt_lane_kvm_boot() {
       if [ "${fw_match_all}" = false ]; then
          ## A readable member mismatched -> definite non-match (even if another member was unreadable).
          rt_fw_match=false
-      elif [ "${fw_saw}" = true ] && [ "${fw_all_readable}" = true ]; then
-         ## Every member readable and all matched declared.
+      elif [ "${fw_saw}" = true ] && [ "${fw_all_readable}" = true ] \
+         && [ "${fw_members_seen}" -eq "${#base_disks[@]}" ]; then
+         ## EVERY disk observed, all readable, all matched declared -> a true match for the whole cell.
          rt_fw_match=true
       else
-         ## No member readable, or only SOME readable (incomplete) -> null, never a faked match.
+         ## No member readable, only SOME readable, or a break left members unobserved (incomplete pair)
+         ## -> null, never a faked match from a prefix of the disks.
          rt_fw_match=""
       fi
 

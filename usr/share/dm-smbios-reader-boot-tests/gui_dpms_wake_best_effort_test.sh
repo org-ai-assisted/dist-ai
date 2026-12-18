@@ -56,19 +56,22 @@ chmod +x "${fail_bin}"
 probe_reaches() {  # probe_reaches <target>
    local done_marker="${work}/probe.done"
    safe-rm --force -- "${done_marker}" 2>/dev/null || true
-   cat > "${work}/probe.sh" <<EOF
+   ## QUOTED heredoc: paths (lib/fail-bin/marker, from $0's dir + TMPDIR) reach the child as ENV data,
+   ## never interpolated into the script body -- a checkout/TMPDIR path with a shell metachar can't inject.
+   cat > "${work}/probe.sh" <<'EOF'
 set -o errexit -o nounset -o pipefail -o errtrace
 shopt -s inherit_errexit
 export LC_ALL=C
 me=guidpms-test
 FAIL_RC=5
 vm=testvm
-die() { printf '%s\n' "die: \$*" >&2; exit "\${FAIL_RC}"; }
-source "${lib}"
-target="${1}" VBOXMANAGE="${fail_bin}" GUESTCTL="${fail_bin}" gui_dpms_wake
-printf '%s' reached > "${done_marker}"
+die() { printf '%s\n' "die: $*" >&2; exit "${FAIL_RC}"; }
+source "${PROBE_LIB}"
+target="${PROBE_TARGET}" VBOXMANAGE="${PROBE_FAILBIN}" GUESTCTL="${PROBE_FAILBIN}" gui_dpms_wake
+printf '%s' reached > "${PROBE_DONE}"
 EOF
-   bash "${work}/probe.sh" >/dev/null 2>&1 || true
+   PROBE_LIB="${lib}" PROBE_TARGET="${1}" PROBE_FAILBIN="${fail_bin}" PROBE_DONE="${done_marker}" \
+      bash "${work}/probe.sh" >/dev/null 2>&1 || true
    [ -f "${done_marker}" ]
 }
 

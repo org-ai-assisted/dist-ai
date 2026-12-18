@@ -677,6 +677,10 @@ assert "teardown-blocked lane PUBLISHED the cell before stopping (verdict not lo
 ## A blocked teardown stops further firmware cells, so only the bios domain booted (no efi leg).
 assert "teardown-blocked lane stops after the first cell (one boot, no efi)" \
    test "$(wc -l < "${OCR_LOG}")" -eq 1
+## COMPLETE evidence despite the block: a SINGLE-disk cell observed its only member, so its firmware
+## verdict still publishes true (a block on the only/last member must NOT be nulled as incomplete).
+assert "teardown-blocked SINGLE-disk cell still publishes firmware.match true (evidence complete)" \
+   grep --quiet --fixed-strings -- '--env-firmware-match true' "${lane_pub_log}"
 unset -f image_test_results_publish
 
 ## ---------------------------------------------------------------------------
