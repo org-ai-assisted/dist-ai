@@ -35,6 +35,14 @@
 ## network standalone). Overridable so a caller can widen it.
 QUBES_JOURNAL_BENIGN_ERE="${QUBES_JOURNAL_BENIGN_ERE:-security-misc|9pnet|qrexec|qubes|xen|xvd|tor@default}"
 
+## Lines that are ALWAYS a real failure and must NEVER be dropped by the benign filter even when
+## they also contain a benign token -- the benign ERE is a loose substring set (e.g. 'security-misc',
+## 'xvd'), so without this re-inclusion a genuine 'security-misc.service: Failed' or an
+## 'I/O error on dev xvda' would be filtered away and the verifier would PASS a broken boot (the one
+## thing it exists to catch). A unit failing to start/exit, a kernel I/O error, OOM, a panic, or a
+## segfault. Overridable.
+QUBES_JOURNAL_HARD_FAIL_ERE="${QUBES_JOURNAL_HARD_FAIL_ERE:-[.](service|socket|mount|target|timer|scope): (Failed|Main process exited)|Failed with result|code=exited, status=[1-9]|I/O error|segfault|[Oo]ut of memory|[Kk]ernel panic}"
+
 ## Resolve the persisted system journal out of a copied-out /var/log/journal tree. Prefers
 ## system.journal, else the first *.journal. Prints the path; non-zero when none is present.
 ##   $1 JOURNAL_DIR (the dir guestfish copied /var/log/journal into)
@@ -69,11 +77,18 @@ qubes_journal_copyout() {
 ## offending lines (empty = clean). Used both as evidence and for the pass/fail decision.
 ##   $1 JOURNAL
 qubes_journal_failed_units() {
-   local journal="$1"
-   "${JOURNALCTL:-journalctl}" --no-pager --file="${journal}" -b -p err -o cat 2>/dev/null \
-      | grep --ignore-case --extended-regexp -- 'failed|error' \
-      | grep --ignore-case --invert-match --extended-regexp -- "${QUBES_JOURNAL_BENIGN_ERE}" \
-      || true
+   local journal="$1" candidates hard soft
+   candidates="$("${JOURNALCTL:-journalctl}" --no-pager --file="${journal}" -b -p err -o cat 2>/dev/null \
+      | grep --ignore-case --extended-regexp -- 'failed|error' || true)"
+   if [ -z "${candidates}" ]; then
+      return 0
+   fi
+   ## Hard failures count ALWAYS -- re-included before the benign filter can drop them.
+   hard="$(grep --ignore-case --extended-regexp -- "${QUBES_JOURNAL_HARD_FAIL_ERE}" <<< "${candidates}" || true)"
+   ## Everything else, minus the expected standalone noise.
+   soft="$(grep --ignore-case --invert-match --extended-regexp -- "${QUBES_JOURNAL_HARD_FAIL_ERE}" <<< "${candidates}" \
+      | grep --ignore-case --invert-match --extended-regexp -- "${QUBES_JOURNAL_BENIGN_ERE}" || true)"
+   printf '%s\n' "${hard}" "${soft}" | grep --extended-regexp -- '.' || true
 }
 
 ## remount-secure.service ran AND succeeded: a finished/deactivated-successfully line present, and

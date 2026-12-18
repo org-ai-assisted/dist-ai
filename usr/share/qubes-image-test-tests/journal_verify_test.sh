@@ -97,6 +97,21 @@ assert "failed_units: drops tor@default (no network standalone)" \
 printf '%s\n' 'disabled-x-by-security-misc ... retcode 1' > "${QJ_ERR}"
 assert "failed_units: all-benign -> empty (clean)" test -z "$(qubes_journal_failed_units "${J}")"
 
+## REGRESSION: a REAL failure that merely CONTAINS a benign token must NOT be filtered (an
+## unanchored benign ERE would drop 'security-misc.service: Failed' and 'I/O error on dev xvda',
+## PASSing a broken boot -- the one thing this verifier exists to catch).
+printf '%s\n' \
+   'security-misc.service: Failed with result exit-code.' \
+   'kernel: I/O error on dev xvda, logical block 0' \
+   'disabled-x-by-security-misc ... retcode 1' > "${QJ_ERR}"
+failed="$(qubes_journal_failed_units "${J}")"
+assert "failed_units: KEEPS a security-misc.service failure (benign token must not mask it)" \
+   grep --quiet --fixed-strings -- 'security-misc.service: Failed' <<< "${failed}"
+assert "failed_units: KEEPS a kernel I/O error on xvd (benign 'xvd' token must not mask it)" \
+   grep --quiet --fixed-strings -- 'I/O error on dev xvda' <<< "${failed}"
+assert "failed_units: still drops the pure security-misc blacklist noise line" \
+   test -z "$(grep --fixed-strings -- 'disabled-x-by-security-misc' <<< "${failed}" || true)"
+
 ## --- qubes_journal_remount_secure_ok ---
 printf '%s\n' 'systemd[1]: Finished remount-secure.service - Remount with secure options.' > "${QJ_REMOUNT}"
 assert "remount_secure_ok: Finished + no failure -> ok" qubes_journal_remount_secure_ok "${J}"

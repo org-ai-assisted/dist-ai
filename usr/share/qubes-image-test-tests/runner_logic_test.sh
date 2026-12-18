@@ -54,6 +54,10 @@ vs_dash=0; ( qit_validate_segment '-x' ) >/dev/null 2>&1 || vs_dash=$?
 assert "validate_segment: rejects a leading dash (exit 2)" test "${vs_dash}" -eq 2
 vs_empty=0; ( qit_validate_segment '' ) >/dev/null 2>&1 || vs_empty=$?
 assert "validate_segment: rejects empty (exit 2)" test "${vs_empty}" -eq 2
+vs_glob=0; ( qit_validate_segment 'kicksecure-*' ) >/dev/null 2>&1 || vs_glob=$?
+assert "validate_segment: rejects a glob metachar (exit 2)" test "${vs_glob}" -eq 2
+vs_comma=0; ( qit_validate_segment 'a,b' ) >/dev/null 2>&1 || vs_comma=$?
+assert "validate_segment: rejects a comma (exit 2)" test "${vs_comma}" -eq 2
 
 ## --- qit_boot_marker: a lowercase login ERE ---
 assert "boot_marker: the login milestone ERE" test "$(qit_boot_marker)" = 'login:|log ?in:'

@@ -140,5 +140,31 @@ BLKID="${stub_dir}/blkid-empty" QUBES_INGEST_UUID_RETRIES=2 UDEVADM="${stub_dir}
    qubes_ingest_resolve_root_uuid /dev/loop0p3 >/dev/null 2>&1 || ru_rc=$?
 assert "resolve_root_uuid: fails when blkid never yields a UUID" test "${ru_rc}" -ne 0
 
+## --- qubes_ingest_finalize: hands ONLY the qcow2 to the VM account, never the (root-owned) run dir.
+## REGRESSION for the symlink-TOCTOU: chowning the whole dir recursively would let the unprivileged
+## account plant a symlink there during boot and redirect a later root write (LPE).
+fin_dir="${work}/run"
+install -d -- "${fin_dir}"
+printf '%s\n' raw-bytes > "${fin_dir}/disk.raw"
+cat > "${stub_dir}/qemu-img-rec" <<'EOF'
+#!/bin/bash
+## convert -f raw -O qcow2 RAW OUT -> just create OUT (the last arg).
+true > "${@: -1}"
+EOF
+cat > "${stub_dir}/chown-rec" <<EOF
+#!/bin/bash
+printf '%s\n' "\$*" >> "${work}/chown.args"
+EOF
+chmod +x "${stub_dir}/qemu-img-rec" "${stub_dir}/chown-rec"
+true > "${work}/chown.args"
+QEMU_IMG="${stub_dir}/qemu-img-rec" CHOWN="${stub_dir}/chown-rec" \
+   qubes_ingest_finalize "${fin_dir}/disk.raw" "${fin_dir}/template-boot.qcow2" testuser
+assert "finalize: chowns the qcow2 FILE to the VM user" \
+   grep --quiet --fixed-strings -- "testuser:testuser ${fin_dir}/template-boot.qcow2" "${work}/chown.args"
+assert "finalize: NO recursive chown (the run dir is not handed to the account -- TOCTOU closed)" \
+   test -z "$(grep --fixed-strings -- 'recursive' "${work}/chown.args" || true)"
+assert "finalize: does NOT chown the run dir itself" \
+   test -z "$(grep --extended-regexp -- "testuser:testuser ${fin_dir}\$" "${work}/chown.args" || true)"
+
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ] || exit 1

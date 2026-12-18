@@ -95,8 +95,10 @@ EOF
 ## name component): '/', '..', empty, or leading-dash are refused before any mkdir/define.
 qit_validate_segment() {
    local value="$1"
+   ## Also reject glob metacharacters, a comma, and whitespace: FLAVOR is interpolated into a
+   ## find -name glob, a virt-install comma-separated --disk, and a domain name.
    case "${value}" in
-      '' | */* | . | .. | -*)
+      '' | */* | . | .. | -* | *[][*?,[:space:]]*)
          die "${SETUP_RC}" "unsafe segment '${value}' -- must be a single safe path segment"
          ;;
    esac
@@ -107,6 +109,12 @@ qit_validate_segment() {
 ##   $1 DIR   $2 FLAVOR
 qit_resolve_rpm() {
    local dir="$1" flavor="$2" newest
+   ## A leading-dash dir would be read as a find predicate; anchor it as a path.
+   case "${dir}" in
+      -*)
+         dir="./${dir}"
+         ;;
+   esac
    newest="$("${FIND:-find}" "${dir}" -maxdepth 1 -type f \
       -name "qubes-template-${flavor}-*.noarch.rpm" -printf '%T@ %p\n' 2>/dev/null \
       | sort --numeric-sort --reverse | head -1 | cut -d' ' -f2-)"
@@ -209,9 +217,15 @@ qit_ingest() {
 
 ## BOOT: import OUT as a qemu:///session domain owned by TEST_USER, poll the framebuffer + OCR for
 ## the login milestone, tear the domain down. Returns the kvm-boot-ocr verdict rc (0 = login seen).
-##   $1 out $2 test_user $3 domain $4 shot_dir $5 timeout
+##   $1 out $2 test_user $3 domain $4 shot_dir $5 timeout $6 firmware
 qit_boot() {
-   local out="$1" test_user="$2" domain="$3" shot_dir="$4" timeout="$5" uid rc
+   local out="$1" test_user="$2" domain="$3" shot_dir="$4" timeout="$5" firmware="$6" uid rc
+   local -a fw_args=()
+   ## UEFI: the ingest installed grub-efi, so the domain MUST boot OVMF or SeaBIOS finds no
+   ## bootloader and the login milestone never appears. bios (the default) needs no flag.
+   if [ "${firmware}" = uefi ]; then
+      fw_args=(--boot uefi)
+   fi
    uid="$(id -u -- "${test_user}")"
    boot_domain="${domain}"
    boot_account="${test_user}"
@@ -224,6 +238,7 @@ qit_boot() {
       LIBVIRT_DEFAULT_URI=qemu:///session \
       "${VIRT_INSTALL:-virt-install}" --connect qemu:///session --import --name "${domain}" \
       --memory 4096 --vcpus 2 --osinfo detect=on,require=off \
+      "${fw_args[@]}" \
       --disk "path=${out},format=qcow2,bus=sata" \
       --network none \
       --graphics vnc,listen=socket --video model.type=vga \
@@ -245,6 +260,12 @@ qit_boot() {
    return "${rc}"
 }
 
+## A value-taking flag must have its argument; else "$2" is unbound under nounset and the parser
+## aborts with a raw bash error instead of the usage path. $1 = "$#", $2 = the flag name.
+qit_need_val() {
+   [ "$1" -ge 2 ] || die "${SETUP_RC}" "option '$2' requires a value"
+}
+
 main() {
    local rpm="" rpm_dir="${QUBES_TEMPLATE_RPM_DIR:-}" flavor="" test_user="" firmware="bios" timeout="600"
    local mirror="/srv/debian-mirror" suite="trixie"
@@ -254,42 +275,52 @@ main() {
    while [ "$#" -gt 0 ]; do
       case "$1" in
          --rpm)
+            qit_need_val "$#" "$1"
             rpm="$2"
             shift 2
             ;;
          --rpm-dir)
+            qit_need_val "$#" "$1"
             rpm_dir="$2"
             shift 2
             ;;
          --flavor)
+            qit_need_val "$#" "$1"
             flavor="$2"
             shift 2
             ;;
          --test-user)
+            qit_need_val "$#" "$1"
             test_user="$2"
             shift 2
             ;;
          --firmware)
+            qit_need_val "$#" "$1"
             firmware="$2"
             shift 2
             ;;
          --timeout)
+            qit_need_val "$#" "$1"
             timeout="$2"
             shift 2
             ;;
          --mirror)
+            qit_need_val "$#" "$1"
             mirror="$2"
             shift 2
             ;;
          --suite)
+            qit_need_val "$#" "$1"
             suite="$2"
             shift 2
             ;;
          --work-dir)
+            qit_need_val "$#" "$1"
             work_root="$2"
             shift 2
             ;;
          --results-root)
+            qit_need_val "$#" "$1"
             results_root="$2"
             shift 2
             ;;
@@ -311,8 +342,12 @@ main() {
       rpm="$(qit_resolve_rpm "${rpm_dir}" "${flavor}")" || die "${SETUP_RC}" "no RPM for ${flavor} in ${rpm_dir}"
    fi
    [ -r "${rpm}" ] || die "${SETUP_RC}" "RPM not readable: '${rpm}'"
-   [ "${test_user}" != root ] || die "${SETUP_RC}" "--test-user must not be root (per-\$HOME isolation)"
+   ## Absolutize: the ingest cd's into its workdir before extracting, so a relative --rpm/--rpm-dir
+   ## path would no longer resolve there.
+   rpm="$(readlink --canonicalize -- "${rpm}")" || die "${SETUP_RC}" "cannot resolve --rpm path '${rpm}'"
    id "${test_user}" >/dev/null 2>&1 || die "${SETUP_RC}" "--test-user '${test_user}' does not exist"
+   ## Reject uid 0 by RESOLVED id, not a 'root' string compare (an aliased uid-0 account would pass).
+   [ "$(id -u -- "${test_user}")" -ne 0 ] || die "${SETUP_RC}" "--test-user must not be uid 0 (per-\$HOME isolation)"
    case "${firmware}" in
       bios | uefi)
          true
@@ -340,7 +375,7 @@ main() {
 
    ## 2. BOOT (sudo TEST_USER): import + OCR to the login milestone.
    boot_rc=0
-   qit_boot "${out}" "${test_user}" "${name}-$$" "${shot_dir}" "${timeout}" || boot_rc=$?
+   qit_boot "${out}" "${test_user}" "${name}-$$" "${shot_dir}" "${timeout}" "${firmware}" || boot_rc=$?
 
    ## 3. VERIFY (root): offline journal assertions -> evidence file published as the step stdout.
    verify_rc=0

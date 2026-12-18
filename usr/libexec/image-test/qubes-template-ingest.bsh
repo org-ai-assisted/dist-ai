@@ -32,7 +32,7 @@
 ##
 ## A pure sourced library: defines functions only, no top-level strict-mode block (which would leak
 ## into the sourcing script). Binaries are overridable (RPM2CPIO/CPIO/LOSETUP/BLKID/PARTPROBE/
-## UDEVADM/QEMU_IMG/CHROOT/FILE/FIND/MOUNT/UMOUNT/MOUNTPOINT) so a unit test drives recording stubs.
+## UDEVADM/QEMU_IMG/CHOWN/CHROOT/FILE/FIND/MOUNT/UMOUNT/MOUNTPOINT) so a unit test drives recording stubs.
 ##
 ## style-ok: no-strict -- sourced-only fragment; a top-level 'set -o errexit'/'nounset'/'pipefail'
 ## would leak into (and could kill) the sourcing shell.
@@ -185,7 +185,8 @@ qubes_ingest_wait_for_partitions() {
 ##   $1 RPM   $2 EXTRACT dir (emptied by caller)   $3 WORKDIR scratch   $4 RAW output path
 qubes_ingest_extract_rpm() {
    local rpm="$1" extract="$2" workdir="$3" raw="$4" partdir inner assembled kind
-   ( cd -- "${extract}" && "${RPM2CPIO:-rpm2cpio}" "${rpm}" | "${CPIO:-cpio}" -idm --quiet )
+   ( cd -- "${extract}" && "${RPM2CPIO:-rpm2cpio}" "${rpm}" \
+      | "${CPIO:-cpio}" -idm --quiet --no-absolute-filenames )
    partdir="$(dirname -- "$("${FIND:-find}" "${extract}" -name 'root.img.part.00' | head -1)")"
    if [ -z "${partdir}" ] || [ "${partdir}" = . ]; then
       printf '%s\n' "qubes_ingest_extract_rpm: no root.img.part.* in RPM" >&2
@@ -218,7 +219,8 @@ qubes_ingest_mask_qubes() {
    local mnt="$1" u
    while IFS= read -r u; do
       [ -n "${u}" ] || continue
-      ln --symbolic --force -- /dev/null "${mnt}/etc/systemd/system/${u}"
+      ## --no-dereference: replace the link itself, never follow an image symlink into a dir.
+      ln --symbolic --force --no-dereference -- /dev/null "${mnt}/etc/systemd/system/${u}"
    done < <(qubes_ingest_mask_units)
    ## Qubes bolts dom0/qrexec ExecStartPre onto STOCK units via drop-ins; with no Qubes host these
    ## fail and take sysinit.target (hence the boot) down. Remove the qubes drop-ins so the stock
@@ -276,7 +278,14 @@ qubes_ingest_mount() {
    fi
    mkdir --parents -- "${mnt}/srv/debian-mirror"
    "${MOUNT:-mount}" --bind "${mirror}" "${mnt}/srv/debian-mirror"
-   mkdir --parents -- "${mnt}/tmp" "${mnt}/var/tmp"
+   ## A /tmp or /var/tmp shipped as a SYMLINK would make mkdir/chmod follow it out of the image
+   ## (root touching a host path); drop any symlink first so these are plain in-image dirs.
+   for m in tmp var/tmp; do
+      if [ -L "${mnt}/${m}" ]; then
+         safe-rm --force -- "${mnt}/${m}"
+      fi
+      mkdir --parents -- "${mnt}/${m}"
+   done
    chmod 1777 -- "${mnt}/tmp" "${mnt}/var/tmp"
 }
 
@@ -291,6 +300,11 @@ qubes_ingest_swap_apt_sources() {
       mv --force -- "${s}" "${src_backup}/"
    done
    shopt -u nullglob
+   ## The main sources.list too (apt reads BOTH it and sources.list.d) so the chroot install is
+   ## hermetic against the local mirror only. Disabled in place; teardown restores it.
+   if [ -e "${mnt}/etc/apt/sources.list" ]; then
+      mv --force -- "${mnt}/etc/apt/sources.list" "${mnt}/etc/apt/sources.list.boottest-disabled"
+   fi
    qubes_ingest_apt_sources_content "${suite}" \
       > "${mnt}/etc/apt/sources.list.d/zz-boottest-local.sources"
 }
@@ -350,6 +364,9 @@ qubes_ingest_teardown() {
       rmdir -- "${src_backup}" 2>/dev/null || true
    fi
    safe-rm --force -- "${mnt}/etc/apt/sources.list.d/zz-boottest-local.sources" 2>/dev/null || true
+   if [ -e "${mnt}/etc/apt/sources.list.boottest-disabled" ]; then
+      mv --force -- "${mnt}/etc/apt/sources.list.boottest-disabled" "${mnt}/etc/apt/sources.list" 2>/dev/null || true
+   fi
    for m in srv/debian-mirror boot/efi run sys proc dev/pts dev; do
       if "${MOUNTPOINT:-mountpoint}" -q "${mnt}/${m}"; then
          "${UMOUNT:-umount}" -l "${mnt}/${m}" || true
@@ -364,12 +381,16 @@ qubes_ingest_teardown() {
    return 0
 }
 
-## Convert the sparse RAW disk to a qcow2 at OUT and hand the whole WORKDIR (root-created) to the VM
-## account -- the qemu:///session VM runs AS that account and writes serial.log + shots under it.
+## Convert the sparse RAW disk to a qcow2 at OUT and hand ONLY that qcow2 to the VM account (the
+## qemu:///session VM runs AS that account and opens the disk read-write). The parent run dir stays
+## ROOT-owned on purpose: the later root-only writes (the offline journal copy-out + the evidence
+## log) land inside it, so chowning the whole dir to the unprivileged account would let that account
+## plant a symlink there during the multi-minute boot window and redirect a root write (LPE). The
+## VM's other writable path (the screenshot dir) is chowned narrowly by the caller, not here.
 ##   $1 RAW   $2 OUT qcow2   $3 VM_USER
 qubes_ingest_finalize() {
    local raw="$1" out="$2" vm_user="$3"
    "${QEMU_IMG:-qemu-img}" convert -f raw -O qcow2 "${raw}" "${out}"
    safe-rm --force -- "${raw}"
-   chown --recursive -- "${vm_user}:${vm_user}" "$(dirname -- "${out}")"
+   "${CHOWN:-chown}" -- "${vm_user}:${vm_user}" "${out}"
 }
