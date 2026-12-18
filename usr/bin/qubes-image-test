@@ -217,6 +217,31 @@ qit_ingest() {
 
 ## BOOT: import OUT as a qemu:///session domain owned by TEST_USER, poll the framebuffer + OCR for
 ## the login milestone, tear the domain down. Returns the kvm-boot-ocr verdict rc (0 = login seen).
+## Graceful ACPI poweroff so journald flushes the FULL boot (multi-user, remount-secure, pam) to the
+## PERSISTENT journal before we read it offline. A hard destroy loses journald's unsynced tail --
+## exactly the late-boot entries the verifier asserts on -- so without this the login prompt is
+## reached (OCR passes) yet the journal is missing the very milestones we check. Best-effort: if the
+## guest ignores ACPI or never powers off, fall through to the caller's destroy on timeout.
+##   $1 test_user  $2 domain  $3 uid  $4 wait_secs
+qit_graceful_poweroff() {
+   local test_user="$1" domain="$2" uid="$3" wait_secs="$4" waited=0 state
+   "${SUDO:-sudo}" -u "${test_user}" -- env "XDG_RUNTIME_DIR=/run/user/${uid}" \
+      LIBVIRT_DEFAULT_URI=qemu:///session \
+      "${VIRSH:-virsh}" -c qemu:///session shutdown "${domain}" >/dev/null 2>&1 || return 0
+   while [ "${waited}" -lt "${wait_secs}" ]; do
+      state="$("${SUDO:-sudo}" -u "${test_user}" -- env "XDG_RUNTIME_DIR=/run/user/${uid}" \
+         LIBVIRT_DEFAULT_URI=qemu:///session \
+         "${VIRSH:-virsh}" -c qemu:///session domstate "${domain}" 2>/dev/null || true)"
+      case "${state}" in
+         'shut off' | '')
+            return 0
+            ;;
+      esac
+      "${SLEEP:-sleep}" 3
+      waited=$(( waited + 3 ))
+   done
+}
+
 ##   $1 out $2 test_user $3 domain $4 shot_dir $5 timeout $6 firmware
 qit_boot() {
    local out="$1" test_user="$2" domain="$3" shot_dir="$4" timeout="$5" firmware="$6" uid rc
@@ -251,10 +276,15 @@ qit_boot() {
       "${kvm_boot_ocr}" --domain "${domain}" --shot-dir "${shot_dir}" \
       --expect "login=$(qit_boot_marker)" --timeout "${timeout}" || rc=$?
 
-   "${SUDO:-sudo}" -u "${test_user}" -- "${VIRSH:-virsh}" -c qemu:///session \
-      destroy "${domain}" >/dev/null 2>&1 || true
-   "${SUDO:-sudo}" -u "${test_user}" -- "${VIRSH:-virsh}" -c qemu:///session \
-      undefine --nvram "${domain}" >/dev/null 2>&1 || true
+   ## Only a clean boot earns a graceful flush; a failed/timed-out boot goes straight to destroy.
+   if [ "${rc}" -eq 0 ]; then
+      qit_graceful_poweroff "${test_user}" "${domain}" "${uid}" "${QUBES_BOOT_SHUTDOWN_WAIT:-120}"
+   fi
+
+   "${SUDO:-sudo}" -u "${test_user}" -- env "XDG_RUNTIME_DIR=/run/user/${uid}" \
+      "${VIRSH:-virsh}" -c qemu:///session destroy "${domain}" >/dev/null 2>&1 || true
+   "${SUDO:-sudo}" -u "${test_user}" -- env "XDG_RUNTIME_DIR=/run/user/${uid}" \
+      "${VIRSH:-virsh}" -c qemu:///session undefine --nvram "${domain}" >/dev/null 2>&1 || true
    boot_domain=""
    boot_account=""
    return "${rc}"

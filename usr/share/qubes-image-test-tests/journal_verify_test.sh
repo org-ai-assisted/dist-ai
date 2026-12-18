@@ -112,6 +112,20 @@ assert "failed_units: KEEPS a kernel I/O error on xvd (benign 'xvd' token must n
 assert "failed_units: still drops the pure security-misc blacklist noise line" \
    test -z "$(grep --fixed-strings -- 'disabled-x-by-security-misc' <<< "${failed}" || true)"
 
+## --- qubes_journal_copyout: points guestfish at the provisioned appliance ---
+## REGRESSION: without LIBGUESTFS_PATH guestfish cannot build its sandbox on the hardened host and
+## copy-out fails -- the guest boots + OCR passes but the journal never gets read (seen on OVH).
+appliance="${work}/appliance"
+install -d -- "${appliance}"
+unset LIBGUESTFS_PATH
+QUBES_JOURNAL_GUESTFS_APPLIANCE="${appliance}" qubes_journal_copyout "${work}/x.qcow2" "${work}/jrnl-app" >/dev/null 2>&1 || true
+assert "copyout: exports LIBGUESTFS_PATH to the appliance when unset + the dir exists" \
+   test "${LIBGUESTFS_PATH:-}" = "${appliance}"
+unset LIBGUESTFS_PATH
+QUBES_JOURNAL_GUESTFS_APPLIANCE="${work}/no-such-appliance" qubes_journal_copyout "${work}/x.qcow2" "${work}/jrnl-noapp" >/dev/null 2>&1 || true
+assert "copyout: leaves LIBGUESTFS_PATH unset when the appliance dir is absent" \
+   test -z "${LIBGUESTFS_PATH:-}"
+
 ## --- qubes_journal_remount_secure_ok ---
 printf '%s\n' 'systemd[1]: Finished remount-secure.service - Remount with secure options.' > "${QJ_REMOUNT}"
 assert "remount_secure_ok: Finished + no failure -> ok" qubes_journal_remount_secure_ok "${J}"

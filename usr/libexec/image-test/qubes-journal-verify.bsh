@@ -43,6 +43,12 @@ QUBES_JOURNAL_BENIGN_ERE="${QUBES_JOURNAL_BENIGN_ERE:-security-misc|9pnet|qrexec
 ## segfault. Overridable.
 QUBES_JOURNAL_HARD_FAIL_ERE="${QUBES_JOURNAL_HARD_FAIL_ERE:-[.](service|socket|mount|target|timer|scope): (Failed|Main process exited)|Failed with result|code=exited, status=[1-9]|I/O error|segfault|[Oo]ut of memory|[Kk]ernel panic}"
 
+## The server-provisioned libguestfs appliance (provision-server-guestfs-appliance.sh). guestfish
+## needs an appliance to build its sandbox; on the hardened host it cannot build one on the fly, so
+## copy-out fails without this. LIBGUESTFS_PATH REPLACES the search path, so set it only when unset,
+## gated on the dir existing (matches dm-whonix-pair). Overridable; the safe value is the default.
+QUBES_JOURNAL_GUESTFS_APPLIANCE="${QUBES_JOURNAL_GUESTFS_APPLIANCE:-/var/lib/image-tests/guestfs-appliance}"
+
 ## Resolve the persisted system journal out of a copied-out /var/log/journal tree. Prefers
 ## system.journal, else the first *.journal. Prints the path; non-zero when none is present.
 ##   $1 JOURNAL_DIR (the dir guestfish copied /var/log/journal into)
@@ -65,6 +71,10 @@ qubes_journal_copyout() {
    local qcow="$1" outdir="$2"
    safe-rm --recursive --force -- "${outdir}" 2>/dev/null || true
    mkdir --parents -- "${outdir}"
+   ## Point guestfish at the provisioned appliance (see above) unless the caller already set one.
+   if [ -z "${LIBGUESTFS_PATH:-}" ] && [ -d "${QUBES_JOURNAL_GUESTFS_APPLIANCE}" ]; then
+      export LIBGUESTFS_PATH="${QUBES_JOURNAL_GUESTFS_APPLIANCE}"
+   fi
    if ! "${GUESTFISH:-guestfish}" --ro -a "${qcow}" -i \
       copy-out /var/log/journal "${outdir}" >/dev/null 2>&1; then
       printf '%s\n' "qubes_journal_copyout: guestfish copy-out failed for ${qcow}" >&2

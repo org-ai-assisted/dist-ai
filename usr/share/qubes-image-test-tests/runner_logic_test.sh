@@ -62,6 +62,38 @@ assert "validate_segment: rejects a comma (exit 2)" test "${vs_comma}" -eq 2
 ## --- qit_boot_marker: a lowercase login ERE ---
 assert "boot_marker: the login milestone ERE" test "$(qit_boot_marker)" = 'login:|log ?in:'
 
+## --- qit_graceful_poweroff: ACPI shutdown + poll domstate until shut off (not a hard destroy) ---
+## REGRESSION: a hard destroy loses journald's unflushed tail, so the verifier saw a login prompt
+## yet an empty journal; a clean poweroff flushes the full boot before the offline read.
+gp_dir="${work}/gp"
+install -d -- "${gp_dir}"
+cat > "${gp_dir}/sudo" <<'EOF'
+#!/bin/bash
+## strip the leading '-u USER --', then exec the rest (env ... virsh ...)
+shift 3
+exec "$@"
+EOF
+cat > "${gp_dir}/virsh" <<EOF
+#!/bin/bash
+printf '%s\n' "\$*" >> "${work}/virsh.calls"
+case "\$*" in
+   *shutdown*) exit 0 ;;
+   *domstate*)
+      n="\$(cat "${work}/domstate.n" 2>/dev/null || echo 0)"
+      n=\$(( n + 1 )); printf '%s' "\$n" > "${work}/domstate.n"
+      if [ "\$n" -ge 2 ]; then echo "shut off"; else echo "running"; fi
+      ;;
+esac
+EOF
+chmod +x "${gp_dir}/sudo" "${gp_dir}/virsh"
+true > "${work}/virsh.calls"; true > "${work}/domstate.n"
+SUDO="${gp_dir}/sudo" VIRSH="${gp_dir}/virsh" SLEEP=true \
+   qit_graceful_poweroff user testdom 1000 30
+assert "graceful_poweroff: sends an ACPI shutdown (not a hard destroy)" \
+   grep --quiet --fixed-strings -- 'shutdown testdom' "${work}/virsh.calls"
+assert "graceful_poweroff: polls domstate until the guest is shut off" \
+   grep --quiet --fixed-strings -- 'domstate testdom' "${work}/virsh.calls"
+
 ## --- qit_rc_worst: FAIL > INCONCLUSIVE(2) > PASS; a non-5 FAIL is not downgraded ---
 assert "rc_worst: PASS then PASS -> 0" test "$(qit_rc_worst 0 0)" = 0
 assert "rc_worst: PASS then INCONCLUSIVE(2) -> 2" test "$(qit_rc_worst 0 2)" = 2
