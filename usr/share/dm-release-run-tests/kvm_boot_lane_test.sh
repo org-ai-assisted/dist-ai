@@ -288,6 +288,14 @@ assert "ingest_xml_for returns the shipped single-image XML" \
 ## even though tar laid it down owner-only under a restrictive umask (stub chmod 0600 above).
 assert "extract makes the shipped XML account-readable (a+r), not root-only" \
    test -n "$(find "${ks_xml}" -perm -o=r)"
+## CACHE REUSE: a dir cached under a restrictive umask (0600 XML) must be re-fixed on reuse, not only
+## on fresh extraction -- the chmod runs on the PUBLISHED dir every call. Simulate the stale cache by
+## clamping the already-published XML to 0600, then re-ingest (cache hit, no tar) and re-check.
+chmod 0600 -- "${ks_xml}"
+reuse_base="$(kvm_ingest_base "${archive}" "${base_dir}" "${me_acct}")"
+assert "extract re-applies XML a+r on CACHE REUSE (not only fresh extract)" \
+   test -n "$(find "${ks_xml}" -perm -o=r)"
+assert "cache-reuse returned the same base (no re-extract)" test "${reuse_base}" = "${base}"
 assert "domain_name_in_xml reads the shipped <name>" \
    test "$(kvm_domain_name_in_xml "${ks_xml}")" = Kicksecure
 

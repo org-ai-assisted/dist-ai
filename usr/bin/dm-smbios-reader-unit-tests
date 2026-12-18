@@ -29,7 +29,12 @@ export LC_ALL=C
 
 script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
 
-if [ -d "${script_dir}/../share/dm-smbios-reader-boot-tests" ]; then
+## DM_UNIT_TESTS_DIR overrides the suite dir (unset = placement-based resolution, production
+## byte-identical) -- the core-gate regression test points it at a controlled dir to prove a child
+## suite's exit code is collapsed to FAIL, never propagated as a SKIP/TIMEOUT.
+if [ -n "${DM_UNIT_TESTS_DIR:-}" ]; then
+  tests_dir="${DM_UNIT_TESTS_DIR}"
+elif [ -d "${script_dir}/../share/dm-smbios-reader-boot-tests" ]; then
   tests_dir="${script_dir}/../share/dm-smbios-reader-boot-tests"
 else
   tests_dir='/usr/share/dm-smbios-reader-boot-tests'
@@ -50,11 +55,16 @@ fi
 ## *_test.sh directly (e.g. the kvm-boot-ocr OCR driver + the target-switch seam, which live here
 ## beside their subjects but are NOT globbed by dm-release-run-tests' own dir). A shell suite run by
 ## NO runner reads green while dead -- exactly the silent-pass this suite exists to prevent.
+## Collapse ANY sub-suite failure to rc=1 (FAIL), never the sub-suite's raw code: this runner's
+## contract is 0=PASS / else=FAIL with NEVER 77, but a child test exiting 77/78 (SKIP) or 124
+## (TIMEOUT) propagated raw would let dist-ai-tests-all classify the whole core suite as SKIP --
+## masking a real pytest failure and breaking the NEVER-77 contract. A child that skips is itself an
+## unauthorized skip here, so it counts as FAIL.
 rc=0
-python3 -m pytest -q "${tests_dir}"/test_*.py || rc=$?
+python3 -m pytest -q "${tests_dir}"/test_*.py || rc=1
 shopt -s nullglob
 for sh_test in "${tests_dir}"/*_test.sh; do
    printf '%s\n' "dm-smbios-reader-unit-tests: ${sh_test##*/}"
-   bash "${sh_test}" || rc=$?
+   bash "${sh_test}" || rc=1
 done
 exit "${rc}"

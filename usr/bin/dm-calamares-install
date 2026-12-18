@@ -207,11 +207,11 @@ on_exit() {
    fi
    ## On a FAILED run, surface WHY for the results plane: a gui_wait_for abort/timeout
    ## (install or boot failure, BEFORE the check battery) already saved the on-screen error
-   ## to ${HOME}/${me}-stuck.png. Publish it as --shot (when no success shot was captured) and
+   ## to ${HOME}/${me}-${vm}-stuck.png. Publish it as --shot (when no success shot was captured) and
    ## leave a reason in --check-log, so the page shows the Calamares error instead of a bare
    ## FAIL with no evidence. Best-effort: never let capture change the exit status.
    if [ "${rc}" -ne 0 ]; then
-      stuck="${HOME}/${me}-stuck.png"
+      stuck="${HOME}/${me}-${vm}-stuck.png"
       ## Last-resort frame: if nothing captured a stuck shot (a failure BEFORE any
       ## gui_wait_for ran one -- e.g. guestcontrol never came up because Secure Boot
       ## blocked the live Guest Additions modules), grab the host-side framebuffer NOW,
@@ -2052,7 +2052,7 @@ main() {
    trap on_exit EXIT
    ## Clear any stale stuck screenshot left by a PRIOR run of this account, so on_exit can
    ## only ever publish THIS run's failure screen -- never a previous run's error.
-   safe-rm --force -- "${HOME}/${me}-stuck.png" 2>/dev/null || true
+   safe-rm --force -- "${HOME}/${me}-${vm}-stuck.png" 2>/dev/null || true
    ## Milestone "full story" dir: ensure it exists (best-effort, like the shots themselves).
    if [ -n "${shot_dir}" ]; then
       mkdir --parents -- "${shot_dir}" 2>/dev/null || true

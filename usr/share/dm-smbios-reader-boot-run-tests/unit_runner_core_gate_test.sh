@@ -61,5 +61,21 @@ case "${out}" in
     ;;
 esac
 
+## A child *_test.sh exiting 77 (SKIP) / 124 (TIMEOUT) must be collapsed to FAIL (rc 1), NEVER
+## propagated raw -- else dist-ai-tests-all classifies the whole core suite as SKIP and masks a
+## pytest failure, breaking the NEVER-77 contract. Drive the runner against a controlled suite dir.
+ctl_dir="$(mktemp --directory)"
+ctl_cleanup() { safe-rm --recursive --force -- "${ctl_dir}"; }
+trap ctl_cleanup EXIT
+printf '%s\n' 'def test_ok(): assert True' > "${ctl_dir}/test_ok.py"
+printf '%s\n' '#!/bin/bash' 'exit 77' > "${ctl_dir}/zzz_skip_test.sh"
+ctl_rc=0
+DM_UNIT_TESTS_DIR="${ctl_dir}" "${unit_runner}" >/dev/null 2>&1 || ctl_rc=$?
+if [ "${ctl_rc}" -eq 77 ] || [ "${ctl_rc}" -eq 0 ]; then
+  fail "a child *_test.sh exiting 77 made the runner exit ${ctl_rc} -- must collapse to FAIL (1), not propagate SKIP"
+else
+  pass "a child *_test.sh exiting 77 is collapsed to FAIL (rc ${ctl_rc}), never propagated as SKIP"
+fi
+
 printf '%s\n' "unit_runner_core_gate_test: ${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ]

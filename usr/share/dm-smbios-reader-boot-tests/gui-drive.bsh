@@ -198,8 +198,11 @@ gui_click_word() {
       fi
       sleep 3
    done
-   "${GUESTCTL}" "${vm}" shot "${HOME}/${me}-stuck.png" >/dev/null 2>&1 || true
-   die "${FAIL_RC}" "timed out after ${timeout}s locating clickable: ${what} (screen -> ~/${me}-stuck.png)"
+   ## Per-domain name (matches gui_wait_for's stuck frame): dm-calamares-install's on_exit reader +
+   ## prior-run cleanup key off the SAME ${me}-${vm}-stuck.png, so a shared $HOME cannot let one
+   ## member's frame shadow another's or a stale prior run's.
+   "${GUESTCTL}" "${vm}" shot "${HOME}/${me}-${vm}-stuck.png" >/dev/null 2>&1 || true
+   die "${FAIL_RC}" "timed out after ${timeout}s locating clickable: ${what} (screen -> ~/${me}-${vm}-stuck.png)"
 }
 
 ## Type a string via the guest keyboard (paced, secrets-safe when fed on stdin).
