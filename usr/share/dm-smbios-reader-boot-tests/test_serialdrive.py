@@ -473,3 +473,53 @@ def test_exec_line_excludes_echoed_command():
     assert "printf" not in output
     assert "some-cmd" not in output
     assert "DMSTART" not in output and "DMRC" not in output
+
+
+class _FakeDeadConsole(_FakeGetty):
+    """A serial console that emits NOTHING, ever -- the signature of a release/production image
+    whose SMBIOS reader is DISABLED (no console=ttyS0, so no getty/shell is bound to ttyS0).
+    Sent bytes vanish with no echo and read never yields a byte, so the accumulated buffer
+    stays empty forever. establish_root_shell must fast-fail in the first-output window."""
+
+    def __init__(self, pid, clock=None):
+        super().__init__(pid, buf="", clock=clock)
+
+    def _accept_line(self, line):
+        ## Nothing is listening on ttyS0: the probe disappears, nothing is echoed back.
+        return
+
+
+def test_establish_root_shell_silent_console_bails_fast(monkeypatch):
+    ## A disabled-reader release image emits ZERO bytes on the serial line. establish_root_shell
+    ## must bail in the bounded first-output window, NOT probe to the full --timeout (the
+    ## ~7.5-min hang), and must never raise. Env-driven window keeps this a BEHAVIOURAL canary:
+    ## old code ignores the window and runs to the 600s overall deadline.
+    monkeypatch.setenv("DM_SMBIOS_READER_FIRST_OUTPUT_S", "30")
+    clock = _VirtualClock()
+    dead = _FakeDeadConsole(os.getpid(), clock=clock)
+    session = _session(dead, timeout=600, clock=clock)
+    start = clock.now()
+    assert session.establish_root_shell() is False
+    elapsed = clock.now() - start
+    ## Bailed near the 30s window, far below the 600s deadline (old code: ~600s).
+    assert elapsed < 120, elapsed
+    assert session.transcript == ""
+
+
+def test_read_until_treats_socket_reset_as_eof():
+    ## A dead qemu/VM resets the serial socket -> read_nonblocking raises ConnectionResetError
+    ## (an OSError), NOT pexpect.EOF. read_until must treat it as end-of-stream and return None,
+    ## never let the traceback escape -- the opaque crash a disabled-reader release image produced
+    ## after hanging to the deadline. Old code caught only TIMEOUT/EOF, so this raised.
+    class _ResettingConsole:
+        def __init__(self):
+            self.buf = ""
+
+        def send(self, data):
+            pass
+
+        def read_nonblocking(self, size=1, timeout=None):
+            raise ConnectionResetError("peer reset")
+
+    session = serialdrive.SerialSession(_ResettingConsole(), timeout=5)
+    assert session.read_until("anything", timeout=5) is None

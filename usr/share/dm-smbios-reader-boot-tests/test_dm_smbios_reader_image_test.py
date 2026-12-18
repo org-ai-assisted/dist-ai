@@ -1482,3 +1482,30 @@ def test_nonroot_run_dash_command_space_prefixed():
     assert ('-c ' + shlex.quote(' --version')) in child.sent, child.sent
     ## not quoted without the leading space (which the shell would read as an option).
     assert ('-c ' + shlex.quote('--version')) not in child.sent
+
+
+## --- no_root_shell_diagnostic: SILENT console -> disabled-reader / release-image message ----
+
+def test_no_root_shell_diagnostic_empty_transcript_names_disabled_reader():
+    ## ZERO serial output = the image has no ENABLED dm-smbios-reader (no console=ttyS0), the
+    ## release/production default. The diagnostic MUST name that cause and point at the native
+    ## VGA/screenshot boot-test path -- not the generic "never came up", which reads as a defect
+    ## and sent an operator hunting a non-bug (the ~7.5-min hang + opaque reset this fix removes).
+    m = _load_dm_image_test()
+    for transcript in ("", "   \n\t  "):
+        msg = m.no_root_shell_diagnostic(transcript)
+        assert "dm-smbios-reader" in msg, msg
+        assert "console=ttyS0" in msg, msg
+        assert "UNAVAILABLE" in msg, msg
+        assert ("screenshot" in msg or "VGA" in msg), msg
+        ## It must NOT fall through to the login-prompt / generic wording.
+        assert "LOGIN PROMPT" not in msg, msg
+        assert msg != "root serial shell (--test-console) never came up", msg
+
+
+def test_no_root_shell_diagnostic_login_prompt_unchanged():
+    ## A non-empty transcript with a login prompt keeps the EXISTING reader-did-not-engage
+    ## wording -- the empty-transcript branch must not swallow it.
+    m = _load_dm_image_test()
+    msg = m.no_root_shell_diagnostic("host login: ")
+    assert "LOGIN PROMPT" in msg, msg

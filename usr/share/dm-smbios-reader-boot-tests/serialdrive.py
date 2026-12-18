@@ -53,6 +53,14 @@ _SHELL_DETECT_ROUNDS = 1
 ## boot's late prompt must still have budget to arrive). Distinct from a caller's probe_timeout.
 _SHELL_DETECT_PROBE_S = 2
 
+## establish_root_shell: if the console has produced ZERO bytes by this window, bail. A
+## release/production image ships the SMBIOS reader DISABLED (01_smbios-reader exits unless
+## GRUB_ENABLE_DM_SMBIOS_READER=true), so no console=ttyS0 is injected and the serial line
+## stays silent forever -- probing to the full --timeout only hangs (~7.5 min) then resets.
+## Generous enough to clear a slow TCG firmware->kernel-serial-init; far below a real --timeout.
+## Override: DM_SMBIOS_READER_FIRST_OUTPUT_S.
+_FIRST_OUTPUT_TIMEOUT_S = 180
+
 
 class SerialSession:
     """Drive a login-free ROOT serial shell already bound to the console.
@@ -148,6 +156,12 @@ class SerialSession:
                 pass
             except pexpect.EOF:
                 return None
+            except OSError:
+                ## A socket reset (qemu/VM gone) surfaces as ConnectionResetError, an OSError --
+                ## NOT pexpect.EOF. Treat it as end-of-stream so a dead console yields the
+                ## caller's diagnostic, never an uncaught traceback (the opaque crash a
+                ## disabled-reader release image produced after hanging to the deadline).
+                return None
             if regex:
                 assert pattern is not None
                 match = pattern.search(self._accum[0])
@@ -166,12 +180,16 @@ class SerialSession:
         ## line submission through here; do not call pexpect sendline (LF) directly.
         self._child.send(line + "\r")
 
-    def _probe_shell_ready(self, rounds, probe_timeout, fail_re=None):
+    def _probe_shell_ready(self, rounds, probe_timeout, fail_re=None,
+                           empty_output_deadline=None):
         """Send the split-token printf until the shell echoes the JOINED token -- only
         a live shell's real OUTPUT matches, never the command echo. If fail_re is given
         and appears in the accumulated output, bail early: a rejected login re-prompts
         and never produces the token, so without this a bad login would burn every
-        round. Returns bool."""
+        round. If empty_output_deadline is set and the console has produced NO bytes at all
+        by then, bail: a guest emitting nothing on ttyS0 (SMBIOS reader disabled, no
+        console=ttyS0) will never answer, so probing to the full deadline only hangs. Returns
+        bool."""
         token = "DMRDY%d" % self._pid
         needle = "DM<>%s<>" % token
         compiled_fail = re.compile(fail_re) if fail_re is not None else None
@@ -183,15 +201,33 @@ class SerialSession:
                 return True
             if compiled_fail is not None and compiled_fail.search(self._accum[0]):
                 return False
+            if (empty_output_deadline is not None and not self._accum[0]
+                    and self._clock() >= empty_output_deadline):
+                ## Zero bytes on the console past the first-output window: a disabled-reader
+                ## image. Bail FAST and let the caller's diagnostic explain, rather than
+                ## probing to the full deadline (then resetting).
+                return False
         return False
 
-    def establish_root_shell(self, rounds=60, probe_timeout=10):
+    def establish_root_shell(self, rounds=60, probe_timeout=10,
+                             first_output_timeout=None):
         """Wait for the login-free root shell (the --test-console path). systemd's
         debug-shell binds it to the console mid-boot; probe with a split-token printf
         (only the shell's real OUTPUT of the joined token matches, not the command echo)
         until it answers. Returns bool; on False the caller logs its diagnostic against
-        .transcript."""
-        return self._probe_shell_ready(rounds, probe_timeout)
+        .transcript.
+
+        FAST-FAIL a SILENT console first: a release/production image ships the SMBIOS reader
+        DISABLED, so no console=ttyS0 is injected and ZERO bytes ever reach the serial socket.
+        Bail in the bounded first-output window (any accumulated byte -- boot noise or the
+        probe echo -- cancels it) instead of probing to the full deadline then resetting."""
+        if first_output_timeout is None:
+            first_output_timeout = float(
+                os.environ.get("DM_SMBIOS_READER_FIRST_OUTPUT_S",
+                               _FIRST_OUTPUT_TIMEOUT_S))
+        return self._probe_shell_ready(
+            rounds, probe_timeout,
+            empty_output_deadline=self._clock() + first_output_timeout)
 
     def login(self, account, password="", login_timeout=None, rounds=60,
               probe_timeout=10):

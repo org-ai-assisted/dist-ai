@@ -597,6 +597,19 @@ def no_root_shell_diagnostic(transcript):
     (1) the image was built WITHOUT the reader; or (2) the reader IS baked in but did not
     engage because the SMBIOS type-1 manufacturer is not "QEMU" (etc/grub.d/01_smbios-reader
     only injects under a "QEMU" vendor -- a VirtualBox / other-vendor boot will not)."""
+    if not transcript.strip():
+        ## ZERO bytes on the serial console: console=ttyS0 was never applied, so the image
+        ## has no ENABLED dm-smbios-reader. 01_smbios-reader ships DISABLED on release/
+        ## production images BY DESIGN (it exits unless GRUB_ENABLE_DM_SMBIOS_READER=true).
+        ## This is CORRECT for production, so the serial boot-test is simply UNAVAILABLE for
+        ## such an image -- say so, do not imply a defect.
+        return ("no serial output at all -- the guest emitted NOTHING on the console, so"
+                " console=ttyS0 was never applied. The image has no ENABLED dm-smbios-reader"
+                " (01_smbios-reader ships DISABLED on release/production images by design:"
+                " GRUB_ENABLE_DM_SMBIOS_READER != true). The serial boot-test is UNAVAILABLE"
+                " for such an image -- boot-test it via the native VGA/screenshot path"
+                " (virsh screenshot / VBox screenshotpng + OCR) instead. To use the serial"
+                " lane, rebuild with 'dm-image-build --smbios-reader true' (as CI does).")
     if "login:" in transcript:
         return ("the guest reached a normal LOGIN PROMPT, not the injected root serial"
                 " shell -- the GRUB SMBIOS cmdline reader did not apply the injected cmdline."
