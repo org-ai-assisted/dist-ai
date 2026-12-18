@@ -88,18 +88,37 @@ else
 fi
 
 ## Stub the Unicode wrapper: emit STUB_UNICODE_OUTPUT (bare filenames, as the real
-## grep -l wrapper does) and return STUB_UNICODE_RC. A shell function is a valid
-## command for check_unicode's '"${grep_find_unicode_wrapper}" ...' call, so no
-## temp file is needed.
+## grep -l wrapper does) and return STUB_UNICODE_RC. check_unicode runs the wrapper as
+## '"${run_via_helper_scripts}" grep-find-unicode-wrapper ...', so the stub overrides
+## run_via_helper_scripts and ignores its first arg (the subcommand name). It records
+## each call in a marker file: check_unicode captures the wrapper in a $(...) subshell,
+## so a variable set here would not survive to the parent -- a file does.
+stub_marker="$(mktemp --suffix=.unicode-stub-marker)"
+# shellcheck disable=SC2317  # invoked via the EXIT trap, not inline
+cleanup() { safe-rm --force -- "${stub_marker}"; }
+trap cleanup EXIT
 stub_wrapper() {
+   printf '%s\n' x >> "${stub_marker}"
    if [ -n "${STUB_UNICODE_OUTPUT:-}" ]; then
       printf '%s\n' "${STUB_UNICODE_OUTPUT}"
    fi
    return "${STUB_UNICODE_RC:-0}"
 }
-## Consumed by the sourced check_unicode via dynamic scope (global override).
+## Override the LIVE seam check_unicode resolves the wrapper through (global dynamic scope).
 # shellcheck disable=SC2034  # read by check_unicode() in the sourced subject
-grep_find_unicode_wrapper='stub_wrapper'
+run_via_helper_scripts='stub_wrapper'
+
+## Seam probe: prove the stub is the command check_unicode actually runs, before any
+## allow-list verdict is trusted. A later rename of run_via_helper_scripts would leave
+## the stub inert and the real wrapper running against cwd -- mis-reported as a "bypass".
+STUB_UNICODE_OUTPUT='./seam-probe-canary'
+export STUB_UNICODE_OUTPUT STUB_UNICODE_RC='0'
+check_unicode >/dev/null 2>&1 || true
+if [ -s "${stub_marker}" ]; then
+   pass "wrapper stub invoked via run_via_helper_scripts (override seam intact)"
+else
+   fail "wrapper stub NEVER invoked -- check_unicode's wrapper seam was renamed; update the stub"
+fi
 
 entry="${dense[0]}"
 not_whitelisted='./not-whitelisted/unicode-check-canary'
