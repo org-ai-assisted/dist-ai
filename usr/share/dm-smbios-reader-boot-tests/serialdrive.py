@@ -54,28 +54,54 @@ _SHELL_DETECT_ROUNDS = 1
 ## boot's late prompt must still have budget to arrive). Distinct from a caller's probe_timeout.
 _SHELL_DETECT_PROBE_S = 2
 
-## establish_root_shell: if the console has produced ZERO bytes by this window, bail. A
-## release/production image ships the SMBIOS reader DISABLED (01_smbios-reader exits unless
-## GRUB_ENABLE_DM_SMBIOS_READER=true), so no console=ttyS0 is injected and the serial line
-## stays silent forever -- probing to the full --timeout only hangs (~7.5 min) then resets.
-## Generous enough to clear a slow TCG firmware->kernel-serial-init; far below a real --timeout.
-## Override: DM_SMBIOS_READER_FIRST_OUTPUT_S.
-_FIRST_OUTPUT_TIMEOUT_S = 180
+## establish_root_shell: if the console has produced ZERO bytes by the first-output window,
+## bail. A release/production image ships the SMBIOS reader DISABLED (01_smbios-reader exits
+## unless GRUB_ENABLE_DM_SMBIOS_READER=true), so no console=ttyS0 is injected and the serial
+## line stays silent forever -- probing to the full --timeout only hangs then resets.
+## The DEFAULT window is DERIVED from the probe budget (rounds * probe_timeout), so it can
+## never be MORE aggressive than the pre-fast-fail behaviour: a slow-but-healthy TCG boot that
+## only speaks after a few minutes (no earlycon on the --test-console cmdline) is never
+## false-FAILed, while a genuinely-silent disabled-reader image still fails at that budget.
+## A VALID DM_SMBIOS_READER_FIRST_OUTPUT_S override (0 < x < inf) wins and MAY be smaller, so
+## CI can opt into an aggressive fast-fail where the first-byte timing is known.
 
-## errnos that mean the CONSOLE/TRANSPORT itself is gone (socket reset, broken pipe, a closed
-## pty master read), as opposed to an UNRELATED host I/O error (e.g. a full serial-log disk)
-## that must surface, not be misread as a dead console.
+## Read-side vs send-side transport-gone are DIFFERENT, because pexpect's read path has already
+## transformed the genuine console-death signals before our handler sees them:
+##  - READ: SpawnBase.read_nonblocking converts an os.read EIO (closed pty master) AND a clean
+##    FIN (os.read == b"") into pexpect.EOF, and runs the logfile_read write only AFTER the
+##    read. So an OSError reaching read_until's `except OSError` is EITHER a raw socket reset
+##    (ECONNRESET/ECONNABORTED) or a closed fd (EBADF/ENXIO) from os.read, OR -- for EIO/EPIPE
+##    -- the logfile_read write failing, i.e. a HOST I/O error that must propagate (like ENOSPC).
+##    read(2) never returns EPIPE, so EPIPE here is ALWAYS the logfile. Hence the read set
+##    EXCLUDES EIO/EPIPE and the broad ConnectionError isinstance is NOT used on read (a logfile
+##    BrokenPipeError is a ConnectionError and must propagate; ConnectionResetError still carries
+##    errno ECONNRESET and is still caught).
+##  - SEND: writing to a dead pty master raises EIO and to a reset socket raises EPIPE/ECONNRESET,
+##    so the send set is the broad one (incl. EIO/EPIPE) -- those ARE the transport dying there.
 _CONNECTION_GONE_ERRNOS = frozenset(
     (errno.ECONNRESET, errno.EPIPE, errno.EIO, errno.ENXIO, errno.EBADF, errno.ECONNABORTED))
+_READ_CONNECTION_GONE_ERRNOS = frozenset(
+    (errno.ECONNRESET, errno.ECONNABORTED, errno.ENXIO, errno.EBADF))
 
 
 def _connection_gone(exc):
-    """True when exc means the serial transport is gone. ConnectionError covers socket
-    reset/broken pipe/abort; the errno set covers a closed pty master. A plain host I/O
-    error (ENOSPC on the serial-log write inside read_nonblocking, etc.) returns False so
-    it propagates rather than being misreported as a silent console."""
+    """SEND-side transport-gone. ConnectionError covers socket reset/broken pipe/abort; the
+    errno set covers a closed pty master (EIO) and a reset socket (EPIPE). A plain host I/O
+    error returns False so it propagates rather than being misreported as a dead console."""
     return isinstance(exc, ConnectionError) or (
         isinstance(exc, OSError) and exc.errno in _CONNECTION_GONE_ERRNOS)
+
+
+def _read_connection_gone(exc):
+    """READ-side transport-gone. Only a raw os.read socket reset/abort or a closed fd reaches
+    read_until's OSError handler as a genuine console death -- a closed pty master (EIO) and a
+    clean FIN both became pexpect.EOF upstream. A reset/abort is matched by TYPE (not just errno)
+    because the OSError-errno form and the ConnectionError form both occur. EIO/EPIPE here come
+    from the logfile_read write (a HOST error) and must propagate: EPIPE arrives as BrokenPipeError
+    -- a ConnectionError SIBLING of reset/abort, NOT a subclass -- so matching reset/abort by type
+    does not accidentally swallow it, and EIO (a plain OSError) is absent from the errno set."""
+    return isinstance(exc, (ConnectionResetError, ConnectionAbortedError)) or (
+        isinstance(exc, OSError) and exc.errno in _READ_CONNECTION_GONE_ERRNOS)
 
 
 class SerialSession:
@@ -163,30 +189,21 @@ class SerialSession:
     def read_until(self, needle, timeout, regex=False):
         """Read until 'needle' appears in the accumulated output, or the phase timeout or
         the overall deadline, whichever is first. Returns the re.Match (regex) / True
-        (substring) / None on timeout|EOF."""
+        (substring) / None on timeout|EOF.
+
+        The accumulated buffer is searched at the TOP of each iteration, BEFORE reading, so:
+         - a result already buffered by an earlier read (the sentinel block arrived in one
+           chunk, then the transport reset) is still matched, not thrown away on the next
+           read's EOF/reset;
+         - a transport already known dead (a prior send/read set self._dead) returns at once
+           instead of blocking the whole timeout on a line nothing will ever be sent to.
+        End-of-stream (pexpect.EOF, or a read-side connection-gone OSError) sets self._dead
+        and falls through to one final buffer search, so a dead console both yields any
+        buffered match and stops every caller from probing/sending to it again."""
         import pexpect
         deadline = min(self._clock() + timeout, self._overall_deadline)
         pattern = re.compile(needle) if regex else None
-        while self._clock() < deadline:
-            try:
-                self._accum[0] += self._child.read_nonblocking(size=4096, timeout=1)
-            except pexpect.TIMEOUT:
-                ## Expected on every quiet second: this is a poll loop, and the 1s read
-                ## timeout is how it yields. The real deadline is the while condition.
-                pass
-            except pexpect.EOF:
-                return None
-            except OSError as exc:
-                ## A transport-gone error (socket reset, closed pty) surfaces as an OSError, NOT
-                ## pexpect.EOF -- mark the session dead and treat it as end-of-stream so a dead
-                ## console yields the caller's diagnostic, never an uncaught traceback (the opaque
-                ## crash a disabled-reader release image produced after hanging to the deadline).
-                ## An UNRELATED host I/O error (e.g. ENOSPC on the serial-log write that
-                ## read_nonblocking performs) is NOT the console dying, so let it propagate.
-                if _connection_gone(exc):
-                    self._dead = True
-                    return None
-                raise
+        while True:
             if regex:
                 assert pattern is not None
                 match = pattern.search(self._accum[0])
@@ -194,7 +211,28 @@ class SerialSession:
                     return match
             elif needle in self._accum[0]:
                 return True
-        return None
+            if self._dead or self._clock() >= deadline:
+                return None
+            try:
+                self._accum[0] += self._child.read_nonblocking(size=4096, timeout=1)
+            except pexpect.TIMEOUT:
+                ## Expected on every quiet second: this is a poll loop, and the 1s read
+                ## timeout is how it yields. The real deadline is the while condition.
+                pass
+            except pexpect.EOF:
+                ## A cleanly-closed transport (os.read FIN, or a closed pty master whose EIO
+                ## pexpect turned into EOF) -- mark dead so no caller sends to it again, then
+                ## loop once more to search what was already buffered before the close.
+                self._dead = True
+            except OSError as exc:
+                ## A raw socket reset / closed fd from os.read is a dead console: mark dead and
+                ## search the buffer. An UNRELATED host I/O error (ENOSPC, or an EIO/EPIPE from
+                ## the serial-log write that read_nonblocking performs) is NOT the console dying
+                ## -- let it propagate rather than misreport a live console as silent.
+                if _read_connection_gone(exc):
+                    self._dead = True
+                else:
+                    raise
 
     def send_line(self, line):
         ## Submit with CR, never LF. An interactive grml-zsh login shell's zle runs the tty
@@ -234,16 +272,26 @@ class SerialSession:
             if self._dead or self._clock() >= self._overall_deadline:
                 ## Transport gone (detected by a prior send/read) -- stop; do not send again.
                 break
+            ## Zero MEANINGFUL bytes on the console past the first-output window: a disabled-reader
+            ## image (no console=ttyS0) or one emitting only CR/LF framing noise. Bail FAST and let
+            ## the caller's diagnostic explain, rather than probing to the full deadline (then
+            ## resetting). Checked BEFORE the send/read so the window is honoured promptly (a small
+            ## DM_SMBIOS_READER_FIRST_OUTPUT_S means ~that many seconds, not a whole probe_timeout),
+            ## and `.strip()` matches no_root_shell_diagnostic's `not transcript.strip()` so the
+            ## fast-fail and the diagnostic share one definition of "no meaningful output".
+            if (empty_output_deadline is not None and not self._accum[0].strip()
+                    and self._clock() >= empty_output_deadline):
+                return False
             self.send_line("printf 'DM<>%%s<>\\n' %s" % token)
-            if self.read_until(needle, probe_timeout):
+            ## While still silent, bound this round's read by the first-output window so the
+            ## bail above fires near the deadline instead of overshooting by a full probe_timeout.
+            read_timeout = probe_timeout
+            if empty_output_deadline is not None and not self._accum[0].strip():
+                read_timeout = max(
+                    0.0, min(probe_timeout, empty_output_deadline - self._clock()))
+            if self.read_until(needle, read_timeout):
                 return True
             if compiled_fail is not None and compiled_fail.search(self._accum[0]):
-                return False
-            if (empty_output_deadline is not None and not self._accum[0]
-                    and self._clock() >= empty_output_deadline):
-                ## Zero bytes on the console past the first-output window: a disabled-reader
-                ## image. Bail FAST and let the caller's diagnostic explain, rather than
-                ## probing to the full deadline (then resetting).
                 return False
         return False
 
@@ -258,22 +306,31 @@ class SerialSession:
         FAST-FAIL a SILENT console first: a release/production image ships the SMBIOS reader
         DISABLED, so no console=ttyS0 is injected and ZERO bytes ever reach the serial socket.
         Bail in the bounded first-output window (any accumulated byte -- boot noise or the
-        probe echo -- cancels it) instead of probing to the full deadline then resetting."""
+        probe echo -- cancels it) instead of probing to the full deadline then resetting.
+
+        The DEFAULT window is the probe budget (rounds * probe_timeout) -- the same budget the
+        probe loop would otherwise spend -- so the fast-fail is NEVER more aggressive than the
+        pre-fast-fail behaviour: a slow-but-healthy TCG boot whose first serial byte is minutes
+        out (the --test-console cmdline carries no earlycon/earlyprintk) is not false-FAILed.
+        A VALID DM_SMBIOS_READER_FIRST_OUTPUT_S override (0 < x < inf) wins and may be smaller,
+        for CI where the first-byte timing is known."""
         if first_output_timeout is None:
-            ## Degrade gracefully on a malformed/empty override (e.g. an exported-but-empty
-            ## DM_SMBIOS_READER_FIRST_OUTPUT_S): fall back to the default rather than crash with
-            ## a ValueError -- the exact opaque-traceback class this fast-fail removes.
+            ## Default to the probe budget; a valid env override overrides it. Degrade gracefully
+            ## on a malformed/empty override (e.g. an exported-but-empty DM_SMBIOS_READER_FIRST_
+            ## OUTPUT_S) rather than crash with a ValueError -- the opaque-traceback class this
+            ## fast-fail removes.
+            default_window = rounds * probe_timeout
             raw = os.environ.get("DM_SMBIOS_READER_FIRST_OUTPUT_S", "")
             try:
-                parsed = float(raw) if raw else _FIRST_OUTPUT_TIMEOUT_S
+                parsed = float(raw) if raw else default_window
             except ValueError:
-                parsed = _FIRST_OUTPUT_TIMEOUT_S
+                parsed = default_window
             ## Reject nan/inf/<=0 as well as a non-numeric value: nan fails EVERY comparison, so
             ## empty_output_deadline would never trip and a silent console would probe to the full
             ## --timeout; inf never trips; <=0 bails on the first round. `0 < x < inf` is False for
             ## nan (all nan comparisons are False), so no math import is needed.
             first_output_timeout = (parsed if 0 < parsed < float("inf")
-                                    else _FIRST_OUTPUT_TIMEOUT_S)
+                                    else default_window)
         return self._probe_shell_ready(
             rounds, probe_timeout,
             empty_output_deadline=self._clock() + first_output_timeout)

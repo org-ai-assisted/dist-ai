@@ -533,16 +533,17 @@ def test_establish_root_shell_malformed_override_falls_back(monkeypatch, bad):
     ##  - "nan" parses but fails every comparison, so the empty-output deadline would NEVER trip
     ##    and a silent console would probe to the full --timeout;
     ##  - "inf" never trips either.
-    ## All must fall back to the default window: no raise, still False on a silent console, and
-    ## bailing FAST (near the 180s default) -- far below the 600s overall deadline.
+    ## All must fall back to the DERIVED default window (rounds*probe_timeout = 60*10 = 600s): no
+    ## raise, still False on a silent console, and bailing at ~600s -- far below the 5000s overall
+    ## deadline, so the bail is the first-output budget, not the deadline.
     monkeypatch.setenv("DM_SMBIOS_READER_FIRST_OUTPUT_S", bad)
     clock = _VirtualClock()
     dead = _FakeDeadConsole(os.getpid(), clock=clock)
-    session = _session(dead, timeout=600, clock=clock)
+    session = _session(dead, timeout=5000, clock=clock)
     start = clock.now()
     assert session.establish_root_shell() is False
     assert session.transcript == ""
-    assert clock.now() - start < 300, clock.now() - start
+    assert clock.now() - start < 1200, clock.now() - start
 
 
 def test_probe_stops_after_connection_gone_no_send_crash():
@@ -586,3 +587,203 @@ def test_read_until_propagates_non_connection_oserror():
     session = serialdrive.SerialSession(_LogDiskFull(), timeout=5)
     with pytest.raises(OSError):
         session.read_until("anything", timeout=5)
+
+
+@pytest.mark.parametrize("exc", [
+    OSError(errno.EIO, "Input/output error"),
+    BrokenPipeError(errno.EPIPE, "Broken pipe"),
+])
+def test_read_until_propagates_logfile_eio_epipe_as_host_error(exc):
+    ## Cluster 1 canary. On the READ path pexpect's read_nonblocking ALREADY turns a transport
+    ## EIO (closed pty master) and a clean FIN into pexpect.EOF upstream, and read(2) never
+    ## returns EPIPE -- so an EIO/EPIPE reaching read_until's `except OSError` comes from the
+    ## logfile_read write pexpect runs AFTER the read: a HOST I/O error (failing serial-log
+    ## disk, or a --serial-log FIFO whose reader closed), not the console dying. It must
+    ## PROPAGATE, exactly like ENOSPC -- never be swallowed (dead=True, None), which would
+    ## misreport a live guest as a silent/disabled-reader console and log a false FAIL.
+    ## RED on the pre-fix code: the broad _connection_gone matched EIO (errno set) and EPIPE
+    ## (ConnectionError), so read_until returned None and set _dead instead of raising.
+    class _LogIOError:
+        def send(self, data):
+            pass
+
+        def read_nonblocking(self, size=1, timeout=None):
+            raise exc
+
+    session = serialdrive.SerialSession(_LogIOError(), timeout=5)
+    with pytest.raises(OSError):
+        session.read_until("anything", timeout=5)
+    assert session._dead is False, "a host logfile error must not mark the console dead"
+
+
+def test_read_until_marks_dead_on_eof_and_stops_probing():
+    ## Cluster 2 canary. A cleanly-closed transport (os.read FIN, or a closed pty master whose
+    ## EIO pexpect converts to EOF) surfaces as pexpect.EOF, NOT an OSError. read_until must mark
+    ## the session dead on EOF so _probe_shell_ready stops -- otherwise it keeps sending the probe
+    ## to a dead transport every round. RED on the pre-fix code: `except pexpect.EOF: return None`
+    ## left _dead False, so establish_root_shell sent all 60 rounds.
+    class _EofConsole:
+        def __init__(self):
+            self.sends = 0
+
+        def send(self, data):
+            self.sends += 1
+
+        def read_nonblocking(self, size=1, timeout=None):
+            raise pexpect.EOF("end of file")
+
+    con = _EofConsole()
+    session = serialdrive.SerialSession(con, timeout=600)
+    assert session.read_until("anything", timeout=5) is None
+    assert session._dead is True
+    ## And via the probe loop: at most the first round's send before EOF is detected.
+    con2 = _EofConsole()
+    session2 = serialdrive.SerialSession(con2, timeout=600)
+    assert session2.establish_root_shell() is False
+    assert con2.sends <= 1, con2.sends
+
+
+def test_read_until_short_circuits_after_send_side_death():
+    ## Cluster 3 canary. send_line swallows a connection-gone OSError, sets _dead, and returns
+    ## WITHOUT transmitting. A caller must then NOT block the full timeout in read_until waiting
+    ## for output from a line that was never sent. read_until short-circuits on _dead. RED on the
+    ## pre-fix code: read_until ignored _dead and polled the whole timeout (agy/codex verified
+    ## blocked == timeout with _dead True). Virtual clock so the elapsed assertion is deterministic.
+    class _SendDeadConsole:
+        def __init__(self, clock):
+            self._clock = clock
+
+        def send(self, data):
+            raise BrokenPipeError(errno.EPIPE, "peer gone")
+
+        def read_nonblocking(self, size=1, timeout=None):
+            self._clock.sleep(0.02)
+            raise pexpect.TIMEOUT("no data")
+
+    clock = _VirtualClock()
+    session = serialdrive.SerialSession(_SendDeadConsole(clock), timeout=600, clock=clock.now)
+    start = clock.now()
+    rc, output = session.exec_line("true", timeout=600)
+    assert (rc, output) == (None, "")
+    assert session._dead is True
+    ## Returned at once, not after the full 600s read (old code: ~600s).
+    assert clock.now() - start < 60, clock.now() - start
+    ## wait_system_running (also send-then-read) must likewise not block.
+    start = clock.now()
+    session.wait_system_running(600)
+    assert clock.now() - start < 60, clock.now() - start
+
+
+def test_exec_line_returns_buffered_result_despite_trailing_reset():
+    ## Cluster 4 canary. The child delivers a COMPLETE sentinel block in one read, then the
+    ## transport resets on the NEXT read. exec_line must return the buffered (rc, output), not
+    ## throw it away. RED on the pre-fix code: read_until read BEFORE searching, so the second
+    ## read_until (for the rc marker, already in the buffer) hit the reset and returned None ->
+    ## exec_line returned (None, "") despite a complete success already buffered.
+    pid = os.getpid()
+    block = ("DMSTART%d_1:1:\n" % pid) + "payload-out\n" + ("DMRC%d_1:0:DMRC%d_1\n" % (pid, pid))
+
+    class _ResetAfterBlock:
+        def __init__(self):
+            self._chunks = [block]
+
+        def send(self, data):
+            pass
+
+        def read_nonblocking(self, size=1, timeout=None):
+            if self._chunks:
+                return self._chunks.pop(0)
+            raise ConnectionResetError(errno.ECONNRESET, "peer reset")
+
+    session = serialdrive.SerialSession(_ResetAfterBlock(), timeout=600)
+    rc, output = session.exec_line("true", timeout=600)
+    assert rc == 0, (rc, output)
+    assert output == "payload-out\n", repr(output)
+
+
+def test_first_output_window_honored_promptly_not_after_a_full_probe(monkeypatch):
+    ## Cluster 5a canary. The first-output window must be honoured on a fine cadence, not only
+    ## AFTER a full probe_timeout read: DM_SMBIOS_READER_FIRST_OUTPUT_S=1 with a large probe_timeout
+    ## must bail at ~1s, not ~probe_timeout. RED on the pre-fix code: the empty-output check sat at
+    ## the BOTTOM of the round, after read_until(needle, probe_timeout), so the bail was delayed a
+    ## whole probe_timeout (here 600s).
+    monkeypatch.setenv("DM_SMBIOS_READER_FIRST_OUTPUT_S", "1")
+    clock = _VirtualClock()
+    dead = _FakeDeadConsole(os.getpid(), clock=clock)
+    session = _session(dead, timeout=5000, clock=clock)
+    start = clock.now()
+    assert session.establish_root_shell(probe_timeout=600) is False
+    assert session.transcript == ""
+    assert clock.now() - start < 60, clock.now() - start
+
+
+class _FakeWhitespaceConsole(_FakeGetty):
+    """A console that emits ONLY CR/LF framing noise -- never a real byte, never the probe
+    answer. The accumulated buffer is non-empty (contains "\\r\\n") but strips to empty, so it
+    carries NO meaningful output. establish_root_shell must fast-fail it at the first-output
+    window exactly like a truly-silent console -- consistent with no_root_shell_diagnostic, which
+    routes a whitespace-only transcript into the same zero-bytes branch."""
+
+    def __init__(self, pid, clock=None):
+        super().__init__(pid, buf="", clock=clock)
+        self._emitted = False
+
+    def _accept_line(self, line):
+        return  ## nothing listening: the probe disappears, no token is ever answered
+
+    def read_nonblocking(self, size=1, timeout=None):
+        if not self._emitted:
+            self._emitted = True
+            return "\r\n"
+        self._idle()
+        raise pexpect.TIMEOUT("no data")
+
+
+def test_whitespace_only_console_fast_fails_at_window(monkeypatch):
+    ## Cluster 6 canary. A console emitting only "\r\n" must fast-fail at the first-output window,
+    ## not burn the full budget -- because no_root_shell_diagnostic already treats a whitespace-only
+    ## transcript as "zero bytes". RED on the pre-fix code: the fast-fail used `not self._accum[0]`
+    ## (raw truthiness), and "\r\n" is truthy, so the window NEVER tripped and the run probed to the
+    ## overall deadline before the diagnostic (wrongly) claimed the guest produced no bytes.
+    monkeypatch.setenv("DM_SMBIOS_READER_FIRST_OUTPUT_S", "30")
+    clock = _VirtualClock()
+    con = _FakeWhitespaceConsole(os.getpid(), clock=clock)
+    session = _session(con, timeout=600, clock=clock)
+    start = clock.now()
+    assert session.establish_root_shell() is False
+    ## Bailed near the 30s window, far below the 600s deadline (old code: ~600s).
+    assert clock.now() - start < 120, clock.now() - start
+    assert not session.transcript.strip(), repr(session.transcript)
+
+
+class _FakeSlowRootShell(_FakeGetty):
+    """A HEALTHY --test-console root shell that stays serial-SILENT until speak_at, then answers
+    the split-token probe. Models a slow TCG boot whose first serial byte is minutes out (no
+    earlycon on the cmdline). establish_root_shell's DEFAULT first-output window must be generous
+    enough (the probe budget, rounds*probe_timeout) not to false-FAIL it before it speaks."""
+
+    def __init__(self, pid, speak_at, clock):
+        super().__init__(pid, buf="", clock=clock)
+        self._speak_at = speak_at
+
+    def _accept_line(self, line):
+        if self._now() < self._speak_at:
+            return  ## still booting: no shell to receive the probe
+        if "DM<>" in line and "printf" in line:
+            match = re.search(r"DMRDY\d+", line)
+            assert match is not None
+            self.buf += "DM<>%s<>\n" % match.group(0)
+
+
+def test_default_first_output_window_does_not_false_fail_slow_boot():
+    ## Cluster 5b canary. With the DEFAULT window derived from the probe budget (rounds*probe_timeout
+    ## = 60*10 = 600s), a healthy boot that stays silent until t~250s and then answers still reaches
+    ## a shell. RED on the pre-fix code: the fixed 180s default bailed False at ~180s, false-FAILing a
+    ## slow-but-healthy TCG boot. No env override -> the derived default is in force. Virtual clock.
+    assert "DM_SMBIOS_READER_FIRST_OUTPUT_S" not in os.environ
+    clock = _VirtualClock()
+    con = _FakeSlowRootShell(os.getpid(), speak_at=250.0, clock=clock)
+    session = _session(con, timeout=1800, clock=clock)
+    assert session.establish_root_shell() is True
+    ## It answered only after the old 180s window would have bailed.
+    assert clock.now() >= 250.0, clock.now()
