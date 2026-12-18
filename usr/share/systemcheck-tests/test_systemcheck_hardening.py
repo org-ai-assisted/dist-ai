@@ -535,7 +535,7 @@ class FsViewConfinement(unittest.TestCase):
         h = self._directives()
         self.assertEqual(
             h.get('ReadWritePaths'), ['%t'],
-            'ReadWritePaths must be exactly %t (the per-user runtime dir); a broader '
+            'ReadWritePaths must be exactly %%t (the per-user runtime dir); a broader '
             'carve-out defeats ProtectSystem=full: %r' % (h.get('ReadWritePaths'),))
         binds = [v for v in h.get('BindPaths', []) if v.strip()]
         self.assertEqual(
