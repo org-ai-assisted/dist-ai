@@ -58,6 +58,9 @@ assert() {
 
 ## Negative assertions as clean predicates (no `bash -c '! grep ...'` SC2016 dance).
 file_lacks() { ! grep --quiet --fixed-strings -- "$1" "$2"; }
+## $1 lowercase ERE, $2 OCR text: match the way gui_wait_for does ([[ "${text,,}" =~ regex ]]).
+re_match() { [[ "${2,,}" =~ $1 ]]; }
+re_nomatch() { ! [[ "${2,,}" =~ $1 ]]; }
 
 ## The per-archive extract subdir is keyed by the archive's absolute path (basename alone collides
 ## across builds), so the expected dir is <stem>.<12-hex path hash>. Mirror the lib's keying.
@@ -472,6 +475,27 @@ assert "rc_worst: INCONCLUSIVE(2) then FAIL(1) -> FAIL(1), a non-5 fail is NOT d
 assert "rc_worst: FAIL(5) then INCONCLUSIVE(2) -> FAIL(5) sticky" test "$(rt_rc_worst 5 2)" = 5
 assert "rc_worst: FAIL(5) then PASS(0) -> FAIL(5) sticky" test "$(rt_rc_worst 5 0)" = 5
 assert "rc_worst: PASS then PASS -> PASS" test "$(rt_rc_worst 0 0)" = 0
+
+## ---------------------------------------------------------------------------
+## rt_kvm_boot_markers: the GUI desktop milestone matches the first-boot setup-wizard-dist DESKTOP
+## dialog, NOT the console 'autologin:' line. The CLI login milestone still matches a real getty
+## prompt. (Old desktop regex `log ?in|...` matched "autologin" in the console boot log.)
+## ---------------------------------------------------------------------------
+interface=lxqt
+rt_kvm_boot_markers workstation
+desktop_expect="${rt_kvm_markers[1]}"
+desktop_regex="${desktop_expect#*=}"
+assert "desktop milestone is labelled workstation-desktop" test "${desktop_expect%%=*}" = workstation-desktop
+assert "desktop marker MATCHES the rendered setup-wizard desktop dialog" \
+   re_match "${desktop_regex}" "Whonix Setup Wizard -- The setup-wizard-dist has been successfully completed"
+assert "desktop marker also matches a systemcheck window" \
+   re_match "${desktop_regex}" "systemcheck result: SUCCESS"
+assert "desktop marker does NOT match the console autologin boot log" \
+   re_nomatch "${desktop_regex}" "sysmaint-boot[954]: INFO: account 'sysmaint' autologin: 'yes'"
+interface=cli
+rt_kvm_boot_markers workstation
+cli_regex="${rt_kvm_markers[1]#*=}"
+assert "cli login marker matches a real getty login prompt" re_match "${cli_regex}" "localhost login:"
 
 ## ---------------------------------------------------------------------------
 ## coexistence: base untouched by overlay removal

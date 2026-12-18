@@ -1697,8 +1697,14 @@ rt_kvm_boot_markers() {
             regex='login:|log ?in:'
             ;;
          *)
+            ## A GUI image AUTOLOGINS straight to the desktop (greetd+wlgreet, no greeter prompt), so
+            ## there is no login/greeter frame to match -- the honest "desktop reached" signal is the
+            ## first-boot setup-wizard-dist dialog the rendered desktop shows (shared by Kicksecure +
+            ## Whonix; each run boots a FRESH overlay, so first-boot always shows it). The old regex
+            ## matched `log ?in` against the console's "autologin:" line, capturing a console frame (or
+            ## timing out to a black frame) instead of the desktop -- it must NOT match console text.
             label=desktop
-            regex='log ?in|password|username|lightdm|sddm|lxqt'
+            regex='setup.?wizard|system.?check'
             ;;
       esac
    fi

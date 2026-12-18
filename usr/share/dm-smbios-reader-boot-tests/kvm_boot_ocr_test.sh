@@ -60,6 +60,8 @@ printf '%s\n' 0 > "${SHOT_COUNT}"
 cat > "${stub_dir}/kvm-ctl-local" <<'EOF'
 #!/bin/bash
 verb="$2"
+## Record EVERY verb in order so a canary can assert a DPMS wake (chord) precedes the stuck capture.
+printf '%s\n' "${verb}" >> "${CALL_LOG:-/dev/null}"
 case "${verb}" in
    shot)
       file="$3"
@@ -158,6 +160,23 @@ assert "driver times out to FAIL_RC when no milestone is reached" test "${to_rc}
 ## Per-domain filename (--domain d) so a shared shot dir cannot overwrite another member's evidence.
 assert "timeout stuck frame is published INTO the shot dir (not \$HOME), per-domain name" \
    test -s "${work}/timeout-shots/d-stuck.png"
+
+## -- the stuck-frame DPMS-wake canary ----------------------------------------------------------
+## The terminal stuck capture happens AFTER the poll loop's 10s sleep, long enough for a DPMS blank
+## to re-arm, so it must WAKE the display before shooting -- else the failure evidence is black. The
+## wake is a `chord`; assert the stuck capture is immediately preceded by one (last two calls:
+## chord, shot). --timeout 0 skips the poll body, so the only calls are the stuck wake + shot.
+install -d -- "${work}/wake-shots"
+export CALL_LOG="${work}/calls.log"
+true >| "${CALL_LOG}"
+wk_rc=0
+OCR_TEXT='nothing matches here' \
+   DM_KVM_CTL_LOCAL="${stub_dir}/kvm-ctl-local" TESSERACT="${stub_dir}/tesseract" \
+   "${driver}" --domain d --shot-dir "${work}/wake-shots" --timeout 0 --expect 'login=login:' >/dev/null 2>&1 || wk_rc=$?
+assert "wake-canary run times out to FAIL_RC" test "${wk_rc}" -eq 5
+assert "stuck capture is preceded by a DPMS wake (last two calls: chord then shot)" \
+   test "$(tail -2 "${CALL_LOG}" | tr '\n' ',')" = 'chord,shot,'
+unset CALL_LOG
 
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ] || exit 1

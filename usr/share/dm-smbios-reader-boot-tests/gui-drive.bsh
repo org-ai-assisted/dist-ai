@@ -108,6 +108,10 @@ gui_ocr() {
 ## inspection; unset = a throwaway under $HOME (the original behaviour). Best-effort throughout.
 gui_save_stuck() {
    local path="$1"
+   ## Wake the display FIRST: the poll loop wakes each round, but the terminal timeout/abort capture
+   ## happens AFTER a 10s sleep, long enough for a DPMS/console blank to re-arm -- without this the
+   ## failure evidence lands uniform-black (an lxqt first-boot desktop did exactly that).
+   gui_dpms_wake
    "${GUESTCTL}" "${vm}" shot "${path}" >/dev/null 2>&1 || true
    if [ -s "${path}" ]; then
       "${TESSERACT}" "${path}" stdout > "${path}.ocr.txt" 2>/dev/null || true
