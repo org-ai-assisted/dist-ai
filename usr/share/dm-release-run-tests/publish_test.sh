@@ -446,6 +446,27 @@ image_test_results_publish "${results_root}" \
    --origin built --target qemu --expect Kicksecure >/dev/null 2>&1 || bad_rc=$?
 check "unknown --target rejected (nonzero publish)" "$([ "${bad_rc}" -ne 0 ] && printf '%s' true || printf '%s' false)"
 
+## Canary (finding 1): the ${name} subtree positional ($2) is validated BEFORE any root write
+## (mkdir --parents / chown -R), same class as --step-name above. A traversing name is rejected and
+## creates nothing OUTSIDE the results root; a legit git-describe version folded into the name --
+## which carries a '+' -- must still be ACCEPTED (the inline guard allows '+', unlike step_name's,
+## so it never over-rejects that common version class and fails the whole publish). Fails on the
+## pre-fix publisher: '../escape' reaches mkdir and creates $(dirname results_root)/escape.
+name_trav_rc=0
+image_test_results_publish "${results_root}" \
+   "../escape" "acct" "calamares-install" 0 "${shot}" \
+   --lane l --version v --builder b --origin built --expect Kicksecure >/dev/null 2>&1 || name_trav_rc=$?
+check "unsafe subtree name rejected (nonzero)" "$([ "${name_trav_rc}" -ne 0 ] && printf '%s' true || printf '%s' false)"
+check "no subtree created outside the results root" "$([ ! -e "$(dirname -- "${results_root}")/escape" ] && printf '%s' true || printf '%s' false)"
+
+plus_name="kicksecure-18-2-3-5+g7911fc2-kvm"
+plus_rc=0
+plus_out="$(image_test_results_publish "${results_root}" \
+   "${plus_name}" "eph-plus" "boot" 0 "${kvm_shot}" \
+   --lane kicksecure-lxqt-bios --version 18.2.3.5 --builder dm-release-run \
+   --origin built --target kvm --expect Kicksecure)" || plus_rc=$?
+check "git-describe '+' subtree name accepted (not over-rejected)" "$([ "${plus_rc}" -eq 0 ] && [ -f "${plus_out}/result.json" ] && printf '%s' true || printf '%s' false)"
+
 if [ "${failures}" -ne 0 ]; then
    printf '%s\n' "" "${failures} publish assertion(s) failed" >&2
    exit 1

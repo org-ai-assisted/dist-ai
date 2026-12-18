@@ -111,14 +111,19 @@ kvm_ingest_extract() {
    fi
    stem="$(basename -- "${archive}")"
    stem="${stem%.qcow2.libvirt.xz}"
-   ## Key the per-archive extract dir by the archive's ABSOLUTE PATH, not its basename alone: two
-   ## DIFFERENT archives that share a basename (e.g. /build/a/image.qcow2.libvirt.xz and
-   ## /build/b/image.qcow2.libvirt.xz) must NOT collide on one cached base and have the second
-   ## ingest skip extraction and return the FIRST archive's disk under the second's label. Archives
-   ## are immutable, so same-path == same-content -- path identity is a sufficient cache key. The
-   ## readable stem is kept as a prefix for debuggability; the path hash disambiguates.
-   local srcid
-   srcid="$(realpath -- "${archive}" | sha256sum | cut -c1-12)" || return 2
+   ## Key the per-archive extract dir by the archive's ABSOLUTE PATH plus its size+mtime: the path
+   ## disambiguates two DIFFERENT archives sharing a basename (/build/a/image... vs /build/b/image...,
+   ## which must not collide and serve the first's disk under the second's label); size+mtime catch a
+   ## derivative-maker REBUILD that lands a new archive at the SAME path -- a path-only key would skip
+   ## extraction and boot the PREVIOUS build's stale disk under the new run (a stale-disk false verdict).
+   ## The readable stem is a debug prefix; the hash disambiguates.
+   ## Separate command substitutions, NOT one pipe: a realpath/stat failure MUST return 2 here. In a
+   ## pipe the exit status is the last stage (sha256sum), which succeeds on empty stdin (digest
+   ## e3b0c442...) and would mask the failure, yielding a colliding bogus srcid.
+   local srcid resolved meta
+   resolved="$(realpath -- "${archive}")" || return 2
+   meta="$(stat --format='%s %Y' -- "${archive}")" || return 2
+   srcid="$(printf '%s\n' "${resolved} ${meta}" | sha256sum | cut -c1-12)"
    [ -n "${srcid}" ] || return 2
    dir="${base_dir}/${stem}.${srcid}"
    mkdir --parents -- "${base_dir}" || return 2

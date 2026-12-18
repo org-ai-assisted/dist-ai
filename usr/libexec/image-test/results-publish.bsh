@@ -209,6 +209,20 @@ image_test_results_publish() {
          ;;
    esac
 
+   ## ${name} (the subtree dir component, $2) is created + chowned AS ROOT below (mkdir --parents /
+   ## chown --recursive), so a '/' or '..' would escape results_root. Validate before any write.
+   ## Inline like step_name above: this fragment is helper-scripts-free and sourced by several
+   ## consumers (dm-release-run, image-test-run, ...), so it does NOT assume validate_safe_filename
+   ## is in scope. ALLOW '+' here (unlike step_name) -- the git-describe version folded into ${name}
+   ## (e.g. ...-17-3-0-1+g7911fc2) legitimately carries it, and over-rejecting would fail the whole
+   ## publish for that common version class.
+   case "${name}" in
+      '' | '.' | '..' | -* | *[!A-Za-z0-9._+-]*)
+         printf '%s\n' "image_test_results_publish: unsafe subtree name: ${name}" >&2
+         return 2
+         ;;
+   esac
+
    local ts outdir emit
    local -a shot_emit=()
    ts="$(date -u +%Y%m%dT%H%M%SZ)"

@@ -62,6 +62,14 @@ die() {
 # shellcheck source=./gui-drive.bsh
 source "${self_dir}/gui-drive.bsh"
 
+## helper-scripts strings.bsh -> validate_safe_filename for --domain (reused, never reimplemented).
+## HELPER_SCRIPTS_PATH unset -> the installed /usr/libexec/helper-scripts tree (production); the
+## suite wires it at the checkout.
+# shellcheck disable=SC1091
+if ! source "${HELPER_SCRIPTS_PATH:-}"/usr/libexec/helper-scripts/strings.bsh 2>/dev/null; then
+   die "${SETUP_RC}" "cannot source helper-scripts strings.bsh (set HELPER_SCRIPTS_PATH or install helper-scripts)"
+fi
+
 usage() {
    cat >&2 <<EOF
 Usage: ${me} --domain NAME --shot-dir DIR --expect LABEL=REGEX [--expect LABEL=REGEX ...]
@@ -124,6 +132,11 @@ main() {
    done
 
    [ -n "${vm}" ] || die "${SETUP_RC}" "--domain is required"
+   ## --domain is interpolated into filesystem paths (${vm}-stuck.png + .ocr.txt in the shot dir,
+   ## written AND safe-rm'd by gui-drive.bsh gui_save_stuck). A traversing name (e.g. '../victim')
+   ## must never escape the shot dir. validate_safe_filename allows '+' (a git-describe domain name
+   ## carries it) while rejecting '/', '..', control chars and a leading '-' -- the traversal class.
+   validate_safe_filename vm || die "${SETUP_RC}" "--domain is not a safe domain name: '${vm}'"
    [ -n "${shot_dir}" ] || die "${SETUP_RC}" "--shot-dir is required"
    [ -d "${shot_dir}" ] || die "${SETUP_RC}" "--shot-dir does not exist: ${shot_dir}"
    [ "${#labels[@]}" -ge 1 ] || die "${SETUP_RC}" "at least one --expect LABEL=REGEX is required"

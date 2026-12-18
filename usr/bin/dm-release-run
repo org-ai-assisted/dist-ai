@@ -1109,6 +1109,43 @@ rt_kvm_domain_stopped() {
    return 0
 }
 
+## Force-stop a domain whose best-effort teardown did NOT confirm it stopped. SIGKILL the specific
+## qemu-system process carrying THIS domain's `guest=<vm>,` token -- the SAME comm-qualified
+## `ps -ww` + awk scan rt_kvm_host_liveness uses (awk's own comm is 'awk', never '^qemu-system', so
+## no self-match; the trailing comma anchors the exact name, so no collateral on another domain),
+## extracting the pid and `kill -KILL`ing it (root can signal the account's qemu). Then one more
+## best-effort teardown + a bounded wait for libvirt to reap. Used ONLY on the teardown-failure
+## path: the guest is a disposable boot-test domain over a disposable overlay, so a hard stop is
+## safe, and a lingering qemu would otherwise hold the shipped XML's fixed UDP ports and fail the
+## next same-version run at rt_kvm_host_liveness. Returns 0 iff the domain is confirmed stopped.
+## RT_KVM_KILL_SETTLE overrides the reap bound (unit test; unset -> 15s).
+rt_kvm_domain_kill() {
+   local account vm ps_out pids pid waited
+   account="$1"
+   vm="$2"
+   ps_out="$(ps -ww -eo pid=,comm=,args= 2>/dev/null)" || ps_out=""
+   pids="$(printf '%s\n' "${ps_out}" | awk -v tok="guest=${vm}," '$2 ~ /^qemu-system/ && index($0, tok) { print $1 }')"
+   for pid in ${pids}; do
+      case "${pid}" in
+         '' | *[!0-9]*)
+            continue
+            ;;
+      esac
+      kill -KILL "${pid}" 2>/dev/null || true
+   done
+   ## Drop the (now-dead) domain's persistent config too, best-effort.
+   rt_kvm_domain_teardown "${account}" "${vm}"
+   waited=0
+   while [ "${waited}" -lt "${RT_KVM_KILL_SETTLE:-15}" ]; do
+      if rt_kvm_domain_stopped "${account}" "${vm}"; then
+         return 0
+      fi
+      sleep 1
+      waited=$(( waited + 1 ))
+   done
+   rt_kvm_domain_stopped "${account}" "${vm}"
+}
+
 rt_import_one_ova() {
    ## $4 (ws_vm) OPTIONAL: when set, ${ova} is the UNIFIED Whonix appliance and the import also
    ## names its second virtual system (vsys 1 = Workstation) -- one `VBoxManage import` call for
@@ -1824,15 +1861,21 @@ rt_lane_kvm_boot() {
          rt_kvm_domain_teardown "${account}" "${vm}"
          ## Only unlink the writable overlay once the domain is CONFIRMED stopped (teardown suppresses
          ## virsh errors, so a failed destroy would otherwise pull the disk out from under a live
-         ## guest). If it is still running, RETAIN the overlay and fail SETUP; image-test-gc reclaims
-         ## the overlay once the domain is gone.
-         if rt_kvm_domain_stopped "${account}" "${vm}"; then
+         ## guest). If a best-effort teardown did not confirm it stopped, ESCALATE: SIGKILL this
+         ## domain's own qemu (token-scoped, no collateral) and wait for libvirt to reap, THEN unlink.
+         ## Nothing else reclaims a retained overlay here -- image-test-gc's kvm arm is unlanded and
+         ## rt_eph_reclaim skips it for the persistent boot account -- and a lingering qemu holds the
+         ## shipped XML's fixed Gateway/Workstation UDP ports, so the next same-version run would die
+         ## at rt_kvm_host_liveness ("ALREADY running"). A disposable boot-test guest over a
+         ## disposable overlay makes the hard stop safe.
+         if rt_kvm_domain_stopped "${account}" "${vm}" || rt_kvm_domain_kill "${account}" "${vm}"; then
             kvm_remove_overlay "${account}" "${overlay}"
          else
-            ## Refusing to unlink a live guest's disk is SETUP, but reaching publication+aggregation
-            ## first is load-bearing: a boot FAIL already in cell_rc must still publish and decide the
-            ## exit, never be swallowed by an immediate die. Record SETUP worst-wins, stop, publish.
-            log error "kvm domain '${vm}' still running after teardown -- retaining overlay '${overlay}', refusing to unlink a live guest's disk"
+            ## Truly unkillable (wedged uninterruptible): refuse to unlink a still-live guest's disk.
+            ## Reaching publication+aggregation first is load-bearing: a boot FAIL already in cell_rc
+            ## must still publish and decide the exit, never be swallowed by an immediate die. Record
+            ## SETUP worst-wins, stop, publish.
+            log error "kvm domain '${vm}' could not be stopped (teardown + SIGKILL failed) -- retaining overlay '${overlay}', refusing to unlink a live guest's disk; reap its qemu manually"
             cell_rc="$(rt_rc_worst "${cell_rc}" "${SETUP_RC}")"
             ## Breaking stops further members; the firmware completeness check (fw_members_seen vs disk
             ## count, below) nulls the match if this break actually skipped a member -- so a block on the

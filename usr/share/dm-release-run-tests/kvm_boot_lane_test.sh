@@ -62,9 +62,15 @@ file_lacks() { ! grep --quiet --fixed-strings -- "$1" "$2"; }
 re_match() { [[ "${2,,}" =~ $1 ]]; }
 re_nomatch() { ! [[ "${2,,}" =~ $1 ]]; }
 
-## The per-archive extract subdir is keyed by the archive's absolute path (basename alone collides
-## across builds), so the expected dir is <stem>.<12-hex path hash>. Mirror the lib's keying.
-srcid() { realpath -- "$1" | sha256sum | cut -c1-12; }
+## The per-archive extract subdir is keyed by the archive's absolute path PLUS its size+mtime (a
+## rebuild at the same path must re-extract, not serve a stale disk), so the expected dir is
+## <stem>.<12-hex hash>. Mirror the lib's keying EXACTLY: hash "<realpath> <size> <mtime>\n".
+srcid() {
+   local r m
+   r="$(realpath -- "$1")"
+   m="$(stat --format='%s %Y' -- "$1")"
+   printf '%s\n' "${r} ${m}" | sha256sum | cut -c1-12
+}
 
 ## The account the stubbed sudo drops to == this (unprivileged) test user. $USER is a login-shell
 ## convenience and may be UNSET under nounset in CI/cron; id -un is the robust source.
@@ -175,9 +181,15 @@ for a in "$@"; do
 done
 if [ "${sub}" = list ]; then
   ## Drives the teardown stop-gate canary. FAKE_LIST_FAIL=1 simulates a libvirt/connection failure
-  ## (non-zero exit -> the gate must FAIL CLOSED). Otherwise print FAKE_ACTIVE (the active domains).
+  ## (non-zero exit -> the gate must FAIL CLOSED). FAKE_ACTIVE_FILE (re-read EACH call) lets a test
+  ## FLIP a domain active->stopped mid-run (the kill-reclaim canary truncates it on SIGKILL);
+  ## otherwise print FAKE_ACTIVE (the static active-domain list).
   [ -n "${FAKE_LIST_FAIL:-}" ] && exit 1
-  printf '%s\n' "${FAKE_ACTIVE:-}"
+  if [ -n "${FAKE_ACTIVE_FILE:-}" ] && [ -e "${FAKE_ACTIVE_FILE}" ]; then
+    cat -- "${FAKE_ACTIVE_FILE}"
+  else
+    printf '%s\n' "${FAKE_ACTIVE:-}"
+  fi
 fi
 if [ "${sub}" = dumpxml ]; then
   case "${dom}" in
@@ -195,10 +207,17 @@ printf '%s\n' "$*" >> "${VIRT_XML_LOG}"
 exit 0
 EOF
 
-## ps: emit the controlled response (empty = no running domain; a line names a clashing guest).
+## ps: emit the controlled response. Two readers with DIFFERENT -eo layouts: rt_kvm_host_liveness
+## uses `comm=,args=` (PS_RESPONSE; empty = no running domain, a line names a clashing guest);
+## rt_kvm_domain_kill uses `pid=,comm=,args=` (PS_KILL_RESPONSE; a `<pid> qemu-system... guest=<vm>,`
+## line is the qemu to SIGKILL). Serve by the requested layout so one scan clash-detects while the
+## other extracts a pid.
 cat > "${stub_dir}/ps" <<'EOF'
 #!/bin/bash
-cat -- "${PS_RESPONSE}" 2>/dev/null || true
+case "$*" in
+  *pid=*) cat -- "${PS_KILL_RESPONSE:-/dev/null}" 2>/dev/null || true ;;
+  *)      cat -- "${PS_RESPONSE}" 2>/dev/null || true ;;
+esac
 EOF
 
 chmod +x "${stub_dir}"/*
@@ -249,6 +268,50 @@ true >| "${TAR_LOG}"
 base2="$(kvm_ingest_base "${archive}" "${base_dir}" "${me_acct}")"
 assert "ingest is idempotent (same base path)" test "${base2}" = "${base}"
 assert "ingest reuse does NOT re-run tar" test ! -s "${TAR_LOG}"
+
+## Canary (finding 2): a derivative-maker REBUILD lands a new archive at the SAME path. Its content
+## and/or mtime differ, so the srcid (path + size + mtime) must change and the lib must RE-EXTRACT,
+## never serve the PREVIOUS build's stale disk under the new run (a stale-disk false verdict). The
+## pre-fix path-only key skips extraction here and returns the OLD base. Use a DEDICATED archive +
+## base dir (never the shared ${archive}, which the cache-reuse test below re-ingests unchanged).
+rb_archive="${work}/rebuild-kicksecure-cli.qcow2.libvirt.xz"
+rb_base_dir="${work}/rebuild-base"
+printf '%s\n' 'first-build-compressed-bytes' > "${rb_archive}"
+rb_base1="$(kvm_ingest_base "${rb_archive}" "${rb_base_dir}" "${me_acct}")"
+## (a) changed content (size):
+true >| "${TAR_LOG}"
+printf '%s\n' 'rebuilt-compressed-bytes-of-a-different-length-than-the-first-write' > "${rb_archive}"
+rb_base2="$(kvm_ingest_base "${rb_archive}" "${rb_base_dir}" "${me_acct}")"
+assert "rebuild (changed size) re-keys the base (fresh srcid)" test "${rb_base2}" != "${rb_base1}"
+assert "rebuild (changed size) matches the size+mtime srcid" \
+   test "${rb_base2}" = "${rb_base_dir}/rebuild-kicksecure-cli.$(srcid "${rb_archive}")/disk.qcow2"
+assert "rebuild (changed size) RE-RAN tar (not a stale skip)" test -s "${TAR_LOG}"
+## (b) same SIZE, newer mtime (a reproducible rebuild keeps the byte length but is re-emitted). An
+## EXPLICIT future mtime keeps this deterministic -- no sleep, no clock-granularity flake.
+true >| "${TAR_LOG}"
+touch --date='2037-01-01T00:00:00Z' -- "${rb_archive}"
+rb_base3="$(kvm_ingest_base "${rb_archive}" "${rb_base_dir}" "${me_acct}")"
+assert "rebuild (same size, newer mtime) re-keys the base" test "${rb_base3}" != "${rb_base2}"
+assert "rebuild (same size, newer mtime) RE-RAN tar" test -s "${TAR_LOG}"
+
+## Canary (finding 3): the srcid guard must fail closed on a realpath failure EVEN WITHOUT the
+## caller's pipefail. kvm-image-ingest.bsh deliberately sets no strict-mode (it must not leak into a
+## sourcing shell), so it must not DEPEND on the caller's pipefail either. The pre-fix
+## `realpath | sha256sum | cut || return 2` only catches realpath's failure when pipefail is ON (both
+## current callers set it -- a latent coupling, not a live bug). With pipefail OFF the pipe's exit is
+## sha256sum succeeding on empty stdin (digest e3b0c442...), so the guard is bypassed and a bogus
+## extract dir is published. Reproduce that condition (pipefail OFF); the fix (separate command
+## substitutions with explicit rc checks) returns 2 regardless of pipefail.
+f3_rc=0
+# shellcheck disable=SC2317  ## invoked indirectly inside the sourced kvm_ingest_extract
+realpath() { return 1; }
+set +o pipefail
+kvm_ingest_extract "${rb_archive}" "${rb_base_dir}" >/dev/null 2>&1 || f3_rc=$?
+set -o pipefail
+unset -f realpath
+assert "srcid fails closed when realpath fails, even without caller pipefail (rc 2)" test "${f3_rc}" -eq 2
+assert "no extract dir keyed by the empty-stdin digest e3b0c44298fc" \
+   test ! -d "${rb_base_dir}/rebuild-kicksecure-cli.e3b0c44298fc"
 
 ## ---------------------------------------------------------------------------
 ## kvm_make_overlay
@@ -652,10 +715,12 @@ DM_KVM_BOOT_OCR="${stub_dir}/kvm-boot-ocr-stub"
 unset -f image_test_results_publish
 
 ## ---------------------------------------------------------------------------
-## rt_lane_kvm_boot: a teardown that cannot confirm the guest stopped must PUBLISH the cell's recorded
-## result BEFORE stopping, never die before publication (a boot verdict must never be silently lost).
-## Canary: pre-fix the die's `exit` kills THIS test process here (asserts below never run); post-fix the
-## lane logs, records SETUP worst-wins into the cell, breaks to publication, then stops further cells.
+## rt_lane_kvm_boot: a teardown that cannot confirm the guest stopped AND cannot be hard-killed
+## (ps shows no qemu to SIGKILL here) must PUBLISH the cell's recorded result BEFORE stopping, never
+## die before publication (a boot verdict must never be silently lost). Canary: pre-fix the die's
+## `exit` kills THIS test process here (asserts below never run); post-fix the lane escalates (finds
+## no qemu), records SETUP worst-wins into the cell, breaks to publication, then stops further cells.
+## RT_KVM_KILL_SETTLE=1 bounds the (futile) reap poll so the suite stays fast.
 ## ---------------------------------------------------------------------------
 
 image_test_results_publish() { printf '%s\n' "$*" >> "${lane_pub_log}"; printf '%s\n' '/pub'; }
@@ -664,9 +729,10 @@ guest='kicksecure'
 interface='cli'
 kvm_disk="${archive}"
 rt_kvm_base_dir="${base_dir}"
-## virsh reports the bios domain STILL ACTIVE after teardown -> rt_kvm_domain_stopped is false for it.
+## virsh reports the bios domain STILL ACTIVE after teardown -> rt_kvm_domain_stopped is false for it;
+## PS_KILL_RESPONSE is unset so the escalation finds no qemu to kill and the domain stays unkillable.
 tb_rc=0
-FAKE_ACTIVE='dist-ai-kvm-kicksecure-cli-2490-g7911fc2-bios' \
+FAKE_ACTIVE='dist-ai-kvm-kicksecure-cli-2490-g7911fc2-bios' RT_KVM_KILL_SETTLE=1 \
 IMAGE_BLANK_CHECK='true' IMAGE_DUP_CHECK='true' \
    rt_lane_kvm_boot "${me_acct}" 2490-g7911fc2 >/dev/null 2>&1 || tb_rc=$?
 ## The function RETURNED rather than exiting the test (pre-fix the die would have killed this process).
@@ -696,7 +762,7 @@ interface='cli'
 kvm_disk="${whonix_archive}"
 rt_kvm_base_dir="${pair_base_dir}"
 pp_rc=0
-FAKE_ACTIVE='dist-ai-kvm-whonix-cli-2490-g7911fc2-bios-gateway' \
+FAKE_ACTIVE='dist-ai-kvm-whonix-cli-2490-g7911fc2-bios-gateway' RT_KVM_KILL_SETTLE=1 \
 IMAGE_BLANK_CHECK='true' IMAGE_DUP_CHECK='true' \
    rt_lane_kvm_boot "${me_acct}" 2490-g7911fc2 >/dev/null 2>&1 || pp_rc=$?
 assert "partial-pair teardown-blocked lane returns nonzero" test "${pp_rc}" -ne 0
@@ -705,6 +771,53 @@ assert "partial-pair booted ONLY the gateway (workstation skipped by the break)"
 assert "partial-pair published the cell" test "$(wc -l < "${lane_pub_log}")" -eq 1
 assert "partial-pair publishes NO firmware.match true (incomplete evidence -> null)" \
    test "$(grep -c -- '--env-firmware-match true' "${lane_pub_log}")" -eq 0
+unset -f image_test_results_publish
+
+## ---------------------------------------------------------------------------
+## rt_lane_kvm_boot RECLAIM-ON-KILL (finding 7): a teardown that cannot CONFIRM the stop escalates to
+## a token-scoped SIGKILL of the domain's own qemu; once that reaps it, the overlay IS reclaimed and
+## the lane continues -- nothing else reclaims a kvm overlay here, and a lingering qemu would hold the
+## shipped XML's fixed UDP ports and collide with the next same-version run. Canary: pre-fix (no
+## escalation) the overlay is RETAINED and the lane stops after one cell (SETUP). Post-fix both legs
+## complete, a token-scoped SIGKILL is issued, and the overlay is gone.
+## ---------------------------------------------------------------------------
+image_test_results_publish() { printf '%s\n' "$*" >> "${lane_pub_log}"; printf '%s\n' '/pub'; }
+true >| "${lane_pub_log}"; true >| "${OCR_LOG}"
+guest='kicksecure'
+interface='cli'
+kvm_disk="${archive}"
+rt_kvm_base_dir="${base_dir}"
+stuck_vm='dist-ai-kvm-kicksecure-cli-2490-g7911fc2-bios'
+## The bios domain is ACTIVE until SIGKILL: FAKE_ACTIVE_FILE lists it; the ps pid= scan yields its
+## qemu pid; the kill() shadow records the SIGKILL and TRUNCATES the file (simulating the reap) so the
+## post-kill stop-check confirms it. Shadowing kill (a builtin) needs a function, not a PATH stub; -0
+## passes through to the real builtin.
+reclaim_active="${work}/reclaim-active.domains"
+printf '%s\n' "${stuck_vm}" >| "${reclaim_active}"
+reclaim_ps="${work}/reclaim-ps-kill.response"
+printf '%s\n' "4000001 qemu-system-x86_64 -name guest=${stuck_vm},debug-threads=on -machine q35" >| "${reclaim_ps}"
+reclaim_killlog="${work}/reclaim-kill.log"; true >| "${reclaim_killlog}"
+kill() {
+   if [ "$1" = '-0' ]; then
+      builtin kill "$@"
+      return
+   fi
+   printf '%s\n' "$*" >> "${reclaim_killlog}"
+   [ "$1" = '-KILL' ] && true >| "${reclaim_active}"
+   return 0
+}
+reclaim_rc=0
+FAKE_ACTIVE_FILE="${reclaim_active}" PS_KILL_RESPONSE="${reclaim_ps}" RT_KVM_KILL_SETTLE=3 \
+IMAGE_BLANK_CHECK='true' IMAGE_DUP_CHECK='true' \
+   rt_lane_kvm_boot "${me_acct}" 2490-g7911fc2 >/dev/null 2>&1 || reclaim_rc=$?
+unset -f kill
+assert "reclaim-on-kill: lane completes both legs (rc 0), not a SETUP stop" test "${reclaim_rc}" -eq 0
+assert "reclaim-on-kill: both cells published (not stopped after one)" \
+   test "$(wc -l < "${lane_pub_log}")" -eq 2
+assert "reclaim-on-kill: issued a token-scoped SIGKILL of the stuck domain's qemu" \
+   grep --quiet --fixed-strings -- '-KILL 4000001' "${reclaim_killlog}"
+assert "reclaim-on-kill: the otherwise-retained overlay was reclaimed (removed)" \
+   test ! -e "${acchome}/dm-release-run-kvm/${stuck_vm}.overlay.qcow2"
 unset -f image_test_results_publish
 
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"

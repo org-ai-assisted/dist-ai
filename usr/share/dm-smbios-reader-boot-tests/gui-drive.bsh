@@ -118,6 +118,16 @@ gui_save_stuck() {
       "${TESSERACT}" "${path}" stdout > "${path}.ocr.txt" 2>/dev/null || true
       [ -s "${path}.ocr.txt" ] || safe-rm --force -- "${path}.ocr.txt" 2>/dev/null || true
    fi
+   ## Drop the CURRENT milestone's frame (${GUI_LAST_SHOT}, which gui_ocr keeps in place while
+   ## polling): gui_save_stuck runs ONLY on the abort/timeout failure paths, so that milestone was
+   ## NEVER reached. Left behind, the publisher -- which names every NN-<label>.png a REACHED
+   ## milestone -- would present the un-reached screen as reached beside the stuck shot. The success
+   ## path (gui_wait_for `return 0`) never calls gui_save_stuck, so genuinely-reached frames survive.
+   ## Guard != path so a differently-named stuck shot is never the one removed; unset (VBox path that
+   ## does not set GUI_LAST_SHOT) = no-op.
+   if [ -n "${GUI_LAST_SHOT:-}" ] && [ "${GUI_LAST_SHOT}" != "${path}" ]; then
+      safe-rm --force -- "${GUI_LAST_SHOT}" 2>/dev/null || true
+   fi
 }
 
 gui_wait_for() {

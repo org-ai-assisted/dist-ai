@@ -126,6 +126,28 @@ DM_KVM_CTL_LOCAL="${stub_dir}/kvm-ctl-local" TESSERACT="${stub_dir}/tesseract" \
    "${driver}" --domain d --shot-dir "${shot_dir}" --expect 'login=' >/dev/null 2>&1 || er_rc=$?
 assert "driver refuses an empty --expect REGEX (would match any frame, SETUP_RC)" test "${er_rc}" -eq 2
 
+## -- the --domain safe-name guard (finding 4) --------------------------------------------------
+## --domain is interpolated into the stuck-frame path (${vm}-stuck.png + .ocr.txt) that gui_save_stuck
+## WRITES and safe-rm's. A traversing name must be REJECTED (SETUP_RC) BEFORE any run, so it can never
+## escape --shot-dir. --timeout 0 would make the pre-fix driver time out and write the stuck frame to
+## the traversed path (${work}/victim-stuck.png, OUTSIDE --shot-dir); the fix rejects it first.
+install -d -- "${work}/dom-shots"
+dv_rc=0
+OCR_TEXT='nothing matches here' \
+   DM_KVM_CTL_LOCAL="${stub_dir}/kvm-ctl-local" TESSERACT="${stub_dir}/tesseract" \
+   "${driver}" --domain '../victim' --shot-dir "${work}/dom-shots" --timeout 0 --expect 'login=login:' >/dev/null 2>&1 || dv_rc=$?
+assert "driver rejects a traversing --domain before any run ('../victim', SETUP_RC)" test "${dv_rc}" -eq 2
+assert "rejected --domain wrote no stuck frame outside --shot-dir" refute test -e "${work}/victim-stuck.png"
+## A git-describe '+' domain name is a SAFE component (validate_safe_filename allows '+'); it must NOT
+## be rejected on the name check (the inline label charset would wrongly reject '+'). OCR_TEXT carries
+## the login text so it matches on the first poll regardless of the shared shot counter (rc 0).
+install -d -- "${work}/plus-shots"
+pv_rc=0
+OCR_TEXT='kicksecure gnu/linux, login:' \
+   DM_KVM_CTL_LOCAL="${stub_dir}/kvm-ctl-local" TESSERACT="${stub_dir}/tesseract" \
+   "${driver}" --domain 'dist-ai-kvm-kicksecure-cli-17-3-0-1+g7911fc2-bios' --shot-dir "${work}/plus-shots" --expect 'login=login:' >/dev/null 2>&1 || pv_rc=$?
+assert "driver ACCEPTS a git-describe '+' --domain (not over-rejected)" test "${pv_rc}" -eq 0
+
 ## -- the maintenance-abort canary (MOi) --------------------------------------------------------
 ## A terminal FAILURE screen ("Give root password for maintenance") must ABORT (FAIL_RC), even when
 ## its text also satisfies the broad success regex (a bare `password` alternative). The driver's
@@ -137,6 +159,14 @@ OCR_TEXT='give root password for maintenance (or press control-d to continue):' 
    "${driver}" --domain d --shot-dir "${work}/maint-shots" --expect 'desktop=password|lxqt' >/dev/null 2>&1 || ab_rc=$?
 assert "driver ABORTS a maintenance screen that matches the success regex (FAIL_RC, not PASS)" \
    test "${ab_rc}" -eq 5
+## finding 5: gui_ocr KEEPS the current milestone frame while polling (GUI_LAST_SHOT=01-desktop.png
+## was written on the aborting poll). That milestone was NEVER reached, so gui_save_stuck must DROP it
+## -- else the publisher (which names every NN-<label>.png a REACHED milestone) shows 'desktop' as
+## reached beside the stuck shot. Pre-fix the leftover 01-desktop.png remains and is mispublished.
+assert "aborted un-reached milestone frame is removed (not published as reached)" \
+   refute test -e "${work}/maint-shots/01-desktop.png"
+assert "abort still published the stuck frame into the shot dir" \
+   test -s "${work}/maint-shots/d-stuck.png"
 
 ## ...but a BENIGN frame merely mentioning "maintenance" (e.g. a boot-time service description) must
 ## NOT abort a healthy boot: the abort token is the FULL sulogin prompt, not a bare `maintenance`.
