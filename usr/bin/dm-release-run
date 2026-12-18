@@ -188,6 +188,21 @@ SETUP_RC=2
 ## dm-whonix-pair uses for a check FAIL, so the console/site verdict reads identically).
 FAIL_RC=5
 
+## Worst-wins verdict merge across legs/disks: FAIL (ANY non-0, non-SETUP_RC rc) > INCONCLUSIVE
+## (SETUP_RC) > PASS (0). The NEW rc replaces the running one only when the running one is still PASS
+## OR the new one is a FAIL -- so a FAIL is sticky over a later INCONCLUSIVE, and an INCONCLUSIVE
+## never downgrades a FAIL. "Is FAIL" is tested the SAME way image_test_verdict_from_rc maps it
+## (non-0 AND non-SETUP_RC), NOT `== FAIL_RC`: a leg that dies with any other non-zero code (e.g. 1)
+## is a real FAIL and must not silently downgrade to INCONCLUSIVE.
+rt_rc_worst() {
+   local cur="$1" new="$2"
+   if [ "${cur}" -eq 0 ] || { [ "${new}" -ne 0 ] && [ "${new}" -ne "${SETUP_RC}" ]; }; then
+      printf '%s\n' "${new}"
+   else
+      printf '%s\n' "${cur}"
+   fi
+}
+
 guest=""
 interface=""
 desktop=""
@@ -1738,9 +1753,7 @@ rt_lane_kvm_boot() {
       if ! cell_shot_dir="$(sudo -u "${account}" -- mktemp --directory --tmpdir "dm-release-run-kvm-shots.XXXXXX")"; then
          log error "cannot allocate the kvm boot shot dir for '${guest}-${interface}-${fw}'"
          rt_publish_result "${guest}" "${version}" "${account}" boot "${SETUP_RC}" "" "${guest_expect}"
-         if [ "${rt_effective_rc}" -ne 0 ]; then
-            { [ "${overall_rc}" -eq 0 ] || [ "${rt_effective_rc}" = "${FAIL_RC}" ]; } && overall_rc="${rt_effective_rc}"
-         fi
+         overall_rc="$(rt_rc_worst "${overall_rc}" "${rt_effective_rc}")"
          continue
       fi
       cell_rc=0
@@ -1775,13 +1788,10 @@ rt_lane_kvm_boot() {
          sudo -u "${account}" -- env LIBVIRT_DEFAULT_URI="${LIBVIRT_DEFAULT_URI}" \
             "${DM_KVM_BOOT_OCR}" --domain "${vm}" --shot-dir "${cell_shot_dir}" --timeout "${rt_kvm_boot_timeout}" \
             "${rt_kvm_markers[@]}" || rc=$?
-         ## Aggregate the cell WORST-wins, not last-wins: a real boot FAIL (FAIL_RC) must never be
-         ## overwritten by a later INCONCLUSIVE (SETUP_RC) leg of the same pair.
-         if [ "${rc}" -ne 0 ]; then
-            if [ "${cell_rc}" -eq 0 ] || [ "${rc}" = "${FAIL_RC}" ]; then
-               cell_rc="${rc}"
-            fi
-         fi
+         ## Aggregate the cell WORST-wins, not last-wins: a real boot FAIL must never be overwritten by
+         ## a later INCONCLUSIVE (SETUP_RC) leg of the same pair (rt_rc_worst treats ANY non-0 non-SETUP
+         ## rc as FAIL, so a leg dying rc=1 is not downgraded to INCONCLUSIVE).
+         cell_rc="$(rt_rc_worst "${cell_rc}" "${rc}")"
          ## Firmware EVIDENCE per domain: detected (the imported domain's XML, via rt_vm_firmware) vs
          ## declared. A readable-but-mismatched member makes the cell a definite NON-match; the cell
          ## matches only when EVERY member was readable AND matched; incomplete evidence (a member
@@ -1823,9 +1833,7 @@ rt_lane_kvm_boot() {
       rt_publish_result "${guest}" "${version}" "${account}" boot "${cell_rc}" "${cell_shot_dir}" "${guest_expect}"
       sudo -u "${account}" -- safe-rm --recursive --force -- "${cell_shot_dir}" 2>/dev/null || true
       ## Worst-wins across firmware legs too: a FAIL leg is sticky over a later INCONCLUSIVE one.
-      if [ "${rt_effective_rc}" -ne 0 ]; then
-         { [ "${overall_rc}" -eq 0 ] || [ "${rt_effective_rc}" = "${FAIL_RC}" ]; } && overall_rc="${rt_effective_rc}"
-      fi
+      overall_rc="$(rt_rc_worst "${overall_rc}" "${rt_effective_rc}")"
    done
    return "${overall_rc}"
 }

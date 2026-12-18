@@ -453,6 +453,19 @@ FAKE_LIST_FAIL=1 VIRSH="${stub_dir}/virsh" LIBVIRT_DEFAULT_URI='qemu:///session'
 assert "domain_stopped FAILS CLOSED when the state query itself fails (keep the overlay)" test "${ds_fail}" -ne 0
 
 ## ---------------------------------------------------------------------------
+## rt_rc_worst: worst-wins verdict merge (FAIL > INCONCLUSIVE > PASS). "Is FAIL" = any non-0
+## non-SETUP_RC rc, matching image_test_verdict_from_rc -- NOT `== FAIL_RC(5)`. A leg that dies rc=1
+## is a real FAIL and must NOT be silently downgraded to INCONCLUSIVE by a later SETUP_RC leg.
+## ---------------------------------------------------------------------------
+assert "rc_worst: PASS then FAIL(5) -> FAIL(5)" test "$(rt_rc_worst 0 5)" = 5
+assert "rc_worst: PASS then INCONCLUSIVE(2) -> INCONCLUSIVE(2)" test "$(rt_rc_worst 0 2)" = 2
+assert "rc_worst: INCONCLUSIVE(2) then FAIL(5) -> FAIL(5)" test "$(rt_rc_worst 2 5)" = 5
+assert "rc_worst: INCONCLUSIVE(2) then FAIL(1) -> FAIL(1), a non-5 fail is NOT downgraded" test "$(rt_rc_worst 2 1)" = 1
+assert "rc_worst: FAIL(5) then INCONCLUSIVE(2) -> FAIL(5) sticky" test "$(rt_rc_worst 5 2)" = 5
+assert "rc_worst: FAIL(5) then PASS(0) -> FAIL(5) sticky" test "$(rt_rc_worst 5 0)" = 5
+assert "rc_worst: PASS then PASS -> PASS" test "$(rt_rc_worst 0 0)" = 0
+
+## ---------------------------------------------------------------------------
 ## coexistence: base untouched by overlay removal
 ## ---------------------------------------------------------------------------
 

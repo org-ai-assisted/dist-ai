@@ -5,10 +5,10 @@
 
 ## AI-Assisted
 
-## Image-free regression suite for the dm-smbios-reader boot harness: runs every
-## test_*.py under usr/share/dm-smbios-reader-boot-tests (dm-smbios-reader-image-test,
-## dm-smbios-reader-qemu, dm-smbios-reader-vbox, serialdrive, image_test_gc, kvm-ctl-local, ...)
-## with NO VM, root or network. This is the --core (default CI lane) sibling of the
+## Image-free regression suite for the dm-smbios-reader boot harness: runs every test_*.py AND
+## every *_test.sh under usr/share/dm-smbios-reader-boot-tests (dm-smbios-reader-image-test,
+## dm-smbios-reader-qemu, dm-smbios-reader-vbox, serialdrive, image_test_gc, kvm-ctl-local,
+## kvm-boot-ocr, target-switch, ...) with NO VM, root or network. This is the --core (default CI lane) sibling of the
 ## integration runner dm-smbios-reader-boot-tests: the integration runner needs a built
 ## image and SKIPs (exit 77) without one, so it only runs under --integration/--all and
 ## never gates a PR. These pytests DO gate a PR, so they live here, in their own core
@@ -45,8 +45,16 @@ if ! python3 -c 'import pytest' 2>/dev/null; then
   exit 1
 fi
 
-## Run every test_*.py in tests_dir so a new image-free suite is picked up by
-## placement alone -- no per-file list to keep in sync here. This is the final
-## command, so the runner's exit code IS pytest's: 0 on pass, non-zero on fail
-## (errexit propagates it), and no path to exit 77.
-python3 -m pytest -q "${tests_dir}"/test_*.py
+## Run every image-free suite in tests_dir, discovered by PLACEMENT alone -- no per-file list to
+## keep in sync, so a new suite gates by being dropped in. Both kinds run: test_*.py via pytest AND
+## *_test.sh directly (e.g. the kvm-boot-ocr OCR driver + the target-switch seam, which live here
+## beside their subjects but are NOT globbed by dm-release-run-tests' own dir). A shell suite run by
+## NO runner reads green while dead -- exactly the silent-pass this suite exists to prevent.
+rc=0
+python3 -m pytest -q "${tests_dir}"/test_*.py || rc=$?
+shopt -s nullglob
+for sh_test in "${tests_dir}"/*_test.sh; do
+   printf '%s\n' "dm-smbios-reader-unit-tests: ${sh_test##*/}"
+   bash "${sh_test}" || rc=$?
+done
+exit "${rc}"
