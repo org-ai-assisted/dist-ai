@@ -1700,11 +1700,13 @@ rt_kvm_boot_markers() {
             ## A GUI image AUTOLOGINS straight to the desktop (greetd+wlgreet, no greeter prompt), so
             ## there is no login/greeter frame to match -- the honest "desktop reached" signal is the
             ## first-boot setup-wizard-dist dialog the rendered desktop shows (shared by Kicksecure +
-            ## Whonix; each run boots a FRESH overlay, so first-boot always shows it). The old regex
-            ## matched `log ?in` against the console's "autologin:" line, capturing a console frame (or
-            ## timing out to a black frame) instead of the desktop -- it must NOT match console text.
+            ## Whonix; each run boots a FRESH overlay, so first-boot always shows it, BEFORE systemcheck
+            ## which only runs after its OK click). The regex must NOT match console text: the old
+            ## `log ?in` matched "autologin:", and a `system.?check` alternative matches the kernel
+            ## "File System Check on Root Device" line -- so a guest stuck on a FAILED root fsck would
+            ## publish as a desktop PASS. Match only the wizard title.
             label=desktop
-            regex='setup.?wizard|system.?check'
+            regex='setup.?wizard'
             ;;
       esac
    fi
@@ -1750,6 +1752,10 @@ rt_lane_kvm_boot() {
       || die "${SETUP_RC}" "no bootable disk inside '${kvm_disk}'"
 
    local overall_rc=0
+   ## A teardown that cannot confirm the guest stopped must not unlink its live disk, but it also must
+   ## not exit before the current cell's recorded failure is published + aggregated (see the die->break
+   ## below). This flag stops further boots AFTER publication, not instead of it.
+   local teardown_blocked=false
    for fw in bios efi; do
       firmware="${fw}"
       [ "${fw}" = efi ] && declared_token=EFI || declared_token=BIOS
@@ -1818,7 +1824,13 @@ rt_lane_kvm_boot() {
          if rt_kvm_domain_stopped "${account}" "${vm}"; then
             kvm_remove_overlay "${account}" "${overlay}"
          else
-            die "${SETUP_RC}" "kvm domain '${vm}' still running after teardown -- retaining overlay '${overlay}', refusing to unlink a live guest's disk"
+            ## Refusing to unlink a live guest's disk is SETUP, but reaching publication+aggregation
+            ## first is load-bearing: a boot FAIL already in cell_rc must still publish and decide the
+            ## exit, never be swallowed by an immediate die. Record SETUP worst-wins, stop, publish.
+            log error "kvm domain '${vm}' still running after teardown -- retaining overlay '${overlay}', refusing to unlink a live guest's disk"
+            cell_rc="$(rt_rc_worst "${cell_rc}" "${SETUP_RC}")"
+            teardown_blocked=true
+            break
          fi
       done
 
@@ -1840,6 +1852,9 @@ rt_lane_kvm_boot() {
       sudo -u "${account}" -- safe-rm --recursive --force -- "${cell_shot_dir}" 2>/dev/null || true
       ## Worst-wins across firmware legs too: a FAIL leg is sticky over a later INCONCLUSIVE one.
       overall_rc="$(rt_rc_worst "${overall_rc}" "${rt_effective_rc}")"
+      ## A blocked teardown stops further firmware cells -- but only now, after this cell published and
+      ## aggregated above, so its recorded failure still counts toward overall_rc.
+      [ "${teardown_blocked}" = true ] && break
    done
    return "${overall_rc}"
 }

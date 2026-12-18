@@ -72,14 +72,17 @@ run_on_exit() {
    mkdir --parents -- "${run_home}"
    touch -- "${clog}"
    if [ "${want_stuck}" = yes ]; then
-      printf '%s' "STUCK-SCREENSHOT-BYTES" > "${run_home}/dm-calamares-install-stuck.png"
+      ## Per-domain name: on_exit reads ${me}-${vm}-stuck.png, the SAME path gui_wait_for writes the
+      ## failure frame to (vm is the single calamares domain) -- the flat ${me}-stuck.png would be
+      ## read by neither.
+      printf '%s' "STUCK-SCREENSHOT-BYTES" > "${run_home}/dm-calamares-install-vm-under-test-stuck.png"
    fi
    ## on_exit reads these as globals via dynamic scope -- shellcheck cannot see the
    ## use through the eval'd function, hence SC2034. The subshell inherits them and
    ## on_exit's final 'exit' terminates only that subshell. shot_dir is the milestone
    ## "full story" dir (empty for the single-shot cases).
    # shellcheck disable=SC2034
-   local me='dm-calamares-install' shot="${shot_arg}" check_log="${clog}" \
+   local me='dm-calamares-install' vm='vm-under-test' shot="${shot_arg}" check_log="${clog}" \
       shot_dir="${shot_dir_arg}" vm_started='false' VBOXMANAGE=':' HOME="${run_home}"
    (
       ## Set $? to the simulated run rc that on_exit reads as 'local rc=$?'.
@@ -127,10 +130,10 @@ check "rc 0 writes no note" "$(run_on_exit 0 '' no)" 'empty'
 story_home="${workdir}/story_home"
 story_dir="${story_home}/shots"
 mkdir --parents -- "${story_dir}"
-printf '%s' "STUCK" > "${story_home}/dm-calamares-install-stuck.png"
+printf '%s' "STUCK" > "${story_home}/dm-calamares-install-vm-under-test-stuck.png"
 (
    # shellcheck disable=SC2034
-   me='dm-calamares-install' shot='' check_log="${workdir}/story_clog" \
+   me='dm-calamares-install' vm='vm-under-test' shot='' check_log="${workdir}/story_clog" \
       shot_dir="${story_dir}" vm_started='false' VBOXMANAGE=':' HOME="${story_home}"
    touch -- "${check_log}"
    ( exit 5 )

@@ -154,14 +154,17 @@ kvm_ingest_extract() {
          fi
       fi
    fi
-   chmod a+rx -- "${dir}" || return 2
    ## The domain XML is `virsh define`d AS THE UNPRIVILEGED ACCOUNT (sudo -u), but tar
    ## --no-same-permissions can leave it root-only (0600) under a restrictive root umask --
-   ## kvm_ingest_xml_for's `-r` check passes as ROOT yet the account then EACCES on define. Make the
-   ## shipped XMLs account-readable (a+r), on the PUBLISHED dir EVERY call (not only fresh extraction,
-   ## else a cached 0600 XML is never fixed) and RECURSIVELY (kvm_ingest_find_disk searches subdirs,
-   ## so an archive that nests members in a subdir must have its XML fixed too). ONLY *.xml -- never a
-   ## blanket chmod of extracted members (a crafted device node / setuid binary must stay private).
+   ## kvm_ingest_xml_for's `-r` check passes as ROOT yet the account then EACCES on define. On the
+   ## PUBLISHED dir EVERY call (not only fresh extraction, else a cached restrictive tree is never
+   ## fixed), make it account-accessible:
+   ##   - every DIR a+rx so the account can TRAVERSE to the members (a nested subdir created under a
+   ##     restrictive root umask is 0700; without this the a+r XML/0444 disk below it is unreachable --
+   ##     kvm_ingest_find_disk searches subdirs, so a nested layout is supported and must traverse);
+   ##   - the shipped XMLs a+r (ONLY *.xml -- never a blanket chmod of extracted members: a crafted
+   ##     device node / setuid binary must stay private; the disks get 0444 in kvm_ingest_stage_disk).
+   find "${dir}" -type d -exec chmod a+rx -- {} + || return 2
    find "${dir}" -type f -name '*.xml' -exec chmod a+r -- {} + || return 2
    printf '%s\n' "${dir}"
 }

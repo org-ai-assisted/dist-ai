@@ -44,12 +44,13 @@ gui_scan() {
 
 ## Shift-tap to keep a DPMS-blanked display awake. Backend seam: vbox replays the raw make/break
 ## pair (byte-identical to the pre-port stream); kvm presses+releases Shift by name via the shared
-## chord verb. Best-effort on kvm (a transient console-not-ready must not abort an errexit caller).
+## chord verb. Best-effort on BOTH backends: a transient console-not-ready must not abort an errexit
+## caller mid evidence-capture (the vbox branch previously propagated, losing the real timeout reason).
 gui_dpms_wake() {
    if [ "${target:-virtualbox}" = kvm ]; then
       "${GUESTCTL}" "${vm}" chord shift >/dev/null 2>&1 || true
    else
-      "${VBOXMANAGE}" controlvm "${vm}" keyboardputscancode 2a aa >/dev/null
+      "${VBOXMANAGE}" controlvm "${vm}" keyboardputscancode 2a aa >/dev/null 2>&1 || true
    fi
 }
 

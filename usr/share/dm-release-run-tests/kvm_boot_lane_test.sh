@@ -496,10 +496,13 @@ desktop_regex="${desktop_expect#*=}"
 assert "desktop milestone is labelled workstation-desktop" test "${desktop_expect%%=*}" = workstation-desktop
 assert "desktop marker MATCHES the rendered setup-wizard desktop dialog" \
    re_match "${desktop_regex}" "Whonix Setup Wizard -- The setup-wizard-dist has been successfully completed"
-assert "desktop marker also matches a systemcheck window" \
-   re_match "${desktop_regex}" "systemcheck result: SUCCESS"
 assert "desktop marker does NOT match the console autologin boot log" \
    re_nomatch "${desktop_regex}" "sysmaint-boot[954]: INFO: account 'sysmaint' autologin: 'yes'"
+## FAIL-CLOSED: the desktop marker must NOT match the kernel's root-fsck console line -- a guest
+## stuck on a FAILED root fsck prints "File System Check on Root Device", which a loose
+## `system.?check` alternative matched, publishing the stuck guest as a desktop PASS.
+assert "desktop marker does NOT match a failed root-fsck console line" \
+   re_nomatch "${desktop_regex}" "[FAILED] Failed to start systemd-fsck-root.service - File System Check on Root Device."
 interface=cli
 rt_kvm_boot_markers workstation
 cli_regex="${rt_kvm_markers[1]#*=}"
@@ -646,6 +649,34 @@ assert "pair lane still booted the Gateway (GW ok, WS failed)" \
 assert "pair FAIL cell is still PUBLISHED, not skipped (two cells)" \
    test "$(wc -l < "${lane_pub_log}")" -eq 2
 DM_KVM_BOOT_OCR="${stub_dir}/kvm-boot-ocr-stub"
+unset -f image_test_results_publish
+
+## ---------------------------------------------------------------------------
+## rt_lane_kvm_boot: a teardown that cannot confirm the guest stopped must PUBLISH the cell's recorded
+## result BEFORE stopping, never die before publication (a boot verdict must never be silently lost).
+## Canary: pre-fix the die's `exit` kills THIS test process here (asserts below never run); post-fix the
+## lane logs, records SETUP worst-wins into the cell, breaks to publication, then stops further cells.
+## ---------------------------------------------------------------------------
+
+image_test_results_publish() { printf '%s\n' "$*" >> "${lane_pub_log}"; printf '%s\n' '/pub'; }
+true >| "${lane_pub_log}"; true >| "${OCR_LOG}"
+guest='kicksecure'
+interface='cli'
+kvm_disk="${archive}"
+rt_kvm_base_dir="${base_dir}"
+## virsh reports the bios domain STILL ACTIVE after teardown -> rt_kvm_domain_stopped is false for it.
+tb_rc=0
+FAKE_ACTIVE='dist-ai-kvm-kicksecure-cli-2490-g7911fc2-bios' \
+IMAGE_BLANK_CHECK='true' IMAGE_DUP_CHECK='true' \
+   rt_lane_kvm_boot "${me_acct}" 2490-g7911fc2 >/dev/null 2>&1 || tb_rc=$?
+## The function RETURNED rather than exiting the test (pre-fix the die would have killed this process).
+assert "teardown-blocked lane returns nonzero (SETUP worst-wins), not a bare exit" test "${tb_rc}" -ne 0
+## The current (bios) cell was PUBLISHED before the stop -- a die would have pre-empted publication.
+assert "teardown-blocked lane PUBLISHED the cell before stopping (verdict not lost)" \
+   test "$(wc -l < "${lane_pub_log}")" -eq 1
+## A blocked teardown stops further firmware cells, so only the bios domain booted (no efi leg).
+assert "teardown-blocked lane stops after the first cell (one boot, no efi)" \
+   test "$(wc -l < "${OCR_LOG}")" -eq 1
 unset -f image_test_results_publish
 
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
