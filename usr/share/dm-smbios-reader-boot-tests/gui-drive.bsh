@@ -117,10 +117,13 @@ gui_save_stuck() {
 
 gui_wait_for() {
    local regex="$1" timeout="$2" what="$3" abort_regex="${4:-}" deadline text stuck
+   ## Per-DOMAIN filename: a Whonix pair (GW then WS) reuses ONE shot dir and continues past an OCR
+   ## failure, so a fixed name would let the second member overwrite the first's failure evidence.
+   ## ${vm} is unique per member (and per firmware in the kvm lane), so each stuck frame + OCR survives.
    if [ -n "${GUI_STUCK_DIR:-}" ]; then
-      stuck="${GUI_STUCK_DIR}/stuck.png"
+      stuck="${GUI_STUCK_DIR}/${vm}-stuck.png"
    else
-      stuck="${HOME}/${me}-stuck.png"
+      stuck="${HOME}/${me}-${vm}-stuck.png"
    fi
    deadline=$(( SECONDS + timeout ))
    while [ "${SECONDS}" -lt "${deadline}" ]; do

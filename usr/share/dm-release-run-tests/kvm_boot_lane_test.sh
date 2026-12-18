@@ -162,13 +162,15 @@ printf '%s\n' "$*" >> "${VIRSH_LOG}"
 sub=""; dom=""; dom_next=0
 for a in "$@"; do
   case "$a" in
-    define|domrename|start|dumpxml|destroy|undefine|domstate) [ -z "${sub}" ] && sub="$a"; dom_next=1; continue ;;
+    define|domrename|start|dumpxml|destroy|undefine|list) [ -z "${sub}" ] && sub="$a"; dom_next=1; continue ;;
   esac
   if [ "${dom_next}" = 1 ]; then dom="$a"; dom_next=0; fi
 done
-if [ "${sub}" = domstate ]; then
-  ## FAKE_DOMSTATE drives the teardown stop-gate canary; empty = not-found (undefined -> stopped).
-  printf '%s\n' "${FAKE_DOMSTATE:-}"
+if [ "${sub}" = list ]; then
+  ## Drives the teardown stop-gate canary. FAKE_LIST_FAIL=1 simulates a libvirt/connection failure
+  ## (non-zero exit -> the gate must FAIL CLOSED). Otherwise print FAKE_ACTIVE (the active domains).
+  [ -n "${FAKE_LIST_FAIL:-}" ] && exit 1
+  printf '%s\n' "${FAKE_ACTIVE:-}"
 fi
 if [ "${sub}" = dumpxml ]; then
   case "${dom}" in
@@ -426,21 +428,29 @@ assert "liveness fails closed when ps returns nothing (SETUP_RC)" test "${pe_rc}
 ## (destroy suppressed) never pulls the disk out from under a live guest.
 ## ---------------------------------------------------------------------------
 ds_run=0
-FAKE_DOMSTATE='running' VIRSH="${stub_dir}/virsh" LIBVIRT_DEFAULT_URI='qemu:///session' \
+FAKE_ACTIVE='anydom' VIRSH="${stub_dir}/virsh" LIBVIRT_DEFAULT_URI='qemu:///session' \
    rt_kvm_domain_stopped "${me_acct}" anydom || ds_run=$?
-assert "domain_stopped reports a still-running domain as NOT stopped" test "${ds_run}" -ne 0
-ds_paused=0
-FAKE_DOMSTATE='paused' VIRSH="${stub_dir}/virsh" LIBVIRT_DEFAULT_URI='qemu:///session' \
-   rt_kvm_domain_stopped "${me_acct}" anydom || ds_paused=$?
-assert "domain_stopped reports a paused domain as NOT stopped" test "${ds_paused}" -ne 0
-ds_off=0
-FAKE_DOMSTATE='shut off' VIRSH="${stub_dir}/virsh" LIBVIRT_DEFAULT_URI='qemu:///session' \
-   rt_kvm_domain_stopped "${me_acct}" anydom || ds_off=$?
-assert "domain_stopped reports a shut-off domain as stopped" test "${ds_off}" -eq 0
+assert "domain_stopped reports an ACTIVE (listed) domain as NOT stopped" test "${ds_run}" -ne 0
+ds_other=0
+FAKE_ACTIVE='othervm
+anydom
+thirdvm' VIRSH="${stub_dir}/virsh" LIBVIRT_DEFAULT_URI='qemu:///session' \
+   rt_kvm_domain_stopped "${me_acct}" anydom || ds_other=$?
+assert "domain_stopped matches the domain line-exactly among several active (not a substring)" test "${ds_other}" -ne 0
+ds_sub=0
+FAKE_ACTIVE='anydom-efi-2490' VIRSH="${stub_dir}/virsh" LIBVIRT_DEFAULT_URI='qemu:///session' \
+   rt_kvm_domain_stopped "${me_acct}" anydom || ds_sub=$?
+assert "domain_stopped does NOT false-match a different domain that merely contains the name" test "${ds_sub}" -eq 0
 ds_gone=0
-FAKE_DOMSTATE='' VIRSH="${stub_dir}/virsh" LIBVIRT_DEFAULT_URI='qemu:///session' \
+FAKE_ACTIVE='' VIRSH="${stub_dir}/virsh" LIBVIRT_DEFAULT_URI='qemu:///session' \
    rt_kvm_domain_stopped "${me_acct}" anydom || ds_gone=$?
-assert "domain_stopped treats a not-found (undefined) domain as stopped" test "${ds_gone}" -eq 0
+assert "domain_stopped treats an absent (not-listed) domain as stopped" test "${ds_gone}" -eq 0
+## FAIL CLOSED: a failed authoritative query (libvirt down) must NOT read as stopped -- else the
+## overlay is unlinked out from under a possibly-live guest.
+ds_fail=0
+FAKE_LIST_FAIL=1 VIRSH="${stub_dir}/virsh" LIBVIRT_DEFAULT_URI='qemu:///session' \
+   rt_kvm_domain_stopped "${me_acct}" anydom || ds_fail=$?
+assert "domain_stopped FAILS CLOSED when the state query itself fails (keep the overlay)" test "${ds_fail}" -ne 0
 
 ## ---------------------------------------------------------------------------
 ## coexistence: base untouched by overlay removal

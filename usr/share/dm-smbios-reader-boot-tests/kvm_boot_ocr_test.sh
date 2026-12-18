@@ -145,8 +145,9 @@ OCR_TEXT='still booting, nothing matches here' \
    DM_KVM_CTL_LOCAL="${stub_dir}/kvm-ctl-local" TESSERACT="${stub_dir}/tesseract" \
    "${driver}" --domain d --shot-dir "${work}/timeout-shots" --timeout 0 --expect 'login=login:' >/dev/null 2>&1 || to_rc=$?
 assert "driver times out to FAIL_RC when no milestone is reached" test "${to_rc}" -eq 5
-assert "timeout stuck frame is published INTO the shot dir (not \$HOME)" \
-   test -s "${work}/timeout-shots/stuck.png"
+## Per-domain filename (--domain d) so a shared shot dir cannot overwrite another member's evidence.
+assert "timeout stuck frame is published INTO the shot dir (not \$HOME), per-domain name" \
+   test -s "${work}/timeout-shots/d-stuck.png"
 
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ] || exit 1

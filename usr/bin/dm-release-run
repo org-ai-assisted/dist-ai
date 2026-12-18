@@ -1071,18 +1071,23 @@ rt_kvm_domain_teardown() {
    sudo -u "${account}" -- "${VIRSH}" --connect "${LIBVIRT_DEFAULT_URI}" undefine "${vm}" --nvram >/dev/null 2>&1 || true
 }
 
-## True (rc 0) iff the domain is confirmed STOPPED after teardown -- the LIBVIRT-authoritative view
-## (`virsh domstate`), not a process-reap race: `destroy` is synchronous, and `undefine` of a still
-## -running domain leaves a TRANSIENT domain that domstate still reports `running`/`paused`, so a
-## failed destroy is caught here. A fully torn-down domain is not found -> empty/error -> stopped.
-## Used to gate overlay removal: never unlink a writable overlay out from under a live guest.
+## True (rc 0) iff the domain is confirmed STOPPED -- gates overlay removal, so it must FAIL CLOSED:
+## a successful authoritative check must establish the domain is NOT active, or the overlay is kept.
+## `virsh list --name` prints every ACTIVE (non-shut-off) domain and exits 0; a connection/libvirt
+## failure exits NON-ZERO, which we treat as "cannot confirm stopped" -> return 1 (keep the overlay).
+## `undefine` of a still-running domain leaves a TRANSIENT domain, still listed active, so a failed
+## teardown is caught. A clean, authoritative empty/absent list is the ONLY path to "stopped" -- we
+## never infer absence from a query ERROR (an error-string parse would be fragile and could lie).
 rt_kvm_domain_stopped() {
-   local account vm state
+   local account vm active
    account="$1"
    vm="$2"
-   state="$(sudo -u "${account}" -- "${VIRSH}" --connect "${LIBVIRT_DEFAULT_URI}" domstate "${vm}" 2>/dev/null || true)"
-   case "${state}" in
-      *running* | *paused* | *"in shutdown"* | *pmsuspended*)
+   active="$(sudo -u "${account}" -- "${VIRSH}" --connect "${LIBVIRT_DEFAULT_URI}" list --name 2>/dev/null)" \
+      || return 1
+   ## Line-exact membership, pure bash (no `grep -q` pipe to SIGPIPE): the domain is active iff its
+   ## name is a whole line of the list. Domain names are [A-Za-z0-9-] (no glob metachars).
+   case $'\n'"${active}"$'\n' in
+      *$'\n'"${vm}"$'\n'*)
          return 1
          ;;
    esac
