@@ -77,34 +77,33 @@ fail() { fail_count=$(( fail_count + 1 )); printf '%s\n' "FAIL: $*" >&2; }
 ## (R-161).
 active_lines() { grep --invert-match --extended-regexp '^[[:space:]]*#' -- "$1" || true; }
 
-## True if FILE declares debsbom as a dependency token. The generated control files
-## emit one relationship entry per RFC822 continuation line (' debsbom,'), so a
-## comment-stripped line whose whole payload is the debsbom token (optional trailing
-## comma) proves the dependency is declared.
-## SCOPE (deliberate, not a gap): an existence check over the CANONICAL generated form
-## (one dep per continuation line). debsbom appears only in dist-general-cli's Depends
-## in these files, so a file-wide token match is unambiguous; the stanza-present check
-## below pins it to dist-general-cli. Whitespace-bounded whole-line match, so 'libdebsbom'
-## / 'notdebsbom' do not false-PASS. Not a deb822 parser.
-lists_debsbom_dep() {
-  grep --extended-regexp --quiet -- '^[[:space:]]+debsbom,?[[:space:]]*$' <<< "$(active_lines "$1")"
+## True if FILE references debsbom as a package token. Name-char boundaries
+## ([a-z0-9][a-z0-9+.-]) on both sides, so 'libdebsbom' / 'debsbom-extra' do not false-PASS,
+## while a bare continuation entry (' debsbom,'), a version/arch qualifier ('debsbom (>= 1)')
+## and an inline entry ('a, debsbom, b') all match. Comment lines stripped (a commented-out
+## entry declares nothing). Deliberately SIMPLE -- a file-wide token match, no deb822
+## stanza/field parsing: which field or stanza debsbom sits in (Depends vs Recommends, a
+## future reshuffle) is a risk we accept here, not a mistake worth a parser.
+value_has_debsbom() {
+  grep --extended-regexp --quiet -- '(^|[^-+.[:alnum:]])debsbom([^-+.[:alnum:]]|$)' <<< "$(active_lines "$1")"
 }
 
-## ===== 1: both shipped meta control files KEEP dist-general-cli's debsbom Depends.
-## This is the intentional policy (debsbom is mirrored into the derivative repo, so the
-## dependency is satisfiable). The stanza-present half also guards against a VACUOUS pass:
-## a renamed/empty/unparsed file must not let the Depends check pass by absence. =====
+## ===== 1: both shipped meta control files KEEP debsbom. This is the intentional policy
+## (debsbom is mirrored into the derivative repo, so the dependency is satisfiable). The
+## stanza-present half also guards against a VACUOUS pass: a renamed/empty/unparsed file must
+## not let the debsbom check pass by absence. =====
 control_keeps_debsbom_depends() {
   local f="$1" label="$2"
   if grep --extended-regexp --quiet -- '^Package:[[:space:]]*dist-general-cli[[:space:]]*$' "${f}"; then
     pass "${label}: dist-general-cli stanza present"
   else
-    fail "${label}: dist-general-cli stanza absent (renamed? the Depends check would pass vacuously)"
+    fail "${label}: dist-general-cli stanza absent (renamed? the debsbom check would pass vacuously)"
+    return
   fi
-  if lists_debsbom_dep "${f}"; then
-    pass "${label}: dist-general-cli Depends debsbom (intentional; mirrored into the derivative repo)"
+  if value_has_debsbom "${f}"; then
+    pass "${label}: dist-general-cli depends debsbom (intentional; mirrored into the derivative repo)"
   else
-    fail "${label}: dist-general-cli no longer Depends debsbom -- dropping it removes the SBOM tool from end-user apt"
+    fail "${label}: dist-general-cli no longer references debsbom -- end-user apt loses the SBOM tool"
   fi
 }
 control_keeps_debsbom_depends "${meta_control}" "kicksecure-meta-packages"
