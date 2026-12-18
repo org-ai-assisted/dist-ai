@@ -2611,6 +2611,13 @@ main() {
    rt_origin="$(rt_resolve_origin "${source_mode}" "${guest}" "${local_iso}" "${ova}")" \
       || { print_usage >&2; die "${SETUP_RC}" "invalid --source/artifact combination (source='${source_mode}' guest='${guest}' iso='${local_iso}' ova='${ova}'): --source is mandatory (official|built); official forbids --iso/--ova; kicksecure built needs --iso; whonix built needs --ova. If this lane came from vbox-image-test-run/vbox-image-test-batch and --source is MISSING entirely, your LOCAL dist-ai is likely STALE (predates mandatory --source): rebuild and 'dpkg -i' the dist-ai .deb on THIS machine -- deploy-dist-ai-to-server / boot-durable-deb refresh the server / boot cache, NOT the running local /usr/bin that emits the lanes"; }
 
+   ## A BUILT image carries debsbom (the deb.kicksecure.com mirror is a future release for
+   ## official downloads), so a built lane opts the Calamares / whonix-pair battery into
+   ## check 9 (debsbom SBOM) via this env seam. Official lanes leave it unset and skip it.
+   if [ "${rt_origin}" = 'built' ]; then
+      rt_session_env+=("RELEASE_CHECK_SBOM=1")
+   fi
+
    if [ "${rt_origin}" = 'built' ] && [ "${guest}" = 'kicksecure' ]; then
       ## Built-ISO lane (kicksecure): no download. A disposable eph-inst-kicksecure-built
       ## account installs it; the version is a results-matrix LABEL only (git-describe, not a

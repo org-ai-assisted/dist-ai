@@ -1120,6 +1120,13 @@ source "${lib_base}/vbox-session.bsh"
 ## RELEASE_CHECK_*). Leak mode does not use them, but sourcing is define-only + cheap.
 # shellcheck source=./usr/share/dm-smbios-reader-boot-tests/release-checks.bsh
 source "${lib_base}/release-checks.bsh"
+
+## A BUILT pair (dm-release-run --source built exports RELEASE_CHECK_SBOM=1) asserts the
+## debsbom SBOM invariant too (check 9, in the functional battery). An official downloaded
+## release predates the deb.kicksecure.com debsbom mirror, so it opts out.
+if [ "${RELEASE_CHECK_SBOM:-}" = '1' ]; then
+   release_check_enable_sbom
+fi
 # shellcheck source=./usr/share/dm-smbios-reader-boot-tests/ocr-session.bsh
 source "${lib_base}/ocr-session.bsh"
 ## Local apt sources deb822 generators, sourced host-side ONLY for the --local-repo lane;

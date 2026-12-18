@@ -1162,6 +1162,13 @@ fi
 # shellcheck source=./usr/share/dm-smbios-reader-boot-tests/release-checks.bsh
 source "${release_checks_lib}"
 
+## A BUILT image (dm-release-run --source built exports RELEASE_CHECK_SBOM=1) asserts the
+## debsbom SBOM invariant too (check 9). An official downloaded release predates the
+## deb.kicksecure.com debsbom mirror, so it opts out (release_check_enable_sbom's WHY).
+if [ "${RELEASE_CHECK_SBOM:-}" = '1' ]; then
+   release_check_enable_sbom
+fi
+
 ## grub-boot-select.bsh: the single-source offline GRUB boot-mode selector
 ## (installed_disk_path + select_installed_sysmaint_offline), shared with
 ## dm-upgrade-regression's vbox-session.bsh and dm-whonix-pair so every lane drives the

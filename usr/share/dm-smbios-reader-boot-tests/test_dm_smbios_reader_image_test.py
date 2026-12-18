@@ -1088,6 +1088,50 @@ def test_release_check8_no_firmware_masking():
     assert cmd == base, cmd
 
 
+def _order_after(*calls):
+    ## Source the REAL registry, run the given helper call(s), print the resulting
+    ## RELEASE_CHECK_ORDER -- so the test tracks the single source, never a copy.
+    body = '; '.join([f'source "{RELEASE_CHECKS_BSH}"', *calls,
+                      'printf "%s\\n" "${RELEASE_CHECK_ORDER[*]}"'])
+    out = subprocess.run(['bash', '-c', body],
+                         capture_output=True, text=True, check=True)
+    return out.stdout.strip()
+
+
+def _release_check_session(num):
+    script = (f'source "{RELEASE_CHECKS_BSH}"; '
+              f'printf "%s" "${{RELEASE_CHECK_SESSION[{int(num)}]}}"')
+    return subprocess.run(['bash', '-c', script],
+                          capture_output=True, text=True, check=True).stdout
+
+
+def test_release_check9_sbom_opt_in():
+    ## Check 9 (debsbom SBOM) is NOT in the base battery: debsbom is a system invariant
+    ## (dist-general-cli hard-depends it; derivative-sbom relies on it) but ships only in
+    ## images built from the current tree until a release carries the deb.kicksecure.com
+    ## mirror, so only a BUILT-image lane opts it in via release_check_enable_sbom. An
+    ## official downloaded release predates the mirror and must not red check 9.
+    base = _order_after().split()
+    assert base == ['1', '5', '6', '4', '8', '2', '3'], base
+    assert '9' not in base, base
+    ## Opt-in splices 9 into the USER group, before the single user->sysmaint transition.
+    enabled = _order_after('release_check_enable_sbom').split()
+    assert enabled == ['1', '5', '6', '4', '8', '9', '2', '3'], enabled
+    ## The driver requires all user checks before any sysmaint check. 9 is a user check,
+    ## so it MUST land before the first sysmaint one (else the battery rejects the
+    ## sysmaint->user transition). Canary: splice-at-end would put 9 after 2/3 and fail.
+    first_sysmaint = next(i for i, n in enumerate(enabled) if n in ('2', '3'))
+    assert enabled.index('9') < first_sysmaint, enabled
+    assert _release_check_session(9).strip() == 'user', 'check 9 must run in the user session'
+    ## Idempotent: a second opt-in does not duplicate 9.
+    twice = _order_after('release_check_enable_sbom', 'release_check_enable_sbom').split()
+    assert twice == enabled, twice
+    ## Check 9 asserts debsbom is installed AND derivative-sbom emits a non-empty SBOM.
+    cmd9 = _release_check_cmds()[9]
+    assert 'dpkg -s debsbom' in cmd9, cmd9
+    assert 'derivative-sbom' in cmd9, cmd9
+
+
 ## --- target selection (public --target {auto,kvm,virtualbox}; internal resolve_backend) ---
 
 def test_resolve_backend_explicit_qemu():
