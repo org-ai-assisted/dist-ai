@@ -206,18 +206,22 @@ def _gunzip(data: bytes) -> bytes:
 
 def _normalize(raw: bytes, path: Path) -> tuple[bytes | None, str | None]:
     """Decompress .svgz, reject non-UTF-8/NUL/gzip-broken input. (data, None) or (None, reason)."""
+    # Fail closed on RAW size BEFORE decompression. scan_svg reads only cap+1 bytes, so > cap means
+    # the file is over-size: reject it. Checking raw (not the decompressed len) is load-bearing for
+    # the multi-member .svgz guard -- a first gzip member ending exactly on the cap+1 read boundary
+    # would otherwise look like a complete single member (_gunzip sees eof, empty unused_data) and
+    # hide a trailing malicious member. A file of <= cap bytes hit EOF, so _gunzip sees every byte
+    # and its unused_data / truncation checks stay intact. (Bounds both the big-file memory-DoS and
+    # this bounded-read bypass in one check.)
+    if len(raw) > _MAX_SVG_BYTES:
+        return None, (f"SVG exceeds the {_MAX_SVG_BYTES}-byte cap (oversize, or a multi-member "
+                      ".svgz whose first member fills the read) -- refused before decompression")
     data = raw
     if path.suffix.lower() == ".svgz" or data[:2] == b"\x1f\x8b":
         try:
             data = _gunzip(data)
         except Exception as exc:  # noqa: BLE001 -- any decompress failure/oversize is a reject
             return None, f"unreadable or oversized gzip (.svgz): {type(exc).__name__}"
-    if len(data) > _MAX_SVG_BYTES:
-        # Fail closed BEFORE _safe_fromstring: a huge SVG explodes into millions of Element
-        # objects -> memory-DoS. The .svgz path is already bounded by _gunzip; this covers plain
-        # .svg (and is a cheap belt-and-suspenders for the decompressed case).
-        return None, (f"SVG is {len(data)} bytes (> {_MAX_SVG_BYTES} cap); an XML parse of an "
-                      "SVG this large exhausts memory -- refused")
     if b"\x00" in data:
         # UTF-16/UTF-32 (or binary): the raw-text checks below cannot see its markup, so refuse.
         return None, "contains NUL bytes (non-UTF-8 encoding such as UTF-16/32) -- refused"

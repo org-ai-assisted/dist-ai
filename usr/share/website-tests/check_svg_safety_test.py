@@ -226,6 +226,28 @@ def run() -> int:
         ck(any("forbidden XML construct" in i or "DTD" in i for i in _ali),
            f"internal DTD subset refused (forbid_dtd): {_ali}")
 
+        # Bounded-read regression: a multi-member .svgz whose FIRST member is exactly the read cap
+        # (_MAX_SVG_BYTES + 1 bytes, padded via an FCOMMENT) must NOT hide a trailing malicious
+        # member. The bounded read stops on the member boundary, so a raw-size reject BEFORE
+        # decompression is required -- else _gunzip sees a "complete single member" (eof, empty
+        # unused_data) and returns the file clean. (RED on the bounded-read commit before the raw
+        # check: scan_svg returned [].)
+        import struct
+        import zlib as _zlib
+        _clean = b'<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>'
+        _co = _zlib.compressobj(9, _zlib.DEFLATED, -_zlib.MAX_WBITS)
+        _defl = _co.compress(_clean) + _co.flush()
+        _trail = struct.pack("<II", _zlib.crc32(_clean) & 0xffffffff, len(_clean) & 0xffffffff)
+        _clen = (svgsafe._MAX_SVG_BYTES + 1) - 10 - 1 - len(_defl) - 8
+        _m1 = (bytes([0x1f, 0x8b, 0x08, 0x10, 0, 0, 0, 0, 0, 0xff])
+               + b"A" * _clen + b"\x00" + _defl + _trail)
+        ck(len(_m1) == svgsafe._MAX_SVG_BYTES + 1, "boundary fixture member1 is exactly cap+1")
+        _m2 = gzip.compress(b'<svg xmlns="http://www.w3.org/2000/svg"><script>x</script></svg>')
+        boundary = root / "boundary.svgz"
+        boundary.write_bytes(_m1 + _m2)
+        _bmi = svgsafe.scan_svg(boundary)
+        ck(_bmi != [], f"boundary-aligned multi-member .svgz refused, not clean: {_bmi}")
+
     # Discovery: case-variant .SVG and .svgz in a directory must BOTH be found (not skipped),
     # so main() returns 1 (not "0 SVG(s) clean").
     with tempfile.TemporaryDirectory() as d:
