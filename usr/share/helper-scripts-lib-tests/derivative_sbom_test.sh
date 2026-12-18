@@ -94,35 +94,20 @@ check "derivative_sbom_identity defined"  "$(type -t derivative_sbom_identity)" 
 check "derivative_sbom_serial defined"    "$(type -t derivative_sbom_serial)"   "function"
 check "derivative_sbom_generate defined"  "$(type -t derivative_sbom_generate)" "function"
 
-## ===== missing debsbom binary: fail loud, not a bare 'command not found' =====
-## The build installs debsbom into the image; if that regresses, the SBOM hook
-## must REFUSE (return nonzero) with a clear, debsbom-named message rather than
-## abort mid-run on bash's 127 'command not found'. An empty PATH makes debsbom
-## unresolvable (the guard fires before any other tool is needed).
-##
-## The guard must RETURN, not exit: an exit would abort the whole build. A plain
-## command substitution cannot tell the two apart -- a subshell 'exit' and a
-## 'return' both just end the subshell with the same status. So run the guard in
-## its own subshell and write a RETURNED sentinel AFTER the call: a return reaches
-## it, an exit terminates the subshell first and leaves it absent.
+## ===== missing debsbom binary =====
+## debsbom is assumed always present: an enabled Debian Backports repo is a
+## mandatory part of a Kicksecure system and dist-general-cli depends on it, so
+## derivative-sbom carries NO graceful missing-debsbom path (no clear-message
+## refusal, no return contract) -- if it is somehow absent, generate just fails
+## nonzero. Assert that invariant only. Run in a subshell so a possible 'exit'
+## does not abort the test.
 emptypath="${test_dir}/empty-path"
 mkdir --parents -- "${emptypath}"
-returned_sentinel="${test_dir}/sbom-guard-returned"
 nodebsbom_rc=0
-nodebsbom_err="$(
-   PATH="${emptypath}" derivative_sbom_generate /dev/null "" 2>&1 >/dev/null
-   st=$?
-   printf '%s' RETURNED > "${returned_sentinel}"
-   exit "${st}"
-)" || nodebsbom_rc=$?
-check "missing debsbom: generate exits nonzero" \
+( PATH="${emptypath}" derivative_sbom_generate /dev/null "" ) >/dev/null 2>&1 \
+   || nodebsbom_rc=$?
+check "missing debsbom: generate fails nonzero" \
    "$(if [ "${nodebsbom_rc}" -ne 0 ]; then printf '%s' nonzero; else printf '%s' zero; fi)" "nonzero"
-check "missing debsbom: guard RETURNS (does not exit), so the build can continue" \
-   "$(if [ -f "${returned_sentinel}" ]; then printf '%s' returned; else printf '%s' exited; fi)" "returned"
-check "missing debsbom: error message names debsbom" \
-   "$(if [[ "${nodebsbom_err}" == *debsbom* ]]; then printf '%s' named; else printf '%s' silent; fi)" "named"
-check "missing debsbom: clear message, not a bare 'command not found'" \
-   "$(if [[ "${nodebsbom_err}" == *"command not found"* ]]; then printf '%s' bare; else printf '%s' clear; fi)" "clear"
 
 ## ===== derivative_sbom_identity: the marker discriminator =====
 etc="${test_dir}/etc"
@@ -172,38 +157,19 @@ check "serial: differs for a different identity" "$(if [ "${s1}" != "${s3}" ]; t
 check "serial: differs for a different timestamp" "$(if [ "${s1}" != "${s4}" ]; then printf '%s' diff; else printf '%s' same; fi)" "diff"
 check "serial: UUID shape" "$(printf '%s' "${s1}" | grep -cE '^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}$')" "1"
 
-## Regression: the serial must need NO uuidgen. uuid-runtime is not a dependency
-## of helper-scripts and is absent from the CI runner, so a uuidgen-based serial
-## aborts the subject (#derivative-sbom uuidgen: command not found). Point PATH at
-## a uuidgen shim that RECORDS any invocation and fails like an absent binary; the
-## REAL function must return the correct uuid5 (computed in Python), exit 0, and
-## never touch the shim -- so the contract "never shells out to uuidgen" is
-## asserted directly, not merely inferred from the output. The pinned value equals
-## 'uuidgen --sha1 --namespace @url --name <name>' for these inputs, so output is
-## unchanged from the old uuidgen implementation.
-nouuid="${test_dir}/nouuidbin"
-mkdir --parents -- "${nouuid}"
-uuidgen_marker="${test_dir}/uuidgen-invoked"
-## Unquoted heredoc so the shim bakes in the absolute marker path.
-cat > "${nouuid}/uuidgen" <<EOF
-#!/bin/bash
-touch -- "${uuidgen_marker}"
-printf '%s\n' "uuidgen: simulated absent (regression canary)" >&2
-exit 127
-EOF
-chmod +x -- "${nouuid}/uuidgen"
-## Prefix-env PATH (not an exported PATH in a subshell) scopes the shim to this
-## one call without a subshell modification that shellcheck would flag (SC2030).
-serial_no_uuidgen_rc=0
-serial_no_uuidgen="$(PATH="${nouuid}:${PATH}" \
-   derivative_sbom_serial Kicksecure 18 amd64 "2024-04-05T19:34:38+00:00")" \
-   || serial_no_uuidgen_rc=$?
-check "serial: computed without uuidgen (uuid5 in python, not uuid-runtime)" \
-   "${serial_no_uuidgen}" "17db1f7c-c9f0-5969-b4cf-6f1b45e3b909"
-check "serial: the no-uuidgen call succeeds (exit 0)" \
-   "${serial_no_uuidgen_rc}" "0"
-check "serial: uuidgen never invoked (shim marker absent)" \
-   "$(if [ -e "${uuidgen_marker}" ]; then printf '%s' present; else printf '%s' absent; fi)" "absent"
+## derivative_sbom_serial shells out to 'uuidgen --sha1 --namespace @url --name'
+## (uuid-runtime) by the subject's design -- a hard dependency, not optional: its
+## absence is an environment bug, not a skip (dist-ai convention; uuid-runtime is
+## in the helper-scripts consumer apt set). Known-value check against the real
+## uuidgen: the pin equals its --sha1 output for the inputs below.
+## 'has' comes from the sourced subject (it sources has.bsh).
+if ! has uuidgen; then
+   printf '%s\n' "FATAL: uuidgen (uuid-runtime) not on PATH -- a required dependency of derivative-sbom" >&2
+   exit 1
+fi
+serial_known="$(derivative_sbom_serial Kicksecure 18 amd64 "2024-04-05T19:34:38+00:00")"
+check "serial: matches uuidgen --sha1 for the pinned inputs" \
+   "${serial_known}" "17db1f7c-c9f0-5969-b4cf-6f1b45e3b909"
 
 ## ===== derivative_sbom_generate: the debsbom invocation (debsbom stubbed) =====
 ## debsbom's own --out appends '.cdx.json', so the wrapper always calls it with
