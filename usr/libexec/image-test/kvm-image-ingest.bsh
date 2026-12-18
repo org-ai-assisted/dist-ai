@@ -42,15 +42,46 @@ kvm_image_self_contained_bin() {
    fi
 }
 
-## Decompress ARCHIVE (*.qcow2.libvirt.xz) into BASE_DIR as a read-only, account-READABLE qcow2
-## base. Idempotent: an already-staged base of non-zero size is reused (a frozen build is
-## immutable, so a present base is the same base). Keeps the compressed original (xz -k). Prints
-## the base path. Runs as root (the caller is root); the base is left root-owned + world-readable
-## so the unprivileged KVM account can open it as a backing file but never write it.
+## Map a disk path to the qemu format to PIN for it, by extension. A derivative-maker libvirt image
+## ships either a qcow2 or a raw inner disk; the producer-chosen extension is authoritative. Pinning
+## the format (never auto-probe) stops a crafted header redirecting a backing/data ref at a host file.
+kvm_image_format_for() {
+   case "$1" in
+      *.qcow2)
+         printf '%s\n' qcow2
+         ;;
+      *.raw)
+         printf '%s\n' raw
+         ;;
+      *)
+         printf '%s\n' "kvm_image_format_for: cannot determine format (expected *.qcow2|*.raw): $1" >&2
+         return 2
+         ;;
+   esac
+}
+
+## Pick the single inner disk from an extracted image dir: first *.qcow2/*.raw by sorted name (the
+## same selection dm-smbios-reader-boot-run makes). Prints the path; non-zero when none is present.
+kvm_ingest_find_disk() {
+   local dir list disk
+   dir="$1"
+   list="$(find "${dir}" -type f \( -name '*.qcow2' -o -name '*.raw' \) | LC_ALL=C sort)"
+   disk="${list%%$'\n'*}"
+   [ -n "${disk}" ] || return 1
+   printf '%s\n' "${disk}"
+}
+
+## Extract ARCHIVE into a per-image subdir of BASE_DIR and stage the inner disk as a read-only,
+## account-READABLE base. A *.qcow2.libvirt.xz is a TAR.xz (not a bare xz-compressed disk): it packs
+## the disk beside a libvirt domain XML + license files, so it is UNPACKED with tar and the inner
+## *.qcow2/*.raw disk is selected -- exactly as dm-smbios-reader-boot-run does. Idempotent: an
+## already-extracted inner disk is reused (a frozen build is immutable). Runs as root (the caller is
+## root); the base is left root-owned + world-readable so the unprivileged KVM account can open it as
+## a backing file but never write it. Prints the inner disk (base) path.
 ##   $1 ARCHIVE  absolute path to the *.qcow2.libvirt.xz
-##   $2 BASE_DIR directory to stage the base into (created a+rX)
+##   $2 BASE_DIR parent directory to stage the per-image base subdir into (created a+rX)
 kvm_ingest_base() {
-   local archive base_dir base
+   local archive base_dir stem dir base fmt probe
    archive="$1"
    base_dir="$2"
    if [ -z "${archive}" ]; then
@@ -74,31 +105,34 @@ kvm_ingest_base() {
       return 2
    fi
 
-   mkdir --parents -- "${base_dir}" || return 2
-   ## base = the archive basename minus the .xz suffix (a plain *.qcow2.libvirt, which IS a qcow2).
-   local name
-   name="$(basename -- "${archive}")"
-   base="${base_dir}/${name%.xz}"
+   stem="$(basename -- "${archive}")"
+   stem="${stem%.qcow2.libvirt.xz}"
+   dir="${base_dir}/${stem}"
+   mkdir --parents -- "${dir}" || return 2
 
-   if [ ! -s "${base}" ]; then
-      ## -k keeps the compressed original; -c + redirect writes the decompressed base to the exact
-      ## staged path (xz -d would place it beside the source, inside admin's 0700 home).
-      if ! "${XZ:-xz}" --decompress --keep --stdout -- "${archive}" > "${base}"; then
-         printf '%s\n' "kvm_ingest_base: xz decompress failed: ${archive}" >&2
-         safe-rm --force -- "${base}" 2>/dev/null || true
+   ## Reuse an already-extracted inner disk (immutable frozen build); else unpack the tar.xz.
+   base="$(kvm_ingest_find_disk "${dir}")" || base=""
+   if [ -z "${base}" ]; then
+      if ! "${TAR:-tar}" --extract --xz --file "${archive}" --directory "${dir}"; then
+         printf '%s\n' "kvm_ingest_base: tar extract failed: ${archive}" >&2
          return 2
       fi
+      base="$(kvm_ingest_find_disk "${dir}")" || {
+         printf '%s\n' "kvm_ingest_base: no *.qcow2/*.raw disk inside ${archive}" >&2
+         return 2
+      }
    fi
+
+   fmt="$(kvm_image_format_for "${base}")" || return 2
    ## Read-only base, world-readable so the KVM account can open it as a backing file.
    chmod 0444 -- "${base}" || return 2
-   chmod a+rx -- "${base_dir}" || return 2
+   chmod a+rx -- "${base_dir}" "${dir}" || return 2
 
-   ## A crafted base whose header points a data-file / nested backing at a host path would be
-   ## opened by qemu-nbd/qemu as the account; refuse anything not self-contained (no allowed
-   ## backing -- a base must reference only itself).
-   local probe
+   ## A crafted base whose header points a data-file / nested backing at a host path would be opened
+   ## by qemu-nbd/qemu as the account; refuse anything not self-contained (no allowed backing -- a
+   ## base must reference only itself), interpreting it strictly as its pinned format.
    probe="$(kvm_image_self_contained_bin)"
-   if ! "${probe}" "${base}" qcow2; then
+   if ! "${probe}" "${base}" "${fmt}"; then
       printf '%s\n' "kvm_ingest_base: base is not self-contained (external backing/data ref): ${base}" >&2
       return 2
    fi
@@ -114,7 +148,7 @@ kvm_ingest_base() {
 ##   $3 OVERLAY_DIR account-writable dir to hold the overlay (created as the account)
 ##   $4 NAME        the domain name (overlay basename)
 kvm_make_overlay() {
-   local base account overlay_dir name overlay probe
+   local base account overlay_dir name overlay probe basefmt
    base="$1"
    account="$2"
    overlay_dir="$3"
@@ -123,6 +157,7 @@ kvm_make_overlay() {
       printf '%s\n' "kvm_make_overlay: usage BASE ACCOUNT OVERLAY_DIR NAME" >&2
       return 2
    fi
+   basefmt="$(kvm_image_format_for "${base}")" || return 2
    if ! sudo -u "${account}" -- test -r "${base}"; then
       printf '%s\n' "kvm_make_overlay: base not readable by '${account}': ${base}" >&2
       return 2
@@ -130,9 +165,9 @@ kvm_make_overlay() {
    sudo -u "${account}" -- mkdir --parents -- "${overlay_dir}" || return 2
    overlay="${overlay_dir}/${name}.overlay.qcow2"
    ## Drop any stale overlay for this exact name first (idempotent re-provision), then create a
-   ## fresh one. Both -f (overlay) and -F (backing) formats are PINNED.
+   ## fresh one. Both -f (overlay, always qcow2) and -F (backing, the base's pinned format) are set.
    sudo -u "${account}" -- safe-rm --force -- "${overlay}" 2>/dev/null || true
-   if ! sudo -u "${account}" -- "${QEMU_IMG:-qemu-img}" create -f qcow2 -b "${base}" -F qcow2 -- "${overlay}" >/dev/null; then
+   if ! sudo -u "${account}" -- "${QEMU_IMG:-qemu-img}" create -f qcow2 -b "${base}" -F "${basefmt}" -- "${overlay}" >/dev/null; then
       printf '%s\n' "kvm_make_overlay: qemu-img create failed for '${overlay}' over '${base}'" >&2
       return 2
    fi

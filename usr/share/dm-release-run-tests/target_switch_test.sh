@@ -255,7 +255,7 @@ coreboot_rom=''
 ## ---------------------------------------------------------------------------
 
 ## -- single-image IMPORT (kvm): the under-construction gate is GONE. A non-*.qcow2.libvirt.xz
-##    archive is rejected by the ingest (SETUP_RC); the full happy path (xz/qemu-img/virt-install
+##    archive is rejected by the ingest (SETUP_RC); the full happy path (tar/qemu-img/virt-install
 ##    stubs, both firmware legs, overlay) is kvm_boot_lane_test.sh.
 target='kvm'
 imp_rc=0; imp_out=''

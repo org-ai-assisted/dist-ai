@@ -6,7 +6,7 @@
 ## AI-Assisted
 
 ## Pins the native-KVM disk-image boot producer (dm-release-run + kvm-image-ingest.bsh):
-##   - kvm_ingest_base: decompresses a *.qcow2.libvirt.xz into a read-only (0444) base, rejects a
+##   - kvm_ingest_base: untars a *.qcow2.libvirt.xz, stages the inner disk as a read-only (0444) base, rejects a
 ##     wrong extension / unreadable archive, and asserts the base is self-contained.
 ##   - kvm_make_overlay: qemu-img create -f qcow2 -b BASE -F qcow2 AS THE ACCOUNT; the base is
 ##     opened ONLY as a backing file (never rw); the overlay is probed self-contained over the base.
@@ -17,7 +17,7 @@
 ##   - rt_kvm_host_liveness: requires the HOST pid namespace (systemd PID1) and refuses a
 ##     process-wide domain-NAME clash (a stubbed ps reporting the name).
 ##   - base is UNTOUCHED by overlay create + removal (coexistence invariant).
-## Sources the REAL script define-only (EOF guard); no VM, no root, no network -- xz/qemu-img/
+## Sources the REAL script define-only (EOF guard); no VM, no root, no network -- tar/qemu-img/
 ## virt-install/qemu-image-self-contained/sudo/ps are RECORDING stubs on PATH.
 
 ## style-ok: R-003 -- 3-space indent to match the existing dm-release-run-tests siblings.
@@ -67,10 +67,10 @@ stub_dir="${work}/bin"
 install -d -- "${stub_dir}"
 export QEMU_IMG_LOG="${work}/qemu-img.log"
 export VIRT_INSTALL_LOG="${work}/virt-install.log"
-export XZ_LOG="${work}/xz.log"
+export TAR_LOG="${work}/tar.log"
 export PROBE_LOG="${work}/probe.log"
 export PS_RESPONSE="${work}/ps.response"
-true >| "${QEMU_IMG_LOG}"; true >| "${VIRT_INSTALL_LOG}"; true >| "${XZ_LOG}"
+true >| "${QEMU_IMG_LOG}"; true >| "${VIRT_INSTALL_LOG}"; true >| "${TAR_LOG}"
 true >| "${PROBE_LOG}"; true >| "${PS_RESPONSE}"
 
 ## sudo: drop `-u <user>` and a leading `--`, run the rest as THIS user (no root needed). Records
@@ -87,13 +87,25 @@ done
 exec "${args[@]}" "$@"
 EOF
 
-## xz: honor --decompress --keep --stdout -- ARCHIVE by emitting fake qcow2 bytes to stdout (the
-## lib redirects it into the base path). Records the archive it was asked to decompress.
-cat > "${stub_dir}/xz" <<'EOF'
+## tar: honor --extract --xz --file ARCHIVE --directory DIR by unpacking a FAKE inner tree into DIR
+## -- a *.qcow2.libvirt.xz is a tar.xz holding the disk beside a libvirt XML + license files, so the
+## stub mirrors that shape (license, xml, and the actual disk.qcow2 the lib selects). Records argv.
+cat > "${stub_dir}/tar" <<'EOF'
 #!/bin/bash
-printf '%s\n' "$*" >> "${XZ_LOG}"
-printf '%s' 'QFI'
-printf '\xfb\x00\x00\x00'
+printf '%s\n' "$*" >> "${TAR_LOG}"
+dir=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --directory) dir="$2"; shift 2 ;;
+    --file) shift 2 ;;
+    *) shift ;;
+  esac
+done
+[ -n "${dir}" ] || exit 2
+printf '%s\n' 'license' > "${dir}/LICENSE_AGREEMENT"
+printf '%s\n' '<domain/>' > "${dir}/image.xml"
+{ printf '%s' 'QFI'; printf '\xfb\x00\x00\x00'; } > "${dir}/disk.qcow2"
+exit 0
 EOF
 
 ## qemu-img: record argv; CREATE the overlay file named after the trailing `--` arg so downstream
@@ -131,7 +143,7 @@ EOF
 chmod +x "${stub_dir}"/*
 export PATH="${stub_dir}:${PATH}"
 ## Point the lib's overridable binaries + probe at the stubs.
-export XZ="${stub_dir}/xz"
+export TAR="${stub_dir}/tar"
 export QEMU_IMG="${stub_dir}/qemu-img"
 export VIRT_INSTALL="${stub_dir}/virt-install"
 export QEMU_IMAGE_SELF_CONTAINED="${stub_dir}/qemu-image-self-contained"
@@ -147,27 +159,29 @@ install -d -- "${overlay_dir}"
 ## kvm_ingest_base
 ## ---------------------------------------------------------------------------
 
-## wrong extension is rejected (rc 2), before any xz.
+## wrong extension is rejected (rc 2), before any tar.
 ib_rc=0
 kvm_ingest_base "${work}/notadisk.img" "${base_dir}" >/dev/null 2>&1 || ib_rc=$?
 assert "ingest rejects a non-.qcow2.libvirt.xz archive (rc 2)" test "${ib_rc}" -eq 2
 
-## happy path: prints the base path, decompresses via xz, probes self-contained.
+## happy path: unpacks the tar.xz into a per-image subdir, selects the inner *.qcow2 disk as the
+## base, probes it self-contained as its pinned (qcow2) format.
 base="$(kvm_ingest_base "${archive}" "${base_dir}")"
-assert "ingest returns a base under base_dir" test "${base}" = "${base_dir}/kicksecure-cli.qcow2.libvirt"
+assert "ingest returns the inner disk under a per-image subdir" \
+   test "${base}" = "${base_dir}/kicksecure-cli/disk.qcow2"
 assert "ingest created the base file" test -s "${base}"
-assert "ingest invoked xz --decompress on the archive" \
-   grep --quiet --fixed-strings -- "--decompress --keep --stdout -- ${archive}" "${XZ_LOG}"
+assert "ingest invoked tar --extract --xz on the archive" \
+   grep --quiet --fixed-strings -- "--extract --xz --file ${archive}" "${TAR_LOG}"
 ## base is READ-ONLY (0444) -- a writer can only open it as a backing file.
 assert "ingest left the base mode 0444 (read-only)" test "$(stat -c '%a' -- "${base}")" = '444'
-assert "ingest probed the base self-contained (qcow2)" \
+assert "ingest probed the inner disk self-contained (qcow2)" \
    grep --quiet --fixed-strings -- "${base} qcow2" "${PROBE_LOG}"
 
-## idempotent: a second ingest reuses the base without re-running xz.
-true >| "${XZ_LOG}"
+## idempotent: a second ingest reuses the extracted inner disk without re-running tar.
+true >| "${TAR_LOG}"
 base2="$(kvm_ingest_base "${archive}" "${base_dir}")"
 assert "ingest is idempotent (same base path)" test "${base2}" = "${base}"
-assert "ingest reuse does NOT re-run xz" test ! -s "${XZ_LOG}"
+assert "ingest reuse does NOT re-run tar" test ! -s "${TAR_LOG}"
 
 ## ---------------------------------------------------------------------------
 ## kvm_make_overlay
