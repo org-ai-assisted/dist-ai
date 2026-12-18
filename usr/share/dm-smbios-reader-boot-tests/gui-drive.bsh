@@ -109,33 +109,34 @@ gui_ocr() {
 ## inspection; unset = a throwaway under $HOME (the original behaviour). Best-effort throughout.
 gui_save_stuck() {
    local path="$1"
-   ## Wake the display FIRST: the poll loop wakes each round, but the terminal timeout/abort capture
-   ## happens AFTER a 10s sleep, long enough for a DPMS/console blank to re-arm -- without this the
-   ## failure evidence lands uniform-black (an lxqt first-boot desktop did exactly that).
-   gui_dpms_wake
-   "${GUESTCTL}" "${vm}" shot "${path}" >/dev/null 2>&1 || true
-   ## If the fresh recapture FAILED (no ${path}) but the last-polled frame is still on disk, repurpose
-   ## THAT as the stuck evidence: the poll loop's final frame IS the stuck screen, only under the
-   ## current milestone's name. Moving it to ${path} preserves the evidence AND clears the un-reached
-   ## NN-<label>.png name -- so a recapture failure never both loses the only frame and leaves it
-   ## mislabelled as reached. A SUCCEEDED recapture makes ${path} non-empty, so this is skipped and
-   ## the milestone frame is dropped below instead.
-   if [ ! -s "${path}" ] && [ -n "${GUI_LAST_SHOT:-}" ] && [ -s "${GUI_LAST_SHOT}" ] \
-      && [ "${GUI_LAST_SHOT}" != "${path}" ]; then
+   ## PREFER the exact frame the poll loop just OCR'd (${GUI_LAST_SHOT}) as the stuck evidence, by
+   ## MOVING it to ${path}. That frame is the authoritative evidence -- the screen that matched
+   ## abort_regex, or the final poll frame on timeout. A fresh recapture here would RACE the screen: a
+   ## transition / animation / DPMS wake in the gap can paint a DIFFERENT, misleading frame (e.g. a
+   ## normal login screen replacing the "give root password for maintenance" screen that actually
+   ## triggered the abort), publishing the wrong evidence while discarding the real one. The move also
+   ## clears the frame's NN-<label>.png name, so this never-reached milestone is not published as
+   ## reached (the publisher names every NN-<label>.png a REACHED milestone). The success path
+   ## (gui_wait_for `return 0`) never calls gui_save_stuck, so genuinely-reached frames survive.
+   if [ -n "${GUI_LAST_SHOT:-}" ] && [ -s "${GUI_LAST_SHOT}" ] && [ "${GUI_LAST_SHOT}" != "${path}" ]; then
       mv -- "${GUI_LAST_SHOT}" "${path}" 2>/dev/null || true
+   fi
+   ## No usable polled frame (the VBox path leaves GUI_LAST_SHOT unset, or the poll capture failed):
+   ## fall back to a fresh capture. Wake the display FIRST -- a timeout capture happens after a 10s
+   ## sleep, long enough for a DPMS/console blank to re-arm (an lxqt first-boot desktop landed
+   ## uniform-black without this).
+   if [ ! -s "${path}" ]; then
+      gui_dpms_wake
+      "${GUESTCTL}" "${vm}" shot "${path}" >/dev/null 2>&1 || true
    fi
    if [ -s "${path}" ]; then
       "${TESSERACT}" "${path}" stdout > "${path}.ocr.txt" 2>/dev/null || true
       [ -s "${path}.ocr.txt" ] || safe-rm --force -- "${path}.ocr.txt" 2>/dev/null || true
    fi
-   ## Drop the CURRENT milestone's frame (${GUI_LAST_SHOT}, which gui_ocr keeps in place while
-   ## polling): gui_save_stuck runs ONLY on the abort/timeout failure paths, so that milestone was
-   ## NEVER reached. Left behind, the publisher -- which names every NN-<label>.png a REACHED
-   ## milestone -- would present the un-reached screen as reached beside the stuck shot. The success
-   ## path (gui_wait_for `return 0`) never calls gui_save_stuck, so genuinely-reached frames survive.
-   ## Guard != path so a differently-named stuck shot is never the one removed; a no-op if the mv
-   ## above already consumed it, or (VBox path, GUI_LAST_SHOT unset) if there is nothing to drop.
-   if [ -n "${GUI_LAST_SHOT:-}" ] && [ "${GUI_LAST_SHOT}" != "${path}" ]; then
+   ## A differently-named polled frame still lingering (the mv was skipped because it equals ${path},
+   ## or the fallback-recapture path left GUI_LAST_SHOT in place) would be published as a reached
+   ## milestone -- drop it. No-op when the mv above already consumed it, or GUI_LAST_SHOT is unset.
+   if [ -n "${GUI_LAST_SHOT:-}" ] && [ "${GUI_LAST_SHOT}" != "${path}" ] && [ -e "${GUI_LAST_SHOT}" ]; then
       safe-rm --force -- "${GUI_LAST_SHOT}" 2>/dev/null || true
    fi
 }

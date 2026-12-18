@@ -465,11 +465,12 @@ image_test_results_publish "${results_root}" \
 check "unknown --target rejected (nonzero publish)" "$([ "${bad_rc}" -ne 0 ] && printf '%s' true || printf '%s' false)"
 
 ## Canary (finding 1): the ${name} subtree positional ($2) is validated BEFORE any root write
-## (mkdir --parents / chown -R), same class as --step-name above. A traversing name is rejected and
-## creates nothing OUTSIDE the results root; a legit git-describe version folded into the name --
-## which carries a '+' -- must still be ACCEPTED (the inline guard allows '+', unlike step_name's,
-## so it never over-rejects that common version class and fails the whole publish). Fails on the
-## pre-fix publisher: '../escape' reaches mkdir and creates $(dirname results_root)/escape.
+## (mkdir --parents / chown -R). A traversing name is rejected and creates nothing OUTSIDE the
+## results root; names the Python result model ACCEPTS (a git-describe '+' version, and an '@'
+## lane like 'nightly@amd64') must still publish -- the guard MIRRORS the model's
+## _require_safe_component (reject only '/'/'.'/'..'/leading-'-'/control), so it never over-rejects
+## a model-valid name and silently drops the result. Fails on the pre-fix publisher: '../escape'
+## reaches mkdir and creates $(dirname results_root)/escape; the allowlist dropped '@'.
 name_trav_rc=0
 image_test_results_publish "${results_root}" \
    "../escape" "acct" "calamares-install" 0 "${shot}" \
@@ -484,6 +485,16 @@ plus_out="$(image_test_results_publish "${results_root}" \
    --lane kicksecure-lxqt-bios --version 18.2.3.5 --builder dm-release-run \
    --origin built --target kvm --expect Kicksecure)" || plus_rc=$?
 check "git-describe '+' subtree name accepted (not over-rejected)" "$([ "${plus_rc}" -eq 0 ] && [ -f "${plus_out}/result.json" ] && printf '%s' true || printf '%s' false)"
+
+## codex finding: an '@' lane name (e.g. 'nightly@amd64') passes the config validator + the result
+## model but the pre-fix allowlist dropped '@', so the VM test ran and publication then returned 2.
+at_name="nightly@amd64"
+at_rc=0
+at_out="$(image_test_results_publish "${results_root}" \
+   "${at_name}" "eph-at" "boot" 0 "${kvm_shot}" \
+   --lane "${at_name}" --version 18.2.3.5 --builder dm-release-run \
+   --origin built --target kvm --expect Kicksecure)" || at_rc=$?
+check "'@' subtree name accepted (model-consistent, not over-rejected)" "$([ "${at_rc}" -eq 0 ] && [ -f "${at_out}/result.json" ] && printf '%s' true || printf '%s' false)"
 
 if [ "${failures}" -ne 0 ]; then
    printf '%s\n' "" "${failures} publish assertion(s) failed" >&2

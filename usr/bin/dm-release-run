@@ -1110,10 +1110,18 @@ rt_kvm_domain_stopped() {
 }
 
 ## Force-stop a domain whose best-effort teardown did NOT confirm it stopped. SIGKILL the specific
-## qemu-system process carrying THIS domain's `guest=<vm>,` token -- the SAME comm-qualified
-## `ps -ww` + awk scan rt_kvm_host_liveness uses (awk's own comm is 'awk', never '^qemu-system', so
-## no self-match; the trailing comma anchors the exact name, so no collateral on another domain),
-## extracting the pid and `kill -KILL`ing it (root can signal the account's qemu). Then one more
+## qemu-system process carrying THIS domain's libvirt `-name guest=<vm>,` option. UNLIKE
+## rt_kvm_host_liveness -- which scans PROCESS-WIDE with an UNANCHORED token for mere name-clash
+## DETECTION (refuse-only, where over-matching just fails a boot, safe) -- a KILL must be tightly
+## scoped or it could terminate an unrelated / another account's live qemu:
+##   - ps is scoped to ${account} (the qemu:///session domain runs AS ${account}), so another
+##     account's qemu is never even listed, and
+##   - the token is anchored to the `-name guest=<vm>,` option (not a bare `guest=<vm>,` substring,
+##     which a -drive path like file=/srv/guest=<vm>,disk.qcow2 or a crafted -name would also hit), and
+##   - the signal goes through `sudo -u ${account}` (the same account the domain runs as), so a pid
+##     REUSED between ps and kill can only ever be an ${account}-owned process, never root's or
+##     another user's -- no cross-account or privileged collateral.
+## awk's own comm is 'awk', never '^qemu-system', so the scan cannot self-match. Then one more
 ## best-effort teardown + a bounded wait for libvirt to reap. Used ONLY on the teardown-failure
 ## path: the guest is a disposable boot-test domain over a disposable overlay, so a hard stop is
 ## safe, and a lingering qemu would otherwise hold the shipped XML's fixed UDP ports and fail the
@@ -1123,15 +1131,15 @@ rt_kvm_domain_kill() {
    local account vm ps_out pids pid waited
    account="$1"
    vm="$2"
-   ps_out="$(ps -ww -eo pid=,comm=,args= 2>/dev/null)" || ps_out=""
-   pids="$(printf '%s\n' "${ps_out}" | awk -v tok="guest=${vm}," '$2 ~ /^qemu-system/ && index($0, tok) { print $1 }')"
+   ps_out="$(ps -u "${account}" -ww -o pid=,comm=,args= 2>/dev/null)" || ps_out=""
+   pids="$(printf '%s\n' "${ps_out}" | awk -v tok="-name guest=${vm}," '$2 ~ /^qemu-system/ && index($0, tok) { print $1 }')"
    for pid in ${pids}; do
       case "${pid}" in
          '' | *[!0-9]*)
             continue
             ;;
       esac
-      kill -KILL "${pid}" 2>/dev/null || true
+      sudo -u "${account}" -- kill -KILL "${pid}" 2>/dev/null || true
    done
    ## Drop the (now-dead) domain's persistent config too, best-effort.
    rt_kvm_domain_teardown "${account}" "${vm}"

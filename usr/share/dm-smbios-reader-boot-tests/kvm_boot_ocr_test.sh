@@ -74,6 +74,18 @@ case "${verb}" in
                ;;
          esac
       fi
+      ## STUCK_RECAPTURE_TEXT: give a fresh -stuck.png RECAPTURE DIFFERENT text than the poll frames, so
+      ## a canary can tell a preferred polled frame (the one that matched) from a racy recapture that
+      ## caught a later, misleading screen (codex finding). A correct gui_save_stuck prefers the polled
+      ## frame and never calls this recapture at all.
+      if [ -n "${STUCK_RECAPTURE_TEXT:-}" ]; then
+         case "${file}" in
+            *-stuck.png)
+               printf '%s\n' "${STUCK_RECAPTURE_TEXT}" > "${file}"
+               exit 0
+               ;;
+         esac
+      fi
       n="$(cat "${SHOT_COUNT}")"
       n=$(( n + 1 ))
       printf '%s\n' "${n}" > "${SHOT_COUNT}"
@@ -192,6 +204,46 @@ assert "recapture-failed abort preserved SOME failure frame (not lost to a faile
    test -s "${work}/rescue-shots/d-stuck.png"
 assert "recapture-failed abort did NOT leave the un-reached milestone frame" \
    refute test -e "${work}/rescue-shots/01-desktop.png"
+
+## codex finding: the stuck evidence must be the EXACT frame that matched abort_regex (the maintenance
+## screen the poll loop OCR'd), NOT a fresh recapture that can RACE the screen and catch a later,
+## misleading frame. STUCK_RECAPTURE_TEXT makes any recapture OCR to a normal login banner; the fix
+## prefers the polled frame (GUI_LAST_SHOT) and never recaptures, so d-stuck.png must carry the
+## maintenance text, never the login banner. Pre-fix the recapture overwrote d-stuck.png with the
+## misleading login frame and deleted the real maintenance frame.
+install -d -- "${work}/race-shots"
+race_rc=0
+OCR_TEXT='give root password for maintenance (or press control-d to continue):' \
+   STUCK_RECAPTURE_TEXT='kicksecure gnu/linux - stable login:' \
+   DM_KVM_CTL_LOCAL="${stub_dir}/kvm-ctl-local" TESSERACT="${stub_dir}/tesseract" \
+   "${driver}" --domain d --shot-dir "${work}/race-shots" --expect 'desktop=password|lxqt' >/dev/null 2>&1 || race_rc=$?
+assert "racy-recapture abort FAILs (FAIL_RC)" test "${race_rc}" -eq 5
+assert "stuck evidence is the MATCHED maintenance frame, not a racy recapture" \
+   grep --quiet --fixed-strings -- 'give root password for maintenance' "${work}/race-shots/d-stuck.png"
+assert "stuck evidence is NOT the misleading login recapture" \
+   refute grep --quiet --fixed-strings -- 'stable login:' "${work}/race-shots/d-stuck.png"
+assert "racy-recapture abort did NOT leave the un-reached milestone frame" \
+   refute test -e "${work}/race-shots/01-desktop.png"
+
+## agy/codex finding: a STALE or partial pre-existing ${path} must not defeat preferring the polled
+## frame. Pre-populate d-stuck.png with stale prior-run bytes AND fail the recapture (STUCK_SHOT_FAIL):
+## the fix MOVES the current polled frame over the stale file (mv overwrites), so d-stuck.png carries
+## the current maintenance frame, never the stale one. Pre-fix (recapture-first, failure inferred from
+## a NON-empty ${path}) kept the stale file, OCR'd it, and deleted the current frame.
+install -d -- "${work}/stale-shots"
+printf '%s\n' 'STALE_PRIOR_RUN_FRAME' > "${work}/stale-shots/d-stuck.png"
+stale_rc=0
+OCR_TEXT='give root password for maintenance (or press control-d to continue):' \
+   STUCK_SHOT_FAIL=1 \
+   DM_KVM_CTL_LOCAL="${stub_dir}/kvm-ctl-local" TESSERACT="${stub_dir}/tesseract" \
+   "${driver}" --domain d --shot-dir "${work}/stale-shots" --expect 'desktop=password|lxqt' >/dev/null 2>&1 || stale_rc=$?
+assert "stale-target abort FAILs (FAIL_RC)" test "${stale_rc}" -eq 5
+assert "stale pre-existing stuck file is OVERWRITTEN by the current polled frame" \
+   grep --quiet --fixed-strings -- 'give root password for maintenance' "${work}/stale-shots/d-stuck.png"
+assert "stale-target abort did NOT keep the stale prior-run frame" \
+   refute grep --quiet --fixed-strings -- 'STALE_PRIOR_RUN_FRAME' "${work}/stale-shots/d-stuck.png"
+assert "stale-target abort did NOT leave the un-reached milestone frame" \
+   refute test -e "${work}/stale-shots/01-desktop.png"
 
 ## ...but a BENIGN frame merely mentioning "maintenance" (e.g. a boot-time service description) must
 ## NOT abort a healthy boot: the abort token is the FULL sulogin prompt, not a bare `maintenance`.

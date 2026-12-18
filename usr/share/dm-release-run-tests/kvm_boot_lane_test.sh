@@ -62,13 +62,14 @@ file_lacks() { ! grep --quiet --fixed-strings -- "$1" "$2"; }
 re_match() { [[ "${2,,}" =~ $1 ]]; }
 re_nomatch() { ! [[ "${2,,}" =~ $1 ]]; }
 
-## The per-archive extract subdir is keyed by the archive's absolute path PLUS its size+mtime (a
-## rebuild at the same path must re-extract, not serve a stale disk), so the expected dir is
-## <stem>.<12-hex hash>. Mirror the lib's keying EXACTLY: hash "<realpath> <size> <mtime>\n".
+## The per-archive extract subdir is keyed by the archive's absolute path PLUS its size + mtime +
+## ctime (a rebuild at the same path must re-extract, not serve a stale disk; ctime also catches a
+## replacement whose mtime was preserved), so the expected dir is <stem>.<12-hex hash>. Mirror the
+## lib's keying EXACTLY: hash "<realpath> <size> <mtime> <ctime>\n".
 srcid() {
    local r m
    r="$(realpath -- "$1")"
-   m="$(stat --format='%s %Y' -- "$1")"
+   m="$(stat --format='%s %Y %Z' -- "$1")"
    printf '%s\n' "${r} ${m}" | sha256sum | cut -c1-12
 }
 
@@ -293,6 +294,20 @@ touch --date='2037-01-01T00:00:00Z' -- "${rb_archive}"
 rb_base3="$(kvm_ingest_base "${rb_archive}" "${rb_base_dir}" "${me_acct}")"
 assert "rebuild (same size, newer mtime) re-keys the base" test "${rb_base3}" != "${rb_base2}"
 assert "rebuild (same size, newer mtime) RE-RAN tar" test -s "${TAR_LOG}"
+## (c) same SIZE and PRESERVED (identical) mtime, only CTIME advances -- models a replacement via
+## cp -p / install -p / tar -xp that carries the source's mtime onto the new inode. ctime is
+## UNFORGEABLE (no tool can set it; it always reflects the real write), so proving the fix re-keys
+## REQUIRES a real >=1s gap -- the sleep is intrinsic to exercising ctime, not a clock-granularity
+## hack. Pre-fix (size+mtime only) the key is identical and the lib SKIPS, serving the stale disk.
+true >| "${TAR_LOG}"
+rb_sz="$(stat --format='%s' -- "${rb_archive}")"
+sleep 1
+head -c "${rb_sz}" /dev/zero | tr '\0' 'Z' >| "${rb_archive}"
+touch --date='2037-01-01T00:00:00Z' -- "${rb_archive}"   ## RESTORE the (b) mtime -> mtime preserved
+rb_base4="$(kvm_ingest_base "${rb_archive}" "${rb_base_dir}" "${me_acct}")"
+assert "rebuild (same size, mtime PRESERVED, new ctime) still re-keys via ctime" \
+   test "${rb_base4}" != "${rb_base3}"
+assert "rebuild (same size, mtime preserved) RE-RAN tar" test -s "${TAR_LOG}"
 
 ## Canary (finding 3): the srcid guard must fail closed on a realpath failure EVEN WITHOUT the
 ## caller's pipefail. kvm-image-ingest.bsh deliberately sets no strict-mode (it must not leak into a
@@ -330,6 +345,14 @@ touch --date='2037-02-02T00:00:00Z' -- "${sl_target}"
 sl_base2="$(kvm_ingest_base "${sl_link}" "${sl_base_dir}" "${me_acct}")"
 assert "symlinked rebuild re-keys the base (stat follows the target, not the link)" test "${sl_base2}" != "${sl_base1}"
 assert "symlinked rebuild RE-RAN tar (no stale-disk reuse)" test -s "${TAR_LOG}"
+## TOCTOU / symlink-swap: tar must EXTRACT the resolved target srcid was keyed on, NOT re-open the
+## ${archive} symlink -- a retarget between the stat and the tar would unpack a DIFFERENT build's disk
+## under this target's cache key. The ingest went through ${sl_link}; assert tar got the resolved path.
+sl_resolved="$(realpath -- "${sl_target}")"
+assert "symlinked ingest extracts the RESOLVED target, not the symlink (no TOCTOU re-deref)" \
+   grep --quiet --fixed-strings -- "--file ${sl_resolved} " "${TAR_LOG}"
+assert "symlinked ingest did NOT hand tar the symlink path" \
+   test "$(grep -c --fixed-strings -- "--file ${sl_link} " "${TAR_LOG}")" -eq 0
 
 ## ---------------------------------------------------------------------------
 ## kvm_make_overlay
@@ -807,33 +830,40 @@ kvm_disk="${archive}"
 rt_kvm_base_dir="${base_dir}"
 stuck_vm='dist-ai-kvm-kicksecure-cli-2490-g7911fc2-bios'
 ## The bios domain is ACTIVE until SIGKILL: FAKE_ACTIVE_FILE lists it; the ps pid= scan yields its
-## qemu pid; the kill() shadow records the SIGKILL and TRUNCATES the file (simulating the reap) so the
-## post-kill stop-check confirms it. Shadowing kill (a builtin) needs a function, not a PATH stub; -0
-## passes through to the real builtin.
+## qemu pid. rt_kvm_domain_kill signals via `sudo -u <account> -- kill` (account-scoped), so the sudo
+## stub execs a PATH `kill` stub -- NOT a kill() FUNCTION shadow, which a sudo'd EXTERNAL kill would
+## bypass. The stub RECORDS the SIGKILL and TRUNCATES the active-domains file (simulating libvirt's
+## reap) so the post-kill stop-check confirms it; -0 (a liveness probe) passes through to the real kill.
 reclaim_active="${work}/reclaim-active.domains"
 printf '%s\n' "${stuck_vm}" >| "${reclaim_active}"
 reclaim_ps="${work}/reclaim-ps-kill.response"
 printf '%s\n' "4000001 qemu-system-x86_64 -name guest=${stuck_vm},debug-threads=on -machine q35" >| "${reclaim_ps}"
+## Decoy: an UNRELATED qemu that only MENTIONS this domain's token in a -drive PATH, not in its -name
+## option. The anchored `-name guest=<vm>,` match must SKIP it; the pre-fix unanchored `guest=<vm>,`
+## substring scan would wrongly SIGKILL it (terminating an unrelated live VM).
+printf '%s\n' "4000002 qemu-system-x86_64 -name guest=unrelated-prod,debug-threads=on -drive file=/srv/guest=${stuck_vm},disk.qcow2" >> "${reclaim_ps}"
 reclaim_killlog="${work}/reclaim-kill.log"; true >| "${reclaim_killlog}"
-kill() {
-   if [ "$1" = '-0' ]; then
-      builtin kill "$@"
-      return
-   fi
-   printf '%s\n' "$*" >> "${reclaim_killlog}"
-   [ "$1" = '-KILL' ] && true >| "${reclaim_active}"
-   return 0
-}
+export RECLAIM_KILLLOG="${reclaim_killlog}" RECLAIM_ACTIVE="${reclaim_active}"
+cat > "${stub_dir}/kill" <<'EOF'
+#!/bin/bash
+if [ "$1" = '-0' ]; then builtin kill "$@"; exit "$?"; fi
+printf '%s\n' "$*" >> "${RECLAIM_KILLLOG}"
+[ "$1" = '-KILL' ] && true >| "${RECLAIM_ACTIVE}"
+exit 0
+EOF
+chmod +x "${stub_dir}/kill"
 reclaim_rc=0
 FAKE_ACTIVE_FILE="${reclaim_active}" PS_KILL_RESPONSE="${reclaim_ps}" RT_KVM_KILL_SETTLE=3 \
 IMAGE_BLANK_CHECK='true' IMAGE_DUP_CHECK='true' \
    rt_lane_kvm_boot "${me_acct}" 2490-g7911fc2 >/dev/null 2>&1 || reclaim_rc=$?
-unset -f kill
+safe-rm --force -- "${stub_dir}/kill"
 assert "reclaim-on-kill: lane completes both legs (rc 0), not a SETUP stop" test "${reclaim_rc}" -eq 0
 assert "reclaim-on-kill: both cells published (not stopped after one)" \
    test "$(wc -l < "${lane_pub_log}")" -eq 2
 assert "reclaim-on-kill: issued a token-scoped SIGKILL of the stuck domain's qemu" \
    grep --quiet --fixed-strings -- '-KILL 4000001' "${reclaim_killlog}"
+assert "reclaim-on-kill: did NOT SIGKILL an unrelated qemu (token only in a -drive path, not -name)" \
+   test "$(grep -c --fixed-strings -- '-KILL 4000002' "${reclaim_killlog}")" -eq 0
 assert "reclaim-on-kill: the otherwise-retained overlay was reclaimed (removed)" \
    test ! -e "${acchome}/dm-release-run-kvm/${stuck_vm}.overlay.qcow2"
 unset -f image_test_results_publish
