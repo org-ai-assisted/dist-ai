@@ -14,7 +14,7 @@
 ##    argparse rejects it, and that dispatch is backgrounded / discarded).
 ##
 ## Drives the REAL msgcollector binary end-to-end against an isolated
-## MSGCOLLECTOR_RUN_DIR_BASE (the same mechanism integration_tests_test.sh uses).
+## XDG_RUNTIME_DIR (the same mechanism integration_tests_test.sh uses).
 
 set -o errexit
 set -o nounset
@@ -38,15 +38,12 @@ if [ ! -x "${MSGCOLLECTOR}" ]; then
   exit 1
 fi
 
-MSGCOLLECTOR_RUN_DIR_BASE="$(mktemp --directory)"
-export MSGCOLLECTOR_RUN_DIR_BASE
-## folder_init (run inside the msgcollector subprocess) no longer creates the
-## spool; provide it under the overridden base.
-mkdir --parents -- "${MSGCOLLECTOR_RUN_DIR_BASE}/$(id --user)"
+XDG_RUNTIME_DIR="$(mktemp --directory)"
+export XDG_RUNTIME_DIR
 cleanup_handler() {
   ## Invoked via trap, not called directly.
   # shellcheck disable=SC2317
-  safe-rm --recursive --force -- "${MSGCOLLECTOR_RUN_DIR_BASE}"
+  safe-rm --recursive --force -- "${XDG_RUNTIME_DIR}"
 }
 trap cleanup_handler EXIT
 

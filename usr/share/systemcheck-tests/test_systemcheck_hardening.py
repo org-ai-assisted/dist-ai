@@ -34,7 +34,9 @@ Locked here:
   * the re-exec SKIP guards: the launcher does NOT re-confine (no exec loop)
     when already confined / the autostart service (SYSTEMCHECK_HARDENED=1), or
     opted out (SYSTEMCHECK_CONFINE=0).
-  * FS-view confinement: ProtectSystem=full with NO ReadWritePaths / BindPaths
+  * FS-view confinement: ProtectSystem=full + ProtectHome=read-only, with
+    ReadWritePaths=%t re-granting ONLY the per-user runtime dir (/run/user/<uid>)
+    that the spool + flock self-lock write under; no BindPaths, no broader
     carve-out. The drop-in is read as flat KEY=value lines; a line continuation
     (which could hide the [Service] header) is REFUSED rather than emulated, and
     the merged-config ground truth is `systemctl --user show`.
@@ -406,11 +408,10 @@ class LauncherSingleSource(unittest.TestCase):
 
 class AppArmorSpoolPath(unittest.TestCase):
     """The AppArmor profile must grant the msgcollector spool at its CURRENT
-    root-owned location /run/msgcollector/<uid>. systemcheck execs the msgcollector
-    client under its OWN profile (rix), so a profile that still only allows the old
-    /run/user/<uid>/msgcollector path DENIES (EACCES) every spool write once the
-    spool-pivoted msgcollector is installed -- a silent autostart break independent
-    of the systemd FS confinement. The grant is the shared fragment
+    location /run/user/<uid>/msgcollector. systemcheck execs the msgcollector
+    client under its OWN profile (rix), so a profile missing the grant DENIES
+    (EACCES) every spool write -- a silent autostart break independent of the
+    systemd FS confinement. The grant is the shared fragment
     <abstractions/msgcollector-spool> shipped by the msgcollector package (single
     source of truth), which systemcheck includes -- NOT a per-profile inline copy
     that would drift. Static text-scan (no live AppArmor needed), the non-bwrap
@@ -427,70 +428,47 @@ class AppArmorSpoolPath(unittest.TestCase):
         self.assertTrue(
             included,
             'AppArmor profile does not include <abstractions/msgcollector-spool>; '
-            'the confined msgcollector client cannot write the root-owned spool '
-            '/run/msgcollector/<uid>:\n%r' % (_apparmor_path(),))
-
-    def test_old_run_user_spool_path_absent(self) -> None:
-        ## Spool moved OFF /run/user; no legacy. A lingering /run/user msgcollector
-        ## rule is dead grant (and misleads the next reader into thinking the spool
-        ## still lives there). The flock self-lock rule likewise moved to
-        ## /run/flocker/<uid> -- no /run/user rule remains for either.
-        stale = [r for r in _apparmor_rule_lines()
-                 if re.search(r'/run/\S*msgcollector', r)
-                 and 'run/msgcollector' not in r]
-        self.assertEqual(
-            stale, [],
-            'AppArmor profile still references an old /run/user msgcollector spool '
-            'path; the spool moved to /run/msgcollector/<uid>:\n%r' % (stale,))
+            'the confined msgcollector client cannot write the spool '
+            '/run/user/<uid>/msgcollector:\n%r' % (_apparmor_path(),))
 
 
 class AppArmorFlockPath(unittest.TestCase):
     """The AppArmor profile must grant the flock self-lock dir at its CURRENT
-    root-owned location /run/flocker/<uid> (lockfile.sh). A confined systemcheck
-    re-execs itself under flock, so a profile missing this grant would DENY the lock
-    and silently disable single-instance protection. The lock files need the 'k'
-    (lock) permission specifically. Static text-scan, the non-bwrap suite's model."""
+    location /run/user/<uid>/flocker-temp-folder (lockfile.sh). A confined
+    systemcheck re-execs itself under flock, so a profile missing this grant would
+    DENY the lock and silently disable single-instance protection. The lock files
+    need the 'k' (lock) permission specifically. Static text-scan, the non-bwrap
+    suite's model."""
 
     def test_flock_dir_rules_present(self) -> None:
         rules = _apparmor_rule_lines()
         dir_rule = [r for r in rules
-                    if re.match(r'owner\s+/run/flocker/\*/\s+[a-z]*w[a-z]*\s*,\s*$',
-                                r)]
+                    if re.match(r'owner\s+/run/user/\*/flocker-temp-folder/\s+'
+                                r'[a-z]*w[a-z]*\s*,\s*$', r)]
         lock_rule = [r for r in rules
-                     if re.match(r'owner\s+/run/flocker/\*/\*\s+[a-z]*k[a-z]*\s*,'
-                                 r'\s*$', r)]
+                     if re.match(r'owner\s+/run/user/\*/flocker-temp-folder/\*\s+'
+                                 r'[a-z]*k[a-z]*\s*,\s*$', r)]
         self.assertTrue(
             dir_rule,
             'AppArmor profile lacks a writable owner rule for the flock dir '
-            '/run/flocker/<uid>; the confined self-lock cannot create its lock '
-            'files:\n%r' % (_apparmor_path(),))
+            '/run/user/<uid>/flocker-temp-folder; the confined self-lock cannot '
+            'create its lock files:\n%r' % (_apparmor_path(),))
         self.assertTrue(
             lock_rule,
             "AppArmor profile lacks the 'k' (lock) permission on "
-            '/run/flocker/<uid>/*; flock() on the lock file would be DENIED:\n%r'
-            % (_apparmor_path(),))
-
-    def test_old_run_user_flock_path_absent(self) -> None:
-        ## The old flock dir lived under the user-owned /run/user/<uid> as
-        ## 'flocker-temp-folder'. It moved to the root-owned /run/flocker; a lingering
-        ## reference is dead grant and misleads the next reader. Fails on the old
-        ## code, whose profile carried the flocker-temp-folder rules.
-        stale = [r for r in _apparmor_rule_lines() if 'flocker-temp-folder' in r]
-        self.assertEqual(
-            stale, [],
-            'AppArmor profile still references the old /run/user flock dir '
-            "'flocker-temp-folder'; it moved to /run/flocker/<uid>:\n%r" % (stale,))
+            '/run/user/<uid>/flocker-temp-folder/*; flock() on the lock file would '
+            'be DENIED:\n%r' % (_apparmor_path(),))
 
 
 class FsViewConfinement(unittest.TestCase):
     """The single-source hardening drop-in must confine the FS view: /usr /boot /etc
     read-only (ProtectSystem=full) and /home + /run/user read-only
-    (ProtectHome=read-only), with NO RuntimeDirectory carve-out: both the
-    msgcollector spool (/run/msgcollector/<uid>) and the flock self-lock dir
-    (/run/flocker/<uid>) live under root-owned /run parents that stay writable under
-    ProtectSystem=full, so nothing under the now-read-only /run/user needs carving
-    back. This pins the VALUES in the one source, so a future edit cannot silently
-    drop a protection or re-introduce a /run/user dependency."""
+    (ProtectHome=read-only), with ReadWritePaths=%t re-granting ONLY the per-user
+    runtime dir (/run/user/<uid>) that the flock self-lock
+    (${XDG_RUNTIME_DIR}/flocker-temp-folder) and the msgcollector spool
+    (${XDG_RUNTIME_DIR}/msgcollector) write under -- the AppArmor profile still
+    confines which subpaths. This pins the VALUES in the one source, so a future
+    edit cannot silently drop a protection or widen the carve-out beyond %t."""
 
     @staticmethod
     def _directives() -> dict:
@@ -499,8 +477,10 @@ class FsViewConfinement(unittest.TestCase):
         return _hardening_directives(_dropin_lines())
 
     def test_system_tree_read_only(self) -> None:
-        ## full: /usr /boot /etc read-only (integrity); /run + /tmp + /var writable,
-        ## so the spool / flock / mktemp writes need no ReadWritePaths carve-out.
+        ## full: /usr /boot /etc read-only (integrity); /run /tmp /var stay writable,
+        ## so the TEMP_DIR mktemp needs no carve-out. The /run/user spool + flock
+        ## writes ARE re-granted by ReadWritePaths=%t (ProtectHome makes /run/user
+        ## read-only) -- see test_runtime_dir_carveout_is_exactly_percent_t.
         self.assertEqual(
             self._directives().get('ProtectSystem'), ['full'],
             'ProtectSystem=full makes the integrity-critical tree read-only')
@@ -512,16 +492,14 @@ class FsViewConfinement(unittest.TestCase):
             self._directives().get('ProtectHome'), ['read-only'])
 
     def test_no_runtime_dir_carveout(self) -> None:
-        ## The flock self-lock dir moved OFF the user-owned /run/user to the
-        ## root-owned /run/flocker/<uid> (lockfile.sh), joining the msgcollector spool
-        ## under /run/msgcollector/<uid>. Both ride /run, which ProtectSystem=full
-        ## leaves writable, so NO RuntimeDirectory carve-out is needed -- and a
-        ## lingering one would wrongly re-assert a /run/user dependency. Fails on the
-        ## old code, which carved RuntimeDirectory=flocker-temp-folder back writable.
+        ## ProtectHome=read-only makes /run/user read-only; the spool + flock writes
+        ## there are re-granted via ReadWritePaths=%t, NOT a RuntimeDirectory carve-out
+        ## (which would create/own a NEW %t subdir and change the lifecycle). Assert no
+        ## RuntimeDirectory is set.
         self.assertIsNone(
             self._directives().get('RuntimeDirectory'),
-            'RuntimeDirectory carve-out is obsolete: the flock dir lives under the '
-            'root-owned /run/flocker, not /run/user')
+            'RuntimeDirectory carve-out is obsolete: /run/user is re-granted via '
+            'ReadWritePaths=%t, not a RuntimeDirectory subdir')
         self.assertIsNone(
             self._directives().get('RuntimeDirectoryPreserve'),
             'RuntimeDirectoryPreserve is obsolete with no RuntimeDirectory carve-out')
@@ -546,21 +524,23 @@ class FsViewConfinement(unittest.TestCase):
             'the hardening drop-in has a U+FEFF BOM mid-file this flat guard does not '
             'strip (%r); remove it or validate via `systemctl --user show`' % bom)
 
-    def test_no_writable_carveout(self) -> None:
-        ## A present-keys check alone misses a carve-out: ProtectSystem=full
-        ## read-only-mounts /usr /boot /etc, but a ReadWritePaths= (systemd
-        ## applies the longer path LAST, so it wins) or a writable BindPaths=
-        ## binds the integrity tree back read-write and silently defeats the
-        ## protection. The design needs NONE -- the single drop-in is the only
-        ## source, so assert both absent here and nothing can reintroduce them
-        ## elsewhere.
+    def test_runtime_dir_carveout_is_exactly_percent_t(self) -> None:
+        ## ProtectHome=read-only makes /run/user read-only, so the spool + flock
+        ## self-lock writes need it re-granted: ReadWritePaths=%t (the per-user
+        ## runtime dir /run/user/<uid>). It must be EXACTLY %t -- a broader entry
+        ## (e.g. /usr, /etc, or a bare /run) would bind the integrity tree back
+        ## writable and defeat ProtectSystem=full (systemd applies the longer path
+        ## LAST, so it wins). BindPaths must be absent for the same reason (a
+        ## writable bind of the read-only tree).
         h = self._directives()
-        for key in ('ReadWritePaths', 'BindPaths'):
-            carve = [v for v in h.get(key, []) if v.strip()]
-            self.assertEqual(
-                carve, [],
-                '%s carves the ProtectSystem=full tree back writable: %r'
-                % (key, carve))
+        self.assertEqual(
+            h.get('ReadWritePaths'), ['%t'],
+            'ReadWritePaths must be exactly %t (the per-user runtime dir); a broader '
+            'carve-out defeats ProtectSystem=full: %r' % (h.get('ReadWritePaths'),))
+        binds = [v for v in h.get('BindPaths', []) if v.strip()]
+        self.assertEqual(
+            binds, [],
+            'BindPaths carves the ProtectSystem=full tree back writable: %r' % (binds,))
 
     def test_dropin_is_the_only_hardening_source(self) -> None:
         ## Single-source invariant: the ONLY drop-in systemd merges into ANY of

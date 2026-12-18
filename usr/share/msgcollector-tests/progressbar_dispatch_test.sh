@@ -75,8 +75,8 @@ fail() {
   FAIL=$(( FAIL + 1 ))
 }
 
-MSGCOLLECTOR_RUN_DIR_BASE="$(mktemp --directory)"
-export MSGCOLLECTOR_RUN_DIR_BASE
+XDG_RUNTIME_DIR="$(mktemp --directory)"
+export XDG_RUNTIME_DIR
 stub_dir="$(mktemp --directory)"
 daemon_log="${stub_dir}/daemon.log"
 yad_capture="${stub_dir}/yad_launches"
@@ -106,7 +106,7 @@ test_cleanup_handler() {
     proc_wait_dead "${daemon_pid}" 2>/dev/null || kill -KILL -- -"${daemon_pid}" 2>/dev/null || true
   fi
   # shellcheck disable=SC2317
-  safe-rm --recursive --force -- "${MSGCOLLECTOR_RUN_DIR_BASE}" "${stub_dir}"
+  safe-rm --recursive --force -- "${XDG_RUNTIME_DIR}" "${stub_dir}"
 }
 trap test_cleanup_handler EXIT INT TERM
 
@@ -114,13 +114,11 @@ trap test_cleanup_handler EXIT INT TERM
 # shellcheck disable=SC1091
 source "${msgcollector_libexec}/msgcollector_shared"
 folder_init
-## msgcollector_run_dir (= ${MSGCOLLECTOR_RUN_DIR_BASE}/<uid>) is assigned by the
-## sourced folder_init above; bind it to a locally-assigned name for clarity.
+## msgcollector_run_dir (= ${XDG_RUNTIME_DIR}/msgcollector) is assigned and
+## created by the sourced folder_init above; bind it to a locally-assigned name
+## for clarity.
 # shellcheck disable=SC2154
 run_dir="${msgcollector_run_dir}"
-## folder_init no longer creates the spool (the root mount helper owns that in
-## production); the harness provides it under the overridden base.
-mkdir --parents -- "${run_dir}"
 
 ## A 'yad' stub that records each launch. It writes the argv FIRST and the
 ## YAD-LAUNCH marker LAST, so a reader keying on the marker always sees the full

@@ -96,15 +96,14 @@ cleanup() {
 }
 trap cleanup EXIT
 
-## Point the standalone's flock lock-dir at a test-owned tmpdir (the seam the subject
-## documents, FLOCKER_RUN_DIR_BASE). This test EXECUTES the standalone, so its flock
-## re-exec gate runs; the gate auto-creates the per-uid dir only for root, so a non-root
-## test must pre-create a caller-owned one -- else it fails closed "no per-user lock dir
-## with proper ownership at /run/flocker/<uid>" (the sibling lockfile suites do the same).
-FLOCKER_RUN_DIR_BASE="${work}/flockerbase"
-export FLOCKER_RUN_DIR_BASE
-mkdir --mode=0711 -- "${FLOCKER_RUN_DIR_BASE}"
-mkdir --mode=0700 -- "${FLOCKER_RUN_DIR_BASE}/$(id --user)"
+## Point the standalone's flock lock-dir at a test-owned tmpdir via XDG_RUNTIME_DIR.
+## This test EXECUTES the standalone, so its flock re-exec gate runs; lockfile.sh
+## self-creates ${XDG_RUNTIME_DIR}/flocker-temp-folder, so a writable caller-owned
+## XDG_RUNTIME_DIR is all the non-root test needs (the sibling lockfile suites do
+## the same).
+XDG_RUNTIME_DIR="${work}/xdg"
+export XDG_RUNTIME_DIR
+mkdir --mode=0700 -- "${XDG_RUNTIME_DIR}"
 
 mkdir --parents -- \
    "${work}/bin" "${work}/invokerhome" "${work}/targethome" "${work}/custom"

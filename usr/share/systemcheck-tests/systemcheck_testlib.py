@@ -449,43 +449,30 @@ def _bwrap_base(hs: str) -> list[str]:
                 'refusing to fall back to the host copy (a version-skew '
                 'false-green). Point it at a helper-scripts checkout, or unset it.')
         cmd += ['--ro-bind', hs_libexec, '/usr/libexec/helper-scripts']
-    ## msgcollector dispatches its client spool to ${MSGCOLLECTOR_RUN_DIR_BASE:-
-    ## /run/msgcollector}/<uid> (the spool pivot off /run/user). In production the
-    ## per-uid dir is created ROOT-OWNED by the user-runtime-dir@.service drop-in --
-    ## msgcollector itself never mkdir's it (that root ownership is the #14 security
-    ## property). A standalone bwrap run has no systemd, so supply a writable per-uid
-    ## spool here and point the overridable base at it. The real base /run is
-    ## root-owned in the user namespace, so bwrap cannot create /run/msgcollector
-    ## there; overlay /tmp (an existing mountpoint, safe to replace for these three
-    ## callers -- the scenario runner builds its own bwrap cmd) and put the spool in
-    ## it. Without this the orchestrator's first msgcollector emission fails on the
-    ## missing dir, and under nounset the msgcollector error_handler then aborts,
-    ## masking the real test as a spurious "unbound variable". This serves the
+    ## systemcheck execs msgcollector (client spool ${XDG_RUNTIME_DIR}/msgcollector,
+    ## self-created by folder_init) and self-locks via lockfile.sh (lock dir
+    ## ${XDG_RUNTIME_DIR}/flocker-temp-folder, self-created). Both resolve their dir
+    ## under XDG_RUNTIME_DIR (else the per-uid /run/user, which a standalone bwrap run
+    ## has no logind to provision). Overlay /tmp (an existing mountpoint, safe to
+    ## replace for these three callers -- the scenario runner builds its own bwrap
+    ## cmd) and point XDG_RUNTIME_DIR at a writable dir under it, so both self-create
+    ## their subdir. Without it the orchestrator's first msgcollector emission /
+    ## self-lock fails on the missing dir, and under nounset the error_handler then
+    ## aborts, masking the real test as a spurious "unbound variable". This serves the
     ## orchestrator callers (exec_orchestrator / source_orchestrator); an `env -i`
-    ## caller (exec_launcher_clean_env) wipes the setenv, but that path aborts at the
-    ## lockfile step before any msgcollector emission, so the spool is moot there.
+    ## caller (exec_launcher_clean_env) wipes the setenv and re-adds XDG_RUNTIME_DIR
+    ## explicitly.
     cmd += ['--tmpfs', '/tmp',  # nosec B108 -- bwrap mount targets inside the namespace, not host temp paths
-            '--dir', '/tmp/msgcollector-spool/%d' % os.getuid(),
-            '--setenv', 'MSGCOLLECTOR_RUN_DIR_BASE', '/tmp/msgcollector-spool']
+            '--dir', '/tmp/xdg',  # nosec B108 -- in-namespace tmpfs dir
+            '--setenv', 'XDG_RUNTIME_DIR', '/tmp/xdg']
     ## The fresh /tmp tmpfs above HIDES the host /tmp subtree, so a TMPDIR the host
     ## env carries (libpam-tmpdir sets TMPDIR=/tmp/user/<uid>, the Kicksecure default)
     ## now names a path that does NOT exist in the sandbox. The orchestrator's
     ## preparation `mktemp --directory` then fails, the nounset error_handler fires,
     ## and cleanup reads its not-yet-set TEMP_DIR/TITLE_X -- masking the real run as a
-    ## spurious "unbound variable" (same class the spool/flocker setenv above avoid).
+    ## spurious "unbound variable" (same class the XDG_RUNTIME_DIR setenv above avoids).
     ## Point TMPDIR at the tmpfs root so mktemp lands in the sandbox /tmp.
     cmd += ['--setenv', 'TMPDIR', '/tmp']
-    ## Same story for lockfile.sh's self-lock dir, pivoted off /run/user to the
-    ## root-owned /run/flocker/<uid> (helper-scripts lockfile.sh). In production the
-    ## per-uid dir is created root-owned by the user-runtime-dir@.service drop-in;
-    ## lockfile.sh self-creates it only as root. A non-root bwrap run cannot write the
-    ## root-owned /run, so supply a writable per-uid lock dir under the /tmp tmpfs and
-    ## point the overridable base (FLOCKER_RUN_DIR_BASE) at it -- so the orchestrator's
-    ## own self-lock re-exec succeeds. EUID inside the namespace is the caller's uid
-    ## (no --uid remap), matching lockfile.sh's ${EUID}. An env -i caller wipes the
-    ## setenv and re-adds FLOCKER_RUN_DIR_BASE explicitly; the --dir still applies.
-    cmd += ['--dir', '/tmp/flockerbase/%d' % os.geteuid(),  # nosec B108 -- in-namespace tmpfs dir
-            '--setenv', 'FLOCKER_RUN_DIR_BASE', '/tmp/flockerbase']
     return cmd
 
 
@@ -628,14 +615,14 @@ def exec_launcher_forced_fallback(args, timeout: int = 150,
     from an outer flock/lockfile.sh user, or a caller-preset SYSTEMCHECK_ALLOW_UNCONFINED)
     so a test can assert the authorization rides argv, not the environment.
 
-    exec_launcher_clean_env's `env -i` wipes every setenv, so lockfile.sh finds no
-    usable per-uid lock dir and aborts BEFORE the `exec env FLOCKER=...` re-exec --
-    the orchestrator never starts there, and a 'did --allow-unconfined reach the
-    orchestrator' assertion on that path is vacuous. Here the env is minimal but
+    exec_launcher_clean_env's `env -i` wipes every setenv, so lockfile.sh has no
+    XDG_RUNTIME_DIR and aborts creating its lock dir BEFORE the `exec env FLOCKER=...`
+    re-exec -- the orchestrator never starts there, and a 'did --allow-unconfined reach
+    the orchestrator' assertion on that path is vacuous. Here the env is minimal but
     VALID so the re-exec actually happens:
-      * FLOCKER_RUN_DIR_BASE -> the writable per-uid lock dir _bwrap_base created
-        under the /tmp tmpfs (re-added here because env -i wipes its --setenv), so
-        lockfile.sh locks under <base>/<EUID> and re-execs;
+      * XDG_RUNTIME_DIR -> a writable tmpfs dir (/tmp/xdg, re-added here because env -i
+        wipes _bwrap_base's --setenv), so lockfile.sh locks under
+        <XDG_RUNTIME_DIR>/flocker-temp-folder and re-execs;
       * a `systemctl` stub that exits 1 FIRST on PATH -- BOUND into the sandbox (not
         merely PATH'd from the host /tmp, which _bwrap_base's `--tmpfs /tmp` masks),
         so systemcheck_confine_maybe takes the no-manager fallback deterministically,
@@ -679,11 +666,10 @@ def exec_launcher_forced_fallback(args, timeout: int = 150,
         env_assignments = [
             f'PATH={stub_bin_in}:/usr/bin:/bin',
             'HOME=/tmp/xdg',
+            ## env -i wipes _bwrap_base's --setenv, so re-point lockfile.sh's runtime
+            ## dir at the writable tmpfs dir (else the self-lock aborts and the
+            ## orchestrator stub is never reached).
             'XDG_RUNTIME_DIR=/tmp/xdg',
-            ## env -i wipes _bwrap_base's --setenv, so re-point lockfile.sh's lock base
-            ## at the per-uid dir it created under the /tmp tmpfs (else the self-lock
-            ## aborts and the orchestrator stub is never reached).
-            'FLOCKER_RUN_DIR_BASE=/tmp/flockerbase',
         ]
         for key, val in (extra_env or {}).items():
             env_assignments.append(f'{key}={val}')

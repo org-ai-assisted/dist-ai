@@ -12,7 +12,7 @@
 ## `PNG=<path>`.
 ##
 ## The payload drives the REAL installed systemcheck + msgcollector GUI chain in the qube
-## (no synthetic copy): systemcheck --gui -> /run/msgcollector spool -> msgdispatcher ->
+## (no synthetic copy): systemcheck --gui -> /run/user/<uid>/msgcollector spool -> msgdispatcher ->
 ## msgdispatcher_dispatch_x.py popup, on a headless labwc Wayland session, grim-captured.
 ##
 ## Usage: systemcheck-gui-dogfood [--target QUBE]   (default target: temp-claude)

@@ -7,15 +7,15 @@
 
 """
 The msgcollector package must ship abstractions/msgcollector-spool granting the
-client spool at its root-owned location /run/msgcollector/<uid>.
+client spool at its per-user location /run/user/<uid>/msgcollector.
 
-msgcollector moved the client spool off /run/user/<uid>/msgcollector to the
-root-owned /run/msgcollector/<uid> (per-uid 0700 tmpfs). An AppArmor-confined
-consumer that execs the msgcollector client (e.g. systemcheck, rix) writes the
-spool under its OWN profile, so the grant is a single shared fragment the
-consumers include -- not a per-profile copy that drifts. This asserts the
-shipped fragment grants WRITE (rwk) on both the spool directory and its
-contents -- a read-only / append-only rule leaves the client EACCES.
+The spool is created on demand by the msgcollector client (folder_init) under
+the user-owned per-uid /run/user/<uid>. An AppArmor-confined consumer that execs
+the msgcollector client (e.g. systemcheck, rix) writes the spool under its OWN
+profile, so the grant is a single shared fragment the consumers include -- not a
+per-profile copy that drifts. This asserts the shipped fragment grants WRITE
+(rwk) on both the spool directory and its contents -- a read-only / append-only
+rule leaves the client EACCES.
 
 Scope: static text-scan (no live AppArmor kernel), the suite's model for
 profile checks. It asserts the granting rules are PRESENT and well-formed; it
@@ -49,15 +49,15 @@ def _rule_lines() -> list:
 ## unanchored match would pass a malformed 'rwk, GARBAGE' trailing the perms.
 def test_spool_dir_granted() -> None:
     rules = _rule_lines()
-    assert any(re.match(r'owner\s+/run/msgcollector/\[0-9\]\*/\s+rwk,\s*$', r)
+    assert any(re.match(r'owner\s+/run/user/\[0-9\]\*/msgcollector/\s+rwk,\s*$', r)
                for r in rules), \
         ('abstraction does not grant rwk on the spool directory '
-         '/run/msgcollector/<uid>/:\n%r' % (rules,))
+         '/run/user/<uid>/msgcollector/:\n%r' % (rules,))
 
 
 def test_spool_contents_granted() -> None:
     rules = _rule_lines()
-    assert any(re.match(r'owner\s+/run/msgcollector/\[0-9\]\*/\*\*\s+rwk,\s*$', r)
+    assert any(re.match(r'owner\s+/run/user/\[0-9\]\*/msgcollector/\*\*\s+rwk,\s*$', r)
                for r in rules), \
         ('abstraction does not grant rwk on the spool contents '
-         '/run/msgcollector/<uid>/**:\n%r' % (rules,))
+         '/run/user/<uid>/msgcollector/**:\n%r' % (rules,))
