@@ -61,7 +61,7 @@ fi
 source "${rc_lib}"
 ## 9 (debsbom SBOM) is DEFINED in the table but opt-in (spliced into ORDER only by
 ## release_check_enable_sbom on a built-image lane), so it is a table member here.
-want_nums='1 2 3 4 5 6 8 9'
+want_nums='1 2 3 4 5 6 8 9 10'
 got_nums="$(printf '%s\n' "${!RELEASE_CHECK_CMD[@]}" | sort -n | tr '\n' ' ')"
 if [ "${got_nums% }" = "${want_nums}" ]; then
    ok "table defines exactly checks ${want_nums}"

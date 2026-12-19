@@ -1084,6 +1084,10 @@ def test_cross_file_numbering_contract():
     assert '--ignore-failed-unit' not in cal[10], cal[10]
     ## The precise tolerance names systemd-modules-load (an escaped-dot grep anchor in the cmd).
     assert 'systemd-modules-load' in cal[10], cal[10]
+    ## ... and is SB-GATED (mokutil --sb-state): the modules-load tolerance applies ONLY under
+    ## efi-secureboot, so a non-SB modules-load failure is not masked. Pin the gate so a future edit
+    ## cannot drop it and re-widen the tolerance to every firmware.
+    assert 'mokutil' in cal[10] and 'sb-state' in cal[10], cal[10]
     assert _release_check_session(10).strip() == 'user', 'check 10 must run in the user session'
 
 

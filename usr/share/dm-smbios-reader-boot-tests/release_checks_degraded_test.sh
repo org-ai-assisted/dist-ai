@@ -11,11 +11,13 @@
 ## kloak.service restart-loop, or a systemd ordering cycle), so this check must trip on it.
 ## Canary-RED: pre-fix there is NO check 10 -- release_check_cmd 10 is empty -> this test FATALs on
 ## the old release-checks.bsh. It only passes once check 10 exists.
-## PRECISE SB tolerance (pins the design decision): a degraded boot whose ONLY failed unit is
-## systemd-modules-load.service PASSES -- under efi-secureboot the unsigned tirdad module cannot
-## load, which systemcheck --ci (check 8) already tolerates module-specifically; check 10 mirrors
-## that EXACT single-unit tolerance. It is NOT a blunt mask: a degraded boot with ANY other failed
-## unit (kloak, an ordering cycle, or modules-load PLUS another) still FAILS.
+## PRECISE SB-gated tolerance (pins the design decision): a degraded boot whose ONLY failed unit is
+## systemd-modules-load.service PASSES -- but ONLY under efi-secureboot, where the unsigned tirdad
+## module cannot load (systemcheck --ci, check 8, tolerates the SAME case module-specifically).
+## check 10 mirrors that EXACT gate: SecureBoot MUST be enabled (mokutil --sb-state), exactly ONE
+## unit failed, and it is systemd-modules-load. It is NOT a blunt mask: a NON-SB modules-load
+## failure (no signing excuse), modules-load PLUS another unit, a failed/empty enumeration, kloak,
+## or an ordering cycle all FAIL.
 ## Drives the REAL RELEASE_CHECK_CMD[10] string (via the real release_check_cmd getter), with a
 ## stubbed systemctl on PATH -- no guest, no root, no systemd.
 
@@ -86,6 +88,16 @@ esac
 exit 0
 EOF
 chmod +x "${stub_dir}/systemctl"
+## mokutil stub: `--sb-state` echoes "SecureBoot enabled/disabled" from SB_STATE (default enabled),
+## as real mokutil prints. Gates check 10's degraded tolerance to the efi-secureboot case only.
+cat > "${stub_dir}/mokutil" <<'EOF'
+#!/bin/bash
+if [ "$1" = --sb-state ]; then
+  printf 'SecureBoot %s\n' "${SB_STATE:-enabled}"
+fi
+exit 0
+EOF
+chmod +x "${stub_dir}/mokutil"
 export PATH="${stub_dir}:${PATH}"
 
 ## Run the REAL check 10 string in a subshell; capture its output + rc. SYS_STATE / FAILED_UNITS
@@ -97,6 +109,9 @@ run_check10() {
    return "${rc}"
 }
 
+## Default: SecureBoot ENABLED, so the tirdad tolerance is in force unless a case overrides SB_STATE.
+export SB_STATE=enabled
+
 export SYS_STATE=running FAILED_UNITS=""
 r=0; run_check10 || r=$?
 assert "check 10 PASSES a clean boot (is-system-running == running)" test "${r}" -eq 0
@@ -107,20 +122,34 @@ r=0; run_check10 || r=$?
 assert "check 10 FAILS a degraded boot (kloak.service restart-loop)" test "${r}" -ne 0
 assert "FAIL run dumps the failed unit (kloak.service) for diagnosis" grep -q "kloak.service" <<< "${LAST_OUT}"
 
-## SB/tirdad parity: a degraded boot whose ONLY failed unit is systemd-modules-load.service is the
-## expected healthy efi-secureboot state (unsigned tirdad) -> PASS, mirroring systemcheck --ci.
-export SYS_STATE=degraded FAILED_UNITS="systemd-modules-load.service loaded failed failed Load Kernel Modules"
+## SB/tirdad parity: under efi-secureboot a degraded boot whose ONLY failed unit is
+## systemd-modules-load.service is the expected healthy state (unsigned tirdad) -> PASS, == systemcheck --ci.
+export SYS_STATE=degraded SB_STATE=enabled FAILED_UNITS="systemd-modules-load.service loaded failed failed Load Kernel Modules"
 r=0; run_check10 || r=$?
-assert "check 10 PASSES a degraded boot whose ONLY failed unit is systemd-modules-load.service (SB/tirdad tolerance, == systemcheck --ci)" \
+assert "check 10 PASSES a degraded SB boot whose ONLY failed unit is systemd-modules-load.service (tirdad tolerance, == systemcheck --ci)" \
    test "${r}" -eq 0
 
-## The tolerance is PRECISE, not a blunt mask: modules-load PLUS another failed unit still FAILS.
-export SYS_STATE=degraded FAILED_UNITS=$'systemd-modules-load.service loaded failed failed Load Kernel Modules\nkloak.service                loaded failed failed Anti keystroke deanonymization'
+## The tolerance is SB-GATED: the SAME single modules-load failure on a NON-SecureBoot boot has no
+## signing excuse (a real module-load defect) and MUST FAIL. On the KVM lane (no SB) this is the live case.
+export SYS_STATE=degraded SB_STATE=disabled FAILED_UNITS="systemd-modules-load.service loaded failed failed Load Kernel Modules"
+r=0; run_check10 || r=$?
+assert "check 10 FAILS the SAME modules-load-only failure when SecureBoot is DISABLED (no tirdad excuse without SB)" \
+   test "${r}" -ne 0
+
+## PRECISE, not a blunt mask: modules-load PLUS another failed unit still FAILS even under SB.
+export SYS_STATE=degraded SB_STATE=enabled FAILED_UNITS=$'systemd-modules-load.service loaded failed failed Load Kernel Modules\nkloak.service                loaded failed failed Anti keystroke deanonymization'
 r=0; run_check10 || r=$?
 assert "check 10 FAILS when systemd-modules-load.service fails ALONGSIDE another unit (kloak) -- tolerance is single-unit, not blanket" \
    test "${r}" -ne 0
 
-export SYS_STATE=degraded FAILED_UNITS="some-ordering-cycle.target     loaded failed failed Ordering cycle"
+## A failed / empty failed-unit enumeration (e.g. D-Bus down) must NEVER read as a PASS: the captured
+## list is empty -> count 0 != 1 -> not tolerated -> FAIL, even on a degraded SB boot.
+export SYS_STATE=degraded SB_STATE=enabled FAILED_UNITS=""
+r=0; run_check10 || r=$?
+assert "check 10 FAILS a degraded boot whose failed-unit enumeration is empty (failed query is not a PASS)" \
+   test "${r}" -ne 0
+
+export SYS_STATE=degraded SB_STATE=enabled FAILED_UNITS="some-ordering-cycle.target     loaded failed failed Ordering cycle"
 r=0; run_check10 || r=$?
 assert "check 10 FAILS a degraded boot from a systemd ordering cycle" test "${r}" -ne 0
 

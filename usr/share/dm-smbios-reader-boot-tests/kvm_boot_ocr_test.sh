@@ -342,11 +342,16 @@ battery_skip_all_but_10=(
    --battery-skip '4:smoke' --battery-skip '8:smoke' --battery-skip '2:smoke' --battery-skip '3:smoke'
 )
 
-## PASS: check 10's frame OCRs to a PASS marker -> the battery passes, the driver returns 0, and a
-## per-check evidence frame (2NN-check10.png) is captured into the shot dir.
+## Universal OCR_TEXT carries, case-insensitively: the getty `login:`, console_login's success marker
+## DMLOGINREADYMARK (so console_login confirms a shell -- NEVER a hostname/prompt substring), the check
+## verdict DMCHK*MARK, and the frame-render-done DMDIAGDONEMARK (so kvm_battery_frame's bounded render
+## wait returns at once). All checks but 10 are routed, so exactly check 10 runs (fast).
+
+## PASS: check 10's frame OCRs to a PASS marker -> the battery passes, the driver returns 0, and the
+## check-10 DIAGNOSTIC evidence frame (210-check10.png) is captured into the shot dir.
 install -d -- "${work}/batt-pass"
 bp_rc=0
-OCR_TEXT='kicksecure gnu/linux login: user@localhost:~$ DMCHKPASSMARK' \
+OCR_TEXT='kicksecure gnu/linux login: DMLOGINREADYMARK DMCHKPASSMARK DMDIAGDONEMARK' \
    DM_KVM_CTL_LOCAL="${stub_dir}/kvm-ctl-local" TESSERACT="${stub_dir}/tesseract" \
    "${driver}" --domain d --shot-dir "${work}/batt-pass" --expect 'login=login:' \
    --battery --battery-shell cli "${battery_skip_all_but_10[@]}" >/dev/null 2>&1 || bp_rc=$?
@@ -355,10 +360,25 @@ assert "battery smoke: driver runs the battery via OCR markers and PASSES (rc 0,
 assert "battery smoke: captured the check-10 evidence frame into the shot dir" \
    test -s "${work}/batt-pass/210-check10.png"
 
+## FRAME PREFIX: --battery-frame-prefix gateway role-prefixes the check-10 frame so a Whonix pair's
+## two domains do not overwrite each other in a shared shot dir. Asserts the prefixed name exists AND
+## the unprefixed name does NOT (pins F4 at the engine: the prefix actually reaches the filename).
+install -d -- "${work}/batt-prefix"
+bpp_rc=0
+OCR_TEXT='kicksecure gnu/linux login: DMLOGINREADYMARK DMCHKPASSMARK DMDIAGDONEMARK' \
+   DM_KVM_CTL_LOCAL="${stub_dir}/kvm-ctl-local" TESSERACT="${stub_dir}/tesseract" \
+   "${driver}" --domain d --shot-dir "${work}/batt-prefix" --expect 'login=login:' \
+   --battery --battery-shell cli --battery-frame-prefix gateway "${battery_skip_all_but_10[@]}" >/dev/null 2>&1 || bpp_rc=$?
+assert "battery frame prefix: prefixed run still PASSES (rc 0)" test "${bpp_rc}" -eq 0
+assert "battery frame prefix: role-prefixed check-10 frame is written" \
+   test -s "${work}/batt-prefix/210-gateway-check10.png"
+assert "battery frame prefix: the UNprefixed name is NOT written (prefix reached the filename)" \
+   refute test -e "${work}/batt-prefix/210-check10.png"
+
 ## FAIL: the same frame OCRs to a FAIL marker -> check 10 fails -> the driver returns FAIL_RC.
 install -d -- "${work}/batt-fail"
 bf_rc=0
-OCR_TEXT='kicksecure gnu/linux login: user@localhost:~$ DMCHKFAILMARK' \
+OCR_TEXT='kicksecure gnu/linux login: DMLOGINREADYMARK DMCHKFAILMARK DMDIAGDONEMARK' \
    DM_KVM_CTL_LOCAL="${stub_dir}/kvm-ctl-local" TESSERACT="${stub_dir}/tesseract" \
    "${driver}" --domain d --shot-dir "${work}/batt-fail" --expect 'login=login:' \
    --battery --battery-shell cli "${battery_skip_all_but_10[@]}" >/dev/null 2>&1 || bf_rc=$?

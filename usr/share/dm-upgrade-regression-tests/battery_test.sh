@@ -87,9 +87,9 @@ count_tok() { tr ' ' '\n' <<< "$1" | grep -c "^$2\$" || true; }
 reset
 rc=0; run_release_check_battery stub_exec stub_reboot stub_verify || rc=$?
 assert_eq 'T1 battery rc'      "${rc}"          '0'
-assert_eq 'T1 run order'       "${EXEC_LOG}"    '1:user 5:user 6:user 4:user 8:user 2:sysmaint 3:sysmaint'
+assert_eq 'T1 run order'       "${EXEC_LOG}"    '1:user 5:user 6:user 4:user 8:user 10:user 2:sysmaint 3:sysmaint'
 assert_eq 'T1 one reboot'      "${REBOOT_COUNT}" '1'
-assert_eq 'T1 reboot after user checks' "${REBOOT_AT}" '1:user 5:user 6:user 4:user 8:user'
+assert_eq 'T1 reboot after user checks' "${REBOOT_AT}" '1:user 5:user 6:user 4:user 8:user 10:user'
 
 ## T2: functional failure at check 4 -> fail-fast, no reboot, later checks skipped.
 reset; EXEC_FAIL_NUM=4
@@ -137,7 +137,7 @@ reset; RELEASE_CHECK_SKIP_REASON[8]='routed to GUI-OCR gate'
 rc=0; run_release_check_battery stub_exec stub_reboot stub_verify >/dev/null || rc=$?
 assert_eq 'T6 battery rc (skip not a failure)' "${rc}" '0'
 assert_eq 'T6 check 8 not executed'   "$(count_tok "${EXEC_LOG}" '8:user')" '0'
-assert_eq 'T6 other checks still ran'  "${EXEC_LOG}" '1:user 5:user 6:user 4:user 2:sysmaint 3:sysmaint'
+assert_eq 'T6 other checks still ran'  "${EXEC_LOG}" '1:user 5:user 6:user 4:user 10:user 2:sysmaint 3:sysmaint'
 assert_eq 'T6 one reboot still happens' "${REBOOT_COUNT}" '1'
 ## The skip must be LOUD on stdout (reads as routed, never a silent green PASS); a
 ## capturing subshell run is fine here since only its stdout is asserted.
@@ -166,7 +166,7 @@ reset
 rc=0; run_release_check_battery stub_exec stub_reboot stub_verify stub_story >/dev/null || rc=$?
 assert_eq 'T7 battery rc'                        "${rc}"          '0'
 assert_eq 'T7 one story card per check, in order' "${STORY_LOG}" \
-   'pass:1 pass:5 pass:6 pass:4 pass:8 pass:2 pass:3'
+   'pass:1 pass:5 pass:6 pass:4 pass:8 pass:10 pass:2 pass:3'
 
 ## T7b: a routed (skipped) check emits a routed story card, never a pass card.
 reset; RELEASE_CHECK_SKIP_REASON[8]='routed to GUI-OCR gate'

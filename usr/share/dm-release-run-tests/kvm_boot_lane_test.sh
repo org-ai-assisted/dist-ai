@@ -946,6 +946,8 @@ assert "battery-wiring: Kicksecure does NOT route check 8 (boots networked stand
    test "$(grep -c --fixed-strings -- '--battery-skip 8:' "${BATTERY_LOG}")" -eq 0
 assert "battery-wiring: Kicksecure does NOT route check 4 (networking)" \
    test "$(grep -c --fixed-strings -- '--battery-skip 4:' "${BATTERY_LOG}")" -eq 0
+assert "battery-wiring: a single image passes NO --battery-frame-prefix (role empty)" \
+   test "$(grep -c --fixed-strings -- '--battery-frame-prefix' "${BATTERY_LOG}")" -eq 0
 
 ## (b) Kicksecure LXQt: a GUI desktop -> --battery-shell gui; check 6 (labwc) is NOT routed.
 true >| "${lane_pub_log}"; true >| "${OCR_LOG}"; true >| "${BATTERY_LOG}"
@@ -970,6 +972,13 @@ assert "battery-wiring: Whonix standalone routes check 4 (needs the connected Ga
    grep --quiet --fixed-strings -- '--battery-skip 4:' "${BATTERY_LOG}"
 assert "battery-wiring: Whonix standalone routes check 8 (Tor checks need the Gateway)" \
    grep --quiet --fixed-strings -- '--battery-skip 8:' "${BATTERY_LOG}"
+## A Whonix PAIR shares one cell shot dir, so each domain's battery frames MUST be role-prefixed or
+## the Workstation overwrites the Gateway's evidence. The lane forwards the SAME role it prefixes the
+## milestone label with.
+assert "battery-wiring: Whonix pair role-prefixes the Gateway's battery frames" \
+   grep --quiet --fixed-strings -- '--battery-frame-prefix gateway' "${BATTERY_LOG}"
+assert "battery-wiring: Whonix pair role-prefixes the Workstation's battery frames" \
+   grep --quiet --fixed-strings -- '--battery-frame-prefix workstation' "${BATTERY_LOG}"
 unset BATTERY_LOG
 unset -f image_test_results_publish
 

@@ -109,41 +109,46 @@ open_terminal() {
 ## Reach a logged-in shell at a TEXT console (getty) via OCR + keyboard, for a CLI/gateway image
 ## with NO graphical session (no Ctrl+Alt+T terminal) and NO exec channel (native-KVM release
 ## image). The counterpart of open_terminal for the GUI case. Settle any in-flight state (Ctrl-C +
-## Enter), poll OCR for the `login:` prompt, type ACCOUNT + Enter; if PASSWORD is non-empty, wait
-## for the password prompt and submit it (Whonix gateways log in passwordless as `user`, so the
-## default empty password is the common path). Return 0 once a shell prompt is OCR-confirmed (the
-## SAME prompt tokens open_terminal accepts), die FAIL_RC on timeout. Pure console I/O via GUESTCTL
-## type-stdin + the gui-drive chords, so it is backend-neutral (kvm-ctl-local or vbox-ctl-local).
+## Enter), then on an interval: if a `login:` getty prompt is showing, type ACCOUNT + Enter (the
+## Whonix/Kicksecure CLI/gateway consoles log in PASSWORDLESS as `user` -- no password is ever
+## typed, so a `/etc/issue` banner mentioning "password" can never trigger a cleartext leak), and
+## fire a SENTINEL PROBE: a shell var builds an all-letters marker that only a RUNNING shell can
+## echo. Success is the marker appearing in OCR -- NEVER a hostname/prompt substring (`localhost
+## login:`, `[host user ~]%`), which both false-matched and missed real prompts. Marker design is
+## run_check's: built from a var so the typed command's own echo does not self-match before it
+## runs, all letters (tesseract misreads digits), `clear` first so no prior screen cross-matches.
+## Every keystroke is `|| true` (errexit-safe: a transient chord failure must not abort the driver;
+## the OCR marker, not a keystroke rc, is the verdict). die FAIL_RC on timeout. Pure console I/O via
+## GUESTCTL type-stdin + the gui-drive chords, so it is backend-neutral (kvm-ctl-local/vbox-ctl-local).
 console_login() {
-   local account="$1" password="${2:-}" deadline text last_login=0
+   local account="$1" deadline text last_type=0
    ## Interrupt a possibly-running command + partial line, then nudge the getty so the prompt draws.
    "${GUESTCTL}" "${vm}" chord ctrl c >/dev/null 2>&1 || true
    sleep 2
-   gui_press_enter
+   gui_press_enter || true
    deadline=$(( SECONDS + 150 ))
    while [ "${SECONDS}" -lt "${deadline}" ]; do
-      gui_dpms_wake
+      gui_dpms_wake || true
       text="$(gui_ocr)"
-      ## Already at a shell prompt (autologin console, or a prior login): done. Same tokens as
-      ## open_terminal, so a logged-in Kicksecure/Whonix prompt `[user@host ~]%` is recognised.
-      if [[ "${text,,}" =~ localhost|pts/|'[user' ]]; then
+      ## Shell CONFIRMED: our probe's expanded marker is on screen. The typed probe line shows
+      ## `echo DM${L}MARK` (L unexpanded), so only the executed OUTPUT (DMLOGINREADYMARK) matches -- a getty
+      ## banner or a logged-in prompt string is never mistaken for a reached shell.
+      if [[ "${text,,}" =~ dmloginreadymark ]]; then
          return 0
       fi
-      ## A getty `login:` prompt and the re-fire interval elapsed: submit the account (+ password).
-      ## Re-fire on an interval (not every poll) so a slow getty does not get a stack of logins.
-      if [[ "${text,,}" =~ login: ]] && [ "$(( SECONDS - last_login ))" -ge 15 ]; then
-         printf '%s' "${account}" | "${GUESTCTL}" "${vm}" type-stdin >/dev/null
-         gui_press_enter
-         last_login="${SECONDS}"
-         sleep 3
-         if [ -n "${password}" ]; then
-            text="$(gui_ocr)"
-            if [[ "${text,,}" =~ password: ]]; then
-               printf '%s' "${password}" | "${GUESTCTL}" "${vm}" type-stdin >/dev/null
-               gui_press_enter
-               sleep 3
-            fi
+      ## On the interval: at a `login:` getty, submit the account first (passwordless -> shell).
+      ## Then ALWAYS fire the probe -- if a shell is live (login just succeeded, or an autologin
+      ## console) its marker appears next poll; if still at `login:`, the probe is a harmless bad
+      ## username. Interval-gated (not every poll) so a slow getty does not get a stack of logins.
+      if [ "$(( SECONDS - last_type ))" -ge 15 ]; then
+         if [[ "${text,,}" =~ login: ]]; then
+            printf '%s' "${account}" | "${GUESTCTL}" "${vm}" type-stdin >/dev/null 2>&1 || true
+            gui_press_enter || true
+            sleep 3
          fi
+         printf '%s' "L=LOGINREADY; clear; echo DM\${L}MARK" | "${GUESTCTL}" "${vm}" type-stdin >/dev/null 2>&1 || true
+         gui_press_enter || true
+         last_type="${SECONDS}"
       fi
       sleep 5
    done

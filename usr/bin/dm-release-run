@@ -1801,6 +1801,10 @@ rt_kvm_battery_args() {
       shell=gui
    fi
    rt_kvm_battery=( --battery --battery-shell "${shell}" )
+   ## Role-prefix the battery evidence frames (SAME role rt_kvm_boot_markers prefixes milestone labels
+   ## with), so a Whonix pair's Gateway + Workstation, sharing one cell shot dir, do not overwrite each
+   ## other's frames. Empty for a single image. No-op flag unless the engine snaps a frame.
+   [ -n "${role}" ] && rt_kvm_battery+=( --battery-frame-prefix "${role}" )
    ## Sysmaint checks (2,3) need a power-cycle + offline grubenv reboot not wired on this lane yet
    ## (the mechanism exists via select_installed_sysmaint_offline + allowed_backing, but overlaps the
    ## under-construction full-KVM lanes) -- route them as a declared follow-up.
@@ -1906,7 +1910,10 @@ rt_lane_kvm_boot() {
          ## the milestone rc, so a battery FAIL (e.g. a degraded boot) fails the cell.
          rt_kvm_battery_args "${role}"
          rc=0
-         sudo -u "${account}" -- env LIBVIRT_DEFAULT_URI="${LIBVIRT_DEFAULT_URI}" \
+         ## rt_session_env (not a hand-rolled `env`): threads the SAME VIRSH / LIBVIRT_DEFAULT_URI the
+         ## VBox + whonix-pair lanes use AND RELEASE_CHECK_SBOM=1 on a --source built run, so a built KVM
+         ## image's battery splices check 9 (debsbom SBOM) exactly like dm-calamares-install -- parity.
+         sudo -u "${account}" -- "${rt_session_env[@]}" \
             "${DM_KVM_BOOT_OCR}" --domain "${vm}" --shot-dir "${cell_shot_dir}" --timeout "${rt_kvm_boot_timeout}" \
             "${rt_kvm_markers[@]}" "${rt_kvm_battery[@]}" || rc=$?
          ## Aggregate the cell WORST-wins, not last-wins: a real boot FAIL must never be overwritten by

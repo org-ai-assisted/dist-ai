@@ -23,10 +23,16 @@ and EFI ~1920x1080) -- no per-firmware files.
 `NN-` ordering prefix). The KVM lane produces:
 
 - Milestone frames (already regex-gated by `kvm-boot-ocr --expect`, so content goldens here are a
-  supplementary cross-check): `desktop`, `login`, `gateway-login`.
-- Battery frames (prefix `2N-`, so they sort after milestones): `check1`, `check5`, `check6`,
-  `check8`, `check10` -- one per numbered release-check that ran. `check10` is the degraded-boot
-  check; its frame carries the `is-system-running:` state line + the `systemctl --failed` dump.
+  supplementary cross-check): `desktop`, `login`, `gateway-login` (and, for a Whonix pair,
+  `workstation-*`).
+- Battery frames (prefix `2N-`, so they sort after milestones): the lane snaps a DIAGNOSTIC frame
+  ONLY for `check10` and for any FAILED check -- not for every passing check (identical
+  PASS-mark frames would trip `image-dup-check` and carry no evidence the PASS line does not). The
+  frame renders that check's own captured output on screen, so `check10`'s frame carries the
+  `is-system-running:` state line + the `systemctl --failed` dump naming the culprit. For a Whonix
+  pair each domain's frames are role-prefixed (`2N-gateway-check10.png` -> `gateway-check10.tokens`,
+  `2N-workstation-check10.png` -> `workstation-check10.tokens`) so the two domains do not collide in
+  the shared cell dir.
 
 ## Approving / adding a golden (seed from a HEALTHY run)
 

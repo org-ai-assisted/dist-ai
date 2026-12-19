@@ -86,7 +86,7 @@ EOF
 }
 
 main() {
-   local shot_dir="" timeout=300 battery=false battery_shell=""
+   local shot_dir="" timeout=300 battery=false battery_shell="" battery_frame_prefix=""
    local -a labels=() regexes=() battery_skips=()
    vm=""
    while [ "$#" -gt 0 ]; do
@@ -125,14 +125,31 @@ main() {
             ## sysmaint check needing a reboot, or a Whonix network check needing the connected
             ## Gateway). Repeatable. Printed as ROUTED by the battery, never a silent green skip.
             [ "$#" -ge 2 ] || usage
+            ## NUM must be ALL digits (not merely a leading digit) and REASON non-empty, else a
+            ## malformed key (`2a`, `2 `) is stored under a number no RELEASE_CHECK_ORDER entry
+            ## matches -> the check silently runs unskipped. Split on the first colon and validate.
             case "$2" in
-               [0-9]*:?*)
+               *:*)
                   ;;
                *)
                   die "${SETUP_RC}" "--battery-skip must be NUM:REASON, got '$2'"
                   ;;
             esac
+            case "${2%%:*}" in
+               ''|*[!0-9]*)
+                  die "${SETUP_RC}" "--battery-skip NUM must be all digits, got '$2'"
+                  ;;
+            esac
+            [ -n "${2#*:}" ] || die "${SETUP_RC}" "--battery-skip REASON must be non-empty, got '$2'"
             battery_skips+=( "$2" )
+            shift 2
+            ;;
+         --battery-frame-prefix)
+            ## Role token (gateway/workstation) prepended to battery evidence frame names so a Whonix
+            ## pair's two domains, sharing one shot dir, do not overwrite each other's frames. Empty
+            ## for a single image. Caller (dm-release-run) passes the SAME role it prefixes milestones with.
+            [ "$#" -ge 2 ] || usage
+            battery_frame_prefix="$2"
             shift 2
             ;;
          --expect)
@@ -234,7 +251,7 @@ main() {
    printf '%s\n' "${me}: all ${#labels[@]} milestone(s) reached for domain '${vm}'"
 
    if [ "${battery}" = true ]; then
-      run_battery "${shot_dir}" "${battery_shell}" "${battery_skips[@]}"
+      run_battery "${shot_dir}" "${battery_shell}" "${battery_frame_prefix}" "${battery_skips[@]}"
    fi
 }
 
@@ -245,9 +262,11 @@ main() {
 ## check added there is inherited here. SHELL is gui (open_terminal) or cli (console_login). SKIPS
 ## are NUM:REASON entries routed loudly (never silent). die FAIL_RC on the first failed check.
 run_battery() {
-   local sdir="$1" shell="$2"
-   shift 2
+   local sdir="$1" shell="$2" frame_prefix="$3"
+   shift 3
    local -a skips=( "$@" )
+   ## Global (read by kvm_battery_frame, like battery_shot_dir below): the role token for frame names.
+   battery_frame_prefix="${frame_prefix}"
 
    ## No in-guest exec channel on a release image -> OCR-marker verdicts only (never gc_run).
    export RELEASE_CHECK_NO_GUEST_EXEC=1
@@ -258,6 +277,15 @@ run_battery() {
    source "${self_dir}/release-checks.bsh"
    # shellcheck source=./ocr-session.bsh
    source "${self_dir}/ocr-session.bsh"
+
+   ## A BUILT image (dm-release-run --source built -> RELEASE_CHECK_SBOM=1 in the session env) asserts
+   ## the debsbom SBOM invariant too (check 9), identical to the VBox dm-calamares-install lane. An
+   ## official downloaded release predates the mirror and opts out (the var is unset). die on a
+   ## stale/partial library rather than publish a legacy battery green as if check 9 ran.
+   if [ "${RELEASE_CHECK_SBOM:-}" = '1' ]; then
+      release_check_enable_sbom \
+         || die "${SETUP_RC}" "built-image KVM lane requested check 9 (debsbom SBOM) but release-checks.bsh cannot provide it (stale/partial library)"
+   fi
 
    ## Route the checks this standalone KVM boot cannot run faithfully (NUM:REASON). RELEASE_CHECK_SKIP_REASON
    ## is declared by release-checks.bsh and READ by its run_release_check_battery (printed as ROUTED,
@@ -290,20 +318,48 @@ run_battery() {
    printf '%s\n' "${me}: release-check battery PASSED in '${vm}'"
 }
 
-## Battery exec_fn (NUM SESSION CMD TIMEOUT): run the check via the OCR executor, then ALWAYS snap a
-## per-check evidence frame into the shot dir so the published cell shows the on-screen result -- above
-## all check 10's `systemctl --failed` dump naming the culprit (e.g. kloak.service) on a degraded boot.
-## Prefix 2X keeps battery frames sorting AFTER the NN- milestone frames; content-gate maps
-## `NN-check<num>.png` -> `check<num>.tokens`.
+## Battery exec_fn (NUM SESSION CMD TIMEOUT): run the check via the OCR executor, then snap a
+## DIAGNOSTIC evidence frame -- but ONLY for check 10 (the degraded `systemctl --failed` dump) and for
+## ANY failed check. A passing non-diagnostic check (1/5/6/8) would snap an on-screen frame holding
+## only `DMCHKPASSMARK` + a prompt, so several passing checks in one panel-minute produce >=3
+## pixel-identical frames that trip the publisher's image-dup-check on a GUI cell (false FAIL) while
+## adding no evidence the PASS line does not. The frames we DO snap first RENDER the check's own
+## captured output on screen (below), so each is distinct AND actually diagnostic.
 kvm_battery_exec() {
-   local num="$1" rc=0 bshot
+   local num="$1" rc=0
    run_check "${num}" "$3" "$4" || rc=$?
-   printf -v bshot '%s/2%d-check%s.png' "${battery_shot_dir}" "${num}" "${num}"
+   if [ "${num}" = 10 ] || [ "${rc}" -ne 0 ]; then
+      kvm_battery_frame "${num}"
+   fi
+   return "${rc}"
+}
+
+## Render check NUM's OWN captured output on screen, then snap it. run_check redirects the check's
+## stdout/stderr to /var/tmp/dmcheck-NUM.out and shows only the PASS/FAIL mark; under NO_GUEST_EXEC
+## the host cannot read that file back, so the GUEST cats it to its own console -- that is what the
+## frame must capture (check 10's is-system-running + the --failed dump naming e.g. kloak.service),
+## not the bare mark. The cat also makes every snapped frame distinct, so they never cluster.
+## Frame name 2N-<prefix>checkN.png: the 2X prefix sorts battery frames after the NN- milestones; the
+## role prefix (gateway-/workstation-/'') stops a Whonix pair's two domains overwriting each other in
+## the shared shot dir (matching the role-prefixed milestone labels); content-gate maps it to
+## `<prefix>checkN.tokens`. Marker build mirrors run_check: a shell var so the typed command's own
+## echo does not self-match, all letters (tesseract misreads digits), `clear` first.
+kvm_battery_frame() {
+   local num="$1" bshot wd
+   printf '%s' "D=DIAGDONE; clear; echo === dmcheck ${num} ===; cat /var/tmp/dmcheck-${num}.out 2>/dev/null; echo DM\${D}MARK" \
+      | "${GUESTCTL}" "${vm}" type-stdin >/dev/null 2>&1 || true
+   gui_press_enter || true
+   ## Let the cat render before the snap (bounded, best-effort -- the frame is evidence, not a verdict).
+   wd=$(( SECONDS + 20 ))
+   while [ "${SECONDS}" -lt "${wd}" ]; do
+      [[ "$(gui_ocr)" =~ dmdiagdonemark ]] && break
+      sleep 2
+   done
+   printf -v bshot '%s/2%d-%scheck%s.png' "${battery_shot_dir}" "${num}" "${battery_frame_prefix:+${battery_frame_prefix}-}" "${num}"
    if "${GUESTCTL}" "${vm}" shot "${bshot}" >/dev/null 2>&1 && [ -s "${bshot}" ]; then
       "${TESSERACT}" "${bshot}" stdout > "${bshot}.ocr.txt" 2>/dev/null || true
       [ -s "${bshot}.ocr.txt" ] || safe-rm --force -- "${bshot}.ocr.txt" 2>/dev/null || true
    fi
-   return "${rc}"
 }
 
 ## reboot_sysmaint_fn guard: the native-KVM release-image lane routes the sysmaint checks (2,3), so
