@@ -2158,8 +2158,15 @@ def check_assets(root, failures):
                 except OSError:
                     continue
     corpus = '\n'.join(ref_text)
+    ## A reference is rendered URL-ENCODED (the generator percent-encodes href/src path segments, so a
+    ## ':'/'@'/'+'-bearing lane does not parse as a URL scheme) while the on-disk basename is RAW, so
+    ## 'nightly%3Aamd64__x.webp' in the HTML must still match its file 'nightly:amd64__x.webp'. Decode a
+    ## second view and search BOTH (unquote leaves a literal '%' that is not a valid escape untouched, so
+    ## a raw match is never lost) -- the same decode-then-compare contract resolve_internal/check_links use.
+    corpus_decoded = urllib.parse.unquote(corpus)
     for image in sorted(images):
-        if not _referenced(os.path.basename(image), corpus):
+        basename = os.path.basename(image)
+        if not (_referenced(basename, corpus) or _referenced(basename, corpus_decoded)):
             failures.append('%s: orphaned image -- referenced by no page, style, '
                             'script, doc or manifest; remove it or reference it'
                             % os.path.relpath(image, root))

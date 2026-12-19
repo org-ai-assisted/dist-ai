@@ -2345,6 +2345,20 @@ def run():
               any('stray.webp' in f for f in _assets_failures(check_site, root)),
               repr(_assets_failures(check_site, root)))
 
+    # check_assets must recognize a URL-ENCODED reference: the generator percent-encodes href/src
+    # path segments (a ':'/'@'/'+'-bearing lane would otherwise parse as a URL scheme), so the HTML
+    # carries the encoded form while the on-disk basename is raw. Without the corpus decode the raw
+    # name matches nothing in the encoded HTML -> a false orphan that blocks the deploy gate.
+    # Canary: pre-decode check_assets flags the colon-bearing asset as orphaned, so this FAILS.
+    with tempfile.TemporaryDirectory() as root:
+        _write(root, 'index.html', '<p>home</p>')
+        _write(root, 'automated-test-results/r1/index.html',
+               '<a href="nightly%3Aamd64__calamares-install.webp">'
+               '<img src="nightly%3Aamd64__calamares-install.webp"></a>')
+        _png(root, 'automated-test-results/r1/nightly:amd64__calamares-install.webp')
+        check('check_assets: an encoded reference matches its raw colon-bearing asset',
+              _assets_failures(check_site, root) == [], repr(_assets_failures(check_site, root)))
+
     # The ephemeral per-run results plane (automated-test-results/) is excluded
     # from the sitemap page set so it does not churn sitemap.xml. Exclusion is
     # PATH-based (the results plane), NOT noindex-based: a noindex page OUTSIDE
