@@ -37,6 +37,8 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
+[ -v TMP ] || TMP=/tmp
+
 [ -v MSGCOLLECTOR_REPO ] || MSGCOLLECTOR_REPO=""
 msgcollector_libexec="${MSGCOLLECTOR_REPO}/usr/libexec/msgcollector"
 ## msgdispatcher resolves its siblings (msgcollector_shared, msgfallbacks,
@@ -75,7 +77,12 @@ fail() {
   FAIL=$(( FAIL + 1 ))
 }
 
-XDG_RUNTIME_DIR="$(mktemp --directory)"
+## The template carries a literal '_' on purpose: msgdispatcher_handler parses the
+## identifier out of the spool FILE NAME, and must strip the run dir BEFORE cutting
+## at the first '_'. A dir-path '_' here truncates the identifier on the buggy order
+## (cut-then-strip), so the daemon never matches the sentinel and the dispatch
+## assertions below FAIL -- the regression guard for that parse order.
+XDG_RUNTIME_DIR="$(mktemp --directory -- "${TMP}/msgcollector_dispatch_XXXXXX")"
 export XDG_RUNTIME_DIR
 stub_dir="$(mktemp --directory)"
 daemon_log="${stub_dir}/daemon.log"
