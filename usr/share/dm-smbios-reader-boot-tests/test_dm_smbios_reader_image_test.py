@@ -1077,17 +1077,19 @@ def test_cross_file_numbering_contract():
     ## Check 10 (degraded-boot) is authored in the bsh single source, consumed by the VBox + KVM
     ## OCR lanes (the serial leg's check 8 covers the same guarantee on its transport). Pin its
     ## shape here so a future edit cannot quietly weaken it: user session, is-system-running intent,
-    ## and a PRECISE single-unit tolerance (systemd-modules-load.service for tirdad under SB, ==
-    ## systemcheck --ci) -- NOT the blunt --ignore-failed-unit mask test_release_check8... forbids.
+    ## and NO degraded tolerance -- it must PASS iff `running`, matching check 8's no-masking stance.
+    ## Every consumer of this battery boots a context where healthy == running (KVM: no Secure Boot;
+    ## Calamares/upgrade/whonix-pair: MOK-enrolled, signed tirdad loads). The one unenrolled-SB context
+    ## where healthy is legitimately `degraded` is the serial harness, which does NOT consume this file
+    ## (its precise tirdad verdict is systemcheck --ci). So check 10 must NOT carry a --ignore-failed-unit
+    ## mask NOR a hand-rolled modules-load tolerance approximating --ci.
     assert 10 in cal, 'release-checks.bsh must author check 10 (degraded-boot)'
     assert 'is-system-running' in cal[10], cal[10]
     assert '--ignore-failed-unit' not in cal[10], cal[10]
-    ## The precise tolerance names systemd-modules-load (an escaped-dot grep anchor in the cmd).
-    assert 'systemd-modules-load' in cal[10], cal[10]
-    ## ... and is SB-GATED (mokutil --sb-state): the modules-load tolerance applies ONLY under
-    ## efi-secureboot, so a non-SB modules-load failure is not masked. Pin the gate so a future edit
-    ## cannot drop it and re-widen the tolerance to every firmware.
-    assert 'mokutil' in cal[10] and 'sb-state' in cal[10], cal[10]
+    ## No degraded tolerance: the command must not special-case systemd-modules-load (that was a
+    ## misapplied serial-harness approximation -- re-adding it re-opens the masking edge cases).
+    assert 'systemd-modules-load' not in cal[10], cal[10]
+    assert 'mokutil' not in cal[10], cal[10]
     assert _release_check_session(10).strip() == 'user', 'check 10 must run in the user session'
 
 

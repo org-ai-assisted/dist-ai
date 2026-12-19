@@ -108,21 +108,21 @@ declare -A RELEASE_CHECK_CMD=(
    ## Check 10: the system reached a CLEAN ready state (not degraded) -- the single most dangerous
    ## silent-pass is a degraded-but-painted desktop reading green (e.g. kloak.service restart-looping
    ## ~35x/boot, or a systemd ordering cycle). is-system-running --wait is the settle barrier (blocks
-   ## past initializing/starting), PASS iff it reports `running`. ONE tolerated exception, gated EXACTLY
-   ## as systemcheck --ci (check 8) gates it: ONLY under efi-secureboot the unsigned out-of-tree tirdad
-   ## module cannot load, so systemd-modules-load.service fails and a HEALTHY SB boot is legitimately
-   ## `degraded` (see dm-smbios-reader-image-test build_check_plan + systemcheck's module-specific --ci
-   ## tolerance). So a degraded boot PASSES iff ALL THREE hold: (a) SecureBoot is ENABLED (mokutil
-   ## --sb-state) -- a NON-SB boot has no tirdad-signing excuse, so any modules-load failure there is a
-   ## real defect and FAILS; (b) EXACTLY ONE unit is failed; (c) that one unit is systemd-modules-load.
-   ## The failed-unit list is CAPTURED first, so a failed/empty enumeration (D-Bus down) yields an empty
-   ## capture -> count 0 != 1 -> NOT tolerated -> FAIL (a failed query can never read as a PASS). This is
-   ## a PRECISE SB-gated single-unit tolerance, NOT a blunt --ignore-failed-unit / firmware mask -- any
-   ## other failed unit, modules-load PLUS another, a non-SB modules-load failure, or an ordering cycle
-   ## all FAIL. The captured list ALSO prints as the --failed dump (even on PASS) so the output /
-   ## on-screen frame names the culprit without a re-run; OCR-legible (short), unlike systemcheck's
-   ## output. Brace group so the executor's `${cmd} > ...out 2>&1` captures the state echo + the dump.
-   [10]='{ state="$(systemctl is-system-running --wait)"; echo "is-system-running: ${state}"; failed="$(systemctl list-units --state=failed --plain --no-legend --no-pager)"; printf "%s\n" "${failed}"; [ "${state}" = running ] || { [ "${state}" = degraded ] && mokutil --sb-state 2>/dev/null | grep -qi "secureboot enabled" && [ "$(printf "%s" "${failed}" | grep -c .)" -eq 1 ] && printf "%s" "${failed}" | grep -q "^systemd-modules-load\.service[[:space:]]"; }; }'
+   ## past initializing/starting), PASS iff it reports `running`. NO degraded tolerance, matching check
+   ## 8's no-masking stance in this same file: EVERY consumer of THIS battery boots into a context where
+   ## a healthy system is `running` -- the KVM lane boots BIOS/EFI with NO Secure Boot (unsigned modules
+   ## load fine), and dm-calamares-install / dm-upgrade-regression / dm-whonix-pair boot an ENROLLED
+   ## system whose DKMS-signed tirdad loads even under efi-secureboot (test_release_check8_no_firmware_
+   ## masking pins exactly this). The ONLY context where a HEALTHY boot is legitimately `degraded`
+   ## (unsigned tirdad, no MOK) is the serial harness (dm-smbios-reader-image-test), which does NOT
+   ## consume this file: its degraded verdict is systemcheck --ci (check 8), whose module-specific tirdad
+   ## tolerance is PRECISE (per-module + key-count) -- a thing an is-system-running shell one-liner cannot
+   ## replicate without parsing the journal, so this check does not try. So: kloak restart-loop, an
+   ## ordering cycle, or ANY failed unit FAILS. The --failed dump ALWAYS prints (even on a PASS where it
+   ## is empty) so the captured output / on-screen frame names the culprit without a re-run; it is
+   ## OCR-legible (short, deterministic), unlike systemcheck's large output. Brace group so the
+   ## executor's `${cmd} > ...out 2>&1` captures the state echo + the --failed dump.
+   [10]='{ state="$(systemctl is-system-running --wait)"; echo "is-system-running: ${state}"; systemctl --no-pager --no-legend --failed; [ "${state}" = running ]; }'
    [2]='grep -q boot-role=sysmaint /proc/cmdline'
    ## --yes: non-interactive apt (forwarded to apt-get). Without it a pending
    ## upgrade stalls at the [Y/n] prompt -> the check times out, never completing.

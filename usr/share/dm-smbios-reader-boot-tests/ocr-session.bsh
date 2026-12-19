@@ -136,16 +136,15 @@ console_login() {
       if [[ "${text,,}" =~ dmloginreadymark ]]; then
          return 0
       fi
-      ## On the interval: at a `login:` getty, submit the account first (passwordless -> shell).
-      ## Then ALWAYS fire the probe -- if a shell is live (login just succeeded, or an autologin
-      ## console) its marker appears next poll; if still at `login:`, the probe is a harmless bad
-      ## username. Interval-gated (not every poll) so a slow getty does not get a stack of logins.
-      if [ "$(( SECONDS - last_type ))" -ge 15 ]; then
-         if [[ "${text,,}" =~ login: ]]; then
-            printf '%s' "${account}" | "${GUESTCTL}" "${vm}" type-stdin >/dev/null 2>&1 || true
-            gui_press_enter || true
-            sleep 3
-         fi
+      ## On the interval, ONLY at a `login:` getty: submit the account (passwordless -> straight to a
+      ## shell), then fire the probe. Tolerate tesseract splitting `login:` into `log in:` (the boot
+      ## milestone regex does the same). The probe is gated on the login prompt -- NOT fired
+      ## unconditionally -- so it can never be typed as a bogus username into a bare `login:` and start
+      ## a Password:/faildelay loop. Interval-gated so a slow getty does not get a stack of logins.
+      if [[ "${text,,}" =~ log[[:space:]]?in: ]] && [ "$(( SECONDS - last_type ))" -ge 15 ]; then
+         printf '%s' "${account}" | "${GUESTCTL}" "${vm}" type-stdin >/dev/null 2>&1 || true
+         gui_press_enter || true
+         sleep 3
          printf '%s' "L=LOGINREADY; clear; echo DM\${L}MARK" | "${GUESTCTL}" "${vm}" type-stdin >/dev/null 2>&1 || true
          gui_press_enter || true
          last_type="${SECONDS}"

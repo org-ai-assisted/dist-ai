@@ -2823,6 +2823,11 @@ main() {
       ## account unprivilege.
       [ "$(id -u "${kvm_account}")" -ne 0 ] \
          || die "${SETUP_RC}" "kvm boot account '${kvm_account}' is root -- use the unprivileged qemu:///session owner (set KVM_BOOT_ACCOUNT)"
+      ## --disk is always a BUILT image (rt_origin set above), so opt the KVM battery into check 9
+      ## (debsbom SBOM) like the Calamares / whonix-pair built lanes. This block returns before the
+      ## shared `rt_origin == built` SBOM append far below, so set it HERE or the flag never reaches
+      ## kvm-boot-ocr via rt_session_env and check 9 silently never runs on a built --disk image.
+      rt_session_env+=("RELEASE_CHECK_SBOM=1")
       local kvm_rc=0
       rt_lane_kvm_boot "${kvm_account}" "${version}" || kvm_rc=$?
       return "${kvm_rc}"
