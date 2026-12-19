@@ -37,6 +37,12 @@ SPAWN_CODEC_ERRORS = "replace"
 ## Pace input: the guest line editor mangles rapidly-sent lines; a small pre-send delay
 ## lets each line run before the next.
 DELAYBEFORESEND = 0.4
+## send_line's chunk size AND its single-write threshold (see send_line): a line this size or
+## smaller is written in one send (cannot fill the pty buffer, so cannot deadlock); a larger one
+## is written in chunks of this size with the echo drained between them. Small (< a typical pty
+## buffer / PIPE_BUF) so one chunk never wedges once the echo is drained, yet large enough that
+## every small control line is a single write. The exact value is not load-bearing.
+_SEND_CHUNK = 256
 
 
 ## login()'s leftover-shell recovery (a prior invocation's shell still on the persistent
@@ -275,11 +281,46 @@ class SerialSession:
         ## accepted by EVERY shell this drives (bash readline, zsh zle) and by the
         ## getty/login cooked-mode line discipline, so it is the one safe default. Route all
         ## line submission through here; do not call pexpect sendline (LF) directly.
+        ##
+        ## A LARGE line is written in CHUNKS with the echo DRAINED between them -- otherwise it
+        ## DEADLOCKS: the guest echoes every typed byte into the pty's output queue (our unread
+        ## READ side); once that queue fills (a few KiB) the guest's echo-write BLOCKS, it stops
+        ## reading our input, the input queue fills, and our own write BLOCKS too -- both
+        ## directions wedged, and NO read timeout covers a blocking write, so it hangs forever. A
+        ## base64 exec payload inflates ~33%, routinely pushing a real line past that buffer.
+        ## Draining between small chunks keeps the output queue from filling so neither side
+        ## blocks; the overall deadline bounds it, failing closed instead of hanging.
+        ##
+        ## A line that fits in ONE chunk cannot fill the pty buffer, so it is written in a single
+        ## send with NO drain -- identical to the pre-fix behaviour. This is deliberate, not just
+        ## an optimisation: the only caller that sends a large line is exec_line (which reads its
+        ## result back from the accumulator, so draining into it is harmless), whereas the small
+        ## control lines (login/probe/exit/credential) are followed by caller read-sequencing
+        ## (login's `send_line("exit"); self._accum[0] = ""` then wait for a fresh 'login:') that
+        ## an early drain would disturb. Small = unchanged; large = flow-controlled.
         if self._dead:
             ## Transport already gone -- do not write to a reset socket (BrokenPipeError).
             return
+        data = line + "\r"
         try:
-            self._child.send(line + "\r")
+            if len(data) <= _SEND_CHUNK:
+                self._child.send(data)
+                return
+            sent = 0
+            while sent < len(data):
+                if self._clock() >= self._overall_deadline:
+                    ## A guest that never drains our input is effectively dead: fail closed
+                    ## (read_until then short-circuits on _dead) rather than block the write.
+                    self._dead = True
+                    return
+                written = self._child.send(data[sent:sent + _SEND_CHUNK])
+                ## A real pexpect child returns the byte count (may be short on a socket); a
+                ## test fake returns None after accepting the whole slice.
+                sent += _SEND_CHUNK if written is None else written
+                self._drain_echo()
+                if self._dead:
+                    ## _drain_echo saw EOF / a reset -- stop writing to a dead transport.
+                    return
         except OSError as exc:
             ## A send to a just-reset socket raises BrokenPipeError/ConnectionResetError. Mark
             ## dead and swallow so the probe loop stops and the caller's diagnostic runs; an
@@ -288,6 +329,31 @@ class SerialSession:
                 self._dead = True
                 return
             raise
+
+    def _drain_echo(self):
+        ## Drain whatever the guest has echoed so far into the accumulator, non-blocking, so the
+        ## console's output queue never fills and backpressures our write into a deadlock (see
+        ## send_line). Draining into _accum is safe: exec_line/login tolerate the command echo in
+        ## the buffer (their digit-field sentinel regexes never match the literal-'%s' echo), and
+        ## read_until searches _accum before reading. EOF or a read-side connection-gone error
+        ## marks the session dead (as read_until does); an unrelated host I/O error propagates.
+        import pexpect
+        while True:
+            try:
+                chunk = self._child.read_nonblocking(size=4096, timeout=0)
+            except pexpect.TIMEOUT:
+                return
+            except pexpect.EOF:
+                self._dead = True
+                return
+            except OSError as exc:
+                if _read_connection_gone(exc):
+                    self._dead = True
+                    return
+                raise
+            if not chunk:
+                return
+            self._accum[0] += chunk
 
     def _probe_shell_ready(self, rounds, probe_timeout, fail_re=None,
                            empty_output_deadline=None):

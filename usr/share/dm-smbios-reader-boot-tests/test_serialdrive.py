@@ -1039,6 +1039,78 @@ def test_establish_root_shell_unique_token_ignores_stale_wire_reply():
     assert session.establish_root_shell(rounds=1, probe_timeout=2) is False
 
 
+class _WriteWedged(Exception):
+    """Deterministic stand-in for a serial write that BLOCKS forever: the fake raises this
+    the moment a single send would overflow the bounded echo queue, instead of actually
+    hanging the test (which a real pty os.write would)."""
+
+
+class _FakeEchoBackpressure:
+    """Models the pty echo-deadlock send_line must avoid. The guest ECHOES every typed byte into
+    the console's output queue (what read_nonblocking drains); that queue is BOUNDED (a real pty
+    buffer), and once the UNREAD echo would exceed it a blocking os.write wedges forever. So a
+    single whole-line write of a large payload -- the pre-fix send_line -- overflows and wedges;
+    send_line must write small chunks and DRAIN the echo between them so the queue never fills.
+    Emits the exec sentinel once the full CR-terminated line arrives, so exec_line runs end to end.
+    """
+
+    ECHO_CAP = 1024
+
+    def __init__(self, exec_rc=0):
+        self.exec_rc = exec_rc
+        self.buf = ""        # the console output/echo queue read_nonblocking drains
+        self._pending = ""   # typed bytes not yet CR-submitted
+        self.max_unread = 0   # peak unread echo -- proves chunked writes kept it small
+
+    def send(self, data):
+        ## Echo the typed bytes into the output queue; a real pty write BLOCKS once the unread
+        ## echo would exceed the buffer, so model that overflow as a wedge (never returns).
+        if len(self.buf) + len(data) > self.ECHO_CAP:
+            raise _WriteWedged(len(self.buf) + len(data))
+        self.buf += data
+        self.max_unread = max(self.max_unread, len(self.buf))
+        self._pending += data
+        while "\r" in self._pending:
+            line, _, self._pending = self._pending.partition("\r")
+            self._run(line)
+
+    def _run(self, line):
+        ## exec_line brackets the payload between a START marker and the rc marker; emit the
+        ## EXECUTED output of both (the ':<digits>:' form the regex matches), mirroring _FakeGetty.
+        rc = re.search(r"DMRC(\d+(?:_\d+)?)", line)
+        if rc is None:
+            return
+        start = re.search(r"DMSTART(\d+(?:_\d+)?)", line)
+        if start is not None:
+            self.buf += "DMSTART%s:%s:\n" % (start.group(1), start.group(1).split("_")[-1])
+        self.buf += "DMRC%s:%d:DMRC%s\n" % (rc.group(1), self.exec_rc, rc.group(1))
+
+    def read_nonblocking(self, size=1, timeout=None):
+        if self.buf:
+            chunk, self.buf = self.buf[:size], self.buf[size:]
+            return chunk
+        time.sleep(0.001)
+        raise pexpect.TIMEOUT("no data")
+
+
+def test_send_line_chunks_and_drains_so_a_large_line_does_not_deadlock():
+    ## Regression (codex reconcile 627bd436..14c3bdb8): the base64 guest-exec redesign inflates a
+    ## payload ~33%, pushing a real line past the pty buffer. The pre-fix send_line wrote the WHOLE
+    ## line in one blocking os.write with NO concurrent echo drain, so exec_line hung forever (codex
+    ## repro over the real serialdrive: a 12127-byte line HANGs). send_line must chunk the write and
+    ## drain the echo between chunks so neither direction wedges. RED on the pre-fix single write:
+    ## the ~4 KiB line overflows the fake's bounded echo queue -> _WriteWedged (the deterministic
+    ## stand-in for the real forever-block). GREEN: chunk+drain keeps the unread echo small.
+    con = _FakeEchoBackpressure(exec_rc=0)
+    session = serialdrive.SerialSession(con, timeout=600)
+    payload = "x" * 4000  # inflated-line-sized; one whole-line write would overflow ECHO_CAP
+    rc, _output = session.exec_line(payload, timeout=600)
+    assert rc == 0, rc
+    ## Positive proof the write was chunked AND the echo drained between chunks: the peak unread
+    ## echo stayed small (one chunk), far below the ECHO_CAP a whole-line write would have blown.
+    assert con.max_unread < 512, con.max_unread
+
+
 def test_probe_token_unique_across_sessions_on_one_transport():
     ## Canary (ai-review: codex/agy/grok). The readiness token must be unique across SESSIONS on a
     ## shared transport, not just within one session: two SerialSessions over the same wire (same
