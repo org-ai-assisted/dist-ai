@@ -60,13 +60,15 @@ _harness_time_case() {
       ## A negative delta cannot occur from a monotonic-enough wall clock here; clamp
       ## defensively so a one-off clock step never emits a garbage sort key.
       [ "${dur_us}" -ge 0 ] || dur_us=0
-      ## The sink is a 2-field '<us>\t<label>\n' schema; fold every record/display control
-      ## char in the label to a space so one verdict is always exactly one clean single-line
-      ## record: newline splits the record, tab splits the field, and a carriage return
-      ## rewrites the roll-up line on a terminal (making a case that never ran appear). A
-      ## multi-line compared value in a check_eq failure is the usual source.
+      ## The sink is a 2-field '<us>\t<label>\n' schema; fold EVERY control char in the label to a
+      ## space so one verdict is always exactly one clean single-line record AND no label can forge
+      ## the roll-up DISPLAY: newline splits the record, tab splits the field, a carriage return
+      ## rewrites the line, and ESC-introduced CSI (e.g. \e[2K \e[1G) clears + repositions it -- all
+      ## making a case that never ran appear. [[:cntrl:]] folds the whole control class (C0 + DEL,
+      ## and C1 off the C locale), not just \n\r\t. The label is a check_eq comparison value, so it
+      ## can carry control bytes straight from the DATA under test -- the reason this sink is cleaned.
       safe_label="${1:-}"
-      safe_label="${safe_label//[$'\n\r\t']/ }"
+      safe_label="${safe_label//[[:cntrl:]]/ }"
       ## Best-effort: timing is instrumentation (a pure no-op when unset), so an unwritable or
       ## relative-after-a-cd DAI_CASE_TIMES stays a no-op rather than noise. Silence the write
       ## error (it would otherwise repeat once per verdict into the suite log) and '|| true' so

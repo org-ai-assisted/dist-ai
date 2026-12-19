@@ -169,14 +169,15 @@ else
    no "empty run not fail-closed: '${out4}'"
 fi
 
-## 6. LABEL INJECTION: a verdict label carrying a newline/tab must not forge extra timing
-## rows -- one verdict is exactly one sink record. CANARY: the pre-fix harness wrote the
-## label raw, so a label with an embedded '<newline><digits><tab><name>' split into a second
-## row the roll-up then reported as a case that never ran, with a fabricated huge duration.
+## 6. LABEL INJECTION: a verdict label carrying ANY control char must not forge an extra timing
+## row OR rewrite the roll-up display -- one verdict is exactly one clean single-line record with
+## a control-free label. CANARY: the pre-fix harness folded only \n\r\t, so an embedded
+## '<newline><digits><tab><name>' forged a second row AND an embedded ESC/CSI (\e[2K\e[1G) survived
+## to clear + reposition the roll-up line, making a case that never ran appear.
 ct6="${work}/ct6"
-## Exercise all three record/display control chars: newline (record split), tab (field
-## split), carriage return (terminal line rewrite).
-label6=$'real\r999999999\tforged\nmore'
+## Exercise record split (newline), field split (tab), line rewrite (CR), and cursor control
+## (ESC + CSI: \e[2K clear-line, \e[1G column-1).
+label6=$'real\e[2K\e[1G\r999999999\tforged\nmore'
 ## Subshell (not a brace group) so the exported DAI_CASE_TIMES stays isolated from this test shell.
 (
    # shellcheck disable=SC2030,SC2031  ## intentional per-subshell scoping; code varies with order
@@ -188,19 +189,22 @@ label6=$'real\r999999999\tforged\nmore'
 if [ -r "${ct6}" ]; then
    n6="$( wc -l <"${ct6}" )"
    us6="$( cut -f1 -- "${ct6}" )"
-   body6="$( cat -- "${ct6}" )"
-   case "${body6}" in
-      *$'\r'*)
-         cr6=1
+   ## The label field (col 2) must carry NO control char -- a surviving CR/ESC/etc is a display-
+   ## forgery vector. Check the FIELD, not the whole record (its \t separator + trailing \n are
+   ## legitimate control bytes of the sink schema).
+   lbl6="$( cut -f2 -- "${ct6}" )"
+   case "${lbl6}" in
+      *[[:cntrl:]]*)
+         ctl6=1
          ;;
       *)
-         cr6=0
+         ctl6=0
          ;;
    esac
-   if [ "${n6}" -eq 1 ] && [ "${us6}" != '999999999' ] && [ "${cr6}" -eq 0 ]; then
-      ok "label newline/CR/tab folded -> one clean record, no forged row, no CR"
+   if [ "${n6}" -eq 1 ] && [ "${us6}" != '999999999' ] && [ "${ctl6}" -eq 0 ]; then
+      ok "label control chars (newline/tab/CR/ESC+CSI) folded -> one clean record, no forged row or display"
    else
-      no "label injection produced ${n6} row(s), us='${us6}', cr=${cr6}"
+      no "label injection produced ${n6} row(s), us='${us6}', ctl=${ctl6}"
    fi
 else
    no "DAI_CASE_TIMES sink not written for the injection case"
