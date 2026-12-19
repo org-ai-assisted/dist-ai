@@ -305,42 +305,18 @@ qubes_ingest_attach() {
    printf '%s\n' "${loop} ${rootp} ${espp} ${uuid}"
 }
 
-## Fail CLOSED if ANY directory component of a path this ingest writes inside the UNTRUSTED mounted
-## rootfs is a symlink. An absolute symlink shipped in the image (e.g. var -> /tmp, etc -> /etc)
-## resolves against the HOST root, so a later root mkdir/mount/mv/ln would escape the image and touch
-## host files -- the leaf-only check two functions down catches only tmp/var/tmp, missing an
-## INTERMEDIATE component. The rootfs is static during ingest (guest not booted), so a one-time
-## post-mount check is sound. Scoped to the exact paths this ingest writes -- bounded, not a parser.
-##   $1 MNT   $2.. image-relative dirs that must be real in-image dirs (every component, no symlink)
-qubes_ingest_assert_in_image_dirs() {
-   local mnt="$1" rel comp path IFS=/
-   shift
-   for rel in "$@"; do
-      path="${mnt}"
-      for comp in ${rel}; do
-         [ -n "${comp}" ] || continue
-         path="${path}/${comp}"
-         if [ -L "${path}" ]; then
-            printf '%s\n' "qubes_ingest: refusing '${rel}': component '${comp}' is a symlink in the template rootfs (would escape the image to the host)" >&2
-            return 1
-         fi
-      done
-   done
-}
-
 ## Mount the template root + api filesystems + the local mirror under MNT, and ensure a writable
 ## 1777 /tmp + /var/tmp for the chroot apt run (the template ships them as empty runtime tmpfs
 ## mountpoints, so chroot apt cannot mkstemp its signature temp files without this).
+## NOTE: ingest mutates this mounted rootfs as root (mkdir/mount/mv/ln/chroot). That is safe ONLY
+## because the template is the output of OUR trusted build pipeline (signed Debian + the local repo).
+## Ingesting a genuinely UNTRUSTED image would need structural confinement -- do the mutations inside
+## systemd-nspawn so an in-image symlink resolves within the image root, never the host -- NOT a
+## per-path symlink allowlist (incomplete, and the chroot apt run mutates the tree mid-ingest).
 ##   $1 ROOTP   $2 MNT   $3 ESPP (may be empty)   $4 FIRMWARE bios|uefi   $5 MIRROR host mirror root
 qubes_ingest_mount() {
    local rootp="$1" mnt="$2" espp="$3" firmware="$4" mirror="$5" m
    "${MOUNT:-mount}" "${rootp}" "${mnt}"
-   ## Guard BEFORE any mkdir/mount/mv/ln touches the untrusted rootfs: cover every host-side write
-   ## path's components (api-fs bind targets, boot/efi, srv, tmp/var/tmp, the apt + systemd dirs).
-   qubes_ingest_assert_in_image_dirs "${mnt}" \
-      dev dev/pts proc sys run boot boot/efi srv var var/tmp tmp \
-      etc etc/apt etc/apt/sources.list.d etc/systemd etc/systemd/system \
-      || return 1
    for m in dev dev/pts proc sys run; do
       "${MOUNT:-mount}" --bind "/${m}" "${mnt}/${m}"
    done

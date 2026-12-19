@@ -283,20 +283,5 @@ parts="$(PARTPROBE="${stub_dir}/sleep" UDEVADM="${stub_dir}/udevadm" SLEEP="${st
 assert "wait_for_partitions: selects p3 as ROOT even when the ESP (p1) appears first (race)" \
    test "${parts}" = '/dev/loopRp3 /dev/loopRp1'
 
-## --- qubes_ingest_assert_in_image_dirs: refuse an INTERMEDIATE symlink component.
-## SECURITY (grok): the leaf-only guard checked tmp/var/tmp only. An intermediate symlink (var ->
-## /tmp, absolute) resolves against the HOST root, so a later root mkdir/mount/mv/ln escapes the
-## image. The component-walking guard must refuse it; a tree of all-real dirs must pass.
-sym_mnt="${work}/symmnt"
-install -d -- "${sym_mnt}/etc/apt/sources.list.d"
-clean_rc=0
-qubes_ingest_assert_in_image_dirs "${sym_mnt}" etc etc/apt etc/apt/sources.list.d >/dev/null 2>&1 || clean_rc=$?
-assert "assert_in_image_dirs: all-real components -> rc 0" test "${clean_rc}" -eq 0
-ln --symbolic -- /etc/hostname "${sym_mnt}/var"   ## intermediate symlink escaping the image to a host path
-sym_rc=0
-qubes_ingest_assert_in_image_dirs "${sym_mnt}" var/tmp >/dev/null 2>&1 || sym_rc=$?
-assert "assert_in_image_dirs: refuses an intermediate symlink component (var -> host) -> rc nonzero" \
-   test "${sym_rc}" -ne 0
-
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ] || exit 1
