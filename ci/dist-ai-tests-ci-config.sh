@@ -68,6 +68,7 @@ genmkfile='false'
 terminal_poc_corpus='false'
 terminal_safe_corpus='false'
 secure_terminal='false'
+security_misc='false'
 static_analysis_tools='false'
 submodules='false'
 apt_backports='false'
@@ -127,6 +128,14 @@ if [ -f "${cfg}" ]; then
    ## is the only way to provide it in the CI container.
    if [ "$(yq -r '.["dist-ai-tests"]["secure-terminal"] // ""' "${cfg}")" = 'true' ]; then
       secure_terminal='true'
+   fi
+   ## Opt-in checkout of security-misc: the pam_namespace drift guard
+   ## (test_pam_namespace_config_drift) reads 30_security-misc.conf from
+   ## SECURITY_MISC_REPO to verify check_pam_namespace tracks the shipped per-user
+   ## polydir set. security-misc is a separate repo, unresolvable in a component
+   ## CI otherwise; absent, the drift test FATALs (fail-closed, not a silent skip).
+   if [ "$(yq -r '.["dist-ai-tests"]["security-misc"] // ""' "${cfg}")" = 'true' ]; then
+      security_misc='true'
    fi
    ## Opt-in: install the static-analysis CLIs (zizmor, actionlint) a suite like
    ## static-review-untrusted-config-isolation drives. Neither is Debian-packaged,
@@ -259,6 +268,32 @@ if [ "${terminal_safe_corpus}" = 'true' ] \
    fi
 fi
 
+## test_pam_namespace_config_drift reads security-misc's namespace.d config (the
+## source tree names it '30_security-misc.conf#security-misc-shared') via
+## SECURITY_MISC_REPO. security-misc (a PUBLIC sibling repo) is cloned HERE, not
+## in the reusable workflow yaml, for the same reason as terminal-safe-corpus
+## above: consumers pin the reusable, so a yaml checkout lags; a runtime clone
+## takes effect immediately. Guarded on the CI layout so a LOCAL unit-test run of
+## this resolver never reaches the network.
+if [ "${security_misc}" = 'true' ] \
+   && [ -n "${GITHUB_WORKSPACE:-}" ] && [ -d "${GITHUB_WORKSPACE}/dist-ai" ]; then
+   sm_dir="${GITHUB_WORKSPACE}/security-misc"
+   sm_conf_glob="${sm_dir}/etc/security/namespace.d/30_security-misc.conf*"
+   if ! compgen -G "${sm_conf_glob}" > /dev/null; then
+      if git clone --depth 1 --branch master --quiet \
+         https://github.com/org-ai-assisted/security-misc.git "${sm_dir}"; then
+         printf '%s\n' "dist-ai-tests-ci-config: cloned security-misc -> ${sm_dir}" >&2
+      else
+         printf '%s\n' 'dist-ai-tests-ci-config: security-misc clone FAILED; test_pam_namespace_config_drift will FATAL (loud, not a silent skip)' >&2
+      fi
+   fi
+   ## Export for the drift test only when the config actually resolved, so a
+   ## failed clone leaves the FATAL loud rather than pointing at an empty dir.
+   if compgen -G "${sm_conf_glob}" > /dev/null && [ -n "${GITHUB_ENV:-}" ]; then
+      printf '%s\n' "SECURITY_MISC_REPO=${sm_dir}" >> "${GITHUB_ENV}"
+   fi
+fi
+
 # shellcheck disable=SC2154  # GITHUB_OUTPUT: set by GitHub Actions (group redirect below)
 {
    printf '%s\n' "apt_packages=${apt_packages}"
@@ -267,6 +302,7 @@ fi
    printf '%s\n' "terminal_poc_corpus=${terminal_poc_corpus}"
    printf '%s\n' "terminal_safe_corpus=${terminal_safe_corpus}"
    printf '%s\n' "secure_terminal=${secure_terminal}"
+   printf '%s\n' "security_misc=${security_misc}"
    printf '%s\n' "static_analysis_tools=${static_analysis_tools}"
    printf '%s\n' "submodules=${submodules}"
    printf '%s\n' "apt_backports=${apt_backports}"
