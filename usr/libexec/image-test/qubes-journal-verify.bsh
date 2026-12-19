@@ -10,7 +10,7 @@
 ## screenshot/OCR observer proves it reached a login prompt but NOT that the security machinery ran
 ## correctly. systemd-journal-flush persists /var/log/journal DURING boot, so the authoritative
 ## evidence is the guest's own journal read OFFLINE: guestfish --ro copy-out /var/log/journal, then
-## journalctl --file=<system.journal>. No live guest, no agent in the VM.
+## journalctl -D <journal-dir> (the whole rotated set, not one file). No live guest, no agent in VM.
 ##
 ## Hard assertions (a failure reds the boot test):
 ##   - remount-secure.service ran and SUCCEEDED (exit 0 / finished; new mount opts applied).
@@ -49,8 +49,11 @@ QUBES_JOURNAL_HARD_FAIL_ERE="${QUBES_JOURNAL_HARD_FAIL_ERE:-[.](service|socket|m
 ## gated on the dir existing (matches dm-whonix-pair). Overridable; the safe value is the default.
 QUBES_JOURNAL_GUESTFS_APPLIANCE="${QUBES_JOURNAL_GUESTFS_APPLIANCE:-/var/lib/image-tests/guestfs-appliance}"
 
-## Resolve the persisted system journal out of a copied-out /var/log/journal tree. Prefers
-## system.journal, else the first *.journal. Prints the path; non-zero when none is present.
+## Resolve the journal DIRECTORY out of a copied-out /var/log/journal tree: the dir holding
+## system.journal plus any rotated system@*.journal, so a `journalctl -D` reads the COMPLETE boot
+## record rather than only the first/newest file (rotation can push a boot's remount/PAM/target
+## records into an archived system@*.journal). Locates system.journal (else the first *.journal) and
+## prints its containing dir; non-zero when no journal is present.
 ##   $1 JOURNAL_DIR (the dir guestfish copied /var/log/journal into)
 qubes_journal_find() {
    local dir="$1" j
@@ -62,10 +65,10 @@ qubes_journal_find() {
       printf '%s\n' "qubes_journal_find: no *.journal under ${dir}" >&2
       return 1
    fi
-   printf '%s\n' "${j}"
+   dirname -- "${j}"
 }
 
-## Copy /var/log/journal out of a qcow2 read-only and print the resolved system.journal path.
+## Copy /var/log/journal out of a qcow2 read-only and print the resolved journal directory.
 ##   $1 QCOW   $2 OUTDIR (created; emptied of a prior copy)
 qubes_journal_copyout() {
    local qcow="$1" outdir="$2"
@@ -85,28 +88,31 @@ qubes_journal_copyout() {
 
 ## Real FAILED units this boot, with the expected standalone noise filtered out. Prints the
 ## offending lines (empty = clean). Used both as evidence and for the pass/fail decision.
-##   $1 JOURNAL
+##   $1 JOURNALDIR
 qubes_journal_failed_units() {
-   local journal="$1" candidates hard soft
-   candidates="$("${JOURNALCTL:-journalctl}" --no-pager --file="${journal}" -b -p err -o cat 2>/dev/null \
-      | grep --ignore-case --extended-regexp -- 'failed|error' || true)"
-   if [ -z "${candidates}" ]; then
+   local journaldir="$1" errlines hard rest soft
+   errlines="$("${JOURNALCTL:-journalctl}" --no-pager -D "${journaldir}" -b -p err -o cat 2>/dev/null || true)"
+   if [ -z "${errlines}" ]; then
       return 0
    fi
-   ## Hard failures count ALWAYS -- re-included before the benign filter can drop them.
-   hard="$(grep --ignore-case --extended-regexp -- "${QUBES_JOURNAL_HARD_FAIL_ERE}" <<< "${candidates}" || true)"
-   ## Everything else, minus the expected standalone noise.
-   soft="$(grep --ignore-case --invert-match --extended-regexp -- "${QUBES_JOURNAL_HARD_FAIL_ERE}" <<< "${candidates}" \
+   ## Hard failures count ALWAYS, classified from the COMPLETE error-priority output FIRST: some
+   ## (OOM kill, kernel panic, segfault) carry NEITHER 'failed' nor 'error', so a candidate pre-filter
+   ## on those words would DROP them and PASS a broken boot -- the one thing this exists to catch.
+   hard="$(grep --ignore-case --extended-regexp -- "${QUBES_JOURNAL_HARD_FAIL_ERE}" <<< "${errlines}" || true)"
+   ## The remainder only: lines that read as a failure (failed|error), minus the expected standalone
+   ## noise. Scoped to the non-hard lines so a benign token can never mask a hard failure.
+   rest="$(grep --ignore-case --invert-match --extended-regexp -- "${QUBES_JOURNAL_HARD_FAIL_ERE}" <<< "${errlines}" || true)"
+   soft="$(grep --ignore-case --extended-regexp -- 'failed|error' <<< "${rest}" \
       | grep --ignore-case --invert-match --extended-regexp -- "${QUBES_JOURNAL_BENIGN_ERE}" || true)"
    printf '%s\n' "${hard}" "${soft}" | grep --extended-regexp -- '.' || true
 }
 
 ## remount-secure.service ran AND succeeded: a finished/deactivated-successfully line present, and
 ## NO failure line. Returns 0 on success.
-##   $1 JOURNAL
+##   $1 JOURNALDIR
 qubes_journal_remount_secure_ok() {
-   local journal="$1" log
-   log="$("${JOURNALCTL:-journalctl}" --no-pager --file="${journal}" -b \
+   local journaldir="$1" log
+   log="$("${JOURNALCTL:-journalctl}" --no-pager -D "${journaldir}" -b \
       -u remount-secure.service -o short-monotonic 2>/dev/null | tr -d '\r')"
    if ! grep --quiet --extended-regexp -- 'Finished.*remount-secure|Deactivated successfully' <<< "${log}"; then
       return 1
@@ -119,10 +125,10 @@ qubes_journal_remount_secure_ok() {
 
 ## pam_namespace granted every PAM session: at least one pam_namespace success line and NONE that
 ## failed. Returns 0 on success.
-##   $1 JOURNAL
+##   $1 JOURNALDIR
 qubes_journal_pam_namespace_ok() {
-   local journal="$1" lines
-   lines="$("${JOURNALCTL:-journalctl}" --no-pager --file="${journal}" -b -o cat 2>/dev/null \
+   local journaldir="$1" lines
+   lines="$("${JOURNALCTL:-journalctl}" --no-pager -D "${journaldir}" -b -o cat 2>/dev/null \
       | grep --extended-regexp -- 'pam_namespace' || true)"
    if [ -z "${lines}" ]; then
       return 1
@@ -134,20 +140,20 @@ qubes_journal_pam_namespace_ok() {
 }
 
 ## The text multi-user target was reached this boot. Returns 0 on success.
-##   $1 JOURNAL
+##   $1 JOURNALDIR
 qubes_journal_multiuser_reached() {
-   local journal="$1" lines
-   lines="$("${JOURNALCTL:-journalctl}" --no-pager --file="${journal}" -b -o cat 2>/dev/null)"
+   local journaldir="$1" lines
+   lines="$("${JOURNALCTL:-journalctl}" --no-pager -D "${journaldir}" -b -o cat 2>/dev/null)"
    grep --quiet --extended-regexp -- 'Reached target.*(Multi-User|multi-user\.target)' <<< "${lines}"
 }
 
 ## Is the remount-secure drop-in config WARNING present (upstream cosmetic bug: an empty
 ## /etc/remount-secure.d makes source_config fail-closed to level 3 + warn)? Surfaced as a
 ## non-fatal notice. Returns 0 if the warning IS present.
-##   $1 JOURNAL
+##   $1 JOURNALDIR
 qubes_journal_remount_secure_warned() {
-   local journal="$1" lines
-   lines="$("${JOURNALCTL:-journalctl}" --no-pager --file="${journal}" -b -o cat 2>/dev/null)"
+   local journaldir="$1" lines
+   lines="$("${JOURNALCTL:-journalctl}" --no-pager -D "${journaldir}" -b -o cat 2>/dev/null)"
    grep --quiet --extended-regexp -- 'reading remount-secure drop-in configuration failed|using the most restrictive level' <<< "${lines}"
 }
 
@@ -156,34 +162,34 @@ qubes_journal_remount_secure_warned() {
 ## returns 0 iff every hard assertion passed.
 ##   $1 QCOW   $2 OUTDIR scratch for the copied-out journal
 qubes_journal_verify() {
-   local qcow="$1" outdir="$2" journal rc failed
+   local qcow="$1" outdir="$2" journaldir rc failed
    rc=0
-   journal="$(qubes_journal_copyout "${qcow}" "${outdir}")" || return 2
+   journaldir="$(qubes_journal_copyout "${qcow}" "${outdir}")" || return 2
 
    printf '%s\n' "== offline journal verification: ${qcow} =="
 
-   if qubes_journal_remount_secure_ok "${journal}"; then
+   if qubes_journal_remount_secure_ok "${journaldir}"; then
       printf '%s\n' "PASS remount-secure.service ran and succeeded"
    else
       printf '%s\n' "FAIL remount-secure.service missing/failed"
       rc=1
    fi
 
-   if qubes_journal_pam_namespace_ok "${journal}"; then
+   if qubes_journal_pam_namespace_ok "${journaldir}"; then
       printf '%s\n' "PASS pam_namespace granted every PAM session (res=success, none res=failed)"
    else
       printf '%s\n' "FAIL pam_namespace absent or a session res=failed"
       rc=1
    fi
 
-   if qubes_journal_multiuser_reached "${journal}"; then
+   if qubes_journal_multiuser_reached "${journaldir}"; then
       printf '%s\n' "PASS reached the text multi-user target"
    else
       printf '%s\n' "FAIL multi-user target not reached"
       rc=1
    fi
 
-   failed="$(qubes_journal_failed_units "${journal}")"
+   failed="$(qubes_journal_failed_units "${journaldir}")"
    if [ -z "${failed}" ]; then
       printf '%s\n' "PASS no unexpected failed units (benign standalone noise filtered)"
    else
@@ -194,7 +200,7 @@ qubes_journal_verify() {
 
    ## Non-fatal: surface the upstream remount-secure drop-in config warning so the published page
    ## records it, without failing a template that is otherwise fail-closed + booting securely.
-   if qubes_journal_remount_secure_warned "${journal}"; then
+   if qubes_journal_remount_secure_warned "${journaldir}"; then
       printf '%s\n' "NOTICE remount-secure logged the drop-in config warning (upstream cosmetic bug)"
    else
       printf '%s\n' "NOTICE remount-secure drop-in config warning absent"

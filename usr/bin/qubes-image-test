@@ -206,8 +206,13 @@ qit_ingest() {
    qubes_ingest_write_grub_snippets "${ingest_mnt}" "${uuid}" "${KEEP_QUIET:-0}"
    qubes_ingest_install_bootloader "${ingest_mnt}" "${firmware}" "${loop}"
 
-   ## Clean unmount + detach BEFORE converting; clear the teardown state so the EXIT trap is a no-op.
-   qubes_ingest_teardown "${ingest_mnt}" "${loop}" "${ingest_src_backup}"
+   ## Clean unmount + detach BEFORE converting. Gate on a CONFIRMED-clean teardown: a still-attached
+   ## loop / busy mount would make qemu-img convert an inconsistent backing file. Only on success
+   ## clear the teardown state so the EXIT trap is a no-op; on failure LEAVE it set so the trap
+   ## retries, and abort rather than convert a busy image.
+   if ! qubes_ingest_teardown "${ingest_mnt}" "${loop}" "${ingest_src_backup}"; then
+      die "${SETUP_RC}" "ingest teardown did not fully unmount/detach; refusing to convert a busy image"
+   fi
    ingest_mnt=""
    ingest_loop=""
    ingest_src_backup=""
@@ -240,6 +245,31 @@ qit_graceful_poweroff() {
       "${SLEEP:-sleep}" 3
       waited=$(( waited + 3 ))
    done
+}
+
+## Poll domstate until the guest is stopped/gone, re-issuing destroy each round. Gives the caller a
+## CONFIRMED stop before it reads the disk offline (destroy's own rc is unreliable -- it fails
+## benignly on an already-stopped domain). Returns 0 when 'shut off'/gone/absent; non-zero if still
+## running after the retries. Overridable SUDO/VIRSH/SLEEP + QUBES_BOOT_DESTROY_RETRIES so a unit
+## test drives it without a real guest.
+##   $1 account   $2 uid   $3 domain
+qit_confirm_domain_stopped() {
+   local account="$1" uid="$2" domain="$3" state _
+   state=""
+   for _ in $(seq 1 "${QUBES_BOOT_DESTROY_RETRIES:-15}"); do
+      state="$("${SUDO:-sudo}" -u "${account}" -- env "XDG_RUNTIME_DIR=/run/user/${uid}" \
+         "${VIRSH:-virsh}" -c qemu:///session domstate "${domain}" 2>/dev/null)" || state="gone"
+      case "${state}" in
+         "shut off" | gone | "")
+            return 0
+            ;;
+      esac
+      "${SUDO:-sudo}" -u "${account}" -- env "XDG_RUNTIME_DIR=/run/user/${uid}" \
+         "${VIRSH:-virsh}" -c qemu:///session destroy "${domain}" >/dev/null 2>&1 || true
+      "${SLEEP:-sleep}" 1
+   done
+   printf '%s\n' "qit_confirm_domain_stopped: '${domain}' did not stop (domstate: ${state})" >&2
+   return 1
 }
 
 ##   $1 out $2 test_user $3 domain $4 shot_dir $5 timeout $6 firmware
@@ -283,6 +313,12 @@ qit_boot() {
 
    "${SUDO:-sudo}" -u "${test_user}" -- env "XDG_RUNTIME_DIR=/run/user/${uid}" \
       "${VIRSH:-virsh}" -c qemu:///session destroy "${domain}" >/dev/null 2>&1 || true
+   ## CONFIRM the guest stopped before clearing ownership + before the caller reads the disk OFFLINE
+   ## (guestfish --ro): a still-running qemu holds the qcow2 open RW, so an unconfirmed destroy would
+   ## have the offline journal verify read an inconsistent image. If it will not stop, LEAVE
+   ## boot_domain/boot_account set (EXIT trap retries) and fail as setup rather than return OCR rc.
+   qit_confirm_domain_stopped "${test_user}" "${uid}" "${domain}" \
+      || die "${SETUP_RC}" "guest '${domain}' did not stop; refusing offline disk read"
    "${SUDO:-sudo}" -u "${test_user}" -- env "XDG_RUNTIME_DIR=/run/user/${uid}" \
       "${VIRSH:-virsh}" -c qemu:///session undefine --nvram "${domain}" >/dev/null 2>&1 || true
    boot_domain=""
@@ -391,6 +427,11 @@ main() {
    trap qit_cleanup EXIT
 
    local name run_dir out shot_dir evidence rpm_sha boot_rc verify_rc rc verdict outdir
+   ## The libvirt domain name and the per-shot / .ocr.txt sidecar paths are all built from ${name};
+   ## it is derived ONLY from the qit_validate_segment-checked ${flavor} (no '/', '..', glob) + the
+   ## bios|uefi enum + the numeric PID -- no untrusted/attacker-controlled component reaches those
+   ## paths, and results-publish.bsh independently re-validates the subtree name. There is
+   ## deliberately NO --domain flag, so a '../'-style traversal cannot be injected into the ocr path.
    name="qubes-${flavor}-${firmware}"
    run_dir="${work_root}/${name}.$$"
    out="${run_dir}/template-boot.qcow2"
@@ -399,6 +440,13 @@ main() {
    rpm_sha="$("${SHA256SUM:-sha256sum}" -- "${rpm}" | cut -d' ' -f1)"
 
    mkdir --parents -- "${run_dir}"
+   ## The unprivileged VM account must TRAVERSE work_root + run_dir to open --disk (${out}) and its
+   ## chowned shot dir at boot. Under a hardened root umask these are created 0700, blocking that
+   ## account (a different uid). Grant o+x (traverse) but NOT o+w: the dirs stay non-writable by the
+   ## account, so it cannot plant a symlink to redirect the later root-owned evidence writes (the
+   ## TOCTOU the finalize step guards). This is deliberately NOT a recursive chown, which WOULD
+   ## reopen that LPE. o+x is idempotent (harmless when the umask already left them world-traversable).
+   chmod o+x -- "${work_root}" "${run_dir}"
 
    ## 1. INGEST (root): RPM -> standalone qcow2 owned by TEST_USER.
    qit_ingest "${rpm}" "${firmware}" "${mirror}" "${suite}" "${run_dir}/ingest" "${out}" "${test_user}"

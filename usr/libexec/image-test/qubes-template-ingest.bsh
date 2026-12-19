@@ -183,30 +183,59 @@ qubes_ingest_wait_for_partitions() {
 ## Extract the RPM payload (scriptlets ignored via rpm2cpio) and reassemble root.img.part.* into a
 ## raw disk at RAW, resolving the tar-vs-raw wrapping. Prints nothing; non-zero on failure.
 ##   $1 RPM   $2 EXTRACT dir (emptied by caller)   $3 WORKDIR scratch   $4 RAW output path
+##
+## TRUST BOUNDARY (deliberate; threat-model Layer 3 / Threat model C). The RPM is TRUSTED
+## build-artifact input: it is produced by the qubes-builderv2 build account (admin), which holds
+## passwordless sudo -- the RPM producer is already root-capable, so a crafted payload is
+## same-principal input, not an unprivileged -> root escalation. cpio runs --no-absolute-filenames
+## (blocks absolute member paths); a relative symlink-dir member could still write through as root,
+## but that is NOT hardened here, for the same reason the sibling kvm lane is not (operator-ruled
+## 2026-12-18, kvm-image-ingest.bsh): reinventing an archive sanitizer lies about coverage and can
+## false-red a legit template. If ever fed an RPM from a sudo-LESS principal, gate at build/signature
+## verification -- never by approximating a cpio sanitizer here.
+##
+## errexit is OFF in this function (the caller runs it on the LHS of ||), so every step is checked
+## explicitly and a partial/failed extract returns non-zero BEFORE a partial root.img can be used.
 qubes_ingest_extract_rpm() {
    local rpm="$1" extract="$2" workdir="$3" raw="$4" partdir inner assembled kind
-   ( cd -- "${extract}" && "${RPM2CPIO:-rpm2cpio}" "${rpm}" \
-      | "${CPIO:-cpio}" -idm --quiet --no-absolute-filenames )
+   ## pipefail in the subshell: a rpm2cpio failure must not be masked by a 0-exit cpio.
+   if ! ( set -o pipefail; cd -- "${extract}" && "${RPM2CPIO:-rpm2cpio}" "${rpm}" \
+         | "${CPIO:-cpio}" -idm --quiet --no-absolute-filenames ); then
+      printf '%s\n' "qubes_ingest_extract_rpm: rpm2cpio | cpio payload extraction failed" >&2
+      return 2
+   fi
    partdir="$(dirname -- "$("${FIND:-find}" "${extract}" -name 'root.img.part.00' | head -1)")"
    if [ -z "${partdir}" ] || [ "${partdir}" = . ]; then
       printf '%s\n' "qubes_ingest_extract_rpm: no root.img.part.* in RPM" >&2
       return 2
    fi
    assembled="${workdir}/root.img.assembled"
-   cat "${partdir}"/root.img.part.* > "${assembled}"
+   if ! cat -- "${partdir}"/root.img.part.* > "${assembled}"; then
+      printf '%s\n' "qubes_ingest_extract_rpm: concatenating root.img.part.* failed" >&2
+      return 2
+   fi
    kind="$(qubes_ingest_image_kind "$("${FILE:-file}" -b "${assembled}")")" || return 2
    case "${kind}" in
       tar)
-         "${TAR:-tar}" -C "${extract}" -xf "${assembled}"
+         if ! "${TAR:-tar}" -C "${extract}" -xf "${assembled}"; then
+            printf '%s\n' "qubes_ingest_extract_rpm: tar extraction of the inner image failed" >&2
+            return 2
+         fi
          inner="$("${FIND:-find}" "${extract}" -path '*qubeized_images*/root.img' | head -1)"
          if [ -z "${inner}" ]; then
             printf '%s\n' "qubes_ingest_extract_rpm: no inner root.img in tar" >&2
             return 2
          fi
-         mv -- "${inner}" "${raw}"
+         if ! mv -- "${inner}" "${raw}"; then
+            printf '%s\n' "qubes_ingest_extract_rpm: mv inner root.img -> raw failed" >&2
+            return 2
+         fi
          ;;
       raw)
-         mv -- "${assembled}" "${raw}"
+         if ! mv -- "${assembled}" "${raw}"; then
+            printf '%s\n' "qubes_ingest_extract_rpm: mv assembled -> raw failed" >&2
+            return 2
+         fi
          ;;
    esac
    safe-rm --force -- "${assembled}" 2>/dev/null || true
@@ -356,9 +385,12 @@ qubes_ingest_write_grub_snippets() {
 
 ## Unwind an in-progress ingest: restore the image's own apt sources, unmount everything under MNT
 ## (lazy), detach LOOP. Idempotent + best-effort -- safe to call from an EXIT trap on any path.
+## RETURNS non-zero if the unwind did NOT complete (top MNT still a mountpoint or LOOP still
+## attached), so a non-trap caller can gate the raw -> qcow2 conversion on a confirmed-clean
+## teardown; the EXIT trap ignores the rc (best-effort).
 ##   $1 MNT   $2 LOOP (may be empty)   $3 SRC_BACKUP (may be empty)
 qubes_ingest_teardown() {
-   local mnt="$1" loop="$2" src_backup="$3" m
+   local mnt="$1" loop="$2" src_backup="$3" m rc
    if [ -n "${src_backup}" ] && [ -d "${src_backup}" ]; then
       mv --force -- "${src_backup}"/* "${mnt}/etc/apt/sources.list.d/" 2>/dev/null || true
       rmdir -- "${src_backup}" 2>/dev/null || true
@@ -378,7 +410,16 @@ qubes_ingest_teardown() {
    if [ -n "${loop}" ]; then
       "${LOSETUP:-losetup}" -d "${loop}" 2>/dev/null || true
    fi
-   return 0
+   ## Confirm the unwind actually completed. A still-attached LOOP (it backs RAW) would make the
+   ## caller's qemu-img convert read an inconsistent backing file; the top MNT must be gone too.
+   rc=0
+   if "${MOUNTPOINT:-mountpoint}" -q "${mnt}" 2>/dev/null; then
+      rc=1
+   fi
+   if [ -n "${loop}" ] && "${LOSETUP:-losetup}" "${loop}" >/dev/null 2>&1; then
+      rc=1
+   fi
+   return "${rc}"
 }
 
 ## Convert the sparse RAW disk to a qcow2 at OUT and hand ONLY that qcow2 to the VM account (the

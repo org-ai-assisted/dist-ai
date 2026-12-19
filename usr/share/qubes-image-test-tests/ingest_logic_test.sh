@@ -165,6 +165,49 @@ assert "finalize: NO recursive chown (the run dir is not handed to the account -
    test -z "$(grep --fixed-strings -- 'recursive' "${work}/chown.args" || true)"
 assert "finalize: does NOT chown the run dir itself" \
    test -z "$(grep --extended-regexp -- "testuser:testuser ${fin_dir}\$" "${work}/chown.args" || true)"
+## --- qubes_ingest_teardown: its RETURN CODE gates the raw->qcow2 convert ---
+## REGRESSION: teardown used to `return 0` unconditionally, so a still-mounted MNT or a
+## still-attached LOOP let the caller qemu-img convert a BUSY/inconsistent backing file. It must
+## now return non-zero while the top mount OR the loop is still present, so qit_ingest aborts.
+td_dir="${work}/td"
+install -d -- "${td_dir}"
+cat > "${stub_dir}/mountpoint-clean" <<'EOF'
+#!/bin/bash
+exit 1
+EOF
+cat > "${stub_dir}/mountpoint-dirty" <<'EOF'
+#!/bin/bash
+exit 0
+EOF
+cat > "${stub_dir}/umount-noop" <<'EOF'
+#!/bin/bash
+exit 0
+EOF
+cat > "${stub_dir}/losetup-td" <<'EOF'
+#!/bin/bash
+## `-d LOOP` detach -> ok; a bare `LOOP` query -> attached iff LOSETUP_ATTACHED=0.
+case "$1" in
+   -d) exit 0 ;;
+   *) exit "${LOSETUP_ATTACHED:-1}" ;;
+esac
+EOF
+chmod +x "${stub_dir}/mountpoint-clean" "${stub_dir}/mountpoint-dirty" \
+   "${stub_dir}/umount-noop" "${stub_dir}/losetup-td"
+
+td_clean=0
+MOUNTPOINT="${stub_dir}/mountpoint-clean" UMOUNT="${stub_dir}/umount-noop" LOSETUP="${stub_dir}/losetup-td" \
+   qubes_ingest_teardown "${td_dir}" /dev/loop9 "" || td_clean=$?
+assert "teardown: fully unwound (mnt gone + loop detached) -> rc 0" test "${td_clean}" -eq 0
+
+td_mnt=0
+MOUNTPOINT="${stub_dir}/mountpoint-dirty" UMOUNT="${stub_dir}/umount-noop" LOSETUP="${stub_dir}/losetup-td" \
+   qubes_ingest_teardown "${td_dir}" "" "" || td_mnt=$?
+assert "teardown: top MNT still mounted -> rc nonzero (convert refused)" test "${td_mnt}" -ne 0
+
+td_loop=0
+MOUNTPOINT="${stub_dir}/mountpoint-clean" UMOUNT="${stub_dir}/umount-noop" LOSETUP="${stub_dir}/losetup-td" \
+   LOSETUP_ATTACHED=0 qubes_ingest_teardown "${td_dir}" /dev/loop9 "" || td_loop=$?
+assert "teardown: LOOP still attached -> rc nonzero (convert refused)" test "${td_loop}" -ne 0
 
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ] || exit 1
