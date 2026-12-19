@@ -170,16 +170,40 @@ assert "sulogin-abort: the probe is NEVER typed into the sulogin prompt" test "$
 reset_state
 gui_ocr() {
    if [ ! -e "${acct}" ]; then
-      printf '%s\n' 'kicksecure gnu/linux login:'
+      printf '%s\n' 'localhost login:'
    else
-      printf '%s\n' 'login: user Password:'
+      printf '%s\n' 'localhost login: user' 'Password:'
    fi
 }
 rc=0
 ( console_login user ) >/dev/null 2>&1 || rc=$?
 probe_count="$(cat -- "${probes}")"
-assert "password-abort: console_login dies FAIL_RC at a plain Password: prompt" test "${rc}" -eq 5
+assert "password-abort: console_login dies FAIL_RC at a Password: prompt on the active line" test "${rc}" -eq 5
 assert "password-abort: the probe is NEVER typed into the password prompt (no pam_faillock spam)" test "${probe_count}" -eq 0
+
+## ------------------------------------------------------------------------------------------------
+## Scenario B4 -- the Kicksecure login issue BANNER is persistent (append-only) and itself contains
+## the prose "Default password: No password required." ABOVE a plain passwordless `login:` prompt.
+## console_login must judge the ACTIVE prompt line, not the whole screen: a whole-screen `password:`
+## match false-aborts this real passwordless login (observed live on the KVM Kicksecure-CLI lane).
+## Canary-RED against the pre-fix whole-screen match.
+reset_state
+gui_ocr() {
+   local n
+   if [ ! -e "${acct}" ]; then
+      printf '%s\n' 'welcome to kicksecure (tm)' 'default password: no password required. (passwordless login.)' 'localhost login:'
+      return 0
+   fi
+   n="$(cat -- "${probes}")"
+   if [ "${n}" -ge 2 ]; then
+      printf '%s\n' 'DMLOGINREADYMARK' 'user@host:~$'
+   else
+      printf '%s\n' 'welcome to kicksecure (tm)' 'default password: no password required.' 'localhost login: user' 'user@host:~$'
+   fi
+}
+rc=0
+( console_login user ) >/dev/null 2>&1 || rc=$?
+assert "banner-prose: a 'Default password:' login banner above a passwordless prompt does NOT false-abort" test "${rc}" -eq 0
 
 [ "${fail}" -eq 0 ] || exit 1
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
