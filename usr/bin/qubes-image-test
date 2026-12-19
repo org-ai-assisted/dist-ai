@@ -152,6 +152,28 @@ qit_rc_worst() {
    printf '%s\n' 0
 }
 
+## Cap retained run dirs per flavor+firmware so repeated boots cannot fill the disk. Each run keeps a
+## multi-GB qcow2 and NOTHING else prunes them; a full disk EIOs the next ingest's grub-install (seen
+## in practice). Keep the newest KEEP-1 EXISTING runs for ${name}; the caller then adds this run ->
+## KEEP total. Default 3; override QUBES_IMAGE_TEST_KEEP_RUNS. Prune by mtime, so a concurrent
+## same-flavor run (recently created) is always among the kept newest.
+qit_prune_old_runs() {
+   local work_root="$1" name="$2" keep="${QUBES_IMAGE_TEST_KEEP_RUNS:-3}" d
+   case "${keep}" in
+      ''|*[!0-9]*)
+         keep=3
+         ;;
+   esac
+   [ "${keep}" -ge 1 ] || keep=1
+   ## Newest-first by mtime; skip the newest KEEP-1, remove the rest. find+sort (not ls) handles odd
+   ## names and matches qit_resolve_rpm's idiom; cut -f2- keeps a path with spaces intact.
+   "${FIND:-find}" "${work_root}" -mindepth 1 -maxdepth 1 -type d -name "${name}.*" \
+      -printf '%T@ %p\n' 2>/dev/null \
+      | sort -rn | tail -n +"${keep}" | cut -d' ' -f2- | while read -r d; do
+      "${SAFE_RM:-safe-rm}" --recursive --force -- "${d}"
+   done
+}
+
 ## Module-level teardown state, read by the EXIT trap so an errexit abort mid-ingest still unmounts
 ## + detaches (ingest) and destroys a started domain (boot). Empty = nothing to unwind.
 ingest_mnt=""
@@ -541,6 +563,8 @@ main() {
    evidence="${run_dir}/verdict-verify.log"
    rpm_sha="$("${SHA256SUM:-sha256sum}" -- "${rpm}" | cut -d' ' -f1)"
 
+   ## Prune older runs for this flavor+firmware FIRST so a long test history cannot fill the disk.
+   qit_prune_old_runs "${work_root}" "${name}"
    ## Start the per-run dir EMPTY: ${name} is deterministic (flavor+firmware) and the PID can recur
    ## across runs, so a stale run_dir would otherwise republish a previous run's shots or leave a
    ## leftover qcow2 alongside the new one. Removing + recreating also guarantees it is a real dir we

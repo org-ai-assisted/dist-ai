@@ -211,5 +211,34 @@ SUDO="${rstub}/sudo-passthru" VIRSH="${rstub}/virsh-dead" SLEEP="${rstub}/sleep-
 assert "confirm_domain_stopped: a FAILED domstate query -> non-zero (fail-closed, not 'gone')" \
    test "${cds_dead}" -ne 0
 
+## --- qit_prune_old_runs: cap retained run dirs per flavor+firmware (disk-fill guard) ---
+## REGRESSION: nothing pruned old runs, so a multi-GB qcow2 per boot filled the disk -> the next
+## ingest's grub-install hit EIO. Keep newest KEEP-1 EXISTING runs for ${name}, by mtime, leaving a
+## different flavor's runs untouched.
+pr_root="${work}/prune"
+nm="qubes-pruneflavor-18-bios"
+other="qubes-otherflavor-18-bios"
+for i in 1 2 3 4; do
+   mkdir --parents -- "${pr_root}/${nm}.${i}"
+   touch -d "2026-01-0${i}T00:00:00" -- "${pr_root}/${nm}.${i}"
+done
+mkdir --parents -- "${pr_root}/${other}.9"
+touch -d "2026-01-01T00:00:00" -- "${pr_root}/${other}.9"
+QUBES_IMAGE_TEST_KEEP_RUNS=2 qit_prune_old_runs "${pr_root}" "${nm}"
+assert "prune: keeps the newest KEEP-1 existing run (.4)" test -d "${pr_root}/${nm}.4"
+assert "prune: removes older run .1" test ! -d "${pr_root}/${nm}.1"
+assert "prune: removes older run .2" test ! -d "${pr_root}/${nm}.2"
+assert "prune: removes older run .3" test ! -d "${pr_root}/${nm}.3"
+assert "prune: leaves a DIFFERENT flavor+firmware untouched" test -d "${pr_root}/${other}.9"
+## A non-numeric KEEP override falls back to the default 3 (retain newest 2), never deletes all.
+for i in 1 2 3 4; do
+   mkdir --parents -- "${pr_root}/${nm}.${i}"
+   touch -d "2026-02-0${i}T00:00:00" -- "${pr_root}/${nm}.${i}"
+done
+QUBES_IMAGE_TEST_KEEP_RUNS=bogus qit_prune_old_runs "${pr_root}" "${nm}"
+assert "prune: bogus KEEP -> default 3, keeps newest 2 (.4)" test -d "${pr_root}/${nm}.4"
+assert "prune: bogus KEEP -> default 3, keeps newest 2 (.3)" test -d "${pr_root}/${nm}.3"
+assert "prune: bogus KEEP -> default 3, removes .2" test ! -d "${pr_root}/${nm}.2"
+
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ] || exit 1
