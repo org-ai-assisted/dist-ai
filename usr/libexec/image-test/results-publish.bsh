@@ -210,19 +210,21 @@ image_test_results_publish() {
    esac
 
    ## ${name} (the subtree dir component, $2) is created + chowned AS ROOT below (mkdir --parents /
-   ## chown --recursive), so it must not escape results_root. It ALSO flows UNENCODED into
-   ## test-results-site-generate's `<a href="${name}-${ts}/">` and `<img src>`, so it must be URL-safe
-   ## too: a ':' makes the browser read `nightly:amd64-...` as a URI scheme (open redirect /
-   ## javascript:), and '#'/'?' as a fragment/query -- a broken or hostile link. So ALLOWLIST a
-   ## conservative charset [A-Za-z0-9._+@-], the intersection of "safe path component" and "needs no
-   ## URL-encoding": it still admits the real names (a git-describe '...-17.3.0.1+g7911fc2', a
-   ## 'nightly@amd64') while rejecting '/' (traversal), ':'/'#'/'?'/'%' (URL injection) and non-ASCII
-   ## (which the Python model's _require_token rejects downstream anyway, but only AFTER a root mkdir).
-   ## Also reject empty, '.'/'..' and a leading '-' (option injection). Inline (not
-   ## validate_safe_filename): this fragment is sourced by several helper-scripts-free consumers
-   ## (dm-release-run, image-test-run, qubes-image-test).
+   ## chown --recursive), so it must not escape results_root. MIRROR the Python result model's
+   ## _require_safe_component (dm_test_results/model.py): a safe path component is non-empty, not
+   ## '.'/'..', holds no '/' and no control char; reject a leading '-' too (option injection). Do NOT
+   ## allowlist a charset -- a configured NAME legitimately carries '@'/'+'/':' (e.g. 'nightly@amd64',
+   ## '...-17.3.0.1+g7911fc2', 'nightly:amd64'), all of which the model ACCEPTS, so a narrower allowlist
+   ## here would return 2 and drop the result for a name the rest of the system (validation + model)
+   ## treats as valid. Inline (not validate_safe_filename): this fragment is sourced by several
+   ## helper-scripts-free consumers (dm-release-run, image-test-run, qubes-image-test), and the
+   ## authoritative policy for this component is the model, which validate_safe_filename does not match.
+   ## do NOT re-narrow this to a URL-safe allowlist to stop an href/open-redirect: ${name} flows
+   ## UNENCODED into test-results-site-generate's `<a href>`/`<img src>`; HTML/URL-escaping is that
+   ## generator's job (the single HTML-producing choke point), not this shared publisher's -- narrowing
+   ## here silently drops model-valid ':' names while still leaving every OTHER writer's href unescaped.
    case "${name}" in
-      '' | '.' | '..' | -* | *[!A-Za-z0-9._+@-]*)
+      '' | '.' | '..' | -* | */* | *[[:cntrl:]]*)
          printf '%s\n' "image_test_results_publish: unsafe subtree name: ${name}" >&2
          return 2
          ;;

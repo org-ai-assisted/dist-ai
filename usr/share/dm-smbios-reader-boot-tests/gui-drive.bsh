@@ -109,6 +109,10 @@ gui_ocr() {
 ## inspection; unset = a throwaway under $HOME (the original behaviour). Best-effort throughout.
 gui_save_stuck() {
    local path="$1" prefer_polled="${2:-0}" moved=0
+   ## If the polled frame already IS ${path} (the milestone shot and the stuck path coincide), it is
+   ## the evidence in place -- NEVER delete or recapture over it (that would destroy the only frame).
+   if [ -n "${GUI_LAST_SHOT:-}" ] && [ "${GUI_LAST_SHOT}" = "${path}" ] && [ -s "${path}" ]; then
+      moved=1
    ## ABORT (prefer_polled=1): the poll loop JUST OCR'd the frame that matched abort_regex into
    ## ${GUI_LAST_SHOT}, so that frame IS the authoritative evidence -- MOVE it to ${path} rather than
    ## recapture. A fresh grab would RACE the screen: a transition / animation / DPMS wake in the gap
@@ -116,23 +120,24 @@ gui_save_stuck() {
    ## for maintenance" screen that triggered the abort), publishing the wrong evidence.
    ## TIMEOUT (prefer_polled=0, the default): the last poll is up to one 10s sleep old, so a FRESH
    ## capture of the current stuck screen is the better evidence -- fall through to the grab below.
-   if [ "${prefer_polled}" = 1 ] \
+   elif [ "${prefer_polled}" = 1 ] \
       && [ -n "${GUI_LAST_SHOT:-}" ] && [ -s "${GUI_LAST_SHOT}" ] && [ "${GUI_LAST_SHOT}" != "${path}" ]; then
       if mv -- "${GUI_LAST_SHOT}" "${path}" 2>/dev/null; then
          moved=1
       fi
    fi
    ## No polled frame moved in (timeout; or the VBox path leaves GUI_LAST_SHOT unset; or the mv
-   ## failed): capture the current screen fresh. DROP any stale/partial pre-existing ${path} FIRST --
-   ## a persistent $HOME (dm-whonix-pair, dm-upgrade-regression) retains a prior run's ${vm}-stuck.png,
-   ## which a bare `[ -s ${path} ]` guard would mistake for a fresh grab and OCR as current evidence.
+   ## failed): capture the current screen fresh. DROP any stale/partial pre-existing ${path} AND its
+   ## ${path}.ocr.txt sidecar FIRST -- a persistent $HOME (dm-whonix-pair, dm-upgrade-regression)
+   ## retains a prior run's frame + OCR, which a bare `[ -s ${path} ]` guard would mistake for a fresh
+   ## grab (and if the recapture then fails, a surviving stale .ocr.txt would pair with new evidence).
    ## Wake the display before the grab -- a timeout capture follows a 10s sleep, long enough for a
    ## DPMS/console blank to re-arm (an lxqt first-boot desktop landed uniform-black without this).
    if [ "${moved}" = 0 ]; then
-      safe-rm --force -- "${path}" 2>/dev/null || true
+      safe-rm --force -- "${path}" "${path}.ocr.txt" 2>/dev/null || true
       gui_dpms_wake
       "${GUESTCTL}" "${vm}" shot "${path}" >/dev/null 2>&1 || true
-      ## Fresh grab produced nothing but a polled frame exists: ship it rather than no evidence.
+      ## Fresh grab produced nothing but a polled frame exists elsewhere: ship it, not no evidence.
       if [ ! -s "${path}" ] \
          && [ -n "${GUI_LAST_SHOT:-}" ] && [ -s "${GUI_LAST_SHOT}" ] && [ "${GUI_LAST_SHOT}" != "${path}" ]; then
          mv -- "${GUI_LAST_SHOT}" "${path}" 2>/dev/null || true

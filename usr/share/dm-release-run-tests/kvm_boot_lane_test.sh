@@ -62,16 +62,15 @@ file_lacks() { ! grep --quiet --fixed-strings -- "$1" "$2"; }
 re_match() { [[ "${2,,}" =~ $1 ]]; }
 re_nomatch() { ! [[ "${2,,}" =~ $1 ]]; }
 
-## The per-archive extract subdir is keyed by the archive's absolute path PLUS its size + mtime +
-## ctime+inode (a rebuild at the same path must re-extract, not serve a stale disk; ctime catches an
-## mtime-preserved replace, inode a same-second one), so the expected dir is <stem>.<12-hex hash>.
-## Mirror the lib's keying EXACTLY: hash "<realpath> <size> <mtime> <ctime> <inode>\n", statting the
-## RESOLVED target (not $1), as the lib does -- on a symlink arg the two disagree otherwise.
+## The per-archive extract subdir is keyed by the archive's CONTENT (sha256 of the bytes), so the
+## expected dir is <stem>.<12-hex hash>. Mirror the lib EXACTLY: sha256 the RESOLVED target (not $1,
+## so a symlink keys by its target's content), first 12 hex. Content-addressing re-keys on ANY byte
+## change and reuses identical content regardless of path/mtime/inode -- a metadata key could not.
 srcid() {
-   local r m
+   local r h
    r="$(realpath -- "$1")"
-   m="$(stat --format='%s %Y %Z %i' -- "${r}")"
-   printf '%s\n' "${r} ${m}" | sha256sum | cut -c1-12
+   h="$(sha256sum -- "${r}")"
+   printf '%s' "${h:0:12}"
 }
 
 ## The account the stubbed sudo drops to == this (unprivileged) test user. $USER is a login-shell
@@ -80,7 +79,18 @@ me_acct="$(id -un)"
 
 work="$(mktemp --directory --tmpdir dmrt-kvmboot.XXXXXX)"
 # shellcheck disable=SC2317  ## runs via the EXIT trap
-cleanup() { safe-rm --recursive --force -- "${work}"; }
+cleanup() {
+   ## Reap any still-blocked fake-qemu stand-ins FIRST, so an early exit (a failed assert under
+   ## errexit, a mid-lane error) cannot leak them -- they block on a FIFO read and would otherwise
+   ## outlive the test. Populated at spawn in the reclaim canary; unset elsewhere. `|| true`: by the
+   ## time the EXIT trap runs they are usually ALREADY reaped, so kill returns 1 -- which under the
+   ## script's errexit would otherwise become the shell's exit status.
+   if [ -n "${RECLAIM_REAP_PIDS:-}" ]; then
+      # shellcheck disable=SC2086  ## intentional word-split: a space-separated pid list -> separate args
+      builtin kill -KILL ${RECLAIM_REAP_PIDS} 2>/dev/null || true
+   fi
+   safe-rm --recursive --force -- "${work}"
+}
 trap cleanup EXIT
 
 stub_dir="${work}/bin"
@@ -282,35 +292,32 @@ rb_archive="${work}/rebuild-kicksecure-cli.qcow2.libvirt.xz"
 rb_base_dir="${work}/rebuild-base"
 printf '%s\n' 'first-build-compressed-bytes' > "${rb_archive}"
 rb_base1="$(kvm_ingest_base "${rb_archive}" "${rb_base_dir}" "${me_acct}")"
-## (a) changed content (size):
+## (a) CHANGED content (and length): re-key + re-extract.
 true >| "${TAR_LOG}"
 printf '%s\n' 'rebuilt-compressed-bytes-of-a-different-length-than-the-first-write' > "${rb_archive}"
 rb_base2="$(kvm_ingest_base "${rb_archive}" "${rb_base_dir}" "${me_acct}")"
-assert "rebuild (changed size) re-keys the base (fresh srcid)" test "${rb_base2}" != "${rb_base1}"
-assert "rebuild (changed size) matches the size+mtime srcid" \
+assert "rebuild (changed content) re-keys the base (fresh srcid)" test "${rb_base2}" != "${rb_base1}"
+assert "rebuild (changed content) matches the content srcid" \
    test "${rb_base2}" = "${rb_base_dir}/rebuild-kicksecure-cli.$(srcid "${rb_archive}")/disk.qcow2"
-assert "rebuild (changed size) RE-RAN tar (not a stale skip)" test -s "${TAR_LOG}"
-## (b) same SIZE, newer mtime (a reproducible rebuild keeps the byte length but is re-emitted). An
-## EXPLICIT future mtime keeps this deterministic -- no sleep, no clock-granularity flake.
-true >| "${TAR_LOG}"
-touch --date='2037-01-01T00:00:00Z' -- "${rb_archive}"
-rb_base3="$(kvm_ingest_base "${rb_archive}" "${rb_base_dir}" "${me_acct}")"
-assert "rebuild (same size, newer mtime) re-keys the base" test "${rb_base3}" != "${rb_base2}"
-assert "rebuild (same size, newer mtime) RE-RAN tar" test -s "${TAR_LOG}"
-## (c) same SIZE and PRESERVED (identical) mtime, only CTIME advances -- models a replacement via
-## cp -p / install -p / tar -xp that carries the source's mtime onto the new inode. ctime is
-## UNFORGEABLE (no tool can set it; it always reflects the real write), so proving the fix re-keys
-## REQUIRES a real >=1s gap -- the sleep is intrinsic to exercising ctime, not a clock-granularity
-## hack. Pre-fix (size+mtime only) the key is identical and the lib SKIPS, serving the stale disk.
+assert "rebuild (changed content) RE-RAN tar (not a stale skip)" test -s "${TAR_LOG}"
+## (b) DIFFERENT content at the SAME byte length (an in-place rewrite): still re-keys (bytes changed).
 true >| "${TAR_LOG}"
 rb_sz="$(stat --format='%s' -- "${rb_archive}")"
-sleep 1
 head -c "${rb_sz}" /dev/zero | tr '\0' 'Z' >| "${rb_archive}"
-touch --date='2037-01-01T00:00:00Z' -- "${rb_archive}"   ## RESTORE the (b) mtime -> mtime preserved
+rb_base3="$(kvm_ingest_base "${rb_archive}" "${rb_base_dir}" "${me_acct}")"
+assert "in-place same-length DIFFERENT-content rewrite re-keys" test "${rb_base3}" != "${rb_base2}"
+assert "in-place different-content rewrite RE-RAN tar (no stale-disk reuse)" test -s "${TAR_LOG}"
+## (c) DISCRIMINATOR (content-addressed, not metadata): IDENTICAL content re-emitted with ONLY a new
+## mtime must REUSE the cache -- same content srcid, NO re-extract. A metadata key (size+mtime+ctime+
+## inode) would wrongly re-extract on the mtime bump. This proves the key is the BYTES: different
+## bytes always yield a different key, so an in-place same-size rewrite can never serve a stale disk
+## (the failure a metadata key has, because GNU cp reuses the inode and -p keeps mtime within a second).
+true >| "${TAR_LOG}"
+touch --date='2037-06-01T00:00:00Z' -- "${rb_archive}"
 rb_base4="$(kvm_ingest_base "${rb_archive}" "${rb_base_dir}" "${me_acct}")"
-assert "rebuild (same size, mtime PRESERVED, new ctime) still re-keys via ctime" \
-   test "${rb_base4}" != "${rb_base3}"
-assert "rebuild (same size, mtime preserved) RE-RAN tar" test -s "${TAR_LOG}"
+assert "identical-content re-emit (new mtime) REUSES the base (content-addressed, not metadata)" \
+   test "${rb_base4}" = "${rb_base3}"
+assert "identical-content re-emit did NOT re-run tar (cache reuse)" test ! -s "${TAR_LOG}"
 
 ## Canary (finding 3): the srcid guard must fail closed on a realpath failure EVEN WITHOUT the
 ## caller's pipefail. kvm-image-ingest.bsh deliberately sets no strict-mode (it must not leak into a
@@ -331,11 +338,10 @@ assert "srcid fails closed when realpath fails, even without caller pipefail (rc
 assert "no extract dir keyed by the empty-stdin digest e3b0c44298fc" \
    test ! -d "${rb_base_dir}/rebuild-kicksecure-cli.e3b0c44298fc"
 
-## Canary (finding A -- stat the RESOLVED target, not the symlink): ingest via a STABLE symlink, then
-## REBUILD the target behind it (symlink untouched). The srcid must re-key. stat on the symlink itself
-## returns the LINK's own size+mtime (constant across a target rebuild), so a stat-the-archive key would
-## NOT change and the previous build's disk would be served -- a stale-disk false verdict through a
-## `latest -> build-N` symlink. stat-the-resolved-path catches the rebuild.
+## Canary (hash the RESOLVED target, not the link path): ingest via a STABLE symlink, then REBUILD the
+## target behind it (symlink untouched) with DIFFERENT content. The srcid must re-key -- the key is the
+## target's bytes (realpath, then sha256 of the resolved path), so a `latest -> build-N` symlink keys by
+## whatever it currently points at, and a rebuilt target is served fresh, never the previous build's disk.
 sl_target="${work}/sl-target-kicksecure-cli.qcow2.libvirt.xz"
 sl_link="${work}/sl-latest-kicksecure-cli.qcow2.libvirt.xz"
 sl_base_dir="${work}/sl-base"
@@ -346,7 +352,7 @@ true >| "${TAR_LOG}"
 printf '%s\n' 'symlink-rebuilt-bytes-of-a-different-length-than-the-first-write' > "${sl_target}"
 touch --date='2037-02-02T00:00:00Z' -- "${sl_target}"
 sl_base2="$(kvm_ingest_base "${sl_link}" "${sl_base_dir}" "${me_acct}")"
-assert "symlinked rebuild re-keys the base (stat follows the target, not the link)" test "${sl_base2}" != "${sl_base1}"
+assert "symlinked rebuild re-keys the base (hash follows the target, not the link)" test "${sl_base2}" != "${sl_base1}"
 assert "symlinked rebuild RE-RAN tar (no stale-disk reuse)" test -s "${TAR_LOG}"
 ## TOCTOU / symlink-swap: tar must EXTRACT the resolved target srcid was keyed on, NOT re-open the
 ## ${archive} symlink -- a retarget between the stat and the tar would unpack a DIFFERENT build's disk
@@ -470,17 +476,22 @@ QEMU_IMAGE_SELF_CONTAINED="${probe_fail_ws}" \
 assert "ingest_base propagates a partial-then-failed pair ingest (no mapfile false-green)" \
    test "${fg_rc}" -ne 0
 
-## Two DIFFERENT archives that share a basename (staged in different dirs) must key to DISTINCT
-## extract dirs -- never collide on one cached base and silently publish the first's disk under the
-## second's label. Path-keyed, so the realpath hash differs. (Basename-only keying -> same dir.)
+## Two archives that share a basename (staged in different dirs) key by CONTENT, not basename:
+## DIFFERENT content -> DISTINCT extract dirs (never collide on one cached base and silently publish
+## the first's disk under the second's label); IDENTICAL content -> the SAME dir (a correct dedup of
+## the same image, whatever path it arrived by). Content-addressed, so neither outcome depends on path.
 install -d -- "${work}/dirA" "${work}/dirB"
-cp -- "${archive}" "${work}/dirA/collide.qcow2.libvirt.xz"
-cp -- "${archive}" "${work}/dirB/collide.qcow2.libvirt.xz"
+printf '%s\n' 'collide-basename-but-DIFFERENT-content-in-dir-A' > "${work}/dirA/collide.qcow2.libvirt.xz"
+printf '%s\n' 'collide-basename-but-different-content-bytes-dir-B' > "${work}/dirB/collide.qcow2.libvirt.xz"
 coll_base="${work}/collbase"
 collA="$(kvm_ingest_base "${work}/dirA/collide.qcow2.libvirt.xz" "${coll_base}" "${me_acct}")"
 collB="$(kvm_ingest_base "${work}/dirB/collide.qcow2.libvirt.xz" "${coll_base}" "${me_acct}")"
-assert "same-basename archives in different dirs key to DISTINCT extract dirs (no cache collision)" \
+assert "same-basename DIFFERENT-content archives key to DISTINCT extract dirs (no label collision)" \
    test "$(dirname -- "${collA}")" != "$(dirname -- "${collB}")"
+cp -- "${work}/dirA/collide.qcow2.libvirt.xz" "${work}/dirB/collide.qcow2.libvirt.xz"
+collB2="$(kvm_ingest_base "${work}/dirB/collide.qcow2.libvirt.xz" "${coll_base}" "${me_acct}")"
+assert "same-basename IDENTICAL-content archives share ONE extract dir (content-addressed dedup)" \
+   test "$(dirname -- "${collA}")" = "$(dirname -- "${collB2}")"
 
 ## kvm_ingest_xml_for picks the role's shipped XML out of a pair's extract dir.
 assert "ingest_xml_for gateway -> the Gateway XML" \
@@ -851,13 +862,19 @@ read -r _ < "${reclaim_fifo}" || true
 EOF
 chmod +x "${stub_dir}/fake-qemu"
 ## Target: libvirt's own '-name' option names THIS domain (argv '-name' then 'guest=<vm>,...'). Killed.
-"${stub_dir}/fake-qemu" -name "guest=${stuck_vm},debug-threads=on" -machine q35 &
+## Redirect each stand-in's stdout/stderr to /dev/null: it blocks on a FIFO open, so inheriting the
+## runner's output pipe would hold it open and HANG a pipe-capturing runner waiting for EOF.
+"${stub_dir}/fake-qemu" -name "guest=${stuck_vm},debug-threads=on" -machine q35 >/dev/null 2>&1 &
 target_pid=$!
-## Decoy: an UNRELATED qemu whose real -name is a DIFFERENT domain and that only MENTIONS this domain's
-## token inside a -drive PATH (one argv element). argv matching must SKIP it; the pre-fix flattened
-## `ps args=` substring scan wrongly SIGKILLed it (terminating an unrelated live VM).
-"${stub_dir}/fake-qemu" -name "guest=unrelated-prod,debug-threads=on" -drive "file=/srv/guest=${stuck_vm},disk.qcow2" &
+## Decoy: an UNRELATED qemu whose real -name is a DIFFERENT domain. Its -drive PATH is crafted to
+## place the literal 'guest=<stuck_vm>,' right after a literal '-name ' INSIDE one argv element, so a
+## NAIVE flattened-argv substring scan (index($0,"-name guest=<vm>,")) would wrongly match and SIGKILL
+## this unrelated live VM. The structured /proc/cmdline matcher must SKIP it: that text is a -drive
+## VALUE, never a real '-name' option immediately followed by 'guest=<vm>,'.
+"${stub_dir}/fake-qemu" -name "guest=unrelated-prod,debug-threads=on" \
+   -drive "file=/srv/-name guest=${stuck_vm},disk.qcow2" >/dev/null 2>&1 &
 decoy_pid=$!
+RECLAIM_REAP_PIDS="${target_pid} ${decoy_pid}"
 ## ps is stubbed to report both real pids with a qemu comm, so the account+comm prefilter lists them;
 ## the argv confirm then reads each one's real /proc/<pid>/cmdline.
 reclaim_ps="${work}/reclaim-ps-kill.response"
@@ -878,8 +895,11 @@ FAKE_ACTIVE_FILE="${reclaim_active}" PS_KILL_RESPONSE="${reclaim_ps}" RT_KVM_KIL
 IMAGE_BLANK_CHECK='true' IMAGE_DUP_CHECK='true' \
    rt_lane_kvm_boot "${me_acct}" 2490-g7911fc2 >/dev/null 2>&1 || reclaim_rc=$?
 safe-rm --force -- "${stub_dir}/kill"
-## Release the real decoy/target processes (the kill stub only LOGGED, never signalled them).
+## Release the real decoy/target processes (the kill stub only LOGGED, never signalled them), then
+## reap them synchronously so bash prints no deferred "Killed" job-control notice and the EXIT-trap
+## kill is a pure backstop.
 builtin kill -KILL "${target_pid}" "${decoy_pid}" 2>/dev/null || true
+wait "${target_pid}" "${decoy_pid}" 2>/dev/null || true
 assert "reclaim-on-kill: lane completes both legs (rc 0), not a SETUP stop" test "${reclaim_rc}" -eq 0
 assert "reclaim-on-kill: both cells published (not stopped after one)" \
    test "$(wc -l < "${lane_pub_log}")" -eq 2

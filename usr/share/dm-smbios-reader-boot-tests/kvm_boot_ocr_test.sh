@@ -252,17 +252,36 @@ assert "stale-target abort did NOT leave the un-reached milestone frame" \
 ## and OCR'd the STALE prior-run frame as this run's evidence. --timeout 0 times out before any poll,
 ## so there is no polled frame to prefer and the ONLY correct evidence is a fresh recapture. Pre-fix
 ## the stale d-stuck.png survives; the fix clears it and captures the current screen.
-install -d -- "${work}/timeout-shots"
-printf '%s\n' 'STALE_PRIOR_RUN_FRAME' > "${work}/timeout-shots/d-stuck.png"
+## A DEDICATED dir (not the timeout-frame-in-shot-dir canary's below) so this stale pre-population
+## cannot pre-satisfy that one.
+install -d -- "${work}/timeout-stale-shots"
+printf '%s\n' 'STALE_PRIOR_RUN_FRAME' > "${work}/timeout-stale-shots/d-stuck.png"
 to_rc=0
 STUCK_RECAPTURE_TEXT='fresh timeout capture of the stuck screen' \
    DM_KVM_CTL_LOCAL="${stub_dir}/kvm-ctl-local" TESSERACT="${stub_dir}/tesseract" \
-   "${driver}" --domain d --shot-dir "${work}/timeout-shots" --timeout 0 --expect 'login=login:' >/dev/null 2>&1 || to_rc=$?
+   "${driver}" --domain d --shot-dir "${work}/timeout-stale-shots" --timeout 0 --expect 'login=login:' >/dev/null 2>&1 || to_rc=$?
 assert "driver times out with no milestone reached (FAIL_RC)" test "${to_rc}" -eq 5
 assert "timeout REPLACED the stale stuck frame with a fresh capture" \
-   grep --quiet --fixed-strings -- 'fresh timeout capture' "${work}/timeout-shots/d-stuck.png"
+   grep --quiet --fixed-strings -- 'fresh timeout capture' "${work}/timeout-stale-shots/d-stuck.png"
 assert "timeout did NOT keep the stale prior-run frame" \
-   refute grep --quiet --fixed-strings -- 'STALE_PRIOR_RUN_FRAME' "${work}/timeout-shots/d-stuck.png"
+   refute grep --quiet --fixed-strings -- 'STALE_PRIOR_RUN_FRAME' "${work}/timeout-stale-shots/d-stuck.png"
+
+## agy finding: when the stale ${path} is dropped and the fresh recapture FAILS (STUCK_SHOT_FAIL, as
+## for a VBox caller whose GUI_LAST_SHOT is unset or --timeout 0), the stale ${path}.ocr.txt sidecar
+## must ALSO be gone -- else it survives and pairs with whatever frame a later on_exit captures. Pre-
+## fix only ${path} was removed; the fix drops ${path}.ocr.txt alongside it.
+install -d -- "${work}/timeout-ocr-shots"
+printf '%s\n' 'STALE_PRIOR_RUN_FRAME' > "${work}/timeout-ocr-shots/d-stuck.png"
+printf '%s\n' 'STALE_PRIOR_RUN_OCR' > "${work}/timeout-ocr-shots/d-stuck.png.ocr.txt"
+tocr_rc=0
+STUCK_SHOT_FAIL=1 \
+   DM_KVM_CTL_LOCAL="${stub_dir}/kvm-ctl-local" TESSERACT="${stub_dir}/tesseract" \
+   "${driver}" --domain d --shot-dir "${work}/timeout-ocr-shots" --timeout 0 --expect 'login=login:' >/dev/null 2>&1 || tocr_rc=$?
+assert "recapture-failed timeout times out (FAIL_RC)" test "${tocr_rc}" -eq 5
+assert "recapture-failed timeout dropped the stale frame" \
+   refute test -e "${work}/timeout-ocr-shots/d-stuck.png"
+assert "recapture-failed timeout dropped the stale OCR sidecar (no mismatched pairing)" \
+   refute test -e "${work}/timeout-ocr-shots/d-stuck.png.ocr.txt"
 
 ## ...but a BENIGN frame merely mentioning "maintenance" (e.g. a boot-time service description) must
 ## NOT abort a healthy boot: the abort token is the FULL sulogin prompt, not a bare `maintenance`.
