@@ -44,6 +44,7 @@ import shutil
 import sys
 import tempfile
 import unicodedata
+import urllib.parse
 
 _LIB = os.path.join(
     os.path.dirname(os.path.dirname(os.path.realpath(__file__))),
@@ -169,16 +170,17 @@ def esc(value):
 
 def esc_rel_ref(value):
     ## A same-directory relative href/src (a run dir, or a per-run webp/OCR asset). safe_run_dir and
-    ## the lane allow ':'/'@'/'+' (only '/' and traversal are refused), and _flatten keeps them in
-    ## the filename, so a bare 'nightly:amd64__x.webp' reference puts a ':' in the FIRST path segment.
-    ## RFC 3986 section 4.2: a relative-path reference whose first segment contains ':' is parsed as
-    ## '<scheme>:' -- by the browser AND by urllib.urljoin (webcheck's resolve_internal) -- which
-    ## breaks the link. Prefix './' so the first segment is '.', never a scheme. Only ':' forms a
-    ## scheme; '@'/'+' are safe raw. Keep the name RAW (never percent-encoded): the orphaned-image gate
-    ## (check_assets) text-searches the on-disk basename, and resolve_internal unquote()s before
-    ## urljoin() -- a '%3A' would decode back to ':' and re-introduce the scheme, defeating the point.
-    s = str(value)
-    if ":" in s.split("/", 1)[0]:
+    ## the lane permit ':'/'@'/'+', and result.json is untrusted / hand-editable, so percent-encode
+    ## EVERY reserved char (safe=''): '#'/'?'/'%'/'\'/space/'&' left raw would change the target or
+    ## escape the results plane. A browser decodes the %-escapes back to the raw on-disk name. One
+    ## residue: webcheck's resolve_internal unquote()s BEFORE urljoin(), so a '%3A' decodes to ':' and
+    ## a colon-first-segment reparses as a '<scheme>:'. Prefix './' (RFC 3986 4.2) for that case so the
+    ## first segment is '.', never a scheme; the './' survives the unquote and keeps the ref relative.
+    ## Do NOT "simplify" to a raw (unencoded) ref: that regresses the untrusted-input defense (reviewers
+    ## flag '#'/'?'/'%'/'\'/space/'&'). Do NOT drop the './': percent-encoding alone leaves check_links
+    ## broken on a colon lane (it unquotes before urljoin). Both are required; keep them together.
+    s = urllib.parse.quote(str(value), safe="")
+    if ":" in str(value).split("/", 1)[0]:
         s = "./" + s
     return esc(s)
 

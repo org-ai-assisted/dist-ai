@@ -2136,11 +2136,14 @@ def _referenced(basename, corpus):
     # (a '/' path separator is fine), not followed by a name char / dash, and not
     # by '.<word>' -- so "logo.png.bak" (a different file) does not mask the
     # orphan logo.png, while a prose "logo.png." (sentence period) still counts.
-    # ':'/'@'/'+' count as name chars both sides: a lane carries them (nightly:amd64),
-    # _flatten keeps them in the filename, so without this the orphan amd64__x.webp
-    # would match inside a referenced nightly:amd64__x.webp (the ':' read as a boundary).
+    # Do NOT add ':'/'@'/'+' to these classes to stop a colon-lane suffix orphan
+    # (amd64__x.webp inside a referenced nightly:amd64__x.webp): this gate scans the
+    # WHOLE site, and ':' is ordinary punctuation next to real filenames -- it would
+    # false-orphan "[[File:logo.png]]" (MediaWiki) and "logo.png: caption" (prose/YAML)
+    # and BLOCK the deploy. That masking is a rare, non-blocking false-NEGATIVE; a
+    # site-wide false-POSITIVE is far worse. Keep the plain token boundary.
     return re.search(
-        r'(?<![\w.:@+-])' + re.escape(basename) + r'(?![\w:@+-])(?!\.\w)',
+        r'(?<![\w.-])' + re.escape(basename) + r'(?![\w-])(?!\.\w)',
         corpus) is not None
 
 
@@ -2161,9 +2164,16 @@ def check_assets(root, failures):
                 except OSError:
                     continue
     corpus = '\n'.join(ref_text)
+    ## A reference is rendered percent-ENCODED (the generator quotes href/src path segments so an
+    ## untrusted ':'/'#'/'%'/... in a lane cannot change the target), while the on-disk basename is RAW.
+    ## Match the basename either raw (benign names, another site's plain refs) or in its quoted form
+    ## (our encoded refs, any percent-encoded ref on an audited site). Do NOT instead unquote the whole
+    ## corpus: that turns '%3A'/'%2F'/... into ':'/'/' INSIDE other tokens, so a decoded delimiter masks
+    ## a genuinely orphaned suffix (orphan amd64__x.webp hidden by a decoded nightly:amd64__x.webp).
     for image in sorted(images):
         basename = os.path.basename(image)
-        if not _referenced(basename, corpus):
+        if not (_referenced(basename, corpus)
+                or _referenced(urllib.parse.quote(basename, safe=''), corpus)):
             failures.append('%s: orphaned image -- referenced by no page, style, '
                             'script, doc or manifest; remove it or reference it'
                             % os.path.relpath(image, root))

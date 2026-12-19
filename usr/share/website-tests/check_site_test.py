@@ -2346,29 +2346,31 @@ def run():
               repr(_assets_failures(check_site, root)))
 
     # A ':'/'@'/'+'-bearing lane (nightly:amd64) flows via _flatten into a colon-bearing asset
-    # filename. The generator renders it as a './'-prefixed RAW relative ref so the browser AND
-    # resolve_internal (unquote-then-urljoin) read it as a path, not a 'nightly:' scheme. Both gates
-    # must accept it: check_links resolves the './' ref, check_assets finds the raw on-disk basename.
+    # filename. The generator percent-encodes it and ./-prefixes the colon-first-segment, emitting
+    # './nightly%3Aamd64__...webp'. Both gates must accept it: check_links resolves the './'-prefixed
+    # encoded ref (the './' survives resolve_internal's unquote, so urljoin sees no 'nightly:' scheme),
+    # and check_assets matches the raw on-disk basename via its percent-encoded form.
     with tempfile.TemporaryDirectory() as root:
         _write(root, 'index.html', '<p>home</p>')
         _write(root, 'automated-test-results/r1/index.html',
-               '<a href="./nightly:amd64__calamares-install.webp">'
-               '<img src="./nightly:amd64__calamares-install.webp"></a>')
+               '<a href="./nightly%3Aamd64__calamares-install.webp">'
+               '<img src="./nightly%3Aamd64__calamares-install.webp"></a>')
         _png(root, 'automated-test-results/r1/nightly:amd64__calamares-install.webp')
-        check('check_links resolves a ./-prefixed colon-bearing asset ref',
+        check('check_links resolves a ./-prefixed percent-encoded colon asset ref',
               _links_failures(root) == [], repr(_links_failures(root)))
-        check('check_assets: a ./-prefixed ref matches its raw colon-bearing asset',
+        check('check_assets matches a percent-encoded ref to its raw colon-bearing asset',
               _assets_failures(check_site, root) == [], repr(_assets_failures(check_site, root)))
 
-    # _referenced must treat ':' as a NAME char, not a token boundary: otherwise an orphan whose
-    # name is the post-colon suffix of a referenced colon-bearing file (amd64__x.webp inside a
-    # referenced nightly:amd64__x.webp) is silently masked and never flagged. The referenced file
-    # itself stays clean. Canary: with ':' read as a boundary, the orphan is NOT flagged -> this FAILS.
+    # check_assets must NOT unquote the whole corpus to match encoded refs: decoding turns '%3A' into
+    # ':' inside other tokens, so an orphan whose name is the post-colon suffix of a referenced
+    # colon-bearing file (amd64__x.webp inside a decoded nightly:amd64__x.webp) would be silently
+    # masked. Matching raw-OR-percent-encoded basenames keeps the orphan visible; the referenced file
+    # stays clean. Canary: re-introducing a whole-corpus unquote() masks the orphan -> this FAILS.
     with tempfile.TemporaryDirectory() as root:
         _write(root, 'index.html', '<p>home</p>')
         _write(root, 'automated-test-results/r1/index.html',
-               '<img src="./nightly:amd64__x.webp">')
-        _png(root, 'automated-test-results/r1/nightly:amd64__x.webp')   # referenced
+               '<img src="./nightly%3Aamd64__x.webp">')
+        _png(root, 'automated-test-results/r1/nightly:amd64__x.webp')   # referenced (encoded form)
         _png(root, 'automated-test-results/r1/amd64__x.webp')           # orphan (colon suffix)
         fails = _assets_failures(check_site, root)
         check('an orphan that is a colon-suffix of a referenced file is still flagged',
