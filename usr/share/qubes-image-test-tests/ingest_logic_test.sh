@@ -287,10 +287,11 @@ assert "wait_for_partitions: selects p3 as ROOT even when the ESP (p1) appears f
 
 ## --- qubes_ingest_verdict_script: the in-guest verdict body ---
 vscript="$(qubes_ingest_verdict_script)"
-assert "verdict_script: runs systemcheck --cli" \
-   grep --quiet --fixed-strings -- 'systemcheck --cli' <<<"${vscript}"
+assert "verdict_script: runs systemcheck --cli (flags in sc_args)" \
+   grep --quiet --fixed-strings -- 'sc_args="--cli' <<<"${vscript}"
+# shellcheck disable=SC2016  ## matching the literal '${sc_args}' as it appears in the emitted script
 assert "verdict_script: runs it as the unprivileged guest user via runuser -l" \
-   grep --quiet --extended-regexp -- 'runuser -l user -c' <<<"${vscript}"
+   grep --quiet --fixed-strings -- 'runuser -l user -c "systemcheck ${sc_args}"' <<<"${vscript}"
 for sk in check_network_interfaces check_tor_bootstrap check_operating_system; do
    assert "verdict_script: skips ${sk} (false-fail in --network none standalone)" \
       grep --quiet --fixed-strings -- "--skip ${sk}" <<<"${vscript}"
@@ -303,6 +304,8 @@ assert "verdict_script: reads remount-secure Result" \
    grep --quiet --fixed-strings -- 'remount-secure.service' <<<"${vscript}"
 assert "verdict_script: prints the sentinel the verifier reads" \
    grep --quiet --fixed-strings -- 'QUBES_BOOTTEST_VERDICT systemcheck=' <<<"${vscript}"
+assert "verdict_script: caps systemcheck with timeout so the sentinel ALWAYS emits" \
+   grep --quiet --fixed-strings -- 'timeout --signal=TERM --kill-after=15' <<<"${vscript}"
 ## overridable skip/ignore sets reach the emitted script
 assert "verdict_script: QUBES_INGEST_VERDICT_SKIP_CHECKS override honored" \
    grep --quiet --fixed-strings -- '--skip check_custom' \
@@ -310,8 +313,25 @@ assert "verdict_script: QUBES_INGEST_VERDICT_SKIP_CHECKS override honored" \
 
 ## --- qubes_ingest_inject_verdict: files written into the image ---
 mnt="${work}/vmnt"
-mkdir --parents -- "${mnt}"
-qubes_ingest_inject_verdict "${mnt}"
+mkdir --parents -- "${mnt}/etc"
+## passwd fixture: systemcheck runs via `runuser -l`, so inject_verdict must create the user's HOME
+## (Qubes /home is a separate, EMPTY volume standalone) from this entry. chown to a non-self uid needs
+## root, so record its args with a stub instead.
+cat > "${mnt}/etc/passwd" <<'PW'
+root:x:0:0:root:/root:/bin/bash
+user:x:1000:1000:user:/home/user:/bin/bash
+PW
+chown_args="${work}/chown.args"
+cat > "${stub_dir}/chown" <<STUB
+#!/bin/bash
+printf '%s\n' "\$*" >> "${chown_args}"
+STUB
+chmod +x "${stub_dir}/chown"
+CHOWN="${stub_dir}/chown" qubes_ingest_inject_verdict "${mnt}"
+assert "inject_verdict: creates the guest user HOME (absent on a standalone Qubes template)" \
+   test -d "${mnt}/home/user"
+assert "inject_verdict: chowns the home to the image's uid:gid for that user" \
+   grep --quiet --fixed-strings -- '1000:1000' "${chown_args}"
 assert "inject_verdict: installs the verdict script executable" \
    test -x "${mnt}/usr/local/sbin/qubes-boottest-verdict"
 assert "inject_verdict: enables linger for the guest user (user manager + PAM session at boot)" \
@@ -320,8 +340,10 @@ assert "inject_verdict: writes the oneshot unit" \
    test -f "${mnt}/etc/systemd/system/qubes-boottest-verdict.service"
 assert "inject_verdict: the oneshot sends its output to the serial console" \
    grep --quiet --fixed-strings -- '/dev/ttyS0' "${mnt}/etc/systemd/system/qubes-boottest-verdict.service"
-assert "inject_verdict: the oneshot is ordered after the system is up" \
-   grep --quiet --fixed-strings -- 'After=multi-user.target' "${mnt}/etc/systemd/system/qubes-boottest-verdict.service"
+assert "inject_verdict: the oneshot is ordered late (after user sessions, no cycle-prone After=multi-user.target)" \
+   grep --quiet --fixed-strings -- 'After=systemd-user-sessions.service' "${mnt}/etc/systemd/system/qubes-boottest-verdict.service"
+assert "inject_verdict: does NOT use the After=multi-user.target cycle anti-pattern" \
+   bash -c '! grep -qE "^After=.*multi-user.target" "'"${mnt}"'/etc/systemd/system/qubes-boottest-verdict.service"'
 assert "inject_verdict: enables the oneshot via multi-user.target.wants" \
    test -L "${mnt}/etc/systemd/system/multi-user.target.wants/qubes-boottest-verdict.service"
 

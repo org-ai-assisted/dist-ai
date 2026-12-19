@@ -374,7 +374,7 @@ qit_boot() {
    ## systemcheck takes a few seconds, so after a clean boot WAIT (bounded) for the sentinel to land
    ## on the serial log before powering off -- else the verdict would race the shutdown.
    if [ "${rc}" -eq 0 ]; then
-      qit_wait_for_verdict "${serial_log}" "${QUBES_BOOT_VERDICT_WAIT:-180}"
+      qit_wait_for_verdict "${serial_log}" "${QUBES_BOOT_VERDICT_WAIT:-240}"
    fi
 
    ## Only a clean boot earns a graceful flush; a failed/timed-out boot goes straight to destroy.

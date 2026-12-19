@@ -411,6 +411,10 @@ QUBES_INGEST_VERDICT_SKIP_CHECKS="${QUBES_INGEST_VERDICT_SKIP_CHECKS:-check_netw
 ## (--ignore-failed-unit): the Qubes bind-dir /var mounts have no backing mount standalone, and tor
 ## cannot bootstrap with no network.
 QUBES_INGEST_VERDICT_IGNORE_UNITS="${QUBES_INGEST_VERDICT_IGNORE_UNITS:-var-cache.mount var-log.mount var-tmp.mount tor@default.service}"
+## Hard cap (seconds) on the in-guest systemcheck run: if a check wedges (a user-bus / network wait),
+## the sentinel MUST still emit so the host gets a verdict (systemcheck=124) instead of a silent
+## no-sentinel. The host's verdict wait (QUBES_BOOT_VERDICT_WAIT) must exceed this.
+QUBES_INGEST_VERDICT_TIMEOUT="${QUBES_INGEST_VERDICT_TIMEOUT:-120}"
 
 ## Body of the in-guest verdict script (installed at /usr/local/sbin/qubes-boottest-verdict). Runs
 ## at end of boot and prints ONE sentinel line the host reads off the serial console -- the guest's
@@ -431,16 +435,36 @@ qubes_ingest_verdict_script() {
 ## AI-Assisted -- injected by qubes-template-ingest.bsh for the standalone KVM boot test.
 ## style-ok: no-strict
 set -o nounset
+## systemcheck flags (expanded HERE at ingest time); re-split by the user's shell under runuser -c.
+sc_args="--cli${skipargs}${ignoreargs}"
 rc_sc=0
-runuser -l ${QUBES_INGEST_GUEST_USER} -c 'systemcheck --cli${skipargs}${ignoreargs}' || rc_sc=\$?
-rs="\$(systemctl show --property=Result --value remount-secure.service 2>/dev/null || true)"
+## timeout so a wedged check cannot swallow the verdict -- the sentinel below ALWAYS prints.
+timeout --signal=TERM --kill-after=15 ${QUBES_INGEST_VERDICT_TIMEOUT} \\
+   runuser -l ${QUBES_INGEST_GUEST_USER} -c "systemcheck \${sc_args}" || rc_sc=\$?
+## remount-secure: a bare Result=success is NOT proof it RAN -- a failed ConditionKernelCommandLine
+## (remountsecure=0) or an absent unit still shows Result=success. Require the condition to have held.
+rs_cond="\$(systemctl show --property=ConditionResult --value remount-secure.service 2>/dev/null || true)"
+rs_result="\$(systemctl show --property=Result --value remount-secure.service 2>/dev/null || true)"
+if [ "\${rs_cond}" = yes ] && [ "\${rs_result}" = success ]; then
+   rs=ok
+elif [ "\${rs_cond}" = no ]; then
+   rs=skipped
+else
+   rs="\${rs_result:-unknown}"
+fi
+## pam_namespace is REPORTED (the host does not gate on it): ok = logged without failure, error = a
+## failure line present, absent = no mention. Reliable gating would need pam's 'debug' logging.
 pam=absent
-if journalctl --boot --no-pager 2>/dev/null \\
-   | grep --quiet --extended-regexp -- 'pam_namespace.*(success|created|unmount)'; then
-   pam=ok
+if journalctl --boot --no-pager 2>/dev/null | grep --quiet --ignore-case -- pam_namespace; then
+   if journalctl --boot --no-pager 2>/dev/null \\
+      | grep --quiet --extended-regexp --ignore-case -- 'pam_namespace.*(fail|error|denied)'; then
+      pam=error
+   else
+      pam=ok
+   fi
 fi
 printf 'QUBES_BOOTTEST_VERDICT systemcheck=%s remount_secure=%s pam_namespace=%s\n' \\
-   "\${rc_sc}" "\${rs:-unknown}" "\${pam}"
+   "\${rc_sc}" "\${rs}" "\${pam}"
 EOF
 }
 
@@ -448,17 +472,38 @@ EOF
 ## come up at boot, and a oneshot (root, output to the serial console) ordered after the system is up.
 ##   $1 MNT
 qubes_ingest_inject_verdict() {
-   local mnt="$1"
+   local mnt="$1" pw uid gid home
    install -D --mode=0755 /dev/stdin "${mnt}/usr/local/sbin/qubes-boottest-verdict" \
       < <(qubes_ingest_verdict_script)
+   ## systemcheck runs via `runuser -l`, which needs the user's HOME to EXIST: Qubes ships /home on a
+   ## separate (private) volume that is EMPTY standalone, so /home/user is absent and the user manager
+   ## + PAM session fail to come up -- wedging systemcheck's user-scope checks. Create it from the
+   ## image's own passwd entry (correct uid/gid/path, whatever the flavor uses).
+   # shellcheck disable=SC2016  ## $1/$3/$4/$6 are awk fields, not shell vars -- single quotes intended
+   pw="$("${AWK:-awk}" -F: -v u="${QUBES_INGEST_GUEST_USER}" \
+      '$1==u{print $3":"$4":"$6}' "${mnt}/etc/passwd" 2>/dev/null | "${HEAD:-head}" -n 1)"
+   if [ -n "${pw}" ]; then
+      uid="${pw%%:*}"
+      home="${pw##*:}"
+      gid="${pw#*:}"
+      gid="${gid%%:*}"
+      if [ -n "${home}" ] && [ ! -e "${mnt}${home}" ]; then
+         mkdir --parents -- "${mnt}${home}"
+         "${CHOWN:-chown}" -- "${uid}:${gid}" "${mnt}${home}"
+         "${CHMOD:-chmod}" 0700 "${mnt}${home}"
+      fi
+   fi
    mkdir --parents -- "${mnt}/var/lib/systemd/linger"
    true > "${mnt}/var/lib/systemd/linger/${QUBES_INGEST_GUEST_USER}"
    mkdir --parents -- "${mnt}/etc/systemd/system"
    cat > "${mnt}/etc/systemd/system/qubes-boottest-verdict.service" <<'EOF'
 [Unit]
 Description=standalone boot-test health verdict to serial console
-After=multi-user.target systemd-user-sessions.service
-Wants=multi-user.target
+## WantedBy=multi-user.target (below) sequences this into the target; order it late within that
+## transaction via systemd-user-sessions.service. Do NOT add After=/Wants=multi-user.target: a unit
+## the target only Wants= plus After=multi-user.target is the ordering-cycle anti-pattern systemd
+## breaks by DELETING this job (it would silently never run).
+After=systemd-user-sessions.service
 
 [Service]
 Type=oneshot

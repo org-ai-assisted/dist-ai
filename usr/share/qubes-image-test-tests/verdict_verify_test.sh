@@ -64,10 +64,12 @@ make_serial() {
    } > "${path}"
 }
 
+GOOD='QUBES_BOOTTEST_VERDICT systemcheck=0 remount_secure=ok pam_namespace=ok'
+
 ## --- qubes_verdict_field: value extraction ---
-line='QUBES_BOOTTEST_VERDICT systemcheck=0 remount_secure=success pam_namespace=ok'
+line="${GOOD}"
 assert "field: systemcheck=0" test "$(qubes_verdict_field "${line}" systemcheck)" = 0
-assert "field: remount_secure=success" test "$(qubes_verdict_field "${line}" remount_secure)" = success
+assert "field: remount_secure=ok" test "$(qubes_verdict_field "${line}" remount_secure)" = ok
 assert "field: pam_namespace=ok" test "$(qubes_verdict_field "${line}" pam_namespace)" = ok
 assert "field: absent key -> empty" test -z "$(qubes_verdict_field "${line}" nope)"
 ## a prefix key must not match a longer one (systemcheck vs systemcheck_foo ordering)
@@ -76,26 +78,29 @@ assert "field: picks exact key regardless of order" test "$(qubes_verdict_field 
 
 ## --- qubes_verdict_line: last sentinel, ANSI-stripped, empty when absent/unreadable ---
 S="${work}/clean.log"
-make_serial "${S}" 'systemcheck=0 remount_secure=success pam_namespace=ok'
-assert "line: finds the sentinel" test \
-   "$(qubes_verdict_line "${S}")" = 'QUBES_BOOTTEST_VERDICT systemcheck=0 remount_secure=success pam_namespace=ok'
+make_serial "${S}" 'systemcheck=0 remount_secure=ok pam_namespace=ok'
+assert "line: finds the sentinel" test "$(qubes_verdict_line "${S}")" = "${GOOD}"
 
 S_ANSI="${work}/ansi.log"
 printf '%s\n' "${esc}[0;32msome colour${esc}[0m" > "${S_ANSI}"
-printf '%s\n' "${esc}[1;31mQUBES_BOOTTEST_VERDICT systemcheck=0 remount_secure=success pam_namespace=ok" >> "${S_ANSI}"
-assert "line: strips ANSI around the sentinel" test \
-   "$(qubes_verdict_line "${S_ANSI}")" = 'QUBES_BOOTTEST_VERDICT systemcheck=0 remount_secure=success pam_namespace=ok'
+printf '%s\n' "${esc}[1;31m${GOOD}" >> "${S_ANSI}"
+assert "line: strips ANSI around the sentinel" test "$(qubes_verdict_line "${S_ANSI}")" = "${GOOD}"
+
+## a REAL serial console writes CRLF -- the CR must be stripped or the last field keeps it (ok\r)
+S_CR="${work}/cr.log"
+cr=$'\r'
+printf '%s\n' "boot noise${cr}" "${GOOD}${cr}" > "${S_CR}"
+assert "line: strips the trailing CR (CRLF serial)" test "$(qubes_verdict_line "${S_CR}")" = "${GOOD}"
 
 S_TWO="${work}/two.log"
-make_serial "${S_TWO}" 'systemcheck=1 remount_secure=failed pam_namespace=absent' \
-   'QUBES_BOOTTEST_VERDICT systemcheck=0 remount_secure=success pam_namespace=ok'
-assert "line: picks the LAST sentinel" test \
-   "$(qubes_verdict_line "${S_TWO}")" = 'QUBES_BOOTTEST_VERDICT systemcheck=0 remount_secure=success pam_namespace=ok'
+make_serial "${S_TWO}" 'systemcheck=1 remount_secure=failed pam_namespace=absent' "${GOOD}"
+assert "line: picks the LAST sentinel" test "$(qubes_verdict_line "${S_TWO}")" = "${GOOD}"
 
 assert "line: missing file -> empty" test -z "$(qubes_verdict_line "${work}/no-such.log")"
 
 ## --- qubes_verdict_verify: full verdict ---
 assert "verify: all-good -> rc 0" qubes_verdict_verify "${S}"
+assert "verify: CRLF capture still passes (CR stripped)" qubes_verdict_verify "${S_CR}"
 
 NOSENT="${work}/nosentinel.log"
 printf '%s\n' "[    3.120000] systemd[1]: Reached target multi-user.target." > "${NOSENT}"
@@ -105,22 +110,30 @@ assert "verify: no sentinel report names the sentinel" \
    grep --quiet -- 'no QUBES_BOOTTEST_VERDICT sentinel' <(qubes_verdict_verify "${NOSENT}" 2>&1 || true)
 
 SCFAIL="${work}/scfail.log"
-make_serial "${SCFAIL}" 'systemcheck=1 remount_secure=success pam_namespace=ok' \
+make_serial "${SCFAIL}" 'systemcheck=1 remount_secure=ok pam_namespace=ok' \
    '[ERROR] [systemcheck] check_services: unit foo.service failed'
 rc=0; qubes_verdict_verify "${SCFAIL}" >/dev/null 2>&1 || rc=$?
 assert "verify: systemcheck!=0 -> rc 1" test "${rc}" = 1
 assert "verify: systemcheck failure surfaces the [ERROR] diagnostic" \
    grep --quiet -- 'check_services: unit foo.service failed' <(qubes_verdict_verify "${SCFAIL}" 2>&1 || true)
 
+## remount-secure must be PROVEN ran: a non-ok value (incl. 'skipped' = condition did not hold) fails
 RSFAIL="${work}/rsfail.log"
 make_serial "${RSFAIL}" 'systemcheck=0 remount_secure=failed pam_namespace=ok'
 rc=0; qubes_verdict_verify "${RSFAIL}" >/dev/null 2>&1 || rc=$?
-assert "verify: remount-secure not success -> rc 1" test "${rc}" = 1
+assert "verify: remount-secure not ok -> rc 1" test "${rc}" = 1
+RSSKIP="${work}/rsskip.log"
+make_serial "${RSSKIP}" 'systemcheck=0 remount_secure=skipped pam_namespace=ok'
+rc=0; qubes_verdict_verify "${RSSKIP}" >/dev/null 2>&1 || rc=$?
+assert "verify: remount-secure skipped (condition did not hold) -> rc 1" test "${rc}" = 1
 
-PAMFAIL="${work}/pamfail.log"
-make_serial "${PAMFAIL}" 'systemcheck=0 remount_secure=success pam_namespace=absent'
-rc=0; qubes_verdict_verify "${PAMFAIL}" >/dev/null 2>&1 || rc=$?
-assert "verify: pam_namespace absent -> rc 1" test "${rc}" = 1
+## pam_namespace is NON-GATING: absent does NOT fail a run whose hard gates pass
+PAMABSENT="${work}/pamabsent.log"
+make_serial "${PAMABSENT}" 'systemcheck=0 remount_secure=ok pam_namespace=absent'
+assert "verify: pam_namespace absent is NON-gating (rc 0 when hard gates pass)" \
+   qubes_verdict_verify "${PAMABSENT}"
+assert "verify: pam absent is reported as a non-gating INFO line" \
+   grep --quiet -- 'pam_namespace not separately observed' <(qubes_verdict_verify "${PAMABSENT}" 2>&1 || true)
 
 printf '%s\n' "" "verdict_verify_test: ${pass} pass, ${fail} fail"
 [ "${fail}" -eq 0 ]
