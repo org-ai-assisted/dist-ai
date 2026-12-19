@@ -216,11 +216,16 @@ main() {
          fi
          ## An encrypted LUKS container or an unmountable partition just fails here and is skipped.
          mount --options "${mnt_opts}" -- "${part}" "${mnt_dir}/boot" 2>/dev/null || continue
+         ## Track the nested mount BEFORE the grub.cfg probe: if the no-match umount below dies (EBUSY
+         ## -- e.g. a process cwd inside it), the EXIT trap must still unwind this /boot FIRST, or the
+         ## mnt_dir umount + nbd/LUKS teardown leak. cleanup's own mountpoint guard no-ops once a clean
+         ## probe-unmount has cleared it, so resetting boot_mnt on the no-match path keeps it honest.
+         boot_mnt="${mnt_dir}/boot"
          if [ -f "${mnt_dir}/boot/grub/grub.cfg" ]; then
-            boot_mnt="${mnt_dir}/boot"
             break
          fi
          umount -- "${mnt_dir}/boot" || die "boot-probe unmount failed (writes may be unflushed): '${mnt_dir}/boot'"
+         boot_mnt=""
       done
    fi
 
