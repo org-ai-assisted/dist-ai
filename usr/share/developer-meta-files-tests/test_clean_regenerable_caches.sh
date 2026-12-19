@@ -286,6 +286,18 @@ UNI
     else
       fail "WIRING: dm-clean-regenerable-caches not invoked on the real path (recorded: '$(cat -- "${wire_rec}" 2>/dev/null)')"
     fi
+
+    ## The content gate guards only what gets committed/pushed. A branch-switch
+    ## target just runs 'git switch'/'git branch' and touches no working-tree
+    ## content, so check_prerequisites must SKIP the whole gate -- the cleaner is
+    ## NOT invoked. RED on the old code, which invoked it for every target.
+    printf '%s' '' > "${wire_rec}"
+    run_wire_check pkg_git_branch_checkout_master >/dev/null 2>&1 || true
+    if [ ! -s "${wire_rec}" ]; then
+      pass "WIRING: check_prerequisites SKIPS the cleaner for a branch-switch target (behavioral)"
+    else
+      fail "WIRING: cleaner invoked for a branch-switch target, should skip (recorded: '$(cat -- "${wire_rec}" 2>/dev/null)')"
+    fi
   else
     case "${helper_safety}" in
       ranmain)
@@ -490,6 +502,45 @@ check "G: unrelated 'scratch' dir SURVIVES the newline split" \
 check "G: the newline cache dir was removed" \
   "$(dir_state "${weird}/__pycache__")" "gone"
 safe-rm --recursive --force -- "${gtree}"
+
+## Phase J: '.git' trees are PRUNED, not descended. A cache-named dir INSIDE a
+## '.git' tree is git's own regenerable state (never source cruft) and MUST
+## survive; discovery must also never stat the tens of thousands of loose objects
+## a '.git' tree holds (the '-not -ipath' antipattern walked them all). Proven by
+## a '__pycache__' placed under '.git/' that is left untouched while a real source
+## cache beside it is removed.
+jtree="$(mktemp --directory)"
+git -C "${jtree}" init --quiet
+git -C "${jtree}" config user.email t@t
+git -C "${jtree}" config user.name t
+mkdir --parents -- "${jtree}/.git/__pycache__"
+printf '%s' 'gitstate' > "${jtree}/.git/__pycache__/decoy.pyc"
+mkdir --parents -- "${jtree}/src/__pycache__"
+printf '%s' 'x' > "${jtree}/src/__pycache__/real.pyc"
+run -- "${jtree}"
+check "J: '.git'-pruned run exit 0" "${RC}" "0"
+check "J: cache INSIDE .git SURVIVES (pruned, not descended)" \
+  "$(dir_state "${jtree}/.git/__pycache__")" "present"
+check "J: real source cache beside .git was removed" \
+  "$(dir_state "${jtree}/src/__pycache__")" "gone"
+safe-rm --recursive --force -- "${jtree}"
+
+## Phase K: NESTED caches (a cache dir inside another cache dir) are removed
+## order-independently. Discovery drops '-depth' (incompatible with the '.git'
+## prune), so the removal loop's existence guard -- not traversal order -- is what
+## keeps an already-vanished nested dir from FATALing the git query. Proven by a
+## '__pycache__' nested in a '.pytest_cache': both gone, clean exit.
+ktree="$(mktemp --directory)"
+git -C "${ktree}" init --quiet
+git -C "${ktree}" config user.email t@t
+git -C "${ktree}" config user.name t
+mkdir --parents -- "${ktree}/pkg/.pytest_cache/__pycache__"
+printf '%s' 'p' > "${ktree}/pkg/.pytest_cache/CACHEDIR.TAG"
+printf '%s' 'n' > "${ktree}/pkg/.pytest_cache/__pycache__/n.pyc"
+run -- "${ktree}"
+check "K: nested-cache run exit 0 (no git-query failure on a vanished nested dir)" "${RC}" "0"
+check "K: nested caches fully removed" "$(has_cache "${ktree}")" "0"
+safe-rm --recursive --force -- "${ktree}"
 
 ## Phase H: the source-safety gate is BEHAVIORAL, not a token grep (codex F10). A
 ## was_executed-guarded helper is ACCEPTED; an UNGUARDED top-level `main` is REJECTED
