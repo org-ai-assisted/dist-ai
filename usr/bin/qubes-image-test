@@ -342,12 +342,16 @@ qit_boot() {
    boot_account="${test_user}"
    mkdir --parents -- "${shot_dir}"
    chown -- "${test_user}:${test_user}" "${shot_dir}"
+   ## libvirt (qemu:///session as the account) CREATES + manages the serial file, so its parent dir
+   ## must be account-owned (writable) like the shot dir -- NOT run_dir (root-owned o+x).
+   mkdir --parents -- "${serial_log%/*}"
+   chown -- "${test_user}:${test_user}" "${serial_log%/*}"
 
    ## Import + start the domain AS THE ACCOUNT. --network none (no outbound from a test guest),
    ## VNC-over-unix-socket + a vga console for the screenshot observer. The guest's ttyS0 (grub sets
    ## console=ttyS0) is captured to ${serial_log}: the kernel/systemd boot log AND the in-guest
-   ## end-of-boot verdict sentinel the VERIFY step reads. The file is pre-created TEST_USER-owned so
-   ## the unprivileged qemu process can write it.
+   ## end-of-boot verdict sentinel the VERIFY step reads. Its parent dir is TEST_USER-owned (above) so
+   ## the unprivileged qemu process can create + write the file.
    "${SUDO:-sudo}" -u "${test_user}" -- env "XDG_RUNTIME_DIR=/run/user/${uid}" \
       LIBVIRT_DEFAULT_URI=qemu:///session \
       "${VIRT_INSTALL:-virt-install}" --connect qemu:///session --import --name "${domain}" \
@@ -506,7 +510,10 @@ main() {
    ## The guest's serial console (ttyS0) is captured here by the qemu process; the guest emits its
    ## end-of-boot verdict sentinel to it, which the VERIFY step reads. A plain text log (no qcow2
    ## backing-file semantics), so reading it as root is safe -- unlike an offline guestfish read.
-   serial_log="${run_dir}/serial.log"
+   ## It lives in its OWN TEST_USER-owned subdir (qit_boot chowns it): libvirt (qemu:///session as
+   ## the account) CREATES + manages the file, so it needs a writable dir -- never run_dir, which
+   ## stays root-owned o+x so the account cannot plant a symlink to redirect root's evidence writes.
+   serial_log="${run_dir}/serial/serial.log"
    evidence="${run_dir}/verdict-verify.log"
    rpm_sha="$("${SHA256SUM:-sha256sum}" -- "${rpm}" | cut -d' ' -f1)"
 
@@ -526,11 +533,6 @@ main() {
 
    ## 1. INGEST (root): RPM -> standalone qcow2 owned by TEST_USER.
    qit_ingest "${rpm}" "${firmware}" "${mirror}" "${suite}" "${run_dir}/ingest" "${out}" "${test_user}"
-
-   ## The serial log must be writable by the QEMU process (runs as TEST_USER) -- create it root-owned
-   ## in the non-o+w run_dir, then hand it to the account, like the shot dir.
-   true > "${serial_log}"
-   chown -- "${test_user}:${test_user}" "${serial_log}"
 
    ## 2. BOOT (sudo TEST_USER): import + OCR to the login milestone, capturing ttyS0 to the serial log
    ## and waiting for the in-guest verdict sentinel to land before powering off.
