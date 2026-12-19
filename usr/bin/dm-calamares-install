@@ -2200,23 +2200,25 @@ kvm_select_grub_entry() {
    die "${FAIL_RC}" "GRUB menu not detected (kvm)"
 }
 
-## The Kicksecure LIVE ISO boots every session to a wlgreet (greetd) GREETER -- on KVM there is NO
-## autologin (unlike VBox, which drops straight into the Wayland desktop). Reaching the LXQt desktop
-## needs ONE login as the live account ('user' for unrestricted). Two empirical constraints, both
-## proven repeatedly on OVH, shape this:
+## On KVM every Kicksecure session reaches a wlgreet (greetd) GREETER and there is NO autologin
+## (unlike VBox, which drops straight into the Wayland desktop) -- the LIVE ISO session AND the
+## INSTALLED system's boot both land here, so reaching a usable session needs ONE login
+## ('user' for the unrestricted live session and the installed user mode; 'sysmaint' for sysmaint).
+## This core just logs in; the caller waits for its OWN ready screen (live desktop, or the installed
+## first-boot setup wizard). Two empirical constraints, both proven repeatedly on OVH, shape it:
 ##  - Match the GREETER, not the boot spew. The greetd setup log prints "account 'sysmaint' autologin:
 ##    'yes'" and a `Last login:` MOTD may persist -- both carry a "login:" SUBSTRING. Strip them before
-##    the prompt test, or Phase 1 fires on the console BEFORE the greeter paints, types the account into
-##    the void, and times out on a desktop that never comes. Match the bare `username` field token.
+##    the prompt test, or it fires on the console BEFORE the greeter paints, types the account into the
+##    void, and the caller then times out on a screen that never comes. Match the bare `username` token.
 ##  - Type with MINIMAL latency after the confirming frame. wlgreet keyboard focus is time-sensitive: a
 ##    settle sleep or an extra framebuffer grab BETWEEN confirming the greeter and typing pushes the
 ##    keystroke past its focus window and the login is silently REJECTED (the account echoes into the
 ##    field but Enter resets to an empty prompt). So type the instant the prompt is confirmed, snap
 ##    AFTER (a single post-type grab is harmless), then submit. A fixed pre-type sleep is NOT reliable:
-##    boot time varies (install domain I/O), so the greeter is not up at a fixed offset -- poll for it.
-kvm_greeter_login() {
-   local account="$1" deadline text='' prompt_text=''
-   printf '%s\n' "${me}: kvm: log in at the live wlgreet greeter as '${account}'"
+##    boot time varies (install/first-boot I/O), so the greeter is not up at a fixed offset -- poll it.
+kvm_greeter_type_login() {
+   local account="$1" snap_num="$2" snap_label="$3" deadline text='' prompt_text=''
+   printf '%s\n' "${me}: kvm: log in at the wlgreet greeter as '${account}'"
    deadline=$(( SECONDS + 180 ))
    while [ "${SECONDS}" -lt "${deadline}" ]; do
       text="$(gui_ocr)"
@@ -2227,15 +2229,20 @@ kvm_greeter_login() {
          ## Confirmed -- type + submit NOW (no settle, no pre-type grab), snap after.
          printf '%s' "${account}" | "${GUESTCTL}" "${vm}" type-stdin >/dev/null
          sleep 1
-         kvm_snap 22 live-greeter
+         kvm_snap "${snap_num}" "${snap_label}"
          gui_press_enter
-         ## Polling is safe here (post-login, on the desktop -- no greeter focus left to lose).
-         gui_wait_for 'install to hard|computer|trash' 180 'live LXQt desktop (post-login)'
          return 0
       fi
       sleep 2
    done
-   die "${FAIL_RC}" "kvm: live greeter prompt never appeared"
+   die "${FAIL_RC}" "kvm: ${snap_label}: wlgreet greeter prompt never appeared"
+}
+
+## Live-ISO login: greeter, then the painted LXQt desktop (polling is safe post-login -- no greeter
+## focus left to lose). account is the live account ('user' for unrestricted).
+kvm_greeter_login() {
+   kvm_greeter_type_login "$1" 22 live-greeter
+   gui_wait_for 'install to hard|computer|trash' 180 'live LXQt desktop (post-login)'
 }
 
 ## Open a terminal on the live desktop (Ctrl+Alt+T) and launch install-host. OCR-only lane: there is
@@ -2334,15 +2341,17 @@ kvm_prepare_installed_boot() {
 ## Power off, offline-select the boot mode (grubenv next_entry via the shared single-source
 ## selector), start, and unlock LUKS. role: user (default entry) | sysmaint (persistent-sysmaint).
 kvm_boot_installed() {
-   local role="$1" mode
+   local role="$1" mode login_account
    virsh_session destroy "${vm}" >/dev/null 2>&1 || true
    sleep 3
    case "${role}" in
       sysmaint)
          mode='persistent-sysmaint'
+         login_account='sysmaint'
          ;;
       *)
          mode='user'
+         login_account='user'
          ;;
    esac
    ## Backend-neutral: the selector mounts the disk via privleap (image-mount), not the VM. Format
@@ -2358,6 +2367,9 @@ kvm_boot_installed() {
    printf '%s' "${passphrase}" | "${GUESTCTL}" "${vm}" type-stdin >/dev/null
    gui_press_enter
    sleep 3
+   ## Post-unlock the installed system (like the live ISO on KVM) boots to the wlgreet greeter -- no
+   ## autologin -- so log in here, before the caller waits for the first-boot setup wizard / desktop.
+   kvm_greeter_type_login "${login_account}" 48 "installed-greeter-${role}"
 }
 
 ## Battery reboot callback: into a ready sysmaint session (desktop + terminal) for checks 2, 3.
