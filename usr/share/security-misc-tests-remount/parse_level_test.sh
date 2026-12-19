@@ -167,7 +167,10 @@ assert_absent   'stale-level fallback' "${out}" 'Not using remount-secure'
 ## configuration failed' on every fresh boot and could mask real admin level
 ## overrides. User-kind ('${HOME}') dirs keep the case root-free, matching
 ## '--check'; the empty-'*.conf'-glob path is identical for a system-kind dir.
-dropin_dir="$(mktemp --directory -- "${HOME}/rs-dropin.XXXXXX")"
+## source_config only accepts a drop-in dir under /etc, /run, /usr or ${HOME},
+## so this user-kind dir must live under ${HOME}; make that an explicit
+## precondition rather than a cryptic 'unbound variable' abort under nounset.
+dropin_dir="$(mktemp --directory -- "${HOME:?HOME must be set for the drop-in dir case}/rs-dropin.XXXXXX")"
 chmod 0755 -- "${dropin_dir}"
 touch -- "${dropin_dir}/README"
 printf '%s\n' 'BOOT_IMAGE=/vmlinuz ro quiet' > "${tmp_cmdline}"
