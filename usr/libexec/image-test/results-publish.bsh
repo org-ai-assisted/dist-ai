@@ -212,7 +212,10 @@ image_test_results_publish() {
    ## ${name} (the subtree dir component, $2) is created + chowned AS ROOT below (mkdir --parents /
    ## chown --recursive), so it must not escape results_root. MIRROR the Python result model's
    ## _require_safe_component (dm_test_results/model.py): a safe path component is non-empty, not
-   ## '.'/'..', holds no '/' and no control char; reject a leading '-' too (option injection). Do NOT
+   ## '.'/'..', holds no '/', no control char AND no non-ASCII byte (the model's _require_token does
+   ## value.encode('ascii') and rejects non-ASCII -- so refuse it HERE, before the root mkdir, not with
+   ## a root-owned orphan dir + a late emit failure; `[! -~]` is printable-ASCII-only, which also
+   ## subsumes the control-char reject); reject a leading '-' too (option injection). Do NOT
    ## allowlist a charset -- a configured NAME legitimately carries '@'/'+'/':' (e.g. 'nightly@amd64',
    ## '...-17.3.0.1+g7911fc2', 'nightly:amd64'), all of which the model ACCEPTS, so a narrower allowlist
    ## here would return 2 and drop the result for a name the rest of the system (validation + model)
@@ -224,7 +227,7 @@ image_test_results_publish() {
    ## generator's job (the single HTML-producing choke point), not this shared publisher's -- narrowing
    ## here silently drops model-valid ':' names while still leaving every OTHER writer's href unescaped.
    case "${name}" in
-      '' | '.' | '..' | -* | */* | *[[:cntrl:]]*)
+      '' | '.' | '..' | -* | */* | *[!\ -~]*)
          printf '%s\n' "image_test_results_publish: unsafe subtree name: ${name}" >&2
          return 2
          ;;

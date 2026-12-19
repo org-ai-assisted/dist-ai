@@ -507,6 +507,19 @@ colon_out="$(image_test_results_publish "${results_root}" \
    --origin built --target kvm --expect Kicksecure)" || colon_rc=$?
 check "':' subtree name accepted (model-consistent, not over-rejected)" "$([ "${colon_rc}" -eq 0 ] && [ -f "${colon_out}/result.json" ] && printf '%s' true || printf '%s' false)"
 
+## A NON-ASCII name must be rejected BEFORE any write, mirroring the model's _require_token
+## (value.encode('ascii')). Pre-fix the `*[[:cntrl:]]*` guard passed non-ASCII (LC_ALL=C [[:cntrl:]]
+## catches only 0x00-0x1F/0x7F), so a root-owned orphan subtree was created and publish failed only
+## later at emit. The fix refuses it at the guard: nonzero rc AND nothing created under results_root.
+na_name=$'caf\xc3\xa9'
+na_rc=0
+image_test_results_publish "${results_root}" \
+   "${na_name}" "eph-na" "boot" 0 "${kvm_shot}" \
+   --lane l --version 18.2.3.5 --builder dm-release-run \
+   --origin built --target kvm --expect Kicksecure >/dev/null 2>&1 || na_rc=$?
+check "non-ASCII subtree name rejected before any write (rc + no orphan dir)" \
+   "$([ "${na_rc}" -ne 0 ] && [ ! -e "${results_root}/${na_name}" ] && printf '%s' true || printf '%s' false)"
+
 if [ "${failures}" -ne 0 ]; then
    printf '%s\n' "" "${failures} publish assertion(s) failed" >&2
    exit 1
