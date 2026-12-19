@@ -1141,6 +1141,18 @@ def test_send_line_retransmits_on_short_write():
     assert con.received == line + "\r", (len(con.received), len(line) + 1)
 
 
+def test_send_line_chunked_non_ascii_raises_not_silently_dropped():
+    ## Regression (ai-review codex, 3aae84a8..f8d70d3e): the chunked path advances `sent` (a char
+    ## index) by pexpect's BYTE count, correct only for single-byte chars. A multi-byte line would
+    ## make sent overshoot and drop its tail silently. send_line must REJECT a non-ASCII chunked
+    ## line loudly instead. RED before the isascii() guard (the line was sent corrupted); GREEN now.
+    con = _FakeShortWriter(os.getpid(), state="shell")
+    session = serialdrive.SerialSession(con, timeout=30)
+    line = chr(0x00e9) * 300  # 300 chars (e-acute), 600 UTF-8 bytes > _SEND_CHUNK; chunked path
+    with pytest.raises(ValueError, match="ASCII"):
+        session.send_line(line)
+
+
 class _FakeDrainHostIOError:
     """send succeeds; the first echo-drain read hits a HOST I/O error (a failing logfile_read
     write surfaces as EIO/EPIPE on the READ path). Proves send_line's chunked-write drain does

@@ -305,6 +305,15 @@ class SerialSession:
         if len(data) <= _SEND_CHUNK:
             self._send(data)
             return
+        ## The chunked path advances `sent` (a character index into `data`) by the count pexpect's
+        ## send returns, which is a BYTE count -- correct only while one char is one byte. The sole
+        ## caller that sends a line this large is exec_line, whose payload is base64 + ASCII shell,
+        ## so the invariant holds; enforce it loudly rather than rely on it, so a future multi-byte
+        ## caller RAISES here instead of silently dropping its tail when byte count > char advance.
+        if not data.isascii():
+            raise ValueError(
+                "send_line: a chunked (> %d char) line must be ASCII; got non-ASCII input"
+                % _SEND_CHUNK)
         sent = 0
         while sent < len(data):
             if self._clock() >= self._overall_deadline:
