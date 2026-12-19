@@ -518,7 +518,7 @@ snap() {
 ##             here; the state cards are now TEXT (.card.txt), not images, so no blank gate applies.
 milestone_blank_mode() {
    case "$1" in
-      live-guestcontrol-ready|welcome|location|keyboard|partitions|partitions-luks-filled|summary|install-started|install-done|first-boot|mok-reboot-desktop|terminal-open|sysmaint-terminal|check-6-gui-rendered|checks-complete|vt-graphical-restored)
+      live-guestcontrol-ready|live-desktop-ready|welcome|location|keyboard|partitions|partitions-luks-filled|summary|install-started|install-done|first-boot|mok-reboot-desktop|terminal-open|sysmaint-terminal|check-6-gui-rendered|checks-complete|vt-graphical-restored)
          ## sysmaint-terminal is captured right AFTER open_terminal OCR-confirms the terminal came
          ## up, so a black frame there is a real failure (symmetric with the user terminal-open);
          ## vt-graphical-restored polls until rendered (story_snap_nonblank rich) so a slow VT
@@ -2117,14 +2117,16 @@ kvm_build_install_domain() {
       --name "${vm}"
       --memory "${DM_CALAMARES_KVM_RAM:-4096}"
       --vcpus "${DM_CALAMARES_KVM_VCPUS:-2}"
+      --machine "${DM_CALAMARES_KVM_MACHINE:-q35}"
       --os-variant "${DM_CALAMARES_KVM_OSVARIANT:-debian12}"
-      --disk "path=${disk},format=qcow2,bus=sata"
+      ## The SAME hardware the KVM boot lane runs (kvm-image-ingest.bsh): q35 + virtio-blk target +
+      ## virtio-gpu + spice listen=none gl=no. A vga/qxl guess makes the live Wayland desktop read back
+      ## BLACK and the graphical console-login greeter refuse keyboard focus. spice listen=none opens NO
+      ## listener (no TCP/socket exposure on the shared host); virsh screenshot reads the framebuffer.
+      --disk "path=${disk},format=qcow2,bus=virtio"
       --cdrom "${iso}"
-      ## vnc over a per-user UNIX socket (NOT spice/vnc on a TCP port): on the shared OVH host a
-      ## TCP display listener is reachable by every local uid. virsh screenshot (kvm-ctl-local shot)
-      ## reads the framebuffer regardless of the display protocol, so OCR is unaffected.
-      --graphics "${DM_CALAMARES_KVM_GRAPHICS:-vnc,listen=socket}"
-      --video "${DM_CALAMARES_KVM_VIDEO:-qxl}"
+      --graphics "${DM_CALAMARES_KVM_GRAPHICS:-spice,listen=none,gl=no}"
+      --video "${DM_CALAMARES_KVM_VIDEO:-virtio}"
       ## user-mode SLIRP NAT (outbound only, no inbound, no host-port binding): the KVM analogue of
       ## the VBox lane's --nic1 nat, so a network-dependent Calamares step cannot hang the install.
       --network "${DM_CALAMARES_KVM_NETWORK:-user}"
@@ -2136,10 +2138,11 @@ kvm_build_install_domain() {
          : ## SeaBIOS default -- no OVMF loader, no Secure Boot.
          ;;
       efi|efi-secureboot)
-         ## TODO(kvm-validate): confirm virt-install accepts the loader.*/nvram.template sub-key
-         ## spelling on this libvirt (vs the older loader=,nvram_template=) and that the no-SB OVMF
-         ## boots the live ISO to the Calamares desktop. This is the INC1-proven install-phase path.
-         vi+=( --boot "loader=${OVMF_CODE},loader.readonly=yes,loader.type=pflash,loader.secure=no,nvram.template=${OVMF_VARS}" )
+         ## INSTALL phase runs Secure Boot OFF (the live ISO's unsigned modules must load): libvirt's
+         ## firmware AUTO-selection with the secure-boot feature DISABLED -- the proven KVM-boot-lane
+         ## path (NOT a hand-rolled loader=/nvram.template, which drifts). SB is enforced later, offline,
+         ## for the installed efi-secureboot boot (kvm_enroll_sb_varstore repoints to the SB OVMF + MOK).
+         vi+=( --boot "firmware=efi,firmware.feature0.enabled=no,firmware.feature0.name=secure-boot" )
          ;;
       *)
          die "${SETUP_RC}" "kvm: unknown --firmware '${firmware}'"
@@ -2171,6 +2174,33 @@ kvm_select_grub_entry() {
       sleep 2
    done
    die "${FAIL_RC}" "GRUB menu not detected (kvm)"
+}
+
+## The Kicksecure LIVE ISO boots every session to a console-login GREETER -- on KVM there is NO
+## autologin (unlike VBox, which drops straight into the Wayland desktop). Reaching the LXQt desktop
+## needs ONE login: wait for the greeter, then type the live account on its FRESH keyboard focus and
+## submit. CRITICAL: no Ctrl+C / click / other nudge first -- those are text-getty idioms that DROP
+## focus on this graphical greeter (empirically: the typed account then never registers). account is
+## live_account (the account the chosen live session logs in as -- 'user' for unrestricted).
+kvm_greeter_login() {
+   local account="$1" deadline text=''
+   printf '%s\n' "${me}: kvm: log in at the live console-login greeter as '${account}'"
+   deadline=$(( SECONDS + 180 ))
+   while [ "${SECONDS}" -lt "${deadline}" ]; do
+      text="$(gui_ocr)"
+      [[ "${text,,}" =~ username:|log[[:space:]]?in: ]] && break
+      sleep 3
+   done
+   [[ "${text,,}" =~ username:|log[[:space:]]?in: ]] \
+      || die "${FAIL_RC}" "kvm: live console-login greeter never appeared"
+   ## Let the greeter settle so its input field holds keyboard focus, then type + submit (no nudge).
+   sleep 3
+   kvm_snap 22 live-greeter
+   printf '%s' "${account}" | "${GUESTCTL}" "${vm}" type-stdin >/dev/null
+   sleep 1
+   gui_press_enter
+   ## Wait for the painted LXQt desktop (its launcher / panel icons) before launching Calamares.
+   gui_wait_for 'install to hard|computer|trash' 180 'live LXQt desktop (post-login)'
 }
 
 ## Open a terminal on the live desktop (Ctrl+Alt+T) and launch install-host. OCR-only lane: there is
@@ -2369,9 +2399,13 @@ kvm_install_main() {
    kvm_snap 11 firmware-logo
    kvm_select_grub_entry
 
-   printf '%s\n' "${me}: wait for the live desktop, then launch Calamares (OCR-only)"
-   wait_ready "${DM_CALAMARES_FULLRES_TIMEOUT:-720}"
-   kvm_snap 24 live-guestcontrol-ready
+   ## The live ISO boots to the console-login greeter (no autologin on KVM). Log in to reach the LXQt
+   ## Wayland desktop, THEN launch Calamares. wait_ready is NOT used here: it gates on a resolution/
+   ## render heuristic that FALSE-POSITIVES on the painted greeter frame -- kvm_greeter_login's own
+   ## Phase 2 waits for the actual desktop launcher instead.
+   printf '%s\n' "${me}: log in at the live greeter, then launch Calamares (OCR-only)"
+   kvm_greeter_login "${live_account}"
+   kvm_snap 24 live-desktop-ready
    kvm_launch_installer
    kvm_snap 30 install-host-launched
    gui_wait_for 'welcome to the calamares' 240 'Calamares Welcome page'
