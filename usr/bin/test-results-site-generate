@@ -44,7 +44,6 @@ import shutil
 import sys
 import tempfile
 import unicodedata
-import urllib.parse
 
 _LIB = os.path.join(
     os.path.dirname(os.path.dirname(os.path.realpath(__file__))),
@@ -168,13 +167,20 @@ def esc(value):
     return html.escape(s, quote=True).encode("ascii", "xmlcharrefreplace").decode("ascii")
 
 
-def esc_url_path(value):
-    ## run.id rendered into an href PATH component. safe_run_dir allows ':'/'@'/'+' (only '/'
-    ## and traversal are refused), so a bare run.id with a leading-segment ':' parses as a
-    ## scheme: in a RELATIVE href and breaks the link. URL-encode the segment (safe=''), THEN
-    ## esc() for the HTML attribute. The on-disk dir is the raw run.id; the browser's %-encoded
-    ## request decodes back to it.
-    return esc(urllib.parse.quote(str(value), safe=""))
+def esc_rel_ref(value):
+    ## A same-directory relative href/src (a run dir, or a per-run webp/OCR asset). safe_run_dir and
+    ## the lane allow ':'/'@'/'+' (only '/' and traversal are refused), and _flatten keeps them in
+    ## the filename, so a bare 'nightly:amd64__x.webp' reference puts a ':' in the FIRST path segment.
+    ## RFC 3986 section 4.2: a relative-path reference whose first segment contains ':' is parsed as
+    ## '<scheme>:' -- by the browser AND by urllib.urljoin (webcheck's resolve_internal) -- which
+    ## breaks the link. Prefix './' so the first segment is '.', never a scheme. Only ':' forms a
+    ## scheme; '@'/'+' are safe raw. Keep the name RAW (never percent-encoded): the orphaned-image gate
+    ## (check_assets) text-searches the on-disk basename, and resolve_internal unquote()s before
+    ## urljoin() -- a '%3A' would decode back to ':' and re-introduce the scheme, defeating the point.
+    s = str(value)
+    if ":" in s.split("/", 1)[0]:
+        s = "./" + s
+    return esc(s)
 
 
 def esc_log(value):
@@ -982,7 +988,7 @@ def render_overview(views, header, footer, generated_utc):
                 esc(f["lane"]), esc(f["version"]), esc(f["builder"]), esc(f["target"]),
                 esc(f["origin"]),
                 status_chip(view.status), esc(age_text(view.age)),
-                esc_url_path(view.run_id), esc(view.run_id),
+                esc_rel_ref(view.run_id), esc(view.run_id),
             )
         )
     matrix = (
@@ -1271,7 +1277,7 @@ def _shot_html(view, shot, step_status_cls=None):
             dims = ' width="%d" height="%d"' % (shot["width"], shot["height"])
         parts.append(
             '<a href="%s"><img loading="lazy"%s src="%s" alt="%s"></a>'
-            % (esc_url_path(shot["webp"]), dims, esc_url_path(shot["webp"]),
+            % (esc_rel_ref(shot["webp"]), dims, esc_rel_ref(shot["webp"]),
                esc("screenshot %s" % shot["sid"]))
         )
     else:
@@ -1279,7 +1285,7 @@ def _shot_html(view, shot, step_status_cls=None):
     ## Link the OCR sidecar (the recognized text of the frame) as evidence, when published.
     if shot.get("ocr"):
         parts.append('<p><a href="%s" aria-label="OCR text for screenshot %s">OCR text</a></p>'
-                     % (esc_url_path(shot["ocr"]), esc(shot["sid"])))
+                     % (esc_rel_ref(shot["ocr"]), esc(shot["sid"])))
     return "".join(parts)
 
 

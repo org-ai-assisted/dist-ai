@@ -2136,8 +2136,11 @@ def _referenced(basename, corpus):
     # (a '/' path separator is fine), not followed by a name char / dash, and not
     # by '.<word>' -- so "logo.png.bak" (a different file) does not mask the
     # orphan logo.png, while a prose "logo.png." (sentence period) still counts.
+    # ':'/'@'/'+' count as name chars both sides: a lane carries them (nightly:amd64),
+    # _flatten keeps them in the filename, so without this the orphan amd64__x.webp
+    # would match inside a referenced nightly:amd64__x.webp (the ':' read as a boundary).
     return re.search(
-        r'(?<![\w.-])' + re.escape(basename) + r'(?![\w-])(?!\.\w)',
+        r'(?<![\w.:@+-])' + re.escape(basename) + r'(?![\w:@+-])(?!\.\w)',
         corpus) is not None
 
 
@@ -2158,15 +2161,9 @@ def check_assets(root, failures):
                 except OSError:
                     continue
     corpus = '\n'.join(ref_text)
-    ## A reference is rendered URL-ENCODED (the generator percent-encodes href/src path segments, so a
-    ## ':'/'@'/'+'-bearing lane does not parse as a URL scheme) while the on-disk basename is RAW, so
-    ## 'nightly%3Aamd64__x.webp' in the HTML must still match its file 'nightly:amd64__x.webp'. Decode a
-    ## second view and search BOTH (unquote leaves a literal '%' that is not a valid escape untouched, so
-    ## a raw match is never lost) -- the same decode-then-compare contract resolve_internal/check_links use.
-    corpus_decoded = urllib.parse.unquote(corpus)
     for image in sorted(images):
         basename = os.path.basename(image)
-        if not (_referenced(basename, corpus) or _referenced(basename, corpus_decoded)):
+        if not _referenced(basename, corpus):
             failures.append('%s: orphaned image -- referenced by no page, style, '
                             'script, doc or manifest; remove it or reference it'
                             % os.path.relpath(image, root))

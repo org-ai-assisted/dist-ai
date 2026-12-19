@@ -1013,20 +1013,25 @@ check("mask: a lane with no entry and no base match -> None (default clock mask)
 check("rects_for: a -bios leak lane masks the base rects, not just the clock",
       _gen.rects_for("whonix-lxqt-leak-bios", (1280, 800), _mcfg) == [(1, 2, 3, 4)])
 
-## run.id URL-path encoding: safe_run_dir permits ':'/'@'/'+' (it rejects only '/' + traversal),
-## and the overview details link is a RELATIVE href, so a run.id with a leading-segment ':' would
-## parse as a scheme: and break the link. esc_url_path percent-encodes the path segment; the old
-## esc()-only render did not. The integration check above pins that esc_url_path IS the href renderer.
-check("esc_url_path percent-encodes URL-significant run.id chars (: @ +)",
-      _gen.esc_url_path("lane:1+2@x") == "lane%3A1%2B2%40x")
-check("esc_url_path canary: bare esc() leaves ':' unencoded (the pre-fix bug)",
-      _gen.esc(":1") == ":1" and "%3A" not in _gen.esc(":1"))
+## run.id / per-run asset refs are RELATIVE hrefs; safe_run_dir and the lane permit ':'/'@'/'+'
+## (only '/' + traversal are refused) and _flatten keeps them in the filename, so a leading-segment
+## ':' (lane 'nightly:amd64' -> 'nightly:amd64__<step>.webp') parses as a scheme: and breaks the link.
+## esc_rel_ref prefixes './' (RFC 3986 4.2) for a colon-first-segment so it stays relative, keeps the
+## name RAW (the orphaned-image gate check_assets searches the on-disk basename, and webcheck's
+## resolve_internal unquote()s before urljoin() so a '%3A' would decode back and re-form the scheme),
+## and leaves a benign ref byte-identical to esc(). The integration checks above use benign run.ids,
+## so esc_rel_ref renders them exactly as before.
+check("esc_rel_ref ./-prefixes a colon-first-segment ref, RAW (never percent-encoded)",
+      _gen.esc_rel_ref("nightly:amd64__x.webp") == "./nightly:amd64__x.webp")
+check("esc_rel_ref leaves a benign ref byte-identical to esc() (no ./)",
+      _gen.esc_rel_ref("kicksecure-lxqt__x.webp") == _gen.esc("kicksecure-lxqt__x.webp"))
+check("esc_rel_ref tests the FIRST segment only (a ':' after '/' is not a scheme)",
+      _gen.esc_rel_ref("sub/a:b.webp") == _gen.esc("sub/a:b.webp"))
+check("esc_rel_ref canary: bare esc() leaves the scheme-forming ':' leading (the pre-fix bug)",
+      _gen.esc(":1") == ":1")
 
-## Per-run shot/OCR asset links need the SAME path-segment encoding as the run-id link:
-## _flatten keeps ':' (lane 'nightly:amd64' -> filename 'nightly:amd64__<step>.webp'), and the
-## shot src/href is RELATIVE, so a leading-segment ':' parses as a scheme: and breaks EVERY
-## screenshot/OCR link for a :-bearing lane. esc_url_path percent-encodes it; the old esc()-only
-## render did not. First prove the ':' really reaches the filename, then pin the encoded render.
+## Per-run shot/OCR asset links get the same treatment -- prove the ':' reaches the filename, then
+## pin the ./-prefixed RAW render for both the webp src/href and the OCR href.
 _colon_sid = _gen._screenshot_id("nightly:amd64", "calamares-install", "x", 1)
 check("_flatten keeps ':' from the lane in the asset filename (the dangerous value)",
       _gen._flatten(_colon_sid) == "nightly:amd64__calamares-install")
@@ -1037,12 +1042,12 @@ _colon_shot = {
     "validation": None, "width": 4, "height": 3,
 }
 _colon_html = _gen._shot_html(None, _colon_shot)
-check("shot webp src+href percent-encode a :-bearing lane segment",
-      ('src="nightly%3Aamd64__calamares-install.webp"' in _colon_html
-       and 'href="nightly%3Aamd64__calamares-install.webp"' in _colon_html))
-check("shot OCR href percent-encodes a :-bearing lane segment",
-      'href="nightly%3Aamd64__calamares-install' + _gen.OCR_SUFFIX + '"' in _colon_html)
-check("shot-link canary: unencoded scheme-forming ':' absent from webp/ocr links (pre-fix bug)",
+check("shot webp src+href ./-prefix a :-bearing lane segment, RAW",
+      ('src="./nightly:amd64__calamares-install.webp"' in _colon_html
+       and 'href="./nightly:amd64__calamares-install.webp"' in _colon_html))
+check("shot OCR href ./-prefixes a :-bearing lane segment, RAW",
+      'href="./nightly:amd64__calamares-install' + _gen.OCR_SUFFIX + '"' in _colon_html)
+check("shot-link canary: scheme-forming src/href=\"nightly:amd64 absent (pre-fix bug)",
       'src="nightly:amd64' not in _colon_html and 'href="nightly:amd64' not in _colon_html)
 
 ## The cache fingerprint folds the OCR-engine id, so a masked-lane OCR sidecar is NOT reused across

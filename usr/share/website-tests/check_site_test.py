@@ -2345,19 +2345,36 @@ def run():
               any('stray.webp' in f for f in _assets_failures(check_site, root)),
               repr(_assets_failures(check_site, root)))
 
-    # check_assets must recognize a URL-ENCODED reference: the generator percent-encodes href/src
-    # path segments (a ':'/'@'/'+'-bearing lane would otherwise parse as a URL scheme), so the HTML
-    # carries the encoded form while the on-disk basename is raw. Without the corpus decode the raw
-    # name matches nothing in the encoded HTML -> a false orphan that blocks the deploy gate.
-    # Canary: pre-decode check_assets flags the colon-bearing asset as orphaned, so this FAILS.
+    # A ':'/'@'/'+'-bearing lane (nightly:amd64) flows via _flatten into a colon-bearing asset
+    # filename. The generator renders it as a './'-prefixed RAW relative ref so the browser AND
+    # resolve_internal (unquote-then-urljoin) read it as a path, not a 'nightly:' scheme. Both gates
+    # must accept it: check_links resolves the './' ref, check_assets finds the raw on-disk basename.
     with tempfile.TemporaryDirectory() as root:
         _write(root, 'index.html', '<p>home</p>')
         _write(root, 'automated-test-results/r1/index.html',
-               '<a href="nightly%3Aamd64__calamares-install.webp">'
-               '<img src="nightly%3Aamd64__calamares-install.webp"></a>')
+               '<a href="./nightly:amd64__calamares-install.webp">'
+               '<img src="./nightly:amd64__calamares-install.webp"></a>')
         _png(root, 'automated-test-results/r1/nightly:amd64__calamares-install.webp')
-        check('check_assets: an encoded reference matches its raw colon-bearing asset',
+        check('check_links resolves a ./-prefixed colon-bearing asset ref',
+              _links_failures(root) == [], repr(_links_failures(root)))
+        check('check_assets: a ./-prefixed ref matches its raw colon-bearing asset',
               _assets_failures(check_site, root) == [], repr(_assets_failures(check_site, root)))
+
+    # _referenced must treat ':' as a NAME char, not a token boundary: otherwise an orphan whose
+    # name is the post-colon suffix of a referenced colon-bearing file (amd64__x.webp inside a
+    # referenced nightly:amd64__x.webp) is silently masked and never flagged. The referenced file
+    # itself stays clean. Canary: with ':' read as a boundary, the orphan is NOT flagged -> this FAILS.
+    with tempfile.TemporaryDirectory() as root:
+        _write(root, 'index.html', '<p>home</p>')
+        _write(root, 'automated-test-results/r1/index.html',
+               '<img src="./nightly:amd64__x.webp">')
+        _png(root, 'automated-test-results/r1/nightly:amd64__x.webp')   # referenced
+        _png(root, 'automated-test-results/r1/amd64__x.webp')           # orphan (colon suffix)
+        fails = _assets_failures(check_site, root)
+        check('an orphan that is a colon-suffix of a referenced file is still flagged',
+              any(f.endswith('amd64__x.webp') or '/amd64__x.webp:' in f
+                  for f in fails) and not any('nightly:amd64__x.webp' in f for f in fails),
+              repr(fails))
 
     # The ephemeral per-run results plane (automated-test-results/) is excluded
     # from the sitemap page set so it does not churn sitemap.xml. Exclusion is
