@@ -157,6 +157,16 @@ qubes_ingest_resolve_root_uuid() {
    return 1
 }
 
+## True when PATH is a ready block device. Overridable (QUBES_INGEST_BLOCKDEV_READY_CMD) so a unit
+## test can drive the async partition-appearance RACE without real loop devices.
+qubes_ingest_blockdev_ready() {
+   if [ -n "${QUBES_INGEST_BLOCKDEV_READY_CMD:-}" ]; then
+      "${QUBES_INGEST_BLOCKDEV_READY_CMD}" "$1"
+   else
+      [ -b "$1" ]
+   fi
+}
+
 ## After losetup -P, the pN partition nodes appear ASYNC via udev; re-read the table, settle, and
 ## wait for a node to show up (coupling: the loop-device race). Classifies the GPT layout and prints
 ## "ROOTP ESPP" (ESPP empty for a bare/legacy layout).
@@ -165,15 +175,19 @@ qubes_ingest_wait_for_partitions() {
    local loop="$1" _
    "${PARTPROBE:-partprobe}" "${loop}" 2>/dev/null || true
    "${UDEVADM:-udevadm}" settle --timeout=30 2>/dev/null || true
+   ## Wait for the GPT ROOT (p3) SPECIFICALLY. Breaking as soon as EITHER p3 or p1 appeared raced:
+   ## udev can surface the ESP (p1) a beat before the root (p3), so the old loop broke on p1 and the
+   ## post-loop check then fell through to 'elif p1', mounting the FAT32 ESP as root. Only after the
+   ## full window elapses with NO p3 do we classify the image as a p1-only / bare-ext4 legacy layout.
    for _ in $(seq 1 20); do
-      if [ -b "${loop}p3" ] || [ -b "${loop}p1" ]; then
+      if qubes_ingest_blockdev_ready "${loop}p3"; then
          break
       fi
-      sleep 1
+      "${SLEEP:-sleep}" 1
    done
-   if [ -b "${loop}p3" ]; then
+   if qubes_ingest_blockdev_ready "${loop}p3"; then
       printf '%s\n' "${loop}p3 ${loop}p1"   ## GPT: ESP(p1) BIOS-boot(p2) ext4 root(p3)
-   elif [ -b "${loop}p1" ]; then
+   elif qubes_ingest_blockdev_ready "${loop}p1"; then
       printf '%s\n' "${loop}p1 "
    else
       printf '%s\n' "${loop} "               ## bare ext4 (legacy layout)
@@ -291,6 +305,29 @@ qubes_ingest_attach() {
    printf '%s\n' "${loop} ${rootp} ${espp} ${uuid}"
 }
 
+## Fail CLOSED if ANY directory component of a path this ingest writes inside the UNTRUSTED mounted
+## rootfs is a symlink. An absolute symlink shipped in the image (e.g. var -> /tmp, etc -> /etc)
+## resolves against the HOST root, so a later root mkdir/mount/mv/ln would escape the image and touch
+## host files -- the leaf-only check two functions down catches only tmp/var/tmp, missing an
+## INTERMEDIATE component. The rootfs is static during ingest (guest not booted), so a one-time
+## post-mount check is sound. Scoped to the exact paths this ingest writes -- bounded, not a parser.
+##   $1 MNT   $2.. image-relative dirs that must be real in-image dirs (every component, no symlink)
+qubes_ingest_assert_in_image_dirs() {
+   local mnt="$1" rel comp path IFS=/
+   shift
+   for rel in "$@"; do
+      path="${mnt}"
+      for comp in ${rel}; do
+         [ -n "${comp}" ] || continue
+         path="${path}/${comp}"
+         if [ -L "${path}" ]; then
+            printf '%s\n' "qubes_ingest: refusing '${rel}': component '${comp}' is a symlink in the template rootfs (would escape the image to the host)" >&2
+            return 1
+         fi
+      done
+   done
+}
+
 ## Mount the template root + api filesystems + the local mirror under MNT, and ensure a writable
 ## 1777 /tmp + /var/tmp for the chroot apt run (the template ships them as empty runtime tmpfs
 ## mountpoints, so chroot apt cannot mkstemp its signature temp files without this).
@@ -298,6 +335,12 @@ qubes_ingest_attach() {
 qubes_ingest_mount() {
    local rootp="$1" mnt="$2" espp="$3" firmware="$4" mirror="$5" m
    "${MOUNT:-mount}" "${rootp}" "${mnt}"
+   ## Guard BEFORE any mkdir/mount/mv/ln touches the untrusted rootfs: cover every host-side write
+   ## path's components (api-fs bind targets, boot/efi, srv, tmp/var/tmp, the apt + systemd dirs).
+   qubes_ingest_assert_in_image_dirs "${mnt}" \
+      dev dev/pts proc sys run boot boot/efi srv var var/tmp tmp \
+      etc etc/apt etc/apt/sources.list.d etc/systemd etc/systemd/system \
+      || return 1
    for m in dev dev/pts proc sys run; do
       "${MOUNT:-mount}" --bind "/${m}" "${mnt}/${m}"
    done

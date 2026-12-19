@@ -258,5 +258,45 @@ RPM2CPIO="${stub_dir}/rpm2cpio-noop" CPIO="${stub_dir}/cpio-mkpart" \
 assert "extract_rpm: a failed tar extraction returns non-zero (:200)" test "${ex_rc}" -ne 0
 assert "extract_rpm: no raw output produced from a failed extraction (:200)" test ! -e "${ex_raw}"
 
+## --- qubes_ingest_wait_for_partitions: pick the GPT ROOT (p3), never the ESP (p1), under the race.
+## REGRESSION (grok): the pN nodes appear ASYNC; udev can surface the ESP (p1) a beat before the root
+## (p3). The old loop broke as soon as EITHER appeared and then fell through to 'elif p1', mounting
+## the FAT32 ESP as root. Race stub: p1 ready immediately, p3 only from the 3rd query -- the fixed
+## loop waits for p3, so root MUST resolve to p3. (Reverting the loop to break-on-p1 reds this.)
+cat > "${stub_dir}/blockdev-race" <<EOF
+#!/bin/bash
+case "\$1" in
+   *p1) exit 0 ;;
+   *p3)
+      cf="${work}/p3.n"
+      n="\$(cat "\${cf}" 2>/dev/null)"; [ -n "\${n}" ] || n=0
+      n=\$(( n + 1 )); printf '%s' "\${n}" > "\${cf}"
+      [ "\${n}" -ge 3 ] && exit 0 || exit 1 ;;
+   *) exit 1 ;;
+esac
+EOF
+chmod +x "${stub_dir}/blockdev-race"
+printf '%s' 0 > "${work}/p3.n"
+parts="$(PARTPROBE="${stub_dir}/sleep" UDEVADM="${stub_dir}/udevadm" SLEEP="${stub_dir}/sleep" \
+   QUBES_INGEST_BLOCKDEV_READY_CMD="${stub_dir}/blockdev-race" \
+   qubes_ingest_wait_for_partitions /dev/loopR)"
+assert "wait_for_partitions: selects p3 as ROOT even when the ESP (p1) appears first (race)" \
+   test "${parts}" = '/dev/loopRp3 /dev/loopRp1'
+
+## --- qubes_ingest_assert_in_image_dirs: refuse an INTERMEDIATE symlink component.
+## SECURITY (grok): the leaf-only guard checked tmp/var/tmp only. An intermediate symlink (var ->
+## /tmp, absolute) resolves against the HOST root, so a later root mkdir/mount/mv/ln escapes the
+## image. The component-walking guard must refuse it; a tree of all-real dirs must pass.
+sym_mnt="${work}/symmnt"
+install -d -- "${sym_mnt}/etc/apt/sources.list.d"
+clean_rc=0
+qubes_ingest_assert_in_image_dirs "${sym_mnt}" etc etc/apt etc/apt/sources.list.d >/dev/null 2>&1 || clean_rc=$?
+assert "assert_in_image_dirs: all-real components -> rc 0" test "${clean_rc}" -eq 0
+ln --symbolic -- /etc/hostname "${sym_mnt}/var"   ## intermediate symlink escaping the image to a host path
+sym_rc=0
+qubes_ingest_assert_in_image_dirs "${sym_mnt}" var/tmp >/dev/null 2>&1 || sym_rc=$?
+assert "assert_in_image_dirs: refuses an intermediate symlink component (var -> host) -> rc nonzero" \
+   test "${sym_rc}" -ne 0
+
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ] || exit 1
