@@ -136,29 +136,37 @@ console_login() {
       if [[ "${text,,}" =~ dmloginreadymark ]]; then
          return 0
       fi
-      ## Interval-gated driving, TWO separable actions so a slow or lost keystroke self-heals:
-      ##  - Submit the account ONLY at a `login:`/`log in:` getty (tesseract splits `login:`; the boot
-      ##    milestone regex tolerates the same). Passwordless `user` -> straight to a shell. Gating the
-      ##    submit on the prompt stops the account being retyped into an already-open shell.
-      ##  - Fire the shell PROBE every interval ONCE the account has been submitted (submitted=1). A
-      ##    probe swallowed during a slow (>3s) login, or a transiently-failed keystroke, is RE-fired
-      ##    the next interval rather than stranding console_login until the 150s deadline -- the marker,
-      ##    not a single keystroke, is the verdict. The probe is NEVER typed before the account is
-      ##    submitted, so it cannot land as a bogus username at a bare `login:` and open a Password:/
-      ##    faildelay loop. (console_login drives a login: getty by design; an autologin desktop reaches
-      ##    its shell via open_terminal, not here.)
+      ## Interval-gated driving. EXACTLY ONE action per armed interval, chosen by what is on screen,
+      ## and `last_type` advances ONLY when an action fired -- a no-op poll (boot noise, an OCR miss,
+      ## pre-prompt) does NOT burn the 15s cooldown, so a `login:` getty that appears late is still
+      ## typed at promptly instead of being skipped for up to 15s.
+      ##  - `login:`/`log in:` on screen (tesseract splits `login:`; the boot milestone regex tolerates
+      ##    the same): submit the account. Passwordless `user` -> straight to a shell. The account is
+      ##    re-submitted as long as the bare prompt persists (a lost keystroke self-heals), and the
+      ##    PROBE is never sent here, so it cannot land as a bogus username and open a faildelay loop.
+      ##  - account already submitted AND no `login:` on screen: the login was consumed. A `Password:`
+      ##    or emergency `... maintenance ...` prompt here is a DEFINITIVE failure (the account is not
+      ##    passwordless, or the boot dropped to emergency/maintenance) -- die loud ONCE rather than
+      ##    retype the probe into it every interval (which pam_faillock would count as failed passwords
+      ##    and lock the account). Otherwise fire the shell PROBE; a probe swallowed by a slow login is
+      ##    simply RE-fired next interval -- the marker, not a single keystroke, is the verdict.
+      ## (console_login drives a login: getty by design; an autologin desktop reaches its shell via
+      ## open_terminal, not here.)
       if [ "$(( SECONDS - last_type ))" -ge 15 ]; then
          if [[ "${text,,}" =~ log[[:space:]]?in: ]]; then
             printf '%s' "${account}" | "${GUESTCTL}" "${vm}" type-stdin >/dev/null 2>&1 || true
             gui_press_enter || true
             sleep 3
             submitted=1
-         fi
-         if [ "${submitted}" = 1 ]; then
+            last_type="${SECONDS}"
+         elif [ "${submitted}" = 1 ]; then
+            if [[ "${text,,}" =~ password:|maintenance ]]; then
+               die "${FAIL_RC}" "console login as '${account}' reached a password/maintenance prompt (account is not passwordless, or the guest dropped to emergency boot)"
+            fi
             printf '%s' "L=LOGINREADY; clear; echo DM\${L}MARK" | "${GUESTCTL}" "${vm}" type-stdin >/dev/null 2>&1 || true
             gui_press_enter || true
+            last_type="${SECONDS}"
          fi
-         last_type="${SECONDS}"
       fi
       sleep 5
    done
