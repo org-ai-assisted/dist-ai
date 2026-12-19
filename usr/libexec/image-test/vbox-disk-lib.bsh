@@ -28,6 +28,10 @@ luks_name=""
 vg_activated=""
 vg_dev=""
 mnt_dir=""
+## A separate /boot partition assembled OVER mnt_dir (image-mount, for a Calamares LUKS layout
+## whose grub.cfg/grubenv live on their own partition). Lives inside mnt_dir, so cleanup unmounts
+## it FIRST (reverse order). Empty when /boot is already on the root (single-partition image).
+boot_mnt=""
 mnt_base=""
 fs_list=""
 
@@ -40,6 +44,11 @@ vbox_disk_lib_dir="$(dirname -- "$(readlink --canonicalize -- "${BASH_SOURCE[0]}
 ## best-effort/idempotent so a partial setup still unwinds; the ':-' guards let a tool that
 ## leaves one state var unset (e.g. no fs_list) still run cleanup under nounset.
 cleanup() {
+   ## A separate /boot mounted OVER mnt_dir lives inside it, so unmount it FIRST (reverse order)
+   ## or the mnt_dir unmount below is EBUSY and the nbd/LUKS teardown leaks.
+   if [ -n "${boot_mnt:-}" ] && mountpoint --quiet -- "${boot_mnt}"; then
+      umount -- "${boot_mnt}" || true
+   fi
    if [ -n "${mnt_dir:-}" ] && mountpoint --quiet -- "${mnt_dir}"; then
       umount -- "${mnt_dir}" || true
    fi

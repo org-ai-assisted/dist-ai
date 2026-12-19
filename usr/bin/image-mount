@@ -156,7 +156,7 @@ main() {
    ## (grub-select-next-boot-mode's /boot/grub, a remount-secure check's /etc) would then see a
    ## tree with no /etc and no /boot. Probe each candidate for a Linux root marker and mount
    ## that; fall back to the first mountable fs so a plain single-filesystem image still mounts.
-   local fs mounted='false' fallback_fs=''
+   local fs mounted='false' fallback_fs='' root_fs=''
    ## Harden every guest mount: nodev (no live guest device nodes), nosuid, noexec, and
    ## nosymfollow -- the caller's command runs as ROOT with CWD in the mount, so without
    ## nosymfollow a guest symlink (grubenv -> /etc/...) would redirect a root write onto a HOST
@@ -177,6 +177,7 @@ main() {
       ## root even when the ESP sorts first in the partition glob.
       if [ -d "${mnt_dir}/etc" ] && [ -d "${mnt_dir}/usr" ]; then
          mounted='true'
+         root_fs="${fs}"
          break
       fi
       ## Not the root -- remember the FIRST mountable fs as a fallback, unmount, keep probing.
@@ -186,9 +187,39 @@ main() {
    ## No candidate carried a root marker: mount the first mountable fs (prior behavior), so a
    ## plain single-filesystem image with an unusual root still mounts.
    if [ "${mounted}" != 'true' ] && [ -n "${fallback_fs}" ]; then
-      mount --options "${mnt_opts}" -- "${fallback_fs}" "${mnt_dir}" 2>/dev/null && mounted='true'
+      mount --options "${mnt_opts}" -- "${fallback_fs}" "${mnt_dir}" 2>/dev/null && mounted='true' && root_fs="${fallback_fs}"
    fi
    [ "${mounted}" = 'true' ] || die "no mountable filesystem found on '${disk}'"
+
+   ## Assemble a separate /boot over the root. A Kicksecure Calamares install (notably the LUKS
+   ## layout) puts /boot on its OWN partition -- ESP (vfat) + /boot (ext4) + LUKS root -- so the OS
+   ## root just mounted has an EMPTY /boot mountpoint and grub.cfg/grubenv are NOT reachable at
+   ## <root>/boot/grub. Find the partition whose filesystem root holds grub/grub.cfg (the separate
+   ## /boot) and mount it over <root>/boot, so a caller (grub-select-next-boot-mode) sees the
+   ## authoritative grub.cfg and writes the REAL grubenv. Identify by CONTENT -- never by parsing
+   ## the guest fstab (a config grammar we do not reimplement) or trusting a partition label.
+   ## No-op for a single-partition image (/boot already on the root): no other partition carries
+   ## grub/grub.cfg, so nothing is overlaid, and the LUKS case lists only the mapper as a candidate
+   ## so the plain /boot partition is reached ONLY here, via the raw nbd partition list. Mount RW
+   ## (journal replays) so the probe does not trip a dirty-journal read-only refusal.
+   if [ -d "${mnt_dir}/boot" ]; then
+      local part
+      for part in "${nbd_dev}"p*; do
+         [ -b "${part}" ] || continue
+         ## The root partition itself in a single-partition-root (non-LUKS) image; the LUKS root is
+         ## a mapper device (never an nbd partition), so it is skipped implicitly.
+         if [ "${part}" = "${root_fs}" ]; then
+            continue
+         fi
+         ## An encrypted LUKS container or an unmountable partition just fails here and is skipped.
+         mount --options "${mnt_opts}" -- "${part}" "${mnt_dir}/boot" 2>/dev/null || continue
+         if [ -f "${mnt_dir}/boot/grub/grub.cfg" ]; then
+            boot_mnt="${mnt_dir}/boot"
+            break
+         fi
+         umount -- "${mnt_dir}/boot" || die "boot-probe unmount failed (writes may be unflushed): '${mnt_dir}/boot'"
+      done
+   fi
 
    ## Run the caller's command against the mounted tree. CMD is a TRUSTED harness literal
    ## (this tool is root); it is not sanitized. Capture its status, then tear the mount down
@@ -200,6 +231,11 @@ main() {
    ## is a hard error (NOT 'umount || true'), surfaced over the command's own status. The
    ## EXIT trap still runs as a best-effort safety net.
    sync
+   ## A separate /boot sits inside mnt_dir -- unmount it FIRST (reverse order) or mnt_dir is EBUSY.
+   if [ -n "${boot_mnt}" ]; then
+      umount -- "${boot_mnt}" || die "unmount of /boot failed (writes may be unflushed): '${boot_mnt}'"
+      boot_mnt=""
+   fi
    umount -- "${mnt_dir}" || die "unmount failed (writes may be unflushed): '${mnt_dir}'"
    return "${rc}"
 }
