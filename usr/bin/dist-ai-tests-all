@@ -1854,6 +1854,11 @@ run_suite() {
    if ! skip_is_fatal "${suite}"; then
       wire_env+=( "DIST_AI_SKIP_AUTHORIZED=1" )
    fi
+   ## Per-CASE timing sink: a suite on dist-ai-tests-common/harness.bash appends
+   ## <microseconds>\t<case> lines here; the slowest-cases roll-up harvests every
+   ## such file at the end. A suite not yet on the shared harness simply never
+   ## writes it, so this is incremental-safe (absent file == no rows).
+   wire_env+=( "DAI_CASE_TIMES=${log_dir}/dist-ai-tests-all.${suite}.casetimes" )
    local rc=0 suite_t0="${SECONDS}"
    ## --kill-after: a suite that blocks SIGTERM would otherwise never yield the
    ## 124 TIMEOUT verdict and the whole run would wedge with no verdict at all.
@@ -2349,6 +2354,23 @@ if [ "${#suite_elapsed_map[@]}" -gt 0 ]; then
       done | sort -rn
    )
 fi
+
+## Slowest individual CASES across suites on the shared harness (those that wrote a
+## .casetimes sink via DAI_CASE_TIMES). A suite not yet migrated writes no file and is
+## simply absent, so this grows as suites adopt dist-ai-tests-common/harness.bash.
+## casetimes_slowest does the parse-free harvest (concat + sort -rn + counting cap);
+## it lives in a source-able lib so the roll-up is unit-tested -- the orchestrator
+## itself is not source-able (no main guard).
+# shellcheck source=../share/dist-ai-tests-common/casetimes-lib.bash
+source "${mydir}/../share/dist-ai-tests-common/casetimes-lib.bash"
+ct_header_shown=0
+while IFS= read -r ct_line; do
+   if [ "${ct_header_shown}" -eq 0 ]; then
+      emit "== slowest cases (wall-clock ms) =="
+      ct_header_shown=1
+   fi
+   emit "${ct_line}"
+done < <( casetimes_slowest "${log_dir}" 20 )
 
 if [ "${strict_skips}" = 'true' ]; then
    emit "== summary: ${pass_count} pass, ${fail_count} fail, ${skip_count} authorized skip, ${requested_skip_count} skipped by request =="

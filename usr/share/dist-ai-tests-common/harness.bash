@@ -1,0 +1,94 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## style-ok: no-strict -- sourced library; a top-level strict-mode block would leak
+## 'set -o errexit'/'nounset' into the sourcing suite shell.
+## style-ok: R-003  -- 3-space indent to match the dist-ai-tests-common siblings.
+
+## Canonical pass/fail/counter harness for dist-ai suites, replacing the per-suite
+## copy-pasted trio. Source it from a suite:
+##
+##    source "${DIST_AI_TESTS_COMMON:-/usr/libexec/dist-ai-tests-common}/harness.bash"
+##    ... ; pass "case description"   ## or: fail "case description"
+##    harness_summary; exit "$( harness_rc )"
+##
+## PER-CASE TIMING (default-on, zero per-suite boilerplate): every pass/fail records the
+## wall-clock since the previous verdict, so individual slow cases surface without any
+## per-case wrapper for an author to remember. The aggregator (dist-ai-tests-all) points
+## DAI_CASE_TIMES at a per-suite file and rolls the files up into a "slowest cases" table;
+## when DAI_CASE_TIMES is unset (a standalone / production run) timing is a pure no-op.
+##
+## Clock: $EPOCHREALTIME (bash-5 builtin, microsecond, in-process -- no fork, unlike
+## 'date +%s.%N' which would fork once per case and defeat "lightweight"). Delta is
+## integer microseconds via digit-only extraction (radix char dropped), so it is correct
+## regardless of locale and needs no float arithmetic.
+##
+## ATTRIBUTION CAVEAT: the recorded time is the wall-clock from the PREVIOUS verdict to
+## this one, i.e. it includes any setup run between the two assertions (and the first case
+## includes suite setup since source). It is an offender-finder, not a profiler -- good for
+## spotting a case that costs seconds, not for apportioning sub-steps.
+
+pass_count="${pass_count:-0}"
+fail_count="${fail_count:-0}"
+## TAB separating the two fields the sink writes; casetimes-lib.bash splits on it.
+_harness_tab=$'\t'
+
+## Microseconds-since-epoch as a plain integer: strip the locale radix char from
+## $EPOCHREALTIME ("S.uuuuuu" -> "Suuuuuu"). 64-bit safe.
+_harness_now_us() {
+   local raw="${EPOCHREALTIME}"
+   printf '%s' "${raw//[!0-9]/}"
+}
+
+## Marks the start of the next case's timing window. Called on source and after each verdict.
+_harness_last_us="$( _harness_now_us )"
+
+## Record this verdict's elapsed microseconds against DAI_CASE_TIMES, then reset the window.
+## No-op (but still resets the window) when DAI_CASE_TIMES is unset.
+_harness_time_case() {
+   local now_us dur_us
+   now_us="$( _harness_now_us )"
+   if [ -n "${DAI_CASE_TIMES:-}" ]; then
+      dur_us=$(( now_us - _harness_last_us ))
+      ## A negative delta cannot occur from a monotonic-enough wall clock here; clamp
+      ## defensively so a one-off clock step never emits a garbage sort key.
+      [ "${dur_us}" -ge 0 ] || dur_us=0
+      printf '%s\n' "${dur_us}${_harness_tab}${1:-}" >>"${DAI_CASE_TIMES}"
+   fi
+   _harness_last_us="${now_us}"
+}
+
+pass() {
+   pass_count=$(( pass_count + 1 ))
+   printf '%s\n' "PASS: ${1:-}"
+   _harness_time_case "${1:-}"
+}
+
+fail() {
+   fail_count=$(( fail_count + 1 ))
+   printf '%s\n' "FAIL: ${1:-}" >&2
+   _harness_time_case "${1:-}"
+}
+
+## check_eq ACTUAL EXPECTED DESC: pass when ACTUAL == EXPECTED (string), else fail and show both.
+check_eq() {
+   if [ "${1:-}" = "${2:-}" ]; then
+      pass "${3:-}"
+   else
+      fail "${3:-} (expected '${2:-}', got '${1:-}')"
+   fi
+}
+
+## Print the standard summary line.
+harness_summary() {
+   printf '%s\n' "---- ${pass_count} passed, ${fail_count} failed ----"
+}
+
+## Exit code for a suite: 0 when nothing failed, 1 otherwise.
+harness_rc() {
+   [ "${fail_count}" -eq 0 ] && printf '%s' 0 || printf '%s' 1
+}

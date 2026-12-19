@@ -1,0 +1,67 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## style-ok: no-strict -- sourced library; a top-level strict-mode block would leak
+## 'set -o errexit'/'nounset' into the sourcing shell (the orchestrator or a test).
+## style-ok: R-003  -- 3-space indent to match the dist-ai-tests-common siblings.
+
+## Roll-up of the per-case timing sinks that suites on dist-ai-tests-common/harness.bash
+## write (one file 'dist-ai-tests-all.<suite>.casetimes' per suite, TAB rows
+## '<microseconds>\t<case>'). Separated from dist-ai-tests-all so the roll-up is
+## source-able and unit-testable; the orchestrator is not source-able (no main guard),
+## so it sources and calls this.
+
+## casetimes_slowest <log_dir> <limit>: print the <limit> slowest cases across every
+## .casetimes sink in <log_dir>, slowest first, one per line:
+##     '<ms>ms  <suite> :: <case>'
+## No sink files -> print nothing, return 0. Parse-free by design: concat the fixed
+## 2-field TAB schema, 'sort -rn' on the microsecond key, and a counting cap that is a
+## while-loop break (NEVER 'head' -- closing the pipe early would SIGPIPE the sorter
+## under the caller's pipefail, R-161). nullglob is avoided (it would leak into the
+## sourcing shell); an unmatched glob is filtered by an existence test instead. The us
+## field is validated NUMERIC (not merely non-empty) before the arithmetic: TAB is
+## IFS-whitespace, so 'read' folds a truncated '\t<label>' row's leading tab and would
+## otherwise read the label into us -> a non-number in '$(( ))' trips the caller's
+## nounset. A non-numeric key row is skipped at both the harvest and the emit.
+casetimes_slowest() {
+   local log_dir="${1:-}" limit="${2:-20}"
+   local tab shown us label base row_us row_name f ms
+   tab=$'\t'
+
+   local files=()
+   for f in "${log_dir}"/dist-ai-tests-all.*.casetimes; do
+      [ -e "${f}" ] && files+=( "${f}" )
+   done
+   [ "${#files[@]}" -gt 0 ] || return 0
+
+   shown=0
+   while IFS="${tab}" read -r us label; do
+      case "${us}" in
+         ''|*[!0-9]*)
+            continue
+            ;;
+      esac
+      ms=$(( us / 1000 ))
+      printf '%s\n' "${ms}ms  ${label}"
+      shown=$(( shown + 1 ))
+      [ "${shown}" -ge "${limit}" ] && break
+   done < <(
+      for f in "${files[@]}"; do
+         base="${f##*/}"
+         base="${base#dist-ai-tests-all.}"
+         base="${base%.casetimes}"
+         while IFS="${tab}" read -r row_us row_name; do
+            case "${row_us}" in
+               ''|*[!0-9]*)
+                  continue
+                  ;;
+            esac
+            printf '%s\n' "${row_us}${tab}${base} :: ${row_name}"
+         done < "${f}"
+      done | sort -rn
+   )
+}
