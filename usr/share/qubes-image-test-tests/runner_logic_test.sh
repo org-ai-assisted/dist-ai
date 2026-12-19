@@ -276,6 +276,23 @@ true > "${pr_crash}/${nm}.1/.active"
 QUBES_IMAGE_TEST_KEEP_RUNS=1 qit_prune_old_runs "${pr_crash}" "${nm}"
 assert "prune: a crashed run (stale .active, lock released) IS reclaimed (.1 pruned)" \
    test ! -d "${pr_crash}/${nm}.1"
+## REGRESSION (grok): a run SIGKILLed mid-ingest frees its lock but leaves bind-mounts UP, and
+## --one-file-system does NOT spare a SAME-device bind (the Debian mirror) -- safe-rm would unlink
+## the mirror source. A dir with any mount at/under it MUST be skipped even when its lock is free.
+pr_wedge="${work}/prune-wedge"
+mkdir --parents -- "${pr_wedge}/${nm}.1" "${pr_wedge}/${nm}.2"
+touch -d "2026-06-10T00:00:00" -- "${pr_wedge}/${nm}.1"
+touch -d "2026-06-11T00:00:00" -- "${pr_wedge}/${nm}.2"
+cat > "${rstub}/findmnt-wedge1" <<EOF
+#!/bin/bash
+## emulate a lingering ingest bind-mount under .1 only (decoded TARGET lines, as findmnt --list).
+printf '%s\n' "${pr_wedge}/${nm}.1/ingest/mnt/srv/debian-mirror"
+EOF
+chmod +x "${rstub}/findmnt-wedge1"
+QUBES_IMAGE_TEST_KEEP_RUNS=1 FINDMNT="${rstub}/findmnt-wedge1" qit_prune_old_runs "${pr_wedge}" "${nm}"
+assert "prune: a wedged dir (lingering mount under it) is NOT pruned (mirror-source guard)" \
+   test -d "${pr_wedge}/${nm}.1"
+assert "prune: a dir with NO mount under it (.2) IS pruned" test ! -d "${pr_wedge}/${nm}.2"
 ## REGRESSION (codex): an all-digit KEEP past int64 must NOT delete everything. Old code let it reach
 ## `[ -ge 1 ]` -> "integer expression expected" -> || keep=1 -> tail -n +1 deletes all. Now bounded.
 pr_big="${work}/prune-big"

@@ -198,9 +198,20 @@ qit_prune_old_runs() {
          && ! "${FLOCK:-flock}" --nonblock --exclusive "${d}/.active" -c true 2>/dev/null; then
          continue
       fi
-      ## --one-file-system is the CATASTROPHE backstop: even if the lock check is bypassed, safe-rm
-      ## cannot descend across a mount boundary into a bind source (ingest binds the host /dev, /run
-      ## and the Debian mirror under the run) -- it leaves the busy mountpoint and stops.
+      ## A runner SIGKILLed/OOM-ed mid-ingest frees its .active lock (kernel drops the fd) but leaves
+      ## its bind-mounts UP (no EXIT-trap teardown ran). --one-file-system spares a DIFFERENT-device
+      ## bind (/dev,/proc,/sys,/run) but NOT a SAME-device one -- the Debian mirror shares the
+      ## work-dir fs, so safe-rm would descend into it and unlink the mirror SOURCE. Refuse to delete
+      ## a dir that still has any mount at or under it; leave the wedged mount for teardown/a human.
+      ## findmnt lists DECODED targets (a raw mountinfo scan mis-reads octal-escaped space/tab/newline).
+      ## Substring-match the captured list with case (no quiet-grep-on-a-pipe): a target containing
+      ## "${d}/" is a mount AT or under the dir. Quoting keeps "${d}/" a literal in the glob pattern.
+      case "$("${FINDMNT:-findmnt}" --noheadings --list --output TARGET 2>/dev/null)" in
+         *"${d}/"*)
+            continue
+            ;;
+      esac
+      ## --one-file-system stays as a last-resort backstop for a DIFFERENT-device bind.
       "${SAFE_RM:-safe-rm}" --recursive --force --one-file-system -- "${d}"
    done
 }
