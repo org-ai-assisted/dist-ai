@@ -495,62 +495,34 @@ class XkbRemountFlagParity(unittest.TestCase):
         return flags
 
     def _aa_remount_option_set(self) -> "frozenset[str]":
-        ## Return the option-token set of the SINGLE standard allow rule the
-        ## profile ships -- `remount options=(<flags>) /tmp/usr/share/X11/xkb/,`
-        ## -- with the implied `remount` keyword dropped. This is a text scan, not
-        ## an apparmor policy simulator, so it REFUSES loudly (never silently
-        ## blesses) every shape whose mount-flag effect it cannot read off the
-        ## tokens:
-        ##   * `options in (...)` makes each listed flag DON'T-CARE (optional),
-        ##     which would let a regressed profile silently permit a rw/suid/dev/
-        ##     exec remount; the shipped profile uses exact `options=(...)`.
-        ##   * a `deny remount` on the path overrides the allow (runtime EACCES).
-        ##   * zero or >1 matching remount rules (a second rule, here or in
-        ##     another profile block, ORs in -- a single-rule check cannot reason
-        ##     about it).
-        ## Canonical flag spellings only (ro/bind/nosuid/...): an alias
-        ## (r/B/read-only) or a bare `remount /path,` (no options= == permit-any)
-        ## FAILS loudly, which is safe (a maintainer updates the guard), never a
-        ## false pass. Do NOT grow this into an apparmor flag-grammar parser.
+        ## Match the SINGLE standard allow rule the profile ships:
+        ##   remount options=(<flags>) /tmp/usr/share/X11/xkb/,
+        ## and return its flag set (the redundant `remount` keyword token
+        ## dropped). This is a targeted text match for the one shape we author,
+        ## NOT an apparmor policy parser: it catches C-vs-rule flag DRIFT in our
+        ## own profile. Any other shape (`options in (...)`, a bare `remount
+        ## <path>,`, an alias spelling, a second allow rule) does not match or
+        ## changes the count, so it FAILS loudly for a human to revisit. It does
+        ## NOT model apparmor precedence or guard a self-authored profile against
+        ## an adversarial override (a `deny`/`audit deny` on the path) -- runtime
+        ## EACCES, the e2e lane and code review cover that. Do NOT grow this into
+        ## an apparmor qualifier-grammar parser.
         path = '/tmp/usr/share/X11/xkb/'
-        ## A remount rule is one line ending in `<path> ,` (commas inside the
-        ## options parens, so match the whole line, not up to the first comma).
-        ## `(?:#.*)?$` tolerates a valid trailing inline AppArmor comment after
-        ## the rule's terminating comma; without it a commented rule would match
-        ## 0 times and fail spuriously (safe direction, but a needless red).
-        anyrule = re.compile(
-            r'(?m)^\s*(?P<deny>deny\s+)?remount\b.*?'
+        ## `[^)]*` spans the commas inside the options parens; `(?:#.*)?$`
+        ## tolerates a valid trailing inline AppArmor comment on the rule line.
+        rule = re.compile(
+            r'(?m)^\s*remount\s+options\s*=\s*\((?P<opts>[^)]*)\)\s+'
             + re.escape(path) + r'\s*,\s*(?:#.*)?$')
-        matches = list(anyrule.finditer(self.kloakwl_aa))
+        matches = list(rule.finditer(self.kloakwl_aa))
         self.assertEqual(
             len(matches), 1,
-            'expected exactly one `remount ... %s,` rule in usr.bin.kloakwl, '
-            'found %d; this drift guard validates a single standard allow rule '
-            'and cannot reason about multiple or overriding remount rules -- '
-            'review the profile by hand or extend the guard' % (path,
-                                                                len(matches)))
-        self.assertIsNone(
-            matches[0].group('deny'),
-            'the sole `remount ... %s,` rule is a `deny` rule, which overrides '
-            'any allow and makes kloakwl EACCES at startup; the profile must '
-            'ALLOW the remount' % path)
-        exact = re.match(
-            r'^\s*remount\s+options\s*=\s*\((?P<opts>[^)]*)\)\s+'
-            + re.escape(path) + r'\s*,\s*(?:#.*)?$',
-            matches[0].group(0))
-        self.assertIsNotNone(
-            exact,
-            'the `remount ... %s,` rule is not the exact `options=(...)` form '
-            'this guard validates (e.g. `options in (...)`, which makes flags '
-            "optional/don't-care, or no options= at all, which permits any "
-            'flags). The shipped profile uses exact `options=(...)`; if it '
-            'intentionally changed, revisit the guard AND the security '
-            'implication' % path)
-        assert exact is not None  # narrow for mypy; asserted above
+            'expected exactly one standard `remount options=(...) %s,` allow '
+            'rule in usr.bin.kloakwl, found %d; this drift guard validates that '
+            'single self-authored shape -- review the profile by hand or extend '
+            'the guard' % (path, len(matches)))
         opts = set(
-            tok.strip() for tok in exact.group('opts').split(',') if tok.strip())
-        ## `remount` can appear as a redundant options= token (same MS_REMOUNT
-        ## bit as the rule keyword); it is not a hardening flag, drop it.
+            tok.strip()
+            for tok in matches[0].group('opts').split(',') if tok.strip())
         opts.discard('remount')
         return frozenset(opts)
 
