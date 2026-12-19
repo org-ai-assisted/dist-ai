@@ -559,7 +559,16 @@ qubes_ingest_teardown() {
       "${UMOUNT:-umount}" -l "${mnt}" || true
    fi
    if [ -n "${loop}" ]; then
-      "${LOSETUP:-losetup}" -d "${loop}" 2>/dev/null || true
+      ## A lazy umount releases the backing ASYNCHRONOUSLY, so `losetup -d` can hit EBUSY for a
+      ## moment -- more so on a contended host. Settle + retry rather than leave the loop attached
+      ## (which the gate below reads as "unsafe to convert" and fails the whole run).
+      "${UDEVADM:-udevadm}" settle --timeout=10 2>/dev/null || true
+      for _ in 1 2 3 4 5 6 7 8; do
+         "${LOSETUP:-losetup}" "${loop}" >/dev/null 2>&1 || break
+         "${LOSETUP:-losetup}" -d "${loop}" 2>/dev/null || true
+         "${LOSETUP:-losetup}" "${loop}" >/dev/null 2>&1 || break
+         "${SLEEP:-sleep}" 2
+      done
    fi
    ## Confirm the unwind completed; this rc GATES the caller's qemu-img convert. The authoritative
    ## gate is the LOOP: it backs RAW, and a busy mount (an open fd/cwd) keeps it attached because

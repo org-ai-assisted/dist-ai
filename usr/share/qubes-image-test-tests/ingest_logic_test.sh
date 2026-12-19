@@ -195,8 +195,24 @@ case "$1" in
    *) exit "${LOSETUP_ATTACHED:-1}" ;;
 esac
 EOF
+printf '%s\n' '#!/bin/bash' 'exit 0' > "${stub_dir}/sleep-noop"
+## Stateful losetup: a lazy umount releases the backing ASYNC, so `-d` succeeds but the LOOP stays
+## attached for a few polls, then detaches. Flips to "detached" (exit 1) on the LOSETUP_FLIP-th query.
+cat > "${stub_dir}/losetup-flaky" <<'EOF'
+#!/bin/bash
+case "$1" in
+   -d) exit 0 ;;
+   *)
+      n=$(cat "${LOSETUP_CTR}" 2>/dev/null || printf 0)
+      n=$(( n + 1 ))
+      printf '%s' "${n}" > "${LOSETUP_CTR}"
+      [ "${n}" -ge "${LOSETUP_FLIP:-3}" ] && exit 1
+      exit 0
+      ;;
+esac
+EOF
 chmod +x "${stub_dir}/mountpoint-clean" "${stub_dir}/mountpoint-dirty" \
-   "${stub_dir}/umount-noop" "${stub_dir}/losetup-td"
+   "${stub_dir}/umount-noop" "${stub_dir}/losetup-td" "${stub_dir}/sleep-noop" "${stub_dir}/losetup-flaky"
 
 td_clean=0
 MOUNTPOINT="${stub_dir}/mountpoint-clean" UMOUNT="${stub_dir}/umount-noop" LOSETUP="${stub_dir}/losetup-td" \
@@ -210,8 +226,18 @@ assert "teardown: top MNT still mounted -> rc nonzero (convert refused)" test "$
 
 td_loop=0
 MOUNTPOINT="${stub_dir}/mountpoint-clean" UMOUNT="${stub_dir}/umount-noop" LOSETUP="${stub_dir}/losetup-td" \
-   LOSETUP_ATTACHED=0 qubes_ingest_teardown "${td_dir}" /dev/loop9 "" || td_loop=$?
+   SLEEP="${stub_dir}/sleep-noop" LOSETUP_ATTACHED=0 \
+   qubes_ingest_teardown "${td_dir}" /dev/loop9 "" || td_loop=$?
 assert "teardown: LOOP still attached -> rc nonzero (convert refused)" test "${td_loop}" -ne 0
+
+## REGRESSION: a single losetup -d with no retry left the loop attached when the async backing-release
+## lost a race (contended host) -> convert refused on a perfectly good image. Teardown must retry.
+td_retry=0
+LOSETUP_CTR="${td_dir}/losetup.ctr" LOSETUP_FLIP=3 \
+   MOUNTPOINT="${stub_dir}/mountpoint-clean" UMOUNT="${stub_dir}/umount-noop" \
+   LOSETUP="${stub_dir}/losetup-flaky" SLEEP="${stub_dir}/sleep-noop" \
+   qubes_ingest_teardown "${td_dir}" /dev/loop9 "" || td_retry=$?
+assert "teardown: retries loop detach through a transient EBUSY -> rc 0" test "${td_retry}" -eq 0
 
 ## --- qubes_ingest_extract_rpm: a FAILED extraction returns non-zero, never a partial root.img
 ## (PR #1041 :200). errexit is OFF in the function (caller runs it on the LHS of ||), so a tar that
