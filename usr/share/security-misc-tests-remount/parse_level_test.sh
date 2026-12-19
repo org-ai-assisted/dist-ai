@@ -31,6 +31,17 @@ if [ ! -f "${rs_bin}" ]; then
   exit 1
 fi
 
+## Real helper-scripts tree (source_folder.bsh). dist-ai-tests-all exports
+## HELPER_SCRIPTS_PATH at the checkout; standalone it is unset -> installed
+## /usr/libexec. Captured before the per-case overrides below repoint it, so the
+## drop-in cases can drive the REAL source_config. helper-scripts is a required
+## dependency -- a missing source_folder.bsh is a FATAL, never a silent skip.
+real_helper_scripts="${HELPER_SCRIPTS_PATH:-}"
+if [ ! -r "${real_helper_scripts}/usr/libexec/helper-scripts/source_folder.bsh" ]; then
+  printf '%s\n' "FAIL: source_folder.bsh not readable at '${real_helper_scripts}/usr/libexec/helper-scripts/source_folder.bsh'." >&2
+  exit 1
+fi
+
 fail() {
   printf '%s\n' "FAIL: ${1}" >&2
   exit 1
@@ -100,9 +111,11 @@ done
 ## file is injected so the test does not depend on the host's real /proc/cmdline.
 tmp_cmdline="$(mktemp -t rs-parse-cmdline.XXXXXX)"
 stub_helpers=''
+dropin_dir=''
 cleanup() {
   safe-rm --force -- "${tmp_cmdline}"
   [ -z "${stub_helpers}" ] || safe-rm --recursive --force -- "${stub_helpers}"
+  [ -z "${dropin_dir}" ] || safe-rm --recursive --force -- "${dropin_dir}"
 }
 trap cleanup EXIT
 
@@ -144,6 +157,27 @@ out="$(HELPER_SCRIPTS_PATH="${stub_helpers}" remount_secure_cmdline_file="${tmp_
 assert_contains 'stale-level fallback' "${out}" 'reading remount-secure drop-in configuration failed'
 assert_contains 'stale-level fallback' "${out}" 'INFO: level 3/3'
 assert_absent   'stale-level fallback' "${out}" 'Not using remount-secure'
+
+## Fresh-template scenario: the REAL source_folder.bsh is present and the drop-in
+## directory exists with only a non-'.conf' file (security-misc ships a README
+## there, no '*.conf'). source_config must iterate zero '*.conf' and succeed, so
+## NO drop-in-read warning is printed and the hardcoded default level 3 stands.
+## Regression guard: a source_config that returned non-zero for a directory with
+## no '*.conf' (e.g. a lost 'nullglob') would print 'reading ... drop-in
+## configuration failed' on every fresh boot and could mask real admin level
+## overrides. User-kind ('${HOME}') dirs keep the case root-free, matching
+## '--check'; the empty-'*.conf'-glob path is identical for a system-kind dir.
+dropin_dir="$(mktemp --directory -- "${HOME}/rs-dropin.XXXXXX")"
+chmod 0755 -- "${dropin_dir}"
+touch -- "${dropin_dir}/README"
+printf '%s\n' 'BOOT_IMAGE=/vmlinuz ro quiet' > "${tmp_cmdline}"
+out="$(HELPER_SCRIPTS_PATH="${real_helper_scripts}" \
+  remount_secure_cmdline_file="${tmp_cmdline}" \
+  remount_secure_etc_dropin_dir="${dropin_dir}" \
+  remount_secure_local_dropin_dir="${dropin_dir}/absent-local.d" \
+  bash -- "${rs_bin}" --check 2>&1 || true)"
+assert_absent   'readme-only drop-in' "${out}" 'reading remount-secure drop-in configuration failed'
+assert_contains 'readme-only drop-in' "${out}" 'INFO: level 3/3'
 
 ## '--get-effective-level' reports the level ACTUALLY enforced, so the
 ## 'noremountsecure' off-switch wins (-> 0), UNLIKE '--get-level' which reports
