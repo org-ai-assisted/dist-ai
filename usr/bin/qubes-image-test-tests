@@ -6,8 +6,8 @@
 ## AI-Assisted
 
 ## No-VM unit suite for the Qubes template boot-test tooling (qubes-template-ingest.bsh,
-## qubes-journal-verify.bsh, qubes-image-test): the RPM->qcow2 transform's pure decision logic, the
-## offline-journal assertions, and the runner's segment/marker/worst-wins/RPM-resolve logic. Pure
+## qubes-verdict-verify.bsh, qubes-image-test): the RPM->qcow2 transform's pure decision logic, the
+## serial-sentinel verdict parse, and the runner's segment/marker/worst-wins/RPM-resolve logic. Pure
 ## logic + recording stubs -- no loop device, no chroot, no VM, no root (the real boot is exercised
 ## live on OVH via qubes-image-test, not here).
 

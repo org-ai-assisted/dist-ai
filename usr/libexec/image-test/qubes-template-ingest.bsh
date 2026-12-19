@@ -402,6 +402,78 @@ qubes_ingest_write_grub_snippets() {
    fi
 }
 
+## The guest account systemcheck runs AS (Kicksecure/Whonix default). Overridable.
+QUBES_INGEST_GUEST_USER="${QUBES_INGEST_GUEST_USER:-user}"
+## systemcheck checks that FALSELY fail in a standalone non-Qubes --network none boot (coupled via
+## systemcheck's external-network flag: NIC presence, tor bootstrap, apt update/upgrade-sim).
+QUBES_INGEST_VERDICT_SKIP_CHECKS="${QUBES_INGEST_VERDICT_SKIP_CHECKS:-check_network_interfaces check_tor_bootstrap check_operating_system}"
+## Units EXPECTED to fail in this environment, handed to systemcheck's built-in CI allowlist
+## (--ignore-failed-unit): the Qubes bind-dir /var mounts have no backing mount standalone, and tor
+## cannot bootstrap with no network.
+QUBES_INGEST_VERDICT_IGNORE_UNITS="${QUBES_INGEST_VERDICT_IGNORE_UNITS:-var-cache.mount var-log.mount var-tmp.mount tor@default.service}"
+
+## Body of the in-guest verdict script (installed at /usr/local/sbin/qubes-boottest-verdict). Runs
+## at end of boot and prints ONE sentinel line the host reads off the serial console -- the guest's
+## OWN systemcheck verdict (authoritative exit code) plus the specific security-misc proofs. The
+## service runs as root so it can write the serial console + read remount-secure's Result; systemcheck
+## itself runs via `runuser -l` so it executes as the unprivileged user (systemcheck refuses root)
+## in a real PAM login session, which also EXERCISES pam_namespace + brings up the --user bus.
+qubes_ingest_verdict_script() {
+   local skip ignore skipargs="" ignoreargs=""
+   for skip in ${QUBES_INGEST_VERDICT_SKIP_CHECKS}; do
+      skipargs="${skipargs} --skip ${skip}"
+   done
+   for ignore in ${QUBES_INGEST_VERDICT_IGNORE_UNITS}; do
+      ignoreargs="${ignoreargs} --ignore-failed-unit ${ignore}"
+   done
+   cat <<EOF
+#!/bin/bash
+## AI-Assisted -- injected by qubes-template-ingest.bsh for the standalone KVM boot test.
+## style-ok: no-strict
+set -o nounset
+rc_sc=0
+runuser -l ${QUBES_INGEST_GUEST_USER} -c 'systemcheck --cli${skipargs}${ignoreargs}' || rc_sc=\$?
+rs="\$(systemctl show --property=Result --value remount-secure.service 2>/dev/null || true)"
+pam=absent
+if journalctl --boot --no-pager 2>/dev/null \\
+   | grep --quiet --extended-regexp -- 'pam_namespace.*(success|created|unmount)'; then
+   pam=ok
+fi
+printf 'QUBES_BOOTTEST_VERDICT systemcheck=%s remount_secure=%s pam_namespace=%s\n' \\
+   "\${rc_sc}" "\${rs:-unknown}" "\${pam}"
+EOF
+}
+
+## Inject the end-of-boot verdict: the script, a linger marker so the user manager + its PAM session
+## come up at boot, and a oneshot (root, output to the serial console) ordered after the system is up.
+##   $1 MNT
+qubes_ingest_inject_verdict() {
+   local mnt="$1"
+   install -D --mode=0755 /dev/stdin "${mnt}/usr/local/sbin/qubes-boottest-verdict" \
+      < <(qubes_ingest_verdict_script)
+   mkdir --parents -- "${mnt}/var/lib/systemd/linger"
+   true > "${mnt}/var/lib/systemd/linger/${QUBES_INGEST_GUEST_USER}"
+   mkdir --parents -- "${mnt}/etc/systemd/system"
+   cat > "${mnt}/etc/systemd/system/qubes-boottest-verdict.service" <<'EOF'
+[Unit]
+Description=standalone boot-test health verdict to serial console
+After=multi-user.target systemd-user-sessions.service
+Wants=multi-user.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/bash -c 'exec /usr/local/sbin/qubes-boottest-verdict > /dev/ttyS0 2>&1'
+
+[Install]
+WantedBy=multi-user.target
+EOF
+   mkdir --parents -- "${mnt}/etc/systemd/system/multi-user.target.wants"
+   ln --symbolic --force --no-dereference -- \
+      /etc/systemd/system/qubes-boottest-verdict.service \
+      "${mnt}/etc/systemd/system/multi-user.target.wants/qubes-boottest-verdict.service"
+}
+
 ## Unwind an in-progress ingest: restore the image's own apt sources, unmount everything under MNT
 ## (lazy), detach LOOP. Idempotent + best-effort -- safe to call from an EXIT trap on any path.
 ## RETURNS non-zero if the unwind did NOT complete (top MNT still a mountpoint or LOOP still

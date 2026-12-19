@@ -14,6 +14,8 @@
 ##   - qubes_ingest_fstab_repoint: dmroot -> UUID + /dev/xvd* commented (coupling 3).
 ##   - qubes_ingest_grub_root_content: root=UUID appended LAST (coupling 3).
 ##   - qubes_ingest_resolve_root_uuid: blkid retry (happy + the no-UUID failure).
+##   - qubes_ingest_verdict_script / _inject_verdict: the end-of-boot systemcheck verdict injected
+##     into the image (flags, allowlist, linger, serial-console oneshot).
 
 ## style-ok: R-003 -- 3-space indent to match the image-test siblings.
 
@@ -282,6 +284,46 @@ parts="$(PARTPROBE="${stub_dir}/sleep" UDEVADM="${stub_dir}/udevadm" SLEEP="${st
    qubes_ingest_wait_for_partitions /dev/loopR)"
 assert "wait_for_partitions: selects p3 as ROOT even when the ESP (p1) appears first (race)" \
    test "${parts}" = '/dev/loopRp3 /dev/loopRp1'
+
+## --- qubes_ingest_verdict_script: the in-guest verdict body ---
+vscript="$(qubes_ingest_verdict_script)"
+assert "verdict_script: runs systemcheck --cli" \
+   grep --quiet --fixed-strings -- 'systemcheck --cli' <<<"${vscript}"
+assert "verdict_script: runs it as the unprivileged guest user via runuser -l" \
+   grep --quiet --extended-regexp -- 'runuser -l user -c' <<<"${vscript}"
+for sk in check_network_interfaces check_tor_bootstrap check_operating_system; do
+   assert "verdict_script: skips ${sk} (false-fail in --network none standalone)" \
+      grep --quiet --fixed-strings -- "--skip ${sk}" <<<"${vscript}"
+done
+for ig in var-cache.mount var-log.mount var-tmp.mount tor@default.service; do
+   assert "verdict_script: allowlists expected-failed ${ig}" \
+      grep --quiet --fixed-strings -- "--ignore-failed-unit ${ig}" <<<"${vscript}"
+done
+assert "verdict_script: reads remount-secure Result" \
+   grep --quiet --fixed-strings -- 'remount-secure.service' <<<"${vscript}"
+assert "verdict_script: prints the sentinel the verifier reads" \
+   grep --quiet --fixed-strings -- 'QUBES_BOOTTEST_VERDICT systemcheck=' <<<"${vscript}"
+## overridable skip/ignore sets reach the emitted script
+assert "verdict_script: QUBES_INGEST_VERDICT_SKIP_CHECKS override honored" \
+   grep --quiet --fixed-strings -- '--skip check_custom' \
+   <<<"$(QUBES_INGEST_VERDICT_SKIP_CHECKS=check_custom qubes_ingest_verdict_script)"
+
+## --- qubes_ingest_inject_verdict: files written into the image ---
+mnt="${work}/vmnt"
+mkdir --parents -- "${mnt}"
+qubes_ingest_inject_verdict "${mnt}"
+assert "inject_verdict: installs the verdict script executable" \
+   test -x "${mnt}/usr/local/sbin/qubes-boottest-verdict"
+assert "inject_verdict: enables linger for the guest user (user manager + PAM session at boot)" \
+   test -f "${mnt}/var/lib/systemd/linger/user"
+assert "inject_verdict: writes the oneshot unit" \
+   test -f "${mnt}/etc/systemd/system/qubes-boottest-verdict.service"
+assert "inject_verdict: the oneshot sends its output to the serial console" \
+   grep --quiet --fixed-strings -- '/dev/ttyS0' "${mnt}/etc/systemd/system/qubes-boottest-verdict.service"
+assert "inject_verdict: the oneshot is ordered after the system is up" \
+   grep --quiet --fixed-strings -- 'After=multi-user.target' "${mnt}/etc/systemd/system/qubes-boottest-verdict.service"
+assert "inject_verdict: enables the oneshot via multi-user.target.wants" \
+   test -L "${mnt}/etc/systemd/system/multi-user.target.wants/qubes-boottest-verdict.service"
 
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ] || exit 1

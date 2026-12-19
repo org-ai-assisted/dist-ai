@@ -1,0 +1,100 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## Verify a standalone-booted Qubes template from the verdict the GUEST emits about ITSELF.
+## The ingest injects an end-of-boot oneshot that runs the guest's own `systemcheck --cli` (its
+## authoritative health tool -- exit 0 iff every non-skipped check passed) plus the specific
+## security-misc proofs (remount-secure Result, pam_namespace exercised), and prints ONE sentinel
+## line to the serial console. The host captures that console to a log; this reads the sentinel.
+##
+## Why not parse the journal offline: asking the guest's own systemd/systemcheck is authoritative,
+## whereas grepping `journalctl -p err` text and hand-classifying hard/soft/benign with regexes
+## re-implements (badly) what systemd already knows -- it masks real failures whose phrasing was not
+## anticipated and flags expected ones. systemcheck's --ignore-failed-unit is the built-in CI
+## allowlist for the units a standalone non-Qubes --network none boot cannot satisfy.
+##
+## Hard gates (any failure reds the boot test):
+##   - the verdict sentinel is PRESENT (absent => the guest never reached the end-of-boot oneshot).
+##   - systemcheck --cli exited 0.
+##   - remount-secure.service Result=success.
+##   - pam_namespace was exercised on the user session.
+##
+## A pure sourced library: defines functions only, no top-level strict-mode block.
+## style-ok: no-strict -- sourced-only fragment; a top-level 'set -o errexit'/'nounset'/'pipefail'
+## would leak into (and could kill) the sourcing shell.
+## style-ok: R-003 -- 3-space indent to match the image-test libexec siblings (kvm-image-ingest.bsh)
+
+## The sentinel token the in-guest verdict script prints (see qubes_ingest_verdict_script).
+QUBES_VERDICT_SENTINEL="${QUBES_VERDICT_SENTINEL:-QUBES_BOOTTEST_VERDICT}"
+
+## Strip ANSI SGR escapes (systemcheck colorizes its output).
+qubes_verdict_strip_ansi() {
+   sed 's/\x1b\[[0-9;]*m//g' 2>/dev/null || true
+}
+
+## The LAST verdict sentinel line in the serial log (ANSI-stripped); empty if none / unreadable.
+##   $1 SERIAL_LOG
+qubes_verdict_line() {
+   local serial_log="$1"
+   [ -r "${serial_log}" ] || return 0
+   qubes_verdict_strip_ansi < "${serial_log}" \
+      | grep --extended-regexp -- "^${QUBES_VERDICT_SENTINEL} " \
+      | tail -n 1 || true
+}
+
+## Value of KEY in a "k=v k=v ..." sentinel line; empty if absent.
+##   $1 LINE   $2 KEY
+qubes_verdict_field() {
+   local line="$1" key="$2" tok
+   for tok in ${line}; do
+      case "${tok}" in
+         "${key}="*)
+            printf '%s' "${tok#*=}"
+            return 0
+            ;;
+      esac
+   done
+}
+
+## Verify the boot from the serial-captured verdict; print a human-readable evidence report to
+## stdout (published as the step evidence). Returns 0 only on a fully-clean verdict.
+##   $1 SERIAL_LOG
+qubes_verdict_verify() {
+   local serial_log="$1" line sc rs pam rc=0
+   printf '%s\n' "== standalone boot verdict (in-guest systemcheck via serial): ${serial_log} =="
+   line="$(qubes_verdict_line "${serial_log}")"
+   if [ -z "${line}" ]; then
+      printf '%s\n' "FAIL: no ${QUBES_VERDICT_SENTINEL} sentinel on the serial console -- the guest never reached the end-of-boot verdict (boot hung before multi-user.target, or the verdict oneshot did not run)."
+      return 1
+   fi
+   printf '%s\n' "verdict: ${line}"
+   sc="$(qubes_verdict_field "${line}" systemcheck)"
+   rs="$(qubes_verdict_field "${line}" remount_secure)"
+   pam="$(qubes_verdict_field "${line}" pam_namespace)"
+
+   if [ "${sc}" = 0 ]; then
+      printf '%s\n' "PASS: systemcheck --cli exit 0 (every non-skipped check passed)"
+   else
+      printf '%s\n' "FAIL: systemcheck --cli exit ${sc:-missing}; guest diagnostics:"
+      qubes_verdict_strip_ansi < "${serial_log}" \
+         | grep --extended-regexp -- '^\[(ERROR|WARNING)\] \[systemcheck\]' | head -n 40 || true
+      rc=1
+   fi
+   if [ "${rs}" = success ]; then
+      printf '%s\n' "PASS: remount-secure.service Result=success"
+   else
+      printf '%s\n' "FAIL: remount-secure.service Result=${rs:-missing} (expected success)"
+      rc=1
+   fi
+   if [ "${pam}" = ok ]; then
+      printf '%s\n' "PASS: pam_namespace exercised (polyinstantiation active on the user PAM session)"
+   else
+      printf '%s\n' "FAIL: pam_namespace not observed on the user session (${pam:-missing})"
+      rc=1
+   fi
+   return "${rc}"
+}

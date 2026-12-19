@@ -13,12 +13,14 @@
 ##   1. INGEST (root): qubes-template-ingest.bsh transforms the RPM into a standalone-bootable
 ##      qcow2 owned by TEST_USER (inject a Debian kernel+grub from the local mirror, neuter the
 ##      Qubes Xen/dom0 couplings, keep security-misc intact). See that lib for the five couplings.
-##   2. BOOT (sudo TEST_USER): virt-install --import the qcow2 as a qemu:///session domain, then
-##      kvm-boot-ocr polls the VGA framebuffer + OCR until the login prompt appears; teardown.
-##   3. VERIFY (root): qubes-journal-verify.bsh reads the guest journal OFFLINE (guestfish) and
-##      asserts remount-secure succeeded, pam_namespace granted every session, multi-user reached.
+##   2. BOOT (sudo TEST_USER): virt-install --import the qcow2 as a qemu:///session domain, capturing
+##      ttyS0 to a serial log; kvm-boot-ocr polls the VGA framebuffer + OCR until the login prompt
+##      appears, then wait for the in-guest verdict sentinel on the serial log; teardown.
+##   3. VERIFY (root): qubes-verdict-verify.bsh reads the guest's OWN end-of-boot verdict off the
+##      serial log -- systemcheck --cli exit 0, remount-secure Result=success, pam_namespace exercised
+##      -- no offline journal parsing.
 ##   4. worst-wins verdict (boot vs verify) -> image_test_results_publish (shared with the vbox/kvm
-##      lanes): the result.json + the shots + the journal evidence land in the results plane.
+##      lanes): the result.json + the shots + the verdict evidence land in the results plane.
 ##
 ## Scheduling + the dev-VM orchestration (run on OVH, publish to GitHub Pages) are the
 ## qubes-image-test-run / qubes-image-test-batch pair; this is the single-run leaf.
@@ -51,8 +53,8 @@ fi
 source "${image_test_libexec}/results-publish.bsh"
 # shellcheck source=../libexec/image-test/qubes-template-ingest.bsh
 source "${image_test_libexec}/qubes-template-ingest.bsh"
-# shellcheck source=../libexec/image-test/qubes-journal-verify.bsh
-source "${image_test_libexec}/qubes-journal-verify.bsh"
+# shellcheck source=../libexec/image-test/qubes-verdict-verify.bsh
+source "${image_test_libexec}/qubes-verdict-verify.bsh"
 
 ## kvm-boot-ocr lives under usr/share/dm-smbios-reader-boot-tests; resolve the checkout sibling else
 ## the installed path, overridable (DM_KVM_BOOT_OCR) so a unit test stubs it. Mirrors dm-release-run.
@@ -209,6 +211,7 @@ qit_ingest() {
    qubes_ingest_fstab_repoint "${ingest_mnt}/etc/fstab" "${uuid}"
    qubes_ingest_mask_qubes "${ingest_mnt}"
    qubes_ingest_write_grub_snippets "${ingest_mnt}" "${uuid}" "${KEEP_QUIET:-0}"
+   qubes_ingest_inject_verdict "${ingest_mnt}"
    qubes_ingest_install_bootloader "${ingest_mnt}" "${firmware}" "${loop}"
 
    ## Clean unmount + detach BEFORE converting. Gate on a CONFIRMED-clean teardown: a still-attached
@@ -308,9 +311,26 @@ qit_confirm_domain_stopped() {
    return 1
 }
 
-##   $1 out $2 test_user $3 domain $4 shot_dir $5 timeout $6 firmware
+## Poll the serial log for the in-guest verdict sentinel, up to TIMEOUT seconds. Returns 0 once it
+## appears, non-zero on timeout. The boot rc does NOT depend on this: a missing sentinel reds the
+## VERIFY step on its own, so a timeout here only avoids powering off before the verdict lands.
+##   $1 serial_log $2 timeout
+qit_wait_for_verdict() {
+   local serial_log="$1" timeout="$2" waited=0
+   while [ "${waited}" -lt "${timeout}" ]; do
+      if [ -s "${serial_log}" ] \
+         && "${GREP:-grep}" --quiet --fixed-strings -- "${QUBES_VERDICT_SENTINEL}" "${serial_log}" 2>/dev/null; then
+         return 0
+      fi
+      "${SLEEP:-sleep}" 3
+      waited=$(( waited + 3 ))
+   done
+   return 1
+}
+
+##   $1 out $2 test_user $3 domain $4 shot_dir $5 timeout $6 firmware $7 serial_log
 qit_boot() {
-   local out="$1" test_user="$2" domain="$3" shot_dir="$4" timeout="$5" firmware="$6" uid rc
+   local out="$1" test_user="$2" domain="$3" shot_dir="$4" timeout="$5" firmware="$6" serial_log="$7" uid rc
    local -a fw_args=()
    ## UEFI: the ingest installed grub-efi, so the domain MUST boot OVMF or SeaBIOS finds no
    ## bootloader and the login milestone never appears. bios (the default) needs no flag.
@@ -324,7 +344,10 @@ qit_boot() {
    chown -- "${test_user}:${test_user}" "${shot_dir}"
 
    ## Import + start the domain AS THE ACCOUNT. --network none (no outbound from a test guest),
-   ## VNC-over-unix-socket + a vga console for the screenshot observer, serial captured to a log.
+   ## VNC-over-unix-socket + a vga console for the screenshot observer. The guest's ttyS0 (grub sets
+   ## console=ttyS0) is captured to ${serial_log}: the kernel/systemd boot log AND the in-guest
+   ## end-of-boot verdict sentinel the VERIFY step reads. The file is pre-created TEST_USER-owned so
+   ## the unprivileged qemu process can write it.
    "${SUDO:-sudo}" -u "${test_user}" -- env "XDG_RUNTIME_DIR=/run/user/${uid}" \
       LIBVIRT_DEFAULT_URI=qemu:///session \
       "${VIRT_INSTALL:-virt-install}" --connect qemu:///session --import --name "${domain}" \
@@ -333,6 +356,7 @@ qit_boot() {
       --disk "path=${out},format=qcow2,bus=sata" \
       --network none \
       --graphics vnc,listen=socket --video model.type=vga \
+      --serial "file,path=${serial_log}" \
       --noautoconsole \
       || die "${SETUP_RC}" "virt-install --import failed for '${domain}'"
 
@@ -342,6 +366,13 @@ qit_boot() {
       "${kvm_boot_ocr}" --domain "${domain}" --shot-dir "${shot_dir}" \
       --expect "login=$(qit_boot_marker)" --timeout "${timeout}" || rc=$?
 
+   ## The login milestone (OCR) fires at ~multi-user.target; the verdict oneshot runs just after and
+   ## systemcheck takes a few seconds, so after a clean boot WAIT (bounded) for the sentinel to land
+   ## on the serial log before powering off -- else the verdict would race the shutdown.
+   if [ "${rc}" -eq 0 ]; then
+      qit_wait_for_verdict "${serial_log}" "${QUBES_BOOT_VERDICT_WAIT:-180}"
+   fi
+
    ## Only a clean boot earns a graceful flush; a failed/timed-out boot goes straight to destroy.
    if [ "${rc}" -eq 0 ]; then
       qit_graceful_poweroff "${test_user}" "${domain}" "${uid}" "${QUBES_BOOT_SHUTDOWN_WAIT:-120}"
@@ -349,12 +380,12 @@ qit_boot() {
 
    "${SUDO:-sudo}" -u "${test_user}" -- env "XDG_RUNTIME_DIR=/run/user/${uid}" \
       "${VIRSH:-virsh}" -c qemu:///session destroy "${domain}" >/dev/null 2>&1 || true
-   ## CONFIRM the guest stopped before clearing ownership + before the caller reads the disk OFFLINE
-   ## (guestfish --ro): a still-running qemu holds the qcow2 open RW, so an unconfirmed destroy would
-   ## have the offline journal verify read an inconsistent image. If it will not stop, LEAVE
-   ## boot_domain/boot_account set (EXIT trap retries) and fail as setup rather than return OCR rc.
+   ## CONFIRM the guest stopped before clearing ownership + before the caller reads the serial log:
+   ## a still-running qemu is still APPENDING to the serial log, so the VERIFY step could read a
+   ## truncated verdict (or none). If it will not stop, LEAVE boot_domain/boot_account set (EXIT trap
+   ## retries) and fail as setup rather than return OCR rc.
    qit_confirm_domain_stopped "${test_user}" "${uid}" "${domain}" \
-      || die "${SETUP_RC}" "guest '${domain}' did not stop; refusing offline disk read"
+      || die "${SETUP_RC}" "guest '${domain}' did not stop; refusing to read a still-growing serial log"
    "${SUDO:-sudo}" -u "${test_user}" -- env "XDG_RUNTIME_DIR=/run/user/${uid}" \
       "${VIRSH:-virsh}" -c qemu:///session undefine --nvram "${domain}" >/dev/null 2>&1 || true
    boot_domain=""
@@ -462,7 +493,7 @@ main() {
 
    trap qit_cleanup EXIT
 
-   local name run_dir out shot_dir evidence rpm_sha boot_rc verify_rc rc verdict outdir
+   local name run_dir out shot_dir serial_log evidence rpm_sha boot_rc verify_rc rc verdict outdir
    ## The libvirt domain name and the per-shot / .ocr.txt sidecar paths are all built from ${name};
    ## it is derived ONLY from the qit_validate_segment-checked ${flavor} (no '/', '..', glob) + the
    ## bios|uefi enum + the numeric PID -- no untrusted/attacker-controlled component reaches those
@@ -472,7 +503,11 @@ main() {
    run_dir="${work_root}/${name}.$$"
    out="${run_dir}/template-boot.qcow2"
    shot_dir="${run_dir}/shots"
-   evidence="${run_dir}/journal-verify.log"
+   ## The guest's serial console (ttyS0) is captured here by the qemu process; the guest emits its
+   ## end-of-boot verdict sentinel to it, which the VERIFY step reads. A plain text log (no qcow2
+   ## backing-file semantics), so reading it as root is safe -- unlike an offline guestfish read.
+   serial_log="${run_dir}/serial.log"
+   evidence="${run_dir}/verdict-verify.log"
    rpm_sha="$("${SHA256SUM:-sha256sum}" -- "${rpm}" | cut -d' ' -f1)"
 
    ## Start the per-run dir EMPTY: ${name} is deterministic (flavor+firmware) and the PID can recur
@@ -492,17 +527,24 @@ main() {
    ## 1. INGEST (root): RPM -> standalone qcow2 owned by TEST_USER.
    qit_ingest "${rpm}" "${firmware}" "${mirror}" "${suite}" "${run_dir}/ingest" "${out}" "${test_user}"
 
-   ## 2. BOOT (sudo TEST_USER): import + OCR to the login milestone.
-   boot_rc=0
-   qit_boot "${out}" "${test_user}" "${name}-$$" "${shot_dir}" "${timeout}" "${firmware}" || boot_rc=$?
+   ## The serial log must be writable by the QEMU process (runs as TEST_USER) -- create it root-owned
+   ## in the non-o+w run_dir, then hand it to the account, like the shot dir.
+   true > "${serial_log}"
+   chown -- "${test_user}:${test_user}" "${serial_log}"
 
-   ## 3. VERIFY (root): offline journal assertions -> evidence file published as the step stdout.
+   ## 2. BOOT (sudo TEST_USER): import + OCR to the login milestone, capturing ttyS0 to the serial log
+   ## and waiting for the in-guest verdict sentinel to land before powering off.
+   boot_rc=0
+   qit_boot "${out}" "${test_user}" "${name}-$$" "${shot_dir}" "${timeout}" "${firmware}" "${serial_log}" || boot_rc=$?
+
+   ## 3. VERIFY (root): read the guest's own end-of-boot verdict off the serial log (systemcheck +
+   ## remount-secure + pam_namespace) -> evidence file published as the step stdout.
    verify_rc=0
-   qubes_journal_verify "${out}" "${run_dir}/journal" > "${evidence}" 2>&1 || verify_rc=$?
+   qubes_verdict_verify "${serial_log}" > "${evidence}" 2>&1 || verify_rc=$?
 
    rc="$(qit_rc_worst "${boot_rc}" "${verify_rc}")"
 
-   ## 4. PUBLISH (root). The shots dir is the "full story"; the journal evidence is the step stdout.
+   ## 4. PUBLISH (root). The shots dir is the "full story"; the verdict evidence is the step stdout.
    ## A publish hiccup must never change the verdict (results-publish keeps rc, leaves latest).
    outdir="$(image_test_results_publish "${results_root}" "${name}" "${test_user}" boot \
       "${rc}" "${shot_dir}" --lane "${name}" --builder dm-qubes-image-test --origin built \

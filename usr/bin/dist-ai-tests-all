@@ -1478,7 +1478,7 @@ wire() {
          ;;
       qubes-image-test)
          ## Self-contained unit suite for dist-ai's own Qubes template boot-test tooling
-         ## (qubes-template-ingest.bsh + qubes-journal-verify.bsh + the qubes-image-test runner,
+         ## (qubes-template-ingest.bsh + qubes-verdict-verify.bsh + the qubes-image-test runner,
          ## sourced from this tree with recording stubs). No checkout, VM, root or network -- the
          ## real boot runs live on OVH. Nothing to wire; the case satisfies the registry guard.
          wire_env=()
