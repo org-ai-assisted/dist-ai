@@ -87,9 +87,9 @@ STUB
 ## fixture emits so the loop's verification and cleanup run against real files.
 ##   GENMKFILE_STUB_EMIT_ARCH_DEB=true  -> create <base>_<arch>.deb
 ##   GENMKFILE_STUB_EMIT_ALL_DEB=true   -> create <base>_all.deb
-## <arch> is read from '--architecture' (the target architecture when a package is
-## not trivially cross-buildable, which the fixtures are not); <base> is the .dsc
-## name passed via '--build', minus its '.dsc' suffix.
+## <arch> is the TARGET architecture: '--host-arch' for a trivially-cross-buildable
+## package (Case E), else '--architecture' (emulated); <base> is the .dsc name
+## passed via '--build', minus its '.dsc' suffix.
 cat > "${stub_dir}/cowbuilder" <<'STUB'
 #!/bin/bash
 set -o nounset
@@ -97,6 +97,7 @@ arch=''
 host_arch=''
 dsc=''
 buildresult=''
+base_path=''
 prev=''
 for arg in "$@"; do
    case "${prev}" in
@@ -112,10 +113,15 @@ for arg in "$@"; do
       --buildresult)
          buildresult="${arg}"
          ;;
+      --basepath)
+         base_path="${arg}"
+         ;;
    esac
    prev="${arg}"
 done
-printf '%s\n' "arch=${arch} host_arch=${host_arch}" >> "${GENMKFILE_INVOCATION_LOG}"
+## basepath records the cowbuilder BASE arch -- base.cow_<build-host> for a
+## trivially-cross build (--host-arch), base.cow_<target> for an emulated one.
+printf '%s\n' "arch=${arch} host_arch=${host_arch} basepath=$(basename -- "${base_path}")" >> "${GENMKFILE_INVOCATION_LOG}"
 base="$(basename -- "${dsc}")"
 base="${base%.dsc}"
 ## The .deb carries the TARGET architecture: --host-arch when cross-building
@@ -300,6 +306,32 @@ run_build 'amd64 arm64' true false || d_rc=$?
 check 'restricted-only: uncovered secondary architecture is skipped' '1' "$(invocation_count)"
 check 'restricted-only: build succeeds without a spurious uncovered build' '0' "${d_rc}"
 
+## --- Case F: malformed control fails loud (never a silent skip) -------------
+## An empty make_package_debs_files_list must mean "well-formed package, this
+## target arch uncovered" (Case D) -- NOT a malformed control. make_get_variables
+## rejects both malformed shapes up front so the empty-list skip cannot mask a
+## build dpkg-buildpackage would have aborted.
+## F1: a binary stanza missing the mandatory 'Architecture:' field.
+# shellcheck disable=SC2016  # literal debian/control fixture; ${misc:Depends} is a substvar, not to expand
+write_control 'Package: gmf-sec-pkg
+Depends: ${misc:Depends}
+Description: missing-architecture fixture
+ Not a real package.'
+f1_rc=0
+run_build 'amd64' true false || f1_rc=$?
+f1_outcome='zero'
+[ "${f1_rc}" -eq 0 ] || f1_outcome='nonzero'
+check 'malformed: missing Architecture field fails the build' 'nonzero' "${f1_outcome}"
+check 'malformed: missing Architecture never reaches cowbuilder' '0' "$(invocation_count)"
+## F2: a source-only control with no binary package stanza at all.
+write_control ''
+f2_rc=0
+run_build 'amd64' true false || f2_rc=$?
+f2_outcome='zero'
+[ "${f2_rc}" -eq 0 ] || f2_outcome='nonzero'
+check 'malformed: no binary package stanza fails the build' 'nonzero' "${f2_outcome}"
+check 'malformed: no binary package never reaches cowbuilder' '0' "$(invocation_count)"
+
 ## --- Case E: trivially-cross-buildable -> real cross build, not emulation ----
 ## A package marked 'X-Private-Trivially-Cross-Buildable: yes' (the dist-*
 ## metapackages) must cross-build for a foreign architecture from the BUILD-HOST
@@ -308,6 +340,12 @@ check 'restricted-only: build succeeds without a spurious uncovered build' '0' "
 ## 'Architecture: any' metapackage be produced for a port such as ppc64 without a
 ## per-architecture base. Assert the foreign-arch invocation is a cross build.
 native_arch="$(dpkg --print-architecture)"
+## The second architecture must be FOREIGN to the build host so the subject
+## cross-builds it. ppc64 is foreign on every common build host; if the host
+## itself is ppc64, use s390x (both are in the portable set) so the case never
+## degenerates into "native == foreign" and spuriously fails.
+foreign_arch='ppc64'
+[ "${native_arch}" != "${foreign_arch}" ] || foreign_arch='s390x'
 # shellcheck disable=SC2016  # literal debian/control fixture; ${misc:Depends} is a substvar, not to expand
 write_control 'Package: gmf-sec-pkg
 Architecture: any
@@ -315,15 +353,21 @@ Depends: ${misc:Depends}
 Description: trivially-cross-buildable fixture
  Not a real package.' 'X-Private-Trivially-Cross-Buildable: yes'
 e_rc=0
-run_build "${native_arch} ppc64" true false || e_rc=$?
+run_build "${native_arch} ${foreign_arch}" true false || e_rc=$?
 check 'trivially-cross: both architectures are built' '2' "$(invocation_count)"
 check 'trivially-cross: build succeeds' '0' "${e_rc}"
-if grep --quiet --fixed-strings -- "arch=${native_arch} host_arch=ppc64" "${invocation_log}"; then
+## The foreign-arch invocation must be a real cross build FROM the build-host
+## base: --architecture <native>, --host-arch <foreign>, and crucially
+## --basepath base.cow_<native> (NOT base.cow_<foreign>, which trivially-cross
+## builds deliberately avoid -- no per-target base exists for a port).
+if grep --quiet --fixed-strings -- \
+   "arch=${native_arch} host_arch=${foreign_arch} basepath=base.cow_${native_arch}" \
+   "${invocation_log}"; then
    pass_line='yes'
 else
    pass_line='no'
 fi
-check 'trivially-cross: foreign arch uses --host-arch (cross, not emulation)' 'yes' "${pass_line}"
+check 'trivially-cross: foreign arch cross-builds from the build-host base' 'yes' "${pass_line}"
 
 ## --- CANARY -----------------------------------------------------------------
 ## Every count above reads ${invocation_log}. If the cowbuilder stub were never
