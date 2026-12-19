@@ -94,19 +94,42 @@ check "derivative_sbom_identity defined"  "$(type -t derivative_sbom_identity)" 
 check "derivative_sbom_serial defined"    "$(type -t derivative_sbom_serial)"   "function"
 check "derivative_sbom_generate defined"  "$(type -t derivative_sbom_generate)" "function"
 
+## uuidgen (uuid-runtime) is a HARD dependency of derivative_sbom_serial by the
+## subject's design -- its absence is an environment bug, not a skip (dist-ai
+## convention; uuid-runtime is in the helper-scripts consumer apt set). Require
+## it UP FRONT, before any derivative_sbom_serial call: under errexit a later
+## serial call aborts the test first, so a guard placed after one never runs.
+## 'has' comes from the sourced subject (it sources has.bsh).
+if ! has uuidgen; then
+   printf '%s\n' "FATAL: uuidgen (uuid-runtime) not on PATH -- a required dependency of derivative-sbom" >&2
+   exit 1
+fi
+
 ## ===== missing debsbom binary =====
-## debsbom is assumed always present: an enabled Debian Backports repo is a
-## mandatory part of a Kicksecure system and dist-general-cli depends on it, so
-## derivative-sbom carries NO graceful missing-debsbom path (no clear-message
-## refusal, no return contract) -- if it is somehow absent, generate just fails
-## nonzero. Assert that invariant only. Run in a subshell so a possible 'exit'
-## does not abort the test.
-emptypath="${test_dir}/empty-path"
-mkdir --parents -- "${emptypath}"
+## debsbom is assumed always present (an enabled Debian Backports repo is a
+## mandatory part of a Kicksecure system; dist-general-cli depends on it), so
+## derivative-sbom carries NO graceful missing-debsbom path -- 'has debsbom' is
+## generate's first external check and, absent debsbom, generate just fails
+## nonzero. Assert ONLY that, but ISOLATE the cause: a PATH holding every other
+## tool generate uses (cat/date/dpkg/uuidgen) yet NOT debsbom, so a non-zero
+## exit means debsbom's absence, not an unrelated empty-PATH failure.
+dbtestbin="${test_dir}/debsbom-absent-bin"
+mkdir --parents -- "${dbtestbin}"
+for _tool in cat date dpkg uuidgen; do
+   ln --symbolic -- "$(type -P "${_tool}")" "${dbtestbin}/${_tool}"
+done
+## Capture the rc with errexit ACTUALLY governing generate (it relies on errexit
+## to abort at 'has debsbom'). A '|| rc=$?' or an 'if (...)' condition runs the
+## body with errexit OFF -- even an explicit 'set -o errexit' inside is suppressed
+## in a condition context (verified) -- which would mask the abort. So toggle the
+## outer errexit off around a STANDALONE subshell that re-enables it internally.
+## style-ok: R-011 -- deliberate, scoped errexit toggle to capture the rc.
 nodebsbom_rc=0
-( PATH="${emptypath}" derivative_sbom_generate /dev/null "" ) >/dev/null 2>&1 \
-   || nodebsbom_rc=$?
-check "missing debsbom: generate fails nonzero" \
+set +o errexit
+( set -o errexit; PATH="${dbtestbin}" derivative_sbom_generate /dev/null "" ) >/dev/null 2>&1
+nodebsbom_rc=$?
+set -o errexit
+check "missing debsbom (only debsbom absent): generate fails nonzero" \
    "$(if [ "${nodebsbom_rc}" -ne 0 ]; then printf '%s' nonzero; else printf '%s' zero; fi)" "nonzero"
 
 ## ===== derivative_sbom_identity: the marker discriminator =====
@@ -157,16 +180,8 @@ check "serial: differs for a different identity" "$(if [ "${s1}" != "${s3}" ]; t
 check "serial: differs for a different timestamp" "$(if [ "${s1}" != "${s4}" ]; then printf '%s' diff; else printf '%s' same; fi)" "diff"
 check "serial: UUID shape" "$(printf '%s' "${s1}" | grep -cE '^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}$')" "1"
 
-## derivative_sbom_serial shells out to 'uuidgen --sha1 --namespace @url --name'
-## (uuid-runtime) by the subject's design -- a hard dependency, not optional: its
-## absence is an environment bug, not a skip (dist-ai convention; uuid-runtime is
-## in the helper-scripts consumer apt set). Known-value check against the real
-## uuidgen: the pin equals its --sha1 output for the inputs below.
-## 'has' comes from the sourced subject (it sources has.bsh).
-if ! has uuidgen; then
-   printf '%s\n' "FATAL: uuidgen (uuid-runtime) not on PATH -- a required dependency of derivative-sbom" >&2
-   exit 1
-fi
+## Known-value check against the REAL uuidgen (required up front): the pin equals
+## 'uuidgen --sha1 --namespace @url --name "sbom:..."' output for these inputs.
 serial_known="$(derivative_sbom_serial Kicksecure 18 amd64 "2024-04-05T19:34:38+00:00")"
 check "serial: matches uuidgen --sha1 for the pinned inputs" \
    "${serial_known}" "17db1f7c-c9f0-5969-b4cf-6f1b45e3b909"
