@@ -393,6 +393,12 @@ assert "verdict_script: runs it as the unprivileged guest user via su --login" \
    grep --quiet --fixed-strings -- 'su -l user -c "systemcheck ${sc_args}"' <<<"${vscript}"
 assert "verdict_script: does NOT use runuser -l (would skip pam_tmpdir -> check_tempdir fails)" \
    test -z "$(grep --fixed-strings -- 'runuser -l' <<<"${vscript}" || true)"
+## systemcheck output under 'su -l' does not reliably reach serial; capture it to a file and echo the
+## full block via the script's OWN stdout so ONE boot shows every failing check (not one per boot).
+assert "verdict_script: captures systemcheck stdout+stderr to a persistent file" \
+   grep --quiet --extended-regexp -- 'su -l[^|]*systemcheck[^|]*" >"\$\{sc_log\}" 2>&1' <<<"${vscript}"
+assert "verdict_script: echoes the full captured output between fences (one-boot diagnostics)" \
+   grep --quiet --fixed-strings -- 'QUBES_BOOTTEST_SYSTEMCHECK_OUTPUT_BEGIN' <<<"${vscript}"
 ## Checks skipped as environmental --network none / verdict-oneshot failures: network-coupled
 ## checks, the self-referential check_system_ready, check_services_do (failed units all
 ## environmental incl. our own oneshot), and check_qubes_update_proxy_reachability (needs the LIVE

@@ -484,10 +484,18 @@ rc_sc=0
 mkdir --parents -- /run/qubes
 touch -- /run/qubes/this-is-templatevm
 ## Bound systemcheck: a wedged check must not swallow the verdict -- the sentinel below ALWAYS prints.
+## Capture its FULL stdout+stderr to a file: under 'su -l' systemcheck's own output does NOT reliably
+## reach the serial console, but this script's stdout does (the step() markers prove it). So the host
+## sees every failing check in ONE boot by having the script echo the captured log, not by relying on
+## systemcheck's own console writes. The file also persists for post-shutdown guestfish copy-out.
+sc_log=/var/log/qubes-boottest-systemcheck.log
 step "systemcheck start (timeout ${QUBES_INGEST_VERDICT_TIMEOUT}s)"
 timeout --signal=TERM --kill-after=15 ${QUBES_INGEST_VERDICT_TIMEOUT} \\
-   su -l ${QUBES_INGEST_GUEST_USER} -c "systemcheck \${sc_args}" || rc_sc=\$?
+   su -l ${QUBES_INGEST_GUEST_USER} -c "systemcheck \${sc_args}" >"\${sc_log}" 2>&1 || rc_sc=\$?
 step "systemcheck done rc=\${rc_sc}"
+printf 'QUBES_BOOTTEST_SYSTEMCHECK_OUTPUT_BEGIN\n'
+cat -- "\${sc_log}" 2>/dev/null || true
+printf '\nQUBES_BOOTTEST_SYSTEMCHECK_OUTPUT_END\n'
 ## remount-secure: a bare Result=success is NOT proof it RAN -- a failed ConditionKernelCommandLine
 ## (remountsecure=0) or an absent unit still shows Result=success. Require the condition to have held.
 ## Bound every systemd/journal query too: on a degraded boot they can block on a busy manager.
