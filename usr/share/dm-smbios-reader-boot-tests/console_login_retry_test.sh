@@ -205,5 +205,46 @@ rc=0
 ( console_login user ) >/dev/null 2>&1 || rc=$?
 assert "banner-prose: a 'Default password:' login banner above a passwordless prompt does NOT false-abort" test "${rc}" -eq 0
 
+## ------------------------------------------------------------------------------------------------
+## Scenario B5 -- the banner prose "Default password: No password required." is the BOTTOM non-blank
+## line at OCR time (prompt not yet redrawn). The password match is anchored to a prompt (line ENDS
+## at the colon), so text after the colon is NOT a password prompt and must NOT abort a passwordless
+## login. Canary-RED against a bottom-line SUBSTRING match.
+reset_state
+gui_ocr() {
+   local n
+   if [ ! -e "${acct}" ]; then
+      printf '%s\n' 'localhost login:'
+      return 0
+   fi
+   n="$(cat -- "${probes}")"
+   if [ "${n}" -ge 2 ]; then
+      printf '%s\n' 'DMLOGINREADYMARK' 'user@host:~$'
+   else
+      printf '%s\n' 'localhost login: user' 'default password: no password required. (passwordless login.)'
+   fi
+}
+rc=0
+( console_login user ) >/dev/null 2>&1 || rc=$?
+assert "banner-bottom-line: 'Default password: No password required.' as the bottom line does NOT false-abort" test "${rc}" -eq 0
+
+## ------------------------------------------------------------------------------------------------
+## Scenario B6 -- OCR renders a real prompt as "Password :" (a space before the colon). The guard MUST
+## still abort (0 probes), or the probe is retyped as a password every poll -> pam_faillock lockout.
+## Canary-RED against a `word:` match that requires the colon immediately after the word.
+reset_state
+gui_ocr() {
+   if [ ! -e "${acct}" ]; then
+      printf '%s\n' 'localhost login:'
+   else
+      printf '%s\n' 'localhost login: user' 'Password :'
+   fi
+}
+rc=0
+( console_login user ) >/dev/null 2>&1 || rc=$?
+probe_count="$(cat -- "${probes}")"
+assert "space-before-colon: a 'Password :' prompt (OCR space) still aborts" test "${rc}" -eq 5
+assert "space-before-colon: the probe is NEVER typed into the 'Password :' prompt" test "${probe_count}" -eq 0
+
 [ "${fail}" -eq 0 ] || exit 1
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"

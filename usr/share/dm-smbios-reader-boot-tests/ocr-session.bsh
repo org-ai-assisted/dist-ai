@@ -170,6 +170,11 @@ console_login() {
    ## "login:" and "Default password: ..." as prose (Kicksecure /etc/issue), which persist above the
    ## prompt until the probe's `clear` runs -- a whole-screen `password:` match false-aborts every real
    ## passwordless login. Only the bottom prompt line distinguishes a real `Password:` from that prose.
+   ## The password match is ANCHORED to a prompt: the line must END at the colon (optional trailing
+   ## cursor/space), so "Default password: No password required." (text after the colon) never matches
+   ## even if it lands on the bottom line; and it tolerates OCR noise -- a split "pass word" and a space
+   ## before the colon ("Password :") -- since missing a real prompt would retype the probe as a
+   ## password every poll (pam_faillock lockout, the exact failure this guard exists to prevent).
    ## The failure-screen abort regex and the shell-ready MARKER are matched on the FULL text (neither
    ## occurs in the banner), so a marker that scrolls above a fresh prompt is still seen.
    ## Otherwise fire the self-clearing probe (its `clear` wipes the banner + stale getty text) and look
@@ -184,7 +189,7 @@ console_login() {
       text="$(gui_ocr)"
       prompt="$(printf '%s\n' "${text,,}" | grep -v '^[[:space:]]*$' | tail -n1 || true)"
       [[ "${text,,}" =~ ${abort} ]] && die "${FAIL_RC}" "console login as '${account}': guest reached a failure screen -- ${text}"
-      [[ "${prompt}" =~ pass[[:space:]]?word: ]] && die "${FAIL_RC}" "console login as '${account}': a password prompt appeared, but this lane's account must be passwordless (wrong account/role)"
+      [[ "${prompt}" =~ pass[[:space:]]?word[[:space:]]*:[[:space:]]*_?[[:space:]]*$ ]] && die "${FAIL_RC}" "console login as '${account}': a password prompt appeared, but this lane's account must be passwordless (wrong account/role)"
       [[ "${text,,}" =~ login[[:space:]]incorrect ]] && die "${FAIL_RC}" "console login as '${account}': login rejected (wrong role, or the account is not passwordless)"
       [[ "${text,,}" =~ dmloginreadymark ]] && return 0
       printf '%s' "L=LOGINREADY; clear; echo DM\${L}MARK" | "${GUESTCTL}" "${vm}" type-stdin >/dev/null 2>&1 || true
