@@ -2183,21 +2183,19 @@ kvm_select_grub_entry() {
 ## focus on this graphical greeter (empirically: the typed account then never registers). account is
 ## live_account (the account the chosen live session logs in as -- 'user' for unrestricted).
 kvm_greeter_login() {
-   local account="$1" deadline text=''
-   printf '%s\n' "${me}: kvm: log in at the live console-login greeter as '${account}'"
-   deadline=$(( SECONDS + 180 ))
-   while [ "${SECONDS}" -lt "${deadline}" ]; do
-      text="$(gui_ocr)"
-      [[ "${text,,}" =~ username:|log[[:space:]]?in: ]] && break
-      sleep 3
-   done
-   [[ "${text,,}" =~ username:|log[[:space:]]?in: ]] \
-      || die "${FAIL_RC}" "kvm: live console-login greeter never appeared"
-   ## Let the greeter settle so its input field holds keyboard focus, then type + submit (no nudge).
-   sleep 3
-   kvm_snap 22 live-greeter
+   local account="$1"
+   printf '%s\n' "${me}: kvm: log in at the live wlgreet greeter as '${account}'"
+   ## DO NOT OCR-poll for the greeter here. wlgreet's keyboard focus is time-sensitive: the repeated
+   ## framebuffer grabs + poll latency push the FIRST keystroke past its focus window, and the login is
+   ## then silently REJECTED (the typed account echoes into the field but Enter resets to an empty
+   ## prompt -- empirically 0/N with polling vs 3/3 with a fixed settle then immediate type). So settle a
+   ## FIXED interval (greeter paints ~20s after the GRUB pick) and type straight away. Polling is safe
+   ## only AFTER login, on the desktop (gui_wait_for below) -- there is no greeter focus left to lose.
+   sleep "${DM_CALAMARES_KVM_GREETER_WAIT:-25}"
    printf '%s' "${account}" | "${GUESTCTL}" "${vm}" type-stdin >/dev/null
    sleep 1
+   ## Snap the greeter WITH the account typed (a single grab here is proven harmless), then submit.
+   kvm_snap 22 live-greeter
    gui_press_enter
    ## Wait for the painted LXQt desktop (its launcher / panel icons) before launching Calamares.
    gui_wait_for 'install to hard|computer|trash' 180 'live LXQt desktop (post-login)'
