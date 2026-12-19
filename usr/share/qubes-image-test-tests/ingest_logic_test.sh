@@ -239,6 +239,31 @@ LOSETUP_CTR="${td_dir}/losetup.ctr" LOSETUP_FLIP=3 \
    qubes_ingest_teardown "${td_dir}" /dev/loop9 "" || td_retry=$?
 assert "teardown: retries loop detach through a transient EBUSY -> rc 0" test "${td_retry}" -eq 0
 
+## --- qubes_ingest_kill_chroot_procs: remove chroot-resident holders so teardown is deterministic.
+## REGRESSION: a dpkg trigger (man-db) / an apt-spawned gpg-agent left ROOTED in the chroot kept the
+## loop busy, and teardown only WAITED for it -- losing the detach race on a contended host, so a
+## good image was refused ('busy image'). It must KILL exactly the processes whose /proc/PID/root is
+## under MNT and spare everything else (above all our own root=/ teardown). PROC is a fixture dir; a
+## shadowed `kill` records which PIDs were signalled. (On the pre-fix lib the function is undefined,
+## so nothing is recorded and the two kill asserts red.)
+kc_mnt="${work}/kc-mnt"
+kc_proc="${work}/kc-proc"
+install -d -- "${kc_mnt}" "${kc_proc}/101" "${kc_proc}/102" "${kc_proc}/103"
+ln --symbolic -- "${kc_mnt}" "${kc_proc}/101/root"          ## chrooted exactly AT mnt -> kill
+ln --symbolic -- "${kc_mnt}/usr/lib" "${kc_proc}/102/root"  ## chrooted UNDER mnt -> kill
+ln --symbolic -- / "${kc_proc}/103/root"                    ## root=/ (like teardown itself) -> spare
+kc_killed="${work}/kc.killed"
+true > "${kc_killed}"
+kill() { printf '%s\n' "$*" >> "${kc_killed}"; }
+PROC="${kc_proc}" qubes_ingest_kill_chroot_procs "${kc_mnt}" || true
+unset -f kill
+assert "kill_chroot_procs: kills a process chrooted exactly at MNT (101)" \
+   grep --quiet --extended-regexp -- '(^| )101( |$)' "${kc_killed}"
+assert "kill_chroot_procs: kills a process chrooted UNDER MNT (102)" \
+   grep --quiet --extended-regexp -- '(^| )102( |$)' "${kc_killed}"
+assert "kill_chroot_procs: spares a process rooted at / (103) -- never self-kills teardown" \
+   test -z "$(grep --extended-regexp -- '(^| )103( |$)' "${kc_killed}" || true)"
+
 ## --- qubes_ingest_extract_rpm: a FAILED extraction returns non-zero, never a partial root.img
 ## (PR #1041 :200). errexit is OFF in the function (caller runs it on the LHS of ||), so a tar that
 ## leaves a partial inner root.img and then fails must NOT let `find` pick up the stray file and

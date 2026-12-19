@@ -572,6 +572,27 @@ EOF
       "${mnt}/etc/systemd/system/multi-user.target.wants/qubes-boottest-verdict.service"
 }
 
+## Kill every process still ROOTED in the chroot (readlink /proc/PID/root under MNT). A dpkg trigger
+## (man-db) or an apt-spawned gpg-agent/dirmngr outlives the chroot'd apt and keeps the fs busy, so a
+## lazy umount never releases and `losetup -d` hits EBUSY until the holder exits on its own -- which
+## raced (and lost to) the detach-retry window on a contended host. Removing the holders makes
+## teardown deterministic. Our own teardown runs with root=/, so it is never matched. SIGKILL is
+## correct: the chroot is being destroyed. PROC is overridable so a unit test can inject a fixture.
+##   $1 MNT
+qubes_ingest_kill_chroot_procs() {
+   local mnt="$1" procdir pid root
+   [ -n "${mnt}" ] || return 0
+   for procdir in "${PROC:-/proc}"/[0-9]*; do
+      root="$(readlink -- "${procdir}/root" 2>/dev/null)" || continue
+      case "${root}" in
+         "${mnt}" | "${mnt}"/*)
+            pid="${procdir##*/}"
+            kill -9 "${pid}" 2>/dev/null || true
+            ;;
+      esac
+   done
+}
+
 ## Unwind an in-progress ingest: restore the image's own apt sources, unmount everything under MNT
 ## (lazy), detach LOOP. Idempotent + best-effort -- safe to call from an EXIT trap on any path.
 ## RETURNS non-zero if the unwind did NOT complete (top MNT still a mountpoint or LOOP still
@@ -580,6 +601,9 @@ EOF
 ##   $1 MNT   $2 LOOP (may be empty)   $3 SRC_BACKUP (may be empty)
 qubes_ingest_teardown() {
    local mnt="$1" loop="$2" src_backup="$3" m rc
+   ## Remove chroot-resident holders FIRST -- otherwise the lazy umount below is raced by their
+   ## async exit and `losetup -d` hits EBUSY until they happen to finish (the bug this guards).
+   qubes_ingest_kill_chroot_procs "${mnt}"
    if [ -n "${src_backup}" ] && [ -d "${src_backup}" ]; then
       mv --force -- "${src_backup}"/* "${mnt}/etc/apt/sources.list.d/" 2>/dev/null || true
       rmdir -- "${src_backup}" 2>/dev/null || true
