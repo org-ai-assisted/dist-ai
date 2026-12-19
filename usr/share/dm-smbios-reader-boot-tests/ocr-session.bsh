@@ -165,15 +165,19 @@ console_login() {
    ##    wrong/non-passwordless account -- dying ONCE here is what stops the probe from being retyped
    ##    as a password every interval (pam_faillock would lock the account);
    ##  - `login incorrect` (a rejected / wrong-role login) -> die.
-   ## The password PROMPT is matched PER-LINE, anchored to the colon at END-OF-LINE: a line whose
-   ## `password:` is followed only by non-alphanumerics (spaces, a cursor glyph `_`/`|`) to the line
-   ## end. This (a) never matches the Kicksecure /etc/issue BANNER prose "Default password: No
-   ## password required." (alphanumerics follow the colon), which is append-only on screen until the
-   ## probe's `clear`; and (b) still catches a real `Password:` prompt even when a kernel/audit line
-   ## or a stray cursor prints BELOW it on its own line -- matching only the bottom line would MISS
-   ## that and spam the probe into the prompt. Tolerates OCR noise: a split "pass word" and a space
-   ## before the colon ("Password :"). Missing a real prompt would retype the probe as a password
-   ## every poll -- the exact pam_faillock lockout this guard exists to prevent.
+   ## The password PROMPT is discriminated from the Kicksecure/Whonix /etc/issue BANNER PER-LINE: the
+   ## ONLY banner line carrying a "password:" token is "Default password: No password required.", so a
+   ## real PAM prompt is any line with a "password:" token that is NOT the "default password" banner
+   ## line. This beats a positional/anchored match in BOTH directions: (a) it never false-aborts a
+   ## healthy passwordless login even when OCR SPLITS the banner so "Default password:" lands on its
+   ## own line (an end-of-line anchor matched exactly that); (b) it still catches a real "Password:"
+   ## prompt even when a concurrent kernel/audit printk writes INLINE after it ("Password: [..audit..]"
+   ## -- login emits no trailing newline, so the cursor stays on the prompt line) or a cursor glyph
+   ## trails it (no end-anchor to miss). Per-LINE, not whole-screen: the append-only banner and a real
+   ## prompt coexist until the probe's `clear`, so excluding the whole screen on the banner would
+   ## fail-OPEN on a real prompt below it. Tolerates OCR noise: a split "pass word", a space before the
+   ## colon ("Password :"). Missing a real prompt would retype the probe as a password every poll --
+   ## the exact pam_faillock lockout this guard exists to prevent.
    ## The failure-screen abort regex and the shell-ready MARKER are matched on the FULL text (neither
    ## occurs in the banner), so a marker that scrolls above a fresh prompt is still seen.
    ## Otherwise fire the self-clearing probe (its `clear` wipes the banner + stale getty text) and look
@@ -182,13 +186,16 @@ console_login() {
    ## domain + overlay per run -- no persistent console, so no prior-invocation leftover shell) and a
    ## passwordless boot-role account. It does not implement serialdrive.py's leftover-shell exit +
    ## re-login recovery (unreachable here); any unexpected prompt is a fail-closed die, never a guess.
+   local pw_prompt
    while [ "${SECONDS}" -lt "${deadline}" ]; do
       gui_dpms_wake || true
       text="$(gui_ocr)"
       [[ "${text,,}" =~ ${abort} ]] && die "${FAIL_RC}" "console login as '${account}': guest reached a failure screen -- ${text}"
-      ## here-string (not `printf | grep`): a `grep -q` that closes the pipe early would SIGPIPE the
-      ## printf and, under pipefail, mask a MATCH as a non-zero pipeline -> the die would not fire.
-      grep --quiet --extended-regexp 'pass[[:space:]]?word[[:space:]]*:[^[:alnum:]]*$' <<< "${text,,}" && die "${FAIL_RC}" "console login as '${account}': a password prompt appeared, but this lane's account must be passwordless (wrong account/role)"
+      ## Command substitution (NOT `grep -q`): a pipe-closing `-q` would SIGPIPE the upstream grep and,
+      ## under pipefail, mask a MATCH as a non-zero pipeline -> the die would not fire. `|| true`
+      ## absorbs grep's exit-1-on-no-match; a non-empty capture means a real (non-banner) prompt line.
+      pw_prompt="$(printf '%s\n' "${text,,}" | grep --extended-regexp 'pass[[:space:]]?word[[:space:]]*:' | grep --invert-match --extended-regexp 'default[[:space:]]+pass[[:space:]]?word' || true)"
+      [ -n "${pw_prompt}" ] && die "${FAIL_RC}" "console login as '${account}': a password prompt appeared, but this lane's account must be passwordless (wrong account/role)"
       [[ "${text,,}" =~ login[[:space:]]incorrect ]] && die "${FAIL_RC}" "console login as '${account}': login rejected (wrong role, or the account is not passwordless)"
       [[ "${text,,}" =~ dmloginreadymark ]] && return 0
       printf '%s' "L=LOGINREADY; clear; echo DM\${L}MARK" | "${GUESTCTL}" "${vm}" type-stdin >/dev/null 2>&1 || true

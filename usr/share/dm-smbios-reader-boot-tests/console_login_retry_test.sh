@@ -265,5 +265,47 @@ probe_count="$(cat -- "${probes}")"
 assert "password-below-trailing-line: a Password: prompt with a kernel line below it still aborts" test "${rc}" -eq 5
 assert "password-below-trailing-line: the probe is NEVER typed (no pam_faillock spam)" test "${probe_count}" -eq 0
 
+## ------------------------------------------------------------------------------------------------
+## Scenario B8 -- `login` prints "Password: " with NO trailing newline, so a concurrent kernel/audit
+## printk writes INLINE on the SAME line after the colon ("Password: [..audit..]"). An end-of-line
+## anchor (text-after-colon rejected) MISSES it and spams the probe; the banner discriminator catches
+## it (the line carries a non-"default" password: token). Canary-RED against an end-anchored match.
+reset_state
+gui_ocr() {
+   if [ ! -e "${acct}" ]; then
+      printf '%s\n' 'localhost login:'
+   else
+      printf '%s\n' 'localhost login: user' 'Password: [   18.420102] audit: type=1100 pid=512 res=success'
+   fi
+}
+rc=0
+( console_login user ) >/dev/null 2>&1 || rc=$?
+probe_count="$(cat -- "${probes}")"
+assert "password-inline-kernel: a Password: prompt with inline kernel output still aborts" test "${rc}" -eq 5
+assert "password-inline-kernel: the probe is NEVER typed (no pam_faillock spam)" test "${probe_count}" -eq 0
+
+## ------------------------------------------------------------------------------------------------
+## Scenario B9 -- OCR SPLITS the banner so "Default password:" lands on its OWN line (the "No password
+## required." wraps to the next line). An end-of-line anchor matches "default password:" (nothing after
+## the colon) and FALSE-ABORTS a healthy passwordless login; the discriminator excludes the "default
+## password" banner line. Canary-RED against the end-anchored match.
+reset_state
+gui_ocr() {
+   local n
+   if [ ! -e "${acct}" ]; then
+      printf '%s\n' 'welcome to kicksecure (tm)' 'default password:' 'no password required. (passwordless login.)' 'localhost login:'
+      return 0
+   fi
+   n="$(cat -- "${probes}")"
+   if [ "${n}" -ge 2 ]; then
+      printf '%s\n' 'DMLOGINREADYMARK' 'user@host:~$'
+   else
+      printf '%s\n' 'default password:' 'no password required.' 'localhost login: user' 'user@host:~$'
+   fi
+}
+rc=0
+( console_login user ) >/dev/null 2>&1 || rc=$?
+assert "banner-split: an OCR-split 'Default password:' own-line banner does NOT false-abort a passwordless login" test "${rc}" -eq 0
+
 [ "${fail}" -eq 0 ] || exit 1
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
