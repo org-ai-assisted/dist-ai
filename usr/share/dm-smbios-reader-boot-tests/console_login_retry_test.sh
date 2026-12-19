@@ -206,6 +206,22 @@ rc=0
 assert "banner-prose: a 'Default password:' login banner above a passwordless prompt does NOT false-abort" test "${rc}" -eq 0
 
 ## ------------------------------------------------------------------------------------------------
+## Scenario B5 -- an ALREADY-logged-in shell shows the post-login `Last login:` MOTD, which carries the
+## "login:" SUBSTRING but is NOT a fresh getty prompt. console_login must NOT mistake it for a prompt
+## and submit the account into that shell (grok/codex worst case: submits into a sysmaint shell -> the
+## release-check battery runs as the wrong role). Canary-RED against the pre-fix bare-substring match:
+## it set seen_login on the "login:" inside "Last login:" and submitted the account; the fix strips the
+## MOTD first, so phase 1 finds no real prompt, never submits, and times out fail-closed.
+reset_state
+gui_ocr() {
+   printf '%s\n' 'last login: sat dec 19 12:00:00 on tty1' 'user@host:~$'
+}
+rc=0
+( console_login user ) >/dev/null 2>&1 || rc=$?
+assert "last-login-motd: a 'Last login:' MOTD is NOT mistaken for a getty prompt (account never submitted)" test ! -e "${acct}"
+assert "last-login-motd: console_login dies FAIL_RC when no real login prompt ever appears" test "${rc}" -eq 5
+
+## ------------------------------------------------------------------------------------------------
 ## Scenario B5 -- the banner prose "Default password: No password required." is the BOTTOM non-blank
 ## line at OCR time (prompt not yet redrawn). The password match is anchored to a prompt (line ENDS
 ## at the colon), so text after the colon is NOT a password prompt and must NOT abort a passwordless

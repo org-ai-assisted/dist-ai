@@ -140,12 +140,20 @@ console_login() {
 
    ## Phase 1: wait for the getty login prompt (a late prompt on a slow boot is caught here, not
    ## mistaken for a dead console). A sulogin/emergency failure screen aborts immediately.
-   local seen_login=0
+   local seen_login=0 prompt_text
    while [ "${SECONDS}" -lt "${deadline}" ]; do
       gui_dpms_wake || true
       text="$(gui_ocr)"
       [[ "${text,,}" =~ ${abort} ]] && die "${FAIL_RC}" "console login as '${account}': guest reached a failure screen -- ${text}"
-      if [[ "${text,,}" =~ log[[:space:]]?in: ]]; then
+      ## Strip the post-login `Last login:` MOTD before the prompt test: it carries the "login:"
+      ## substring, so against an ALREADY-logged-in shell (out of the fresh-boot scope below) a bare
+      ## substring match would false-fire -> phase 2 submits the account INTO that shell / wrong role.
+      ## Removing both OCR spellings leaves only a REAL getty `login:` prompt to match -- OCR-robust
+      ## (no end-anchor, which splits like the phase-3 password match warns against).
+      prompt_text="${text,,}"
+      prompt_text="${prompt_text//last login:/}"
+      prompt_text="${prompt_text//last log in:/}"
+      if [[ "${prompt_text}" =~ log[[:space:]]?in: ]]; then
          seen_login=1
          break
       fi
