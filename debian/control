@@ -99,6 +99,9 @@ Depends: ${misc:Depends},
  procps,
  shellcheck (>= 0.10.0),
  shfmt,
+## zsh: the guest login shell (grml-zsh) the kvm-exec-local execution-proof lane
+## (private-ai-config-tests) drives to prove the typed serial line runs byte-exact.
+ zsh,
  libxml2-utils,
  pre-commit-hooks,
  genmkfile,
