@@ -376,6 +376,38 @@ qubes_ingest_install_kernel_grub() {
       --no-install-recommends install "${kpkgs[@]}"
 }
 
+## FAST ITERATION: install local .deb(s) into the mounted template rootfs before finalize, so a fixed
+## package (e.g. a systemcheck fix the template's upstream-pinned build lacks) can be boot-tested
+## WITHOUT a full template rebuild -- the qubes analogue of dm-upgrade-from-local-repository. Opt-in
+## (empty default = no change). The chroot + api fs from qubes_ingest_mount are still live here, and
+## it runs AFTER the kernel/grub install so dpkg's trigger/man-db runs behave as in a real upgrade.
+## dpkg --install (not apt): the injected package is an UPGRADE of one already present, deps
+## unchanged -- a dep change needs a real rebuild anyway, so no mirror resolution. --force-downgrade
+## lets a fork build whose version is <= the pinned one still apply. Injected files are removed after
+## so they never ship in the booted image. This tests a DELIBERATELY-modified template -- a real
+## green still needs a rebuilt template; this only shortens the fix->observe loop.
+##   $1 MNT   $2.. DEB paths (host-side, absolute, readable)
+qubes_ingest_inject_debs() {
+   local mnt="$1"
+   shift
+   [ "$#" -gt 0 ] || return 0
+   local stage_rel=/var/tmp/qubes-ingest-inject
+   mkdir --parents -- "${mnt}${stage_rel}"
+   local deb names=""
+   for deb in "$@"; do
+      if [ ! -f "${deb}" ]; then
+         printf '%s\n' "qubes_ingest_inject_debs: no such .deb: ${deb}" >&2
+         return 2
+      fi
+      cp -- "${deb}" "${mnt}${stage_rel}/"
+      names="${names} ${stage_rel}/$(basename -- "${deb}")"
+   done
+   # shellcheck disable=SC2086  ## names is an intentional space-split list of in-chroot paths
+   "${CHROOT:-chroot}" "${mnt}" env TMPDIR=/tmp DEBIAN_FRONTEND=noninteractive \
+      APT_LISTCHANGES_FRONTEND=none dpkg --install --force-downgrade ${names}
+   safe-rm --recursive --force -- "${mnt}${stage_rel}"
+}
+
 ## Generate grub.cfg (root=UUID) and install the bootloader core (coupling 3). BIOS writes core.img
 ## to the BIOS-boot partition on LOOP; UEFI installs removable to the ESP.
 ##   $1 MNT   $2 FIRMWARE bios|uefi   $3 LOOP
