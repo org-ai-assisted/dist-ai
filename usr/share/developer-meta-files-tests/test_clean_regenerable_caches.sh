@@ -211,7 +211,7 @@ helper_source_safe() {
 ## run regardless -- an early `exit 77` here once aborted the whole test in a standalone
 ## checkout, SILENTLY skipping every one of them.
 run_wiring_sub_check() {
-  local wire_stub_bin wire_rec wire_src
+  local wire_stub_bin wire_rec wire_src wire_rc
   wire_stub_bin="${work}/stubbin"
   wire_rec="${work}/clean-invocations"
   mkdir --parents -- "${wire_stub_bin}"
@@ -289,14 +289,28 @@ UNI
 
     ## The content gate guards only what gets committed/pushed. A branch-switch
     ## target just runs 'git switch'/'git branch' and touches no working-tree
-    ## content, so check_prerequisites must SKIP the whole gate -- the cleaner is
-    ## NOT invoked. RED on the old code, which invoked it for every target.
+    ## content, so check_prerequisites must SKIP the whole gate (return 0) WITHOUT
+    ## invoking the cleaner. RED on the old code, which invoked it for every target.
+    ## Capture the rc: an empty recorder ALONE cannot tell a clean skip from an
+    ## early abort (exit 1) before the cleaner -- only rc 0 AND empty proves the skip.
     printf '%s' '' > "${wire_rec}"
-    run_wire_check pkg_git_branch_checkout_master >/dev/null 2>&1 || true
-    if [ ! -s "${wire_rec}" ]; then
-      pass "WIRING: check_prerequisites SKIPS the cleaner for a branch-switch target (behavioral)"
+    wire_rc=0
+    run_wire_check pkg_git_branch_checkout_master >/dev/null 2>&1 || wire_rc=$?
+    if [ "${wire_rc}" -eq 0 ] && [ ! -s "${wire_rec}" ]; then
+      pass "WIRING: check_prerequisites SKIPS the cleaner for a branch-switch target (rc 0, not invoked)"
     else
-      fail "WIRING: cleaner invoked for a branch-switch target, should skip (recorded: '$(cat -- "${wire_rec}" 2>/dev/null)')"
+      fail "WIRING: branch-switch target did not cleanly skip the cleaner (rc=${wire_rc}, recorded: '$(cat -- "${wire_rec}" 2>/dev/null)')"
+    fi
+
+    ## Positive control: the skip must be SPECIFIC to branch-switch targets. A
+    ## non-branch-switch, non-empty target must STILL invoke the cleaner, so an
+    ## over-broad skip ('return 0 for any non-empty parsed_target') is caught.
+    printf '%s' '' > "${wire_rec}"
+    run_wire_check pkg_git_commit_all >/dev/null 2>&1 || true
+    if [ -s "${wire_rec}" ] && ! grep --quiet -- '--dry-run' "${wire_rec}"; then
+      pass "WIRING: cleaner STILL invoked for a non-branch-switch target (skip is specific)"
+    else
+      fail "WIRING: cleaner not invoked for a non-branch-switch target, over-broad skip? (recorded: '$(cat -- "${wire_rec}" 2>/dev/null)')"
     fi
   else
     case "${helper_safety}" in
@@ -503,24 +517,31 @@ check "G: the newline cache dir was removed" \
   "$(dir_state "${weird}/__pycache__")" "gone"
 safe-rm --recursive --force -- "${gtree}"
 
-## Phase J: '.git' trees are PRUNED, not descended. A cache-named dir INSIDE a
-## '.git' tree is git's own regenerable state (never source cruft) and MUST
-## survive; discovery must also never stat the tens of thousands of loose objects
-## a '.git' tree holds (the '-not -ipath' antipattern walked them all). Proven by
-## a '__pycache__' placed under '.git/' that is left untouched while a real source
-## cache beside it is removed.
+## Phase J: '.git' trees are pruned at ANY depth, so a cache-named dir inside a
+## '.git' tree (git's own regenerable state, never source cruft) survives while a
+## real source cache beside it is removed. This is an INVARIANT guard, NOT a
+## prune-vs-'-not -ipath' discriminator: both implementations leave identical
+## file state (the old walk filtered '.git' paths out AFTER descending), so a
+## file-state assertion cannot prove non-descent. It guards against a future
+## change that drops '.git' handling, or prunes only the TOP-LEVEL '.git' and so
+## deletes a cache under a nested '.git' -- hence the second, nested fixture.
 jtree="$(mktemp --directory)"
 git -C "${jtree}" init --quiet
 git -C "${jtree}" config user.email t@t
 git -C "${jtree}" config user.name t
 mkdir --parents -- "${jtree}/.git/__pycache__"
 printf '%s' 'gitstate' > "${jtree}/.git/__pycache__/decoy.pyc"
+## A '.git' dir BELOW the top level: a top-level-only prune would delete this.
+mkdir --parents -- "${jtree}/vendor/lib/.git/__pycache__"
+printf '%s' 'nested' > "${jtree}/vendor/lib/.git/__pycache__/decoy.pyc"
 mkdir --parents -- "${jtree}/src/__pycache__"
 printf '%s' 'x' > "${jtree}/src/__pycache__/real.pyc"
 run -- "${jtree}"
 check "J: '.git'-pruned run exit 0" "${RC}" "0"
-check "J: cache INSIDE .git SURVIVES (pruned, not descended)" \
+check "J: cache inside top-level .git SURVIVES" \
   "$(dir_state "${jtree}/.git/__pycache__")" "present"
+check "J: cache inside a NESTED .git SURVIVES (prune at any depth)" \
+  "$(dir_state "${jtree}/vendor/lib/.git/__pycache__")" "present"
 check "J: real source cache beside .git was removed" \
   "$(dir_state "${jtree}/src/__pycache__")" "gone"
 safe-rm --recursive --force -- "${jtree}"
