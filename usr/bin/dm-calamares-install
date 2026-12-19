@@ -134,6 +134,9 @@ firmware_evidence_file=""
 keep_failed="false"
 ## Set true once THIS run starts the VM, so the exit trap powers off only our VM.
 vm_started="false"
+## (kvm) Set true once THIS run qemu-img-creates the target disk, so the exit trap removes on failure
+## only a disk WE created -- never a same-named disk a previous run left.
+kvm_disk_created="false"
 ## Which LIVE GRUB entry to install from. Both provide install-host root; only
 ## these two can install (USER Session refuses -- no root). GRUB live menu order:
 ## USER(0), SYSMAINT(1), UNRESTRICTED(2) -> Down-count from the top.
@@ -193,6 +196,18 @@ resolve_backend() {
       kvm)
          [ -n "${GUESTCTL_ENV}" ] || GUESTCTL='kvm-ctl-local'
          [ -n "${VBOX_EXEC_LOCAL_ENV}" ] || VBOX_EXEC_LOCAL='kvm-exec-local'
+         ## Reject options the OCR-only KVM lane cannot honour, fail-closed BEFORE any destructive
+         ## setup, so a caller never gets a PASS without the requested behaviour:
+         ##  - --reinstall: kvm_build_install_domain always recreates a blank target, so it would
+         ##    silently DELETE the --disk and install fresh -- a reinstall-over-LUKS test would become
+         ##    a first install. (No disk reuse on this lane.)
+         ##  - --pre-install-push/--pre-install-cmd: need an in-guest exec channel, which the native-KVM
+         ##    release-image lane does not have (agentless, OCR-only).
+         [ "${reinstall}" != 'true' ] \
+            || die "${SETUP_RC}" "kvm: --reinstall is unsupported (the lane installs fresh and cannot reuse a disk)"
+         if [ "${#pre_install_push[@]}" -ne 0 ] || [ "${#pre_install_cmd[@]}" -ne 0 ]; then
+            die "${SETUP_RC}" "kvm: --pre-install-push/--pre-install-cmd need an in-guest exec channel the OCR-only KVM lane lacks"
+         fi
          ;;
       *)
          die "${SETUP_RC}" "--target must be virtualbox|kvm, got '${target}' (DM_CALAMARES_INSTALL_TARGET?)"
@@ -1422,12 +1437,16 @@ mok_host_enroll() {
    # shellcheck disable=SC2174
    mkdir --parents --mode=0700 -- "${req_dir}"
    printf '%s' "${disk}" > "${req_dir}/disk"
+   ## Write format=vdi EXPLICITLY (the VBox disk), not relying on the wrapper's absent->vdi default: the
+   ## req dir is SHARED with the KVM producer (writes qcow2), so a stale format file from a crashed KVM
+   ## run would otherwise make the wrapper read this .vdi as qcow2. Clearing it below closes the leak.
+   printf '%s' 'vdi' > "${req_dir}/format"
    cp --force -- "${passphrase_file}" "${req_dir}/passphrase"
-   chmod 0600 -- "${req_dir}/disk" "${req_dir}/passphrase"
+   chmod 0600 -- "${req_dir}/disk" "${req_dir}/format" "${req_dir}/passphrase"
    leaprun vbox-disk-extract-mok > "${der}" \
-      || { safe-rm --force -- "${req_dir}/disk" "${req_dir}/passphrase" 2>/dev/null || true
+      || { safe-rm --force -- "${req_dir}/disk" "${req_dir}/format" "${req_dir}/passphrase" 2>/dev/null || true
            die "${FAIL_RC}" "could not read /var/lib/dkms/mok.pub off the installed disk via the 'vbox-disk-extract-mok' privleap action (did the MOK module run during install? is the action installed and the runner in vboxusers?)"; }
-   safe-rm --force -- "${req_dir}/disk" "${req_dir}/passphrase" 2>/dev/null || true
+   safe-rm --force -- "${req_dir}/disk" "${req_dir}/format" "${req_dir}/passphrase" 2>/dev/null || true
    [ -s "${der}" ] || die "${FAIL_RC}" "extracted MOK cert '${der}' is empty"
    uuid="$(uuidgen)"
    vbox_config_retry modifynvram "${vm}" enrollmok --mok="${der}" --owner-uuid="${uuid}" \
@@ -2097,7 +2116,7 @@ kvm_snap() {
    "${GUESTCTL}" "${vm}" shot "${out}" >/dev/null 2>&1 || true
 }
 
-## Define + START the fresh install domain: a blank LUKS target (bus=sata) + the installer ISO as a
+## Define + START the fresh install domain: a blank LUKS target (bus=virtio) + the installer ISO as a
 ## cdrom, firmware per --firmware. efi/efi-secureboot boot the no-SB setup-mode OVMF for the INSTALL
 ## phase (SB enforcement is added later, offline, for the installed efi-secureboot boot only -- the
 ## live ISO's unsigned modules must load now). virt-install --noautoconsole returns once started.
@@ -2112,6 +2131,8 @@ kvm_build_install_domain() {
    safe-rm --force -- "${disk}" 2>/dev/null || true
    "${QEMU_IMG}" create -f qcow2 "${disk}" "${DM_CALAMARES_KVM_DISK_SIZE:-25G}" >/dev/null \
       || die "${FAIL_RC}" "qemu-img create of the install target '${disk}' failed"
+   ## We now own this disk -- the exit trap removes it on a non-kept failure (never a prior run's disk).
+   kvm_disk_created="true"
    local -a vi=(
       --connect "${LIBVIRT_DEFAULT_URI}"
       --name "${vm}"
@@ -2151,6 +2172,9 @@ kvm_build_install_domain() {
    printf '%s\n' "${me}: kvm: define + start install domain '${vm}' (firmware=${firmware})"
    "${VIRT_INSTALL}" "${vi[@]}" >/dev/null \
       || die "${FAIL_RC}" "virt-install failed to define/start the install domain '${vm}'"
+   ## Domain is now defined + running -- the exit trap may reap it (gated on this flag), so set it HERE
+   ## (not after the function returns) to close the window where a start succeeded but the flag is unset.
+   vm_started="true"
 }
 
 ## Poll for the GRUB menu, then select the UNRESTRICTED live entry (live_downs down-presses) so
@@ -2176,29 +2200,42 @@ kvm_select_grub_entry() {
    die "${FAIL_RC}" "GRUB menu not detected (kvm)"
 }
 
-## The Kicksecure LIVE ISO boots every session to a console-login GREETER -- on KVM there is NO
+## The Kicksecure LIVE ISO boots every session to a wlgreet (greetd) GREETER -- on KVM there is NO
 ## autologin (unlike VBox, which drops straight into the Wayland desktop). Reaching the LXQt desktop
-## needs ONE login: wait for the greeter, then type the live account on its FRESH keyboard focus and
-## submit. CRITICAL: no Ctrl+C / click / other nudge first -- those are text-getty idioms that DROP
-## focus on this graphical greeter (empirically: the typed account then never registers). account is
-## live_account (the account the chosen live session logs in as -- 'user' for unrestricted).
+## needs ONE login as the live account ('user' for unrestricted). Two empirical constraints, both
+## proven repeatedly on OVH, shape this:
+##  - Match the GREETER, not the boot spew. The greetd setup log prints "account 'sysmaint' autologin:
+##    'yes'" and a `Last login:` MOTD may persist -- both carry a "login:" SUBSTRING. Strip them before
+##    the prompt test, or Phase 1 fires on the console BEFORE the greeter paints, types the account into
+##    the void, and times out on a desktop that never comes. Match the bare `username` field token.
+##  - Type with MINIMAL latency after the confirming frame. wlgreet keyboard focus is time-sensitive: a
+##    settle sleep or an extra framebuffer grab BETWEEN confirming the greeter and typing pushes the
+##    keystroke past its focus window and the login is silently REJECTED (the account echoes into the
+##    field but Enter resets to an empty prompt). So type the instant the prompt is confirmed, snap
+##    AFTER (a single post-type grab is harmless), then submit. A fixed pre-type sleep is NOT reliable:
+##    boot time varies (install domain I/O), so the greeter is not up at a fixed offset -- poll for it.
 kvm_greeter_login() {
-   local account="$1"
+   local account="$1" deadline text='' prompt_text=''
    printf '%s\n' "${me}: kvm: log in at the live wlgreet greeter as '${account}'"
-   ## DO NOT OCR-poll for the greeter here. wlgreet's keyboard focus is time-sensitive: the repeated
-   ## framebuffer grabs + poll latency push the FIRST keystroke past its focus window, and the login is
-   ## then silently REJECTED (the typed account echoes into the field but Enter resets to an empty
-   ## prompt -- empirically 0/N with polling vs 3/3 with a fixed settle then immediate type). So settle a
-   ## FIXED interval (greeter paints ~20s after the GRUB pick) and type straight away. Polling is safe
-   ## only AFTER login, on the desktop (gui_wait_for below) -- there is no greeter focus left to lose.
-   sleep "${DM_CALAMARES_KVM_GREETER_WAIT:-25}"
-   printf '%s' "${account}" | "${GUESTCTL}" "${vm}" type-stdin >/dev/null
-   sleep 1
-   ## Snap the greeter WITH the account typed (a single grab here is proven harmless), then submit.
-   kvm_snap 22 live-greeter
-   gui_press_enter
-   ## Wait for the painted LXQt desktop (its launcher / panel icons) before launching Calamares.
-   gui_wait_for 'install to hard|computer|trash' 180 'live LXQt desktop (post-login)'
+   deadline=$(( SECONDS + 180 ))
+   while [ "${SECONDS}" -lt "${deadline}" ]; do
+      text="$(gui_ocr)"
+      prompt_text="${text,,}"
+      prompt_text="${prompt_text//autologin:/}"
+      prompt_text="${prompt_text//last login:/}"
+      if [[ "${prompt_text}" =~ username|log[[:space:]]?in: ]]; then
+         ## Confirmed -- type + submit NOW (no settle, no pre-type grab), snap after.
+         printf '%s' "${account}" | "${GUESTCTL}" "${vm}" type-stdin >/dev/null
+         sleep 1
+         kvm_snap 22 live-greeter
+         gui_press_enter
+         ## Polling is safe here (post-login, on the desktop -- no greeter focus left to lose).
+         gui_wait_for 'install to hard|computer|trash' 180 'live LXQt desktop (post-login)'
+         return 0
+      fi
+      sleep 2
+   done
+   die "${FAIL_RC}" "kvm: live greeter prompt never appeared"
 }
 
 ## Open a terminal on the live desktop (Ctrl+Alt+T) and launch install-host. OCR-only lane: there is
@@ -2374,13 +2411,38 @@ kvm_on_exit() {
       fi
    fi
    if [ "${vm_started}" = 'true' ] && [ "${rc}" -ne 0 ] && [ "${keep_failed}" = 'true' ]; then
-      printf '%s\n' "${me}: kvm: kept FAILED domain '${vm}' for inspection (--keep-failed; user-mode NAT, outbound-only)" >&2
-      return
+      ## Mirror the VBox keep-failed path: a kept domain with live NAT could break a leak lane's
+      ## one-networked-VM exclusivity once dm-vm-lock releases. Disconnect EVERY iface; if any cannot be
+      ## unplugged (e.g. user-mode net has no host link to down), POWER OFF instead (fail-closed) rather
+      ## than leave it networked. Either way the domain stays DEFINED + its disk intact for inspection.
+      local mac unplugged='true'
+      local -a macs=()
+      mapfile -t macs < <(virsh_session domiflist "${vm}" 2>/dev/null | awk 'NR>2 && $5 ~ /:/ {print $5}')
+      [ "${#macs[@]}" -gt 0 ] || unplugged='false'
+      for mac in "${macs[@]}"; do
+         virsh_session domif-setlink "${vm}" "${mac}" down >/dev/null 2>&1 || unplugged='false'
+      done
+      if [ "${unplugged}" = 'true' ]; then
+         printf '%s\n' "${me}: kvm: kept FAILED domain '${vm}' for inspection, every iface unplugged (--keep-failed)" >&2
+         return
+      fi
+      virsh_session destroy "${vm}" >/dev/null 2>&1 || true
+      printf '%s\n' "${me}: kvm: could not unplug every iface of FAILED '${vm}'; powered it off (not left networked)" >&2
+   elif [ "${vm_started}" = 'true' ]; then
+      ## Power off. PASS: leave DEFINED (dm-release-run dumpxml + operator inspection, VBox parity).
+      ## FAILURE (non-kept): also undefine. Only ever this run's own domain (gated on vm_started).
+      virsh_session destroy "${vm}" >/dev/null 2>&1 || true
+      if [ "${rc}" -ne 0 ]; then
+         virsh_session undefine "${vm}" --nvram >/dev/null 2>&1 || true
+      fi
    fi
-   virsh_session destroy "${vm}" >/dev/null 2>&1 || true
-   if [ "${rc}" -ne 0 ]; then
-      virsh_session undefine "${vm}" --nvram >/dev/null 2>&1 || true
-      safe-rm --force -- "${cache}/${vm}.qcow2" "${cache}/${vm}-sb-vars.fd" 2>/dev/null || true
+   ## Remove ONLY artifacts THIS run created -- never a prior run's same-named disk: the target disk if
+   ## we qemu-img-created it, plus our per-domain SB varstore -- on a non-kept FAILURE only.
+   if [ "${rc}" -ne 0 ] && [ "${keep_failed}" != 'true' ]; then
+      if [ "${kvm_disk_created}" = 'true' ]; then
+         safe-rm --force -- "${disk}" 2>/dev/null || true
+      fi
+      safe-rm --force -- "${cache}/${vm}-sb-vars.fd" 2>/dev/null || true
    fi
 }
 
@@ -2391,9 +2453,8 @@ kvm_install_main() {
    story_capture='framebuffer'
 
    printf '%s\n' "${me}: build + boot install session (kvm)"
+   ## kvm_build_install_domain sets vm_started once virt-install has defined + STARTED the domain.
    kvm_build_install_domain
-   ## virt-install --noautoconsole has defined + STARTED the domain.
-   vm_started="true"
    kvm_snap 11 firmware-logo
    kvm_select_grub_entry
 
