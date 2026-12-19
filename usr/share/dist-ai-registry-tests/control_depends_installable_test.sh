@@ -81,10 +81,32 @@ fail() {
    printf '%s\n' "FAIL: $1"
 }
 
+## Extract the Depends+Pre-Depends FIELD VALUE from a control file. dpkg strips any line
+## whose FIRST char is '#' BEFORE parsing (comments are valid in debian/control), so a
+## documentation comment sitting between dependency lines -- e.g. a '## zsh: ...' note --
+## must be removed first or grep-dctrl folds its words into the field and they reach apt as
+## bogus package names ("Unable to locate package ##"). sed drops the comment lines dpkg
+## itself would; grep-dctrl still does the RFC822 field parse (no hand-rolled parser).
+raw_depends_of() {
+   sed -E '/^#/d' -- "$1" | grep-dctrl --show-field=Depends,Pre-Depends --no-field-names ''
+}
+
+## Reduce a raw Depends value to a space-separated list of bare package names. Strip, in
+## order: commas, version '(...)', arch-restriction '[...]', substvars '${...}', and the
+## multiarch ':qualifier' suffix (python3:any) -- the same shape deb-run-dep hands to apt.
+## Continuation lines are joined FIRST (tr '\n') so a version '(...)' folded across a line
+## boundary is stripped as one by the line-oriented sed.
+depends_names_of() {
+   printf '%s' "$1" \
+      | tr '\n' ' ' \
+      | sed -e 's/,/ /g' -e 's/([^)]*)//g' -e 's/\[[^]]*\]//g' -e 's/${[^}]*}//g' -e 's/:[a-z0-9-]*//g' \
+      | tr -s ' ' ' '
+}
+
 ## BOTH Depends AND Pre-Depends: a non-installable name in either makes the .deb
 ## uninstallable, so both must clear these checks -- omitting Pre-Depends would be a
 ## FALSE GREEN (a bad Pre-Depends passing) of exactly the class this test catches.
-raw_depends="$(grep-dctrl --show-field=Depends,Pre-Depends --no-field-names '' "${control}")"
+raw_depends="$( raw_depends_of "${control}" )"
 
 ## --- Alternatives: no '|' in Depends ---
 ## here-string, not a pipe: a quiet grep on the reading end of a pipe is R-161.
@@ -94,16 +116,7 @@ else
    pass "Depends has no '|' alternative"
 fi
 
-## Package-name list. Strip, in order: commas, version '(...)', arch-restriction
-## '[...]', substvars '${...}', and the multiarch ':qualifier' suffix (python3:any),
-## so both the well-formed check and the candidate lookup see the bare name -- the
-## same shape deb-run-dep hands to apt.
-## Join continuation lines FIRST (tr '\n'), so a version '(...)' folded across a line
-## boundary is stripped as one by the line-oriented sed.
-depends_names="$(printf '%s' "${raw_depends}" \
-   | tr '\n' ' ' \
-   | sed -e 's/,/ /g' -e 's/([^)]*)//g' -e 's/\[[^]]*\]//g' -e 's/${[^}]*}//g' -e 's/:[a-z0-9-]*//g' \
-   | tr -s ' ' ' ')"
+depends_names="$( depends_names_of "${raw_depends}" )"
 
 ## --- Denylist ---
 deny_hit=''
@@ -140,6 +153,40 @@ if [ -z "${malformed}" ]; then
    pass 'every Depends name is a well-formed Debian package name'
 else
    fail "Depends has a malformed package name: '${malformed}'"
+fi
+
+## --- Regression: a '#' comment line inside Depends must not leak as package names ---
+## debian/control legitimately carries '## ...' documentation lines between dependency
+## entries; dpkg strips them before parsing. The extraction must do the same. CANARY:
+## without the sed-strip in raw_depends_of(), the comment's words ('##', 'zsh', 'guest',
+## 'shell') fold into the name list and reach apt as bogus packages.
+synth_raw="$( raw_depends_of <( printf '%s\n' \
+   'Package: x' \
+   'Depends: foo,' \
+   '## zsh the guest login shell note' \
+   ' qux,' ) )"
+synth_names=" $( depends_names_of "${synth_raw}" ) "
+synth_ok=1
+for want in foo qux; do
+   case "${synth_names}" in
+      *" ${want} "*)
+         ;;
+      *)
+         synth_ok=0
+         ;;
+   esac
+done
+for bad in '##' zsh guest shell; do
+   case "${synth_names}" in
+      *" ${bad} "*)
+         synth_ok=0
+         ;;
+   esac
+done
+if [ "${synth_ok}" -eq 1 ]; then
+   pass "a '#' comment line in Depends is stripped, not parsed as package names"
+else
+   fail "a '#' comment in Depends leaked into the name list / real names lost: '${synth_names}'"
 fi
 
 ## --- The declared set installs together (REQUIRED, never a silent green) ---
