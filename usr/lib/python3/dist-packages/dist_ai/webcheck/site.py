@@ -2156,9 +2156,13 @@ def _asset_referenced(basename, corpus):
     ## delimiter masks a genuinely orphaned suffix (orphan amd64__x.webp hidden by nightly:amd64__x.webp).
     if _referenced(basename, corpus):
         return True
-    ## quote() raises UnicodeEncodeError on a surrogateescaped (non-UTF-8) filename os.walk() yields; a
-    ## stray such name must NOT crash the whole audit -- fall back to the raw match (no percent-encoded
-    ## ref can target a non-UTF-8 basename anyway, so skipping the encoded probe loses no real coverage).
+    ## A non-UTF-8 (surrogateescaped) basename is an INVALID, non-compliant filename: os.walk() yields
+    ## it with a lone surrogate and quote() raises UnicodeEncodeError on it. We simply REJECT such a
+    ## file -- return "not referenced" so the orphan check FLAGS it; a non-compliant name has no place in
+    ## the published tree, and a gate failure is the correct outcome. NO gymnastics to make it match: do
+    ## NOT "fix" this by quoting with errors='surrogatepass'/'replace', by decoding the corpus, or by any
+    ## other name-normalising trick -- an invalid filename is a failure to reject, not a thing to resolve.
+    ## The try/except exists ONLY so one such name cannot crash the whole audit.
     try:
         encoded = urllib.parse.quote(basename, safe='')
     except UnicodeError:
