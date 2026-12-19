@@ -158,15 +158,27 @@ console_login() {
    gui_press_enter || true
    sleep 3
 
-   ## Phase 3: confirm a shell via the self-clearing probe; re-fire on a lost probe, bail on rejection
-   ## or a failure screen. `Last login:` in a success MOTD is NOT treated as a re-prompt (the marker,
-   ## not a `login:` substring, is the verdict), so the append-only getty line never loops this.
+   ## Phase 3: confirm a shell via the self-clearing probe. FAIL-CLOSED checks run BEFORE the success
+   ## marker so a frame carrying both the marker and a failure string can never read as success:
+   ##  - a sulogin/emergency failure screen -> die;
+   ##  - a `Password:` prompt (tesseract may split it) -> die: this lane's account is PASSWORDLESS, so
+   ##    a password prompt means a wrong/non-passwordless account -- dying ONCE here is what stops the
+   ##    probe from being retyped as a password every interval (pam_faillock would lock the account);
+   ##  - `login incorrect` (a rejected / wrong-role login) -> die.
+   ## Otherwise fire the self-clearing probe (its `clear` wipes the stale getty text) and look for its
+   ## marker; a probe swallowed by a slow login is simply re-fired next round. `Last login:` in a
+   ## success MOTD is NOT treated as a re-prompt (only the marker is the verdict).
+   ## SCOPE: console_login assumes a FRESH getty boot (the native-KVM release-image lane spins a new
+   ## domain + overlay per run -- no persistent console, so no prior-invocation leftover shell) and a
+   ## passwordless boot-role account. It does not implement serialdrive.py's leftover-shell exit +
+   ## re-login recovery (unreachable here); any unexpected prompt is a fail-closed die, never a guess.
    while [ "${SECONDS}" -lt "${deadline}" ]; do
       gui_dpms_wake || true
       text="$(gui_ocr)"
-      [[ "${text,,}" =~ dmloginreadymark ]] && return 0
       [[ "${text,,}" =~ ${abort} ]] && die "${FAIL_RC}" "console login as '${account}': guest reached a failure screen -- ${text}"
+      [[ "${text,,}" =~ pass[[:space:]]?word: ]] && die "${FAIL_RC}" "console login as '${account}': a password prompt appeared, but this lane's account must be passwordless (wrong account/role)"
       [[ "${text,,}" =~ login[[:space:]]incorrect ]] && die "${FAIL_RC}" "console login as '${account}': login rejected (wrong role, or the account is not passwordless)"
+      [[ "${text,,}" =~ dmloginreadymark ]] && return 0
       printf '%s' "L=LOGINREADY; clear; echo DM\${L}MARK" | "${GUESTCTL}" "${vm}" type-stdin >/dev/null 2>&1 || true
       gui_press_enter || true
       sleep 10

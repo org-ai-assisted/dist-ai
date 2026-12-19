@@ -163,5 +163,23 @@ probe_count="$(cat -- "${probes}")"
 assert "sulogin-abort: console_login dies FAIL_RC at a 'give root password for maintenance' prompt" test "${rc}" -eq 5
 assert "sulogin-abort: the probe is NEVER typed into the sulogin prompt" test "${probe_count}" -eq 0
 
+## ------------------------------------------------------------------------------------------------
+## Scenario B3 -- a plain `Password:` prompt (a non-passwordless / wrong-role account) MUST abort at
+## once, with the probe NEVER typed into it: this lane's account is passwordless, so a password
+## prompt is a failure, and retyping the probe as a password would trip pam_faillock (account lockout).
+reset_state
+gui_ocr() {
+   if [ ! -e "${acct}" ]; then
+      printf '%s\n' 'kicksecure gnu/linux login:'
+   else
+      printf '%s\n' 'login: user Password:'
+   fi
+}
+rc=0
+( console_login user ) >/dev/null 2>&1 || rc=$?
+probe_count="$(cat -- "${probes}")"
+assert "password-abort: console_login dies FAIL_RC at a plain Password: prompt" test "${rc}" -eq 5
+assert "password-abort: the probe is NEVER typed into the password prompt (no pam_faillock spam)" test "${probe_count}" -eq 0
+
 [ "${fail}" -eq 0 ] || exit 1
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
