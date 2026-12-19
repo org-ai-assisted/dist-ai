@@ -122,6 +122,62 @@ else
    fail "truncated row not handled: ${#rows2[@]} rows, stderr='$(cat -- "${err5}")'"
 fi
 
+## 6. FIFO sink must be SKIPPED, never block the harvest. CANARY: the pre-fix '[ -e ]'
+## admitted the fifo and 'read < fifo' hung until the per-suite timeout; here that shows as
+## the bounded 'timeout' killing the call (exit 124).
+fifodir="$( mktemp --directory )"
+printf '%s\n' "2000000${tab}real" >"${fifodir}/dist-ai-tests-all.alpha.casetimes"
+mkfifo "${fifodir}/dist-ai-tests-all.beta.casetimes"
+## A dedicated fixture (not an inline '-c' program): sources the lib and calls the function,
+## run under a bounded 'timeout' so a regression's blocking read cannot hang the suite.
+probe="${work}/fifo-probe.sh"
+cat >"${probe}" <<'PROBE'
+#!/bin/bash
+# shellcheck disable=SC1090
+. "${CASETIMES_LIB}"
+casetimes_slowest "${1}" 20
+PROBE
+chmod +x "${probe}"
+rc6=0
+out6="$( CASETIMES_LIB="${lib}" timeout --kill-after=5 5 bash "${probe}" "${fifodir}" 2>/dev/null )" || rc6=$?
+safe-rm --recursive --force -- "${fifodir}" || true
+if [ "${rc6}" -ne 124 ] && [[ "${out6}" == *'alpha :: real'* ]]; then
+   pass "fifo sink skipped, regular sink still rolled up (no block)"
+else
+   fail "fifo handling wrong: rc=${rc6}, out='${out6}'"
+fi
+
+## 7. LEADING-ZERO key is parsed as DECIMAL, not octal. CANARY: the pre-fix '$(( us/1000 ))'
+## read '0900000' as octal and errored 'value too great for base', aborting the rest.
+zdir="$( mktemp --directory )"
+printf '%s\n' "0900000${tab}padded" >"${zdir}/dist-ai-tests-all.alpha.casetimes"
+printf '%s\n' "1000${tab}fast" >>"${zdir}/dist-ai-tests-all.alpha.casetimes"
+err7="${zdir}/err"
+mapfile -t z7 < <( casetimes_slowest "${zdir}" 20 2>"${err7}" )
+err7_content="$( cat -- "${err7}" 2>/dev/null || true )"
+err7_empty=1
+[ -s "${err7}" ] && err7_empty=0
+safe-rm --recursive --force -- "${zdir}" || true
+if [ "${#z7[@]}" -eq 2 ] && [[ "${z7[0]-}" == *'900ms'*'alpha :: padded'* ]] && [ "${err7_empty}" -eq 1 ]; then
+   pass "leading-zero key parsed as decimal (900ms), no octal error"
+else
+   fail "leading-zero handling wrong: ${#z7[@]} rows, top='${z7[0]-}', stderr='${err7_content}'"
+fi
+
+## 8. SUCCESS EXIT when fewer rows than the limit. CANARY: without the explicit 'return 0'
+## the trailing '[ shown -ge limit ]' (false here) became the function's exit status (1),
+## failing a 'set -e' caller on a good run.
+rcdir="$( mktemp --directory )"
+printf '%s\n' "5000${tab}only" >"${rcdir}/dist-ai-tests-all.alpha.casetimes"
+rc8=0
+casetimes_slowest "${rcdir}" 20 >/dev/null 2>&1 || rc8=$?
+safe-rm --recursive --force -- "${rcdir}" || true
+if [ "${rc8}" -eq 0 ]; then
+   pass "returns 0 when rows < limit"
+else
+   fail "non-zero exit (${rc8}) on a good run with rows < limit"
+fi
+
 printf '%s\n' ""
 if [ "${failures}" -eq 0 ]; then
    printf '%s\n' "casetimes-lib-test: all checks passed"

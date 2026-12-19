@@ -12,7 +12,7 @@
 ## Canonical pass/fail/counter harness for dist-ai suites, replacing the per-suite
 ## copy-pasted trio. Source it from a suite:
 ##
-##    source "${DIST_AI_TESTS_COMMON:-/usr/libexec/dist-ai-tests-common}/harness.bash"
+##    source "${DIST_AI_TESTS_COMMON:-/usr/share/dist-ai-tests-common}/harness.bash"
 ##    ... ; pass "case description"   ## or: fail "case description"
 ##    harness_summary; exit "$( harness_rc )"
 ##
@@ -32,8 +32,11 @@
 ## includes suite setup since source). It is an offender-finder, not a profiler -- good for
 ## spotting a case that costs seconds, not for apportioning sub-steps.
 
-pass_count="${pass_count:-0}"
-fail_count="${fail_count:-0}"
+## Counters start LITERALLY at zero, never from the environment: a sourced suite must begin
+## its own count, and reading an inherited value would feed '$(( pass_count + 1 ))' an
+## attacker-controlled arithmetic string (code execution via 'pass_count=BASH_VERSINFO[$(cmd)]').
+pass_count=0
+fail_count=0
 ## TAB separating the two fields the sink writes; casetimes-lib.bash splits on it.
 _harness_tab=$'\t'
 
@@ -50,14 +53,21 @@ _harness_last_us="$( _harness_now_us )"
 ## Record this verdict's elapsed microseconds against DAI_CASE_TIMES, then reset the window.
 ## No-op (but still resets the window) when DAI_CASE_TIMES is unset.
 _harness_time_case() {
-   local now_us dur_us
+   local now_us dur_us safe_label
    now_us="$( _harness_now_us )"
    if [ -n "${DAI_CASE_TIMES:-}" ]; then
       dur_us=$(( now_us - _harness_last_us ))
       ## A negative delta cannot occur from a monotonic-enough wall clock here; clamp
       ## defensively so a one-off clock step never emits a garbage sort key.
       [ "${dur_us}" -ge 0 ] || dur_us=0
-      printf '%s\n' "${dur_us}${_harness_tab}${1:-}" >>"${DAI_CASE_TIMES}"
+      ## The sink is a 2-field '<us>\t<label>\n' schema; a label carrying a newline or tab
+      ## (e.g. check_eq embedding a multi-line compared value) would split into FORGED rows
+      ## the roll-up then reports as cases that never ran. Fold both to a space so one
+      ## verdict is always exactly one record.
+      safe_label="${1:-}"
+      safe_label="${safe_label//$'\n'/ }"
+      safe_label="${safe_label//${_harness_tab}/ }"
+      printf '%s\n' "${dur_us}${_harness_tab}${safe_label}" >>"${DAI_CASE_TIMES}"
    fi
    _harness_last_us="${now_us}"
 }
@@ -88,7 +98,13 @@ harness_summary() {
    printf '%s\n' "---- ${pass_count} passed, ${fail_count} failed ----"
 }
 
-## Exit code for a suite: 0 when nothing failed, 1 otherwise.
+## Exit code for a suite: 0 ONLY when at least one case ran and none failed. A run that
+## recorded ZERO cases is fail-closed (rc 1) per the repo's no-silent-empty-pass policy --
+## a suite that asserted nothing must never read green.
 harness_rc() {
-   [ "${fail_count}" -eq 0 ] && printf '%s' 0 || printf '%s' 1
+   if [ "${fail_count}" -eq 0 ] && [ "${pass_count}" -gt 0 ]; then
+      printf '%s' 0
+   else
+      printf '%s' 1
+   fi
 }

@@ -34,7 +34,10 @@ casetimes_slowest() {
 
    local files=()
    for f in "${log_dir}"/dist-ai-tests-all.*.casetimes; do
-      [ -e "${f}" ] && files+=( "${f}" )
+      ## -f (regular file), not -e: a sink that is a FIFO or device (a suite that mkfifo'd
+      ## its DAI_CASE_TIMES path) would otherwise block the harvest 'read' forever, past the
+      ## per-suite timeout, wedging final aggregation. -f also filters the unmatched glob.
+      [ -f "${f}" ] && files+=( "${f}" )
    done
    [ "${#files[@]}" -gt 0 ] || return 0
 
@@ -45,7 +48,11 @@ casetimes_slowest() {
             continue
             ;;
       esac
-      ms=$(( us / 1000 ))
+      ## 10#: force base-10 so a leading-zero key (e.g. a hand-corrupted '0900000' row) is
+      ## NOT parsed as octal -- bash '$(( 08 ))' errors "value too great for base", and that
+      ## error, swallowed inside this pipeline, would drop every row after it. 'sort -rn'
+      ## already ranks the key as decimal, so base-10 here keeps the two interpretations aligned.
+      ms=$(( 10#${us} / 1000 ))
       printf '%s\n' "${ms}ms  ${label}"
       shown=$(( shown + 1 ))
       [ "${shown}" -ge "${limit}" ] && break
@@ -64,4 +71,8 @@ casetimes_slowest() {
          done < "${f}"
       done | sort -rn
    )
+   ## The while-loop's last evaluated command is the '[ shown -ge limit ]' test, which is
+   ## FALSE whenever fewer rows than the limit exist; without this explicit return the
+   ## function would propagate that 1 and fail a 'set -e' caller on a perfectly good run.
+   return 0
 }

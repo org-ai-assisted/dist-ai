@@ -43,6 +43,9 @@ trap cleanup EXIT
 ## 1. Counters + summary + rc, with timing ON. 2 pass, 1 fail.
 ct1="${work}/ct1"
 out1="$( {
+   ## DAI_CASE_TIMES is deliberately scoped to this subshell (and the test-6 one); the
+   ## pairing is what shellcheck flags, not a lost write.
+   # shellcheck disable=SC2030
    export DAI_CASE_TIMES="${ct1}"
    # shellcheck disable=SC1090
    source "${harness}"
@@ -137,6 +140,66 @@ if [[ "${out3}" == *"PASS: eq-match"* ]] \
    ok "check_eq passes on equal, fails on unequal with both values shown"
 else
    no "check_eq behaviour wrong: '${out3}'"
+fi
+
+## 5. FAIL-CLOSED on an EMPTY run: a suite that recorded ZERO cases must NOT read green
+## (repo no-silent-empty-pass policy). CANARY: the pre-fix harness_rc keyed on fail_count
+## alone, so zero-pass/zero-fail returned 0.
+out4="$( {
+   unset DAI_CASE_TIMES 2>/dev/null || true
+   # shellcheck disable=SC1090
+   source "${harness}"
+   harness_summary
+   printf '%s\n' "RC=$( harness_rc )"
+} 2>&1 )"
+if [[ "${out4}" == *"0 passed, 0 failed"* ]] && [[ "${out4}" == *"RC=1"* ]]; then
+   ok "zero-case run is fail-closed (rc 1)"
+else
+   no "empty run not fail-closed: '${out4}'"
+fi
+
+## 6. LABEL INJECTION: a verdict label carrying a newline/tab must not forge extra timing
+## rows -- one verdict is exactly one sink record. CANARY: the pre-fix harness wrote the
+## label raw, so a label with an embedded '<newline><digits><tab><name>' split into a second
+## row the roll-up then reported as a case that never ran, with a fabricated huge duration.
+ct6="${work}/ct6"
+label6=$'real\n999999999\tforged'
+## Subshell (not a brace group) so the exported DAI_CASE_TIMES stays isolated from this test shell.
+(
+   # shellcheck disable=SC2031
+   export DAI_CASE_TIMES="${ct6}"
+   # shellcheck disable=SC1090
+   source "${harness}"
+   pass "${label6}"
+) >/dev/null 2>&1
+if [ -r "${ct6}" ]; then
+   n6="$( wc -l <"${ct6}" )"
+   us6="$( cut -f1 -- "${ct6}" )"
+   if [ "${n6}" -eq 1 ] && [ "${us6}" != '999999999' ]; then
+      ok "label newline/tab folded -> one record, no forged timing row"
+   else
+      no "label injection produced ${n6} row(s), us='${us6}'"
+   fi
+else
+   no "DAI_CASE_TIMES sink not written for the injection case"
+fi
+
+## 7. NO ENV INHERITANCE of the counters: a sourced harness starts its count at 0 regardless
+## of an inherited pass_count/fail_count. This is the ROOT of the arithmetic-injection fix --
+## once the env value is never read, '$(( pass_count + 1 ))' can never evaluate an attacker
+## string. CANARY: the pre-fix 'pass_count="${pass_count:-0}"' inherited the values below, so
+## the summary read '501 passed, 7 failed'.
+out5="$(
+   export pass_count=500 fail_count=7
+   # shellcheck disable=SC1090
+   source "${harness}"
+   pass demo
+   harness_summary
+)"
+if [[ "${out5}" == *"1 passed, 0 failed"* ]]; then
+   ok "counters ignore the environment (start at 0, closing the arithmetic-injection vector)"
+else
+   no "counters inherited from the environment: '${out5}'"
 fi
 
 printf '%s\n' ""
