@@ -207,8 +207,16 @@ main() {
    ## read-only refusal.
    if [ -d "${mnt_dir}/boot" ] && [ ! -f "${mnt_dir}/boot/grub/grub.cfg" ]; then
       local part
+      local -a parts=()
       for part in "${nbd_dev}"p*; do
-         [ -b "${part}" ] || continue
+         [ -b "${part}" ] && parts+=( "${part}" )
+      done
+      ## Probe in PARTITION-NUMBER order, not shell-glob (lexicographic) order: the glob yields
+      ## p1, p10, p2, ... so a higher-numbered partition carrying grub/grub.cfg could pre-empt the
+      ## real lower-numbered /boot. --version-sort gives p1 < p2 < ... < p10, so the first match is
+      ## the lowest-numbered grub-bearing partition (the Calamares /boot, right after the ESP).
+      [ "${#parts[@]}" -eq 0 ] || mapfile -t parts < <(printf '%s\n' "${parts[@]}" | sort --version-sort)
+      for part in "${parts[@]}"; do
          ## The root partition itself in a single-partition-root (non-LUKS) image; the LUKS root is
          ## a mapper device (never an nbd partition), so it is skipped implicitly.
          if [ "${part}" = "${root_fs}" ]; then
