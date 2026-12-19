@@ -164,6 +164,15 @@ gui_save_stuck() {
    fi
 }
 
+## Shared terminal-failure screen regex (sulogin / emergency / rescue / panic), lowercase (callers
+## lowercase OCR text before matching). ONE source for the boot-milestone matcher AND console_login
+## (ocr-session.bsh) so the fail-closed token set never drifts between them. The maintenance token is
+## the FULL sulogin prompt, NEVER a bare `maintenance` -- that would false-abort a healthy boot whose
+## console merely mentions e.g. "running daily maintenance tasks".
+ocr_boot_abort_regex() {
+   printf '%s' 'emergency mode|rescue (mode|shell)|give root password for maintenance|kernel panic|press control-d'
+}
+
 gui_wait_for() {
    local regex="$1" timeout="$2" what="$3" abort_regex="${4:-}" deadline text stuck
    ## Per-DOMAIN filename: a Whonix pair (GW then WS) reuses ONE shot dir and continues past an OCR

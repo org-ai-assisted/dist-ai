@@ -218,11 +218,10 @@ main() {
    ## A terminal FAILURE screen must never read as a reached milestone: abort (FAIL) the moment the
    ## guest shows an emergency/rescue/panic console, even when its text would ALSO satisfy the
    ## deliberately broad success regex (e.g. "Give root password for maintenance" vs a bare
-   ## `password`). gui_wait_for checks this abort regex BEFORE the success regex (fail-closed).
-   ## Every token is specific to the systemd sulogin/emergency failure path -- the maintenance token
-   ## is the FULL sulogin prompt, NOT a bare `maintenance` (which would false-abort a healthy boot
-   ## whose console merely mentions e.g. "running daily maintenance tasks").
-   local boot_abort_regex='emergency mode|rescue (mode|shell)|give root password for maintenance|kernel panic|press control-d'
+   ## `password`). gui_wait_for checks this abort regex BEFORE the success regex (fail-closed). The
+   ## token set is SHARED with console_login (ocr-session.bsh) so it cannot drift between them.
+   local boot_abort_regex
+   boot_abort_regex="$(ocr_boot_abort_regex)"
 
    local i label regex nn shot
    for (( i = 0; i < ${#labels[@]}; i++ )); do

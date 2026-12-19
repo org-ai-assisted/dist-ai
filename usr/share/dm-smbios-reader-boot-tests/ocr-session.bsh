@@ -106,69 +106,70 @@ open_terminal() {
    die "${FAIL_RC}" "terminal did not open (Ctrl+Alt+T)"
 }
 
-## Reach a logged-in shell at a TEXT console (getty) via OCR + keyboard, for a CLI/gateway image
-## with NO graphical session (no Ctrl+Alt+T terminal) and NO exec channel (native-KVM release
-## image). The counterpart of open_terminal for the GUI case. Settle any in-flight state (Ctrl-C +
-## Enter), then on an interval: if a `login:` getty prompt is showing, type ACCOUNT + Enter (the
-## Whonix/Kicksecure CLI/gateway consoles log in PASSWORDLESS as `user` -- no password is ever
-## typed, so a `/etc/issue` banner mentioning "password" can never trigger a cleartext leak), and
-## fire a SENTINEL PROBE: a shell var builds an all-letters marker that only a RUNNING shell can
-## echo. Success is the marker appearing in OCR -- NEVER a hostname/prompt substring (`localhost
-## login:`, `[host user ~]%`), which both false-matched and missed real prompts. Marker design is
-## run_check's: built from a var so the typed command's own echo does not self-match before it
-## runs, all letters (tesseract misreads digits), `clear` first so no prior screen cross-matches.
-## Every keystroke is `|| true` (errexit-safe: a transient chord failure must not abort the driver;
-## the OCR marker, not a keystroke rc, is the verdict). die FAIL_RC on timeout. Pure console I/O via
-## GUESTCTL type-stdin + the gui-drive chords, so it is backend-neutral (kvm-ctl-local/vbox-ctl-local).
+## Reach a logged-in shell at a TEXT console (getty) via OCR + keyboard, for a CLI/gateway image with
+## NO graphical session (no Ctrl+Alt+T terminal) and NO exec channel (native-KVM release image). The
+## counterpart of open_terminal for the GUI case. Models serialdrive.py's login() for the OCR channel:
+## a getty console is APPEND-ONLY -- `login:` (and a successful login's `Last login:` MOTD) stay on
+## screen until a `clear` runs -- so state is NOT re-derived from the live frame every poll. Instead a
+## SEQUENTIAL protocol:
+##  1. Settle (Ctrl-C + Enter), then wait for a `login:`/`log in:` prompt (tesseract splits `login:`;
+##     the domain may still be booting). A terminal failure screen aborts fail-closed FIRST.
+##  2. Submit the account EXACTLY ONCE. The Whonix/Kicksecure CLI/gateway consoles log in PASSWORDLESS
+##     as `user` (pam_unix nullok; no password is ever typed, so an /etc/issue banner mentioning
+##     "password" cannot leak). The account is NEVER resubmitted per-poll -- with the prompt
+##     persisting on an append-only console, resubmitting would retype it into a Password:/shell every
+##     interval (pam_faillock lockout, or stray commands in the shell).
+##  3. Confirm an interactive shell: fire a SENTINEL PROBE whose own `clear` wipes the stale getty
+##     text, then look for its marker -- the ONLY reliable "a shell is running" signal (never a
+##     hostname/prompt substring). A probe swallowed by a slow login is simply RE-fired next round.
+##     `Login incorrect` (a rejected / wrong-role login) or a failure screen bails at once, so a bad
+##     login never burns to the deadline. The marker is built from a shell var (`\${L}`), so the
+##     typed probe line's own echo cannot pre-match it, and is all-letters (tesseract misreads digits).
+## Every keystroke is `|| true` (errexit-safe: the marker, not a keystroke rc, is the verdict). die
+## FAIL_RC on any dead end. Pure console I/O (GUESTCTL type-stdin + gui-drive chords), backend-neutral.
 console_login() {
-   local account="$1" deadline text last_type=0 submitted=0
+   local account="$1" deadline text abort
+   ## A leading '-' would be read as a getty/login option -> fail closed (mirrors serialdrive.login).
+   [ "${account#-}" = "${account}" ] || die "${FAIL_RC}" "refusing account '${account}': a leading '-' is unsafe at a login prompt"
+   abort="$(ocr_boot_abort_regex)"
    ## Interrupt a possibly-running command + partial line, then nudge the getty so the prompt draws.
    "${GUESTCTL}" "${vm}" chord ctrl c >/dev/null 2>&1 || true
    sleep 2
    gui_press_enter || true
    deadline=$(( SECONDS + 150 ))
+
+   ## Phase 1: wait for the getty login prompt (a late prompt on a slow boot is caught here, not
+   ## mistaken for a dead console). A sulogin/emergency failure screen aborts immediately.
+   local seen_login=0
    while [ "${SECONDS}" -lt "${deadline}" ]; do
       gui_dpms_wake || true
       text="$(gui_ocr)"
-      ## Shell CONFIRMED: our probe's expanded marker is on screen. The typed probe line shows
-      ## `echo DM${L}MARK` (L unexpanded), so only the executed OUTPUT (DMLOGINREADYMARK) matches -- a getty
-      ## banner or a logged-in prompt string is never mistaken for a reached shell.
-      if [[ "${text,,}" =~ dmloginreadymark ]]; then
-         return 0
-      fi
-      ## Interval-gated driving. EXACTLY ONE action per armed interval, chosen by what is on screen,
-      ## and `last_type` advances ONLY when an action fired -- a no-op poll (boot noise, an OCR miss,
-      ## pre-prompt) does NOT burn the 15s cooldown, so a `login:` getty that appears late is still
-      ## typed at promptly instead of being skipped for up to 15s.
-      ##  - `login:`/`log in:` on screen (tesseract splits `login:`; the boot milestone regex tolerates
-      ##    the same): submit the account. Passwordless `user` -> straight to a shell. The account is
-      ##    re-submitted as long as the bare prompt persists (a lost keystroke self-heals), and the
-      ##    PROBE is never sent here, so it cannot land as a bogus username and open a faildelay loop.
-      ##  - account already submitted AND no `login:` on screen: the login was consumed. A `Password:`
-      ##    or emergency `... maintenance ...` prompt here is a DEFINITIVE failure (the account is not
-      ##    passwordless, or the boot dropped to emergency/maintenance) -- die loud ONCE rather than
-      ##    retype the probe into it every interval (which pam_faillock would count as failed passwords
-      ##    and lock the account). Otherwise fire the shell PROBE; a probe swallowed by a slow login is
-      ##    simply RE-fired next interval -- the marker, not a single keystroke, is the verdict.
-      ## (console_login drives a login: getty by design; an autologin desktop reaches its shell via
-      ## open_terminal, not here.)
-      if [ "$(( SECONDS - last_type ))" -ge 15 ]; then
-         if [[ "${text,,}" =~ log[[:space:]]?in: ]]; then
-            printf '%s' "${account}" | "${GUESTCTL}" "${vm}" type-stdin >/dev/null 2>&1 || true
-            gui_press_enter || true
-            sleep 3
-            submitted=1
-            last_type="${SECONDS}"
-         elif [ "${submitted}" = 1 ]; then
-            if [[ "${text,,}" =~ password:|maintenance ]]; then
-               die "${FAIL_RC}" "console login as '${account}' reached a password/maintenance prompt (account is not passwordless, or the guest dropped to emergency boot)"
-            fi
-            printf '%s' "L=LOGINREADY; clear; echo DM\${L}MARK" | "${GUESTCTL}" "${vm}" type-stdin >/dev/null 2>&1 || true
-            gui_press_enter || true
-            last_type="${SECONDS}"
-         fi
+      [[ "${text,,}" =~ ${abort} ]] && die "${FAIL_RC}" "console login as '${account}': guest reached a failure screen -- ${text}"
+      if [[ "${text,,}" =~ log[[:space:]]?in: ]]; then
+         seen_login=1
+         break
       fi
       sleep 5
+   done
+   [ "${seen_login}" = 1 ] || die "${FAIL_RC}" "console login as '${account}': no login prompt before the deadline"
+
+   ## Phase 2: submit the account ONCE.
+   printf '%s' "${account}" | "${GUESTCTL}" "${vm}" type-stdin >/dev/null 2>&1 || true
+   gui_press_enter || true
+   sleep 3
+
+   ## Phase 3: confirm a shell via the self-clearing probe; re-fire on a lost probe, bail on rejection
+   ## or a failure screen. `Last login:` in a success MOTD is NOT treated as a re-prompt (the marker,
+   ## not a `login:` substring, is the verdict), so the append-only getty line never loops this.
+   while [ "${SECONDS}" -lt "${deadline}" ]; do
+      gui_dpms_wake || true
+      text="$(gui_ocr)"
+      [[ "${text,,}" =~ dmloginreadymark ]] && return 0
+      [[ "${text,,}" =~ ${abort} ]] && die "${FAIL_RC}" "console login as '${account}': guest reached a failure screen -- ${text}"
+      [[ "${text,,}" =~ login[[:space:]]incorrect ]] && die "${FAIL_RC}" "console login as '${account}': login rejected (wrong role, or the account is not passwordless)"
+      printf '%s' "L=LOGINREADY; clear; echo DM\${L}MARK" | "${GUESTCTL}" "${vm}" type-stdin >/dev/null 2>&1 || true
+      gui_press_enter || true
+      sleep 10
    done
    die "${FAIL_RC}" "console login as '${account}' did not reach a shell prompt"
 }

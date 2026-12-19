@@ -5,22 +5,20 @@
 
 ## AI-Assisted
 
-## Pins console_login's probe cadence on two axes:
-##  A. RETRY: the success marker is confirmed ONLY from the probe's own executed output
-##     (DMLOGINREADYMARK), so a probe swallowed during a slow login must be RE-fired on a later poll
-##     -- otherwise, once the `login:` getty prompt scrolls off, console_login would spin to its 150s
-##     deadline and die FAIL_RC on an image that in fact reached a shell. The account must be
-##     submitted first (the marker frame is gated on it), so a driver that never submits cannot pass.
-##  B. NO PASSWORD-PROMPT SPAM: once the account is submitted and `login:` has left the screen, a
-##     `Password:` / emergency maintenance prompt is a definitive failure -- console_login must die
-##     ONCE, never retype the probe into it every interval (pam_faillock would count those as failed
-##     passwords and LOCK the account).
-## Canary-RED: the pre-fix code gated the probe on the live `login:` prompt (axis A: never re-fired
-## -> timeout) and later fired it every interval with no screen check (axis B: 10x into Password: ->
-## lockout). OCR_SESSION_BSH points the canary at a pre-fix copy.
+## Pins console_login against the APPEND-ONLY reality of a text console: `login:` (and a successful
+## login's `Last login:` MOTD) stay on screen until a `clear` runs, so the driver must NOT re-derive
+## its state from the live frame each poll. The three scenarios model a real getty where the prompt
+## PERSISTS after the account is submitted:
+##  A. RETRY: account submitted ONCE, then the self-clearing probe is re-fired until its marker lands
+##     (a first probe is "lost" to a slow login). A driver that resubmits the account whenever
+##     `login:` is visible never fires the probe (the prompt never leaves) and times out.
+##  B1. A healthy boot whose console mentions "daily maintenance tasks" must NOT be treated as the
+##     sulogin failure screen (the abort token is the FULL `give root password for maintenance`).
+##  B2. A real sulogin / emergency prompt MUST abort immediately, with the probe NEVER typed into it.
+## Canary-RED (scenario A): OCR_SESSION_BSH points at a pre-fix copy whose per-poll resubmit loops.
 ##
-## `sleep` is shadowed to advance SECONDS instantly, so the real 15s interval / 150s deadline logic
-## runs with no wall-clock wait and both failure modes are observed in well under a second.
+## `sleep` is shadowed to advance SECONDS instantly, so the real interval / 150s deadline logic runs
+## with no wall-clock wait. The abort regex is the REAL one (ocr_boot_abort_regex, from gui-drive.bsh).
 
 ## style-ok: R-003 -- 3-space indent to match the dm-smbios-reader-boot-tests siblings.
 
@@ -34,7 +32,9 @@ export LC_ALL=C
 
 here="$(cd -- "$(dirname -- "$(readlink --canonicalize -- "$0")")" && pwd)"
 lib="${OCR_SESSION_BSH:-${here}/ocr-session.bsh}"
+gui="${here}/gui-drive.bsh"
 [ -r "${lib}" ] || { printf '%s\n' "FATAL: ocr-session.bsh not found at ${lib}" >&2; exit 1; }
+[ -r "${gui}" ] || { printf '%s\n' "FATAL: gui-drive.bsh not found at ${gui}" >&2; exit 1; }
 
 work="$(mktemp --directory --tmpdir dmrt-console-login.XXXXXX)"
 # shellcheck disable=SC2317  ## runs via the EXIT trap
@@ -43,15 +43,13 @@ trap cleanup EXIT
 
 probes="${work}/probes"
 acct="${work}/acct"
-## Pass the state paths to the generated stub via the ENVIRONMENT (exported below), NOT by
-## interpolating them into the script body -- a QUOTED heredoc keeps the stub free of any `$(...)` /
-## `$var` the work dir (from $TMPDIR via mktemp) might carry, so an odd or hostile TMPDIR cannot
-## inject into or corrupt the stub.
+## Pass state paths to the generated stub via the ENVIRONMENT, with a QUOTED heredoc, so an odd or
+## hostile $TMPDIR (which mktemp honours) cannot inject into or corrupt the stub.
 export DM_CLT_PROBES="${probes}" DM_CLT_ACCT="${acct}"
 
 ## Recording type-stdin stub: the probe line carries LOGINREADY (the account does not), so a probe
-## emission increments the counter; the account 'user' touches the submitted flag. Anything else is a
-## no-op. Drains stdin so the upstream printf never EPIPEs under the lib's pipefail.
+## emission increments the counter; the account 'user' touches the submitted flag. Drains stdin so
+## the upstream printf never EPIPEs under the lib's pipefail.
 cat > "${work}/guestctl" <<'STUB'
 #!/bin/bash
 if [ "$2" = 'type-stdin' ]; then
@@ -71,17 +69,19 @@ me='console-login-test'
 FAIL_RC=5
 GUESTCTL="${work}/guestctl"
 
-## Seams the lib calls that live in gui-drive.bsh (NOT sourced here).
+## gui-drive.bsh is function-only: source it for the REAL ocr_boot_abort_regex, then OVERRIDE the
+## screen/keyboard seams below so no real OCR / vboxapi is touched. ocr-session.bsh defines the
+## subject console_login.
+# shellcheck source=./gui-drive.bsh
+source "${gui}"
+# shellcheck source=./ocr-session.bsh
+source "${lib}"
+
 die() { printf '%s\n' "${me}: DIE ${1}: ${2}" >&2; exit "${1}"; }
 gui_dpms_wake() { :; }
 gui_press_enter() { :; }
-
-## Shadow sleep: advance the SECONDS fake clock instantly (integer seconds), no wall-clock wait, so
-## console_login's 15s interval + 150s deadline logic runs unchanged at full speed.
+## Shadow sleep: advance the SECONDS fake clock instantly, no wall-clock wait.
 sleep() { local s="${1%%.*}"; SECONDS=$(( SECONDS + ${s:-0} )); }
-
-# shellcheck source=./ocr-session.bsh
-source "${lib}"
 
 pass=0
 fail=0
@@ -97,50 +97,71 @@ assert() {
    fi
 }
 
-## ------------------------------------------------------------------------------------------------
-## Axis A -- RETRY: the FIRST post-login probe is "lost" (login still settling: probes==1 yields no
-## marker); only a RE-fired probe (probes>=2) reaches the ready shell and echoes the marker. The
-## marker frame ALSO requires the account to have been submitted (acct present), so a driver that
-## fires the probe without ever submitting the account cannot false-pass.
-printf '%s\n' 0 > "${probes}"
-safe-rm --force -- "${acct}"
-gui_ocr() {
-   local n
-   n="$(cat -- "${probes}")"
-   if [ -e "${acct}" ] && [ "${n}" -ge 2 ]; then
-      printf '%s\n' 'DMLOGINREADYMARK'
-   elif [ -e "${acct}" ]; then
-      printf '%s\n' '[user@host ~]%'
-   else
-      printf '%s\n' 'kicksecure gnu/linux login:'
-   fi
-}
-rc=0
-( console_login user ) >/dev/null 2>&1 || rc=$?
-probe_count="$(cat -- "${probes}")"
-assert "retry: console_login reached a shell (rc 0) after the probe was RE-fired" test "${rc}" -eq 0
-assert "retry: the account was actually submitted" test -e "${acct}"
-## >= 2 proves the retry: one probe at the shell, at least one more after the first was lost.
-assert "retry: shell probe was re-fired after the first was lost (${probe_count} emissions)" test "${probe_count}" -ge 2
+reset_state() { printf '%s\n' 0 > "${probes}"; safe-rm --force -- "${acct}"; }
 
 ## ------------------------------------------------------------------------------------------------
-## Axis B -- NO SPAM: after the account is submitted, the screen is a `Password:` prompt forever (a
-## non-passwordless account / emergency boot). console_login must die FAIL_RC on the FIRST sighting
-## and NEVER type the probe into it (0 emissions), so pam_faillock cannot lock the account.
-printf '%s\n' 0 > "${probes}"
-safe-rm --force -- "${acct}"
+## Scenario A -- RETRY on an append-only console. `login:` STAYS on screen after the account is
+## submitted; the first probe is lost (probes==1 still shows the shell, not the marker); only a
+## re-fired probe (probes>=2) yields the marker (the probe's own clear having wiped the screen). The
+## marker frame also requires the account to have been submitted, so a never-submits driver can't pass.
+reset_state
 gui_ocr() {
-   if [ -e "${acct}" ]; then
-      printf '%s\n' 'password:'
-   else
+   local n
+   if [ ! -e "${acct}" ]; then
       printf '%s\n' 'kicksecure gnu/linux login:'
+      return 0
+   fi
+   n="$(cat -- "${probes}")"
+   if [ "${n}" -ge 2 ]; then
+      printf '%s\n' 'DMLOGINREADYMARK'
+   else
+      printf '%s\n' 'kicksecure gnu/linux login: user [user@host ~]%'
    fi
 }
 rc=0
 ( console_login user ) >/dev/null 2>&1 || rc=$?
 probe_count="$(cat -- "${probes}")"
-assert "password-guard: console_login dies FAIL_RC at a password prompt" test "${rc}" -eq 5
-assert "password-guard: the probe is NEVER typed into the password prompt (no pam_faillock spam)" test "${probe_count}" -eq 0
+assert "retry: console_login reached a shell (rc 0) though login: never left the screen" test "${rc}" -eq 0
+assert "retry: the account was actually submitted" test -e "${acct}"
+assert "retry: the probe was re-fired after the first was lost (${probe_count} emissions)" test "${probe_count}" -ge 2
+
+## ------------------------------------------------------------------------------------------------
+## Scenario B1 -- a healthy boot mentioning "daily maintenance tasks" must NOT false-abort (the abort
+## token is the FULL sulogin prompt, not a bare `maintenance`); console_login still reaches the shell.
+reset_state
+gui_ocr() {
+   local n
+   if [ ! -e "${acct}" ]; then
+      printf '%s\n' 'kicksecure gnu/linux login:'
+      return 0
+   fi
+   n="$(cat -- "${probes}")"
+   if [ "${n}" -ge 2 ]; then
+      printf '%s\n' 'DMLOGINREADYMARK'
+   else
+      printf '%s\n' 'login: user system is running daily maintenance tasks [user@host ~]%'
+   fi
+}
+rc=0
+( console_login user ) >/dev/null 2>&1 || rc=$?
+assert "benign-maintenance: a 'daily maintenance tasks' console is NOT treated as a sulogin failure" test "${rc}" -eq 0
+
+## ------------------------------------------------------------------------------------------------
+## Scenario B2 -- a real sulogin prompt MUST abort at once (die FAIL_RC), and the probe must NEVER be
+## typed into it (0 emissions), so console_login cannot spam a password/maintenance prompt.
+reset_state
+gui_ocr() {
+   if [ ! -e "${acct}" ]; then
+      printf '%s\n' 'kicksecure gnu/linux login:'
+   else
+      printf '%s\n' 'login: user give root password for maintenance (or press control-d to continue):'
+   fi
+}
+rc=0
+( console_login user ) >/dev/null 2>&1 || rc=$?
+probe_count="$(cat -- "${probes}")"
+assert "sulogin-abort: console_login dies FAIL_RC at a 'give root password for maintenance' prompt" test "${rc}" -eq 5
+assert "sulogin-abort: the probe is NEVER typed into the sulogin prompt" test "${probe_count}" -eq 0
 
 [ "${fail}" -eq 0 ] || exit 1
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
