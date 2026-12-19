@@ -68,11 +68,29 @@ caller_home="$(printf '%s' "${caller_pw}" | cut -d: -f6)"
 req_dir="${caller_home}/.cache/vbox-mok-extract"
 disk_file="${req_dir}/disk"
 pass_file="${req_dir}/passphrase"
+format_file="${req_dir}/format"
 [ -f "${disk_file}" ] || die "no request: '${disk_file}' does not exist" 2
 [ -f "${pass_file}" ] || die "no request: '${pass_file}' does not exist" 2
 
 disk="$(cat -- "${disk_file}")"
 [ -n "${disk}" ] || die "request disk path is empty" 2
+
+## Disk image format for vbox-disk-extract (its --format is mandatory, never probed). OPTIONAL
+## request field: absent -> vdi (the VBox install disk, the only historical caller). The KVM install
+## lane writes 'qcow2'. Validate against the extractor's supported set -- never pass an arbitrary
+## string through (image-mount would reject it, but validate at the trust boundary regardless).
+disk_format='vdi'
+if [ -f "${format_file}" ]; then
+   disk_format="$(cat -- "${format_file}")"
+   case "${disk_format}" in
+      vdi|qcow2|vmdk|raw)
+         : ## accepted -- a supported vbox-disk-extract format
+         ;;
+      *)
+         die "request disk format '${disk_format}' is not one of vdi|qcow2|vmdk|raw" 2
+         ;;
+   esac
+fi
 
 ## The disk (after realpath, so a symlink/hardlink cannot escape) MUST be OWNED by
 ## the caller -- a caller can read only a disk IT owns, never a root-owned/other-user one.
@@ -92,12 +110,12 @@ tmp_der="$(mktemp)"
 ## so only the final `cat` writes the cert. (A stray diagnostic prepended to the DER
 ## corrupts the MokListRT enrollment -> kernel rejects the key -> signed modules fail
 ## under Secure Boot.)
-## --format is pinned vdi: the MOK read path is the kicksecure install disk, which is always a
-## .vdi (vbox-disk-extract's --format is mandatory, no default). A non-vdi MOK source would need
-## the format threaded through the request, which this vdi-only path deliberately does not do.
+## --format comes from the request ('format' file; absent -> vdi, the VBox caller's disk). The MOK
+## source disk is a .vdi for the VBox install lane and a .qcow2 for the KVM install lane; both are
+## the caller's OWN disk (ownership-checked above). vbox-disk-extract's --format is mandatory.
 "${VBOX_DISK_EXTRACT}" \
    --disk "${disk_real}" \
-   --format vdi \
+   --format "${disk_format}" \
    --passphrase-file "${pass_file}" \
    --source /var/lib/dkms/mok.pub \
    --dest "${tmp_der}" >&2 \
