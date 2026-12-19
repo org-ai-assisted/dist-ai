@@ -47,8 +47,16 @@ casetimes_slowest() {
    [ "${#files[@]}" -gt 0 ] || return 0
 
    shown=0
-   ## limit < 1 == show nothing. The per-row cap below is a break tested AFTER the print, so
-   ## without this guard a 0 limit would still emit the first row.
+   ## limit must be a plain non-negative integer; non-numeric/empty == show nothing -- and catch it
+   ## HERE so a bad value never reaches '[' (which would error to stderr, and '|| return 0' would
+   ## mask that exit 2 as a benign success). LC_ALL=C (orchestrator-set) keeps [!0-9] ASCII.
+   case "${limit}" in
+      ''|*[!0-9]*)
+         return 0
+         ;;
+   esac
+   ## limit 0 == nothing too: the per-row cap below is a break tested AFTER the print, so without
+   ## this a 0 limit would still emit the first row.
    [ "${limit}" -ge 1 ] || return 0
    while IFS="${tab}" read -r us label; do
       case "${us}" in

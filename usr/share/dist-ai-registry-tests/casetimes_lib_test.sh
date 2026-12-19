@@ -230,6 +230,18 @@ else
    fail "limit 0 emitted ${#zero[@]} row(s): ${zero[*]-}"
 fi
 
+## 12. A NON-NUMERIC limit -> no rows, exit 0, and NO stderr: a bad value must not reach '[' (an
+## integer-expression error) nor be masked as a benign success. CANARY: a bare '[ "${limit}" -ge 1 ]'
+## errored to stderr on 'abc' and '|| return 0' hid the exit 2.
+errL="${work}/errL"
+rcL=0
+mapfile -t badlim < <( casetimes_slowest "${work}" abc 2>"${errL}" ) || rcL=$?
+if [ "${#badlim[@]}" -eq 0 ] && [ "${rcL}" -eq 0 ] && [ ! -s "${errL}" ]; then
+   pass "non-numeric limit -> no rows, rc 0, no stderr"
+else
+   fail "non-numeric limit mishandled: ${#badlim[@]} rows, rc=${rcL}, stderr='$( cat -- "${errL}" 2>/dev/null )'"
+fi
+
 printf '%s\n' ""
 if [ "${failures}" -eq 0 ]; then
    printf '%s\n' "casetimes-lib-test: all checks passed"
