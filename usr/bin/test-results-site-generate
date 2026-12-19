@@ -1271,14 +1271,15 @@ def _shot_html(view, shot, step_status_cls=None):
             dims = ' width="%d" height="%d"' % (shot["width"], shot["height"])
         parts.append(
             '<a href="%s"><img loading="lazy"%s src="%s" alt="%s"></a>'
-            % (esc(shot["webp"]), dims, esc(shot["webp"]), esc("screenshot %s" % shot["sid"]))
+            % (esc_url_path(shot["webp"]), dims, esc_url_path(shot["webp"]),
+               esc("screenshot %s" % shot["sid"]))
         )
     else:
         parts.append("<p>screenshot missing or unreadable</p>")
     ## Link the OCR sidecar (the recognized text of the frame) as evidence, when published.
     if shot.get("ocr"):
         parts.append('<p><a href="%s" aria-label="OCR text for screenshot %s">OCR text</a></p>'
-                     % (esc(shot["ocr"]), esc(shot["sid"])))
+                     % (esc_url_path(shot["ocr"]), esc(shot["sid"])))
     return "".join(parts)
 
 

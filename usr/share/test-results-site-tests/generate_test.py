@@ -1022,6 +1022,29 @@ check("esc_url_path percent-encodes URL-significant run.id chars (: @ +)",
 check("esc_url_path canary: bare esc() leaves ':' unencoded (the pre-fix bug)",
       _gen.esc(":1") == ":1" and "%3A" not in _gen.esc(":1"))
 
+## Per-run shot/OCR asset links need the SAME path-segment encoding as the run-id link:
+## _flatten keeps ':' (lane 'nightly:amd64' -> filename 'nightly:amd64__<step>.webp'), and the
+## shot src/href is RELATIVE, so a leading-segment ':' parses as a scheme: and breaks EVERY
+## screenshot/OCR link for a :-bearing lane. esc_url_path percent-encodes it; the old esc()-only
+## render did not. First prove the ':' really reaches the filename, then pin the encoded render.
+_colon_sid = _gen._screenshot_id("nightly:amd64", "calamares-install", "x", 1)
+check("_flatten keeps ':' from the lane in the asset filename (the dangerous value)",
+      _gen._flatten(_colon_sid) == "nightly:amd64__calamares-install")
+_colon_shot = {
+    "sid": _colon_sid, "step": "calamares-install", "name": "screenshot",
+    "webp": _gen._flatten(_colon_sid) + ".webp",
+    "ocr": _gen._flatten(_colon_sid) + _gen.OCR_SUFFIX,
+    "validation": None, "width": 4, "height": 3,
+}
+_colon_html = _gen._shot_html(None, _colon_shot)
+check("shot webp src+href percent-encode a :-bearing lane segment",
+      ('src="nightly%3Aamd64__calamares-install.webp"' in _colon_html
+       and 'href="nightly%3Aamd64__calamares-install.webp"' in _colon_html))
+check("shot OCR href percent-encodes a :-bearing lane segment",
+      'href="nightly%3Aamd64__calamares-install' + _gen.OCR_SUFFIX + '"' in _colon_html)
+check("shot-link canary: unencoded scheme-forming ':' absent from webp/ocr links (pre-fix bug)",
+      'src="nightly:amd64' not in _colon_html and 'href="nightly:amd64' not in _colon_html)
+
 ## The cache fingerprint folds the OCR-engine id, so a masked-lane OCR sidecar is NOT reused across
 ## a tesseract appear/disappear or version bump (a cached fail-closed no-sidecar must not persist
 ## once tesseract returns). Stub the engine id and assert the shared fingerprint changes.
