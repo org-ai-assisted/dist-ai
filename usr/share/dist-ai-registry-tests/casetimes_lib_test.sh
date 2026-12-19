@@ -178,6 +178,49 @@ else
    fail "non-zero exit (${rc8}) on a good run with rows < limit"
 fi
 
+## 9. SYMLINK sink is SKIPPED, not followed. CANARY: the '-f'-only guard dereferences a
+## symlink, so a sink symlinked to a regular file (stand-in for a blocking type-regular
+## pseudo-file like /proc/kmsg) was harvested; here the symlink target's row leaks in.
+sldir="$( mktemp --directory )"
+printf '%s\n' "1000${tab}realrow" >"${sldir}/dist-ai-tests-all.alpha.casetimes"
+printf '%s\n' "9000000${tab}symlinked" >"${sldir}/target-file"
+ln -s "${sldir}/target-file" "${sldir}/dist-ai-tests-all.beta.casetimes"
+mapfile -t sl9 < <( casetimes_slowest "${sldir}" 20 )
+safe-rm --recursive --force -- "${sldir}" || true
+sl9_all="${sl9[*]-}"
+if [ "${#sl9[@]}" -eq 1 ] && [[ "${sl9_all}" == *'alpha :: realrow'* ]] && [[ "${sl9_all}" != *symlinked* ]]; then
+   pass "symlink sink skipped (only the real regular file harvested)"
+else
+   fail "symlink sink not skipped: rows=${#sl9[@]} '${sl9_all}'"
+fi
+
+## 10. UNREADABLE sink is SKIPPED, not aborting the harvest. CANARY: '-f' admits it, then
+## 'done < "${f}"' fails under the inherited errexit and drops every later suite silently.
+## Root reads a 0 mode file, so the unreadable path only exists as non-root -- skip as root.
+if [ "$( id -u )" -ne 0 ]; then
+   urdir="$( mktemp --directory )"
+   printf '%s\n' "1000${tab}ok-a" >"${urdir}/dist-ai-tests-all.a.casetimes"
+   printf '%s\n' "2000${tab}secret" >"${urdir}/dist-ai-tests-all.b.casetimes"
+   chmod 000 "${urdir}/dist-ai-tests-all.b.casetimes"
+   printf '%s\n' "3000${tab}ok-c" >"${urdir}/dist-ai-tests-all.c.casetimes"
+   erru="${urdir}/err"
+   rc10=0
+   mapfile -t ur10 < <( casetimes_slowest "${urdir}" 20 2>"${erru}" ) || rc10=$?
+   eru_empty=1
+   [ -s "${erru}" ] && eru_empty=0
+   ur10_all="${ur10[*]-}"
+   safe-rm --recursive --force -- "${urdir}" || true
+   if [ "${rc10}" -eq 0 ] && [ "${eru_empty}" -eq 1 ] \
+      && [[ "${ur10_all}" == *'a :: ok-a'* ]] && [[ "${ur10_all}" == *'c :: ok-c'* ]] \
+      && [[ "${ur10_all}" != *secret* ]]; then
+      pass "unreadable sink skipped cleanly (later suites still harvested, no stderr)"
+   else
+      fail "unreadable sink mishandled: rc=${rc10} erru_empty=${eru_empty} rows='${ur10_all}'"
+   fi
+else
+   pass "unreadable-sink check skipped (running as root; mode 000 is readable)"
+fi
+
 printf '%s\n' ""
 if [ "${failures}" -eq 0 ]; then
    printf '%s\n' "casetimes-lib-test: all checks passed"

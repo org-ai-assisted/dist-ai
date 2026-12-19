@@ -34,10 +34,15 @@ casetimes_slowest() {
 
    local files=()
    for f in "${log_dir}"/dist-ai-tests-all.*.casetimes; do
-      ## -f (regular file), not -e: a sink that is a FIFO or device (a suite that mkfifo'd
-      ## its DAI_CASE_TIMES path) would otherwise block the harvest 'read' forever, past the
-      ## per-suite timeout, wedging final aggregation. -f also filters the unmatched glob.
-      [ -f "${f}" ] && files+=( "${f}" )
+      ## Harvest only a REAL, readable, non-symlink regular file:
+      ##   -f    : a FIFO/device sink would block the harvest 'read' forever (and it filters
+      ##           the unmatched glob);
+      ##   ! -L  : -f alone FOLLOWS a symlink, and a symlink to a blocking type-regular
+      ##           pseudo-file (e.g. /proc/kmsg) would then still hang the read;
+      ##   -r    : an unreadable sink fails 'done < "${f}"' and, under the orchestrator's
+      ##           inherited errexit, aborts the harvest -- silently dropping every later
+      ##           suite's timing while the function still returns 0.
+      [ -f "${f}" ] && [ ! -L "${f}" ] && [ -r "${f}" ] && files+=( "${f}" )
    done
    [ "${#files[@]}" -gt 0 ] || return 0
 

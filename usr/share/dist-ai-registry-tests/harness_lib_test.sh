@@ -163,7 +163,9 @@ fi
 ## label raw, so a label with an embedded '<newline><digits><tab><name>' split into a second
 ## row the roll-up then reported as a case that never ran, with a fabricated huge duration.
 ct6="${work}/ct6"
-label6=$'real\n999999999\tforged'
+## Exercise all three record/display control chars: newline (record split), tab (field
+## split), carriage return (terminal line rewrite).
+label6=$'real\r999999999\tforged\nmore'
 ## Subshell (not a brace group) so the exported DAI_CASE_TIMES stays isolated from this test shell.
 (
    # shellcheck disable=SC2031
@@ -175,10 +177,19 @@ label6=$'real\n999999999\tforged'
 if [ -r "${ct6}" ]; then
    n6="$( wc -l <"${ct6}" )"
    us6="$( cut -f1 -- "${ct6}" )"
-   if [ "${n6}" -eq 1 ] && [ "${us6}" != '999999999' ]; then
-      ok "label newline/tab folded -> one record, no forged timing row"
+   body6="$( cat -- "${ct6}" )"
+   case "${body6}" in
+      *$'\r'*)
+         cr6=1
+         ;;
+      *)
+         cr6=0
+         ;;
+   esac
+   if [ "${n6}" -eq 1 ] && [ "${us6}" != '999999999' ] && [ "${cr6}" -eq 0 ]; then
+      ok "label newline/CR/tab folded -> one clean record, no forged row, no CR"
    else
-      no "label injection produced ${n6} row(s), us='${us6}'"
+      no "label injection produced ${n6} row(s), us='${us6}', cr=${cr6}"
    fi
 else
    no "DAI_CASE_TIMES sink not written for the injection case"

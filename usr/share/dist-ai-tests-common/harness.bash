@@ -60,13 +60,13 @@ _harness_time_case() {
       ## A negative delta cannot occur from a monotonic-enough wall clock here; clamp
       ## defensively so a one-off clock step never emits a garbage sort key.
       [ "${dur_us}" -ge 0 ] || dur_us=0
-      ## The sink is a 2-field '<us>\t<label>\n' schema; a label carrying a newline or tab
-      ## (e.g. check_eq embedding a multi-line compared value) would split into FORGED rows
-      ## the roll-up then reports as cases that never ran. Fold both to a space so one
-      ## verdict is always exactly one record.
+      ## The sink is a 2-field '<us>\t<label>\n' schema; fold every record/display control
+      ## char in the label to a space so one verdict is always exactly one clean single-line
+      ## record: newline splits the record, tab splits the field, and a carriage return
+      ## rewrites the roll-up line on a terminal (making a case that never ran appear). A
+      ## multi-line compared value in a check_eq failure is the usual source.
       safe_label="${1:-}"
-      safe_label="${safe_label//$'\n'/ }"
-      safe_label="${safe_label//${_harness_tab}/ }"
+      safe_label="${safe_label//[$'\n\r\t']/ }"
       printf '%s\n' "${dur_us}${_harness_tab}${safe_label}" >>"${DAI_CASE_TIMES}"
    fi
    _harness_last_us="${now_us}"
