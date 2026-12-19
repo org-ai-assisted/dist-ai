@@ -340,6 +340,8 @@ assert "wait_for_partitions: selects p3 as ROOT even when the ESP (p1) appears f
 vscript="$(qubes_ingest_verdict_script)"
 assert "verdict_script: runs systemcheck --cli (flags in sc_args)" \
    grep --quiet --fixed-strings -- 'sc_args="--cli' <<<"${vscript}"
+assert "verdict_script: passes --boot-test (image-boot-test tolerances)" \
+   grep --quiet --fixed-strings -- '--boot-test' <<<"${vscript}"
 # shellcheck disable=SC2016  ## matching the literal '${sc_args}' as it appears in the emitted script
 assert "verdict_script: runs it as the unprivileged guest user via runuser -l" \
    grep --quiet --fixed-strings -- 'runuser -l user -c "systemcheck ${sc_args}"' <<<"${vscript}"
@@ -347,6 +349,11 @@ for sk in check_network_interfaces check_tor_bootstrap check_operating_system; d
    assert "verdict_script: skips ${sk} (false-fail in --network none standalone)" \
       grep --quiet --fixed-strings -- "--skip ${sk}" <<<"${vscript}"
 done
+## check_system_ready is skipped for a STRUCTURAL reason, not a network false-fail: it runs inside
+## the verdict oneshot (a boot job), so is-system-running reports "starting" and it can never see
+## "running" from within itself.
+assert "verdict_script: skips check_system_ready (self-referential from inside the boot-job oneshot)" \
+   grep --quiet --fixed-strings -- '--skip check_system_ready' <<<"${vscript}"
 for ig in var-cache.mount var-log.mount var-tmp.mount tor@default.service; do
    assert "verdict_script: allowlists expected-failed ${ig}" \
       grep --quiet --fixed-strings -- "--ignore-failed-unit ${ig}" <<<"${vscript}"

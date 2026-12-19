@@ -404,9 +404,15 @@ qubes_ingest_write_grub_snippets() {
 
 ## The guest account systemcheck runs AS (Kicksecure/Whonix default). Overridable.
 QUBES_INGEST_GUEST_USER="${QUBES_INGEST_GUEST_USER:-user}"
-## systemcheck checks that FALSELY fail in a standalone non-Qubes --network none boot (coupled via
-## systemcheck's external-network flag: NIC presence, tor bootstrap, apt update/upgrade-sim).
-QUBES_INGEST_VERDICT_SKIP_CHECKS="${QUBES_INGEST_VERDICT_SKIP_CHECKS:-check_network_interfaces check_tor_bootstrap check_operating_system}"
+## systemcheck checks that cannot pass in this environment, skipped so the verdict is a clean
+## systemcheck=0 on a healthy image:
+##   - check_network_interfaces / check_tor_bootstrap / check_operating_system: FALSELY fail with no
+##     network (NIC presence, tor bootstrap, apt update/upgrade-sim).
+##   - check_system_ready: STRUCTURALLY inapplicable -- it runs INSIDE the verdict oneshot, itself a
+##     WantedBy=multi-user.target boot job, so `systemctl is-system-running` reports "starting" for as
+##     long as the oneshot runs; the check can never observe "running" from within itself (NOT a
+##     --network none effect -- network.target is reached; the oneshot's own job is the only pending one).
+QUBES_INGEST_VERDICT_SKIP_CHECKS="${QUBES_INGEST_VERDICT_SKIP_CHECKS:-check_network_interfaces check_tor_bootstrap check_operating_system check_system_ready}"
 ## Units EXPECTED to fail in this environment, handed to systemcheck's built-in CI allowlist
 ## (--ignore-failed-unit): the Qubes bind-dir /var mounts have no backing mount standalone, and tor
 ## cannot bootstrap with no network.
@@ -442,54 +448,13 @@ exec 0</dev/null
 ## needing a second boot. The host's verify greps only the final VERDICT line, so these are inert.
 step() { printf 'QUBES_BOOTTEST_STEP %s\n' "\$*"; }
 ## systemcheck flags (expanded HERE at ingest time); re-split by the user's shell under runuser -c.
-sc_args="--cli${skipargs}${ignoreargs}"
-sc_trace="${QUBES_INGEST_VERDICT_TRACE:-}"
+## --boot-test: systemcheck's image-boot-test tolerance (benign privleap journal handshake artifact).
+sc_args="--cli --boot-test${skipargs}${ignoreargs}"
 rc_sc=0
-if [ -n "\${sc_trace}" ]; then
-   ## Diagnostic mode (ingest-time QUBES_INGEST_VERDICT_TRACE=1): dump the daemon state a wedge would
-   ## depend on (each probe itself bounded, so the probe cannot be the new hang), then run systemcheck
-   ## under xtrace to the serial console -- the LAST traced command before output stops names the
-   ## culprit, so a hang is attributable without guessing. Off by default (adds serial noise).
-   step "diag privleapd=\$(systemctl is-active privleapd 2>&1) qubes-db=\$(systemctl is-active qubes-db 2>&1) qrexec=\$(systemctl is-active qubes-qrexec-agent 2>&1)"
-   step "diag qubesdb-read-name=[\$(timeout 8 qubesdb-read /name 2>&1; printf ' rc=%s' \$?)]"
-   ## Characterize WHY 'systemctl --wait is-system-running' is not bounded by timeout on a
-   ## never-settling (no-network) boot: a timeout bug, or systemctl stuck in uninterruptible kernel
-   ## sleep (D-state, where even SIGKILL cannot reap it, so timeout's own waitpid never returns)?
-   ## Two controls isolate timeout from systemctl:
-   ##   ctl-term: a normal child -> timeout's SIGTERM path (expect rc=124, ~2s).
-   ##   ctl-kill: a TERM-ignoring child -> timeout's --kill-after SIGKILL path (expect rc=137, ~4s).
-   ## Both controls bounding while systemctl --wait does not == timeout works, systemctl is wedged.
-   ## systemctl --wait runs in the BACKGROUND, never a synchronous '\$(...)' capture: a D-state child
-   ## cannot be reaped, so a capture would re-hang the whole verdict. After the 5s+2s kill window,
-   ## record its state: STAT 'D' + a kernel wchan == uninterruptible sleep (systemctl, not timeout).
-   step "diag is-system-running=[\$(timeout --kill-after=2 8 systemctl is-system-running 2>&1; printf ' rc=%s' \$?)]"
-   step "diag timeout-ctl-term=[\$(timeout --kill-after=2 2 sleep 60 2>&1; printf ' rc=%s' \$?)]"
-   step "diag timeout-ctl-kill=[\$(timeout --kill-after=2 2 sh -c 'trap : TERM INT; sleep 60' >/dev/null 2>&1; printf ' rc=%s' \$?)]"
-   timeout --kill-after=2 5 systemctl --wait is-system-running >/run/swbg.out 2>&1 &
-   swbg_to=\$!
-   sleep 9
-   swbg_sc=""
-   for swbg_p in /proc/[0-9]*; do
-      [ "\$(cat "\${swbg_p}/comm" 2>/dev/null)" = systemctl ] || continue
-      swbg_sc="\${swbg_p##*/}"
-      break
-   done
-   step "diag systemctl-wait-bg to_alive=[\$(kill -0 "\$swbg_to" 2>/dev/null && echo yes || echo no)] sc_pid=[\${swbg_sc:-none}] sc_stat=[\$(ps -o stat= -p "\${swbg_sc:-0}" 2>/dev/null)] sc_wchan=[\$(cat /proc/\${swbg_sc:-0}/wchan 2>/dev/null)]"
-   step "diag systemctl-wait-bg-stack=[\$(cat /proc/\${swbg_sc:-0}/stack 2>/dev/null | tr '\n' '|')]"
-   kill -9 "\$swbg_to" 2>/dev/null || true
-   [ -n "\$swbg_sc" ] && kill -9 "\$swbg_sc" 2>/dev/null || true
-   ## Characterization captured; end this diagnostic boot promptly rather than idling to the host
-   ## timeout (the xtrace systemcheck run is skipped here -- it would re-hang on the same wedge).
-   step "diag characterization-done"
-   sync 2>/dev/null || true
-   echo o >/proc/sysrq-trigger 2>/dev/null || true
-   sleep 30
-else
-   ## Bound systemcheck: a wedged check must not swallow the verdict -- the sentinel below ALWAYS prints.
-   step "systemcheck start (timeout ${QUBES_INGEST_VERDICT_TIMEOUT}s)"
-   timeout --signal=TERM --kill-after=15 ${QUBES_INGEST_VERDICT_TIMEOUT} \\
-      runuser -l ${QUBES_INGEST_GUEST_USER} -c "systemcheck \${sc_args}" || rc_sc=\$?
-fi
+## Bound systemcheck: a wedged check must not swallow the verdict -- the sentinel below ALWAYS prints.
+step "systemcheck start (timeout ${QUBES_INGEST_VERDICT_TIMEOUT}s)"
+timeout --signal=TERM --kill-after=15 ${QUBES_INGEST_VERDICT_TIMEOUT} \\
+   runuser -l ${QUBES_INGEST_GUEST_USER} -c "systemcheck \${sc_args}" || rc_sc=\$?
 step "systemcheck done rc=\${rc_sc}"
 ## remount-secure: a bare Result=success is NOT proof it RAN -- a failed ConditionKernelCommandLine
 ## (remountsecure=0) or an absent unit still shows Result=success. Require the condition to have held.
