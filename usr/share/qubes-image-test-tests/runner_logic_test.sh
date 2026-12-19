@@ -224,7 +224,8 @@ for i in 1 2 3 4; do
 done
 mkdir --parents -- "${pr_root}/${other}.9"
 touch -d "2026-01-01T00:00:00" -- "${pr_root}/${other}.9"
-QUBES_IMAGE_TEST_KEEP_RUNS=2 qit_prune_old_runs "${pr_root}" "${nm}"
+## FUSER=false: these fixtures have no qcow2, so no run is "active" -- all are prunable.
+QUBES_IMAGE_TEST_KEEP_RUNS=2 FUSER=false qit_prune_old_runs "${pr_root}" "${nm}"
 assert "prune: keeps the newest KEEP-1 existing run (.4)" test -d "${pr_root}/${nm}.4"
 assert "prune: removes older run .1" test ! -d "${pr_root}/${nm}.1"
 assert "prune: removes older run .2" test ! -d "${pr_root}/${nm}.2"
@@ -235,10 +236,36 @@ for i in 1 2 3 4; do
    mkdir --parents -- "${pr_root}/${nm}.${i}"
    touch -d "2026-02-0${i}T00:00:00" -- "${pr_root}/${nm}.${i}"
 done
-QUBES_IMAGE_TEST_KEEP_RUNS=bogus qit_prune_old_runs "${pr_root}" "${nm}"
+QUBES_IMAGE_TEST_KEEP_RUNS=bogus FUSER=false qit_prune_old_runs "${pr_root}" "${nm}"
 assert "prune: bogus KEEP -> default 3, keeps newest 2 (.4)" test -d "${pr_root}/${nm}.4"
 assert "prune: bogus KEEP -> default 3, keeps newest 2 (.3)" test -d "${pr_root}/${nm}.3"
 assert "prune: bogus KEEP -> default 3, removes .2" test ! -d "${pr_root}/${nm}.2"
+## REGRESSION (coderabbit): a fresh/nonexistent work_root must NOT abort. A bare `find <missing>`
+## exits non-zero -> runner pipefail+errexit would kill the whole run before it creates the dir.
+nonexist_rc=0
+qit_prune_old_runs "${pr_root}/does-not-exist" "${nm}" || nonexist_rc=$?
+assert "prune: nonexistent work_root -> rc 0 (no errexit abort on a fresh --work-dir)" \
+   test "${nonexist_rc}" -eq 0
+## REGRESSION (coderabbit): an ACTIVE run (its qcow2 held open) must NOT be pruned, even at KEEP=1
+## where mtime ordering protects nothing -- else a concurrent same-flavor run loses its disk/shots.
+for i in 1 2 3; do
+   mkdir --parents -- "${pr_root}/${nm}.${i}"
+   touch -d "2026-03-0${i}T00:00:00" -- "${pr_root}/${nm}.${i}"
+done
+true > "${pr_root}/${nm}.1/template-boot.qcow2"
+cat > "${rstub}/fuser-active1" <<EOF
+#!/bin/bash
+## rc 0 (held) only for .1's qcow2; every other path rc 1 (not held).
+case "\$*" in
+   *"${nm}.1/template-boot.qcow2"*) exit 0 ;;
+   *) exit 1 ;;
+esac
+EOF
+chmod +x "${rstub}/fuser-active1"
+QUBES_IMAGE_TEST_KEEP_RUNS=1 FUSER="${rstub}/fuser-active1" qit_prune_old_runs "${pr_root}" "${nm}"
+assert "prune: KEEP=1 deletes an inactive dir (.3)" test ! -d "${pr_root}/${nm}.3"
+assert "prune: KEEP=1 deletes an inactive dir (.2)" test ! -d "${pr_root}/${nm}.2"
+assert "prune: an ACTIVE run (.1 qcow2 held) is NOT pruned" test -d "${pr_root}/${nm}.1"
 
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ] || exit 1

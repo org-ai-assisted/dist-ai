@@ -155,10 +155,13 @@ qit_rc_worst() {
 ## Cap retained run dirs per flavor+firmware so repeated boots cannot fill the disk. Each run keeps a
 ## multi-GB qcow2 and NOTHING else prunes them; a full disk EIOs the next ingest's grub-install (seen
 ## in practice). Keep the newest KEEP-1 EXISTING runs for ${name}; the caller then adds this run ->
-## KEEP total. Default 3; override QUBES_IMAGE_TEST_KEEP_RUNS. Prune by mtime, so a concurrent
-## same-flavor run (recently created) is always among the kept newest.
+## KEEP total. Default 3; override QUBES_IMAGE_TEST_KEEP_RUNS.
 qit_prune_old_runs() {
    local work_root="$1" name="$2" keep="${QUBES_IMAGE_TEST_KEEP_RUNS:-3}" d
+   ## Nothing to prune before the first run creates work_root. Guard explicitly: a bare
+   ## `find <missing>` exits non-zero and, with the runner's pipefail+errexit, would ABORT the whole
+   ## run (fresh --work-dir) before it ever creates the dir.
+   [ -d "${work_root}" ] || return 0
    case "${keep}" in
       ''|*[!0-9]*)
          keep=3
@@ -170,6 +173,13 @@ qit_prune_old_runs() {
    "${FIND:-find}" "${work_root}" -mindepth 1 -maxdepth 1 -type d -name "${name}.*" \
       -printf '%T@ %p\n' 2>/dev/null \
       | sort -rn | tail -n +"${keep}" | cut -d' ' -f2- | while read -r d; do
+      ## Never prune an ACTIVE run: a running VM holds its qcow2 open. Skip any candidate whose disk
+      ## a process still has open (fuser rc 0), so a concurrent same-flavor+firmware run -- which
+      ## mtime-ordering alone does NOT protect at KEEP=1 -- cannot have its disk/shots/verdict deleted
+      ## out from under it. A failed-ingest dir has no open qcow2 and is still pruned.
+      if "${FUSER:-fuser}" -- "${d}/template-boot.qcow2" >/dev/null 2>&1; then
+         continue
+      fi
       "${SAFE_RM:-safe-rm}" --recursive --force -- "${d}"
    done
 }
