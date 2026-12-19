@@ -226,24 +226,27 @@ fi
 ## Scan CODE lines only -- a comment that merely discusses the avoided root rm
 ## must not satisfy (or trip) these checks.
 postrm_code="$( grep --extended-regexp --invert-match '^[[:space:]]*(#|$)' "${postrm}" )"
-## The launcher removal must go THROUGH 'runuser -u user -- rm' so parent-path
-## symlink resolution uses the user's privileges, not root's.
-check "h8a: postrm removes the launcher via 'runuser -u user -- rm'" \
-   "$( grep --extended-regexp --quiet 'runuser[[:space:]]+-u[[:space:]]+user[[:space:]]+--[[:space:]]+rm[[:space:]]' <<< "${postrm_code}" && printf '%s' true || printf '%s' false )" "no 'runuser ... rm' line"
+## The launcher removal must go through a PRIVILEGE-DROPPED rm so parent-path
+## symlink resolution uses the user's privileges, not root's. One shared structural
+## ERE (reused by the exemption below so the two cannot diverge) matches either
+## privilege-dropping wrapper handing an 'rm' its operand.
+priv_rm_ere='(runuser[[:space:]]+-u[[:space:]]+[^[:space:]]+|setpriv[[:space:]].*--reuid=[^[:space:]]+)[[:space:]].*--[[:space:]]+rm[[:space:]]'
+check "h8a: postrm removes the launcher via a privilege-dropped rm (runuser/setpriv)" \
+   "$( grep --extended-regexp --quiet "${priv_rm_ere}" <<< "${postrm_code}" && printf '%s' true || printf '%s' false )" "no privilege-dropped 'rm' line"
 ## No RECURSIVE rm anywhere (catches -rf, -fr, -Rf, -fR, -r, -R, --recursive,
 ## /usr/bin/rm, any line position) -- the correct postrm removes a single file.
 check "h8a: postrm runs NO recursive rm" \
    "$( grep --extended-regexp --quiet 'rm[[:space:]]+(-[[:alnum:]]*[rR]|--recursive)' <<< "${postrm_code}" && printf '%s' false || printf '%s' true )" "recursive rm present"
-## No ROOT (non-runuser) rm touching a home path at all: a root rm of a
+## No ROOT (non-privilege-dropped) rm touching a home path at all: a root rm of a
 ## user-controlled path follows a parent symlink as root even without -r.
-## A line is exempt ONLY when its rm is the OPERAND of a 'runuser -u <user> -- rm'
-## invocation ON THAT line. Filtering on the bare substring 'runuser' would exempt
-## a dangerous bare root rm whose line merely MENTIONS runuser (e.g. in a trailing
-## comment or an unrelated compound command), so require the actual structure.
+## A line is exempt ONLY when its rm is the OPERAND of a privilege-dropped wrapper
+## ON THAT line (runuser -u <user> -- rm, or setpriv --reuid=<user> ... -- rm).
+## Filtering on the bare substring 'runuser'/'setpriv' would exempt a dangerous
+## bare root rm whose line merely MENTIONS the wrapper (e.g. in a trailing comment
+## or an unrelated compound command), so require the actual structure (shared ERE).
 unsafe_home_rm() {
    grep --extended-regexp 'rm[[:space:]].*(/home|~)' \
-   | grep --extended-regexp --invert-match \
-        'runuser[[:space:]]+-u[[:space:]]+[^[:space:]]+[[:space:]]+--[[:space:]]+rm[[:space:]]' \
+   | grep --extended-regexp --invert-match "${priv_rm_ere}" \
    | head --lines 1 \
    || true
 }
@@ -251,20 +254,24 @@ home_rm="$( unsafe_home_rm <<< "${postrm_code}" )"
 check "h8a: postrm runs NO root (non-runuser) rm on a home path" \
    "$( [ -z "${home_rm}" ] && printf '%s' true || printf '%s' false )" "root rm on home: ${home_rm}"
 
-## Regression (reviewdrain52): the exemption matches the runuser-rm STRUCTURE, not
-## the substring 'runuser'. A bare root rm on a home path whose line only mentions
-## runuser (here in a trailing comment) must still be REJECTED; a genuine
-## 'runuser -u user -- rm ... /home' must still be ACCEPTED.
+## Regression (reviewdrain52): the exemption matches the privilege-drop STRUCTURE,
+## not a substring. A bare root rm on a home path whose line only mentions the
+## wrapper name (here in a trailing comment) must still be REJECTED; a genuine
+## privilege-dropped rm on a home path must still be ACCEPTED -- for BOTH forms.
 danger_postrm="$( printf '%s\n' \
-   'runuser -u user -- rm -f -- /opt/app/launcher.desktop' \
-   'rm -f "/home/user/leftover"   # runuser cannot reach this' )"
-check "h8a regression: root rm on home with 'runuser' only in a comment is REJECTED" \
+   'setpriv --reuid=user --regid=user --clear-groups -- rm -f -- /opt/app/launcher.desktop' \
+   'rm -f "/home/user/leftover"   # setpriv cannot reach this' )"
+check "h8a regression: root rm on home with the wrapper name only in a comment is REJECTED" \
    "$( [ -n "$( unsafe_home_rm <<< "${danger_postrm}" )" ] && printf '%s' true || printf '%s' false )" \
    "guard failed to flag the dangerous bare root rm"
-safe_postrm='runuser -u user -- rm -rf -- /home/user/.cache'
-check "h8a regression: a genuine 'runuser -u user -- rm' on a home path is ACCEPTED" \
-   "$( [ -z "$( unsafe_home_rm <<< "${safe_postrm}" )" ] && printf '%s' true || printf '%s' false )" \
-   "guard wrongly flagged a privilege-dropped rm"
+safe_postrm_setpriv='setpriv --reuid=user --regid=user --clear-groups -- rm -rf -- /home/user/.cache'
+check "h8a regression: a genuine setpriv privilege-dropped rm on a home path is ACCEPTED" \
+   "$( [ -z "$( unsafe_home_rm <<< "${safe_postrm_setpriv}" )" ] && printf '%s' true || printf '%s' false )" \
+   "guard wrongly flagged a setpriv privilege-dropped rm"
+safe_postrm_runuser='runuser -u user -- rm -rf -- /home/user/.cache'
+check "h8a regression: a genuine runuser privilege-dropped rm on a home path is ACCEPTED" \
+   "$( [ -z "$( unsafe_home_rm <<< "${safe_postrm_runuser}" )" ] && printf '%s' true || printf '%s' false )" \
+   "guard wrongly flagged a runuser privilege-dropped rm"
 
 printf '%s\n' ""
 printf '%s\n' "===== persistence-setup disk guard: ${pass_count} pass, ${fail_count} fail ====="

@@ -21,10 +21,11 @@
 ##   * org-ai-assisted/live-config-dist#3 (h8w): the TPM-enroll and keyfile-luksOpen
 ##     paths ran "${crypt_msg[@]}" -- an UNSET array that expands to nothing under
 ##     set -u, so the real command never ran. The array built is crypt_cmd.
-##   * org-ai-assisted/live-config-dist#3 (h81): TPM enrollment with a passphrase
-##     fed the passphrase on a stdin pipe to systemd-cryptenroll, which may prompt
-##     on the tty instead. The fix enrolls via --unlock-key-file pointing at a
-##     transient keyfile holding the passphrase with NO trailing newline.
+##   * org-ai-assisted/live-config-dist#3 (h81): a bare stdin pipe to
+##     systemd-cryptenroll could be ignored for an interactive TTY prompt. The fix
+##     wraps the password-path enroll in 'setsid' (no controlling TTY), so it reads
+##     the passphrase from the stdin pipe reliably. The password path passes NO
+##     --unlock-key-file / no transient keyfile (that is the keyfile path, h8w).
 ## No root, no device, no network.
 
 set -o errexit
@@ -68,8 +69,10 @@ cleanup() { safe-rm --recursive --force -- "${work}"; }
 trap cleanup EXIT
 
 ## Recording spy. Appends "<command> <args>" to PS_RECORD. For systemd-cryptenroll
-## it ALSO records the byte content (hex) of the --unlock-key-file it is handed, so
-## the test can prove the passphrase keyfile carries NO trailing newline.
+## it ALSO records the byte content (hex) of any --unlock-key-file it is handed (the
+## keyfile path, h8w), so the test can prove that keyfile carries NO trailing newline.
+## 'setsid' is a PASS-THROUGH shim (records "setsid <args>" then execs the argv), so
+## the password-path enroll's setsid wrapping (h81) is observable in the record.
 shimdir="${work}/bin"
 mkdir --parents -- "${shimdir}"
 export PS_RECORD="${work}/record"
@@ -94,6 +97,16 @@ chmod 0770 -- "${recorder}"
 for cmd in cryptsetup systemd-cryptenroll mkfs.ext4 mkfs.btrfs mount umount mkdir rmdir shred; do
    ln --symbolic -- recorder "${shimdir}/${cmd}"
 done
+## setsid pass-through: record the wrapping, then exec the real argv (which resolves
+## to the recorder shim for systemd-cryptenroll). NOT a symlink to the exit-0
+## recorder, or the wrapped enroll would never run and never record.
+# shellcheck disable=SC2016  ## literal in the emitted shim, expanded when it runs
+{
+   printf '%s\n' '#!/bin/bash'
+   printf '%s\n' 'printf "%s\n" "setsid $*" >> "${PS_RECORD}"'
+   printf '%s\n' 'exec "$@"'
+} > "${shimdir}/setsid"
+chmod 0770 -- "${shimdir}/setsid"
 export PATH="${shimdir}:${PATH}"
 
 fake_part='/dev/fake-persist'
@@ -189,17 +202,22 @@ check "h8w: keyfile+tpm enroll passes --unlock-key-file=<keyfile>" \
 check "h8w: keyfile luksOpen passes --key-file <keyfile>" \
    "$(line_has true 'cryptsetup' 'luksOpen' '--key-file' "${keyfile_a}" "${fake_part}")"
 
-## --- h81: password+tpm enroll uses a transient keyfile with NO trailing newline -
+## --- h81: password+tpm enroll is setsid-wrapped + stdin-fed, NO transient keyfile -
 true > "${PS_RECORD}"
 do_encrypt='true'; passphrase="${test_pass}"; keyfile=''; use_tpm='true'
 luks_uuid="${default_luks_uuid}"; filesystem='ext4'; persistence_partition="${fake_part}"
 open_mapper=''; transient_keyfile=''
 ( setup_persistence_fs ) || true
-check "h81: password+tpm enroll is via --unlock-key-file (not a stdin prompt)" \
+check "h81: password+tpm enroll runs systemd-cryptenroll --tpm2-device=auto on the partition" \
    "$(line_has true 'systemd-cryptenroll' '--tpm2-device=auto' "${fake_part}")"
-## The recorded keyfile bytes must equal the passphrase with NO trailing 0a.
-check "h81: the transient keyfile holds the passphrase with NO trailing newline" \
-   "$(line_has true 'UKF_HEX' "${pass_hex}")"
+## setsid wraps the enroll so it reads the passphrase from the stdin pipe, never a
+## TTY prompt -- the actual mechanism that fixes the password-path regression.
+check "h81: password+tpm enroll is wrapped in setsid (no controlling TTY)" \
+   "$(line_has true 'setsid' 'systemd-cryptenroll' '--tpm2-device=auto' "${fake_part}")"
+## No transient keyfile on the password path: --unlock-key-file (hence a UKF_HEX
+## record) is the keyfile path only (h8w); its presence here is the old regression.
+check "h81: password+tpm enroll uses NO transient keyfile (no --unlock-key-file)" \
+   "$(line_has false 'UKF_HEX')"
 
 printf '%s\n' ""
 printf '%s\n' "===== persistence-setup provision encrypt: ${pass_count} pass, ${fail_count} fail ====="
