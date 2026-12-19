@@ -2163,6 +2163,12 @@ def _asset_referenced(basename, corpus):
     ## NOT "fix" this by quoting with errors='surrogatepass'/'replace', by decoding the corpus, or by any
     ## other name-normalising trick -- an invalid filename is a failure to reject, not a thing to resolve.
     ## The try/except exists ONLY so one such name cannot crash the whole audit.
+    ## quote() emits CANONICAL UPPERCASE %XX, which is exactly what esc_rel_ref renders into our refs, so
+    ## generated refs always match. We deliberately do NOT case-fold percent escapes to also accept a
+    ## lowercase '%3a': our generator never emits lowercase, and a hand-written lowercase-encoded ref to
+    ## a colon-bearing asset does not occur in compliant content. Do NOT "fix" a lowercase-ref false
+    ## orphan by case-folding or re-decoding here -- that is the gymnastics we reject; a non-compliant
+    ## ref that trips the gate is a SAFE failure (blocked deploy -> investigate), not a bug to resolve.
     try:
         encoded = urllib.parse.quote(basename, safe='')
     except UnicodeError:
