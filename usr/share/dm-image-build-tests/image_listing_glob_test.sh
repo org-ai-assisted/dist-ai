@@ -90,7 +90,11 @@ run_list() {
    mkdir -p -- "${verdir}"
    local f
    for f in "$@"; do touch -- "${verdir}/${f}"; done
-   OUT="$( HOME="${home}" main --dir "${fakedir}" --flavor kicksecure-cli 2>/dev/null )"
+   ## unset dist_build_slot per call: the fixtures are UNSLOTTED, but main() slot-qualifies the
+   ## image-listing glob from an inherited dist_build_slot (derivative-binary/<slot>/*/*). An
+   ## ambient slot (as the OVH sweep sets) would make every scenario miss its tree -> false "no
+   ## image found". Neutralize here so the test is deterministic regardless of the environment.
+   OUT="$( unset dist_build_slot; HOME="${home}" main --dir "${fakedir}" --flavor kicksecure-cli 2>/dev/null )"
 }
 
 ## --- only an .ova (a virtualbox build): listed, and NO false "no image found" ------------------
@@ -111,6 +115,15 @@ check 'iso-only build: no false "no image found"' "${rc}"
 run_list
 rc=0; has 'no image found' "${OUT}" || rc=1
 check 'empty tree: "no image found" is printed' "${rc}"
+
+## --- an inherited dist_build_slot must NOT reach main(): the fixtures are unslotted, so a leaked
+## slot would slot-qualify the glob and miss them (the OVH-sweep failure mode). run_list unsets it
+## per call. CANARY: without that unset, an ambient dist_build_slot empties every listing. ---------
+export dist_build_slot=leakedslot
+run_list Kicksecure.iso
+rc=0; has 'Kicksecure.iso' "${OUT}" || rc=1
+check 'inherited dist_build_slot is neutralized (unslotted image still listed)' "${rc}"
+unset dist_build_slot
 
 printf '%s\n' "" "$(basename -- "$0"): ${pass} pass, ${fail} fail"
 [ "${fail}" -eq 0 ] || exit 1
