@@ -66,6 +66,7 @@ unit-CI container reports the lane SKIP, never a false pass or a hard failure.
 import glob
 import os
 import re
+import shlex
 import shutil
 import statistics
 import subprocess
@@ -358,11 +359,15 @@ class KloakDaemonE2E(unittest.TestCase):
             cls._compositor_log.close()
 
     def _run_kloak(self, runtime_dir, wayland_display, max_delay=0,
-                   extra_env=None):
+                   extra_env=None, hardened_xkb_mount=False):
         """Start kloak with its own log; return (Popen, log_path). max_delay is
         kloak's -d (ms); 0 means no jitter (the fast connected/degraded checks),
         a positive value is used by the delay-measurement test. extra_env merges
-        additional environment variables (e.g. KLOAK_EXIT_ON_WL_CONNECT_FAILURE)."""
+        additional environment variables (e.g. KLOAK_EXIT_ON_WL_CONNECT_FAILURE).
+        hardened_xkb_mount wraps the launch in a private mount namespace where
+        /usr/share/X11/xkb carries nosuid,nodev,noexec -- reproducing a hardened
+        Whonix/Kicksecure host (remount-secure) so the sandbox user+mount
+        namespace LOCKS those flags on kloakwl's XKB bind-mount."""
         env = dict(os.environ)
         env['XDG_RUNTIME_DIR'] = runtime_dir
         env['WAYLAND_DISPLAY'] = wayland_display
@@ -373,9 +378,20 @@ class KloakDaemonE2E(unittest.TestCase):
         ## Register the close the instant the fd is acquired, so a raising Popen
         ## cannot leak it.
         self.addCleanup(log.close)
+        argv = [self.kloak_bin, '-d', str(max_delay)]
+        if hardened_xkb_mount:
+            ## --propagation private keeps the nosuid,nodev,noexec remount inside
+            ## this namespace (never the shared VM mount table). util-linux mount
+            ## only SETS UP the locked source flags; kloakwl still does the raw
+            ## mount(2) read-only remount under test, which must re-assert them.
+            inner = (
+                'mount --bind /usr/share/X11/xkb /usr/share/X11/xkb && '
+                'mount -o remount,bind,nosuid,nodev,noexec /usr/share/X11/xkb && '
+                'exec ' + ' '.join(shlex.quote(arg) for arg in argv))
+            argv = ['unshare', '--mount', '--propagation', 'private',
+                    '--', 'sh', '-c', inner]
         proc = subprocess.Popen(
-            [self.kloak_bin, '-d', str(max_delay)], env=env,
-            stdout=log, stderr=subprocess.STDOUT)
+            argv, env=env, stdout=log, stderr=subprocess.STDOUT)
         self.addCleanup(self._kill, proc)
         return proc, log_path
 
@@ -693,6 +709,41 @@ class KloakDaemonE2E(unittest.TestCase):
         self.assertIsNone(proc.poll(),
                           'kloak crashed processing an injected key:\n%s'
                           % self._read(log_path))
+
+    def test_1b_connected_privsep_hardened_xkb_mount(self):
+        ## Regression: on a hardened host /usr/share/X11/xkb sits on a fs carrying
+        ## nosuid,nodev,noexec (remount-secure). Entering the sandbox user+mount
+        ## namespace LOCKS those flags, so kloakwl's read-only remount of the XKB
+        ## bind-mount must re-assert them -- a remount that omits a locked flag is
+        ## read as DROPPING it and returns EPERM, so the adapter dies at sandbox
+        ## init ("Could not make XKB bind-mount read-only") and kloak restart-loops
+        ## with keystroke anonymization silently OFF. This recreates the locked
+        ## condition in a private mount namespace (no VM-wide mount). The buggy
+        ## remount SUCCEEDS on an unhardened fs, so without this locked setup the
+        ## test is not a canary.
+        before = _kloakwl_pids()
+        proc, log_path = self._run_kloak(
+            self.runtime_dir, self.wayland_display, hardened_xkb_mount=True)
+        time.sleep(4)
+        self.assertIsNone(
+            proc.poll(),
+            'kloak exited under a hardened (nosuid,nodev,noexec) XKB mount -- the '
+            'read-only remount dropped the locked flags (EPERM):\n%s'
+            % self._read(log_path))
+        log = self._read(log_path)
+        for marker in ('Could not make XKB bind-mount read-only', 'FATAL',
+                       'Could not connect', 'await escape key combo', 'aborted'):
+            self.assertNotIn(
+                marker, log,
+                'kloak failed/degraded under a hardened XKB mount (%r):\n%s'
+                % (marker, log))
+        ## A NEW kloakwl-owned child (beyond any an earlier test left running)
+        ## proves the adapter got past sandbox init and dropped privileges.
+        new_children = _kloakwl_pids() - before
+        self.assertTrue(
+            new_children,
+            'no new kloakwl privsep child under a hardened XKB mount -- the '
+            'adapter died at sandbox init on the locked-flag remount:\n%s' % log)
 
     def test_2_connect_failure_degraded(self):
         ## A private empty runtime dir so <dir>/<display> names no socket and the
