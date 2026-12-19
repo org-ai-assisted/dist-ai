@@ -189,5 +189,27 @@ SUDO="${rstub}/sudo-passthru" VIRSH="${rstub}/virsh-transition" SLEEP="${rstub}/
 assert "confirm_domain_stopped: stops only on the FINAL destroy -> rc 0 (sample follows destroy)" \
    test "${cds_trans}" -eq 0
 
+## REGRESSION (codex, silent-green): every domstate query FAILS (hypervisor unreachable). The old
+## code mapped any virsh error to state="gone" and returned 0, so a broken virsh falsely confirmed a
+## stop and green-lit an offline read of a qcow2 a LIVE QEMU still held open RW. A failed query must
+## now FAIL the gate (fail-closed), never pass it. Canary: returns 0 on the old 'gone' mapping.
+cat > "${rstub}/virsh-dead" <<'EOF'
+#!/bin/bash
+for a in "$@"; do
+   case "${a}" in
+      destroy) exit 0 ;;
+      domstate) printf '%s\n' "error: failed to connect to the hypervisor" >&2; exit 1 ;;
+   esac
+done
+exit 0
+EOF
+chmod +x "${rstub}/virsh-dead"
+cds_dead=0
+SUDO="${rstub}/sudo-passthru" VIRSH="${rstub}/virsh-dead" SLEEP="${rstub}/sleep-noop" \
+   QUBES_BOOT_DESTROY_RETRIES=2 \
+   qit_confirm_domain_stopped testuser 1000 dom-x >/dev/null 2>&1 || cds_dead=$?
+assert "confirm_domain_stopped: a FAILED domstate query -> non-zero (fail-closed, not 'gone')" \
+   test "${cds_dead}" -ne 0
+
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ] || exit 1

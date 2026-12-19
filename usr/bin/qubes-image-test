@@ -162,10 +162,15 @@ qit_cleanup() {
       qubes_ingest_teardown "${ingest_mnt}" "${ingest_loop}" "${ingest_src_backup}" || true
    fi
    if [ -n "${boot_domain}" ] && [ -n "${boot_account}" ]; then
-      "${SUDO:-sudo}" -u "${boot_account}" -- "${VIRSH:-virsh}" -c qemu:///session \
-         destroy "${boot_domain}" >/dev/null 2>&1 || true
-      "${SUDO:-sudo}" -u "${boot_account}" -- "${VIRSH:-virsh}" -c qemu:///session \
-         undefine --nvram "${boot_domain}" >/dev/null 2>&1 || true
+      ## MUST match the XDG_RUNTIME_DIR of every other qemu:///session call: without it sudo lands in
+      ## a DIFFERENT (often empty) user session, so destroy is a no-op (VM orphaned) and undefine
+      ## --nvram either fails or deletes the WRONG session's NVRAM.
+      local cleanup_uid
+      cleanup_uid="$(id -u -- "${boot_account}" 2>/dev/null || true)"
+      "${SUDO:-sudo}" -u "${boot_account}" -- env "XDG_RUNTIME_DIR=/run/user/${cleanup_uid}" \
+         "${VIRSH:-virsh}" -c qemu:///session destroy "${boot_domain}" >/dev/null 2>&1 || true
+      "${SUDO:-sudo}" -u "${boot_account}" -- env "XDG_RUNTIME_DIR=/run/user/${cleanup_uid}" \
+         "${VIRSH:-virsh}" -c qemu:///session undefine --nvram "${boot_domain}" >/dev/null 2>&1 || true
    fi
    return 0
 }
@@ -220,6 +225,19 @@ qit_ingest() {
    qubes_ingest_finalize "${raw}" "${out}" "${test_user}"
 }
 
+## Query ACCOUNT's qemu:///session for DOMAIN's state: prints the state on a SUCCESSFUL query and
+## returns virsh's own exit code. A NON-ZERO return means the query itself failed (hypervisor
+## unreachable, auth, bad connection) -- callers MUST NOT read that as "stopped". The domain is
+## PERSISTENT (virt-install --import, no --transient), so a stopped guest reads 'shut off' with exit
+## 0; it is undefined only in qit_cleanup, after this gate. Overridable SUDO/VIRSH for unit tests.
+##   $1 account  $2 uid  $3 domain
+qit_domstate() {
+   local account="$1" uid="$2" domain="$3"
+   "${SUDO:-sudo}" -u "${account}" -- env "XDG_RUNTIME_DIR=/run/user/${uid}" \
+      LIBVIRT_DEFAULT_URI=qemu:///session \
+      "${VIRSH:-virsh}" -c qemu:///session domstate "${domain}" 2>/dev/null
+}
+
 ## BOOT: import OUT as a qemu:///session domain owned by TEST_USER, poll the framebuffer + OCR for
 ## the login milestone, tear the domain down. Returns the kvm-boot-ocr verdict rc (0 = login seen).
 ## Graceful ACPI poweroff so journald flushes the FULL boot (multi-user, remount-secure, pam) to the
@@ -234,14 +252,16 @@ qit_graceful_poweroff() {
       LIBVIRT_DEFAULT_URI=qemu:///session \
       "${VIRSH:-virsh}" -c qemu:///session shutdown "${domain}" >/dev/null 2>&1 || return 0
    while [ "${waited}" -lt "${wait_secs}" ]; do
-      state="$("${SUDO:-sudo}" -u "${test_user}" -- env "XDG_RUNTIME_DIR=/run/user/${uid}" \
-         LIBVIRT_DEFAULT_URI=qemu:///session \
-         "${VIRSH:-virsh}" -c qemu:///session domstate "${domain}" 2>/dev/null || true)"
-      case "${state}" in
-         'shut off' | '')
-            return 0
-            ;;
-      esac
+      ## Only an EXPLICIT 'shut off' from a SUCCESSFUL query ends the wait. A failed query is NOT read
+      ## as stopped (the old '' case did, abandoning the wait early and handing a still-live guest to
+      ## the caller's destroy before journald flushed) -- keep waiting out the window instead.
+      if state="$(qit_domstate "${test_user}" "${uid}" "${domain}")"; then
+         case "${state}" in
+            'shut off')
+               return 0
+               ;;
+         esac
+      fi
       "${SLEEP:-sleep}" 3
       waited=$(( waited + 3 ))
    done
@@ -254,15 +274,20 @@ qit_graceful_poweroff() {
 ## test drives it without a real guest.
 ##   $1 account   $2 uid   $3 domain
 qit_confirm_domain_stopped() {
-   local account="$1" uid="$2" domain="$3" state _
+   local account="$1" uid="$2" domain="$3" state="" _
+   ## Only an EXPLICIT 'shut off' from a SUCCESSFUL domstate confirms a stop. A virsh/connection
+   ## failure is NOT treated as stopped (fail-CLOSED): the old code mapped any error to "gone" and
+   ## returned 0, so a broken virsh green-lit an offline read of a qcow2 a live QEMU still held open
+   ## RW. The domain is persistent here, so a real stop always reads 'shut off' with exit 0; an
+   ## errored query means "could not confirm", which must fail the gate, not pass it.
    ## Fast path: a graceful poweroff usually already stopped it -- confirm without a destroy.
-   state="$("${SUDO:-sudo}" -u "${account}" -- env "XDG_RUNTIME_DIR=/run/user/${uid}" \
-      "${VIRSH:-virsh}" -c qemu:///session domstate "${domain}" 2>/dev/null)" || state="gone"
-   case "${state}" in
-      "shut off" | gone | "")
-         return 0
-         ;;
-   esac
+   if state="$(qit_domstate "${account}" "${uid}" "${domain}")"; then
+      case "${state}" in
+         "shut off")
+            return 0
+            ;;
+      esac
+   fi
    ## Still running: destroy, settle, THEN re-sample. The sample MUST follow the destroy so the
    ## LAST round's destroy is observed -- sampling at the top of the loop would miss a guest that
    ## stops only on the final destroy and falsely report it still running (the verify would be
@@ -271,13 +296,13 @@ qit_confirm_domain_stopped() {
       "${SUDO:-sudo}" -u "${account}" -- env "XDG_RUNTIME_DIR=/run/user/${uid}" \
          "${VIRSH:-virsh}" -c qemu:///session destroy "${domain}" >/dev/null 2>&1 || true
       "${SLEEP:-sleep}" 1
-      state="$("${SUDO:-sudo}" -u "${account}" -- env "XDG_RUNTIME_DIR=/run/user/${uid}" \
-         "${VIRSH:-virsh}" -c qemu:///session domstate "${domain}" 2>/dev/null)" || state="gone"
-      case "${state}" in
-         "shut off" | gone | "")
-            return 0
-            ;;
-      esac
+      if state="$(qit_domstate "${account}" "${uid}" "${domain}")"; then
+         case "${state}" in
+            "shut off")
+               return 0
+               ;;
+         esac
+      fi
    done
    printf '%s\n' "qit_confirm_domain_stopped: '${domain}' did not stop (domstate: ${state})" >&2
    return 1
@@ -450,6 +475,11 @@ main() {
    evidence="${run_dir}/journal-verify.log"
    rpm_sha="$("${SHA256SUM:-sha256sum}" -- "${rpm}" | cut -d' ' -f1)"
 
+   ## Start the per-run dir EMPTY: ${name} is deterministic (flavor+firmware) and the PID can recur
+   ## across runs, so a stale run_dir would otherwise republish a previous run's shots or leave a
+   ## leftover qcow2 alongside the new one. Removing + recreating also guarantees it is a real dir we
+   ## own (not a symlink) before the chmod o+x below.
+   safe-rm --recursive --force -- "${run_dir}"
    mkdir --parents -- "${run_dir}"
    ## The unprivileged VM account must TRAVERSE work_root + run_dir to open --disk (${out}) and its
    ## chowned shot dir at boot. Under a hardened root umask these are created 0700, blocking that
