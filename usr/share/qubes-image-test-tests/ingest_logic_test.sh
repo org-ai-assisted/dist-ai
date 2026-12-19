@@ -361,8 +361,12 @@ assert "verdict_script: runs systemcheck --cli (flags in sc_args)" \
 assert "verdict_script: passes ONLY universally-supported systemcheck flags (no fork-only --boot-test)" \
    test -z "$(grep --fixed-strings -- '--boot-test' <<<"${vscript}" || true)"
 # shellcheck disable=SC2016  ## matching the literal '${sc_args}' as it appears in the emitted script
-assert "verdict_script: runs it as the unprivileged guest user via runuser -l" \
-   grep --quiet --fixed-strings -- 'runuser -l user -c "systemcheck ${sc_args}"' <<<"${vscript}"
+## su --login (NOT runuser -l): /etc/pam.d/su includes common-session, so pam_tmpdir sets $TMPDIR
+## and check_tempdir passes; runuser omits common-session and leaves $TMPDIR unset.
+assert "verdict_script: runs it as the unprivileged guest user via su --login" \
+   grep --quiet --fixed-strings -- 'su -l user -c "systemcheck ${sc_args}"' <<<"${vscript}"
+assert "verdict_script: does NOT use runuser -l (would skip pam_tmpdir -> check_tempdir fails)" \
+   test -z "$(grep --fixed-strings -- 'runuser -l' <<<"${vscript}" || true)"
 ## Checks skipped as inapplicable on a standalone non-Qubes --network none boot (per-check reasons in
 ## the ingest lib): network-coupled, the self-referential check_system_ready, check_services_do (the
 ## failed units are all environmental incl. our own oneshot), the Qubes qubesdb check, and
@@ -394,7 +398,7 @@ assert "verdict_script: QUBES_INGEST_VERDICT_SKIP_CHECKS override honored" \
 ## --- qubes_ingest_inject_verdict: files written into the image ---
 mnt="${work}/vmnt"
 mkdir --parents -- "${mnt}/etc"
-## passwd fixture: systemcheck runs via `runuser -l`, so inject_verdict must create the user's HOME
+## passwd fixture: systemcheck runs via `su --login`, so inject_verdict must create the user's HOME
 ## (Qubes /home is a separate, EMPTY volume standalone) from this entry. chown to a non-self uid needs
 ## root, so record its args with a stub instead.
 cat > "${mnt}/etc/passwd" <<'PW'

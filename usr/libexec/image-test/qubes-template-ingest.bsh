@@ -435,8 +435,10 @@ QUBES_INGEST_VERDICT_TIMEOUT="${QUBES_INGEST_VERDICT_TIMEOUT:-120}"
 ## at end of boot and prints ONE sentinel line the host reads off the serial console -- the guest's
 ## OWN systemcheck verdict (authoritative exit code) plus the specific security-misc proofs. The
 ## service runs as root so it can write the serial console + read remount-secure's Result; systemcheck
-## itself runs via `runuser -l` so it executes as the unprivileged user (systemcheck refuses root)
-## in a real PAM login session, which also EXERCISES pam_namespace + brings up the --user bus.
+## itself runs via `su --login` so it executes as the unprivileged user (systemcheck refuses root)
+## in a REAL PAM login session: /etc/pam.d/su includes common-session, so pam_tmpdir sets $TMPDIR
+## (check_tempdir passes) and pam_namespace fires. `runuser -l` would NOT -- /etc/pam.d/runuser
+## omits common-session, leaving $TMPDIR unset and check_tempdir failing.
 qubes_ingest_verdict_script() {
    local skip ignore skipargs="" ignoreargs=""
    for skip in ${QUBES_INGEST_VERDICT_SKIP_CHECKS}; do
@@ -462,14 +464,10 @@ step() { printf 'QUBES_BOOTTEST_STEP %s\n' "\$*"; }
 ## systemcheck flags (expanded HERE at ingest time); re-split by the user's shell under runuser -c.
 sc_args="--cli${skipargs}${ignoreargs}"
 rc_sc=0
-## TEMP tmpdir diagnosis (remove once check_tempdir passes): is \$TMPDIR set in the user session,
-## does the per-user TMPDIR dir exist, and where is pam_tmpdir wired?
-step "diag tmpdir-env=[\$(runuser -l ${QUBES_INGEST_GUEST_USER} -c 'echo TMPDIR=\$TMPDIR uid=\$(id -u); ls -ld \$TMPDIR 2>&1' 2>&1)]"
-step "diag tmpdir-pam=[pkg:\$(dpkg-query -W -f='\${Status}' libpam-tmpdir 2>&1) wired:\$(grep -rl pam_tmpdir /etc/pam.d 2>/dev/null | tr '\\n' ',') runuser:\$(grep -h pam_tmpdir /etc/pam.d/runuser* /etc/pam.d/common-session* 2>/dev/null | tr '\\n' ';')]"
 ## Bound systemcheck: a wedged check must not swallow the verdict -- the sentinel below ALWAYS prints.
 step "systemcheck start (timeout ${QUBES_INGEST_VERDICT_TIMEOUT}s)"
 timeout --signal=TERM --kill-after=15 ${QUBES_INGEST_VERDICT_TIMEOUT} \\
-   runuser -l ${QUBES_INGEST_GUEST_USER} -c "systemcheck \${sc_args}" || rc_sc=\$?
+   su -l ${QUBES_INGEST_GUEST_USER} -c "systemcheck \${sc_args}" || rc_sc=\$?
 step "systemcheck done rc=\${rc_sc}"
 ## remount-secure: a bare Result=success is NOT proof it RAN -- a failed ConditionKernelCommandLine
 ## (remountsecure=0) or an absent unit still shows Result=success. Require the condition to have held.
@@ -508,7 +506,7 @@ qubes_ingest_inject_verdict() {
    local mnt="$1" pw uid gid home
    install -D --mode=0755 /dev/stdin "${mnt}/usr/local/sbin/qubes-boottest-verdict" \
       < <(qubes_ingest_verdict_script)
-   ## systemcheck runs via `runuser -l`, which needs the user's HOME to EXIST: Qubes ships /home on a
+   ## systemcheck runs via `su --login`, which needs the user's HOME to EXIST: Qubes ships /home on a
    ## separate (private) volume that is EMPTY standalone, so /home/user is absent and the user manager
    ## + PAM session fail to come up -- wedging systemcheck's user-scope checks. Create it from the
    ## image's own passwd entry (correct uid/gid/path, whatever the flavor uses).
