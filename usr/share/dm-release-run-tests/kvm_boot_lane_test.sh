@@ -428,11 +428,25 @@ assert "define bios: virsh start of the unique domain" \
 assert "define bios: connects qemu:///session" \
    grep --quiet --fixed-strings -- '-c qemu:///session' "${VIRSH_LOG}"
 
-## EFI leg: the only hardware delta is the UEFI loader, added via virt-xml (not a second XML).
+## EFI leg: UEFI loader with Secure Boot forced OFF, added via virt-xml (not a second XML). A bare
+## `--boot uefi` lets libvirt auto-select an SB OVMF on an secboot-defaulting host; with no MOK
+## enrolled that rejects the unsigned out-of-tree tirdad module -> systemd-modules-load fails -> a
+## healthy image reads `degraded` and false-fails checks 8/10 (observed live on OVH).
 true >| "${VIRSH_LOG}"; true >| "${VIRT_XML_LOG}"
 LIBVIRT_DEFAULT_URI='qemu:///session' kvm_define_domain "${me_acct}" "${ks_xml}" domefi "${overlay}" efi
-assert "define efi: adds the UEFI loader via virt-xml --boot uefi" \
-   grep --quiet --fixed-strings -- '--edit --boot uefi' "${VIRT_XML_LOG}"
+assert "define efi: adds the UEFI loader via virt-xml --boot firmware=efi" \
+   grep --quiet --fixed-strings -- '--edit --boot firmware=efi' "${VIRT_XML_LOG}"
+assert "define efi: forces Secure Boot OFF (no MOK -> unsigned tirdad must load, not degrade)" \
+   grep --quiet --fixed-strings -- 'firmware.feature0.enabled=no,firmware.feature0.name=secure-boot' "${VIRT_XML_LOG}"
+assert "define efi: NOT a bare --boot uefi (would auto-select an SB OVMF)" file_lacks "--boot uefi" "${VIRT_XML_LOG}"
+
+## efi-secureboot is unsupported on the native-KVM boot lane (no MOK enrollment path) -> fail loud
+## (rc 2), never boot it wrong (an enforced-SB boot would reject unsigned modules and test nothing).
+true >| "${VIRSH_LOG}"; true >| "${VIRT_XML_LOG}"
+sb_rc=0
+kvm_define_domain "${me_acct}" "${ks_xml}" domsb "${overlay}" efi-secureboot >/dev/null 2>&1 || sb_rc=$?
+assert "define efi-secureboot: rejected (rc 2)" test "${sb_rc}" -eq 2
+assert "define efi-secureboot: did NOT virsh start a domain" file_lacks "start domsb" "${VIRSH_LOG}"
 
 ## an injection char in the overlay path is refused (rc 2), never passed to virt-xml --disk.
 vi_rc=0

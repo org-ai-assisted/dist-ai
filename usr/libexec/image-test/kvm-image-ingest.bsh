@@ -407,14 +407,26 @@ kvm_define_domain() {
       printf '%s\n' "kvm_define_domain: disk re-point to overlay failed for '${name}'" >&2
       return 2
    fi
-   ## BIOS = shipped default (SeaBIOS, <boot dev='hd'/>); EFI = add the UEFI loader. MANDATORY
+   ## BIOS = shipped default (SeaBIOS, <boot dev='hd'/>). EFI = UEFI loader with Secure Boot forced
+   ## OFF: this lane enrolls no MOK, so a libvirt-AUTO-SELECTED SB OVMF (what a bare `--boot uefi`
+   ## gets on a host whose firmware descriptors default to secboot) rejects the unsigned out-of-tree
+   ## tirdad module -> systemd-modules-load fails -> a HEALTHY image reads `degraded` and false-fails
+   ## checks 8 and 10. `secure-boot=no` makes libvirt pick a non-SB descriptor, so the lane's "EFI
+   ## boots unsigned modules fine" invariant (release-checks.bsh check 10) actually holds. MANDATORY
    ## both-firmware coverage drives this with firmware=bios then firmware=efi.
    case "${firmware}" in
-      efi | efi-secureboot | uefi)
-         if ! sudo -u "${account}" -- "${VIRT_XML:-virt-xml}" --connect "${uri}" "${name}" --edit --boot uefi; then
-            printf '%s\n' "kvm_define_domain: EFI loader edit failed for '${name}'" >&2
+      efi | uefi)
+         if ! sudo -u "${account}" -- "${VIRT_XML:-virt-xml}" --connect "${uri}" "${name}" \
+            --edit --boot firmware=efi,firmware.feature0.enabled=no,firmware.feature0.name=secure-boot; then
+            printf '%s\n' "kvm_define_domain: EFI (no-SB) loader edit failed for '${name}'" >&2
             return 2
          fi
+         ;;
+      efi-secureboot)
+         ## No MOK-enrollment path on the native-KVM boot lane: an enforced-SB boot would reject the
+         ## unsigned out-of-tree modules and test nothing. Fail loud rather than boot it wrong.
+         printf '%s\n' "kvm_define_domain: efi-secureboot unsupported on the native-KVM boot lane (no MOK enrollment); use bios or efi" >&2
+         return 2
          ;;
       bios)
          ;;
