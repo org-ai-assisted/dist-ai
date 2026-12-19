@@ -562,6 +562,9 @@ EOF
 qubes_ingest_path_under() {
    local base="$1" path="$2"
    [ -n "${path}" ] || return 1
+   ## An EMPTY base makes the pattern `"" | /*` match every absolute path -- refuse it, or a caller
+   ## that passed "/" (stripped to "") would SIGKILL the whole host.
+   [ -n "${base}" ] || return 1
    case "${path}" in
       "${base}" | "${base}"/*)
          return 0
@@ -584,9 +587,12 @@ qubes_ingest_path_under() {
 qubes_ingest_kill_mnt_holders() {
    local mnt="$1" procdir pid fd target
    [ -n "${mnt}" ] || return 0
-   ## Normalize a trailing slash so the prefix match against the canonical /proc/PID/{root,cwd,fd}
-   ## readlink targets holds (MNT is already an absolute, symlink-free mktemp path otherwise).
-   mnt="${mnt%/}"
+   ## CANONICALIZE (collapse // , resolve symlinks, strip trailing /) so the prefix match holds
+   ## against the canonical /proc/PID/{root,cwd,fd} readlink targets -- a `--work-dir` with a
+   ## trailing slash or a symlinked parent would otherwise miss every holder. REFUSE "/" or empty:
+   ## a bare "/" base makes the pattern match EVERY absolute path and would SIGKILL the whole host.
+   mnt="$(${REALPATH:-realpath} -- "${mnt}" 2>/dev/null)"
+   { [ -n "${mnt}" ] && [ "${mnt}" != "/" ]; } || return 0
    for procdir in "${PROC:-/proc}"/[0-9]*; do
       pid="${procdir##*/}"
       [ "${pid}" = "$$" ] && continue
@@ -613,7 +619,7 @@ qubes_ingest_kill_mnt_holders() {
 ## teardown; the EXIT trap ignores the rc (best-effort).
 ##   $1 MNT   $2 LOOP (may be empty)   $3 SRC_BACKUP (may be empty)
 qubes_ingest_teardown() {
-   local mnt="$1" loop="$2" src_backup="$3" m rc
+   local mnt="$1" loop="$2" src_backup="$3" m rc dev
    ## Remove fs holders FIRST so the source-restore + unmounts below are not raced by their async
    ## exit (the per-pass kill in the umount loop then catches any respawn).
    qubes_ingest_kill_mnt_holders "${mnt}"
@@ -641,9 +647,13 @@ qubes_ingest_teardown() {
       "${UMOUNT:-umount}" "${mnt}" 2>/dev/null && break
       "${SLEEP:-sleep}" 2
    done
-   ## Fallback so a stubborn mount is not leaked: lazy-detach the NAME. The loop probe below still
-   ## catches a genuinely-busy fs, so this cannot mask an unsafe convert.
+   ## Fallback so a stubborn mount is not leaked. NAME the holders FIRST, while MNT is still a real
+   ## mountpoint -- `fuser -vm` is accurate only then; after a lazy detach MNT is a plain dir on the
+   ## host fs and fuser would enumerate unrelated host processes. Then lazy-detach the NAME; the loop
+   ## probe below still catches a genuinely-busy fs, so this cannot mask an unsafe convert.
    if "${MOUNTPOINT:-mountpoint}" -q "${mnt}" 2>/dev/null; then
+      printf '%s\n' "qubes_ingest_teardown: ${mnt} still busy after retries; holders:" >&2
+      "${FUSER:-fuser}" -vm "${mnt}" 2>&1 | sed 's/^/  /' >&2 || true
       "${UMOUNT:-umount}" -l "${mnt}" 2>/dev/null || true
    fi
    if [ -n "${loop}" ]; then
@@ -665,11 +675,13 @@ qubes_ingest_teardown() {
    if "${MOUNTPOINT:-mountpoint}" -q "${mnt}" 2>/dev/null; then
       rc=1
    fi
-   ## On persistent busy, NAME the holders so a flaky race is diagnosable without another boot.
-   if [ "${rc}" = 1 ]; then
-      printf '%s\n' "qubes_ingest_teardown: ${mnt} / ${loop} still busy after retries; holders:" >&2
-      { "${FUSER:-fuser}" -vm "${mnt}" 2>&1; [ -n "${loop}" ] && "${FUSER:-fuser}" -vm "${loop}" 2>&1; } \
-         | sed 's/^/  /' >&2 || true
+   ## Loop still attached -> the mount is already detached, so probe the BLOCK DEVICES (whole disk +
+   ## each partition that exists), not MNT, for a flaky-race diagnostic without another boot.
+   if [ "${rc}" = 1 ] && [ -n "${loop}" ]; then
+      printf '%s\n' "qubes_ingest_teardown: ${loop} still attached after retries; holders:" >&2
+      for dev in "${loop}" "${loop}p1" "${loop}p2" "${loop}p3"; do
+         [ -b "${dev}" ] && "${FUSER:-fuser}" -v "${dev}" 2>&1
+      done | sed 's/^/  /' >&2 || true
    fi
    return "${rc}"
 }

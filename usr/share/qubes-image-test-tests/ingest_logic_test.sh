@@ -254,33 +254,59 @@ assert "teardown: retries loop detach through a transient EBUSY -> rc 0" test "$
 ## on the host fs. PROC is a fixture dir; a shadowed `kill` records the signalled PIDs.
 kc_mnt="${work}/kc-mnt"
 kc_proc="${work}/kc-proc"
+## Fixture PIDs offset from the shell's own $$ so none can collide with it (the self-kill fixture),
+## even in a fresh PID namespace where $$ is small (--force guards the residual).
+kc_self=$$
+p_at=$(( kc_self + 100001 )); p_under=$(( kc_self + 100002 )); p_host=$(( kc_self + 100003 ))
+p_cwd=$(( kc_self + 100004 )); p_fd=$(( kc_self + 100005 ))
 install -d -- "${kc_mnt}/usr/lib" "${kc_mnt}/var" "${kc_mnt}/work" \
-   "${kc_proc}/101" "${kc_proc}/102" "${kc_proc}/103" "${kc_proc}/104" "${kc_proc}/105/fd" "${kc_proc}/$$"
-ln --symbolic -- "${kc_mnt}"         "${kc_proc}/101/root"   ## root exactly AT mnt -> kill
-ln --symbolic -- "${kc_mnt}/usr/lib" "${kc_proc}/102/root"   ## root UNDER mnt -> kill
-ln --symbolic -- /                   "${kc_proc}/103/root"   ## root=/ (host) -> spare
-ln --symbolic -- /                   "${kc_proc}/104/root"   ## root=/ but ...
-ln --symbolic -- "${kc_mnt}/work"    "${kc_proc}/104/cwd"    ## ... cwd UNDER mnt -> kill
-ln --symbolic -- /                   "${kc_proc}/105/root"   ## root=/ but ...
-ln --symbolic -- "${kc_mnt}/var/x"   "${kc_proc}/105/fd/3"   ## ... an open fd UNDER mnt -> kill
-ln --symbolic -- "${kc_mnt}"         "${kc_proc}/$$/root"    ## OUR OWN shell rooted at MNT -> spare (self-kill guard)
+   "${kc_proc}/${p_at}" "${kc_proc}/${p_under}" "${kc_proc}/${p_host}" "${kc_proc}/${p_cwd}" \
+   "${kc_proc}/${p_fd}/fd" "${kc_proc}/${kc_self}"
+ln --symbolic --force -- "${kc_mnt}"         "${kc_proc}/${p_at}/root"     ## root exactly AT mnt -> kill
+ln --symbolic --force -- "${kc_mnt}/usr/lib" "${kc_proc}/${p_under}/root"  ## root UNDER mnt -> kill
+ln --symbolic --force -- /                   "${kc_proc}/${p_host}/root"   ## root=/ (host) -> spare
+ln --symbolic --force -- /                   "${kc_proc}/${p_cwd}/root"    ## root=/ but ...
+ln --symbolic --force -- "${kc_mnt}/work"    "${kc_proc}/${p_cwd}/cwd"     ## ... cwd UNDER mnt -> kill
+ln --symbolic --force -- /                   "${kc_proc}/${p_fd}/root"     ## root=/ but ...
+ln --symbolic --force -- "${kc_mnt}/var/x"   "${kc_proc}/${p_fd}/fd/3"     ## ... an open fd UNDER mnt -> kill
+ln --symbolic --force -- "${kc_mnt}"         "${kc_proc}/${kc_self}/root"  ## OUR OWN shell rooted at MNT -> spare (self-kill guard)
 kc_killed="${work}/kc.killed"
 true > "${kc_killed}"
 kill() { printf '%s\n' "$*" >> "${kc_killed}"; }
 PROC="${kc_proc}" qubes_ingest_kill_mnt_holders "${kc_mnt}" || true
 unset -f kill
-assert "kill_mnt_holders: kills a process rooted AT MNT (101)" \
-   grep --quiet --extended-regexp -- '(^| )101( |$)' "${kc_killed}"
-assert "kill_mnt_holders: kills a process rooted UNDER MNT (102)" \
-   grep --quiet --extended-regexp -- '(^| )102( |$)' "${kc_killed}"
-assert "kill_mnt_holders: kills a NON-chroot holder with cwd UNDER MNT (104)" \
-   grep --quiet --extended-regexp -- '(^| )104( |$)' "${kc_killed}"
-assert "kill_mnt_holders: kills a NON-chroot holder with an open fd UNDER MNT (105)" \
-   grep --quiet --extended-regexp -- '(^| )105( |$)' "${kc_killed}"
-assert "kill_mnt_holders: spares a process on the host fs (103)" \
-   test -z "$(grep --extended-regexp -- '(^| )103( |$)' "${kc_killed}" || true)"
+assert "kill_mnt_holders: kills a process rooted AT MNT" \
+   grep --quiet --extended-regexp -- "(^| )${p_at}( |$)" "${kc_killed}"
+assert "kill_mnt_holders: kills a process rooted UNDER MNT" \
+   grep --quiet --extended-regexp -- "(^| )${p_under}( |$)" "${kc_killed}"
+assert "kill_mnt_holders: kills a NON-chroot holder with cwd UNDER MNT" \
+   grep --quiet --extended-regexp -- "(^| )${p_cwd}( |$)" "${kc_killed}"
+assert "kill_mnt_holders: kills a NON-chroot holder with an open fd UNDER MNT" \
+   grep --quiet --extended-regexp -- "(^| )${p_fd}( |$)" "${kc_killed}"
+assert "kill_mnt_holders: spares a process on the host fs" \
+   test -z "$(grep --extended-regexp -- "(^| )${p_host}( |$)" "${kc_killed}" || true)"
 assert "kill_mnt_holders: spares our OWN shell even rooted at MNT (self-kill guard)" \
-   test -z "$(grep --extended-regexp -- "(^| )$$( |\$)" "${kc_killed}" || true)"
+   test -z "$(grep --extended-regexp -- "(^| )${kc_self}( |$)" "${kc_killed}" || true)"
+
+## REGRESSION (grok/agy): the /proc/PID/* readlink targets are canonical, so a NON-canonical MNT
+## (trailing slash, //) must be canonicalized or it misses every holder; and a base that
+## canonicalizes to "/" (or empty) must kill NOTHING -- otherwise `/*` matches every absolute path
+## and SIGKILLs the host.
+true > "${kc_killed}"
+kill() { printf '%s\n' "$*" >> "${kc_killed}"; }
+PROC="${kc_proc}" qubes_ingest_kill_mnt_holders "${kc_mnt}//" || true
+unset -f kill
+assert "kill_mnt_holders: canonicalizes a non-canonical MNT (trailing //) and still kills a holder" \
+   grep --quiet --extended-regexp -- "(^| )${p_at}( |$)" "${kc_killed}"
+true > "${kc_killed}"
+kill() { printf '%s\n' "$*" >> "${kc_killed}"; }
+PROC="${kc_proc}" qubes_ingest_kill_mnt_holders / || true
+unset -f kill
+assert "kill_mnt_holders: REFUSES mnt=/ -- kills NOTHING (never SIGKILLs the host)" \
+   test ! -s "${kc_killed}"
+if qubes_ingest_path_under "" "/usr/bin/foo"; then pu_empty=matched; else pu_empty=nomatch; fi
+assert "path_under: an empty base never matches (guards the kill-the-host case)" \
+   test "${pu_empty}" = nomatch
 
 ## --- qubes_ingest_extract_rpm: a FAILED extraction returns non-zero, never a partial root.img
 ## (PR #1041 :200). errexit is OFF in the function (caller runs it on the LHS of ||), so a tar that
