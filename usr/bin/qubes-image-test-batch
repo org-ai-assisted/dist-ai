@@ -67,6 +67,7 @@ while [ "$#" -ge 1 ]; do
          ;;
       --test-user)
          [ "$#" -ge 2 ] || { printf '%s\n' "${me}: --test-user needs a value" >&2; exit 64; }
+         [ -n "$2" ] || { printf '%s\n' "${me}: --test-user must not be empty" >&2; exit 64; }
          case "$2" in
             *[[:space:]]*)
                printf '%s\n' "${me}: --test-user must not contain whitespace" >&2
@@ -153,8 +154,8 @@ for _lane in "${lanes[@]}"; do
          printf '%s\n' "${me}: lane must not contain quotes; a path in a lane must be space-free: '${_lane}'" >&2
          exit 64
          ;;
-      '' | -* | ' '*)
-         printf '%s\n' "${me}: lane must START with a FLAVOR token (not a dash/space/empty): '${_lane}'" >&2
+      '' | -* | [[:space:]]*)
+         printf '%s\n' "${me}: lane must START with a FLAVOR token (not a dash/whitespace/empty): '${_lane}'" >&2
          exit 64
          ;;
    esac

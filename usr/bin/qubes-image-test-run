@@ -84,8 +84,8 @@ for spec in "${lanes[@]}"; do
          printf '%s\n' "${me}: lane spec must not contain quotes; a path in a lane must be space-free: '${spec}'" >&2
          exit 64
          ;;
-      '' | -* | ' '*)
-         printf '%s\n' "${me}: lane spec must START with a FLAVOR token (not a dash/empty): '${spec}'" >&2
+      '' | -* | [[:space:]]*)
+         printf '%s\n' "${me}: lane spec must START with a FLAVOR token (not a dash/whitespace/empty): '${spec}'" >&2
          exit 64
          ;;
    esac
