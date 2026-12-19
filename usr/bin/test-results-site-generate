@@ -44,6 +44,7 @@ import shutil
 import sys
 import tempfile
 import unicodedata
+import urllib.parse
 
 _LIB = os.path.join(
     os.path.dirname(os.path.dirname(os.path.realpath(__file__))),
@@ -165,6 +166,15 @@ def esc(value):
     ## No rstrip here: esc() also renders identifiers/URLs (run.id, hrefs), where trimming
     ## trailing whitespace would desync a dir name from its link. Logs use esc_log().
     return html.escape(s, quote=True).encode("ascii", "xmlcharrefreplace").decode("ascii")
+
+
+def esc_url_path(value):
+    ## run.id rendered into an href PATH component. safe_run_dir allows ':'/'@'/'+' (only '/'
+    ## and traversal are refused), so a bare run.id with a leading-segment ':' parses as a
+    ## scheme: in a RELATIVE href and breaks the link. URL-encode the segment (safe=''), THEN
+    ## esc() for the HTML attribute. The on-disk dir is the raw run.id; the browser's %-encoded
+    ## request decodes back to it.
+    return esc(urllib.parse.quote(str(value), safe=""))
 
 
 def esc_log(value):
@@ -972,7 +982,7 @@ def render_overview(views, header, footer, generated_utc):
                 esc(f["lane"]), esc(f["version"]), esc(f["builder"]), esc(f["target"]),
                 esc(f["origin"]),
                 status_chip(view.status), esc(age_text(view.age)),
-                esc(view.run_id), esc(view.run_id),
+                esc_url_path(view.run_id), esc(view.run_id),
             )
         )
     matrix = (

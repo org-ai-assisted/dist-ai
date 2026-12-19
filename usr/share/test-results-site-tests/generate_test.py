@@ -1013,6 +1013,15 @@ check("mask: a lane with no entry and no base match -> None (default clock mask)
 check("rects_for: a -bios leak lane masks the base rects, not just the clock",
       _gen.rects_for("whonix-lxqt-leak-bios", (1280, 800), _mcfg) == [(1, 2, 3, 4)])
 
+## run.id URL-path encoding: safe_run_dir permits ':'/'@'/'+' (it rejects only '/' + traversal),
+## and the overview details link is a RELATIVE href, so a run.id with a leading-segment ':' would
+## parse as a scheme: and break the link. esc_url_path percent-encodes the path segment; the old
+## esc()-only render did not. The integration check above pins that esc_url_path IS the href renderer.
+check("esc_url_path percent-encodes URL-significant run.id chars (: @ +)",
+      _gen.esc_url_path("lane:1+2@x") == "lane%3A1%2B2%40x")
+check("esc_url_path canary: bare esc() leaves ':' unencoded (the pre-fix bug)",
+      _gen.esc(":1") == ":1" and "%3A" not in _gen.esc(":1"))
+
 ## The cache fingerprint folds the OCR-engine id, so a masked-lane OCR sidecar is NOT reused across
 ## a tesseract appear/disappear or version bump (a cached fail-closed no-sidecar must not persist
 ## once tesseract returns). Stub the engine id and assert the shared fingerprint changes.
