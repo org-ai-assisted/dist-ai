@@ -413,7 +413,8 @@ QUBES_INGEST_VERDICT_SKIP_CHECKS="${QUBES_INGEST_VERDICT_SKIP_CHECKS:-check_netw
 QUBES_INGEST_VERDICT_IGNORE_UNITS="${QUBES_INGEST_VERDICT_IGNORE_UNITS:-var-cache.mount var-log.mount var-tmp.mount tor@default.service}"
 ## Hard cap (seconds) on the in-guest systemcheck run: if a check wedges (a user-bus / network wait),
 ## the sentinel MUST still emit so the host gets a verdict (systemcheck=124) instead of a silent
-## no-sentinel. The host's verdict wait (QUBES_BOOT_VERDICT_WAIT) must exceed this.
+## no-sentinel. This bound is GUEST-monotonic; on a contended shared host the guest runs wall-slow, so
+## the host's verdict wait (QUBES_BOOT_VERDICT_WAIT) must COMFORTABLY exceed it (~4x), not merely exceed.
 QUBES_INGEST_VERDICT_TIMEOUT="${QUBES_INGEST_VERDICT_TIMEOUT:-120}"
 
 ## Body of the in-guest verdict script (installed at /usr/local/sbin/qubes-boottest-verdict). Runs

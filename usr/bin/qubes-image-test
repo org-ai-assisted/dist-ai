@@ -316,7 +316,7 @@ qit_confirm_domain_stopped() {
 ## VERIFY step on its own, so a timeout here only avoids powering off before the verdict lands.
 ##   $1 serial_log $2 timeout
 qit_wait_for_verdict() {
-   local serial_log="$1" timeout="$2" waited=0
+   local serial_log="$1" timeout="$2" waited=0 laststep
    while [ "${waited}" -lt "${timeout}" ]; do
       if [ -s "${serial_log}" ] \
          && "${GREP:-grep}" --quiet --fixed-strings -- "${QUBES_VERDICT_SENTINEL}" "${serial_log}" 2>/dev/null; then
@@ -324,6 +324,13 @@ qit_wait_for_verdict() {
       fi
       "${SLEEP:-sleep}" 3
       waited=$(( waited + 3 ))
+      ## Progress trace every ~60s: a guest under host CPU contention advances in WALL-slow motion, so
+      ## a growing log / advancing STEP marker is slow-progress, NOT a hang. Lets a reader tell them
+      ## apart without a second boot, and is why the wait is generous vs the in-guest timeout.
+      if [ $(( waited % 60 )) -eq 0 ]; then
+         laststep="$("${GREP:-grep}" -a 'QUBES_BOOTTEST_STEP' "${serial_log}" 2>/dev/null | tail -n 1 | tr -d '\r')"
+         printf '%s\n' "qubes-image-test: waited ${waited}/${timeout}s for verdict; serial=$(wc -c < "${serial_log}" 2>/dev/null || printf '%s' 0)B last-step=[${laststep:-none}]" >&2
+      fi
    done
    return 1
 }
@@ -373,8 +380,10 @@ qit_boot() {
    ## The login milestone (OCR) fires at ~multi-user.target; the verdict oneshot runs just after and
    ## systemcheck takes a few seconds, so after a clean boot WAIT (bounded) for the sentinel to land
    ## on the serial log before powering off -- else the verdict would race the shutdown.
+   ## Wait generously (~4x the in-guest 135s TERM+kill bound): on a SHARED, contended host the guest
+   ## runs in wall-slow motion, so a tight wait races the in-guest timeout and reports a false no-verdict.
    if [ "${rc}" -eq 0 ]; then
-      qit_wait_for_verdict "${serial_log}" "${QUBES_BOOT_VERDICT_WAIT:-240}"
+      qit_wait_for_verdict "${serial_log}" "${QUBES_BOOT_VERDICT_WAIT:-600}"
    fi
 
    ## Only a clean boot earns a graceful flush; a failed/timed-out boot goes straight to destroy.
