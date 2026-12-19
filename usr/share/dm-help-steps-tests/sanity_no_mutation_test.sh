@@ -108,17 +108,23 @@ present() {
 
 ## --- 1100 is read-only ---
 
+## ~/.gnupg dir-creation matcher, shared by the absence + control + ordering checks
+## below so they cannot diverge. 'mkdir', or an 'install' carrying a directory flag
+## (-d / --directory, any option order); the .gnupg target must sit on the SAME command
+## (no '#' before it), so a trailing comment mentioning .gnupg cannot satisfy it.
+gnupg_dir_ere='(mkdir|install[[:space:]][^#]*-d)[^#]*[.]gnupg'
+
 absent 'install_required_packages|apt-get'     "${sanity_tests}" "1100 does not install packages"
 absent 'check-hostname|/etc/hostname'          "${sanity_tests}" "1100 does not touch /etc/hostname"
 absent 'check-mailname|/etc/mailname'          "${sanity_tests}" "1100 does not touch /etc/mailname"
-absent '(mkdir|install --directory) .*[.]gnupg' "${sanity_tests}" "1100 does not create ~/.gnupg"
+absent "${gnupg_dir_ere}"                       "${sanity_tests}" "1100 does not create ~/.gnupg"
 
 ## Positive control: the same matchers DO fire where the behaviour now lives, so a
 ## broken matcher cannot make the four assertions above pass vacuously.
 present 'install_required_packages'            "${early_setup}"  "control: install_required_packages present in 1050"
 present '/etc/hostname'                        "${prepare_machine}" "control: /etc/hostname handled in 1200"
 present '/etc/mailname'                        "${prepare_machine}" "control: /etc/mailname handled in 1200"
-present '(mkdir|install --directory) .*[.]gnupg' "${signing_key_create}" "control: ~/.gnupg created in signing-key-create"
+present "${gnupg_dir_ere}"                       "${signing_key_create}" "control: ~/.gnupg created in signing-key-create"
 
 ## 1100 still performs its self-tests (not stripped along with the mutations).
 present 'mount-test'                           "${sanity_tests}" "1100 still runs mount-test"
@@ -154,11 +160,9 @@ gnupg_before_sq() {
    file="$1"
    label="$2"
 
-   ## '^[^#]*' excludes comment lines (a comment mentioning the dir creation or an
-   ## sq op must not set the line number); line numbers stay those of the real file.
-   ## Accept both idioms for creating ~/.gnupg: 'mkdir' (signing-key-test) and the
-   ## hardened 'install --directory --mode=0700' (signing-key-create).
-   dir_create_line="$(first_match '^[^#]*(mkdir|install --directory) .*[.]gnupg' "${file}")"
+   ## '^[^#]*' excludes a leading-'#' comment line (line numbers stay those of the real
+   ## file); the shared gnupg_dir_ere keeps the .gnupg target on the same command.
+   dir_create_line="$(first_match "^[^#]*${gnupg_dir_ere}" "${file}")"
    ## The stateful keystore/signing operations (not 'has sq', not a comment's
    ## bare 'sq'): these route through gpg-agent under split-gpg-2 and need
    ## ~/.gnupg to exist first.

@@ -36,6 +36,12 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
+## The test never reads its own stdin; pin it to /dev/null so a shimmed command's stdin
+## is a pipe ONLY when the sourced subject itself piped one ('printf pass | cmd'). That
+## makes the recorder's pipe-drain (below) reliable regardless of how the test is launched:
+## an interactive/tool stdin that never EOFs would otherwise block the drain and hang.
+exec </dev/null
+
 [ -v LIVE_CONFIG_DIST_REPO ] || LIVE_CONFIG_DIST_REPO=""
 if [ -n "${LIVE_CONFIG_DIST_REPO}" ]; then
    subject="${LIVE_CONFIG_DIST_REPO}/usr/bin/persistence-setup"
@@ -68,14 +74,17 @@ export TMPDIR="${work}"   ## keep the subject's own mktemp inside the work dir
 cleanup() { safe-rm --recursive --force -- "${work}"; }
 trap cleanup EXIT
 
-## Recording spy. Appends "<command> <args>" to PS_RECORD. For systemd-cryptenroll
-## it ALSO records the byte content (hex) of any --unlock-key-file it is handed (the
-## keyfile path, h8w), so the test can prove that keyfile carries NO trailing newline.
-## 'setsid' is a PASS-THROUGH shim (records "setsid <args>" then execs the argv), so
-## the password-path enroll's setsid wrapping (h81) is observable in the record.
+## Recording spy. Appends "<command> <args>" to PS_RECORD, then DRAINS a piped stdin (so
+## the subject's 'printf pass | cmd' never SIGPIPEs the printf). For systemd-cryptenroll it
+## ALSO records: the byte content (hex) of any --unlock-key-file it is handed (UKF_HEX, the
+## keyfile path h8w, proving that keyfile carries NO trailing newline), and the exact piped
+## stdin bytes to PS_STDIN_FILE (the password path h81, proving the passphrase is delivered
+## non-interactively, and that the enroll actually RAN). 'setsid' is a PASS-THROUGH shim
+## (records "setsid <args>" then execs the argv), so the enroll's setsid wrapping is visible.
 shimdir="${work}/bin"
 mkdir --parents -- "${shimdir}"
 export PS_RECORD="${work}/record"
+export PS_STDIN_FILE="${work}/enroll-stdin"
 recorder="${shimdir}/recorder"
 # shellcheck disable=SC2016  ## literal in the emitted shim, expanded when it runs
 {
@@ -91,6 +100,14 @@ recorder="${shimdir}/recorder"
    printf '%s\n' '      ;;'
    printf '%s\n' '  esac'
    printf '%s\n' 'done'
+   ## Drain a piped stdin so the subject's 'printf pass | cmd' never SIGPIPEs the printf
+   ## (which would flake the pipeline non-zero under pipefail). stdin is a pipe ONLY when
+   ## the subject piped it -- the test runs with stdin=/dev/null -- so a 'printf | cmd'
+   ## pipe always EOFs and this never blocks. For the enroll, SAVE the bytes to
+   ## PS_STDIN_FILE so h81 can prove the passphrase was actually DELIVERED on stdin.
+   printf '%s\n' 'if [ -p /dev/stdin ]; then'
+   printf '%s\n' '  if [ "${0##*/}" = systemd-cryptenroll ]; then cat > "${PS_STDIN_FILE}"; else cat > /dev/null; fi'
+   printf '%s\n' 'fi'
    printf '%s\n' 'exit 0'
 } > "${recorder}"
 chmod 0770 -- "${recorder}"
@@ -114,6 +131,9 @@ mapper="persistence_setup-$$"
 mapper_dev="/dev/mapper/${mapper}"
 test_pass='swordfish'
 pass_hex="$(printf '%s' "${test_pass}" | od -An -v -tx1 | tr -d ' \n')"
+## The source feeds the passphrase as 'printf "%s\n" "${passphrase}"' -- a trailing
+## newline -- so the enroll's stdin is the passphrase plus 0x0a.
+pass_nl_hex="$(printf '%s\n' "${test_pass}" | od -An -v -tx1 | tr -d ' \n')"
 
 pass_count=0
 fail_count=0
@@ -204,6 +224,7 @@ check "h8w: keyfile luksOpen passes --key-file <keyfile>" \
 
 ## --- h81: password+tpm enroll is setsid-wrapped + stdin-fed, NO transient keyfile -
 true > "${PS_RECORD}"
+safe-rm --force -- "${PS_STDIN_FILE}"
 do_encrypt='true'; passphrase="${test_pass}"; keyfile=''; use_tpm='true'
 luks_uuid="${default_luks_uuid}"; filesystem='ext4'; persistence_partition="${fake_part}"
 open_mapper=''; transient_keyfile=''
@@ -218,6 +239,16 @@ check "h81: password+tpm enroll is wrapped in setsid (no controlling TTY)" \
 ## record) is the keyfile path only (h8w); its presence here is the old regression.
 check "h81: password+tpm enroll uses NO transient keyfile (no --unlock-key-file)" \
    "$(line_has false 'UKF_HEX')"
+## The load-bearing assertion: the passphrase is actually DELIVERED to the enroll on
+## stdin. PS_STDIN_FILE holds the enroll's exact piped bytes -- written only when
+## systemd-cryptenroll truly ran and read a pipe -- so this also rejects a vacuous pass
+## where the enroll never executed (a broken shim, or a TTY-prompt fallback).
+enroll_stdin_hex=''
+if [ -f "${PS_STDIN_FILE}" ]; then
+   enroll_stdin_hex="$(od -An -v -tx1 -- "${PS_STDIN_FILE}" | tr -d ' \n')"
+fi
+check "h81: password+tpm enroll receives the passphrase on stdin (with trailing newline)" \
+   "$( [ "${enroll_stdin_hex}" = "${pass_nl_hex}" ] && printf '%s' true || printf '%s' false )"
 
 printf '%s\n' ""
 printf '%s\n' "===== persistence-setup provision encrypt: ${pass_count} pass, ${fail_count} fail ====="

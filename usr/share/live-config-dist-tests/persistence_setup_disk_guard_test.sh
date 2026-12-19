@@ -226,11 +226,16 @@ fi
 ## Scan CODE lines only -- a comment that merely discusses the avoided root rm
 ## must not satisfy (or trip) these checks.
 postrm_code="$( grep --extended-regexp --invert-match '^[[:space:]]*(#|$)' "${postrm}" )"
-## The launcher removal must go through a PRIVILEGE-DROPPED rm so parent-path
-## symlink resolution uses the user's privileges, not root's. One shared structural
-## ERE (reused by the exemption below so the two cannot diverge) matches either
-## privilege-dropping wrapper handing an 'rm' its operand.
-priv_rm_ere='(runuser[[:space:]]+-u[[:space:]]+[^[:space:]]+|setpriv[[:space:]].*--reuid=[^[:space:]]+)[[:space:]].*--[[:space:]]+rm[[:space:]]'
+## The launcher removal must go through a PRIVILEGE-DROPPED rm so parent-path symlink
+## resolution uses the UNPRIVILEGED user's rights, not root's. One shared structural ERE
+## (reused by the exemption below so the two cannot diverge), pinned to the exact safe
+## forms: 'runuser -u user -- rm' and the postrm's full drop 'setpriv --reuid=user
+## --regid=user --clear-groups -- rm'. The drop target is literal 'user', so --reuid=0 /
+## --reuid=root (still root) is NOT accepted as a drop.
+## Scope: this gate catches an accidental regression to a root rm on a home path, not a
+## crafted postrm sneaking a second bare rm onto the same line via ';' or a comment that
+## quotes the whole wrapper -- the postrm is maintainer-authored, not adversary input.
+priv_rm_ere='(runuser[[:space:]]+-u[[:space:]]+user[[:space:]]+|setpriv[[:space:]]+--reuid=user[[:space:]]+--regid=user[[:space:]]+--clear-groups[[:space:]]+)--[[:space:]]+rm[[:space:]]'
 check "h8a: postrm removes the launcher via a privilege-dropped rm (runuser/setpriv)" \
    "$( grep --extended-regexp --quiet "${priv_rm_ere}" <<< "${postrm_code}" && printf '%s' true || printf '%s' false )" "no privilege-dropped 'rm' line"
 ## No RECURSIVE rm anywhere (catches -rf, -fr, -Rf, -fR, -r, -R, --recursive,
@@ -272,6 +277,14 @@ safe_postrm_runuser='runuser -u user -- rm -rf -- /home/user/.cache'
 check "h8a regression: a genuine runuser privilege-dropped rm on a home path is ACCEPTED" \
    "$( [ -z "$( unsafe_home_rm <<< "${safe_postrm_runuser}" )" ] && printf '%s' true || printf '%s' false )" \
    "guard wrongly flagged a runuser privilege-dropped rm"
+## A root-uid "drop" is no drop: --reuid=0 / --reuid=root (or runuser -u root) leaves the
+## rm running as root, so a home-path rm under one must still be REJECTED.
+danger_root="$( printf '%s\n' \
+   'setpriv --reuid=0 --regid=0 --clear-groups -- rm -f -- /home/user/leftover' \
+   'runuser -u root -- rm -f -- /home/user/leftover' )"
+check "h8a regression: a root-uid setpriv/runuser rm on a home path is REJECTED" \
+   "$( [ -n "$( unsafe_home_rm <<< "${danger_root}" )" ] && printf '%s' true || printf '%s' false )" \
+   "guard wrongly exempted a root-uid rm on a home path"
 
 printf '%s\n' ""
 printf '%s\n' "===== persistence-setup disk guard: ${pass_count} pass, ${fail_count} fail ====="
