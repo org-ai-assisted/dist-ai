@@ -53,12 +53,15 @@ install -d -- "${stub_dir}"
 export QJ_ALL="${work}/all.txt"
 export QJ_ERR="${work}/err.txt"
 export QJ_REMOUNT="${work}/remount.txt"
-true > "${QJ_ALL}"; true > "${QJ_ERR}"; true > "${QJ_REMOUNT}"
+export QJ_ARGS="${work}/journalctl.args"   ## every journalctl invocation's args, for the -D check
+true > "${QJ_ALL}"; true > "${QJ_ERR}"; true > "${QJ_REMOUNT}"; true > "${QJ_ARGS}"
 
-## journalctl stub: dispatch on the query to the matching fixture (see header).
+## journalctl stub: dispatch on the query to the matching fixture (see header); record args so a
+## test can assert the verifier reads the whole journal DIR (-D) rather than one --file.
 cat > "${stub_dir}/journalctl" <<'EOF'
 #!/bin/bash
 args="$*"
+printf '%s\n' "${args}" >> "${QJ_ARGS}" 2>/dev/null || true
 case "${args}" in
   *remount-secure.service*) cat -- "${QJ_REMOUNT}" 2>/dev/null ;;
   *"-p err"*) cat -- "${QJ_ERR}" 2>/dev/null ;;
@@ -80,7 +83,7 @@ export PATH="${stub_dir}:${PATH}"
 export JOURNALCTL="${stub_dir}/journalctl"
 export GUESTFISH="${stub_dir}/guestfish"
 
-J="${work}/fake.journal"   ## path is irrelevant: the stub ignores --file and uses the fixtures.
+J="${work}/fake.journal"   ## path is irrelevant: the stub ignores the journal dir and uses the fixtures.
 true > "${J}"
 
 ## --- qubes_journal_failed_units: benign standalone noise filtered, real failure kept ---
@@ -189,6 +192,27 @@ qubes_journal_verify "${work}/fake.qcow2" "${work}/jrnl-fail" > "${ev2}" 2>&1 ||
 assert "verify: a failed assertion -> rc nonzero" test "${vf_rc}" -ne 0
 assert "verify: evidence reports the remount-secure FAIL" \
    grep --quiet --fixed-strings -- 'FAIL remount-secure.service missing/failed' "${ev2}"
+
+## REGRESSION (#5, PR #1041 :92): a HARD failure carrying NEITHER 'failed' nor 'error' (an OOM kill,
+## a kernel panic, a segfault) must still be caught. The old candidate pre-filter grepped
+## 'failed|error' FIRST and dropped such a line, PASSing a broken boot; hard failures are now
+## classified from the complete -p err output before any narrowing.
+printf '%s\n' \
+   'kernel: Out of memory: Killed process 1234 (worker)' \
+   'disabled-x-by-security-misc ... retcode 1' > "${QJ_ERR}"
+failed="$(qubes_journal_failed_units "${J}")"
+assert "failed_units: KEEPS an OOM kill lacking failed/error (#5 :92)" \
+   grep --quiet --fixed-strings -- 'Out of memory: Killed process 1234' <<< "${failed}"
+assert "failed_units: still drops pure security-misc blacklist noise (#5 :92)" \
+   test -z "$(grep --fixed-strings -- 'disabled-x-by-security-misc' <<< "${failed}" || true)"
+
+## REGRESSION (#3, PR #1041 :57): the verifier must read the COMPLETE rotated journal set via
+## `journalctl -D <dir>`, not pin a single `--file=<system.journal>` (which misses a boot's records
+## rotated into system@*.journal). Every query above was recorded to QJ_ARGS by the stub.
+assert "journal queries use -D <dir> for the whole rotated set (#3 :57)" \
+   grep --quiet -- ' -D ' "${QJ_ARGS}"
+assert "journal queries no longer pin a single --file (#3 :57)" \
+   test -z "$(grep --fixed-strings -- '--file' "${QJ_ARGS}" || true)"
 
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ] || exit 1
