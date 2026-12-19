@@ -111,14 +111,14 @@ present() {
 absent 'install_required_packages|apt-get'     "${sanity_tests}" "1100 does not install packages"
 absent 'check-hostname|/etc/hostname'          "${sanity_tests}" "1100 does not touch /etc/hostname"
 absent 'check-mailname|/etc/mailname'          "${sanity_tests}" "1100 does not touch /etc/mailname"
-absent 'mkdir .*[.]gnupg'                      "${sanity_tests}" "1100 does not create ~/.gnupg"
+absent '(mkdir|install --directory) .*[.]gnupg' "${sanity_tests}" "1100 does not create ~/.gnupg"
 
 ## Positive control: the same matchers DO fire where the behaviour now lives, so a
 ## broken matcher cannot make the four assertions above pass vacuously.
 present 'install_required_packages'            "${early_setup}"  "control: install_required_packages present in 1050"
 present '/etc/hostname'                        "${prepare_machine}" "control: /etc/hostname handled in 1200"
 present '/etc/mailname'                        "${prepare_machine}" "control: /etc/mailname handled in 1200"
-present 'mkdir .*[.]gnupg'                     "${signing_key_create}" "control: ~/.gnupg created in signing-key-create"
+present '(mkdir|install --directory) .*[.]gnupg' "${signing_key_create}" "control: ~/.gnupg created in signing-key-create"
 
 ## 1100 still performs its self-tests (not stripped along with the mutations).
 present 'mount-test'                           "${sanity_tests}" "1100 still runs mount-test"
@@ -150,30 +150,32 @@ first_match() {
 }
 
 gnupg_before_sq() {
-   local file label mkdir_line sqop_line
+   local file label dir_create_line sqop_line
    file="$1"
    label="$2"
 
-   ## '^[^#]*' excludes comment lines (a comment mentioning the mkdir or an sq op
-   ## must not set the line number); line numbers stay those of the real file.
-   mkdir_line="$(first_match '^[^#]*mkdir .*[.]gnupg' "${file}")"
+   ## '^[^#]*' excludes comment lines (a comment mentioning the dir creation or an
+   ## sq op must not set the line number); line numbers stay those of the real file.
+   ## Accept both idioms for creating ~/.gnupg: 'mkdir' (signing-key-test) and the
+   ## hardened 'install --directory --mode=0700' (signing-key-create).
+   dir_create_line="$(first_match '^[^#]*(mkdir|install --directory) .*[.]gnupg' "${file}")"
    ## The stateful keystore/signing operations (not 'has sq', not a comment's
    ## bare 'sq'): these route through gpg-agent under split-gpg-2 and need
    ## ~/.gnupg to exist first.
    sqop_line="$(first_match '^[^#]*sq (cert|key|sign|inspect|verify)' "${file}")"
 
-   if [ -z "${mkdir_line}" ]; then
-      fail "${label}: no 'mkdir ~/.gnupg'"
+   if [ -z "${dir_create_line}" ]; then
+      fail "${label}: no ~/.gnupg dir creation (mkdir / install --directory)"
       return
    fi
    if [ -z "${sqop_line}" ]; then
       fail "${label}: no sq keystore/signing call found (test precondition)"
       return
    fi
-   if [ "${mkdir_line}" -lt "${sqop_line}" ]; then
-      pass "${label}: ~/.gnupg created (line ${mkdir_line}) before first sq op (line ${sqop_line})"
+   if [ "${dir_create_line}" -lt "${sqop_line}" ]; then
+      pass "${label}: ~/.gnupg created (line ${dir_create_line}) before first sq op (line ${sqop_line})"
    else
-      fail "${label}: ~/.gnupg mkdir (line ${mkdir_line}) is NOT before first sq op (line ${sqop_line})"
+      fail "${label}: ~/.gnupg creation (line ${dir_create_line}) is NOT before first sq op (line ${sqop_line})"
    fi
 }
 
