@@ -452,23 +452,34 @@ if [ -n "\${sc_trace}" ]; then
    ## culprit, so a hang is attributable without guessing. Off by default (adds serial noise).
    step "diag privleapd=\$(systemctl is-active privleapd 2>&1) qubes-db=\$(systemctl is-active qubes-db 2>&1) qrexec=\$(systemctl is-active qubes-qrexec-agent 2>&1)"
    step "diag qubesdb-read-name=[\$(timeout 8 qubesdb-read /name 2>&1; printf ' rc=%s' \$?)]"
-   ## Layer-by-layer probes for the system-ready-check hang. 'timeout' is the DIRECT parent of each
-   ## real process (for leaprun: 'runuser -u USER -- timeout ...', NOT 'timeout runuser -l -c ...' --
-   ## the latter leaves leaprun a grandchild that orphans and holds the \$(...) pipe open on kill).
-   ## The LAST probe that prints before output stops names the layer that does not bound.
+   ## Characterize WHY 'systemctl --wait is-system-running' is not bounded by timeout on a
+   ## never-settling (no-network) boot: a timeout bug, or systemctl stuck in uninterruptible kernel
+   ## sleep (D-state, where even SIGKILL cannot reap it, so timeout's own waitpid never returns)?
+   ## Two controls isolate timeout from systemctl:
+   ##   ctl-term: a normal child -> timeout's SIGTERM path (expect rc=124, ~2s).
+   ##   ctl-kill: a TERM-ignoring child -> timeout's --kill-after SIGKILL path (expect rc=137, ~4s).
+   ## Both controls bounding while systemctl --wait does not == timeout works, systemctl is wedged.
+   ## systemctl --wait runs in the BACKGROUND, never a synchronous '\$(...)' capture: a D-state child
+   ## cannot be reaped, so a capture would re-hang the whole verdict. After the 5s+2s kill window,
+   ## record its state: STAT 'D' + a kernel wchan == uninterruptible sleep (systemctl, not timeout).
    step "diag is-system-running=[\$(timeout --kill-after=2 8 systemctl is-system-running 2>&1; printf ' rc=%s' \$?)]"
-   step "diag systemctl-wait=[\$(timeout --kill-after=2 10 systemctl --wait is-system-running 2>&1; printf ' rc=%s' \$?)]"
-   step "diag helper-system-ready-check=[\$(timeout --kill-after=2 20 /usr/libexec/helper-scripts/system-ready-check 2>&1; printf ' rc=%s' \$?)]"
-   step "diag leaprun-check-privleap=[\$(runuser -u ${QUBES_INGEST_GUEST_USER} -- timeout --kill-after=3 8 leaprun check-privleap 2>&1; printf ' rc=%s' \$?)]"
-   step "diag leaprun-system-ready-check=[\$(runuser -u ${QUBES_INGEST_GUEST_USER} -- timeout --kill-after=3 20 leaprun system-ready-check 2>&1; printf ' rc=%s' \$?)]"
-   ## Trace via systemcheck's OWN xtrace path, bridged for a zsh login shell. The /usr/bin/systemcheck
-   ## wrapper re-execs the real script with xtrace when its bash sees [ -o xtrace ] -- but the guest
-   ## user's login shell is zsh, which does NOT honor bash 'set -o xtrace'. Exporting SHELLOPTS=xtrace
-   ## as a plain env var instead: systemcheck's bash imports it at startup, enabling xtrace, so the
-   ## wrapper propagates the trace into the inner script (no bash -x double-wrap of the wrapper).
-   step "systemcheck start TRACE (timeout ${QUBES_INGEST_VERDICT_TIMEOUT}s)"
-   timeout --signal=TERM --kill-after=15 ${QUBES_INGEST_VERDICT_TIMEOUT} \\
-      runuser -l ${QUBES_INGEST_GUEST_USER} -c "export SHELLOPTS=xtrace; systemcheck \${sc_args}" || rc_sc=\$?
+   step "diag timeout-ctl-term=[\$(timeout --kill-after=2 2 sleep 60 2>&1; printf ' rc=%s' \$?)]"
+   step "diag timeout-ctl-kill=[\$(timeout --kill-after=2 2 sh -c 'trap : TERM INT; sleep 60' >/dev/null 2>&1; printf ' rc=%s' \$?)]"
+   timeout --kill-after=2 5 systemctl --wait is-system-running >/run/swbg.out 2>&1 &
+   swbg_to=\$!
+   sleep 9
+   swbg_sc=\$(pgrep -P "\$swbg_to" 2>/dev/null | head -1)
+   [ -n "\$swbg_sc" ] || swbg_sc=\$(pgrep -x systemctl 2>/dev/null | head -1)
+   step "diag systemctl-wait-bg to_alive=[\$(kill -0 "\$swbg_to" 2>/dev/null && echo yes || echo no)] sc_pid=[\${swbg_sc:-none}] sc_stat=[\$(ps -o stat= -p "\${swbg_sc:-0}" 2>/dev/null)] sc_wchan=[\$(cat /proc/\${swbg_sc:-0}/wchan 2>/dev/null)]"
+   step "diag systemctl-wait-bg-stack=[\$(cat /proc/\${swbg_sc:-0}/stack 2>/dev/null | tr '\n' '|')]"
+   kill -9 "\$swbg_to" 2>/dev/null || true
+   [ -n "\$swbg_sc" ] && kill -9 "\$swbg_sc" 2>/dev/null || true
+   ## Characterization captured; end this diagnostic boot promptly rather than idling to the host
+   ## timeout (the xtrace systemcheck run is skipped here -- it would re-hang on the same wedge).
+   step "diag characterization-done"
+   sync 2>/dev/null || true
+   echo o >/proc/sysrq-trigger 2>/dev/null || true
+   sleep 30
 else
    ## Bound systemcheck: a wedged check must not swallow the verdict -- the sentinel below ALWAYS prints.
    step "systemcheck start (timeout ${QUBES_INGEST_VERDICT_TIMEOUT}s)"
