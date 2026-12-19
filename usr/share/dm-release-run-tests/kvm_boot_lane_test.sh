@@ -10,8 +10,9 @@
 ##     wrong extension / unreadable archive, and asserts the base is self-contained.
 ##   - kvm_ingest_disks: enumerates EVERY inner disk -- one for Kicksecure, the Gateway + the
 ##     Workstation for a Whonix pair archive -- each staged 0444 + self-contained-probed.
-##   - rt_kvm_disk_role + rt_kvm_boot_markers: Gateway->login (headless, even under lxqt),
-##     Workstation->interface marker, role-prefixed LABELs so a pair's shots stay distinct.
+##   - rt_kvm_disk_role + rt_kvm_boot_markers: INTERFACE decides the marker (a cli pair -> login on
+##     both roles; an lxqt pair -> desktop on both, the Gateway too), role-prefixed LABELs so a
+##     pair's shots stay distinct.
 ##   - kvm_make_overlay: qemu-img create -f qcow2 -b BASE -F qcow2 AS THE ACCOUNT; the base is
 ##     opened ONLY as a backing file (never rw); the overlay is probed self-contained over the base.
 ##   - kvm_ingest_xml_for + kvm_define_domain: FAITHFULLY `virsh define` the SHIPPED domain XML AS
@@ -526,12 +527,20 @@ assert "disk_role: Workstation filename -> workstation" \
 assert "disk_role: a single-image (Kicksecure) disk -> empty" \
    test -z "$(rt_kvm_disk_role /x/Kicksecure-CLI-1.Intel_AMD64.qcow2)"
 
-## A Gateway is headless -> login marker EVEN under an lxqt pair; a Workstation uses the interface
-## marker; the LABEL is role-prefixed so a pair's two disks write DISTINCT flat shot filenames.
+## INTERFACE decides headless-vs-GUI, not role: an lxqt pair autologins to a Wayland desktop on BOTH
+## roles (the Gateway too -- empirically wlgreet/labwc, not a getty, confirmed on the live OVH run).
+## The LABEL is role-prefixed so a pair's two disks write DISTINCT flat shot filenames.
 interface='lxqt'
 rt_kvm_boot_markers gateway
-assert "markers: gateway under lxqt still expects a login (headless)" \
-   test "${rt_kvm_markers[*]}" = '--expect gateway-login=login:|log ?in:'
+assert "markers: lxqt Gateway expects the desktop (GUI Wayland autologin, NOT a getty)" \
+   test "${rt_kvm_markers[*]}" = '--expect gateway-desktop=setup.?wizard'
+gw_regex="${rt_kvm_markers[1]#*=}"
+## REGRESSION (live whonix-lxqt): the Gateway's early-boot console showed "autologin: 'yes'", which
+## the old headless `login:|log ?in:` marker false-matched -> console_login on a GUI gateway -> FAIL.
+assert "markers: lxqt Gateway marker does NOT false-match the autologin console line" \
+   re_nomatch "${gw_regex}" "sysmaint-boot[323]: INFO: account 'sysmaint' autologin: 'yes'"
+assert "markers: lxqt Gateway marker MATCHES the rendered setup-wizard desktop" \
+   re_match "${gw_regex}" "Whonix Setup Wizard"
 rt_kvm_boot_markers workstation
 assert "markers: lxqt workstation expects the desktop greeter" \
    grep --quiet --fixed-strings -- 'workstation-desktop=' <<< "${rt_kvm_markers[*]}"
@@ -995,6 +1004,22 @@ assert "battery-wiring: Whonix pair role-prefixes the Gateway's battery frames" 
    grep --quiet --fixed-strings -- '--battery-frame-prefix gateway' "${BATTERY_LOG}"
 assert "battery-wiring: Whonix pair role-prefixes the Workstation's battery frames" \
    grep --quiet --fixed-strings -- '--battery-frame-prefix workstation' "${BATTERY_LOG}"
+
+## (d) Whonix LXQt PAIR: the Gateway is a GUI Wayland autologin too (NOT headless), so BOTH roles use
+## --battery-shell gui and neither routes check 6. Canary: the old role==gateway rule emitted
+## --battery-shell cli + routed check 6 for the Gateway (console_login on a GUI gateway -> live FAIL).
+true >| "${lane_pub_log}"; true >| "${OCR_LOG}"; true >| "${BATTERY_LOG}"
+guest='whonix'; interface='lxqt'; kvm_disk="${whonix_archive}"; rt_kvm_base_dir="${pair_base_dir}"
+bwl_rc=0
+IMAGE_BLANK_CHECK='true' IMAGE_DUP_CHECK='true' \
+   rt_lane_kvm_boot "${me_acct}" 2490-g7911fc2 >/dev/null 2>&1 || bwl_rc=$?
+assert "battery-wiring: whonix-lxqt lane returns 0 (invocation reached)" test "${bwl_rc}" -eq 0
+assert "battery-wiring: whonix-lxqt uses --battery-shell gui (both roles GUI)" \
+   grep --quiet --fixed-strings -- '--battery-shell gui' "${BATTERY_LOG}"
+assert "battery-wiring: whonix-lxqt NEVER uses --battery-shell cli (Gateway is GUI, not headless)" \
+   test "$(grep -c --fixed-strings -- '--battery-shell cli' "${BATTERY_LOG}")" -eq 0
+assert "battery-wiring: whonix-lxqt does NOT route check 6 (both roles have a Wayland GUI)" \
+   test "$(grep -c --fixed-strings -- '--battery-skip 6:' "${BATTERY_LOG}")" -eq 0
 unset BATTERY_LOG
 unset -f image_test_results_publish
 

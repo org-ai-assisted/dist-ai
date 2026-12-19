@@ -1734,9 +1734,9 @@ rt_resolve_coreboot() {
    fi
 }
 
-## The role of a pair-archive disk, inferred from its filename, to pick the right boot marker and
-## name the per-role domain. A Whonix Gateway is headless (reaches a getty login even in an lxqt
-## pair); a Workstation reaches the interface's greeter/desktop. Empty for a single-image disk.
+## The role of a pair-archive disk, inferred from its filename, to name the per-role domain and
+## prefix its shots. It does NOT decide headless-vs-GUI -- the INTERFACE does (a CLI pair is a getty
+## on both roles; an lxqt pair autologins to a Wayland desktop on both). Empty for a single-image disk.
 rt_kvm_disk_role() {
    case "$(basename -- "$1")" in
       *[Ww]honix-[Gg]ateway*)
@@ -1751,38 +1751,36 @@ rt_kvm_disk_role() {
    esac
 }
 
-## The OCR milestone that means "booted to login/desktop" for this ROLE/interface, as a kvm-boot-ocr
-## driver arg (--expect LABEL=REGEX; REGEX is a LOWERCASE ERE vs the lowercased OCR). CLI editions
-## (and ANY Gateway -- headless) reach a getty login prompt; a GUI (lxqt) Workstation reaches the
-## display-manager greeter. The LABEL is role-prefixed so a pair's two disks write DISTINCT flat
-## shot filenames (NN-<label>.png) into one cell dir. Fills rt_kvm_markers. Regexes are deliberately
-## broad (OCR is fuzzy) and tuned against real frames during the OVH exercise. $1=role (may be empty).
+## The OCR milestone that means "booted to login/desktop" for this interface, as a kvm-boot-ocr
+## driver arg (--expect LABEL=REGEX; REGEX is a LOWERCASE ERE vs the lowercased OCR). INTERFACE, not
+## role, decides headless-vs-GUI: a CLI pair reaches a getty login prompt on BOTH roles; an lxqt pair
+## AUTOLOGINS to a Wayland desktop on BOTH roles -- the Gateway included (empirically greetd+wlgreet /
+## labwc, NOT a getty; the headless-Gateway assumption was false and false-matched "autologin:" live).
+## The LABEL is role-prefixed so a pair's two disks write DISTINCT flat shot filenames
+## (NN-<label>.png) into one cell dir. Fills rt_kvm_markers. Regexes are deliberately broad (OCR is
+## fuzzy) and tuned against real frames during the OVH exercise. $1=role (may be empty).
 rt_kvm_boot_markers() {
    local role label regex
    role="$1"
-   if [ "${role}" = gateway ]; then
-      label=login
-      regex='login:|log ?in:'
-   else
-      case "${interface}" in
-         cli)
-            label=login
-            regex='login:|log ?in:'
-            ;;
-         *)
-            ## A GUI image AUTOLOGINS straight to the desktop (greetd+wlgreet, no greeter prompt), so
-            ## there is no login/greeter frame to match -- the honest "desktop reached" signal is the
-            ## first-boot setup-wizard-dist dialog the rendered desktop shows (shared by Kicksecure +
-            ## Whonix; each run boots a FRESH overlay, so first-boot always shows it, BEFORE systemcheck
-            ## which only runs after its OK click). The regex must NOT match console text: the old
-            ## `log ?in` matched "autologin:", and a `system.?check` alternative matches the kernel
-            ## "File System Check on Root Device" line -- so a guest stuck on a FAILED root fsck would
-            ## publish as a desktop PASS. Match only the wizard title.
-            label=desktop
-            regex='setup.?wizard'
-            ;;
-      esac
-   fi
+   case "${interface}" in
+      cli)
+         label=login
+         regex='login:|log ?in:'
+         ;;
+      *)
+         ## A GUI image (either role) AUTOLOGINS straight to the desktop (greetd+wlgreet, no greeter
+         ## prompt), so there is no login/greeter frame to match -- the honest "desktop reached"
+         ## signal is the first-boot setup-wizard-dist dialog the rendered desktop shows (shared by
+         ## Kicksecure + Whonix GW+WS; each run boots a FRESH overlay, so first-boot always shows it,
+         ## BEFORE systemcheck which only runs after its OK click). The regex must NOT match console
+         ## text: the old `log ?in` matched "autologin:" (the live whonix-lxqt Gateway false-matched
+         ## exactly that), and a `system.?check` alternative matches the kernel "File System Check on
+         ## Root Device" line -- so a guest stuck on a FAILED root fsck would publish as a desktop
+         ## PASS. Match only the wizard title.
+         label=desktop
+         regex='setup.?wizard'
+         ;;
+   esac
    [ -n "${role}" ] && label="${role}-${label}"
    rt_kvm_markers=( --expect "${label}=${regex}" )
 }
@@ -1793,9 +1791,10 @@ rt_kvm_boot_markers() {
 ## generic engine. Routed checks print as ROUTED (honest, never a silent green skip). $1=role.
 rt_kvm_battery_args() {
    local role="$1" shell
-   ## Shell kind mirrors rt_kvm_boot_markers: a gateway or a CLI edition reaches a getty (console
-   ## login); a GUI edition autologins to a desktop (open a terminal).
-   if [ "${role}" = gateway ] || [ "${interface}" = cli ]; then
+   ## Shell kind mirrors rt_kvm_boot_markers and is decided by INTERFACE, not role: a CLI pair reaches
+   ## a getty on BOTH roles (console login); an lxqt pair autologins to a Wayland desktop on BOTH roles
+   ## -- the Gateway included -- so open a terminal there too.
+   if [ "${interface}" = cli ]; then
       shell=cli
    else
       shell=gui
