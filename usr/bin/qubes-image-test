@@ -177,18 +177,29 @@ qit_prune_old_runs() {
    esac
    [ "${keep}" -ge 1 ] || keep=1
    ## Newest-first by mtime; skip the newest KEEP-1, remove the rest. find+sort (not ls) handles odd
-   ## names and matches qit_resolve_rpm's idiom; cut -f2- keeps a path with spaces intact.
+   ## names and matches qit_resolve_rpm's idiom. NUL-delimited end to end so a run path (or work_root)
+   ## containing a NEWLINE cannot split one path into two -> safe-rm of a truncated path.
    "${FIND:-find}" "${work_root}" -mindepth 1 -maxdepth 1 -type d -name "${name}.*" \
-      -printf '%T@ %p\n' 2>/dev/null \
-      | sort -rn | tail -n +"${keep}" | cut -d' ' -f2- | while read -r d; do
-      ## Never prune an ACTIVE run: a running VM holds its qcow2 open. Skip any candidate whose disk
-      ## a process still has open (fuser rc 0), so a concurrent same-flavor+firmware run -- which
-      ## mtime-ordering alone does NOT protect at KEEP=1 -- cannot have its disk/shots/verdict deleted
-      ## out from under it. A failed-ingest dir has no open qcow2 and is still pruned.
-      if "${FUSER:-fuser}" -- "${d}/template-boot.qcow2" >/dev/null 2>&1; then
+      -printf '%T@ %p\0' 2>/dev/null \
+      | sort -z -rn | tail -z -n +"${keep}" | cut -z -d' ' -f2- | while read -r -d '' d; do
+      ## Never prune an ACTIVE run, in EITHER phase:
+      ## - INGEST: qubes_ingest_mount bind-mounts the host /dev,/proc,/sys,/run and the Debian mirror
+      ##   UNDER ${d}/ingest/mnt. Deleting the dir would make safe-rm FOLLOW those binds and unlink
+      ##   files on the HOST sources (/dev nodes, /run, the mirror). Detect by any mount target under
+      ##   the dir; no qcow2 exists yet in this phase, so a qcow2 check alone misses it.
+      ## - BOOT: a running VM holds template-boot.qcow2 open (fuser rc 0).
+      ## mtime ordering does NOT protect either at KEEP=1 or against a slow/stuck concurrent run.
+      ## $5 is an awk field (mountinfo mount point), not a shell var -- single quotes are correct.
+      # shellcheck disable=SC2016
+      if "${AWK:-awk}" -v p="${d}/" 'index($5, p) == 1 { f = 1 } END { exit !f }' \
+            /proc/self/mountinfo 2>/dev/null \
+         || "${FUSER:-fuser}" -- "${d}/template-boot.qcow2" >/dev/null 2>&1; then
          continue
       fi
-      "${SAFE_RM:-safe-rm}" --recursive --force -- "${d}"
+      ## --one-file-system is the CATASTROPHE backstop: even if a mount slips past the check above,
+      ## safe-rm will not descend across a mount boundary into a bind source -- it leaves the busy
+      ## mountpoint and stops, instead of unlinking the host tree behind it.
+      "${SAFE_RM:-safe-rm}" --recursive --force --one-file-system -- "${d}"
    done
 }
 

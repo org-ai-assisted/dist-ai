@@ -293,6 +293,54 @@ ln --symbolic -- "${pr_real}" "${pr_link}"
 QUBES_IMAGE_TEST_KEEP_RUNS=2 FUSER=false qit_prune_old_runs "${pr_link}" "${nm}"
 assert "prune: symlink work-dir is traversed -> old run removed (.1)" test ! -d "${pr_real}/${nm}.1"
 assert "prune: symlink work-dir -> newest KEEP-1 kept (.3)" test -d "${pr_real}/${nm}.3"
+## REGRESSION (grok, CRITICAL): an in-flight INGEST run has host /dev,/run,/mirror bind-mounted under
+## it; pruning it would make safe-rm follow the binds and unlink the HOST sources. No qcow2 exists
+## yet in that phase, so the qcow2 check misses it -- a mount-under-dir check must skip it.
+pr_ing="${work}/prune-ingest"
+for i in 1 2 3; do
+   mkdir --parents -- "${pr_ing}/${nm}.${i}"
+   touch -d "2026-07-0${i}T00:00:00" -- "${pr_ing}/${nm}.${i}"
+done
+cat > "${rstub}/awk-mount1" <<EOF
+#!/bin/bash
+## emulate a mount target under .1 (rc 0 = active ingest); every other dir rc 1.
+case "\$*" in
+   *"${nm}.1/"*) exit 0 ;;
+   *) exit 1 ;;
+esac
+EOF
+chmod +x "${rstub}/awk-mount1"
+QUBES_IMAGE_TEST_KEEP_RUNS=1 FUSER=false AWK="${rstub}/awk-mount1" qit_prune_old_runs "${pr_ing}" "${nm}"
+assert "prune: in-flight INGEST (.1 has a mount under it) is NOT pruned" test -d "${pr_ing}/${nm}.1"
+assert "prune: an inactive dir beside it (.2) IS pruned" test ! -d "${pr_ing}/${nm}.2"
+## REGRESSION (grok): safe-rm MUST carry --one-file-system so it cannot descend across a bind-mount
+## boundary into a host source even if the active check is bypassed.
+pr_ofs="${work}/prune-ofs"
+for i in 1 2; do
+   mkdir --parents -- "${pr_ofs}/${nm}.${i}"
+   touch -d "2026-08-0${i}T00:00:00" -- "${pr_ofs}/${nm}.${i}"
+done
+ofs_log="${work}/ofs.log"
+cat > "${rstub}/saferm-log" <<EOF
+#!/bin/bash
+printf '%s\n' "\$*" >> "${ofs_log}"
+EOF
+chmod +x "${rstub}/saferm-log"
+QUBES_IMAGE_TEST_KEEP_RUNS=1 FUSER=false AWK=false SAFE_RM="${rstub}/saferm-log" \
+   qit_prune_old_runs "${pr_ofs}" "${nm}"
+assert "prune: safe-rm invoked with the --one-file-system backstop" \
+   grep -q -- "--one-file-system" "${ofs_log}"
+## REGRESSION (grok): a run dir whose name contains a NEWLINE must be handled as ONE path (NUL
+## pipeline), so it is actually removed -- the old newline-split truncated the path to a no-op.
+pr_nl="${work}/prune-nl"
+nl_dir="${nm}.1"$'\n'"INJECT"
+mkdir --parents -- "${pr_nl}/${nl_dir}"
+touch -d "2026-09-01T00:00:00" -- "${pr_nl}/${nl_dir}"
+mkdir --parents -- "${pr_nl}/${nm}.2"
+touch -d "2026-09-02T00:00:00" -- "${pr_nl}/${nm}.2"
+QUBES_IMAGE_TEST_KEEP_RUNS=1 FUSER=false AWK=false qit_prune_old_runs "${pr_nl}" "${nm}"
+assert "prune: newline-named run dir is removed as ONE path (not split to a no-op)" \
+   test ! -d "${pr_nl}/${nl_dir}"
 
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ] || exit 1
