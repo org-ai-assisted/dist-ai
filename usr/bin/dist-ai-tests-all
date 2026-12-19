@@ -1798,6 +1798,13 @@ effective_timeout() {
          ## catching a genuinely wedged case.
          floor=1200
          ;;
+      private-ai-config-tests-resilience)
+         ## Serialized bgjob resilience battery: the wake-property fuzz (~400s) plus the
+         ## run-chaos (~64s) and wake-soak (~47s) sims land the suite ~530s on a dedicated
+         ## guest -- flaky right at the 600s integration cap, and longer on a contended OVH
+         ## guest. 1200s clears it with margin while still catching a genuinely wedged sim.
+         floor=1200
+         ;;
    esac
    case "${tmo}" in
       *[!0-9]*)

@@ -84,6 +84,10 @@ check "registry: a larger operator budget (2400) is kept" \
 ## well past the 300 core cap; its budget is floored to 1800.
 check "piac-coverage: 300 core budget is floored to 1800" \
    "$(effective_timeout private-ai-config-tests-coverage 300)" '1800'
+## The bgjob resilience battery (serialized fuzz/chaos/soak sims ~530s) is flaky at the
+## 600 integration cap; its budget is floored to 1200.
+check "piac-resilience: 600 integration cap is floored to 1200" \
+   "$(effective_timeout private-ai-config-tests-resilience 600)" '1200'
 ## An unrelated suite has no floor: its budget passes through unchanged.
 check "other suite: 300 passes through unchanged" \
    "$(effective_timeout lockfile-tests 300)" '300'
