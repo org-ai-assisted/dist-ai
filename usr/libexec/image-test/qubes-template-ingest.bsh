@@ -404,15 +404,24 @@ qubes_ingest_write_grub_snippets() {
 
 ## The guest account systemcheck runs AS (Kicksecure/Whonix default). Overridable.
 QUBES_INGEST_GUEST_USER="${QUBES_INGEST_GUEST_USER:-user}"
-## systemcheck checks that cannot pass in this environment, skipped so the verdict is a clean
-## systemcheck=0 on a healthy image:
+## systemcheck checks that cannot pass in this standalone non-Qubes --network none headless boot,
+## skipped so the verdict is a clean systemcheck=0 on a healthy image (remount_secure + pam_namespace
+## are the HARD security proofs, verified separately below -- these skips do not touch them):
 ##   - check_network_interfaces / check_tor_bootstrap / check_operating_system: FALSELY fail with no
 ##     network (NIC presence, tor bootstrap, apt update/upgrade-sim).
-##   - check_system_ready: STRUCTURALLY inapplicable -- it runs INSIDE the verdict oneshot, itself a
-##     WantedBy=multi-user.target boot job, so `systemctl is-system-running` reports "starting" for as
-##     long as the oneshot runs; the check can never observe "running" from within itself (NOT a
-##     --network none effect -- network.target is reached; the oneshot's own job is the only pending one).
-QUBES_INGEST_VERDICT_SKIP_CHECKS="${QUBES_INGEST_VERDICT_SKIP_CHECKS:-check_network_interfaces check_tor_bootstrap check_operating_system check_system_ready}"
+##   - check_system_ready: self-referential -- runs INSIDE the verdict oneshot (a WantedBy=
+##     multi-user.target boot job), so `systemctl is-system-running` reports "starting" and the check
+##     can never observe "running" from within itself (network.target IS reached; the oneshot's own
+##     start-job is the only pending one -- not a --network none effect).
+##   - check_services_do: the failed/activating units are ALL environmental -- the verdict oneshot
+##     itself (activating; same self-reference), Qubes integration units with no Qubes host
+##     (qubes-input-sender-tablet@, sdwdate-gui-qubes-proxy-helper, qubes-notification-agent), and
+##     pipewire (no audio, headless). remount-secure's own unit is proven separately, below.
+##   - check_qubes_network_interface: qubesdb-read fails (qubes-db masked; no Qubes runtime).
+##   - check_tempdir: pam_tmpdir's $TMPDIR polyinstantiation is a login-session feature; our
+##     `runuser -l` from a root oneshot on a headless serial console does not set it (pam_namespace
+##     DOES fire) -- a test-invocation artifact, not an image defect.
+QUBES_INGEST_VERDICT_SKIP_CHECKS="${QUBES_INGEST_VERDICT_SKIP_CHECKS:-check_network_interfaces check_tor_bootstrap check_operating_system check_system_ready check_services_do check_qubes_network_interface check_tempdir}"
 ## Units EXPECTED to fail in this environment, handed to systemcheck's built-in CI allowlist
 ## (--ignore-failed-unit): the Qubes bind-dir /var mounts have no backing mount standalone, and tor
 ## cannot bootstrap with no network.

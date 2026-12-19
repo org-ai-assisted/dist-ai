@@ -345,15 +345,15 @@ assert "verdict_script: passes ONLY universally-supported systemcheck flags (no 
 # shellcheck disable=SC2016  ## matching the literal '${sc_args}' as it appears in the emitted script
 assert "verdict_script: runs it as the unprivileged guest user via runuser -l" \
    grep --quiet --fixed-strings -- 'runuser -l user -c "systemcheck ${sc_args}"' <<<"${vscript}"
-for sk in check_network_interfaces check_tor_bootstrap check_operating_system; do
-   assert "verdict_script: skips ${sk} (false-fail in --network none standalone)" \
+## Checks skipped as inapplicable on a standalone non-Qubes --network none boot (per-check reasons in
+## the ingest lib): network-coupled, the self-referential check_system_ready, check_services_do (the
+## failed units are all environmental incl. our own oneshot), the Qubes qubesdb check, and
+## check_tempdir (pam_tmpdir's login-only $TMPDIR).
+for sk in check_network_interfaces check_tor_bootstrap check_operating_system check_system_ready \
+          check_services_do check_qubes_network_interface check_tempdir; do
+   assert "verdict_script: skips ${sk} (inapplicable on a standalone non-Qubes boot)" \
       grep --quiet --fixed-strings -- "--skip ${sk}" <<<"${vscript}"
 done
-## check_system_ready is skipped for a STRUCTURAL reason, not a network false-fail: it runs inside
-## the verdict oneshot (a boot job), so is-system-running reports "starting" and it can never see
-## "running" from within itself.
-assert "verdict_script: skips check_system_ready (self-referential from inside the boot-job oneshot)" \
-   grep --quiet --fixed-strings -- '--skip check_system_ready' <<<"${vscript}"
 for ig in var-cache.mount var-log.mount var-tmp.mount tor@default.service; do
    assert "verdict_script: allowlists expected-failed ${ig}" \
       grep --quiet --fixed-strings -- "--ignore-failed-unit ${ig}" <<<"${vscript}"
