@@ -8,17 +8,18 @@
 ## style-ok: R-003  -- 3-space indent to match the sibling dm-image-build tests.
 
 ## Regression for dm-image-build's final "resulting images" listing. It globs several image
-## kinds ({iso,ova,qcow2,img,raw}); a build produces only a SUBSET, so without nullglob the
-## unmatched patterns reach `ls` as literal args, `ls` exits nonzero, and under pipefail the
-## fallback prints a FALSE "no image found" even though an image WAS listed.
+## kinds ({iso,ova,qcow2,img,raw}) into an array and prints "no image found" only when the array
+## is EMPTY. nullglob makes an absent image kind DROP OUT of the brace glob; a build produces
+## only a SUBSET, so without nullglob every unmatched pattern stays LITERAL and the array is
+## never empty.
 ##   - only an .ova present (a virtualbox build) -> the .ova is listed, NO false "no image found"
 ##   - only an .iso present (the default build)  -> the .iso is listed, NO false "no image found"
 ##   - an empty output tree                      -> "no image found" IS printed (true negative)
 ## Drives the REAL main() (sourced define-only) with HOME pointed at a fake output tree; the
 ## build spine + host pokes are stubbed. No VM, no root, no git repo.
-## CANARY: the pre-fix body `ls ... */*.{iso,ova,...} | head || printf "no image found"` has no
-## nullglob, so with only an .ova the four unmatched globs make `ls` exit nonzero -> the false
-## "no image found" prints -> the first two assertions FAIL.
+## CANARY: strip nullglob and the empty-tree case regresses -- the literal unmatched patterns
+## leave the array non-empty, so the true "no image found" is suppressed. (The .ova/.iso cases
+## still pass: the real file is listed and the count-based branch dodges a false negative.)
 
 set -o errexit
 set -o nounset
@@ -80,8 +81,12 @@ has() { case "$2" in *"$1"*) return 0 ;; *) return 1 ;; esac }
 ## image basenames in "$@" (under a version subdir). main() ends in exit, so run it in a subshell.
 OUT=""
 run_list() {
-   local home="${work}/home.${RANDOM}"
-   local verdir="${home}/derivative-binary/18.0-gdeadbeef"
+   ## mktemp, not "${work}/home.${RANDOM}": a $RANDOM collision across scenarios would reuse an
+   ## earlier scenario's output tree, leaving its image under the "empty tree" case -> a flaky
+   ## false failure against a correct implementation.
+   local home verdir
+   home="$(mktemp --directory -p "${work}")"
+   verdir="${home}/derivative-binary/18.0-gdeadbeef"
    mkdir -p -- "${verdir}"
    local f
    for f in "$@"; do touch -- "${verdir}/${f}"; done
