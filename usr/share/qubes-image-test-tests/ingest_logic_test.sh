@@ -295,6 +295,48 @@ PROC="${stub_dir}/empty-proc" FUSER=true \
 assert "teardown: tears down partition bdevs (partx --delete LOOP) before detach" \
    grep --quiet --fixed-strings -- '--delete /dev/loop9' "${td_partx}"
 
+## REGRESSION: `partx --delete` itself emits a REMOVE uevent per partition; the detach must be SETTLED
+## AFTER it, else `losetup -d` races those in-flight removes and loses with EBUSY ("still attached
+## after retries") under host load. The pre-partx settle only drained the PREVIOUS pass. Prove a
+## settle lands BETWEEN the partx --delete and the detach via a shared call-order log.
+td_order="${td_dir}/teardown.order"
+true > "${td_order}"
+cat > "${stub_dir}/udevadm-ord" <<EOF
+#!/bin/bash
+[ "\$1" = settle ] && printf '%s\n' settle >> "${td_order}"
+exit 0
+EOF
+cat > "${stub_dir}/partx-ord" <<EOF
+#!/bin/bash
+printf '%s\n' partx-delete >> "${td_order}"
+EOF
+## Flip to detached on the 2nd query so teardown completes in one detach pass (rc 0).
+cat > "${stub_dir}/losetup-ord" <<EOF
+#!/bin/bash
+case "\$1" in
+   -d) printf '%s\n' losetup-d >> "${td_order}"; exit 0 ;;
+   *)
+      printf '%s\n' losetup-q >> "${td_order}"
+      n=\$(cat "${td_dir}/losetup-ord.ctr" 2>/dev/null || printf 0)
+      n=\$(( n + 1 ))
+      printf '%s' "\${n}" > "${td_dir}/losetup-ord.ctr"
+      [ "\${n}" -ge 2 ] && exit 1
+      exit 0
+      ;;
+esac
+EOF
+chmod +x "${stub_dir}/udevadm-ord" "${stub_dir}/partx-ord" "${stub_dir}/losetup-ord"
+td_ord_rc=0
+PROC="${stub_dir}/empty-proc" FUSER=true \
+   MOUNTPOINT="${stub_dir}/mountpoint-clean" UMOUNT="${stub_dir}/umount-noop" \
+   LOSETUP="${stub_dir}/losetup-ord" SLEEP="${stub_dir}/sleep-noop" BLOCKDEV=true \
+   PARTX="${stub_dir}/partx-ord" UDEVADM="${stub_dir}/udevadm-ord" \
+   qubes_ingest_teardown "${td_dir}" /dev/loop9 "" || td_ord_rc=$?
+assert "teardown: detach completes once the partx removes are settled -> rc 0" test "${td_ord_rc}" -eq 0
+tr '\n' ',' < "${td_order}" > "${td_order}.joined"
+assert "teardown: a settle lands BETWEEN partx --delete and losetup -d (race fix)" \
+   grep --quiet --fixed-strings -- 'partx-delete,settle,losetup-d' "${td_order}.joined"
+
 ## --- qubes_ingest_kill_mnt_holders: remove fs holders so teardown is deterministic.
 ## REGRESSION: a dpkg trigger (man-db) / an apt-spawned gpg-agent kept the loop busy. The first fix
 ## killed only chroot ROOTS and swept ONCE, so a NON-chroot holder (cwd / open fd under MNT) or a

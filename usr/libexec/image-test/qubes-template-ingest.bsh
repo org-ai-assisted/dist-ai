@@ -748,6 +748,13 @@ qubes_ingest_teardown() {
          ## wedge teardown and no step depends on being remembered.
          "${UDEVADM:-udevadm}" settle --timeout=10 2>/dev/null || true
          "${PARTX:-partx}" --delete "${loop}" 2>/dev/null || true
+         ## partx --delete itself emits a REMOVE uevent per partition; a SECOND settle drains those
+         ## before the detach, else `losetup -d` races the in-flight removes and loses with EBUSY
+         ## (empty holders). The pre-partx settle only drains the PREVIOUS pass -- this is the fix for
+         ## the intermittent "still attached after retries" under host load. Flush buffers too, so a
+         ## pending writeback on the whole-disk node cannot be the holder.
+         "${UDEVADM:-udevadm}" settle --timeout=10 2>/dev/null || true
+         "${BLOCKDEV:-blockdev}" --flushbufs "${loop}" 2>/dev/null || true
          "${LOSETUP:-losetup}" -d "${loop}" 2>/dev/null || true
          "${SLEEP:-sleep}" 2
       done
