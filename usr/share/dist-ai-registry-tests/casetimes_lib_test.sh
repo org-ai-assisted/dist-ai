@@ -221,6 +221,15 @@ else
    pass "unreadable-sink check skipped (running as root; mode 000 is readable)"
 fi
 
+## 11. limit 0 emits NOTHING, not one row. CANARY: the per-row cap is a break tested AFTER the
+## print, so the pre-fix code emitted the first row before breaking on a 0 limit.
+mapfile -t zero < <( casetimes_slowest "${work}" 0 )
+if [ "${#zero[@]}" -eq 0 ]; then
+   pass "limit 0 -> no rows"
+else
+   fail "limit 0 emitted ${#zero[@]} row(s): ${zero[*]-}"
+fi
+
 printf '%s\n' ""
 if [ "${failures}" -eq 0 ]; then
    printf '%s\n' "casetimes-lib-test: all checks passed"

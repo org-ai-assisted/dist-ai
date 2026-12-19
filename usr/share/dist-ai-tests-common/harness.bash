@@ -67,7 +67,15 @@ _harness_time_case() {
       ## multi-line compared value in a check_eq failure is the usual source.
       safe_label="${1:-}"
       safe_label="${safe_label//[$'\n\r\t']/ }"
-      printf '%s\n' "${dur_us}${_harness_tab}${safe_label}" >>"${DAI_CASE_TIMES}"
+      ## Best-effort: timing is instrumentation (a pure no-op when unset), so an unwritable or
+      ## relative-after-a-cd DAI_CASE_TIMES stays a no-op rather than noise. Silence the write
+      ## error (it would otherwise repeat once per verdict into the suite log) and '|| true' so
+      ## a failed redirect can never surface -- explicit best-effort, not relying on pass()'s
+      ## trailing assignment to accidentally mask the failure under a suite's errexit.
+      ## '2>/dev/null' MUST precede the '>>' so it catches BASH's own redirection-setup error
+      ## (e.g. 'Is a directory'): redirections apply left-to-right, and a failing one aborts the
+      ## rest, so a trailing '2>/dev/null' would never take effect.
+      printf '%s\n' "${dur_us}${_harness_tab}${safe_label}" 2>/dev/null >>"${DAI_CASE_TIMES}" || true
    fi
    _harness_last_us="${now_us}"
 }

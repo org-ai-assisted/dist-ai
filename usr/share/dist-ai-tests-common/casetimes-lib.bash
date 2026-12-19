@@ -47,6 +47,9 @@ casetimes_slowest() {
    [ "${#files[@]}" -gt 0 ] || return 0
 
    shown=0
+   ## limit < 1 == show nothing. The per-row cap below is a break tested AFTER the print, so
+   ## without this guard a 0 limit would still emit the first row.
+   [ "${limit}" -ge 1 ] || return 0
    while IFS="${tab}" read -r us label; do
       case "${us}" in
          ''|*[!0-9]*)

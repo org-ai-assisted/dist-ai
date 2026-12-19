@@ -45,7 +45,7 @@ ct1="${work}/ct1"
 out1="$( {
    ## DAI_CASE_TIMES is deliberately scoped to this subshell (and the test-6 one); the
    ## pairing is what shellcheck flags, not a lost write.
-   # shellcheck disable=SC2030
+   # shellcheck disable=SC2030,SC2031  ## intentional per-subshell scoping; code varies with order
    export DAI_CASE_TIMES="${ct1}"
    # shellcheck disable=SC1090
    source "${harness}"
@@ -102,10 +102,15 @@ else
    no "DAI_CASE_TIMES sink not written when set"
 fi
 
-## 3. Timing OFF (DAI_CASE_TIMES unset): clean run, correct counts, and NO sink file is
-## created anywhere we pointed it (the guard must not write).
-ct_absent="${work}/should-not-exist"
+## 3. Timing OFF (DAI_CASE_TIMES unset): clean run, correct counts, and the guard writes
+## NOTHING. Run with an EMPTY scratch dir as CWD so a regression that wrote to a derived or
+## empty path (e.g. a bare '>>"${DAI_CASE_TIMES}"' with the var unset) would drop a file HERE;
+## assert the dir stays empty. (The old check tested a path nothing was ever pointed at --
+## vacuously true, so it could not fail.)
+noct_dir="${work}/noct"
+mkdir -- "${noct_dir}"
 out2="$( {
+   cd -- "${noct_dir}"
    unset DAI_CASE_TIMES 2>/dev/null || true
    # shellcheck disable=SC1090
    source "${harness}"
@@ -118,14 +123,20 @@ if [[ "${out2}" == *"1 passed, 0 failed"* ]] && [[ "${out2}" == *"RC=0"* ]]; the
 else
    no "timing-unset run wrong: '${out2}'"
 fi
-if [ ! -e "${ct_absent}" ]; then
-   ok "timing unset -> no sink file written"
+shopt -s nullglob dotglob
+noct_files=( "${noct_dir}"/* )
+shopt -u nullglob dotglob
+if [ "${#noct_files[@]}" -eq 0 ]; then
+   ok "timing unset -> harness wrote no sink file"
 else
-   no "a sink file appeared with timing unset"
+   no "timing unset but harness created: ${noct_files[*]}"
 fi
 
 ## 4. check_eq: equal -> pass, unequal -> fail and shows both values.
 out3="$( {
+   ## Scope DAI_CASE_TIMES: unset so these synthetic check_eq verdicts never append to the
+   ## orchestrator's inherited per-suite sink (which would surface them as phantom roll-up rows).
+   unset DAI_CASE_TIMES 2>/dev/null || true
    # shellcheck disable=SC1090
    source "${harness}"
    check_eq foo foo "eq-match"
@@ -168,7 +179,7 @@ ct6="${work}/ct6"
 label6=$'real\r999999999\tforged\nmore'
 ## Subshell (not a brace group) so the exported DAI_CASE_TIMES stays isolated from this test shell.
 (
-   # shellcheck disable=SC2031
+   # shellcheck disable=SC2030,SC2031  ## intentional per-subshell scoping; code varies with order
    export DAI_CASE_TIMES="${ct6}"
    # shellcheck disable=SC1090
    source "${harness}"
@@ -202,6 +213,9 @@ fi
 ## the summary read '501 passed, 7 failed'.
 out5="$(
    export pass_count=500 fail_count=7
+   ## Scope DAI_CASE_TIMES: unset so this synthetic 'demo' verdict never appends to the
+   ## orchestrator's inherited per-suite sink.
+   unset DAI_CASE_TIMES 2>/dev/null || true
    # shellcheck disable=SC1090
    source "${harness}"
    pass demo
@@ -211,6 +225,32 @@ if [[ "${out5}" == *"1 passed, 0 failed"* ]]; then
    ok "counters ignore the environment (start at 0, closing the arithmetic-injection vector)"
 else
    no "counters inherited from the environment: '${out5}'"
+fi
+
+## 8. BEST-EFFORT WRITE: an unwritable DAI_CASE_TIMES stays a SILENT no-op -- the suite runs
+## clean AND nothing reaches stderr. Timing is instrumentation; a misconfigured/unwritable sink
+## must not emit a write error per verdict (it would repeat once per case into the suite log).
+## A DIRECTORY sink makes '>>' fail for every uid (root too), so the check is not root-exempt.
+## CANARY: the pre-fix unguarded redirect wrote one 'Is a directory' line per verdict to stderr
+## (the suite did not abort -- pass()'s trailing assignment already returned 0 -- so the defect
+## is the noise, which the '2>/dev/null || true' guard also makes an explicit best-effort no-op).
+ct_dir="${work}/sink-is-a-dir"
+mkdir -- "${ct_dir}"
+err8="${work}/err8"
+out6="$( {
+   set -o errexit
+   # shellcheck disable=SC2030,SC2031  ## intentional per-subshell scoping; code varies with order
+   export DAI_CASE_TIMES="${ct_dir}"
+   # shellcheck disable=SC1090
+   source "${harness}"
+   pass "best-effort"
+   harness_summary
+   printf '%s\n' "RC=$( harness_rc )"
+} 2>"${err8}" )" || true
+if [[ "${out6}" == *"1 passed, 0 failed"* ]] && [[ "${out6}" == *"RC=0"* ]] && [ ! -s "${err8}" ]; then
+   ok "unwritable DAI_CASE_TIMES stays a silent best-effort no-op (suite clean, no stderr)"
+else
+   no "unwritable sink not handled cleanly: out='${out6}' err='$( cat -- "${err8}" 2>/dev/null )'"
 fi
 
 printf '%s\n' ""
