@@ -422,9 +422,14 @@ QUBES_INGEST_GUEST_USER="${QUBES_INGEST_GUEST_USER:-user}"
 ##     no Qubes runtime the type is empty, which the Whonix flavors report as a FAILURE
 ##     ("VM Type is , but NetVM/ProxyVM/TemplateVM is expected"). Same no-runtime class as above
 ##     (kicksecure only logs it as INFO, so skipping is a no-op there -- kept common, not per-flavor).
+##   - check_tor_config: `tor --verify-config` run as the unprivileged user (via su) cannot READ the
+##     debian-tor/root-owned Whonix torrc includes (tor-service-defaults-torrc.anondist, /etc/torrc.d/
+##     *.conf), so it reports "config file contains at least one error" -- a permission/context
+##     artifact of the standalone su-user check, NOT a template torrc defect (production tor reads
+##     them as its own service user). No-op on kicksecure (no tor), so kept common.
 ## check_tempdir is NOT skipped: pam_tmpdir's $TMPDIR is a real hardening feature that MUST hold in
 ## the systemcheck session -- the verdict invocation sets up that session so the check passes.
-QUBES_INGEST_VERDICT_SKIP_CHECKS="${QUBES_INGEST_VERDICT_SKIP_CHECKS:-check_network_interfaces check_tor_bootstrap check_operating_system check_system_ready check_services_do check_qubes_network_interface check_qubes_settings}"
+QUBES_INGEST_VERDICT_SKIP_CHECKS="${QUBES_INGEST_VERDICT_SKIP_CHECKS:-check_network_interfaces check_tor_bootstrap check_operating_system check_system_ready check_services_do check_qubes_network_interface check_qubes_settings check_tor_config}"
 ## Units EXPECTED to fail in this environment, handed to systemcheck's built-in CI allowlist
 ## (--ignore-failed-unit): the Qubes bind-dir /var mounts have no backing mount standalone, and tor
 ## cannot bootstrap with no network.
