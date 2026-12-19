@@ -427,9 +427,13 @@ QUBES_INGEST_GUEST_USER="${QUBES_INGEST_GUEST_USER:-user}"
 ##     *.conf), so it reports "config file contains at least one error" -- a permission/context
 ##     artifact of the standalone su-user check, NOT a template torrc defect (production tor reads
 ##     them as its own service user). No-op on kicksecure (no tor), so kept common.
+##   - check_tor_running / check_control_port_filter_running / check_qubes_update_proxy_daemon: the
+##     Whonix tor-runtime chain. With --network none tor never bootstraps, so onion-grater (control
+##     port filter) and the Qubes torified UpdatesProxy that depend on it cannot run either. A live
+##     network is out of scope for a standalone template boot-test. All no-ops on kicksecure.
 ## check_tempdir is NOT skipped: pam_tmpdir's $TMPDIR is a real hardening feature that MUST hold in
 ## the systemcheck session -- the verdict invocation sets up that session so the check passes.
-QUBES_INGEST_VERDICT_SKIP_CHECKS="${QUBES_INGEST_VERDICT_SKIP_CHECKS:-check_network_interfaces check_tor_bootstrap check_operating_system check_system_ready check_services_do check_qubes_network_interface check_qubes_settings check_tor_config}"
+QUBES_INGEST_VERDICT_SKIP_CHECKS="${QUBES_INGEST_VERDICT_SKIP_CHECKS:-check_network_interfaces check_tor_bootstrap check_operating_system check_system_ready check_services_do check_qubes_network_interface check_qubes_settings check_tor_config check_tor_running check_control_port_filter_running check_qubes_update_proxy_daemon}"
 ## Units EXPECTED to fail in this environment, handed to systemcheck's built-in CI allowlist
 ## (--ignore-failed-unit): the Qubes bind-dir /var mounts have no backing mount standalone, and tor
 ## cannot bootstrap with no network.

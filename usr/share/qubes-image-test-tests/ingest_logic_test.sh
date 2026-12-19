@@ -398,7 +398,8 @@ assert "verdict_script: does NOT use runuser -l (would skip pam_tmpdir -> check_
 ## failed units are all environmental incl. our own oneshot), and the Qubes qubesdb checks
 ## (check_qubes_network_interface + check_qubes_settings, both need a Qubes runtime/VM type).
 for sk in check_network_interfaces check_tor_bootstrap check_operating_system check_system_ready \
-          check_services_do check_qubes_network_interface check_qubes_settings check_tor_config; do
+          check_services_do check_qubes_network_interface check_qubes_settings check_tor_config \
+          check_tor_running check_control_port_filter_running check_qubes_update_proxy_daemon; do
    assert "verdict_script: skips ${sk} (inapplicable on a standalone non-Qubes boot)" \
       grep --quiet --fixed-strings -- "--skip ${sk}" <<<"${vscript}"
 done
