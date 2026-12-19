@@ -463,5 +463,29 @@ assert "inject_verdict: disables the systemd start-timeout (in-guest timeout is 
 assert "inject_verdict: enables the oneshot via multi-user.target.wants" \
    test -L "${mnt}/etc/systemd/system/multi-user.target.wants/qubes-boottest-verdict.service"
 
+## --- qubes_ingest_inject_verdict: HOME containment (ai-review grok #1) ---
+## HOME comes from the IMAGE's /etc/passwd; composing ${mnt}${home} + mkdir/chown/chmod as root must
+## NOT follow '..' or a symlinked parent out of MNT onto the host. REGRESSION: pre-fix blindly did
+## `mkdir --parents -- "${mnt}${home}"`, writing outside MNT on a crafted/symlinked home.
+cmnt="${work}/cmnt-dotdot"
+mkdir --parents -- "${cmnt}/etc"
+cat > "${cmnt}/etc/passwd" <<'PW'
+user:x:1000:1000:user:/../pwned:/bin/bash
+PW
+CHOWN=true CHMOD=true qubes_ingest_inject_verdict "${cmnt}"
+assert "inject_verdict: REFUSES a '..' passwd home (no root write outside MNT)" \
+   test ! -e "${work}/pwned"
+
+cmnt2="${work}/cmnt-symlink"
+mkdir --parents -- "${cmnt2}/etc"
+cat > "${cmnt2}/etc/passwd" <<'PW'
+user:x:1000:1000:user:/home/user:/bin/bash
+PW
+mkdir --parents -- "${work}/coutside"
+ln --symbolic -- "${work}/coutside" "${cmnt2}/home"
+CHOWN=true CHMOD=true qubes_ingest_inject_verdict "${cmnt2}"
+assert "inject_verdict: REFUSES a symlinked /home resolving outside MNT (no host write)" \
+   test ! -e "${work}/coutside/user"
+
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ] || exit 1

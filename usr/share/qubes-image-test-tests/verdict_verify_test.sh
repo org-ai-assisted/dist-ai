@@ -135,5 +135,33 @@ assert "verify: pam_namespace absent is NON-gating (rc 0 when hard gates pass)" 
 assert "verify: pam absent is reported as a non-gating INFO line" \
    grep --quiet -- 'pam_namespace not separately observed' <(qubes_verdict_verify "${PAMABSENT}" 2>&1 || true)
 
+## --- a NUL byte in the log must NOT suppress the sentinel (ai-review grok #6: grep --text) ---
+S_NUL="${work}/nul.log"
+## style-ok: printf-format -- a byte-exact fixture: an embedded NUL then the sentinel line.
+printf 'boot\x00noise\n%s\n' "${GOOD}" > "${S_NUL}"
+assert "line: a NUL byte in the log does not suppress the sentinel (grep --text)" \
+   test "$(qubes_verdict_line "${S_NUL}")" = "${GOOD}"
+assert "verify: a NUL byte in the log still passes a good verdict (no false FAIL)" \
+   qubes_verdict_verify "${S_NUL}"
+
+## --- a MID-line CR must SPLIT, not concatenate a stale prefix (ai-review grok #3: s/\r/\n/) ---
+S_MIDCR="${work}/midcr.log"
+BAD='QUBES_BOOTTEST_VERDICT systemcheck=1 remount_secure=failed pam_namespace=ok'
+## style-ok: printf-format -- a byte-exact fixture: GOOD, a bare mid-line CR, then BAD (no LF between).
+printf '%s\r%s\n' "${GOOD}" "${BAD}" > "${S_MIDCR}"
+assert "line: a mid-line CR splits so the LAST real sentinel wins (not the stale prefix)" \
+   test "$(qubes_verdict_line "${S_MIDCR}")" = "${BAD}"
+rc=0; qubes_verdict_verify "${S_MIDCR}" >/dev/null 2>&1 || rc=$?
+assert "verify: a stale ok prefix before a mid-line CR does NOT mask the real failure" \
+   test "${rc}" = 1
+
+## --- a glob metacharacter in a token must NOT expand against cwd files (grok #4: noglob loop) ---
+globdir="${work}/globdir"
+mkdir --parents -- "${globdir}"
+true > "${globdir}/systemcheck=9"
+# shellcheck disable=SC2016  ## $1/$2 + the inner $() run in the spawned bash, not this shell -- literal intended
+assert "field: a '*' token does not glob cwd files (no-glob loop)" \
+   bash -c 'cd "$1" || exit 1; source "$2"; [ "$(qubes_verdict_field "QUBES_BOOTTEST_VERDICT systemcheck=* pad=x" systemcheck)" = "*" ]' _ "${globdir}" "${lib}"
+
 printf '%s\n' "" "verdict_verify_test: ${pass} pass, ${fail} fail"
 [ "${fail}" -eq 0 ]

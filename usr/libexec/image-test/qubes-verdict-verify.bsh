@@ -33,11 +33,12 @@
 ## The sentinel token the in-guest verdict script prints (see qubes_ingest_verdict_script).
 QUBES_VERDICT_SENTINEL="${QUBES_VERDICT_SENTINEL:-QUBES_BOOTTEST_VERDICT}"
 
-## Strip ANSI SGR escapes (systemcheck colorizes its output) AND carriage returns: a real serial
-## console writes CRLF (ONLCR), so without this the last sentinel field keeps a trailing CR and an
-## exact compare (pam=ok) fails on every genuine capture.
+## Strip ANSI SGR escapes (systemcheck colorizes its output) and TRANSLATE carriage returns to
+## newlines: a real serial console writes CRLF (ONLCR), so a trailing CR would otherwise stick to the
+## last sentinel field and break an exact compare (pam=ok). TRANSLATING (not deleting) also means a
+## MID-line CR splits the line instead of concatenating a stale key=value prefix onto the sentinel.
 qubes_verdict_strip_ansi() {
-   sed 's/\x1b\[[0-9;]*m//g; s/\r//g' 2>/dev/null || true
+   sed 's/\x1b\[[0-9;]*m//g; s/\r/\n/g' 2>/dev/null || true
 }
 
 ## The LAST verdict sentinel line in the serial log (ANSI-stripped); empty if none / unreadable.
@@ -46,7 +47,7 @@ qubes_verdict_line() {
    local serial_log="$1"
    [ -r "${serial_log}" ] || return 0
    qubes_verdict_strip_ansi < "${serial_log}" \
-      | grep --extended-regexp -- "^${QUBES_VERDICT_SENTINEL} " \
+      | grep --text --extended-regexp -- "^${QUBES_VERDICT_SENTINEL} " \
       | tail -n 1 || true
 }
 
@@ -54,6 +55,8 @@ qubes_verdict_line() {
 ##   $1 LINE   $2 KEY
 qubes_verdict_field() {
    local line="$1" key="$2" tok
+   local -   ## save+auto-restore shell opts on return (bash 4.4+)
+   set -f    ## word-split ${line} WITHOUT pathname expansion -- a token like '*' must not glob cwd
    for tok in ${line}; do
       case "${tok}" in
          "${key}="*)
@@ -85,7 +88,7 @@ qubes_verdict_verify() {
    else
       printf '%s\n' "FAIL: systemcheck --cli exit ${sc:-missing}; guest diagnostics:"
       qubes_verdict_strip_ansi < "${serial_log}" \
-         | grep --extended-regexp -- '^\[(ERROR|WARNING)\] \[systemcheck\]' | head -n 40 || true
+         | grep --text --extended-regexp -- '^\[(ERROR|WARNING)\] \[systemcheck\]' | head -n 40 || true
       rc=1
    fi
    ## 'ok' = the unit's condition held AND it ran successfully. A bare Result=success is NOT enough:

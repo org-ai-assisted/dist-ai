@@ -503,7 +503,7 @@ EOF
 ## come up at boot, and a oneshot (root, output to the serial console) ordered after the system is up.
 ##   $1 MNT
 qubes_ingest_inject_verdict() {
-   local mnt="$1" pw uid gid home
+   local mnt="$1" pw uid gid home anc real_mnt real_anc
    install -D --mode=0755 /dev/stdin "${mnt}/usr/local/sbin/qubes-boottest-verdict" \
       < <(qubes_ingest_verdict_script)
    ## systemcheck runs via `su --login`, which needs the user's HOME to EXIST: Qubes ships /home on a
@@ -518,10 +518,33 @@ qubes_ingest_inject_verdict() {
       home="${pw##*:}"
       gid="${pw#*:}"
       gid="${gid%%:*}"
+      ## Containment (threat-model Layer 3): HOME comes from the IMAGE's /etc/passwd, so create it as
+      ## root ONLY if it is a clean ABSOLUTE path (no '..'), and ONLY if the deepest EXISTING ancestor
+      ## of ${mnt}${home} resolves to WITHIN ${mnt}. Otherwise a crafted home ('/../OUTSIDE') or a
+      ## symlinked /home in the image would make mkdir --parents / chown / chmod follow out and write
+      ## on the HOST. A missing intermediate becomes a real dir, so only an existing symlink can escape
+      ## -- the ancestor check catches it. Skip (degraded user scope) rather than escape.
+      ## Reject a non-absolute or '..'-bearing home -- composing ${mnt}${home} from either escapes MNT.
+      if [ "${home}" = "${home#/}" ]; then
+         home=""
+      fi
+      case "${home}" in
+         *..*)
+            home=""
+            ;;
+      esac
       if [ -n "${home}" ] && [ ! -e "${mnt}${home}" ]; then
-         mkdir --parents -- "${mnt}${home}"
-         "${CHOWN:-chown}" -- "${uid}:${gid}" "${mnt}${home}"
-         "${CHMOD:-chmod}" 0700 "${mnt}${home}"
+         real_mnt="$(${REALPATH:-realpath} -- "${mnt}" 2>/dev/null)"
+         anc="${mnt}${home}"
+         while [ -n "${anc}" ] && [ ! -e "${anc}" ]; do
+            anc="${anc%/*}"
+         done
+         real_anc="$(${REALPATH:-realpath} -- "${anc:-/}" 2>/dev/null)"
+         if [ -n "${real_mnt}" ] && qubes_ingest_path_under "${real_mnt}" "${real_anc}"; then
+            mkdir --parents -- "${mnt}${home}"
+            "${CHOWN:-chown}" -- "${uid}:${gid}" "${mnt}${home}"
+            "${CHMOD:-chmod}" 0700 "${mnt}${home}"
+         fi
       fi
    fi
    mkdir --parents -- "${mnt}/var/lib/systemd/linger"
