@@ -443,11 +443,28 @@ exec 0</dev/null
 step() { printf 'QUBES_BOOTTEST_STEP %s\n' "\$*"; }
 ## systemcheck flags (expanded HERE at ingest time); re-split by the user's shell under runuser -c.
 sc_args="--cli${skipargs}${ignoreargs}"
+sc_trace="${QUBES_INGEST_VERDICT_TRACE:-}"
 rc_sc=0
-## Bound systemcheck: a wedged check must not swallow the verdict -- the sentinel below ALWAYS prints.
-step "systemcheck start (timeout ${QUBES_INGEST_VERDICT_TIMEOUT}s)"
-timeout --signal=TERM --kill-after=15 ${QUBES_INGEST_VERDICT_TIMEOUT} \\
-   runuser -l ${QUBES_INGEST_GUEST_USER} -c "systemcheck \${sc_args}" || rc_sc=\$?
+if [ -n "\${sc_trace}" ]; then
+   ## Diagnostic mode (ingest-time QUBES_INGEST_VERDICT_TRACE=1): dump the daemon state a wedge would
+   ## depend on (each probe itself bounded, so the probe cannot be the new hang), then run systemcheck
+   ## under xtrace to the serial console -- the LAST traced command before output stops names the
+   ## culprit, so a hang is attributable without guessing. Off by default (adds serial noise).
+   step "diag privleapd=\$(systemctl is-active privleapd 2>&1) qubes-db=\$(systemctl is-active qubes-db 2>&1) qrexec=\$(systemctl is-active qubes-qrexec-agent 2>&1)"
+   step "diag qubesdb-read-name=[\$(timeout 8 qubesdb-read /name 2>&1; printf ' rc=%s' \$?)]"
+   step "diag leaprun=[\$(timeout 8 runuser -l ${QUBES_INGEST_GUEST_USER} -c 'leaprun check-privleap' 2>&1; printf ' rc=%s' \$?)]"
+   ## Use systemcheck's OWN xtrace path, not bash -x on systemcheck: the /usr/bin/systemcheck wrapper
+   ## detects set -o xtrace and re-execs the real script with SHELLOPTS=...:xtrace, so enabling xtrace
+   ## here (exported via SHELLOPTS) traces the inner script correctly without double-wrapping.
+   step "systemcheck start TRACE (timeout ${QUBES_INGEST_VERDICT_TIMEOUT}s)"
+   timeout --signal=TERM --kill-after=15 ${QUBES_INGEST_VERDICT_TIMEOUT} \\
+      runuser -l ${QUBES_INGEST_GUEST_USER} -c "set -o xtrace; systemcheck \${sc_args}" || rc_sc=\$?
+else
+   ## Bound systemcheck: a wedged check must not swallow the verdict -- the sentinel below ALWAYS prints.
+   step "systemcheck start (timeout ${QUBES_INGEST_VERDICT_TIMEOUT}s)"
+   timeout --signal=TERM --kill-after=15 ${QUBES_INGEST_VERDICT_TIMEOUT} \\
+      runuser -l ${QUBES_INGEST_GUEST_USER} -c "systemcheck \${sc_args}" || rc_sc=\$?
+fi
 step "systemcheck done rc=\${rc_sc}"
 ## remount-secure: a bare Result=success is NOT proof it RAN -- a failed ConditionKernelCommandLine
 ## (remountsecure=0) or an absent unit still shows Result=success. Require the condition to have held.
