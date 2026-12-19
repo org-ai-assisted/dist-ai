@@ -492,11 +492,13 @@ assert "verdict_script: echoes the full captured output between fences (one-boot
    grep --quiet --fixed-strings -- 'QUBES_BOOTTEST_SYSTEMCHECK_OUTPUT_BEGIN' <<<"${vscript}"
 ## Checks skipped as environmental --network none / verdict-oneshot failures: network-coupled
 ## checks, the self-referential check_system_ready, check_services_do (failed units all
-## environmental incl. our own oneshot), and check_qubes_update_proxy_reachability (needs the LIVE
-## Qubes UpdatesProxy -- the one template check the marker makes stricter, not greener).
+## environmental incl. our own oneshot), check_qubes_update_proxy_reachability (needs the LIVE
+## Qubes UpdatesProxy -- the one template check the marker makes stricter, not greener), and
+## check_pvclock (Whonix-Workstation under KVM sees kvm-clock -> EXIT_CODE=1; the real platform is
+## Xen, where the check returns 0 -- a boot-test artifact, gateway/kicksecure skip it internally).
 for sk in check_network_interfaces check_tor_bootstrap check_operating_system check_system_ready \
-          check_services_do check_qubes_update_proxy_reachability; do
-   assert "verdict_script: skips ${sk} (environmental --network none / oneshot failure)" \
+          check_services_do check_qubes_update_proxy_reachability check_pvclock; do
+   assert "verdict_script: skips ${sk} (environmental --network none / KVM / oneshot failure)" \
       grep --quiet --fixed-strings -- "--skip ${sk}" <<<"${vscript}"
 done
 ## The template-aware Qubes/tor checks are NOT skipped: the verdict script creates the TemplateVM

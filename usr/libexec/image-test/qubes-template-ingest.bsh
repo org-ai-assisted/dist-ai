@@ -463,9 +463,15 @@ QUBES_INGEST_GUEST_USER="${QUBES_INGEST_GUEST_USER:-user}"
 ##     no network, so it is never reachable. It needs live Qubes infra, not just template identity --
 ##     same --network none class as check_tor_bootstrap. (Its sibling daemon/status-files/connectivity
 ##     checks DO short-circuit correctly on the marker or on --leak-tests; only reachability curls.)
+##   - check_pvclock: on Whonix-WORKSTATION only, under KVM with a kvm-clock clocksource it runs
+##     pvclock_unwanted_detected, which sets EXIT_CODE=1 (check_pvclock.bsh:33). This is a BOOT-TEST
+##     artifact: the real platform is Qubes/XEN (clocksource "xen" -> the check returns 0, line 61);
+##     the kvm-clock exit-1 path exists ONLY because we boot-test under KVM. Gateway + kicksecure
+##     ("machine") skip it INTERNALLY (check_pvclock.bsh:79), so this skip is a no-op for them and
+##     needed only by the workstation lane -- NOT an image defect.
 ## check_tempdir is NOT skipped: pam_tmpdir's $TMPDIR is a real hardening feature that MUST hold in
 ## the systemcheck session -- the verdict invocation sets up that session so the check passes.
-QUBES_INGEST_VERDICT_SKIP_CHECKS="${QUBES_INGEST_VERDICT_SKIP_CHECKS:-check_network_interfaces check_tor_bootstrap check_operating_system check_system_ready check_services_do check_qubes_update_proxy_reachability}"
+QUBES_INGEST_VERDICT_SKIP_CHECKS="${QUBES_INGEST_VERDICT_SKIP_CHECKS:-check_network_interfaces check_tor_bootstrap check_operating_system check_system_ready check_services_do check_qubes_update_proxy_reachability check_pvclock}"
 ## Units EXPECTED to fail in this environment, handed to systemcheck's built-in CI allowlist
 ## (--ignore-failed-unit): the Qubes bind-dir /var mounts have no backing mount standalone, and tor
 ## cannot bootstrap with no network.
