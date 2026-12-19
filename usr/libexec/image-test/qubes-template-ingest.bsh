@@ -393,18 +393,17 @@ qubes_ingest_inject_debs() {
    [ "$#" -gt 0 ] || return 0
    local stage_rel=/var/tmp/qubes-ingest-inject
    mkdir --parents -- "${mnt}${stage_rel}"
-   local deb names=""
+   local deb names=()
    for deb in "$@"; do
       if [ ! -f "${deb}" ]; then
          printf '%s\n' "qubes_ingest_inject_debs: no such .deb: ${deb}" >&2
          return 2
       fi
       cp -- "${deb}" "${mnt}${stage_rel}/"
-      names="${names} ${stage_rel}/$(basename -- "${deb}")"
+      names+=("${stage_rel}/${deb##*/}")
    done
-   # shellcheck disable=SC2086  ## names is an intentional space-split list of in-chroot paths
    "${CHROOT:-chroot}" "${mnt}" env TMPDIR=/tmp DEBIAN_FRONTEND=noninteractive \
-      APT_LISTCHANGES_FRONTEND=none dpkg --install --force-downgrade ${names}
+      APT_LISTCHANGES_FRONTEND=none dpkg --install --force-downgrade "${names[@]}"
    safe-rm --recursive --force -- "${mnt}${stage_rel}"
 }
 

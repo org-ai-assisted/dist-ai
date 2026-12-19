@@ -246,6 +246,13 @@ chmod +x "${stub_dir}/mountpoint-clean" "${stub_dir}/mountpoint-dirty" \
 ## without scanning the real host /proc or running real fuser (kill_mnt_holders is tested separately).
 install -d -- "${stub_dir}/empty-proc"
 
+## Safe-by-default device-op seams for EVERY teardown case: a case that keeps the loop "attached"
+## drives the detach loop (udevadm settle / partx --delete / blockdev --flushbufs). Leaving any of
+## these unset would run the REAL tool on the host/CI loop device (e.g. `partx --delete /dev/loop9`).
+## Export noops so no case -- present or future -- can mutate a real device; cases that ASSERT on a
+## call override locally with a recording stub.
+export PARTX=true BLOCKDEV=true UDEVADM="${stub_dir}/udevadm" SLEEP="${stub_dir}/sleep-noop"
+
 td_clean=0
 PROC="${stub_dir}/empty-proc" FUSER=true \
    MOUNTPOINT="${stub_dir}/mountpoint-clean" UMOUNT="${stub_dir}/umount-noop" LOSETUP="${stub_dir}/losetup-td" \
