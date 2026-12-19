@@ -246,6 +246,26 @@ PROC="${stub_dir}/empty-proc" FUSER=true \
    qubes_ingest_teardown "${td_dir}" /dev/loop9 "" || td_retry=$?
 assert "teardown: retries loop detach through a transient EBUSY -> rc 0" test "${td_retry}" -eq 0
 
+## REGRESSION: a loop attached with -P leaves pN partition bdevs that a lingering udev/blkid probe
+## holds, keeping the loop EBUSY with NO fs holder + NO mount -- `losetup -d` alone loses that race
+## (the chroot-holder fix does not cover it). Teardown must `partx --delete` the partition bdevs
+## before each detach attempt. A recording stub proves the call happens.
+td_partx="${td_dir}/partx.calls"
+true > "${td_partx}"
+cat > "${stub_dir}/partx-rec" <<EOF
+#!/bin/bash
+printf '%s\n' "\$*" >> "${td_partx}"
+EOF
+chmod +x "${stub_dir}/partx-rec"
+PROC="${stub_dir}/empty-proc" FUSER=true \
+   LOSETUP_CTR="${td_dir}/losetup-px.ctr" LOSETUP_FLIP=3 \
+   MOUNTPOINT="${stub_dir}/mountpoint-clean" UMOUNT="${stub_dir}/umount-noop" \
+   LOSETUP="${stub_dir}/losetup-flaky" SLEEP="${stub_dir}/sleep-noop" \
+   PARTX="${stub_dir}/partx-rec" UDEVADM="${stub_dir}/udevadm" \
+   qubes_ingest_teardown "${td_dir}" /dev/loop9 "" || true
+assert "teardown: tears down partition bdevs (partx --delete LOOP) before detach" \
+   grep --quiet --fixed-strings -- '--delete /dev/loop9' "${td_partx}"
+
 ## --- qubes_ingest_kill_mnt_holders: remove fs holders so teardown is deterministic.
 ## REGRESSION: a dpkg trigger (man-db) / an apt-spawned gpg-agent kept the loop busy. The first fix
 ## killed only chroot ROOTS and swept ONCE, so a NON-chroot holder (cwd / open fd under MNT) or a

@@ -707,9 +707,15 @@ qubes_ingest_teardown() {
       "${UMOUNT:-umount}" -l "${mnt}" 2>/dev/null || true
    fi
    if [ -n "${loop}" ]; then
-      "${UDEVADM:-udevadm}" settle --timeout=10 2>/dev/null || true
       for _ in 1 2 3 4 5 6 7 8; do
          "${LOSETUP:-losetup}" "${loop}" >/dev/null 2>&1 || break
+         ## -P attached the pN partition bdevs; a lingering udev worker / blkid probe on one keeps the
+         ## loop EBUSY, so `losetup -d` alone loses the race (no fs holder, no mount -- the earlier
+         ## root-fix for chroot holders does not cover this). Settle pending uevents, tear the
+         ## partition bdevs down EXPLICITLY, THEN detach -- every pass, so a respawned probe cannot
+         ## wedge teardown and no step depends on being remembered.
+         "${UDEVADM:-udevadm}" settle --timeout=10 2>/dev/null || true
+         "${PARTX:-partx}" --delete "${loop}" 2>/dev/null || true
          "${LOSETUP:-losetup}" -d "${loop}" 2>/dev/null || true
          "${SLEEP:-sleep}" 2
       done
