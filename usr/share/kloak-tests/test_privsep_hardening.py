@@ -515,9 +515,12 @@ class XkbRemountFlagParity(unittest.TestCase):
         path = '/tmp/usr/share/X11/xkb/'
         ## A remount rule is one line ending in `<path> ,` (commas inside the
         ## options parens, so match the whole line, not up to the first comma).
+        ## `(?:#.*)?$` tolerates a valid trailing inline AppArmor comment after
+        ## the rule's terminating comma; without it a commented rule would match
+        ## 0 times and fail spuriously (safe direction, but a needless red).
         anyrule = re.compile(
             r'(?m)^\s*(?P<deny>deny\s+)?remount\b.*?'
-            + re.escape(path) + r'\s*,\s*$')
+            + re.escape(path) + r'\s*,\s*(?:#.*)?$')
         matches = list(anyrule.finditer(self.kloakwl_aa))
         self.assertEqual(
             len(matches), 1,
@@ -533,7 +536,7 @@ class XkbRemountFlagParity(unittest.TestCase):
             'ALLOW the remount' % path)
         exact = re.match(
             r'^\s*remount\s+options\s*=\s*\((?P<opts>[^)]*)\)\s+'
-            + re.escape(path) + r'\s*,\s*$',
+            + re.escape(path) + r'\s*,\s*(?:#.*)?$',
             matches[0].group(0))
         self.assertIsNotNone(
             exact,
