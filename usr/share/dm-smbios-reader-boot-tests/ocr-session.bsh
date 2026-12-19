@@ -129,8 +129,18 @@ open_terminal() {
 ## FAIL_RC on any dead end. Pure console I/O (GUESTCTL type-stdin + gui-drive chords), backend-neutral.
 console_login() {
    local account="$1" deadline text abort
-   ## A leading '-' would be read as a getty/login option -> fail closed (mirrors serialdrive.login).
-   [ "${account#-}" = "${account}" ] || die "${FAIL_RC}" "refusing account '${account}': a leading '-' is unsafe at a login prompt"
+   ## Account must be a safe single login token: non-empty, no leading '-' (read as a getty/login
+   ## option), and only [A-Za-z0-9._-] -- so whitespace, a newline (type-stdin would inject a SECOND
+   ## line into the console), or any control char is rejected. account is a trusted lane literal, but
+   ## empty/newline are correctness regardless.
+   case "${account}" in
+      '' | -*)
+         die "${FAIL_RC}" "refusing account '${account}': must be a non-empty login name not starting with '-'"
+         ;;
+      *[!A-Za-z0-9._-]*)
+         die "${FAIL_RC}" "refusing account '${account}': only [A-Za-z0-9._-] are allowed in a login name"
+         ;;
+   esac
    abort="$(ocr_boot_abort_regex)"
    ## Interrupt a possibly-running command + partial line, then nudge the getty so the prompt draws.
    "${GUESTCTL}" "${vm}" chord ctrl c >/dev/null 2>&1 || true
@@ -204,12 +214,19 @@ console_login() {
       ## absorbs grep's exit-1-on-no-match; a non-empty capture means a real (non-banner) prompt line.
       pw_prompt="$(printf '%s\n' "${text,,}" | grep --extended-regexp 'pass[[:space:]]?word[[:space:]]*:' | grep --invert-match --extended-regexp 'default[[:space:]]+pass[[:space:]]?word' || true)"
       [ -n "${pw_prompt}" ] && die "${FAIL_RC}" "console login as '${account}': a password prompt appeared, but this lane's account must be passwordless (wrong account/role)"
-      [[ "${text,,}" =~ login[[:space:]]incorrect ]] && die "${FAIL_RC}" "console login as '${account}': login rejected (wrong role, or the account is not passwordless)"
+      ## Tolerate OCR variants: a split "log in incorrect" and multi-space "login  incorrect".
+      [[ "${text,,}" =~ log[[:space:]]?in[[:space:]]+incorrect ]] && die "${FAIL_RC}" "console login as '${account}': login rejected (wrong role, or the account is not passwordless)"
       [[ "${text,,}" =~ dmloginreadymark ]] && return 0
       printf '%s' "L=LOGINREADY; clear; echo DM\${L}MARK" | "${GUESTCTL}" "${vm}" type-stdin >/dev/null 2>&1 || true
       gui_press_enter || true
       sleep 10
    done
+   ## Final read AFTER the deadline: the last probe's `sleep 10` can straddle the deadline, so the loop
+   ## condition fails and exits before re-reading a frame whose marker IS now on screen -- which would
+   ## fail a healthy LATE login. Read once more (fail-closed on an abort frame first, then the marker).
+   text="$(gui_ocr)"
+   [[ "${text,,}" =~ ${abort} ]] && die "${FAIL_RC}" "console login as '${account}': guest reached a failure screen -- ${text}"
+   [[ "${text,,}" =~ dmloginreadymark ]] && return 0
    die "${FAIL_RC}" "console login as '${account}' did not reach a shell prompt"
 }
 
