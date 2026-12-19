@@ -213,19 +213,25 @@ esac
 EOF
 chmod +x "${stub_dir}/mountpoint-clean" "${stub_dir}/mountpoint-dirty" \
    "${stub_dir}/umount-noop" "${stub_dir}/losetup-td" "${stub_dir}/sleep-noop" "${stub_dir}/losetup-flaky"
+## Stub the holder scan (empty /proc fixture) + fuser diagnostic so teardown's rc logic is tested
+## without scanning the real host /proc or running real fuser (kill_mnt_holders is tested separately).
+install -d -- "${stub_dir}/empty-proc"
 
 td_clean=0
-MOUNTPOINT="${stub_dir}/mountpoint-clean" UMOUNT="${stub_dir}/umount-noop" LOSETUP="${stub_dir}/losetup-td" \
+PROC="${stub_dir}/empty-proc" FUSER=true \
+   MOUNTPOINT="${stub_dir}/mountpoint-clean" UMOUNT="${stub_dir}/umount-noop" LOSETUP="${stub_dir}/losetup-td" \
    qubes_ingest_teardown "${td_dir}" /dev/loop9 "" || td_clean=$?
 assert "teardown: fully unwound (mnt gone + loop detached) -> rc 0" test "${td_clean}" -eq 0
 
 td_mnt=0
-MOUNTPOINT="${stub_dir}/mountpoint-dirty" UMOUNT="${stub_dir}/umount-noop" LOSETUP="${stub_dir}/losetup-td" \
+PROC="${stub_dir}/empty-proc" FUSER=true \
+   MOUNTPOINT="${stub_dir}/mountpoint-dirty" UMOUNT="${stub_dir}/umount-noop" LOSETUP="${stub_dir}/losetup-td" \
    qubes_ingest_teardown "${td_dir}" "" "" || td_mnt=$?
 assert "teardown: top MNT still mounted -> rc nonzero (convert refused)" test "${td_mnt}" -ne 0
 
 td_loop=0
-MOUNTPOINT="${stub_dir}/mountpoint-clean" UMOUNT="${stub_dir}/umount-noop" LOSETUP="${stub_dir}/losetup-td" \
+PROC="${stub_dir}/empty-proc" FUSER=true \
+   MOUNTPOINT="${stub_dir}/mountpoint-clean" UMOUNT="${stub_dir}/umount-noop" LOSETUP="${stub_dir}/losetup-td" \
    SLEEP="${stub_dir}/sleep-noop" LOSETUP_ATTACHED=0 \
    qubes_ingest_teardown "${td_dir}" /dev/loop9 "" || td_loop=$?
 assert "teardown: LOOP still attached -> rc nonzero (convert refused)" test "${td_loop}" -ne 0
@@ -233,36 +239,48 @@ assert "teardown: LOOP still attached -> rc nonzero (convert refused)" test "${t
 ## REGRESSION: a single losetup -d with no retry left the loop attached when the async backing-release
 ## lost a race (contended host) -> convert refused on a perfectly good image. Teardown must retry.
 td_retry=0
-LOSETUP_CTR="${td_dir}/losetup.ctr" LOSETUP_FLIP=3 \
+PROC="${stub_dir}/empty-proc" FUSER=true \
+   LOSETUP_CTR="${td_dir}/losetup.ctr" LOSETUP_FLIP=3 \
    MOUNTPOINT="${stub_dir}/mountpoint-clean" UMOUNT="${stub_dir}/umount-noop" \
    LOSETUP="${stub_dir}/losetup-flaky" SLEEP="${stub_dir}/sleep-noop" \
    qubes_ingest_teardown "${td_dir}" /dev/loop9 "" || td_retry=$?
 assert "teardown: retries loop detach through a transient EBUSY -> rc 0" test "${td_retry}" -eq 0
 
-## --- qubes_ingest_kill_chroot_procs: remove chroot-resident holders so teardown is deterministic.
-## REGRESSION: a dpkg trigger (man-db) / an apt-spawned gpg-agent left ROOTED in the chroot kept the
-## loop busy, and teardown only WAITED for it -- losing the detach race on a contended host, so a
-## good image was refused ('busy image'). It must KILL exactly the processes whose /proc/PID/root is
-## under MNT and spare everything else (above all our own root=/ teardown). PROC is a fixture dir; a
-## shadowed `kill` records which PIDs were signalled. (On the pre-fix lib the function is undefined,
-## so nothing is recorded and the two kill asserts red.)
+## --- qubes_ingest_kill_mnt_holders: remove fs holders so teardown is deterministic.
+## REGRESSION: a dpkg trigger (man-db) / an apt-spawned gpg-agent kept the loop busy. The first fix
+## killed only chroot ROOTS and swept ONCE, so a NON-chroot holder (cwd / open fd under MNT) or a
+## holder that RESPAWNED after the sweep still refused a good image ('busy image'). It must KILL any
+## process with root, cwd, OR an fd under MNT, and SPARE our own shell (self-kill guard) and anything
+## on the host fs. PROC is a fixture dir; a shadowed `kill` records the signalled PIDs.
 kc_mnt="${work}/kc-mnt"
 kc_proc="${work}/kc-proc"
-install -d -- "${kc_mnt}" "${kc_proc}/101" "${kc_proc}/102" "${kc_proc}/103"
-ln --symbolic -- "${kc_mnt}" "${kc_proc}/101/root"          ## chrooted exactly AT mnt -> kill
-ln --symbolic -- "${kc_mnt}/usr/lib" "${kc_proc}/102/root"  ## chrooted UNDER mnt -> kill
-ln --symbolic -- / "${kc_proc}/103/root"                    ## root=/ (like teardown itself) -> spare
+install -d -- "${kc_mnt}/usr/lib" "${kc_mnt}/var" "${kc_mnt}/work" \
+   "${kc_proc}/101" "${kc_proc}/102" "${kc_proc}/103" "${kc_proc}/104" "${kc_proc}/105/fd" "${kc_proc}/$$"
+ln --symbolic -- "${kc_mnt}"         "${kc_proc}/101/root"   ## root exactly AT mnt -> kill
+ln --symbolic -- "${kc_mnt}/usr/lib" "${kc_proc}/102/root"   ## root UNDER mnt -> kill
+ln --symbolic -- /                   "${kc_proc}/103/root"   ## root=/ (host) -> spare
+ln --symbolic -- /                   "${kc_proc}/104/root"   ## root=/ but ...
+ln --symbolic -- "${kc_mnt}/work"    "${kc_proc}/104/cwd"    ## ... cwd UNDER mnt -> kill
+ln --symbolic -- /                   "${kc_proc}/105/root"   ## root=/ but ...
+ln --symbolic -- "${kc_mnt}/var/x"   "${kc_proc}/105/fd/3"   ## ... an open fd UNDER mnt -> kill
+ln --symbolic -- "${kc_mnt}"         "${kc_proc}/$$/root"    ## OUR OWN shell rooted at MNT -> spare (self-kill guard)
 kc_killed="${work}/kc.killed"
 true > "${kc_killed}"
 kill() { printf '%s\n' "$*" >> "${kc_killed}"; }
-PROC="${kc_proc}" qubes_ingest_kill_chroot_procs "${kc_mnt}" || true
+PROC="${kc_proc}" qubes_ingest_kill_mnt_holders "${kc_mnt}" || true
 unset -f kill
-assert "kill_chroot_procs: kills a process chrooted exactly at MNT (101)" \
+assert "kill_mnt_holders: kills a process rooted AT MNT (101)" \
    grep --quiet --extended-regexp -- '(^| )101( |$)' "${kc_killed}"
-assert "kill_chroot_procs: kills a process chrooted UNDER MNT (102)" \
+assert "kill_mnt_holders: kills a process rooted UNDER MNT (102)" \
    grep --quiet --extended-regexp -- '(^| )102( |$)' "${kc_killed}"
-assert "kill_chroot_procs: spares a process rooted at / (103) -- never self-kills teardown" \
+assert "kill_mnt_holders: kills a NON-chroot holder with cwd UNDER MNT (104)" \
+   grep --quiet --extended-regexp -- '(^| )104( |$)' "${kc_killed}"
+assert "kill_mnt_holders: kills a NON-chroot holder with an open fd UNDER MNT (105)" \
+   grep --quiet --extended-regexp -- '(^| )105( |$)' "${kc_killed}"
+assert "kill_mnt_holders: spares a process on the host fs (103)" \
    test -z "$(grep --extended-regexp -- '(^| )103( |$)' "${kc_killed}" || true)"
+assert "kill_mnt_holders: spares our OWN shell even rooted at MNT (self-kill guard)" \
+   test -z "$(grep --extended-regexp -- "(^| )$$( |\$)" "${kc_killed}" || true)"
 
 ## --- qubes_ingest_extract_rpm: a FAILED extraction returns non-zero, never a partial root.img
 ## (PR #1041 :200). errexit is OFF in the function (caller runs it on the LHS of ||), so a tar that
@@ -350,10 +368,14 @@ assert "verdict_script: runs it as the unprivileged guest user via runuser -l" \
 ## failed units are all environmental incl. our own oneshot), the Qubes qubesdb check, and
 ## check_tempdir (pam_tmpdir's login-only $TMPDIR).
 for sk in check_network_interfaces check_tor_bootstrap check_operating_system check_system_ready \
-          check_services_do check_qubes_network_interface check_tempdir; do
+          check_services_do check_qubes_network_interface; do
    assert "verdict_script: skips ${sk} (inapplicable on a standalone non-Qubes boot)" \
       grep --quiet --fixed-strings -- "--skip ${sk}" <<<"${vscript}"
 done
+## check_tempdir is a real hardening check (tmpdir polyinstantiation) -- it MUST pass, never be
+## skipped; the verdict session is set up so $TMPDIR holds.
+assert "verdict_script: does NOT skip check_tempdir (must PASS, not be skipped)" \
+   test -z "$(grep --fixed-strings -- '--skip check_tempdir' <<<"${vscript}" || true)"
 for ig in var-cache.mount var-log.mount var-tmp.mount tor@default.service; do
    assert "verdict_script: allowlists expected-failed ${ig}" \
       grep --quiet --fixed-strings -- "--ignore-failed-unit ${ig}" <<<"${vscript}"

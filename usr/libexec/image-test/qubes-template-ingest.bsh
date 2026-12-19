@@ -418,10 +418,9 @@ QUBES_INGEST_GUEST_USER="${QUBES_INGEST_GUEST_USER:-user}"
 ##     (qubes-input-sender-tablet@, sdwdate-gui-qubes-proxy-helper, qubes-notification-agent), and
 ##     pipewire (no audio, headless). remount-secure's own unit is proven separately, below.
 ##   - check_qubes_network_interface: qubesdb-read fails (qubes-db masked; no Qubes runtime).
-##   - check_tempdir: pam_tmpdir's $TMPDIR polyinstantiation is a login-session feature; our
-##     `runuser -l` from a root oneshot on a headless serial console does not set it (pam_namespace
-##     DOES fire) -- a test-invocation artifact, not an image defect.
-QUBES_INGEST_VERDICT_SKIP_CHECKS="${QUBES_INGEST_VERDICT_SKIP_CHECKS:-check_network_interfaces check_tor_bootstrap check_operating_system check_system_ready check_services_do check_qubes_network_interface check_tempdir}"
+## check_tempdir is NOT skipped: pam_tmpdir's $TMPDIR is a real hardening feature that MUST hold in
+## the systemcheck session -- the verdict invocation sets up that session so the check passes.
+QUBES_INGEST_VERDICT_SKIP_CHECKS="${QUBES_INGEST_VERDICT_SKIP_CHECKS:-check_network_interfaces check_tor_bootstrap check_operating_system check_system_ready check_services_do check_qubes_network_interface}"
 ## Units EXPECTED to fail in this environment, handed to systemcheck's built-in CI allowlist
 ## (--ignore-failed-unit): the Qubes bind-dir /var mounts have no backing mount standalone, and tor
 ## cannot bootstrap with no network.
@@ -463,6 +462,10 @@ step() { printf 'QUBES_BOOTTEST_STEP %s\n' "\$*"; }
 ## systemcheck flags (expanded HERE at ingest time); re-split by the user's shell under runuser -c.
 sc_args="--cli${skipargs}${ignoreargs}"
 rc_sc=0
+## TEMP tmpdir diagnosis (remove once check_tempdir passes): is \$TMPDIR set in the user session,
+## does the per-user TMPDIR dir exist, and where is pam_tmpdir wired?
+step "diag tmpdir-env=[\$(runuser -l ${QUBES_INGEST_GUEST_USER} -c 'echo TMPDIR=\$TMPDIR uid=\$(id -u); ls -ld \$TMPDIR 2>&1' 2>&1)]"
+step "diag tmpdir-pam=[pkg:\$(dpkg-query -W -f='\${Status}' libpam-tmpdir 2>&1) wired:\$(grep -rl pam_tmpdir /etc/pam.d 2>/dev/null | tr '\\n' ',') runuser:\$(grep -h pam_tmpdir /etc/pam.d/runuser* /etc/pam.d/common-session* 2>/dev/null | tr '\\n' ';')]"
 ## Bound systemcheck: a wedged check must not swallow the verdict -- the sentinel below ALWAYS prints.
 step "systemcheck start (timeout ${QUBES_INGEST_VERDICT_TIMEOUT}s)"
 timeout --signal=TERM --kill-after=15 ${QUBES_INGEST_VERDICT_TIMEOUT} \\
@@ -557,24 +560,51 @@ EOF
       "${mnt}/etc/systemd/system/multi-user.target.wants/qubes-boottest-verdict.service"
 }
 
-## Kill every process still ROOTED in the chroot (readlink /proc/PID/root under MNT). A dpkg trigger
-## (man-db) or an apt-spawned gpg-agent/dirmngr outlives the chroot'd apt and keeps the fs busy, so a
-## lazy umount never releases and `losetup -d` hits EBUSY until the holder exits on its own -- which
-## raced (and lost to) the detach-retry window on a contended host. Removing the holders makes
-## teardown deterministic. Our own teardown runs with root=/, so it is never matched. SIGKILL is
-## correct: the chroot is being destroyed. PROC is overridable so a unit test can inject a fixture.
+## 0 iff PATH ($2) equals BASE ($1) or lies under BASE/. Empty PATH -> 1.
+qubes_ingest_path_under() {
+   local base="$1" path="$2"
+   [ -n "${path}" ] || return 1
+   case "${path}" in
+      "${base}" | "${base}"/*)
+         return 0
+         ;;
+      *)
+         return 1
+         ;;
+   esac
+}
+
+## Kill every process holding the loop-backed fs -- root, cwd, OR an open fd under MNT. A dpkg
+## trigger (man-db) or an apt-spawned gpg-agent/dirmngr outlives the chroot'd apt and keeps the fs
+## busy, so a lazy umount never releases and `losetup -d` hits EBUSY until the holder exits -- which
+## raced (and lost to) the detach-retry window. A root-only scan missed holders that are NOT chrooted
+## but keep a cwd / open fd under MNT, and a single pre-umount sweep missed a holder that RESPAWNED
+## during the retry window; teardown now calls this each umount pass. Skip THIS shell (self-kill
+## guard); genuine holders are descendants under MNT, never host-fs ancestors. SIGKILL is correct:
+## the chroot is being destroyed. PROC is overridable so a unit test can inject a fixture.
 ##   $1 MNT
-qubes_ingest_kill_chroot_procs() {
-   local mnt="$1" procdir pid root
+qubes_ingest_kill_mnt_holders() {
+   local mnt="$1" procdir pid fd target
    [ -n "${mnt}" ] || return 0
+   ## Normalize a trailing slash so the prefix match against the canonical /proc/PID/{root,cwd,fd}
+   ## readlink targets holds (MNT is already an absolute, symlink-free mktemp path otherwise).
+   mnt="${mnt%/}"
    for procdir in "${PROC:-/proc}"/[0-9]*; do
-      root="$(readlink -- "${procdir}/root" 2>/dev/null)" || continue
-      case "${root}" in
-         "${mnt}" | "${mnt}"/*)
-            pid="${procdir##*/}"
+      pid="${procdir##*/}"
+      [ "${pid}" = "$$" ] && continue
+      [ "${pid}" = "${BASHPID}" ] && continue
+      if qubes_ingest_path_under "${mnt}" "$(readlink -- "${procdir}/root" 2>/dev/null)" \
+         || qubes_ingest_path_under "${mnt}" "$(readlink -- "${procdir}/cwd" 2>/dev/null)"; then
+         kill -9 "${pid}" 2>/dev/null || true
+         continue
+      fi
+      for fd in "${procdir}"/fd/*; do
+         target="$(readlink -- "${fd}" 2>/dev/null)" || continue
+         if qubes_ingest_path_under "${mnt}" "${target}"; then
             kill -9 "${pid}" 2>/dev/null || true
-            ;;
-      esac
+            break
+         fi
+      done
    done
 }
 
@@ -586,9 +616,9 @@ qubes_ingest_kill_chroot_procs() {
 ##   $1 MNT   $2 LOOP (may be empty)   $3 SRC_BACKUP (may be empty)
 qubes_ingest_teardown() {
    local mnt="$1" loop="$2" src_backup="$3" m rc
-   ## Remove chroot-resident holders FIRST -- otherwise the lazy umount below is raced by their
-   ## async exit and `losetup -d` hits EBUSY until they happen to finish (the bug this guards).
-   qubes_ingest_kill_chroot_procs "${mnt}"
+   ## Remove fs holders FIRST so the source-restore + unmounts below are not raced by their async
+   ## exit (the per-pass kill in the umount loop then catches any respawn).
+   qubes_ingest_kill_mnt_holders "${mnt}"
    if [ -n "${src_backup}" ] && [ -d "${src_backup}" ]; then
       mv --force -- "${src_backup}"/* "${mnt}/etc/apt/sources.list.d/" 2>/dev/null || true
       rmdir -- "${src_backup}" 2>/dev/null || true
@@ -602,26 +632,33 @@ qubes_ingest_teardown() {
          "${UMOUNT:-umount}" -l "${mnt}/${m}" || true
       fi
    done
-   if "${MOUNTPOINT:-mountpoint}" -q "${mnt}"; then
-      "${UMOUNT:-umount}" -l "${mnt}" || true
+   ## Release the top (loop-backed) fs: kill its holders, then NON-lazy umount, retrying. Non-lazy
+   ## keeps MNT a real mountpoint between passes, so a holder that RESPAWNED (man-db/dpkg trigger,
+   ## gpg-agent) stays detectable; a lazy umount would detach the NAME and hide the respawn while the
+   ## fs stayed busy on the loop, re-arming the EBUSY the loop probe below trips on.
+   "${UDEVADM:-udevadm}" settle --timeout=10 2>/dev/null || true
+   for _ in 1 2 3 4 5 6 7 8; do
+      "${MOUNTPOINT:-mountpoint}" -q "${mnt}" || break
+      qubes_ingest_kill_mnt_holders "${mnt}"
+      "${UMOUNT:-umount}" "${mnt}" 2>/dev/null && break
+      "${SLEEP:-sleep}" 2
+   done
+   ## Fallback so a stubborn mount is not leaked: lazy-detach the NAME. The loop probe below still
+   ## catches a genuinely-busy fs, so this cannot mask an unsafe convert.
+   if "${MOUNTPOINT:-mountpoint}" -q "${mnt}" 2>/dev/null; then
+      "${UMOUNT:-umount}" -l "${mnt}" 2>/dev/null || true
    fi
    if [ -n "${loop}" ]; then
-      ## A lazy umount releases the backing ASYNCHRONOUSLY, so `losetup -d` can hit EBUSY for a
-      ## moment -- more so on a contended host. Settle + retry rather than leave the loop attached
-      ## (which the gate below reads as "unsafe to convert" and fails the whole run).
       "${UDEVADM:-udevadm}" settle --timeout=10 2>/dev/null || true
       for _ in 1 2 3 4 5 6 7 8; do
          "${LOSETUP:-losetup}" "${loop}" >/dev/null 2>&1 || break
          "${LOSETUP:-losetup}" -d "${loop}" 2>/dev/null || true
-         "${LOSETUP:-losetup}" "${loop}" >/dev/null 2>&1 || break
          "${SLEEP:-sleep}" 2
       done
    fi
    ## Confirm the unwind completed; this rc GATES the caller's qemu-img convert. The authoritative
-   ## gate is the LOOP: it backs RAW, and a busy mount (an open fd/cwd) keeps it attached because
+   ## gate is the LOOP: it backs RAW, and a busy fs (an open fd/cwd) keeps it attached because
    ## `losetup -d` then fails -- so a still-present loop means the image is NOT safe to convert.
-   ## A lazy `umount -l` detaches the mount NAME immediately even when the fs is still busy, so the
-   ## MNT probe below cannot observe such a busy mount; the loop probe is what catches it.
    rc=0
    if [ -n "${loop}" ] && "${LOSETUP:-losetup}" "${loop}" >/dev/null 2>&1; then
       rc=1
@@ -629,6 +666,12 @@ qubes_ingest_teardown() {
    ## Secondary belt: the top MNT must be gone (guards a non-lazy unmount failure).
    if "${MOUNTPOINT:-mountpoint}" -q "${mnt}" 2>/dev/null; then
       rc=1
+   fi
+   ## On persistent busy, NAME the holders so a flaky race is diagnosable without another boot.
+   if [ "${rc}" = 1 ]; then
+      printf '%s\n' "qubes_ingest_teardown: ${mnt} / ${loop} still busy after retries; holders:" >&2
+      { "${FUSER:-fuser}" -vm "${mnt}" 2>&1; [ -n "${loop}" ] && "${FUSER:-fuser}" -vm "${loop}" 2>&1; } \
+         | sed 's/^/  /' >&2 || true
    fi
    return "${rc}"
 }
