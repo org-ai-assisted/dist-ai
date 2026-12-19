@@ -413,8 +413,8 @@ QUBES_INGEST_GUEST_USER="${QUBES_INGEST_GUEST_USER:-user}"
 ## TRUTHFUL -- the image IS the template -- not faking, so none of those six are skipped, and their
 ## real template-aware path is exercised. (It replaces a journal/qubesdb guess with the checks' own
 ## logic; do NOT fake the marker on a non-template image.)
-## The remaining skips are failures intrinsic to a --network none headless boot of the verdict
-## oneshot, independent of Qubes identity:
+## The remaining skips are failures a --network none headless boot of the verdict oneshot cannot
+## avoid -- environmental, not image defects:
 ##   - check_network_interfaces / check_tor_bootstrap / check_operating_system: FALSELY fail with no
 ##     network (NIC presence, tor bootstrap, apt update/upgrade-sim).
 ##   - check_system_ready: self-referential -- runs INSIDE the verdict oneshot (a WantedBy=
@@ -425,9 +425,15 @@ QUBES_INGEST_GUEST_USER="${QUBES_INGEST_GUEST_USER:-user}"
 ##     itself (activating; same self-reference), Qubes integration units with no Qubes host
 ##     (qubes-input-sender-tablet@, sdwdate-gui-qubes-proxy-helper, qubes-notification-agent), and
 ##     pipewire (no audio, headless). remount-secure's own unit is proven separately, below.
+##   - check_qubes_update_proxy_reachability: the ONE template-aware check the marker does NOT turn
+##     green -- WITH the marker set it curls the live Qubes UpdatesProxy and (template branch) treats
+##     an unreachable proxy as an ERROR. Standalone there is no sys-whonix / qubes-updates-proxy and
+##     no network, so it is never reachable. It needs live Qubes infra, not just template identity --
+##     same --network none class as check_tor_bootstrap. (Its sibling daemon/status-files/connectivity
+##     checks DO short-circuit correctly on the marker or on --leak-tests; only reachability curls.)
 ## check_tempdir is NOT skipped: pam_tmpdir's $TMPDIR is a real hardening feature that MUST hold in
 ## the systemcheck session -- the verdict invocation sets up that session so the check passes.
-QUBES_INGEST_VERDICT_SKIP_CHECKS="${QUBES_INGEST_VERDICT_SKIP_CHECKS:-check_network_interfaces check_tor_bootstrap check_operating_system check_system_ready check_services_do}"
+QUBES_INGEST_VERDICT_SKIP_CHECKS="${QUBES_INGEST_VERDICT_SKIP_CHECKS:-check_network_interfaces check_tor_bootstrap check_operating_system check_system_ready check_services_do check_qubes_update_proxy_reachability}"
 ## Units EXPECTED to fail in this environment, handed to systemcheck's built-in CI allowlist
 ## (--ignore-failed-unit): the Qubes bind-dir /var mounts have no backing mount standalone, and tor
 ## cannot bootstrap with no network.

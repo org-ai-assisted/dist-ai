@@ -393,12 +393,13 @@ assert "verdict_script: runs it as the unprivileged guest user via su --login" \
    grep --quiet --fixed-strings -- 'su -l user -c "systemcheck ${sc_args}"' <<<"${vscript}"
 assert "verdict_script: does NOT use runuser -l (would skip pam_tmpdir -> check_tempdir fails)" \
    test -z "$(grep --fixed-strings -- 'runuser -l' <<<"${vscript}" || true)"
-## Checks skipped as intrinsic --network none / verdict-oneshot failures, independent of Qubes
-## identity: network-coupled checks, the self-referential check_system_ready, and check_services_do
-## (failed units all environmental incl. our own oneshot).
+## Checks skipped as environmental --network none / verdict-oneshot failures: network-coupled
+## checks, the self-referential check_system_ready, check_services_do (failed units all
+## environmental incl. our own oneshot), and check_qubes_update_proxy_reachability (needs the LIVE
+## Qubes UpdatesProxy -- the one template check the marker makes stricter, not greener).
 for sk in check_network_interfaces check_tor_bootstrap check_operating_system check_system_ready \
-          check_services_do; do
-   assert "verdict_script: skips ${sk} (intrinsic --network none / oneshot failure)" \
+          check_services_do check_qubes_update_proxy_reachability; do
+   assert "verdict_script: skips ${sk} (environmental --network none / oneshot failure)" \
       grep --quiet --fixed-strings -- "--skip ${sk}" <<<"${vscript}"
 done
 ## The template-aware Qubes/tor checks are NOT skipped: the verdict script creates the TemplateVM
