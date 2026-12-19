@@ -452,13 +452,16 @@ if [ -n "\${sc_trace}" ]; then
    ## culprit, so a hang is attributable without guessing. Off by default (adds serial noise).
    step "diag privleapd=\$(systemctl is-active privleapd 2>&1) qubes-db=\$(systemctl is-active qubes-db 2>&1) qrexec=\$(systemctl is-active qubes-qrexec-agent 2>&1)"
    step "diag qubesdb-read-name=[\$(timeout 8 qubesdb-read /name 2>&1; printf ' rc=%s' \$?)]"
-   step "diag leaprun=[\$(timeout 8 runuser -l ${QUBES_INGEST_GUEST_USER} -c 'leaprun check-privleap' 2>&1; printf ' rc=%s' \$?)]"
-   ## Use systemcheck's OWN xtrace path, not bash -x on systemcheck: the /usr/bin/systemcheck wrapper
-   ## detects set -o xtrace and re-execs the real script with SHELLOPTS=...:xtrace, so enabling xtrace
-   ## here (exported via SHELLOPTS) traces the inner script correctly without double-wrapping.
+   step "diag leaprun-check-privleap=[\$(timeout --kill-after=3 8 runuser -l ${QUBES_INGEST_GUEST_USER} -c 'leaprun check-privleap' 2>&1; printf ' rc=%s' \$?)]"
+   step "diag leaprun-system-ready-check=[\$(timeout --kill-after=3 15 runuser -l ${QUBES_INGEST_GUEST_USER} -c 'leaprun system-ready-check' 2>&1; printf ' rc=%s' \$?)]"
+   ## Trace via systemcheck's OWN xtrace path, bridged for a zsh login shell. The /usr/bin/systemcheck
+   ## wrapper re-execs the real script with xtrace when its bash sees [ -o xtrace ] -- but the guest
+   ## user's login shell is zsh, which does NOT honor bash 'set -o xtrace'. Exporting SHELLOPTS=xtrace
+   ## as a plain env var instead: systemcheck's bash imports it at startup, enabling xtrace, so the
+   ## wrapper propagates the trace into the inner script (no bash -x double-wrap of the wrapper).
    step "systemcheck start TRACE (timeout ${QUBES_INGEST_VERDICT_TIMEOUT}s)"
    timeout --signal=TERM --kill-after=15 ${QUBES_INGEST_VERDICT_TIMEOUT} \\
-      runuser -l ${QUBES_INGEST_GUEST_USER} -c "set -o xtrace; systemcheck \${sc_args}" || rc_sc=\$?
+      runuser -l ${QUBES_INGEST_GUEST_USER} -c "export SHELLOPTS=xtrace; systemcheck \${sc_args}" || rc_sc=\$?
 else
    ## Bound systemcheck: a wedged check must not swallow the verdict -- the sentinel below ALWAYS prints.
    step "systemcheck start (timeout ${QUBES_INGEST_VERDICT_TIMEOUT}s)"
