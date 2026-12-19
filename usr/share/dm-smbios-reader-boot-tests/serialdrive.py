@@ -302,29 +302,41 @@ class SerialSession:
             ## Transport already gone -- do not write to a reset socket (BrokenPipeError).
             return
         data = line + "\r"
-        try:
-            if len(data) <= _SEND_CHUNK:
-                self._child.send(data)
+        if len(data) <= _SEND_CHUNK:
+            self._send(data)
+            return
+        sent = 0
+        while sent < len(data):
+            if self._clock() >= self._overall_deadline:
+                ## A guest that never drains our input is effectively dead: fail closed
+                ## (read_until then short-circuits on _dead) rather than block the write.
+                self._dead = True
                 return
-            sent = 0
-            while sent < len(data):
-                if self._clock() >= self._overall_deadline:
-                    ## A guest that never drains our input is effectively dead: fail closed
-                    ## (read_until then short-circuits on _dead) rather than block the write.
-                    self._dead = True
-                    return
-                written = self._child.send(data[sent:sent + _SEND_CHUNK])
-                ## A real pexpect child returns the byte count (may be short on a socket); a
-                ## test fake returns None after accepting the whole slice.
-                sent += _SEND_CHUNK if written is None else written
-                self._drain_echo()
-                if self._dead:
-                    ## _drain_echo saw EOF / a reset -- stop writing to a dead transport.
-                    return
+            chunk = data[sent:sent + _SEND_CHUNK]
+            self._send(chunk)
+            if self._dead:
+                return
+            ## Advance by CHARACTERS: a <=_SEND_CHUNK-char chunk is a single sub-PIPE_BUF write
+            ## that a blocking child writes in full, so the whole chunk was consumed -- no
+            ## byte-count-vs-character-index mismatch for a multi-byte payload.
+            sent += len(chunk)
+            ## Drain OUTSIDE _send's send-side handler: _drain_echo is a READ and owns the
+            ## read-side transport classification, under which a host logfile EIO/EPIPE must
+            ## PROPAGATE -- it must not be re-caught and reclassified as a dead console by the
+            ## send-side _connection_gone (which treats EIO/EPIPE AS death).
+            self._drain_echo()
+            if self._dead:
+                ## _drain_echo saw EOF / a read-side reset -- stop writing to a dead transport.
+                return
+
+    def _send(self, text):
+        ## One raw send with SEND-side transport-gone handling: a write to a just-reset socket
+        ## raises BrokenPipeError/ConnectionResetError (or EIO/EPIPE on a dead pty master) -- mark
+        ## dead and swallow so the probe loop stops and the caller's diagnostic runs; an unrelated
+        ## OSError propagates. (Read-side errors are classified separately in _drain_echo.)
+        try:
+            self._child.send(text)
         except OSError as exc:
-            ## A send to a just-reset socket raises BrokenPipeError/ConnectionResetError. Mark
-            ## dead and swallow so the probe loop stops and the caller's diagnostic runs; an
-            ## unrelated OSError propagates.
             if _connection_gone(exc):
                 self._dead = True
                 return

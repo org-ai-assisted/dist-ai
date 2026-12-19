@@ -1111,6 +1111,41 @@ def test_send_line_chunks_and_drains_so_a_large_line_does_not_deadlock():
     assert con.max_unread < 512, con.max_unread
 
 
+class _FakeDrainHostIOError:
+    """send succeeds; the first echo-drain read hits a HOST I/O error (a failing logfile_read
+    write surfaces as EIO/EPIPE on the READ path). Proves send_line's chunked-write drain does
+    not swallow it as a dead console."""
+
+    def __init__(self, exc):
+        self._exc = exc
+
+    def send(self, data):
+        return None
+
+    def read_nonblocking(self, size=1, timeout=None):
+        raise self._exc
+
+
+@pytest.mark.parametrize("exc", [
+    OSError(errno.EIO, "Input/output error"),
+    BrokenPipeError(errno.EPIPE, "Broken pipe"),
+])
+def test_send_line_drain_host_ioerror_propagates_not_marked_dead(exc):
+    ## Regression (ai-review codex/claude reconcile): _drain_echo runs on the READ path, where a
+    ## host logfile EIO/EPIPE must PROPAGATE (read_until already guarantees this -- see
+    ## test_read_until_propagates_logfile_eio_epipe_as_host_error). Because send_line drains the
+    ## echo during a large CHUNKED write, that read-side host error must NOT be re-caught and
+    ## swallowed by send_line's SEND-side _connection_gone handler (which DOES treat EIO/EPIPE as a
+    ## dead transport). It must propagate and leave the session NOT dead -- else a host I/O error is
+    ## misreported as a dead console. RED on draining inside the send-side try/except.
+    con = _FakeDrainHostIOError(exc)
+    session = serialdrive.SerialSession(con, timeout=600)
+    payload = "x" * 4000  # > _SEND_CHUNK, so send_line chunks and drains between chunks
+    with pytest.raises(OSError):
+        session.exec_line(payload, timeout=600)
+    assert session._dead is False, "a host logfile I/O error must not mark the console dead"
+
+
 def test_probe_token_unique_across_sessions_on_one_transport():
     ## Canary (ai-review: codex/agy/grok). The readiness token must be unique across SESSIONS on a
     ## shared transport, not just within one session: two SerialSessions over the same wire (same
