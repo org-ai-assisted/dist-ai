@@ -99,10 +99,11 @@ EOF
 ## name component): '/', '..', empty, or leading-dash are refused before any mkdir/define.
 qit_validate_segment() {
    local value="$1"
-   ## Also reject glob metacharacters, a comma, and whitespace: FLAVOR is interpolated into a
-   ## find -name glob, a virt-install comma-separated --disk, and a domain name.
+   ## Also reject glob metacharacters, a comma, whitespace, and a backslash: FLAVOR is interpolated
+   ## into a find -name glob (where a backslash is an ESCAPE -- `foo\bar` would match/delete the
+   ## `foobar` runs), a virt-install comma-separated --disk, and a domain name.
    case "${value}" in
-      '' | */* | . | .. | -* | *[][*?,[:space:]]*)
+      '' | */* | . | .. | -* | *\\* | *[][*?,[:space:]]*)
          die "${SETUP_RC}" "unsafe segment '${value}' -- must be a single safe path segment"
          ;;
    esac
@@ -157,13 +158,20 @@ qit_rc_worst() {
 ## in practice). Keep the newest KEEP-1 EXISTING runs for ${name}; the caller then adds this run ->
 ## KEEP total. Default 3; override QUBES_IMAGE_TEST_KEEP_RUNS.
 qit_prune_old_runs() {
-   local work_root="$1" name="$2" keep="${QUBES_IMAGE_TEST_KEEP_RUNS:-3}" d
+   local work_root_arg="$1" name="$2" keep="${QUBES_IMAGE_TEST_KEEP_RUNS:-3}" d work_root
    ## Nothing to prune before the first run creates work_root. Guard explicitly: a bare
    ## `find <missing>` exits non-zero and, with the runner's pipefail+errexit, would ABORT the whole
    ## run (fresh --work-dir) before it ever creates the dir.
-   [ -d "${work_root}" ] || return 0
+   [ -d "${work_root_arg}" ] || return 0
+   ## Canonicalize to an absolute, symlink-free path. `find` does NOT traverse a SYMLINK work-dir
+   ## (retention silently stops, disk refills) and treats a LEADING-DASH relative path as a predicate
+   ## (fails -> pipefail abort). `--` protects a leading dash; failure -> nothing to prune.
+   work_root="$(readlink --canonicalize -- "${work_root_arg}")" || return 0
+   ## Reject non-numeric AND absurd-magnitude keep (>=10000, i.e. 5+ digits): a value past bash's
+   ## int64 makes `[ -ge 1 ]` error -> the || keep=1 fallback would delete EVERY run (inverting
+   ## "keep many"). No arithmetic on the raw value, so an out-of-range input cannot mislead.
    case "${keep}" in
-      ''|*[!0-9]*)
+      ''|*[!0-9]*|[0-9][0-9][0-9][0-9][0-9]*)
          keep=3
          ;;
    esac

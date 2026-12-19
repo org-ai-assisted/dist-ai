@@ -58,6 +58,10 @@ vs_glob=0; ( qit_validate_segment 'kicksecure-*' ) >/dev/null 2>&1 || vs_glob=$?
 assert "validate_segment: rejects a glob metachar (exit 2)" test "${vs_glob}" -eq 2
 vs_comma=0; ( qit_validate_segment 'a,b' ) >/dev/null 2>&1 || vs_comma=$?
 assert "validate_segment: rejects a comma (exit 2)" test "${vs_comma}" -eq 2
+## REGRESSION (codex): a backslash is a find -name ESCAPE -- 'foo\bar' would match/delete the
+## 'foobar' runs. The flavor sanitizer must reject it (also guards the --disk / domain interpolation).
+vs_bs=0; ( qit_validate_segment 'foo\bar' ) >/dev/null 2>&1 || vs_bs=$?
+assert "validate_segment: rejects a backslash (exit 2)" test "${vs_bs}" -eq 2
 
 ## --- qit_boot_marker: a lowercase login ERE ---
 assert "boot_marker: the login milestone ERE" test "$(qit_boot_marker)" = 'login:|log ?in:'
@@ -266,6 +270,29 @@ QUBES_IMAGE_TEST_KEEP_RUNS=1 FUSER="${rstub}/fuser-active1" qit_prune_old_runs "
 assert "prune: KEEP=1 deletes an inactive dir (.3)" test ! -d "${pr_root}/${nm}.3"
 assert "prune: KEEP=1 deletes an inactive dir (.2)" test ! -d "${pr_root}/${nm}.2"
 assert "prune: an ACTIVE run (.1 qcow2 held) is NOT pruned" test -d "${pr_root}/${nm}.1"
+## REGRESSION (codex): an all-digit KEEP past int64 must NOT delete everything. Old code let it reach
+## `[ -ge 1 ]` -> "integer expression expected" -> || keep=1 -> tail -n +1 deletes all. Now bounded.
+pr_big="${work}/prune-big"
+for i in 1 2 3 4; do
+   mkdir --parents -- "${pr_big}/${nm}.${i}"
+   touch -d "2026-04-0${i}T00:00:00" -- "${pr_big}/${nm}.${i}"
+done
+QUBES_IMAGE_TEST_KEEP_RUNS=9223372036854775808 FUSER=false qit_prune_old_runs "${pr_big}" "${nm}"
+assert "prune: absurd KEEP (>int64) -> default 3, keeps newest 2 (.4)" test -d "${pr_big}/${nm}.4"
+assert "prune: absurd KEEP (>int64) -> default 3, keeps newest 2 (.3)" test -d "${pr_big}/${nm}.3"
+assert "prune: absurd KEEP (>int64) -> did NOT delete all (.2 removed, not .4/.3)" test ! -d "${pr_big}/${nm}.2"
+## REGRESSION (codex): a SYMLINK work-dir must still be traversed (find does not follow it unresolved),
+## else retention silently stops and the disk refills. Canonicalization inside the function fixes it.
+pr_real="${work}/prune-real"
+pr_link="${work}/prune-link"
+for i in 1 2 3; do
+   mkdir --parents -- "${pr_real}/${nm}.${i}"
+   touch -d "2026-05-0${i}T00:00:00" -- "${pr_real}/${nm}.${i}"
+done
+ln --symbolic -- "${pr_real}" "${pr_link}"
+QUBES_IMAGE_TEST_KEEP_RUNS=2 FUSER=false qit_prune_old_runs "${pr_link}" "${nm}"
+assert "prune: symlink work-dir is traversed -> old run removed (.1)" test ! -d "${pr_real}/${nm}.1"
+assert "prune: symlink work-dir -> newest KEEP-1 kept (.3)" test -d "${pr_real}/${nm}.3"
 
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ] || exit 1
