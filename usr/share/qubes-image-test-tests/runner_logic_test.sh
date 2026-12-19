@@ -121,5 +121,44 @@ assert "resolve_rpm: resolves a different flavor" \
 rr_rc=0; qit_resolve_rpm "${rpmdir}" whonix-workstation-18 >/dev/null 2>&1 || rr_rc=$?
 assert "resolve_rpm: fails when no RPM matches the flavor" test "${rr_rc}" -ne 0
 
+## --- qit_confirm_domain_stopped: gate the offline disk read on a CONFIRMED guest stop (PR #1041
+## :289). A domain still 'running' after the retries must return non-zero (so qit_boot keeps domain
+## ownership + fails as setup rather than reading a disk the guest still holds open RW); a
+## 'shut off' domain returns 0. SLEEP + QUBES_BOOT_DESTROY_RETRIES overridden so it does not wait.
+rstub="${work}/rbin"
+install -d -- "${rstub}"
+cat > "${rstub}/sudo-passthru" <<'EOF'
+#!/bin/bash
+## strip 'sudo -u <user> --' then exec the remainder (env VAR=.. cmd ...).
+while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do shift; done
+[ "$1" = "--" ] && shift
+exec "$@"
+EOF
+cat > "${rstub}/virsh-state" <<'EOF'
+#!/bin/bash
+for a in "$@"; do
+   case "${a}" in
+      domstate) printf '%s\n' "${QIT_FAKE_STATE:-running}"; exit 0 ;;
+      destroy) exit 0 ;;
+   esac
+done
+exit 0
+EOF
+cat > "${rstub}/sleep-noop" <<'EOF'
+#!/bin/bash
+exit 0
+EOF
+chmod +x "${rstub}/sudo-passthru" "${rstub}/virsh-state" "${rstub}/sleep-noop"
+cds_run=0
+SUDO="${rstub}/sudo-passthru" VIRSH="${rstub}/virsh-state" SLEEP="${rstub}/sleep-noop" \
+   QIT_FAKE_STATE="running" QUBES_BOOT_DESTROY_RETRIES=2 \
+   qit_confirm_domain_stopped testuser 1000 dom-x >/dev/null 2>&1 || cds_run=$?
+assert "confirm_domain_stopped: still-running after retries -> non-zero (:289)" test "${cds_run}" -ne 0
+cds_off=0
+SUDO="${rstub}/sudo-passthru" VIRSH="${rstub}/virsh-state" SLEEP="${rstub}/sleep-noop" \
+   QIT_FAKE_STATE="shut off" QUBES_BOOT_DESTROY_RETRIES=2 \
+   qit_confirm_domain_stopped testuser 1000 dom-x >/dev/null 2>&1 || cds_off=$?
+assert "confirm_domain_stopped: a shut-off guest -> rc 0 (:289)" test "${cds_off}" -eq 0
+
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ] || exit 1

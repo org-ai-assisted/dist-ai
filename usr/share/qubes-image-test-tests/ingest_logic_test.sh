@@ -209,5 +209,52 @@ MOUNTPOINT="${stub_dir}/mountpoint-clean" UMOUNT="${stub_dir}/umount-noop" LOSET
    LOSETUP_ATTACHED=0 qubes_ingest_teardown "${td_dir}" /dev/loop9 "" || td_loop=$?
 assert "teardown: LOOP still attached -> rc nonzero (convert refused)" test "${td_loop}" -ne 0
 
+## --- qubes_ingest_extract_rpm: a FAILED extraction returns non-zero, never a partial root.img
+## (PR #1041 :200). errexit is OFF in the function (caller runs it on the LHS of ||), so a tar that
+## leaves a partial inner root.img and then fails must NOT let `find` pick up the stray file and
+## `mv` it into place with a 0 exit. FIND + cat stay real; only rpm2cpio/cpio/file/tar are stubs.
+ex_dir="${work}/ex-extract"
+ex_wd="${work}/ex-wd"
+install -d -- "${ex_dir}" "${ex_wd}"
+ex_raw="${ex_wd}/disk.raw"
+true > "${work}/dummy.rpm"
+cat > "${stub_dir}/rpm2cpio-noop" <<'EOF'
+#!/bin/bash
+exit 0
+EOF
+cat > "${stub_dir}/cpio-mkpart" <<'EOF'
+#!/bin/bash
+## emulate cpio extracting the payload: drop a root.img.part.00 in the cwd (the subshell cd'd into
+## the extract dir). Drains stdin so the rpm2cpio | cpio pipe does not SIGPIPE.
+cat >/dev/null 2>&1 || true
+: > root.img.part.00
+exit 0
+EOF
+cat > "${stub_dir}/file-tar" <<'EOF'
+#!/bin/bash
+printf '%s\n' 'POSIX tar archive (GNU)'
+EOF
+cat > "${stub_dir}/tar-fail-partial" <<'EOF'
+#!/bin/bash
+## a tar that leaves a PARTIAL inner root.img under the -C dir, then FAILS.
+cdir=""
+while [ "$#" -gt 0 ]; do
+   case "$1" in
+      -C) cdir="$2"; shift 2 ;;
+      *) shift ;;
+   esac
+done
+mkdir --parents -- "${cdir}/qubeized_images"
+: > "${cdir}/qubeized_images/root.img"
+exit 1
+EOF
+chmod +x "${stub_dir}/rpm2cpio-noop" "${stub_dir}/cpio-mkpart" "${stub_dir}/file-tar" "${stub_dir}/tar-fail-partial"
+ex_rc=0
+RPM2CPIO="${stub_dir}/rpm2cpio-noop" CPIO="${stub_dir}/cpio-mkpart" \
+   FILE="${stub_dir}/file-tar" TAR="${stub_dir}/tar-fail-partial" \
+   qubes_ingest_extract_rpm "${work}/dummy.rpm" "${ex_dir}" "${ex_wd}" "${ex_raw}" >/dev/null 2>&1 || ex_rc=$?
+assert "extract_rpm: a failed tar extraction returns non-zero (:200)" test "${ex_rc}" -ne 0
+assert "extract_rpm: no raw output produced from a failed extraction (:200)" test ! -e "${ex_raw}"
+
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ] || exit 1
