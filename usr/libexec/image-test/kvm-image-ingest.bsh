@@ -111,31 +111,18 @@ kvm_ingest_extract() {
    fi
    stem="$(basename -- "${archive}")"
    stem="${stem%.qcow2.libvirt.xz}"
-   ## Key the per-archive extract dir by the archive's ABSOLUTE PATH plus its size + mtime + ctime:
-   ## the path disambiguates two DIFFERENT archives sharing a basename (/build/a/image... vs
-   ## /build/b/image..., which must not collide and serve the first's disk under the second's label);
-   ## the metadata catches a derivative-maker REBUILD that lands a new archive at the SAME path -- a
-   ## path-only key would skip extraction and boot the PREVIOUS build's stale disk under the new run
-   ## (a stale-disk false verdict). CTIME (%Z) as well as mtime (%Y): mtime alone misses a replacement
-   ## whose mtime was PRESERVED from an upstream source -- `cp -p`/`install -p`/`tar -xp` carry the
-   ## source's mtime onto the new file, so a rebuilt-but-same-size archive could reuse the old key.
-   ## ctime (inode status-change time) cannot be set by touch/cp and always reflects the actual write
-   ## of this inode, so a freshly-landed archive ALWAYS re-keys. (A sub-second same-path replacement
-   ## with forged metadata is outside the accident threat model; separate builds land seconds+ apart.)
-   ## The readable stem is a debug prefix; the hash disambiguates.
-   ## Separate command substitutions, NOT one pipe: a realpath/stat failure MUST return 2 here. In a
-   ## pipe the exit status is the last stage (sha256sum), which succeeds on empty stdin (digest
-   ## e3b0c442...) and would mask the failure, yielding a colliding bogus srcid.
-   ## stat the RESOLVED target, not ${archive}: when ${archive} is a symlink (e.g. a stable
-   ## latest.qcow2.libvirt.xz -> build-N...), stat on the link returns the LINK's own metadata
-   ## (constant across rebuilds), so a rebuild of the target would NOT re-key and the stale disk
-   ## would be served -- the exact bug this is here to catch. realpath already dereferenced it.
-   ## Content-address the archive. A metadata key (size+mtime+ctime+inode) CANNOT detect an in-place
-   ## same-size rewrite: GNU `cp` onto an existing path reuses the inode and truncates in place, and
-   ## -p preserves mtime, so %s/%Y/%Z/%i all stay identical on a same-second rebuild -- and a stale
-   ## extracted disk is served. sha256 of the bytes re-keys on ANY content change, at the cost of one
-   ## read of the (already about-to-be-extracted) archive. realpath first so a stable latest.qcow2.
-   ## libvirt.xz symlink keys by its target's content, not the link path.
+   ## Content-address the per-archive extract dir: key it by sha256 of the archive's BYTES
+   ## (<stem>.<12-hex>, the readable stem a debug prefix the hash disambiguates). A metadata key
+   ## (path + size + mtime + ctime + inode) CANNOT detect an in-place same-size rewrite -- GNU `cp`
+   ## onto an existing path reuses the inode and truncates in place, and -p preserves mtime, so every
+   ## stat field stays identical on a same-second rebuild and the PREVIOUS build's stale disk is served
+   ## under the new run (a stale-disk false verdict). sha256 re-keys on ANY byte change and dedups
+   ## identical content regardless of path, at the cost of one read of the (already about-to-be-
+   ## extracted) archive.
+   ## realpath FIRST, then hash the RESOLVED target: a stable latest.qcow2.libvirt.xz -> build-N symlink
+   ## then keys by its target's current content, never the link path, so a target rebuild re-keys.
+   ## Separate command substitutions, NOT one pipe: a realpath/sha256sum failure MUST return 2 here; in
+   ## a pipe the exit status is the last stage (sha256sum succeeds on empty stdin) and would mask it.
    local srcid resolved
    resolved="$(realpath -- "${archive}")" || return 2
    srcid="$(sha256sum -- "${resolved}")" || return 2
