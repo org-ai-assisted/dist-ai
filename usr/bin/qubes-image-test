@@ -165,8 +165,12 @@ qit_prune_old_runs() {
    [ -d "${work_root_arg}" ] || return 0
    ## Canonicalize to an absolute, symlink-free path. `find` does NOT traverse a SYMLINK work-dir
    ## (retention silently stops, disk refills) and treats a LEADING-DASH relative path as a predicate
-   ## (fails -> pipefail abort). `--` protects a leading dash; failure -> nothing to prune.
-   work_root="$(readlink --canonicalize -- "${work_root_arg}")" || return 0
+   ## (fails -> pipefail abort). `--` protects a leading dash. Read NUL-terminated (readlink --zero):
+   ## a plain $(...) strips a TRAILING newline, which would mis-resolve a newline-suffixed work-dir
+   ## and prune the WRONG directory. Failure / empty -> nothing to prune.
+   IFS= read -r -d '' work_root \
+      < <("${READLINK:-readlink}" --canonicalize --zero -- "${work_root_arg}") || true
+   [ -n "${work_root}" ] || return 0
    ## Reject non-numeric AND absurd-magnitude keep (>=10000, i.e. 5+ digits): a value past bash's
    ## int64 makes `[ -ge 1 ]` error -> the || keep=1 fallback would delete EVERY run (inverting
    ## "keep many"). No arithmetic on the raw value, so an out-of-range input cannot mislead.
@@ -181,24 +185,22 @@ qit_prune_old_runs() {
    ## containing a NEWLINE cannot split one path into two -> safe-rm of a truncated path.
    "${FIND:-find}" "${work_root}" -mindepth 1 -maxdepth 1 -type d -name "${name}.*" \
       -printf '%T@ %p\0' 2>/dev/null \
-      | sort -z -rn | tail -z -n +"${keep}" | cut -z -d' ' -f2- | while read -r -d '' d; do
-      ## Never prune an ACTIVE run, in EITHER phase:
-      ## - INGEST: qubes_ingest_mount bind-mounts the host /dev,/proc,/sys,/run and the Debian mirror
-      ##   UNDER ${d}/ingest/mnt. Deleting the dir would make safe-rm FOLLOW those binds and unlink
-      ##   files on the HOST sources (/dev nodes, /run, the mirror). Detect by any mount target under
-      ##   the dir; no qcow2 exists yet in this phase, so a qcow2 check alone misses it.
-      ## - BOOT: a running VM holds template-boot.qcow2 open (fuser rc 0).
-      ## mtime ordering does NOT protect either at KEEP=1 or against a slow/stuck concurrent run.
-      ## $5 is an awk field (mountinfo mount point), not a shell var -- single quotes are correct.
-      # shellcheck disable=SC2016
-      if "${AWK:-awk}" -v p="${d}/" 'index($5, p) == 1 { f = 1 } END { exit !f }' \
-            /proc/self/mountinfo 2>/dev/null \
-         || "${FUSER:-fuser}" -- "${d}/template-boot.qcow2" >/dev/null 2>&1; then
+      | sort -z -rn | tail -z -n +"${keep}" | cut -z -d' ' -f2- | while IFS= read -r -d '' d; do
+      ## Never prune a LIVE run. Its runner holds an exclusive flock on ${d}/.active for the WHOLE
+      ## run lifetime (RPM extract -> ingest bind-mounts -> boot -> verify -> publish), so a single
+      ## non-blocking lock that FAILS means a live run owns the dir -> skip it. A finished or crashed
+      ## run's lock is already released (the kernel drops it on process exit), so its dir is prunable.
+      ## One lifetime-scoped check replaces phase-specific mount/qcow2 probes: no mountinfo-escape
+      ## handling (field 4/5 octal-escape space/tab/newline/backslash), and no lifecycle WINDOW (an
+      ## extracting or post-shutdown run) where a live run looks idle. [ -e ] first so flock cannot
+      ## CREATE .active inside a dir that is about to be deleted.
+      if [ -e "${d}/.active" ] \
+         && ! "${FLOCK:-flock}" --nonblock --exclusive "${d}/.active" -c true 2>/dev/null; then
          continue
       fi
-      ## --one-file-system is the CATASTROPHE backstop: even if a mount slips past the check above,
-      ## safe-rm will not descend across a mount boundary into a bind source -- it leaves the busy
-      ## mountpoint and stops, instead of unlinking the host tree behind it.
+      ## --one-file-system is the CATASTROPHE backstop: even if the lock check is bypassed, safe-rm
+      ## cannot descend across a mount boundary into a bind source (ingest binds the host /dev, /run
+      ## and the Debian mirror under the run) -- it leaves the busy mountpoint and stops.
       "${SAFE_RM:-safe-rm}" --recursive --force --one-file-system -- "${d}"
    done
 }
@@ -607,6 +609,15 @@ main() {
    ## TOCTOU the finalize step guards). This is deliberately NOT a recursive chown, which WOULD
    ## reopen that LPE. o+x is idempotent (harmless when the umask already left them world-traversable).
    chmod o+x -- "${work_root}" "${run_dir}"
+   ## Hold an exclusive lock on this run's .active for the WHOLE process lifetime. A CONCURRENT
+   ## runner's qit_prune_old_runs tells a live run from a finished one by a single non-blocking flock
+   ## on this file, so a run is NEVER pruned while any phase (ingest bind-mounts, boot, verify,
+   ## publish) is in flight -- and a crashed run frees the lock automatically when the kernel drops
+   ## its fd (no stale-lock cleanup). run_dir carries $$, so this acquire cannot contend with another
+   ## live runner; the die guards only a $$-recurrence against a not-yet-reaped predecessor.
+   exec {qit_run_lock_fd}>"${run_dir}/.active"
+   "${FLOCK:-flock}" --nonblock --exclusive "${qit_run_lock_fd}" \
+      || die "${SETUP_RC}" "run dir .active already locked: '${run_dir}'"
 
    ## 1. INGEST (root): RPM -> standalone qcow2 owned by TEST_USER.
    qit_ingest "${rpm}" "${firmware}" "${mirror}" "${suite}" "${run_dir}/ingest" "${out}" "${test_user}"
