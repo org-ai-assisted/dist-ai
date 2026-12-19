@@ -83,9 +83,39 @@ class TestCheckPamNamespace(ScenarioTestBase):
             self.assertFalse(r.has_severity('warning'), var_tmp)
             self.assertEqual(r.exit_code, '0', var_tmp)
 
+    def test_unreadable_mountinfo_fails_closed(self) -> None:
+        ## Source absent/unreadable -> fail closed (warning, exit 1), never a
+        ## crash: an unguarded awk open failure would fire systemcheck's ERR trap
+        ## (errtrace armed under set +e) and abort the run. (The isolated scenario
+        ## runner installs no ERR trap, so this guards the fail-closed CONTRACT,
+        ## not the abort itself.)
+        env = ('pam_namespace_mountinfo_source=/nonexistent/systemcheck-pam-ns-absent\n'
+               'verbose=1\n')
+        r = run_check_scenario_isolated(
+            self.check(self.FILE), 'check_pam_namespace',
+            env_setup=env, nounset=True)
+        self.assertNotIn('unbound variable', r.stderr)
+        self.assertCleanRun(r)
+        self.assertTrue(r.has_severity('warning'))
+        self.assertIn('unreadable', r.joined())
+        self.assertEqual(r.exit_code, '1')
+
     def test_tmp_not_polyinstantiated_errors(self) -> None:
         ## /tmp is a plain tmpfs (root '/'); the other two are fine.
         r = self._run(_mountinfo(PLAIN_TMP, GOOD_VAR_TMP, GOOD_SHM))
+        self.assertNotIn('unbound variable', r.stderr)
+        self.assertCleanRun(r)
+        self.assertTrue(r.has_severity('warning'))
+        self.assertIn('/tmp.', r.joined())
+        self.assertEqual(r.exit_code, '1')
+
+    def test_lookalike_instance_rejected(self) -> None:
+        ## A look-alike root ('/faketmp-inst/user') must NOT satisfy the check:
+        ## the leading-'/' anchor requires the real '/tmp-inst/' component, so an
+        ## unanchored substring match (false pass) is a regression.
+        lookalike_tmp = (
+            '26 25 0:22 /faketmp-inst/user /tmp rw,nosuid,nodev - tmpfs tmpfs rw')
+        r = self._run(_mountinfo(lookalike_tmp, GOOD_VAR_TMP, GOOD_SHM))
         self.assertNotIn('unbound variable', r.stderr)
         self.assertCleanRun(r)
         self.assertTrue(r.has_severity('warning'))
