@@ -278,13 +278,16 @@ check "h8a regression: a genuine runuser privilege-dropped rm on a home path is 
    "$( [ -z "$( unsafe_home_rm <<< "${safe_postrm_runuser}" )" ] && printf '%s' true || printf '%s' false )" \
    "guard wrongly flagged a runuser privilege-dropped rm"
 ## A root-uid "drop" is no drop: --reuid=0 / --reuid=root (or runuser -u root) leaves the
-## rm running as root, so a home-path rm under one must still be REJECTED.
-danger_root="$( printf '%s\n' \
-   'setpriv --reuid=0 --regid=0 --clear-groups -- rm -f -- /home/user/leftover' \
-   'runuser -u root -- rm -f -- /home/user/leftover' )"
-check "h8a regression: a root-uid setpriv/runuser rm on a home path is REJECTED" \
-   "$( [ -n "$( unsafe_home_rm <<< "${danger_root}" )" ] && printf '%s' true || printf '%s' false )" \
-   "guard wrongly exempted a root-uid rm on a home path"
+## rm running as root, so a home-path rm under one must still be REJECTED. Assert EACH form
+## on its OWN line -- a single fixture carrying both would pass if only one were caught.
+danger_setpriv_root='setpriv --reuid=0 --regid=0 --clear-groups -- rm -f -- /home/user/leftover'
+check "h8a regression: a root-uid setpriv rm on a home path is REJECTED" \
+   "$( [ -n "$( unsafe_home_rm <<< "${danger_setpriv_root}" )" ] && printf '%s' true || printf '%s' false )" \
+   "guard wrongly exempted a root-uid setpriv rm on a home path"
+danger_runuser_root='runuser -u root -- rm -f -- /home/user/leftover'
+check "h8a regression: a root runuser rm on a home path is REJECTED" \
+   "$( [ -n "$( unsafe_home_rm <<< "${danger_runuser_root}" )" ] && printf '%s' true || printf '%s' false )" \
+   "guard wrongly exempted a root runuser rm on a home path"
 
 printf '%s\n' ""
 printf '%s\n' "===== persistence-setup disk guard: ${pass_count} pass, ${fail_count} fail ====="
