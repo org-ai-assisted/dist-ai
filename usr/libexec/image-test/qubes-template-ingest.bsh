@@ -468,8 +468,12 @@ if [ -n "\${sc_trace}" ]; then
    timeout --kill-after=2 5 systemctl --wait is-system-running >/run/swbg.out 2>&1 &
    swbg_to=\$!
    sleep 9
-   swbg_sc=\$(pgrep -P "\$swbg_to" 2>/dev/null | head -1)
-   [ -n "\$swbg_sc" ] || swbg_sc=\$(pgrep -x systemctl 2>/dev/null | head -1)
+   swbg_sc=""
+   for swbg_p in /proc/[0-9]*; do
+      [ "\$(cat "\${swbg_p}/comm" 2>/dev/null)" = systemctl ] || continue
+      swbg_sc="\${swbg_p##*/}"
+      break
+   done
    step "diag systemctl-wait-bg to_alive=[\$(kill -0 "\$swbg_to" 2>/dev/null && echo yes || echo no)] sc_pid=[\${swbg_sc:-none}] sc_stat=[\$(ps -o stat= -p "\${swbg_sc:-0}" 2>/dev/null)] sc_wchan=[\$(cat /proc/\${swbg_sc:-0}/wchan 2>/dev/null)]"
    step "diag systemctl-wait-bg-stack=[\$(cat /proc/\${swbg_sc:-0}/stack 2>/dev/null | tr '\n' '|')]"
    kill -9 "\$swbg_to" 2>/dev/null || true
@@ -553,6 +557,10 @@ Description=standalone boot-test health verdict to serial console
 ## the target only Wants= plus After=multi-user.target is the ordering-cycle anti-pattern systemd
 ## breaks by DELETING this job (it would silently never run).
 After=systemd-user-sessions.service
+## Order the serial getty AFTER this oneshot. It is Type=oneshot, so agetty waits until the verdict
+## finishes before opening ttyS0 -- otherwise agetty grabs the console mid-run and swallows the
+## verdict sentinel (observed: the login banner raced in and ate a trailing diagnostic line).
+Before=serial-getty@ttyS0.service
 
 [Service]
 Type=oneshot

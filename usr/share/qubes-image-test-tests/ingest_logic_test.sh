@@ -393,6 +393,8 @@ assert "inject_verdict: the oneshot sends its output to the serial console" \
    grep --quiet --fixed-strings -- '/dev/ttyS0' "${mnt}/etc/systemd/system/qubes-boottest-verdict.service"
 assert "inject_verdict: the oneshot is ordered late (after user sessions, no cycle-prone After=multi-user.target)" \
    grep --quiet --fixed-strings -- 'After=systemd-user-sessions.service' "${mnt}/etc/systemd/system/qubes-boottest-verdict.service"
+assert "inject_verdict: orders the serial getty AFTER the oneshot (agetty must not garble the sentinel)" \
+   grep --quiet --fixed-strings -- 'Before=serial-getty@ttyS0.service' "${mnt}/etc/systemd/system/qubes-boottest-verdict.service"
 assert "inject_verdict: does NOT use the After=multi-user.target cycle anti-pattern" \
    bash -c '! grep -qE "^After=.*multi-user.target" "'"${mnt}"'/etc/systemd/system/qubes-boottest-verdict.service"'
 ## Without TimeoutStartSec=0 systemd SIGKILLs the oneshot at its default start-timeout (~90s) --
