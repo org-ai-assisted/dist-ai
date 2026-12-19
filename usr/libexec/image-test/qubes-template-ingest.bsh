@@ -437,6 +437,10 @@ qubes_ingest_verdict_script() {
    for ignore in ${QUBES_INGEST_VERDICT_IGNORE_UNITS}; do
       ignoreargs="${ignoreargs} --ignore-failed-unit ${ignore}"
    done
+   ## The emitted sc_args pass ONLY options EVERY supported systemcheck accepts: --cli, --skip,
+   ## --ignore-failed-unit. A template built from an upstream-pinned systemcheck lacks fork-only
+   ## flags; an unknown option makes systemcheck abort in parse_cmd (exit 1) before any check runs,
+   ## which reads as a false non-zero verdict. Do not add a flag not present in stock systemcheck.
    cat <<EOF
 #!/bin/bash
 ## AI-Assisted -- injected by qubes-template-ingest.bsh for the standalone KVM boot test.
@@ -448,8 +452,7 @@ exec 0</dev/null
 ## needing a second boot. The host's verify greps only the final VERDICT line, so these are inert.
 step() { printf 'QUBES_BOOTTEST_STEP %s\n' "\$*"; }
 ## systemcheck flags (expanded HERE at ingest time); re-split by the user's shell under runuser -c.
-## --boot-test: systemcheck's image-boot-test tolerance (benign privleap journal handshake artifact).
-sc_args="--cli --boot-test${skipargs}${ignoreargs}"
+sc_args="--cli${skipargs}${ignoreargs}"
 rc_sc=0
 ## Bound systemcheck: a wedged check must not swallow the verdict -- the sentinel below ALWAYS prints.
 step "systemcheck start (timeout ${QUBES_INGEST_VERDICT_TIMEOUT}s)"

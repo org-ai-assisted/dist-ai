@@ -340,8 +340,8 @@ assert "wait_for_partitions: selects p3 as ROOT even when the ESP (p1) appears f
 vscript="$(qubes_ingest_verdict_script)"
 assert "verdict_script: runs systemcheck --cli (flags in sc_args)" \
    grep --quiet --fixed-strings -- 'sc_args="--cli' <<<"${vscript}"
-assert "verdict_script: passes --boot-test (image-boot-test tolerances)" \
-   grep --quiet --fixed-strings -- '--boot-test' <<<"${vscript}"
+assert "verdict_script: passes ONLY universally-supported systemcheck flags (no fork-only --boot-test)" \
+   test -z "$(grep --fixed-strings -- '--boot-test' <<<"${vscript}" || true)"
 # shellcheck disable=SC2016  ## matching the literal '${sc_args}' as it appears in the emitted script
 assert "verdict_script: runs it as the unprivileged guest user via runuser -l" \
    grep --quiet --fixed-strings -- 'runuser -l user -c "systemcheck ${sc_args}"' <<<"${vscript}"
