@@ -111,6 +111,9 @@ gui_save_stuck() {
    local path="$1" prefer_polled="${2:-0}" moved=0
    ## If the polled frame already IS ${path} (the milestone shot and the stuck path coincide), it is
    ## the evidence in place -- NEVER delete or recapture over it (that would destroy the only frame).
+   ## GUI_LAST_SHOT always names a milestone shot (NN-<label>.png), never ${path}, so do NOT "freshen"
+   ## this guard by clearing GUI_LAST_SHOT before the poll loop -- that deletes a reached milestone's
+   ## own published evidence.
    if [ -n "${GUI_LAST_SHOT:-}" ] && [ "${GUI_LAST_SHOT}" = "${path}" ] && [ -s "${path}" ]; then
       moved=1
    ## ABORT (prefer_polled=1): the poll loop JUST OCR'd the frame that matched abort_regex into
@@ -122,7 +125,13 @@ gui_save_stuck() {
    ## capture of the current stuck screen is the better evidence -- fall through to the grab below.
    elif [ "${prefer_polled}" = 1 ] \
       && [ -n "${GUI_LAST_SHOT:-}" ] && [ -s "${GUI_LAST_SHOT}" ] && [ "${GUI_LAST_SHOT}" != "${path}" ]; then
-      if mv -- "${GUI_LAST_SHOT}" "${path}" 2>/dev/null; then
+      ## --no-target-directory: if ${path} is unexpectedly a directory, FAIL rather than move the frame
+      ## INSIDE it (the publisher enumerates top-level *.png only, so a moved-inside frame is invisible).
+      if mv --no-target-directory -- "${GUI_LAST_SHOT}" "${path}" 2>/dev/null; then
+         moved=1
+      elif cp --no-target-directory -- "${GUI_LAST_SHOT}" "${path}" 2>/dev/null; then
+         ## mv failed: still PRESERVE the exact abort-matched frame rather than recapture a later,
+         ## possibly different screen (a transition/login replacing the aborting screen) as the evidence.
          moved=1
       fi
    fi
@@ -140,7 +149,7 @@ gui_save_stuck() {
       ## Fresh grab produced nothing but a polled frame exists elsewhere: ship it, not no evidence.
       if [ ! -s "${path}" ] \
          && [ -n "${GUI_LAST_SHOT:-}" ] && [ -s "${GUI_LAST_SHOT}" ] && [ "${GUI_LAST_SHOT}" != "${path}" ]; then
-         mv -- "${GUI_LAST_SHOT}" "${path}" 2>/dev/null || true
+         mv --no-target-directory -- "${GUI_LAST_SHOT}" "${path}" 2>/dev/null || true
       fi
    fi
    if [ -s "${path}" ]; then
