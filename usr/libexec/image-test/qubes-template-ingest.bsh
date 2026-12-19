@@ -452,8 +452,15 @@ if [ -n "\${sc_trace}" ]; then
    ## culprit, so a hang is attributable without guessing. Off by default (adds serial noise).
    step "diag privleapd=\$(systemctl is-active privleapd 2>&1) qubes-db=\$(systemctl is-active qubes-db 2>&1) qrexec=\$(systemctl is-active qubes-qrexec-agent 2>&1)"
    step "diag qubesdb-read-name=[\$(timeout 8 qubesdb-read /name 2>&1; printf ' rc=%s' \$?)]"
-   step "diag leaprun-check-privleap=[\$(timeout --kill-after=3 8 runuser -l ${QUBES_INGEST_GUEST_USER} -c 'leaprun check-privleap' 2>&1; printf ' rc=%s' \$?)]"
-   step "diag leaprun-system-ready-check=[\$(timeout --kill-after=3 15 runuser -l ${QUBES_INGEST_GUEST_USER} -c 'leaprun system-ready-check' 2>&1; printf ' rc=%s' \$?)]"
+   ## Layer-by-layer probes for the system-ready-check hang. 'timeout' is the DIRECT parent of each
+   ## real process (for leaprun: 'runuser -u USER -- timeout ...', NOT 'timeout runuser -l -c ...' --
+   ## the latter leaves leaprun a grandchild that orphans and holds the \$(...) pipe open on kill).
+   ## The LAST probe that prints before output stops names the layer that does not bound.
+   step "diag is-system-running=[\$(timeout --kill-after=2 8 systemctl is-system-running 2>&1; printf ' rc=%s' \$?)]"
+   step "diag systemctl-wait=[\$(timeout --kill-after=2 10 systemctl --wait is-system-running 2>&1; printf ' rc=%s' \$?)]"
+   step "diag helper-system-ready-check=[\$(timeout --kill-after=2 20 /usr/libexec/helper-scripts/system-ready-check 2>&1; printf ' rc=%s' \$?)]"
+   step "diag leaprun-check-privleap=[\$(runuser -u ${QUBES_INGEST_GUEST_USER} -- timeout --kill-after=3 8 leaprun check-privleap 2>&1; printf ' rc=%s' \$?)]"
+   step "diag leaprun-system-ready-check=[\$(runuser -u ${QUBES_INGEST_GUEST_USER} -- timeout --kill-after=3 20 leaprun system-ready-check 2>&1; printf ' rc=%s' \$?)]"
    ## Trace via systemcheck's OWN xtrace path, bridged for a zsh login shell. The /usr/bin/systemcheck
    ## wrapper re-execs the real script with xtrace when its bash sees [ -o xtrace ] -- but the guest
    ## user's login shell is zsh, which does NOT honor bash 'set -o xtrace'. Exporting SHELLOPTS=xtrace
