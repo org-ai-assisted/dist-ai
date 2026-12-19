@@ -30,6 +30,14 @@ MOUNTINFO_PATH = '/run/systemcheck-pam-namespace-test-mountinfo'
 GOOD_TMP = '26 25 0:22 /tmp-inst/user /tmp rw,nosuid,nodev,noexec - tmpfs tmpfs rw,mode=000'
 GOOD_VAR_TMP = '28 20 8:1 /var/tmp/tmp-inst/user /var/tmp rw,relatime - ext4 /dev/sda1 rw'
 GOOD_SHM = '27 25 0:22 /shm-inst/user /dev/shm rw,nosuid,nodev - tmpfs tmpfs rw,mode=000'
+## /var/tmp still polyinstantiated, but field 4 (root) is relative to the
+## CONTAINING filesystem's root, not '/'. On a separate /var partition the
+## instance reads '/tmp/tmp-inst/user'; on a separate /var/tmp partition it
+## reads '/tmp-inst/user'. Both are correct -- the check must accept them.
+GOOD_VAR_TMP_SEPARATE_VAR = (
+    '28 20 8:2 /tmp/tmp-inst/user /var/tmp rw,relatime - ext4 /dev/sda2 rw')
+GOOD_VAR_TMP_SEPARATE_VAR_TMP = (
+    '28 20 8:3 /tmp-inst/user /var/tmp rw,relatime - ext4 /dev/sda3 rw')
 ## Plain, non-polyinstantiated /tmp: field 4 (root) is '/'.
 PLAIN_TMP = '26 25 0:23 / /tmp rw,nosuid,nodev - tmpfs tmpfs rw'
 
@@ -63,6 +71,17 @@ class TestCheckPamNamespace(ScenarioTestBase):
         self.assertFalse(r.has_severity('error'))
         self.assertTrue(r.has_severity('info'))
         self.assertEqual(r.exit_code, '0')
+
+    def test_var_tmp_separate_partition_ok(self) -> None:
+        ## /var/tmp polyinstantiated but on a separate partition -> field 4 is
+        ## filesystem-relative, so matching an absolute '/var/tmp/tmp-inst/'
+        ## prefix would false-fail. Both relative forms must be accepted.
+        for var_tmp in (GOOD_VAR_TMP_SEPARATE_VAR, GOOD_VAR_TMP_SEPARATE_VAR_TMP):
+            r = self._run(_mountinfo(GOOD_TMP, var_tmp, GOOD_SHM), verbose=1)
+            self.assertNotIn('unbound variable', r.stderr)
+            self.assertCleanRun(r)
+            self.assertFalse(r.has_severity('warning'), var_tmp)
+            self.assertEqual(r.exit_code, '0', var_tmp)
 
     def test_tmp_not_polyinstantiated_errors(self) -> None:
         ## /tmp is a plain tmpfs (root '/'); the other two are fine.
