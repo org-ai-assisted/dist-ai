@@ -93,6 +93,21 @@ ALL_SYSTEMD_NAMESPACES = frozenset(
 SYSTEMD_TRUE = frozenset(('1', 'yes', 'y', 'true', 't', 'on'))
 SYSTEMD_FALSE = frozenset(('0', 'no', 'n', 'false', 'f', 'off'))
 
+## Maps each MS_* flag the kloakwl XKB read-only remount passes to its AppArmor
+## mount-option token. MS_REMOUNT is the `remount` rule KEYWORD (not an options=
+## token) and is handled separately; every other flag must appear in the rule's
+## options=(...)/in(...) set. A flag kloakwl passes with no entry here fails the
+## drift guard loudly (a flag it cannot check is a flag that can silently drift),
+## so extend this map when the C remount gains a flag.
+MS_FLAG_TO_AA_OPTION = {
+    'MS_RDONLY': 'ro',
+    'MS_BIND': 'bind',
+    'MS_NOSUID': 'nosuid',
+    'MS_NODEV': 'nodev',
+    'MS_NOEXEC': 'noexec',
+    'MS_NOSYMFOLLOW': 'nosymfollow',
+}
+
 
 def _repo() -> str:
     return os.path.abspath(os.environ.get('KLOAK_REPO', '').strip() or '/')
@@ -420,6 +435,109 @@ class PrivsepHardening(unittest.TestCase):
         self.assertRegex(
             self.sysusers_text, r'(?m)^\s*u!?\s+kloakwl(?=\s|$)',
             'usr/lib/sysusers.d/kloak.conf does not create the kloakwl system user')
+
+
+class XkbRemountFlagParity(unittest.TestCase):
+    ## Drift guard: usr.bin.kloakwl's `remount` rule for the XKB tree must match
+    ## the flags src/kloakwl.c's read-only remount actually passes. Nothing else
+    ## cross-checks them -- the e2e lane runs kloakwl UNCONFINED (profiles attach
+    ## by path to /usr/bin, untouched by the build-tree run), the static apparmor
+    ## tests only assert a `mount` rule EXISTS (not its flags), and
+    ## `apparmor_parser -Q` compiles a too-narrow rule happily. So a remount that
+    ## gained MS_NOSUID|MS_NODEV|MS_NOEXEC|MS_NOSYMFOLLOW while the rule stayed
+    ## `options=(ro, bind)` ships green yet EACCESes "Could not make XKB
+    ## bind-mount read-only" at startup on an enforcing host (Whonix/Kicksecure).
+    ## kloakwl passes the flags UNCONDITIONALLY (independent of host hardening),
+    ## so the rule must permit them on every host.
+    kloakwl_c: str
+    kloakwl_aa: str
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        _require_source()
+        cls.kloakwl_c = _read('src/kloakwl.c')
+        cls.kloakwl_aa = _read('etc/apparmor.d/usr.bin.kloakwl')
+
+    def _c_remount_flags(self) -> "set[str]":
+        ## The XKB read-only remount is the sole mount() whose FIRST arg is "" and
+        ## whose target is "/tmp/usr/share/X11/xkb" (the bind mount one line above
+        ## passes the SOURCE path as its first arg, so "" disambiguates). Grab that
+        ## call's flag argument (up to ", NULL)") and pull the MS_* tokens out --
+        ## a targeted match on one known call, NOT a C parser.
+        call = re.search(
+            r'mount\s*\(\s*""\s*,\s*"/tmp/usr/share/X11/xkb"\s*,\s*""\s*,'
+            r'(?P<flags>.*?),\s*NULL\s*\)',
+            self.kloakwl_c, re.DOTALL)
+        self.assertIsNotNone(
+            call,
+            'could not find the XKB read-only remount mount() call in '
+            'src/kloakwl.c; the drift guard cannot verify the AppArmor rule')
+        assert call is not None  # narrow for mypy; asserted above
+        flags = set(re.findall(r'MS_[A-Z0-9_]+', call.group('flags')))
+        self.assertIn(
+            'MS_REMOUNT', flags,
+            'the matched XKB mount() call carries no MS_REMOUNT; the drift-guard '
+            'anchor matched the wrong call')
+        return flags
+
+    def _aa_remount_options(self) -> "tuple[str, frozenset[str]]":
+        ## The XKB remount rule, as (operator, option-token-set). Accept
+        ## `options=(...)` (exact: listed flags required-set, all others
+        ## required-clear) and `options in (...)` (listed flags optional). Do NOT
+        ## reimplement apparmor's full options grammar -- the shipped rule is one
+        ## of these two parenthesised forms; anything else fails loudly so a
+        ## maintainer updates this guard, never silently passes.
+        rule = re.search(
+            r'(?m)^\s*remount\s+options\s*(?P<op>=|in)\s*\('
+            r'(?P<opts>[^)]*)\)\s+/tmp/usr/share/X11/xkb/\s*,',
+            self.kloakwl_aa)
+        self.assertIsNotNone(
+            rule,
+            'usr.bin.kloakwl has no `remount options=(...) '
+            '/tmp/usr/share/X11/xkb/,` rule (or it uses an options form this '
+            'guard does not parse); kloakwl cannot make the XKB bind-mount '
+            'read-only')
+        assert rule is not None  # narrow for mypy; asserted above
+        opts = frozenset(
+            tok.strip() for tok in rule.group('opts').split(',') if tok.strip())
+        return rule.group('op'), opts
+
+    def test_xkb_remount_rule_matches_c_flags(self) -> None:
+        c_flags = self._c_remount_flags()
+        ## MS_REMOUNT is the `remount` rule keyword, not an options= token.
+        option_flags = c_flags - {'MS_REMOUNT'}
+        unmapped = sorted(f for f in option_flags
+                          if f not in MS_FLAG_TO_AA_OPTION)
+        self.assertEqual(
+            unmapped, [],
+            "src/kloakwl.c's XKB remount sets %s, which this drift guard has no "
+            'AppArmor-option mapping for; extend MS_FLAG_TO_AA_OPTION so the rule '
+            'can be verified' % unmapped)
+        expected = frozenset(MS_FLAG_TO_AA_OPTION[f] for f in option_flags)
+        operator, listed = self._aa_remount_options()
+        if operator == '=':
+            ## options=(...) is exact: a listed-but-unset flag is ALSO a mismatch,
+            ## so the rule's set must EQUAL the flags the syscall sets.
+            self.assertEqual(
+                listed, expected,
+                'usr.bin.kloakwl `remount options=(%s)` does not match the XKB '
+                'remount flags src/kloakwl.c passes (%s). apparmor options=(...) '
+                'denies any set flag not listed AND requires every listed flag to '
+                'be set, so kloakwl EACCESes "Could not make XKB bind-mount '
+                'read-only" at startup on an enforcing host. Sync the rule to: '
+                'remount options=(%s) /tmp/usr/share/X11/xkb/,'
+                % (', '.join(sorted(listed)), ', '.join(sorted(expected)),
+                   ', '.join(sorted(expected))))
+        else:
+            ## options in (...) makes the listed flags optional, but every flag the
+            ## syscall sets must still appear in the list or it is denied.
+            missing = sorted(expected - listed)
+            self.assertEqual(
+                missing, [],
+                'usr.bin.kloakwl `remount options in (%s)` omits %s, which '
+                "src/kloakwl.c's XKB remount sets; apparmor denies a set flag not "
+                'listed, so kloakwl EACCESes at startup on an enforcing host'
+                % (', '.join(sorted(listed)), missing))
 
 
 class RequireSourceGuard(unittest.TestCase):
