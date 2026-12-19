@@ -246,5 +246,24 @@ probe_count="$(cat -- "${probes}")"
 assert "space-before-colon: a 'Password :' prompt (OCR space) still aborts" test "${rc}" -eq 5
 assert "space-before-colon: the probe is NEVER typed into the 'Password :' prompt" test "${probe_count}" -eq 0
 
+## ------------------------------------------------------------------------------------------------
+## Scenario B7 -- a real Password: prompt with a kernel/audit line printed BELOW it (concurrent boot
+## writes to tty1), or a stray cursor on its own line. Matching only the bottom non-blank line would
+## MISS the prompt (the audit line is now the bottom) and spam the probe into the password field.
+## The per-line anchored match still aborts. Canary-RED against bottom-line-only matching.
+reset_state
+gui_ocr() {
+   if [ ! -e "${acct}" ]; then
+      printf '%s\n' 'localhost login:'
+   else
+      printf '%s\n' 'localhost login: user' 'Password:' '[   18.420102] audit: type=1100 pid=512 res=success'
+   fi
+}
+rc=0
+( console_login user ) >/dev/null 2>&1 || rc=$?
+probe_count="$(cat -- "${probes}")"
+assert "password-below-trailing-line: a Password: prompt with a kernel line below it still aborts" test "${rc}" -eq 5
+assert "password-below-trailing-line: the probe is NEVER typed (no pam_faillock spam)" test "${probe_count}" -eq 0
+
 [ "${fail}" -eq 0 ] || exit 1
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"

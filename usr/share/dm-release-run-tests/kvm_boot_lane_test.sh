@@ -441,11 +441,13 @@ assert "define efi: forces Secure Boot OFF (no MOK -> unsigned tirdad must load,
 assert "define efi: NOT a bare --boot uefi (would auto-select an SB OVMF)" file_lacks "--boot uefi" "${VIRT_XML_LOG}"
 
 ## efi-secureboot is unsupported on the native-KVM boot lane (no MOK enrollment path) -> fail loud
-## (rc 2), never boot it wrong (an enforced-SB boot would reject unsigned modules and test nothing).
+## (rc 2) at ENTRY, BEFORE any libvirt mutation, so no orphaned domain is left defined.
 true >| "${VIRSH_LOG}"; true >| "${VIRT_XML_LOG}"
 sb_rc=0
 kvm_define_domain "${me_acct}" "${ks_xml}" domsb "${overlay}" efi-secureboot >/dev/null 2>&1 || sb_rc=$?
 assert "define efi-secureboot: rejected (rc 2)" test "${sb_rc}" -eq 2
+assert "define efi-secureboot: rejected BEFORE virsh define (no libvirt mutation)" file_lacks "define" "${VIRSH_LOG}"
+assert "define efi-secureboot: no domrename -> no orphaned domain" file_lacks "domrename" "${VIRSH_LOG}"
 assert "define efi-secureboot: did NOT virsh start a domain" file_lacks "start domsb" "${VIRSH_LOG}"
 
 ## an injection char in the overlay path is refused (rc 2), never passed to virt-xml --disk.

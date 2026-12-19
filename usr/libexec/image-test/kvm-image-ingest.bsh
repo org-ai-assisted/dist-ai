@@ -387,6 +387,21 @@ kvm_define_domain() {
          return 2
          ;;
    esac
+   ## Validate firmware BEFORE any libvirt mutation (define/domrename/disk-repoint below), so an
+   ## unsupported value cannot leave an orphaned defined domain. efi-secureboot has no MOK-enrollment
+   ## path on this lane (an enforced-SB boot would reject the unsigned out-of-tree modules and test
+   ## nothing) -> reject loud here, not after mutating state.
+   case "${firmware}" in
+      bios | efi | uefi) ;;
+      efi-secureboot)
+         printf '%s\n' "kvm_define_domain: efi-secureboot unsupported on the native-KVM boot lane (no MOK enrollment); use bios or efi" >&2
+         return 2
+         ;;
+      *)
+         printf '%s\n' "kvm_define_domain: unknown firmware '${firmware}' (bios|efi)" >&2
+         return 2
+         ;;
+   esac
    shipped="$(kvm_domain_name_in_xml "${xml}")" || return 2
    ## Idempotent pre-teardown of BOTH the shipped fixed name (it blocks a fresh define, and a crashed
    ## run can leave it between define and rename) and our target unique name.
@@ -414,6 +429,7 @@ kvm_define_domain() {
    ## checks 8 and 10. `secure-boot=no` makes libvirt pick a non-SB descriptor, so the lane's "EFI
    ## boots unsigned modules fine" invariant (release-checks.bsh check 10) actually holds. MANDATORY
    ## both-firmware coverage drives this with firmware=bios then firmware=efi.
+   ## firmware already validated (bios|efi|uefi) at entry, before any libvirt mutation.
    case "${firmware}" in
       efi | uefi)
          if ! sudo -u "${account}" -- "${VIRT_XML:-virt-xml}" --connect "${uri}" "${name}" \
@@ -422,17 +438,7 @@ kvm_define_domain() {
             return 2
          fi
          ;;
-      efi-secureboot)
-         ## No MOK-enrollment path on the native-KVM boot lane: an enforced-SB boot would reject the
-         ## unsigned out-of-tree modules and test nothing. Fail loud rather than boot it wrong.
-         printf '%s\n' "kvm_define_domain: efi-secureboot unsupported on the native-KVM boot lane (no MOK enrollment); use bios or efi" >&2
-         return 2
-         ;;
       bios)
-         ;;
-      *)
-         printf '%s\n' "kvm_define_domain: unknown firmware '${firmware}' (bios|efi)" >&2
-         return 2
          ;;
    esac
    if ! sudo -u "${account}" -- "${VIRSH:-virsh}" -c "${uri}" start "${name}"; then

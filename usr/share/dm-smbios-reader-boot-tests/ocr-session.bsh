@@ -165,16 +165,15 @@ console_login() {
    ##    wrong/non-passwordless account -- dying ONCE here is what stops the probe from being retyped
    ##    as a password every interval (pam_faillock would lock the account);
    ##  - `login incorrect` (a rejected / wrong-role login) -> die.
-   ## The getty/PAM prompt is matched on the ACTIVE line (last non-blank OCR line), NOT anywhere on
-   ## screen: the console is append-only and the login issue BANNER itself contains the strings
-   ## "login:" and "Default password: ..." as prose (Kicksecure /etc/issue), which persist above the
-   ## prompt until the probe's `clear` runs -- a whole-screen `password:` match false-aborts every real
-   ## passwordless login. Only the bottom prompt line distinguishes a real `Password:` from that prose.
-   ## The password match is ANCHORED to a prompt: the line must END at the colon (optional trailing
-   ## cursor/space), so "Default password: No password required." (text after the colon) never matches
-   ## even if it lands on the bottom line; and it tolerates OCR noise -- a split "pass word" and a space
-   ## before the colon ("Password :") -- since missing a real prompt would retype the probe as a
-   ## password every poll (pam_faillock lockout, the exact failure this guard exists to prevent).
+   ## The password PROMPT is matched PER-LINE, anchored to the colon at END-OF-LINE: a line whose
+   ## `password:` is followed only by non-alphanumerics (spaces, a cursor glyph `_`/`|`) to the line
+   ## end. This (a) never matches the Kicksecure /etc/issue BANNER prose "Default password: No
+   ## password required." (alphanumerics follow the colon), which is append-only on screen until the
+   ## probe's `clear`; and (b) still catches a real `Password:` prompt even when a kernel/audit line
+   ## or a stray cursor prints BELOW it on its own line -- matching only the bottom line would MISS
+   ## that and spam the probe into the prompt. Tolerates OCR noise: a split "pass word" and a space
+   ## before the colon ("Password :"). Missing a real prompt would retype the probe as a password
+   ## every poll -- the exact pam_faillock lockout this guard exists to prevent.
    ## The failure-screen abort regex and the shell-ready MARKER are matched on the FULL text (neither
    ## occurs in the banner), so a marker that scrolls above a fresh prompt is still seen.
    ## Otherwise fire the self-clearing probe (its `clear` wipes the banner + stale getty text) and look
@@ -183,13 +182,13 @@ console_login() {
    ## domain + overlay per run -- no persistent console, so no prior-invocation leftover shell) and a
    ## passwordless boot-role account. It does not implement serialdrive.py's leftover-shell exit +
    ## re-login recovery (unreachable here); any unexpected prompt is a fail-closed die, never a guess.
-   local prompt
    while [ "${SECONDS}" -lt "${deadline}" ]; do
       gui_dpms_wake || true
       text="$(gui_ocr)"
-      prompt="$(printf '%s\n' "${text,,}" | grep -v '^[[:space:]]*$' | tail -n1 || true)"
       [[ "${text,,}" =~ ${abort} ]] && die "${FAIL_RC}" "console login as '${account}': guest reached a failure screen -- ${text}"
-      [[ "${prompt}" =~ pass[[:space:]]?word[[:space:]]*:[[:space:]]*_?[[:space:]]*$ ]] && die "${FAIL_RC}" "console login as '${account}': a password prompt appeared, but this lane's account must be passwordless (wrong account/role)"
+      ## here-string (not `printf | grep`): a `grep -q` that closes the pipe early would SIGPIPE the
+      ## printf and, under pipefail, mask a MATCH as a non-zero pipeline -> the die would not fire.
+      grep --quiet --extended-regexp 'pass[[:space:]]?word[[:space:]]*:[^[:alnum:]]*$' <<< "${text,,}" && die "${FAIL_RC}" "console login as '${account}': a password prompt appeared, but this lane's account must be passwordless (wrong account/role)"
       [[ "${text,,}" =~ login[[:space:]]incorrect ]] && die "${FAIL_RC}" "console login as '${account}': login rejected (wrong role, or the account is not passwordless)"
       [[ "${text,,}" =~ dmloginreadymark ]] && return 0
       printf '%s' "L=LOGINREADY; clear; echo DM\${L}MARK" | "${GUESTCTL}" "${vm}" type-stdin >/dev/null 2>&1 || true
