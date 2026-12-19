@@ -393,15 +393,22 @@ assert "verdict_script: runs it as the unprivileged guest user via su --login" \
    grep --quiet --fixed-strings -- 'su -l user -c "systemcheck ${sc_args}"' <<<"${vscript}"
 assert "verdict_script: does NOT use runuser -l (would skip pam_tmpdir -> check_tempdir fails)" \
    test -z "$(grep --fixed-strings -- 'runuser -l' <<<"${vscript}" || true)"
-## Checks skipped as inapplicable on a standalone non-Qubes --network none boot (per-check reasons in
-## the ingest lib): network-coupled, the self-referential check_system_ready, check_services_do (the
-## failed units are all environmental incl. our own oneshot), and the Qubes qubesdb checks
-## (check_qubes_network_interface + check_qubes_settings, both need a Qubes runtime/VM type).
+## Checks skipped as intrinsic --network none / verdict-oneshot failures, independent of Qubes
+## identity: network-coupled checks, the self-referential check_system_ready, and check_services_do
+## (failed units all environmental incl. our own oneshot).
 for sk in check_network_interfaces check_tor_bootstrap check_operating_system check_system_ready \
-          check_services_do check_qubes_network_interface check_qubes_settings check_tor_config \
-          check_tor_running check_control_port_filter_running check_qubes_update_proxy_daemon; do
-   assert "verdict_script: skips ${sk} (inapplicable on a standalone non-Qubes boot)" \
+          check_services_do; do
+   assert "verdict_script: skips ${sk} (intrinsic --network none / oneshot failure)" \
       grep --quiet --fixed-strings -- "--skip ${sk}" <<<"${vscript}"
+done
+## The template-aware Qubes/tor checks are NOT skipped: the verdict script creates the TemplateVM
+## marker so each takes its own template short-circuit (truthful -- the image IS the template).
+assert "verdict_script: creates /run/qubes/this-is-templatevm (present as the template it is)" \
+   grep --quiet --fixed-strings -- 'touch -- /run/qubes/this-is-templatevm' <<<"${vscript}"
+for ns in check_tor_config check_tor_running check_control_port_filter_running \
+          check_qubes_update_proxy_daemon check_qubes_settings check_qubes_network_interface; do
+   assert "verdict_script: does NOT skip ${ns} (template marker short-circuits it, not --skip)" \
+      test -z "$(grep --fixed-strings -- "--skip ${ns}" <<<"${vscript}" || true)"
 done
 ## check_tempdir is a real hardening check (tmpdir polyinstantiation) -- it MUST pass, never be
 ## skipped; the verdict session is set up so $TMPDIR holds.

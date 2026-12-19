@@ -404,9 +404,17 @@ qubes_ingest_write_grub_snippets() {
 
 ## The guest account systemcheck runs AS (Kicksecure/Whonix default). Overridable.
 QUBES_INGEST_GUEST_USER="${QUBES_INGEST_GUEST_USER:-user}"
-## systemcheck checks that cannot pass in this standalone non-Qubes --network none headless boot,
-## skipped so the verdict is a clean systemcheck=0 on a healthy image (remount_secure + pam_namespace
-## are the HARD security proofs, verified separately below -- these skips do not touch them):
+## This image is a Qubes TEMPLATE booted standalone. The verdict script (below) creates
+## /run/qubes/this-is-templatevm -- exactly what qubes-core-agent sets on a real template boot -- so
+## systemcheck's template-aware checks take their correct early return: check_tor_config,
+## check_tor_running, check_control_port_filter_running, check_qubes_update_proxy_daemon,
+## check_qubes_settings and check_qubes_network_interface each short-circuit on that marker (a
+## template legitimately runs no tor/gateway services and has no qubesdb netvm/type). This is
+## TRUTHFUL -- the image IS the template -- not faking, so none of those six are skipped, and their
+## real template-aware path is exercised. (It replaces a journal/qubesdb guess with the checks' own
+## logic; do NOT fake the marker on a non-template image.)
+## The remaining skips are failures intrinsic to a --network none headless boot of the verdict
+## oneshot, independent of Qubes identity:
 ##   - check_network_interfaces / check_tor_bootstrap / check_operating_system: FALSELY fail with no
 ##     network (NIC presence, tor bootstrap, apt update/upgrade-sim).
 ##   - check_system_ready: self-referential -- runs INSIDE the verdict oneshot (a WantedBy=
@@ -417,23 +425,9 @@ QUBES_INGEST_GUEST_USER="${QUBES_INGEST_GUEST_USER:-user}"
 ##     itself (activating; same self-reference), Qubes integration units with no Qubes host
 ##     (qubes-input-sender-tablet@, sdwdate-gui-qubes-proxy-helper, qubes-notification-agent), and
 ##     pipewire (no audio, headless). remount-secure's own unit is proven separately, below.
-##   - check_qubes_network_interface: qubesdb-read fails (qubes-db masked; no Qubes runtime).
-##   - check_qubes_settings: reads the VM's Qubes type (NetVM/ProxyVM/TemplateVM) from qubesdb; with
-##     no Qubes runtime the type is empty, which the Whonix flavors report as a FAILURE
-##     ("VM Type is , but NetVM/ProxyVM/TemplateVM is expected"). Same no-runtime class as above
-##     (kicksecure only logs it as INFO, so skipping is a no-op there -- kept common, not per-flavor).
-##   - check_tor_config: `tor --verify-config` run as the unprivileged user (via su) cannot READ the
-##     debian-tor/root-owned Whonix torrc includes (tor-service-defaults-torrc.anondist, /etc/torrc.d/
-##     *.conf), so it reports "config file contains at least one error" -- a permission/context
-##     artifact of the standalone su-user check, NOT a template torrc defect (production tor reads
-##     them as its own service user). No-op on kicksecure (no tor), so kept common.
-##   - check_tor_running / check_control_port_filter_running / check_qubes_update_proxy_daemon: the
-##     Whonix tor-runtime chain. With --network none tor never bootstraps, so onion-grater (control
-##     port filter) and the Qubes torified UpdatesProxy that depend on it cannot run either. A live
-##     network is out of scope for a standalone template boot-test. All no-ops on kicksecure.
 ## check_tempdir is NOT skipped: pam_tmpdir's $TMPDIR is a real hardening feature that MUST hold in
 ## the systemcheck session -- the verdict invocation sets up that session so the check passes.
-QUBES_INGEST_VERDICT_SKIP_CHECKS="${QUBES_INGEST_VERDICT_SKIP_CHECKS:-check_network_interfaces check_tor_bootstrap check_operating_system check_system_ready check_services_do check_qubes_network_interface check_qubes_settings check_tor_config check_tor_running check_control_port_filter_running check_qubes_update_proxy_daemon}"
+QUBES_INGEST_VERDICT_SKIP_CHECKS="${QUBES_INGEST_VERDICT_SKIP_CHECKS:-check_network_interfaces check_tor_bootstrap check_operating_system check_system_ready check_services_do}"
 ## Units EXPECTED to fail in this environment, handed to systemcheck's built-in CI allowlist
 ## (--ignore-failed-unit): the Qubes bind-dir /var mounts have no backing mount standalone, and tor
 ## cannot bootstrap with no network.
@@ -477,6 +471,12 @@ step() { printf 'QUBES_BOOTTEST_STEP %s\n' "\$*"; }
 ## systemcheck flags (expanded HERE at ingest time); re-split by the user's shell under runuser -c.
 sc_args="--cli${skipargs}${ignoreargs}"
 rc_sc=0
+## Present the image as the TemplateVM it IS: qubes-core-agent sets /run/qubes/this-is-templatevm on a
+## real template boot, and systemcheck's template-aware checks (tor config/running, control-port
+## filter, qubes updates-proxy, qubes settings, qubes network-interface) short-circuit on it -- the
+## correct behaviour for a template (no tor/gateway services, no qubesdb netvm). Truthful, not faking.
+mkdir --parents -- /run/qubes
+touch -- /run/qubes/this-is-templatevm
 ## Bound systemcheck: a wedged check must not swallow the verdict -- the sentinel below ALWAYS prints.
 step "systemcheck start (timeout ${QUBES_INGEST_VERDICT_TIMEOUT}s)"
 timeout --signal=TERM --kill-after=15 ${QUBES_INGEST_VERDICT_TIMEOUT} \\
