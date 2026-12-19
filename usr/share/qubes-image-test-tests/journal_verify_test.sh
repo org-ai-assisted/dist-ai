@@ -115,6 +115,33 @@ assert "failed_units: KEEPS a kernel I/O error on xvd (benign 'xvd' token must n
 assert "failed_units: still drops the pure security-misc blacklist noise line" \
    test -z "$(grep --fixed-strings -- 'disabled-x-by-security-misc' <<< "${failed}" || true)"
 
+## REGRESSION: the Qubes bind-dir /var mounts (var-cache/log/tmp) are never mounted in a standalone
+## KVM boot, so systemd's shutdown unmount of them fails with umount 'not mounted' (exit 32) -- a
+## PHANTOM unmount of a never-mounted fs, not a template defect (the boot ran on the single root).
+## It must be DROPPED (the whole cluster matches HARD_FAIL_ERE via status=32, so the OLD verifier
+## red-failed this exact real-hardware journal). A REAL mount failure of the SAME unit (status != 32
+## / 'Failed to mount') must still be KEPT -- the filter is scoped, not a blanket mount waiver.
+printf '%s\n' \
+   'Unmounting var-cache.mount - /var/cache...' \
+   'umount: /var/cache: not mounted.' \
+   'var-cache.mount: Mount process exited, code=exited, status=32/n/a' \
+   'Failed unmounting var-cache.mount - /var/cache.' \
+   'umount: /var/log: not mounted.' \
+   'var-log.mount: Mount process exited, code=exited, status=32/n/a' \
+   'Failed unmounting var-log.mount - /var/log.' \
+   'umount: /var/tmp: not mounted.' \
+   'var-tmp.mount: Mount process exited, code=exited, status=32/n/a' \
+   'Failed unmounting var-tmp.mount - /var/tmp.' > "${QJ_ERR}"
+assert "failed_units: drops the phantom Qubes bind-dir /var unmount-at-shutdown noise -> clean" \
+   test -z "$(qubes_journal_failed_units "${J}")"
+
+printf '%s\n' \
+   'var-log.mount: Mount process exited, code=exited, status=1/FAILURE' \
+   'Failed to mount var-log.mount - /var/log.' > "${QJ_ERR}"
+failed="$(qubes_journal_failed_units "${J}")"
+assert "failed_units: KEEPS a REAL var-log mount failure (status 1, not the phantom status-32 unmount)" \
+   grep --quiet --fixed-strings -- 'status=1/FAILURE' <<< "${failed}"
+
 ## --- qubes_journal_copyout: points guestfish at the provisioned appliance ---
 ## REGRESSION: without LIBGUESTFS_PATH guestfish cannot build its sandbox on the hardened host and
 ## copy-out fails -- the guest boots + OCR passes but the journal never gets read (seen on OVH).

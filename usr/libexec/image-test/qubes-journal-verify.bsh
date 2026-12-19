@@ -43,6 +43,15 @@ QUBES_JOURNAL_BENIGN_ERE="${QUBES_JOURNAL_BENIGN_ERE:-security-misc|9pnet|qrexec
 ## segfault. Overridable.
 QUBES_JOURNAL_HARD_FAIL_ERE="${QUBES_JOURNAL_HARD_FAIL_ERE:-[.](service|socket|mount|target|timer|scope): (Failed|Main process exited)|Failed with result|code=exited, status=[1-9]|I/O error|segfault|[Oo]ut of memory|[Kk]ernel panic}"
 
+## Qubes bind-dir .mount units (/var/cache, /var/log, /var/tmp) exist in the Qubes environment but
+## have NO backing mount in a STANDALONE KVM boot: the boot runs on the single root, so systemd
+## unmounts them at shutdown and umount reports 'not mounted' (exit 32). These are PHANTOM unmounts
+## of never-mounted filesystems, not a template or boot defect -- dropped from the failure set BELOW
+## before the hard/soft split. Scoped to exactly these three targets AND the not-mounted signature
+## (status 32 / 'not mounted' / the unmount lines), so a REAL mount failure -- a different unit,
+## 'Failed to mount', a busy unmount, any status != 32 -- is NOT masked and still reds the boot.
+QUBES_JOURNAL_STANDALONE_MOUNT_NOISE_ERE="${QUBES_JOURNAL_STANDALONE_MOUNT_NOISE_ERE:-umount: /var/(cache|log|tmp): not mounted|var-(cache|log|tmp)[.]mount: Mount process exited, code=exited, status=32|(Failed unmounting|Unmounting) var-(cache|log|tmp)[.]mount}"
+
 ## The server-provisioned libguestfs appliance (provision-server-guestfs-appliance.sh). guestfish
 ## needs an appliance to build its sandbox; on the hardened host it cannot build one on the fly, so
 ## copy-out fails without this. LIBGUESTFS_PATH REPLACES the search path, so set it only when unset,
@@ -92,6 +101,10 @@ qubes_journal_copyout() {
 qubes_journal_failed_units() {
    local journaldir="$1" errlines hard rest soft
    errlines="$("${JOURNALCTL:-journalctl}" --no-pager -D "${journaldir}" -b -p err -o cat 2>/dev/null || true)"
+   ## Drop the phantom unmount-at-shutdown of the Qubes bind-dir /var mounts FIRST (see the ERE
+   ## above): never-mounted in a standalone boot, so not a real failure. Scoped, so a genuine mount
+   ## failure survives into the hard/soft classification below.
+   errlines="$(grep --invert-match --extended-regexp -- "${QUBES_JOURNAL_STANDALONE_MOUNT_NOISE_ERE}" <<< "${errlines}" || true)"
    if [ -z "${errlines}" ]; then
       return 0
    fi
