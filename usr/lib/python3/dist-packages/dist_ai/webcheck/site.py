@@ -2147,6 +2147,25 @@ def _referenced(basename, corpus):
         corpus) is not None
 
 
+def _asset_referenced(basename, corpus):
+    ## A reference is rendered percent-ENCODED (esc_rel_ref quotes href/src path segments so an
+    ## untrusted ':'/'#'/'%'/... in a lane cannot change the target), while the on-disk basename is
+    ## RAW. Match the basename either raw (benign names, another site's plain refs) or in its quoted
+    ## form (our encoded refs, any percent-encoded ref on an audited site). Do NOT instead unquote the
+    ## whole corpus: that turns '%3A'/'%2F'/... into ':'/'/' INSIDE other tokens, so a decoded
+    ## delimiter masks a genuinely orphaned suffix (orphan amd64__x.webp hidden by nightly:amd64__x.webp).
+    if _referenced(basename, corpus):
+        return True
+    ## quote() raises UnicodeEncodeError on a surrogateescaped (non-UTF-8) filename os.walk() yields; a
+    ## stray such name must NOT crash the whole audit -- fall back to the raw match (no percent-encoded
+    ## ref can target a non-UTF-8 basename anyway, so skipping the encoded probe loses no real coverage).
+    try:
+        encoded = urllib.parse.quote(basename, safe='')
+    except UnicodeError:
+        return False
+    return _referenced(encoded, corpus)
+
+
 def check_assets(root, failures):
     images = []
     ref_text = []
@@ -2164,16 +2183,9 @@ def check_assets(root, failures):
                 except OSError:
                     continue
     corpus = '\n'.join(ref_text)
-    ## A reference is rendered percent-ENCODED (the generator quotes href/src path segments so an
-    ## untrusted ':'/'#'/'%'/... in a lane cannot change the target), while the on-disk basename is RAW.
-    ## Match the basename either raw (benign names, another site's plain refs) or in its quoted form
-    ## (our encoded refs, any percent-encoded ref on an audited site). Do NOT instead unquote the whole
-    ## corpus: that turns '%3A'/'%2F'/... into ':'/'/' INSIDE other tokens, so a decoded delimiter masks
-    ## a genuinely orphaned suffix (orphan amd64__x.webp hidden by a decoded nightly:amd64__x.webp).
     for image in sorted(images):
         basename = os.path.basename(image)
-        if not (_referenced(basename, corpus)
-                or _referenced(urllib.parse.quote(basename, safe=''), corpus)):
+        if not _asset_referenced(basename, corpus):
             failures.append('%s: orphaned image -- referenced by no page, style, '
                             'script, doc or manifest; remove it or reference it'
                             % os.path.relpath(image, root))

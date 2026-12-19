@@ -2378,6 +2378,18 @@ def run():
                   for f in fails) and not any('nightly:amd64__x.webp' in f for f in fails),
               repr(fails))
 
+    # A non-UTF-8 (surrogateescaped) filename on disk must NOT crash check_assets: os.walk() yields
+    # such a name with a lone surrogate, and urllib.parse.quote() raises UnicodeEncodeError on it.
+    # The encoded-match probe is guarded so one stray non-UTF-8 name degrades to the raw match (the
+    # orphan is still flagged) instead of aborting the whole audit. Canary: dropping the guard makes
+    # check_assets raise UnicodeEncodeError here, so this block errors out -> FAILS on the old code.
+    with tempfile.TemporaryDirectory() as root:
+        _write(root, 'index.html', '<p>home</p>')
+        _png(root, '\udcff.png')   # byte 0xff in the basename, referenced by nothing -> orphan
+        fails = _assets_failures(check_site, root)
+        check('a non-UTF-8-named orphan is flagged without crashing check_assets',
+              any('.png' in f for f in fails), repr(fails))
+
     # The ephemeral per-run results plane (automated-test-results/) is excluded
     # from the sitemap page set so it does not churn sitemap.xml. Exclusion is
     # PATH-based (the results plane), NOT noindex-based: a noindex page OUTSIDE
