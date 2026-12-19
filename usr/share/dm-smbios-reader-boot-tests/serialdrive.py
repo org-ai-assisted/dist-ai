@@ -313,13 +313,16 @@ class SerialSession:
                 self._dead = True
                 return
             chunk = data[sent:sent + _SEND_CHUNK]
-            self._send(chunk)
+            written = self._send(chunk)
             if self._dead:
                 return
-            ## Advance by CHARACTERS: a <=_SEND_CHUNK-char chunk is a single sub-PIPE_BUF write
-            ## that a blocking child writes in full, so the whole chunk was consumed -- no
-            ## byte-count-vs-character-index mismatch for a multi-byte payload.
-            sent += len(chunk)
+            ## Advance by what the child ACCEPTED. pexpect's send is a single os.write that can
+            ## return a SHORT count when the pty input buffer has room for only part of the chunk;
+            ## the unaccepted tail is RETRANSMITTED next iteration, never skipped (a dropped byte
+            ## corrupts the typed command). A fake returns None = whole chunk accepted. This
+            ## transport carries only ASCII (base64 + shell), so the byte count pexpect returns is
+            ## also the character advance into `data`; a multi-byte line never reaches send_line.
+            sent += len(chunk) if written is None else written
             ## Drain OUTSIDE _send's send-side handler: _drain_echo is a READ and owns the
             ## read-side transport classification, under which a host logfile EIO/EPIPE must
             ## PROPAGATE -- it must not be re-caught and reclassified as a dead console by the
@@ -334,12 +337,14 @@ class SerialSession:
         ## raises BrokenPipeError/ConnectionResetError (or EIO/EPIPE on a dead pty master) -- mark
         ## dead and swallow so the probe loop stops and the caller's diagnostic runs; an unrelated
         ## OSError propagates. (Read-side errors are classified separately in _drain_echo.)
+        ## Returns the count the child accepted (None from a stub that does not report one, 0 when
+        ## the transport is now dead) so send_line can retransmit a short write's tail.
         try:
-            self._child.send(text)
+            return self._child.send(text)
         except OSError as exc:
             if _connection_gone(exc):
                 self._dead = True
-                return
+                return 0
             raise
 
     def _drain_echo(self):

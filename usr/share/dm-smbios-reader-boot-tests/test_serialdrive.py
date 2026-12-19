@@ -1111,6 +1111,36 @@ def test_send_line_chunks_and_drains_so_a_large_line_does_not_deadlock():
     assert con.max_unread < 512, con.max_unread
 
 
+class _FakeShortWriter(_FakeGetty):
+    ## Model a pty master os.write that accepts only PART of a chunk (a SHORT write: the input
+    ## buffer had room for some bytes, not all). pexpect's send returns that count. send_line must
+    ## advance by the accepted count and RETRANSMIT the unaccepted tail next iteration -- never skip
+    ## it. Accept at most `cap` chars per send, record everything accepted, return the count.
+    def __init__(self, pid, cap=100, **kw):
+        super().__init__(pid, **kw)
+        self._cap = cap
+        self.received = ""
+
+    def send(self, data):
+        take = data[:self._cap]
+        self.received += take
+        super().send(take)  # drive the \r line-accept with the accepted prefix only
+        return len(take)
+
+
+def test_send_line_retransmits_on_short_write():
+    ## Regression (ai-review codex + claude, bdae88d6..de549bf5): a pty master os.write can return a
+    ## SHORT count when the input buffer has room for only part of the chunk. send_line must advance
+    ## by the bytes ACTUALLY accepted (`sent += written`) and retransmit the tail. RED on the
+    ## intermediate `sent += len(chunk)`, which skips the unaccepted 156 chars of every 256-char
+    ## chunk -> the typed command is silently truncated/corrupted. GREEN: every char is delivered.
+    con = _FakeShortWriter(os.getpid(), cap=100, state="shell")
+    session = serialdrive.SerialSession(con, timeout=30)
+    line = "A" * 1000  # > _SEND_CHUNK, so the chunked path runs; cap=100 forces short writes
+    session.send_line(line)
+    assert con.received == line + "\r", (len(con.received), len(line) + 1)
+
+
 class _FakeDrainHostIOError:
     """send succeeds; the first echo-drain read hits a HOST I/O error (a failing logfile_read
     write surfaces as EIO/EPIPE on the READ path). Proves send_line's chunked-write drain does
