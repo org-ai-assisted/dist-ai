@@ -70,13 +70,15 @@ fi
 work="$(mktemp --directory)"
 prep_name="vdmrt-prep-$$"
 verify_name="vdmrt-verify-$$"
+boot_name="vdmrt-boot-$$"
+rootboot_name="vdmrt-rootboot-$$"
 loop_devs=()
 # shellcheck disable=SC2317  ## runs via the EXIT trap
 test_cleanup() {
    if mountpoint --quiet -- "${work}/mnt" 2>/dev/null; then
       umount -- "${work}/mnt" || true
    fi
-   for n in "${prep_name}" "${verify_name}"; do
+   for n in "${prep_name}" "${verify_name}" "${boot_name}" "${rootboot_name}"; do
       if [ -e "/dev/mapper/${n}" ]; then
          cryptsetup close -- "${n}" || true
       fi
@@ -198,6 +200,93 @@ mp_out="$("${subject}" run --disk "${mp_img}" --format qcow2 -- \
 ## leaving nbd/dm residue) must FAIL the check, never pass on the stdout alone.
 [ "${mp_rc}" -eq 0 ] || mp_out="rc=${mp_rc}(${mp_out})"
 check 'image-mount mounts the OS root (etc+usr), not the ESP, and tears down clean' "${mp_out}" 'ROOT'
+
+## --- THIRD case: a SEPARATE /boot partition assembled over the LUKS root ---
+## The Kicksecure Calamares LUKS install emits ESP (vfat) + /boot (ext4) + LUKS root, so the OS
+## root has an EMPTY /boot mountpoint and grub.cfg/grubenv live on the /boot partition. image-mount
+## must overlay that partition at <root>/boot so a caller sees <root>/boot/grub/grub.cfg -- the exact
+## layout that failed vbox-grub-set-next-boot-mode on the KVM-installed qcow2. RED on the root-only
+## mount (<root>/boot is empty -> grub.cfg absent).
+sb_raw="${work}/sb.raw"
+sb_img="${work}/sb.qcow2"
+## p1 = ESP (vfat, no grub.cfg), p2 = ext4 /boot (carries grub/grub.cfg), p3 = LUKS -> ext4 root.
+truncate --size=320M -- "${sb_raw}"
+parted --script -- "${sb_raw}" mklabel gpt \
+   mkpart ESP fat32 1MiB 33MiB \
+   mkpart boot ext4 33MiB 160MiB \
+   mkpart root ext4 160MiB 100%
+sb_loop="$(loop_partscan "${sb_raw}" 3)"
+loop_devs+=( "${sb_loop}" )
+mkfs.vfat -F 32 -- "${sb_loop}p1" >/dev/null
+mkfs.ext4 -q -- "${sb_loop}p2"
+cryptsetup luksFormat --batch-mode --type luks2 --pbkdf pbkdf2 --pbkdf-force-iterations 1000 \
+   --key-file "${pf}" -- "${sb_loop}p3"
+cryptsetup open --key-file "${pf}" -- "${sb_loop}p3" "${boot_name}"
+mkfs.ext4 -q -- "/dev/mapper/${boot_name}"
+## /boot partition: plant the authoritative grub/grub.cfg the overlay must surface.
+mkdir -- "${work}/sbboot"
+mount -- "${sb_loop}p2" "${work}/sbboot"
+mkdir -- "${work}/sbboot/grub"
+printf '%s\n' 'set default=0' > "${work}/sbboot/grub/grub.cfg"
+umount -- "${work}/sbboot"
+## LUKS root: /etc + /usr markers + an EMPTY /boot mountpoint (as the installer leaves it).
+mkdir -- "${work}/sbroot"
+mount -- "/dev/mapper/${boot_name}" "${work}/sbroot"
+mkdir -- "${work}/sbroot/etc" "${work}/sbroot/usr" "${work}/sbroot/boot"
+umount -- "${work}/sbroot"
+cryptsetup close -- "${boot_name}"
+losetup --detach "${sb_loop}"
+qemu-img convert -f raw -O qcow2 -- "${sb_raw}" "${sb_img}"
+
+## Act: the run command sees <root>/boot/grub/grub.cfg only if the separate /boot was overlaid.
+sb_rc=0
+sb_out="$("${subject}" run --disk "${sb_img}" --format qcow2 --passphrase-file "${pf}" -- \
+   sh -c '[ -f boot/grub/grub.cfg ] && printf BOOT' 2>/dev/null)" || sb_rc=$?
+[ "${sb_rc}" -eq 0 ] || sb_out="rc=${sb_rc}(${sb_out})"
+check 'image-mount overlays the separate /boot so <root>/boot/grub/grub.cfg is reachable' "${sb_out}" 'BOOT'
+
+## --- FOURTH case: a root that carries its OWN /boot/grub/grub.cfg must NOT be shadowed ---
+## The overlay runs ONLY when <root>/boot/grub/grub.cfg is ABSENT. If grub is installed on the root
+## fs (single-partition image) and a STALE same-content partition also carries grub/grub.cfg, the
+## root's authoritative grub.cfg must win -- else grub-select would read/write the wrong grubenv.
+## RED on the unguarded overlay (it mounts the stale partition over the root's real /boot).
+rb_raw="${work}/rb.raw"
+rb_img="${work}/rb.qcow2"
+## p1 = plain ext4 DECOY carrying grub/grub.cfg, p2 = LUKS root with /etc + /usr + its OWN
+## /boot/grub/grub.cfg. The decoy sorts FIRST, so an unguarded overlay would pick it.
+truncate --size=320M -- "${rb_raw}"
+parted --script -- "${rb_raw}" mklabel gpt \
+   mkpart decoy ext4 1MiB 128MiB \
+   mkpart root ext4 128MiB 100%
+rb_loop="$(loop_partscan "${rb_raw}" 2)"
+loop_devs+=( "${rb_loop}" )
+mkfs.ext4 -q -- "${rb_loop}p1"
+cryptsetup luksFormat --batch-mode --type luks2 --pbkdf pbkdf2 --pbkdf-force-iterations 1000 \
+   --key-file "${pf}" -- "${rb_loop}p2"
+cryptsetup open --key-file "${pf}" -- "${rb_loop}p2" "${rootboot_name}"
+mkfs.ext4 -q -- "/dev/mapper/${rootboot_name}"
+## Decoy partition: a stale grub/grub.cfg that must NOT be surfaced.
+mkdir -- "${work}/rbdecoy"
+mount -- "${rb_loop}p1" "${work}/rbdecoy"
+mkdir -- "${work}/rbdecoy/grub"
+printf '%s\n' 'STALEDECOYCFG' > "${work}/rbdecoy/grub/grub.cfg"
+umount -- "${work}/rbdecoy"
+## Root: /etc + /usr + its OWN authoritative /boot/grub/grub.cfg (grub on the root fs).
+mkdir -- "${work}/rbroot"
+mount -- "/dev/mapper/${rootboot_name}" "${work}/rbroot"
+mkdir -- "${work}/rbroot/etc" "${work}/rbroot/usr" "${work}/rbroot/boot" "${work}/rbroot/boot/grub"
+printf '%s\n' 'ROOTAUTHCFG' > "${work}/rbroot/boot/grub/grub.cfg"
+umount -- "${work}/rbroot"
+cryptsetup close -- "${rootboot_name}"
+losetup --detach "${rb_loop}"
+qemu-img convert -f raw -O qcow2 -- "${rb_raw}" "${rb_img}"
+
+## Act: the surfaced <root>/boot/grub/grub.cfg must be the ROOT's own, never the stale decoy.
+rb_rc=0
+rb_out="$("${subject}" run --disk "${rb_img}" --format qcow2 --passphrase-file "${pf}" -- \
+   cat boot/grub/grub.cfg 2>/dev/null)" || rb_rc=$?
+[ "${rb_rc}" -eq 0 ] || rb_out="rc=${rb_rc}"
+check "image-mount keeps the root's own grub.cfg (no stale-partition shadow)" "${rb_out}" 'ROOTAUTHCFG'
 
 printf '%s\n' "" "${pass} pass, ${fail} fail"
 [ "${fail}" -eq 0 ] || exit 1

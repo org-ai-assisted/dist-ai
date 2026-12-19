@@ -198,11 +198,14 @@ main() {
    ## /boot) and mount it over <root>/boot, so a caller (grub-select-next-boot-mode) sees the
    ## authoritative grub.cfg and writes the REAL grubenv. Identify by CONTENT -- never by parsing
    ## the guest fstab (a config grammar we do not reimplement) or trusting a partition label.
-   ## No-op for a single-partition image (/boot already on the root): no other partition carries
-   ## grub/grub.cfg, so nothing is overlaid, and the LUKS case lists only the mapper as a candidate
-   ## so the plain /boot partition is reached ONLY here, via the raw nbd partition list. Mount RW
-   ## (journal replays) so the probe does not trip a dirty-journal read-only refusal.
-   if [ -d "${mnt_dir}/boot" ]; then
+   ## ONLY when the root's OWN /boot/grub/grub.cfg is ABSENT (the empty-/boot, separate-partition
+   ## layout): if the root already carries an authoritative grub.cfg (grub installed on the root fs,
+   ## the single-partition image), KEEP it -- never let a stale same-content partition shadow the
+   ## root's real grub.cfg (which would point grub-select at the wrong grubenv). The LUKS case lists
+   ## only the mapper as a candidate, so the plain /boot partition is reached ONLY here, via the raw
+   ## nbd partition list. Mount RW (journal replays) so the probe does not trip a dirty-journal
+   ## read-only refusal.
+   if [ -d "${mnt_dir}/boot" ] && [ ! -f "${mnt_dir}/boot/grub/grub.cfg" ]; then
       local part
       for part in "${nbd_dev}"p*; do
          [ -b "${part}" ] || continue
