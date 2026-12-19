@@ -31,9 +31,11 @@
 
 ## ERE of journal lines that are EXPECTED on a standalone boot and must NOT count as failures: the
 ## security-misc kernel-module blacklist (retcode 1 is the blacklist WORKING), the 9p virtio
-## transport, and the Qubes/Xen references that are inert without a dom0, plus tor@default (no
-## network standalone). Overridable so a caller can widen it.
-QUBES_JOURNAL_BENIGN_ERE="${QUBES_JOURNAL_BENIGN_ERE:-security-misc|9pnet|qrexec|qubes|xen|xvd|tor@default}"
+## transport, and the Qubes/Xen references that are inert without a dom0. This is a loose SUBSTRING
+## set for soft-noise lines; a whole-unit expected failure (tor@default, the phantom /var mounts)
+## belongs in a scoped PRE-FILTER instead, since hard-first ordering would otherwise keep it.
+## Overridable so a caller can widen it.
+QUBES_JOURNAL_BENIGN_ERE="${QUBES_JOURNAL_BENIGN_ERE:-security-misc|9pnet|qrexec|qubes|xen|xvd}"
 
 ## Lines that are ALWAYS a real failure and must NEVER be dropped by the benign filter even when
 ## they also contain a benign token -- the benign ERE is a loose substring set (e.g. 'security-misc',
@@ -51,6 +53,14 @@ QUBES_JOURNAL_HARD_FAIL_ERE="${QUBES_JOURNAL_HARD_FAIL_ERE:-[.](service|socket|m
 ## (status 32 / 'not mounted' / the unmount lines), so a REAL mount failure -- a different unit,
 ## 'Failed to mount', a busy unmount, any status != 32 -- is NOT masked and still reds the boot.
 QUBES_JOURNAL_STANDALONE_MOUNT_NOISE_ERE="${QUBES_JOURNAL_STANDALONE_MOUNT_NOISE_ERE:-umount: /var/(cache|log|tmp): not mounted|var-(cache|log|tmp)[.]mount: Mount process exited, code=exited, status=32|(Failed unmounting|Unmounting) var-(cache|log|tmp)[.]mount}"
+
+## tor@default fails to bootstrap in a --network none standalone boot (no network) -- an EXPECTED
+## failure, not a template defect, and we assert nothing on tor. Its real-format failure line
+## ('tor@default.service: Failed with result' / 'Main process exited, code=exited, status=1') matches
+## HARD_FAIL_ERE, so a soft benign token cannot clear it -- it MUST be dropped in the pre-filter
+## BELOW, before the hard/soft split, or hard-first ordering false-fails every no-network boot.
+## Scoped to the tor@default.service unit name, which appears only in tor's own journal lines.
+QUBES_JOURNAL_STANDALONE_NONET_ERE="${QUBES_JOURNAL_STANDALONE_NONET_ERE:-tor@default[.]service}"
 
 ## The server-provisioned libguestfs appliance (provision-server-guestfs-appliance.sh). guestfish
 ## needs an appliance to build its sandbox; on the hardened host it cannot build one on the fly, so
@@ -83,15 +93,27 @@ qubes_journal_copyout() {
    local qcow="$1" outdir="$2"
    safe-rm --recursive --force -- "${outdir}" 2>/dev/null || true
    mkdir --parents -- "${outdir}"
+   ## Reclaim the qcow to root:0600 before this root-side read. virt-install needed it owned by the
+   ## unprivileged boot account; by now the guest is stopped and nothing unprivileged needs it, so
+   ## reclaiming closes the window in which that account could swap or forge the image under the root
+   ## reader. Best-effort -- the --format pin below is the primary guard (no-op on a test's fake qcow).
+   "${CHOWN:-chown}" 0:0 -- "${qcow}" 2>/dev/null || true
+   chmod 0600 -- "${qcow}" 2>/dev/null || true
    ## Point guestfish at the provisioned appliance (see above) unless the caller already set one.
    if [ -z "${LIBGUESTFS_PATH:-}" ] && [ -d "${QUBES_JOURNAL_GUESTFS_APPLIANCE}" ]; then
       export LIBGUESTFS_PATH="${QUBES_JOURNAL_GUESTFS_APPLIANCE}"
    fi
-   if ! "${GUESTFISH:-guestfish}" --ro -a "${qcow}" -i \
+   ## --format=qcow2 PINS the image format. Auto-detect would honor a backing-file / data-file header
+   ## in a tampered image and make this root read FOLLOW it to arbitrary HOST files; the ingest wrote
+   ## a plain qcow2, so pin it and never probe.
+   if ! "${GUESTFISH:-guestfish}" --format=qcow2 --ro -a "${qcow}" -i \
       copy-out /var/log/journal "${outdir}" >/dev/null 2>&1; then
       printf '%s\n' "qubes_journal_copyout: guestfish copy-out failed for ${qcow}" >&2
       return 2
    fi
+   ## Strip setuid/setgid from the extracted (guest-controlled) tree: copy-out runs as root, so a
+   ## guest-planted setuid-root file would otherwise land as a real setuid-root binary on the host.
+   find "${outdir}" -type f -perm /06000 -exec chmod a-s -- {} + 2>/dev/null || true
    qubes_journal_find "${outdir}"
 }
 
@@ -101,10 +123,12 @@ qubes_journal_copyout() {
 qubes_journal_failed_units() {
    local journaldir="$1" errlines hard rest soft
    errlines="$("${JOURNALCTL:-journalctl}" --no-pager -D "${journaldir}" -b -p err -o cat 2>/dev/null || true)"
-   ## Drop the phantom unmount-at-shutdown of the Qubes bind-dir /var mounts FIRST (see the ERE
-   ## above): never-mounted in a standalone boot, so not a real failure. Scoped, so a genuine mount
-   ## failure survives into the hard/soft classification below.
+   ## Drop the EXPECTED standalone-boot failures FIRST (see the EREs above): the phantom unmount of
+   ## the never-mounted Qubes bind-dir /var mounts, and tor@default failing with no network. Both
+   ## match HARD_FAIL_ERE, so they must go before the hard/soft split; each is scoped so a genuine
+   ## mount failure or an unrelated unit still survives into the classification below.
    errlines="$(grep --invert-match --extended-regexp -- "${QUBES_JOURNAL_STANDALONE_MOUNT_NOISE_ERE}" <<< "${errlines}" || true)"
+   errlines="$(grep --invert-match --extended-regexp -- "${QUBES_JOURNAL_STANDALONE_NONET_ERE}" <<< "${errlines}" || true)"
    if [ -z "${errlines}" ]; then
       return 0
    fi

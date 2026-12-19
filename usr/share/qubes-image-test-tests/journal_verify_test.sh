@@ -70,12 +70,13 @@ esac
 exit 0
 EOF
 ## guestfish stub: create the copied-out journal tree so copyout + find resolve a system.journal.
-cat > "${stub_dir}/guestfish" <<'EOF'
+cat > "${stub_dir}/guestfish" <<EOF
 #!/bin/bash
+printf '%s\n' "\$*" >> "${work}/guestfish.args"   ## record argv so a test can assert the format pin
 out=""
-for a in "$@"; do out="${a}"; done   ## last arg is the copy-out destination dir
-mkdir -p -- "${out}/journal"
-true > "${out}/journal/system.journal"
+for a in "\$@"; do out="\${a}"; done   ## last arg is the copy-out destination dir
+mkdir -p -- "\${out}/journal"
+true > "\${out}/journal/system.journal"
 exit 0
 EOF
 chmod +x "${stub_dir}"/*
@@ -87,15 +88,18 @@ J="${work}/fake.journal"   ## path is irrelevant: the stub ignores the journal d
 true > "${J}"
 
 ## --- qubes_journal_failed_units: benign standalone noise filtered, real failure kept ---
+## The tor@default line uses the REAL hard-format signature: it matches HARD_FAIL_ERE, so a soft
+## benign token cannot clear it -- only the scoped no-network PRE-FILTER drops it (canary: the old
+## code, with tor in the soft benign set + hard-first ordering, KEEPS it and false-fails the boot).
 printf '%s\n' \
    'disabled-something-by-security-misc ... retcode 1' \
-   'tor@default.service failed to start' \
+   "tor@default.service: Failed with result 'exit-code'." \
    'foobar.service failed with result exit-code' > "${QJ_ERR}"
 failed="$(qubes_journal_failed_units "${J}")"
 assert "failed_units: keeps a REAL failure" grep --quiet --fixed-strings -- 'foobar.service failed' <<< "${failed}"
 assert "failed_units: drops the security-misc blacklist noise" \
    test -z "$(grep --fixed-strings -- 'security-misc' <<< "${failed}" || true)"
-assert "failed_units: drops tor@default (no network standalone)" \
+assert "failed_units: drops tor@default no-network failure even in HARD format (pre-filter, not soft)" \
    test -z "$(grep --fixed-strings -- 'tor@default' <<< "${failed}" || true)"
 printf '%s\n' 'disabled-x-by-security-misc ... retcode 1' > "${QJ_ERR}"
 assert "failed_units: all-benign -> empty (clean)" test -z "$(qubes_journal_failed_units "${J}")"
@@ -155,6 +159,10 @@ unset LIBGUESTFS_PATH
 QUBES_JOURNAL_GUESTFS_APPLIANCE="${work}/no-such-appliance" qubes_journal_copyout "${work}/x.qcow2" "${work}/jrnl-noapp" >/dev/null 2>&1 || true
 assert "copyout: leaves LIBGUESTFS_PATH unset when the appliance dir is absent" \
    test -z "${LIBGUESTFS_PATH:-}"
+## SECURITY (codex): guestfish must PIN --format=qcow2. Without it, auto-detect honors a backing/data
+## -file header in a tampered image and this root-side read follows it to arbitrary HOST files.
+assert "copyout: pins --format=qcow2 (no format auto-detect on an untrusted image)" \
+   grep --quiet --fixed-strings -- '--format=qcow2' "${work}/guestfish.args"
 
 ## --- qubes_journal_remount_secure_ok ---
 printf '%s\n' 'systemd[1]: Finished remount-secure.service - Remount with secure options.' > "${QJ_REMOUNT}"
