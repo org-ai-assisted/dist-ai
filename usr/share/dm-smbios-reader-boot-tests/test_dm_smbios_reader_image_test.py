@@ -1043,22 +1043,48 @@ def _release_check_cmds():
             for num, cmd in re.findall(r"\[(\d+)\]='([^']*)'", block.group(1))}
 
 
+## The boot-role (session) the serial leg assumes for each shared number. The serial harness's
+## RELEASE_CHECKS dict carries only labels, so this pins what session each shared check runs in;
+## the contract asserts the bsh's authored RELEASE_CHECK_SESSION agrees, so a bsh edit that moved
+## a shared check to a different session (e.g. user->sysmaint, which needs a reboot the serial leg
+## does not do) is caught here instead of silently diverging.
+_SERIAL_SHARED_SESSION = {1: 'user', 2: 'sysmaint', 5: 'user', 8: 'user'}
+
+
 def test_cross_file_numbering_contract():
     assert RELEASE_CHECKS_BSH.is_file(), f"VBox check table not found: {RELEASE_CHECKS_BSH}"
     m = _load_dm_image_test()
     cal = _release_check_cmds()
     assert cal, 'RELEASE_CHECK_CMD parsed empty -- the contract would be vacuous'
-    ## Every serial release-check number must exist in the VBox table with the same
-    ## meaning (so the number is not reused for a different guarantee across files).
+    ## Every serial release-check number must exist in the VBox table (the bsh single source) with
+    ## the same meaning (so the number is not reused for a different guarantee across files). The
+    ## serial catalog is a derived SUBSET of the bsh's authored numbers; the bsh MAY carry more
+    ## (e.g. 4/6 networking+GUI, 9 SBOM opt-in, 10 degraded) that the headless serial leg does not
+    ## run -- those are covered by its check 8 / the VBox+KVM OCR lanes.
     for num in m.RELEASE_CHECKS:
         assert num in cal, (
             f"RELEASE_CHECKS[{num}] has no [{num}] in release-checks.bsh "
             "RELEASE_CHECK_CMD; the two halves disagree on check numbering")
+        ## Session must agree too: the serial leg's boot-role assumption for a shared number must
+        ## match the bsh's authored session, or a bsh edit could silently break the serial leg.
+        assert _release_check_session(num).strip() == _SERIAL_SHARED_SESSION[num], (
+            num, _release_check_session(num), _SERIAL_SHARED_SESSION[num])
     ## Polarity + intent of the shared numbers:
     assert 'boot-role=sysmaint' in cal[1] and cal[1].lstrip().startswith('!'), cal[1]
     assert 'boot-role=sysmaint' in cal[2] and not cal[2].lstrip().startswith('!'), cal[2]
     assert 'whoami' in cal[5] or 'id -un' in cal[5], cal[5]  ## both assert CLI identity
     assert 'systemcheck' in cal[8], cal[8]
+    ## Check 10 (degraded-boot) is authored in the bsh single source, consumed by the VBox + KVM
+    ## OCR lanes (the serial leg's check 8 covers the same guarantee on its transport). Pin its
+    ## shape here so a future edit cannot quietly weaken it: user session, is-system-running intent,
+    ## and a PRECISE single-unit tolerance (systemd-modules-load.service for tirdad under SB, ==
+    ## systemcheck --ci) -- NOT the blunt --ignore-failed-unit mask test_release_check8... forbids.
+    assert 10 in cal, 'release-checks.bsh must author check 10 (degraded-boot)'
+    assert 'is-system-running' in cal[10], cal[10]
+    assert '--ignore-failed-unit' not in cal[10], cal[10]
+    ## The precise tolerance names systemd-modules-load (an escaped-dot grep anchor in the cmd).
+    assert 'systemd-modules-load' in cal[10], cal[10]
+    assert _release_check_session(10).strip() == 'user', 'check 10 must run in the user session'
 
 
 def _release_check_cmd(num, firmware=None):
@@ -1112,11 +1138,12 @@ def test_release_check9_sbom_opt_in():
     ## mirror, so only a BUILT-image lane opts it in via release_check_enable_sbom. An
     ## official downloaded release predates the mirror and must not red check 9.
     base = _order_after().split()
-    assert base == ['1', '5', '6', '4', '8', '2', '3'], base
+    assert base == ['1', '5', '6', '4', '8', '10', '2', '3'], base
     assert '9' not in base, base
-    ## Opt-in splices 9 into the USER group, before the single user->sysmaint transition.
+    ## Opt-in splices 9 into the USER group, before the single user->sysmaint transition
+    ## (so it lands after check 10, which is also a user check, and before 2/3).
     enabled = _order_after('release_check_enable_sbom').split()
-    assert enabled == ['1', '5', '6', '4', '8', '9', '2', '3'], enabled
+    assert enabled == ['1', '5', '6', '4', '8', '10', '9', '2', '3'], enabled
     ## The driver requires all user checks before any sysmaint check. 9 is a user check,
     ## so it MUST land before the first sysmaint one (else the battery rejects the
     ## sysmaint->user transition). Canary: splice-at-end would put 9 after 2/3 and fail.

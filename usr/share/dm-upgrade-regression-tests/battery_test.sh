@@ -151,7 +151,7 @@ fi
 
 ## T6b: a skipped FUNCTIONAL check does not suppress a real failure of a LATER check.
 ## The failing check (2) must come AFTER the skipped one (8) in RELEASE_CHECK_ORDER
-## (1 5 6 4 8 2 3), else fail-fast short-circuits before the skip and the skip is inert.
+## (1 5 6 4 8 10 2 3), else fail-fast short-circuits before the skip and the skip is inert.
 ## Canary: remove the SKIP_REASON[8] line and check 8 runs -> '8:user' count 1 -> T6b fails.
 reset; RELEASE_CHECK_SKIP_REASON[8]='routed to GUI-OCR gate'; EXEC_FAIL_NUM=2
 rc=0; run_release_check_battery stub_exec stub_reboot stub_verify >/dev/null || rc=$?

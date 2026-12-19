@@ -103,6 +103,12 @@ case "${verb}" in
    chord)
       ## DPMS wake -- no frame, not counted.
       ;;
+   type-stdin)
+      ## run_check pipes the check command into type-stdin. DRAIN it: an unread pipe would EPIPE the
+      ## upstream printf, which under the driver's pipefail would abort run_check. The typed text does
+      ## not drive OCR here (OCR_TEXT does), so discarding it is faithful to this stub's model.
+      cat >/dev/null 2>&1 || true
+      ;;
 esac
 exit 0
 EOF
@@ -322,6 +328,50 @@ assert "wake-canary run times out to FAIL_RC" test "${wk_rc}" -eq 5
 assert "stuck capture is preceded by a DPMS wake (last two calls: chord then shot)" \
    test "$(tail -2 "${CALL_LOG}" | tr '\n' ',')" = 'chord,shot,'
 unset CALL_LOG
+
+## -- the in-guest release-check battery (--battery) ---------------------------------------------
+## Drives the REAL driver end-to-end through run_battery -> console_login -> run_release_check_battery
+## -> run_check, with NO in-guest exec channel: RELEASE_CHECK_NO_GUEST_EXEC=1 is set by run_battery,
+## so run_check NEVER calls gc_run (undefined here -- vbox-session.bsh is NOT sourced) and reaches its
+## verdict from the DMCHK*MARK OCR markers alone. The universal OCR_TEXT carries the getty prompt (for
+## console_login) AND a check marker; all checks but 10 are routed so exactly check 10 runs (fast).
+## Canary: pre-fix the driver has NO --battery flag -> it dies SETUP_RC on the unknown option, and
+## gc_run would be required -> this whole path is new.
+battery_skip_all_but_10=(
+   --battery-skip '1:smoke' --battery-skip '5:smoke' --battery-skip '6:smoke'
+   --battery-skip '4:smoke' --battery-skip '8:smoke' --battery-skip '2:smoke' --battery-skip '3:smoke'
+)
+
+## PASS: check 10's frame OCRs to a PASS marker -> the battery passes, the driver returns 0, and a
+## per-check evidence frame (2NN-check10.png) is captured into the shot dir.
+install -d -- "${work}/batt-pass"
+bp_rc=0
+OCR_TEXT='kicksecure gnu/linux login: user@localhost:~$ DMCHKPASSMARK' \
+   DM_KVM_CTL_LOCAL="${stub_dir}/kvm-ctl-local" TESSERACT="${stub_dir}/tesseract" \
+   "${driver}" --domain d --shot-dir "${work}/batt-pass" --expect 'login=login:' \
+   --battery --battery-shell cli "${battery_skip_all_but_10[@]}" >/dev/null 2>&1 || bp_rc=$?
+assert "battery smoke: driver runs the battery via OCR markers and PASSES (rc 0, no gc_run)" \
+   test "${bp_rc}" -eq 0
+assert "battery smoke: captured the check-10 evidence frame into the shot dir" \
+   test -s "${work}/batt-pass/210-check10.png"
+
+## FAIL: the same frame OCRs to a FAIL marker -> check 10 fails -> the driver returns FAIL_RC.
+install -d -- "${work}/batt-fail"
+bf_rc=0
+OCR_TEXT='kicksecure gnu/linux login: user@localhost:~$ DMCHKFAILMARK' \
+   DM_KVM_CTL_LOCAL="${stub_dir}/kvm-ctl-local" TESSERACT="${stub_dir}/tesseract" \
+   "${driver}" --domain d --shot-dir "${work}/batt-fail" --expect 'login=login:' \
+   --battery --battery-shell cli "${battery_skip_all_but_10[@]}" >/dev/null 2>&1 || bf_rc=$?
+assert "battery smoke: a failing check marker FAILs the battery (FAIL_RC)" test "${bf_rc}" -eq 5
+
+## --battery requires --battery-shell gui|cli (a bare --battery is a SETUP error, not a silent no-op).
+install -d -- "${work}/batt-noshell"
+bn2_rc=0
+OCR_TEXT='login: user@localhost:~$ DMCHKPASSMARK' \
+   DM_KVM_CTL_LOCAL="${stub_dir}/kvm-ctl-local" TESSERACT="${stub_dir}/tesseract" \
+   "${driver}" --domain d --shot-dir "${work}/batt-noshell" --expect 'login=login:' \
+   --battery >/dev/null 2>&1 || bn2_rc=$?
+assert "battery smoke: --battery without --battery-shell is refused (SETUP_RC)" test "${bn2_rc}" -eq 2
 
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ] || exit 1

@@ -86,8 +86,8 @@ EOF
 }
 
 main() {
-   local shot_dir="" timeout=300
-   local -a labels=() regexes=()
+   local shot_dir="" timeout=300 battery=false battery_shell=""
+   local -a labels=() regexes=() battery_skips=()
    vm=""
    while [ "$#" -gt 0 ]; do
       case "$1" in
@@ -104,6 +104,35 @@ main() {
          --timeout)
             [ "$#" -ge 2 ] || usage
             timeout="$2"
+            shift 2
+            ;;
+         --battery)
+            ## Run the shared numbered release-check battery in-guest after the last milestone,
+            ## via OCR terminal markers (no exec channel on a release image). PARITY with the VBox
+            ## lane's dm-calamares-install battery, reusing release-checks.bsh + ocr-session.bsh.
+            battery=true
+            shift
+            ;;
+         --battery-shell)
+            ## How to reach an input-ready shell for the battery: gui (open_terminal / Ctrl+Alt+T on
+            ## a graphical desktop) or cli (console_login at a getty on a CLI/gateway image).
+            [ "$#" -ge 2 ] || usage
+            battery_shell="$2"
+            shift 2
+            ;;
+         --battery-skip)
+            ## NUM:REASON -- route a check this standalone KVM boot cannot run faithfully (e.g. a
+            ## sysmaint check needing a reboot, or a Whonix network check needing the connected
+            ## Gateway). Repeatable. Printed as ROUTED by the battery, never a silent green skip.
+            [ "$#" -ge 2 ] || usage
+            case "$2" in
+               [0-9]*:?*)
+                  ;;
+               *)
+                  die "${SETUP_RC}" "--battery-skip must be NUM:REASON, got '$2'"
+                  ;;
+            esac
+            battery_skips+=( "$2" )
             shift 2
             ;;
          --expect)
@@ -145,6 +174,17 @@ main() {
          die "${SETUP_RC}" "--timeout must be a whole number of seconds: '${timeout}'"
          ;;
    esac
+   if [ "${battery}" = true ]; then
+      case "${battery_shell}" in
+         gui | cli)
+            ;;
+         *)
+            die "${SETUP_RC}" "--battery requires --battery-shell gui|cli (got '${battery_shell}')"
+            ;;
+      esac
+   elif [ "${battery_shell}" != "" ] || [ "${#battery_skips[@]}" -gt 0 ]; then
+      die "${SETUP_RC}" "--battery-shell / --battery-skip require --battery"
+   fi
 
    ## On a FAILED boot, publish the stuck frame + its OCR INTO the shot dir (gui_wait_for reads
    ## GUI_STUCK_DIR) so the FAIL cell still ships evidence; unset it would land under $HOME, outside
@@ -192,6 +232,85 @@ main() {
       printf '%s\n' "${me}: reached '${label}' -> ${shot}"
    done
    printf '%s\n' "${me}: all ${#labels[@]} milestone(s) reached for domain '${vm}'"
+
+   if [ "${battery}" = true ]; then
+      run_battery "${shot_dir}" "${battery_shell}" "${battery_skips[@]}"
+   fi
+}
+
+## Run the shared numbered release-check battery in-guest after the boot milestone, via OCR
+## terminal markers only -- a release image ships NO exec channel (serial reader DISABLED, no guest
+## agent), so RELEASE_CHECK_NO_GUEST_EXEC=1 routes run_check straight to the DMCHK*MARK OCR path.
+## PARITY with the VBox lane: the SAME release-checks.bsh battery dm-calamares-install drives, so a
+## check added there is inherited here. SHELL is gui (open_terminal) or cli (console_login). SKIPS
+## are NUM:REASON entries routed loudly (never silent). die FAIL_RC on the first failed check.
+run_battery() {
+   local sdir="$1" shell="$2"
+   shift 2
+   local -a skips=( "$@" )
+
+   ## No in-guest exec channel on a release image -> OCR-marker verdicts only (never gc_run).
+   export RELEASE_CHECK_NO_GUEST_EXEC=1
+   ## Source the shared battery table + the OCR real-session executor (siblings; DM_KVM_CTL_LOCAL-style
+   ## checkout-vs-installed resolution via self_dir). vbox-session.bsh is NOT needed: NO_GUEST_EXEC
+   ## means run_check never calls gc_run.
+   # shellcheck source=./release-checks.bsh
+   source "${self_dir}/release-checks.bsh"
+   # shellcheck source=./ocr-session.bsh
+   source "${self_dir}/ocr-session.bsh"
+
+   ## Route the checks this standalone KVM boot cannot run faithfully (NUM:REASON). RELEASE_CHECK_SKIP_REASON
+   ## is declared by release-checks.bsh and READ by its run_release_check_battery (printed as ROUTED,
+   ## honest -- never a silent green skip); the write here is cross-file, hence the SC2034 waiver.
+   local entry num reason
+   # shellcheck disable=SC2034  ## read by run_release_check_battery in the sourced release-checks.bsh
+   for entry in "${skips[@]}"; do
+      num="${entry%%:*}"
+      reason="${entry#*:}"
+      RELEASE_CHECK_SKIP_REASON["${num}"]="${reason}"
+   done
+
+   ## Reach an input-ready shell. GUI: the desktop is up (milestone matched) -> wait for full-res +
+   ## open a terminal. CLI/gateway: log in at the getty (Whonix gateways are passwordless `user`).
+   if [ "${shell}" = gui ]; then
+      wait_ready 300
+      open_terminal
+   else
+      console_login user
+   fi
+
+   printf '%s\n' "${me}: running the release-check battery in '${vm}' (shell=${shell}, OCR markers)"
+   ## shot_dir is read by run_check's gc_run pass-evidence path only (unreachable under NO_GUEST_EXEC);
+   ## the battery exec_fn below captures its OWN per-check evidence frame into ${sdir}.
+   shot_dir="${sdir}"
+   battery_shot_dir="${sdir}"
+   if ! run_release_check_battery kvm_battery_exec kvm_no_sysmaint '' ''; then
+      die "${FAIL_RC}" "release check ${RELEASE_CHECK_FAILED_NUM:-?} (${RELEASE_CHECK_FAILED_REASON:-unknown}) FAILED in '${vm}'"
+   fi
+   printf '%s\n' "${me}: release-check battery PASSED in '${vm}'"
+}
+
+## Battery exec_fn (NUM SESSION CMD TIMEOUT): run the check via the OCR executor, then ALWAYS snap a
+## per-check evidence frame into the shot dir so the published cell shows the on-screen result -- above
+## all check 10's `systemctl --failed` dump naming the culprit (e.g. kloak.service) on a degraded boot.
+## Prefix 2X keeps battery frames sorting AFTER the NN- milestone frames; content-gate maps
+## `NN-check<num>.png` -> `check<num>.tokens`.
+kvm_battery_exec() {
+   local num="$1" rc=0 bshot
+   run_check "${num}" "$3" "$4" || rc=$?
+   printf -v bshot '%s/2%d-check%s.png' "${battery_shot_dir}" "${num}" "${num}"
+   if "${GUESTCTL}" "${vm}" shot "${bshot}" >/dev/null 2>&1 && [ -s "${bshot}" ]; then
+      "${TESSERACT}" "${bshot}" stdout > "${bshot}.ocr.txt" 2>/dev/null || true
+      [ -s "${bshot}.ocr.txt" ] || safe-rm --force -- "${bshot}.ocr.txt" 2>/dev/null || true
+   fi
+   return "${rc}"
+}
+
+## reboot_sysmaint_fn guard: the native-KVM release-image lane routes the sysmaint checks (2,3), so
+## the user->sysmaint transition is never reached. If a future sysmaint check is added WITHOUT routing
+## it here, fail loud rather than silently skip -- mirrors dm-whonix-pair's cli_no_sysmaint_reboot.
+kvm_no_sysmaint() {
+   die "${FAIL_RC}" "native-KVM release-image battery must not reboot to sysmaint (checks 2,3 are routed on this lane)"
 }
 
 main "$@"

@@ -653,6 +653,9 @@ EOF
 ## flat filenames for a pair), and succeed (a booted-to-login PASS).
 cat > "${stub_dir}/kvm-boot-ocr-stub" <<'EOF'
 #!/bin/bash
+## Record the FULL argv (so a battery-wiring canary can assert the --battery flags the lane forwards),
+## keyed by domain so a pair's GW/WS invocations stay distinguishable. BATTERY_LOG unset = /dev/null.
+printf '%s\t%s\n' "$*" '' >> "${BATTERY_LOG:-/dev/null}"
 sd=""; dom=""; lbl="login"
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -909,6 +912,101 @@ assert "reclaim-on-kill: did NOT SIGKILL an unrelated qemu (token only in a -dri
    test "$(grep -c --fixed-strings -- "-KILL ${decoy_pid}" "${reclaim_killlog}")" -eq 0
 assert "reclaim-on-kill: the otherwise-retained overlay was reclaimed (removed)" \
    test ! -e "${acchome}/dm-release-run-kvm/${stuck_vm}.overlay.qcow2"
+unset -f image_test_results_publish
+
+## ---------------------------------------------------------------------------
+## rt_lane_kvm_boot BATTERY WIRING: the lane forwards the shared release-check battery to kvm-boot-ocr
+## (--battery + --battery-shell + the routed --battery-skip set), so the KVM lane runs the SAME
+## numbered checks as the VBox lane (PARITY). Canary: the pre-fix lane passes only milestone --expect
+## args -> NO --battery token in the invocation -> these asserts fail. Routing per rt_kvm_battery_args:
+## sysmaint 2,3 always routed; 6 routed on a cli/gateway shell; 4,8 routed for a STANDALONE Whonix boot.
+## ---------------------------------------------------------------------------
+image_test_results_publish() { printf '%s\n' "$*" >> "${lane_pub_log}"; printf '%s\n' '/pub'; }
+export BATTERY_LOG="${work}/battery.log"
+
+## (a) Kicksecure CLI: GUI? no -- cli shell. Runs 1,5,8,10; routes 2,3 (sysmaint) + 6 (no GUI); keeps
+## 4 + 8 (Kicksecure boots networked standalone).
+true >| "${lane_pub_log}"; true >| "${OCR_LOG}"; true >| "${BATTERY_LOG}"
+guest='kicksecure'; interface='cli'; kvm_disk="${archive}"; rt_kvm_base_dir="${base_dir}"
+DM_KVM_BOOT_OCR="${stub_dir}/kvm-boot-ocr-stub"
+printf '%s\n' "systemd /sbin/init" >| "${PS_RESPONSE}"
+bw_rc=0
+IMAGE_BLANK_CHECK='true' IMAGE_DUP_CHECK='true' \
+   rt_lane_kvm_boot "${me_acct}" 2490-g7911fc2 >/dev/null 2>&1 || bw_rc=$?
+assert "battery-wiring: kicksecure-cli lane still returns 0" test "${bw_rc}" -eq 0
+assert "battery-wiring: lane forwards --battery to kvm-boot-ocr" \
+   grep --quiet --fixed-strings -- '--battery ' "${BATTERY_LOG}"
+assert "battery-wiring: kicksecure-cli uses --battery-shell cli" \
+   grep --quiet --fixed-strings -- '--battery-shell cli' "${BATTERY_LOG}"
+assert "battery-wiring: routes the sysmaint checks (2,3) on the KVM lane" \
+   test "$(grep -c --fixed-strings -- '--battery-skip 2:' "${BATTERY_LOG}")" -ge 1
+assert "battery-wiring: routes check 6 on a CLI shell (no GUI)" \
+   grep --quiet --fixed-strings -- '--battery-skip 6:' "${BATTERY_LOG}"
+assert "battery-wiring: Kicksecure does NOT route check 8 (boots networked standalone)" \
+   test "$(grep -c --fixed-strings -- '--battery-skip 8:' "${BATTERY_LOG}")" -eq 0
+assert "battery-wiring: Kicksecure does NOT route check 4 (networking)" \
+   test "$(grep -c --fixed-strings -- '--battery-skip 4:' "${BATTERY_LOG}")" -eq 0
+
+## (b) Kicksecure LXQt: a GUI desktop -> --battery-shell gui; check 6 (labwc) is NOT routed.
+true >| "${lane_pub_log}"; true >| "${OCR_LOG}"; true >| "${BATTERY_LOG}"
+guest='kicksecure'; interface='lxqt'; kvm_disk="${archive}"; rt_kvm_base_dir="${base_dir}"
+bg_rc=0
+IMAGE_BLANK_CHECK='true' IMAGE_DUP_CHECK='true' \
+   rt_lane_kvm_boot "${me_acct}" 2490-g7911fc2 >/dev/null 2>&1 || bg_rc=$?
+assert "battery-wiring: kicksecure-lxqt lane returns 0 (invocation reached)" test "${bg_rc}" -eq 0
+assert "battery-wiring: kicksecure-lxqt uses --battery-shell gui" \
+   grep --quiet --fixed-strings -- '--battery-shell gui' "${BATTERY_LOG}"
+assert "battery-wiring: a GUI desktop does NOT route check 6" \
+   test "$(grep -c --fixed-strings -- '--battery-skip 6:' "${BATTERY_LOG}")" -eq 0
+
+## (c) Whonix CLI: a STANDALONE boot (no connected Gateway) -> routes the network-dependent 4 + 8.
+true >| "${lane_pub_log}"; true >| "${OCR_LOG}"; true >| "${BATTERY_LOG}"
+guest='whonix'; interface='cli'; kvm_disk="${whonix_archive}"; rt_kvm_base_dir="${pair_base_dir}"
+bwx_rc=0
+IMAGE_BLANK_CHECK='true' IMAGE_DUP_CHECK='true' \
+   rt_lane_kvm_boot "${me_acct}" 2490-g7911fc2 >/dev/null 2>&1 || bwx_rc=$?
+assert "battery-wiring: whonix-cli lane returns 0 (invocation reached)" test "${bwx_rc}" -eq 0
+assert "battery-wiring: Whonix standalone routes check 4 (needs the connected Gateway)" \
+   grep --quiet --fixed-strings -- '--battery-skip 4:' "${BATTERY_LOG}"
+assert "battery-wiring: Whonix standalone routes check 8 (Tor checks need the Gateway)" \
+   grep --quiet --fixed-strings -- '--battery-skip 8:' "${BATTERY_LOG}"
+unset BATTERY_LOG
+unset -f image_test_results_publish
+
+## ---------------------------------------------------------------------------
+## rt_lane_kvm_boot CONTENT-GATE FOLD: on an otherwise-passing cell, a content_gate_run mismatch count
+## > 0 folds into cell_rc -> the cell FAILS (PARITY with the VBox dm-calamares lane). Canary: the
+## pre-fix lane never calls content_gate_run, so cell_rc stays 0 and the lane returns 0 regardless.
+## content_gate_run is overridden here (a function shadow beats the sourced content-gate.bsh) to force
+## a deterministic count without crafting golden/OCR fixtures -- the fixture path is content_gate_test.sh.
+## ---------------------------------------------------------------------------
+image_test_results_publish() { printf '%s\n' "$*" >> "${lane_pub_log}"; printf '%s\n' '/pub'; }
+guest='kicksecure'; interface='cli'; kvm_disk="${archive}"; rt_kvm_base_dir="${base_dir}"
+DM_KVM_BOOT_OCR="${stub_dir}/kvm-boot-ocr-stub"
+printf '%s\n' "systemd /sbin/init" >| "${PS_RESPONSE}"
+
+## mismatch -> the cell FAILs.
+# shellcheck disable=SC2317  ## invoked indirectly inside rt_lane_kvm_boot
+content_gate_run() { printf '%s\n' 2; }
+true >| "${lane_pub_log}"; true >| "${OCR_LOG}"
+cg_rc=0
+IMAGE_BLANK_CHECK='true' IMAGE_DUP_CHECK='true' \
+   rt_lane_kvm_boot "${me_acct}" 2490-g7911fc2 >/dev/null 2>&1 || cg_rc=$?
+assert "content-gate: a golden mismatch folds into cell_rc -> lane FAILs an otherwise-booting cell" \
+   test "${cg_rc}" -ne 0
+assert "content-gate: the mismatching cell is still PUBLISHED (evidence not dropped)" \
+   test "$(wc -l < "${lane_pub_log}")" -eq 2
+
+## no mismatch -> the cell still PASSes (the fold assertion is not vacuous).
+# shellcheck disable=SC2317  ## invoked indirectly inside rt_lane_kvm_boot
+content_gate_run() { printf '%s\n' 0; }
+true >| "${lane_pub_log}"; true >| "${OCR_LOG}"
+cg0_rc=0
+IMAGE_BLANK_CHECK='true' IMAGE_DUP_CHECK='true' \
+   rt_lane_kvm_boot "${me_acct}" 2490-g7911fc2 >/dev/null 2>&1 || cg0_rc=$?
+assert "content-gate: zero mismatches leaves a booting cell PASSing (fold is not vacuous)" \
+   test "${cg0_rc}" -eq 0
+unset -f content_gate_run
 unset -f image_test_results_publish
 
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"

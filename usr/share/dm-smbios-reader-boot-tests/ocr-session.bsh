@@ -21,12 +21,21 @@
 ##
 ## This is a pure library: it defines functions only, no top-level code. The caller MUST
 ## already source gui-drive.bsh (the gui_* helpers + the backend-aware keyboard seam
-## gui_dpms_wake/gui_press_enter/gui_open_terminal_shortcut), vbox-session.bsh (gc_run) and
-## release-checks.bsh (RELEASE_CHECK_SESSION/RELEASE_CHECK_DESC), and set the globals these
-## read: vm, GUESTCTL, VBOXMANAGE, target, me, FAIL_RC, and optionally shot_dir + check_log (both
-## referenced as ${x:-}, so a caller that leaves them UNSET is fine even under nounset --
-## dm-whonix-pair --mode functional sets neither). The resize-nudge env knob keeps its dm-calamares name
+## gui_dpms_wake/gui_press_enter/gui_open_terminal_shortcut) and release-checks.bsh
+## (RELEASE_CHECK_SESSION/RELEASE_CHECK_DESC), and set the globals these read: vm, GUESTCTL,
+## target, me, FAIL_RC, and optionally shot_dir + check_log (both referenced as ${x:-}, so a
+## caller that leaves them UNSET is fine even under nounset -- dm-whonix-pair --mode functional
+## sets neither). The resize-nudge env knob keeps its dm-calamares name
 ## (DM_CALAMARES_RESIZE_NUDGE_AFTER) for its existing callers/tests.
+##
+## RELEASE_CHECK_NO_GUEST_EXEC (optional, default unset): when set non-empty, there is NO in-guest
+## exec channel (a native-KVM release image: serial reader shipped DISABLED, no guest agent, no
+## kvm-exec-local), so run_check uses the OCR screen-marker path ONLY and NEVER calls gc_run. A
+## caller that sets it therefore need NOT source vbox-session.bsh (gc_run is never reached) nor set
+## VBOXMANAGE (the resize nudge in wait_ready is vbox-only, skipped when target=kvm). When it is
+## UNSET (the VBox/guestcontrol callers -- dm-calamares-install, dm-whonix-pair), run_check reads the
+## deterministic exit-code file via gc_run first, so those callers MUST still source vbox-session.bsh
+## and set VBOXMANAGE -- behaviour byte-for-byte unchanged.
 
 ## style-ok: no-strict -- sourced-only fragment; a top-level 'set -o errexit'/
 ## 'nounset'/'pipefail' would leak into (and could kill) the sourcing shell.
@@ -97,6 +106,50 @@ open_terminal() {
    die "${FAIL_RC}" "terminal did not open (Ctrl+Alt+T)"
 }
 
+## Reach a logged-in shell at a TEXT console (getty) via OCR + keyboard, for a CLI/gateway image
+## with NO graphical session (no Ctrl+Alt+T terminal) and NO exec channel (native-KVM release
+## image). The counterpart of open_terminal for the GUI case. Settle any in-flight state (Ctrl-C +
+## Enter), poll OCR for the `login:` prompt, type ACCOUNT + Enter; if PASSWORD is non-empty, wait
+## for the password prompt and submit it (Whonix gateways log in passwordless as `user`, so the
+## default empty password is the common path). Return 0 once a shell prompt is OCR-confirmed (the
+## SAME prompt tokens open_terminal accepts), die FAIL_RC on timeout. Pure console I/O via GUESTCTL
+## type-stdin + the gui-drive chords, so it is backend-neutral (kvm-ctl-local or vbox-ctl-local).
+console_login() {
+   local account="$1" password="${2:-}" deadline text last_login=0
+   ## Interrupt a possibly-running command + partial line, then nudge the getty so the prompt draws.
+   "${GUESTCTL}" "${vm}" chord ctrl c >/dev/null 2>&1 || true
+   sleep 2
+   gui_press_enter
+   deadline=$(( SECONDS + 150 ))
+   while [ "${SECONDS}" -lt "${deadline}" ]; do
+      gui_dpms_wake
+      text="$(gui_ocr)"
+      ## Already at a shell prompt (autologin console, or a prior login): done. Same tokens as
+      ## open_terminal, so a logged-in Kicksecure/Whonix prompt `[user@host ~]%` is recognised.
+      if [[ "${text,,}" =~ localhost|pts/|'[user' ]]; then
+         return 0
+      fi
+      ## A getty `login:` prompt and the re-fire interval elapsed: submit the account (+ password).
+      ## Re-fire on an interval (not every poll) so a slow getty does not get a stack of logins.
+      if [[ "${text,,}" =~ login: ]] && [ "$(( SECONDS - last_login ))" -ge 15 ]; then
+         printf '%s' "${account}" | "${GUESTCTL}" "${vm}" type-stdin >/dev/null
+         gui_press_enter
+         last_login="${SECONDS}"
+         sleep 3
+         if [ -n "${password}" ]; then
+            text="$(gui_ocr)"
+            if [[ "${text,,}" =~ password: ]]; then
+               printf '%s' "${password}" | "${GUESTCTL}" "${vm}" type-stdin >/dev/null
+               gui_press_enter
+               sleep 3
+            fi
+         fi
+      fi
+      sleep 5
+   done
+   die "${FAIL_RC}" "console login as '${account}' did not reach a shell prompt"
+}
+
 ## Surface a failed check's OWN identity + in-guest output (otherwise lost on power-off): the
 ## exact command run, its exit code, and the captured output -- to stderr + the check log, so a
 ## failure is diagnosable (and the results page names the command + exit, not just an opaque
@@ -104,8 +157,11 @@ open_terminal() {
 ## is written even when the guest produced no output. Best-effort output read (a GA-less guest
 ## has no exec channel). Shared by both detect paths; the OCR fallback passes an empty rc.
 run_check_report_failure() {
-   local num="$1" session="$2" cmd="$3" rc="$4" out rc_label
-   out="$(gc_run "${session}" "cat /var/tmp/dmcheck-${num}.out 2>/dev/null" 2>/dev/null || true)"
+   local num="$1" session="$2" cmd="$3" rc="$4" out='' rc_label
+   ## No exec channel (native-KVM release image) -> cannot read the .out back; the on-screen
+   ## frame IS the evidence. Skip the gc_run probe entirely rather than spawn a failing exec.
+   [ -n "${RELEASE_CHECK_NO_GUEST_EXEC:-}" ] \
+      || out="$(gc_run "${session}" "cat /var/tmp/dmcheck-${num}.out 2>/dev/null" 2>/dev/null || true)"
    case "${rc}" in
       ''|*[!0-9]*)
          rc_label='unknown (OCR fallback)'
@@ -153,7 +209,11 @@ run_check() {
    while [ "${SECONDS}" -lt "${deadline}" ]; do
       ## PRIMARY: the exit-code file over guestcontrol. Only a clean integer counts; a missing
       ## file (check still running) or a torn read is ignored and retried, never a verdict.
-      rc_raw="$(gc_run "${session}" "cat /var/tmp/dmcheck-${num}.rc 2>/dev/null" 2>/dev/null || true)"
+      ## NO_GUEST_EXEC (native-KVM release image, no exec channel): skip the gc_run probe so it
+      ## is never spawned; rc_raw stays empty and the loop falls through to the OCR marker below.
+      rc_raw=''
+      [ -n "${RELEASE_CHECK_NO_GUEST_EXEC:-}" ] \
+         || rc_raw="$(gc_run "${session}" "cat /var/tmp/dmcheck-${num}.rc 2>/dev/null" 2>/dev/null || true)"
       read -r rc_str <<< "${rc_raw}" || true
       if [[ "${rc_str}" =~ ^[0-9]+$ ]]; then
          if [ "${rc_str}" = "0" ]; then

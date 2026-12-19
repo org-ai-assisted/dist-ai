@@ -27,24 +27,29 @@
 ## Check 9 (debsbom SBOM) is NOT in the base order: it is an opt-in only a BUILT-image
 ## lane adds, via release_check_enable_sbom (see there for why). Every other consumer --
 ## and every driver unit test -- iterates the base order and is unaffected.
-RELEASE_CHECK_ORDER=(1 5 6 4 8 2 3)
+## Check 10 (system-running) runs LAST in the user group (after 8): is-system-running --wait
+## has settled by then, so it reads the final boot state, before the single user->sysmaint step.
+RELEASE_CHECK_ORDER=(1 5 6 4 8 10 2 3)
 
 ## Which boot role each check must run in.
 declare -A RELEASE_CHECK_SESSION=(
-   [1]='user' [5]='user' [6]='user' [4]='user' [8]='user' [9]='user'
+   [1]='user' [5]='user' [6]='user' [4]='user' [8]='user' [9]='user' [10]='user'
    [2]='sysmaint' [3]='sysmaint'
 )
 
 ## Per-check wall-clock budget (seconds). Check 9 (debsbom generate over the whole dpkg
 ## database, plus the CycloneDX serialize) runs well under a minute; 180 is headroom.
+## Check 10's is-system-running --wait blocks until the manager leaves initializing/starting;
+## 120 is headroom over a slow settle without masking a never-settling hang.
 declare -A RELEASE_CHECK_TIMEOUT=(
-   [1]=60 [5]=60 [6]=60 [4]=90 [8]=300 [9]=180 [2]=60 [3]=1800
+   [1]=60 [5]=60 [6]=60 [4]=90 [8]=300 [9]=180 [10]=120 [2]=60 [3]=1800
 )
 
 ## Attempts (1 = no retry). Check 8 (systemcheck) retries across the transient
-## just-booted window where check_system_ready is not yet settled.
+## just-booted window where check_system_ready is not yet settled. Check 10 needs none:
+## is-system-running --wait does its own settling barrier, so one pass reads the final state.
 declare -A RELEASE_CHECK_RETRIES=(
-   [1]=1 [5]=1 [6]=1 [4]=1 [8]=3 [9]=1 [2]=1 [3]=1
+   [1]=1 [5]=1 [6]=1 [4]=1 [8]=3 [9]=1 [10]=1 [2]=1 [3]=1
 )
 
 ## Sleep between retries (seconds); default 0 when unset.
@@ -60,6 +65,7 @@ declare -A RELEASE_CHECK_DESC=(
    [4]='networking'
    [8]='systemcheck'
    [9]='debsbom SBOM'
+   [10]='system-running (not degraded)'
    [2]='sysmaint session boot'
    [3]='upgrade-nonroot'
 )
@@ -68,7 +74,7 @@ declare -A RELEASE_CHECK_DESC=(
 ## (lets a visual cross-check assert a real graphical mode; the Calamares gate uses
 ## it for its check-6 render wait, the guestcontrol gate for a resolution check).
 declare -A RELEASE_CHECK_DESKTOP=(
-   [1]='true' [5]='true' [6]='true' [4]='true' [8]='true' [9]='true'
+   [1]='true' [5]='true' [6]='true' [4]='true' [8]='true' [9]='true' [10]='true'
    [2]='false' [3]='false'
 )
 
@@ -99,6 +105,21 @@ declare -A RELEASE_CHECK_CMD=(
    ## output -- a bare &&-list binds that redirect to the final command only, losing the real
    ## diagnostic (dpkg/mktemp/derivative-sbom errors) on failure.
    [9]='{ command -v debsbom >/dev/null && sbom_f="$(mktemp)" && derivative-sbom --out "$sbom_f" && grep -Eq "\"bomFormat\"[[:space:]]*:[[:space:]]*\"CycloneDX\"" "$sbom_f"; }'
+   ## Check 10: the system reached a CLEAN ready state (not degraded) -- the single most dangerous
+   ## silent-pass is a degraded-but-painted desktop reading green (e.g. kloak.service restart-looping
+   ## ~35x/boot, or a systemd ordering cycle). is-system-running --wait is the settle barrier (blocks
+   ## past initializing/starting), PASS iff it reports `running`. ONE tolerated exception, identical to
+   ## what systemcheck --ci (check 8) already tolerates: under efi-secureboot the unsigned out-of-tree
+   ## tirdad module cannot load, so systemd-modules-load.service fails and the boot is legitimately
+   ## `degraded` -- expected there, not an image defect (see dm-smbios-reader-image-test build_check_plan
+   ## and systemcheck's module-specific --ci tolerance). So a degraded boot PASSES iff the ONLY failed
+   ## unit is systemd-modules-load.service. This is a PRECISE single-unit tolerance (NOT a blunt
+   ## --ignore-failed-unit / firmware mask -- any OTHER failed unit, incl. modules-load PLUS another,
+   ## FAILS), so a kloak restart-loop or an ordering cycle still trips it. The --failed dump ALWAYS
+   ## prints (even on PASS) so the captured output / on-screen frame names the culprit for diagnosis
+   ## without a re-run; it is OCR-legible (short, deterministic), unlike systemcheck's large output.
+   ## Brace group so the executor's `${cmd} > ...out 2>&1` captures the state echo + the --failed dump.
+   [10]='{ state="$(systemctl is-system-running --wait)"; echo "is-system-running: ${state}"; systemctl --no-pager --no-legend --failed; [ "${state}" = running ] || { [ "${state}" = degraded ] && [ "$(systemctl list-units --state=failed --plain --no-legend --no-pager | grep -vc "^systemd-modules-load\.service[[:space:]]")" -eq 0 ]; }; }'
    [2]='grep -q boot-role=sysmaint /proc/cmdline'
    ## --yes: non-interactive apt (forwarded to apt-get). Without it a pending
    ## upgrade stalls at the [Y/n] prompt -> the check times out, never completing.

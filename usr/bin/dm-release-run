@@ -293,6 +293,11 @@ source "${image_test_libexec}/results-publish.bsh"
 ## Sourced here so the kvm boot lane reuses the single ingest implementation (no duplication).
 # shellcheck source=../libexec/image-test/kvm-image-ingest.bsh
 source "${image_test_libexec}/kvm-image-ingest.bsh"
+## Backend-neutral content-gate (token goldens over the milestone + battery shot frames). Reused
+## from the VBox lane (dm-calamares-install) -- a shot that mismatches its <stage>.tokens fails the
+## cell; a stage with no golden reads as 'unvalidated' (never a false fail). Single implementation.
+# shellcheck source=../libexec/image-test/content-gate.bsh
+source "${image_test_libexec}/content-gate.bsh"
 
 die() {
    local code
@@ -1782,6 +1787,36 @@ rt_kvm_boot_markers() {
    rt_kvm_markers=( --expect "${label}=${regex}" )
 }
 
+## Build the --battery flags for kvm-boot-ocr (PARITY with the VBox lane's dm-calamares-install
+## battery). The policy of WHICH checks a standalone KVM boot can run faithfully lives here (this
+## lane owns the guest/interface/role knowledge, like rt_kvm_boot_markers); kvm-boot-ocr is the
+## generic engine. Routed checks print as ROUTED (honest, never a silent green skip). $1=role.
+rt_kvm_battery_args() {
+   local role="$1" shell
+   ## Shell kind mirrors rt_kvm_boot_markers: a gateway or a CLI edition reaches a getty (console
+   ## login); a GUI edition autologins to a desktop (open a terminal).
+   if [ "${role}" = gateway ] || [ "${interface}" = cli ]; then
+      shell=cli
+   else
+      shell=gui
+   fi
+   rt_kvm_battery=( --battery --battery-shell "${shell}" )
+   ## Sysmaint checks (2,3) need a power-cycle + offline grubenv reboot not wired on this lane yet
+   ## (the mechanism exists via select_installed_sysmaint_offline + allowed_backing, but overlaps the
+   ## under-construction full-KVM lanes) -- route them as a declared follow-up.
+   rt_kvm_battery+=( --battery-skip "2:sysmaint reboot not wired on the native-KVM release-image lane (follow-up)" )
+   rt_kvm_battery+=( --battery-skip "3:sysmaint reboot not wired on the native-KVM release-image lane (follow-up)" )
+   ## A CLI/gateway image has no graphical session, so check 6 (pgrep labwc) cannot pass.
+   [ "${shell}" = cli ] && rt_kvm_battery+=( --battery-skip "6:no graphical session on a CLI/gateway image (no labwc)" )
+   ## Whonix disks boot STANDALONE here (one domain per inner disk, no connected Gateway), so the
+   ## network-dependent checks cannot pass -- they belong to the connected-pair KVM lane (follow-up).
+   ## Kicksecure boots networked standalone, so it runs the full user battery including systemcheck (8).
+   if [ "${guest}" = whonix ]; then
+      rt_kvm_battery+=( --battery-skip "4:networking needs the connected Gateway (KVM pair lane, follow-up)" )
+      rt_kvm_battery+=( --battery-skip "8:systemcheck Tor checks need the connected Gateway (KVM pair lane, follow-up)" )
+   fi
+}
+
 ## Native-KVM disk-image boot lane: boot the frozen *.qcow2.libvirt.xz (${kvm_disk}) to
 ## login/desktop under BOTH firmwares (MANDATORY) by `virsh define`-ing the shipped domain XML
 ## (faithful reproduction of the documented KVM install) + screenshot+OCR, and
@@ -1865,10 +1900,15 @@ rt_lane_kvm_boot() {
          ## Boot-to-login/desktop verdict via screenshot+OCR, AS THE ACCOUNT (reuses gui-drive.bsh).
          ## LIBVIRT_DEFAULT_URI threads the per-$HOME session so kvm-ctl-local screenshots THIS domain.
          rt_kvm_boot_markers "${role}"
+         ## Run the shared release-check battery in-guest after the milestone (PARITY with the VBox
+         ## lane), routed per this standalone boot's capability. The battery runs WHILE the domain is
+         ## live, before the teardown below; its rc folds into cell_rc via rt_rc_worst exactly like
+         ## the milestone rc, so a battery FAIL (e.g. a degraded boot) fails the cell.
+         rt_kvm_battery_args "${role}"
          rc=0
          sudo -u "${account}" -- env LIBVIRT_DEFAULT_URI="${LIBVIRT_DEFAULT_URI}" \
             "${DM_KVM_BOOT_OCR}" --domain "${vm}" --shot-dir "${cell_shot_dir}" --timeout "${rt_kvm_boot_timeout}" \
-            "${rt_kvm_markers[@]}" || rc=$?
+            "${rt_kvm_markers[@]}" "${rt_kvm_battery[@]}" || rc=$?
          ## Aggregate the cell WORST-wins, not last-wins: a real boot FAIL must never be overwritten by
          ## a later INCONCLUSIVE (SETUP_RC) leg of the same pair (rt_rc_worst treats ANY non-0 non-SETUP
          ## rc as FAIL, so a leg dying rc=1 is not downgraded to INCONCLUSIVE).
@@ -1932,6 +1972,21 @@ rt_lane_kvm_boot() {
          rt_fw_match=""
       fi
 
+      ## Content-gate the milestone + battery frames against the KVM token goldens (PARITY with the
+      ## VBox lane's dm-calamares-install). On an otherwise-passing cell, a shot whose OCR mismatches
+      ## its <stage>.tokens fails the cell; a stage with no golden is 'unvalidated' (never a false
+      ## fail). Runs in-process in this root shell (reads the account-owned shots, same as the shot
+      ## gates in rt_publish_result); content_gate_run echoes the mismatch COUNT on stdout (a count
+      ## via exit status would wrap at 256) and writes the .status sidecars in the subshell.
+      if [ "${cell_rc}" -eq 0 ] && [ -d "${cell_shot_dir}" ]; then
+         local content_mismatch
+         content_mismatch="$(content_gate_run \
+            "${DM_KVM_BOOT_GOLDEN_DIR:-/usr/share/dm-kvm-boot-golden}" "${cell_shot_dir}")"
+         if [[ "${content_mismatch}" =~ ^[0-9]+$ ]] && [ "${content_mismatch}" -gt 0 ]; then
+            log error "content-golden mismatch on ${content_mismatch} shot(s) for '${guest}-${interface}-${fw}'"
+            cell_rc=1
+         fi
+      fi
       rt_publish_result "${guest}" "${version}" "${account}" boot "${cell_rc}" "${cell_shot_dir}" "${guest_expect}"
       sudo -u "${account}" -- safe-rm --recursive --force -- "${cell_shot_dir}" 2>/dev/null || true
       ## Worst-wins across firmware legs too: a FAIL leg is sticky over a later INCONCLUSIVE one.
