@@ -20,8 +20,10 @@
 ## Hard gates (any failure reds the boot test):
 ##   - the verdict sentinel is PRESENT (absent => the guest never reached the end-of-boot oneshot).
 ##   - systemcheck --cli exited 0.
-##   - remount-secure.service Result=success.
-##   - pam_namespace was exercised on the user session.
+##   - remount-secure.service PROVEN ran + succeeded (ConditionResult=yes AND Result=success; a bare
+##     Result=success is not enough -- a skipped condition reads success on a unit that never ran).
+## Reported, NOT gated: pam_namespace (reliable gating needs pam 'debug' logging; a plain grep both
+## misses real success text and matches 'successful' substrings).
 ##
 ## A pure sourced library: defines functions only, no top-level strict-mode block.
 ## style-ok: no-strict -- sourced-only fragment; a top-level 'set -o errexit'/'nounset'/'pipefail'

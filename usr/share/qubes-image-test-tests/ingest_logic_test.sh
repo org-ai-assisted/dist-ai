@@ -344,6 +344,10 @@ assert "inject_verdict: the oneshot is ordered late (after user sessions, no cyc
    grep --quiet --fixed-strings -- 'After=systemd-user-sessions.service' "${mnt}/etc/systemd/system/qubes-boottest-verdict.service"
 assert "inject_verdict: does NOT use the After=multi-user.target cycle anti-pattern" \
    bash -c '! grep -qE "^After=.*multi-user.target" "'"${mnt}"'/etc/systemd/system/qubes-boottest-verdict.service"'
+## Without TimeoutStartSec=0 systemd SIGKILLs the oneshot at its default start-timeout (~90s) --
+## before the in-guest systemcheck timeout and before the sentinel prints -> silent no-verdict.
+assert "inject_verdict: disables the systemd start-timeout (in-guest timeout is the bound)" \
+   grep --quiet --fixed-strings -- 'TimeoutStartSec=0' "${mnt}/etc/systemd/system/qubes-boottest-verdict.service"
 assert "inject_verdict: enables the oneshot via multi-user.target.wants" \
    test -L "${mnt}/etc/systemd/system/multi-user.target.wants/qubes-boottest-verdict.service"
 

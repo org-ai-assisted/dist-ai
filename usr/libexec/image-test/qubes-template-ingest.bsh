@@ -435,16 +435,24 @@ qubes_ingest_verdict_script() {
 ## AI-Assisted -- injected by qubes-template-ingest.bsh for the standalone KVM boot test.
 ## style-ok: no-strict
 set -o nounset
+## No stdin: a check that reads a prompt must EOF, never block waiting on the (absent) console.
+exec 0</dev/null
+## Progress markers to the serial console: show WHERE time goes (which phase wedged) without
+## needing a second boot. The host's verify greps only the final VERDICT line, so these are inert.
+step() { printf 'QUBES_BOOTTEST_STEP %s\n' "\$*"; }
 ## systemcheck flags (expanded HERE at ingest time); re-split by the user's shell under runuser -c.
 sc_args="--cli${skipargs}${ignoreargs}"
 rc_sc=0
-## timeout so a wedged check cannot swallow the verdict -- the sentinel below ALWAYS prints.
+## Bound systemcheck: a wedged check must not swallow the verdict -- the sentinel below ALWAYS prints.
+step "systemcheck start (timeout ${QUBES_INGEST_VERDICT_TIMEOUT}s)"
 timeout --signal=TERM --kill-after=15 ${QUBES_INGEST_VERDICT_TIMEOUT} \\
    runuser -l ${QUBES_INGEST_GUEST_USER} -c "systemcheck \${sc_args}" || rc_sc=\$?
+step "systemcheck done rc=\${rc_sc}"
 ## remount-secure: a bare Result=success is NOT proof it RAN -- a failed ConditionKernelCommandLine
 ## (remountsecure=0) or an absent unit still shows Result=success. Require the condition to have held.
-rs_cond="\$(systemctl show --property=ConditionResult --value remount-secure.service 2>/dev/null || true)"
-rs_result="\$(systemctl show --property=Result --value remount-secure.service 2>/dev/null || true)"
+## Bound every systemd/journal query too: on a degraded boot they can block on a busy manager.
+rs_cond="\$(timeout 20 systemctl show --property=ConditionResult --value remount-secure.service 2>/dev/null || true)"
+rs_result="\$(timeout 20 systemctl show --property=Result --value remount-secure.service 2>/dev/null || true)"
 if [ "\${rs_cond}" = yes ] && [ "\${rs_result}" = success ]; then
    rs=ok
 elif [ "\${rs_cond}" = no ]; then
@@ -454,15 +462,17 @@ else
 fi
 ## pam_namespace is REPORTED (the host does not gate on it): ok = logged without failure, error = a
 ## failure line present, absent = no mention. Reliable gating would need pam's 'debug' logging.
+step "remount_secure=\${rs}"
 pam=absent
-if journalctl --boot --no-pager 2>/dev/null | grep --quiet --ignore-case -- pam_namespace; then
-   if journalctl --boot --no-pager 2>/dev/null \\
+if timeout 20 journalctl --boot --no-pager 2>/dev/null | grep --quiet --ignore-case -- pam_namespace; then
+   if timeout 20 journalctl --boot --no-pager 2>/dev/null \\
       | grep --quiet --extended-regexp --ignore-case -- 'pam_namespace.*(fail|error|denied)'; then
       pam=error
    else
       pam=ok
    fi
 fi
+step "pam_namespace=\${pam}"
 printf 'QUBES_BOOTTEST_VERDICT systemcheck=%s remount_secure=%s pam_namespace=%s\n' \\
    "\${rc_sc}" "\${rs}" "\${pam}"
 EOF
@@ -508,6 +518,10 @@ After=systemd-user-sessions.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes
+## No systemd start-timeout: the in-guest script has its OWN `timeout` bound on systemcheck. A default
+## TimeoutStartSec (~90s) would SIGKILL the service mid-run -- before that bound and before the sentinel
+## prints -- yielding a silent no-verdict.
+TimeoutStartSec=0
 ExecStart=/bin/bash -c 'exec /usr/local/sbin/qubes-boottest-verdict > /dev/ttyS0 2>&1'
 
 [Install]
