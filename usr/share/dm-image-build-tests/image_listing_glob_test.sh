@@ -94,7 +94,11 @@ run_list() {
    ## image-listing glob from an inherited dist_build_slot (derivative-binary/<slot>/*/*). An
    ## ambient slot (as the OVH sweep sets) would make every scenario miss its tree -> false "no
    ## image found". Neutralize here so the test is deterministic regardless of the environment.
-   OUT="$( unset dist_build_slot; HOME="${home}" main --dir "${fakedir}" --flavor kicksecure-cli 2>/dev/null )"
+   ## '|| true': main() ends in 'exit', and this command substitution is not in a conditional
+   ## under the file's errexit/inherit_errexit -- a non-zero exit would abort the whole suite with
+   ## NO verdict. Tolerate it so the assertions below read OUT (the listing prints before the exit)
+   ## and a regression surfaces as a clean FAIL, not a silent abort.
+   OUT="$( unset dist_build_slot; HOME="${home}" main --dir "${fakedir}" --flavor kicksecure-cli 2>/dev/null )" || true
 }
 
 ## --- only an .ova (a virtualbox build): listed, and NO false "no image found" ------------------
