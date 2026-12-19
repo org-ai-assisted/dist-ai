@@ -59,6 +59,24 @@ def run_check_script() -> str:
     return _libexec_file('msgdispatcher_run_check')
 
 
+def abstraction_file(name: str) -> str:
+    """Absolute path of a shipped AppArmor abstraction fragment under
+    etc/apparmor.d/abstractions/. MSGCOLLECTOR_REPO set -> the checkout copy,
+    unset -> /etc/apparmor.d/abstractions/<name> (installed). A missing
+    fragment is an environment bug, so this raises instead of skipping."""
+    repo = os.environ.get('MSGCOLLECTOR_REPO', '').strip()
+    if repo:
+        base = os.path.join(repo, 'etc', 'apparmor.d', 'abstractions')
+    else:
+        base = '/etc/apparmor.d/abstractions'
+    path = os.path.join(base, name)
+    if not os.path.isfile(path):
+        raise FileNotFoundError(
+            f"{path} not found (set MSGCOLLECTOR_REPO to a msgcollector checkout, "
+            'or install the package)')
+    return path
+
+
 def sourced_bash_argv(subject: str, funcs: tuple[str, ...], body: str,
                       *args: str) -> list[str]:
     """argv that runs `body` in a fresh, non-strict bash after sourcing the
