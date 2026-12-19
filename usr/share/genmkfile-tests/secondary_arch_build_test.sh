@@ -331,6 +331,21 @@ f2_outcome='zero'
 [ "${f2_rc}" -eq 0 ] || f2_outcome='nonzero'
 check 'malformed: no binary package stanza fails the build' 'nonzero' "${f2_outcome}"
 check 'malformed: no binary package never reaches cowbuilder' '0' "$(invocation_count)"
+## F3: an 'Architecture:' on the Source paragraph must NOT leak into a binary
+## stanza that omits its own. The parser resets per stanza; otherwise the leaked
+## value (here amd64, uncovered by the arm64 target) yields an empty deb list and
+## the build is silently skipped instead of failing loud.
+# shellcheck disable=SC2016  # literal debian/control fixture; ${misc:Depends} is a substvar, not to expand
+write_control 'Package: gmf-sec-pkg
+Depends: ${misc:Depends}
+Description: binary stanza missing Architecture, source paragraph leaks one
+ Not a real package.' 'Architecture: amd64'
+f3_rc=0
+run_build 'arm64' true false || f3_rc=$?
+f3_outcome='zero'
+[ "${f3_rc}" -eq 0 ] || f3_outcome='nonzero'
+check 'malformed: source-stanza Architecture does not leak into a binary stanza' 'nonzero' "${f3_outcome}"
+check 'malformed: leaked Architecture never reaches cowbuilder' '0' "$(invocation_count)"
 
 ## --- Case E: trivially-cross-buildable -> real cross build, not emulation ----
 ## A package marked 'X-Private-Trivially-Cross-Buildable: yes' (the dist-*
