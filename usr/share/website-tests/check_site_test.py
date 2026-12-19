@@ -2379,17 +2379,18 @@ def run():
               repr(fails))
 
     # Our filenames stay simple + compliant by policy and editing discipline; the only realistic source
-    # of a non-UTF-8 (invalid) name is a MALICIOUS pull request. Policy: SAFELY REJECT it (flag -> gate
-    # fails -> a human investigates), with NO graceful handling and no special code beyond the rejection.
-    # os.walk() yields such a name with a lone surrogate and urllib.parse.quote() raises on it; the guard
-    # turns that into a plain rejection instead of crashing the whole audit. Canary: dropping the guard
-    # makes check_assets raise UnicodeEncodeError here, so this block errors out -> FAILS on the old code.
+    # of a non-UTF-8 (invalid) name is a MALICIOUS or corrupt source. Policy: ABORT the site check fast +
+    # loud -- check_assets RAISES, so an invalid name can never be skipped, baselined away, or silently
+    # treated as an orphan. Canary: the prior flag-as-orphan behaviour did NOT raise, so this FAILS on it.
     with tempfile.TemporaryDirectory() as root:
         _write(root, 'index.html', '<p>home</p>')
-        _png(root, '\udcff.png')   # byte 0xff in the basename: invalid, referenced by nothing -> rejected
-        fails = _assets_failures(check_site, root)
-        check('a non-UTF-8 (invalid) filename is safely rejected, not a crash',
-              any('.png' in f for f in fails), repr(fails))
+        _png(root, '\udcff.png')   # byte 0xff in the basename: invalid, non-compliant
+        try:
+            _assets_failures(check_site, root)
+            raised = False
+        except ValueError:
+            raised = True
+        check('a non-UTF-8 (invalid) filename aborts the site check (not skipped or flagged)', raised)
 
     # The ephemeral per-run results plane (automated-test-results/) is excluded
     # from the sitemap page set so it does not churn sitemap.xml. Exclusion is

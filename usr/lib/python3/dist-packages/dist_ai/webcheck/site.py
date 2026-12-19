@@ -2154,26 +2154,15 @@ def _asset_referenced(basename, corpus):
     ## form (our encoded refs, any percent-encoded ref on an audited site). Do NOT instead unquote the
     ## whole corpus: that turns '%3A'/'%2F'/... into ':'/'/' INSIDE other tokens, so a decoded
     ## delimiter masks a genuinely orphaned suffix (orphan amd64__x.webp hidden by nightly:amd64__x.webp).
+    ## quote() emits CANONICAL UPPERCASE %XX -- exactly what esc_rel_ref renders into our refs -- so
+    ## generated refs always match. We deliberately do NOT case-fold to also accept a lowercase '%3a':
+    ## our generator never emits lowercase, a lowercase-encoded ref to a colon-bearing asset does not
+    ## occur in compliant content, and case-folding/re-decoding is the gymnastics we reject (a
+    ## non-compliant ref that trips the gate is a SAFE failure -> blocked deploy -> investigate, not a
+    ## bug). check_assets ABORTS up front on a non-UTF-8 basename, so quote() here never sees one.
     if _referenced(basename, corpus):
         return True
-    ## A non-UTF-8 (surrogateescaped) basename is an INVALID, non-compliant filename: os.walk() yields
-    ## it with a lone surrogate and quote() raises UnicodeEncodeError on it. We simply REJECT such a
-    ## file -- return "not referenced" so the orphan check FLAGS it; a non-compliant name has no place in
-    ## the published tree, and a gate failure is the correct outcome. NO gymnastics to make it match: do
-    ## NOT "fix" this by quoting with errors='surrogatepass'/'replace', by decoding the corpus, or by any
-    ## other name-normalising trick -- an invalid filename is a failure to reject, not a thing to resolve.
-    ## The try/except exists ONLY so one such name cannot crash the whole audit.
-    ## quote() emits CANONICAL UPPERCASE %XX, which is exactly what esc_rel_ref renders into our refs, so
-    ## generated refs always match. We deliberately do NOT case-fold percent escapes to also accept a
-    ## lowercase '%3a': our generator never emits lowercase, and a hand-written lowercase-encoded ref to
-    ## a colon-bearing asset does not occur in compliant content. Do NOT "fix" a lowercase-ref false
-    ## orphan by case-folding or re-decoding here -- that is the gymnastics we reject; a non-compliant
-    ## ref that trips the gate is a SAFE failure (blocked deploy -> investigate), not a bug to resolve.
-    try:
-        encoded = urllib.parse.quote(basename, safe='')
-    except UnicodeError:
-        return False
-    return _referenced(encoded, corpus)
+    return _referenced(urllib.parse.quote(basename, safe=''), corpus)
 
 
 def check_assets(root, failures):
@@ -2182,6 +2171,19 @@ def check_assets(root, failures):
     for base, dirs, files in os.walk(root):
         _prune_git(dirs)
         for name in files:
+            ## An invalid (non-UTF-8 / surrogateescaped) filename is non-compliant -- only a malicious or
+            ## corrupt source produces one, and os.walk() surfaces it with a lone surrogate. ABORT the
+            ## whole site check fast + loud: RAISE so it can never be skipped, baselined away, or silently
+            ## treated as an orphan. Filenames stay simple + compliant by policy + editing discipline, so
+            ## this is just the safe hard stop for that highly unlikely case -- no gymnastics to match it.
+            try:
+                name.encode('utf-8')
+            except UnicodeEncodeError:
+                raise ValueError(
+                    'invalid non-UTF-8 filename %r under %s -- aborting site check; filenames '
+                    'must be compliant, investigate the source'
+                    % (name.encode('utf-8', 'backslashreplace').decode('ascii'),
+                       os.path.relpath(base, root)))
             ext = os.path.splitext(name)[1].lower()
             path = os.path.join(base, name)
             if ext in IMAGE_EXTS:
