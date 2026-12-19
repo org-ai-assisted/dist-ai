@@ -185,7 +185,7 @@ else
   check "clone_or_update refuses a dirty tracked checkout" 1
 fi
 
-## --- --local-repo generators -----------------------------------------------
+## --- --repo local generators -----------------------------------------------
 
 ## expect_fn MSG EXPECTED FN ARGS...: FN prints EXPECTED and returns 0.
 expect_fn() {
@@ -227,7 +227,7 @@ expect_stages "stages_without_fetch drops 'fetch'" "fetch prep build" "prep buil
 expect_stages "stages_without_fetch drops the 'f' alias" "f b" "b"
 expect_stages "stages_without_fetch keeps a fetchless list" "prep build" "prep build"
 
-## write_builder_conf gates the fork repoint + insecure-skip-checking on --local-repo. CANARY:
+## write_builder_conf gates the fork repoint + insecure-skip-checking on --repo local. CANARY:
 ## emitting them unconditionally would make EVERY build fetch the fork and skip its verification.
 dir="${work}/co-lr"
 mkdir -p -- "${dir}"
@@ -236,27 +236,27 @@ conf="${dir}/builder.yml"
 flavor="kicksecure-18"
 local_repo=""
 write_builder_conf "example-configs/kicksecure.yml"
-assert_not "no --local-repo: builder.yml omits +components" \
+assert_not "--repo testers: builder.yml omits +components" \
   grep --quiet --fixed-strings "+components:" "${conf}"
-assert_not "no --local-repo: builder.yml omits insecure-skip-checking" \
+assert_not "--repo testers: builder.yml omits insecure-skip-checking" \
   grep --quiet --fixed-strings "insecure-skip-checking:" "${conf}"
-assert_not "no --local-repo: builder.yml omits force-fetch" \
+assert_not "--repo testers: builder.yml omits force-fetch" \
   grep --quiet --fixed-strings "force-fetch:" "${conf}"
 
 local_repo=1
 write_builder_conf "example-configs/kicksecure.yml"
-assert "--local-repo: builder.yml repoints to the org-ai-assisted fork" \
+assert "--repo local: builder.yml repoints to the org-ai-assisted fork" \
   grep --quiet --fixed-strings "url: https://github.com/org-ai-assisted/qubes-template-kicksecure" "${conf}"
-assert "--local-repo: builder.yml pins the fork branch ai" \
+assert "--repo local: builder.yml pins the fork branch ai" \
   grep --quiet --fixed-strings "branch: ai" "${conf}"
-assert "--local-repo: builder.yml skip-checks the fork component" \
+assert "--repo local: builder.yml skip-checks the fork component" \
   grep --quiet --fixed-strings "insecure-skip-checking:" "${conf}"
-assert "--local-repo: skip-checking names the component" \
+assert "--repo local: skip-checking names the component" \
   grep --quiet --fixed-strings -- "- template-kicksecure" "${conf}"
-## No force-fetch even WITH --local-repo: it re-clones the component during prep/build and wipes
+## No force-fetch even WITH --repo local: it re-clones the component during prep/build and wipes
 ## the injected repo. build() pre-removes the component dir instead (so the fork is still cloned
 ## fresh). CANARY: a reintroduced force-fetch would silently break the local-repo install.
-assert_not "--local-repo: builder.yml still omits force-fetch" \
+assert_not "--repo local: builder.yml still omits force-fetch" \
   grep --quiet --fixed-strings "force-fetch:" "${conf}"
 
 ## build_local_repo_conf emits a Trusted file:// stanza for the FLAVOR's own derivative, at the
@@ -363,6 +363,36 @@ assert "inject stages the derivative repo into the fetched content" \
   test -f "${inject_component_dir}/aptrepo/kicksecure/dists/local/Release"
 assert "inject writes local-repo.conf with a file:// stanza" \
   grep --quiet --fixed-strings "file:///mnt-local-repo/kicksecure" "${inject_component_dir}/local-repo.conf"
+
+## --- --repo is mandatory (no silent remote default) ---------------------------------------------
+## REGRESSION: a bare build (no --repo) must REFUSE, not silently default to the remote testers repo
+## -- the trap that shipped a template built from OUTDATED published packages. resolve_repo() is the
+## seam main() runs before any docker/git/root work; it returns 2 (main -> usage) on a missing or
+## unknown value, and maps local|testers onto the local_repo gate.
+norepo_rc=0
+(resolve_repo "") >/dev/null 2>&1 || norepo_rc=$?
+assert "no --repo: resolve_repo refuses (returns 2), never a silent default" test "${norepo_rc}" -eq 2
+norepo_msg="$(resolve_repo "" 2>&1)" || true
+case "${norepo_msg}" in
+*REQUIRED*)
+  check "no --repo: the error names --repo as REQUIRED" 0
+  ;;
+*)
+  printf '%s\n' "  got: ${norepo_msg}" >&2
+  check "no --repo: the error names --repo as REQUIRED" 1
+  ;;
+esac
+
+bogus_rc=0
+(resolve_repo bogus) >/dev/null 2>&1 || bogus_rc=$?
+assert "unknown --repo value: resolve_repo refuses (returns 2)" test "${bogus_rc}" -eq 2
+
+local_repo="SENTINEL"
+resolve_repo local
+assert "--repo local sets the local_repo gate" test "${local_repo}" = 1
+local_repo="SENTINEL"
+resolve_repo testers
+assert "--repo testers clears the local_repo gate" test -z "${local_repo}"
 
 printf '%s\n' "" "flavor_config_test: ${pass} pass, ${fail} fail"
 [ "${fail}" -eq 0 ]

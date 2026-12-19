@@ -79,12 +79,18 @@ flavor="kicksecure-18"
 stages="fetch prep build"
 dir="${HOME}/qubes-builderv2"
 
-## --local-repo: build against a LOCAL on-disk apt repo (locally-built packages not yet
-## uploaded to a remote repo) instead of the remote testers repo. Repoints the fetch at our
-## org-ai-assisted fork (carrying the local-repo.conf hook) and STAGES the repo into the fetched
-## template content: the executor copies it into the build cage, and the in-template hook
-## bind-mounts it into the chroot so apt installs from file:///mnt-local-repo (no container->host
-## networking, which a Qubes build qube blocks). Empty => off.
+## --repo (REQUIRED, no default): the apt source the template's derivative packages install from.
+## An explicit choice is mandatory so a build cannot SILENTLY fall back to a remote repo and ship
+## stale packages (a bare build that quietly pulled an outdated remote suite is exactly the trap
+## this closes). Values:
+##   local   -- a LOCAL on-disk apt repo of locally-built packages not yet uploaded. Repoints the
+##              fetch at our org-ai-assisted fork (carrying the local-repo.conf hook) and STAGES the
+##              repo into the fetched template content: the executor copies it into the build cage,
+##              and the in-template hook bind-mounts it into the chroot so apt installs from
+##              file:///mnt-local-repo (no container->host networking, which a Qubes build qube blocks).
+##   testers -- the remote deb.<derivative>.com testers suite (the template component's own default).
+## 'repo' is the raw selection; 'local_repo' is the derived gate (non-empty only for --repo local).
+repo=""
 local_repo=""
 local_repo_dir="/srv/derivative-maker/aptrepo_local"
 ## derivative-maker's local reprepro store publishes under this fixed codename (not a Debian
@@ -93,7 +99,7 @@ local_repo_dir="/srv/derivative-maker/aptrepo_local"
 readonly local_repo_codename="local"
 
 usage() {
-  printf '%s\n' "usage: ${me} [--flavor F] [--dir DIR] [--stages 'S..']
+  printf '%s\n' "usage: ${me} --repo local|testers [--flavor F] [--dir DIR] [--stages 'S..']
 
 Build a Qubes template on this Debian host via qubes-builderv2's docker executor.
 Pins org-ai-assisted/qubes-builderv2 @ ai.
@@ -101,9 +107,10 @@ Pins org-ai-assisted/qubes-builderv2 @ ai.
   --flavor   kicksecure-18 | whonix-gateway-18 | whonix-workstation-18 (default: ${flavor})
   --dir      qubes-builderv2 checkout directory (default: \${HOME}/qubes-builderv2)
   --stages   template stages to run (default: '${stages}')
-  --local-repo        build against a local apt repo instead of the remote testers repo,
-                      to test against locally-built packages not yet uploaded
-  --local-repo-dir D  local apt repo base, per-derivative subdirs (default: ${local_repo_dir})
+  --repo SRC          REQUIRED (no default): apt source for the template's packages -- 'local' or
+                      'testers'. local = a local on-disk repo of locally-built packages (see
+                      --local-repo-dir); testers = the remote testers suite (the component default)
+  --local-repo-dir D  local apt repo base for --repo local, per-derivative subdirs (default: ${local_repo_dir})
 
 Produces <dir>/artifacts/templates/rpm/qubes-template-<flavor>-*.noarch.rpm" >&2
   exit "${1:-2}"
@@ -448,6 +455,28 @@ report() {
   fi
 }
 
+## Resolve the mandatory --repo selection into the local_repo gate. Prints an error + returns 2 on
+## a missing/unknown value (main turns that into usage()). Pure except for the local_repo global, so
+## it is unit-testable without main's docker/git/root side-effects.
+resolve_repo() {
+  case "$1" in
+  local)
+    local_repo=1
+    ;;
+  testers)
+    local_repo=""
+    ;;
+  "")
+    printf '%s\n' "${me}: --repo is REQUIRED (local|testers) -- refusing to guess the package source" >&2
+    return 2
+    ;;
+  *)
+    printf '%s\n' "${me}: unknown --repo: $1 (supported: local|testers)" >&2
+    return 2
+    ;;
+  esac
+}
+
 main() {
   while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -463,9 +492,9 @@ main() {
       stages="$2"
       shift 2
       ;;
-    --local-repo)
-      local_repo=1
-      shift
+    --repo)
+      repo="$2"
+      shift 2
       ;;
     --local-repo-dir)
       local_repo_dir="$2"
@@ -491,6 +520,12 @@ main() {
 
   if [ "$#" -gt 0 ]; then
     printf '%s\n' "${me}: unexpected argument: $1" >&2
+    usage 2
+  fi
+
+  ## --repo is mandatory: force an explicit package source so a build can never silently default
+  ## to a remote repo and ship stale packages.
+  if ! resolve_repo "${repo}"; then
     usage 2
   fi
 
