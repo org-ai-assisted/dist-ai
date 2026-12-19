@@ -255,8 +255,22 @@ qit_graceful_poweroff() {
 ##   $1 account   $2 uid   $3 domain
 qit_confirm_domain_stopped() {
    local account="$1" uid="$2" domain="$3" state _
-   state=""
+   ## Fast path: a graceful poweroff usually already stopped it -- confirm without a destroy.
+   state="$("${SUDO:-sudo}" -u "${account}" -- env "XDG_RUNTIME_DIR=/run/user/${uid}" \
+      "${VIRSH:-virsh}" -c qemu:///session domstate "${domain}" 2>/dev/null)" || state="gone"
+   case "${state}" in
+      "shut off" | gone | "")
+         return 0
+         ;;
+   esac
+   ## Still running: destroy, settle, THEN re-sample. The sample MUST follow the destroy so the
+   ## LAST round's destroy is observed -- sampling at the top of the loop would miss a guest that
+   ## stops only on the final destroy and falsely report it still running (the verify would be
+   ## skipped on a guest that did stop).
    for _ in $(seq 1 "${QUBES_BOOT_DESTROY_RETRIES:-15}"); do
+      "${SUDO:-sudo}" -u "${account}" -- env "XDG_RUNTIME_DIR=/run/user/${uid}" \
+         "${VIRSH:-virsh}" -c qemu:///session destroy "${domain}" >/dev/null 2>&1 || true
+      "${SLEEP:-sleep}" 1
       state="$("${SUDO:-sudo}" -u "${account}" -- env "XDG_RUNTIME_DIR=/run/user/${uid}" \
          "${VIRSH:-virsh}" -c qemu:///session domstate "${domain}" 2>/dev/null)" || state="gone"
       case "${state}" in
@@ -264,9 +278,6 @@ qit_confirm_domain_stopped() {
             return 0
             ;;
       esac
-      "${SUDO:-sudo}" -u "${account}" -- env "XDG_RUNTIME_DIR=/run/user/${uid}" \
-         "${VIRSH:-virsh}" -c qemu:///session destroy "${domain}" >/dev/null 2>&1 || true
-      "${SLEEP:-sleep}" 1
    done
    printf '%s\n' "qit_confirm_domain_stopped: '${domain}' did not stop (domstate: ${state})" >&2
    return 1

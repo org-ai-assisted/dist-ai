@@ -173,7 +173,9 @@ td_dir="${work}/td"
 install -d -- "${td_dir}"
 cat > "${stub_dir}/mountpoint-clean" <<'EOF'
 #!/bin/bash
-exit 1
+## util-linux mountpoint(1): 32 = "not a mountpoint" (the real clean signal); teardown treats any
+## non-zero as unmounted. Use 32, not 1 (which is mountpoint's error code), so the stub is faithful.
+exit 32
 EOF
 cat > "${stub_dir}/mountpoint-dirty" <<'EOF'
 #!/bin/bash

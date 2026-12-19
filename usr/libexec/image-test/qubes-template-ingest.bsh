@@ -410,13 +410,17 @@ qubes_ingest_teardown() {
    if [ -n "${loop}" ]; then
       "${LOSETUP:-losetup}" -d "${loop}" 2>/dev/null || true
    fi
-   ## Confirm the unwind actually completed. A still-attached LOOP (it backs RAW) would make the
-   ## caller's qemu-img convert read an inconsistent backing file; the top MNT must be gone too.
+   ## Confirm the unwind completed; this rc GATES the caller's qemu-img convert. The authoritative
+   ## gate is the LOOP: it backs RAW, and a busy mount (an open fd/cwd) keeps it attached because
+   ## `losetup -d` then fails -- so a still-present loop means the image is NOT safe to convert.
+   ## A lazy `umount -l` detaches the mount NAME immediately even when the fs is still busy, so the
+   ## MNT probe below cannot observe such a busy mount; the loop probe is what catches it.
    rc=0
-   if "${MOUNTPOINT:-mountpoint}" -q "${mnt}" 2>/dev/null; then
+   if [ -n "${loop}" ] && "${LOSETUP:-losetup}" "${loop}" >/dev/null 2>&1; then
       rc=1
    fi
-   if [ -n "${loop}" ] && "${LOSETUP:-losetup}" "${loop}" >/dev/null 2>&1; then
+   ## Secondary belt: the top MNT must be gone (guards a non-lazy unmount failure).
+   if "${MOUNTPOINT:-mountpoint}" -q "${mnt}" 2>/dev/null; then
       rc=1
    fi
    return "${rc}"

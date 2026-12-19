@@ -160,5 +160,34 @@ SUDO="${rstub}/sudo-passthru" VIRSH="${rstub}/virsh-state" SLEEP="${rstub}/sleep
    qit_confirm_domain_stopped testuser 1000 dom-x >/dev/null 2>&1 || cds_off=$?
 assert "confirm_domain_stopped: a shut-off guest -> rc 0 (:289)" test "${cds_off}" -eq 0
 
+## REGRESSION (grok): the guest stops only on the FINAL destroy. The old loop sampled domstate at
+## the TOP (before that round's destroy), so the last destroy's effect was never observed and a
+## guest that DID stop was misreported as still-running (the offline verify wrongly skipped). The
+## sample must follow the destroy. Counting stub: 'running' until the 3rd destroy, then 'shut off'.
+cat > "${rstub}/virsh-transition" <<EOF
+#!/bin/bash
+cf="${work}/cds.destroys"
+for a in "\$@"; do
+   case "\${a}" in
+      destroy)
+         n="\$(cat "\${cf}" 2>/dev/null)"; [ -n "\${n}" ] || n=0
+         printf '%s' "\$(( n + 1 ))" > "\${cf}"; exit 0 ;;
+      domstate)
+         n="\$(cat "\${cf}" 2>/dev/null)"; [ -n "\${n}" ] || n=0
+         if [ "\${n}" -ge 3 ]; then printf '%s\n' "shut off"; else printf '%s\n' "running"; fi
+         exit 0 ;;
+   esac
+done
+exit 0
+EOF
+chmod +x "${rstub}/virsh-transition"
+printf '%s' 0 > "${work}/cds.destroys"
+cds_trans=0
+SUDO="${rstub}/sudo-passthru" VIRSH="${rstub}/virsh-transition" SLEEP="${rstub}/sleep-noop" \
+   QUBES_BOOT_DESTROY_RETRIES=3 \
+   qit_confirm_domain_stopped testuser 1000 dom-x >/dev/null 2>&1 || cds_trans=$?
+assert "confirm_domain_stopped: stops only on the FINAL destroy -> rc 0 (sample follows destroy)" \
+   test "${cds_trans}" -eq 0
+
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ] || exit 1
