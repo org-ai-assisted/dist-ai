@@ -590,7 +590,7 @@ main() {
    ## stale source silently is a source-integrity hole. See verify_submodules_at_pins.
    verify_submodules_at_pins || exit 2
    printf '%s\n' "${me}: tree status (expect empty):"
-   git status --porcelain=v1 | head
+   git status --porcelain=v1 | head || true
 
    ## --- build: DIRECT (no docker). NATIVE arch is a real image; a non-native --arch is a real
    ## cross-build here (non-CI). ---
