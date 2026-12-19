@@ -109,13 +109,21 @@ assert "verify: no sentinel (boot hung) -> rc 1" test "${rc}" = 1
 assert "verify: no sentinel report names the sentinel" \
    grep --quiet -- 'no QUBES_BOOTTEST_VERDICT sentinel' <(qubes_verdict_verify "${NOSENT}" 2>&1 || true)
 
+## systemcheck's real output is HTML-ish (<p>...), NOT '[ERROR] [systemcheck]'-prefixed -- the fence
+## block is what surfaces the full diagnostic. A keyword grep would miss these lines (the boot-2 blind
+## spot this fence closes), so the fixture wraps the real-shaped messages in the fence.
 SCFAIL="${work}/scfail.log"
 make_serial "${SCFAIL}" 'systemcheck=1 remount_secure=ok pam_namespace=ok' \
-   '[ERROR] [systemcheck] check_services: unit foo.service failed'
+   'QUBES_BOOTTEST_SYSTEMCHECK_OUTPUT_BEGIN' \
+   '<p>Qubes UpdatesProxy Status Files Check: Failed!</p>' \
+   '<p>check_services: unit foo.service failed</p>' \
+   'QUBES_BOOTTEST_SYSTEMCHECK_OUTPUT_END'
 rc=0; qubes_verdict_verify "${SCFAIL}" >/dev/null 2>&1 || rc=$?
 assert "verify: systemcheck!=0 -> rc 1" test "${rc}" = 1
-assert "verify: systemcheck failure surfaces the [ERROR] diagnostic" \
-   grep --quiet -- 'check_services: unit foo.service failed' <(qubes_verdict_verify "${SCFAIL}" 2>&1 || true)
+assert "verify: systemcheck failure surfaces the FULL fenced diagnostic (HTML-ish, not keyword-grep)" \
+   grep --quiet -- 'Qubes UpdatesProxy Status Files Check: Failed!' <(qubes_verdict_verify "${SCFAIL}" 2>&1 || true)
+assert "verify: fence markers themselves are NOT echoed into the diagnostic" \
+   test -z "$(qubes_verdict_verify "${SCFAIL}" 2>&1 | grep -- 'QUBES_BOOTTEST_SYSTEMCHECK_OUTPUT_BEGIN' || true)"
 
 ## remount-secure must be PROVEN ran: a non-ok value (incl. 'skipped' = condition did not hold) fails
 RSFAIL="${work}/rsfail.log"

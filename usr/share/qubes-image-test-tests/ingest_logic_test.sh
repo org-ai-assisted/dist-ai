@@ -167,6 +167,35 @@ assert "finalize: NO recursive chown (the run dir is not handed to the account -
    test -z "$(grep --fixed-strings -- 'recursive' "${work}/chown.args" || true)"
 assert "finalize: does NOT chown the run dir itself" \
    test -z "$(grep --extended-regexp -- "testuser:testuser ${fin_dir}\$" "${work}/chown.args" || true)"
+## --- qubes_ingest_inject_debs: fast-iteration local .deb injection (no full rebuild) ---
+inj_mnt="${work}/inj-mnt"
+install -d -- "${inj_mnt}/var/tmp"
+cat > "${stub_dir}/chroot-rec" <<EOF
+#!/bin/bash
+## Record args; also confirm the staged .deb is present INSIDE the rootfs when dpkg is invoked
+## (it must be copied in BEFORE the chroot dpkg runs, and \$1 is MNT).
+printf '%s\n' "\$*" >> "${work}/chroot.args"
+[ -f "\$1/var/tmp/qubes-ingest-inject/fix.deb" ] && printf 'STAGED_PRESENT\n' >> "${work}/chroot.args"
+EOF
+chmod +x "${stub_dir}/chroot-rec"
+true > "${work}/chroot.args"
+inj_rc=0
+CHROOT="${stub_dir}/chroot-rec" qubes_ingest_inject_debs "${inj_mnt}" || inj_rc=$?
+assert "inject_debs: empty list -> rc 0 (opt-in no-op)" test "${inj_rc}" -eq 0
+assert "inject_debs: empty list does NOT invoke chroot/dpkg" test ! -s "${work}/chroot.args"
+inj_deb="${work}/fix.deb"
+printf '%s\n' dummy-deb > "${inj_deb}"
+CHROOT="${stub_dir}/chroot-rec" qubes_ingest_inject_debs "${inj_mnt}" "${inj_deb}"
+assert "inject_debs: dpkg --install --force-downgrade the staged in-chroot path" \
+   grep --quiet --fixed-strings -- 'dpkg --install --force-downgrade /var/tmp/qubes-ingest-inject/fix.deb' "${work}/chroot.args"
+assert "inject_debs: the .deb is staged inside the rootfs at dpkg time" \
+   grep --quiet --fixed-strings -- 'STAGED_PRESENT' "${work}/chroot.args"
+assert "inject_debs: stage dir removed after install (does not ship in the booted image)" \
+   test ! -e "${inj_mnt}/var/tmp/qubes-ingest-inject"
+inj_miss=0
+CHROOT="${stub_dir}/chroot-rec" qubes_ingest_inject_debs "${inj_mnt}" "${work}/nope.deb" || inj_miss=$?
+assert "inject_debs: missing .deb -> rc 2 (fail loud, never silently skip)" test "${inj_miss}" -eq 2
+
 ## --- qubes_ingest_teardown: its RETURN CODE gates the raw->qcow2 convert ---
 ## REGRESSION: teardown used to `return 0` unconditionally, so a still-mounted MNT or a
 ## still-attached LOOP let the caller qemu-img convert a BUSY/inconsistent backing file. It must
@@ -245,6 +274,26 @@ PROC="${stub_dir}/empty-proc" FUSER=true \
    LOSETUP="${stub_dir}/losetup-flaky" SLEEP="${stub_dir}/sleep-noop" \
    qubes_ingest_teardown "${td_dir}" /dev/loop9 "" || td_retry=$?
 assert "teardown: retries loop detach through a transient EBUSY -> rc 0" test "${td_retry}" -eq 0
+
+## REGRESSION: a loop attached with -P leaves pN partition bdevs that a lingering udev/blkid probe
+## holds, keeping the loop EBUSY with NO fs holder + NO mount -- `losetup -d` alone loses that race
+## (the chroot-holder fix does not cover it). Teardown must `partx --delete` the partition bdevs
+## before each detach attempt. A recording stub proves the call happens.
+td_partx="${td_dir}/partx.calls"
+true > "${td_partx}"
+cat > "${stub_dir}/partx-rec" <<EOF
+#!/bin/bash
+printf '%s\n' "\$*" >> "${td_partx}"
+EOF
+chmod +x "${stub_dir}/partx-rec"
+PROC="${stub_dir}/empty-proc" FUSER=true \
+   LOSETUP_CTR="${td_dir}/losetup-px.ctr" LOSETUP_FLIP=3 \
+   MOUNTPOINT="${stub_dir}/mountpoint-clean" UMOUNT="${stub_dir}/umount-noop" \
+   LOSETUP="${stub_dir}/losetup-flaky" SLEEP="${stub_dir}/sleep-noop" \
+   PARTX="${stub_dir}/partx-rec" UDEVADM="${stub_dir}/udevadm" \
+   qubes_ingest_teardown "${td_dir}" /dev/loop9 "" || true
+assert "teardown: tears down partition bdevs (partx --delete LOOP) before detach" \
+   grep --quiet --fixed-strings -- '--delete /dev/loop9' "${td_partx}"
 
 ## --- qubes_ingest_kill_mnt_holders: remove fs holders so teardown is deterministic.
 ## REGRESSION: a dpkg trigger (man-db) / an apt-spawned gpg-agent kept the loop busy. The first fix
@@ -393,15 +442,29 @@ assert "verdict_script: runs it as the unprivileged guest user via su --login" \
    grep --quiet --fixed-strings -- 'su -l user -c "systemcheck ${sc_args}"' <<<"${vscript}"
 assert "verdict_script: does NOT use runuser -l (would skip pam_tmpdir -> check_tempdir fails)" \
    test -z "$(grep --fixed-strings -- 'runuser -l' <<<"${vscript}" || true)"
-## Checks skipped as inapplicable on a standalone non-Qubes --network none boot (per-check reasons in
-## the ingest lib): network-coupled, the self-referential check_system_ready, check_services_do (the
-## failed units are all environmental incl. our own oneshot), and the Qubes qubesdb checks
-## (check_qubes_network_interface + check_qubes_settings, both need a Qubes runtime/VM type).
+## systemcheck output under 'su -l' does not reliably reach serial; capture it to a file and echo the
+## full block via the script's OWN stdout so ONE boot shows every failing check (not one per boot).
+assert "verdict_script: captures systemcheck stdout+stderr to a persistent file" \
+   grep --quiet --extended-regexp -- 'su -l[^|]*systemcheck[^|]*" >"\$\{sc_log\}" 2>&1' <<<"${vscript}"
+assert "verdict_script: echoes the full captured output between fences (one-boot diagnostics)" \
+   grep --quiet --fixed-strings -- 'QUBES_BOOTTEST_SYSTEMCHECK_OUTPUT_BEGIN' <<<"${vscript}"
+## Checks skipped as environmental --network none / verdict-oneshot failures: network-coupled
+## checks, the self-referential check_system_ready, check_services_do (failed units all
+## environmental incl. our own oneshot), and check_qubes_update_proxy_reachability (needs the LIVE
+## Qubes UpdatesProxy -- the one template check the marker makes stricter, not greener).
 for sk in check_network_interfaces check_tor_bootstrap check_operating_system check_system_ready \
-          check_services_do check_qubes_network_interface check_qubes_settings check_tor_config \
-          check_tor_running check_control_port_filter_running check_qubes_update_proxy_daemon; do
-   assert "verdict_script: skips ${sk} (inapplicable on a standalone non-Qubes boot)" \
+          check_services_do check_qubes_update_proxy_reachability; do
+   assert "verdict_script: skips ${sk} (environmental --network none / oneshot failure)" \
       grep --quiet --fixed-strings -- "--skip ${sk}" <<<"${vscript}"
+done
+## The template-aware Qubes/tor checks are NOT skipped: the verdict script creates the TemplateVM
+## marker so each takes its own template short-circuit (truthful -- the image IS the template).
+assert "verdict_script: creates /run/qubes/this-is-templatevm (present as the template it is)" \
+   grep --quiet --fixed-strings -- 'touch -- /run/qubes/this-is-templatevm' <<<"${vscript}"
+for ns in check_tor_config check_tor_running check_control_port_filter_running \
+          check_qubes_update_proxy_daemon check_qubes_settings check_qubes_network_interface; do
+   assert "verdict_script: does NOT skip ${ns} (template marker short-circuits it, not --skip)" \
+      test -z "$(grep --fixed-strings -- "--skip ${ns}" <<<"${vscript}" || true)"
 done
 ## check_tempdir is a real hardening check (tmpdir polyinstantiation) -- it MUST pass, never be
 ## skipped; the verdict session is set up so $TMPDIR holds.

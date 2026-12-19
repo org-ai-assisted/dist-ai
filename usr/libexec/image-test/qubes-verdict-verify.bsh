@@ -86,9 +86,13 @@ qubes_verdict_verify() {
    if [ "${sc}" = 0 ]; then
       printf '%s\n' "PASS: systemcheck --cli exit 0 (every non-skipped check passed)"
    else
-      printf '%s\n' "FAIL: systemcheck --cli exit ${sc:-missing}; guest diagnostics:"
+      printf '%s\n' "FAIL: systemcheck --cli exit ${sc:-missing}; guest diagnostics (full systemcheck output):"
+      ## The in-guest script fences systemcheck's COMPLETE captured output; print that block verbatim.
+      ## systemcheck's messages are HTML-ish (<p>...), not '[ERROR] [systemcheck]'-prefixed, so a
+      ## keyword grep misses them -- the fence is the reliable, complete signal.
       qubes_verdict_strip_ansi < "${serial_log}" \
-         | grep --text --extended-regexp -- '^\[(ERROR|WARNING)\] \[systemcheck\]' | head -n 40 || true
+         | sed --quiet --expression='/QUBES_BOOTTEST_SYSTEMCHECK_OUTPUT_BEGIN/,/QUBES_BOOTTEST_SYSTEMCHECK_OUTPUT_END/p' \
+         | grep --text --invert-match -- 'QUBES_BOOTTEST_SYSTEMCHECK_OUTPUT_\(BEGIN\|END\)' | head -n 80 || true
       rc=1
    fi
    ## 'ok' = the unit's condition held AND it ran successfully. A bare Result=success is NOT enough:

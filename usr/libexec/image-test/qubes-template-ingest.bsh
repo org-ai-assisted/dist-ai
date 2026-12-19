@@ -376,6 +376,38 @@ qubes_ingest_install_kernel_grub() {
       --no-install-recommends install "${kpkgs[@]}"
 }
 
+## FAST ITERATION: install local .deb(s) into the mounted template rootfs before finalize, so a fixed
+## package (e.g. a systemcheck fix the template's upstream-pinned build lacks) can be boot-tested
+## WITHOUT a full template rebuild -- the qubes analogue of dm-upgrade-from-local-repository. Opt-in
+## (empty default = no change). The chroot + api fs from qubes_ingest_mount are still live here, and
+## it runs AFTER the kernel/grub install so dpkg's trigger/man-db runs behave as in a real upgrade.
+## dpkg --install (not apt): the injected package is an UPGRADE of one already present, deps
+## unchanged -- a dep change needs a real rebuild anyway, so no mirror resolution. --force-downgrade
+## lets a fork build whose version is <= the pinned one still apply. Injected files are removed after
+## so they never ship in the booted image. This tests a DELIBERATELY-modified template -- a real
+## green still needs a rebuilt template; this only shortens the fix->observe loop.
+##   $1 MNT   $2.. DEB paths (host-side, absolute, readable)
+qubes_ingest_inject_debs() {
+   local mnt="$1"
+   shift
+   [ "$#" -gt 0 ] || return 0
+   local stage_rel=/var/tmp/qubes-ingest-inject
+   mkdir --parents -- "${mnt}${stage_rel}"
+   local deb names=""
+   for deb in "$@"; do
+      if [ ! -f "${deb}" ]; then
+         printf '%s\n' "qubes_ingest_inject_debs: no such .deb: ${deb}" >&2
+         return 2
+      fi
+      cp -- "${deb}" "${mnt}${stage_rel}/"
+      names="${names} ${stage_rel}/$(basename -- "${deb}")"
+   done
+   # shellcheck disable=SC2086  ## names is an intentional space-split list of in-chroot paths
+   "${CHROOT:-chroot}" "${mnt}" env TMPDIR=/tmp DEBIAN_FRONTEND=noninteractive \
+      APT_LISTCHANGES_FRONTEND=none dpkg --install --force-downgrade ${names}
+   safe-rm --recursive --force -- "${mnt}${stage_rel}"
+}
+
 ## Generate grub.cfg (root=UUID) and install the bootloader core (coupling 3). BIOS writes core.img
 ## to the BIOS-boot partition on LOOP; UEFI installs removable to the ESP.
 ##   $1 MNT   $2 FIRMWARE bios|uefi   $3 LOOP
@@ -404,9 +436,17 @@ qubes_ingest_write_grub_snippets() {
 
 ## The guest account systemcheck runs AS (Kicksecure/Whonix default). Overridable.
 QUBES_INGEST_GUEST_USER="${QUBES_INGEST_GUEST_USER:-user}"
-## systemcheck checks that cannot pass in this standalone non-Qubes --network none headless boot,
-## skipped so the verdict is a clean systemcheck=0 on a healthy image (remount_secure + pam_namespace
-## are the HARD security proofs, verified separately below -- these skips do not touch them):
+## This image is a Qubes TEMPLATE booted standalone. The verdict script (below) creates
+## /run/qubes/this-is-templatevm -- exactly what qubes-core-agent sets on a real template boot -- so
+## systemcheck's template-aware checks take their correct early return: check_tor_config,
+## check_tor_running, check_control_port_filter_running, check_qubes_update_proxy_daemon,
+## check_qubes_settings and check_qubes_network_interface each short-circuit on that marker (a
+## template legitimately runs no tor/gateway services and has no qubesdb netvm/type). This is
+## TRUTHFUL -- the image IS the template -- not faking, so none of those six are skipped, and their
+## real template-aware path is exercised. (It replaces a journal/qubesdb guess with the checks' own
+## logic; do NOT fake the marker on a non-template image.)
+## The remaining skips are failures a --network none headless boot of the verdict oneshot cannot
+## avoid -- environmental, not image defects:
 ##   - check_network_interfaces / check_tor_bootstrap / check_operating_system: FALSELY fail with no
 ##     network (NIC presence, tor bootstrap, apt update/upgrade-sim).
 ##   - check_system_ready: self-referential -- runs INSIDE the verdict oneshot (a WantedBy=
@@ -417,23 +457,15 @@ QUBES_INGEST_GUEST_USER="${QUBES_INGEST_GUEST_USER:-user}"
 ##     itself (activating; same self-reference), Qubes integration units with no Qubes host
 ##     (qubes-input-sender-tablet@, sdwdate-gui-qubes-proxy-helper, qubes-notification-agent), and
 ##     pipewire (no audio, headless). remount-secure's own unit is proven separately, below.
-##   - check_qubes_network_interface: qubesdb-read fails (qubes-db masked; no Qubes runtime).
-##   - check_qubes_settings: reads the VM's Qubes type (NetVM/ProxyVM/TemplateVM) from qubesdb; with
-##     no Qubes runtime the type is empty, which the Whonix flavors report as a FAILURE
-##     ("VM Type is , but NetVM/ProxyVM/TemplateVM is expected"). Same no-runtime class as above
-##     (kicksecure only logs it as INFO, so skipping is a no-op there -- kept common, not per-flavor).
-##   - check_tor_config: `tor --verify-config` run as the unprivileged user (via su) cannot READ the
-##     debian-tor/root-owned Whonix torrc includes (tor-service-defaults-torrc.anondist, /etc/torrc.d/
-##     *.conf), so it reports "config file contains at least one error" -- a permission/context
-##     artifact of the standalone su-user check, NOT a template torrc defect (production tor reads
-##     them as its own service user). No-op on kicksecure (no tor), so kept common.
-##   - check_tor_running / check_control_port_filter_running / check_qubes_update_proxy_daemon: the
-##     Whonix tor-runtime chain. With --network none tor never bootstraps, so onion-grater (control
-##     port filter) and the Qubes torified UpdatesProxy that depend on it cannot run either. A live
-##     network is out of scope for a standalone template boot-test. All no-ops on kicksecure.
+##   - check_qubes_update_proxy_reachability: the ONE template-aware check the marker does NOT turn
+##     green -- WITH the marker set it curls the live Qubes UpdatesProxy and (template branch) treats
+##     an unreachable proxy as an ERROR. Standalone there is no sys-whonix / qubes-updates-proxy and
+##     no network, so it is never reachable. It needs live Qubes infra, not just template identity --
+##     same --network none class as check_tor_bootstrap. (Its sibling daemon/status-files/connectivity
+##     checks DO short-circuit correctly on the marker or on --leak-tests; only reachability curls.)
 ## check_tempdir is NOT skipped: pam_tmpdir's $TMPDIR is a real hardening feature that MUST hold in
 ## the systemcheck session -- the verdict invocation sets up that session so the check passes.
-QUBES_INGEST_VERDICT_SKIP_CHECKS="${QUBES_INGEST_VERDICT_SKIP_CHECKS:-check_network_interfaces check_tor_bootstrap check_operating_system check_system_ready check_services_do check_qubes_network_interface check_qubes_settings check_tor_config check_tor_running check_control_port_filter_running check_qubes_update_proxy_daemon}"
+QUBES_INGEST_VERDICT_SKIP_CHECKS="${QUBES_INGEST_VERDICT_SKIP_CHECKS:-check_network_interfaces check_tor_bootstrap check_operating_system check_system_ready check_services_do check_qubes_update_proxy_reachability}"
 ## Units EXPECTED to fail in this environment, handed to systemcheck's built-in CI allowlist
 ## (--ignore-failed-unit): the Qubes bind-dir /var mounts have no backing mount standalone, and tor
 ## cannot bootstrap with no network.
@@ -477,11 +509,25 @@ step() { printf 'QUBES_BOOTTEST_STEP %s\n' "\$*"; }
 ## systemcheck flags (expanded HERE at ingest time); re-split by the user's shell under runuser -c.
 sc_args="--cli${skipargs}${ignoreargs}"
 rc_sc=0
+## Present the image as the TemplateVM it IS: qubes-core-agent sets /run/qubes/this-is-templatevm on a
+## real template boot, and systemcheck's template-aware checks (tor config/running, control-port
+## filter, qubes updates-proxy, qubes settings, qubes network-interface) short-circuit on it -- the
+## correct behaviour for a template (no tor/gateway services, no qubesdb netvm). Truthful, not faking.
+mkdir --parents -- /run/qubes
+touch -- /run/qubes/this-is-templatevm
 ## Bound systemcheck: a wedged check must not swallow the verdict -- the sentinel below ALWAYS prints.
+## Capture its FULL stdout+stderr to a file: under 'su -l' systemcheck's own output does NOT reliably
+## reach the serial console, but this script's stdout does (the step() markers prove it). So the host
+## sees every failing check in ONE boot by having the script echo the captured log, not by relying on
+## systemcheck's own console writes. The file also persists for post-shutdown guestfish copy-out.
+sc_log=/var/log/qubes-boottest-systemcheck.log
 step "systemcheck start (timeout ${QUBES_INGEST_VERDICT_TIMEOUT}s)"
 timeout --signal=TERM --kill-after=15 ${QUBES_INGEST_VERDICT_TIMEOUT} \\
-   su -l ${QUBES_INGEST_GUEST_USER} -c "systemcheck \${sc_args}" || rc_sc=\$?
+   su -l ${QUBES_INGEST_GUEST_USER} -c "systemcheck \${sc_args}" >"\${sc_log}" 2>&1 || rc_sc=\$?
 step "systemcheck done rc=\${rc_sc}"
+printf 'QUBES_BOOTTEST_SYSTEMCHECK_OUTPUT_BEGIN\n'
+cat -- "\${sc_log}" 2>/dev/null || true
+printf '\nQUBES_BOOTTEST_SYSTEMCHECK_OUTPUT_END\n'
 ## remount-secure: a bare Result=success is NOT proof it RAN -- a failed ConditionKernelCommandLine
 ## (remountsecure=0) or an absent unit still shows Result=success. Require the condition to have held.
 ## Bound every systemd/journal query too: on a degraded boot they can block on a busy manager.
@@ -693,9 +739,15 @@ qubes_ingest_teardown() {
       "${UMOUNT:-umount}" -l "${mnt}" 2>/dev/null || true
    fi
    if [ -n "${loop}" ]; then
-      "${UDEVADM:-udevadm}" settle --timeout=10 2>/dev/null || true
       for _ in 1 2 3 4 5 6 7 8; do
          "${LOSETUP:-losetup}" "${loop}" >/dev/null 2>&1 || break
+         ## -P attached the pN partition bdevs; a lingering udev worker / blkid probe on one keeps the
+         ## loop EBUSY, so `losetup -d` alone loses the race (no fs holder, no mount -- the earlier
+         ## root-fix for chroot holders does not cover this). Settle pending uevents, tear the
+         ## partition bdevs down EXPLICITLY, THEN detach -- every pass, so a respawned probe cannot
+         ## wedge teardown and no step depends on being remembered.
+         "${UDEVADM:-udevadm}" settle --timeout=10 2>/dev/null || true
+         "${PARTX:-partx}" --delete "${loop}" 2>/dev/null || true
          "${LOSETUP:-losetup}" -d "${loop}" 2>/dev/null || true
          "${SLEEP:-sleep}" 2
       done

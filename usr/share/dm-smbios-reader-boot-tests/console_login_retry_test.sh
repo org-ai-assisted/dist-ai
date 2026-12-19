@@ -56,7 +56,7 @@ if [ "$2" = 'type-stdin' ]; then
    in="$(cat)"
    case "${in}" in
       *LOGINREADY*) n="$(cat -- "${DM_CLT_PROBES}")"; printf '%s\n' "$(( n + 1 ))" > "${DM_CLT_PROBES}" ;;
-      user) : > "${DM_CLT_ACCT}" ;;
+      user) n="$(cat -- "${DM_CLT_ACCT}" 2>/dev/null || echo 0)"; printf '%s\n' "$(( n + 1 ))" > "${DM_CLT_ACCT}" ;;
    esac
 fi
 exit 0
@@ -123,6 +123,10 @@ rc=0
 probe_count="$(cat -- "${probes}")"
 assert "retry: console_login reached a shell (rc 0) though login: never left the screen" test "${rc}" -eq 0
 assert "retry: the account was actually submitted" test -e "${acct}"
+## Single-submission: the account is typed in phase 2 ONCE; phase-3 retries re-fire only the PROBE,
+## never the account (resubmitting into a persistent prompt would pam_faillock-lock it). Canary-RED
+## against a resubmit-every-poll regression -- the probe-retry asserts alone pass such a regression.
+assert "retry: the account was submitted EXACTLY once (not per-poll)" test "$(cat -- "${acct}")" -eq 1
 assert "retry: the probe was re-fired after the first was lost (${probe_count} emissions)" test "${probe_count}" -ge 2
 
 ## ------------------------------------------------------------------------------------------------
@@ -204,6 +208,22 @@ gui_ocr() {
 rc=0
 ( console_login user ) >/dev/null 2>&1 || rc=$?
 assert "banner-prose: a 'Default password:' login banner above a passwordless prompt does NOT false-abort" test "${rc}" -eq 0
+
+## ------------------------------------------------------------------------------------------------
+## Scenario B5 -- an ALREADY-logged-in shell shows the post-login `Last login:` MOTD, which carries the
+## "login:" SUBSTRING but is NOT a fresh getty prompt. console_login must NOT mistake it for a prompt
+## and submit the account into that shell (grok/codex worst case: submits into a sysmaint shell -> the
+## release-check battery runs as the wrong role). Canary-RED against the pre-fix bare-substring match:
+## it set seen_login on the "login:" inside "Last login:" and submitted the account; the fix strips the
+## MOTD first, so phase 1 finds no real prompt, never submits, and times out fail-closed.
+reset_state
+gui_ocr() {
+   printf '%s\n' 'last login: sat dec 19 12:00:00 on tty1' 'user@host:~$'
+}
+rc=0
+( console_login user ) >/dev/null 2>&1 || rc=$?
+assert "last-login-motd: a 'Last login:' MOTD is NOT mistaken for a getty prompt (account never submitted)" test ! -e "${acct}"
+assert "last-login-motd: console_login dies FAIL_RC when no real login prompt ever appears" test "${rc}" -eq 5
 
 ## ------------------------------------------------------------------------------------------------
 ## Scenario B5 -- the banner prose "Default password: No password required." is the BOTTOM non-blank
@@ -306,6 +326,25 @@ gui_ocr() {
 rc=0
 ( console_login user ) >/dev/null 2>&1 || rc=$?
 assert "banner-split: an OCR-split 'Default password:' own-line banner does NOT false-abort a passwordless login" test "${rc}" -eq 0
+
+## ------------------------------------------------------------------------------------------------
+## Scenario B10 -- a REJECTED login whose rejection OCRs as the SPLIT "log in incorrect" (tesseract
+## splits "login"). console_login must abort fast, NOT keep retyping the probe to the deadline (which,
+## on a real account, would be pam_faillock lockout). Canary-RED against the single-space
+## `login[[:space:]]incorrect` match, which misses "log in incorrect".
+reset_state
+gui_ocr() {
+   if [ ! -e "${acct}" ]; then
+      printf '%s\n' 'localhost login:'
+   else
+      printf '%s\n' 'localhost login: user' 'log in incorrect'
+   fi
+}
+rc=0
+( console_login user ) >/dev/null 2>&1 || rc=$?
+probe_count="$(cat -- "${probes}")"
+assert "login-incorrect-split: aborts on OCR-split 'log in incorrect' (rc 5)" test "${rc}" -eq 5
+assert "login-incorrect-split: the probe is NOT retyped to the deadline (<=1 emission)" test "${probe_count}" -le 1
 
 [ "${fail}" -eq 0 ] || exit 1
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
