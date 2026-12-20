@@ -2328,7 +2328,7 @@ kvm_eject_iso() {
 ## MOK when --mok-enroll), then repoint the domain loader/nvram to the SB OVMF + that varstore and
 ## enable SB + SMM -- so the installed boot runs under ENFORCED Secure Boot with tirdad trusted.
 kvm_enroll_sb_varstore() {
-   local cache sb_vars der uuid
+   local cache sb_vars der uuid rewrite cur_xml sb_xml
    cache="${HOME}/.cache/dm-calamares-install"
    install -d -m 0700 -- "${cache}"
    sb_vars="${cache}/${vm}-sb-vars.fd"
@@ -2350,25 +2350,30 @@ kvm_enroll_sb_varstore() {
    ## This run now owns the varstore at "${sb_vars}" -- the exit trap may remove it on a non-kept
    ## failure (gated on this flag), so a failure BEFORE here never deletes a prior run's retained one.
    kvm_sb_vars_created="true"
-   ## SMM FIRST, and mandatory: libvirt validates loader.secure=yes requires smm=on AT defineXML, so
-   ## a separate SMM edit AFTER the loader repoint is rejected before it runs. Enabling SMM in its own
-   ## prior edit keeps that define valid (smm on, no secure loader yet).
-   "${VIRT_XML}" --connect "${LIBVIRT_DEFAULT_URI}" "${vm}" --edit --features smm=on \
-      || die "${FAIL_RC}" "virt-xml could not enable SMM (required before the Secure Boot loader repoint)"
-   ## KNOWN BLOCKER (ai-review, verified against libvirt 11.3.0 + virt-xml 5.0.0): once the install VM
-   ## has booted, libvirt firmware autoselection records TWO <firmware> features (enrolled-keys AND
-   ## secure-boot) in the inactive XML. virt-xml's firmware.featureN clearing cannot remove them
-   ## (ParserBoot child-list indexing leaves the secure-boot <feature> behind even clearing feature0+1),
-   ## so defineXML still rejects "cannot use feature-based firmware autoselection when firmware
-   ## autoselection is disabled". The repoint below clears only the firmware= attribute and is EXPECTED
-   ## TO FAIL on modern libvirt until the real fix lands.
-   ## TODO(kvm-sb-lane): define the efi-secureboot domain with an EXPLICIT loader/nvram at
-   ## kvm_build_install_domain (no feature autoselection), so here we only swap nvram -> MOK-enrolled +
-   ## loader.secure=yes and never need to clear a firmware-feature block. Part of the under-construction
-   ## KVM Secure Boot lane; the efi (non-SB) lane does not reach this path.
-   "${VIRT_XML}" --connect "${LIBVIRT_DEFAULT_URI}" "${vm}" --edit \
-      --boot "firmware=,loader=${OVMF_CODE_SB},loader.readonly=yes,loader.type=pflash,loader.secure=yes,nvram=${sb_vars}" \
-      || die "${FAIL_RC}" "virt-xml could not repoint the loader/nvram for Secure Boot"
+   ## Apply enforced Secure Boot to the installed boot via dumpxml -> rewrite <os> -> `virsh define`,
+   ## NOT `virt-xml --edit`: on libvirt 11.3.0 / virt-xml 5.0.0 the install VM's firmware autoselection
+   ## records enrolled-keys + secure-boot <firmware> features that virt-xml cannot clear (ParserBoot
+   ## child-list indexing), so an incremental loader repoint is rejected "cannot use feature-based
+   ## firmware autoselection when firmware autoselection is disabled". defineXML of a COMPLETE explicit
+   ## <os> (no feature block; explicit SB loader secure=yes + MOK nvram + mandatory smm) is normalized
+   ## and ACCEPTED. kvm-sb-os-rewrite is the single-source transform for that <os>.
+   rewrite="${lib_dir}/../libexec/image-test/kvm-sb-os-rewrite"
+   [ -x "${rewrite}" ] || rewrite='/usr/libexec/image-test/kvm-sb-os-rewrite'
+   cur_xml="$(mktemp --tmpdir "${vm}.sb-cur.XXXXXX.xml")"
+   sb_xml="$(mktemp --tmpdir "${vm}.sb-new.XXXXXX.xml")"
+   if ! virsh_session dumpxml "${vm}" > "${cur_xml}"; then
+      safe-rm --force -- "${cur_xml}" "${sb_xml}" 2>/dev/null || true
+      die "${FAIL_RC}" "kvm: could not dump the domain XML for the Secure Boot repoint"
+   fi
+   if ! "${rewrite}" "${OVMF_CODE_SB}" "${OVMF_VARS_SB}" "${sb_vars}" < "${cur_xml}" > "${sb_xml}"; then
+      safe-rm --force -- "${cur_xml}" "${sb_xml}" 2>/dev/null || true
+      die "${FAIL_RC}" "kvm: kvm-sb-os-rewrite failed to build the Secure Boot domain XML"
+   fi
+   if ! virsh_session define "${sb_xml}" >/dev/null; then
+      safe-rm --force -- "${cur_xml}" "${sb_xml}" 2>/dev/null || true
+      die "${FAIL_RC}" "kvm: virsh define of the Secure Boot domain XML failed"
+   fi
+   safe-rm --force -- "${cur_xml}" "${sb_xml}" 2>/dev/null || true
 }
 
 ## Prepare the powered-off domain for the installed boot: detach the ISO, and for efi-secureboot

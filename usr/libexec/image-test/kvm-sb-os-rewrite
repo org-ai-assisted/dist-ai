@@ -1,0 +1,74 @@
+#!/usr/bin/python3 -Bsu
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## Rewrite a libvirt domain's <os> for the installed efi-secureboot boot:
+##   * strip firmware autoselection -- the os firmware='efi' attribute AND the <firmware> feature
+##     block (enrolled-keys + secure-boot). On libvirt 11.3.0 / virt-xml 5.0.0 an incremental
+##     `virt-xml --edit --boot firmware=,loader=...` canNOT clear that feature block (ParserBoot
+##     child-list indexing leaves <feature name='secure-boot'> behind), so defineXML rejects the
+##     repoint "cannot use feature-based firmware autoselection when firmware autoselection is
+##     disabled". A COMPLETE explicit <os> submitted via `virsh define` is normalized + accepted.
+##   * set an EXPLICIT enforced Secure Boot loader (secure='yes') + the MOK-enrolled nvram.
+##   * ensure <features><smm state='on'/> -- libvirt validates loader.secure='yes' requires smm.
+## Reads the domain dumpxml on stdin, writes the rewritten XML to stdout (for `virsh define`).
+## Usage: kvm-sb-os-rewrite SB_LOADER_CODE SB_VARS_TEMPLATE SB_NVRAM_FILE < dumpxml > newxml
+
+import sys
+import xml.etree.ElementTree as ET
+
+
+def main():
+    if len(sys.argv) != 4:
+        sys.stderr.write(
+            "usage: kvm-sb-os-rewrite SB_LOADER_CODE SB_VARS_TEMPLATE SB_NVRAM_FILE\n"
+        )
+        return 2
+    sb_code, sb_vars_template, sb_nvram = sys.argv[1], sys.argv[2], sys.argv[3]
+
+    tree = ET.parse(sys.stdin)
+    root = tree.getroot()
+
+    os_el = root.find("os")
+    if os_el is None:
+        sys.stderr.write("kvm-sb-os-rewrite: no <os> element in the domain XML\n")
+        return 1
+
+    ## Drop firmware autoselection so defineXML honours the explicit loader below.
+    os_el.attrib.pop("firmware", None)
+    firmware_el = os_el.find("firmware")
+    if firmware_el is not None:
+        os_el.remove(firmware_el)
+
+    ## Explicit enforced Secure Boot loader.
+    loader = os_el.find("loader")
+    if loader is None:
+        loader = ET.SubElement(os_el, "loader")
+    loader.attrib = {"readonly": "yes", "secure": "yes", "type": "pflash"}
+    loader.text = sb_code
+
+    ## MOK-enrolled per-domain nvram (template kept so libvirt knows the source format).
+    nvram = os_el.find("nvram")
+    if nvram is None:
+        nvram = ET.SubElement(os_el, "nvram")
+    nvram.attrib = {"template": sb_vars_template}
+    nvram.text = sb_nvram
+
+    ## SMM is mandatory for a secure loader.
+    features = root.find("features")
+    if features is None:
+        features = ET.SubElement(root, "features")
+    smm = features.find("smm")
+    if smm is None:
+        smm = ET.SubElement(features, "smm")
+    smm.set("state", "on")
+
+    tree.write(sys.stdout.buffer)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
