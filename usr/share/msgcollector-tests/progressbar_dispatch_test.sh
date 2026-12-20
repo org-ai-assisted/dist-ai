@@ -86,12 +86,18 @@ fail() {
 ## ANCESTOR containing a '_' (e.g. TMPDIR=/x/pbdispatch_oops) would supply the first '_' instead and
 ## could COINCIDENTALLY reproduce 'pbdispatch', silently disabling the guard against the very bug it
 ## guards. So root the run dir at a '_'-free base: mktemp's default dir is '_'-free in a normal env;
-## if it is not, re-root under /dev/shm (tmpfs, always '_'-free) so the guard stays sound.
+## if it is not, re-root under a '_'-free base dir. Try several ('/dev/shm' can be absent or mode 000
+## under PrivateDevices / a --dev bwrap / a minimal chroot -- so do NOT hard-depend on it) and fail
+## loud if none is usable, rather than aborting unconditionally where one specific dir is missing.
 run_base="$(mktemp --directory)"
 case "${run_base}" in
    *_*)
       safe-rm --recursive --force -- "${run_base}"
-      run_base="$(mktemp --directory --tmpdir=/dev/shm)"
+      run_base=""
+      for _base in /tmp /dev/shm /var/tmp; do  ## style-ok: R-170 -- intentional '_'-free literal bases; ${TMP} is exactly what may carry a '_'
+         run_base="$( mktemp --directory --tmpdir="${_base}" 2>/dev/null )" && break
+      done
+      [ -n "${run_base}" ] || { printf '%s\n' "FATAL: no writable underscore-free temp base found" >&2; exit 1; }
       ;;
 esac
 XDG_RUNTIME_DIR="$(mktemp --directory -- "${run_base}/msgcollector_dispatch_XXXXXX")"

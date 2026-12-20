@@ -241,7 +241,12 @@ fi
 ## errored to stderr on 'abc' and '|| return 0' hid the exit 2.
 errL="${work}/errL"
 rcL=0
-mapfile -t badlim < <( casetimes_slowest "${work}" abc 2>"${errL}" ) || rcL=$?
+## Capture casetimes_slowest's REAL exit, same as Test 10: 'mapfile < <(cmd) || rcL=$?' records
+## MAPFILE's status (0 on a clean read), NOT the function's, so the 'rc 0' assertion below would be
+## vacuous (a regression returning non-zero on 'abc' would still pass). 'outL' is not a *.casetimes
+## name, so the harvest glob ignores it; it lives under work, read before any cleanup.
+casetimes_slowest "${work}" abc >"${work}/outL" 2>"${errL}" || rcL=$?
+mapfile -t badlim < "${work}/outL"
 if [ "${#badlim[@]}" -eq 0 ] && [ "${rcL}" -eq 0 ] && [ ! -s "${errL}" ]; then
    pass "non-numeric limit -> no rows, rc 0, no stderr"
 else

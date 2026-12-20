@@ -216,7 +216,10 @@ if [ -r "${ct6}" ]; then
    ## Field count MUST be exactly 2 ('<us>\t<label>'). A surviving TAB in the label splits off a 3rd
    ## field -- which the control-char check on field 2 ALONE cannot see (the tab becomes the field
    ## SEPARATOR, not a byte inside field 2). This guards the tab-fold specifically.
-   nf6="$( awk -F'\t' 'NR==1 {print NF}' "${ct6}" )"
+   ## Redirect stdin, do NOT pass "${ct6}" as an operand: awk reads an operand whose pre-'=' prefix
+   ## is a valid identifier as a VARIABLE ASSIGNMENT, so a '=' in the path (e.g. TMPDIR='a=b') would
+   ## make awk read stdin instead of the sink. '< "${ct6}"' matches the 'wc -l <"${ct6}"' above.
+   nf6="$( awk -F'\t' 'NR==1 {print NF}' < "${ct6}" )"
    if [ "${n6}" -eq 1 ] && [ "${nf6}" -eq 2 ] && [ "${us6}" != '999999999' ] \
       && [ "${ctl6}" -eq 0 ] && [ "${c1b6}" -eq 0 ]; then
       ok "label control chars (newline/tab/CR/ESC-CSI/UTF-8-C1-CSI) folded -> one clean 2-field record, no forged row or display"
