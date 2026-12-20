@@ -486,6 +486,12 @@ qit_boot() {
    ## console=ttyS0) is captured to ${serial_log}: the kernel/systemd boot log AND the in-guest
    ## end-of-boot verdict sentinel the VERIFY step reads. Its parent dir is TEST_USER-owned (above) so
    ## the unprivileged qemu process can create + write the file.
+   ## --network none is DELIBERATE, not a stopgap: NO gated verdict check needs the network (the
+   ## systemcheck network/tor/apt checks are --skip'd and tor@default is --ignore-failed-unit'd in
+   ## qubes-template-ingest.bsh), while real networking (passt) would only add nondeterminism -- mirror
+   ## / tor / dir-authority state reddening a HARD gate on the contended shared host -- plus outbound
+   ## attack surface from a freshly-built, not-yet-field-hardened image. Do NOT switch this to passt; if
+   ## network-dependent coverage is ever wanted, add a SEPARATE opt-in, non-gating Whonix-gateway lane.
    "${SUDO:-sudo}" -u "${test_user}" -- env "XDG_RUNTIME_DIR=/run/user/${uid}" \
       LIBVIRT_DEFAULT_URI=qemu:///session \
       "${VIRT_INSTALL:-virt-install}" --connect qemu:///session --import --name "${domain}" \
