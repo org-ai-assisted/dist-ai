@@ -1,0 +1,171 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## style-ok: R-003  ## 3-space indent to match the dm-release-run-tests siblings
+
+## vbox-mok-extract runs ELEVATED via privleap (root) on request files in the CALLER-OWNED req dir.
+## A request field read AS ROOT and then echoed back is a cross-privilege-boundary leak: a caller
+## could symlink 'disk' or 'format' at a root-only file (e.g. /etc/shadow) and read its content out
+## of a reject message. The fix: refuse a symlinked request file BEFORE reading it, require caller
+## ownership, and NEVER echo the raw disk/format content in any reject message.
+##
+## Canary (RED on the pre-fix code): 'format' as a symlink to a sentinel file was cat-ed (-f follows)
+## and the content echoed in "disk format '<content>' is not one of ..."; 'disk' likewise leaked via
+## "disk path '<content>' does not resolve". This drives the REAL vbox-mok-extract and asserts the
+## sentinel NEVER appears on stdout+stderr and a symlinked field is refused. The test runs
+## unprivileged (sentinel file is caller-readable), reproducing the leak SHAPE, not a real root read.
+## The passing inverse (a valid caller-owned 'format') proves the guard does not break the real path.
+
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+test_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
+
+subject="${VBOX_MOK_EXTRACT_BIN:-}"
+if [ -z "${subject}" ]; then
+   if [ -x "${test_dir}/../../libexec/image-test/vbox-mok-extract" ]; then
+      subject="${test_dir}/../../libexec/image-test/vbox-mok-extract"
+   else
+      subject='/usr/libexec/image-test/vbox-mok-extract'
+   fi
+fi
+[ -x "${subject}" ] || { printf '%s\n' "FATAL: vbox-mok-extract not found at ${subject}" >&2; exit 1; }
+
+work="$(mktemp --directory --tmpdir mok-extract-symlink-test.XXXXXX)"
+
+## The request dir is derived from the caller's passwd home (unspoofable PRIVLEAP_CALLER_UID), a
+## shared real-home slot. Refuse an occupied/symlinked slot so a concurrent real MOK request is
+## never clobbered; clean only files WE create.
+uid="$(id -u)"
+home="$(getent passwd "${uid}" | cut -d: -f6)"
+req="${home}/.cache/vbox-mok-extract"
+req_preexisted='true'
+[ -d "${req}" ] || req_preexisted='false'
+created='false'
+
+cleanup() {
+   if [ "${created}" = 'true' ]; then
+      safe-rm --force -- "${req}/disk" "${req}/passphrase" "${req}/format" "${req}/fakedisk" 2>/dev/null || true
+      if [ "${req_preexisted}" = 'false' ]; then
+         rmdir -- "${req}" 2>/dev/null || true
+      fi
+   fi
+   safe-rm --recursive --force -- "${work}"
+}
+trap cleanup EXIT
+
+[ -L "${req}" ] && { printf '%s\n' "FATAL: ${req} is a symlink; refusing" >&2; exit 1; }
+for leaf in disk passphrase format fakedisk; do
+   if [ -e "${req}/${leaf}" ] || [ -L "${req}/${leaf}" ]; then
+      printf '%s\n' "FATAL: ${req}/${leaf} exists; refusing to clobber a concurrent MOK request" >&2
+      exit 1
+   fi
+done
+mkdir --parents -- "${req}"
+created='true'
+
+failures=0
+check() {
+   if [ "$2" = 'true' ]; then
+      printf '%s\n' "ok: $1"
+   else
+      printf '%s\n' "FAIL: $1" >&2
+      failures=$((failures + 1))
+   fi
+}
+
+## A caller-owned sentinel "secret": stands in for a root-only file a caller might symlink a field
+## at. Unique token so a match cannot be coincidental.
+sentinel="LEAK_CANARY_$$_${RANDOM}_DO_NOT_ECHO"
+secret="${work}/secret"
+printf '%s\n' "${sentinel}" > "${secret}"
+
+## Stub extractor: only reached by the passing inverse (the reject cases die first). Emits a fixed
+## DER so "accepted" is observable as a clean stdout cert.
+der="${work}/cert.der"
+printf '%s' 'MIIBKgABAv9NT0tDRVJUQk9EWX8A' | base64 --decode > "${der}"
+stub="${work}/vbox-disk-extract-stub"
+cat > "${stub}" <<STUB
+#!/bin/bash
+dest=''
+while [ "\$#" -gt 0 ]; do
+   case "\$1" in
+      --dest) dest="\$2"; shift 2 ;;
+      *) shift ;;
+   esac
+done
+cp -- "${der}" "\${dest}"
+STUB
+chmod +x "${stub}"
+
+reset_req() { safe-rm --force -- "${req}/disk" "${req}/passphrase" "${req}/format" "${req}/fakedisk" 2>/dev/null || true; }
+
+## CASE 1 -- 'format' is a symlink to the sentinel: refuse, and never echo the content.
+reset_req
+printf '%s\n' "/nonexistent-disk" > "${req}/disk"
+printf '%s' 'irrelevant' > "${req}/passphrase"
+ln --symbolic -- "${secret}" "${req}/format"
+rc=0
+PRIVLEAP_CALLER_UID="${uid}" VBOX_DISK_EXTRACT="${stub}" "${subject}" > "${work}/o1" 2> "${work}/e1" || rc=$?
+check "symlinked 'format' is refused (nonzero exit)" "$([ "${rc}" -ne 0 ] && printf '%s' true || printf '%s' false)"
+check "sentinel from a symlinked 'format' never reaches stdout+stderr" \
+   "$(grep --quiet --text --no-filename -- "${sentinel}" "${work}/o1" "${work}/e1" && printf '%s' false || printf '%s' true)"
+
+## CASE 2 -- 'disk' is a symlink to the sentinel: refuse, and never echo the content.
+reset_req
+ln --symbolic -- "${secret}" "${req}/disk"
+printf '%s' 'irrelevant' > "${req}/passphrase"
+rc=0
+PRIVLEAP_CALLER_UID="${uid}" VBOX_DISK_EXTRACT="${stub}" "${subject}" > "${work}/o2" 2> "${work}/e2" || rc=$?
+check "symlinked 'disk' is refused (nonzero exit)" "$([ "${rc}" -ne 0 ] && printf '%s' true || printf '%s' false)"
+check "sentinel from a symlinked 'disk' never reaches stdout+stderr" \
+   "$(grep --quiet --text --no-filename -- "${sentinel}" "${work}/o2" "${work}/e2" && printf '%s' false || printf '%s' true)"
+
+## CASE 3 -- an UNSUPPORTED (regular, caller-owned) 'format' value is not echoed in the reject.
+reset_req
+printf '%s\n' "/nonexistent-disk" > "${req}/disk"
+printf '%s' 'irrelevant' > "${req}/passphrase"
+printf '%s\n' "${sentinel}" > "${req}/format"
+rc=0
+PRIVLEAP_CALLER_UID="${uid}" VBOX_DISK_EXTRACT="${stub}" "${subject}" > "${work}/o3" 2> "${work}/e3" || rc=$?
+check "unsupported 'format' is rejected (nonzero exit)" "$([ "${rc}" -ne 0 ] && printf '%s' true || printf '%s' false)"
+check "rejected 'format' content is not echoed in the message" \
+   "$(grep --quiet --text --no-filename -- "${sentinel}" "${work}/o3" "${work}/e3" && printf '%s' false || printf '%s' true)"
+
+## CASE 4 -- an unresolvable (regular, caller-owned) 'disk' path is not echoed in the reject.
+reset_req
+printf '%s\n' "/nonexistent/${sentinel}/path" > "${req}/disk"
+printf '%s' 'irrelevant' > "${req}/passphrase"
+rc=0
+PRIVLEAP_CALLER_UID="${uid}" VBOX_DISK_EXTRACT="${stub}" "${subject}" > "${work}/o4" 2> "${work}/e4" || rc=$?
+check "unresolvable 'disk' path is rejected (nonzero exit)" "$([ "${rc}" -ne 0 ] && printf '%s' true || printf '%s' false)"
+check "rejected 'disk' path content is not echoed in the message" \
+   "$(grep --quiet --text --no-filename -- "${sentinel}" "${work}/o4" "${work}/e4" && printf '%s' false || printf '%s' true)"
+
+## CASE 5 (passing inverse) -- a VALID caller-owned 'format' is accepted; the guard does not break
+## the real path. Stage a caller-owned disk the ownership gate accepts + the stub extractor.
+reset_req
+printf '%s' '' > "${req}/fakedisk"
+printf '%s\n' "${req}/fakedisk" > "${req}/disk"
+printf '%s' 'irrelevant' > "${req}/passphrase"
+printf '%s' 'qcow2' > "${req}/format"
+rc=0
+PRIVLEAP_CALLER_UID="${uid}" VBOX_DISK_EXTRACT="${stub}" "${subject}" > "${work}/o5" 2> "${work}/e5" || rc=$?
+check "valid caller-owned 'format' (qcow2) is accepted (exit 0)" "$([ "${rc}" -eq 0 ] && printf '%s' true || printf '%s' false)"
+check "accepted path streams EXACTLY the DER cert on stdout" \
+   "$(cmp --silent -- "${der}" "${work}/o5" && printf '%s' true || printf '%s' false)"
+
+if [ "${failures}" -ne 0 ]; then
+   printf '%s\n' "${failures} mok-extract-symlink assertion(s) failed" >&2
+   exit 1
+fi
+printf '%s\n' 'all mok-extract-symlink assertions passed'

@@ -51,6 +51,24 @@ cleanup() {
 }
 trap cleanup EXIT
 
+## A request field is handed to us in the CALLER-OWNED req_dir but processed AS ROOT. Any field
+## (or a symlink/hardlink planted in its place) MUST be a non-symlink regular file OWNED BY THE
+## CALLER before we read it -- else a caller could point a field at a root-only file (e.g.
+## /etc/shadow) whose content we would read as root. Refuse a symlink outright (no follow), then
+## require caller ownership (stat follows a hardlink to its real target owner). Paired with the
+## rule that NO field's content is ever echoed back, this keeps a root read off the caller's side
+## of the privilege boundary even under a TOCTOU swap.
+require_caller_owned() {
+   local f="$1" label="$2" owner
+   if [ -L "${f}" ]; then
+      die "refused: request '${label}' is a symlink" 2
+   fi
+   [ -f "${f}" ] || die "no request: '${label}' missing or not a regular file" 2
+   owner="$(stat --format='%u' -- "${f}")" || die "cannot stat request '${label}'" 2
+   [ "${owner}" = "${PRIVLEAP_CALLER_UID}" ] \
+      || die "refused: request '${label}' is owned by uid ${owner}, not the caller (uid ${PRIVLEAP_CALLER_UID})" 2
+}
+
 ## Caller identity comes from privleap, not from the request (unspoofable).
 [ -n "${PRIVLEAP_CALLER_UID:-}" ] \
    || die "no PRIVLEAP_CALLER_UID in environment -- must be invoked via privleap" 2
@@ -69,8 +87,8 @@ req_dir="${caller_home}/.cache/vbox-mok-extract"
 disk_file="${req_dir}/disk"
 pass_file="${req_dir}/passphrase"
 format_file="${req_dir}/format"
-[ -f "${disk_file}" ] || die "no request: '${disk_file}' does not exist" 2
-[ -f "${pass_file}" ] || die "no request: '${pass_file}' does not exist" 2
+require_caller_owned "${disk_file}" disk
+require_caller_owned "${pass_file}" passphrase
 
 disk="$(cat -- "${disk_file}")"
 [ -n "${disk}" ] || die "request disk path is empty" 2
@@ -79,22 +97,27 @@ disk="$(cat -- "${disk_file}")"
 ## request field: absent -> vdi (the VBox install disk, the only historical caller). The KVM install
 ## lane writes 'qcow2'. Validate against the extractor's supported set -- never pass an arbitrary
 ## string through (image-mount would reject it, but validate at the trust boundary regardless).
+## The reject message deliberately omits the value: it is caller-controlled content read as root,
+## so echoing it back is exactly the cross-boundary leak this field's guard exists to prevent.
 disk_format='vdi'
-if [ -f "${format_file}" ]; then
+if [ -e "${format_file}" ] || [ -L "${format_file}" ]; then
+   require_caller_owned "${format_file}" format
    disk_format="$(cat -- "${format_file}")"
    case "${disk_format}" in
       vdi|qcow2|vmdk|raw)
          : ## accepted -- a supported vbox-disk-extract format
          ;;
       *)
-         die "request disk format '${disk_format}' is not one of vdi|qcow2|vmdk|raw" 2
+         die "request disk format is not one of vdi|qcow2|vmdk|raw" 2
          ;;
    esac
 fi
 
 ## The disk (after realpath, so a symlink/hardlink cannot escape) MUST be OWNED by
 ## the caller -- a caller can read only a disk IT owns, never a root-owned/other-user one.
-disk_real="$(realpath -- "${disk}")" || die "disk path '${disk}' does not resolve" 2
+## No raw '${disk}' in the message: it is caller-controlled content read as root, so echoing it
+## on a resolve failure would leak the content of a file the caller pointed this field at.
+disk_real="$(realpath -- "${disk}" 2>/dev/null)" || die "request disk path does not resolve" 2
 [ -f "${disk_real}" ] || die "disk '${disk_real}' is not a regular file" 2
 disk_owner_uid="$(stat --format='%u' -- "${disk_real}")" \
    || die "cannot stat disk '${disk_real}'" 2
