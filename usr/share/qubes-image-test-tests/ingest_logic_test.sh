@@ -344,8 +344,12 @@ assert "provenance: a block per repo keyed by its basename (the chain = 2 deriva
    test "$(printf '%s' "${prov_json}" | grep --only-matching --fixed-strings '"derivative"' | wc --lines)" = 2
 assert "provenance: records the delivered name=version set (so a patched boot is not mis-attributed)" \
    grep --quiet --fixed-strings -- '"systemcheck=1.0-1"' <<< "${prov_json}"
-assert "provenance: carries the second repo's payload too (security-misc from the ks repo)" \
+assert "provenance: carries the FIRST repo's second package (security-misc from the ks repo)" \
    grep --quiet --fixed-strings -- '"security-misc=2.3-1"' <<< "${prov_json}"
+## The SECOND repo's OWN package must appear, or a regression emitting an empty pr_ws block (its
+## "derivative" entry + repoPath still present) slips past every other JSON assertion here.
+assert "provenance: carries the SECOND repo's payload (tb-updater from the ws repo)" \
+   grep --quiet --fixed-strings -- '"tb-updater=9"' <<< "${prov_json}"
 assert "provenance: records each repo's host repoPath" \
    grep --quiet --fixed-strings -- "\"repoPath\": \"${pr_ws}\"" <<< "${prov_json}"
 ## --specs: the flat force-reinstall set upgrade_from_local pins -- sorted, de-duplicated, name=version.

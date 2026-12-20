@@ -236,11 +236,18 @@ mk_run() {
 ## Write a minimal /proc/self/mountinfo-shape file at ${1}: each remaining arg is one mount point,
 ## placed in FIELD 5 exactly as given (so a test supplies the kernel octal-escaped form \040/\011/\012).
 mk_mountinfo() {
-   local out="$1" mp i=36 line
+   local out="$1" mp enc i=36 line
    shift
    true > "${out}"
    for mp in "$@"; do
-      line="${i} $((i - 1)) 0:32 / ${mp} rw,relatime shared:${i} - tmpfs tmpfs rw"
+      ## mountinfo field 5 is kernel-octal-escaped; encode as the kernel does so a run path with a
+      ## space/tab/newline/backslash (e.g. a TMPDIR with a space) is written the way the real reader
+      ## DECODES it -- else the reader splits the field and misses the mount. Backslash FIRST.
+      enc="${mp//\\/\\134}"
+      enc="${enc//$'\n'/\\012}"
+      enc="${enc//$'\t'/\\011}"
+      enc="${enc// /\\040}"
+      line="${i} $((i - 1)) 0:32 / ${enc} rw,relatime shared:${i} - tmpfs tmpfs rw"
       printf '%s\n' "${line}" >> "${out}"
       i="$((i + 1))"
    done
@@ -362,8 +369,7 @@ pr_nlm="${work}/nl"$'\n'"mnt"
 mk_run "${pr_nlm}/${nm}.1" "2026-07-20T00:00:00"
 mk_run "${pr_nlm}/${nm}.2" "2026-07-21T00:00:00"
 nlm_sub="${pr_nlm}/${nm}.1/ingest/mnt/srv/debian-mirror"
-nlm_esc="${nlm_sub//$'\n'/\\012}"
-mk_mountinfo "${work}/mi-nl" "${nlm_esc}"
+mk_mountinfo "${work}/mi-nl" "${nlm_sub}"
 QUBES_IMAGE_TEST_KEEP_RUNS=1 PROC_MOUNTINFO="${work}/mi-nl" qit_prune_old_runs "${pr_nlm}" "${nm}"
 assert "prune: a NEWLINE-path dir with a mount under it (mountinfo \\012) is NOT pruned" \
    test -d "${pr_nlm}/${nm}.1"

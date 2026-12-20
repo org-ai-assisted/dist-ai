@@ -78,11 +78,19 @@ def _sections(index_path):
             if name and version:
                 yield name, version
     except INDEX_ERRORS:
+        ## Corrupt / half-written index: yield nothing (best-effort); the temp file and handle are
+        ## released in `finally`, so a finished boot run is never aborted over a bad index.
         return
     finally:
         if handle is not None:
             handle.close()
         if tmp is not None:
+            ## Close the temp file object too (not only unlink the path): on an exception between its
+            ## creation and the explicit close above, the fd would otherwise leak until GC.
+            try:
+                tmp.close()
+            except OSError:
+                pass
             _unlink(tmp.name)
 
 

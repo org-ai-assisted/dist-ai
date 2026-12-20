@@ -47,9 +47,19 @@ qubes_verdict_line() {
    local serial_log="$1" tmp n_all n_clean
    [ -r "${serial_log}" ] || return 0
    tmp="$(mktemp)" || return 0
-   qubes_verdict_strip_ansi < "${serial_log}" \
-      | grep --text --extended-regexp -- "^${QUBES_VERDICT_SENTINEL} " \
-      | tail -n 1 > "${tmp}" 2>/dev/null || true
+   ## Pipeline in an `if` condition: errexit is suspended for it (so a write failure cannot abort the
+   ## caller) AND its exit status is inspected. Without pipefail the pipeline's status is tail's, so a
+   ## FAILED capture (e.g. ENOSPC on the tmpfs) is a nonzero exit here; grep-no-match leaves tail at 0
+   ## with an empty file (the normal "no verdict yet" case, handled by the byte-count path below).
+   if ! { qubes_verdict_strip_ansi < "${serial_log}" \
+            | grep --text --extended-regexp -- "^${QUBES_VERDICT_SENTINEL} " \
+            | tail -n 1 > "${tmp}" 2>/dev/null; }; then
+      ## tail could not write the sentinel -> a PARTIAL/absent capture. A truncated line's prefix has
+      ## no NUL, so the byte-count check would wrongly ACCEPT a verdict missing its trailing FAIL
+      ## fields as a PASS. Fail CLOSED: discard and emit nothing.
+      safe-rm --force -- "${tmp}"
+      return 0
+   fi
    ## Fail CLOSED on a NUL in the sentinel line. grep --text (needed so a stray binary byte ELSEWHERE
    ## in the serial log cannot suppress a legit match) forwards NUL bytes, and the caller's $() then
    ## DROPS them -- collapsing 'systemcheck=<NUL>0' to 'systemcheck=0', or hiding the FAIL fields after
