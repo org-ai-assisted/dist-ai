@@ -253,6 +253,20 @@ else
    fail "non-numeric limit mishandled: ${#badlim[@]} rows, rc=${rcL}, stderr='$( cat -- "${errL}" 2>/dev/null )'"
 fi
 
+## 13. An OVERSIZED all-digit limit (overflows bash int64) -> no rows, exit 0, NO stderr. CANARY:
+## reviewdrain reconcile -- the case guard admits an all-digit value, so a >18-digit limit reached
+## '[ "${limit}" -ge 1 ]', which on a wrapped/overflowed int errored to stderr (or wrong-branched),
+## and '|| return 0' masked it. The length bound rejects it as show-nothing before it reaches '['.
+errBig="${work}/errBig"
+rcBig=0
+casetimes_slowest "${work}" 99999999999999999999999999 >"${work}/outBig" 2>"${errBig}" || rcBig=$?
+mapfile -t biglim < "${work}/outBig"
+if [ "${#biglim[@]}" -eq 0 ] && [ "${rcBig}" -eq 0 ] && [ ! -s "${errBig}" ]; then
+   pass "oversized (int64-overflow) limit -> no rows, rc 0, no stderr"
+else
+   fail "oversized limit mishandled: ${#biglim[@]} rows, rc=${rcBig}, stderr='$( cat -- "${errBig}" 2>/dev/null )'"
+fi
+
 printf '%s\n' ""
 if [ "${failures}" -eq 0 ]; then
    printf '%s\n' "casetimes-lib-test: all checks passed"

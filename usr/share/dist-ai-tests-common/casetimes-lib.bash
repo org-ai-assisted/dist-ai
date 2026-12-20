@@ -55,6 +55,11 @@ casetimes_slowest() {
          return 0
          ;;
    esac
+   ## An all-digit value LONGER than 18 chars overflows bash's signed-64-bit arithmetic, so the
+   ## '[' below evaluates a wrapped (possibly negative) number -- defeating the "a bad value never
+   ## reaches '['" invariant above. A real case limit is tiny (at most the suite's case count), so a
+   ## >18-digit value is nonsense: treat it as show-nothing, keeping the guard's promise intact.
+   [ "${#limit}" -le 18 ] || return 0
    ## limit 0 == nothing too: the per-row cap below is a break tested AFTER the print, so without
    ## this a 0 limit would still emit the first row.
    [ "${limit}" -ge 1 ] || return 0
