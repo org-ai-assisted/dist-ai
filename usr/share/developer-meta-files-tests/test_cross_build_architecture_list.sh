@@ -184,6 +184,13 @@ if [ -r "${distributions_file}" ]; then
    if [ "${drift}" -eq 0 ]; then
       pass "both architecture lists are a subset of the reprepro accept-list (native within portable)"
    fi
+elif [ -n "${DERIVATIVE_MAKER_DIR:-}" ]; then
+   ## DERIVATIVE_MAKER_DIR was set EXPLICITLY, so THIS run IS the monorepo CI that owns the reprepro
+   ## drift check -- a missing distributions file is a BROKEN monorepo checkout, not a standalone run.
+   ## FATAL, never the NOTE below: that NOTE claims "the monorepo CI covers the drift", but the monorepo
+   ## CI is exactly this job, so skipping here would silently drop the check in the only place it runs.
+   printf '%s\n' "FATAL: DERIVATIVE_MAKER_DIR set but no reprepro distributions file at ${distributions_file} (broken monorepo checkout -- the drift check cannot run)" >&2
+   exit 1
 else
    printf '%s\n' "NOTE: reprepro drift guard skipped -- no monorepo aptrepo_remote at ${distributions_file} (standalone component run; the monorepo CI covers reprepro drift)" >&2
    [ "${drift}" -eq 0 ] \
