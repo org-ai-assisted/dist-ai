@@ -223,6 +223,37 @@ class TestEmitFailurePreservesClassification(LogCheckerHardeningBase):
                       f'ENOSPC, not be masked to head exit 1 (which last_boot tolerates '
                       f'as absent logs -> false clean scan):\n{proc.stdout}\n{proc.stderr}')
 
+    def test_truncation_with_emit_enospc_surfaces(self) -> None:
+        stubdir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, stubdir, ignore_errors=True)
+        ## Reader exits 0 but emits MORE than the cap (a genuine truncation). The capped
+        ## emit then hits ENOSPC. The truncation branch must NOT return a bare 0 (which
+        ## discards the emit failure): on a this_boot kernel read that would leave
+        ## kernel_rc=0 and service_scan_incomplete unset, so a dropped PRE-cap critical
+        ## line is reported only as "raise the cap". Must return the emit failure instead
+        ## (last_boot still carries truncation via its flag, so no regression there).
+        stub = os.path.join(stubdir, 'leaprun')
+        with open(stub, 'w', encoding='utf-8') as handle:
+            handle.write(
+                '#!/bin/bash\nprintf "k1\\nk2\\nBUG: paging\\npast-cap\\n"\nexit 0\n')
+        os.chmod(stub, 0o700)
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        body = (
+            f'export PATH={shlex.quote(stubdir)}:"${{PATH}}"\n'
+            + f'TMPDIR={shlex.quote(tmp)}\n'
+            ## cap 3 < 4 emitted lines -> truncation; emit to /dev/full -> ENOSPC.
+            + 'systemcheck_journal_max_lines=3\n'
+            + 'rc=0\n'
+            + 'read_journal_bounded read-journalctl-logs-last-boot > /dev/full || rc="${?}"\n'
+            + 'printf "RJB_RC=%s\\n" "${rc}"\n'
+        )
+        proc = self._run(body, ['/usr/share/qubes'])
+        self.assertNotIn('RJB_RC=0', proc.stdout.splitlines(),
+                         f'a cap truncation whose capped emit also failed (ENOSPC) must '
+                         f'return non-zero, not a bare 0 that masks the dropped pre-cap '
+                         f'lines into a "raise the cap" report:\n{proc.stdout}\n{proc.stderr}')
+
 
 if __name__ == '__main__':
     unittest.main()
