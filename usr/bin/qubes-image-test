@@ -40,6 +40,8 @@ export LC_ALL=C
 
 me="${0##*/}"
 SETUP_RC=2
+## A real boot failure (non-0, non-SETUP so qit_rc_worst scores it FAIL, never INCONCLUSIVE).
+BOOT_FAIL_RC=5
 
 ## Shared results-plane publisher + the two Qubes libs: resolve from the checkout (sibling
 ## ../libexec) or the installed path -- same source either way.
@@ -504,22 +506,31 @@ qit_boot() {
       --noautoconsole \
       || die "${SETUP_RC}" "virt-install --import failed for '${domain}'"
 
-   rc=0
+   ## OCR drives the screenshot capture loop (evidence into the shot dir) and is a best-effort signal of
+   ## the login milestone, but it is NOT the boot-reached gate: a screenshot + tesseract read is flaky,
+   ## so a good boot can miss 'login:' and be falsely failed. Capture OCR's rc for the record only.
+   local rc_ocr=0
    "${SUDO:-sudo}" -u "${test_user}" -- env "XDG_RUNTIME_DIR=/run/user/${uid}" \
       LIBVIRT_DEFAULT_URI=qemu:///session \
       "${kvm_boot_ocr}" --domain "${domain}" --shot-dir "${shot_dir}" \
-      --expect "login=$(qit_boot_marker)" --timeout "${timeout}" || rc=$?
+      --expect "login=$(qit_boot_marker)" --timeout "${timeout}" || rc_ocr=$?
 
-   ## The login milestone (OCR) fires at ~multi-user.target; the verdict oneshot runs just after and
-   ## systemcheck takes a few seconds, so after a clean boot WAIT (bounded) for the sentinel to land
-   ## on the serial log before powering off -- else the verdict would race the shutdown.
-   ## Wait generously (~4x the in-guest 135s TERM+kill bound): on a SHARED, contended host the guest
-   ## runs in wall-slow motion, so a tight wait races the in-guest timeout and reports a false no-verdict.
-   if [ "${rc}" -eq 0 ]; then
-      qit_wait_for_verdict "${serial_log}" "${QUBES_BOOT_VERDICT_WAIT:-600}"
+   ## ANCHOR boot-reached on the serial verdict SENTINEL, not OCR. The sentinel is deterministic: it
+   ## lands only after the guest reached the end-of-boot verdict oneshot (~just after multi-user.target),
+   ## so its presence proves a full boot regardless of what OCR saw, and its absence is a real boot
+   ## failure (hung before the verdict). Wait generously (~4x the in-guest 135s TERM+kill bound): on a
+   ## SHARED, contended host the guest runs wall-slow, so a tight wait races the in-guest timeout.
+   rc=0
+   if qit_wait_for_verdict "${serial_log}" "${QUBES_BOOT_VERDICT_WAIT:-600}"; then
+      [ "${rc_ocr}" -eq 0 ] \
+         || printf '%s\n' "${me}: NOTE: OCR login marker unmatched (kvm-boot-ocr rc=${rc_ocr}), but the serial verdict sentinel landed -- anchoring on the sentinel; OCR shots are evidence-only." >&2
+   else
+      printf '%s\n' "${me}: FAIL: no verdict sentinel on serial within ${QUBES_BOOT_VERDICT_WAIT:-600}s -- the guest hung before the end-of-boot verdict (OCR rc=${rc_ocr})." >&2
+      rc="${BOOT_FAIL_RC}"
    fi
 
-   ## Only a clean boot earns a graceful flush; a failed/timed-out boot goes straight to destroy.
+   ## Only a boot that produced the verdict earns a graceful flush; one that never did goes straight to
+   ## destroy (nothing to flush, and it would only burn the shutdown wait).
    if [ "${rc}" -eq 0 ]; then
       qit_graceful_poweroff "${test_user}" "${domain}" "${uid}" "${QUBES_BOOT_SHUTDOWN_WAIT:-120}"
    fi

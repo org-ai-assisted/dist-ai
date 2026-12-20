@@ -428,5 +428,45 @@ QUBES_IMAGE_TEST_KEEP_RUNS=1 qit_prune_old_runs "${pr_sp}" "${nm}"
 assert "prune: a trailing-space run dir is removed as the EXACT path (IFS= on read)" \
    test ! -d "${pr_sp}/${sp_dir}"
 
+## --- qit_boot: boot-reached ANCHORS on the serial verdict SENTINEL, not OCR (#31) ---
+## OCR (kvm-boot-ocr) is a flaky screenshot+tesseract read; the AUTHORITATIVE boot-reached signal is the
+## verdict sentinel landing on the serial log. So a boot whose OCR MISSED 'login:' but whose sentinel
+## landed must PASS, and one whose OCR PASSED but produced NO sentinel must FAIL -- both FLIP vs the old
+## OCR-gated behaviour. Stubs: virt-install (no-op), kvm-boot-ocr (seeds the serial log per env + exits
+## a chosen rc), and the shared sudo/virsh/sleep stubs; the REAL current user avoids stubbing `id -u`.
+bstub="${work}/bbin"
+install -d -- "${bstub}"
+printf '%s\n' '#!/bin/bash' 'exit 0' > "${bstub}/virt-install"
+cat > "${bstub}/kvm-boot-ocr" <<'EOF'
+#!/bin/bash
+## Stand in for the screenshot/OCR driver: optionally write the sentinel the real guest's serial would
+## carry, then exit the chosen OCR rc. QIT_TEST_SERIAL is the run's serial-log path (what qit_boot reads).
+if [ "${QIT_TEST_EMIT_SENTINEL:-0}" = 1 ]; then
+   printf 'QUBES_BOOTTEST_VERDICT systemcheck=0 remount_secure=ok failed_units=none\n' > "${QIT_TEST_SERIAL}"
+fi
+exit "${QIT_TEST_OCR_RC:-0}"
+EOF
+chmod +x "${bstub}/virt-install" "${bstub}/kvm-boot-ocr"
+
+me_user="$(id -un)"
+run_qit_boot() {   ## $1 emit-sentinel(0|1)  $2 ocr-rc ; echoes qit_boot's rc
+   local sdir slog rc=0
+   sdir="$(mktemp --directory -- "${work}/sd.XXXXXX")"
+   slog="$(mktemp --dry-run -- "${work}/serial.XXXXXX")"
+   kvm_boot_ocr="${bstub}/kvm-boot-ocr" \
+   SUDO="${rstub}/sudo-passthru" VIRT_INSTALL="${bstub}/virt-install" \
+   VIRSH="${rstub}/virsh-state" SLEEP="${rstub}/sleep-noop" QIT_FAKE_STATE="shut off" \
+   QUBES_BOOT_VERDICT_WAIT=3 QUBES_BOOT_SHUTDOWN_WAIT=1 QUBES_BOOT_DESTROY_RETRIES=2 \
+   QIT_TEST_EMIT_SENTINEL="$1" QIT_TEST_OCR_RC="$2" QIT_TEST_SERIAL="${slog}" \
+      qit_boot /dev/null "${me_user}" dom-anchor "${sdir}" 60 bios "${slog}" >/dev/null 2>&1 || rc=$?
+   printf '%s\n' "${rc}"
+}
+assert "qit_boot: OCR missed login but the sentinel landed -> PASS (anchored on the sentinel)" \
+   test "$(run_qit_boot 1 5)" = 0
+assert "qit_boot: OCR passed but NO sentinel landed -> FAIL (boot hung before the verdict)" \
+   test "$(run_qit_boot 0 0)" = "${BOOT_FAIL_RC}"
+assert "qit_boot: OCR passed AND the sentinel landed -> PASS" \
+   test "$(run_qit_boot 1 0)" = 0
+
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ] || exit 1
