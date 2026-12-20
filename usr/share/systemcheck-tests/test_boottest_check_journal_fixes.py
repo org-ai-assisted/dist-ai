@@ -734,10 +734,25 @@ class TestReadJournalBoundedPropagatesError(SystemcheckTestBase):
                          'RC=3 TRUNC=0')
 
     def test_exact_cap_complete_not_truncated(self) -> None:
-        ## A reader that emits EXACTLY max lines then reaches EOF (rc 0) is a COMPLETE
-        ## read, NOT truncated -- the off-by-one a line-count-only check gets wrong
-        ## (output has max lines either way). Distinguished here by the EOF rc 0.
+        ## A reader that emits EXACTLY max lines then reaches EOF is a COMPLETE read,
+        ## NOT truncated -- reading one past the cap (got == max, not > max) decides
+        ## this, where a bare line-count-at-cap would false-flag.
         self.assertEqual(self._read_rc("seq 1 5", max_lines='5'), 'RC=0 TRUNC=0')
+
+    def test_cap_hit_single_flush_exit0_truncated(self) -> None:
+        ## A reader whose entire (> cap) output lands in ONE pipe write exits 0
+        ## BEFORE head closes the pipe, so PIPESTATUS[0]==0 -- yet the stream WAS
+        ## cut off at the cap. Truncation must be decided by count (got > max), not
+        ## exit code, or this silent false-clean regresses. Fails exit-code-only.
+        self.assertEqual(self._read_rc("seq 1 100", max_lines='5'), 'RC=0 TRUNC=1')
+
+    def test_stderr_not_counted_short_error_propagates(self) -> None:
+        ## A short read that FAILED must propagate even if its stderr is voluminous:
+        ## stderr must not be merged into the counted stream (it would inflate the
+        ## count to the cap and mask the failure as a clean cap-hit). stdout is 2
+        ## lines (< cap 3) so it is a short read -> rc 2 propagates, not truncated.
+        body = "printf 'a\\nb\\n' ; printf 'e1\\ne2\\ne3\\n' >&2 ; exit 2"
+        self.assertEqual(self._read_rc(body, max_lines='3'), 'RC=2 TRUNC=0')
 
 
 class TestCheckCriticalLogsTruncationSurfaced(SystemcheckTestBase):
