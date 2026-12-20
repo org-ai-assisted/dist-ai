@@ -187,10 +187,13 @@ def run():
             raised = ''
             try:
                 _assets_failures(check_site, root)
+            except UnicodeDecodeError as exc:
+                # UnicodeDecodeError is a ValueError SUBCLASS, so it must be caught FIRST or the
+                # broader `except ValueError` below subsumes it (unreachable). A RAW decode error
+                # leaking here is the bug under test: the guard must re-raise a clean ValueError.
+                raised = 'WRONG-EXCEPTION:UnicodeDecodeError: %s' % exc
             except ValueError as exc:
                 raised = str(exc)
-            except UnicodeDecodeError as exc:
-                raised = 'WRONG-EXCEPTION:UnicodeDecodeError: %s' % exc
             check('non-UTF-8 subdir name raises ValueError (checked, not files-only-skipped)',
                   raised.startswith('invalid non-UTF-8 name'), repr(raised))
             check('the abort diagnostic does not itself crash on a mixed valid+invalid name',
