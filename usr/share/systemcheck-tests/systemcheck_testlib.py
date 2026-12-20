@@ -1121,6 +1121,17 @@ class LogCheckerHardeningBase(SystemcheckTestBase):
         ## production. Verify source-ability first: an unguarded log-checker would
         ## run the whole tool on `source`, so refuse it rather than run it here.
         _assert_source_able(self._log_checker())
+        ## log-checker functions write scratch under ${TMPDIR} (prep_temp_dir sets a
+        ## validated 0700 dir in production, keeping journal content off a predictable
+        ## path). A body sourced HERE runs without prep_temp_dir, and a CI runner has
+        ## no ambient TMPDIR, so the capped journal read nounset-aborts (RC=1, no
+        ## output). Give every body a private 0700 TMPDIR by default -- mkdtemp is
+        ## 0700, and --bind / / keeps it writable on the bwrap path too. A body may
+        ## still set its own TMPDIR to override. Without this default a TMPDIR-using
+        ## case passes on a dev host (ambient TMPDIR) yet fails on CI -- the trap that
+        ## bit test_log_checker_journal_bound.
+        tmpdir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmpdir, ignore_errors=True)
         script = (
             f'source {shlex.quote(self._log_checker())}\n'
             ## Match the executed script's own options so the function runs as in
@@ -1130,6 +1141,7 @@ class LogCheckerHardeningBase(SystemcheckTestBase):
             'set -o errexit\n'
             'set -o nounset\n'
             'set -o pipefail\n'
+            f'export TMPDIR={shlex.quote(tmpdir)}\n'
             f'{body}'
         )
         cmd = self._wrap(['bash', '-c', script], tmpfs_dirs)
