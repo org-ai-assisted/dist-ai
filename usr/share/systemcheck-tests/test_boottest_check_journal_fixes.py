@@ -777,20 +777,34 @@ class TestReadJournalBoundedPropagatesError(SystemcheckTestBase):
         body = "printf 'l1\\nl2\\nl3\\nBUG past cap no newline'"
         self.assertEqual(self._read_rc(body, max_lines='3'), 'RC=0 TRUNC=1')
 
-    def test_reader_stderr_discarded_not_scanned(self) -> None:
-        ## A cap-hit makes the Python privleap reader raise BrokenPipeError; its
-        ## traceback on STDERR must be DISCARDED, never routed into the scanned stream
-        ## (where 'BrokenPipeError' matches the error search pattern -> a false-positive
-        ## warning on every busy-host cap-hit). stdout IS emitted. RED if stderr is
-        ## routed into the output (merged via 2>&1, or emitted from a separate buffer).
-        body = ("printf 'journal content line\\n' ; "
-                "printf 'Traceback (most recent call last):\\n"
-                "BrokenPipeError: broken pipe\\n' >&2")
-        out = self._read_output(body)
-        self.assertIn('journal content line', out)
+    def test_cap_hit_stderr_discarded_not_scanned(self) -> None:
+        ## A cap-hit cuts off the Python privleap reader at the pipe -> it raises
+        ## BrokenPipeError on STDERR. On a CAP-HIT that stderr is expected noise and
+        ## must be DISCARDED, never routed into the scanned stream (where
+        ## 'BrokenPipeError' matches the error search pattern -> a false-positive
+        ## warning on every busy-host run). The capped stdout IS emitted. RED on a
+        ## design that emits the reader's stderr unconditionally.
+        body = ("trap '' PIPE ; while printf 'journal line\\n'; do : ; done ; "
+                "printf 'BrokenPipeError: broken pipe\\n' >&2 ; exit 1")
+        out = self._read_output(body, max_lines='5')
+        self.assertIn('journal line', out)
         self.assertNotIn('BrokenPipeError', out,
-                         'reader stderr (cap-hit BrokenPipeError noise) must be discarded, '
-                         'not scanned')
+                         'cap-hit BrokenPipeError noise must be discarded, not scanned')
+
+    def test_noncap_reader_stderr_emitted_and_scanned(self) -> None:
+        ## A read that reaches EOF WITHIN the cap is NOT a cap-hit, so its stderr is a
+        ## GENUINE journalctl diagnostic (here: a skipped/symlink-looped journal file
+        ## that journalctl ignores and still exits 0 -- the exit code gives NO signal).
+        ## It must be EMITTED through the scan path so the error is reported. RED on a
+        ## design that discards the reader's stderr (the diagnostic vanishes silently).
+        body = ("printf 'clean journal line\\n' ; "
+                "printf 'An error was encountered while opening journal file, "
+                "ignoring file: Too many levels of symbolic links\\n' >&2")
+        out = self._read_output(body)
+        self.assertIn('clean journal line', out)
+        self.assertIn('ignoring file', out,
+                      'a genuine non-cap-hit journalctl stderr diagnostic must be '
+                      'emitted into the scanned stream, not discarded')
 
     def test_stderr_not_counted_short_error_propagates(self) -> None:
         ## A short read that FAILED must propagate even when its stderr is voluminous:
