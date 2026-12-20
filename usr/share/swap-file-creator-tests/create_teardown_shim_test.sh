@@ -311,7 +311,22 @@ TRACE="${trace}" FAKE_FSTYPE=ext4 FAKE_SWAPON_LIST="" FAKE_SWAPON_SHOW="${SWAPFI
    DRIVE_SWAPFILE="${SWAPFILE}" DRIVE_SIZE_MB="" DRIVE_HIBERNATION=true DRIVE_DO_PRE_CHECK=false \
    PATH="${bindir}:${PATH}" \
    bash "${drive}" start >/dev/null 2>&1 || rc=$?
+check "(HIB) do_start succeeds (HIBERNATION=true)"             "${rc}" "0"
 check "(HIB) HIBERNATION=true passed as 'yes' (translated)"    "$(traced '^calculate-swap-size .* yes$' && printf '%s' y || printf '%s' n)" "y"
+
+## An INVALID HIBERNATION (typo/empty/numeric) must NOT be silently coerced to 'no' (that would
+## size the swap wrong and hide the misconfig); it is passed through unchanged so the REAL
+## calculate-swap-size rejects it (exit 1 -> service fails loudly). The recorder stub exits 0, so
+## here we assert only the PASS-THROUGH of the raw value, never a coercion to no/yes.
+trace="${work}/trace-hib-bad"
+true > "${trace}"
+rc=0
+TRACE="${trace}" FAKE_FSTYPE=ext4 FAKE_SWAPON_LIST="" FAKE_SWAPON_SHOW="${SWAPFILE} 1024M" \
+   DRIVE_SWAPFILE="${SWAPFILE}" DRIVE_SIZE_MB="" DRIVE_HIBERNATION=treu DRIVE_DO_PRE_CHECK=false \
+   PATH="${bindir}:${PATH}" \
+   bash "${drive}" start >/dev/null 2>&1 || rc=$?
+check "(HIB) invalid HIBERNATION passed through unchanged"     "$(traced '^calculate-swap-size .* treu$' && printf '%s' y || printf '%s' n)" "y"
+check "(HIB) invalid HIBERNATION NOT coerced to yes/no"        "$(traced '^calculate-swap-size .* \(yes\|no\)$' && printf '%s' y || printf '%s' n)" "n"
 
 ## --- (B) btrfs allocator branch; size passed in BYTES, never rounded to 0G ---
 trace="${work}/trace-b"
