@@ -300,11 +300,16 @@ run_battery() {
    local entry num reason
    # shellcheck disable=SC2034  ## read by run_release_check_battery in the sourced release-checks.bsh
    for entry in "${skips[@]}"; do
-      ## Canonicalize the NUM to its integer value: run_release_check_battery looks up
-      ## RELEASE_CHECK_SKIP_REASON by the canonical RELEASE_CHECK_ORDER index (e.g. 3), so a zero-padded
-      ## '03' would store under key '03' and the skip would silently NOT apply (the check runs anyway).
-      ## 10# forces base-10 so '08'/'09' do not error as invalid octal. Arg-parse already rejects non-digits.
-      num=$(( 10#${entry%%:*} ))
+      ## Canonicalize the NUM: run_release_check_battery looks up RELEASE_CHECK_SKIP_REASON (an
+      ## ASSOCIATIVE array -- string keys) by the canonical RELEASE_CHECK_ORDER index (e.g. 3), so a
+      ## zero-padded '03' would store under key '03' and the skip would silently NOT apply.
+      ## Strip leading zeros TEXTUALLY, NOT via '$(( 10#.. ))': an absurd all-digit NUM that passed
+      ## arg-parse (e.g. 18446744073709551626) OVERFLOWS bash int64 and would alias onto an unrelated
+      ## check index (-> 10); a textual strip keeps it a distinct string key that matches no real index.
+      ## Preserve a single '0' for an all-zero input. Arg-parse already rejects non-digits.
+      num="${entry%%:*}"
+      num="${num#"${num%%[!0]*}"}"
+      [ -n "${num}" ] || num=0
       reason="${entry#*:}"
       RELEASE_CHECK_SKIP_REASON["${num}"]="${reason}"
    done

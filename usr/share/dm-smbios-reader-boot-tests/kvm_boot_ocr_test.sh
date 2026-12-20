@@ -403,6 +403,24 @@ assert "zero-padded --battery-skip routes the check (rc 0: '010' canonicalized t
 assert "zero-padded skip actually routed check 10 (no check-10 frame -- it never ran)" \
    refute test -e "${work}/batt-padskip/210-check10.png"
 
+## OVERFLOW --battery-skip NUM: an absurd all-digit NUM that passes arg-parse must NOT alias onto a real
+## check index. RELEASE_CHECK_SKIP_REASON is associative (string keys), so the TEXTUAL leading-zero strip
+## keeps 18446744073709551626 a distinct key that matches no index; the pre-fix '$(( 10#.. ))' OVERFLOWED
+## int64 to 10 and would have skipped check 10. Skip all-but-10 + the overflow NUM, OCR a FAIL marker:
+## check 10 still RUNS (the overflow key is not 10) -> FAIL_RC + a check-10 frame. Canary: pre-fix the
+## overflow aliases to 10 -> check 10 routed -> rc 0, no frame; both asserts flip.
+install -d -- "${work}/batt-overflow"
+bo_rc=0
+OCR_TEXT='kicksecure gnu/linux login: DMLOGINREADYMARK DMCHKFAILMARK DMDIAGDONEMARK' \
+   DM_KVM_CTL_LOCAL="${stub_dir}/kvm-ctl-local" TESSERACT="${stub_dir}/tesseract" \
+   "${driver}" --domain d --shot-dir "${work}/batt-overflow" --expect 'login=login:' \
+   --battery --battery-shell cli "${battery_skip_all_but_10[@]}" --battery-skip '18446744073709551626:overflow' \
+   >/dev/null 2>&1 || bo_rc=$?
+assert "overflow --battery-skip NUM does NOT alias onto check 10 (it still runs -> FAIL_RC)" \
+   test "${bo_rc}" -eq 5
+assert "overflow skip did not route check 10 (its FAIL frame IS present -- it ran)" \
+   test -s "${work}/batt-overflow/210-check10.png"
+
 ## --battery requires --battery-shell gui|cli (a bare --battery is a SETUP error, not a silent no-op).
 install -d -- "${work}/batt-noshell"
 bn2_rc=0
