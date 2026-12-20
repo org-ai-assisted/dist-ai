@@ -151,5 +151,65 @@ class TestJournalReadBound(LogCheckerJournalBoundBase):
                          f'a wedged read yields no journal lines:\n{proc.stdout}')
 
 
+class TestMainGateRejectsUnsoundCap(LogCheckerHardeningBase):
+    """main() gates an unsound journal cap (from source_config) BEFORE dispatch.
+
+    The module modes run read_journal_bounded under '|| true', so WITHOUT the gate
+    its fail-closed return is SWALLOWED into an empty (clean) result -- 'main
+    get_failed_load_modules_list' exits 0 with no output, a failed-module scan that
+    silently finds nothing. These FAIL on a log-checker whose main() lacks the gate
+    (RC=0, empty), and confirm a VALID cap still passes the gate into dispatch."""
+
+    def _run_main_mode(self, mode, cap):
+        conf = 'systemcheck_journal_max_lines=' + str(cap)
+        ## Isolate the config dirs (a dev host ships /etc/systemcheck.d/30_default.conf
+        ## which would override the cap under test) AND /var/cache, so prep_temp_dir's
+        ## 0700-dir creation succeeds on the no-gate path -- otherwise ITS failure, not
+        ## the '|| true' swallow, would be what returns non-zero and the canary would
+        ## not bite. leaprun is deliberately NOT stubbed: the gate returns before any
+        ## read on an unsound cap, and on a valid cap the absent reader is swallowed by
+        ## the same '|| true' (RC=0), so neither assertion depends on a live reader.
+        body = (
+            "printf '%s\\n' " + shlex.quote(conf)
+            + " > /etc/systemcheck.d/99-cap.conf\n"
+            "rc=0\n"
+            'out="$(main ' + shlex.quote(mode) + ')" || rc="$?"\n'
+            "printf 'RC=%s\\n' \"${rc}\"\n"
+            "printf 'LINES=%s\\n' \"$(printf '%s' \"${out}\" | grep -c . || true)\"\n"
+        )
+        proc = self._run(body, ['/etc/systemcheck.d',
+                                '/usr/local/etc/systemcheck.d', '/var/cache'])
+        fields = {}
+        for line in (proc.stdout + proc.stderr).splitlines():
+            if '=' in line and line.split('=', 1)[0] in ('RC', 'LINES'):
+                key, val = line.split('=', 1)
+                fields[key] = val
+        return proc, fields
+
+    def test_leading_zero_cap_rejected_before_dispatch(self) -> None:
+        proc, f = self._run_main_mode('get_failed_load_modules_list', '010')
+        self.assertNotEqual(
+            f.get('RC'), '0',
+            f'an unsound cap must fail main before dispatch, not be swallowed into '
+            f'an empty module scan:\n{proc.stdout}')
+        self.assertEqual(f.get('LINES'), '0',
+                         f'a gate-rejected run emits no module lines:\n{proc.stdout}')
+
+    def test_nondecimal_cap_rejected_before_dispatch(self) -> None:
+        proc, f = self._run_main_mode('get_failed_load_modules_list', '1-1')
+        self.assertNotEqual(
+            f.get('RC'), '0',
+            f"a '1-1' cap (that $(( )) would silently treat as 0 = unbounded) must "
+            f'fail main before dispatch:\n{proc.stdout}')
+
+    def test_valid_cap_passes_gate_into_dispatch(self) -> None:
+        ## A sound cap must NOT be rejected by the gate: main proceeds to dispatch,
+        ## where the unstubbed reader is swallowed by the mode's own '|| true' (RC=0).
+        proc, f = self._run_main_mode('get_failed_load_modules_list', '10000')
+        self.assertEqual(
+            f.get('RC'), '0',
+            f'a valid cap must pass the gate, not be rejected:\n{proc.stdout}')
+
+
 if __name__ == '__main__':
     unittest.main()
