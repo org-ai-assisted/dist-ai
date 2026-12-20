@@ -665,5 +665,104 @@ class TestBootTestFlagEnabled(SystemcheckTestBase):
             'privleapd handshake ignore must live in systemcheck, not the harness')
 
 
+class TestReadJournalBoundedPropagatesError(SystemcheckTestBase):
+    """read_journal_bounded must PROPAGATE a genuine reader failure (a non-zero,
+    non-SIGPIPE exit from the privleap read action), never swallow it as success.
+
+    The this-boot callers are unguarded, so a swallowed error leaves log-checker
+    exiting 0 and check_journal reads a FAILED journal read as a clean journal (a
+    false green). The expected head-close SIGPIPE at the line cap stays quiet, so a
+    large journal does not warn on every run.
+    """
+
+    def _read_rc(self, leaprun_body: str, max_lines: str = '10000') -> str:
+        ## Source the source-able log-checker (defines its functions, no auto-run),
+        ## match the executed options, stub ONLY leaprun (the external privleap
+        ## client). The `if` guards errexit so the rc is reported, not aborted on.
+        log_checker = os.path.join(self.dir, 'log-checker')
+        script = (
+            f'source {shlex.quote(log_checker)}\n'
+            'set -o errexit\n'
+            'set -o nounset\n'
+            'set -o pipefail\n'
+            f'leaprun() {{ {leaprun_body} ; }}\n'
+            f'systemcheck_journal_max_lines={max_lines}\n'
+            'systemcheck_journal_read_timeout=0\n'
+            'if read_journal_bounded read-journalctl-logs-this-boot >/dev/null ; then\n'
+            '  printf "RC=0\\n"\n'
+            'else\n'
+            '  printf "RC=%s\\n" "$?"\n'
+            'fi\n'
+        )
+        proc = subprocess.run(['bash', '-c', script], capture_output=True,
+                              text=True, timeout=30)
+        self.assertEqual(proc.returncode, 0, f'harness crashed: {proc.stderr}')
+        return proc.stdout.strip()
+
+    def test_genuine_reader_error_propagates(self) -> None:
+        ## A denied / broken privleap read exits non-zero -> must propagate. Fails
+        ## on the old `*) return 0` that swallowed every non-timeout rc.
+        self.assertEqual(self._read_rc('return 7'), 'RC=7')
+
+    def test_clean_read_returns_zero(self) -> None:
+        self.assertEqual(self._read_rc("printf 'journal line\\n'"), 'RC=0')
+
+    def test_head_close_sigpipe_stays_quiet(self) -> None:
+        ## Reader far exceeds the cap -> head closes the pipe and SIGPIPEs the
+        ## reader (141). The normal large-journal path, NOT an error: must return 0,
+        ## else every busy host warns.
+        self.assertEqual(self._read_rc("yes 'journal line'", max_lines='5'), 'RC=0')
+
+
+class TestCheckCriticalLogsTruncationSurfaced(SystemcheckTestBase):
+    """A head-capped kernel read that HIT the cap means a critical kernel message
+    past the cap was never scanned. check_critical_logs must SURFACE the truncation
+    (a visible notice) rather than imply a clean scan -- a silent false OK on a late
+    hardware fault (Bad RAM / BUG / CPU stall)."""
+
+    def _run(self, kernel_lines: list, max_lines: str) -> str:
+        log_checker = os.path.join(self.dir, 'log-checker')
+        with tempfile.TemporaryDirectory() as td:
+            raw = os.path.join(td, 'journalctl_kernel.txt')
+            with open(raw, 'w', encoding='utf-8') as handle:
+                handle.write('\n'.join(kernel_lines) + '\n')
+            script = (
+                f'source {shlex.quote(log_checker)}\n'
+                'set -o errexit\n'
+                'set -o nounset\n'
+                f'systemcheck_journal_max_lines={max_lines}\n'
+                f'TMPDIR={shlex.quote(td)}\n'
+                'check_critical_logs\n'
+            )
+            proc = subprocess.run(['bash', '-c', script], capture_output=True,
+                                  text=True, timeout=30)
+            self.assertEqual(proc.returncode, 0,
+                             f'check_critical_logs crashed: {proc.stderr}')
+            return proc.stdout
+
+    def test_truncation_surfaced_at_cap(self) -> None:
+        ## File AT the cap -> truncated -> notice shown. Fails on the old code that
+        ## emitted no truncation notice.
+        lines = [f'host kernel: usb {i}: new device' for i in range(5)]
+        self.assertIn('truncated', self._run(lines, '5').lower())
+
+    def test_no_notice_below_cap(self) -> None:
+        out = self._run(['host kernel: usb 1: new device'], '5')
+        self.assertNotIn('truncated', out.lower())
+
+    def test_cap_disabled_no_notice(self) -> None:
+        lines = [f'host kernel: usb {i}: new device' for i in range(10)]
+        self.assertNotIn('truncated', self._run(lines, '0').lower())
+
+    def test_truncation_notice_coexists_with_real_critical(self) -> None:
+        ## A real catastrophe in the scanned portion AND the truncation notice both
+        ## appear -- the notice is additive, never replaces a finding.
+        lines = ['host kernel: EDAC MC0: Bad RAM detected'] \
+            + [f'host kernel: usb {i}' for i in range(4)]
+        out = self._run(lines, '5')
+        self.assertIn('Bad RAM detected', out)
+        self.assertIn('truncated', out.lower())
+
+
 if __name__ == '__main__':
     unittest.main()
