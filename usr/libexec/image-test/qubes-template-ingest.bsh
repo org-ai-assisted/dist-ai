@@ -315,7 +315,9 @@ qubes_ingest_attach() {
 ## per-path symlink allowlist (incomplete, and the chroot apt run mutates the tree mid-ingest).
 ##   $1 ROOTP   $2 MNT   $3 ESPP (may be empty)   $4 FIRMWARE bios|uefi   $5 MIRROR host mirror root
 qubes_ingest_mount() {
-   local rootp="$1" mnt="$2" espp="$3" firmware="$4" mirror="$5" local_repo="${6:-}" m
+   local rootp="$1" mnt="$2" espp="$3" firmware="$4" mirror="$5" m i
+   shift 5
+   local local_repos=("$@")
    "${MOUNT:-mount}" "${rootp}" "${mnt}"
    for m in dev dev/pts proc sys run; do
       "${MOUNT:-mount}" --bind "/${m}" "${mnt}/${m}"
@@ -326,13 +328,22 @@ qubes_ingest_mount() {
    fi
    mkdir --parents -- "${mnt}/srv/debian-mirror"
    "${MOUNT:-mount}" --bind "${mirror}" "${mnt}/srv/debian-mirror"
-   ## OPT-IN: bind the derivative local apt repo (reprepro dists/local tree) so the chroot can
-   ## dist-upgrade the built packages from file: -- the qubes analogue of the vbox --local-repo lane.
-   ## teardown unmounts srv/derivative-local in step with this.
-   if [ -n "${local_repo}" ]; then
-      mkdir --parents -- "${mnt}/srv/derivative-local"
-      "${MOUNT:-mount}" --bind "${local_repo}" "${mnt}/srv/derivative-local"
-   fi
+   ## Read-only: apt only READS these repos; a RW bind would let a maintainer script run during the
+   ## chroot upgrade corrupt the host mirror / the dev's build output. remount,ro,bind is the
+   ## two-step util-linux idiom (the initial --bind cannot set ro atomically).
+   "${MOUNT:-mount}" -o remount,ro,bind "${mnt}/srv/debian-mirror"
+   ## OPT-IN: bind each derivative local apt repo (reprepro dists/local tree) at a numbered path so
+   ## the chroot can dist-upgrade the built packages from file: -- the qubes analogue of the vbox
+   ## --local-repo lane. A CHAIN is supported (a Whonix WS upgrade pulls from BOTH the whonix and the
+   ## kicksecure local repos). teardown unmounts every srv/derivative-local/* in step with this.
+   ## ASSUMES the repo holds REAL files (not absolute symlinks to host paths, which a bind would not
+   ## resolve inside the chroot) -- true for a reprepro aptrepo_local, same as the vbox lane's own
+   ## bind-mount reliance; a symlinked repo would fail loud at the chroot apt-get update.
+   for i in "${!local_repos[@]}"; do
+      mkdir --parents -- "${mnt}/srv/derivative-local/${i}"
+      "${MOUNT:-mount}" --bind "${local_repos[${i}]}" "${mnt}/srv/derivative-local/${i}"
+      "${MOUNT:-mount}" -o remount,ro,bind "${mnt}/srv/derivative-local/${i}"
+   done
    ## A /tmp or /var/tmp shipped as a SYMLINK would make mkdir/chmod follow it out of the image
    ## (root touching a host path); drop any symlink first so these are plain in-image dirs.
    for m in tmp var/tmp; do
@@ -383,18 +394,35 @@ qubes_ingest_install_kernel_grub() {
       --no-install-recommends install "${kpkgs[@]}"
 }
 
-## Add the derivative `local` apt source so the chroot upgrade below pulls the BUILT packages. REUSE
-## the SHIPPED helper-scripts generator (local_apt_repo_sources_stanza) from INSIDE the chroot -- the
-## same code a booted guest's repo-add-local calls -- so the stanza matches production and no 4th
-## hand-rolled copy drifts. Never source template code into the host root shell (LPE): run it
-## confined in the chroot. The repo is bind-mounted at /srv/derivative-local; components auto-detect
-## from its dists/local tree; Trusted: yes (the local file: repo is unsigned by design).
-##   $1 MNT
+## Write a derivative `local` apt source PER bound repo so the chroot upgrade pulls the BUILT
+## packages. HAND-ROLLED host-side, like the sibling base-mirror stanza qubes_ingest_apt_sources_content
+## writes -- deliberately NOT the shipped local_apt_repo_sources_stanza generator:
+##  - --local-repo exists to update a template whose PINNED helper-scripts may PREDATE that generator,
+##    so sourcing it from the chroot (the template's copy) fails under errexit BEFORE the upgrade can
+##    install a newer one, aborting the whole ingest (repo-add-local carries a host-copy fallback for
+##    exactly this -- a chroot source has none);
+##  - sourcing the template's copy into the HOST shell is the LPE vector we must avoid.
+## The stanza is 5 stable lines; components auto-detect from each repo's dists/local tree host-side
+## (where any symlinks resolve). Each repo i is bind-mounted at /srv/derivative-local/i; all share
+## Suites: local so `apt-get -t local` targets the whole chain. Trusted: yes (unsigned by design).
+##   $1 MNT   $2.. host repo dirs (in bind order)
 qubes_ingest_add_local_repo_source() {
-   local mnt="$1"
-   "${CHROOT:-chroot}" "${mnt}" env TMPDIR=/tmp bash -c \
-      'source /usr/libexec/helper-scripts/local-apt-repo-sources.bsh && local_apt_repo_sources_stanza "file:/srv/derivative-local" local /srv/derivative-local amd64' \
-      > "${mnt}/etc/apt/sources.list.d/zz-boottest-derivative-local.sources"
+   local mnt="$1" i repo cdir comp
+   shift
+   local repos=("$@") comps
+   for i in "${!repos[@]}"; do
+      repo="${repos[${i}]}"
+      comps=()
+      for cdir in "${repo}"/dists/local/*/binary-amd64; do
+         { [ -f "${cdir}/Packages" ] || [ -f "${cdir}/Packages.gz" ]; } || continue
+         comp="${cdir%/binary-amd64}"
+         comps+=("${comp##*/}")
+      done
+      [ "${#comps[@]}" -gt 0 ] || comps=(main)
+      printf '%s\n' 'Types: deb' "URIs: file:/srv/derivative-local/${i}" 'Suites: local' \
+         "Components: ${comps[*]}" 'Trusted: yes' \
+         > "${mnt}/etc/apt/sources.list.d/zz-boottest-derivative-local-${i}.sources"
+   done
 }
 
 ## FAST ITERATION: upgrade the mounted template from the LOCAL repos before finalize, so built
@@ -403,9 +431,20 @@ qubes_ingest_add_local_repo_source() {
 ## (only when --local-repo bound a repo). Replaces per-.deb `dpkg --install`, which dies on flag-day
 ## skew (a new Pre-Depends not yet present): a COHERENT dist-upgrade resolves the whole set + the
 ## Debian base from file:, ordering Pre-Depends correctly. swap_apt_sources already disabled every
-## other source, so the chroot apt is hermetic to the local base mirror + this derivative repo -- no
-## sourceparts redirect needed. Runs AFTER the kernel/grub install so trigger/man-db runs behave as
-## in a real upgrade. Tests a DELIBERATELY-updated template; a real green still needs a rebuild.
+## other source, so the chroot apt is hermetic to the local base mirror + these derivative repos --
+## no sourceparts redirect needed. Runs AFTER the kernel/grub install so trigger/man-db runs behave
+## as in a real upgrade. Tests a DELIBERATELY-updated template; a real green still needs a rebuild.
+##
+## dist-upgrade ALONE misses the common case where the rebuilt payload keeps the SAME version string
+## (a fork fix at an unchanged changelog): apt sees no newer candidate and does nothing, booting the
+## OLD package. So AFTER the coherent upgrade, force every INSTALLED package that comes from the
+## `local` archive to the local version -- `--reinstall` lands a rebuilt EQUAL-version payload,
+## `--allow-downgrades --target-release local` lands a fork at a LOWER version (what the replaced
+## `dpkg --install --force-downgrade` did, and the whole point of a fast-iterate fork build). The apt
+## PATTERN `?and(?archive(local),?installed)` lets apt itself pick exactly those packages (no name
+## enumeration to drift), and matching NONE is a clean no-op. Offline, so a dkms payload may fail its
+## module rebuild -- that fails LOUD, not papered over.
+## style-ok: R-212  ## deliberate dev downgrade (dev-only fast-iterate test tool, never a prod apt)
 ##   $1 MNT
 qubes_ingest_upgrade_from_local() {
    local mnt="$1"
@@ -414,6 +453,9 @@ qubes_ingest_upgrade_from_local() {
    "${CHROOT:-chroot}" "${mnt}" env TMPDIR=/tmp DEBIAN_FRONTEND=noninteractive \
       APT_LISTCHANGES_FRONTEND=none apt-get -y -o Dpkg::Options::=--force-confold \
       --no-install-recommends dist-upgrade
+   "${CHROOT:-chroot}" "${mnt}" env TMPDIR=/tmp DEBIAN_FRONTEND=noninteractive \
+      APT_LISTCHANGES_FRONTEND=none apt-get -y -o Dpkg::Options::=--force-confold \
+      --reinstall --allow-downgrades --target-release local install '?and(?archive(local),?installed)'
 }
 
 ## Generate grub.cfg (root=UUID) and install the bootloader core (coupling 3). BIOS writes core.img
@@ -732,7 +774,7 @@ qubes_ingest_kill_mnt_holders() {
 ## teardown; the EXIT trap ignores the rc (best-effort).
 ##   $1 MNT   $2 LOOP (may be empty)   $3 SRC_BACKUP (may be empty)
 qubes_ingest_teardown() {
-   local mnt="$1" loop="$2" src_backup="$3" m rc dev
+   local mnt="$1" loop="$2" src_backup="$3" m rc dev sub
    ## Remove fs holders FIRST so the source-restore + unmounts below are not raced by their async
    ## exit (the per-pass kill in the umount loop then catches any respawn).
    qubes_ingest_kill_mnt_holders "${mnt}"
@@ -741,11 +783,19 @@ qubes_ingest_teardown() {
       rmdir -- "${src_backup}" 2>/dev/null || true
    fi
    safe-rm --force -- "${mnt}/etc/apt/sources.list.d/zz-boottest-local.sources" \
-      "${mnt}/etc/apt/sources.list.d/zz-boottest-derivative-local.sources" 2>/dev/null || true
+      "${mnt}"/etc/apt/sources.list.d/zz-boottest-derivative-local-*.sources 2>/dev/null || true
    if [ -e "${mnt}/etc/apt/sources.list.boottest-disabled" ]; then
       mv --force -- "${mnt}/etc/apt/sources.list.boottest-disabled" "${mnt}/etc/apt/sources.list" 2>/dev/null || true
    fi
-   for m in srv/derivative-local srv/debian-mirror boot/efi run sys proc dev/pts dev; do
+   ## Unmount each numbered derivative-local bind (the chain) before the fixed set below; the parent
+   ## /srv/derivative-local is a plain dir holding the binds, so a lazy umount of it would NOT reach
+   ## the submounts.
+   for sub in "${mnt}"/srv/derivative-local/*; do
+      if "${MOUNTPOINT:-mountpoint}" -q "${sub}" 2>/dev/null; then
+         "${UMOUNT:-umount}" -l "${sub}" || true
+      fi
+   done
+   for m in srv/debian-mirror boot/efi run sys proc dev/pts dev; do
       if "${MOUNTPOINT:-mountpoint}" -q "${mnt}/${m}"; then
          "${UMOUNT:-umount}" -l "${mnt}/${m}" || true
       fi

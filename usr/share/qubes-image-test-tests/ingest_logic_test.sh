@@ -167,26 +167,36 @@ assert "finalize: NO recursive chown (the run dir is not handed to the account -
    test -z "$(grep --fixed-strings -- 'recursive' "${work}/chown.args" || true)"
 assert "finalize: does NOT chown the run dir itself" \
    test -z "$(grep --extended-regexp -- "testuser:testuser ${fin_dir}\$" "${work}/chown.args" || true)"
-## --- qubes_ingest_add_local_repo_source: REUSE the shipped generator in-chroot (not a 4th copy) ---
+## --- qubes_ingest_add_local_repo_source: HAND-ROLL a local stanza per repo, host-side ---
+## (robust vs an old template lacking the shipped generator; components auto-detected per repo).
 lr_mnt="${work}/lr-mnt"
 install -d -- "${lr_mnt}/etc/apt/sources.list.d"
-## stub chroot: emulate running the shipped local_apt_repo_sources_stanza inside the rootfs. Record
-## the argv, and emit a canned deb822 stanza to the chroot's stdout (captured to the sources file).
-cat > "${stub_dir}/chroot-lr" <<EOF
-#!/bin/bash
-printf '%s\n' "\$*" >> "${work}/lr.args"
-printf '%s\n' 'Types: deb' 'URIs: file:/srv/derivative-local' 'Suites: local' 'Components: main' 'Trusted: yes'
-EOF
-chmod +x "${stub_dir}/chroot-lr"
-true > "${work}/lr.args"
-CHROOT="${stub_dir}/chroot-lr" qubes_ingest_add_local_repo_source "${lr_mnt}"
-assert "add_local_repo_source: sources the SHIPPED generator (no 4th hand-rolled copy)" \
-   grep --quiet --fixed-strings -- 'source /usr/libexec/helper-scripts/local-apt-repo-sources.bsh' "${work}/lr.args"
-assert "add_local_repo_source: calls local_apt_repo_sources_stanza for the file: local repo" \
-   grep --quiet --fixed-strings -- 'local_apt_repo_sources_stanza "file:/srv/derivative-local" local' "${work}/lr.args"
-assert "add_local_repo_source: writes the derivative stanza file apt will read" \
-   grep --quiet --fixed-strings -- 'URIs: file:/srv/derivative-local' "${lr_mnt}/etc/apt/sources.list.d/zz-boottest-derivative-local.sources"
-## --- qubes_ingest_upgrade_from_local: COHERENT dist-upgrade (not per-.deb dpkg) ---
+lr_repo0="${work}/lrepo0"
+lr_repo1="${work}/lrepo1"
+install -d -- "${lr_repo0}/dists/local/main/binary-amd64" \
+   "${lr_repo1}/dists/local/main/binary-amd64" "${lr_repo1}/dists/local/contrib/binary-amd64"
+true > "${lr_repo0}/dists/local/main/binary-amd64/Packages"
+true > "${lr_repo1}/dists/local/main/binary-amd64/Packages"
+true > "${lr_repo1}/dists/local/contrib/binary-amd64/Packages"
+qubes_ingest_add_local_repo_source "${lr_mnt}" "${lr_repo0}" "${lr_repo1}"
+assert "add_local_repo_source: repo 0 stanza points at its numbered mount, file: URI" \
+   grep --quiet --line-regexp -- 'URIs: file:/srv/derivative-local/0' "${lr_mnt}/etc/apt/sources.list.d/zz-boottest-derivative-local-0.sources"
+assert "add_local_repo_source: suite is local (so apt-get -t local targets the chain)" \
+   grep --quiet --line-regexp -- 'Suites: local' "${lr_mnt}/etc/apt/sources.list.d/zz-boottest-derivative-local-0.sources"
+assert "add_local_repo_source: components auto-detect (repo 0 = main only)" \
+   grep --quiet --line-regexp -- 'Components: main' "${lr_mnt}/etc/apt/sources.list.d/zz-boottest-derivative-local-0.sources"
+assert "add_local_repo_source: repo 1 stanza points at its own numbered mount (the CHAIN)" \
+   grep --quiet --line-regexp -- 'URIs: file:/srv/derivative-local/1' "${lr_mnt}/etc/apt/sources.list.d/zz-boottest-derivative-local-1.sources"
+assert "add_local_repo_source: multi-component auto-detect (repo 1 = main + contrib)" \
+   grep --quiet --extended-regexp -- '^Components: (contrib main|main contrib)$' "${lr_mnt}/etc/apt/sources.list.d/zz-boottest-derivative-local-1.sources"
+assert "add_local_repo_source: Trusted: yes (local file repo unsigned by design)" \
+   grep --quiet --line-regexp -- 'Trusted: yes' "${lr_mnt}/etc/apt/sources.list.d/zz-boottest-derivative-local-0.sources"
+## REGRESSION: an in-chroot source of the shipped generator aborted on a template whose pinned
+## helper-scripts predates it. Host-side hand-roll must produce the stanza with NO such file present.
+assert "add_local_repo_source: works with NO helper-scripts generator in the rootfs (old-template robust)" \
+   test ! -e "${lr_mnt}/usr/libexec/helper-scripts/local-apt-repo-sources.bsh" -a \
+      -s "${lr_mnt}/etc/apt/sources.list.d/zz-boottest-derivative-local-0.sources"
+## --- qubes_ingest_upgrade_from_local: COHERENT dist-upgrade THEN force the local payload in ---
 true > "${work}/up.args"
 cat > "${stub_dir}/chroot-up" <<EOF
 #!/bin/bash
@@ -198,9 +208,14 @@ assert "upgrade_from_local: runs apt-get update first" \
    grep --quiet --fixed-strings -- 'apt-get -o Dpkg::Options::=--force-confold update' "${work}/up.args"
 assert "upgrade_from_local: runs a COHERENT dist-upgrade (resolves Pre-Depends), not dpkg --install" \
    grep --quiet --fixed-strings -- '--no-install-recommends dist-upgrade' "${work}/up.args"
+## REGRESSION: dist-upgrade alone no-ops a same-version rebuild AND skips a lower-version fork -> the
+## OLD package boots. Must force the local archive's installed set in: --reinstall (equal version) +
+## --allow-downgrades -t local (lower version, what the old dpkg --force-downgrade did) via apt pattern.
+assert "upgrade_from_local: force-installs the local archive's installed set (equal + lower version)" \
+   grep --quiet --fixed-strings -- '--reinstall --allow-downgrades --target-release local install ?and(?archive(local),?installed)' "${work}/up.args"
 assert "upgrade_from_local: never shells out to dpkg --install (the flag-day-skew anti-pattern)" \
    test -z "$(grep --fixed-strings -- 'dpkg --install' "${work}/up.args" || true)"
-## --- qubes_ingest_mount: the derivative-local bind is OPT-IN (only when a local repo is passed) ---
+## --- qubes_ingest_mount: derivative-local binds are OPT-IN + a numbered CHAIN ---
 cat > "${stub_dir}/mount-rec" <<EOF
 #!/bin/bash
 printf '%s\n' "\$*" >> "${work}/mount.args"
@@ -217,9 +232,31 @@ assert "mount: NO derivative-local bind when --local-repo is absent (opt-in)" \
 mnt_b="${work}/mnt-repo"
 install -d -- "${mnt_b}"
 true > "${work}/mount.args"
-MOUNT="${stub_dir}/mount-rec" qubes_ingest_mount /dev/fake-root "${mnt_b}" "" bios "${work}/mirror" "${work}/aptrepo"
-assert "mount: the derivative-local repo IS bound when --local-repo is passed" \
-   grep --quiet --fixed-strings -- "${work}/aptrepo ${mnt_b}/srv/derivative-local" "${work}/mount.args"
+## A chain of two repos -> numbered binds /0 and /1.
+MOUNT="${stub_dir}/mount-rec" qubes_ingest_mount /dev/fake-root "${mnt_b}" "" bios "${work}/mirror" "${work}/aptrepo-ks" "${work}/aptrepo-ws"
+assert "mount: chain repo 0 bound at /srv/derivative-local/0" \
+   grep --quiet --fixed-strings -- "${work}/aptrepo-ks ${mnt_b}/srv/derivative-local/0" "${work}/mount.args"
+assert "mount: chain repo 1 bound at /srv/derivative-local/1" \
+   grep --quiet --fixed-strings -- "${work}/aptrepo-ws ${mnt_b}/srv/derivative-local/1" "${work}/mount.args"
+
+## --- qubes-local-repo-provenance: the localRepo provenance JSON (honest attribution of a patched run) ---
+prov_bin="${here}/../../libexec/image-test/qubes-local-repo-provenance"
+pr_ks="${work}/prov-ks"
+pr_ws="${work}/prov-ws"
+install -d -- "${pr_ks}/dists/local/main/binary-amd64" "${pr_ws}/dists/local/main/binary-amd64"
+printf '%s\n' 'Package: security-misc' 'Version: 2.3-1' '' 'Package: systemcheck' 'Version: 1.0-1' \
+   > "${pr_ks}/dists/local/main/binary-amd64/Packages"
+printf '%s\n' 'Package: tb-updater' 'Version: 9' > "${pr_ws}/dists/local/main/binary-amd64/Packages"
+prov_json="$("${prov_bin}" "${pr_ks}" "${pr_ws}")"
+## Compact json.dump output; assert on the JSON text (no inline python -c, R-193).
+assert "provenance: a block per repo keyed by its basename (the chain = 2 derivative entries)" \
+   test "$(printf '%s' "${prov_json}" | grep --only-matching --fixed-strings '"derivative"' | wc --lines)" = 2
+assert "provenance: records the delivered name=version set (so a patched boot is not mis-attributed)" \
+   grep --quiet --fixed-strings -- '"systemcheck=1.0-1"' <<< "${prov_json}"
+assert "provenance: carries the second repo's payload too (security-misc from the ks repo)" \
+   grep --quiet --fixed-strings -- '"security-misc=2.3-1"' <<< "${prov_json}"
+assert "provenance: records each repo's host repoPath" \
+   grep --quiet --fixed-strings -- "\"repoPath\": \"${pr_ws}\"" <<< "${prov_json}"
 
 ## --- qubes_ingest_teardown: its RETURN CODE gates the raw->qcow2 convert ---
 ## REGRESSION: teardown used to `return 0` unconditionally, so a still-mounted MNT or a

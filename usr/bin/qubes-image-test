@@ -89,7 +89,9 @@ Usage: ${me} --rpm RPM --flavor FLAVOR --test-user USER [options]
   --suite SUITE     Debian suite in the mirror (default trixie).
   --local-repo DIR  host path to a derivative LOCAL apt repo (reprepro dists/local tree); the
                     template is dist-upgraded from it + the Debian mirror before boot -- fast
-                    iteration on built packages without a full rebuild. Also \${QUBES_INGEST_LOCAL_REPO}.
+                    iteration on built packages without a full rebuild. REPEATABLE: pass a chain
+                    (a Whonix WS upgrade needs both the whonix and the kicksecure repo). Published
+                    under a distinct '-localrepo' lane. Also \${QUBES_INGEST_LOCAL_REPO} (one dir).
   --work-dir DIR    scratch + qcow2 home (default \${QUBES_IMAGE_TEST_DIR:-/var/lib/image-tests/qubes}).
   --results-root D  results plane (default \${IMAGE_TEST_RESULTS_ROOT:-/var/www/results}).
 EOF
@@ -277,9 +279,11 @@ qit_cleanup() {
 ## INGEST: drive the qubes-template-ingest.bsh building blocks as root to produce a standalone
 ## qcow2 at OUT owned by TEST_USER. Sets the module teardown state so an abort unwinds; clears it
 ## after a clean unmount so the EXIT trap does not double-teardown. Prints nothing.
-##   $1 rpm $2 firmware $3 mirror $4 suite $5 work $6 out $7 test_user
+##   $1 rpm $2 firmware $3 mirror $4 suite $5 work $6 out $7 test_user $8.. local-repo dirs (chain)
 qit_ingest() {
-   local rpm="$1" firmware="$2" mirror="$3" suite="$4" work="$5" out="$6" test_user="$7" local_repo="${8:-}"
+   local rpm="$1" firmware="$2" mirror="$3" suite="$4" work="$5" out="$6" test_user="$7"
+   shift 7
+   local local_repos=("$@")
    local extract raw attach loop rootp espp uuid
 
    safe-rm --recursive --force -- "${work}"
@@ -301,14 +305,14 @@ qit_ingest() {
    espp="$(printf '%s\n' "${attach}" | cut -d' ' -f3)"
    uuid="$(printf '%s\n' "${attach}" | cut -d' ' -f4)"
 
-   qubes_ingest_mount "${rootp}" "${ingest_mnt}" "${espp}" "${firmware}" "${mirror}" "${local_repo}"
+   qubes_ingest_mount "${rootp}" "${ingest_mnt}" "${espp}" "${firmware}" "${mirror}" "${local_repos[@]}"
    qubes_ingest_swap_apt_sources "${ingest_mnt}" "${ingest_src_backup}" "${suite}"
    qubes_ingest_neuter_initramfs "${ingest_mnt}"
    qubes_ingest_install_kernel_grub "${ingest_mnt}" "${firmware}"
    ## Opt-in: upgrade the template from the local repos (built packages + Debian base), the coherent
-   ## dist-upgrade that replaces per-.deb injection. Only when --local-repo bound a repo.
-   if [ -n "${local_repo}" ]; then
-      qubes_ingest_add_local_repo_source "${ingest_mnt}"
+   ## dist-upgrade + force-local that replaces per-.deb injection. Only when --local-repo bound one.
+   if [ "${#local_repos[@]}" -gt 0 ]; then
+      qubes_ingest_add_local_repo_source "${ingest_mnt}" "${local_repos[@]}"
       qubes_ingest_upgrade_from_local "${ingest_mnt}"
    fi
    qubes_ingest_fstab_repoint "${ingest_mnt}/etc/fstab" "${uuid}"
@@ -520,10 +524,12 @@ main() {
    local mirror="/srv/debian-mirror" suite="trixie"
    local work_root="${QUBES_IMAGE_TEST_DIR:-/var/lib/image-tests/qubes}"
    local results_root="${IMAGE_TEST_RESULTS_ROOT:-/var/www/results}"
-   ## Host path to a derivative LOCAL apt repo (reprepro dists/local tree); when set, the ingest
-   ## dist-upgrades the template from it + the Debian base mirror (fast iteration -- the vbox
-   ## --local-repo analogue). Empty = no upgrade. Seeded from the env, set by --local-repo.
-   local local_repo="${QUBES_INGEST_LOCAL_REPO:-}"
+   ## Host paths to derivative LOCAL apt repos (reprepro dists/local trees); when non-empty the
+   ## ingest dist-upgrades the template from them + the Debian base mirror (fast iteration -- the
+   ## vbox --local-repo analogue). Empty = no upgrade. Repeatable --local-repo appends; a Whonix WS
+   ## upgrade needs the CHAIN (both the whonix and the kicksecure repo). Env seeds one entry.
+   local local_repos=()
+   [ -n "${QUBES_INGEST_LOCAL_REPO:-}" ] && local_repos+=("${QUBES_INGEST_LOCAL_REPO}")
 
    while [ "$#" -gt 0 ]; do
       case "$1" in
@@ -569,11 +575,7 @@ main() {
             ;;
          --local-repo)
             qit_need_val "$#" "$1"
-            local lr_abs
-            lr_abs="$(readlink --canonicalize -- "$2")" || die "${SETUP_RC}" "cannot resolve --local-repo path '$2'"
-            [ -d "${lr_abs}/dists/local" ] \
-               || die "${SETUP_RC}" "--local-repo is not a reprepro repo (no dists/local): '$2'"
-            local_repo="${lr_abs}"
+            local_repos+=("$2")
             shift 2
             ;;
          --work-dir)
@@ -618,11 +620,25 @@ main() {
          die "${SETUP_RC}" "--firmware must be bios or uefi, got '${firmware}'"
          ;;
    esac
+   ## Validate EVERY local repo (CLI --local-repo AND the env seed) in ONE place: canonicalize to an
+   ## existing absolute path (so a nonexistent/relative/leading-dash path fails HERE with SETUP_RC
+   ## rather than mid-ingest, and the mount source is never dash-led) and require a reprepro
+   ## dists/local tree. --canonicalize-existing fails closed on an absent leaf.
+   local lr_i lr_abs
+   for lr_i in "${!local_repos[@]}"; do
+      lr_abs="$(readlink --canonicalize-existing -- "${local_repos[${lr_i}]}")" \
+         || die "${SETUP_RC}" "--local-repo path does not exist: '${local_repos[${lr_i}]}'"
+      [ -d "${lr_abs}/dists/local" ] \
+         || die "${SETUP_RC}" "--local-repo is not a reprepro repo (no dists/local): '${local_repos[${lr_i}]}'"
+      local_repos[lr_i]="${lr_abs}"
+   done
    [ "$(id -u)" -eq 0 ] || die "${SETUP_RC}" "${me} must run as root (loop + chroot + results plane)"
 
    trap qit_cleanup EXIT
 
    local name run_dir out shot_dir serial_log evidence rpm_sha boot_rc verify_rc rc verdict outdir
+   local lane lr_json
+   local pub_local_repo=()
    ## The libvirt domain name and the per-shot / .ocr.txt sidecar paths are all built from ${name};
    ## it is derived ONLY from the qit_validate_segment-checked ${flavor} (no '/', '..', glob) + the
    ## bios|uefi enum + the numeric PID -- no untrusted/attacker-controlled component reaches those
@@ -671,7 +687,7 @@ main() {
    chmod o+x -- "${work_root}" "${run_dir}"
 
    ## 1. INGEST (root): RPM -> standalone qcow2 owned by TEST_USER.
-   qit_ingest "${rpm}" "${firmware}" "${mirror}" "${suite}" "${run_dir}/ingest" "${out}" "${test_user}" "${local_repo}"
+   qit_ingest "${rpm}" "${firmware}" "${mirror}" "${suite}" "${run_dir}/ingest" "${out}" "${test_user}" "${local_repos[@]}"
 
    ## 2. BOOT (sudo TEST_USER): import + OCR to the login milestone, capturing ttyS0 to the serial log
    ## and waiting for the in-guest verdict sentinel to land before powering off.
@@ -685,12 +701,23 @@ main() {
 
    rc="$(qit_rc_worst "${boot_rc}" "${verify_rc}")"
 
+   ## A --local-repo run boots a DELIBERATELY-modified template, so it must never masquerade as (or
+   ## overwrite the latest of) the pristine built-RPM lane: publish under a distinct '-localrepo'
+   ## lane AND record provenance.localRepo (the delivered name=version set per repo) so the result
+   ## self-describes what was under test. The pristine flavor lane stays byte-unchanged otherwise.
+   lane="${name}"
+   if [ "${#local_repos[@]}" -gt 0 ]; then
+      lane="${name}-localrepo"
+      lr_json="$("${image_test_libexec}/qubes-local-repo-provenance" "${local_repos[@]}")"
+      pub_local_repo=(--provenance-local-repo "${lr_json}")
+   fi
+
    ## 4. PUBLISH (root). The shots dir is the "full story"; the verdict evidence is the step stdout.
    ## A publish hiccup must never change the verdict (results-publish keeps rc, leaves latest).
-   outdir="$(image_test_results_publish "${results_root}" "${name}" "${test_user}" boot \
-      "${rc}" "${shot_dir}" --lane "${name}" --builder dm-qubes-image-test --origin built \
+   outdir="$(image_test_results_publish "${results_root}" "${lane}" "${test_user}" boot \
+      "${rc}" "${shot_dir}" --lane "${lane}" --builder dm-qubes-image-test --origin built \
       --target kvm --version "${flavor}" --step-name boot --step-stdout-file "${evidence}" \
-      --provenance-artifact-sha256 "${rpm_sha}")" \
+      --provenance-artifact-sha256 "${rpm_sha}" "${pub_local_repo[@]}")" \
       || { printf '%s\n' "${me}: WARNING: results publish failed (rc=${rc} preserved)" >&2; outdir='(publish-failed)'; }
 
    verdict="$(image_test_verdict_from_rc "${rc}")"
