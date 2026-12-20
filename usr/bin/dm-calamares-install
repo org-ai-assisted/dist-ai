@@ -137,6 +137,9 @@ vm_started="false"
 ## (kvm) Set true once THIS run qemu-img-creates the target disk, so the exit trap removes on failure
 ## only a disk WE created -- never a same-named disk a previous run left.
 kvm_disk_created="false"
+## (kvm) Set true once THIS run builds the per-domain SB varstore, so the exit trap removes on failure
+## only a varstore WE created -- never a retained varstore a previous (kept) run left.
+kvm_sb_vars_created="false"
 ## Which LIVE GRUB entry to install from. Both provide install-host root; only
 ## these two can install (USER Session refuses -- no root). GRUB live menu order:
 ## USER(0), SYSMAINT(1), UNRESTRICTED(2) -> Down-count from the top.
@@ -2344,6 +2347,9 @@ kvm_enroll_sb_varstore() {
       ## always pairs efi-secureboot with --mok-enroll, so this is a defensive arm, not the lane.
       cp --force -- "${OVMF_VARS_SB}" "${sb_vars}"
    fi
+   ## This run now owns the varstore at "${sb_vars}" -- the exit trap may remove it on a non-kept
+   ## failure (gated on this flag), so a failure BEFORE here never deletes a prior run's retained one.
+   kvm_sb_vars_created="true"
    ## SMM FIRST, and mandatory: libvirt validates loader.secure=yes requires smm=on AT defineXML, so
    ## a separate SMM edit AFTER the loader repoint is rejected before it runs. Enabling SMM in its own
    ## prior edit keeps that define valid (smm on, no secure loader yet).
@@ -2500,7 +2506,9 @@ kvm_on_exit() {
       if [ "${kvm_disk_created}" = 'true' ]; then
          safe-rm --force -- "${disk}" 2>/dev/null || true
       fi
-      safe-rm --force -- "${cache}/${vm}-sb-vars.fd" 2>/dev/null || true
+      if [ "${kvm_sb_vars_created}" = 'true' ]; then
+         safe-rm --force -- "${cache}/${vm}-sb-vars.fd" 2>/dev/null || true
+      fi
    fi
 }
 
