@@ -167,34 +167,59 @@ assert "finalize: NO recursive chown (the run dir is not handed to the account -
    test -z "$(grep --fixed-strings -- 'recursive' "${work}/chown.args" || true)"
 assert "finalize: does NOT chown the run dir itself" \
    test -z "$(grep --extended-regexp -- "testuser:testuser ${fin_dir}\$" "${work}/chown.args" || true)"
-## --- qubes_ingest_inject_debs: fast-iteration local .deb injection (no full rebuild) ---
-inj_mnt="${work}/inj-mnt"
-install -d -- "${inj_mnt}/var/tmp"
-cat > "${stub_dir}/chroot-rec" <<EOF
+## --- qubes_ingest_add_local_repo_source: REUSE the shipped generator in-chroot (not a 4th copy) ---
+lr_mnt="${work}/lr-mnt"
+install -d -- "${lr_mnt}/etc/apt/sources.list.d"
+## stub chroot: emulate running the shipped local_apt_repo_sources_stanza inside the rootfs. Record
+## the argv, and emit a canned deb822 stanza to the chroot's stdout (captured to the sources file).
+cat > "${stub_dir}/chroot-lr" <<EOF
 #!/bin/bash
-## Record args; also confirm the staged .deb is present INSIDE the rootfs when dpkg is invoked
-## (it must be copied in BEFORE the chroot dpkg runs, and \$1 is MNT).
-printf '%s\n' "\$*" >> "${work}/chroot.args"
-[ -f "\$1/var/tmp/qubes-ingest-inject/fix.deb" ] && printf 'STAGED_PRESENT\n' >> "${work}/chroot.args"
+printf '%s\n' "\$*" >> "${work}/lr.args"
+printf '%s\n' 'Types: deb' 'URIs: file:/srv/derivative-local' 'Suites: local' 'Components: main' 'Trusted: yes'
 EOF
-chmod +x "${stub_dir}/chroot-rec"
-true > "${work}/chroot.args"
-inj_rc=0
-CHROOT="${stub_dir}/chroot-rec" qubes_ingest_inject_debs "${inj_mnt}" || inj_rc=$?
-assert "inject_debs: empty list -> rc 0 (opt-in no-op)" test "${inj_rc}" -eq 0
-assert "inject_debs: empty list does NOT invoke chroot/dpkg" test ! -s "${work}/chroot.args"
-inj_deb="${work}/fix.deb"
-printf '%s\n' dummy-deb > "${inj_deb}"
-CHROOT="${stub_dir}/chroot-rec" qubes_ingest_inject_debs "${inj_mnt}" "${inj_deb}"
-assert "inject_debs: dpkg --install --force-downgrade the staged in-chroot path" \
-   grep --quiet --fixed-strings -- 'dpkg --install --force-downgrade /var/tmp/qubes-ingest-inject/fix.deb' "${work}/chroot.args"
-assert "inject_debs: the .deb is staged inside the rootfs at dpkg time" \
-   grep --quiet --fixed-strings -- 'STAGED_PRESENT' "${work}/chroot.args"
-assert "inject_debs: stage dir removed after install (does not ship in the booted image)" \
-   test ! -e "${inj_mnt}/var/tmp/qubes-ingest-inject"
-inj_miss=0
-CHROOT="${stub_dir}/chroot-rec" qubes_ingest_inject_debs "${inj_mnt}" "${work}/nope.deb" || inj_miss=$?
-assert "inject_debs: missing .deb -> rc 2 (fail loud, never silently skip)" test "${inj_miss}" -eq 2
+chmod +x "${stub_dir}/chroot-lr"
+true > "${work}/lr.args"
+CHROOT="${stub_dir}/chroot-lr" qubes_ingest_add_local_repo_source "${lr_mnt}"
+assert "add_local_repo_source: sources the SHIPPED generator (no 4th hand-rolled copy)" \
+   grep --quiet --fixed-strings -- 'source /usr/libexec/helper-scripts/local-apt-repo-sources.bsh' "${work}/lr.args"
+assert "add_local_repo_source: calls local_apt_repo_sources_stanza for the file: local repo" \
+   grep --quiet --fixed-strings -- 'local_apt_repo_sources_stanza "file:/srv/derivative-local" local' "${work}/lr.args"
+assert "add_local_repo_source: writes the derivative stanza file apt will read" \
+   grep --quiet --fixed-strings -- 'URIs: file:/srv/derivative-local' "${lr_mnt}/etc/apt/sources.list.d/zz-boottest-derivative-local.sources"
+## --- qubes_ingest_upgrade_from_local: COHERENT dist-upgrade (not per-.deb dpkg) ---
+true > "${work}/up.args"
+cat > "${stub_dir}/chroot-up" <<EOF
+#!/bin/bash
+printf '%s\n' "\$*" >> "${work}/up.args"
+EOF
+chmod +x "${stub_dir}/chroot-up"
+CHROOT="${stub_dir}/chroot-up" qubes_ingest_upgrade_from_local "${lr_mnt}"
+assert "upgrade_from_local: runs apt-get update first" \
+   grep --quiet --fixed-strings -- 'apt-get -o Dpkg::Options::=--force-confold update' "${work}/up.args"
+assert "upgrade_from_local: runs a COHERENT dist-upgrade (resolves Pre-Depends), not dpkg --install" \
+   grep --quiet --fixed-strings -- '--no-install-recommends dist-upgrade' "${work}/up.args"
+assert "upgrade_from_local: never shells out to dpkg --install (the flag-day-skew anti-pattern)" \
+   test -z "$(grep --fixed-strings -- 'dpkg --install' "${work}/up.args" || true)"
+## --- qubes_ingest_mount: the derivative-local bind is OPT-IN (only when a local repo is passed) ---
+cat > "${stub_dir}/mount-rec" <<EOF
+#!/bin/bash
+printf '%s\n' "\$*" >> "${work}/mount.args"
+EOF
+chmod +x "${stub_dir}/mount-rec"
+mnt_a="${work}/mnt-norepo"
+install -d -- "${mnt_a}"
+true > "${work}/mount.args"
+MOUNT="${stub_dir}/mount-rec" qubes_ingest_mount /dev/fake-root "${mnt_a}" "" bios "${work}/mirror"
+assert "mount: the Debian mirror is always bound" \
+   grep --quiet --fixed-strings -- "${work}/mirror ${mnt_a}/srv/debian-mirror" "${work}/mount.args"
+assert "mount: NO derivative-local bind when --local-repo is absent (opt-in)" \
+   test -z "$(grep --fixed-strings -- "${mnt_a}/srv/derivative-local" "${work}/mount.args" || true)"
+mnt_b="${work}/mnt-repo"
+install -d -- "${mnt_b}"
+true > "${work}/mount.args"
+MOUNT="${stub_dir}/mount-rec" qubes_ingest_mount /dev/fake-root "${mnt_b}" "" bios "${work}/mirror" "${work}/aptrepo"
+assert "mount: the derivative-local repo IS bound when --local-repo is passed" \
+   grep --quiet --fixed-strings -- "${work}/aptrepo ${mnt_b}/srv/derivative-local" "${work}/mount.args"
 
 ## --- qubes_ingest_teardown: its RETURN CODE gates the raw->qcow2 convert ---
 ## REGRESSION: teardown used to `return 0` unconditionally, so a still-mounted MNT or a

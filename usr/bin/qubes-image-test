@@ -87,8 +87,9 @@ Usage: ${me} --rpm RPM --flavor FLAVOR --test-user USER [options]
   --timeout N       per-milestone OCR poll budget, seconds (default 600).
   --mirror DIR      local Debian mirror root (default /srv/debian-mirror).
   --suite SUITE     Debian suite in the mirror (default trixie).
-  --inject-deb DEB  install a local .deb into the template before boot (repeatable) -- fast
-                    iteration on a fixed package without a full rebuild. Also \${QUBES_INGEST_INJECT_DEBS}.
+  --local-repo DIR  host path to a derivative LOCAL apt repo (reprepro dists/local tree); the
+                    template is dist-upgraded from it + the Debian mirror before boot -- fast
+                    iteration on built packages without a full rebuild. Also \${QUBES_INGEST_LOCAL_REPO}.
   --work-dir DIR    scratch + qcow2 home (default \${QUBES_IMAGE_TEST_DIR:-/var/lib/image-tests/qubes}).
   --results-root D  results plane (default \${IMAGE_TEST_RESULTS_ROOT:-/var/www/results}).
 EOF
@@ -278,7 +279,7 @@ qit_cleanup() {
 ## after a clean unmount so the EXIT trap does not double-teardown. Prints nothing.
 ##   $1 rpm $2 firmware $3 mirror $4 suite $5 work $6 out $7 test_user
 qit_ingest() {
-   local rpm="$1" firmware="$2" mirror="$3" suite="$4" work="$5" out="$6" test_user="$7"
+   local rpm="$1" firmware="$2" mirror="$3" suite="$4" work="$5" out="$6" test_user="$7" local_repo="${8:-}"
    local extract raw attach loop rootp espp uuid
 
    safe-rm --recursive --force -- "${work}"
@@ -300,12 +301,16 @@ qit_ingest() {
    espp="$(printf '%s\n' "${attach}" | cut -d' ' -f3)"
    uuid="$(printf '%s\n' "${attach}" | cut -d' ' -f4)"
 
-   qubes_ingest_mount "${rootp}" "${ingest_mnt}" "${espp}" "${firmware}" "${mirror}"
+   qubes_ingest_mount "${rootp}" "${ingest_mnt}" "${espp}" "${firmware}" "${mirror}" "${local_repo}"
    qubes_ingest_swap_apt_sources "${ingest_mnt}" "${ingest_src_backup}" "${suite}"
    qubes_ingest_neuter_initramfs "${ingest_mnt}"
    qubes_ingest_install_kernel_grub "${ingest_mnt}" "${firmware}"
-   # shellcheck disable=SC2086  ## inject_debs is an intentional space-split list of .deb paths
-   qubes_ingest_inject_debs "${ingest_mnt}" ${inject_debs}
+   ## Opt-in: upgrade the template from the local repos (built packages + Debian base), the coherent
+   ## dist-upgrade that replaces per-.deb injection. Only when --local-repo bound a repo.
+   if [ -n "${local_repo}" ]; then
+      qubes_ingest_add_local_repo_source "${ingest_mnt}"
+      qubes_ingest_upgrade_from_local "${ingest_mnt}"
+   fi
    qubes_ingest_fstab_repoint "${ingest_mnt}/etc/fstab" "${uuid}"
    qubes_ingest_mask_qubes "${ingest_mnt}"
    qubes_ingest_write_grub_snippets "${ingest_mnt}" "${uuid}" "${KEEP_QUIET:-0}"
@@ -515,9 +520,10 @@ main() {
    local mirror="/srv/debian-mirror" suite="trixie"
    local work_root="${QUBES_IMAGE_TEST_DIR:-/var/lib/image-tests/qubes}"
    local results_root="${IMAGE_TEST_RESULTS_ROOT:-/var/www/results}"
-   ## Space-split list of local .deb paths to inject into the template (fast iteration); seeded from
-   ## the env, extended by --inject-deb. Absolutized below (the ingest cd's into its workdir).
-   local inject_debs="${QUBES_INGEST_INJECT_DEBS:-}"
+   ## Host path to a derivative LOCAL apt repo (reprepro dists/local tree); when set, the ingest
+   ## dist-upgrades the template from it + the Debian base mirror (fast iteration -- the vbox
+   ## --local-repo analogue). Empty = no upgrade. Seeded from the env, set by --local-repo.
+   local local_repo="${QUBES_INGEST_LOCAL_REPO:-}"
 
    while [ "$#" -gt 0 ]; do
       case "$1" in
@@ -561,12 +567,13 @@ main() {
             suite="$2"
             shift 2
             ;;
-         --inject-deb)
+         --local-repo)
             qit_need_val "$#" "$1"
-            local deb_abs
-            deb_abs="$(readlink --canonicalize -- "$2")" || die "${SETUP_RC}" "cannot resolve --inject-deb path '$2'"
-            [ -r "${deb_abs}" ] || die "${SETUP_RC}" "--inject-deb not readable: '$2'"
-            inject_debs="${inject_debs} ${deb_abs}"
+            local lr_abs
+            lr_abs="$(readlink --canonicalize -- "$2")" || die "${SETUP_RC}" "cannot resolve --local-repo path '$2'"
+            [ -d "${lr_abs}/dists/local" ] \
+               || die "${SETUP_RC}" "--local-repo is not a reprepro repo (no dists/local): '$2'"
+            local_repo="${lr_abs}"
             shift 2
             ;;
          --work-dir)
@@ -664,7 +671,7 @@ main() {
    chmod o+x -- "${work_root}" "${run_dir}"
 
    ## 1. INGEST (root): RPM -> standalone qcow2 owned by TEST_USER.
-   qit_ingest "${rpm}" "${firmware}" "${mirror}" "${suite}" "${run_dir}/ingest" "${out}" "${test_user}"
+   qit_ingest "${rpm}" "${firmware}" "${mirror}" "${suite}" "${run_dir}/ingest" "${out}" "${test_user}" "${local_repo}"
 
    ## 2. BOOT (sudo TEST_USER): import + OCR to the login milestone, capturing ttyS0 to the serial log
    ## and waiting for the in-guest verdict sentinel to land before powering off.
