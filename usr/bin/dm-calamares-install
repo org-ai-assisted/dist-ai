@@ -2340,11 +2340,13 @@ kvm_enroll_sb_varstore() {
    cache="${HOME}/.cache/dm-calamares-install"
    install -d -m 0700 -- "${cache}"
    sb_vars="${cache}/${vm}-sb-vars.fd"
-   ## Clear any stale file at this path, then claim ownership for THIS run BEFORE building: the flag
-   ## gates the exit trap's removal, so a build that writes a PARTIAL .fd then fails is still cleaned.
-   ## A failure BEFORE this function runs leaves the flag false, so a prior (kept) run's retained
-   ## varstore (necessarily at a different vm's path -- the safe-rm above already cleared THIS path) is
-   ## never deleted.
+   ## Discard any existing varstore at this per-vm path, then claim ownership for THIS run BEFORE the
+   ## build: the flag gates the exit trap's removal, so a build that writes a PARTIAL .fd then fails is
+   ## still cleaned. The discard is DELIBERATE and must NOT be reworked into build-to-temp + "preserve
+   ## the prior varstore on failure": this runs only AFTER a fresh install, which regenerates the MOK, so
+   ## a prior same-vm varstore is STALE (a dead enrolled key) -- keeping it would re-enroll a dead key,
+   ## not protect data. A failure BEFORE this function runs never reaches the discard, so the flag stays
+   ## false and the trap never touches a varstore this run did not create.
    safe-rm --force -- "${sb_vars}" 2>/dev/null || true
    kvm_sb_vars_created="true"
    if [ "${mok_enroll}" = 'true' ]; then

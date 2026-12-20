@@ -123,18 +123,21 @@ assert "partial varstore build fails (nonzero exit)" test "${rc}" -ne 0
 assert "the partial .fd is removed by the exit trap (flag claimed before the build)" \
    test ! -e "${expected}"
 
-## CASE 2 (invariant preserved -- passing inverse) -- a failure that NEVER enters kvm_enroll_sb_varstore
-## leaves kvm_sb_vars_created false, so kvm_on_exit must NOT delete a prior (kept) run's retained
-## varstore at a DIFFERENT domain's path. Proves the removal is flag-gated, not unconditional.
+## CASE 2 (gating -- non-vacuous) -- the trap removes the varstore IFF kvm_sb_vars_created is true. Drive
+## kvm_on_exit at the EXACT path it targets (${cache}/${vm}-sb-vars.fd) with the flag the ONLY variable,
+## both ways: flag=false (a failure that never created one) MUST keep the file; flag=true (this run
+## created it, non-kept failure) MUST remove it. Seeding a DIFFERENT path would pass either way (vacuous).
 mkdir --parents -- "${cache}"
-retained="${cache}/other-domain-sb-vars.fd"
-printf '%s' 'RETAINED-PRIOR-RUN' > "${retained}"
-vm='sbtest-other'
+vm='sbtest-gate'
+gated="${cache}/${vm}-sb-vars.fd"
+printf '%s' 'PRE-EXISTING' > "${gated}"
 kvm_sb_vars_created='false'
-rc=0
-( kvm_on_exit 1 ) >"${work}/o2" 2>"${work}/e2" || rc=$?
-assert "a prior run's retained varstore survives when this run created none" \
-   test -e "${retained}"
+( kvm_on_exit 1 ) >"${work}/o2a" 2>"${work}/e2a" || true
+assert "flag=false: trap keeps a varstore this run did not create" test -e "${gated}"
+printf '%s' 'THIS-RUN' > "${gated}"
+kvm_sb_vars_created='true'
+( kvm_on_exit 1 ) >"${work}/o2b" 2>"${work}/e2b" || true
+assert "flag=true: trap removes a varstore this run created (non-kept failure)" test ! -e "${gated}"
 
 printf '%s\n' "" "$(basename -- "$0"): ${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ] || exit 1
