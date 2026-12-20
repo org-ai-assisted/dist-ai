@@ -18,22 +18,28 @@ notice, a hard failure (EXIT_CODE) ONLY under --ci (interactively a lowered leve
 is a deliberate admin choice); an unreadable level is an orange "Indeterminate"
 notice.
 
-It then runs `remount-secure --check` (no explicit level, so the audit targets
-the configured drop-in level) and translates its verdict into a systemcheck
-result: exit 0 -> green info (verbose-gated); a deviation exit -> an orange
-"Not hardened" warning listing the DEVIATION lines; a failed run (no deviation
-lines) -> an orange "Indeterminate" warning. All set EXIT_CODE.
+It then runs the audit via the UNCONFINED privleap daemon -- `leaprun
+remount-secure-check`, NOT a direct `remount-secure --check`. systemcheck
+re-execs itself under a confinement unit whose NoExecPaths=/tmp /var/tmp /dev/shm
+bind-mounts inject noexec into its OWN mount namespace, so an in-process audit
+would read those three paths as noexec and MASK a real missing-noexec -- a
+fabricated pass. The daemon audits the real system mount table. The verdict
+translates to a systemcheck result: exit 0 -> green info (verbose-gated); a
+deviation exit -> an orange "Not hardened" warning listing the DEVIATION lines; a
+failed run (no deviation lines) -> an orange "Indeterminate" warning. All set
+EXIT_CODE.
 
-remount-secure is stubbed as the branch sink; its own level-resolution and audit
-logic (including that `--get-effective-level` honors `noremountsecure`) are
-covered in the security-misc suite (ci/tests/remount_secure/test_parse_level.sh,
-test_remount_secure_check_audit.py). The stub DISPATCHES on the subcommand in $1
-and rejects anything else: `--check` must carry no trailing level (a regression to
-`remount-secure --check 1` would audit the wrong level), and a `--` terminator
-(`remount-secure -- --get-effective-level`) must NOT be treated as the query --
-the real parser would fall through to the mutating remount path as root.
+The level query `remount-secure --get-effective-level` is NOT masked (it reads
+/proc/cmdline + the drop-ins, not the mount table), so it stays a direct call and
+remount-secure is stubbed for it. The audit output comes from a `leaprun
+remount-secure-check` stub. A DIRECT `remount-secure --check` is the masking
+regression: the remount-secure stub errors on anything but the level query, so on
+the pre-fix in-process code every audit assertion fails. remount-secure's own
+level-resolution and audit logic are covered in the security-misc suite
+(ci/tests/remount_secure/test_parse_level.sh, test_remount_secure_check_audit.py).
 """
 
+import shlex
 import unittest
 
 from systemcheck_testlib import (
@@ -41,73 +47,66 @@ from systemcheck_testlib import (
     run_check_scenario,
 )
 
-## Stub remount-secure as the branch sink. DISPATCH on $1 so the subcommand must
-## sit in the command position: `--get-effective-level` returns ${STUB_LEVEL:-3}
-## (STUB_LEVEL=fail models an older remount-secure without the query); `--check`
-## is asserted to carry NO trailing level and to run with NEWROOT cleared;
-## anything else (a `--` terminator, the old `--get-level`, an added level) is a
-## STUB-ERROR so the caller's assertions cannot be met -- a regression that ran
-## `remount-secure --check 1` or `remount-secure 3` would, as root, enter the
-## mutating remount path.
-_REQUIRE_CHECK = (
+## Stub remount-secure for the LEVEL query ONLY: `--get-effective-level` returns
+## ${STUB_LEVEL:-3} (STUB_LEVEL=fail models an older remount-secure without the
+## query). The audit no longer runs remount-secure directly -- it goes through
+## `leaprun remount-secure-check` so the UNCONFINED daemon sees the real mount
+## table -- so ANY other remount-secure invocation (a direct `--check`, the old
+## `--get-level`, a `--` terminator, an added level) is a STUB-ERROR. On the pre-fix
+## in-process audit the direct `--check` lands here and every audit assertion fails.
+_LEVEL_STUB = (
     "remount-secure() {\n"
-    "   case \"${1:-}\" in\n"
-    "      --get-effective-level)\n"
-    "         if [ \"$#\" -ne 1 ]; then\n"
-    "            printf '%s\\n' \"STUB-ERROR: --get-effective-level got extra args: $*\" >&2\n"
-    "            return 2\n"
-    "         fi\n"
-    "         if [ \"${STUB_LEVEL:-3}\" = \"fail\" ]; then\n"
-    "            printf '%s\\n' \"STUB: --get-effective-level unsupported\" >&2\n"
-    "            return 2\n"
-    "         fi\n"
-    "         printf '%s\\n' \"${STUB_LEVEL:-3}\"\n"
-    "         return 0\n"
-    "         ;;\n"
-    "      --check)\n"
-    "         ;;\n"
-    "      *)\n"
-    "         printf '%s\\n' \"STUB-ERROR: unexpected remount-secure invocation: $*\" >&2\n"
+    "   if [ \"${1:-}\" = \"--get-effective-level\" ] && [ \"$#\" -eq 1 ]; then\n"
+    "      if [ \"${STUB_LEVEL:-3}\" = \"fail\" ]; then\n"
+    "         printf '%s\\n' \"STUB: --get-effective-level unsupported\" >&2\n"
     "         return 2\n"
-    "         ;;\n"
-    "   esac\n"
-    "   if [ \"$#\" -ne 1 ]; then\n"
-    "      printf '%s\\n' \"STUB-ERROR: --check must carry no level, got: $*\" >&2\n"
-    "      return 2\n"
+    "      fi\n"
+    "      printf '%s\\n' \"${STUB_LEVEL:-3}\"\n"
+    "      return 0\n"
     "   fi\n"
-    "   if [ -n \"${NEWROOT:-}\" ]; then\n"
-    "      printf '%s\\n' \"STUB-ERROR: NEWROOT not cleared: ${NEWROOT}\" >&2\n"
-    "      return 2\n"
-    "   fi\n"
+    "   printf '%s\\n' \"STUB-ERROR: remount-secure must only be queried for the level; the audit goes via leaprun. got: $*\" >&2\n"
+    "   return 2\n"
+    "}\n"
 )
 
-CLEAN_STUB = _REQUIRE_CHECK + (
-    "   printf '%s\\n' \"OK: '/boot' has intended mount options\"\n"
-    "   return 0\n"
-    "}"
-)
 
-DEVIATION_STUB = _REQUIRE_CHECK + (
-    "   printf '%s\\n' \"DEVIATION: '/boot' missing 'noexec' (have: 'rw,nosuid,nodev')\"\n"
-    "   return 1\n"
-    "}"
-)
+def _audit_leaprun(audit_out: str, audit_rc: int) -> str:
+    """leaprun stub for the daemon audit action `remount-secure-check`: emit
+    audit_out (captured via the check's `leaprun ... 2>&1`) and exit audit_rc,
+    modeling the UNCONFINED real-mount-table audit. Any other leaprun action is a
+    STUB-ERROR so an unexpected call cannot pass vacuously."""
+    emit = (f"         printf '%s\\n' {shlex.quote(audit_out)}\n"
+            if audit_out else "")
+    return (
+        "leaprun() {\n"
+        "   case \"${1:-}\" in\n"
+        "      remount-secure-check)\n"
+        f"{emit}"
+        f"         return {audit_rc}\n"
+        "         ;;\n"
+        "      *)\n"
+        "         printf '%s\\n' \"STUB-ERROR: unexpected leaprun action: $*\" >&2\n"
+        "         return 2\n"
+        "         ;;\n"
+        "   esac\n"
+        "}\n"
+    )
 
-## Nonzero exit with NO DEVIATION line: the audit could not run (e.g. an older
-## remount-secure that rejects --check), still receiving --check.
-INDETERMINATE_STUB = _REQUIRE_CHECK + (
-    "   printf '%s\\n' \"ERROR: --check unsupported\" >&2\n"
-    "   return 1\n"
-    "}"
-)
+
+CLEAN_STUB = _LEVEL_STUB + _audit_leaprun(
+    "OK: '/boot' has intended mount options", 0)
+
+DEVIATION_STUB = _LEVEL_STUB + _audit_leaprun(
+    "DEVIATION: '/boot' missing 'noexec' (have: 'rw,nosuid,nodev')", 1)
+
+## Nonzero exit with NO DEVIATION line: the audit could not run (e.g. leaprun
+## unreachable, or an older remount-secure rejecting --check).
+INDETERMINATE_STUB = _LEVEL_STUB + _audit_leaprun("ERROR: audit unavailable", 1)
 
 ## A DEVIATION line carrying HTML metacharacters: must not break out of the
 ## warning paragraph and inject a fake green OK into the GUI message.
-HTML_INJECTION_STUB = _REQUIRE_CHECK + (
-    "   printf '%s\\n' \"DEVIATION: '/mnt/</p><font color=green>OK</font>' missing 'noexec'\"\n"
-    "   return 1\n"
-    "}"
-)
+HTML_INJECTION_STUB = _LEVEL_STUB + _audit_leaprun(
+    "DEVIATION: '/mnt/</p><font color=green>OK</font>' missing 'noexec'", 1)
 
 
 class CheckMountOptionsScenarios(ScenarioTestBase):
@@ -167,10 +166,16 @@ class CheckMountOptionsScenarios(ScenarioTestBase):
         self.assertIn('Not hardened', emitted)
         self.assertIn("/mnt/OK", emitted)
 
-    def test_newroot_is_cleared(self) -> None:
-        ## An inherited NEWROOT must not redirect the audit to a fake root and
-        ## fabricate a hardened pass: the check clears it, so the stub (which
-        ## errors on a non-empty NEWROOT) runs normally and still flags /boot.
+    def test_audit_runs_via_leaprun_not_in_process(self) -> None:
+        ## The audit must go through the UNCONFINED daemon (leaprun
+        ## remount-secure-check), never a direct in-process `remount-secure
+        ## --check` that would read systemcheck's own NoExecPaths-masked mount
+        ## namespace and fabricate a pass. The remount-secure stub errors on any
+        ## non-level invocation, so the pre-fix in-process audit yields a
+        ## STUB-ERROR (no DEVIATION line) -> "Indeterminate", NOT the leaprun
+        ## stub's "Not hardened"/#boot deviation this asserts. An inherited
+        ## NEWROOT cannot reach the daemon-side audit (the daemon has its own
+        ## clean env), so set one to confirm it neither redirects nor breaks it.
         r = run_check_scenario(
             self.check(self.FILE), 'check_mount_options',
             env_setup='verbose=0\nSTUB_LEVEL=3\nNEWROOT=/definitely-not-a-real-root',
@@ -181,6 +186,9 @@ class CheckMountOptionsScenarios(ScenarioTestBase):
         self.assertEqual(r.exit_code, '1')
         self.assertIn('/boot', r.joined())
         self.assertIn('Not hardened', r.joined())
+        ## A direct in-process audit would surface the remount-secure STUB-ERROR
+        ## instead; its absence confirms the audit came from leaprun.
+        self.assertNotIn('STUB-ERROR', r.joined())
 
     def test_level_below_max_is_orange_info_not_ci(self) -> None:
         ## A configured level below the most restrictive (3) is a deliberate

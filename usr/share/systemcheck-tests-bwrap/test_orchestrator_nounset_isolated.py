@@ -33,7 +33,7 @@ from systemcheck_testlib import exec_orchestrator
 ## One representative check per global-setting fragment the nounset sweep
 ## touched. check_apparmor is the plain case (no conditional globals of its own)
 ## that still drives parse_cmd + preparation + msgcollector + cleanup; the rest
-## each cover a fragment that previously read a conditionally-set global:
+## each cover a fragment that reads a conditionally-set global:
 ##   check_virtualizer             -> preparation systemcheck_virtualizer_tool_unavailable
 ##   check_warrant_canary          -> canary-run-or-not canary_run source-default
 ##   root_check                    -> ROOT_CHECK env override
@@ -53,6 +53,9 @@ CHECKS = (
     'show_versions',
     'check_system_ready',
     'check_systemcheck_hardening',
+    ## check_kernel_hardening_cmdline reads a branch-local (kernel_cmdline) that
+    ## is set only when /proc/cmdline exists but read unconditionally just after.
+    'check_kernel_hardening_cmdline',
 )
 
 
@@ -60,19 +63,28 @@ class OrchestratorNounsetClean(unittest.TestCase):
     """Every representative check runs under the orchestrator's live nounset
     without an unbound-variable abort."""
 
-    def _assert_nounset_clean(self, check: str) -> None:
-        res = exec_orchestrator(['--cli', '--function', check])
+    def _assert_nounset_clean(self, args: list, label: str) -> None:
+        res = exec_orchestrator(args)
         combined = res.stdout + res.stderr
         self.assertNotIn(
             'unbound variable', combined,
-            f'{check}: the orchestrator aborted on an unset variable under '
+            f'{label}: the orchestrator aborted on an unset variable under '
             f'nounset. Default it at its source with `[ -v VAR ] || VAR=...`.\n'
             f'--- combined output ---\n{combined}')
 
     def test_checks_run_nounset_clean(self) -> None:
         for check in CHECKS:
             with self.subTest(check=check):
-                self._assert_nounset_clean(check)
+                self._assert_nounset_clean(['--cli', '--function', check], check)
+
+    def test_help_runs_nounset_clean(self) -> None:
+        ## `--help` is handled inside parse_cmd -- BEFORE preparation -- and
+        ## help_cli prints PROJECT_NAME/PROJECT_HOMEPAGE while the --help arm then
+        ## calls cleanup, which reads TEMP_DIR/TITLE_X/TITLE_CLI. None of those are
+        ## set yet at that point, so without resolving the project name before
+        ## parse_cmd and baselining the cleanup vars, --help aborts under nounset.
+        ## One invocation guards both the early help path and the early cleanup.
+        self._assert_nounset_clean(['--help'], '--help')
 
 
 if __name__ == '__main__':

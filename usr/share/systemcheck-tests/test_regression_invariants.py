@@ -20,6 +20,7 @@ import unittest
 
 from systemcheck_testlib import (
     SystemcheckTestBase,
+    launcher_path,
     read,
 )
 
@@ -38,6 +39,23 @@ def _message_lines(text: str):
 
 
 class TestRegressionInvariants(SystemcheckTestBase):
+
+    def test_launcher_xtrace_uses_global_not_command_sub(self) -> None:
+        ## shellopts_with_xtrace returns its value in the global
+        ## shellopts_with_xtrace_out and prints NOTHING to stdout, so forwarding
+        ## xtrace to the confined re-exec via `env
+        ## SHELLOPTS="$(shellopts_with_xtrace)"` captures the empty string and the
+        ## child never re-enables xtrace. The launcher must call the function,
+        ## then read the global.
+        src = read(launcher_path())
+        self.assertNotIn(
+            '$(shellopts_with_xtrace)', src,
+            'xtrace forwarding must not command-substitute shellopts_with_xtrace '
+            '(it prints nothing); call it, then read ${shellopts_with_xtrace_out}.')
+        self.assertIn(
+            '${shellopts_with_xtrace_out}', src,
+            'the confined re-exec must forward SHELLOPTS from the '
+            'shellopts_with_xtrace_out global set by shellopts_with_xtrace.')
 
     def test_no_ascii_arrow_breadcrumbs(self) -> None:
         """' -> ' renders as '-_' in the CLI (strip-markup neuters '>')."""
