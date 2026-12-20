@@ -384,6 +384,25 @@ OCR_TEXT='kicksecure gnu/linux login: DMLOGINREADYMARK DMCHKFAILMARK DMDIAGDONEM
    --battery --battery-shell cli "${battery_skip_all_but_10[@]}" >/dev/null 2>&1 || bf_rc=$?
 assert "battery smoke: a failing check marker FAILs the battery (FAIL_RC)" test "${bf_rc}" -eq 5
 
+## ZERO-PADDED --battery-skip NUM: run_release_check_battery looks up RELEASE_CHECK_SKIP_REASON by the
+## canonical RELEASE_CHECK_ORDER index (10), so the skip-registration loop MUST canonicalize '010' to
+## the integer 10 (10# base-10). Skip EVERY check incl. 10 via the padded form and OCR a FAIL marker:
+## with the canonicalization, check 10 is ROUTED (not run) and the battery PASSES (rc 0, no check ran,
+## no 210-check10.png). Canary: pre-fix '010' keys under '010' != '10', so check 10 RUNS, OCRs the FAIL
+## marker, and the battery returns FAIL_RC with a check-10 frame -- so this asserts BOTH the pass AND the
+## absent frame, each of which flips on the old code.
+install -d -- "${work}/batt-padskip"
+bz_rc=0
+OCR_TEXT='kicksecure gnu/linux login: DMLOGINREADYMARK DMCHKFAILMARK DMDIAGDONEMARK' \
+   DM_KVM_CTL_LOCAL="${stub_dir}/kvm-ctl-local" TESSERACT="${stub_dir}/tesseract" \
+   "${driver}" --domain d --shot-dir "${work}/batt-padskip" --expect 'login=login:' \
+   --battery --battery-shell cli "${battery_skip_all_but_10[@]}" --battery-skip '010:padded-ten' \
+   >/dev/null 2>&1 || bz_rc=$?
+assert "zero-padded --battery-skip routes the check (rc 0: '010' canonicalized to 10, nothing ran)" \
+   test "${bz_rc}" -eq 0
+assert "zero-padded skip actually routed check 10 (no check-10 frame -- it never ran)" \
+   refute test -e "${work}/batt-padskip/210-check10.png"
+
 ## --battery requires --battery-shell gui|cli (a bare --battery is a SETUP error, not a silent no-op).
 install -d -- "${work}/batt-noshell"
 bn2_rc=0
