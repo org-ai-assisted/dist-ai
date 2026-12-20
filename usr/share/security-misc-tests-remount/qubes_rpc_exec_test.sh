@@ -92,7 +92,9 @@ for a in "\$@"; do
 done
 [ "\${want}" = options ] && { printf '%s\n' 'rw,relatime' ; exit 0 ; }
 [ "\${want}" = PROPAGATION ] && { printf '%s\n' 'shared' ; exit 0 ; }
-[ "\${target}" = "${qrpc_dir}" ] && exit 1
+## Only the bare mountpoint-existence probe (no --output query, handled above) reports
+## "not a mount" -- so the failure cannot leak into an unrelated findmnt call.
+[ -z "\${want}" ] && [ "\${target}" = "${qrpc_dir}" ] && exit 1
 exit 0
 STUB
 ## mount: record the invocation, never touch the real mount table.

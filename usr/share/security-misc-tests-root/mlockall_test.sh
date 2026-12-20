@@ -39,6 +39,13 @@ for f in "${src}" "${hdr}" "${compile}"; do
   [ -f "${f}" ] || { printf '%s\n' "FATAL: required security-misc file not found: ${f}" >&2; exit 1; }
 done
 
+## Resolve to absolute: the `ln -s` below places the symlinks in ${workdir}, and a RELATIVE
+## target resolves against the LINK's directory (${workdir}), not cwd -- so a relative
+## SECURITY_MISC_REPO would dangle. realpath after the existence check keeps the clear FATAL
+## for a missing file.
+src="$(realpath -- "${src}")"
+hdr="$(realpath -- "${hdr}")"
+
 test_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 repo="${DIST_AI_REPO:-${test_dir}/../../..}"
 proc_lib="${repo}/usr/share/dist-ai-tests-common/proc-lib.bash"
