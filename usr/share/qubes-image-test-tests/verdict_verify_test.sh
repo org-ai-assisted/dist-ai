@@ -64,13 +64,13 @@ make_serial() {
    } > "${path}"
 }
 
-GOOD='QUBES_BOOTTEST_VERDICT systemcheck=0 remount_secure=ok pam_namespace=ok'
+GOOD='QUBES_BOOTTEST_VERDICT systemcheck=0 remount_secure=ok failed_units=none'
 
 ## --- qubes_verdict_field: value extraction ---
 line="${GOOD}"
 assert "field: systemcheck=0" test "$(qubes_verdict_field "${line}" systemcheck)" = 0
 assert "field: remount_secure=ok" test "$(qubes_verdict_field "${line}" remount_secure)" = ok
-assert "field: pam_namespace=ok" test "$(qubes_verdict_field "${line}" pam_namespace)" = ok
+assert "field: failed_units=none" test "$(qubes_verdict_field "${line}" failed_units)" = none
 assert "field: absent key -> empty" test -z "$(qubes_verdict_field "${line}" nope)"
 ## a prefix key must not match a longer one (systemcheck vs systemcheck_foo ordering)
 line2='QUBES_BOOTTEST_VERDICT remount_secure=failed systemcheck=3'
@@ -78,7 +78,7 @@ assert "field: picks exact key regardless of order" test "$(qubes_verdict_field 
 
 ## --- qubes_verdict_line: last sentinel, ANSI-stripped, empty when absent/unreadable ---
 S="${work}/clean.log"
-make_serial "${S}" 'systemcheck=0 remount_secure=ok pam_namespace=ok'
+make_serial "${S}" 'systemcheck=0 remount_secure=ok failed_units=none'
 assert "line: finds the sentinel" test "$(qubes_verdict_line "${S}")" = "${GOOD}"
 
 S_ANSI="${work}/ansi.log"
@@ -93,7 +93,7 @@ printf '%s\n' "boot noise${cr}" "${GOOD}${cr}" > "${S_CR}"
 assert "line: strips the trailing CR (CRLF serial)" test "$(qubes_verdict_line "${S_CR}")" = "${GOOD}"
 
 S_TWO="${work}/two.log"
-make_serial "${S_TWO}" 'systemcheck=1 remount_secure=failed pam_namespace=absent' "${GOOD}"
+make_serial "${S_TWO}" 'systemcheck=1 remount_secure=failed failed_units=rogue.service' "${GOOD}"
 assert "line: picks the LAST sentinel" test "$(qubes_verdict_line "${S_TWO}")" = "${GOOD}"
 
 assert "line: missing file -> empty" test -z "$(qubes_verdict_line "${work}/no-such.log")"
@@ -129,7 +129,7 @@ assert "line: the FIFO read did NOT block root (timeout 124 did not fire)" test 
 ## fields win -> false PASS. Must fail CLOSED (empty line -> verify rc 1), not silently pass.
 S_NUL="${work}/nul.log"
 printf '%s\n' "[    3.120000] systemd[1]: Reached target multi-user.target." > "${S_NUL}"
-printf 'QUBES_BOOTTEST_VERDICT systemcheck=0 remount_secure=ok pam_namespace=ok\000QUBES_BOOTTEST_VERDICT systemcheck=1 remount_secure=failed pam_namespace=absent\n' >> "${S_NUL}"
+printf 'QUBES_BOOTTEST_VERDICT systemcheck=0 remount_secure=ok failed_units=none\000QUBES_BOOTTEST_VERDICT systemcheck=1 remount_secure=failed failed_units=rogue.service\n' >> "${S_NUL}"
 assert "line: a NUL in the sentinel line -> empty (fail closed, no false PASS)" \
    test -z "$(qubes_verdict_line "${S_NUL}")"
 rc=0
@@ -151,7 +151,7 @@ assert "verify: no sentinel report names the sentinel" \
 ## block is what surfaces the full diagnostic. A keyword grep would miss these lines (the boot-2 blind
 ## spot this fence closes), so the fixture wraps the real-shaped messages in the fence.
 SCFAIL="${work}/scfail.log"
-make_serial "${SCFAIL}" 'systemcheck=1 remount_secure=ok pam_namespace=ok' \
+make_serial "${SCFAIL}" 'systemcheck=1 remount_secure=ok failed_units=none' \
    'QUBES_BOOTTEST_SYSTEMCHECK_OUTPUT_BEGIN' \
    '<p>Qubes UpdatesProxy Status Files Check: Failed!</p>' \
    '<p>check_services: unit foo.service failed</p>' \
@@ -165,21 +165,42 @@ assert "verify: fence markers themselves are NOT echoed into the diagnostic" \
 
 ## remount-secure must be PROVEN ran: a non-ok value (incl. 'skipped' = condition did not hold) fails
 RSFAIL="${work}/rsfail.log"
-make_serial "${RSFAIL}" 'systemcheck=0 remount_secure=failed pam_namespace=ok'
+make_serial "${RSFAIL}" 'systemcheck=0 remount_secure=failed failed_units=none'
 rc=0; qubes_verdict_verify "${RSFAIL}" >/dev/null 2>&1 || rc=$?
 assert "verify: remount-secure not ok -> rc 1" test "${rc}" = 1
 RSSKIP="${work}/rsskip.log"
-make_serial "${RSSKIP}" 'systemcheck=0 remount_secure=skipped pam_namespace=ok'
+make_serial "${RSSKIP}" 'systemcheck=0 remount_secure=skipped failed_units=none'
 rc=0; qubes_verdict_verify "${RSSKIP}" >/dev/null 2>&1 || rc=$?
 assert "verify: remount-secure skipped (condition did not hold) -> rc 1" test "${rc}" = 1
 
-## pam_namespace is NON-GATING: absent does NOT fail a run whose hard gates pass
-PAMABSENT="${work}/pamabsent.log"
-make_serial "${PAMABSENT}" 'systemcheck=0 remount_secure=ok pam_namespace=absent'
-assert "verify: pam_namespace absent is NON-gating (rc 0 when hard gates pass)" \
-   qubes_verdict_verify "${PAMABSENT}"
-assert "verify: pam absent is reported as a non-gating INFO line" \
-   grep --quiet -- 'pam_namespace not separately observed' <(qubes_verdict_verify "${PAMABSENT}" 2>&1 || true)
+## --- per-unit gate (#31): the HOST applies its OWN allowlist to the guest-reported failed set,
+## --- NOT trusting systemcheck's exit. pam_namespace is no longer a field (merged systemcheck covers it).
+## only an allowlisted failed unit (tor@default.service, expected standalone) -> still PASS.
+FUALLOW="${work}/fu-allow.log"
+make_serial "${FUALLOW}" 'systemcheck=0 remount_secure=ok failed_units=tor@default.service'
+assert "verify: only an allowlisted failed unit -> rc 0" qubes_verdict_verify "${FUALLOW}"
+assert "verify: an allowlisted-only failure is reported as host-allowlisted" \
+   grep --quiet -- 'only host-allowlisted units failed' <(qubes_verdict_verify "${FUALLOW}" 2>&1 || true)
+
+## a NON-allowlisted failed unit reds the verdict INDEPENDENT of systemcheck=0 -- the whole #31 point.
+FUBAD="${work}/fu-bad.log"
+make_serial "${FUBAD}" 'systemcheck=0 remount_secure=ok failed_units=rogue.service'
+rc=0; qubes_verdict_verify "${FUBAD}" >/dev/null 2>&1 || rc=$?
+assert "verify: a non-allowlisted failed unit -> rc 1 even when systemcheck=0" test "${rc}" = 1
+assert "verify: the offending unit is named in the FAIL line" \
+   grep --quiet -- 'rogue.service' <(qubes_verdict_verify "${FUBAD}" 2>&1 || true)
+
+## a MIX of allowlisted + non-allowlisted still fails (on the non-allowlisted one).
+FUMIX="${work}/fu-mix.log"
+make_serial "${FUMIX}" 'systemcheck=0 remount_secure=ok failed_units=tor@default.service,rogue.service'
+rc=0; qubes_verdict_verify "${FUMIX}" >/dev/null 2>&1 || rc=$?
+assert "verify: a mixed allowlisted+rogue failed set -> rc 1" test "${rc}" = 1
+
+## a MALFORMED sentinel with NO failed_units field fails CLOSED (ingest + verify ship in lockstep).
+FUMISSING="${work}/fu-missing.log"
+make_serial "${FUMISSING}" 'systemcheck=0 remount_secure=ok'
+rc=0; qubes_verdict_verify "${FUMISSING}" >/dev/null 2>&1 || rc=$?
+assert "verify: a sentinel with no failed_units field -> rc 1 (fail closed)" test "${rc}" = 1
 
 ## --- a NUL byte in the log must NOT suppress the sentinel (ai-review grok #6: grep --text) ---
 S_NUL="${work}/nul.log"
@@ -192,7 +213,7 @@ assert "verify: a NUL byte in the log still passes a good verdict (no false FAIL
 
 ## --- a MID-line CR must SPLIT, not concatenate a stale prefix (ai-review grok #3: s/\r/\n/) ---
 S_MIDCR="${work}/midcr.log"
-BAD='QUBES_BOOTTEST_VERDICT systemcheck=1 remount_secure=failed pam_namespace=ok'
+BAD='QUBES_BOOTTEST_VERDICT systemcheck=1 remount_secure=failed failed_units=none'
 ## style-ok: printf-format -- a byte-exact fixture: GOOD, a bare mid-line CR, then BAD (no LF between).
 printf '%s\r%s\n' "${GOOD}" "${BAD}" > "${S_MIDCR}"
 assert "line: a mid-line CR splits so the LAST real sentinel wins (not the stale prefix)" \

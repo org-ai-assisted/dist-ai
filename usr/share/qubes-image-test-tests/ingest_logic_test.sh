@@ -809,6 +809,20 @@ assert "verdict_script: reads remount-secure Result" \
    grep --quiet --fixed-strings -- 'remount-secure.service' <<<"${vscript}"
 assert "verdict_script: prints the sentinel the verifier reads" \
    grep --quiet --fixed-strings -- 'QUBES_BOOTTEST_VERDICT systemcheck=' <<<"${vscript}"
+## #31: the verdict script captures the failed-unit set so the HOST does its OWN per-unit allowlist
+## check, rather than trusting systemcheck's single exit code; the sentinel carries that set.
+assert "verdict_script: captures the failed systemd units (list-units --state=failed)" \
+   grep --quiet --fixed-strings -- 'systemctl list-units --state=failed' <<<"${vscript}"
+assert "verdict_script: the sentinel carries the failed_units field" \
+   grep --quiet --fixed-strings -- 'failed_units=%s' <<<"${vscript}"
+## #23: the brittle pam_namespace JOURNAL GREP is gone -- merged systemcheck check_pam_namespace (not
+## in the skip set) covers pam, so a pam failure reddens systemcheck=, no substring scan needed.
+## Match the removed COMMAND (journalctl piped to a pam_namespace grep), not the word in a comment --
+## the explanatory comment legitimately contains "journal-grepped" + "check_pam_namespace".
+assert "verdict_script: no longer journal-greps pam_namespace (systemcheck covers it)" \
+   test -z "$(grep --fixed-strings -- 'journalctl' <<<"${vscript}" | grep -- 'pam_namespace' || true)"
+assert "verdict_script: does NOT skip check_pam_namespace (it must RUN to cover pam)" \
+   test -z "$(grep --fixed-strings -- '--skip check_pam_namespace' <<<"${vscript}" || true)"
 assert "verdict_script: caps systemcheck with timeout so the sentinel ALWAYS emits" \
    grep --quiet --fixed-strings -- 'timeout --signal=TERM --kill-after=15' <<<"${vscript}"
 ## overridable skip/ignore sets reach the emitted script

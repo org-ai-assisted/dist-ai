@@ -659,21 +659,20 @@ elif [ "\${rs_cond}" = no ]; then
 else
    rs="\${rs_result:-unknown}"
 fi
-## pam_namespace is REPORTED (the host does not gate on it): ok = logged without failure, error = a
-## failure line present, absent = no mention. Reliable gating would need pam's 'debug' logging.
 step "remount_secure=\${rs}"
-pam=absent
-if timeout 20 journalctl --boot --no-pager 2>/dev/null | grep --quiet --ignore-case -- pam_namespace; then
-   if timeout 20 journalctl --boot --no-pager 2>/dev/null \\
-      | grep --quiet --extended-regexp --ignore-case -- 'pam_namespace.*(fail|error|denied)'; then
-      pam=error
-   else
-      pam=ok
-   fi
-fi
-step "pam_namespace=\${pam}"
-printf 'QUBES_BOOTTEST_VERDICT systemcheck=%s remount_secure=%s pam_namespace=%s\n' \\
-   "\${rc_sc}" "\${rs}" "\${pam}"
+## Per-unit INDEPENDENT verification (host-side): capture the raw failed-unit set and let the HOST apply
+## its OWN allowlist, rather than trusting systemcheck's single exit. systemcheck's --ignore-failed-unit
+## could pass while a unit it was told to ignore is genuinely down, or a unit it does not inspect failed;
+## the host reds the verdict on any failed unit not in its allowlist. Unit names carry no spaces, so the
+## comma-joined value stays ONE space-delimited sentinel token. 'none' when clean.
+## pam_namespace is no longer journal-grepped here: merged systemcheck's check_pam_namespace (NOT in the
+## skip set) covers it, so a pam failure already reddens systemcheck=\${rc_sc} -- a HARD gate now, which
+## is stronger than the old non-gating INFO and drops a brittle substring grep.
+failed_units="\$(timeout 20 systemctl list-units --state=failed --plain --no-legend --no-pager 2>/dev/null | awk '{print \$1}' | paste -sd, - 2>/dev/null || true)"
+[ -n "\${failed_units}" ] || failed_units=none
+step "failed_units=\${failed_units}"
+printf 'QUBES_BOOTTEST_VERDICT systemcheck=%s remount_secure=%s failed_units=%s\n' \\
+   "\${rc_sc}" "\${rs}" "\${failed_units}"
 EOF
 }
 

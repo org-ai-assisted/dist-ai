@@ -33,6 +33,13 @@
 ## The sentinel token the in-guest verdict script prints (see qubes_ingest_verdict_script).
 QUBES_VERDICT_SENTINEL="${QUBES_VERDICT_SENTINEL:-QUBES_BOOTTEST_VERDICT}"
 
+## The HOST's OWN allowlist of units expected to fail in this standalone --network none environment.
+## The failed_units verdict field is checked against THIS (the host's independent policy) rather than
+## trusting systemcheck's exit -- the whole point of host-side per-unit verification. Single source:
+## reuse the ingest list when the runner sourced it (qubes-template-ingest.bsh set it), so the two
+## cannot drift; the literal fallback is kept identical for a standalone qubes_verdict_verify call.
+QUBES_VERDICT_IGNORE_UNITS="${QUBES_VERDICT_IGNORE_UNITS:-${QUBES_INGEST_VERDICT_IGNORE_UNITS:-var-cache.mount var-log.mount var-tmp.mount tor@default.service}}"
+
 ## Strip ANSI SGR escapes (systemcheck colorizes its output) and TRANSLATE carriage returns to
 ## newlines: a real serial console writes CRLF (ONLCR), so a trailing CR would otherwise stick to the
 ## last sentinel field and break an exact compare (pam=ok). TRANSLATING (not deleting) also means a
@@ -102,7 +109,7 @@ qubes_verdict_field() {
 ## stdout (published as the step evidence). Returns 0 only on a fully-clean verdict.
 ##   $1 SERIAL_LOG
 qubes_verdict_verify() {
-   local serial_log="$1" line sc rs pam rc=0
+   local serial_log="$1" line sc rs fu rc=0
    printf '%s\n' "== standalone boot verdict (in-guest systemcheck via serial): ${serial_log} =="
    line="$(qubes_verdict_line "${serial_log}")"
    if [ -z "${line}" ]; then
@@ -112,7 +119,7 @@ qubes_verdict_verify() {
    printf '%s\n' "verdict: ${line}"
    sc="$(qubes_verdict_field "${line}" systemcheck)"
    rs="$(qubes_verdict_field "${line}" remount_secure)"
-   pam="$(qubes_verdict_field "${line}" pam_namespace)"
+   fu="$(qubes_verdict_field "${line}" failed_units)"
 
    if [ "${sc}" = 0 ]; then
       printf '%s\n' "PASS: systemcheck --cli exit 0 (every non-skipped check passed)"
@@ -135,19 +142,36 @@ qubes_verdict_verify() {
       printf '%s\n' "FAIL: remount-secure.service not proven (${rs:-missing}; 'skipped' = condition did not hold, i.e. remountsecure=0 or unit absent)"
       rc=1
    fi
-   ## pam_namespace is REPORTED, not gated: reliable gating needs pam's 'debug' logging (off here), and
-   ## a plain journal grep both misses real success text and matches 'successful' substrings. The hard
-   ## security proof is remount-secure; systemcheck covers unit health.
-   case "${pam}" in
-      ok)
-         printf '%s\n' "INFO: pam_namespace observed on the user session (no failure logged)"
-         ;;
-      error)
-         printf '%s\n' "INFO: pam_namespace logged a failure -- inspect the serial log (non-gating)"
-         ;;
-      *)
-         printf '%s\n' "INFO: pam_namespace not separately observed (${pam:-missing}) -- non-gating (needs pam debug logging to prove)"
-         ;;
-   esac
+   ## Per-unit INDEPENDENT gate: apply the HOST's own allowlist to the guest-reported failed-unit set,
+   ## NOT trusting systemcheck's exit. Catches a unit systemcheck was told to --ignore-failed-unit but
+   ## which should not fail, or one systemcheck does not inspect. pam_namespace is no longer a separate
+   ## field: merged systemcheck check_pam_namespace covers it, so a pam failure already set systemcheck!=0.
+   if [ "${fu}" = none ]; then
+      printf '%s\n' "PASS: no failed systemd units reported"
+   elif [ -z "${fu}" ]; then
+      ## ingest + verify ship in lockstep (one dist-ai), so the sentinel ALWAYS carries failed_units.
+      ## An absent field means a malformed/garbled sentinel -- fail CLOSED, never invent a pass.
+      printf '%s\n' "FAIL: verdict sentinel has no failed_units field (malformed) -- failing closed"
+      rc=1
+   else
+      local bad="" unit
+      local IFS=,
+      for unit in ${fu}; do
+         ## allowlisted (expected to fail standalone) -> skip; anything else collects into ${bad}.
+         case " ${QUBES_VERDICT_IGNORE_UNITS} " in
+            *" ${unit} "*)
+               continue
+               ;;
+         esac
+         bad="${bad} ${unit}"
+      done
+      unset IFS
+      if [ -n "${bad}" ]; then
+         printf '%s\n' "FAIL: failed systemd unit(s) not in the host allowlist:${bad} (reported: ${fu})"
+         rc=1
+      else
+         printf '%s\n' "PASS: only host-allowlisted units failed (${fu})"
+      fi
+   fi
    return "${rc}"
 }
