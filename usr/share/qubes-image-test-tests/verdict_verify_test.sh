@@ -98,6 +98,32 @@ assert "line: picks the LAST sentinel" test "$(qubes_verdict_line "${S_TWO}")" =
 
 assert "line: missing file -> empty" test -z "$(qubes_verdict_line "${work}/no-such.log")"
 
+## --- hardening: root reads this log from a dir chowned to TEST_USER -> reject a symlink + a FIFO ---
+## A SYMLINK is refused even when its target holds a valid sentinel: otherwise TEST_USER could aim
+## root's read at a file it cannot itself open (info disclosure into the verdict).
+S_LINK="${work}/link.log"
+ln --symbolic -- "${S}" "${S_LINK}"
+assert "line: a SYMLINK serial log is rejected (empty), even pointing at a valid sentinel" \
+   test -z "$(qubes_verdict_line "${S_LINK}")"
+
+## A FIFO is refused WITHOUT blocking: a bare read of a writer-less FIFO hangs root forever. Run it
+## under a timeout so a regression (the [-f]/[! -L] guard removed) FAILS loud instead of hanging the
+## suite. qubes_verdict_line is a shell function, so timeout drives a tiny probe script that re-sources
+## the REAL lib (not a copy) and calls it; --kill-after SIGKILLs if the blocked read ignores SIGTERM.
+S_FIFO="${work}/fifo.log"
+mkfifo -- "${S_FIFO}"
+fifo_probe="${work}/fifo-probe.sh"
+cat > "${fifo_probe}" <<'PROBE'
+#!/bin/bash
+source -- "$1"
+qubes_verdict_line "$2"
+PROBE
+chmod +x "${fifo_probe}"
+fifo_out="$(timeout --kill-after=5 10 bash -- "${fifo_probe}" "${lib}" "${S_FIFO}")"
+fifo_rc=$?
+assert "line: a FIFO serial log is rejected (empty)" test -z "${fifo_out}"
+assert "line: the FIFO read did NOT block root (timeout 124 did not fire)" test "${fifo_rc}" -ne 124
+
 ## REGRESSION (codex/grok b6027b05 #3): a NUL in the sentinel line. grep --text forwards it; the
 ## caller's $() DROPS it, concatenating a PASS record with the FAIL record after the NUL so the PASS
 ## fields win -> false PASS. Must fail CLOSED (empty line -> verify rc 1), not silently pass.

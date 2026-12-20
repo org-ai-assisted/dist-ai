@@ -45,13 +45,21 @@ qubes_verdict_strip_ansi() {
 ##   $1 SERIAL_LOG
 qubes_verdict_line() {
    local serial_log="$1" tmp n_all n_clean
-   [ -r "${serial_log}" ] || return 0
+   ## Root reads this serial log from a dir chowned to TEST_USER (qubes-image-test), so TEST_USER could
+   ## swap it for a SYMLINK (root then reads a file TEST_USER itself cannot -> info disclosure) or a FIFO
+   ## (the read below would block root forever with no writer -> DoS). Accept ONLY a real, non-symlink,
+   ## readable regular file: [-f] rejects a FIFO/dir/device, [! -L] rejects a symlink. A residual
+   ## open-time swap TOCTOU is a best-effort accident guard on the trusted test box, further bounded by
+   ## the head --bytes cap below; do NOT escalate it into an O_NOFOLLOW/fstat parser.
+   { [ -f "${serial_log}" ] && [ ! -L "${serial_log}" ] && [ -r "${serial_log}" ]; } || return 0
    tmp="$(mktemp)" || return 0
    ## Pipeline in an `if` condition: errexit is suspended for it (so a write failure cannot abort the
    ## caller) AND its exit status is inspected. Without pipefail the pipeline's status is tail's, so a
    ## FAILED capture (e.g. ENOSPC on the tmpfs) is a nonzero exit here; grep-no-match leaves tail at 0
    ## with an empty file (the normal "no verdict yet" case, handled by the byte-count path below).
-   if ! { qubes_verdict_strip_ansi < "${serial_log}" \
+   ## head --bytes CAPS the read at 16 MiB: a boot serial log is far smaller, so a larger file is garbage
+   ## or a TEST_USER-planted balloon -- never exhaust the tmpfs nor spin reading it.
+   if ! { head --bytes 16777216 -- "${serial_log}" | qubes_verdict_strip_ansi \
             | grep --text --extended-regexp -- "^${QUBES_VERDICT_SENTINEL} " \
             | tail -n 1 > "${tmp}" 2>/dev/null; }; then
       ## tail could not write the sentinel -> a PARTIAL/absent capture. A truncated line's prefix has
