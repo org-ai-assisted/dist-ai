@@ -819,6 +819,20 @@ class TestReadJournalBoundedPropagatesError(SystemcheckTestBase):
                          'stderr diagnostic must not splice onto a newline-less stdout '
                          'tail line')
 
+    def test_noncap_stderr_boundary_binary_safe_nul(self) -> None:
+        ## The newline boundary must be binary-safe: a final stdout line ending in a
+        ## NUL byte (kernel journals carry NUL) with NO trailing newline must still not
+        ## splice onto the stderr diagnostic. A "$(tail -c1)" check cannot see a NUL
+        ## (command substitution drops it), so it false-detects a boundary and splices.
+        ## RED on the tail-c1 conditional; GREEN on an unconditional separator.
+        body = ("printf 'journal tail\\000' ; "
+                "printf 'ignoring file: Too many levels of symbolic links\\n' >&2")
+        out = self._read_output(body)
+        self.assertIn('ignoring file', out)
+        for line in out.splitlines():
+            self.assertFalse('journal tail' in line and 'ignoring file' in line,
+                             'NUL-terminated stdout tail spliced onto stderr diagnostic')
+
     def test_stderr_not_counted_short_error_propagates(self) -> None:
         ## A short read that FAILED must propagate even when its stderr is voluminous:
         ## stderr is kept in a SEPARATE buffer so it cannot inflate the truncation
