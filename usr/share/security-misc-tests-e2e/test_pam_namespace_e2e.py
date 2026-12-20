@@ -27,7 +27,7 @@ import subprocess
 import time
 import unittest
 
-HARDENED_TMPFS = '/run/pam/namespace'
+HARDENED_TMPFS = '/run/pam_namespace'
 NS_CONF = '/etc/security/namespace.d/30_security-misc.conf'
 USERS = ('smnse2e1', 'smnse2e2')
 HARDEN_OPTS = ('nosuid', 'nodev', 'noexec')

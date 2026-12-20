@@ -187,9 +187,9 @@ class MountUnitNameMatchesWhereTest(unittest.TestCase):
 
 
 class EscapeOracleTest(unittest.TestCase):
-    """Pins the oracle's verdict on the three concrete name/Where combinations
-    this package has had, so the guard's pass/fail direction is itself tested.
-    Calls the real systemd-escape -- no synthetic escaping."""
+    """Pins the oracle's verdict on the shipped path and on the escape-requiring
+    alternative, so the guard's pass/fail direction is itself tested. Calls the
+    real systemd-escape -- no synthetic escaping."""
 
     @classmethod
     def setUpClass(cls):
@@ -200,10 +200,12 @@ class EscapeOracleTest(unittest.TestCase):
             raise unittest.SkipTest('SECURITY_MISC_REPO unset')
         _require_systemd_escape()
 
-    def test_nested_path_yields_clean_literal_name(self):
-        ## the fix: /run/pam/namespace -> run-pam-namespace.mount (regen-stable)
+    def test_underscore_path_yields_clean_literal_name(self):
+        ## the shipped path: '_' is in systemd's unescaped set, so
+        ## /run/pam_namespace -> run-pam_namespace.mount with NO '\x2d' --
+        ## regen-stable (no backslash for genmkfile/dh_install to drop).
         self.assertEqual(
-            _escaped_unit_name('/run/pam/namespace'), 'run-pam-namespace.mount')
+            _escaped_unit_name('/run/pam_namespace'), 'run-pam_namespace.mount')
 
     def test_dash_path_requires_x2d_escape(self):
         ## /run/pam-namespace needs the escaped name; the literal-dash name
@@ -260,8 +262,8 @@ class InstallRuleScanTest(unittest.TestCase):
 
     def test_where_comment_ignored_and_value_stripped(self):
         self.assertEqual(
-            self._where('[Mount]\n## Where=/commented\nWhere=/run/pam/namespace  \n'),
-            '/run/pam/namespace')
+            self._where('[Mount]\n## Where=/commented\nWhere=/run/pam_namespace  \n'),
+            '/run/pam_namespace')
 
     def test_where_last_assignment_wins(self):
         ## systemd honors the last scalar assignment; the guard must too
