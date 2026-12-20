@@ -279,6 +279,11 @@ if [ "${security_misc}" = 'true' ] \
    && [ -n "${GITHUB_WORKSPACE:-}" ] && [ -d "${GITHUB_WORKSPACE}/dist-ai" ]; then
    sm_dir="${GITHUB_WORKSPACE}/security-misc"
    sm_conf_glob="${sm_dir}/etc/security/namespace.d/30_security-misc.conf*"
+   ## Reusing a pre-existing ${sm_dir} (skip re-clone) is DELIBERATE: the normal CI path checks out
+   ## security-misc canonically before this runs. A reviewer flagged that a planted non-canonical
+   ## config there would be trusted -- but writing into the CI WORKSPACE is the same principal that
+   ## runs this test (threat-model Layer 3: same account, full rights -> out of scope); it is not an
+   ## LPE/confinement crossing. Do NOT "fix" by dropping the reuse or probing the file's provenance.
    if ! compgen -G "${sm_conf_glob}" > /dev/null; then
       if git clone --depth 1 --branch master --quiet \
          https://github.com/org-ai-assisted/security-misc.git "${sm_dir}"; then
