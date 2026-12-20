@@ -177,6 +177,14 @@ if command -v scurl >/dev/null 2>&1; then
   curl_args=()
 fi
 
+## Follow HTTP redirects: the Actions logs endpoints (run/job '/logs') and
+## release-asset downloads answer 302 to signed blob storage (Azure / codeload),
+## so without this a '/logs' fetch returns an EMPTY body (the 302, not the log).
+## --location (NOT --location-trusted) DROPS the Authorization header on a
+## cross-host redirect, so the bot token is never sent to the redirect target,
+## which is self-authenticating via a SAS token already in the URL.
+curl_args+=(--location)
+
 config_document="header = \"Accept: ${GITHUB_API_ACCEPT}\"
 header = \"X-GitHub-Api-Version: 2022-11-28\""
 if [ -n "${token}" ]; then

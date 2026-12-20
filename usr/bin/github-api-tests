@@ -708,8 +708,33 @@ else
   esac
 fi
 
+## REDIRECT FOLLOWING: the Actions '/logs' and release-asset endpoints 302 to
+## signed blob storage; without --location curl returns the empty 302 body, not
+## the log. The flag must reach the transport on BOTH code paths -- the buffered
+## GET/HEAD path and the plain non-GET fallback.
+out="$(run_git_api GET /repos/x/actions/jobs/1/logs)"
+case "$(argv_line_of "${out}")" in
+  *--location*)
+    printf '%s\n' 'ok   GET path forwards --location (follows the logs 302)'
+    ;;
+  *)
+    printf '%s\n' "FAIL: GET path did not forward --location: ${out}" >&2
+    fails=$(( fails + 1 ))
+    ;;
+esac
+out="$(run_git_api PATCH /repos/x)"
+case "$(argv_line_of "${out}")" in
+  *--location*)
+    printf '%s\n' 'ok   non-GET fallback forwards --location'
+    ;;
+  *)
+    printf '%s\n' "FAIL: non-GET fallback did not forward --location: ${out}" >&2
+    fails=$(( fails + 1 ))
+    ;;
+esac
+
 if (( fails > 0 )); then
   printf '%s\n' "github-api-tests: ${fails} check(s) FAILED" >&2
   exit 1
 fi
-printf '%s\n' 'github-api-tests: PASSED (32 checks, 0 failed, 0 skipped)'
+printf '%s\n' 'github-api-tests: PASSED (34 checks, 0 failed, 0 skipped)'
