@@ -789,7 +789,17 @@ class TestReadJournalBoundedPropagatesError(SystemcheckTestBase):
         out = self._read_output(body)
         self.assertIn('journal out', out)
         self.assertIn('reader diag line', out,
-                      'reader stderr must be merged into the scanned stream, not leaked raw')
+                      'reader stderr must reach the scanned stream, not leak raw')
+
+    def test_stderr_not_counted_short_error_propagates(self) -> None:
+        ## A short read that FAILED must propagate even when its stderr is voluminous:
+        ## stderr is kept in a SEPARATE buffer so it cannot inflate the truncation
+        ## byte-count and let the failure be mistaken for a clean cap-hit. stdout is 2
+        ## lines (< cap 3) so it is a short read -> rc 2 propagates, NOT truncated. RED
+        ## on a design that merges stderr into the counted stream (count hits the cap ->
+        ## returns 0 as truncated, masking the failed read).
+        body = "printf 'a\\nb\\n' ; printf 'e1\\ne2\\ne3\\n' >&2 ; exit 2"
+        self.assertEqual(self._read_rc(body, max_lines='3'), 'RC=2 TRUNC=0')
 
 
 class TestCheckCriticalLogsTruncationSurfaced(SystemcheckTestBase):
