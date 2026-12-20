@@ -40,12 +40,14 @@ if ! type -P safe-rm >/dev/null 2>&1; then
    exit 1
 fi
 
-## The subject imports python3-debian (deb822) at module load, so a missing dep
-## makes every invocation die at import. Probe it up front (--help loads the
-## module but does no work) so a dependency gap FATALs with a clear message
-## instead of silently aborting a later bare invocation under errexit.
-if ! "${subject}" --help >/dev/null 2>&1; then
-   printf '%s\n' "FATAL: subject '${subject}' failed to load; a dependency is missing (e.g. python3-debian)." >&2
+## The subject imports deb822 (python3-debian) and PackageURL (python3-packageurl)
+## at module load, so a missing dep makes every invocation die at import. Probe it
+## up front (--help loads the module but does no work); CAPTURE the real loader
+## error so a dependency gap FATALs BY NAME instead of a blind guess (a hardcoded
+## "e.g. python3-debian" once masked an actually-missing python3-packageurl).
+if ! loaderr="$("${subject}" --help 2>&1 >/dev/null)"; then
+   printf '%s\n' "FATAL: subject '${subject}' failed to load (a module-load import failed):" >&2
+   printf '%s\n' "${loaderr}" >&2
    exit 1
 fi
 
