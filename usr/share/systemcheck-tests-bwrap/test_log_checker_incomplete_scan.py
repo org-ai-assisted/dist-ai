@@ -205,7 +205,8 @@ class TestEmitFailurePreservesClassification(LogCheckerHardeningBase):
             f'export PATH={shlex.quote(stubdir)}:"${{PATH}}"\n'
             + f'TMPDIR={shlex.quote(tmp)}\n'
             ## Non-zero cap -> the buffered emit path (max=0 is a different, unguarded
-            ## passthrough). A 1s timeout is irrelevant here: the stub exits 124 at once.
+            ## passthrough). The read timeout is left at its default: irrelevant here,
+            ## since the stub exits 124 at once (no sleep for the backstop to cut).
             + 'systemcheck_journal_max_lines=100\n'
             ## Redirect ONLY the read_journal_bounded call's stdout to /dev/full so the
             ## capped `head` emit fails ENOSPC; the RJB_RC printf below is unaffected.
