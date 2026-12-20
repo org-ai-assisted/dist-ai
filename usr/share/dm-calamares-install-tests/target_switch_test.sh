@@ -11,11 +11,13 @@
 ##   - resolve_backend binds the guest primitives: virtualbox keeps the vbox-* default untouched;
 ##     kvm flips the unset default to kvm-ctl-local / kvm-exec-local; an explicit env override wins.
 ##   - virsh_session targets the per-user session (qemu:///session).
-##   - the kvm BOOT/INSTALL path is honestly gated WIP: `--target kvm` dies SETUP_RC "under
-##     construction" BEFORE the dm-vm-lock re-exec (no VM lock, no VBox/VM work).
+##   - --target kvm drives the REAL libvirt install lane (shared main() path, parity with
+##     virtualbox): it is accepted + dispatched into the SAME dm-vm-lock re-exec, NOT a blanket
+##     "under construction" refusal. (The live KVM lane and its efi-secureboot known-blocker are
+##     covered by the dedicated kvm_* suites + OVH validation, not here.)
 ## Sources the REAL script define-only (BASH_SOURCE guard); no VM, no root.
-## [CANARY: pre-foundation there is no --target, so `--target kvm` is an unexpected-argument error,
-##  not a clean "under construction" gate -- this suite's gate asserts the NEW message.]
+## [CANARY: before the lane was wired, `--target kvm` died SETUP_RC "under construction" BEFORE the
+##  dm-vm-lock re-exec; this suite now asserts kvm reaches that shared re-exec exactly as virtualbox.]
 
 set -o errexit
 set -o nounset
@@ -129,16 +131,25 @@ vs_out="$(VIRSH='echo' LIBVIRT_DEFAULT_URI='qemu:///session' virsh_session domst
 assert "virsh_session uses --connect qemu:///session" \
    grep --quiet --fixed-strings -- '--connect qemu:///session domstate dom0' <<< "${vs_out}"
 
-## The kvm BOOT/INSTALL path is honestly gated WIP: a REAL `--target kvm` run dies SETUP_RC "under
-## construction" BEFORE the dm-vm-lock re-exec. The required args let parse_args pass so main()
-## reaches the gate; the 0600 passphrase file above keeps parse_args from failing first.
-gate_out=''
-gate_rc=0
-gate_out="$( "${subject}" --vm dmci-target-probe --iso /nonexistent.iso --passphrase-file "${pf}" \
-   --target kvm </dev/null 2>&1 )" || gate_rc=$?
-assert "--target kvm dies SETUP_RC (WIP boot gate)" test "${gate_rc}" -eq 2
-assert "--target kvm reports 'under construction'" \
-   grep --quiet --fixed-strings -- 'under construction' <<< "${gate_out}"
+## A REAL `--target kvm` run is dispatched into the shared install lane (parity with virtualbox):
+## both reach the dm-vm-lock re-exec BEFORE any backend-specific VM work. In a bare test context
+## (no server tmpfiles) /run/dm-vm-lock is absent, so BOTH targets die identically there -- proving
+## kvm is wired into the real lane, not refused by a pre-lane gate. The required args let parse_args
+## pass so main() reaches the re-exec; the 0600 passphrase file above keeps parse_args from failing.
+kvm_out=''; kvm_rc=0
+kvm_out="$( "${subject}" --vm dmci-target-probe --iso /nonexistent.iso --passphrase-file "${pf}" \
+   --target kvm </dev/null 2>&1 )" || kvm_rc=$?
+vbox_out=''; vbox_rc=0
+vbox_out="$( "${subject}" --vm dmci-target-probe --iso /nonexistent.iso --passphrase-file "${pf}" \
+   --target virtualbox </dev/null 2>&1 )" || vbox_rc=$?
+assert "--target kvm reaches the shared dm-vm-lock re-exec (wired into the real lane, not gated)" \
+   grep --quiet --fixed-strings -- 'dm-vm-lock' <<< "${kvm_out}"
+assert "--target virtualbox reaches the same dm-vm-lock re-exec" \
+   grep --quiet --fixed-strings -- 'dm-vm-lock' <<< "${vbox_out}"
+assert "--target kvm reaches that shared re-exec at the SAME rc as virtualbox (parity)" \
+   test "${kvm_rc}" -eq "${vbox_rc}"
+assert "--target kvm is no longer refused 'under construction'" \
+   test "${kvm_out}" = "${kvm_out/under construction/}"
 
 printf '%s\n' "" "$(basename -- "$0"): ${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ] || exit 1
