@@ -101,6 +101,39 @@ class TestServiceScanTruncationSurfaced(LogCheckerHardeningBase):
         self.assertNotIn('service journal scan truncated', proc.stdout,
                          f'an un-truncated scan must not warn:\n{proc.stdout}')
 
+    def test_this_boot_read_failure_flags_incomplete(self) -> None:
+        ## A this_boot service read that FAILS (reader exits non-zero -- not a cap cut-off,
+        ## not a 124/137 timeout) must set service_scan_incomplete=1: the running system's
+        ## journal has NO absent-logs tolerance. The read is CAPTURED (|| service_rc), so this
+        ## holds regardless of errexit -- i.e. in a sourced direct call too. FAILS on a
+        ## bare-command read that relied on errexit to abort (errexit-off, it neither aborts
+        ## nor flags -> a false clean).
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        ## Function stub: read_journal_bounded skips the `timeout` wrapper for a shell-function
+        ## leaprun, so the non-zero return propagates. this_boot read fails; kernel read + the
+        ## rest succeed (empty), isolating the service-read failure.
+        stub = (
+            'leaprun() { case "$1" in'
+            ' read-journalctl-logs-this-boot) printf "a service line\\n"; return 1 ;;'
+            ' *) : ;; esac ; }\n'
+        )
+        body = (
+            stub
+            + f'TMPDIR={shlex.quote(tmp)}\n'
+            + 'systemcheck_journal_max_lines=10000\n'
+            + 'journal_ignore_fixed_list=( )\n'
+            + 'journal_ignore_patterns_list=( )\n'
+            + 'check_service_logs this_boot || true\n'
+            + 'printf "SCAN_INCOMPLETE=%s\\n" "${service_scan_incomplete}"\n'
+        )
+        proc = self._run(body, ['/usr/share/qubes'])
+        self.assertIn('SCAN_INCOMPLETE=1', proc.stdout,
+                      f'a failed this_boot service read must set service_scan_incomplete=1, '
+                      f'not read as a clean scan:\n{proc.stdout}\n{proc.stderr}')
+        self.assertIn('the service journal read did not complete', proc.stdout,
+                      f'the read-failure detail warning must be emitted:\n{proc.stdout}')
+
 
 class TestLastBootTimeoutSurfaced(LogCheckerHardeningBase):
     """A previous-boot read that hits the wall-clock backstop (124/137) must
