@@ -118,6 +118,18 @@ class TestJournalReadBound(LogCheckerJournalBoundBase):
         self.assertEqual(f.get('FIRST'), '1',
                          f'head bound must keep the FIRST line:\n{proc.stdout}')
 
+    def test_nondecimal_cap_fails_closed(self) -> None:
+        ## A non-decimal cap must NOT reach '$(( ))' unchecked: '1-1' evaluates to
+        ## 0, which would silently DISABLE the cap (unbounded read, no truncation
+        ## flag) since '10#' coerces only the leading literal. read_journal_bounded
+        ## must reject it with a non-zero exit (the caller then WARNs), as the old
+        ## 'head -n "1-1"' did. Fails on a raw 'local max=$(( 10#${...} ))'.
+        proc, f = self._run_bounded(max_lines='1-1', timeout=0, stub_lines=100)
+        self.assertNotEqual(f.get('RC'), '0',
+                            f'a non-decimal cap must fail closed, not disable the cap:\n{proc.stdout}')
+        self.assertEqual(f.get('LINES'), '0',
+                         f'fail-closed read yields no journal lines:\n{proc.stdout}')
+
     def test_timeout_backstop_cuts_a_wedged_read(self) -> None:
         ## No line cap (max_lines=0) + a reader that sleeps 5s + a 1s timeout: the
         ## backstop must cut it and return non-zero (so the caller WARNS, never a
