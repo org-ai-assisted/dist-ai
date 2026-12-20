@@ -843,6 +843,35 @@ class TestReadJournalBoundedPropagatesError(SystemcheckTestBase):
         body = "printf 'a\\nb\\n' ; printf 'e1\\ne2\\ne3\\n' >&2 ; exit 2"
         self.assertEqual(self._read_rc(body, max_lines='3'), 'RC=2 TRUNC=0')
 
+    def test_invalid_cap_still_resets_truncated_flag(self) -> None:
+        ## The cap-validation early 'return 1' must reset journal_read_truncated
+        ## FIRST. The last_boot callers swallow the failure with '|| true' and then
+        ## read the flag, so an unset value nounset-crashes (and 'exec 2>&1' leaks
+        ## the raw error into the scanned output). Here the flag is NOT
+        ## pre-initialized and the failure is '|| true'-swallowed, exactly as
+        ## check_service_logs last_boot does. Fails on an early return placed before
+        ## the reset (unbound variable -> non-zero exit).
+        log_checker = os.path.join(self.dir, 'log-checker')
+        with tempfile.TemporaryDirectory() as td:
+            script = (
+                f'source {shlex.quote(log_checker)}\n'
+                'set -o errexit\n'
+                'set -o nounset\n'
+                'set -o pipefail\n'
+                "leaprun() { printf 'x\\n' ; }\n"
+                'systemcheck_journal_max_lines=010\n'
+                'systemcheck_journal_read_timeout=0\n'
+                f'TMPDIR={shlex.quote(td)}\n'
+                '{ read_journal_bounded read-journalctl-logs-this-boot || true ; }\n'
+                'printf "TRUNC=%s\\n" "${journal_read_truncated}"\n'
+            )
+            proc = subprocess.run(['bash', '-c', script], capture_output=True,
+                                  text=True, timeout=30)
+        self.assertEqual(proc.returncode, 0,
+                         f'invalid cap must not nounset-crash on the flag: {proc.stderr}')
+        self.assertEqual(proc.stdout.strip(), 'TRUNC=0',
+                         'invalid cap must leave journal_read_truncated reset to 0')
+
 
 class TestApplyJournalMaxLinesGuard(ScenarioTestBase):
     """apply_journal_max_lines (the DISPLAY bound) validates its cap with the same
