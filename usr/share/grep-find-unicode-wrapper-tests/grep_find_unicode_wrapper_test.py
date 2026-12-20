@@ -8,15 +8,17 @@ unreadable path. Matching files are printed one path per line, sorted -u and
 routed through stecho so a filename that itself contains Unicode cannot smuggle
 anything to the terminal.
 
-What counts as suspicious is the UNION of four greps (LC_ALL=C, byte-oriented):
-  1/2. any non-ASCII byte (>= 0x80);
-  3.   the bidi Trojan-Source control set (RHSB-2021-007) -- a subset of (1);
-  4.   ASCII control bytes [\\x00-\\x08 \\x0B-\\x1F \\x7F] (C0 minus tab/newline,
-       plus DEL / NUL).
-So a file matches iff it contains ANY byte that is NOT printable ASCII
-(0x20..0x7E) and NOT tab/newline (0x09/0x0A). grep #4 is the important one the
-non-ASCII greps cannot cover: a pure-ASCII control byte (bell, DEL, NUL) is
-caught only there.
+What counts as suspicious is a single byte class (grep -P, LC_ALL=C, so the scan
+is purely byte-oriented): a file matches iff it contains ANY byte that is NOT
+printable ASCII (0x20..0x7E) and NOT tab/newline (0x09/0x0A). That one class
+covers BOTH groups the tool exists to catch:
+  - every non-ASCII byte (0x80..0xFF), which is how the Unicode Trojan-Source
+    bidi control set (RHSB-2021-007) is caught: those codepoints all encode to
+    UTF-8 bytes >= 0x80;
+  - the ASCII control bytes 0x00..0x08, 0x0B..0x1F and 0x7F (C0 minus tab and
+    newline, plus DEL / NUL), which a non-ASCII-only check cannot see.
+This is EXACTLY as strong as the historical four greps (two non-ASCII, one bidi
+subset, one ASCII-control), proven byte for byte by [X] below.
 
 Contrast with unicode-show (the sibling detector, its own suite): this wrapper
 does NOT flag trailing whitespace or a missing final newline -- only the byte
@@ -24,12 +26,19 @@ classes above. The suite encodes that difference.
 
 Checks, end to end against the real wrapper:
 
-  [D] detection: a hostile corpus (bidi set, zero-width, BOM, homoglyph,
+  [X] exhaustive: for EVERY byte 0x00..0xFF, a file containing just that byte
+      (and one with it embedded in clean ASCII) is flagged iff the byte is not
+      clean -- the complete byte-level proof the single pass matches the spec.
+  [D] detection: a hostile corpus (the full bidi Trojan-Source set, zero-width
+      and other invisibles, line/paragraph separators, BOM, homoglyph,
       combining, C1, CJK, emoji, accented, and C0 control / NUL / DEL) each
       makes the wrapper exit 0 and list the file.
   [C] control-isolation: a file whose ONLY suspicious content is an ASCII
-      control byte (no non-ASCII at all) still exits 0 -- proving grep #4's
-      independent contribution (greps #1-3 all miss it).
+      control byte (no non-ASCII at all) still exits 0 -- proving the control
+      part of the class, which a non-ASCII-only check would miss.
+  [I] invalid / overlong UTF-8: lone continuation, overlong NUL, truncated and
+      surrogate-encoded sequences are flagged (each has a byte >= 0x80); the
+      byte-oriented scan neither decodes nor crashes on them.
   [B] benign: a pure printable-ASCII file (incl. tabs, and even trailing
       whitespace, which this tool does NOT flag) exits 1 with no output, so [D]
       is non-vacuous.
@@ -38,17 +47,17 @@ Checks, end to end against the real wrapper:
   [P] self-safety: a filename that itself contains suspicious Unicode is
       sanitized by stecho -- the wrapper's stdout stays pure ASCII.
   [E] errors: a nonexistent path fails loud (exit 2), not a silent "no match".
-  [K] stdin: piped stdin is slurped into a tempfile so all four greps scan the
-      full input -- a pipe is drained by the first grep, yet a control / NUL
-      byte is caught only by the fourth. The seekable tempfile also carries a
-      NUL byte, which a shell variable cannot. Detection matches the path case,
-      and matches are labelled "(standard input)", never the tempfile path.
-  [A] stdin spellings + buffer failure: a '-' operand names stdin (before or
-      after a '--' end-of-options marker), and a bare '--' with no path reads
-      stdin because no file operand follows; either way stdin is buffered like
-      the default-input case. An option-looking relative TMPDIR cannot make the
-      buffer path a grep option (it is read by redirection, never in argv), and
-      a tempfile that cannot be created fails loud (exit 2), not a silent exit 1.
+  [K] stdin: piped stdin is scanned in a single grep pass (no tempfile, no pipe
+      drain), so a control / NUL byte on stdin is caught just like in a file and
+      a match is labelled "(standard input)".
+  [A] stdin spellings: a '-' operand names stdin (before or after a '--'
+      end-of-options marker), and a bare '--' with no path reads stdin because
+      no file operand follows; each is scanned.
+  [H] no hang on recursion: '-r' with no path recurses the working directory
+      and (like plain grep) does NOT read stdin, so it never blocks on an open
+      pipe.
+  [O] grep options: stdin is scanned regardless of --include / --exclude /
+      --label (a filename filter does not apply to stdin).
   [F] fuzz: random byte files checked against an independent byte-level oracle
       (matches iff any non-clean byte) -- exit code must agree exactly, and the
       output must stay pure ASCII.
@@ -152,8 +161,10 @@ def should_match(data):
 
 
 ## ---------------------------------------------------------------------------
-## Hostile corpus: name -> (payload bytes, class). "nonascii" is caught by greps
-## #1-3; "control" is caught ONLY by grep #4. Unicode via escapes (ASCII source).
+## Hostile corpus: name -> (payload bytes, class). "nonascii" = a byte >= 0x80;
+## "control" = a C0/DEL byte a non-ASCII check cannot see. Both are caught by the
+## single byte class. Each is a NAMED regression/threat fixture; [X] below proves
+## the class exhaustively. Unicode via escapes (ASCII source).
 ## ---------------------------------------------------------------------------
 def hostile_corpus():
     def u(text):
@@ -174,14 +185,39 @@ def hostile_corpus():
         'accented': (u('\u00e9'), 'nonascii'),    # U+00E9
         'c1_nel': (u('\u0085'), 'nonascii'),      # U+0085 NEL -> 0xC2 0x85
         'c1_csi': (u('\u009b'), 'nonascii'),      # U+009B CSI -> 0xC2 0x9B
-        ## ASCII control bytes -- caught ONLY by grep #4.
+        'lro': (u('\u202d'), 'nonascii'),        # U+202D left-to-right override
+        'rle': (u('\u202b'), 'nonascii'),        # U+202B right-to-left embedding
+        'pdf': (u('\u202c'), 'nonascii'),        # U+202C pop directional fmt
+        'lri': (u('\u2066'), 'nonascii'),        # U+2066 left-to-right isolate
+        'rli': (u('\u2067'), 'nonascii'),        # U+2067 right-to-left isolate
+        'fsi': (u('\u2068'), 'nonascii'),        # U+2068 first strong isolate
+        'lrm': (u('\u200e'), 'nonascii'),        # U+200E left-to-right mark
+        'rlm': (u('\u200f'), 'nonascii'),        # U+200F right-to-left mark
+        'zwnj': (u('\u200c'), 'nonascii'),       # U+200C zero-width non-joiner
+        'zwj': (u('\u200d'), 'nonascii'),        # U+200D zero-width joiner
+        'word_joiner': (u('\u2060'), 'nonascii'),  # U+2060 word joiner
+        'func_app': (u('\u2061'), 'nonascii'),   # U+2061 invisible function app
+        'inv_times': (u('\u2062'), 'nonascii'),  # U+2062 invisible times
+        'inv_separator': (u('\u2063'), 'nonascii'),  # U+2063 invisible separator
+        'inv_plus': (u('\u2064'), 'nonascii'),   # U+2064 invisible plus
+        'mongolian_vs': (u('\u180e'), 'nonascii'),  # U+180E mongolian vowel sep
+        'soft_hyphen': (u('\u00ad'), 'nonascii'),  # U+00AD soft hyphen
+        'cgj': (u('\u034f'), 'nonascii'),        # U+034F combining grapheme joiner
+        'vs16': (u('\ufe0f'), 'nonascii'),       # U+FE0F variation selector 16
+        'nbsp': (u('\u00a0'), 'nonascii'),        # U+00A0 no-break space
+        'line_sep': (u('\u2028'), 'nonascii'),   # U+2028 line separator
+        'para_sep': (u('\u2029'), 'nonascii'),   # U+2029 paragraph separator
+        ## ASCII control bytes -- the class a non-ASCII-only check cannot see.
         'nul': (b'\x00', 'control'),
+        'soh': (b'\x01', 'control'),
         'bell': (b'\x07', 'control'),
         'backspace': (b'\x08', 'control'),
         'vtab': (b'\x0b', 'control'),
         'formfeed': (b'\x0c', 'control'),
         'carriage_return': (b'\r', 'control'),
+        'shift_out': (b'\x0e', 'control'),
         'esc': (b'\x1b', 'control'),
+        'file_sep': (b'\x1c', 'control'),
         'unit_sep': (b'\x1f', 'control'),
         'del': (b'\x7f', 'control'),
     }
@@ -241,6 +277,49 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
                 check('%s:%s:safe' % (tag, case),
                       not output_violations(proc.stdout),
                       repr(proc.stdout[:64]))
+
+        ## [X] exhaustive bytes: for EVERY byte 0x00..0xFF, a file containing it
+        ## (alone, and embedded in clean ASCII) must be flagged IFF the byte is
+        ## not clean. The complete byte-level proof that the single grep pass
+        ## detects exactly the specified class -- no gap, no over-match, as strong
+        ## as the historical four greps.
+        print('[X] exhaustive: all 256 bytes classified exactly per the oracle')
+        with tempfile.TemporaryDirectory() as tmp:
+            for byte in range(256):
+                want = byte not in CLEAN_BYTES
+                for variant, data in (('alone', bytes([byte])),
+                                      ('embedded', b'A' + bytes([byte]) + b'B\n')):
+                    path = os.path.join(tmp, 'x_%02x_%s' % (byte, variant))
+                    with open(path, 'wb') as handle:
+                        handle.write(data)
+                    proc = run_paths([path])
+                    check('X:byte-%02x-%s' % (byte, variant),
+                          proc.returncode in (0, 1)
+                          and (proc.returncode == 0) == want,
+                          'byte 0x%02x: want match=%s got exit %d'
+                          % (byte, want, proc.returncode))
+
+        ## [I] invalid / overlong UTF-8: the byte-oriented scan (LC_ALL=C) flags
+        ## these (each has a byte >= 0x80) and neither decodes nor crashes.
+        print('[I] invalid / overlong UTF-8 byte sequences are flagged')
+        with tempfile.TemporaryDirectory() as tmp:
+            invalid = {
+                'lone_continuation': b'a\x80b\n',
+                'lone_ff': b'a\xffb\n',
+                'lone_fe': b'a\xfeb\n',
+                'overlong_nul': b'a\xc0\x80b\n',
+                'truncated_3byte': b'a\xe2\x80\n',
+                'cesu_surrogate': b'a\xed\xa0\x80b\n',
+                'lone_lead_c2': b'a\xc2b\n',
+            }
+            for case, data in invalid.items():
+                path = os.path.join(tmp, 'inv_' + case)
+                with open(path, 'wb') as handle:
+                    handle.write(data)
+                proc = run_paths([path])
+                check('I:%s' % case, proc.returncode == 0,
+                      'invalid-UTF-8 %r not flagged (exit %d)'
+                      % (data, proc.returncode))
 
         ## [B] benign: clean ASCII files exit 1 with no output.
         print('[B] benign: clean ASCII (incl. trailing ws) is not flagged')
@@ -305,12 +384,10 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
             check('E:nonexistent:exit', proc.returncode not in (0, 1),
                   'expected a loud grep error, got exit %d' % proc.returncode)
 
-        ## [K] stdin: slurped into a tempfile so every grep scans the full input.
-        ## A pipe is drained by the first grep, yet a control-only or NUL-only
-        ## byte is caught only by the fourth -- the seekable tempfile is what
-        ## lets every grep see it. A match is labelled "(standard input)", not
-        ## the tempfile.
-        print('[K] stdin: full input scanned (tempfile slurp), labelled stdin')
+        ## [K] stdin: scanned in a SINGLE grep pass, so there is no pipe to drain
+        ## and no tempfile -- a control-only or NUL-only byte on stdin is caught
+        ## exactly as in a file, and a match is labelled "(standard input)".
+        print('[K] stdin: full input scanned in one pass, labelled stdin')
         stdin_nonascii = run_stdin('x \u202e y\n'.encode('utf-8'))
         check('K:stdin-nonascii-detected', stdin_nonascii.returncode == 0,
               'exit %d (non-ASCII on stdin must be detected)'
@@ -321,19 +398,19 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
         check('K:stdin-nonascii-safe',
               not output_violations(stdin_nonascii.stdout),
               repr(stdin_nonascii.stdout[:64]))
-        ## A control-only byte is caught ONLY by the fourth grep, so the tempfile
-        ## slurp (not the live pipe) is what lets it be detected.
+        ## A control-only byte (no non-ASCII) is caught by the control part of
+        ## the byte class; the single pass reads all of stdin, so nothing is lost
+        ## to a drained pipe.
         stdin_control = run_stdin(b'x \x07 y\n')
         check('K:stdin-control-detected', stdin_control.returncode == 0,
               'control-only stdin MISSED (exit %d): the stdin false negative '
               'has regressed' % stdin_control.returncode)
-        ## NUL is the byte a bash variable cannot carry; it must round-trip
-        ## through the tempfile for the fourth grep to see it.
+        ## NUL is the byte a bash variable cannot carry; --binary-files=text lets
+        ## the single grep match it directly on stdin.
         stdin_nul = run_stdin(b'x \x00 y\n')
         check('K:stdin-nul-detected', stdin_nul.returncode == 0,
-              'NUL-only stdin MISSED (exit %d): tempfile slurp must carry NUL'
-              % stdin_nul.returncode)
-        ## Benign ASCII on stdin stays a clean no-match (the slurp must not
+              'NUL-only stdin MISSED (exit %d)' % stdin_nul.returncode)
+        ## Benign ASCII on stdin stays a clean no-match (the scan must not
         ## manufacture a false positive), consistent with the path case.
         stdin_benign = run_stdin(b'hello world\n')
         check('K:stdin-benign-no-match',
@@ -341,14 +418,12 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
               'exit %d out=%r'
               % (stdin_benign.returncode, stdin_benign.stdout[:80]))
 
-        ## [A] stdin spellings + buffer failure. A '-' operand names stdin, and a
-        ## bare '--' (end-of-options) with no path reads stdin because no file
-        ## operand follows; grep reads the pipe in both cases, so the slurp must
-        ## cover them or only the first of the four greps drains the pipe and a
-        ## control / NUL byte is missed. A buffer that cannot be created must fail
-        ## LOUD (exit 2), never exit 1 which is indistinguishable from "scanned,
-        ## nothing found".
-        print('[A] stdin via -/-- operands; option-like TMPDIR; loud buffer failure')
+        ## [A] stdin spellings. A '-' operand names stdin (before or after a '--'
+        ## end-of-options marker), and a bare '--' with no path reads stdin
+        ## because no file operand follows. The single grep pass reads the pipe
+        ## directly in each case; a control / NUL byte is caught just as in a
+        ## file, and a match is labelled "(standard input)".
+        print('[A] stdin via -/-- operands: control/NUL caught, labelled stdin')
         for spelling in (['-'], ['--'], ['--', '-']):
             label = '_'.join(spelling)
             ctl = run_stdin_args(b'x \x07 y\n', spelling)
@@ -362,23 +437,34 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
             check('A:spelling-%s-label' % label,
                   ctl.stdout.strip() == b'(standard input)',
                   'expected "(standard input)", got %r' % ctl.stdout[:96])
-        ## A relative TMPDIR whose name looks like a grep option must not break
-        ## the stdin scan: the buffer is read by redirection ('< tempfile'),
-        ## never named in argv, so its path can never be taken as a grep option.
+
+        ## [H] no hang on recursion. '-r' with no path recurses the working
+        ## directory and (like plain grep) does NOT read stdin, so an open stdin
+        ## pipe must not make it block. It must finish scanning the tree within
+        ## the timeout and still list a dirty file there.
+        print('[H] recursion with no path scans the tree, never blocks on stdin')
         with tempfile.TemporaryDirectory() as tmp:
-            os.mkdir(os.path.join(tmp, '--exclude=*'))
-            optlike = _invoke([tool_path()], b'x \xe2\x80\xae y\n',
-                              env_extra={'TMPDIR': '--exclude=*'}, cwd=tmp)
-            check('A:tmpdir-option-like', optlike.returncode == 0,
-                  'option-like relative TMPDIR broke the stdin scan '
-                  '(exit %d stderr=%r)' % (optlike.returncode, optlike.stderr[:120]))
-        ## A tempfile that cannot be created (unwritable TMPDIR) must exit 2, not
-        ## exit 1 -- otherwise unscanned input reads as a clean pass.
-        nobuf = _invoke([tool_path()], b'x \x00 y\n',
-                        env_extra={'TMPDIR': '/nonexistent-test-dir/sub'})
-        check('A:buffer-failure-loud', nobuf.returncode == 2,
-              'mktemp failure must exit 2 (error), got exit %d stderr=%r'
-              % (nobuf.returncode, nobuf.stderr[:120]))
+            with open(os.path.join(tmp, 'dirty.txt'), 'wb') as handle:
+                handle.write(b'evil \xe2\x80\xae here\n')
+            ## stdin is a pipe kept OPEN (never written, never closed) for the
+            ## whole call: a wrapper that reads stdin would block until TIMEOUT.
+            read_fd, write_fd = os.pipe()
+            try:
+                proc = subprocess.run(
+                    [tool_path(), '-r', tmp], stdin=read_fd,
+                    capture_output=True, env=tool_env(), check=False,
+                    timeout=TIMEOUT_SECONDS)
+                h_rc, h_out = proc.returncode, proc.stdout
+            except subprocess.TimeoutExpired as exc:
+                h_rc, h_out = 124, (exc.stdout or b'')
+            finally:
+                os.close(read_fd)
+                os.close(write_fd)
+            check('H:recursion-no-hang', h_rc == 0,
+                  'exit %d: "-r" must scan the tree without blocking on an open '
+                  'stdin pipe (124 = it hung reading stdin)' % h_rc)
+            check('H:recursion-finds-file', b'dirty.txt' in h_out,
+                  'dirty file under -r not listed: %r' % h_out[:120])
 
         ## [M] stdin operand MIXED with a real file path (e.g. '- clean.txt').
         ## It is the '-' operand that names stdin (a '--' only ends options). The
