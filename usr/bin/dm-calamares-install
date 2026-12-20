@@ -203,8 +203,12 @@ resolve_backend() {
          ##    a first install. (No disk reuse on this lane.)
          ##  - --pre-install-push/--pre-install-cmd: need an in-guest exec channel, which the native-KVM
          ##    release-image lane does not have (agentless, OCR-only).
+         ##  - --coreboot-rom: KVM boots OVMF; the coreboot/dasharo ROM is never read (VBox-window only),
+         ##    so accepting it would silently ignore the requested firmware.
          [ "${reinstall}" != 'true' ] \
             || die "${SETUP_RC}" "kvm: --reinstall is unsupported (the lane installs fresh and cannot reuse a disk)"
+         [ -z "${coreboot_rom}" ] \
+            || die "${SETUP_RC}" "kvm: --coreboot-rom is unsupported (KVM boots OVMF; the ROM is never read)"
          if [ "${#pre_install_push[@]}" -ne 0 ] || [ "${#pre_install_cmd[@]}" -ne 0 ]; then
             die "${SETUP_RC}" "kvm: --pre-install-push/--pre-install-cmd need an in-guest exec channel the OCR-only KVM lane lacks"
          fi
@@ -2225,6 +2229,9 @@ kvm_greeter_type_login() {
       prompt_text="${text,,}"
       prompt_text="${prompt_text//autologin:/}"
       prompt_text="${prompt_text//last login:/}"
+      ## Tesseract sometimes OCR-splits the MOTD banner as 'last log in:'; strip that form too, or
+      ## it survives and matches the login regex below -> types the account before wlgreet paints.
+      prompt_text="${prompt_text//last log in:/}"
       if [[ "${prompt_text}" =~ username|log[[:space:]]?in: ]]; then
          ## Confirmed -- type + submit NOW (no settle, no pre-type grab), snap after.
          printf '%s' "${account}" | "${GUESTCTL}" "${vm}" type-stdin >/dev/null
@@ -2315,10 +2322,13 @@ kvm_enroll_sb_varstore() {
       ## always pairs efi-secureboot with --mok-enroll, so this is a defensive arm, not the lane.
       cp --force -- "${OVMF_VARS_SB}" "${sb_vars}"
    fi
-   ## TODO(kvm-validate): confirm loader.secure=yes + an explicit (non-managed) nvram= path + the
-   ## smm feature edit take on this libvirt, and that the domain boots the installed disk under SB.
+   ## Drop libvirt firmware AUTO-selection (set at domain-define as firmware=efi) in the SAME edit
+   ## that pins an explicit loader/nvram: libvirt rejects a manual <loader> while <os firmware='efi'>
+   ## still manages it. 'firmware=' clears the attribute.
+   ## TODO(kvm-validate): confirm firmware-clear + loader.secure=yes + the explicit (non-managed)
+   ## nvram= path + the smm edit take on this libvirt, and that the domain boots the disk under SB.
    "${VIRT_XML}" --connect "${LIBVIRT_DEFAULT_URI}" "${vm}" --edit \
-      --boot "loader=${OVMF_CODE_SB},loader.readonly=yes,loader.type=pflash,loader.secure=yes,nvram=${sb_vars}" \
+      --boot "firmware=,loader=${OVMF_CODE_SB},loader.readonly=yes,loader.type=pflash,loader.secure=yes,nvram=${sb_vars}" \
       || die "${FAIL_RC}" "virt-xml could not repoint the loader/nvram for Secure Boot"
    "${VIRT_XML}" --connect "${LIBVIRT_DEFAULT_URI}" "${vm}" --edit --features smm=on >/dev/null 2>&1 \
       || printf '%s\n' "${me}: kvm: WARNING: could not enable SMM (some OVMF SB builds require it)" >&2
@@ -2360,9 +2370,14 @@ kvm_boot_installed() {
    virsh_session start "${vm}" >/dev/null \
       || die "${FAIL_RC}" "virsh start of the installed domain '${vm}' (${role}) failed"
    gui_wait_for 'passphrase for disk|please unlock|luks' 120 "LUKS unlock (${role})"
+   ## Capture the LUKS prompt BEFORE submitting the passphrase, so the milestone frame IS the prompt,
+   ## not a post-submit/post-greeter-login screen. Role-specific milestone number (47 user, 63 sysmaint).
    if [ "${role}" = 'sysmaint' ]; then
       kvm_snap 63 sysmaint-luks-prompt
       redact_boot_tokens 63-sysmaint-luks-prompt.png
+   else
+      kvm_snap 47 luks-prompt
+      redact_boot_tokens 47-luks-prompt.png
    fi
    printf '%s' "${passphrase}" | "${GUESTCTL}" "${vm}" type-stdin >/dev/null
    gui_press_enter
@@ -2465,6 +2480,13 @@ kvm_install_main() {
    story_capture='framebuffer'
 
    printf '%s\n' "${me}: build + boot install session (kvm)"
+   ## Every KVM installed boot sets the next GRUB entry OFFLINE via the narrow privleap action
+   ## 'vbox-grub-set-next-boot-mode' (select_installed_mode_offline). Preflight it HERE, before the
+   ## ~7 min install, so a missing action / runner-not-in-vboxusers fails fast -- not after the install.
+   type -P leaprun >/dev/null 2>&1 \
+      || die "${SETUP_RC}" "kvm: the installed-boot GRUB-mode select needs privleap's 'leaprun' (not found)"
+   grep -rlE '^\[action:vbox-grub-set-next-boot-mode\]' /usr/lib/privleap/conf.d/ /etc/privleap/conf.d/ >/dev/null 2>&1 \
+      || die "${SETUP_RC}" "kvm: needs the 'vbox-grub-set-next-boot-mode' privleap action installed (dist-ai usr/lib/privleap/conf.d/) and the runner in group vboxusers -- action config not found"
    ## kvm_build_install_domain sets vm_started once virt-install has defined + STARTED the domain.
    kvm_build_install_domain
    kvm_snap 11 firmware-logo
@@ -2523,9 +2545,9 @@ kvm_install_main() {
    printf '%s\n' "${me}: boot the installed disk + unlock LUKS (check 7)"
    ## MOK is already enrolled (efi-secureboot) -> tirdad loads on THIS first installed boot, so no
    ## second reboot (unlike the VBox lane's post-first-boot enrollmok).
+   ## kvm_boot_installed captures the 47-luks-prompt milestone itself, BEFORE submitting the
+   ## passphrase (the frame is the prompt, not a post-submit screen).
    kvm_boot_installed user
-   kvm_snap 47 luks-prompt
-   redact_boot_tokens 47-luks-prompt.png
 
    printf '%s\n' "${me}: verify the installed system booted (R4)"
    gui_wait_for 'setup wizard|setup-wizard-dist|systemcheck' 180 'installed system first boot'
