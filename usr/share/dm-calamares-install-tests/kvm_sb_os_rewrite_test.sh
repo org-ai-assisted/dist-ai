@@ -112,6 +112,31 @@ want_present 'secure="yes"'             "${out2}" "idempotent: still secure=yes 
 smm2="$(grep --count -- '<smm' "${out2}" || true)"
 assert_cmd "idempotent: still exactly one <smm> on re-run" test "${smm2}" -eq 1
 
+## Structured <nvram> (libvirt >= 8.5 form, with a <source> child): the transform must REPLACE it
+## with the text-path form and leave NO <source> child -- else mixed content (invalid XML, and an
+## unvalidated defineXML mangles the path by concatenating the child's tail). RED before the fix:
+## the helper set nvram text/attrib but left the <source> child in place.
+struct="${work}/struct.xml"
+cat > "${struct}" <<'XML'
+<domain type='kvm'>
+  <name>testvm</name>
+  <os firmware='efi'>
+    <type arch='x86_64' machine='pc-q35-10.0'>hvm</type>
+    <loader readonly='yes' type='pflash'>/usr/share/OVMF/OVMF_CODE_4M.fd</loader>
+    <nvram type='file' template='/usr/share/OVMF/OVMF_VARS_4M.fd' templateFormat='raw' format='raw'>
+      <source file='/n/testvm_VARS.fd'/>
+    </nvram>
+    <boot dev='hd'/>
+  </os>
+  <features><acpi/></features>
+</domain>
+XML
+sout="${work}/struct-out.xml"
+"${helper}" "${SB_CODE}" "${SB_VARS}" "${SB_NVRAM}" < "${struct}" > "${sout}"
+want_absent  '<source'                  "${sout}" "structured <nvram>: the <source> child is removed (no mixed content)"
+want_present ">${SB_NVRAM}</nvram>"     "${sout}" "structured <nvram>: rewritten to the text-path form"
+want_present 'secure="yes"'             "${sout}" "structured input: loader still enforced SB"
+
 ## Error arms: wrong arg count -> exit 2; missing <os> -> exit 1.
 rc=0; "${helper}" only two < "${fixture}" >/dev/null 2>&1 || rc=$?
 assert_cmd "wrong argument count exits 2" test "${rc}" -eq 2

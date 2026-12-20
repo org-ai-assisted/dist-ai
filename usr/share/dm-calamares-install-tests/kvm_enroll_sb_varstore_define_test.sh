@@ -88,8 +88,14 @@ chmod 0755 "${virsh_stub}"
 ## A non-SB OVMF vars file to cp (mok_enroll=false arm), plus SB loader/vars paths.
 ovmf_vars_sb="${work}/OVMF_VARS_4M.ms.fd"; printf '%s\n' 'MSVARS' > "${ovmf_vars_sb}"
 
-## Fixtures consumed by the sourced function (shellcheck cannot see through `source`).
 export HOME="${work}"
+
+# shellcheck disable=SC1090
+source "${subject}"
+
+## Fixtures consumed by the sourced function (shellcheck cannot see through `source`). Set AFTER
+## source: dm-calamares-install's top-level assignments (vm="", me, mok_enroll="false",
+## kvm_sb_vars_created, OVMF_*, VIRSH, LIBVIRT_DEFAULT_URI) would otherwise clobber them to defaults.
 vm='testvm'
 me='kvm_enroll_sb_varstore_define_test'
 mok_enroll='false'
@@ -98,9 +104,6 @@ VIRSH="${virsh_stub}"
 LIBVIRT_DEFAULT_URI='qemu:///session'
 OVMF_CODE_SB='/usr/share/OVMF/OVMF_CODE_4M.ms.fd'
 OVMF_VARS_SB="${ovmf_vars_sb}"
-
-# shellcheck disable=SC1090
-source "${subject}"
 
 pass=0; fail=0
 check() { if [ "$2" -eq 0 ]; then pass=$(( pass + 1 )); printf '%s\n' "PASS: $1"; else fail=$(( fail + 1 )); printf '%s\n' "FAIL: $1"; fi; }

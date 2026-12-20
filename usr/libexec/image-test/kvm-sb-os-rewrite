@@ -43,10 +43,15 @@ def main():
     if firmware_el is not None:
         os_el.remove(firmware_el)
 
-    ## Explicit enforced Secure Boot loader.
+    ## Explicit enforced Secure Boot loader. Clear any child elements first: libvirt >= 8.5 can dump
+    ## structured <loader>/<nvram> children (e.g. <nvram ...><source file=.../></nvram>); leaving a
+    ## child beside the text path we set produces mixed content -- invalid XML, and an unvalidated
+    ## defineXML concatenates the child's tail into the path, silently mangling it.
     loader = os_el.find("loader")
     if loader is None:
         loader = ET.SubElement(os_el, "loader")
+    for child in list(loader):
+        loader.remove(child)
     loader.attrib = {"readonly": "yes", "secure": "yes", "type": "pflash"}
     loader.text = sb_code
 
@@ -54,6 +59,8 @@ def main():
     nvram = os_el.find("nvram")
     if nvram is None:
         nvram = ET.SubElement(os_el, "nvram")
+    for child in list(nvram):
+        nvram.remove(child)
     nvram.attrib = {"template": sb_vars_template}
     nvram.text = sb_nvram
 

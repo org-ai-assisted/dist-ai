@@ -2361,7 +2361,10 @@ kvm_enroll_sb_varstore() {
    [ -x "${rewrite}" ] || rewrite='/usr/libexec/image-test/kvm-sb-os-rewrite'
    cur_xml="$(mktemp --tmpdir "${vm}.sb-cur.XXXXXX.xml")"
    sb_xml="$(mktemp --tmpdir "${vm}.sb-new.XXXXXX.xml")"
-   if ! virsh_session dumpxml "${vm}" > "${cur_xml}"; then
+   ## --inactive: dump the PERSISTENT config (the installed boot we are about to define), not the
+   ## live XML. The domain is powered off here, but if a prior destroy failed the live XML would
+   ## carry the installer cdrom + runtime state and defineXML would undo kvm_eject_iso.
+   if ! virsh_session dumpxml --inactive "${vm}" > "${cur_xml}"; then
       safe-rm --force -- "${cur_xml}" "${sb_xml}" 2>/dev/null || true
       die "${FAIL_RC}" "kvm: could not dump the domain XML for the Secure Boot repoint"
    fi
