@@ -461,6 +461,13 @@ qit_wait_for_verdict() {
          printf '%s\n' "qubes-image-test: waited ${waited}/${timeout}s for verdict; serial=$(wc -c < "${serial_log}" 2>/dev/null || printf '%s' 0)B last-step=[${laststep:-none}]" >&2
       fi
    done
+   ## FINAL check after the loop: the sentinel may have landed DURING the last sleep -- after the loop's
+   ## last in-loop check, before the timeout tripped. Without this, that boot (verdict present) would be
+   ## failed on an off-by-one, and worst-wins would preserve BOOT_FAIL_RC over a later clean verify.
+   if [ -s "${serial_log}" ] \
+      && "${GREP:-grep}" --quiet --fixed-strings -- "${QUBES_VERDICT_SENTINEL}" "${serial_log}" 2>/dev/null; then
+      return 0
+   fi
    return 1
 }
 

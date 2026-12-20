@@ -668,8 +668,16 @@ step "remount_secure=\${rs}"
 ## pam_namespace is no longer journal-grepped here: merged systemcheck's check_pam_namespace (NOT in the
 ## skip set) covers it, so a pam failure already reddens systemcheck=\${rc_sc} -- a HARD gate now, which
 ## is stronger than the old non-gating INFO and drops a brittle substring grep.
-failed_units="\$(timeout 20 systemctl list-units --state=failed --plain --no-legend --no-pager 2>/dev/null | awk '{print \$1}' | paste -sd, - 2>/dev/null || true)"
-[ -n "\${failed_units}" ] || failed_units=none
+## Capture the systemctl query status SEPARATELY from parsing its output: a FAILED or timed-out query
+## produces no output, and reporting that as 'none' would be a false PASS (query failure read as "no
+## failed units"). Emit 'query-error' on failure -- a token the HOST gate cannot allowlist, so the
+## verdict fails CLOSED. 'none' is used ONLY when the query SUCCEEDS with an empty failed set.
+if failed_units_raw="\$(timeout 20 systemctl list-units --state=failed --plain --no-legend --no-pager 2>/dev/null)"; then
+   failed_units="\$(printf '%s\\n' "\${failed_units_raw}" | awk '{print \$1}' | paste -sd, - 2>/dev/null)"
+   [ -n "\${failed_units}" ] || failed_units=none
+else
+   failed_units=query-error
+fi
 step "failed_units=\${failed_units}"
 printf 'QUBES_BOOTTEST_VERDICT systemcheck=%s remount_secure=%s failed_units=%s\n' \\
    "\${rc_sc}" "\${rs}" "\${failed_units}"

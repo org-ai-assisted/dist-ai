@@ -777,6 +777,14 @@ assert "verdict_script: captures systemcheck stdout+stderr to a persistent file"
    grep --quiet --extended-regexp -- 'su -l[^|]*systemcheck[^|]*" >"\$\{sc_log\}" 2>&1' <<<"${vscript}"
 assert "verdict_script: echoes the full captured output between fences (one-boot diagnostics)" \
    grep --quiet --fixed-strings -- 'QUBES_BOOTTEST_SYSTEMCHECK_OUTPUT_BEGIN' <<<"${vscript}"
+## failed_units: a FAILED / timed-out systemctl query must NOT be reported as 'none' (a false PASS --
+## query failure read as "no failed units"). Capture the query STATUS and emit 'query-error' on failure
+## (a token the host gate cannot allowlist -> fail closed). CANARY: the pre-fix pipeline ended '|| true'
+## then '[ -n ] || failed_units=none', so a failed query silently produced none.
+assert "verdict_script: captures the systemctl list-units query STATUS (if-guard, not '|| true')" \
+   grep --quiet --fixed-strings -- 'if failed_units_raw=' <<<"${vscript}"
+assert "verdict_script: a FAILED failed-unit query emits query-error (fail closed, never a false none)" \
+   grep --quiet --fixed-strings -- 'failed_units=query-error' <<<"${vscript}"
 ## Checks skipped as environmental --network none / verdict-oneshot failures: network-coupled
 ## checks, the self-referential check_system_ready, check_services_do (failed units all
 ## environmental incl. our own oneshot), check_qubes_update_proxy_reachability (needs the LIVE

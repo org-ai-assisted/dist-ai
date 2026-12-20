@@ -221,6 +221,26 @@ make_serial "${FUMISSING}" 'systemcheck=0 remount_secure=ok'
 rc=0; qubes_verdict_verify "${FUMISSING}" >/dev/null 2>&1 || rc=$?
 assert "verify: a sentinel with no failed_units field -> rc 1 (fail closed)" test "${rc}" = 1
 
+## --- an AT/OVER-cap serial log is REJECTED, not read with a sliced-through sentinel (coderabbit #4) ---
+## The head --bytes read cap can slice a sentinel line BETWEEN an allowlisted unit and a trailing ROGUE
+## one, leaving a truncated line that parses as a false PASS (the rogue hidden). Reject an over-cap log
+## outright. QUBES_VERDICT_MAX_BYTES overrides the cap so no 16 MiB fixture is needed. Fixture: a 13-byte
+## pad line, then a sentinel whose ',zzz.service' tail sits PAST a 100-byte cap -- a read-cap stops right
+## after the allowlisted 'tor@default.service' (byte 100 is the comma).
+S_BIG="${work}/oversized.log"
+BIGSENT='QUBES_BOOTTEST_VERDICT systemcheck=0 remount_secure=ok failed_units=tor@default.service,zzz.service'
+pad="$(head -c 12 /dev/zero | tr '\000' x)"
+printf '%s\n%s\n' "${pad}" "${BIGSENT}" > "${S_BIG}"
+## CANARY: pre-fix (read-cap only) returns the truncated 'failed_units=tor@default.service' (rogue hidden).
+assert "line: an at/over-cap serial log is rejected, not truncated (no sliced-sentinel false PASS)" \
+   test -z "$(QUBES_VERDICT_MAX_BYTES=100 qubes_verdict_line "${S_BIG}")"
+rc=0; QUBES_VERDICT_MAX_BYTES=100 qubes_verdict_verify "${S_BIG}" >/dev/null 2>&1 || rc=$?
+assert "verify: an oversized serial log fails closed (no sentinel) -> rc 1, NOT a truncated false PASS" \
+   test "${rc}" = 1
+## UNDER the cap the FULL sentinel is read (rogue present), so the reject is not over-eager.
+assert "line: under the cap the FULL sentinel is read (rogue zzz.service not truncated away)" \
+   test "$(QUBES_VERDICT_MAX_BYTES=100000 qubes_verdict_line "${S_BIG}")" = "${BIGSENT}"
+
 ## --- a NUL byte in the log must NOT suppress the sentinel (ai-review grok #6: grep --text) ---
 S_NUL="${work}/nul.log"
 ## style-ok: printf-format -- a byte-exact fixture: an embedded NUL then the sentinel line.

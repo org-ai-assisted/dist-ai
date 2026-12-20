@@ -60,22 +60,35 @@ qubes_verdict_strip_ansi() {
 ## The LAST verdict sentinel line in the serial log (ANSI-stripped); empty if none / unreadable.
 ##   $1 SERIAL_LOG
 qubes_verdict_line() {
-   local serial_log="$1" tmp n_all n_clean
+   local serial_log="$1" tmp n_all n_clean sz
+   ## Max serial-log size we will inspect (overridable for tests). A real boot log is far under this.
+   local cap="${QUBES_VERDICT_MAX_BYTES:-16777216}"
    ## Root reads this serial log from a dir chowned to TEST_USER (qubes-image-test), so TEST_USER could
    ## swap it for a SYMLINK (root then reads a file TEST_USER itself cannot -> info disclosure) or a FIFO
    ## (the read below would block root forever with no writer -> DoS). Accept ONLY a real, non-symlink,
    ## readable regular file: [-f] rejects a FIFO/dir/device, [! -L] rejects a symlink. A residual
    ## open-time swap TOCTOU is a best-effort accident guard on the trusted test box, further bounded by
-   ## the head --bytes cap below; do NOT escalate it into an O_NOFOLLOW/fstat parser.
+   ## the size reject below; do NOT escalate it into an O_NOFOLLOW/fstat parser.
    { [ -f "${serial_log}" ] && [ ! -L "${serial_log}" ] && [ -r "${serial_log}" ]; } || return 0
+   ## REJECT an at-or-over-cap log outright, do NOT merely cap the READ: a `head --bytes` cap can slice
+   ## THROUGH the sentinel line (boot noise / a TEST_USER-planted balloon pushing its tail past the cap),
+   ## dropping its trailing failed_units -> a truncated line that parses as a false PASS. A real boot log
+   ## is far under the cap, so an at-or-over-cap log is garbage/suspect: fail CLOSED (emit nothing ->
+   ## verify reports no sentinel). `wc -c` reads the size from stat, so it never slurps a huge file.
+   sz="$(wc -c < "${serial_log}" 2>/dev/null || printf '%s' 0)"
+   case "${sz}" in
+      ''|*[!0-9]*)
+         return 0
+         ;;
+   esac
+   [ "${#sz}" -le 18 ] && [ "${sz}" -lt "${cap}" ] || return 0
    tmp="$(mktemp)" || return 0
    ## Pipeline in an `if` condition: errexit is suspended for it (so a write failure cannot abort the
    ## caller) AND its exit status is inspected. Without pipefail the pipeline's status is tail's, so a
    ## FAILED capture (e.g. ENOSPC on the tmpfs) is a nonzero exit here; grep-no-match leaves tail at 0
    ## with an empty file (the normal "no verdict yet" case, handled by the byte-count path below).
-   ## head --bytes CAPS the read at 16 MiB: a boot serial log is far smaller, so a larger file is garbage
-   ## or a TEST_USER-planted balloon -- never exhaust the tmpfs nor spin reading it.
-   if ! { head --bytes 16777216 -- "${serial_log}" | qubes_verdict_strip_ansi \
+   ## The log is already proven under ${cap} above; the head --bytes is a belt-and-suspenders read bound.
+   if ! { head --bytes "${cap}" -- "${serial_log}" | qubes_verdict_strip_ansi \
             | grep --text --extended-regexp -- "^${QUBES_VERDICT_SENTINEL} " \
             | tail -n 1 > "${tmp}" 2>/dev/null; }; then
       ## tail could not write the sentinel -> a PARTIAL/absent capture. A truncated line's prefix has

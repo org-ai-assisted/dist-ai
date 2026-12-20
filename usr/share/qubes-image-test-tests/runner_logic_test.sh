@@ -468,5 +468,27 @@ assert "qit_boot: OCR passed but NO sentinel landed -> FAIL (boot hung before th
 assert "qit_boot: OCR passed AND the sentinel landed -> PASS" \
    test "$(run_qit_boot 1 0)" = 0
 
+## --- qit_wait_for_verdict: a sentinel landing DURING the final sleep is still accepted (#31, coderabbit) ---
+## The in-loop check runs, then sleeps, then the timeout trips -- a sentinel arriving in that last sleep
+## window would be missed without a post-loop final check, failing a boot whose verdict IS present. The
+## SLEEP stub writes the sentinel on its FIRST call, so every in-loop check misses it and ONLY the final
+## check can catch it. CANARY: without the final check -> rc 1.
+wv_dir="$(mktemp --directory -- "${work}/wv.XXXXXX")"
+wv_serial="${wv_dir}/serial.log"
+## no pre-create: a missing log reads as -s false (the normal "no verdict yet"), and the SLEEP stub's
+## append creates it -- so the first in-loop check misses and only the post-loop final check can match.
+cat > "${wv_dir}/sleep-emit" <<EOF
+#!/bin/bash
+## first call seeds the sentinel (simulates it landing during the wait), then behaves as sleep.
+printf 'QUBES_BOOTTEST_VERDICT systemcheck=0 remount_secure=ok failed_units=none\n' >> "${wv_serial}"
+exit 0
+EOF
+chmod +x "${wv_dir}/sleep-emit"
+wv_rc=0
+SLEEP="${wv_dir}/sleep-emit" \
+   qit_wait_for_verdict "${wv_serial}" 3 >/dev/null 2>&1 || wv_rc=$?
+assert "qit_wait_for_verdict: a sentinel arriving during the final sleep -> rc 0 (post-loop final check)" \
+   test "${wv_rc}" = 0
+
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ] || exit 1
