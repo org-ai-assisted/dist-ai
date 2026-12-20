@@ -682,26 +682,28 @@ class TestReadJournalBoundedPropagatesError(SystemcheckTestBase):
         ## Reports BOTH the rc and journal_read_truncated (the precise cut-off-at-cap
         ## signal check_service_logs records for check_critical_logs).
         log_checker = os.path.join(self.dir, 'log-checker')
-        script = (
-            f'source {shlex.quote(log_checker)}\n'
-            'set -o errexit\n'
-            'set -o nounset\n'
-            'set -o pipefail\n'
-            f'leaprun() {{ {leaprun_body} ; }}\n'
-            f'systemcheck_journal_max_lines={max_lines}\n'
-            'systemcheck_journal_read_timeout=0\n'
-            'journal_read_truncated=0\n'
-            'if read_journal_bounded read-journalctl-logs-this-boot >/dev/null ; then\n'
-            '  rc=0\n'
-            'else\n'
-            '  rc=$?\n'
-            'fi\n'
-            'printf "RC=%s TRUNC=%s\\n" "$rc" "$journal_read_truncated"\n'
-        )
-        proc = subprocess.run(['bash', '-c', script], capture_output=True,
-                              text=True, timeout=30)
-        self.assertEqual(proc.returncode, 0, f'harness crashed: {proc.stderr}')
-        return proc.stdout.strip()
+        with tempfile.TemporaryDirectory() as td:
+            script = (
+                f'source {shlex.quote(log_checker)}\n'
+                'set -o errexit\n'
+                'set -o nounset\n'
+                'set -o pipefail\n'
+                f'leaprun() {{ {leaprun_body} ; }}\n'
+                f'systemcheck_journal_max_lines={max_lines}\n'
+                'systemcheck_journal_read_timeout=0\n'
+                f'TMPDIR={shlex.quote(td)}\n'
+                'journal_read_truncated=0\n'
+                'if read_journal_bounded read-journalctl-logs-this-boot >/dev/null ; then\n'
+                '  rc=0\n'
+                'else\n'
+                '  rc=$?\n'
+                'fi\n'
+                'printf "RC=%s TRUNC=%s\\n" "$rc" "$journal_read_truncated"\n'
+            )
+            proc = subprocess.run(['bash', '-c', script], capture_output=True,
+                                  text=True, timeout=30)
+            self.assertEqual(proc.returncode, 0, f'harness crashed: {proc.stderr}')
+            return proc.stdout.strip()
 
     def test_genuine_reader_error_propagates(self) -> None:
         ## A denied / broken privleap read exits non-zero -> must propagate, and is
