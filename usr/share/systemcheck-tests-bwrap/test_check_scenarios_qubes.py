@@ -209,5 +209,49 @@ class TestQubesVmTypeIsolatedScenarios(ScenarioTestBase):
         self.assertEqual(r.exit_code, '0')
 
 
+class TestUnrestrictedModeInTemplateIsolatedScenarios(ScenarioTestBase):
+    """check_unrestricted_mode_in_template warns a Qubes Template booted in the
+    UNRESTRICTED (sudo-capable) persistent session. The warning MUST fire only on a
+    CONFIRMED unrestricted boot (booted_with_remove_sysmaint_qubes == 'true') -- never
+    on the 'unknown' nounset baseline left when sysmaint_state_detection was skipped
+    (asserting UNRESTRICTED on an undetermined state is a false claim), and never on a
+    confirmed-restricted 'false'. The marker is placed; /run/qubes is otherwise empty."""
+
+    FILE = 'check_unrestricted_mode_in_template.bsh'
+    HIDE = ['/run/qubes']
+
+    def _run(self, remove_sysmaint_value):
+        return run_check_scenario_isolated(
+            self.check(self.FILE), 'check_unrestricted_mode_in_template',
+            env_setup=('verbose=1\n'
+                       f'booted_with_remove_sysmaint_qubes={remove_sysmaint_value}'),
+            hide_dirs=self.HIDE,
+            place=[('/run/qubes/this-is-templatevm', '', False)])
+
+    def test_confirmed_unrestricted_warns(self) -> None:
+        ## Positive counterpart: a CONFIRMED 'true' must emit the UNRESTRICTED warning,
+        ## so the silent cases below cannot pass vacuously.
+        r = self._run('true')
+        self.assertCleanRun(r)
+        self.assertTrue(r.has_severity('warning'))
+        self.assertIn('UNRESTRICTED', r.joined())
+
+    def test_confirmed_restricted_silent(self) -> None:
+        r = self._run('false')
+        self.assertCleanRun(r)
+        self.assertFalse(r.has_severity('warning'))
+        self.assertEqual(r.records, [])
+
+    def test_skipped_detection_unknown_is_silent(self) -> None:
+        ## The 'unknown' nounset baseline (sysmaint_state_detection skipped) must NOT
+        ## warn -- an undetermined state is not a confirmed unrestricted boot. FAILS on
+        ## the old `= 'false'` comparison, which warned on every non-'false' value
+        ## (including 'unknown'), and would also fail on an empty-"" baseline.
+        r = self._run('unknown')
+        self.assertCleanRun(r)
+        self.assertFalse(r.has_severity('warning'))
+        self.assertEqual(r.records, [])
+
+
 if __name__ == '__main__':
     unittest.main()
