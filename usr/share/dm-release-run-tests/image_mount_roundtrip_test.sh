@@ -75,9 +75,17 @@ rootboot_name="vdmrt-rootboot-$$"
 loop_devs=()
 # shellcheck disable=SC2317  ## runs via the EXIT trap
 test_cleanup() {
-   if mountpoint --quiet -- "${work}/mnt" 2>/dev/null; then
-      umount -- "${work}/mnt" || true
-   fi
+   ## Unmount EVERY mount point any phase may have left -- an abort between a `mount` and its inline
+   ## `umount` otherwise leaks it: errexit would kill the rest of cleanup, and safe-rm would hit a
+   ## live mount. mountpoint-guarded so an already-unmounted (happy-path) dir is a no-op. Must run
+   ## BEFORE the cryptsetup/losetup teardown below (sbroot/rbroot sit on the mapper devices, sbboot/
+   ## rbdecoy on the loop partitions).
+   local mp
+   for mp in mnt sbboot sbroot rbdecoy rbroot; do
+      if mountpoint --quiet -- "${work}/${mp}" 2>/dev/null; then
+         umount -- "${work}/${mp}" || true
+      fi
+   done
    for n in "${prep_name}" "${verify_name}" "${boot_name}" "${rootboot_name}"; do
       if [ -e "/dev/mapper/${n}" ]; then
          cryptsetup close -- "${n}" || true
