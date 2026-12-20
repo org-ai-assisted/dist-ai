@@ -44,11 +44,24 @@ qubes_verdict_strip_ansi() {
 ## The LAST verdict sentinel line in the serial log (ANSI-stripped); empty if none / unreadable.
 ##   $1 SERIAL_LOG
 qubes_verdict_line() {
-   local serial_log="$1"
+   local serial_log="$1" tmp n_all n_clean
    [ -r "${serial_log}" ] || return 0
+   tmp="$(mktemp)" || return 0
    qubes_verdict_strip_ansi < "${serial_log}" \
       | grep --text --extended-regexp -- "^${QUBES_VERDICT_SENTINEL} " \
-      | tail -n 1 || true
+      | tail -n 1 > "${tmp}" 2>/dev/null || true
+   ## Fail CLOSED on a NUL in the sentinel line. grep --text (needed so a stray binary byte ELSEWHERE
+   ## in the serial log cannot suppress a legit match) forwards NUL bytes, and the caller's $() then
+   ## DROPS them -- collapsing 'systemcheck=<NUL>0' to 'systemcheck=0', or hiding the FAIL fields after
+   ## a NUL behind the PASS fields before it (a crafted/garbled verdict forcing a false PASS). A real
+   ## sentinel is plain text, so ANY NUL means tampering/garble: emit nothing. Detect by BYTE COUNT
+   ## (stripping NUL changes the size) -- a $() capture would itself drop the NUL and defeat the check.
+   n_all="$(wc -c < "${tmp}")"
+   n_clean="$(LC_ALL=C tr -d '\000' < "${tmp}" | wc -c)"
+   if [ "${n_all}" = "${n_clean}" ]; then
+      cat -- "${tmp}"
+   fi
+   safe-rm --force -- "${tmp}"
 }
 
 ## Value of KEY in a "k=v k=v ..." sentinel line; empty if absent.

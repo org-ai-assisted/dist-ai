@@ -602,5 +602,32 @@ CHOWN=true CHMOD=true qubes_ingest_inject_verdict "${cmnt2}"
 assert "inject_verdict: REFUSES a symlinked /home resolving outside MNT (no host write)" \
    test ! -e "${work}/coutside/user"
 
+## REGRESSION (codex/grok b6027b05 #1): a home resolving onto a BIND-MOUNT subtree inside MNT passes
+## the lexical under-MNT check but mkdir/chown land on the HOST path via the bind. qubes_ingest_mount
+## bind-mounts host /run at ${mnt}/run, so an image passwd home '/run/pwned' escapes. The findmnt
+## mount-boundary check must reject it. Stub findmnt: ${mnt}/run is its own mount, rootfs is ${mnt}.
+cmnt3="${work}/cmnt-bind"
+mkdir --parents -- "${cmnt3}/etc" "${cmnt3}/run"
+cat > "${cmnt3}/etc/passwd" <<'PW'
+user:x:1000:1000:user:/run/pwned:/bin/bash
+PW
+cat > "${stub_dir}/findmnt-bind" <<EOF
+#!/bin/bash
+## findmnt --target emulation: a path under /run is on its own (bind) mount; anything else is rootfs.
+t="\${@: -1}"
+case "\${t}" in
+   */run|*/run/*)
+      printf '%s\n' "\${t%/run*}/run"
+      ;;
+   *)
+      printf '%s\n' "\${t}"
+      ;;
+esac
+EOF
+chmod +x "${stub_dir}/findmnt-bind"
+FINDMNT="${stub_dir}/findmnt-bind" CHOWN=true CHMOD=true qubes_ingest_inject_verdict "${cmnt3}"
+assert "inject_verdict: REFUSES a passwd home on a BIND-MOUNT subtree (no host write via the /run bind)" \
+   test ! -e "${cmnt3}/run/pwned"
+
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ] || exit 1

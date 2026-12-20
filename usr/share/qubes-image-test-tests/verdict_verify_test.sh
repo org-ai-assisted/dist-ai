@@ -98,6 +98,18 @@ assert "line: picks the LAST sentinel" test "$(qubes_verdict_line "${S_TWO}")" =
 
 assert "line: missing file -> empty" test -z "$(qubes_verdict_line "${work}/no-such.log")"
 
+## REGRESSION (codex/grok b6027b05 #3): a NUL in the sentinel line. grep --text forwards it; the
+## caller's $() DROPS it, concatenating a PASS record with the FAIL record after the NUL so the PASS
+## fields win -> false PASS. Must fail CLOSED (empty line -> verify rc 1), not silently pass.
+S_NUL="${work}/nul.log"
+printf '%s\n' "[    3.120000] systemd[1]: Reached target multi-user.target." > "${S_NUL}"
+printf 'QUBES_BOOTTEST_VERDICT systemcheck=0 remount_secure=ok pam_namespace=ok\000QUBES_BOOTTEST_VERDICT systemcheck=1 remount_secure=failed pam_namespace=absent\n' >> "${S_NUL}"
+assert "line: a NUL in the sentinel line -> empty (fail closed, no false PASS)" \
+   test -z "$(qubes_verdict_line "${S_NUL}")"
+rc=0
+qubes_verdict_verify "${S_NUL}" >/dev/null 2>&1 || rc=$?
+assert "verify: NUL-crafted verdict -> rc 1 (not a false PASS)" test "${rc}" = 1
+
 ## --- qubes_verdict_verify: full verdict ---
 assert "verify: all-good -> rc 0" qubes_verdict_verify "${S}"
 assert "verify: CRLF capture still passes (CR stripped)" qubes_verdict_verify "${S_CR}"
