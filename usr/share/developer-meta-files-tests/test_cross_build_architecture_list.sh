@@ -60,9 +60,11 @@ fi
 subject="${dmf_root}/usr/bin/dm-packaging-helper-script"
 [ -r "${subject}" ] || { printf '%s\n' "FATAL: subject not readable: ${subject}" >&2; exit 1; }
 
-## Point the subject's source-time library lookups at this checkout.
-export HELPER_SCRIPTS_PATH="${dm_root}/packages/kicksecure/helper-scripts"
-export GENMKFILE_PATH="${dm_root}/packages/kicksecure/genmkfile"
+## Point the subject's source-time library lookups at this checkout -- but let a value
+## dist-ai-tests-all already exported (standalone component CI wires the component checkouts)
+## WIN; clobbering it unconditionally broke the standalone run that has no monorepo under ${dm_root}.
+export HELPER_SCRIPTS_PATH="${HELPER_SCRIPTS_PATH:-${dm_root}/packages/kicksecure/helper-scripts}"
+export GENMKFILE_PATH="${GENMKFILE_PATH:-${dm_root}/packages/kicksecure/genmkfile}"
 
 pass_count=0
 fail_count=0
@@ -156,27 +158,36 @@ arch_in_list() {
    return 1
 }
 
-distributions_file="${dm_root}/aptrepo_remote/kicksecure/conf/distributions"
-[ -r "${distributions_file}" ] \
-   || { printf '%s\n' "FATAL: reprepro distributions not readable: ${distributions_file}" >&2; exit 1; }
-reprepro_arches="$(grep --max-count=1 '^Architectures:' -- "${distributions_file}")"
-reprepro_arches="${reprepro_arches#Architectures: }"
-[ -n "${reprepro_arches}" ] \
-   || { printf '%s\n' "FATAL: no 'Architectures:' field in ${distributions_file}" >&2; exit 1; }
-
+## native-subset-of-portable needs NO monorepo -- it compares the two in-subject lists, so it ALWAYS runs.
 drift=0
-for arch in ${cross_build_architecture_list_portable}; do
-   arch_in_list "${arch}" "${reprepro_arches}" \
-      || { fail "portable arch '${arch}' is NOT in reprepro Architectures -- its .deb cannot be published"; drift=1; }
-done
 for arch in ${cross_build_architecture_list_native}; do
-   arch_in_list "${arch}" "${reprepro_arches}" \
-      || { fail "native arch '${arch}' is NOT in reprepro Architectures -- its .deb cannot be published"; drift=1; }
    arch_in_list "${arch}" "${cross_build_architecture_list_portable}" \
       || { fail "native arch '${arch}' is NOT in the portable list -- native must be a subset of portable"; drift=1; }
 done
-if [ "${drift}" -eq 0 ]; then
-   pass "both architecture lists are a subset of the reprepro accept-list (native within portable)"
+## The reprepro accept-list drift guard needs the derivative-maker MONOREPO's aptrepo_remote, which a
+## standalone dist-ai component CI run does not check out. Run it ONLY when that tree is present (the
+## monorepo CI covers the drift); a standalone run must NOT FATAL on the absent file.
+distributions_file="${dm_root}/aptrepo_remote/kicksecure/conf/distributions"
+if [ -r "${distributions_file}" ]; then
+   reprepro_arches="$(grep --max-count=1 '^Architectures:' -- "${distributions_file}")"
+   reprepro_arches="${reprepro_arches#Architectures: }"
+   [ -n "${reprepro_arches}" ] \
+      || { printf '%s\n' "FATAL: no 'Architectures:' field in ${distributions_file}" >&2; exit 1; }
+   for arch in ${cross_build_architecture_list_portable}; do
+      arch_in_list "${arch}" "${reprepro_arches}" \
+         || { fail "portable arch '${arch}' is NOT in reprepro Architectures -- its .deb cannot be published"; drift=1; }
+   done
+   for arch in ${cross_build_architecture_list_native}; do
+      arch_in_list "${arch}" "${reprepro_arches}" \
+         || { fail "native arch '${arch}' is NOT in reprepro Architectures -- its .deb cannot be published"; drift=1; }
+   done
+   if [ "${drift}" -eq 0 ]; then
+      pass "both architecture lists are a subset of the reprepro accept-list (native within portable)"
+   fi
+else
+   printf '%s\n' "NOTE: reprepro drift guard skipped -- no monorepo aptrepo_remote at ${distributions_file} (standalone component run; the monorepo CI covers reprepro drift)" >&2
+   [ "${drift}" -eq 0 ] \
+      && pass "native architecture list is a subset of the portable list (reprepro drift deferred to monorepo CI)"
 fi
 
 printf '%s\n' "" "${pass_count} pass, ${fail_count} fail, 0 skip"
