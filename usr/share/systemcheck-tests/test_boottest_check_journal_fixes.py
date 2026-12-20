@@ -777,19 +777,20 @@ class TestReadJournalBoundedPropagatesError(SystemcheckTestBase):
         body = "printf 'l1\\nl2\\nl3\\nBUG past cap no newline'"
         self.assertEqual(self._read_rc(body, max_lines='3'), 'RC=0 TRUNC=1')
 
-    def test_reader_stderr_merged_into_scanned_output(self) -> None:
-        ## log-checker runs under 'exec 2>&1', so read_journal_bounded must MERGE the
-        ## reader's stderr into its scanned/sanitized stdout. Dropping the reader 2>&1
-        ## would instead let stderr escape RAW to log-checker's stdout (which
-        ## check_services.bsh interpolates into HTML as if already sanitized), bypassing
-        ## the grep / journal_ignore / sanitize path. The merge puts a reader diagnostic
-        ## in the captured stdout; RED if the reader 2>&1 is dropped (diag would land on
-        ## the harness's stderr, not here).
-        body = "printf 'journal out\\n' ; printf 'reader diag line\\n' >&2"
+    def test_reader_stderr_discarded_not_scanned(self) -> None:
+        ## A cap-hit makes the Python privleap reader raise BrokenPipeError; its
+        ## traceback on STDERR must be DISCARDED, never routed into the scanned stream
+        ## (where 'BrokenPipeError' matches the error search pattern -> a false-positive
+        ## warning on every busy-host cap-hit). stdout IS emitted. RED if stderr is
+        ## routed into the output (merged via 2>&1, or emitted from a separate buffer).
+        body = ("printf 'journal content line\\n' ; "
+                "printf 'Traceback (most recent call last):\\n"
+                "BrokenPipeError: broken pipe\\n' >&2")
         out = self._read_output(body)
-        self.assertIn('journal out', out)
-        self.assertIn('reader diag line', out,
-                      'reader stderr must reach the scanned stream, not leak raw')
+        self.assertIn('journal content line', out)
+        self.assertNotIn('BrokenPipeError', out,
+                         'reader stderr (cap-hit BrokenPipeError noise) must be discarded, '
+                         'not scanned')
 
     def test_stderr_not_counted_short_error_propagates(self) -> None:
         ## A short read that FAILED must propagate even when its stderr is voluminous:
