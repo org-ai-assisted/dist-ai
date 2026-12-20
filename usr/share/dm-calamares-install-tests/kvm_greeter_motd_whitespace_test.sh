@@ -121,6 +121,13 @@ run_scenario $'last\nlogin: tue dec 20 10:00' 'username:'
 got=0; [ "$(first_type_call)" = "2" ] || got=1
 check "greeter: newline-wrapped 'Last\\nlogin:' is suppressed; types on the real prompt" "${got}"
 
+## --- OCR-split 'autologin:' boot message (double-spaced) must not be read as the prompt either ---
+## (A global whitespace squeeze would turn 'autolog  in:' into a matching 'autolog in:'; the targeted
+## (last|auto)...log...in strip removes it regardless of the internal spacing.)
+run_scenario $"account 'sysmaint' autolog  in: 'yes'" 'username:'
+got=0; [ "$(first_type_call)" = "2" ] || got=1
+check "greeter: OCR-split 'autolog  in:' boot message is suppressed; types on the real prompt" "${got}"
+
 printf '%s\n' "" "$(basename -- "$0"): ${pass} pass, ${fail} fail"
 [ "${fail}" -eq 0 ] || exit 1
 exit 0

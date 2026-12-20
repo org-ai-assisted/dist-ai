@@ -191,7 +191,11 @@ privleap_action_installed() {
       [ -d "${d}" ] && dirs+=("${d}")
    done
    [ "${#dirs[@]}" -gt 0 ] || return 1
-   grep -rlE "^\[action:${action}\]" "${dirs[@]}" >/dev/null 2>&1
+   ## grep -rqE, not -rlE: -q exits 0 on the FIRST match and stops, so a later root-only (0600
+   ## root:root) conf.d file this unprivileged runner cannot read never triggers an EACCES exit-2
+   ## that would be misread as "action absent". A genuine no-match (with or without an unreadable
+   ## file) still returns non-zero -- our action ships world-readable in /usr/lib/privleap/conf.d.
+   grep --recursive --quiet --extended-regexp "^\[action:${action}\]" "${dirs[@]}" 2>/dev/null
 }
 
 ## Bind the guest exec/console primitives once --target is known. Only --target kvm changes the
@@ -2241,17 +2245,15 @@ kvm_greeter_type_login() {
    while [ "${SECONDS}" -lt "${deadline}" ]; do
       text="$(gui_ocr)"
       prompt_text="${text,,}"
-      ## Collapse newlines + runs of whitespace to ONE space FIRST: OCR wraps or double-spaces the
-      ## MOTD banner ('last  login:', 'last\nlogin:'), and the literal strips below only match a
-      ## single space. Without this a multi-space / wrapped 'last login:' survives and matches the
-      ## login regex -> types the account before wlgreet paints (the same class as the autologin strip).
       prompt_text="${prompt_text//$'\n'/ }"
-      prompt_text="$(printf '%s' "${prompt_text}" | tr --squeeze-repeats '[:space:]' ' ')"
-      prompt_text="${prompt_text//autologin:/}"
-      prompt_text="${prompt_text//last login:/}"
-      ## Tesseract sometimes OCR-splits the MOTD banner as 'last log in:'; strip that form too, or
-      ## it survives and matches the login regex below -> types the account before wlgreet paints.
-      prompt_text="${prompt_text//last log in:/}"
+      ## Strip the MOTD 'Last login:' and the 'autologin:' boot message with FLEXIBLE internal
+      ## whitespace, so their 'login:' / 'log in:' substring cannot be mistaken for the real prompt:
+      ## OCR splits and doubles the spaces ('last  login:', 'autolog in:', wrapped 'last\nlogin:'
+      ## -> newline already a space above). A TARGETED strip of the (last|auto)...log...in forms, NOT
+      ## a global whitespace squeeze -- squeezing would turn an unrelated double-spaced 'log  in' into
+      ## a single-space match the literal strips miss (a new false-type the squeeze introduced).
+      prompt_text="$(printf '%s' "${prompt_text}" \
+         | sed --regexp-extended 's/(last|auto)[[:space:]]*log[[:space:]]*in[[:space:]]*:?//g')"
       if [[ "${prompt_text}" =~ username|log[[:space:]]?in: ]]; then
          ## Confirmed -- type + submit NOW (no settle, no pre-type grab), snap after.
          printf '%s' "${account}" | "${GUESTCTL}" "${vm}" type-stdin >/dev/null
@@ -2347,13 +2349,19 @@ kvm_enroll_sb_varstore() {
    ## prior edit keeps that define valid (smm on, no secure loader yet).
    "${VIRT_XML}" --connect "${LIBVIRT_DEFAULT_URI}" "${vm}" --edit --features smm=on \
       || die "${FAIL_RC}" "virt-xml could not enable SMM (required before the Secure Boot loader repoint)"
-   ## Pin the explicit (non-managed) SB loader/nvram, clearing BOTH the firmware autoselection
-   ## ATTRIBUTE and its FEATURE block (firmware.feature0.*, set at domain-define): libvirt rejects a
-   ## manual <loader> while autoselection is active, and leaving the <firmware><feature> behind makes
-   ## defineXML reject "feature-based firmware autoselection when autoselection is disabled".
-   ## TODO(kvm-validate): confirm this SB repoint boots the installed disk under SB on this libvirt.
+   ## KNOWN BLOCKER (ai-review, verified against libvirt 11.3.0 + virt-xml 5.0.0): once the install VM
+   ## has booted, libvirt firmware autoselection records TWO <firmware> features (enrolled-keys AND
+   ## secure-boot) in the inactive XML. virt-xml's firmware.featureN clearing cannot remove them
+   ## (ParserBoot child-list indexing leaves the secure-boot <feature> behind even clearing feature0+1),
+   ## so defineXML still rejects "cannot use feature-based firmware autoselection when firmware
+   ## autoselection is disabled". The repoint below clears only the firmware= attribute and is EXPECTED
+   ## TO FAIL on modern libvirt until the real fix lands.
+   ## TODO(kvm-sb-lane): define the efi-secureboot domain with an EXPLICIT loader/nvram at
+   ## kvm_build_install_domain (no feature autoselection), so here we only swap nvram -> MOK-enrolled +
+   ## loader.secure=yes and never need to clear a firmware-feature block. Part of the under-construction
+   ## KVM Secure Boot lane; the efi (non-SB) lane does not reach this path.
    "${VIRT_XML}" --connect "${LIBVIRT_DEFAULT_URI}" "${vm}" --edit \
-      --boot "firmware=,firmware.feature0.enabled=,firmware.feature0.name=,loader=${OVMF_CODE_SB},loader.readonly=yes,loader.type=pflash,loader.secure=yes,nvram=${sb_vars}" \
+      --boot "firmware=,loader=${OVMF_CODE_SB},loader.readonly=yes,loader.type=pflash,loader.secure=yes,nvram=${sb_vars}" \
       || die "${FAIL_RC}" "virt-xml could not repoint the loader/nvram for Secure Boot"
 }
 
