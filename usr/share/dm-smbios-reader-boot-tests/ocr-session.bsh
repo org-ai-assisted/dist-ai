@@ -183,19 +183,18 @@ console_login() {
    ##    wrong/non-passwordless account -- dying ONCE here is what stops the probe from being retyped
    ##    as a password every interval (pam_faillock would lock the account);
    ##  - `login incorrect` (a rejected / wrong-role login) -> die.
-   ## The password PROMPT is discriminated from the Kicksecure/Whonix /etc/issue BANNER PER-LINE: the
-   ## ONLY banner line carrying a "password:" token is "Default password: No password required.", so a
-   ## real PAM prompt is any line with a "password:" token that is NOT the "default password" banner
-   ## line. This beats a positional/anchored match in BOTH directions: (a) it never false-aborts a
-   ## healthy passwordless login even when OCR SPLITS the banner so "Default password:" lands on its
-   ## own line (an end-of-line anchor matched exactly that); (b) it still catches a real "Password:"
-   ## prompt even when a concurrent kernel/audit printk writes INLINE after it ("Password: [..audit..]"
-   ## -- login emits no trailing newline, so the cursor stays on the prompt line) or a cursor glyph
-   ## trails it (no end-anchor to miss). Per-LINE, not whole-screen: the append-only banner and a real
-   ## prompt coexist until the probe's `clear`, so excluding the whole screen on the banner would
-   ## fail-OPEN on a real prompt below it. Tolerates OCR noise: a split "pass word", a space before the
-   ## colon ("Password :"). Missing a real prompt would retype the probe as a password every poll --
-   ## the exact pam_faillock lockout this guard exists to prevent.
+   ## The password PROMPT is discriminated from the Kicksecure/Whonix /etc/issue BANNER by REMOVING the
+   ## banner as a UNIT, OCR-wrap-insensitively: newlines are first collapsed to spaces so the banner
+   ## "Default password: No password required." is contiguous however OCR broke it across lines, then
+   ## that one phrase is stripped; whatever "password:" token survives is a real PAM prompt (die). This
+   ## is robust in BOTH directions that a line- or anchor-based match failed: (a) a MERGED line -- banner
+   ## and a real prompt OCR'd together -- no longer false-OPENS (a per-line invert-match dropped the
+   ## whole merged line, prompt and all); (b) a SPLIT banner -- "Password:" wrapped away from "Default"
+   ## or "No password required" -- no longer false-FAILS a healthy passwordless console. It still catches
+   ## a real "Password:" even with an inline kernel/audit printk after it or a trailing cursor glyph (no
+   ## end-anchor to miss). Tolerates OCR noise: a split "pass word", variable spacing before the colon.
+   ## Only the banner matches the strip pattern, so a real prompt is never removed. Missing a real prompt
+   ## would retype the probe as a password every poll -- the exact pam_faillock lockout this guard prevents.
    ## The failure-screen abort regex and the shell-ready MARKER are matched on the FULL text (neither
    ## occurs in the banner), so a marker that scrolls above a fresh prompt is still seen.
    ## Otherwise fire the self-clearing probe (its `clear` wipes the banner + stale getty text) and look
@@ -204,15 +203,26 @@ console_login() {
    ## domain + overlay per run -- no persistent console, so no prior-invocation leftover shell) and a
    ## passwordless boot-role account. It does not implement serialdrive.py's leftover-shell exit +
    ## re-login recovery (unreachable here); any unexpected prompt is a fail-closed die, never a guess.
-   local pw_prompt
+   local pw_prompt norm
    while [ "${SECONDS}" -lt "${deadline}" ]; do
       gui_dpms_wake || true
       text="$(gui_ocr)"
       [[ "${text,,}" =~ ${abort} ]] && die "${FAIL_RC}" "console login as '${account}': guest reached a failure screen -- ${text}"
+      ## Collapse newlines to spaces so the Kicksecure/Whonix /etc/issue banner "Default password: No
+      ## password required." is CONTIGUOUS regardless of how OCR wraps it, REMOVE it as a unit, then
+      ## test whatever "password:" token survives -- that is a real PAM prompt. Beats the old per-line
+      ## match in BOTH directions: a MERGED line (banner + a real prompt OCR'd onto one line) no longer
+      ## false-OPENS by excluding the whole line, and a SPLIT banner ("Password:" wrapped away from
+      ## "Default"/"No password required") no longer false-FAILS a healthy passwordless console. The
+      ## banner strip tolerates OCR splitting "password" and variable spacing; only the banner matches
+      ## "default pass word : no pass word required", so a real prompt is never removed.
+      norm="${text,,}"
+      norm="${norm//$'\n'/ }"
+      norm="$(printf '%s\n' "${norm}" | sed --regexp-extended 's/default[[:space:]]+pass[[:space:]]?word[[:space:]]*:[[:space:]]*no[[:space:]]+pass[[:space:]]?word[[:space:]]+required[.]?//g')"
       ## Command substitution (NOT `grep -q`): a pipe-closing `-q` would SIGPIPE the upstream grep and,
       ## under pipefail, mask a MATCH as a non-zero pipeline -> the die would not fire. `|| true`
-      ## absorbs grep's exit-1-on-no-match; a non-empty capture means a real (non-banner) prompt line.
-      pw_prompt="$(printf '%s\n' "${text,,}" | grep --extended-regexp 'pass[[:space:]]?word[[:space:]]*:' | grep --invert-match --extended-regexp 'default[[:space:]]+pass[[:space:]]?word' || true)"
+      ## absorbs grep's exit-1-on-no-match; a non-empty capture means a real (non-banner) prompt token.
+      pw_prompt="$(printf '%s\n' "${norm}" | grep --extended-regexp 'pass[[:space:]]?word[[:space:]]*:' || true)"
       [ -n "${pw_prompt}" ] && die "${FAIL_RC}" "console login as '${account}': a password prompt appeared, but this lane's account must be passwordless (wrong account/role)"
       ## Tolerate OCR variants: a split "log in incorrect" and multi-space "login  incorrect".
       [[ "${text,,}" =~ log[[:space:]]?in[[:space:]]+incorrect ]] && die "${FAIL_RC}" "console login as '${account}': login rejected (wrong role, or the account is not passwordless)"

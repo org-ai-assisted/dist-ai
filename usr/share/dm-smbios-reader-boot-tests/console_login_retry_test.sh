@@ -226,7 +226,7 @@ assert "last-login-motd: a 'Last login:' MOTD is NOT mistaken for a getty prompt
 assert "last-login-motd: console_login dies FAIL_RC when no real login prompt ever appears" test "${rc}" -eq 5
 
 ## ------------------------------------------------------------------------------------------------
-## Scenario B5 -- the banner prose "Default password: No password required." is the BOTTOM non-blank
+## Scenario B5b -- the banner prose "Default password: No password required." is the BOTTOM non-blank
 ## line at OCR time (prompt not yet redrawn). The password match is anchored to a prompt (line ENDS
 ## at the colon), so text after the colon is NOT a password prompt and must NOT abort a passwordless
 ## login. Canary-RED against a bottom-line SUBSTRING match.
@@ -345,6 +345,51 @@ rc=0
 probe_count="$(cat -- "${probes}")"
 assert "login-incorrect-split: aborts on OCR-split 'log in incorrect' (rc 5)" test "${rc}" -eq 5
 assert "login-incorrect-split: the probe is NOT retyped to the deadline (<=1 emission)" test "${probe_count}" -le 1
+
+## ------------------------------------------------------------------------------------------------
+## Scenario B11 -- OCR MERGES the persistent banner and a REAL PAM "Password:" prompt onto ONE line
+## ("Default password: No password required. Password:"). A per-line invert-match that drops any line
+## containing "default password" discards the WHOLE merged line -- the real prompt with it -> false-OPEN
+## -> the probe is typed as a password (pam_faillock). The unit-strip removes only the banner phrase,
+## leaving the real "password:" to abort. The discriminating assert is 0 probes: the pre-fix code also
+## times out to rc 5 (no marker ever), but it fires the probe first. Canary-RED against the invert-match.
+reset_state
+gui_ocr() {
+   if [ ! -e "${acct}" ]; then
+      printf '%s\n' 'localhost login:'
+   else
+      printf '%s\n' 'localhost login: user' 'default password: no password required. password:'
+   fi
+}
+rc=0
+( console_login user ) >/dev/null 2>&1 || rc=$?
+probe_count="$(cat -- "${probes}")"
+assert "banner-merged-prompt: a real Password: merged onto the banner line aborts (not false-OPEN)" test "${rc}" -eq 5
+assert "banner-merged-prompt: the probe is NEVER typed (no pam_faillock spam)" test "${probe_count}" -eq 0
+
+## ------------------------------------------------------------------------------------------------
+## Scenario B12 -- OCR SPLITS the banner the OTHER way from B9: "Default" lands on one line and
+## "password: No password required." on the NEXT, so the "password:" line carries NO adjacent "default".
+## A per-line invert-match keyed on "default password" no longer excludes it -> false-FAILS a healthy
+## passwordless login. Collapsing newlines makes the banner contiguous again before the strip.
+## Canary-RED against the invert-match.
+reset_state
+gui_ocr() {
+   local n
+   if [ ! -e "${acct}" ]; then
+      printf '%s\n' 'welcome to kicksecure (tm)' 'default' 'password: no password required. (passwordless login.)' 'localhost login:'
+      return 0
+   fi
+   n="$(cat -- "${probes}")"
+   if [ "${n}" -ge 2 ]; then
+      printf '%s\n' 'DMLOGINREADYMARK' 'user@host:~$'
+   else
+      printf '%s\n' 'default' 'password: no password required.' 'localhost login: user' 'user@host:~$'
+   fi
+}
+rc=0
+( console_login user ) >/dev/null 2>&1 || rc=$?
+assert "banner-split-password-line: an OCR-split banner with 'password:' on its own line does NOT false-abort" test "${rc}" -eq 0
 
 [ "${fail}" -eq 0 ] || exit 1
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
