@@ -705,6 +705,27 @@ class TestReadJournalBoundedPropagatesError(SystemcheckTestBase):
             self.assertEqual(proc.returncode, 0, f'harness crashed: {proc.stderr}')
             return proc.stdout.strip()
 
+    def _read_output(self, leaprun_body: str, max_lines: str = '10000') -> str:
+        ## Capture read_journal_bounded's STDOUT (the scanned/emitted stream) rather
+        ## than its rc, to assert WHAT reaches the caller's stdout.
+        log_checker = os.path.join(self.dir, 'log-checker')
+        with tempfile.TemporaryDirectory() as td:
+            script = (
+                f'source {shlex.quote(log_checker)}\n'
+                'set -o errexit\n'
+                'set -o nounset\n'
+                'set -o pipefail\n'
+                f'leaprun() {{ {leaprun_body} ; }}\n'
+                f'systemcheck_journal_max_lines={max_lines}\n'
+                'systemcheck_journal_read_timeout=0\n'
+                f'TMPDIR={shlex.quote(td)}\n'
+                'journal_read_truncated=0\n'
+                '{ read_journal_bounded read-journalctl-logs-this-boot || true ; }\n'
+            )
+            proc = subprocess.run(['bash', '-c', script], capture_output=True,
+                                  text=True, timeout=30)
+            return proc.stdout
+
     def test_genuine_reader_error_propagates(self) -> None:
         ## A denied / broken privleap read exits non-zero -> must propagate, and is
         ## NOT truncation. Fails on the old `*) return 0` that swallowed every
@@ -748,13 +769,27 @@ class TestReadJournalBoundedPropagatesError(SystemcheckTestBase):
         ## exit code, or this silent false-clean regresses. Fails exit-code-only.
         self.assertEqual(self._read_rc("seq 1 100", max_lines='5'), 'RC=0 TRUNC=1')
 
-    def test_stderr_not_counted_short_error_propagates(self) -> None:
-        ## A short read that FAILED must propagate even if its stderr is voluminous:
-        ## stderr must not be merged into the counted stream (it would inflate the
-        ## count to the cap and mask the failure as a clean cap-hit). stdout is 2
-        ## lines (< cap 3) so it is a short read -> rc 2 propagates, not truncated.
-        body = "printf 'a\\nb\\n' ; printf 'e1\\ne2\\ne3\\n' >&2 ; exit 2"
-        self.assertEqual(self._read_rc(body, max_lines='3'), 'RC=2 TRUNC=0')
+    def test_cap_hit_no_trailing_newline_truncated(self) -> None:
+        ## A reader whose final (beyond-cap) line has NO trailing newline still means
+        ## the stream was CUT OFF: truncation is decided by BYTE length, not newline
+        ## count, so a 'BUG:' line past the cap with no '\n' is still flagged. RED on a
+        ## 'wc -l' count (newlines == max, not > max -> missed), which silently drops it.
+        body = "printf 'l1\\nl2\\nl3\\nBUG past cap no newline'"
+        self.assertEqual(self._read_rc(body, max_lines='3'), 'RC=0 TRUNC=1')
+
+    def test_reader_stderr_merged_into_scanned_output(self) -> None:
+        ## log-checker runs under 'exec 2>&1', so read_journal_bounded must MERGE the
+        ## reader's stderr into its scanned/sanitized stdout. Dropping the reader 2>&1
+        ## would instead let stderr escape RAW to log-checker's stdout (which
+        ## check_services.bsh interpolates into HTML as if already sanitized), bypassing
+        ## the grep / journal_ignore / sanitize path. The merge puts a reader diagnostic
+        ## in the captured stdout; RED if the reader 2>&1 is dropped (diag would land on
+        ## the harness's stderr, not here).
+        body = "printf 'journal out\\n' ; printf 'reader diag line\\n' >&2"
+        out = self._read_output(body)
+        self.assertIn('journal out', out)
+        self.assertIn('reader diag line', out,
+                      'reader stderr must be merged into the scanned stream, not leaked raw')
 
 
 class TestCheckCriticalLogsTruncationSurfaced(SystemcheckTestBase):
