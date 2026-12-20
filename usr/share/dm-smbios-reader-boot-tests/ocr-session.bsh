@@ -342,5 +342,10 @@ run_check() {
       fi
       sleep 10
    done
+   ## Timed out: save the stuck frame + OCR BEFORE dying, like the PASS/FAIL paths ship evidence. The
+   ## bare die exits the process, so without this a timeout is the ONE outcome that leaves no screenshot
+   ## to diagnose from. Per-domain name (${vm}) so a Whonix pair's two checks never overwrite each other;
+   ## GUI_STUCK_DIR is the published shot dir (exported by the caller), $HOME the throwaway fallback.
+   gui_save_stuck "${GUI_STUCK_DIR:-${HOME}}/${vm}-check${num}-stuck.png"
    die "${FAIL_RC}" "check ${num} did not complete in ${timeout}s"
 }
