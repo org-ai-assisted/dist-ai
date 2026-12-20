@@ -806,6 +806,19 @@ class TestReadJournalBoundedPropagatesError(SystemcheckTestBase):
                       'a genuine non-cap-hit journalctl stderr diagnostic must be '
                       'emitted into the scanned stream, not discarded')
 
+    def test_noncap_stderr_newline_boundary_no_splice(self) -> None:
+        ## When the emitted stdout's final line has NO trailing newline, the emitted
+        ## stderr diagnostic must start on its OWN line, not splice onto it -- a spliced
+        ## line could dodge/trigger an ignore-list entry and suppress a genuine error.
+        ## RED on a design that concatenates stderr directly after a newline-less buffer.
+        body = ("printf 'journal tail no newline' ; "
+                "printf 'ignoring file: Too many levels of symbolic links\\n' >&2")
+        out = self._read_output(body)
+        self.assertIn('ignoring file', out)
+        self.assertNotIn('journal tail no newlineignoring', out,
+                         'stderr diagnostic must not splice onto a newline-less stdout '
+                         'tail line')
+
     def test_stderr_not_counted_short_error_propagates(self) -> None:
         ## A short read that FAILED must propagate even when its stderr is voluminous:
         ## stderr is kept in a SEPARATE buffer so it cannot inflate the truncation
