@@ -1869,9 +1869,9 @@ parse_args() {
    ## .vdi-named qcow2 (which a later extension-probing re-open would misread as vdi).
    if [ -z "${disk}" ] && [ "${reinstall}" != 'true' ]; then
       if [ "${target}" = kvm ]; then
-         disk="$(mktemp --tmpdir --dry-run "${vm}.XXXXXX.qcow2")"
+         disk="$(mktemp --tmpdir --dry-run -- "${vm}.XXXXXX.qcow2")"
       else
-         disk="$(mktemp --tmpdir --dry-run "${vm}.XXXXXX.vdi")"
+         disk="$(mktemp --tmpdir --dry-run -- "${vm}.XXXXXX.vdi")"
       fi
    fi
    ## --reinstall leaves disk empty unless --disk is given; mok_host_enroll then reads

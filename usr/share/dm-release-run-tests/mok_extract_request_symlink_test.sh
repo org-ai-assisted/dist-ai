@@ -101,12 +101,17 @@ stub="${work}/vbox-disk-extract-stub"
 cat > "${stub}" <<STUB
 #!/bin/bash
 dest=''
+passfile=''
 while [ "\$#" -gt 0 ]; do
    case "\$1" in
       --dest) dest="\$2"; shift 2 ;;
+      --passphrase-file) passfile="\$2"; shift 2 ;;
       *) shift ;;
    esac
 done
+## Record the byte size of the passphrase file the subject actually handed us, so the test can
+## assert the caller-side copy is BOUNDED (not an unbounded cat of a huge/sparse request file).
+[ -z "\${MOK_TEST_PASSSIZE_OUT:-}" ] || wc -c < "\${passfile}" > "\${MOK_TEST_PASSSIZE_OUT}"
 cp -- "\${MOK_TEST_DER}" "\${dest}"
 STUB
 chmod +x "${stub}"
@@ -171,6 +176,24 @@ PRIVLEAP_CALLER_UID="${uid}" VBOX_DISK_EXTRACT="${stub}" MOK_TEST_DER="${der}" "
 check "valid caller-owned 'format' (qcow2) is accepted (exit 0)" "$([ "${rc}" -eq 0 ] && printf '%s' true || printf '%s' false)"
 check "accepted path streams EXACTLY the DER cert on stdout" \
    "$(cmp --silent -- "${der}" "${work}/o5" && printf '%s' true || printf '%s' false)"
+
+## CASE 6 (DoS bound) -- a HUGE (sparse) caller-owned passphrase is copied BOUNDED to the 1 MiB the
+## extractor reads, not materialized whole into the root-owned scratch. CANARY (RED on an unbounded
+## cat copy): the recorded passphrase size would be the full 2 MiB, not capped at 1 MiB.
+reset_req
+printf '%s' '' > "${req}/fakedisk"
+printf '%s\n' "${req}/fakedisk" > "${req}/disk"
+truncate --size=2M "${req}/passphrase"
+printf '%s' 'qcow2' > "${req}/format"
+passsize="${work}/passsize"
+rc=0
+PRIVLEAP_CALLER_UID="${uid}" VBOX_DISK_EXTRACT="${stub}" MOK_TEST_DER="${der}" \
+   MOK_TEST_PASSSIZE_OUT="${passsize}" "${subject}" > "${work}/o6" 2> "${work}/e6" || rc=$?
+check "oversized passphrase run still succeeds (bounded copy, not a failure)" \
+   "$([ "${rc}" -eq 0 ] && printf '%s' true || printf '%s' false)"
+got_passsize="$(tr -d '[:space:]' < "${passsize}" 2>/dev/null || true)"
+check "the passphrase handed to the extractor is bounded to 1 MiB (1048576), not the full 2 MiB" \
+   "$([ "${got_passsize}" = '1048576' ] && printf '%s' true || printf '%s' false)"
 
 if [ "${failures}" -ne 0 ]; then
    printf '%s\n' "${failures} mok-extract-symlink assertion(s) failed" >&2

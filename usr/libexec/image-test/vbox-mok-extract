@@ -144,7 +144,11 @@ disk_owner_uid="$(stat --format='%u' -- "${disk_real}")" \
 ## the caller, and hand THAT over -- the caller cannot swap a file in a root-owned dir.
 work_dir="$(mktemp --directory)" || die "cannot create scratch dir" 2
 pass_arg="${work_dir}/passphrase"
-( umask 077; read_req_as_caller "${pass_file}" > "${pass_arg}"; ) \
+## BOUND the copy to the extractor's own read window (vbox-disk-lib luks_open reads 1 MiB): an
+## unbounded copy would let a caller hand a huge/sparse regular passphrase file and exhaust the
+## root-owned scratch before the extractor ever runs. A FIFO cannot reach here (the [ -f ] gate
+## above requires a regular file). head reads as the caller, so a root-only target is still EACCES.
+( umask 077; run_as_caller head --bytes=1048576 -- "${pass_file}" > "${pass_arg}"; ) \
    || die "cannot read the request passphrase as the caller (symlinked to an unreadable file?)" 2
 
 tmp_der="${work_dir}/der"
