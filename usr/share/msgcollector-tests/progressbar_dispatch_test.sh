@@ -37,11 +37,6 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
-## '-n' (not '-v'): default a set-but-EMPTY TMP too. A '-v' check passes TMP='', leaving the mktemp
-## below to target '/msgcollector_dispatch_XXXXXX' (permission denied -> the test ABORTS before any
-## assertion). TMP is test-only -- it names the XDG_RUNTIME_DIR tmpdir created below.
-[ -n "${TMP:-}" ] || TMP=/tmp
-
 [ -v MSGCOLLECTOR_REPO ] || MSGCOLLECTOR_REPO=""
 msgcollector_libexec="${MSGCOLLECTOR_REPO}/usr/libexec/msgcollector"
 ## msgdispatcher resolves its siblings (msgcollector_shared, msgfallbacks,
@@ -80,12 +75,26 @@ fail() {
   FAIL=$(( FAIL + 1 ))
 }
 
-## The template carries a literal '_' on purpose: msgdispatcher_handler parses the
-## identifier out of the spool FILE NAME, and must strip the run dir BEFORE cutting
-## at the first '_'. A dir-path '_' here truncates the identifier on the buggy order
-## (cut-then-strip), so the daemon never matches the sentinel and the dispatch
-## assertions below FAIL -- the regression guard for that parse order.
-XDG_RUNTIME_DIR="$(mktemp --directory -- "${TMP}/msgcollector_dispatch_XXXXXX")"
+## The 'msgcollector_dispatch_' run-dir name carries a literal '_' ON PURPOSE: msgdispatcher_handler
+## parses the identifier out of the spool FILE NAME and must strip the run dir BEFORE cutting at the
+## first '_' (strip-then-cut). The buggy order (cut-then-strip: '${name%%_*}' then '##*/') truncates
+## at the FIRST '_' in the whole path -- here the one in 'msgcollector_dispatch_' -> a WRONG
+## identifier ('msgcollector', not 'pbdispatch'), so the daemon never matches the sentinel and the
+## dispatch assertions below FAIL. That is the regression guard for the parse order.
+##
+## HERMETIC ROOTING: the guard only fires when that first '_' is the test-owned one. An ambient-tmp
+## ANCESTOR containing a '_' (e.g. TMPDIR=/x/pbdispatch_oops) would supply the first '_' instead and
+## could COINCIDENTALLY reproduce 'pbdispatch', silently disabling the guard against the very bug it
+## guards. So root the run dir at a '_'-free base: mktemp's default dir is '_'-free in a normal env;
+## if it is not, re-root under /dev/shm (tmpfs, always '_'-free) so the guard stays sound.
+run_base="$(mktemp --directory)"
+case "${run_base}" in
+   *_*)
+      safe-rm --recursive --force -- "${run_base}"
+      run_base="$(mktemp --directory --tmpdir=/dev/shm)"
+      ;;
+esac
+XDG_RUNTIME_DIR="$(mktemp --directory -- "${run_base}/msgcollector_dispatch_XXXXXX")"
 export XDG_RUNTIME_DIR
 stub_dir="$(mktemp --directory)"
 daemon_log="${stub_dir}/daemon.log"
@@ -116,7 +125,7 @@ test_cleanup_handler() {
     proc_wait_dead "${daemon_pid}" 2>/dev/null || kill -KILL -- -"${daemon_pid}" 2>/dev/null || true
   fi
   # shellcheck disable=SC2317
-  safe-rm --recursive --force -- "${XDG_RUNTIME_DIR}" "${stub_dir}"
+  safe-rm --recursive --force -- "${run_base}" "${stub_dir}"
 }
 trap test_cleanup_handler EXIT INT TERM
 
