@@ -230,8 +230,20 @@ mk_run() {
    mkdir --parents -- "$1"
    true > "$1/.active"
    ## set the dir mtime LAST: creating .active inside it bumps the dir mtime to now, and retention
-   ## sorts candidates by dir mtime -- so the intended ${2} date must be stamped after the .active.
+   ## sorts candidates by dir mtime -- so the intended ${2} date must be stamped after the ${1}/.active.
    touch -d "$2" -- "$1"
+}
+## Write a minimal /proc/self/mountinfo-shape file at ${1}: each remaining arg is one mount point,
+## placed in FIELD 5 exactly as given (so a test supplies the kernel octal-escaped form \040/\011/\012).
+mk_mountinfo() {
+   local out="$1" mp i=36 line
+   shift
+   true > "${out}"
+   for mp in "$@"; do
+      line="${i} $((i - 1)) 0:32 / ${mp} rw,relatime shared:${i} - tmpfs tmpfs rw"
+      printf '%s\n' "${line}" >> "${out}"
+      i="$((i + 1))"
+   done
 }
 for i in 1 2 3 4; do
    mk_run "${pr_root}/${nm}.${i}" "2026-01-0${i}T00:00:00"
@@ -291,15 +303,13 @@ QUBES_IMAGE_TEST_KEEP_RUNS=1 qit_prune_old_runs "${pr_noact}" "${nm}"
 assert "prune: a dir with NO .active (mid-creation/pre-lock) is NOT pruned (race guard)" \
    test -d "${pr_noact}/${nm}.1"
 assert "prune: a finished dir WITH a free .active beside it IS pruned" test ! -d "${pr_noact}/${nm}.2"
-## REGRESSION (coderabbit #1052 :209): a FAILED findmnt probe must fail CLOSED (skip the dir), never
-## fall through to safe-rm -- a transient findmnt error must not delete a possibly-mounted dir.
-pr_fmfail="${work}/prune-findmnt-fail"
+## REGRESSION (coderabbit #1052 :209): an UNREADABLE mountinfo must fail CLOSED (skip the dir), never
+## fall through to safe-rm -- if we cannot confirm the dir is unmounted we must not delete it.
+pr_fmfail="${work}/prune-mountinfo-fail"
 mk_run "${pr_fmfail}/${nm}.1" "2026-06-25T00:00:00"
 mk_run "${pr_fmfail}/${nm}.2" "2026-06-26T00:00:00"
-printf '%s\n' '#!/bin/bash' 'exit 3' > "${rstub}/findmnt-fail"
-chmod +x "${rstub}/findmnt-fail"
-QUBES_IMAGE_TEST_KEEP_RUNS=1 FINDMNT="${rstub}/findmnt-fail" qit_prune_old_runs "${pr_fmfail}" "${nm}"
-assert "prune: a FAILED findmnt probe -> dir NOT pruned (fail closed)" \
+QUBES_IMAGE_TEST_KEEP_RUNS=1 PROC_MOUNTINFO="${work}/no-such-mountinfo" qit_prune_old_runs "${pr_fmfail}" "${nm}"
+assert "prune: an UNREADABLE mountinfo -> dir NOT pruned (fail closed)" \
    test -d "${pr_fmfail}/${nm}.1"
 ## REGRESSION (codex b6027b05 #1 :198): the .active lock must be HELD across the delete, not probed
 ## with `flock -c true` (which releases on return, leaving a check-vs-delete gap a waking runner slips
@@ -330,16 +340,33 @@ assert "prune: the .active lock is HELD across safe-rm (no check-vs-delete gap)"
 pr_wedge="${work}/prune-wedge"
 mk_run "${pr_wedge}/${nm}.1" "2026-06-10T00:00:00"
 mk_run "${pr_wedge}/${nm}.2" "2026-06-11T00:00:00"
-cat > "${rstub}/findmnt-wedge1" <<EOF
-#!/bin/bash
-## emulate a lingering ingest bind-mount under .1 only (decoded TARGET lines, as findmnt --list).
-printf '%s\n' "${pr_wedge}/${nm}.1/ingest/mnt/srv/debian-mirror"
-EOF
-chmod +x "${rstub}/findmnt-wedge1"
-QUBES_IMAGE_TEST_KEEP_RUNS=1 FINDMNT="${rstub}/findmnt-wedge1" qit_prune_old_runs "${pr_wedge}" "${nm}"
+## a lingering ingest bind-mount UNDER .1 only (mountinfo field 5, no escapes needed here).
+mk_mountinfo "${work}/mi-wedge" "${pr_wedge}/${nm}.1/ingest/mnt/srv/debian-mirror"
+QUBES_IMAGE_TEST_KEEP_RUNS=1 PROC_MOUNTINFO="${work}/mi-wedge" qit_prune_old_runs "${pr_wedge}" "${nm}"
 assert "prune: a wedged dir (lingering mount under it) is NOT pruned (mirror-source guard)" \
    test -d "${pr_wedge}/${nm}.1"
 assert "prune: a dir with NO mount under it (.2) IS pruned" test ! -d "${pr_wedge}/${nm}.2"
+## REGRESSION (agy #5 part2): a mount EXACTLY AT ${d} (no trailing slash) must be caught. The old
+## findmnt `case *"${d}/"*` missed it; the mountinfo exact-match catches it.
+pr_atd="${work}/prune-mount-at-d"
+mk_run "${pr_atd}/${nm}.1" "2026-07-10T00:00:00"
+mk_run "${pr_atd}/${nm}.2" "2026-07-11T00:00:00"
+mk_mountinfo "${work}/mi-atd" "${pr_atd}/${nm}.1"
+QUBES_IMAGE_TEST_KEEP_RUNS=1 PROC_MOUNTINFO="${work}/mi-atd" qit_prune_old_runs "${pr_atd}" "${nm}"
+assert "prune: a mount EXACTLY AT the dir (no submount) is NOT pruned" test -d "${pr_atd}/${nm}.1"
+## REGRESSION (agy #5 part1): a run path with a NEWLINE + a mount under it. The kernel octal-escapes
+## the newline in mountinfo as \012; the decode must restore it so the match fires. (findmnt's
+## libsmartcols would have escaped it as \x0a and the literal match would MISS -> safe-rm across the
+## bind.) mk_run handles the newline path; the mountinfo field carries the \012-escaped form.
+pr_nlm="${work}/nl"$'\n'"mnt"
+mk_run "${pr_nlm}/${nm}.1" "2026-07-20T00:00:00"
+mk_run "${pr_nlm}/${nm}.2" "2026-07-21T00:00:00"
+nlm_sub="${pr_nlm}/${nm}.1/ingest/mnt/srv/debian-mirror"
+nlm_esc="${nlm_sub//$'\n'/\\012}"
+mk_mountinfo "${work}/mi-nl" "${nlm_esc}"
+QUBES_IMAGE_TEST_KEEP_RUNS=1 PROC_MOUNTINFO="${work}/mi-nl" qit_prune_old_runs "${pr_nlm}" "${nm}"
+assert "prune: a NEWLINE-path dir with a mount under it (mountinfo \\012) is NOT pruned" \
+   test -d "${pr_nlm}/${nm}.1"
 ## REGRESSION (codex): an all-digit KEEP past int64 must NOT delete everything. Old code let it reach
 ## `[ -ge 1 ]` -> "integer expression expected" -> || keep=1 -> tail -n +1 deletes all. Now bounded.
 pr_big="${work}/prune-big"
