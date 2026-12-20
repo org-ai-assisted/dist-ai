@@ -598,12 +598,12 @@ qubes_ingest_inject_verdict() {
             ;;
       esac
       if [ -n "${home}" ] && [ ! -e "${mnt}${home}" ]; then
-         real_mnt="$(${REALPATH:-realpath} -- "${mnt}" 2>/dev/null)"
+         real_mnt="$(${REALPATH:-realpath} -- "${mnt}" 2>/dev/null)" || true
          anc="${mnt}${home}"
          while [ -n "${anc}" ] && [ ! -e "${anc}" ]; do
             anc="${anc%/*}"
          done
-         real_anc="$(${REALPATH:-realpath} -- "${anc:-/}" 2>/dev/null)"
+         real_anc="$(${REALPATH:-realpath} -- "${anc:-/}" 2>/dev/null)" || true
          if [ -n "${real_mnt}" ] && qubes_ingest_path_under "${real_mnt}" "${real_anc}"; then
             ## Lexically under MNT is NOT enough: ${mnt}/run, ${mnt}/dev, ${mnt}/srv/debian-mirror et
             ## al are BIND-MOUNTS of host paths (qubes_ingest_mount). A home resolving onto one (image
@@ -688,7 +688,9 @@ qubes_ingest_kill_mnt_holders() {
    ## against the canonical /proc/PID/{root,cwd,fd} readlink targets -- a `--work-dir` with a
    ## trailing slash or a symlinked parent would otherwise miss every holder. REFUSE "/" or empty:
    ## a bare "/" base makes the pattern match EVERY absolute path and would SIGKILL the whole host.
-   mnt="$(${REALPATH:-realpath} -- "${mnt}" 2>/dev/null)"
+   ## || true: under errexit a realpath failure (e.g. ELOOP) would otherwise abort HERE, before the
+   ## empty-guard below and -- in the teardown path -- before losetup -d, leaking the loop device.
+   mnt="$(${REALPATH:-realpath} -- "${mnt}" 2>/dev/null)" || true
    { [ -n "${mnt}" ] && [ "${mnt}" != "/" ]; } || return 0
    for procdir in "${PROC:-/proc}"/[0-9]*; do
       pid="${procdir##*/}"
