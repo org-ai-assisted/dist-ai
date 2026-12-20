@@ -391,5 +391,28 @@ rc=0
 ( console_login user ) >/dev/null 2>&1 || rc=$?
 assert "banner-split-password-line: an OCR-split banner with 'password:' on its own line does NOT false-abort" test "${rc}" -eq 0
 
+## ------------------------------------------------------------------------------------------------
+## Scenario B13 -- the banner TAIL "No password required." OCRs with noise (here "requlred"). Keying
+## the strip on the full phrase would miss it, leave the banner, and false-FAIL a healthy passwordless
+## login; stripping only the "Default password:" HEAD token is immune (the tail carries no colon).
+## Canary-RED against a full-phrase strip.
+reset_state
+gui_ocr() {
+   local n
+   if [ ! -e "${acct}" ]; then
+      printf '%s\n' 'welcome to kicksecure (tm)' 'default password: no password requlred.' 'localhost login:'
+      return 0
+   fi
+   n="$(cat -- "${probes}")"
+   if [ "${n}" -ge 2 ]; then
+      printf '%s\n' 'DMLOGINREADYMARK' 'user@host:~$'
+   else
+      printf '%s\n' 'default password: no password requlred.' 'localhost login: user' 'user@host:~$'
+   fi
+}
+rc=0
+( console_login user ) >/dev/null 2>&1 || rc=$?
+assert "banner-tail-ocr-noise: OCR noise in 'No password required' does NOT false-abort a passwordless login" test "${rc}" -eq 0
+
 [ "${fail}" -eq 0 ] || exit 1
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"

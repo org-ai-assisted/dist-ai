@@ -81,7 +81,7 @@ test_cleanup() {
    ## BEFORE the cryptsetup/losetup teardown below (sbroot/rbroot sit on the mapper devices, sbboot/
    ## rbdecoy on the loop partitions).
    local mp
-   for mp in mnt sbboot sbroot rbdecoy rbroot; do
+   for mp in mnt mpmnt sbboot sbroot rbdecoy rbroot; do
       if mountpoint --quiet -- "${work}/${mp}" 2>/dev/null; then
          umount -- "${work}/${mp}" || true
       fi

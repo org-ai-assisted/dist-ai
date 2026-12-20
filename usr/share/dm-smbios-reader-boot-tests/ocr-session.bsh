@@ -208,17 +208,18 @@ console_login() {
       gui_dpms_wake || true
       text="$(gui_ocr)"
       [[ "${text,,}" =~ ${abort} ]] && die "${FAIL_RC}" "console login as '${account}': guest reached a failure screen -- ${text}"
-      ## Collapse newlines to spaces so the Kicksecure/Whonix /etc/issue banner "Default password: No
-      ## password required." is CONTIGUOUS regardless of how OCR wraps it, REMOVE it as a unit, then
-      ## test whatever "password:" token survives -- that is a real PAM prompt. Beats the old per-line
-      ## match in BOTH directions: a MERGED line (banner + a real prompt OCR'd onto one line) no longer
-      ## false-OPENS by excluding the whole line, and a SPLIT banner ("Password:" wrapped away from
-      ## "Default"/"No password required") no longer false-FAILS a healthy passwordless console. The
-      ## banner strip tolerates OCR splitting "password" and variable spacing; only the banner matches
-      ## "default pass word : no pass word required", so a real prompt is never removed.
+      ## Collapse newlines to spaces so the banner's leading token "Default password:" is CONTIGUOUS
+      ## however OCR wraps it, STRIP just that token (not the whole phrase -- the "No password
+      ## required." tail OCRs noisily, e.g. "requlred", and keying on it would false-fail), then test
+      ## whatever "password:" survives -- a real PAM prompt is a "Password:" NOT preceded by "Default".
+      ## Beats the old per-line match in BOTH wrap directions: a MERGED line (banner + a real prompt on
+      ## one line) no longer false-OPENS by dropping the whole line, and a SPLIT banner ("password:"
+      ## wrapped away from "Default") no longer false-FAILS a healthy console. The strip tolerates OCR
+      ## splitting "password" and variable spacing; the remaining "No password required" has no colon,
+      ## so a healthy banner leaves nothing matching, and a real prompt is never removed.
       norm="${text,,}"
       norm="${norm//$'\n'/ }"
-      norm="$(printf '%s\n' "${norm}" | sed --regexp-extended 's/default[[:space:]]+pass[[:space:]]?word[[:space:]]*:[[:space:]]*no[[:space:]]+pass[[:space:]]?word[[:space:]]+required[.]?//g')"
+      norm="$(printf '%s\n' "${norm}" | sed --regexp-extended 's/default[[:space:]]+pass[[:space:]]?word[[:space:]]*://g')"
       ## Command substitution (NOT `grep -q`): a pipe-closing `-q` would SIGPIPE the upstream grep and,
       ## under pipefail, mask a MATCH as a non-zero pipeline -> the die would not fire. `|| true`
       ## absorbs grep's exit-1-on-no-match; a non-empty capture means a real (non-banner) prompt token.

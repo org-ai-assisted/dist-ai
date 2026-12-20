@@ -180,6 +180,19 @@ virsh_session() {
    "${VIRSH}" --connect "${LIBVIRT_DEFAULT_URI}" "$@"
 }
 
+## True iff a privleap action config is installed. `grep -rlE` over the conf.d dirs returns exit 2
+## (error) -- NOT 1 (no-match) -- when ANY named dir is absent, even on a match in the other, so a
+## `grep ... || die` would FALSE-ABORT when /etc/privleap/conf.d is missing (a privleap install may
+## ship only /usr/lib/.../conf.d). Pass only the dirs that EXIST; no dir at all -> not installed.
+privleap_action_installed() {
+   local action="$1" d dirs=()
+   for d in /usr/lib/privleap/conf.d /etc/privleap/conf.d; do
+      [ -d "${d}" ] && dirs+=("${d}")
+   done
+   [ "${#dirs[@]}" -gt 0 ] || return 1
+   grep -rlE "^\[action:${action}\]" "${dirs[@]}" >/dev/null 2>&1
+}
+
 ## Bind the guest exec/console primitives once --target is known. Only --target kvm changes the
 ## default (to the kvm-* tools); virtualbox keeps the vbox-* default untouched. An explicit env
 ## override (a test stub, captured in *_ENV) always wins.
@@ -1862,7 +1875,7 @@ parse_args() {
    if [ "${mok_enroll}" = 'true' ]; then
       type -P leaprun >/dev/null 2>&1 \
          || die "${SETUP_RC}" "--mok-enroll needs privleap's 'leaprun' (not found): the host-side MOK read escalates via the 'vbox-disk-extract-mok' privleap action"
-      grep -rlE '^\[action:vbox-disk-extract-mok\]' /usr/lib/privleap/conf.d/ /etc/privleap/conf.d/ >/dev/null 2>&1 \
+      privleap_action_installed 'vbox-disk-extract-mok' \
          || die "${SETUP_RC}" "--mok-enroll needs the 'vbox-disk-extract-mok' privleap action installed (dist-ai usr/lib/privleap/conf.d/vbox-disk-extract-mok.conf + usr/libexec/image-test/vbox-mok-extract) and the runner in group vboxusers -- action config not found"
    fi
    ## Resolve the live install session: the GRUB entry to pick (down-count from the
@@ -2485,7 +2498,7 @@ kvm_install_main() {
    ## ~7 min install, so a missing action / runner-not-in-vboxusers fails fast -- not after the install.
    type -P leaprun >/dev/null 2>&1 \
       || die "${SETUP_RC}" "kvm: the installed-boot GRUB-mode select needs privleap's 'leaprun' (not found)"
-   grep -rlE '^\[action:vbox-grub-set-next-boot-mode\]' /usr/lib/privleap/conf.d/ /etc/privleap/conf.d/ >/dev/null 2>&1 \
+   privleap_action_installed 'vbox-grub-set-next-boot-mode' \
       || die "${SETUP_RC}" "kvm: needs the 'vbox-grub-set-next-boot-mode' privleap action installed (dist-ai usr/lib/privleap/conf.d/) and the runner in group vboxusers -- action config not found"
    ## kvm_build_install_domain sets vm_started once virt-install has defined + STARTED the domain.
    kvm_build_install_domain
