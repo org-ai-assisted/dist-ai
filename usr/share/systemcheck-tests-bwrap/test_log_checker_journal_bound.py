@@ -158,54 +158,50 @@ class TestMainGateRejectsUnsoundCap(LogCheckerHardeningBase):
     (clean) scan -- 'main get_failed_load_modules_list' would otherwise exit 0 with
     no output, a failed-module scan that silently finds nothing.
 
-    EXECUTES log-checker (not source): main then runs with production errexit
-    semantics (a sourced 'main' on the LHS of '||' runs its whole body with errexit
-    OFF) and yields a REAL captured exit code, so the rejection assertions can never
-    read 'no exit' as a pass. The cap is an exported env var, NOT a drop-in, so the
+    EXECUTES log-checker (not source): main runs with production errexit semantics (a
+    sourced 'main' on the LHS of '||' runs its whole body with errexit OFF) and yields
+    a REAL captured exit code. The cap is an exported env var, NOT a drop-in, so the
     case is independent of /etc/systemcheck.d existing and of the ambient umask (a
     world-writable drop-in would be refused by source_config); the config dirs are
     still tmpfs-isolated so a host's own 30_default.conf cannot override the var, and
-    an empty / absent /etc/systemcheck.d leaves the exported var in force."""
+    an empty / absent dir leaves the exported var in force. An unsound cap returns at
+    the gate BEFORE prep_temp_dir and dispatch, so nothing is read and no scratch
+    touches the host -- hence no /var/cache isolation and no leaprun are needed, and
+    the valid-cap path (which would) is deliberately not exercised here: the shared
+    validator's accept side is already covered by the read_journal_bounded head-cap
+    tests, which pass a sound cap through journal_max_lines_valid."""
 
     def _exec_main(self, mode, cap):
-        ## timeout 0 -> no wall-clock wrap on the (unstubbed) reader; the unsound-cap
-        ## cases return at the gate before any read, the valid-cap case has its read
-        ## swallowed by the mode's own '|| true'. /var/cache is isolated so the valid
-        ## cap's prep_temp_dir 0700-dir creation succeeds without touching the host.
         env = dict(os.environ)
         env['systemcheck_journal_max_lines'] = str(cap)
-        env['systemcheck_journal_read_timeout'] = '0'
         env['LC_ALL'] = 'C'
         cmd = self._wrap(['bash', self._log_checker(), mode],
-                         ['/etc/systemcheck.d', '/usr/local/etc/systemcheck.d',
-                          '/var/cache'])
+                         ['/etc/systemcheck.d', '/usr/local/etc/systemcheck.d'])
         return subprocess.run(
             cmd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, timeout=30, text=True, check=False)
 
+    def _assert_gate_rejected(self, cap, why) -> None:
+        ## The gate fails main with a SILENT 'return 1' before any dispatch. Pin BOTH
+        ## exit 1 AND empty output so a merely-non-zero exit cannot satisfy this
+        ## vacuously: dispatch-ran is exit 0 (the '|| true' swallow), an unrecognized
+        ## mode prints an error (non-empty, via 'exec 2>&1'), a syntax error is exit 2,
+        ## a signal is negative -- none of which is the gate.
+        proc = self._exec_main('get_failed_load_modules_list', cap)
+        self.assertEqual(proc.returncode, 1,
+                         f'{why}: expected the gate to fail main with exit 1, got '
+                         f'rc={proc.returncode}:\n{proc.stdout}')
+        self.assertEqual(proc.stdout.strip(), '',
+                         f'{why}: the gate rejection must emit nothing (a non-empty '
+                         f'body means dispatch ran or an unrelated error):\n{proc.stdout}')
+
     def test_leading_zero_cap_rejected_before_dispatch(self) -> None:
-        proc = self._exec_main('get_failed_load_modules_list', '010')
-        self.assertNotEqual(
-            proc.returncode, 0,
-            f'a leading-zero cap must fail main before dispatch, not be swallowed '
-            f'into an empty module scan (rc={proc.returncode}):\n{proc.stdout}')
+        self._assert_gate_rejected(
+            '010', 'a leading-zero cap (octal-misparse) must be rejected')
 
     def test_nondecimal_cap_rejected_before_dispatch(self) -> None:
-        proc = self._exec_main('get_failed_load_modules_list', '1-1')
-        self.assertNotEqual(
-            proc.returncode, 0,
-            f"a '1-1' cap ($(( )) would treat it as 0 = unbounded) must fail main "
-            f'before dispatch (rc={proc.returncode}):\n{proc.stdout}')
-
-    def test_valid_cap_passes_gate_into_dispatch(self) -> None:
-        ## A sound cap must NOT be rejected: main passes the gate into dispatch, where
-        ## the (unstubbed) reader is swallowed by the mode's own '|| true' -> exit 0.
-        ## Catches a gate that over-rejects a valid cap (it would exit non-zero here).
-        proc = self._exec_main('get_failed_load_modules_list', '10000')
-        self.assertEqual(
-            proc.returncode, 0,
-            f'a valid cap must pass the gate into dispatch, not be rejected '
-            f'(rc={proc.returncode}):\n{proc.stdout}')
+        self._assert_gate_rejected(
+            '1-1', "a '1-1' cap ($(( )) would treat it as 0 = unbounded) must be rejected")
 
 
 if __name__ == '__main__':
