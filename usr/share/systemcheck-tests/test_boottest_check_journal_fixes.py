@@ -679,6 +679,8 @@ class TestReadJournalBoundedPropagatesError(SystemcheckTestBase):
         ## Source the source-able log-checker (defines its functions, no auto-run),
         ## match the executed options, stub ONLY leaprun (the external privleap
         ## client). The `if` guards errexit so the rc is reported, not aborted on.
+        ## Reports BOTH the rc and journal_read_truncated (the precise cut-off-at-cap
+        ## signal check_service_logs records for check_critical_logs).
         log_checker = os.path.join(self.dir, 'log-checker')
         script = (
             f'source {shlex.quote(log_checker)}\n'
@@ -688,11 +690,13 @@ class TestReadJournalBoundedPropagatesError(SystemcheckTestBase):
             f'leaprun() {{ {leaprun_body} ; }}\n'
             f'systemcheck_journal_max_lines={max_lines}\n'
             'systemcheck_journal_read_timeout=0\n'
+            'journal_read_truncated=0\n'
             'if read_journal_bounded read-journalctl-logs-this-boot >/dev/null ; then\n'
-            '  printf "RC=0\\n"\n'
+            '  rc=0\n'
             'else\n'
-            '  printf "RC=%s\\n" "$?"\n'
+            '  rc=$?\n'
             'fi\n'
+            'printf "RC=%s TRUNC=%s\\n" "$rc" "$journal_read_truncated"\n'
         )
         proc = subprocess.run(['bash', '-c', script], capture_output=True,
                               text=True, timeout=30)
@@ -700,17 +704,19 @@ class TestReadJournalBoundedPropagatesError(SystemcheckTestBase):
         return proc.stdout.strip()
 
     def test_genuine_reader_error_propagates(self) -> None:
-        ## A denied / broken privleap read exits non-zero -> must propagate. Fails
-        ## on the old `*) return 0` that swallowed every non-timeout rc.
-        self.assertEqual(self._read_rc('return 7'), 'RC=7')
+        ## A denied / broken privleap read exits non-zero -> must propagate, and is
+        ## NOT truncation. Fails on the old `*) return 0` that swallowed every
+        ## non-timeout rc.
+        self.assertEqual(self._read_rc('return 7'), 'RC=7 TRUNC=0')
 
     def test_clean_read_returns_zero(self) -> None:
-        self.assertEqual(self._read_rc("printf 'journal line\\n'"), 'RC=0')
+        self.assertEqual(self._read_rc("printf 'journal line\\n'"), 'RC=0 TRUNC=0')
 
     def test_cap_hit_coreutil_sigpipe_stays_quiet(self) -> None:
         ## A reader killed by SIGPIPE at the cap (coreutils, exit 141) is the normal
-        ## large-journal path, NOT an error: must return 0.
-        self.assertEqual(self._read_rc("yes 'journal line'", max_lines='5'), 'RC=0')
+        ## large-journal path, NOT an error: return 0 AND flag truncation.
+        self.assertEqual(self._read_rc("yes 'journal line'", max_lines='5'),
+                         'RC=0 TRUNC=1')
 
     def test_cap_hit_python_like_exit1_stays_quiet(self) -> None:
         ## The REAL reader is the Python privleap client with SIGPIPE=SIG_IGN, so a
@@ -719,32 +725,44 @@ class TestReadJournalBoundedPropagatesError(SystemcheckTestBase):
         ## quiet (recognised by the output filling the cap), else check_services.bsh
         ## false-warns "Could not read the journal". Fails on an exit-code-only fix.
         body = "trap '' PIPE ; while printf 'journal line\\n'; do : ; done ; exit 1"
-        self.assertEqual(self._read_rc(body, max_lines='5'), 'RC=0')
+        self.assertEqual(self._read_rc(body, max_lines='5'), 'RC=0 TRUNC=1')
 
     def test_short_read_failure_propagates(self) -> None:
         ## A reader that fails BEFORE filling the cap (output below the cap, non-zero
-        ## exit) is a genuine failure -> propagate, never tolerated as a cap-hit.
+        ## exit) is a genuine failure -> propagate, and NOT truncation.
         self.assertEqual(self._read_rc("printf 'a\\nb\\n' ; exit 3", max_lines='10000'),
-                         'RC=3')
+                         'RC=3 TRUNC=0')
+
+    def test_exact_cap_complete_not_truncated(self) -> None:
+        ## A reader that emits EXACTLY max lines then reaches EOF (rc 0) is a COMPLETE
+        ## read, NOT truncated -- the off-by-one a line-count-only check gets wrong
+        ## (output has max lines either way). Distinguished here by the EOF rc 0.
+        self.assertEqual(self._read_rc("seq 1 5", max_lines='5'), 'RC=0 TRUNC=0')
 
 
 class TestCheckCriticalLogsTruncationSurfaced(SystemcheckTestBase):
-    """A head-capped kernel read that HIT the cap means a critical kernel message
-    past the cap was never scanned. check_critical_logs must SURFACE the truncation
-    (a visible notice) rather than imply a clean scan -- a silent false OK on a late
-    hardware fault (Bad RAM / BUG / CPU stall)."""
+    """A head-capped kernel read that was CUT OFF at the cap means a critical kernel
+    message past the cap was never scanned. read_journal_bounded records that (and
+    only that -- not a complete read of exactly max lines) via a marker file, which
+    check_critical_logs must SURFACE as a visible notice rather than imply a clean
+    scan -- a silent false OK on a late hardware fault (Bad RAM / BUG / CPU stall)."""
 
-    def _run(self, kernel_lines: list, max_lines: str) -> str:
+    MARKER = 'journalctl_kernel_truncated'
+
+    def _run(self, kernel_lines: list, truncated: bool) -> str:
         log_checker = os.path.join(self.dir, 'log-checker')
         with tempfile.TemporaryDirectory() as td:
             raw = os.path.join(td, 'journalctl_kernel.txt')
             with open(raw, 'w', encoding='utf-8') as handle:
                 handle.write('\n'.join(kernel_lines) + '\n')
+            ## The marker is what read_journal_bounded/check_service_logs leaves when
+            ## the kernel read was cut off at the cap; its presence is the signal.
+            if truncated:
+                open(os.path.join(td, self.MARKER), 'w', encoding='utf-8').close()
             script = (
                 f'source {shlex.quote(log_checker)}\n'
                 'set -o errexit\n'
                 'set -o nounset\n'
-                f'systemcheck_journal_max_lines={max_lines}\n'
                 f'TMPDIR={shlex.quote(td)}\n'
                 'check_critical_logs\n'
             )
@@ -754,26 +772,23 @@ class TestCheckCriticalLogsTruncationSurfaced(SystemcheckTestBase):
                              f'check_critical_logs crashed: {proc.stderr}')
             return proc.stdout
 
-    def test_truncation_surfaced_at_cap(self) -> None:
-        ## File AT the cap -> truncated -> notice shown. Fails on the old code that
-        ## emitted no truncation notice.
+    def test_truncation_surfaced_with_marker(self) -> None:
+        ## Marker present -> notice shown. Fails on code that emits no notice.
         lines = [f'host kernel: usb {i}: new device' for i in range(5)]
-        self.assertIn('truncated', self._run(lines, '5').lower())
+        self.assertIn('truncated', self._run(lines, truncated=True).lower())
 
-    def test_no_notice_below_cap(self) -> None:
-        out = self._run(['host kernel: usb 1: new device'], '5')
-        self.assertNotIn('truncated', out.lower())
-
-    def test_cap_disabled_no_notice(self) -> None:
-        lines = [f'host kernel: usb {i}: new device' for i in range(10)]
-        self.assertNotIn('truncated', self._run(lines, '0').lower())
+    def test_no_notice_without_marker(self) -> None:
+        ## No marker (a complete read, even at exactly the cap) -> no notice. This is
+        ## the off-by-one: the old line-count check warned here falsely.
+        lines = [f'host kernel: usb {i}: new device' for i in range(5)]
+        self.assertNotIn('truncated', self._run(lines, truncated=False).lower())
 
     def test_truncation_notice_coexists_with_real_critical(self) -> None:
         ## A real catastrophe in the scanned portion AND the truncation notice both
         ## appear -- the notice is additive, never replaces a finding.
         lines = ['host kernel: EDAC MC0: Bad RAM detected'] \
             + [f'host kernel: usb {i}' for i in range(4)]
-        out = self._run(lines, '5')
+        out = self._run(lines, truncated=True)
         self.assertIn('Bad RAM detected', out)
         self.assertIn('truncated', out.lower())
 
