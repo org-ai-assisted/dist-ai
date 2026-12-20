@@ -301,6 +301,29 @@ chmod +x "${rstub}/findmnt-fail"
 QUBES_IMAGE_TEST_KEEP_RUNS=1 FINDMNT="${rstub}/findmnt-fail" qit_prune_old_runs "${pr_fmfail}" "${nm}"
 assert "prune: a FAILED findmnt probe -> dir NOT pruned (fail closed)" \
    test -d "${pr_fmfail}/${nm}.1"
+## REGRESSION (codex b6027b05 #1 :198): the .active lock must be HELD across the delete, not probed
+## with `flock -c true` (which releases on return, leaving a check-vs-delete gap a waking runner slips
+## into). A SAFE_RM stub probes -- from its OWN fd -- whether .active is still lockable AT delete time:
+## HELD proves the pruner holds it; LOCKABLE means the gap is open (old `-c true` behavior).
+pr_hold="${work}/prune-lockhold"
+mk_run "${pr_hold}/${nm}.1" "2026-07-01T00:00:00"
+hold_log="${work}/lockhold.log"
+true > "${hold_log}"
+cat > "${rstub}/saferm-lockprobe" <<EOF
+#!/bin/bash
+for a in "\$@"; do d="\$a"; done
+exec {probe}>"\${d}/.active" 2>/dev/null || { printf 'OPENFAIL\n' >> "${hold_log}"; exit 0; }
+if flock --nonblock --exclusive "\${probe}" 2>/dev/null; then
+   printf 'LOCKABLE\n' >> "${hold_log}"
+else
+   printf 'HELD\n' >> "${hold_log}"
+fi
+exec {probe}>&-
+EOF
+chmod +x "${rstub}/saferm-lockprobe"
+QUBES_IMAGE_TEST_KEEP_RUNS=1 SAFE_RM="${rstub}/saferm-lockprobe" qit_prune_old_runs "${pr_hold}" "${nm}"
+assert "prune: the .active lock is HELD across safe-rm (no check-vs-delete gap)" \
+   bash -c 'grep -q HELD "'"${hold_log}"'" && ! grep -q LOCKABLE "'"${hold_log}"'"'
 ## REGRESSION (grok): a run SIGKILLed mid-ingest frees its lock but leaves bind-mounts UP, and
 ## --one-file-system does NOT spare a SAME-device bind (the Debian mirror) -- safe-rm would unlink
 ## the mirror source. A dir with any mount at/under it MUST be skipped even when its lock is free.

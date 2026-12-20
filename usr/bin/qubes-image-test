@@ -195,7 +195,16 @@ qit_prune_old_runs() {
       ## lifetime lock replaces phase-specific mount/qcow2 probes (no mountinfo-escape handling, no
       ## lifecycle window where a live run looks idle).
       [ -e "${d}/.active" ] || continue
-      "${FLOCK:-flock}" --nonblock --exclusive "${d}/.active" -c true 2>/dev/null || continue
+      ## HOLD the exclusive lock for the WHOLE check-and-delete, via a dedicated fd kept open until
+      ## ${d} (its .active included) is gone -- NOT `flock -c true`, which releases the instant it
+      ## returns and leaves a gap: a runner that opened .active but had not yet locked could lock in
+      ## that gap and the pruner would delete its now-live dir anyway. --nonblock => a LIVE run (lock
+      ## held for its whole life) makes us skip; a finished run's lock is free, we take + keep it.
+      exec {qit_prune_fd}>"${d}/.active" 2>/dev/null || continue
+      if ! "${FLOCK:-flock}" --nonblock --exclusive "${qit_prune_fd}" 2>/dev/null; then
+         exec {qit_prune_fd}>&-
+         continue
+      fi
       ## A runner SIGKILLed/OOM-ed mid-ingest frees its .active lock (kernel drops the fd) but leaves
       ## its bind-mounts UP (no EXIT-trap teardown ran). --one-file-system spares a DIFFERENT-device
       ## bind (/dev,/proc,/sys,/run) but NOT a SAME-device one -- the Debian mirror shares the
@@ -206,15 +215,18 @@ qit_prune_old_runs() {
       ## never fall through to safe-rm. Substring-match with case (no quiet-grep-on-a-pipe): a target
       ## containing "${d}/" is a mount AT or under the dir; quoting keeps "${d}/" a literal pattern.
       if ! run_mnts="$("${FINDMNT:-findmnt}" --noheadings --list --output TARGET 2>/dev/null)"; then
+         exec {qit_prune_fd}>&-
          continue
       fi
       case "${run_mnts}" in
          *"${d}/"*)
+            exec {qit_prune_fd}>&-
             continue
             ;;
       esac
       ## --one-file-system stays as a last-resort backstop for a DIFFERENT-device bind.
       "${SAFE_RM:-safe-rm}" --recursive --force --one-file-system -- "${d}"
+      exec {qit_prune_fd}>&-
    done
 }
 
