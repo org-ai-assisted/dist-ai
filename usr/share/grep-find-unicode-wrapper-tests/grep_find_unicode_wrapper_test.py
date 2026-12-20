@@ -58,6 +58,14 @@ Checks, end to end against the real wrapper:
       pipe.
   [O] grep options: stdin is scanned regardless of --include / --exclude /
       --label (a filename filter does not apply to stdin).
+  [L] locale/env: detection holds under a UTF-8 parent locale and a hostile
+      GREP_OPTIONS -- guards the wrapper's own 'export LC_ALL=C'.
+  [DD] leading-dash filenames ('-n', '--include=zzz') after '--' are scanned as
+      FILES, not options -- the exact point the old stdin-sniffing wrapper broke.
+  [G] large input: a trailing bad byte in a multi-MiB file and a >1 MiB single
+      line are still flagged (no size / line-length cutoff).
+  [S] FIFO / symlink / dangling link under '-r' neither hang nor crash the scan.
+  [V] option pass-through: --help / -V exit 0; an unknown option exits 2.
   [F] fuzz: random byte files checked against an independent byte-level oracle
       (matches iff any non-clean byte) -- exit code must agree exactly, and the
       output must stay pure ASCII.
@@ -438,11 +446,13 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
                   ctl.stdout.strip() == b'(standard input)',
                   'expected "(standard input)", got %r' % ctl.stdout[:96])
 
-        ## [H] no hang on recursion. '-r' with no path recurses the working
-        ## directory and (like plain grep) does NOT read stdin, so an open stdin
-        ## pipe must not make it block. It must finish scanning the tree within
-        ## the timeout and still list a dirty file there.
-        print('[H] recursion with no path scans the tree, never blocks on stdin')
+        ## [H] no hang on recursion. BARE '-r' with NO path operand recurses the
+        ## WORKING DIRECTORY and (like plain grep) does NOT read stdin, so an open
+        ## stdin pipe must not make it block. The case must pass NO path and set
+        ## cwd=tmp: a wrapper that sniffed "every arg starts with '-' -> read
+        ## stdin" would hang on the held-open pipe until the timeout. ('-r tmp'
+        ## with an explicit path never reaches stdin, so it would not catch that.)
+        print('[H] bare -r (no path) scans cwd, never blocks on an open stdin pipe')
         with tempfile.TemporaryDirectory() as tmp:
             with open(os.path.join(tmp, 'dirty.txt'), 'wb') as handle:
                 handle.write(b'evil \xe2\x80\xae here\n')
@@ -451,7 +461,7 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
             read_fd, write_fd = os.pipe()
             try:
                 proc = subprocess.run(
-                    [tool_path(), '-r', tmp], stdin=read_fd,
+                    [tool_path(), '-r'], stdin=read_fd, cwd=tmp,
                     capture_output=True, env=tool_env(), check=False,
                     timeout=TIMEOUT_SECONDS)
                 h_rc, h_out = proc.returncode, proc.stdout
@@ -460,21 +470,19 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
             finally:
                 os.close(read_fd)
                 os.close(write_fd)
-            check('H:recursion-no-hang', h_rc == 0,
-                  'exit %d: "-r" must scan the tree without blocking on an open '
+            check('H:bare-r-no-hang', h_rc == 0,
+                  'exit %d: bare "-r" must scan cwd without blocking on an open '
                   'stdin pipe (124 = it hung reading stdin)' % h_rc)
-            check('H:recursion-finds-file', b'dirty.txt' in h_out,
-                  'dirty file under -r not listed: %r' % h_out[:120])
+            check('H:bare-r-finds-file', b'dirty.txt' in h_out,
+                  'dirty file under bare -r not listed: %r' % h_out[:120])
 
         ## [M] stdin operand MIXED with a real file path (e.g. '- clean.txt').
         ## It is the '-' operand that names stdin (a '--' only ends options). The
-        ## wrapper buffers stdin and feeds every grep the tempfile by redirection
-        ## while passing the real path through to grep UNCHANGED, so both stdin
-        ## and the sibling path are scanned by all four greps -- not just grep #1
-        ## draining the live pipe. Regression guards: control / NUL on stdin
-        ## beside a real path stays caught; a stdin match is labelled
-        ## '(standard input)', never the buffer path; and the real path is still
-        ## scanned when stdin is clean.
+        ## single grep pass reads stdin AND the sibling path in ONE invocation,
+        ## argv passed through unchanged, so both are scanned. Regression guards:
+        ## control / NUL on stdin beside a real path stays caught; a stdin match
+        ## is labelled '(standard input)'; the real path is still scanned when
+        ## stdin is clean; and when BOTH are dirty, BOTH are listed.
         print('[M] stdin mixed with a real path: stdin and the sibling path '
               'both scanned')
         with tempfile.TemporaryDirectory() as tmp:
@@ -485,7 +493,7 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
                 label = '_'.join(
                     'dash' if s == '-' else 'ddash' if s == '--' else 'file'
                     for s in spelling)
-                ## Non-ASCII stdin is still caught (grep #1 consumes the pipe).
+                ## Non-ASCII stdin is still caught alongside the sibling path.
                 na = run_stdin_args('x \u202e y\n'.encode('utf-8'), spelling)
                 check('M:mixed-%s-nonascii-detected' % label, na.returncode == 0,
                       'non-ASCII stdin via %r MISSED (exit %d)'
@@ -496,17 +504,17 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
                       b'(standard input)' in na.stdout,
                       'stdin match via %r not labelled (standard input): %r'
                       % (spelling, na.stdout[:96]))
-                ## Control / NUL on stdin: caught only by grep #4, so it needs the
-                ## buffered tempfile, not the drained pipe.
+                ## Control / NUL on stdin (no non-ASCII): caught by the control
+                ## part of the single byte class, read in the same pass.
                 ctl = run_stdin_args(b'x \x07 y\n', spelling)
                 check('M:mixed-%s-control-detected' % label, ctl.returncode == 0,
-                      'control byte on stdin via %r MISSED (exit %d) -- all four'
-                      ' greps must scan the buffered stdin, not the drained pipe'
+                      'control byte on stdin via %r MISSED (exit %d) -- the single'
+                      ' pass must scan stdin and the sibling path together'
                       % (spelling, ctl.returncode))
                 nul = run_stdin_args(b'x \x00 y\n', spelling)
                 check('M:mixed-%s-nul-detected' % label, nul.returncode == 0,
-                      'NUL byte on stdin via %r MISSED (exit %d) -- all four '
-                      'greps must scan the buffered stdin, not the drained pipe'
+                      'NUL byte on stdin via %r MISSED (exit %d) -- the single '
+                      'pass must scan stdin and the sibling path together'
                       % (spelling, nul.returncode))
 
             ## A real path beside '-' must STILL be scanned: a fix that drops
@@ -529,6 +537,23 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
                       'dirty path not listed via %r: %r'
                       % (spelling, proc.stdout[:120]))
 
+            ## BOTH dirty: stdin AND the file suspicious -> BOTH listed (two
+            ## records). The single pass reports every matching operand.
+            for spelling in (['-', dirty], [dirty, '-']):
+                label = '_'.join('dash' if s == '-' else 'file' for s in spelling)
+                both = run_stdin_args('bad \u202e stdin\n'.encode('utf-8'), spelling)
+                check('M:both-%s-exit' % label, both.returncode == 0,
+                      'both-dirty via %r exit %d (want 0)'
+                      % (spelling, both.returncode))
+                check('M:both-%s-stdin-listed' % label,
+                      b'(standard input)' in both.stdout,
+                      'stdin not listed when both dirty via %r: %r'
+                      % (spelling, both.stdout[:120]))
+                check('M:both-%s-file-listed' % label,
+                      dirty.encode() in both.stdout,
+                      'file not listed when both dirty via %r: %r'
+                      % (spelling, both.stdout[:120]))
+
         ## [O] stdin is scanned regardless of the user's grep OPTIONS: filename
         ## filters (--include / --exclude) do not apply to stdin, and a '-' that
         ## is an option's ARGUMENT must not be mistaken for a stdin operand.
@@ -546,6 +571,109 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
         check('O:label-dash-control', lbl.returncode == 0,
               '"--label -" control byte MISSED (exit %d) -- the "-" is the '
               'label argument, not a stdin operand' % lbl.returncode)
+
+        ## [L] locale / env hostility. The wrapper forces 'export LC_ALL=C', so a
+        ## caller's UTF-8 locale and a hostile GREP_OPTIONS must not change
+        ## detection. This GUARDS that export: under a UTF-8 parent locale raw
+        ## 'grep -P' stops matching a lone / overlong continuation byte (verified:
+        ## C matches, C.UTF-8 / en_US.UTF-8 do not), so a wrapper that dropped the
+        ## export would MISS them -- while [X] / [I] stay green (the test env is C).
+        print('[L] locale/env: detection holds under a UTF-8 locale + GREP_OPTIONS')
+        with tempfile.TemporaryDirectory() as tmp:
+            cases = {
+                'lone_cont': b'a\x80b\n',
+                'overlong_nul': b'a\xc0\x80b\n',
+                'trunc_3byte': b'a\xe2\x80\n',
+                'rlo': 'x \u202e y\n'.encode('utf-8'),
+                'del': b'a\x7fb\n',
+            }
+            hostile_env = (
+                ('LC_ALL=C.UTF-8', {'LC_ALL': 'C.UTF-8'}),
+                ('LC_ALL=en_US.UTF-8', {'LC_ALL': 'en_US.UTF-8'}),
+                ('LANG=en_US.UTF-8', {'LC_ALL': '', 'LANG': 'en_US.UTF-8'}),
+                ('GREP_OPTIONS=-v', {'GREP_OPTIONS': '-v'}),
+            )
+            for cname, data in cases.items():
+                path = os.path.join(tmp, 'L_' + cname)
+                with open(path, 'wb') as handle:
+                    handle.write(data)
+                for tag, env_extra in hostile_env:
+                    proc = _invoke([tool_path(), path], env_extra=env_extra)
+                    check('L:%s[%s]' % (cname, tag), proc.returncode == 0,
+                          '%s not flagged under %s (exit %d) -- export LC_ALL=C '
+                          'must pin byte semantics'
+                          % (cname, tag, proc.returncode))
+
+        ## [DD] leading-dash filenames after '--'. The EXACT point the old
+        ## stdin-sniffing wrapper regressed: a file named '-n' or '--include=zzz'
+        ## holding a control byte, reached via the end-of-options '--', must be
+        ## scanned as a FILE. A future "every arg starts with '-' -> read stdin"
+        ## would pass every other test but this one.
+        print('[DD] dash-named files after -- are scanned, not treated as options')
+        with tempfile.TemporaryDirectory() as tmp:
+            for fname in ('-n', '--include=zzz'):
+                with open(os.path.join(tmp, fname), 'wb') as handle:
+                    handle.write(b'x \x01 y\n')
+                ## cwd=tmp so the operand is exactly the dash-name.
+                proc = _invoke([tool_path(), '--', fname], cwd=tmp)
+                check('DD:%s-scanned' % fname, proc.returncode == 0,
+                      'dash-named file %r after -- not scanned (exit %d) -- '
+                      'stdin-sniffing has regressed' % (fname, proc.returncode))
+                check('DD:%s-listed' % fname, fname.encode() in proc.stdout,
+                      'dash-named file %r not listed: %r'
+                      % (fname, proc.stdout[:120]))
+
+        ## [G] large input: a single bad byte at the very end of a multi-megabyte
+        ## file, and a single line over 1 MiB, must still be flagged (no size or
+        ## line-length cutoff hides a trojan byte).
+        print('[G] large file / long line: a trailing bad byte is still flagged')
+        with tempfile.TemporaryDirectory() as tmp:
+            big = os.path.join(tmp, 'big.txt')
+            with open(big, 'wb') as handle:
+                handle.write(b'A' * (5 * 1024 * 1024))
+                handle.write(b'\x7f\n')
+            check('G:trailing-byte-5MiB', run_paths([big]).returncode == 0,
+                  'trailing DEL in a 5 MiB file not flagged')
+            longline = os.path.join(tmp, 'longline.txt')
+            with open(longline, 'wb') as handle:
+                handle.write(b'A' * (2 * 1024 * 1024))
+                handle.write(b'\xe2\x80\xae\n')
+            check('G:long-line', run_paths([longline]).returncode == 0,
+                  'bidi byte in a >1 MiB single line not flagged')
+
+        ## [S] special files under '-r' must not hang or crash the scan: a FIFO
+        ## (grep must not block forever reading it), a symlink to a clean file,
+        ## and a dangling symlink. The scan completes within the timeout and still
+        ## flags the real dirty file in the tree.
+        print('[S] FIFO / symlink / dangling link under -r do not hang or crash')
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, 'real-dirty.txt'), 'wb') as handle:
+                handle.write(b'bad \xe2\x80\xae here\n')
+            os.mkfifo(os.path.join(tmp, 'a.fifo'))
+            with open(os.path.join(tmp, 'target.txt'), 'wb') as handle:
+                handle.write(b'clean\n')
+            os.symlink('target.txt', os.path.join(tmp, 'good.link'))
+            os.symlink('does-not-exist', os.path.join(tmp, 'dangling.link'))
+            sp = _invoke([tool_path(), '-r', tmp])
+            check('S:no-hang-no-crash', sp.returncode in (0, 1, 2),
+                  'special files under -r gave exit %d (124 = hung)'
+                  % sp.returncode)
+            check('S:finds-real-dirty', b'real-dirty.txt' in sp.stdout,
+                  'real dirty file under -r not listed with special files '
+                  'present: %r' % sp.stdout[:160])
+
+        ## [V] option pass-through exit contract: --help / -V reach grep and exit
+        ## 0; an unknown option is a grep usage error (exit 2) surfaced, not
+        ## swallowed. Pins the grep-faithful exit codes so a refactor cannot
+        ## quietly change them.
+        print('[V] --help / -V exit 0; an unknown option exits 2 (grep-faithful)')
+        for opt in ('--help', '-V'):
+            vrc = _invoke([tool_path(), opt]).returncode
+            check('V:%s-exit0' % opt, vrc == 0,
+                  '%s exit %d (want 0, grep pass-through)' % (opt, vrc))
+        bogus = _invoke([tool_path(), '--no-such-grep-option']).returncode
+        check('V:unknown-option-exit2', bogus == 2,
+              'unknown option exit %d (want 2, grep usage error surfaced)' % bogus)
 
     ## [F] fuzz: random byte files vs an independent byte-level oracle. The exit
     ## code must agree exactly (0 iff a non-clean byte is present), and the
