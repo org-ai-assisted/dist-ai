@@ -374,6 +374,45 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
               'mktemp failure must exit 2 (error), got exit %d stderr=%r'
               % (nobuf.returncode, nobuf.stderr[:120]))
 
+        ## [M] stdin operand MIXED with a real file path (e.g. '- clean.txt').
+        ## KNOWN LIMITATION, tracked upstream:
+        ##   https://github.com/Kicksecure/helper-scripts/issues/52
+        ## The stdin slurp fires ONLY when no positional path is present, so a
+        ## '-' / '--' stdin operand standing next to a real file is NOT buffered:
+        ## the four greps run on the live pipe and only the first (grep #1,
+        ## non-ASCII) drains it. Non-ASCII on stdin is therefore STILL detected
+        ## (grep #1), but an ASCII control / NUL byte -- caught only by grep #4,
+        ## after the pipe is empty -- is MISSED (false negative). These asserts
+        ## pin the CURRENT behaviour; when the wrapper buffers stdin even with
+        ## real paths present, the control / NUL asserts trip -- flip them to
+        ## '== 0' (detected) once upstream issue 52 is fixed.
+        print('[M] stdin operand mixed with a real path: control/NUL false '
+              'negative (known limitation, upstream issue 52)')
+        with tempfile.TemporaryDirectory() as tmp:
+            clean = os.path.join(tmp, 'clean.txt')
+            with open(clean, 'wb') as handle:
+                handle.write(b'ok\n')
+            for spelling in (['-', clean], [clean, '-'], ['--', '-', clean]):
+                label = '_'.join(
+                    'dash' if s == '-' else 'ddash' if s == '--' else 'file'
+                    for s in spelling)
+                ## Non-ASCII stdin is still caught (grep #1 consumes the pipe).
+                na = run_stdin_args('x \u202e y\n'.encode('utf-8'), spelling)
+                check('M:mixed-%s-nonascii-detected' % label, na.returncode == 0,
+                      'non-ASCII stdin via %r MISSED (exit %d)'
+                      % (spelling, na.returncode))
+                ## Control / NUL stdin: the documented false negative.
+                ctl = run_stdin_args(b'x \x07 y\n', spelling)
+                check('M:mixed-%s-control-known-fn' % label, ctl.returncode == 1,
+                      'control stdin via %r no longer a false negative (exit %d)'
+                      ' -- upstream issue 52 fixed? flip this assert to == 0'
+                      % (spelling, ctl.returncode))
+                nul = run_stdin_args(b'x \x00 y\n', spelling)
+                check('M:mixed-%s-nul-known-fn' % label, nul.returncode == 1,
+                      'NUL stdin via %r no longer a false negative (exit %d) -- '
+                      'upstream issue 52 fixed? flip this assert to == 0'
+                      % (spelling, nul.returncode))
+
     ## [F] fuzz: random byte files vs an independent byte-level oracle. The exit
     ## code must agree exactly (0 iff a non-clean byte is present), and the
     ## output must stay pure ASCII.
