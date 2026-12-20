@@ -413,6 +413,24 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
                       'greps must scan the buffered stdin, not the drained pipe'
                       % (spelling, nul.returncode))
 
+        ## [O] stdin is scanned regardless of the user's grep OPTIONS: filename
+        ## filters (--include / --exclude) do not apply to stdin, and a '-' that
+        ## is an option's ARGUMENT must not be mistaken for a stdin operand.
+        ## Regression guards: an argv-rewriting stdin fix reintroduces these.
+        print('[O] stdin scanned despite grep options '
+              '(--include / --exclude / --label)')
+        inc = run_stdin_args(b'x \xc3\xa9 y\n', ['--include=*.py'])
+        check('O:include-nonascii', inc.returncode == 0,
+              '--include + default stdin MISSED (exit %d) -- a filename filter '
+              'must not apply to stdin' % inc.returncode)
+        exc = run_stdin_args(b'x \x00 y\n', ['--exclude=tmp.*', '-'])
+        check('O:exclude-nul', exc.returncode == 0,
+              '--exclude + "-" stdin NUL MISSED (exit %d)' % exc.returncode)
+        lbl = run_stdin_args(b'x \x07 y\n', ['--label', '-'])
+        check('O:label-dash-control', lbl.returncode == 0,
+              '"--label -" control byte MISSED (exit %d) -- the "-" is the '
+              'label argument, not a stdin operand' % lbl.returncode)
+
     ## [F] fuzz: random byte files vs an independent byte-level oracle. The exit
     ## code must agree exactly (0 iff a non-clean byte is present), and the
     ## output must stay pure ASCII.
