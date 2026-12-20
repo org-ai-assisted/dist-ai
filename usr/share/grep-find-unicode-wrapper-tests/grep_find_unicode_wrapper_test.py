@@ -1214,7 +1214,9 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
                 ## symlinked into the crippled PATH below just for this.
                 with open(path, 'w', encoding='ascii') as handle:
                     handle.write('#!/bin/sh\ncat >/dev/null\nexit %d\n' % code)
-                os.chmod(path, 0o755)
+                ## 0o700 (owner-only): the fake runs as the test user; no need for
+                ## a world-exec bit (bandit B103).
+                os.chmod(path, 0o700)
 
             def _run_crippled(include_stcat, stcat_code, sort_code):
                 ## PATH holds ONLY grep + sort + cat (+ optionally stcat). A
