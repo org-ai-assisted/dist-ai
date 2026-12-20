@@ -226,8 +226,8 @@ class TestRegressionInvariants(SystemcheckTestBase):
         pipeline MUST be guarded: `{ leaprun read-apparmor-info || true; } | tee`.
         An UNGUARDED `leaprun read-apparmor-info | tee` under errexit+pipefail
         aborts the whole journal read, which systemcheck then reports as the
-        false 'Could not read the systemd journal (read failed with exit code
-        1)' warning (seen on the built-ISO automated-test lane). The guard was
+        false 'The systemd journal could not be read completely (read exited
+        with code 1)' warning (seen on the built-ISO automated-test lane). The guard was
         removed once and re-added, so lock it here.
 
         The abort is only observable as a SUBPROCESS: capturing the function's

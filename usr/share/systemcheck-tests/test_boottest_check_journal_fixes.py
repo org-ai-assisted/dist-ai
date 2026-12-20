@@ -543,7 +543,7 @@ class TestCheckJournalReadFailure(ScenarioTestBase):
                          'a journal-read failure must set EXIT_CODE=1')
         self.assertTrue(r.has_severity('warning'),
                         'a journal-read failure must emit a warning')
-        self.assertIn('Could not read the systemd journal', r.joined())
+        self.assertIn('could not be read completely', r.joined())
 
     def test_read_failure_still_shows_captured_critical(self) -> None:
         ## A this-boot SERVICE read error must NOT suppress a critical line that was
@@ -557,7 +557,7 @@ class TestCheckJournalReadFailure(ScenarioTestBase):
         r = self._run(body)
         self.assertEqual(r.exit_code, '1')
         self.assertTrue(r.has_severity('warning'))
-        self.assertIn('Could not read the systemd journal', r.joined())
+        self.assertIn('could not be read completely', r.joined())
         self.assertIn('Bad RAM detected', r.joined(),
                       'a captured critical must still be reported despite a '
                       'this-boot read failure')
@@ -566,7 +566,7 @@ class TestCheckJournalReadFailure(ScenarioTestBase):
         ## All reads succeed with empty output = a genuinely clean journal.
         r = self._run('printf ""')
         self.assertEqual(r.exit_code, '0')
-        self.assertNotIn('Could not read the systemd journal', r.joined())
+        self.assertNotIn('could not be read completely', r.joined())
 
 
 class TestCheckManDetachesPtyFds(SystemcheckTestBase):

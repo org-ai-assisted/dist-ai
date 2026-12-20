@@ -119,7 +119,7 @@ class TestCheckJournalHeadless(ScenarioTestBase):
         self.assertCleanRun(r)
         self.assertTrue(r.has_severity('warning'))
         self.assertEqual(r.exit_code, '1')
-        self.assertIn('Could not read the systemd journal', r.joined())
+        self.assertIn('could not be read completely', r.joined())
 
     def test_genuine_journal_failure_still_warns(self) -> None:
         ## HARD GUARD: a real read failure (privleapd connected) is NOT masked -- it warns +
@@ -130,7 +130,7 @@ class TestCheckJournalHeadless(ScenarioTestBase):
         self.assertCleanRun(r)
         self.assertTrue(r.has_severity('warning'))
         self.assertEqual(r.exit_code, '1')
-        self.assertIn('Could not read the systemd journal', r.joined())
+        self.assertIn('could not be read completely', r.joined())
 
     def test_optout_forces_strict_on_connect_failure(self) -> None:
         r = run_check_scenario(
