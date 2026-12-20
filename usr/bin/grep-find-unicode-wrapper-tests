@@ -13,7 +13,8 @@
 ## greps miss), that a clean file is not flagged (trailing whitespace is NOT a
 ## match for this tool), that only dirty files are listed sorted -u, that a
 ## hostile filename is sanitized in the output, that a nonexistent path fails
-## loud, and it pins the tool's documented stdin false-negative. A fuzz phase
+## loud, and that stdin is fully scanned -- as the default input and via a
+## '-' / '--' operand even beside real paths. A fuzz phase
 ## checks random byte files against an independent byte-level oracle. No root,
 ## no network. Targets the installed tool by default; set
 ## GREP_FIND_UNICODE_WRAPPER_REPO to a helper-scripts checkout to test that

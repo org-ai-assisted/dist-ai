@@ -38,14 +38,16 @@ Checks, end to end against the real wrapper:
   [P] self-safety: a filename that itself contains suspicious Unicode is
       sanitized by stecho -- the wrapper's stdout stays pure ASCII.
   [E] errors: a nonexistent path fails loud (exit 2), not a silent "no match".
-  [K] stdin: slurped into a tempfile so all four greps scan the full input
-      (previously only the first grep consumed the pipe, so a control-only or
-      NUL-only stdin was a false negative). Detection matches the path case, and
-      matches are labelled "(standard input)", never the internal tempfile path.
-  [A] stdin spellings + buffer failure: the explicit stdin operands '-' / '--'
-      are buffered too (same false negative otherwise); an option-looking
-      relative TMPDIR cannot turn the buffer path into a grep option; and a
-      tempfile that cannot be created fails loud (exit 2), not a silent exit 1.
+  [K] stdin: piped stdin is slurped into a tempfile so all four greps scan the
+      full input -- a pipe is drained by the first grep, yet a control / NUL
+      byte is caught only by the fourth. The seekable tempfile also carries a
+      NUL byte, which a shell variable cannot. Detection matches the path case,
+      and matches are labelled "(standard input)", never the tempfile path.
+  [A] stdin spellings + buffer failure: an explicit '-' / '--' operand also
+      names stdin and is buffered the same way, even standing beside a real file
+      path; an option-looking relative TMPDIR cannot turn the buffer path into a
+      grep option; and a tempfile that cannot be created fails loud (exit 2),
+      not a silent exit 1.
   [F] fuzz: random byte files checked against an independent byte-level oracle
       (matches iff any non-clean byte) -- exit code must agree exactly, and the
       output must stay pure ASCII.
@@ -303,9 +305,10 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
                   'expected a loud grep error, got exit %d' % proc.returncode)
 
         ## [K] stdin: slurped into a tempfile so every grep scans the full input.
-        ## Previously only the first grep consumed the pipe, so a control-only or
-        ## NUL-only stdin was a FALSE NEGATIVE. Now detection matches the path
-        ## case, and a match is labelled "(standard input)", not the tempfile.
+        ## A pipe is drained by the first grep, yet a control-only or NUL-only
+        ## byte is caught only by the fourth -- the seekable tempfile is what
+        ## lets every grep see it. A match is labelled "(standard input)", not
+        ## the tempfile.
         print('[K] stdin: full input scanned (tempfile slurp), labelled stdin')
         stdin_nonascii = run_stdin('x \u202e y\n'.encode('utf-8'))
         check('K:stdin-nonascii-detected', stdin_nonascii.returncode == 0,
@@ -317,8 +320,8 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
         check('K:stdin-nonascii-safe',
               not output_violations(stdin_nonascii.stdout),
               repr(stdin_nonascii.stdout[:64]))
-        ## The regression this fix closes: a control-only stdin (caught ONLY by
-        ## the fourth grep) is now detected rather than missed.
+        ## A control-only byte is caught ONLY by the fourth grep, so the tempfile
+        ## slurp (not the live pipe) is what lets it be detected.
         stdin_control = run_stdin(b'x \x07 y\n')
         check('K:stdin-control-detected', stdin_control.returncode == 0,
               'control-only stdin MISSED (exit %d): the stdin false negative '
@@ -337,12 +340,12 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
               'exit %d out=%r'
               % (stdin_benign.returncode, stdin_benign.stdout[:80]))
 
-        ## [A] stdin spellings + buffer failure. stdin is ALSO the input for the
-        ## explicit operands '-' and '--' (grep reads the pipe for those too), so
-        ## the slurp must cover them or only the first of the four greps consumes
-        ## the pipe -- the same control/NUL false negative as the bare case. A
-        ## buffer that cannot be created must fail LOUD (exit 2), never exit 1
-        ## which is indistinguishable from "scanned, nothing found".
+        ## [A] stdin spellings + buffer failure. An explicit '-' / '--' operand
+        ## also names stdin (grep reads the pipe for those too), so the slurp
+        ## must cover them, or only the first of the four greps consumes the pipe
+        ## and a control / NUL byte is missed. A buffer that cannot be created
+        ## must fail LOUD (exit 2), never exit 1 which is indistinguishable from
+        ## "scanned, nothing found".
         print('[A] stdin via -/-- operands; option-like TMPDIR; loud buffer failure')
         for spelling in (['-'], ['--'], ['--', '-']):
             label = '_'.join(spelling)
@@ -375,19 +378,15 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
               % (nobuf.returncode, nobuf.stderr[:120]))
 
         ## [M] stdin operand MIXED with a real file path (e.g. '- clean.txt').
-        ## KNOWN LIMITATION, tracked upstream:
-        ##   https://github.com/Kicksecure/helper-scripts/issues/52
-        ## The stdin slurp fires ONLY when no positional path is present, so a
-        ## '-' / '--' stdin operand standing next to a real file is NOT buffered:
-        ## the four greps run on the live pipe and only the first (grep #1,
-        ## non-ASCII) drains it. Non-ASCII on stdin is therefore STILL detected
-        ## (grep #1), but an ASCII control / NUL byte -- caught only by grep #4,
-        ## after the pipe is empty -- is MISSED (false negative). These asserts
-        ## pin the CURRENT behaviour; when the wrapper buffers stdin even with
-        ## real paths present, the control / NUL asserts trip -- flip them to
-        ## '== 0' (detected) once upstream issue 52 is fixed.
-        print('[M] stdin operand mixed with a real path: control/NUL false '
-              'negative (known limitation, upstream issue 52)')
+        ## A '-' / '--' operand names stdin; the wrapper buffers stdin into a
+        ## tempfile and scans THAT even when a real path is also present, so all
+        ## four greps see the stdin bytes -- not just grep #1 draining the live
+        ## pipe. Both the non-ASCII class (grep #1) and the ASCII control / NUL
+        ## class (grep #4) are therefore detected. Regression guard: stdin next
+        ## to a real path must stay buffered, or control / NUL turns into a
+        ## false negative.
+        print('[M] stdin operand mixed with a real path: non-ASCII, control '
+              'and NUL all detected')
         with tempfile.TemporaryDirectory() as tmp:
             clean = os.path.join(tmp, 'clean.txt')
             with open(clean, 'wb') as handle:
@@ -401,16 +400,17 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
                 check('M:mixed-%s-nonascii-detected' % label, na.returncode == 0,
                       'non-ASCII stdin via %r MISSED (exit %d)'
                       % (spelling, na.returncode))
-                ## Control / NUL stdin: the documented false negative.
+                ## Control / NUL on stdin: caught only by grep #4, so it needs the
+                ## buffered tempfile, not the drained pipe.
                 ctl = run_stdin_args(b'x \x07 y\n', spelling)
-                check('M:mixed-%s-control-known-fn' % label, ctl.returncode == 1,
-                      'control stdin via %r no longer a false negative (exit %d)'
-                      ' -- upstream issue 52 fixed? flip this assert to == 0'
+                check('M:mixed-%s-control-detected' % label, ctl.returncode == 0,
+                      'control byte on stdin via %r MISSED (exit %d) -- all four'
+                      ' greps must scan the buffered stdin, not the drained pipe'
                       % (spelling, ctl.returncode))
                 nul = run_stdin_args(b'x \x00 y\n', spelling)
-                check('M:mixed-%s-nul-known-fn' % label, nul.returncode == 1,
-                      'NUL stdin via %r no longer a false negative (exit %d) -- '
-                      'upstream issue 52 fixed? flip this assert to == 0'
+                check('M:mixed-%s-nul-detected' % label, nul.returncode == 0,
+                      'NUL byte on stdin via %r MISSED (exit %d) -- all four '
+                      'greps must scan the buffered stdin, not the drained pipe'
                       % (spelling, nul.returncode))
 
     ## [F] fuzz: random byte files vs an independent byte-level oracle. The exit
