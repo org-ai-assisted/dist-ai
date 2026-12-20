@@ -84,12 +84,16 @@ Checks, end to end against the real wrapper:
       class is a '--regexp=' option (POSIXLY_CORRECT safe); '"$@"' is quoted
       (filenames with spaces / glob metacharacters are not split or expanded);
       a large match list does not E2BIG; large stdin is scanned in full.
+  [Z] output-pipeline failure fails closed: when 'sort' or 'stcat' is missing or
+      exits non-zero, the matched-path list is incomplete / corrupt, so the
+      wrapper exits 2 (error) -- never a silent exit 0 (dropped path) or 1
+      (false "clean") on a genuinely dirty file.
   [F] fuzz: random byte files checked against an independent byte-level oracle
       (matches iff any non-clean byte) -- exit code must agree exactly, and the
       output must stay pure ASCII.
 
 No root, no network. The wrapper is resolved from GREP_FIND_UNICODE_WRAPPER_REPO
-(a helper-scripts checkout, whose usr/bin is put on PATH so its stecho is used)
+(a helper-scripts checkout, whose usr/bin is put on PATH so its stcat is used)
 else the installed /usr/bin/grep-find-unicode-wrapper.
 
 This file is ASCII-only: every suspicious character is written as a Python escape
@@ -100,6 +104,7 @@ Usage: grep_find_unicode_wrapper_test.py [--iterations N] [--seed N] [--fuzz-onl
 
 import argparse
 import os
+import shutil
 import subprocess
 import tempfile
 
@@ -127,8 +132,8 @@ def tool_path():
 def tool_env():
     env = dict(os.environ)
     if REPO:
-        ## The wrapper calls stecho / sort from PATH; put the checkout's usr/bin
-        ## first so its stecho is used, and set PYTHONPATH so that stecho (a thin
+        ## The wrapper calls stcat / sort from PATH; put the checkout's usr/bin
+        ## first so its stcat is used, and set PYTHONPATH so that stcat (a thin
         ## python entry point) can import its stdisplay module from the checkout.
         env['PATH'] = os.path.join(REPO, 'usr/bin') + os.pathsep + env.get('PATH', '')
         env['PYTHONPATH'] = os.path.join(REPO, 'usr/lib/python3/dist-packages')
@@ -172,7 +177,7 @@ def run_stdin_args(data, extra_args):
 
 
 def output_violations(out):
-    r"""The wrapper's stdout (a list of file paths via stecho) must be pure
+    r"""The wrapper's stdout (a list of file paths via stcat) must be pure
     printable ASCII plus newline/tab: no Unicode, no control char (other than
     \n / \t), no ESC, no DEL."""
     v = []
@@ -449,6 +454,58 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
                   'raw ESC/BEL in a filename leaked to stdout: %r'
                   % cproc.stdout[:96])
 
+            ## A real CSI/SGR sequence in a filename, under a COLOR terminal.
+            ## stdisplay PRESERVES SGR escapes when a color terminal is in effect
+            ## (NO_COLOR unset + COLORTERM / a color TERM), so a wrapper piping the
+            ## name through a BARE 'stcat' leaks the raw ESC: '\x1b[8m' (conceal)
+            ## then hides the name and every following path on the operator's
+            ## screen. The wrapper must force 'NO_COLOR=1 stcat'. Simulate a colour
+            ## terminal (NO_COLOR='' neutralises any inherited NO_COLOR=1); this
+            ## fixture discriminates only while SGR would otherwise be preserved.
+            color_env = {'NO_COLOR': '', 'COLORTERM': 'truecolor',
+                         'TERM': 'xterm-256color'}
+            sgr_name = 'ev\x1b[8mil\x1b[0m.txt'
+            with open(os.path.join(tmp, sgr_name), 'wb') as handle:
+                handle.write(b'content \x07 here\n')
+            sproc = _invoke([tool_path(), '--', sgr_name], cwd=tmp,
+                            env_extra=color_env)
+            check('P:sgr-name-exit', sproc.returncode == 0,
+                  'exit %d' % sproc.returncode)
+            check('P:sgr-name-safe', not output_violations(sproc.stdout),
+                  'SGR escape in a filename leaked to stdout under a colour '
+                  'terminal (bare stcat?): %r' % sproc.stdout[:96])
+
+            ## grep's OWN stderr must be sanitized too: a diagnostic such as
+            ## 'grep: <name>: No such file' otherwise prints the raw operand name.
+            ## A NONEXISTENT SGR-named operand makes grep error (exit 2) with the
+            ## name on stderr; assert the stderr is present and ESC/control-free.
+            missing_sgr = 'no\x1b[31mpe'
+            eproc = _invoke([tool_path(), '--', missing_sgr], cwd=tmp,
+                            env_extra=color_env)
+            check('P:stderr-sgr-exit2', eproc.returncode == 2,
+                  'nonexistent SGR-named operand: want exit 2, got %d'
+                  % eproc.returncode)
+            check('P:stderr-sgr-safe',
+                  eproc.stderr != b'' and not output_violations(eproc.stderr),
+                  'grep stderr for an SGR-named missing operand must be present '
+                  'and sanitized (no raw ESC/control): %r' % eproc.stderr[:120])
+
+            ## A filename with an EMBEDDED NEWLINE: detection (exit 0) must still
+            ## hold. Its printed path necessarily splits across output lines -- an
+            ## inherent line-oriented 'grep -l' limitation documented in the man
+            ## page -- so pin the security-relevant property (the dirty file is
+            ## still FOUND) and that no control/ESC byte leaks, not a single record.
+            nl_name = 'ok\nplanted.txt'
+            with open(os.path.join(tmp, nl_name), 'wb') as handle:
+                handle.write(b'content \x07 here\n')
+            nproc = _invoke([tool_path(), '--', nl_name], cwd=tmp)
+            check('P:newline-name-detected', nproc.returncode == 0,
+                  'dirty file whose name contains a newline must still be '
+                  'detected (exit 0), got %d' % nproc.returncode)
+            check('P:newline-name-safe', not output_violations(nproc.stdout),
+                  'newline-named output leaked a control/ESC byte: %r'
+                  % nproc.stdout[:96])
+
         ## [E] errors: a path grep cannot scan must fail loud with grep's exit 2 --
         ## NOT a silent "no match" (exit 1) and NOT a false "clean" (exit 0). This
         ## is the security-critical contract: a file that could not be read must
@@ -479,6 +536,30 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
                       'unreadable file must never be reported clean'
                       % ur.returncode)
                 os.chmod(unreadable, 0o600)
+
+                ## EACCES encountered DURING -r traversal (not a direct operand):
+                ## a chmod-0 file beside a readable dirty one. grep -r lists the
+                ## readable match AND exits 2 on the unreadable file -- the
+                ## traversal permission error must not be swallowed into a clean
+                ## exit, and the sibling must still be reported.
+                rtree = os.path.join(tmp, 'rtree')
+                os.makedirs(rtree)
+                with open(os.path.join(rtree, 'seen.txt'), 'wb') as handle:
+                    handle.write(b'dirty \x07 seen\n')
+                noread = os.path.join(rtree, 'noread.txt')
+                with open(noread, 'wb') as handle:
+                    handle.write(b'secret \xe2\x80\xae here\n')
+                os.chmod(noread, 0)
+                rr = _invoke([tool_path(), '-r', rtree])
+                check('E:unreadable-under-r:exit2', rr.returncode == 2,
+                      'chmod-0 file during -r traversal: want exit 2, got %d -- '
+                      'a traversal permission error must not read as clean'
+                      % rr.returncode)
+                check('E:unreadable-under-r:sibling-listed',
+                      b'seen.txt' in rr.stdout,
+                      'the readable dirty sibling must still be listed beside '
+                      'the EACCES file, got %r' % rr.stdout[:120])
+                os.chmod(noread, 0o600)
 
             ## A directory operand WITHOUT -r: GNU grep reports "Is a directory"
             ## and exits 2 (it is not a silent no-match).
@@ -763,14 +844,32 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
             check('O:include-file-only-py',
                   b'a.py' in incf.stdout and b'a.txt' not in incf.stdout,
                   '--include=*.py must list a.py only, got %r' % incf.stdout[:120])
-            ## A tree whose ONLY dirty file is excluded -> no match (exit 1).
+            ## Two dirty files, one matched by --exclude and one not: the excluded
+            ## file must be skipped and the sibling still found (so a regression
+            ## that DROPS the filter -- listing both -- or skips ALL files, or
+            ## always exits 1, is caught, not just a bare exit-code check).
             with tempfile.TemporaryDirectory() as tmp2:
                 with open(os.path.join(tmp2, 'bad.skip'), 'wb') as handle:
                     handle.write(b'dirty \x07 skip\n')
+                with open(os.path.join(tmp2, 'bad.keep'), 'wb') as handle:
+                    handle.write(b'dirty \x07 keep\n')
                 excf = _invoke([tool_path(), '-r', '--exclude=*.skip', tmp2])
-                check('O:exclude-file-no-match', excf.returncode == 1,
+                check('O:exclude-file-keeps-sibling',
+                      excf.returncode == 0
+                      and b'bad.keep' in excf.stdout
+                      and b'bad.skip' not in excf.stdout,
+                      '-r --exclude=*.skip: want exit 0 listing bad.keep only '
+                      '(filter honored, sibling still scanned), got exit %d %r'
+                      % (excf.returncode, excf.stdout[:120]))
+                ## All-excluded tree -> exit 1 AND empty stdout (the filter really
+                ## reached grep, not a vacuous pass that scanned nothing).
+                os.remove(os.path.join(tmp2, 'bad.keep'))
+                excn = _invoke([tool_path(), '-r', '--exclude=*.skip', tmp2])
+                check('O:exclude-file-no-match',
+                      excn.returncode == 1 and excn.stdout == b'',
                       '-r --exclude=*.skip over an all-excluded tree: want exit 1 '
-                      '(filter honored), got %d' % excf.returncode)
+                      'with empty stdout, got exit %d %r'
+                      % (excn.returncode, excn.stdout[:120]))
 
         ## [L] locale / env hostility. The wrapper forces 'export LC_ALL=C', so a
         ## caller's UTF-8 locale must not change detection OR output ordering. This
@@ -815,6 +914,24 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
             ## case-folds so 'a' precedes 'B'). Run under en_US.UTF-8; the wrapper's
             ## export LC_ALL=C must yield C order (B before a). Dropping the export
             ## would list them in UTF-8 order, flipping this.
+            ## Non-vacuous precondition: this guard discriminates only if
+            ## en_US.UTF-8 is actually installed and collates case-insensitively
+            ## (a before B), i.e. DIFFERENTLY from C. If the locale is absent,
+            ## glibc silently falls back to C, so a wrapper that DROPPED
+            ## 'export LC_ALL=C' would still give C order and the guard would pass
+            ## vacuously. Prove the locale is live with a DIRECT 'sort' (not the
+            ## wrapper); a required locale that is missing is an environment bug
+            ## -> FATAL (exit 1), never a silent skip.
+            probe = subprocess.run(
+                ['sort'], input=b'a_dirty\nB_dirty\n', capture_output=True,
+                env=dict(os.environ, LC_ALL='en_US.UTF-8'), check=False)
+            probe_order = probe.stdout.decode('ascii', 'replace').split()
+            if probe_order != ['a_dirty', 'B_dirty']:
+                raise SystemExit(
+                    'FATAL: en_US.UTF-8 is not active (direct sort gave %r, want '
+                    'UTF-8 order [a_dirty, B_dirty]); the [L] sort-order guard '
+                    'would be vacuous. Install the en_US.UTF-8 locale -- an '
+                    'environment bug, not a skippable condition.' % probe_order)
             upper_b = os.path.join(tmp, 'B_dirty')
             lower_a = os.path.join(tmp, 'a_dirty')
             for p in (upper_b, lower_a):
@@ -879,9 +996,19 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
             sub = os.path.join(tmp, 'many')
             os.makedirs(sub)
             pad = 'x' * 48  # long-ish names so total path bytes climb fast
+            ## MAX_ARG_STRLEN is PAGE_SIZE * 32, so a fixed 160 KiB target is only
+            ## over the cap on a 4 KiB-page kernel; on a 16/64 KiB-page kernel
+            ## (some ARM64) the cap is 512 KiB / 2 MiB and the old stecho-"$msg"
+            ## bug would NOT abort -- a vacuous guard. Derive the target from the
+            ## live page size (+ 32 KiB margin) so it always exceeds the cap.
+            try:
+                arg_strlen_cap = os.sysconf('SC_PAGE_SIZE') * 32
+            except (ValueError, OSError):
+                arg_strlen_cap = 128 * 1024
+            target_bytes = arg_strlen_cap + 32 * 1024
             total = 0
             count = 0
-            while total < 160 * 1024:  # comfortably over the 128 KiB single-arg cap
+            while total < target_bytes:
                 name = 'dirty_%05d_%s.txt' % (count, pad)
                 fp = os.path.join(sub, name)
                 with open(fp, 'wb') as handle:
@@ -996,15 +1123,24 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
             dpath = os.path.join(tmp, 'dirty.txt')
             with open(dpath, 'wb') as handle:
                 handle.write(b'evil \xe2\x80\xae here\n')
+            with open(os.path.join(tmp, 'clean.txt'), 'wb') as handle:
+                handle.write(b'plain ascii here\n')
             dirty_stdin = 'x \u202e y\n'.encode('utf-8')
 
             ## grep suppresses output but still exits 0 on a match -- must be 0.
+            ## The clean-input companion pins the OTHER side: -q on a clean file
+            ## must exit 1, so a wrapper hardcoding exit 0 whenever -q is present
+            ## (which would pass every dirty-side check) is still caught.
             for q in ('-q', '--quiet', '--silent'):
                 qf = _invoke([tool_path(), q, '--', 'dirty.txt'], cwd=tmp)
                 check('R:%s-file-exit0' % q, qf.returncode == 0,
                       '%s on a dirty file: want exit 0 (match), got %d -- exit '
                       'must track grep status, not output emptiness'
                       % (q, qf.returncode))
+                qc = _invoke([tool_path(), q, '--', 'clean.txt'], cwd=tmp)
+                check('R:%s-clean-exit1' % q, qc.returncode == 1,
+                      '%s on a clean file: want exit 1 (no match), got %d'
+                      % (q, qc.returncode))
                 qs = run_stdin_args(dirty_stdin, [q])
                 check('R:%s-stdin-exit0' % q, qs.returncode == 0,
                       '%s on dirty stdin: want exit 0, got %d' % (q, qs.returncode))
@@ -1046,6 +1182,96 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
                   sorted(qt_lines) == sorted(['my dirty.txt', 'glob*.txt']),
                   'quoted "$@" must list exactly the two named operands (no '
                   'word-split, no glob to glob1.txt), got %r' % qt_lines)
+
+        ## [Z] output-pipeline fail-closed. The wrapper streams grep's matches
+        ## through 'sort --unique | stcat'. Reading only grep's own status would
+        ## MASK a sort / stcat failure: a dirty file (grep exit 0) whose stcat
+        ## crashed or whose stcat binary is absent would still exit 0 with NO
+        ## path printed (silent loss), and a missing dependency would read as a
+        ## plain "clean". The wrapper instead captures the WHOLE PIPESTATUS and
+        ## exits 2 when sort or stcat fails. Force each element to fail via a
+        ## PATH holding only the needed binaries (a fake that exits non-zero, or
+        ## an absent one), on a genuinely dirty file.
+        print('[Z] output-pipeline (sort/stcat) failure fails closed -- exit 2, '
+              'not a silent clean')
+        real_grep = shutil.which('grep')
+        real_sort = shutil.which('sort')
+        real_cat = shutil.which('cat')
+        real_stcat = os.path.join(REPO, 'usr/bin/stcat') if REPO \
+            else shutil.which('stcat')
+        check('Z:deps-present',
+              bool(real_grep and real_sort and real_cat
+                   and real_stcat and os.path.exists(real_stcat)),
+              'need real grep/sort/cat/stcat to build the crippled-PATH cases '
+              '(grep=%r sort=%r cat=%r stcat=%r)'
+              % (real_grep, real_sort, real_cat, real_stcat))
+        if real_grep and real_sort and real_cat \
+                and real_stcat and os.path.exists(real_stcat):
+            def _fake_bin(path, code):
+                ## A drain-stdin-then-exit<code> stand-in for sort / stcat. It
+                ## MUST drain stdin, or its upstream (grep) dies of SIGPIPE (141)
+                ## before the wrapper can read the pipe status -- hence 'cat' is
+                ## symlinked into the crippled PATH below just for this.
+                with open(path, 'w', encoding='ascii') as handle:
+                    handle.write('#!/bin/sh\ncat >/dev/null\nexit %d\n' % code)
+                os.chmod(path, 0o755)
+
+            def _run_crippled(include_stcat, stcat_code, sort_code):
+                ## PATH holds ONLY grep + sort + cat (+ optionally stcat). A
+                ## *_code of None symlinks the real binary; an int installs a
+                ## fake exiting that code; include_stcat=False omits stcat
+                ## entirely (absent -> command-not-found 127 in the pipe). 'cat'
+                ## is present solely so a fake can drain its stdin. Runs on a
+                ## one-byte-dirty file; PYTHONPATH (from tool_env) still lets a
+                ## real stcat import stdisplay. Returns the wrapper proc.
+                tmp = tempfile.mkdtemp()
+                try:
+                    with open(os.path.join(tmp, 'dirty.txt'), 'wb') as handle:
+                        handle.write(b'bad \x80 byte\n')
+                    bindir = os.path.join(tmp, 'bin')
+                    os.mkdir(bindir)
+                    os.symlink(real_grep, os.path.join(bindir, 'grep'))
+                    os.symlink(real_cat, os.path.join(bindir, 'cat'))
+                    if sort_code is None:
+                        os.symlink(real_sort, os.path.join(bindir, 'sort'))
+                    else:
+                        _fake_bin(os.path.join(bindir, 'sort'), sort_code)
+                    if include_stcat:
+                        if stcat_code is None:
+                            os.symlink(real_stcat, os.path.join(bindir, 'stcat'))
+                        else:
+                            _fake_bin(os.path.join(bindir, 'stcat'), stcat_code)
+                    return _invoke([tool_path(), '--', 'dirty.txt'], cwd=tmp,
+                                   env_extra={'PATH': bindir})
+                finally:
+                    shutil.rmtree(tmp, ignore_errors=True)
+
+            ## (a) stcat absent -> command-not-found (127) in the pipe.
+            za = _run_crippled(include_stcat=False, stcat_code=None,
+                               sort_code=None)
+            check('Z:stcat-missing-exit2', za.returncode == 2,
+                  'dirty file, stcat absent from PATH: want exit 2 (fail '
+                  'closed), got %d -- a missing sanitizer must never read as '
+                  'clean' % za.returncode)
+            ## (b) stcat present but exits non-zero (crash on a crafted name, OOM).
+            zb = _run_crippled(include_stcat=True, stcat_code=3, sort_code=None)
+            check('Z:stcat-fail-exit2', zb.returncode == 2,
+                  'dirty file, stcat exiting 3: want exit 2 (fail closed), '
+                  'got %d' % zb.returncode)
+            ## (c) sort fails (spill / merge write error) with a working stcat.
+            zc = _run_crippled(include_stcat=True, stcat_code=None, sort_code=4)
+            check('Z:sort-fail-exit2', zc.returncode == 2,
+                  'dirty file, sort exiting 4: want exit 2 (fail closed), '
+                  'got %d' % zc.returncode)
+            ## Positive control: all three real -> the SAME dirty file is a
+            ## normal match (exit 0), proving the exit-2s above come from the
+            ## crippled element, not the restricted PATH itself.
+            zok = _run_crippled(include_stcat=True, stcat_code=None,
+                                sort_code=None)
+            check('Z:all-real-exit0', zok.returncode == 0,
+                  'dirty file, all real deps on a bare PATH: want exit 0 '
+                  '(match), got %d stderr=%r'
+                  % (zok.returncode, zok.stderr[:160]))
 
     ## [F] fuzz: random byte files vs an independent byte-level oracle. The exit
     ## code must agree exactly (0 iff a non-clean byte is present), and the
