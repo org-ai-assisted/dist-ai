@@ -181,5 +181,47 @@ class TestLastBootTimeoutSurfaced(LogCheckerHardeningBase):
                       f'the timeout detail warning must also be emitted:\n{proc.stdout}')
 
 
+class TestEmitFailurePreservesClassification(LogCheckerHardeningBase):
+    """read_journal_bounded's capped stdout emit can itself fail (ENOSPC on the
+    caller's redirect target, which shares TMPDIR with the probe buffer). That emit
+    failure must NOT overwrite a backstop timeout (124/137) with head's bare exit 1:
+    last_boot tolerates a bare 1 as absent logs, so masking a 124 there is a false
+    clean scan. The timeout classification must run BEFORE the emit's status decides
+    the return."""
+
+    def test_timeout_survives_emit_enospc(self) -> None:
+        stubdir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, stubdir, ignore_errors=True)
+        ## EXTERNAL stub so the real `timeout ... leaprun` wrapper runs. The reader
+        ## prints a line (so the probe buffer is non-empty, i.e. the emit has bytes to
+        ## write) then exits 124 -- a wedged read killed after partial output.
+        stub = os.path.join(stubdir, 'leaprun')
+        with open(stub, 'w', encoding='utf-8') as handle:
+            handle.write('#!/bin/bash\nprintf "seg fault BUG:\\n"\nexit 124\n')
+        os.chmod(stub, 0o700)
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        body = (
+            f'export PATH={shlex.quote(stubdir)}:"${{PATH}}"\n'
+            + f'TMPDIR={shlex.quote(tmp)}\n'
+            ## Non-zero cap -> the buffered emit path (max=0 is a different, unguarded
+            ## passthrough). A 1s timeout is irrelevant here: the stub exits 124 at once.
+            + 'systemcheck_journal_max_lines=100\n'
+            ## Redirect ONLY the read_journal_bounded call's stdout to /dev/full so the
+            ## capped `head` emit fails ENOSPC; the RJB_RC printf below is unaffected.
+            ## Capture via `|| rc=$?` (the harness runs errexit-on; a bare `; rc=$?` would
+            ## abort on the non-zero return before the printf) -- matches how the real
+            ## callers capture this read.
+            + 'rc=0\n'
+            + 'read_journal_bounded read-journalctl-logs-last-boot > /dev/full || rc="${?}"\n'
+            + 'printf "RJB_RC=%s\\n" "${rc}"\n'
+        )
+        proc = self._run(body, ['/usr/share/qubes'])
+        self.assertIn('RJB_RC=124', proc.stdout.splitlines(),
+                      f'a reader timeout (124) must survive a coincident stdout-emit '
+                      f'ENOSPC, not be masked to head exit 1 (which last_boot tolerates '
+                      f'as absent logs -> false clean scan):\n{proc.stdout}\n{proc.stderr}')
+
+
 if __name__ == '__main__':
     unittest.main()
