@@ -41,12 +41,12 @@ whitespace or a missing final newline -- only the byte classes above.
   sanitised by `stecho` -- the wrapper's stdout stays pure ASCII.
 - **[E] errors**: a nonexistent path fails loud (exit `2`), not a silent
   "no match".
-- **[K] stdin** (and the **[A]** stdin operands): piped stdin is slurped into a
-  tempfile so all four greps scan the full input (a pipe is drained by the first
-  grep, and the seekable tempfile also carries `NUL`, which a shell variable
-  cannot). A control-only or `NUL`-only stdin therefore exits `0`, labelled
-  `(standard input)`. The same holds for an explicit `-` / `--` operand, even one
-  standing beside a real file path.
+- **[K] stdin** (and the **[A]** / **[M]** stdin operands): piped stdin is
+  slurped into a tempfile so all four greps scan the full input (a pipe is
+  drained by the first grep, and the seekable tempfile also carries `NUL`, which
+  a shell variable cannot). A control-only or `NUL`-only stdin therefore exits
+  `0`, labelled `(standard input)`. A `-` operand names stdin (a `--` only ends
+  options); beside a real file path, both stdin and that path are scanned.
 - **[F] fuzz**: random byte files are checked against an independent byte-level
   oracle (matches iff any non-clean byte is present) -- the exit code must agree
   exactly, and the output must stay pure ASCII.

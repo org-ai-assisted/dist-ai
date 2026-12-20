@@ -43,11 +43,12 @@ Checks, end to end against the real wrapper:
       byte is caught only by the fourth. The seekable tempfile also carries a
       NUL byte, which a shell variable cannot. Detection matches the path case,
       and matches are labelled "(standard input)", never the tempfile path.
-  [A] stdin spellings + buffer failure: an explicit '-' / '--' operand also
-      names stdin and is buffered the same way, even standing beside a real file
-      path; an option-looking relative TMPDIR cannot turn the buffer path into a
-      grep option; and a tempfile that cannot be created fails loud (exit 2),
-      not a silent exit 1.
+  [A] stdin spellings + buffer failure: a '-' operand names stdin (before or
+      after a '--' end-of-options marker), and a bare '--' with no path reads
+      stdin because no file operand follows; either way stdin is buffered like
+      the default-input case. An option-looking relative TMPDIR cannot make the
+      buffer path a grep option (it is read by redirection, never in argv), and
+      a tempfile that cannot be created fails loud (exit 2), not a silent exit 1.
   [F] fuzz: random byte files checked against an independent byte-level oracle
       (matches iff any non-clean byte) -- exit code must agree exactly, and the
       output must stay pure ASCII.
@@ -340,12 +341,13 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
               'exit %d out=%r'
               % (stdin_benign.returncode, stdin_benign.stdout[:80]))
 
-        ## [A] stdin spellings + buffer failure. An explicit '-' / '--' operand
-        ## also names stdin (grep reads the pipe for those too), so the slurp
-        ## must cover them, or only the first of the four greps consumes the pipe
-        ## and a control / NUL byte is missed. A buffer that cannot be created
-        ## must fail LOUD (exit 2), never exit 1 which is indistinguishable from
-        ## "scanned, nothing found".
+        ## [A] stdin spellings + buffer failure. A '-' operand names stdin, and a
+        ## bare '--' (end-of-options) with no path reads stdin because no file
+        ## operand follows; grep reads the pipe in both cases, so the slurp must
+        ## cover them or only the first of the four greps drains the pipe and a
+        ## control / NUL byte is missed. A buffer that cannot be created must fail
+        ## LOUD (exit 2), never exit 1 which is indistinguishable from "scanned,
+        ## nothing found".
         print('[A] stdin via -/-- operands; option-like TMPDIR; loud buffer failure')
         for spelling in (['-'], ['--'], ['--', '-']):
             label = '_'.join(spelling)
@@ -360,8 +362,9 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
             check('A:spelling-%s-label' % label,
                   ctl.stdout.strip() == b'(standard input)',
                   'expected "(standard input)", got %r' % ctl.stdout[:96])
-        ## A relative TMPDIR whose name looks like a grep option must not turn the
-        ## buffered-stdin operand into an option -- the fix passes it after '--'.
+        ## A relative TMPDIR whose name looks like a grep option must not break
+        ## the stdin scan: the buffer is read by redirection ('< tempfile'),
+        ## never named in argv, so its path can never be taken as a grep option.
         with tempfile.TemporaryDirectory() as tmp:
             os.mkdir(os.path.join(tmp, '--exclude=*'))
             optlike = _invoke([tool_path()], b'x \xe2\x80\xae y\n',
@@ -378,15 +381,16 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
               % (nobuf.returncode, nobuf.stderr[:120]))
 
         ## [M] stdin operand MIXED with a real file path (e.g. '- clean.txt').
-        ## A '-' / '--' operand names stdin; the wrapper buffers stdin into a
-        ## tempfile and scans THAT even when a real path is also present, so all
-        ## four greps see the stdin bytes -- not just grep #1 draining the live
-        ## pipe. Both the non-ASCII class (grep #1) and the ASCII control / NUL
-        ## class (grep #4) are therefore detected. Regression guard: stdin next
-        ## to a real path must stay buffered, or control / NUL turns into a
-        ## false negative.
-        print('[M] stdin operand mixed with a real path: non-ASCII, control '
-              'and NUL all detected')
+        ## It is the '-' operand that names stdin (a '--' only ends options). The
+        ## wrapper buffers stdin and feeds every grep the tempfile by redirection
+        ## while passing the real path through to grep UNCHANGED, so both stdin
+        ## and the sibling path are scanned by all four greps -- not just grep #1
+        ## draining the live pipe. Regression guards: control / NUL on stdin
+        ## beside a real path stays caught; a stdin match is labelled
+        ## '(standard input)', never the buffer path; and the real path is still
+        ## scanned when stdin is clean.
+        print('[M] stdin mixed with a real path: stdin and the sibling path '
+              'both scanned')
         with tempfile.TemporaryDirectory() as tmp:
             clean = os.path.join(tmp, 'clean.txt')
             with open(clean, 'wb') as handle:
@@ -400,6 +404,12 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
                 check('M:mixed-%s-nonascii-detected' % label, na.returncode == 0,
                       'non-ASCII stdin via %r MISSED (exit %d)'
                       % (spelling, na.returncode))
+                ## The stdin match must carry grep's own '(standard input)'
+                ## label, never the internal tempfile path.
+                check('M:mixed-%s-label' % label,
+                      b'(standard input)' in na.stdout,
+                      'stdin match via %r not labelled (standard input): %r'
+                      % (spelling, na.stdout[:96]))
                 ## Control / NUL on stdin: caught only by grep #4, so it needs the
                 ## buffered tempfile, not the drained pipe.
                 ctl = run_stdin_args(b'x \x07 y\n', spelling)
@@ -412,6 +422,26 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
                       'NUL byte on stdin via %r MISSED (exit %d) -- all four '
                       'greps must scan the buffered stdin, not the drained pipe'
                       % (spelling, nul.returncode))
+
+            ## A real path beside '-' must STILL be scanned: a fix that drops
+            ## sibling operands whenever it sees '-' would silently miss Trojan
+            ## bytes in the file while stdin is clean.
+            dirty = os.path.join(tmp, 'dirty.txt')
+            with open(dirty, 'wb') as handle:
+                handle.write(b'evil \xe2\x80\xae here\n')
+            for spelling in (['-', dirty], [dirty, '-'], ['--', '-', dirty]):
+                label = '_'.join(
+                    'dash' if s == '-' else 'ddash' if s == '--' else 'file'
+                    for s in spelling)
+                proc = run_stdin_args(b'ok\n', spelling)
+                check('M:sibling-%s-scanned' % label, proc.returncode == 0,
+                      'real path beside "-" via %r NOT scanned (exit %d) -- '
+                      'clean stdin must not mask dirty file bytes'
+                      % (spelling, proc.returncode))
+                check('M:sibling-%s-listed' % label,
+                      dirty.encode() in proc.stdout,
+                      'dirty path not listed via %r: %r'
+                      % (spelling, proc.stdout[:120]))
 
         ## [O] stdin is scanned regardless of the user's grep OPTIONS: filename
         ## filters (--include / --exclude) do not apply to stdin, and a '-' that
