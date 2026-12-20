@@ -132,6 +132,31 @@ done
 wrap_mismatch="$(content_gate_run "${golden_dir}" "${wrap_dir}")"
 check "300 mismatches report 300 (no 8-bit wrap)" "${wrap_mismatch}" '300'
 
+## --- hardening: the shot dir is chowned to TEST_USER, so content_gate_run (run as root) must not let
+## --- TEST_USER turn its writes/reads into an LPE. A DEDICATED dir so the planted symlinks below cannot
+## --- taint the branch/wrap assertions above.
+harden_dir="${work}/harden"
+mkdir --parents -- "${harden_dir}"
+
+## (a) WRITE primitive: a pre-planted SYMLINK at <shot>.status must NOT be followed -- root's `>` would
+## otherwise clobber the symlink's target (a root-owned file). The guard skips the stamp; target intact.
+victim="${work}/victim-root-file"
+printf '%s\n' 'ORIGINAL-ROOT-CONTENT' > "${victim}"
+printf '%s' 'PNG' > "${harden_dir}/10-good.png"
+ln --symbolic -- "${victim}" "${harden_dir}/10-good.png.status"
+content_gate_run "${golden_dir}" "${harden_dir}" >/dev/null
+check "a symlinked .status is NOT followed -- the symlink target is not clobbered" \
+   "$(cat -- "${victim}")" 'ORIGINAL-ROOT-CONTENT'
+check "a symlinked .status is left as a symlink (stamp skipped, not written through)" \
+   "$([ -L "${harden_dir}/10-good.png.status" ] && printf '%s' yes || printf '%s' no)" 'yes'
+
+## (b) READ primitive: a SYMLINK shot is skipped entirely (not OCR-read, not stamped) -- so TEST_USER
+## cannot aim root's OCR read at a file it cannot itself open.
+ln --symbolic -- "${victim}" "${harden_dir}/20-symlinkshot.png"
+content_gate_run "${golden_dir}" "${harden_dir}" >/dev/null
+check "a symlinked shot is skipped -- no .status stamped for it" \
+   "$([ -e "${harden_dir}/20-symlinkshot.png.status" ] && printf '%s' bad || printf '%s' no)" 'no'
+
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ] || { printf '%s\n' "FAILED" >&2; exit 1; }
 printf '%s\n' "OK"
