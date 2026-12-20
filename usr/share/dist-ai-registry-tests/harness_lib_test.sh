@@ -171,13 +171,14 @@ fi
 
 ## 6. LABEL INJECTION: a verdict label carrying ANY control char must not forge an extra timing
 ## row OR rewrite the roll-up display -- one verdict is exactly one clean single-line record with
-## a control-free label. CANARY: the pre-fix harness folded only \n\r\t, so an embedded
-## '<newline><digits><tab><name>' forged a second row AND an embedded ESC/CSI (\e[2K\e[1G) survived
-## to clear + reposition the roll-up line, making a case that never ran appear.
+## a control-free label. CANARY: (a) a pre-fix harness folded only \n\r\t, so an embedded
+## '<newline><digits><tab><name>' forged a second row AND an embedded ESC/CSI (\e[2K\e[1G) survived;
+## (b) folding only [[:cntrl:]] under the C locale still let a VALID-UTF-8 C1 CSI (0xC2 0x9B == U+009B)
+## survive (it is two non-cntrl bytes to a byte-wise match) to clear + reposition the roll-up line.
 ct6="${work}/ct6"
-## Exercise record split (newline), field split (tab), line rewrite (CR), and cursor control
-## (ESC + CSI: \e[2K clear-line, \e[1G column-1).
-label6=$'real\e[2K\e[1G\r999999999\tforged\nmore'
+## Exercise record split (newline), field split (tab), line rewrite (CR), ESC-CSI (\e[2K clear-line,
+## \e[1G column-1), AND the C1-introducer CSI as its UTF-8 encoding (0xC2 0x9B 2K / 0xC2 0x9B 1G).
+label6=$'real\e[2K\e[1G\xc2\x9b2K\xc2\x9b1G\r999999999\tforged\nmore'
 ## Subshell (not a brace group) so the exported DAI_CASE_TIMES stays isolated from this test shell.
 (
    # shellcheck disable=SC2030,SC2031  ## intentional per-subshell scoping; code varies with order
@@ -201,14 +202,26 @@ if [ -r "${ct6}" ]; then
          ctl6=0
          ;;
    esac
+   ## A VALID-UTF-8 C1 control (0xC2 0x9B == U+009B CSI) is TWO non-cntrl bytes to the byte-wise
+   ## C-locale [[:cntrl:]] above, so ctl6 cannot see it -- a C1-honouring terminal still renders it as
+   ## CSI. Guard the field against the whole UTF-8-encoded C1 block (0xC2 0x80..0xC2 0x9F) directly.
+   case "${lbl6}" in
+      *$'\xc2'[$'\x80'-$'\x9f']*)
+         c1b6=1
+         ;;
+      *)
+         c1b6=0
+         ;;
+   esac
    ## Field count MUST be exactly 2 ('<us>\t<label>'). A surviving TAB in the label splits off a 3rd
    ## field -- which the control-char check on field 2 ALONE cannot see (the tab becomes the field
    ## SEPARATOR, not a byte inside field 2). This guards the tab-fold specifically.
    nf6="$( awk -F'\t' 'NR==1 {print NF}' "${ct6}" )"
-   if [ "${n6}" -eq 1 ] && [ "${nf6}" -eq 2 ] && [ "${us6}" != '999999999' ] && [ "${ctl6}" -eq 0 ]; then
-      ok "label control chars (newline/tab/CR/ESC+CSI) folded -> one clean 2-field record, no forged row or display"
+   if [ "${n6}" -eq 1 ] && [ "${nf6}" -eq 2 ] && [ "${us6}" != '999999999' ] \
+      && [ "${ctl6}" -eq 0 ] && [ "${c1b6}" -eq 0 ]; then
+      ok "label control chars (newline/tab/CR/ESC-CSI/UTF-8-C1-CSI) folded -> one clean 2-field record, no forged row or display"
    else
-      no "label injection produced ${n6} row(s), ${nf6} field(s), us='${us6}', ctl=${ctl6}"
+      no "label injection produced ${n6} row(s), ${nf6} field(s), us='${us6}', ctl=${ctl6}, c1=${c1b6}"
    fi
 else
    no "DAI_CASE_TIMES sink not written for the injection case"

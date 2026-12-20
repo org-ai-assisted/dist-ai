@@ -63,12 +63,21 @@ _harness_time_case() {
       ## The sink is a 2-field '<us>\t<label>\n' schema; fold EVERY control char in the label to a
       ## space so one verdict is always exactly one clean single-line record AND no label can forge
       ## the roll-up DISPLAY: newline splits the record, tab splits the field, a carriage return
-      ## rewrites the line, and ESC-introduced CSI (e.g. \e[2K \e[1G) clears + repositions it -- all
-      ## making a case that never ran appear. [[:cntrl:]] folds the whole control class (C0 + DEL,
-      ## and C1 off the C locale), not just \n\r\t. The label is a check_eq comparison value, so it
-      ## can carry control bytes straight from the DATA under test -- the reason this sink is cleaned.
+      ## rewrites the line, and CSI (ESC [ ..., or the C1 introducer U+009B, e.g. \e[2K \e[1G) clears +
+      ## repositions it -- all making a case that never ran appear. The label is a check_eq comparison
+      ## value, so it can carry control bytes straight from the DATA under test -- why this is cleaned.
       safe_label="${1:-}"
+      ## (1) C0 + DEL. Under the harness's C locale [[:cntrl:]] matches by BYTE, covering only
+      ## 0x00-0x1F + 0x7F -- NOT C1, so a VALID-UTF-8 C1 control survives as its two bytes.
       safe_label="${safe_label//[[:cntrl:]]/ }"
+      ## (2) The UTF-8-encoded C1 block U+0080..U+009F == 0xC2 0x80..0xC2 0x9F (incl. U+009B CSI): a
+      ## C1-honouring UTF-8 terminal decodes 0xC2 0x9B as CSI and renders an \e[2K/\e[1G-equivalent
+      ## erase+reposition -- the same forgery (1) misses under C. 0xC2 is only ever the 2-byte lead for
+      ## U+0080..U+00BF (never a UTF-8 continuation byte) and no printable encodes as 0xC2 0x8X/0x9X, so
+      ## this folds exactly the C1 block and cannot corrupt other characters -- unlike folding raw
+      ## 0x80-0x9F, which ARE UTF-8 continuation bytes. Under a UTF-8 locale (1) already caught it and
+      ## this is a harmless no-op.
+      safe_label="${safe_label//$'\xc2'[$'\x80'-$'\x9f']/ }"
       ## Best-effort: timing is instrumentation (a pure no-op when unset), so an unwritable or
       ## relative-after-a-cd DAI_CASE_TIMES stays a no-op rather than noise. Silence the write
       ## error (it would otherwise repeat once per verdict into the suite log) and '|| true' so
