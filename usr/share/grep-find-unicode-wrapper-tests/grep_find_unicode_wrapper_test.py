@@ -471,6 +471,10 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
                             env_extra=color_env)
             check('P:sgr-name-exit', sproc.returncode == 0,
                   'exit %d' % sproc.returncode)
+            check('P:sgr-name-listed', sproc.stdout.strip() != b'',
+                  'SGR-named match not listed (a wrapper that DROPS the whole '
+                  'record would pass -safe on empty stdout): %r'
+                  % sproc.stdout[:96])
             check('P:sgr-name-safe', not output_violations(sproc.stdout),
                   'SGR escape in a filename leaked to stdout under a colour '
                   'terminal (bare stcat?): %r' % sproc.stdout[:96])
@@ -485,10 +489,17 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
             check('P:stderr-sgr-exit2', eproc.returncode == 2,
                   'nonexistent SGR-named operand: want exit 2, got %d'
                   % eproc.returncode)
+            ## Prove grep's OWN diagnostic (which names the operand) SURVIVED,
+            ## sanitized -- not merely that stderr is non-empty (the wrapper also
+            ## emits its own fixed ASCII error, which would satisfy a non-empty
+            ## check even if grep's hostile diagnostic were dropped or leaked raw
+            ## to stdout). The ESC (0x1b) of 'no\x1b[31mpe' must become '_', i.e.
+            ## the sanitized name 'no_[31mpe' appears and no raw ESC/control does.
             check('P:stderr-sgr-safe',
-                  eproc.stderr != b'' and not output_violations(eproc.stderr),
-                  'grep stderr for an SGR-named missing operand must be present '
-                  'and sanitized (no raw ESC/control): %r' % eproc.stderr[:120])
+                  b'no_[31mpe' in eproc.stderr
+                  and not output_violations(eproc.stderr),
+                  'grep stderr must carry the SANITIZED hostile operand name '
+                  '(no_[31mpe) and no raw ESC/control: %r' % eproc.stderr[:160])
 
             ## A filename with an EMBEDDED NEWLINE: detection (exit 0) must still
             ## hold. Its printed path necessarily splits across output lines -- an
@@ -1218,33 +1229,53 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
                 ## a world-exec bit (bandit B103).
                 os.chmod(path, 0o700)
 
-            def _run_crippled(include_stcat, stcat_code, sort_code):
-                ## PATH holds ONLY grep + sort + cat (+ optionally stcat). A
-                ## *_code of None symlinks the real binary; an int installs a
-                ## fake exiting that code; include_stcat=False omits stcat
-                ## entirely (absent -> command-not-found 127 in the pipe). 'cat'
-                ## is present solely so a fake can drain its stdin. Runs on a
-                ## one-byte-dirty file; PYTHONPATH (from tool_env) still lets a
-                ## real stcat import stdisplay. Returns the wrapper proc.
+            def _run_crippled(include_stcat=True, stcat_code=None,
+                              sort_code=None, include_sort=True, many=False):
+                ## PATH holds grep + cat (+ sort unless include_sort=False)
+                ## (+ optionally stcat). A *_code of None symlinks the real
+                ## binary; an int installs a fake exiting that code;
+                ## include_stcat / include_sort=False omits that binary entirely
+                ## (absent -> command-not-found 127 in the pipe). 'cat' is present
+                ## solely so a fake can drain its stdin. many=False scans a single
+                ## one-byte-dirty file; many=True scans a >64 KiB match list via
+                ## -r so the output exceeds the pipe buffer (needed to make an
+                ## ABSENT sort SIGPIPE-kill grep). PYTHONPATH (from tool_env) still
+                ## lets a real stcat import stdisplay. Returns the wrapper proc.
                 tmp = tempfile.mkdtemp()
                 try:
-                    with open(os.path.join(tmp, 'dirty.txt'), 'wb') as handle:
-                        handle.write(b'bad \x80 byte\n')
                     bindir = os.path.join(tmp, 'bin')
                     os.mkdir(bindir)
                     os.symlink(real_grep, os.path.join(bindir, 'grep'))
                     os.symlink(real_cat, os.path.join(bindir, 'cat'))
-                    if sort_code is None:
-                        os.symlink(real_sort, os.path.join(bindir, 'sort'))
-                    else:
-                        _fake_bin(os.path.join(bindir, 'sort'), sort_code)
+                    if include_sort:
+                        if sort_code is None:
+                            os.symlink(real_sort, os.path.join(bindir, 'sort'))
+                        else:
+                            _fake_bin(os.path.join(bindir, 'sort'), sort_code)
                     if include_stcat:
                         if stcat_code is None:
                             os.symlink(real_stcat, os.path.join(bindir, 'stcat'))
                         else:
                             _fake_bin(os.path.join(bindir, 'stcat'), stcat_code)
-                    return _invoke([tool_path(), '--', 'dirty.txt'], cwd=tmp,
-                                   env_extra={'PATH': bindir})
+                    if many:
+                        corpus = os.path.join(tmp, 'corpus')
+                        os.makedirs(corpus)
+                        pad = 'y' * 48
+                        total = 0
+                        n = 0
+                        while total < 160 * 1024:  # over the 64 KiB pipe buffer
+                            fp = os.path.join(corpus,
+                                              'd_%05d_%s.txt' % (n, pad))
+                            with open(fp, 'wb') as handle:
+                                handle.write(b'x \x80 y\n')
+                            total += len(fp.encode()) + 1
+                            n += 1
+                        argv = [tool_path(), '-r', corpus]
+                    else:
+                        with open(os.path.join(tmp, 'dirty.txt'), 'wb') as handle:
+                            handle.write(b'bad \x80 byte\n')
+                        argv = [tool_path(), '--', 'dirty.txt']
+                    return _invoke(argv, cwd=tmp, env_extra={'PATH': bindir})
                 finally:
                     shutil.rmtree(tmp, ignore_errors=True)
 
@@ -1274,6 +1305,17 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
                   'dirty file, all real deps on a bare PATH: want exit 0 '
                   '(match), got %d stderr=%r'
                   % (zok.returncode, zok.stderr[:160]))
+            ## (d) sort ABSENT entirely, with a >64 KiB match list: the missing
+            ## sort closes grep's stdout, SIGPIPE-killing grep (status 141). The
+            ## fail-closed check must run BEFORE check_grep_status (which would
+            ## 'exit 141' on grep's status), normalising it to exit 2. A single
+            ## small match fits the pipe buffer (grep exits 0, no SIGPIPE) and
+            ## would pass even the buggy order, so force the large corpus.
+            zd = _run_crippled(include_sort=False, many=True)
+            check('Z:sort-absent-sigpipe-exit2', zd.returncode == 2,
+                  'large -r scan, sort absent (grep SIGPIPE 141): want exit 2 '
+                  '(the fail-closed check must precede check_grep_status), got '
+                  '%d' % zd.returncode)
 
     ## [F] fuzz: random byte files vs an independent byte-level oracle. The exit
     ## code must agree exactly (0 iff a non-clean byte is present), and the
