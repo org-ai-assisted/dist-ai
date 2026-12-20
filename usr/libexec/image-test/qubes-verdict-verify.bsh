@@ -35,10 +35,19 @@ QUBES_VERDICT_SENTINEL="${QUBES_VERDICT_SENTINEL:-QUBES_BOOTTEST_VERDICT}"
 
 ## The HOST's OWN allowlist of units expected to fail in this standalone --network none environment.
 ## The failed_units verdict field is checked against THIS (the host's independent policy) rather than
-## trusting systemcheck's exit -- the whole point of host-side per-unit verification. Single source:
-## reuse the ingest list when the runner sourced it (qubes-template-ingest.bsh set it), so the two
-## cannot drift; the literal fallback is kept identical for a standalone qubes_verdict_verify call.
-QUBES_VERDICT_IGNORE_UNITS="${QUBES_VERDICT_IGNORE_UNITS:-${QUBES_INGEST_VERDICT_IGNORE_UNITS:-var-cache.mount var-log.mount var-tmp.mount tor@default.service}}"
+## trusting systemcheck's exit -- the whole point of host-side per-unit verification. Entries are GLOB
+## PATTERNS (matched by the per-unit gate below), so a templated unit whose instance varies by device
+## -- e.g. qubes-input-sender-tablet@event3.service, where @eventN depends on the guest's input-device
+## enumeration -- is matched by its family pattern, not a brittle exact string.
+## Two parts:
+##   - the ingest's systemcheck --ignore-failed-unit set (inherited when the runner sourced
+##     qubes-template-ingest.bsh, so the shared units -- the /var bind mounts + tor -- cannot drift;
+##     the literal fallback is kept identical for a standalone qubes_verdict_verify call);
+##   - PLUS the Qubes AppVM-integration families that cannot run in a standalone non-Qubes boot (no
+##     dom0 / qrexec / gui-agent backend): the input-proxy senders and the sdwdate-gui qrexec proxy.
+##     systemcheck does NOT gate on these (it returns 0), so they belong to the HOST gate ONLY -- do
+##     not add them to the ingest's --ignore-failed-unit list (globs are not valid there).
+QUBES_VERDICT_IGNORE_UNITS="${QUBES_VERDICT_IGNORE_UNITS:-${QUBES_INGEST_VERDICT_IGNORE_UNITS:-var-cache.mount var-log.mount var-tmp.mount tor@default.service} qubes-input-sender-*.service sdwdate-gui-qubes-proxy-helper.service}"
 
 ## Strip ANSI SGR escapes (systemcheck colorizes its output) and TRANSLATE carriage returns to
 ## newlines: a real serial console writes CRLF (ONLCR), so a trailing CR would otherwise stick to the
@@ -154,18 +163,30 @@ qubes_verdict_verify() {
       printf '%s\n' "FAIL: verdict sentinel has no failed_units field (malformed) -- failing closed"
       rc=1
    else
-      local bad="" unit
+      local bad="" unit pat ok
+      local -   ## save+auto-restore shell opts (set -f) on return (bash 4.4+)
+      ## set -f so neither the comma-split unit words nor the space-split glob patterns undergo
+      ## PATHNAME expansion against the cwd during word-splitting; the case statement below still
+      ## matches ${pat} AS A GLOB (case-pattern matching is unaffected by set -f). fu is
+      ## comma-separated; the allowlist is space-separated.
+      set -f
       local IFS=,
       for unit in ${fu}; do
+         ok=0
          ## allowlisted (expected to fail standalone) -> skip; anything else collects into ${bad}.
-         case " ${QUBES_VERDICT_IGNORE_UNITS} " in
-            *" ${unit} "*)
-               continue
-               ;;
-         esac
-         bad="${bad} ${unit}"
+         IFS=' '
+         for pat in ${QUBES_VERDICT_IGNORE_UNITS}; do
+            ## ${pat} is a glob pattern ON PURPOSE (templated @eventN units) -- do NOT quote it.
+            # shellcheck disable=SC2254
+            case "${unit}" in
+               ${pat})
+                  ok=1
+                  break
+                  ;;
+            esac
+         done
+         [ "${ok}" = 1 ] || bad="${bad} ${unit}"
       done
-      unset IFS
       if [ -n "${bad}" ]; then
          printf '%s\n' "FAIL: failed systemd unit(s) not in the host allowlist:${bad} (reported: ${fu})"
          rc=1

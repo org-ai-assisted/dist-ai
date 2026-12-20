@@ -196,6 +196,25 @@ make_serial "${FUMIX}" 'systemcheck=0 remount_secure=ok failed_units=tor@default
 rc=0; qubes_verdict_verify "${FUMIX}" >/dev/null 2>&1 || rc=$?
 assert "verify: a mixed allowlisted+rogue failed set -> rc 1" test "${rc}" = 1
 
+## GLOB allowlist (#31, real-boot finding): the Qubes AppVM-integration families cannot run in a
+## standalone non-Qubes boot. A TEMPLATED unit whose instance varies by device
+## (qubes-input-sender-tablet@event3.service, @eventN device-dependent) must match the family glob
+## qubes-input-sender-*.service, not a brittle exact string.
+FUGLOB="${work}/fu-glob.log"
+make_serial "${FUGLOB}" 'systemcheck=0 remount_secure=ok failed_units=qubes-input-sender-tablet@event3.service'
+assert "verify: a templated input-sender@eventN unit matches the family glob -> rc 0" \
+   qubes_verdict_verify "${FUGLOB}"
+## the EXACT failed set observed on the real OVH kicksecure-18 boot must now pass (regression).
+FUREAL="${work}/fu-real.log"
+make_serial "${FUREAL}" 'systemcheck=0 remount_secure=ok failed_units=qubes-input-sender-tablet@event3.service,sdwdate-gui-qubes-proxy-helper.service'
+assert "verify: the real-boot Qubes-integration failed set is host-allowlisted -> rc 0" \
+   qubes_verdict_verify "${FUREAL}"
+## the glob must NOT over-match: a non-Qubes rogue unit beside an allowlisted-glob one still FAILS.
+FUGLOBBAD="${work}/fu-glob-bad.log"
+make_serial "${FUGLOBBAD}" 'systemcheck=0 remount_secure=ok failed_units=qubes-input-sender-tablet@event3.service,rogue.service'
+rc=0; qubes_verdict_verify "${FUGLOBBAD}" >/dev/null 2>&1 || rc=$?
+assert "verify: a glob entry does not swallow a sibling rogue unit -> rc 1" test "${rc}" = 1
+
 ## a MALFORMED sentinel with NO failed_units field fails CLOSED (ingest + verify ship in lockstep).
 FUMISSING="${work}/fu-missing.log"
 make_serial "${FUMISSING}" 'systemcheck=0 remount_secure=ok'
