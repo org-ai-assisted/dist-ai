@@ -707,11 +707,25 @@ class TestReadJournalBoundedPropagatesError(SystemcheckTestBase):
     def test_clean_read_returns_zero(self) -> None:
         self.assertEqual(self._read_rc("printf 'journal line\\n'"), 'RC=0')
 
-    def test_head_close_sigpipe_stays_quiet(self) -> None:
-        ## Reader far exceeds the cap -> head closes the pipe and SIGPIPEs the
-        ## reader (141). The normal large-journal path, NOT an error: must return 0,
-        ## else every busy host warns.
+    def test_cap_hit_coreutil_sigpipe_stays_quiet(self) -> None:
+        ## A reader killed by SIGPIPE at the cap (coreutils, exit 141) is the normal
+        ## large-journal path, NOT an error: must return 0.
         self.assertEqual(self._read_rc("yes 'journal line'", max_lines='5'), 'RC=0')
+
+    def test_cap_hit_python_like_exit1_stays_quiet(self) -> None:
+        ## The REAL reader is the Python privleap client with SIGPIPE=SIG_IGN, so a
+        ## closed pipe at the cap exits 1 (BrokenPipeError), NOT 141 -- the same code
+        ## a genuine failure uses. A busy host hits this every run, so it MUST stay
+        ## quiet (recognised by the output filling the cap), else check_services.bsh
+        ## false-warns "Could not read the journal". Fails on an exit-code-only fix.
+        body = "trap '' PIPE ; while printf 'journal line\\n'; do : ; done ; exit 1"
+        self.assertEqual(self._read_rc(body, max_lines='5'), 'RC=0')
+
+    def test_short_read_failure_propagates(self) -> None:
+        ## A reader that fails BEFORE filling the cap (output below the cap, non-zero
+        ## exit) is a genuine failure -> propagate, never tolerated as a cap-hit.
+        self.assertEqual(self._read_rc("printf 'a\\nb\\n' ; exit 3", max_lines='10000'),
+                         'RC=3')
 
 
 class TestCheckCriticalLogsTruncationSurfaced(SystemcheckTestBase):
