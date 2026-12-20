@@ -189,6 +189,25 @@ class TestEmitFailurePreservesClassification(LogCheckerHardeningBase):
     clean scan. The timeout classification must run BEFORE the emit's status decides
     the return."""
 
+    def _rjb_rc(self, proc) -> int:
+        """The single RJB_RC value the scenario body printed, having PROVEN the body
+        ran to completion. The harness runs errexit-on and _run_capture does NOT raise
+        on a non-zero body (only on timeout), so an abort before the final `printf
+        RJB_RC=...` leaves empty stdout -- a bare assertIn/assertNotIn would then pass
+        VACUOUSLY. Require returncode 0 and exactly one numeric RJB_RC line, so an
+        aborted (or never-run) body fails loudly instead of satisfying the assertion."""
+        self.assertEqual(
+            proc.returncode, 0,
+            f'scenario body must run to completion (reach the RJB_RC printf):\n'
+            f'{proc.stdout}\n{proc.stderr}')
+        values = [line.split('=', 1)[1] for line in proc.stdout.splitlines()
+                  if line.startswith('RJB_RC=')]
+        self.assertEqual(len(values), 1,
+                         f'exactly one RJB_RC line expected:\n{proc.stdout}')
+        self.assertRegex(values[0], r'^[0-9]+$',
+                         f'RJB_RC must be numeric, got {values[0]!r}:\n{proc.stdout}')
+        return int(values[0])
+
     def test_timeout_survives_emit_enospc(self) -> None:
         stubdir = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, stubdir, ignore_errors=True)
@@ -218,10 +237,11 @@ class TestEmitFailurePreservesClassification(LogCheckerHardeningBase):
             + 'printf "RJB_RC=%s\\n" "${rc}"\n'
         )
         proc = self._run(body, ['/usr/share/qubes'])
-        self.assertIn('RJB_RC=124', proc.stdout.splitlines(),
-                      f'a reader timeout (124) must survive a coincident stdout-emit '
-                      f'ENOSPC, not be masked to head exit 1 (which last_boot tolerates '
-                      f'as absent logs -> false clean scan):\n{proc.stdout}\n{proc.stderr}')
+        self.assertEqual(
+            self._rjb_rc(proc), 124,
+            f'a reader timeout (124) must survive a coincident stdout-emit '
+            f'ENOSPC, not be masked to head exit 1 (which last_boot tolerates '
+            f'as absent logs -> false clean scan):\n{proc.stdout}\n{proc.stderr}')
 
     def test_truncation_with_emit_enospc_surfaces(self) -> None:
         stubdir = tempfile.mkdtemp()
@@ -249,10 +269,11 @@ class TestEmitFailurePreservesClassification(LogCheckerHardeningBase):
             + 'printf "RJB_RC=%s\\n" "${rc}"\n'
         )
         proc = self._run(body, ['/usr/share/qubes'])
-        self.assertNotIn('RJB_RC=0', proc.stdout.splitlines(),
-                         f'a cap truncation whose capped emit also failed (ENOSPC) must '
-                         f'return non-zero, not a bare 0 that masks the dropped pre-cap '
-                         f'lines into a "raise the cap" report:\n{proc.stdout}\n{proc.stderr}')
+        self.assertNotEqual(
+            self._rjb_rc(proc), 0,
+            f'a cap truncation whose capped emit also failed (ENOSPC) must '
+            f'return non-zero, not a bare 0 that masks the dropped pre-cap '
+            f'lines into a "raise the cap" report:\n{proc.stdout}\n{proc.stderr}')
 
 
 if __name__ == '__main__':

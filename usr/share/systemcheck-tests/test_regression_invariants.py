@@ -22,6 +22,7 @@ from systemcheck_testlib import (
     SystemcheckTestBase,
     launcher_path,
     read,
+    run_sourced,
 )
 
 ## Shell-quote a Python string for safe interpolation into a bash harness.
@@ -45,17 +46,46 @@ class TestRegressionInvariants(SystemcheckTestBase):
         ## shellopts_with_xtrace_out and prints NOTHING to stdout, so forwarding
         ## xtrace to the confined re-exec via `env
         ## SHELLOPTS="$(shellopts_with_xtrace)"` captures the empty string and the
-        ## child never re-enables xtrace. The launcher must call the function,
-        ## then read the global.
+        ## child never re-enables xtrace. The launcher must CALL the function, then
+        ## forward the global.
         src = read(launcher_path())
+        ## Scan EXECUTABLE lines only: a comment-only mention of the global, or the
+        ## call dropped while a stray reference lingers, must NOT satisfy the check.
+        noncomment = '\n'.join(
+            line for line in src.split('\n') if not line.lstrip().startswith('#'))
         self.assertNotIn(
             '$(shellopts_with_xtrace)', src,
             'xtrace forwarding must not command-substitute shellopts_with_xtrace '
             '(it prints nothing); call it, then read ${shellopts_with_xtrace_out}.')
+        self.assertRegex(
+            noncomment, r'(?m)^[ \t]*shellopts_with_xtrace[ \t]*$',
+            'the launcher must CALL shellopts_with_xtrace (not merely reference the '
+            'global): the call sets shellopts_with_xtrace_out.')
         self.assertIn(
-            '${shellopts_with_xtrace_out}', src,
+            'SHELLOPTS="${shellopts_with_xtrace_out}"', noncomment,
             'the confined re-exec must forward SHELLOPTS from the '
-            'shellopts_with_xtrace_out global set by shellopts_with_xtrace.')
+            'shellopts_with_xtrace_out global on an executable line, not a comment.')
+        ## Executable proof of WHY: the helper assigns the global and prints NOTHING,
+        ## so a command substitution captures the empty string while the global
+        ## carries xtrace. Locks the helper contract the launcher relies on.
+        hs_root = os.environ.get('HELPER_SCRIPTS_PATH', '').strip() or '/'
+        xtrace_bsh = os.path.join(
+            hs_root, 'usr', 'libexec', 'helper-scripts', 'xtrace.bsh')
+        out = run_sourced(
+            [xtrace_bsh],
+            'cmdsub="$(shellopts_with_xtrace)"\n'
+            'shellopts_with_xtrace\n'
+            'printf "CMDSUB=[%s]\\nGLOBAL=[%s]\\n" '
+            '"${cmdsub}" "${shellopts_with_xtrace_out}"')
+        self.assertIn(
+            'CMDSUB=[]', out.split('\n'),
+            f'shellopts_with_xtrace must print nothing (a command substitution '
+            f'captures the empty string): {out!r}')
+        global_line = next(
+            (l for l in out.split('\n') if l.startswith('GLOBAL=[')), '')
+        self.assertIn(
+            'xtrace', global_line,
+            f'shellopts_with_xtrace must set the global with xtrace present: {out!r}')
 
     def test_no_ascii_arrow_breadcrumbs(self) -> None:
         """' -> ' renders as '-_' in the CLI (strip-markup neuters '>')."""
