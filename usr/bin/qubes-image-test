@@ -158,7 +158,7 @@ qit_rc_worst() {
 ## in practice). Keep the newest KEEP-1 EXISTING runs for ${name}; the caller then adds this run ->
 ## KEEP total. Default 3; override QUBES_IMAGE_TEST_KEEP_RUNS.
 qit_prune_old_runs() {
-   local work_root_arg="$1" name="$2" keep="${QUBES_IMAGE_TEST_KEEP_RUNS:-3}" d work_root
+   local work_root_arg="$1" name="$2" keep="${QUBES_IMAGE_TEST_KEEP_RUNS:-3}" d work_root run_mnts
    ## Nothing to prune before the first run creates work_root. Guard explicitly: a bare
    ## `find <missing>` exits non-zero and, with the runner's pipefail+errexit, would ABORT the whole
    ## run (fresh --work-dir) before it ever creates the dir.
@@ -186,27 +186,29 @@ qit_prune_old_runs() {
    "${FIND:-find}" "${work_root}" -mindepth 1 -maxdepth 1 -type d -name "${name}.*" \
       -printf '%T@ %p\0' 2>/dev/null \
       | sort -z -rn | tail -z -n +"${keep}" | cut -z -d' ' -f2- | while IFS= read -r -d '' d; do
-      ## Never prune a LIVE run. Its runner holds an exclusive flock on ${d}/.active for the WHOLE
-      ## run lifetime (RPM extract -> ingest bind-mounts -> boot -> verify -> publish), so a single
-      ## non-blocking lock that FAILS means a live run owns the dir -> skip it. A finished or crashed
-      ## run's lock is already released (the kernel drops it on process exit), so its dir is prunable.
-      ## One lifetime-scoped check replaces phase-specific mount/qcow2 probes: no mountinfo-escape
-      ## handling (field 4/5 octal-escape space/tab/newline/backslash), and no lifecycle WINDOW (an
-      ## extracting or post-shutdown run) where a live run looks idle. [ -e ] first so flock cannot
-      ## CREATE .active inside a dir that is about to be deleted.
-      if [ -e "${d}/.active" ] \
-         && ! "${FLOCK:-flock}" --nonblock --exclusive "${d}/.active" -c true 2>/dev/null; then
-         continue
-      fi
+      ## Delete ONLY a dir that HAS .active AND whose lock is FREE. A MISSING .active means a run dir
+      ## mid-creation (mkdir precedes the lock by a tiny window) OR one that crashed before locking --
+      ## never delete it, else a KEEP=1 prune races a just-created run dir and nukes it. A lock that
+      ## is HELD means a LIVE run owns the dir for its WHOLE lifetime (RPM extract -> ingest bind-mounts
+      ## -> boot -> verify -> publish) -- skip. A finished/crashed-after-lock run's lock is already
+      ## released (kernel drops it on process exit), so its dir is the only thing we reclaim. This one
+      ## lifetime lock replaces phase-specific mount/qcow2 probes (no mountinfo-escape handling, no
+      ## lifecycle window where a live run looks idle).
+      [ -e "${d}/.active" ] || continue
+      "${FLOCK:-flock}" --nonblock --exclusive "${d}/.active" -c true 2>/dev/null || continue
       ## A runner SIGKILLed/OOM-ed mid-ingest frees its .active lock (kernel drops the fd) but leaves
       ## its bind-mounts UP (no EXIT-trap teardown ran). --one-file-system spares a DIFFERENT-device
       ## bind (/dev,/proc,/sys,/run) but NOT a SAME-device one -- the Debian mirror shares the
       ## work-dir fs, so safe-rm would descend into it and unlink the mirror SOURCE. Refuse to delete
       ## a dir that still has any mount at or under it; leave the wedged mount for teardown/a human.
       ## findmnt lists DECODED targets (a raw mountinfo scan mis-reads octal-escaped space/tab/newline).
-      ## Substring-match the captured list with case (no quiet-grep-on-a-pipe): a target containing
-      ## "${d}/" is a mount AT or under the dir. Quoting keeps "${d}/" a literal in the glob pattern.
-      case "$("${FINDMNT:-findmnt}" --noheadings --list --output TARGET 2>/dev/null)" in
+      ## FAIL CLOSED: if findmnt itself errors we cannot confirm the dir is unmounted -> skip it,
+      ## never fall through to safe-rm. Substring-match with case (no quiet-grep-on-a-pipe): a target
+      ## containing "${d}/" is a mount AT or under the dir; quoting keeps "${d}/" a literal pattern.
+      if ! run_mnts="$("${FINDMNT:-findmnt}" --noheadings --list --output TARGET 2>/dev/null)"; then
+         continue
+      fi
+      case "${run_mnts}" in
          *"${d}/"*)
             continue
             ;;
@@ -613,6 +615,16 @@ main() {
    ## own (not a symlink) before the chmod o+x below.
    safe-rm --recursive --force -- "${run_dir}"
    mkdir --parents -- "${run_dir}"
+   ## Hold an exclusive lock on this run's .active for the WHOLE process lifetime, acquired IMMEDIATELY
+   ## after mkdir (before any further setup) so a concurrent runner's qit_prune_old_runs cannot catch
+   ## this dir in a no-.active window. That prune tells a live run from a finished one by a single
+   ## non-blocking flock on this file, so a run is NEVER pruned while any phase (ingest bind-mounts,
+   ## boot, verify, publish) is in flight -- and a crashed run frees the lock automatically when the
+   ## kernel drops its fd (no stale-lock cleanup). run_dir carries $$, so this acquire cannot contend
+   ## with another live runner; the die guards only a $$-recurrence against a not-yet-reaped predecessor.
+   exec {qit_run_lock_fd}>"${run_dir}/.active"
+   "${FLOCK:-flock}" --nonblock --exclusive "${qit_run_lock_fd}" \
+      || die "${SETUP_RC}" "run dir .active already locked: '${run_dir}'"
    ## The unprivileged VM account must TRAVERSE work_root + run_dir to open --disk (${out}) and its
    ## chowned shot dir at boot. Under a hardened root umask these are created 0700, blocking that
    ## account (a different uid). Grant o+x (traverse) but NOT o+w: the dirs stay non-writable by the
@@ -620,15 +632,6 @@ main() {
    ## TOCTOU the finalize step guards). This is deliberately NOT a recursive chown, which WOULD
    ## reopen that LPE. o+x is idempotent (harmless when the umask already left them world-traversable).
    chmod o+x -- "${work_root}" "${run_dir}"
-   ## Hold an exclusive lock on this run's .active for the WHOLE process lifetime. A CONCURRENT
-   ## runner's qit_prune_old_runs tells a live run from a finished one by a single non-blocking flock
-   ## on this file, so a run is NEVER pruned while any phase (ingest bind-mounts, boot, verify,
-   ## publish) is in flight -- and a crashed run frees the lock automatically when the kernel drops
-   ## its fd (no stale-lock cleanup). run_dir carries $$, so this acquire cannot contend with another
-   ## live runner; the die guards only a $$-recurrence against a not-yet-reaped predecessor.
-   exec {qit_run_lock_fd}>"${run_dir}/.active"
-   "${FLOCK:-flock}" --nonblock --exclusive "${qit_run_lock_fd}" \
-      || die "${SETUP_RC}" "run dir .active already locked: '${run_dir}'"
 
    ## 1. INGEST (root): RPM -> standalone qcow2 owned by TEST_USER.
    qit_ingest "${rpm}" "${firmware}" "${mirror}" "${suite}" "${run_dir}/ingest" "${out}" "${test_user}"

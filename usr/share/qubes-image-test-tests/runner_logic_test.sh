@@ -222,13 +222,21 @@ assert "confirm_domain_stopped: a FAILED domstate query -> non-zero (fail-closed
 pr_root="${work}/prune"
 nm="qubes-pruneflavor-18-bios"
 other="qubes-otherflavor-18-bios"
+## A finished/crashed run always leaves a now-UNLOCKED .active (created at run start, the lock freed
+## when the kernel drops the fd on exit). prune reclaims a dir ONLY when .active is present AND its
+## lock is free; a dir with NO .active is mid-creation (pre-lock) and is SKIPPED, so a concurrent
+## KEEP=1 prune cannot race-delete a just-created run dir. Every prunable fixture must model that.
+mk_run() {
+   mkdir --parents -- "$1"
+   true > "$1/.active"
+   ## set the dir mtime LAST: creating .active inside it bumps the dir mtime to now, and retention
+   ## sorts candidates by dir mtime -- so the intended ${2} date must be stamped after the .active.
+   touch -d "$2" -- "$1"
+}
 for i in 1 2 3 4; do
-   mkdir --parents -- "${pr_root}/${nm}.${i}"
-   touch -d "2026-01-0${i}T00:00:00" -- "${pr_root}/${nm}.${i}"
+   mk_run "${pr_root}/${nm}.${i}" "2026-01-0${i}T00:00:00"
 done
-mkdir --parents -- "${pr_root}/${other}.9"
-touch -d "2026-01-01T00:00:00" -- "${pr_root}/${other}.9"
-## No .active file in these fixtures -> no run is "live" -> all are prunable.
+mk_run "${pr_root}/${other}.9" "2026-01-01T00:00:00"
 QUBES_IMAGE_TEST_KEEP_RUNS=2 qit_prune_old_runs "${pr_root}" "${nm}"
 assert "prune: keeps the newest KEEP-1 existing run (.4)" test -d "${pr_root}/${nm}.4"
 assert "prune: removes older run .1" test ! -d "${pr_root}/${nm}.1"
@@ -237,8 +245,7 @@ assert "prune: removes older run .3" test ! -d "${pr_root}/${nm}.3"
 assert "prune: leaves a DIFFERENT flavor+firmware untouched" test -d "${pr_root}/${other}.9"
 ## A non-numeric KEEP override falls back to the default 3 (retain newest 2), never deletes all.
 for i in 1 2 3 4; do
-   mkdir --parents -- "${pr_root}/${nm}.${i}"
-   touch -d "2026-02-0${i}T00:00:00" -- "${pr_root}/${nm}.${i}"
+   mk_run "${pr_root}/${nm}.${i}" "2026-02-0${i}T00:00:00"
 done
 QUBES_IMAGE_TEST_KEEP_RUNS=bogus qit_prune_old_runs "${pr_root}" "${nm}"
 assert "prune: bogus KEEP -> default 3, keeps newest 2 (.4)" test -d "${pr_root}/${nm}.4"
@@ -256,33 +263,50 @@ assert "prune: nonexistent work_root -> rc 0 (no errexit abort on a fresh --work
 ## concurrent run's files. The single lock check skips it in EVERY phase -- no qcow2/mount probing,
 ## no lifecycle window. Here the test shell holds the lock (a separate fd conflicts in-process).
 for i in 1 2 3; do
-   mkdir --parents -- "${pr_root}/${nm}.${i}"
-   touch -d "2026-03-0${i}T00:00:00" -- "${pr_root}/${nm}.${i}"
+   mk_run "${pr_root}/${nm}.${i}" "2026-03-0${i}T00:00:00"
 done
 exec {qit_test_lock}>"${pr_root}/${nm}.1/.active"
 flock --nonblock --exclusive "${qit_test_lock}"
 QUBES_IMAGE_TEST_KEEP_RUNS=1 qit_prune_old_runs "${pr_root}" "${nm}"
 assert "prune: a LIVE run (.active lock held) is NOT pruned, any phase" test -d "${pr_root}/${nm}.1"
-assert "prune: an idle dir beside it (.2, no held lock) IS pruned" test ! -d "${pr_root}/${nm}.2"
-assert "prune: an idle dir beside it (.3, no held lock) IS pruned" test ! -d "${pr_root}/${nm}.3"
+assert "prune: a finished dir beside it (.2, .active lock free) IS pruned" test ! -d "${pr_root}/${nm}.2"
+assert "prune: a finished dir beside it (.3, .active lock free) IS pruned" test ! -d "${pr_root}/${nm}.3"
 exec {qit_test_lock}>&-
 ## REGRESSION: a CRASHED run leaves a stale .active but holds no lock (the kernel dropped it on exit),
 ## so its dir MUST be reclaimable -- else a crash permanently wedges retention.
 pr_crash="${work}/prune-crash"
-mkdir --parents -- "${pr_crash}/${nm}.1" "${pr_crash}/${nm}.2"
-touch -d "2026-06-01T00:00:00" -- "${pr_crash}/${nm}.1"
-touch -d "2026-06-02T00:00:00" -- "${pr_crash}/${nm}.2"
-true > "${pr_crash}/${nm}.1/.active"
+mk_run "${pr_crash}/${nm}.1" "2026-06-01T00:00:00"
+mk_run "${pr_crash}/${nm}.2" "2026-06-02T00:00:00"
 QUBES_IMAGE_TEST_KEEP_RUNS=1 qit_prune_old_runs "${pr_crash}" "${nm}"
 assert "prune: a crashed run (stale .active, lock released) IS reclaimed (.1 pruned)" \
    test ! -d "${pr_crash}/${nm}.1"
+## REGRESSION (coderabbit #1052 :630): a run dir created but WITHOUT .active yet (the mkdir->lock
+## window, or a crash before the lock) must NOT be pruned -- a concurrent KEEP=1 prune would otherwise
+## race-delete a run dir still being set up. Skip any candidate lacking .active.
+pr_noact="${work}/prune-noactive"
+mkdir --parents -- "${pr_noact}/${nm}.1"
+touch -d "2026-06-20T00:00:00" -- "${pr_noact}/${nm}.1"
+mk_run "${pr_noact}/${nm}.2" "2026-06-21T00:00:00"
+QUBES_IMAGE_TEST_KEEP_RUNS=1 qit_prune_old_runs "${pr_noact}" "${nm}"
+assert "prune: a dir with NO .active (mid-creation/pre-lock) is NOT pruned (race guard)" \
+   test -d "${pr_noact}/${nm}.1"
+assert "prune: a finished dir WITH a free .active beside it IS pruned" test ! -d "${pr_noact}/${nm}.2"
+## REGRESSION (coderabbit #1052 :209): a FAILED findmnt probe must fail CLOSED (skip the dir), never
+## fall through to safe-rm -- a transient findmnt error must not delete a possibly-mounted dir.
+pr_fmfail="${work}/prune-findmnt-fail"
+mk_run "${pr_fmfail}/${nm}.1" "2026-06-25T00:00:00"
+mk_run "${pr_fmfail}/${nm}.2" "2026-06-26T00:00:00"
+printf '%s\n' '#!/bin/bash' 'exit 3' > "${rstub}/findmnt-fail"
+chmod +x "${rstub}/findmnt-fail"
+QUBES_IMAGE_TEST_KEEP_RUNS=1 FINDMNT="${rstub}/findmnt-fail" qit_prune_old_runs "${pr_fmfail}" "${nm}"
+assert "prune: a FAILED findmnt probe -> dir NOT pruned (fail closed)" \
+   test -d "${pr_fmfail}/${nm}.1"
 ## REGRESSION (grok): a run SIGKILLed mid-ingest frees its lock but leaves bind-mounts UP, and
 ## --one-file-system does NOT spare a SAME-device bind (the Debian mirror) -- safe-rm would unlink
 ## the mirror source. A dir with any mount at/under it MUST be skipped even when its lock is free.
 pr_wedge="${work}/prune-wedge"
-mkdir --parents -- "${pr_wedge}/${nm}.1" "${pr_wedge}/${nm}.2"
-touch -d "2026-06-10T00:00:00" -- "${pr_wedge}/${nm}.1"
-touch -d "2026-06-11T00:00:00" -- "${pr_wedge}/${nm}.2"
+mk_run "${pr_wedge}/${nm}.1" "2026-06-10T00:00:00"
+mk_run "${pr_wedge}/${nm}.2" "2026-06-11T00:00:00"
 cat > "${rstub}/findmnt-wedge1" <<EOF
 #!/bin/bash
 ## emulate a lingering ingest bind-mount under .1 only (decoded TARGET lines, as findmnt --list).
@@ -297,8 +321,7 @@ assert "prune: a dir with NO mount under it (.2) IS pruned" test ! -d "${pr_wedg
 ## `[ -ge 1 ]` -> "integer expression expected" -> || keep=1 -> tail -n +1 deletes all. Now bounded.
 pr_big="${work}/prune-big"
 for i in 1 2 3 4; do
-   mkdir --parents -- "${pr_big}/${nm}.${i}"
-   touch -d "2026-04-0${i}T00:00:00" -- "${pr_big}/${nm}.${i}"
+   mk_run "${pr_big}/${nm}.${i}" "2026-04-0${i}T00:00:00"
 done
 QUBES_IMAGE_TEST_KEEP_RUNS=9223372036854775808 qit_prune_old_runs "${pr_big}" "${nm}"
 assert "prune: absurd KEEP (>int64) -> default 3, keeps newest 2 (.4)" test -d "${pr_big}/${nm}.4"
@@ -309,8 +332,7 @@ assert "prune: absurd KEEP (>int64) -> did NOT delete all (.2 removed, not .4/.3
 pr_real="${work}/prune-real"
 pr_link="${work}/prune-link"
 for i in 1 2 3; do
-   mkdir --parents -- "${pr_real}/${nm}.${i}"
-   touch -d "2026-05-0${i}T00:00:00" -- "${pr_real}/${nm}.${i}"
+   mk_run "${pr_real}/${nm}.${i}" "2026-05-0${i}T00:00:00"
 done
 ln --symbolic -- "${pr_real}" "${pr_link}"
 QUBES_IMAGE_TEST_KEEP_RUNS=2 qit_prune_old_runs "${pr_link}" "${nm}"
@@ -320,8 +342,7 @@ assert "prune: symlink work-dir -> newest KEEP-1 kept (.3)" test -d "${pr_real}/
 ## boundary into a host source even if the active check is bypassed.
 pr_ofs="${work}/prune-ofs"
 for i in 1 2; do
-   mkdir --parents -- "${pr_ofs}/${nm}.${i}"
-   touch -d "2026-08-0${i}T00:00:00" -- "${pr_ofs}/${nm}.${i}"
+   mk_run "${pr_ofs}/${nm}.${i}" "2026-08-0${i}T00:00:00"
 done
 ofs_log="${work}/ofs.log"
 cat > "${rstub}/saferm-log" <<EOF
@@ -336,10 +357,8 @@ assert "prune: safe-rm invoked with the --one-file-system backstop" \
 ## pipeline), so it is actually removed -- the old newline-split truncated the path to a no-op.
 pr_nl="${work}/prune-nl"
 nl_dir="${nm}.1"$'\n'"INJECT"
-mkdir --parents -- "${pr_nl}/${nl_dir}"
-touch -d "2026-09-01T00:00:00" -- "${pr_nl}/${nl_dir}"
-mkdir --parents -- "${pr_nl}/${nm}.2"
-touch -d "2026-09-02T00:00:00" -- "${pr_nl}/${nm}.2"
+mk_run "${pr_nl}/${nl_dir}" "2026-09-01T00:00:00"
+mk_run "${pr_nl}/${nm}.2" "2026-09-02T00:00:00"
 QUBES_IMAGE_TEST_KEEP_RUNS=1 qit_prune_old_runs "${pr_nl}" "${nm}"
 assert "prune: newline-named run dir is removed as ONE path (not split to a no-op)" \
    test ! -d "${pr_nl}/${nl_dir}"
@@ -347,10 +366,8 @@ assert "prune: newline-named run dir is removed as ONE path (not split to a no-o
 ## name ends in a space would be mis-deleted as the trimmed path and the real dir leaked. IFS= fixes.
 pr_sp="${work}/prune-sp"
 sp_dir="${nm}.1 "
-mkdir --parents -- "${pr_sp}/${sp_dir}"
-touch -d "2026-10-01T00:00:00" -- "${pr_sp}/${sp_dir}"
-mkdir --parents -- "${pr_sp}/${nm}.2"
-touch -d "2026-10-02T00:00:00" -- "${pr_sp}/${nm}.2"
+mk_run "${pr_sp}/${sp_dir}" "2026-10-01T00:00:00"
+mk_run "${pr_sp}/${nm}.2" "2026-10-02T00:00:00"
 QUBES_IMAGE_TEST_KEEP_RUNS=1 qit_prune_old_runs "${pr_sp}" "${nm}"
 assert "prune: a trailing-space run dir is removed as the EXACT path (IFS= on read)" \
    test ! -d "${pr_sp}/${sp_dir}"
