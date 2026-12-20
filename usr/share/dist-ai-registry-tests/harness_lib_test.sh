@@ -201,10 +201,14 @@ if [ -r "${ct6}" ]; then
          ctl6=0
          ;;
    esac
-   if [ "${n6}" -eq 1 ] && [ "${us6}" != '999999999' ] && [ "${ctl6}" -eq 0 ]; then
-      ok "label control chars (newline/tab/CR/ESC+CSI) folded -> one clean record, no forged row or display"
+   ## Field count MUST be exactly 2 ('<us>\t<label>'). A surviving TAB in the label splits off a 3rd
+   ## field -- which the control-char check on field 2 ALONE cannot see (the tab becomes the field
+   ## SEPARATOR, not a byte inside field 2). This guards the tab-fold specifically.
+   nf6="$( awk -F'\t' 'NR==1 {print NF}' "${ct6}" )"
+   if [ "${n6}" -eq 1 ] && [ "${nf6}" -eq 2 ] && [ "${us6}" != '999999999' ] && [ "${ctl6}" -eq 0 ]; then
+      ok "label control chars (newline/tab/CR/ESC+CSI) folded -> one clean 2-field record, no forged row or display"
    else
-      no "label injection produced ${n6} row(s), us='${us6}', ctl=${ctl6}"
+      no "label injection produced ${n6} row(s), ${nf6} field(s), us='${us6}', ctl=${ctl6}"
    fi
 else
    no "DAI_CASE_TIMES sink not written for the injection case"

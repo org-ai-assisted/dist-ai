@@ -205,7 +205,13 @@ if [ "$( id -u )" -ne 0 ]; then
    printf '%s\n' "3000${tab}ok-c" >"${urdir}/dist-ai-tests-all.c.casetimes"
    erru="${urdir}/err"
    rc10=0
-   mapfile -t ur10 < <( casetimes_slowest "${urdir}" 20 2>"${erru}" ) || rc10=$?
+   ## Capture casetimes_slowest's REAL exit: 'mapfile < <(cmd)' yields MAPFILE's status (0 on a clean
+   ## read), NOT the process-substitution's, so '|| rc10=$?' there never fires and the rc assertion
+   ## below would be vacuous (a regressed function that prints rows but returns 1 would still pass).
+   ## Run to a file, record $?, THEN read -- the direct-call pattern Test 8 uses. 'out' is not a
+   ## *.casetimes name, so the harvest glob ignores it; it lives under urdir, read before the rm.
+   casetimes_slowest "${urdir}" 20 >"${urdir}/out" 2>"${erru}" || rc10=$?
+   mapfile -t ur10 < "${urdir}/out"
    eru_empty=1
    [ -s "${erru}" ] && eru_empty=0
    ur10_all="${ur10[*]-}"
