@@ -37,7 +37,10 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
-[ -v TMP ] || TMP=/tmp
+## '-n' (not '-v'): default a set-but-EMPTY TMP too. A '-v' check passes TMP='', leaving the mktemp
+## below to target '/msgcollector_dispatch_XXXXXX' (permission denied -> the test ABORTS before any
+## assertion). TMP is test-only -- it names the XDG_RUNTIME_DIR tmpdir created below.
+[ -n "${TMP:-}" ] || TMP=/tmp
 
 [ -v MSGCOLLECTOR_REPO ] || MSGCOLLECTOR_REPO=""
 msgcollector_libexec="${MSGCOLLECTOR_REPO}/usr/libexec/msgcollector"
