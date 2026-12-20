@@ -105,28 +105,37 @@ class TestJournalReadBound(LogCheckerJournalBoundBase):
         self.assertEqual(f.get('HASLAST'), '1',
                          f'0 must keep the tail (line 1000):\n{proc.stdout}')
 
-    def test_leading_zero_cap_is_base10(self) -> None:
-        ## A leading-zero cap (010) must be read base 10 (= 10), matching
-        ## 'head -n "${max}"' which is decimal. A base-8 misparse in
-        ## '$(( max + 1 ))' (010 -> 8, probe 9) would keep only 9 lines, dropping
-        ## the 10th -- a possible critical record -- with the byte counts equal so
-        ## NO truncation is flagged (a false OK). Fails on the pre-10# log-checker.
+    def test_leading_zero_cap_fails_closed(self) -> None:
+        ## A leading-zero cap is not a valid whole number (is_whole_number rejects
+        ## it) and would octal-misparse ('$(( 010 + 1 ))' -> 9 vs 'head -n 010' ->
+        ## 10; '08'/'09' abort arithmetic). Reject it with a non-zero exit (the
+        ## caller WARNs), never a silent wrong cap. Fails on '$(( 10#${max} ))'.
         proc, f = self._run_bounded(max_lines='010', timeout=0, stub_lines=100)
-        self.assertEqual(f.get('RC'), '0', f'bounded read should succeed:\n{proc.stdout}')
-        self.assertEqual(f.get('LINES'), '10',
-                         f'cap 010 must keep 10 lines (base 10), not 9:\n{proc.stdout}')
-        self.assertEqual(f.get('FIRST'), '1',
-                         f'head bound must keep the FIRST line:\n{proc.stdout}')
+        self.assertNotEqual(f.get('RC'), '0',
+                            f'a leading-zero cap must fail closed:\n{proc.stdout}')
+        self.assertEqual(f.get('LINES'), '0',
+                         f'fail-closed read yields no journal lines:\n{proc.stdout}')
 
     def test_nondecimal_cap_fails_closed(self) -> None:
         ## A non-decimal cap must NOT reach '$(( ))' unchecked: '1-1' evaluates to
         ## 0, which would silently DISABLE the cap (unbounded read, no truncation
-        ## flag) since '10#' coerces only the leading literal. read_journal_bounded
-        ## must reject it with a non-zero exit (the caller then WARNs), as the old
-        ## 'head -n "1-1"' did. Fails on a raw 'local max=$(( 10#${...} ))'.
+        ## flag). read_journal_bounded must reject it with a non-zero exit (the
+        ## caller then WARNs), as the old 'head -n "1-1"' did. Fails on a raw
+        ## 'local max=$(( 10#${...} ))' (which also disables the cap on '1-1').
         proc, f = self._run_bounded(max_lines='1-1', timeout=0, stub_lines=100)
         self.assertNotEqual(f.get('RC'), '0',
                             f'a non-decimal cap must fail closed, not disable the cap:\n{proc.stdout}')
+        self.assertEqual(f.get('LINES'), '0',
+                         f'fail-closed read yields no journal lines:\n{proc.stdout}')
+
+    def test_overflow_cap_fails_closed(self) -> None:
+        ## An all-digit value beyond int64 wraps in '$(( ))' -- 2^64 -> 0 (the
+        ## dangerous unbounded false-OK), 2^63 -> a negative 'head -n'.
+        ## is_whole_number_int64 rejects it; fail closed. Fails on '$(( 10#${max} ))'.
+        proc, f = self._run_bounded(max_lines='18446744073709551616', timeout=0,
+                                    stub_lines=100)
+        self.assertNotEqual(f.get('RC'), '0',
+                            f'an over-int64 cap must fail closed, not disable the cap:\n{proc.stdout}')
         self.assertEqual(f.get('LINES'), '0',
                          f'fail-closed read yields no journal lines:\n{proc.stdout}')
 

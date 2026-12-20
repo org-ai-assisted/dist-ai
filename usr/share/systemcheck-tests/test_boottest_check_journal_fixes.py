@@ -844,6 +844,45 @@ class TestReadJournalBoundedPropagatesError(SystemcheckTestBase):
         self.assertEqual(self._read_rc(body, max_lines='3'), 'RC=2 TRUNC=0')
 
 
+class TestApplyJournalMaxLinesGuard(ScenarioTestBase):
+    """apply_journal_max_lines (the DISPLAY bound) validates its cap with the same
+    is_whole_number_int64 guard as the read bound: an invalid cap (leading-zero,
+    non-whole, over-int64) is treated as NO cap, never octal-misparsed or errored
+    through the '${journal_lines[@]:0:${max}}' array slice."""
+
+    def _apply(self, cap: str) -> str:
+        ## 11-line input, no <br> tags; br_add (msgcollector render tag) stubbed to
+        ## passthrough. Config var only (cli left empty).
+        setup = (
+            'br_add() { cat; }\n'
+            'systemcheck_journal_max_lines_cli=""\n'
+            f'systemcheck_journal_max_lines={shlex.quote(cap)}\n'
+            "input=\"$(printf 'a\\nb\\nc\\nd\\ne\\nf\\ng\\nh\\ni\\nj\\nk\\n')\"\n"
+        )
+        return run_sourced([strings_bsh(), self.check(SERVICES)],
+                           'apply_journal_max_lines "${input}"', setup=setup)
+
+    def test_leading_zero_cap_is_no_cap(self) -> None:
+        ## '010' octal-slices to 8 (drops 2 real lines) in the array slice. Treat an
+        ## invalid cap as no cap: all 11 lines, no truncation note.
+        out = self._apply('010')
+        self.assertEqual(len(out.splitlines()), 11, out)
+        self.assertNotIn('journal truncated', out)
+
+    def test_octal_abort_cap_is_no_cap(self) -> None:
+        ## '08' aborts the array slice ("value too great for base"); under the tool's
+        ## set +e that silently drops ALL matched lines. No cap instead.
+        out = self._apply('08')
+        self.assertEqual(len(out.splitlines()), 11, out)
+        self.assertNotIn('journal truncated', out)
+
+    def test_valid_cap_still_truncates(self) -> None:
+        ## A valid cap still bounds the display and notes the truncation.
+        out = self._apply('5')
+        self.assertIn('journal truncated', out)
+        self.assertEqual(len(out.splitlines()), 6, out)
+
+
 class TestCheckCriticalLogsTruncationSurfaced(SystemcheckTestBase):
     """A head-capped kernel read that was CUT OFF at the cap means a critical kernel
     message past the cap was never scanned. read_journal_bounded records that (and
