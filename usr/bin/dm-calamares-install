@@ -186,7 +186,8 @@ virsh_session() {
 ## ship only /usr/lib/.../conf.d). Pass only the dirs that EXIST; no dir at all -> not installed.
 privleap_action_installed() {
    local action="$1" d dirs=()
-   for d in /usr/lib/privleap/conf.d /etc/privleap/conf.d; do
+   ## privleapd's full search order (config_dir_list): /usr/lib, /etc, AND /usr/local/etc.
+   for d in /usr/lib/privleap/conf.d /etc/privleap/conf.d /usr/local/etc/privleap/conf.d; do
       [ -d "${d}" ] && dirs+=("${d}")
    done
    [ "${#dirs[@]}" -gt 0 ] || return 1
@@ -2240,6 +2241,12 @@ kvm_greeter_type_login() {
    while [ "${SECONDS}" -lt "${deadline}" ]; do
       text="$(gui_ocr)"
       prompt_text="${text,,}"
+      ## Collapse newlines + runs of whitespace to ONE space FIRST: OCR wraps or double-spaces the
+      ## MOTD banner ('last  login:', 'last\nlogin:'), and the literal strips below only match a
+      ## single space. Without this a multi-space / wrapped 'last login:' survives and matches the
+      ## login regex -> types the account before wlgreet paints (the same class as the autologin strip).
+      prompt_text="${prompt_text//$'\n'/ }"
+      prompt_text="$(printf '%s' "${prompt_text}" | tr --squeeze-repeats '[:space:]' ' ')"
       prompt_text="${prompt_text//autologin:/}"
       prompt_text="${prompt_text//last login:/}"
       ## Tesseract sometimes OCR-splits the MOTD banner as 'last log in:'; strip that form too, or
@@ -2335,16 +2342,19 @@ kvm_enroll_sb_varstore() {
       ## always pairs efi-secureboot with --mok-enroll, so this is a defensive arm, not the lane.
       cp --force -- "${OVMF_VARS_SB}" "${sb_vars}"
    fi
-   ## Drop libvirt firmware AUTO-selection (set at domain-define as firmware=efi) in the SAME edit
-   ## that pins an explicit loader/nvram: libvirt rejects a manual <loader> while <os firmware='efi'>
-   ## still manages it. 'firmware=' clears the attribute.
-   ## TODO(kvm-validate): confirm firmware-clear + loader.secure=yes + the explicit (non-managed)
-   ## nvram= path + the smm edit take on this libvirt, and that the domain boots the disk under SB.
+   ## SMM FIRST, and mandatory: libvirt validates loader.secure=yes requires smm=on AT defineXML, so
+   ## a separate SMM edit AFTER the loader repoint is rejected before it runs. Enabling SMM in its own
+   ## prior edit keeps that define valid (smm on, no secure loader yet).
+   "${VIRT_XML}" --connect "${LIBVIRT_DEFAULT_URI}" "${vm}" --edit --features smm=on \
+      || die "${FAIL_RC}" "virt-xml could not enable SMM (required before the Secure Boot loader repoint)"
+   ## Pin the explicit (non-managed) SB loader/nvram, clearing BOTH the firmware autoselection
+   ## ATTRIBUTE and its FEATURE block (firmware.feature0.*, set at domain-define): libvirt rejects a
+   ## manual <loader> while autoselection is active, and leaving the <firmware><feature> behind makes
+   ## defineXML reject "feature-based firmware autoselection when autoselection is disabled".
+   ## TODO(kvm-validate): confirm this SB repoint boots the installed disk under SB on this libvirt.
    "${VIRT_XML}" --connect "${LIBVIRT_DEFAULT_URI}" "${vm}" --edit \
-      --boot "firmware=,loader=${OVMF_CODE_SB},loader.readonly=yes,loader.type=pflash,loader.secure=yes,nvram=${sb_vars}" \
+      --boot "firmware=,firmware.feature0.enabled=,firmware.feature0.name=,loader=${OVMF_CODE_SB},loader.readonly=yes,loader.type=pflash,loader.secure=yes,nvram=${sb_vars}" \
       || die "${FAIL_RC}" "virt-xml could not repoint the loader/nvram for Secure Boot"
-   "${VIRT_XML}" --connect "${LIBVIRT_DEFAULT_URI}" "${vm}" --edit --features smm=on >/dev/null 2>&1 \
-      || printf '%s\n' "${me}: kvm: WARNING: could not enable SMM (some OVMF SB builds require it)" >&2
 }
 
 ## Prepare the powered-off domain for the installed boot: detach the ISO, and for efi-secureboot
