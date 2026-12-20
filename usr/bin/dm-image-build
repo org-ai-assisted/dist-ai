@@ -300,6 +300,18 @@ main() {
             ;;
          --target)
             require_value "$1" "$#"
+            ## --target is the ISO target only; a VM image format belongs to --multi-target.
+            ## A bare '--target qcow2' silently builds only the shared base image (no flavor
+            ## packages installed), so reject it loudly and point at the right flag.
+            case "$2" in
+               qcow2 | virtualbox | ova)
+                  printf '%s\n' \
+                     "${me}: ERROR: '--target $2' is wrong: --target is the ISO target only, '$2' is a VM image format." \
+                     "${me}:   Build a VM image with --multi-target (e.g. --multi-target qcow2 or --multi-target virtualbox)." \
+                     "${me}:   A bare '--target $2' silently builds only the shared base image (no flavor packages)." >&2
+                  exit 2
+                  ;;
+            esac
             target="$2"
             target_explicit="true"
             shift 2
@@ -749,11 +761,32 @@ main() {
    shopt -s nullglob
    built_images=( "${HOME}/derivative-binary${effective_slot:+/${effective_slot}}/"*/*.{iso,ova,qcow2,img,raw} )
    shopt -u nullglob
+   ## A FLAVOR image is any built image that is NOT the shared base (base-image*.raw): the base is
+   ## an intermediate every flavor consumes, never a shippable artifact on its own.
+   local img flavor_image_found="false"
+   for img in "${built_images[@]}"; do
+      case "${img##*/}" in
+         base-image*.raw)
+            continue
+            ;;
+      esac
+      flavor_image_found="true"
+   done
    if [ "${#built_images[@]}" -gt 0 ]; then
       # shellcheck disable=SC2012  ## display-only newest-first listing; build-controlled filenames
       ls -t -- "${built_images[@]}" | head -10 || true
    else
       printf '%s\n' "${me}: (no image found -- inspect the log)"
+   fi
+   ## Backstop against a silent base-only (or empty) result: rc=0 but NO flavor image means the
+   ## invocation built nothing shippable -- e.g. a non-ISO flavor with no --multi-target, which
+   ## builds only the shared base image yet still exits 0. Fail loud so it is never mistaken for a
+   ## real flavor image. (--only-packages returned above; it legitimately builds no image.)
+   if [ "${build_rc}" = "0" ] && [ "${flavor_image_found}" = "false" ]; then
+      printf '%s\n' \
+         "${me}: ERROR: build rc=0 but produced no flavor image for '${flavor}' (only the shared base image, or none)." \
+         "${me}:   A non-ISO flavor needs --multi-target (e.g. --multi-target qcow2 or --multi-target virtualbox); --target is ISO-only." >&2
+      build_rc=1
    fi
    printf '%s\n' "DM-IMAGE-BUILD-DONE rc=${build_rc}"
    exit "${build_rc}"
