@@ -513,6 +513,10 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
             check('P:newline-name-detected', nproc.returncode == 0,
                   'dirty file whose name contains a newline must still be '
                   'detected (exit 0), got %d' % nproc.returncode)
+            check('P:newline-name-listed', nproc.stdout.strip() != b'',
+                  'newline-named match not listed (a wrapper that DROPS the '
+                  'record would pass -safe on empty stdout): %r'
+                  % nproc.stdout[:96])
             check('P:newline-name-safe', not output_violations(nproc.stdout),
                   'newline-named output leaked a control/ESC byte: %r'
                   % nproc.stdout[:96])
