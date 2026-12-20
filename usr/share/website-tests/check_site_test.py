@@ -168,6 +168,34 @@ def run():
               repr(fails))
         check('truncated image flagged', any('bad.png' in f for f in fails), repr(fails))
 
+    # 7d. A non-UTF-8 (lone-surrogate) name aborts the whole check by RAISING ValueError -- for a
+    # SUBDIR too, not only a file (a files-only scan let a surrogate directory through, later
+    # crashing the stderr write) -- and the diagnostic itself must NOT crash on a MIXED valid+invalid
+    # name: the old `backslashreplace` + `.decode('ascii')` raised UnicodeDecodeError on 'cafe\udcff'
+    # (valid 'e'-acute bytes are non-ASCII), swallowing the real abort. ascii() escapes every surrogate.
+    with tempfile.TemporaryDirectory() as root:
+        _write(root, 'index.html', '<p>no image here</p>')
+        made = False
+        try:
+            os.mkdir(os.path.join(root, 'caf' + chr(0x00e9) + '\udcff'))   # valid U+00E9 (chr, ASCII source) + lone surrogate
+            made = True
+        except (OSError, UnicodeEncodeError):
+            made = False
+        check('precondition: filesystem accepts a lone-surrogate dir name', made,
+              'fs rejected the crafted name -- cannot exercise the guard')
+        if made:
+            raised = ''
+            try:
+                _assets_failures(check_site, root)
+            except ValueError as exc:
+                raised = str(exc)
+            except UnicodeDecodeError as exc:
+                raised = 'WRONG-EXCEPTION:UnicodeDecodeError: %s' % exc
+            check('non-UTF-8 subdir name raises ValueError (checked, not files-only-skipped)',
+                  raised.startswith('invalid non-UTF-8 name'), repr(raised))
+            check('the abort diagnostic does not itself crash on a mixed valid+invalid name',
+                  not raised.startswith('WRONG-EXCEPTION'), repr(raised))
+
     # 7c. In a curated (wiki) audit the raster set is scoped to the pages' refs, but a
     # corrupt raster referenced ONLY from a site-wide stylesheet url() still ships on
     # every page that links the sheet -- so it must be decoded + flagged, not skipped.

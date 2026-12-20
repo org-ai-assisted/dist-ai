@@ -2170,20 +2170,24 @@ def check_assets(root, failures):
     ref_text = []
     for base, dirs, files in os.walk(root):
         _prune_git(dirs)
-        for name in files:
-            ## An invalid (non-UTF-8 / surrogateescaped) filename is non-compliant -- only a malicious or
-            ## corrupt source produces one, and os.walk() surfaces it with a lone surrogate. ABORT the
-            ## whole site check fast + loud: RAISE so it can never be skipped, baselined away, or silently
-            ## treated as an orphan. Filenames stay simple + compliant by policy + editing discipline, so
-            ## this is just the safe hard stop for that highly unlikely case -- no gymnastics to match it.
+        ## An invalid (non-UTF-8 / surrogateescaped) name -- a SUBDIR or a file -- is non-compliant: only a
+        ## malicious or corrupt source produces one, and os.walk() surfaces it as a lone surrogate. ABORT
+        ## the whole site check fast + loud: RAISE so it can never be skipped, baselined away, or silently
+        ## treated as an orphan. Check dirs too: a surrogate DIRECTORY name slips past a files-only scan and
+        ## later lands as a lone surrogate in `failures`, crashing the stderr write. ascii() escapes every
+        ## surrogate so the diagnostic itself cannot raise -- a mixed valid+invalid name (e.g. 'caf\udcff')
+        ## made the old backslashreplace + decode('ascii') throw UnicodeDecodeError, losing the message.
+        ## Names stay simple + compliant by policy + editing discipline; this is the safe hard stop for the
+        ## highly unlikely case -- no gymnastics to match it.
+        for nm in (*dirs, *files):
             try:
-                name.encode('utf-8')
+                nm.encode('utf-8')
             except UnicodeEncodeError:
                 raise ValueError(
-                    'invalid non-UTF-8 filename %r under %s -- aborting site check; filenames '
+                    'invalid non-UTF-8 name %s under %s -- aborting site check; names '
                     'must be compliant, investigate the source'
-                    % (name.encode('utf-8', 'backslashreplace').decode('ascii'),
-                       os.path.relpath(base, root)))
+                    % (ascii(nm), ascii(os.path.relpath(base, root))))
+        for name in files:
             ext = os.path.splitext(name)[1].lower()
             path = os.path.join(base, name)
             if ext in IMAGE_EXTS:
