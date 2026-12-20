@@ -888,12 +888,12 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
                     handle.write(b'x \x07 y\n')
                 total += len(fp.encode()) + 1  # +1 for the newline joiner
                 count += 1
-            big = _invoke([tool_path(), '-r', sub])
-            listed = big.stdout.decode('ascii', 'replace').split()
-            check('G:large-match-list-exit0', big.returncode == 0,
+            mlproc = _invoke([tool_path(), '-r', sub])
+            listed = mlproc.stdout.decode('ascii', 'replace').split()
+            check('G:large-match-list-exit0', mlproc.returncode == 0,
                   'exit %d scanning %d dirty files (~%d KiB of paths) -- 126 = '
                   'E2BIG fail-open on the match list; stderr=%r'
-                  % (big.returncode, count, total // 1024, big.stderr[:120]))
+                  % (mlproc.returncode, count, total // 1024, mlproc.stderr[:120]))
             check('G:large-match-list-all-listed', len(listed) == count,
                   'listed %d of %d dirty paths (truncated match list?)'
                   % (len(listed), count))
