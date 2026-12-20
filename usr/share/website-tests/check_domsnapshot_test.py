@@ -181,7 +181,7 @@ def run():
     from pathlib import Path as _Pth
     ck(domsnap._safe_dir(_Pth("/home/user/private-cache/domsnap-wiki/baseline"), "x") is not None,
        "_safe_dir accepts a deep absolute dir")
-    for bad in ("", ".", "/", "//", "/..", "/tmp/..", "/etc", "relative/dir"):
+    for bad in ("", ".", "/", "//", "/..", "/tmp/..", "/etc", "relative/dir"):  # nosec B108
         try:
             domsnap._safe_dir(_Pth(bad), "x")
             ck(False, "_safe_dir rejects %r" % bad)

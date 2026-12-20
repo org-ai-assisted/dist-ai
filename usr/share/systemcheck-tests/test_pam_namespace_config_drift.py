@@ -25,7 +25,7 @@ import unittest
 from systemcheck_testlib import systemcheck_dir
 
 ## The polydirs check_pam_namespace.bsh verifies -- the drift sentinel.
-KNOWN_POLYDIRS = {'/tmp', '/var/tmp', '/dev/shm'}
+KNOWN_POLYDIRS = {'/tmp', '/var/tmp', '/dev/shm'}  # nosec B108
 
 
 def _security_misc_namespace_dir() -> str:

@@ -246,7 +246,7 @@ def main():
     print(f"[fuzz] version-parser: {args.iterations} iterations "
           f"(seed {args.seed})")
 
-    work = tempfile.mkdtemp(prefix="tbfuzz.", dir="/tmp")
+    work = tempfile.mkdtemp(prefix="tbfuzz.", dir="/tmp")  # nosec B108
     input_path = os.path.join(work, "in.json")
     output_path = os.path.join(work, "out")
     try:

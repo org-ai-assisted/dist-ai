@@ -54,8 +54,8 @@ except SystemExit as exc:
 ## pytest's tmp_path is NOT guaranteed outside /tmp (a CI runner commonly bases
 ## it under /tmp), which would silently turn an "outside /tmp" reject test into
 ## an "inside /tmp" accept. Use an explicit /var/tmp path instead.
-TMP_ROOT = "/tmp"
-NONTMP_ROOT = "/var/tmp"
+TMP_ROOT = "/tmp"  # nosec B108
+NONTMP_ROOT = "/var/tmp"  # nosec B108
 
 _created_dirs = []
 

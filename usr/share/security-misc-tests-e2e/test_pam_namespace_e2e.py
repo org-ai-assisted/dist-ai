@@ -108,10 +108,10 @@ class PamNamespaceE2E(unittest.TestCase):
 
     def test_3_per_account_instance_and_options(self):
         user = USERS[0]
-        checks = {
-            '/tmp': ('%s/tmp-inst/%s' % (HARDENED_TMPFS, user), HARDEN_OPTS),
-            '/dev/shm': ('%s/shm-inst/%s' % (HARDENED_TMPFS, user), HARDEN_OPTS),
-            '/var/tmp': ('/var/tmp/tmp-inst/%s' % user, ('nosuid', 'nodev')),
+        checks = {  # nosec B108
+            '/tmp': ('%s/tmp-inst/%s' % (HARDENED_TMPFS, user), HARDEN_OPTS),  # nosec B108
+            '/dev/shm': ('%s/shm-inst/%s' % (HARDENED_TMPFS, user), HARDEN_OPTS),  # nosec B108
+            '/var/tmp': ('/var/tmp/tmp-inst/%s' % user, ('nosuid', 'nodev')),  # nosec B108
         }
         for polydir, (want_src, want_opts) in checks.items():
             res = login_sh(user, 'findmnt -no SOURCE,OPTIONS --target %s | head -1'
@@ -125,7 +125,7 @@ class PamNamespaceE2E(unittest.TestCase):
                               '%s missing %s: %s' % (polydir, opt, out))
 
     def test_4_noexec_enforced(self):
-        for polydir in ('/tmp', '/dev/shm'):
+        for polydir in ('/tmp', '/dev/shm'):  # nosec B108
             res = login_sh(USERS[0],
                            'p=%s/x.sh; printf "#!/bin/sh\\necho RAN\\n" > "$p"; '
                            'chmod +x "$p"; "$p"' % polydir)

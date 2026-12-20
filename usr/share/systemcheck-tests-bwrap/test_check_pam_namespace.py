@@ -106,7 +106,7 @@ class TestCheckPamNamespace(ScenarioTestBase):
         self.assertNotIn('unbound variable', r.stderr)
         self.assertCleanRun(r)
         self.assertTrue(r.has_severity('warning'))
-        self.assertIn('/tmp.', r.joined())
+        self.assertIn('/tmp.', r.joined())  # nosec B108
         self.assertEqual(r.exit_code, '1')
 
     def test_lookalike_instance_rejected(self) -> None:
@@ -119,7 +119,7 @@ class TestCheckPamNamespace(ScenarioTestBase):
         self.assertNotIn('unbound variable', r.stderr)
         self.assertCleanRun(r)
         self.assertTrue(r.has_severity('warning'))
-        self.assertIn('/tmp.', r.joined())
+        self.assertIn('/tmp.', r.joined())  # nosec B108
         self.assertEqual(r.exit_code, '1')
 
     def test_shm_missing_line_errors(self) -> None:
@@ -128,7 +128,7 @@ class TestCheckPamNamespace(ScenarioTestBase):
         self.assertNotIn('unbound variable', r.stderr)
         self.assertCleanRun(r)
         self.assertTrue(r.has_severity('warning'))
-        self.assertIn('/dev/shm', r.joined())
+        self.assertIn('/dev/shm', r.joined())  # nosec B108
         self.assertEqual(r.exit_code, '1')
 
     def test_none_polyinstantiated_errors(self) -> None:
@@ -137,7 +137,7 @@ class TestCheckPamNamespace(ScenarioTestBase):
         self.assertNotIn('unbound variable', r.stderr)
         self.assertCleanRun(r)
         self.assertTrue(r.has_severity('warning'))
-        self.assertIn('/tmp, /var/tmp, /dev/shm', r.joined())
+        self.assertIn('/tmp, /var/tmp, /dev/shm', r.joined())  # nosec B108
         self.assertEqual(r.exit_code, '1')
 
 

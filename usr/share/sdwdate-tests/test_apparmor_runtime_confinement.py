@@ -276,7 +276,7 @@ class SdwdateProfileFileAccessCanaryTest(unittest.TestCase):
         self._cleanup: list[str] = []
         ## Existing files OUTSIDE url_to_unixtime's set (so EACCES, not ENOENT).
         home_deny = self._make_temp(os.path.expanduser('~'), 'home')
-        tmp_deny = self._make_temp('/tmp', 'tmp')
+        tmp_deny = self._make_temp('/tmp', 'tmp')  # nosec B108
         daemon_allow = [_DAEMON_TRANSLATIONS, SCLOCKADJ_PATH]
         if os.path.exists(_DAEMON_REPLAY_FILE):
             daemon_allow.append(_DAEMON_REPLAY_FILE)

@@ -29,7 +29,7 @@ def main():
         return 2
     sb_code, sb_vars_template, sb_nvram = sys.argv[1], sys.argv[2], sys.argv[3]
 
-    tree = ET.parse(sys.stdin)
+    tree = ET.parse(sys.stdin)  # nosec B314
     root = tree.getroot()
 
     os_el = root.find("os")

@@ -472,7 +472,7 @@ def _bwrap_base(hs: str) -> list[str]:
     ## and cleanup reads its not-yet-set TEMP_DIR/TITLE_X -- masking the real run as a
     ## spurious "unbound variable" (same class the XDG_RUNTIME_DIR setenv above avoids).
     ## Point TMPDIR at the tmpfs root so mktemp lands in the sandbox /tmp.
-    cmd += ['--setenv', 'TMPDIR', '/tmp']
+    cmd += ['--setenv', 'TMPDIR', '/tmp']  # nosec B108
     return cmd
 
 

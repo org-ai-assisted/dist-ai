@@ -105,8 +105,8 @@ def _tbbversion_env(recommended):
     ## AppArmor-policy invariant it enforces itself), and tbbversion creates them
     ## with mktemp -- which honors TMPDIR. Pin TMPDIR=/tmp so the test matches the
     ## production layout regardless of the runner's default TMPDIR.
-    return {"SCRIPTNAME": "version-validator-test",
-            "TMPDIR": "/tmp",
+    return {"SCRIPTNAME": "version-validator-test",  # nosec B108
+            "TMPDIR": "/tmp",  # nosec B108
             "RecommendedTBBVersions": str(recommended)}
 
 

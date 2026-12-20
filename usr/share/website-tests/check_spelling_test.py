@@ -102,9 +102,9 @@ def run():
     ck(cli.site_name("/x/site") == "site", "a repo named 'site' is not reparented (narrow set)")
     # IDEMPOTENT: site_name of an already-resolved staged path ('roots/<repo>') returns <repo>, so
     # the sandbox driver's stage-then-core-reread cannot double-apply the fallback to 'roots'.
-    ck(cli.site_name("/tmp/stage/roots/output-lies.github.io") == "output-lies.github.io",
+    ck(cli.site_name("/tmp/stage/roots/output-lies.github.io") == "output-lies.github.io",  # nosec B108
        "site_name is idempotent on a staged 'roots/<repo>' path (no double-apply to 'roots')")
-    ck(cli.site_name("/tmp/stage/roots/computer-security-research.github.io") == "computer-security-research.github.io",
+    ck(cli.site_name("/tmp/stage/roots/computer-security-research.github.io") == "computer-security-research.github.io",  # nosec B108
        "a resolved repo name under 'roots/' stays put (not re-fallen-back)")
     with tempfile.TemporaryDirectory() as tmp:
         bp = spelling._baseline_path(Path(tmp), "/x/computer-security-research.github.io/_site")
