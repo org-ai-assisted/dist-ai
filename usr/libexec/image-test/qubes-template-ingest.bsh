@@ -592,8 +592,11 @@ qubes_ingest_inject_verdict() {
       if [ "${home}" = "${home#/}" ]; then
          home=""
       fi
-      case "${home}" in
-         *..*)
+      ## Reject a real '..' PATH COMPONENT (traversal), not any two adjacent dots: wrapping in slashes
+      ## makes */../* match only a '..' between separators, so a valid home like /home/release..bot is
+      ## kept while /../OUTSIDE or a/../b is rejected.
+      case "/${home}/" in
+         */../*)
             home=""
             ;;
       esac

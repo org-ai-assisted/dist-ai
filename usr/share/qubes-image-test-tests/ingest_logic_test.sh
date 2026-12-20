@@ -602,6 +602,17 @@ CHOWN=true CHMOD=true qubes_ingest_inject_verdict "${cmnt2}"
 assert "inject_verdict: REFUSES a symlinked /home resolving outside MNT (no host write)" \
    test ! -e "${work}/coutside/user"
 
+## REGRESSION (codex b6027b05 #4): two adjacent dots INSIDE one component is not a '..' traversal
+## and must NOT be over-rejected (which would leave the user without a home + degrade the verdict).
+cmnt_dd="${work}/cmnt-dotdot-ok"
+mkdir --parents -- "${cmnt_dd}/etc"
+cat > "${cmnt_dd}/etc/passwd" <<'PW'
+user:x:1000:1000:user:/home/release..bot:/bin/bash
+PW
+CHOWN=true CHMOD=true qubes_ingest_inject_verdict "${cmnt_dd}"
+assert "inject_verdict: a home with '..' INSIDE a component is created (only a real '..' is refused)" \
+   test -d "${cmnt_dd}/home/release..bot"
+
 ## REGRESSION (codex/grok b6027b05 #1): a home resolving onto a BIND-MOUNT subtree inside MNT passes
 ## the lexical under-MNT check but mkdir/chown land on the HOST path via the bind. qubes_ingest_mount
 ## bind-mounts host /run at ${mnt}/run, so an image passwd home '/run/pwned' escapes. The findmnt
