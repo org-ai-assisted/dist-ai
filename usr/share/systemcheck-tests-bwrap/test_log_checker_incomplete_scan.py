@@ -82,8 +82,8 @@ class TestServiceScanTruncationSurfaced(LogCheckerHardeningBase):
         ## (does not). The service truncation must set service_scan_incomplete=1
         ## (NOT only the verbose-gated stdout) and carry the detail warning.
         proc = self._run_capped(cap=3, service_lines=20, kernel_lines=1)
-        self.assertIn('SCAN_INCOMPLETE=1', proc.stdout,
-                      f'a cap cut-off on the service scan must set '
+        self.assertIn('SCAN_INCOMPLETE=1', proc.stdout.splitlines(),
+                      f'a cap cut-off on the service scan must set'
                       f'service_scan_incomplete=1 so main sets a non-zero exit, not read '
                       f'as a clean OK:\n{proc.stdout}\n{proc.stderr}')
         self.assertIn('service journal scan truncated', proc.stdout,
@@ -95,7 +95,7 @@ class TestServiceScanTruncationSurfaced(LogCheckerHardeningBase):
         ## service_scan_incomplete=0 and emit no truncation warning (otherwise the
         ## test above would pass vacuously).
         proc = self._run_capped(cap=100, service_lines=5, kernel_lines=1)
-        self.assertIn('SCAN_INCOMPLETE=0', proc.stdout,
+        self.assertIn('SCAN_INCOMPLETE=0', proc.stdout.splitlines(),
                       f'a complete scan must leave service_scan_incomplete=0:\n'
                       f'{proc.stdout}\n{proc.stderr}')
         self.assertNotIn('service journal scan truncated', proc.stdout,
@@ -128,7 +128,7 @@ class TestServiceScanTruncationSurfaced(LogCheckerHardeningBase):
             + 'printf "SCAN_INCOMPLETE=%s\\n" "${service_scan_incomplete}"\n'
         )
         proc = self._run(body, ['/usr/share/qubes'])
-        self.assertIn('SCAN_INCOMPLETE=1', proc.stdout,
+        self.assertIn('SCAN_INCOMPLETE=1', proc.stdout.splitlines(),
                       f'a failed this_boot service read must set service_scan_incomplete=1, '
                       f'not read as a clean scan:\n{proc.stdout}\n{proc.stderr}')
         self.assertIn('the service journal read did not complete', proc.stdout,
@@ -172,7 +172,7 @@ class TestLastBootTimeoutSurfaced(LogCheckerHardeningBase):
 
     def test_last_boot_service_timeout_flags_incomplete(self) -> None:
         proc = self._run_last_boot_timeout()
-        self.assertIn('SCAN_INCOMPLETE=1', proc.stdout,
+        self.assertIn('SCAN_INCOMPLETE=1', proc.stdout.splitlines(),
                       f'a last-boot read that hit the timeout backstop must set '
                       f'service_scan_incomplete=1 (a wedged read, distinct from tolerated '
                       f'absent logs), not be swallowed into a clean scan:\n{proc.stdout}\n'
