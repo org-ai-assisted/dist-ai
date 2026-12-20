@@ -1864,9 +1864,16 @@ parse_args() {
       usage >&2
       die "${SETUP_RC}" "--mok-enroll requires EFI firmware (got --firmware bios)"
    fi
-   ## --reinstall reuses an existing VM+disk; a fresh install needs a disk path.
-   [ -n "${disk}" ] || [ "${reinstall}" = 'true' ] \
-      || disk="$(mktemp --tmpdir --dry-run "${vm}.XXXXXX.vdi")"
+   ## --reinstall reuses an existing VM+disk; a fresh install needs a disk path. Match the ephemeral
+   ## default's extension to the backend's disk format (kvm -> qcow2, VBox -> vdi) so it is never a
+   ## .vdi-named qcow2 (which a later extension-probing re-open would misread as vdi).
+   if [ -z "${disk}" ] && [ "${reinstall}" != 'true' ]; then
+      if [ "${target}" = kvm ]; then
+         disk="$(mktemp --tmpdir --dry-run "${vm}.XXXXXX.qcow2")"
+      else
+         disk="$(mktemp --tmpdir --dry-run "${vm}.XXXXXX.vdi")"
+      fi
+   fi
    ## --reinstall leaves disk empty unless --disk is given; mok_host_enroll then reads
    ## the host-side MOK cert from that disk path, so --mok-enroll needs an explicit
    ## --disk here or the post-install enroll dies "--disk required" in vbox-disk-extract.
@@ -2658,6 +2665,17 @@ kvm_install_main() {
 main() {
    parse_args "$@"
    resolve_backend
+   ## Validate --launch-env ONCE, before any lane dispatch: BOTH the VBox launch (gc_launch_gui)
+   ## and the KVM launch (kvm_launch_installer type-stdin) interpolate each VAR=VAL into a guest
+   ## shell UNESCAPED, so a value with whitespace word-splits and a '$(...)'/';' executes in-guest.
+   ## Done here (not per lane) so neither lane can forget it -- a KVM-only check would leave the
+   ## other injectable, and vice versa.
+   local launch_var
+   for launch_var in "${launch_env[@]}"; do
+      if ! [[ "${launch_var}" =~ ^[A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9_.,:=/+-]*$ ]]; then
+         die "${SETUP_RC}" "--launch-env must be NAME=VALUE with a shell-safe value (no spaces or metacharacters), got '${launch_var}'"
+      fi
+   done
    ## Self-lock AFTER parse_args, so --help (which exits in parse_args) never takes a VM lock.
    ## An install test (VBox OR KVM) is 'work'-class VM work on the shared OVH server -- it may run
    ## alongside other work but is mutually exclusive with a leak test. Re-exec under
@@ -2777,14 +2795,9 @@ main() {
    if [ "${mok_enroll}" = 'true' ]; then
       launch_extra+=( 'MOK_ENROLL=1' )
    fi
-   ## gc_launch_gui interpolates the extra VAR=VAL list into the guest shell
-   ## UNESCAPED (trusted-literal contract), so a value with whitespace would
-   ## word-split and a '$(...)'/';' would execute in-guest. Constrain each
-   ## --launch-env entry to NAME=shell-safe-value; reject anything else.
+   ## Each --launch-env entry is already validated shell-safe once in main() before any lane
+   ## dispatch (gc_launch_gui interpolates them into the guest shell UNESCAPED); just carry them.
    for launch_var in "${launch_env[@]}"; do
-      if ! [[ "${launch_var}" =~ ^[A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9_.,:=/+-]*$ ]]; then
-         die "${SETUP_RC}" "--launch-env must be NAME=VALUE with a shell-safe value (no spaces or metacharacters), got '${launch_var}'"
-      fi
       launch_extra+=( "${launch_var}" )
    done
    ## install-host opens Calamares as its own Wayland window; gc_launch_gui sets

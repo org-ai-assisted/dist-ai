@@ -151,6 +151,26 @@ assert "--target kvm reaches that shared re-exec at the SAME rc as virtualbox (p
 assert "--target kvm is no longer refused 'under construction'" \
    test "${kvm_out}" = "${kvm_out/under construction/}"
 
+## --launch-env is interpolated into the guest shell UNESCAPED by BOTH lanes (kvm_launch_installer
+## types it into the guest terminal; the VBox path via gc_launch_gui), so an unsafe value is a guest
+## shell injection. main() validates it ONCE before any lane dispatch AND before the dm-vm-lock
+## re-exec. CANARY (RED before the hoist): the check used to live only in the VBox path, AFTER the
+## `--target kvm` dispatch, so an unsafe --launch-env on the KVM lane sailed PAST it to the re-exec.
+badenv_out=''; badenv_rc=0
+badenv_out="$( "${subject}" --vm dmci-target-probe --iso /nonexistent.iso --passphrase-file "${pf}" \
+   --target kvm --launch-env 'FOO=a;rm -rf x' </dev/null 2>&1 )" || badenv_rc=$?
+assert "unsafe --launch-env on --target kvm is rejected (SETUP_RC)" test "${badenv_rc}" -eq 2
+assert "unsafe --launch-env rejection names the launch-env contract" \
+   grep --quiet --fixed-strings -- 'launch-env must be NAME=VALUE' <<< "${badenv_out}"
+assert "unsafe --launch-env on kvm dies BEFORE the dm-vm-lock re-exec (validated pre-dispatch)" \
+   test "${badenv_out}" = "${badenv_out/dm-vm-lock/}"
+## The valid path is not broken: a shell-safe --launch-env passes validation and reaches the re-exec.
+okenv_out=''
+okenv_out="$( "${subject}" --vm dmci-target-probe --iso /nonexistent.iso --passphrase-file "${pf}" \
+   --target kvm --launch-env 'DEVOVERLAY=true' </dev/null 2>&1 )" || true
+assert "a shell-safe --launch-env passes validation and reaches dm-vm-lock" \
+   grep --quiet --fixed-strings -- 'dm-vm-lock' <<< "${okenv_out}"
+
 printf '%s\n' "" "$(basename -- "$0"): ${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ] || exit 1
 exit 0

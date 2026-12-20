@@ -40,20 +40,15 @@ if [ -z "${subject}" ]; then
 fi
 [ -x "${subject}" ] || { printf '%s\n' "FATAL: vbox-mok-extract not found at ${subject}" >&2; exit 1; }
 
+## Register the EXIT trap the instant the scratch dir exists -- before the getent probe below,
+## whose pipeline could abort under errexit and leak the dir otherwise. cleanup guards on the
+## later-set state so a trap firing before req is resolved only removes the scratch dir.
 work="$(mktemp --directory --tmpdir mok-extract-symlink-test.XXXXXX)"
-
-## The request dir is derived from the caller's passwd home (unspoofable PRIVLEAP_CALLER_UID), a
-## shared real-home slot. Refuse an occupied/symlinked slot so a concurrent real MOK request is
-## never clobbered; clean only files WE create.
-uid="$(id -u)"
-home="$(getent passwd "${uid}" | cut -d: -f6)"
-req="${home}/.cache/vbox-mok-extract"
-req_preexisted='true'
-[ -d "${req}" ] || req_preexisted='false'
 created='false'
-
+req=''
+req_preexisted='true'
 cleanup() {
-   if [ "${created}" = 'true' ]; then
+   if [ "${created}" = 'true' ] && [ -n "${req}" ]; then
       safe-rm --force -- "${req}/disk" "${req}/passphrase" "${req}/format" "${req}/fakedisk" 2>/dev/null || true
       if [ "${req_preexisted}" = 'false' ]; then
          rmdir -- "${req}" 2>/dev/null || true
@@ -62,6 +57,15 @@ cleanup() {
    safe-rm --recursive --force -- "${work}"
 }
 trap cleanup EXIT
+
+## The request dir is derived from the caller's passwd home (unspoofable PRIVLEAP_CALLER_UID), a
+## shared real-home slot. Refuse an occupied/symlinked slot so a concurrent real MOK request is
+## never clobbered; clean only files WE create.
+uid="$(id -u)"
+home="$(getent passwd "${uid}" | cut -d: -f6)"
+[ -n "${home}" ] || { printf '%s\n' "FATAL: caller uid ${uid} has no home directory" >&2; exit 1; }
+req="${home}/.cache/vbox-mok-extract"
+[ -d "${req}" ] || req_preexisted='false'
 
 [ -L "${req}" ] && { printf '%s\n' "FATAL: ${req} is a symlink; refusing" >&2; exit 1; }
 for leaf in disk passphrase format fakedisk; do
@@ -103,7 +107,7 @@ while [ "\$#" -gt 0 ]; do
       *) shift ;;
    esac
 done
-cp -- "${der}" "\${dest}"
+cp -- "\${MOK_TEST_DER}" "\${dest}"
 STUB
 chmod +x "${stub}"
 
@@ -117,6 +121,8 @@ ln --symbolic -- "${secret}" "${req}/format"
 rc=0
 PRIVLEAP_CALLER_UID="${uid}" VBOX_DISK_EXTRACT="${stub}" "${subject}" > "${work}/o1" 2> "${work}/e1" || rc=$?
 check "symlinked 'format' is refused (nonzero exit)" "$([ "${rc}" -ne 0 ] && printf '%s' true || printf '%s' false)"
+check "symlinked 'format' is refused BY the symlink guard (message names it)" \
+   "$(grep --quiet --text --no-filename -- 'is a symlink' "${work}/e1" && printf '%s' true || printf '%s' false)"
 check "sentinel from a symlinked 'format' never reaches stdout+stderr" \
    "$(grep --quiet --text --no-filename -- "${sentinel}" "${work}/o1" "${work}/e1" && printf '%s' false || printf '%s' true)"
 
@@ -127,6 +133,8 @@ printf '%s' 'irrelevant' > "${req}/passphrase"
 rc=0
 PRIVLEAP_CALLER_UID="${uid}" VBOX_DISK_EXTRACT="${stub}" "${subject}" > "${work}/o2" 2> "${work}/e2" || rc=$?
 check "symlinked 'disk' is refused (nonzero exit)" "$([ "${rc}" -ne 0 ] && printf '%s' true || printf '%s' false)"
+check "symlinked 'disk' is refused BY the symlink guard (message names it)" \
+   "$(grep --quiet --text --no-filename -- 'is a symlink' "${work}/e2" && printf '%s' true || printf '%s' false)"
 check "sentinel from a symlinked 'disk' never reaches stdout+stderr" \
    "$(grep --quiet --text --no-filename -- "${sentinel}" "${work}/o2" "${work}/e2" && printf '%s' false || printf '%s' true)"
 
@@ -159,7 +167,7 @@ printf '%s\n' "${req}/fakedisk" > "${req}/disk"
 printf '%s' 'irrelevant' > "${req}/passphrase"
 printf '%s' 'qcow2' > "${req}/format"
 rc=0
-PRIVLEAP_CALLER_UID="${uid}" VBOX_DISK_EXTRACT="${stub}" "${subject}" > "${work}/o5" 2> "${work}/e5" || rc=$?
+PRIVLEAP_CALLER_UID="${uid}" VBOX_DISK_EXTRACT="${stub}" MOK_TEST_DER="${der}" "${subject}" > "${work}/o5" 2> "${work}/e5" || rc=$?
 check "valid caller-owned 'format' (qcow2) is accepted (exit 0)" "$([ "${rc}" -eq 0 ] && printf '%s' true || printf '%s' false)"
 check "accepted path streams EXACTLY the DER cert on stdout" \
    "$(cmp --silent -- "${der}" "${work}/o5" && printf '%s' true || printf '%s' false)"
