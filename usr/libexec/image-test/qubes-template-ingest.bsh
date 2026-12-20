@@ -394,33 +394,43 @@ qubes_ingest_install_kernel_grub() {
       --no-install-recommends install "${kpkgs[@]}"
 }
 
-## Write a derivative `local` apt source PER bound repo so the chroot upgrade pulls the BUILT
-## packages. HAND-ROLLED host-side, like the sibling base-mirror stanza qubes_ingest_apt_sources_content
-## writes -- deliberately NOT the shipped local_apt_repo_sources_stanza generator:
-##  - --local-repo exists to update a template whose PINNED helper-scripts may PREDATE that generator,
-##    so sourcing it from the chroot (the template's copy) fails under errexit BEFORE the upgrade can
-##    install a newer one, aborting the whole ingest (repo-add-local carries a host-copy fallback for
-##    exactly this -- a chroot source has none);
-##  - sourcing the template's copy into the HOST shell is the LPE vector we must avoid.
-## The stanza is 5 stable lines; components auto-detect from each repo's dists/local tree host-side
-## (where any symlinks resolve). Each repo i is bind-mounted at /srv/derivative-local/i; all share
+## Load the shipped deb822 stanza generator (helper-scripts) HOST-SIDE, once. REUSE over a hand-roll:
+## the generator carries the component charset guard + non-empty Packages/.gz/.xz index detection a
+## local copy keeps dropping. Host-side (never the template's PINNED copy) sidesteps BOTH an old
+## template whose helper-scripts predates the generator AND sourcing untrusted template code into the
+## root shell. Candidate order: test/dev override, installed helper-scripts, the dir beside this lib.
+## Hard dependency -- fail loud if absent, never silently fall back to a weaker generator.
+qubes_ingest_load_local_repo_generator() {
+   [ "$(type -t local_apt_repo_sources_stanza)" = function ] && return 0
+   local cand selfdir
+   selfdir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+   for cand in \
+      "${QUBES_INGEST_LOCAL_REPO_SOURCES_LIB:-}" \
+      "${HELPER_SCRIPTS_PATH:-}/usr/libexec/helper-scripts/local-apt-repo-sources.bsh" \
+      "${selfdir}/local-apt-repo-sources.bsh"; do
+      if [ -n "${cand}" ] && [ -r "${cand}" ]; then
+         # shellcheck disable=SC1090
+         source "${cand}"
+         break
+      fi
+   done
+   [ "$(type -t local_apt_repo_sources_stanza)" = function ] && return 0
+   printf '%s\n' "qubes_ingest_add_local_repo_source: local-apt-repo-sources.bsh not found (install helper-scripts, or set HELPER_SCRIPTS_PATH / QUBES_INGEST_LOCAL_REPO_SOURCES_LIB)" >&2
+   return 1
+}
+
+## Write a derivative `local` apt source PER bound repo so the chroot upgrade pulls the BUILT packages.
+## The deb822 stanza is generated HOST-SIDE by the shipped generator (component auto-detect resolves
+## where any symlinks do). Each repo i is bind-mounted at /srv/derivative-local/i; all carry
 ## Suites: local so `apt-get -t local` targets the whole chain. Trusted: yes (unsigned by design).
 ##   $1 MNT   $2.. host repo dirs (in bind order)
 qubes_ingest_add_local_repo_source() {
-   local mnt="$1" i repo cdir comp
+   local mnt="$1" i
    shift
-   local repos=("$@") comps
+   local repos=("$@")
+   qubes_ingest_load_local_repo_generator || return 1
    for i in "${!repos[@]}"; do
-      repo="${repos[${i}]}"
-      comps=()
-      for cdir in "${repo}"/dists/local/*/binary-amd64; do
-         { [ -f "${cdir}/Packages" ] || [ -f "${cdir}/Packages.gz" ]; } || continue
-         comp="${cdir%/binary-amd64}"
-         comps+=("${comp##*/}")
-      done
-      [ "${#comps[@]}" -gt 0 ] || comps=(main)
-      printf '%s\n' 'Types: deb' "URIs: file:/srv/derivative-local/${i}" 'Suites: local' \
-         "Components: ${comps[*]}" 'Trusted: yes' \
+      local_apt_repo_sources_stanza "file:/srv/derivative-local/${i}" local "${repos[${i}]}" \
          > "${mnt}/etc/apt/sources.list.d/zz-boottest-derivative-local-${i}.sources"
    done
 }
@@ -429,33 +439,51 @@ qubes_ingest_add_local_repo_source() {
 ## packages (e.g. a systemcheck fix the template's upstream-pinned build lacks) are boot-tested
 ## WITHOUT a full template rebuild -- the qubes analogue of the vbox --local-repo lane. Opt-in
 ## (only when --local-repo bound a repo). Replaces per-.deb `dpkg --install`, which dies on flag-day
-## skew (a new Pre-Depends not yet present): a COHERENT dist-upgrade resolves the whole set + the
+## skew (a new Pre-Depends not yet present): a COHERENT full-upgrade resolves the whole set + the
 ## Debian base from file:, ordering Pre-Depends correctly. swap_apt_sources already disabled every
 ## other source, so the chroot apt is hermetic to the local base mirror + these derivative repos --
 ## no sourceparts redirect needed. Runs AFTER the kernel/grub install so trigger/man-db runs behave
 ## as in a real upgrade. Tests a DELIBERATELY-updated template; a real green still needs a rebuild.
 ##
-## dist-upgrade ALONE misses the common case where the rebuilt payload keeps the SAME version string
+## full-upgrade ALONE misses the common case where the rebuilt payload keeps the SAME version string
 ## (a fork fix at an unchanged changelog): apt sees no newer candidate and does nothing, booting the
-## OLD package. So AFTER the coherent upgrade, force every INSTALLED package that comes from the
-## `local` archive to the local version -- `--reinstall` lands a rebuilt EQUAL-version payload,
-## `--allow-downgrades --target-release local` lands a fork at a LOWER version (what the replaced
-## `dpkg --install --force-downgrade` did, and the whole point of a fast-iterate fork build). The apt
-## PATTERN `?and(?archive(local),?installed)` lets apt itself pick exactly those packages (no name
-## enumeration to drift), and matching NONE is a clean no-op. Offline, so a dkms payload may fail its
-## module rebuild -- that fails LOUD, not papered over.
-## style-ok: R-212  ## deliberate dev downgrade (dev-only fast-iterate test tool, never a prod apt)
-##   $1 MNT
+## OLD package -- and a bare apt PATTERN cannot force a LOWER fork version (apt will not downgrade at
+## target-release priority). So after the coherent upgrade, force the EXACT local version of every
+## INSTALLED local-repo package, pinned name=version so apt lands it regardless of ordering: equal (a
+## same-version rebuild), lower (a fork downgrade), or higher. This mirrors the vbox --local-repo lane
+## (dm-whonix-pair ws_func_verify_local_repo_installed). Skip *-dkms: an offline module rebuild needs
+## headers the template may lack and would fail UNRELATED to the local-repo signal.
+##   $1 MNT   $2.. name=version specs (qubes-local-repo-provenance --specs), the delivered package set
 qubes_ingest_upgrade_from_local() {
    local mnt="$1"
-   "${CHROOT:-chroot}" "${mnt}" env TMPDIR=/tmp DEBIAN_FRONTEND=noninteractive \
-      APT_LISTCHANGES_FRONTEND=none apt-get -o Dpkg::Options::=--force-confold update
-   "${CHROOT:-chroot}" "${mnt}" env TMPDIR=/tmp DEBIAN_FRONTEND=noninteractive \
-      APT_LISTCHANGES_FRONTEND=none apt-get -y -o Dpkg::Options::=--force-confold \
-      --no-install-recommends dist-upgrade
-   "${CHROOT:-chroot}" "${mnt}" env TMPDIR=/tmp DEBIAN_FRONTEND=noninteractive \
-      APT_LISTCHANGES_FRONTEND=none apt-get -y -o Dpkg::Options::=--force-confold \
-      --reinstall --allow-downgrades --target-release local install '?and(?archive(local),?installed)'
+   shift
+   local specs=("$@") installed=() spec name
+   local chroot_env=("${CHROOT:-chroot}" "${mnt}" env TMPDIR=/tmp DEBIAN_FRONTEND=noninteractive APT_LISTCHANGES_FRONTEND=none)
+   "${chroot_env[@]}" apt-get -o Dpkg::Options::=--force-confold update
+   "${chroot_env[@]}" apt-get -y -o Dpkg::Options::=--force-confold --no-install-recommends full-upgrade
+   local status
+   for spec in "${specs[@]}"; do
+      name="${spec%%=*}"
+      case "${name}" in
+         *-dkms)
+            continue
+            ;;
+      esac
+      # shellcheck disable=SC2016  ## ${Status} is a dpkg-query format field, not a shell expansion
+      status="$("${chroot_env[@]}" dpkg-query -W -f='${Status}' "${name}" 2>/dev/null || true)"
+      case "${status}" in
+         *'install ok installed'*)
+            installed+=("${spec}")
+            ;;
+      esac
+   done
+   if [ "${#installed[@]}" -eq 0 ]; then
+      printf '%s\n' "qubes_ingest_upgrade_from_local: no local-repo package is installed in the template -- --local-repo delivered nothing testable" >&2
+      return 1
+   fi
+   ## style-ok: R-212  ## dev-only fast-iterate test tool pins a KNOWN local version (mirrors the vbox --local-repo lane); never a prod apt
+   "${chroot_env[@]}" apt-get -y -o Dpkg::Options::=--force-confold \
+      --reinstall --allow-downgrades --target-release local install "${installed[@]}"
 }
 
 ## Generate grub.cfg (root=UUID) and install the bootloader core (coupling 3). BIOS writes core.img

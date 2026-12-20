@@ -167,17 +167,27 @@ assert "finalize: NO recursive chown (the run dir is not handed to the account -
    test -z "$(grep --fixed-strings -- 'recursive' "${work}/chown.args" || true)"
 assert "finalize: does NOT chown the run dir itself" \
    test -z "$(grep --extended-regexp -- "testuser:testuser ${fin_dir}\$" "${work}/chown.args" || true)"
-## --- qubes_ingest_add_local_repo_source: HAND-ROLL a local stanza per repo, host-side ---
-## (robust vs an old template lacking the shipped generator; components auto-detected per repo).
+## --- qubes_ingest_add_local_repo_source: REUSE the shipped deb822 generator, host-side ---
+## Source the canonical local_apt_repo_sources_stanza (its charset guard + non-empty .gz/.xz detection)
+## rather than hand-roll it; host-side means the template's own (possibly old) helper-scripts is never
+## sourced into the root shell. Point the loader at the helper-scripts checkout.
+lr_gen="${HELPER_SCRIPTS_PATH:-}/usr/libexec/helper-scripts/local-apt-repo-sources.bsh"
+if [ ! -r "${lr_gen}" ]; then
+   lr_gen="/home/user/derivative-maker/packages/kicksecure/helper-scripts/usr/libexec/helper-scripts/local-apt-repo-sources.bsh"
+fi
+[ -r "${lr_gen}" ] || { printf '%s\n' "FATAL: local-apt-repo-sources.bsh not found (set HELPER_SCRIPTS_PATH)" >&2; exit 1; }
+export QUBES_INGEST_LOCAL_REPO_SOURCES_LIB="${lr_gen}"
 lr_mnt="${work}/lr-mnt"
 install -d -- "${lr_mnt}/etc/apt/sources.list.d"
 lr_repo0="${work}/lrepo0"
 lr_repo1="${work}/lrepo1"
 install -d -- "${lr_repo0}/dists/local/main/binary-amd64" \
    "${lr_repo1}/dists/local/main/binary-amd64" "${lr_repo1}/dists/local/contrib/binary-amd64"
-true > "${lr_repo0}/dists/local/main/binary-amd64/Packages"
-true > "${lr_repo1}/dists/local/main/binary-amd64/Packages"
-true > "${lr_repo1}/dists/local/contrib/binary-amd64/Packages"
+## Non-empty indices: the generator uses `[ -s ]`, so an empty Packages must NOT register a component.
+printf '%s\n' 'Package: p0' 'Version: 1' > "${lr_repo0}/dists/local/main/binary-amd64/Packages"
+printf '%s\n' 'Package: p1' 'Version: 1' > "${lr_repo1}/dists/local/main/binary-amd64/Packages"
+## contrib carries ONLY a non-empty Packages.xz (no plain Packages) -- it must still be detected.
+printf '%s\n' 'Package: pc' 'Version: 1' | xz -c > "${lr_repo1}/dists/local/contrib/binary-amd64/Packages.xz"
 qubes_ingest_add_local_repo_source "${lr_mnt}" "${lr_repo0}" "${lr_repo1}"
 assert "add_local_repo_source: repo 0 stanza points at its numbered mount, file: URI" \
    grep --quiet --line-regexp -- 'URIs: file:/srv/derivative-local/0' "${lr_mnt}/etc/apt/sources.list.d/zz-boottest-derivative-local-0.sources"
@@ -187,34 +197,55 @@ assert "add_local_repo_source: components auto-detect (repo 0 = main only)" \
    grep --quiet --line-regexp -- 'Components: main' "${lr_mnt}/etc/apt/sources.list.d/zz-boottest-derivative-local-0.sources"
 assert "add_local_repo_source: repo 1 stanza points at its own numbered mount (the CHAIN)" \
    grep --quiet --line-regexp -- 'URIs: file:/srv/derivative-local/1' "${lr_mnt}/etc/apt/sources.list.d/zz-boottest-derivative-local-1.sources"
-assert "add_local_repo_source: multi-component auto-detect (repo 1 = main + contrib)" \
+## REGRESSION (codex/grok): a .xz-only component (contrib) must appear -- the dropped hand-roll checked
+## only Packages/.gz, so a reprepro repo configured for .xz indices silently lost components.
+assert "add_local_repo_source: multi-component auto-detect incl a .xz-only component (main + contrib)" \
    grep --quiet --extended-regexp -- '^Components: (contrib main|main contrib)$' "${lr_mnt}/etc/apt/sources.list.d/zz-boottest-derivative-local-1.sources"
 assert "add_local_repo_source: Trusted: yes (local file repo unsigned by design)" \
    grep --quiet --line-regexp -- 'Trusted: yes' "${lr_mnt}/etc/apt/sources.list.d/zz-boottest-derivative-local-0.sources"
-## REGRESSION: an in-chroot source of the shipped generator aborted on a template whose pinned
-## helper-scripts predates it. Host-side hand-roll must produce the stanza with NO such file present.
-assert "add_local_repo_source: works with NO helper-scripts generator in the rootfs (old-template robust)" \
+## REGRESSION: the generator is sourced HOST-SIDE, never from the template rootfs (an old template's
+## pinned copy must never be read into the root shell, nor block the stanza when absent).
+assert "add_local_repo_source: needs no helper-scripts generator inside the rootfs (host-side reuse)" \
    test ! -e "${lr_mnt}/usr/libexec/helper-scripts/local-apt-repo-sources.bsh" -a \
       -s "${lr_mnt}/etc/apt/sources.list.d/zz-boottest-derivative-local-0.sources"
-## --- qubes_ingest_upgrade_from_local: COHERENT dist-upgrade THEN force the local payload in ---
-true > "${work}/up.args"
-cat > "${stub_dir}/chroot-up" <<EOF
+## --- qubes_ingest_upgrade_from_local: full-upgrade THEN force the EXACT local versions in ---
+## Stub chroot: records every invocation; answers dpkg-query so only 'systemcheck' reads as installed.
+export UP_ARGS="${work}/up.args"
+true > "${UP_ARGS}"
+cat > "${stub_dir}/chroot-up" <<'EOF'
 #!/bin/bash
-printf '%s\n' "\$*" >> "${work}/up.args"
+printf '%s\n' "$*" >> "${UP_ARGS}"
+shift                              # mnt
+[ "$1" = env ] && shift           # env
+while [ "$#" -gt 0 ]; do case "$1" in *=*) shift ;; *) break ;; esac; done
+if [ "${1:-}" = dpkg-query ]; then
+   name="${*: -1}"
+   [ "${name}" = systemcheck ] && { echo 'install ok installed'; exit 0; }
+   exit 1
+fi
+exit 0
 EOF
 chmod +x "${stub_dir}/chroot-up"
-CHROOT="${stub_dir}/chroot-up" qubes_ingest_upgrade_from_local "${lr_mnt}"
+## specs = equal/lower-version rebuild (systemcheck, installed), a dkms (skipped), one not installed.
+CHROOT="${stub_dir}/chroot-up" qubes_ingest_upgrade_from_local "${lr_mnt}" \
+   'systemcheck=1.0-1' 'tirdad-dkms=0.3.5-1' 'not-installed=9'
 assert "upgrade_from_local: runs apt-get update first" \
-   grep --quiet --fixed-strings -- 'apt-get -o Dpkg::Options::=--force-confold update' "${work}/up.args"
-assert "upgrade_from_local: runs a COHERENT dist-upgrade (resolves Pre-Depends), not dpkg --install" \
-   grep --quiet --fixed-strings -- '--no-install-recommends dist-upgrade' "${work}/up.args"
-## REGRESSION: dist-upgrade alone no-ops a same-version rebuild AND skips a lower-version fork -> the
-## OLD package boots. Must force the local archive's installed set in: --reinstall (equal version) +
-## --allow-downgrades -t local (lower version, what the old dpkg --force-downgrade did) via apt pattern.
-assert "upgrade_from_local: force-installs the local archive's installed set (equal + lower version)" \
-   grep --quiet --fixed-strings -- '--reinstall --allow-downgrades --target-release local install ?and(?archive(local),?installed)' "${work}/up.args"
+   grep --quiet --fixed-strings -- 'apt-get -o Dpkg::Options::=--force-confold update' "${UP_ARGS}"
+assert "upgrade_from_local: runs a COHERENT full-upgrade (resolves Pre-Depends), not dpkg --install" \
+   grep --quiet --fixed-strings -- '--no-install-recommends full-upgrade' "${UP_ARGS}"
+## REGRESSION (codex/agy): a bare apt PATTERN does not pin a version -- it no-ops a same-version rebuild
+## and cannot force a lower fork version (target-release priority 990 never downgrades). Force the EXACT
+## local version per installed package, pinned name=version, exactly like the vbox lane.
+assert "upgrade_from_local: force-reinstalls the installed package pinned name=version (equal+lower+higher)" \
+   grep --quiet --fixed-strings -- '--reinstall --allow-downgrades --target-release local install systemcheck=1.0-1' "${UP_ARGS}"
+assert "upgrade_from_local: no longer uses the version-blind apt pattern" \
+   test -z "$(grep --fixed-strings -- '?and(?archive(local),?installed)' "${UP_ARGS}" || true)"
+assert "upgrade_from_local: SKIPS a *-dkms package (offline module rebuild would fail unrelated)" \
+   test -z "$(grep --fixed-strings -- 'tirdad-dkms' "${UP_ARGS}" | grep --fixed-strings -- 'install ' || true)"
+assert "upgrade_from_local: SKIPS a spec that is not installed in the template" \
+   test -z "$(grep --fixed-strings -- 'install not-installed' "${UP_ARGS}" || true)"
 assert "upgrade_from_local: never shells out to dpkg --install (the flag-day-skew anti-pattern)" \
-   test -z "$(grep --fixed-strings -- 'dpkg --install' "${work}/up.args" || true)"
+   test -z "$(grep --fixed-strings -- 'dpkg --install' "${UP_ARGS}" || true)"
 ## --- qubes_ingest_mount: derivative-local binds are OPT-IN + a numbered CHAIN ---
 cat > "${stub_dir}/mount-rec" <<EOF
 #!/bin/bash
@@ -257,6 +288,47 @@ assert "provenance: carries the second repo's payload too (security-misc from th
    grep --quiet --fixed-strings -- '"security-misc=2.3-1"' <<< "${prov_json}"
 assert "provenance: records each repo's host repoPath" \
    grep --quiet --fixed-strings -- "\"repoPath\": \"${pr_ws}\"" <<< "${prov_json}"
+## --specs: the flat force-reinstall set upgrade_from_local pins -- sorted, de-duplicated, name=version.
+prov_specs="$("${prov_bin}" --specs "${pr_ks}" "${pr_ws}")"
+assert "provenance --specs: emits each delivered package as a name=version line" \
+   test "$(printf '%s\n' "${prov_specs}" | grep --count --extended-regexp '^(security-misc=2.3-1|systemcheck=1.0-1|tb-updater=9)$')" = 3
+## REGRESSION (codex/grok): an .xz-only index must be READ (apt_pkg), not skipped -- else a patched
+## package is installed but recorded as absent (false attribution of a pristine run).
+pr_xz="${work}/prov-xz"
+install -d -- "${pr_xz}/dists/local/main/binary-amd64"
+printf '%s\n' 'Package: fromxz' 'Version: 7' | xz -c > "${pr_xz}/dists/local/main/binary-amd64/Packages.xz"
+assert "provenance: reads a .xz-only index" \
+   grep --quiet --fixed-strings -- '"fromxz=7"' <<< "$("${prov_bin}" "${pr_xz}")"
+## REGRESSION (grok): a 0-byte Packages must not HIDE a populated Packages.gz (first NON-EMPTY wins).
+pr_empty="${work}/prov-empty"
+install -d -- "${pr_empty}/dists/local/main/binary-amd64"
+true > "${pr_empty}/dists/local/main/binary-amd64/Packages"
+printf '%s\n' 'Package: fromgz' 'Version: 8' | gzip -c > "${pr_empty}/dists/local/main/binary-amd64/Packages.gz"
+assert "provenance: a 0-byte Packages does not mask a populated Packages.gz" \
+   grep --quiet --fixed-strings -- '"fromgz=8"' <<< "$("${prov_bin}" "${pr_empty}")"
+## REGRESSION (codex/agy): a repo path with a glob metacharacter must match the LITERAL dir, not read
+## a sibling (glob.escape). repo 'g[1]' alongside 'g1' must report its OWN package, never g1's.
+pr_glob="${work}/g[1]"
+pr_sib="${work}/g1"
+install -d -- "${pr_glob}/dists/local/main/binary-amd64" "${pr_sib}/dists/local/main/binary-amd64"
+printf '%s\n' 'Package: mine' 'Version: 1' > "${pr_glob}/dists/local/main/binary-amd64/Packages"
+printf '%s\n' 'Package: sibling' 'Version: 9' > "${pr_sib}/dists/local/main/binary-amd64/Packages"
+glob_json="$("${prov_bin}" "${pr_glob}")"
+assert "provenance: a glob-metachar repo path reads its own index" \
+   grep --quiet --fixed-strings -- '"mine=1"' <<< "${glob_json}"
+assert "provenance: a glob-metachar repo path does NOT leak a sibling dir's package" \
+   test -z "$(grep --fixed-strings -- '"sibling=9"' <<< "${glob_json}" || true)"
+## REGRESSION: a truncated/corrupt index (the dev's reprepro mid-rewrite during the boot window) must
+## NOT crash the helper -- a crash would abort a FINISHED run and lose its verdict. Degrade to a block.
+pr_bad="${work}/prov-bad"
+install -d -- "${pr_bad}/dists/local/main/binary-amd64"
+printf '%s' 'not a valid gzip stream' > "${pr_bad}/dists/local/main/binary-amd64/Packages.gz"
+bad_rc=0
+bad_json="$("${prov_bin}" "${pr_bad}")" || bad_rc=$?
+assert "provenance: a corrupt Packages.gz degrades (exit 0), never crashes the finished run" \
+   test "${bad_rc}" -eq 0
+assert "provenance: still emits the repo block on a corrupt index (partial, never a hard failure)" \
+   grep --quiet --fixed-strings -- '"repoPath"' <<< "${bad_json}"
 
 ## --- qubes_ingest_teardown: its RETURN CODE gates the raw->qcow2 convert ---
 ## REGRESSION: teardown used to `return 0` unconditionally, so a still-mounted MNT or a

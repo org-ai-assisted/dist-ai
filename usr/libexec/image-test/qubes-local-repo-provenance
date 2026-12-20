@@ -3,50 +3,119 @@
 ## See the file COPYING for copying conditions.
 ## AI-Assisted.
 
-"""Emit the localRepo provenance JSON for qubes-image-test --local-repo runs.
+"""Enumerate the delivered package set of one or more derivative LOCAL apt repos.
 
-Given one or more derivative LOCAL apt repos (reprepro dists/local trees), print the
-JSON list image-test-result-emit --provenance-local-repo expects:
+Each argument is a reprepro `dists/local` tree. Two output modes:
 
-    [{"derivative": <basename>, "repoPath": <dir>, "packages": ["name=version", ...]}, ...]
+    (default)   provenance JSON image-test-result-emit --provenance-local-repo expects:
+                [{"derivative": <basename>, "repoPath": <dir>, "packages": ["name=version", ...]}]
+    --specs     the flat, sorted, de-duplicated "name=version" list (one per line), the force
+                -reinstall set qubes-image-test pins with `apt-get install -t local <specs>`.
 
-This is the SINGLE enumerator of a local repo's delivered package set -- what was actually
-put under test, recorded so a local-repo boot is never mistaken for a pristine-RPM run.
-A deb822 key-scan of the Packages index (not a parser); reads uncompressed Packages, else
-Packages.gz. amd64 only (the harness is amd64)."""
+SINGLE enumerator of a local repo's delivered packages -- used BOTH to pin the exact local
+versions onto the template AND to record what was put under test, so a local-repo boot is never
+mistaken for a pristine-RPM run. Parses the Packages index with apt_pkg (the apt deb822 parser,
+not a hand-scan): every component under dists/local, the first NON-EMPTY index among
+Packages/.gz/.xz, amd64 only (the harness is amd64)."""
 
 import glob
 import gzip
 import json
+import lzma
 import os
 import sys
+import tempfile
+
+import apt_pkg
+
+
+def _sections(index_path):
+    ## apt_pkg.TagFile parses a plain or gzip file object directly, but not an lzma one; decompress a
+    ## compressed index to a temp file and parse that uniformly. Yields each stanza's (name, version).
+    opener = None
+    if index_path.endswith(".gz"):
+        opener = gzip.open
+    elif index_path.endswith(".xz"):
+        opener = lzma.open
+    tmp = None
+    try:
+        if opener is None:
+            handle = open(index_path, "rb")
+        else:
+            with opener(index_path, "rb") as compressed:
+                tmp = tempfile.NamedTemporaryFile(prefix="localrepo-index-", delete=False)
+                tmp.write(compressed.read())
+                tmp.close()
+            handle = open(tmp.name, "rb")
+    except OSError:
+        ## Provenance/enumeration is BEST-EFFORT: a half-written / truncated index (the dev's reprepro
+        ## rewriting the repo during the long boot window) degrades to a partial list, never a crash --
+        ## a crash would abort a FINISHED boot run and lose its verdict.
+        if tmp is not None:
+            _unlink(tmp.name)
+        return
+    try:
+        tagfile = apt_pkg.TagFile(handle)
+        for section in tagfile:
+            name = section.get("Package")
+            version = section.get("Version")
+            if name and version:
+                yield name, version
+    except (SystemError, apt_pkg.Error):
+        return
+    finally:
+        handle.close()
+        if tmp is not None:
+            _unlink(tmp.name)
+
+
+def _unlink(path):
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
 
 
 def packages(repo):
-    pkgs = []
-    for comp in sorted(glob.glob(os.path.join(repo, "dists", "local", "*", "binary-amd64"))):
-        plain = os.path.join(comp, "Packages")
-        gz = plain + ".gz"
-        if os.path.isfile(plain):
-            text = open(plain, "r", encoding="utf-8", errors="replace").read()
-        elif os.path.isfile(gz):
-            with gzip.open(gz, "rt", encoding="utf-8", errors="replace") as handle:
-                text = handle.read()
-        else:
-            continue
-        name = None
-        for line in text.splitlines():
-            if line.startswith("Package: "):
-                name = line[len("Package: "):].strip()
-            elif line.startswith("Version: ") and name is not None:
-                pkgs.append("%s=%s" % (name, line[len("Version: "):].strip()))
-                name = None
-    return sorted(set(pkgs))
+    pkgs = set()
+    ## glob.escape: a repo path with a glob metacharacter ([ * ?) must match the LITERAL dir, not be
+    ## read as a pattern selecting a sibling.
+    pattern = os.path.join(glob.escape(repo), "dists", "local", "*", "binary-amd64")
+    for comp in sorted(glob.glob(pattern)):
+        ## The first NON-EMPTY index wins: a 0-byte Packages must not hide a populated .gz/.xz.
+        for name in ("Packages", "Packages.gz", "Packages.xz"):
+            index_path = os.path.join(comp, name)
+            try:
+                nonempty = os.path.getsize(index_path) > 0
+            except OSError:
+                nonempty = False
+            if not nonempty:
+                continue
+            for pkg_name, pkg_version in _sections(index_path):
+                pkgs.add("%s=%s" % (pkg_name, pkg_version))
+            break
+    return sorted(pkgs)
 
 
 def main(argv):
+    specs_mode = False
+    repos = []
+    for arg in argv:
+        if arg == "--specs":
+            specs_mode = True
+        else:
+            repos.append(arg)
+
+    if specs_mode:
+        specs = set()
+        for repo in repos:
+            specs.update(packages(repo))
+        for spec in sorted(specs):
+            sys.stdout.write(spec + "\n")
+        return 0
+
     blocks = []
-    for repo in argv:
+    for repo in repos:
         blocks.append({
             "derivative": os.path.basename(repo.rstrip("/")),
             "repoPath": repo,
@@ -58,4 +127,5 @@ def main(argv):
 
 
 if __name__ == "__main__":
+    apt_pkg.init_system()
     sys.exit(main(sys.argv[1:]))
