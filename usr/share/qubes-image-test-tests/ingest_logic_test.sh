@@ -268,8 +268,11 @@ assert "upgrade_from_local: no longer uses the version-blind apt pattern" \
    test -z "$(grep --fixed-strings -- '?and(?archive(local),?installed)' "${UP_ARGS}" || true)"
 assert "upgrade_from_local: SKIPS a *-dkms package (offline module rebuild would fail unrelated)" \
    test -z "$(grep --fixed-strings -- 'tirdad-dkms' "${UP_ARGS}" | grep --fixed-strings -- 'install ' || true)"
+## The reinstall is `install -- <spec> <spec> ...` with other specs first, so a bare 'install not-installed'
+## search would MISS an incorrect `install -- systemcheck=1.0-1 not-installed=9`. Assert the spec FORM
+## (not-installed=9) is absent from every recorded arg line -- the status check passes only the bare name.
 assert "upgrade_from_local: SKIPS a spec that is not installed in the template" \
-   test -z "$(grep --fixed-strings -- 'install not-installed' "${UP_ARGS}" || true)"
+   test -z "$(grep --fixed-strings -- 'not-installed=9' "${UP_ARGS}" || true)"
 assert "upgrade_from_local: never shells out to dpkg --install (the flag-day-skew anti-pattern)" \
    test -z "$(grep --fixed-strings -- 'dpkg --install' "${UP_ARGS}" || true)"
 ## REGRESSION (codex): apt-get --reinstall exits 0 even when it does NOT reinstall ("cannot be
@@ -306,6 +309,26 @@ CHROOT="${stub_dir}/chroot-up" qubes_ingest_upgrade_from_local "${lr_mnt}" 'not-
    >/dev/null 2>&1 || empty_rc=$?
 assert "upgrade_from_local: no installed local-repo package returns non-zero (nothing testable)" \
    test "${empty_rc}" -ne 0
+## REGRESSION (coderabbit): the caller invokes this on the LHS of `||`, so errexit is OFF inside the body.
+## A failing apt step (here full-upgrade) MUST still return non-zero -- otherwise a stale/unreachable repo
+## could leave already-matching versions, the verify loop would return 0, and an unexercised payload would
+## boot under a local-repo verdict. Stub a chroot whose full-upgrade exits non-zero; expect a non-zero return.
+cat > "${stub_dir}/chroot-aptfail" <<'EOF'
+#!/bin/bash
+shift                                   # drop the mount path
+[ "$1" = env ] && shift                 # drop the env prefix
+while [ "$#" -gt 0 ]; do case "$1" in *=*) shift ;; *) break ;; esac; done
+case "$*" in
+   *full-upgrade*) exit 100 ;;          # apt failure (stale/unreachable local repo)
+esac
+exit 0
+EOF
+chmod +x "${stub_dir}/chroot-aptfail"
+aptfail_rc=0
+CHROOT="${stub_dir}/chroot-aptfail" qubes_ingest_upgrade_from_local "${lr_mnt}" 'systemcheck=1.0-1' \
+   >/dev/null 2>&1 || aptfail_rc=$?
+assert "upgrade_from_local: a failing apt step (full-upgrade) returns non-zero despite errexit being off on the LHS of ||" \
+   test "${aptfail_rc}" -ne 0
 ## --- qubes_ingest_mount: derivative-local binds are OPT-IN + a numbered CHAIN ---
 cat > "${stub_dir}/mount-rec" <<EOF
 #!/bin/bash

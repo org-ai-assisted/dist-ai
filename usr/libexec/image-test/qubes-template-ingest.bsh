@@ -459,8 +459,19 @@ qubes_ingest_upgrade_from_local() {
    shift
    local specs=("$@") installed=() spec name want got
    local chroot_env=("${CHROOT:-chroot}" "${mnt}" env TMPDIR=/tmp DEBIAN_FRONTEND=noninteractive APT_LISTCHANGES_FRONTEND=none)
-   "${chroot_env[@]}" apt-get -o Dpkg::Options::=--force-confold update
-   "${chroot_env[@]}" apt-get -y -o Dpkg::Options::=--force-confold --no-install-recommends full-upgrade
+   ## Propagate each apt failure EXPLICITLY. The caller invokes this on the LHS of `||` (qit_ingest), which
+   ## disables errexit for the whole body, so a bare apt line's failure would be SWALLOWED: a failed update
+   ## / full-upgrade (stale or unreachable local repo) could leave versions that already happen to match the
+   ## pins, and the verify loop below would then return 0 and boot an unexercised payload under a local-repo
+   ## verdict. A non-zero return maps to SETUP_RC (INCONCLUSIVE) in the caller, never a false PASS.
+   if ! "${chroot_env[@]}" apt-get -o Dpkg::Options::=--force-confold update; then
+      printf '%s\n' "qubes_ingest_upgrade_from_local: apt-get update failed against the local repo + file mirror" >&2
+      return 1
+   fi
+   if ! "${chroot_env[@]}" apt-get -y -o Dpkg::Options::=--force-confold --no-install-recommends full-upgrade; then
+      printf '%s\n' "qubes_ingest_upgrade_from_local: coherent full-upgrade from the local repo failed" >&2
+      return 1
+   fi
    local status
    for spec in "${specs[@]}"; do
       name="${spec%%=*}"
@@ -485,8 +496,13 @@ qubes_ingest_upgrade_from_local() {
       return 1
    fi
    ## style-ok: R-212  ## dev-only fast-iterate test tool pins a KNOWN local version (mirrors the vbox --local-repo lane); never a prod apt
-   "${chroot_env[@]}" apt-get -y -o Dpkg::Options::=--force-confold \
-      --reinstall --allow-downgrades --target-release local install -- "${installed[@]}"
+   ## Explicit failure return (errexit is off here -- see the update/full-upgrade note above): a failed
+   ## force-reinstall must not fall through to a verify loop that happens to pass on already-matching versions.
+   if ! "${chroot_env[@]}" apt-get -y -o Dpkg::Options::=--force-confold \
+      --reinstall --allow-downgrades --target-release local install -- "${installed[@]}"; then
+      printf '%s\n' "qubes_ingest_upgrade_from_local: force-reinstall of the pinned local versions failed" >&2
+      return 1
+   fi
    ## apt-get exits 0 even when it did NOT reinstall: "Reinstallation of X is not possible, it cannot be
    ## downloaded" when the pinned version is already installed but absent from apt's lists (a stale
    ## Release / component skew). That silently leaves the OLD payload while provenance claims the local

@@ -322,8 +322,13 @@ qit_ingest() {
       specs_raw="$("${image_test_libexec}/qubes-local-repo-provenance" --specs "${local_repos[@]}")" \
          || die "${SETUP_RC}" "local-repo spec enumeration failed"
       [ -n "${specs_raw}" ] && mapfile -t specs <<< "${specs_raw}"
-      "${image_test_libexec}/qubes-local-repo-provenance" "${local_repos[@]}" > "${out}.localrepo.json" \
-         || printf '%s\n' "${me}: WARNING: localRepo provenance capture failed; -localrepo lane omits the block" >&2
+      if ! "${image_test_libexec}/qubes-local-repo-provenance" "${local_repos[@]}" > "${out}.localrepo.json"; then
+         ## A mid-write failure (ENOSPC, helper crash) can leave a TRUNCATED JSON file; the later -s check
+         ## in main() would forward the partial file and the emitter would reject the WHOLE boot result.
+         ## Drop it so the block is cleanly omitted rather than poisoning an otherwise-valid verdict.
+         safe-rm --force -- "${out}.localrepo.json"
+         printf '%s\n' "${me}: WARNING: localRepo provenance capture failed; -localrepo lane omits the block" >&2
+      fi
       ## A local-repo upgrade/force-reinstall failure is a SETUP problem (nothing testable, apt could
       ## not land the pinned payload), INCONCLUSIVE -- NOT a product FAIL. Guard so the non-zero return
       ## maps to SETUP_RC instead of aborting errexit with a bare 1 (which the verdict maps to FAIL).

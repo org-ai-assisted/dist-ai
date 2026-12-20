@@ -92,6 +92,8 @@ def _sections(index_path):
             try:
                 tmp.close()
             except OSError:
+                ## Already-closed or unwritable temp handle: nothing to recover here; the fd is released on
+                ## close EITHER way and _unlink below still frees the path. Not worth failing a read over.
                 pass
             _unlink(tmp.name)
 
