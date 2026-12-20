@@ -87,7 +87,11 @@ run_as_caller() {
    fi
 }
 read_req_as_caller() {
-   run_as_caller cat -- "$1"
+   ## Bound EVERY request-file read to 1 MiB (the extractor's own passphrase read window). A disk
+   ## PATH or a format token is tiny, so this only ever bites a caller handing a huge/sparse regular
+   ## request file to exhaust memory/scratch as the privileged action -- a uniform cap closes that
+   ## whole class in one place. head reads as the caller, so a root-only target is still EACCES.
+   run_as_caller head --bytes=1048576 -- "$1"
 }
 
 req_dir="${caller_home}/.cache/vbox-mok-extract"
@@ -144,11 +148,10 @@ disk_owner_uid="$(stat --format='%u' -- "${disk_real}")" \
 ## the caller, and hand THAT over -- the caller cannot swap a file in a root-owned dir.
 work_dir="$(mktemp --directory)" || die "cannot create scratch dir" 2
 pass_arg="${work_dir}/passphrase"
-## BOUND the copy to the extractor's own read window (vbox-disk-lib luks_open reads 1 MiB): an
-## unbounded copy would let a caller hand a huge/sparse regular passphrase file and exhaust the
-## root-owned scratch before the extractor ever runs. A FIFO cannot reach here (the [ -f ] gate
-## above requires a regular file). head reads as the caller, so a root-only target is still EACCES.
-( umask 077; run_as_caller head --bytes=1048576 -- "${pass_file}" > "${pass_arg}"; ) \
+## read_req_as_caller bounds the copy to 1 MiB (the extractor's own luks_open read window), so a
+## huge/sparse passphrase cannot exhaust the root-owned scratch. The [ -f ] gate above requires a
+## regular file (a FIFO is rejected pre-read).
+( umask 077; read_req_as_caller "${pass_file}" > "${pass_arg}"; ) \
    || die "cannot read the request passphrase as the caller (symlinked to an unreadable file?)" 2
 
 tmp_der="${work_dir}/der"
