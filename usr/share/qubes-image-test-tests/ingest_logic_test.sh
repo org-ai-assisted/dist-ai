@@ -171,11 +171,12 @@ assert "finalize: does NOT chown the run dir itself" \
 ## Source the canonical local_apt_repo_sources_stanza (its charset guard + non-empty .gz/.xz detection)
 ## rather than hand-roll it; host-side means the template's own (possibly old) helper-scripts is never
 ## sourced into the root shell. Point the loader at the helper-scripts checkout.
-lr_gen="${HELPER_SCRIPTS_PATH:-}/usr/libexec/helper-scripts/local-apt-repo-sources.bsh"
-if [ ! -r "${lr_gen}" ]; then
-   lr_gen="/home/user/derivative-maker/packages/kicksecure/helper-scripts/usr/libexec/helper-scripts/local-apt-repo-sources.bsh"
-fi
-[ -r "${lr_gen}" ] || { printf '%s\n' "FATAL: local-apt-repo-sources.bsh not found (set HELPER_SCRIPTS_PATH)" >&2; exit 1; }
+## Honor a caller-provided override first (the loader's top-priority seam), then HELPER_SCRIPTS_PATH
+## (wired by dist-ai-tests-all), then the dev checkout.
+lr_gen="${QUBES_INGEST_LOCAL_REPO_SOURCES_LIB:-}"
+[ -r "${lr_gen}" ] || lr_gen="${HELPER_SCRIPTS_PATH:-}/usr/libexec/helper-scripts/local-apt-repo-sources.bsh"
+[ -r "${lr_gen}" ] || lr_gen="/home/user/derivative-maker/packages/kicksecure/helper-scripts/usr/libexec/helper-scripts/local-apt-repo-sources.bsh"
+[ -r "${lr_gen}" ] || { printf '%s\n' "FATAL: local-apt-repo-sources.bsh not found (set HELPER_SCRIPTS_PATH or QUBES_INGEST_LOCAL_REPO_SOURCES_LIB)" >&2; exit 1; }
 export QUBES_INGEST_LOCAL_REPO_SOURCES_LIB="${lr_gen}"
 lr_mnt="${work}/lr-mnt"
 install -d -- "${lr_mnt}/etc/apt/sources.list.d"
@@ -220,15 +221,36 @@ shift                              # mnt
 while [ "$#" -gt 0 ]; do case "$1" in *=*) shift ;; *) break ;; esac; done
 if [ "${1:-}" = dpkg-query ]; then
    name="${*: -1}"
-   [ "${name}" = systemcheck ] && { echo 'install ok installed'; exit 0; }
+   case "$*" in
+      *Status-Status*)
+         ## db:Status-Status field: 'installed' for a normal OR held package, 'not-installed' otherwise.
+         case "${name}" in
+            systemcheck|security-misc) echo installed ;;
+            *) echo not-installed ;;
+         esac
+         ;;
+      *)
+         ## ${Version} verification query: the installed version MATCHES the pinned local build.
+         case "${name}" in
+            systemcheck) echo 1.0-1 ;;
+            security-misc) echo 2.3-1 ;;
+         esac
+         ;;
+   esac
+   exit 0
+fi
+if [ "${1:-}" = dpkg ] && [ "${2:-}" = --compare-versions ]; then
+   ## dpkg --compare-versions GOT eq WANT -- string-equal suffices for the stub
+   [ "$3" = "$5" ] && exit 0
    exit 1
 fi
 exit 0
 EOF
 chmod +x "${stub_dir}/chroot-up"
-## specs = equal/lower-version rebuild (systemcheck, installed), a dkms (skipped), one not installed.
+## specs: equal/lower rebuild (systemcheck, installed), a HELD package (security-misc, still installed),
+## a dkms (skipped), one not installed.
 CHROOT="${stub_dir}/chroot-up" qubes_ingest_upgrade_from_local "${lr_mnt}" \
-   'systemcheck=1.0-1' 'tirdad-dkms=0.3.5-1' 'not-installed=9'
+   'systemcheck=1.0-1' 'security-misc=2.3-1' 'tirdad-dkms=0.3.5-1' 'not-installed=9'
 assert "upgrade_from_local: runs apt-get update first" \
    grep --quiet --fixed-strings -- 'apt-get -o Dpkg::Options::=--force-confold update' "${UP_ARGS}"
 assert "upgrade_from_local: runs a COHERENT full-upgrade (resolves Pre-Depends), not dpkg --install" \
@@ -237,7 +259,11 @@ assert "upgrade_from_local: runs a COHERENT full-upgrade (resolves Pre-Depends),
 ## and cannot force a lower fork version (target-release priority 990 never downgrades). Force the EXACT
 ## local version per installed package, pinned name=version, exactly like the vbox lane.
 assert "upgrade_from_local: force-reinstalls the installed package pinned name=version (equal+lower+higher)" \
-   grep --quiet --fixed-strings -- '--reinstall --allow-downgrades --target-release local install systemcheck=1.0-1' "${UP_ARGS}"
+   grep --quiet --fixed-strings -- '--reinstall --allow-downgrades --target-release local install -- systemcheck=1.0-1' "${UP_ARGS}"
+## REGRESSION (coderabbit): a HELD package reads 'hold ok installed'; matching db:Status-Status=installed
+## includes it, so its same-version rebuild is still forced in (a 'install ok installed' match dropped it).
+assert "upgrade_from_local: a HELD-but-installed package is still force-reinstalled" \
+   grep --quiet --fixed-strings -- 'security-misc=2.3-1' "${UP_ARGS}"
 assert "upgrade_from_local: no longer uses the version-blind apt pattern" \
    test -z "$(grep --fixed-strings -- '?and(?archive(local),?installed)' "${UP_ARGS}" || true)"
 assert "upgrade_from_local: SKIPS a *-dkms package (offline module rebuild would fail unrelated)" \
@@ -246,6 +272,40 @@ assert "upgrade_from_local: SKIPS a spec that is not installed in the template" 
    test -z "$(grep --fixed-strings -- 'install not-installed' "${UP_ARGS}" || true)"
 assert "upgrade_from_local: never shells out to dpkg --install (the flag-day-skew anti-pattern)" \
    test -z "$(grep --fixed-strings -- 'dpkg --install' "${UP_ARGS}" || true)"
+## REGRESSION (codex): apt-get --reinstall exits 0 even when it does NOT reinstall ("cannot be
+## downloaded" on a stale Release). A post-reinstall version check must catch the OLD payload: a stub
+## whose ${Version} query returns a version != the pinned spec makes the function return non-zero.
+cat > "${stub_dir}/chroot-noop" <<'EOF'
+#!/bin/bash
+shift
+[ "$1" = env ] && shift
+while [ "$#" -gt 0 ]; do case "$1" in *=*) shift ;; *) break ;; esac; done
+if [ "${1:-}" = dpkg-query ]; then
+   case "$*" in
+      *Status-Status*) echo installed ;;
+      *) echo 0.0-OLD ;;              # installed version does NOT match the pinned 1.0-1 (silent no-op)
+   esac
+   exit 0
+fi
+if [ "${1:-}" = dpkg ] && [ "${2:-}" = --compare-versions ]; then
+   [ "$3" = "$5" ] && exit 0
+   exit 1
+fi
+exit 0
+EOF
+chmod +x "${stub_dir}/chroot-noop"
+noop_rc=0
+CHROOT="${stub_dir}/chroot-noop" qubes_ingest_upgrade_from_local "${lr_mnt}" 'systemcheck=1.0-1' \
+   >/dev/null 2>&1 || noop_rc=$?
+assert "upgrade_from_local: a silent apt no-op (installed version != pinned) returns non-zero (INCONCLUSIVE, not a false pass)" \
+   test "${noop_rc}" -ne 0
+## REGRESSION (grok): "nothing testable" (every spec dkms-skipped or not installed) returns non-zero so
+## the runner maps it to INCONCLUSIVE (SETUP_RC), never a product FAIL or a pristine-looking pass.
+empty_rc=0
+CHROOT="${stub_dir}/chroot-up" qubes_ingest_upgrade_from_local "${lr_mnt}" 'not-installed=9' 'tirdad-dkms=0.3.5-1' \
+   >/dev/null 2>&1 || empty_rc=$?
+assert "upgrade_from_local: no installed local-repo package returns non-zero (nothing testable)" \
+   test "${empty_rc}" -ne 0
 ## --- qubes_ingest_mount: derivative-local binds are OPT-IN + a numbered CHAIN ---
 cat > "${stub_dir}/mount-rec" <<EOF
 #!/bin/bash
@@ -318,6 +378,47 @@ assert "provenance: a glob-metachar repo path reads its own index" \
    grep --quiet --fixed-strings -- '"mine=1"' <<< "${glob_json}"
 assert "provenance: a glob-metachar repo path does NOT leak a sibling dir's package" \
    test -z "$(grep --fixed-strings -- '"sibling=9"' <<< "${glob_json}" || true)"
+## REGRESSION (agy/claude): the same package across components/repos at different versions must collapse
+## to the HIGHEST version in --specs -- apt lets the LAST `pkg=ver` arg win, so emitting both silently
+## DOWNGRADES (10.0-1 sorts lexicographically before 9.0-1). Two components, one repo.
+pr_dup="${work}/prov-dup"
+install -d -- "${pr_dup}/dists/local/main/binary-amd64" "${pr_dup}/dists/local/contrib/binary-amd64"
+printf '%s\n' 'Package: demo-pkg' 'Version: 10.0-1' > "${pr_dup}/dists/local/main/binary-amd64/Packages"
+printf '%s\n' 'Package: demo-pkg' 'Version: 9.0-1' > "${pr_dup}/dists/local/contrib/binary-amd64/Packages"
+dup_specs="$("${prov_bin}" --specs "${pr_dup}")"
+assert "provenance --specs: a duplicated package collapses to the HIGHEST version (no silent downgrade)" \
+   test "${dup_specs}" = 'demo-pkg=10.0-1'
+## REGRESSION (agy): a component the shipped generator charset-filters out must ALSO be dropped from
+## provenance/specs -- else the forced reinstall pins a package apt was never shown.
+pr_badcomp="${work}/prov-badcomp"
+install -d -- "${pr_badcomp}/dists/local/main/binary-amd64" "${pr_badcomp}/dists/local/bad comp/binary-amd64"
+printf '%s\n' 'Package: goodpkg' 'Version: 1.0' > "${pr_badcomp}/dists/local/main/binary-amd64/Packages"
+printf '%s\n' 'Package: skippedpkg' 'Version: 2.0' > "${pr_badcomp}/dists/local/bad comp/binary-amd64/Packages"
+badcomp_specs="$("${prov_bin}" --specs "${pr_badcomp}")"
+assert "provenance --specs: a package under a charset-filtered component is dropped (matches the stanza)" \
+   test -z "$(grep --fixed-strings -- 'skippedpkg' <<< "${badcomp_specs}" || true)"
+assert "provenance --specs: a package under a valid component is still enumerated" \
+   grep --quiet --line-regexp -- 'goodpkg=1.0' <<< "${badcomp_specs}"
+## REGRESSION (agy): a malformed Package/Version (leading dash, glob, newline) must be SKIPPED, so no
+## option/glob/line-split injection reaches dpkg-query / apt-get.
+pr_inj="${work}/prov-inj"
+install -d -- "${pr_inj}/dists/local/main/binary-amd64"
+printf '%s\n' 'Package: -finstall' 'Version: 1' '' 'Package: real-pkg' 'Version: 1.0-1' \
+   > "${pr_inj}/dists/local/main/binary-amd64/Packages"
+inj_specs="$("${prov_bin}" --specs "${pr_inj}")"
+assert "provenance --specs: a leading-dash package name is skipped (no option injection)" \
+   test -z "$(grep -- '^-' <<< "${inj_specs}" || true)"
+assert "provenance --specs: the valid package beside it is still enumerated" \
+   grep --quiet --line-regexp -- 'real-pkg=1.0-1' <<< "${inj_specs}"
+## REGRESSION (agy): a corrupt DEFLATE stream in a .gz (valid header, bad body) raises zlib.error (not
+## OSError) -- the helper must still degrade.
+pr_badz="${work}/prov-badz"
+install -d -- "${pr_badz}/dists/local/main/binary-amd64"
+{ printf '%s\n' 'Package: z' 'Version: 1' | gzip -c | head --bytes 10; printf '%s' 'garbage'; } \
+   > "${pr_badz}/dists/local/main/binary-amd64/Packages.gz"
+badz_rc=0; "${prov_bin}" "${pr_badz}" >/dev/null || badz_rc=$?
+assert "provenance: a corrupt deflate body (zlib.error) degrades (exit 0), never crashes" \
+   test "${badz_rc}" -eq 0
 ## REGRESSION: a truncated/corrupt index (the dev's reprepro mid-rewrite during the boot window) must
 ## NOT crash the helper -- a crash would abort a FINISHED run and lose its verdict. Degrade to a block.
 pr_bad="${work}/prov-bad"
@@ -329,6 +430,24 @@ assert "provenance: a corrupt Packages.gz degrades (exit 0), never crashes the f
    test "${bad_rc}" -eq 0
 assert "provenance: still emits the repo block on a corrupt index (partial, never a hard failure)" \
    grep --quiet --fixed-strings -- '"repoPath"' <<< "${bad_json}"
+## REGRESSION (claude): a corrupt or TRUNCATED .xz raises lzma.LZMAError / EOFError (neither an
+## OSError) -- the helper must still degrade, not crash. A crash in --specs mode aborts the ingest.
+pr_badxz="${work}/prov-badxz"
+install -d -- "${pr_badxz}/dists/local/main/binary-amd64"
+printf '%s' 'not a valid xz stream' > "${pr_badxz}/dists/local/main/binary-amd64/Packages.xz"
+badxz_rc=0; "${prov_bin}" "${pr_badxz}" >/dev/null || badxz_rc=$?
+assert "provenance: a corrupt Packages.xz degrades (exit 0), never crashes" \
+   test "${badxz_rc}" -eq 0
+badxz_specs_rc=0; "${prov_bin}" --specs "${pr_badxz}" >/dev/null || badxz_specs_rc=$?
+assert "provenance --specs: a corrupt Packages.xz degrades (exit 0), never aborts the ingest" \
+   test "${badxz_specs_rc}" -eq 0
+pr_truncxz="${work}/prov-truncxz"
+install -d -- "${pr_truncxz}/dists/local/main/binary-amd64"
+printf '%s\n' 'Package: foo' 'Version: 1' | xz -c | head --bytes 24 \
+   > "${pr_truncxz}/dists/local/main/binary-amd64/Packages.xz"
+truncxz_rc=0; "${prov_bin}" "${pr_truncxz}" >/dev/null || truncxz_rc=$?
+assert "provenance: a TRUNCATED Packages.xz (reprepro mid-write) degrades (exit 0), never crashes" \
+   test "${truncxz_rc}" -eq 0
 
 ## --- qubes_ingest_teardown: its RETURN CODE gates the raw->qcow2 convert ---
 ## REGRESSION: teardown used to `return 0` unconditionally, so a still-mounted MNT or a

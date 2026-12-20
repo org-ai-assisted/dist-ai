@@ -313,9 +313,22 @@ qit_ingest() {
    ## dist-upgrade + force-local that replaces per-.deb injection. Only when --local-repo bound one.
    if [ "${#local_repos[@]}" -gt 0 ]; then
       qubes_ingest_add_local_repo_source "${ingest_mnt}" "${local_repos[@]}"
-      local specs=()
-      mapfile -t specs < <("${image_test_libexec}/qubes-local-repo-provenance" --specs "${local_repos[@]}")
-      qubes_ingest_upgrade_from_local "${ingest_mnt}" "${specs[@]}"
+      ## Enumerate the delivered set ONCE, NOW (pre-upgrade): the name=version specs that pin the forced
+      ## reinstall AND the provenance JSON, at the same instant so publish records exactly what was
+      ## pinned -- no re-read after the multi-minute convert/teardown (TOCTOU). mapfile masks a process
+      ## -substitution exit, so capture to a var first and die on a hard enumerator failure
+      ## (missing/non-executable helper); a corrupt index degrades inside the helper, not here.
+      local specs=() specs_raw
+      specs_raw="$("${image_test_libexec}/qubes-local-repo-provenance" --specs "${local_repos[@]}")" \
+         || die "${SETUP_RC}" "local-repo spec enumeration failed"
+      [ -n "${specs_raw}" ] && mapfile -t specs <<< "${specs_raw}"
+      "${image_test_libexec}/qubes-local-repo-provenance" "${local_repos[@]}" > "${out}.localrepo.json" \
+         || printf '%s\n' "${me}: WARNING: localRepo provenance capture failed; -localrepo lane omits the block" >&2
+      ## A local-repo upgrade/force-reinstall failure is a SETUP problem (nothing testable, apt could
+      ## not land the pinned payload), INCONCLUSIVE -- NOT a product FAIL. Guard so the non-zero return
+      ## maps to SETUP_RC instead of aborting errexit with a bare 1 (which the verdict maps to FAIL).
+      qubes_ingest_upgrade_from_local "${ingest_mnt}" "${specs[@]}" \
+         || die "${SETUP_RC}" "local-repo upgrade/force-reinstall failed (nothing testable or payload not landed)"
    fi
    qubes_ingest_fstab_repoint "${ingest_mnt}/etc/fstab" "${uuid}"
    qubes_ingest_mask_qubes "${ingest_mnt}"
@@ -691,19 +704,6 @@ main() {
    ## 1. INGEST (root): RPM -> standalone qcow2 owned by TEST_USER.
    qit_ingest "${rpm}" "${firmware}" "${mirror}" "${suite}" "${run_dir}/ingest" "${out}" "${test_user}" "${local_repos[@]}"
 
-   ## Capture localRepo provenance NOW, at ingest time -- the SAME package set the upgrade just pinned,
-   ## read BEFORE the ~10-20min boot window so a repo the dev rewrites meanwhile cannot mis-record what
-   ## was under test (TOCTOU). Best-effort: a failure must NOT abort a finished run; the publish then
-   ## degrades to the distinct '-localrepo' lane without the block (the rename alone prevents a
-   ## masquerade as the pristine RPM lane).
-   if [ "${#local_repos[@]}" -gt 0 ]; then
-      if lr_json="$("${image_test_libexec}/qubes-local-repo-provenance" "${local_repos[@]}")"; then
-         pub_local_repo=(--provenance-local-repo "${lr_json}")
-      else
-         printf '%s\n' "${me}: WARNING: localRepo provenance failed; publishing -localrepo lane without the block" >&2
-      fi
-   fi
-
    ## 2. BOOT (sudo TEST_USER): import + OCR to the login milestone, capturing ttyS0 to the serial log
    ## and waiting for the in-guest verdict sentinel to land before powering off.
    boot_rc=0
@@ -721,7 +721,16 @@ main() {
    ## lane AND record provenance.localRepo (the delivered name=version set per repo) so the result
    ## self-describes what was under test. The pristine flavor lane stays byte-unchanged otherwise.
    lane="${name}"
-   [ "${#local_repos[@]}" -gt 0 ] && lane="${name}-localrepo"
+   if [ "${#local_repos[@]}" -gt 0 ]; then
+      lane="${name}-localrepo"
+      ## Provenance was captured inside qit_ingest at PIN TIME (pre-upgrade, TOCTOU-safe); publish that
+      ## stored snapshot. Missing/empty -> degrade to the -localrepo lane without the block (the rename
+      ## alone already prevents a masquerade as the pristine RPM lane).
+      if [ -s "${out}.localrepo.json" ]; then
+         lr_json="$(cat -- "${out}.localrepo.json")"
+         pub_local_repo=(--provenance-local-repo "${lr_json}")
+      fi
+   fi
 
    ## 4. PUBLISH (root). The shots dir is the "full story"; the verdict evidence is the step stdout.
    ## A publish hiccup must never change the verdict (results-publish keeps rc, leaves latest).

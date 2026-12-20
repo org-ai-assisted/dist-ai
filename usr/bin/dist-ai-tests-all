@@ -1479,10 +1479,15 @@ wire() {
       qubes-image-test)
          ## Self-contained unit suite for dist-ai's own Qubes template boot-test tooling
          ## (qubes-template-ingest.bsh + qubes-verdict-verify.bsh + the qubes-image-test runner,
-         ## sourced from this tree with recording stubs). No checkout, VM, root or network -- the
-         ## real boot runs live on OVH. Nothing to wire; the case satisfies the registry guard.
+         ## sourced from this tree with recording stubs). No VM, root or network -- the real boot runs
+         ## live on OVH. One wire: qubes_ingest_add_local_repo_source REUSES the shipped
+         ## local_apt_repo_sources_stanza (helper-scripts) host-side, sourced via HELPER_SCRIPTS_PATH,
+         ## so the --local-repo tests resolve the generator from the checkout, not a host install.
          wire_env=()
          wire_args=()
+         if [ -n "${hs}" ]; then
+            wire_env+=( "HELPER_SCRIPTS_PATH=${hs}" )
+         fi
          ;;
       mw-static-image-delivery)
          ## The suite drives mw-static-generator's tools/check-img-compression.py

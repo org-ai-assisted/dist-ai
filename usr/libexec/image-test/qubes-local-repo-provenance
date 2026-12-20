@@ -9,64 +9,40 @@ Each argument is a reprepro `dists/local` tree. Two output modes:
 
     (default)   provenance JSON image-test-result-emit --provenance-local-repo expects:
                 [{"derivative": <basename>, "repoPath": <dir>, "packages": ["name=version", ...]}]
-    --specs     the flat, sorted, de-duplicated "name=version" list (one per line), the force
-                -reinstall set qubes-image-test pins with `apt-get install -t local <specs>`.
+    --specs     the flat, sorted, HIGHEST-version-per-name list (one name=version per line), the
+                force-reinstall set qubes-image-test pins with `apt-get install -t local <specs>`.
 
-SINGLE enumerator of a local repo's delivered packages -- used BOTH to pin the exact local
-versions onto the template AND to record what was put under test, so a local-repo boot is never
-mistaken for a pristine-RPM run. Parses the Packages index with apt_pkg (the apt deb822 parser,
-not a hand-scan): every component under dists/local, the first NON-EMPTY index among
-Packages/.gz/.xz, amd64 only (the harness is amd64)."""
+SINGLE enumerator of a local repo's delivered packages -- used BOTH to pin the exact local versions
+onto the template AND to record what was put under test, so a local-repo boot is never mistaken for a
+pristine-RPM run. Parses the Packages index with apt_pkg (the apt deb822 parser, not a hand-scan).
+Mirrors what apt itself sees so the two never diverge: the generator's component charset filter, apt's
+.xz>.gz>plain compression preference, and highest-version-wins per package name. amd64 only."""
 
 import glob
 import gzip
 import json
 import lzma
 import os
+import re
 import sys
 import tempfile
+import zlib
+from typing import Any
 
 import apt_pkg
 
+## Debian policy syntax (5.6). Skipping anything else keeps a malformed/crafted index from injecting an
+## option (leading '-'), a glob, or a deb822 continuation newline into dpkg-query / apt-get downstream.
+NAME_RE = re.compile(r"^[a-z0-9][a-z0-9+.-]+$")
+VERSION_RE = re.compile(r"^[0-9][A-Za-z0-9.+~:-]*$")
+## Match the shipped local_apt_repo_sources_stanza component charset: a component apt will NOT see
+## (filtered out of the .sources stanza) must not appear in provenance/specs either, or the forced
+## reinstall would fail on a package apt cannot resolve.
+COMPONENT_RE = re.compile(r"^[A-Za-z0-9._+-]+$")
 
-def _sections(index_path):
-    ## apt_pkg.TagFile parses a plain or gzip file object directly, but not an lzma one; decompress a
-    ## compressed index to a temp file and parse that uniformly. Yields each stanza's (name, version).
-    opener = None
-    if index_path.endswith(".gz"):
-        opener = gzip.open
-    elif index_path.endswith(".xz"):
-        opener = lzma.open
-    tmp = None
-    try:
-        if opener is None:
-            handle = open(index_path, "rb")
-        else:
-            with opener(index_path, "rb") as compressed:
-                tmp = tempfile.NamedTemporaryFile(prefix="localrepo-index-", delete=False)
-                tmp.write(compressed.read())
-                tmp.close()
-            handle = open(tmp.name, "rb")
-    except OSError:
-        ## Provenance/enumeration is BEST-EFFORT: a half-written / truncated index (the dev's reprepro
-        ## rewriting the repo during the long boot window) degrades to a partial list, never a crash --
-        ## a crash would abort a FINISHED boot run and lose its verdict.
-        if tmp is not None:
-            _unlink(tmp.name)
-        return
-    try:
-        tagfile = apt_pkg.TagFile(handle)
-        for section in tagfile:
-            name = section.get("Package")
-            version = section.get("Version")
-            if name and version:
-                yield name, version
-    except (SystemError, apt_pkg.Error):
-        return
-    finally:
-        handle.close()
-        if tmp is not None:
-            _unlink(tmp.name)
+## Every way a half-written / corrupt index can fail to decompress, parse, or decode. Enumeration is
+## BEST-EFFORT: a crash would abort a FINISHED boot run and lose its verdict, so none of these escape.
+INDEX_ERRORS = (OSError, EOFError, lzma.LZMAError, zlib.error, UnicodeDecodeError, apt_pkg.Error, SystemError)
 
 
 def _unlink(path):
@@ -76,50 +52,94 @@ def _unlink(path):
         pass
 
 
+def _sections(index_path):
+    ## apt_pkg.TagFile parses a plain or gzip file object directly, but not an lzma one; decompress a
+    ## compressed index to a temp file and parse that uniformly. Yields each stanza's (name, version).
+    opener: Any = None
+    if index_path.endswith(".gz"):
+        opener = gzip.open
+    elif index_path.endswith(".xz"):
+        opener = lzma.open
+    tmp = None
+    handle = None
+    try:
+        if opener is None:
+            handle = open(index_path, "rb")
+        else:
+            with opener(index_path, "rb") as compressed:
+                tmp = tempfile.NamedTemporaryFile(prefix="localrepo-index-", delete=False)
+                tmp.write(compressed.read())
+                tmp.close()
+            handle = open(tmp.name, "rb")
+        tagfile = apt_pkg.TagFile(handle)
+        for section in tagfile:
+            name = section.get("Package")
+            version = section.get("Version")
+            if name and version:
+                yield name, version
+    except INDEX_ERRORS:
+        return
+    finally:
+        if handle is not None:
+            handle.close()
+        if tmp is not None:
+            _unlink(tmp.name)
+
+
 def packages(repo):
-    pkgs = set()
-    ## glob.escape: a repo path with a glob metacharacter ([ * ?) must match the LITERAL dir, not be
-    ## read as a pattern selecting a sibling.
+    ## name -> highest version delivered by this repo (across its components).
+    result = {}
+    ## glob.escape: a repo path with a glob metacharacter ([ * ?) matches the LITERAL dir, not a sibling.
     pattern = os.path.join(glob.escape(repo), "dists", "local", "*", "binary-amd64")
-    for comp in sorted(glob.glob(pattern)):
-        ## The first NON-EMPTY index wins: a 0-byte Packages must not hide a populated .gz/.xz.
-        for name in ("Packages", "Packages.gz", "Packages.xz"):
-            index_path = os.path.join(comp, name)
+    for comp_dir in sorted(glob.glob(pattern)):
+        component = os.path.basename(os.path.dirname(comp_dir))
+        if not COMPONENT_RE.match(component):
+            continue
+        ## apt's Acquire::CompressionTypes preference; the FIRST that parses to >=1 package wins, so a
+        ## corrupt/empty index falls through to a sibling format apt could still read (never dropped).
+        for index_name in ("Packages.xz", "Packages.gz", "Packages"):
+            index_path = os.path.join(comp_dir, index_name)
             try:
                 nonempty = os.path.getsize(index_path) > 0
             except OSError:
                 nonempty = False
             if not nonempty:
                 continue
-            for pkg_name, pkg_version in _sections(index_path):
-                pkgs.add("%s=%s" % (pkg_name, pkg_version))
+            parsed = list(_sections(index_path))
+            if not parsed:
+                continue
+            for name, version in parsed:
+                if not NAME_RE.match(name) or not VERSION_RE.match(version):
+                    continue
+                if name not in result or apt_pkg.version_compare(version, result[name]) > 0:
+                    result[name] = version
             break
-    return sorted(pkgs)
+    return result
 
 
 def main(argv):
-    specs_mode = False
-    repos = []
-    for arg in argv:
-        if arg == "--specs":
-            specs_mode = True
-        else:
-            repos.append(arg)
+    specs_mode = "--specs" in argv
+    repos = [arg for arg in argv if arg != "--specs"]
 
     if specs_mode:
-        specs = set()
+        ## Collapse to ONE spec per name (highest version): apt resolves conflicting `pkg=ver` CLI pins
+        ## by letting the LAST win, so emitting two versions of a package would silently downgrade it.
+        best = {}
         for repo in repos:
-            specs.update(packages(repo))
-        for spec in sorted(specs):
-            sys.stdout.write(spec + "\n")
+            for name, version in packages(repo).items():
+                if name not in best or apt_pkg.version_compare(version, best[name]) > 0:
+                    best[name] = version
+        for name in sorted(best):
+            sys.stdout.write("%s=%s\n" % (name, best[name]))
         return 0
 
     blocks = []
     for repo in repos:
+        pkgs = packages(repo)
         blocks.append({
             "derivative": os.path.basename(repo.rstrip("/")),
             "repoPath": repo,
-            "packages": packages(repo),
+            "packages": sorted("%s=%s" % (name, version) for name, version in pkgs.items()),
         })
     json.dump(blocks, sys.stdout)
     sys.stdout.write("\n")

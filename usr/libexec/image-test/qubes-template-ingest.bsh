@@ -457,7 +457,7 @@ qubes_ingest_add_local_repo_source() {
 qubes_ingest_upgrade_from_local() {
    local mnt="$1"
    shift
-   local specs=("$@") installed=() spec name
+   local specs=("$@") installed=() spec name want got
    local chroot_env=("${CHROOT:-chroot}" "${mnt}" env TMPDIR=/tmp DEBIAN_FRONTEND=noninteractive APT_LISTCHANGES_FRONTEND=none)
    "${chroot_env[@]}" apt-get -o Dpkg::Options::=--force-confold update
    "${chroot_env[@]}" apt-get -y -o Dpkg::Options::=--force-confold --no-install-recommends full-upgrade
@@ -469,10 +469,13 @@ qubes_ingest_upgrade_from_local() {
             continue
             ;;
       esac
-      # shellcheck disable=SC2016  ## ${Status} is a dpkg-query format field, not a shell expansion
-      status="$("${chroot_env[@]}" dpkg-query -W -f='${Status}' "${name}" 2>/dev/null || true)"
+      ## Match the INSTALLATION state field, not the whole Status: a HELD package reads
+      ## 'hold ok installed', which a 'install ok installed' match would wrongly exclude. db:Status-Status
+      ## is just the third field (installed|not-installed|config-files|...), so held counts, removed does not.
+      # shellcheck disable=SC2016  ## ${db:Status-Status} is a dpkg-query format field, not a shell expansion
+      status="$("${chroot_env[@]}" dpkg-query -W -f='${db:Status-Status}' -- "${name}" 2>/dev/null || true)"
       case "${status}" in
-         *'install ok installed'*)
+         installed)
             installed+=("${spec}")
             ;;
       esac
@@ -483,7 +486,23 @@ qubes_ingest_upgrade_from_local() {
    fi
    ## style-ok: R-212  ## dev-only fast-iterate test tool pins a KNOWN local version (mirrors the vbox --local-repo lane); never a prod apt
    "${chroot_env[@]}" apt-get -y -o Dpkg::Options::=--force-confold \
-      --reinstall --allow-downgrades --target-release local install "${installed[@]}"
+      --reinstall --allow-downgrades --target-release local install -- "${installed[@]}"
+   ## apt-get exits 0 even when it did NOT reinstall: "Reinstallation of X is not possible, it cannot be
+   ## downloaded" when the pinned version is already installed but absent from apt's lists (a stale
+   ## Release / component skew). That silently leaves the OLD payload while provenance claims the local
+   ## version -- a false PASS. Verify each pinned package's installed version EQUALS the local build
+   ## (epoch-correct dpkg compare), as the vbox lane does; any mismatch returns non-zero so the caller
+   ## maps it to INCONCLUSIVE rather than booting the old payload under a local-repo verdict.
+   for spec in "${installed[@]}"; do
+      name="${spec%%=*}"
+      want="${spec#*=}"
+      # shellcheck disable=SC2016  ## ${Version} is a dpkg-query format field, not a shell expansion
+      got="$("${chroot_env[@]}" dpkg-query -W -f='${Version}' -- "${name}" 2>/dev/null || true)"
+      if ! "${chroot_env[@]}" dpkg --compare-versions "${got:-}" eq "${want}"; then
+         printf '%s\n' "qubes_ingest_upgrade_from_local: local payload NOT installed: ${name} want ${want} got ${got:-<none>}" >&2
+         return 1
+      fi
+   done
 }
 
 ## Generate grub.cfg (root=UUID) and install the bootloader core (coupling 3). BIOS writes core.img
