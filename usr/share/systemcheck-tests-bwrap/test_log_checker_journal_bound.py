@@ -105,6 +105,19 @@ class TestJournalReadBound(LogCheckerJournalBoundBase):
         self.assertEqual(f.get('HASLAST'), '1',
                          f'0 must keep the tail (line 1000):\n{proc.stdout}')
 
+    def test_leading_zero_cap_is_base10(self) -> None:
+        ## A leading-zero cap (010) must be read base 10 (= 10), matching
+        ## 'head -n "${max}"' which is decimal. A base-8 misparse in
+        ## '$(( max + 1 ))' (010 -> 8, probe 9) would keep only 9 lines, dropping
+        ## the 10th -- a possible critical record -- with the byte counts equal so
+        ## NO truncation is flagged (a false OK). Fails on the pre-10# log-checker.
+        proc, f = self._run_bounded(max_lines='010', timeout=0, stub_lines=100)
+        self.assertEqual(f.get('RC'), '0', f'bounded read should succeed:\n{proc.stdout}')
+        self.assertEqual(f.get('LINES'), '10',
+                         f'cap 010 must keep 10 lines (base 10), not 9:\n{proc.stdout}')
+        self.assertEqual(f.get('FIRST'), '1',
+                         f'head bound must keep the FIRST line:\n{proc.stdout}')
+
     def test_timeout_backstop_cuts_a_wedged_read(self) -> None:
         ## No line cap (max_lines=0) + a reader that sleeps 5s + a 1s timeout: the
         ## backstop must cut it and return non-zero (so the caller WARNS, never a
