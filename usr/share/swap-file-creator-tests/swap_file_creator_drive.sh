@@ -29,9 +29,14 @@ export LC_ALL=C
 source "${SUBJECT}"
 set_defaults
 SWAPFILE="${DRIVE_SWAPFILE}"
-SWAPFILE_SIZE_CUSTOM_MB="${DRIVE_SIZE_MB:-1024}"
+## Plain '-' (not ':-') so a case can force the AUTO-SIZE path (calculate-swap-size)
+## with DRIVE_SIZE_MB='' (explicit empty); unset still defaults to 1024.
+SWAPFILE_SIZE_CUSTOM_MB="${DRIVE_SIZE_MB-1024}"
 DO_PRE_CHECK="${DRIVE_DO_PRE_CHECK:-false}"
-HIBERNATION='false'
+## Overridable so a case can drive the HIBERNATION -> calculate-swap-size translation both
+## ways (bash-boolean 'true'/'false' in, calculate-swap-size's 'yes'/'no' out); default the
+## VM/no-hibernation case.
+HIBERNATION="${DRIVE_HIBERNATION:-false}"
 ## Overridable so a case can force log()'s 'printf | systemd-cat' branch
 ## (VERBOSE=false) to exercise the logger-abort path; default quiet-for-the-test.
 VERBOSE="${DRIVE_VERBOSE:-true}"

@@ -248,6 +248,16 @@ cat >/dev/null 2>&1 || true
 exit "${SYSTEMD_CAT_RC:-0}"
 EOF
 
+## calculate-swap-size: record the args (so a case can assert the hibernation arg
+## is calculate-swap-size's 'yes'/'no' vocabulary, NOT the bash boolean), and emit a
+## report whose last line's last field is a valid MB size so do_start proceeds.
+cat > "${bindir}/calculate-swap-size" <<'EOF'
+#!/bin/bash
+printf 'calculate-swap-size %s\n' "$*" >> "${TRACE}"
+printf '%s\n' "Calculated Swap Size in MB: 1024"
+exit 0
+EOF
+
 chmod +x -- "${bindir}"/*
 
 ## The drive helper sources the subject and calls do_start / do_stop with the
@@ -274,6 +284,34 @@ check "(A) swapon enable called"                   "$(traced '^swapon ' && print
 check "(A) chmod before swapon (no world-readable window)" "$(ordered_before '^chmod ' '^swapon ' && printf '%s' y || printf '%s' n)" "y"
 check "(A) mkswap before chown (ownership set on the formatted file)" "$(ordered_before '^mkswap ' '^chown ' && printf '%s' y || printf '%s' n)" "y"
 check "(A) fallocate before mkswap"                "$(ordered_before '^fallocate ' '^mkswap ' && printf '%s' y || printf '%s' n)" "y"
+
+## --- (HIB) auto-size path translates HIBERNATION to calculate-swap-size's yes/no vocab ---
+## DRIVE_SIZE_MB='' forces the auto-size branch so do_start calls calculate-swap-size.
+## calculate-swap-size's documented interface is 'yes'/'no' and it rejects anything else as
+## invalid input, but HIBERNATION uses the bash-boolean 'true'/'false' convention, so
+## swap-file-creator must translate. RED before the fix: the bare boolean was passed straight
+## through, the real calculate-swap-size exits 1, and swap-file-creator.service fails on every
+## LUKS install (systemd degraded -> systemcheck non-clean).
+trace="${work}/trace-hib-no"
+true > "${trace}"
+rc=0
+TRACE="${trace}" FAKE_FSTYPE=ext4 FAKE_SWAPON_LIST="" FAKE_SWAPON_SHOW="${SWAPFILE} 1024M" \
+   DRIVE_SWAPFILE="${SWAPFILE}" DRIVE_SIZE_MB="" DRIVE_HIBERNATION=false DRIVE_DO_PRE_CHECK=false \
+   PATH="${bindir}:${PATH}" \
+   bash "${drive}" start >/dev/null 2>&1 || rc=$?
+check "(HIB) do_start succeeds on the auto-size path"          "${rc}" "0"
+check "(HIB) calculate-swap-size invoked (auto-size path)"     "$(traced '^calculate-swap-size ' && printf '%s' y || printf '%s' n)" "y"
+check "(HIB) HIBERNATION=false passed as 'no' (translated)"    "$(traced '^calculate-swap-size .* no$' && printf '%s' y || printf '%s' n)" "y"
+check "(HIB) the bare bash boolean is never passed through"    "$(traced '^calculate-swap-size .* \(true\|false\)$' && printf '%s' y || printf '%s' n)" "n"
+
+trace="${work}/trace-hib-yes"
+true > "${trace}"
+rc=0
+TRACE="${trace}" FAKE_FSTYPE=ext4 FAKE_SWAPON_LIST="" FAKE_SWAPON_SHOW="${SWAPFILE} 1024M" \
+   DRIVE_SWAPFILE="${SWAPFILE}" DRIVE_SIZE_MB="" DRIVE_HIBERNATION=true DRIVE_DO_PRE_CHECK=false \
+   PATH="${bindir}:${PATH}" \
+   bash "${drive}" start >/dev/null 2>&1 || rc=$?
+check "(HIB) HIBERNATION=true passed as 'yes' (translated)"    "$(traced '^calculate-swap-size .* yes$' && printf '%s' y || printf '%s' n)" "y"
 
 ## --- (B) btrfs allocator branch; size passed in BYTES, never rounded to 0G ---
 trace="${work}/trace-b"
