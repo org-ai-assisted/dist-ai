@@ -37,6 +37,11 @@ fi
 source "${lib}"
 
 work="$(mktemp --directory --tmpdir content-gate-test.XXXXXX)"
+## realpath away a symlinked TMPDIR (e.g. /tmp/link -> /tmp/real): this suite drives the REAL
+## image-sidecar-stamp, whose per-component O_NOFOLLOW walk (open_checked_write_fd) rejects a
+## symlinked ANCESTOR, so a symlinked work root would FALSE-FAIL every .status write. Same guard
+## as the sibling OCR suites and image_gate_hardening_canaries.py:main.
+work="$(realpath -- "${work}")"
 # shellcheck disable=SC2317  ## runs via the EXIT trap
 cleanup() { safe-rm --recursive --force -- "${work}"; }
 trap cleanup EXIT
