@@ -77,13 +77,16 @@ fail() {
 stub_bin="${work_dir}/bin"
 mkdir --parents -- "${stub_bin}"
 record_log="${work_dir}/genmkfile-install.log"
-## The stub reads the record-log path from the RECORD_LOG env (NOT baked into the
-## script body), so a work_dir containing a single quote cannot break out of the
-## heredoc / inject a command.
+exclude_log="${work_dir}/genmkfile-exclude.log"
+## The stub reads the log paths from env (NOT baked into the script body), so a work_dir
+## containing a single quote cannot break out of the heredoc / inject a command. It also
+## records the make_install_exclude_list the subject passes, so the test can assert the
+## host's machine-id is excluded from the DESTDIR='/' install.
 cat >"${stub_bin}/genmkfile" <<'EOF'
 #!/bin/bash
 if [ "${1:-}" = 'install' ]; then
    printf '%s\n' "$(pwd)" >> "${RECORD_LOG}"
+   printf '%s\n' "${make_install_exclude_list:-<unset>}" >> "${EXCLUDE_LOG}"
 fi
 EOF
 chmod +x -- "${stub_bin}/genmkfile"
@@ -94,6 +97,7 @@ chmod +x -- "${stub_bin}/genmkfile"
 ## install against /. Export the record-log path for the stub.
 export GENMKFILE_BIN="${stub_bin}/genmkfile"
 export RECORD_LOG="${record_log}"
+export EXCLUDE_LOG="${exclude_log}"
 
 ## ---- fixtures ---------------------------------------------------------------
 ## comp_a: debian/ + usr/lib/privleap action config          -> INSTALL
@@ -143,6 +147,21 @@ installed_has "${e}" || fail "comp_e (debian + two configs) was NOT installed"
 ## dedup: comp_e ships two action configs but must be installed exactly once.
 e_count="$(grep --count --line-regexp --fixed-strings -- "${e}" <<< "${installed}" || true)"
 [ "${e_count}" -eq 1 ] || fail "comp_e installed ${e_count} times (wanted 1 -- dedup)"
+
+## ---- the install excludes the host machine-id -------------------------------
+## The default DESTDIR is '/', so a component shipping a static etc/machine-id (dist-base-files)
+## would overwrite the Qubes platform-assigned id mid-boot and strand journald's logs. The
+## subject must pass make_install_exclude_list covering /etc/machine-id AND the dbus alias on
+## EVERY install. Canary: before the wire-up the stub records '<unset>'.
+excluded=""
+[ ! -f "${exclude_log}" ] || excluded="$(cat -- "${exclude_log}")"
+grep --quiet -- '/etc/machine-id' <<< "${excluded}" \
+   || fail "install did not pass make_install_exclude_list covering /etc/machine-id (recorded: [${excluded}])"
+grep --quiet -- '/var/lib/dbus/machine-id' <<< "${excluded}" \
+   || fail "install did not pass make_install_exclude_list covering /var/lib/dbus/machine-id (recorded: [${excluded}])"
+## Every install leg carries it, not just one (no leg may clobber the host machine-id).
+unset_legs="$(grep --count --fixed-strings -- '<unset>' <<< "${excluded}" || true)"
+[ "${unset_legs}" -eq 0 ] || fail "${unset_legs} install leg(s) passed no make_install_exclude_list (machine-id unprotected)"
 
 ## ---- no args is a usage error (exit 64) -------------------------------------
 noargs_rc=0

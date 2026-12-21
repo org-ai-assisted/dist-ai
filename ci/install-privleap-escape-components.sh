@@ -54,6 +54,15 @@ export LC_ALL=C
 
 me="${0##*/}"
 
+## Files a component may ship under etc/ that must NEVER be rsynced over this live host:
+## /etc/machine-id (and the legacy dbus alias). The default DESTDIR is '/', so without this a
+## component shipping a static anti-fingerprinting machine-id (dist-base-files) would overwrite
+## the Qubes platform-assigned id (systemd.machine_id=) mid-boot -- stranding journald's current
+## logs under the old machine-id dir (journalctl then reads an empty journal). genmkfile honors
+## make_install_exclude_list as rsync --exclude patterns AND skips them in its mode-fix loop, so
+## the host's machine-id is neither copied nor chmod'd. Anchored paths -> exact files only.
+machine_id_install_exclude_list='/etc/machine-id /var/lib/dbus/machine-id'
+
 ## genmkfile install rsyncs usr/etc into DESTDIR WITHOUT --perms, so a NEW dest
 ## directory inherits the SOURCE checkout's dir mode. A dev checkout's umask
 ## (0077/0027) leaves usr/libexec/<c>, usr/lib/python3/dist-packages/<pkg> etc.
@@ -207,7 +216,10 @@ main() {
       ## `cd --` so a component dir named '-...' is a path, not an option; CDPATH
       ## cleared so a relative ${c} is never resolved via it. genmkfile_bin + destdir
       ## are already absolute (above), so they survive the cd.
-      if ! ( CDPATH='' cd -- "${c}" && DESTDIR="${destdir_abs}" "${genmkfile_bin}" install ); then
+      if ! ( CDPATH='' cd -- "${c}" \
+             && DESTDIR="${destdir_abs}" \
+                make_install_exclude_list="${machine_id_install_exclude_list}" \
+                "${genmkfile_bin}" install ); then
          printf '%s\n' "${me}: WARN: genmkfile install failed for ${c}; its privleap-gated suite may test stale installed code" >&2
          rc=1
       fi
