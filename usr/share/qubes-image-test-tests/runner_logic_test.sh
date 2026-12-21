@@ -524,5 +524,33 @@ addrepo_rc=0
 assert "qit_ingest: a failed add_local_repo_source maps to SETUP_RC (INCONCLUSIVE, =2), not a bare 1 (FAIL)" \
    test "${addrepo_rc}" -eq 2
 
+## --- qit_wait_for_verdict: the serial log lives in a TEST_USER-owned dir, read by ROOT. It must not
+## --- follow a symlink (read a file TEST_USER cannot -> disclosure) nor block on a FIFO (DoS). ---
+## FINDING 7a: a SYMLINKED serial log is not read -- the sentinel in its TARGET must NOT be found.
+## RED pre-fix: the grep follows the symlink, reads the target, finds the sentinel, returns 0.
+vd_dir="${work}/verdict"
+mkdir --parents -- "${vd_dir}"
+printf '%s\n' 'QUBES-VERDICT: PASS VERDICT_SENTINEL_TOK' > "${vd_dir}/real-log"
+ln --symbolic -- "${vd_dir}/real-log" "${vd_dir}/serial-symlink"
+vd_sym_rc=0
+SLEEP=true QUBES_VERDICT_SENTINEL='VERDICT_SENTINEL_TOK' \
+   qit_wait_for_verdict "${vd_dir}/serial-symlink" 6 >/dev/null 2>&1 || vd_sym_rc=$?
+assert "verdict: a SYMLINKED serial log is not read (sentinel in its target is NOT found)" \
+   test "${vd_sym_rc}" -ne 0
+
+## FINDING 7b: a FIFO serial log does not hang root's progress read (wc -c < log). timeout=60 so the
+## ~60s progress tick fires with SLEEP stubbed instant; an OUTER timeout catches the pre-fix hang.
+vd_fifo_dir="${work}/verdict-fifo"
+mkdir --parents -- "${vd_fifo_dir}"
+mkfifo -- "${vd_fifo_dir}/serial"
+vf_start="$(date +%s)"
+# shellcheck disable=SC2016  ## $1/$2 are the CHILD bash's positional params, expanded there
+timeout --kill-after=5 30 "${BASH:-bash}" -c \
+   'source -- "$1"; SLEEP=true QUBES_VERDICT_SENTINEL=TOK qit_wait_for_verdict "$2" 60 >/dev/null 2>&1' \
+   verdict-fifo "${tool}" "${vd_fifo_dir}/serial" || true
+vf_elapsed=$(( $(date +%s) - vf_start ))
+assert "verdict: a FIFO serial log does not hang root's read (elapsed ${vf_elapsed}s)" \
+   test "${vf_elapsed}" -lt 20
+
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ] || exit 1

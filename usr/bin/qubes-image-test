@@ -450,10 +450,22 @@ qit_confirm_domain_stopped() {
 ## appears, non-zero on timeout. The boot rc does NOT depend on this: a missing sentinel reds the
 ## VERIFY step on its own, so a timeout here only avoids powering off before the verdict lands.
 ##   $1 serial_log $2 timeout
+## A serial log safe for root to read: a real, non-symlink, readable regular file. qit_boot chowns the
+## log's dir to TEST_USER, so TEST_USER could swap the log for a SYMLINK (root then reads -- and greps
+## the size/content of -- a file it cannot itself open: info disclosure) or a FIFO (the grep/wc below
+## would block root forever with no writer: a DoS). Mirrors qubes-verdict-verify.bsh qubes_verdict_line
+## ([-f] rejects FIFO/dir/device, [! -L] rejects a symlink). Until the guest creates a real log this is
+## simply false and the poll waits -- root never reads a hostile entry; a residual open-time swap is the
+## same best-effort accident guard the sibling accepts, not an O_NOFOLLOW/fstat parser.
+qit_serial_log_usable() {
+   [ -f "$1" ] && [ ! -L "$1" ] && [ -r "$1" ]
+}
+
 qit_wait_for_verdict() {
    local serial_log="$1" timeout="$2" waited=0 laststep
    while [ "${waited}" -lt "${timeout}" ]; do
-      if [ -s "${serial_log}" ] \
+      if qit_serial_log_usable "${serial_log}" \
+         && [ -s "${serial_log}" ] \
          && "${GREP:-grep}" --quiet --fixed-strings -- "${QUBES_VERDICT_SENTINEL}" "${serial_log}" 2>/dev/null; then
          return 0
       fi
@@ -463,14 +475,19 @@ qit_wait_for_verdict() {
       ## a growing log / advancing STEP marker is slow-progress, NOT a hang. Lets a reader tell them
       ## apart without a second boot, and is why the wait is generous vs the in-guest timeout.
       if [ $(( waited % 60 )) -eq 0 ]; then
-         laststep="$("${GREP:-grep}" -a 'QUBES_BOOTTEST_STEP' "${serial_log}" 2>/dev/null | tail -n 1 | tr -d '\r')"
-         printf '%s\n' "qubes-image-test: waited ${waited}/${timeout}s for verdict; serial=$(wc -c < "${serial_log}" 2>/dev/null || printf '%s' 0)B last-step=[${laststep:-none}]" >&2
+         if qit_serial_log_usable "${serial_log}"; then
+            laststep="$("${GREP:-grep}" -a 'QUBES_BOOTTEST_STEP' "${serial_log}" 2>/dev/null | tail -n 1 | tr -d '\r')"
+            printf '%s\n' "qubes-image-test: waited ${waited}/${timeout}s for verdict; serial=$(wc -c < "${serial_log}" 2>/dev/null || printf '%s' 0)B last-step=[${laststep:-none}]" >&2
+         else
+            printf '%s\n' "qubes-image-test: waited ${waited}/${timeout}s for verdict; serial log not yet a readable regular file" >&2
+         fi
       fi
    done
    ## FINAL check after the loop: the sentinel may have landed DURING the last sleep -- after the loop's
    ## last in-loop check, before the timeout tripped. Without this, that boot (verdict present) would be
    ## failed on an off-by-one, and worst-wins would preserve BOOT_FAIL_RC over a later clean verify.
-   if [ -s "${serial_log}" ] \
+   if qit_serial_log_usable "${serial_log}" \
+      && [ -s "${serial_log}" ] \
       && "${GREP:-grep}" --quiet --fixed-strings -- "${QUBES_VERDICT_SENTINEL}" "${serial_log}" 2>/dev/null; then
       return 0
    fi
