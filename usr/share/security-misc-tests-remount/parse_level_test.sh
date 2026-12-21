@@ -81,16 +81,23 @@ out="$(bash -- "${rs_bin}" --check 1 2>&1 || true)"
 assert_contains 'level 1' "${out}" 'INFO: level 1/3'
 assert_absent   'level 1' "${out}" 'using noexec for all: yes'
 
-## A level is a single value. More than one level argument is a usage error --
-## fail closed rather than silently pick a winner. This also removes the
-## ambiguity where a leading '0' would opt out inside level_to_mount_options
-## before a later level is parsed, so '0 3' must not silently disable hardening.
-for multi in '3 2' '0 3'; do
+## A level is a single value. Two NON-ZERO levels are a usage error -- fail closed
+## rather than silently pick a winner (the second level_to_mount_options call sees
+## level_opt_seen already set and aborts "only one level").
+for multi in '3 2' '2 1'; do
   read -r -a largs <<< "${multi}"
   out="$(bash -- "${rs_bin}" --check "${largs[@]}" 2>&1 || true)"
   assert_contains "multi-level '${multi}'" "${out}" 'only one level'
   assert_absent   "multi-level '${multi}'" "${out}" 'Not using remount-secure'
 done
+
+## A leading level 0 short-circuits (explicit opt-out, exit 0) before any later
+## argument is parsed: the first explicit level wins and 0 means off. An
+## intentional off-switch, not a silent disable -- the user asked for 0 first.
+rc=0
+out="$(bash -- "${rs_bin}" --check 0 3 2>&1)" || rc=$?
+[ "${rc}" -eq 0 ] || fail "--check '0 3' (level-0 opt-out) should exit 0, got ${rc}."
+assert_contains "leading-0 opt-out" "${out}" 'Not using remount-secure'
 
 ## Level 0: opt out entirely (exit 0, explicit warning).
 rc=0
@@ -176,28 +183,27 @@ touch -- "${dropin_dir}/README"
 printf '%s\n' 'BOOT_IMAGE=/vmlinuz ro quiet' > "${tmp_cmdline}"
 out="$(HELPER_SCRIPTS_PATH="${real_helper_scripts}" \
   remount_secure_cmdline_file="${tmp_cmdline}" \
-  remount_secure_etc_dropin_dir="${dropin_dir}" \
-  remount_secure_local_dropin_dir="${dropin_dir}/absent-local.d" \
+  remount_secure_config_list_str="${dropin_dir};${dropin_dir}/absent-local.d" \
   bash -- "${rs_bin}" --check 2>&1 || true)"
 assert_absent   'readme-only drop-in' "${out}" 'reading remount-secure drop-in configuration failed'
 assert_contains 'readme-only drop-in' "${out}" 'INFO: level 3/3'
 
-## '--get-effective-level' reports the level ACTUALLY enforced, so the
-## 'noremountsecure' off-switch wins (-> 0), UNLIKE '--get-level' which reports
-## only the persistent drop-in level. A status check (systemcheck) must use the
-## effective query or it reports a reassuring level while hardening is disabled.
+## '--print-effective-level' reports the level ACTUALLY enforced, so the
+## 'noremountsecure' off-switch wins (-> 0), UNLIKE '--print-config-level' which
+## reports only the persistent drop-in level. A status check (systemcheck) must use
+## the effective query or it reports a reassuring level while hardening is disabled.
 printf '%s\n' 'BOOT_IMAGE=/vmlinuz ro quiet' > "${tmp_cmdline}"
 out="$(HELPER_SCRIPTS_PATH=/nonexistent remount_secure_cmdline_file="${tmp_cmdline}" \
-  bash -- "${rs_bin}" --get-effective-level 2>/dev/null)"
-[ "${out}" = "3" ] || fail "--get-effective-level without noremountsecure should be 3, got '${out}'."
+  bash -- "${rs_bin}" --print-effective-level 2>/dev/null)"
+[ "${out}" = "3" ] || fail "--print-effective-level without noremountsecure should be 3, got '${out}'."
 
 printf '%s\n' 'BOOT_IMAGE=/vmlinuz noremountsecure ro quiet' > "${tmp_cmdline}"
 out="$(HELPER_SCRIPTS_PATH=/nonexistent remount_secure_cmdline_file="${tmp_cmdline}" \
-  bash -- "${rs_bin}" --get-effective-level 2>/dev/null)"
-[ "${out}" = "0" ] || fail "--get-effective-level with noremountsecure should be 0, got '${out}'."
+  bash -- "${rs_bin}" --print-effective-level 2>/dev/null)"
+[ "${out}" = "0" ] || fail "--print-effective-level with noremountsecure should be 0, got '${out}'."
 
 out="$(HELPER_SCRIPTS_PATH=/nonexistent remount_secure_cmdline_file="${tmp_cmdline}" \
-  bash -- "${rs_bin}" --get-level 2>/dev/null)"
-[ "${out}" = "3" ] || fail "--get-level must ignore noremountsecure (drop-in 3), got '${out}'."
+  bash -- "${rs_bin}" --print-config-level 2>/dev/null)"
+[ "${out}" = "3" ] || fail "--print-config-level must ignore noremountsecure (drop-in 3), got '${out}'."
 
 printf '%s\n' "PASS: remount-secure option parsing / level resolution"

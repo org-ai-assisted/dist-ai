@@ -4,17 +4,22 @@
 
 ## AI-Assisted
 
-## Regression test for 'remount-secure --runtime-dir <uid>' -- the per-login
+## Regression test for 'remount-secure --runtime-dir-uid <uid>' -- the per-login
 ## /run/user/<uid> noexec hardening invoked from the user-runtime-dir@.service
 ## ExecStartPost drop-in (logind mounts that tmpfs nosuid,nodev but never noexec).
 ##
-## Asserts (with 'id'/'findmnt'/'mount' stubbed, so the logic runs without root or
-## real mounts):
-##   - a non-numeric or empty uid fails closed (never reaches a mount path)
-##   - level gating: noexec is added only at effective level >= 2 (matching /run);
-##     the 'noremountsecure' off-switch (-> level 0) makes it a no-op
-##   - the exact remount invocation (remount,nosuid,nodev,noexec /run/user/<uid>)
-##   - a not-mounted dir is a no-op, not an error
+## Asserts (with 'id'/'findmnt'/'mount' stubbed, and the /run/user base + the
+## status dir redirected into a temp tree, so the logic runs without root or real
+## mounts):
+##   - a non-numeric / empty / injection uid fails closed in the PARSER, before any
+##     mount path is built ("not an integer")
+##   - level gating: noexec is added only at effective level >= 2; level 1 remounts
+##     nosuid,nodev only
+##   - the exact remount invocation (remount,nosuid,nodev,noexec /run/user/<uid>),
+##     with mount propagation left UNTOUCHED (no --make-private / --make-shared)
+##   - the 'noremountsecure' off-switch (-> level 0) is a no-op (exit 0, no mount)
+##   - a /run/user/<uid> that exists but is not yet mounted is bind-mounted with the
+##     same hardened options (not an error), so hardening still applies
 ##   - non-root fails closed
 ## The real kernel remount + exec-block is covered by the image boot test.
 
@@ -52,12 +57,19 @@ assert_absent() {
   fi
 }
 
-stub_dir="$(mktemp --directory -t rs-runtime-stub.XXXXXX)"
-mount_log="$(mktemp -t rs-runtime-mount.XXXXXX)"
-tmp_cmdline="$(mktemp -t rs-runtime-cmdline.XXXXXX)"
+test_dir="$(mktemp --directory -t rs-runtime-test.XXXXXX)"
+stub_dir="${test_dir}/stub"
+mount_log="${test_dir}/mount.log"
+tmp_cmdline="${test_dir}/cmdline"
+## The remount target must EXIST: remount_secure short-circuits (no mount) when
+## 'test -d "${mount_folder}"' is false, and 'test -d' is a builtin the PATH stubs
+## cannot intercept. remount_secure_user_runtime_dir_base redirects /run/user into
+## this tree so the test is hermetic (no dependency on a real /run/user/<uid>).
+uid=1000
+run_user_base="${test_dir}/run-user"
+mkdir --parents -- "${stub_dir}" "${run_user_base}/${uid}"
 cleanup() {
-  safe-rm --recursive --force -- "${stub_dir}"
-  safe-rm --force -- "${mount_log}" "${tmp_cmdline}"
+  safe-rm --recursive --force -- "${test_dir}"
 }
 trap cleanup EXIT
 
@@ -67,7 +79,8 @@ cat > "${stub_dir}/id" <<'STUB'
 [ "${1:-}" = "-u" ] && { printf '%s\n' "${RS_TEST_UID:-0}"; exit 0; }
 exit 0
 STUB
-## findmnt: mounted unless RS_TEST_MOUNTED=0.
+## findmnt: mounted unless RS_TEST_MOUNTED=0; no option output (so the
+## already-has-intended-options short-circuit never fires).
 cat > "${stub_dir}/findmnt" <<'STUB'
 #!/bin/bash
 [ "${RS_TEST_MOUNTED:-1}" = "1" ] && exit 0
@@ -86,63 +99,83 @@ chmod 0755 -- "${stub_dir}/id" "${stub_dir}/findmnt" "${stub_dir}/mount"
 printf '%s\n' 'BOOT_IMAGE=/vmlinuz ro quiet' > "${tmp_cmdline}"
 
 run_rtd() {
-  ## $1 uid; honors RS_TEST_UID / RS_TEST_MOUNTED / the cmdline file from the env.
+  ## $1 uid; $2 optional positional level token; honors RS_TEST_UID /
+  ## RS_TEST_MOUNTED / the cmdline file from the env. A FRESH status dir per call so
+  ## the 'already remounted earlier' status-file short-circuit never suppresses a
+  ## later invocation's mount.
+  local rsrun rc
+  rsrun="$(mktemp --directory -t rs-runtime-run.XXXXXX)"
   PATH="${stub_dir}:${PATH}" HELPER_SCRIPTS_PATH=/nonexistent \
     remount_secure_cmdline_file="${tmp_cmdline}" \
-    bash -- "${rs_bin}" --runtime-dir "$@" 2>&1
+    remount_secure_runtime_dir="${rsrun}" \
+    remount_secure_user_runtime_dir_base="${run_user_base}" \
+    bash -- "${rs_bin}" ${2:+"${2}"} --runtime-dir-uid "${1}" 2>&1
+  rc=$?
+  safe-rm --recursive --force -- "${rsrun}"
+  return "${rc}"
 }
 
-## A non-numeric or empty uid must fail closed before any mount path is built.
+## A non-numeric / empty / injection uid must fail closed in the PARSER, before any
+## mount path is built.
 for bad in 'abc' '' '10; rm -rf /' '../0'; do
   printf '%s' '' > "${mount_log}"
   rc=0
   out="$(run_rtd "${bad}")" || rc=$?
   [ "${rc}" -ne 0 ] || fail "non-numeric uid '${bad}' should fail but exited 0."
-  assert_contains "bad uid '${bad}'" "${out}" 'numeric uid'
+  assert_contains "bad uid '${bad}'" "${out}" 'not an integer'
   [ ! -s "${mount_log}" ] || fail "bad uid '${bad}' must not invoke mount."
 done
 
 ## Default level 3 + mounted + root: noexec IS applied with the exact options, and
-## propagation is left UNTOUCHED. runtime_dir only ADDS noexec to /run/user/<uid> in
-## whatever mount namespace it runs in: the init namespace (user-runtime-dir@.service
+## propagation is left UNTOUCHED. --runtime-dir-uid only ADDS noexec to /run/user/<uid>
+## in whatever mount namespace it runs in: the init namespace (user-runtime-dir@.service
 ## ExecStartPost) and, via the pam_exec hook, each login session's own namespace.
 ## /run/user/<uid> reaches sessions because /run is MS_SHARED (stock systemd), not by
-## anything runtime_dir does. A --make-* here would disturb that: --make-private
-## severs propagation (empty XDG, autologin dies); --make-shared is a redundant no-op.
-## So neither must appear.
+## anything here. A --make-* would disturb that: --make-private severs propagation
+## (empty XDG, autologin dies); --make-shared is a redundant no-op. So neither appears.
 printf '%s' '' > "${mount_log}"
-out="$(run_rtd 1000)"
+out="$(run_rtd "${uid}")"
 log="$(cat -- "${mount_log}")"
 assert_contains 'level 3 remount opts' "${log}" 'remount,nosuid,nodev,noexec'
-assert_contains 'level 3 remount target' "${log}" '/run/user/1000'
+assert_contains 'level 3 remount target' "${log}" "${run_user_base}/${uid}"
 assert_absent 'level 3 no --make-private (would break XDG)' "${log}" '--make-private'
 assert_absent 'level 3 no --make-shared (misleading no-op)' "${log}" '--make-shared'
+
+## Level gating: at level 1 (passed positionally), only nosuid,nodev -- NO noexec.
+## noexec starts at level 2, matching /run's own gating.
+printf '%s' '' > "${mount_log}"
+out="$(run_rtd "${uid}" 1)"
+log="$(cat -- "${mount_log}")"
+assert_contains 'level 1 remount opts' "${log}" 'remount,nosuid,nodev'
+assert_absent 'level 1 no noexec' "${log}" 'noexec'
 
 ## 'noremountsecure' kernel-cmdline off-switch (-> effective level 0): no-op, no
 ## mount, exit 0.
 printf '%s\n' 'BOOT_IMAGE=/vmlinuz noremountsecure ro quiet' > "${tmp_cmdline}"
 printf '%s' '' > "${mount_log}"
 rc=0
-out="$(run_rtd 1000)" || rc=$?
-[ "${rc}" -eq 0 ] || fail "noremountsecure --runtime-dir should exit 0, got ${rc}."
+out="$(run_rtd "${uid}")" || rc=$?
+[ "${rc}" -eq 0 ] || fail "noremountsecure --runtime-dir-uid should exit 0, got ${rc}."
 [ ! -s "${mount_log}" ] || fail "level 0 must not invoke mount."
-assert_contains 'level 0 no-op' "${out}" 'noexec starts at level 2'
+assert_contains 'level 0 no-op' "${out}" 'Not using remount-secure'
 printf '%s\n' 'BOOT_IMAGE=/vmlinuz ro quiet' > "${tmp_cmdline}"
 
-## A /run/user/<uid> that is not mounted is a no-op (fail open), not an error.
+## A /run/user/<uid> that exists but is not yet mounted is bind-mounted with the same
+## hardened options (fail-safe: hardening still applies), not an error.
 printf '%s' '' > "${mount_log}"
 rc=0
-out="$(RS_TEST_MOUNTED=0 run_rtd 1000)" || rc=$?
-[ "${rc}" -eq 0 ] || fail "not-mounted --runtime-dir should exit 0, got ${rc}."
-[ ! -s "${mount_log}" ] || fail "not-mounted dir must not invoke mount."
-assert_contains 'not mounted' "${out}" 'not mounted'
+out="$(RS_TEST_MOUNTED=0 run_rtd "${uid}")" || rc=$?
+[ "${rc}" -eq 0 ] || fail "not-mounted --runtime-dir-uid should exit 0, got ${rc}."
+log="$(cat -- "${mount_log}")"
+assert_contains 'not-mounted bind opts' "${log}" 'nosuid,nodev,noexec'
+assert_contains 'not-mounted bind rbind' "${log}" '--rbind'
 
 ## Non-root must fail closed (the remount needs CAP_SYS_ADMIN).
 printf '%s' '' > "${mount_log}"
 rc=0
-out="$(RS_TEST_UID=1000 run_rtd 1000)" || rc=$?
-[ "${rc}" -ne 0 ] || fail "non-root --runtime-dir should fail but exited 0."
-assert_contains 'non-root' "${out}" 'must run as root'
+out="$(RS_TEST_UID=1000 run_rtd "${uid}")" || rc=$?
+[ "${rc}" -ne 0 ] || fail "non-root --runtime-dir-uid should fail but exited 0."
+assert_contains 'non-root' "${out}" 'must be run as root'
 [ ! -s "${mount_log}" ] || fail "non-root must not invoke mount."
 
-printf '%s\n' "PASS: remount-secure --runtime-dir /run/user hardening"
+printf '%s\n' "PASS: remount-secure --runtime-dir-uid /run/user hardening"

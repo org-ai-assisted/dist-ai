@@ -124,8 +124,7 @@ CONF
 
 PATH="${stub_dir}:${PATH}" \
   HELPER_SCRIPTS_PATH="${helper_dir}" \
-  remount_secure_etc_dropin_dir="${dropin_dir}" \
-  remount_secure_local_dropin_dir="/nonexistent" \
+  remount_secure_config_list_str="${dropin_dir};/nonexistent" \
   remount_secure_runtime_dir="${run_dir}" \
   remount_secure_cmdline_file=/dev/null \
   bash -- "${rs_bin}" >/dev/null 2>&1 || fail "remount-secure exited non-zero with a drop-in override."
