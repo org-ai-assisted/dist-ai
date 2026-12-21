@@ -145,12 +145,21 @@ run_scenario $"account 'sysmaint'autologin: 'yes'" 'username:'
 got=0; [ "$(first_type_call)" = "2" ] || got=1
 check "greeter: an apostrophe-glued 'autologin:' MOTD is suppressed; types on the real prompt" "${got}"
 
-## --- REGRESSION (agy): TWO adjacent MOTD tokens in one frame. RED pre-fix: the first match's trailing
-## [[:space:]]* consumed the separator, so a single sed pass left the second ('last login:') -> typed on
-## frame 1. The strip-until-stable loop clears every token.
-run_scenario 'disable autologin last login: tue dec 20' 'username:'
-got=0; [ "$(first_type_call)" = "2" ] || got=1
-check "greeter: two adjacent MOTD tokens ('autologin ... last login:') are both suppressed; types on the real prompt" "${got}"
+## --- REGRESSION (codex): a real 'login:' prompt whose host name CONTAINS the MOTD substrings glued to
+## it (host 'lastloginauto') must be DETECTED on frame 1, not eaten. RED on a RIGHT-boundary-less strip:
+## 'lastlogin' inside 'lastloginauto' matched -> 'auto login:' then stripped -> whole prompt erased ->
+## timeout. The right boundary ([^-A-Za-z0-9._]|$) refuses the match because 'a' follows 'lastlogin'.
+run_scenario 'lastloginauto login:' 'username:'
+got=0; [ "$(first_type_call)" = "1" ] || got=1
+check "greeter: a host whose name glues the MOTD substrings ('lastloginauto login:') is NOT stripped; frame 1" "${got}"
+
+## --- REGRESSION (codex): a real prompt whose host name joins 'auto' with an UNDERSCORE ('buildhost_auto',
+## e.g. an OCR misread of 'buildhost-auto') must be DETECTED on frame 1. RED when '_' is absent from the
+## boundary class: '_auto login:' is stripped leaving 'buildhost_' -> no match -> timeout. '_' is a
+## hostname char, so (^|[^-A-Za-z0-9._]) does not treat it as a word boundary.
+run_scenario 'buildhost_auto login:' 'username:'
+got=0; [ "$(first_type_call)" = "1" ] || got=1
+check "greeter: a real 'buildhost_auto login:' prompt (underscore-joined) is NOT stripped; frame 1" "${got}"
 
 printf '%s\n' "" "$(basename -- "$0"): ${pass} pass, ${fail} fail"
 [ "${fail}" -eq 0 ] || exit 1

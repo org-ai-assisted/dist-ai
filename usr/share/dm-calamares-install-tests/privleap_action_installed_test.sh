@@ -105,6 +105,43 @@ timeout --kill-after=5 10 "${BASH:-bash}" -c 'source -- "$1"; PRIVLEAP_CONF_BASE
    fifo-canary "${subject}" "${PRIVLEAP_CONF_BASE}" || rc=$?
 check "privleap: a FIFO *.conf does not hang the search; a real sibling action is still found (rc 0)" "${rc}"
 
+## REGRESSION (codex/agy): privleapd's validate_id(CONFIG_FILE) rejects a basename over 100 chars BEFORE
+## its regex, so it never loads the file. A 101-char name (96 'a' + '.conf') with a valid action must NOT
+## read as installed. RED without the `[ "${#base}" -le 100 ]` guard: the *.conf glob + name regex match
+## it (false-positive preflight -> leaprun fails ~7-30 min in).
+longname="$(head --bytes=96 /dev/zero | tr '\0' 'a')"
+printf '%s\n' '[action:toolongaction]' > "${confd}/${longname}.conf"
+rc=0; privleap_action_installed 'toolongaction' || rc=$?
+check_absent "privleap: an action in a >100-char filename is NOT found (privleapd's length limit)" "${rc}"
+
+## REGRESSION (agy): privleapd uses config_dir.is_dir(follow_symlinks=False) -- a SYMLINKED conf.d dir is
+## skipped. An action defined ONLY under a symlinked conf.d must NOT be found. RED without the `[ ! -L ]`
+## dir guard: `[ -d ]` follows the symlink and matches (false positive).
+symdir="${work}/symdir-real"
+mkdir --parents -- "${symdir}" "${work}/root/usr/local/etc/privleap"
+printf '%s\n' '[action:symdiraction]' > "${symdir}/symdiraction.conf"
+ln --symbolic -- "${symdir}" "${work}/root/usr/local/etc/privleap/conf.d"
+rc=0; privleap_action_installed 'symdiraction' || rc=$?
+check_absent "privleap: an action only under a SYMLINKED conf.d dir is NOT found (is_dir follow_symlinks=False)" "${rc}"
+
+## REGRESSION (agy): a caller with `shopt -s failglob` must not make the search abort on an EMPTY conf.d
+## (etc is empty here), and the function must not LEAK its nullglob/failglob changes back to the caller.
+## The child shell sets failglob + unsets nullglob, runs the function, then reports rc and its surviving
+## glob state. RED pre-fix: the `*.conf` glob on the empty dir aborts under failglob and/or leaves
+## nullglob ON. Expected post-fix: "0 off on" (found, nullglob still off, failglob still on).
+# shellcheck disable=SC2016  ## the body runs in the CHILD bash; its $-expansions are the child's
+glob_out="$("${BASH:-bash}" -c '
+   shopt -u nullglob; shopt -s failglob
+   source -- "$1"
+   r=0; PRIVLEAP_CONF_BASE="$2" privleap_action_installed plainaction || r=$?
+   ng=off; fg=off
+   shopt -q nullglob && ng=on
+   shopt -q failglob && fg=on
+   printf "%s %s %s\n" "$r" "$ng" "$fg"
+' failglob-canary "${subject}" "${PRIVLEAP_CONF_BASE}" 2>/dev/null)" || true
+got=0; [ "${glob_out}" = "0 off on" ] || got=1
+check "privleap: a caller's failglob neither aborts the search nor leaks glob state (got '${glob_out}')" "${got}"
+
 printf '%s\n' "" "$(basename -- "$0"): ${pass} pass, ${fail} fail"
 [ "${fail}" -eq 0 ] || exit 1
 exit 0
