@@ -189,18 +189,30 @@ assert "virsh_session uses --connect qemu:///session" \
 ## work. This define-only/no-VM suite cannot go past the re-exec; the boots are covered by review.
 not_grep() { ! grep --quiet --fixed-strings -- "$1" <<< "$2"; }
 lock_stub_dir="$(mktemp -d -t dmwp-lock.XXXXXX)"
+lock_empty_dir="$(mktemp -d -t dmwp-lock-empty.XXXXXX)"
 cat > "${lock_stub_dir}/dm-vm-lock" <<'LOCK'
 #!/bin/bash
 printf '%s\n' 'LOCK-REEXEC-REACHED'
 LOCK
 chmod +x "${lock_stub_dir}/dm-vm-lock"
-## SAFETY: main() SKIPS the `exec dm-vm-lock` re-exec when DM_VM_LOCK_HELD is non-empty
-## (dm-whonix-pair:2807), so an inherited value (this suite run under any dm-vm-lock-wrapped job)
-## would bypass the stub above and run the REAL leak lane straight into live KVM/VBox VM work. Clear
-## it so the stub interception below is guaranteed, not contingent on the ambient env.
-unset DM_VM_LOCK_HELD
-assert "DM_VM_LOCK_HELD is scrubbed (re-exec not bypassed into live VM work)" \
-   test -z "${DM_VM_LOCK_HELD:-}"
+## TWO independent safety layers so this no-VM suite can NEVER take the real host mutex or run live
+## VM ops (mirrors dm-calamares-install-tests/target_switch_test.sh):
+##   1. the dm-vm-lock STUB prepended to PATH on each run below intercepts the subject's re-exec.
+##   2. DM_VM_LOCK_DIR -> a guaranteed-EMPTY dir so that even if the PATH stub is unusable (e.g. a
+##      ':' in $TMPDIR splits ${lock_stub_dir} out of PATH), the real dm-vm-lock dies (lock file
+##      missing, exit 69) instead of acquiring the host mutex and re-execing into live VM work.
+export DM_VM_LOCK_DIR="${lock_empty_dir}"
+## main() SKIPS the `exec dm-vm-lock` re-exec when DM_VM_LOCK_HELD is non-empty (dm-whonix-pair:2807),
+## so an inherited value (run under a dm-vm-lock-wrapped job) would bypass BOTH layers and run the
+## REAL leak lane into live VM work. Scrub it (and BASH_ENV, which a fresh subject bash would source
+## and could re-arm the bypass with) so the interception is guaranteed, not contingent on the env.
+unset DM_VM_LOCK_HELD BASH_ENV
+## Hard interlock: if still set, main() would dispatch into live VM work -- abort BEFORE the runs.
+## assert() only tallies (does not exit), so a non-aborting check here would not actually prevent it.
+if [ -n "${DM_VM_LOCK_HELD:-}" ]; then
+   printf '%s\n' "FATAL: DM_VM_LOCK_HELD set ('${DM_VM_LOCK_HELD}') -- would bypass the dm-vm-lock re-exec into live VM work; refusing." >&2
+   exit 1
+fi
 for gate_mode in leak functional; do
    gate_out=''
    gate_out="$( PATH="${lock_stub_dir}:${PATH}" "${tool}" --target kvm --mode "${gate_mode}" 2>&1 )" || true
@@ -209,7 +221,7 @@ for gate_mode in leak functional; do
    assert "--target kvm --mode ${gate_mode} does NOT report 'under construction'" \
       not_grep 'under construction' "${gate_out}"
 done
-safe-rm --recursive --force -- "${lock_stub_dir}"
+safe-rm --recursive --force -- "${lock_stub_dir}" "${lock_empty_dir}"
 
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ] || exit 1

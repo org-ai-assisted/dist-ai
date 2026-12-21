@@ -48,7 +48,10 @@ done
 ## scrub, not cosmetic: main() SKIPS the `exec dm-vm-lock` re-exec when DM_VM_LOCK_HELD is non-empty
 ## (dm-calamares-install:2689), so an inherited value (this suite run under any dm-vm-lock-wrapped
 ## job) would bypass the lock stub below and run the REAL leaf straight into live KVM/VBox VM work.
-unset GUESTCTL VBOX_EXEC_LOCAL DM_CALAMARES_INSTALL_TARGET DM_VM_LOCK_HELD
+## BASH_ENV unset too: each subject run is a fresh non-interactive bash that SOURCES $BASH_ENV at
+## startup, so a BASH_ENV that re-exports DM_VM_LOCK_HELD would re-arm the bypass inside the subject
+## after this scrub -- clearing it keeps the subject's env hermetic.
+unset GUESTCTL VBOX_EXEC_LOCAL DM_CALAMARES_INSTALL_TARGET DM_VM_LOCK_HELD BASH_ENV
 # shellcheck source=../../bin/dm-calamares-install
 source "${subject}"
 
@@ -83,14 +86,8 @@ pf="$(mktemp -t dmci-target.XXXXXX)"
 ## (DM_VM_LOCK_HELD is the third vector, scrubbed above.)
 lock_stub_dir="$(mktemp -d -t dmci-lock-stub.XXXXXX)"
 lock_empty_dir="$(mktemp -d -t dmci-lock-empty.XXXXXX)"
-export DM_VM_LOCK_DIR="${lock_empty_dir}"
-cat > "${lock_stub_dir}/dm-vm-lock" <<'LOCK'
-#!/bin/bash
-printf '%s\n' 'LOCK-REEXEC-REACHED'
-LOCK
-chmod +x -- "${lock_stub_dir}/dm-vm-lock"
-export PATH="${lock_stub_dir}:${PATH}"
-
+## Register cleanup immediately after the mktemp calls (before the stub write / chmod that can fail
+## under errexit, e.g. a restrictive umask) so a setup failure never leaks these temp paths.
 cleanup() {
    # shellcheck disable=SC2317  ## runs via the EXIT trap
    safe-rm --force -- "${pf}"
@@ -98,6 +95,13 @@ cleanup() {
    safe-rm --recursive --force -- "${lock_stub_dir}" "${lock_empty_dir}"
 }
 trap cleanup EXIT
+export DM_VM_LOCK_DIR="${lock_empty_dir}"
+cat > "${lock_stub_dir}/dm-vm-lock" <<'LOCK'
+#!/bin/bash
+printf '%s\n' 'LOCK-REEXEC-REACHED'
+LOCK
+chmod +x -- "${lock_stub_dir}/dm-vm-lock"
+export PATH="${lock_stub_dir}:${PATH}"
 printf '%s' 'correct horse battery staple' > "${pf}"
 chmod 0600 "${pf}"
 
@@ -158,10 +162,14 @@ vs_out="$(VIRSH='echo' LIBVIRT_DEFAULT_URI='qemu:///session' virsh_session domst
 assert "virsh_session uses --connect qemu:///session" \
    grep --quiet --fixed-strings -- '--connect qemu:///session domstate dom0' <<< "${vs_out}"
 
-## SAFETY precondition for the REAL runs below: the env scrub must have cleared DM_VM_LOCK_HELD,
-## else main() skips the re-exec and the runs dispatch into live VM work (see the scrub comment).
-assert "DM_VM_LOCK_HELD is scrubbed (re-exec not bypassed into live VM work)" \
-   test -z "${DM_VM_LOCK_HELD:-}"
+## SAFETY interlock for the REAL runs below: if DM_VM_LOCK_HELD is non-empty here, main() skips the
+## re-exec and the runs dispatch into live VM work. This MUST hard-abort BEFORE those runs -- assert()
+## only tallies a FAIL and keeps going, which would still execute the destructive probes. The scrub
+## above clears it, so this fires only on a regression (scrub removed / re-armed), fail-closed.
+if [ -n "${DM_VM_LOCK_HELD:-}" ]; then
+   printf '%s\n' "FATAL: DM_VM_LOCK_HELD set ('${DM_VM_LOCK_HELD}') -- would bypass the dm-vm-lock re-exec into live VM work; refusing to run the REAL --target probes." >&2
+   exit 1
+fi
 
 ## A REAL `--target kvm` run is dispatched into the shared install lane (parity with virtualbox):
 ## both reach the `exec dm-vm-lock acquire ... -- "$0" "$@"` re-exec BEFORE any backend-specific VM
