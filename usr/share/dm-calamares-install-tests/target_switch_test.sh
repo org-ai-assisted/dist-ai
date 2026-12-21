@@ -73,6 +73,20 @@ assert() {
 ## (an empty/unreadable file would die SETUP_RC and exit this shell). Reused by the WIP-gate run.
 pf="$(mktemp -t dmci-target.XXXXXX)"
 
+## Register cleanup right after the passphrase file and BEFORE any lock-dir mktemp (or the stub
+## write / chmod, which can fail under a restrictive umask), so a failure of either allocation
+## below never leaks the passphrase file or a partially-created lock dir. The lock-dir vars start
+## empty so cleanup is safe if a mktemp dies before assigning them (safe-rm --force on "" is a no-op).
+lock_stub_dir=""
+lock_empty_dir=""
+cleanup() {
+   # shellcheck disable=SC2317  ## runs via the EXIT trap
+   safe-rm --force -- "${pf}"
+   # shellcheck disable=SC2317  ## runs via the EXIT trap
+   safe-rm --recursive --force -- "${lock_stub_dir}" "${lock_empty_dir}"
+}
+trap cleanup EXIT
+
 ## Lock isolation for the REAL `--target` runs below (the subject re-execs itself under
 ## `dm-vm-lock acquire ... -- "$0" "$@"`). TWO independent safety layers so this no-VM / define-only
 ## suite can NEVER take the real host mutex or run live VM ops, regardless of a provisioned
@@ -86,15 +100,6 @@ pf="$(mktemp -t dmci-target.XXXXXX)"
 ## (DM_VM_LOCK_HELD is the third vector, scrubbed above.)
 lock_stub_dir="$(mktemp -d -t dmci-lock-stub.XXXXXX)"
 lock_empty_dir="$(mktemp -d -t dmci-lock-empty.XXXXXX)"
-## Register cleanup immediately after the mktemp calls (before the stub write / chmod that can fail
-## under errexit, e.g. a restrictive umask) so a setup failure never leaks these temp paths.
-cleanup() {
-   # shellcheck disable=SC2317  ## runs via the EXIT trap
-   safe-rm --force -- "${pf}"
-   # shellcheck disable=SC2317  ## runs via the EXIT trap
-   safe-rm --recursive --force -- "${lock_stub_dir}" "${lock_empty_dir}"
-}
-trap cleanup EXIT
 export DM_VM_LOCK_DIR="${lock_empty_dir}"
 cat > "${lock_stub_dir}/dm-vm-lock" <<'LOCK'
 #!/bin/bash
