@@ -154,6 +154,11 @@ cleanup_stub() {
    ## command would clobber a passing run under errexit (never a safe-rm||rm fallback).
    local rc=$?
    safe-rm --recursive --force -- "${stub_dir}" || true
+   ## The dm-vm-lock stub + empty-backstop dirs are created later; remove them here too so an early
+   ## exit between their mktemp and the end (e.g. the DM_VM_LOCK_HELD interlock's `exit 1`) never
+   ## leaks them. ${var:-} + the -n guard: they are unset if we exit before that mktemp.
+   if [ -n "${lock_stub_dir:-}" ]; then safe-rm --recursive --force -- "${lock_stub_dir}" || true; fi
+   if [ -n "${lock_empty_dir:-}" ]; then safe-rm --recursive --force -- "${lock_empty_dir}" || true; fi
    return "${rc}"
 }
 trap cleanup_stub EXIT
@@ -221,7 +226,7 @@ for gate_mode in leak functional; do
    assert "--target kvm --mode ${gate_mode} does NOT report 'under construction'" \
       not_grep 'under construction' "${gate_out}"
 done
-safe-rm --recursive --force -- "${lock_stub_dir}" "${lock_empty_dir}"
+## lock_stub_dir + lock_empty_dir are removed by the cleanup_stub EXIT trap (covers early exits too).
 
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ] || exit 1
