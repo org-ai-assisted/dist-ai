@@ -54,6 +54,15 @@ if [ ! -x "${GATE}" ]; then
 fi
 PROBE="${tool_dir}/multi_arg_parser_probe.py"
 
+## True iff the gate's output flags R-230. Anchored to the WHOLE verdict-line
+## prefix 'dist-ai-style: FAIL R-230 ' -- the gate quotes the (temp) file path at
+## the END of every FAIL line, so a bare 'R-230' or even 'FAIL R-230' substring
+## match flips true when TMPDIR itself contains that text; the line-start prefix
+## never appears inside a quoted path.
+gate_flags_r230() {
+   grep --fixed-strings -- "dist-ai-style: FAIL R-230 " <<< "$1" >/dev/null
+}
+
 test_dir="$(mktemp --directory)"
 cleanup_handler() {
    safe-rm -r -f -- "${test_dir}"
@@ -122,7 +131,7 @@ SUBJECT
 bs_probe="$("${PROBE}" "${backslash}" 2>&1)" || true
 bs_gate="$("${GATE}" --check "${backslash}" 2>&1)" || true
 if grep --fixed-strings -- "backslash.sh:5: R-230" <<< "${bs_probe}" >/dev/null \
-      && grep --fixed-strings -- "FAIL R-230" <<< "${bs_gate}" >/dev/null; then
+      && gate_flags_r230 "${bs_gate}"; then
    printf '%s\n' "PASS: probe and gate agree on the comment-backslash file"
 else
    printf '%s\n' "FAIL: probe/gate disagree on the comment-backslash file (drift)"
@@ -195,7 +204,7 @@ else
    cr_probe_flag=0
    cr_gate_flag=0
    if grep --fixed-strings -- "cr.sh:" <<< "${cr_probe}" >/dev/null; then cr_probe_flag=1; fi
-   if grep --fixed-strings -- "FAIL R-230" <<< "${cr_gate}" >/dev/null; then cr_gate_flag=1; fi
+   if gate_flags_r230 "${cr_gate}"; then cr_gate_flag=1; fi
    if [ "${cr_probe_flag}" -eq "${cr_gate_flag}" ]; then
       printf '%s\n' "PASS: probe and gate agree on the bare-CR file (reader parity)"
    else
@@ -265,12 +274,16 @@ SUBJECT
       fail=1
    fi
 else
-   printf '%s\n' "PASS: unreadable-file check not applicable as root"
+   ## Honest SKIP, NOT a PASS: as root the mode-000 setup is ineffective, so this
+   ## canary cannot run and must not read as green (it would hide a regression that
+   ## again drops an unreadable regular .sh). The pre-push-static suite runs
+   ## non-root, where the check above runs for real.
+   printf '%s\n' "SKIP: unreadable-file check requires non-root (root bypasses mode 000)"
 fi
 
 ## --- (2) the gate FLAGS the same file end to end ---
 gate_out="$("${GATE}" --check "${flagged}" 2>&1)" || true
-if grep --fixed-strings -- "FAIL R-230" <<< "${gate_out}" >/dev/null; then
+if gate_flags_r230 "${gate_out}"; then
    printf '%s\n' "PASS: dist-ai-style flags R-230"
 else
    printf '%s\n' "FAIL: dist-ai-style did not flag R-230"
@@ -301,9 +314,9 @@ waived_out="$("${GATE}" --check "${waived}" 2>&1)" || true
 ## Match the gate's 'FAIL R-230' verdict, NOT bare 'R-230' -- the gate prints the
 ## (temp) file path in its OTHER FAIL lines (R-010, R-070, shellcheck), so a bare
 ## match flips true when TMPDIR contains 'R-230'.
-if grep --fixed-strings -- "FAIL R-230" <<< "${waived_out}" >/dev/null; then
+if gate_flags_r230 "${waived_out}"; then
    printf '%s\n' "FAIL: waiver did not suppress R-230"
-   printf '%s\n' "${waived_out}" | grep --fixed-strings -- 'FAIL R-230' | head -2
+   printf '%s\n' "${waived_out}" | grep --fixed-strings -- 'dist-ai-style: FAIL R-230 ' | head -2
    fail=1
 else
    printf '%s\n' "PASS: '## style-ok: allow-multiple-arg-parsers' suppresses R-230"
