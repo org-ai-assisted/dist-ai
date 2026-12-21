@@ -54,6 +54,11 @@ sidecar_bin="$(resolve_bin image-ocr-sidecar "${IMAGE_OCR_SIDECAR_BIN:-}")"
 [ -r "${sidecar_bin}" ] || { printf '%s\n' "FATAL: image-ocr-sidecar not found at ${sidecar_bin}" >&2; exit 1; }
 
 work="$(mktemp --directory --tmpdir ocr-union-psm-test.XXXXXX)"
+## realpath away a symlinked TMPDIR (e.g. /tmp/link -> /tmp/real): the subject's per-component
+## O_NOFOLLOW walk (open_regular_fd / open_checked_write_fd) rejects a symlinked ANCESTOR, so a
+## symlinked work root would FALSE-FAIL the symlinked-component assertions. Same guard as
+## image_gate_hardening_canaries.py:main.
+work="$(realpath -- "${work}")"
 cleanup() {
    safe-rm --recursive --force -- "${work}"
 }

@@ -55,6 +55,11 @@ done
 command -v tesseract >/dev/null 2>&1 || { printf '%s\n' "FATAL: tesseract not installed" >&2; exit 1; }
 
 work="$(mktemp --directory --tmpdir ocr-sidecar-sec-test.XXXXXX)"
+## realpath away a symlinked TMPDIR (e.g. /tmp/link -> /tmp/real): the subject's per-component
+## O_NOFOLLOW walk (open_regular_fd / open_checked_write_fd) rejects a symlinked ANCESTOR, so a
+## symlinked work root would FALSE-FAIL the positive controls and leave the negative checks VACUOUS
+## (refused before reaching the planted leaf). Same guard as image_gate_hardening_canaries.py:main.
+work="$(realpath -- "${work}")"
 # shellcheck disable=SC2317  ## runs via the EXIT trap
 cleanup() { safe-rm --recursive --force -- "${work}"; }
 trap cleanup EXIT

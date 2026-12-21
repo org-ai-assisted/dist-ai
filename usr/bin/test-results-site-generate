@@ -570,7 +570,10 @@ def _attach_redacted_ocr(run_dir, page_dir, sid, shot_rel_path, rects):
     tmp_png = None
     try:
         with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as handle:
-            tmp_png = handle.name
+            ## realpath: ocr.tesseract_words -> open_regular_fd rejects a symlinked ANCESTOR, so a
+            ## symlinked TMPDIR (e.g. /tmp -> /private/tmp) would raise OSError here and silently drop
+            ## EVERY redacted OCR sidecar. Resolve it (same guard as image_gate_hardening_canaries).
+            tmp_png = os.path.realpath(handle.name)
         frame.save(tmp_png, format="PNG")
         words = ocr.tesseract_words(tmp_png)
     except Exception:  # noqa: BLE001 -- fail-closed: ANY OCR/encode error (no tesseract,
