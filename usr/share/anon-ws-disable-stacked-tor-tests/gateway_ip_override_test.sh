@@ -20,6 +20,10 @@
 ## The generator is source-able; the real resolver is driven directly with the
 ## REAL settings_echo (no stub -- it is what honors an exported value), so no
 ## systemctl, no unit written. No root, no network.
+##
+## Override IPs are RFC 5737 / RFC 3849 documentation addresses so they can
+## never equal an environment default (e.g. a real Qubes 10.137.0.x gateway),
+## which would blind the test to the clobber.
 
 set -o errexit
 set -o nounset
@@ -29,9 +33,12 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
-[ -v TMP ] || TMP=/tmp
+[ -n "${TMP:-}" ] || TMP=/tmp
 [ -v ANON_WS_DISABLE_STACKED_TOR_REPO ] || ANON_WS_DISABLE_STACKED_TOR_REPO=""
 [ -v HELPER_SCRIPTS_PATH ] || HELPER_SCRIPTS_PATH=""
+
+readonly TEST_IP4="198.51.100.17"
+readonly TEST_IP6="2001:db8::1234"
 
 if [ -n "${ANON_WS_DISABLE_STACKED_TOR_REPO}" ]; then
   subject="${ANON_WS_DISABLE_STACKED_TOR_REPO}/usr/libexec/anon-ws-disable-stacked-tor/systemd-unit-files-generator"
@@ -57,7 +64,7 @@ export HELPER_SCRIPTS_PATH
 
 ## The resolver reached by this test must still exist and still export. If the
 ## generator is refactored and the function is renamed or the export dropped,
-## the extraction below would silently drive nothing -- guard against that.
+## driving it would silently test nothing -- guard against that.
 if ! grep --quiet -- '^anon_ws_resolve_gateway_ips()' "${subject}"; then
   printf '%s\n' "FATAL: anon_ws_resolve_gateway_ips not found in '${subject}'" >&2
   printf '%s\n' "the resolver was renamed; this test would pass vacuously" >&2
@@ -74,7 +81,7 @@ trap test_cleanup_handler EXIT
 pass_count=0
 fail_count=0
 
-## run_case <drop-in body> -> prints the resolved "GATEWAY_IP=... GATEWAY_IP6=..."
+## run_case <drop-in body> -> two lines: "GATEWAY_IP=<v>" then "GATEWAY_IP6=<v>".
 ## A subshell isolates the exported state so cases cannot bleed into each other.
 run_case() {
   local body conf
@@ -95,67 +102,77 @@ run_case() {
     anon_ws_source_config_folders
     ## "system" == system runtime, the mode that consults settings_echo.
     anon_ws_resolve_gateway_ips "system"
-    ## GATEWAY_IP / GATEWAY_IP6 are set by the sourced generator + settings_echo.
+    ## One field per line; GATEWAY_IP / GATEWAY_IP6 are set by the sourced
+    ## generator + settings_echo.
     # shellcheck disable=SC2154
-    printf '%s\n' "GATEWAY_IP=${GATEWAY_IP} GATEWAY_IP6=${GATEWAY_IP6}"
+    printf '%s\n' "GATEWAY_IP=${GATEWAY_IP}"
+    # shellcheck disable=SC2154
+    printf '%s\n' "GATEWAY_IP6=${GATEWAY_IP6}"
   )
 }
 
-## check <description> <drop-in body> <field> <expected>
-## field: GATEWAY_IP or GATEWAY_IP6. expected: exact value, or the literal
-## NON_EMPTY to assert only that a default resolved.
+## field_value <field> <output> -> the exact value for that field line.
+## Exact, line-oriented, quoted: no word splitting or glob expansion (a resolved
+## value with whitespace or a glob char must not silently parse to something else
+## and mask a regression).
+field_value() {
+  local field="$1" output="$2" line
+  while IFS= read -r line; do
+    [ "${line%%=*}" = "${field}" ] || continue
+    printf '%s' "${line#*=}"
+    return 0
+  done <<< "${output}"
+}
+
+## field_ok <field> <expected> <output>: expected is an exact value or the
+## literal NON_EMPTY (assert only that a default resolved).
+field_ok() {
+  local field="$1" expected="$2" output="$3" actual
+  actual="$(field_value "${field}" "${output}")"
+  if [ "${expected}" = "NON_EMPTY" ]; then
+    [ -n "${actual}" ]
+  else
+    [ "${actual}" = "${expected}" ]
+  fi
+}
+
+## check <description> <drop-in body> <expect GATEWAY_IP> <expect GATEWAY_IP6>.
+## BOTH fields are always asserted: a one-sided drop-in must set its own value
+## AND leave the other resolving to a non-empty default (so a resolver that
+## recomputes only when BOTH are empty, instead of either, is caught).
 check() {
-  local description body field expected output actual verdict token
+  local description body expect_ip expect_ip6 output
   description="$1"
   body="$2"
-  field="$3"
-  expected="$4"
+  expect_ip="$3"
+  expect_ip6="$4"
 
   output="$(run_case "${body}")"
-  ## output is "GATEWAY_IP=X GATEWAY_IP6=Y"; pull the requested field.
-  actual=""
-  for token in ${output}; do
-    if [ "${token%%=*}" = "${field}" ]; then
-      actual="${token#*=}"
-    fi
-  done
-
-  verdict=PASS
-  if [ "${expected}" = "NON_EMPTY" ]; then
-    [ -n "${actual}" ] || verdict=FAIL
-  else
-    [ "${actual}" = "${expected}" ] || verdict=FAIL
-  fi
-
-  if [ "${verdict}" = PASS ]; then
+  if field_ok GATEWAY_IP "${expect_ip}" "${output}" \
+    && field_ok GATEWAY_IP6 "${expect_ip6}" "${output}"; then
     pass_count=$(( pass_count + 1 ))
     printf '%s\n' "PASS: ${description}"
   else
     fail_count=$(( fail_count + 1 ))
-    printf '%s\n' "FAIL: ${description}: expected ${field}='${expected}', got '${actual}'"
-    printf '%s\n' "  output: ${output}"
+    printf '%s\n' "FAIL: ${description}: expected GATEWAY_IP='${expect_ip}' GATEWAY_IP6='${expect_ip6}'"
+    printf '%s\n' "  output: $(printf '%s' "${output}" | tr '\n' ' ')"
   fi
 }
 
-## A GATEWAY_IP-only drop-in must survive the child-process recompute.
-check 'GATEWAY_IP-only drop-in survives (the bug)' \
-  'GATEWAY_IP="10.137.0.17"' GATEWAY_IP '10.137.0.17'
-## Same bug in the IPv6 direction.
-check 'GATEWAY_IP6-only drop-in survives (the bug)' \
-  'GATEWAY_IP6="fd00::1234"' GATEWAY_IP6 'fd00::1234'
+## The regression: an IPv4-only drop-in survives, and IPv6 still resolves.
+check 'GATEWAY_IP-only drop-in survives; IPv6 still resolves' \
+  "GATEWAY_IP=\"${TEST_IP4}\"" "${TEST_IP4}" NON_EMPTY
+## Same bug in the IPv6 direction; IPv4 still resolves.
+check 'GATEWAY_IP6-only drop-in survives; IPv4 still resolves' \
+  "GATEWAY_IP6=\"${TEST_IP6}\"" NON_EMPTY "${TEST_IP6}"
 ## Both set: settings_echo is never consulted; both must be preserved.
-check 'both set: GATEWAY_IP preserved' \
-  'GATEWAY_IP="10.137.0.17"
-GATEWAY_IP6="fd00::1234"' GATEWAY_IP '10.137.0.17'
-check 'both set: GATEWAY_IP6 preserved' \
-  'GATEWAY_IP="10.137.0.17"
-GATEWAY_IP6="fd00::1234"' GATEWAY_IP6 'fd00::1234'
-## No override: the default must still resolve to something non-empty, so the
-## fix cannot be bought by refusing to recompute.
-check 'no drop-in: GATEWAY_IP default still resolves' \
-  '## nothing here' GATEWAY_IP NON_EMPTY
-check 'no drop-in: GATEWAY_IP6 default still resolves' \
-  '## nothing here' GATEWAY_IP6 NON_EMPTY
+check 'both set: both preserved' \
+  "GATEWAY_IP=\"${TEST_IP4}\"
+GATEWAY_IP6=\"${TEST_IP6}\"" "${TEST_IP4}" "${TEST_IP6}"
+## No override: both defaults must resolve non-empty, so the fix cannot be
+## bought by refusing to recompute.
+check 'no drop-in: both defaults resolve' \
+  '## nothing here' NON_EMPTY NON_EMPTY
 
 printf '%s\n' ""
 printf '%s\n' "${pass_count} pass, ${fail_count} fail"

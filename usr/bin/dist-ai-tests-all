@@ -628,7 +628,14 @@ wire() {
          fi
          ;;
       anon-ws-disable-stacked-tor)
+         ## gateway_ip_override_test.sh sources the generator and drives it with
+         ## the REAL settings_echo, which sources helper-scripts; give it a
+         ## helper-scripts checkout. Without it the suite falls back to the
+         ## installed /usr/libexec (FATAL on a checkout-only host).
          wire_env=( "ANON_WS_DISABLE_STACKED_TOR_REPO=$( pkg_dir anon-ws-disable-stacked-tor )" )
+         if [ -n "${hs}" ]; then
+            wire_env+=( "HELPER_SCRIPTS_PATH=${hs}" )
+         fi
          ;;
       uwt)
          ## The tor-wait dispatch test SOURCES dnf-3.anondist (it is source-able)
