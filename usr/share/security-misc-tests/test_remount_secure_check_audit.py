@@ -22,10 +22,13 @@ paths happen to be real mounts).
 
 audit_mount_options reads the mount table via `findmnt --mountpoint <path>`,
 which consults world-readable /proc/self/mountinfo ONLY -- no test -d, no
-mountpoint(1), so it needs no directory traversal:
-- non-empty output  -> the path IS a mount; compare its options (topmost row).
-- empty output, rc 0 -> absent OR not a mount -> nothing to audit -> N/A.
-- rc != 0           -> error reading the mount table -> fail CLOSED (deviation).
+mountpoint(1), so it needs no directory traversal. findmnt's exit status is
+BINARY (0 = printed a match, 1 = ANY error INCLUDING a plain no-match;
+findmnt(8) EXIT STATUS), so it cannot separate "not a mount" from a read error
+-- the OUTPUT, not the exit code, is authoritative:
+- non-empty output -> the path IS a mount; compare its options (topmost row).
+- empty output     -> absent OR not a mount -> nothing to audit -> N/A,
+                      regardless of the rc-1 no-match exit findmnt returns.
 
 CANARY: a non-compliant option set MUST make --check go red (exit 1 plus a
 DEVIATION line). Covered so a weakened audit cannot pass:
@@ -33,12 +36,14 @@ DEVIATION line). Covered so a weakened audit cannot pass:
 - NO / PARTIAL compliance -> deviation (the matcher needs ALL options, not any).
 - STACKED mounts -> the EFFECTIVE (topmost) mount is findmnt's LAST row; a secure
   shadowed lower row must NOT mask an insecure effective mount.
-- empty findmnt (absent dir / not a mount) -> N/A, never a deviation. Guards the
-  original bug where an absent /boot/efi was mis-flagged.
+- not a mount (empty findmnt output WITH its real rc-1 no-match exit) -> N/A,
+  never a deviation. Guards TWO regressions: the original absent-/boot/efi
+  mis-flag, AND the rc-driven audit that counted every non-mount (findmnt rc 1)
+  as a DEVIATION -- false on any BIOS host (no /boot/efi) or absent
+  /run/user/<uid>.
 - PRESENT mount under an UNTRAVERSABLE parent -> still audited via mountinfo, NOT
   a false N/A. Guards the fail-OPEN regression: a non-root --check of /boot/efi
   (under this package's own 0700 /boot) must not silently pass a bad mount.
-- findmnt error (exit >= 2) -> fail CLOSED (deviation), never a silent pass.
 
 NOT audited here: mount propagation. The rework removed remount-secure's
 propagation handling by design (so disabling directory polyinstantiation stays
@@ -231,26 +236,16 @@ class RemountSecureCheckAuditTest(unittest.TestCase):
                 for ln in self._deviation_lines(result.stdout)),
             "deviation must report the effective row's options:\n%s" % result.stdout)
 
-    def test_empty_findmnt_is_na_not_deviation(self) -> None:
-        ## findmnt prints nothing (rc 0) when the path is absent or not a mount ->
-        ## nothing to audit -> N/A, never a deviation. Canary for the original bug
-        ## where an absent /boot/efi was mis-flagged as a deviation.
-        result = self._run_check([])
+    def test_not_a_mount_is_na_not_deviation(self) -> None:
+        ## findmnt prints nothing AND exits 1 (its REAL no-match status) when the
+        ## path is absent or not a mount -> nothing to audit -> N/A, never a
+        ## deviation. CANARY: on the rc-driven audit (any non-zero findmnt rc ->
+        ## DEVIATION) this went red on every non-mount; the output-authoritative
+        ## audit reports N/A. Guards the original absent-/boot/efi mis-flag too.
+        result = self._run_check([], findmnt_rc=1)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("N/A:", result.stdout)
         self.assertNotIn("DEVIATION:", result.stdout)
-
-    def test_unreadable_mount_fails_closed(self) -> None:
-        ## findmnt exit >= 2 (error reading the mount table) must fail CLOSED
-        ## (deviation + nonzero exit), never a silent pass. Also canaries the
-        ## centralized exit-code: the deviation is counted on an early-return path,
-        ## and end() must still turn deviation_count>0 into exit 1.
-        result = self._run_check([], findmnt_rc=2)
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertTrue(
-            any("error reading the mount table" in ln
-                for ln in self._deviation_lines(result.stdout)),
-            result.stdout)
 
     def test_present_untraversable_mount_is_audited_not_na(self) -> None:
         ## Fail-OPEN regression (rework): a PRESENT but non-compliant mount whose
