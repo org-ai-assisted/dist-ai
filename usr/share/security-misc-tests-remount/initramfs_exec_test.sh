@@ -79,33 +79,39 @@ cat > "${stub_dir}/id" <<'STUB'
 [ "${1:-}" = "-u" ] && { printf '%s\n' 0; exit 0; }
 exit 0
 STUB
-## findmnt: the initramfs target is NOT its own mount (exit 1); every other path is
-## mounted (exit 0). Any --output query prints a plausible options/propagation value so
-## the real remount path proceeds without touching the host mount table.
-cat > "${stub_dir}/findmnt" <<STUB
+## findmnt (stub): the exitrd target is NOT its own mount (bare probe exit 1); every other
+## path is mounted. For --output options report LEVEL-3-COMPLIANT flags
+## (nosuid,nodev,noexec) so that under `remount-secure --check` ONLY the exitrd exemption
+## deviates -- a bare 'rw,relatime' makes every managed mountpoint (/run, /proc, /tmp, ...)
+## deviate and force rc!=0, which would pass the fail-closed assertion VACUOUSLY (it could
+## not tell a fail-closed _run_initramfs from a fail-open one). Paths come from the
+## environment (RS_STUB_*), so the body is a QUOTED heredoc: literal, TMPDIR-safe (no
+## $/backtick/quote interpolation baked in at creation time).
+cat > "${stub_dir}/findmnt" <<'STUB'
 #!/bin/bash
 want=""
 target=""
 prev=""
-for a in "\$@"; do
-  case "\${a}" in
+for a in "$@"; do
+  case "${a}" in
     --output) prev=output ;;
-    options|PROPAGATION) [ "\${prev}" = output ] && want="\${a}" ; prev="" ;;
+    options|PROPAGATION) [ "${prev}" = output ] && want="${a}" ; prev="" ;;
     --*) prev="" ;;
-    *) target="\${a}" ; prev="" ;;
+    *) target="${a}" ; prev="" ;;
   esac
 done
-[ "\${want}" = options ] && { printf '%s\n' 'rw,relatime' ; exit 0 ; }
-[ "\${want}" = PROPAGATION ] && { printf '%s\n' 'shared' ; exit 0 ; }
+[ "${want}" = options ] && { printf '%s\n' 'rw,nosuid,nodev,noexec,relatime' ; exit 0 ; }
+[ "${want}" = PROPAGATION ] && { printf '%s\n' 'shared' ; exit 0 ; }
 ## Only the bare mountpoint-existence probe (no --output query, handled above) reports
 ## "not a mount" -- so the failure cannot leak into an unrelated findmnt call.
-[ -z "\${want}" ] && [ "\${target}" = "${initramfs_dir}" ] && exit 1
+[ -z "${want}" ] && [ "${target}" = "${RS_STUB_TARGET_DIR}" ] && exit 1
 exit 0
 STUB
-## mount: record the invocation, never touch the real mount table.
-cat > "${stub_dir}/mount" <<STUB
+## mount (stub): record the invocation, never touch the real mount table. mount_log path
+## from the environment (quoted heredoc, TMPDIR-safe).
+cat > "${stub_dir}/mount" <<'STUB'
 #!/bin/bash
-printf '%s\n' "\$*" >> "${mount_log}"
+printf '%s\n' "$*" >> "${RS_STUB_MOUNT_LOG}"
 exit 0
 STUB
 chmod 0755 -- "${stub_dir}/id" "${stub_dir}/findmnt" "${stub_dir}/mount"
@@ -119,9 +125,11 @@ run_rs() {
   mkdir --parents -- "${runtime_dir}"
   printf '%s' '' > "${mount_log}"
   PATH="${stub_dir}:${PATH}" HELPER_SCRIPTS_PATH=/nonexistent \
+    RS_STUB_TARGET_DIR="${initramfs_dir}" RS_STUB_MOUNT_LOG="${mount_log}" \
     remount_secure_cmdline_file="${tmp_cmdline}" \
     remount_secure_runtime_dir="${runtime_dir}" \
     remount_secure_initramfs_dir="${initramfs_dir}" \
+    remount_secure_qubes_marker=/nonexistent \
     bash -- "${rs_bin}" "$@" 2>&1
 }
 
@@ -155,9 +163,11 @@ mkdir --parents -- "${runtime_dir}"
 touch "${runtime_dir}/_run_initramfs"
 printf '%s' '' > "${mount_log}"
 PATH="${stub_dir}:${PATH}" HELPER_SCRIPTS_PATH=/nonexistent \
+  RS_STUB_TARGET_DIR="${initramfs_dir}" RS_STUB_MOUNT_LOG="${mount_log}" \
   remount_secure_cmdline_file="${tmp_cmdline}" \
   remount_secure_runtime_dir="${runtime_dir}" \
   remount_secure_initramfs_dir="${initramfs_dir}" \
+  remount_secure_qubes_marker=/nonexistent \
   bash -- "${rs_bin}" 3 >/dev/null 2>&1
 [ -z "$(initramfs_mount_lines)" ] \
   || fail "idempotent: status file present but initramfs mount made again."
@@ -167,9 +177,11 @@ mkdir --parents -- "${runtime_dir}"
 touch "${runtime_dir}/_run_initramfs"
 printf '%s' '' > "${mount_log}"
 PATH="${stub_dir}:${PATH}" HELPER_SCRIPTS_PATH=/nonexistent \
+  RS_STUB_TARGET_DIR="${initramfs_dir}" RS_STUB_MOUNT_LOG="${mount_log}" \
   remount_secure_cmdline_file="${tmp_cmdline}" \
   remount_secure_runtime_dir="${runtime_dir}" \
   remount_secure_initramfs_dir="${initramfs_dir}" \
+  remount_secure_qubes_marker=/nonexistent \
   bash -- "${rs_bin}" --force 3 >/dev/null 2>&1
 [ -n "$(initramfs_mount_lines)" ] \
   || fail "--force: status file present but initramfs mount NOT re-applied."
