@@ -1943,6 +1943,16 @@ eq(S.THEMES['light'], ('#ffffff', '#000000'), 'light theme is pure black on whit
 pkg_dir = os.path.dirname(os.path.abspath(S.__file__))
 forbidden = ['setHtml', 'insertHtml', 'appendHtml', 'setMarkdown',
              'QTextBrowser', 'mightBeRichText', '.toHtml(']
+# Qt 6.14 flips the default text format AutoText -> PlainText, so a QLabel given
+# HTML markup MUST declare RichText or it renders literal tags. These are the
+# only intended rich sinks (_InfoLabel + clipboard-read + About in main.py;
+# review stats panel; codepoint-popup note). Pin the per-file count so dropping
+# a setTextFormat(RichText) fails HERE -- the breakage is otherwise silent on
+# today's Qt 6.8 (still auto-detects HTML) until the 6.14 flip. Scope: catches a
+# removed sink, not a NEW html label added without RichText (that needs dataflow
+# we deliberately do not parse); the plain-label guard in test_widget covers the
+# popup path from the other direction.
+expected_rich = {'terminal.py': 1, 'main.py': 3, 'review.py': 1}
 # A missing file is a FAIL, not a skip: a renamed module must not drop out of
 # this scan unnoticed (dialog.py -> review.py did exactly that).
 for name in ('terminal.py', 'main.py', 'review.py'):
@@ -1957,6 +1967,10 @@ for name in ('terminal.py', 'main.py', 'review.py'):
         continue
     for bad in forbidden:
         ok(bad not in src, 'HTML sink %r absent from %s' % (bad, name))
+    n_rich = src.count('setTextFormat(Qt.TextFormat.RichText)')
+    ok(n_rich == expected_rich[name],
+       '%s keeps its %d explicit RichText sink(s), found %d (Qt 6.14 PlainText flip)'
+       % (name, expected_rich[name], n_rich))
 
 # --- fuzz harnesses must import names that still exist -----------------------
 # The atheris harnesses live outside the package and are compiled only by the
