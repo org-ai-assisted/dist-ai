@@ -19,11 +19,17 @@
 ##   * --source is HARDCODED to /var/lib/dkms/mok.pub (a PUBLIC key).
 ##   * every request field is read, and the disk resolved, with the CALLER's own
 ##     privileges (setpriv to PRIVLEAP_CALLER_UID) -- so a field pointed at a
-##     root-only file is EACCES, never opened/disclosed by root, and a check-then-open
-##     symlink swap cannot redirect a root read. The disk MUST then be OWNED by the
-##     caller (its own VM disk, wherever it lives), never a root-owned/other-user one.
+##     root-only file is EACCES, never opened/disclosed by root. The existence/type
+##     GATE is ALSO run as the caller, so a caller-redirected request dir (e.g.
+##     ~/.cache/vbox-mok-extract -> /root) cannot be probed by root as an oracle.
+##     The disk MUST then be OWNED by the caller (its own VM disk, wherever it
+##     lives), never a root-owned/other-user one.
 ##   * the caller is PRIVLEAP_CALLER_UID (kernel SO_PEERCRED via privleap; not
 ##     caller-spoofable), NOT a request field.
+##   * every caller-side read is wrapped in a ROOT-side `timeout` (so a request
+##     file swapped for an unopened FIFO cannot pin the root worker) and capped on
+##     the ROOT end of a pipe (so a caller-UID peer pidfd_getfd'ing the setpriv
+##     child's fd cannot write past 1 MiB into root's scratch).
 ## The LUKS passphrase is copied (read as the caller) into a root-owned scratch and that
 ## is handed to the extractor, so its later root open cannot be swapped to a root-only
 ## file as a decryption oracle; a crafted passphrase only feeds a LUKS key, never output.
@@ -42,6 +48,9 @@ work_dir=""
 ## Overridable so a unit test can assert stdout stays clean against a stub extractor;
 ## production is byte-identical (unset -> the real tool).
 VBOX_DISK_EXTRACT="${VBOX_DISK_EXTRACT:-/usr/bin/vbox-disk-extract}"
+## Caller-drop prefix: empty by default (runs plain, e.g. a non-root unit test); main() sets it to a
+## setpriv to PRIVLEAP_CALLER_UID when actually root. A sourced unit test keeps the empty default.
+caller_prefix=()
 
 die() {
    printf '%s\n' "${me}: ERROR: $1" >&2
@@ -53,126 +62,153 @@ cleanup() {
    [ -z "${work_dir}" ] || safe-rm --recursive --force -- "${work_dir}"
    return 0
 }
-trap cleanup EXIT
 
-## Caller identity comes from privleap, not from the request (unspoofable).
-[ -n "${PRIVLEAP_CALLER_UID:-}" ] \
-   || die "no PRIVLEAP_CALLER_UID in environment -- must be invoked via privleap" 2
-case "${PRIVLEAP_CALLER_UID}" in
-   ''|*[!0-9]*)
-      die "PRIVLEAP_CALLER_UID '${PRIVLEAP_CALLER_UID}' is not numeric" 2
-      ;;
-esac
-
-caller_pw="$(getent passwd "${PRIVLEAP_CALLER_UID}")" \
-   || die "no account for caller uid ${PRIVLEAP_CALLER_UID}" 2
-caller_home="$(printf '%s' "${caller_pw}" | cut -d: -f6)"
-[ -n "${caller_home}" ] || die "caller uid ${PRIVLEAP_CALLER_UID} has no home directory" 2
-caller_gid="$(printf '%s' "${caller_pw}" | cut -d: -f4)"
-[ -n "${caller_gid}" ] || die "caller uid ${PRIVLEAP_CALLER_UID} has no primary group" 2
-
-## Read a request field / probe the caller's disk with the CALLER's privileges, never root's.
-## A request file lives in the CALLER-OWNED req_dir but this process is root, so a check-then-open
-## is racy: the caller can swap a regular file for a symlink to a root-only file (e.g. /etc/shadow)
-## AFTER any [ -L ]/owner check but BEFORE the open, making root read it and leak the content back
-## via an error. Dropping to the caller for EVERY read/resolve closes the whole class atomically --
-## a path the caller cannot read is EACCES, so nothing root-only is ever opened, disclosed, or fed
-## as a LUKS key. Drop only when actually root AND the caller is not root; a non-root run (the unit
-## test) is already the caller, so running plain is already unprivileged and safe.
+## Run a command with the CALLER's privileges (setpriv to PRIVLEAP_CALLER_UID) when actually root,
+## else plain (a non-root run IS already the caller). A path the caller cannot read is EACCES, so
+## nothing root-only is ever opened, resolved, or stat'd by root.
 run_as_caller() {
-   if [ "$(id -u)" -eq 0 ] && [ "${PRIVLEAP_CALLER_UID}" != '0' ]; then
-      setpriv --reuid="${PRIVLEAP_CALLER_UID}" --regid="${caller_gid}" --clear-groups -- "$@"
-   else
-      "$@"
-   fi
+   "${caller_prefix[@]}" "$@"
 }
+
+## Read a request field with the caller's privileges, bounded AND killable. The timeout is ROOT-side
+## -- it wraps the whole caller_prefix+head, OUTSIDE the setpriv -- so a caller-UID peer cannot
+## SIGSTOP the timer to keep a FIFO-blocked open() pinning the root worker; --kill-after escalates to
+## SIGKILL, which a stopped child cannot block. head bounds a huge/sparse regular file to 1 MiB.
+## Overridable in a unit test to drive the read bounds directly.
+read_req_caller_side() {
+   timeout --kill-after=5 10 "${caller_prefix[@]}" head --bytes=1048576 -- "$1"
+}
+
+## ROOT-side 1 MiB cap on the FAR end of a pipe: read_req_caller_side's stdout is a PIPE into this
+## root head, never the destination fd. On yama.ptrace_scope=0 the setpriv child stays dumpable, so a
+## caller-UID peer can pidfd_getfd its fd 1 -- but that fd is the pipe, and this head stops at 1 MiB,
+## so the peer cannot write past it into root's scratch or a root `$(...)` capture. The cap is enforced
+## where ROOT runs, not where the caller runs.
 read_req_as_caller() {
-   ## Bound EVERY request-file read to 1 MiB (the extractor's own passphrase read window). A disk
-   ## PATH or a format token is tiny, so this only ever bites a caller handing a huge/sparse regular
-   ## request file to exhaust memory/scratch as the privileged action -- a uniform cap closes that
-   ## whole class in one place. head reads as the caller, so a root-only target is still EACCES.
-   run_as_caller head --bytes=1048576 -- "$1"
+   read_req_caller_side "$1" | head --bytes=1048576 --
 }
 
-req_dir="${caller_home}/.cache/vbox-mok-extract"
-disk_file="${req_dir}/disk"
-pass_file="${req_dir}/passphrase"
-format_file="${req_dir}/format"
-## Refuse a symlinked request file outright (defence in depth beside the read-as-caller drop):
-## O_NOFOLLOW-equivalent, so a symlink is never followed even for a caller-readable target. disk +
-## passphrase are REQUIRED; format is OPTIONAL but if present must still be a regular file.
-for req_file in "${disk_file}" "${pass_file}"; do
-   [ -L "${req_file}" ] && die "refused: request '${req_file}' is a symlink (must be a regular file)" 2
-   [ -f "${req_file}" ] || die "no request: '${req_file}' missing or not a regular file" 2
-done
-[ -L "${format_file}" ] && die "refused: request 'format' is a symlink (must be a regular file)" 2
+main() {
+   trap cleanup EXIT
 
-disk="$(read_req_as_caller "${disk_file}")" \
-   || die "cannot read the request disk path as the caller (symlinked to an unreadable file?)" 2
-[ -n "${disk}" ] || die "request disk path is empty" 2
-
-## Disk image format for vbox-disk-extract (its --format is mandatory, never probed). OPTIONAL
-## request field: absent -> vdi (the VBox install disk, the only historical caller). The KVM install
-## lane writes 'qcow2'. Validate against the extractor's supported set -- never pass an arbitrary
-## string through (image-mount would reject it, but validate at the trust boundary regardless).
-## The reject message deliberately omits the value (caller-controlled content).
-disk_format='vdi'
-if [ -f "${format_file}" ]; then
-   disk_format="$(read_req_as_caller "${format_file}")" \
-      || die "cannot read the request disk format as the caller" 2
-   case "${disk_format}" in
-      vdi|qcow2|vmdk|raw)
-         : ## accepted -- a supported vbox-disk-extract format
-         ;;
-      *)
-         die "request disk format is not one of vdi|qcow2|vmdk|raw" 2
+   ## Caller identity comes from privleap, not from the request (unspoofable).
+   [ -n "${PRIVLEAP_CALLER_UID:-}" ] \
+      || die "no PRIVLEAP_CALLER_UID in environment -- must be invoked via privleap" 2
+   case "${PRIVLEAP_CALLER_UID}" in
+      ''|*[!0-9]*)
+         die "PRIVLEAP_CALLER_UID '${PRIVLEAP_CALLER_UID}' is not numeric" 2
          ;;
    esac
+
+   local caller_pw caller_home caller_gid
+   caller_pw="$(getent passwd "${PRIVLEAP_CALLER_UID}")" \
+      || die "no account for caller uid ${PRIVLEAP_CALLER_UID}" 2
+   caller_home="$(printf '%s' "${caller_pw}" | cut -d: -f6)"
+   [ -n "${caller_home}" ] || die "caller uid ${PRIVLEAP_CALLER_UID} has no home directory" 2
+   caller_gid="$(printf '%s' "${caller_pw}" | cut -d: -f4)"
+   [ -n "${caller_gid}" ] || die "caller uid ${PRIVLEAP_CALLER_UID} has no primary group" 2
+
+   ## Drop to the caller for EVERY read/resolve/gate below -- only when actually root AND the caller
+   ## is not root; a non-root run (the unit test) is already the caller, so the empty prefix is safe.
+   if [ "$(id -u)" -eq 0 ] && [ "${PRIVLEAP_CALLER_UID}" != '0' ]; then
+      caller_prefix=(setpriv --reuid="${PRIVLEAP_CALLER_UID}" --regid="${caller_gid}" --clear-groups --)
+   fi
+
+   local req_dir disk_file pass_file format_file
+   req_dir="${caller_home}/.cache/vbox-mok-extract"
+   disk_file="${req_dir}/disk"
+   pass_file="${req_dir}/passphrase"
+   format_file="${req_dir}/format"
+
+   ## Refuse a symlinked request dir outright (catches the common final-component redirect), then run
+   ## the per-field existence/type gate AS THE CALLER (run_as_caller test): a caller-redirected dir or
+   ## leaf cannot be probed by root as an existence/UID oracle, and a FIFO/symlink leaf is still
+   ## rejected pre-read. disk + passphrase are REQUIRED; format is OPTIONAL but must be a regular file.
+   [ -L "${req_dir}" ] && die "refused: request dir '${req_dir}' is a symlink" 2
+   local req_file
+   for req_file in "${disk_file}" "${pass_file}"; do
+      run_as_caller test -L "${req_file}" \
+         && die "refused: request '${req_file}' is a symlink (must be a regular file)" 2
+      run_as_caller test -f "${req_file}" \
+         || die "no request: '${req_file}' missing or not a regular file" 2
+   done
+   run_as_caller test -L "${format_file}" \
+      && die "refused: request 'format' is a symlink (must be a regular file)" 2
+
+   local disk
+   disk="$(read_req_as_caller "${disk_file}")" \
+      || die "cannot read the request disk path as the caller (symlinked to an unreadable file?)" 2
+   [ -n "${disk}" ] || die "request disk path is empty" 2
+
+   ## Disk image format for vbox-disk-extract (its --format is mandatory, never probed). OPTIONAL
+   ## request field: absent -> vdi (the VBox install disk, the only historical caller). The KVM install
+   ## lane writes 'qcow2'. Validate against the extractor's supported set -- never pass an arbitrary
+   ## string through (image-mount would reject it, but validate at the trust boundary regardless).
+   ## The reject message deliberately omits the value (caller-controlled content).
+   local disk_format='vdi'
+   if run_as_caller test -f "${format_file}"; then
+      disk_format="$(read_req_as_caller "${format_file}")" \
+         || die "cannot read the request disk format as the caller" 2
+      case "${disk_format}" in
+         vdi|qcow2|vmdk|raw)
+            : ## accepted -- a supported vbox-disk-extract format
+            ;;
+         *)
+            die "request disk format is not one of vdi|qcow2|vmdk|raw" 2
+            ;;
+      esac
+   fi
+
+   ## The disk, resolved + stat'd AS THE CALLER so even the probe never opens a root-only path, MUST
+   ## be OWNED by the caller -- a caller can read only a disk IT owns, never a root-owned/other-user
+   ## one. disk_real is a caller-accessible path (resolved as the caller), so naming it in a message
+   ## discloses nothing across the boundary.
+   local disk_real disk_owner_uid
+   disk_real="$(run_as_caller realpath -- "${disk}" 2>/dev/null)" \
+      || die "request disk path does not resolve (or is unreadable as the caller)" 2
+   run_as_caller test -f "${disk_real}" || die "disk '${disk_real}' is not a regular file" 2
+   disk_owner_uid="$(run_as_caller stat --format='%u' -- "${disk_real}")" \
+      || die "cannot stat disk '${disk_real}'" 2
+   [ "${disk_owner_uid}" = "${PRIVLEAP_CALLER_UID}" ] \
+      || die "refused: disk '${disk_real}' is owned by uid ${disk_owner_uid}, not the caller (uid ${PRIVLEAP_CALLER_UID})" 2
+
+   ## Passphrase: vbox-disk-extract opens --passphrase-file as root LATER (a wide TOCTOU window on a
+   ## caller-owned path -- the caller could swap it for a symlink to a root-only file after any check,
+   ## feeding its content as a LUKS key as an oracle). Copy it NOW into a root-owned scratch, read as
+   ## the caller, and hand THAT over -- the caller cannot swap a file in a root-owned dir.
+   local pass_arg
+   work_dir="$(mktemp --directory)" || die "cannot create scratch dir" 2
+   pass_arg="${work_dir}/passphrase"
+   ## read_req_as_caller bounds the copy to 1 MiB on the root side (the extractor's own luks_open read
+   ## window), so neither a huge/sparse passphrase nor a pidfd-leaked fd can exhaust the root scratch.
+   ( umask 077; read_req_as_caller "${pass_file}" > "${pass_arg}"; ) \
+      || die "cannot read the request passphrase as the caller (symlinked to an unreadable file?)" 2
+
+   tmp_der="${work_dir}/der"
+   touch -- "${tmp_der}" || die "cannot create the DER scratch file" 2
+
+   ## --source is FIXED (a public cert); --dest to a root-owned temp, then streamed
+   ## back to the caller over privleap's stdout channel.
+   ## STDOUT here IS the cert data channel (the caller captures it as the enrolled MOK),
+   ## so nothing but the DER may reach it: the extractor's own stdout is routed to stderr
+   ## so only the final `cat` writes the cert. (A stray diagnostic prepended to the DER
+   ## corrupts the MokListRT enrollment -> kernel rejects the key -> signed modules fail
+   ## under Secure Boot.)
+   ## --format comes from the request ('format' file; absent -> vdi, the VBox caller's disk). The MOK
+   ## source disk is a .vdi for the VBox install lane and a .qcow2 for the KVM install lane; both are
+   ## the caller's OWN disk (ownership-checked above). vbox-disk-extract's --format is mandatory.
+   "${VBOX_DISK_EXTRACT}" \
+      --disk "${disk_real}" \
+      --format "${disk_format}" \
+      --passphrase-file "${pass_arg}" \
+      --source /var/lib/dkms/mok.pub \
+      --dest "${tmp_der}" >&2 \
+      || die "vbox-disk-extract failed -- /var/lib/dkms/mok.pub not readable off the disk (did the MOK module run during the install?)" 3
+
+   cat -- "${tmp_der}"
+}
+
+## Sourced (dm-release-run-tests) -> expose the functions without running; executed -> run.
+if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
+   main "$@"
 fi
-
-## The disk, resolved + stat'd AS THE CALLER so even the probe never opens a root-only path, MUST
-## be OWNED by the caller -- a caller can read only a disk IT owns, never a root-owned/other-user
-## one. disk_real is a caller-accessible path (resolved as the caller), so naming it in a message
-## discloses nothing across the boundary.
-disk_real="$(run_as_caller realpath -- "${disk}" 2>/dev/null)" \
-   || die "request disk path does not resolve (or is unreadable as the caller)" 2
-[ -f "${disk_real}" ] || die "disk '${disk_real}' is not a regular file" 2
-disk_owner_uid="$(stat --format='%u' -- "${disk_real}")" \
-   || die "cannot stat disk '${disk_real}'" 2
-[ "${disk_owner_uid}" = "${PRIVLEAP_CALLER_UID}" ] \
-   || die "refused: disk '${disk_real}' is owned by uid ${disk_owner_uid}, not the caller (uid ${PRIVLEAP_CALLER_UID})" 2
-
-## Passphrase: vbox-disk-extract opens --passphrase-file as root LATER (a wide TOCTOU window on a
-## caller-owned path -- the caller could swap it for a symlink to a root-only file after any check,
-## feeding its content as a LUKS key as an oracle). Copy it NOW into a root-owned scratch, read as
-## the caller, and hand THAT over -- the caller cannot swap a file in a root-owned dir.
-work_dir="$(mktemp --directory)" || die "cannot create scratch dir" 2
-pass_arg="${work_dir}/passphrase"
-## read_req_as_caller bounds the copy to 1 MiB (the extractor's own luks_open read window), so a
-## huge/sparse passphrase cannot exhaust the root-owned scratch. The [ -f ] gate above requires a
-## regular file (a FIFO is rejected pre-read).
-( umask 077; read_req_as_caller "${pass_file}" > "${pass_arg}"; ) \
-   || die "cannot read the request passphrase as the caller (symlinked to an unreadable file?)" 2
-
-tmp_der="${work_dir}/der"
-touch -- "${tmp_der}" || die "cannot create the DER scratch file" 2
-
-## --source is FIXED (a public cert); --dest to a root-owned temp, then streamed
-## back to the caller over privleap's stdout channel.
-## STDOUT here IS the cert data channel (the caller captures it as the enrolled MOK),
-## so nothing but the DER may reach it: the extractor's own stdout is routed to stderr
-## so only the final `cat` writes the cert. (A stray diagnostic prepended to the DER
-## corrupts the MokListRT enrollment -> kernel rejects the key -> signed modules fail
-## under Secure Boot.)
-## --format comes from the request ('format' file; absent -> vdi, the VBox caller's disk). The MOK
-## source disk is a .vdi for the VBox install lane and a .qcow2 for the KVM install lane; both are
-## the caller's OWN disk (ownership-checked above). vbox-disk-extract's --format is mandatory.
-"${VBOX_DISK_EXTRACT}" \
-   --disk "${disk_real}" \
-   --format "${disk_format}" \
-   --passphrase-file "${pass_arg}" \
-   --source /var/lib/dkms/mok.pub \
-   --dest "${tmp_der}" >&2 \
-   || die "vbox-disk-extract failed -- /var/lib/dkms/mok.pub not readable off the disk (did the MOK module run during the install?)" 3
-
-cat -- "${tmp_der}"

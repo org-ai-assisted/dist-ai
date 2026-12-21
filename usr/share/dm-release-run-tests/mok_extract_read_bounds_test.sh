@@ -1,0 +1,99 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## style-ok: R-003  ## 3-space indent to match the dm-release-run-tests siblings
+
+## Pins vbox-mok-extract's request-read bounds (read_req_as_caller), the root privleap action's reads
+## of CALLER-OWNED request files:
+##   * FINDING 1 (killable) -- the read must not block the root worker forever. A request file swapped
+##     for an unopened FIFO blocks head's open(); the ROOT-side timeout (outside setpriv, so a
+##     caller-UID peer cannot SIGSTOP the timer) must kill it. RED pre-fix: no timeout -> the open
+##     hangs and only the test's OUTER timeout fires (slow).
+##   * FINDING 2 (root-side cap) -- the 1 MiB cap must hold on the ROOT end of the pipe, not only in
+##     the caller-side head. On yama.ptrace_scope=0 a caller-UID peer can pidfd_getfd the setpriv
+##     child's fd 1 and write PAST the caller-side head; the root-side head still bounds it. Simulated
+##     here by overriding read_req_caller_side to over-produce. RED pre-fix: a single caller-side head
+##     caps nothing on the root side -> the full 2 MiB reaches the destination.
+##
+## Drives the REAL functions (sourced define-only). No VM, no root, no privleap.
+
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+test_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+subject=""
+for candidate in "${VBOX_MOK_EXTRACT_BIN:-}" \
+   "${test_dir}/../../libexec/image-test/vbox-mok-extract" \
+   "/usr/libexec/image-test/vbox-mok-extract"; do
+   [ -n "${candidate}" ] || continue
+   if [ -x "${candidate}" ]; then
+      subject="$(readlink --canonicalize -- "${candidate}")"
+      break
+   fi
+done
+[ -n "${subject}" ] || { printf '%s\n' "FATAL: vbox-mok-extract not found" >&2; exit 1; }
+
+work="$(mktemp --directory --tmpdir mok-extract-bounds-test.XXXXXX)"
+# shellcheck disable=SC2317  ## runs via the EXIT trap
+cleanup() { safe-rm --recursive --force -- "${work}"; }
+trap cleanup EXIT
+
+# shellcheck disable=SC1090
+source "${subject}"
+
+failures=0
+check() {
+   if [ "$2" = 'true' ]; then
+      printf '%s\n' "ok: $1"
+   else
+      printf '%s\n' "FAIL: $1" >&2
+      failures=$((failures + 1))
+   fi
+}
+
+## --- FINDING 2: the root-side head caps an over-producing caller-side read to 1 MiB ---
+## Override read_req_caller_side (in a subshell, so the real one is untouched) to emit 2 MiB UNCAPPED,
+## standing in for a pidfd peer writing past the caller-side head. read_req_as_caller must still cap.
+## The over-producer gets SIGPIPE once the root-side head has taken its 1 MiB and closed the pipe --
+## that SIGPIPE IS the cap firing, so the nonzero pipeline rc is expected; wc still captured the count.
+out_bytes="$(
+   # shellcheck disable=SC2317  ## invoked indirectly by read_req_as_caller
+   read_req_caller_side() { head --bytes=2097152 -- /dev/zero; }
+   read_req_as_caller unused | wc -c
+)" || true
+check "root-side cap bounds an over-producing caller-side read to 1 MiB (got ${out_bytes})" \
+   "$([ "${out_bytes}" = '1048576' ] && printf '%s' true || printf '%s' false)"
+
+## --- FINDING 1: a FIFO request read is killed by the internal timeout, not left to hang ---
+## An unopened FIFO blocks head's open(). Wrap the read in an OUTER timeout far larger than the
+## internal one (10s + 5s kill), so a fast return means the INTERNAL timeout fired; a pre-fix hang
+## only ends when the OUTER timeout trips. PASS = the read returned WELL under the outer window.
+fifo="${work}/req-fifo"
+mkfifo -- "${fifo}"
+start="$(date +%s)"
+rc=0
+# shellcheck disable=SC2016  ## $1/$2 are the CHILD bash's positional params, expanded there
+timeout --kill-after=5 40 "${BASH:-bash}" -c \
+   'source -- "$1"; read_req_as_caller "$2" >/dev/null 2>&1' \
+   bounds-canary "${subject}" "${fifo}" || rc=$?
+elapsed=$(( $(date +%s) - start ))
+## The internal timeout kills head, so read_req_as_caller exits NONZERO (pipefail). The assertion is
+## about LIVENESS: it returned quickly (internal timeout), not after the 40s outer backstop.
+check "a FIFO request read is bounded by the internal timeout, not hung (rc ${rc}, elapsed ${elapsed}s)" \
+   "$([ "${elapsed}" -lt 25 ] && printf '%s' true || printf '%s' false)"
+
+if [ "${failures}" -ne 0 ]; then
+   printf '%s\n' "${failures} mok-extract-bounds assertion(s) failed" >&2
+   exit 1
+fi
+printf '%s\n' "$(basename -- "$0"): all mok-extract-bounds assertions passed"
+exit 0
