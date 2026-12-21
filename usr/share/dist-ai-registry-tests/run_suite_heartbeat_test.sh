@@ -107,6 +107,14 @@ check "slow suite: at least one heartbeat"     "$([ "$(count_lines 'slowsuite.*\
 check "slow suite: PASS verdict"               "$(count_lines 'slowsuite.*PASS')" '1'
 check "slow suite: pass_count incremented"     "${pass_count}" '1'
 
+## --- DIST_AI_HEARTBEAT=0 must NOT busy-loop (floored to the default) -------------------
+## slowsuite is still in place from above. Unfloored, sleep 0 spins the subshell ->
+## thousands of ...running lines in ~2s; floored, the 60s interval never fires in 2s.
+printf '%s' "" > "${capture}"; pass_count=0; fail_count=0
+DIST_AI_HEARTBEAT=0 run_suite slowsuite core 30
+check "heartbeat=0: no busy-loop flood"        "$([ "$(count_lines 'slowsuite.*\.\.\.running')" -le 2 ] && printf '%s' yes || printf '%s' no)" 'yes'
+check "heartbeat=0: suite still PASSes"        "$(count_lines 'slowsuite.*\[core\].*PASS')" '1'
+
 ## --- fast suite: banner but NO heartbeat (proves no added latency) --------------------
 make_suite fastsuite 'printf "%s\n" done; exit 0'
 printf '%s' "" > "${capture}"; pass_count=0; fail_count=0

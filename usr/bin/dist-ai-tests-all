@@ -1904,6 +1904,15 @@ run_suite() {
    timeout --kill-after=30s "${tmo}" env --unset=DIST_AI_SKIP_AUTHORIZED "${wire_env[@]}" "${entry}" "${wire_args[@]}" \
       >"${suite_log}" 2>&1 &  ## style-ok: lpe-symlink-follow -- test orchestrator run by the operator; writes its own progress/scratch files; no non-root trigger
    local suite_pid="$!" hb_every="${DIST_AI_HEARTBEAT:-60}"
+   ## Floor the interval: 0 / 0.0 / 0s / non-numeric would make `sleep` return
+   ## instantly and spin the heartbeat subshell at full speed (a pinned core + a
+   ## flood of ...running lines). Mirror require_timeout's "0 wedges the run" guard
+   ## -- anything not a positive integer falls back to the 60s default.
+   case "${hb_every}" in
+      '' | *[!0-9]* | 0 )
+         hb_every=60
+         ;;
+   esac
    ## Heartbeat subshell: loops until the MAIN shell kills it right after the suite's
    ## wait returns. No kill -0 liveness probe (a zombie reads alive) -- the suite pid is
    ## reaped only by that wait, and a stray heartbeat racing suite-exit is harmless.
