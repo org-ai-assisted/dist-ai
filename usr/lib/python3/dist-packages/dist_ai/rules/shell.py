@@ -3268,6 +3268,163 @@ class EmptyArrayGuard(Rule):
                             "the +alternate on [@])", pos)
 
 
+## --- one argument parser per scope (detect-only) -------------------------
+
+## Positional-parameter names a 'for' arg-parse loop iterates: '$@'/'$*', the
+## whole argument vector. '$1' etc. are NOT here -- a 'for x in "$1" "$2"' is not
+## the argv-scan spelling a model writes.
+_ARGV_PARAMS = frozenset({"@", "*"})
+
+
+def _case_has_option_pattern(case_clause):
+    """True iff CASE has at least one OPTION-shaped arm -- a pattern whose literal
+    starts with '-' ('-h', '--help', '--', '-*', '--*'). This is what tells an
+    option parser from a subcommand dispatch ('case "$1" in start|stop)') or a
+    value switch ('case "$f" in *.txt)'), both of which an arg-parse loop is not.
+    A non-literal pattern (one built from an expansion) is skipped -- not a
+    model's option-arm spelling."""
+    for item in case_clause.get("Items") or []:
+        for pattern in item.get("Patterns") or []:
+            lit = bash_ast.word_lit(pattern)
+            if lit is not None and lit.startswith("-"):
+                return True
+    return False
+
+
+def _for_scans_argv(for_clause):
+    """True iff FOR loops over the argument vector with an option case in its body
+    -- 'for arg in "$@"; do case "$arg" in --foo) ...'. The WordIter Items are the
+    iterated words; a '$@'/'$*' among them is the argv tell (a '"${@:2}"' slice
+    still reports '@', still argv). Requiring the option case spares a plain
+    'for f in "$@"; do process "$f"; done' iteration and a '*.txt' value switch."""
+    loop = for_clause.get("Loop") or {}
+    if loop.get("Type") != "WordIter":
+        return False
+    if not any(bash_ast.word_param_names(word) & _ARGV_PARAMS
+               for word in loop.get("Items") or []):
+        return False
+    return any(_case_has_option_pattern(cc)
+               for cc in bash_ast.nodes_of_type(for_clause.get("Do") or [],
+                                                "CaseClause"))
+
+
+def _while_drains_argv(while_clause):
+    """True iff WHILE is the 'while [ "$#" -gt 0 ]; do case "$1" in --foo) ...;
+    shift; done' drain parser: a condition reading '$#', a body with both an
+    option case AND a 'shift'. The '$#' is found as a ParamExp Value '#' anywhere
+    in Cond -- robust across the '[', 'test', and '(( ))' spellings (shfmt does
+    not type a '[' operand as a Word, so word_param_names misses it). The 'shift'
+    requirement is what the sub-agent audit showed separates a real drain parser
+    from an incidental '$#' test."""
+    cond = while_clause.get("Cond") or []
+    if not any((pe.get("Param") or {}).get("Value") == "#"
+               for pe in bash_ast.nodes_of_type(cond, "ParamExp")):
+        return False
+    do = while_clause.get("Do") or []
+    if not any(bash_ast.command_name(call) == "shift"
+               for call in bash_ast.call_exprs(do)):
+        return False
+    return any(_case_has_option_pattern(cc)
+               for cc in bash_ast.nodes_of_type(do, "CaseClause"))
+
+
+def _enclosing_func_key(offset, func_spans):
+    """The byte offset of the INNERMOST function whose body contains OFFSET, or
+    None for a top-level (no enclosing function) position -- the scope key a loop
+    is grouped under. Innermost = the containing span with the greatest start, so
+    a loop in a nested function keys to the nested one."""
+    key = None
+    best = -1
+    for start, end in func_spans:
+        if start <= offset < end and start > best:
+            best = start
+            key = start
+    return key
+
+
+def arg_parser_loops_by_scope(tree):
+    """{scope_key: [loop_node, ...]} grouping every command-line argument-parse
+    LOOP in TREE by its enclosing scope (a function body's start offset, or None
+    for top level), each list in source order. The two spellings an AI model
+    actually writes (see _for_scans_argv / _while_drains_argv).
+
+    SCOPING IS THE POINT, not an add-on: a dispatcher that delegates to
+    subcommands, each parsing its OWN args in its OWN function ('cmd_start() {
+    while [ $# ...]; ... }', 'cmd_stop() { ... }'), is the NORM -- one parser per
+    scope -- and MUST NOT flag. Likewise two helper functions that each parse
+    their own passed args. The anti-pattern is two+ parsers over the SAME argv in
+    ONE scope: the usual case is a precedence pre-scan of "$@" bolted ahead of the
+    real parser, both at top level or both in main().
+
+    SCOPE of the check (deliberately narrow -- an AI-accident lint, NOT a bash CLI
+    analyzer; do NOT grow it into one, that road is an endless review treadmill):
+      - Only the two LOOP spellings above are counted. A one-shot 'case "$1" in
+        --help)' with no loop, an if/elif option ladder, an 'until' loop, and a
+        hand-rolled index loop are OUT by design -- rarer, and a bare 'case "$1"'
+        is so often a validator/dispatcher that counting it over-fires.
+      - 'getopts' is NOT matched: absent from these codebases, so including it
+        would only be covering a hypothetical.
+      - A parser inside a function parses THAT function's '$@', a different vector,
+        so cross-scope counting is wrong by construction -- hence the per-scope map."""
+    func_spans = []
+    for decl in bash_ast.func_decls(tree):
+        body = decl.get("Body") or {}
+        start = (body.get("Pos") or {}).get("Offset")
+        end = (body.get("End") or {}).get("Offset")
+        if start is not None and end is not None:
+            func_spans.append((start, end))
+    groups: dict = {}
+    for node in bash_ast.nodes_of_type(tree, "ForClause"):
+        if _for_scans_argv(node):
+            offset = (node.get("Pos") or {}).get("Offset") or 0
+            groups.setdefault(_enclosing_func_key(offset, func_spans), []).append(
+                (offset, node))
+    for node in bash_ast.nodes_of_type(tree, "WhileClause"):
+        if _while_drains_argv(node):
+            offset = (node.get("Pos") or {}).get("Offset") or 0
+            groups.setdefault(_enclosing_func_key(offset, func_spans), []).append(
+                (offset, node))
+    return {key: [node for _offset, node in sorted(items)]
+            for key, items in groups.items()}
+
+
+class MultipleArgParsers(Rule):
+    """R-230: parse the command line in ONE place per scope. A second (third, ...)
+    argument-parse loop over the SAME argv in one scope -- the usual excuse being
+    that one option must take precedence, so a separate early scan of "$@" is
+    bolted ahead of the real parser -- is reported so the option is folded into
+    the single existing parser. Detect-only: merging two parsers is a judgment
+    call, not a mechanical rewrite (so this belongs to the gate, not the fixer).
+
+    NOT flagged (the norm): a dispatcher whose subcommands each parse their own
+    args in their own function, and helper functions that each parse their passed
+    args -- one parser per scope. See arg_parser_loops_by_scope for the per-scope
+    grouping that makes that distinction, and for the deliberately narrow set of
+    loop spellings matched.
+
+    Human-only escape hatch for a genuine exception (e.g. a documented wrapper
+    that must pre-dispatch one flag before delegating):
+    '## style-ok: allow-multiple-arg-parsers' (or the universal
+    '## style-ok: R-230'). A model should FOLD the second parser in, not waive."""
+
+    id = "R-230"
+    waiver_tag = "allow-multiple-arg-parsers"
+
+    def detect(self, ctx):
+        for loops in arg_parser_loops_by_scope(ctx.tree).values():
+            ## The first loop in a scope is "the" parser; each later one is the
+            ## redundant scan to fold in -- report it at its own line so the count
+            ## reflects how many extra parsers the scope carries.
+            for loop in loops[1:]:
+                yield _fail(
+                    ctx, "R-230",
+                    "R-230 a second argument-parsing loop over the same args in "
+                    "one scope -- fold this option scan into the single parser "
+                    "(or, for a genuine exception a human has confirmed, waive "
+                    "with '## style-ok: allow-multiple-arg-parsers')",
+                    loop)
+
+
 ## In gate dispatch order (unchanged from the former SHELL_RULES tuple).
 RULES = (
     ShellInlineShellC(),
@@ -3302,6 +3459,7 @@ RULES = (
     InlineInterpreter(),
     PythonInterpreter(),
     TimeoutKillAfter(),
+    MultipleArgParsers(),
     AptGet(),
     Dpkg(),
     AllowDowngrades(),

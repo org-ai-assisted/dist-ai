@@ -1,0 +1,145 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## style-ok: R-003 -- 3-space indent to match the sibling test_pre_push_static_*.sh files
+
+## Basic test for R-230 (one argument parser per scope), two parts:
+##  (1) the standalone detector: multi_arg_parser_probe.py in fixture mode runs
+##      its built-in unit assertions (flagged / spared shapes) over the SHIPPED
+##      arg_parser_loops_by_scope, and in sweep mode reports a flagged file.
+##  (2) wiring: dist-ai-style --check FLAGS a file with a '$@' pre-scan ahead of a
+##      '$#' drain parser (same scope), and HONORS the
+##      '## style-ok: allow-multiple-arg-parsers' waiver.
+## Deliberately small -- the exhaustive scope/spelling matrix lives in the probe's
+## own fixtures, not here.
+##
+## Fixture bodies are written through a QUOTED heredoc: shfmt treats a heredoc
+## body as DATA (no ForClause/WhileClause nodes), so the two parser loops in a
+## fixture never trip R-230 on THIS tracked file when the gate scans it.
+
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+if ! test -r /usr/libexec/helper-scripts/has.bsh ; then
+   printf '%s\n' "FATAL: helper-scripts has.bsh is not installed (/usr/libexec/helper-scripts/has.bsh)" >&2
+   exit 1
+fi
+# shellcheck source=../../../../helper-scripts/usr/libexec/helper-scripts/has.bsh
+source /usr/libexec/helper-scripts/has.bsh
+
+if ! has safe-rm ; then
+   printf '%s\n' "FATAL: safe-rm not on PATH" >&2
+   exit 1
+fi
+if ! has git ; then
+   printf '%s\n' "FATAL: git not on PATH" >&2
+   exit 1
+fi
+
+## Resolve tools RELATIVE to this test (usr/share/<suite>/ -> usr/bin/) so a
+## developer edits the in-tree copies, not the packaged ones.
+tool_dir="$(cd -- "$(dirname -- "$(readlink --canonicalize -- "$0")")" && pwd)"
+GATE="${tool_dir}/../../bin/dist-ai-style"
+if [ ! -x "${GATE}" ]; then
+   GATE='/usr/bin/dist-ai-style'
+fi
+PROBE="${tool_dir}/multi_arg_parser_probe.py"
+
+test_dir="$(mktemp --directory)"
+cleanup_handler() {
+   safe-rm -r -f -- "${test_dir}"
+}
+trap cleanup_handler EXIT
+
+fail=0
+
+## --- (1) the standalone probe: fixture unit assertions ---
+if "${PROBE}"; then
+   printf '%s\n' "PASS: multi_arg_parser_probe fixture assertions"
+else
+   printf '%s\n' "FAIL: multi_arg_parser_probe fixture assertions"
+   fail=1
+fi
+
+## A flagged fixture, written as heredoc DATA (see header).
+flagged="${test_dir}/flagged.sh"
+cat <<'SUBJECT' >"${flagged}"
+#!/bin/bash
+for arg in "$@"; do
+  case "${arg}" in
+    --force) force=1 ;;
+  esac
+done
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --out) out="$2"; shift ;;
+    *) break ;;
+  esac
+  shift
+done
+SUBJECT
+
+## --- (1) the probe in sweep mode flags that file (non-zero exit, file:line) ---
+## Capture first: the probe exits non-zero BY DESIGN when it finds an offender, so
+## a 'probe | grep' pipeline would fail under pipefail even on a correct match.
+sweep_out="$("${PROBE}" "${flagged}" 2>&1)" || true
+if grep --fixed-strings -- "flagged.sh:7: R-230" <<< "${sweep_out}" >/dev/null; then
+   printf '%s\n' "PASS: probe sweep reports the flagged file"
+else
+   printf '%s\n' "FAIL: probe sweep did not report the flagged file"
+   printf '%s\n' "${sweep_out}" | tail -5
+   fail=1
+fi
+
+## --- (2) the gate FLAGS the same file end to end ---
+gate_out="$("${GATE}" --check "${flagged}" 2>&1)" || true
+if grep --fixed-strings -- "FAIL R-230" <<< "${gate_out}" >/dev/null; then
+   printf '%s\n' "PASS: dist-ai-style flags R-230"
+else
+   printf '%s\n' "FAIL: dist-ai-style did not flag R-230"
+   printf '%s\n' "${gate_out}" | tail -5
+   fail=1
+fi
+
+## --- (2) the human-only waiver suppresses it ---
+waived="${test_dir}/waived.sh"
+cat <<'SUBJECT' >"${waived}"
+#!/bin/bash
+## style-ok: allow-multiple-arg-parsers wrapper must pre-dispatch --force
+for arg in "$@"; do
+  case "${arg}" in
+    --force) force=1 ;;
+  esac
+done
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --out) out="$2"; shift ;;
+    *) break ;;
+  esac
+  shift
+done
+SUBJECT
+
+waived_out="$("${GATE}" --check "${waived}" 2>&1)" || true
+if grep --fixed-strings -- "R-230" <<< "${waived_out}" >/dev/null; then
+   printf '%s\n' "FAIL: waiver did not suppress R-230"
+   printf '%s\n' "${waived_out}" | grep --fixed-strings -- 'R-230' | head -2
+   fail=1
+else
+   printf '%s\n' "PASS: '## style-ok: allow-multiple-arg-parsers' suppresses R-230"
+fi
+
+if [ "${fail}" -ne 0 ]; then
+   printf '%s\n' "" "FAILED"
+   exit 1
+fi
+printf '%s\n' "" "OK"
