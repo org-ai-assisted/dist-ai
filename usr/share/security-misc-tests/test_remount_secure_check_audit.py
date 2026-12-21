@@ -91,6 +91,11 @@ def _resolve_remount_secure():
     ## suite at a pre-fix revision. Else glob the checkout via SECURITY_MISC_REPO.
     override = os.environ.get("REMOUNT_SECURE_BIN", "").strip()
     if override:
+        ## Normalize to absolute: _run_with_stubs passes this as argv[0] to
+        ## subprocess.run, so a bare/relative value would trigger a PATH lookup
+        ## (silently testing /usr/bin/remount-secure) or resolve the isfile check
+        ## against CWD -- not the intended canary binary.
+        override = os.path.abspath(override)
         if not os.path.isfile(override):
             raise AssertionError("REMOUNT_SECURE_BIN not a file: %s" % override)
         return override

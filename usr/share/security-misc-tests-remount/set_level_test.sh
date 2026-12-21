@@ -171,11 +171,21 @@ level="$(print_config_level)"
 ## Atomic replace: a pre-existing SYMLINK at the managed path must be swapped for a
 ## regular file (mv over a rename), never written THROUGH (install into the symlink
 ## would clobber the symlink's target). Guards the atomic-write path.
-ln --symbolic --force -- /dev/null "${remount_secure_managed_conf}"
+##
+## Target a sentinel INSIDE test_dir, never the host's real /dev/null: the suite
+## can run as real root (above), where a regressed remount-secure writing through
+## the symlink would both mutate the host /dev/null mode (0666 -> 0644, breaking it
+## for every user) and have its write silently discarded (undetectable). A sentinel
+## is host-safe and makes a write-through observable.
+symlink_sentinel="${test_dir}/symlink-sentinel"
+touch -- "${symlink_sentinel}"
+ln --symbolic --force -- "${symlink_sentinel}" "${remount_secure_managed_conf}"
 bash -- "${rs_bin}" --set-level 1 >/dev/null \
   || fail "--set-level 1 over a symlink exited non-zero."
 [ ! -L "${remount_secure_managed_conf}" ] \
   || fail "--set-level left the managed path a symlink (not replaced atomically)."
+[ ! -s "${symlink_sentinel}" ] \
+  || fail "--set-level wrote THROUGH the symlink into its target (not atomic replace)."
 cmp --silent -- "${remount_secure_managed_conf}" "${template_src_dir}/level-1.conf#security-misc-shared" \
   || fail "after symlink replace: managed drop-in not byte-identical to level-1 template."
 
