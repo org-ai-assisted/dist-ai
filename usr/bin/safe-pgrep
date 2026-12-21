@@ -177,7 +177,16 @@ fi
 ## Refuse a bare GENERIC process name: it matches UNRELATED processes in other sessions and the
 ## system tree, so the count/list is meaningless and piping it into kill is the cross-session
 ## GUI-kill trap (`pgrep -f sleep | xargs kill`). Match a specific pattern, or override.
-if ! safe_proc_generic_override && safe_proc_is_generic "${pattern}"; then
+## When --ignore-case is set the match is case-insensitive, so the generic-name denylist MUST fold
+## too -- else an upper/mixed spelling (SLEEP) passes this case-sensitive guard yet `pgrep
+## --ignore-case` matches every lowercase `sleep` system-wide, reopening the cross-session GUI-kill
+## trap. ${pattern,,} under LC_ALL=C mirrors pgrep's ASCII fold; safe_proc_is_generic trims
+## whitespace, so a trailing-space variant (`SLEEP `) folds + trims to the denylist key too.
+generic_check="${pattern}"
+if [ "${ignore_case}" = 'true' ]; then
+   generic_check="${pattern,,}"
+fi
+if ! safe_proc_generic_override && safe_proc_is_generic "${generic_check}"; then
    printf '%s\n' "safe-pgrep: refusing the generic process name \"${pattern}\" -- it matches OTHER sessions and system processes (piping such a list into kill is the cross-session GUI-kill trap). Use a specific pattern, or override with SAFE_PROC_ALLOW_GENERIC=1." >&2
    exit 2
 fi

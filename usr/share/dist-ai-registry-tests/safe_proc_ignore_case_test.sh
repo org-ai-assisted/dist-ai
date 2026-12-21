@@ -28,6 +28,8 @@ set -o errtrace
 shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
+## The generic-name denylist assertions below require the guard ACTIVE, not overridden.
+unset SAFE_PROC_ALLOW_GENERIC 2>/dev/null || true
 
 test_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 ## usr/share/dist-ai-registry-tests -> repo root is three levels up (installed: '/').
@@ -108,8 +110,29 @@ else
    fail "safe-pgrep --count --ignore-case failed (rc=${RUN_RC}, out='${RUN_OUT}', expected '1')"
 fi
 
-printf '%s\n' '' "$(( 4 - failures )) pass, ${failures} fail, 0 skip"
+## 5. --ignore-case must NOT bypass the generic-name denylist: an UPPER spelling of a denylisted
+## generic name (sleep) is refused (exit 2) exactly like the lowercase form. Else a case variant
+## reopens the cross-session GUI-kill trap -- the guard is case-sensitive over lowercase keys, so it
+## MUST fold when the match folds (triple-corroborated: claude/agy/grok). TEETH: the pre-fix code
+## exits 0/1 (not refused) here.
+run "${pgrep_bin}" --ignore-case -- 'SLEEP'
+if [ "${RUN_RC}" -eq 2 ] && case "${RUN_OUT}" in *'refusing the generic process name'*) true ;; *) false ;; esac; then
+   pass 'safe-pgrep --ignore-case still REFUSES an UPPER generic name (denylist folds with the match)'
+else
+   fail "safe-pgrep --ignore-case bypassed the generic-name denylist for 'SLEEP' (rc=${RUN_RC}, out='${RUN_OUT}') -- cross-session GUI-kill trap reopened"
+fi
+
+## 6. The same with a trailing space: safe_proc_is_generic trims whitespace, so a folded 'SLEEP '
+## still resolves to the denylist key and is refused.
+run "${pgrep_bin}" --ignore-case -- 'SLEEP '
+if [ "${RUN_RC}" -eq 2 ] && case "${RUN_OUT}" in *'refusing the generic process name'*) true ;; *) false ;; esac; then
+   pass 'safe-pgrep --ignore-case refuses a trailing-space UPPER generic name (fold + trim)'
+else
+   fail "safe-pgrep --ignore-case bypassed the denylist for 'SLEEP ' (rc=${RUN_RC}, out='${RUN_OUT}')"
+fi
+
+printf '%s\n' '' "$(( 6 - failures )) pass, ${failures} fail, 0 skip"
 if [ "${failures}" -ne 0 ]; then
    exit 1
 fi
-printf '%s\n' 'OK: safe-pgrep accepts --ignore-case/-i and passes it through to pgrep'
+printf '%s\n' 'OK: safe-pgrep accepts --ignore-case/-i, passes it through to pgrep, and folds the generic-name guard'
