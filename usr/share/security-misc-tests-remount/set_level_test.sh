@@ -15,20 +15,26 @@
 ## Asserts:
 ##   - absent config -> --print-config-level reports the hardcoded default (3)
 ##   - --set-level N installs the managed drop-in BYTE-IDENTICAL to the shipped
-##     template (copied, not generated), mode 644, and round-trips
+##     template (copied, not generated), a REGULAR file mode 644, round-trips
+##   - --set-level ATOMICALLY replaces an existing symlink at the managed path
+##     with a regular file (mv over a rename, never install-into-the-symlink)
+##   - --set-level creates an absent managed dir with an explicit 0755 (not umask)
+##   - --set-level warns when another drop-in overrides the level just written
 ##   - a /usr/local/etc drop-in overrides /etc (last sourced wins)
 ##   - a drop-in that sets no level falls back to the default
 ##   - level 0 is recorded explicitly
 ##   - an invalid level fails closed (non-zero exit)
-##   - --set-level as non-root fails closed (writes a root-only drop-in)
+##   - --set-level is its OWN operation: combining it with --check / a level
+##     argument, or giving it twice / no level, fails closed
+##   - --set-level as non-root fails closed with the root-check error
 ##
 ## Drives the REAL remount-secure and the REAL shipped templates (a symlink farm
 ## bridges the '#security-misc-shared' install-name suffix -- no copy, so the test
 ## cannot drift from the templates). The drop-in dirs, template dir and managed
 ## path are redirected via the environment; 'source_config' is stubbed on
 ## HELPER_SCRIPTS_PATH (its hardened ownership/mode/symlink checks are
-## helper-scripts' own concern), and 'id' is stubbed so the root-only write path
-## runs without real root.
+## helper-scripts' own concern), and 'id' is stubbed to report RS_TEST_UID so the
+## root / non-root paths run HERMETICALLY regardless of the runner's real uid.
 
 set -o errexit
 set -o nounset
@@ -40,12 +46,20 @@ export LC_ALL=C
 
 repo="${SECURITY_MISC_REPO:-}"
 rs_bin="${REMOUNT_SECURE_BIN:-${repo}/usr/bin/remount-secure#security-misc-shared}"
-template_src_dir="${repo}/usr/share/security-misc/remount-secure-levels"
 
 if [ ! -f "${rs_bin}" ]; then
   printf '%s\n' "FAIL: remount-secure not found at '${rs_bin}'." >&2
   exit 1
 fi
+
+## The shipped templates live in the SAME checkout as remount-secure. Derive the
+## checkout root from rs_bin when SECURITY_MISC_REPO is unset (a REMOUNT_SECURE_BIN
+## -only run, as sibling suites allow) so the templates are still found, not
+## sought under the host's installed /usr where the '#...-shared' suffix is absent.
+if [ -z "${repo}" ]; then
+  repo="${rs_bin%/usr/bin/*}"
+fi
+template_src_dir="${repo}/usr/share/security-misc/remount-secure-levels"
 
 test_dir="$(mktemp --directory -t rs-set-level-test.XXXXXX)"
 
@@ -70,13 +84,15 @@ export remount_secure_cmdline_file=/dev/null
 
 ## Symlink farm: expose each shipped template under its installed name
 ## 'level-N.conf' (production strips the '#security-misc-shared' suffix). Symlinks,
-## not copies -- 'install' follows them and copies the real template bytes.
+## not copies -- 'install' follows them and copies the real template bytes. The
+## target is made ABSOLUTE (realpath): the symlink lives under ${test_dir}, so a
+## relative SECURITY_MISC_REPO would otherwise resolve against there and dangle.
 tmpl_dir="${test_dir}/templates"
 mkdir --parents -- "${tmpl_dir}"
 for n in 0 1 2 3; do
   src="${template_src_dir}/level-${n}.conf#security-misc-shared"
   [ -f "${src}" ] || fail "shipped template missing: '${src}'."
-  ln --symbolic -- "${src}" "${tmpl_dir}/level-${n}.conf"
+  ln --symbolic -- "$(realpath -- "${src}")" "${tmpl_dir}/level-${n}.conf"
 done
 export remount_secure_level_template_dir="${tmpl_dir}"
 
@@ -98,13 +114,15 @@ source_config() {
 STUB
 export HELPER_SCRIPTS_PATH="${test_dir}/helper"
 
-## Stub 'id' so remount-secure's root detection ('id -u' -> 0) passes without real
-## root: --set-level writes a root-owned drop-in. Toggled off for the non-root case.
+## Stub 'id' so remount-secure's root detection ('id -u') reports RS_TEST_UID
+## rather than the runner's real uid: unset / 0 drives the root path, a non-zero
+## value drives the non-root path -- HERMETIC whether the suite runs as root (CI
+## root container) or not, unlike stripping the stub to fall through to the real id.
 stub_dir="${test_dir}/stub"
 mkdir --parents -- "${stub_dir}"
 cat > "${stub_dir}/id" <<'STUB'
 #!/bin/bash
-[ "${1:-}" = "-u" ] && { printf '%s\n' 0; exit 0; }
+[ "${1:-}" = "-u" ] && { printf '%s\n' "${RS_TEST_UID:-0}"; exit 0; }
 exit 0
 STUB
 chmod 0755 -- "${stub_dir}/id"
@@ -122,6 +140,11 @@ level="$(print_config_level)"
 ## --set-level 2 must install the managed drop-in byte-identical to the template.
 bash -- "${rs_bin}" --set-level 2 >/dev/null \
   || fail "--set-level 2 exited non-zero."
+## Must be a REGULAR file, not a symlink: assert BEFORE cmp/stat, which both
+## dereference, so a managed path that was a symlink to the template would read
+## byte-identical and mode 644 yet not be the copy the contract promises.
+[ ! -L "${remount_secure_managed_conf}" ] \
+  || fail "managed drop-in is a symlink, expected a regular file."
 cmp --silent -- "${remount_secure_managed_conf}" "${template_src_dir}/level-2.conf#security-misc-shared" \
   || fail "managed drop-in is not byte-identical to the shipped level-2 template."
 
@@ -134,6 +157,40 @@ mode="$(stat --format='%a' -- "${remount_secure_managed_conf}")"
 level="$(print_config_level)"
 [ "${level}" = '2' ] \
   || fail "after set-level 2: expected '2', got '${level}'."
+
+## Atomic replace: a pre-existing SYMLINK at the managed path must be swapped for a
+## regular file (mv over a rename), never written THROUGH (install into the symlink
+## would clobber the symlink's target). Guards the atomic-write path.
+ln --symbolic --force -- /dev/null "${remount_secure_managed_conf}"
+bash -- "${rs_bin}" --set-level 1 >/dev/null \
+  || fail "--set-level 1 over a symlink exited non-zero."
+[ ! -L "${remount_secure_managed_conf}" ] \
+  || fail "--set-level left the managed path a symlink (not replaced atomically)."
+cmp --silent -- "${remount_secure_managed_conf}" "${template_src_dir}/level-1.conf#security-misc-shared" \
+  || fail "after symlink replace: managed drop-in not byte-identical to level-1 template."
+
+## --set-level must create an ABSENT managed dir with an explicit 0755 (not the
+## caller's umask): a group-writable dir makes source_config reject it and reads
+## then silently force level 3. Point the managed path at a fresh missing subdir.
+fresh="${test_dir}/fresh/sub"
+remount_secure_managed_conf="${fresh}/40_managed.conf" \
+remount_secure_config_list_str="${fresh}" \
+  bash -- "${rs_bin}" --set-level 3 >/dev/null \
+  || fail "--set-level into an absent dir exited non-zero."
+[ -d "${fresh}" ] || fail "--set-level did not create the absent managed dir."
+dmode="$(stat --format='%a' -- "${fresh}")"
+[ "${dmode}" = '755' ] \
+  || fail "created managed dir mode is '${dmode}', expected 755."
+
+## --set-level must WARN when another drop-in overrides the level just written
+## (the post-write read-back): a /usr/local drop-in (sourced last) pins level 1, so
+## setting 2 leaves the effective level 1.
+printf '%s\n' 'remount_secure_level=1' > "${local_dir}/50_local.conf"
+set_out="$(bash -- "${rs_bin}" --set-level 2 2>&1)" \
+  || fail "--set-level 2 with an overriding drop-in exited non-zero."
+grep --quiet 'another drop-in overrides this' <<< "${set_out}" \
+  || fail "--set-level did not warn that another drop-in overrides the written level."
+safe-rm --force -- "${local_dir}/50_local.conf"
 
 ## A /usr/local/etc drop-in must override /etc (last sourced wins).
 printf '%s\n' 'remount_secure_level=1' > "${local_dir}/50_local.conf"
@@ -163,11 +220,32 @@ bash -- "${rs_bin}" --set-level 9 >/dev/null 2>&1 || rc="$?"
 [ "${rc}" -ne 0 ] \
   || fail "--set-level 9 should fail but exited 0."
 
-## --set-level as non-root must fail closed: drop the 'id' stub so root detection
-## sees the real (non-root) uid.
+## --set-level given no level, or more than once, must fail closed.
 rc=0
-PATH="${PATH#"${stub_dir}":}" bash -- "${rs_bin}" --set-level 2 >/dev/null 2>&1 || rc="$?"
+bash -- "${rs_bin}" --set-level >/dev/null 2>&1 || rc="$?"
+[ "${rc}" -ne 0 ] || fail "--set-level with no level should fail but exited 0."
+rc=0
+bash -- "${rs_bin}" --set-level 2 --set-level 3 >/dev/null 2>&1 || rc="$?"
+[ "${rc}" -ne 0 ] || fail "--set-level given twice should fail but exited 0."
+
+## --set-level is its OWN operation: combining it with --check (an audit) or a
+## bare level argument must fail closed, not silently do one and drop the other.
+for combo in '--check --set-level 2' '--set-level 2 3'; do
+  rc=0
+  # shellcheck disable=SC2086
+  out="$(bash -- "${rs_bin}" ${combo} 2>&1)" || rc="$?"
+  [ "${rc}" -ne 0 ] || fail "'${combo}' should fail closed but exited 0."
+  grep --quiet 'cannot be combined' <<< "${out}" \
+    || fail "'${combo}' did not report the mutual-exclusion error."
+done
+
+## --set-level as non-root must fail closed with the root-check error (not merely
+## some non-zero exit): force the stubbed uid non-root via RS_TEST_UID.
+rc=0
+out="$(RS_TEST_UID=1000 bash -- "${rs_bin}" --set-level 2 2>&1)" || rc="$?"
 [ "${rc}" -ne 0 ] \
   || fail "--set-level as non-root should fail but exited 0."
+grep --quiet 'must be run as root' <<< "${out}" \
+  || fail "--set-level as non-root failed for the wrong reason (no root-check error)."
 
 printf '%s\n' "PASS: remount-secure --set-level / --print-config-level"

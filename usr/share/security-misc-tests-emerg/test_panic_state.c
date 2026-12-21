@@ -134,6 +134,28 @@ int main(void) {
       "E: clearing one bit leaves others intact");
   }
 
+  /* Test F (macro parenthesization): KEY_FLAGS_BYTE_LEN / KEY_FLAGS_BIT_LEN must
+   * span the FULL KEY_FLAGS_LEN-word bitmap. Unparenthesized, the '+ 1' bound
+   * after a later '*', so BYTE_LEN was 19 (not 96) and BIT_LEN 75 (not 768) --
+   * EVIOCGKEY/memset touched 19 of 96 bytes and the live-event bound dropped key
+   * codes >= 75. Compared against sizeof(bm0) (the array dim, which uses
+   * KEY_FLAGS_LEN standalone and was always correct), NOT against
+   * KEY_FLAGS_LEN * sizeof(uint64_t) -- that repeats the same precedence slip and
+   * would wrongly match the broken macro. */
+  {
+    CHECK(KEY_FLAGS_BYTE_LEN == sizeof(bm0),
+      "F: KEY_FLAGS_BYTE_LEN covers the whole bitmap");
+    CHECK(KEY_FLAGS_BIT_LEN == sizeof(bm0) * CHAR_BIT,
+      "F: KEY_FLAGS_BIT_LEN covers every key code");
+    /* A high key code (word >= 2; KEY_F24 = 194) must clear and roundtrip -- on
+     * the broken macro clear_bitmap left these bytes uninitialized. */
+    clear_bitmap(bm0);
+    CHECK(!bitset_get(bm0, 194), "F: high key code starts cleared");
+    bitset_set(bm0, 194, true);
+    CHECK(bitset_get(bm0, 194) && !bitset_get(bm0, 193) && !bitset_get(bm0, 195),
+      "F: high key code sets, reads back, and does not bleed to neighbors");
+  }
+
   if (failures == 0) {
     printf("PASS: test_panic_state (%d checks ok).\n", checks);
     return 0;

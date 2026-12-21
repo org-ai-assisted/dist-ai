@@ -15,14 +15,17 @@ remount, no root, no run-once markers -- and exits nonzero on any deviation.
 systemcheck's check_mount_options surfaces that verdict; this test exercises the
 authority (the audit itself).
 
-The REAL remount-secure script is driven with stub `findmnt` AND `mountpoint`
-binaries on PATH whose output rows and exit codes are controlled per scenario,
-so the audit's handling of the kernel mount table is tested hermetically (no
-root, no dependence on which host paths happen to be real mounts).
+The REAL remount-secure script is driven with a stub `findmnt` on PATH whose
+rows and exit code are controlled per scenario, so the audit's handling of the
+kernel mount table is tested hermetically (no root, no dependence on which host
+paths happen to be real mounts).
 
-audit_mount_options first guards an absent/unreadable dir (test -d) as N/A, then
-asks mountpoint(1) whether the path is a mount (not a mount -> N/A), then reads
-the effective options via findmnt and compares them to the policy.
+audit_mount_options reads the mount table via `findmnt --mountpoint <path>`,
+which consults world-readable /proc/self/mountinfo ONLY -- no test -d, no
+mountpoint(1), so it needs no directory traversal:
+- non-empty output  -> the path IS a mount; compare its options (topmost row).
+- empty output, rc 0 -> absent OR not a mount -> nothing to audit -> N/A.
+- rc != 0           -> error reading the mount table -> fail CLOSED (deviation).
 
 CANARY: a non-compliant option set MUST make --check go red (exit 1 plus a
 DEVIATION line). Covered so a weakened audit cannot pass:
@@ -30,11 +33,12 @@ DEVIATION line). Covered so a weakened audit cannot pass:
 - NO / PARTIAL compliance -> deviation (the matcher needs ALL options, not any).
 - STACKED mounts -> the EFFECTIVE (topmost) mount is findmnt's LAST row; a secure
   shadowed lower row must NOT mask an insecure effective mount.
-- not a mountpoint -> N/A, never a deviation.
-- ABSENT optional dir (e.g. /boot/efi on non-EFI systems) -> N/A, never a
-  deviation. mountpoint(1) returns 1 (not 32) for a nonexistent path, so a
-  mountpoint-only check would mis-flag it; the test -d guard prevents that.
-- findmnt unreadable (exit >= 2) -> fail CLOSED (deviation), never a silent pass.
+- empty findmnt (absent dir / not a mount) -> N/A, never a deviation. Guards the
+  original bug where an absent /boot/efi was mis-flagged.
+- PRESENT mount under an UNTRAVERSABLE parent -> still audited via mountinfo, NOT
+  a false N/A. Guards the fail-OPEN regression: a non-root --check of /boot/efi
+  (under this package's own 0700 /boot) must not silently pass a bad mount.
+- findmnt error (exit >= 2) -> fail CLOSED (deviation), never a silent pass.
 
 NOT audited here: mount propagation. The rework removed remount-secure's
 propagation handling by design (so disabling directory polyinstantiation stays
@@ -61,20 +65,24 @@ NONCOMPLIANT = "rw,relatime"
 ## Some (nodev) but not all -> a dir wanting nosuid,nodev,noexec must deviate.
 PARTIAL = "rw,nodev,relatime"
 
-## A dir the level-3 policy wants fully hardened (nosuid,nodev,noexec) and that
-## exists on every system/container, so test -d passes and it is actually audited.
+## A dir the level-3 policy wants fully hardened (nosuid,nodev,noexec), used as a
+## representative audited mountpoint in the per-dir assertions.
 AUDITED_DIR = "/tmp"
-
-## mountpoint(1) exit codes: 0 = is a mountpoint; 32 = exists but not a mountpoint.
-MP_IS_MOUNT = 0
-MP_NOT_MOUNT = 32
 
 
 def _resolve_remount_secure():
+    ## REMOUNT_SECURE_BIN (an explicit path) wins, matching the shell remount
+    ## suites and dist-ai-tests-all's wire; it also lets a canary run point the
+    ## suite at a pre-fix revision. Else glob the checkout via SECURITY_MISC_REPO.
+    override = os.environ.get("REMOUNT_SECURE_BIN", "").strip()
+    if override:
+        if not os.path.isfile(override):
+            raise AssertionError("REMOUNT_SECURE_BIN not a file: %s" % override)
+        return override
     if not REPO:
         ## style-ok: allow-skip: --check is a checkout-only feature not yet in a
         ## release; mirrors test_hardening_flags_no_drift's SECURITY_MISC_REPO gate.
-        raise unittest.SkipTest("SECURITY_MISC_REPO unset")
+        raise unittest.SkipTest("neither REMOUNT_SECURE_BIN nor SECURITY_MISC_REPO set")
     matches = sorted(glob.glob(os.path.join(REPO, RELGLOB)))
     if len(matches) > 1:
         raise AssertionError("ambiguous remount-secure match: %r" % matches)
@@ -91,14 +99,14 @@ class RemountSecureCheckAuditTest(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.remount_secure = _resolve_remount_secure()
 
-    def _run_with_stubs(self, findmnt_body, mountpoint_rc=MP_IS_MOUNT, newroot=None):
-        """Run `remount-secure --check 3` with stub `findmnt` (body `findmnt_body`)
-        and `mountpoint` (exits `mountpoint_rc`) on PATH.
+    def _run_with_stubs(self, findmnt_body, newroot=None):
+        """Run `remount-secure --check 3` with a stub `findmnt` (body `findmnt_body`)
+        on PATH.
 
         NEWROOT is cleared by default: remount-secure uses it as a path prefix, so a
         runner-inherited NEWROOT would turn the audited '/tmp' into '${NEWROOT}/tmp'
         and break the per-mountpoint assertions. `newroot` (a path) sets it instead,
-        used by the absent-dir regression to prefix /boot(/efi) into an empty tree.
+        used by the fail-open regression to prefix /boot(/efi) into an empty tree.
 
         remount_secure_qubes_marker is pointed at a nonexistent path: _run_qubes_rpc
         only audits when the Qubes marker file exists, and this suite exercises the
@@ -108,12 +116,8 @@ class RemountSecureCheckAuditTest(unittest.TestCase):
             findmnt = os.path.join(stub_dir, "findmnt")
             with open(findmnt, "w", encoding="utf-8") as handle:
                 handle.write("#!/bin/bash\n%s" % findmnt_body)
-            mountpoint = os.path.join(stub_dir, "mountpoint")
-            with open(mountpoint, "w", encoding="utf-8") as handle:
-                handle.write("#!/bin/bash\nexit %d\n" % mountpoint_rc)
             ## 0o700 (not 0o755): owner-executable only keeps the Bandit B103 gate quiet.
             os.chmod(findmnt, 0o700)
-            os.chmod(mountpoint, 0o700)
             env = dict(os.environ)
             if newroot is None:
                 env.pop("NEWROOT", None)
@@ -125,9 +129,12 @@ class RemountSecureCheckAuditTest(unittest.TestCase):
                 [self.remount_secure, "--check", "3"],
                 capture_output=True, text=True, env=env, timeout=30, check=False)
 
-    def _run_check(self, rows, findmnt_rc=0, mountpoint_rc=MP_IS_MOUNT, newroot=None):
+    def _run_check(self, rows, findmnt_rc=0, newroot=None):
         """Drive the audit with a stub findmnt that prints each option string in
         `rows` (one line per stacked mount, topmost LAST) then exits findmnt_rc.
+
+        An empty `rows` models 'not a mount' (findmnt prints nothing); the code
+        must then report N/A.
 
         /run/initramfs is answered with an EXEC option set regardless of `rows`:
         _run_initramfs flags a noexec /run/initramfs as a deviation (the exitrd
@@ -145,7 +152,7 @@ class RemountSecureCheckAuditTest(unittest.TestCase):
             '%s'
             'exit %d\n'
         ) % (option_rows, findmnt_rc)
-        return self._run_with_stubs(body, mountpoint_rc=mountpoint_rc, newroot=newroot)
+        return self._run_with_stubs(body, newroot=newroot)
 
     def _deviation_lines(self, stdout):
         return [ln for ln in stdout.splitlines() if ln.startswith("DEVIATION:")]
@@ -224,55 +231,58 @@ class RemountSecureCheckAuditTest(unittest.TestCase):
                 for ln in self._deviation_lines(result.stdout)),
             "deviation must report the effective row's options:\n%s" % result.stdout)
 
-    def test_not_a_mountpoint_reported_na_not_deviation(self) -> None:
-        ## mountpoint(1) exit 32 = the dir exists but is not a mount -> N/A, never a
-        ## deviation (findmnt is not even consulted).
-        result = self._run_check([], mountpoint_rc=MP_NOT_MOUNT)
+    def test_empty_findmnt_is_na_not_deviation(self) -> None:
+        ## findmnt prints nothing (rc 0) when the path is absent or not a mount ->
+        ## nothing to audit -> N/A, never a deviation. Canary for the original bug
+        ## where an absent /boot/efi was mis-flagged as a deviation.
+        result = self._run_check([])
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("N/A:", result.stdout)
         self.assertNotIn("DEVIATION:", result.stdout)
 
     def test_unreadable_mount_fails_closed(self) -> None:
-        ## findmnt exit >= 2 (e.g. error reading the mount table) on a real mount
-        ## must fail CLOSED (deviation), never a silent pass.
-        result = self._run_check([], findmnt_rc=2, mountpoint_rc=MP_IS_MOUNT)
+        ## findmnt exit >= 2 (error reading the mount table) must fail CLOSED
+        ## (deviation + nonzero exit), never a silent pass. Also canaries the
+        ## centralized exit-code: the deviation is counted on an early-return path,
+        ## and end() must still turn deviation_count>0 into exit 1.
+        result = self._run_check([], findmnt_rc=2)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertTrue(
-            any("error reading mount options" in ln
+            any("error reading the mount table" in ln
                 for ln in self._deviation_lines(result.stdout)),
             result.stdout)
 
-    def test_absent_optional_dir_is_na_not_deviation(self) -> None:
-        ## Regression (rework): audit_mount_options must treat an ABSENT policy dir
-        ## as N/A, not a deviation. mountpoint(1) returns 1 (NOT 32) for a
-        ## nonexistent path, so the pre-fix mountpoint-only check flagged every
-        ## absent dir (e.g. /boot/efi on a non-EFI system) as "error checking if
-        ## ... is a mountpoint". A test -d guard fixes it.
+    def test_present_untraversable_mount_is_audited_not_na(self) -> None:
+        ## Fail-OPEN regression (rework): a PRESENT but non-compliant mount whose
+        ## directory the auditor cannot stat (absent-on-disk here; a 0700 parent on a
+        ## real non-root --check) must STILL be audited via world-readable mountinfo
+        ## and flagged -- never a false N/A.
         ##
-        ## NEWROOT prefixes /boot and /boot/efi into an EMPTY tree, so those two are
-        ## absent HERMETICALLY -- no dependence on the host actually lacking
-        ## /boot/efi. mountpoint_rc=1 models mountpoint(1)'s exit for a nonexistent
-        ## path; the guard must short-circuit to N/A before mountpoint is consulted.
-        ## (The non-prefixed real dirs deviate here under mountpoint_rc=1; that is
-        ## expected noise -- we assert ONLY on the prefixed /boot(/efi) lines.)
+        ## NEWROOT prefixes /boot and /boot/efi into an EMPTY tree, so test -d / stat
+        ## on them fails, yet the stub findmnt reports a NON-COMPLIANT mount for every
+        ## path. The findmnt-table authority must report DEVIATION for the prefixed
+        ## /boot(/efi); the pre-fix test -d guard instead returned N/A and exit 0 --
+        ## a silent pass of a bad mount. (Non-prefixed dirs also deviate here; assert
+        ## ONLY on the prefixed /boot(/efi) lines.)
         with tempfile.TemporaryDirectory() as empty_root:
-            result = self._run_check([COMPLIANT], mountpoint_rc=1, newroot=empty_root)
-        boot_lines = [ln for ln in result.stdout.splitlines()
-                      if ("%s/boot" % empty_root) in ln]
+            result = self._run_check([NONCOMPLIANT], newroot=empty_root)
+            boot_prefix = "%s/boot" % empty_root
+            boot_lines = [ln for ln in result.stdout.splitlines() if boot_prefix in ln]
         self.assertTrue(
             boot_lines,
-            "expected audit lines for the absent /boot(/efi):\n%s" % result.stdout)
+            "expected audit lines for the prefixed /boot(/efi):\n%s" % result.stdout)
         self.assertTrue(
-            all("error checking if" not in ln for ln in boot_lines),
-            "absent dir must be N/A, not a mountpoint-check deviation:\n%s"
+            all("N/A:" not in ln for ln in boot_lines),
+            "present-but-untraversable mount must NOT be a false N/A:\n%s"
             % "\n".join(boot_lines))
         self.assertTrue(
-            all("DEVIATION:" not in ln for ln in boot_lines),
-            "absent dir must not deviate:\n%s" % "\n".join(boot_lines))
-        self.assertTrue(
-            any("folder does not exist" in ln for ln in boot_lines),
-            "absent dir must be reported N/A (folder does not exist):\n%s"
+            any(ln.startswith("DEVIATION:") and "missing" in ln for ln in boot_lines),
+            "a non-compliant mount must deviate even when its dir cannot be stat'd:\n%s"
             % "\n".join(boot_lines))
+        self.assertEqual(
+            result.returncode, 1,
+            "a flagged bad mount must exit 1 (fail closed):\n%s%s"
+            % (result.stdout, result.stderr))
 
 
 if __name__ == '__main__':

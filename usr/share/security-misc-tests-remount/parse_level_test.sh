@@ -81,23 +81,22 @@ out="$(bash -- "${rs_bin}" --check 1 2>&1 || true)"
 assert_contains 'level 1' "${out}" 'INFO: level 1/3'
 assert_absent   'level 1' "${out}" 'using noexec for all: yes'
 
-## A level is a single value. Two NON-ZERO levels are a usage error -- fail closed
-## rather than silently pick a winner (the second level_to_mount_options call sees
-## level_opt_seen already set and aborts "only one level").
-for multi in '3 2' '2 1'; do
+## A level is a single value. TWO levels are a usage error -- fail closed rather
+## than silently pick a winner. The parse loop records the FIRST level and rejects
+## any second with "only one level" BEFORE acting, so this holds regardless of
+## order and regardless of whether 0 is involved: 0 is a level like any other at
+## parse time, so '0 3' / '3 0' are "two levels given", NOT a level-0 opt-out.
+## Canary: the pre-rework mid-loop dispatch acted on the first level inside the
+## loop, so a leading '0 3' short-circuited to exit 0 "Not using remount-secure"
+## (fail OPEN -- the trailing 3 silently dropped). This asserts the fail-closed fix.
+for multi in '3 2' '2 1' '0 3' '3 0'; do
+  rc=0
   read -r -a largs <<< "${multi}"
-  out="$(bash -- "${rs_bin}" --check "${largs[@]}" 2>&1 || true)"
+  out="$(bash -- "${rs_bin}" --check "${largs[@]}" 2>&1)" || rc=$?
+  [ "${rc}" -ne 0 ] || fail "multi-level '${multi}' should fail closed, exited 0."
   assert_contains "multi-level '${multi}'" "${out}" 'only one level'
   assert_absent   "multi-level '${multi}'" "${out}" 'Not using remount-secure'
 done
-
-## A leading level 0 short-circuits (explicit opt-out, exit 0) before any later
-## argument is parsed: the first explicit level wins and 0 means off. An
-## intentional off-switch, not a silent disable -- the user asked for 0 first.
-rc=0
-out="$(bash -- "${rs_bin}" --check 0 3 2>&1)" || rc=$?
-[ "${rc}" -eq 0 ] || fail "--check '0 3' (level-0 opt-out) should exit 0, got ${rc}."
-assert_contains "leading-0 opt-out" "${out}" 'Not using remount-secure'
 
 ## Level 0: opt out entirely (exit 0, explicit warning).
 rc=0

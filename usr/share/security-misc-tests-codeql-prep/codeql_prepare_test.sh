@@ -35,11 +35,11 @@ prepare="${1:-${SECURITY_MISC_REPO:-}/ci/codeql-prepare.sh}"
 prepare="$(readlink -f -- "${prepare}")"
 
 work="$(mktemp -d)"
-symlink_work="$(mktemp -d)"
+symlink_root="$(mktemp -d)"
 ## invoked indirectly via 'trap ... EXIT'
 # shellcheck disable=SC2317
 cleanup() {
-  safe-rm --recursive --force -- "${work}" "${symlink_work}"
+  safe-rm --recursive --force -- "${work}" "${symlink_root}"
 }
 trap cleanup EXIT
 
@@ -53,6 +53,39 @@ check() {
     printf '%s\n' "FAIL ${desc}" >&2
     fail=1
   fi
+}
+
+## The clean path must be ENTIRELY absent -- neither a symlink (test -e follows a
+## symlink, so a dangling one would read absent) nor a regular file (a symlink
+## header pre-fix was cp'd to a real file holding the TARGET's content, which
+## test -L would miss). Only "no symlink AND no entry at all" proves no artifact.
+absent() {
+  ! test -L "$1" && ! test -e "$1"
+}
+
+## A tracked source that is itself a symlink of ANY extension must be refused
+## (exit non-zero) with no clean artifact. codeql-prepare refuses globally, before
+## the per-extension arm; exercising every extension guards against a regression
+## that moved the check into one arm (the refusal exits on the first symlink hit,
+## so each extension needs its own fixture).
+assert_symlink_refused() {
+  local ext="$1" sw rc
+  sw="${symlink_root}/${ext}"
+  mkdir -p -- "${sw}/usr"
+  (
+    cd -- "${sw}"
+    git init -q .
+    git config user.email 'test@example.invalid'
+    git config user.name 'test'
+    printf '%s\n' 'SECRET' > 'usr/secret_target'   ## stands in for a sensitive file
+    ln -s 'secret_target' "usr/evil.${ext}#pkg"     ## symlinked tracked SOURCE
+    git add -A
+    git -c commit.gpgsign=false commit -qm 'symlink fixture'
+  )
+  rc=0
+  ( cd -- "${sw}" && bash "${prepare}" ) >/dev/null 2>&1 || rc=$?
+  check "symlinked .${ext} source refused (non-zero exit)" test "${rc}" -ne 0
+  check "symlinked .${ext} source left no clean artifact" absent "${sw}/usr/evil.${ext}"
 }
 
 cd -- "${work}"
@@ -86,24 +119,14 @@ bash "${prepare}" >/dev/null
 check 'header refreshed on re-run'         test "$(cat -- 'usr/foo.h')" = HDR_V2
 
 ## Fail-closed: a tracked source that is itself a symlink is pathological and must
-## be REFUSED (exit non-zero), not degraded to a clean symlink CodeQL would follow
-## out of the tree. This is the regression guard for that change -- the pre-fix
-## script created the symlink and exited 0, so this FAILS there (the canary).
-cd -- "${symlink_work}"
-git init -q .
-git config user.email 'test@example.invalid'
-git config user.name 'test'
-mkdir -p 'usr'
-printf '%s\n' 'SRC'    > 'usr/ok.c#pkg'
-printf '%s\n' 'SECRET' > 'usr/secret_target'     ## stands in for a sensitive file
-ln -s 'secret_target' 'usr/evil.h#pkg'           ## symlinked tracked SOURCE header
-git add -A
-git -c commit.gpgsign=false commit -qm 'symlink fixture'
-
-symlink_rc=0
-bash "${prepare}" >/dev/null 2>&1 || symlink_rc=$?
-check 'symlinked tracked source refused (non-zero exit)' test "${symlink_rc}" -ne 0
-check 'symlinked source NOT degraded to a clean symlink' test ! -e 'usr/evil.h'
+## be REFUSED (exit non-zero), not materialized at the clean path (a symlink CodeQL
+## follows out of the tree, or a copy of the target's content). This is the
+## regression guard -- the pre-fix script materialized it and exited 0, so these
+## FAIL there (the canary). Covered for a header (cp arm), a C source and a Python
+## source (symlink arm).
+assert_symlink_refused h
+assert_symlink_refused c
+assert_symlink_refused py
 
 if [ "${fail}" -ne 0 ]; then
   printf '%s\n' 'FAIL: codeql-prepare regression test' >&2

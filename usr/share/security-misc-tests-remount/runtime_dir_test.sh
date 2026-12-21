@@ -104,13 +104,16 @@ run_rtd() {
   ## the 'already remounted earlier' status-file short-circuit never suppresses a
   ## later invocation's mount.
   local rsrun rc
-  rsrun="$(mktemp --directory -t rs-runtime-run.XXXXXX)"
+  ## Staged under ${test_dir} (swept by the EXIT trap) and errexit-GUARDED: the
+  ## fail-closed cases exit non-zero, and without the '|| rc=$?' guard errexit
+  ## would abort the function BEFORE the safe-rm below, leaking the status dir.
+  rsrun="$(mktemp --directory -p "${test_dir}" rs-runtime-run.XXXXXX)"
+  rc=0
   PATH="${stub_dir}:${PATH}" HELPER_SCRIPTS_PATH=/nonexistent \
     remount_secure_cmdline_file="${tmp_cmdline}" \
     remount_secure_runtime_dir="${rsrun}" \
     remount_secure_user_runtime_dir_base="${run_user_base}" \
-    bash -- "${rs_bin}" ${2:+"${2}"} --runtime-dir-uid "${1}" 2>&1
-  rc=$?
+    bash -- "${rs_bin}" ${2:+"${2}"} --runtime-dir-uid "${1}" 2>&1 || rc=$?
   safe-rm --recursive --force -- "${rsrun}"
   return "${rc}"
 }
@@ -169,6 +172,12 @@ out="$(RS_TEST_MOUNTED=0 run_rtd "${uid}")" || rc=$?
 log="$(cat -- "${mount_log}")"
 assert_contains 'not-mounted bind opts' "${log}" 'nosuid,nodev,noexec'
 assert_contains 'not-mounted bind rbind' "${log}" '--rbind'
+## Pin the target and forbid propagation changes, same as the mounted case: a
+## bind of the wrong path, or a --make-private that severs /run propagation, must
+## not pass loose whole-log substring checks.
+assert_contains 'not-mounted bind target' "${log}" "${run_user_base}/${uid}"
+assert_absent 'not-mounted no --make-private (would break XDG)' "${log}" '--make-private'
+assert_absent 'not-mounted no --make-shared (misleading no-op)' "${log}" '--make-shared'
 
 ## Non-root must fail closed (the remount needs CAP_SYS_ADMIN).
 printf '%s' '' > "${mount_log}"

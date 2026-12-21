@@ -49,9 +49,6 @@ import time
 REPO_ROOT = os.environ.get("SECURITY_MISC_REPO", "")
 DEFAULT_SRC = os.path.join(
     REPO_ROOT, "usr/src/security-misc/emerg-shutdown.c#security-misc-shared")
-DEFAULT_HEADER = os.path.join(
-    REPO_ROOT,
-    "usr/src/security-misc/emerg-shutdown-panic-state.h#security-misc-shared")
 COMPILE_HELPER = os.path.join(
     REPO_ROOT,
     "usr/libexec/security-misc/compile-emerg-shutdown#security-misc-shared")
@@ -88,13 +85,6 @@ def compile_binary(workdir):
     ## (same trick as ci/codeql-prepare.sh).
     clean_src = os.path.join(workdir, "emerg-shutdown.c")
     os.symlink(os.path.abspath(src), clean_src)
-    ## The daemon #includes its panic-state header by clean name. The symlink
-    ## that gives gcc a '.c' extension also hides the real '#tag'-suffixed
-    ## sibling, so expose the header under its clean name next to clean_src.
-    header = DEFAULT_HEADER
-    if os.path.isfile(header):
-        os.symlink(os.path.abspath(header),
-                   os.path.join(workdir, "emerg-shutdown-panic-state.h"))
     out_bin = os.path.join(workdir, "emerg-shutdown")
     proc = subprocess.run(
         ["bash", COMPILE_HELPER, clean_src, out_bin],

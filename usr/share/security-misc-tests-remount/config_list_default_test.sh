@@ -39,8 +39,15 @@ fail() {
 }
 
 ## Grep the REAL top-level default assignment (anchored: not read_config's local).
-line="$(grep -E '^remount_secure_config_list_str=' -- "${rs_bin}")" \
+## Require EXACTLY ONE match before eval: a second column-0 assignment (e.g. one
+## added to a usage heredoc) would make eval run arbitrary text or let a later
+## line mask a buggy default -- fail closed rather than eval an ambiguous match.
+mapfile -t matches < <(grep -E '^remount_secure_config_list_str=' -- "${rs_bin}")
+[ "${#matches[@]}" -ge 1 ] \
   || fail "default assignment for remount_secure_config_list_str not found."
+[ "${#matches[@]}" -eq 1 ] \
+  || fail "expected exactly 1 top-level config_list_str assignment, found ${#matches[@]}."
+line="${matches[0]}"
 
 ## Evaluate it exactly as the shipped script does. Pre-set EMPTY (not unset) so
 ## the shipped ':-' default is still taken (':-' fires on an empty value too) AND

@@ -33,18 +33,16 @@ if [ -z "${repo_sm}" ] || [ ! -d "${repo_sm}/usr/libexec/security-misc" ]; then
 fi
 
 src="${repo_sm}/usr/src/security-misc/emerg-shutdown.c#security-misc-shared"
-hdr="${repo_sm}/usr/src/security-misc/emerg-shutdown-panic-state.h#security-misc-shared"
 compile="${repo_sm}/usr/libexec/security-misc/compile-emerg-shutdown#security-misc-shared"
-for f in "${src}" "${hdr}" "${compile}"; do
+for f in "${src}" "${compile}"; do
   [ -f "${f}" ] || { printf '%s\n' "FATAL: required security-misc file not found: ${f}" >&2; exit 1; }
 done
 
-## Resolve to absolute: the `ln -s` below places the symlinks in ${workdir}, and a RELATIVE
+## Resolve to absolute: the `ln -s` below places the symlink in ${workdir}, and a RELATIVE
 ## target resolves against the LINK's directory (${workdir}), not cwd -- so a relative
 ## SECURITY_MISC_REPO would dangle. realpath after the existence check keeps the clear FATAL
 ## for a missing file.
 src="$(realpath -- "${src}")"
-hdr="$(realpath -- "${hdr}")"
 
 test_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 repo="${DIST_AI_REPO:-${test_dir}/../../..}"
@@ -78,7 +76,6 @@ trap cleanup EXIT
 ## keyboard-hotplug test and ci/codeql-prepare.sh). The source #includes its
 ## panic-state header by clean name, so expose that symlinked too.
 ln -s -- "${src}" "${workdir}/emerg-shutdown.c"
-ln -s -- "${hdr}" "${workdir}/emerg-shutdown-panic-state.h"
 bin="${workdir}/emerg-shutdown"
 if ! bash -- "${compile}" "${workdir}/emerg-shutdown.c" "${bin}" > "${workdir}/compile.log" 2>&1; then
   printf '%s\n' "FAIL: emerg-shutdown compile failed:" >&2
