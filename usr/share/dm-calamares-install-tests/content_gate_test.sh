@@ -157,6 +157,23 @@ content_gate_run "${golden_dir}" "${harden_dir}" >/dev/null
 check "a symlinked shot is skipped -- no .status stamped for it" \
    "$([ -e "${harden_dir}/20-symlinkshot.png.status" ] && printf '%s' bad || printf '%s' no)" 'no'
 
+## (c) WRITE no-hang: a pre-planted FIFO at <shot>.status (not a symlink, so the old `[ -L ]` guard
+## missed it) must NOT block root's `>` forever on open(). noclobber's O_EXCL refuses any pre-existing
+## path. Driven in a child under an OUTER timeout far larger than the run needs; RED pre-fix: root's
+## write into the unopened FIFO hangs and only the 40s outer timeout ends it.
+fifo_dir="${work}/fifohang"
+mkdir --parents -- "${fifo_dir}"
+printf '%s' 'PNG' > "${fifo_dir}/10-good.png"
+mkfifo -- "${fifo_dir}/10-good.png.status"
+fifo_start="$(date +%s)"
+# shellcheck disable=SC2016  ## $1..$5 are the CHILD bash's positional params, expanded there
+timeout --kill-after=5 40 "${BASH:-bash}" -c \
+   'source -- "$1"; IMAGE_TEXT_ASSERT="$2" IMAGE_OCR_SIDECAR="$3" content_gate_run "$4" "$5" >/dev/null 2>&1' \
+   fifo-canary "${lib}" "${assert_stub}" "${ocr_stub}" "${golden_dir}" "${fifo_dir}" || true
+fifo_elapsed=$(( $(date +%s) - fifo_start ))
+check "a FIFO .status does not hang root's write (elapsed ${fifo_elapsed}s)" \
+   "$([ "${fifo_elapsed}" -lt 25 ] && printf '%s' fast || printf '%s' hung)" 'fast'
+
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ] || { printf '%s\n' "FAILED" >&2; exit 1; }
 printf '%s\n' "OK"
