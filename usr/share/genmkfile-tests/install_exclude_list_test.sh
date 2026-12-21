@@ -209,18 +209,27 @@ check_eq 'excluded /etc/excldir/under mode untouched (subtree)'    '444' \
 check_eq 'non-excluded etc/othercfg still installed alongside the excluded dir' 'shipped-etc-config' \
    "$(content_of "${dest_dir}/etc/othercfg")"
 
-## --- a pattern the simple matcher cannot represent is REJECTED loudly ---------
-## An anchored glob (bash globs cross '/', rsync's do not) would make the mode-fix loop diverge
-## from the rsync transfer, so it must fail the install rather than silently misbehave. Canary:
-## before ingestion-time validation, genmkfile accepted it and exited 0.
-dest_bad="${work_dir}/dest-bad"
-mkdir --parents -- "${dest_bad}"
-rc=0; run_install "${dest_bad}" '/etc/*.conf' || rc=$?
-if [ "${rc}" -ne 0 ]; then
-   pass "unsupported anchored-glob pattern is rejected (exit ${rc})"
-else
-   fail 'unsupported anchored-glob pattern was NOT rejected (install exited 0)'
-fi
+## --- unsupported patterns are REJECTED at INGESTION, before any file is copied --
+## A glob or a bare/relative pattern cannot be matched identically to rsync by the literal
+## per-path matcher, so the install must fail at VALIDATION -- not mid-copy, which would already
+## have overwritten host files. Assert BOTH a non-zero exit AND that nothing was installed (the
+## rejection fired before rsync ran). Canary: pre-validation genmkfile accepted these and ran.
+reject_case() {
+   local label="$1" pattern="$2"
+   local dest="${work_dir}/dest-reject-${label}" rc=0
+   mkdir --parents -- "${dest}"
+   run_install "${dest}" "${pattern}" || rc=$?
+   if [ "${rc}" -ne 0 ] && [ ! -e "${dest}/etc" ] && [ ! -e "${dest}/usr" ]; then
+      pass "pattern '${pattern}' rejected at ingestion, nothing installed (exit ${rc})"
+   else
+      fail "pattern '${pattern}' not cleanly rejected (exit ${rc}; see ${work_dir}/install-${dest##*/}.log)"
+   fi
+}
+reject_case 'anchored-glob'  '/etc/*.conf'
+reject_case 'bare-relative'  'machine-id'
+## Non-canonical ('//', '/./', '/../'): matches nothing canonical -> would fail OPEN (host file
+## not excluded, then clobbered). Must be rejected, not silently accepted.
+reject_case 'non-canonical'  '/etc//machine-id'
 
 printf '%s\n' "" "${checks} check(s), ${failures} failure(s)"
 if [ "${failures}" -ne 0 ]; then
