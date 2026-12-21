@@ -72,6 +72,9 @@ def main(argv):
             ## <image>.ocr.txt symlink (so root cannot be redirected to clobber a root-only file --
             ## the LPE), O_NONBLOCK + S_ISREG refuse a planted FIFO/device (no hang, no side effects).
             ## O_TRUNC still overwrites a plain existing sidecar, so a legitimate re-run is unchanged.
+            ## 0o644 is world-READABLE by design: the sidecar is published evidence on the results
+            ## plane, served world-read; it is not world-WRITABLE. (CodeQL py/overly-permissive-file
+            ## flags the read bit; dismissed by-design, as for the sibling image-test-result-emit.)
             flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_NONBLOCK
             fd = os.open(sidecar, flags, 0o644)
             try:

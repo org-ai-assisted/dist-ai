@@ -51,6 +51,10 @@ VBOX_DISK_EXTRACT="${VBOX_DISK_EXTRACT:-/usr/bin/vbox-disk-extract}"
 ## Caller-drop prefix: empty by default (runs plain, e.g. a non-root unit test); main() sets it to a
 ## setpriv to PRIVLEAP_CALLER_UID when actually root. A sourced unit test keeps the empty default.
 caller_prefix=()
+## Root-side timeout (seconds) for EVERY caller-privileged probe/read. The timer is root-side (wraps
+## the whole setpriv child), so a caller-UID peer cannot SIGSTOP it to pin the root worker, and
+## --kill-after escalates to an unblockable SIGKILL. Overridable so a unit test drives it fast.
+mok_probe_timeout="${VBOX_MOK_PROBE_TIMEOUT:-10}"
 
 die() {
    printf '%s\n' "${me}: ERROR: $1" >&2
@@ -65,9 +69,12 @@ cleanup() {
 
 ## Run a command with the CALLER's privileges (setpriv to PRIVLEAP_CALLER_UID) when actually root,
 ## else plain (a non-root run IS already the caller). A path the caller cannot read is EACCES, so
-## nothing root-only is ever opened, resolved, or stat'd by root.
+## nothing root-only is ever opened, resolved, or stat'd by root. Root-side timeout (OUTSIDE setpriv):
+## a SIGSTOP on the caller-UID child -- a test/realpath/stat probe the caller can freeze -- cannot pin
+## the root worker in wait() forever; --kill-after escalates to an unblockable SIGKILL. A timed-out
+## probe exits non-zero, so a required field reads as absent (safe die), never a silent hang.
 run_as_caller() {
-   "${caller_prefix[@]}" "$@"
+   timeout --kill-after=5 "${mok_probe_timeout}" "${caller_prefix[@]}" "$@"
 }
 
 ## Read a request field with the caller's privileges, bounded AND killable. The timeout is ROOT-side
@@ -76,16 +83,18 @@ run_as_caller() {
 ## SIGKILL, which a stopped child cannot block. head bounds a huge/sparse regular file to 1 MiB.
 ## Overridable in a unit test to drive the read bounds directly.
 read_req_caller_side() {
-   timeout --kill-after=5 10 "${caller_prefix[@]}" head --bytes=1048576 -- "$1"
+   timeout --kill-after=5 "${mok_probe_timeout}" "${caller_prefix[@]}" head --bytes=1048576 -- "$1"
 }
 
 ## ROOT-side 1 MiB cap on the FAR end of a pipe: read_req_caller_side's stdout is a PIPE into this
 ## root head, never the destination fd. On yama.ptrace_scope=0 the setpriv child stays dumpable, so a
 ## caller-UID peer can pidfd_getfd its fd 1 -- but that fd is the pipe, and this head stops at 1 MiB,
 ## so the peer cannot write past it into root's scratch or a root `$(...)` capture. The cap is enforced
-## where ROOT runs, not where the caller runs.
+## where ROOT runs, not where the caller runs. The root head is ALSO root-side timeout'd: after the
+## left timeout SIGKILLs the setpriv child, a pidfd peer still holding the pipe's write end open keeps
+## this head blocked for EOF forever -- the timeout bounds that, so neither end can pin the root worker.
 read_req_as_caller() {
-   read_req_caller_side "$1" | head --bytes=1048576 --
+   read_req_caller_side "$1" | timeout --kill-after=5 "${mok_probe_timeout}" head --bytes=1048576 --
 }
 
 main() {
@@ -120,11 +129,14 @@ main() {
    pass_file="${req_dir}/passphrase"
    format_file="${req_dir}/format"
 
-   ## Refuse a symlinked request dir outright (catches the common final-component redirect), then run
-   ## the per-field existence/type gate AS THE CALLER (run_as_caller test): a caller-redirected dir or
-   ## leaf cannot be probed by root as an existence/UID oracle, and a FIFO/symlink leaf is still
-   ## rejected pre-read. disk + passphrase are REQUIRED; format is OPTIONAL but must be a regular file.
-   [ -L "${req_dir}" ] && die "refused: request dir '${req_dir}' is a symlink" 2
+   ## Refuse a symlinked request dir, then run the per-field existence/type gate -- ALL AS THE CALLER
+   ## (run_as_caller test): a caller-redirected dir or leaf cannot be probed by root as an existence/UID
+   ## oracle, and a FIFO/symlink leaf is still rejected pre-read. The req_dir check MUST be caller-side
+   ## too: a root `[ -L ]` follows a caller `~/.cache` PARENT symlink and lstat's a root-only path,
+   ## leaking its symlink-or-not state; run as the caller it is just the caller's own EACCES (no oracle).
+   ## disk + passphrase are REQUIRED; format is OPTIONAL but must be a regular file.
+   run_as_caller test -L "${req_dir}" \
+      && die "refused: request dir '${req_dir}' is a symlink" 2
    local req_file
    for req_file in "${disk_file}" "${pass_file}"; do
       run_as_caller test -L "${req_file}" \

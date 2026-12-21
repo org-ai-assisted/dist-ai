@@ -476,7 +476,10 @@ qit_wait_for_verdict() {
       ## apart without a second boot, and is why the wait is generous vs the in-guest timeout.
       if [ $(( waited % 60 )) -eq 0 ]; then
          if qit_serial_log_usable "${serial_log}"; then
-            laststep="$("${GREP:-grep}" -a 'QUBES_BOOTTEST_STEP' "${serial_log}" 2>/dev/null | tail -n 1 | tr -d '\r')"
+            ## `|| true`: the trace is best-effort -- a no-match grep exits 1 and (under pipefail) would
+            ## abort a bare caller; today's `if qit_wait_for_verdict` caller disables errexit, but keep
+            ## it robust for any future direct call. `--` guards a leading-dash serial_log path.
+            laststep="$("${GREP:-grep}" -a -- 'QUBES_BOOTTEST_STEP' "${serial_log}" 2>/dev/null | tail -n 1 | tr -d '\r')" || true
             printf '%s\n' "qubes-image-test: waited ${waited}/${timeout}s for verdict; serial=$(wc -c < "${serial_log}" 2>/dev/null || printf '%s' 0)B last-step=[${laststep:-none}]" >&2
          else
             printf '%s\n' "qubes-image-test: waited ${waited}/${timeout}s for verdict; serial log not yet a readable regular file" >&2

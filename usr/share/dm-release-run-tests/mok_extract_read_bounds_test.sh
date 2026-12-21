@@ -18,6 +18,12 @@
 ##     child's fd 1 and write PAST the caller-side head; the root-side head still bounds it. Simulated
 ##     here by overriding read_req_caller_side to over-produce. RED pre-fix: a single caller-side head
 ##     caps nothing on the root side -> the full 2 MiB reaches the destination.
+##   * FINDING 5 (run_as_caller killable) -- EVERY caller-privileged probe (test/realpath/stat), not
+##     only the reads, is root-side timeout'd: a SIGSTOP'd (here: slow) caller child cannot pin the
+##     root worker in wait(). RED pre-fix: run_as_caller has no timeout -> the frozen child hangs root.
+##   * FINDING 6 (root head killable) -- the ROOT-side head in read_req_as_caller is timeout'd too: a
+##     holder keeping the pipe's write end open after the left read returns (a pidfd peer) cannot pin
+##     the root head waiting for EOF. RED pre-fix: the unbounded root head blocks until the holder exits.
 ##
 ## Drives the REAL functions (sourced define-only). No VM, no root, no privleap.
 
@@ -90,6 +96,33 @@ elapsed=$(( $(date +%s) - start ))
 ## about LIVENESS: it returned quickly (internal timeout), not after the 40s outer backstop.
 check "a FIFO request read is bounded by the internal timeout, not hung (rc ${rc}, elapsed ${elapsed}s)" \
    "$([ "${elapsed}" -lt 25 ] && printf '%s' true || printf '%s' false)"
+
+## --- FINDING 5: run_as_caller is root-side timeout'd -- a frozen caller probe cannot pin the root
+## worker. caller_prefix is overridden to a sleep, standing in for a SIGSTOP'd setpriv child. The
+## root-side timeout (fast via VBOX_MOK_PROBE_TIMEOUT) must kill it; RED pre-fix: no timeout -> hangs.
+start="$(date +%s)"
+rc=0
+# shellcheck disable=SC2016  ## $1 is the CHILD bash's positional param, expanded there
+VBOX_MOK_PROBE_TIMEOUT=2 timeout --kill-after=5 40 "${BASH:-bash}" -c \
+   'source -- "$1"; caller_prefix=(sleep); run_as_caller 30 >/dev/null 2>&1' \
+   probe-canary "${subject}" || rc=$?
+elapsed=$(( $(date +%s) - start ))
+check "run_as_caller is bounded by the root-side timeout, not hung (rc ${rc}, elapsed ${elapsed}s)" \
+   "$([ "${elapsed}" -lt 15 ] && printf '%s' true || printf '%s' false)"
+
+## --- FINDING 6: the ROOT-side head in read_req_as_caller is timeout'd too. The left read is
+## overridden to return at once but leave a BACKGROUNDED child holding the pipe's write end open (a
+## pidfd peer); the root head must not block on EOF. RED pre-fix: the unbounded head waits for the
+## holder to exit (~20s), only the outer timeout saving it.
+start="$(date +%s)"
+rc=0
+# shellcheck disable=SC2016  ## $1 is the CHILD bash's positional param, expanded there
+VBOX_MOK_PROBE_TIMEOUT=2 timeout --kill-after=5 40 "${BASH:-bash}" -c \
+   'source -- "$1"; read_req_caller_side() { printf "%s" short; sleep 20 & }; read_req_as_caller unused >/dev/null 2>&1' \
+   roothead-canary "${subject}" || rc=$?
+elapsed=$(( $(date +%s) - start ))
+check "the root-side head is bounded by the timeout, not hung on a held-open pipe (rc ${rc}, elapsed ${elapsed}s)" \
+   "$([ "${elapsed}" -lt 15 ] && printf '%s' true || printf '%s' false)"
 
 if [ "${failures}" -ne 0 ]; then
    printf '%s\n' "${failures} mok-extract-bounds assertion(s) failed" >&2
