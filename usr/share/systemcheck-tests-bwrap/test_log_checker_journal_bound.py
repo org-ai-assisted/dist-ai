@@ -153,10 +153,12 @@ class TestJournalReadBound(LogCheckerJournalBoundBase):
 
 
 class TestMainGateRejectsUnsoundCap(LogCheckerHardeningBase):
-    """main() gates an unsound journal cap BEFORE dispatch, so the '|| true' module
-    modes cannot swallow read_journal_bounded's fail-closed return into an empty
-    (clean) scan -- 'main get_failed_load_modules_list' would otherwise exit 0 with
-    no output, a failed-module scan that silently finds nothing.
+    """An unsound journal cap must never yield a silent CLEAN module scan: 'main
+    get_failed_load_modules_list' with a bad cap must FAIL (rc 1) with NO output, not
+    exit 0 finding nothing. TWO defenses enforce this -- main()'s pre-dispatch cap gate
+    AND read_journal_bounded's own self-guard -- either of which rejects the cap before
+    it reaches 'head -n'. The property (and this test) breaks only if BOTH regress; a
+    single gate's removal leaves it intact, which is correct.
 
     EXECUTES log-checker (not source): main runs with production errexit semantics (a
     sourced 'main' on the LHS of '||' runs its whole body with errexit OFF) and yields
@@ -164,29 +166,45 @@ class TestMainGateRejectsUnsoundCap(LogCheckerHardeningBase):
     case is independent of /etc/systemcheck.d existing and of the ambient umask (a
     world-writable drop-in would be refused by source_config); the config dirs are
     still tmpfs-isolated so a host's own 30_default.conf cannot override the var, and
-    an empty / absent dir leaves the exported var in force. An unsound cap returns at
-    the gate BEFORE prep_temp_dir and dispatch, so nothing is read and no scratch
-    touches the host -- hence no /var/cache isolation and no leaprun are needed, and
-    the valid-cap path (which would) is deliberately not exercised here: the shared
-    validator's accept side is already covered by the read_journal_bounded head-cap
-    tests, which pass a sound cap through journal_max_lines_valid."""
+    an empty / absent dir leaves the exported var in force. To keep the regression
+    observable HOST-INDEPENDENTLY, the run is HERMETIC: /var/cache (prep_temp_dir's
+    TMPDIR parent) is tmpfs-isolated and leaprun is stubbed. If the cap-rejection
+    regresses, the run reaches real dispatch -- 'head -n <unsound>' errors or scans
+    unbounded, yielding non-empty output / rc 0 that FAILS _assert_gate_rejected --
+    instead of a host-dependent vacuous pass (a root-owned host /var/cache could make
+    prep_temp_dir fail rc 1 + empty, the exact rejection signature).
+    The valid-cap accept side is covered by the read_journal_bounded head-cap tests,
+    which pass a sound cap through journal_max_lines_valid."""
 
     def _exec_main(self, mode, cap):
+        stubdir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, stubdir, ignore_errors=True)
+        stub = os.path.join(stubdir, 'leaprun')
+        with open(stub, 'w', encoding='utf-8') as handle:
+            handle.write(STUB)
+        ## 0o700, not 0o755: same UID, and world bits trip Bandit B103.
+        os.chmod(stub, 0o700)
         env = dict(os.environ)
         env['systemcheck_journal_max_lines'] = str(cap)
         env['LC_ALL'] = 'C'
-        cmd = self._wrap(['bash', self._log_checker(), mode],
-                         ['/etc/systemcheck.d', '/usr/local/etc/systemcheck.d'])
+        env['PATH'] = stubdir + os.pathsep + env['PATH']
+        ## Isolate /var/cache (prep_temp_dir's hardcoded TMPDIR parent) and stub leaprun
+        ## so a cap-rejection regression runs hermetically into dispatch (where it fails
+        ## _assert_gate_rejected) rather than giving a host-/var/cache-dependent vacuous
+        ## pass or reaching a live privleapd.
+        cmd = self._wrap(
+            ['bash', self._log_checker(), mode],
+            ['/var/cache', '/etc/systemcheck.d', '/usr/local/etc/systemcheck.d'])
         return subprocess.run(
             cmd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, timeout=30, text=True, check=False)
 
     def _assert_gate_rejected(self, cap, why) -> None:
-        ## The gate fails main with a SILENT 'return 1' before any dispatch. Pin BOTH
-        ## exit 1 AND empty output so a merely-non-zero exit cannot satisfy this
-        ## vacuously: dispatch-ran is exit 0 (the '|| true' swallow), an unrecognized
-        ## mode prints an error (non-empty, via 'exec 2>&1'), a syntax error is exit 2,
-        ## a signal is negative -- none of which is the gate.
+        ## With the cap rejected, main fails with a SILENT 'return 1' before dispatch.
+        ## Pin BOTH exit 1 AND empty output so a merely-non-zero exit cannot satisfy this
+        ## vacuously: a dispatch that RAN emits head's cap error or an unbounded scan
+        ## (non-empty, via 'exec 2>&1'), an unrecognized mode prints an error, a syntax
+        ## error is exit 2, a signal is negative -- none is the clean cap rejection.
         proc = self._exec_main('get_failed_load_modules_list', cap)
         self.assertEqual(proc.returncode, 1,
                          f'{why}: expected the gate to fail main with exit 1, got '

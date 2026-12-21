@@ -395,7 +395,7 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
             with open(dirty2, 'wb') as handle:
                 handle.write(b'control \x07 here\n')
             proc = run_paths([clean1, dirty1, clean2, dirty2])
-            listed = proc.stdout.decode('ascii', 'replace').split()
+            listed = proc.stdout.decode('ascii', 'replace').splitlines()
             check('M:exit', proc.returncode == 0, 'exit %d' % proc.returncode)
             check('M:only-dirty',
                   set(os.path.basename(x) for x in listed)
@@ -410,12 +410,30 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
             ## (emitting duplicates / unsorted) is caught. The current operands
             ## above are already distinct and pre-sorted, so they would not.
             dup = run_paths([dirty2, dirty1, dirty2])
-            dup_listed = dup.stdout.decode('ascii', 'replace').split()
+            dup_listed = dup.stdout.decode('ascii', 'replace').splitlines()
             check('M:dedup-exit', dup.returncode == 0, 'exit %d' % dup.returncode)
             check('M:dedup-unique-sorted',
                   dup_listed == sorted(set(dup_listed))
                   and len(dup_listed) == 2,
                   'sort --unique not applied (dup/unsorted): %r' % dup.stdout[:160])
+
+            ## REGRESSION (whitespace in a path): the wrapper lists one path per
+            ## line, so the suite must parse its output with splitlines(), never a
+            ## whitespace split(). A dirty file whose own NAME contains spaces must
+            ## come back as exactly ONE record; a split-on-whitespace parse shatters
+            ## it. Guards the one-path-per-line contract AND the suite's own newline
+            ## parsing against a splitlines()->split() regression.
+            spaced = os.path.join(tmp, 'a b dirty.txt')
+            with open(spaced, 'wb') as handle:
+                handle.write(b'evil \x07 byte\n')
+            sp = run_paths([spaced])
+            sp_lines = sp.stdout.decode('ascii', 'replace').splitlines()
+            check('M:whitespace-name-exit', sp.returncode == 0,
+                  'exit %d on a space-containing filename' % sp.returncode)
+            check('M:whitespace-name-one-record',
+                  [os.path.basename(x) for x in sp_lines] == ['a b dirty.txt'],
+                  'a space-named path must stay one record, got %r'
+                  % sp.stdout[:160])
 
         ## [P] self-safety: a hostile FILENAME must be sanitized in the output AND
         ## still listed. Two fixtures exercise BOTH sanitizer branches: a name with
@@ -858,9 +876,16 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
             incf = _invoke([tool_path(), '-r', '--include=*.py', tmp])
             check('O:include-file-exit', incf.returncode == 0,
                   '-r --include=*.py: exit %d (want 0)' % incf.returncode)
+            ## Compare LISTED BASENAMES, not a substring of the whole output: the
+            ## output carries the absolute temp path, so 'b"a.txt" not in stdout'
+            ## false-rejects a correct result whenever the temp path itself contains
+            ## 'a.txt' (e.g. TMPDIR=/tmp/a.txt-parent).
+            inc_names = {os.path.basename(x) for x
+                         in incf.stdout.decode('ascii', 'replace').splitlines()}
             check('O:include-file-only-py',
-                  b'a.py' in incf.stdout and b'a.txt' not in incf.stdout,
-                  '--include=*.py must list a.py only, got %r' % incf.stdout[:120])
+                  inc_names == {'a.py'},
+                  '--include=*.py must list a.py only (by basename), got %r'
+                  % incf.stdout[:120])
             ## Two dirty files, one matched by --exclude and one not: the excluded
             ## file must be skipped and the sibling still found (so a regression
             ## that DROPS the filter -- listing both -- or skips ALL files, or
@@ -957,7 +982,7 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
             so = _invoke([tool_path(), lower_a, upper_b],
                          env_extra={'LC_ALL': 'en_US.UTF-8'})
             so_names = [os.path.basename(x)
-                        for x in so.stdout.decode('ascii', 'replace').split()]
+                        for x in so.stdout.decode('ascii', 'replace').splitlines()]
             check('L:sort-order-C-collation',
                   so.returncode == 0 and so_names == ['B_dirty', 'a_dirty'],
                   'export LC_ALL=C must force C sort order [B_dirty, a_dirty], '
@@ -1033,7 +1058,7 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
                 total += len(fp.encode()) + 1  # +1 for the newline joiner
                 count += 1
             mlproc = _invoke([tool_path(), '-r', sub])
-            listed = mlproc.stdout.decode('ascii', 'replace').split()
+            listed = mlproc.stdout.decode('ascii', 'replace').splitlines()
             check('G:large-match-list-exit0', mlproc.returncode == 0,
                   'exit %d scanning %d dirty files (~%d KiB of paths) -- 126 = '
                   'E2BIG fail-open on the match list; stderr=%r'
@@ -1104,23 +1129,28 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
             check('V:%s-exit0' % opt, vproc.returncode == 0,
                   '%s exit %d (want 0, grep pass-through)'
                   % (opt, vproc.returncode))
-            ## grep MUST actually have run: a stub that just `exit 0`s with no
-            ## output would pass the exit check but fails this one. (The wrapper
-            ## routes grep's stdout through sort|stcat, so the lines are reordered
-            ## and sanitized, but non-empty output still proves grep executed.)
-            check('V:%s-ran' % opt, vproc.stdout.strip() != b'',
-                  '%s produced no stdout -- did grep actually run? %r'
+            ## grep MUST actually have run: a stub that prints arbitrary text and
+            ## exits 0 passes the exit check. grep's own --help and -V both emit its
+            ## name ('grep'), and the wrapper only reorders (sort) and ASCII-sanitizes
+            ## (stcat) that text, so 'grep' survives -- a 'not grep' stub does not.
+            ## Non-empty stdout alone is not proof.
+            check('V:%s-ran' % opt, b'grep' in vproc.stdout,
+                  "%s output lacks grep's own name -- did grep run? %r"
                   % (opt, vproc.stdout[:96]))
         bogus = _invoke([tool_path(), '--no-such-grep-option'])
         check('V:unknown-option-exit2', bogus.returncode == 2,
               'unknown option exit %d (want 2, grep usage error surfaced)'
               % bogus.returncode)
-        ## Exit 2 alone is also "No such file"; require grep's own usage wording on
-        ## stderr so a stub cannot fake it and so this is distinct from ENOENT.
+        ## Exit 2 alone is also ENOENT ("No such file"); require grep's OWN
+        ## unrecognized-option wording. A bare 'option' substring is NOT proof: the
+        ## ENOENT message merely ECHOES the option name, so a wrapper that passed
+        ## '--no-such-grep-option' as a FILE operand would exit 2 and contain
+        ## 'option' yet never have reported a usage error. 'unrecognized option' is
+        ## emitted only on the real option-parsing error.
         check('V:unknown-option-stderr',
-              b'option' in bogus.stderr or b'usage' in bogus.stderr.lower(),
-              'unknown option: expected a grep usage error on stderr, got %r'
-              % bogus.stderr[:120])
+              b'unrecognized option' in bogus.stderr,
+              'unknown option: expected grep unrecognized-option wording on '
+              'stderr, got %r' % bogus.stderr[:120])
 
         ## [R] exit-contract + argv regression guards. These pin the bugs fixed in
         ## the single-pass rewrite so they cannot silently return:
@@ -1243,9 +1273,9 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
                 ## include_stcat / include_sort=False omits that binary entirely
                 ## (absent -> command-not-found 127 in the pipe). 'cat' is present
                 ## solely so a fake can drain its stdin. many=False scans a single
-                ## one-byte-dirty file; many=True scans a >64 KiB match list via
-                ## -r so the output exceeds the pipe buffer (needed to make an
-                ## ABSENT sort SIGPIPE-kill grep). PYTHONPATH (from tool_env) still
+                ## one-byte-dirty file; many=True scans a match list sized to exceed
+                ## the live pipe buffer via -r (needed to make an ABSENT sort
+                ## SIGPIPE-kill grep). PYTHONPATH (from tool_env) still
                 ## lets a real stcat import stdisplay. Returns the wrapper proc.
                 tmp = tempfile.mkdtemp()
                 try:
@@ -1267,9 +1297,21 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
                         corpus = os.path.join(tmp, 'corpus')
                         os.makedirs(corpus)
                         pad = 'y' * 48
+                        ## grep SIGPIPE-dies (sort absent -> stdout closed) only once
+                        ## its OUTPUT (the matched path list) exceeds the pipe buffer,
+                        ## which is 16 * PAGE_SIZE: 64 KiB on 4 KiB pages but up to 1
+                        ## MiB on a 64 KiB-page ARM64 kernel. A fixed 160 KiB corpus
+                        ## fits that buffer there, so grep finishes, exits 0, and the
+                        ## SIGPIPE path is never taken (vacuous). Size from the live
+                        ## page size (+ margin) so it always overflows the buffer.
+                        try:
+                            pipe_cap = os.sysconf('SC_PAGE_SIZE') * 16
+                        except (ValueError, OSError):
+                            pipe_cap = 64 * 1024
+                        corpus_target = pipe_cap + 64 * 1024
                         total = 0
                         n = 0
-                        while total < 160 * 1024:  # over the 64 KiB pipe buffer
+                        while total < corpus_target:
                             fp = os.path.join(corpus,
                                               'd_%05d_%s.txt' % (n, pad))
                             with open(fp, 'wb') as handle:
@@ -1311,7 +1353,7 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
                   'dirty file, all real deps on a bare PATH: want exit 0 '
                   '(match), got %d stderr=%r'
                   % (zok.returncode, zok.stderr[:160]))
-            ## (d) sort ABSENT entirely, with a >64 KiB match list: the missing
+            ## (d) sort ABSENT entirely, with a match list over the pipe buffer: the
             ## sort closes grep's stdout, SIGPIPE-killing grep (status 141). The
             ## fail-closed check must run BEFORE check_grep_status (which would
             ## 'exit 141' on grep's status), normalising it to exit 2. A single
