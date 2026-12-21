@@ -259,11 +259,16 @@ assert "upgrade_from_local: runs a COHERENT full-upgrade (resolves Pre-Depends),
 ## and cannot force a lower fork version (target-release priority 990 never downgrades). Force the EXACT
 ## local version per installed package, pinned name=version, exactly like the vbox lane.
 assert "upgrade_from_local: force-reinstalls the installed package pinned name=version (equal+lower+higher)" \
-   grep --quiet --fixed-strings -- '--reinstall --allow-downgrades --target-release local install -- systemcheck=1.0-1' "${UP_ARGS}"
+   grep --quiet --fixed-strings -- '--reinstall --allow-downgrades --allow-change-held-packages --target-release local install -- systemcheck=1.0-1' "${UP_ARGS}"
 ## REGRESSION (coderabbit): a HELD package reads 'hold ok installed'; matching db:Status-Status=installed
 ## includes it, so its same-version rebuild is still forced in (a 'install ok installed' match dropped it).
 assert "upgrade_from_local: a HELD-but-installed package is still force-reinstalled" \
    grep --quiet --fixed-strings -- 'security-misc=2.3-1' "${UP_ARGS}"
+## REGRESSION (agy): held packages are in the reinstall set, so the force-reinstall MUST carry
+## --allow-change-held-packages -- without it `apt-get -y` exits 100 on a held pkg pinned to a version
+## other than the one held, aborting the whole ingest.
+assert "upgrade_from_local: the force-reinstall passes --allow-change-held-packages (held pkgs in the set)" \
+   grep --quiet --fixed-strings -- '--allow-change-held-packages' "${UP_ARGS}"
 assert "upgrade_from_local: no longer uses the version-blind apt pattern" \
    test -z "$(grep --fixed-strings -- '?and(?archive(local),?installed)' "${UP_ARGS}" || true)"
 assert "upgrade_from_local: SKIPS a *-dkms package (offline module rebuild would fail unrelated)" \
@@ -302,6 +307,42 @@ CHROOT="${stub_dir}/chroot-noop" qubes_ingest_upgrade_from_local "${lr_mnt}" 'sy
    >/dev/null 2>&1 || noop_rc=$?
 assert "upgrade_from_local: a silent apt no-op (installed version != pinned) returns non-zero (INCONCLUSIVE, not a false pass)" \
    test "${noop_rc}" -ne 0
+## REGRESSION (agy): the version-eq check CANNOT catch a SAME-version silent no-op -- a rebuild whose
+## pinned version already equals the installed one (different build content, pin absent from apt's lists)
+## makes apt-get --reinstall print "Reinstallation of X is not possible, it cannot be downloaded." and
+## exit 0, leaving the OLD payload under a local-repo PASS. The function must inspect apt's output, not
+## only versions. Stub: reinstall prints the skip message + exits 0; ${Version} == the pin; eq passes.
+cat > "${stub_dir}/chroot-skip" <<'EOF'
+#!/bin/bash
+shift                              # mnt
+[ "$1" = env ] && shift           # env
+while [ "$#" -gt 0 ]; do case "$1" in *=*) shift ;; *) break ;; esac; done
+if [ "${1:-}" = dpkg-query ]; then
+   case "$*" in
+      *Status-Status*) echo installed ;;
+      *) echo 1.0-1 ;;             # installed version EQUALS the pin (same-version/different-content skew)
+   esac
+   exit 0
+fi
+if [ "${1:-}" = dpkg ] && [ "${2:-}" = --compare-versions ]; then
+   [ "$3" = "$5" ] && exit 0
+   exit 1
+fi
+case "$*" in
+   *--reinstall*)
+      ## apt-get skipped the reinstall but still exits 0 -- the exact false-PASS the output check guards.
+      printf '%s\n' 'Reinstallation of systemcheck is not possible, it cannot be downloaded.'
+      exit 0
+      ;;
+esac
+exit 0
+EOF
+chmod +x "${stub_dir}/chroot-skip"
+skip_rc=0
+CHROOT="${stub_dir}/chroot-skip" qubes_ingest_upgrade_from_local "${lr_mnt}" 'systemcheck=1.0-1' \
+   >/dev/null 2>&1 || skip_rc=$?
+assert "upgrade_from_local: a same-version apt skip ('is not possible', exit 0, version matches) returns non-zero (no false PASS)" \
+   test "${skip_rc}" -ne 0
 ## REGRESSION (grok): "nothing testable" (every spec dkms-skipped or not installed) returns non-zero so
 ## the runner maps it to INCONCLUSIVE (SETUP_RC), never a product FAIL or a pristine-looking pass.
 empty_rc=0
@@ -941,6 +982,29 @@ chmod +x "${stub_dir}/findmnt-bind"
 FINDMNT="${stub_dir}/findmnt-bind" CHOWN=true CHMOD=true qubes_ingest_inject_verdict "${cmnt3}"
 assert "inject_verdict: REFUSES a passwd home on a BIND-MOUNT subtree (no host write via the /run bind)" \
    test ! -e "${cmnt3}/run/pwned"
+
+## REGRESSION (agy): a DANGLING symlink at ${mnt}${home} makes [ ! -e ] true (deref to a missing
+## target), so without the [ ! -L ] guard the ancestor walk passes containment and `mkdir --parents`
+## then hits EEXIST on the symlink and ABORTS inject_verdict under errexit -> spurious product FAIL.
+## Run under errexit (as the real runner does) and assert a clean exit; pre-fix the mkdir aborts.
+cmnt_dangle="${work}/cmnt-dangle"
+mkdir --parents -- "${cmnt_dangle}/etc" "${cmnt_dangle}/home"
+cat > "${cmnt_dangle}/etc/passwd" <<'PW'
+user:x:1000:1000:user:/home/user:/bin/bash
+PW
+ln --symbolic -- /nonexistent-dangling-target "${cmnt_dangle}/home/user"
+## Drive it in a CHILD bash so errexit propagates: the runner calls inject_verdict as a bare command
+## under `set -o errexit`, but a `( ... ) || rc=$?` here would put the subshell on the LHS of `||` and
+## DISABLE errexit for it (so the mkdir crash would be masked). The child process has its own errexit.
+dangle_rc=0
+# shellcheck disable=SC2016  ## $1/$2 are POSITIONAL params of the CHILD bash, expanded there, not here
+CHOWN=true CHMOD=true "${BASH:-bash}" -c \
+   'set -o errexit -o nounset; source -- "$1"; qubes_ingest_inject_verdict "$2"' \
+   dangle-canary "${lib}" "${cmnt_dangle}" >/dev/null 2>&1 || dangle_rc=$?
+assert "inject_verdict: a DANGLING home symlink does NOT abort inject_verdict under errexit (no mkdir EEXIST crash)" \
+   test "${dangle_rc}" -eq 0
+assert "inject_verdict: the dangling home symlink is left untouched (create block skipped)" \
+   test -L "${cmnt_dangle}/home/user"
 
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ] || exit 1
