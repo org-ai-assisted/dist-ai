@@ -848,7 +848,13 @@ wire() {
          wire_env=( "KLOAK_REPO=$( pkg_dir kloak )" )
          ;;
       dist-base-files)
+         ## machine_id_cmdline_guard_test.sh drives the REAL get-kernel-param (helper-scripts) to
+         ## exercise the preinst cmdline guard; it must reach the checkout, not a stale /usr copy
+         ## (and FATALs if get-kernel-param is unrunnable), so wire HELPER_SCRIPTS_PATH too.
          wire_env=( "DIST_BASE_FILES_REPO=$( pkg_dir dist-base-files )" )
+         if [ -n "${hs}" ]; then
+            wire_env+=( "HELPER_SCRIPTS_PATH=${hs}" )
+         fi
          ;;
       grub-live)
          wire_env=( "GRUB_LIVE_REPO=$( pkg_dir grub-live )" )

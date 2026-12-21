@@ -32,7 +32,12 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
-[ -v TMP ] || TMP=/tmp
+## An exported-but-empty TMP must not resolve to '/' (mktemp would land under /).
+[ -n "${TMP:-}" ] || TMP=/tmp
+
+## Never let an ambient make_install_exclude_list leak into a leg that must run with the knob OFF
+## (the control / rejection legs), which would mask a regression. Each leg sets the env it needs.
+unset make_install_exclude_list
 
 _common_dir="$(dirname -- "$(readlink --canonicalize -- "${BASH_SOURCE[0]}")")/../dist-ai-tests-common"
 [ -r "${_common_dir}/genmkfile-locate.bash" ] || _common_dir="/usr/share/dist-ai-tests-common"
@@ -94,10 +99,13 @@ gmf-exclude-pkg (1.0-1) unstable; urgency=medium
  -- test <test@localhost>  Thu, 01 Jan 1970 00:00:00 +0000
 CHANGELOG
 
+mkdir --parents -- "${pkg_dir}/etc/excldir"
 printf '%s\n' 'PACKAGE-MACHINE-ID'  > "${pkg_dir}/etc/machine-id"
 printf '%s\n' 'shipped-etc-config'  > "${pkg_dir}/etc/othercfg"
 printf '%s\n' 'shipped-data'        > "${pkg_dir}/usr/share/gmf-exclude-pkg/data-file"
 printf '%s\n' 'PACKAGE-DBUS-ID'     > "${pkg_dir}/var/lib/dbus/machine-id"
+## A file UNDER a shipped directory, for the anchored-directory (subtree) exclude case.
+printf '%s\n' 'PACKAGE-UNDER'       > "${pkg_dir}/etc/excldir/under"
 
 exclude_list='/etc/machine-id /var/lib/dbus/machine-id'
 
@@ -122,6 +130,21 @@ check_eq() {
    fi
 }
 
+## Run 'genmkfile install' into DESTDIR with an explicit exclude list (empty = knob off); echo
+## nothing, return genmkfile's exit code so a crash cannot read as a clean pass.
+run_install() {
+   local dest="$1" excl="$2" rc=0 log
+   log="${work_dir}/install-${dest##*/}.log"
+   if [ -n "${excl}" ]; then
+      ( cd -- "${pkg_dir}" && env CI= DESTDIR="${dest}" make_install_exclude_list="${excl}" \
+           "${genmkfile_bin}" install ) > "${log}" 2>&1 || rc=$?
+   else
+      ( cd -- "${pkg_dir}" && env CI= DESTDIR="${dest}" \
+           "${genmkfile_bin}" install ) > "${log}" 2>&1 || rc=$?
+   fi
+   return "${rc}"
+}
+
 ## --- installsim emits the --exclude flags ------------------------------------
 sim_dest="${work_dir}/dest-sim"
 mkdir --parents -- "${sim_dest}"
@@ -142,15 +165,11 @@ else
    fail 'installsim did not emit --exclude=/var/lib/dbus/machine-id'
 fi
 
-## --- real install WITH the knob: excluded files preserved, rest installed ----
+## --- real install WITH the knob: excluded files preserved + rest installed, exit 0 ----
 dest="${work_dir}/dest-excluded"
 seed_dest "${dest}"
-(
-   cd -- "${pkg_dir}" \
-   && env CI= DESTDIR="${dest}" make_install_exclude_list="${exclude_list}" \
-         "${genmkfile_bin}" install
-) > "${work_dir}/install-excluded.log" 2>&1 || true
-
+rc=0; run_install "${dest}" "${exclude_list}" || rc=$?
+check_eq 'install with the knob exits 0'                        '0'              "${rc}"
 check_eq 'excluded /etc/machine-id content untouched'          'PRESERVED-ETC'  "$(content_of "${dest}/etc/machine-id")"
 check_eq 'excluded /etc/machine-id mode untouched (chmod loop skipped it)' '444' "$(mode_of "${dest}/etc/machine-id")"
 check_eq 'excluded /var/lib/dbus/machine-id content untouched' 'PRESERVED-DBUS' "$(content_of "${dest}/var/lib/dbus/machine-id")"
@@ -159,17 +178,49 @@ check_eq 'excluded /var/lib/dbus/machine-id mode untouched'    '444'            
 check_eq 'non-excluded etc/othercfg installed'                 'shipped-etc-config' "$(content_of "${dest}/etc/othercfg")"
 check_eq 'non-excluded data-file installed'                    'shipped-data'       "$(content_of "${dest}/usr/share/gmf-exclude-pkg/data-file")"
 
-## --- CONTROL: WITHOUT the knob the same file IS copied -----------------------
-## Proves the file is really shipped, so the preservation above is the exclude at work, not an
-## absent source. (RED here would mean the fixture never shipped the file -> the test is vacuous.)
+## --- CONTROL: WITHOUT the knob BOTH machine-id files ARE copied ---------------
+## Proves each file is really shipped, so the preservation above is the exclude at work, not an
+## absent source. BOTH etc AND dbus are asserted overwritten -- a vacuous "preserved" pass would
+## otherwise hide a fixture that never shipped one of them. (Ambient make_install_exclude_list was
+## unset at the top, so this leg genuinely runs with the knob off.)
 dest_ctl="${work_dir}/dest-control"
 seed_dest "${dest_ctl}"
-(
-   cd -- "${pkg_dir}" \
-   && env CI= DESTDIR="${dest_ctl}" "${genmkfile_bin}" install
-) > "${work_dir}/install-control.log" 2>&1 || true
-check_eq 'control: without the knob /etc/machine-id IS overwritten' 'PACKAGE-MACHINE-ID' \
+rc=0; run_install "${dest_ctl}" "" || rc=$?
+check_eq 'control install exits 0'                             '0' "${rc}"
+check_eq 'control: without the knob /etc/machine-id IS overwritten'          'PACKAGE-MACHINE-ID' \
    "$(content_of "${dest_ctl}/etc/machine-id")"
+check_eq 'control: without the knob /var/lib/dbus/machine-id IS overwritten' 'PACKAGE-DBUS-ID' \
+   "$(content_of "${dest_ctl}/var/lib/dbus/machine-id")"
+
+## --- an anchored DIRECTORY excludes its whole subtree (rsync-faithful) --------
+## rsync does not descend into an excluded directory, so the mode-fix loop must skip everything
+## under it too -- otherwise it chmods a host file beneath an excluded dir. Canary for the subtree
+## matcher (an exact-only match would still touch etc/excldir/under).
+dest_dir="${work_dir}/dest-direxcl"
+mkdir --parents -- "${dest_dir}/etc/excldir"
+printf '%s\n' 'PRESERVED-UNDER' > "${dest_dir}/etc/excldir/under"
+chmod 0444 -- "${dest_dir}/etc/excldir/under"
+rc=0; run_install "${dest_dir}" '/etc/excldir' || rc=$?
+check_eq 'anchored-dir install exits 0'                        '0' "${rc}"
+check_eq 'excluded /etc/excldir/under content untouched (subtree)' 'PRESERVED-UNDER' \
+   "$(content_of "${dest_dir}/etc/excldir/under")"
+check_eq 'excluded /etc/excldir/under mode untouched (subtree)'    '444' \
+   "$(mode_of "${dest_dir}/etc/excldir/under")"
+check_eq 'non-excluded etc/othercfg still installed alongside the excluded dir' 'shipped-etc-config' \
+   "$(content_of "${dest_dir}/etc/othercfg")"
+
+## --- a pattern the simple matcher cannot represent is REJECTED loudly ---------
+## An anchored glob (bash globs cross '/', rsync's do not) would make the mode-fix loop diverge
+## from the rsync transfer, so it must fail the install rather than silently misbehave. Canary:
+## before ingestion-time validation, genmkfile accepted it and exited 0.
+dest_bad="${work_dir}/dest-bad"
+mkdir --parents -- "${dest_bad}"
+rc=0; run_install "${dest_bad}" '/etc/*.conf' || rc=$?
+if [ "${rc}" -ne 0 ]; then
+   pass "unsupported anchored-glob pattern is rejected (exit ${rc})"
+else
+   fail 'unsupported anchored-glob pattern was NOT rejected (install exited 0)'
+fi
 
 printf '%s\n' "" "${checks} check(s), ${failures} failure(s)"
 if [ "${failures}" -ne 0 ]; then

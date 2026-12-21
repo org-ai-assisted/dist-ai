@@ -37,6 +37,11 @@ export LC_ALL=C
 
 [ -n "${TMP:-}" ] || TMP=/tmp
 
+## An ambient make_install_exclude_list would be inherited by the subject (and its genmkfile stub),
+## masking a subject that passes nothing -- a false green for the machine-id canary below. Clear it;
+## only the subject's own wire-up may set it.
+unset make_install_exclude_list
+
 script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
 
 repo="${DIST_AI_REPO:-}"
@@ -153,15 +158,24 @@ e_count="$(grep --count --line-regexp --fixed-strings -- "${e}" <<< "${installed
 ## would overwrite the Qubes platform-assigned id mid-boot and strand journald's logs. The
 ## subject must pass make_install_exclude_list covering /etc/machine-id AND the dbus alias on
 ## EVERY install. Canary: before the wire-up the stub records '<unset>'.
-excluded=""
-[ ! -f "${exclude_log}" ] || excluded="$(cat -- "${exclude_log}")"
-grep --quiet -- '/etc/machine-id' <<< "${excluded}" \
-   || fail "install did not pass make_install_exclude_list covering /etc/machine-id (recorded: [${excluded}])"
-grep --quiet -- '/var/lib/dbus/machine-id' <<< "${excluded}" \
-   || fail "install did not pass make_install_exclude_list covering /var/lib/dbus/machine-id (recorded: [${excluded}])"
-## Every install leg carries it, not just one (no leg may clobber the host machine-id).
-unset_legs="$(grep --count --fixed-strings -- '<unset>' <<< "${excluded}" || true)"
-[ "${unset_legs}" -eq 0 ] || fail "${unset_legs} install leg(s) passed no make_install_exclude_list (machine-id unprotected)"
+## EVERY install leg must pass EXACTLY this list -- an unanchored substring grep would accept a
+## single mashed token ('/etc/machine-id/var/lib/dbus/machine-id') or a per-leg partial list that
+## leaves a host file unprotected, so match each recorded leg whole. One line per install leg
+## (comp_a, comp_d, comp_e); the exclude_log holds only this dispatch's legs (checked before the
+## later subject runs append to it).
+expected_excl='/etc/machine-id /var/lib/dbus/machine-id'
+excl_legs=0
+excl_bad=0
+while IFS= read -r excl_line; do
+   [ -n "${excl_line}" ] || continue
+   excl_legs=$(( excl_legs + 1 ))
+   if [ "${excl_line}" != "${expected_excl}" ]; then
+      excl_bad=$(( excl_bad + 1 ))
+      printf '%s\n' "  leg exclude list: [${excl_line}]" >&2
+   fi
+done < "${exclude_log}"
+[ "${excl_legs}" -ge 1 ] || fail 'no install leg recorded a make_install_exclude_list (recorder saw no install)'
+[ "${excl_bad}" -eq 0 ] || fail "${excl_bad}/${excl_legs} install leg(s) did not pass exactly [${expected_excl}] (machine-id unprotected)"
 
 ## ---- no args is a usage error (exit 64) -------------------------------------
 noargs_rc=0

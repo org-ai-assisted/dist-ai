@@ -36,10 +36,17 @@ fi
 
 ## helper-scripts get-kernel-param (+ its python package) from the checkout when HELPER_SCRIPTS_PATH
 ## is set, else the installed copy. Required dependency -- absence is FATAL, never a silent skip.
-[ -v HELPER_SCRIPTS_PATH ] || HELPER_SCRIPTS_PATH=""
+[ -n "${HELPER_SCRIPTS_PATH:-}" ] || HELPER_SCRIPTS_PATH=""
 hs_bin=""
 if [ -n "${HELPER_SCRIPTS_PATH}" ]; then
    hs_bin="${HELPER_SCRIPTS_PATH}/usr/bin"
+   ## An explicitly selected checkout is honored EXACTLY: if it lacks get-kernel-param, FATAL rather
+   ## than let PATH fall through to the installed /usr copy (which would silently test the wrong
+   ## subject -- the absent-checkout fail-closed contract).
+   if [ ! -x "${hs_bin}/get-kernel-param" ]; then
+      printf '%s\n' "FATAL: HELPER_SCRIPTS_PATH set but '${hs_bin}/get-kernel-param' is not executable" >&2
+      exit 1
+   fi
    ## The CLI does `from kernel_cmdline... import` -- make the checkout's package importable.
    export PYTHONPATH="${HELPER_SCRIPTS_PATH}/usr/lib/python3/dist-packages${PYTHONPATH:+:${PYTHONPATH}}"
 fi
@@ -125,6 +132,10 @@ mkdir --parents -- "${systemd_runtime_dir}"
       etc_machine_id_modify
 )
 check 'canary: live + cmdline id -> platform id kept' "${plat_id}" "$(cat "${machine_id_file}")"
+## The platform-id skip is STICKY: it writes the do_once marker so a later run that cannot read the
+## cmdline (get-kernel-param briefly absent) cannot revisit and clobber it. RED before the marker write.
+check 'platform-id skip writes the do_once marker (sticky)' 'yes' \
+   "$([ -e "${do_once_dir}/etc_machine_id_modify_version_1" ] && printf '%s' yes || printf '%s' no)"
 
 ## 2. No platform id (live, not-a-chroot, cmdline lacks it) -> static id imposed.
 setup_case
@@ -193,6 +204,21 @@ touch -- "${do_once_dir}/etc_machine_id_modify_version_1"
       etc_machine_id_modify
 )
 check 'do_once marker present -> file untouched' "cafecafecafecafecafecafecafecafe" "$(cat "${machine_id_file}")"
+
+## 7. Malformed cmdline id (not 32 lowercase hex) -> static id imposed: systemd would reject it and
+##    fall back to /etc/machine-id too, so the guard must NOT treat it as platform-assigned. RED on
+##    the pre-validation preinst (it skipped on any non-empty, non-sentinel value).
+setup_case
+printf '%s' "00000000000000000000000000000000" > "${machine_id_file}"
+printf '%s\n' "BOOT_IMAGE=/vmlinuz systemd.machine_id=deadbeef ro" > "${kernel_cmdline_file}"
+mkdir --parents -- "${systemd_runtime_dir}"
+(
+   PATH="${normal_path}" TEST_ISCHROOT_RC=1 \
+      machine_id_file="${machine_id_file}" do_once_dir="${do_once_dir}" \
+      kernel_cmdline_file="${kernel_cmdline_file}" systemd_runtime_dir="${systemd_runtime_dir}" \
+      etc_machine_id_modify
+)
+check 'malformed cmdline id -> static id imposed' "${static_id}" "$(cat "${machine_id_file}")"
 
 printf '%s\n' "" "$(basename -- "$0"): ${pass} pass, ${fail} fail"
 [ "${fail}" -eq 0 ] || exit 1
