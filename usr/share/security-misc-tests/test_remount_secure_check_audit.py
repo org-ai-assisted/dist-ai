@@ -26,9 +26,9 @@ mountpoint(1), so it needs no directory traversal. findmnt's exit status is
 BINARY (0 = printed a match, 1 = ANY error INCLUDING a plain no-match;
 findmnt(8) EXIT STATUS), so it cannot separate "not a mount" from a read error
 -- the OUTPUT, not the exit code, is authoritative:
-- non-empty output -> the path IS a mount; compare its options (topmost row).
-- empty output     -> absent OR not a mount -> nothing to audit -> N/A,
-                      regardless of the rc-1 no-match exit findmnt returns.
+- non-empty output        -> the path IS a mount; compare options (topmost row).
+- empty output, rc 0 or 1 -> absent OR not a mount -> nothing to audit -> N/A.
+- rc >= 2 (findmnt/tail missing or crashed) -> audit BROKEN -> fail CLOSED.
 
 CANARY: a non-compliant option set MUST make --check go red (exit 1 plus a
 DEVIATION line). Covered so a weakened audit cannot pass:
@@ -44,6 +44,9 @@ DEVIATION line). Covered so a weakened audit cannot pass:
 - PRESENT mount under an UNTRAVERSABLE parent -> still audited via mountinfo, NOT
   a false N/A. Guards the fail-OPEN regression: a non-root --check of /boot/efi
   (under this package's own 0700 /boot) must not silently pass a bad mount.
+- findmnt FAILURE TO RUN (rc >= 2: missing / not-executable / crash) -> fail
+  CLOSED (deviation + nonzero exit), never a silent all-N/A pass. Guards against
+  a '|| true' that swallows the rc and turns a broken audit into a clean exit.
 
 NOT audited here: mount propagation. The rework removed remount-secure's
 propagation handling by design (so disabling directory polyinstantiation stays
@@ -246,6 +249,18 @@ class RemountSecureCheckAuditTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("N/A:", result.stdout)
         self.assertNotIn("DEVIATION:", result.stdout)
+
+    def test_findmnt_exec_failure_fails_closed(self) -> None:
+        ## A findmnt (or tail) that cannot RUN (missing / not-executable = 127/126,
+        ## or a crash/signal > 128) returns rc >= 2 -- distinct from findmnt's rc-1
+        ## no-match -- so the audit must fail CLOSED, never pass every mount as a
+        ## silent N/A. CANARY against a fail-OPEN '|| true' that swallows the rc.
+        result = self._run_check([], findmnt_rc=127)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertTrue(
+            any("error running findmnt" in ln
+                for ln in self._deviation_lines(result.stdout)),
+            result.stdout)
 
     def test_present_untraversable_mount_is_audited_not_na(self) -> None:
         ## Fail-OPEN regression (rework): a PRESENT but non-compliant mount whose
