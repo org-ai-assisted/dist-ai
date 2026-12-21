@@ -3287,11 +3287,13 @@ def _case_has_option_pattern(case_clause):
     ('--force'|"--help"), a mixed literal ('--out='*), or a multi-'Lit' glob
     (shfmt splits '-[a-z]' into parts) -- while still declining a real expansion,
     so a quoted option arm reads as the option it is (same resolution command_name
-    uses)."""
+    uses). A bare '-' is NOT an option -- it is the POSIX stdin operand, so
+    'case "$f" in -)' is a file loop, not an option parser (same 'text != "-"'
+    carve-out the bash_ast option-word checks make)."""
     for item in case_clause.get("Items") or []:
         for pattern in item.get("Patterns") or []:
             lit = bash_ast.word_string(pattern)
-            if lit is not None and lit.startswith("-"):
+            if lit is not None and lit.startswith("-") and lit != "-":
                 return True
     return False
 

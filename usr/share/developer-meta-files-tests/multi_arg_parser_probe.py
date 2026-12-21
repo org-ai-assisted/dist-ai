@@ -68,16 +68,15 @@ def _offender_lines(source):
     return sorted(lines)
 
 
-def _is_shell(path):
+def _is_shell(path, source):
     """A shell file by the gate's own classification: a shell extension, or a
-    shell shebang on the first line. Reuses context's constants (single source)."""
+    shell shebang on the first line. SOURCE is the already-decoded file text (read
+    once via FileContext, the gate's single reader) -- this never opens the file,
+    so it cannot block on a FIFO or diverge on newline handling."""
     if path.endswith(context.SHELL_EXTS):
         return True
-    try:
-        with open(path, encoding="utf-8", errors="replace") as handle:
-            return bool(context.SHELL_SHEBANG_RE.match(handle.readline()))
-    except OSError:
-        return False
+    first_line = source.split("\n", 1)[0] if source else ""
+    return bool(context.SHELL_SHEBANG_RE.match(first_line))
 
 
 ## ----------------------------------------------------------------------------
@@ -314,6 +313,20 @@ for spec in "$@"; do
 done
 ''', 0)
 
+    ## A bare '-' case arm is the POSIX stdin operand, not an option, so a plain
+    ## 'for file in "$@"; do case "$file" in -) ...' is a file loop, not a second
+    ## parser. word_string resolves '-' to "-", so the arm must be excluded by the
+    ## 'lit != "-"' carve-out (else a phantom second parser).
+    _check("bare-dash stdin operand is not an option", r'''#!/bin/bash
+while [ "$#" -gt 0 ]; do
+  case "$1" in --opt) opt=1; shift ;; *) break ;; esac
+  shift
+done
+for file in "$@"; do
+  case "$file" in -) cat ;; esac
+done
+''', 0)
+
     ## A bash 'select' menu (ForClause with Select=true) reads a choice from stdin,
     ## it does not parse argv, so it is NOT a second parser beside the while drain.
     _check("select menu is not an arg parser", r'''#!/bin/bash
@@ -359,13 +372,20 @@ def _run_sweep(paths):
     offenders = 0
     scanned = 0
     for path in bash_ast.walk_files(paths):
-        if not _is_shell(path):
+        ## Read through FileContext.from_disk -- the gate's own reader -- so the
+        ## sweep sees EXACTLY the bytes the gate gates: it skips a symlink / a
+        ## non-regular file (a FIFO is never opened here, so it can never block),
+        ## and reads bytes then decodes (no universal-newline CR->LF rewrite that
+        ## would shift line numbers). None = not a readable regular file; a ctx
+        ## with source None = not valid UTF-8 (the gate's byte floor owns that).
+        ctx = context.FileContext.from_disk(path)
+        if ctx is None:
             continue
-        try:
-            with open(path, encoding="utf-8", errors="replace") as handle:
-                source = handle.read()
-        except OSError as error:
-            print("SKIP (unreadable): %s (%s)" % (path, error))
+        source = ctx.source
+        if source is None:
+            print("SKIP (not valid UTF-8): %s" % path)
+            continue
+        if not _is_shell(path, source):
             continue
         scanned += 1
         try:

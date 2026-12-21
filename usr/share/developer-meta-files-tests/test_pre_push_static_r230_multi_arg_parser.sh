@@ -131,6 +131,60 @@ else
    fail=1
 fi
 
+## --- (1c) sweep robustness: a FIFO argument must NOT hang the sweep ---
+## The probe reads via FileContext.from_disk, which skips a non-regular file, so a
+## FIFO is never open()ed (an open() on a FIFO blocks forever). Pass one alongside
+## a real flagged file under a timeout: the sweep must finish and still report the
+## file. 'has mkfifo' is assumed (coreutils); its absence is an env bug, not a skip.
+fifo="${test_dir}/pipe.sh"
+mkfifo -- "${fifo}"
+fifo_rc=0
+fifo_out="$(timeout --kill-after=5 10 "${PROBE}" "${fifo}" "${flagged}" 2>&1)" || fifo_rc="$?"
+if [ "${fifo_rc}" -eq 124 ]; then
+   printf '%s\n' "FAIL: probe sweep HUNG on a FIFO argument (no regular-file guard)"
+   fail=1
+elif grep --fixed-strings -- "flagged.sh:7: R-230" <<< "${fifo_out}" >/dev/null; then
+   printf '%s\n' "PASS: probe sweep skips a FIFO without hanging"
+else
+   printf '%s\n' "FAIL: probe sweep did not report the real file past the FIFO"
+   printf '%s\n' "${fifo_out}" | tail -3
+   fail=1
+fi
+
+## --- (1c) reader parity: a bare CR must not be newline-translated ---
+## A bare CR (0x0d, no LF) after a '#' must be read as BYTES, not universal-newline
+## translated to a line break (which would split 'shift' onto its own line and make
+## the 'while' look like a drain). Probe and gate must AGREE on this file, whatever
+## shfmt makes of the CR -- the two readers must not diverge. Built from a QUOTED
+## heredoc (so the '$@' etc. stay literal file text), with an '@CR@' marker swapped
+## for one real CR byte -- no literal CR in this tracked source (ASCII-only).
+crfile="${test_dir}/cr.sh"
+cr_marker=""
+read -r -d '' cr_marker <<'SUBJECT' || true
+#!/bin/bash
+for arg in "$@"; do
+  case "${arg}" in --force) force=1 ;; esac
+done
+while [ "$#" -gt 0 ]; do
+  case "$1" in --out) out="$2" ;; *) break ;; esac
+  true # note@CR@shift
+done
+SUBJECT
+cr_byte=$'\r'
+printf '%s' "${cr_marker//@CR@/${cr_byte}}" > "${crfile}"
+cr_probe="$("${PROBE}" "${crfile}" 2>&1)" || true
+cr_gate="$("${GATE}" --check "${crfile}" 2>&1)" || true
+cr_probe_flag=0
+cr_gate_flag=0
+if grep --fixed-strings -- "cr.sh:" <<< "${cr_probe}" >/dev/null; then cr_probe_flag=1; fi
+if grep --fixed-strings -- "R-230" <<< "${cr_gate}" >/dev/null; then cr_gate_flag=1; fi
+if [ "${cr_probe_flag}" -eq "${cr_gate_flag}" ]; then
+   printf '%s\n' "PASS: probe and gate agree on the bare-CR file (reader parity)"
+else
+   printf '%s\n' "FAIL: probe/gate disagree on the bare-CR file (newline-translation drift)"
+   fail=1
+fi
+
 ## --- (2) the gate FLAGS the same file end to end ---
 gate_out="$("${GATE}" --check "${flagged}" 2>&1)" || true
 if grep --fixed-strings -- "FAIL R-230" <<< "${gate_out}" >/dev/null; then
