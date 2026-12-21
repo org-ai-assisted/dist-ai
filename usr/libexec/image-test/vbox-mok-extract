@@ -215,6 +215,12 @@ main() {
    ## be OWNED by the caller -- a caller can read only a disk IT owns, never a root-owned/other-user
    ## one. disk_real is a caller-accessible path (resolved as the caller), so naming it in a message
    ## discloses nothing across the boundary.
+   ## INTEGRITY of this as-caller gate relies on kernel.yama.ptrace_scope>=1: the realpath/test/stat
+   ## probes run in setpriv children root spawns, so under scope=0 a same-UID peer could ptrace- or
+   ## pidfd-forge their stdout+exit and defeat the ownership check. scope>=1 blocks attaching a
+   ## non-descendant; Kicksecure security-misc sets 3 and the Debian default is 1, so scope=0 is out of
+   ## the deployment model -- the read path trusts the same property. run_as_caller_capped closes only
+   ## the scope=0 AVAILABILITY gap (hang/OOM), not this integrity one.
    local disk_real disk_owner_uid
    disk_real="$(run_as_caller_capped realpath -- "${disk}" 2>/dev/null)" \
       || die "request disk path does not resolve (or is unreadable as the caller)" 2
