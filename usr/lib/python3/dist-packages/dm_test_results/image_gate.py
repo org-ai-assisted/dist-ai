@@ -40,26 +40,51 @@ from PIL import Image
 IMAGE_EXTS = (".png", ".webp")
 
 
-@contextlib.contextmanager
-def open_image(path):
-    """Open PATH as a PIL image, hardened against a hostile entry in an ACCOUNT-OWNED shot dir.
-
-    The screenshot gates read that dir AS ROOT, so an account can plant a non-regular entry named
-    NN-*.png. Three guards, all on the OPENED fd -- never a pre-open stat the account can race:
+def open_checked_fd(path):
+    """Open PATH read-only, hardened against a hostile entry in an ACCOUNT-OWNED shot dir, and
+    return the fd (the CALLER owns and closes it). The shared hostile-entry guard behind open_image
+    (PIL) and open_regular_fd (the OCR path). Three guards, all on the OPENED fd -- never a pre-open
+    stat the account can race:
       - O_NONBLOCK: a FIFO returns a fd at once instead of blocking the root reader forever (a
         local DoS that stalls the orchestrator holding its locks).
       - O_NOFOLLOW: a symlink entry is NOT followed, so a symlink to a device (/dev/watchdog, a
-        PTY, ...) cannot run its open() side effects as root before the type check. An account
-        cannot mknod a real device node (needs CAP_MKNOD), so a symlink is the only device vector.
-      - fstat(S_ISREG): reject FIFO/socket/device/dir; only a regular file reaches PIL.
-    A context manager so the fd is ALWAYS closed -- Image.open on a passed fileobj is non-owning,
-    so a plain return would leak one fd per frame across the many a gate scans. Lazy decode (not
-    read-all) keeps memory bounded and preserves PIL's decompression-bomb guard."""
+        PTY, ...) cannot run its open() side effects as root before the type check, and a symlink
+        to a root-only file's bytes is never read. An account cannot mknod a real device node
+        (needs CAP_MKNOD), so a symlink is the only device vector.
+      - fstat(S_ISREG): reject FIFO/socket/device/dir; only a regular file is handed back."""
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
     try:
         mode = os.fstat(fd).st_mode
         if not stat.S_ISREG(mode):
             raise OSError("not a regular file (st_mode %#o)" % mode)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+@contextlib.contextmanager
+def open_regular_fd(path):
+    """Yield a validated read-only fd for PATH (see open_checked_fd), closing it on exit. For a
+    consumer that needs a FILE DESCRIPTOR rather than a PIL image -- e.g. handing tesseract
+    /proc/self/fd/N so it reads the VALIDATED inode and never re-resolves (and re-follows) the
+    account-controlled path, closing the symlink/FIFO read TOCTOU the plain path would leave open."""
+    fd = open_checked_fd(path)
+    try:
+        yield fd
+    finally:
+        os.close(fd)
+
+
+@contextlib.contextmanager
+def open_image(path):
+    """Open PATH as a PIL image, hardened against a hostile entry in an ACCOUNT-OWNED shot dir
+    (see open_checked_fd for the guards). A context manager so the fd is ALWAYS closed -- Image.open
+    on a passed fileobj is non-owning, so a plain return would leak one fd per frame across the many
+    a gate scans. Lazy decode (not read-all) keeps memory bounded and preserves PIL's
+    decompression-bomb guard."""
+    fd = open_checked_fd(path)
+    try:
         handle = os.fdopen(fd, "rb")
     except BaseException:
         os.close(fd)

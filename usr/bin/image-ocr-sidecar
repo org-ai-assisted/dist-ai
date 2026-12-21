@@ -27,6 +27,7 @@ Exit: 0 every readable image got a sidecar; 1 usage; 2 NO image could be process
 
 import argparse
 import os
+import stat
 import subprocess
 import sys
 
@@ -67,7 +68,20 @@ def main(argv):
             continue
         sidecar = path + args.suffix
         try:
-            with open(sidecar, "w", encoding="utf-8") as handle:
+            ## Harden the root write into the ACCOUNT-OWNED shot dir: O_NOFOLLOW refuses a planted
+            ## <image>.ocr.txt symlink (so root cannot be redirected to clobber a root-only file --
+            ## the LPE), O_NONBLOCK + S_ISREG refuse a planted FIFO/device (no hang, no side effects).
+            ## O_TRUNC still overwrites a plain existing sidecar, so a legitimate re-run is unchanged.
+            flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_NONBLOCK
+            fd = os.open(sidecar, flags, 0o644)
+            try:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    raise OSError("sidecar exists and is not a regular file")
+                handle = os.fdopen(fd, "w", encoding="utf-8")
+            except BaseException:
+                os.close(fd)
+                raise
+            with handle:
                 handle.write(text)
         except OSError as exc:
             sys.stderr.write("image-ocr-sidecar: cannot write %s -- %s\n" % (sidecar, exc))

@@ -12,7 +12,23 @@ The text therefore carries OCR glyph noise and is version-tied -- so content ASS
 EXPECTED TOKENS (normalized, case-insensitive) rather than exact text, which tolerates that
 noise and minor UI/OCR drift. No numpy (same leaf-module contract as imaging.py / image_gate.py)."""
 
+import os
 import subprocess
+
+from dm_test_results.image_gate import open_regular_fd
+
+
+def _run_tesseract(path, extra):
+    """Run tesseract on PATH read through a VALIDATED fd (open_regular_fd): O_NOFOLLOW/O_NONBLOCK/
+    S_ISREG reject a symlink, FIFO or device an account planted in the ROOT-read shot dir, and
+    tesseract reads /proc/self/fd/N -- the validated inode -- so it never re-follows the path (no
+    read TOCTOU). Returns the completed process (stdout captured as BYTES; see ocr_text for the
+    decode rationale). Raises on a tesseract/OS failure so the caller decides whether it is fatal."""
+    with open_regular_fd(path) as fd:
+        return subprocess.run(
+            ["tesseract", "/proc/self/fd/%d" % fd, "stdout", *extra],
+            capture_output=True, check=True, pass_fds=(fd,),
+        )
 
 
 def tesseract_words(path, psm=6):
@@ -23,10 +39,7 @@ def tesseract_words(path, psm=6):
     ## Capture as BYTES (no text=True): tesseract's stderr can carry non-UTF-8 warning bytes, and
     ## text=True would strict-decode stderr too and crash the read. Decode only stdout, with
     ## 'replace' so a stray bad byte in the recognized text degrades to U+FFFD, never an exception.
-    proc = subprocess.run(
-        ["tesseract", path, "stdout", "--psm", str(psm), "tsv"],
-        capture_output=True, check=True,
-    )
+    proc = _run_tesseract(path, ["--psm", str(psm), "tsv"])
     lines = proc.stdout.decode("utf-8", "replace").splitlines()
     if not lines:
         return []
@@ -60,10 +73,7 @@ def ocr_text(path, psm=6):
     tesseract's stderr can carry non-UTF-8 warning bytes, and text=True would strict-decode stderr
     too and crash. Decode only stdout, with 'replace', so a stray bad byte degrades to U+FFFD and
     the recognized text is never lost to an exception."""
-    proc = subprocess.run(
-        ["tesseract", path, "stdout", "--psm", str(psm)],
-        capture_output=True, check=True,
-    )
+    proc = _run_tesseract(path, ["--psm", str(psm)])
     return proc.stdout.decode("utf-8", "replace")
 
 
