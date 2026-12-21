@@ -182,6 +182,12 @@ fi
 ## --ignore-case` matches every lowercase `sleep` system-wide, reopening the cross-session GUI-kill
 ## trap. ${pattern,,} under LC_ALL=C mirrors pgrep's ASCII fold; safe_proc_is_generic trims
 ## whitespace, so a trailing-space variant (`SLEEP `) folds + trims to the denylist key too.
+## SCOPE: this denylist is an ACCIDENT backstop for a bare generic NAME, not a regex analyzer. A
+## crafted pattern whose REGEX matches a generic process without BEING a denylist key (e.g. `\Sleep`
+## -- `\S` matches any non-space, so it hits `sleep`) is NOT refused. This holds WITHOUT
+## --ignore-case too (`\Sleep` matches case-sensitively), so it is PRE-EXISTING, not introduced by
+## the fold. Catching it would mean reasoning about regex semantics (a parser we do not build); a
+## cooperative session does not craft such a pattern by accident, so it is out of scope.
 generic_check="${pattern}"
 if [ "${ignore_case}" = 'true' ]; then
    generic_check="${pattern,,}"
