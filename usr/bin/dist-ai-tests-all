@@ -1824,6 +1824,14 @@ effective_timeout() {
          ## guest. 1200s clears it with margin while still catching a genuinely wedged sim.
          floor=1200
          ;;
+      whonix-firewall-leaktest-tests)
+         ## 29 netns leak cases, each building a namespace + driving the anon-leak-test
+         ## injector + capturing packets; the full battery measured ~1319s on a contended
+         ## OVH guest, far past the 600s integration cap (killed mid-run before this floor).
+         ## 1800s clears it with margin while still catching a wedge; tighten against a
+         ## clean (uncontended) OVH run, or shard the suite rather than raising further.
+         floor=1800
+         ;;
    esac
    case "${tmo}" in
       *[!0-9]*)
@@ -1879,12 +1887,37 @@ run_suite() {
    ## writes it, so this is incremental-safe (absent file == no rows).
    wire_env+=( "DAI_CASE_TIMES=${log_dir}/dist-ai-tests-all.${suite}.casetimes" )
    local rc=0 suite_t0="${SECONDS}"
+   local suite_log="${log_dir}/dist-ai-tests-all.${suite}.log"
+   ## Announce the suite BEFORE it runs, naming its live-log path. Its output is
+   ## captured to that file (clean summary), so without this a long suite emits
+   ## nothing until it ends -- a watcher cannot tail it or tell it from a hang.
+   emit "$( printf '%-38s %-12s RUNNING   (timeout %ss) log=%s' "${suite}" "[${category}]" "${tmo}" "${suite_log}" )"
    ## --kill-after: a suite that blocks SIGTERM would otherwise never yield the
    ## 124 TIMEOUT verdict and the whole run would wedge with no verdict at all.
    ## --unset first so an ambient DIST_AI_SKIP_AUTHORIZED from the parent environment
    ## cannot authorize a skip; only our own wire_env (set above per skip_is_fatal) may.
+   ## Captured but BACKGROUNDED, with a heartbeat subshell emitting progress every
+   ## DIST_AI_HEARTBEAT seconds: a slow captured suite is then distinguishable from a
+   ## wedged one, AND emit()'s --progress file keeps growing so a durable-run stall
+   ## detector does not false-alarm. `wait` returns the instant the suite exits, so a
+   ## fast suite pays no heartbeat latency (its heartbeat never fires).
    timeout --kill-after=30s "${tmo}" env --unset=DIST_AI_SKIP_AUTHORIZED "${wire_env[@]}" "${entry}" "${wire_args[@]}" \
-      >"${log_dir}/dist-ai-tests-all.${suite}.log" 2>&1 || rc=$?  ## style-ok: lpe-symlink-follow -- test orchestrator run by the operator; writes its own progress/scratch files; no non-root trigger
+      >"${suite_log}" 2>&1 &  ## style-ok: lpe-symlink-follow -- test orchestrator run by the operator; writes its own progress/scratch files; no non-root trigger
+   local suite_pid="$!" hb_every="${DIST_AI_HEARTBEAT:-60}"
+   ## Heartbeat subshell: loops until the MAIN shell kills it right after the suite's
+   ## wait returns. No kill -0 liveness probe (a zombie reads alive) -- the suite pid is
+   ## reaped only by that wait, and a stray heartbeat racing suite-exit is harmless.
+   (
+      while :; do
+         sleep "${hb_every}"
+         hb_lines="$( wc -l < "${suite_log}" 2>/dev/null || printf '0' )"
+         emit "$( printf '%-38s %-12s ...running %4ds, %s log line(s)' "${suite}" "[${category}]" "$(( SECONDS - suite_t0 ))" "${hb_lines//[[:space:]]/}" )"
+      done
+   ) &
+   local hb_pid="$!"
+   wait "${suite_pid}" || rc=$?
+   kill "${hb_pid}" 2>/dev/null || true
+   wait "${hb_pid}" 2>/dev/null || true
    local suite_elapsed=$(( SECONDS - suite_t0 ))
    suite_elapsed_map["${suite}"]="${suite_elapsed}"
    local verdict log_line
