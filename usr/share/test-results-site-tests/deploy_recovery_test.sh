@@ -16,6 +16,10 @@
 ## CANARY: the second run must report "no results changes" (it exercises the recovery branch, not
 ## the ordinary commit+publish path) AND still invoke site-deploy. The pre-fix driver skipped the
 ## publish when the remote tip could not be read -> stranded -> this fails on old code.
+##
+## CANARY 2: run 1 must leave the Pages worktree CLEAN. The driver commits via a PRIVATE index; a
+## driver that never reconciles the shared .git/index leaves the whole generated tree reading as
+## phantom uncommitted changes forever -> non-empty `git status` after run 1 -> fails on old code.
 
 set -o errexit
 set -o nounset
@@ -130,6 +134,9 @@ run_driver() {
 ## Run 1: generator writes automated-test-results/index.html -> a change -> commit + publish.
 ## HEAD now carries the generated commit; origin is still empty (site-deploy is a stub, no push).
 out1="$(run_driver)"
+## Capture status straight after run 1 (before run 2 regenerates): the private-index commit must
+## have reconciled the shared index, so a clean repo reports nothing.
+clean_after_run1="$(git -C "${pages}" status --porcelain)"
 safe-rm --force -- "${site_marker}"
 
 ## Run 2: identical generate (pinned epoch) -> NO change -> the no-change branch. Origin is empty,
@@ -146,6 +153,14 @@ if [ -e "${path_tripwire}" ]; then
 else
    printf '%s\n' "PASS: driver did NOT fall through to a PATH site-deploy (sibling-resolved)"
    pass=$((pass + 1))
+fi
+if [ -z "${clean_after_run1}" ]; then
+   printf '%s\n' "PASS: run 1 left the Pages worktree clean (shared index reconciled, no phantom dirt)"
+   pass=$((pass + 1))
+else
+   printf '%s\n' "FAIL: run 1 left the Pages worktree DIRTY (stale shared index -- phantom uncommitted changes)" \
+      "  git status --porcelain:" "${clean_after_run1}" >&2
+   fail=$((fail + 1))
 fi
 
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"

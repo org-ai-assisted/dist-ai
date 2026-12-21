@@ -246,6 +246,16 @@ else
       || die "commit failed"
 fi
 
+## Reconcile the repo's DEFAULT index to HEAD for the generated subtree. The commit above ran
+## through a PRIVATE index (so it can never sweep a sibling session's staged ROOT-file edits),
+## which leaves the shared .git/index STALE: `git status` would otherwise report the whole
+## generated tree as PHANTOM uncommitted changes indefinitely -- masking real uncommitted work and
+## making git-find-uncommitted read this repo as perpetually dirty. Scope = automated-test-results
+## only (the subtree this driver OWNS; nobody hand-stages generated output), so a concurrent
+## session's staged root files are untouched. The worktree already matches HEAD here (the commit
+## was built from it), so this index-only refresh leaves a CLEAN status.
+git reset --quiet HEAD -- automated-test-results
+
 ## Publish whenever the local branch is AHEAD of the published tip. This covers BOTH a fresh
 ## commit just made above AND a prior run that committed but whose push failed, leaving a
 ## stranded, unpushed backlog -- the exact wedge this recovers. Keyed off the real remote tip so
