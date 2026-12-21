@@ -171,6 +171,14 @@ def input_send_event_command(events):
     return {'execute': 'input-send-event', 'arguments': {'events': events}}
 
 
+def device_del_command(dev_id):
+    """QMP device_del command dict hot-unplugging the qdev with id DEV_ID (e.g. the boot disk,
+    to exercise emerg-shutdown's device-removal trigger). Pure/unit-testable; sent by _monitor.
+    device_del only REQUESTS the unplug -- QEMU completes it asynchronously and emits
+    DEVICE_DELETED -- which is exactly the hot-unplug a guest's udev / emerg-shutdown observes."""
+    return {'execute': 'device_del', 'arguments': {'id': dev_id}}
+
+
 PNG_SIG = b'\x89PNG\r\n\x1a\n'
 
 
@@ -300,6 +308,19 @@ def _qmp(dom, events):
     return reply
 
 
+def _device_del(dom, dev_id):
+    """Issue a QMP device_del and FAIL LOUDLY on a QMP-level {"error": ...} reply (e.g. an
+    unknown device id), so a mistargeted unplug never silently no-ops the trigger it is meant to
+    exercise -- the device-removal analogue of _qmp's loud failure on a missing input device. A
+    transport failure surfaces as _monitor's RuntimeError (propagated, like _qmp/poweroff)."""
+    reply = _monitor(dom, device_del_command(dev_id))
+    error = reply.get('error') if isinstance(reply, dict) else None
+    if error:
+        desc = error.get('desc', error) if isinstance(error, dict) else error
+        raise RuntimeError('QMP device_del failed: %s' % (desc,))
+    return reply
+
+
 def _screenshot_bytes(dom):
     """Raw screenshot bytes of DOM's screen 0 via the libvirt stream API (domain.screenshot);
     no temp file, no virsh. The format is the hypervisor's choice -- modern libvirt/qemu emits
@@ -403,6 +424,10 @@ def _build_parser():
                                 '(e.g. "chord ctrl alt f2" to switch virtual terminal)')
     chord.add_argument('keys', nargs='+', metavar='KEY')
     sub.add_parser('poweroff', help='power off the running domain (hard, like virsh destroy)')
+    devdel = sub.add_parser('device-del',
+                            help='hot-unplug a qdev by id via QMP device_del (e.g. the boot '
+                                 'disk, to trigger emerg-shutdown device-removal)')
+    devdel.add_argument('id', metavar='DEVICE_ID')
     return parser
 
 
@@ -494,6 +519,9 @@ def _dispatch(args):
     elif args.cmd == 'poweroff':
         dom.destroy()
         print('poweroff: ok')
+    elif args.cmd == 'device-del':
+        _device_del(dom, args.id)
+        print('device-del: %s' % (args.id,))
     return 0
 
 

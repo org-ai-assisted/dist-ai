@@ -235,6 +235,11 @@ def test_input_send_event_command():
     assert command['arguments']['events'][0]['type'] == 'abs'
 
 
+def test_device_del_command():
+    assert KC.device_del_command('sata0-0-0') == {
+        'execute': 'device_del', 'arguments': {'id': 'sata0-0-0'}}
+
+
 # --- PPM parsing (screenshot output) ----------------------------------------------------------
 def _ppm(width, height, fill=b'\x11\x22\x33'):
     return b'P6\n%d %d\n255\n' % (width, height) + fill * (width * height)
@@ -349,6 +354,24 @@ def test_main_poweroff_calls_destroy(monkeypatch, capsys):
     KC.main(['dom', 'poweroff'])
     assert dom.destroyed is True
     assert 'poweroff: ok' in capsys.readouterr().out
+
+
+def test_main_device_del_sends_qmp(monkeypatch, capsys):
+    dom = _FakeDom()
+    _install_dom(monkeypatch, dom)
+    rc = KC.main(['dom', 'device-del', 'sata0-0-0'])
+    assert rc == 0
+    assert dom.commands == [{'execute': 'device_del', 'arguments': {'id': 'sata0-0-0'}}]
+    assert 'device-del: sata0-0-0' in capsys.readouterr().out
+
+
+def test_main_device_del_raises_loudly_on_qmp_error(monkeypatch):
+    ## an unknown device id comes back as a QMP {"error": ...} reply (not a transport raise);
+    ## it must FAIL LOUDLY, never silently no-op the unplug trigger it is meant to exercise.
+    dom = _FakeDom(reply=json.dumps({'error': {'desc': "Device 'nope' not found"}}))
+    _install_dom(monkeypatch, dom)
+    with pytest.raises(RuntimeError, match='device_del failed'):
+        KC.main(['dom', 'device-del', 'nope'])
 
 
 def test_main_key_taps_named_keys(monkeypatch):
