@@ -189,31 +189,47 @@ virsh_session() {
 ## `grep ... || die` would FALSE-ABORT when /etc/privleap/conf.d is missing (a privleap install may
 ## ship only /usr/lib/.../conf.d). Pass only the dirs that EXIST; no dir at all -> not installed.
 privleap_action_installed() {
-   local action="$1" d dirs=()
+   local action="$1" d f base_dir confs=() dirs=()
+   ## LC_ALL=C: the config_re bracket ranges below must be ASCII -- under a UTF-8 locale glibc [A-Za-z0-9]
+   ## also matches Unicode letters/digits, a fail-OPEN that would accept a name privleapd's ASCII regex rejects.
+   local LC_ALL=C
    ## privleapd's full search order (config_dir_list): /usr/lib, /etc, AND /usr/local/etc.
    ## PRIVLEAP_CONF_BASE (empty in production -> absolute paths, byte-identical) lets a test point the
    ## search at a fixture tree without writing to system dirs.
-   local base="${PRIVLEAP_CONF_BASE:-}"
-   for d in "${base}/usr/lib/privleap/conf.d" "${base}/etc/privleap/conf.d" "${base}/usr/local/etc/privleap/conf.d"; do
+   base_dir="${PRIVLEAP_CONF_BASE:-}"
+   for d in "${base_dir}/usr/lib/privleap/conf.d" "${base_dir}/etc/privleap/conf.d" "${base_dir}/usr/local/etc/privleap/conf.d"; do
       [ -d "${d}" ] && dirs+=("${d}")
    done
    [ "${#dirs[@]}" -gt 0 ] || return 1
-   ## Match privleapd EXACTLY: it loads only TOP-LEVEL *.conf per conf.d and FOLLOWS symlinks
-   ## (config_file.is_file()). `grep --recursive` diverges BOTH ways -- it SKIPS a symlinked .conf
-   ## privleapd DOES load (false negative) and DESCENDS into subdirs / reads *.conf.disabled privleapd
-   ## IGNORES (false positive). Collect the top-level *.conf set (nullglob, in a subshell so the shell's
-   ## global glob state is untouched) and grep over explicit file args, which follow symlinks (unlike -r).
-   local confs=()
-   mapfile -t confs < <(
-      shopt -s nullglob
-      for d in "${dirs[@]}"; do
-         printf '%s\n' "${d}"/*.conf
+   ## Reproduce privleapd's config-file SELECTION exactly -- it loads a conf.d entry only when ALL hold:
+   ##  - TOP-LEVEL *.conf (no recursion; *.conf.disabled ignored) -- grep --recursive diverged both ways.
+   ##  - config_file.is_file(): a REGULAR file (or a symlink TO one). `[ -f ]` matches exactly that; it
+   ##    excludes a FIFO/dir/device (grep would BLOCK forever opening an unopened FIFO) and a dangling symlink.
+   ##  - validate_id(CONFIG_FILE): the basename matches [-A-Za-z0-9_]+\.conf -- so a name with an extra dot
+   ##    or space (e.g. foo.bak.conf) that privleapd will NOT load is not matched here either.
+   ## Collect IN-SHELL, never printf|mapfile: that pipe injects an empty element for a zero-match dir
+   ## (defeating the count guard, passing "" to grep -> exit 2) and splits a newline-bearing path into
+   ## bogus operands incl a lone "-" (grep then blocks reading stdin). Save+restore nullglob so the
+   ## shell's global glob state is untouched.
+   local config_re='^[-A-Za-z0-9_]+\.conf$' had_nullglob
+   ## `shopt -p nullglob` EXITS 1 when nullglob is unset (the usual state); `|| true` keeps that from
+   ## aborting under a caller's errexit. Its stdout (the restore command) is unaffected.
+   had_nullglob="$(shopt -p nullglob || true)"
+   shopt -s nullglob
+   for d in "${dirs[@]}"; do
+      for f in "${d}"/*.conf; do
+         [ -f "${f}" ] || continue
+         [[ "${f##*/}" =~ ${config_re} ]] || continue
+         confs+=("${f}")
       done
-   )
+   done
+   eval "${had_nullglob}"
    [ "${#confs[@]}" -gt 0 ] || return 1
    ## --quiet (not -l): exits 0 on the FIRST match and stops, so a later root-only (0600 root:root) file
    ## this unprivileged runner cannot read never triggers an EACCES exit-2 misread as "action absent".
    ## A genuine no-match still returns non-zero -- our action ships world-readable in /usr/lib/privleap/conf.d.
+   ## NOT reproduced: privleapd's privileged owner/mode security check -- an unprivileged preflight cannot
+   ## authoritatively perform it, and a divergence there degrades to a clear leaprun error, not a silent pass.
    grep --quiet --extended-regexp "^\[action:${action}\]" -- "${confs[@]}" 2>/dev/null
 }
 
@@ -2277,12 +2293,21 @@ kvm_greeter_type_login() {
       ## OCR splits and doubles the spaces ('last  login:', 'autolog in:', wrapped 'last\nlogin:'
       ## -> newline already a space above). A TARGETED strip of the (last|auto)...log...in forms, NOT
       ## a global whitespace squeeze -- squeezing would turn an unrelated double-spaced 'log  in' into
-      ## a single-space match the literal strips miss (a new false-type the squeeze introduced). The
-      ## leading (^|[[:space:]]) boundary fires the strip only when last/auto START a word (the MOTD
-      ## forms always do); without it a real prompt on a host whose name ends in 'last'/'auto'
-      ## (e.g. 'host-auto login:', auto preceded by '-') is stripped and the greeter login times out.
-      prompt_text="$(printf '%s' "${prompt_text}" \
-         | sed --regexp-extended 's/(^|[[:space:]])(last|auto)[[:space:]]*log[[:space:]]*in[[:space:]]*:?/\1/g')"
+      ## a single-space match the literal strips miss (a new false-type the squeeze introduced).
+      ## BOUNDARY (^|[^-A-Za-z0-9.]): strip only when last/auto begin a WORD -- preceded by start-of-line
+      ## or a non-hostname char (space, quote, ...). A real prompt on a host whose name ends in last/auto
+      ## ('host-auto login:') has it preceded by a hostname char (- . alnum) and is NOT stripped (would
+      ## else time out the greeter login); an OCR-glued MOTD ("'sysmaint'autologin:") still IS.
+      ## LOOP until stable: one pass's trailing [[:space:]]* consumes the separator before a SECOND
+      ## adjacent MOTD token, so a single pass leaves it ('... autologin last login:'); re-run to clear all.
+      local stripped
+      while
+         stripped="$(printf '%s' "${prompt_text}" \
+            | sed --regexp-extended 's/(^|[^-A-Za-z0-9.])(last|auto)[[:space:]]*log[[:space:]]*in[[:space:]]*:?/\1/g')"
+         [ "${stripped}" != "${prompt_text}" ]
+      do
+         prompt_text="${stripped}"
+      done
       if [[ "${prompt_text}" =~ username|log[[:space:]]?in: ]]; then
          ## Confirmed -- type + submit NOW (no settle, no pre-type grab), snap after.
          printf '%s' "${account}" | "${GUESTCTL}" "${vm}" type-stdin >/dev/null

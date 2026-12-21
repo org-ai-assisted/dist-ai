@@ -138,6 +138,20 @@ run_scenario 'buildhost-last login:' 'username:'
 got=0; [ "$(first_type_call)" = "1" ] || got=1
 check "greeter: a real 'host-last login:' prompt is NOT stripped; types on frame 1" "${got}"
 
+## --- REGRESSION (grok): an 'autologin:' MOTD token OCR-GLUED to a non-whitespace char (a quote) must
+## still be suppressed. RED pre-fix: the (^|[[:space:]]) boundary required whitespace, so "'autologin:"
+## survived and 'login:' matched -> typed on frame 1. The (^|[^-A-Za-z0-9.]) boundary fires on the quote.
+run_scenario $"account 'sysmaint'autologin: 'yes'" 'username:'
+got=0; [ "$(first_type_call)" = "2" ] || got=1
+check "greeter: an apostrophe-glued 'autologin:' MOTD is suppressed; types on the real prompt" "${got}"
+
+## --- REGRESSION (agy): TWO adjacent MOTD tokens in one frame. RED pre-fix: the first match's trailing
+## [[:space:]]* consumed the separator, so a single sed pass left the second ('last login:') -> typed on
+## frame 1. The strip-until-stable loop clears every token.
+run_scenario 'disable autologin last login: tue dec 20' 'username:'
+got=0; [ "$(first_type_call)" = "2" ] || got=1
+check "greeter: two adjacent MOTD tokens ('autologin ... last login:') are both suppressed; types on the real prompt" "${got}"
+
 printf '%s\n' "" "$(basename -- "$0"): ${pass} pass, ${fail} fail"
 [ "${fail}" -eq 0 ] || exit 1
 exit 0

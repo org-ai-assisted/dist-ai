@@ -55,6 +55,10 @@ check_absent() { local st=1; [ "$2" -ne 0 ] && st=0; check "$1" "${st}"; }
 confd="${work}/root/usr/lib/privleap/conf.d"
 src="${work}/share"
 mkdir --parents -- "${confd}" "${src}"
+## A second, EMPTY conf.d (privleapd searches /etc too): exercises the zero-*.conf-match path. The old
+## printf|mapfile collection injected an empty-string element for such a dir (grep then open("") -> exit
+## 2); the in-shell loop emits nothing, so every assert below implicitly guards that regression.
+mkdir --parents -- "${work}/root/etc/privleap/conf.d"
 export PRIVLEAP_CONF_BASE="${work}/root"
 
 ## A plain top-level *.conf -- the straightforward installed case.
@@ -67,6 +71,9 @@ printf '%s\n' '[action:disabledaction]' > "${confd}/disabledaction.conf.disabled
 ## A nested .conf under a subdir -- privleapd does NOT recurse; grep --recursive would descend.
 mkdir --parents -- "${confd}/nested"
 printf '%s\n' '[action:nestedaction]' > "${confd}/nested/nestedaction.conf"
+## A name privleapd's validate_id (CONFIG_FILE = [-A-Za-z0-9_]+\.conf) REJECTS -- an extra dot. privleapd
+## never loads it; the top-level *.conf glob alone WOULD match it (false positive) without the name filter.
+printf '%s\n' '[action:bakaction]' > "${confd}/bakaction.bak.conf"
 
 rc=0; privleap_action_installed 'plainaction' || rc=$?
 check "privleap: a plain top-level .conf action is found (rc 0)" "${rc}"
@@ -82,6 +89,21 @@ check_absent "privleap: a nested-subdir .conf action is NOT found (privleapd doe
 
 rc=0; privleap_action_installed 'absentaction' || rc=$?
 check_absent "privleap: a genuinely absent action is NOT found (rc non-zero)" "${rc}"
+
+rc=0; privleap_action_installed 'bakaction' || rc=$?
+check_absent "privleap: an action in a validate_id-REJECTED filename (foo.bak.conf) is NOT found (privleapd skips it)" "${rc}"
+
+## REGRESSION (coderabbit): a FIFO named *.conf with no writer. privleapd's is_file() is False for it,
+## so it is never loaded; the OLD *.conf glob (no [ -f ] filter) passed it to grep as an explicit arg,
+## and grep BLOCKS forever at open() on the unopened FIFO -- it sorts first ('00-'), so a real sibling
+## action is never even reached. The [ -f ] filter (is_file() parity) excludes it. `timeout` turns the
+## pre-fix HANG into a clean RED: fixed -> plainaction found fast (rc 0); pre-fix -> timeout (rc 124).
+mkfifo -- "${confd}/00-pipe.conf"
+rc=0
+# shellcheck disable=SC2016  ## $1/$2 are POSITIONAL params of the CHILD bash, expanded there, not here
+timeout --kill-after=5 10 "${BASH:-bash}" -c 'source -- "$1"; PRIVLEAP_CONF_BASE="$2" privleap_action_installed plainaction' \
+   fifo-canary "${subject}" "${PRIVLEAP_CONF_BASE}" || rc=$?
+check "privleap: a FIFO *.conf does not hang the search; a real sibling action is still found (rc 0)" "${rc}"
 
 printf '%s\n' "" "$(basename -- "$0"): ${pass} pass, ${fail} fail"
 [ "${fail}" -eq 0 ] || exit 1
