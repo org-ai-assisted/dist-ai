@@ -28,21 +28,25 @@ with a ~0-byte serial log (flagged by the image-test 0-byte-log diagnostic).
   `dm-smbios-reader-vbox` here captures with `VBoxManage controlvm <vm> screenshotpng <file>` instead.
 - `kvm-ctl-local` -- the KVM/libvirt counterpart of `vbox-ctl-local`: the SAME verb surface
   (`res | shot PATH | click X Y [button] | move X Y | type TEXT | type-stdin | key KEY... |
-  chord KEY... | poweroff`) driven entirely through `virsh` against a `qemu:///session`
+  chord KEY... | poweroff | device-del ID`) driven entirely through `virsh` against a `qemu:///session`
   domain with no guest agent. `res`/`shot` via `virsh screenshot` (SPICE/QMP screendump ->
   PPM -> PNG); `click`/`move`/`type`/`key`/`chord` via QMP `input-send-event` through `virsh
   qemu-monitor-command` -- true make/break key events using QKeyCode NAMES, so a modifier holds
   around an inner key and navigation keys (arrows, Home/End/PgUp/PgDn) work; mouse needs an
   absolute-pointer `<input type='tablet'/>` on the domain (the KVM analogue of VBox
   `--mouse usbtablet`). `poweroff` via `virsh destroy`. No `smbios` verb -- KVM DMI/cmdline
-  injection is the serial-reader lane's job, not this GUI-drive pair. Mouse + screenshot share
-  ONE pixel space, like the VBox arm.
+  injection is the serial-reader lane's job, not this GUI-drive pair. `device-del ID` hot-unplugs a
+  qdev via QMP `device_del` -- boot-disk removal to exercise emerg-shutdown on a diskful guest; needs
+  a hotpluggable bus (virtio, not SATA). Mouse + screenshot share ONE pixel space, like the VBox arm.
 - `set1_scancodes.py` -- US SET-1 make-code tables + char/key lookups for `vbox-ctl-local`,
   which injects raw make+break scancodes via vboxapi `putScancodes`.
 - `qkeycodes.py` -- US char/key -> QEMU QKeyCode NAME lookups for `kvm-ctl-local`, whose QMP
   `input-send-event` key path speaks QKeyCode names (not scancodes) with an explicit make/break
   flag. Each backend carries the table its injection API needs; neither imports the other's.
 - `debug/` -- boot-once/poke-many dev tooling (`dmserial.py`); not gated.
+- `shutdown-wipe-ram-e2e.md` -- repeatable real-boot procedure for the two checks stubs cannot
+  cover (shutdown observed from outside the guest): the ram-wipe exitrd pivot running under
+  security-misc remount-secure noexec /run, and emerg-shutdown poweroff on boot-disk `device-del`.
 
 ## Backends: KVM/QEMU (default) and VirtualBox/AMD-V (`--target virtualbox`)
 
