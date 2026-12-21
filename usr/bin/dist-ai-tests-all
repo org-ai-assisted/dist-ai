@@ -126,6 +126,9 @@ core_suites=(
    anon-ws-disable-stacked-tor-tests
    bindp-tests
    desktop-config-dist-tests
+   browser-choice-tests
+   repository-dist-tests
+   sysmaint-panel-tests
    initializer-dist-tests
    legacy-dist-tests
    user-sysmaint-split-tests
@@ -666,7 +669,33 @@ wire() {
          fi
          ;;
       desktop-config-dist)
+         ## backlight_error_window_test.sh imports backlight_tool_dist, which
+         ## imports helper-scripts' guimessages; wire it onto PYTHONPATH.
          wire_env=( "DESKTOP_CONFIG_DIST_REPO=$( pkg_dir desktop-config-dist )" )
+         if [ -n "${hs}" ]; then
+            wire_env+=( "HELPER_SCRIPTS_REPO=${hs}" )
+         fi
+         ;;
+      browser-choice)
+         ## The GUI tests construct BrowserCard offscreen; the runner builds the
+         ## pyuic6 UI from this checkout.
+         wire_env=( "BROWSER_CHOICE_REPO=$( pkg_dir browser-choice )" )
+         ;;
+      repository-dist)
+         ## The wizard imports helper-scripts' guimessages (translations,
+         ## check_display); wire it onto PYTHONPATH alongside the subject.
+         wire_env=( "REPOSITORY_DIST_REPO=$( pkg_dir repository-dist )" )
+         if [ -n "${hs}" ]; then
+            wire_env+=( "HELPER_SCRIPTS_REPO=${hs}" )
+         fi
+         ;;
+      sysmaint-panel)
+         ## The runner builds the pyuic6 UI from this checkout; the module imports
+         ## helper-scripts' guimessages, so wire it onto PYTHONPATH too.
+         wire_env=( "SYSMAINT_PANEL_REPO=$( pkg_dir sysmaint-panel )" )
+         if [ -n "${hs}" ]; then
+            wire_env+=( "HELPER_SCRIPTS_REPO=${hs}" )
+         fi
          ;;
       initializer-dist)
          ## cleanup_test.sh sources the 80_cleanup script (was_executed guard) and
@@ -1585,6 +1614,15 @@ suite_component() {
       desktop-config-dist)
          printf '%s' 'desktop-config-dist'
          ;;
+      browser-choice)
+         printf '%s' 'browser-choice'
+         ;;
+      repository-dist)
+         printf '%s' 'repository-dist'
+         ;;
+      sysmaint-panel)
+         printf '%s' 'sysmaint-panel'
+         ;;
       initializer-dist)
          printf '%s' 'initializer-dist'
          ;;
@@ -1860,7 +1898,17 @@ heartbeat_interval() {
          return
          ;;
    esac
-   ## All digits: base-10 (so 00 / 030 are not read as octal) and floor any zero.
+   ## read -t stores whole seconds in a 32-bit unsigned int, so a value >= 2^32
+   ## (4294967296, 10 digits) truncates modulo 2^32 -- a multiple of 2^32 -> 0 (read -t 0
+   ## disables the heartbeat), others -> an arbitrary short interval. 64-bit arithmetic
+   ## wrap (e.g. 2^64+1 -> 1) is a second way a huge value slips the <=0 floor. The
+   ## largest 9-digit value (999999999) is below 2^32, so reject 10+ digits BEFORE the
+   ## arithmetic (matches require_timeout's clamp); a 10+ digit interval is absurd anyway.
+   if [ "${#v}" -gt 9 ]; then
+      printf '60'
+      return
+   fi
+   ## All digits, in range: base-10 (so 00 / 030 are not read as octal) and floor any zero.
    n="$(( 10#${v} ))"
    if [ "${n}" -le 0 ]; then
       printf '60'
