@@ -176,6 +176,7 @@ core_suites=(
    genmkfile-tests
    git-meld-tests
    grep-find-unicode-wrapper-tests
+   grep-find-unicode-wrapper-tests-verify
    helper-scripts-lib-tests
    helper-scripts-lib-tests-verify
    helper-scripts-lib-tests-bwrap

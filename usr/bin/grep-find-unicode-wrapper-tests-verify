@@ -1,0 +1,52 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## Formal verification of grep-find-unicode-wrapper
+## (verify_grep_find_unicode_wrapper_formal.py): a Z3 SMT proof that the byte
+## class PARSED from the real wrapper source denotes exactly the clean set
+## {tab, newline} u [0x20..0x7E] (so it flags every other byte), cross-checked by
+## EXHAUSTIVE enumeration -- all 256 byte values run through the REAL wrapper --
+## plus a filename self-safety witness, with canaries so a green run has teeth.
+##
+## SKIPs (77) ONLY when the grep-find-unicode-wrapper subject is absent (a
+## source-tree / partial run without a helper-scripts checkout). A missing
+## python3-z3 is a HARD FAILURE inside the harness, never a skip. Set
+## GREP_FIND_UNICODE_WRAPPER_REPO to a helper-scripts checkout. No root, no network.
+
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
+
+if [ -d "${script_dir}/../share/grep-find-unicode-wrapper-tests" ]; then
+  tests_dir="${script_dir}/../share/grep-find-unicode-wrapper-tests"
+else
+  tests_dir='/usr/share/grep-find-unicode-wrapper-tests'
+fi
+
+[ -v GREP_FIND_UNICODE_WRAPPER_REPO ] || GREP_FIND_UNICODE_WRAPPER_REPO=""
+if [ -n "${GREP_FIND_UNICODE_WRAPPER_REPO}" ]; then
+  subject="${GREP_FIND_UNICODE_WRAPPER_REPO%/}/usr/bin/grep-find-unicode-wrapper"
+else
+  subject='/usr/bin/grep-find-unicode-wrapper'
+fi
+if [ ! -f "${subject}" ]; then
+  printf '%s\n' "grep-find-unicode-wrapper-tests-verify: SKIP (grep-find-unicode-wrapper not found at '${subject}')" >&2
+  printf '%s\n' "set GREP_FIND_UNICODE_WRAPPER_REPO to a helper-scripts checkout, or install helper-scripts" >&2
+  ## style-ok: allow-skip: grep-find-unicode-wrapper subject absent without a helper-scripts checkout -- set GREP_FIND_UNICODE_WRAPPER_REPO or install helper-scripts
+  exit 77
+fi
+
+rc=0
+## style-ok: allow-python-interpreter -- run through PATH python3 for venv/user-site test deps (python3-z3)
+python3 -- "${tests_dir}/verify_grep_find_unicode_wrapper_formal.py" "$@" || rc=$?
+exit "${rc}"
