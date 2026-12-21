@@ -759,8 +759,8 @@ eq(len(_dgcells), S._UNBOUNDED_MAX_COL + 1,
 # size). _LINE_WORK_BUDGET caps CUMULATIVE bulk cell work per call: once spent, C/G pads
 # clamp to the line length and K erases are skipped, so the flood cannot spin.
 # CANARY: on the pre-fix code the trailing CUF pads all 500 blanks -> (col, len) == (501, 501).
-_flood = ('\x1b[8192C\r\x1b[0K' * 64) + ('\x1b[8192C\x1b[2K' * 64) + '\n\x1b[500Cx'
-_fbc, _fbcells, _fbcol, _fbs, _fbw, _rp6 = S.feed_line_edits([], 0, {}, _flood, 0, 'full')
+_flood_seq = ('\x1b[8192C\r\x1b[0K' * 64) + ('\x1b[8192C\x1b[2K' * 64) + '\n\x1b[500Cx'
+_fbc, _fbcells, _fbcol, _fbs, _fbw, _rp6 = S.feed_line_edits([], 0, {}, _flood_seq, 0, 'full')
 eq((_fbcol, len(_fbcells)), (1, 1),
    'work budget: after a pad-erase flood spends the budget, a fresh-line CUF pads nothing (#3)')
 ok(0 <= _fbcol <= len(_fbcells),
@@ -3088,6 +3088,7 @@ _repo5 = _os5.environ.get('SECURE_TERMINAL_REPO') or _os5.path.abspath(
 _sr_bin = _os5.path.join(_repo5, 'usr', 'bin', 'secure-terminal-sigreport')
 ok(_os5.access(_sr_bin, _os5.X_OK), 'secure-terminal-sigreport is installed and executable')
 _srp = _sp5.Popen([_sr_bin], stdout=_sp5.PIPE, stderr=_sp5.STDOUT, text=True)
+assert _srp.stdout is not None                   # stdout=PIPE -> never None
 try:
     ok('ready' in _srp.stdout.readline(), 'sigreport announces it is ready')
     _srp.send_signal(_sig5.SIGTERM)
@@ -3113,6 +3114,7 @@ import re as _re5              # noqa: E402
 def _sr_ready(argv, env=None):
     proc = _sp5.Popen([_sr_bin] + argv, stdout=_sp5.PIPE, stderr=_sp5.STDOUT,
                       text=True, env=env)
+    assert proc.stdout is not None               # stdout=PIPE -> never None
     try:
         return proc.stdout.readline()
     finally:
