@@ -211,7 +211,13 @@ console_login() {
       ## Collapse newlines to spaces so the banner's leading token "Default password:" is CONTIGUOUS
       ## however OCR wraps it, STRIP just that token (not the whole phrase -- the "No password
       ## required." tail OCRs noisily, e.g. "requlred", and keying on it would false-fail), then test
-      ## whatever "password:" survives -- a real PAM prompt is a "Password:" NOT preceded by "Default".
+      ## whatever "password:" survives -- a real PAM prompt is a "Password:" NOT preceded by the WORD
+      ## "Default". A LEADING (^|[[:space:]]) boundary scopes the strip to a STANDALONE "Default" (the
+      ## banner always starts its line -- after the newline-collapse it is at string start or follows a
+      ## space). Without it a systemd line ending "...tor@default" that OCR merged ABOVE a real
+      ## "Password:" ("...tor@default password:") has its ONLY "password:" stripped (default preceded by
+      ## '@'), and the fail-closed guard FAILS OPEN -- typing the probe into the prompt every poll
+      ## (pam_faillock lockout). With the boundary the real prompt survives and the guard dies ONCE.
       ## Beats the old per-line match in BOTH wrap directions: a MERGED line (banner + a real prompt on
       ## one line) no longer false-OPENS by dropping the whole line, and a SPLIT banner ("password:"
       ## wrapped away from "Default") no longer false-FAILS a healthy console. The strip tolerates OCR
@@ -219,7 +225,7 @@ console_login() {
       ## so a healthy banner leaves nothing matching, and a real prompt is never removed.
       norm="${text,,}"
       norm="${norm//$'\n'/ }"
-      norm="$(printf '%s\n' "${norm}" | sed --regexp-extended 's/default[[:space:]]+pass[[:space:]]?word[[:space:]]*://g')"
+      norm="$(printf '%s\n' "${norm}" | sed --regexp-extended 's/(^|[[:space:]])default[[:space:]]+pass[[:space:]]?word[[:space:]]*:/\1/g')"
       ## Command substitution (NOT `grep -q`): a pipe-closing `-q` would SIGPIPE the upstream grep and,
       ## under pipefail, mask a MATCH as a non-zero pipeline -> the die would not fire. `|| true`
       ## absorbs grep's exit-1-on-no-match; a non-empty capture means a real (non-banner) prompt token.

@@ -414,5 +414,28 @@ rc=0
 ( console_login user ) >/dev/null 2>&1 || rc=$?
 assert "banner-tail-ocr-noise: OCR noise in 'No password required' does NOT false-abort a passwordless login" test "${rc}" -eq 0
 
+## ------------------------------------------------------------------------------------------------
+## Scenario B14 (agy, SERIOUS) -- a systemd console line ending in the WORD "default" (the Tor unit
+## "tor@default") OCR-merged ABOVE a REAL PAM "Password:" prompt. The newline-collapse joins them to
+## "...tor@default password:"; a banner strip WITHOUT a leading word boundary eats "default password:"
+## -- the ONLY "password:" token -- so the fail-closed guard FAILS OPEN and types the probe into the
+## password prompt every poll (pam_faillock lockout). The (^|[[:space:]]) boundary scopes the strip to
+## a STANDALONE "Default" (banner), so the real prompt survives and the guard aborts ONCE with 0 probes.
+## Discriminating assert is 0 probes (pre-fix also times out to rc 5, but fires the probe first).
+## Canary-RED against the boundary-less strip.
+reset_state
+gui_ocr() {
+   if [ ! -e "${acct}" ]; then
+      printf '%s\n' 'kicksecure gnu/linux login:'
+   else
+      printf '%s\n' '[  ok  ] started tor@default' 'password:'
+   fi
+}
+rc=0
+( console_login user ) >/dev/null 2>&1 || rc=$?
+probe_count="$(cat -- "${probes}")"
+assert "systemd-default-above-password: a real Password: under a 'tor@default' line aborts (not false-OPEN)" test "${rc}" -eq 5
+assert "systemd-default-above-password: the probe is NEVER typed into the password prompt (no pam_faillock spam)" test "${probe_count}" -eq 0
+
 [ "${fail}" -eq 0 ] || exit 1
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
