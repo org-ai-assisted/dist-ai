@@ -128,6 +128,16 @@ run_scenario $"account 'sysmaint' autolog  in: 'yes'" 'username:'
 got=0; [ "$(first_type_call)" = "2" ] || got=1
 check "greeter: OCR-split 'autolog  in:' boot message is suppressed; types on the real prompt" "${got}"
 
+## --- REGRESSION (agy): a REAL prompt whose host name ends in 'auto'/'last' must be DETECTED on frame
+## 1, not eaten as the autologin/Last-login MOTD. RED pre-fix: the boundary-less strip ate 'auto login:'
+## / 'last login:' leaving 'host-', no match -> the account typed only on the later generic frame (2).
+run_scenario 'kicksecure-auto login:' 'username:'
+got=0; [ "$(first_type_call)" = "1" ] || got=1
+check "greeter: a real 'host-auto login:' prompt is NOT stripped; types on frame 1" "${got}"
+run_scenario 'buildhost-last login:' 'username:'
+got=0; [ "$(first_type_call)" = "1" ] || got=1
+check "greeter: a real 'host-last login:' prompt is NOT stripped; types on frame 1" "${got}"
+
 printf '%s\n' "" "$(basename -- "$0"): ${pass} pass, ${fail} fail"
 [ "${fail}" -eq 0 ] || exit 1
 exit 0

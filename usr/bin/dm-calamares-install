@@ -191,15 +191,30 @@ virsh_session() {
 privleap_action_installed() {
    local action="$1" d dirs=()
    ## privleapd's full search order (config_dir_list): /usr/lib, /etc, AND /usr/local/etc.
-   for d in /usr/lib/privleap/conf.d /etc/privleap/conf.d /usr/local/etc/privleap/conf.d; do
+   ## PRIVLEAP_CONF_BASE (empty in production -> absolute paths, byte-identical) lets a test point the
+   ## search at a fixture tree without writing to system dirs.
+   local base="${PRIVLEAP_CONF_BASE:-}"
+   for d in "${base}/usr/lib/privleap/conf.d" "${base}/etc/privleap/conf.d" "${base}/usr/local/etc/privleap/conf.d"; do
       [ -d "${d}" ] && dirs+=("${d}")
    done
    [ "${#dirs[@]}" -gt 0 ] || return 1
-   ## grep -rqE, not -rlE: -q exits 0 on the FIRST match and stops, so a later root-only (0600
-   ## root:root) conf.d file this unprivileged runner cannot read never triggers an EACCES exit-2
-   ## that would be misread as "action absent". A genuine no-match (with or without an unreadable
-   ## file) still returns non-zero -- our action ships world-readable in /usr/lib/privleap/conf.d.
-   grep --recursive --quiet --extended-regexp "^\[action:${action}\]" "${dirs[@]}" 2>/dev/null
+   ## Match privleapd EXACTLY: it loads only TOP-LEVEL *.conf per conf.d and FOLLOWS symlinks
+   ## (config_file.is_file()). `grep --recursive` diverges BOTH ways -- it SKIPS a symlinked .conf
+   ## privleapd DOES load (false negative) and DESCENDS into subdirs / reads *.conf.disabled privleapd
+   ## IGNORES (false positive). Collect the top-level *.conf set (nullglob, in a subshell so the shell's
+   ## global glob state is untouched) and grep over explicit file args, which follow symlinks (unlike -r).
+   local confs=()
+   mapfile -t confs < <(
+      shopt -s nullglob
+      for d in "${dirs[@]}"; do
+         printf '%s\n' "${d}"/*.conf
+      done
+   )
+   [ "${#confs[@]}" -gt 0 ] || return 1
+   ## --quiet (not -l): exits 0 on the FIRST match and stops, so a later root-only (0600 root:root) file
+   ## this unprivileged runner cannot read never triggers an EACCES exit-2 misread as "action absent".
+   ## A genuine no-match still returns non-zero -- our action ships world-readable in /usr/lib/privleap/conf.d.
+   grep --quiet --extended-regexp "^\[action:${action}\]" -- "${confs[@]}" 2>/dev/null
 }
 
 ## Bind the guest exec/console primitives once --target is known. Only --target kvm changes the
@@ -2262,9 +2277,12 @@ kvm_greeter_type_login() {
       ## OCR splits and doubles the spaces ('last  login:', 'autolog in:', wrapped 'last\nlogin:'
       ## -> newline already a space above). A TARGETED strip of the (last|auto)...log...in forms, NOT
       ## a global whitespace squeeze -- squeezing would turn an unrelated double-spaced 'log  in' into
-      ## a single-space match the literal strips miss (a new false-type the squeeze introduced).
+      ## a single-space match the literal strips miss (a new false-type the squeeze introduced). The
+      ## leading (^|[[:space:]]) boundary fires the strip only when last/auto START a word (the MOTD
+      ## forms always do); without it a real prompt on a host whose name ends in 'last'/'auto'
+      ## (e.g. 'host-auto login:', auto preceded by '-') is stripped and the greeter login times out.
       prompt_text="$(printf '%s' "${prompt_text}" \
-         | sed --regexp-extended 's/(last|auto)[[:space:]]*log[[:space:]]*in[[:space:]]*:?//g')"
+         | sed --regexp-extended 's/(^|[[:space:]])(last|auto)[[:space:]]*log[[:space:]]*in[[:space:]]*:?/\1/g')"
       if [[ "${prompt_text}" =~ username|log[[:space:]]?in: ]]; then
          ## Confirmed -- type + submit NOW (no settle, no pre-type grab), snap after.
          printf '%s' "${account}" | "${GUESTCTL}" "${vm}" type-stdin >/dev/null
