@@ -273,6 +273,47 @@ while [ "$#" -gt 0 ]; do
 done
 ''', 1)
 
+    ## --- regression canaries for the agy post-merge review (fix-forward) ---
+
+    ## agy#1: _outermost_loops must drop ONLY a while-in-while. A 'for arg in "$@"'
+    ## prescan nested in a subcommand arm SNAPSHOTS "$@" -- it is an independent
+    ## extra parser, NOT a continuation of the outer drain -- so it must still flag.
+    ## The first (over-broad) fix dropped every contained loop and reported 0.
+    _check("for-scan nested in while is still a parser", r'''#!/bin/bash
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --verbose) verbose=1; shift ;;
+    deploy)
+      shift
+      for arg in "$@"; do
+        case "${arg}" in --force) force=1 ;; esac
+      done
+      while [ "$#" -gt 0 ]; do
+        case "$1" in --env) env="$2"; shift 2 ;; *) break ;; esac
+      done
+      break
+      ;;
+    *) break ;;
+  esac
+done
+''', 1)
+
+    ## agy#2: a bash 'select' menu (ForClause with Select=true) reads a choice from
+    ## stdin, it does not parse argv, so it is NOT a second parser beside the while
+    ## drain. Old code counted it as a for-scan and false-flagged.
+    _check("select menu is not an arg parser", r'''#!/bin/bash
+while [ "$#" -gt 0 ]; do
+  case "$1" in --out) out="$2"; shift ;; *) break ;; esac
+  shift
+done
+select choice in "$@"; do
+  case "${choice}" in
+    --cancel) break ;;
+    *) run "${choice}" ;;
+  esac
+done
+''', 0)
+
 
 ## ----------------------------------------------------------------------------
 ## Mode 2: sweep the given paths and report structural offenders.

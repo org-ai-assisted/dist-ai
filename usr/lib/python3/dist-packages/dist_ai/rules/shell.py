@@ -3301,7 +3301,14 @@ def _for_scans_argv(for_clause):
     -- 'for arg in "$@"; do case "$arg" in --foo) ...'. The WordIter Items are the
     iterated words; a '$@'/'$*' among them is the argv tell (a '"${@:2}"' slice
     still reports '@', still argv). Requiring the option case spares a plain
-    'for f in "$@"; do process "$f"; done' iteration and a '*.txt' value switch."""
+    'for f in "$@"; do process "$f"; done' iteration and a '*.txt' value switch.
+
+    A bash 'select' menu is NOT an argv parser: shfmt encodes 'select x in "$@"'
+    as a ForClause with 'Select': true (the parallel of 'until' being a WhileClause
+    with 'Until': true), but it reads a CHOICE from stdin, it does not parse argv,
+    so decline it -- same reason the scope note excludes it."""
+    if for_clause.get("Select"):
+        return False
     loop = for_clause.get("Loop") or {}
     if loop.get("Type") != "WordIter":
         return False
@@ -3357,21 +3364,28 @@ def _enclosing_func_key(offset, func_spans):
 
 
 def _outermost_loops(items):
-    """Drop every loop STRICTLY contained in another loop of the same scope.
+    """Drop a WHILE drain STRICTLY contained in another WHILE drain of the same
+    scope.
 
-    ITEMS is [(start, end, node), ...]. A drain loop nested inside another drain's
-    case arm (e.g. a 'while [ "$#" -gt 0 ]' consuming variadic values until the
-    next flag) is part of the SAME single pass, not a second parser, so counting it
-    separately over-fires. The prescan-then-parser anti-pattern is always SIBLINGS,
-    which never nest, so the true positive is untouched. A node missing an End
-    offset cannot be resolved for containment, so it is kept (never silently
-    dropped)."""
+    ITEMS is [(start, end, node), ...]. An inner 'while [ "$#" -gt 0 ]' consuming
+    variadic values inside an outer drain's case arm advances the SAME '$@' cursor
+    via 'shift', so the two are ONE single pass, not a second parser -- counting
+    both over-fires. ONLY a while-in-while nests this way: a 'for ... in "$@"'
+    SNAPSHOTS "$@" and re-scans it independently, so a for-scan is never a
+    continuation of an enclosing loop (and a loop nested inside a for-scan is
+    likewise independent). Hence the collapse is restricted to a WhileClause inside
+    a WhileClause; a ForClause is never dropped, nor is anything dropped for sitting
+    inside one. The prescan-then-parser anti-pattern is SIBLINGS, which never nest,
+    so the true positive is untouched. A node missing an End offset is kept (cannot
+    resolve containment)."""
+    def is_while(node):
+        return node.get("Type") == "WhileClause"
     kept = []
     for start, end, node in items:
-        if end is not None and any(
-                other_start <= start and end <= other_end
+        if end is not None and is_while(node) and any(
+                is_while(other) and other_start <= start and end <= other_end
                 and (other_start < start or end < other_end)
-                for other_start, other_end, _other in items
+                for other_start, other_end, other in items
                 if other_end is not None):
             continue
         kept.append((start, end, node))
@@ -3395,17 +3409,19 @@ def arg_parser_loops_by_scope(tree):
     SCOPE of the check (deliberately narrow -- an AI-accident lint, NOT a bash CLI
     analyzer; do NOT grow it into one, that road is an endless review treadmill):
       - Only the two LOOP spellings above are counted. A one-shot 'case "$1" in
-        --help)' with no loop, an if/elif option ladder, an 'until' loop, an
-        implicit-"$@" 'for arg; do' (the explicit 'for arg in "$@"' IS counted),
-        and a hand-rolled index loop are OUT by design -- rarer, and a bare
-        'case "$1"' is so often a validator/dispatcher that counting it over-fires.
+        --help)' with no loop, an if/elif option ladder, an 'until' loop, a bash
+        'select' menu (stdin choice, not argv), an implicit-"$@" 'for arg; do' (the
+        explicit 'for arg in "$@"' IS counted), and a hand-rolled index loop are
+        OUT by design -- rarer, and a bare 'case "$1"' is so often a
+        validator/dispatcher that counting it over-fires.
       - 'getopts' is NOT matched: absent from these codebases, so including it
         would only be covering a hypothetical.
       - A parser inside a function parses THAT function's '$@', a different vector,
         so cross-scope counting is wrong by construction -- hence the per-scope map.
-      - A nested parser loop (a drain loop inside another drain's case arm) is NOT
-        a second parser -- it is the same single pass -- so a loop whose span is
-        contained in another loop of the same scope is dropped (see below).
+      - A while drain nested inside another while drain's case arm is NOT a second
+        parser -- the inner one advances the same '$@' via 'shift', one single pass
+        -- so a WhileClause strictly contained in another WhileClause is dropped
+        (see _outermost_loops). A for-scan snapshots "$@" and is never collapsed.
       - A function DEFINED inside a loop body is a rare shape left unhandled: its
         own 'case'/'shift' is read as the enclosing loop's, so such a nested
         definition can be miscounted. Accepted, not worth the complexity."""
