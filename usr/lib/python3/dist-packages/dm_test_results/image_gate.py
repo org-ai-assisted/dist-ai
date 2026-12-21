@@ -27,7 +27,12 @@ Security boundary (the gates read an ACCOUNT-OWNED shot dir AS ROOT):
       a root config (/etc/logrotate.d/*.ocr.txt: an LPE) -- AND the       openat walk over the WHOLE
       dir-swap TOCTOU, since the dir-fd chain pins the real inodes        path (not just the leaf)
     - tesseract reading a planted non-image's CONTENT as a newline     -> open_regular_fd
-      list of image paths to fopen() unguarded (/root read, /dev, hang)   _assert_image_magic
+      list of image paths to fopen() unguarded (/root read, /dev, hang)   snapshot + _assert_image_magic
+      -- and the CONTENT-mutation TOCTOU: the account OWNS the inode, so
+      anchoring the open is not enough; it can ftruncate+pwrite a path-
+      list between a live-fd magic check and tesseract's reopen. Closed by
+      reading an immutable root-owned memfd SNAPSHOT and validating its
+      magic (>= 12 bytes), so tesseract reads bytes the account cannot touch
   ACCEPTED RESIDUAL (out of model, by decision) -- does NOT cross a privilege boundary:
     - enumeration race: the account can rename its own shot dir between iter_images' lstat and the
       listdir, changing WHICH of its OWN frames a capture-quality gate (blank/dup) scans -- making
@@ -56,6 +61,13 @@ def _walk_to_leaf_dir(path):
     WHOLE path against an account-owned shot dir whose ancestor the account could swap for a symlink
     into /root; the dir-fd chain pins the real inodes, so a rename after the walk cannot redirect an
     already-opened component (TOCTOU-resistant). Mirrors image-test-result-emit's openat walk."""
+    ## A path ending in '/' or '/.' (or '/..') denotes a DIRECTORY, not a named leaf file: a pre-walk
+    ## os.open would ENOTDIR/EISDIR on a regular target. Reject it so the walk does not silently strip
+    ## the trailing segment and open the PRECEDING component as the leaf -- which would, for a sidecar
+    ## path like '<img>/', truncate the input image itself.
+    tail = path.rsplit(os.sep, 1)[-1] if os.sep in path else path
+    if tail in ("", os.curdir, os.pardir):
+        raise OSError("path denotes a directory, not a file leaf: %r" % path)
     parts = [p for p in path.split(os.sep) if p and p != os.curdir]
     for comp in parts:
         if comp == os.pardir:
@@ -85,10 +97,12 @@ def _walk_to_leaf_dir(path):
 def _ensure_fd_above_stderr(fd):
     """Guarantee fd > 2. os.open returns the lowest free fd, which can be 0/1/2 when a parent closed
     stdin/stdout/stderr; a later subprocess capture_output then dup2's its pipes onto 1/2, colliding
-    with a passed image fd and deadlocking tesseract reading /proc/self/fd/N. F_DUPFD to >=3."""
+    with a passed image fd and deadlocking tesseract reading /proc/self/fd/N. F_DUPFD_CLOEXEC to >=3:
+    _CLOEXEC preserves the non-inheritable bit os.open set (PEP 446), so a root-opened fd does not leak
+    across an unrelated exec; subprocess.run(pass_fds=(fd,)) re-enables inheritance for tesseract."""
     if fd > 2:
         return fd
-    newfd = fcntl.fcntl(fd, fcntl.F_DUPFD, 3)
+    newfd = fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 3)
     os.close(fd)
     return newfd
 
@@ -148,31 +162,77 @@ def open_checked_write_fd(path, mode=0o644):
     return fd
 
 
-def _assert_image_magic(fd, path):
-    """Refuse a non-image. Read the leading signature at offset 0 via pread (no fd-offset change, so
-    the consumer still reads from the start) and require PNG or WebP (IMAGE_EXTS). Closes tesseract's
-    content-as-pathlist fallback: handed a regular file it cannot decode as an image, tesseract reads
-    each LINE of its content as an image path and fopen()s it WITH NO O_NOFOLLOW/S_ISREG -- so a
-    planted text file of paths would make root read /root, open /dev, or hang on a FIFO, bypassing
-    every fd guard above. A path-list file has no image magic, so this rejects it first."""
-    head = os.pread(fd, 16, 0)
-    is_png = head.startswith(b"\x89PNG\r\n\x1a\n")
-    is_webp = head[:4] == b"RIFF" and head[8:12] == b"WEBP"
+## Cap on the snapshot read below -- a screenshot is small; this bounds an account planting a huge
+## regular "image" to exhaust root memory. Comfortably above any real capture.
+_IMAGE_SNAPSHOT_MAX = 64 * 1024 * 1024
+
+
+def _assert_image_magic(data, path):
+    """Refuse a non-image from its leading bytes. Require PNG or WebP magic AND at least 12 bytes:
+    leptonica's findFileFormatStream reads 12 bytes to classify, and an 8-11 byte file (even with a
+    valid 8-byte PNG signature) classifies as truncated -> IFF_UNKNOWN -> tesseract's content-as-
+    pathlist fallback. That fallback reads each LINE of the content as an image path and fopen()s it
+    WITH NO O_NOFOLLOW/S_ISREG, so a planted path-list (or a short magic-only file) would make root
+    read /root, open /dev, or hang on a FIFO. Validated on the IMMUTABLE snapshot (see
+    open_regular_fd), so the account cannot swap the bytes after this check."""
+    if len(data) < 12:
+        raise OSError(
+            "truncated/too-short image (%d bytes): %r (tesseract list-fallback guard)"
+            % (len(data), path))
+    is_png = data.startswith(b"\x89PNG\r\n\x1a\n")
+    is_webp = data[:4] == b"RIFF" and data[8:12] == b"WEBP"
     if not (is_png or is_webp):
         raise OSError("not a PNG/WebP image: %r (tesseract list-fallback guard)" % path)
 
 
+def _read_all_bounded(fd, cap):
+    """Read the whole fd into memory, refusing past CAP bytes (a huge-file memory DoS)."""
+    chunks = []
+    total = 0
+    while True:
+        chunk = os.read(fd, 1 << 20)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > cap:
+            raise OSError("image exceeds %d-byte OCR snapshot cap" % cap)
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _snapshot_memfd(data):
+    """Copy DATA into a fresh anonymous ROOT-owned memfd and return its fd (caller closes). The
+    account holds no path or fd to it, so -- unlike the original account-owned inode -- it cannot
+    mutate the bytes tesseract will read. Forced > 2 for the capture_output/pass_fds dup2 safety."""
+    fd = os.memfd_create("ocr-image", os.MFD_CLOEXEC)
+    try:
+        os.write(fd, data)
+        os.lseek(fd, 0, os.SEEK_SET)
+        fd = _ensure_fd_above_stderr(fd)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
 @contextlib.contextmanager
 def open_regular_fd(path):
-    """Yield a validated read-only fd for PATH (see open_checked_fd), closing it on exit. For a
-    consumer that needs a FILE DESCRIPTOR rather than a PIL image -- e.g. handing tesseract
-    /proc/self/fd/N so it reads the VALIDATED inode and never re-resolves (and re-follows) the
-    account-controlled path, closing the symlink/FIFO read TOCTOU the plain path would leave open.
-    Also asserts the bytes are a real PNG/WebP image (_assert_image_magic) so tesseract cannot fall
-    back to treating a planted file's CONTENT as a list of image paths to fopen()."""
-    fd = open_checked_fd(path)
+    """Yield a read-only fd of an IMMUTABLE root-owned SNAPSHOT of the validated image, closing it on
+    exit. For handing tesseract /proc/self/fd/N. open_checked_fd anchors the open (per-component
+    O_NOFOLLOW walk, O_NONBLOCK, S_ISREG) against a symlink/FIFO/device; but it pins the INODE, which
+    the account still OWNS and may rewrite. So a magic check on the live fd then a tesseract reopen is
+    a TOCTOU: the account ftruncate+pwrites a path-list in the window and tesseract list-fallbacks to
+    fopen() arbitrary paths as root. Snapshotting the bytes into a root-only memfd closes it -- magic
+    is validated on the snapshot (_assert_image_magic) and tesseract reads the snapshot, which the
+    account cannot touch."""
+    src = open_checked_fd(path)
     try:
-        _assert_image_magic(fd, path)
+        data = _read_all_bounded(src, _IMAGE_SNAPSHOT_MAX)
+    finally:
+        os.close(src)
+    _assert_image_magic(data, path)
+    fd = _snapshot_memfd(data)
+    try:
         yield fd
     finally:
         os.close(fd)
