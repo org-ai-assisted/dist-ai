@@ -2548,6 +2548,21 @@ _isel = _QtIP.TextInteractionFlag.TextSelectableByMouse
 _ilabels = _idlg.findChildren(_QLabelIP)
 ok(_ilabels and all(_lb.textInteractionFlags() & _isel for _lb in _ilabels),
    'every popup label (incl. the note) is selectable, so its text can be copied')
+# Text format is DECLARED on every popup label, never left at the implicit AutoText
+# default: the content is derived from an attacker-adjacent codepoint, and AutoText's
+# meaning flips (rich-text detection -> PlainText default) across Qt versions. The
+# name/risk label uses '\n' line breaks -> PlainText (AutoText would drop them the
+# moment it misread the string as rich); the explanatory note carries intentional
+# <code> markup -> RichText.
+ok(_ilabels and all(_lb.textFormat() != _QtIP.TextFormat.AutoText
+                    for _lb in _ilabels),
+   'no popup label is left at the implicit AutoText default (Qt 6.14 flips it)')
+_iname = next(_lb for _lb in _ilabels if _lb.text().startswith('U+'))
+_inote = next(_lb for _lb in _ilabels if 'escape on the clipboard' in _lb.text())
+eq(_iname.textFormat(), _QtIP.TextFormat.PlainText,
+   'the codepoint name/risk label is explicit PlainText (its \\n breaks survive)')
+eq(_inote.textFormat(), _QtIP.TextFormat.RichText,
+   'the explanatory note is explicit RichText (intentional <code> markup)')
 _icopy = next(b for b in _idlg.findChildren(_QPushButton)
               if b.text().startswith('Copy'))
 _icopy.click()
@@ -7688,7 +7703,7 @@ _lt26.shutdown()
 # _osc_cwd calls urlparse unguarded -> the ValueError propagates out of _handle_osc.)
 _oc5 = SecureTerminal(command='/bin/cat')
 _oc5.apply_osc('osc_cwd', True)
-_oc5_seen = []
+_oc5_seen: list[str] = []
 _oc5.cwd_changed.connect(_oc5_seen.append)
 _oc5_crashed = False
 try:
@@ -7698,7 +7713,7 @@ except ValueError:
     _oc5_crashed = True
 ok(not _oc5_crashed,
    'T5: a malformed OSC 7 URL is swallowed, not raised out of the PTY read path')
-_oc5_ok = []
+_oc5_ok: list[str] = []
 _oc5.cwd_changed.connect(_oc5_ok.append)
 _oc5._reported_cwd = ''
 _oc5._handle_osc(b'\x1b]7;file://host/srv/dir\x07')           # a well-formed one still works
@@ -7759,7 +7774,7 @@ from PyQt6.QtCore import QMimeData as _QMimeData             # noqa: E402
 _p4 = SecureTerminal(command='/bin/cat')
 _p4.apply_paste_warn('always')
 _p4._PASTE_MAX = 100
-_p4_adv = []
+_p4_adv: list[str] = []
 _p4.advise_signal.connect(_p4_adv.append)
 _md4 = _QMimeData()
 _md4.setText('a' * 250)
