@@ -82,6 +82,20 @@ chmod +x "${assert_stub}" "${ocr_stub}"
 export IMAGE_TEXT_ASSERT="${assert_stub}"
 export IMAGE_OCR_SIDECAR="${ocr_stub}"
 
+## The .status writer is NOT stubbed: the hardening cases below exercise its REAL per-component
+## O_NOFOLLOW openat walk (image-sidecar-stamp -> image_gate.open_checked_write_fd). Resolve it from
+## the checkout, else the installed path.
+stamp_bin="${IMAGE_SIDECAR_STAMP:-}"
+if [ -z "${stamp_bin}" ]; then
+   if [ -x "${test_dir}/../../bin/image-sidecar-stamp" ]; then
+      stamp_bin="${test_dir}/../../bin/image-sidecar-stamp"
+   else
+      stamp_bin='/usr/bin/image-sidecar-stamp'
+   fi
+fi
+[ -x "${stamp_bin}" ] || { printf '%s\n' "FATAL: image-sidecar-stamp not found at ${stamp_bin}" >&2; exit 1; }
+export IMAGE_SIDECAR_STAMP="${stamp_bin}"
+
 ## shot_dir: one shot per branch. Golden present for good/bad/broken/ocrerr; ABSENT for nogold.
 shot_dir="${work}/shots"
 golden_dir="${work}/golden"
@@ -176,6 +190,20 @@ fifo_elapsed=$(( $(date +%s) - fifo_start ))
 ## require the child to have actually run content_gate_run, so elapsed alone cannot read green.
 check "a FIFO .status does not hang root's write (rc ${fifo_rc}, elapsed ${fifo_elapsed}s)" \
    "$([ "${fifo_elapsed}" -lt 25 ] && [ "${fifo_rc}" -ne 127 ] && printf '%s' fast || printf '%s' hung)" 'fast'
+
+## (d) WRITE no-ancestor-follow: a symlinked ANCESTOR of the shot dir must NOT be followed on the
+## .status write. The per-component O_NOFOLLOW walk (image-sidecar-stamp) refuses it, so root does
+## not clobber a sentinel in the REAL tree THROUGH the link. RED pre-fix (`dd oflag=nofollow` guards
+## only the LEAF, so the ancestor is still resolved): root follows the link and overwrites the
+## sentinel. Mirrors the ancestor case in image_ocr_sidecar_security_test.sh.
+anc_base="${work}/ancbase"
+mkdir --parents -- "${anc_base}/shots"
+printf '%s' 'PNG' > "${anc_base}/shots/10-good.png"
+printf '%s\n' 'ANCESTOR_STATUS_SENTINEL_DO_NOT_CLOBBER' > "${anc_base}/shots/10-good.png.status"
+ln --symbolic -- "${anc_base}" "${work}/anclink"
+content_gate_run "${golden_dir}" "${work}/anclink/shots" >/dev/null
+check "a symlinked ANCESTOR of the shot dir is refused -- the .status sentinel is NOT clobbered through it" \
+   "$(cat -- "${anc_base}/shots/10-good.png.status")" 'ANCESTOR_STATUS_SENTINEL_DO_NOT_CLOBBER'
 
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ] || { printf '%s\n' "FAILED" >&2; exit 1; }

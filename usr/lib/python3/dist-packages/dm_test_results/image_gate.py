@@ -49,7 +49,10 @@ import hashlib
 import os
 import stat
 
-from PIL import Image
+## PIL is imported LAZILY inside open_image (its only user) -- the write/walk helpers
+## (open_checked_write_fd, open_regular_fd, _walk_to_leaf_dir) are reused by status/OCR writers
+## (image-sidecar-stamp, image-ocr-sidecar) that never decode an image, so a module-top import would
+## force the heavy PIL dependency onto them for nothing.
 
 IMAGE_EXTS = (".png", ".webp")
 
@@ -255,6 +258,7 @@ def open_image(path):
     on a passed fileobj is non-owning, so a plain return would leak one fd per frame across the many
     a gate scans. Lazy decode (not read-all) keeps memory bounded and preserves PIL's
     decompression-bomb guard."""
+    from PIL import Image  ## lazy: only this path needs PIL (see the module-top note)
     fd = open_checked_fd(path)
     try:
         handle = os.fdopen(fd, "rb")

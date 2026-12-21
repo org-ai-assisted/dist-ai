@@ -92,17 +92,18 @@ content_gate_run() {
             ;;
       esac
       ## Stamp the sidecar the publisher reads, best-effort (a write failure must not abort the gate).
-      ## The shot dir is TEST_USER-owned, so the root write must not cross the privilege boundary. dd's
-      ## oflag opens the dest in ONE atomic open (no check-then-open TOCTOU): O_NOFOLLOW refuses a
-      ## planted SYMLINK (whose root-owned target `>` would otherwise follow and clobber: an LPE),
-      ## O_NONBLOCK makes a planted FIFO fail fast (ENXIO) instead of blocking root's open forever (a
-      ## DoS). bash `>` cannot set either flag; `set -o noclobber` only guards regular files and still
-      ## follows symlinks / blocks on FIFOs, so it is NOT a substitute. A device/hardlink-to-root needs
-      ## CAP_MKNOD / defeating fs.protected_hardlinks, neither of which TEST_USER holds, so symlink +
-      ## FIFO are its only non-regular vectors. A write failure or a same-principal FORGED token reads
-      ## downstream as a non-green verdict (safe-fail); forgery is out of scope anyway -- TEST_USER owns
-      ## the shots, so it already controls the verdict they produce.
-      printf '%s\n' "${token}" | dd of="${shot}.status" oflag=nofollow,nonblock status=none 2>/dev/null || true
+      ## The shot dir is TEST_USER-owned, so the root write must not cross the privilege boundary.
+      ## image-sidecar-stamp writes via the shared per-component O_NOFOLLOW openat walk
+      ## (image_gate.open_checked_write_fd, as image-ocr-sidecar does): a symlinked LEAF or any
+      ## ANCESTOR dir -- a TEST_USER-planted redirect of root's create/truncate into a root-owned file,
+      ## an LPE -- fails ELOOP, a planted FIFO fails fast (O_NONBLOCK, no blocking root's open forever:
+      ## a DoS), and a non-regular dest is refused. A bare `dd oflag=nofollow` / `>` guards only the
+      ## LEAF, so an ancestor-dir swap still clobbers THROUGH it; the walk closes that. A device/
+      ## hardlink-to-root needs CAP_MKNOD / defeating fs.protected_hardlinks, neither of which TEST_USER
+      ## holds. A write failure or a same-principal FORGED token reads downstream as a non-green verdict
+      ## (safe-fail); forgery is out of scope anyway -- TEST_USER owns the shots, so it already controls
+      ## the verdict they produce.
+      printf '%s\n' "${token}" | "${IMAGE_SIDECAR_STAMP:-image-sidecar-stamp}" -- "${shot}.status" 2>/dev/null || true
    done
    ## Publish the OCR text beside each shot (evidence; the material a golden is approved FROM).
    ## Best-effort: an OCR hiccup writes no sidecar for that frame but never fails the run.
