@@ -68,17 +68,6 @@ def _offender_lines(source):
     return sorted(lines)
 
 
-def _is_shell(path, source):
-    """A shell file by the gate's own classification: a shell extension, or a
-    shell shebang on the first line. SOURCE is the already-decoded file text (read
-    once via FileContext, the gate's single reader) -- this never opens the file,
-    so it cannot block on a FIFO or diverge on newline handling."""
-    if path.endswith(context.SHELL_EXTS):
-        return True
-    first_line = source.split("\n", 1)[0] if source else ""
-    return bool(context.SHELL_SHEBANG_RE.match(first_line))
-
-
 ## ----------------------------------------------------------------------------
 ## Mode 1: fixture unit assertions (the basic test; run with no path arguments).
 
@@ -376,16 +365,27 @@ def _run_sweep(paths):
         ## sweep sees EXACTLY the bytes the gate gates: it skips a symlink / a
         ## non-regular file (a FIFO is never opened here, so it can never block),
         ## and reads bytes then decodes (no universal-newline CR->LF rewrite that
-        ## would shift line numbers). None = not a readable regular file; a ctx
-        ## with source None = not valid UTF-8 (the gate's byte floor owns that).
+        ## would shift line numbers).
         ctx = context.FileContext.from_disk(path)
         if ctx is None:
+            ## symlink / non-regular (FIFO) / unreadable. Only an unreadable
+            ## REGULAR file is a problem worth flagging; a symlink or FIFO is
+            ## simply not shell source, skip it silently.
+            if os.path.isfile(path) and not os.path.islink(path):
+                print("SKIP (unreadable): %s" % path)
+            continue
+        ## Classify with the gate's OWN is_shell (single source, no drift): a
+        ## non-shell file -- including a non-UTF-8 binary with no shell extension
+        ## -- is skipped silently BEFORE any report, so the sweep never spams a
+        ## tree of images/blobs with bogus skips.
+        if not ctx.is_shell:
             continue
         source = ctx.source
         if source is None:
+            ## A shell-EXTENSION file whose bytes are not valid UTF-8: the
+            ## structural parse cannot run (the gate's non-ASCII byte floor owns
+            ## it), so report it rather than drop it silently.
             print("SKIP (not valid UTF-8): %s" % path)
-            continue
-        if not _is_shell(path, source):
             continue
         scanned += 1
         try:

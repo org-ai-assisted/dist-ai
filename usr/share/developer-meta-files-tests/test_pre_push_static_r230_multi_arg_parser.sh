@@ -176,13 +176,63 @@ cr_probe="$("${PROBE}" "${crfile}" 2>&1)" || true
 cr_gate="$("${GATE}" --check "${crfile}" 2>&1)" || true
 cr_probe_flag=0
 cr_gate_flag=0
+## Anchor to the probe's finding marker and the gate's 'FAIL R-230' verdict, NOT
+## a bare 'R-230' -- the gate prints the (temp) file path in its OTHER failure
+## lines (R-010, shellcheck), so a bare match flips true when TMPDIR contains
+## 'R-230'.
 if grep --fixed-strings -- "cr.sh:" <<< "${cr_probe}" >/dev/null; then cr_probe_flag=1; fi
-if grep --fixed-strings -- "R-230" <<< "${cr_gate}" >/dev/null; then cr_gate_flag=1; fi
+if grep --fixed-strings -- "FAIL R-230" <<< "${cr_gate}" >/dev/null; then cr_gate_flag=1; fi
 if [ "${cr_probe_flag}" -eq "${cr_gate_flag}" ]; then
    printf '%s\n' "PASS: probe and gate agree on the bare-CR file (reader parity)"
 else
    printf '%s\n' "FAIL: probe/gate disagree on the bare-CR file (newline-translation drift)"
    fail=1
+fi
+
+## --- (1d) a non-shell binary is skipped SILENTLY, not reported ---
+## A PNG (regular, not valid UTF-8, no shell extension) is not shell source. The
+## sweep must skip it with NO 'SKIP (not valid UTF-8)' line -- else it spams a
+## tree of image/baseline blobs -- and must not count it. '\211' is the ASCII
+## octal escape for the 0x89 PNG magic byte; only the temp file holds the byte.
+pngfile="${test_dir}/image.png"
+png_bytes=$'\211PNG\r\n\032\n'
+printf '%s' "${png_bytes}" > "${pngfile}"
+png_out="$("${PROBE}" "${pngfile}" 2>&1)" || true
+if grep --fixed-strings -- "SKIP (not valid UTF-8)" <<< "${png_out}" >/dev/null; then
+   printf '%s\n' "FAIL: sweep spams a bogus UTF-8 skip for a non-shell binary"
+   fail=1
+elif grep --fixed-strings -- "scanned 0 shell file" <<< "${png_out}" >/dev/null; then
+   printf '%s\n' "PASS: sweep skips a non-shell binary silently"
+else
+   printf '%s\n' "FAIL: sweep did not skip the non-shell binary cleanly"
+   printf '%s\n' "${png_out}" | tail -3
+   fail=1
+fi
+
+## --- (1d) an unreadable regular shell file is REPORTED, not dropped ---
+## from_disk folds EACCES into the same None as a symlink/FIFO; the sweep must
+## still flag an unreadable REGULAR .sh (a real problem) rather than drop it
+## silently. A 000 mode is meaningless to root (it bypasses the bits), so guard
+## the check -- this is NOT an exit-77 skip, the suite still passes either way.
+if [ "$(id -u)" -ne 0 ]; then
+   unreadable="${test_dir}/unreadable.sh"
+   cat > "${unreadable}" <<'SUBJECT'
+#!/bin/bash
+for arg in "$@"; do case "${arg}" in --a) a=1 ;; esac; done
+while [ "$#" -gt 0 ]; do case "$1" in --b) b=1; shift ;; *) break ;; esac; done
+SUBJECT
+   chmod 000 -- "${unreadable}"
+   unr_out="$("${PROBE}" "${unreadable}" 2>&1)" || true
+   chmod 644 -- "${unreadable}"
+   if grep --fixed-strings -- "SKIP (unreadable)" <<< "${unr_out}" >/dev/null; then
+      printf '%s\n' "PASS: sweep reports an unreadable regular shell file"
+   else
+      printf '%s\n' "FAIL: sweep silently dropped an unreadable regular .sh"
+      printf '%s\n' "${unr_out}" | tail -3
+      fail=1
+   fi
+else
+   printf '%s\n' "PASS: unreadable-file check not applicable as root"
 fi
 
 ## --- (2) the gate FLAGS the same file end to end ---
