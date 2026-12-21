@@ -50,14 +50,18 @@ cleanup() {
 bc_root="${BROWSER_CHOICE_REPO:-}"
 if [ -n "${bc_root}" ]; then
    bc_root="${bc_root%/}"
-   if [ -x "${bc_root}/build-ui.sh" ]; then
-      trap cleanup EXIT
-      bash "${bc_root}/build-ui.sh" build
+   ## Fail closed: a set-but-unusable checkout must NOT fall back to the
+   ## installed/ambient browser_choice -- that is a green for a checkout that was
+   ## never tested (the silent-pass dist-ai forbids).
+   if [ ! -x "${bc_root}/build-ui.sh" ] \
+      || [ ! -d "${bc_root}/usr/lib/python3/dist-packages" ]; then
+      printf '%s\n' "FATAL: BROWSER_CHOICE_REPO='${bc_root}' is not a usable browser-choice checkout" >&2
+      exit 1
    fi
-   if [ -d "${bc_root}/usr/lib/python3/dist-packages" ]; then
-      PYTHONPATH="${bc_root}/usr/lib/python3/dist-packages${PYTHONPATH:+:${PYTHONPATH}}"
-      export PYTHONPATH
-   fi
+   trap cleanup EXIT
+   bash "${bc_root}/build-ui.sh" build
+   PYTHONPATH="${bc_root}/usr/lib/python3/dist-packages${PYTHONPATH:+:${PYTHONPATH}}"
+   export PYTHONPATH
 fi
 
 rc=0

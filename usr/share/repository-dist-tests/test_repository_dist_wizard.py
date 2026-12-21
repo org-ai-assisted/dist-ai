@@ -20,6 +20,8 @@ The wizard imports helper-scripts' guimessages; the runner wires it onto
 PYTHONPATH. Needs python3-pyqt6; a missing dep fails loud at import, never skips.
 """
 
+import os
+
 import pytest
 
 from PyQt6.QtCore import Qt
@@ -35,7 +37,18 @@ def app():
 
 
 @pytest.fixture
-def wizard(app):
+def wizard(app, monkeypatch):
+    ## In a checkout/CI run the installed /usr/share/translations yaml is absent,
+    ## so point the wizard at the checkout's copy; else RepositoryDistWizard()
+    ## raises FileNotFoundError at construction before any test runs.
+    repo = os.environ.get("REPOSITORY_DIST_REPO", "").strip()
+    if repo:
+        monkeypatch.setattr(
+            rdw.common,
+            "tr_file",
+            os.path.join(
+                repo, "usr", "share", "translations", "repository-dist.yaml"),
+        )
     widget = rdw.RepositoryDistWizard()
     try:
         yield widget
@@ -56,8 +69,11 @@ def test_enable_oserror_finishes_cleanly(wizard, monkeypatch):
     wizard.repo1.setChecked(True)
     wizard.one_shot = True
 
+    ## Carry HTML metacharacters in the error so the test actually guards the
+    ## html.escape of str(e): an unescaped handler would leak the raw '<img' tag
+    ## into the RichText finish_text label.
     def _raise(*_args, **_kwargs):
-        raise OSError("pkexec missing")
+        raise OSError("pkexec <img src=x>")
 
     monkeypatch.setattr(rdw.subprocess, "call", _raise)
 
@@ -66,6 +82,11 @@ def test_enable_oserror_finishes_cleanly(wizard, monkeypatch):
     assert result == -1
     assert wizard.one_shot is False
     assert not wizard.button(QWizard.WizardButton.CancelButton).isEnabled()
-    assert "could not execute command" in wizard.finish_text.text()
+    text = wizard.finish_text.text()
+    assert "could not execute command" in text
+    ## the OSError message is html-escaped into the RichText label: the escaped
+    ## form is present and no raw markup survives (the injection regression).
+    assert "&lt;img src=x&gt;" in text
+    assert "<img" not in text
     ## the wait cursor must be balanced (set then restored), not left stuck.
     assert QApplication.overrideCursor() is None

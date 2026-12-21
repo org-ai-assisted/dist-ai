@@ -37,9 +37,15 @@ fi
 
 python_path=""
 rd_root="${REPOSITORY_DIST_REPO:-}"
-if [ -n "${rd_root}" ] \
-   && [ -d "${rd_root%/}/usr/lib/python3/dist-packages" ]; then
-   python_path="${rd_root%/}/usr/lib/python3/dist-packages"
+if [ -n "${rd_root}" ]; then
+   rd_root="${rd_root%/}"
+   ## Fail closed: a set-but-unusable checkout must NOT fall back to the
+   ## installed repository-dist (a green for a checkout never tested).
+   if [ ! -d "${rd_root}/usr/lib/python3/dist-packages" ]; then
+      printf '%s\n' "FATAL: REPOSITORY_DIST_REPO='${rd_root}' is not a usable repository-dist checkout" >&2
+      exit 1
+   fi
+   python_path="${rd_root}/usr/lib/python3/dist-packages"
 fi
 
 ## The wizard imports guimessages (translations, check_display) from
@@ -50,9 +56,13 @@ if [ -n "${HELPER_SCRIPTS_REPO:-}" ]; then
 elif [ -n "${HELPER_SCRIPTS_PATH:-}" ]; then
    helper_scripts_root="${HELPER_SCRIPTS_PATH}"
 fi
-if [ -n "${helper_scripts_root}" ] \
-   && [ -d "${helper_scripts_root%/}/usr/lib/python3/dist-packages" ]; then
-   python_path="${helper_scripts_root%/}/usr/lib/python3/dist-packages${python_path:+:${python_path}}"
+if [ -n "${helper_scripts_root}" ]; then
+   helper_scripts_root="${helper_scripts_root%/}"
+   if [ ! -d "${helper_scripts_root}/usr/lib/python3/dist-packages" ]; then
+      printf '%s\n' "FATAL: helper-scripts root '${helper_scripts_root}' has no usr/lib/python3/dist-packages" >&2
+      exit 1
+   fi
+   python_path="${helper_scripts_root}/usr/lib/python3/dist-packages${python_path:+:${python_path}}"
 fi
 
 if [ -n "${python_path}" ]; then

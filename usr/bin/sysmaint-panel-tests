@@ -47,13 +47,16 @@ python_path=""
 sp_root="${SYSMAINT_PANEL_REPO:-}"
 if [ -n "${sp_root}" ]; then
    sp_root="${sp_root%/}"
-   if [ -x "${sp_root}/build-ui.sh" ]; then
-      trap cleanup EXIT
-      bash "${sp_root}/build-ui.sh" build
+   ## Fail closed: a set-but-unusable checkout must NOT fall back to the
+   ## installed sysmaint-panel (a green for a checkout never tested).
+   if [ ! -x "${sp_root}/build-ui.sh" ] \
+      || [ ! -d "${sp_root}/usr/lib/python3/dist-packages" ]; then
+      printf '%s\n' "FATAL: SYSMAINT_PANEL_REPO='${sp_root}' is not a usable sysmaint-panel checkout" >&2
+      exit 1
    fi
-   if [ -d "${sp_root}/usr/lib/python3/dist-packages" ]; then
-      python_path="${sp_root}/usr/lib/python3/dist-packages"
-   fi
+   trap cleanup EXIT
+   bash "${sp_root}/build-ui.sh" build
+   python_path="${sp_root}/usr/lib/python3/dist-packages"
 fi
 
 helper_scripts_root=""
@@ -62,9 +65,13 @@ if [ -n "${HELPER_SCRIPTS_REPO:-}" ]; then
 elif [ -n "${HELPER_SCRIPTS_PATH:-}" ]; then
    helper_scripts_root="${HELPER_SCRIPTS_PATH}"
 fi
-if [ -n "${helper_scripts_root}" ] \
-   && [ -d "${helper_scripts_root%/}/usr/lib/python3/dist-packages" ]; then
-   python_path="${helper_scripts_root%/}/usr/lib/python3/dist-packages${python_path:+:${python_path}}"
+if [ -n "${helper_scripts_root}" ]; then
+   helper_scripts_root="${helper_scripts_root%/}"
+   if [ ! -d "${helper_scripts_root}/usr/lib/python3/dist-packages" ]; then
+      printf '%s\n' "FATAL: helper-scripts root '${helper_scripts_root}' has no usr/lib/python3/dist-packages" >&2
+      exit 1
+   fi
+   python_path="${helper_scripts_root}/usr/lib/python3/dist-packages${python_path:+:${python_path}}"
 fi
 
 if [ -n "${python_path}" ]; then

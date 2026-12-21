@@ -10,10 +10,14 @@ Offscreen-Qt regression checks for backlight_tool_dist's ErrorWindow.
 
 1. Qt 6.14 flip (QLabel default AutoText -> PlainText): ErrorWindow renders HTML
    (<br>, <pre>), so its label must declare RichText explicitly.
-2. HTML injection: every ErrorWindow error_text that interpolates a traceback
-   (traceback.format_exc()) or subprocess output (.stdout / .stderr) must wrap
-   it in html.escape. Checked against the module's real AST (python's own
-   parser -- no grammar is reimplemented), so a new unescaped error sink fails.
+2. HTML injection tripwire: a traceback (traceback.format_exc()) or subprocess
+   stream (.stdout / .stderr) interpolated or concatenated directly into an
+   ErrorWindow argument must be wrapped in html.escape. Checked against the
+   module's real AST (python's own parser -- no grammar is reimplemented). Scope
+   stated honestly: it checks each dangerous value individually (a compound
+   expression that escapes one stream but not another is caught) but does NOT
+   follow a value aliased through an intermediate variable -- a regression
+   tripwire for the direct sink, not a total escaping proof.
 
 Driven by backlight_error_window_test.sh (sets PYTHONPATH + offscreen Qt). The
 real backlight_tool_dist module is imported, never copied.
@@ -55,19 +59,33 @@ def check_error_text_interpolations_are_escaped():
             name = func.attr
         if name != "ErrorWindow":
             continue
-        ## Walk the whole call: the error_text f-string is an argument wherever
-        ## it sits. Flag any interpolation of a traceback / subprocess stream
-        ## that is not routed through an escape call.
+        ## The error_text sits anywhere in the call (f-string, "..." + x
+        ## concatenation, .format(), or a direct argument). Build the escaped-set
+        ## over the WHOLE call, then flag any traceback / subprocess-stream value
+        ## not inside an escape(...) call -- per value, so a compound expression
+        ## that escapes one stream but not another is still caught.
+        escaped = set()
         for sub in ast.walk(node):
-            if not isinstance(sub, ast.FormattedValue):
+            if not isinstance(sub, ast.Call):
                 continue
-            segment = ast.get_source_segment(source, sub.value) or ""
+            sfunc = sub.func
+            sname = sfunc.id if isinstance(sfunc, ast.Name) else (
+                sfunc.attr if isinstance(sfunc, ast.Attribute) else None)
+            if sname == "escape":
+                for arg in sub.args:
+                    for inner in ast.walk(arg):
+                        escaped.add(id(inner))
+        for sub in ast.walk(node):
             dangerous = (
-                "format_exc(" in segment
-                or ".stdout" in segment
-                or ".stderr" in segment
+                isinstance(sub, ast.Call)
+                and isinstance(sub.func, ast.Attribute)
+                and sub.func.attr == "format_exc"
+            ) or (
+                isinstance(sub, ast.Attribute)
+                and sub.attr in ("stdout", "stderr")
             )
-            if dangerous and "escape" not in segment:
+            if dangerous and id(sub) not in escaped:
+                segment = ast.get_source_segment(source, sub) or ""
                 problems.append((sub.lineno, segment))
     if problems:
         return f"unescaped ErrorWindow interpolation(s): {problems}"

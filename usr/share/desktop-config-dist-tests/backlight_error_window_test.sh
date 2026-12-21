@@ -36,14 +36,22 @@ if [ ! -r "${checker}" ]; then
 fi
 
 python_path=""
-if [ -n "${DESKTOP_CONFIG_DIST_REPO}" ] \
-   && [ -d "${DESKTOP_CONFIG_DIST_REPO%/}/usr/lib/python3/dist-packages" ]; then
+if [ -n "${DESKTOP_CONFIG_DIST_REPO}" ]; then
+   ## Fail closed: a set-but-unusable checkout must NOT fall back to the
+   ## installed backlight_tool_dist (a green for a checkout never tested).
+   if [ ! -d "${DESKTOP_CONFIG_DIST_REPO%/}/usr/lib/python3/dist-packages" ]; then
+      printf '%s\n' "FATAL: DESKTOP_CONFIG_DIST_REPO='${DESKTOP_CONFIG_DIST_REPO}' is not a usable desktop-config-dist checkout" >&2
+      exit 1
+   fi
    python_path="${DESKTOP_CONFIG_DIST_REPO%/}/usr/lib/python3/dist-packages"
 fi
 
 helper_scripts_root="${HELPER_SCRIPTS_REPO:-${HELPER_SCRIPTS_PATH}}"
-if [ -n "${helper_scripts_root}" ] \
-   && [ -d "${helper_scripts_root%/}/usr/lib/python3/dist-packages" ]; then
+if [ -n "${helper_scripts_root}" ]; then
+   if [ ! -d "${helper_scripts_root%/}/usr/lib/python3/dist-packages" ]; then
+      printf '%s\n' "FATAL: helper-scripts root '${helper_scripts_root}' has no usr/lib/python3/dist-packages" >&2
+      exit 1
+   fi
    python_path="${helper_scripts_root%/}/usr/lib/python3/dist-packages${python_path:+:${python_path}}"
 fi
 

@@ -37,14 +37,15 @@ def app():
 
 @pytest.fixture
 def card(app):
-    ## Each list carries a '<...>' so the escaping is observable; the other
-    ## positional strings are irrelevant to what these tests assert.
+    ## Positional args follow BrowserCard.__init__: app_name, vendor_name,
+    ## app_url, wiki_url, vendor_url, app_icon, vendor_icon, then the two method
+    ## lists. Each list carries a '<...>' so the escaping is observable.
     widget = BrowserCard(
         "App",
-        "http://v.example",
         "Vendor",
-        "http://a.example",
-        "http://w.example",
+        "http://app.example",
+        "http://wiki.example",
+        "http://vendor.example",
         QPixmap(),
         QPixmap(),
         ["Repo <beta>"],
