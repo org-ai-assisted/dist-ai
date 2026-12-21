@@ -21,6 +21,9 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 export PYTHONDONTWRITEBYTECODE=1
+## No implicit CWD on sys.path, so the origin checker and the checker (separate
+## processes) resolve backlight_tool_dist identically from PYTHONPATH.
+export PYTHONSAFEPATH=1
 export QT_QPA_PLATFORM=offscreen
 
 [ -v DESKTOP_CONFIG_DIST_REPO ] || DESKTOP_CONFIG_DIST_REPO=""

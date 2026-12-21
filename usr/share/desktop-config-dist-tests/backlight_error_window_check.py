@@ -89,32 +89,40 @@ def _drive_apply_brightness(run_stub):
     return captured
 
 
-def _markup_escaped(texts, raw, escaped):
-    for text in texts:
-        if raw in text:
-            return f"raw markup {raw!r} reached a RichText ErrorWindow unescaped"
-        if escaped not in text:
-            return f"expected escaped {escaped!r} absent from ErrorWindow text"
+def _markup_escaped(texts, payloads):
+    ## payloads: (raw, escaped) pairs. Each raw must be absent from, and its
+    ## escaped form present in, every captured ErrorWindow text.
     if not texts:
         return "apply_brightness built no ErrorWindow; the error path never ran"
+    for text in texts:
+        for raw, escaped in payloads:
+            if raw in text:
+                return f"raw markup {raw!r} reached a RichText ErrorWindow unescaped"
+            if escaped not in text:
+                return f"expected escaped {escaped!r} absent from ErrorWindow text"
     return None
 
 
 def check_apply_brightness_escapes_subprocess_output():
+    ## Distinct markup in BOTH stdout and stderr: apply_brightness escapes the two
+    ## streams separately, so an html.escape dropped on EITHER must fail here.
     def _bad(*_args, **_kwargs):
         return types.SimpleNamespace(
-            returncode=1, stdout="</pre><img src=x>", stderr="")
+            returncode=1, stdout="<img src=out>", stderr="<img src=err>")
 
     texts = _drive_apply_brightness(_bad)
-    return _markup_escaped(texts, "<img src=x>", "&lt;img src=x&gt;")
+    return _markup_escaped(
+        texts,
+        [("<img src=out>", "&lt;img src=out&gt;"),
+         ("<img src=err>", "&lt;img src=err&gt;")])
 
 
 def check_apply_brightness_escapes_traceback():
     def _raise(*_args, **_kwargs):
-        raise RuntimeError("boom </pre><img src=y>")
+        raise RuntimeError("boom <img src=trace>")
 
     texts = _drive_apply_brightness(_raise)
-    return _markup_escaped(texts, "<img src=y>", "&lt;img src=y&gt;")
+    return _markup_escaped(texts, [("<img src=trace>", "&lt;img src=trace&gt;")])
 
 
 def main():

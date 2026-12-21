@@ -27,6 +27,10 @@ export LC_ALL=C
 ## Keep python from writing __pycache__ into the source tree (dm-preflight /
 ## dm-check-unicode flag the cruft).
 export PYTHONDONTWRITEBYTECODE=1
+## Match the origin checker's path hygiene and close CWD / user-site shadowing of
+## the checkout: no implicit CWD on sys.path (PYTHONSAFEPATH), no user site (-s on
+## pytest), so pytest imports from PYTHONPATH exactly as check-module-origin.py did.
+export PYTHONSAFEPATH=1
 export QT_QPA_PLATFORM=offscreen
 
 script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
@@ -70,7 +74,7 @@ if [ -n "${bc_root}" ]; then
 fi
 
 rc=0
-python3 -m pytest --import-mode=importlib -q "${tests_dir}" "$@" || rc=$?
+python3 -s -m pytest --import-mode=importlib -q "${tests_dir}" "$@" || rc=$?
 ## pytest exit 5 = no tests collected: a broken environment, not an absence.
 if [ "${rc}" = "5" ]; then
    printf '%s\n' 'FAIL: pytest collected no tests; the suite is not being run.' >&2
