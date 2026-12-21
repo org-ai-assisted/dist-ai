@@ -15,8 +15,8 @@
  *
  * CBMC MUST report VERIFICATION FAILED (a counterexample where cross-time OR
  * reports a combo that held at no common instant). cbmc-run.sh treats FAILED as
- * the expected, passing result here. The shipped derive_panic_state avoids this
- * entirely by reading ONE in-memory snapshot (proven in cbmc_derive_proof.c),
+ * the expected, passing result here. The shipped panic_combo_satisfied avoids
+ * this entirely by reading ONE in-memory snapshot (proven in cbmc_derive_proof.c),
  * so the same property holds for the new design by construction.
  */
 

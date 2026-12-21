@@ -30,7 +30,7 @@ else
    tests_dir='/usr/share/security-misc-tests-emerg'
 fi
 
-## The tests compile emerg-shutdown's C header from the checkout, so a checkout
+## The tests compile emerg-shutdown's C source from the checkout, so a checkout
 ## is REQUIRED. Absent it, security-misc is not present to test -- an OPTIONAL
 ## target, so skip cleanly.
 if [ -z "${SECURITY_MISC_REPO:-}" ] \
@@ -54,12 +54,17 @@ cleanup() {
 }
 trap cleanup EXIT
 
-## Clean-named symlink so the unit test can #include the '#tag'-suffixed header.
-ln -snf -- "${src_dir}/emerg-shutdown-panic-state.h#security-misc-shared" \
-   "${build_dir}/emerg-shutdown-panic-state.h"
+## Clean-named symlink so a harness can #include the '#tag'-suffixed source by its
+## conventional 'emerg-shutdown.c' name. The unit test and the CBMC proofs compile
+## the REAL source in under EMERG_SHUTDOWN_NO_MAIN (the source's own guard, which
+## omits main()), driving panic_combo_satisfied + bitset_set/get directly.
+ln -snf -- "${src_dir}/emerg-shutdown.c#security-misc-shared" \
+   "${build_dir}/emerg-shutdown.c"
 
 printf '%s\n' "=== unit: test_panic_state ==="
-gcc -O2 -Wall -Wextra -Wconversion -Wshadow -std=gnu11 \
+## -Wno-unused-function/-variable: the whole source is compiled in but the test
+## exercises only the panic-combo core, leaving its syscall-path helpers unused.
+gcc -O2 -Wall -Wextra -Wno-unused-function -Wno-unused-variable -std=gnu11 \
    -I "${build_dir}" "${tests_dir}/test_panic_state.c" \
    -o "${build_dir}/test_panic_state"
 "${build_dir}/test_panic_state"

@@ -42,7 +42,7 @@ here="$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")"
 ## found".
 src_dir="$(readlink --canonicalize -- "${SECURITY_MISC_REPO:-}/usr/src/security-misc")"
 
-## Clean-named symlink so a harness can #include the '#tag'-suffixed header.
+## Clean-named symlink so a harness can #include the '#tag'-suffixed source.
 inc_dir="$(mktemp -d)"
 ## invoked indirectly via 'trap ... EXIT'
 # shellcheck disable=SC2317
@@ -51,10 +51,12 @@ cleanup() {
 }
 trap cleanup EXIT
 
-ln -snf -- "${src_dir}/emerg-shutdown-panic-state.h#security-misc-shared" \
-  "${inc_dir}/emerg-shutdown-panic-state.h"
+ln -snf -- "${src_dir}/emerg-shutdown.c#security-misc-shared" \
+  "${inc_dir}/emerg-shutdown.c"
 
-## --unwind exceeds the longest harness loop (key_flags_len seeding = 12).
+## --unwind exceeds the longest harness loop (KEY_FLAGS_LEN seeding = 12). Only
+## the harness-reachable code is unwound: the proofs call panic_combo_satisfied /
+## bitset_*, so the compiled-in source's syscall paths are never traversed.
 cbmc_flags=(
   --unwind 13
   --unwinding-assertions
@@ -139,7 +141,7 @@ extra_flags=()
 extra_label=""
 run_one "${here}/cbmc_derive_proof.c" success || overall=1
 run_one "${here}/cbmc_derive_canary_stale.c" failed \
-  "CANARY: stale model must violate the surviving-device spec" || overall=1
+  "CANARY: stale model (counts dropped devices) must violate the surviving-device spec" || overall=1
 run_one "${here}/cbmc_crosstime_canary.c" failed \
   "CANARY: cross-time OR must be able to fire with no common instant" || overall=1
 run_one "${here}/cbmc_bitset_width.c" success || overall=1

@@ -6,17 +6,25 @@
 /*
  * AI-Assisted
  *
- * Deterministic unit test for emerg-shutdown's shipped panic-state primitives
- * (emerg-shutdown-panic-state.h). Pins the invariants the per-device key-state
- * design guarantees:
- *   - a group is active IFF some SURVIVING (fd >= 0) device holds its key;
- *   - a dropped (fd -1) device contributes nothing (c1bV);
- *   - any alias in a key group keeps the group active (alias correctness).
+ * Deterministic unit test for emerg-shutdown's panic-combo decision. Drives the
+ * REAL shipped code: emerg-shutdown.c is compiled in under EMERG_SHUTDOWN_NO_MAIN
+ * (its own guard, which omits main()), so the test calls the actual
+ * panic_combo_satisfied() and bitset_set/bitset_get -- no copy, no reimplementation.
+ *
+ * Pins the invariants the per-device key-state design guarantees:
+ *   - the combo fires IFF every panic group is held by some SURVIVING (fd >= 0)
+ *     device, read from ONE in-memory snapshot;
+ *   - a dropped (fd -1) device contributes nothing (c1bV): its held keys can
+ *     neither complete a group nor the combo;
+ *   - any alias in a key group satisfies that group (alias correctness).
  * The adversarial RED-on-pre-fix proof lives in the CBMC canaries; this is the
  * fast forward guard.
  */
 
-#include "emerg-shutdown-panic-state.h"
+#define EMERG_SHUTDOWN_NO_MAIN
+/* The subject under test, by its clean #include name (a build-dir symlink maps
+ * the '#security-misc-shared' install suffix). */
+#include "emerg-shutdown.c"
 
 #include <stdio.h>
 #include <string.h>
@@ -36,31 +44,40 @@ static int checks = 0;
 /* Arbitrary valid, nonzero key codes (0 terminates a key group). */
 enum { K_CTRL = 29, K_RCTRL = 97, K_ALT = 56 };
 
+/* Point the real globals at a scenario, then evaluate the real decision. */
+static bool run_combo(size_t num_dev, int *fds, uint64_t **bitmaps,
+    size_t num_groups, uint32_t **groups) {
+  event_fd_list_len = num_dev;
+  event_fd_list = fds;
+  event_key_state_list = bitmaps;
+  panic_keygroup_list_len = num_groups;
+  panic_key_list = groups;
+  return panic_combo_satisfied();
+}
+
 static void clear_bitmap(uint64_t *bm) {
-  memset(bm, 0, key_flags_len * sizeof(uint64_t));
+  memset(bm, 0, KEY_FLAGS_BYTE_LEN);
 }
 
 int main(void) {
   /* Two groups, one key each: group0 = Ctrl, group1 = Alt. */
   uint32_t group0[2] = { K_CTRL, 0 };
   uint32_t group1[2] = { K_ALT, 0 };
-  uint32_t *panic_key_list[2] = { group0, group1 };
+  uint32_t *groups2[2] = { group0, group1 };
 
-  uint64_t bm0[key_flags_len];
-  uint64_t bm1[key_flags_len];
+  uint64_t bm0[KEY_FLAGS_LEN];
+  uint64_t bm1[KEY_FLAGS_LEN];
   uint64_t *bitmaps[2] = { bm0, bm1 };
-  bool active[2];
 
-  /* Test A: OR across surviving devices. dev0 holds Ctrl, dev1 holds Alt. */
+  /* Test A: both groups held across surviving devices -> combo completes. */
   {
     int fds[2] = { 3, 4 };
     clear_bitmap(bm0);
     clear_bitmap(bm1);
     bitset_set(bm0, K_CTRL, true);
     bitset_set(bm1, K_ALT, true);
-    derive_panic_state(2, fds, bitmaps, 2, panic_key_list, active);
-    CHECK(active[0] && active[1],
-      "A: both groups active when each held on a surviving device");
+    CHECK(run_combo(2, fds, bitmaps, 2, groups2),
+      "A: both groups held on surviving devices completes the combo");
   }
 
   /* Test B: a dropped (fd -1) device holding both keys contributes nothing. */
@@ -71,36 +88,33 @@ int main(void) {
     bitset_set(bm0, K_CTRL, true);
     bitset_set(bm0, K_ALT, true);
     /* bm1 empty, dev1 surviving but holds nothing. */
-    derive_panic_state(2, fds, bitmaps, 2, panic_key_list, active);
-    CHECK(!active[0] && !active[1],
-      "B: dropped device's held keys do not count");
+    CHECK(!run_combo(2, fds, bitmaps, 2, groups2),
+      "B: a dropped device's held keys do not count");
   }
 
   /* Test C (c1bV): Ctrl held on a surviving device, Alt held on a dropped one.
-   * The combo must NOT be complete (only group0 active). */
+   * The combo must NOT be complete (group1 has no surviving holder). */
   {
     int fds[2] = { 3, -1 };
     clear_bitmap(bm0);
     clear_bitmap(bm1);
     bitset_set(bm0, K_CTRL, true);
     bitset_set(bm1, K_ALT, true);
-    derive_panic_state(2, fds, bitmaps, 2, panic_key_list, active);
-    CHECK(active[0] && !active[1],
-      "C: stale key on a dropped device cannot complete the combo");
+    CHECK(!run_combo(2, fds, bitmaps, 2, groups2),
+      "C: a stale key on a dropped device cannot complete the combo");
   }
 
-  /* Test D: alias group {Ctrl|RCtrl}. Holding only the RCtrl alias keeps the
-   * group active (the old global-bool path cleared the group on any release). */
+  /* Test D: alias group {Ctrl|RCtrl}. Holding only the RCtrl alias satisfies the
+   * group (the old global-bool path cleared the group on any release). */
   {
     uint32_t alias_group[3] = { K_CTRL, K_RCTRL, 0 };
-    uint32_t *alias_list[1] = { alias_group };
-    bool alias_active[1];
+    uint32_t *groups1[1] = { alias_group };
     int fds[1] = { 3 };
     uint64_t *one[1] = { bm0 };
     clear_bitmap(bm0);
     bitset_set(bm0, K_RCTRL, true);
-    derive_panic_state(1, fds, one, 1, alias_list, alias_active);
-    CHECK(alias_active[0], "D: a held alias keeps its key group active");
+    CHECK(run_combo(1, fds, one, 1, groups1),
+      "D: a held alias satisfies its key group");
   }
 
   /* Test E: bitset_set / bitset_get roundtrip across a word boundary. */
