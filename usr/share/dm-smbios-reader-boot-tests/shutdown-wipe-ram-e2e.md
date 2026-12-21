@@ -49,9 +49,14 @@ shutdown observed from OUTSIDE the guest on the serial console):
 
 - Import the disk with `bus=virtio` (UUID fstab boots fine): SATA/AHCI does NOT
   support qemu hot-unplug (`device_del` -> "Bus 'sata0.0' does not support hotplugging").
-- Boot, confirm `systemctl is-active emerg-shutdown.service` is `active`; find the
-  boot-disk qdev id (`virtio-disk0`) via QMP `query-block`.
-- `kvm-ctl-local <dom> device-del virtio-disk0` (QMP `device_del` -- the diskful
-  analogue of the live-ISO cdrom eject; the live-ISO path needs no primitive).
+- Boot, confirm `systemctl is-active emerg-shutdown.service` is `active`. The boot-disk
+  FRONTEND device alias is `virtio-disk0` -- libvirt's alias for the first virtio-blk disk;
+  read it from `virsh dumpxml <dom>` (`<disk>...<alias name='virtio-disk0'/>`). Do NOT take it
+  from QMP `query-block`, whose `qdev` reports the `.../virtio-backend` CHILD node (on the
+  non-hotpluggable `virtio-bus`): passing THAT to `device_del` raises "Bus 'virtio-bus' does not
+  support hotplugging". `device_del` must target the frontend PCI alias.
+- `kvm-ctl-local <dom> device-del virtio-disk0` (QMP `device_del` on the frontend alias -- the
+  diskful analogue of the live-ISO cdrom eject; the live-ISO path needs no primitive). It
+  REQUESTS an async unplug (QEMU returns on accept, then completes it and emits `DEVICE_DELETED`).
 - Expect the domain to power off within a few seconds (emerg-shutdown's fast forcible
   poweroff; a crash/hang would NOT cleanly reach `reboot: Power down`).
