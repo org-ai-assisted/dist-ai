@@ -37,6 +37,9 @@ else
    tests_dir='/usr/share/browser-choice-tests'
 fi
 
+origin_checker="${script_dir}/../share/dist-ai-tests-common/check-module-origin.py"
+[ -x "${origin_checker}" ] || origin_checker='/usr/share/dist-ai-tests-common/check-module-origin.py'
+
 ## Remove the pyuic6 build artifacts so the checkout ends clean, even on failure.
 # shellcheck disable=SC2317  # reached only via the EXIT trap
 cleanup() {
@@ -49,20 +52,21 @@ cleanup() {
 ## pyuic6-generated UI; an installed run uses the system package (UI shipped).
 bc_root="${BROWSER_CHOICE_REPO:-}"
 if [ -n "${bc_root}" ]; then
-   bc_root="${bc_root%/}"
-   ## Fail closed: require the browser_choice PACKAGE in THIS checkout, not just a
-   ## generic dist-packages dir -- else a wrong/partial checkout (or '/') is
-   ## accepted and python falls through to the installed/ambient package, greening
-   ## a tree that was never tested (the silent-pass dist-ai forbids).
-   if [ ! -x "${bc_root}/build-ui.sh" ] \
-      || [ ! -d "${bc_root}/usr/lib/python3/dist-packages/browser_choice" ]; then
-      printf '%s\n' "FATAL: BROWSER_CHOICE_REPO='${bc_root}' is not a usable browser-choice checkout" >&2
+   ## Keep bc_root verbatim (a '/' must not collapse to '' and lose the origin
+   ## check); strip the trailing slash only inline where a path is built.
+   ## build-ui.sh is a real prerequisite (it materializes the pyuic6 *_ui.py); a
+   ## root lacking it cannot be built or tested against.
+   if [ ! -x "${bc_root%/}/build-ui.sh" ]; then
+      printf '%s\n' "FATAL: BROWSER_CHOICE_REPO='${bc_root}' has no executable build-ui.sh" >&2
       exit 1
    fi
    trap cleanup EXIT
-   bash -- "${bc_root}/build-ui.sh" build
-   PYTHONPATH="${bc_root}/usr/lib/python3/dist-packages${PYTHONPATH:+:${PYTHONPATH}}"
+   bash -- "${bc_root%/}/build-ui.sh" build
+   PYTHONPATH="${bc_root%/}/usr/lib/python3/dist-packages${PYTHONPATH:+:${PYTHONPATH}}"
    export PYTHONPATH
+   ## Fail closed: verify browser_choice RESOLVES from this checkout, not the
+   ## installed/ambient copy (robust against '/', symlinks, PEP 420, ':').
+   "${origin_checker}" "${bc_root}" browser_choice
 fi
 
 rc=0

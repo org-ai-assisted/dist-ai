@@ -35,18 +35,15 @@ else
    tests_dir='/usr/share/repository-dist-tests'
 fi
 
+origin_checker="${script_dir}/../share/dist-ai-tests-common/check-module-origin.py"
+[ -x "${origin_checker}" ] || origin_checker='/usr/share/dist-ai-tests-common/check-module-origin.py'
+
 python_path=""
 rd_root="${REPOSITORY_DIST_REPO:-}"
 if [ -n "${rd_root}" ]; then
-   rd_root="${rd_root%/}"
-   ## Fail closed: require the repository_dist_wizard PACKAGE in THIS checkout, not
-   ## a generic dist-packages dir -- else a wrong/partial checkout (or '/') falls
-   ## through to the installed package, greening a tree never tested.
-   if [ ! -d "${rd_root}/usr/lib/python3/dist-packages/repository_dist_wizard" ]; then
-      printf '%s\n' "FATAL: REPOSITORY_DIST_REPO='${rd_root}' is not a usable repository-dist checkout" >&2
-      exit 1
-   fi
-   python_path="${rd_root}/usr/lib/python3/dist-packages"
+   ## Keep rd_root verbatim (a '/' must not collapse to '' and lose the origin
+   ## check); strip the trailing slash only inline.
+   python_path="${rd_root%/}/usr/lib/python3/dist-packages"
 fi
 
 ## The wizard imports guimessages (translations, check_display) from
@@ -58,20 +55,23 @@ elif [ -n "${HELPER_SCRIPTS_PATH:-}" ]; then
    helper_scripts_root="${HELPER_SCRIPTS_PATH}"
 fi
 if [ -n "${helper_scripts_root}" ]; then
-   helper_scripts_root="${helper_scripts_root%/}"
-   ## Require the guimessages PACKAGE, not a generic dist-packages dir, and append
-   ## it AFTER the subject checkout so a bogus helper root (e.g. '/') cannot shadow
-   ## the subject under test with an installed copy.
-   if [ ! -d "${helper_scripts_root}/usr/lib/python3/dist-packages/guimessages" ]; then
-      printf '%s\n' "FATAL: helper-scripts root '${helper_scripts_root}' has no guimessages package" >&2
-      exit 1
-   fi
-   python_path="${python_path:+${python_path}:}${helper_scripts_root}/usr/lib/python3/dist-packages"
+   ## Append helper-scripts AFTER the subject so it cannot shadow the subject
+   ## (keep the root verbatim; strip the trailing slash only inline).
+   python_path="${python_path:+${python_path}:}${helper_scripts_root%/}/usr/lib/python3/dist-packages"
 fi
 
 if [ -n "${python_path}" ]; then
    PYTHONPATH="${python_path}${PYTHONPATH:+:${PYTHONPATH}}"
    export PYTHONPATH
+fi
+
+## Fail closed: verify each module RESOLVES from its checkout, not the installed
+## copy (robust against '/', symlinks, PEP 420, ':').
+if [ -n "${rd_root}" ]; then
+   "${origin_checker}" "${rd_root}" repository_dist_wizard
+fi
+if [ -n "${helper_scripts_root}" ]; then
+   "${origin_checker}" "${helper_scripts_root}" guimessages
 fi
 
 rc=0

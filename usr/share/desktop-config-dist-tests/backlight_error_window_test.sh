@@ -35,32 +35,32 @@ if [ ! -r "${checker}" ]; then
    exit 1
 fi
 
+origin_checker="${script_dir}/../dist-ai-tests-common/check-module-origin.py"
+[ -x "${origin_checker}" ] || origin_checker='/usr/share/dist-ai-tests-common/check-module-origin.py'
+
 python_path=""
 if [ -n "${DESKTOP_CONFIG_DIST_REPO}" ]; then
-   ## Fail closed: require the backlight_tool_dist PACKAGE in THIS checkout, not a
-   ## generic dist-packages dir -- else a wrong/partial checkout (or '/') falls
-   ## through to the installed package, greening a tree never tested.
-   if [ ! -d "${DESKTOP_CONFIG_DIST_REPO%/}/usr/lib/python3/dist-packages/backlight_tool_dist" ]; then
-      printf '%s\n' "FATAL: DESKTOP_CONFIG_DIST_REPO='${DESKTOP_CONFIG_DIST_REPO}' is not a usable desktop-config-dist checkout" >&2
-      exit 1
-   fi
    python_path="${DESKTOP_CONFIG_DIST_REPO%/}/usr/lib/python3/dist-packages"
 fi
 
 helper_scripts_root="${HELPER_SCRIPTS_REPO:-${HELPER_SCRIPTS_PATH}}"
 if [ -n "${helper_scripts_root}" ]; then
-   ## Require the guimessages PACKAGE, and append it AFTER the subject checkout so
-   ## a bogus helper root (e.g. '/') cannot shadow the subject under test.
-   if [ ! -d "${helper_scripts_root%/}/usr/lib/python3/dist-packages/guimessages" ]; then
-      printf '%s\n' "FATAL: helper-scripts root '${helper_scripts_root}' has no guimessages package" >&2
-      exit 1
-   fi
+   ## Append helper-scripts AFTER the subject so it cannot shadow the subject.
    python_path="${python_path:+${python_path}:}${helper_scripts_root%/}/usr/lib/python3/dist-packages"
 fi
 
 if [ -n "${python_path}" ]; then
    PYTHONPATH="${python_path}${PYTHONPATH:+:${PYTHONPATH}}"
    export PYTHONPATH
+fi
+
+## Fail closed: verify each module RESOLVES from its checkout, not the installed
+## copy (robust against '/', symlinks, PEP 420, ':').
+if [ -n "${DESKTOP_CONFIG_DIST_REPO}" ]; then
+   "${origin_checker}" "${DESKTOP_CONFIG_DIST_REPO}" backlight_tool_dist
+fi
+if [ -n "${helper_scripts_root}" ]; then
+   "${origin_checker}" "${helper_scripts_root}" guimessages
 fi
 
 ## The checker is +x with a '#!/usr/bin/python3 -Bsu' shebang; run it directly

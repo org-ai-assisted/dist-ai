@@ -35,6 +35,9 @@ else
    tests_dir='/usr/share/sysmaint-panel-tests'
 fi
 
+origin_checker="${script_dir}/../share/dist-ai-tests-common/check-module-origin.py"
+[ -x "${origin_checker}" ] || origin_checker='/usr/share/dist-ai-tests-common/check-module-origin.py'
+
 ## Remove the pyuic6 build artifacts so the checkout ends clean, even on failure.
 # shellcheck disable=SC2317  # reached only via the EXIT trap
 cleanup() {
@@ -46,17 +49,17 @@ cleanup() {
 python_path=""
 sp_root="${SYSMAINT_PANEL_REPO:-}"
 if [ -n "${sp_root}" ]; then
-   sp_root="${sp_root%/}"
-   ## Fail closed: a set-but-unusable checkout must NOT fall back to the
-   ## installed sysmaint-panel (a green for a checkout never tested).
-   if [ ! -x "${sp_root}/build-ui.sh" ] \
-      || [ ! -d "${sp_root}/usr/lib/python3/dist-packages/sysmaint_panel" ]; then
-      printf '%s\n' "FATAL: SYSMAINT_PANEL_REPO='${sp_root}' is not a usable sysmaint-panel checkout" >&2
+   ## Keep sp_root verbatim (a '/' must not collapse to '' and lose the origin
+   ## check); strip the trailing slash only inline.
+   ## build-ui.sh is a real prerequisite (it materializes the pyuic6 *_ui.py); a
+   ## root lacking it cannot be built or tested against.
+   if [ ! -x "${sp_root%/}/build-ui.sh" ]; then
+      printf '%s\n' "FATAL: SYSMAINT_PANEL_REPO='${sp_root}' has no executable build-ui.sh" >&2
       exit 1
    fi
    trap cleanup EXIT
-   bash -- "${sp_root}/build-ui.sh" build
-   python_path="${sp_root}/usr/lib/python3/dist-packages"
+   bash -- "${sp_root%/}/build-ui.sh" build
+   python_path="${sp_root%/}/usr/lib/python3/dist-packages"
 fi
 
 helper_scripts_root=""
@@ -66,20 +69,23 @@ elif [ -n "${HELPER_SCRIPTS_PATH:-}" ]; then
    helper_scripts_root="${HELPER_SCRIPTS_PATH}"
 fi
 if [ -n "${helper_scripts_root}" ]; then
-   helper_scripts_root="${helper_scripts_root%/}"
-   ## Require the guimessages PACKAGE, not a generic dist-packages dir, and append
-   ## it AFTER the subject checkout so a bogus helper root (e.g. '/') cannot shadow
-   ## the subject under test with an installed copy.
-   if [ ! -d "${helper_scripts_root}/usr/lib/python3/dist-packages/guimessages" ]; then
-      printf '%s\n' "FATAL: helper-scripts root '${helper_scripts_root}' has no guimessages package" >&2
-      exit 1
-   fi
-   python_path="${python_path:+${python_path}:}${helper_scripts_root}/usr/lib/python3/dist-packages"
+   ## Append helper-scripts AFTER the subject so it cannot shadow the subject
+   ## (keep the root verbatim; strip the trailing slash only inline).
+   python_path="${python_path:+${python_path}:}${helper_scripts_root%/}/usr/lib/python3/dist-packages"
 fi
 
 if [ -n "${python_path}" ]; then
    PYTHONPATH="${python_path}${PYTHONPATH:+:${PYTHONPATH}}"
    export PYTHONPATH
+fi
+
+## Fail closed: verify each module RESOLVES from its checkout, not the installed
+## copy (robust against '/', symlinks, PEP 420, ':').
+if [ -n "${sp_root}" ]; then
+   "${origin_checker}" "${sp_root}" sysmaint_panel
+fi
+if [ -n "${helper_scripts_root}" ]; then
+   "${origin_checker}" "${helper_scripts_root}" guimessages
 fi
 
 rc=0
