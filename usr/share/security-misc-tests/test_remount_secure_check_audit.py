@@ -276,9 +276,13 @@ class RemountSecureCheckAuditTest(unittest.TestCase):
         )
         result = self._run_with_stubs(body)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        ## Match the stable "findmnt" token, not the exact message: the audit's
+        ## error wording lives in remount-secure (another repo), so asserting its
+        ## full phrasing here couples the two across a cross-repo version skew. A
+        ## mount-table-error deviation names findmnt; an option deviation says
+        ## "missing", so this stays specific.
         self.assertTrue(
-            any("error reading mount table" in ln
-                for ln in self._deviation_lines(result.stdout)),
+            any("findmnt" in ln for ln in self._deviation_lines(result.stdout)),
             result.stdout)
 
     def test_findmnt_exec_failure_fails_closed(self) -> None:
@@ -288,9 +292,9 @@ class RemountSecureCheckAuditTest(unittest.TestCase):
         ## silent N/A. CANARY against a fail-OPEN '|| true' that swallows the rc.
         result = self._run_check([], findmnt_rc=127)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        ## Stable "findmnt" token, not the exact message (cross-repo wording skew).
         self.assertTrue(
-            any("error reading mount table" in ln
-                for ln in self._deviation_lines(result.stdout)),
+            any("findmnt" in ln for ln in self._deviation_lines(result.stdout)),
             result.stdout)
 
     def test_present_untraversable_mount_is_audited_not_na(self) -> None:
