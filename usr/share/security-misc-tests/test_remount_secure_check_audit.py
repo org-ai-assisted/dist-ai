@@ -23,12 +23,16 @@ paths happen to be real mounts).
 audit_mount_options reads the mount table via `findmnt --mountpoint <path>`,
 which consults world-readable /proc/self/mountinfo ONLY -- no test -d, no
 mountpoint(1), so it needs no directory traversal. findmnt's exit status is
-BINARY (0 = printed a match, 1 = ANY error INCLUDING a plain no-match;
-findmnt(8) EXIT STATUS), so it cannot separate "not a mount" from a read error
--- the OUTPUT, not the exit code, is authoritative:
-- non-empty output        -> the path IS a mount; compare options (topmost row).
-- empty output, rc 0 or 1 -> absent OR not a mount -> nothing to audit -> N/A.
-- rc >= 2 (findmnt/tail missing or crashed) -> audit BROKEN -> fail CLOSED.
+BINARY for its OWN outcome (0 = printed a match, 1 = ran-but-nothing OR an
+internal error; findmnt(8) EXIT STATUS), so rc 1 cannot separate "not a mount"
+from a read error -- but findmnt is SILENT on a no-match and prints a diagnostic
+to stderr on an error, which settles it. No pipe to 'tail' (its output row is
+taken by parameter expansion): under 'set -o pipefail' a tail failure would mask
+findmnt's own rc and fail the audit OPEN. Decision:
+- non-empty output            -> the path IS a mount; compare options (top row).
+- rc 0/1, empty, no stderr     -> absent OR not a mount -> nothing to audit -> N/A.
+- rc >= 2 (findmnt missing/crashed) -> audit BROKEN -> fail CLOSED.
+- rc != 0 WITH stderr diagnostic (e.g. mountinfo unreadable) -> fail CLOSED.
 
 CANARY: a non-compliant option set MUST make --check go red (exit 1 plus a
 DEVIATION line). Covered so a weakened audit cannot pass:
@@ -47,6 +51,9 @@ DEVIATION line). Covered so a weakened audit cannot pass:
 - findmnt FAILURE TO RUN (rc >= 2: missing / not-executable / crash) -> fail
   CLOSED (deviation + nonzero exit), never a silent all-N/A pass. Guards against
   a '|| true' that swallows the rc and turns a broken audit into a clean exit.
+- findmnt READ ERROR (rc 1 WITH a stderr diagnostic, e.g. /proc/self/mountinfo
+  unreadable) -> fail CLOSED, not mistaken for a no-match N/A. Guards against an
+  rc-only guard that reads every empty rc-1 as "not a mount".
 
 NOT audited here: mount propagation. The rework removed remount-secure's
 propagation handling by design (so disabling directory polyinstantiation stays
@@ -250,15 +257,39 @@ class RemountSecureCheckAuditTest(unittest.TestCase):
         self.assertIn("N/A:", result.stdout)
         self.assertNotIn("DEVIATION:", result.stdout)
 
+    def test_findmnt_read_error_fails_closed(self) -> None:
+        ## findmnt rc 1 is AMBIGUOUS: a genuine no-match AND an internal read
+        ## error (e.g. /proc/self/mountinfo unreadable) both exit 1 with empty
+        ## stdout. findmnt is SILENT on a no-match but prints a diagnostic to
+        ## stderr on an error, so a non-zero rc WITH stderr must fail CLOSED, not
+        ## be mistaken for 'not a mount' N/A. CANARY against an rc-only guard that
+        ## reads every rc-1 (empty stdout) as N/A regardless of stderr.
+        body = (
+            'case "$*" in\n'
+            '   */run/initramfs*)\n'
+            '      printf \'%s\\n\' "rw,nosuid,nodev,relatime"\n'
+            '      exit 0\n'
+            '      ;;\n'
+            'esac\n'
+            'echo "findmnt: cannot read /proc/self/mountinfo: Permission denied" >&2\n'
+            'exit 1\n'
+        )
+        result = self._run_with_stubs(body)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertTrue(
+            any("error reading mount table" in ln
+                for ln in self._deviation_lines(result.stdout)),
+            result.stdout)
+
     def test_findmnt_exec_failure_fails_closed(self) -> None:
-        ## A findmnt (or tail) that cannot RUN (missing / not-executable = 127/126,
-        ## or a crash/signal > 128) returns rc >= 2 -- distinct from findmnt's rc-1
+        ## A findmnt that cannot RUN (missing / not-executable = 127/126, or a
+        ## crash/signal > 128) returns rc >= 2 -- distinct from findmnt's rc-1
         ## no-match -- so the audit must fail CLOSED, never pass every mount as a
         ## silent N/A. CANARY against a fail-OPEN '|| true' that swallows the rc.
         result = self._run_check([], findmnt_rc=127)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertTrue(
-            any("error running findmnt" in ln
+            any("error reading mount table" in ln
                 for ln in self._deviation_lines(result.stdout)),
             result.stdout)
 

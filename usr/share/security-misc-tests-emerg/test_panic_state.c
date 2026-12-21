@@ -156,6 +156,57 @@ int main(void) {
       "F: high key code sets, reads back, and does not bleed to neighbors");
   }
 
+  /* Test G (hotplug stale-release drain): a key RELEASED on an existing device
+   * but still QUEUED (unread this wakeup -- past the 64-event cap, or on an fd
+   * that was not POLLIN) leaves its bit stale-set. Before the post-hotplug combo
+   * check, drain_pending_events() must apply that queued release and clear the
+   * bit; otherwise the stale bit ORed with a freshly seeded hotplug device
+   * completes the combo and powers the system off though the keys were never
+   * held together. Deterministic via pipe fds (no sub-poll timing). Canaries the
+   * drain: WITHOUT it the stale state satisfies the combo, WITH it it does not. */
+  {
+    int pipe_stale[2];
+    int pipe_empty[2];
+    struct input_event rel[2];
+    int fds[2];
+    bool ign[2] = { false, false };
+    CHECK(pipe(pipe_stale) == 0 && pipe(pipe_empty) == 0, "G: pipes created");
+    (void)fcntl(pipe_stale[0], F_SETFL, O_NONBLOCK);
+    (void)fcntl(pipe_empty[0], F_SETFL, O_NONBLOCK);
+    memset(rel, 0, sizeof(rel));
+    rel[0].type = EV_KEY;  rel[0].code = K_CTRL;      rel[0].value = 0; /* UP */
+    rel[1].type = EV_SYN;  rel[1].code = SYN_REPORT;  rel[1].value = 0;
+    CHECK(write(pipe_stale[1], rel, sizeof(rel)) == (ssize_t)sizeof(rel),
+      "G: queued the Ctrl release");
+
+    fds[0] = pipe_stale[0]; /* existing device: Ctrl released-but-unread */
+    fds[1] = pipe_empty[0]; /* freshly hotplugged device: Alt held, no queue */
+    clear_bitmap(bm0);
+    clear_bitmap(bm1);
+    bitset_set(bm0, K_CTRL, true); /* stale: the release is still queued */
+    bitset_set(bm1, K_ALT, true);  /* fresh EVIOCGKEY seed on the new device */
+
+    event_fd_list_len = 2;
+    event_fd_list = fds;
+    event_key_state_list = bitmaps;
+    event_ignoring_dropped_list = ign;
+    panic_keygroup_list_len = 2;
+    panic_key_list = groups2;
+
+    CHECK(panic_combo_satisfied(),
+      "G: WITHOUT draining, stale Ctrl + fresh Alt falsely satisfy the combo");
+    drain_pending_events();
+    CHECK(!panic_combo_satisfied(),
+      "G: draining applies the queued Ctrl release, so the combo is NOT satisfied");
+    CHECK(!bitset_get(bm0, K_CTRL),
+      "G: the queued release cleared the stale Ctrl bit");
+
+    close(pipe_stale[0]);
+    close(pipe_stale[1]);
+    close(pipe_empty[0]);
+    close(pipe_empty[1]);
+  }
+
   if (failures == 0) {
     printf("PASS: test_panic_state (%d checks ok).\n", checks);
     return 0;
