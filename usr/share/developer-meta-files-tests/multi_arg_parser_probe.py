@@ -68,6 +68,25 @@ def _offender_lines(source):
     return sorted(lines)
 
 
+def _sweep_is_shell(ctx):
+    """Is CTX a shell file, for the SWEEP. Matches FileContext.is_shell for a
+    decodable file, but adds what the sweep needs and the gate (handed explicit
+    files) does not: a shell SHEBANG is detected even when the bytes are not valid
+    UTF-8 (ctx.source is None). The gate's is_shell falls back to the extension
+    alone there, so an extensionless shebang script with a single stray byte would
+    be dropped silently -- the sweep must still see it to report it unparseable."""
+    if ctx.path.endswith(context.SHELL_EXTS):
+        return True
+    if ctx.source is not None:
+        first = ctx.source.split("\n", 1)[0]
+    else:
+        ## Not valid UTF-8: read the first line from the raw bytes with a lenient
+        ## decode. A shebang is ASCII; a stray non-UTF-8 byte later in the file
+        ## must not be allowed to hide it.
+        first = (ctx.data or b"").split(b"\n", 1)[0].decode("utf-8", "replace")
+    return bool(context.SHELL_SHEBANG_RE.match(first))
+
+
 ## ----------------------------------------------------------------------------
 ## Mode 1: fixture unit assertions (the basic test; run with no path arguments).
 
@@ -374,17 +393,17 @@ def _run_sweep(paths):
             if os.path.isfile(path) and not os.path.islink(path):
                 print("SKIP (unreadable): %s" % path)
             continue
-        ## Classify with the gate's OWN is_shell (single source, no drift): a
-        ## non-shell file -- including a non-UTF-8 binary with no shell extension
-        ## -- is skipped silently BEFORE any report, so the sweep never spams a
-        ## tree of images/blobs with bogus skips.
-        if not ctx.is_shell:
+        ## Classify BEFORE any report (via extension or shebang, incl. a shebang
+        ## in non-UTF-8 bytes): a non-shell file -- a binary/image with no shell
+        ## extension and no shebang -- is skipped silently, so the sweep never
+        ## spams a tree of blobs with bogus skips.
+        if not _sweep_is_shell(ctx):
             continue
         source = ctx.source
         if source is None:
-            ## A shell-EXTENSION file whose bytes are not valid UTF-8: the
-            ## structural parse cannot run (the gate's non-ASCII byte floor owns
-            ## it), so report it rather than drop it silently.
+            ## A shell file (extension or shebang) whose bytes are not valid UTF-8:
+            ## the structural parse cannot run (the gate's non-ASCII byte floor
+            ## owns it), so report it rather than drop it silently.
             print("SKIP (not valid UTF-8): %s" % path)
             continue
         scanned += 1

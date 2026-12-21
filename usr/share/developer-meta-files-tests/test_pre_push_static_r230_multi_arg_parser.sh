@@ -224,6 +224,24 @@ else
    fail=1
 fi
 
+## --- (1d) a non-UTF-8 extensionless SHEBANG script is REPORTED, not dropped ---
+## An extensionless '#!/bin/bash' script with a stray non-UTF-8 byte is still a
+## shell file the sweep must surface (as 'not valid UTF-8'), not silently drop:
+## the gate's is_shell sees only the extension when source is None, so the sweep
+## classifies by the raw-byte shebang. '\351' is the ASCII octal for 0xe9 (the
+## latin-1 'e-acute' byte that makes the file invalid UTF-8).
+shebang_bin="${test_dir}/mytool"
+sb_bytes=$'#!/bin/bash\n# caf\351\nwhile [ "$#" -gt 0 ]; do case "$1" in --a) shift ;; *) break ;; esac; done\n'
+printf '%s' "${sb_bytes}" > "${shebang_bin}"
+sb_out="$("${PROBE}" "${shebang_bin}" 2>&1)" || true
+if grep --fixed-strings -- "SKIP (not valid UTF-8): ${shebang_bin}" <<< "${sb_out}" >/dev/null; then
+   printf '%s\n' "PASS: sweep reports a non-UTF-8 extensionless shebang script"
+else
+   printf '%s\n' "FAIL: sweep silently dropped a non-UTF-8 extensionless shebang script"
+   printf '%s\n' "${sb_out}" | tail -3
+   fail=1
+fi
+
 ## --- (1d) an unreadable regular shell file is REPORTED, not dropped ---
 ## from_disk folds EACCES into the same None as a symlink/FIFO; the sweep must
 ## still flag an unreadable REGULAR .sh (a real problem) rather than drop it
@@ -280,9 +298,12 @@ done
 SUBJECT
 
 waived_out="$("${GATE}" --check "${waived}" 2>&1)" || true
-if grep --fixed-strings -- "R-230" <<< "${waived_out}" >/dev/null; then
+## Match the gate's 'FAIL R-230' verdict, NOT bare 'R-230' -- the gate prints the
+## (temp) file path in its OTHER FAIL lines (R-010, R-070, shellcheck), so a bare
+## match flips true when TMPDIR contains 'R-230'.
+if grep --fixed-strings -- "FAIL R-230" <<< "${waived_out}" >/dev/null; then
    printf '%s\n' "FAIL: waiver did not suppress R-230"
-   printf '%s\n' "${waived_out}" | grep --fixed-strings -- 'R-230' | head -2
+   printf '%s\n' "${waived_out}" | grep --fixed-strings -- 'FAIL R-230' | head -2
    fail=1
 else
    printf '%s\n' "PASS: '## style-ok: allow-multiple-arg-parsers' suppresses R-230"
