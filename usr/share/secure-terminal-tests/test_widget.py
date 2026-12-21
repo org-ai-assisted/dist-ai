@@ -13,6 +13,7 @@ its own process; the coverage gate runs the two halves concurrently and unions i
 """
 
 from test_widget_common import *   # noqa: F401,F403  (shared harness)
+from typing import Any              # noqa: E402  (annotate a mixed-value closure dict)
 
 
 # --- line-mode key forwarding -------------------------------------------------
@@ -376,7 +377,10 @@ _rb._REFLOW_RENDER_MAX = 4000                        # tiny render budget -> det
 _rb._raw = chr(0x0416) * 20000                  # 20000 Cyrillic; full detail render ~720k chars
 _fed = []
 _orig_fl = _rb._feed_line
-_rb._feed_line = lambda _s, **_k: (_fed.append(_s), _orig_fl(_s, **_k))[1]
+def _spy_fl(_s, **_k):
+    _fed.append(_s)
+    return _orig_fl(_s, **_k)
+_rb._feed_line = _spy_fl
 _rb._reflow()                                        # the full=True width-reflow path
 _rb._feed_line = _orig_fl
 ok(len(_fed) == 1, '#7: the reflow feeds the line document once')
@@ -391,7 +395,10 @@ ok(len(_S7.render_output(_rbsrc, 'detail')) <= _rb._REFLOW_RENDER_MAX,
 # a non-expanding mode still replays in full (no scrollback dropped on resize)
 _rb.apply_mode('box')
 _fed.clear()
-_rb._feed_line = lambda _s, **_k: (_fed.append(_s), _orig_fl(_s, **_k))[1]
+def _spy_fl2(_s, **_k):
+    _fed.append(_s)
+    return _orig_fl(_s, **_k)
+_rb._feed_line = _spy_fl2
 _rb._reflow()
 _rb._feed_line = _orig_fl
 ok(_fed and _fed[0] == _rb._raw,
@@ -667,8 +674,14 @@ eq(_fsr.verticalScrollBarPolicy(), _ASN, 'unfreeze-order setup: frozen expanding
 _order = []
 _orig_sts = _fsr._sync_tui_size
 _orig_avp = _fsr._apply_vscroll_policy
-_fsr._sync_tui_size = lambda *a, **k: (_order.append('size'), _orig_sts(*a, **k))[1]
-_fsr._apply_vscroll_policy = lambda *a, **k: (_order.append('vpol'), _orig_avp(*a, **k))[1]
+def _spy_sts(*a, **k):
+    _order.append('size')
+    return _orig_sts(*a, **k)
+_fsr._sync_tui_size = _spy_sts
+def _spy_avp(*a, **k):
+    _order.append('vpol')
+    return _orig_avp(*a, **k)
+_fsr._apply_vscroll_policy = _spy_avp
 _fsr.apply_mode('box')                             # unfreeze -> set_frozen(False)
 _fsr._sync_tui_size = _orig_sts
 _fsr._apply_vscroll_policy = _orig_avp
@@ -1370,14 +1383,14 @@ if _hit.current_tui():
             ok(_hit._mouse_report_on(), 'hit-test frame: tracking + SGR is armed')
         _hbc = _hit.document().blockCount()
         for _edge in ('top', 'bottom'):
-            for _gr in range(1, _hrows + 1):
-                _blk = _hit.document().findBlockByNumber(_hbc - _hrows + _gr - 1)
+            for _grow in range(1, _hrows + 1):
+                _blk = _hit.document().findBlockByNumber(_hbc - _hrows + _grow - 1)
                 _hsent.clear()
                 _hit.mousePressEvent(_mev(QEvent.Type.MouseButtonPress, Qt.MouseButton.LeftButton,
                                           pos=_hit_cell_pt(_hit, _blk.position(), _edge)))
                 _rep = _parse_sgr(_hsent)
-                if _rep is None or _rep[2] != _gr:
-                    _hbad.append((_hz, _edge, _gr, None if _rep is None else _rep[2]))
+                if _rep is None or _rep[2] != _grow:
+                    _hbad.append((_hz, _edge, _grow, None if _rep is None else _rep[2]))
                 _hit.mouseReleaseEvent(_mev(QEvent.Type.MouseButtonRelease,
                                             Qt.MouseButton.LeftButton))
     ok(not _hbad,
@@ -2797,7 +2810,7 @@ _dc.close()
 _kp = SecureTerminal(command='/bin/cat', tui=True)
 _orig_killpg6 = _osX.killpg
 _orig_pst6 = _kp._pid_start_time
-_state6 = {'killed': [], 'alive': True}
+_state6: dict[str, Any] = {'killed': [], 'alive': True}
 def _mk_killpg6(_pg, _sig):
     if _sig == 0 and not _state6['alive']:
         raise ProcessLookupError()          # the group is fully gone
@@ -2880,9 +2893,9 @@ open(_real4, 'w').close()
 _gone4 = _osX.path.join(_d4, 'ghost')                # base whose '<base> (deleted)' does NOT exist
 _orig_rl4 = _osX.readlink
 try:
-    _osX.readlink = lambda _p: _real4
+    setattr(_osX, 'readlink', lambda _p: _real4)
     _keep4 = _re4._read_exe(1234)
-    _osX.readlink = lambda _p: _gone4 + ' (deleted)'
+    setattr(_osX, 'readlink', lambda _p: _gone4 + ' (deleted)')
     _strip4 = _re4._read_exe(1234)
 finally:
     _osX.readlink = _orig_rl4
@@ -2991,7 +3004,10 @@ _rp._pid_is_current_child = lambda: False              # not OUR child anymore
 _rp._pid_start_time = lambda _pid: 'OTHER-LIVE'        # but a LIVE process holds it (not gone)
 _waited7 = []
 _orig_wait7 = _osX.waitpid
-_osX.waitpid = lambda _pid, _flags: (_waited7.append(_pid), (0, 0))[1]
+def _fake_waitpid(_pid, _flags):
+    _waited7.append(_pid)
+    return (0, 0)
+_osX.waitpid = _fake_waitpid
 try:
     _rp._release_pty(hangup=True)
 finally:
@@ -3037,8 +3053,8 @@ if _shX.which('tic'):
             _osX.environ.pop('XDG_CACHE_HOME', None)
         else:
             _osX.environ['XDG_CACHE_HOME'] = _old_xdg
-    with open(_victim, 'rb') as _vf:                 # binary: a clobbered victim holds terminfo bytes
-        _victim_intact = _vf.read() == b'IMPORTANT'
+    with open(_victim, 'rb') as _vfr:                # binary: a clobbered victim holds terminfo bytes
+        _victim_intact = _vfr.read() == b'IMPORTANT'
     _entry4 = _osX.path.join(_cbase, 'secure-terminal', 'terminfo', 's', 'secure-terminal')
     ok(_victim_intact, '#4: cli_terminfo_dir does not clobber a file through a planted symlink')
     ok(not _osX.path.islink(_entry4),
@@ -6386,7 +6402,10 @@ if tui_available():
     ## B2: Check pty REPLY channel for DECLINED clipboard read instead of clipboard text
     _tui_spy = []
     _orig_tui_write = tui._write
-    tui._write = lambda d: (_tui_spy.append(bytes(d)), len(d))[1]
+    def _spy_tui_write(d):
+        _tui_spy.append(bytes(d))
+        return len(d)
+    tui._write = _spy_tui_write
     tui._handle_osc(b'\x1b]52;c;?\x07')                     # read query
     ok(not any(b'\x1b]52;c;' in _w for _w in _tui_spy),
        'an OSC 52 read query is DECLINED (never answered -- no exfiltration)')
@@ -7552,7 +7571,7 @@ class _MPFakeClip:
 
 
 class _MPFakeGui:
-    _clip = None
+    _clip: "_MPFakeClip | None" = None
 
     @staticmethod
     def clipboard():
