@@ -2041,20 +2041,29 @@ test("stage banner: checkbox change persists the dismissal", () => {
   assert.equal(w.localStorage.getItem("stage-notice-dismissed"), null, "unchecking un-persists");
 });
 
-test("sitenotice: dismiss stores the banner id; a matching stored id pre-hides", () => {
-  const w = load('<div id="siteNotice"><div class="sitenotice-banner" data-banner-id="38">promo</div>' +
-    '<button data-sitenotice-dismiss>x</button></div>');
-  w.document.querySelector("[data-sitenotice-dismiss]").dispatchEvent(new w.Event("click", { bubbles: true }));
-  assert.equal(w.localStorage.getItem("sitenotice-dismissed"), "38");
-  const w2 = load('<div id="siteNotice"><div class="sitenotice-banner" data-banner-id="38">promo</div>' +
-    '<button data-sitenotice-dismiss>x</button></div>', { storage: { "sitenotice-dismissed": "38" } });
-  assert.ok(w2.document.getElementById("siteNotice").hidden, "same id pre-hidden");
+test("sitenotice: checking the dismiss box stores the id, unchecking clears it, a stored id pre-checks", () => {
+  // The dismiss is now a CSS checkbox-hack (sr-only #sitenotice-dismiss-cb + label); JS only
+  // reflects the stored choice into the checkbox and persists a toggle across pages.
+  const w = load('<input type="checkbox" id="sitenotice-dismiss-cb" class="banner-dismiss-cb">' +
+    '<div id="siteNotice"><div class="sitenotice-banner" data-banner-id="38">promo</div></div>');
+  const cb = w.document.getElementById("sitenotice-dismiss-cb");
+  cb.checked = true;
+  cb.dispatchEvent(new w.Event("change", { bubbles: true }));
+  assert.equal(w.localStorage.getItem("sitenotice-dismissed"), "38", "checking stores the id");
+  cb.checked = false;
+  cb.dispatchEvent(new w.Event("change", { bubbles: true }));
+  assert.equal(w.localStorage.getItem("sitenotice-dismissed"), null, "unchecking clears it (re-shows)");
+  const w2 = load('<input type="checkbox" id="sitenotice-dismiss-cb" class="banner-dismiss-cb">' +
+    '<div id="siteNotice"><div class="sitenotice-banner" data-banner-id="38">promo</div></div>',
+    { storage: { "sitenotice-dismissed": "38" } });
+  assert.ok(w2.document.getElementById("sitenotice-dismiss-cb").checked, "same stored id pre-checks the box");
 });
 
 test("sitenotice force-show ignores a stored dismissal", () => {
-  const w = load('<div id="siteNotice"><div class="sitenotice-banner force-show" data-banner-id="eoy">x</div></div>',
+  const w = load('<input type="checkbox" id="sitenotice-dismiss-cb" class="banner-dismiss-cb">' +
+    '<div id="siteNotice"><div class="sitenotice-banner force-show" data-banner-id="eoy">x</div></div>',
     { storage: { "sitenotice-dismissed": "eoy" } });
-  assert.ok(!w.document.getElementById("siteNotice").hidden, "force-show stays visible");
+  assert.ok(!w.document.getElementById("sitenotice-dismiss-cb").checked, "force-show leaves the box unchecked (banner stays)");
 });
 
 // ---- fly-in toast --------------------------------------------------------------------------
@@ -3529,8 +3538,8 @@ test("storage failures are swallowed: theme, banners, sitenotice and the viewer 
     '<input type="checkbox" id="stage-dismiss-cb" class="banner-dismiss-cb">' +
     '<div class="stage-banner"><label for="stage-dismiss-cb" data-stage-dismiss>OK</label></div>' +
     '</div>' +
-    '<div id="siteNotice"><div class="sitenotice-banner" data-banner-id="9">p</div>' +
-    '<button data-sitenotice-dismiss>x</button></div>' +
+    '<input type="checkbox" id="sitenotice-dismiss-cb" class="banner-dismiss-cb">' +
+    '<div id="siteNotice"><div class="sitenotice-banner" data-banner-id="9">p</div></div>' +
     '<div data-storage-viewer></div>',
     { preEval: (win) => Object.defineProperty(win, "localStorage", { value: throwing, configurable: true }) });
   w.document.querySelector("[data-darkmode]").dispatchEvent(new w.MouseEvent("click", { bubbles: true, cancelable: true }));
@@ -3539,8 +3548,8 @@ test("storage failures are swallowed: theme, banners, sitenotice and the viewer 
   assert.doesNotThrow(() => cc.dispatchEvent(new w.Event("change", { bubbles: true })), "consent change swallows the throw");
   const sc = w.document.getElementById("stage-dismiss-cb"); sc.checked = true;
   assert.doesNotThrow(() => sc.dispatchEvent(new w.Event("change", { bubbles: true })), "stage change swallows the throw");
-  assert.doesNotThrow(() => w.document.querySelector("[data-sitenotice-dismiss]")
-    .dispatchEvent(new w.Event("click", { bubbles: true })), "sitenotice dismiss swallows the throw");
+  const nc = w.document.getElementById("sitenotice-dismiss-cb"); nc.checked = true;
+  assert.doesNotThrow(() => nc.dispatchEvent(new w.Event("change", { bubbles: true })), "sitenotice change swallows the throw");
   assert.ok(/unavailable/i.test(w.document.querySelector("[data-storage-viewer]").textContent),
     "the storage viewer reports unavailability instead of crashing");
 });
@@ -3625,15 +3634,21 @@ test("stage banner: a persisted dismissal pre-checks the box on load", () => {
 });
 
 test("sitenotice: inert when there is no banner with a data-banner-id", () => {
-  const w = load('<div id="siteNotice"><p>no banner id here</p></div>');
-  assert.equal(w.document.getElementById("siteNotice").hidden, false, "no dismissable banner -> left visible, no throw");
+  const w = load('<input type="checkbox" id="sitenotice-dismiss-cb" class="banner-dismiss-cb">' +
+    '<div id="siteNotice"><p>no banner id here</p></div>');
+  const cb = w.document.getElementById("sitenotice-dismiss-cb");
+  cb.checked = true;
+  cb.dispatchEvent(new w.Event("change", { bubbles: true }));
+  assert.equal(w.localStorage.getItem("sitenotice-dismissed"), null,
+    "no banner with a data-banner-id -> no change listener wired, nothing stored, no throw");
 });
 
 test("sitenotice: a banner with an empty id still wires dismissal", () => {
-  const w = load('<div id="siteNotice"><div class="sitenotice-banner" data-banner-id="">p</div>' +
-    '<button data-sitenotice-dismiss>x</button></div>');
-  w.document.querySelector("[data-sitenotice-dismiss]").dispatchEvent(new w.Event("click", { bubbles: true }));
-  assert.equal(w.document.getElementById("siteNotice").hidden, true, "dismiss hides it");
+  const w = load('<input type="checkbox" id="sitenotice-dismiss-cb" class="banner-dismiss-cb">' +
+    '<div id="siteNotice"><div class="sitenotice-banner" data-banner-id="">p</div></div>');
+  const cb = w.document.getElementById("sitenotice-dismiss-cb");
+  cb.checked = true;
+  cb.dispatchEvent(new w.Event("change", { bubbles: true }));
   assert.equal(w.localStorage.getItem("sitenotice-dismissed"), "", "stores the empty id");
 });
 
