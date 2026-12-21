@@ -233,10 +233,15 @@ case "${method^^}" in
     ## Authorization, which IS stripped, so no secret rides the cross-host hop. A mutating
     ## method never redirects to a body and is NOT followed (see the write path below), so
     ## -X cannot carry a verb across a 30x or replay a --data body cross-host.
-    ## curl's own docs warn against forcing the method with -X/--request:
-    ##   GET  -> --get, which FORCES the GET method -- so a caller's --data / -T / -F
-    ##           cannot silently promote the request to a retried, redirect-following
-    ##           POST/PUT -- without the discouraged -X GET.
+    ## curl's own docs warn against forcing the method with -X GET, so:
+    ##   GET  -> --get: curl's idiomatic GET-forcer. It folds a caller's --data into the
+    ##           query string -- so a stray --data stays a GET instead of silently becoming
+    ##           a retried, redirect-following POST -- without the -X GET anti-pattern.
+    ##           SCOPE: --get does NOT override an EXPLICIT upload (-T/--upload-file -> PUT),
+    ##           form (-F/--form -> POST), or -X/--no-get; passing one of those on a READ is
+    ##           a caller error, not a shipped path (no caller does it), and --location
+    ##           strips Authorization cross-host, so no github-api secret rides a redirect
+    ##           even then (the caller's own body would, as the caller's flags dictate).
     ##   HEAD -> --head, headers only (never waits for a body), so a HEAD that follows a
     ##           302 to a blob advertising Content-Length>0 never hangs.
     if [ "${method^^}" = 'HEAD' ]; then

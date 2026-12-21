@@ -705,15 +705,21 @@ fi
 ## returns the empty 302 body, not the log. A mutating method never redirects to a body,
 ## and --location + '--request ${method}' would (a) carry the verb across a 301/302/303
 ## instead of rewriting to GET and (b) replay a --data body to a cross-host target -- so
-## --location is forwarded ONLY on a read, never on a write. GET also carries --get, which
-## FORCES the GET method so a caller's --data/-T/-F cannot silently promote the request to
-## a retried, redirect-following POST/PUT; and the buffered read sets --write-out
+## --location is forwarded ONLY on a read, never on a write, and must be plain --location
+## (NOT --location-trusted, which would keep Authorization on a cross-host redirect). GET
+## also carries --get, which folds a caller's --data into the query string so a stray
+## --data stays a GET instead of becoming a POST (it does NOT override an explicit
+## -T/-F/-X -- a caller error on a read, out of scope). The buffered read sets --write-out
 ## '%header{retry-after}' (the sole Retry-After source), asserted here so a format typo in
 ## the header name cannot slip through unnoticed.
 get_argv="$(argv_line_of "$(run_git_api GET /repos/x/actions/jobs/1/logs)")"
 case "${get_argv}" in
+  *--location-trusted*)
+    printf '%s\n' "FAIL: GET uses --location-trusted (leaks Authorization cross-host); must be plain --location: ${get_argv}" >&2
+    fails=$(( fails + 1 ))
+    ;;
   *--location*)
-    printf '%s\n' 'ok   GET path forwards --location (follows the logs 302)'
+    printf '%s\n' 'ok   GET path forwards plain --location (follows the logs 302, drops Authorization cross-host)'
     ;;
   *)
     printf '%s\n' "FAIL: GET path did not forward --location: ${get_argv}" >&2
@@ -776,8 +782,12 @@ case "${head_argv}" in
     ;;
 esac
 case "${head_argv}" in
+  *--location-trusted*)
+    printf '%s\n' "FAIL: HEAD uses --location-trusted (leaks Authorization cross-host); must be plain --location: ${head_argv}" >&2
+    fails=$(( fails + 1 ))
+    ;;
   *--location*)
-    printf '%s\n' 'ok   HEAD forwards --location (follows redirects; --head avoids the body hang)'
+    printf '%s\n' 'ok   HEAD forwards plain --location (follows redirects; --head avoids the body hang)'
     ;;
   *)
     printf '%s\n' "FAIL: HEAD did not forward --location (a HEAD on a redirecting URL stops at the 302): ${out}" >&2
