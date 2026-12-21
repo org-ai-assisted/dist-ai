@@ -18,19 +18,28 @@ Security boundary (the gates read an ACCOUNT-OWNED shot dir AS ROOT):
     - reading a root-only file's bytes via a symlink            -> O_NOFOLLOW + fstat(S_ISREG)
     - a symlink-to-dir scanned as a dir, passing the gate       -> iter_images lstat (no-follow)
       vacuously (0 frames) before O_NOFOLLOW is reached
+  CLOSED additionally, for the OCR / sidecar consumers whose OUTPUT flows back to the account
+  (open_regular_fd -> tesseract -> published text; open_checked_write_fd -> published sidecar), so an
+  ancestor-redirect that merely sabotages a quality gate becomes a real disclosure/clobber here:
+    - an ANCESTOR symlink (not just the leaf) redirecting the root    -> open_checked_fd +
+      read/write into /root or /etc -- /root bytes disclosed via the      open_checked_write_fd
+      published OCR text, or a sidecar written THROUGH it to clobber      per-component O_NOFOLLOW
+      a root config (/etc/logrotate.d/*.ocr.txt: an LPE) -- AND the       openat walk over the WHOLE
+      dir-swap TOCTOU, since the dir-fd chain pins the real inodes        path (not just the leaf)
+    - tesseract reading a planted non-image's CONTENT as a newline     -> open_regular_fd
+      list of image paths to fopen() unguarded (/root read, /dev, hang)   _assert_image_magic
   ACCEPTED RESIDUAL (out of model, by decision) -- does NOT cross a privilege boundary:
-    - dir-walk TOCTOU: the account can rename its own shot dir and swap a symlink BETWEEN
-      iter_images' lstat and the listdir/child-opens, making its OWN capture-quality gate pass
-      vacuously / hide its OWN broken frame. A dirfd-anchored walk (O_DIRECTORY + openat) would
-      close it, but this gate exists to catch an ACCIDENTAL broken capture (a black/stuck frame)
-      -- and an accident does not race. A compromised account owns the dir, the VM and the whole
-      run, so it can invalidate the test countless other ways; the files read stay account-owned
-      (O_NOFOLLOW + S_ISREG on the final component), so nothing of root's leaks. Not worth a
-      structural rewrite for nil cross-privilege gain.
+    - enumeration race: the account can rename its own shot dir between iter_images' lstat and the
+      listdir, changing WHICH of its OWN frames a capture-quality gate (blank/dup) scans -- making
+      its own gate pass vacuously / hide its own broken frame. That gate catches an ACCIDENTAL
+      broken capture (an accident does not race); the files finally opened are anchored
+      (open_checked_fd), and the account owns the dir/VM/run anyway, so nothing of root's leaks.
     - lstat follows a trailing-slash dir symlink ('frame.png/'): latent only -- no caller passes a
       trailing-slash frame path (dm-release-run / dm-calamares-install pass a dir or a plain file)."""
 
 import contextlib
+import errno
+import fcntl
 import hashlib
 import os
 import stat
@@ -40,27 +49,117 @@ from PIL import Image
 IMAGE_EXTS = (".png", ".webp")
 
 
+def _walk_to_leaf_dir(path):
+    """Open the directory holding PATH's leaf via a per-component O_NOFOLLOW openat chain and return
+    (dir_fd, leaf); the CALLER closes dir_fd and opens the leaf relative to it. A symlinked ANY
+    component -- a parent/ancestor, not only the leaf -- fails closed (ELOOP/ENOTDIR). Anchors the
+    WHOLE path against an account-owned shot dir whose ancestor the account could swap for a symlink
+    into /root; the dir-fd chain pins the real inodes, so a rename after the walk cannot redirect an
+    already-opened component (TOCTOU-resistant). Mirrors image-test-result-emit's openat walk."""
+    parts = [p for p in path.split(os.sep) if p and p != os.curdir]
+    for comp in parts:
+        if comp == os.pardir:
+            raise OSError("unsafe '..' component in %r" % path)
+    if not parts:
+        raise OSError("no filename component in %r" % path)
+    leaf = parts[-1]
+    dir_flags = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW
+    anchor = os.sep if os.path.isabs(path) else os.curdir
+    dir_fd = os.open(anchor, dir_flags)
+    try:
+        for comp in parts[:-1]:
+            try:
+                next_fd = os.open(comp, dir_flags, dir_fd=dir_fd)
+            except OSError as exc:
+                if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                    raise OSError("symlinked path component %r in %r" % (comp, path))
+                raise
+            os.close(dir_fd)
+            dir_fd = next_fd
+    except BaseException:
+        os.close(dir_fd)
+        raise
+    return dir_fd, leaf
+
+
+def _ensure_fd_above_stderr(fd):
+    """Guarantee fd > 2. os.open returns the lowest free fd, which can be 0/1/2 when a parent closed
+    stdin/stdout/stderr; a later subprocess capture_output then dup2's its pipes onto 1/2, colliding
+    with a passed image fd and deadlocking tesseract reading /proc/self/fd/N. F_DUPFD to >=3."""
+    if fd > 2:
+        return fd
+    newfd = fcntl.fcntl(fd, fcntl.F_DUPFD, 3)
+    os.close(fd)
+    return newfd
+
+
 def open_checked_fd(path):
     """Open PATH read-only, hardened against a hostile entry in an ACCOUNT-OWNED shot dir, and
     return the fd (the CALLER owns and closes it). The shared hostile-entry guard behind open_image
-    (PIL) and open_regular_fd (the OCR path). Three guards, all on the OPENED fd -- never a pre-open
-    stat the account can race:
-      - O_NONBLOCK: a FIFO returns a fd at once instead of blocking the root reader forever (a
-        local DoS that stalls the orchestrator holding its locks).
-      - O_NOFOLLOW: a symlink entry is NOT followed, so a symlink to a device (/dev/watchdog, a
-        PTY, ...) cannot run its open() side effects as root before the type check, and a symlink
-        to a root-only file's bytes is never read. An account cannot mknod a real device node
-        (needs CAP_MKNOD), so a symlink is the only device vector.
-      - fstat(S_ISREG): reject FIFO/socket/device/dir; only a regular file is handed back."""
-    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    (PIL) and open_regular_fd (the OCR path). Guards, none a pre-open stat the account can race:
+      - the WHOLE path is opened via a per-component O_NOFOLLOW openat walk (_walk_to_leaf_dir), so
+        neither the leaf NOR any ancestor can be a symlink the account planted to redirect the root
+        read into /root (byte disclosure) -- not just the final component.
+      - O_NONBLOCK: a FIFO returns a fd at once instead of blocking the root reader forever (a DoS).
+      - O_NOFOLLOW on the leaf: a symlink leaf is not followed, so its open() side effects (a device
+        /dev/watchdog, a PTY, ...) never run as root before the type check. An account cannot mknod a
+        real device node (needs CAP_MKNOD), so a symlink is the only device vector.
+      - fstat(S_ISREG): reject FIFO/socket/device/dir; only a regular file is handed back.
+      - the fd is forced > 2 (see _ensure_fd_above_stderr)."""
+    dir_fd, leaf = _walk_to_leaf_dir(path)
+    try:
+        fd = os.open(leaf, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=dir_fd)
+    finally:
+        os.close(dir_fd)
     try:
         mode = os.fstat(fd).st_mode
         if not stat.S_ISREG(mode):
             raise OSError("not a regular file (st_mode %#o)" % mode)
+        fd = _ensure_fd_above_stderr(fd)
     except BaseException:
         os.close(fd)
         raise
     return fd
+
+
+def open_checked_write_fd(path, mode=0o644):
+    """Anchored WRITE open for a sidecar beside an account-owned shot. Per-component O_NOFOLLOW walk
+    (_walk_to_leaf_dir: no ancestor symlink, TOCTOU-resistant), then openat the leaf
+    O_WRONLY|O_CREAT|O_TRUNC|O_NOFOLLOW|O_NONBLOCK relative to the final dir fd: a symlinked leaf
+    fails ELOOP (root never writes THROUGH it to clobber a root-owned file -- the LPE), a FIFO fails
+    ENXIO (no hang), a plain sidecar is truncated+rewritten (a legit re-run). fstat(S_ISREG) rejects
+    a planted non-regular that opened anyway. 0o644 is world-READABLE by design: the sidecar is
+    published evidence served world-read; it is not world-WRITABLE. (CodeQL py/overly-permissive-file
+    flags the read bit; dismissed by-design, as for the sibling image-test-result-emit.) Returns an
+    open fd (caller closes)."""
+    dir_fd, leaf = _walk_to_leaf_dir(path)
+    try:
+        fd = os.open(
+            leaf, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_NONBLOCK,
+            mode, dir_fd=dir_fd)
+    finally:
+        os.close(dir_fd)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError("destination exists and is not a regular file")
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _assert_image_magic(fd, path):
+    """Refuse a non-image. Read the leading signature at offset 0 via pread (no fd-offset change, so
+    the consumer still reads from the start) and require PNG or WebP (IMAGE_EXTS). Closes tesseract's
+    content-as-pathlist fallback: handed a regular file it cannot decode as an image, tesseract reads
+    each LINE of its content as an image path and fopen()s it WITH NO O_NOFOLLOW/S_ISREG -- so a
+    planted text file of paths would make root read /root, open /dev, or hang on a FIFO, bypassing
+    every fd guard above. A path-list file has no image magic, so this rejects it first."""
+    head = os.pread(fd, 16, 0)
+    is_png = head.startswith(b"\x89PNG\r\n\x1a\n")
+    is_webp = head[:4] == b"RIFF" and head[8:12] == b"WEBP"
+    if not (is_png or is_webp):
+        raise OSError("not a PNG/WebP image: %r (tesseract list-fallback guard)" % path)
 
 
 @contextlib.contextmanager
@@ -68,9 +167,12 @@ def open_regular_fd(path):
     """Yield a validated read-only fd for PATH (see open_checked_fd), closing it on exit. For a
     consumer that needs a FILE DESCRIPTOR rather than a PIL image -- e.g. handing tesseract
     /proc/self/fd/N so it reads the VALIDATED inode and never re-resolves (and re-follows) the
-    account-controlled path, closing the symlink/FIFO read TOCTOU the plain path would leave open."""
+    account-controlled path, closing the symlink/FIFO read TOCTOU the plain path would leave open.
+    Also asserts the bytes are a real PNG/WebP image (_assert_image_magic) so tesseract cannot fall
+    back to treating a planted file's CONTENT as a list of image paths to fopen()."""
     fd = open_checked_fd(path)
     try:
+        _assert_image_magic(fd, path)
         yield fd
     finally:
         os.close(fd)

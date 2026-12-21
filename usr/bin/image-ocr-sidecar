@@ -27,7 +27,6 @@ Exit: 0 every readable image got a sidecar; 1 usage; 2 NO image could be process
 
 import argparse
 import os
-import stat
 import subprocess
 import sys
 
@@ -37,7 +36,7 @@ _LIB = os.path.join(
 if os.path.isdir(_LIB) and _LIB not in sys.path:
     sys.path.insert(0, _LIB)
 
-from dm_test_results.image_gate import iter_images  # noqa: E402
+from dm_test_results.image_gate import iter_images, open_checked_write_fd  # noqa: E402
 from dm_test_results.ocr import ocr_text, ocr_text_union  # noqa: E402
 
 
@@ -68,23 +67,12 @@ def main(argv):
             continue
         sidecar = path + args.suffix
         try:
-            ## Harden the root write into the ACCOUNT-OWNED shot dir: O_NOFOLLOW refuses a planted
-            ## <image>.ocr.txt symlink (so root cannot be redirected to clobber a root-only file --
-            ## the LPE), O_NONBLOCK + S_ISREG refuse a planted FIFO/device (no hang, no side effects).
-            ## O_TRUNC still overwrites a plain existing sidecar, so a legitimate re-run is unchanged.
-            ## 0o644 is world-READABLE by design: the sidecar is published evidence on the results
-            ## plane, served world-read; it is not world-WRITABLE. (CodeQL py/overly-permissive-file
-            ## flags the read bit; dismissed by-design, as for the sibling image-test-result-emit.)
-            flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_NONBLOCK
-            fd = os.open(sidecar, flags, 0o644)
-            try:
-                if not stat.S_ISREG(os.fstat(fd).st_mode):
-                    raise OSError("sidecar exists and is not a regular file")
-                handle = os.fdopen(fd, "w", encoding="utf-8")
-            except BaseException:
-                os.close(fd)
-                raise
-            with handle:
+            ## Anchored root write into the ACCOUNT-OWNED shot dir (open_checked_write_fd): a
+            ## per-component O_NOFOLLOW openat walk refuses an ANCESTOR-symlink redirect into a
+            ## root-owned file (write-through clobber -- the LPE), a symlink/FIFO leaf is refused
+            ## (O_NOFOLLOW/O_NONBLOCK), a plain sidecar is truncated+rewritten (a legit re-run), and
+            ## the returned fd is a validated regular file. The with-statement owns and closes it.
+            with os.fdopen(open_checked_write_fd(sidecar), "w", encoding="utf-8") as handle:
                 handle.write(text)
         except OSError as exc:
             sys.stderr.write("image-ocr-sidecar: cannot write %s -- %s\n" % (sidecar, exc))

@@ -98,7 +98,12 @@ chmod +x -- "${stub}/tesseract"
 export PATH="${stub}:${PATH}"
 
 img="${work}/frame.png"
-true > "${img}"   ## the stub ignores the path; a real file keeps the tools' own checks happy.
+## The stub tesseract ignores the path, but open_regular_fd magic-checks the bytes (PNG/WebP) to
+## close tesseract's content-as-pathlist fallback, so an EMPTY file is now refused as a non-image.
+## A real 1x1 PNG satisfies the magic check; the stub still supplies the deterministic transcripts.
+printf '%s' \
+   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M8AAAMBAQDJ/pLvAAAAAElFTkSuQmCC' \
+   | base64 --decode > "${img}"
 
 pass=0
 fail=0

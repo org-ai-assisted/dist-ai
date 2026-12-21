@@ -12,7 +12,6 @@ The text therefore carries OCR glyph noise and is version-tied -- so content ASS
 EXPECTED TOKENS (normalized, case-insensitive) rather than exact text, which tolerates that
 noise and minor UI/OCR drift. No numpy (same leaf-module contract as imaging.py / image_gate.py)."""
 
-import os
 import subprocess
 
 from dm_test_results.image_gate import open_regular_fd

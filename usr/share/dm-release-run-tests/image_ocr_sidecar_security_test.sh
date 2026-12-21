@@ -15,6 +15,17 @@
 ##   * FINDING 5 (read) -- a symlinked '<image>.png' must NOT be followed (no root-file read via the
 ##     link), and a FIFO '<image>.png' must NOT hang the root reader. RED pre-fix: tesseract opens the
 ##     path directly, following the symlink and blocking on the FIFO.
+##   * FINDING 1 (ANCESTOR symlink) -- O_NOFOLLOW on the leaf alone still follows a symlinked PARENT,
+##     so an account that points the shot dir at a root tree makes root read/clobber THROUGH it. The
+##     per-component O_NOFOLLOW openat walk must refuse a symlinked ancestor. RED pre-fix: root follows
+##     the parent symlink and clobbers the sidecar sentinel in the real dir.
+##   * FINDING 2 (tesseract list-fallback) -- a REGULAR '<image>.png' whose CONTENT is a newline list
+##     of image paths makes tesseract fopen() each UNGUARDED (root read / FIFO hang / device). The
+##     image-magic guard must refuse a non-PNG/WebP file before tesseract. RED pre-fix: the list file
+##     is OCR'd (its pointed-to image's text lands in a sidecar).
+##   * FINDING 3 (fd > 2) -- with stdout/stderr closed the validated image fd can be 1/2, and
+##     capture_output then dup2's a pipe over it -> tesseract deadlocks. The fd must be forced > 2.
+##     RED pre-fix: the sidecar hangs to the outer timeout and writes nothing.
 ##
 ## Drives the REAL sidecar (NOT the content_gate stub) + the real ocr.py/image_gate.py. Needs
 ## tesseract + python3-pil (the sandbox has both); unprivileged, reproducing the leak SHAPE.
@@ -113,6 +124,43 @@ timeout --kill-after=5 40 "${subject}" -- "${d3}" >/dev/null 2>&1 || true
 elapsed=$(( $(date +%s) - start ))
 check "a FIFO image input does not hang root (completed in ${elapsed}s, not the 40s outer bound)" \
    "$([ "${elapsed}" -lt 25 ] && printf '%s' true || printf '%s' false)"
+
+## --- FINDING 1: a symlinked ANCESTOR of the shot dir is NOT followed; the sidecar in the real dir is
+## not clobbered THROUGH it. The shot dir passed is '<anclink>/shots' where anclink is a symlink -- so
+## iter_images still enumerates the real final dir, but the per-component walk must refuse the ancestor
+## symlink. RED pre-fix: O_NOFOLLOW guards only the leaf, so root follows the ancestor and clobbers.
+ancbase="${work}/ancbase"
+mkdir --parents -- "${ancbase}/shots"
+make_png "${ancbase}/shots/shot.png"
+printf '%s\n' 'ANCESTOR_SIDECAR_SENTINEL_DO_NOT_CLOBBER' > "${ancbase}/shots/shot.png.ocr.txt"
+ln --symbolic -- "${ancbase}" "${work}/anclink"
+"${subject}" -- "${work}/anclink/shots" >/dev/null 2>&1 || true
+got_anc="$(cat -- "${ancbase}/shots/shot.png.ocr.txt" 2>/dev/null || true)"
+check "a symlinked ANCESTOR of the shot dir is refused; the sidecar is NOT clobbered through it" \
+   "$([ "${got_anc}" = 'ANCESTOR_SIDECAR_SENTINEL_DO_NOT_CLOBBER' ] && printf '%s' true || printf '%s' false)"
+
+## --- FINDING 2: a non-image regular '<image>.png' whose content is a path list is REFUSED by the
+## image-magic guard, so tesseract never list-fallbacks fopen()'ing those paths. RED pre-fix: the
+## list file is OCR'd (tesseract reads the pointed-to image) and a sidecar is written for it.
+d4="${work}/d4"
+mkdir --parents -- "${d4}"
+make_png "${d4}/pointed.png"
+printf '%s\n' "${d4}/pointed.png" > "${d4}/01-list.png"
+"${subject}" -- "${d4}" >/dev/null 2>&1 || true
+check "a non-image (path-list) .png is refused -- no sidecar (tesseract list-fallback closed)" \
+   "$([ ! -e "${d4}/01-list.png.ocr.txt" ] && printf '%s' true || printf '%s' false)"
+
+## --- FINDING 3: with stdout AND stderr closed the validated fd could be 1/2; the fd>2 guarantee must
+## keep capture_output from dup2'ing a pipe over it. RED pre-fix: tesseract reads the capture pipe and
+## deadlocks -> the sidecar hangs to the outer timeout and is never written.
+d5="${work}/d5"
+mkdir --parents -- "${d5}"
+make_png "${d5}/shot.png"
+start="$(date +%s)"
+timeout --kill-after=5 40 "${subject}" -- "${d5}" 1>&- 2>&- || true
+elapsed=$(( $(date +%s) - start ))
+check "fd>2 guarantee: sidecar written with stdout/stderr closed, no deadlock (elapsed ${elapsed}s)" \
+   "$([ -e "${d5}/shot.png.ocr.txt" ] && [ "${elapsed}" -lt 25 ] && printf '%s' true || printf '%s' false)"
 
 if [ "${failures}" -ne 0 ]; then
    printf '%s\n' "${failures} image-ocr-sidecar-security assertion(s) failed" >&2
