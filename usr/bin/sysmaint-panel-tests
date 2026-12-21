@@ -39,7 +39,7 @@ fi
 # shellcheck disable=SC2317  # reached only via the EXIT trap
 cleanup() {
    if [ -n "${sp_root:-}" ] && [ -x "${sp_root}/build-ui.sh" ]; then
-      bash "${sp_root}/build-ui.sh" clean >/dev/null 2>&1 || true
+      bash -- "${sp_root}/build-ui.sh" clean >/dev/null 2>&1 || true
    fi
 }
 
@@ -50,12 +50,12 @@ if [ -n "${sp_root}" ]; then
    ## Fail closed: a set-but-unusable checkout must NOT fall back to the
    ## installed sysmaint-panel (a green for a checkout never tested).
    if [ ! -x "${sp_root}/build-ui.sh" ] \
-      || [ ! -d "${sp_root}/usr/lib/python3/dist-packages" ]; then
+      || [ ! -d "${sp_root}/usr/lib/python3/dist-packages/sysmaint_panel" ]; then
       printf '%s\n' "FATAL: SYSMAINT_PANEL_REPO='${sp_root}' is not a usable sysmaint-panel checkout" >&2
       exit 1
    fi
    trap cleanup EXIT
-   bash "${sp_root}/build-ui.sh" build
+   bash -- "${sp_root}/build-ui.sh" build
    python_path="${sp_root}/usr/lib/python3/dist-packages"
 fi
 
@@ -67,11 +67,14 @@ elif [ -n "${HELPER_SCRIPTS_PATH:-}" ]; then
 fi
 if [ -n "${helper_scripts_root}" ]; then
    helper_scripts_root="${helper_scripts_root%/}"
-   if [ ! -d "${helper_scripts_root}/usr/lib/python3/dist-packages" ]; then
-      printf '%s\n' "FATAL: helper-scripts root '${helper_scripts_root}' has no usr/lib/python3/dist-packages" >&2
+   ## Require the guimessages PACKAGE, not a generic dist-packages dir, and append
+   ## it AFTER the subject checkout so a bogus helper root (e.g. '/') cannot shadow
+   ## the subject under test with an installed copy.
+   if [ ! -d "${helper_scripts_root}/usr/lib/python3/dist-packages/guimessages" ]; then
+      printf '%s\n' "FATAL: helper-scripts root '${helper_scripts_root}' has no guimessages package" >&2
       exit 1
    fi
-   python_path="${helper_scripts_root}/usr/lib/python3/dist-packages${python_path:+:${python_path}}"
+   python_path="${python_path:+${python_path}:}${helper_scripts_root}/usr/lib/python3/dist-packages"
 fi
 
 if [ -n "${python_path}" ]; then

@@ -41,7 +41,7 @@ fi
 # shellcheck disable=SC2317  # reached only via the EXIT trap
 cleanup() {
    if [ -n "${bc_root:-}" ] && [ -x "${bc_root}/build-ui.sh" ]; then
-      bash "${bc_root}/build-ui.sh" clean >/dev/null 2>&1 || true
+      bash -- "${bc_root}/build-ui.sh" clean >/dev/null 2>&1 || true
    fi
 }
 
@@ -50,16 +50,17 @@ cleanup() {
 bc_root="${BROWSER_CHOICE_REPO:-}"
 if [ -n "${bc_root}" ]; then
    bc_root="${bc_root%/}"
-   ## Fail closed: a set-but-unusable checkout must NOT fall back to the
-   ## installed/ambient browser_choice -- that is a green for a checkout that was
-   ## never tested (the silent-pass dist-ai forbids).
+   ## Fail closed: require the browser_choice PACKAGE in THIS checkout, not just a
+   ## generic dist-packages dir -- else a wrong/partial checkout (or '/') is
+   ## accepted and python falls through to the installed/ambient package, greening
+   ## a tree that was never tested (the silent-pass dist-ai forbids).
    if [ ! -x "${bc_root}/build-ui.sh" ] \
-      || [ ! -d "${bc_root}/usr/lib/python3/dist-packages" ]; then
+      || [ ! -d "${bc_root}/usr/lib/python3/dist-packages/browser_choice" ]; then
       printf '%s\n' "FATAL: BROWSER_CHOICE_REPO='${bc_root}' is not a usable browser-choice checkout" >&2
       exit 1
    fi
    trap cleanup EXIT
-   bash "${bc_root}/build-ui.sh" build
+   bash -- "${bc_root}/build-ui.sh" build
    PYTHONPATH="${bc_root}/usr/lib/python3/dist-packages${PYTHONPATH:+:${PYTHONPATH}}"
    export PYTHONPATH
 fi

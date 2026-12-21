@@ -41,7 +41,10 @@ def wizard(app, monkeypatch):
     ## In a checkout/CI run the installed /usr/share/translations yaml is absent,
     ## so point the wizard at the checkout's copy; else RepositoryDistWizard()
     ## raises FileNotFoundError at construction before any test runs.
-    repo = os.environ.get("REPOSITORY_DIST_REPO", "").strip()
+    ## Verbatim, matching the runner's use of REPOSITORY_DIST_REPO -- stripping
+    ## here would disagree with it (a whitespace path tested one way, skipped the
+    ## other).
+    repo = os.environ.get("REPOSITORY_DIST_REPO", "")
     if repo:
         monkeypatch.setattr(
             rdw.common,

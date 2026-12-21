@@ -37,9 +37,10 @@ fi
 
 python_path=""
 if [ -n "${DESKTOP_CONFIG_DIST_REPO}" ]; then
-   ## Fail closed: a set-but-unusable checkout must NOT fall back to the
-   ## installed backlight_tool_dist (a green for a checkout never tested).
-   if [ ! -d "${DESKTOP_CONFIG_DIST_REPO%/}/usr/lib/python3/dist-packages" ]; then
+   ## Fail closed: require the backlight_tool_dist PACKAGE in THIS checkout, not a
+   ## generic dist-packages dir -- else a wrong/partial checkout (or '/') falls
+   ## through to the installed package, greening a tree never tested.
+   if [ ! -d "${DESKTOP_CONFIG_DIST_REPO%/}/usr/lib/python3/dist-packages/backlight_tool_dist" ]; then
       printf '%s\n' "FATAL: DESKTOP_CONFIG_DIST_REPO='${DESKTOP_CONFIG_DIST_REPO}' is not a usable desktop-config-dist checkout" >&2
       exit 1
    fi
@@ -48,11 +49,13 @@ fi
 
 helper_scripts_root="${HELPER_SCRIPTS_REPO:-${HELPER_SCRIPTS_PATH}}"
 if [ -n "${helper_scripts_root}" ]; then
-   if [ ! -d "${helper_scripts_root%/}/usr/lib/python3/dist-packages" ]; then
-      printf '%s\n' "FATAL: helper-scripts root '${helper_scripts_root}' has no usr/lib/python3/dist-packages" >&2
+   ## Require the guimessages PACKAGE, and append it AFTER the subject checkout so
+   ## a bogus helper root (e.g. '/') cannot shadow the subject under test.
+   if [ ! -d "${helper_scripts_root%/}/usr/lib/python3/dist-packages/guimessages" ]; then
+      printf '%s\n' "FATAL: helper-scripts root '${helper_scripts_root}' has no guimessages package" >&2
       exit 1
    fi
-   python_path="${helper_scripts_root%/}/usr/lib/python3/dist-packages${python_path:+:${python_path}}"
+   python_path="${python_path:+${python_path}:}${helper_scripts_root%/}/usr/lib/python3/dist-packages"
 fi
 
 if [ -n "${python_path}" ]; then
