@@ -259,37 +259,48 @@ class TestMainModuleQueryFailsOnTruncation(LogCheckerHardeningBase):
             cmd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, timeout=30, text=True, check=False)
 
-    def test_truncated_module_list_fails_not_partial(self) -> None:
-        ## cap 2 cuts off 'evilmod'. OLD: exit 0, a tirdad-only list (the false OK).
-        ## Fixed: non-zero exit, so preparation.bsh's `|| return 1` rejects the
-        ## tolerance and the service failure is NOT ignored.
-        proc = self._exec_module_query('get_failed_load_modules_list', 2)
+    def _assert_truncation_failsafe(self, mode, why) -> None:
+        ## cap 2 truncates the third record. The fail-safe signature is BOTH non-zero
+        ## AND empty output: the parse is skipped, so nothing is emitted. Pinning the
+        ## empty body (as the unsound-cap gate test does) stops an UNRELATED non-zero
+        ## -- a bwrap/tmpfs setup error, a missing stub, a syntax error (exit 2), an
+        ## unrecognized mode (which prints to the merged stderr) -- from satisfying
+        ## the test vacuously. OLD: dispatch ran, exited 0 with a partial body.
+        proc = self._exec_module_query(mode, 2)
         self.assertNotEqual(
-            proc.returncode, 0,
-            f'a truncated module-list read must FAIL, not return a partial '
-            f'tirdad-only list:\n{proc.stdout}')
-
-    def test_complete_module_list_surfaces_all(self) -> None:
-        ## Control: an uncapped read succeeds AND lists BOTH modules, so the capped
-        ## failure above is specifically the truncation and a real non-tirdad failure
-        ## is surfaced on a complete read.
-        proc = self._exec_module_query('get_failed_load_modules_list', 0)
+            proc.returncode, 0, f'{why}: a truncated read must FAIL:\n{proc.stdout}')
         self.assertEqual(
-            proc.returncode, 0,
-            f'a complete module-list read must succeed:\n{proc.stdout}')
-        self.assertIn('tirdad', proc.stdout)
-        self.assertIn('evilmod', proc.stdout)
+            proc.stdout.strip(), '',
+            f'{why}: the fail-safe emits nothing (a body means dispatch ran and '
+            f'returned a partial result):\n{proc.stdout}')
+
+    def test_truncated_module_list_fails_not_partial(self) -> None:
+        ## OLD: exit 0, a tirdad-only list (the false OK). Fixed: non-zero + empty, so
+        ## preparation.bsh's `|| return 1` rejects the tolerance and the service
+        ## failure is NOT ignored.
+        self._assert_truncation_failsafe(
+            'get_failed_load_modules_list', 'module-list truncation')
 
     def test_truncated_rejected_count_fails_not_partial(self) -> None:
         ## Same incomplete-read fail-safe for the rejected-count mode (coderabbit
-        ## "Also applies to: 475"). cap 2 truncates; the count is no longer
-        ## trustworthy, so main must fail rather than return a short count. OLD:
-        ## grep found the in-cap rejection line and exited 0.
-        proc = self._exec_module_query('get_kernel_module_key_rejected_count', 2)
-        self.assertNotEqual(
+        ## "Also applies to: 475"). OLD: grep found the in-cap rejection line, exit 0.
+        self._assert_truncation_failsafe(
+            'get_kernel_module_key_rejected_count', 'rejected-count truncation')
+
+    def test_capped_complete_module_list_surfaces_all(self) -> None:
+        ## Control exercising the SAME capped/buffered read path as the truncation
+        ## tests, but with a cap (10) the 3-line journal does NOT reach: no truncation,
+        ## so a complete read succeeds AND lists BOTH modules. This proves the capped
+        ## path itself is healthy -- so a failure SPECIFIC to that path cannot make the
+        ## truncation tests above pass for the wrong reason -- and that a real
+        ## non-tirdad failure is surfaced when the read is complete. (cap 0 = the
+        ## UNBOUNDED branch, a different path, so it would not guard this.)
+        proc = self._exec_module_query('get_failed_load_modules_list', 10)
+        self.assertEqual(
             proc.returncode, 0,
-            f'a truncated rejected-count read must FAIL, not return a short '
-            f'count:\n{proc.stdout}')
+            f'a capped but complete module-list read must succeed:\n{proc.stdout}')
+        self.assertIn('tirdad', proc.stdout)
+        self.assertIn('evilmod', proc.stdout)
 
 
 if __name__ == '__main__':
