@@ -34,6 +34,15 @@ export LC_ALL=C
 prepare="${1:-${SECURITY_MISC_REPO:-}/ci/codeql-prepare.sh}"
 prepare="$(readlink -f -- "${prepare}")"
 
+## The subject under test is a HARD dependency: if it is absent or unreadable,
+## FAIL the suite (environment bug), never let it pass silently. Without this, a
+## missing script makes 'bash "${prepare}"' exit 127, which the symlink-refusal
+## check's 'rc != 0' would count as a genuine refusal -- masking a broken prep.
+if [ ! -f "${prepare}" ] || [ ! -r "${prepare}" ] ; then
+  printf '%s\n' "FATAL: codeql-prepare script absent or unreadable: ${prepare}" >&2
+  exit 1
+fi
+
 work="$(mktemp -d)"
 symlink_root="$(mktemp -d)"
 ## invoked indirectly via 'trap ... EXIT'
