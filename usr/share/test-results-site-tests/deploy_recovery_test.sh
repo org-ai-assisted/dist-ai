@@ -20,6 +20,10 @@
 ## CANARY 2: run 1 must leave the Pages worktree CLEAN. The driver commits via a PRIVATE index; a
 ## driver that never reconciles the shared .git/index leaves the whole generated tree reading as
 ## phantom uncommitted changes forever -> non-empty `git status` after run 1 -> fails on old code.
+##
+## CANARY 3: the shared-index refresh must be NON-FATAL. Run 3 runs with .git/index.lock held; a
+## fatal `git reset` (exit 128) would abort under errexit AFTER the commit landed and strand it ->
+## no publish -> fails on code that lets the refresh kill the run.
 
 set -o errexit
 set -o nounset
@@ -144,9 +148,19 @@ safe-rm --force -- "${site_marker}"
 out2="$(run_driver)"
 site_calls="$(cat -- "${site_marker}" 2>/dev/null || true)"
 
+## Run 3: a sibling holds the shared index lock while the driver runs. The post-commit index
+## refresh takes .git/index.lock; git does not wait and exits 128. That refresh must be NON-FATAL
+## -- a fatal one aborts under errexit AFTER the commit landed, stranding it (and it runs even on
+## the no-change recovery branch, so it would also abort a pure recovery). Pre-create the lock and
+## assert the driver still publishes. On pre-fix code the reset aborts before the publish.
+touch -- "${pages}/.git/index.lock"
+out3="$(run_driver)"
+safe-rm --force -- "${pages}/.git/index.lock"
+
 check "run 1 committed + published the generated site" "${out1}" "deployed"
 check "run 2 hit the no-change branch (recovery, not commit path)" "${out2}" "no results changes"
 check "run 2 PUBLISHED the unpushed backlog via site-deploy" "${site_calls}" "called"
+check "run 3 PUBLISHED despite a locked shared index (index refresh is non-fatal)" "${out3}" "deployed"
 if [ -e "${path_tripwire}" ]; then
    printf '%s\n' "FAIL: driver resolved site-deploy via PATH (stale-copy regression), not the sibling/seam" >&2
    fail=$((fail + 1))
