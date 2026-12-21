@@ -490,5 +490,39 @@ SLEEP="${wv_dir}/sleep-emit" \
 assert "qit_wait_for_verdict: a sentinel arriving during the final sleep -> rc 0 (post-loop final check)" \
    test "${wv_rc}" = 0
 
+## REGRESSION (agy): the prune .active fd is opened READ-ONLY ('<', no O_CREAT/O_TRUNC). A '>' open
+## (a) would RECREATE .active if a concurrent pruner unlinked it in the [ -e ]..open window -- making
+## that pruner's rmdir fail ENOTEMPTY -- and (b) TRUNCATES the file at open. Probe the mode
+## deterministically (root-independent): put a sentinel in .active, NO-OP safe-rm so the dir survives,
+## and assert the sentinel is intact -- a '>' open would have truncated it to empty.
+pr_ro="${work}/prune-ro-active"
+mk_run "${pr_ro}/${nm}.1" "2026-08-01T00:00:00"
+printf '%s\n' 'ACTIVESENTINEL' > "${pr_ro}/${nm}.1/.active"
+QUBES_IMAGE_TEST_KEEP_RUNS=1 SAFE_RM=true qit_prune_old_runs "${pr_ro}" "${nm}"
+assert "prune: opens .active READ-ONLY (no O_TRUNC/O_CREAT) -- content not truncated at open" \
+   grep --quiet --fixed-strings -- 'ACTIVESENTINEL' "${pr_ro}/${nm}.1/.active"
+
+## REGRESSION (agy): qubes_ingest_add_local_repo_source is guarded like its sibling local-repo steps --
+## a missing host generator makes it return 1; UNGUARDED under errexit that aborts qit_ingest with a
+## bare 1 (mapped to product FAIL) instead of SETUP_RC=2 (INCONCLUSIVE). Drive the REAL qit_ingest with
+## its heavy loop/mount/extract steps stubbed and add_local_repo_source forced to fail; the exit must be
+## SETUP_RC (=2). A CHILD bash: its errexit-abort must not be masked by the '|| rc=$?' capture here.
+addrepo_rc=0
+# shellcheck disable=SC2016  ## $1/$2/$(id) are evaluated by the CHILD bash (its -c program), not here
+"${BASH:-bash}" -c '
+   set -o errexit
+   source "$1"
+   qubes_ingest_extract_rpm() { :; }
+   qubes_ingest_attach() { printf "%s\n" "loopdev rootp espp uuid"; }
+   qubes_ingest_mount() { :; }
+   qubes_ingest_swap_apt_sources() { :; }
+   qubes_ingest_neuter_initramfs() { :; }
+   qubes_ingest_install_kernel_grub() { :; }
+   qubes_ingest_add_local_repo_source() { return 1; }
+   qit_ingest rpm bios mirror local "$2/qi-work" "$2/qi-out" "$(id --user --name)" /nonexistent-local-repo
+' bash "${tool}" "${work}" >/dev/null 2>&1 || addrepo_rc=$?
+assert "qit_ingest: a failed add_local_repo_source maps to SETUP_RC (INCONCLUSIVE, =2), not a bare 1 (FAIL)" \
+   test "${addrepo_rc}" -eq 2
+
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ] || exit 1

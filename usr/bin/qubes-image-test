@@ -231,7 +231,10 @@ qit_prune_old_runs() {
       ## returns and leaves a gap: a runner that opened .active but had not yet locked could lock in
       ## that gap and the pruner would delete its now-live dir anyway. --nonblock => a LIVE run (lock
       ## held for its whole life) makes us skip; a finished run's lock is free, we take + keep it.
-      exec {qit_prune_fd}>"${d}/.active" 2>/dev/null || continue
+      ## Open READ-ONLY (no O_CREAT): a '>' open would RECREATE .active if a concurrent pruner unlinked it
+      ## in the window after the [ -e ] check, making that pruner's rmdir fail ENOTEMPTY. flock --exclusive
+      ## works on a read-only fd; a raced delete makes THIS open fail ENOENT -> continue, never recreating.
+      exec {qit_prune_fd}<"${d}/.active" 2>/dev/null || continue
       if ! "${FLOCK:-flock}" --nonblock --exclusive "${qit_prune_fd}" 2>/dev/null; then
          exec {qit_prune_fd}>&-
          continue
@@ -314,7 +317,10 @@ qit_ingest() {
    ## Opt-in: upgrade the template from the local repos (built packages + Debian base), the coherent
    ## dist-upgrade + force-local that replaces per-.deb injection. Only when --local-repo bound one.
    if [ "${#local_repos[@]}" -gt 0 ]; then
-      qubes_ingest_add_local_repo_source "${ingest_mnt}" "${local_repos[@]}"
+      ## Guard like the sibling local-repo steps below: a missing host generator lib makes this return 1,
+      ## which under errexit aborts with a bare 1 (mapped to product FAIL). A setup problem is INCONCLUSIVE.
+      qubes_ingest_add_local_repo_source "${ingest_mnt}" "${local_repos[@]}" \
+         || die "${SETUP_RC}" "local-repo source setup failed (missing host generator or unwritable sources.list.d)"
       ## Enumerate the delivered set ONCE, NOW (pre-upgrade): the name=version specs that pin the forced
       ## reinstall AND the provenance JSON, at the same instant so publish records exactly what was
       ## pinned -- no re-read after the multi-minute convert/teardown (TOCTOU). mapfile masks a process
