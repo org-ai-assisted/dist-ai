@@ -50,6 +50,19 @@ if [ -z "${src}" ]; then
 fi
 eval "${src}"
 
+## run_suite calls heartbeat_interval() to floor the interval; extract + define it too
+## (its own flooring logic is unit-tested in heartbeat_interval_test.sh).
+src_hb="$(awk '
+   /^heartbeat_interval\(\) \{/ { f = 1 }
+   f { print }
+   f && /^\}$/ { exit }
+' "${orch}")"
+if [ -z "${src_hb}" ]; then
+   printf '%s\n' 'FATAL: could not extract heartbeat_interval() from dist-ai-tests-all' >&2
+   exit 1
+fi
+eval "${src_hb}"
+
 ## Scratch + collaborator stubs. emit() records every line to a capture file (and echoes
 ## so a -x run still shows them); the others force the branches run_suite needs.
 work="$(mktemp --directory)"
@@ -128,6 +141,19 @@ DIST_AI_HEARTBEAT=60 run_suite slowsuite core 120
 prompt_elapsed=$(( SECONDS - prompt_t0 ))
 check "stop channel: 60s interval returns promptly on a 2s suite" "$([ "${prompt_elapsed}" -lt 20 ] && printf '%s' yes || printf '%s' no)" 'yes'
 check "stop channel: no heartbeat within the 2s window"           "$(count_lines 'slowsuite.*\.\.\.running')" '0'
+
+## --- fd leak: a suite's lingering child must not hold the heartbeat's stop FIFO -------
+## A child that outlives the suite would inherit the FIFO write end (bash {var} fds are
+## NOT close-on-exec) and keep the heartbeat's read from ever seeing EOF, so run_suite
+## would hang until the child exits. leaksuite exits 0 immediately but leaves a 3s child;
+## run_suite must still return in ~0s (the {hb_wfd}>&- close on the suite), not ~3s.
+make_suite leaksuite 'sleep 3 & exit 0'
+printf '%s' "" > "${capture}"; pass_count=0; fail_count=0
+leak_t0="${SECONDS}"
+DIST_AI_HEARTBEAT=60 run_suite leaksuite core 30
+leak_elapsed=$(( SECONDS - leak_t0 ))
+check "fd leak: a lingering suite child does not delay run_suite" "$([ "${leak_elapsed}" -lt 2 ] && printf '%s' yes || printf '%s' no)" 'yes'
+check "fd leak: suite still PASSes"             "$(count_lines 'leaksuite.*\[core\].*PASS')" '1'
 
 ## --- fast suite: banner but NO heartbeat (proves no added latency) --------------------
 make_suite fastsuite 'printf "%s\n" done; exit 0'

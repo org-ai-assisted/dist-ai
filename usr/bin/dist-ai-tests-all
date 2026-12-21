@@ -1847,6 +1847,28 @@ effective_timeout() {
    esac
 }
 
+## Floor DIST_AI_HEARTBEAT to a positive integer number of seconds for the heartbeat's
+## `read -t`. A zero value (0, 00, 000, ...) makes read -t return immediately, which
+## would DISABLE the heartbeat (no progress, a durable-run stall false-alarm); a
+## non-numeric / non-integer value (abc, 0.5, --version, inf) would error read -t. Both
+## fall back to the 60s default, mirroring require_timeout's "0 wedges the run" guard.
+heartbeat_interval() {
+   local v="${1:-60}" n
+   case "${v}" in
+      '' | *[!0-9]* )
+         printf '60'
+         return
+         ;;
+   esac
+   ## All digits: base-10 (so 00 / 030 are not read as octal) and floor any zero.
+   n="$(( 10#${v} ))"
+   if [ "${n}" -le 0 ]; then
+      printf '60'
+   else
+      printf '%s' "${n}"
+   fi
+}
+
 run_suite() {
    local suite="$1" category="$2" tmo="$3"
    tmo="$( effective_timeout "${suite}" "${tmo}" )"
@@ -1892,25 +1914,20 @@ run_suite() {
    ## captured to that file (clean summary), so without this a long suite emits
    ## nothing until it ends -- a watcher cannot tail it or tell it from a hang.
    emit "$( printf '%-38s %-12s RUNNING   (timeout %s) log=%s' "${suite}" "[${category}]" "${tmo}" "${suite_log}" )"
-   local hb_every="${DIST_AI_HEARTBEAT:-60}"
-   ## Floor the interval: 0 / 0.0 / 0s / non-numeric would make `read -t` return
-   ## immediately (a busy-spin flooding stdout + --progress) or error out. Clamp to
-   ## the 60s default, mirroring require_timeout's "0 wedges the run" guard -- anything
-   ## not a positive integer falls back to 60.
-   case "${hb_every}" in
-      '' | *[!0-9]* | 0 )
-         hb_every=60
-         ;;
-   esac
+   local hb_every
+   hb_every="$( heartbeat_interval "${DIST_AI_HEARTBEAT:-}" )"
    ## A heartbeat emits progress every hb_every seconds so a slow CAPTURED suite is
    ## distinguishable from a wedged one and emit()'s --progress file keeps growing (a
    ## durable-run stall detector reads that growth). Design notes, each closing a real
    ## hazard rather than an abstraction:
-   ##   - The suite runs in the FOREGROUND. Backgrounding it changed the signal
-   ##     semantics: Ctrl-C would then interrupt the orchestrator's `wait` and kill it
-   ##     while the async suite (SIGINT-ignored) kept running, orphaning a possibly
-   ##     privileged/destructive suite with no verdict. Foreground keeps SIGINT on the
-   ##     suite's process group; the orchestrator records the 130 and moves on.
+   ##   - The suite runs in the FOREGROUND. Backgrounding it + `wait` made Ctrl-C kill
+   ##     the orchestrator while the async (SIGINT-ignored) suite kept running, orphaning
+   ##     a possibly privileged suite to its full budget with no verdict. Foreground
+   ##     keeps the suite under the orchestrator: a terminal SIGINT is DEFERRED by bash
+   ##     until the foreground child returns (timeout's own process group means it is not
+   ##     forwarded sooner -- a pre-existing, non-interactive-irrelevant quirk we accept
+   ##     over --foreground, which would cost timeout its process-group kill on timeout),
+   ##     so the suite always completes under timeout supervision, never orphaned.
    ##   - The heartbeat runs in the BACKGROUND and its per-interval wait is `read -t`
    ##     on a FIFO -- a builtin, so there is no `sleep` child to orphan and hold the
    ##     caller's stdout open for an interval after the run.
@@ -1921,9 +1938,14 @@ run_suite() {
    ##     so the heartbeat reads EOF and exits too: no immortal loop grows --progress.
    ##   - Both FIFO ends are opened HERE, before the subshell forks, so the heartbeat
    ##     inherits an already-open read end and never opens the FIFO itself -- no
-   ##     open-for-read-blocks-until-a-writer race.
-   local hb_fifo="${suite_log}.hb-stop"
-   safe-rm --force -- "${hb_fifo}" || true  ## safe-rm may be absent on a CI runner; the fifo is in our own mktemp log dir
+   ##     open-for-read-blocks-until-a-writer race. The suite must NOT inherit the write
+   ##     end (bash {var} fds are not close-on-exec), or a child outliving the suite
+   ##     keeps it open and the read never EOFs; {hb_wfd}>&- closes it for the suite only.
+   ## Unique per call: run_suite may run repeatedly against the same suite_log (the unit
+   ## test does), so a leftover FIFO must never collide. mkfifo is a hard dependency on a
+   ## normal mktemp fs -- let it fail loud, do not paper it over.
+   local hb_fifo
+   hb_fifo="$( mktemp -u --tmpdir="${log_dir}" "dist-ai-tests-all.${suite}.hb-stop.XXXXXX" )"
    mkfifo --mode=600 -- "${hb_fifo}"
    exec {hb_wfd}<>"${hb_fifo}"
    exec {hb_rfd}<"${hb_fifo}"
@@ -1947,11 +1969,12 @@ run_suite() {
    ## TIMEOUT verdict and the whole run would wedge with no verdict at all. --unset
    ## first so an ambient DIST_AI_SKIP_AUTHORIZED from the parent environment cannot
    ## authorize a skip; only our own wire_env (set above per skip_is_fatal) may.
+   ## {hb_wfd}>&-: the suite must not inherit the FIFO write end (see above).
    timeout --kill-after=30s "${tmo}" env --unset=DIST_AI_SKIP_AUTHORIZED "${wire_env[@]}" "${entry}" "${wire_args[@]}" \
-      >"${suite_log}" 2>&1 || rc=$?  ## style-ok: lpe-symlink-follow -- test orchestrator run by the operator; writes its own progress/scratch files; no non-root trigger
+      >"${suite_log}" 2>&1 {hb_wfd}>&- || rc=$?  ## style-ok: lpe-symlink-follow -- test orchestrator run by the operator; writes its own progress/scratch files; no non-root trigger
    exec {hb_wfd}>&-                     ## close write end -> heartbeat reads EOF -> exits
    wait "${hb_pid}" 2>/dev/null || true
-   safe-rm --force -- "${hb_fifo}" || true  ## safe-rm may be absent on a CI runner; the fifo is in our own mktemp log dir
+   safe-rm --force -- "${hb_fifo}" || true  ## best-effort; the fifo is in our own mktemp log dir
    local suite_elapsed=$(( SECONDS - suite_t0 ))
    suite_elapsed_map["${suite}"]="${suite_elapsed}"
    local verdict log_line
