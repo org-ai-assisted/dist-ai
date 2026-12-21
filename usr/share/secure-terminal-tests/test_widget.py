@@ -5300,7 +5300,7 @@ ok('deferred' in _ocgtitles,
 # titles were enabled -- and fired a notice on every new tab.
 _oc1h = SecureTerminal(command='/bin/cat', tui=True)
 _oc1h.apply_osc('osc_title', True)
-_oc1htitles = []
+_oc1htitles: list[str] = []
 _oc1h.title_changed.connect(_oc1htitles.append)
 feed_output(_oc1h, b'\x1b]1;myicon\x07')
 _oc1h.close()
@@ -7518,7 +7518,7 @@ eq(_mp._select_mode, 'word', 'midpaste: double-click armed word mode (the latch 
 # Put a DISTINCT payload on PRIMARY so a stale same-text match cannot mask a dead paste.
 _mp_clip.setText('MIDPASTE_PAYLOAD', _QClip_sel.Mode.Selection)
 APP.processEvents()
-_mp_sink = []
+_mp_sink: list[bytes] = []
 _mp._write = sink_write(_mp_sink)
 _mp.mousePressEvent(_QME_sel(_QEv_sel.Type.MouseButtonPress, _mp_pt, _mp_pt,
                              _Qt_sel.MouseButton.MiddleButton, _Qt_sel.MouseButton.MiddleButton,
@@ -7563,7 +7563,7 @@ _mp2 = SecureTerminal(command='/bin/cat')
 _mp2.resize(700, 400)
 _mp2.show()
 APP.processEvents()
-_mp2_sink = []
+_mp2_sink: list[bytes] = []
 _mp2._write = sink_write(_mp2_sink)
 _mp_orig_gui = _st_mod.QGuiApplication
 _st_mod.QGuiApplication = _MPFakeGui
