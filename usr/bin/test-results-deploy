@@ -252,14 +252,18 @@ fi
 ## generated tree as PHANTOM uncommitted changes indefinitely -- masking real uncommitted work and
 ## making git-find-uncommitted read this repo as perpetually dirty. Scope = automated-test-results
 ## only (the subtree this driver OWNS; nobody hand-stages generated output), so a concurrent
-## session's staged root files are untouched. The worktree already matches HEAD here (the commit
-## was built from it), so this index-only refresh leaves a CLEAN status.
+## session's staged root files are untouched. automated-test-results IS deploy-owned (no one
+## hand-stages generated output), so resetting its index entries to HEAD is authoritative -- a
+## stray staged entry under it is phantom, not a sibling's work to preserve.
+## env -u GIT_INDEX_FILE: every OTHER git call here prefixes GIT_INDEX_FILE with the PRIVATE index;
+## this reconcile must hit the DEFAULT .git/index, so strip any inherited value rather than trust
+## the ambient env.
 ## NON-FATAL: the commit has already landed, so a transient shared-index lock must never abort
 ## publishing and strand that commit. git does NOT wait on .git/index.lock -- a sibling session
 ## staging root files holds it for a few ms and git exits 128 -- and this reset is a bare command
 ## under errexit, placed before the push. A lost race only leaves `git status` cosmetically stale
 ## until the next run reconciles it, so swallow the failure and keep publishing.
-git reset --quiet HEAD -- automated-test-results \
+env -u GIT_INDEX_FILE git reset --quiet HEAD -- automated-test-results \
    || printf '%s\n' "${me}: shared-index refresh skipped (index busy); a later run reconciles it" >&2
 
 ## Publish whenever the local branch is AHEAD of the published tip. This covers BOTH a fresh
