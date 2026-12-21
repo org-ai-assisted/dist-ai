@@ -18,11 +18,18 @@ shell/binary suites cannot isolate, driving the REAL functions:
      input image (pre-walk os.open ENOTDIR'd it).
   4. WRITE-PATH ANCESTOR: open_checked_write_fd must refuse an ancestor-symlink path DIRECTLY -- the
      sidecar binary rejects it on the read first, so only a direct call exercises the write guard.
+  5. SHORT-WRITE fail-closed: the memfd snapshot must hold the WHOLE validated image -- a short
+     os.write that silently truncates it below 12 bytes re-opens the list-fallback, so open_regular_fd
+     must raise (not yield a truncated snapshot) when the copy cannot complete.
 
 The dm_test_results package is imported from IMAGE_GATE_LIB_DIR (set by the wrapper), so the suite
 can point at a pre-fix tree to prove each canary RED."""
 
+import atexit
 import os
+import resource
+import shutil
+import signal
 import sys
 import tempfile
 
@@ -46,7 +53,10 @@ def check(label, ok):
 
 
 def main():
-    work = tempfile.mkdtemp(prefix="image-gate-hardening.")
+    ## realpath: open_regular_fd/open_checked_write_fd reject a symlinked ANCESTOR, so a symlinked
+    ## TMPDIR (e.g. /tmp/link -> /tmp/real) would false-RED canary 1 -- resolve it away up front.
+    work = os.path.realpath(tempfile.mkdtemp(prefix="image-gate-hardening."))
+    atexit.register(shutil.rmtree, work, ignore_errors=True)
 
     ## 1. SNAPSHOT isolation.
     d1 = os.path.join(work, "d1")
@@ -100,6 +110,31 @@ def main():
         check("open_checked_write_fd refuses an ancestor-symlink path", False)
     except OSError:
         check("open_checked_write_fd refuses an ancestor-symlink path", True)
+
+    ## 5. SHORT-WRITE fail-closed. _snapshot_memfd must write the WHOLE image, not accept a short
+    ## os.write: a snapshot truncated below 12 bytes re-opens the leptonica list-fallback the magic
+    ## check blocks. Force a short memfd write with RLIMIT_FSIZE below the image size (SIGXFSZ
+    ## ignored), in a forked child so the rlimit change is isolated. The child exits 0 iff
+    ## open_regular_fd RAISED (failed closed); RED on the pre-fix single os.write, which yields a
+    ## silently truncated snapshot and the child exits 1.
+    big = os.path.join(d1, "big.png")
+    with open(big, "wb") as handle:
+        handle.write(b"\x89PNG\r\n\x1a\n" + b"\x00" * 8192)
+    pid = os.fork()
+    if pid == 0:
+        signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+        _, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (4096, hard))
+        raised = False
+        try:
+            with open_regular_fd(big):
+                pass
+        except OSError:
+            raised = True
+        os._exit(0 if raised else 1)
+    _, status = os.waitpid(pid, 0)
+    check("a short memfd write fails closed (snapshot never silently truncated)",
+          os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0)
 
     print("%d pass, %d fail, 0 skip" % (passes, fails))
     return 1 if fails else 0

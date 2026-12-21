@@ -206,7 +206,17 @@ def _snapshot_memfd(data):
     mutate the bytes tesseract will read. Forced > 2 for the capture_output/pass_fds dup2 safety."""
     fd = os.memfd_create("ocr-image", os.MFD_CLOEXEC)
     try:
-        os.write(fd, data)
+        ## os.write is a single write(2) that may short-write (RLIMIT_FSIZE, tmpfs ENOSPC); loop so
+        ## the snapshot holds EXACTLY the validated bytes -- a truncated copy would defeat the magic
+        ## check (a <12-byte prefix re-triggers tesseract's list-fallback). Fail closed on a 0 return.
+        view = memoryview(data)
+        written = 0
+        while written < len(view):
+            count = os.write(fd, view[written:])
+            if count <= 0:
+                raise OSError("short write snapshotting image into memfd (%d/%d bytes)"
+                              % (written, len(view)))
+            written += count
         os.lseek(fd, 0, os.SEEK_SET)
         fd = _ensure_fd_above_stderr(fd)
     except BaseException:
