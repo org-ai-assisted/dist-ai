@@ -222,25 +222,27 @@ case "${method^^}" in
   GET|HEAD)
     buffered='true'
     retry_args=(--retry 5 --retry-all-errors --retry-delay 1)
-    ## Follow redirects ONLY on an idempotent read, and ONLY here: the Actions logs
+    ## Follow redirects on an idempotent read (GET/HEAD), and ONLY here: the Actions logs
     ## endpoints (run/job '/logs') and release-asset downloads answer 302 to signed blob
-    ## storage (Azure / codeload), so a GET without --location returns an EMPTY body (the
+    ## storage (Azure / codeload), so a read without --location returns an EMPTY body (the
     ## 302, not the log). --location (NOT --location-trusted) drops Authorization on a
     ## cross-host redirect, so the bot token never reaches the blob (it self-authenticates
     ## via a SAS token in the URL). SCOPE: curl strips Authorization/Cookie across origins
     ## but NOT arbitrary request headers -- a caller must not put a secret in a custom -H on
-    ## a redirecting GET (the logs/asset endpoints); our callers authenticate via
+    ## a redirecting read (the logs/asset endpoints); our callers authenticate via
     ## Authorization, which IS stripped, so no secret rides the cross-host hop. A mutating
-    ## method never redirects to a body and is NOT
-    ## followed (see the write path below), so -X cannot carry a verb across a 30x or replay
-    ## a --data body cross-host. curl's own docs warn against setting the method with
-    ## -X/--request, so GET takes no --request (GET is curl's default) and HEAD uses --head:
-    ## --head fetches headers only, so a HEAD that follows a 302 to a blob advertising
-    ## Content-Length>0 never hangs waiting for a body.
+    ## method never redirects to a body and is NOT followed (see the write path below), so
+    ## -X cannot carry a verb across a 30x or replay a --data body cross-host.
+    ## curl's own docs warn against forcing the method with -X/--request:
+    ##   GET  -> --get, which FORCES the GET method -- so a caller's --data / -T / -F
+    ##           cannot silently promote the request to a retried, redirect-following
+    ##           POST/PUT -- without the discouraged -X GET.
+    ##   HEAD -> --head, headers only (never waits for a body), so a HEAD that follows a
+    ##           302 to a blob advertising Content-Length>0 never hangs.
     if [ "${method^^}" = 'HEAD' ]; then
-      method_args=(--head)
+      method_args=(--head --location)
     else
-      method_args=(--location)
+      method_args=(--get --location)
     fi
     ## Learn the caller's output destination WITHOUT touching the args (curl keeps native
     ## output handling). Match only the real/common curl forms; -o/--output take the next

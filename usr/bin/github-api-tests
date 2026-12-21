@@ -700,20 +700,41 @@ else
   esac
 fi
 
-## REDIRECT FOLLOWING is scoped to the idempotent GET read that needs it: only the
-## Actions '/logs' and release-asset GETs 302 to signed blob storage, so a GET
-## without --location returns the empty 302 body, not the log. A mutating method
-## never redirects to a body, and --location + '--request ${method}' would (a) carry
-## the verb across a 301/302/303 instead of rewriting to GET and (b) replay a --data
-## body to a cross-host target -- so --location is forwarded ONLY on GET, never on a
-## write.
-out="$(run_git_api GET /repos/x/actions/jobs/1/logs)"
-case "$(argv_line_of "${out}")" in
+## REDIRECT FOLLOWING is scoped to the idempotent reads (GET/HEAD): the Actions '/logs'
+## and release-asset reads 302 to signed blob storage, so a read without --location
+## returns the empty 302 body, not the log. A mutating method never redirects to a body,
+## and --location + '--request ${method}' would (a) carry the verb across a 301/302/303
+## instead of rewriting to GET and (b) replay a --data body to a cross-host target -- so
+## --location is forwarded ONLY on a read, never on a write. GET also carries --get, which
+## FORCES the GET method so a caller's --data/-T/-F cannot silently promote the request to
+## a retried, redirect-following POST/PUT; and the buffered read sets --write-out
+## '%header{retry-after}' (the sole Retry-After source), asserted here so a format typo in
+## the header name cannot slip through unnoticed.
+get_argv="$(argv_line_of "$(run_git_api GET /repos/x/actions/jobs/1/logs)")"
+case "${get_argv}" in
   *--location*)
     printf '%s\n' 'ok   GET path forwards --location (follows the logs 302)'
     ;;
   *)
-    printf '%s\n' "FAIL: GET path did not forward --location: ${out}" >&2
+    printf '%s\n' "FAIL: GET path did not forward --location: ${get_argv}" >&2
+    fails=$(( fails + 1 ))
+    ;;
+esac
+case "${get_argv}" in
+  *--get*)
+    printf '%s\n' 'ok   GET forces the method with --get (a caller --data cannot promote to POST)'
+    ;;
+  *)
+    printf '%s\n' "FAIL: GET did not force --get (a caller --data could promote to POST): ${get_argv}" >&2
+    fails=$(( fails + 1 ))
+    ;;
+esac
+case "${get_argv}" in
+  *'%header{retry-after}'*)
+    printf '%s\n' 'ok   GET sets --write-out %header{retry-after} (the Retry-After source)'
+    ;;
+  *)
+    printf '%s\n' "FAIL: GET --write-out lacks %header{retry-after} (Retry-After would break): ${get_argv}" >&2
     fails=$(( fails + 1 ))
     ;;
 esac
@@ -754,6 +775,15 @@ case "${head_argv}" in
     printf '%s\n' 'ok   HEAD does not pass --request HEAD'
     ;;
 esac
+case "${head_argv}" in
+  *--location*)
+    printf '%s\n' 'ok   HEAD forwards --location (follows redirects; --head avoids the body hang)'
+    ;;
+  *)
+    printf '%s\n' "FAIL: HEAD did not forward --location (a HEAD on a redirecting URL stops at the 302): ${out}" >&2
+    fails=$(( fails + 1 ))
+    ;;
+esac
 
 ## RETRY-AFTER comes from the FINAL response via curl's '%header{retry-after}' in
 ## --write-out -- curl itself resolves redirect hops (%header reads the LAST hop), so
@@ -766,21 +796,23 @@ esac
 rl_bin="${tmp}/rl-bin"
 mkdir -p "${rl_bin}"
 rl_count="${tmp}/rl-count"
-cat > "${rl_bin}/curl" <<FAKE_RL
+## Single-quoted heredoc + env-passed paths (RL_COUNT / RL_WRITEOUT), like every other
+## stub here: nothing from the test's ${tmp} path is baked into the generated script.
+cat > "${rl_bin}/curl" <<'FAKE_RL'
 #!/bin/bash
 cat >/dev/null   # consume the --config document on stdin
-printf 'x\n' >> "${rl_count}"
+printf 'x\n' >> "${RL_COUNT}"
 out=""; prev=""
-for a in "\$@"; do [ "\$prev" = "--output" ] && out="\$a"; prev="\$a"; done
-[ -n "\$out" ] && printf 'permission denied' > "\$out"
-printf '%s' "\${RL_WRITEOUT}"
+for a in "$@"; do [ "$prev" = "--output" ] && out="$a"; prev="$a"; done
+[ -n "$out" ] && printf 'permission denied' > "$out"
+printf '%s' "${RL_WRITEOUT}"
 FAKE_RL
 chmod 0755 "${rl_bin}/curl"
 cp -- "${rl_bin}/curl" "${rl_bin}/scurl"
 
 ## Case 1: terminal 403, no Retry-After -> no retry (one call).
 printf '%s' '' > "${rl_count}"
-rl_out="$(PATH="${rl_bin}:${PATH}" GITHUB_TOKEN_FILE="${tmp}/token" RL_WRITEOUT='403 ' \
+rl_out="$(PATH="${rl_bin}:${PATH}" GITHUB_TOKEN_FILE="${tmp}/token" RL_COUNT="${rl_count}" RL_WRITEOUT='403 ' \
   GH_SECONDARY_RL_ATTEMPTS=4 GH_SECONDARY_RL_WAIT_CAP=0 GH_SECONDARY_RL_BACKOFF=0 \
   "${git_api}" GET /rate_limit 2>&1)" || true
 rl_n="$(wc -l < "${rl_count}")"
@@ -793,7 +825,7 @@ fi
 
 ## Case 2: 429 with Retry-After 0 -> the secondary-RL loop retries up to ATTEMPTS.
 printf '%s' '' > "${rl_count}"
-rl_out="$(PATH="${rl_bin}:${PATH}" GITHUB_TOKEN_FILE="${tmp}/token" RL_WRITEOUT='429 0' \
+rl_out="$(PATH="${rl_bin}:${PATH}" GITHUB_TOKEN_FILE="${tmp}/token" RL_COUNT="${rl_count}" RL_WRITEOUT='429 0' \
   GH_SECONDARY_RL_ATTEMPTS=4 GH_SECONDARY_RL_WAIT_CAP=0 GH_SECONDARY_RL_BACKOFF=0 \
   "${git_api}" GET /rate_limit 2>&1)" || true
 rl_n="$(wc -l < "${rl_count}")"
@@ -808,4 +840,4 @@ if (( fails > 0 )); then
   printf '%s\n' "github-api-tests: ${fails} check(s) FAILED" >&2
   exit 1
 fi
-printf '%s\n' 'github-api-tests: PASSED (41 checks, 0 failed, 0 skipped)'
+printf '%s\n' 'github-api-tests: PASSED (44 checks, 0 failed, 0 skipped)'

@@ -1130,12 +1130,14 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
                   '%s exit %d (want 0, grep pass-through)'
                   % (opt, vproc.returncode))
             ## grep MUST actually have run: a stub that prints arbitrary text and
-            ## exits 0 passes the exit check. grep's own --help and -V both emit its
-            ## name ('grep'), and the wrapper only reorders (sort) and ASCII-sanitizes
-            ## (stcat) that text, so 'grep' survives -- a 'not grep' stub does not.
+            ## exits 0 passes the exit check, and a bare 'grep' substring is too weak --
+            ## it matches 'not grep'. Both grep --help and grep -V emit the literal
+            ## 'GNU grep' (the -V banner 'grep (GNU grep) X.Y' and the --help 'GNU grep
+            ## home page' line), which a trivial non-grep stub cannot fake and which
+            ## survives the wrapper's sort + stcat (an ASCII within-line substring).
             ## Non-empty stdout alone is not proof.
-            check('V:%s-ran' % opt, b'grep' in vproc.stdout,
-                  "%s output lacks grep's own name -- did grep run? %r"
+            check('V:%s-ran' % opt, b'GNU grep' in vproc.stdout,
+                  "%s output lacks the 'GNU grep' banner -- did grep run? %r"
                   % (opt, vproc.stdout[:96]))
         bogus = _invoke([tool_path(), '--no-such-grep-option'])
         check('V:unknown-option-exit2', bogus.returncode == 2,
