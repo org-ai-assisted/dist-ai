@@ -343,6 +343,41 @@ CHROOT="${stub_dir}/chroot-skip" qubes_ingest_upgrade_from_local "${lr_mnt}" 'sy
    >/dev/null 2>&1 || skip_rc=$?
 assert "upgrade_from_local: a same-version apt skip ('is not possible', exit 0, version matches) returns non-zero (no false PASS)" \
    test "${skip_rc}" -ne 0
+## REGRESSION (codex/agy): reinstall_out is merged stdout+stderr incl maintainer-script output, so a
+## BENIGN line containing the bare words 'is not possible' (NOT apt's full "... it cannot be downloaded")
+## on a SUCCESSFUL reinstall must NOT false-fail the run. Stub: a postinst-style notice + exit 0, version
+## matches the pin. RED pre-fix (the broad *'is not possible'* substring returned non-zero).
+cat > "${stub_dir}/chroot-benign" <<'EOF'
+#!/bin/bash
+shift                              # mnt
+[ "$1" = env ] && shift           # env
+while [ "$#" -gt 0 ]; do case "$1" in *=*) shift ;; *) break ;; esac; done
+if [ "${1:-}" = dpkg-query ]; then
+   case "$*" in
+      *Status-Status*) echo installed ;;
+      *) echo 1.0-1 ;;             # version EQUALS the pin (a clean reinstall)
+   esac
+   exit 0
+fi
+if [ "${1:-}" = dpkg ] && [ "${2:-}" = --compare-versions ]; then
+   [ "$3" = "$5" ] && exit 0
+   exit 1
+fi
+case "$*" in
+   *--reinstall*)
+      ## A maintainer script prints an informational notice -- it must NOT be read as apt's reinstall-skip.
+      printf '%s\n' 'Notice: restarting the daemon is not possible inside a chroot, skipping.'
+      exit 0
+      ;;
+esac
+exit 0
+EOF
+chmod +x "${stub_dir}/chroot-benign"
+benign_rc=0
+CHROOT="${stub_dir}/chroot-benign" qubes_ingest_upgrade_from_local "${lr_mnt}" 'systemcheck=1.0-1' \
+   >/dev/null 2>&1 || benign_rc=$?
+assert "upgrade_from_local: a benign 'is not possible' in maintainer output (not apt's skip) does NOT false-fail (rc 0)" \
+   test "${benign_rc}" -eq 0
 ## REGRESSION (grok): "nothing testable" (every spec dkms-skipped or not installed) returns non-zero so
 ## the runner maps it to INCONCLUSIVE (SETUP_RC), never a product FAIL or a pristine-looking pass.
 empty_rc=0
@@ -547,9 +582,9 @@ assert "provenance: a TRUNCATED Packages.xz (reprepro mid-write) degrades (exit 
    test "${truncxz_rc}" -eq 0
 
 ## --- qubes_ingest_teardown: its RETURN CODE gates the raw->qcow2 convert ---
-## REGRESSION: teardown used to `return 0` unconditionally, so a still-mounted MNT or a
-## still-attached LOOP let the caller qemu-img convert a BUSY/inconsistent backing file. It must
-## now return non-zero while the top mount OR the loop is still present, so qit_ingest aborts.
+## REGRESSION: teardown MUST return non-zero while the top mount OR the loop is still present, so
+## qit_ingest aborts -- a `return 0` there lets the caller qemu-img convert a BUSY/inconsistent
+## backing file.
 td_dir="${work}/td"
 install -d -- "${td_dir}"
 cat > "${stub_dir}/mountpoint-clean" <<'EOF'
@@ -1034,6 +1069,68 @@ assert "inject_verdict: a DANGLING home symlink does NOT abort inject_verdict un
    test "${dangle_rc}" -eq 0
 assert "inject_verdict: the dangling home symlink is left untouched (create block skipped)" \
    test -L "${cmnt_dangle}/home/user"
+
+## REGRESSION (codex/agy/grok): the [ ! -L ] LEAF guard alone misses a dangling symlink ANCESTOR -- the
+## walk treated it as missing ([ ! -e ]) and stepped PAST it to the mount root, so containment passed and
+## `mkdir --parents` then traversed the symlink (EEXIST crash, or an absolute-target ESCAPE onto the host).
+## The walk now STOPS at [ ! -L ] too, so realpath of the dangling ancestor is empty and containment fails
+## closed. Ancestor symlink -> a nonexistent WORK path: pre-fix mkdir escapes there; post-fix skips.
+cmnt_danc="${work}/cmnt-dangle-anc"
+mkdir --parents -- "${cmnt_danc}/etc"
+cat > "${cmnt_danc}/etc/passwd" <<'PW'
+user:x:1000:1000:user:/home/user:/bin/bash
+PW
+ln --symbolic -- "${work}/danc-escape" "${cmnt_danc}/home"
+danc_rc=0
+# shellcheck disable=SC2016  ## $1/$2 are POSITIONAL params of the CHILD bash, expanded there, not here
+CHOWN=true CHMOD=true "${BASH:-bash}" -c \
+   'set -o errexit -o nounset; source -- "$1"; qubes_ingest_inject_verdict "$2"' \
+   danc-canary "${lib}" "${cmnt_danc}" >/dev/null 2>&1 || danc_rc=$?
+assert "inject_verdict: a DANGLING ANCESTOR symlink does NOT abort inject_verdict (walk stops at the symlink)" \
+   test "${danc_rc}" -eq 0
+assert "inject_verdict: a DANGLING ANCESTOR symlink does NOT escape -- nothing created through it" \
+   test ! -e "${work}/danc-escape"
+
+## REGRESSION (codex): a TRAILING SLASH on the passwd home ('/home/user/') makes `[ -L path/ ]` deref the
+## final symlink, bypassing the leaf [ ! -L ] guard for a dangling '/home/user/'. The trailing-slash strip
+## restores it. Leaf symlink -> a nonexistent WORK path: pre-fix escapes through it; post-fix skips.
+cmnt_ts="${work}/cmnt-dangle-ts"
+mkdir --parents -- "${cmnt_ts}/etc" "${cmnt_ts}/home"
+cat > "${cmnt_ts}/etc/passwd" <<'PW'
+user:x:1000:1000:user:/home/user/:/bin/bash
+PW
+ln --symbolic -- "${work}/ts-escape" "${cmnt_ts}/home/user"
+ts_rc=0
+# shellcheck disable=SC2016  ## $1/$2 are POSITIONAL params of the CHILD bash, expanded there, not here
+CHOWN=true CHMOD=true "${BASH:-bash}" -c \
+   'set -o errexit -o nounset; source -- "$1"; qubes_ingest_inject_verdict "$2"' \
+   ts-canary "${lib}" "${cmnt_ts}" >/dev/null 2>&1 || ts_rc=$?
+assert "inject_verdict: a trailing-slash dangling home ('/home/user/') does NOT abort (guard not bypassed)" \
+   test "${ts_rc}" -eq 0
+assert "inject_verdict: a trailing-slash dangling home does NOT escape -- nothing created through it" \
+   test ! -e "${work}/ts-escape"
+
+## REGRESSION (coderabbit): the caller runs add_local_repo_source on the LHS of `|| die`, which turns
+## errexit OFF for the whole body -- so a stanza/redirect failure on an EARLY repo index is swallowed
+## when a LATER index succeeds (the function returns only the last status), booting with an incomplete
+## source set. Drive the REAL function in a CHILD bash (errexit on), call it on the LHS of `||` exactly
+## like the caller, stub the stanza to FAIL on index 0 and SUCCEED on index 1: the function must return
+## non-zero. RED pre-fix (returns 0 -> the swallowed failure).
+adderr_mnt="${work}/adderr-mnt"
+install -d -- "${adderr_mnt}/etc/apt/sources.list.d"
+adderr_rc=0
+# shellcheck disable=SC2016  ## $1/$2 are POSITIONAL params of the CHILD bash, expanded there, not here
+"${BASH:-bash}" -c '
+   set -o errexit -o nounset
+   source -- "$1"
+   qubes_ingest_load_local_repo_generator() { :; }
+   local_apt_repo_sources_stanza() { case "$1" in */0) return 1 ;; esac; printf "x\n"; }
+   rc=0
+   qubes_ingest_add_local_repo_source "$2" repoA repoB || rc=$?
+   exit "${rc}"
+' adderr-canary "${lib}" "${adderr_mnt}" >/dev/null 2>&1 || adderr_rc=$?
+assert "add_local_repo_source: a mid-loop stanza failure (early repo) is NOT swallowed -- returns non-zero" \
+   test "${adderr_rc}" -ne 0
 
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ] || exit 1

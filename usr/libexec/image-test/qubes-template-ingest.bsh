@@ -430,8 +430,13 @@ qubes_ingest_add_local_repo_source() {
    local repos=("$@")
    qubes_ingest_load_local_repo_generator || return 1
    for i in "${!repos[@]}"; do
+      ## The caller invokes this function on the LHS of `||` (|| die SETUP_RC), which disables errexit
+      ## for the WHOLE body -- so a mid-loop stanza/redirect failure is otherwise SWALLOWED (the function
+      ## returns only the LAST iteration's status). Propagate EACH failure so an incomplete local-repo
+      ## source set aborts to INCONCLUSIVE instead of booting with a silently-truncated .sources.
       local_apt_repo_sources_stanza "file:/srv/derivative-local/${i}" local "${repos[${i}]}" \
-         > "${mnt}/etc/apt/sources.list.d/zz-boottest-derivative-local-${i}.sources"
+         > "${mnt}/etc/apt/sources.list.d/zz-boottest-derivative-local-${i}.sources" \
+         || return 1
    done
 }
 
@@ -515,7 +520,10 @@ qubes_ingest_upgrade_from_local() {
    ## version -- a false PASS. The version-eq loop below CANNOT catch a same-version/different-content
    ## rebuild (the installed version string already equals the pin), so match apt's skip message directly
    ## -- a simple fixed-string check, not a parse -- and fail so the caller maps it to INCONCLUSIVE.
-   if [[ "${reinstall_out}" == *'is not possible'* ]]; then
+   ## Match apt's FULL phrase ("Reinstallation of X is not possible, it cannot be downloaded."), NOT a
+   ## bare "is not possible": reinstall_out is merged stdout+stderr incl maintainer-script output, and a
+   ## benign postinst line ("restarting daemon is not possible inside chroot") must not false-fail a good run.
+   if [[ "${reinstall_out}" == *'is not possible, it cannot be downloaded'* ]]; then
       printf '%s\n' "qubes_ingest_upgrade_from_local: apt-get did NOT reinstall (not possible / not downloadable) -- old payload retained under the pin" >&2
       return 1
    fi
@@ -733,6 +741,12 @@ qubes_ingest_inject_verdict() {
             home=""
             ;;
       esac
+      ## Strip trailing slashes FIRST: `[ -L path/ ]` DEREFERENCES (lstat on a trailing-slash path follows
+      ## the final symlink), so a dangling '/home/user/' from the image passwd would pass the -L guard
+      ## below and still crash mkdir. An all-slash home collapses to "" and is skipped by the -n guard.
+      while [ "${home}" != "${home%/}" ]; do
+         home="${home%/}"
+      done
       ## [ ! -L ] as well as [ ! -e ]: a DANGLING symlink at ${mnt}${home} makes -e false (deref to a
       ## missing target), so without the -L guard the ancestor walk below would pass containment and then
       ## `mkdir --parents` would hit EEXIST on the symlink and crash under errexit. Any symlink skips the
@@ -740,7 +754,11 @@ qubes_ingest_inject_verdict() {
       if [ -n "${home}" ] && [ ! -e "${mnt}${home}" ] && [ ! -L "${mnt}${home}" ]; then
          real_mnt="$(${REALPATH:-realpath} -- "${mnt}" 2>/dev/null)" || true
          anc="${mnt}${home}"
-         while [ -n "${anc}" ] && [ ! -e "${anc}" ]; do
+         ## STOP the walk at a dangling symlink ancestor too ([ ! -L ]): -e alone treats it as missing and
+         ## walks PAST it to the mount root, so containment passes and mkdir --parents then traverses the
+         ## symlink -- EEXIST crash, or (absolute target) an ESCAPE onto the host. Stopping AT the symlink
+         ## makes realpath below resolve its target (empty for dangling) so containment fails closed.
+         while [ -n "${anc}" ] && [ ! -e "${anc}" ] && [ ! -L "${anc}" ]; do
             anc="${anc%/*}"
          done
          real_anc="$(${REALPATH:-realpath} -- "${anc:-/}" 2>/dev/null)" || true
