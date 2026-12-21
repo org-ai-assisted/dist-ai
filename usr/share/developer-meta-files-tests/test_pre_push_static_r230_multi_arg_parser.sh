@@ -174,19 +174,34 @@ cr_byte=$'\r'
 printf '%s' "${cr_marker//@CR@/${cr_byte}}" > "${crfile}"
 cr_probe="$("${PROBE}" "${crfile}" 2>&1)" || true
 cr_gate="$("${GATE}" --check "${crfile}" 2>&1)" || true
-cr_probe_flag=0
-cr_gate_flag=0
-## Anchor to the probe's finding marker and the gate's 'FAIL R-230' verdict, NOT
-## a bare 'R-230' -- the gate prints the (temp) file path in its OTHER failure
-## lines (R-010, shellcheck), so a bare match flips true when TMPDIR contains
-## 'R-230'.
-if grep --fixed-strings -- "cr.sh:" <<< "${cr_probe}" >/dev/null; then cr_probe_flag=1; fi
-if grep --fixed-strings -- "FAIL R-230" <<< "${cr_gate}" >/dev/null; then cr_gate_flag=1; fi
-if [ "${cr_probe_flag}" -eq "${cr_gate_flag}" ]; then
-   printf '%s\n' "PASS: probe and gate agree on the bare-CR file (reader parity)"
-else
-   printf '%s\n' "FAIL: probe/gate disagree on the bare-CR file (newline-translation drift)"
+## Reject a crash BEFORE comparing findings: both tools exit non-zero in NORMAL
+## operation (the probe when it reports offenders, the gate on a style violation),
+## so '|| true' is needed -- but it would also swallow a traceback. A CR-specific
+## exception in BOTH would then leave both flags 0 and this assertion would falsely
+## PASS. Each tool must instead have reached its own terminal summary line.
+if ! grep --fixed-strings -- "scanned " <<< "${cr_probe}" >/dev/null; then
+   printf '%s\n' "FAIL: probe did not complete on the bare-CR file (crash?)"
+   printf '%s\n' "${cr_probe}" | tail -3
    fail=1
+elif ! grep --extended-regexp -- "all static checks passed|check\(s\) failed" <<< "${cr_gate}" >/dev/null; then
+   printf '%s\n' "FAIL: gate did not complete on the bare-CR file (crash?)"
+   printf '%s\n' "${cr_gate}" | tail -3
+   fail=1
+else
+   ## Anchor to the probe's finding marker and the gate's 'FAIL R-230' verdict, NOT
+   ## a bare 'R-230' -- the gate prints the (temp) file path in its OTHER failure
+   ## lines (R-010, shellcheck), so a bare match flips true when TMPDIR contains
+   ## 'R-230'.
+   cr_probe_flag=0
+   cr_gate_flag=0
+   if grep --fixed-strings -- "cr.sh:" <<< "${cr_probe}" >/dev/null; then cr_probe_flag=1; fi
+   if grep --fixed-strings -- "FAIL R-230" <<< "${cr_gate}" >/dev/null; then cr_gate_flag=1; fi
+   if [ "${cr_probe_flag}" -eq "${cr_gate_flag}" ]; then
+      printf '%s\n' "PASS: probe and gate agree on the bare-CR file (reader parity)"
+   else
+      printf '%s\n' "FAIL: probe/gate disagree on the bare-CR file (newline-translation drift)"
+      fail=1
+   fi
 fi
 
 ## --- (1d) a non-shell binary is skipped SILENTLY, not reported ---
