@@ -97,6 +97,36 @@ read_req_as_caller() {
    read_req_caller_side "$1" | timeout --kill-after=5 "${mok_probe_timeout}" head --bytes=1048576 --
 }
 
+## Capture a caller-privileged PROBE (realpath/stat) into a `$(...)` command substitution SAFELY.
+## Bare run_as_caller leaves the setpriv child's fd 1 AS the write end of root's `$(...)` pipe, so on
+## yama.ptrace_scope=0 a caller-UID peer that pidfd_getfd's that fd can (a) hold the write end open
+## after the root-side timeout SIGKILLs the setpriv child, pinning bash's `$()` on EOF forever, or
+## (b) stream gigabytes to OOM the root worker. So pipe the probe into a ROOT-side head -- same shape
+## as read_req_as_caller: the 1 MiB cap bounds a flood (a realpath/stat line is a handful of bytes),
+## and the root head is itself root-side timeout'd so a peer still holding the write end after the
+## left timeout cannot keep it blocked for EOF. The cap+timeout are enforced where ROOT runs, outside
+## the setpriv. On pipefail (set above) a failed/killed probe makes the whole capture nonzero, so the
+## caller's `|| die` still fires (fail closed), never a silent empty capture.
+run_as_caller_capped() {
+   run_as_caller "$@" | timeout --kill-after=5 "${mok_probe_timeout}" head --bytes=1048576 --
+}
+
+## Refuse a symlinked request path, FAIL CLOSED. `test -L` returns 0 for a symlink and 1 for a
+## non-symlink, while the root-side `timeout` returns 124/137 when a same-UID peer SIGSTOPs the
+## caller `test` child (kill checks only UID match, so this works under ANY yama.ptrace_scope) and
+## 125/126/127 on an exec error. A bare `run_as_caller test -L X && die` only dies on exit 0, so a
+## TIMED-OUT check skips die and proceeds as if the path were not a symlink -- fail OPEN. Accept ONLY
+## the definitive non-symlink (exit 1); die on a symlink (exit 0) AND on any timeout/exec error (the
+## path could not be checked as the caller -> refuse). The message omits nothing caller-secret (the
+## path is caller-derived).
+refuse_symlink_as_caller() {
+   local path="$1" label="$2" rc=0
+   run_as_caller test -L "${path}" || rc=$?
+   if [ "${rc}" -ne 1 ]; then
+      die "refused: ${label} '${path}' is a symlink or could not be checked as the caller" 2
+   fi
+}
+
 main() {
    trap cleanup EXIT
 
@@ -135,17 +165,14 @@ main() {
    ## too: a root `[ -L ]` follows a caller `~/.cache` PARENT symlink and lstat's a root-only path,
    ## leaking its symlink-or-not state; run as the caller it is just the caller's own EACCES (no oracle).
    ## disk + passphrase are REQUIRED; format is OPTIONAL but must be a regular file.
-   run_as_caller test -L "${req_dir}" \
-      && die "refused: request dir '${req_dir}' is a symlink" 2
+   refuse_symlink_as_caller "${req_dir}" "request dir"
    local req_file
    for req_file in "${disk_file}" "${pass_file}"; do
-      run_as_caller test -L "${req_file}" \
-         && die "refused: request '${req_file}' is a symlink (must be a regular file)" 2
+      refuse_symlink_as_caller "${req_file}" "request"
       run_as_caller test -f "${req_file}" \
          || die "no request: '${req_file}' missing or not a regular file" 2
    done
-   run_as_caller test -L "${format_file}" \
-      && die "refused: request 'format' is a symlink (must be a regular file)" 2
+   refuse_symlink_as_caller "${format_file}" "request 'format'"
 
    local disk
    disk="$(read_req_as_caller "${disk_file}")" \
@@ -157,29 +184,42 @@ main() {
    ## lane writes 'qcow2'. Validate against the extractor's supported set -- never pass an arbitrary
    ## string through (image-mount would reject it, but validate at the trust boundary regardless).
    ## The reject message deliberately omits the value (caller-controlled content).
-   local disk_format='vdi'
-   if run_as_caller test -f "${format_file}"; then
-      disk_format="$(read_req_as_caller "${format_file}")" \
-         || die "cannot read the request disk format as the caller" 2
-      case "${disk_format}" in
-         vdi|qcow2|vmdk|raw)
-            : ## accepted -- a supported vbox-disk-extract format
-            ;;
-         *)
-            die "request disk format is not one of vdi|qcow2|vmdk|raw" 2
-            ;;
-      esac
-   fi
+   ## FAIL CLOSED on the OPTIONAL-format probe, same reason as refuse_symlink_as_caller: `test -f`
+   ## returns 0 present / 1 absent, but a SIGSTOP'd caller child times out (124/137). A bare
+   ## `if run_as_caller test -f` would treat a timeout as ABSENT and silently default to vdi; instead
+   ## accept only the definitive states -- 0 read+validate, 1 absent->vdi, anything else -> die.
+   local disk_format='vdi' format_rc=0
+   run_as_caller test -f "${format_file}" || format_rc=$?
+   case "${format_rc}" in
+      0)
+         disk_format="$(read_req_as_caller "${format_file}")" \
+            || die "cannot read the request disk format as the caller" 2
+         case "${disk_format}" in
+            vdi|qcow2|vmdk|raw)
+               : ## accepted -- a supported vbox-disk-extract format
+               ;;
+            *)
+               die "request disk format is not one of vdi|qcow2|vmdk|raw" 2
+               ;;
+         esac
+         ;;
+      1)
+         : ## absent -- default vdi (the VBox install disk, the only historical caller)
+         ;;
+      *)
+         die "cannot check the request 'format' file as the caller (timed out?)" 2
+         ;;
+   esac
 
    ## The disk, resolved + stat'd AS THE CALLER so even the probe never opens a root-only path, MUST
    ## be OWNED by the caller -- a caller can read only a disk IT owns, never a root-owned/other-user
    ## one. disk_real is a caller-accessible path (resolved as the caller), so naming it in a message
    ## discloses nothing across the boundary.
    local disk_real disk_owner_uid
-   disk_real="$(run_as_caller realpath -- "${disk}" 2>/dev/null)" \
+   disk_real="$(run_as_caller_capped realpath -- "${disk}" 2>/dev/null)" \
       || die "request disk path does not resolve (or is unreadable as the caller)" 2
    run_as_caller test -f "${disk_real}" || die "disk '${disk_real}' is not a regular file" 2
-   disk_owner_uid="$(run_as_caller stat --format='%u' -- "${disk_real}")" \
+   disk_owner_uid="$(run_as_caller_capped stat --format='%u' -- "${disk_real}")" \
       || die "cannot stat disk '${disk_real}'" 2
    [ "${disk_owner_uid}" = "${PRIVLEAP_CALLER_UID}" ] \
       || die "refused: disk '${disk_real}' is owned by uid ${disk_owner_uid}, not the caller (uid ${PRIVLEAP_CALLER_UID})" 2

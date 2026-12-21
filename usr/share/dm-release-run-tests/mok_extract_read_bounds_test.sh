@@ -131,6 +131,52 @@ elapsed=$(( $(date +%s) - start ))
 check "the root-side head is bounded by the timeout, not hung on a held-open pipe (rc ${rc}, elapsed ${elapsed}s)" \
    "$([ "${elapsed}" -lt 15 ] && [ "${rc}" -eq 124 ] && printf '%s' true || printf '%s' false)"
 
+## --- FINDING (agy #2 cap): run_as_caller_capped ROOT-side bounds a `$(...)` probe capture to 1 MiB.
+## The realpath/stat ownership probes are captured in command substitutions; on yama.ptrace_scope=0 a
+## caller-UID peer pidfd_getfd'ing the setpriv child's fd 1 could stream past the caller side into
+## root's `$()` buffer. Override run_as_caller (subshell) to over-produce 2 MiB uncapped, standing in
+## for that peer; run_as_caller_capped must still cap. RED pre-fix: the captures used BARE
+## `$(run_as_caller ...)` with no root-side cap (and no such function), so nothing bounded root's side.
+cap_out="$(
+   # shellcheck disable=SC2317  ## invoked indirectly by run_as_caller_capped
+   run_as_caller() { head --bytes=2097152 -- /dev/zero; }
+   run_as_caller_capped probe | wc -c
+)" || true
+check "run_as_caller_capped bounds an over-producing probe capture to 1 MiB (got ${cap_out})" \
+   "$([ "${cap_out}" = '1048576' ] && printf '%s' true || printf '%s' false)"
+
+## --- FINDING (agy #2 liveness): the ROOT-side head in run_as_caller_capped is timeout'd, so a peer
+## holding the pipe's write end open after the probe returns (pidfd) cannot pin bash's `$()` on EOF.
+## Override run_as_caller to return at once but leave a BACKGROUNDED child holding the write end.
+start="$(date +%s)"
+rc=0
+# shellcheck disable=SC2016  ## $1 is the CHILD bash's positional param, expanded there
+VBOX_MOK_PROBE_TIMEOUT=2 timeout --kill-after=5 40 "${BASH:-bash}" -c \
+   'source -- "$1"; run_as_caller() { printf "%s" short; sleep 20 & }; run_as_caller_capped probe >/dev/null 2>&1' \
+   capcap-canary "${subject}" || rc=$?
+elapsed=$(( $(date +%s) - start ))
+check "run_as_caller_capped is not pinned by a held-open pipe write end (rc ${rc}, elapsed ${elapsed}s)" \
+   "$([ "${elapsed}" -lt 15 ] && [ "${rc}" -eq 124 ] && printf '%s' true || printf '%s' false)"
+
+## --- FINDING (agy #3): the symlink refusal FAILS CLOSED on a timed-out caller `test -L`. A same-UID
+## peer SIGSTOPs the setpriv test child (kill checks only UID, so this works under ANY
+## yama.ptrace_scope); the root-side timeout kills it (124/137). A bare `test -L ... && die` skips die
+## on 124 -> fail OPEN; the fix dies with a "could not be checked" refusal. Drive the REAL main()
+## (sourced), pointing caller_prefix at a stub that ignores its args and sleeps (a hung probe), with a
+## fast VBOX_MOK_PROBE_TIMEOUT. RED pre-fix: main falls through the symlink checks and dies later at
+## `test -f` with "missing or not a regular file" -- NOT the "could not be checked" fail-closed message.
+hang="${work}/hang-probe"
+printf '%s\n' '#!/bin/bash' 'exec sleep 30' > "${hang}"
+chmod +x -- "${hang}"
+fc_rc=0
+fc_err="${work}/failclosed.err"
+# shellcheck disable=SC2016  ## $1 subject $2 hang-stub $3 uid expand in the CHILD bash
+VBOX_MOK_PROBE_TIMEOUT=2 timeout --kill-after=5 40 "${BASH:-bash}" -c \
+   'source -- "$1"; caller_prefix=("$2"); PRIVLEAP_CALLER_UID="$3"; main' \
+   failclosed-canary "${subject}" "${hang}" "$(id -u)" >/dev/null 2>"${fc_err}" || fc_rc=$?
+check "symlink refusal fails CLOSED on a timed-out test -L (main refuses with the fail-closed message, rc ${fc_rc})" \
+   "$([ "${fc_rc}" -ne 0 ] && grep --quiet -- 'could not be checked' "${fc_err}" && printf '%s' true || printf '%s' false)"
+
 if [ "${failures}" -ne 0 ]; then
    printf '%s\n' "${failures} mok-extract-bounds assertion(s) failed" >&2
    printf '%s\n' "${passes} pass, ${failures} fail, 0 skip" >&2
