@@ -161,6 +161,11 @@ cleanup_stub() {
    if [ -n "${lock_empty_dir:-}" ]; then safe-rm --recursive --force -- "${lock_empty_dir}" || true; fi
    return "${rc}"
 }
+## Neutralize any INHERITED lock_stub_dir/lock_empty_dir before arming the trap: bash seeds shell
+## vars from the environment, and cleanup_stub safe-rm's them -- an inherited value would let an
+## early exit (before their mktemp below) recursively delete a caller-controlled path.
+lock_stub_dir=''
+lock_empty_dir=''
 trap cleanup_stub EXIT
 cat > "${stub_dir}/virsh" <<'STUB'
 #!/bin/bash
