@@ -109,7 +109,7 @@ def _sections(index_path):
 
 def packages(repo):
     ## name -> highest version delivered by this repo (across its components).
-    result = {}
+    result: dict[str, str] = {}
     ## glob.escape: a repo path with a glob metacharacter ([ * ?) matches the LITERAL dir, not a sibling.
     pattern = os.path.join(glob.escape(repo), "dists", "local", "*", "binary-amd64")
     for comp_dir in sorted(glob.glob(pattern)):
@@ -146,7 +146,7 @@ def main(argv):
     if specs_mode:
         ## Collapse to ONE spec per name (highest version): apt resolves conflicting `pkg=ver` CLI pins
         ## by letting the LAST win, so emitting two versions of a package would silently downgrade it.
-        best = {}
+        best: dict[str, str] = {}
         for repo in repos:
             for name, version in packages(repo).items():
                 if name not in best or apt_pkg.version_compare(version, best[name]) > 0:
