@@ -57,9 +57,19 @@ fi
 ## -only run, as sibling suites allow) so the templates are still found, not
 ## sought under the host's installed /usr where the '#...-shared' suffix is absent.
 if [ -z "${repo}" ]; then
-  repo="${rs_bin%/usr/bin/*}"
+  ## realpath first so a RELATIVE rs_bin (e.g. 'usr/bin/remount-secure#...') still
+  ## yields an absolute checkout root; '%/usr/bin/*' only strips when a slash
+  ## precedes '/usr/bin/', which a bare relative path lacks.
+  repo="$(realpath -- "${rs_bin}")"
+  repo="${repo%/usr/bin/*}"
 fi
 template_src_dir="${repo}/usr/share/security-misc/remount-secure-levels"
+
+## remount-secure forces running_as_root=true whenever NEWROOT is non-empty (its
+## dracut/initramfs path). An inherited NEWROOT would thus silently satisfy the
+## root check and defeat the non-root assertion below, so clear it for every
+## invocation here (none of these tests run in an initramfs context).
+unset NEWROOT
 
 test_dir="$(mktemp --directory -t rs-set-level-test.XXXXXX)"
 
@@ -173,14 +183,24 @@ cmp --silent -- "${remount_secure_managed_conf}" "${template_src_dir}/level-1.co
 ## caller's umask): a group-writable dir makes source_config reject it and reads
 ## then silently force level 3. Point the managed path at a fresh missing subdir.
 fresh="${test_dir}/fresh/sub"
-remount_secure_managed_conf="${fresh}/40_managed.conf" \
-remount_secure_config_list_str="${fresh}" \
-  bash -- "${rs_bin}" --set-level 3 >/dev/null \
-  || fail "--set-level into an absent dir exited non-zero."
+## umask 002 so the explicit-mode 'install --directory --mode=0755' (umask-
+## independent -> 755) is DISTINGUISHABLE from a umask-dependent 'mkdir --parents'
+## regression (775 under this umask): without a non-default umask the check passes
+## against that regression too. Subshell so the umask does not leak to later tests.
+## Both the leaf AND its created parent are asserted ('install -d a/b' applies the
+## mode to every directory it creates, so a 775 parent is a regression as well).
+(
+  umask 002
+  remount_secure_managed_conf="${fresh}/40_managed.conf" \
+  remount_secure_config_list_str="${fresh}" \
+    bash -- "${rs_bin}" --set-level 3 >/dev/null
+) || fail "--set-level into an absent dir exited non-zero."
 [ -d "${fresh}" ] || fail "--set-level did not create the absent managed dir."
-dmode="$(stat --format='%a' -- "${fresh}")"
-[ "${dmode}" = '755' ] \
-  || fail "created managed dir mode is '${dmode}', expected 755."
+for created_dir in "${fresh}" "${test_dir}/fresh"; do
+  dmode="$(stat --format='%a' -- "${created_dir}")"
+  [ "${dmode}" = '755' ] \
+    || fail "created managed dir '${created_dir}' mode is '${dmode}', expected 755."
+done
 
 ## --set-level must WARN when another drop-in overrides the level just written
 ## (the post-write read-back): a /usr/local drop-in (sourced last) pins level 1, so
