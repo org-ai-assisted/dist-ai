@@ -50,8 +50,11 @@ done
 
 work="$(mktemp --directory --tmpdir mok-extract-bounds-test.XXXXXX)"
 # shellcheck disable=SC2317  ## runs via the EXIT trap
-cleanup() { safe-rm --recursive --force -- "${work}"; }
-trap cleanup EXIT
+## Distinct name: `source "${subject}"` below defines the subject's OWN cleanup() (which clears the
+## subject's work_dir, empty in this sourced-define-only context); a shared name would override this
+## trap target and leak ${work}.
+bounds_cleanup() { safe-rm --recursive --force -- "${work}"; }
+trap bounds_cleanup EXIT
 
 # shellcheck disable=SC1090
 source "${subject}"
@@ -94,8 +97,10 @@ timeout --kill-after=5 40 "${BASH:-bash}" -c \
 elapsed=$(( $(date +%s) - start ))
 ## The internal timeout kills head, so read_req_as_caller exits NONZERO (pipefail). The assertion is
 ## about LIVENESS: it returned quickly (internal timeout), not after the 40s outer backstop.
+## rc 124 confirms the INTERNAL timeout actually fired; a missing `timeout` (127) or an unsourced
+## subject would also return fast, passing an elapsed-only check without exercising the read.
 check "a FIFO request read is bounded by the internal timeout, not hung (rc ${rc}, elapsed ${elapsed}s)" \
-   "$([ "${elapsed}" -lt 25 ] && printf '%s' true || printf '%s' false)"
+   "$([ "${elapsed}" -lt 25 ] && [ "${rc}" -eq 124 ] && printf '%s' true || printf '%s' false)"
 
 ## --- FINDING 5: run_as_caller is root-side timeout'd -- a frozen caller probe cannot pin the root
 ## worker. caller_prefix is overridden to a sleep, standing in for a SIGSTOP'd setpriv child. The
@@ -108,7 +113,7 @@ VBOX_MOK_PROBE_TIMEOUT=2 timeout --kill-after=5 40 "${BASH:-bash}" -c \
    probe-canary "${subject}" || rc=$?
 elapsed=$(( $(date +%s) - start ))
 check "run_as_caller is bounded by the root-side timeout, not hung (rc ${rc}, elapsed ${elapsed}s)" \
-   "$([ "${elapsed}" -lt 15 ] && printf '%s' true || printf '%s' false)"
+   "$([ "${elapsed}" -lt 15 ] && [ "${rc}" -eq 124 ] && printf '%s' true || printf '%s' false)"
 
 ## --- FINDING 6: the ROOT-side head in read_req_as_caller is timeout'd too. The left read is
 ## overridden to return at once but leave a BACKGROUNDED child holding the pipe's write end open (a
@@ -122,7 +127,7 @@ VBOX_MOK_PROBE_TIMEOUT=2 timeout --kill-after=5 40 "${BASH:-bash}" -c \
    roothead-canary "${subject}" || rc=$?
 elapsed=$(( $(date +%s) - start ))
 check "the root-side head is bounded by the timeout, not hung on a held-open pipe (rc ${rc}, elapsed ${elapsed}s)" \
-   "$([ "${elapsed}" -lt 15 ] && printf '%s' true || printf '%s' false)"
+   "$([ "${elapsed}" -lt 15 ] && [ "${rc}" -eq 124 ] && printf '%s' true || printf '%s' false)"
 
 if [ "${failures}" -ne 0 ]; then
    printf '%s\n' "${failures} mok-extract-bounds assertion(s) failed" >&2

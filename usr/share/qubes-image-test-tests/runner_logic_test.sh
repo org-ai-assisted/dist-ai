@@ -544,13 +544,19 @@ vd_fifo_dir="${work}/verdict-fifo"
 mkdir --parents -- "${vd_fifo_dir}"
 mkfifo -- "${vd_fifo_dir}/serial"
 vf_start="$(date +%s)"
+vf_rc=0
 # shellcheck disable=SC2016  ## $1/$2 are the CHILD bash's positional params, expanded there
 timeout --kill-after=5 30 "${BASH:-bash}" -c \
    'source -- "$1"; SLEEP=true QUBES_VERDICT_SENTINEL=TOK qit_wait_for_verdict "$2" 60 >/dev/null 2>&1' \
-   verdict-fifo "${tool}" "${vd_fifo_dir}/serial" || true
+   verdict-fifo "${tool}" "${vd_fifo_dir}/serial" || vf_rc=$?
 vf_elapsed=$(( $(date +%s) - vf_start ))
-assert "verdict: a FIFO serial log does not hang root's read (elapsed ${vf_elapsed}s)" \
-   test "${vf_elapsed}" -lt 20
+## rc 1 is qit_wait_for_verdict's no-verdict return: the FIFO was correctly NOT read and the wait
+## timed out. A missing `timeout`/unsourced tool returns 127 fast, which would pass an elapsed-only
+## check WITHOUT running the subject -- so require the no-verdict rc together with the elapsed bound.
+vf_ok=false
+if [ "${vf_elapsed}" -lt 20 ] && [ "${vf_rc}" -eq 1 ]; then vf_ok=true; fi
+assert "verdict: a FIFO serial log does not hang root's read (rc ${vf_rc}, elapsed ${vf_elapsed}s, want rc 1)" \
+   test "${vf_ok}" = true
 
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ] || exit 1

@@ -166,13 +166,16 @@ mkdir --parents -- "${fifo_dir}"
 printf '%s' 'PNG' > "${fifo_dir}/10-good.png"
 mkfifo -- "${fifo_dir}/10-good.png.status"
 fifo_start="$(date +%s)"
+fifo_rc=0
 # shellcheck disable=SC2016  ## $1..$5 are the CHILD bash's positional params, expanded there
 timeout --kill-after=5 40 "${BASH:-bash}" -c \
    'source -- "$1"; IMAGE_TEXT_ASSERT="$2" IMAGE_OCR_SIDECAR="$3" content_gate_run "$4" "$5" >/dev/null 2>&1' \
-   fifo-canary "${lib}" "${assert_stub}" "${ocr_stub}" "${golden_dir}" "${fifo_dir}" || true
+   fifo-canary "${lib}" "${assert_stub}" "${ocr_stub}" "${golden_dir}" "${fifo_dir}" || fifo_rc=$?
 fifo_elapsed=$(( $(date +%s) - fifo_start ))
-check "a FIFO .status does not hang root's write (elapsed ${fifo_elapsed}s)" \
-   "$([ "${fifo_elapsed}" -lt 25 ] && printf '%s' fast || printf '%s' hung)" 'fast'
+## rc 127 means `timeout` (or the sourced lib) never ran -- a fast non-hang for the WRONG reason;
+## require the child to have actually run content_gate_run, so elapsed alone cannot read green.
+check "a FIFO .status does not hang root's write (rc ${fifo_rc}, elapsed ${fifo_elapsed}s)" \
+   "$([ "${fifo_elapsed}" -lt 25 ] && [ "${fifo_rc}" -ne 127 ] && printf '%s' fast || printf '%s' hung)" 'fast'
 
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ] || { printf '%s\n' "FAILED" >&2; exit 1; }

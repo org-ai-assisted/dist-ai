@@ -120,10 +120,13 @@ d3="${work}/d3"
 mkdir --parents -- "${d3}"
 mkfifo -- "${d3}/pipe.png"
 start="$(date +%s)"
-timeout --kill-after=5 40 "${subject}" -- "${d3}" >/dev/null 2>&1 || true
+fifo_rc=0
+timeout --kill-after=5 40 "${subject}" -- "${d3}" >/dev/null 2>&1 || fifo_rc=$?
 elapsed=$(( $(date +%s) - start ))
-check "a FIFO image input does not hang root (completed in ${elapsed}s, not the 40s outer bound)" \
-   "$([ "${elapsed}" -lt 25 ] && printf '%s' true || printf '%s' false)"
+## rc 127 means `timeout`/the subject never ran -- a fast return for the WRONG reason; require the
+## subject to have actually executed so an elapsed-only pass cannot mask a missing binary.
+check "a FIFO image input does not hang root (rc ${fifo_rc}, completed in ${elapsed}s, not the 40s outer bound)" \
+   "$([ "${elapsed}" -lt 25 ] && [ "${fifo_rc}" -ne 127 ] && printf '%s' true || printf '%s' false)"
 
 ## --- FINDING 1: a symlinked ANCESTOR of the shot dir is NOT followed; the sidecar in the real dir is
 ## not clobbered THROUGH it. The shot dir passed is '<anclink>/shots' where anclink is a symlink -- so
