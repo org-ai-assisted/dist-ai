@@ -44,8 +44,11 @@ done
 ## resolve_backend / virsh_session are callable without running an install. Guest primitives
 ## unset so the captured *_ENV are empty (mimics a plain invocation with no env override);
 ## DM_CALAMARES_INSTALL_TARGET unset too so an inherited value cannot skew the default-target
-## assertion (the subject reads it into `target` at source time).
-unset GUESTCTL VBOX_EXEC_LOCAL DM_CALAMARES_INSTALL_TARGET
+## assertion (the subject reads it into `target` at source time). DM_VM_LOCK_HELD unset is a SAFETY
+## scrub, not cosmetic: main() SKIPS the `exec dm-vm-lock` re-exec when DM_VM_LOCK_HELD is non-empty
+## (dm-calamares-install:2689), so an inherited value (this suite run under any dm-vm-lock-wrapped
+## job) would bypass the lock stub below and run the REAL leaf straight into live KVM/VBox VM work.
+unset GUESTCTL VBOX_EXEC_LOCAL DM_CALAMARES_INSTALL_TARGET DM_VM_LOCK_HELD
 # shellcheck source=../../bin/dm-calamares-install
 source "${subject}"
 
@@ -66,9 +69,33 @@ assert() {
 ## A 0600, non-empty passphrase file so parse_args passes its required-arg validation and RETURNS
 ## (an empty/unreadable file would die SETUP_RC and exit this shell). Reused by the WIP-gate run.
 pf="$(mktemp -t dmci-target.XXXXXX)"
+
+## Lock isolation for the REAL `--target` runs below (the subject re-execs itself under
+## `dm-vm-lock acquire ... -- "$0" "$@"`). TWO independent safety layers so this no-VM / define-only
+## suite can NEVER take the real host mutex or run live VM ops, regardless of a provisioned
+## /run/dm-vm-lock (the sibling idiom: dm-whonix-pair-tests/target_switch_test.sh,
+## dm-vm-lock-tests/wiring_test.sh):
+##   1. A dm-vm-lock STUB first on PATH: the subject's `exec dm-vm-lock ...` hits the stub, which
+##      prints a sentinel and exits WITHOUT running the wrapped leaf -- no lock, no VM work.
+##   2. DM_VM_LOCK_DIR -> a guaranteed-EMPTY dir (no vm.lock): a backstop so that even if the stub
+##      were bypassed, the real dm-vm-lock dies (lock file missing, exit 69) instead of acquiring
+##      the host mutex and re-execing into live virsh/VBoxManage work.
+## (DM_VM_LOCK_HELD is the third vector, scrubbed above.)
+lock_stub_dir="$(mktemp -d -t dmci-lock-stub.XXXXXX)"
+lock_empty_dir="$(mktemp -d -t dmci-lock-empty.XXXXXX)"
+export DM_VM_LOCK_DIR="${lock_empty_dir}"
+cat > "${lock_stub_dir}/dm-vm-lock" <<'LOCK'
+#!/bin/bash
+printf '%s\n' 'LOCK-REEXEC-REACHED'
+LOCK
+chmod +x -- "${lock_stub_dir}/dm-vm-lock"
+export PATH="${lock_stub_dir}:${PATH}"
+
 cleanup() {
    # shellcheck disable=SC2317  ## runs via the EXIT trap
    safe-rm --force -- "${pf}"
+   # shellcheck disable=SC2317  ## runs via the EXIT trap
+   safe-rm --recursive --force -- "${lock_stub_dir}" "${lock_empty_dir}"
 }
 trap cleanup EXIT
 printf '%s' 'correct horse battery staple' > "${pf}"
@@ -131,11 +158,22 @@ vs_out="$(VIRSH='echo' LIBVIRT_DEFAULT_URI='qemu:///session' virsh_session domst
 assert "virsh_session uses --connect qemu:///session" \
    grep --quiet --fixed-strings -- '--connect qemu:///session domstate dom0' <<< "${vs_out}"
 
+## SAFETY precondition for the REAL runs below: the env scrub must have cleared DM_VM_LOCK_HELD,
+## else main() skips the re-exec and the runs dispatch into live VM work (see the scrub comment).
+assert "DM_VM_LOCK_HELD is scrubbed (re-exec not bypassed into live VM work)" \
+   test -z "${DM_VM_LOCK_HELD:-}"
+
 ## A REAL `--target kvm` run is dispatched into the shared install lane (parity with virtualbox):
-## both reach the dm-vm-lock re-exec BEFORE any backend-specific VM work. In a bare test context
-## (no server tmpfiles) /run/dm-vm-lock is absent, so BOTH targets die identically there -- proving
-## kvm is wired into the real lane, not refused by a pre-lane gate. The required args let parse_args
-## pass so main() reaches the re-exec; the 0600 passphrase file above keeps parse_args from failing.
+## both reach the `exec dm-vm-lock acquire ... -- "$0" "$@"` re-exec BEFORE any backend-specific VM
+## work. The dm-vm-lock STUB on PATH (set up above) intercepts that exec, prints the sentinel and
+## exits -- proving kvm is wired into the real lane (not refused by a pre-lane gate) with NO real
+## lock and NO VM work, on ANY host regardless of a provisioned /run/dm-vm-lock. The required args
+## let parse_args pass so main() reaches the re-exec; the 0600 passphrase file above keeps parse_args
+## from failing.
+## CANARY: the sentinel is printed ONLY if the leaf genuinely re-execs into the (stubbed) lock
+## wrapper. If the isolation regressed -- stub dropped from PATH, or DM_VM_LOCK_HELD left inherited so
+## main() skips the re-exec and runs the leaf's live VM lane -- the sentinel is absent and these
+## assertions go RED, so the destructive state cannot ship green.
 kvm_out=''; kvm_rc=0
 kvm_out="$( "${subject}" --vm dmci-target-probe --iso /nonexistent.iso --passphrase-file "${pf}" \
    --target kvm </dev/null 2>&1 )" || kvm_rc=$?
@@ -143,9 +181,9 @@ vbox_out=''; vbox_rc=0
 vbox_out="$( "${subject}" --vm dmci-target-probe --iso /nonexistent.iso --passphrase-file "${pf}" \
    --target virtualbox </dev/null 2>&1 )" || vbox_rc=$?
 assert "--target kvm reaches the shared dm-vm-lock re-exec (wired into the real lane, not gated)" \
-   grep --quiet --fixed-strings -- 'dm-vm-lock' <<< "${kvm_out}"
+   grep --quiet --fixed-strings -- 'LOCK-REEXEC-REACHED' <<< "${kvm_out}"
 assert "--target virtualbox reaches the same dm-vm-lock re-exec" \
-   grep --quiet --fixed-strings -- 'dm-vm-lock' <<< "${vbox_out}"
+   grep --quiet --fixed-strings -- 'LOCK-REEXEC-REACHED' <<< "${vbox_out}"
 assert "--target kvm reaches that shared re-exec at the SAME rc as virtualbox (parity)" \
    test "${kvm_rc}" -eq "${vbox_rc}"
 assert "--target kvm is no longer refused 'under construction'" \
@@ -163,13 +201,13 @@ assert "unsafe --launch-env on --target kvm is rejected (SETUP_RC)" test "${bade
 assert "unsafe --launch-env rejection names the launch-env contract" \
    grep --quiet --fixed-strings -- 'launch-env must be NAME=VALUE' <<< "${badenv_out}"
 assert "unsafe --launch-env on kvm dies BEFORE the dm-vm-lock re-exec (validated pre-dispatch)" \
-   test "${badenv_out}" = "${badenv_out/dm-vm-lock/}"
+   test "${badenv_out}" = "${badenv_out/LOCK-REEXEC-REACHED/}"
 ## The valid path is not broken: a shell-safe --launch-env passes validation and reaches the re-exec.
 okenv_out=''
 okenv_out="$( "${subject}" --vm dmci-target-probe --iso /nonexistent.iso --passphrase-file "${pf}" \
    --target kvm --launch-env 'DEVOVERLAY=true' </dev/null 2>&1 )" || true
 assert "a shell-safe --launch-env passes validation and reaches dm-vm-lock" \
-   grep --quiet --fixed-strings -- 'dm-vm-lock' <<< "${okenv_out}"
+   grep --quiet --fixed-strings -- 'LOCK-REEXEC-REACHED' <<< "${okenv_out}"
 
 printf '%s\n' "" "$(basename -- "$0"): ${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ] || exit 1

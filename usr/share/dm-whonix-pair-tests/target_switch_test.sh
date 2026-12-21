@@ -194,6 +194,13 @@ cat > "${lock_stub_dir}/dm-vm-lock" <<'LOCK'
 printf '%s\n' 'LOCK-REEXEC-REACHED'
 LOCK
 chmod +x "${lock_stub_dir}/dm-vm-lock"
+## SAFETY: main() SKIPS the `exec dm-vm-lock` re-exec when DM_VM_LOCK_HELD is non-empty
+## (dm-whonix-pair:2807), so an inherited value (this suite run under any dm-vm-lock-wrapped job)
+## would bypass the stub above and run the REAL leak lane straight into live KVM/VBox VM work. Clear
+## it so the stub interception below is guaranteed, not contingent on the ambient env.
+unset DM_VM_LOCK_HELD
+assert "DM_VM_LOCK_HELD is scrubbed (re-exec not bypassed into live VM work)" \
+   test -z "${DM_VM_LOCK_HELD:-}"
 for gate_mode in leak functional; do
    gate_out=''
    gate_out="$( PATH="${lock_stub_dir}:${PATH}" "${tool}" --target kvm --mode "${gate_mode}" 2>&1 )" || true
