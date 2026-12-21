@@ -37,9 +37,10 @@ Theorems:
       enumeration of the parsed set against the spec.
   T2  real-wrapper behaviour -- over all 256 single-byte inputs the REAL wrapper
       exits 0 (match) iff the byte is suspicious and 1 (no-match) iff it is clean,
-      and its stdout is pure printable ASCII; a filename that itself carries
-      suspicious bytes is sanitised, so the wrapper never leaks one to the
-      terminal.
+      and a match actually LISTS the file while a no-match emits nothing (so a
+      silent 'grep -q'-style wrapper cannot pass on exit code alone); stdout is
+      pure printable ASCII; a filename that itself carries suspicious bytes is
+      sanitised AND still listed, so the wrapper never leaks one to the terminal.
 
 SCOPE -- honest. The class parser honours ONLY the simple shape the wrapper uses
 ('^' followed by '\\xHH' singletons and '\\xHH-\\xHH' ranges); any other shape is a
@@ -153,13 +154,25 @@ def _read_subject_source():
         return handle.read()
 
 
+def _strip_full_line_comments(source_text):
+    """Drop whole-line '#' comments so a byte class DOCUMENTED in a comment is not
+    mistaken for the EXECUTED one (a legitimate wrapper may cite its class in a
+    comment, and the shebang line starts with '#'). The executed class lives on a
+    code line. Inline trailing comments and heredocs are out of this simple
+    matcher's scope -- we do NOT parse bash; a class hidden there is not a form any
+    accident produces, and a decoy is adversarial, not in scope."""
+    return "\n".join(
+        line for line in source_text.splitlines() if not line.lstrip().startswith("#")
+    )
+
+
 def parse_clean_set(source_text):
     """Return the set of bytes in the positive (clean) set of the wrapper's single
     negated byte class [^...], or None on any shape this simple matcher does not
     recognise. We deliberately do NOT implement a general PCRE class grammar: we
     accept only '^' + '\\xHH' / '\\xHH-\\xHH' items and FAIL on anything else, so a
     rewrite the matcher cannot read is caught loudly, never mis-parsed."""
-    classes = _CLASS_RE.findall(source_text)
+    classes = _CLASS_RE.findall(_strip_full_line_comments(source_text))
     if len(classes) != 1:
         fail("expected exactly one --regexp='[^...]' byte class in the wrapper, "
              "found %d (the single-pass design changed?)" % len(classes))
@@ -187,29 +200,28 @@ def parse_clean_set(source_text):
     return clean
 
 
-def _class_items(source_text):
-    """The parsed (lo, hi) items, used to build a STRUCTURED Z3 predicate that
-    mirrors the regex rather than a flat byte enumeration."""
-    inner = _CLASS_RE.findall(source_text)[0][2:-1]
-    items = []
-    for match in _ITEM_RE.finditer(inner):
-        lo = int(match.group(1), 16)
-        hi = lo if match.group(2) is None else int(match.group(2), 16)
-        items.append((lo, hi))
-    return items
-
-
 ## ======================= T1: byte-class denotation ==========================
 
-def _parsed_member_z3(byte, items):
-    """Z3 predicate: is `byte` in the wrapper's positive (clean) set, built from
-    the parsed class items (singleton -> equality, range -> unsigned bounds)."""
-    terms = []
-    for lo, hi in items:
-        if lo == hi:
-            terms.append(byte == lo)
+def _coalesce(byte_set):
+    """The byte set as canonical sorted (lo, hi) ranges. Representation-independent:
+    a class written '\\x09\\x0A' and one written '\\x09-\\x0A' yield the SAME ranges,
+    so the Z3 model does not depend on how the source happened to spell the class."""
+    ranges: list[tuple[int, int]] = []
+    for b in sorted(byte_set):
+        if ranges and b == ranges[-1][1] + 1:
+            ranges[-1] = (ranges[-1][0], b)
         else:
-            terms.append(z3.And(z3.UGE(byte, lo), z3.ULE(byte, hi)))
+            ranges.append((b, b))
+    return ranges
+
+
+def _member_z3(byte, byte_set):
+    """Z3 predicate: is `byte` in `byte_set`, built from its canonical ranges
+    (singleton -> equality, range -> unsigned bounds)."""
+    terms = []
+    for lo, hi in _coalesce(byte_set):
+        terms.append(byte == lo if lo == hi
+                     else z3.And(z3.UGE(byte, lo), z3.ULE(byte, hi)))
     return z3.Or(*terms) if terms else z3.BoolVal(False)
 
 
@@ -219,15 +231,13 @@ def _spec_member_z3(byte):
                  z3.And(z3.UGE(byte, SP), z3.ULE(byte, TILDE)))
 
 
-def _t1_z3(items, broken=False):
+def _t1_z3(clean_set, broken=False):
     byte = z3.BitVec("b", 8)
-    model_items = list(items)
-    if broken:
-        ## Drop the tab singleton from the parsed set: the wrapper-equivalent of
-        ## forgetting '\\x09', which would flag every tab as suspicious.
-        model_items = [(lo, hi) for (lo, hi) in model_items if not (lo <= TAB <= hi)]
-        model_items += [(lo, hi) for (lo, hi) in items if lo <= TAB <= hi and lo != hi]
-    claim = _parsed_member_z3(byte, model_items) == _spec_member_z3(byte)
+    ## broken: drop tab from the parsed clean set (the wrapper-equivalent of
+    ## forgetting '\\x09', flagging every tab as suspicious). Done on the SET, so it
+    ## bites whether tab was a singleton or part of a range in the source.
+    model_set = (clean_set - {TAB}) if broken else clean_set
+    claim = _member_z3(byte, model_set) == _spec_member_z3(byte)
     return z3_prove("T1-class-denotes-spec", claim, report=not broken)
 
 
@@ -241,12 +251,18 @@ def _t1_enumerate(clean_set):
             return
 
 
-def _t1_canaries(items, clean_set):
-    ## A class missing '\\x09' must make the Z3 equivalence fail.
-    _expect_caught("T1/z3-drop-tab", not _t1_z3(items, broken=True))
-    ## A spec that called DEL clean would diverge from the real parsed set.
-    broken_clean = set(clean_set) | {DEL}
-    _expect_caught("T1/model-del-clean", (DEL in broken_clean) != _clean_spec(DEL))
+def _t1_canaries(clean_set):
+    ## Dropping tab from the parsed clean set must break the Z3 equivalence
+    ## (whatever syntax the class used -- singleton or range).
+    _expect_caught("T1/z3-drop-tab", not _t1_z3(clean_set, broken=True))
+    ## Non-vacuous DEL check that CONSULTS the real parsed set: the real wrapper
+    ## flags DEL (DEL not in clean_set), so it diverges from a broken spec that
+    ## calls DEL clean. If the parsed set itself wrongly contained DEL, this stops
+    ## being caught -- which correctly flags that the parse lost its grip on DEL.
+    real_del_suspicious = DEL not in clean_set
+    broken_spec_del_suspicious = False  # buggy spec: DEL "clean" -> not flagged
+    _expect_caught("T1/model-del-clean",
+                   real_del_suspicious != broken_spec_del_suspicious)
 
 
 ## ======================= T2: real-wrapper behaviour =========================
@@ -282,13 +298,30 @@ def _t2_enumerate(tmpdir):
             fail("T2 enumerate: wrapper stdout on byte 0x%02X not pure ASCII: %s"
                  % (b, viol))
             return
+        ## Non-vacuity of the exit contract: a MATCH must actually LIST the file
+        ## (non-empty stdout) and a NO-MATCH must emit nothing. Without this a
+        ## silent wrapper ('grep -q', or one whose output stage drops every path)
+        ## would pass on exit code alone.
+        if suspicious_spec:
+            if not out.strip():
+                fail("T2 enumerate: byte 0x%02X matched (exit 0) but NO path was "
+                     "listed -- a silent wrapper would pass on exit code alone" % b)
+                return
+        elif out:
+            fail("T2 enumerate: byte 0x%02X did not match (exit 1) yet emitted "
+                 "stdout %r" % (b, out))
+            return
 
 
 def _t2_self_safety(tmpdir):
-    """A filename that itself contains suspicious bytes must not reach the terminal
-    raw: the wrapper routes matched paths through stcat, so even when the file
-    (whose name carries U+202E and an ESC) matches, stdout stays pure ASCII."""
-    name = "pre" + chr(0x202E) + chr(0x1B) + "post.txt"
+    """A matched file whose NAME carries hostile bytes must be LISTED yet sanitised:
+    the wrapper routes matched paths through 'NO_COLOR=1 stcat'. Under a COLOUR
+    terminal stdisplay PRESERVES SGR escapes, so a regression to a bare 'stcat'
+    would leak the raw conceal/reset ESC to the terminal. Force a colour env and use
+    a real SGR sequence (not a lone ESC, which bare stcat strips regardless) so this
+    witness actually discriminates that regression. The functional suite's colour
+    case is the comprehensive guard; this is the formal harness's end-to-end witness."""
+    name = "pre" + chr(0x202E) + chr(0x1B) + "[8mhid" + chr(0x1B) + "[0mpost.txt"
     path = os.path.join(tmpdir, name)
     try:
         with open(path, "wb") as handle:
@@ -296,9 +329,19 @@ def _t2_self_safety(tmpdir):
     except OSError as exc:  # pragma: no cover - exotic filesystem
         fail("T2 self-safety: cannot create crafted filename: %r" % exc)
         return
-    proc = subj.run_paths([path])
+    ## NO_COLOR='' neutralises any inherited NO_COLOR=1 (stdisplay then treats the
+    ## terminal as colour-capable), so only the wrapper's OWN 'NO_COLOR=1 stcat'
+    ## can strip the SGR -- a bare 'stcat' would leak it.
+    color_env = {"NO_COLOR": "", "COLORTERM": "truecolor", "TERM": "xterm-256color"}
+    proc = subj._invoke([subj.tool_path(), path], env_extra=color_env)
     if proc.returncode != 0:
         fail("T2 self-safety: crafted file did not match (exit %s)" % proc.returncode)
+        return
+    ## The path must actually be LISTED (sanitised), not dropped: its printable
+    ## ASCII parts survive stcat while U+202E / ESC are stripped. Assert they are
+    ## present, so "no leak" cannot be met vacuously by emitting nothing.
+    if b"pre" not in proc.stdout or b"post.txt" not in proc.stdout:
+        fail("T2 self-safety: matched path was not listed (stdout=%r)" % proc.stdout)
         return
     viol = subj.output_violations(proc.stdout)
     if viol:
@@ -336,12 +379,11 @@ def main():
     clean_set = parse_clean_set(source)
     if clean_set is None:
         return 1
-    items = _class_items(source)
 
     sys.stdout.write("  T1  byte-class denotation -- Z3 parsed-class == spec + 256-byte parse anchor\n")
     _t1_enumerate(clean_set)
-    _t1_z3(items)
-    _t1_canaries(items, clean_set)
+    _t1_z3(clean_set)
+    _t1_canaries(clean_set)
 
     sys.stdout.write("  T2  real-wrapper behaviour -- exhaustive 256-byte run + self-safety\n")
     with tempfile.TemporaryDirectory() as tmpdir:
