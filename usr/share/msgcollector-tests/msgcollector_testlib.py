@@ -50,7 +50,7 @@ def msgcollector_script() -> str:
 
 
 def dispatch_script() -> str:
-    """Absolute path of msgdispatcher_dispatch_x (the PyQt5 GUI renderer)."""
+    """Absolute path of msgdispatcher_dispatch_x (the PyQt6 GUI renderer)."""
     return _libexec_file('msgdispatcher_dispatch_x.py')
 
 

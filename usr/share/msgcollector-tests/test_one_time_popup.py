@@ -16,8 +16,8 @@ The fix inserts '--' before the positionals. Verified by capturing the argv
 show_passive_popup builds.
 
 one-time-popup.py is a script (main() is __main__-guarded), so it is loaded by
-path, running only its top-level imports (guimessages + PyQt5), not main().
-Needs python3-pyqt5 (a hard Depends); a missing dep fails loud, never skips.
+path, running only its top-level imports (guimessages + PyQt6), not main().
+Needs python3-pyqt6 (a hard Depends); a missing dep fails loud, never skips.
 """
 
 import os
@@ -31,13 +31,13 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
-## python3-pyqt5 is a hard Depends, needed by the subject this loads by path.
+## python3-pyqt6 is a hard Depends, needed by the subject this loads by path.
 ## Probe for it here so a missing REQUIRED dep fails loud -- a skip reads as a pass
 ## and hides the gap. find_spec (not importorskip) keeps this FATAL-on-missing and
-## leaves no unused import for a linter to flag. 'PyQt5' is a top-level package, so
+## leaves no unused import for a linter to flag. 'PyQt6' is a top-level package, so
 ## find_spec returns None cleanly when absent.
-if importlib.util.find_spec('PyQt5') is None:
-    raise ModuleNotFoundError('python3-pyqt5 (a hard Depends) is missing')
+if importlib.util.find_spec('PyQt6') is None:
+    raise ModuleNotFoundError('python3-pyqt6 (a hard Depends) is missing')
 
 import msgcollector_testlib as T  # noqa: E402
 
@@ -55,7 +55,7 @@ assert os.path.isfile(_SCRIPT), f'one-time-popup.py absent (subject under test):
 
 def _load_module():
     ## one-time-popup.py is __main__-guarded, so loading it by path runs only its
-    ## top-level imports (guimessages + PyQt5), not main().
+    ## top-level imports (guimessages + PyQt6), not main().
     spec = importlib.util.spec_from_file_location('one_time_popup', _SCRIPT)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)

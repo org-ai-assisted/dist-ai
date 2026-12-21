@@ -10,7 +10,7 @@ Static lint of msgcollector-gui.service's W^X hardening -- core lane (no root, n
 systemd), via the shared dist_ai_wx_lint engine.
 
 This is the REGRESSION TEST for the GUI-render rollout bug: msgdispatcher pipes
-every message to msgdispatcher_dispatch_x.py, a PyQt5 QDialog that inherits this
+every message to msgdispatcher_dispatch_x.py, a PyQt6 QDialog that inherits this
 unit's seccomp filter and calls memfd_create to map its shm draw buffer. Under
 the systemd DEFAULT (SIGSYS) it was killed (signal 31) on EVERY message; the fix
 is `SystemCallErrorNumber=EPERM`, which keeps memfd_create denied (W^X bypass

@@ -23,7 +23,7 @@ asserts:
 
 Coverage-guided fuzzing (Atheris) does not fit here: the HTML parsing is inside
 Qt (C++), which Atheris cannot instrument. This offscreen-Qt property test is
-the meaningful way to exercise the Python defense. Needs python3-pyqt5 (a hard
+the meaningful way to exercise the Python defense. Needs python3-pyqt6 (a hard
 Depends; a missing one fails loud, never skips); the property case additionally
 uses python3-hypothesis, skipped cleanly if absent.
 """
@@ -37,10 +37,10 @@ if HERE not in sys.path:
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 # pylint: disable=wrong-import-position
-## python3-pyqt5 is a hard Depends: the from-import below is the fatal presence
+## python3-pyqt6 is a hard Depends: the from-import below is the fatal presence
 ## check. An importorskip here would downgrade a missing REQUIRED dep into a skip,
 ## which reads as a pass -- a missing required dep is a FATAL env bug, never a skip.
-from PyQt5 import QtWidgets, QtCore, QtGui  # noqa: E402
+from PyQt6 import QtWidgets, QtCore, QtGui  # noqa: E402
 
 import msgcollector_testlib as T  # noqa: E402
 
@@ -58,9 +58,9 @@ assert _APP is not None     # a QApplication must outlive every widget built bel
 _BROWSER = SafeTextBrowser()
 
 _RESOURCE_TYPES = [
-    QtGui.QTextDocument.ImageResource,
-    QtGui.QTextDocument.StyleSheetResource,
-    QtGui.QTextDocument.HtmlResource,
+    QtGui.QTextDocument.ResourceType.ImageResource,
+    QtGui.QTextDocument.ResourceType.StyleSheetResource,
+    QtGui.QTextDocument.ResourceType.HtmlResource,
     999,  # an out-of-range resource type must be refused too
 ]
 
@@ -113,4 +113,4 @@ else:
         max_size=48))
     def test_loadresource_refuses_arbitrary_url(url: str) -> None:
         assert _BROWSER.loadResource(
-            QtGui.QTextDocument.ImageResource, QtCore.QUrl(url)) is None
+            QtGui.QTextDocument.ResourceType.ImageResource, QtCore.QUrl(url)) is None

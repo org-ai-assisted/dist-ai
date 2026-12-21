@@ -20,7 +20,7 @@
 ##    affirmative answer and declines; with a display it returns (caller
 ##    proceeds); its exit_code argument is honoured.
 ##
-## Pure os/sys logic: PyQt5 is NOT required. No root, no network, no display.
+## Pure os/sys logic: PyQt6 is NOT required. No root, no network, no display.
 
 set -o errexit
 set -o nounset

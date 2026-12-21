@@ -45,10 +45,10 @@ if [ ! -r "${subject}" ]; then
    exit 1
 fi
 
-## The subject imports PyQt5 at module load and implements its own inline
-## no-display guard; without PyQt5 there is nothing to exercise.
-if ! python3 -c 'import PyQt5' >/dev/null 2>&1; then
-   printf '%s\n' "FATAL: PyQt5 not importable (install python3-pyqt5)" >&2
+## The subject imports PyQt6 at module load and implements its own inline
+## no-display guard; without PyQt6 there is nothing to exercise.
+if ! python3 -c 'import PyQt6' >/dev/null 2>&1; then
+   printf '%s\n' "FATAL: PyQt6 not importable (install python3-pyqt6)" >&2
    exit 1
 fi
 

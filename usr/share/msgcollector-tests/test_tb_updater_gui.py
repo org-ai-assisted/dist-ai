@@ -8,25 +8,23 @@
 """
 Offscreen-Qt regression tests for two tb_updater_gui defects.
 
-1. OK-button hang: setup_ui() used to run its own nested modal loop
-   (self.exec_()) inside __init__, while main() ran a SECOND app.exec_(). The
-   OK button is wired to the default QDialog.accept(), which returns from the
-   nested loop without exiting; control then fell into the redundant outer
-   app.exec_() with no window left to end it, hanging forever. The fix removes
-   the nested loop (single show() + app.exec_()). Guard: the class must NOT
-   call self.exec_() -- reintroducing it brings the hang back, and a behavioural
+1. OK-button hang: the class must NOT run a nested modal loop (self.exec() in
+   setup_ui) on top of main()'s app.exec(). The OK button is wired to the
+   default QDialog.accept(), which returns from a nested loop without exiting;
+   control then falls into the outer app.exec() with no window left to end it,
+   hanging forever. Guard: the class must not call self.exec() -- a behavioural
    check cannot fail cleanly (a Qt C++ loop does not yield to Python signals).
 
 2. Rich-text version spoofing: installed_version and each online_versions entry
-   are caller-supplied and rendered by widgets whose textFormat auto-detects
-   markup, so an unsanitized value could spoof the version shown in the
-   download-confirmation dialog. The fix runs them through sanitize_string,
-   which strips markup AND control/ANSI/escape bytes (html.escape would leave
-   the latter).
+   are caller-supplied and rendered in a RichText QLabel, so an unsanitized
+   value could inject markup and spoof the version shown in the
+   download-confirmation dialog. Each is passed through sanitize_string, which
+   strips markup AND control/ANSI/escape bytes (html.escape would leave the
+   latter).
 
 The class lives in an executable GUI script (importing it would run main), so
 its source is extracted and defined against the real Qt classes, offscreen.
-Needs python3-pyqt5 (a hard Depends); a missing dep fails loud, never skips.
+Needs python3-pyqt6 (a hard Depends); a missing dep fails loud, never skips.
 """
 
 import os
@@ -40,12 +38,12 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 # pylint: disable=wrong-import-position
 ## The module-level imports below are the fatal presence checks. An importorskip
 ## would downgrade a missing REQUIRED dep into a skip (which reads as a pass):
-##   - python3-pyqt5 is a hard Depends.
+##   - python3-pyqt6 is a hard Depends.
 ##   - sanitize_string is the helper-scripts module the subject imports
 ##     unconditionally; the runner wires helper-scripts onto PYTHONPATH.
 ## A missing required dep is a FATAL env bug, never a skip.
-from PyQt5 import QtCore, QtGui, QtWidgets  # noqa: E402
-from PyQt5.QtGui import QIcon, QPixmap  # noqa: E402
+from PyQt6 import QtCore, QtGui, QtWidgets  # noqa: E402
+from PyQt6.QtGui import QIcon, QPixmap  # noqa: E402
 from sanitize_string.sanitize_string_lib import sanitize_string  # noqa: E402
 
 import msgcollector_testlib as T  # noqa: E402
@@ -84,18 +82,31 @@ class _Args:
 
 
 def test_no_nested_modal_loop():
-    ## The nested self.exec_() in setup_ui is what hangs the OK path; it must be
-    ## gone so the single outer app.exec_() owns the loop.
-    assert 'self.exec_()' not in _CLASS_SRC, \
+    ## setup_ui must not run its own modal loop: only the outer app.exec() may
+    ## own the event loop, else the OK path hangs with no window left to end it.
+    assert 'self.exec()' not in _CLASS_SRC, \
         'GuiMessage runs a nested modal loop -- the OK-button hang is back'
 
 
 def test_construction_does_not_block():
-    ## With the nested loop removed, building the dialog must return (offscreen);
-    ## the old code would block here in self.exec_().
+    ## Building the dialog must RETURN offscreen; a modal loop in setup_ui would
+    ## block here instead of handing control back to the caller.
     dialog = GuiMessage(_Args())
     try:
         assert dialog is not None
+    finally:
+        dialog.close()
+
+
+def test_version_label_declares_rich_text():
+    ## Regression guard for the Qt 6.14 default-text-format flip (QLabel default
+    ## AutoText -> PlainText): the version label carries HTML (<p>/<b>/<code>),
+    ## so it must declare RichText explicitly. Dropping the declaration renders
+    ## the markup as literal tags on Qt 6.14 -- the exact bug this guards.
+    dialog = GuiMessage(_Args())
+    try:
+        assert dialog.label.textFormat() == QtCore.Qt.TextFormat.RichText, \
+            'version label lost explicit RichText; HTML renders literally on Qt 6.14'
     finally:
         dialog.close()
 

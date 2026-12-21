@@ -19,7 +19,7 @@ UTF-8 on stdin with PYTHONIOENCODING=utf-8:strict to force the strict stdin
 codec deterministically (independent of which locales the host generated). A
 successful decode enters the Qt event loop (killed by the timeout); a
 strict-read regression exits early with a UnicodeDecodeError traceback. Needs
-python3-pyqt5 (a hard Depends); a missing dep fails loud, never skips.
+python3-pyqt6 (a hard Depends); a missing dep fails loud, never skips.
 """
 
 import os
@@ -32,14 +32,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
-## python3-pyqt5 is a hard Depends, needed by the subject this drives as a
+## python3-pyqt6 is a hard Depends, needed by the subject this drives as a
 ## subprocess. Probe for it here so a missing REQUIRED dep fails loud -- a skip
 ## reads as a pass and hides the gap. find_spec (not importorskip) keeps this
-## FATAL-on-missing and leaves no unused import for a linter to flag. 'PyQt5' is
+## FATAL-on-missing and leaves no unused import for a linter to flag. 'PyQt6' is
 ## a top-level package, so find_spec returns None cleanly when absent.
 import importlib.util  # noqa: E402
-if importlib.util.find_spec('PyQt5') is None:
-    raise ModuleNotFoundError('python3-pyqt5 (a hard Depends) is missing')
+if importlib.util.find_spec('PyQt6') is None:
+    raise ModuleNotFoundError('python3-pyqt6 (a hard Depends) is missing')
 
 import msgcollector_testlib as T  # noqa: E402
 
@@ -51,7 +51,7 @@ def _run_with_stdin(body: bytes) -> subprocess.CompletedProcess:
     ## Offscreen Qt so no display is needed. PYTHONIOENCODING=utf-8:strict forces
     ## the strict stdin codec that a full UTF-8 locale gives -- the environment a
     ## strict read dies in and the surrogateescape decode must survive. A clean
-    ## decode enters app.exec_() and blocks, so bound it with a timeout: being
+    ## decode enters app.exec() and blocks, so bound it with a timeout: being
     ## killed (returncode 124) means the decode succeeded and the dialog is up.
     env = dict(os.environ)
     env['QT_QPA_PLATFORM'] = 'offscreen'
