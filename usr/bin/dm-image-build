@@ -304,7 +304,7 @@ main() {
             ## A bare '--target qcow2' silently builds only the shared base image (no flavor
             ## packages installed), so reject it loudly and point at the right flag.
             case "$2" in
-               qcow2 | virtualbox | ova)
+               qcow2 | virtualbox | ova | raw | utm)
                   printf '%s\n' \
                      "${me}: ERROR: '--target $2' is wrong: --target is the ISO target only, '$2' is a VM image format." \
                      "${me}:   Build a VM image with --multi-target (e.g. --multi-target qcow2 or --multi-target virtualbox)." \
@@ -759,7 +759,10 @@ main() {
    ## would miss a SUCCESSFUL slotted build and print a false "no image found".
    local -a built_images
    shopt -s nullglob
-   built_images=( "${HOME}/derivative-binary${effective_slot:+/${effective_slot}}/"*/*.{iso,ova,qcow2,img,raw} )
+   ## `libvirt.xz` matches the REAL non-ISO flavor artifact the KVM/libvirt lane ships
+   ## (<flavor>.qcow2.libvirt.xz / .raw.libvirt.xz) -- a bare `.qcow2`/`.raw` is only an intermediate
+   ## or the shared base, so without it a valid --multi-target qcow2 build looks base-only (false fail).
+   built_images=( "${HOME}/derivative-binary${effective_slot:+/${effective_slot}}/"*/*.{iso,ova,qcow2,img,raw,libvirt.xz} )
    shopt -u nullglob
    ## A FLAVOR image is any built image that is NOT the shared base (base-image*.raw): the base is
    ## an intermediate every flavor consumes, never a shippable artifact on its own.

@@ -95,7 +95,9 @@ run_main() {
 }
 
 ## --- Guard 1: a VM format passed to --target is rejected at arg-parse (exit 2) ------------------
-for vmfmt in qcow2 virtualbox ova; do
+## raw + utm are non-ISO image formats too (build base-only like qcow2); RED pre-fix: they fell
+## through the reject case and were accepted as an ISO target.
+for vmfmt in qcow2 virtualbox ova raw utm; do
    IMAGES=()
    run_main --dir "${fakedir}" --flavor whonix-workstation-lxqt --target "${vmfmt}"
    rc=0; [ "${RC}" -eq 2 ] || rc=1
@@ -120,15 +122,18 @@ run_main --dir "${fakedir}" --flavor whonix-workstation-lxqt
 rc=0; [ "${RC}" -ne 0 ] || rc=1
 check 'Guard 2: empty-tree result exits nonzero' "${rc}"
 
-## --- Pass case: a flavor image (.qcow2) present -> exit 0, no guard error -----------------------
-IMAGES=(Whonix-Workstation.qcow2 base-image.raw)
+## --- Pass case: a flavor image present -> exit 0, no guard error --------------------------------
+## The fixture is the REAL KVM/libvirt artifact name (<flavor>.qcow2.libvirt.xz), NOT a bare .qcow2:
+## RED pre-fix the listing glob matched only *.qcow2, missed the real artifact, and Guard 2 fired a
+## false "no flavor image" on a valid --multi-target qcow2 build.
+IMAGES=(Whonix-Workstation.qcow2.libvirt.xz base-image.raw)
 run_main --dir "${fakedir}" --flavor whonix-workstation-lxqt --multi-target qcow2
 rc=0; [ "${RC}" -eq 0 ] || rc=1
-check 'Pass: a flavor .qcow2 present exits 0' "${rc}"
+check 'Pass: a flavor .qcow2.libvirt.xz present exits 0' "${rc}"
 rc=0; if has 'no flavor image' "${OUT}"; then rc=1; fi
-check 'Pass: a flavor .qcow2 present has no guard error' "${rc}"
+check 'Pass: a flavor .qcow2.libvirt.xz present has no guard error' "${rc}"
 rc=0; has 'DM-IMAGE-BUILD-DONE rc=0' "${OUT}" || rc=1
-check 'Pass: a flavor .qcow2 present reports rc=0' "${rc}"
+check 'Pass: a flavor .qcow2.libvirt.xz present reports rc=0' "${rc}"
 
 printf '%s\n' "" "$(basename -- "$0"): ${pass} pass, ${fail} fail"
 [ "${fail}" -eq 0 ] || exit 1
