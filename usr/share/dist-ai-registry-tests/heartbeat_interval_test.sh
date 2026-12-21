@@ -79,9 +79,15 @@ check "non-integer 0.5 -> 60"             "$(heartbeat_interval 0.5)" '60'
 check "unit-suffixed 30s -> 60"           "$(heartbeat_interval 30s)" '60'
 check "option-like --version -> 60"       "$(heartbeat_interval '--version')" '60'
 check "inf -> 60"                         "$(heartbeat_interval inf)" '60'
-## A value that overflows signed 64-bit (2^63) wraps negative in bash arithmetic and is
-## floored, rather than reaching read -t as an invalid-timeout string.
+## A 10+ digit value is rejected by digit count before the arithmetic. This covers BOTH
+## read -t's 32-bit truncation (2^32 = 4294967296, a multiple -> read -t 0 -> disabled)
+## and 64-bit arithmetic wrap (2^64+1 -> 1); the largest 9-digit value is below 2^32.
+check "2^32 read-t truncation -> 60"      "$(heartbeat_interval 4294967296)" '60'
 check "2^63 overflow -> 60"               "$(heartbeat_interval 9223372036854775808)" '60'
+check "2^64+1 wrap-to-1 -> 60"            "$(heartbeat_interval 18446744073709551617)" '60'
+check "10-digit value -> 60"              "$(heartbeat_interval 1000000000)" '60'
+## The largest kept value: 9 digits, below 2^32 and the reject threshold, kept verbatim.
+check "9-digit value is kept"             "$(heartbeat_interval 999999999)" '999999999'
 
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 if [ "${fail}" -ne 0 ]; then
