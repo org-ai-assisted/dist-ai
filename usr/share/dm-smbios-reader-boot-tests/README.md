@@ -28,16 +28,20 @@ with a ~0-byte serial log (flagged by the image-test 0-byte-log diagnostic).
   `dm-smbios-reader-vbox` here captures with `VBoxManage controlvm <vm> screenshotpng <file>` instead.
 - `kvm-ctl-local` -- the KVM/libvirt counterpart of `vbox-ctl-local`: the SAME verb surface
   (`res | shot PATH | click X Y [button] | move X Y | type TEXT | type-stdin | key KEY... |
-  chord KEY... | poweroff | device-del ID`) driven entirely through `virsh` against a `qemu:///session`
-  domain with no guest agent. `res`/`shot` via `virsh screenshot` (SPICE/QMP screendump ->
-  PPM -> PNG); `click`/`move`/`type`/`key`/`chord` via QMP `input-send-event` through `virsh
-  qemu-monitor-command` -- true make/break key events using QKeyCode NAMES, so a modifier holds
-  around an inner key and navigation keys (arrows, Home/End/PgUp/PgDn) work; mouse needs an
-  absolute-pointer `<input type='tablet'/>` on the domain (the KVM analogue of VBox
-  `--mouse usbtablet`). `poweroff` via `virsh destroy`. No `smbios` verb -- KVM DMI/cmdline
-  injection is the serial-reader lane's job, not this GUI-drive pair. `device-del ID` hot-unplugs a
-  qdev via QMP `device_del` -- boot-disk removal to exercise emerg-shutdown on a diskful guest; needs
-  a hotpluggable bus (virtio, not SATA). Mouse + screenshot share ONE pixel space, like the VBox arm.
+  chord KEY... | poweroff | device-del ID`) driven IN-PROCESS through the python-libvirt bindings
+  (no `virsh` subprocess) against a `qemu:///session` domain with no guest agent. `res`/`shot` via
+  `domain.screenshot()` over a libvirt stream (SPICE/QMP screendump -> PPM -> PNG);
+  `click`/`move`/`type`/`key`/`chord` via QMP `input-send-event` through
+  `libvirt_qemu.qemuMonitorCommand` (the QMP passthrough -- the JSON rides the libvirt socket, never
+  an argv) -- true make/break key events using QKeyCode NAMES, so a modifier holds around an inner key
+  and navigation keys (arrows, Home/End/PgUp/PgDn) work; mouse needs an absolute-pointer
+  `<input type='tablet'/>` on the domain (the KVM analogue of VBox `--mouse usbtablet`). `poweroff` via
+  `domain.destroy()`. No `smbios` verb -- KVM DMI/cmdline injection is the serial-reader lane's job,
+  not this GUI-drive pair. `device-del ID` REQUESTS an async hot-unplug of a qdev via QMP `device_del`
+  (QEMU returns once it accepts the request, then completes it and emits `DEVICE_DELETED` later) --
+  boot-disk removal to exercise emerg-shutdown on a diskful guest; needs a hotpluggable bus (virtio,
+  not SATA). Verify the resulting guest poweroff per Check 2 in `shutdown-wipe-ram-e2e.md`. Mouse +
+  screenshot share ONE pixel space, like the VBox arm.
 - `set1_scancodes.py` -- US SET-1 make-code tables + char/key lookups for `vbox-ctl-local`,
   which injects raw make+break scancodes via vboxapi `putScancodes`.
 - `qkeycodes.py` -- US char/key -> QEMU QKeyCode NAME lookups for `kvm-ctl-local`, whose QMP
