@@ -38,7 +38,10 @@ VERSION_RE = re.compile(r"^[0-9][A-Za-z0-9.+~:-]*$")
 ## Match the shipped local_apt_repo_sources_stanza component charset: a component apt will NOT see
 ## (filtered out of the .sources stanza) must not appear in provenance/specs either, or the forced
 ## reinstall would fail on a package apt cannot resolve.
-COMPONENT_RE = re.compile(r"^[A-Za-z0-9._+-]+$")
+## \Z (end of string), NOT $: in Python re `$` also matches just before a trailing newline, so `$` would
+## accept a component dir named "main\n" that local_apt_repo_sources_stanza rejects (its *[!A-Za-z0-9._+-]*
+## glob filter) -- provenance would then enumerate a component apt never sees, diverging from apt.
+COMPONENT_RE = re.compile(r"^[A-Za-z0-9._+-]+\Z")
 
 ## Every way a half-written / corrupt index can fail to decompress, parse, or decode. Enumeration is
 ## BEST-EFFORT: a crash would abort a FINISHED boot run and lose its verdict, so none of these escape.
@@ -56,7 +59,11 @@ def _unlink(path):
 
 def _sections(index_path):
     ## apt_pkg.TagFile parses a plain or gzip file object directly, but not an lzma one; decompress a
-    ## compressed index to a temp file and parse that uniformly. Yields each stanza's (name, version).
+    ## compressed index to a temp file and parse that uniformly. Returns the FULL list of (name, version)
+    ## stanzas, or None if the index could not be parsed to completion. BUFFER rather than stream: a
+    ## mid-stream parse error (valid stanzas THEN a corrupt one) must DISCARD the partial list so
+    ## packages() falls through to a healthy sibling index -- a streamed partial would be committed as
+    ## complete, silently dropping every package after the corrupt stanza.
     opener: Any = None
     if index_path.endswith(".gz"):
         opener = gzip.open
@@ -64,6 +71,7 @@ def _sections(index_path):
         opener = lzma.open
     tmp = None
     handle = None
+    sections = []
     try:
         if opener is None:
             handle = open(index_path, "rb")
@@ -78,11 +86,11 @@ def _sections(index_path):
             name = section.get("Package")
             version = section.get("Version")
             if name and version:
-                yield name, version
+                sections.append((name, version))
     except INDEX_ERRORS:
-        ## Corrupt / half-written index: yield nothing (best-effort); the temp file and handle are
-        ## released in `finally`, so a finished boot run is never aborted over a bad index.
-        return
+        ## Corrupt / half-written index: signal failure (None) so packages() tries a sibling format; the
+        ## temp file and handle are released in `finally`, so a finished boot run is never aborted.
+        return None
     finally:
         if handle is not None:
             handle.close()
@@ -96,6 +104,7 @@ def _sections(index_path):
                 ## close EITHER way and _unlink below still frees the path. Not worth failing a read over.
                 pass
             _unlink(tmp.name)
+    return sections
 
 
 def packages(repo):
@@ -117,7 +126,8 @@ def packages(repo):
                 nonempty = False
             if not nonempty:
                 continue
-            parsed = list(_sections(index_path))
+            ## None (unparseable) or [] (empty) -> try the next sibling format; a complete parse commits.
+            parsed = _sections(index_path)
             if not parsed:
                 continue
             for name, version in parsed:

@@ -434,6 +434,22 @@ true > "${pr_empty}/dists/local/main/binary-amd64/Packages"
 printf '%s\n' 'Package: fromgz' 'Version: 8' | gzip -c > "${pr_empty}/dists/local/main/binary-amd64/Packages.gz"
 assert "provenance: a 0-byte Packages does not mask a populated Packages.gz" \
    grep --quiet --fixed-strings -- '"fromgz=8"' <<< "$("${prov_bin}" "${pr_empty}")"
+## REGRESSION (agy): a .xz that decompresses cleanly but holds VALID-then-CORRUPT deb822 (a stanza with
+## an invalid UTF-8 byte) made the streaming parse COMMIT the partial list of earlier stanzas, so the
+## healthy sibling Packages was never read -- every package after the corrupt stanza silently dropped.
+## The buffered enumerator discards the partial and falls through to the sibling.
+pr_partial="${work}/prov-partial"
+install -d -- "${pr_partial}/dists/local/main/binary-amd64"
+pp_dir="${pr_partial}/dists/local/main/binary-amd64"
+## Valid stanza, then one carrying a raw 0xff (invalid UTF-8 -> apt_pkg raises mid-parse), then a stanza
+## a streamed parse would DROP. $'\xff' embeds the byte in the DATA (R-030: format stays '%s\n').
+printf '%s\n' 'Package: good' 'Version: 1.0' '' "Package: "$'\xff'"bad" 'Version: 2.0' '' 'Package: dropped' 'Version: 3.0' \
+   | xz -c > "${pp_dir}/Packages.xz"
+## Healthy sibling listing BOTH packages -- the fall-through target; the drop shows as a missing 'dropped'.
+printf '%s\n' 'Package: good' 'Version: 1.0' '' 'Package: dropped' 'Version: 3.0' > "${pp_dir}/Packages"
+partial_specs="$("${prov_bin}" --specs "${pr_partial}")"
+assert "provenance --specs: a valid-then-corrupt .xz falls through to the healthy sibling Packages (no truncated commit)" \
+   grep --quiet --line-regexp -- 'dropped=3.0' <<< "${partial_specs}"
 ## REGRESSION (codex/agy): a repo path with a glob metacharacter must match the LITERAL dir, not read
 ## a sibling (glob.escape). repo 'g[1]' alongside 'g1' must report its OWN package, never g1's.
 pr_glob="${work}/g[1]"
@@ -467,6 +483,19 @@ assert "provenance --specs: a package under a charset-filtered component is drop
    test -z "$(grep --fixed-strings -- 'skippedpkg' <<< "${badcomp_specs}" || true)"
 assert "provenance --specs: a package under a valid component is still enumerated" \
    grep --quiet --line-regexp -- 'goodpkg=1.0' <<< "${badcomp_specs}"
+## REGRESSION (agy): a component dir name with a TRAILING NEWLINE ("main\n") is accepted by `$` (which
+## matches before a trailing newline) but rejected by local_apt_repo_sources_stanza's charset glob; the
+## \Z anchor drops it too, so provenance stays in lockstep with apt. The valid 'main' beside it survives.
+pr_nl="${work}/prov-nlcomp"
+nlcomp=$'main\n'
+install -d -- "${pr_nl}/dists/local/main/binary-amd64" "${pr_nl}/dists/local/${nlcomp}/binary-amd64"
+printf '%s\n' 'Package: goodnl' 'Version: 1.0' > "${pr_nl}/dists/local/main/binary-amd64/Packages"
+printf '%s\n' 'Package: nlpkg' 'Version: 2.0' > "${pr_nl}/dists/local/${nlcomp}/binary-amd64/Packages"
+nl_specs="$("${prov_bin}" --specs "${pr_nl}")"
+assert "provenance --specs: a component dir name with a TRAILING NEWLINE is dropped (\\Z anchor, not \$)" \
+   test -z "$(grep --fixed-strings -- 'nlpkg' <<< "${nl_specs}" || true)"
+assert "provenance --specs: the valid 'main' component beside a newline-named dir is still enumerated" \
+   grep --quiet --line-regexp -- 'goodnl=1.0' <<< "${nl_specs}"
 ## REGRESSION (agy): a malformed Package/Version (leading dash, glob, newline) must be SKIPPED, so no
 ## option/glob/line-split injection reaches dpkg-query / apt-get.
 pr_inj="${work}/prov-inj"
