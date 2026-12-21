@@ -166,7 +166,7 @@ def parse_clean_set(source_text):
         return None
     inner = classes[0][2:-1]  # strip leading '[^' and trailing ']'
 
-    clean = set()
+    clean: set[int] = set()
     pos = 0
     for match in _ITEM_RE.finditer(inner):
         if match.start() != pos:
