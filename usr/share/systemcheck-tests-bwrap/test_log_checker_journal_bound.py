@@ -204,5 +204,93 @@ class TestMainGateRejectsUnsoundCap(LogCheckerHardeningBase):
             '1-1', "a '1-1' cap ($(( )) would treat it as 0 = unbounded) must be rejected")
 
 
+class TestMainModuleQueryFailsOnTruncation(LogCheckerHardeningBase):
+    """A VALID cap that TRUNCATES must FAIL the module-query dispatch modes, not
+    return a PARTIAL list/count. The gate above only rejects an UNSOUND cap; a sound
+    cap proceeds to dispatch, where read_journal_bounded ran in a `( ... || true )`
+    subshell -- the subshell TRAPPED journal_read_truncated and the `|| true` MASKED a
+    hard read failure. So a cap that cut off a non-tirdad 'Failed to insert module'
+    record beyond it yielded a SUCCESSFUL list of only tirdad; preparation.bsh then
+    applied the tirdad-only CI tolerance and wrongly IGNORED a real
+    systemd-modules-load.service failure (a false OK). The fix reads in the main shell
+    and returns non-zero on any incomplete read, so the caller rejects the tolerance.
+
+    EXECUTES log-checker (production errexit) with an EXTERNAL leaprun stub on PATH
+    (so the real `timeout ... leaprun` path runs) and /var/cache isolated for
+    prep_temp_dir. FAILS on the pre-fix log-checker (truncation masked -> exit 0 with
+    a partial tirdad-only list / short count)."""
+
+    ## A tirdad insertion failure and a key-rejection record WITHIN a cap of 2, then a
+    ## SECOND, non-tirdad insertion failure LAST -- so a head cap of 2 keeps only the
+    ## first two and DROPS 'evilmod', the exact masking scenario. A complete (uncapped)
+    ## read keeps all three, proving the capped failure is the truncation, not an
+    ## unrelated error, and that a genuine non-tirdad failure is still surfaced.
+    STUB = (
+        '#!/bin/bash\n'
+        'case "${1:-}" in\n'
+        '  read-journalctl-logs-this-boot)\n'
+        "    printf '%s\\n' \"kernel: Failed to insert module 'tirdad': Key was rejected by service\"\n"
+        "    printf '%s\\n' 'kernel: Loading of module with unavailable key is rejected'\n"
+        "    printf '%s\\n' \"kernel: Failed to insert module 'evilmod': Key was rejected by service\"\n"
+        '    ;;\n'
+        '  *) : ;;\n'
+        'esac\n'
+    )
+
+    def _exec_module_query(self, mode, cap):
+        stubdir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, stubdir, ignore_errors=True)
+        stub = os.path.join(stubdir, 'leaprun')
+        with open(stub, 'w', encoding='utf-8') as handle:
+            handle.write(self.STUB)
+        ## 0o700, not 0o755 -- same UID, and world bits trip Bandit B103.
+        os.chmod(stub, 0o700)
+        env = dict(os.environ)
+        env['systemcheck_journal_max_lines'] = str(cap)
+        env['systemcheck_journal_read_timeout'] = '30'
+        env['LC_ALL'] = 'C'
+        env['PATH'] = stubdir + os.pathsep + env['PATH']
+        ## Isolate /var/cache (prep_temp_dir's hardcoded TMPDIR parent) AND the config
+        ## dirs (a host drop-in must not override the exported cap).
+        cmd = self._wrap(
+            ['bash', self._log_checker(), mode],
+            ['/var/cache', '/etc/systemcheck.d', '/usr/local/etc/systemcheck.d'])
+        return subprocess.run(
+            cmd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, timeout=30, text=True, check=False)
+
+    def test_truncated_module_list_fails_not_partial(self) -> None:
+        ## cap 2 cuts off 'evilmod'. OLD: exit 0, a tirdad-only list (the false OK).
+        ## Fixed: non-zero exit, so preparation.bsh's `|| return 1` rejects the
+        ## tolerance and the service failure is NOT ignored.
+        proc = self._exec_module_query('get_failed_load_modules_list', 2)
+        self.assertNotEqual(
+            proc.returncode, 0,
+            f'a truncated module-list read must FAIL, not return a partial '
+            f'tirdad-only list:\n{proc.stdout}')
+
+    def test_complete_module_list_surfaces_all(self) -> None:
+        ## Control: an uncapped read succeeds AND lists BOTH modules, so the capped
+        ## failure above is specifically the truncation and a real non-tirdad failure
+        ## is surfaced on a complete read.
+        proc = self._exec_module_query('get_failed_load_modules_list', 0)
+        self.assertEqual(
+            proc.returncode, 0,
+            f'a complete module-list read must succeed:\n{proc.stdout}')
+        self.assertIn('tirdad', proc.stdout)
+        self.assertIn('evilmod', proc.stdout)
+
+    def test_truncated_rejected_count_fails_not_partial(self) -> None:
+        ## Same incomplete-read fail-safe for the rejected-count mode (coderabbit
+        ## "Also applies to: 475"). cap 2 truncates; the count is no longer
+        ## trustworthy, so main must fail rather than return a short count. OLD:
+        ## grep found the in-cap rejection line and exited 0.
+        proc = self._exec_module_query('get_kernel_module_key_rejected_count', 2)
+        self.assertNotEqual(
+            proc.returncode, 0,
+            f'a truncated rejected-count read must FAIL, not return a short '
+            f'count:\n{proc.stdout}')
+
+
 if __name__ == '__main__':
     unittest.main()
