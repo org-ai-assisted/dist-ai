@@ -3364,28 +3364,34 @@ def _enclosing_func_key(offset, func_spans):
 
 
 def _outermost_loops(items):
-    """Drop a WHILE drain STRICTLY contained in another WHILE drain of the same
-    scope.
+    """Keep only the OUTERMOST arg-parse loop of each containment chain in a scope:
+    drop any matched loop whose byte span is STRICTLY contained in another matched
+    loop of the same scope.
 
-    ITEMS is [(start, end, node), ...]. An inner 'while [ "$#" -gt 0 ]' consuming
-    variadic values inside an outer drain's case arm advances the SAME '$@' cursor
-    via 'shift', so the two are ONE single pass, not a second parser -- counting
-    both over-fires. ONLY a while-in-while nests this way: a 'for ... in "$@"'
-    SNAPSHOTS "$@" and re-scans it independently, so a for-scan is never a
-    continuation of an enclosing loop (and a loop nested inside a for-scan is
-    likewise independent). Hence the collapse is restricted to a WhileClause inside
-    a WhileClause; a ForClause is never dropped, nor is anything dropped for sitting
-    inside one. The prescan-then-parser anti-pattern is SIBLINGS, which never nest,
-    so the true positive is untouched. A node missing an End offset is kept (cannot
-    resolve containment)."""
-    def is_while(node):
-        return node.get("Type") == "WhileClause"
+    ITEMS is [(start, end, node), ...]. A loop NESTED inside another arg-parse loop
+    is part of that outer loop's single parsing pass -- an inner 'while [ "$#" -gt
+    0 ]' or a 'for arg in "$@"; do ...; shift; done' consuming variadic values in a
+    '--files)' arm advances the SAME '$@' the outer loop re-tests; an inner loop
+    that merely BORROWS an option case (the body walk in _for_scans_argv /
+    _while_drains_argv sees nested case/shift) is likewise not a second top-level
+    parser. Counting a nested loop separately is the over-fire R-230 must avoid.
+    The real anti-pattern -- a '$@' prescan bolted ahead of the real parser -- is
+    SIBLINGS at the same nesting level, which never contain each other, so the true
+    positive still fires.
+
+    ACCEPTED scope limits (atypical shapes, false NEGATIVE, not worth a bash-
+    semantics analyzer -- see the rule's scope note): two genuinely independent
+    parsers where one is lexically nested in the other collapse to one here -- an
+    inline-subcommand parser inside a dispatcher's case arm, a parser whose '$@' is
+    forked by a subshell/command-substitution so 'shift' does not reach the outer
+    loop, or a while/for/while deep nesting. A node missing an End offset is kept
+    (containment cannot be resolved)."""
     kept = []
     for start, end, node in items:
-        if end is not None and is_while(node) and any(
-                is_while(other) and other_start <= start and end <= other_end
+        if end is not None and any(
+                other_start <= start and end <= other_end
                 and (other_start < start or end < other_end)
-                for other_start, other_end, other in items
+                for other_start, other_end, _other in items
                 if other_end is not None):
             continue
         kept.append((start, end, node))
@@ -3418,10 +3424,15 @@ def arg_parser_loops_by_scope(tree):
         would only be covering a hypothetical.
       - A parser inside a function parses THAT function's '$@', a different vector,
         so cross-scope counting is wrong by construction -- hence the per-scope map.
-      - A while drain nested inside another while drain's case arm is NOT a second
-        parser -- the inner one advances the same '$@' via 'shift', one single pass
-        -- so a WhileClause strictly contained in another WhileClause is dropped
-        (see _outermost_loops). A for-scan snapshots "$@" and is never collapsed.
+      - A loop nested inside another arg-parse loop (variadic collection in a
+        '--files)' arm, an inline subcommand parser, or one that only BORROWS a
+        nested option case) is part of that outer parser, NOT a second one -- so a
+        loop strictly contained in another of the same scope is dropped (see
+        _outermost_loops). The prescan+parser anti-pattern is SIBLINGS, which never
+        nest, so it still fires. Two genuinely independent parsers where one is
+        lexically nested in the other (inline subcommand, or a '$@' forked by a
+        subshell) collapse to one here -- an accepted false negative, not worth the
+        bash shift-flow analysis this lint deliberately omits.
       - A function DEFINED inside a loop body is a rare shape left unhandled: its
         own 'case'/'shift' is read as the enclosing loop's, so such a nested
         definition can be miscounted. Accepted, not worth the complexity."""
