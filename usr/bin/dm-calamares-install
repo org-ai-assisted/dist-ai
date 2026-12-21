@@ -2308,15 +2308,22 @@ kvm_greeter_type_login() {
       ## stripped only as a STANDALONE word: preceded by start/non-hostname char AND followed by a
       ## non-hostname char or end-of-line. A real prompt whose host name CONTAINS last/auto keeps a
       ## hostname char (- . _ alnum) on at least one side and is NOT stripped: 'host-auto login:' (left),
-      ## 'buildhost_auto login:' (left, _), or a host literally 'lastloginauto login:' (right, the inner
-      ## 'lastlogin' is glued to 'auto'); an OCR-glued MOTD ("'sysmaint'autologin:") still IS. Single pass:
-      ## it clears the ONE MOTD token Tesseract emits per frame; a pathological multi-token frame (two
-      ## adjacent banners spliced across a deletion) is out of scope -- looping to clear it instead SWALLOWS
-      ## a real 'login:' that trails a leftover last/auto word.
+      ## 'buildhost_auto login:' (left, _), or a host literally 'lastloginauto login:' (right -- the inner
+      ## 'lastlogin' is glued to 'auto'); an OCR-glued MOTD ("'sysmaint'autologin:") still IS.
+      ## LOOP until stable: this frame can carry BOTH banners at once (the greetd "autologin:" setup line
+      ## AND a persisting "Last login:" MOTD, per the header). One pass consumes the single delimiter
+      ## between two adjacent tokens into \3, so the second loses its left boundary and survives; re-run
+      ## to clear it. The right boundary (not present pre-loop) keeps the loop from eating a hostname
+      ## substring ('lastloginauto'). A real BARE 'login:' glued right after a stray last/auto word in the
+      ## SAME frame is the one casualty -- unreachable, as the real prompt paints on a fresh frame.
       local stripped
-      stripped="$(printf '%s' "${prompt_text}" \
-         | sed --regexp-extended 's/(^|[^-A-Za-z0-9._])(last|auto)[[:space:]]*log[[:space:]]*in[[:space:]]*:?([^-A-Za-z0-9._]|$)/\1\3/g')"
-      prompt_text="${stripped}"
+      while
+         stripped="$(printf '%s' "${prompt_text}" \
+            | sed --regexp-extended 's/(^|[^-A-Za-z0-9._])(last|auto)[[:space:]]*log[[:space:]]*in[[:space:]]*:?([^-A-Za-z0-9._]|$)/\1\3/g')"
+         [ "${stripped}" != "${prompt_text}" ]
+      do
+         prompt_text="${stripped}"
+      done
       if [[ "${prompt_text}" =~ username|log[[:space:]]?in: ]]; then
          ## Confirmed -- type + submit NOW (no settle, no pre-type grab), snap after.
          printf '%s' "${account}" | "${GUESTCTL}" "${vm}" type-stdin >/dev/null

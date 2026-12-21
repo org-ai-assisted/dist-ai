@@ -104,6 +104,10 @@ rc=0
 timeout --kill-after=5 10 "${BASH:-bash}" -c 'source -- "$1"; PRIVLEAP_CONF_BASE="$2" privleap_action_installed plainaction' \
    fifo-canary "${subject}" "${PRIVLEAP_CONF_BASE}" || rc=$?
 check "privleap: a FIFO *.conf does not hang the search; a real sibling action is still found (rc 0)" "${rc}"
+## Remove the FIFO before the later canaries: should the [ -f ] filter ever regress, this FIFO canary
+## records the failure, but a leftover 00-pipe.conf (sorts first) would HANG the subsequent lookups at
+## open() instead of letting them fail cleanly.
+safe-rm --force -- "${confd}/00-pipe.conf"
 
 ## REGRESSION (codex/agy): privleapd's validate_id(CONFIG_FILE) rejects a basename over 100 chars BEFORE
 ## its regex, so it never loads the file. A 101-char name (96 'a' + '.conf') with a valid action must NOT

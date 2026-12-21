@@ -161,6 +161,15 @@ run_scenario 'buildhost_auto login:' 'username:'
 got=0; [ "$(first_type_call)" = "1" ] || got=1
 check "greeter: a real 'buildhost_auto login:' prompt (underscore-joined) is NOT stripped; frame 1" "${got}"
 
+## --- REGRESSION (agy): BOTH banners in ONE frame -- the greetd "autologin:" setup line AND a persisting
+## "Last login:" MOTD (the exact pair the function header anticipates). Each is a standalone MOTD token;
+## both must be suppressed so the frame is not mistaken for the prompt. RED on a SINGLE-pass strip: the
+## first match consumes the one delimiter between the tokens, the second ('last login:') loses its left
+## boundary and survives, its 'login:' matches -> typed on frame 1. The strip-until-stable loop clears both.
+run_scenario $"account 'sysmaint' autologin: last login: tue dec 20" 'username:'
+got=0; [ "$(first_type_call)" = "2" ] || got=1
+check "greeter: TWO adjacent banners ('autologin: last login:') are both suppressed; types on the real prompt" "${got}"
+
 printf '%s\n' "" "$(basename -- "$0"): ${pass} pass, ${fail} fail"
 [ "${fail}" -eq 0 ] || exit 1
 exit 0
