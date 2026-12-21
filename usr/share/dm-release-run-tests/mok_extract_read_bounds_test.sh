@@ -60,9 +60,11 @@ trap bounds_cleanup EXIT
 source "${subject}"
 
 failures=0
+passes=0
 check() {
    if [ "$2" = 'true' ]; then
       printf '%s\n' "ok: $1"
+      passes=$((passes + 1))
    else
       printf '%s\n' "FAIL: $1" >&2
       failures=$((failures + 1))
@@ -131,7 +133,9 @@ check "the root-side head is bounded by the timeout, not hung on a held-open pip
 
 if [ "${failures}" -ne 0 ]; then
    printf '%s\n' "${failures} mok-extract-bounds assertion(s) failed" >&2
+   printf '%s\n' "${passes} pass, ${failures} fail, 0 skip" >&2
    exit 1
 fi
 printf '%s\n' "$(basename -- "$0"): all mok-extract-bounds assertions passed"
+printf '%s\n' "${passes} pass, 0 fail, 0 skip"
 exit 0
