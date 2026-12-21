@@ -10,12 +10,15 @@
 ## dist-ai-tests-all's run_suite() runs each suite CAPTURED (stdout/stderr to a per-suite
 ## log) so the summary stays clean. A long suite would then emit nothing until it ends,
 ## indistinguishable from a wedged one, and emit()'s --progress file would stop growing
-## (a durable-run stall detector reads that growth). run_suite backgrounds the suite and a
-## heartbeat subshell emits progress every DIST_AI_HEARTBEAT seconds. This drives the REAL
-## extracted run_suite with stubbed collaborators + fake suites and asserts:
+## (a durable-run stall detector reads that growth). run_suite runs the suite in the
+## FOREGROUND (so Ctrl-C still reaches it) and a BACKGROUND heartbeat emits progress every
+## DIST_AI_HEARTBEAT seconds, stopped by the main shell closing a FIFO (read -t EOF). This
+## drives the REAL extracted run_suite with stubbed collaborators + fake suites and asserts:
 ##   - a slow suite emits a RUNNING banner AND >=1 ...running heartbeat;
 ##   - a fast suite emits the banner but NO heartbeat (so it pays no heartbeat latency);
-##   - the backgrounded suite's exit code is still captured (PASS on 0, FAIL on non-zero).
+##   - the suite's exit code is still captured (PASS on 0, FAIL on non-zero);
+##   - DIST_AI_HEARTBEAT=0 is floored (no busy-loop flood);
+##   - a long interval still stops promptly when the suite ends (the FIFO EOF channel).
 
 set -o errexit
 set -o nounset
@@ -114,6 +117,17 @@ printf '%s' "" > "${capture}"; pass_count=0; fail_count=0
 DIST_AI_HEARTBEAT=0 run_suite slowsuite core 30
 check "heartbeat=0: no busy-loop flood"        "$([ "$(count_lines 'slowsuite.*\.\.\.running')" -le 2 ] && printf '%s' yes || printf '%s' no)" 'yes'
 check "heartbeat=0: suite still PASSes"        "$(count_lines 'slowsuite.*\[core\].*PASS')" '1'
+
+## --- stop channel: a long interval must still return promptly (FIFO EOF stop) ---------
+## slowsuite (~2s) with a 60s interval: the main shell closing the FIFO write end must
+## EOF the heartbeat's read so run_suite returns in ~2s, not block ~60s waiting out the
+## interval. Guards the EOF stop channel against a future regression.
+printf '%s' "" > "${capture}"; pass_count=0; fail_count=0
+prompt_t0="${SECONDS}"
+DIST_AI_HEARTBEAT=60 run_suite slowsuite core 120
+prompt_elapsed=$(( SECONDS - prompt_t0 ))
+check "stop channel: 60s interval returns promptly on a 2s suite" "$([ "${prompt_elapsed}" -lt 20 ] && printf '%s' yes || printf '%s' no)" 'yes'
+check "stop channel: no heartbeat within the 2s window"           "$(count_lines 'slowsuite.*\.\.\.running')" '0'
 
 ## --- fast suite: banner but NO heartbeat (proves no added latency) --------------------
 make_suite fastsuite 'printf "%s\n" done; exit 0'

@@ -1891,42 +1891,67 @@ run_suite() {
    ## Announce the suite BEFORE it runs, naming its live-log path. Its output is
    ## captured to that file (clean summary), so without this a long suite emits
    ## nothing until it ends -- a watcher cannot tail it or tell it from a hang.
-   emit "$( printf '%-38s %-12s RUNNING   (timeout %ss) log=%s' "${suite}" "[${category}]" "${tmo}" "${suite_log}" )"
-   ## --kill-after: a suite that blocks SIGTERM would otherwise never yield the
-   ## 124 TIMEOUT verdict and the whole run would wedge with no verdict at all.
-   ## --unset first so an ambient DIST_AI_SKIP_AUTHORIZED from the parent environment
-   ## cannot authorize a skip; only our own wire_env (set above per skip_is_fatal) may.
-   ## Captured but BACKGROUNDED, with a heartbeat subshell emitting progress every
-   ## DIST_AI_HEARTBEAT seconds: a slow captured suite is then distinguishable from a
-   ## wedged one, AND emit()'s --progress file keeps growing so a durable-run stall
-   ## detector does not false-alarm. `wait` returns the instant the suite exits, so a
-   ## fast suite pays no heartbeat latency (its heartbeat never fires).
-   timeout --kill-after=30s "${tmo}" env --unset=DIST_AI_SKIP_AUTHORIZED "${wire_env[@]}" "${entry}" "${wire_args[@]}" \
-      >"${suite_log}" 2>&1 &  ## style-ok: lpe-symlink-follow -- test orchestrator run by the operator; writes its own progress/scratch files; no non-root trigger
-   local suite_pid="$!" hb_every="${DIST_AI_HEARTBEAT:-60}"
-   ## Floor the interval: 0 / 0.0 / 0s / non-numeric would make `sleep` return
-   ## instantly and spin the heartbeat subshell at full speed (a pinned core + a
-   ## flood of ...running lines). Mirror require_timeout's "0 wedges the run" guard
-   ## -- anything not a positive integer falls back to the 60s default.
+   emit "$( printf '%-38s %-12s RUNNING   (timeout %s) log=%s' "${suite}" "[${category}]" "${tmo}" "${suite_log}" )"
+   local hb_every="${DIST_AI_HEARTBEAT:-60}"
+   ## Floor the interval: 0 / 0.0 / 0s / non-numeric would make `read -t` return
+   ## immediately (a busy-spin flooding stdout + --progress) or error out. Clamp to
+   ## the 60s default, mirroring require_timeout's "0 wedges the run" guard -- anything
+   ## not a positive integer falls back to 60.
    case "${hb_every}" in
       '' | *[!0-9]* | 0 )
          hb_every=60
          ;;
    esac
-   ## Heartbeat subshell: loops until the MAIN shell kills it right after the suite's
-   ## wait returns. No kill -0 liveness probe (a zombie reads alive) -- the suite pid is
-   ## reaped only by that wait, and a stray heartbeat racing suite-exit is harmless.
+   ## A heartbeat emits progress every hb_every seconds so a slow CAPTURED suite is
+   ## distinguishable from a wedged one and emit()'s --progress file keeps growing (a
+   ## durable-run stall detector reads that growth). Design notes, each closing a real
+   ## hazard rather than an abstraction:
+   ##   - The suite runs in the FOREGROUND. Backgrounding it changed the signal
+   ##     semantics: Ctrl-C would then interrupt the orchestrator's `wait` and kill it
+   ##     while the async suite (SIGINT-ignored) kept running, orphaning a possibly
+   ##     privileged/destructive suite with no verdict. Foreground keeps SIGINT on the
+   ##     suite's process group; the orchestrator records the 130 and moves on.
+   ##   - The heartbeat runs in the BACKGROUND and its per-interval wait is `read -t`
+   ##     on a FIFO -- a builtin, so there is no `sleep` child to orphan and hold the
+   ##     caller's stdout open for an interval after the run.
+   ##   - STOP is the main shell closing the FIFO write end: `read` then gets EOF and
+   ##     the loop exits PROMPTLY (a fast suite pays no latency), needing no `kill`
+   ##     (hence no reaped-pid SIGTERM to a reused pid). If the orchestrator is itself
+   ##     signalled dead -- even SIGKILL/OOM -- the write end closes with the process,
+   ##     so the heartbeat reads EOF and exits too: no immortal loop grows --progress.
+   ##   - Both FIFO ends are opened HERE, before the subshell forks, so the heartbeat
+   ##     inherits an already-open read end and never opens the FIFO itself -- no
+   ##     open-for-read-blocks-until-a-writer race.
+   local hb_fifo="${suite_log}.hb-stop"
+   safe-rm --force -- "${hb_fifo}" || true  ## safe-rm may be absent on a CI runner; the fifo is in our own mktemp log dir
+   mkfifo --mode=600 -- "${hb_fifo}"
+   exec {hb_wfd}<>"${hb_fifo}"
+   exec {hb_rfd}<"${hb_fifo}"
    (
+      exec {hb_wfd}>&-                 ## only the main shell holds the write end
       while :; do
-         sleep "${hb_every}"
-         hb_lines="$( wc -l < "${suite_log}" 2>/dev/null || printf '0' )"
-         emit "$( printf '%-38s %-12s ...running %4ds, %s log line(s)' "${suite}" "[${category}]" "$(( SECONDS - suite_t0 ))" "${hb_lines//[[:space:]]/}" )"
+         rc_read=0
+         read -t "${hb_every}" -u "${hb_rfd}" -r _ || rc_read="$?"
+         ## 0 (a byte) or <=128 (EOF from the closed write end / dead orchestrator) ->
+         ## stop; >128 (read -t timeout) -> emit a heartbeat and keep waiting.
+         if [ "${rc_read}" -le 128 ]; then
+            break
+         fi
+         hb_lines="$( wc -l 2>/dev/null < "${suite_log}" || printf '0' )"
+         emit "$( printf '%-38s %-12s ...running %4ds, %s log line(s)' "${suite}" "[${category}]" "$(( SECONDS - suite_t0 ))" "${hb_lines//[[:space:]]/}" )" || true
       done
    ) &
    local hb_pid="$!"
-   wait "${suite_pid}" || rc=$?
-   kill "${hb_pid}" 2>/dev/null || true
+   exec {hb_rfd}>&-                     ## the subshell holds its own inherited read end
+   ## --kill-after: a suite that blocks SIGTERM would otherwise never yield the 124
+   ## TIMEOUT verdict and the whole run would wedge with no verdict at all. --unset
+   ## first so an ambient DIST_AI_SKIP_AUTHORIZED from the parent environment cannot
+   ## authorize a skip; only our own wire_env (set above per skip_is_fatal) may.
+   timeout --kill-after=30s "${tmo}" env --unset=DIST_AI_SKIP_AUTHORIZED "${wire_env[@]}" "${entry}" "${wire_args[@]}" \
+      >"${suite_log}" 2>&1 || rc=$?  ## style-ok: lpe-symlink-follow -- test orchestrator run by the operator; writes its own progress/scratch files; no non-root trigger
+   exec {hb_wfd}>&-                     ## close write end -> heartbeat reads EOF -> exits
    wait "${hb_pid}" 2>/dev/null || true
+   safe-rm --force -- "${hb_fifo}" || true  ## safe-rm may be absent on a CI runner; the fifo is in our own mktemp log dir
    local suite_elapsed=$(( SECONDS - suite_t0 ))
    suite_elapsed_map["${suite}"]="${suite_elapsed}"
    local verdict log_line
