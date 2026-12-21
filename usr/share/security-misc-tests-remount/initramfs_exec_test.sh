@@ -10,17 +10,23 @@
 ## into /run/initramfs and execs /run/initramfs/shutdown (the dracut 'shutdown' hooks,
 ## including ram-wipe's cold-boot RAM wipe). /run/initramfs is a plain dir in the /run
 ## tmpfs, so _run()'s noexec makes the pivot non-executable and systemd skips it with no
-## error. _run_initramfs carves /run/initramfs as its OWN exec tmpfs so the pivot runs.
+## error. _run_initramfs BINDS /run/initramfs onto itself and remounts it exec so the pivot
+## runs -- it must NOT be a fresh tmpfs: the dracut initramfs places a '.need_shutdown'
+## marker in /run/initramfs at boot, and dracut-initramfs-restore early-exits unless that
+## marker is present, so a fresh tmpfs would HIDE it and the exitrd restore (hence ram-wipe)
+## would be silently skipped -- confirmed on a real-boot e2e. The bind preserves the marker.
 ##
 ## Drives the REAL shipped remount-secure as a whole binary (SECURITY_MISC_REPO, wired by
 ## dist-ai-tests-all), stubbing id/findmnt/mount for host-safe, root-free isolation and
 ## recording the mount invocations. Asserts:
-##   - level 3 (noexec /run): an EXEC tmpfs is mounted at /run/initramfs (no noexec)
+##   - level 3 (noexec /run): /run/initramfs is bind-mounted then remounted EXEC (no noexec),
+##     and NOT a fresh tmpfs (which would hide .need_shutdown) -- the latter is the canary
+##     that FAILS on the earlier fresh-tmpfs code
 ##   - level 1 (no noexec /run): no such mount (exemption not needed)
 ##   - idempotent: a present status file skips the mount; --force re-applies it
 ##   - --check audits the exemption: a /run/initramfs under /run's noexec is a DEVIATION
 ##     (non-zero exit) -- this FAILS on pre-fix code, where the exemption does not exist.
-## The real kernel mount + exec of the pivot is covered by the image boot/e2e test.
+## The real kernel mount + exec of the pivot (wipe-ram actually runs) is the image boot/e2e.
 
 set -o errexit
 set -o nounset
@@ -119,25 +125,29 @@ run_rs() {
     bash -- "${rs_bin}" "$@" 2>&1
 }
 
-## The recorded mount line for our exec tmpfs at the initramfs target.
-initramfs_mount_line() {
-  grep -F -- "${initramfs_dir}" "${mount_log}" | grep -F -- 'tmpfs' || true
+## The recorded mount lines touching the exitrd staging dir.
+initramfs_mount_lines() {
+  grep -F -- "${initramfs_dir}" "${mount_log}" || true
 }
 
-## Level 3 (noexec /run): an EXEC tmpfs is mounted at /run/initramfs.
+## Level 3 (noexec /run): bind + remount-exec at /run/initramfs -- NOT a fresh tmpfs, which
+## would hide the boot-placed .need_shutdown marker and skip the exitrd restore (ram-wipe).
 run_rs 3 >/dev/null
-line="$(initramfs_mount_line)"
-[ -n "${line}" ] \
-  || fail "level 3: no tmpfs mounted at the initramfs target (have log: '$(cat -- "${mount_log}")')."
-assert_contains 'level 3 initramfs tmpfs type' "${line}" '--types tmpfs'
-assert_contains 'level 3 initramfs nosuid,nodev' "${line}" 'nosuid,nodev'
-## The whole point: the exitrd staging mount must be EXECUTABLE.
-assert_absent 'level 3 initramfs must be exec (no noexec)' "${line}" 'noexec'
+lines="$(initramfs_mount_lines)"
+assert_contains 'level 3 initramfs bind' "${lines}" "--bind ${initramfs_dir} ${initramfs_dir}"
+## Canary: a fresh tmpfs hides .need_shutdown -> the pivot is skipped. This FAILS on the
+## earlier fresh-tmpfs code, which a real-boot e2e proved does not run wipe-ram.
+assert_absent 'level 3 initramfs must NOT be a fresh tmpfs' "${lines}" '--types tmpfs'
+remount_line="$(printf '%s\n' "${lines}" | grep -F -- 'remount' || true)"
+[ -n "${remount_line}" ] \
+  || fail "level 3: no exec remount of the exitrd staging dir (have: '${lines}')."
+assert_contains 'level 3 initramfs remount opts' "${remount_line}" 'remount,bind,exec,nosuid,nodev'
+assert_absent 'level 3 initramfs must be exec (no noexec)' "${remount_line}" 'noexec'
 
-## Level 1 (no noexec /run): the exemption is not needed, so no tmpfs there.
+## Level 1 (no noexec /run): the exemption is not needed, so no such mount.
 run_rs 1 >/dev/null
-[ -z "$(initramfs_mount_line)" ] \
-  || fail "level 1: initramfs exec tmpfs mounted though /run is not noexec."
+[ -z "$(initramfs_mount_lines)" ] \
+  || fail "level 1: initramfs exec mount made though /run is not noexec."
 
 ## Idempotent: a present status file skips the mount on a plain re-run.
 safe-rm --recursive --force -- "${runtime_dir}"
@@ -149,8 +159,8 @@ PATH="${stub_dir}:${PATH}" HELPER_SCRIPTS_PATH=/nonexistent \
   remount_secure_runtime_dir="${runtime_dir}" \
   remount_secure_initramfs_dir="${initramfs_dir}" \
   bash -- "${rs_bin}" 3 >/dev/null 2>&1
-[ -z "$(initramfs_mount_line)" ] \
-  || fail "idempotent: status file present but initramfs tmpfs mounted again."
+[ -z "$(initramfs_mount_lines)" ] \
+  || fail "idempotent: status file present but initramfs mount made again."
 
 ## --force re-applies even with the status file present.
 mkdir --parents -- "${runtime_dir}"
@@ -161,8 +171,8 @@ PATH="${stub_dir}:${PATH}" HELPER_SCRIPTS_PATH=/nonexistent \
   remount_secure_runtime_dir="${runtime_dir}" \
   remount_secure_initramfs_dir="${initramfs_dir}" \
   bash -- "${rs_bin}" --force 3 >/dev/null 2>&1
-[ -n "$(initramfs_mount_line)" ] \
-  || fail "--force: status file present but initramfs tmpfs NOT re-mounted."
+[ -n "$(initramfs_mount_lines)" ] \
+  || fail "--force: status file present but initramfs mount NOT re-applied."
 
 ## --check audits the exemption: /run/initramfs under /run's noexec is a DEVIATION,
 ## and the audit fails closed (non-zero exit). This FAILS on pre-fix remount-secure.
