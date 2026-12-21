@@ -3282,10 +3282,15 @@ def _case_has_option_pattern(case_clause):
     option parser from a subcommand dispatch ('case "$1" in start|stop)') or a
     value switch ('case "$f" in *.txt)'), both of which an arg-parse loop is not.
     A non-literal pattern (one built from an expansion) is skipped -- not a
-    model's option-arm spelling."""
+    model's option-arm spelling. word_string (not word_lit) resolves a
+    fully-literal pattern whatever its spelling -- single-/double-quoted
+    ('--force'|"--help"), a mixed literal ('--out='*), or a multi-'Lit' glob
+    (shfmt splits '-[a-z]' into parts) -- while still declining a real expansion,
+    so a quoted option arm reads as the option it is (same resolution command_name
+    uses)."""
     for item in case_clause.get("Items") or []:
         for pattern in item.get("Patterns") or []:
-            lit = bash_ast.word_lit(pattern)
+            lit = bash_ast.word_string(pattern)
             if lit is not None and lit.startswith("-"):
                 return True
     return False
@@ -3300,7 +3305,9 @@ def _for_scans_argv(for_clause):
     loop = for_clause.get("Loop") or {}
     if loop.get("Type") != "WordIter":
         return False
-    if not any(bash_ast.word_param_names(word) & _ARGV_PARAMS
+    ## direct_only: a '$@' that only feeds a command substitution
+    ## ('for x in $(f "$@")') is NOT the loop iterating argv -- do not count it.
+    if not any(bash_ast.word_param_names(word, direct_only=True) & _ARGV_PARAMS
                for word in loop.get("Items") or []):
         return False
     return any(_case_has_option_pattern(cc)
@@ -3315,7 +3322,14 @@ def _while_drains_argv(while_clause):
     in Cond -- robust across the '[', 'test', and '(( ))' spellings (shfmt does
     not type a '[' operand as a Word, so word_param_names misses it). The 'shift'
     requirement is what the sub-agent audit showed separates a real drain parser
-    from an incidental '$#' test."""
+    from an incidental '$#' test.
+
+    An 'until' loop is NOT a drain parser here: shfmt encodes it as a WhileClause
+    with 'Until': true (not a distinct node), so it reaches this predicate -- but
+    the rule's scope note excludes 'until' by design (rare), so decline it from the
+    one place every caller shares."""
+    if while_clause.get("Until"):
+        return False
     cond = while_clause.get("Cond") or []
     if not any((pe.get("Param") or {}).get("Value") == "#"
                for pe in bash_ast.nodes_of_type(cond, "ParamExp")):
@@ -3342,6 +3356,28 @@ def _enclosing_func_key(offset, func_spans):
     return key
 
 
+def _outermost_loops(items):
+    """Drop every loop STRICTLY contained in another loop of the same scope.
+
+    ITEMS is [(start, end, node), ...]. A drain loop nested inside another drain's
+    case arm (e.g. a 'while [ "$#" -gt 0 ]' consuming variadic values until the
+    next flag) is part of the SAME single pass, not a second parser, so counting it
+    separately over-fires. The prescan-then-parser anti-pattern is always SIBLINGS,
+    which never nest, so the true positive is untouched. A node missing an End
+    offset cannot be resolved for containment, so it is kept (never silently
+    dropped)."""
+    kept = []
+    for start, end, node in items:
+        if end is not None and any(
+                other_start <= start and end <= other_end
+                and (other_start < start or end < other_end)
+                for other_start, other_end, _other in items
+                if other_end is not None):
+            continue
+        kept.append((start, end, node))
+    return kept
+
+
 def arg_parser_loops_by_scope(tree):
     """{scope_key: [loop_node, ...]} grouping every command-line argument-parse
     LOOP in TREE by its enclosing scope (a function body's start offset, or None
@@ -3359,13 +3395,20 @@ def arg_parser_loops_by_scope(tree):
     SCOPE of the check (deliberately narrow -- an AI-accident lint, NOT a bash CLI
     analyzer; do NOT grow it into one, that road is an endless review treadmill):
       - Only the two LOOP spellings above are counted. A one-shot 'case "$1" in
-        --help)' with no loop, an if/elif option ladder, an 'until' loop, and a
-        hand-rolled index loop are OUT by design -- rarer, and a bare 'case "$1"'
-        is so often a validator/dispatcher that counting it over-fires.
+        --help)' with no loop, an if/elif option ladder, an 'until' loop, an
+        implicit-"$@" 'for arg; do' (the explicit 'for arg in "$@"' IS counted),
+        and a hand-rolled index loop are OUT by design -- rarer, and a bare
+        'case "$1"' is so often a validator/dispatcher that counting it over-fires.
       - 'getopts' is NOT matched: absent from these codebases, so including it
         would only be covering a hypothetical.
       - A parser inside a function parses THAT function's '$@', a different vector,
-        so cross-scope counting is wrong by construction -- hence the per-scope map."""
+        so cross-scope counting is wrong by construction -- hence the per-scope map.
+      - A nested parser loop (a drain loop inside another drain's case arm) is NOT
+        a second parser -- it is the same single pass -- so a loop whose span is
+        contained in another loop of the same scope is dropped (see below).
+      - A function DEFINED inside a loop body is a rare shape left unhandled: its
+        own 'case'/'shift' is read as the enclosing loop's, so such a nested
+        definition can be miscounted. Accepted, not worth the complexity."""
     func_spans = []
     for decl in bash_ast.func_decls(tree):
         body = decl.get("Body") or {}
@@ -3374,17 +3417,17 @@ def arg_parser_loops_by_scope(tree):
         if start is not None and end is not None:
             func_spans.append((start, end))
     groups: dict = {}
-    for node in bash_ast.nodes_of_type(tree, "ForClause"):
-        if _for_scans_argv(node):
-            offset = (node.get("Pos") or {}).get("Offset") or 0
-            groups.setdefault(_enclosing_func_key(offset, func_spans), []).append(
-                (offset, node))
-    for node in bash_ast.nodes_of_type(tree, "WhileClause"):
-        if _while_drains_argv(node):
-            offset = (node.get("Pos") or {}).get("Offset") or 0
-            groups.setdefault(_enclosing_func_key(offset, func_spans), []).append(
-                (offset, node))
-    return {key: [node for _offset, node in sorted(items)]
+    for type_name, predicate in (("ForClause", _for_scans_argv),
+                                 ("WhileClause", _while_drains_argv)):
+        for node in bash_ast.nodes_of_type(tree, type_name):
+            if predicate(node):
+                start = (node.get("Pos") or {}).get("Offset") or 0
+                end = (node.get("End") or {}).get("Offset")
+                groups.setdefault(
+                    _enclosing_func_key(start, func_spans), []).append(
+                        (start, end, node))
+    return {key: [node for _start, _end, node
+                  in sorted(_outermost_loops(items), key=lambda e: e[0])]
             for key, items in groups.items()}
 
 

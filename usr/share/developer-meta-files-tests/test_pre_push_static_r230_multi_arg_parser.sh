@@ -100,6 +100,37 @@ else
    fail=1
 fi
 
+## --- (1b) probe/gate PARITY on a comment-trailing-backslash file ---
+## A 'shift' after a comment ending in '\' is a REAL command (bash does not
+## continue a comment). The probe must parse_normalized like the gate's
+## FileContext.tree, or it swallows the shift, the while stops looking like a
+## drain, and the probe silently under-reports where the gate flags R-230. Assert
+## both agree on the SAME file -- the actual drift bug is probe-vs-gate.
+backslash="${test_dir}/backslash.sh"
+cat <<'SUBJECT' >"${backslash}"
+#!/bin/bash
+for arg in "$@"; do
+  case "${arg}" in --force) force=1 ;; esac
+done
+while [ "$#" -gt 0 ]; do
+  case "$1" in --out) out="$2" ;; *) break ;; esac
+  true # note \
+  shift
+done
+SUBJECT
+
+bs_probe="$("${PROBE}" "${backslash}" 2>&1)" || true
+bs_gate="$("${GATE}" --check "${backslash}" 2>&1)" || true
+if grep --fixed-strings -- "backslash.sh:5: R-230" <<< "${bs_probe}" >/dev/null \
+      && grep --fixed-strings -- "FAIL R-230" <<< "${bs_gate}" >/dev/null; then
+   printf '%s\n' "PASS: probe and gate agree on the comment-backslash file"
+else
+   printf '%s\n' "FAIL: probe/gate disagree on the comment-backslash file (drift)"
+   printf '%s\n' "probe: ${bs_probe}" | tail -3
+   printf '%s\n' "gate:  ${bs_gate}" | tail -3
+   fail=1
+fi
+
 ## --- (2) the gate FLAGS the same file end to end ---
 gate_out="$("${GATE}" --check "${flagged}" 2>&1)" || true
 if grep --fixed-strings -- "FAIL R-230" <<< "${gate_out}" >/dev/null; then

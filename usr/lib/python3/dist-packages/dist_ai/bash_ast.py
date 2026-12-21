@@ -680,17 +680,38 @@ def command_tokens(call, source, value_short=frozenset(), value_long=frozenset()
         yield ("operand", word, text)
 
 
-def word_param_names(word):
+## shfmt node types that embed a COMMAND (not the word's own value): a command
+## substitution '$(...)' / backticks, and a process substitution '<(...)' / '>(...)'.
+_EMBEDDED_COMMAND_TYPES = frozenset({"CmdSubst", "ProcSubst"})
+
+
+def word_param_names(word, direct_only=False):
     """Set of parameter names expanded anywhere in WORD, including inside double
     quotes -- so 'mkdir ... "$TMPDIR/x"' reports {'TMPDIR'}. Used to tell a
-    temp-dir operand from an ordinary path without inspecting raw text."""
+    temp-dir operand from an ordinary path without inspecting raw text.
+
+    direct_only=True reports only expansions that are part of WORD's OWN value,
+    NOT ones handed to an embedded command: the walk does not descend into a
+    command/process substitution ('$(...)', backticks, '<(...)'). So
+    'for x in $(f "$@")' reports no param from the loop word, while
+    'for x in "$@"' still reports '@'. The default (False) walks every descendant,
+    as the temp-dir / taint callers need."""
     names = set()
-    for node in iter_nodes(word):
-        if node.get("Type") == "ParamExp":
-            param = node.get("Param") or {}
-            value = param.get("Value")
-            if value:
-                names.add(value)
+    stack = [word]
+    while stack:
+        current = stack.pop()
+        if isinstance(current, dict):
+            if current.get("Type") == "ParamExp":
+                value = (current.get("Param") or {}).get("Value")
+                if value:
+                    names.add(value)
+            if direct_only and current.get("Type") in _EMBEDDED_COMMAND_TYPES:
+                ## Prune the embedded command's subtree: its '$@' feeds that
+                ## command, it is not iterated by the enclosing word.
+                continue
+            stack.extend(current.values())
+        elif isinstance(current, list):
+            stack.extend(current)
     return names
 
 

@@ -41,8 +41,11 @@ from dist_ai.rules import shell  # noqa: E402
 def _finding_count(source):
     """Number of R-230 findings for SOURCE -- one per EXTRA parser (a scope with
     N arg-parse loops contributes N-1), summed over scopes. Mirrors the rule's
-    detect(), from the same shipped grouping."""
-    tree = bash_ast.parse(source)
+    detect(), from the same shipped grouping. parse_normalized (NOT raw parse) to
+    drive the IDENTICAL tree FileContext.tree gives the gate -- else a 'shift'
+    after a comment ending in '\\' (which shfmt treats as a line continuation but
+    bash does not) is swallowed only here, and the probe silently drifts."""
+    tree = bash_ast.parse_normalized(source)
     if tree is None:
         return 0
     return sum(max(0, len(loops) - 1)
@@ -51,8 +54,9 @@ def _finding_count(source):
 
 def _offender_lines(source):
     """Sorted 1-based line numbers of each EXTRA parser in SOURCE (the loops
-    detect() would flag), for the sweep's 'file:line' report."""
-    tree = bash_ast.parse(source)
+    detect() would flag), for the sweep's 'file:line' report. parse_normalized
+    (NOT raw parse), same as _finding_count, so the sweep sees the gate's tree."""
+    tree = bash_ast.parse_normalized(source)
     if tree is None:
         return []
     line_map = bash_ast.LineMap(source)
@@ -184,6 +188,90 @@ if [ "$#" -gt 0 ]; then
   done
 fi
 ''', 0)
+
+    ## --- regression canaries for the agy review fixes (each FAILS on old code) ---
+
+    ## F1: option arms spelled as SINGLE-QUOTED literals ('--force' / '--out')
+    ## must still read as option parsers, so a prescan+drain over the same argv is
+    ## one extra parser. word_lit declined every quoted pattern (count 0); the fix
+    ## resolves them via word_string.
+    _check("quoted option patterns (both parsers)", r'''#!/bin/bash
+for arg in "$@"; do
+  case "${arg}" in
+    '--force') force=1 ;;
+  esac
+done
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    '--out') out="$2"; shift ;;
+    *) break ;;
+  esac
+  shift
+done
+''', 1)
+
+    ## F3: a '$@' that only feeds a command substitution ('for x in $(f "$@")')
+    ## is NOT the loop scanning argv, so this is a SINGLE parser (the while drain),
+    ## not two. Old word_param_names walked into the CmdSubst and false-flagged it.
+    _check("argv only inside command substitution", r'''#!/bin/bash
+for item in $(filter_items "$@"); do
+  case "${item}" in --flag) f=1 ;; esac
+done
+while [ "$#" -gt 0 ]; do
+  case "$1" in --out) out="$2"; shift ;; *) break ;; esac
+  shift
+done
+''', 0)
+
+    ## F5: an inner drain loop inside a '--files)' arm consumes variadic values as
+    ## part of the SAME single pass -- one parser, not two. Old code counted the
+    ## nested while separately.
+    _check("nested variadic drain is one parser", r'''#!/bin/bash
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --files)
+      shift
+      while [ "$#" -gt 0 ]; do
+        case "$1" in
+          --) shift; break ;;
+          -*) break ;;
+          *) files+=("$1"); shift ;;
+        esac
+      done
+      ;;
+    --out) out="$2"; shift 2 ;;
+    *) break ;;
+  esac
+done
+''', 0)
+
+    ## F6: 'until' loops are OUT by design (shfmt encodes until as a WhileClause
+    ## with Until=true). Old code iterated every WhileClause and flagged them.
+    _check("until loops are out of scope", r'''#!/bin/bash
+until [ "$#" -eq 0 ]; do
+  case "$1" in --a) a=1 ;; esac
+  shift
+done
+until [ "$#" -eq 0 ]; do
+  case "$1" in --b) b=1 ;; esac
+  shift
+done
+''', 0)
+
+    ## F7: a 'shift' after a comment ending in '\' is real (bash does not continue
+    ## a comment); parse_normalized restores it so the while is a drain parser, and
+    ## the prescan+drain is one extra parser. Raw parse swallowed the shift (count
+    ## 0), the exact probe-vs-gate drift this guards.
+    _check("comment-trailing-backslash before shift", r'''#!/bin/bash
+for arg in "$@"; do
+  case "${arg}" in --force) force=1 ;; esac
+done
+while [ "$#" -gt 0 ]; do
+  case "$1" in --out) out="$2" ;; *) break ;; esac
+  true # note \
+  shift
+done
+''', 1)
 
 
 ## ----------------------------------------------------------------------------
