@@ -28,6 +28,8 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 static int failures = 0;
 static int checks = 0;
@@ -156,55 +158,129 @@ int main(void) {
       "F: high key code sets, reads back, and does not bleed to neighbors");
   }
 
-  /* Test G (hotplug stale-release drain): a key RELEASED on an existing device
+  /* Test G (stale-release drain primitive): a key RELEASED on an existing device
    * but still QUEUED (unread this wakeup -- past the 64-event cap, or on an fd
-   * that was not POLLIN) leaves its bit stale-set. Before the post-hotplug combo
-   * check, drain_pending_events() must apply that queued release and clear the
-   * bit; otherwise the stale bit ORed with a freshly seeded hotplug device
-   * completes the combo and powers the system off though the keys were never
-   * held together. Deterministic via pipe fds (no sub-poll timing). Canaries the
-   * drain: WITHOUT it the stale state satisfies the combo, WITH it it does not. */
+   * that was not POLLIN) leaves its bit stale-set, so the cross-device union in
+   * panic_combo_satisfied() can read it as still held. drain_pending_events()
+   * must apply that queued release and clear the bit. This is the primitive
+   * check_panic_combo()'s kill validation relies on (Test H drives the full
+   * decision). Deterministic via pipe fds (no sub-poll timing): WITHOUT the drain
+   * the stale state satisfies the combo, WITH it it does not. */
   {
     int pipe_stale[2];
     int pipe_empty[2];
     struct input_event rel[2];
     int fds[2];
     bool ign[2] = { false, false };
-    CHECK(pipe(pipe_stale) == 0 && pipe(pipe_empty) == 0, "G: pipes created");
-    (void)fcntl(pipe_stale[0], F_SETFL, O_NONBLOCK);
-    (void)fcntl(pipe_empty[0], F_SETFL, O_NONBLOCK);
-    memset(rel, 0, sizeof(rel));
-    rel[0].type = EV_KEY;  rel[0].code = K_CTRL;      rel[0].value = 0; /* UP */
-    rel[1].type = EV_SYN;  rel[1].code = SYN_REPORT;  rel[1].value = 0;
-    CHECK(write(pipe_stale[1], rel, sizeof(rel)) == (ssize_t)sizeof(rel),
-      "G: queued the Ctrl release");
+    int stale_rc = pipe(pipe_stale);
+    int empty_rc = pipe(pipe_empty);
+    CHECK(stale_rc == 0 && empty_rc == 0, "G: pipes created");
+    if (stale_rc == 0 && empty_rc == 0) {
+      (void)fcntl(pipe_stale[0], F_SETFL, O_NONBLOCK);
+      (void)fcntl(pipe_empty[0], F_SETFL, O_NONBLOCK);
+      memset(rel, 0, sizeof(rel));
+      rel[0].type = EV_KEY;  rel[0].code = K_CTRL;      rel[0].value = 0; /* UP */
+      rel[1].type = EV_SYN;  rel[1].code = SYN_REPORT;  rel[1].value = 0;
+      CHECK(write(pipe_stale[1], rel, sizeof(rel)) == (ssize_t)sizeof(rel),
+        "G: queued the Ctrl release");
 
-    fds[0] = pipe_stale[0]; /* existing device: Ctrl released-but-unread */
-    fds[1] = pipe_empty[0]; /* freshly hotplugged device: Alt held, no queue */
-    clear_bitmap(bm0);
-    clear_bitmap(bm1);
-    bitset_set(bm0, K_CTRL, true); /* stale: the release is still queued */
-    bitset_set(bm1, K_ALT, true);  /* fresh EVIOCGKEY seed on the new device */
+      fds[0] = pipe_stale[0]; /* existing device: Ctrl released-but-unread */
+      fds[1] = pipe_empty[0]; /* freshly hotplugged device: Alt held, no queue */
+      clear_bitmap(bm0);
+      clear_bitmap(bm1);
+      bitset_set(bm0, K_CTRL, true); /* stale: the release is still queued */
+      bitset_set(bm1, K_ALT, true);  /* fresh EVIOCGKEY seed on the new device */
 
-    event_fd_list_len = 2;
-    event_fd_list = fds;
-    event_key_state_list = bitmaps;
-    event_ignoring_dropped_list = ign;
-    panic_keygroup_list_len = 2;
-    panic_key_list = groups2;
+      event_fd_list_len = 2;
+      event_fd_list = fds;
+      event_key_state_list = bitmaps;
+      event_ignoring_dropped_list = ign;
+      panic_keygroup_list_len = 2;
+      panic_key_list = groups2;
 
-    CHECK(panic_combo_satisfied(),
-      "G: WITHOUT draining, stale Ctrl + fresh Alt falsely satisfy the combo");
-    drain_pending_events();
-    CHECK(!panic_combo_satisfied(),
-      "G: draining applies the queued Ctrl release, so the combo is NOT satisfied");
-    CHECK(!bitset_get(bm0, K_CTRL),
-      "G: the queued release cleared the stale Ctrl bit");
+      CHECK(panic_combo_satisfied(),
+        "G: WITHOUT draining, stale Ctrl + fresh Alt falsely satisfy the combo");
+      drain_pending_events();
+      CHECK(!panic_combo_satisfied(),
+        "G: draining applies the queued Ctrl release, so the combo is NOT satisfied");
+      CHECK(!bitset_get(bm0, K_CTRL),
+        "G: the queued release cleared the stale Ctrl bit");
 
-    close(pipe_stale[0]);
-    close(pipe_stale[1]);
-    close(pipe_empty[0]);
-    close(pipe_empty[1]);
+      close(pipe_stale[0]);
+      close(pipe_stale[1]);
+      close(pipe_empty[0]);
+      close(pipe_empty[1]);
+    } else {
+      /* pipe() leaves its array unspecified on failure -- close only successes. */
+      if (stale_rc == 0) { close(pipe_stale[0]); close(pipe_stale[1]); }
+      if (empty_rc == 0) { close(pipe_empty[0]); close(pipe_empty[1]); }
+    }
+  }
+
+  /* Test H (drain-validated kill wiring): check_panic_combo() must DRAIN and
+   * re-check before the irreversible power-off, so a stale "pressed" bit from a
+   * queued-unread release cannot fire a false shutdown. Forked so the debug-mode
+   * exit(0) ("would kill") is observed without ending the suite, and so a real
+   * kill_system() can never run (debug_mode exits first). Pre-fix (no
+   * drain-validate) the child exits 0 (false kill); post-fix the drain clears the
+   * stale bit, check_panic_combo() returns, and the child exits with the
+   * sentinel. Canary: RED on the pre-fix check_panic_combo. */
+  {
+    int pipe_stale[2];
+    int pipe_fresh[2];
+    struct input_event rel[2];
+    int fds[2];
+    bool ign[2] = { false, false };
+    int stale_rc = pipe(pipe_stale);
+    int fresh_rc = pipe(pipe_fresh);
+    CHECK(stale_rc == 0 && fresh_rc == 0, "H: pipes created");
+    if (stale_rc == 0 && fresh_rc == 0) {
+      pid_t pid;
+      (void)fcntl(pipe_stale[0], F_SETFL, O_NONBLOCK);
+      (void)fcntl(pipe_fresh[0], F_SETFL, O_NONBLOCK);
+      memset(rel, 0, sizeof(rel));
+      rel[0].type = EV_KEY;  rel[0].code = K_CTRL;      rel[0].value = 0; /* UP */
+      rel[1].type = EV_SYN;  rel[1].code = SYN_REPORT;  rel[1].value = 0;
+      CHECK(write(pipe_stale[1], rel, sizeof(rel)) == (ssize_t)sizeof(rel),
+        "H: queued the Ctrl release");
+
+      fds[0] = pipe_stale[0]; /* existing device: Ctrl released-but-unread */
+      fds[1] = pipe_fresh[0]; /* freshly hotplugged device: Alt held, no queue */
+      clear_bitmap(bm0);
+      clear_bitmap(bm1);
+      bitset_set(bm0, K_CTRL, true); /* stale: the release is still queued */
+      bitset_set(bm1, K_ALT, true);  /* fresh EVIOCGKEY seed on the new device */
+
+      event_fd_list_len = 2;
+      event_fd_list = fds;
+      event_key_state_list = bitmaps;
+      event_ignoring_dropped_list = ign;
+      panic_keygroup_list_len = 2;
+      panic_key_list = groups2;
+
+      pid = fork();
+      CHECK(pid >= 0, "H: fork");
+      if (pid == 0) {
+        /* debug_mode so a kill DECISION is exit(0), never a real reboot. */
+        debug_mode = true;
+        check_panic_combo();  /* pre-fix: exit(0); post-fix: drains, returns */
+        _exit(42);            /* reached only when no false kill fired */
+      }
+      if (pid > 0) {
+        int status = 0;
+        (void)waitpid(pid, &status, 0);
+        CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 42,
+          "H: check_panic_combo drains before kill -- no false shutdown on stale bit");
+      }
+
+      close(pipe_stale[0]);
+      close(pipe_stale[1]);
+      close(pipe_fresh[0]);
+      close(pipe_fresh[1]);
+    } else {
+      if (stale_rc == 0) { close(pipe_stale[0]); close(pipe_stale[1]); }
+      if (fresh_rc == 0) { close(pipe_fresh[0]); close(pipe_fresh[1]); }
+    }
   }
 
   if (failures == 0) {
