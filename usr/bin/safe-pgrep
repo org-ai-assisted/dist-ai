@@ -47,10 +47,11 @@ unset _safe_libexec
 
 usage() {
    cat -- <<'EOF'
-Usage: safe-pgrep [--name] [--full|-f] [--list-full|-a] [--count|-c] PATTERN
+Usage: safe-pgrep [--name] [--full|-f] [--ignore-case|-i] [--list-full|-a] [--count|-c] PATTERN
 
   --name             match the process NAME (pgrep --exact) instead of the full command line
   --full, -f         match the full command line (default; -f accepted for pgrep muscle-memory)
+  --ignore-case, -i  case-insensitive PATTERN match (passthrough to pgrep --ignore-case)
   --list-full, -a    print "PID <command line>" per match, like 'pgrep -a', not bare PIDs
   --count, -c        print only the number of matches (after exclusions)
   --help, -h         this help
@@ -93,6 +94,7 @@ is_own_descendant() {
 match_mode='full'
 name_flag='false'
 full_flag='false'
+ignore_case='false'
 output='pids'
 
 while [ "$#" -gt 0 ]; do
@@ -116,6 +118,13 @@ while [ "$#" -gt 0 ]; do
          ;;
       --count|-c)
          output='count'
+         shift
+         ;;
+      ## Passthrough to pgrep --ignore-case. A UUID / word match that must tolerate case (e.g.
+      ## matching a `--resume <uuid>` cmdline whose case the launcher did not fold) without
+      ## bypassing the ancestry exclusion -- the exclusion is PID-based, applied after the match.
+      -i|--ignore-case)
+         ignore_case='true'
          shift
          ;;
       --help|-h)
@@ -192,6 +201,9 @@ done
 pgrep_cmd=(pgrep --full)
 if [ "${match_mode}" = 'name' ]; then
    pgrep_cmd=(pgrep --exact)
+fi
+if [ "${ignore_case}" = 'true' ]; then
+   pgrep_cmd+=(--ignore-case)
 fi
 pgrep_out=''
 pgrep_rc=0
