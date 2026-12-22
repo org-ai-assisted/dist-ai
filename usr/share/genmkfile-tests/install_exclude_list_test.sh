@@ -218,6 +218,36 @@ check_eq 'excluded /etc/excldir OWN dir mode untouched (dir node, not just its s
 check_eq 'non-excluded etc/othercfg still installed alongside the excluded dir' 'shipped-etc-config' \
    "$(content_of "${dest_dir}/etc/othercfg")"
 
+## --- a case-folded ambient shell must NOT make the matcher case-INSENSITIVE -----
+## rsync is case-SENSITIVE, so the mode-fix loop (which reuses genmkfile_install_path_excluded)
+## must be too: a pattern '/etc/OTHERCFG' must NOT match a shipped '/etc/othercfg'. bash 'case'
+## folds case for a QUOTED pattern under 'shopt -s nocasematch', so a build whose environment
+## carries BASHOPTS=nocasematch would -- absent an explicit guard in the matcher -- treat
+## /etc/othercfg as excluded and SKIP its chmod, leaving the pre-existing mode instead of fixing
+## it, and uninstall would orphan it: the exact rsync divergence the matcher exists to prevent.
+## rsync itself stays case-sensitive (its --exclude uses the pattern verbatim), so the content
+## lands either way; the regression shows ONLY in the mode. Canary: pre-guard genmkfile leaves
+## /etc/othercfg at 600, the guarded matcher mode-fixes it to 644.
+dest_nocase="${work_dir}/dest-nocase"
+mkdir --parents -- "${dest_nocase}/etc"
+## rsync here carries no --perms, so it leaves an EXISTING dest file's mode alone -- a 0600 seed
+## isolates whether the chmod loop ran. 5-digit clears any setgid bit inherited from a setgid TMP
+## (same idiom as the anchored-dir leg).
+printf '%s\n' 'host-othercfg' > "${dest_nocase}/etc/othercfg"
+chmod 00600 -- "${dest_nocase}/etc/othercfg"
+rc=0
+nocase_log="${work_dir}/install-dest-nocase.log"
+(
+   cd -- "${pkg_dir}" \
+   && env CI= BASHOPTS=nocasematch DESTDIR="${dest_nocase}" make_install_exclude_list='/etc/OTHERCFG' \
+         "${genmkfile_bin}" install
+) > "${nocase_log}" 2>&1 || rc=$?
+check_eq 'nocasematch build: install exits 0' '0' "${rc}"
+check_eq 'nocasematch build: /etc/othercfg content installed (rsync is case-sensitive regardless)' \
+   'shipped-etc-config' "$(content_of "${dest_nocase}/etc/othercfg")"
+check_eq 'nocasematch build: /etc/othercfg mode-fixed to 644 (matcher stayed case-sensitive, /etc/OTHERCFG != /etc/othercfg)' \
+   '644' "$(mode_of "${dest_nocase}/etc/othercfg")"
+
 ## --- unsupported patterns are REJECTED at INGESTION, before any file is copied --
 ## A glob or a bare/relative pattern cannot be matched identically to rsync by the literal
 ## per-path matcher, so the install must fail at VALIDATION -- not mid-copy, which would already
