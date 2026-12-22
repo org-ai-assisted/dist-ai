@@ -80,6 +80,9 @@ def _drive_apply_brightness(run_stub):
         try:
             window.apply_brightness()
         except SystemExit:
+            ## apply_brightness() calls sys.exit(1) after showing the error
+            ## window; the window's exec() is neutralized above, so swallow the
+            ## exit and let the caller assert on the captured text.
             pass
         finally:
             window.close()
