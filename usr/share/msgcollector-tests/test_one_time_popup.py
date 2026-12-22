@@ -116,20 +116,32 @@ def test_message_label_declares_autotext(tmp_path):
         popup.hide()
 
 
-def test_message_label_sets_autotext_source_declaration():
-    ## True canary for the explicit AutoText declaration -- the COMPLEMENT to the runtime
-    ## check above. On Qt 6.8 AutoText IS the QLabel default, so the runtime
-    ## textFormat() == AutoText assertion still passes even if the explicit setTextFormat
-    ## line is deleted; the regression (HTML callers' tags rendered literally) stays silent
-    ## until the Qt 6.14 default flips to PlainText. Qt exposes no process-level "default
-    ## QLabel textFormat" knob to force PlainText in-harness, and the label is built inside
-    ## PopupWindow.__init__ with no seam to intercept, so pin the explicit DECLARATION in the
-    ## shipped source instead: deleting it fails HERE, today, not only after the 6.14 flip.
-    ## Mirrors secure-terminal's setTextFormat source-count canary.
-    with open(_SCRIPT, encoding='utf-8') as handle:
-        source = handle.read()
-    count = source.count('message_label.setTextFormat(QtCore.Qt.TextFormat.AutoText)')
-    assert count == 1, \
-        'one-time-popup.py must keep exactly one explicit ' \
-        'message_label.setTextFormat(QtCore.Qt.TextFormat.AutoText); ' \
-        f'found {count} (Qt 6.14 PlainText flip shows HTML tags literally if dropped)'
+def test_message_label_keeps_autotext_under_plaintext_default(monkeypatch, tmp_path):
+    ## True canary for the explicit AutoText declaration, COMPLEMENT to the runtime check
+    ## above. On Qt 6.8 AutoText IS the QLabel default, so that assertion still passes even
+    ## if the explicit setTextFormat line is deleted; the regression (HTML callers' tags
+    ## rendered literally) stays silent until the Qt 6.14 default flips to PlainText. Here we
+    ## SIMULATE that flip: monkeypatch the QLabel the module constructs to a subclass whose
+    ## __init__ defaults to PlainText, so the ONLY thing that can leave message_label at
+    ## AutoText is the production's explicit setTextFormat(AutoText). Drop/comment/dead-code
+    ## that call and message_label stays PlainText -> this FAILS today, on Qt 6.8. Robust to
+    ## comments, docstrings, and multi-line wrapping (unlike a source-text scan).
+    module = _load_module()
+
+    class _PlainDefaultLabel(QtWidgets.QLabel):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.setTextFormat(QtCore.Qt.TextFormat.PlainText)
+
+    ## PopupWindow.__init__ builds the label via module-qualified QtWidgets.QLabel(...), so
+    ## patching the QLabel on the module's QtWidgets intercepts that construction.
+    monkeypatch.setattr(module.QtWidgets, 'QLabel', _PlainDefaultLabel)
+    popup = module.PopupWindow(tmp_path / 'status', 'title',
+                               '<p>formatted<br /><b>bold</b></p>')
+    try:
+        assert popup.message_label.textFormat() == QtCore.Qt.TextFormat.AutoText, \
+            'message QLabel lost its explicit AutoText; under a PlainText default ' \
+            '(the Qt 6.14 flip) HTML callers would render tags literally'
+    finally:
+        ## hide(), never close(): closeEvent treats a close as OK and calls sys.exit().
+        popup.hide()

@@ -126,13 +126,17 @@ fi
 b_out_flags_unprotected() {
   grep --quiet --extended-regexp -- '^FAIL: .*\(machine-id unprotected\)$'
 }
-## Canary: the matcher must REJECT a non-verdict line carrying the marker substring (once
-## with no 'FAIL: ' prefix, once with the marker NOT at end-of-line) and ACCEPT the real
-## column-0 verdict. Each hostile line matched the pre-fix unanchored --fixed-strings grep.
-if printf '%s\n' "install-privleap-escape-meta cleanup: safe-rm: cannot remove '${TMP}/x-machine-id unprotected-y/b.out'" | b_out_flags_unprotected; then
-  fail "canary: 3b matcher accepted a non-verdict line (no FAIL: prefix) carrying the marker substring -- unanchored regression"
+## Canary: the matcher must REJECT a line that ENDS with the marker but whose 'FAIL: ' is
+## NOT at column 0 (isolates the '^FAIL: ' anchor -- catches dropping '^' AND dropping the
+## 'FAIL: ' prefix), REJECT a column-0 'FAIL: ' line with the marker NOT at end-of-line
+## (isolates the '$' anchor), and ACCEPT the real column-0 verdict. Inputs are FIXED literal
+## regex fixtures (no ${TMP}/path interpolation), so a newline-bearing TMP cannot split them
+## and spuriously trip the canary. The first two each matched the pre-fix unanchored
+## --fixed-strings grep.
+if printf '%s\n' "install-privleap-escape-meta cleanup: FAIL: foo (machine-id unprotected)" | b_out_flags_unprotected; then
+  fail "canary: 3b matcher accepted a line ending in the marker whose FAIL: is not at column 0 -- missing the ^FAIL: anchor"
 fi
-if printf '%s\n' "FAIL: cleanup of '${TMP}/mid-line (machine-id unprotected)/b.out' failed, continuing" | b_out_flags_unprotected; then
+if printf '%s\n' "FAIL: cleanup of the (machine-id unprotected) spool failed, continuing" | b_out_flags_unprotected; then
   fail "canary: 3b matcher accepted a FAIL line with the marker NOT at end-of-line -- missing the \$ anchor"
 fi
 if ! printf '%s\n' "FAIL: 1/3 install leg(s) did not pass exactly [/etc/machine-id /var/lib/dbus/machine-id] (machine-id unprotected)" | b_out_flags_unprotected; then
