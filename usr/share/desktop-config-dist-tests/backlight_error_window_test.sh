@@ -45,11 +45,13 @@ origin_checker="${script_dir}/../dist-ai-tests-common/check-module-origin.py"
 
 python_path=""
 if [ -n "${DESKTOP_CONFIG_DIST_REPO}" ]; then
+   assert_pythonpath_safe DESKTOP_CONFIG_DIST_REPO "${DESKTOP_CONFIG_DIST_REPO}"
    python_path="${DESKTOP_CONFIG_DIST_REPO%/}/usr/lib/python3/dist-packages"
 fi
 
 helper_scripts_root="${HELPER_SCRIPTS_REPO:-${HELPER_SCRIPTS_PATH}}"
 if [ -n "${helper_scripts_root}" ]; then
+   assert_pythonpath_safe HELPER_SCRIPTS_REPO "${helper_scripts_root}"
    ## Append helper-scripts AFTER the subject so it cannot shadow the subject.
    python_path="${python_path:+${python_path}:}${helper_scripts_root%/}/usr/lib/python3/dist-packages"
 fi

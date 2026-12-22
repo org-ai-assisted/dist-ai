@@ -48,6 +48,7 @@ origin_checker="${script_dir}/../share/dist-ai-tests-common/check-module-origin.
 python_path=""
 rd_root="${REPOSITORY_DIST_REPO:-}"
 if [ -n "${rd_root}" ]; then
+   assert_pythonpath_safe REPOSITORY_DIST_REPO "${rd_root}"
    ## Keep rd_root verbatim (a '/' must not collapse to '' and lose the origin
    ## check); strip the trailing slash only inline.
    python_path="${rd_root%/}/usr/lib/python3/dist-packages"
@@ -62,6 +63,7 @@ elif [ -n "${HELPER_SCRIPTS_PATH:-}" ]; then
    helper_scripts_root="${HELPER_SCRIPTS_PATH}"
 fi
 if [ -n "${helper_scripts_root}" ]; then
+   assert_pythonpath_safe HELPER_SCRIPTS_REPO "${helper_scripts_root}"
    ## Append helper-scripts AFTER the subject so it cannot shadow the subject
    ## (keep the root verbatim; strip the trailing slash only inline).
    python_path="${python_path:+${python_path}:}${helper_scripts_root%/}/usr/lib/python3/dist-packages"

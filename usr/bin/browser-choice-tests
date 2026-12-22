@@ -60,6 +60,7 @@ cleanup() {
 python_path=""
 bc_root="${BROWSER_CHOICE_REPO:-}"
 if [ -n "${bc_root}" ]; then
+   assert_pythonpath_safe BROWSER_CHOICE_REPO "${bc_root}"
    ## Keep bc_root verbatim (a '/' must not collapse to '' and lose the origin
    ## check); strip the trailing slash only inline where a path is built.
    ## build-ui.sh is a real prerequisite (it materializes the pyuic6 *_ui.py); a

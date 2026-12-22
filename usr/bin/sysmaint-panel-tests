@@ -56,6 +56,7 @@ cleanup() {
 python_path=""
 sp_root="${SYSMAINT_PANEL_REPO:-}"
 if [ -n "${sp_root}" ]; then
+   assert_pythonpath_safe SYSMAINT_PANEL_REPO "${sp_root}"
    ## Keep sp_root verbatim (a '/' must not collapse to '' and lose the origin
    ## check); strip the trailing slash only inline.
    ## build-ui.sh is a real prerequisite (it materializes the pyuic6 *_ui.py); a
@@ -74,6 +75,7 @@ elif [ -n "${HELPER_SCRIPTS_PATH:-}" ]; then
    helper_scripts_root="${HELPER_SCRIPTS_PATH}"
 fi
 if [ -n "${helper_scripts_root}" ]; then
+   assert_pythonpath_safe HELPER_SCRIPTS_REPO "${helper_scripts_root}"
    ## Append helper-scripts AFTER the subject so it cannot shadow the subject
    ## (keep the root verbatim; strip the trailing slash only inline).
    python_path="${python_path:+${python_path}:}${helper_scripts_root%/}/usr/lib/python3/dist-packages"
