@@ -159,6 +159,14 @@ genmkfile_require_bin() {
 genmkfile_invoke() {
    local -a _gmf_env=()
    while [ "$#" -gt 0 ] && [ "$1" != '--' ]; do
+      ## Every pre-'--' token MUST be a NAME=VALUE assignment: a bare word becomes
+      ## env's command, and a '-'-leading token becomes an env OPTION -- either way
+      ## genmkfile is silently bypassed, the very wrong-program failure this exists to
+      ## stop. Reject loud instead of running the wrong thing.
+      if [[ "$1" != [A-Za-z_]*=* ]]; then
+         printf '%s\n' "FATAL: genmkfile_invoke: '$1' is not a NAME=VALUE assignment (genmkfile args go after --)." >&2
+         exit 1
+      fi
       _gmf_env+=( "$1" )
       shift
    done
@@ -167,5 +175,8 @@ genmkfile_invoke() {
       exit 1
    fi
    shift
-   env "${_gmf_env[@]}" sh -c 'exec "$@"' _ "${genmkfile_bin_path}" "$@"
+   ## Absolute /bin/sh: a caller-set PATH (e.g. cowbuilder_argv's stub dir) must not
+   ## pick which 'sh' the trampoline runs, nor be able to make env fail to find it --
+   ## the pre-'env' native-prefix form ran the binary by absolute path, PATH-independent.
+   env "${_gmf_env[@]}" /bin/sh -c 'exec "$@"' _ "${genmkfile_bin_path}" "$@"
 }

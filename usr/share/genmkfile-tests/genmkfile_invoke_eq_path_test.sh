@@ -37,7 +37,8 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
-[ -v TMP ] || TMP=/tmp
+## An exported-but-EMPTY TMP must not resolve to '/' (mktemp would land under /).
+[ -n "${TMP:-}" ] || TMP=/tmp
 
 ## Shared genmkfile binary discovery + checkout capability gate + genmkfile_invoke.
 _common_dir="$(dirname -- "$(readlink --canonicalize -- "${BASH_SOURCE[0]}")")/../dist-ai-tests-common"
@@ -49,7 +50,23 @@ genmkfile_require_bin
 real_bin="${genmkfile_bin_path}"
 printf '%s\n' "INFO: genmkfile under test: ${real_bin}"
 
+## genmkfile finds its library by walking two dirs up from the binary's OWN location
+## (BASH_SOURCE, symlink NOT dereferenced) and probing ./usr/share/genmkfile etc. The
+## fixture binary below is a symlink in a temp tree, so that auto-detect would miss the
+## selected checkout and fall back to whatever /usr/share/genmkfile happens to be
+## installed (or fail on a host without it). Pin GENMKFILE_PATH to the SELECTED binary's
+## own share dir -- the same '<bin>/../../share/genmkfile' the locate helper derives --
+## so the fixture runs the checkout under test on any host, no install dependency.
+genmkfile_share="$(dirname -- "$(dirname -- "${real_bin}")")/share/genmkfile"
+if [ ! -r "${genmkfile_share}/make-helper.bsh" ]; then
+   printf '%s\n' "FATAL: cannot locate the share dir of '${real_bin}' at '${genmkfile_share}'." >&2
+   exit 1
+fi
+
 work_dir="$(mktemp --directory -- "${TMP}/genmkfile-invoke-eq.XXXXXX")"
+## Absolute, so a relative TMP cannot leave work_dir (hence eq_bin) relative -- the
+## positive checks 'cd' into work_dir before exec'ing eq_bin.
+work_dir="$(readlink --canonicalize -- "${work_dir}")"
 checks=0
 failures=0
 
@@ -89,50 +106,62 @@ canary_out="$( cd -- "${work_dir}" && env FOO=bar "${eq_bin}" install 2>&1 )" ||
 if [ "${canary_rc}" -ne 0 ] && grep --quiet --ignore-case 'missing file operand' <<< "${canary_out}"; then
    pass "canary: naive 'env NAME=VAL \"\${bin}\"' misparses a '='-path -> coreutils 'install' (rc=${canary_rc})"
 else
-   fail "canary: naive env form did NOT misparse as expected (rc=${canary_rc}); fixture no longer reproduces the bug, positive checks would be vacuous: $(printf '%s' "${canary_out}" | tail -2)"
+   fail "canary: naive env form did NOT misparse as expected (rc=${canary_rc}); fixture no longer reproduces the bug, positive checks would be vacuous: $(tail -2 <<< "${canary_out}")"
 fi
 
 ## --- A2. POSITIVE: genmkfile_invoke runs the REAL genmkfile under the '='-path ---
 ## Point the binary the helper reads at the '='-bearing path, then invoke via the helper.
-## 'Show this help.' is emitted only by genmkfile's own help target -- coreutils 'install'
-## (or a mis-run 'help' command) never prints it.
+## GENMKFILE_PATH pins the SELECTED checkout's library (the fixture symlink defeats
+## genmkfile's own auto-detect). 'Show this help.' is emitted only by genmkfile's own
+## help target -- coreutils 'install' (or a mis-run 'help' command) never prints it.
 genmkfile_bin_path="${eq_bin}"
 
-## No env assignments (exercises the empty-assignment path).
+## No caller env assignments beyond the pinned GENMKFILE_PATH (exercises a single-item
+## assignment list, and that the global-read path works under a '='-binary).
 noenv_rc=0
-noenv_out="$( cd -- "${work_dir}" && genmkfile_invoke -- help 2>&1 )" || noenv_rc=$?
+noenv_out="$( cd -- "${work_dir}" && genmkfile_invoke GENMKFILE_PATH="${genmkfile_share}" -- help 2>&1 )" || noenv_rc=$?
 if [ "${noenv_rc}" -eq 0 ] && grep --quiet --fixed-strings 'Show this help.' <<< "${noenv_out}"; then
-   pass "genmkfile_invoke (no env) runs the real genmkfile under a '='-path"
+   pass "genmkfile_invoke runs the real genmkfile under a '='-path"
 else
-   fail "genmkfile_invoke (no env) did not run genmkfile under a '='-path (rc=${noenv_rc}): $(printf '%s' "${noenv_out}" | tail -2)"
+   fail "genmkfile_invoke did not run genmkfile under a '='-path (rc=${noenv_rc}): $(tail -2 <<< "${noenv_out}")"
 fi
 
-## With an env assignment (exercises the assignment-passing path).
+## With an extra caller env assignment (exercises a multi-item assignment list).
 env_rc=0
-env_out="$( cd -- "${work_dir}" && genmkfile_invoke FOO=bar -- help 2>&1 )" || env_rc=$?
+env_out="$( cd -- "${work_dir}" && genmkfile_invoke GENMKFILE_PATH="${genmkfile_share}" FOO=bar -- help 2>&1 )" || env_rc=$?
 if [ "${env_rc}" -eq 0 ] && grep --quiet --fixed-strings 'Show this help.' <<< "${env_out}"; then
-   pass "genmkfile_invoke (with env assignment) runs the real genmkfile under a '='-path"
+   pass "genmkfile_invoke runs the real genmkfile under a '='-path with extra env assignments"
 else
-   fail "genmkfile_invoke (with env assignment) did not run genmkfile under a '='-path (rc=${env_rc}): $(printf '%s' "${env_out}" | tail -2)"
+   fail "genmkfile_invoke (with extra env) did not run genmkfile under a '='-path (rc=${env_rc}): $(tail -2 <<< "${env_out}")"
+fi
+
+## --- A3. mis-use is rejected loud, not silently run as the wrong program ------
+## A pre-'--' token that is not a NAME=VALUE assignment must FATAL, not become env's
+## command (the exact silent-wrong-program class the helper exists to prevent).
+misuse_rc=0
+misuse_out="$( cd -- "${work_dir}" && genmkfile_invoke GENMKFILE_PATH="${genmkfile_share}" notanassignment -- help 2>&1 )" || misuse_rc=$?
+if [ "${misuse_rc}" -ne 0 ] && grep --quiet --fixed-strings 'not a NAME=VALUE assignment' <<< "${misuse_out}"; then
+   pass "genmkfile_invoke rejects a non-assignment pre-'--' token loudly (rc=${misuse_rc})"
+else
+   fail "genmkfile_invoke did not reject a bogus pre-'--' token (rc=${misuse_rc}): $(tail -2 <<< "${misuse_out}")"
 fi
 
 ## --- B. SOURCE guard: no sibling suite reintroduces the misparse-prone shape ---
 ## Flags any line in a sibling *_test.sh where 'env ...' references the genmkfile bin
-## variable -- the only reason to put that variable on an 'env' line is the launcher
-## form that misparses. Use genmkfile_invoke instead (or, when wrapping with e.g.
-## 'timeout', keep the bin OUT of env's command slot). Scope (honest): a single-line
-## match, excluding comments; this suite itself is skipped -- it holds the canary's
-## deliberate naive form and this very pattern text.
+## variable (braced or unbraced) -- the only reason to put that variable on an 'env'
+## line is the launcher form that misparses. Use genmkfile_invoke instead (or, when
+## wrapping with e.g. 'timeout', keep the bin OUT of env's command slot). Scope (honest):
+## a single-line match, excluding '#' comments; this suite is skipped by CANONICAL path
+## (it holds the canary's deliberate naive form and this very pattern text). grep -H
+## carries the filename (no sed over an untrusted path, no silent empty-on-error pass).
 tests_dir="$(dirname -- "$(readlink --canonicalize -- "${BASH_SOURCE[0]}")")"
-self_base="$(basename -- "${BASH_SOURCE[0]}")"
+self_real="$(readlink --canonicalize -- "${BASH_SOURCE[0]}")"
 forbidden=""
 for f in "${tests_dir}"/*_test.sh; do
-   [ "$(basename -- "${f}")" = "${self_base}" ] && continue
-   while IFS= read -r line; do
-      forbidden+="${line}"$'\n'
-   done < <(grep -nE '(^|[^[:alnum:]_])env[[:space:]].*\$\{genmkfile_bin(_path)?[:}]' "${f}" \
-               | grep -vE '^[0-9]+:[[:space:]]*##' \
-               | sed "s|^|${f}:|")
+   [ "$(readlink --canonicalize -- "${f}")" = "${self_real}" ] && continue
+   match="$(grep -HnE '(^|[^[:alnum:]_])env[[:space:]].*\$\{?genmkfile_bin(_path)?([^[:alnum:]_]|$)' "${f}" \
+               | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' || true)"
+   [ -n "${match}" ] && forbidden+="${match}"$'\n'
 done
 if [ -z "${forbidden}" ]; then
    pass "no sibling suite hand-rolls 'env ... \"\${genmkfile_bin}\"' (the misparse-prone shape)"
