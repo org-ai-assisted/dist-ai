@@ -1,0 +1,156 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## msgcollector_shared's folder_init(), exercised the way msgcollector / the
+## dispatcher invoke it: sourced into an errexit+nounset shell and called at
+## top level.
+##
+## THE INVARIANT: folder_init derives the spool dir deterministically from
+## ${XDG_RUNTIME_DIR:-/run/user/$(id -u)} and creates ONLY the 'msgcollector'
+## subdir, and ONLY when the runtime BASE already exists. It must NEVER create
+## the base itself: the base is created mode 0700 by the system (pam_systemd), so
+## creating it here would both violate the XDG spec and, for root without a logind
+## session, leave a world-readable 0755 /run/user/0 whose spool files cross the
+## UID DAC boundary. A guard-less 'mkdir --parents' (no 'test -d base') regressed
+## exactly this: it created the base, and aborted a spool-LESS caller (--onlyecho,
+## msgdispatcher_run_check) under errexit when the base was not creatable.
+##
+## No root, no network.
+
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+[ -v TMP ] || TMP=/tmp
+[ -v MSGCOLLECTOR_REPO ] || MSGCOLLECTOR_REPO=""
+
+if [ -n "${MSGCOLLECTOR_REPO}" ]; then
+   shared_file="${MSGCOLLECTOR_REPO}/usr/libexec/msgcollector/msgcollector_shared"
+else
+   shared_file='/usr/libexec/msgcollector/msgcollector_shared'
+fi
+
+if [ ! -r "${shared_file}" ]; then
+   printf '%s\n' "FATAL: msgcollector_shared not found at '${shared_file}'" >&2
+   printf '%s\n' "set MSGCOLLECTOR_REPO to a msgcollector checkout, or install the package" >&2
+   exit 1
+fi
+
+## folder_init itself needs no helper-scripts function, but sourcing
+## msgcollector_shared sources light_sleep.bsh + strings.bsh; require them (the
+## same assumption every sibling suite makes) so the source does not fail.
+if [ ! -r "${HELPER_SCRIPTS_PATH:-}/usr/libexec/helper-scripts/strings.bsh" ]; then
+   printf '%s\n' "FATAL: helper-scripts not available at ${HELPER_SCRIPTS_PATH:-}/usr/libexec/helper-scripts" >&2
+   exit 1
+fi
+
+work_dir="$(mktemp --directory -- "${TMP}/msgcollector-folder-init-test.XXXXXX")"
+
+test_cleanup_handler() {
+   ## A case deliberately makes a dir mode 0555; restore write so cleanup can
+   ## remove the tree.
+   # shellcheck disable=SC2317
+   chmod --recursive u+w -- "${work_dir}" 2>/dev/null || true
+   # shellcheck disable=SC2317
+   safe-rm --recursive --force -- "${work_dir}"
+}
+trap test_cleanup_handler EXIT
+
+pass_count=0
+fail_count=0
+
+## run_caller <xdg_runtime_dir> <body>: mirror a real caller -- the R-010 preamble
+## (errexit+nounset, as msgcollector sets), the source, then the body. Sourcing
+## WITHOUT errexit/nounset would pass no matter what folder_init does, so the shape
+## is what makes an abort-on-failure regression detectable.
+# shellcheck disable=SC2016
+run_caller() {
+   local xdg body caller output
+   xdg="$1"
+   body="$2"
+   caller="${work_dir}/caller"
+   {
+      printf '%s\n' '#!/bin/bash'
+      printf '%s\n' 'set -o errexit' 'set -o nounset' 'set -o pipefail' \
+         'set -o errtrace' 'shopt -s inherit_errexit'
+      printf '%s\n' "export XDG_RUNTIME_DIR=${xdg}"
+      printf '%s\n' "source ${shared_file}"
+      printf '%s\n' "${body}"
+   } >"${caller}"
+   output="$(timeout --kill-after=20 20 bash "${caller}" 2>&1)" || true
+   printf '%s' "${output}"
+}
+
+## check <description> <xdg> <must-contain> <must-NOT-contain|''> <body>
+check() {
+   local description xdg must_contain must_not body output verdict
+   description="$1"
+   xdg="$2"
+   must_contain="$3"
+   must_not="$4"
+   body="$5"
+   output="$(run_caller "${xdg}" "${body}")"
+   verdict=PASS
+   if [ -n "${must_contain}" ] \
+      && ! printf '%s\n' "${output}" | grep --fixed-strings -- "${must_contain}" >/dev/null; then
+      verdict=FAIL
+      printf '%s\n' "FAIL: ${description}: expected '${must_contain}'"
+   elif [ -n "${must_not}" ] \
+      && printf '%s\n' "${output}" | grep --fixed-strings -- "${must_not}" >/dev/null; then
+      verdict=FAIL
+      printf '%s\n' "FAIL: ${description}: must NOT contain '${must_not}'"
+   fi
+   if [ "${verdict}" = PASS ]; then
+      pass_count=$(( pass_count + 1 ))
+      printf '%s\n' "PASS: ${description}"
+   else
+      fail_count=$(( fail_count + 1 ))
+      printf '%s\n' "  output: $(printf '%s' "${output}" | tr '\n' '|' | head -c 200)"
+   fi
+}
+
+## A missing base whose PARENT is writable: folder_init must NOT create the base
+## (the guard-less mkdir --parents DID -- the 0755 /run/user/0 security class), and
+## must set run_dir to the derived path. 'base-created' means the regression is back.
+base_a="${work_dir}/absent-a"
+# shellcheck disable=SC2016  # literal shell snippet; expands inside the generated caller
+check 'missing base (writable parent) is NOT created' "${base_a}" \
+   "run_dir=${base_a}/msgcollector" 'base-created' \
+   'folder_init
+if test -d "${XDG_RUNTIME_DIR}"; then printf "%s\n" "base-created"; else printf "%s\n" "base-absent"; fi
+printf "run_dir=%s\n" "${msgcollector_run_dir}"'
+
+## A missing base whose PARENT is NON-writable (0555): a spool-LESS caller must
+## still survive -- folder_init must not abort under errexit. The guard-less mkdir
+## --parents aborted here (EACCES). 'SURVIVED' after the call proves no abort.
+ro_b="${work_dir}/ro-b"
+install -d -m 0555 -- "${ro_b}"
+# shellcheck disable=SC2016  # literal shell snippet; expands inside the generated caller
+check 'missing base (non-writable parent) does not abort the caller' "${ro_b}/missing" \
+   'SURVIVED' 'base-created' \
+   'folder_init
+if test -d "${XDG_RUNTIME_DIR}"; then printf "%s\n" "base-created"; fi
+printf "%s\n" "SURVIVED"'
+
+## An existing base: the 'msgcollector' subdir IS created (the primary path every
+## supported environment takes -- logind /run/user/UID, or a consumer-exported
+## XDG_RUNTIME_DIR that already exists).
+base_c="${work_dir}/present-c"
+mkdir --parents -- "${base_c}"
+# shellcheck disable=SC2016  # literal shell snippet; expands inside the generated caller
+check 'existing base gets the msgcollector subdir created' "${base_c}" \
+   'subdir-created' '' \
+   'folder_init
+if test -d "${msgcollector_run_dir}"; then printf "%s\n" "subdir-created"; fi'
+
+printf '%s\n' ""
+printf '%s\n' "${pass_count} pass, ${fail_count} fail"
+[ "${fail_count}" -eq 0 ]
