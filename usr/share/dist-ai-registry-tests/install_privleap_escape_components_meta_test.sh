@@ -84,15 +84,30 @@ EOF
 chmod +x -- "${fake_a}/ci/install-privleap-escape-components.sh"
 
 a_rc=0
-DIST_AI_REPO="${fake_a}" TMP="${work_dir}" bash -- "${inner_test}" >"${work_dir}/a.out" 2>&1 || a_rc=$?
-## The result-summary line prints ONLY if the inner test reached its result section (did not
-## hard-abort mid-suite). Match it ANCHORED to the whole line ('<name>: N fail') -- an unanchored
-## substring grep would also match the subject path echoed in a redirect/abort error message (a
-## crafted TMP could embed the name), or an 'all checks passed' / FATAL line, and false-pass. Its
-## exit code is expected nonzero (the no-op subject fails the install checks); the signal is that
-## the suite RAN TO ITS END rather than aborting on the exclude_log read.
-if ! grep --quiet --extended-regexp -- '^install-privleap-escape-components-test: [0-9]+ fail$' "${work_dir}/a.out"; then
-  fail "3a: inner test did not reach its result summary against a zero-install subject (hard-aborted on the exclude_log read instead of reporting); inner rc=${a_rc}"
+DIST_AI_REPO="${fake_a}" TMP="${work_dir}" bash -- "${inner_test}" >"${work_dir}/a.out" 2>"${work_dir}/a.err" || a_rc=$?
+## 3a: against a zero-install subject the inner test must RUN TO ITS END and report the failed
+## install checks, NOT errexit-abort on the unguarded exclude_log read. The inner test prints its
+## failure summary ('<name>: N fail') to stderr as its LAST act before exit 1 (subject test
+## line 341-342), so the LAST stderr line IS that summary on a clean end; a hard-abort's last
+## stderr line is instead bash's 'No such file or directory' diagnostic. Checking only the LAST
+## line, EXACTLY, with N>=1 and a nonzero exit, rejects every false pass at once: an
+## 'all checks passed' / '0 fail' inner (exit 0, or N=0), AND a crafted inner-test path forged
+## into bash's abort diagnostic (that line is mid-message, never last).
+a_last="$(tail -n 1 -- "${work_dir}/a.err")"
+## Whole-line glob (anchored both ends): the name prefix, a leading 1-9 (rejects '0 fail' = all
+## passed), then ' fail' at the very end. bash's abort diagnostic always ends '... No such file
+## or directory', so a hard-abort's last line -- and any crafted path forged into it -- cannot
+## match; only a genuine failure summary does.
+case "${a_last}" in
+  'install-privleap-escape-components-test: '[1-9]*' fail')
+    a_reached=1
+    ;;
+  *)
+    a_reached=0
+    ;;
+esac
+if [ "${a_rc}" -eq 0 ] || [ "${a_reached}" -ne 1 ]; then
+  fail "3a: inner test did not end at its failure summary against a zero-install subject (hard-aborted on the unguarded exclude_log read, or falsely reported success); inner rc=${a_rc}, last stderr line: $(printf '%q' "${a_last}")"
 fi
 
 ## ---- 3b: a leg with a newline-only exclude list must FAIL, not false-green ---
