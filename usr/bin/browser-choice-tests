@@ -28,15 +28,21 @@ export LC_ALL=C
 ## dm-check-unicode flag the cruft).
 export PYTHONDONTWRITEBYTECODE=1
 ## Match the origin checker's path hygiene and close CWD / user-site shadowing of
-## the checkout: no implicit CWD on sys.path (PYTHONSAFEPATH), no user site (-s on
-## pytest), so pytest imports from PYTHONPATH exactly as check-module-origin.py did.
+## the checkout: no implicit CWD on sys.path (PYTHONSAFEPATH), so pytest imports
+## from PYTHONPATH exactly as check-module-origin.py did. PYTHONNOUSERSITE closes
+## user-site for EVERY python this runs -- not only pytest (-s), but the pyuic6
+## child (/usr/bin/pyuic6 execs 'python3 -m PyQt6.uic.pyuic' WITHOUT -s), so a
+## user-site usercustomize.py / PyQt6.uic shadow cannot run during the build-ui step.
 export PYTHONSAFEPATH=1
+export PYTHONNOUSERSITE=1
 export QT_QPA_PLATFORM=offscreen
 
 script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
 
+pythonpath_lib="${script_dir}/../share/dist-ai-tests-common/pythonpath-lib.bash"
+[ -r "${pythonpath_lib}" ] || pythonpath_lib='/usr/share/dist-ai-tests-common/pythonpath-lib.bash'
 # shellcheck source=../share/dist-ai-tests-common/pythonpath-lib.bash
-source "${script_dir}/../share/dist-ai-tests-common/pythonpath-lib.bash"
+source "${pythonpath_lib}"
 
 if [ -d "${script_dir}/../share/browser-choice-tests" ]; then
    tests_dir="${script_dir}/../share/browser-choice-tests"

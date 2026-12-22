@@ -31,8 +31,10 @@ export QT_QPA_PLATFORM=offscreen
 [ -v HELPER_SCRIPTS_PATH ] || HELPER_SCRIPTS_PATH=""
 
 script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
+pythonpath_lib="${script_dir}/../dist-ai-tests-common/pythonpath-lib.bash"
+[ -r "${pythonpath_lib}" ] || pythonpath_lib='/usr/share/dist-ai-tests-common/pythonpath-lib.bash'
 # shellcheck source=../dist-ai-tests-common/pythonpath-lib.bash
-source "${script_dir}/../dist-ai-tests-common/pythonpath-lib.bash"
+source "${pythonpath_lib}"
 checker="${script_dir}/backlight_error_window_check.py"
 
 if [ ! -r "${checker}" ]; then

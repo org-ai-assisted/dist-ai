@@ -42,8 +42,24 @@ SYSTEM_DIST_PACKAGES = os.path.realpath("/usr/lib/python3/dist-packages")
 
 
 def main():
+    ## Fail closed on misuse -- never fall through to a vacuous pass:
+    ##   - no module args: the per-module loop runs zero times and rc stays 0, so
+    ##     the gate passes having checked NOTHING (the silent fail-open this guards);
+    ##   - no args at all: sys.argv[1] would IndexError;
+    ##   - empty / relative root: os.path.join resolves it against CWD, binding the
+    ##     check to wherever the suite runs instead of the checkout.
+    if len(sys.argv) < 3:
+        sys.stderr.write(
+            "FATAL: usage: check-module-origin.py <checkout_root> <module> "
+            "[<module> ...] -- need an absolute root and at least one module\n")
+        sys.exit(2)
     root = sys.argv[1]
     modules = sys.argv[2:]
+    if not os.path.isabs(root):
+        sys.stderr.write(
+            "FATAL: <checkout_root> must be a non-empty absolute path, got %r\n"
+            % (root,))
+        sys.exit(2)
     want = os.path.realpath(
         os.path.join(root, "usr", "lib", "python3", "dist-packages"))
 

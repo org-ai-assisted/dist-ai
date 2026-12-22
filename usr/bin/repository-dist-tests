@@ -33,8 +33,10 @@ export QT_QPA_PLATFORM=offscreen
 
 script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
 
+pythonpath_lib="${script_dir}/../share/dist-ai-tests-common/pythonpath-lib.bash"
+[ -r "${pythonpath_lib}" ] || pythonpath_lib='/usr/share/dist-ai-tests-common/pythonpath-lib.bash'
 # shellcheck source=../share/dist-ai-tests-common/pythonpath-lib.bash
-source "${script_dir}/../share/dist-ai-tests-common/pythonpath-lib.bash"
+source "${pythonpath_lib}"
 
 if [ -d "${script_dir}/../share/repository-dist-tests" ]; then
    tests_dir="${script_dir}/../share/repository-dist-tests"
