@@ -193,11 +193,13 @@ def open_write_nofollow(path):
             os.close(dir_fd)
             dir_fd = next_fd
         try:
-            ## 0o644 is world-READABLE by design: the results plane is ROOT-owned
-            ## (reclaimed on publish) and served world-read by nginx + the pull-login
-            ## user. The file is not world-WRITABLE, and O_EXCL|O_NOFOLLOW refuses a
-            ## planted symlink rather than writing through it. CodeQL py/overly-permissive-
-            ## file flags the world-read bit; dismissed as by-design in code scanning.
+            ## 0o644 is world-READABLE by design (Layer 3): the ROOT-owned results plane is
+            ## served world-read by nginx + the pull-login user. Not world-WRITABLE, and
+            ## O_EXCL|O_NOFOLLOW refuse a planted symlink rather than writing through it -- no LPE.
+            ## The codeql[] token below silences the LOCAL ai-review codeql reviewer
+            ## (AlertSuppression.ql); GitHub default-setup ignores inline suppression, so that side
+            ## stays UI-dismissed. Keep the token on the line directly above the open -- do not strip.
+            # codeql[py/overly-permissive-file]
             fd = os.open(leaf, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=dir_fd)
         except OSError as exc:
             if exc.errno in (errno.ELOOP, errno.EEXIST):

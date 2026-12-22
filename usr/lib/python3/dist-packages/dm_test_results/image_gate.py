@@ -146,11 +146,14 @@ def open_checked_write_fd(path, mode=0o644):
     fails ELOOP (root never writes THROUGH it to clobber a root-owned file -- the LPE), a FIFO fails
     ENXIO (no hang), a plain sidecar is truncated+rewritten (a legit re-run). fstat(S_ISREG) rejects
     a planted non-regular that opened anyway. 0o644 is world-READABLE by design: the sidecar is
-    published evidence served world-read; it is not world-WRITABLE. (CodeQL py/overly-permissive-file
-    flags the read bit; dismissed by-design, as for the sibling image-test-result-emit.) Returns an
-    open fd (caller closes)."""
+    published evidence served world-read; it is not world-WRITABLE. Returns an open fd (caller
+    closes)."""
     dir_fd, leaf = _walk_to_leaf_dir(path)
     try:
+        ## mode defaults 0o644: world-READABLE by design (see docstring; Layer 3, no LPE). The
+        ## codeql[] token silences the LOCAL ai-review codeql reviewer (AlertSuppression.ql);
+        ## GitHub default-setup ignores inline suppression (UI-dismissed there). Do not strip.
+        # codeql[py/overly-permissive-file]
         fd = os.open(
             leaf, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_NONBLOCK,
             mode, dir_fd=dir_fd)
