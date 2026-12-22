@@ -1,0 +1,31 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## style-ok: no-strict -- sourced-only fragment; a top-level strict-mode block would leak
+## style-ok: R-003 -- 3-space to match the dist-ai-tests-common sourced libs
+
+## sanitize_pythonpath <value> -- echo <value> with empty colon-components
+## removed.
+##
+## An explicit empty PYTHONPATH component (a leading, trailing, or doubled
+## colon, e.g. an inherited `PYTHONPATH=:` or `/foo:`) means CWD to the
+## interpreter, and PYTHONSAFEPATH does NOT strip it -- it suppresses only the
+## IMPLICIT CWD / script-dir prepend. Left in, CWD is back on sys.path, so a
+## stray pytest.py or dependency package in CWD shadows the real one and can
+## exit 0 without running the suite -- a silent no-test green. Run a composed
+## PYTHONPATH through this before exporting it.
+sanitize_pythonpath() {
+   local value="$1" out="" part
+   local -a parts=()
+   IFS=':' read -r -a parts <<< "${value}"
+   for part in "${parts[@]}"; do
+      if [ -n "${part}" ]; then
+         out="${out:+${out}:}${part}"
+      fi
+   done
+   printf '%s' "${out}"
+}

@@ -33,6 +33,9 @@ export QT_QPA_PLATFORM=offscreen
 
 script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
 
+# shellcheck source=../share/dist-ai-tests-common/pythonpath-lib.bash
+source "${script_dir}/../share/dist-ai-tests-common/pythonpath-lib.bash"
+
 if [ -d "${script_dir}/../share/sysmaint-panel-tests" ]; then
    tests_dir="${script_dir}/../share/sysmaint-panel-tests"
 else
@@ -79,7 +82,9 @@ if [ -n "${helper_scripts_root}" ]; then
 fi
 
 if [ -n "${python_path}" ]; then
-   PYTHONPATH="${python_path}${PYTHONPATH:+:${PYTHONPATH}}"
+   ## Strip empty components so an inherited `PYTHONPATH=:` cannot put CWD back
+   ## on sys.path (PYTHONSAFEPATH suppresses only the implicit prepend).
+   PYTHONPATH="$(sanitize_pythonpath "${python_path}${PYTHONPATH:+:${PYTHONPATH}}")"
    export PYTHONPATH
 fi
 

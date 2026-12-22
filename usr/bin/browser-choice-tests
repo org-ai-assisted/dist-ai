@@ -35,6 +35,9 @@ export QT_QPA_PLATFORM=offscreen
 
 script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
 
+# shellcheck source=../share/dist-ai-tests-common/pythonpath-lib.bash
+source "${script_dir}/../share/dist-ai-tests-common/pythonpath-lib.bash"
+
 if [ -d "${script_dir}/../share/browser-choice-tests" ]; then
    tests_dir="${script_dir}/../share/browser-choice-tests"
 else
@@ -66,7 +69,9 @@ if [ -n "${bc_root}" ]; then
    fi
    trap cleanup EXIT
    bash -- "${bc_root%/}/build-ui.sh" build
-   PYTHONPATH="${bc_root%/}/usr/lib/python3/dist-packages${PYTHONPATH:+:${PYTHONPATH}}"
+   ## Strip empty components so an inherited `PYTHONPATH=:` cannot put CWD back
+   ## on sys.path (PYTHONSAFEPATH suppresses only the implicit prepend).
+   PYTHONPATH="$(sanitize_pythonpath "${bc_root%/}/usr/lib/python3/dist-packages${PYTHONPATH:+:${PYTHONPATH}}")"
    export PYTHONPATH
    ## Fail closed: verify browser_choice RESOLVES from this checkout, not the
    ## installed/ambient copy (robust against '/', symlinks, PEP 420, ':').

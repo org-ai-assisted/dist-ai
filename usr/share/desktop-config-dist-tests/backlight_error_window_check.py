@@ -64,7 +64,7 @@ def _drive_apply_brightness(run_stub):
     captured = []
     real_error_window = backlight.ErrorWindow
 
-    class CapturingErrorWindow(real_error_window):
+    class CapturingErrorWindow(backlight.ErrorWindow):
         def __init__(self, text, *args, **kwargs):
             captured.append(text)
             super().__init__(text, *args, **kwargs)

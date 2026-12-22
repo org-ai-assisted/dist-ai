@@ -31,6 +31,8 @@ export QT_QPA_PLATFORM=offscreen
 [ -v HELPER_SCRIPTS_PATH ] || HELPER_SCRIPTS_PATH=""
 
 script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
+# shellcheck source=../dist-ai-tests-common/pythonpath-lib.bash
+source "${script_dir}/../dist-ai-tests-common/pythonpath-lib.bash"
 checker="${script_dir}/backlight_error_window_check.py"
 
 if [ ! -r "${checker}" ]; then
@@ -53,7 +55,9 @@ if [ -n "${helper_scripts_root}" ]; then
 fi
 
 if [ -n "${python_path}" ]; then
-   PYTHONPATH="${python_path}${PYTHONPATH:+:${PYTHONPATH}}"
+   ## Strip empty components so an inherited `PYTHONPATH=:` cannot put CWD back
+   ## on sys.path (PYTHONSAFEPATH suppresses only the implicit prepend).
+   PYTHONPATH="$(sanitize_pythonpath "${python_path}${PYTHONPATH:+:${PYTHONPATH}}")"
    export PYTHONPATH
 fi
 
