@@ -137,6 +137,30 @@ genmkfile_require_bin() {
    exit 1
 }
 
+## ASCII shell-identifier test, robust in ANY caller locale/shopt state (genmkfile_invoke
+## exists to stop a non-ASCII NAME that env accepts but /bin/sh (dash) silently DROPS before
+## exec). Three traps this avoids, each an ACCEPTANCE fail-open:
+##   - RANGE brackets ([A-Za-z], [0-9]) consult glibc COLLATION, so a full-collation UTF-8
+##     locale folds non-ASCII code points (U+017F, U+212A, ...) INTO the range -> enumerated
+##     SETS instead (no collation expansion, byte-deterministic in every locale).
+##   - A 'local LC_ALL=C' to force C collation fails OPEN if the caller made LC_ALL readonly
+##     under a UTF-8 locale -> use NO LC_ALL mutation at all (the sets need none).
+##   - 'nocasematch' + a UTF-8 locale case-FOLDS a non-ASCII char (U+212A -> 'k') into the
+##     set -> disable nocasematch for the test and restore the caller's setting.
+## First char a letter or '_' (no leading digit); the body also allows digits.
+_gmf_is_shell_ident() {
+   local _gmf_alpha='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_'
+   local _gmf_alnum="${_gmf_alpha}0123456789"
+   local _gmf_restore_nocase=''
+   shopt -q nocasematch && _gmf_restore_nocase='shopt -s nocasematch'
+   shopt -u nocasematch
+   local _gmf_rc=0
+   [[ "$1" == ["${_gmf_alpha}"]* && "$1" != *[^"${_gmf_alnum}"]* ]] || _gmf_rc=1
+   # shellcheck disable=SC2086  ## restores EXACTLY 'shopt -s nocasematch' or nothing
+   ${_gmf_restore_nocase}
+   return "${_gmf_rc}"
+}
+
 ## genmkfile_invoke [NAME=VALUE ...] -- ARG [ARG ...]
 ## Run the resolved genmkfile binary (global 'genmkfile_bin_path', set by
 ## genmkfile_require_bin) with the leading NAME=VALUE pairs added to its
@@ -168,7 +192,7 @@ genmkfile_invoke() {
       ## exists to stop. The value after the first '=' stays unconstrained (may contain
       ## '=', spaces, newlines). Reject loud instead of running the wrong thing.
       _gmf_name="${1%%=*}"
-      if [[ "$1" != *=* || "${_gmf_name}" != [A-Za-z_]* || "${_gmf_name}" == *[^A-Za-z0-9_]* ]]; then
+      if [[ "$1" != *=* ]] || ! _gmf_is_shell_ident "${_gmf_name}"; then
          printf '%s\n' "FATAL: genmkfile_invoke: '$1' is not a NAME=VALUE assignment (genmkfile args go after --)." >&2
          exit 1
       fi
@@ -184,4 +208,62 @@ genmkfile_invoke() {
    ## pick which 'sh' the trampoline runs, nor be able to make env fail to find it --
    ## the pre-'env' native-prefix form ran the binary by absolute path, PATH-independent.
    env "${_gmf_env[@]}" /bin/sh -c 'exec "$@"' _ "${genmkfile_bin_path}" "$@"
+}
+
+## Scan a directory of sibling *_test.sh suites for the ONE forbidden shape: an 'env ...'
+## line that references the genmkfile binary variable (braced or unbraced) -- the launcher
+## form GNU env MISPARSES (see genmkfile_invoke above). The safe path is genmkfile_invoke;
+## reintroducing this trap must fail a gate, not pass green-but-wrong. Sourceable so a
+## suite can call it over its real siblings AND a canary can unit-test it on a crafted dir.
+##
+## Args: $1 = directory to scan; $2 = canonical path of the CALLING suite to exclude (it
+##       legitimately holds the pattern text and/or a deliberate naive canary form).
+## Output: 'file:lineno:content' for every offending NON-comment line, to stdout.
+## Return: 2 if the scan dir or ANY sibling could not be read (caller MUST treat as FATAL,
+##         never a silent pass); 0 otherwise.
+## Defeats the fail-open class a crafted sibling could exploit while STILL running in bash:
+##   - 'tr -d' strips NUL bytes first: bash discards a NUL past its first ~80 bytes and runs
+##     the line anyway, so a NUL inside a token ('e<NUL>nv', 'genmkfile_<NUL>bin_path') would
+##     split the match yet still exec. Stripping makes the scan see what bash executes; it
+##     also removes the byte GNU grep uses to declare a file binary and suppress stdout.
+##   - 'grep -a' keeps any OTHER non-text byte (e.g. 0xE9) from tripping binary mode.
+##   - readability is checked with '[ -r ]' (a dangling symlink / unreadable sibling -> rc=2),
+##     and the file is fed via REDIRECT (no '-'-leading filename reaching grep as an option).
+genmkfile_scan_forbidden_env_shape() {
+   local _scan_dir="$1" _self_real="$2"
+   local _f _canon _raw _line _rc=0
+   ## A missing / unreadable / non-searchable scan dir is a read error, not "nothing found".
+   if [ ! -d "${_scan_dir}" ] || [ ! -r "${_scan_dir}" ] || [ ! -x "${_scan_dir}" ]; then
+      printf '%s\n' "genmkfile_scan_forbidden_env_shape: scan dir not a readable directory: '${_scan_dir}'" >&2
+      return 2
+   fi
+   for _f in "${_scan_dir}"/*_test.sh; do
+      ## Skip ONLY the nullglob literal (no *_test.sh present): neither a file nor a symlink.
+      [ -e "${_f}" ] || [ -L "${_f}" ] || continue
+      ## Exclude the CALLING suite. readlink of a symlink loop / dangling-deep link echoes ''
+      ## and exits 1; guard against '' so an empty _self_real cannot make '[ "" = "" ]' skip
+      ## it -- an unreadable sibling must fall through to the read-error branch, never skip.
+      _canon="$(readlink --canonicalize -- "${_f}")"
+      [ -n "${_canon}" ] && [ "${_canon}" = "${_self_real}" ] && continue
+      ## A sibling that cannot be read (dangling symlink, perms) is a FATAL read error, never
+      ## a silent skip (that would fail OPEN).
+      if [ ! -r "${_f}" ]; then
+         printf '%s\n' "genmkfile_scan_forbidden_env_shape: cannot read sibling '${_f}'" >&2
+         _rc=2
+         continue
+      fi
+      ## grep on the NUL-stripped bytes: 0=match, 1=no match (readability was checked, so no
+      ## read-error class here). Command subst strips NULs from the output too -- harmless.
+      _raw="$(tr -d '\000' < "${_f}" | grep -anE '(^|[^[:alnum:]_])env[[:space:]].*\$\{?genmkfile_bin(_path)?([^[:alnum:]_]|$)')" || true
+      [ -n "${_raw}" ] || continue
+      ## Drop '#'-comment lines on the 'lineno:content' form BEFORE prefixing the filename, so
+      ## a ':' in the path cannot break the comment anchor. [[:blank:]] (space/tab) NOT
+      ## [[:space:]]: bash treats only blanks as comment-leading, so a '\f#'/'\v#'/'\r#' line
+      ## is RUNNABLE and must not be filtered as a comment. Second grep reads a string (no
+      ## file I/O); 1 = all lines filtered, which is fine.
+      while IFS= read -r _line; do
+         [ -n "${_line}" ] && printf '%s\n' "${_f}:${_line}"
+      done < <(grep -vE '^[0-9]+:[[:blank:]]*#' <<< "${_raw}" || true)
+   done
+   return "${_rc}"
 }
