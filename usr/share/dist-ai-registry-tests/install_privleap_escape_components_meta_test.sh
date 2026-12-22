@@ -114,6 +114,31 @@ if [ "${a_rc}" -eq 0 ] \
   fail "3a: inner test did not run to its failure summary against a zero-install subject (hard-aborted on the unguarded exclude_log read, or falsely reported success); inner rc=${a_rc}"
 fi
 
+## ---- the 3b verdict matcher (anchored) + its canary -------------------------
+## The inner test emits the machine-id exclusion-failure verdict ONLY via fail(), which
+## prefixes 'FAIL: ' at column 0, and the '(machine-id unprotected)' parenthetical is the
+## LAST text on that line (install_privleap_escape_components_test.sh:186). Anchor on BOTH
+## ends (reads stdin): a hostile TMP path that merely CONTAINS the substring 'machine-id
+## unprotected' -- echoed mid-line by the inner test's EXIT-trap safe-rm diagnostic, or by
+## a leg-count FAIL quoting a path -- then cannot false-green 3b. An unanchored
+## --fixed-strings match did exactly that. Mirrors 3a's anchored summary grep and the R-230
+## verdict-anchoring precedent.
+b_out_flags_unprotected() {
+  grep --quiet --extended-regexp -- '^FAIL: .*\(machine-id unprotected\)$'
+}
+## Canary: the matcher must REJECT a non-verdict line carrying the marker substring (once
+## with no 'FAIL: ' prefix, once with the marker NOT at end-of-line) and ACCEPT the real
+## column-0 verdict. Each hostile line matched the pre-fix unanchored --fixed-strings grep.
+if printf '%s\n' "install-privleap-escape-meta cleanup: safe-rm: cannot remove '${TMP}/x-machine-id unprotected-y/b.out'" | b_out_flags_unprotected; then
+  fail "canary: 3b matcher accepted a non-verdict line (no FAIL: prefix) carrying the marker substring -- unanchored regression"
+fi
+if printf '%s\n' "FAIL: cleanup of '${TMP}/mid-line (machine-id unprotected)/b.out' failed, continuing" | b_out_flags_unprotected; then
+  fail "canary: 3b matcher accepted a FAIL line with the marker NOT at end-of-line -- missing the \$ anchor"
+fi
+if ! printf '%s\n' "FAIL: 1/3 install leg(s) did not pass exactly [/etc/machine-id /var/lib/dbus/machine-id] (machine-id unprotected)" | b_out_flags_unprotected; then
+  fail "canary: 3b matcher rejected the real machine-id-unprotected verdict line"
+fi
+
 ## ---- 3b: a leg with a newline-only exclude list must FAIL, not false-green ---
 ## The crafted subject runs the REAL installer verbatim but routes genmkfile through a shim
 ## (GENMKFILE_BIN, the subject's own override seam) that blanks ONLY the comp_d leg's exclude
@@ -161,7 +186,7 @@ b_rc=0
 DIST_AI_REPO="${fake_b}" TMP="${work_dir}" bash -- "${inner_test}" >"${work_dir}/b.out" 2>&1 || b_rc=$?
 if [ "${b_rc}" -eq 0 ]; then
   fail "3b: inner test PASSED (exit 0) against a subject leaving comp_d's machine-id exclude list newline-only -- a false green; it must detect the unprotected leg"
-elif ! grep --quiet --fixed-strings -- 'machine-id unprotected' "${work_dir}/b.out"; then
+elif ! b_out_flags_unprotected < "${work_dir}/b.out"; then
   fail "3b: inner test failed (rc=${b_rc}) but NOT via the machine-id exclude check -- unexpected failure cause; see ${work_dir}/b.out"
 fi
 

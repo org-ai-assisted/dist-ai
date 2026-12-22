@@ -114,3 +114,22 @@ def test_message_label_declares_autotext(tmp_path):
         ## hide(), never close(): PopupWindow.closeEvent treats a close as an OK
         ## press and calls sys.exit(), which would abort the whole pytest process.
         popup.hide()
+
+
+def test_message_label_sets_autotext_source_declaration():
+    ## True canary for the explicit AutoText declaration -- the COMPLEMENT to the runtime
+    ## check above. On Qt 6.8 AutoText IS the QLabel default, so the runtime
+    ## textFormat() == AutoText assertion still passes even if the explicit setTextFormat
+    ## line is deleted; the regression (HTML callers' tags rendered literally) stays silent
+    ## until the Qt 6.14 default flips to PlainText. Qt exposes no process-level "default
+    ## QLabel textFormat" knob to force PlainText in-harness, and the label is built inside
+    ## PopupWindow.__init__ with no seam to intercept, so pin the explicit DECLARATION in the
+    ## shipped source instead: deleting it fails HERE, today, not only after the 6.14 flip.
+    ## Mirrors secure-terminal's setTextFormat source-count canary.
+    with open(_SCRIPT, encoding='utf-8') as handle:
+        source = handle.read()
+    count = source.count('message_label.setTextFormat(QtCore.Qt.TextFormat.AutoText)')
+    assert count == 1, \
+        'one-time-popup.py must keep exactly one explicit ' \
+        'message_label.setTextFormat(QtCore.Qt.TextFormat.AutoText); ' \
+        f'found {count} (Qt 6.14 PlainText flip shows HTML tags literally if dropped)'
