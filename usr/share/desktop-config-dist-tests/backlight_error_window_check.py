@@ -148,7 +148,7 @@ def _drive_main(run_stub):
     real_exit_if_no_gui = backlight.exit_if_no_gui
     real_signal = backlight.signal
 
-    class CapturingErrorWindow(real_error_window):
+    class CapturingErrorWindow(backlight.ErrorWindow):
         def __init__(self, text, *args, **kwargs):
             captured.append(text)
             super().__init__(text, *args, **kwargs)
