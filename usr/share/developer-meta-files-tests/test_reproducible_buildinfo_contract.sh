@@ -81,6 +81,9 @@ buildinfo_file="${dummy_image}.dm-buildinfo"
 ## pins.
 export dist_build_flavor="kicksecure-cli"
 export SOURCE_DATE_EPOCH="1600000000"
+## A standalone artifact must be reproducible: the record carries the flag so
+## dm-reproducible-verify can rebuild it standalone (else it rebuilds unified).
+export dist_build_standalone="true"
 
 ## --- default output name ----------------------------------------------------
 ## No '--output': the form dm-prepare-release uses.
@@ -106,6 +109,7 @@ for expected_field in \
    "Target: raw" \
    "Image-File: dummy.raw" \
    "Flavor: kicksecure-cli" \
+   "Standalone: true" \
    "Source-Date-Epoch: 1600000000" ; do
    if grep --quiet --fixed-strings -- "${expected_field}" "${buildinfo_file}"; then
       pass "record carries '${expected_field}'"

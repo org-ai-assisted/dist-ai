@@ -77,6 +77,42 @@ resolve() {
   grep '^RESULT=' "${inner_out}" | head -1 | cut -d= -f2- || true
 }
 
+## Like resolve, but injects one extra VAR=VALUE into the build environment, to
+## prove a DERIVED variable is computed deterministically and ignores an
+## inherited value (vm_multiple is on env_vars_keep_list only to carry the
+## computed value across the sudo boundary, not to accept external input).
+##   resolve_env <var=value> <var> <flavor> <standalone-or-empty>
+resolve_env() {
+  local injected="$1" var="$2" flavor="$3" standalone="$4"
+  local args=( --flavor "${flavor}" --target raw --freshness current --arch amd64 --freedom false --repo false )
+  if [ -n "${standalone}" ]; then
+    args+=( --standalone "${standalone}" )
+  fi
+  if ( cd -- "${dm_checkout}" && env dist_build_allow_root=true dist_build_unlock_dangerous_options=true "${injected}" bash "${inner}" "${var}" "${args[@]}" ) >"${inner_out}" 2>/dev/null; then
+    run_rc=0
+  else
+    run_rc=$?
+  fi
+  grep '^RESULT=' "${inner_out}" | head -1 | cut -d= -f2- || true
+}
+
+## Assert resolve_env ignores the injected value and yields <expected>.
+##   check_env_ignored <desc> <var=value> <expected> <var> <flavor> <standalone>
+check_env_ignored() {
+  local desc="$1" injected="$2" expected="$3" var="$4" flavor="$5" standalone="$6"
+  local got
+  got="$(resolve_env "${injected}" "${var}" "${flavor}" "${standalone}")"
+  if [ "${run_rc}" -ne 0 ]; then
+    fail "${desc}: inner build exited ${run_rc} (expected a clean resolve)"
+    return
+  fi
+  if [ "${got}" = "${expected}" ]; then
+    pass "${desc}: inherited '${injected}' ignored, ${var}='${got}'"
+  else
+    fail "${desc}: inherited '${injected}' leaked, ${var}='${got}', expected '${expected}'"
+  fi
+}
+
 ## Assert the resolved value of <var> for <flavor>/<standalone> equals <expected> exactly.
 ##   check_exact <desc> <expected> <var> <flavor> <standalone>
 check_exact() {
@@ -129,6 +165,11 @@ check_exact "gateway standalone vm_multiple"     false                   vm_mult
 check_exact "gateway standalone vm_names"        Whonix-Gateway-LXQt     vm_names_to_be_exported whonix-gateway-lxqt     true
 check_exact "workstation standalone vm_multiple" false                   vm_multiple             whonix-workstation-lxqt true
 check_exact "workstation standalone vm_names"    Whonix-Workstation-LXQt vm_names_to_be_exported whonix-workstation-lxqt true
+
+## --- vm_multiple is DERIVED: an inherited env value must not override it ----
+## (canary against a default_if_empty regression that would honor the env.)
+check_env_ignored "workstation ignores inherited vm_multiple" vm_multiple=false true  vm_multiple whonix-workstation-lxqt ""
+check_env_ignored "gateway ignores inherited vm_multiple"     vm_multiple=true  false vm_multiple whonix-gateway-lxqt     ""
 
 ## --- the artifact NAME: per-VM under standalone, unified otherwise ---------
 check_name_prefix "gateway standalone ova"        Whonix-Gateway-LXQt-     Whonix-LXQt-         binary_image_ova_file              whonix-gateway-lxqt     true

@@ -98,6 +98,30 @@ expect_url() {
    fi
 }
 
+## Standalone single-VM Whonix artifacts carry a per-VM name
+## (Whonix-Gateway-<desktop> / Whonix-Workstation-<desktop>); --standalone true
+## addresses them, where the unified whonix-lxqt name cannot.
+built_url_standalone() {
+   local out
+   out="$(PATH="${stub_bin}:${PATH}" bash -- "${subject}" \
+      --version 18.2.1.7 --arch amd64 --target "$2" --flavor "$1" --standalone true \
+      --output-dir "${workdir}/out" 2>&1 || true)"
+   printf '%s\n' "${out}" | grep --only-matching --max-count=1 --extended-regexp 'https://download[^ ]+' || true
+}
+expect_url_standalone() {
+   local flavor="$1" target="$2" want="$3" got
+   got="$(built_url_standalone "${flavor}" "${target}")"
+   if [ "${got}" = "${want}" ]; then
+      pass "standalone ${flavor}/${target} -> ${got}"
+   else
+      fail "standalone ${flavor}/${target} -> '${got}', wanted '${want}'"
+   fi
+}
+expect_url_standalone whonix-gateway-lxqt virtualbox \
+   'https://download.whonix.org/ova/18.2.1.7/Whonix-Gateway-LXQt-18.2.1.7.Intel_AMD64.ova'
+expect_url_standalone whonix-workstation-lxqt qcow2 \
+   'https://download.whonix.org/libvirt/18.2.1.7/Whonix-Workstation-LXQt-18.2.1.7.Intel_AMD64.qcow2.libvirt.xz'
+
 ## Kicksecure (regression: domain kicksecure.com, name Kicksecure-<desktop>).
 expect_url kicksecure-cli qcow2 \
    'https://download.kicksecure.com/libvirt/18.2.1.7/Kicksecure-CLI-18.2.1.7.Intel_AMD64.qcow2.libvirt.xz'
