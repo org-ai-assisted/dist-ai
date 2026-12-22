@@ -58,9 +58,11 @@ _RSVG_BIN = "rsvg-convert"
 _RSVG_TIMEOUT_S = 120
 _RSVG_AS_BYTES = 2 * 1024 * 1024 * 1024
 _OPTIMIZE_BIN = "image-optimize"
-# Wall-clock bound on the optimize stage: image-optimize's optipng -o7 is CPU-linear in pixel
-# count, so without a cap a high-entropy render bypasses the rasterize DoS envelope _RSVG_*
-# bounds on the rsvg stage. A legitimate low-entropy raster optimizes in seconds.
+# Wall-clock bound on the CALLER'S WAIT for the optimize stage: so rasterize_svg returns
+# (SvgRasterError) instead of hanging if optipng -o7 (CPU-linear in pixel count) runs long.
+# It does NOT bound optipng's CPU -- image-optimize spawns optipng as a GRANDCHILD that
+# survives the direct-child SIGKILL; bounding a leaked optipng's CPU for UNTRUSTED input is
+# the Layer-2 sandbox's job (per the module threat model), not this in-process timeout.
 _OPTIMIZE_TIMEOUT_S = 120
 # Default raster box (the pinned svg-rasterize contract default): fit a 1600x1600 box,
 # aspect preserved.
@@ -186,7 +188,8 @@ def rasterize_svg(src, dest, width: int = _DEFAULT_PX, height: int = _DEFAULT_PX
     try:
         with os.fdopen(fd, "wb") as handle:
             handle.write(png)
-        # Fixed argv, our own freshly-written temp path; timeout bounds the optipng DoS. B603 waived.
+        # Fixed argv, our own freshly-written temp path. timeout bounds the caller's WAIT (not
+        # optipng's CPU -- see _OPTIMIZE_TIMEOUT_S). B603 waived.
         subprocess.run([optimize, "--quiet", "--", str(tmp)], check=True,  # nosec
                        timeout=_OPTIMIZE_TIMEOUT_S)
         # mkstemp makes the temp 0600 and image-optimize's chmod --reference keeps it; publish it
