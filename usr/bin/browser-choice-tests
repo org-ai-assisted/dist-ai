@@ -68,17 +68,17 @@ if [ -n "${bc_root}" ]; then
       printf '%s\n' "FATAL: BROWSER_CHOICE_REPO='${bc_root}' has no executable build-ui.sh" >&2
       exit 1
    fi
-   trap cleanup EXIT
-   bash -- "${bc_root%/}/build-ui.sh" build
    python_path="${bc_root%/}/usr/lib/python3/dist-packages"
 fi
 
-## Always sanitize the effective PYTHONPATH -- installed mode (empty python_path)
-## included -- so an inherited `PYTHONPATH=:` cannot put CWD on sys.path
-## (PYTHONSAFEPATH suppresses only the implicit prepend).
-export_sanitized_pythonpath "${python_path}"
+## PYTHONPATH from checkout paths only (never the caller's), set BEFORE the pyuic6
+## build below so a stray PyQt6 in CWD cannot shadow it.
+set_test_pythonpath "${python_path}"
 
+## Materialize the pyuic6 *_ui.py under the clean PYTHONPATH; clean the tree on exit.
 if [ -n "${bc_root}" ]; then
+   trap cleanup EXIT
+   bash -- "${bc_root%/}/build-ui.sh" build
    ## Fail closed: verify browser_choice RESOLVES from this checkout, not the
    ## installed/ambient copy (robust against '/', symlinks, PEP 420, ':').
    "${origin_checker}" "${bc_root}" browser_choice

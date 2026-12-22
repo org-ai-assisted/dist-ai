@@ -54,10 +54,10 @@ if [ -n "${helper_scripts_root}" ]; then
    python_path="${python_path:+${python_path}:}${helper_scripts_root%/}/usr/lib/python3/dist-packages"
 fi
 
-## Always sanitize the effective PYTHONPATH -- installed mode (empty python_path)
-## included -- so an inherited `PYTHONPATH=:` cannot put CWD on sys.path
-## (PYTHONSAFEPATH suppresses only the implicit prepend).
-export_sanitized_pythonpath "${python_path}"
+## PYTHONPATH from checkout paths only (never the caller's); installed mode (empty
+## python_path) unsets it. PYTHONSAFEPATH suppresses the implicit CWD prepend, and
+## not inheriting the caller's value keeps an explicit empty component out too.
+set_test_pythonpath "${python_path}"
 
 ## Fail closed: verify each module RESOLVES from its checkout, not the installed
 ## copy (robust against '/', symlinks, PEP 420, ':').
