@@ -16,6 +16,9 @@
 ## copy of the emitter), then lints with the REAL 'reuse'. Assertions:
 ##   - single-package: a '.license' sidecar is emitted, carrying AGPL-3.0-or-later; and
 ##     'reuse lint' PASSES on a tree whose REUSE.toml does NOT cover usr/share/sbom.
+##   - license-source: on an MIT-only tree the sidecar declares the TREE's license (MIT), NOT a
+##     hardcoded AGPL, and 'reuse lint' PASSES. Pre-fix genmkfile wrote AGPL unconditionally,
+##     which both mis-declares the license and fails lint on a tree with no AGPL text.
 ##   - CANARY: delete that sidecar and 'reuse lint' FAILS (the SBOM is uncovered) -- so the
 ##     sidecar is what provides coverage. Pre-fix genmkfile emitted NO sidecar, so on it the
 ##     generated tree is exactly this uncovered state and the pass assertion fails -> true
@@ -68,7 +71,7 @@ license_line='SPDX-License-Identifier: AGPL-3.0-or-later'
 ## Lay a minimal REUSE-compliant source tree into $1. $2 = extra REUSE.toml path globs (one
 ## per line, already quoted+comma-terminated) merged into the single annotation, or empty.
 make_reuse_tree() {
-   local dir="$1" extra_paths="${2:-}"
+   local dir="$1" extra_paths="${2:-}" license_id="${3:-AGPL-3.0-or-later}"
    mkdir --parents -- "${dir}/debian" "${dir}/usr/share/sbom" "${dir}/LICENSES"
    cat > "${dir}/debian/control" <<'EOF'
 Source: sbomreusedemo
@@ -92,15 +95,15 @@ sbomreusedemo (1.0-1) unstable; urgency=medium
  -- Test <test@example.com>  Tue, 14 Nov 2023 00:00:00 +0000
 EOF
    ## reuse only checks the license text file is PRESENT, not its contents.
-   printf '%s\n' "placeholder AGPL-3.0-or-later text for the fixture" \
-      > "${dir}/LICENSES/AGPL-3.0-or-later.txt"
+   printf '%s\n' "placeholder ${license_id} text for the fixture" \
+      > "${dir}/LICENSES/${license_id}.txt"
    {
       printf '%s\n' 'version = 1' '' '[[annotations]]' 'path = ['
       printf '%s\n' '  "debian/**",'
       [ -z "${extra_paths}" ] || printf '%s\n' "${extra_paths}"
       printf '%s\n' ']' 'precedence = "closest"' \
          "SPDX-FileCopyrightText = \"ENCRYPTED SUPPORT LLC <adrelanos@kicksecure.com>\"" \
-         'SPDX-License-Identifier = "AGPL-3.0-or-later"'
+         "SPDX-License-Identifier = \"${license_id}\""
    } > "${dir}/REUSE.toml"
 }
 
@@ -155,6 +158,29 @@ if lint_ok "${single}"; then
    die "CANARY: reuse lint PASSED without the sidecar -- coverage is not coming from the sidecar"
 else
    pass "CANARY: without the sidecar the SBOM is uncovered and reuse lint fails"
+fi
+
+## ---- license-source: sidecar declares the TREE's license (MIT), not a hardcoded AGPL ---------
+## Pre-fix genmkfile wrote AGPL-3.0-or-later unconditionally. On an MIT-only tree (no AGPL text)
+## that BOTH mis-declares the license AND makes 'reuse lint' fail (the declared AGPL has no
+## LICENSES text), so both assertions below FAIL on pre-fix code -- a true regression.
+mit="${workdir}/mit"
+make_reuse_tree "${mit}" "" "MIT"
+run_sbom "${mit}"
+
+mit_sidecar="${mit}/usr/share/sbom/sbomreusedemo.cdx.json.license"
+if [ -f "${mit_sidecar}" ] \
+   && grep --quiet --fixed-strings -- "SPDX-License-Identifier: MIT" "${mit_sidecar}" \
+   && ! grep --quiet --fixed-strings -- "AGPL" "${mit_sidecar}"; then
+   pass "MIT tree: sidecar declares the tree's license (MIT), not a hardcoded AGPL"
+else
+   die "MIT tree: sidecar did not declare MIT (expected the tree's real license, not AGPL)"
+fi
+
+if lint_ok "${mit}"; then
+   pass "MIT tree: reuse lint passes with the MIT-declaring sidecar"
+else
+   die "MIT tree: reuse lint failed -- sidecar declares a license absent from LICENSES/"
 fi
 
 ## ---- coexistence: sidecar PLUS the usr/share/sbom glob (as sdwdate ships) -> still passes ---
