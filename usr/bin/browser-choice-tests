@@ -47,7 +47,17 @@ fi
 origin_checker="${script_dir}/../share/dist-ai-tests-common/check-module-origin.py"
 [ -x "${origin_checker}" ] || origin_checker='/usr/share/dist-ai-tests-common/check-module-origin.py'
 
-## Remove the pyuic6 build artifacts so the checkout ends clean, even on failure.
+## *_ui.py are pyuic6-generated, untracked, regenerable artifacts. Materialize them
+## into the checkout, then clean unconditionally on exit so the tree ends as found
+## (clean), even on failure -- deleting them loses nothing (the next run, and
+## debian/rules' own clean+build, rebuild them). Design constraints, so this is not
+## re-litigated as "destroys a dev's artifacts":
+##   - In-place is required: check-module-origin.py asserts browser_choice resolves
+##     under the real checkout, so a private-overlay build would defeat the check.
+##   - Single-run only: parallel runs against one shared BROWSER_CHOICE_REPO (e.g.
+##     dist-ai-flake-hunt --parallel) race on build (tee/sed -i the same file) and
+##     clean; a conditional clean does not fix that -- per-run checkout isolation is
+##     the only real fix and it conflicts with the origin check.
 # shellcheck disable=SC2317  # reached only via the EXIT trap
 cleanup() {
    if [ -n "${bc_root:-}" ] && [ -x "${bc_root}/build-ui.sh" ]; then
