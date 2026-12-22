@@ -157,17 +157,33 @@ fi
 tests_dir="$(dirname -- "$(readlink --canonicalize -- "${BASH_SOURCE[0]}")")"
 self_real="$(readlink --canonicalize -- "${BASH_SOURCE[0]}")"
 forbidden=""
+guard_error=0
 for f in "${tests_dir}"/*_test.sh; do
    [ "$(readlink --canonicalize -- "${f}")" = "${self_real}" ] && continue
-   match="$(grep -HnE '(^|[^[:alnum:]_])env[[:space:]].*\$\{?genmkfile_bin(_path)?([^[:alnum:]_]|$)' "${f}" \
-               | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' || true)"
-   [ -n "${match}" ] && forbidden+="${match}"$'\n'
+   ## grep -nE (no -H): 'lineno:content'. Capture its exit EXPLICITLY (no '|| true',
+   ## which would hide exit 2 = an unreadable/dangling sibling and fail OPEN). 0=match,
+   ## 1=no match, >=2=read error -> flag it, never a silent pass.
+   raw=""
+   grc=0
+   raw="$(grep -nE '(^|[^[:alnum:]_])env[[:space:]].*\$\{?genmkfile_bin(_path)?([^[:alnum:]_]|$)' "${f}")" || grc=$?
+   if [ "${grc}" -ge 2 ]; then
+      fail "source guard: cannot read sibling '${f}' (grep exit ${grc})"
+      guard_error=1
+      continue
+   fi
+   [ -n "${raw}" ] || continue
+   ## Drop '#' comments on the 'lineno:content' form BEFORE prefixing the filename, so
+   ## a ':' in the checkout path cannot break the comment anchor. Second grep reads a
+   ## string (no file I/O, so no exit-2 class); 1 = all lines filtered, which is fine.
+   while IFS= read -r line; do
+      [ -n "${line}" ] && forbidden+="${f}:${line}"$'\n'
+   done < <(grep -vE '^[0-9]+:[[:space:]]*#' <<< "${raw}" || true)
 done
-if [ -z "${forbidden}" ]; then
-   pass "no sibling suite hand-rolls 'env ... \"\${genmkfile_bin}\"' (the misparse-prone shape)"
-else
+if [ -n "${forbidden}" ]; then
    fail "a sibling suite reintroduced the misparse-prone 'env ... \"\${genmkfile_bin}\"' shape -- use genmkfile_invoke:"
    printf '%s\n' "${forbidden}" >&2
+elif [ "${guard_error}" -eq 0 ]; then
+   pass "no sibling suite hand-rolls 'env ... \"\${genmkfile_bin}\"' (the misparse-prone shape)"
 fi
 
 printf '%s\n' "" "${checks} check(s), ${failures} failure(s)"

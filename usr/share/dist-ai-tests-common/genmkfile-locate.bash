@@ -158,12 +158,17 @@ genmkfile_require_bin() {
 ## target that happened to contain '=' could never be mistaken for an assignment.
 genmkfile_invoke() {
    local -a _gmf_env=()
+   local _gmf_name
    while [ "$#" -gt 0 ] && [ "$1" != '--' ]; do
-      ## Every pre-'--' token MUST be a NAME=VALUE assignment: a bare word becomes
-      ## env's command, and a '-'-leading token becomes an env OPTION -- either way
-      ## genmkfile is silently bypassed, the very wrong-program failure this exists to
-      ## stop. Reject loud instead of running the wrong thing.
-      if [[ "$1" != [A-Za-z_]*=* ]]; then
+      ## Every pre-'--' token MUST be a NAME=VALUE with a VALID shell identifier name:
+      ## a bare word becomes env's command, a '-'-leading token an env OPTION, and a
+      ## bad-identifier name (e.g. the hyphen typo 'make-use-cowbuilder=true') is
+      ## accepted by env but SILENTLY DROPPED by /bin/sh (dash) before exec -- each
+      ## silently bypasses or de-fangs the call, the wrong-program/wrong-env class this
+      ## exists to stop. The value after the first '=' stays unconstrained (may contain
+      ## '=', spaces, newlines). Reject loud instead of running the wrong thing.
+      _gmf_name="${1%%=*}"
+      if [[ "$1" != *=* || "${_gmf_name}" != [A-Za-z_]* || "${_gmf_name}" == *[^A-Za-z0-9_]* ]]; then
          printf '%s\n' "FATAL: genmkfile_invoke: '$1' is not a NAME=VALUE assignment (genmkfile args go after --)." >&2
          exit 1
       fi
