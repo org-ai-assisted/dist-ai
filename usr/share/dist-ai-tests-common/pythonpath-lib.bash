@@ -19,10 +19,17 @@
 ## exit 0 without running the suite -- a silent no-test green. Run a composed
 ## PYTHONPATH through this before exporting it.
 sanitize_pythonpath() {
-   local value="$1" out="" part
-   local -a parts=()
-   IFS=':' read -r -a parts <<< "${value}"
-   for part in "${parts[@]}"; do
+   ## Split on ':' with parameter expansion only -- NOT `read`/word-splitting,
+   ## which are line-oriented (a path component may legitimately contain a
+   ## newline, and `read` would truncate the value there).
+   local rest="$1" out="" part
+   while [ -n "${rest}" ]; do
+      part="${rest%%:*}"
+      if [ "${part}" = "${rest}" ]; then
+         rest=""
+      else
+         rest="${rest#*:}"
+      fi
       if [ -n "${part}" ]; then
          out="${out:+${out}:}${part}"
       fi
