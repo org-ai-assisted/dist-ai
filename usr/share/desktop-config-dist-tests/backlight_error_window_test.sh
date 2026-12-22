@@ -51,7 +51,7 @@ fi
 
 helper_scripts_root="${HELPER_SCRIPTS_REPO:-${HELPER_SCRIPTS_PATH}}"
 if [ -n "${helper_scripts_root}" ]; then
-   assert_pythonpath_safe HELPER_SCRIPTS_REPO "${helper_scripts_root}"
+   assert_pythonpath_safe HELPER_SCRIPTS_REPO/HELPER_SCRIPTS_PATH "${helper_scripts_root}"
    ## Append helper-scripts AFTER the subject so it cannot shadow the subject.
    python_path="${python_path:+${python_path}:}${helper_scripts_root%/}/usr/lib/python3/dist-packages"
 fi
