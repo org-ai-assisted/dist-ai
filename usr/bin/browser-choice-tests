@@ -57,6 +57,7 @@ cleanup() {
 
 ## In a checkout run, put browser_choice on PYTHONPATH and materialize its
 ## pyuic6-generated UI; an installed run uses the system package (UI shipped).
+python_path=""
 bc_root="${BROWSER_CHOICE_REPO:-}"
 if [ -n "${bc_root}" ]; then
    ## Keep bc_root verbatim (a '/' must not collapse to '' and lose the origin
@@ -69,10 +70,15 @@ if [ -n "${bc_root}" ]; then
    fi
    trap cleanup EXIT
    bash -- "${bc_root%/}/build-ui.sh" build
-   ## Strip empty components so an inherited `PYTHONPATH=:` cannot put CWD back
-   ## on sys.path (PYTHONSAFEPATH suppresses only the implicit prepend).
-   PYTHONPATH="$(sanitize_pythonpath "${bc_root%/}/usr/lib/python3/dist-packages${PYTHONPATH:+:${PYTHONPATH}}")"
-   export PYTHONPATH
+   python_path="${bc_root%/}/usr/lib/python3/dist-packages"
+fi
+
+## Always sanitize the effective PYTHONPATH -- installed mode (empty python_path)
+## included -- so an inherited `PYTHONPATH=:` cannot put CWD on sys.path
+## (PYTHONSAFEPATH suppresses only the implicit prepend).
+export_sanitized_pythonpath "${python_path}"
+
+if [ -n "${bc_root}" ]; then
    ## Fail closed: verify browser_choice RESOLVES from this checkout, not the
    ## installed/ambient copy (robust against '/', symlinks, PEP 420, ':').
    "${origin_checker}" "${bc_root}" browser_choice

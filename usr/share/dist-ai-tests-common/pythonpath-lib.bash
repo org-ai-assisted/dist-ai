@@ -29,3 +29,19 @@ sanitize_pythonpath() {
    done
    printf '%s' "${out}"
 }
+
+## export_sanitized_pythonpath [prefix] -- export PYTHONPATH as <prefix> prepended
+## to the inherited PYTHONPATH with empty components stripped, or UNSET it when the
+## result is empty (an empty PYTHONPATH is itself CWD to the interpreter). Call it
+## UNCONDITIONALLY -- installed mode (no prefix) included -- so an inherited
+## `PYTHONPATH=:` cannot leave CWD on sys.path whether or not a checkout is wired.
+export_sanitized_pythonpath() {
+   local prefix="${1:-}" combined sanitized
+   combined="${prefix}${prefix:+${PYTHONPATH:+:}}${PYTHONPATH:-}"
+   sanitized="$(sanitize_pythonpath "${combined}")"
+   if [ -n "${sanitized}" ]; then
+      export PYTHONPATH="${sanitized}"
+   else
+      unset PYTHONPATH
+   fi
+}
