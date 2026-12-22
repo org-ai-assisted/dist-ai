@@ -84,6 +84,7 @@ def _load_site_generate():
     # import; the __main__ guard keeps main() from running on import.
     loader = importlib.machinery.SourceFileLoader("site_generate_under_test", _SITE_GENERATE)
     spec = importlib.util.spec_from_loader(loader.name, loader)
+    assert spec is not None  # spec_from_loader returns None only without a loader; we pass one
     mod = importlib.util.module_from_spec(spec)
     loader.exec_module(mod)
     return mod
