@@ -24,6 +24,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 _HERE = os.path.dirname(os.path.realpath(__file__))
@@ -47,8 +48,11 @@ _IMAGE_OPTIMIZE = os.path.join(_BIN, 'image-optimize')
 _SITE_GENERATE = os.path.join(_BIN, 'site-generate')
 
 # Point svg_raster's final stage at the in-tree image-optimize (no install needed). The CLI
-# subprocess below inherits this via the environment.
-os.environ.setdefault('IMAGE_OPTIMIZE_BIN', _IMAGE_OPTIMIZE)
+# subprocess below inherits this via the environment. Assigned UNCONDITIONALLY (not setdefault):
+# an inherited IMAGE_OPTIMIZE_BIN (e.g. /bin/true, which leaves a renderer-produced PNG that still
+# passes the size/signature checks) would silently test the wrong optimizer -- the suite must
+# drive the ACTUAL checkout script (dist-ai CLAUDE.md).
+os.environ['IMAGE_OPTIMIZE_BIN'] = _IMAGE_OPTIMIZE
 
 _SVG = 'xmlns="http://www.w3.org/2000/svg"'
 _XL = 'xmlns:xlink="http://www.w3.org/1999/xlink"'
@@ -192,6 +196,40 @@ def run() -> int:
         except svgraster.SvgUnsafeError:
             raised = True
         ck(raised and not fifoout.exists(), "non-regular (FIFO) src refused + no dest")
+
+        # On optimize timeout the WHOLE optimizer process group is killed, so a backgrounded
+        # subshell cannot survive and re-create the just-removed temp (orphaning it in dest's
+        # dir). Stub optimizer: background a subshell that re-creates the temp after a delay, then
+        # hang so the (shortened) timeout fires. Group-killed -> no orphan; direct-child-only kill
+        # (the regression) -> the subshell recreates an svg-raster-* file.
+        pgdir = root / "pgkill"
+        pgdir.mkdir()
+        stub = pgdir / "slow-optimize"
+        stub.write_text(
+            '#!/bin/bash\n'
+            'tmp="${@: -1}"\n'
+            '( sleep 3; : > "${tmp}" ) &\n'
+            'sleep 30\n')
+        stub.chmod(0o755)
+        saved_bin = os.environ.get("IMAGE_OPTIMIZE_BIN")
+        saved_to = svgraster._OPTIMIZE_TIMEOUT_S
+        os.environ["IMAGE_OPTIMIZE_BIN"] = str(stub)
+        svgraster._OPTIMIZE_TIMEOUT_S = 1
+        raised = False
+        try:
+            svgraster.rasterize_svg(benign, pgdir / "out.png")
+        except svgraster.SvgRasterError:
+            raised = True
+        finally:
+            svgraster._OPTIMIZE_TIMEOUT_S = saved_to
+            if saved_bin is None:
+                del os.environ["IMAGE_OPTIMIZE_BIN"]
+            else:
+                os.environ["IMAGE_OPTIMIZE_BIN"] = saved_bin
+        time.sleep(5)  # > the stub subshell's 3s delay: a surviving subshell would have recreated
+        orphans = list(pgdir.glob("svg-raster-*.png"))
+        ck(raised and not orphans and not (pgdir / "out.png").exists(),
+           "optimize timeout kills the process group -- no orphaned temp recreated")
 
         # --- main() exit-code contract ---
         ok_out = root / "cli_ok.png"

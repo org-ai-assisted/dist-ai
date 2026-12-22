@@ -42,6 +42,7 @@ from __future__ import annotations
 import os
 import resource
 import shutil
+import signal
 # subprocess: only trusted which-resolved tools (rsvg-convert, image-optimize) on fixed
 # argv; the untrusted SVG is fed on STDIN, never as a path. B603/B607 waived inline.
 import subprocess  # nosec
@@ -58,11 +59,13 @@ _RSVG_BIN = "rsvg-convert"
 _RSVG_TIMEOUT_S = 120
 _RSVG_AS_BYTES = 2 * 1024 * 1024 * 1024
 _OPTIMIZE_BIN = "image-optimize"
-# Wall-clock bound on the CALLER'S WAIT for the optimize stage: so rasterize_svg returns
-# (SvgRasterError) instead of hanging if optipng -o7 (CPU-linear in pixel count) runs long.
-# It does NOT bound optipng's CPU -- image-optimize spawns optipng as a GRANDCHILD that
-# survives the direct-child SIGKILL; bounding a leaked optipng's CPU for UNTRUSTED input is
-# the Layer-2 sandbox's job (per the module threat model), not this in-process timeout.
+# Wall-clock bound on the optimize stage. On expiry the whole optimizer PROCESS GROUP is
+# SIGKILLed (image-optimize is started in its own session -- see _run_optimize), so optipng -o7
+# (CPU-linear in pixel count) and its command-substitution subshell are all killed, not just the
+# direct child. This bounds the caller's wait AND the optimizer's CPU, and -- critically --
+# stops the subshell from mv-ing its output back onto the just-removed temp (which would leave an
+# orphaned svg-raster-* file in dest's dir; for site-generate, in the checkout -> a dirty tree the
+# next run refuses without --force). A legitimate low-entropy raster optimizes in seconds.
 _OPTIMIZE_TIMEOUT_S = 120
 # Default raster box (the pinned svg-rasterize contract default): fit a 1600x1600 box,
 # aspect preserved.
@@ -137,6 +140,29 @@ def _read_svg_bytes(src: Path) -> bytes:
     return src.read_bytes()
 
 
+def _run_optimize(optimize: str, tmp: Path) -> None:
+    """Run image-optimize on tmp in its OWN process group, SIGKILLing the WHOLE group on timeout.
+
+    image-optimize spawns optipng in a command-substitution subshell; a plain timeout kills only
+    the direct child, letting that subshell survive and mv its output back onto a temp the caller
+    is about to remove (orphaning it -- see _OPTIMIZE_TIMEOUT_S). start_new_session makes the child
+    a session/group leader (pgid == its pid), so killpg reaps the subshell too. Raises
+    TimeoutExpired on expiry and CalledProcessError on a nonzero exit (both SubprocessError, which
+    rasterize_svg maps to SvgRasterError). Fixed argv, our own freshly-written temp path; B603/B607
+    waived.
+    """
+    proc = subprocess.Popen([optimize, "--quiet", "--", str(tmp)],  # nosec
+                            start_new_session=True)
+    try:
+        proc.wait(timeout=_OPTIMIZE_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
+        raise
+    if proc.returncode != 0:
+        raise subprocess.CalledProcessError(proc.returncode, optimize)
+
+
 def rasterize_svg(src, dest, width: int = _DEFAULT_PX, height: int = _DEFAULT_PX,
                   keep_aspect: bool = True) -> None:
     """Rasterize a safe SVG at `src` to a minimized PNG at `dest`.
@@ -188,10 +214,7 @@ def rasterize_svg(src, dest, width: int = _DEFAULT_PX, height: int = _DEFAULT_PX
     try:
         with os.fdopen(fd, "wb") as handle:
             handle.write(png)
-        # Fixed argv, our own freshly-written temp path. timeout bounds the caller's WAIT (not
-        # optipng's CPU -- see _OPTIMIZE_TIMEOUT_S). B603 waived.
-        subprocess.run([optimize, "--quiet", "--", str(tmp)], check=True,  # nosec
-                       timeout=_OPTIMIZE_TIMEOUT_S)
+        _run_optimize(optimize, tmp)
         # mkstemp makes the temp 0600 and image-optimize's chmod --reference keeps it; publish it
         # umask-respecting (0644 under the usual 022) like the sibling derived artifacts, so a
         # server user (www-data) can read the raster -- the raw rsvg -o path produced 0644 too.
