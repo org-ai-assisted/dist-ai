@@ -63,11 +63,26 @@ gate_flags_r230() {
    grep -- "^dist-ai-style: FAIL R-230 " <<< "$1" >/dev/null
 }
 
-test_dir="$(mktemp --directory)"
+## realpath so a column-0 gate line begins with '/', never the R-230 verdict
+## prefix: dist-ai-style renders a shellcheck diagnostic as an UNQUOTED '<path>:..'
+## at column 0, so a relative TMPDIR literally named 'dist-ai-style: FAIL R-230 ..'
+## would otherwise start such a line with the prefix and false-match the anchor.
+test_dir="$(realpath -- "$(mktemp --directory)")"
 cleanup_handler() {
    safe-rm -r -f -- "${test_dir}"
 }
 trap cleanup_handler EXIT
+
+## A newline survives realpath and could split a non-R-230 FAIL line so a later
+## fragment begins with the verdict prefix at column 0 -- indistinguishable from a
+## real verdict without reinventing the gate's output parser. Reject it loud: a
+## newline in a temp path is an environment bug, not a case to parse.
+case "${test_dir}" in
+   *$'\n'*)
+      printf '%s\n' "FATAL: TMPDIR yields a newline in test_dir: '${test_dir}'" >&2
+      exit 1
+      ;;
+esac
 
 fail=0
 

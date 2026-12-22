@@ -87,6 +87,17 @@ fail() {
   exit 1
 }
 
+## The suite splits config dirs on ';' (remount_secure_config_list_str) and PATH on
+## ':', and a realpath'd test_dir carries the cwd/TMPDIR verbatim. A test_dir
+## bearing ';', ':' or a newline would split those lists and source an unintended
+## .conf (as root, arbitrary code). Benign temp paths only -- a metacharacter-
+## bearing one is an environment bug, so fail loud rather than silently wrong.
+case "${test_dir}" in
+  *';'* | *':'* | *$'\n'*)
+    fail "pathological test_dir contains ';', ':' or newline: '${test_dir}'."
+    ;;
+esac
+
 ## Redirect the drop-in config dirs and managed path into the temp dir.
 etc_dir="${test_dir}/etc"
 local_dir="${test_dir}/local"
@@ -291,16 +302,21 @@ grep --quiet 'must be run as root' <<< "${out}" \
 ## dangle the sentinel symlink above and silently void the write-through check.
 ## Re-run the REAL suite once under a relative TMPDIR (recursion-gated via the env
 ## flag) and require it to pass -- a regression that drops the realpath on test_dir
-## turns this red. The child inherits SECURITY_MISC_REPO / REMOUNT_SECURE_BIN
-## (absolute) from the wire and sets up its own test_dir from the relative TMPDIR.
+## turns this red. Pass the subject paths ABSOLUTE: the child cd's into canary_base,
+## so a relative REMOUNT_SECURE_BIN / SECURITY_MISC_REPO (both supported, realpath'd
+## above) would otherwise resolve against the wrong dir and fail to find the binary.
 if [ -z "${RS_SET_LEVEL_TMPDIR_CANARY:-}" ]; then
   self="$(realpath -- "${BASH_SOURCE[0]}")"
+  canary_rs_bin="$(realpath -- "${rs_bin}")"
+  canary_repo="$(realpath -- "${repo}")"
   canary_base="$(mktemp --directory)"
   canary_rc=0
   (
     cd -- "${canary_base}" \
       && mkdir -- reltmp \
-      && RS_SET_LEVEL_TMPDIR_CANARY=1 TMPDIR=reltmp bash -- "${self}"
+      && RS_SET_LEVEL_TMPDIR_CANARY=1 TMPDIR=reltmp \
+         REMOUNT_SECURE_BIN="${canary_rs_bin}" SECURITY_MISC_REPO="${canary_repo}" \
+         bash -- "${self}"
   ) >/dev/null 2>&1 || canary_rc="$?"
   safe-rm --recursive --force -- "${canary_base}"
   [ "${canary_rc}" -eq 0 ] \
