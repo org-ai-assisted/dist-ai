@@ -71,7 +71,11 @@ template_src_dir="${repo}/usr/share/security-misc/remount-secure-levels"
 ## invocation here (none of these tests run in an initramfs context).
 unset NEWROOT
 
-test_dir="$(mktemp --directory -t rs-set-level-test.XXXXXX)"
+## realpath so a RELATIVE TMPDIR (preserved verbatim by 'mktemp -t') cannot leave
+## test_dir -- nor any path derived from it, e.g. the sentinel symlink target below
+## -- relative. A relative symlink target resolves against the link's own parent,
+## dangles, and silently voids the write-through assertion.
+test_dir="$(realpath -- "$(mktemp --directory -t rs-set-level-test.XXXXXX)")"
 
 cleanup() {
   safe-rm --recursive --force -- "${test_dir}"
@@ -180,6 +184,10 @@ level="$(print_config_level)"
 symlink_sentinel="${test_dir}/symlink-sentinel"
 touch -- "${symlink_sentinel}"
 ln --symbolic --force -- "${symlink_sentinel}" "${remount_secure_managed_conf}"
+## The sentinel symlink MUST resolve (absolute target): a dangling link would make
+## the write-through assertion below vacuous -- it could never observe a write.
+[ -e "${remount_secure_managed_conf}" ] \
+  || fail "sentinel symlink dangles (non-absolute target); write-through check would be vacuous."
 bash -- "${rs_bin}" --set-level 1 >/dev/null \
   || fail "--set-level 1 over a symlink exited non-zero."
 [ ! -L "${remount_secure_managed_conf}" ] \
@@ -277,5 +285,26 @@ out="$(RS_TEST_UID=1000 bash -- "${rs_bin}" --set-level 2 2>&1)" || rc="$?"
   || fail "--set-level as non-root should fail but exited 0."
 grep --quiet 'must be run as root' <<< "${out}" \
   || fail "--set-level as non-root failed for the wrong reason (no root-check error)."
+
+## --- the whole suite must stay honest under a RELATIVE TMPDIR ---
+## 'mktemp -t' preserves a relative TMPDIR verbatim; a relative test_dir would
+## dangle the sentinel symlink above and silently void the write-through check.
+## Re-run the REAL suite once under a relative TMPDIR (recursion-gated via the env
+## flag) and require it to pass -- a regression that drops the realpath on test_dir
+## turns this red. The child inherits SECURITY_MISC_REPO / REMOUNT_SECURE_BIN
+## (absolute) from the wire and sets up its own test_dir from the relative TMPDIR.
+if [ -z "${RS_SET_LEVEL_TMPDIR_CANARY:-}" ]; then
+  self="$(realpath -- "${BASH_SOURCE[0]}")"
+  canary_base="$(mktemp --directory)"
+  canary_rc=0
+  (
+    cd -- "${canary_base}" \
+      && mkdir -- reltmp \
+      && RS_SET_LEVEL_TMPDIR_CANARY=1 TMPDIR=reltmp bash -- "${self}"
+  ) >/dev/null 2>&1 || canary_rc="$?"
+  safe-rm --recursive --force -- "${canary_base}"
+  [ "${canary_rc}" -eq 0 ] \
+    || fail "relative-TMPDIR canary: suite not robust to a relative test_dir (rc=${canary_rc})."
+fi
 
 printf '%s\n' "PASS: remount-secure --set-level / --print-config-level"

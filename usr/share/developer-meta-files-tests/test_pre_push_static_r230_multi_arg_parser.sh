@@ -54,13 +54,13 @@ if [ ! -x "${GATE}" ]; then
 fi
 PROBE="${tool_dir}/multi_arg_parser_probe.py"
 
-## True iff the gate's output flags R-230. Anchored to the WHOLE verdict-line
-## prefix 'dist-ai-style: FAIL R-230 ' -- the gate quotes the (temp) file path at
-## the END of every FAIL line, so a bare 'R-230' or even 'FAIL R-230' substring
-## match flips true when TMPDIR itself contains that text; the line-start prefix
-## never appears inside a quoted path.
+## True iff the gate's output flags R-230. Anchored to line start
+## ('^dist-ai-style: FAIL R-230 ') -- the gate quotes the (temp) file path at the
+## END of every FAIL line, so an UNANCHORED substring match flips true when TMPDIR
+## itself contains 'dist-ai-style: FAIL R-230 '. The verdict prefix only ever
+## appears at column 0, never inside a quoted path, so the '^' anchor is exact.
 gate_flags_r230() {
-   grep --fixed-strings -- "dist-ai-style: FAIL R-230 " <<< "$1" >/dev/null
+   grep -- "^dist-ai-style: FAIL R-230 " <<< "$1" >/dev/null
 }
 
 test_dir="$(mktemp --directory)"
@@ -70,6 +70,28 @@ cleanup_handler() {
 trap cleanup_handler EXIT
 
 fail=0
+
+## --- (0) the R-230 verdict matcher anchors to line start ---
+## gate_flags_r230 must key off the gate's verdict LINE, not a substring anywhere
+## in the output. The gate quotes the (temp) file path at the END of every FAIL
+## line, so a path from a hostile TMPDIR can carry the literal
+## 'dist-ai-style: FAIL R-230 '. A DIFFERENT rule's FAIL line with such a path must
+## NOT read as an R-230 flag; a real R-230 verdict line still must. Keyed on hand-
+## built lines (not the live gate) so this canary is TMPDIR-independent.
+hostile_line="dist-ai-style: FAIL R-070 '/scratch/dist-ai-style: FAIL R-230 x/foo.sh'"
+if gate_flags_r230 "${hostile_line}"; then
+   printf '%s\n' "FAIL: gate_flags_r230 matched a quoted path, not the verdict line (unanchored)"
+   fail=1
+else
+   printf '%s\n' "PASS: gate_flags_r230 anchors the R-230 verdict to line start"
+fi
+real_line="dist-ai-style: FAIL R-230 '/scratch/x/foo.sh'"
+if gate_flags_r230 "${real_line}"; then
+   printf '%s\n' "PASS: gate_flags_r230 matches a real R-230 verdict line"
+else
+   printf '%s\n' "FAIL: gate_flags_r230 missed a real R-230 verdict line (over-anchored)"
+   fail=1
+fi
 
 ## --- (1) the standalone probe: fixture unit assertions ---
 if "${PROBE}"; then
@@ -316,7 +338,7 @@ waived_out="$("${GATE}" --check "${waived}" 2>&1)" || true
 ## match flips true when TMPDIR contains 'R-230'.
 if gate_flags_r230 "${waived_out}"; then
    printf '%s\n' "FAIL: waiver did not suppress R-230"
-   printf '%s\n' "${waived_out}" | grep --fixed-strings -- 'dist-ai-style: FAIL R-230 ' | head -2
+   printf '%s\n' "${waived_out}" | grep -- '^dist-ai-style: FAIL R-230 ' | head -2
    fail=1
 else
    printf '%s\n' "PASS: '## style-ok: allow-multiple-arg-parsers' suppresses R-230"
