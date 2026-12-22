@@ -193,19 +193,26 @@ check_eq 'control: without the knob /var/lib/dbus/machine-id IS overwritten' 'PA
    "$(content_of "${dest_ctl}/var/lib/dbus/machine-id")"
 
 ## --- an anchored DIRECTORY excludes its whole subtree (rsync-faithful) --------
-## rsync does not descend into an excluded directory, so the mode-fix loop must skip everything
-## under it too -- otherwise it chmods a host file beneath an excluded dir. Canary for the subtree
-## matcher (an exact-only match would still touch etc/excldir/under).
+## rsync does not descend into an excluded directory, so the mode-fix loop must skip the excluded
+## directory ITSELF and everything under it -- otherwise it re-modes a host path inside, or the
+## excluded dir node itself. Canary for the subtree matcher: an exact-only match would still touch
+## etc/excldir/under, and a matcher that skips the subtree but re-modes the dir node would loosen
+## etc/excldir itself (e.g. a pre-existing 0700 -> 0755).
 dest_dir="${work_dir}/dest-direxcl"
 mkdir --parents -- "${dest_dir}/etc/excldir"
 printf '%s\n' 'PRESERVED-UNDER' > "${dest_dir}/etc/excldir/under"
 chmod 0444 -- "${dest_dir}/etc/excldir/under"
+## Seed the excluded dir NODE at a restrictive mode BEFORE the install; a faithful matcher leaves
+## it untouched (the dir is excluded), so it must stay 0700.
+chmod 0700 -- "${dest_dir}/etc/excldir"
 rc=0; run_install "${dest_dir}" '/etc/excldir' || rc=$?
 check_eq 'anchored-dir install exits 0'                        '0' "${rc}"
 check_eq 'excluded /etc/excldir/under content untouched (subtree)' 'PRESERVED-UNDER' \
    "$(content_of "${dest_dir}/etc/excldir/under")"
 check_eq 'excluded /etc/excldir/under mode untouched (subtree)'    '444' \
    "$(mode_of "${dest_dir}/etc/excldir/under")"
+check_eq 'excluded /etc/excldir OWN dir mode untouched (dir node, not just its subtree)' '700' \
+   "$(mode_of "${dest_dir}/etc/excldir")"
 check_eq 'non-excluded etc/othercfg still installed alongside the excluded dir' 'shipped-etc-config' \
    "$(content_of "${dest_dir}/etc/othercfg")"
 
