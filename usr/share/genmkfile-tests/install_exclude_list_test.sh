@@ -132,14 +132,18 @@ check_eq() {
 
 ## Run 'genmkfile install' into DESTDIR with an explicit exclude list (empty = knob off); echo
 ## nothing, return genmkfile's exit code so a crash cannot read as a clean pass.
+## Native assignment prefix, NOT 'env': 'env VAR=val "${genmkfile_bin}"' would parse a genmkfile
+## path containing '=' as a NAME=VALUE assignment and run coreutils 'install' instead. bash takes
+## the command word literally (a '/'-leading token is never an assignment), so a '='-bearing path
+## still works.
 run_install() {
    local dest="$1" excl="$2" rc=0 log
    log="${work_dir}/install-${dest##*/}.log"
    if [ -n "${excl}" ]; then
-      ( cd -- "${pkg_dir}" && env CI= DESTDIR="${dest}" make_install_exclude_list="${excl}" \
+      ( cd -- "${pkg_dir}" && CI='' DESTDIR="${dest}" make_install_exclude_list="${excl}" \
            "${genmkfile_bin}" install ) > "${log}" 2>&1 || rc=$?
    else
-      ( cd -- "${pkg_dir}" && env CI= DESTDIR="${dest}" \
+      ( cd -- "${pkg_dir}" && CI='' DESTDIR="${dest}" \
            "${genmkfile_bin}" install ) > "${log}" 2>&1 || rc=$?
    fi
    return "${rc}"
@@ -151,7 +155,7 @@ mkdir --parents -- "${sim_dest}"
 sim_log="${work_dir}/installsim.log"
 (
    cd -- "${pkg_dir}" \
-   && env DESTDIR="${sim_dest}" make_install_exclude_list="${exclude_list}" \
+   && DESTDIR="${sim_dest}" make_install_exclude_list="${exclude_list}" \
          "${genmkfile_bin}" installsim
 ) > "${sim_log}" 2>&1 || true
 if grep --quiet -- '--exclude=/etc/machine-id' "${sim_log}"; then
@@ -237,10 +241,14 @@ printf '%s\n' 'host-othercfg' > "${dest_nocase}/etc/othercfg"
 chmod 00600 -- "${dest_nocase}/etc/othercfg"
 rc=0
 nocase_log="${work_dir}/install-dest-nocase.log"
+## BASHOPTS is readonly in bash, so it must reach the child through the environment via 'env';
+## route the binary through an '='-free 'sh -c exec' trampoline so env cannot misparse a
+## '='-bearing genmkfile path as a NAME=VALUE assignment (which would silently run coreutils
+## 'install'). BASHOPTS survives the exec, so the child genmkfile still starts with nocasematch on.
 (
    cd -- "${pkg_dir}" \
    && env CI= BASHOPTS=nocasematch DESTDIR="${dest_nocase}" make_install_exclude_list='/etc/OTHERCFG' \
-         "${genmkfile_bin}" install
+         sh -c 'exec "$@"' _ "${genmkfile_bin}" install
 ) > "${nocase_log}" 2>&1 || rc=$?
 check_eq 'nocasematch build: install exits 0' '0' "${rc}"
 check_eq 'nocasematch build: /etc/othercfg content installed (rsync is case-sensitive regardless)' \
