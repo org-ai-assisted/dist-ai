@@ -129,6 +129,23 @@ def test_version_markup_is_stripped():
         dialog.close()
 
 
+def test_centering_survives_no_primary_screen(monkeypatch):
+    ## PyQt6 primaryScreen() is Optional[QScreen] -- None when no output is active
+    ## (Wayland hotplug, headless compositor, all RandR outputs off). setup_ui
+    ## centers synchronously, so an unguarded None-deref crashes construction
+    ## outright; the deferred setSize() path must survive too. GuiMessage routes
+    ## both through _available_geometry, which falls back to an empty QRect.
+    monkeypatch.setattr(QtWidgets.QApplication, 'primaryScreen',
+                        staticmethod(lambda: None))
+    ## Construction runs center() -- on the unguarded code this raises here.
+    dialog = GuiMessage(_Args())
+    try:
+        ## The deferred slot: must also tolerate the missing screen.
+        dialog.setSize()
+    finally:
+        dialog.close()
+
+
 def test_version_control_bytes_are_stripped():
     ## The point of sanitize_string over html.escape: it also removes control
     ## and ANSI/escape bytes, which html.escape would pass through unchanged and

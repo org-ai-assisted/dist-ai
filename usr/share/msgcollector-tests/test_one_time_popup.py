@@ -39,7 +39,14 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 if importlib.util.find_spec('PyQt6') is None:
     raise ModuleNotFoundError('python3-pyqt6 (a hard Depends) is missing')
 
+# pylint: disable=wrong-import-position
+from PyQt6 import QtCore, QtWidgets  # noqa: E402
+
 import msgcollector_testlib as T  # noqa: E402
+
+## PopupWindow construction needs a QApplication. Reuse the process-wide one.
+_APP = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv[:1])
+assert _APP is not None
 
 
 def _one_time_popup_script():
@@ -86,3 +93,24 @@ def test_notify_send_uses_option_terminator(monkeypatch, tmp_path):
     assert '--' in argv, 'notify-send argv lacks the "--" option terminator'
     assert argv.index('--') < argv.index('-1'), '"--" must precede the title'
     assert argv.index('-1') < argv.index('body'), 'title then message order'
+
+
+def test_message_label_declares_autotext(tmp_path):
+    ## Regression guard for the Qt 6.14 default-text-format flip (QLabel default
+    ## AutoText -> PlainText). one-time-popup has MIXED callers: host-boot-popup
+    ## and deprecation-popup pass HTML markup, while wlr_resize_watcher and
+    ## updatecheck pass plain multi-line '\n' text. A hard PlainText (the
+    ## regression) renders the HTML callers' tags as literal text to the user.
+    ## AutoText renders as RichText iff the text looks like markup, else as
+    ## PlainText (newlines kept) -- preserving BOTH caller styles and restoring
+    ## the pre-6.14 default. Mirrors test_tb_updater_gui's RichText guard.
+    module = _load_module()
+    popup = module.PopupWindow(tmp_path / 'status', 'title',
+                               '<p>formatted<br /><b>bold</b></p>')
+    try:
+        assert popup.message_label.textFormat() == QtCore.Qt.TextFormat.AutoText, \
+            'message QLabel must declare AutoText; PlainText shows HTML tags literally'
+    finally:
+        ## hide(), never close(): PopupWindow.closeEvent treats a close as an OK
+        ## press and calls sys.exit(), which would abort the whole pytest process.
+        popup.hide()
