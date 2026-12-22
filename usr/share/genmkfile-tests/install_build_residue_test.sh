@@ -45,8 +45,7 @@ _common_dir="$(dirname -- "$(readlink --canonicalize -- "${BASH_SOURCE[0]}")")/.
 source "${_common_dir}/genmkfile-locate.bash"
 genmkfile_require_bin
 # shellcheck disable=SC2154  ## set by genmkfile_require_bin in the sourced helper
-genmkfile_bin="${genmkfile_bin_path}"
-printf '%s\n' "INFO: genmkfile under test: ${genmkfile_bin}"
+printf '%s\n' "INFO: genmkfile under test: ${genmkfile_bin_path}"
 
 work_dir="$(mktemp --directory -- "${TMP}/genmkfile-install-residue.XXXXXX")"
 checks=0
@@ -136,7 +135,7 @@ mkdir --parents -- "${dest_dir}"
 rc=0
 (
    cd -- "${pkg_dir}" \
-   && env CI= DESTDIR="${dest_dir}" "${genmkfile_bin}" install
+   && genmkfile_invoke CI= DESTDIR="${dest_dir}" -- install
 ) > "${work_dir}/install.log" 2>&1 || rc=$?
 
 if [ "${rc}" -eq 0 ]; then

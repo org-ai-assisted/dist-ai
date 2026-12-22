@@ -9,7 +9,9 @@
 ## genmkfile *_test.sh sources, OR the genmkfile binary it execs, and apply the
 ## shared checkout capability gate. One copy of the discovery + gate for the whole
 ## genmkfile-tests suite, so the tests cannot drift into selecting different
-## subjects (library vs binary) or different skip results.
+## subjects (library vs binary) or different skip results. Also the one '='-path-safe
+## way to EXEC that resolved binary with env + argv (genmkfile_invoke), so no test
+## hand-rolls an 'env NAME=VALUE "${bin}"' that a '='-bearing path would misparse.
 ##
 ## Explicit selection is honored EXACTLY (the "check one, run another" false-green
 ## class): a SET GENMKFILE_BIN / GENMKFILE_SHARE that names an UNREADABLE helper or
@@ -133,4 +135,37 @@ genmkfile_require_bin() {
    done
    printf '%s\n' 'FATAL: genmkfile binary not found (set GENMKFILE_BIN).' >&2
    exit 1
+}
+
+## genmkfile_invoke [NAME=VALUE ...] -- ARG [ARG ...]
+## Run the resolved genmkfile binary (global 'genmkfile_bin_path', set by
+## genmkfile_require_bin) with the leading NAME=VALUE pairs added to its
+## environment and the ARGs after '--' as its argv -- '='-path-safe.
+##
+## WHY the 'sh -c exec' trampoline, NOT 'env NAME=VALUE "${genmkfile_bin_path}"':
+## GNU env treats ANY operand containing '=' as an assignment and does NOT validate
+## the name, so even an absolute '='-bearing binary path (e.g. '/a/b=c/genmkfile' ->
+## name '/a/b', value 'c/genmkfile') is swallowed as an assignment; env then runs the
+## NEXT operand (e.g. 'install') as the command -- coreutils 'install', silently the
+## wrong program, and a green test proves nothing. Passing the binary as an ARGUMENT
+## to 'sh -c exec' (never env's command word) means env never inspects it; 'exec'
+## then becomes the binary in place, so argv, exit status, signals and readonly vars
+## (BASHOPTS) all pass through. One mechanism covers every caller: static env,
+## dynamic "$@" env, and readonly-var env.
+##
+## '--' is mandatory: it separates the (possibly empty, possibly "$@"-expanded)
+## assignment list from the genmkfile argv, so neither side has to be non-empty and a
+## target that happened to contain '=' could never be mistaken for an assignment.
+genmkfile_invoke() {
+   local -a _gmf_env=()
+   while [ "$#" -gt 0 ] && [ "$1" != '--' ]; do
+      _gmf_env+=( "$1" )
+      shift
+   done
+   if [ "${1:-}" != '--' ]; then
+      printf '%s\n' 'FATAL: genmkfile_invoke: missing -- separator before genmkfile args.' >&2
+      exit 1
+   fi
+   shift
+   env "${_gmf_env[@]}" sh -c 'exec "$@"' _ "${genmkfile_bin_path}" "$@"
 }

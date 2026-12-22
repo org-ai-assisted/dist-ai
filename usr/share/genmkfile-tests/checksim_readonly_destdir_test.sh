@@ -34,8 +34,7 @@ _common_dir="$(dirname -- "$(readlink --canonicalize -- "${BASH_SOURCE[0]}")")/.
 source "${_common_dir}/genmkfile-locate.bash"
 genmkfile_require_bin
 # shellcheck disable=SC2154  ## set by genmkfile_require_bin in the sourced helper
-genmkfile_bin="${genmkfile_bin_path}"
-printf '%s\n' "INFO: genmkfile under test: ${genmkfile_bin}"
+printf '%s\n' "INFO: genmkfile under test: ${genmkfile_bin_path}"
 
 ## A non-writable DESTDIR must not be created as root (root ignores the write bit, so the
 ## test would be vacuous). Refuse to run privileged.
@@ -88,7 +87,7 @@ fi
 failures=0
 run_ro() {  ## $1 = read-only/dry-run target
    local target="$1" out rc=0
-   out="$(cd -- "${pkg_dir}" && env CI= DESTDIR="${ro_dest}" "${genmkfile_bin}" "${target}" 2>&1)" || rc=$?
+   out="$(cd -- "${pkg_dir}" && genmkfile_invoke CI= DESTDIR="${ro_dest}" -- "${target}" 2>&1)" || rc=$?
    if grep --quiet 'is not writeable' <<< "${out}"; then
       printf '%s\n' "FAIL: ${target} aborted on a non-writable DESTDIR (regression): must not require write for a read-only/dry-run mode"
       failures=$(( failures + 1 ))
@@ -109,7 +108,7 @@ run_ro uninstallsim
 ## CANARY: prove the premise held -- a WRITE mode (install) against the SAME non-writable
 ## DESTDIR still DOES abort with the writability error. If this did not fail, 'test -w' was
 ## not actually false and every pass above is vacuous.
-write_out="$(cd -- "${pkg_dir}" && env CI= DESTDIR="${ro_dest}" "${genmkfile_bin}" install 2>&1)" || true
+write_out="$(cd -- "${pkg_dir}" && genmkfile_invoke CI= DESTDIR="${ro_dest}" -- install 2>&1)" || true
 if grep --quiet 'is not writeable' <<< "${write_out}"; then
    printf '%s\n' "PASS: canary: 'install' (a write mode) still aborts on the non-writable DESTDIR"
 else

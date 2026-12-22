@@ -37,8 +37,7 @@ _common_dir="$(dirname -- "$(readlink --canonicalize -- "${BASH_SOURCE[0]}")")/.
 source "${_common_dir}/genmkfile-locate.bash"
 genmkfile_require_bin
 # shellcheck disable=SC2154  ## set by genmkfile_require_bin in the sourced helper
-genmkfile_bin="${genmkfile_bin_path}"
-printf '%s\n' "INFO: genmkfile under test: ${genmkfile_bin}"
+printf '%s\n' "INFO: genmkfile under test: ${genmkfile_bin_path}"
 
 work_dir="$(mktemp --directory -- "${TMP}/genmkfile-tempdir-cleanup.XXXXXX")"
 checks=0
@@ -77,7 +76,7 @@ mkdir --parents -- "${err_tmp}"
 rc=0
 (
    cd -- "${pkg_dir}" \
-   && env TMPDIR="${err_tmp}" "${genmkfile_bin}" definitely-not-a-real-target
+   && genmkfile_invoke TMPDIR="${err_tmp}" -- definitely-not-a-real-target
 ) > "${work_dir}/err.log" 2>&1 || rc=$?
 if [ "${rc}" -ne 0 ]; then
    pass 'a bogus target exits non-zero'
@@ -97,7 +96,7 @@ mkdir --parents -- "${ok_tmp}"
 rc=0
 (
    cd -- "${pkg_dir}" \
-   && env TMPDIR="${ok_tmp}" "${genmkfile_bin}" help
+   && genmkfile_invoke TMPDIR="${ok_tmp}" -- help
 ) > "${work_dir}/ok.log" 2>&1 || rc=$?
 if [ "${rc}" -eq 0 ]; then
    pass 'a normal run (help) exits 0'

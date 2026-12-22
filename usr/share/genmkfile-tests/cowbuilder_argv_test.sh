@@ -50,8 +50,7 @@ _common_dir="$(dirname -- "$(readlink --canonicalize -- "${BASH_SOURCE[0]}")")/.
 source "${_common_dir}/genmkfile-locate.bash"
 genmkfile_require_bin
 # shellcheck disable=SC2154  ## set by genmkfile_require_bin in the sourced helper
-genmkfile_bin="${genmkfile_bin_path}"
-printf '%s\n' "INFO: genmkfile under test: ${genmkfile_bin}"
+printf '%s\n' "INFO: genmkfile under test: ${genmkfile_bin_path}"
 
 work_dir="$(mktemp --directory -- "${TMP}/genmkfile-cowbuilder-argv.XXXXXX")"
 failures=0
@@ -152,13 +151,14 @@ run_build() {
    local rc=0
    (
       cd -- "${pkg_dir}" \
-      && PATH="${stub_dir}:${PATH}" \
+      && genmkfile_invoke \
+         PATH="${stub_dir}:${PATH}" \
          GENMKFILE_ARGV_LOG="${argv_log}" \
          make_use_cowbuilder=true \
          make_use_lintian=false \
          make_cowbuilder_dist_folder="${dist_dir}" \
          cowbuilder_cache_dir="${work_dir}/cache" \
-         env "$@" "${genmkfile_bin}" deb-pkg-build
+         "$@" -- deb-pkg-build
    ) > "${work_dir}/build.log" 2>&1 || rc=$?
    return "${rc}"
 }
