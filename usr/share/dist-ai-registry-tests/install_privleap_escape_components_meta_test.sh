@@ -31,7 +31,10 @@ unset make_install_exclude_list
 
 script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
 
-inner_test="${script_dir}/install_privleap_escape_components_test.sh"
+## INNER_TEST_OVERRIDE points this meta-test at a specific inner-test copy (e.g. a pre-fix build
+## for canary verification); unset -> the sibling in this suite dir. Mirrors the repo's
+## overridable-base idiom (DIST_AI_REPO; ai-review's AI_REVIEW_BIN canary env).
+inner_test="${INNER_TEST_OVERRIDE:-${script_dir}/install_privleap_escape_components_test.sh}"
 if [ ! -f "${inner_test}" ]; then
   printf '%s\n' 'FATAL: install-privleap-escape-meta: inner test not found beside this suite.' >&2
   exit 1
@@ -50,7 +53,7 @@ if [ -z "${repo}" ] || [ ! -f "${repo}/ci/install-privleap-escape-components.sh"
 fi
 real_subject="$(readlink --canonicalize -- "${repo}/ci/install-privleap-escape-components.sh")"
 
-work_dir="$(mktemp --directory -- "${TMP}/install-privleap-escape-meta.XXXXXX")"
+work_dir="$(readlink --canonicalize -- "$(mktemp --directory -- "${TMP}/install-privleap-escape-meta.XXXXXX")")"
 
 ## Reached only via the EXIT trap; shellcheck cannot see that path (SC2317).
 # shellcheck disable=SC2317
@@ -82,10 +85,13 @@ chmod +x -- "${fake_a}/ci/install-privleap-escape-components.sh"
 
 a_rc=0
 DIST_AI_REPO="${fake_a}" TMP="${work_dir}" bash -- "${inner_test}" >"${work_dir}/a.out" 2>&1 || a_rc=$?
-## The summary line prints ONLY if the inner test reached its result section (did not hard-abort
-## mid-suite). Its exit code is expected nonzero here (the no-op subject fails the install checks)
-## -- the signal is that the suite RAN TO ITS END rather than aborting on the exclude_log read.
-if ! grep --quiet --fixed-strings -- 'install-privleap-escape-components-test:' "${work_dir}/a.out"; then
+## The result-summary line prints ONLY if the inner test reached its result section (did not
+## hard-abort mid-suite). Match it ANCHORED to the whole line ('<name>: N fail') -- an unanchored
+## substring grep would also match the subject path echoed in a redirect/abort error message (a
+## crafted TMP could embed the name), or an 'all checks passed' / FATAL line, and false-pass. Its
+## exit code is expected nonzero (the no-op subject fails the install checks); the signal is that
+## the suite RAN TO ITS END rather than aborting on the exclude_log read.
+if ! grep --quiet --extended-regexp -- '^install-privleap-escape-components-test: [0-9]+ fail$' "${work_dir}/a.out"; then
   fail "3a: inner test did not reach its result summary against a zero-install subject (hard-aborted on the exclude_log read instead of reporting); inner rc=${a_rc}"
 fi
 
@@ -107,18 +113,28 @@ cat >"${shim_b}" <<'EOF'
 if [ "${1:-}" = 'install' ] && [ "$(basename -- "$(pwd)")" = 'comp_d' ]; then
   export make_install_exclude_list=$'\n'
 fi
-exec "${ORIG_GENMKFILE}" "$@"
+exec -- "${ORIG_GENMKFILE}" "$@"
 EOF
 chmod +x -- "${shim_b}"
 
-cat >"${fake_b}/ci/install-privleap-escape-components.sh" <<EOF
+## Quoted heredoc + env-passed paths (matching the inner test's recorder stub): a path containing
+## shell metacharacters ($(...), backtick, ", \) cannot inject into or break the generated wrapper.
+export META_REAL_SUBJECT="${real_subject}"
+export META_SHIM="${shim_b}"
+cat >"${fake_b}/ci/install-privleap-escape-components.sh" <<'EOF'
 #!/bin/bash
 ## Run the REAL installer verbatim, routing genmkfile through the comp_d-blanking shim.
 set -o errexit
 set -o nounset
-export ORIG_GENMKFILE="\${GENMKFILE_BIN:-genmkfile}"
-export GENMKFILE_BIN="${shim_b}"
-exec "${real_subject}" "\$@"
+## Canonicalize a path-form recorder (mirrors the subject's own GENMKFILE_BIN handling) so the
+## shim's exec survives the subject's cd into each component dir; leave a bare PATH name alone.
+orig_genmkfile="${GENMKFILE_BIN:-genmkfile}"
+case "${orig_genmkfile}" in
+  */*) orig_genmkfile="$(readlink --canonicalize -- "${orig_genmkfile}")" ;;
+esac
+export ORIG_GENMKFILE="${orig_genmkfile}"
+export GENMKFILE_BIN="${META_SHIM}"
+exec -- "${META_REAL_SUBJECT}" "$@"
 EOF
 chmod +x -- "${fake_b}/ci/install-privleap-escape-components.sh"
 

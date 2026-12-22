@@ -203,8 +203,10 @@ mkdir --parents -- "${dest_dir}/etc/excldir"
 printf '%s\n' 'PRESERVED-UNDER' > "${dest_dir}/etc/excldir/under"
 chmod 0444 -- "${dest_dir}/etc/excldir/under"
 ## Seed the excluded dir NODE at a restrictive mode BEFORE the install; a faithful matcher leaves
-## it untouched (the dir is excluded), so it must stay 0700.
-chmod 0700 -- "${dest_dir}/etc/excldir"
+## it untouched (the dir is excluded), so it must stay 0700. 5-digit 00700 CLEARS any setgid bit
+## the dir inherited from a setgid TMP (GNU chmod's 4-digit 0700 would preserve it -> stat %a 2700
+## != 700, a spurious failure); the inner privleap perms cases use the same 5-digit idiom.
+chmod 00700 -- "${dest_dir}/etc/excldir"
 rc=0; run_install "${dest_dir}" '/etc/excldir' || rc=$?
 check_eq 'anchored-dir install exits 0'                        '0' "${rc}"
 check_eq 'excluded /etc/excldir/under content untouched (subtree)' 'PRESERVED-UNDER' \
