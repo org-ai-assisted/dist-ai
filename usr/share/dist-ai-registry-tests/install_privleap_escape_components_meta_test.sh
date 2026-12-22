@@ -55,6 +55,20 @@ real_subject="$(readlink --canonicalize -- "${repo}/ci/install-privleap-escape-c
 
 work_dir="$(readlink --canonicalize -- "$(mktemp --directory -- "${TMP}/install-privleap-escape-meta.XXXXXX")")"
 
+## A control char (newline) in work_dir (hostile TMP) or in inner_test (INNER_TEST_OVERRIDE) would,
+## via the inner test's abort diagnostic echoing its exclude_log path or $0, forge a fake
+## '<name>: N fail' summary line into the captured output and false-pass 3a. A control char in
+## one of these paths is an environment bug, not a case to parse -- reject it loud (matches the
+## dist-ai hostile-TMPDIR hardening in the sibling suites).
+for meta_path in "${work_dir}" "${inner_test}"; do
+  case "${meta_path}" in
+    *[[:cntrl:]]*)
+      printf '%s\n' "FATAL: install-privleap-escape-meta: control char in path: $(printf '%q' "${meta_path}")" >&2
+      exit 1
+      ;;
+  esac
+done
+
 ## Reached only via the EXIT trap; shellcheck cannot see that path (SC2317).
 # shellcheck disable=SC2317
 cleanup_work_dir() {
@@ -92,8 +106,8 @@ DIST_AI_REPO="${fake_a}" TMP="${work_dir}" bash -- "${inner_test}" >"${work_dir}
 ## digit-strict ERE enforces a positive integer (a glob '[1-9]*' would accept '1foo'/'1 pass, 0').
 ## Grep the WHOLE output, not just the last line: the inner test's EXIT-trap cleanup (safe-rm
 ## ... || true) may write a trailing stderr diagnostic AFTER the summary, which must not hide it.
-## INNER_TEST_OVERRIDE is a trusted dev-only canary seam (unset in production), so a summary
-## forged via a crafted override PATH echoed in bash's abort diagnostic is out of scope here.
+## A summary forged via a control char in work_dir or the inner-test path is rejected loud by
+## the control-char guard above, so it cannot reach this scan.
 if [ "${a_rc}" -eq 0 ] \
   || ! grep --quiet --extended-regexp -- '^install-privleap-escape-components-test: [1-9][0-9]* fail$' "${work_dir}/a.out"; then
   fail "3a: inner test did not run to its failure summary against a zero-install subject (hard-aborted on the unguarded exclude_log read, or falsely reported success); inner rc=${a_rc}"
