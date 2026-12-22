@@ -1,0 +1,138 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## Meta-regression for install_privleap_escape_components_test.sh's exclude-list validation.
+## Runs the REAL (sibling) inner test against crafted DIST_AI_REPO fixtures and asserts its
+## verdict, guarding two defects that both read as green while a protection is absent:
+##  3a: a subject that records ZERO installs must make the inner test REACH its result summary
+##      (report a clean failure), not hard-abort under errexit on an unguarded exclude_log read.
+##  3b: a subject leaving ONE leg's machine-id exclude list newline-only (comp_d) must make the
+##      inner test FAIL (machine-id unprotected), not undercount the legs and pass (false green).
+## Source-tree test: set DIST_AI_REPO, or run from a checkout. No root, no network, no real
+## genmkfile. A missing inner test / subject is a FATAL environment bug (exit 1), never a skip.
+
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+[ -n "${TMP:-}" ] || TMP=/tmp
+
+## An ambient make_install_exclude_list would be inherited by the inner test's subject and mask
+## the comp_d canary below. Clear it; only a fixture's own shim may set it.
+unset make_install_exclude_list
+
+script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
+
+inner_test="${script_dir}/install_privleap_escape_components_test.sh"
+if [ ! -f "${inner_test}" ]; then
+  printf '%s\n' 'FATAL: install-privleap-escape-meta: inner test not found beside this suite.' >&2
+  exit 1
+fi
+
+repo="${DIST_AI_REPO:-}"
+if [ -z "${repo}" ]; then
+  candidate="${script_dir}/../../.."
+  if [ -f "${candidate}/ci/install-privleap-escape-components.sh" ] && [ -d "${candidate}/debian" ]; then
+    repo="$(cd -- "${candidate}" && pwd)"
+  fi
+fi
+if [ -z "${repo}" ] || [ ! -f "${repo}/ci/install-privleap-escape-components.sh" ]; then
+  printf '%s\n' 'FATAL: install-privleap-escape-meta: no dist-ai source tree (set DIST_AI_REPO).' >&2
+  exit 1
+fi
+real_subject="$(readlink --canonicalize -- "${repo}/ci/install-privleap-escape-components.sh")"
+
+work_dir="$(mktemp --directory -- "${TMP}/install-privleap-escape-meta.XXXXXX")"
+
+## Reached only via the EXIT trap; shellcheck cannot see that path (SC2317).
+# shellcheck disable=SC2317
+cleanup_work_dir() {
+  local rc=$?
+  safe-rm --recursive --force -- "${work_dir}" || true
+  return "${rc}"
+}
+trap cleanup_work_dir EXIT
+
+failures=0
+fail() {
+  printf '%s\n' "FAIL: $1" >&2
+  failures=$(( failures + 1 ))
+}
+
+## ---- 3a: a zero-install subject must be REPORTED, not hard-abort -------------
+## The crafted subject exits 0 without any genmkfile install, so the inner test's recorder
+## never creates exclude_log. A fixed inner test pre-creates exclude_log and reaches its result
+## summary; the pre-fix inner test aborts at the unguarded `done < exclude_log` (No such file).
+fake_a="${work_dir}/repo-noinstall"
+mkdir --parents -- "${fake_a}/ci"
+cat >"${fake_a}/ci/install-privleap-escape-components.sh" <<'EOF'
+#!/bin/bash
+## Degenerate installer: exits 0 without any genmkfile install (the 3a zero-install case).
+exit 0
+EOF
+chmod +x -- "${fake_a}/ci/install-privleap-escape-components.sh"
+
+a_rc=0
+DIST_AI_REPO="${fake_a}" TMP="${work_dir}" bash -- "${inner_test}" >"${work_dir}/a.out" 2>&1 || a_rc=$?
+## The summary line prints ONLY if the inner test reached its result section (did not hard-abort
+## mid-suite). Its exit code is expected nonzero here (the no-op subject fails the install checks)
+## -- the signal is that the suite RAN TO ITS END rather than aborting on the exclude_log read.
+if ! grep --quiet --fixed-strings -- 'install-privleap-escape-components-test:' "${work_dir}/a.out"; then
+  fail "3a: inner test did not reach its result summary against a zero-install subject (hard-aborted on the exclude_log read instead of reporting); inner rc=${a_rc}"
+fi
+
+## ---- 3b: a leg with a newline-only exclude list must FAIL, not false-green ---
+## The crafted subject runs the REAL installer verbatim but routes genmkfile through a shim
+## (GENMKFILE_BIN, the subject's own override seam) that blanks ONLY the comp_d leg's exclude
+## list to a newline (non-empty, so recorded verbatim -> machine-id UNPROTECTED on that leg).
+## Every other subject behavior is the real subject's, so the ONLY inner-test failure is the
+## exclude check. A fixed inner test records NUL-delimited (one record per leg) and flags the
+## comp_d record; the pre-fix inner test splits the newline into skipped blank lines, undercounts
+## the legs, and passes.
+fake_b="${work_dir}/repo-comp_d-unprotected"
+mkdir --parents -- "${fake_b}/ci"
+shim_b="${fake_b}/genmkfile-shim"
+cat >"${shim_b}" <<'EOF'
+#!/bin/bash
+## For the comp_d install leg only, replace the (correct) machine-id exclude list with a
+## newline-only value, then hand off to the real recorder captured in ORIG_GENMKFILE.
+if [ "${1:-}" = 'install' ] && [ "$(basename -- "$(pwd)")" = 'comp_d' ]; then
+  export make_install_exclude_list=$'\n'
+fi
+exec "${ORIG_GENMKFILE}" "$@"
+EOF
+chmod +x -- "${shim_b}"
+
+cat >"${fake_b}/ci/install-privleap-escape-components.sh" <<EOF
+#!/bin/bash
+## Run the REAL installer verbatim, routing genmkfile through the comp_d-blanking shim.
+set -o errexit
+set -o nounset
+export ORIG_GENMKFILE="\${GENMKFILE_BIN:-genmkfile}"
+export GENMKFILE_BIN="${shim_b}"
+exec "${real_subject}" "\$@"
+EOF
+chmod +x -- "${fake_b}/ci/install-privleap-escape-components.sh"
+
+b_rc=0
+DIST_AI_REPO="${fake_b}" TMP="${work_dir}" bash -- "${inner_test}" >"${work_dir}/b.out" 2>&1 || b_rc=$?
+if [ "${b_rc}" -eq 0 ]; then
+  fail "3b: inner test PASSED (exit 0) against a subject leaving comp_d's machine-id exclude list newline-only -- a false green; it must detect the unprotected leg"
+elif ! grep --quiet --fixed-strings -- 'machine-id unprotected' "${work_dir}/b.out"; then
+  fail "3b: inner test failed (rc=${b_rc}) but NOT via the machine-id exclude check -- unexpected failure cause; see ${work_dir}/b.out"
+fi
+
+## ---- result -----------------------------------------------------------------
+if [ "${failures}" -ne 0 ]; then
+  printf '%s\n' "install-privleap-escape-components-meta-test: ${failures} fail" >&2
+  exit 1
+fi
+printf '%s\n' 'install-privleap-escape-components-meta-test: all checks passed'

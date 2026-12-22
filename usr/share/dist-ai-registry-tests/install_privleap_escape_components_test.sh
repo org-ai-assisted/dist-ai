@@ -83,15 +83,20 @@ stub_bin="${work_dir}/bin"
 mkdir --parents -- "${stub_bin}"
 record_log="${work_dir}/genmkfile-install.log"
 exclude_log="${work_dir}/genmkfile-exclude.log"
+## Pre-create exclude_log so the NUL-delimited read below never aborts under errexit when the
+## subject records ZERO installs -- the exact case the leg-count check must REPORT, not
+## hard-abort before (record_log is read behind a [ -f ] guard; this is its analogue).
+printf '%s' '' > "${exclude_log}"
 ## The stub reads the log paths from env (NOT baked into the script body), so a work_dir
 ## containing a single quote cannot break out of the heredoc / inject a command. It also
-## records the make_install_exclude_list the subject passes, so the test can assert the
-## host's machine-id is excluded from the DESTDIR='/' install.
+## records -- NUL-delimited, ONE record per install leg -- the make_install_exclude_list the
+## subject passes, so the test can assert the host's machine-id is excluded from the
+## DESTDIR='/' install; NUL so a value containing a newline stays ONE record, not several lines.
 cat >"${stub_bin}/genmkfile" <<'EOF'
 #!/bin/bash
 if [ "${1:-}" = 'install' ]; then
    printf '%s\n' "$(pwd)" >> "${RECORD_LOG}"
-   printf '%s\n' "${make_install_exclude_list:-<unset>}" >> "${EXCLUDE_LOG}"
+   printf '%s\0' "${make_install_exclude_list:-<unset>}" >> "${EXCLUDE_LOG}"
 fi
 EOF
 chmod +x -- "${stub_bin}/genmkfile"
@@ -160,21 +165,24 @@ e_count="$(grep --count --line-regexp --fixed-strings -- "${e}" <<< "${installed
 ## EVERY install. Canary: before the wire-up the stub records '<unset>'.
 ## EVERY install leg must pass EXACTLY this list -- an unanchored substring grep would accept a
 ## single mashed token ('/etc/machine-id/var/lib/dbus/machine-id') or a per-leg partial list that
-## leaves a host file unprotected, so match each recorded leg whole. One line per install leg
-## (comp_a, comp_d, comp_e); the exclude_log holds only this dispatch's legs (checked before the
-## later subject runs append to it).
+## leaves a host file unprotected, so match each recorded leg whole. The recorder is
+## NUL-delimited: ONE record per install leg, so a leg passing a newline-bearing value (e.g.
+## make_install_exclude_list=$'\n', which leaves machine-id UNPROTECTED) stays one record that
+## fails the whole-match -- rather than splitting into skippable blank LINES that undercount the
+## legs and read as a false green. The exclude_log holds only this dispatch's legs (checked before
+## the later subject runs append to it); this dispatch installs EXACTLY 3 shippers: comp_a, comp_d, comp_e.
 expected_excl='/etc/machine-id /var/lib/dbus/machine-id'
+expected_excl_legs=3
 excl_legs=0
 excl_bad=0
-while IFS= read -r excl_line; do
-   [ -n "${excl_line}" ] || continue
+while IFS= read -r -d '' excl_line; do
    excl_legs=$(( excl_legs + 1 ))
    if [ "${excl_line}" != "${expected_excl}" ]; then
       excl_bad=$(( excl_bad + 1 ))
-      printf '%s\n' "  leg exclude list: [${excl_line}]" >&2
+      printf '%s\n' "  leg exclude list: [$(printf '%q' "${excl_line}")]" >&2
    fi
 done < "${exclude_log}"
-[ "${excl_legs}" -ge 1 ] || fail 'no install leg recorded a make_install_exclude_list (recorder saw no install)'
+[ "${excl_legs}" -eq "${expected_excl_legs}" ] || fail "recorded ${excl_legs} install-leg exclude list(s), want exactly ${expected_excl_legs} (comp_a, comp_d, comp_e); 0 means the recorder saw no install"
 [ "${excl_bad}" -eq 0 ] || fail "${excl_bad}/${excl_legs} install leg(s) did not pass exactly [${expected_excl}] (machine-id unprotected)"
 
 ## ---- no args is a usage error (exit 64) -------------------------------------
