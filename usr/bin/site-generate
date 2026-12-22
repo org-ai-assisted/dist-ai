@@ -45,6 +45,19 @@ import sys
 # shell wrappers (readlink --canonicalize) find their co-located tree.
 _SELF_DIR = os.path.dirname(os.path.realpath(__file__))
 
+# dist_ai lives beside this tool in the package tree (usr/bin -> usr/lib/...);
+# realpath (above) so a dev symlink resolves to the real tree.
+_DIST_PACKAGES = os.path.normpath(
+    os.path.join(_SELF_DIR, '..', 'lib', 'python3', 'dist-packages'))
+if os.path.isdir(_DIST_PACKAGES) and _DIST_PACKAGES not in sys.path:
+    sys.path.insert(0, _DIST_PACKAGES)
+
+
+class _FaviconError(Exception):
+    """favicon.svg could not be safely rasterized -- site-generate fails CLOSED. A
+    site-generate-local type so _generate needs no dist_ai import (the svg_raster import is
+    lazy, taken only when a favicon.svg actually exists)."""
+
 
 def _load_check_site():
     """Import check_site from the co-located tree or /usr/share; None if absent."""
@@ -113,26 +126,33 @@ def _write_if_changed(path, text):
 
 
 def _render_favicon(root, check_site):
-    ## Raster the SVG at the declared favicon size, then hand it to image-optimize
-    ## for the same lossless minimization every other site raster gets. Render via
-    ## a temp path and replace only on a real byte change, so an unchanged SVG
-    ## leaves the committed favicon (and its mtime) untouched.
+    ## Rasterize favicon.svg at the declared size through the shared, hardened
+    ## svg_raster entry (safety scan + RLIMIT_AS + stdin/no-base_uri render + the
+    ## same lossless image-optimize every other site raster gets), then replace
+    ## only on a real byte change so an unchanged SVG leaves the committed favicon
+    ## (and its mtime) untouched. Consolidation onto ONE rasterize path: no second,
+    ## divergent unhardened rsvg call to drift. An unsafe favicon.svg now fails LOUD
+    ## (svg_raster raises SvgRasterError, caught in _generate) rather than rendering
+    ## an unscanned SVG document.
     svg = os.path.join(root, 'favicon.svg')
     if not os.path.isfile(svg):
         return False
+    ## Imported LAZILY, only when a favicon.svg exists, so a site without one does
+    ## not require dist_ai on sys.path (keeps the symlink-invoked / minimal paths
+    ## dependency-free).
+    from dist_ai.webcheck import svg_raster
     png = os.path.join(root, 'favicon.png')
-    ## Keep a .png extension: image-optimize dispatches on it and would skip an
-    ## unrecognized suffix, leaving the render unminimized.
+    ## Keep a .png extension: image-optimize (inside svg_raster) dispatches on it
+    ## and would skip an unrecognized suffix, leaving the render unminimized.
     tmp = os.path.join(root, '.favicon.generate.png')
-    size = str(check_site.FAVICON_SIZE)
-    rsvg = _require('rsvg-convert')
-    optimize = os.environ.get('IMAGE_OPTIMIZE_BIN') or _require('image-optimize')
-    # rsvg-convert / image-optimize resolved via which/_require; fixed argv, no
-    # shell -> bandit B603/B607 waived.
-    render = [rsvg, '-w', size, '-h', size, '-o', tmp, '--', svg]
     try:
-        subprocess.run(render, check=True)  # nosec
-        subprocess.run([optimize, '--', tmp], check=True)  # nosec
+        ## keep_aspect=False: a favicon is an exact square -- matches the historical
+        ## -w/-h render with no aspect fit.
+        try:
+            svg_raster.rasterize_svg(svg, tmp, width=check_site.FAVICON_SIZE,
+                                     height=check_site.FAVICON_SIZE, keep_aspect=False)
+        except svg_raster.SvgRasterError as exc:
+            raise _FaviconError('favicon.svg -- %s' % exc) from exc
         with open(tmp, 'rb') as handle:
             rendered = handle.read()
         try:
@@ -184,8 +204,14 @@ def _generate(root, force, check_site, policy):
                              host, check_site._site_no_index(root),
                              check_site.robots_artifact_exts(policy))):
         changed.append('robots.txt')
-    if _render_favicon(root, check_site):
-        changed.append('favicon.png')
+    try:
+        if _render_favicon(root, check_site):
+            changed.append('favicon.png')
+    except _FaviconError as exc:
+        ## Unsafe / unrenderable favicon.svg -- fail CLOSED with a clean message
+        ## (favicon.png is left untouched; svg_raster writes nothing on failure).
+        sys.stderr.write('site-generate: %s\n' % exc)
+        return 1
     if changed:
         sys.stdout.write('site-generate: wrote %s\n' % ', '.join(changed))
     else:

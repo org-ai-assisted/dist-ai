@@ -272,6 +272,13 @@ run_required_unit_test site_generate_test.py
 ## logic regression.
 run_required_unit_test check_svg_safety_test.py
 
+## Canary for webcheck.svg_raster (safe SVG -> minimized PNG) + the svg-rasterize CLI + the
+## site-generate favicon path that consumes it: a benign SVG rasterizes to a PNG at the
+## requested size, every unsafe/undecodable/oversize SVG is refused fail-closed (nothing
+## written), and the favicon path rejects an unsafe favicon.svg. Drives rsvg-convert +
+## image-optimize; a failure is a real logic regression.
+run_required_unit_test check_svg_raster_test.py
+
 ## Unit regression for check_console's browser-free logic (allowlist fail-closed, hit
 ## classification, off-origin, URL join, retry clamp, page enumeration). Playwright is
 ## imported inside check(), so this runs everywhere without a browser.

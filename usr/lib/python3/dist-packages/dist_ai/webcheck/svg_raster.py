@@ -1,0 +1,255 @@
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+"""Rasterize an SVG to a minimized PNG, safely -- the reusable middle of the webcheck
+SVG family (sanitize -> RASTERIZE -> optimize).
+
+Pipeline (rasterize_svg):
+  1. svg_safety.scan_svg -- FAIL-CLOSED: any finding refuses the input (nothing written).
+  2. bounded source read -- an O(1) stat size check against the 2MB envelope BEFORE the body
+     is read (a file grown past the cap after the scan is still refused).
+  3. hardened rsvg-convert on STDIN -- input `-` so librsvg leaves base_uri UNSET (an
+     <xi:include>/<image href>/<use href>/CSS @import cannot read sibling files into the
+     pixels, and the untrusted path stays out of rsvg's stderr); env pins LC_ALL/LANG=C,
+     clears LANGUAGE (GLib consults it ahead of LC_ALL for <switch>), and sets
+     RAYON_NUM_THREADS=1 (librsvg's filter pool otherwise scales address-space reservations
+     per core past the rlimit); a wall-clock timeout and a soft RLIMIT_AS cap bound a
+     filter / data:-URI decompression bomb.
+  4. image-optimize --quiet -- the same lossless minimization + metadata strip every other
+     site raster gets. Rendered to memory, written to a sibling temp, optimized in place,
+     then os.replace'd onto dest atomically; on ANY failure the temp is unlinked so dest
+     never appears.
+
+THREAT MODEL (named per the threat-model skill) -- dual-principal, like the svg_safety
+module beside it:
+  - UNTRUSTED caller (wiki editor SVG): Layer 2 CONTAINMENT is the boundary. The caller MUST
+    run this CONFINED (sandbox qube + bwrap), exactly as svg_safety mandates ("against
+    untrusted input this runs CONFINED in the sandbox, never on the trusted host"). The
+    rsvg hardening above is DEFENSE-IN-DEPTH, NOT the boundary -- do not read it as a licence
+    to rasterize untrusted SVG in-process on the host.
+  - FIRST-PARTY caller (e.g. site-generate's favicon.svg): in-process on the host is fine.
+  - scan-vs-render TOCTOU: OUT of scope under Layer 3 -- the source lives in a checkout owned
+    by the SAME principal running this, so a mid-run swap needs code-exec as that principal
+    already (rsvg's stdin/no-base_uri/rlimit/timeout hardening further bounds a swapped SVG to
+    garbage pixels or a timeout -- a secondary note, not the rationale).
+
+The module is pure logic; WHERE it runs (host vs sandbox) is the caller's call.
+"""
+from __future__ import annotations
+
+import os
+import resource
+import shutil
+# subprocess: only trusted which-resolved tools (rsvg-convert, image-optimize) on fixed
+# argv; the untrusted SVG is fed on STDIN, never as a path. B603/B607 waived inline.
+import subprocess  # nosec
+import sys
+import tempfile
+from pathlib import Path
+
+from . import svg_safety
+
+# Address-space / wall-clock bounds on the rsvg child (ported from mw-static media.py). A
+# legitimate 1600px RGBA is ~10MB, so the 2GiB cap is pure headroom against a data:-URI
+# decompression bomb; the timeout bounds a filter bomb.
+_RSVG_BIN = "rsvg-convert"
+_RSVG_TIMEOUT_S = 120
+_RSVG_AS_BYTES = 2 * 1024 * 1024 * 1024
+_OPTIMIZE_BIN = "image-optimize"
+# Default raster box (the pinned svg-rasterize contract default): fit a 1600x1600 box,
+# aspect preserved.
+_DEFAULT_PX = 1600
+# One 2MB envelope across the SVG family -- REUSE svg_safety's rather than hand-sync a third
+# copy of the value. scan_svg already refuses an over-cap file; this bounds a post-scan grow.
+_MAX_SVG_BYTES = svg_safety._MAX_SVG_BYTES
+
+
+class SvgRasterError(Exception):
+    """Rasterization failed; dest was NOT written (render/optimize/environment failure)."""
+
+
+class SvgUnsafeError(SvgRasterError):
+    """Input refused by the safety scan, or undecodable / oversize -- dest NOT written."""
+
+
+def _require(tool: str) -> str:
+    path = shutil.which(tool)
+    if not path:
+        raise SvgRasterError("required tool not found: %s" % tool)
+    return path
+
+
+def _rsvg_as_cap(soft: int, hard: int) -> int:
+    """SOFT address-space cap for the rsvg child: the TIGHTEST of our bound and whatever the
+    parent already imposes. Never RAISE an inherited limit (a tighter inherited soft is a
+    deliberate outer policy, and a soft above the inherited hard makes setrlimit raise)."""
+    caps = [_RSVG_AS_BYTES]
+    if soft != resource.RLIM_INFINITY:
+        caps.append(soft)
+    if hard != resource.RLIM_INFINITY:
+        caps.append(hard)
+    return min(caps)
+
+
+def _rsvg_rlimit() -> None:
+    """Child preexec: lower only the SOFT RLIMIT_AS so a decompression bomb cannot OOM the
+    host. The hard limit is left untouched (raising it, or soft > hard, makes setrlimit raise
+    IN the child)."""
+    soft, hard = resource.getrlimit(resource.RLIMIT_AS)
+    resource.setrlimit(resource.RLIMIT_AS, (_rsvg_as_cap(soft, hard), hard))
+
+
+def _size_args(width: int, height: int, keep_aspect: bool) -> "list[str]":
+    args = ["--width", str(width), "--height", str(height)]
+    if keep_aspect:
+        # librsvg fits the box preserving the SVG's TRUE intrinsic aspect.
+        args.append("--keep-aspect-ratio")
+    return args
+
+
+def _rsvg_render(rsvg: str, data: bytes, size_args: "list[str]") -> bytes:
+    """Run rsvg-convert on the SVG bytes (STDIN) and return the PNG bytes on STDOUT. Raises
+    subprocess.SubprocessError on a content / bomb / preexec failure."""
+    args = [rsvg, "--format=png", *size_args, "-"]
+    env = {**os.environ, "LC_ALL": "C", "LANG": "C", "LANGUAGE": "", "RAYON_NUM_THREADS": "1"}
+    # Fixed argv (which-resolved rsvg), untrusted SVG on stdin, hardened env + rlimit +
+    # timeout. B603 waived. preexec_fn runs only the single setrlimit (async-signal-safe).
+    proc = subprocess.run(args, input=data, check=True, capture_output=True,  # nosec
+                          timeout=_RSVG_TIMEOUT_S, preexec_fn=_rsvg_rlimit, env=env)
+    return proc.stdout
+
+
+def _read_svg_bytes(src: Path) -> bytes:
+    """SVG source bytes, rejecting an oversize file via an O(1) stat BEFORE its body is read
+    (scan_svg already refused > cap; this bounds a post-scan grow and feeds rsvg the SAME
+    bytes). stat cannot be out-bombed."""
+    if src.stat().st_size > _MAX_SVG_BYTES:
+        raise SvgUnsafeError(
+            "%s: SVG is over the %d-byte cap -- refused" % (src, _MAX_SVG_BYTES))
+    return src.read_bytes()
+
+
+def rasterize_svg(src, dest, width: int = _DEFAULT_PX, height: int = _DEFAULT_PX,
+                  keep_aspect: bool = True) -> None:
+    """Rasterize a safe SVG at `src` to a minimized PNG at `dest`.
+
+    Fit a width x height box (aspect preserved when keep_aspect). Returns None on success
+    (dest written). Raises SvgUnsafeError if the safety scan refuses the input or it is
+    undecodable / oversize, or SvgRasterError on a render / optimize / environment failure.
+    On ANY failure nothing is written at dest.
+    """
+    src = Path(src)
+    dest = Path(dest)
+    # 1. FAIL-CLOSED safety scan (empty list == clean).
+    issues = svg_safety.scan_svg(src)
+    if issues:
+        raise SvgUnsafeError("%s: refused by svg-safety scan: %s" % (src, "; ".join(issues)))
+    # 2. bounded read (same bytes handed to rsvg on stdin).
+    try:
+        data = _read_svg_bytes(src)
+    except OSError as exc:
+        raise SvgRasterError("%s: cannot read source: %s" % (src, exc)) from exc
+    # 3. hardened render to memory.
+    rsvg = _require(_RSVG_BIN)
+    try:
+        png = _rsvg_render(rsvg, data, _size_args(width, height, keep_aspect))
+    except subprocess.SubprocessError as exc:
+        raise SvgRasterError(
+            "%s: rsvg-convert could not rasterize (%s)" % (src, type(exc).__name__)) from exc
+    # 4. optimize + ATOMIC place. image-optimize dispatches on extension, so the temp must
+    # keep a .png suffix or it is skipped unminimized. IMAGE_OPTIMIZE_BIN override mirrors
+    # site-generate (a same-principal env var, Layer 3 -- not a trust crossing).
+    optimize = os.environ.get("IMAGE_OPTIMIZE_BIN") or _require(_OPTIMIZE_BIN)
+    # A unique O_EXCL temp beside dest: a .png suffix (image-optimize dispatches on the
+    # extension) and a helper-scripts-safe basename (no "..", no leading "-"), so a dest that
+    # is ITSELF a dotfile (e.g. site-generate's .favicon.generate.png) cannot yield a ".."
+    # name image-optimize's validate_safe_filename refuses. O_EXCL also forecloses a
+    # temp-name symlink plant.
+    try:
+        fd, tmpname = tempfile.mkstemp(prefix="svg-raster-", suffix=".png",
+                                       dir=str(dest.parent))
+    except OSError as exc:
+        raise SvgRasterError("%s: cannot create temp output: %s" % (dest, exc)) from exc
+    tmp = Path(tmpname)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(png)
+        # Fixed argv, our own freshly-written temp path. B603 waived.
+        subprocess.run([optimize, "--quiet", "--", str(tmp)], check=True)  # nosec
+        os.replace(tmp, dest)
+    except subprocess.SubprocessError as exc:
+        tmp.unlink(missing_ok=True)
+        raise SvgRasterError(
+            "%s: image-optimize failed (%s)" % (dest, type(exc).__name__)) from exc
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+class _UsageError(Exception):
+    """A CLI argument error -> exit 2."""
+
+
+def _need_value(argv: "list[str]", i: int, flag: str) -> str:
+    if i + 1 >= len(argv):
+        raise _UsageError("%s requires a value" % flag)
+    return argv[i + 1]
+
+
+def _pos_int(val: str, flag: str) -> int:
+    if not (val.isdigit() and int(val) > 0):
+        raise _UsageError("%s requires a positive integer, got %r" % (flag, val))
+    return int(val)
+
+
+_USAGE = ("usage: svg-rasterize [--width N] [--height N] [--keep-aspect] "
+          "<in.svg> <out.png>")
+
+
+def main(argv: "list[str]") -> int:
+    """CLI: exit 0 + out.png on success, 1 on unsafe/undecodable/unrenderable (nothing
+    written), 2 on usage error. Default 1600x1600 keep-aspect."""
+    width = height = _DEFAULT_PX
+    keep_aspect = True
+    positionals: "list[str]" = []
+    try:
+        i = 0
+        while i < len(argv):
+            arg = argv[i]
+            if arg == "--width":
+                width = _pos_int(_need_value(argv, i, arg), arg)
+                i += 2
+                continue
+            if arg == "--height":
+                height = _pos_int(_need_value(argv, i, arg), arg)
+                i += 2
+                continue
+            if arg == "--keep-aspect":
+                keep_aspect = True
+                i += 1
+                continue
+            if arg == "--":
+                positionals.extend(argv[i + 1:])
+                break
+            if arg.startswith("-") and arg != "-":
+                raise _UsageError("unknown option %s" % arg)
+            positionals.append(arg)
+            i += 1
+        if len(positionals) != 2:
+            raise _UsageError("expected exactly <in.svg> <out.png>")
+    except _UsageError as exc:
+        print("svg-rasterize: %s\n%s" % (exc, _USAGE), file=sys.stderr)
+        return 2
+    src, dest = positionals
+    try:
+        rasterize_svg(src, dest, width=width, height=height, keep_aspect=keep_aspect)
+    except (SvgRasterError, OSError) as exc:
+        print("svg-rasterize: %s" % exc, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

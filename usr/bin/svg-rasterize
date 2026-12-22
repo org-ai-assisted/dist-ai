@@ -1,0 +1,37 @@
+#!/usr/bin/python3 -Bsu
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## Shell-invocation guard.
+"exec" "bash" "-c" "printf '%s\n' '$0: ERROR: Do not execute this script with bash!' >&2; exit 1"
+
+"""Thin CLI over dist_ai.webcheck.svg_raster.
+
+  svg-rasterize [--width N] [--height N] [--keep-aspect] <in.svg> <out.png>
+
+Exit 0 + out.png on success; non-zero + nothing written on unsafe/undecodable/unrenderable
+input; 2 on usage error. Default 1600x1600 keep-aspect.
+
+UNTRUSTED input (e.g. wiki editor SVG) MUST be run CONFINED (sandbox qube + bwrap) -- Layer-2
+containment is the boundary; the module's in-process rsvg hardening is defense-in-depth. See
+svg_raster.py's threat-model docstring.
+"""
+
+import os
+import sys
+
+# realpath (not abspath): when invoked through a dev symlink, abspath keeps the symlink dir
+# and the co-located dist_ai tree is missed. realpath resolves to the real script dir.
+_DIST_PACKAGES = os.path.normpath(os.path.join(
+    os.path.dirname(os.path.realpath(__file__)),
+    '..', 'lib', 'python3', 'dist-packages'))
+if os.path.isdir(_DIST_PACKAGES) and _DIST_PACKAGES not in sys.path:
+    sys.path.insert(0, _DIST_PACKAGES)
+
+from dist_ai.webcheck import svg_raster
+
+if __name__ == "__main__":
+    sys.exit(svg_raster.main(sys.argv[1:]))
