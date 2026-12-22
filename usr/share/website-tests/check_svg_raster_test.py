@@ -109,6 +109,16 @@ def run() -> int:
         ck(out.is_file() and out.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n",
            "benign -> real PNG (magic bytes)")
         ck(_png_size(out) == (64, 64), f"benign keep-aspect 64x64 (canary): got {_png_size(out)}")
+        # Published umask-respecting, like a normal derived artifact (sitemap/robots) -- NOT
+        # mkstemp's owner-only 0600. Compare to a reference file created with a plain open()
+        # (0o666 & ~umask), so the check holds under any umask yet still canaries the 0600 bug.
+        ref = root / "ref.probe"
+        with open(ref, "w"):
+            pass
+        want_mode = ref.stat().st_mode & 0o777
+        ck((out.stat().st_mode & 0o777) == want_mode,
+           f"output PNG mode {oct(out.stat().st_mode & 0o777)} == umask default {oct(want_mode)} "
+           "(not mkstemp 0600)")
 
         # Exact (stretch) mode at a non-square size.
         out2 = root / "benign_rect.png"
@@ -161,6 +171,27 @@ def run() -> int:
             raised = True
         ck(raised and not bigout.exists(), "oversize (> cap) refused + no dest")
 
+        # Directory dest -> SvgRasterError, not a raw OSError (contract: callers catch one type).
+        adir = root / "adir"
+        adir.mkdir()
+        raised = False
+        try:
+            svgraster.rasterize_svg(benign, adir)
+        except svgraster.SvgRasterError:
+            raised = True
+        ck(raised, "directory dest -> SvgRasterError (OSError wrapped)")
+
+        # Non-regular src (FIFO) refused fail-closed, nothing written.
+        fifo = root / "fifo.svg"
+        os.mkfifo(fifo)
+        fifoout = root / "fifo.png"
+        raised = False
+        try:
+            svgraster.rasterize_svg(fifo, fifoout)
+        except svgraster.SvgUnsafeError:
+            raised = True
+        ck(raised and not fifoout.exists(), "non-regular (FIFO) src refused + no dest")
+
         # --- main() exit-code contract ---
         ok_out = root / "cli_ok.png"
         ck(svgraster.main([str(benign), str(ok_out)]) == 0 and ok_out.is_file(),
@@ -172,6 +203,12 @@ def run() -> int:
         ck(svgraster.main([str(benign)]) == 2, "main() usage (missing out.png) -> 2")
         ck(svgraster.main(["--width", "0", str(benign), str(root / "z.png")]) == 2,
            "main() bad --width value -> 2")
+        # chr(0xb2) = superscript-two: str.isdigit() True but int() rejects it. chr() keeps this
+        # source ASCII (the real codepoint lands only in the argv passed to main()).
+        ck(svgraster.main(["--width", chr(0xb2), str(benign), str(root / "z.png")]) == 2,
+           "main() Unicode-digit --width -> 2 (not exit-1 traceback)")
+        ck(svgraster.main(["--width", "1" * 4301, str(benign), str(root / "z.png")]) == 2,
+           "main() over-long --width -> 2 (not exit-1 traceback)")
         ck(svgraster.main(["--bogus", str(benign), str(root / "z.png")]) == 2,
            "main() unknown option -> 2")
         wout = root / "cli_w.png"
@@ -220,6 +257,41 @@ def run() -> int:
             refused = True
         ck(refused and not (root / "favicon.png").exists(),
            "site-generate favicon: unsafe favicon.svg refused + NO favicon.png")
+
+    # _generate must fail CLOSED on an unsafe favicon.svg BEFORE writing sitemap/robots, so a
+    # rejected favicon never leaves a partial write that dirties the tree (write-ordering guard).
+    class _CSGen:
+        FAVICON_SIZE = 32
+
+        @staticmethod
+        def seo_host(root):
+            return "example.com"
+
+        @staticmethod
+        def render_sitemap(root, host):
+            return "SITEMAP\n"
+
+        @staticmethod
+        def _site_no_index(root):
+            return False
+
+        @staticmethod
+        def robots_artifact_exts(policy):
+            return ()
+
+        @staticmethod
+        def render_robots(host, no_index, exts):
+            return "ROBOTS\n"
+
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        (root / "index.html").write_text(
+            '<link rel="canonical" href="https://example.com/">', encoding="utf-8")
+        (root / "favicon.svg").write_text(f'<svg {_SVG}><script>x</script></svg>',
+                                          encoding="utf-8")
+        rc = sg._generate(str(root), True, _CSGen, None)  # force=True skips the git dirty check
+        ck(rc == 1 and not (root / "sitemap.xml").exists() and not (root / "robots.txt").exists(),
+           "site-generate: unsafe favicon fails BEFORE any sitemap/robots write")
 
     sys.stdout.write(
         f"check_svg_raster_test: {stats['pass']} pass, {stats['fail']} fail, 0 skip\n")

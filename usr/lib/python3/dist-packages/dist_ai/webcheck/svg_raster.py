@@ -58,6 +58,10 @@ _RSVG_BIN = "rsvg-convert"
 _RSVG_TIMEOUT_S = 120
 _RSVG_AS_BYTES = 2 * 1024 * 1024 * 1024
 _OPTIMIZE_BIN = "image-optimize"
+# Wall-clock bound on the optimize stage: image-optimize's optipng -o7 is CPU-linear in pixel
+# count, so without a cap a high-entropy render bypasses the rasterize DoS envelope _RSVG_*
+# bounds on the rsvg stage. A legitimate low-entropy raster optimizes in seconds.
+_OPTIMIZE_TIMEOUT_S = 120
 # Default raster box (the pinned svg-rasterize contract default): fit a 1600x1600 box,
 # aspect preserved.
 _DEFAULT_PX = 1600
@@ -142,6 +146,12 @@ def rasterize_svg(src, dest, width: int = _DEFAULT_PX, height: int = _DEFAULT_PX
     """
     src = Path(src)
     dest = Path(dest)
+    # 0. Regular file only. A FIFO/pipe/char-device/dir would let scan_svg drain a non-seekable
+    # stream (the re-read below then sees empty) and bypasses the stat-based size cap (st_size is
+    # 0 for a FIFO); a real SVG source is always a regular file. (is_file() is False for a missing
+    # file too -- scan_svg would report it unreadable; this just refuses earlier and clearer.)
+    if not src.is_file():
+        raise SvgUnsafeError("%s: not a regular file -- refused" % src)
     # 1. FAIL-CLOSED safety scan (empty list == clean).
     issues = svg_safety.scan_svg(src)
     if issues:
@@ -155,7 +165,7 @@ def rasterize_svg(src, dest, width: int = _DEFAULT_PX, height: int = _DEFAULT_PX
     rsvg = _require(_RSVG_BIN)
     try:
         png = _rsvg_render(rsvg, data, _size_args(width, height, keep_aspect))
-    except subprocess.SubprocessError as exc:
+    except (subprocess.SubprocessError, OSError) as exc:
         raise SvgRasterError(
             "%s: rsvg-convert could not rasterize (%s)" % (src, type(exc).__name__)) from exc
     # 4. optimize + ATOMIC place. image-optimize dispatches on extension, so the temp must
@@ -176,13 +186,23 @@ def rasterize_svg(src, dest, width: int = _DEFAULT_PX, height: int = _DEFAULT_PX
     try:
         with os.fdopen(fd, "wb") as handle:
             handle.write(png)
-        # Fixed argv, our own freshly-written temp path. B603 waived.
-        subprocess.run([optimize, "--quiet", "--", str(tmp)], check=True)  # nosec
+        # Fixed argv, our own freshly-written temp path; timeout bounds the optipng DoS. B603 waived.
+        subprocess.run([optimize, "--quiet", "--", str(tmp)], check=True,  # nosec
+                       timeout=_OPTIMIZE_TIMEOUT_S)
+        # mkstemp makes the temp 0600 and image-optimize's chmod --reference keeps it; publish it
+        # umask-respecting (0644 under the usual 022) like the sibling derived artifacts, so a
+        # server user (www-data) can read the raster -- the raw rsvg -o path produced 0644 too.
+        cur = os.umask(0)
+        os.umask(cur)
+        os.chmod(tmp, 0o666 & ~cur)
         os.replace(tmp, dest)
-    except subprocess.SubprocessError as exc:
+    except (subprocess.SubprocessError, OSError) as exc:
+        # SubprocessError (optimize failure / timeout) OR OSError (write / chmod / replace, e.g. a
+        # bad IMAGE_OPTIMIZE_BIN or a directory dest) -- keep the SvgRasterError contract so a
+        # caller (site-generate) need not also catch OSError.
         tmp.unlink(missing_ok=True)
         raise SvgRasterError(
-            "%s: image-optimize failed (%s)" % (dest, type(exc).__name__)) from exc
+            "%s: could not render/finalize (%s)" % (dest, type(exc).__name__)) from exc
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
@@ -199,9 +219,18 @@ def _need_value(argv: "list[str]", i: int, flag: str) -> str:
 
 
 def _pos_int(val: str, flag: str) -> int:
-    if not (val.isdigit() and int(val) > 0):
+    # isascii() guards against str.isdigit() accepting Unicode super/subscript digits (U+00B2 ...)
+    # that int() then rejects; the try guards int()'s >4300-digit ValueError (Python 3.11+).
+    # Either path must be a usage error (exit 2), never an uncaught ValueError (exit 1 + traceback).
+    if not (val.isascii() and val.isdigit()):
         raise _UsageError("%s requires a positive integer, got %r" % (flag, val))
-    return int(val)
+    try:
+        parsed = int(val)
+    except ValueError:
+        raise _UsageError("%s value is out of range, got %r" % (flag, val)) from None
+    if parsed <= 0:
+        raise _UsageError("%s requires a positive integer, got %r" % (flag, val))
+    return parsed
 
 
 _USAGE = ("usage: svg-rasterize [--width N] [--height N] [--keep-aspect] "

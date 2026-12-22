@@ -275,9 +275,19 @@ run_required_unit_test check_svg_safety_test.py
 ## Canary for webcheck.svg_raster (safe SVG -> minimized PNG) + the svg-rasterize CLI + the
 ## site-generate favicon path that consumes it: a benign SVG rasterizes to a PNG at the
 ## requested size, every unsafe/undecodable/oversize SVG is refused fail-closed (nothing
-## written), and the favicon path rejects an unsafe favicon.svg. Drives rsvg-convert +
-## image-optimize; a failure is a real logic regression.
-run_required_unit_test check_svg_raster_test.py
+## written), and the favicon path rejects an unsafe favicon.svg. It drives rsvg-convert +
+## image-optimize (optipng/jpegoptim), which are Recommends -- NOT Depends -- so a host
+## installed with --no-install-recommends lacks them. Run it as a required unit only when
+## they are present (CI / sandbox); otherwise NOTICE-skip so website-tests stays green on a
+## Depends-only host (the image suites are opt-in by the same control-file rationale). Where
+## it runs, a failure is a real logic regression.
+if command -v rsvg-convert >/dev/null 2>&1 \
+   && command -v optipng >/dev/null 2>&1 \
+   && command -v jpegoptim >/dev/null 2>&1; then
+   run_required_unit_test check_svg_raster_test.py
+else
+   printf '%s\n' "website-tests: NOTICE: skipping check_svg_raster_test.py (rsvg-convert/optipng/jpegoptim not installed; Recommends-only image tools)" >&2
+fi
 
 ## Unit regression for check_console's browser-free logic (allowlist fail-closed, hit
 ## classification, off-origin, URL join, retry clamp, page enumeration). Playwright is

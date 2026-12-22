@@ -196,14 +196,10 @@ def _generate(root, force, check_site, policy):
             _require('image-optimize')
     _refuse_dirty(root, force)
     changed = []
-    if _write_if_changed(os.path.join(root, 'sitemap.xml'),
-                         check_site.render_sitemap(root, host)):
-        changed.append('sitemap.xml')
-    if _write_if_changed(os.path.join(root, 'robots.txt'),
-                         check_site.render_robots(
-                             host, check_site._site_no_index(root),
-                             check_site.robots_artifact_exts(policy))):
-        changed.append('robots.txt')
+    ## Favicon FIRST: an unsafe/unrenderable favicon.svg is a failure only knowable by
+    ## scanning+rendering the SVG (the pre-write tool-resolve above cannot catch it), so render
+    ## it before sitemap/robots to keep the "fail before any write" guarantee (lines 190-192) --
+    ## otherwise a rejected favicon leaves a partial sitemap/robots and dirties the tree.
     try:
         if _render_favicon(root, check_site):
             changed.append('favicon.png')
@@ -212,6 +208,14 @@ def _generate(root, force, check_site, policy):
         ## (favicon.png is left untouched; svg_raster writes nothing on failure).
         sys.stderr.write('site-generate: %s\n' % exc)
         return 1
+    if _write_if_changed(os.path.join(root, 'sitemap.xml'),
+                         check_site.render_sitemap(root, host)):
+        changed.append('sitemap.xml')
+    if _write_if_changed(os.path.join(root, 'robots.txt'),
+                         check_site.render_robots(
+                             host, check_site._site_no_index(root),
+                             check_site.robots_artifact_exts(policy))):
+        changed.append('robots.txt')
     if changed:
         sys.stdout.write('site-generate: wrote %s\n' % ', '.join(changed))
     else:
