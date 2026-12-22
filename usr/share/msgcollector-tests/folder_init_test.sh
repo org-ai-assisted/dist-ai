@@ -70,7 +70,10 @@ fail_count=0
 ## run_caller <xdg_runtime_dir> <body>: mirror a real caller -- the R-010 preamble
 ## (errexit+nounset, as msgcollector sets), the source, then the body. Sourcing
 ## WITHOUT errexit/nounset would pass no matter what folder_init does, so the shape
-## is what makes an abort-on-failure regression detectable.
+## is what makes an abort-on-failure regression detectable. XDG_RUNTIME_DIR and the
+## shared-file path reach the caller via the ENVIRONMENT, never embedded as script
+## text, so a path with a space / newline / shell metacharacter cannot break or
+## inject into the generated script.
 # shellcheck disable=SC2016
 run_caller() {
    local xdg body caller output
@@ -81,11 +84,11 @@ run_caller() {
       printf '%s\n' '#!/bin/bash'
       printf '%s\n' 'set -o errexit' 'set -o nounset' 'set -o pipefail' \
          'set -o errtrace' 'shopt -s inherit_errexit'
-      printf '%s\n' "export XDG_RUNTIME_DIR=${xdg}"
-      printf '%s\n' "source ${shared_file}"
+      printf '%s\n' 'source "${SHARED_FILE}"'
       printf '%s\n' "${body}"
    } >"${caller}"
-   output="$(timeout --kill-after=20 20 bash "${caller}" 2>&1)" || true
+   output="$(XDG_RUNTIME_DIR="${xdg}" SHARED_FILE="${shared_file}" \
+      timeout --kill-after=20 20 bash "${caller}" 2>&1)" || true
    printf '%s' "${output}"
 }
 
@@ -99,14 +102,17 @@ check() {
    body="$5"
    output="$(run_caller "${xdg}" "${body}")"
    verdict=PASS
+   ## WHOLE-LINE match (--line-regexp): each sentinel is printed on its own line, so a
+   ## path that merely CONTAINS the sentinel as a substring (e.g. a TMP named after it)
+   ## cannot spuriously satisfy or trip a check.
    if [ -n "${must_contain}" ] \
-      && ! printf '%s\n' "${output}" | grep --fixed-strings -- "${must_contain}" >/dev/null; then
+      && ! printf '%s\n' "${output}" | grep --line-regexp --fixed-strings -- "${must_contain}" >/dev/null; then
       verdict=FAIL
-      printf '%s\n' "FAIL: ${description}: expected '${must_contain}'"
+      printf '%s\n' "FAIL: ${description}: expected line '${must_contain}'"
    elif [ -n "${must_not}" ] \
-      && printf '%s\n' "${output}" | grep --fixed-strings -- "${must_not}" >/dev/null; then
+      && printf '%s\n' "${output}" | grep --line-regexp --fixed-strings -- "${must_not}" >/dev/null; then
       verdict=FAIL
-      printf '%s\n' "FAIL: ${description}: must NOT contain '${must_not}'"
+      printf '%s\n' "FAIL: ${description}: must NOT contain line '${must_not}'"
    fi
    if [ "${verdict}" = PASS ]; then
       pass_count=$(( pass_count + 1 ))
@@ -119,13 +125,13 @@ check() {
 
 ## A missing base whose PARENT is writable: folder_init must NOT create the base
 ## (the guard-less mkdir --parents DID -- the 0755 /run/user/0 security class), and
-## must set run_dir to the derived path. 'base-created' means the regression is back.
+## must set run_dir to the derived path. 'BASE_CREATED' means the regression is back.
 base_a="${work_dir}/absent-a"
 # shellcheck disable=SC2016  # literal shell snippet; expands inside the generated caller
 check 'missing base (writable parent) is NOT created' "${base_a}" \
-   "run_dir=${base_a}/msgcollector" 'base-created' \
+   "run_dir=${base_a}/msgcollector" 'BASE_CREATED' \
    'folder_init
-if test -d "${XDG_RUNTIME_DIR}"; then printf "%s\n" "base-created"; else printf "%s\n" "base-absent"; fi
+if test -d "${XDG_RUNTIME_DIR}"; then printf "%s\n" "BASE_CREATED"; else printf "%s\n" "BASE_ABSENT"; fi
 printf "run_dir=%s\n" "${msgcollector_run_dir}"'
 
 ## A missing base whose PARENT is NON-writable (0555): a spool-LESS caller must
@@ -135,21 +141,23 @@ ro_b="${work_dir}/ro-b"
 install -d -m 0555 -- "${ro_b}"
 # shellcheck disable=SC2016  # literal shell snippet; expands inside the generated caller
 check 'missing base (non-writable parent) does not abort the caller' "${ro_b}/missing" \
-   'SURVIVED' 'base-created' \
+   'SURVIVED' 'BASE_CREATED' \
    'folder_init
-if test -d "${XDG_RUNTIME_DIR}"; then printf "%s\n" "base-created"; fi
+if test -d "${XDG_RUNTIME_DIR}"; then printf "%s\n" "BASE_CREATED"; fi
 printf "%s\n" "SURVIVED"'
 
 ## An existing base: the 'msgcollector' subdir IS created (the primary path every
 ## supported environment takes -- logind /run/user/UID, or a consumer-exported
-## XDG_RUNTIME_DIR that already exists).
+## XDG_RUNTIME_DIR that already exists). Assert the EXPECTED derived path exists
+## directly (not just the folder_init-set variable), so a folder_init that pointed
+## run_dir at the base itself without creating the subdir cannot false-pass.
 base_c="${work_dir}/present-c"
 mkdir --parents -- "${base_c}"
 # shellcheck disable=SC2016  # literal shell snippet; expands inside the generated caller
 check 'existing base gets the msgcollector subdir created' "${base_c}" \
-   'subdir-created' '' \
+   'SUBDIR_CREATED' '' \
    'folder_init
-if test -d "${msgcollector_run_dir}"; then printf "%s\n" "subdir-created"; fi'
+if test -d "${XDG_RUNTIME_DIR}/msgcollector"; then printf "%s\n" "SUBDIR_CREATED"; fi'
 
 printf '%s\n' ""
 printf '%s\n' "${pass_count} pass, ${fail_count} fail"
