@@ -131,7 +131,12 @@ def test_message_label_keeps_autotext_under_plaintext_default(monkeypatch, tmp_p
     class _PlainDefaultLabel(QtWidgets.QLabel):
         def __init__(self, *args, **kwargs):
             super().__init__(*args, **kwargs)
-            self.setTextFormat(QtCore.Qt.TextFormat.PlainText)
+            ## Simulate ONLY the default flip: an explicitly requested textFormat must still
+            ## win. PyQt6 accepts textFormat= as a QObject-property constructor kwarg (also
+            ## immune to the flip), so do not clobber one passed that way -- forcing PlainText
+            ## unconditionally would false-red that valid form.
+            if 'textFormat' not in kwargs:
+                self.setTextFormat(QtCore.Qt.TextFormat.PlainText)
 
     ## PopupWindow.__init__ builds the label via module-qualified QtWidgets.QLabel(...), so
     ## patching the QLabel on the module's QtWidgets intercepts that construction.
@@ -139,6 +144,11 @@ def test_message_label_keeps_autotext_under_plaintext_default(monkeypatch, tmp_p
     popup = module.PopupWindow(tmp_path / 'status', 'title',
                                '<p>formatted<br /><b>bold</b></p>')
     try:
+        ## Fail loud if the monkeypatch did NOT intercept (e.g. a future refactor binds QLabel
+        ## at import time): otherwise an unpatched Qt 6.8 QLabel defaults to AutoText and the
+        ## canary would silently pass even with the explicit declaration gone.
+        assert isinstance(popup.message_label, _PlainDefaultLabel), \
+            'monkeypatch did not intercept QLabel construction; this canary would be invalid'
         assert popup.message_label.textFormat() == QtCore.Qt.TextFormat.AutoText, \
             'message QLabel lost its explicit AutoText; under a PlainText default ' \
             '(the Qt 6.14 flip) HTML callers would render tags literally'
