@@ -137,6 +137,19 @@ genmkfile_require_bin() {
    exit 1
 }
 
+## Byte-wise (ASCII) shell-identifier test. WHY the scoped 'local LC_ALL=C':
+## bash bracket ranges ([A-Za-z_], [^A-Za-z0-9_]) consult glibc COLLATION, so under a
+## full-collation UTF-8 locale (e.g. en_US.utf8) they ACCEPT non-ASCII code points that
+## collate near ASCII (U+017F, U+212A, U+FB01, ...) -- which /bin/sh (dash) then SILENTLY
+## DROPS before exec, the exact env-drop genmkfile_invoke exists to stop. 'local LC_ALL=C'
+## forces byte comparison and REVERTS on return, so the exec trampoline below still runs
+## under the caller's locale (a function-TOP-LEVEL 'local LC_ALL=C' would LEAK LC_ALL=C
+## into the exec'd genmkfile when the caller had it exported).
+_gmf_is_shell_ident() {
+   local LC_ALL=C
+   [[ "$1" == [A-Za-z_]* && "$1" != *[^A-Za-z0-9_]* ]]
+}
+
 ## genmkfile_invoke [NAME=VALUE ...] -- ARG [ARG ...]
 ## Run the resolved genmkfile binary (global 'genmkfile_bin_path', set by
 ## genmkfile_require_bin) with the leading NAME=VALUE pairs added to its
@@ -168,7 +181,7 @@ genmkfile_invoke() {
       ## exists to stop. The value after the first '=' stays unconstrained (may contain
       ## '=', spaces, newlines). Reject loud instead of running the wrong thing.
       _gmf_name="${1%%=*}"
-      if [[ "$1" != *=* || "${_gmf_name}" != [A-Za-z_]* || "${_gmf_name}" == *[^A-Za-z0-9_]* ]]; then
+      if [[ "$1" != *=* ]] || ! _gmf_is_shell_ident "${_gmf_name}"; then
          printf '%s\n' "FATAL: genmkfile_invoke: '$1' is not a NAME=VALUE assignment (genmkfile args go after --)." >&2
          exit 1
       fi
@@ -184,4 +197,45 @@ genmkfile_invoke() {
    ## pick which 'sh' the trampoline runs, nor be able to make env fail to find it --
    ## the pre-'env' native-prefix form ran the binary by absolute path, PATH-independent.
    env "${_gmf_env[@]}" /bin/sh -c 'exec "$@"' _ "${genmkfile_bin_path}" "$@"
+}
+
+## Scan a directory of sibling *_test.sh suites for the ONE forbidden shape: an 'env ...'
+## line that references the genmkfile binary variable (braced or unbraced) -- the launcher
+## form GNU env MISPARSES (see genmkfile_invoke above). The safe path is genmkfile_invoke;
+## reintroducing this trap must fail a gate, not pass green-but-wrong. Sourceable so a
+## suite can call it over its real siblings AND a canary can unit-test it on a crafted dir.
+##
+## Args: $1 = directory to scan; $2 = canonical path of the CALLING suite to exclude (it
+##       legitimately holds the pattern text and/or a deliberate naive canary form).
+## Output: 'file:lineno:content' for every offending NON-comment line, to stdout.
+## Return: 2 if ANY sibling could not be read (caller MUST treat as FATAL, never a silent
+##         pass); 0 otherwise. 'grep -a' (treat as text) is the FIX for the fail-open class:
+##         without it a NUL byte later in a crafted sibling makes GNU grep declare the file
+##         binary, write NOTHING to stdout yet exit 0, so a real match is silently SKIPPED
+##         while the file still runs (bash only sniffs the first ~80 bytes).
+genmkfile_scan_forbidden_env_shape() {
+   local _scan_dir="$1" _self_real="$2"
+   local _f _raw _grc _line _rc=0
+   for _f in "${_scan_dir}"/*_test.sh; do
+      [ -e "${_f}" ] || continue
+      [ "$(readlink --canonicalize -- "${_f}")" = "${_self_real}" ] && continue
+      ## Capture grep's exit EXPLICITLY (no '|| true', which would hide exit 2 = an
+      ## unreadable/dangling sibling and fail OPEN). 0=match, 1=no match, >=2=read error.
+      _raw=""
+      _grc=0
+      _raw="$(grep -anE '(^|[^[:alnum:]_])env[[:space:]].*\$\{?genmkfile_bin(_path)?([^[:alnum:]_]|$)' "${_f}")" || _grc=$?
+      if [ "${_grc}" -ge 2 ]; then
+         printf '%s\n' "genmkfile_scan_forbidden_env_shape: cannot read sibling '${_f}' (grep exit ${_grc})" >&2
+         _rc=2
+         continue
+      fi
+      [ -n "${_raw}" ] || continue
+      ## Drop '#'-comment lines on the 'lineno:content' form BEFORE prefixing the filename,
+      ## so a ':' in the path cannot break the comment anchor. Second grep reads a string
+      ## (no file I/O, so no exit-2 class); 1 = all lines filtered, which is fine.
+      while IFS= read -r _line; do
+         [ -n "${_line}" ] && printf '%s\n' "${_f}:${_line}"
+      done < <(grep -vE '^[0-9]+:[[:space:]]*#' <<< "${_raw}" || true)
+   done
+   return "${_rc}"
 }

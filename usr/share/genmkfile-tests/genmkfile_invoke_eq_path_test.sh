@@ -150,39 +150,20 @@ fi
 ## Flags any line in a sibling *_test.sh where 'env ...' references the genmkfile bin
 ## variable (braced or unbraced) -- the only reason to put that variable on an 'env'
 ## line is the launcher form that misparses. Use genmkfile_invoke instead (or, when
-## wrapping with e.g. 'timeout', keep the bin OUT of env's command slot). Scope (honest):
-## a single-line match, excluding '#' comments; this suite is skipped by CANONICAL path
-## (it holds the canary's deliberate naive form and this very pattern text). grep -H
-## carries the filename (no sed over an untrusted path, no silent empty-on-error pass).
+## wrapping with e.g. 'timeout', keep the bin OUT of env's command slot). The scan is the
+## shared genmkfile_scan_forbidden_env_shape (so it is byte-wise text-safe AND unit-tested
+## by genmkfile_source_guard_nul_test.sh); this suite is excluded by CANONICAL path (it
+## holds this very pattern text and a deliberate naive canary form).
 tests_dir="$(dirname -- "$(readlink --canonicalize -- "${BASH_SOURCE[0]}")")"
 self_real="$(readlink --canonicalize -- "${BASH_SOURCE[0]}")"
-forbidden=""
-guard_error=0
-for f in "${tests_dir}"/*_test.sh; do
-   [ "$(readlink --canonicalize -- "${f}")" = "${self_real}" ] && continue
-   ## grep -nE (no -H): 'lineno:content'. Capture its exit EXPLICITLY (no '|| true',
-   ## which would hide exit 2 = an unreadable/dangling sibling and fail OPEN). 0=match,
-   ## 1=no match, >=2=read error -> flag it, never a silent pass.
-   raw=""
-   grc=0
-   raw="$(grep -nE '(^|[^[:alnum:]_])env[[:space:]].*\$\{?genmkfile_bin(_path)?([^[:alnum:]_]|$)' "${f}")" || grc=$?
-   if [ "${grc}" -ge 2 ]; then
-      fail "source guard: cannot read sibling '${f}' (grep exit ${grc})"
-      guard_error=1
-      continue
-   fi
-   [ -n "${raw}" ] || continue
-   ## Drop '#' comments on the 'lineno:content' form BEFORE prefixing the filename, so
-   ## a ':' in the checkout path cannot break the comment anchor. Second grep reads a
-   ## string (no file I/O, so no exit-2 class); 1 = all lines filtered, which is fine.
-   while IFS= read -r line; do
-      [ -n "${line}" ] && forbidden+="${f}:${line}"$'\n'
-   done < <(grep -vE '^[0-9]+:[[:space:]]*#' <<< "${raw}" || true)
-done
-if [ -n "${forbidden}" ]; then
+guard_rc=0
+forbidden="$(genmkfile_scan_forbidden_env_shape "${tests_dir}" "${self_real}")" || guard_rc=$?
+if [ "${guard_rc}" -ge 2 ]; then
+   fail "source guard: a sibling suite could not be read (see stderr above)"
+elif [ -n "${forbidden}" ]; then
    fail "a sibling suite reintroduced the misparse-prone 'env ... \"\${genmkfile_bin}\"' shape -- use genmkfile_invoke:"
    printf '%s\n' "${forbidden}" >&2
-elif [ "${guard_error}" -eq 0 ]; then
+else
    pass "no sibling suite hand-rolls 'env ... \"\${genmkfile_bin}\"' (the misparse-prone shape)"
 fi
 
