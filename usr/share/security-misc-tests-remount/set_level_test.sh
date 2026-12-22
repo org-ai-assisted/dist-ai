@@ -307,8 +307,12 @@ grep --quiet 'must be run as root' <<< "${out}" \
 ## above) would otherwise resolve against the wrong dir and fail to find the binary.
 if [ -z "${RS_SET_LEVEL_TMPDIR_CANARY:-}" ]; then
   self="$(realpath -- "${BASH_SOURCE[0]}")"
-  canary_rs_bin="$(realpath -- "${rs_bin}")"
-  canary_repo="$(realpath -- "${repo}")"
+  ## NUL-terminated reads so a wire path ending in a newline is not truncated by
+  ## $() (which strips trailing newlines) and mis-pointed at an adjacent path; the
+  ## child needs the EXACT absolute wire paths. '${repo:-/}' guards the degenerate
+  ## empty-repo case (rs_bin directly under /usr/bin) against 'realpath -- ""'.
+  IFS= read -r -d '' canary_rs_bin < <(realpath --zero -- "${rs_bin}") || true
+  IFS= read -r -d '' canary_repo < <(realpath --zero -- "${repo:-/}") || true
   canary_base="$(mktemp --directory)"
   canary_rc=0
   (
