@@ -55,20 +55,7 @@ real_subject="$(readlink --canonicalize -- "${repo}/ci/install-privleap-escape-c
 
 work_dir="$(readlink --canonicalize -- "$(mktemp --directory -- "${TMP}/install-privleap-escape-meta.XXXXXX")")"
 
-## A control char (newline) in work_dir (hostile TMP) or in inner_test (INNER_TEST_OVERRIDE) would,
-## via the inner test's abort diagnostic echoing its exclude_log path or $0, forge a fake
-## '<name>: N fail' summary line into the captured output and false-pass 3a. A control char in
-## one of these paths is an environment bug, not a case to parse -- reject it loud (matches the
-## dist-ai hostile-TMPDIR hardening in the sibling suites).
-for meta_path in "${work_dir}" "${inner_test}"; do
-  case "${meta_path}" in
-    *[[:cntrl:]]*)
-      printf '%s\n' "FATAL: install-privleap-escape-meta: control char in path: $(printf '%q' "${meta_path}")" >&2
-      exit 1
-      ;;
-  esac
-done
-
+## Install cleanup as soon as work_dir exists, so even an early FATAL below still removes it.
 ## Reached only via the EXIT trap; shellcheck cannot see that path (SC2317).
 # shellcheck disable=SC2317
 cleanup_work_dir() {
@@ -77,6 +64,20 @@ cleanup_work_dir() {
   return "${rc}"
 }
 trap cleanup_work_dir EXIT
+
+## A control char (newline) in work_dir (hostile TMP) or in inner_test (INNER_TEST_OVERRIDE) would,
+## via the inner test's abort diagnostic echoing its exclude_log path or $0, forge a fake
+## '<name>: N fail' summary line into the captured output and false-pass 3a. A control char in
+## one of these paths is an environment bug, not a case to parse -- reject it loud (matches the
+## dist-ai hostile-TMPDIR hardening in the sibling suites); the EXIT trap above clears work_dir.
+for meta_path in "${work_dir}" "${inner_test}"; do
+  case "${meta_path}" in
+    *[[:cntrl:]]*)
+      printf '%s\n' "FATAL: install-privleap-escape-meta: control char in path: $(printf '%q' "${meta_path}")" >&2
+      exit 1
+      ;;
+  esac
+done
 
 failures=0
 fail() {
