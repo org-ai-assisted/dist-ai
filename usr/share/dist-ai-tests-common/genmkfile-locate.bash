@@ -265,8 +265,17 @@ genmkfile_scan_forbidden_env_shape() {
          _rc=2
          continue
       fi
-      ## grep on the de-NUL'd STRING: 0=match, 1=no match, no read-error class (no file I/O).
-      _raw="$(grep -anE '(^|[^[:alnum:]_])env[[:space:]].*\$\{?genmkfile_bin(_path)?([^[:alnum:]_]|$)' <<< "${_denul}")" || true
+      ## grep on the de-NUL'd STRING: 0=match, 1=no match. Capture the status EXPLICITLY (not
+      ## '|| true') and fail CLOSED on >=2 so the "any scan error -> rc 2" contract is uniform,
+      ## not resting on "grep cannot fail on a herestring with a constant regex" (true today).
+      _raw=""
+      _grc=0
+      _raw="$(grep -anE '(^|[^[:alnum:]_])env[[:space:]].*\$\{?genmkfile_bin(_path)?([^[:alnum:]_]|$)' <<< "${_denul}")" || _grc=$?
+      if [ "${_grc}" -ge 2 ]; then
+         printf '%s\n' "genmkfile_scan_forbidden_env_shape: scan failed for sibling '${_f}' (grep exit ${_grc})" >&2
+         _rc=2
+         continue
+      fi
       [ -n "${_raw}" ] || continue
       ## Drop '#'-comment lines on the 'lineno:content' form BEFORE prefixing the filename, so
       ## a ':' in the path cannot break the comment anchor. [[:blank:]] (space/tab) NOT
