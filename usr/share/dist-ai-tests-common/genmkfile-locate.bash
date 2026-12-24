@@ -245,16 +245,28 @@ genmkfile_scan_forbidden_env_shape() {
       ## it -- an unreadable sibling must fall through to the read-error branch, never skip.
       _canon="$(readlink --canonicalize -- "${_f}")"
       [ -n "${_canon}" ] && [ "${_canon}" = "${_self_real}" ] && continue
-      ## A sibling that cannot be read (dangling symlink, perms) is a FATAL read error, never
-      ## a silent skip (that would fail OPEN).
-      if [ ! -r "${_f}" ]; then
+      ## A sibling that is not a READABLE REGULAR file is a FATAL read error, never a silent
+      ## skip (that would fail OPEN). '[ -f ]' (follows symlinks) excludes a DIRECTORY named
+      ## like a sibling (a glob matches it, '[ -r ]' alone passes, then the read below fails
+      ## 'Is a directory'), a dangling symlink, and a symlink loop; '[ -r ]' excludes an
+      ## unreadable regular file.
+      if [ ! -f "${_f}" ] || [ ! -r "${_f}" ]; then
          printf '%s\n' "genmkfile_scan_forbidden_env_shape: cannot read sibling '${_f}'" >&2
          _rc=2
          continue
       fi
-      ## grep on the NUL-stripped bytes: 0=match, 1=no match (readability was checked, so no
-      ## read-error class here). Command subst strips NULs from the output too -- harmless.
-      _raw="$(tr -d '\000' < "${_f}" | grep -anE '(^|[^[:alnum:]_])env[[:space:]].*\$\{?genmkfile_bin(_path)?([^[:alnum:]_]|$)')" || true
+      ## Strip NULs in a SEPARATE step so a read failure (e.g. an I/O error the check above
+      ## cannot foresee) propagates as a read error (rc 2) instead of being masked by the
+      ## '|| true' on the grep -- '|| true' would leave empty output read as a CLEAN scan.
+      ## (bash runs a NUL-split token; stripping makes the scan see what bash executes.)
+      _denul=""
+      if ! _denul="$(tr -d '\000' < "${_f}")"; then
+         printf '%s\n' "genmkfile_scan_forbidden_env_shape: read failed for sibling '${_f}'" >&2
+         _rc=2
+         continue
+      fi
+      ## grep on the de-NUL'd STRING: 0=match, 1=no match, no read-error class (no file I/O).
+      _raw="$(grep -anE '(^|[^[:alnum:]_])env[[:space:]].*\$\{?genmkfile_bin(_path)?([^[:alnum:]_]|$)' <<< "${_denul}")" || true
       [ -n "${_raw}" ] || continue
       ## Drop '#'-comment lines on the 'lineno:content' form BEFORE prefixing the filename, so
       ## a ':' in the path cannot break the comment anchor. [[:blank:]] (space/tab) NOT

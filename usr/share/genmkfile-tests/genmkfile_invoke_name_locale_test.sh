@@ -29,6 +29,15 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
+## globasciiranges (DEFAULT ON in bash 5.x) forces [A-Za-z] ranges to C ordering regardless
+## of LC_ALL on builds that honor it -- which would (a) make the range PROBE below find no
+## bug-exposing locale and skip EVERY assertion (vacuous canary), and (b) let a revert of
+## _gmf_is_shell_ident back to [A-Za-z] ranges pass this canary (the caller's option would
+## protect it). Disable it HERE, at top level, so both the probe and the genmkfile_invoke
+## checks (each in an inheriting subshell) run with ranges using the locale's collation --
+## the condition under which the original bug manifests.
+shopt -u globasciiranges
+
 ## Shared genmkfile_invoke + _gmf_is_shell_ident.
 _common_dir="$(dirname -- "$(readlink --canonicalize -- "${BASH_SOURCE[0]}")")/../dist-ai-tests-common"
 [ -r "${_common_dir}/genmkfile-locate.bash" ] || _common_dir="/usr/share/dist-ai-tests-common"

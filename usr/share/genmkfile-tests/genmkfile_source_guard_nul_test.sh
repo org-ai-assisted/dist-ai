@@ -160,6 +160,19 @@ else
    notok "a dangling-symlink sibling did not fail closed (rc=${scan_rc})"
 fi
 
+## 6. A DIRECTORY named like a sibling '*_test.sh' is a FATAL read error (rc 2), never a
+##    silent skip: the glob matches it and '[ -r ]' alone passes for a directory, so the scan
+##    must reject it as a non-regular file (reading it would fail 'Is a directory').
+dir_dir="${work_dir}/dir"
+mkdir --parents -- "${dir_dir}/evil_test.sh"
+scan_rc=0
+hits="$(genmkfile_scan_forbidden_env_shape "${dir_dir}" /no/self)" || scan_rc=$?
+if [ "${scan_rc}" -eq 2 ]; then
+   ok "a directory named '*_test.sh' is a read error (rc 2), not a silent skip"
+else
+   notok "a directory sibling did not fail closed (rc=${scan_rc}, hits='${hits}')"
+fi
+
 printf '%s\n' ""
 printf '%s\n' "${pass_count} passed, ${fail_count} failed"
 [ "${fail_count}" -eq 0 ]
