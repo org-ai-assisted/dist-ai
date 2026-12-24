@@ -1463,6 +1463,12 @@ wire() {
          ## test also self-sets this for its documented direct-run path; wiring it here
          ## is the orchestrator half the registry *_BIN lint requires.
          wire_env=( "IMAGE_OPTIMIZE_BIN=$( dirname -- "$( dirname -- "${mydir}" )" )/usr/bin/image-optimize" )
+         ## image-optimize sources helper-scripts strings.bsh via HELPER_SCRIPTS_PATH
+         ## (FATAL if unresolved); pin it to THIS checkout too, else a stale installed
+         ## copy judges the in-tree render -- same rationale as the IMAGE_OPTIMIZE_BIN pin.
+         if [ -n "${hs}" ]; then
+            wire_env+=( "HELPER_SCRIPTS_PATH=${hs}" )
+         fi
          wire_args=()
          ;;
       webcheck-lint-tidy-honesty-test)
