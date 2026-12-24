@@ -50,15 +50,29 @@ GET_KERNEL_PARAM_PATHS = ('/bin/get-kernel-param', '/usr/bin/get-kernel-param')
 _ALLOW_EXEC_RE = re.compile(
     r'^\s*' + re.escape(SETTINGS_ECHO) + r'\s+[a-zA-Z]*x[a-zA-Z]*,\s*$')
 
-## A deny file rule, matched INDEPENDENTLY of its leading qualifiers. AppArmor
-## permits 'priority=N', 'audit', and more before 'deny' in a grammar too open to
-## enumerate safely -- chasing each qualifier (r/x, owner, priority, quiet, ...) is a
-## parser-reinvention loop. So key off the 'deny' keyword plus the rule's trailing
-## '<path> <mode>,' and ignore whatever precedes 'deny'. Capture a FOLLOWING 'owner'
-## qualifier (which alone changes applicability), the path (optionally quoted, no
-## embedded space), and the permission mode.
+## The qualifier prefix of a single-line AppArmor file deny rule:
+## '[priority=N] [audit|quiet] deny'. Anchored at line start, so a commented
+## '## deny ...' never matches. Used to RECOGNISE a deny rule even when the precise
+## form below cannot parse it (then the fail-safe sweep in _deny_exec_covers applies).
+_DENY_PREFIX_RE = re.compile(
+    r'^\s*(?:priority=\S+\s+)?(?:(?:audit|quiet)\s+)?deny\b')
+
+## The COMMON path-first deny form after that prefix: '[owner|other] [file] <path>
+## <mode>,'. Capture the ownership qualifier (only 'owner' changes applicability),
+## the path (optionally quoted, no embedded space), and the mode. '#' in a path is
+## preserved (the line is not comment-stripped). A form this precise pattern does not
+## model (mode-before-path, etc.) falls through to the fail-safe token sweep in
+## _deny_exec_covers; a 'deny { ... }' block is handled via _DENY_BLOCK_OPEN_RE. Only a
+## crafted char-class / embedded-space path stays OUT OF SCOPE per this module's
+## docstring (us-maintained profile); full grammar coverage would key off apparmor_parser.
 _DENY_RE = re.compile(
-    r'(?:^|\s)deny\s+(owner\s+)?"?([^"\s]+)"?\s+([a-zA-Z]+)\s*,\s*$')
+    r'^\s*(?:priority=\S+\s+)?(?:(?:audit|quiet)\s+)?deny\s+'
+    r'(owner\s+|other\s+)?(?:file\s+)?"?([^"\s]+)"?\s+([a-zA-Z]+)\s*,')
+
+## The opener of a multi-line 'deny { ... }' block: deny applies to each inner rule
+## line until the closing '}'. Recognised so those inner rules are checked too.
+_DENY_BLOCK_OPEN_RE = re.compile(
+    r'^\s*(?:priority=\S+\s+)?(?:(?:audit|quiet)\s+)?deny\s*\{')
 
 
 def _expand_braces(pattern: str) -> list[str]:
@@ -110,21 +124,40 @@ def _deny_exec_covers(lines, target) -> bool:
     so a covering deny of EITHER 'x' or 'r' denies execution -- a broad
     'deny .../** r,' hardening rule is a realistic regression. AppArmor applies
     a matching deny before the allow."""
+    in_deny_block = False
     for line in lines:
-        ## Drop any trailing AppArmor comment before matching.
-        code = line.split('#', 1)[0]
-        match = _DENY_RE.search(code)
-        if not match:
+        if in_deny_block:
+            if '}' in line:
+                in_deny_block = False
+                continue
+            ## Inside 'deny { ... }', deny is implied on each inner rule line; prepend
+            ## it so the single-line logic below applies unchanged.
+            candidate = 'deny ' + line.strip()
+        elif _DENY_BLOCK_OPEN_RE.match(line):
+            in_deny_block = True
             continue
-        owner, path_glob, mode = match.groups()
-        ## An 'owner'-qualified deny applies only when the process euid owns the
-        ## file. canary.service runs as User=canary and these targets are
-        ## root-owned system scripts, so an owner-deny never matches them and
-        ## cannot break the exec; treating it as covering would be a false FAIL.
-        if owner:
+        elif _DENY_PREFIX_RE.match(line):
+            candidate = line
+        else:
             continue
-        if ('x' in mode or 'r' in mode) and _path_covers(path_glob, target):
-            return True
+        match = _DENY_RE.match(candidate)
+        if match:
+            qualifier, path_glob, mode = match.groups()
+            ## 'owner' applies only when the process euid owns the file. canary.service
+            ## runs as User=canary and these targets are root-owned system scripts, so
+            ## an owner-deny never matches them; treating it as covering would be a
+            ## false FAIL. 'other' (non-owner) and unqualified DO apply.
+            if qualifier and qualifier.strip() == 'owner':
+                continue
+            if ('x' in mode or 'r' in mode) and _path_covers(path_glob, target):
+                return True
+            continue
+        ## A deny rule the precise form did not parse (e.g. mode-before-path). Fail
+        ## SAFE: flag it if any token is a glob covering the target, rather than
+        ## silently passing.
+        for token in candidate.split():
+            if _path_covers(token.rstrip(','), target):
+                return True
     return False
 
 
