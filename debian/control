@@ -99,8 +99,6 @@ Depends: ${misc:Depends},
  procps,
  shellcheck (>= 0.10.0),
  shfmt,
-## zsh: the guest login shell (grml-zsh) the kvm-exec-local execution-proof lane
-## (private-ai-config-tests) drives to prove the typed serial line runs byte-exact.
  zsh,
  libxml2-utils,
  pre-commit-hooks,
@@ -115,6 +113,8 @@ Depends: ${misc:Depends},
  kpartx,
  cryptsetup,
  lvm2
+## zsh: the guest login shell (grml-zsh) the kvm-exec-local execution-proof lane
+## (private-ai-config-tests) drives to prove the typed serial line runs byte-exact.
 ## cryptsetup + lvm2: vbox-disk-extract / vbox-disk-mount open a LUKS volume and an
 ## LVM-inside-LUKS layout on an installed disk image, host-side.
 ## ISO-builder (dm-raw-to-iso) tools. Arch-agnostic ones above are Depends
