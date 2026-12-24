@@ -316,7 +316,7 @@ def run() -> int:
                 raise KeyboardInterrupt
             return real_wait(self, timeout)
 
-        subprocess.Popen.wait = _fake_wait
+        subprocess.Popen.wait = _fake_wait  # type: ignore[method-assign]  # intentional monkeypatch; restored in finally
         got_ki = False
         try:
             with _optimizer(kidir / "hang-optimize"):
@@ -325,7 +325,7 @@ def run() -> int:
                 except KeyboardInterrupt:
                     got_ki = True
         finally:
-            subprocess.Popen.wait = real_wait
+            subprocess.Popen.wait = real_wait  # type: ignore[method-assign]  # restore the monkeypatched method
         pgid = int(probe.read_text().strip())
         time.sleep(0.3)
         alive = True
