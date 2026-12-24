@@ -86,8 +86,10 @@ fi
 export use_leaprun='no'
 leaprun_ready_on_call=0
 probe_calls=0
+probe_delay=0
 leaprun_useable_test() {
    probe_calls=$((probe_calls + 1))
+   sleep "${probe_delay}"
    if [ "${leaprun_ready_on_call}" -ne 0 ] \
       && [ "${probe_calls}" -ge "${leaprun_ready_on_call}" ]; then
       use_leaprun='yes'
@@ -144,17 +146,15 @@ fi
 ## not by the number of attempts: 2 s per probe reaches the 3 s bound on the 2nd.
 use_leaprun='no'
 probe_calls=0
+leaprun_ready_on_call=0
+probe_delay=2
 rc=0
-(
-   # shellcheck disable=SC2317  # called by the sourced subject
-   leaprun_useable_test() { probe_calls=$((probe_calls + 1)); use_leaprun='no'; sleep 2; }
-   privleap_socket_wait_max_ctr=3 try_wait_for_privleap_socket_ready
-   [ "${probe_calls}" -le 2 ]
-) || rc="$?"
-if [ "${rc}" = '0' ]; then
-   pass "slow probes -> bounded by elapsed time"
+privleap_socket_wait_max_ctr=3 try_wait_for_privleap_socket_ready || rc="$?"
+probe_delay=0
+if [ "${rc}" = '0' ] && [ "${probe_calls}" -ge 1 ] && [ "${probe_calls}" -le 2 ]; then
+   pass "slow probes -> exit 0, bounded by elapsed time"
 else
-   fail "slow probes -> wait exceeded its time bound"
+   fail "slow probes -> rc=${rc}, probes=${probe_calls} (want 0, 1..2)"
 fi
 
 ## Errexit contract: the standalone main() calls this under 'set -o errexit', so

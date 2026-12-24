@@ -84,8 +84,11 @@ setup_fake_privleapd() {
    ## In the tmpfs so it vanishes with the bwrap namespace (no /tmp leak).
    local stubdir='/run/privleapd/stub'
    mkdir -p "${stubdir}"
+   ## Paths go through the environment, never into the generated script text.
+   export LEAPRUN_STUB_CLIENT="${fake_socket}" LEAPRUN_STUB_SOCKET="${comm_socket}"
+   # shellcheck disable=SC2016  # expanded by the stub at runtime
    printf '%s\n' '#!/bin/sh' \
-      "exec '${fake_socket}' connect '${comm_socket}'" > "${stubdir}/leaprun"
+      'exec "${LEAPRUN_STUB_CLIENT}" connect "${LEAPRUN_STUB_SOCKET}"' > "${stubdir}/leaprun"
    chmod +x "${stubdir}/leaprun"
    PATH="${stubdir}:${PATH}"
    export PATH
