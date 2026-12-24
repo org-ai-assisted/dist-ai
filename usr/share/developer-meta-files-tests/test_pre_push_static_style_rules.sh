@@ -838,6 +838,24 @@ expect_rule "R-170" "TMPDIR=${tmpp}/wrong"                       "present"
 ## A script-wide waiver disables the rule for the whole file.
 expect_rule "R-170" "## style-ok: no-tmp-hardcode${nlreal}w=${dq}${tmpp}/x${dq}" "absent"
 
+## R-171: a temp-dir fallback guarded by '-v' (set-ness) must be FLAGGED -- an
+## exported-empty value passes '[ -v TMP ]', so the fallback is skipped and a later
+## mktemp targets '/'. The fixtures carry the literal '[ -v' only inside a quoted
+## expect_rule ARGUMENT; R-171's start boundary excludes a preceding quote, so they
+## never self-trip the rule on this tracked file (the quoted form is spared).
+expect_rule "R-171" "[ -v TMP ] || TMP=${tmpp}"                  "present"
+expect_rule "R-171" "[ -v TMPDIR ] || TMPDIR=${tmpp}"            "present"
+expect_rule "R-171" "[[ -v TEMP ]] || TEMP=${tmpp}"              "present"
+expect_rule "R-171" "[ -v TEMPDIR ] || export TEMPDIR=${tmpp}"   "present"
+## SPARED: the safe non-empty form; a non-temp set-check (where empty is a real
+## distinct state); a '-v' temp check with NO '|| <same var>=' fallback; a fallback
+## assigning a DIFFERENT var; and the file-wide waiver.
+expect_rule "R-171" "[ -n ${dq}${dollar}{TMP:-}${dq} ] || TMP=${tmpp}" "absent"
+expect_rule "R-171" "[ -v MSGCOLLECTOR_REPO ] || MSGCOLLECTOR_REPO=${dq}${dq}" "absent"
+expect_rule "R-171" "[ -v TMP ] && use_tmp"                      "absent"
+expect_rule "R-171" "[ -v TMP ] || OTHER=${tmpp}"                "absent"
+expect_rule "R-171" "## style-ok: R-171${nlreal}[ -v TMP ] || TMP=${tmpp}" "absent"
+
 ## R-172: a 'mkdir' creating a temp dir must set the mode ATOMICALLY with
 ## '--mode='. The command word and the '$TMPDIR' operand are assembled at run
 ## time so neither the literal 'mkdir ... $TMPDIR' nor a bare '$TMP' ever
@@ -3052,4 +3070,4 @@ if [ "${failures}" -ne 0 ]; then
    printf '%s\n' "test_pre_push_static_style_rules: ${failures} assertion(s) FAILED." >&2
    exit 1
 fi
-printf '%s\n' "test_pre_push_static_style_rules: OK -- R-070, R-070 per-rule id override, R-074, R-026, R-030 format string (injection + fixed format + exemptions), R-030/R-031, R-030/R-031 printf-format waiver, R-030/R-031 composite id override, AST-aware waiver (heredoc-body / trailing-inline / Python-string not honored), R-034, R-034 per-rule id override, R-011, R-051, R-090, R-102, R-103, R-120, R-170, R-180, R-190, R-191, R-192, R-193 (shell forms + systemd/workflow config hosts), R-194, R-195, R-100, R-010, R-010 sourceable shebang, R-212, R-220, R-001 .gitattributes-binary allowlist, R-001 commit-message, trailing-whitespace, CRLF-shebang, untracked-shell-file reporting, double-quote-string-fixer-disabled and imported-package-module exemption enforced as expected."
+printf '%s\n' "test_pre_push_static_style_rules: OK -- R-070, R-070 per-rule id override, R-074, R-026, R-030 format string (injection + fixed format + exemptions), R-030/R-031, R-030/R-031 printf-format waiver, R-030/R-031 composite id override, AST-aware waiver (heredoc-body / trailing-inline / Python-string not honored), R-034, R-034 per-rule id override, R-011, R-051, R-090, R-102, R-103, R-120, R-170, R-171, R-180, R-190, R-191, R-192, R-193 (shell forms + systemd/workflow config hosts), R-194, R-195, R-100, R-010, R-010 sourceable shebang, R-212, R-220, R-001 .gitattributes-binary allowlist, R-001 commit-message, trailing-whitespace, CRLF-shebang, untracked-shell-file reporting, double-quote-string-fixer-disabled and imported-package-module exemption enforced as expected."

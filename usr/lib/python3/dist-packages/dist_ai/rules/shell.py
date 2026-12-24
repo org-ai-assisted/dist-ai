@@ -2944,6 +2944,58 @@ class TmpHardcode(Rule):
                     number)
 
 
+class TmpSetnessInit(Rule):
+    """R-171: a temp-dir fallback guarded by '-v' (set-ness) instead of '-n'
+    (non-empty). An EXPORTED-EMPTY value ('TMP=') passes '[ -v TMP ]', so the
+    fallback is skipped and a later 'mktemp -- \"${TMP}/...\"' targets '/' (EACCES
+    unprivileged, or temp dirs dropped in / as root). The init must treat an empty
+    value like unset: '[ -n \"${TMP:-}\" ] || TMP=/tmp'. NARROW -- only the temp-dir
+    names (TMP/TMPDIR/TEMP/TEMPDIR) with a matching '|| <same var>=' fallback; a
+    general '[ -v FOO ]' set-check, where empty is a meaningful distinct state, is
+    NOT flagged. Comment lines are skipped (code_only_lines)."""
+
+    id = "R-171"
+    waiver_tag = "allow-tmp-setness"
+    ## Boundary char before '[' excludes a quote, so the rule does not fire on a
+    ## fixture STRING ('"[ -v TMP ] || ..."') embedded in a test -- only on a real
+    ## code-position init. group(1) is the var, backreferenced on the assignment so
+    ## '[ -v TMP ] || OTHER=' is not matched.
+    _MATCH = re.compile(
+        r'(?:^|[ \t;&|(])'
+        r'(?:\[\[?[ \t]+|test[ \t]+)'
+        r'-v[ \t]+(TMP|TMPDIR|TEMP|TEMPDIR)\b'
+        r'(?:[ \t]+\]\]?)?'
+        r'[ \t]*\|\|[ \t]*'
+        r'(?:export[ \t]+)?'
+        r'\1=')
+    ## Per-LINE trailing waiver, mirroring R-170: '## style-ok: R-171' (or the
+    ## 'allow-tmp-setness' tag) on the flagged line clears that one line.
+    _LINE_WAIVER = re.compile(
+        r'^##[ \t]*style-ok:[ \t]*(?:R-171|allow-tmp-setness)(?:[ \t\r]|$)')
+
+    def applies(self, ctx):
+        return super().applies(ctx)
+
+    def detect(self, ctx):
+        comment_by_line = {}
+        for comment in bash_ast.comments(ctx.tree):
+            number = comment.get("Hash", {}).get("Line")
+            if number:
+                comment_by_line[number] = "#" + comment.get("Text", "")
+        for number, line in enumerate(
+                h.code_only_lines(ctx.source, ctx.tree), 1):
+            if not self._MATCH.search(line):
+                continue
+            waiver = comment_by_line.get(number)
+            if waiver is not None and self._LINE_WAIVER.match(waiver):
+                continue
+            yield model.fail(
+                "R-171",
+                'R-171 temp-dir init uses -v (set-ness); an exported-empty value '
+                'resolves to "/". Use [ -n "${VAR:-}" ] || VAR=...',
+                ctx.path, number)
+
+
 ## Node types whose CONTENTS are a SEPARATE command shfmt visits on its own; a
 ## word-level scan must NOT cross into them, or one command's anchor pairs with
 ## an unrelated command's self-reference (a false positive) -- the nested command
@@ -3514,6 +3566,7 @@ RULES = (
     StrictModeBlock(),
     TrapInline(),
     TmpHardcode(),
+    TmpSetnessInit(),
     HelpFromComments(),
     DashDashDenylist(),
     EmptyArrayGuard(),
