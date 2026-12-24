@@ -53,7 +53,9 @@ subject="$(locate_help_step dm-build-official-one "${DM_BUILD_OFFICIAL_ONE:-}" "
 ## resolves to the ON-DISK tree, matching how dm-build-official-one itself resolves its helper-scripts
 ## (kernel symlink resolution), not the shell's logical $PWD -- the two must agree or helpers and
 ## build-steps load from different trees.
-subject_dir="$(cd -P -- "$(dirname -- "${subject}")" && pwd -P)" || {
+## unset CDPATH in the subshell: with CDPATH set, 'cd' echoes the matched dir to stdout, which would
+## be captured alongside 'pwd -P' and corrupt subject_dir.
+subject_dir="$(unset CDPATH; cd -P -- "$(dirname -- "${subject}")" && pwd -P)" || {
    printf '%s\n' "FATAL: cannot resolve the directory of subject '${subject}'; point DM_BUILD_OFFICIAL_ONE or DERIVATIVE_MAKER_DIR at a real derivative-maker checkout." >&2
    exit 1
 }
@@ -62,6 +64,13 @@ if [ "$(basename -- "${subject_dir}")" != "help-steps" ]; then
    exit 1
 fi
 subject="${subject_dir}/$(basename -- "${subject}")"
+## The subject must be a readable regular file: a directory (or a trailing-slash/dir target) would
+## otherwise reach 'bash "${subject}"' and fail every case with a cryptic 'Is a directory' (rc 126)
+## instead of this clear FATAL.
+if [ ! -f "${subject}" ] || [ ! -r "${subject}" ]; then
+   printf '%s\n' "FATAL: subject '${subject}' is not a readable regular file; point DM_BUILD_OFFICIAL_ONE at <checkout>/help-steps/dm-build-official-one." >&2
+   exit 1
+fi
 dm_checkout="$(dirname -- "${subject_dir}")"
 if [ ! -x "${dm_checkout}/derivative-maker" ]; then
    printf '%s\n' "FATAL: resolved checkout '${dm_checkout}' has no ./derivative-maker; point DM_BUILD_OFFICIAL_ONE / DERIVATIVE_MAKER_DIR at a real checkout." >&2
