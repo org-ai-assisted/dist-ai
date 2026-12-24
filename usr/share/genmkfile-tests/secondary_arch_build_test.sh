@@ -306,6 +306,23 @@ run_build 'amd64 arm64' true false || d_rc=$?
 check 'restricted-only: uncovered secondary architecture is skipped' '1' "$(invocation_count)"
 check 'restricted-only: build succeeds without a spurious uncovered build' '0' "${d_rc}"
 
+## --- Case E: 'any-<cpu>' wildcard covers only its CPU -----------------------
+## 'Architecture: any-amd64' is a valid Debian wildcard: it covers the amd64
+## target (built) but not arm64 (skipped), so exactly the first architecture
+## builds (invocation count 1). Regression: before the matcher learned the
+## 'any-<cpu>' shape it matched NOTHING, so amd64 was wrongly treated as
+## uncovered and the package produced no .deb on any architecture (count 0).
+# shellcheck disable=SC2016  # literal debian/control fixture; ${misc:Depends} is a substvar, not to expand
+write_control 'Package: gmf-sec-pkg
+Architecture: any-amd64
+Depends: ${misc:Depends}
+Description: any-amd64 wildcard fixture
+ Not a real package.'
+e_rc=0
+run_build 'amd64 arm64' true false || e_rc=$?
+check 'any-<cpu>: wildcard covers its CPU target, builds the first architecture' '1' "$(invocation_count)"
+check 'any-<cpu>: build succeeds without a spurious uncovered build' '0' "${e_rc}"
+
 ## --- Case F: malformed control fails loud (never a silent skip) -------------
 ## An empty make_package_debs_files_list must mean "well-formed package, this
 ## target arch uncovered" (Case D) -- NOT a malformed control. make_get_variables
