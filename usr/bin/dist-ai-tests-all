@@ -1455,7 +1455,14 @@ wire() {
          ## component; the suite resolves each from OUTPUT_LIES_REPO /
          ## SECURE_TERMINAL_SITE_REPO / ORG_AI_ASSISTED_REPO in the ambient
          ## environment (or a private-sources default) instead.
-         wire_env=()
+         ##
+         ## check_svg_raster_test.py drives dist-ai's OWN image-optimize via
+         ## IMAGE_OPTIMIZE_BIN; pin it to THIS tree's copy (mydir is dist-ai/usr/bin,
+         ## so dirname twice is the dist-ai root), same shape as IMAGE_TEXT_ASSERT_BIN
+         ## above, so a stale INSTALLED copy can never judge the in-tree render. The
+         ## test also self-sets this for its documented direct-run path; wiring it here
+         ## is the orchestrator half the registry *_BIN lint requires.
+         wire_env=( "IMAGE_OPTIMIZE_BIN=$( dirname -- "$( dirname -- "${mydir}" )" )/usr/bin/image-optimize" )
          wire_args=()
          ;;
       webcheck-lint-tidy-honesty-test)
