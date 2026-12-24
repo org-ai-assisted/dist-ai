@@ -40,24 +40,29 @@ source "${test_dir}/help_steps_test_lib.bsh"
 
 subject="$(locate_help_step dm-build-official-one "${DM_BUILD_OFFICIAL_ONE:-}" "${test_dir}")" \
    || exit 1
-## Make the subject ABSOLUTE but do NOT dereference symlinks: drive() below cd's into the checkout,
-## so a relative subject (a relative DM_BUILD_OFFICIAL_ONE / --repo-root) would fail to exec after
-## the cd (exit 127); --no-symlinks keeps the path LOGICAL (symlinks intact).
-subject="$(realpath --no-symlinks -- "${subject}")"
-
-## cd target = the derivative-maker checkout the --show-steps run resolves './derivative-maker' and
-## './build-steps.d/*' against. It MUST be the SAME tree the subject sits in: dm-build-official-one
-## loads its helper-scripts relative to its OWN path (dirname "${BASH_SOURCE}"/../packages/...), so
-## cd-ing into a DIFFERENT checkout would mix two trees. The subject is
-## <checkout>/help-steps/dm-build-official-one, so the checkout is its grandparent, derived FROM the
-## subject -- never a HOME / DERIVATIVE_MAKER_DIR fallback that could name a different tree (those
-## only LOCATE the subject, in the lib). Require the help-steps layout, then fail CLOSED unless the
-## resolved checkout holds ./derivative-maker, so a wrong tree is caught here, never dry-planned.
-if [ "$(basename -- "$(dirname -- "${subject}")")" != "help-steps" ]; then
+## Resolve the subject and its checkout to ONE PHYSICAL tree. drive() cd's into the checkout and runs
+## the subject there; dm-build-official-one then loads its helper-scripts via
+## "dirname ${BASH_SOURCE}"/../packages/..., which the kernel resolves PHYSICALLY (a symlinked
+## help-steps/ is followed before the '..'). So the checkout we cd into must be the subject's PHYSICAL
+## grandparent, or a symlinked help-steps/ would load build-steps from one tree and helper-scripts
+## from another. Resolve the help-steps dir with 'cd -P' (physical + absolute -- also fixing a
+## relative subject that drive()'s cd would otherwise break), keep the script basename
+## un-dereferenced, require the help-steps layout, then fail CLOSED unless the checkout holds
+## ./derivative-maker -- so a wrong tree is caught here, never dry-planned.
+## Physical ('cd -P', not logical 'cd -L') is DELIBERATE: a relative subject through a symlinked cwd
+## resolves to the ON-DISK tree, matching how dm-build-official-one itself resolves its helper-scripts
+## (kernel symlink resolution), not the shell's logical $PWD -- the two must agree or helpers and
+## build-steps load from different trees.
+subject_dir="$(cd -P -- "$(dirname -- "${subject}")" && pwd -P)" || {
+   printf '%s\n' "FATAL: cannot resolve the directory of subject '${subject}'; point DM_BUILD_OFFICIAL_ONE or DERIVATIVE_MAKER_DIR at a real derivative-maker checkout." >&2
+   exit 1
+}
+if [ "$(basename -- "${subject_dir}")" != "help-steps" ]; then
    printf '%s\n' "FATAL: subject '${subject}' is not at <checkout>/help-steps/dm-build-official-one; point DM_BUILD_OFFICIAL_ONE or DERIVATIVE_MAKER_DIR at a real derivative-maker checkout." >&2
    exit 1
 fi
-dm_checkout="$(dirname -- "$(dirname -- "${subject}")")"
+subject="${subject_dir}/$(basename -- "${subject}")"
+dm_checkout="$(dirname -- "${subject_dir}")"
 if [ ! -x "${dm_checkout}/derivative-maker" ]; then
    printf '%s\n' "FATAL: resolved checkout '${dm_checkout}' has no ./derivative-maker; point DM_BUILD_OFFICIAL_ONE / DERIVATIVE_MAKER_DIR at a real checkout." >&2
    exit 1
