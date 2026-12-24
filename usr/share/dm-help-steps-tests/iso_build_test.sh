@@ -277,15 +277,15 @@ if [ -f "${dm_checkout}/help-steps/dm-build-official-one" ]; then
       DM_REPO="${dm_checkout}" DM_FLAVOR=kicksecure-lxqt DM_ARCH=amd64 \
       "${tool}" --show-steps 2>/dev/null || true)"
    iso_line="$(printf '%s\n' "${plan}" \
-      | grep -- './derivative-maker' | grep -E -- '--target[ =]iso([ ]|$)' | grep -- '--flavor kicksecure-lxqt' \
+      | grep -E -- '(^|[[:space:]])\./derivative-maker([[:space:]]|$)' | grep -E -- '--target[ =]iso([ ]|$)' | grep -- '--flavor kicksecure-lxqt' \
       | head -n1 || true)"
    ## The plan must be ISO-ONLY: an ambient DM_TARGET that slipped past the env -u strip would
    ## re-plan dm-iso-build to 'iso <vm>' and add a stray VM leg. TARGET-AGNOSTIC leak check:
    ## exactly ONE './derivative-maker' leg AND exactly ONE '--target'/'--target=' token across the
    ## plan -- so a second target of ANY name/form (qcow2/virtualbox/raw/utm/windows, space OR equals)
    ## fails, not just qcow2. The strip is LOAD-BEARING; iso_build_honesty_test.sh Case 3 relies on it.
-   dm_legs="$(printf '%s\n' "${plan}" | grep -- './derivative-maker' || true)"
-   dm_leg_count="$(grep -c -- './derivative-maker' <<< "${dm_legs}")" || true
+   dm_legs="$(printf '%s\n' "${plan}" | grep -E -- '(^|[[:space:]])\./derivative-maker([[:space:]]|$)' || true)"
+   dm_leg_count="$(grep -c -E -- '(^|[[:space:]])\./derivative-maker([[:space:]]|$)' <<< "${dm_legs}")" || true
    target_tokens="$(grep -o -- '--target[ =]' <<< "${dm_legs}" | wc -l)" || true
    vm_leg=""
    if [ "${dm_leg_count:-0}" -ne 1 ] || [ "${target_tokens:-0}" -ne 1 ]; then

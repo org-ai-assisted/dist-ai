@@ -71,6 +71,11 @@ sudo() { return 0; }
 # shellcheck disable=SC2317
 dpkg() { if [ "${1:-}" = "--print-architecture" ]; then printf '%s\n' amd64; fi; }
 
+## main() validates an inherited dist_build_slot right after option parsing (exit 2 on a bad
+## value) BEFORE the build spine; an ambient bad slot would false-fail the valid-target cases
+## and mask a rejected-target regression. Unset it (sibling-test convention).
+unset dist_build_slot 2>/dev/null || true
+
 # shellcheck disable=SC1090
 source "${subject}"
 
