@@ -142,6 +142,17 @@ class CanaryApparmorProfileTest(systemcheck_testlib.SystemcheckTestBase):
             "AppArmor applies a matching deny BEFORE the allow, so the exec "
             "grant is overridden and canary-download's exec is denied")
 
+    def test_get_kernel_param_is_executable(self) -> None:
+        """canary sources live-mode.sh, which runs get-kernel-param on a live
+        ISO. A denied exec is logged, and check_journal reports it."""
+        profile = self._profile_path()
+        with open(profile, encoding='utf-8') as handle:
+            lines = handle.read().splitlines()
+        self.assertTrue(
+            any(re.match(r'^\s*/\{,usr/\}bin/get-kernel-param\s+r?ix,\s*$', ln)
+                for ln in lines),
+            f"{profile}: no rule grants exec (x) on get-kernel-param")
+
     def test_network_is_the_socket_not_apache2_common(self) -> None:
         """canary-download reaches the network only through the local Tor SOCKS
         proxy, needing a TCP socket. That must be granted directly, NOT by
