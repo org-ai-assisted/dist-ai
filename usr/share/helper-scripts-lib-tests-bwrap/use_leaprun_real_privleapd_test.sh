@@ -48,14 +48,28 @@ fail_count=0
 ok() { pass_count=$(( pass_count + 1 )); printf '%s\n' "  ok: $1"; }
 notok() { fail_count=$(( fail_count + 1 )); printf '%s\n' "  NOT OK: $1" >&2; }
 
+## privleapd reads this directory too. Usually absent, and then not mountable.
+local_conf_args=()
+if [ -d /usr/local/etc/privleap/conf.d ]; then
+  local_conf_args=( --perms 0755 --tmpfs /usr/local/etc/privleap/conf.d )
+fi
+
+bwrap_rc=0
 ## Staged at /mnt: the tmpfs mounts below hide the installed copy of the config.
 output="$(bwrap --unshare-user --uid 0 --gid 0 --bind / / --dev /dev --proc /proc \
   --tmpfs /mnt \
   --ro-bind "${HELPER_SCRIPTS_REPO}/usr/lib/privleap/conf.d/helper-scripts.conf" /mnt/helper-scripts.conf \
   --perms 0755 --tmpfs /run --perms 0755 --tmpfs /etc/privleap \
   --perms 0755 --tmpfs /usr/lib/privleap/conf.d \
+  "${local_conf_args[@]}" \
   env HELPER_SCRIPTS_REPO="${HELPER_SCRIPTS_REPO}" PRIVLEAP_REPO="${PRIVLEAP_REPO}" \
-  /usr/bin/bash "${inner}" 2>&1)" || output+=$'\n''bwrap-run-failed'
+  /usr/bin/bash "${inner}" 2>&1)" || bwrap_rc="$?"
+
+if [ "${bwrap_rc}" -eq 0 ]; then
+  ok "privleapd stayed up"
+else
+  notok "namespace run failed (exit code ${bwrap_rc}): ${output}"
+fi
 
 if grep --quiet --line-regexp --fixed-strings -- 'use_leaprun=yes' <<< "${output}"; then
   ok "use_leaprun='yes' against the real privleapd"

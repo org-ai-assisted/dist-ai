@@ -648,6 +648,9 @@ class TestNoPrivleapHandshakeTolerance(SystemcheckTestBase):
         for name in ('preparation.bsh', 'check_services.bsh', 'parse_cmd.bsh',
                      'log-checker'):
             paths.append(os.path.join(self.dir, name))
+        paths.append(os.path.normpath(os.path.join(
+            self.dir, '..', '..', '..', 'etc', 'systemcheck.d',
+            '30_default.conf')))
         for path in paths:
             text = read(path)
             for needle in ('get_client_initial_msg', 'Could not get message from client'):

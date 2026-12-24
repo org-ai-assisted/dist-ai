@@ -140,6 +140,23 @@ else
    fail "bound-out -> rc=${rc}, probes=${probe_calls} (want 0, 4)"
 fi
 
+## Slow, never-ready probes (an unresponsive privleapd) -> bounded by elapsed time,
+## not by the number of attempts: 2 s per probe reaches the 3 s bound on the 2nd.
+use_leaprun='no'
+probe_calls=0
+rc=0
+(
+   # shellcheck disable=SC2317  # called by the sourced subject
+   leaprun_useable_test() { probe_calls=$((probe_calls + 1)); use_leaprun='no'; sleep 2; }
+   privleap_socket_wait_max_ctr=3 try_wait_for_privleap_socket_ready
+   [ "${probe_calls}" -le 2 ]
+) || rc="$?"
+if [ "${rc}" = '0' ]; then
+   pass "slow probes -> bounded by elapsed time"
+else
+   fail "slow probes -> wait exceeded its time bound"
+fi
+
 ## Errexit contract: the standalone main() calls this under 'set -o errexit', so
 ## a never-ready run must RETURN (0), not abort on an internal command (an
 ## unguarded (( )) or a failing probe/sleep). errexit is IGNORED inside a
