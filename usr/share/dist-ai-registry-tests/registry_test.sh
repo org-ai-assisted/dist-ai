@@ -391,13 +391,34 @@ if [ "${#bin_vars[@]}" -eq 0 ]; then
    fail 'parsed zero *_BIN overrides out of the suite payloads -- the pattern changed and this check is now blind'
 fi
 
+## SELF-WIRED vars: a suite that ASSIGNS os.environ['X_BIN'] = <path> at MODULE LEVEL
+## (line-start => unconditional at import, before any .get reads it) forces the in-tree
+## binary regardless of the orchestrator wire(), so it cannot silent-skip and needs no
+## wire() case. Simple line-start match ONLY (CLAUDE.md: no control-flow parse) -- an
+## indented or conditional assignment does NOT count and still requires a wire() case.
+## Exercised live by check_svg_raster_test.py (self-wires IMAGE_OPTIMIZE_BIN at module
+## level); dropping this exclusion re-fails that suite in CI, which is the regression guard.
+self_wired=()
+mapfile -t self_wired < <(
+   grep --recursive --no-filename --only-matching --extended-regexp \
+      --include='*.py' \
+      "^os\.environ\[['\"][A-Z0-9_]+_BIN['\"]\][[:space:]]*=" -- "${repo}/usr/share" \
+   | grep --only-matching --extended-regexp '[A-Z0-9_]+_BIN' \
+   | sort --unique )
+
 for bin_var in "${bin_vars[@]}"; do
    checks=$(( checks + 1 ))
    ## Wired means SET by a wire_env element, not merely mentioned somewhere in
    ## the file (a comment or an unrelated string would false-PASS the old grep).
-   if ! has_label "${bin_var}" "${wired_env_vars[@]}"; then
-      fail "${bin_var}: read by a suite payload but wired by no wire() case -- the payload falls back to its hardcoded developer-box path, which never exists in CI, and silently skips every case that needs it"
+   if has_label "${bin_var}" "${wired_env_vars[@]}"; then
+      continue
    fi
+   ## ... or SELF-WIRED by the payload itself at module level (see self_wired above):
+   ## it forces the in-tree binary before any read, so it cannot silent-skip either.
+   if has_label "${bin_var}" "${self_wired[@]}"; then
+      continue
+   fi
+   fail "${bin_var}: read by a suite payload but wired by no wire() case -- the payload falls back to its hardcoded developer-box path, which never exists in CI, and silently skips every case that needs it"
 done
 
 ## ---- check for entrypoints that are registered nowhere --------------------
