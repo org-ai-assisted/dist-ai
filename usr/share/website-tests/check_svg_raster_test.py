@@ -296,12 +296,24 @@ def run() -> int:
         # code (except TimeoutExpired only) leaks the live group; the fix SIGKILLs it.
         kidir = root / "ki"
         kidir.mkdir()
-        probe = kidir / "pgid"
+        probe = kidir / "started"          # readiness marker so the interrupt fires once underway
+        sentinel = kidir / "subshell-ran"  # written by a backgrounded grandchild IF it survives
         stub_path = str(kidir / "hang-optimize")
+        # Model image-optimize's optipng command-substitution subshell with a BACKGROUNDED grandchild
+        # that writes a sentinel after a delay, then `wait`. If _run_optimize kills the whole session
+        # group on the interrupt, the grandchild dies before its delay and the sentinel never appears;
+        # if it kills only the direct child (the pre-fix `except TimeoutExpired`), the grandchild
+        # survives and writes it. Paths come via the ENVIRONMENT, never interpolated into the script
+        # text -- a TMPDIR with shell metacharacters would otherwise break or execute it. The sentinel
+        # lives OUTSIDE the rmtree'd workdir, and liveness is read from its filesystem effect, not a
+        # killpg(pgid, 0) probe (which a slow-reaped zombie under a container PID 1 reports as alive).
+        os.environ["SVG_RASTER_TEST_STARTED"] = str(probe)
+        os.environ["SVG_RASTER_TEST_SENTINEL"] = str(sentinel)
         _write_stub(kidir / "hang-optimize",
                     '#!/bin/bash\n'
-                    f'echo $$ > "{probe}"\n'
-                    'sleep 30\n')
+                    ': > "${SVG_RASTER_TEST_STARTED}"\n'
+                    '( sleep 2; : > "${SVG_RASTER_TEST_SENTINEL}" ) &\n'
+                    'wait\n')
         real_wait = subprocess.Popen.wait
         state = {"fired": False}
 
@@ -309,8 +321,8 @@ def run() -> int:
             # Fire only on the OPTIMIZER wait (not rsvg's), and only once.
             if not state["fired"] and getattr(self, "args", None) and self.args[0] == stub_path:
                 state["fired"] = True
-                for _ in range(300):  # let the stub record its pgid first (<= ~3s)
-                    if probe.exists() and probe.read_text().strip():
+                for _ in range(300):  # let the stub reach its start marker first (<= ~3s)
+                    if probe.exists():
                         break
                     time.sleep(0.01)
                 raise KeyboardInterrupt
@@ -326,15 +338,11 @@ def run() -> int:
                     got_ki = True
         finally:
             subprocess.Popen.wait = real_wait  # type: ignore[method-assign]  # restore the monkeypatched method
-        pgid = int(probe.read_text().strip())
-        time.sleep(0.3)
-        alive = True
-        try:
-            os.killpg(pgid, 0)
-        except ProcessLookupError:
-            alive = False
-        ck(got_ki and not alive and not (kidir / "out.png").exists(),
-           "optimizer group killed+reaped on KeyboardInterrupt mid-wait (not leaked)")
+            os.environ.pop("SVG_RASTER_TEST_STARTED", None)
+            os.environ.pop("SVG_RASTER_TEST_SENTINEL", None)
+        time.sleep(3)  # > the grandchild's 2s delay: a surviving (un-killed) subshell writes sentinel
+        ck(got_ki and not sentinel.exists() and not (kidir / "out.png").exists(),
+           "optimizer session group killed on KeyboardInterrupt mid-wait (subshell did not survive)")
 
         # --- main() exit-code contract ---
         ok_out = root / "cli_ok.png"

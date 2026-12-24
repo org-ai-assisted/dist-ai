@@ -148,9 +148,12 @@ def _run_optimize(optimize: str, tmp: Path) -> None:
     image-optimize spawns optipng in a command-substitution subshell; killing only the direct
     child lets that subshell survive and mv its output back onto a temp the caller is about to
     remove (orphaning it -- see _OPTIMIZE_TIMEOUT_S). start_new_session makes the child a
-    session/group leader (pgid == its pid), so killpg reaps the subshell too. A bare
-    `except TimeoutExpired` leaked the detached group on a KeyboardInterrupt (or any other
-    BaseException) mid-wait, so the handler catches BaseException and kill+reaps unconditionally.
+    session/group leader (pgid == its pid), so killpg reaps the subshell too. The handler catches
+    BaseException (not just TimeoutExpired) so a KeyboardInterrupt mid-wait cannot leak the detached
+    group. On a clean / nonzero EXIT the synchronous pinned image-optimize has no stray group member
+    (optipng runs in a command-substitution subshell it already waited for), so a post-exit killpg is
+    deliberately NOT added: the leader is reaped by then, so it would risk signalling a reused pid to
+    defend only a misbehaving background-forking optimizer (a same-principal, Layer-3 trust).
     Raises TimeoutExpired on expiry and CalledProcessError on a nonzero exit (both SubprocessError,
     which rasterize_svg maps to SvgRasterError). Fixed argv, our own freshly-written temp path;
     B603/B607 waived.
@@ -218,17 +221,23 @@ def rasterize_svg(src, dest, width: int = _DEFAULT_PX, height: int = _DEFAULT_PX
     # a BaseException (the `with` guarantees __exit__) -- leaving no orphan in dest's dir (for
     # site-generate, the site checkout). The dir is a 0700 mkdtemp we own, so the fixed .png
     # basename (image-optimize dispatches on extension; a helper-scripts-safe name with no ".." /
-    # leading "-") is symlink-plant-safe without an O_EXCL dance. os.replace out of a subdir of
-    # dest.parent is same-filesystem, so still atomic.
+    # leading "-") needs no O_EXCL dance. os.replace out of a subdir of dest.parent is
+    # same-filesystem, so still atomic. ignore_cleanup_errors: a cleanup failure must NOT turn a
+    # SUCCESSFUL os.replace (dest already written) into a contract-violating SvgRasterError.
+    # Layer 3 (threat-model): dest.parent is a SAME-PRINCIPAL dir (the caller's own checkout/path),
+    # like the source -- a symlink/rename race there needs an attacker who can already write
+    # dest.parent (a peer principal); out of scope, as the source-swap TOCTOU already is.
     try:
-        with tempfile.TemporaryDirectory(prefix="svg-raster-", dir=str(dest.parent)) as workdir:
+        with tempfile.TemporaryDirectory(prefix="svg-raster-", dir=str(dest.parent),
+                                         ignore_cleanup_errors=True) as workdir:
             tmp = Path(workdir) / "raster.png"
             tmp.write_bytes(png)
             _run_optimize(optimize, tmp)
-            # Public web asset: world-readable, never world-writable (the raw rsvg -o path produced
-            # 0644 too). Flat 0644, NOT a process-wide os.umask read-modify-write (racy under a
-            # thread pool; left at 0000 if interrupted mid-swap).
-            os.chmod(tmp, 0o644)
+            # Public web asset: intentionally world-readable (a server user such as www-data serves
+            # it), never world-writable. Flat 0644, NOT a process-wide os.umask read-modify-write
+            # (racy under a thread pool; left at 0000 if interrupted mid-swap). World-readable is the
+            # point here, so the general-library "respect a restrictive umask" concern does not apply.
+            os.chmod(tmp, 0o644)  # codeql[py/overly-permissive-file]: public asset, world-readable by design
             os.replace(tmp, dest)
     except (subprocess.SubprocessError, OSError) as exc:
         # SubprocessError (optimize failure / timeout) OR OSError (TemporaryDirectory create, write,
