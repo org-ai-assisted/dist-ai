@@ -78,8 +78,17 @@ printf '%s\n' '#!/bin/bash' \
   'printf "%s" "${cowbuilder_cache_dir-UNSET}" > "${DMBO_COW}"' \
   'printf "%s" "${flavors_list-UNSET}" > "${DMBO_FLAVORS}"' \
   'printf "%s\n" "$*" > "${DMBO_ARGV}"' \
+  'imgdir="${HOME}/derivative-binary${dist_build_slot:+/${dist_build_slot}}/recorder_amd64"' \
+  'mkdir -p -- "${imgdir}" && touch -- "${imgdir}/recorder.iso"' \
   'exit 0' > "${fakedir}/help-steps/dm-build-official"
 chmod +x -- "${fakedir}/help-steps/"*
+
+## main()'s post-build image listing globs "${HOME}/derivative-binary"; point HOME at a fake output
+## tree and have the recorder stub drop a flavor image at the EFFECTIVE-slot depth (the same
+## dist_build_slot main() exports to the build spine), so the Guard-2 backstop (rc=0 yet no flavor
+## image) stays satisfied for every run_main case regardless of slot, independent of the real home.
+## run_main_listing overrides HOME with its own tree per call.
+export HOME="${work}/home"
 
 ## Stub the host-poking commands main() runs in its cascade. No git repo/root needed.
 # shellcheck disable=SC2317  ## called by the sourced main()
@@ -231,9 +240,9 @@ rc=0; [ "${MAIN_RC}" -eq 0 ] || rc=1
 check '--build-slot rel --release-set -> accepted (not mutually exclusive)' "${rc}"
 rc=0; [ "$(cat -- "${DMBO_SLOT}")" = "rel" ] || rc=1
 check '--build-slot rel --release-set -> dist_build_slot=rel' "${rc}"
-## --release-set still drives: flavors_list UNSET (committed default flavor list applies).
-rc=0; [ "$(cat -- "${DMBO_FLAVORS}")" = "UNSET" ] || rc=1
-check '--build-slot rel --release-set -> release-set still applies (flavors_list UNSET)' "${rc}"
+## --release-set still drives: flavors_list = the explicit full release flavor list.
+rc=0; [ "$(cat -- "${DMBO_FLAVORS}")" = "kicksecure-lxqt kicksecure-cli whonix-gateway-lxqt whonix-workstation-lxqt whonix-gateway-cli whonix-workstation-cli" ] || rc=1
+check '--build-slot rel --release-set -> release-set still applies (explicit flavor list)' "${rc}"
 
 printf '%s\n' "" "$(basename -- "$0"): ${pass} pass, ${fail} fail"
 [ "${fail}" -eq 0 ] || exit 1

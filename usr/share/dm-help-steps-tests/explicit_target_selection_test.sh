@@ -1,0 +1,133 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## style-ok: R-003 -- 3-space indent matches the dm-help-steps-tests suite + help_steps_test_lib.bsh.
+
+## Regression for derivative-maker 'help-steps/dm-build-official-one' EXPLICIT flavor+target
+## selection -- the user-facing contract of the ISO-as-a-target rework:
+##   - flavor AND target are REQUIRED (repeatable '--flavor' / '--target'); with neither, the
+##     resolution is FAIL-CLOSED: a bare invocation dies (exit 1) with "No flavor selected", and
+##     a flavor without a target dies with "No target selected". No implicit default set.
+##   - 'iso' is an ORDINARY target, but ISO is flavor-gated (Kicksecure LXQt and the ci-tiny
+##     boot-test flavor only; never Whonix) and is SPLIT OUT of the VM-image './derivative-maker'
+##     call, routed to its own '--target iso' build/upload.
+##   - '--target qcow2' alone builds the VM image with NO ISO build and NO ISO upload (the win:
+##     an ISO is no longer forced onto every build).
+## Drives the REAL shipped script via its own '--show-steps' hook (TESTING_MODE=1 makes run_cmd
+## PRINT each dispatched command instead of running it), cwd = the checkout so './derivative-maker'
+## + './build-steps.d/*' resolve. No monkey-patching, no build, no root, no network. The Phase-3
+## per-flavor image builds are './derivative-maker ...' lines; the Phase-4 uploads are
+## 'dm-upload-images ...' lines (the prep phases emit './build-steps.d/*' lines, never either).
+## CANARY: a tool that reinstated an implicit flavor/target default would NOT die on a bare
+## invocation; a tool that mixed iso into the VM call, dropped the iso split, or forced an ISO
+## onto a VM-only build would emit the wrong per-flavor lines -- all FAIL here.
+
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+test_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=./help_steps_test_lib.bsh
+source "${test_dir}/help_steps_test_lib.bsh"
+
+subject="$(locate_help_step dm-build-official-one "${DM_BUILD_OFFICIAL_ONE:-}" "${test_dir}")" \
+   || exit 1
+
+work="$(mktemp --directory)"
+cleanup_handler() { safe-rm --recursive --force -- "${work}"; }
+trap cleanup_handler EXIT
+
+## drive ARGS... -> OUT=stdout (the printed step list), ERR=stderr (log/trace), RC=exit code of one
+## '--show-steps' run with the given --flavor/--target argv. cwd=the checkout so the build-step
+## globs + './derivative-maker' resolve. The script ends in exit, so '|| RC=$?' captures a fail-
+## closed die without aborting this errexit suite.
+OUT=""
+ERR=""
+RC=0
+drive() {
+   local outf="${work}/out" errf="${work}/err"
+   RC=0
+   ( cd -- "${dm_checkout}" && bash "${subject}" --show-steps "$@" ) >"${outf}" 2>"${errf}" || RC=$?
+   OUT="$(cat -- "${outf}")"
+   ERR="$(cat -- "${errf}")"
+}
+
+## the Phase-3 './derivative-maker' build lines (may be empty); quiet greps read this via a
+## here-string, never a pipe (R-161: a quiet grep must not consume a pipe).
+build_lines() { printf '%s\n' "${OUT}" | grep -- './derivative-maker' || true; }
+## a Phase-3 per-flavor image build line ('./derivative-maker ...') carrying --target T and flavor F?
+build_has() { local l; l="$(build_lines | grep -- "--target $1")" || true; grep --quiet -- "--flavor $2" <<< "${l}"; }
+## a Phase-4 upload line ('dm-upload-images ...') carrying --target T?
+upload_has_target() { local l; l="$(printf '%s\n' "${OUT}" | grep -- 'dm-upload-images')" || true; grep --quiet -- "--target $1" <<< "${l}"; }
+## count of Phase-3 per-flavor image build lines.
+build_line_count() { local n; n="$(printf '%s\n' "${OUT}" | grep -c -- './derivative-maker')" || true; printf '%s' "${n:-0}"; }
+
+## --- (c) --target iso alone: ISO-only, no VM './derivative-maker' line ------------------------
+drive --flavor kicksecure-lxqt --target iso
+if [ "${RC}" -eq 0 ] \
+   && [ "$(build_line_count)" = "1" ] \
+   && build_has iso kicksecure-lxqt \
+   && ! grep --quiet -- '--target qcow2' <<< "$(build_lines)" \
+   && ! upload_has_target qcow2; then
+   pass "iso-only: a single ISO build for kicksecure-lxqt, no VM build/upload line"
+else
+   fail "iso-only contract wrong; rc=${RC} builds=<<<$(printf '%s\n' "${OUT}" | grep -- './derivative-maker')>>>"
+fi
+
+## --- (b) --target qcow2 alone: the VM image builds, NO ISO build, NO ISO upload (the win) -----
+drive --flavor kicksecure-lxqt --target qcow2
+if [ "${RC}" -eq 0 ] \
+   && [ "$(build_line_count)" = "1" ] \
+   && build_has qcow2 kicksecure-lxqt \
+   && ! grep --quiet -- '--target iso' <<< "$(build_lines)" \
+   && ! upload_has_target iso; then
+   pass "qcow2-only: the VM image builds with NO ISO build and NO ISO upload (the win)"
+else
+   fail "qcow2-only forced an ISO or failed; rc=${RC} builds=<<<$(printf '%s\n' "${OUT}" | grep -- './derivative-maker')>>> uploads=<<<$(printf '%s\n' "${OUT}" | grep -- 'dm-upload-images')>>>"
+fi
+
+## --- (a) a full explicit set across an ISO + a non-ISO flavor: ISO is flavor-gated to LXQt -----
+## kicksecure-lxqt (ISO-capable) + whonix-gateway-cli (never ISO), both getting qcow2. The ISO
+## build must appear for kicksecure-lxqt ONLY; both flavors get the qcow2 VM build.
+drive --flavor kicksecure-lxqt --flavor whonix-gateway-cli --target iso --target qcow2
+if [ "${RC}" -eq 0 ] \
+   && build_has iso kicksecure-lxqt \
+   && ! build_has iso whonix-gateway-cli \
+   && build_has qcow2 kicksecure-lxqt \
+   && build_has qcow2 whonix-gateway-cli; then
+   pass "full set: ISO built for kicksecure-lxqt only (flavor-gated); qcow2 for both flavors"
+else
+   fail "ISO flavor-gating or VM fan-out wrong; rc=${RC} builds=<<<$(printf '%s\n' "${OUT}" | grep -- './derivative-maker')>>>"
+fi
+
+## --- (d) fail-closed: no --flavor dies "No flavor selected" -----------------------------------
+drive --target iso
+if [ "${RC}" -eq 1 ] && grep --quiet --fixed-strings -- 'No flavor selected' <<< "${ERR}" \
+   && ! grep --quiet -- './derivative-maker' <<< "${OUT}"; then
+   pass "no --flavor -> fail-closed (die 1, 'No flavor selected'), no build dispatched"
+else
+   fail "missing --flavor did not fail closed; rc=${RC} err=<<<$(printf '%s\n' "${ERR}" | tail -3)>>>"
+fi
+
+## --- (d) fail-closed: a flavor without a target dies "No target selected" ---------------------
+drive --flavor kicksecure-lxqt
+if [ "${RC}" -eq 1 ] && grep --quiet --fixed-strings -- 'No target selected' <<< "${ERR}" \
+   && ! grep --quiet -- './derivative-maker' <<< "${OUT}"; then
+   pass "--flavor without --target -> fail-closed (die 1, 'No target selected'), no build dispatched"
+else
+   fail "missing --target did not fail closed; rc=${RC} err=<<<$(printf '%s\n' "${ERR}" | tail -3)>>>"
+fi
+
+if [ "${test_failures}" -ne 0 ]; then
+   printf '%s\n' "FAILED: ${test_failures} assertion(s)." >&2
+   exit 1
+fi
+printf '%s\n' "OK: dm-build-official-one requires explicit flavor+target (fail-closed), splits the flavor-gated ISO out of the VM-image build, and forces no ISO onto a VM-only build."

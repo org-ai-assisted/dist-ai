@@ -87,11 +87,13 @@ run_main() {
    ( main --dir "${fakedir}" "$@" ) >/dev/null 2>&1 || MAIN_RC=$?
 }
 
-## --- default: no --dry-run forwarded -------------------------------------------------------
+## --- default: no --dry-run forwarded, no top-level --target (target set rides in the env) -------
 run_main
 argv="$(cat -- "${DMBO_ARGV}")"
-rc=0; has '--target iso' "${argv}" && ! has '--dry-run' "${argv}" || rc=1
-check 'default -> dm-build-official WITHOUT --dry-run (real image)' "${rc}"
+rc=0
+if has '--dry-run' "${argv}"; then rc=1; fi
+if has '--target' "${argv}"; then rc=1; fi
+check 'default -> dm-build-official WITHOUT --dry-run or top-level --target (real image)' "${rc}"
 
 ## --- build user: user_name preset to the EFFECTIVE user (not logname) --------------------------
 ## CANARY: without the export, dm falls back to the `logname` command (the ssh login user when

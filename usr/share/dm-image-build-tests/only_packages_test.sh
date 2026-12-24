@@ -15,9 +15,9 @@
 ##   - packages-only forwards NO image --target to dm-build-official (a leaked '--target iso'
 ##     would make dm's parse-cmd demand an image build).
 ##   - --build-slot composes with packages-only (dist_build_slot still exported).
-##   - --only-packages is mutually exclusive with --flavor / --target / --multi-target /
-##     --release-set / --smbios-reader: each combination errors (exit 2) and NEVER reaches the
-##     build spine (recorder stays empty).
+##   - --only-packages is mutually exclusive with --flavor / --target / --release-set /
+##     --smbios-reader: each combination errors (exit 2) and NEVER reaches the build spine
+##     (recorder stays empty).
 ##   - --only-packages with an empty value errors (exit 2).
 ## Drives the REAL main() (sourced define-only), with the build spine as a recorder stub that
 ## captures the EXPORTED env, in a fake checkout. No VM, no root, no git repo.
@@ -126,7 +126,7 @@ rc=0; [ "$(cat -- "${DMBO_ONLYPKG}")" = "tb-updater" ] && [ "$(cat -- "${DMBO_SL
 check "--only-packages + --build-slot -> packages-only AND dist_build_slot exported" "${rc}"
 
 ## --- mutual exclusion: each combo errors (exit 2) and NEVER reaches the build spine -----------
-for bad in "--flavor kicksecure-cli" "--target iso" "--multi-target virtualbox" "--release-set" "--smbios-reader true"; do
+for bad in "--flavor kicksecure-cli" "--target iso" "--release-set" "--smbios-reader true"; do
    # shellcheck disable=SC2086  ## intentional word-split of the test combo
    run_main --only-packages tb-updater ${bad}
    rc=0; [ "${MAIN_RC}" -eq 2 ] || rc=1

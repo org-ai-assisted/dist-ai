@@ -55,23 +55,25 @@ cleanup() {
 }
 trap cleanup EXIT
 
-## A fake derivative-maker checkout whose dm-build-official-one stub dry-plans like the
-## real official path -- but mirrors ONE real behaviour the e2e leak depends on: a
-## non-empty dist_build_multi_target_list (what an ambient DM_TARGET sets) re-plans the
-## build off ISO, dropping the '--target iso' line the e2e greps for. Present (not empty),
-## so iso_build_test.sh's e2e case RUNS against it.
+## A fake derivative-maker checkout whose dm-build-official-one stub dry-plans like the real
+## official path: it emits one per-flavor per-target build line, with 'iso' an ordinary member
+## of dist_build_multi_target_list. Under the explicit-target contract dm-iso-build ALWAYS
+## includes iso in the set, so the ISO leg (carrying '--repo true', -one's own default) is
+## always planned for kicksecure-lxqt; only --only-packages omits every image target. Present
+## (not empty) so iso_build_test.sh's e2e case RUNS against it.
 fake_checkout="$(mktemp --directory)"
 mkdir --parents -- "${fake_checkout}/help-steps"
 {
    printf '%s\n' '#!/bin/bash'
    # shellcheck disable=SC2016  ## literal stub body: expand in the stub, not here
-   printf '%s\n' 'if [ -n "${dist_build_multi_target_list:-}" ]; then'
-   # shellcheck disable=SC2016
-   printf '%s\n' '   printf "%s\n" "./derivative-maker --arch ${dist_build_target_arch:-amd64} --repo true --target ${dist_build_multi_target_list} --flavor ${flavors_list:-kicksecure-lxqt} --freshness frozen"'
-   printf '%s\n' 'else'
-   # shellcheck disable=SC2016
-   printf '%s\n' '   printf "%s\n" "./derivative-maker --arch ${dist_build_target_arch:-amd64} --repo true --target iso --flavor ${flavors_list:-kicksecure-lxqt} --freshness frozen"'
+   printf '%s\n' 'if [ -n "${dist_build_only_packages:-}" ]; then'
+   printf '%s\n' '   printf "%s\n" "dm-build-official-one: packages-only (no image target)"; exit 0'
    printf '%s\n' 'fi'
+   # shellcheck disable=SC2016  ## word-split over the target set is intentional in the stub
+   printf '%s\n' 'for dm_target in ${dist_build_multi_target_list:-iso}; do'
+   # shellcheck disable=SC2016
+   printf '%s\n' '   printf "%s\n" "./derivative-maker --arch ${dist_build_target_arch:-amd64} --repo true --target ${dm_target} --flavor ${flavors_list:-kicksecure-lxqt} --freshness frozen"'
+   printf '%s\n' 'done'
 } > "${fake_checkout}/help-steps/dm-build-official-one"
 chmod +x -- "${fake_checkout}/help-steps/dm-build-official-one"
 
@@ -101,8 +103,10 @@ else
 fi
 
 ## --- Case 3 (finding 2, e2e invocation): ambient DM_* cannot contaminate case 8 -------
-## DM_TARGET=qcow2 in the environment must not reach the e2e official-path invocation; if
-## it did, dm-iso-build would re-plan off ISO and the '--target iso' grep would false-fail.
+## DM_TARGET=qcow2 in the environment must not reach the e2e official-path invocation. Under
+## the explicit-target contract 'iso' is always a set member so an ambient DM_TARGET cannot
+## drop the ISO leg, but it still interpolates into dm-iso-build's status line and would add a
+## stray VM-target leg to the plan; iso_build_test.sh strips it so the plan stays iso-only.
 ## With the fake checkout present, case 8 RUNS and must still verify '--repo true' (exit 0).
 rc3=0
 out3="$(DM_TARGET=qcow2 DERIVATIVE_MAKER_DIR="${fake_checkout}" bash -- "${subject}" 2>&1)" || rc3="$?"

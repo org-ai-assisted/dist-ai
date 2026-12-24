@@ -35,25 +35,43 @@ source "${test_dir}/help_steps_test_lib.bsh"
 subject="$(locate_help_step dm-build-official-one "${DM_BUILD_OFFICIAL_ONE:-}" "${test_dir}")" \
    || exit 1
 
-## The whole flavors_list resolution: the 'if [ -n ... ]' through its closing 'fi'.
-## '${flavors_list:-}' here is a LITERAL in the sed regex matching the script text,
-## not a shell expansion.
+## The flavor resolution is two consecutive blocks: the selection ('if
+## [ "${#cli_flavors[@]}" -gt 0 ]' ... 'fi', which does the scalar split) and the
+## FAIL-CLOSED guard that follows ('if [ "${#flavors_list[@]}" -eq 0 ]' ... 'fi', which
+## dies on the RESOLVED empty array -- a whitespace-only value too). Extract BOTH so the
+## sourced block both splits a scalar and dies on no flavor. The '${...}' here are
+## LITERALS in the sed regexes matching the script text, not shell expansions.
 # shellcheck disable=SC2016
-block="$(sed -n '/^if \[ -n "${flavors_list:-}" \]; then$/,/^fi$/p' -- "${subject}")"
-if [ -z "${block}" ]; then
-   fail "could not extract the flavors_list resolution; the assertions below would prove nothing"
+resolution="$(sed -n '/^if \[ "${#cli_flavors\[@\]}" -gt 0 \]; then$/,/^fi$/p' -- "${subject}")"
+# shellcheck disable=SC2016
+guard="$(sed -n '/^if \[ "${#flavors_list\[@\]}" -eq 0 \]; then$/,/^fi$/p' -- "${subject}")"
+block="$(printf '%s\n' "${resolution}" "${guard}")"
+if [ -z "${resolution}" ] || [ -z "${guard}" ]; then
+   fail "could not extract the flavor resolution (${resolution:+have-resolution}${guard:+ have-guard}); the assertions below would prove nothing"
    printf '%s\n' "FAILED: extraction" >&2
    exit 1
 fi
+## Pin the fail-closed die structurally: the guard block must call 'die' on the empty
+## resolved array, or the unset case below would prove nothing.
+case "${guard}" in
+   *'die '*'No flavor selected'*)
+      true
+      ;;
+   *)
+      fail "the fail-closed guard no longer dies on an empty flavors_list"
+      printf '%s\n' "FAILED: guard" >&2
+      exit 1
+      ;;
+esac
 
 ## Guard against sed over-reading past the block's closing 'fi' (the '^fi$' end
 ## anchor only matches a column-0 'fi', so an indented one would extend the range
 ## to the next column-0 'fi' and pull in later code the driver would then source).
-## The 'flavor_built' helper is the construct immediately after the block, so its
+## 'build_upload_noninteractive' is the construct immediately after the block, so its
 ## presence means the extraction over-read.
 case "${block}" in
-   *flavor_built*)
-      fail "extraction over-read past the flavors_list block (indented 'fi'?); tighten the sed range"
+   *build_upload_noninteractive*)
+      fail "extraction over-read past the flavor block (indented 'fi'?); tighten the sed range"
       printf '%s\n' "FAILED: over-read" >&2
       exit 1
       ;;
@@ -84,6 +102,11 @@ printf '%s\n' "${block}" > "${work}/block.bash"
 cat > "${work}/driver.bash" <<'DRIVER'
 set -o nounset
 block="$1"
+## The block's first branch reads cli_flavors (the repeatable --flavor CLI path); this
+## driver exercises the ENV-var path, so keep it empty. 'die' is derivative-maker's
+## fatal-exit helper, which the no-flavor fallback now calls -- stub it to print + exit.
+cli_flavors=()
+die() { printf 'die %s: %s\n' "$1" "$2" >&2; exit "$1"; }
 if [ "$2" = "__UNSET__" ]; then
    unset flavors_list 2>/dev/null || true
 else
@@ -122,10 +145,17 @@ check_case 'single flavor stays one flavor' \
    1 'kicksecure-ci-tiny-do-not-use' \
    'kicksecure-ci-tiny-do-not-use'
 
-## CANARY: unset input must still fall back to the full default set, or a plain
-## build would build nothing.
-check_case 'unset falls back to the full default flavor set' \
-   6 'kicksecure-lxqt kicksecure-cli whonix-gateway-lxqt whonix-workstation-lxqt whonix-gateway-cli whonix-workstation-cli'
+## CANARY: with no --flavor and no flavors_list the resolution is FAIL-CLOSED -- it must
+## die (exit 1) with the "No flavor selected" message, NOT fall back to an implicit set. A
+## silent revert to a default flavor array would build a full release from a bare invocation;
+## this pins the explicit-selection contract.
+unset_rc=0
+unset_out="$(bash "${work}/driver.bash" "${work}/block.bash" '__UNSET__' < /dev/null 2>&1)" || unset_rc="$?"
+if [ "${unset_rc}" -eq 1 ] && grep --quiet --fixed-strings -- 'No flavor selected' <<< "${unset_out}"; then
+   pass "unset flavors_list is fail-closed (die 1, no implicit default set)"
+else
+   fail "unset flavors_list did not fail closed; rc=${unset_rc} out=<<<${unset_out}>>>"
+fi
 
 if [ "${test_failures}" -ne 0 ]; then
    printf '%s\n' "FAILED: ${test_failures} assertion(s)." >&2

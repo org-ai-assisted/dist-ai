@@ -14,7 +14,8 @@
 ##       * create-debian-packages (the actual package build) STILL runs
 ##       * per-flavor image assembly (Phase 3, dispatched via ./derivative-maker) is SKIPPED
 ##       * source release + upload (Phase 4, dm-prepare-release/dm-upload-images) is SKIPPED
-##   - dist_build_only_packages UNSET -> a normal build still dispatches create-raw-image (CANARY).
+##   - dist_build_only_packages UNSET (normal build, with an explicit target set) -> still
+##     dispatches create-raw-image + the image upload (CANARY).
 ##
 ## Drives the REAL shipped script via its OWN '--show-steps' test hook (TESTING_MODE=1 makes the
 ## script's run_cmd PRINT each dispatched command instead of running it) -- no monkey-patching, no
@@ -39,17 +40,20 @@ source "${test_dir}/help_steps_test_lib.bsh"
 subject="$(locate_help_step dm-build-official-one "${DM_BUILD_OFFICIAL_ONE:-}" "${test_dir}")" \
    || exit 1
 
-## drive ONLYPKG -> captures the printed step list into OUT. dist_build_multi_target_list is
-## exported SET-EMPTY (as `dm-image-build --only-packages` does): dm-build-official-one tests it
-## with +x, so set-empty yields an empty multi_target_args array (nounset-safe), not a crash.
+## drive ONLYPKG [MTL] -> captures the printed step list into OUT. The target set is passed via
+## dist_build_multi_target_list (MTL): the packages-only case exports it SET-EMPTY (as
+## `dm-image-build --only-packages` does -- only-packages WAIVES the target requirement, no die),
+## while a normal build must pass an EXPLICIT target set (the contract is fail-closed: an empty
+## set with no only-packages dies "No target selected"). dm-build-official-one tests the var with
+## +x, so set-empty yields an empty multi_target_args array (nounset-safe), not a crash.
 ## cwd = the checkout so the './build-steps.d/*_X' globs expand to real filenames.
 OUT=""
 drive() {
-   local onlypkg="$1"
+   local onlypkg="$1" mtl="${2:-}"
    ## flavors_list=kicksecure-lxqt (an ISO flavor) so the Phase 3 image build + the Phase 4
    ## image-upload loop WOULD fire if their packages_only gate were missing -- the gate must hold
    ## for any flavors_list, not only the 'source' pseudo-flavor dm-image-build --only-packages sets.
-   local -a envset=(dist_build_target_arch=amd64 dist_build_multi_target_list="" flavors_list=kicksecure-lxqt)
+   local -a envset=(dist_build_target_arch=amd64 dist_build_multi_target_list="${mtl}" flavors_list=kicksecure-lxqt)
    if [ -n "${onlypkg}" ]; then
       envset+=("dist_build_only_packages=${onlypkg}")
    fi
@@ -74,7 +78,10 @@ if [ "$(countin dm-prepare-release)" = "0" ]; then pass "packages-only -> source
 if [ "$(countin dm-upload-images)" = "0" ]; then pass "packages-only -> image upload loop (Phase 4) SKIPPED"; else fail "packages-only -> dm-upload-images dispatched on unbuilt images"; fi
 
 ## --- normal build (CANARY): create-raw-image AND the image upload ARE dispatched --------------
-drive ""
+## A normal build needs an EXPLICIT target set ('iso qcow2'): a bare empty set is now fail-closed
+## (dies "No target selected"), so the canary passes the release-like set that makes both
+## create-raw-image (Phase 2) and the qcow2 image upload (Phase 4) fire.
+drive "" "iso qcow2"
 if [ "$(countin create-raw-image)" != "0" ]; then pass "normal build -> create-raw-image dispatched (canary)"; else fail "normal build -> create-raw-image missing"; fi
 if [ "$(countin dm-upload-images)" != "0" ]; then pass "normal build -> image upload dispatched (canary)"; else fail "normal build -> dm-upload-images missing"; fi
 

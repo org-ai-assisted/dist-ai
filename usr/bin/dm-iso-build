@@ -124,13 +124,15 @@ unset dm_iso_build_arg
 
 cd -- "${dm_repo}"
 
-## dm-build-official-one consumes the flavor, arch and VM-target set from the
-## environment (NOT from --flavor/--arch/--target on its own argv). An empty
-## multi-target list == ISO-only; a non-iso DM_TARGET requests that VM image too.
-multi_target_list=""
+## dm-build-official-one consumes the flavor, arch and target set from the
+## environment (NOT from --flavor/--arch/--target on its own argv). 'iso' is an
+## ordinary member of the set; this builder always includes it (the ISO is
+## intrinsic here), and a non-iso DM_TARGET adds that VM image alongside.
+target_set=( iso )
 if [ "${target}" != "iso" ]; then
-   multi_target_list="${target}"
+   target_set+=( "${target}" )
 fi
+multi_target_list="${target_set[*]}"
 
 ## Reuse the prior build's work (far short of a ~1h cold build). Always safe: this wrapper
 ## only ever builds the frozen snapshot. DM_CLEAN=1 forces a from-scratch build: it drops

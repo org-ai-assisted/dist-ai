@@ -7,18 +7,18 @@
 
 ## style-ok: R-003  -- 3-space indent to match the sibling dm-image-build tests.
 
-## Regression for dm-image-build's two fail-loud guards against a SILENT base-only build (a
-## non-ISO flavor whose per-flavor VM image, and its package install, were never requested, so
-## the tool produced only the shared base image and still exited 0 -- a false success):
-##   Guard 1 (arg-time): '--target qcow2' / '--target virtualbox' / '--target ova' is REJECTED
-##     (exit 2) because --target is the ISO target only; VM images come from --multi-target.
-##   Guard 2 (post-build): rc=0 with only base-image*.raw (or no image) is turned into a nonzero
+## Regression for dm-image-build's fail-loud post-build guard against a SILENT base-only build (a
+## non-ISO flavor whose per-flavor VM image, and its package install, were never requested, so the
+## tool produced only the shared base image and still exited 0 -- a false success):
+##   Guard (post-build): rc=0 with only base-image*.raw (or no image) is turned into a nonzero
 ##     exit -- no flavor image means nothing shippable was built.
-##   Pass case: a flavor image present (.qcow2) exits 0 with no guard error.
+##   Pass case: a flavor image present (.qcow2.libvirt.xz) exits 0 with no guard error.
+## --target is now the ordinary repeatable target selector ('iso' an ordinary member), so a VM
+## format on --target (qcow2/virtualbox/ova/raw) is VALID -- there is no arg-time reject guard.
 ## Drives the REAL main() (sourced define-only) with HOME pointed at a fake output tree; the build
 ## spine + host pokes are stubbed. No VM, no root, no git repo.
-## CANARY: drop Guard 1 and the '--target qcow2' case stops exiting 2 (the stubbed spine lets it
-## reach a clean rc=0); drop Guard 2 and the base-only case exits 0 instead of nonzero.
+## CANARY: drop the guard and the base-only case exits 0 instead of nonzero (the stubbed spine lets
+## it reach a clean rc=0).
 
 set -o errexit
 set -o nounset
@@ -94,40 +94,26 @@ run_main() {
    OUT="$( unset dist_build_slot; HOME="${home}" main "$@" 2>&1 )" || RC=$?
 }
 
-## --- Guard 1: a VM format passed to --target is rejected at arg-parse (exit 2) ------------------
-## raw + utm are non-ISO image formats too (build base-only like qcow2); RED pre-fix: they fell
-## through the reject case and were accepted as an ISO target.
-for vmfmt in qcow2 virtualbox ova raw utm; do
-   IMAGES=()
-   run_main --dir "${fakedir}" --flavor whonix-workstation-lxqt --target "${vmfmt}"
-   rc=0; [ "${RC}" -eq 2 ] || rc=1
-   check "Guard 1: --target ${vmfmt} exits 2" "${rc}"
-   ## Match guard 1's unique error text, not a bare 'multi-target' (the build-info line prints
-   ## "multi-target=''" on the pre-guard path, which would pass spuriously -> a weak canary).
-   rc=0; has 'VM image format' "${OUT}" || rc=1
-   check "Guard 1: --target ${vmfmt} names it a VM image format" "${rc}"
-done
-
-## --- Guard 2: rc=0 with ONLY the shared base image is turned into a nonzero exit ----------------
+## --- Guard: rc=0 with ONLY the shared base image is turned into a nonzero exit -----------------
 IMAGES=(base-image.raw)
 run_main --dir "${fakedir}" --flavor whonix-workstation-lxqt
 rc=0; [ "${RC}" -ne 0 ] || rc=1
-check 'Guard 2: base-image-only result exits nonzero' "${rc}"
+check 'Guard: base-image-only result exits nonzero' "${rc}"
 rc=0; has 'no flavor image' "${OUT}" || rc=1
-check 'Guard 2: base-image-only prints the no-flavor-image error' "${rc}"
+check 'Guard: base-image-only prints the no-flavor-image error' "${rc}"
 
-## --- Guard 2: an empty output tree (rc=0, nothing built) also exits nonzero ---------------------
+## --- Guard: an empty output tree (rc=0, nothing built) also exits nonzero ----------------------
 IMAGES=()
 run_main --dir "${fakedir}" --flavor whonix-workstation-lxqt
 rc=0; [ "${RC}" -ne 0 ] || rc=1
-check 'Guard 2: empty-tree result exits nonzero' "${rc}"
+check 'Guard: empty-tree result exits nonzero' "${rc}"
 
 ## --- Pass case: a flavor image present -> exit 0, no guard error --------------------------------
 ## The fixture is the REAL KVM/libvirt artifact name (<flavor>.qcow2.libvirt.xz), NOT a bare .qcow2:
-## RED pre-fix the listing glob matched only *.qcow2, missed the real artifact, and Guard 2 fired a
-## false "no flavor image" on a valid --multi-target qcow2 build.
+## RED pre-fix the listing glob matched only *.qcow2, missed the real artifact, and the guard fired a
+## false "no flavor image" on a valid --target qcow2 build.
 IMAGES=(Whonix-Workstation.qcow2.libvirt.xz base-image.raw)
-run_main --dir "${fakedir}" --flavor whonix-workstation-lxqt --multi-target qcow2
+run_main --dir "${fakedir}" --flavor whonix-workstation-lxqt --target qcow2
 rc=0; [ "${RC}" -eq 0 ] || rc=1
 check 'Pass: a flavor .qcow2.libvirt.xz present exits 0' "${rc}"
 rc=0; if has 'no flavor image' "${OUT}"; then rc=1; fi

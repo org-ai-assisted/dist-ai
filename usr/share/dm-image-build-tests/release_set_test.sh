@@ -8,25 +8,24 @@
 ## Regression for dm-image-build's `--release-set`: build the WHOLE idiomatic release set in ONE
 ## invocation (packages built ONCE by dm-build-official-one Phase 2, every flavor/target assembled
 ## from it in Phase 3), instead of looping dm-image-build per flavor (each separate invocation
-## re-runs the full package build + reprepro republish). The mode hands the flavor/target matrix
-## to dm-build-official-one's committed default, so dm-image-build must:
-##   - NOT export a single-flavor flavors_list -> UNSET it, so the default flavor list drives AND
-##     an inherited flavors_list from the caller cannot survive;
-##   - NOT export dist_build_multi_target_list -> UNSET it (never export-empty): dm-build-official-one
-##     tests it with `+x`, so an empty string SUPPRESSES all VM targets (ISO-only), while UNSET
-##     falls back to the per-arch default (virtualbox+qcow2 on amd64). An inherited empty value must
-##     likewise be cleared;
-##   - NOT forward a top-level --target (dm-build-official-one supplies each step's own --target;
-##     a leaked --target iso would make every per-flavor VM build ALSO build an ISO);
-##   - reject combining --release-set with --flavor/--target/--multi-target (contradictory: the
-##     release set owns the whole matrix) with a "mutually exclusive" error, exit 2.
+## re-runs the full package build + reprepro republish). dm-build-official-one requires EXPLICIT
+## flavor + target selection (no implicit default), so dm-image-build OWNS the release matrix and
+## must:
+##   - EXPORT the full explicit flavor list (all six release flavors), clobbering any inherited
+##     flavors_list;
+##   - EXPORT the explicit arch-appropriate target set with 'iso' an ordinary member
+##     ("iso virtualbox qcow2" on amd64), clobbering any inherited dist_build_multi_target_list;
+##   - NOT forward a top-level --target (dm-build-official-one supplies each step's own --target
+##     from the exported set; a leaked --target iso would make every per-flavor VM build ALSO build
+##     an ISO);
+##   - reject combining --release-set with --flavor/--target (contradictory: the release set owns
+##     the whole matrix) with a "mutually exclusive" error, exit 2.
 ## Drives the REAL main() (sourced define-only), build spine as recorder stubs capturing the
-## EXPORTED flavors_list / dist_build_multi_target_list (UNSET vs empty distinguished) + argv, in a
-## fake checkout. No VM, no root, no git repo.
+## EXPORTED flavors_list / dist_build_multi_target_list + argv, in a fake checkout. No VM, no root,
+## no git repo.
 ## CANARY: a dm-image-build without --release-set treats it as an unknown argument (exit 2, message
-## "unknown argument") and never reaches the recorder, so the UNSET/forwarding assertions and the
-## "mutually exclusive" rejection assertions below do not hold -- the suite catches a tool that lost
-## the mode.
+## "unknown argument") and never reaches the recorder, so the assertions below do not hold -- the
+## suite catches a tool that lost the mode.
 
 set -o errexit
 set -o nounset
@@ -72,6 +71,15 @@ printf '%s\n' '#!/bin/bash' \
   'printf "%s\n" "$*" > "${DMBO_ARGV}"' \
   'exit 0' > "${fakedir}/help-steps/dm-build-official"
 chmod +x -- "${fakedir}/help-steps/"*
+
+## main()'s post-build image listing globs "${HOME}/derivative-binary"; point HOME at a fake output
+## tree holding one flavor image so the Guard-2 backstop (rc=0 yet no flavor image) stays satisfied
+## deterministically, independent of the real home. Without this the happy-path rc assertions would
+## silently depend on a primed host.
+fakehome="${work}/home"
+mkdir -p -- "${fakehome}/derivative-binary/kicksecure-lxqt_amd64"
+touch -- "${fakehome}/derivative-binary/kicksecure-lxqt_amd64/Kicksecure.iso"
+export HOME="${fakehome}"
 
 ## Stub the host-poking commands main() runs in its cascade. No git repo/root needed.
 # shellcheck disable=SC2317  ## called by the sourced main()
@@ -123,24 +131,26 @@ run_main_env() {
   MAIN_ERR="$(cat -- "${errfile}")"
 }
 
-## --- sanity: a single-flavor default still exports flavors_list + forwards --target iso ----------
+## --- sanity: a single-flavor default exports flavors_list + the 'iso' target set ----------------
 ## (guards against the release-set branch leaking into the default path.)
 run_main
 rc=0; [ "${MAIN_RC}" -eq 0 ] && [ "$(cat -- "${DMBO_FLAVORS}")" = "kicksecure-lxqt" ] || rc=1
 check 'default (no --release-set) -> flavors_list exported single-flavor' "${rc}"
-rc=0; has '--target iso' "$(cat -- "${DMBO_ARGV}")" || rc=1
-check 'default -> top-level --target iso still forwarded' "${rc}"
+rc=0; [ "$(cat -- "${DMBO_MULTI}")" = "iso" ] || rc=1
+check 'default -> dist_build_multi_target_list exported "iso" (default single-image target)' "${rc}"
+rc=0; if has '--target' "$(cat -- "${DMBO_ARGV}")"; then rc=1; fi
+check 'default -> no top-level --target forwarded (target set rides in the env)' "${rc}"
 
-## --- --release-set: flavors_list UNSET (dm-build-official-one default flavor list drives) ---------
+## --- --release-set: EXPLICIT full flavor list + arch target set exported --------------------------
+release_flavors="kicksecure-lxqt kicksecure-cli whonix-gateway-lxqt whonix-workstation-lxqt whonix-gateway-cli whonix-workstation-cli"
 run_main --release-set
 rc=0; [ "${MAIN_RC}" -eq 0 ] || rc=1
 check '--release-set -> build spine reached (happy path)' "${rc}"
-rc=0; [ "$(cat -- "${DMBO_FLAVORS}")" = "UNSET" ] || rc=1
-check '--release-set -> flavors_list UNSET (committed default flavor list drives)' "${rc}"
-## dist_build_multi_target_list UNSET (NOT empty): empty would suppress all VM targets (+x test in
-## dm-build-official-one); UNSET falls back to the per-arch default virtualbox+qcow2.
-rc=0; [ "$(cat -- "${DMBO_MULTI}")" = "UNSET" ] || rc=1
-check '--release-set -> dist_build_multi_target_list UNSET (per-arch default VM targets apply)' "${rc}"
+rc=0; [ "$(cat -- "${DMBO_FLAVORS}")" = "${release_flavors}" ] || rc=1
+check '--release-set -> flavors_list = explicit full release flavor list' "${rc}"
+## Explicit arch-appropriate target set, 'iso' an ordinary member (dpkg stub -> amd64).
+rc=0; [ "$(cat -- "${DMBO_MULTI}")" = "iso virtualbox qcow2" ] || rc=1
+check '--release-set -> dist_build_multi_target_list = "iso virtualbox qcow2" (amd64)' "${rc}"
 ## No top-level --target leaked (would make every per-flavor VM build also build an ISO).
 rc=0; if has '--target' "$(cat -- "${DMBO_ARGV}")"; then rc=1; fi
 check '--release-set -> no top-level --target forwarded' "${rc}"
@@ -148,20 +158,20 @@ check '--release-set -> no top-level --target forwarded' "${rc}"
 rc=0; has '--freshness' "$(cat -- "${DMBO_ARGV}")" && has '--freedom' "$(cat -- "${DMBO_ARGV}")" || rc=1
 check '--release-set -> --freshness/--freedom still forwarded' "${rc}"
 
-## --- inherited flavors_list must NOT survive --release-set ----------------------------------------
+## --- inherited flavors_list must NOT survive --release-set (explicit export clobbers it) ----------
 run_main_env flavors_list=kicksecure-cli -- --release-set
-rc=0; [ "$(cat -- "${DMBO_FLAVORS}")" = "UNSET" ] || rc=1
-check 'inherited flavors_list=kicksecure-cli + --release-set -> clobbered UNSET' "${rc}"
+rc=0; [ "$(cat -- "${DMBO_FLAVORS}")" = "${release_flavors}" ] || rc=1
+check 'inherited flavors_list=kicksecure-cli + --release-set -> clobbered to full release list' "${rc}"
 
-## --- inherited EMPTY dist_build_multi_target_list must NOT survive (would be ISO-only) -------------
-run_main_env dist_build_multi_target_list= -- --release-set
-rc=0; [ "$(cat -- "${DMBO_MULTI}")" = "UNSET" ] || rc=1
-check 'inherited empty dist_build_multi_target_list + --release-set -> cleared to UNSET' "${rc}"
+## --- inherited dist_build_multi_target_list must NOT survive (explicit export clobbers it) ---------
+run_main_env dist_build_multi_target_list=qcow2 -- --release-set
+rc=0; [ "$(cat -- "${DMBO_MULTI}")" = "iso virtualbox qcow2" ] || rc=1
+check 'inherited dist_build_multi_target_list=qcow2 + --release-set -> clobbered to full set' "${rc}"
 
 ## --- --release-set is mutually exclusive with the per-image selectors -----------------------------
 ## Assert the "mutually exclusive" message (not just exit 2): a tool missing the mode also exits 2,
 ## but with "unknown argument" -- the message is what proves the guard fired.
-for conflict in "--flavor kicksecure-cli" "--target iso" "--multi-target virtualbox"; do
+for conflict in "--flavor kicksecure-cli" "--target iso"; do
   # shellcheck disable=SC2086  ## intentional word-split of the conflict arg pair
   run_main --release-set ${conflict}
   rc=0

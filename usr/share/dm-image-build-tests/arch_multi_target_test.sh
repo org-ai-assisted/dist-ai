@@ -5,13 +5,13 @@
 
 ## AI-Assisted
 
-## Regression for dm-image-build's `--arch`, `--multi-target` and `--smbios-reader` passthrough:
-##   - default (no flags) -> dist_build_target_arch=<native>, dist_build_multi_target_list='',
-##     dist_build_smbios_reader=false (byte-identical env to the pre-flag behavior)
+## Regression for dm-image-build's `--arch`, `--target` and `--smbios-reader` passthrough:
+##   - default (no flags) -> dist_build_target_arch=<native>, dist_build_multi_target_list='iso'
+##     (single-image default), NO top-level --target forwarded, dist_build_smbios_reader=false
 ##   - --arch arm64           -> dist_build_target_arch=arm64 (CROSS-build on an amd64 host)
-##   - --multi-target virtualbox -> dist_build_multi_target_list='virtualbox' (forces the OVA even
-##     where the per-arch default omits it, e.g. arm64 in dm-build-official-one)
-##   - --multi-target 'virtualbox qcow2' -> the full set preserved verbatim
+##   - --target virtualbox    -> dist_build_multi_target_list='virtualbox' (the chosen single target
+##     replaces the default 'iso')
+##   - --target virtualbox --target qcow2 -> repeatable; the set accumulates to 'virtualbox qcow2'
 ##   - --arch bogus does NOT crash the parser (dm/parse-cmd validates the arch itself)
 ##   - --smbios-reader true -> '--smbios-reader true' forwarded to dm-build-official AND
 ##     dist_build_unlock_dangerous_options=true exported, i.e. routed through the build's
@@ -24,9 +24,9 @@
 ##     build spine
 ## Drives the REAL main() (sourced define-only), with the build spine as a recorder stub that
 ## captures the EXPORTED env (not just argv), in a fake checkout. No VM, no root, no git repo.
-## CANARY: pre-change dm-image-build has none of these flags, so `--arch arm64` / `--multi-target X`
-## / `--smbios-reader true` error as unknown arguments (exit 2) and never reach the recorder -> the
-## arm64 / virtualbox / smbios assertions FAIL on the old code.
+## CANARY: a flag dm-image-build does not recognize errors as an unknown argument (exit 2) and
+## never reaches the recorder, so the arch / target-set / smbios assertions below would FAIL -- the
+## suite catches a tool that lost a flag or stopped reaching the build spine.
 
 set -o errexit
 set -o nounset
@@ -75,6 +75,15 @@ printf '%s\n' '#!/bin/bash' \
    'printf "%s\n" "$*" > "${DMBO_ARGV}"' \
    'exit 0' > "${fakedir}/help-steps/dm-build-official"
 chmod +x -- "${fakedir}/help-steps/"*
+
+## main()'s post-build image listing globs "${HOME}/derivative-binary"; point HOME at a fake output
+## tree holding one flavor image so the Guard-2 backstop (rc=0 yet no flavor image) stays satisfied
+## deterministically, independent of the real home. Without this the MAIN_RC==0 assertions would
+## silently depend on a primed host.
+fakehome="${work}/home"
+mkdir -p -- "${fakehome}/derivative-binary/kicksecure-lxqt_amd64"
+touch -- "${fakehome}/derivative-binary/kicksecure-lxqt_amd64/Kicksecure.iso"
+export HOME="${fakehome}"
 
 ## Stub the host-poking commands main() runs in its cascade. dpkg --print-architecture returns a
 ## fixed native arch so the default-arch assertion is deterministic.
@@ -126,15 +135,15 @@ run_main_env() {
    ( export "${env_assign[@]}"; main --dir "${fakedir}" "$@" ) >/dev/null 2>&1 || MAIN_RC=$?
 }
 
-## --- default: native arch, empty multi-target (byte-identical to pre-flag behavior) -----------
+## --- default: native arch, single-image 'iso' target set, no top-level --target -----------------
 run_main
 rc=0; [ "$(cat -- "${DMBO_ARCH}")" = "amd64" ] || rc=1
 check 'default -> dist_build_target_arch=<native> (amd64 stub)' "${rc}"
-rc=0; [ "$(cat -- "${DMBO_MULTI}")" = "" ] || rc=1
-check 'default -> dist_build_multi_target_list empty (per-arch default)' "${rc}"
-## Default still forwards the top-level --target iso (byte-identical to pre-flag behavior).
-rc=0; has '--target iso' "$(cat -- "${DMBO_ARGV}")" || rc=1
-check 'default -> top-level --target iso still forwarded' "${rc}"
+rc=0; [ "$(cat -- "${DMBO_MULTI}")" = "iso" ] || rc=1
+check 'default -> dist_build_multi_target_list=iso (single-image default)' "${rc}"
+## Default forwards NO top-level --target; the target set rides in dist_build_multi_target_list.
+rc=0; if has '--target' "$(cat -- "${DMBO_ARGV}")"; then rc=1; fi
+check 'default -> no top-level --target forwarded (target set rides in the env)' "${rc}"
 ## Default MUST NOT enable the reader: no --smbios-reader arg, no dangerous-option unlock.
 rc=0; if has '--smbios-reader' "$(cat -- "${DMBO_ARGV}")"; then rc=1; fi
 check 'default -> no --smbios-reader forwarded (reader off by default)' "${rc}"
@@ -149,24 +158,24 @@ run_main --arch arm64
 rc=0; [ "$(cat -- "${DMBO_ARCH}")" = "arm64" ] || rc=1
 check '--arch arm64 -> dist_build_target_arch=arm64' "${rc}"
 
-## --- --multi-target virtualbox: forces the OVA target ----------------------------------------
-run_main --multi-target virtualbox
+## --- --target virtualbox: the chosen single target replaces the default 'iso' -------------------
+run_main --target virtualbox
 rc=0; [ "$(cat -- "${DMBO_MULTI}")" = "virtualbox" ] || rc=1
-check '--multi-target virtualbox -> dist_build_multi_target_list=virtualbox' "${rc}"
-## MUST NOT leak a top-level --target iso into "$@": dm-build-official-one appends "$@" to the
-## per-flavor VM build, so a leaked --target iso would make the OVA build ALSO build an ISO.
-rc=0; if has '--target iso' "$(cat -- "${DMBO_ARGV}")"; then rc=1; fi
-check '--multi-target build does NOT forward a top-level --target iso' "${rc}"
+check '--target virtualbox -> dist_build_multi_target_list=virtualbox' "${rc}"
+## MUST NOT leak a top-level --target into "$@": dm-build-official-one appends "$@" to the per-flavor
+## VM build, so a leaked --target iso would make the OVA build ALSO build an ISO.
+rc=0; if has '--target' "$(cat -- "${DMBO_ARGV}")"; then rc=1; fi
+check '--target build does NOT forward a top-level --target' "${rc}"
 
-## --- the arm64 VirtualBox OVA case: both flags together ---------------------------------------
-run_main --flavor kicksecure-cli --arch arm64 --multi-target virtualbox
+## --- the arm64 VirtualBox OVA case: arch + target together ------------------------------------
+run_main --flavor kicksecure-cli --arch arm64 --target virtualbox
 rc=0; [ "$(cat -- "${DMBO_ARCH}")" = "arm64" ] && [ "$(cat -- "${DMBO_MULTI}")" = "virtualbox" ] || rc=1
 check 'arm64 + virtualbox together -> both env vars set' "${rc}"
 
-## --- a multi-value set is preserved verbatim -------------------------------------------------
-run_main --multi-target 'virtualbox qcow2'
+## --- a repeatable --target accumulates into a multi-value set --------------------------------
+run_main --target virtualbox --target qcow2
 rc=0; [ "$(cat -- "${DMBO_MULTI}")" = "virtualbox qcow2" ] || rc=1
-check "--multi-target 'virtualbox qcow2' -> full set preserved" "${rc}"
+check '--target virtualbox --target qcow2 -> set accumulates to "virtualbox qcow2"' "${rc}"
 
 ## --- arch validation is dm/parse-cmd's job, not this wrapper's: any arch string is forwarded,
 ## the build does not crash early (parse-cmd rejects an invalid arch downstream) ----------------
@@ -196,7 +205,7 @@ rc=0; [ "${MAIN_RC}" -eq 2 ] && [ "$(cat -- "${DMBO_ARGV}")" = "" ] || rc=1
 check '--smbios-reader <non-boolean> -> exit 2, build spine not reached' "${rc}"
 
 ## --- the arm64 VirtualBox boot-test case: arch + multi-target + smbios-reader together ---------
-run_main --flavor kicksecure-cli --arch arm64 --multi-target virtualbox --smbios-reader true
+run_main --flavor kicksecure-cli --arch arm64 --target virtualbox --smbios-reader true
 rc=0; [ "$(cat -- "${DMBO_ARCH}")" = "arm64" ] \
    && [ "$(cat -- "${DMBO_MULTI}")" = "virtualbox" ] \
    && has '--smbios-reader true' "$(cat -- "${DMBO_ARGV}")" \

@@ -40,19 +40,18 @@ export LC_ALL=C
 me="${0##*/}"
 
 flavor="kicksecure-lxqt"
-target="iso"
 ## Empty = the build host's native architecture (dpkg --print-architecture),
 ## resolved in main(). '--arch arm64' CROSS-builds (e.g. an arm64 image on an
 ## amd64 host). A non-native arch is a REAL cross-build here: CI=true forces
 ## cross-builds to --dry-run in help-steps/parse-cmd (except flavor
 ## kicksecure-cli), but this entry point runs non-CI.
 arch=""
-## VM-image target set (dist_build_multi_target_list), space-separated, e.g.
-## 'virtualbox' or 'virtualbox qcow2'. Empty (default) = the per-arch default in
-## help-steps/dm-build-official-one. AUTHORITATIVE for every step, so
-## '--multi-target virtualbox' builds the OVA even where the arch default omits
-## it (arm64 VirtualBox is otherwise disabled in dm-build-official-one).
-multi_target=""
+## Explicit target set (exported as dist_build_multi_target_list), from the
+## REPEATABLE '--target'. 'iso' is an ordinary member alongside the VM formats;
+## the set is AUTHORITATIVE for every step in help-steps/dm-build-official-one.
+## Defaulted to 'iso' below for a plain single-image build (default flavor
+## kicksecure-lxqt is iso-capable).
+targets=()
 freshness="current"
 ## amd64 ISO builds REQUIRE an explicit firmware choice (help-steps/parse-cmd: no default).
 ## false = include non-free firmware -> broadly bootable (real HW + VBox), the right default for
@@ -88,16 +87,15 @@ check_only="false"
 ## is assembled from that single package build (Phase 3). This is the EFFICIENT path: looping
 ## dm-image-build once per flavor re-runs the full package build + reprepro republish on each
 ## invocation (~N x the package wall-time). The set is dm-build-official-one's committed default
-## (all flavors, ISO for kicksecure-lxqt only, the per-arch default VM targets virtualbox+qcow2
-## on amd64) -- this tool adds no second copy of that matrix. Mutually exclusive with
-## --flavor/--target/--multi-target (the release set owns the whole per-image matrix); --arch,
+## (all flavors, ISO for the iso-capable flavors, the per-arch VM targets virtualbox+qcow2
+## on amd64) -- dm-image-build owns this matrix (the orchestrator has no implicit default).
+## Mutually exclusive with --flavor/--target (the release set owns the whole per-image matrix); --arch,
 ## --freshness, --freedom, --ref, --dry-run, --smbios-reader, --dir, --check-only still apply.
 release_set="false"
 ## The per-image selectors all have non-empty defaults, so rejecting their combination with
 ## --release-set needs their EXPLICIT presence tracked (set in each arm below).
 flavor_explicit="false"
 target_explicit="false"
-multi_target_explicit="false"
 ## --build-slot: opt-in COMPLETE per-slot isolation boundary (output + apt + pbuilder.conf +
 ## cowbuilder + signing GPG home). Orthogonal to the per-image selectors -- it composes with
 ## both the single-flavor default AND --release-set, so NOT in the mutual-exclusion group.
@@ -109,22 +107,24 @@ build_slot=""
 ## (dist_build_only_packages set -> dm-build-official-one short-circuits create-raw-image + Phase 3).
 ## Reuses the SAME sign+tag spine, so the AI's unsigned commits pass git_sanity_test on a fresh
 ## per-session build account. Empty = normal image build. Mutually exclusive with the image
-## selectors (--flavor/--target/--multi-target/--release-set/--smbios-reader); composes with --build-slot.
+## selectors (--flavor/--target/--release-set/--smbios-reader); composes with --build-slot.
 only_packages=""
 
 usage() {
-   printf '%s\n' "usage: ${me} [--flavor F] [--target T] [--arch A] [--multi-target LIST] [--release-set] [--only-packages 'P...'] [--build-slot NAME] [--freshness frozen|current] [--freedom true|false] [--smbios-reader true|false] [--dry-run true|false] [--dir DIR] [--ref COMMITISH] [--allow-stale] [--check-only]
+   printf '%s\n' "usage: ${me} [--flavor F] [--target T]... [--arch A] [--release-set] [--only-packages 'P...'] [--build-slot NAME] [--freshness frozen|current] [--freedom true|false] [--smbios-reader true|false] [--dry-run true|false] [--dir DIR] [--ref COMMITISH] [--allow-stale] [--check-only]
 
 Build a derivative-maker image on the OVH host, NO docker, from DIR (default
 \${HOME}/derivative-maker). Defaults: --flavor kicksecure-lxqt --target iso
---arch <native> --multi-target <arch default> --freshness current --freedom false
---smbios-reader false --dry-run false. --arch arm64 cross-builds on an amd64 host.
---multi-target sets the VM-image target set (space-separated, e.g. 'virtualbox'); it
-overrides the per-arch default, so '--multi-target virtualbox' forces the OVA even for
-arm64. --release-set builds the WHOLE idiomatic release set (all flavors, ISO for
-kicksecure-lxqt only, the per-arch default VM targets) in ONE invocation with the derivative
-packages built ONCE -- use it instead of looping this tool per flavor (each loop re-runs the
-full package build + reprepro republish); mutually exclusive with --flavor/--target/--multi-target.
+--arch <native> --freshness current --freedom false --smbios-reader false
+--dry-run false. --arch arm64 cross-builds on an amd64 host. --target is
+REPEATABLE and sets the explicit target set ('iso' is an ordinary member, e.g.
+'--target iso --target qcow2', or '--target qcow2' for a VM-only build); 'iso'
+builds only for the iso-capable flavors (kicksecure-lxqt / kicksecure-ci-tiny-do-not-use).
+Omitting 'iso' from the set builds no ISO. --release-set builds the WHOLE idiomatic
+release set (all flavors, ISO for the iso-capable flavors, the per-arch VM targets)
+in ONE invocation with the derivative packages built ONCE -- use it instead of looping
+this tool per flavor (each loop re-runs the full package build + reprepro republish);
+mutually exclusive with --flavor/--target.
 --build-slot NAME isolates this build under NAME: the package output
 (\${HOME}/derivative-binary/NAME), the local apt repo (/srv/derivative-maker/NAME), pbuilder.conf
 and the cowbuilder cache are all slot-qualified, so concurrent SAME-USER builds (e.g. the legs of
@@ -134,7 +134,7 @@ layout that dm-release-run + the result harness read. NAME: [A-Za-z0-9_-], no le
 slot-local apt repo and NO image (fast iteration): it runs the package-build prerequisites
 + sign+tag, skips the raw base and every per-flavor image, and is minutes not ~1h. The
 built .deb(s) land under /srv/derivative-maker/<slot>/aptrepo_local/kicksecure/pool.
-Mutually exclusive with --flavor/--target/--multi-target/--release-set/--smbios-reader;
+Mutually exclusive with --flavor/--target/--release-set/--smbios-reader;
 composes with --build-slot (use --build-slot dmb-<session> on a per-session build account).
 --smbios-reader true bakes in the GRUB SMBIOS kernel-cmdline reader (REQUIRED for
 the dm-smbios-reader boot-test harness; keep false for any production/shipping image).
@@ -300,31 +300,16 @@ main() {
             ;;
          --target)
             require_value "$1" "$#"
-            ## --target is the ISO target only; a VM image format belongs to --multi-target.
-            ## A bare '--target qcow2' silently builds only the shared base image (no flavor
-            ## packages installed), so reject it loudly and point at the right flag.
-            case "$2" in
-               qcow2 | virtualbox | ova | raw | utm)
-                  printf '%s\n' \
-                     "${me}: ERROR: '--target $2' is wrong: --target is the ISO target only, '$2' is a VM image format." \
-                     "${me}:   Build a VM image with --multi-target (e.g. --multi-target qcow2 or --multi-target virtualbox)." \
-                     "${me}:   A bare '--target $2' silently builds only the shared base image (no flavor packages)." >&2
-                  exit 2
-                  ;;
-            esac
-            target="$2"
+            ## Repeatable: accumulate an explicit target set. 'iso' is an ordinary
+            ## member alongside the VM formats (qcow2, virtualbox, ...); the set is
+            ## exported verbatim as dist_build_multi_target_list.
+            targets+=( "$2" )
             target_explicit="true"
             shift 2
             ;;
          --arch)
             require_value "$1" "$#"
             arch="$2"
-            shift 2
-            ;;
-         --multi-target)
-            require_value "$1" "$#"
-            multi_target="$2"
-            multi_target_explicit="true"
             shift 2
             ;;
          --release-set)
@@ -436,8 +421,8 @@ main() {
    ## --release-set owns the whole per-image matrix (flavors + targets), so combining it with a
    ## per-image selector is contradictory -- reject it loudly rather than silently letting one win.
    if [ "${release_set}" = "true" ] \
-      && { [ "${flavor_explicit}" = "true" ] || [ "${target_explicit}" = "true" ] || [ "${multi_target_explicit}" = "true" ]; }; then
-      printf '%s\n' "${me}: ERROR: --release-set is mutually exclusive with --flavor/--target/--multi-target (it builds the whole idiomatic set)" >&2
+      && { [ "${flavor_explicit}" = "true" ] || [ "${target_explicit}" = "true" ]; }; then
+      printf '%s\n' "${me}: ERROR: --release-set is mutually exclusive with --flavor/--target (it builds the whole idiomatic set)" >&2
       exit 2
    fi
 
@@ -445,9 +430,15 @@ main() {
    ## selector or the release set; reject the combination loudly. --smbios-reader bakes a reader
    ## INTO an image, so it is meaningless here too.
    if [ -n "${only_packages}" ] \
-      && { [ "${release_set}" = "true" ] || [ "${flavor_explicit}" = "true" ] || [ "${target_explicit}" = "true" ] || [ "${multi_target_explicit}" = "true" ] || [ "${smbios_reader}" = "true" ]; }; then
-      printf '%s\n' "${me}: ERROR: --only-packages is mutually exclusive with --flavor/--target/--multi-target/--release-set/--smbios-reader (it builds packages, not an image)" >&2
+      && { [ "${release_set}" = "true" ] || [ "${flavor_explicit}" = "true" ] || [ "${target_explicit}" = "true" ] || [ "${smbios_reader}" = "true" ]; }; then
+      printf '%s\n' "${me}: ERROR: --only-packages is mutually exclusive with --flavor/--target/--release-set/--smbios-reader (it builds packages, not an image)" >&2
       exit 2
+   fi
+
+   ## Single-image default: build the ISO (the default flavor kicksecure-lxqt is iso-capable).
+   ## ONLY for a plain build -- --release-set and --only-packages set their own target set below.
+   if [ "${release_set}" != "true" ] && [ -z "${only_packages}" ] && [ "${#targets[@]}" -eq 0 ]; then
+      targets=( iso )
    fi
 
    ## Resolve + validate the effective build slot HERE, right after argument parsing, so it is
@@ -614,7 +605,7 @@ main() {
    elif [ "${release_set}" = "true" ]; then
       printf '%s\n' "${me}: build: release-set (full idiomatic flavor set) arch=${arch} freshness=${freshness} freedom=${freedom} dry-run=${dry_run} (direct, no docker, non-CI)"
    else
-      printf '%s\n' "${me}: build: flavor=${flavor} target=${target} arch=${arch} multi-target='${multi_target}' freshness=${freshness} freedom=${freedom} dry-run=${dry_run} (direct, no docker, non-CI)"
+      printf '%s\n' "${me}: build: flavor=${flavor} targets='${targets[*]}' arch=${arch} freshness=${freshness} freedom=${freedom} dry-run=${dry_run} (direct, no docker, non-CI)"
    fi
    unset CI || true
    export dist_build_sign_and_tag=true
@@ -629,28 +620,31 @@ main() {
       ## Packages-only: build the 'source' pseudo-flavor (dm-build-official-one Phase 2 package
       ## build) for just these packages and assemble NO image. dist_build_only_packages limits the
       ## derivative-package loop to these names AND makes dm-build-official-one short-circuit
-      ## create-raw-image + Phase 3/4 (so no slow raw debootstrap). The exported-EMPTY
-      ## dist_build_multi_target_list is the belt: dm-build-official-one tests it with `+x`, so an
-      ## EMPTY string SUPPRESSES every VM target (never the arch default) -- no image even if a
-      ## future Phase-3 path were reached. No image --target is forwarded below.
+      ## create-raw-image + Phase 3/4 (so no slow raw debootstrap). The empty
+      ## dist_build_multi_target_list is accepted here ONLY because dist_build_only_packages is set:
+      ## the orchestrator's fail-closed target-required check is waived for a packages-only build.
       export flavors_list=source
       export dist_build_multi_target_list=""
       export dist_build_only_packages="${only_packages}"
    elif [ "${release_set}" = "true" ]; then
-      ## Full release set: let dm-build-official-one drive its COMMITTED default flavor list and
-      ## the per-arch default VM targets -- the single source of that matrix, not re-stated here.
-      ## UNSET (never export-empty) both vars so (a) those defaults apply and (b) an inherited value
-      ## from the caller's environment cannot survive. dm-build-official-one tests
-      ## dist_build_multi_target_list with `+x`, so an exported EMPTY string would SUPPRESS every VM
-      ## target (ISO-only), NOT fall back to the arch default -- hence unset, not "".
-      unset flavors_list || true
-      unset dist_build_multi_target_list || true
+      ## Full release set: dm-image-build OWNS the matrix now (the orchestrator has NO implicit
+      ## default). Export the EXPLICIT full flavor list + the arch-appropriate target set, with
+      ## 'iso' an ordinary member (built flavor-gated for the iso-capable flavors). Exported (never
+      ## unset) so an inherited value cannot survive and the fail-closed orchestrator sees a set.
+      export flavors_list="kicksecure-lxqt kicksecure-cli whonix-gateway-lxqt whonix-workstation-lxqt whonix-gateway-cli whonix-workstation-cli"
+      case "${arch}" in
+         amd64)
+            export dist_build_multi_target_list="iso virtualbox qcow2"
+            ;;
+         *)
+            export dist_build_multi_target_list="iso qcow2"
+            ;;
+      esac
    else
+      ## Single-image build: export the explicit target set (defaulted to 'iso' above). 'iso' is an
+      ## ordinary member; omitting it (e.g. '--target qcow2') builds no ISO -- a VM-only build.
       export flavors_list="${flavor}"
-      ## AUTHORITATIVE VM-target set for every step (dm-build-official-one). Empty = the per-arch
-      ## default; a value overrides it (e.g. 'virtualbox' forces the OVA even where the arch default
-      ## omits it).
-      export dist_build_multi_target_list="${multi_target}"
+      export dist_build_multi_target_list="${targets[*]}"
    fi
    ## Bake in the GRUB SMBIOS cmdline reader when requested. --smbios-reader is a DANGEROUS
    ## build option (it lets anyone with SMBIOS control inject the kernel cmdline), so when true
@@ -704,17 +698,11 @@ main() {
    ## credential is needed.
 
    ## Top-level args forwarded to dm-build-official (and on, as "$@", to every build step).
-   ## Forward the top-level --target ONLY for the default single-flavor build with an empty
-   ## --multi-target. With a --multi-target VM set -- OR --release-set -- dm-build-official-one
-   ## supplies each step's own --target (the canonical CI invocation forwards NONE), and a leaked
-   ## top-level '--target iso' would make the per-flavor VM build (e.g. the kicksecure-cli OVA)
-   ## ALSO build an ISO. Mirror CI: env + --freshness/--freedom only.
+   ## The target set rides in dist_build_multi_target_list (exported above); dm-build-official-one
+   ## supplies each step's own --target (the canonical CI invocation forwards NONE), so NO top-level
+   ## --target is forwarded -- a leaked '--target iso' would make a per-flavor VM build ALSO build
+   ## an ISO. Mirror CI: env + --freshness/--freedom only.
    local -a build_args=(--freshness "${freshness}" --freedom "${freedom}")
-   ## Packages-only forwards NO image --target (it builds the 'source' pseudo-flavor, assembles no
-   ## image); a leaked '--target iso' would make dm's parse-cmd demand an image build.
-   if [ "${release_set}" != "true" ] && [ -z "${multi_target}" ] && [ -z "${only_packages}" ]; then
-      build_args=(--target "${target}" "${build_args[@]}")
-   fi
    ## Forward --dry-run only when true, so the default real-build invocation stays byte-identical.
    [ "${dry_run}" != "true" ] || build_args+=(--dry-run true)
    ## Route --smbios-reader through the build's dangerous-option gate (see the unlock above).
@@ -748,7 +736,7 @@ main() {
    fi
 
    printf '%s\n' "${me}: resulting images (newest first):"
-   ## List every image kind, not just .iso: a --multi-target / non-ISO build (virtualbox .ova,
+   ## List every image kind, not just .iso: a VM-only / non-ISO build (virtualbox .ova,
    ## qcow2) produces no .iso, so an .iso-only listing would wrongly read as "nothing built".
    ## nullglob so an absent image kind DROPS OUT of the brace glob: without it an unmatched
    ## pattern (always >=1, since a build produces only a subset) reaches `ls` as a literal arg,
@@ -761,7 +749,7 @@ main() {
    shopt -s nullglob
    ## `libvirt.xz` matches the REAL non-ISO flavor artifact the KVM/libvirt lane ships
    ## (<flavor>.qcow2.libvirt.xz / .raw.libvirt.xz) -- a bare `.qcow2`/`.raw` is only an intermediate
-   ## or the shared base, so without it a valid --multi-target qcow2 build looks base-only (false fail).
+   ## or the shared base, so without it a valid '--target qcow2' build looks base-only (false fail).
    built_images=( "${HOME}/derivative-binary${effective_slot:+/${effective_slot}}/"*/*.{iso,ova,qcow2,img,raw,libvirt.xz} )
    shopt -u nullglob
    ## A FLAVOR image is any built image that is NOT the shared base (base-image*.raw): the base is
@@ -782,13 +770,14 @@ main() {
       printf '%s\n' "${me}: (no image found -- inspect the log)"
    fi
    ## Backstop against a silent base-only (or empty) result: rc=0 but NO flavor image means the
-   ## invocation built nothing shippable -- e.g. a non-ISO flavor with no --multi-target, which
-   ## builds only the shared base image yet still exits 0. Fail loud so it is never mistaken for a
-   ## real flavor image. (--only-packages returned above; it legitimately builds no image.)
+   ## invocation built nothing shippable -- e.g. a non-iso-capable flavor whose target set is only
+   ## 'iso' (no VM format), which builds only the shared base image yet still exits 0. Fail loud so
+   ## it is never mistaken for a real flavor image. (--only-packages returned above; it legitimately
+   ## builds no image.)
    if [ "${build_rc}" = "0" ] && [ "${flavor_image_found}" = "false" ]; then
       printf '%s\n' \
          "${me}: ERROR: build rc=0 but produced no flavor image for '${flavor}' (only the shared base image, or none)." \
-         "${me}:   A non-ISO flavor needs --multi-target (e.g. --multi-target qcow2 or --multi-target virtualbox); --target is ISO-only." >&2
+         "${me}:   A non-iso-capable flavor needs a VM target (e.g. '--target qcow2' or '--target virtualbox')." >&2
       build_rc=1
    fi
    printf '%s\n' "DM-IMAGE-BUILD-DONE rc=${build_rc}"

@@ -57,8 +57,8 @@ remote_log="${4:-/home/user/local-repro-build.log}"
 ## Target image to build and later compare against CI. REQUIRED, no default:
 ## the VM image and the ISO are equally primary, so the caller must choose
 ## rather than silently getting one. qcow2 mirrors local-build.yml's qcow2 lane
-## (multi-target list 'qcow2', VM image built); iso mirrors its iso lane (EMPTY
-## multi-target list -> ISO only, no VM images). The artifact glob is what the
+## (target set 'qcow2', VM image built); iso mirrors its iso lane (target set
+## 'iso' -> ISO only, no VM images). The artifact glob is what the
 ## DONE check and the listing match. Passed by env (DM_REPRO_TARGET).
 target="${DM_REPRO_TARGET:-}"
 case "${target}" in
@@ -67,7 +67,7 @@ case "${target}" in
       artifact_glob='*.qcow2.libvirt.xz'
       ;;
    iso)
-      multi_target_list=''
+      multi_target_list='iso'
       artifact_glob='*.iso'
       ;;
    virtualbox)

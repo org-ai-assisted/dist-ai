@@ -139,7 +139,7 @@ if [ "${iso_rc}" -eq 0 ] \
    && has_env 'rsync_cmd=true simulate-only' \
    && has_env 'flavors_list=kicksecure-lxqt' \
    && has_env 'dist_build_target_arch=amd64' \
-   && has_env 'dist_build_multi_target_list=' \
+   && has_env 'dist_build_multi_target_list=iso' \
    && has_env 'CI=true'; then
    pass "a normal build drives dm-build-official-one repo-enabled (no --repo), upload-simulated, CI=true (redistributable sign+tag gate), flavor/arch/iso via env"
 else
@@ -178,10 +178,10 @@ else
    fail "DM_CLEAN did not force a from-scratch build; rc=${iso_rc} args=<<<$(cat -- "${args_log}")>>>"
 fi
 
-## --- Case 5: a non-iso DM_TARGET selects a VM image via the multi-target env ------------
+## --- Case 5: a non-iso DM_TARGET adds a VM image alongside the always-present iso --------
 run_iso DM_TARGET=qcow2
-if [ "${iso_rc}" -eq 0 ] && has_env 'dist_build_multi_target_list=qcow2'; then
-   pass "DM_TARGET=qcow2 selects the VM image via dist_build_multi_target_list"
+if [ "${iso_rc}" -eq 0 ] && has_env 'dist_build_multi_target_list=iso qcow2'; then
+   pass "DM_TARGET=qcow2 adds the VM image to the always-present iso set (dist_build_multi_target_list='iso qcow2')"
 else
    fail "DM_TARGET did not map to dist_build_multi_target_list; rc=${iso_rc} env=<<<$(cat -- "${env_log}")>>>"
 fi
