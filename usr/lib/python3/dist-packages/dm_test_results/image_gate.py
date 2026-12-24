@@ -152,7 +152,8 @@ def open_checked_write_fd(path, mode=0o644):
     try:
         ## mode defaults 0o644: world-READABLE by design (see docstring; Layer 3, no LPE). The
         ## codeql[] token silences the LOCAL ai-review codeql reviewer (AlertSuppression.ql);
-        ## GitHub default-setup ignores inline suppression (UI-dismissed there). Do not strip.
+        ## GitHub code scanning does not honor inline suppression in ANY setup -- the GitHub
+        ## alert is API/UI-dismissed instead. Do not strip.
         # codeql[py/overly-permissive-file]
         fd = os.open(
             leaf, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_NONBLOCK,

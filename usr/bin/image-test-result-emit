@@ -197,8 +197,9 @@ def open_write_nofollow(path):
             ## served world-read by nginx + the pull-login user. Not world-WRITABLE, and
             ## O_EXCL|O_NOFOLLOW refuse a planted symlink rather than writing through it -- no LPE.
             ## The codeql[] token below silences the LOCAL ai-review codeql reviewer
-            ## (AlertSuppression.ql); GitHub default-setup ignores inline suppression, so that side
-            ## stays UI-dismissed. Keep the token on the line directly above the open -- do not strip.
+            ## (AlertSuppression.ql); GitHub code scanning does not honor inline suppression
+            ## in ANY setup, so that side is API/UI-dismissed. Keep the token on the line
+            ## directly above the open -- do not strip.
             # codeql[py/overly-permissive-file]
             fd = os.open(leaf, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=dir_fd)
         except OSError as exc:
