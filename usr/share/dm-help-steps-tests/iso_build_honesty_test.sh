@@ -110,9 +110,14 @@ fi
 ## With the fake checkout present, case 8 RUNS and must still verify '--repo true' (exit 0).
 rc3=0
 out3="$(DM_TARGET=qcow2 DERIVATIVE_MAKER_DIR="${fake_checkout}" bash -- "${subject}" 2>&1)" || rc3="$?"
+## The e2e case must verify the ISO leg AND report NO stray VM leg. iso_build_test.sh Case 8
+## asserts the plan is iso-ONLY, so a subject whose 'env -u DM_TARGET' strip was removed re-plans
+## a qcow2 leg, fails Case 8 (nonzero rc + the 'stray VM leg leaked' message), and fails HERE --
+## proving the strip is load-bearing, not that an always-present iso line merely still prints.
 if [ "${rc3}" -eq 0 ] \
-   && grep --quiet --fixed-strings -- 'PASS: the real official path dry-plans the ISO build with --repo true' <<< "${out3}"; then
-   pass "ambient DM_TARGET does not contaminate the e2e official-path assertion"
+   && grep --quiet --fixed-strings -- 'PASS: the real official path dry-plans the ISO build with --repo true' <<< "${out3}" \
+   && ! grep --quiet --fixed-strings -- 'stray VM leg leaked into the ISO-only e2e plan' <<< "${out3}"; then
+   pass "ambient DM_TARGET does not contaminate the e2e official-path assertion (iso-only, no leaked VM leg)"
 else
    fail "ambient DM_TARGET leaked into the e2e assertion; rc=${rc3} out=<<<${out3}>>>"
 fi

@@ -77,15 +77,16 @@ case "${block}" in
       ;;
 esac
 
-## Guard the guard: a silent revert that dropped the split would restore the
-## '[ -n ] ||' one-liner and lose the 'read -r -a'. The behavioral case below
-## catches it too, but pin it structurally so the intent is explicit.
+## Guard the guard: a silent revert that dropped the split would restore the '[ -n ] ||'
+## one-liner and lose the 'read ... -a flavors_list' array split. Match the read-into-array
+## form-agnostically -- the multiline-safe NUL-delimited 'read -r -d '' -a' variant counts;
+## the behavioral cases below pin the SPLIT itself, including the newline case.
 case "${block}" in
-   *'read -r -a flavors_list'*)
+   *'read -r'*'-a flavors_list'*)
       true
       ;;
    *)
-      fail "the resolution no longer splits a scalar flavors_list (no 'read -r -a'); a space-separated env value would be treated as one flavor"
+      fail "the resolution no longer splits a scalar flavors_list (no 'read ... -a flavors_list'); a space-separated env value would be treated as one flavor"
       ;;
 esac
 
@@ -144,6 +145,16 @@ check_case 'gateway+workstation pair splits into two flavors' \
 check_case 'single flavor stays one flavor' \
    1 'kicksecure-ci-tiny-do-not-use' \
    'kicksecure-ci-tiny-do-not-use'
+
+## A NEWLINE-separated scalar (a CI heredoc / multi-line env value) splits too: the
+## NUL-delimited read (-d '') consumes the whole value and splits on IFS incl. newline.
+## THE round-2 regression this pins: a plain 'read -r -a' stops at the first newline and
+## would yield only 'whonix-gateway-lxqt' (1 element), silently dropping the workstation leg.
+## Two args through a single '%s\n' yields "F1\nF2\n"; the command-sub strips the trailing
+## newline, leaving the newline-SEPARATED scalar the case needs (R-030: format is '%s\n' only).
+check_case 'newline-separated scalar splits into separate flavors (multiline-safe)' \
+   2 'whonix-gateway-lxqt whonix-workstation-lxqt' \
+   "$(printf '%s\n' whonix-gateway-lxqt whonix-workstation-lxqt)"
 
 ## CANARY: with no --flavor and no flavors_list the resolution is FAIL-CLOSED -- it must
 ## die (exit 1) with the "No flavor selected" message, NOT fall back to an implicit set. A

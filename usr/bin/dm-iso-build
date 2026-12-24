@@ -108,6 +108,14 @@ for dm_iso_build_arg in "$@"; do
          printf '%s\n' "${BASH_SOURCE[0]}: refusing '--repo': this builder always builds the derivative repository ENABLED via the official path; do not pass --repo." >&2
          exit 1
          ;;
+      --flavor|--flavor=*|--target|--target=*)
+         ## dm-build-official-one gives a CLI '--flavor'/'--target' PRECEDENCE over the
+         ## flavors_list/dist_build_multi_target_list this wrapper exports. A forwarded one
+         ## would OVERRIDE the wrapper's selection -- silently switching flavor, or (a CLI
+         ## --target) dropping the ISO this tool always builds. Select via DM_FLAVOR / DM_TARGET.
+         printf '%s\n' "${BASH_SOURCE[0]}: refusing '${dm_iso_build_arg%%=*}': set the flavor/target via the DM_FLAVOR / DM_TARGET env, not on argv (a forwarded --flavor/--target would override this builder's selection and drop the ISO)." >&2
+         exit 1
+         ;;
    esac
 done
 

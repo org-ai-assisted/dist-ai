@@ -41,6 +41,12 @@ source "${test_dir}/help_steps_test_lib.bsh"
 subject="$(locate_help_step dm-build-official-one "${DM_BUILD_OFFICIAL_ONE:-}" "${test_dir}")" \
    || exit 1
 
+## cd target = the checkout that OWNS the resolved subject (its grandparent:
+## <checkout>/help-steps/dm-build-official-one). Derived from 'subject' so it can never
+## diverge from the script under test -- a DM_BUILD_OFFICIAL_ONE pointing at a non-default
+## checkout works even with DERIVATIVE_MAKER_DIR unset and no ${HOME}/derivative-maker.
+dm_checkout="$(cd -- "$(dirname -- "${subject}")/.." && pwd)"
+
 work="$(mktemp --directory)"
 cleanup_handler() { safe-rm --recursive --force -- "${work}"; }
 trap cleanup_handler EXIT
@@ -55,7 +61,12 @@ RC=0
 drive() {
    local outf="${work}/out" errf="${work}/err"
    RC=0
-   ( cd -- "${dm_checkout}" && bash "${subject}" --show-steps "$@" ) >"${outf}" 2>"${errf}" || RC=$?
+   ## Unset the selection env vars so each case tests EXACTLY its argv: an inherited
+   ## flavors_list / dist_build_multi_target_list / dist_build_only_packages would otherwise
+   ## feed the orchestrator and defeat the fail-closed (d) assertions below.
+   ( cd -- "${dm_checkout}" \
+       && env -u flavors_list -u dist_build_multi_target_list -u dist_build_only_packages \
+          bash "${subject}" --show-steps "$@" ) >"${outf}" 2>"${errf}" || RC=$?
    OUT="$(cat -- "${outf}")"
    ERR="$(cat -- "${errf}")"
 }
@@ -69,6 +80,10 @@ build_has() { local l; l="$(build_lines | grep -- "--target $1")" || true; grep 
 upload_has_target() { local l; l="$(printf '%s\n' "${OUT}" | grep -- 'dm-upload-images')" || true; grep --quiet -- "--target $1" <<< "${l}"; }
 ## count of Phase-3 per-flavor image build lines.
 build_line_count() { local n; n="$(printf '%s\n' "${OUT}" | grep -c -- './derivative-maker')" || true; printf '%s' "${n:-0}"; }
+## does any SINGLE './derivative-maker' line carry BOTH '--target iso' and a VM '--target'?
+## That is the iso-into-VM mix the split must forbid (parse-cmd would set dist_build_iso +
+## dist_build_qcow2 together on one invocation); the quiet grep reads a here-string (R-161).
+iso_vm_mixed() { local l; l="$(build_lines | grep -- '--target iso')" || true; grep --quiet -- '--target qcow2' <<< "${l}"; }
 
 ## --- (c) --target iso alone: ISO-only, no VM './derivative-maker' line ------------------------
 drive --flavor kicksecure-lxqt --target iso
@@ -98,12 +113,17 @@ fi
 ## kicksecure-lxqt (ISO-capable) + whonix-gateway-cli (never ISO), both getting qcow2. The ISO
 ## build must appear for kicksecure-lxqt ONLY; both flavors get the qcow2 VM build.
 drive --flavor kicksecure-lxqt --flavor whonix-gateway-cli --target iso --target qcow2
+## EXACTLY 3 build lines (lxqt-iso, lxqt-qcow2, whonix-qcow2) and NO single line mixing iso
+## with a VM target -- so a tool that mixed iso into the VM call (one line with both) or
+## dropped the iso split is caught, not just the per-(target,flavor) presence checks.
 if [ "${RC}" -eq 0 ] \
+   && [ "$(build_line_count)" = "3" ] \
+   && ! iso_vm_mixed \
    && build_has iso kicksecure-lxqt \
    && ! build_has iso whonix-gateway-cli \
    && build_has qcow2 kicksecure-lxqt \
    && build_has qcow2 whonix-gateway-cli; then
-   pass "full set: ISO built for kicksecure-lxqt only (flavor-gated); qcow2 for both flavors"
+   pass "full set: ISO built for kicksecure-lxqt only (flavor-gated, split out); qcow2 for both flavors"
 else
    fail "ISO flavor-gating or VM fan-out wrong; rc=${RC} builds=<<<$(printf '%s\n' "${OUT}" | grep -- './derivative-maker')>>>"
 fi

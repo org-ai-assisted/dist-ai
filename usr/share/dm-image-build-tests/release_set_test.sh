@@ -80,6 +80,10 @@ fakehome="${work}/home"
 mkdir -p -- "${fakehome}/derivative-binary/kicksecure-lxqt_amd64"
 touch -- "${fakehome}/derivative-binary/kicksecure-lxqt_amd64/Kicksecure.iso"
 export HOME="${fakehome}"
+## The fixture above is UNSLOTTED; dm-image-build globs "${HOME}/derivative-binary/${effective_slot}/*/*",
+## so an inherited dist_build_slot would miss it and trip the no-flavor-image guard. Neutralize it
+## (matches build_slot_test.sh / no_flavor_image_guard_test.sh).
+unset dist_build_slot
 
 ## Stub the host-poking commands main() runs in its cascade. No git repo/root needed.
 # shellcheck disable=SC2317  ## called by the sourced main()

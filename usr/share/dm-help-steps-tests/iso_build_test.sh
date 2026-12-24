@@ -249,9 +249,15 @@ if [ -f "${dm_checkout}/help-steps/dm-build-official-one" ]; then
    iso_line="$(printf '%s\n' "${plan}" \
       | grep -- './derivative-maker' | grep -- '--target iso' | grep -- '--flavor kicksecure-lxqt' \
       | head -n1 || true)"
-   if [ -n "${iso_line}" ] && grep --quiet -- '--repo true' <<< "${iso_line}"; then
+   ## The plan must be ISO-ONLY: an ambient DM_TARGET that slipped past the env -u strip would
+   ## re-plan dm-iso-build to 'iso <vm>' and add a stray VM leg here. Assert there is none, so the
+   ## strip is LOAD-BEARING -- iso_build_honesty_test.sh Case 3 relies on this failing on a leak.
+   vm_leg="$(printf '%s\n' "${plan}" | grep -- './derivative-maker' | grep -- '--target qcow2' || true)"
+   if [ -n "${iso_line}" ] && grep --quiet -- '--repo true' <<< "${iso_line}" && [ -z "${vm_leg}" ]; then
       e2e_verified=1
       pass "the real official path dry-plans the ISO build with --repo true (repo enabled)"
+   elif [ -n "${vm_leg}" ]; then
+      fail "a stray VM leg leaked into the ISO-only e2e plan (ambient DM_TARGET not stripped); vm_leg=<<<${vm_leg}>>>"
    else
       fail "the real official path did not emit '--repo true' for the ISO build; iso_line=<<<${iso_line}>>>"
    fi

@@ -300,6 +300,16 @@ main() {
             ;;
          --target)
             require_value "$1" "$#"
+            ## Reject an empty / whitespace-only / flag-like value: it would set
+            ## ${#targets[@]}=1, BYPASS the 'targets=( iso )' default AND pass
+            ## --check-only (exit 0), then run the destructive pre-build cascade before
+            ## dm-build-official-one fails closed on the empty set. Target NAME validity
+            ## (iso/qcow2/virtualbox/...) stays dm's parse-cmd job -- only the empty-bypass
+            ## is closed here.
+            if [ -z "${2//[[:space:]]/}" ] || [ "${2#-}" != "$2" ]; then
+               printf '%s\n' "${me}: ERROR: --target requires a non-empty target name (no leading '-'); got '$2'" >&2
+               exit 2
+            fi
             ## Repeatable: accumulate an explicit target set. 'iso' is an ordinary
             ## member alongside the VM formats (qcow2, virtualbox, ...); the set is
             ## exported verbatim as dist_build_multi_target_list.
