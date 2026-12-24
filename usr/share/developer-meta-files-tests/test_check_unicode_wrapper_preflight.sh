@@ -29,14 +29,17 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
-if [ -n "${DERIVATIVE_MAKER_DIR:-}" ]; then
-  dm_checkout="${DERIVATIVE_MAKER_DIR}"
+## Standalone dmf component checkout wins (DEVELOPER_META_FILES_DIR), else the
+## derivative-maker submodule path. Reference ${HOME} ONLY when neither override
+## is set -- expanding it unconditionally aborts under 'nounset' in a HOME-less
+## environment, even when an override would have won.
+if [ -n "${DEVELOPER_META_FILES_DIR:-}" ]; then
+  dmf_dir="${DEVELOPER_META_FILES_DIR}"
+elif [ -n "${DERIVATIVE_MAKER_DIR:-}" ]; then
+  dmf_dir="${DERIVATIVE_MAKER_DIR}/packages/kicksecure/developer-meta-files"
 else
-  dm_checkout="${HOME}/derivative-maker"
+  dmf_dir="${HOME}/derivative-maker/packages/kicksecure/developer-meta-files"
 fi
-## Standalone dmf component checkout wins (DEVELOPER_META_FILES_DIR); else the
-## derivative-maker submodule path.
-dmf_dir="${DEVELOPER_META_FILES_DIR:-${dm_checkout}/packages/kicksecure/developer-meta-files}"
 script="${dmf_dir}/usr/bin/dm-check-unicode"
 if [ ! -r "${script}" ]; then
   printf '%s\n' "FATAL: dm-check-unicode not found at '${script}' (set DEVELOPER_META_FILES_DIR or DERIVATIVE_MAKER_DIR)." >&2

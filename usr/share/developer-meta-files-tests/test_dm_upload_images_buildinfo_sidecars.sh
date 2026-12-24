@@ -33,12 +33,17 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
-if [ -n "${DERIVATIVE_MAKER_DIR:-}" ]; then
-  dm_checkout="${DERIVATIVE_MAKER_DIR}"
+## Resolve the developer-meta-files checkout. Prefer the explicit overrides;
+## reference ${HOME} ONLY when neither is set (expanding it unconditionally
+## aborts under 'nounset' in a HOME-less environment, even when an override
+## would have won).
+if [ -n "${DEVELOPER_META_FILES_DIR:-}" ]; then
+  dmf_dir="${DEVELOPER_META_FILES_DIR}"
+elif [ -n "${DERIVATIVE_MAKER_DIR:-}" ]; then
+  dmf_dir="${DERIVATIVE_MAKER_DIR}/packages/kicksecure/developer-meta-files"
 else
-  dm_checkout="${HOME}/derivative-maker"
+  dmf_dir="${HOME}/derivative-maker/packages/kicksecure/developer-meta-files"
 fi
-dmf_dir="${DEVELOPER_META_FILES_DIR:-${dm_checkout}/packages/kicksecure/developer-meta-files}"
 subject="${dmf_dir}/usr/bin/dm-upload-images"
 if [ ! -r "${subject}" ]; then
   printf '%s\n' "FATAL: dm-upload-images not found at '${subject}' (set DEVELOPER_META_FILES_DIR or DERIVATIVE_MAKER_DIR)." >&2
@@ -129,7 +134,9 @@ rc=0
 show_files "${plain}" >/dev/null 2>&1 || rc=$?
 if [ "${rc}" -ne 0 ]; then
   fail "show_files failed (exit ${rc}) on a non-reproducible image set"
-elif list_has "${plain}.dm-buildinfo"; then
+elif list_has "${plain}.dm-buildinfo" \
+  || list_has "${plain}.dm-buildinfo.asc" \
+  || list_has "${plain}.dm-buildinfo.sig"; then
   fail "a non-reproducible image wrongly listed a .dm-buildinfo sidecar"
 else
   pass "a non-reproducible image adds no .dm-buildinfo sidecars"
@@ -146,18 +153,25 @@ partial="${scratch}/Kicksecure-Xfce-partial.qcow2"
 make_common_sidecars "${partial}"
 touch -- "${partial}.dm-buildinfo" "${partial}.dm-buildinfo.sig"
 driver="${scratch}/fail_closed_driver.sh"
-## '$1' is intentionally LITERAL -- the CHILD bash expands it at runtime, not now.
+## The extracted-function path and the image path are passed as POSITIONAL
+## ARGUMENTS ('$1'/'$2', LITERAL here -- the CHILD bash expands them at runtime),
+## never interpolated into the driver source: a path is data, not code to splice
+## into a generated script. A sourcing failure (a broken extract) is reported as
+## exit 90 so it is NOT mistaken for the fail-closed under test; a non-zero rc
+## that is not 90 then means specifically that show_files's 'test -f' loop aborted.
 # shellcheck disable=SC2016
 printf '%s\n' \
   '#!/bin/bash' \
   'set -o errexit' \
-  "source \"${extracted}\"" \
+  'source "$1" || exit 90' \
   'upload_file_list=()' \
-  'show_files "$1"' \
+  'show_files "$2"' \
   > "${driver}"
 rc=0
-bash "${driver}" "${partial}" >/dev/null 2>&1 || rc=$?
-if [ "${rc}" -ne 0 ]; then
+bash -- "${driver}" "${extracted}" "${partial}" >/dev/null 2>&1 || rc=$?
+if [ "${rc}" -eq 90 ]; then
+  fail "fail-closed driver could not source show_files (setup error, exit 90)"
+elif [ "${rc}" -ne 0 ]; then
   pass "a reproducible image missing a .dm-buildinfo signature fails closed (exit ${rc})"
 else
   fail "a partial .dm-buildinfo set did NOT fail closed -- a missing signature would upload silently"
