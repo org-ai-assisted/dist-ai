@@ -51,9 +51,10 @@ _ALLOW_EXEC_RE = re.compile(
     r'^\s*' + re.escape(SETTINGS_ECHO) + r'\s+[a-zA-Z]*x[a-zA-Z]*,\s*$')
 
 ## A deny rule (AppArmor modifier order is 'audit deny owner'), capturing the
-## path (optionally quoted, no embedded space) and the permission mode.
+## 'owner' qualifier (if present), the path (optionally quoted, no embedded
+## space), and the permission mode.
 _DENY_RE = re.compile(
-    r'^\s*(?:audit\s+)?deny\s+(?:owner\s+)?"?([^"\s]+)"?\s+([a-zA-Z]+)\s*,')
+    r'^\s*(?:audit\s+)?deny\s+(owner\s+)?"?([^"\s]+)"?\s+([a-zA-Z]+)\s*,')
 
 
 def _expand_braces(pattern: str) -> list[str]:
@@ -109,7 +110,13 @@ def _deny_exec_covers(lines, target) -> bool:
         match = _DENY_RE.match(line)
         if not match:
             continue
-        path_glob, mode = match.groups()
+        owner, path_glob, mode = match.groups()
+        ## An 'owner'-qualified deny applies only when the process euid owns the
+        ## file. canary.service runs as User=canary and these targets are
+        ## root-owned system scripts, so an owner-deny never matches them and
+        ## cannot break the exec; treating it as covering would be a false FAIL.
+        if owner:
+            continue
         if ('x' in mode or 'r' in mode) and _path_covers(path_glob, target):
             return True
     return False
