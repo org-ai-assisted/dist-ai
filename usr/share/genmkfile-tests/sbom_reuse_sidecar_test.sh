@@ -259,7 +259,7 @@ else
    die "divergent glob: sidecar absorbed the usr/share/sbom CC0 glob license (expected MIT only)"
 fi
 ## SBOM document and sidecar agree: the document's declared license is also MIT, no CC0.
-if grep --quiet --fixed-strings -- '"MIT"' "${diverge_json}" \
+if grep --quiet --fixed-strings -- '"expression": "MIT"' "${diverge_json}" \
    && ! grep --quiet --fixed-strings -- "CC0" "${diverge_json}"; then
    pass "divergent glob: SBOM document license matches the sidecar (MIT, no CC0)"
 else
@@ -270,15 +270,22 @@ if lint_ok "${diverge}"; then
 else
    die "divergent glob: reuse lint failed -- a leaked CC0 is declared with no license text"
 fi
-## Idempotency: a second run leaves the SBOM and sidecar byte-identical.
-diverge_json_first="$(cat -- "${diverge_json}")"
-diverge_sidecar_first="$(cat -- "${diverge_sidecar}")"
-run_sbom "${diverge}"
-if [ "$(cat -- "${diverge_json}")" = "${diverge_json_first}" ] \
-   && [ "$(cat -- "${diverge_sidecar}")" = "${diverge_sidecar_first}" ]; then
-   pass "divergent glob: SBOM + sidecar are idempotent across a second run"
+## Idempotency: a second run leaves the SBOM and sidecar BYTE-identical. Snapshot
+## to copies OUTSIDE the tree (a copy under usr/share/sbom would be scanned by the
+## second run), then 'cmp' bytes -- '$(cat)' would strip trailing newlines and a
+## failed cat under errtrace would read as an empty, falsely-matching file.
+if [ -f "${diverge_json}" ] && [ -f "${diverge_sidecar}" ]; then
+   cp -- "${diverge_json}" "${workdir}/diverge-json.first"
+   cp -- "${diverge_sidecar}" "${workdir}/diverge-sidecar.first"
+   run_sbom "${diverge}"
+   if cmp -s -- "${diverge_json}" "${workdir}/diverge-json.first" \
+      && cmp -s -- "${diverge_sidecar}" "${workdir}/diverge-sidecar.first"; then
+      pass "divergent glob: SBOM + sidecar are idempotent across a second run"
+   else
+      die "divergent glob: second run mutated the SBOM or sidecar (non-idempotent)"
+   fi
 else
-   die "divergent glob: second run mutated the SBOM or sidecar (non-idempotent)"
+   die "divergent glob: SBOM or sidecar missing before the idempotency re-run"
 fi
 
 ## ---- empty-license tree: abort BEFORE writing, leaving no orphaned .cdx.json -----------------
@@ -310,14 +317,22 @@ sbomreusedemo (1.0-1) unstable; urgency=medium
 EOF
 printf '%s\n' 'version = 1' > "${empty}/REUSE.toml"
 
+## Unset SOURCE_DATE_EPOCH (as run_sbom does) so a bad caller value cannot abort
+## early and masquerade as the empty-license guard; keep the output and require the
+## guard's own message, so "fails closed" means closed for the RIGHT reason.
 empty_rc=0
-( cd -- "${empty}" && "${genmkfile_bin}" sbom ) >/dev/null 2>&1 || empty_rc=$?
-if [ "${empty_rc}" -ne 0 ]; then
-   pass "empty-license tree: genmkfile sbom fails closed (exit ${empty_rc})"
+( unset SOURCE_DATE_EPOCH; cd -- "${empty}" && "${genmkfile_bin}" sbom ) >"${empty}/sbom.out" 2>&1 || empty_rc=$?
+if [ "${empty_rc}" -ne 0 ] \
+   && grep --quiet --fixed-strings -- "declared no used licenses" "${empty}/sbom.out"; then
+   pass "empty-license tree: genmkfile sbom fails closed on the empty-license guard (exit ${empty_rc})"
 else
-   die "empty-license tree: genmkfile sbom succeeded despite no used licenses"
+   printf '%s\n' "--- empty-license genmkfile output ---" >&2
+   cat -- "${empty}/sbom.out" >&2
+   die "empty-license tree: genmkfile did not fail closed on the empty-license guard"
 fi
-if compgen -G "${empty}/usr/share/sbom/*.cdx.json" >/dev/null; then
+## Exact path (the fixture's known binary package name), not a glob of the mktemp
+## path -- a '$TMPDIR' with glob metacharacters would make 'compgen -G' fail open.
+if [ -e "${empty}/usr/share/sbom/sbomreusedemo.cdx.json" ]; then
    die "empty-license tree: an orphaned SBOM was left on disk after the abort"
 else
    pass "empty-license tree: no orphaned SBOM written (aborted before generation)"
