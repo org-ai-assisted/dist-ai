@@ -40,10 +40,11 @@ source "${test_dir}/help_steps_test_lib.bsh"
 
 subject="$(locate_help_step dm-build-official-one "${DM_BUILD_OFFICIAL_ONE:-}" "${test_dir}")" \
    || exit 1
-## Canonicalize: a symlinked subject (DM_BUILD_OFFICIAL_ONE -> a real checkout elsewhere) must
-## resolve to its REAL <checkout>/help-steps/ location before the dm_checkout derivation below,
-## else that derivation reads the symlink's own parent, not the target's, and cd's to the wrong tree.
-subject="$(readlink --canonicalize -- "${subject}")"
+## Do NOT canonicalize the subject: dm-build-official-one derives HELPER_SCRIPTS_PATH (and ./build-steps.d,
+## ./derivative-maker) relative to its own BASH_SOURCE, so it must be driven by its LOGICAL path -- the
+## checkout the caller means -- not a symlink target elsewhere. A symlinked holder whose target is a
+## different checkout fails CLOSED below via the ./derivative-maker guard (set DERIVATIVE_MAKER_DIR),
+## never a silent wrong-tree.
 
 ## cd target = the derivative-maker checkout whose './derivative-maker' + './build-steps.d/*'
 ## the --show-steps run must resolve. Resolve robustly:
