@@ -23,7 +23,7 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
-[ -v TMP ] || TMP=/tmp
+[ -n "${TMP:-}" ] || TMP=/tmp
 [ -v MSGCOLLECTOR_REPO ] || MSGCOLLECTOR_REPO=""
 
 ## The client sources siblings (msgcollector_shared etc.) via MSGCOLLECTOR_PATH;

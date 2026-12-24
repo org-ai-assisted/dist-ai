@@ -45,7 +45,7 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
-[ -v TMP ] || TMP=/tmp
+[ -n "${TMP:-}" ] || TMP=/tmp
 [ -v ANON_APT_SOURCES_LIST_REPO ] || ANON_APT_SOURCES_LIST_REPO=""
 
 if [ -z "${ANON_APT_SOURCES_LIST_REPO}" ]; then

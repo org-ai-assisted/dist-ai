@@ -30,7 +30,7 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
-[ -v TMP ] || TMP=/tmp
+[ -n "${TMP:-}" ] || TMP=/tmp
 [ -v ANON_WS_DISABLE_STACKED_TOR_REPO ] || ANON_WS_DISABLE_STACKED_TOR_REPO=""
 
 if [ -n "${ANON_WS_DISABLE_STACKED_TOR_REPO}" ]; then

@@ -31,7 +31,7 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
-[ -v TMP ] || TMP=/tmp
+[ -n "${TMP:-}" ] || TMP=/tmp
 [ -v VM_CONFIG_DIST_REPO ] || VM_CONFIG_DIST_REPO=""
 
 rel="usr/libexec/vm-config-dist/config-mnt-shared-bookmark"

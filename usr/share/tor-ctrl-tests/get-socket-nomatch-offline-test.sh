@@ -34,7 +34,7 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
-[ -v TMP ] || TMP=/tmp
+[ -n "${TMP:-}" ] || TMP=/tmp
 [ -v TOR_CTRL_REPO ] || TOR_CTRL_REPO=""
 
 if [ -n "${TOR_CTRL_REPO}" ]; then

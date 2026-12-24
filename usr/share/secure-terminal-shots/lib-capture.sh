@@ -509,7 +509,7 @@ shots_optimize() {  ## $@=produced PNG shots -> optimize each in place (keep-sma
 ## PER-USER, non-shared: a world-writable /tmp path would let another local user pre-own the
 ## registry (silent registration failure) or plant a marker that shots_reap_registered feeds to a
 ## process-group kill. XDG_RUNTIME_DIR is already per-user 0700; otherwise a uid-scoped 0700 dir.
-[ -v TMP ] || TMP=/tmp
+[ -n "${TMP:-}" ] || TMP=/tmp
 if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "${XDG_RUNTIME_DIR}" ]; then
    ## XDG_RUNTIME_DIR is per-user and already mode 0700: safe to nest under directly.
    shots_state_dir="${XDG_RUNTIME_DIR}/secure-terminal-shots"

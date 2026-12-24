@@ -82,7 +82,7 @@ if [ "${#missing_deps[@]}" -gt 0 ]; then
    exit 1
 fi
 
-[ -v TMP ] || TMP=/tmp
+[ -n "${TMP:-}" ] || TMP=/tmp
 outdir="$(mktemp --directory -- "${TMP}/private-ai-config-coverage.XXXXXX")"
 
 # shellcheck disable=SC2317  # invoked indirectly via 'trap ... EXIT'

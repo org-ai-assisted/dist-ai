@@ -45,7 +45,7 @@ fi
 # shellcheck disable=SC1091
 source "${DEVELOPER_META_FILES_PATH:-}"/usr/libexec/developer-meta-files/github-org-lib.bsh
 
-[ -v TMP ] || TMP=/tmp
+[ -n "${TMP:-}" ] || TMP=/tmp
 fail=0
 
 ## Tighten the timeout for the test so a regression hangs the

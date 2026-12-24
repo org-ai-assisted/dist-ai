@@ -34,7 +34,7 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
-[ -v TMP ] || TMP=/tmp
+[ -n "${TMP:-}" ] || TMP=/tmp
 [ -v HELPER_SCRIPTS_REPO ] || HELPER_SCRIPTS_REPO=""
 repo="${HELPER_SCRIPTS_REPO}"
 anondate_get_subject="${repo}/usr/sbin/anondate-get"

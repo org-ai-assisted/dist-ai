@@ -14,7 +14,7 @@
 ## Needs the temp-claude sandbox provisioned (it runs dm-smbios-reader-boot-run there, which
 ## installs qemu/OVMF); a broken apt state in the sandbox surfaces as rc=100.
 
-[ -v TMP ] || TMP=/tmp
+[ -n "${TMP:-}" ] || TMP=/tmp
 ## A set-but-empty TMP would resolve paths at the filesystem root; treat empty
 ## like unset (as the sibling ci/website-*-check.sh do).
 [ -n "${TMP}" ] || TMP=/tmp

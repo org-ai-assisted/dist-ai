@@ -28,7 +28,7 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
-[ -v TMP ] || TMP=/tmp
+[ -n "${TMP:-}" ] || TMP=/tmp
 [ -v SETUP_DIST_REPO ] || SETUP_DIST_REPO=""
 
 if [ -n "${SETUP_DIST_REPO}" ]; then

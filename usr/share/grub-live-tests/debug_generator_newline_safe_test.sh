@@ -28,7 +28,7 @@ shopt -s shift_verbose
 export LC_ALL=C
 
 [ -v GRUB_LIVE_REPO ] || GRUB_LIVE_REPO=""
-[ -v TMP ] || TMP=/tmp
+[ -n "${TMP:-}" ] || TMP=/tmp
 
 if [ -n "${GRUB_LIVE_REPO}" ]; then
    generator="${GRUB_LIVE_REPO}/etc/grub.d/45_debugging"

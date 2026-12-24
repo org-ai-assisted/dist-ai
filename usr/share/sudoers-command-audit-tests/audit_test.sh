@@ -55,7 +55,7 @@ fi
 ## assumed present: the tool is driven directly and fails loud (returns 2, so
 ## the assertions below fail) if it is ever absent -- no has/die preflight.
 
-[ -v TMP ] || TMP=/tmp
+[ -n "${TMP:-}" ] || TMP=/tmp
 work="$(mktemp --directory -- "${TMP}/sudoers-command-audit-test.XXXXXX")"
 
 cleanup() {

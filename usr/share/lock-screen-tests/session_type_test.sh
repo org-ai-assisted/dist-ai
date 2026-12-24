@@ -29,7 +29,7 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
-[ -v TMP ] || TMP=/tmp
+[ -n "${TMP:-}" ] || TMP=/tmp
 [ -v LOCK_SCREEN_REPO ] || LOCK_SCREEN_REPO=""
 
 if [ -n "${LOCK_SCREEN_REPO}" ]; then

@@ -33,7 +33,7 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
-[ -v TMP ] || TMP=/tmp
+[ -n "${TMP:-}" ] || TMP=/tmp
 
 script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
 

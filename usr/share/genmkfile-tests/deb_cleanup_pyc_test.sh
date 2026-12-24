@@ -26,7 +26,7 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
-[ -v TMP ] || TMP=/tmp
+[ -n "${TMP:-}" ] || TMP=/tmp
 
 ## Shared genmkfile binary discovery + checkout capability gate (sibling suites
 ## resolve the same binary, so they cannot drift to different subjects/skips).

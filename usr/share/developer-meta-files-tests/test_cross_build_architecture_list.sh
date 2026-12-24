@@ -41,7 +41,7 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
-[ -v TMP ] || TMP=/tmp
+[ -n "${TMP:-}" ] || TMP=/tmp
 
 ## Resolve the derivative-maker monorepo (for the reprepro distributions file) and
 ## the developer-meta-files checkout (for the subject script). A SET-but-unreadable

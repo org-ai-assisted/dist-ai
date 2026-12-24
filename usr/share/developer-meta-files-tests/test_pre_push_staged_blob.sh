@@ -27,7 +27,7 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
-[ -v TMP ] || TMP=/tmp
+[ -n "${TMP:-}" ] || TMP=/tmp
 
 ## Resolve the gate RELATIVE to this test file (usr/share/<suite>/ -> usr/bin/),
 ## so a developer editing the in-tree gate tests it and not the packaged copy.

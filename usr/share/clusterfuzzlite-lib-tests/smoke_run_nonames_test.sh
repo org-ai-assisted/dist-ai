@@ -20,7 +20,7 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
-[ -v TMP ] || TMP=/tmp
+[ -n "${TMP:-}" ] || TMP=/tmp
 
 test_script="$(readlink --canonicalize -- "${BASH_SOURCE[0]}")"
 test_dir="${test_script%/*}"

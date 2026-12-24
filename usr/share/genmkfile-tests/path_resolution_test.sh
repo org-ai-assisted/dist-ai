@@ -42,7 +42,7 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
-[ -v TMP ] || TMP=/tmp
+[ -n "${TMP:-}" ] || TMP=/tmp
 [ -v GENMKFILE_REPO ] || GENMKFILE_REPO=""
 
 if [ -n "${GENMKFILE_REPO}" ]; then
@@ -109,8 +109,10 @@ prepare_root() {
          ## Directory mode 0000: traversable by nobody, so 'ls' on it FAILS.
          ## Must be reached via an explicit GENMKFILE_PATH -- the auto-probe's
          ## own '[ -d ]' test would skip it and fall through.
-         mkdir --parents -- "${root}/usr/share/genmkfile"
-         chmod 0000 -- "${root}/usr/share/genmkfile"
+         ## install -d -m applies the mode to the LEAF only; pre-create the parent
+         ## so 0000 lands on genmkfile alone and atomically (R-173: no mkdir-then-chmod).
+         mkdir --parents -- "${root}/usr/share"
+         install -d -m 0000 -- "${root}/usr/share/genmkfile"
          ;;
    esac
 }

@@ -22,7 +22,7 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
-[ -v TMP ] || TMP=/tmp
+[ -n "${TMP:-}" ] || TMP=/tmp
 [ -v MSGCOLLECTOR_REPO ] || MSGCOLLECTOR_REPO=""
 
 if [ -n "${MSGCOLLECTOR_REPO}" ]; then
@@ -44,6 +44,11 @@ fi
 ## escalate_type_file in its real context -- no fragment extraction, no stubbed
 ## globals. Run it in a child shell with the args positional, so a quote in a
 ## path cannot break or inject into the command.
+## escalate() SOURCEs the real msgcollector and calls escalate_type_file in a clean
+## child shell with args positional -- the multi-statement 'bash -c' IS the test
+## isolation (the real subject in its real context), not hidden business logic, as in
+## the sibling unit_tests_test.sh. R-192 is waived for this deliberate sourceable pattern.
+## style-ok: R-192
 escalate() {
    MSGC="${subject}" bash -c '
       source "${MSGC}" </dev/null >/dev/null 2>&1 || true

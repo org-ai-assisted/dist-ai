@@ -49,7 +49,7 @@ export PYTHONDONTWRITEBYTECODE=1
 
 mydir="$( cd -- "$( dirname -- "${BASH_SOURCE[0]}" )" && pwd )"
 
-[ -v TMP ] || TMP=/tmp
+[ -n "${TMP:-}" ] || TMP=/tmp
 ## Per-suite logs go in a PRIVATE directory, not a predictable "${TMP}/<name>.log".
 ## The old path was guessable and opened with truncation, so any local user could
 ## pre-plant a symlink (ln -s ~/.bashrc /tmp/dist-ai-tests-all.privleap-tests.log)

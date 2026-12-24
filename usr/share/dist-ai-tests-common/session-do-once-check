@@ -28,7 +28,7 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
-[ -v TMP ] || TMP=/tmp
+[ -n "${TMP:-}" ] || TMP=/tmp
 
 subject="${1:?usage: session-do-once-check <session-script> <label>}"
 label="${2:?usage: session-do-once-check <session-script> <label>}"

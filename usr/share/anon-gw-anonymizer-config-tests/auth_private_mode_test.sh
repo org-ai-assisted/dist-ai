@@ -35,7 +35,7 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
-[ -v TMP ] || TMP=/tmp
+[ -n "${TMP:-}" ] || TMP=/tmp
 [ -v ANON_GW_ANONYMIZER_CONFIG_REPO ] || ANON_GW_ANONYMIZER_CONFIG_REPO=""
 [ -v AUTH_PRIVATE_MODE_TEST_INNER ] || AUTH_PRIVATE_MODE_TEST_INNER=""
 
