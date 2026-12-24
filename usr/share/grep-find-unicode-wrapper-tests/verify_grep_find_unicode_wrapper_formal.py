@@ -100,8 +100,12 @@ DEL = 0x7F
 ## flagged, not the harness's inherited C (the -verify runner exports LC_ALL=C for its own
 ## shell determinism). A wrapper that dropped its self-pin would, under UTF-8, miss every
 ## lone high byte 0x80..0xFF (grep -P treats them as invalid UTF-8) and T2 would catch it.
-## en_US.UTF-8 is the locale the sibling functional suite's [L] case also assumes present.
-SUBJECT_LOCALE_ENV = {"LC_ALL": "en_US.UTF-8"}
+## C.UTF-8 (NOT en_US.UTF-8): it is built into glibc/libc-bin so it is ALWAYS present -- no
+## dependency on the optional 'locales' package or a generated en_US.UTF-8, whose absence
+## would silently fall back to C and FALSE-FAIL a correct wrapper. A UTF-8 LC_CTYPE is all
+## this harness needs; unlike the sibling functional suite's [L] case it checks no 'sort'
+## collation, so it needs no dictionary locale.
+SUBJECT_LOCALE_ENV = {"LC_ALL": "C.UTF-8"}
 
 
 FAIL = 0
@@ -363,12 +367,26 @@ def _t2_self_safety(tmpdir):
     viol = subj.output_violations(proc.stdout)
     if viol:
         fail("T2 self-safety: suspicious filename leaked to stdout: %s" % viol)
-    ## stdout is not the only terminal sink. A wrapper that wrote matched paths -- or let a
-    ## grep diagnostic naming the operand (e.g. 'grep: <name>: Permission denied') through --
-    ## to stderr would leak the raw U+202E / ESC just the same. The real wrapper sanitises
-    ## grep's OWN stderr through the same NO_COLOR stcat; assert the harness verifies that,
-    ## so a regression dropping stderr sanitisation is caught here, not only in stdout.
-    viol_err = subj.output_violations(proc.stderr)
+    ## stdout is not the only terminal sink -- but a MATCH on a readable file is SILENT on
+    ## stderr, so the success-path invocation above cannot exercise stderr sanitisation
+    ## (asserting on its empty stderr would be vacuous). grep writes a diagnostic to stderr
+    ## only on an ERROR operand, so drive that explicitly: a NONEXISTENT path whose basename
+    ## carries the hostile bytes makes grep emit 'grep: <name>: No such file or directory'
+    ## NAMING it. The wrapper routes grep's OWN stderr through the same NO_COLOR stcat; assert
+    ## the raw U+202E / ESC are stripped there too, NON-vacuously (the sanitised ASCII
+    ## fragments must actually appear), so a regression dropping stderr sanitisation is caught.
+    missing_name = "err" + chr(0x202E) + chr(0x1B) + "[8mX" + chr(0x1B) + "[0m-missing.txt"
+    missing = os.path.join(tmpdir, missing_name)  # deliberately NOT created
+    err_proc = subj._invoke([subj.tool_path(), missing], env_extra=color_env)
+    if err_proc.returncode != 2:
+        fail("T2 self-safety: error operand did not exit 2 (exit %s) -- stderr witness "
+             "cannot run" % err_proc.returncode)
+        return
+    if b"err" not in err_proc.stderr or b"missing.txt" not in err_proc.stderr:
+        fail("T2 self-safety: grep diagnostic did not name the sanitised operand on stderr "
+             "(stderr=%r) -- the stderr leak check would be vacuous" % err_proc.stderr)
+        return
+    viol_err = subj.output_violations(err_proc.stderr)
     if viol_err:
         fail("T2 self-safety: suspicious filename leaked to stderr: %s" % viol_err)
 
