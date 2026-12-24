@@ -173,6 +173,35 @@ else
    notok "a directory sibling did not fail closed (rc=${scan_rc}, hits='${hits}')"
 fi
 
+## 7. A symlink-LOOP sibling, scanned from a BARE errexit shell (not a conditional), must
+##    return 2 WITH a diagnostic -- never abort silently. 'readlink --canonicalize' exits 1
+##    on a loop; the in-process cases above mask that via '|| scan_rc=$?' (errexit off in a
+##    ||-context, even inside a subshell), so this is driven in a genuine child 'bash -e'
+##    process -- the finding's own repro. Pre-fix: the unguarded command substitution aborts
+##    the function at exit 1, printing nothing and skipping remaining siblings (fail-silent).
+loop_dir="${work_dir}/loop"
+mkdir --parents -- "${loop_dir}"
+ln --symbolic -- a_loop_test.sh "${loop_dir}/a_loop_test.sh"
+errexit_child="${work_dir}/errexit_child.sh"
+cat > "${errexit_child}" <<'CHILD_EOF'
+#!/bin/bash
+## Source the real fragment ($1) and call the scan BARE under errexit over dir $2.
+set -o errexit
+set -o nounset
+# shellcheck disable=SC1090
+source "$1"
+genmkfile_scan_forbidden_env_shape "$2" /no/self
+CHILD_EOF
+child_err="${work_dir}/errexit_child.err"
+child_rc=0
+bash -- "${errexit_child}" "${_common_dir}/genmkfile-locate.bash" "${loop_dir}" \
+   >/dev/null 2>"${child_err}" || child_rc=$?
+if [ "${child_rc}" -eq 2 ] && [ -s "${child_err}" ]; then
+   ok "symlink-loop sibling under a bare errexit shell returns 2 with a diagnostic (no silent abort)"
+else
+   notok "symlink-loop sibling under errexit did not fail closed loudly (rc=${child_rc}, stderr-bytes=$(wc -c < "${child_err}")) -- finding 5"
+fi
+
 printf '%s\n' ""
 printf '%s\n' "${pass_count} passed, ${fail_count} failed"
 [ "${fail_count}" -eq 0 ]
