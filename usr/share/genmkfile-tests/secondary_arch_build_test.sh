@@ -306,12 +306,14 @@ run_build 'amd64 arm64' true false || d_rc=$?
 check 'restricted-only: uncovered secondary architecture is skipped' '1' "$(invocation_count)"
 check 'restricted-only: build succeeds without a spurious uncovered build' '0' "${d_rc}"
 
-## --- Case E: 'any-<cpu>' wildcard covers only its CPU -----------------------
-## 'Architecture: any-amd64' is a valid Debian wildcard: it covers the amd64
-## target (built) but not arm64 (skipped), so exactly the first architecture
-## builds (invocation count 1). Regression: before the matcher learned the
-## 'any-<cpu>' shape it matched NOTHING, so amd64 was wrongly treated as
-## uncovered and the package produced no .deb on any architecture (count 0).
+## --- Case E: 'any-<cpu>' wildcard matches by Debian CPU, not name suffix ----
+## 'Architecture: any-amd64' covers BOTH amd64 and x32 -- x32's Debian CPU is
+## amd64 though its arch NAME suffix is 'x32' -- so both build (invocation count
+## 2). Two regressions this guards, each of which would yield a WRONG count:
+##   - the matcher once handled no 'any-<cpu>' shape at all (count 0);
+##   - a suffix compare ('any-${target##*-}') covers amd64 but NOT x32, whose
+##     name suffix 'x32' is not its CPU 'amd64' (count 1).
+## Only a real CPU-table match (dpkg-architecture) yields 2.
 # shellcheck disable=SC2016  # literal debian/control fixture; ${misc:Depends} is a substvar, not to expand
 write_control 'Package: gmf-sec-pkg
 Architecture: any-amd64
@@ -319,8 +321,8 @@ Depends: ${misc:Depends}
 Description: any-amd64 wildcard fixture
  Not a real package.'
 e_rc=0
-run_build 'amd64 arm64' true false || e_rc=$?
-check 'any-<cpu>: wildcard covers its CPU target, builds the first architecture' '1' "$(invocation_count)"
+run_build 'amd64 x32' true false || e_rc=$?
+check 'any-<cpu>: wildcard matches by Debian CPU (amd64 and x32), not name suffix' '2' "$(invocation_count)"
 check 'any-<cpu>: build succeeds without a spurious uncovered build' '0' "${e_rc}"
 
 ## --- Case F: malformed control fails loud (never a silent skip) -------------
