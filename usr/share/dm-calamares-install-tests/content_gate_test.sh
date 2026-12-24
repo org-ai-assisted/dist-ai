@@ -282,7 +282,16 @@ diag_rc=0
 printf '%s\n' 'unvalidated' | "${stamp_bin}" -- "${diag_base}/10-x.png.status" 2>&- || diag_rc=$?
 check "a clearable leaf with CLOSED stderr still exits the verified-cleared code 4 (diag cannot flip it)" \
    "${diag_rc}" '4'
-check "...and the closed-stderr clear removed the hostile symlink without touching its root victim" \
+## Verify the clear ACTUALLY happened (not merely that the tool exited 4): a code-4 that skipped
+## remove_checked would leave the hostile symlink. Mirror case (a)'s absence check.
+if [ -e "${diag_base}/10-x.png.status" ] || [ -L "${diag_base}/10-x.png.status" ]; then
+   h_leaf_state='present'
+else
+   h_leaf_state='cleared'
+fi
+check "...and the closed-stderr clear actually REMOVED the hostile symlink leaf" \
+   "${h_leaf_state}" 'cleared'
+check "...and the closed-stderr clear did not touch the symlink's root victim" \
    "$(cat -- "${diag_base}/victim")" 'ROOT-VICTIM'
 
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
