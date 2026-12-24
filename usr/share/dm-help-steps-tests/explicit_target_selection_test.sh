@@ -72,6 +72,14 @@ if [ "$(basename -- "${subject_dir}")" != "help-steps" ]; then
    exit 1
 fi
 subject="${subject_dir}/$(basename -- "${subject}")"
+## Re-check AFTER normalization too: the raw-path check above does not catch a resolved path that
+## only now fails -- e.g. one exceeding PATH_MAX (ENAMETOOLONG) once made absolute -- which would
+## otherwise reach drive() as a cryptic 'bash: ... File name too long' (rc 126). Both checks are
+## needed: the raw check rejects a trailing-slash/dir target, this one the resolved-path failures.
+if [ ! -f "${subject}" ] || [ ! -r "${subject}" ]; then
+   printf '%s\n' "FATAL: resolved subject '${subject}' is not a readable regular file; point DM_BUILD_OFFICIAL_ONE at <checkout>/help-steps/dm-build-official-one." >&2
+   exit 1
+fi
 dm_checkout="$(dirname -- "${subject_dir}")"
 if [ ! -x "${dm_checkout}/derivative-maker" ]; then
    printf '%s\n' "FATAL: resolved checkout '${dm_checkout}' has no ./derivative-maker; point DM_BUILD_OFFICIAL_ONE / DERIVATIVE_MAKER_DIR at a real checkout." >&2
