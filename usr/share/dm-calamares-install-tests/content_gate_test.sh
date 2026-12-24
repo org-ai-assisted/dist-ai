@@ -236,6 +236,24 @@ check "stale 'validated' + a refused stamp (symlinked ancestor) fails CLOSED (ec
 check "stale-green fail-closed does NOT clobber the real-tree sentinel through the ancestor link" \
    "$(cat -- "${stale_base}/real/shots/10-nogold.png.status")" 'validated'
 
+## (f) FAIL-CLOSED on an UNEXPECTED stamp exit (agy+grok): the gate trusts ONLY exit 0 (wrote) and 3
+## (write failed but stale sidecar VERIFIED cleared). Any other code -- Python's generic rc 1 from an
+## uncaught exception, an ImportError on a version-skewed deploy, a stdin/stderr OSError -- must fail
+## the shot CLOSED, never be misread as a safe clear. A stub stamp that exits 1 stands in for that
+## crash (forcing content_gate_run's stamp-failure branch deterministically); with a stale 'validated'
+## present the run must fail closed. RED on a mapping that treated rc 1 as "cleared" (the shot would
+## read green despite the crashed stamp). Isolated dir so the stub cannot taint the real-tool cases.
+crash_stub="${work}/image-sidecar-stamp-crash"
+printf '%s\n' '#!/bin/bash' 'exit 1' > "${crash_stub}"
+chmod +x "${crash_stub}"
+crash_dir="${work}/crashstamp"
+mkdir --parents -- "${crash_dir}"
+printf '%s' 'PNG' > "${crash_dir}/10-nogold.png"
+printf '%s\n' 'validated' > "${crash_dir}/10-nogold.png.status"
+crash_count="$(IMAGE_SIDECAR_STAMP="${crash_stub}" content_gate_run "${golden_dir}" "${crash_dir}")"
+check "an unexpected stamp exit (rc 1 -- a crash/skew stand-in) fails the shot CLOSED, not misread as cleared" \
+   "$([ "${crash_count}" -gt 0 ] && printf '%s' failclosed || printf '%s' falsegreen)" 'failclosed'
+
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ] || { printf '%s\n' "FAILED" >&2; exit 1; }
 printf '%s\n' "OK"
