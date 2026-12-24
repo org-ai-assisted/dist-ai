@@ -406,6 +406,32 @@ else
    cat -- "${workdir}/out.txt" >&2
 fi
 
+## --- the fork CI builds from outranks another remote's stale 'ai' -------------
+## Canary: aa_mirror sorts first and its 'ai' equals the pin, so taking the first
+## answer reads "not behind" while org-ai-assisted, which CI builds, is ahead.
+stalemirror="${workdir}/stalemirror"
+build_fixture "${stalemirror}"
+stalemirror_mirror="${workdir}/stalemirror-mirror.git"
+stalemirror_fork="${workdir}/org-ai-assisted/sub.git"
+mkdir --parents -- "${workdir}/org-ai-assisted"
+git_quiet init --quiet --bare -- "${stalemirror_mirror}"
+git_quiet init --quiet --bare -- "${stalemirror_fork}"
+git_quiet -C "${stalemirror}/sub" push --quiet -- "${stalemirror_mirror}" HEAD:refs/heads/ai
+stalemirror_maker="${workdir}/stalemirror-maker"
+git_quiet -c protocol.file.allow=always clone --quiet -- "${stalemirror}/sub" "${stalemirror_maker}" >/dev/null 2>&1
+printf '%s\n' 'ai work' >> "${stalemirror_maker}/file.txt"
+git_quiet -C "${stalemirror_maker}" commit --quiet --all --no-verify --message 'ai ahead'
+git_quiet -C "${stalemirror_maker}" push --quiet -- "${stalemirror_fork}" HEAD:refs/heads/ai
+git_quiet -C "${stalemirror}/sub" remote add aa_mirror "file://${stalemirror_mirror}"
+git_quiet -C "${stalemirror}/sub" remote add zz_fork "file://${stalemirror_fork}"
+git_quiet -C "${stalemirror}/sub" config protocol.file.allow always
+rc="$(run_preflight "${stalemirror}")"
+if [ "${rc}" -ne 0 ] && grep --quiet --fixed-strings -- 'BEHIND their published' "${workdir}/out.txt"; then
+   pass "a stale 'ai' on another remote does not hide a pin behind org-ai-assisted"
+else
+   fail "a stale 'ai' on another remote hid a pin behind the fork CI builds from"
+fi
+
 ## --- a failed ls-remote is a hard failure, not a silent pass -----------------
 ## Canary: the inner pipeline's status must be ls-remote's, not the trailing read's.
 ## An unreachable network remote (and no other remote serving 'ai') must FAIL loud.

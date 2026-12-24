@@ -191,9 +191,12 @@ stage "submodules: gitlink behind the published 'ai' tip"
 behind_rc=0
 # shellcheck disable=SC2016  # inner-shell payload: ${toplevel}/${sm_path}/${displaypath} resolved by git submodule foreach at runtime
 behind_report="$( git -C "${source_dir}" submodule --quiet foreach --recursive '
+   ## The fork CI builds from goes FIRST: another remote can publish a stale ai,
+   ## and asking every remote in turn costs one ssh round trip each.
    net_remotes=""
    for r in $(git remote); do
       case "$(git remote get-url "${r}" 2>/dev/null)" in
+         *[:/]org-ai-assisted/*) net_remotes="${r} ${net_remotes}" ;;
          *://*|*@*:*) net_remotes="${net_remotes} ${r}" ;;
       esac
    done
