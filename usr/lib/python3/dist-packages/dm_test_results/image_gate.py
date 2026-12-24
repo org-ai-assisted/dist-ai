@@ -169,6 +169,25 @@ def open_checked_write_fd(path, mode=0o644):
     return fd
 
 
+def remove_checked(path):
+    """Unlink PATH through the SAME per-component O_NOFOLLOW walk as open_checked_write_fd, so a
+    stale sidecar can be cleared fail-closed WITHOUT ever following a planted symlink. The leaf is
+    unlinked relative to the pinned real parent dir fd (unlinkat, flag 0): a symlink LEAF is removed
+    AS THE LINK -- its target (a root-owned file the account aimed it at) is never touched -- and a
+    symlinked ANCESTOR raises (the walk refuses), so root never deletes THROUGH an account-planted
+    ancestor redirect (the same LPE open_checked_write_fd refuses on write). An ALREADY-ABSENT leaf
+    (ENOENT) is success -- absence is the desired cleared state. Any other failure (EISDIR on a
+    planted dir, a refused ancestor) raises, so the caller fails CLOSED. Returns None on success."""
+    dir_fd, leaf = _walk_to_leaf_dir(path)
+    try:
+        try:
+            os.unlink(leaf, dir_fd=dir_fd)
+        except FileNotFoundError:
+            pass  ## already absent: absence == unvalidated, the cleared state we want
+    finally:
+        os.close(dir_fd)
+
+
 ## Cap on the snapshot read below -- a screenshot is small; this bounds an account planting a huge
 ## regular "image" to exhaust root memory. Comfortably above any real capture.
 _IMAGE_SNAPSHOT_MAX = 64 * 1024 * 1024

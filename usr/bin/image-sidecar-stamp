@@ -22,9 +22,16 @@ regular file reached by a fully non-symlinked path.
 Usage:
   printf '%s\n' TOKEN | image-sidecar-stamp -- PATH
 
-The token is read from STDIN (so a caller-controlled token never rides argv). BEST-EFFORT, like the
-OCR sidecar: a refused/failed destination writes nothing and exits 1, so the gate's `|| true` keeps
-the run going. Exit: 0 token written, 1 destination refused/unwritable, 2 usage error."""
+The token is read from STDIN (so a caller-controlled token never rides argv). GATE INTEGRITY -- a
+FAILED write must never leave a STALE prior-run token to read green: on a write failure this CLEARS
+any existing sidecar through the SAME O_NOFOLLOW walk (remove_checked -- unlinks a symlink/FIFO leaf
+as the link, refuses a symlinked ancestor), so absence == unvalidated downstream. Only if even that
+safe clear is refused (a symlinked-ancestor redirect we must not follow) does the caller need to
+fail the run closed. Exit:
+  0  token written
+  1  write failed BUT the stale sidecar was cleared or already absent (absence == unvalidated, safe)
+  3  write failed AND the stale sidecar could NOT be safely cleared -- caller must fail CLOSED
+  2  usage error"""
 
 import argparse
 import os
@@ -36,7 +43,7 @@ _LIB = os.path.join(
 if os.path.isdir(_LIB) and _LIB not in sys.path:
     sys.path.insert(0, _LIB)
 
-from dm_test_results.image_gate import open_checked_write_fd  # noqa: E402
+from dm_test_results.image_gate import open_checked_write_fd, remove_checked  # noqa: E402
 
 
 def parse_args(argv):
@@ -55,6 +62,15 @@ def main(argv):
             handle.write(token)
     except OSError as exc:
         sys.stderr.write("image-sidecar-stamp: cannot write %s -- %s\n" % (args.path, exc))
+        ## Fail-closed: the failed write must not leave a stale PRIOR-run token to read green. Clear
+        ## it through the same O_NOFOLLOW walk (never follow a leaf/ancestor symlink). If even that
+        ## safe clear is refused (a symlinked ancestor), exit 3 so the caller fails the run closed.
+        try:
+            remove_checked(args.path)
+        except OSError as rm_exc:
+            sys.stderr.write(
+                "image-sidecar-stamp: cannot clear stale %s -- %s\n" % (args.path, rm_exc))
+            return 3
         return 1
     return 0
 

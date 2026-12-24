@@ -15,8 +15,9 @@
 ##       to each shot, so the per-shot verdict reaches result.json + the served page (today the
 ##       verdict died on the lane's stderr -- every shot read green);
 ##   (c) writes the OCR text sidecar <shot>.ocr.txt (image-ocr-sidecar) as published evidence.
-## content_gate_run RETURNS the content-MISMATCH count (0 = clean) so the caller flips the run rc
-## in ONE line -- keeping the lane's on_exit easy to reorder (task #61).
+## content_gate_run RETURNS the fail-closed count -- content MISMATCHES plus any shot whose stale
+## .status could not be safely cleared after a failed stamp (0 = clean) -- so the caller flips the
+## run rc in ONE line, keeping the lane's on_exit easy to reorder (task #61).
 ##
 ## A pure library: defines functions only, no top-level strict-mode block (which would leak into
 ## the sourcing script -- the lane, or the unit test). Siblings are overridable via env for tests.
@@ -59,14 +60,14 @@ content_gate_assert_shot() {
 
 ## content_gate_run <golden_dir> <shot_dir>
 ## Assert + stamp a .status sidecar for every ${shot_dir}/*.png, write the .ocr.txt sidecars, print
-## a one-line tally to STDERR, and ECHO the content-mismatch count (0 = clean) on STDOUT -- the
-## caller reads it with a command substitution. The count goes via stdout, NOT the exit status: a
-## `return N` wraps to an 8-bit code (256 mismatches -> exit 0 -> a FALSE PASS), so it is unsafe as
-## a counter. Returns 0. Best-effort on the OCR sidecars (an AID, not a gate); the content MISMATCH
-## count is the only thing that flips the run rc.
+## a one-line tally to STDERR, and ECHO the fail-closed count (content mismatches + shots whose stale
+## .status could not be cleared after a failed stamp; 0 = clean) on STDOUT -- the caller reads it
+## with a command substitution. The count goes via stdout, NOT the exit status: a `return N` wraps to
+## an 8-bit code (256 mismatches -> exit 0 -> a FALSE PASS), so it is unsafe as a counter. Returns 0.
+## Best-effort on the OCR sidecars (an AID, not a gate); the echoed count is what flips the run rc.
 content_gate_run() {
    local golden_dir="$1" shot_dir="$2"
-   local shot stage golden token mismatch=0 unvalidated=0 validated=0 ocr_error=0
+   local shot stage golden token mismatch=0 unvalidated=0 validated=0 ocr_error=0 uncleanable=0 stamp_rc=0
    for shot in "${shot_dir}"/*.png; do
       ## Only a real, non-symlink PNG: the shot dir is chowned to TEST_USER, so a symlinked entry would
       ## make root OCR-read a file TEST_USER itself cannot (info disclosure). [-f] alone follows a symlink.
@@ -91,25 +92,42 @@ content_gate_run() {
             unvalidated=$(( unvalidated + 1 ))
             ;;
       esac
-      ## Stamp the sidecar the publisher reads, best-effort (a write failure must not abort the gate).
-      ## The shot dir is TEST_USER-owned, so the root write must not cross the privilege boundary.
-      ## image-sidecar-stamp writes via the shared per-component O_NOFOLLOW openat walk
-      ## (image_gate.open_checked_write_fd, as image-ocr-sidecar does): a symlinked LEAF or any
-      ## ANCESTOR dir -- a TEST_USER-planted redirect of root's create/truncate into a root-owned file,
-      ## an LPE -- fails ELOOP, a planted FIFO fails fast (O_NONBLOCK, no blocking root's open forever:
-      ## a DoS), and a non-regular dest is refused. A bare `dd oflag=nofollow` / `>` guards only the
-      ## LEAF, so an ancestor-dir swap still clobbers THROUGH it; the walk closes that. A device/
-      ## hardlink-to-root needs CAP_MKNOD / defeating fs.protected_hardlinks, neither of which TEST_USER
-      ## holds. A write failure or a same-principal FORGED token reads downstream as a non-green verdict
-      ## (safe-fail); forgery is out of scope anyway -- TEST_USER owns the shots, so it already controls
-      ## the verdict they produce.
-      printf '%s\n' "${token}" | "${IMAGE_SIDECAR_STAMP:-image-sidecar-stamp}" -- "${shot}.status" 2>/dev/null || true
+      ## Stamp the sidecar the publisher reads. The shot dir is TEST_USER-owned, so the root write must
+      ## not cross the privilege boundary. image-sidecar-stamp writes via the shared per-component
+      ## O_NOFOLLOW openat walk (image_gate.open_checked_write_fd, as image-ocr-sidecar does): a
+      ## symlinked LEAF or any ANCESTOR dir -- a TEST_USER-planted redirect of root's create/truncate
+      ## into a root-owned file, an LPE -- fails ELOOP, a planted FIFO fails fast (O_NONBLOCK, no
+      ## blocking root's open forever: a DoS), and a non-regular dest is refused. A bare
+      ## `dd oflag=nofollow` / `>` guards only the LEAF, so an ancestor-dir swap still clobbers THROUGH
+      ## it; the walk closes that. A device/hardlink-to-root needs CAP_MKNOD / defeating
+      ## fs.protected_hardlinks, neither of which TEST_USER holds.
+      ##
+      ## GATE INTEGRITY (not a privilege defense -- a same-principal FORGED token is out of scope:
+      ## TEST_USER owns the shots, so it already controls its own verdict): a FAILED stamp must never
+      ## leave a STALE prior-run token to read green. On a write failure image-sidecar-stamp CLEARS the
+      ## stale sidecar through the same walk and exits 1 (absence == unvalidated, the honest outcome);
+      ## only if even that safe clear is refused (a symlinked-ancestor redirect we must not follow) does
+      ## it exit 3, and we fail the shot CLOSED (count it so the run rc flips) rather than publish a
+      ## stale green. The conditional keeps a stamp failure from aborting the lane under the caller's
+      ## errexit/pipefail (it replaces a bare `|| true`, which silently kept the stale green).
+      if printf '%s\n' "${token}" | "${IMAGE_SIDECAR_STAMP:-image-sidecar-stamp}" -- "${shot}.status"; then
+         : ## token written
+      else
+         stamp_rc=$?
+         if [ "${stamp_rc}" -ne 1 ]; then
+            printf '%s\n' \
+               "content-gate: ERROR: ${stage}: .status unwritable and stale token uncleanable -- failing closed" >&2
+            uncleanable=$(( uncleanable + 1 ))
+         fi
+      fi
    done
    ## Publish the OCR text beside each shot (evidence; the material a golden is approved FROM).
    ## Best-effort: an OCR hiccup writes no sidecar for that frame but never fails the run.
    "${IMAGE_OCR_SIDECAR:-image-ocr-sidecar}" -- "${shot_dir}" >/dev/null 2>&1 || true
    printf '%s\n' \
-      "content-gate: ${validated} validated, ${unvalidated} unvalidated, ${mismatch} mismatch, ${ocr_error} ocr-error" >&2
-   printf '%s\n' "${mismatch}"
+      "content-gate: ${validated} validated, ${unvalidated} unvalidated, ${mismatch} mismatch, ${ocr_error} ocr-error, ${uncleanable} uncleanable" >&2
+   ## A shot whose stale token could not be cleared fails CLOSED alongside a content mismatch -- both
+   ## must flip the run rc, so the caller reads one count covering either reason to not trust the run.
+   printf '%s\n' "$(( mismatch + uncleanable ))"
    return 0
 }

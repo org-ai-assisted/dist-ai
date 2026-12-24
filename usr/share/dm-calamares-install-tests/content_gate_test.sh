@@ -157,17 +157,25 @@ check "300 mismatches report 300 (no 8-bit wrap)" "${wrap_mismatch}" '300'
 harden_dir="${work}/harden"
 mkdir --parents -- "${harden_dir}"
 
-## (a) WRITE primitive: a pre-planted SYMLINK at <shot>.status must NOT be followed -- root's `>` would
-## otherwise clobber the symlink's target (a root-owned file). The guard skips the stamp; target intact.
+## (a) WRITE primitive: a pre-planted SYMLINK at <shot>.status must NOT be followed -- root's write
+## would otherwise clobber the symlink's target (a root-owned file). The O_NOFOLLOW walk fails the
+## write (ELOOP on the leaf); the stale/hostile sidecar is then CLEARED through the same walk --
+## os.unlink removes the symlink AS THE LINK, never touching its target -- so no forged/stale token
+## survives (absence == unvalidated), and the root victim is intact.
 victim="${work}/victim-root-file"
 printf '%s\n' 'ORIGINAL-ROOT-CONTENT' > "${victim}"
 printf '%s' 'PNG' > "${harden_dir}/10-good.png"
 ln --symbolic -- "${victim}" "${harden_dir}/10-good.png.status"
 content_gate_run "${golden_dir}" "${harden_dir}" >/dev/null
-check "a symlinked .status is NOT followed -- the symlink target is not clobbered" \
+check "a symlinked .status leaf is NOT followed -- the root-owned symlink target is not clobbered" \
    "$(cat -- "${victim}")" 'ORIGINAL-ROOT-CONTENT'
-check "a symlinked .status is left as a symlink (stamp skipped, not written through)" \
-   "$([ -L "${harden_dir}/10-good.png.status" ] && printf '%s' yes || printf '%s' no)" 'yes'
+if [ -e "${harden_dir}/10-good.png.status" ] || [ -L "${harden_dir}/10-good.png.status" ]; then
+   a_leaf_state='present'
+else
+   a_leaf_state='cleared'
+fi
+check "a hostile symlink .status leaf is cleared (removed), not left as a stale/forged verdict" \
+   "${a_leaf_state}" 'cleared'
 
 ## (b) READ primitive: a SYMLINK shot is skipped entirely (not OCR-read, not stamped) -- so TEST_USER
 ## cannot aim root's OCR read at a file it cannot itself open.
@@ -209,6 +217,24 @@ ln --symbolic -- "${anc_base}" "${work}/anclink"
 content_gate_run "${golden_dir}" "${work}/anclink/shots" >/dev/null
 check "a symlinked ANCESTOR of the shot dir is refused -- the .status sentinel is NOT clobbered through it" \
    "$(cat -- "${anc_base}/shots/10-good.png.status")" 'ANCESTOR_STATUS_SENTINEL_DO_NOT_CLOBBER'
+
+## (e) STALE-GREEN fail-closed (codex repro): a prior-run 'validated' .status on a now-UNVALIDATED
+## (no-golden) shot, reached through a symlinked ANCESTOR so BOTH the stamp write AND the safe clear
+## are refused (O_NOFOLLOW walk). The gate must NOT let the stale green read through silently: it
+## fails the shot CLOSED, so content_gate_run echoes a NON-ZERO count (-> the lane sets rc=1). RED
+## pre-fix: the bare `|| true` swallowed the failed stamp, the stale 'validated' persisted, and the
+## echoed count stayed 0 (a FALSE PASS). The real-tree sentinel must stay intact -- clearing it would
+## mean following the ancestor link, the very LPE this gate refuses (see case (d)).
+stale_base="${work}/stalegreen"
+mkdir --parents -- "${stale_base}/real/shots"
+printf '%s' 'PNG' > "${stale_base}/real/shots/10-nogold.png"
+printf '%s\n' 'validated' > "${stale_base}/real/shots/10-nogold.png.status"
+ln --symbolic -- "${stale_base}/real" "${stale_base}/link"
+stale_count="$(content_gate_run "${golden_dir}" "${stale_base}/link/shots")"
+check "stale 'validated' + a refused stamp (symlinked ancestor) fails CLOSED (echoed count > 0)" \
+   "$([ "${stale_count}" -gt 0 ] && printf '%s' failclosed || printf '%s' falsegreen)" 'failclosed'
+check "stale-green fail-closed does NOT clobber the real-tree sentinel through the ancestor link" \
+   "$(cat -- "${stale_base}/real/shots/10-nogold.png.status")" 'validated'
 
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ] || { printf '%s\n' "FAILED" >&2; exit 1; }
