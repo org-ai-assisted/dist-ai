@@ -59,14 +59,18 @@ e9_line="${e9_front}${tail_half}"
 bug_locale=""
 while IFS= read -r loc; do
    case "${loc}" in
-      C|C.*|POSIX|POSIX.*)
-         continue
-         ;;
+      ## Any UTF-8 locale is a candidate -- INCLUDING C.utf8 / C.UTF-8, which (unlike pure C /
+      ## POSIX byte locales) is multibyte and DOES expose the fail-open, so minimal Debian hosts
+      ## with only C/C.utf8/POSIX still exercise the canary instead of skipping.
       *.utf8|*.UTF-8|*.utf-8|*.UTF8)
          if ! LC_ALL="${loc}" grep --quiet --text --extended-regexp "${scan_regex}" <<< "${e9_line}"; then
             bug_locale="${loc}"
             break
          fi
+         ;;
+      *)
+         ## Byte locales (C, POSIX, or any without a UTF-8 encoding) never expose it.
+         continue
          ;;
    esac
 done < <(locale -a 2>/dev/null || true)
@@ -147,6 +151,21 @@ if [ -n "${blank_ws}" ]; then
    fi
 else
    printf '%s\n' "  note: no [[:blank:]] Unicode code point under ${bug_locale}; finding-4 sub-case not exercised"
+fi
+
+## --- findings 3,4 (readonly LC_ALL): a caller that marks LC_ALL readonly must not defeat the
+## byte-wise pin. 'env LC_ALL=C grep' sets the child environment directly; a 'LC_ALL=C grep'
+## SHELL prefix is rejected (readonly variable) and grep then runs in the caller's UTF-8 locale
+## -- fail-open. Reuse the 0xE9 sibling; it must still be flagged under a readonly UTF-8 LC_ALL.
+ro_rc=0
+# shellcheck disable=SC2030,SC2031  ## subshell-local readonly LC_ALL; parent locale unchanged
+ro_hits="$( export LC_ALL="${bug_locale}"; readonly LC_ALL; genmkfile_scan_forbidden_env_shape "${e9_dir}" /no/self )" || ro_rc=$?
+if [ "${ro_rc}" -ge 2 ]; then
+   notok "readonly-LC_ALL scan errored (rc=${ro_rc}) under ${bug_locale}"
+elif grep --quiet --fixed-strings 'e9_test.sh' <<< "${ro_hits}"; then
+   ok "forbidden sibling still flagged under a readonly UTF-8 LC_ALL (env pin, not a shell prefix)"
+else
+   notok "forbidden sibling MISSED under readonly LC_ALL -- shell-prefix pin defeated (findings 3,4)"
 fi
 
 printf '%s\n' ""

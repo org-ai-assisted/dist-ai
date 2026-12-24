@@ -41,10 +41,7 @@ genmkfile_require_helper() {
       ## share dir: a relative or symlinked GENMKFILE_BIN would otherwise resolve
       ## the helper lexically to the wrong checkout (or a cwd-relative path that
       ## breaks once a test changes directory).
-      ## '|| bin_real=""' so a symlink-loop / dangling GENMKFILE_BIN (readlink exits 1)
-      ## does not abort under errexit with no message: the empty path flows into the
-      ## '[ ! -r ]' check below, which prints the FATAL and exits 1 (loud, diagnosed).
-      bin_real="$(readlink --canonicalize -- "${GENMKFILE_BIN}")" || bin_real=""
+      bin_real="$(readlink --canonicalize -- "${GENMKFILE_BIN}")"
       from_bin="$(dirname -- "$(dirname -- "${bin_real}")")/share/genmkfile/make-helper-one.bsh"
       if [ ! -r "${from_bin}" ]; then
          printf '%s\n' "FATAL: GENMKFILE_BIN set but '${from_bin}' is not readable." >&2
@@ -109,10 +106,7 @@ genmkfile_require_bin() {
    ## the share dir from GENMKFILE_BIN), so a SHARE-only selection cannot silently
    ## fall through to the dm checkout and test a DIFFERENT subject.
    if [ -n "${GENMKFILE_SHARE:-}" ]; then
-      ## '|| share_real=""' so a symlink-loop / dangling GENMKFILE_SHARE (readlink exits 1)
-      ## does not abort under errexit with no message: the empty path flows into the
-      ## '[ ! -x ]' check below, which prints the FATAL and exits 1 (loud, diagnosed).
-      share_real="$(readlink --canonicalize -- "${GENMKFILE_SHARE}")" || share_real=""
+      share_real="$(readlink --canonicalize -- "${GENMKFILE_SHARE}")"
       candidate="$(dirname -- "$(dirname -- "${share_real}")")/bin/genmkfile"
       if [ ! -x "${candidate}" ]; then
          printf '%s\n' "FATAL: GENMKFILE_SHARE set but '${candidate}' is not executable." >&2
@@ -236,9 +230,10 @@ genmkfile_invoke() {
 ##     split the match yet still exec. Stripping makes the scan see what bash executes; it
 ##     also removes the byte GNU grep uses to declare a file binary and suppress stdout.
 ##   - 'grep -a' keeps any OTHER non-text byte (e.g. 0xE9) from tripping binary mode.
-##   - 'LC_ALL=C grep' runs the match byte-wise, not in the caller's locale: a UTF-8
+##   - 'env LC_ALL=C grep' runs the match byte-wise, not in the caller's locale: a UTF-8
 ##     locale would otherwise break '.*' / the char classes on an invalid multibyte byte
-##     (miss a forbidden line) and misclassify Unicode whitespace as [[:blank:]].
+##     (miss a forbidden line) and misclassify Unicode whitespace as [[:blank:]]. 'env' (not
+##     a 'LC_ALL=C' shell prefix) so a caller's 'readonly LC_ALL' cannot defeat the pin.
 ##   - readability is checked with '[ -r ]' (a dangling symlink / unreadable sibling -> rc=2),
 ##     and the file is fed via REDIRECT (no '-'-leading filename reaching grep as an option).
 genmkfile_scan_forbidden_env_shape() {
@@ -284,11 +279,14 @@ genmkfile_scan_forbidden_env_shape() {
       ## not resting on "grep cannot fail on a herestring with a constant regex" (true today).
       _raw=""
       _grc=0
-      ## LC_ALL=C: run byte-wise, not in the caller's locale. Under a UTF-8 locale an
+      ## 'env LC_ALL=C': run byte-wise, not in the caller's locale. Under a UTF-8 locale an
       ## invalid multibyte byte breaks '.*' / the char classes, so a forbidden line
-      ## carrying a non-UTF-8 byte is MISSED (fail-open). C makes every byte a 1-byte
-      ## char, so the scan sees exactly what bash executes.
-      _raw="$(LC_ALL=C grep -anE '(^|[^[:alnum:]_])env[[:space:]].*\$\{?genmkfile_bin(_path)?([^[:alnum:]_]|$)' <<< "${_denul}")" || _grc=$?
+      ## carrying a non-UTF-8 byte is MISSED (fail-open). C makes every byte a 1-byte char,
+      ## so the scan sees exactly what bash executes. 'env' NOT a 'LC_ALL=C grep' shell prefix:
+      ## a caller with 'readonly LC_ALL' rejects the prefix assignment and grep would still run
+      ## in the caller's locale (and in posix mode the assignment aborts the sub -> fail-open) --
+      ## env sets the child's environment directly, immune to a readonly shell var.
+      _raw="$(env LC_ALL=C grep -anE '(^|[^[:alnum:]_])env[[:space:]].*\$\{?genmkfile_bin(_path)?([^[:alnum:]_]|$)' <<< "${_denul}")" || _grc=$?
       if [ "${_grc}" -ge 2 ]; then
          printf '%s\n' "genmkfile_scan_forbidden_env_shape: scan failed for sibling '${_f}' (grep exit ${_grc})" >&2
          _rc=2
@@ -298,14 +296,14 @@ genmkfile_scan_forbidden_env_shape() {
       ## Drop '#'-comment lines on the 'lineno:content' form BEFORE prefixing the filename, so
       ## a ':' in the path cannot break the comment anchor. [[:blank:]] (space/tab) NOT
       ## [[:space:]]: bash treats only blanks as comment-leading, so a '\f#'/'\v#'/'\r#' line
-      ## is RUNNABLE and must not be filtered as a comment. LC_ALL=C + -a: byte-wise so
+      ## is RUNNABLE and must not be filtered as a comment. 'env LC_ALL=C' + -a: byte-wise so
       ## [[:blank:]] is EXACTLY space/tab (a Unicode-whitespace-led runnable line must not
       ## be classed as a comment) and a non-UTF-8 byte in a matched line cannot trip grep's
-      ## binary-mode and suppress it (both fail-open). Reads a string (no file I/O); 1 = all
-      ## lines filtered, which is fine.
+      ## binary-mode and suppress it (both fail-open); 'env' not a shell prefix so a readonly
+      ## caller LC_ALL cannot defeat it. Reads a string (no file I/O); 1 = all lines filtered.
       while IFS= read -r _line; do
          [ -n "${_line}" ] && printf '%s\n' "${_f}:${_line}"
-      done < <(LC_ALL=C grep -avE '^[0-9]+:[[:blank:]]*#' <<< "${_raw}" || true)
+      done < <(env LC_ALL=C grep -avE '^[0-9]+:[[:blank:]]*#' <<< "${_raw}" || true)
    done
    return "${_rc}"
 }
