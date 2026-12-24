@@ -100,14 +100,17 @@ def _path_covers(path_glob: str, target: str) -> bool:
 
 
 def _deny_exec_covers(lines, target) -> bool:
-    """True if any 'deny ... x' rule's path covers target (a deny that
-    AppArmor would apply before the allow, denying the exec)."""
+    """True if any covering 'deny' rule would break exec of target. These
+    scripts are run via inline exec ('ix'/'rix'), which must READ+map the file,
+    so a covering deny of EITHER 'x' or 'r' denies execution -- a broad
+    'deny .../** r,' hardening rule is a realistic regression. AppArmor applies
+    a matching deny before the allow."""
     for line in lines:
         match = _DENY_RE.match(line)
         if not match:
             continue
         path_glob, mode = match.groups()
-        if 'x' in mode and _path_covers(path_glob, target):
+        if ('x' in mode or 'r' in mode) and _path_covers(path_glob, target):
             return True
     return False
 
