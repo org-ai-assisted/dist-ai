@@ -561,15 +561,22 @@ wire() {
          ## fails, a non-asserting one false-greens.
          ## PRIVLEAP_REPO: helper-scripts-lib-tests-bwrap/use_leaprun_real_privleapd_test.sh
          ## drives the REAL privleapd + leaprun, which it lists as required files (hard
-         ## FATAL when absent). Wire it explicitly so the suite never depends on the test's
-         ## fragile sibling fallback (readlink ${HELPER_SCRIPTS_REPO}/../privleap), which
-         ## breaks for a standalone helper-scripts checkout with privleap uninstalled.
+         ## FATAL when absent), so prefer wiring it from the checkout over the test's
+         ## fragile sibling fallback (readlink ${HELPER_SCRIPTS_REPO}/../privleap).
          wire_env=(
             "HELPER_SCRIPTS_REPO=${hs}"
             "HELPER_SCRIPTS_PATH=${hs}"
             "PYTHONPATH=${hs}/usr/lib/python3/dist-packages${PYTHONPATH:+:${PYTHONPATH}}"
-            "PRIVLEAP_REPO=$( pkg_dir privleap )"
          )
+         ## Wire PRIVLEAP_REPO only when it RESOLVES: in --repo-root/monorepo mode pkg_dir
+         ## yields the checkout; in standalone --component mode (no repo_root) it is empty,
+         ## and wiring an empty value would CLOBBER a caller's ambient PRIVLEAP_REPO (the
+         ## applied 'env VAR= ...' wins), defeating the test's own ambient/sibling fallback.
+         ## Omitted, the test resolves privleap itself and still hard-FATALs if truly absent.
+         privleap_repo="$( pkg_dir privleap )"
+         if [ -n "${privleap_repo}" ]; then
+            wire_env+=( "PRIVLEAP_REPO=${privleap_repo}" )
+         fi
          ;;
       lockfile)
          ## lockfile.sh ships in helper-scripts; the suite takes either a file
