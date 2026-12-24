@@ -62,13 +62,10 @@ _RSVG_TIMEOUT_S = 120
 _RSVG_AS_BYTES = 2 * 1024 * 1024 * 1024
 _OPTIMIZE_BIN = "image-optimize"
 # Wall-clock bound on the optimize stage. On expiry (or any other exception in the wait) the whole
-# optimizer PROCESS GROUP is SIGKILLed (image-optimize is started in its own session -- see
-# _run_optimize), so optipng -o7 (CPU-linear in pixel count) and its command-substitution subshell
-# are all killed, not just the direct child. This bounds the caller's wait AND the optimizer's CPU,
-# and -- critically -- reaps the group BEFORE rasterize_svg's workdir is rmtree'd, so no surviving
-# subshell can repopulate it (a lingering optipng renames/creates imgopt.* inodes, racing rmtree ->
-# an ENOTEMPTY orphan dir in dest.parent) or hold the inherited stderr open past the timeout. A
-# legitimate low-entropy raster optimizes in seconds.
+# optimizer PROCESS GROUP is SIGKILLed (image-optimize runs in its own session -- see _run_optimize),
+# so optipng -o7 (CPU-linear in pixel count) and its command-substitution subshell are all killed,
+# not just the direct child -- bounding the caller's wait AND the optimizer's CPU. A legitimate
+# low-entropy raster optimizes in seconds.
 _OPTIMIZE_TIMEOUT_S = 120
 # Default raster box (the pinned svg-rasterize contract default): fit a 1600x1600 box,
 # aspect preserved.
@@ -143,28 +140,33 @@ def _read_svg_bytes(src: Path) -> bytes:
     return src.read_bytes()
 
 
-def _run_optimize(optimize: str, tmp: Path) -> None:
-    """Run image-optimize on tmp in its OWN process group, SIGKILLing the WHOLE group on timeout
-    OR any other exception during the wait.
+def _run_optimize(optimize: str, scratch: Path) -> None:
+    """Run image-optimize on `scratch` (a file in a PRIVATE throwaway dir -- see rasterize_svg),
+    bounding its wall-clock and CPU. On timeout OR any other exception during the wait, SIGKILL the
+    whole optimizer PROCESS GROUP.
 
-    image-optimize runs optipng inside a `$(make_minimized ...)` command-substitution SUBSHELL;
-    SIGKILLing only the direct bash child leaves that subshell (and optipng) reparented and alive,
-    where it keeps burning CPU past the timeout, holds the inherited stderr open (hanging an
-    output-capturing caller), and renames/creates imgopt.* inodes that race rmtree -> an ENOTEMPTY
-    svg-raster-* orphan in dest.parent (which breaks site-generate's git-clean check).
-    start_new_session makes the child a session/group leader (pgid == its pid), so killpg reaps the
-    subshell + optipng too, BEFORE the workdir is rmtree'd. The handler catches BaseException (not
-    just TimeoutExpired) so a KeyboardInterrupt mid-wait also reaps the group.
+    image-optimize runs optipng inside a `$(make_minimized ...)` command-substitution SUBSHELL, so
+    killing only the direct bash child would leave that subshell (and optipng) reparented and alive,
+    burning CPU (optipng -o7 is CPU-linear in pixel count) past the timeout. start_new_session makes
+    the child a session/group leader (pgid == its pid), so killpg reaps the subshell + optipng too.
+    The handler catches BaseException (not just TimeoutExpired) so a KeyboardInterrupt mid-wait also
+    reaps the group.
+
+    A perfect pre-cleanup DRAIN of the group is deliberately NOT attempted: the scratch dir is
+    private and ephemeral, so a member that briefly out-races the SIGKILL and creates/renames an
+    inode there is harmless -- it never touches dest.parent (the site checkout), and tmpreaper
+    collects the throwaway dir. std fds are DEVNULL (image-optimize is --quiet), so even a
+    necessarily-uncleanable orphan after an EXTERNAL SIGKILL of this whole process (which runs no
+    Python cleanup at all) cannot hold a capturing caller's stdout/stderr open and hang it.
 
     The killpg is GUARDED by `proc.returncode is None`: CPython's wait() reaps the child in its
     SIGINT grace on a KeyboardInterrupt, and a bare killpg(proc.pid) could then signal a REUSED pid.
-    A reaped proc means the outer shell already exited -> it had finished blocking on the subshell,
-    so nothing survives to reap. Raises TimeoutExpired on expiry and CalledProcessError on a nonzero
-    exit (both SubprocessError, which rasterize_svg maps to SvgRasterError). Fixed argv, our own
-    freshly-written temp path; B603/B607 waived.
+    Raises TimeoutExpired on expiry and CalledProcessError on a nonzero exit (both SubprocessError,
+    which rasterize_svg maps to SvgRasterError). Fixed argv, our own temp path; B603/B607 waived.
     """
-    proc = subprocess.Popen([optimize, "--quiet", "--", str(tmp)],  # nosec
-                            start_new_session=True)
+    proc = subprocess.Popen([optimize, "--quiet", "--", str(scratch)],  # nosec
+                            start_new_session=True, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         proc.wait(timeout=_OPTIMIZE_TIMEOUT_S)
     except BaseException:
@@ -231,36 +233,58 @@ def rasterize_svg(src, dest, width: int = _DEFAULT_PX, height: int = _DEFAULT_PX
     # 4. optimize + ATOMIC place. IMAGE_OPTIMIZE_BIN override mirrors site-generate (a
     # same-principal env var, Layer 3 -- not a trust crossing).
     optimize = os.environ.get("IMAGE_OPTIMIZE_BIN") or _require(_OPTIMIZE_BIN)
-    # Render + optimize inside a private per-call workdir under dest.parent, so EVERY optimizer
-    # temporary (image-optimize makes a sibling imgopt.XXXXXX.png next to its input) is contained
-    # and rmtree'd on ANY exit -- including a timeout SIGKILL that cannot clean up after itself and
-    # a BaseException (the `with` guarantees __exit__) -- leaving no orphan in dest's dir (for
-    # site-generate, the site checkout). The dir is a 0700 mkdtemp we own, so the fixed .png
-    # basename (image-optimize dispatches on extension; a helper-scripts-safe name with no ".." /
-    # leading "-") needs no O_EXCL dance. os.replace out of a subdir of dest.parent is
-    # same-filesystem, so still atomic. ignore_cleanup_errors: a cleanup failure must NOT turn a
-    # SUCCESSFUL os.replace (dest already written) into a contract-violating SvgRasterError.
-    # Layer 3 (threat-model): dest.parent is a SAME-PRINCIPAL dir (the caller's own checkout/path),
-    # like the source -- a symlink/rename race there needs an attacker who can already write
-    # dest.parent (a peer principal); out of scope, as the source-swap TOCTOU already is.
+    # Render-scratch + image-optimize run in a PRIVATE, ephemeral dir that is NOT under dest.parent.
+    # image-optimize makes a sibling imgopt.XXXXXX.png next to its input and runs optipng in a
+    # `$(...)` subshell, so a timeout/kill-orphaned optimizer child can briefly out-race cleanup and
+    # create/rename an inode in its workdir. Keeping that workdir OUT of dest.parent means such an
+    # orphan litters only this throwaway dir (tmpreaper's, auto-cleaned), NEVER dest's dir -- so for
+    # site-generate the site checkout stays clean and its git-clean check cannot trip on an
+    # svg-raster-* orphan, no matter how cleanly the group-kill drains. The dir is a 0700 mkdtemp we
+    # own; the fixed .png basename (image-optimize dispatches on extension; a helper-scripts-safe
+    # name, no ".." / leading "-") needs no O_EXCL dance. ignore_cleanup_errors: a cleanup failure
+    # here must not mask a real render/optimize result.
     try:
-        with tempfile.TemporaryDirectory(prefix="svg-raster-", dir=str(dest.parent),
-                                         ignore_cleanup_errors=True) as workdir:
-            tmp = Path(workdir) / "raster.png"
+        with tempfile.TemporaryDirectory(prefix="svg-raster-",
+                                         ignore_cleanup_errors=True) as scratch_dir:
+            scratch = Path(scratch_dir) / "raster.png"
+            # 0o644 create mode (-> 0o644 & ~umask); image-optimize carries it forward
+            # (chmod --reference, or leaves scratch untouched). O_EXCL: a fresh name we own.
+            with os.fdopen(os.open(scratch, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644), "wb") as fh:
+                fh.write(png)
+            _run_optimize(optimize, scratch)
+            optimized = scratch.read_bytes()
+        # ATOMIC publish: write the optimized bytes to a temp beside dest (same filesystem, so
+        # os.replace is atomic) and rename onto dest. ONLY python touches dest.parent here -- no
+        # subprocess -- so nothing can race this dir's cleanup, dissolving the orphan class entirely.
+        # The temp lives in its own TemporaryDirectory under dest.parent: on success os.replace has
+        # moved the file out (empty dir -> clean rmdir); on failure only our temp remains (race-free
+        # rmtree). ignore_cleanup_errors so a cleanup failure cannot turn a SUCCESSFUL os.replace
+        # (dest already written) into a contract-violating SvgRasterError.
+        # Layer 3 (threat-model): dest.parent is a SAME-PRINCIPAL dir (the caller's own checkout/
+        # path), like the source -- a symlink/rename race there needs an attacker who can already
+        # write dest.parent (a peer principal); out of scope, as the source-swap TOCTOU already is.
+        with tempfile.TemporaryDirectory(prefix=".svg-raster-", dir=str(dest.parent),
+                                         ignore_cleanup_errors=True) as pub_dir:
+            tmp = Path(pub_dir) / "raster.png"
             # Create at mode 0o644 (-> 0o644 & ~umask), NOT write_bytes's 0o666: never group/other-
             # WRITABLE even under a permissive umask (000 -> 0644, not 0666), while a restrictive
-            # umask still strips read bits (077 -> 0600, owner-private). image-optimize carries this
-            # mode forward (chmod --reference, or leaves tmp untouched). O_EXCL: raster.png is a
-            # fresh name in our own 0700 workdir.
+            # umask still strips read bits (077 -> 0600, owner-private). O_EXCL: a fresh name we own.
+            ## codeql[] token silences the LOCAL ai-review codeql reviewer (AlertSuppression.ql):
+            ## 0o644 here is umask-GOVERNED (0o644 & ~umask) -- a rendered PNG readable per the
+            ## caller's own umask (restrictive umask -> 0600), the ordinary output-file mode, not a
+            ## sensitive secret. GitHub CodeQL alert #467 is the separate repo-wide UI backlog item.
+            # codeql[py/overly-permissive-file]
             with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644), "wb") as fh:
-                fh.write(png)
-            _run_optimize(optimize, tmp)
+                fh.write(optimized)
             if public:
                 # Public web asset: world-readable (www-data serves it) REGARDLESS of the deployer's
                 # umask (a hardened 027/077 would otherwise strip other-read -> 403), never world-
                 # writable. Flat 0644, NOT a process-wide os.umask read-modify-write (racy under a
                 # thread pool). Scoped to public=True so the untrusted CLI path is never widened.
-                os.chmod(tmp, 0o644)  # codeql[py/overly-permissive-file]: public web asset, world-readable by design
+                ## codeql[] token silences the LOCAL ai-review codeql reviewer: world-readable is
+                ## intentional for a public web asset served by www-data.
+                # codeql[py/overly-permissive-file]
+                os.chmod(tmp, 0o644)
             os.replace(tmp, dest)
     except (subprocess.SubprocessError, OSError) as exc:
         # SubprocessError (optimize failure / timeout) OR OSError (TemporaryDirectory create, write,

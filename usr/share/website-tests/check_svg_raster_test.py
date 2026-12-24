@@ -146,12 +146,12 @@ def run() -> int:
            "benign -> real PNG (magic bytes)")
         ck(_png_size(out) == (64, 64), f"benign keep-aspect 64x64 (canary): got {_png_size(out)}")
         # Under the deploy umask (022 baseline) the output is world-readable 0644 so a server user
-        # (www-data) can read it -- the file's natural write_bytes mode, no explicit chmod.
+        # (www-data) can read it -- the os.open(0o644) create mode (0o644 & ~022), no explicit chmod.
         ck((out.stat().st_mode & 0o777) == 0o644,
            f"output PNG mode {oct(out.stat().st_mode & 0o777)} == 0644 under deploy umask 022")
-        # The publish path must NOT call os.umask (process-wide: racy under a thread pool). With no
-        # chmod it touches neither os.umask nor os.chmod -- the write_bytes mode stands. Make
-        # os.umask fatal: a publish path that called it would raise here.
+        # The publish path must NOT call os.umask (process-wide: racy under a thread pool). The
+        # private default touches neither os.umask nor os.chmod -- the os.open(0o644) create mode
+        # stands. Make os.umask fatal: a publish path that called it would raise here.
         um_out = root / "no_umask.png"
         real_umask = os.umask
         os.umask = lambda *a, **k: (_ for _ in ()).throw(
@@ -164,14 +164,14 @@ def run() -> int:
         finally:
             os.umask = real_umask
         ck(not touched_umask and um_out.is_file() and (um_out.stat().st_mode & 0o777) == 0o644,
-           "publish path never calls os.umask (no chmod, write_bytes mode stands)")
+           "publish path never calls os.umask (private default: no chmod, os.open create mode stands)")
         # Under a restrictive umask the two policies diverge, both verified here at umask 077:
-        #  - private DEFAULT (svg-rasterize CLI on an untrusted SVG): no chmod -> write_bytes's
-        #    umask-respecting 0600, NOT widened world/group-readable. An unconditional 0644 chmod
+        #  - private DEFAULT (svg-rasterize CLI on an untrusted SVG): no chmod -> the os.open(0o644)
+        #    create mode & ~077 = 0600, NOT widened world/group-readable. An unconditional 0644 chmod
         #    (the info-disclosure bug) would FAIL this.
         #  - public=True (site-generate web asset): pinned 0644 so www-data can read it REGARDLESS
-        #    of the deployer's umask. Removing that guarantee (bare write_bytes -> 0600 under 077)
-        #    would FAIL this -> www-data 403.
+        #    of the deployer's umask. Removing that guarantee (0o644 create & ~077 = 0600) would
+        #    FAIL this -> www-data 403.
         priv_out = root / "private.png"
         priv_cli = root / "private_cli.png"
         pub_out = root / "public_asset.png"
@@ -192,8 +192,9 @@ def run() -> int:
         ck(pub_out.is_file() and pub_mode == 0o644,
            f"public=True under umask 077 -> 0644 for www-data regardless of umask (got {oct(pub_mode)})")
         # Permissive umask (000) must NOT yield a group/other-WRITABLE asset: tmp is created at mode
-        # 0o644 (not write_bytes's 0o666), so the private default is 0644 here, never 0666. A bare
-        # write_bytes would be 0666 -> FAILS (agy/grok/codex). public=True stays pinned 0644.
+        # 0o644 via os.open (not write_bytes's 0o666), so the private default is 0644 here, never
+        # 0666. A write_bytes-based publish would be 0666 -> FAILS (agy/grok/codex). public=True
+        # stays pinned 0644.
         ww_priv = root / "ww_private.png"
         ww_pub = root / "ww_public.png"
         prev0 = os.umask(0o000)
@@ -295,16 +296,41 @@ def run() -> int:
             got = "oserror"
         ck(got == "svgraster", f"over-long src name -> SvgRasterError (is_file OSError wrapped), got {got}")
 
-        # --- optimizer cleanup + group-kill guarantees (no orphan left in dest's dir) ---
-        # image-optimize makes a sibling imgopt.XXXXXX.png next to its input; rasterize_svg runs it
-        # inside a private workdir under dest's dir, rmtree'd on ANY exit. Each failure path below
-        # MUST leave no imgopt.* / svg-raster-* orphan and no dest.
+        # --- optimizer cleanup guarantees (dest's dir stays clean on EVERY optimizer failure) ---
+        # image-optimize makes a sibling imgopt.XXXXXX.png next to its input and runs optipng in a
+        # $(...) subshell. rasterize_svg runs it in a PRIVATE, ephemeral scratch dir that is NOT under
+        # dest.parent, so a kill-orphaned / failing optimizer litters only that throwaway dir, never
+        # dest's dir. Each failure path below MUST leave no imgopt.* / svg-raster-* orphan and no dest
+        # in dest.parent -- the guarantee that keeps site-generate's git-clean check honest.
+
+        # (0) STRUCTURAL isolation (deterministic -- the primary guard for the above): the optimizer's
+        # workdir is NOT under dest.parent, so no optimizer temp/orphan can EVER land in dest's dir,
+        # regardless of kill-race timing (blocks a/b below exercise the race but are probabilistic).
+        # A stub records the dir it was invoked in; it must be outside dest.parent. Regression
+        # (scratch beside dest) -> the recorded dir IS under dest.parent -> FAIL.
+        isodir = root / "iso"
+        isodir.mkdir()
+        where = isodir / "optimizer-cwd"
+        _write_stub(isodir / "where-optimize",
+                    '#!/bin/bash\n'
+                    'tmp="${@: -1}"\n'
+                    'printf "%s" "$(dirname -- "${tmp}")" > "${SVG_RASTER_TEST_WHERE}"\n')
+        os.environ["SVG_RASTER_TEST_WHERE"] = str(where)
+        try:
+            with _optimizer(isodir / "where-optimize"):
+                svgraster.rasterize_svg(benign, isodir / "out.png")
+        finally:
+            os.environ.pop("SVG_RASTER_TEST_WHERE", None)
+        scratch_used = where.read_text() if where.exists() else ""
+        ck(bool(scratch_used) and not os.path.commonpath([scratch_used, str(isodir)]) == str(isodir),
+           f"optimizer scratch is isolated from dest.parent (ran in {scratch_used or '?'})")
 
         # (a) optimize TIMEOUT: stub backgrounds a subshell (image-optimize's $(make_minimized)
-        # shape) that keeps creating imgopt.* in the workdir, then hangs past the (shortened) timeout
-        # -> the whole process group is SIGKILLed BEFORE the workdir is rmtree'd, so the subshell
-        # cannot repopulate it (ENOTEMPTY orphan). A direct-child-only kill would leak the subshell
-        # and leave a permanent svg-raster-*/imgopt.* orphan in dest.parent (agy/grok).
+        # shape) that keeps creating imgopt.* next to its input, then hangs past the (shortened)
+        # timeout -> the whole process group is SIGKILLed (bounding CPU). Because the scratch dir is
+        # isolated from dest.parent, a subshell that out-races the kill cannot leave an orphan in
+        # dest's dir. Regression (scratch BACK under dest.parent) -> a leaked imgopt.*/svg-raster-*
+        # orphan reappears in dest.parent (agy/grok).
         todir = root / "timeout"
         todir.mkdir()
         _write_stub(todir / "slow-optimize",
@@ -318,14 +344,14 @@ def run() -> int:
                 svgraster.rasterize_svg(benign, todir / "out.png")
             except svgraster.SvgRasterError:
                 raised = True
-        time.sleep(0.3)  # a LEAKED subshell would keep repopulating the workdir here
+        time.sleep(0.3)  # a LEAKED subshell under dest.parent would repopulate dest's dir here
         ck(raised and not list(todir.rglob("imgopt.*")) and not list(todir.rglob("svg-raster-*"))
            and not (todir / "out.png").exists(),
-           "optimize timeout: group killed before rmtree -- no orphan repopulation, no dest")
+           "optimize timeout: dest's dir stays clean (scratch isolated) -- no orphan, no dest")
 
-        # (b) optimizer FAILS (nonzero) after making an imgopt.* sibling: the workdir (orphan and
-        # all) is rmtree'd. Regression (temp beside dest, only the raster temp unlinked) -> the
-        # imgopt.* orphan survives in dest's dir.
+        # (b) optimizer FAILS (nonzero) after making an imgopt.* sibling: it lands in the isolated
+        # scratch dir, so dest's dir stays clean. Regression (scratch beside dest) -> the imgopt.*
+        # orphan survives in dest's dir.
         fdir = root / "optfail"
         fdir.mkdir()
         _write_stub(fdir / "fail-optimize",
@@ -340,7 +366,7 @@ def run() -> int:
             except svgraster.SvgRasterError:
                 raised = True
         ck(raised and not list(fdir.rglob("imgopt.*")) and not (fdir / "out.png").exists(),
-           "optimizer failure: workdir rmtree'd -- no imgopt.* orphan, no dest")
+           "optimizer failure: dest's dir stays clean -- no imgopt.* orphan, no dest")
 
         # (c) KeyboardInterrupt MID-WAIT: _run_optimize must group-kill the reparented subshell on
         # ANY exception, not only TimeoutExpired. Make the FIRST optimizer Popen.wait raise
@@ -398,6 +424,35 @@ def run() -> int:
         ck(got_ki and state["ready"] and not sentinel.exists() and not (kidir / "out.png").exists(),
            "KeyboardInterrupt mid-wait: group-killed the live subshell (no sentinel, no dest)")
 
+        # (d) a detached optimizer child must NOT hang an output-CAPTURING caller. image-optimize's
+        # $(...) subshell can outlive the direct child; were it to inherit the caller's stdout/stderr
+        # it would hold those pipes open and a capture_output caller would block on EOF long past the
+        # optimizer's own exit (agy/codex/grok F2). svg_raster runs the optimizer with DEVNULL std
+        # fds, so a lingering child holds /dev/null, never the caller's pipes. Stub: background a long
+        # subshell, exit 0 at once -> the CLI under capture must return promptly, not stall on the
+        # child. Regression (optimizer inherits the caller's std fds) -> this hangs to the timeout.
+        hangdir = root / "devnull"
+        hangdir.mkdir()
+        _write_stub(hangdir / "bg-optimize",
+                    '#!/bin/bash\n'
+                    '( sleep 30 ) &\n'
+                    'exit 0\n')
+        hang_out = hangdir / "out.png"
+        timed_out = False
+        rc = None
+        t0 = time.monotonic()
+        try:
+            rc = subprocess.run(
+                [_SVG_RASTERIZE, "--width", "16", "--height", "16", str(benign), str(hang_out)],
+                env={**os.environ, "IMAGE_OPTIMIZE_BIN": str(hangdir / "bg-optimize")},
+                capture_output=True, timeout=12).returncode
+        except subprocess.TimeoutExpired:
+            timed_out = True
+        elapsed = time.monotonic() - t0
+        ck(not timed_out and rc == 0 and hang_out.is_file() and elapsed < 8,
+           f"detached optimizer: capturing caller returns promptly, not hung "
+           f"(timed_out={timed_out}, rc={rc}, elapsed={elapsed:.1f}s)")
+
         # --- main() exit-code contract ---
         ok_out = root / "cli_ok.png"
         ck(svgraster.main([str(benign), str(ok_out)]) == 0 and ok_out.is_file(),
@@ -452,6 +507,15 @@ def run() -> int:
         fav = root / "favicon.png"
         ck(changed is True and fav.is_file() and _png_size(fav) == (32, 32),
            "site-generate favicon: benign -> favicon.png at FAVICON_SIZE")
+        # Unchanged bytes still re-pin 0644: a committed 100644 favicon.png checks out 0600 under a
+        # hardened umask (git tracks only the exec bit) -> www-data 403. The byte-equality skip must
+        # still correct the mode. Simulate the hardened checkout by chmod 0600, then re-render the
+        # IDENTICAL favicon.svg: _render_favicon returns False (bytes unchanged) but leaves 0644.
+        os.chmod(fav, 0o600)
+        changed2 = sg._render_favicon(str(root), _CS)
+        ck(changed2 is False and (fav.stat().st_mode & 0o777) == 0o644,
+           f"site-generate favicon: unchanged bytes re-pin 0644 (got {oct(fav.stat().st_mode & 0o777)}, "
+           f"changed={changed2})")
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
         (root / "favicon.svg").write_text(f'<svg {_SVG}><script>x</script></svg>',
