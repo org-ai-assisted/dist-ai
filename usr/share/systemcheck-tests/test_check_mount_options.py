@@ -10,9 +10,9 @@ Scenario tests for check_mount_options -- systemcheck's presenter over
 security-misc's `remount-secure` mount-options hardening.
 
 check_mount_options first surfaces the EFFECTIVE level via
-`remount-secure --get-effective-level` (the level actually enforced at boot, so
+`remount-secure --print-effective-level` (the level actually enforced at boot, so
 a `noremountsecure` kernel-cmdline off-switch reads as level 0 even when a higher
-level is configured on disk -- `--get-level` would hide that). Level 3 (most
+level is configured on disk -- `--print-config-level` would hide that). Level 3 (most
 restrictive) is a verbose-gated green line; a level below 3 is an orange INFO
 notice, a hard failure (EXIT_CODE) ONLY under --ci (interactively a lowered level
 is a deliberate admin choice); an unreadable level is an orange "Indeterminate"
@@ -29,7 +29,7 @@ deviation exit -> an orange "Not hardened" warning listing the DEVIATION lines; 
 failed run (no deviation lines) -> an orange "Indeterminate" warning. All set
 EXIT_CODE.
 
-The level query `remount-secure --get-effective-level` is NOT masked (it reads
+The level query `remount-secure --print-effective-level` is NOT masked (it reads
 /proc/cmdline + the drop-ins, not the mount table), so it stays a direct call and
 remount-secure is stubbed for it. The audit output comes from a `leaprun
 remount-secure-check` stub. A DIRECT `remount-secure --check` is the masking
@@ -47,18 +47,18 @@ from systemcheck_testlib import (
     run_check_scenario,
 )
 
-## Stub remount-secure for the LEVEL query ONLY: `--get-effective-level` returns
+## Stub remount-secure for the LEVEL query ONLY: `--print-effective-level` returns
 ## ${STUB_LEVEL:-3} (STUB_LEVEL=fail models an older remount-secure without the
 ## query). The audit no longer runs remount-secure directly -- it goes through
 ## `leaprun remount-secure-check` so the UNCONFINED daemon sees the real mount
 ## table -- so ANY other remount-secure invocation (a direct `--check`, the old
-## `--get-level`, a `--` terminator, an added level) is a STUB-ERROR. On the pre-fix
+## `--print-config-level`, a `--` terminator, an added level) is a STUB-ERROR. On the pre-fix
 ## in-process audit the direct `--check` lands here and every audit assertion fails.
 _LEVEL_STUB = (
     "remount-secure() {\n"
-    "   if [ \"${1:-}\" = \"--get-effective-level\" ] && [ \"$#\" -eq 1 ]; then\n"
+    "   if [ \"${1:-}\" = \"--print-effective-level\" ] && [ \"$#\" -eq 1 ]; then\n"
     "      if [ \"${STUB_LEVEL:-3}\" = \"fail\" ]; then\n"
-    "         printf '%s\\n' \"STUB: --get-effective-level unsupported\" >&2\n"
+    "         printf '%s\\n' \"STUB: --print-effective-level unsupported\" >&2\n"
     "         return 2\n"
     "      fi\n"
     "      printf '%s\\n' \"${STUB_LEVEL:-3}\"\n"
@@ -235,7 +235,7 @@ class CheckMountOptionsScenarios(ScenarioTestBase):
         self.assertEqual(r.exit_code, '0')
 
     def test_level_indeterminate_is_orange_info_not_ci(self) -> None:
-        ## --get-effective-level unreadable (e.g. an older remount-secure) -> an
+        ## --print-effective-level unreadable (e.g. an older remount-secure) -> an
         ## orange Indeterminate level notice; a hard fail only under --ci.
         r = run_check_scenario(self.check(self.FILE), 'check_mount_options',
                                env_setup='verbose=0\nci=false\nSTUB_LEVEL=fail', stubs=CLEAN_STUB)

@@ -8,7 +8,7 @@
 ## style-ok: R-003 -- 3-space indent to match dist-ai suite-runner siblings.
 
 ## Runs security-misc's remount-secure regression tests: option parsing / level
-## resolution, --get-level/--set-level round-trip, --runtime-dir /run/user
+## resolution, --print-config-level/--set-level round-trip, --runtime-dir /run/user
 ## hardening, and drop-in function override. Each payload drives the REAL shipped
 ## remount-secure from the checkout (SECURITY_MISC_REPO, wired by
 ## dist-ai-tests-all), stubbing id/findmnt/mount/source_config for host-safe,
