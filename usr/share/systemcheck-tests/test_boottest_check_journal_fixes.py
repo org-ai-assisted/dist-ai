@@ -632,37 +632,26 @@ class TestCheckManDetachesPtyFds(SystemcheckTestBase):
             'man stderr must be detached to /dev/null, not the inherited (pty) fd')
 
 
-class TestBootTestFlagEnabled(SystemcheckTestBase):
-    """dm-smbios-reader-image-test enables systemcheck's --boot-test tolerances.
+class TestNoPrivleapHandshakeTolerance(SystemcheckTestBase):
+    """privleapd's client-handshake ERROR must stay visible to check_journal.
 
-    The benign privleap handshake artifact (get_client_initial_msg ERROR for the
-    su-from-debug-shell login) is tolerated by systemcheck's own
-    systemcheck_boot_test_journal_tolerance, which is gated on --boot-test AND a
-    non-root login. The harness must therefore PASS --boot-test, or check 8
-    fails every non-root leg again. This guards that coupling statically.
-
-    The account scoping + benign-message knowledge deliberately live in
-    systemcheck, NOT here -- so the harness must NOT carry a privleapd-account
-    --journal-ignore-fixed anymore.
+    Every shipped client completes the handshake, so the line always means a
+    client died or misbehaved. Neither systemcheck nor the boot harness may
+    ignore it.
     """
 
-    def _harness_text(self) -> str:
-        path = os.path.normpath(os.path.join(
-            os.path.dirname(os.path.abspath(__file__)),
-            '..', 'dm-smbios-reader-boot-tests', 'dm-smbios-reader-image-test'))
-        return read(path)
-
-    def test_boot_test_flag_passed(self) -> None:
-        self.assertIn(
-            'systemcheck_cmd += " --boot-test"', self._harness_text(),
-            'harness must enable systemcheck --boot-test or check 8 refails')
-
-    def test_no_privleapd_account_ignore_left_in_harness(self) -> None:
-        ## The account-scoped handshake ignore moved into systemcheck; a leftover
-        ## here would mean the complexity was duplicated, not relocated.
-        self.assertNotIn(
-            'get_client_initial_msg', self._harness_text(),
-            'privleapd handshake ignore must live in systemcheck, not the harness')
+    def test_handshake_error_not_ignored(self) -> None:
+        here = os.path.dirname(os.path.abspath(__file__))
+        paths = [os.path.normpath(os.path.join(
+            here, '..', 'dm-smbios-reader-boot-tests',
+            'dm-smbios-reader-image-test'))]
+        for name in ('preparation.bsh', 'check_services.bsh', 'parse_cmd.bsh',
+                     'log-checker'):
+            paths.append(os.path.join(self.dir, name))
+        for path in paths:
+            text = read(path)
+            for needle in ('get_client_initial_msg', 'Could not get message from client'):
+                self.assertNotIn(needle, text, path)
 
 
 class TestReadJournalBoundedPropagatesError(SystemcheckTestBase):

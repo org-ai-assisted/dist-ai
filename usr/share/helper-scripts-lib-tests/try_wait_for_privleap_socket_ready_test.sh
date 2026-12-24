@@ -20,7 +20,7 @@
 ## Drives the REAL script by SOURCING it (the was_executed guard suppresses its
 ## main, so sourcing only defines the pure function), then exercises
 ## try_wait_for_privleap_socket_ready with the readiness oracle
-## (leaprun_useable_test, whose real [ -S ] + socat connect probe is already
+## (leaprun_useable_test, whose real [ -S ] + leaprun access check is already
 ## covered by the use_leaprun_* suites) and time (light_sleep, covered by its own
 ## suite) stubbed. No root, no socket, no systemd.
 

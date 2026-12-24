@@ -27,7 +27,7 @@
 ##   LEAPRUN_FAKE_HIDEPID=1  live listener + a pid with no    -> expect 'yes'
 ##                           '/proc/<pid>' (as under hidepid=2); false-NEGATIVE
 ##                           on the old heuristic
-##   LEAPRUN_FAKE_SOCAT_DENIED=1  live listener + a stub socat  -> expect 'no'
+##   LEAPRUN_FAKE_DENIED=1   live listener + a stub leaprun   -> expect 'no'
 ##                           failing like an AppArmor exec denial (exit code
 ##                           126, 'Permission denied'); the warning must carry both
 
@@ -79,11 +79,13 @@ setup_fake_privleapd() {
          fi
       done
    fi
-   ## Stub leaprun so 'command -v leaprun' passes without installing privleap.
+   ## Stub leaprun: like the real one, 255 when it cannot connect. The daemon's
+   ## answer is covered by use_leaprun_real_privleapd_test.sh.
    ## In the tmpfs so it vanishes with the bwrap namespace (no /tmp leak).
    local stubdir='/run/privleapd/stub'
    mkdir -p "${stubdir}"
-   printf '%s\n' '#!/bin/sh' 'exit 0' > "${stubdir}/leaprun"
+   printf '%s\n' '#!/bin/sh' \
+      "exec '${fake_socket}' connect '${comm_socket}'" > "${stubdir}/leaprun"
    chmod +x "${stubdir}/leaprun"
    PATH="${stubdir}:${PATH}"
    export PATH
@@ -98,13 +100,11 @@ elif [ "${LEAPRUN_FAKE_HIDEPID:-}" = '1' ]; then
    ## positive integer whose '/proc/<pid>' never exists -- a deterministic stand
    ## in for a daemon pid hidden by hidepid=2.
    setup_fake_privleapd listen "$(cat /proc/sys/kernel/pid_max)"
-elif [ "${LEAPRUN_FAKE_SOCAT_DENIED:-}" = '1' ]; then
+elif [ "${LEAPRUN_FAKE_DENIED:-}" = '1' ]; then
    setup_fake_privleapd listen "$$"
-   ## Shadows the real socat via the stub dir setup_fake_privleapd put first on PATH.
    printf '%s\n' '#!/bin/sh' \
-      'printf "%s\n" "socat: Permission denied" >&2' \
-      'exit 126' > /run/privleapd/stub/socat
-   chmod +x /run/privleapd/stub/socat
+      'printf "%s\n" "leaprun: Permission denied" >&2' \
+      'exit 126' > /run/privleapd/stub/leaprun
 fi
 
 use_leaprun=''

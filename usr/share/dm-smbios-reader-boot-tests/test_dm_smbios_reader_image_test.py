@@ -1426,8 +1426,6 @@ def test_no_root_shell_diagnostic_silent_is_generic():
 
 
 ## --- login_user is a shell token: quoted everywhere, newline rejected --------
-## Guards the reviewdrain finding on the former raw-interpolated privleap ignore:
-## that path is gone (scoping now lives in systemcheck via --boot-test), and
 ## login_user must never reach a shell unquoted.
 
 def test_cli_login_check_quotes_shell_metachars():

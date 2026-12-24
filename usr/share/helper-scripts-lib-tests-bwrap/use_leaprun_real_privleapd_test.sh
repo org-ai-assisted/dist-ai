@@ -1,0 +1,81 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## use_leaprun.sh must complete the privleap handshake. A probe that connects and
+## hangs up makes the REAL privleapd log 'get_client_initial_msg: ERROR: Could not
+## get message from client', which systemcheck check_journal then reports. A fake
+## listener cannot catch that.
+##
+## Runs the real privleapd, leaprun and shipped helper-scripts.conf as the mapped
+## root of an unprivileged bwrap user namespace. No real root, no network.
+
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
+# shellcheck source=./bwrap_capability.bash
+source "${script_dir}/bwrap_capability.bash"
+inner="${script_dir}/use_leaprun_real_privleapd_inner.bash"
+
+[ -v HELPER_SCRIPTS_REPO ] || HELPER_SCRIPTS_REPO=""
+[ -v PRIVLEAP_REPO ] || PRIVLEAP_REPO=""
+if [ -z "${PRIVLEAP_REPO}" ] && [ -n "${HELPER_SCRIPTS_REPO}" ] \
+  && [ -d "${HELPER_SCRIPTS_REPO}/../privleap" ]; then
+  PRIVLEAP_REPO="$(readlink --canonicalize -- "${HELPER_SCRIPTS_REPO}/../privleap")"
+fi
+
+bwrap_require
+
+for needed in "${inner}" \
+  "${HELPER_SCRIPTS_REPO}/usr/libexec/helper-scripts/use_leaprun.sh" \
+  "${HELPER_SCRIPTS_REPO}/usr/lib/privleap/conf.d/helper-scripts.conf" \
+  "${PRIVLEAP_REPO}/usr/bin/privleapd" \
+  "${PRIVLEAP_REPO}/usr/bin/leaprun"; do
+  [ -r "${needed}" ] || { printf '%s\n' "FATAL: not readable: '${needed}'" >&2; exit 1; }
+done
+
+pass_count=0
+fail_count=0
+ok() { pass_count=$(( pass_count + 1 )); printf '%s\n' "  ok: $1"; }
+notok() { fail_count=$(( fail_count + 1 )); printf '%s\n' "  NOT OK: $1" >&2; }
+
+## Staged at /mnt: the tmpfs mounts below hide the installed copy of the config.
+output="$(bwrap --unshare-user --uid 0 --gid 0 --bind / / --dev /dev --proc /proc \
+  --tmpfs /mnt \
+  --ro-bind "${HELPER_SCRIPTS_REPO}/usr/lib/privleap/conf.d/helper-scripts.conf" /mnt/helper-scripts.conf \
+  --perms 0755 --tmpfs /run --perms 0755 --tmpfs /etc/privleap \
+  --perms 0755 --tmpfs /usr/lib/privleap/conf.d \
+  env HELPER_SCRIPTS_REPO="${HELPER_SCRIPTS_REPO}" PRIVLEAP_REPO="${PRIVLEAP_REPO}" \
+  /usr/bin/bash "${inner}" 2>&1)" || output+=$'\n''bwrap-run-failed'
+
+if grep --quiet --line-regexp --fixed-strings -- 'use_leaprun=yes' <<< "${output}"; then
+  ok "use_leaprun='yes' against the real privleapd"
+else
+  notok "expected use_leaprun=yes; got: ${output}"
+fi
+
+## Positive control: without it, a daemon that logged nothing would pass below.
+if grep --quiet --fixed-strings -- "is authorized to run action 'leaprun-useable-test'" <<< "${output}"; then
+  ok "privleapd received and answered the probe"
+else
+  notok "privleapd did not log the probe's access check: ${output}"
+fi
+
+if grep --quiet --extended-regexp -- '(ERROR|WARNING|CRITICAL):' <<< "${output}"; then
+  notok "the probe made privleapd log a problem: ${output}"
+else
+  ok "privleapd logged no problem for the probe"
+fi
+
+printf '%s\n' ""
+printf '%s\n' "${pass_count} passed, ${fail_count} failed"
+[ "${fail_count}" -eq 0 ]

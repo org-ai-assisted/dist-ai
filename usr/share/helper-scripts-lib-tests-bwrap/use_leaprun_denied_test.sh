@@ -5,15 +5,15 @@
 
 ## AI-Assisted
 
-## Regression: when the socat connect probe itself cannot run (such as an
+## Regression: when the leaprun probe itself cannot run (such as an
 ## AppArmor exec denial under a confined caller like systemcheck: exit code 126,
 ## 'Permission denied'), use_leaprun.sh must say so in its warning. A bare
-## "privleapd is not reachable" hides the cause and reads like a dead daemon.
+## "Cannot use privleap" hides the cause and reads like a dead daemon.
 ##
-## Fakes a live privleapd listener plus a stub socat that fails like an exec
+## Fakes a live privleapd listener plus a stub leaprun that fails like an exec
 ## denial, inside an unprivileged bwrap mount namespace via the executed
 ## use_leaprun_probe.bash fixture. Asserts use_leaprun='no' and that the warning
-## carries socat's exit code and stderr. No root, no network.
+## carries leaprun's exit code and stderr. No root, no network.
 
 set -o errexit
 set -o nounset
@@ -54,33 +54,33 @@ cleanup() { safe-rm --force -- "${stderr_file}"; }
 trap cleanup EXIT
 
 ## Clear the other fake-mode toggles: the fixture checks them first, so an
-## inherited one would skip the socat stub.
+## inherited one would skip the leaprun stub.
 probe_stdout="$(bwrap --bind / / --dev /dev --proc /proc --tmpfs /run/privleapd \
    env --unset=LEAPRUN_FAKE_USABLE --unset=LEAPRUN_FAKE_STALE --unset=LEAPRUN_FAKE_HIDEPID \
-   LEAPRUN_FAKE_SOCAT_DENIED=1 USE_LEAPRUN_SH="${use_leaprun_sh}" \
+   LEAPRUN_FAKE_DENIED=1 USE_LEAPRUN_SH="${use_leaprun_sh}" \
    /usr/bin/bash "${probe}" 2>"${stderr_file}")" || probe_stdout='bwrap-run-failed'
 probe_stderr="$(cat -- "${stderr_file}")"
 
 ## Exact 'use_leaprun=' line, not a substring.
 verdict="$(printf '%s\n' "${probe_stdout}" | sed -n 's/^use_leaprun=//p')"
 if [ "${verdict}" = 'no' ]; then
-   ok "use_leaprun='no' when the socat probe cannot run"
+   ok "use_leaprun='no' when the leaprun probe cannot run"
 else
    notok "expected use_leaprun=no; got verdict='${verdict}' from '${probe_stdout}'"
 fi
 
-if [[ "${probe_stderr}" == *"socat exit code: '126'"* ]]; then
-   ok "warning carries socat's exit code"
+if [[ "${probe_stderr}" == *"leaprun exit code: '126'"* ]]; then
+   ok "warning carries leaprun's exit code"
 else
-   notok "warning lacks socat's exit code 126: '${probe_stderr}'"
+   notok "warning lacks leaprun's exit code 126: '${probe_stderr}'"
 fi
 
-## Match the warning's own quoted field, not a bare substring: a socat whose
+## Match the warning's own quoted field, not a bare substring: a leaprun whose
 ## stderr leaks straight through would otherwise pass.
-if [[ "${probe_stderr}" == *"socat output: 'socat: Permission denied'"* ]]; then
-   ok "warning carries socat's stderr"
+if [[ "${probe_stderr}" == *"leaprun output: 'leaprun: Permission denied'"* ]]; then
+   ok "warning carries leaprun's stderr"
 else
-   notok "warning lacks socat's stderr 'Permission denied': '${probe_stderr}'"
+   notok "warning lacks leaprun's stderr 'Permission denied': '${probe_stderr}'"
 fi
 
 printf '%s\n' ""

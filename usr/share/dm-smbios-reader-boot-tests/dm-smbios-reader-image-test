@@ -532,14 +532,6 @@ def build_check_plan(args):
     ## an actual Tor system.
     systemcheck_cmd += " --journal-ignore-fixed \"anondate-get: WARNING: Could not determine Tor certificate lifetime.\""
     systemcheck_cmd += " --journal-ignore-fixed \"anondate-get: WARNING: Tor certificate lifetime invalid according to Tor log.\""
-    ## Enable systemcheck's boot-test tolerances. The only one today covers the
-    ## benign privleap handshake artifact this su-from-debug-shell session leaves.
-    ## systemcheck self-gates it to --boot-test mode AND to the current non-root
-    ## login, so a genuine root / other-account / normal-system handshake error is
-    ## never masked. The account scoping AND the exact benign-message knowledge
-    ## live in systemcheck (preparation.bsh systemcheck_boot_test_journal_tolerance),
-    ## not here -- the harness just flips the switch.
-    systemcheck_cmd += " --boot-test"
     ## Under Secure Boot an unsigned out-of-tree module (tirdad) cannot load, so
     ## systemd-modules-load.service fails -- expected there, not an image defect.
     ## This is handled by systemcheck's --ci tolerance (above), which is
