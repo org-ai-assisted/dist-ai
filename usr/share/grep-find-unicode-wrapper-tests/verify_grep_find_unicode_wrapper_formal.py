@@ -35,12 +35,14 @@ Theorems:
       that byte is NOT in {tab, newline} u [0x20..0x7E]. Proved by Z3 over all 256
       bytes, structured from the parsed singletons/ranges, and anchored by a pure
       enumeration of the parsed set against the spec.
-  T2  real-wrapper behaviour -- over all 256 single-byte inputs the REAL wrapper
-      exits 0 (match) iff the byte is suspicious and 1 (no-match) iff it is clean,
-      and a match actually LISTS the file while a no-match emits nothing (so a
-      silent 'grep -q'-style wrapper cannot pass on exit code alone); stdout is
-      pure printable ASCII; a filename that itself carries suspicious bytes is
-      sanitised AND still listed, so the wrapper never leaks one to the terminal.
+  T2  real-wrapper behaviour -- over all 256 single-byte inputs, run under a UTF-8
+      locale so it is the wrapper's OWN 'export LC_ALL=C' (not an inherited C) that
+      classifies bytes, the REAL wrapper exits 0 (match) iff the byte is suspicious
+      and 1 (no-match) iff it is clean, and a match actually LISTS the file while a
+      no-match emits nothing (so a silent 'grep -q'-style wrapper cannot pass on exit
+      code alone); stdout is pure printable ASCII; a filename that itself carries
+      suspicious bytes is sanitised AND still listed, with NEITHER stdout nor stderr
+      leaking the raw name, so the wrapper never leaks one to the terminal.
 
 SCOPE -- honest. The class parser honours ONLY the simple shape the wrapper uses
 ('^' followed by '\\xHH' singletons and '\\xHH-\\xHH' ranges); any other shape is a
@@ -58,6 +60,7 @@ skip: the helper-scripts subject being absent in a source-tree/partial run.)
 
 import os
 import re
+import subprocess
 import sys
 import tempfile
 
@@ -91,6 +94,14 @@ NL = 0x0A
 SP = 0x20
 TILDE = 0x7E
 DEL = 0x7F
+
+## Run the subject under a UTF-8 locale -- NOT an externally imposed LC_ALL=C -- for the T2
+## behaviour sweep, so it is the wrapper's OWN 'export LC_ALL=C' that makes a lone high byte
+## flagged, not the harness's inherited C (the -verify runner exports LC_ALL=C for its own
+## shell determinism). A wrapper that dropped its self-pin would, under UTF-8, miss every
+## lone high byte 0x80..0xFF (grep -P treats them as invalid UTF-8) and T2 would catch it.
+## en_US.UTF-8 is the locale the sibling functional suite's [L] case also assumes present.
+SUBJECT_LOCALE_ENV = {"LC_ALL": "en_US.UTF-8"}
 
 
 FAIL = 0
@@ -268,19 +279,22 @@ def _t1_canaries(clean_set):
 ## ======================= T2: real-wrapper behaviour =========================
 
 def _run_byte(tmpdir, b):
-    """Write a one-byte file and run the REAL wrapper on it. Return (returncode,
-    stdout-bytes)."""
+    """Write a one-byte file and run the REAL wrapper on it under a UTF-8 locale
+    (SUBJECT_LOCALE_ENV), so the sweep exercises the wrapper's own 'export LC_ALL=C'
+    rather than an inherited C. Return (returncode, stdout-bytes)."""
     path = os.path.join(tmpdir, "byte")
     with open(path, "wb") as handle:
         handle.write(bytes([b]))
-    proc = subj.run_paths([path])
+    proc = subj._invoke([subj.tool_path(), path], env_extra=SUBJECT_LOCALE_ENV)
     return proc.returncode, proc.stdout
 
 
 def _t2_enumerate(tmpdir):
-    """Over all 256 byte values the real wrapper must exit 0 iff the byte is
-    suspicious, 1 iff clean, with pure-ASCII stdout. Also confirm the sibling
-    suite's oracle agrees with this harness's independent spec at every byte."""
+    """Over all 256 byte values the real wrapper (run under a UTF-8 locale, so its own
+    'export LC_ALL=C' -- not an inherited C -- is what makes a lone high byte
+    suspicious) must exit 0 iff the byte is suspicious, 1 iff clean, with pure-ASCII
+    stdout. Also confirm the sibling suite's oracle agrees with this harness's
+    independent spec at every byte."""
     for b in range(256):
         suspicious_spec = not _clean_spec(b)
         if subj.should_match(bytes([b])) != suspicious_spec:
@@ -331,8 +345,11 @@ def _t2_self_safety(tmpdir):
         return
     ## NO_COLOR='' neutralises any inherited NO_COLOR=1 (stdisplay then treats the
     ## terminal as colour-capable), so only the wrapper's OWN 'NO_COLOR=1 stcat'
-    ## can strip the SGR -- a bare 'stcat' would leak it.
-    color_env = {"NO_COLOR": "", "COLORTERM": "truecolor", "TERM": "xterm-256color"}
+    ## can strip the SGR -- a bare 'stcat' would leak it. The UTF-8 locale
+    ## (SUBJECT_LOCALE_ENV) is carried in too, so the witness runs under the subject's
+    ## own locale discipline rather than an imposed C, matching the T2 byte sweep.
+    color_env = dict(SUBJECT_LOCALE_ENV)
+    color_env.update({"NO_COLOR": "", "COLORTERM": "truecolor", "TERM": "xterm-256color"})
     proc = subj._invoke([subj.tool_path(), path], env_extra=color_env)
     if proc.returncode != 0:
         fail("T2 self-safety: crafted file did not match (exit %s)" % proc.returncode)
@@ -346,6 +363,14 @@ def _t2_self_safety(tmpdir):
     viol = subj.output_violations(proc.stdout)
     if viol:
         fail("T2 self-safety: suspicious filename leaked to stdout: %s" % viol)
+    ## stdout is not the only terminal sink. A wrapper that wrote matched paths -- or let a
+    ## grep diagnostic naming the operand (e.g. 'grep: <name>: Permission denied') through --
+    ## to stderr would leak the raw U+202E / ESC just the same. The real wrapper sanitises
+    ## grep's OWN stderr through the same NO_COLOR stcat; assert the harness verifies that,
+    ## so a regression dropping stderr sanitisation is caught here, not only in stdout.
+    viol_err = subj.output_violations(proc.stderr)
+    if viol_err:
+        fail("T2 self-safety: suspicious filename leaked to stderr: %s" % viol_err)
 
 
 def _t2_canaries(tmpdir):
@@ -359,6 +384,26 @@ def _t2_canaries(tmpdir):
     ## not (1) -- so the 256-byte sweep is exercising a live discriminator.
     rc_a, _ = _run_byte(tmpdir, ord("A"))
     _expect_caught("T2/real-distinguishes", (rc_del == 0) and (rc_a == 1))
+    ## Non-vacuity of running the sweep under a UTF-8 locale: it must be the subject's OWN
+    ## LC_ALL=C pin -- not an inherited C -- that flags a lone high byte. Prove the locale
+    ## distinction is real by modelling a wrapper that did NOT pin C: a bare 'grep -P' of the
+    ## class under the SAME UTF-8 env does NOT cleanly flag 0x80 (grep -P treats a lone high
+    ## byte as invalid UTF-8 -> no match / error), while the REAL subject, run under that same
+    ## UTF-8 env, DOES (rc 0) because it pins C itself. If this stopped discriminating, the
+    ## UTF-8 sweep would prove nothing. (Not a parser: a fixed model of the contract class;
+    ## T1 independently guards the class the subject actually uses.)
+    hi_path = os.path.join(tmpdir, "hibyte")
+    with open(hi_path, "wb") as handle:
+        handle.write(bytes([0x80]))
+    unpinned_env = dict(os.environ)
+    unpinned_env.update(SUBJECT_LOCALE_ENV)
+    unpinned = subprocess.run(
+        ["grep", "--binary-files=text", "--perl-regexp",
+         "--regexp=[^\\x09\\x0A\\x20-\\x7E]", "--", hi_path],
+        capture_output=True, env=unpinned_env, check=False, stdin=subprocess.DEVNULL)
+    real_hi, _ = _run_byte(tmpdir, 0x80)
+    _expect_caught("T2/utf8-pin-matters",
+                   unpinned.returncode != 0 and real_hi == 0)
 
 
 def main():
