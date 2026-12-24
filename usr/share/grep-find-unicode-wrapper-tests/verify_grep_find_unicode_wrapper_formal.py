@@ -364,17 +364,22 @@ def _t2_self_safety(tmpdir):
     if b"pre" not in proc.stdout or b"post.txt" not in proc.stdout:
         fail("T2 self-safety: matched path was not listed (stdout=%r)" % proc.stdout)
         return
-    viol = subj.output_violations(proc.stdout)
-    if viol:
-        fail("T2 self-safety: suspicious filename leaked to stdout: %s" % viol)
-    ## stdout is not the only terminal sink -- but a MATCH on a readable file is SILENT on
-    ## stderr, so the success-path invocation above cannot exercise stderr sanitisation
-    ## (asserting on its empty stderr would be vacuous). grep writes a diagnostic to stderr
+    ## NEITHER terminal sink may carry the raw name. On the success path (readable match)
+    ## stdout lists the sanitised path and stderr is normally empty -- check BOTH, so a
+    ## wrapper that leaks ONLY on a successful match (e.g. 'printf %s "$@" >&2' gated on a
+    ## match) is caught, not just one leaking on the error path below.
+    for stream, buf in (("stdout", proc.stdout), ("stderr", proc.stderr)):
+        viol = subj.output_violations(buf)
+        if viol:
+            fail("T2 self-safety: suspicious filename leaked to %s: %s" % (stream, viol))
+    ## The success path cannot exercise stderr SANITISATION: a match on a readable file is
+    ## silent on stderr (checking its empty stderr is non-vacuous for a success-path leak but
+    ## proves nothing about sanitising a grep diagnostic). grep writes a diagnostic to stderr
     ## only on an ERROR operand, so drive that explicitly: a NONEXISTENT path whose basename
     ## carries the hostile bytes makes grep emit 'grep: <name>: No such file or directory'
     ## NAMING it. The wrapper routes grep's OWN stderr through the same NO_COLOR stcat; assert
-    ## the raw U+202E / ESC are stripped there too, NON-vacuously (the sanitised ASCII
-    ## fragments must actually appear), so a regression dropping stderr sanitisation is caught.
+    ## exit 2, that the sanitised ASCII fragments actually appear (so the stderr check is
+    ## NON-vacuous), and that NEITHER stream carries the raw U+202E / ESC.
     missing_name = "err" + chr(0x202E) + chr(0x1B) + "[8mX" + chr(0x1B) + "[0m-missing.txt"
     missing = os.path.join(tmpdir, missing_name)  # deliberately NOT created
     err_proc = subj._invoke([subj.tool_path(), missing], env_extra=color_env)
@@ -386,9 +391,11 @@ def _t2_self_safety(tmpdir):
         fail("T2 self-safety: grep diagnostic did not name the sanitised operand on stderr "
              "(stderr=%r) -- the stderr leak check would be vacuous" % err_proc.stderr)
         return
-    viol_err = subj.output_violations(err_proc.stderr)
-    if viol_err:
-        fail("T2 self-safety: suspicious filename leaked to stderr: %s" % viol_err)
+    for stream, buf in (("stdout", err_proc.stdout), ("stderr", err_proc.stderr)):
+        viol = subj.output_violations(buf)
+        if viol:
+            fail("T2 self-safety: suspicious filename leaked to %s on error operand: %s"
+                 % (stream, viol))
 
 
 def _t2_canaries(tmpdir):
