@@ -18,9 +18,10 @@ Pipeline (rasterize_svg):
      per core past the rlimit); a wall-clock timeout and a soft RLIMIT_AS cap bound a
      filter / data:-URI decompression bomb.
   4. image-optimize --quiet -- the same lossless minimization + metadata strip every other
-     site raster gets. Rendered to memory, written to a sibling temp, optimized in place,
-     then os.replace'd onto dest atomically; on ANY failure the temp is unlinked so dest
-     never appears.
+     site raster gets. Rendered to memory, written into a private per-call workdir under dest's
+     dir, optimized in place, then os.replace'd onto dest atomically; on ANY failure the workdir
+     (and every optimizer temporary in it) is removed so dest never appears and nothing is left
+     behind.
 
 THREAT MODEL (named per the threat-model skill) -- dual-principal, like the svg_safety
 module beside it:
@@ -39,6 +40,7 @@ The module is pure logic; WHERE it runs (host vs sandbox) is the caller's call.
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import resource
 import shutil
@@ -59,13 +61,12 @@ _RSVG_BIN = "rsvg-convert"
 _RSVG_TIMEOUT_S = 120
 _RSVG_AS_BYTES = 2 * 1024 * 1024 * 1024
 _OPTIMIZE_BIN = "image-optimize"
-# Wall-clock bound on the optimize stage. On expiry the whole optimizer PROCESS GROUP is
-# SIGKILLed (image-optimize is started in its own session -- see _run_optimize), so optipng -o7
-# (CPU-linear in pixel count) and its command-substitution subshell are all killed, not just the
-# direct child. This bounds the caller's wait AND the optimizer's CPU, and -- critically --
-# stops the subshell from mv-ing its output back onto the just-removed temp (which would leave an
-# orphaned svg-raster-* file in dest's dir; for site-generate, in the checkout -> a dirty tree the
-# next run refuses without --force). A legitimate low-entropy raster optimizes in seconds.
+# Wall-clock bound on the optimize stage. On expiry (or any other exception in the wait) the whole
+# optimizer PROCESS GROUP is SIGKILLed (image-optimize is started in its own session -- see
+# _run_optimize), so optipng -o7 (CPU-linear in pixel count) and its command-substitution subshell
+# are all killed, not just the direct child. This bounds the caller's wait AND the optimizer's CPU,
+# and -- critically -- reaps the group BEFORE rasterize_svg's workdir is rmtree'd, so no surviving
+# subshell can repopulate it after cleanup. A legitimate low-entropy raster optimizes in seconds.
 _OPTIMIZE_TIMEOUT_S = 120
 # Default raster box (the pinned svg-rasterize contract default): fit a 1600x1600 box,
 # aspect preserved.
@@ -141,22 +142,28 @@ def _read_svg_bytes(src: Path) -> bytes:
 
 
 def _run_optimize(optimize: str, tmp: Path) -> None:
-    """Run image-optimize on tmp in its OWN process group, SIGKILLing the WHOLE group on timeout.
+    """Run image-optimize on tmp in its OWN process group, SIGKILLing the WHOLE group on timeout
+    OR any other exception during the wait.
 
-    image-optimize spawns optipng in a command-substitution subshell; a plain timeout kills only
-    the direct child, letting that subshell survive and mv its output back onto a temp the caller
-    is about to remove (orphaning it -- see _OPTIMIZE_TIMEOUT_S). start_new_session makes the child
-    a session/group leader (pgid == its pid), so killpg reaps the subshell too. Raises
-    TimeoutExpired on expiry and CalledProcessError on a nonzero exit (both SubprocessError, which
-    rasterize_svg maps to SvgRasterError). Fixed argv, our own freshly-written temp path; B603/B607
-    waived.
+    image-optimize spawns optipng in a command-substitution subshell; killing only the direct
+    child lets that subshell survive and mv its output back onto a temp the caller is about to
+    remove (orphaning it -- see _OPTIMIZE_TIMEOUT_S). start_new_session makes the child a
+    session/group leader (pgid == its pid), so killpg reaps the subshell too. A bare
+    `except TimeoutExpired` leaked the detached group on a KeyboardInterrupt (or any other
+    BaseException) mid-wait, so the handler catches BaseException and kill+reaps unconditionally.
+    Raises TimeoutExpired on expiry and CalledProcessError on a nonzero exit (both SubprocessError,
+    which rasterize_svg maps to SvgRasterError). Fixed argv, our own freshly-written temp path;
+    B603/B607 waived.
     """
     proc = subprocess.Popen([optimize, "--quiet", "--", str(tmp)],  # nosec
                             start_new_session=True)
     try:
         proc.wait(timeout=_OPTIMIZE_TIMEOUT_S)
-    except subprocess.TimeoutExpired:
-        os.killpg(proc.pid, signal.SIGKILL)
+    except BaseException:
+        # ProcessLookupError if the group already exited (e.g. the exception was not from the
+        # child); suppress it, then reap via the second wait so no zombie lingers.
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
         proc.wait()
         raise
     if proc.returncode != 0:
@@ -178,7 +185,13 @@ def rasterize_svg(src, dest, width: int = _DEFAULT_PX, height: int = _DEFAULT_PX
     # stream (the re-read below then sees empty) and bypasses the stat-based size cap (st_size is
     # 0 for a FIFO); a real SVG source is always a regular file. (is_file() is False for a missing
     # file too -- scan_svg would report it unreadable; this just refuses earlier and clearer.)
-    if not src.is_file():
+    try:
+        regular = src.is_file()
+    except OSError as exc:
+        # Path.is_file() (unlike os.path.isfile) re-raises EACCES / ENAMETOOLONG instead of
+        # returning False; map to the SvgRasterError contract callers rely on.
+        raise SvgRasterError("%s: cannot access source: %s" % (src, exc)) from exc
+    if not regular:
         raise SvgUnsafeError("%s: not a regular file -- refused" % src)
     # 1. FAIL-CLOSED safety scan (empty list == clean).
     issues = svg_safety.scan_svg(src)
@@ -196,42 +209,33 @@ def rasterize_svg(src, dest, width: int = _DEFAULT_PX, height: int = _DEFAULT_PX
     except (subprocess.SubprocessError, OSError) as exc:
         raise SvgRasterError(
             "%s: rsvg-convert could not rasterize (%s)" % (src, type(exc).__name__)) from exc
-    # 4. optimize + ATOMIC place. image-optimize dispatches on extension, so the temp must
-    # keep a .png suffix or it is skipped unminimized. IMAGE_OPTIMIZE_BIN override mirrors
-    # site-generate (a same-principal env var, Layer 3 -- not a trust crossing).
+    # 4. optimize + ATOMIC place. IMAGE_OPTIMIZE_BIN override mirrors site-generate (a
+    # same-principal env var, Layer 3 -- not a trust crossing).
     optimize = os.environ.get("IMAGE_OPTIMIZE_BIN") or _require(_OPTIMIZE_BIN)
-    # A unique O_EXCL temp beside dest: a .png suffix (image-optimize dispatches on the
-    # extension) and a helper-scripts-safe basename (no "..", no leading "-"), so a dest that
-    # is ITSELF a dotfile (e.g. site-generate's .favicon.generate.png) cannot yield a ".."
-    # name image-optimize's validate_safe_filename refuses. O_EXCL also forecloses a
-    # temp-name symlink plant.
+    # Render + optimize inside a private per-call workdir under dest.parent, so EVERY optimizer
+    # temporary (image-optimize makes a sibling imgopt.XXXXXX.png next to its input) is contained
+    # and rmtree'd on ANY exit -- including a timeout SIGKILL that cannot clean up after itself and
+    # a BaseException (the `with` guarantees __exit__) -- leaving no orphan in dest's dir (for
+    # site-generate, the site checkout). The dir is a 0700 mkdtemp we own, so the fixed .png
+    # basename (image-optimize dispatches on extension; a helper-scripts-safe name with no ".." /
+    # leading "-") is symlink-plant-safe without an O_EXCL dance. os.replace out of a subdir of
+    # dest.parent is same-filesystem, so still atomic.
     try:
-        fd, tmpname = tempfile.mkstemp(prefix="svg-raster-", suffix=".png",
-                                       dir=str(dest.parent))
-    except OSError as exc:
-        raise SvgRasterError("%s: cannot create temp output: %s" % (dest, exc)) from exc
-    tmp = Path(tmpname)
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(png)
-        _run_optimize(optimize, tmp)
-        # mkstemp makes the temp 0600 and image-optimize's chmod --reference keeps it; publish it
-        # umask-respecting (0644 under the usual 022) like the sibling derived artifacts, so a
-        # server user (www-data) can read the raster -- the raw rsvg -o path produced 0644 too.
-        cur = os.umask(0)
-        os.umask(cur)
-        os.chmod(tmp, 0o666 & ~cur)
-        os.replace(tmp, dest)
+        with tempfile.TemporaryDirectory(prefix="svg-raster-", dir=str(dest.parent)) as workdir:
+            tmp = Path(workdir) / "raster.png"
+            tmp.write_bytes(png)
+            _run_optimize(optimize, tmp)
+            # Public web asset: world-readable, never world-writable (the raw rsvg -o path produced
+            # 0644 too). Flat 0644, NOT a process-wide os.umask read-modify-write (racy under a
+            # thread pool; left at 0000 if interrupted mid-swap).
+            os.chmod(tmp, 0o644)
+            os.replace(tmp, dest)
     except (subprocess.SubprocessError, OSError) as exc:
-        # SubprocessError (optimize failure / timeout) OR OSError (write / chmod / replace, e.g. a
-        # bad IMAGE_OPTIMIZE_BIN or a directory dest) -- keep the SvgRasterError contract so a
-        # caller (site-generate) need not also catch OSError.
-        tmp.unlink(missing_ok=True)
+        # SubprocessError (optimize failure / timeout) OR OSError (TemporaryDirectory create, write,
+        # chmod, replace -- e.g. a bad IMAGE_OPTIMIZE_BIN or a directory dest) -- keep the
+        # SvgRasterError contract so a caller (site-generate) need not also catch OSError.
         raise SvgRasterError(
             "%s: could not render/finalize (%s)" % (dest, type(exc).__name__)) from exc
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
 
 
 class _UsageError(Exception):

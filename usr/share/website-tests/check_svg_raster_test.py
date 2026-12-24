@@ -18,6 +18,7 @@ The REAL in-tree tools are driven (no synthetic copies): the svg_raster module, 
 usr/bin/svg-rasterize shim, usr/bin/image-optimize (as the final optimize stage, via
 IMAGE_OPTIMIZE_BIN), and usr/bin/site-generate's _render_favicon (imported by path so the
 favicon path tested is the actual script's)."""
+import contextlib
 import importlib.machinery
 import importlib.util
 import os
@@ -94,6 +95,31 @@ def _load_site_generate():
     return mod
 
 
+def _write_stub(path, body):
+    """Write an executable optimizer stub."""
+    path.write_text(body)
+    path.chmod(0o755)
+
+
+@contextlib.contextmanager
+def _optimizer(path, timeout=None):
+    """Point svg_raster's optimize stage at `path` (optionally shrinking the timeout) for the
+    block, restoring IMAGE_OPTIMIZE_BIN + _OPTIMIZE_TIMEOUT_S after."""
+    saved_bin = os.environ.get("IMAGE_OPTIMIZE_BIN")
+    saved_to = svgraster._OPTIMIZE_TIMEOUT_S
+    os.environ["IMAGE_OPTIMIZE_BIN"] = str(path)
+    if timeout is not None:
+        svgraster._OPTIMIZE_TIMEOUT_S = timeout
+    try:
+        yield
+    finally:
+        svgraster._OPTIMIZE_TIMEOUT_S = saved_to
+        if saved_bin is None:
+            os.environ.pop("IMAGE_OPTIMIZE_BIN", None)
+        else:
+            os.environ["IMAGE_OPTIMIZE_BIN"] = saved_bin
+
+
 def run() -> int:
     stats = {"pass": 0, "fail": 0}
 
@@ -114,16 +140,26 @@ def run() -> int:
         ck(out.is_file() and out.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n",
            "benign -> real PNG (magic bytes)")
         ck(_png_size(out) == (64, 64), f"benign keep-aspect 64x64 (canary): got {_png_size(out)}")
-        # Published umask-respecting, like a normal derived artifact (sitemap/robots) -- NOT
-        # mkstemp's owner-only 0600. Compare to a reference file created with a plain open()
-        # (0o666 & ~umask), so the check holds under any umask yet still canaries the 0600 bug.
-        ref = root / "ref.probe"
-        with open(ref, "w"):
-            pass
-        want_mode = ref.stat().st_mode & 0o777
-        ck((out.stat().st_mode & 0o777) == want_mode,
-           f"output PNG mode {oct(out.stat().st_mode & 0o777)} == umask default {oct(want_mode)} "
-           "(not mkstemp 0600)")
+        # Published world-readable 0644 (public web asset; www-data must read it) -- NOT mkstemp's
+        # owner-only 0600, and NOT a process-wide os.umask read-modify-write.
+        ck((out.stat().st_mode & 0o777) == 0o644,
+           f"output PNG mode {oct(out.stat().st_mode & 0o777)} == 0644 (public asset, not 0600)")
+        # The publish path must NOT call os.umask (process-wide: racy under a thread pool, left at
+        # 0000 if interrupted mid-swap). Make os.umask fatal: old code's os.umask(0) would raise
+        # here; the flat-0644 chmod does not touch it.
+        um_out = root / "no_umask.png"
+        real_umask = os.umask
+        os.umask = lambda *a, **k: (_ for _ in ()).throw(
+            AssertionError("rasterize_svg must not call os.umask"))
+        touched_umask = False
+        try:
+            svgraster.rasterize_svg(benign, um_out)
+        except AssertionError:
+            touched_umask = True
+        finally:
+            os.umask = real_umask
+        ck(not touched_umask and um_out.is_file() and (um_out.stat().st_mode & 0o777) == 0o644,
+           "publish path never calls os.umask (flat 0644)")
 
         # Exact (stretch) mode at a non-square size.
         out2 = root / "benign_rect.png"
@@ -197,39 +233,108 @@ def run() -> int:
             raised = True
         ck(raised and not fifoout.exists(), "non-regular (FIFO) src refused + no dest")
 
-        # On optimize timeout the WHOLE optimizer process group is killed, so a backgrounded
-        # subshell cannot survive and re-create the just-removed temp (orphaning it in dest's
-        # dir). Stub optimizer: background a subshell that re-creates the temp after a delay, then
-        # hang so the (shortened) timeout fires. Group-killed -> no orphan; direct-child-only kill
-        # (the regression) -> the subshell recreates an svg-raster-* file.
-        pgdir = root / "pgkill"
-        pgdir.mkdir()
-        stub = pgdir / "slow-optimize"
-        stub.write_text(
-            '#!/bin/bash\n'
-            'tmp="${@: -1}"\n'
-            '( sleep 3; : > "${tmp}" ) &\n'
-            'sleep 30\n')
-        stub.chmod(0o755)
-        saved_bin = os.environ.get("IMAGE_OPTIMIZE_BIN")
-        saved_to = svgraster._OPTIMIZE_TIMEOUT_S
-        os.environ["IMAGE_OPTIMIZE_BIN"] = str(stub)
-        svgraster._OPTIMIZE_TIMEOUT_S = 1
-        raised = False
+        # is_file() on a too-long name raises OSError(ENAMETOOLONG) -- pathlib does NOT swallow it
+        # (unlike os.path.isfile), so it must surface as SvgRasterError, never a raw OSError the
+        # caller (site-generate) does not catch. uid-independent (a 0000-dir EACCES case a root
+        # runner would mask). Distinguish the two so the regression reads as a clean FAIL.
+        longsrc = root / ("x" * 300 + ".svg")
+        got = None
         try:
-            svgraster.rasterize_svg(benign, pgdir / "out.png")
+            svgraster.rasterize_svg(longsrc, root / "long.png")
         except svgraster.SvgRasterError:
-            raised = True
+            got = "svgraster"
+        except OSError:
+            got = "oserror"
+        ck(got == "svgraster", f"over-long src name -> SvgRasterError (is_file OSError wrapped), got {got}")
+
+        # --- optimizer cleanup + group-kill guarantees (no orphan left in dest's dir) ---
+        # image-optimize makes a sibling imgopt.XXXXXX.png next to its input; rasterize_svg runs it
+        # inside a private workdir under dest's dir, rmtree'd on ANY exit. Each failure path below
+        # MUST leave no imgopt.* / svg-raster-* orphan and no dest.
+
+        # (a) optimize TIMEOUT: stub makes an imgopt.* sibling at once, then hangs past the
+        # (shortened) timeout -> the whole group is SIGKILLed and the workdir rmtree'd.
+        todir = root / "timeout"
+        todir.mkdir()
+        _write_stub(todir / "slow-optimize",
+                    '#!/bin/bash\n'
+                    'tmp="${@: -1}"\n'
+                    ': > "$(dirname -- "${tmp}")/imgopt.SLOW.png"\n'
+                    'sleep 30\n')
+        raised = False
+        with _optimizer(todir / "slow-optimize", timeout=1):
+            try:
+                svgraster.rasterize_svg(benign, todir / "out.png")
+            except svgraster.SvgRasterError:
+                raised = True
+        ck(raised and not list(todir.rglob("imgopt.*")) and not list(todir.rglob("svg-raster-*"))
+           and not (todir / "out.png").exists(),
+           "optimize timeout: group killed + workdir rmtree'd -- no orphan, no dest")
+
+        # (b) optimizer FAILS (nonzero) after making an imgopt.* sibling: the workdir (orphan and
+        # all) is rmtree'd. Regression (temp beside dest, only the raster temp unlinked) -> the
+        # imgopt.* orphan survives in dest's dir.
+        fdir = root / "optfail"
+        fdir.mkdir()
+        _write_stub(fdir / "fail-optimize",
+                    '#!/bin/bash\n'
+                    'tmp="${@: -1}"\n'
+                    ': > "$(dirname -- "${tmp}")/imgopt.ORPHAN.png"\n'
+                    'exit 1\n')
+        raised = False
+        with _optimizer(fdir / "fail-optimize"):
+            try:
+                svgraster.rasterize_svg(benign, fdir / "out.png")
+            except svgraster.SvgRasterError:
+                raised = True
+        ck(raised and not list(fdir.rglob("imgopt.*")) and not (fdir / "out.png").exists(),
+           "optimizer failure: workdir rmtree'd -- no imgopt.* orphan, no dest")
+
+        # (c) KeyboardInterrupt MID-WAIT: _run_optimize must kill+reap the detached group on ANY
+        # exception, not only TimeoutExpired. Make the FIRST optimizer Popen.wait raise
+        # KeyboardInterrupt (the reap wait proceeds); the stub records its pgid then hangs. Old
+        # code (except TimeoutExpired only) leaks the live group; the fix SIGKILLs it.
+        kidir = root / "ki"
+        kidir.mkdir()
+        probe = kidir / "pgid"
+        stub_path = str(kidir / "hang-optimize")
+        _write_stub(kidir / "hang-optimize",
+                    '#!/bin/bash\n'
+                    f'echo $$ > "{probe}"\n'
+                    'sleep 30\n')
+        real_wait = subprocess.Popen.wait
+        state = {"fired": False}
+
+        def _fake_wait(self, timeout=None):
+            # Fire only on the OPTIMIZER wait (not rsvg's), and only once.
+            if not state["fired"] and getattr(self, "args", None) and self.args[0] == stub_path:
+                state["fired"] = True
+                for _ in range(300):  # let the stub record its pgid first (<= ~3s)
+                    if probe.exists() and probe.read_text().strip():
+                        break
+                    time.sleep(0.01)
+                raise KeyboardInterrupt
+            return real_wait(self, timeout)
+
+        subprocess.Popen.wait = _fake_wait
+        got_ki = False
+        try:
+            with _optimizer(kidir / "hang-optimize"):
+                try:
+                    svgraster.rasterize_svg(benign, kidir / "out.png")
+                except KeyboardInterrupt:
+                    got_ki = True
         finally:
-            svgraster._OPTIMIZE_TIMEOUT_S = saved_to
-            if saved_bin is None:
-                del os.environ["IMAGE_OPTIMIZE_BIN"]
-            else:
-                os.environ["IMAGE_OPTIMIZE_BIN"] = saved_bin
-        time.sleep(5)  # > the stub subshell's 3s delay: a surviving subshell would have recreated
-        orphans = list(pgdir.glob("svg-raster-*.png"))
-        ck(raised and not orphans and not (pgdir / "out.png").exists(),
-           "optimize timeout kills the process group -- no orphaned temp recreated")
+            subprocess.Popen.wait = real_wait
+        pgid = int(probe.read_text().strip())
+        time.sleep(0.3)
+        alive = True
+        try:
+            os.killpg(pgid, 0)
+        except ProcessLookupError:
+            alive = False
+        ck(got_ki and not alive and not (kidir / "out.png").exists(),
+           "optimizer group killed+reaped on KeyboardInterrupt mid-wait (not leaked)")
 
         # --- main() exit-code contract ---
         ok_out = root / "cli_ok.png"
