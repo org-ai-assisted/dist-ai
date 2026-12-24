@@ -128,12 +128,16 @@ def _write_if_changed(path, text):
 def _render_favicon(root, check_site):
     ## Rasterize favicon.svg at the declared size through the shared, hardened
     ## svg_raster entry (safety scan + RLIMIT_AS + stdin/no-base_uri render + the
-    ## same lossless image-optimize every other site raster gets), then replace
-    ## only on a real byte change so an unchanged SVG leaves the committed favicon
-    ## (and its mtime) untouched. Consolidation onto ONE rasterize path: no second,
-    ## divergent unhardened rsvg call to drift. An unsafe favicon.svg now fails LOUD
-    ## (svg_raster raises SvgRasterError, caught in _generate) rather than rendering
-    ## an unscanned SVG document.
+    ## same lossless image-optimize every other site raster gets), then publish it
+    ## atomically (os.replace), ALWAYS -- no unchanged-bytes special case. That one
+    ## move overwrites whatever favicon.png is (a symlink, FIFO, wrong-mode or
+    ## special-bit file) with a fresh REGULAR 0644 asset, and reads favicon.png not
+    ## at all, so there is no byte-compare to make symlink-/FIFO-safe. Identical
+    ## bytes are a git no-op (same 100644 blob), so the work tree stays clean; only
+    ## mtime churns, which git does not track. Consolidation onto ONE rasterize path:
+    ## no second, divergent unhardened rsvg call to drift. An unsafe favicon.svg
+    ## fails LOUD (svg_raster raises SvgRasterError, caught in _generate) rather than
+    ## rendering an unscanned SVG document.
     svg = os.path.join(root, 'favicon.svg')
     if not os.path.isfile(svg):
         return False
@@ -156,38 +160,26 @@ def _render_favicon(root, check_site):
                                      public=True)
         except svg_raster.SvgRasterError as exc:
             raise _FaviconError('favicon.svg -- %s' % exc) from exc
-        with open(tmp, 'rb') as handle:
-            rendered = handle.read()
-        try:
-            with open(png, 'rb') as handle:
-                if handle.read() == rendered:
-                    ## Bytes identical -> keep the committed favicon (and its mtime) UNLESS it is a
-                    ## symlink or not EXACTLY 0644: a committed 100644 blob checks out 0600 under a
-                    ## hardened umask -> www-data 403, and the byte-equality skip would otherwise
-                    ## leave that mode. A wrong mode re-publishes the fresh 0644 tmp via the SAME
-                    ## atomic os.replace as the changed path below -- symlink-SAFE (replaces the link,
-                    ## never chmods THROUGH it to widen an external target) and never strips a
-                    ## git-tracked exec bit in place (the mode fix returns True, reported as a write,
-                    ## not a silent working-tree dirtying). 0o7777 mask so setuid/setgid/sticky also
-                    ## force a clean re-publish.
-                    if not os.path.islink(png) and (os.lstat(png).st_mode & 0o7777) == 0o644:
-                        return False
-                    ## else: wrong mode or a symlink -> fall through to os.replace(tmp, png) below.
-        except OSError:
-            ## No existing favicon (or unreadable) -> the render is a change.
-            pass
+        ## Publish UNCONDITIONALLY via the atomic os.replace -- NO unchanged-bytes special case and
+        ## NO read of favicon.png. os.replace overwrites whatever favicon.png is (a symlink, a FIFO,
+        ## a wrong-mode or special-bit file) with our fresh REGULAR 0644 render, so the served asset
+        ## is always correct, and the symlink-follow / FIFO-block / mode-strip edge classes simply do
+        ## not arise (nothing reads favicon.png). Identical bytes are a git no-op (same 100644 blob),
+        ## so the work tree stays clean; only mtime churns, untracked by git.
         try:
             os.replace(tmp, png)
         except OSError as exc:
-            ## Keep the _FaviconError contract (_generate catches only that, not a raw OSError): an
-            ## unreplaceable favicon.png -- immutable (chattr +i), a read-only fs, a dest that is a
-            ## directory, or a perms race -- must fail LOUD as a favicon error, not a bare traceback.
-            ## The finally below still removes tmp, so no stray .favicon.generate.png is left.
+            ## Any filesystem failure (read-only fs, unwritable dir, an immutable or directory dest,
+            ## a perms race) -> the _FaviconError contract _generate catches, never a raw traceback.
             raise _FaviconError('favicon.png -- %s' % exc) from exc
         return True
     finally:
-        if os.path.exists(tmp):
-            os.remove(tmp)
+        ## Best-effort cleanup: a removal failure must NOT mask a _FaviconError or the success above.
+        try:
+            if os.path.lexists(tmp):
+                os.remove(tmp)
+        except OSError:
+            pass
 
 
 def _generate(root, force, check_site, policy):

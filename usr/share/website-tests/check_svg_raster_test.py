@@ -507,23 +507,17 @@ def run() -> int:
         fav = root / "favicon.png"
         ck(changed is True and fav.is_file() and _png_size(fav) == (32, 32),
            "site-generate favicon: benign -> favicon.png at FAVICON_SIZE")
-        # Unchanged bytes but WRONG mode -> re-publish 0644: a committed 100644 favicon.png checks
-        # out 0600 under a hardened umask -> www-data 403. The byte-equality skip must still correct
-        # the mode -- via os.replace, so a mode fix is reported as a write (changed=True), never a
-        # silent working-tree dirtying. Simulate the hardened checkout by chmod 0600, re-render.
+        # WRONG mode on an existing favicon.png -> always-publish yields a fresh regular 0644 file
+        # (a committed 100644 blob checks out 0600 under a hardened umask -> www-data 403 otherwise).
+        # No special case: os.replace just overwrites it.
         os.chmod(fav, 0o600)
         changed2 = sg._render_favicon(str(root), _CS)
-        ck(changed2 is True and not fav.is_symlink() and (fav.stat().st_mode & 0o777) == 0o644,
-           f"site-generate favicon: wrong-mode unchanged bytes re-published 0644 "
+        ck(changed2 is True and fav.is_file() and (fav.stat().st_mode & 0o777) == 0o644,
+           f"site-generate favicon: wrong-mode dest -> fresh regular 0644 "
            f"(got {oct(fav.stat().st_mode & 0o777)}, changed={changed2})")
-        # Already 0644 -> genuinely unchanged (no needless re-publish / mtime churn).
-        changed3 = sg._render_favicon(str(root), _CS)
-        ck(changed3 is False and (fav.stat().st_mode & 0o777) == 0o644,
-           f"site-generate favicon: correct-mode unchanged bytes skip (changed={changed3})")
-        # SYMLINK SAFETY: a favicon.png symlink to an EXTERNAL file with matching bytes must be
-        # REPLACED (os.replace), never chmod'd-through to widen the target's mode (agy). Build a
-        # victim 0600 file holding the exact rendered bytes, point favicon.png at it, re-render:
-        # the symlink becomes a real 0644 file and the victim keeps 0600.
+        # SYMLINK SAFETY: a favicon.png symlink to an EXTERNAL file must be REPLACED (os.replace),
+        # never followed to mutate the target (agy). Victim 0600 holding the rendered bytes, point
+        # favicon.png at it, re-render: the symlink becomes a real 0644 file, the victim keeps 0600.
         victim = root / "victim.png"
         victim.write_bytes(fav.read_bytes())
         os.chmod(victim, 0o600)
@@ -534,6 +528,15 @@ def run() -> int:
            and (victim.stat().st_mode & 0o777) == 0o600,
            f"site-generate favicon: symlink replaced, external target mode untouched "
            f"(victim={oct(victim.stat().st_mode & 0o777)}, changed={changed4})")
+        # FIFO at favicon.png: always-publish must REPLACE it with a regular 0644 file and NEVER read
+        # it -- a read (the old byte-compare) would BLOCK forever on the FIFO. No hang + regular file
+        # proves favicon.png is never opened for read. (A re-added read regresses to a suite hang.)
+        fav.unlink()
+        os.mkfifo(fav)
+        changed5 = sg._render_favicon(str(root), _CS)
+        ck(changed5 is True and not fav.is_fifo() and fav.is_file()
+           and (fav.stat().st_mode & 0o777) == 0o644,
+           f"site-generate favicon: FIFO dest replaced by regular 0644, never read (changed={changed5})")
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
         (root / "favicon.svg").write_text(BENIGN, encoding="utf-8")
