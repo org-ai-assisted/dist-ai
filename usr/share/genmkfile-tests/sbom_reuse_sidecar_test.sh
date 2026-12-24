@@ -30,6 +30,12 @@
 ##     name would carry genmkfile's trailing '#<pkg>' install-hash, which both misparses into a
 ##     bogus package AND cannot match REUSE's '<file>.license' rule. Guards against a future
 ##     edit dropping the single-package gate and shipping a build-breaking sidecar.
+##   - divergent glob: MIT code + a usr/share/sbom/** CC0 glob (closest) -- the sidecar id must
+##     be computed from the PRISTINE tree (-> MIT) and match the SBOM document, NOT absorb the
+##     glob's CC0 by scanning the freshly-written .cdx.json. Asserts no divergence, lint PASSES,
+##     and idempotency across a second run.
+##   - empty-license: a REUSE.toml declaring no licenses -> genmkfile fails closed BEFORE writing
+##     any SBOM, leaving no orphaned, uncovered .cdx.json behind.
 ##
 ## Hermetic: throwaway source trees + a placeholder LICENSES text (reuse checks the file is
 ## present, not its contents). 'reuse' is REQUIRED here (the whole suite exercises the REUSE
@@ -170,7 +176,7 @@ run_sbom "${mit}"
 
 mit_sidecar="${mit}/usr/share/sbom/sbomreusedemo.cdx.json.license"
 if [ -f "${mit_sidecar}" ] \
-   && grep --quiet --fixed-strings -- "SPDX-License-Identifier: MIT" "${mit_sidecar}" \
+   && grep --quiet --line-regexp --fixed-strings -- "SPDX-License-Identifier: MIT" "${mit_sidecar}" \
    && ! grep --quiet --fixed-strings -- "AGPL" "${mit_sidecar}"; then
    pass "MIT tree: sidecar declares the tree's license (MIT), not a hardcoded AGPL"
 else
@@ -224,6 +230,97 @@ if compgen -G "${multi}/usr/share/sbom/sbomreusedemo.cdx.json#sbomreusedemo" >/d
    pass "multi-package: SBOM emitted with the '#<pkg>' install-hash tag"
 else
    die "multi-package: tagged SBOM not generated"
+fi
+
+## ---- divergent-license glob: sidecar must match the SBOM doc, NOT absorb the glob license ----
+## Code is MIT but usr/share/sbom/** is annotated CC0-1.0 (closest). The sidecar id must come
+## from the PRISTINE tree (-> MIT), identical to the SBOM document; it must NOT be recomputed
+## AFTER the .cdx.json is written, where the CC0 glob would match the new file and leak CC0 into
+## both sidecar and document (diverging them, breaking idempotency and reuse lint). No CC0 text
+## is shipped: post-fix CC0 stays unused (overridden by the closest sidecar) so lint passes;
+## pre-fix the leaked CC0 is USED with no text, so lint fails -- a true regression on every assert.
+diverge="${workdir}/diverge"
+make_reuse_tree "${diverge}" "" "MIT"
+{
+   printf '%s\n' '' '[[annotations]]' 'path = ['
+   printf '%s\n' '  "usr/share/sbom/**",'
+   printf '%s\n' ']' 'precedence = "closest"' \
+      "SPDX-FileCopyrightText = \"ENCRYPTED SUPPORT LLC <adrelanos@kicksecure.com>\"" \
+      'SPDX-License-Identifier = "CC0-1.0"'
+} >> "${diverge}/REUSE.toml"
+run_sbom "${diverge}"
+
+diverge_json="${diverge}/usr/share/sbom/sbomreusedemo.cdx.json"
+diverge_sidecar="${diverge_json}.license"
+if grep --quiet --line-regexp --fixed-strings -- "SPDX-License-Identifier: MIT" "${diverge_sidecar}" \
+   && ! grep --quiet --fixed-strings -- "CC0" "${diverge_sidecar}"; then
+   pass "divergent glob: sidecar declares MIT, not the usr/share/sbom CC0 glob license"
+else
+   die "divergent glob: sidecar absorbed the usr/share/sbom CC0 glob license (expected MIT only)"
+fi
+## SBOM document and sidecar agree: the document's declared license is also MIT, no CC0.
+if grep --quiet --fixed-strings -- '"MIT"' "${diverge_json}" \
+   && ! grep --quiet --fixed-strings -- "CC0" "${diverge_json}"; then
+   pass "divergent glob: SBOM document license matches the sidecar (MIT, no CC0)"
+else
+   die "divergent glob: SBOM document license diverged from the sidecar (CC0 leaked in)"
+fi
+if lint_ok "${diverge}"; then
+   pass "divergent glob: reuse lint passes (CC0 glob stays unused, no leak)"
+else
+   die "divergent glob: reuse lint failed -- a leaked CC0 is declared with no license text"
+fi
+## Idempotency: a second run leaves the SBOM and sidecar byte-identical.
+diverge_json_first="$(cat -- "${diverge_json}")"
+diverge_sidecar_first="$(cat -- "${diverge_sidecar}")"
+run_sbom "${diverge}"
+if [ "$(cat -- "${diverge_json}")" = "${diverge_json_first}" ] \
+   && [ "$(cat -- "${diverge_sidecar}")" = "${diverge_sidecar_first}" ]; then
+   pass "divergent glob: SBOM + sidecar are idempotent across a second run"
+else
+   die "divergent glob: second run mutated the SBOM or sidecar (non-idempotent)"
+fi
+
+## ---- empty-license tree: abort BEFORE writing, leaving no orphaned .cdx.json -----------------
+## A REUSE.toml with no declared licenses -> the sidecar id is empty. genmkfile must fail closed
+## BEFORE generating any SBOM, so no uncovered .cdx.json is left behind. Pre-fix the empty check
+## ran AFTER the .cdx.json was moved into the tree, orphaning it.
+empty="${workdir}/empty"
+mkdir --parents -- "${empty}/debian" "${empty}/usr/share/sbom"
+cat > "${empty}/debian/control" <<'EOF'
+Source: sbomreusedemo
+Section: net
+Priority: optional
+Maintainer: Test <test@example.com>
+Build-Depends: debhelper-compat (= 13)
+Standards-Version: 4.7.2
+
+Package: sbomreusedemo
+Architecture: all
+Depends: bash, ${misc:Depends}
+Description: genmkfile SBOM empty-license fixture
+ REUSE.toml declaring no licenses.
+EOF
+cat > "${empty}/debian/changelog" <<'EOF'
+sbomreusedemo (1.0-1) unstable; urgency=medium
+
+  * Fixture.
+
+ -- Test <test@example.com>  Tue, 14 Nov 2023 00:00:00 +0000
+EOF
+printf '%s\n' 'version = 1' > "${empty}/REUSE.toml"
+
+empty_rc=0
+( cd -- "${empty}" && "${genmkfile_bin}" sbom ) >/dev/null 2>&1 || empty_rc=$?
+if [ "${empty_rc}" -ne 0 ]; then
+   pass "empty-license tree: genmkfile sbom fails closed (exit ${empty_rc})"
+else
+   die "empty-license tree: genmkfile sbom succeeded despite no used licenses"
+fi
+if compgen -G "${empty}/usr/share/sbom/*.cdx.json" >/dev/null; then
+   die "empty-license tree: an orphaned SBOM was left on disk after the abort"
+else
+   pass "empty-license tree: no orphaned SBOM written (aborted before generation)"
 fi
 
 [ "${fail}" -eq 0 ] || exit 1
