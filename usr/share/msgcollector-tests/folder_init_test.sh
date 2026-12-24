@@ -92,18 +92,23 @@ run_caller() {
    printf '%s' "${output}"
 }
 
-## output_has_line <needle> <haystack>: does any COMPLETE line of haystack equal needle? A bash
-## per-line string compare, NOT 'grep --line-regexp --fixed-strings': GNU grep -F treats every
-## newline in the PATTERN as an OR between sub-patterns, so a newline-bearing sentinel (a run_dir
-## built from a TMP / XDG_RUNTIME_DIR that itself contains a newline) would false-PASS on a
-## middle segment, or false-FAIL a must_not. Exact per-line equality is newline-safe: a multiline
-## needle matches no single line. Each sentinel is a whole line, so a path that merely CONTAINS a
-## sentinel as a substring still cannot spuriously satisfy or trip a check.
+## output_has_line <needle> <haystack>: does needle appear in haystack as a contiguous block of
+## WHOLE lines -- anchored at line boundaries, with any newline IN the needle matched literally?
+## A pure-bash fixed-string match, NOT 'grep --line-regexp --fixed-strings': GNU grep -F treats
+## every newline in the PATTERN as an OR between sub-patterns, so a newline-bearing sentinel (a
+## run_dir built from a TMP / XDG_RUNTIME_DIR that itself contains a newline) would false-PASS on
+## a middle segment, or false-FAIL a must_not. Wrapping both sides in a newline and matching needle
+## between them anchors it to line boundaries: a single-line needle matches iff it is a complete
+## line, and a multiline needle matches only when all its lines appear contiguously and
+## line-aligned. So a path that merely CONTAINS a sentinel as a substring, or a trailing/middle
+## partial line, still cannot spuriously satisfy or trip a check.
 output_has_line() {
-   local needle="$1" haystack="$2" line
-   while IFS= read -r line; do
-      [ "${line}" = "${needle}" ] && return 0
-   done <<< "${haystack}"
+   local needle="$1" haystack="$2"
+   case $'\n'"${haystack}"$'\n' in
+      *$'\n'"${needle}"$'\n'*)
+         return 0
+         ;;
+   esac
    return 1
 }
 
@@ -168,6 +173,31 @@ check 'existing base gets the msgcollector subdir created' "${base_c}" \
    'SUBDIR_CREATED' '' \
    'folder_init
 if test -d "${XDG_RUNTIME_DIR}/msgcollector"; then printf "%s\n" "SUBDIR_CREATED"; fi'
+
+## output_has_line must stay newline-safe: a run_dir built from a TMP / XDG_RUNTIME_DIR that
+## itself contains a newline makes the must_contain sentinel SPAN a newline, so the match MUST
+## treat that needle as a contiguous whole-line block (a per-line '=' compare cannot -- a line
+## read with 'read -r' holds no newline). Positive: a multiline needle present as contiguous
+## whole lines MATCHES. Negative: the same needle minus its final line must NOT match -- this
+## pins line-end anchoring, rejecting a 'grep -F' approach whose newline-as-OR matches a prefix
+## segment.
+nl_base="${work_dir}/nl"$'\n'"seg"
+nl_needle="run_dir=${nl_base}/msgcollector"
+nl_output="BASE_ABSENT"$'\n'"${nl_needle}"
+if output_has_line "${nl_needle}" "${nl_output}"; then
+   pass_count=$(( pass_count + 1 ))
+   printf '%s\n' "PASS: multiline run_dir sentinel (newline in path) matches a whole-line block"
+else
+   fail_count=$(( fail_count + 1 ))
+   printf '%s\n' "FAIL: multiline run_dir sentinel (newline in path) did not match"
+fi
+if output_has_line "run_dir=${nl_base}" "${nl_output}"; then
+   fail_count=$(( fail_count + 1 ))
+   printf '%s\n' "FAIL: a trailing partial of a multiline sentinel must NOT match"
+else
+   pass_count=$(( pass_count + 1 ))
+   printf '%s\n' "PASS: trailing partial of a multiline sentinel does not match"
+fi
 
 printf '%s\n' ""
 printf '%s\n' "${pass_count} pass, ${fail_count} fail"
