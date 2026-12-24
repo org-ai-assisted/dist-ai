@@ -36,7 +36,10 @@ shutdown observed from OUTSIDE the guest on the serial console):
 ## Check 1: ram-wipe pivot (bus=sata is fine)
 
 - Boot, confirm `/run` is `noexec` and `/run/initramfs` is its OWN exec mount with
-  `.need_shutdown` present (the fix) -- `findmnt -no OPTIONS /run /run/initramfs`.
+  `.need_shutdown` present (the fix) -- `findmnt -no OPTIONS /run` (noexec) and
+  `findmnt -no OPTIONS /run/initramfs` (exec). One target per call: findmnt's two-arg
+  form is `<source> <target>`, so a single `findmnt ... /run /run/initramfs` matches
+  nothing and exits 1 regardless of the mount layout.
 - `kvm-exec-local <dom> --role user --cmd 'systemctl poweroff'`.
 - Scan the shutdown serial for: `wipe-ram.sh: RAM wipe pass completed, OK.`
   - PRESENT  => the exitrd pivot ran (correct: bind+remount-exec `/run/initramfs`).
