@@ -149,8 +149,11 @@ def _render_favicon(root, check_site):
         ## keep_aspect=False: a favicon is an exact square -- matches the historical
         ## -w/-h render with no aspect fit.
         try:
+            ## public=True: favicon.png is served by www-data -- pin it world-readable regardless
+            ## of the deployer's umask (a hardened umask would otherwise strip other-read -> 403).
             svg_raster.rasterize_svg(svg, tmp, width=check_site.FAVICON_SIZE,
-                                     height=check_site.FAVICON_SIZE, keep_aspect=False)
+                                     height=check_site.FAVICON_SIZE, keep_aspect=False,
+                                     public=True)
         except svg_raster.SvgRasterError as exc:
             raise _FaviconError('favicon.svg -- %s' % exc) from exc
         with open(tmp, 'rb') as handle:

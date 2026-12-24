@@ -25,6 +25,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 _HERE = os.path.dirname(os.path.realpath(__file__))
@@ -164,24 +165,49 @@ def run() -> int:
             os.umask = real_umask
         ck(not touched_umask and um_out.is_file() and (um_out.stat().st_mode & 0o777) == 0o644,
            "publish path never calls os.umask (no chmod, write_bytes mode stands)")
-        # Restrictive umask (svg-rasterize CLI on an untrusted SVG) must NOT be widened
-        # world/group-readable: with no chmod the output keeps write_bytes's umask-respecting mode,
-        # which under umask 077 is 0600. The old flat os.chmod(tmp, 0o644) forced 0644 here, so this
-        # assertion FAILS on that code (canary). Also drive the real CLI end-to-end under the umask.
+        # Under a restrictive umask the two policies diverge, both verified here at umask 077:
+        #  - private DEFAULT (svg-rasterize CLI on an untrusted SVG): no chmod -> write_bytes's
+        #    umask-respecting 0600, NOT widened world/group-readable. An unconditional 0644 chmod
+        #    (the info-disclosure bug) would FAIL this.
+        #  - public=True (site-generate web asset): pinned 0644 so www-data can read it REGARDLESS
+        #    of the deployer's umask. Removing that guarantee (bare write_bytes -> 0600 under 077)
+        #    would FAIL this -> www-data 403.
         priv_out = root / "private.png"
         priv_cli = root / "private_cli.png"
+        pub_out = root / "public_asset.png"
         prev_umask = os.umask(0o077)
         try:
             svgraster.rasterize_svg(benign, priv_out)
             cli_rc = subprocess.run([_SVG_RASTERIZE, str(benign), str(priv_cli)]).returncode
+            svgraster.rasterize_svg(benign, pub_out, public=True)
         finally:
             os.umask(prev_umask)
         priv_mode = priv_out.stat().st_mode & 0o777
         cli_mode = priv_cli.stat().st_mode & 0o777 if priv_cli.exists() else None
+        pub_mode = pub_out.stat().st_mode & 0o777
         ck(priv_out.is_file() and (priv_mode & 0o077) == 0,
-           f"restrictive umask 077 -> no group/other bits (got {oct(priv_mode)}; old flat-0644 fails)")
+           f"private default under umask 077 -> no group/other bits (got {oct(priv_mode)})")
         ck(cli_rc == 0 and cli_mode is not None and (cli_mode & 0o077) == 0,
            f"svg-rasterize CLI under umask 077 -> no group/other bits (got {oct(cli_mode) if cli_mode is not None else None})")
+        ck(pub_out.is_file() and pub_mode == 0o644,
+           f"public=True under umask 077 -> 0644 for www-data regardless of umask (got {oct(pub_mode)})")
+        # Permissive umask (000) must NOT yield a group/other-WRITABLE asset: tmp is created at mode
+        # 0o644 (not write_bytes's 0o666), so the private default is 0644 here, never 0666. A bare
+        # write_bytes would be 0666 -> FAILS (agy/grok/codex). public=True stays pinned 0644.
+        ww_priv = root / "ww_private.png"
+        ww_pub = root / "ww_public.png"
+        prev0 = os.umask(0o000)
+        try:
+            svgraster.rasterize_svg(benign, ww_priv)
+            svgraster.rasterize_svg(benign, ww_pub, public=True)
+        finally:
+            os.umask(prev0)
+        ww_priv_mode = ww_priv.stat().st_mode & 0o777
+        ww_pub_mode = ww_pub.stat().st_mode & 0o777
+        ck(ww_priv.is_file() and (ww_priv_mode & 0o022) == 0,
+           f"umask 000 private -> never group/other-writable (got {oct(ww_priv_mode)})")
+        ck(ww_pub.is_file() and ww_pub_mode == 0o644,
+           f"umask 000 public=True -> 0644 (got {oct(ww_pub_mode)})")
 
         # Exact (stretch) mode at a non-square size.
         out2 = root / "benign_rect.png"
@@ -269,31 +295,33 @@ def run() -> int:
             got = "oserror"
         ck(got == "svgraster", f"over-long src name -> SvgRasterError (is_file OSError wrapped), got {got}")
 
-        # --- optimizer cleanup guarantees (no orphan left in dest's dir) ---
+        # --- optimizer cleanup + group-kill guarantees (no orphan left in dest's dir) ---
         # image-optimize makes a sibling imgopt.XXXXXX.png next to its input; rasterize_svg runs it
         # inside a private workdir under dest's dir, rmtree'd on ANY exit. Each failure path below
         # MUST leave no imgopt.* / svg-raster-* orphan and no dest.
 
-        # (a) optimize TIMEOUT: stub makes an imgopt.* sibling at once, then hangs past the
-        # (shortened) timeout -> subprocess.run SIGKILLs the child and the workdir is rmtree'd, so no
-        # imgopt.*/svg-raster-* orphan survives and no dest is written. (A reparented background
-        # `sleep` is harmless -- it writes nothing; kept short so it does not linger past the test.)
+        # (a) optimize TIMEOUT: stub backgrounds a subshell (image-optimize's $(make_minimized)
+        # shape) that keeps creating imgopt.* in the workdir, then hangs past the (shortened) timeout
+        # -> the whole process group is SIGKILLed BEFORE the workdir is rmtree'd, so the subshell
+        # cannot repopulate it (ENOTEMPTY orphan). A direct-child-only kill would leak the subshell
+        # and leave a permanent svg-raster-*/imgopt.* orphan in dest.parent (agy/grok).
         todir = root / "timeout"
         todir.mkdir()
         _write_stub(todir / "slow-optimize",
                     '#!/bin/bash\n'
-                    'tmp="${@: -1}"\n'
-                    ': > "$(dirname -- "${tmp}")/imgopt.SLOW.png"\n'
-                    'sleep 3\n')
+                    'tmp="${@: -1}"; dir="$(dirname -- "${tmp}")"\n'
+                    '( while : ; do : > "${dir}/imgopt.${RANDOM}.png" 2>/dev/null; done ) &\n'
+                    'sleep 30\n')
         raised = False
         with _optimizer(todir / "slow-optimize", timeout=1):
             try:
                 svgraster.rasterize_svg(benign, todir / "out.png")
             except svgraster.SvgRasterError:
                 raised = True
+        time.sleep(0.3)  # a LEAKED subshell would keep repopulating the workdir here
         ck(raised and not list(todir.rglob("imgopt.*")) and not list(todir.rglob("svg-raster-*"))
            and not (todir / "out.png").exists(),
-           "optimize timeout -> SvgRasterError + workdir rmtree'd (no orphan, no dest)")
+           "optimize timeout: group killed before rmtree -- no orphan repopulation, no dest")
 
         # (b) optimizer FAILS (nonzero) after making an imgopt.* sibling: the workdir (orphan and
         # all) is rmtree'd. Regression (temp beside dest, only the raster temp unlinked) -> the
@@ -313,6 +341,62 @@ def run() -> int:
                 raised = True
         ck(raised and not list(fdir.rglob("imgopt.*")) and not (fdir / "out.png").exists(),
            "optimizer failure: workdir rmtree'd -- no imgopt.* orphan, no dest")
+
+        # (c) KeyboardInterrupt MID-WAIT: _run_optimize must group-kill the reparented subshell on
+        # ANY exception, not only TimeoutExpired. Make the FIRST optimizer Popen.wait raise
+        # KeyboardInterrupt; the stub backgrounds a subshell (image-optimize's $(make_minimized)
+        # command-substitution shape) that, IF it survives, writes a sentinel after a delay. A whole-
+        # session-group kill reaps it -> no sentinel; a direct-child-only kill leaks it -> sentinel.
+        kidir = root / "ki"
+        kidir.mkdir()
+        probe = kidir / "started"          # readiness marker: proves the subshell actually spawned
+        sentinel = kidir / "subshell-ran"  # written by the backgrounded subshell IF it survives
+        stub_path = str(kidir / "hang-optimize")
+        # The readiness marker is written INSIDE the backgrounded subshell BEFORE its sleep (not in
+        # the parent shell): so once `probe` exists the very subshell under test is live, closing the
+        # race where KI could fire before the subshell was even spawned. Paths come via the
+        # ENVIRONMENT, never interpolated into the script text. The sentinel lives OUTSIDE the
+        # rmtree'd workdir; liveness is read from its filesystem effect, not a killpg(pgid,0) probe.
+        os.environ["SVG_RASTER_TEST_STARTED"] = str(probe)
+        os.environ["SVG_RASTER_TEST_SENTINEL"] = str(sentinel)
+        _write_stub(kidir / "hang-optimize",
+                    '#!/bin/bash\n'
+                    '( : > "${SVG_RASTER_TEST_STARTED}"; sleep 2; '
+                    ': > "${SVG_RASTER_TEST_SENTINEL}" ) &\n'
+                    'wait\n')
+        real_wait = subprocess.Popen.wait
+        state = {"fired": False, "ready": False}
+
+        def _fake_wait(self, timeout=None):
+            # Fire only on the OPTIMIZER wait (not rsvg's), and only once.
+            if not state["fired"] and getattr(self, "args", None) and self.args[0] == stub_path:
+                state["fired"] = True
+                for _ in range(300):  # let the subshell reach its start marker first (<= ~3s)
+                    if probe.exists():
+                        state["ready"] = True
+                        break
+                    time.sleep(0.01)
+                raise KeyboardInterrupt
+            return real_wait(self, timeout)
+
+        subprocess.Popen.wait = _fake_wait  # type: ignore[method-assign]  # intentional monkeypatch; restored in finally
+        got_ki = False
+        try:
+            with _optimizer(kidir / "hang-optimize"):
+                try:
+                    svgraster.rasterize_svg(benign, kidir / "out.png")
+                except KeyboardInterrupt:
+                    got_ki = True
+        finally:
+            subprocess.Popen.wait = real_wait  # type: ignore[method-assign]  # restore the monkeypatched method
+            os.environ.pop("SVG_RASTER_TEST_STARTED", None)
+            os.environ.pop("SVG_RASTER_TEST_SENTINEL", None)
+        time.sleep(3)  # > the subshell's 2s delay: a surviving (un-killed) subshell writes sentinel
+        # state["ready"] guards against a vacuous pass: the poll raises KI unconditionally on
+        # timeout, so a stub that never started would give got_ki + no sentinel without ever
+        # exercising the kill. Require that the subshell was observed live BEFORE the interrupt.
+        ck(got_ki and state["ready"] and not sentinel.exists() and not (kidir / "out.png").exists(),
+           "KeyboardInterrupt mid-wait: group-killed the live subshell (no sentinel, no dest)")
 
         # --- main() exit-code contract ---
         ok_out = root / "cli_ok.png"
