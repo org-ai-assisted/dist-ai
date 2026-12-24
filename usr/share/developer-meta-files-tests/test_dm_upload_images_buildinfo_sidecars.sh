@@ -1,0 +1,170 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## Regression test for 'show_files' in developer-meta-files
+## 'usr/bin/dm-upload-images'.
+##
+## THE BUG: show_files built the per-image upload list (image + .asc/.sig,
+## .torrent*, .sha512sums*) but NEVER the reproducibility sidecars
+## '.dm-buildinfo', '.dm-buildinfo.asc', '.dm-buildinfo.sig'. dm-reproducible-fetch
+## downloads all three (--fail, hard error on 404), so a reproducible image
+## uploaded by this tool could be fetched but its buildinfo verification then
+## failed -- the sidecars needed to verify a reproducible build were never
+## uploaded. The fix uploads the trio when the image carries a '.dm-buildinfo'
+## (which dm-prepare-release emits ONLY for reproducible image targets).
+##
+## 'dm-upload-images' cannot be sourced without a build environment (it sources
+## help-steps/pre + variables at top level), so show_files is EXTRACTED at runtime
+## from the REAL subject and exercised on its own -- the same technique
+## 'dm_upload_images_dns_test.sh' uses for the same subject. show_files is pure
+## (image path in, upload_file_list out), so the extract is faithful.
+##
+## Needs no root and no network.
+
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+if [ -n "${DERIVATIVE_MAKER_DIR:-}" ]; then
+  dm_checkout="${DERIVATIVE_MAKER_DIR}"
+else
+  dm_checkout="${HOME}/derivative-maker"
+fi
+dmf_dir="${DEVELOPER_META_FILES_DIR:-${dm_checkout}/packages/kicksecure/developer-meta-files}"
+subject="${dmf_dir}/usr/bin/dm-upload-images"
+if [ ! -r "${subject}" ]; then
+  printf '%s\n' "FATAL: dm-upload-images not found at '${subject}' (set DEVELOPER_META_FILES_DIR or DERIVATIVE_MAKER_DIR)." >&2
+  exit 1
+fi
+
+pass() {
+  printf '%s\n' "PASS: $*"
+}
+test_failures=0
+fail() {
+  printf '%s\n' "FAIL: $*" >&2
+  test_failures=$((test_failures + 1))
+}
+
+scratch="$(mktemp --directory)"
+# shellcheck disable=SC2317  # reached only via the EXIT trap
+cleanup() {
+  safe-rm --recursive --force -- "${scratch}"
+}
+trap cleanup EXIT
+
+## Extract show_files from the REAL subject at runtime (no static copy -> no drift).
+extracted="${scratch}/show_files.bsh"
+sed -n '/^show_files() {$/,/^}$/p' -- "${subject}" > "${extracted}"
+if [ ! -s "${extracted}" ]; then
+  printf '%s\n' "FATAL: could not extract show_files() from '${subject}'." >&2
+  exit 1
+fi
+# shellcheck disable=SC1090  # runtime-extracted from the wired subject
+source "${extracted}"
+
+if [ "$(type -t show_files)" = 'function' ]; then
+  pass "show_files() extracted from dm-upload-images"
+else
+  fail "show_files() not extractable -- signature changed"
+fi
+
+## show_files requires the image AND every file it lists to exist (its closing
+## 'test -f' loop). Create the common sidecars every image carries.
+make_common_sidecars() {
+  local image="$1"
+  touch -- \
+    "${image}" \
+    "${image}.asc" \
+    "${image}.torrent" \
+    "${image}.torrent.asc" \
+    "${image}.torrent.sig" \
+    "${image}.sha512sums" \
+    "${image}.sha512sums.asc" \
+    "${image}.sha512sums.sig"
+}
+
+list_has() {
+  local haystack
+  haystack="$(printf '%s\n' "${upload_file_list[@]}")"
+  grep --quiet --line-regexp --fixed-strings -- "$1" <<< "${haystack}"
+}
+
+## 1. Reproducible image: a '.dm-buildinfo' (+ .asc/.sig) is present, so all three
+## sidecars must be uploaded. Pre-fix: show_files omitted them -> this FAILS.
+repro="${scratch}/Kicksecure-Xfce-17.4.qcow2"
+make_common_sidecars "${repro}"
+touch -- \
+  "${repro}.dm-buildinfo" \
+  "${repro}.dm-buildinfo.asc" \
+  "${repro}.dm-buildinfo.sig"
+upload_file_list=()
+rc=0
+show_files "${repro}" >/dev/null 2>&1 || rc=$?
+if [ "${rc}" -ne 0 ]; then
+  fail "show_files failed (exit ${rc}) on a complete reproducible image set"
+elif list_has "${repro}.dm-buildinfo" \
+  && list_has "${repro}.dm-buildinfo.asc" \
+  && list_has "${repro}.dm-buildinfo.sig"; then
+  pass "a reproducible image uploads all three .dm-buildinfo sidecars"
+else
+  fail "reproducible image MISSING a .dm-buildinfo sidecar in upload_file_list (pre-fix behaviour)"
+fi
+
+## 2. Non-reproducible image (no '.dm-buildinfo'): the sidecars must NOT be added
+## (installer-dist/windows/source carry none; adding would make show_files require
+## absent files). Guards against over-adding.
+plain="${scratch}/Kicksecure-installer-dist.raw"
+make_common_sidecars "${plain}"
+upload_file_list=()
+rc=0
+show_files "${plain}" >/dev/null 2>&1 || rc=$?
+if [ "${rc}" -ne 0 ]; then
+  fail "show_files failed (exit ${rc}) on a non-reproducible image set"
+elif list_has "${plain}.dm-buildinfo"; then
+  fail "a non-reproducible image wrongly listed a .dm-buildinfo sidecar"
+else
+  pass "a non-reproducible image adds no .dm-buildinfo sidecars"
+fi
+
+## 3. FAIL CLOSED: a '.dm-buildinfo' present but a signature MISSING must make
+## show_files fail (its 'test -f' loop), never silently upload a partial set. Run
+## show_files in a CHILD bash under errexit via a generated driver SCRIPT (not
+## 'bash -c', per R-192). Capturing show_files in-process would neuter errexit
+## (bash ignores a re-enabled 'set -e' inside a compound command run where -e is
+## ignored, e.g. the LHS of '||'), so its internal 'test -f' would not abort. A
+## separate process keeps errexit live; '|| rc=$?' captures only the CHILD's code.
+partial="${scratch}/Kicksecure-Xfce-partial.qcow2"
+make_common_sidecars "${partial}"
+touch -- "${partial}.dm-buildinfo" "${partial}.dm-buildinfo.sig"
+driver="${scratch}/fail_closed_driver.sh"
+## '$1' is intentionally LITERAL -- the CHILD bash expands it at runtime, not now.
+# shellcheck disable=SC2016
+printf '%s\n' \
+  '#!/bin/bash' \
+  'set -o errexit' \
+  "source \"${extracted}\"" \
+  'upload_file_list=()' \
+  'show_files "$1"' \
+  > "${driver}"
+rc=0
+bash "${driver}" "${partial}" >/dev/null 2>&1 || rc=$?
+if [ "${rc}" -ne 0 ]; then
+  pass "a reproducible image missing a .dm-buildinfo signature fails closed (exit ${rc})"
+else
+  fail "a partial .dm-buildinfo set did NOT fail closed -- a missing signature would upload silently"
+fi
+
+if [ "${test_failures}" -ne 0 ]; then
+  printf '%s\n' "FAILED: ${test_failures} assertion(s)." >&2
+  exit 1
+fi
+printf '%s\n' "OK: dm-upload-images show_files .dm-buildinfo sidecars."

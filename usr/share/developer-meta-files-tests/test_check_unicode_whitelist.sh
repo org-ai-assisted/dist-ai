@@ -99,6 +99,12 @@ cleanup() { safe-rm --force -- "${stub_marker}"; }
 trap cleanup EXIT
 stub_wrapper() {
    printf '%s\n' x >> "${stub_marker}"
+   ## check_unicode first PROBES the wrapper with 'true' (a bootstrap preflight);
+   ## that must succeed here so the cases below exercise the real grep branch, not
+   ## the preflight. Only the 'grep-find-unicode-wrapper' call is canned.
+   if [ "$1" = 'true' ]; then
+      return 0
+   fi
    if [ -n "${STUB_UNICODE_OUTPUT:-}" ]; then
       printf '%s\n' "${STUB_UNICODE_OUTPUT}"
    fi
