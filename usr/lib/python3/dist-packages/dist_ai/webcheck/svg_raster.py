@@ -40,11 +40,9 @@ The module is pure logic; WHERE it runs (host vs sandbox) is the caller's call.
 """
 from __future__ import annotations
 
-import contextlib
 import os
 import resource
 import shutil
-import signal
 # subprocess: only trusted which-resolved tools (rsvg-convert, image-optimize) on fixed
 # argv; the untrusted SVG is fed on STDIN, never as a path. B603/B607 waived inline.
 import subprocess  # nosec
@@ -61,12 +59,11 @@ _RSVG_BIN = "rsvg-convert"
 _RSVG_TIMEOUT_S = 120
 _RSVG_AS_BYTES = 2 * 1024 * 1024 * 1024
 _OPTIMIZE_BIN = "image-optimize"
-# Wall-clock bound on the optimize stage. On expiry (or any other exception in the wait) the whole
-# optimizer PROCESS GROUP is SIGKILLed (image-optimize is started in its own session -- see
-# _run_optimize), so optipng -o7 (CPU-linear in pixel count) and its command-substitution subshell
-# are all killed, not just the direct child. This bounds the caller's wait AND the optimizer's CPU,
-# and -- critically -- reaps the group BEFORE rasterize_svg's workdir is rmtree'd, so no surviving
-# subshell can repopulate it after cleanup. A legitimate low-entropy raster optimizes in seconds.
+# Wall-clock bound on the optimize stage: subprocess.run SIGKILLs and reaps the direct child on
+# expiry (optipng -o7 is CPU-linear in pixel count). A legitimate low-entropy raster optimizes in
+# seconds. No process-group kill is needed -- every optimizer temp is a mktemp inside the private
+# workdir and os.replace onto dest is success-only, so a reparented optimizer child can only finish
+# writing its already-open fd inside the about-to-be-rmtree'd workdir, never beside dest.
 _OPTIMIZE_TIMEOUT_S = 120
 # Default raster box (the pinned svg-rasterize contract default): fit a 1600x1600 box,
 # aspect preserved.
@@ -142,35 +139,20 @@ def _read_svg_bytes(src: Path) -> bytes:
 
 
 def _run_optimize(optimize: str, tmp: Path) -> None:
-    """Run image-optimize on tmp in its OWN process group, SIGKILLing the WHOLE group on timeout
-    OR any other exception during the wait.
+    """Run image-optimize on tmp, bounding the caller's wait with a wall-clock timeout.
 
-    image-optimize spawns optipng in a command-substitution subshell; killing only the direct
-    child lets that subshell survive and mv its output back onto a temp the caller is about to
-    remove (orphaning it -- see _OPTIMIZE_TIMEOUT_S). start_new_session makes the child a
-    session/group leader (pgid == its pid), so killpg reaps the subshell too. The handler catches
-    BaseException (not just TimeoutExpired) so a KeyboardInterrupt mid-wait cannot leak the detached
-    group. On a clean / nonzero EXIT the synchronous pinned image-optimize has no stray group member
-    (optipng runs in a command-substitution subshell it already waited for), so a post-exit killpg is
-    deliberately NOT added: the leader is reaped by then, so it would risk signalling a reused pid to
-    defend only a misbehaving background-forking optimizer (a same-principal, Layer-3 trust).
-    Raises TimeoutExpired on expiry and CalledProcessError on a nonzero exit (both SubprocessError,
-    which rasterize_svg maps to SvgRasterError). Fixed argv, our own freshly-written temp path;
-    B603/B607 waived.
+    subprocess.run SIGKILLs and reaps the DIRECT CHILD on timeout AND on KeyboardInterrupt, raising
+    TimeoutExpired / CalledProcessError (both SubprocessError, which rasterize_svg maps to
+    SvgRasterError). No process-group kill: image-optimize (called without --convert) runs optipng
+    synchronously in a command-substitution subshell and backgrounds nothing; every optimizer temp
+    is a mktemp inside the private workdir; the `mv work -> src` is in the outer shell we kill; and
+    os.replace onto dest is success-only. So a reparented optimizer child can only finish writing
+    its already-open fd inside the about-to-be-rmtree'd workdir (bounded same-principal CPU) -- it
+    creates no new file, never touches dest.parent, and dest is never written on this path. Fixed
+    argv, our own freshly-written temp path; B603/B607 waived.
     """
-    proc = subprocess.Popen([optimize, "--quiet", "--", str(tmp)],  # nosec
-                            start_new_session=True)
-    try:
-        proc.wait(timeout=_OPTIMIZE_TIMEOUT_S)
-    except BaseException:
-        # ProcessLookupError if the group already exited (e.g. the exception was not from the
-        # child); suppress it, then reap via the second wait so no zombie lingers.
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(proc.pid, signal.SIGKILL)
-        proc.wait()
-        raise
-    if proc.returncode != 0:
-        raise subprocess.CalledProcessError(proc.returncode, optimize)
+    subprocess.run([optimize, "--quiet", "--", str(tmp)], check=True,  # nosec
+                   timeout=_OPTIMIZE_TIMEOUT_S)
 
 
 def rasterize_svg(src, dest, width: int = _DEFAULT_PX, height: int = _DEFAULT_PX,
@@ -231,17 +213,18 @@ def rasterize_svg(src, dest, width: int = _DEFAULT_PX, height: int = _DEFAULT_PX
         with tempfile.TemporaryDirectory(prefix="svg-raster-", dir=str(dest.parent),
                                          ignore_cleanup_errors=True) as workdir:
             tmp = Path(workdir) / "raster.png"
+            # No explicit chmod: write_bytes creates tmp at 0o666 & ~umask and image-optimize
+            # carries that mode forward (chmod --reference, or leaves it untouched), so dest
+            # inherits the caller's umask-respecting mode. The website deploy (umask 022) publishes
+            # 0644 so a server user (www-data) reads it, while svg-rasterize on an untrusted SVG
+            # under a restrictive umask (077) stays 0600 -- not widened world-readable on a
+            # multi-user host. Never world-writable (write_bytes is 0o666 & ~umask).
             tmp.write_bytes(png)
             _run_optimize(optimize, tmp)
-            # Public web asset: intentionally world-readable (a server user such as www-data serves
-            # it), never world-writable. Flat 0644, NOT a process-wide os.umask read-modify-write
-            # (racy under a thread pool; left at 0000 if interrupted mid-swap). World-readable is the
-            # point here, so the general-library "respect a restrictive umask" concern does not apply.
-            os.chmod(tmp, 0o644)  # codeql[py/overly-permissive-file]: public asset, world-readable by design
             os.replace(tmp, dest)
     except (subprocess.SubprocessError, OSError) as exc:
         # SubprocessError (optimize failure / timeout) OR OSError (TemporaryDirectory create, write,
-        # chmod, replace -- e.g. a bad IMAGE_OPTIMIZE_BIN or a directory dest) -- keep the
+        # replace -- e.g. a bad IMAGE_OPTIMIZE_BIN or a directory dest) -- keep the
         # SvgRasterError contract so a caller (site-generate) need not also catch OSError.
         raise SvgRasterError(
             "%s: could not render/finalize (%s)" % (dest, type(exc).__name__)) from exc
