@@ -50,11 +50,15 @@ GET_KERNEL_PARAM_PATHS = ('/bin/get-kernel-param', '/usr/bin/get-kernel-param')
 _ALLOW_EXEC_RE = re.compile(
     r'^\s*' + re.escape(SETTINGS_ECHO) + r'\s+[a-zA-Z]*x[a-zA-Z]*,\s*$')
 
-## A deny rule (AppArmor modifier order is 'audit deny owner'), capturing the
-## 'owner' qualifier (if present), the path (optionally quoted, no embedded
-## space), and the permission mode.
+## A deny file rule, matched INDEPENDENTLY of its leading qualifiers. AppArmor
+## permits 'priority=N', 'audit', and more before 'deny' in a grammar too open to
+## enumerate safely -- chasing each qualifier (r/x, owner, priority, quiet, ...) is a
+## parser-reinvention loop. So key off the 'deny' keyword plus the rule's trailing
+## '<path> <mode>,' and ignore whatever precedes 'deny'. Capture a FOLLOWING 'owner'
+## qualifier (which alone changes applicability), the path (optionally quoted, no
+## embedded space), and the permission mode.
 _DENY_RE = re.compile(
-    r'^\s*(?:audit\s+)?deny\s+(owner\s+)?"?([^"\s]+)"?\s+([a-zA-Z]+)\s*,')
+    r'(?:^|\s)deny\s+(owner\s+)?"?([^"\s]+)"?\s+([a-zA-Z]+)\s*,\s*$')
 
 
 def _expand_braces(pattern: str) -> list[str]:
@@ -107,7 +111,9 @@ def _deny_exec_covers(lines, target) -> bool:
     'deny .../** r,' hardening rule is a realistic regression. AppArmor applies
     a matching deny before the allow."""
     for line in lines:
-        match = _DENY_RE.match(line)
+        ## Drop any trailing AppArmor comment before matching.
+        code = line.split('#', 1)[0]
+        match = _DENY_RE.search(code)
         if not match:
             continue
         owner, path_glob, mode = match.groups()
