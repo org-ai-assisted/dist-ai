@@ -126,8 +126,13 @@ mode_of()    { stat -c %a -- "$1" 2>/dev/null || printf '%s' '<absent>'; }
 ## var/lib/dbus/machine-id -- the security-sensitive file this suite exists to keep an
 ## install-over-host from clobbering -- or any other subtree. The reject legs use a FRESH, empty
 ## throwaway DESTDIR (not a seeded/live tree), so "empty" is the correct expectation.
+## FAIL CLOSED: a find error (unreadable dir, missing path, '-'-leading name) is treated as
+## NOT empty, so a leak the test could not inspect fails the assertion loudly instead of a
+## discarded exit status reading as "empty" -- the silent-green shape this predicate guards.
 dest_is_empty() {
-   [ -z "$(find "$1" -mindepth 1 -print -quit)" ]
+   local listing
+   listing="$(find "$1" -mindepth 1 -print -quit)" || return 1
+   [ -z "${listing}" ]
 }
 
 check_eq() {

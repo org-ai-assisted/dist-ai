@@ -22,7 +22,7 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
-[ -v TMP ] || TMP=/tmp
+[ -n "${TMP:-}" ] || TMP=/tmp
 ## A set-but-empty TMP would put the venv at '/website-mobile-venv.*' (create
 ## fails); treat empty like unset.
 [ -n "${TMP}" ] || TMP=/tmp

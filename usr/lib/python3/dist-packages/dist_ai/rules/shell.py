@@ -2956,10 +2956,15 @@ class TmpSetnessInit(Rule):
 
     id = "R-171"
     waiver_tag = "allow-tmp-setness"
-    ## Boundary char before '[' excludes a quote, so the rule does not fire on a
-    ## fixture STRING ('"[ -v TMP ] || ..."') embedded in a test -- only on a real
-    ## code-position init. group(1) is the var, backreferenced on the assignment so
-    ## '[ -v TMP ] || OTHER=' is not matched.
+    ## group(1) is the var, backreferenced on the assignment so '[ -v TMP ] || OTHER='
+    ## is spared. SCOPE (line-based over code_only_lines, matching sibling R-170): the
+    ## plain single-line '[ -v VAR ] || [export] VAR=' form only. A quoted var name, a
+    ## declaration builtin on the RHS (local/declare/readonly), a negated test, or a
+    ## line-split '||' are NOT parsed -- full test-expression parsing is a non-goal.
+    ## code_only_lines strips comments but NOT string/heredoc bodies, so a literal idiom
+    ## inside one is a known residual (shared with R-170), cleared by a '## style-ok:
+    ## R-171' waiver. The fixture test file relies on runtime-assembled literals (the
+    ## idiom never appears as source), not on any string-boundary in this regex.
     _MATCH = re.compile(
         r'(?:^|[ \t;&|(])'
         r'(?:\[\[?[ \t]+|test[ \t]+)'
