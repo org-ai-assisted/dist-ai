@@ -29,7 +29,7 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
-[ -v TMP ] || TMP=/tmp
+[ -n "${TMP:-}" ] || TMP=/tmp
 [ -v MSGCOLLECTOR_REPO ] || MSGCOLLECTOR_REPO=""
 
 if [ -n "${MSGCOLLECTOR_REPO}" ]; then
@@ -92,6 +92,21 @@ run_caller() {
    printf '%s' "${output}"
 }
 
+## output_has_line <needle> <haystack>: does any COMPLETE line of haystack equal needle? A bash
+## per-line string compare, NOT 'grep --line-regexp --fixed-strings': GNU grep -F treats every
+## newline in the PATTERN as an OR between sub-patterns, so a newline-bearing sentinel (a run_dir
+## built from a TMP / XDG_RUNTIME_DIR that itself contains a newline) would false-PASS on a
+## middle segment, or false-FAIL a must_not. Exact per-line equality is newline-safe: a multiline
+## needle matches no single line. Each sentinel is a whole line, so a path that merely CONTAINS a
+## sentinel as a substring still cannot spuriously satisfy or trip a check.
+output_has_line() {
+   local needle="$1" haystack="$2" line
+   while IFS= read -r line; do
+      [ "${line}" = "${needle}" ] && return 0
+   done <<< "${haystack}"
+   return 1
+}
+
 ## check <description> <xdg> <must-contain> <must-NOT-contain|''> <body>
 check() {
    local description xdg must_contain must_not body output verdict
@@ -102,15 +117,10 @@ check() {
    body="$5"
    output="$(run_caller "${xdg}" "${body}")"
    verdict=PASS
-   ## WHOLE-LINE match (--line-regexp): each sentinel is printed on its own line, so a
-   ## path that merely CONTAINS the sentinel as a substring (e.g. a TMP named after it)
-   ## cannot spuriously satisfy or trip a check.
-   if [ -n "${must_contain}" ] \
-      && ! printf '%s\n' "${output}" | grep --line-regexp --fixed-strings -- "${must_contain}" >/dev/null; then
+   if [ -n "${must_contain}" ] && ! output_has_line "${must_contain}" "${output}"; then
       verdict=FAIL
       printf '%s\n' "FAIL: ${description}: expected line '${must_contain}'"
-   elif [ -n "${must_not}" ] \
-      && printf '%s\n' "${output}" | grep --line-regexp --fixed-strings -- "${must_not}" >/dev/null; then
+   elif [ -n "${must_not}" ] && output_has_line "${must_not}" "${output}"; then
       verdict=FAIL
       printf '%s\n' "FAIL: ${description}: must NOT contain line '${must_not}'"
    fi

@@ -120,6 +120,16 @@ seed_dest() {
 content_of() { cat -- "$1" 2>/dev/null || printf '%s' '<absent>'; }
 mode_of()    { stat -c %a -- "$1" 2>/dev/null || printf '%s' '<absent>'; }
 
+## Nothing-installed predicate for the rejection legs: the WHOLE DESTDIR must be empty, not just
+## /etc + /usr. A rejected pattern fails at INGESTION (before any rsync), so genmkfile never
+## writes DESTDIR; asserting only /etc + /usr would miss a regression that still copied
+## var/lib/dbus/machine-id -- the security-sensitive file this suite exists to keep an
+## install-over-host from clobbering -- or any other subtree. The reject legs use a FRESH, empty
+## throwaway DESTDIR (not a seeded/live tree), so "empty" is the correct expectation.
+dest_is_empty() {
+   [ -z "$(find "$1" -mindepth 1 -print -quit)" ]
+}
+
 check_eq() {
    local desc="$1" want="$2" got="$3"
    if [ "${got}" = "${want}" ]; then
@@ -261,7 +271,7 @@ reject_case() {
    local dest="${work_dir}/dest-reject-${label}" rc=0
    mkdir --parents -- "${dest}"
    run_install "${dest}" "${pattern}" || rc=$?
-   if [ "${rc}" -ne 0 ] && [ ! -e "${dest}/etc" ] && [ ! -e "${dest}/usr" ]; then
+   if [ "${rc}" -ne 0 ] && dest_is_empty "${dest}"; then
       pass "pattern '${pattern}' rejected at ingestion, nothing installed (exit ${rc})"
    else
       fail "pattern '${pattern}' not cleanly rejected (exit ${rc}; see ${work_dir}/install-${dest##*/}.log)"
@@ -272,6 +282,20 @@ reject_case 'bare-relative'  'machine-id'
 ## Non-canonical ('//', '/./', '/../'): matches nothing canonical -> would fail OPEN (host file
 ## not excluded, then clobbered). Must be rejected, not silently accepted.
 reject_case 'non-canonical'  '/etc//machine-id'
+
+## --- regression: the nothing-installed check must cover /var, not only /etc + /usr -----------
+## reject_case's predicate (dest_is_empty) must flag a rejected-but-/var-touching install, not
+## only /etc + /usr. Drive it over a tree seeded with ONLY a /var leak and assert it reports
+## non-empty. Canary: revert dest_is_empty to the '[ ! -e etc ] && [ ! -e usr ]' form and this
+## red-fails -- it would call a /var-only leak "empty", the exact silent-green gap this closes.
+var_leak_dest="${work_dir}/dest-var-leak"
+mkdir --parents -- "${var_leak_dest}/var/lib/dbus"
+printf '%s\n' 'LEAKED-DBUS-ID' > "${var_leak_dest}/var/lib/dbus/machine-id"
+if dest_is_empty "${var_leak_dest}"; then
+   fail 'nothing-installed check missed a /var-only leak (would mask a regressed rejection)'
+else
+   pass 'nothing-installed check catches a /var-only leak (covers /var, not just /etc + /usr)'
+fi
 
 printf '%s\n' "" "${checks} check(s), ${failures} failure(s)"
 if [ "${failures}" -ne 0 ]; then
