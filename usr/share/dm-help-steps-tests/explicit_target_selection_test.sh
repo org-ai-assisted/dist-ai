@@ -40,28 +40,26 @@ source "${test_dir}/help_steps_test_lib.bsh"
 
 subject="$(locate_help_step dm-build-official-one "${DM_BUILD_OFFICIAL_ONE:-}" "${test_dir}")" \
    || exit 1
-## Do NOT canonicalize the subject: dm-build-official-one derives HELPER_SCRIPTS_PATH (and ./build-steps.d,
-## ./derivative-maker) relative to its own BASH_SOURCE, so it must be driven by its LOGICAL path -- the
-## checkout the caller means -- not a symlink target elsewhere. A symlinked holder whose target is a
-## different checkout fails CLOSED below via the ./derivative-maker guard (set DERIVATIVE_MAKER_DIR),
-## never a silent wrong-tree.
+## Make the subject ABSOLUTE but do NOT dereference symlinks: drive() below cd's into the checkout,
+## so a relative subject (a relative DM_BUILD_OFFICIAL_ONE / --repo-root) would fail to exec after
+## the cd (exit 127); --no-symlinks keeps the path LOGICAL (symlinks intact).
+subject="$(realpath --no-symlinks -- "${subject}")"
 
-## cd target = the derivative-maker checkout whose './derivative-maker' + './build-steps.d/*'
-## the --show-steps run must resolve. Resolve robustly:
-##   - DERIVATIVE_MAKER_DIR set  -> that IS the checkout the caller means (the lib already set
-##     dm_checkout to it; keep it);
-##   - else subject's grandparent ONLY when subject really sits at <checkout>/help-steps/<name>
-##     (a copy/symlink elsewhere -- e.g. /tmp/dm-build-official-one -- would otherwise yield a
-##     bogus cwd like '/'); its parent dir basename must be 'help-steps';
-##   - else the lib's dm_checkout (DERIVATIVE_MAKER_DIR or ${HOME}/derivative-maker).
-## Fail CLOSED unless the resolved dir actually holds ./derivative-maker, so a wrong cwd is
-## caught here, never silently used to dry-plan against the wrong tree.
-if [ -z "${DERIVATIVE_MAKER_DIR:-}" ] \
-   && [ "$(basename -- "$(dirname -- "${subject}")")" = "help-steps" ]; then
-   dm_checkout="$(cd -- "$(dirname -- "${subject}")/.." && pwd)"
+## cd target = the derivative-maker checkout the --show-steps run resolves './derivative-maker' and
+## './build-steps.d/*' against. It MUST be the SAME tree the subject sits in: dm-build-official-one
+## loads its helper-scripts relative to its OWN path (dirname "${BASH_SOURCE}"/../packages/...), so
+## cd-ing into a DIFFERENT checkout would mix two trees. The subject is
+## <checkout>/help-steps/dm-build-official-one, so the checkout is its grandparent, derived FROM the
+## subject -- never a HOME / DERIVATIVE_MAKER_DIR fallback that could name a different tree (those
+## only LOCATE the subject, in the lib). Require the help-steps layout, then fail CLOSED unless the
+## resolved checkout holds ./derivative-maker, so a wrong tree is caught here, never dry-planned.
+if [ "$(basename -- "$(dirname -- "${subject}")")" != "help-steps" ]; then
+   printf '%s\n' "FATAL: subject '${subject}' is not at <checkout>/help-steps/dm-build-official-one; point DM_BUILD_OFFICIAL_ONE or DERIVATIVE_MAKER_DIR at a real derivative-maker checkout." >&2
+   exit 1
 fi
+dm_checkout="$(dirname -- "$(dirname -- "${subject}")")"
 if [ ! -x "${dm_checkout}/derivative-maker" ]; then
-   printf '%s\n' "FATAL: resolved checkout '${dm_checkout}' has no ./derivative-maker; set DERIVATIVE_MAKER_DIR to the real checkout." >&2
+   printf '%s\n' "FATAL: resolved checkout '${dm_checkout}' has no ./derivative-maker; point DM_BUILD_OFFICIAL_ONE / DERIVATIVE_MAKER_DIR at a real checkout." >&2
    exit 1
 fi
 
