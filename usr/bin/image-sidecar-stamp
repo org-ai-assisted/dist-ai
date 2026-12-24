@@ -27,11 +27,12 @@ FAILED write must never leave a STALE prior-run token to read green: on a write 
 any existing sidecar through the SAME O_NOFOLLOW walk (remove_checked -- unlinks a symlink/FIFO leaf
 as the link, refuses a symlinked ancestor), so absence == unvalidated downstream. Only if even that
 safe clear is refused (a symlinked-ancestor redirect we must not follow) does the caller need to
-fail the run closed. Exit codes are fail-CLOSED by default -- the gate trusts ONLY 0 and 3, so an
-unexpected failure (an uncaught exception, ImportError on a version-skewed deploy, a stdin/stderr
-OSError) exits 1 and fails the run closed rather than masquerading as a safe clear:
+fail the run closed. Exit codes are fail-CLOSED by default -- the gate trusts ONLY 0 and 4. 4 is a
+FRESH code never emitted by an older build of this tool, so a version-skewed gate/stamp pair (or a
+crash: an uncaught exception, ImportError, a signal, all exit != 4) fails the run closed rather than
+masquerading as a safe clear:
   0  token written
-  3  write failed BUT the stale sidecar was verified cleared or already absent (absence == unvalidated)
+  4  write failed BUT the stale sidecar was verified cleared or already absent (absence == unvalidated)
   1  write failed AND the stale sidecar could NOT be safely cleared, OR any unexpected failure --
      caller must fail CLOSED
   2  usage error"""
@@ -55,6 +56,18 @@ def parse_args(argv):
     return parser.parse_args(argv[1:])
 
 
+def _diag(msg):
+    ## Best-effort diagnostic: it must NEVER alter the exit code decided from the clear result. A
+    ## CLOSED fd 2 (`2>&-`) makes sys.stderr None -> `.write` raises AttributeError (NOT OSError); a
+    ## full/broken stderr raises OSError. Swallow BOTH (and guard None) so a verified clear still
+    ## returns its safe code instead of crashing to Python's exit 1.
+    try:
+        if sys.stderr is not None:
+            sys.stderr.write(msg)
+    except Exception:  # noqa: BLE001 -- a logging line must not change control flow
+        pass
+
+
 def main(argv):
     args = parse_args(argv)
     token = sys.stdin.read()
@@ -65,12 +78,12 @@ def main(argv):
             handle.write(token)
     except OSError as exc:
         ## Fail-closed: a failed write must not leave a stale PRIOR-run token to read green. Clear it
-        ## through the same O_NOFOLLOW walk (never follow a leaf/ancestor symlink). Do the clear FIRST
-        ## and decide the exit code from ITS result, THEN emit a best-effort diagnostic -- a diagnostic
-        ## that itself raises (ENOSPC/EPIPE/EBADF on stderr) must NOT flip the code. Exit 1 is the
-        ## fail-CLOSED default (uncleanable AND every unexpected failure -- an uncaught exception,
-        ## ImportError, a stdin/stderr OSError -- all exit 1); only a verified clear exits 3. The gate
-        ## trusts ONLY 0/3, so a crash can never masquerade as "cleared" (fail-open).
+        ## through the same O_NOFOLLOW walk (never follow a leaf/ancestor symlink), decide the exit
+        ## code from the CLEAR result, then emit a diagnostic that cannot flip it (_diag). Exit 4 -- a
+        ## FRESH, never-before-used code -- is the ONLY "verified cleared" signal; exit 1 is the
+        ## fail-CLOSED default (uncleanable AND every unexpected failure: an uncaught exception,
+        ## ImportError on a skewed deploy, a signal). The gate trusts ONLY 0/4, so NO other version of
+        ## this tool (older ones never emit 4) and NO crash can masquerade as cleared (fail-open).
         clear_err = None
         try:
             remove_checked(args.path)
@@ -78,18 +91,13 @@ def main(argv):
         except OSError as rm_exc:
             cleared = False
             clear_err = rm_exc
-        try:
-            if cleared:
-                sys.stderr.write(
-                    "image-sidecar-stamp: cleared stale %s after a failed write -- %s\n"
-                    % (args.path, exc))
-            else:
-                sys.stderr.write(
-                    "image-sidecar-stamp: cannot write or clear %s -- %s / %s\n"
-                    % (args.path, exc, clear_err))
-        except OSError:
-            pass  ## diagnostic is best-effort; it must never change the exit code decided above
-        return 3 if cleared else 1
+        if cleared:
+            _diag("image-sidecar-stamp: cleared stale %s after a failed write -- %s\n"
+                  % (args.path, exc))
+            return 4
+        _diag("image-sidecar-stamp: cannot write or clear %s -- %s / %s\n"
+              % (args.path, exc, clear_err))
+        return 1
     return 0
 
 

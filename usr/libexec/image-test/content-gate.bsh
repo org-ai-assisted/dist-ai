@@ -104,20 +104,19 @@ content_gate_run() {
       ##
       ## GATE INTEGRITY (not a privilege defense -- a same-principal FORGED token is out of scope:
       ## TEST_USER owns the shots, so it already controls its own verdict): a FAILED stamp must never
-      ## leave a STALE prior-run token to read green. image-sidecar-stamp exits FAIL-CLOSED by default
-      ## -- ONLY 0 (wrote) and 3 (write failed but the stale sidecar was VERIFIED cleared, so absence ==
-      ## unvalidated) are safe. Any other code -- 1 (write failed and the stale token is uncleanable: a
-      ## symlinked-ancestor redirect we must not follow) OR an unexpected failure that exits 1 (an
-      ## uncaught exception, ImportError on a skewed deploy, a stdin/stderr OSError) -- means a stale
-      ## green may survive, so we fail the shot CLOSED (count it so the run rc flips). Trusting only 0/3
-      ## keeps a crash from masquerading as a safe clear. The conditional keeps a stamp failure from
-      ## aborting the lane under the caller's errexit/pipefail (it replaces a bare `|| true`, which
-      ## silently kept the stale green).
+      ## leave a STALE prior-run token to read green. image-sidecar-stamp is fail-CLOSED by default --
+      ## trust ONLY 0 (wrote) and 4 (write failed but the stale sidecar was VERIFIED cleared, so absence
+      ## == unvalidated). 4 is a FRESH code no older build ever emits, so ANY other exit fails the shot
+      ## CLOSED: 1 (uncleanable -- a symlinked-ancestor redirect we must not follow), a crash (uncaught
+      ## exception / ImportError on a version-skewed deploy / signal, all != 4), or an old stamp's code.
+      ## Trusting only {0,4} keeps a crash OR a skewed stamp from masquerading as a safe clear. The
+      ## conditional keeps a stamp failure from aborting the lane under the caller's errexit/pipefail
+      ## (it replaces a bare `|| true`, which silently kept the stale green).
       if printf '%s\n' "${token}" | "${IMAGE_SIDECAR_STAMP:-image-sidecar-stamp}" -- "${shot}.status"; then
          : ## token written
       else
          stamp_rc=$?
-         if [ "${stamp_rc}" -ne 3 ]; then
+         if [ "${stamp_rc}" -ne 4 ]; then
             printf '%s\n' \
                "content-gate: ERROR: ${stage}: .status unwritable and stale token uncleanable (rc ${stamp_rc}) -- failing closed" >&2
             uncleanable=$(( uncleanable + 1 ))

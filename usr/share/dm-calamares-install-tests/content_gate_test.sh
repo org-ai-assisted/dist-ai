@@ -236,7 +236,7 @@ check "stale 'validated' + a refused stamp (symlinked ancestor) fails CLOSED (ec
 check "stale-green fail-closed does NOT clobber the real-tree sentinel through the ancestor link" \
    "$(cat -- "${stale_base}/real/shots/10-nogold.png.status")" 'validated'
 
-## (f) FAIL-CLOSED on an UNEXPECTED stamp exit (agy+grok): the gate trusts ONLY exit 0 (wrote) and 3
+## (f) FAIL-CLOSED on an UNEXPECTED stamp exit (agy+grok): the gate trusts ONLY exit 0 (wrote) and 4
 ## (write failed but stale sidecar VERIFIED cleared). Any other code -- Python's generic rc 1 from an
 ## uncaught exception, an ImportError on a version-skewed deploy, a stdin/stderr OSError -- must fail
 ## the shot CLOSED, never be misread as a safe clear. A stub stamp that exits 1 stands in for that
@@ -253,6 +253,37 @@ printf '%s\n' 'validated' > "${crash_dir}/10-nogold.png.status"
 crash_count="$(IMAGE_SIDECAR_STAMP="${crash_stub}" content_gate_run "${golden_dir}" "${crash_dir}")"
 check "an unexpected stamp exit (rc 1 -- a crash/skew stand-in) fails the shot CLOSED, not misread as cleared" \
    "$([ "${crash_count}" -gt 0 ] && printf '%s' failclosed || printf '%s' falsegreen)" 'failclosed'
+
+## (g) the gate trusts ONLY the FRESH cleared code 4 -- NOT a foreign/legacy "cleared" code (codex+agy:
+## a version-skewed stamp, or an intermediate build that used 3 for a DIFFERENT meaning, must not be
+## read as a safe clear). A stub exiting 3 stands in for such a stamp; with a stale 'validated' the run
+## must fail CLOSED. RED if the gate trusts 3 (e.g. a `-ne 3` regression) -- the stale green would pass.
+legacy_stub="${work}/image-sidecar-stamp-legacy3"
+printf '%s\n' '#!/bin/bash' 'exit 3' > "${legacy_stub}"
+chmod +x "${legacy_stub}"
+legacy_dir="${work}/legacystamp"
+mkdir --parents -- "${legacy_dir}"
+printf '%s' 'PNG' > "${legacy_dir}/10-nogold.png"
+printf '%s\n' 'validated' > "${legacy_dir}/10-nogold.png.status"
+legacy_count="$(IMAGE_SIDECAR_STAMP="${legacy_stub}" content_gate_run "${golden_dir}" "${legacy_dir}")"
+check "a foreign/legacy stamp 'cleared' code (3) is NOT trusted -- the shot fails CLOSED" \
+   "$([ "${legacy_count}" -gt 0 ] && printf '%s' failclosed || printf '%s' falsegreen)" 'failclosed'
+
+## (h) image-sidecar-stamp's diagnostic is TRULY best-effort (codex+agy): a CLOSED stderr (`2>&-`)
+## makes sys.stderr None so sys.stderr.write raises AttributeError (NOT OSError). On a CLEARABLE leaf
+## symlink the clear succeeds, so the honest code is 4 -- the diagnostic failure must NOT flip it to a
+## fail-closed code. RED pre-fix (the `except OSError` let AttributeError escape -> exit 1), which
+## would spuriously fail a genuinely-cleared shot closed. Drive the REAL stamp directly with fd 2 shut.
+diag_base="${work}/diagstderr"
+mkdir --parents -- "${diag_base}"
+printf '%s\n' 'ROOT-VICTIM' > "${diag_base}/victim"
+ln --symbolic -- "${diag_base}/victim" "${diag_base}/10-x.png.status"
+diag_rc=0
+printf '%s\n' 'unvalidated' | "${stamp_bin}" -- "${diag_base}/10-x.png.status" 2>&- || diag_rc=$?
+check "a clearable leaf with CLOSED stderr still exits the verified-cleared code 4 (diag cannot flip it)" \
+   "${diag_rc}" '4'
+check "...and the closed-stderr clear removed the hostile symlink without touching its root victim" \
+   "$(cat -- "${diag_base}/victim")" 'ROOT-VICTIM'
 
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ] || { printf '%s\n' "FAILED" >&2; exit 1; }
