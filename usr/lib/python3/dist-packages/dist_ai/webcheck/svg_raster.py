@@ -233,13 +233,16 @@ def rasterize_svg(src, dest, width: int = _DEFAULT_PX, height: int = _DEFAULT_PX
     # 4. optimize + ATOMIC place. IMAGE_OPTIMIZE_BIN override mirrors site-generate (a
     # same-principal env var, Layer 3 -- not a trust crossing).
     optimize = os.environ.get("IMAGE_OPTIMIZE_BIN") or _require(_OPTIMIZE_BIN)
-    # Render-scratch + image-optimize run in a PRIVATE, ephemeral dir that is NOT under dest.parent.
-    # image-optimize makes a sibling imgopt.XXXXXX.png next to its input and runs optipng in a
-    # `$(...)` subshell, so a timeout/kill-orphaned optimizer child can briefly out-race cleanup and
-    # create/rename an inode in its workdir. Keeping that workdir OUT of dest.parent means such an
-    # orphan litters only this throwaway dir (tmpreaper's, auto-cleaned), NEVER dest's dir -- so for
-    # site-generate the site checkout stays clean and its git-clean check cannot trip on an
-    # svg-raster-* orphan, no matter how cleanly the group-kill drains. The dir is a 0700 mkdtemp we
+    # Render-scratch + image-optimize run in a PRIVATE, ephemeral dir in the SYSTEM tempdir, NOT
+    # under dest.parent. image-optimize makes a sibling imgopt.XXXXXX.png next to its input and runs
+    # optipng in a `$(...)` subshell, so a timeout/kill-orphaned optimizer child can briefly out-race
+    # cleanup and create/rename an inode in its workdir. Keeping that workdir OUT of dest.parent
+    # means such an orphan litters only this throwaway dir (tmpreaper's, auto-cleaned), NEVER dest's
+    # dir -- so for site-generate the site checkout stays clean and its git-clean check cannot trip
+    # on an svg-raster-* orphan, no matter how cleanly the group-kill drains. (TemporaryDirectory
+    # honors TMPDIR; Layer 3 (threat-model): pointing TMPDIR INTO dest.parent is a same-principal
+    # self-misconfig -- it dirties only that caller's OWN next run, like the source-swap TOCTOU, and
+    # is out of scope. We do not fight the caller's own env.) The dir is a 0700 mkdtemp we
     # own; the fixed .png basename (image-optimize dispatches on extension; a helper-scripts-safe
     # name, no ".." / leading "-") needs no O_EXCL dance. ignore_cleanup_errors: a cleanup failure
     # here must not mask a real render/optimize result.
@@ -247,10 +250,14 @@ def rasterize_svg(src, dest, width: int = _DEFAULT_PX, height: int = _DEFAULT_PX
         with tempfile.TemporaryDirectory(prefix="svg-raster-",
                                          ignore_cleanup_errors=True) as scratch_dir:
             scratch = Path(scratch_dir) / "raster.png"
-            # 0o644 create mode (-> 0o644 & ~umask); image-optimize carries it forward
-            # (chmod --reference, or leaves scratch untouched). O_EXCL: a fresh name we own.
-            with os.fdopen(os.open(scratch, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644), "wb") as fh:
+            # 0o600: the scratch render is a private, EPHEMERAL file whose mode never reaches dest
+            # (the optimized BYTES are read back and re-written under the publish policy below), so
+            # keep it owner-only -- no need to be world-readable here. O_EXCL: a fresh name we own.
+            with os.fdopen(os.open(scratch, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as fh:
                 fh.write(png)
+            # Drop the in-memory render before the read-back so peak memory stays ONE PNG, not two
+            # (a large raster must not OOM into a raw MemoryError past the SvgRasterError contract).
+            del png
             _run_optimize(optimize, scratch)
             optimized = scratch.read_bytes()
         # ATOMIC publish: write the optimized bytes to a temp beside dest (same filesystem, so

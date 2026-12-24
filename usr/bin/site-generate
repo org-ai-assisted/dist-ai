@@ -161,20 +161,29 @@ def _render_favicon(root, check_site):
         try:
             with open(png, 'rb') as handle:
                 if handle.read() == rendered:
-                    ## Unchanged bytes: keep the committed favicon (and its mtime), but still PIN it
-                    ## 0644 so the public-readable guarantee holds in the STEADY state too, not only
-                    ## on a re-render. A committed `100644` blob checks out 0600 under a hardened
-                    ## umask (git tracks only the exec bit), which would 403 www-data; the skip here
-                    ## would otherwise leave that mode untouched. chmod only when the mode actually
-                    ## differs -- an already-0644 file keeps its ctime, and 0600-vs-0644 is not a
-                    ## git-tracked change, so the checkout stays clean either way.
-                    if (os.stat(png).st_mode & 0o777) != 0o644:
-                        os.chmod(png, 0o644)
-                    return False
+                    ## Bytes identical -> keep the committed favicon (and its mtime) UNLESS it is a
+                    ## symlink or not EXACTLY 0644: a committed 100644 blob checks out 0600 under a
+                    ## hardened umask -> www-data 403, and the byte-equality skip would otherwise
+                    ## leave that mode. A wrong mode re-publishes the fresh 0644 tmp via the SAME
+                    ## atomic os.replace as the changed path below -- symlink-SAFE (replaces the link,
+                    ## never chmods THROUGH it to widen an external target) and never strips a
+                    ## git-tracked exec bit in place (the mode fix returns True, reported as a write,
+                    ## not a silent working-tree dirtying). 0o7777 mask so setuid/setgid/sticky also
+                    ## force a clean re-publish.
+                    if not os.path.islink(png) and (os.lstat(png).st_mode & 0o7777) == 0o644:
+                        return False
+                    ## else: wrong mode or a symlink -> fall through to os.replace(tmp, png) below.
         except OSError:
             ## No existing favicon (or unreadable) -> the render is a change.
             pass
-        os.replace(tmp, png)
+        try:
+            os.replace(tmp, png)
+        except OSError as exc:
+            ## Keep the _FaviconError contract (_generate catches only that, not a raw OSError): an
+            ## unreplaceable favicon.png -- immutable (chattr +i), a read-only fs, a dest that is a
+            ## directory, or a perms race -- must fail LOUD as a favicon error, not a bare traceback.
+            ## The finally below still removes tmp, so no stray .favicon.generate.png is left.
+            raise _FaviconError('favicon.png -- %s' % exc) from exc
         return True
     finally:
         if os.path.exists(tmp):

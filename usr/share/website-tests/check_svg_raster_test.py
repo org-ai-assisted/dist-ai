@@ -507,15 +507,49 @@ def run() -> int:
         fav = root / "favicon.png"
         ck(changed is True and fav.is_file() and _png_size(fav) == (32, 32),
            "site-generate favicon: benign -> favicon.png at FAVICON_SIZE")
-        # Unchanged bytes still re-pin 0644: a committed 100644 favicon.png checks out 0600 under a
-        # hardened umask (git tracks only the exec bit) -> www-data 403. The byte-equality skip must
-        # still correct the mode. Simulate the hardened checkout by chmod 0600, then re-render the
-        # IDENTICAL favicon.svg: _render_favicon returns False (bytes unchanged) but leaves 0644.
+        # Unchanged bytes but WRONG mode -> re-publish 0644: a committed 100644 favicon.png checks
+        # out 0600 under a hardened umask -> www-data 403. The byte-equality skip must still correct
+        # the mode -- via os.replace, so a mode fix is reported as a write (changed=True), never a
+        # silent working-tree dirtying. Simulate the hardened checkout by chmod 0600, re-render.
         os.chmod(fav, 0o600)
         changed2 = sg._render_favicon(str(root), _CS)
-        ck(changed2 is False and (fav.stat().st_mode & 0o777) == 0o644,
-           f"site-generate favicon: unchanged bytes re-pin 0644 (got {oct(fav.stat().st_mode & 0o777)}, "
-           f"changed={changed2})")
+        ck(changed2 is True and not fav.is_symlink() and (fav.stat().st_mode & 0o777) == 0o644,
+           f"site-generate favicon: wrong-mode unchanged bytes re-published 0644 "
+           f"(got {oct(fav.stat().st_mode & 0o777)}, changed={changed2})")
+        # Already 0644 -> genuinely unchanged (no needless re-publish / mtime churn).
+        changed3 = sg._render_favicon(str(root), _CS)
+        ck(changed3 is False and (fav.stat().st_mode & 0o777) == 0o644,
+           f"site-generate favicon: correct-mode unchanged bytes skip (changed={changed3})")
+        # SYMLINK SAFETY: a favicon.png symlink to an EXTERNAL file with matching bytes must be
+        # REPLACED (os.replace), never chmod'd-through to widen the target's mode (agy). Build a
+        # victim 0600 file holding the exact rendered bytes, point favicon.png at it, re-render:
+        # the symlink becomes a real 0644 file and the victim keeps 0600.
+        victim = root / "victim.png"
+        victim.write_bytes(fav.read_bytes())
+        os.chmod(victim, 0o600)
+        fav.unlink()
+        fav.symlink_to(victim)
+        changed4 = sg._render_favicon(str(root), _CS)
+        ck(changed4 is True and not fav.is_symlink() and (fav.stat().st_mode & 0o777) == 0o644
+           and (victim.stat().st_mode & 0o777) == 0o600,
+           f"site-generate favicon: symlink replaced, external target mode untouched "
+           f"(victim={oct(victim.stat().st_mode & 0o777)}, changed={changed4})")
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        (root / "favicon.svg").write_text(BENIGN, encoding="utf-8")
+        # An UNREPLACEABLE favicon.png (here: a directory -> os.replace raises EISDIR) must surface
+        # as _FaviconError, the contract _generate catches -- never a raw OSError traceback (grok).
+        favdir = root / "favicon.png"
+        favdir.mkdir()
+        got = None
+        try:
+            sg._render_favicon(str(root), _CS)
+        except sg._FaviconError:
+            got = "favicon"
+        except OSError:
+            got = "oserror"
+        ck(got == "favicon" and favdir.is_dir() and not (root / ".favicon.generate.png").exists(),
+           f"site-generate favicon: unreplaceable dest -> _FaviconError (not raw OSError), got {got}")
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
         (root / "favicon.svg").write_text(f'<svg {_SVG}><script>x</script></svg>',
