@@ -41,11 +41,24 @@ source "${test_dir}/help_steps_test_lib.bsh"
 subject="$(locate_help_step dm-build-official-one "${DM_BUILD_OFFICIAL_ONE:-}" "${test_dir}")" \
    || exit 1
 
-## cd target = the checkout that OWNS the resolved subject (its grandparent:
-## <checkout>/help-steps/dm-build-official-one). Derived from 'subject' so it can never
-## diverge from the script under test -- a DM_BUILD_OFFICIAL_ONE pointing at a non-default
-## checkout works even with DERIVATIVE_MAKER_DIR unset and no ${HOME}/derivative-maker.
-dm_checkout="$(cd -- "$(dirname -- "${subject}")/.." && pwd)"
+## cd target = the derivative-maker checkout whose './derivative-maker' + './build-steps.d/*'
+## the --show-steps run must resolve. Resolve robustly:
+##   - DERIVATIVE_MAKER_DIR set  -> that IS the checkout the caller means (the lib already set
+##     dm_checkout to it; keep it);
+##   - else subject's grandparent ONLY when subject really sits at <checkout>/help-steps/<name>
+##     (a copy/symlink elsewhere -- e.g. /tmp/dm-build-official-one -- would otherwise yield a
+##     bogus cwd like '/'); its parent dir basename must be 'help-steps';
+##   - else the lib's dm_checkout (DERIVATIVE_MAKER_DIR or ${HOME}/derivative-maker).
+## Fail CLOSED unless the resolved dir actually holds ./derivative-maker, so a wrong cwd is
+## caught here, never silently used to dry-plan against the wrong tree.
+if [ -z "${DERIVATIVE_MAKER_DIR:-}" ] \
+   && [ "$(basename -- "$(dirname -- "${subject}")")" = "help-steps" ]; then
+   dm_checkout="$(cd -- "$(dirname -- "${subject}")/.." && pwd)"
+fi
+if [ ! -x "${dm_checkout}/derivative-maker" ]; then
+   printf '%s\n' "FATAL: resolved checkout '${dm_checkout}' has no ./derivative-maker; set DERIVATIVE_MAKER_DIR to the real checkout." >&2
+   exit 1
+fi
 
 work="$(mktemp --directory)"
 cleanup_handler() { safe-rm --recursive --force -- "${work}"; }
@@ -80,10 +93,24 @@ build_has() { local l; l="$(build_lines | grep -- "--target $1")" || true; grep 
 upload_has_target() { local l; l="$(printf '%s\n' "${OUT}" | grep -- 'dm-upload-images')" || true; grep --quiet -- "--target $1" <<< "${l}"; }
 ## count of Phase-3 per-flavor image build lines.
 build_line_count() { local n; n="$(printf '%s\n' "${OUT}" | grep -c -- './derivative-maker')" || true; printf '%s' "${n:-0}"; }
-## does any SINGLE './derivative-maker' line carry BOTH '--target iso' and a VM '--target'?
+## does any SINGLE './derivative-maker' line carry an ISO target AND a SECOND, non-ISO target?
 ## That is the iso-into-VM mix the split must forbid (parse-cmd would set dist_build_iso +
-## dist_build_qcow2 together on one invocation); the quiet grep reads a here-string (R-161).
-iso_vm_mixed() { local l; l="$(build_lines | grep -- '--target iso')" || true; grep --quiet -- '--target qcow2' <<< "${l}"; }
+## the VM type together on one invocation). TARGET-AGNOSTIC: a line is "mixed" when it carries
+## an iso target ('--target iso' or '--target=iso') AND more than one '--target'/'--target='
+## token total -- so a second target of ANY name/form (qcow2, virtualbox, raw, utm, windows;
+## space OR equals form) is caught, not just qcow2.
+iso_vm_mixed() {
+   local line n
+   while IFS= read -r line; do
+      case "${line}" in
+         *'--target iso'*|*'--target=iso'*)
+            n="$(grep -o -- '--target[ =]' <<< "${line}" | wc -l)" || true
+            [ "${n:-0}" -gt 1 ] && return 0
+            ;;
+      esac
+   done < <(build_lines)
+   return 1
+}
 
 ## --- (c) --target iso alone: ISO-only, no VM './derivative-maker' line ------------------------
 drive --flavor kicksecure-lxqt --target iso

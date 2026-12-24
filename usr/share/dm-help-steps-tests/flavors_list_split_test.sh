@@ -101,7 +101,16 @@ printf '%s\n' "${block}" > "${work}/block.bash"
 ## its arg, or UNSETS it for the default-set case. Prints the resolved array's
 ## element count and its space-joined values so a caller asserts both.
 cat > "${work}/driver.bash" <<'DRIVER'
+## FULL strict mode -- the SAME options dm-build-official-one runs under. This is load-bearing:
+## a resolution that split with an UNGUARDED 'read -r -d '' -a' (no '|| true') returns 1 at EOF
+## (no NUL in a here-string / process-sub), which under errexit ABORTS the real script on every
+## env-driven flavors_list. Running the extracted block under the same options makes that
+## omission FAIL the behavioral cases here instead of passing a build-breaking form.
+set -o errexit
 set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
 block="$1"
 ## The block's first branch reads cli_flavors (the repeatable --flavor CLI path); this
 ## driver exercises the ENV-var path, so keep it empty. 'die' is derivative-maker's

@@ -63,8 +63,17 @@ trap cleanup EXIT
 ## (not empty) so iso_build_test.sh's e2e case RUNS against it.
 fake_checkout="$(mktemp --directory)"
 mkdir --parents -- "${fake_checkout}/help-steps"
+## The stub RECORDS the target set dm-iso-build actually exported, so Case 3 can assert the plan
+## is iso-only DIRECTLY (not by trusting the subject's own PASS line). Absolute path fixed now;
+## the dist_build_multi_target_list it writes stays literal, expanding when the stub RUNS.
+record="${fake_checkout}/mtl.record"
+## literal stub body: ${dist_build_multi_target_list} expands when the stub RUNS; the record
+## path is fixed NOW via ${record@Q} (safely shell-quoted).
+mtl_record_line="printf '%s\n' \"\${dist_build_multi_target_list:-}\" > ${record@Q}"
 {
    printf '%s\n' '#!/bin/bash'
+   # shellcheck disable=SC2016  ## stub body emitted verbatim; expands when the stub runs
+   printf '%s\n' "${mtl_record_line}"
    # shellcheck disable=SC2016  ## literal stub body: expand in the stub, not here
    printf '%s\n' 'if [ -n "${dist_build_only_packages:-}" ]; then'
    printf '%s\n' '   printf "%s\n" "dm-build-official-one: packages-only (no image target)"; exit 0'
@@ -114,12 +123,17 @@ out3="$(DM_TARGET=qcow2 DERIVATIVE_MAKER_DIR="${fake_checkout}" bash -- "${subje
 ## asserts the plan is iso-ONLY, so a subject whose 'env -u DM_TARGET' strip was removed re-plans
 ## a qcow2 leg, fails Case 8 (nonzero rc + the 'stray VM leg leaked' message), and fails HERE --
 ## proving the strip is load-bearing, not that an always-present iso line merely still prints.
+## DIRECT, subject-independent proof: the stub recorded the target set dm-iso-build exported on
+## the e2e invocation. With Case 8's 'env -u DM_TARGET' strip load-bearing it is iso-only even
+## under ambient DM_TARGET=qcow2; a subject that dropped the strip records 'iso qcow2' here.
+mtl_rec="$(cat -- "${record}" 2>/dev/null || true)"
 if [ "${rc3}" -eq 0 ] \
+   && [ "${mtl_rec}" = "iso" ] \
    && grep --quiet --fixed-strings -- 'PASS: the real official path dry-plans the ISO build with --repo true' <<< "${out3}" \
    && ! grep --quiet --fixed-strings -- 'stray VM leg leaked into the ISO-only e2e plan' <<< "${out3}"; then
-   pass "ambient DM_TARGET does not contaminate the e2e official-path assertion (iso-only, no leaked VM leg)"
+   pass "ambient DM_TARGET does not contaminate the e2e official-path assertion (recorded target set iso-only)"
 else
-   fail "ambient DM_TARGET leaked into the e2e assertion; rc=${rc3} out=<<<${out3}>>>"
+   fail "ambient DM_TARGET leaked into the e2e assertion; rc=${rc3} recorded_target_set=<<<${mtl_rec}>>> out=<<<${out3}>>>"
 fi
 
 if [ "${test_failures}" -ne 0 ]; then

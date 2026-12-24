@@ -222,6 +222,36 @@ else
    fail "'--repo=false' was not refused; rc=${repo_eq_rc} out=<<<$(cat -- "${run_out}")>>> args=<<<$(cat -- "${args_log}")>>>"
 fi
 
+## --- Case 7b (CANARY): a caller-passed --flavor/--target/--arch is REFUSED -------------
+## This wrapper selects flavor/target/arch via the ENV (flavors_list / dist_build_multi_target_list
+## / dist_build_target_arch) and then forwards "$@" to dm-build-official-one -> ./derivative-maker,
+## which is LAST-OPTION-WINS. A forwarded CLI --flavor/--target/--arch has NO wrapper-appended
+## counterpart (unlike --freshness/--freedom/--sign-and-tag, appended AFTER "$@"), so it would WIN
+## -- switching flavor, dropping the always-built ISO, or (--arch) cross-building, which under
+## CI=true turns the intended native build into a dry run. All are refused before any build.
+## A wrapper guarding only --repo (or --flavor/--target but NOT --arch) FAILS this.
+for sel_arg in '--flavor whonix-gateway-cli' '--target qcow2' '--arch arm64'; do
+   # shellcheck disable=SC2086  ## deliberate word-split of the test arg pair
+   run_iso ${sel_arg}
+   sel_flag="${sel_arg%% *}"
+   if [ "${iso_rc}" -ne 0 ] && grep --quiet -- "refusing '${sel_flag}'" "${run_out}" && [ ! -s "${args_log}" ]; then
+      pass "a caller-passed '${sel_arg}' is refused before any build (selection is env-only)"
+   else
+      fail "'${sel_arg}' was not refused; rc=${iso_rc} out=<<<$(cat -- "${run_out}")>>> args=<<<$(cat -- "${args_log}")>>>"
+   fi
+done
+## The '=' form cannot ride run_iso (its leading NAME=VALUE parse eats '--arch=arm64' as an env
+## pair), so drive the tool directly -- proving the '--arch=*' alternation is refused too.
+printf '%s' "" > "${args_log}"
+arch_eq_rc=0
+env -u DM_FLAVOR -u DM_ARCH -u DM_TARGET -u DM_FREEDOM -u DM_USER -u DM_CLEAN \
+   DM_REPO="${repo}" DM_ARGS_LOG="${args_log}" DM_ENV_LOG="${env_log}" "${tool}" --arch=arm64 > "${run_out}" 2>&1 || arch_eq_rc="$?"
+if [ "${arch_eq_rc}" -ne 0 ] && grep --quiet -- "refusing '--arch'" "${run_out}" && [ ! -s "${args_log}" ]; then
+   pass "a caller-passed '--arch=arm64' is refused before any build"
+else
+   fail "'--arch=arm64' was not refused; rc=${arch_eq_rc} out=<<<$(cat -- "${run_out}")>>> args=<<<$(cat -- "${args_log}")>>>"
+fi
+
 ## --- Case 8: END-TO-END -- the REAL official path emits '--repo true' (repo enabled) ----
 ## A stub cannot prove this: '--repo true' is dm-build-official-one's OWN default, added
 ## internally, not passed by the wrapper. Dry-plan the REAL checkout with --show-steps
@@ -247,17 +277,25 @@ if [ -f "${dm_checkout}/help-steps/dm-build-official-one" ]; then
       DM_REPO="${dm_checkout}" DM_FLAVOR=kicksecure-lxqt DM_ARCH=amd64 \
       "${tool}" --show-steps 2>/dev/null || true)"
    iso_line="$(printf '%s\n' "${plan}" \
-      | grep -- './derivative-maker' | grep -- '--target iso' | grep -- '--flavor kicksecure-lxqt' \
+      | grep -- './derivative-maker' | grep -E -- '--target[ =]iso([ ]|$)' | grep -- '--flavor kicksecure-lxqt' \
       | head -n1 || true)"
    ## The plan must be ISO-ONLY: an ambient DM_TARGET that slipped past the env -u strip would
-   ## re-plan dm-iso-build to 'iso <vm>' and add a stray VM leg here. Assert there is none, so the
-   ## strip is LOAD-BEARING -- iso_build_honesty_test.sh Case 3 relies on this failing on a leak.
-   vm_leg="$(printf '%s\n' "${plan}" | grep -- './derivative-maker' | grep -- '--target qcow2' || true)"
+   ## re-plan dm-iso-build to 'iso <vm>' and add a stray VM leg. TARGET-AGNOSTIC leak check:
+   ## exactly ONE './derivative-maker' leg AND exactly ONE '--target'/'--target=' token across the
+   ## plan -- so a second target of ANY name/form (qcow2/virtualbox/raw/utm/windows, space OR equals)
+   ## fails, not just qcow2. The strip is LOAD-BEARING; iso_build_honesty_test.sh Case 3 relies on it.
+   dm_legs="$(printf '%s\n' "${plan}" | grep -- './derivative-maker' || true)"
+   dm_leg_count="$(grep -c -- './derivative-maker' <<< "${dm_legs}")" || true
+   target_tokens="$(grep -o -- '--target[ =]' <<< "${dm_legs}" | wc -l)" || true
+   vm_leg=""
+   if [ "${dm_leg_count:-0}" -ne 1 ] || [ "${target_tokens:-0}" -ne 1 ]; then
+      vm_leg="${dm_legs}"
+   fi
    if [ -n "${iso_line}" ] && grep --quiet -- '--repo true' <<< "${iso_line}" && [ -z "${vm_leg}" ]; then
       e2e_verified=1
       pass "the real official path dry-plans the ISO build with --repo true (repo enabled)"
    elif [ -n "${vm_leg}" ]; then
-      fail "a stray VM leg leaked into the ISO-only e2e plan (ambient DM_TARGET not stripped); vm_leg=<<<${vm_leg}>>>"
+      fail "a stray VM leg leaked into the ISO-only e2e plan (ambient DM_TARGET not stripped); legs=<<<${dm_legs}>>>"
    else
       fail "the real official path did not emit '--repo true' for the ISO build; iso_line=<<<${iso_line}>>>"
    fi
