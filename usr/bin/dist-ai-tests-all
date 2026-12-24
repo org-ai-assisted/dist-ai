@@ -559,10 +559,16 @@ wire() {
          ## they must resolve from the checkout, else every logged line vanishes
          ## (ModuleNotFoundError, emits nothing) -- a message-asserting case then
          ## fails, a non-asserting one false-greens.
+         ## PRIVLEAP_REPO: helper-scripts-lib-tests-bwrap/use_leaprun_real_privleapd_test.sh
+         ## drives the REAL privleapd + leaprun, which it lists as required files (hard
+         ## FATAL when absent). Wire it explicitly so the suite never depends on the test's
+         ## fragile sibling fallback (readlink ${HELPER_SCRIPTS_REPO}/../privleap), which
+         ## breaks for a standalone helper-scripts checkout with privleap uninstalled.
          wire_env=(
             "HELPER_SCRIPTS_REPO=${hs}"
             "HELPER_SCRIPTS_PATH=${hs}"
             "PYTHONPATH=${hs}/usr/lib/python3/dist-packages${PYTHONPATH:+:${PYTHONPATH}}"
+            "PRIVLEAP_REPO=$( pkg_dir privleap )"
          )
          ;;
       lockfile)
