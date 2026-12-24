@@ -60,6 +60,8 @@ jobs:
           persist-credentials: false
 
       - name: Install apt deps
+        ## @ai not @master: carries the dctrl-tools bootstrap genmkfile deb-all-dep
+        ## needs, not yet on dmf master; move back to @master once dmf PR #180 lands.
         uses: org-ai-assisted/developer-meta-files/.github/actions/install-deps@ai
         with:
           ## The compare lib + generator need Pillow (normalize + lossless webp) and
