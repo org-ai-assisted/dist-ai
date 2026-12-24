@@ -179,6 +179,8 @@ def _render_favicon(root, check_site):
             if os.path.lexists(tmp):
                 os.remove(tmp)
         except OSError:
+            ## tmp is already gone or unremovable -- nothing to recover, and raising from this
+            ## finally would MASK the real _FaviconError / success above; cleanup is best-effort.
             pass
 
 
