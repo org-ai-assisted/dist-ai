@@ -40,6 +40,14 @@ source "${test_dir}/help_steps_test_lib.bsh"
 
 subject="$(locate_help_step dm-build-official-one "${DM_BUILD_OFFICIAL_ONE:-}" "${test_dir}")" \
    || exit 1
+## The subject must be a READABLE REGULAR FILE. Check the RAW path (before the dirname/basename
+## normalization below strips a trailing '/'), so a directory target or a POSIX-invalid trailing-slash
+## path (e.g. '.../dm-build-official-one/') fails CLOSED here (ENOTDIR -> test -f false) rather than
+## being normalized into a runnable path or reaching 'bash "${subject}"' as a cryptic 'Is a directory'.
+if [ ! -f "${subject}" ] || [ ! -r "${subject}" ]; then
+   printf '%s\n' "FATAL: subject '${subject}' is not a readable regular file; point DM_BUILD_OFFICIAL_ONE at <checkout>/help-steps/dm-build-official-one." >&2
+   exit 1
+fi
 ## Resolve the subject and its checkout to ONE PHYSICAL tree. drive() cd's into the checkout and runs
 ## the subject there; dm-build-official-one then loads its helper-scripts via
 ## "dirname ${BASH_SOURCE}"/../packages/..., which the kernel resolves PHYSICALLY (a symlinked
@@ -64,13 +72,6 @@ if [ "$(basename -- "${subject_dir}")" != "help-steps" ]; then
    exit 1
 fi
 subject="${subject_dir}/$(basename -- "${subject}")"
-## The subject must be a readable regular file: a directory (or a trailing-slash/dir target) would
-## otherwise reach 'bash "${subject}"' and fail every case with a cryptic 'Is a directory' (rc 126)
-## instead of this clear FATAL.
-if [ ! -f "${subject}" ] || [ ! -r "${subject}" ]; then
-   printf '%s\n' "FATAL: subject '${subject}' is not a readable regular file; point DM_BUILD_OFFICIAL_ONE at <checkout>/help-steps/dm-build-official-one." >&2
-   exit 1
-fi
 dm_checkout="$(dirname -- "${subject_dir}")"
 if [ ! -x "${dm_checkout}/derivative-maker" ]; then
    printf '%s\n' "FATAL: resolved checkout '${dm_checkout}' has no ./derivative-maker; point DM_BUILD_OFFICIAL_ONE / DERIVATIVE_MAKER_DIR at a real checkout." >&2
