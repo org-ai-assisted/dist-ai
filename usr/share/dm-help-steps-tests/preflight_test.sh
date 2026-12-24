@@ -412,8 +412,7 @@ fi
 stalemirror="${workdir}/stalemirror"
 build_fixture "${stalemirror}"
 stalemirror_mirror="${workdir}/stalemirror-mirror.git"
-stalemirror_fork="${workdir}/org-ai-assisted/sub.git"
-mkdir --parents -- "${workdir}/org-ai-assisted"
+stalemirror_fork="${workdir}/stalemirror-fork.git"
 git_quiet init --quiet --bare -- "${stalemirror_mirror}"
 git_quiet init --quiet --bare -- "${stalemirror_fork}"
 git_quiet -C "${stalemirror}/sub" push --quiet -- "${stalemirror_mirror}" HEAD:refs/heads/ai
@@ -423,13 +422,22 @@ printf '%s\n' 'ai work' >> "${stalemirror_maker}/file.txt"
 git_quiet -C "${stalemirror_maker}" commit --quiet --all --no-verify --message 'ai ahead'
 git_quiet -C "${stalemirror_maker}" push --quiet -- "${stalemirror_fork}" HEAD:refs/heads/ai
 git_quiet -C "${stalemirror}/sub" remote add aa_mirror "file://${stalemirror_mirror}"
-git_quiet -C "${stalemirror}/sub" remote add zz_fork "file://${stalemirror_fork}"
+git_quiet -C "${stalemirror}/sub" remote add org-ai-assisted "file://${stalemirror_fork}"
 git_quiet -C "${stalemirror}/sub" config protocol.file.allow always
 rc="$(run_preflight "${stalemirror}")"
 if [ "${rc}" -ne 0 ] && grep --quiet --fixed-strings -- 'BEHIND their published' "${workdir}/out.txt"; then
    pass "a stale 'ai' on another remote does not hide a pin behind org-ai-assisted"
 else
    fail "a stale 'ai' on another remote hid a pin behind the fork CI builds from"
+fi
+
+## Same tree, fork unreachable: the mirror's answer must not stand in for it.
+git_quiet -C "${stalemirror}/sub" remote set-url org-ai-assisted "file://${workdir}/no-such-fork.git"
+rc="$(run_preflight "${stalemirror}")"
+if [ "${rc}" -ne 0 ] && grep --quiet --fixed-strings -- 'ls-remote failed' "${workdir}/out.txt"; then
+   pass "an unreachable org-ai-assisted fails even when another remote answers"
+else
+   fail "another remote's 'ai' stood in for the unreachable fork CI builds from"
 fi
 
 ## --- a failed ls-remote is a hard failure, not a silent pass -----------------

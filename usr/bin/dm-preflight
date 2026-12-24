@@ -196,8 +196,13 @@ behind_report="$( git -C "${source_dir}" submodule --quiet foreach --recursive '
    net_remotes=""
    for r in $(git remote); do
       case "$(git remote get-url "${r}" 2>/dev/null)" in
-         *[:/]org-ai-assisted/*) net_remotes="${r} ${net_remotes}" ;;
-         *://*|*@*:*) net_remotes="${net_remotes} ${r}" ;;
+         *://*|*@*:*)
+            if [ "${r}" = "org-ai-assisted" ]; then
+               net_remotes="${r} ${net_remotes}"
+            else
+               net_remotes="${net_remotes} ${r}"
+            fi
+            ;;
       esac
    done
    if [ -z "${net_remotes}" ]; then
@@ -211,7 +216,12 @@ behind_report="$( git -C "${source_dir}" submodule --quiet foreach --recursive '
    ai_remote=""
    ai_err=""
    for r in ${net_remotes}; do
-      ai_raw="$(git ls-remote "${r}" refs/heads/ai 2>/dev/null)" || { ai_err="yes"; continue; }
+      ai_raw="$(git ls-remote "${r}" refs/heads/ai 2>/dev/null)" || {
+         ai_err="yes"
+         ## No other remote can stand in for the fork CI builds from.
+         [ "${r}" = "org-ai-assisted" ] && break
+         continue
+      }
       sha="$(printf "%s\n" "${ai_raw}" | { read -r s _ ; printf "%s" "${s}" ; })"
       if [ -n "${sha}" ]; then ai_tip="${sha}"; ai_remote="${r}"; break; fi
    done
