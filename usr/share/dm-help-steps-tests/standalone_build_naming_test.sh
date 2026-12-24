@@ -61,7 +61,10 @@ cleanup() {
 trap cleanup EXIT
 
 ## Resolve one variable for one flavor under an optional --standalone value.
-## Sets run_rc and prints the resolved value to stdout (empty on failure).
+## Prints the resolved value to stdout (empty on failure) and RETURNS the inner
+## build exit code, so callers do: run_rc=0; got="$(resolve ...)" || run_rc=$?
+## (resolve runs in a command-substitution subshell, so a bare run_rc assignment
+## inside it never reaches the parent).
 ##   resolve <var> <flavor> <standalone-or-empty>
 resolve() {
   local var="$1" flavor="$2" standalone="$3"
@@ -69,12 +72,13 @@ resolve() {
   if [ -n "${standalone}" ]; then
     args+=( --standalone "${standalone}" )
   fi
-  if ( cd -- "${dm_checkout}" && env dist_build_allow_root=true dist_build_unlock_dangerous_options=true bash "${inner}" "${var}" "${args[@]}" ) >"${inner_out}" 2>/dev/null; then
+  if ( cd -- "${dm_checkout}" && env -u dist_build_standalone dist_build_allow_root=true dist_build_unlock_dangerous_options=true bash "${inner}" "${var}" "${args[@]}" ) >"${inner_out}" 2>/dev/null; then
     run_rc=0
   else
     run_rc=$?
   fi
   grep '^RESULT=' "${inner_out}" | head -1 | cut -d= -f2- || true
+  return "${run_rc}"
 }
 
 ## Like resolve, but injects one extra VAR=VALUE into the build environment, to
@@ -88,12 +92,13 @@ resolve_env() {
   if [ -n "${standalone}" ]; then
     args+=( --standalone "${standalone}" )
   fi
-  if ( cd -- "${dm_checkout}" && env dist_build_allow_root=true dist_build_unlock_dangerous_options=true "${injected}" bash "${inner}" "${var}" "${args[@]}" ) >"${inner_out}" 2>/dev/null; then
+  if ( cd -- "${dm_checkout}" && env -u dist_build_standalone dist_build_allow_root=true dist_build_unlock_dangerous_options=true "${injected}" bash "${inner}" "${var}" "${args[@]}" ) >"${inner_out}" 2>/dev/null; then
     run_rc=0
   else
     run_rc=$?
   fi
   grep '^RESULT=' "${inner_out}" | head -1 | cut -d= -f2- || true
+  return "${run_rc}"
 }
 
 ## Assert resolve_env ignores the injected value and yields <expected>.
@@ -101,7 +106,8 @@ resolve_env() {
 check_env_ignored() {
   local desc="$1" injected="$2" expected="$3" var="$4" flavor="$5" standalone="$6"
   local got
-  got="$(resolve_env "${injected}" "${var}" "${flavor}" "${standalone}")"
+  run_rc=0
+  got="$(resolve_env "${injected}" "${var}" "${flavor}" "${standalone}")" || run_rc=$?
   if [ "${run_rc}" -ne 0 ]; then
     fail "${desc}: inner build exited ${run_rc} (expected a clean resolve)"
     return
@@ -118,7 +124,8 @@ check_env_ignored() {
 check_exact() {
   local desc="$1" expected="$2" var="$3" flavor="$4" standalone="$5"
   local got
-  got="$(resolve "${var}" "${flavor}" "${standalone}")"
+  run_rc=0
+  got="$(resolve "${var}" "${flavor}" "${standalone}")" || run_rc=$?
   if [ "${run_rc}" -ne 0 ]; then
     fail "${desc}: inner build exited ${run_rc} (expected a clean resolve)"
     return
@@ -135,7 +142,8 @@ check_exact() {
 check_name_prefix() {
   local desc="$1" prefix="$2" notprefix="$3" var="$4" flavor="$5" standalone="$6"
   local got base
-  got="$(resolve "${var}" "${flavor}" "${standalone}")"
+  run_rc=0
+  got="$(resolve "${var}" "${flavor}" "${standalone}")" || run_rc=$?
   if [ "${run_rc}" -ne 0 ]; then
     fail "${desc}: inner build exited ${run_rc} (expected a clean resolve)"
     return

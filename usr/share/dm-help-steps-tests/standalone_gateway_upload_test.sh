@@ -37,7 +37,7 @@ subject="$(locate_help_step dm-build-official-one "${DM_BUILD_OFFICIAL_ONE:-}" "
 
 ## The exact gate line (the only 'grep -- "gateway"' in the upload loop), reduced
 ## to the condition between 'if ' and '; then'.
-gate_line="$(grep -E 'grep -- "gateway"' -- "${subject}" | head -1)"
+gate_line="$(grep -E '^[[:space:]]*if .*grep -- "gateway"' -- "${subject}" | head -1 || true)"
 cond="$(printf '%s\n' "${gate_line}" | sed -E 's/^[[:space:]]*if (.*); then[[:space:]]*$/\1/')"
 
 if [ -z "${cond}" ] || [ "${cond}" = "${gate_line}" ]; then
@@ -68,7 +68,7 @@ esac
 skip_fires() {
   # shellcheck disable=SC2034  # both are consumed by the eval'd condition below
   local dist_build_standalone="$1" flavor_item="$2"
-  if eval "${cond}"; then
+  if eval "${cond}" >/dev/null; then
     printf '%s' yes
   else
     printf '%s' no

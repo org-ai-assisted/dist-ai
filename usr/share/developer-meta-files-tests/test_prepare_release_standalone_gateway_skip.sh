@@ -66,7 +66,7 @@ fi
 ## The gateway skip condition, reduced to the expression between 'if ' and
 ## '; then'. It is the only 'dist_build_type_long' = 'gateway' guard with a
 ## return in its body.
-gate_line="$(grep -E '"\$\{dist_build_type_long\}" = "gateway"' -- "${subject}" | head -1)"
+gate_line="$(grep -E '^[[:space:]]*if .*"\$\{dist_build_type_long\}" = "gateway"' -- "${subject}" | head -1 || true)"
 cond="$(printf '%s\n' "${gate_line}" | sed -E 's/^[[:space:]]*if (.*); then[[:space:]]*$/\1/')"
 
 if [ -z "${cond}" ] || [ "${cond}" = "${gate_line}" ]; then
@@ -88,7 +88,7 @@ esac
 skip_fires() {
   # shellcheck disable=SC2034  # both are consumed by the eval'd condition below
   local dist_build_type_long="$1" dist_build_standalone="$2"
-  if eval "${cond}"; then
+  if eval "${cond}" >/dev/null; then
     printf '%s' yes
   else
     printf '%s' no

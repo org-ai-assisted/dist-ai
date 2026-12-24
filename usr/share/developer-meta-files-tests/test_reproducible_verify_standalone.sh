@@ -69,39 +69,42 @@ fi
 ## drift. It must pass the RECORDED value for both true and false (an inherited
 ## dist_build_standalone must not flip the rebuild) and omit for absent/unknown.
 # shellcheck disable=SC2016  # the pattern matches the literal source text, not an expansion
-block="$(sed -n '/case "${bi_standalone}" in/,/esac/p' -- "${subject}")"
+block="$(sed -n '/case "${bi_standalone}" in/,/^[[:space:]]*esac$/p' -- "${subject}")"
 if [ -z "${block}" ]; then
   fail "could not extract the bi_standalone case block; the assertions below would prove nothing"
   printf '%s\n' "FAILED: extraction" >&2
   exit 1
 fi
 
-## Run the extracted block under a given bi_standalone; print the resulting
-## build command tail.
-run_block() {
-  # shellcheck disable=SC2034  # bi_standalone is consumed by the eval'd block
-  local bi_standalone="$1"
-  local build_cmd=( base )
-  # shellcheck disable=SC1090
-  eval "${block}"
-  printf '%s' "${build_cmd[*]}"
-}
-
-## $1 desc, $2 bi_standalone, $3 expected tail.
+## Drive the real extracted block under a given bi_standalone and assert the
+## resulting rebuild argv ELEMENT BY ELEMENT (count + each value). A per-element
+## check catches a malformed single-token append (e.g. "--standalone ${v}" as ONE
+## argument), which a space-joined string compare would silently mask.
+##   check_block <desc> <bi_standalone> <expected-elem>...
 check_block() {
-  local desc="$1" value="$2" want="$3" got
-  got="$(run_block "${value}")"
-  if [ "${got}" = "${want}" ]; then
-    pass "${desc}: '${got}'"
-  else
-    fail "${desc}: got '${got}', want '${want}'"
+  # shellcheck disable=SC2034  # bi_standalone is consumed by the eval'd block below
+  local desc="$1" bi_standalone="$2"; shift 2
+  local want=( "$@" )
+  local build_cmd=( base )
+  eval "${block}"
+  if [ "${#build_cmd[@]}" -ne "${#want[@]}" ]; then
+    fail "${desc}: argv has ${#build_cmd[@]} element(s) [${build_cmd[*]}], want ${#want[@]} [${want[*]}]"
+    return
   fi
+  local i
+  for i in "${!want[@]}"; do
+    if [ "${build_cmd[${i}]}" != "${want[${i}]}" ]; then
+      fail "${desc}: argv[${i}]='${build_cmd[${i}]}', want '${want[${i}]}'"
+      return
+    fi
+  done
+  pass "${desc}: argv=[${build_cmd[*]}]"
 }
 
-check_block "records true -> --standalone true"   true    "base --standalone true"
-check_block "records false -> --standalone false" false   "base --standalone false"
-check_block "absent -> no flag (build default)"   ""      "base"
-check_block "unknown -> no flag (build default)"  unknown "base"
+check_block "records true -> --standalone true"   true    base --standalone true
+check_block "records false -> --standalone false" false   base --standalone false
+check_block "absent -> no flag (build default)"   ""      base
+check_block "unknown -> no flag (build default)"  unknown base
 
 if [ "${test_failures}" -ne 0 ]; then
   printf '%s\n' "FAILED: ${test_failures} assertion(s)." >&2
