@@ -39,6 +39,10 @@ import systemcheck_testlib
 
 SETTINGS_ECHO = '/usr/libexec/helper-scripts/settings_echo'
 
+## get-kernel-param is granted via the brace glob '/{,usr/}bin/get-kernel-param';
+## both concrete paths must be exec-allowed AND not deny-covered.
+GET_KERNEL_PARAM_PATHS = ('/bin/get-kernel-param', '/usr/bin/get-kernel-param')
+
 ## A bare allow rule granting exec on settings_echo: optional leading whitespace,
 ## the exact path, whitespace, a permission mode containing 'x', a trailing comma.
 ## A leading qualifier ('owner'/'deny'/'audit') or a glob '**' would not begin
@@ -95,15 +99,15 @@ def _path_covers(path_glob: str, target: str) -> bool:
                for expanded in _expand_braces(path_glob))
 
 
-def _deny_exec_covers(lines) -> bool:
-    """True if any 'deny ... x' rule's path covers settings_echo (a deny that
+def _deny_exec_covers(lines, target) -> bool:
+    """True if any 'deny ... x' rule's path covers target (a deny that
     AppArmor would apply before the allow, denying the exec)."""
     for line in lines:
         match = _DENY_RE.match(line)
         if not match:
             continue
         path_glob, mode = match.groups()
-        if 'x' in mode and _path_covers(path_glob, SETTINGS_ECHO):
+        if 'x' in mode and _path_covers(path_glob, target):
             return True
     return False
 
@@ -137,7 +141,7 @@ class CanaryApparmorProfileTest(systemcheck_testlib.SystemcheckTestBase):
             "enough; restore the explicit 'settings_echo rix,' rule)")
 
         self.assertFalse(
-            _deny_exec_covers(lines),
+            _deny_exec_covers(lines, SETTINGS_ECHO),
             f"{profile}: a 'deny ... x' rule matches {SETTINGS_ECHO} -- "
             "AppArmor applies a matching deny BEFORE the allow, so the exec "
             "grant is overridden and canary-download's exec is denied")
@@ -152,6 +156,13 @@ class CanaryApparmorProfileTest(systemcheck_testlib.SystemcheckTestBase):
             any(re.match(r'^\s*/\{,usr/\}bin/get-kernel-param\s+r?ix,\s*$', ln)
                 for ln in lines),
             f"{profile}: no rule grants exec (x) on get-kernel-param")
+        for target in GET_KERNEL_PARAM_PATHS:
+            self.assertFalse(
+                _deny_exec_covers(lines, target),
+                f"{profile}: a 'deny ... x' rule matches {target} -- "
+                "AppArmor applies a matching deny BEFORE the allow, so the "
+                "exec grant is overridden and canary's exec of "
+                "get-kernel-param is denied")
 
     def test_network_is_the_socket_not_apache2_common(self) -> None:
         """canary-download reaches the network only through the local Tor SOCKS
