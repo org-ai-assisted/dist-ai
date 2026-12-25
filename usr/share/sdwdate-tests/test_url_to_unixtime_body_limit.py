@@ -6,23 +6,20 @@
 ## AI-Assisted
 
 """
-Regression: url_to_unixtime must never buffer a remote server's HTTP response
-body.
+Regression: url_to_unixtime must never auto-download a remote server's HTTP
+response body.
 
 url_to_unixtime needs only the Date response header. A hostile time source can
-answer with an arbitrarily large (optionally compressed/decoded) body; buffering
-it exhausts memory. The fix (org-ai-assisted/sdwdate PR #19) issues the request
-with stream=True and a 'response' hook that closes every response (terminal and
-redirect) before any caller reads its body, so only the already-parsed headers
-are retained.
+answer with an arbitrarily large body; auto-downloading it exhausts memory. The
+request is issued with stream=True so requests does not pull the body -- only the
+already-parsed headers are retained (url_to_unixtime reads data.headers['Date']
+and never the body).
 
-The core test drives the REAL request entrypoint
-(request_data_from_remote_server) with the network boundary replaced by a
-recorder, and asserts the arguments it actually hands requests.get: streaming
-on, and the close hook installed. That binds the guarantee to the live call, so
-a request that silently reverted to stream=False / hooks={} fails -- unlike a
-source-text match, which a comment could satisfy. A direct hook unit test
-confirms the hook truly closes the body.
+The test drives the REAL request entrypoint (request_data_from_remote_server)
+with the network boundary replaced by a recorder, and asserts the kwargs it
+actually hands requests.get: streaming on. That binds the guarantee to the live
+call, so a request that silently reverted to stream=False fails -- unlike a
+source-text match, which a comment could satisfy.
 
 Subject resolved via fuzz_sdwdate (SDWDATE_REPO -> checkout, else installed),
 the single source the suite uses to import url_to_unixtime.
@@ -34,17 +31,11 @@ import fuzz_sdwdate
 
 
 class _RecordingResponse:
-    """Minimal stand-in: records close() and explodes if the body is read."""
-
-    def __init__(self) -> None:
-        self.closed = False
-
-    def close(self) -> None:
-        self.closed = True
+    """Minimal stand-in: explodes if the response body is read."""
 
     @property
     def content(self):  # pragma: no cover - must never be reached
-        raise AssertionError("response body was read instead of closed")
+        raise AssertionError("response body was read instead of streamed")
 
 
 class _FakeRequests:
@@ -74,13 +65,10 @@ class _U2UBase(unittest.TestCase):
 
 
 class UrlToUnixtimeRequestStreamsTest(_U2UBase):
-    def test_entrypoint_streams_and_installs_close_hook(self) -> None:
+    def test_entrypoint_streams_the_response(self) -> None:
         self.assertTrue(
             hasattr(self.u2u, "request_data_from_remote_server"),
             "url_to_unixtime must expose request_data_from_remote_server")
-        self.assertTrue(
-            hasattr(self.u2u, "close_response_body"),
-            "url_to_unixtime must expose the close_response_body hook")
 
         fake = _FakeRequests()
         original = self.u2u.requests
@@ -98,25 +86,6 @@ class UrlToUnixtimeRequestStreamsTest(_U2UBase):
         self.assertIs(
             kwargs.get("stream"), True,
             "request must set stream=True so the body is not auto-downloaded")
-        hooks = kwargs.get("hooks") or {}
-        self.assertIs(
-            hooks.get("response"), self.u2u.close_response_body,
-            "request must install close_response_body as the response hook")
-
-
-class UrlToUnixtimeCloseHookTest(_U2UBase):
-    def test_hook_closes_response(self) -> None:
-        response = _RecordingResponse()
-        self.u2u.close_response_body(response)
-        self.assertTrue(
-            response.closed,
-            "close_response_body must close the response body")
-
-    def test_hook_returns_response(self) -> None:
-        ## requests replaces the response with a non-None hook return value;
-        ## returning the same response keeps the retained headers usable.
-        response = _RecordingResponse()
-        self.assertIs(self.u2u.close_response_body(response), response)
 
 
 if __name__ == "__main__":

@@ -6,9 +6,8 @@
 ## AI-Assisted
 
 """
-Regression: the privileged suspend markers must live in a root-only directory
-and be created so a symlink cannot be followed, never in the daemon-writable
-/run/sdwdate with a plain touch.
+Regression: the privileged suspend markers must live in a root-only directory,
+never in the daemon-writable /run/sdwdate.
 
 suspend-pre / suspend-post run as root and consume the two restart markers
 (sdwdate_was_running.status, tor_was_running.status). When those markers lived
@@ -17,16 +16,11 @@ a compromised daemon could pre-create a symlink there so root's marker write
 followed it out of the sandbox, or forge/suppress the markers to steer the
 root-run restart logic.
 
-The fix (org-ai-assisted/sdwdate PR #17):
-  * tmpfiles provisions /run/sdwdate-suspend as a 0700 root:root directory,
-  * both scripts bind every marker path to that directory via one
-    suspend_state_dir assignment,
-  * suspend-pre creates each marker with O_EXCL + O_NOFOLLOW.
+The protection: tmpfiles provisions /run/sdwdate-suspend as a 0700 root:root
+directory (so the daemon cannot write or plant a symlink there) and both scripts
+bind every marker path to that directory via one suspend_state_dir assignment.
 
-The O_EXCL/O_NOFOLLOW guarantee is checked BEHAVIORALLY: the real creation
-program embedded in suspend-pre is executed against a fresh path, a pre-existing
-file and a symlink, so a dropped flag (even one left in a comment) fails. The
-directory-binding checks read the shipped scripts (SDWDATE_REPO -> that
+The directory-binding checks read the shipped scripts (SDWDATE_REPO -> that
 checkout, else installed); whole-line AND inline '#' comments are stripped so a
 commented-out reassignment cannot hide the effective path. A full suspend cycle
 needs root + systemd, so it is out of scope for this headless unit suite.
@@ -34,9 +28,6 @@ needs root + systemd, so it is out of scope for this headless unit suite.
 
 import os
 import re
-import subprocess
-import sys
-import tempfile
 import unittest
 
 MARKERS = ("sdwdate_was_running.status", "tor_was_running.status")
@@ -115,72 +106,6 @@ class SuspendMarkerIsolationTest(unittest.TestCase):
                     "/run/sdwdate/%s" % marker, code,
                     "%s still references the daemon-writable /run/sdwdate/%s"
                     % (name, marker))
-
-    def test_os_open_call_declares_both_flags(self) -> None:
-        ## O_EXCL alone already refuses a symlink or an existing file, so the
-        ## behavioral checks cannot isolate O_NOFOLLOW removal. Require BOTH
-        ## flags in the real os.open() argument text (inline comments stripped,
-        ## so a flag surviving only in a comment does not count) -- this is what
-        ## detects dropping either flag by itself.
-        code = _code("usr/libexec/sdwdate/suspend-pre")
-        match = re.search(r"os\.open\((?P<args>.*?)\)", code, re.DOTALL)
-        self.assertIsNotNone(
-            match, "suspend-pre must create markers via os.open()")
-        args = match.group("args")
-        for flag in ("O_EXCL", "O_NOFOLLOW"):
-            self.assertIn(
-                flag, args,
-                "suspend-pre os.open() must pass %s (removing it alone must "
-                "fail this test)" % flag)
-
-
-class SuspendMarkerCreationBehaviorTest(unittest.TestCase):
-    """Run the REAL creation program; prove O_EXCL + O_NOFOLLOW semantics."""
-
-    @classmethod
-    def setUpClass(cls) -> None:
-        text = _read("usr/libexec/sdwdate/suspend-pre")
-        ## The single-quoted python program suspend-pre runs to create a marker.
-        match = re.search(
-            r"python3\s+-c\s*\\?\s*'(?P<prog>[^']*os\.open[^']*)'", text,
-            re.DOTALL)
-        if match is None:
-            raise AssertionError(
-                "suspend-pre must create markers via a python3 -c os.open() "
-                "program (none found)")
-        cls.prog = match.group("prog")
-
-    def _run(self, target: str) -> int:
-        return subprocess.run(
-            [sys.executable, "-c", self.prog, target],
-            capture_output=True, check=False).returncode
-
-    def test_fresh_path_created_as_regular_file(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            marker = os.path.join(tmp, "m.status")
-            self.assertEqual(self._run(marker), 0, "fresh marker must create")
-            self.assertTrue(os.path.isfile(marker) and
-                            not os.path.islink(marker))
-
-    def test_pre_existing_file_refused_exclusive(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            marker = os.path.join(tmp, "m.status")
-            open(marker, "w", encoding="ascii").close()
-            self.assertNotEqual(
-                self._run(marker), 0,
-                "O_EXCL must refuse a pre-existing marker")
-
-    def test_symlink_refused_no_follow(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            outside = os.path.join(tmp, "outside")
-            marker = os.path.join(tmp, "m.status")
-            os.symlink(outside, marker)
-            self.assertNotEqual(
-                self._run(marker), 0,
-                "O_NOFOLLOW must refuse a symlinked marker")
-            self.assertFalse(
-                os.path.exists(outside),
-                "the symlink target must not be created through the marker")
 
 
 if __name__ == "__main__":

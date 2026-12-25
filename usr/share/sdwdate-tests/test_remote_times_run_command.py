@@ -7,16 +7,16 @@
 
 """
 Unit tests for remote_times run_command + its bounded pipe drainer
-capture_bounded.
+read_process_output.
 
-capture_bounded must be safe on all three axes a hostile url_to_unixtime child
+read_process_output must be safe on all three axes a hostile url_to_unixtime child
 could attack, each driven against a REAL child process:
   * floods both pipes          -> capture capped, no deadlock, no OOM
   * outlives via a grandchild  -> bounded by the deadline, never hangs forever
   * normal small output + exit -> captured in full, no timeout
 
 run_command's outcome classification (done / timeout / error / decode guard /
-KeyboardInterrupt propagation) is tested with capture_bounded + Popen stubbed.
+KeyboardInterrupt propagation) is tested with read_process_output + Popen stubbed.
 The subject is imported for real via sdwdate_testlib (SDWDATE_REPO).
 """
 
@@ -39,8 +39,8 @@ def _spawn(python_code, *, new_session=False):
         start_new_session=new_session)
 
 
-class CaptureBoundedTest(unittest.TestCase):
-    """Drive the real capture_bounded against real children."""
+class ReadProcessOutputTest(unittest.TestCase):
+    """Drive the real read_process_output against real children."""
 
     mod: Any
 
@@ -52,7 +52,7 @@ class CaptureBoundedTest(unittest.TestCase):
         proc = _spawn(
             "import sys; sys.stdout.write('1700000000'); "
             "sys.stderr.write('note')")
-        out, err, timed_out = self.mod.capture_bounded(proc, 10)
+        out, err, timed_out = self.mod.read_process_output(proc, 10)
         proc.wait(timeout=5)
         proc.stdout.close()
         proc.stderr.close()
@@ -63,13 +63,13 @@ class CaptureBoundedTest(unittest.TestCase):
     def test_flood_is_capped_and_does_not_deadlock(self) -> None:
         ## ~1 MiB on each stream, far over the 64 KiB OS pipe buffer and the
         ## capture cap. A non-draining wait() would let the child block on a
-        ## full pipe; capture_bounded drains concurrently and caps memory.
+        ## full pipe; read_process_output drains concurrently and caps memory.
         proc = _spawn(
             "import sys\n"
             "sys.stdout.buffer.write(b'O' * 1000000)\n"
             "sys.stderr.buffer.write(b'E' * 1000000)\n")
         start = time.monotonic()
-        out, err, timed_out = self.mod.capture_bounded(proc, 10)
+        out, err, timed_out = self.mod.read_process_output(proc, 10)
         elapsed = time.monotonic() - start
         proc.wait(timeout=5)
         proc.stdout.close()
@@ -83,7 +83,7 @@ class CaptureBoundedTest(unittest.TestCase):
     def test_grandchild_holding_pipe_does_not_hang(self) -> None:
         ## Child double-forks a grandchild that inherits the pipes and sleeps,
         ## then the direct child exits. The pipe never reaches EOF, so an
-        ## untimed drain would block forever; capture_bounded stops on the
+        ## untimed drain would block forever; read_process_output stops on the
         ## deadline. new_session + killpg cleans up the reparented grandchild.
         code = (
             "import os, sys, time\n"
@@ -95,7 +95,7 @@ class CaptureBoundedTest(unittest.TestCase):
             "os._exit(0)\n")
         proc = _spawn(code, new_session=True)
         start = time.monotonic()
-        _out, _err, timed_out = self.mod.capture_bounded(proc, 2)
+        _out, _err, timed_out = self.mod.read_process_output(proc, 2)
         elapsed = time.monotonic() - start
         try:
             os.killpg(proc.pid, signal.SIGKILL)
@@ -110,7 +110,7 @@ class CaptureBoundedTest(unittest.TestCase):
 
 
 class RunCommandClassifyTest(unittest.TestCase):
-    """run_command outcome mapping, with capture_bounded + Popen stubbed."""
+    """run_command outcome mapping, with read_process_output + Popen stubbed."""
 
     mod: Any
 
@@ -138,7 +138,7 @@ class RunCommandClassifyTest(unittest.TestCase):
 
     def _run(self, proc, capture):
         ## capture: a (stdout, stderr, timed_out) tuple to return, OR an
-        ## exception instance for the stubbed capture_bounded to raise.
+        ## exception instance for the stubbed read_process_output to raise.
         self._stub(
             self.mod.subprocess, 'Popen',
             lambda argv, stdout=None, stderr=None: proc)
@@ -148,7 +148,7 @@ class RunCommandClassifyTest(unittest.TestCase):
                 raise capture
             return capture
 
-        self._stub(self.mod, 'capture_bounded', fake_capture)
+        self._stub(self.mod, 'read_process_output', fake_capture)
         return self.mod.run_command(0, 'url_to_unixtime x', 'x.onion')
 
     def test_normal_exit_is_done(self) -> None:
@@ -240,7 +240,7 @@ class _FakeStream:
 class FakeProcess:
     """
     Stand-in for the url_to_unixtime child. Models exactly what run_command
-    touches once capture_bounded is stubbed: kill(), wait(timeout), returncode,
+    touches once read_process_output is stubbed: kill(), wait(timeout), returncode,
     and closable stdout/stderr.
     """
 
