@@ -657,6 +657,70 @@ class TestNoPrivleapHandshakeTolerance(SystemcheckTestBase):
                 self.assertNotIn(needle, text, path)
 
 
+class TestTorCircuitSummaryJournalIgnore(SystemcheckTestBase):
+    """30_default.conf ignores Tor's circuit build summary, and only that line."""
+
+    def _ignored(self, line: str) -> bool:
+        conf = read(os.path.normpath(os.path.join(
+            self.dir, '..', '..', '..', 'etc', 'systemcheck.d',
+            '30_default.conf')))
+        m = re.search(
+            r'journal_ignore_patterns_list\+=\(\s*"(Tor[^"]*)"\s*\)', conf)
+        self.assertIsNotNone(m, 'Tor journal_ignore pattern not found')
+        assert m is not None
+        return re.search(m.group(1), line, re.IGNORECASE) is not None
+
+    def test_summary_is_ignored(self) -> None:
+        self.assertTrue(self._ignored(
+            'Dec 25 04:18:11 localhost Tor[1424]: Circuit build expiry summary: '
+            'prefix_hops_0=0 completed=23 abandoned=0 connection_failed=0'))
+
+    def test_other_tor_failure_is_reported(self) -> None:
+        self.assertFalse(self._ignored(
+            'Dec 25 04:18:11 localhost Tor[1424]: Failed to bind one of the '
+            'listener ports.'))
+
+
+class TestKernelModuleRejectedCount(SystemcheckTestBase):
+    """get_kernel_module_key_rejected_count counts both kernel wordings.
+
+    An unsigned module and one signed with an unknown key are logged differently.
+    Counting only the latter disables the --ci tirdad tolerance on images whose
+    tirdad is unsigned, so every Secure Boot leg fails.
+    """
+
+    def _count(self, lines: list) -> str:
+        log_checker = os.path.join(self.dir, 'log-checker')
+        with tempfile.TemporaryDirectory() as td:
+            script = (
+                f'source {shlex.quote(log_checker)}\n'
+                'source_config() { true ; }\n'
+                'prep_temp_dir() { true ; }\n'
+                f'leaprun() {{ printf "%s\\n" {shlex.join(lines)} ; }}\n'
+                'systemcheck_journal_max_lines=10000\n'
+                'systemcheck_journal_read_timeout=0\n'
+                'journal_read_truncated=0\n'
+                f'TMPDIR={shlex.quote(td)}\n'
+                'main get_kernel_module_key_rejected_count\n'
+            )
+            proc = subprocess.run(['bash', '-c', script], capture_output=True,
+                                  text=True, timeout=30)
+            return proc.stdout.strip()
+
+    def test_counts_unsigned_and_unknown_key(self) -> None:
+        prefix = 'Dec 25 04:22:59 localhost kernel: Loading of '
+        self.assertEqual(self._count([
+            prefix + 'unsigned module is rejected',
+            prefix + 'module with unavailable key is rejected',
+            prefix + 'unsigned module is rejected',
+            "Dec 25 04:22:59 localhost systemd-modules-load[288]: Failed to "
+            "insert module 'tirdad': Key was rejected by service",
+        ]), '3')
+
+    def test_no_rejection_counts_zero(self) -> None:
+        self.assertEqual(self._count(['Dec 25 04:22:59 localhost kernel: ok']), '0')
+
+
 class TestReadJournalBoundedPropagatesError(SystemcheckTestBase):
     """read_journal_bounded must PROPAGATE a genuine reader failure (a non-zero,
     non-SIGPIPE exit from the privleap read action), never swallow it as success.
