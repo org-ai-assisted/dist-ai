@@ -29,6 +29,9 @@ DEVIATION line), and a compliant one MUST pass:
 - STACKED mounts -> the EFFECTIVE (topmost) mount is the LAST line; a secure
   shadowed mount must NOT mask an insecure effective one.
 - not a mount -> deviation: the intended options are not in effect.
+- folder does not exist -> N/A, like when applying (Qubes templates have no
+  /boot/efi). A folder that cannot be seen (non-root, inaccessible parent) is
+  still a deviation.
 - PRESENT mount under an UNTRAVERSABLE parent -> still audited.
 - mount table unreadable -> fail CLOSED with a DEVIATION naming the file.
 
@@ -239,6 +242,41 @@ class RemountSecureCheckAuditTest(unittest.TestCase):
         lines = self._deviation_lines(result.stdout)
         self.assertEqual(len(lines), 1, result.stdout)
         self.assertIn("'%s' missing 'nosuid,nodev,noexec'" % AUDITED_DIR, lines[0])
+
+    def _check_boot_efi(self, prepare) -> str:
+        """Audit a tree without a /boot/efi mount; return the lines about it."""
+        with tempfile.TemporaryDirectory() as root:
+            for path in POLICY_DIRS:
+                if path != "/boot/efi":
+                    os.makedirs(root + path, exist_ok=True)
+            prepare(root)
+            try:
+                result = self._run_check(
+                    [COMPLIANT], absent=("/boot/efi",), newroot=root)
+            finally:
+                os.chmod(root + "/boot", 0o700)
+        return "\n".join(
+            ln for ln in result.stdout.splitlines() if "/boot/efi'" in ln)
+
+    def test_absent_folder_is_not_a_deviation(self) -> None:
+        lines = self._check_boot_efi(lambda root: None)
+        self.assertIn("folder exists: no", lines)
+        self.assertNotIn("DEVIATION:", lines)
+
+    def test_existing_unmounted_folder_is_a_deviation(self) -> None:
+        lines = self._check_boot_efi(lambda root: os.mkdir(root + "/boot/efi"))
+        self.assertIn("DEVIATION:", lines)
+
+    def test_invisible_folder_is_a_deviation(self) -> None:
+        if os.geteuid() == 0:
+            ## style-ok: allow-skip: root can look into every folder
+            self.skipTest("root bypasses folder permissions")
+
+        def prepare(root):
+            os.mkdir(root + "/boot/efi")
+            os.chmod(root + "/boot", 0)
+
+        self.assertIn("DEVIATION:", self._check_boot_efi(prepare))
 
     def test_unreadable_mount_table_fails_closed(self) -> None:
         ## Nonexistent rather than mode 000: root passes any mode check.
