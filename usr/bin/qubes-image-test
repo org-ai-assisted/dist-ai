@@ -248,6 +248,14 @@ qit_prune_old_runs() {
          exec {qit_prune_fd}>&-
          continue
       fi
+      ## The mounts of a SIGKILLed runner vanish with its mount namespace, but its loop device stays
+      ## attached and would keep the deleted image on disk.
+      if [ -e "${d}/ingest/disk.raw" ]; then
+         "${LOSETUP:-losetup}" --noheadings --output NAME --associated "${d}/ingest/disk.raw" \
+            | while IFS= read -r loop; do
+            "${LOSETUP:-losetup}" --detach "${loop}"
+         done
+      fi
       ## --one-file-system stays as a last-resort backstop for a DIFFERENT-device bind.
       "${SAFE_RM:-safe-rm}" --recursive --force --one-file-system -- "${d}"
       exec {qit_prune_fd}>&-
@@ -290,9 +298,12 @@ qit_enter_own_mount_namespace() {
       unset QIT_OWN_MOUNT_NAMESPACE
       return 0
    fi
+   ## exec cannot map a refused namespace to SETUP_RC, and its own exit code would read as a FAIL.
+   "${UNSHARE:-unshare}" --mount --propagation slave -- true \
+      || die "${SETUP_RC}" "cannot create a mount namespace"
    ## style-ok: R-103 -- intentional re-exec into a mount namespace.
    QIT_OWN_MOUNT_NAMESPACE=1 exec "${UNSHARE:-unshare}" --mount --propagation slave -- \
-      "$(readlink --canonicalize -- "${BASH_SOURCE[0]}")" "$@"
+      bash -- "$(readlink --canonicalize -- "${BASH_SOURCE[0]}")" "$@"
 }
 
 ## INGEST: drive the qubes-template-ingest.bsh building blocks as root to produce a standalone

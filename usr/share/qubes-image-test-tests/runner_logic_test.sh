@@ -71,12 +71,13 @@ assert "boot_marker: the login milestone ERE" test "$(qit_boot_marker)" = 'login
 ns_stub="${work}/unshare"
 cat > "${ns_stub}" <<'EOF'
 #!/bin/bash
+[ "${!#}" = true ] && exit 0
 printf '%s\n' "marker=${QIT_OWN_MOUNT_NAMESPACE:-}" "$@"
 EOF
 chmod +x -- "${ns_stub}"
 ns_out="$( unset QIT_OWN_MOUNT_NAMESPACE; UNSHARE="${ns_stub}" qit_enter_own_mount_namespace --rpm 'a b'; printf '%s\n' NOT-REEXECED )"
 assert "own_mount_namespace: re-execs the tool under unshare with its arguments" \
-   test "${ns_out}" = "$(printf '%s\n' 'marker=1' --mount --propagation slave -- "$(readlink --canonicalize -- "${tool}")" --rpm 'a b')"
+   test "${ns_out}" = "$(printf '%s\n' 'marker=1' --mount --propagation slave -- bash -- "$(readlink --canonicalize -- "${tool}")" --rpm 'a b')"
 ## unshare looks a bare name up in PATH, so a relative invocation must be made absolute.
 cat > "${work}/relative-reexec" <<'EOF'
 #!/bin/bash
@@ -86,6 +87,8 @@ EOF
 ns_out="$( cd -- "${tool%/*}"; unset QIT_OWN_MOUNT_NAMESPACE; UNSHARE="${ns_stub}" bash -- "${work}/relative-reexec" )"
 assert "own_mount_namespace: the re-exec target is absolute" \
    test "${ns_out##*$'\n'}" = "$(readlink --canonicalize -- "${tool}")"
+ns_rc=0; ( unset QIT_OWN_MOUNT_NAMESPACE; UNSHARE=false qit_enter_own_mount_namespace ) >/dev/null 2>&1 || ns_rc=$?
+assert "own_mount_namespace: a refused namespace is a setup problem (exit 2)" test "${ns_rc}" -eq 2
 ns_out="$( QIT_OWN_MOUNT_NAMESPACE=1; UNSHARE="${ns_stub}" qit_enter_own_mount_namespace --rpm x; printf '%s\n' "in-place ${QIT_OWN_MOUNT_NAMESPACE:-unset}" )"
 assert "own_mount_namespace: does not re-exec twice" test "${ns_out}" = 'in-place unset'
 
@@ -322,6 +325,29 @@ mk_run "${pr_crash}/${nm}.2" "2026-06-02T00:00:00"
 QUBES_IMAGE_TEST_KEEP_RUNS=1 qit_prune_old_runs "${pr_crash}" "${nm}"
 assert "prune: a crashed run (stale .active, lock released) IS reclaimed (.1 pruned)" \
    test ! -d "${pr_crash}/${nm}.1"
+## A SIGKILLed run leaves its loop device attached: detach it before the backing file is deleted.
+pr_loop="${work}/prune-loop"
+mk_run "${pr_loop}/${nm}.2" "2026-06-02T00:00:00"
+mkdir --parents -- "${pr_loop}/${nm}.1/ingest"
+true > "${pr_loop}/${nm}.1/ingest/disk.raw"
+mk_run "${pr_loop}/${nm}.1" "2026-06-01T00:00:00"
+cat > "${work}/losetup-stub" <<'EOF'
+#!/bin/bash
+case "$1" in
+   --detach)
+      [ -e "${LOOP_RAW}" ] && printf '%s\n' "$2" >> "${LOOP_LOG}"
+      ;;
+   *)
+      [ "${!#}" = "${LOOP_RAW}" ] && printf '%s\n' /dev/loop7
+      ;;
+esac
+EOF
+chmod +x -- "${work}/losetup-stub"
+LOOP_RAW="${pr_loop}/${nm}.1/ingest/disk.raw" LOOP_LOG="${work}/loop.log" LOSETUP="${work}/losetup-stub" \
+   QUBES_IMAGE_TEST_KEEP_RUNS=1 qit_prune_old_runs "${pr_loop}" "${nm}"
+assert "prune: detaches a killed run's loop device before deleting its image" \
+   test "$(cat -- "${work}/loop.log" 2>/dev/null)" = /dev/loop7
+assert "prune: the killed run is reclaimed" test ! -d "${pr_loop}/${nm}.1"
 ## REGRESSION (coderabbit #1052 :630): a run dir created but WITHOUT .active yet (the mkdir->lock
 ## window, or a crash before the lock) must NOT be pruned -- a concurrent KEEP=1 prune would otherwise
 ## race-delete a run dir still being set up. Skip any candidate lacking .active.
