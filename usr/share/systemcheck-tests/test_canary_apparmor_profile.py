@@ -40,8 +40,10 @@ AppArmor grammar the parser already implements:
 - full priority resolution: our allow is priority 0, so a non-negative-priority
   deny is flagged and a negative one is not, but a priority on an INNER rule of a
   deny block (which the parser can renormalize) is not modelled;
-- a QUALIFIED deny block ('deny owner|other { ... }') -- only the bare 'deny {'
-  block form is followed;
+- a QUALIFIED deny block ('deny owner|other { ... }'), an INNER block rule
+  carrying its own modifier ('audit'/'quiet'/'owner'/a priority) or sharing a line
+  with the brace ('deny { /p r, }', '... r, }') -- only a plain one-rule-per-line
+  inner rule of a bare 'deny { ... }' block is followed;
 - a SYNTACTICALLY INVALID deny (an exec-qualifier mode like 'deny ... ix,' /
   'deny Px ...', which apparmor_parser REJECTS at load) -- validating profile
   syntax is the parser's job, not this exec-regression guard's.
