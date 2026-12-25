@@ -681,6 +681,24 @@ class TestTorCircuitSummaryJournalIgnore(SystemcheckTestBase):
             'listener ports.'))
 
 
+class TestActionNamesDoNotTripJournalCheck(SystemcheckTestBase):
+    """privleapd logs every action name it runs. A systemcheck action whose name
+    matches the journal search pattern needs an ignore entry, or running
+    systemcheck makes its own journal check fail."""
+
+    def test_every_matching_action_name_is_ignored(self) -> None:
+        repo = os.path.normpath(os.path.join(self.dir, '..', '..', '..'))
+        names = re.findall(r'(?m)^\[action:([^]]+)\]$', read(os.path.join(
+            repo, 'usr', 'lib', 'privleap', 'conf.d', 'systemcheck.conf')))
+        matching = [n for n in names if re.search('warn|fail|error', n)]
+        self.assertTrue(matching, 'no action name matches; test is vacuous')
+        ignored = re.findall(
+            r'(?m)^journal_ignore_fixed_list\+=\( "([^"]+)" \)$',
+            read(os.path.join(repo, 'etc', 'systemcheck.d', '30_default.conf')))
+        for name in matching:
+            self.assertTrue(any(i in name for i in ignored), name)
+
+
 class TestKernelModuleRejectedCount(SystemcheckTestBase):
     """get_kernel_module_key_rejected_count counts both kernel wordings.
 
