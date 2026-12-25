@@ -81,17 +81,19 @@ _FILE_MODE_LETTERS = frozenset('rwxmkla')
 ## priority checks. A crafted char-class / embedded-space path, or full priority-vs-
 ## nonzero-allow resolution, stays OUT OF SCOPE per this module's docstring (us-maintained
 ## priority-0-allow profile); apparmor_parser is the ground-truth follow-up.
+## apparmor_parser needs no whitespace between the priority integer and the next token
+## ('priority=1deny', 'priority=0audit deny'), so '\s*' not '\s+' after the integer.
 _DENY_RE = re.compile(
-    r'^\s*(?:priority\s*=\s*(-?\d+)\s+)?(?:(?:audit|quiet)\s+)?deny\s+'
+    r'^\s*(?:priority\s*=\s*([+-]?\d+)\s*)?(?:(?:audit|quiet)\s+)?deny\s+'
     r'(owner\s+|other\s+)?(?:file\s+)?"?([^"\s]+)"?\s+([a-zA-Z]+)(?:\s*->\s*\S+)?\s*,')
 _DENY_MODE_FIRST_RE = re.compile(
-    r'^\s*(?:priority\s*=\s*(-?\d+)\s+)?(?:(?:audit|quiet)\s+)?deny\s+'
+    r'^\s*(?:priority\s*=\s*([+-]?\d+)\s*)?(?:(?:audit|quiet)\s+)?deny\s+'
     r'(owner\s+|other\s+)?(?:file\s+)?([a-zA-Z]+)\s+"?([^"\s]+)"?(?:\s*->\s*\S+)?\s*,')
 
 ## The opener of a multi-line 'deny { ... }' block: deny applies to each inner rule
 ## line until the closing '}'. Recognised so those inner rules are checked too.
 _DENY_BLOCK_OPEN_RE = re.compile(
-    r'^\s*(?:priority\s*=\s*\S+\s+)?(?:(?:audit|quiet)\s+)?deny\s*\{')
+    r'^\s*(?:priority\s*=\s*[+-]?\d+\s*)?(?:(?:audit|quiet)\s+)?deny\s*\{')
 
 
 def _expand_braces(pattern: str) -> list[str]:
