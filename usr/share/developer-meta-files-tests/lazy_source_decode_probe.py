@@ -13,6 +13,8 @@
 ##     one FAILS LOUDLY -- engine.detect returns an 'oversized' finding rather
 ##     than silently skipping the source rules (which would let a multi-MB-padded
 ##     script bypass every shell/config security check). Uses a shell-shaped blob.
+##     The FAIL carries a line, so cli._emit_findings formats it for the machine
+##     --detect channel without the 'path:%d' TypeError a None line once raised.
 ## (B) SHEBANG CLASSIFICATION on a long first line is correct BOTH ways:
 ##     (B1) a real shell script whose line 1 exceeds the scan window (interpreter
 ##          within it, whitespace-terminated) reads is_shell TRUE -- the kernel
@@ -34,7 +36,7 @@ import shutil
 import subprocess
 import tempfile
 
-from dist_ai import context, engine, model
+from dist_ai import cli, context, engine, model
 
 work = tempfile.mkdtemp(prefix="lazy-source-probe.")
 try:
@@ -59,6 +61,14 @@ try:
     a_failed_loud = any(f.rule == "oversized" and f.severity == model.FAIL
                         for f in a_findings)
     a_has_line = all(f.line is not None for f in a_findings)
+    ## The machine --detect channel formats a FAIL as 'path:%d'; a None line (the
+    ## regression) raises TypeError there. Drive the REAL cli._emit_findings over
+    ## the oversized finding: it must format without raising AND emit the FAIL
+    ## record. Hermetic -- no subprocess / git env / wire-text grep to fool.
+    emit_out = []
+    cli._emit_findings(a_findings, emit_out)
+    a_detect_ok = any(model.FAIL in rec and "too large to style-gate" in rec
+                      for rec in emit_out)
 
     ## (B1) a real shell script with a >256-byte first line is still is_shell.
     b1 = context.FileContext(
@@ -99,7 +109,7 @@ try:
     d_flagged = len(engine.detect(
         ctx_d, include_text=True, include_external=True)) > 0
 
-    print(a_capped and a_failed_loud and a_has_line
+    print(a_capped and a_failed_loud and a_has_line and a_detect_ok
           and b1_is_shell and b2_not_shell
           and c_source_none and c_no_crash and c_flagged
           and d_is_shell and d_flagged)
