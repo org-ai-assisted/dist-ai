@@ -221,7 +221,7 @@ log="$(cat -- "${mount_log}")"
 assert_contains 'shared marker: first UID hardened' "${log}" "${run_user_base}/${uid}"
 assert_contains 'shared marker: second UID hardened' "${log}" "${run_user_base}/${uid_b}"
 ## Match the target at the end of the logged command: run_user_base lives under
-## mktemp's TMPDIR, which may itself contain 'run-user/<uid>' or a newline.
+## mktemp's TMPDIR, which may itself contain 'run-user/<uid>'.
 mounts_uid="$(grep -c -- "/run-user/${uid}\$" "${mount_log}" || true)"
 mounts_uid_b="$(grep -c -- "/run-user/${uid_b}\$" "${mount_log}" || true)"
 [ "${mounts_uid}" -eq 2 ] \
