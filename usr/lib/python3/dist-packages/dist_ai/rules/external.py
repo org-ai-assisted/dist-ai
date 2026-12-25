@@ -221,9 +221,14 @@ class BashParse(ExternalRule):
     def detect(self, ctx):
         try:
             with ctx.materialized() as (path, _src_dir):
+                ## errors="replace": a non-UTF-8 shebang script is now is_shell, so
+                ## bash -n may echo a raw non-UTF-8 byte from the file in its
+                ## syntax-error stderr; a strict text=True decode would raise
+                ## UnicodeDecodeError and crash the whole detect pass.
                 proc = subprocess.run(
                     ["bash", "-n", "--", path],
-                    capture_output=True, text=True)
+                    capture_output=True, text=True,
+                    encoding="utf-8", errors="replace")
         except OSError:
             return
         if proc.returncode != 0:
@@ -444,6 +449,10 @@ def _run_shellcheck(command, timeout, env=None):
     cpu_seconds = max(1, math.ceil(timeout))
     proc = subprocess.run(
         command, capture_output=True, text=True, env=env,
+        ## errors="replace": shellcheck echoes the offending source line, which
+        ## for a now-is_shell non-UTF-8 script can carry a raw non-UTF-8 byte -- a
+        ## strict decode would raise UnicodeDecodeError and crash the gate.
+        encoding="utf-8", errors="replace",
         timeout=min(timeout * _SHELLCHECK_WALL_BACKSTOP_FACTOR,
                     _SHELLCHECK_WALL_BACKSTOP_MAX),
         preexec_fn=_limit_cpu_seconds(cpu_seconds))

@@ -45,19 +45,25 @@ def detect(ctx, include_text=False, include_external=False):
     multi-line output is not a machine record). bash -n runs even when shfmt could
     not parse (that IS the syntax error to report), so it is not tree-gated.
     Raises bash_ast.ShfmtMissing if shfmt is absent."""
-    ## Vendored / generated / binary: data or third-party code kept verbatim --
-    ## our style + format rules (R-001 included) do not judge it. Returning early
-    ## for a binary blob (cheap NUL sniff on raw) ALSO avoids decoding it: the
-    ## text rules already self-exempt via applies(), but reaching the source-gated
-    ## shell/config block below would force a whole-file decode and spike RAM on a
-    ## large blob. The secret / size / structural checks live in the precommit
-    ## batch, which keeps these paths in its scan list regardless.
-    if ctx.is_vendored or ctx.is_binary:
+    ## Vendored / generated: third-party code kept verbatim -- our style + format
+    ## rules do not judge it. (NOT short-circuited on is_binary: a NUL byte does
+    ## NOT make a shebang script non-executable -- bash sniffs only the first 80
+    ## bytes -- so a crafted NUL-in-script must still face the shell + external +
+    ## libexec checks, and only the TEXT rules self-exempt a binary via applies().)
+    if ctx.is_vendored:
         return []
     findings = []
-    if ctx.source is not None:
-        if ctx.is_shell and ctx.tree is not None:
-            findings.extend(_run_rules(ctx, ruleset.SHELL_RULES))
+    ## Each group gates its own (possibly expensive) source decode on CHEAP
+    ## classification, so a large non-shell / non-config blob is skipped WITHOUT
+    ## the whole-file decode that spikes RAM ~2-3x filesize and OOMs the gate:
+    ##   * SHELL: is_shell (line-1 shebang / extension, no decode) then tree.
+    ##   * CONFIG: systemd/apt/cron/workflow detectors sniff CONTENT, so they read
+    ##     source -- but a binary blob is never one of these (data, not text), so
+    ##     gate on `not is_binary` (cheap NUL sniff) to keep the decode off a blob.
+    ##   * TEXT / EXTERNAL self-gate in applies() (raw bytes / is_text / is_shell).
+    if ctx.is_shell and ctx.tree is not None:
+        findings.extend(_run_rules(ctx, ruleset.SHELL_RULES))
+    if not ctx.is_binary:
         findings.extend(_run_rules(ctx, ruleset.CONFIG_RULES))
     if include_text:
         findings.extend(_run_rules(ctx, ruleset.TEXT_RULES))
@@ -119,15 +125,15 @@ def fix_source(ctx):
     {rule_id: count}). Two passes: AST rewriters on the parsed shell source, then
     text rules on the result. Raises bash_ast.ShfmtMissing if a shell file must
     be parsed but shfmt is absent."""
+    ## A binary (NUL / .gitattributes-binary) or vendored/generated file is kept
+    ## byte-identical, never fixed. Checked FIRST, before any ctx.source access,
+    ## so a large binary blob is not decoded (OOM) just to be returned unchanged.
+    ## Returning None (not ctx.source) keeps apply_fixes from decoding it either:
+    ## its `new_source is None` short-circuit fires before `== ctx.source`.
+    if ctx.is_binary or ctx.is_vendored:
+        return None, {}
     if ctx.source is None:
         return None, {}
-    ## A .gitattributes-binary file is EXEMPT from fixing, exactly as the former
-    ## fixer's is_data_file skip -- even valid UTF-8 must be left byte-identical
-    ## (the text rules already honor this via applies(); the AST rewriters did
-    ## not, so a binary-attributed shell file was being rewritten). A vendored /
-    ## generated file is kept verbatim for the same reason.
-    if ctx.is_binary or ctx.is_vendored:
-        return ctx.source, {}
     counts = {}
     source = ctx.source
 

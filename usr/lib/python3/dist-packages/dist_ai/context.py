@@ -34,6 +34,10 @@ PYTHON_SHEBANG_RE = re.compile(r'#!.*(/|\s)python[0-9.]*(\s|$)')
 
 ## Sentinel: FileContext built with no explicit source decodes LAZILY from raw.
 _SOURCE_UNSET = object()
+## Bytes of raw to scan for a shebang in _first_line: a shell/python shebang is
+## byte 0 of a short first line (the kernel itself honors only ~BINPRM_BUF_SIZE),
+## so a tiny prefix classifies without materializing a huge newline-free blob.
+_SHEBANG_SCAN_BYTES = 256
 
 ## is_text scope for the trailing-whitespace rule: the extension set, with a
 ## file(1) --mime fallback for extensionless files.
@@ -274,12 +278,17 @@ class FileContext:
         only classified and skipped -- a binary / non-shell blob -- never pays
         the decode, which otherwise doubles peak memory on a large file."""
         if not self._source_resolved:
-            self._source_resolved = True
-            if self._raw is not None:
+            ## Resolve AFTER the decode attempt: a non-UnicodeDecodeError (e.g. a
+            ## MemoryError on a huge file) then propagates with _source_resolved
+            ## still False, so it is retryable rather than permanently cached None.
+            if self._raw is None:
+                self._source = None
+            else:
                 try:
                     self._source = self._raw.decode("utf-8")
                 except UnicodeDecodeError:
                     self._source = None
+            self._source_resolved = True
         return self._source
 
     @property
@@ -305,7 +314,15 @@ class FileContext:
         non-UTF-8 byte LATER in the file can no longer hide a line-1 shebang (the
         former 'whole file undecodable -> extension only' blind spot)."""
         if self._raw is not None:
-            return self._raw.split(b"\n", 1)[0].decode("utf-8", "replace")
+            ## Slice a bounded prefix FIRST: self._raw[:N] copies only N bytes,
+            ## whereas .split(b"\n", 1) would copy the whole remainder and
+            ## .decode the whole file -- OOM on a newline-free multi-hundred-MB
+            ## blob (the bug the lazy decode is meant to avoid).
+            head = self._raw[:_SHEBANG_SCAN_BYTES]
+            nl = head.find(b"\n")
+            if nl != -1:
+                head = head[:nl]
+            return head.decode("utf-8", "replace")
         source = self.source
         return source.split("\n", 1)[0] if source is not None else ""
 
@@ -504,7 +521,13 @@ class FileContext:
         trailing '\\r' in the boundary matches a waiver on a CRLF line -- '$'
         alone sits before '\\n', after the '\\r', so a CRLF waiver with no space
         after the tag would otherwise be missed (fail-closed to a spurious hit)."""
-        if not self.source:
+        ## is_binary first (cheap NUL sniff, no decode): a binary blob carries no
+        ## source-comment waiver -- an undecodable one already returns False here,
+        ## and the one rule that runs on a binary (libexec-shebang) MUST flag a
+        ## NUL payload, not let it be waived. Short-circuiting also keeps the
+        ## --check text-rule pass (every rule's applies() reads a waiver) from
+        ## decoding a large binary and OOMing.
+        if self.is_binary or not self.source:
             return False
         pattern = re.compile(
             r'^[ \t]*##[ \t]*style-ok:[ \t]*' + re.escape(tag)
@@ -514,7 +537,8 @@ class FileContext:
     def has_config_waiver(self, tag, slashes=False):
         """True for a '# style-ok: <tag>' waiver in CONFIG comment syntax: one or
         two '#' (systemd/cron/YAML), or '//' when SLASHES (apt)."""
-        if not self.source:
+        ## is_binary first: see has_waiver -- no decode, no waiver on a binary.
+        if self.is_binary or not self.source:
             return False
         prefix = r'(?:#{1,2}|//)' if slashes else r'#{1,2}'
         pattern = re.compile(
