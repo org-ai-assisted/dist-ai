@@ -50,19 +50,23 @@ GET_KERNEL_PARAM_PATHS = ('/bin/get-kernel-param', '/usr/bin/get-kernel-param')
 _ALLOW_EXEC_RE = re.compile(
     r'^\s*' + re.escape(SETTINGS_ECHO) + r'\s+[a-zA-Z]*x[a-zA-Z]*,\s*$')
 
-## The COMMON path-first deny file rule: '[priority=N] [audit|quiet] deny [owner|other]
-## [file] <path> <mode>,'. Anchored at line start, so a commented '## deny ...' never
-## matches. Capture the ownership qualifier (only 'owner' changes applicability), the
-## path (optionally quoted, no embedded space; '#' in a path is preserved), and the
-## mode. This is a best-effort check for the REALISTIC regression -- a broad hardening
-## deny or a glob-collapse in OUR path-first, us-maintained profile. It deliberately
-## does NOT reimplement the AppArmor grammar: a mode-before-path rule, a non-file rule
-## (e.g. 'link'), or a crafted char-class / embedded-space path is NOT modelled and
-## stays out of scope per this module's docstring. Full coverage would key off
-## apparmor_parser (the ground-truth the reviewers used); tracked as a follow-up.
+## A single-line deny file rule, both access orderings apparmor_parser accepts:
+## '[priority=N] [audit|quiet] deny [owner|other] [file] <path> <mode>,' (path-first) and
+## '... deny ... <mode> <path>,' (access-first; 'deny x /p,' compiles to a real exec deny).
+## Anchored at line start, so a commented '## deny ...' never matches. Each captures the
+## ownership qualifier (only 'owner' changes applicability), the path (optionally quoted,
+## no embedded space; '#' is preserved), and the mode -- then _deny_exec_covers checks the
+## MODE for r/x, so a covering-but-harmless rule (a 'link'/'l' hard-link deny, a write-only
+## deny) is correctly NOT flagged, unlike a blind path-token sweep. The path-first group
+## order is (qualifier, path, mode); the access-first is (qualifier, mode, path). Only a
+## crafted char-class / embedded-space path stays OUT OF SCOPE per this module's docstring
+## (us-maintained profile); full grammar coverage would key off apparmor_parser.
 _DENY_RE = re.compile(
     r'^\s*(?:priority=\S+\s+)?(?:(?:audit|quiet)\s+)?deny\s+'
     r'(owner\s+|other\s+)?(?:file\s+)?"?([^"\s]+)"?\s+([a-zA-Z]+)\s*,')
+_DENY_MODE_FIRST_RE = re.compile(
+    r'^\s*(?:priority=\S+\s+)?(?:(?:audit|quiet)\s+)?deny\s+'
+    r'(owner\s+|other\s+)?(?:file\s+)?([a-zA-Z]+)\s+"?([^"\s]+)"?\s*,')
 
 ## The opener of a multi-line 'deny { ... }' block: deny applies to each inner rule
 ## line until the closing '}'. Recognised so those inner rules are checked too.
@@ -138,13 +142,17 @@ def _deny_exec_covers(lines, target) -> bool:
         else:
             candidate = line
         match = _DENY_RE.match(candidate)
-        if not match:
-            ## Not the modelled path-first file-deny form (a comment, an allow rule, or
-            ## an out-of-scope deny grammar). Leave it to the documented scope -- do NOT
-            ## token-sweep it: that over-flags a covering-but-harmless rule such as a
-            ## 'link'/'l' deny (which denies hard-linking, not read/exec), a false FAIL.
-            continue
-        qualifier, path_glob, mode = match.groups()
+        if match:
+            qualifier, path_glob, mode = match.groups()
+        else:
+            match = _DENY_MODE_FIRST_RE.match(candidate)
+            if not match:
+                ## Not a modelled file-deny rule (a comment, an allow rule, a
+                ## multi-path 'link' rule, or a crafted path). Documented out of
+                ## scope -- do NOT token-sweep, which would over-flag a covering-
+                ## but-harmless rule (a false FAIL rejecting a valid profile).
+                continue
+            qualifier, mode, path_glob = match.groups()
         ## 'owner' applies only when the process euid owns the file. canary.service
         ## runs as User=canary and these targets are root-owned system scripts, so an
         ## owner-deny never matches them; treating it as covering would be a false
