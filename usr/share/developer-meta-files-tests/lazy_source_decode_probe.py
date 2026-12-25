@@ -44,15 +44,19 @@ try:
         ["git", "-c", "init.defaultBranch=main", "init", "--quiet", work],
         check=True)
 
-    ## (A) over-cap non-binary shell blob: not decoded, but FAILED loudly.
+    ## (A) over-cap non-binary blob: not decoded, but FAILED loudly with the
+    ## 'oversized' finding specifically (include_external=False, so a shellcheck
+    ## finding cannot mask a missing oversized check), and the finding carries a
+    ## line so the machine --detect channel does not crash formatting it.
     big = os.path.join(work, "big.sh")
     prefix = b"#!/bin/bash\necho $UNQUOTED\n"
     with open(big, "wb") as handle:
         handle.write(prefix + b"#" * (context._MAX_DECODE_BYTES + 1 - len(prefix)))
     ctx_a = context.FileContext.from_disk(big)
     a_capped = ctx_a.source is None
-    a_failed_loud = len(engine.detect(
-        ctx_a, include_text=True, include_external=True)) > 0
+    a_findings = engine.detect(ctx_a, include_text=True, include_external=False)
+    a_failed_loud = any(f.rule == "oversized" for f in a_findings)
+    a_has_line = all(f.line is not None for f in a_findings)
 
     ## (B1) a real shell script with a >256-byte first line is still is_shell.
     b1 = context.FileContext(
@@ -93,7 +97,7 @@ try:
     d_flagged = len(engine.detect(
         ctx_d, include_text=True, include_external=True)) > 0
 
-    print(a_capped and a_failed_loud
+    print(a_capped and a_failed_loud and a_has_line
           and b1_is_shell and b2_not_shell
           and c_source_none and c_no_crash and c_flagged
           and d_is_shell and d_flagged)

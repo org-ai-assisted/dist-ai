@@ -54,16 +54,20 @@ def detect(ctx, include_text=False, include_external=False):
         return []
     ## A non-binary file too large to decode cannot run through the source rules
     ## (the decode is capped to avoid OOMing the gate). FAIL it loudly -- never
-    ## silently skip those rules, which would let a multi-MB-padded script/config
+    ## silently skip those rules, which would let a multi-MB-padded text file
     ## bypass every shell/config security check. A genuinely large data file is
-    ## marked binary / linguist-vendored (read without decoding) to exempt it; a
-    ## binary falls through to the normal tiers (text rules self-gate on it).
+    ## marked binary / linguist-vendored (read without decoding) to exempt it.
+    ## Line 1: a whole-file finding, as every file-level FAIL carries a line so
+    ## the machine --detect channel's 'path:line' formatter never sees None.
+    ## Scope: a file carrying a NUL byte reads is_binary (data, exempt) -- a huge
+    ## script/config with a NUL deliberately embedded to look binary is a CRAFTED
+    ## bypass, outside this gate's AI-accident threat model, and is not chased.
     if ctx.is_oversized and not ctx.is_binary:
         return [ctxmod.fail(
             ctx, "oversized",
             "file too large to style-gate (%d bytes > %d-byte cap); split it, or "
             "mark it binary / linguist-vendored in .gitattributes"
-            % (len(ctx.data), ctxmod._MAX_DECODE_BYTES))]
+            % (len(ctx.data), ctxmod._MAX_DECODE_BYTES), 1)]
     findings = []
     ## Shell + config rules need DECODED source, so they run only when the file
     ## decodes (source is not None). source is SIZE-CAPPED (see the property): a

@@ -160,6 +160,28 @@ else
    note_fail "source-decode hardening invariant broken (got '${lazy_dec}')"
 fi
 
+## --- oversized 'file too large' FAIL survives the machine --detect channel -----
+## Canary: a file-level finding with no line crashes the US-delimited --detect
+## formatter ('%d' on None) with a traceback and exit 3, aborting the batch --
+## exactly the abort class test_pre_push_recursion_depth guards. The oversized
+## finding must carry a line so --detect emits a clean FAIL record and exits 1.
+## The probe above calls engine.detect() directly and never reaches this
+## formatter, so this drives the REAL dist-ai-style CLI. '#'-padded past the cap,
+## NUL-free, with a shell shebang (non-binary -> the oversized rule fires).
+DISTAI_STYLE="${tool_test_dir}/../../bin/dist-ai-style"
+big_file="${test_dir}/oversized.sh"
+{ printf '%s\n' '#!/bin/bash' 'true'
+  head --bytes=10485761 /dev/zero | tr '\0' '#'; } > "${big_file}"
+ovr_rc=0
+ovr_out="$( "${DISTAI_STYLE}" --detect "${big_file}" 2>&1 )" || ovr_rc=$?
+if [ "${ovr_rc}" -ne 3 ] \
+   && ! grep --quiet --fixed-strings -- 'Traceback' <<< "${ovr_out}" \
+   && grep --quiet --fixed-strings -- 'too large to style-gate' <<< "${ovr_out}"; then
+   note_pass "oversized FAIL survives --detect (no traceback, clean record)"
+else
+   note_fail "oversized FAIL crashed/omitted on --detect (rc ${ovr_rc})"
+fi
+
 if [ "${fail}" -ne 0 ]; then
    printf '%s\n' "pre-push-engine-hardening: ${passc} pass, ${fail} fail, 0 skip -- FAILURES above." >&2
    exit 1
