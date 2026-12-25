@@ -28,14 +28,23 @@ break the exec while a naive allow-only check still passed.
 
 The deny scan is a best-effort HEURISTIC for the realistic regressions -- a
 glob-collapse dropping the exec bit, or a broad 'deny .../** r,' / 'deny ... x'
-hardening rule -- written ONE rule per line as our us-maintained profile is. It
-is deliberately NOT a full AppArmor policy evaluator; the following stay out of
-scope (apparmor_parser 4.1.0 is the ground truth they would require, tracked as a
-follow-up): an adversarially CRAFTED path (a character class 'settings_[e]cho', a
-quoted embedded-space path); multiple comma-separated rules on ONE line (the
-grammar allows it; brace-/class-aware comma splitting would reinvent the
-tokenizer); and full priority resolution against a non-priority-0 allow (our
-allow is priority 0, so only a non-negative-priority deny can override it).
+hardening rule -- written ONE simple rule per line as our us-maintained profile
+is. It is deliberately NOT a full AppArmor policy evaluator; the following stay
+out of scope (apparmor_parser 4.1.0 is the ground truth they would require,
+tracked as a follow-up), because catching them by regex would reinvent the
+AppArmor grammar the parser already implements:
+- an adversarially CRAFTED path (a character class 'settings_[e]cho', a quoted
+  embedded-space path);
+- multiple comma-separated rules on ONE line (brace-/class-aware comma splitting
+  would reinvent the tokenizer);
+- full priority resolution: our allow is priority 0, so a non-negative-priority
+  deny is flagged and a negative one is not, but a priority on an INNER rule of a
+  deny block (which the parser can renormalize) is not modelled;
+- a QUALIFIED deny block ('deny owner|other { ... }') -- only the bare 'deny {'
+  block form is followed;
+- a SYNTACTICALLY INVALID deny (an exec-qualifier mode like 'deny ... ix,' /
+  'deny Px ...', which apparmor_parser REJECTS at load) -- validating profile
+  syntax is the parser's job, not this exec-regression guard's.
 """
 
 import os
