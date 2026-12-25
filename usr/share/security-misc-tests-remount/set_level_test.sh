@@ -104,6 +104,7 @@ local_dir="${test_dir}/local"
 mkdir --parents -- "${etc_dir}" "${local_dir}"
 export remount_secure_config_list_str="${etc_dir};${local_dir}"
 export remount_secure_managed_conf="${etc_dir}/40_managed.conf"
+export remount_secure_runtime_dir="${test_dir}/run"
 ## A clean cmdline (no 'noremountsecure') so --print-config-level is unaffected.
 export remount_secure_cmdline_file=/dev/null
 
@@ -284,7 +285,7 @@ for combo in '--check --set-level 2' '--set-level 2 3'; do
   # shellcheck disable=SC2086
   out="$(bash -- "${rs_bin}" ${combo} 2>&1)" || rc="$?"
   [ "${rc}" -ne 0 ] || fail "'${combo}' should fail closed but exited 0."
-  grep --quiet 'cannot be combined' <<< "${out}" \
+  grep --quiet 'mutually exclusive' <<< "${out}" \
     || fail "'${combo}' did not report the mutual-exclusion error."
 done
 

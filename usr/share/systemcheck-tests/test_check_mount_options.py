@@ -39,12 +39,14 @@ level-resolution and audit logic are covered in the security-misc suite
 (ci/tests/remount_secure/test_parse_level.sh, test_remount_secure_check_audit.py).
 """
 
+import os
 import shlex
 import unittest
 
 from systemcheck_testlib import (
     ScenarioTestBase,
     run_check_scenario,
+    systemcheck_dir,
 )
 
 ## Stub remount-secure for the LEVEL query ONLY: `--print-effective-level` returns
@@ -250,6 +252,22 @@ class CheckMountOptionsScenarios(ScenarioTestBase):
                                env_setup='verbose=0\nci=true\nSTUB_LEVEL=fail', stubs=CLEAN_STUB)
         self.assertIn('Mount Options Hardening Level', r.joined())
         self.assertEqual(r.exit_code, '1')
+
+
+class RemountSecureCheckAction(unittest.TestCase):
+    def test_audits_mount_table_of_pid_1(self) -> None:
+        ## privleapd's PAM session for root runs 'pam_namespace.so unmnt_only',
+        ## which unmounts /tmp and /dev/shm in the action's own mount namespace.
+        ## Auditing that namespace reports both as unhardened on a hardened system.
+        repo = os.path.dirname(os.path.dirname(os.path.dirname(systemcheck_dir())))
+        conf = os.path.join(repo, 'usr/lib/privleap/conf.d/systemcheck.conf')
+        with open(conf, encoding='utf-8') as handle:
+            lines = handle.read().splitlines()
+        command = lines[lines.index('[action:remount-secure-check]') + 1]
+        self.assertEqual(
+            command,
+            "Command=env remount_secure_mounts_file='/proc/1/mounts' "
+            "/usr/bin/remount-secure --check")
 
 
 if __name__ == '__main__':

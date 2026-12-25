@@ -15,45 +15,22 @@ remount, no root, no run-once markers -- and exits nonzero on any deviation.
 systemcheck's check_mount_options surfaces that verdict; this test exercises the
 authority (the audit itself).
 
-The REAL remount-secure script is driven with a stub `findmnt` on PATH whose
-rows and exit code are controlled per scenario, so the audit's handling of the
-kernel mount table is tested hermetically (no root, no dependence on which host
-paths happen to be real mounts).
-
-audit_mount_options reads the mount table via `findmnt --mountpoint <path>`,
-which consults world-readable /proc/self/mountinfo ONLY -- no test -d, no
-mountpoint(1), so it needs no directory traversal. findmnt's exit status is
-BINARY for its OWN outcome (0 = printed a match, 1 = ran-but-nothing OR an
-internal error; findmnt(8) EXIT STATUS), so rc 1 cannot separate "not a mount"
-from a read error -- but findmnt is SILENT on a no-match and prints a diagnostic
-to stderr on an error, which settles it. No pipe to 'tail' (its output row is
-taken by parameter expansion): under 'set -o pipefail' a tail failure would mask
-findmnt's own rc and fail the audit OPEN. Decision:
-- non-empty output            -> the path IS a mount; compare options (top row).
-- rc 0/1, empty, no stderr     -> absent OR not a mount -> nothing to audit -> N/A.
-- rc >= 2 (findmnt missing/crashed) -> audit BROKEN -> fail CLOSED.
-- rc != 0 WITH stderr diagnostic (e.g. mountinfo unreadable) -> fail CLOSED.
+The REAL remount-secure script is driven with a fixture mount table
+(remount_secure_mounts_file, default /proc/mounts), so the audit is tested
+hermetically: no root, no dependence on the host's real mounts.
 
 CANARY: a non-compliant option set MUST make --check go red (exit 1 plus a
-DEVIATION line). Covered so a weakened audit cannot pass:
-- FULL compliance -> exit 0.
+DEVIATION line), and a compliant one MUST pass:
+- FULL compliance -> exit 0, with noexec on /dev, /proc, /home, ... accepted
+  although /run/initramfs and /run/qubes-rpc must NOT have it.
+- 'exec' is never listed by the kernel -> its absence is not a deviation.
+- noexec on /run/initramfs or /run/qubes-rpc -> deviation.
 - NO / PARTIAL compliance -> deviation (the matcher needs ALL options, not any).
-- STACKED mounts -> the EFFECTIVE (topmost) mount is findmnt's LAST row; a secure
-  shadowed lower row must NOT mask an insecure effective mount.
-- not a mount (empty findmnt output WITH its real rc-1 no-match exit) -> N/A,
-  never a deviation. Guards TWO regressions: the original absent-/boot/efi
-  mis-flag, AND the rc-driven audit that counted every non-mount (findmnt rc 1)
-  as a DEVIATION -- false on any BIOS host (no /boot/efi) or absent
-  /run/user/<uid>.
-- PRESENT mount under an UNTRAVERSABLE parent -> still audited via mountinfo, NOT
-  a false N/A. Guards the fail-OPEN regression: a non-root --check of /boot/efi
-  (under this package's own 0700 /boot) must not silently pass a bad mount.
-- findmnt FAILURE TO RUN (rc >= 2: missing / not-executable / crash) -> fail
-  CLOSED (deviation + nonzero exit), never a silent all-N/A pass. Guards against
-  a '|| true' that swallows the rc and turns a broken audit into a clean exit.
-- findmnt READ ERROR (rc 1 WITH a stderr diagnostic, e.g. /proc/self/mountinfo
-  unreadable) -> fail CLOSED, not mistaken for a no-match N/A. Guards against an
-  rc-only guard that reads every empty rc-1 as "not a mount".
+- STACKED mounts -> the EFFECTIVE (topmost) mount is the LAST line; a secure
+  shadowed mount must NOT mask an insecure effective one.
+- not a mount -> deviation: the intended options are not in effect.
+- PRESENT mount under an UNTRAVERSABLE parent -> still audited.
+- mount table unreadable -> fail CLOSED with a DEVIATION naming the file.
 
 NOT audited here: mount propagation. The rework removed remount-secure's
 propagation handling by design (so disabling directory polyinstantiation stays
@@ -75,6 +52,8 @@ RELGLOB = "usr/bin/remount-secure*"
 ## Contains every intended hardening option for every mountpoint the level-3
 ## policy covers (nosuid, nodev, noexec); extra live options are allowed.
 COMPLIANT = "rw,nosuid,nodev,noexec,relatime"
+## The exec carve-outs: compliant means nosuid,nodev and NO noexec.
+COMPLIANT_EXEC = "rw,nosuid,nodev,relatime"
 ## None of them -> every audited mountpoint deviates.
 NONCOMPLIANT = "rw,relatime"
 ## Some (nodev) but not all -> a dir wanting nosuid,nodev,noexec must deviate.
@@ -83,6 +62,14 @@ PARTIAL = "rw,nodev,relatime"
 ## A dir the level-3 policy wants fully hardened (nosuid,nodev,noexec), used as a
 ## representative audited mountpoint in the per-dir assertions.
 AUDITED_DIR = "/tmp"
+
+EXEC_DIRS = ("/run/initramfs", "/run/qubes-rpc")
+## Every other mountpoint the level-3 policy covers.
+POLICY_DIRS = (
+    "/boot", "/boot/efi", "/run", "/dev", "/dev/shm", "/proc", "/sys", "/tmp",
+    "/var/tmp", "/var/log", "/var/cache", "/var", "/usr", "/home", "/root",
+    "/srv", "/media", "/mnt", "/opt", "/etc",
+)
 
 
 def _resolve_remount_secure():
@@ -119,70 +106,64 @@ class RemountSecureCheckAuditTest(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.remount_secure = _resolve_remount_secure()
 
-    def _run_with_stubs(self, findmnt_body, newroot=None):
-        """Run `remount-secure --check 3` with a stub `findmnt` (body `findmnt_body`)
-        on PATH.
+    def _run_with_mounts_file(self, mounts_file, newroot=None, qubes=False):
+        """Run `remount-secure --check 3` against the mount table `mounts_file`.
 
-        NEWROOT is cleared by default: remount-secure uses it as a path prefix, so a
-        runner-inherited NEWROOT would turn the audited '/tmp' into '${NEWROOT}/tmp'
-        and break the per-mountpoint assertions. `newroot` (a path) sets it instead,
-        used by the fail-open regression to prefix /boot(/efi) into an empty tree.
+        NEWROOT is a path prefix for some mountpoints, so a runner-inherited value
+        is cleared; `newroot` sets it instead. The Qubes marker is always
+        overridden, so the qrexec carve-out is audited only when `qubes` is set,
+        on Qubes and non-Qubes hosts alike."""
+        env = dict(os.environ)
+        env.pop("NEWROOT", None)
+        if newroot is not None:
+            env["NEWROOT"] = newroot
+        env["remount_secure_mounts_file"] = mounts_file
+        ## The marker only has to be an existing regular file.
+        env["remount_secure_qubes_marker"] = (
+            self.remount_secure if qubes else "/nonexistent-qubes-marker-vm")
+        return subprocess.run(
+            [self.remount_secure, "--check", "3"],
+            capture_output=True, text=True, env=env, timeout=30, check=False)
 
-        remount_secure_qubes_marker is pointed at a nonexistent path: _run_qubes_rpc
-        only audits when the Qubes marker file exists, and this suite exercises the
-        generic option policy, not the Qubes qrexec exec carve-out -- so keep it
-        inert, deterministically, on Qubes and non-Qubes alike."""
-        with tempfile.TemporaryDirectory() as stub_dir:
-            findmnt = os.path.join(stub_dir, "findmnt")
-            with open(findmnt, "w", encoding="utf-8") as handle:
-                handle.write("#!/bin/bash\n%s" % findmnt_body)
-            ## 0o700 (not 0o755): owner-executable only keeps the Bandit B103 gate quiet.
-            os.chmod(findmnt, 0o700)
-            env = dict(os.environ)
-            if newroot is None:
-                env.pop("NEWROOT", None)
-            else:
-                env["NEWROOT"] = newroot
-            env["remount_secure_qubes_marker"] = "/nonexistent-qubes-marker-vm"
-            env["PATH"] = stub_dir + os.pathsep + env.get("PATH", "")
-            return subprocess.run(
-                [self.remount_secure, "--check", "3"],
-                capture_output=True, text=True, env=env, timeout=30, check=False)
-
-    def _run_check(self, rows, findmnt_rc=0, newroot=None):
-        """Drive the audit with a stub findmnt that prints each option string in
-        `rows` (one line per stacked mount, topmost LAST) then exits findmnt_rc.
-
-        An empty `rows` models 'not a mount' (findmnt prints nothing); the code
-        must then report N/A.
-
-        /run/initramfs is answered with an EXEC option set regardless of `rows`:
-        _run_initramfs flags a noexec /run/initramfs as a deviation (the exitrd
-        pivot must stay executable), so a noexec row there would inject a spurious
-        deviation unrelated to the generic option audit under test. _run_qubes_rpc
-        is kept inert via the nonexistent Qubes marker (see _run_with_stubs)."""
-        option_rows = "".join("printf '%%s\\n' \"%s\"\n" % r for r in rows)
-        body = (
-            'case "$*" in\n'
-            '   */run/initramfs*)\n'
-            '      printf \'%%s\\n\' "rw,nosuid,nodev,relatime"\n'
-            '      exit 0\n'
-            '      ;;\n'
-            'esac\n'
-            '%s'
-            'exit %d\n'
-        ) % (option_rows, findmnt_rc)
-        return self._run_with_stubs(body, newroot=newroot)
+    def _run_check(self, rows, exec_options=COMPLIANT_EXEC, absent=(),
+                   newroot=None, qubes=False):
+        """Audit a table in which every policy mountpoint has one mount per option
+        string in `rows` (topmost LAST), and the exec carve-outs `exec_options`.
+        Mountpoints in `absent` are left out."""
+        table = []
+        for options in rows:
+            for path in POLICY_DIRS:
+                if path in absent:
+                    continue
+                table.append("none %s%s tmpfs %s 0 0" % (newroot or "", path, options))
+        for path in EXEC_DIRS:
+            table.append("none %s tmpfs %s 0 0" % (path, exec_options))
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8") as handle:
+            handle.write("\n".join(table) + "\n")
+            handle.flush()
+            return self._run_with_mounts_file(
+                handle.name, newroot=newroot, qubes=qubes)
 
     def _deviation_lines(self, stdout):
         return [ln for ln in stdout.splitlines() if ln.startswith("DEVIATION:")]
 
     def test_compliant_options_pass(self) -> None:
-        result = self._run_check([COMPLIANT])
-        self.assertEqual(
-            result.returncode, 0,
-            "compliant options must exit 0:\n%s%s" % (result.stdout, result.stderr))
-        self.assertNotIn("DEVIATION:", result.stdout)
+        for qubes in (False, True):
+            with self.subTest(qubes=qubes):
+                result = self._run_check([COMPLIANT], qubes=qubes)
+                self.assertNotIn("DEVIATION:", result.stdout)
+                self.assertEqual(
+                    result.returncode, 0,
+                    "compliant options must exit 0:\n%s%s"
+                    % (result.stdout, result.stderr))
+
+    def test_noexec_on_exec_carve_outs_flags_only_those(self) -> None:
+        result = self._run_check([COMPLIANT], exec_options=COMPLIANT, qubes=True)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        lines = self._deviation_lines(result.stdout)
+        self.assertEqual(len(lines), len(EXEC_DIRS), result.stdout)
+        for path, line in zip(EXEC_DIRS, lines):
+            self.assertIn("'%s' incorrectly mounted with 'noexec'" % path, line)
 
     def test_noncompliant_options_flag_deviation(self) -> None:
         result = self._run_check([NONCOMPLIANT])
@@ -239,7 +220,7 @@ class RemountSecureCheckAuditTest(unittest.TestCase):
 
     def test_stacked_mount_uses_effective_topmost_row(self) -> None:
         ## A secure shadowed LOWER mount must not mask an insecure EFFECTIVE
-        ## (topmost) mount -- findmnt lists the effective mount LAST.
+        ## (topmost) mount -- the mount table lists the effective mount LAST.
         result = self._run_check([COMPLIANT, NONCOMPLIANT])
         self.assertEqual(
             result.returncode, 1,
@@ -251,69 +232,29 @@ class RemountSecureCheckAuditTest(unittest.TestCase):
                 for ln in self._deviation_lines(result.stdout)),
             "deviation must report the effective row's options:\n%s" % result.stdout)
 
-    def test_not_a_mount_is_na_not_deviation(self) -> None:
-        ## findmnt prints nothing AND exits 1 (its REAL no-match status) when the
-        ## path is absent or not a mount -> nothing to audit -> N/A, never a
-        ## deviation. CANARY: on the rc-driven audit (any non-zero findmnt rc ->
-        ## DEVIATION) this went red on every non-mount; the output-authoritative
-        ## audit reports N/A. Guards the original absent-/boot/efi mis-flag too.
-        result = self._run_check([], findmnt_rc=1)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("N/A:", result.stdout)
-        self.assertNotIn("DEVIATION:", result.stdout)
-
-    def test_findmnt_read_error_fails_closed(self) -> None:
-        ## findmnt rc 1 is AMBIGUOUS: a genuine no-match AND an internal read
-        ## error (e.g. /proc/self/mountinfo unreadable) both exit 1 with empty
-        ## stdout. findmnt is SILENT on a no-match but prints a diagnostic to
-        ## stderr on an error, so a non-zero rc WITH stderr must fail CLOSED, not
-        ## be mistaken for 'not a mount' N/A. CANARY against an rc-only guard that
-        ## reads every rc-1 (empty stdout) as N/A regardless of stderr.
-        body = (
-            'case "$*" in\n'
-            '   */run/initramfs*)\n'
-            '      printf \'%s\\n\' "rw,nosuid,nodev,relatime"\n'
-            '      exit 0\n'
-            '      ;;\n'
-            'esac\n'
-            'echo "findmnt: cannot read /proc/self/mountinfo: Permission denied" >&2\n'
-            'exit 1\n'
-        )
-        result = self._run_with_stubs(body)
+    def test_not_a_mount_is_deviation(self) -> None:
+        result = self._run_check([COMPLIANT], absent=(AUDITED_DIR,))
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        ## Match the stable "findmnt" token, not the exact message: the audit's
-        ## error wording lives in remount-secure (another repo), so asserting its
-        ## full phrasing here couples the two across a cross-repo version skew. A
-        ## mount-table-error deviation names findmnt; an option deviation says
-        ## "missing", so this stays specific.
-        self.assertTrue(
-            any("findmnt" in ln for ln in self._deviation_lines(result.stdout)),
-            result.stdout)
+        self.assertIn("N/A: '%s' no mount found" % AUDITED_DIR, result.stdout)
+        lines = self._deviation_lines(result.stdout)
+        self.assertEqual(len(lines), 1, result.stdout)
+        self.assertIn("'%s' missing 'nosuid,nodev,noexec'" % AUDITED_DIR, lines[0])
 
-    def test_findmnt_exec_failure_fails_closed(self) -> None:
-        ## A findmnt that cannot RUN (missing / not-executable = 127/126, or a
-        ## crash/signal > 128) returns rc >= 2 -- distinct from findmnt's rc-1
-        ## no-match -- so the audit must fail CLOSED, never pass every mount as a
-        ## silent N/A. CANARY against a fail-OPEN '|| true' that swallows the rc.
-        result = self._run_check([], findmnt_rc=127)
+    def test_unreadable_mount_table_fails_closed(self) -> None:
+        ## Nonexistent rather than mode 000: root passes any mode check.
+        missing = "/nonexistent-mount-table"
+        result = self._run_with_mounts_file(missing)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        ## Stable "findmnt" token, not the exact message (cross-repo wording skew).
         self.assertTrue(
-            any("findmnt" in ln for ln in self._deviation_lines(result.stdout)),
-            result.stdout)
+            any(missing in ln for ln in self._deviation_lines(result.stdout)),
+            result.stdout + result.stderr)
+        self.assertNotIn("unbound variable", result.stderr)
 
     def test_present_untraversable_mount_is_audited_not_na(self) -> None:
-        ## Fail-OPEN regression (rework): a PRESENT but non-compliant mount whose
-        ## directory the auditor cannot stat (absent-on-disk here; a 0700 parent on a
-        ## real non-root --check) must STILL be audited via world-readable mountinfo
-        ## and flagged -- never a false N/A.
-        ##
-        ## NEWROOT prefixes /boot and /boot/efi into an EMPTY tree, so test -d / stat
-        ## on them fails, yet the stub findmnt reports a NON-COMPLIANT mount for every
-        ## path. The findmnt-table authority must report DEVIATION for the prefixed
-        ## /boot(/efi); the pre-fix test -d guard instead returned N/A and exit 0 --
-        ## a silent pass of a bad mount. (Non-prefixed dirs also deviate here; assert
-        ## ONLY on the prefixed /boot(/efi) lines.)
+        ## A PRESENT but non-compliant mount whose directory the auditor cannot stat
+        ## (absent on disk here; a 0700 parent on a real non-root --check) must
+        ## still be flagged. NEWROOT prefixes /boot and /boot/efi into an EMPTY
+        ## tree; assert only on those lines.
         with tempfile.TemporaryDirectory() as empty_root:
             result = self._run_check([NONCOMPLIANT], newroot=empty_root)
             boot_prefix = "%s/boot" % empty_root
