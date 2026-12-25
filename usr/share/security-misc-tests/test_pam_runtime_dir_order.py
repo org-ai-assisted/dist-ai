@@ -17,13 +17,18 @@ dm-smbios-reader-image-test on a booted image.
 """
 
 import os
-import re
 import unittest
 from pathlib import Path
 
 HOOK = '/usr/libexec/security-misc/pam-remount-run-user-noexec'
-HOOK_STANZA = 'Session:\n\toptional\tpam_exec.so seteuid %s\n' % HOOK
-PAM_SYSTEMD_PRIORITY = 0
+## Everything after the 'Name:' line. Compared as a whole, so no field can be
+## overridden, duplicated or moved to another stanza unnoticed.
+PROFILE = '''Default: yes
+Priority: -1
+Session-Type: Additional
+Session:
+\toptional\tpam_exec.so seteuid %s
+''' % HOOK
 
 
 class RuntimeDirHookOrderTest(unittest.TestCase):
@@ -39,13 +44,7 @@ class RuntimeDirHookOrderTest(unittest.TestCase):
                 for path in Path(repo, 'usr/share/pam-configs').iterdir())
             if HOOK in text]
         self.assertEqual(len(profiles), 1, 'exactly one profile must run the hook')
-        self.assertIn(HOOK_STANZA, profiles[0])
-        lines = profiles[0].splitlines()
-        self.assertIn('Default: yes', lines)
-        self.assertIn('Session-Type: Additional', lines)
-        priority = re.search(r'^Priority: (-?\d+)$', profiles[0], re.MULTILINE)
-        assert priority is not None
-        self.assertLess(int(priority.group(1)), PAM_SYSTEMD_PRIORITY)
+        self.assertEqual(profiles[0].partition('\n')[2], PROFILE)
 
 
 if __name__ == '__main__':
