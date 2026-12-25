@@ -248,14 +248,6 @@ qit_prune_old_runs() {
          exec {qit_prune_fd}>&-
          continue
       fi
-      ## The mounts of a SIGKILLed runner vanish with its mount namespace, but its loop device stays
-      ## attached and would keep the deleted image on disk.
-      if [ -e "${d}/ingest/disk.raw" ]; then
-         "${LOSETUP:-losetup}" --noheadings --output NAME --associated "${d}/ingest/disk.raw" \
-            | while IFS= read -r loop; do
-            "${LOSETUP:-losetup}" --detach "${loop}"
-         done
-      fi
       ## --one-file-system stays as a last-resort backstop for a DIFFERENT-device bind.
       "${SAFE_RM:-safe-rm}" --recursive --force --one-file-system -- "${d}"
       exec {qit_prune_fd}>&-
@@ -336,6 +328,9 @@ qit_ingest() {
    uuid="$(printf '%s\n' "${attach}" | cut -d' ' -f4)"
 
    qubes_ingest_mount "${rootp}" "${ingest_mnt}" "${espp}" "${firmware}" "${mirror}" "${local_repos[@]}"
+   ## In use, so the kernel only marks it autoclear: it goes away with its last user, also when this
+   ## run is SIGKILLed and no teardown runs.
+   "${LOSETUP:-losetup}" --detach "${loop}" || die "${SETUP_RC}" "cannot mark ${loop} autoclear"
    qubes_ingest_swap_apt_sources "${ingest_mnt}" "${ingest_src_backup}" "${suite}"
    qubes_ingest_neuter_initramfs "${ingest_mnt}"
    qubes_ingest_install_kernel_grub "${ingest_mnt}" "${firmware}"

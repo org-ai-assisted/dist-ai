@@ -325,29 +325,6 @@ mk_run "${pr_crash}/${nm}.2" "2026-06-02T00:00:00"
 QUBES_IMAGE_TEST_KEEP_RUNS=1 qit_prune_old_runs "${pr_crash}" "${nm}"
 assert "prune: a crashed run (stale .active, lock released) IS reclaimed (.1 pruned)" \
    test ! -d "${pr_crash}/${nm}.1"
-## A SIGKILLed run leaves its loop device attached: detach it before the backing file is deleted.
-pr_loop="${work}/prune-loop"
-mk_run "${pr_loop}/${nm}.2" "2026-06-02T00:00:00"
-mkdir --parents -- "${pr_loop}/${nm}.1/ingest"
-true > "${pr_loop}/${nm}.1/ingest/disk.raw"
-mk_run "${pr_loop}/${nm}.1" "2026-06-01T00:00:00"
-cat > "${work}/losetup-stub" <<'EOF'
-#!/bin/bash
-case "$1" in
-   --detach)
-      [ -e "${LOOP_RAW}" ] && printf '%s\n' "$2" >> "${LOOP_LOG}"
-      ;;
-   *)
-      [ "${!#}" = "${LOOP_RAW}" ] && printf '%s\n' /dev/loop7
-      ;;
-esac
-EOF
-chmod +x -- "${work}/losetup-stub"
-LOOP_RAW="${pr_loop}/${nm}.1/ingest/disk.raw" LOOP_LOG="${work}/loop.log" LOSETUP="${work}/losetup-stub" \
-   QUBES_IMAGE_TEST_KEEP_RUNS=1 qit_prune_old_runs "${pr_loop}" "${nm}"
-assert "prune: detaches a killed run's loop device before deleting its image" \
-   test "$(cat -- "${work}/loop.log" 2>/dev/null)" = /dev/loop7
-assert "prune: the killed run is reclaimed" test ! -d "${pr_loop}/${nm}.1"
 ## REGRESSION (coderabbit #1052 :630): a run dir created but WITHOUT .active yet (the mkdir->lock
 ## window, or a crash before the lock) must NOT be pruned -- a concurrent KEEP=1 prune would otherwise
 ## race-delete a run dir still being set up. Skip any candidate lacking .active.
@@ -557,13 +534,18 @@ assert "prune: opens .active READ-ONLY (no O_TRUNC/O_CREAT) -- content not trunc
 ## its heavy loop/mount/extract steps stubbed and add_local_repo_source forced to fail; the exit must be
 ## SETUP_RC (=2). A CHILD bash: its errexit-abort must not be masked by the '|| rc=$?' capture here.
 addrepo_rc=0
+cat > "${work}/qi-losetup" <<'EOF'
+#!/bin/bash
+printf '%s\n' "losetup $*" >> "${QI_LOG}"
+EOF
+chmod +x -- "${work}/qi-losetup"
 # shellcheck disable=SC2016  ## $1/$2/$(id) are evaluated by the CHILD bash (its -c program), not here
-"${BASH:-bash}" -c '
+QI_LOG="${work}/qi-log" LOSETUP="${work}/qi-losetup" "${BASH:-bash}" -c '
    set -o errexit
    source "$1"
    qubes_ingest_extract_rpm() { :; }
    qubes_ingest_attach() { printf "%s\n" "loopdev rootp espp uuid"; }
-   qubes_ingest_mount() { :; }
+   qubes_ingest_mount() { printf "%s\n" mount >> "${QI_LOG}"; }
    qubes_ingest_swap_apt_sources() { :; }
    qubes_ingest_neuter_initramfs() { :; }
    qubes_ingest_install_kernel_grub() { :; }
@@ -572,6 +554,9 @@ addrepo_rc=0
 ' bash "${tool}" "${work}" >/dev/null 2>&1 || addrepo_rc=$?
 assert "qit_ingest: a failed add_local_repo_source maps to SETUP_RC (INCONCLUSIVE, =2), not a bare 1 (FAIL)" \
    test "${addrepo_rc}" -eq 2
+## A SIGKILLed run has no teardown, so the loop device must be autoclear as soon as it is mounted.
+assert "qit_ingest: marks the loop device autoclear right after mounting" \
+   test "$(cat -- "${work}/qi-log")" = "$(printf '%s\n' mount 'losetup --detach loopdev')"
 
 ## --- qit_wait_for_verdict: the serial log lives in a TEST_USER-owned dir, read by ROOT. It must not
 ## --- follow a symlink (read a file TEST_USER cannot -> disclosure) nor block on a FIFO (DoS). ---
