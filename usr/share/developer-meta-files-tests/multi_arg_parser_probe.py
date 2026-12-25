@@ -68,25 +68,6 @@ def _offender_lines(source):
     return sorted(lines)
 
 
-def _sweep_is_shell(ctx):
-    """Is CTX a shell file, for the SWEEP. Matches FileContext.is_shell for a
-    decodable file, but adds what the sweep needs and the gate (handed explicit
-    files) does not: a shell SHEBANG is detected even when the bytes are not valid
-    UTF-8 (ctx.source is None). The gate's is_shell falls back to the extension
-    alone there, so an extensionless shebang script with a single stray byte would
-    be dropped silently -- the sweep must still see it to report it unparseable."""
-    if ctx.path.endswith(context.SHELL_EXTS):
-        return True
-    if ctx.source is not None:
-        first = ctx.source.split("\n", 1)[0]
-    else:
-        ## Not valid UTF-8: read the first line from the raw bytes with a lenient
-        ## decode. A shebang is ASCII; a stray non-UTF-8 byte later in the file
-        ## must not be allowed to hide it.
-        first = (ctx.data or b"").split(b"\n", 1)[0].decode("utf-8", "replace")
-    return bool(context.SHELL_SHEBANG_RE.match(first))
-
-
 ## ----------------------------------------------------------------------------
 ## Mode 1: fixture unit assertions (the basic test; run with no path arguments).
 
@@ -382,9 +363,10 @@ def _run_sweep(paths):
     for path in bash_ast.walk_files(paths):
         ## Read through FileContext.from_disk -- the gate's own reader -- so the
         ## sweep sees EXACTLY the bytes the gate gates: it skips a symlink / a
-        ## non-regular file (a FIFO is never opened here, so it can never block),
-        ## and reads bytes then decodes (no universal-newline CR->LF rewrite that
-        ## would shift line numbers).
+        ## non-regular file (a FIFO is never opened here, so it can never block).
+        ## from_disk reads the raw bytes but does NOT decode: classification below
+        ## (ctx.is_shell) reads only line 1, so a large non-shell blob is skipped
+        ## without the whole-file decode that spiked RAM / OOMed the sweep.
         ctx = context.FileContext.from_disk(path)
         if ctx is None:
             ## symlink / non-regular (FIFO) / unreadable. Only an unreadable
@@ -393,11 +375,11 @@ def _run_sweep(paths):
             if os.path.isfile(path) and not os.path.islink(path):
                 print("SKIP (unreadable): %s" % path)
             continue
-        ## Classify BEFORE any report (via extension or shebang, incl. a shebang
-        ## in non-UTF-8 bytes): a non-shell file -- a binary/image with no shell
-        ## extension and no shebang -- is skipped silently, so the sweep never
-        ## spams a tree of blobs with bogus skips.
-        if not _sweep_is_shell(ctx):
+        ## Classify BEFORE any report (via extension or line-1 shebang, incl. a
+        ## shebang in non-UTF-8 bytes): a non-shell file -- a binary/image with no
+        ## shell extension and no shebang -- is skipped silently, so the sweep
+        ## never spams a tree of blobs with bogus skips.
+        if not ctx.is_shell:
             continue
         source = ctx.source
         if source is None:

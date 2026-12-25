@@ -246,14 +246,12 @@ def blob_contexts(pairs, rev=None):
                 cwd=root, capture_output=True, check=True).stdout
         except (OSError, subprocess.CalledProcessError):
             continue
-        try:
-            source = raw.decode("utf-8")
-        except UnicodeDecodeError:
-            source = None
-        ## source_rev is the git tree the bytes came from: '' for the index,
-        ## the commit-ish for a range -- so classification (.gitattributes) and
-        ## any sibling lookup key on the SAME tree, not the working tree.
+        ## No eager decode: source derives lazily from the blob bytes (raw), so a
+        ## large binary blob in the range is classified and skipped without a
+        ## whole-file str. source_rev is the git tree the bytes came from: '' for
+        ## the index, the commit-ish for a range -- so classification
+        ## (.gitattributes) and any sibling lookup key on the SAME tree.
         out.append(ctxmod.FileContext(
-            relpath, source, abspath=abspath, raw=raw,
+            relpath, abspath=abspath, raw=raw,
             source_rev="" if rev is None else rev))
     return out

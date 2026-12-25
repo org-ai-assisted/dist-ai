@@ -45,11 +45,14 @@ def detect(ctx, include_text=False, include_external=False):
     multi-line output is not a machine record). bash -n runs even when shfmt could
     not parse (that IS the syntax error to report), so it is not tree-gated.
     Raises bash_ast.ShfmtMissing if shfmt is absent."""
-    ## Vendored / generated: third-party code kept verbatim -- our style + format
-    ## rules (R-001 included) do not judge it, exactly as a binary-attributed file
-    ## is exempt. The secret / size / structural checks live in the precommit
-    ## batch, which keeps a vendored path in its scan list regardless.
-    if ctx.is_vendored:
+    ## Vendored / generated / binary: data or third-party code kept verbatim --
+    ## our style + format rules (R-001 included) do not judge it. Returning early
+    ## for a binary blob (cheap NUL sniff on raw) ALSO avoids decoding it: the
+    ## text rules already self-exempt via applies(), but reaching the source-gated
+    ## shell/config block below would force a whole-file decode and spike RAM on a
+    ## large blob. The secret / size / structural checks live in the precommit
+    ## batch, which keeps these paths in its scan list regardless.
+    if ctx.is_vendored or ctx.is_binary:
         return []
     findings = []
     if ctx.source is not None:

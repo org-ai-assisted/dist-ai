@@ -32,6 +32,9 @@ SHELL_EXTS = (".sh", ".bsh", ".bash")
 SHELL_SHEBANG_RE = re.compile(r'#!.*(/|\s)(bash|sh|dash)(\s|$)')
 PYTHON_SHEBANG_RE = re.compile(r'#!.*(/|\s)python[0-9.]*(\s|$)')
 
+## Sentinel: FileContext built with no explicit source decodes LAZILY from raw.
+_SOURCE_UNSET = object()
+
 ## is_text scope for the trailing-whitespace rule: the extension set, with a
 ## file(1) --mime fallback for extensionless files.
 TEXT_EXTS = (
@@ -176,11 +179,23 @@ class FileContext:
       tree        -- the shfmt AST (lazy), or None if not shell / unparsable.
     """
 
-    def __init__(self, path, source, abspath=None, raw=None, disk_backed=False,
-                 source_rev=None):
+    def __init__(self, path, source=_SOURCE_UNSET, abspath=None, raw=None,
+                 disk_backed=False, source_rev=None):
         self.path = path
         self.abspath = abspath if abspath is not None else path
-        self.source = source
+        ## source is decoded LAZILY from raw on first access (see the source
+        ## property): classifying a file -- extension, first-line shebang, the
+        ## NUL binary sniff -- must not force a whole-file decode, or a large
+        ## non-shell / binary blob spikes RAM ~2-3x filesize and OOMs the gate /
+        ## the sweep. An explicit source (a staged blob already decoded, or a
+        ## commit message that must stay None) is kept as given; _SOURCE_UNSET
+        ## defers to raw.
+        if source is _SOURCE_UNSET:
+            self._source = None
+            self._source_resolved = False
+        else:
+            self._source = source
+            self._source_resolved = True
         self._raw = raw
         ## True only when the bytes came FROM abspath on disk (from_disk). A
         ## context built from other bytes -- a staged blob, a commit message --
@@ -212,11 +227,10 @@ class FileContext:
                 raw = handle.read()
         except OSError:
             return None
-        try:
-            source = raw.decode("utf-8")
-        except UnicodeDecodeError:
-            source = None
-        return cls(relpath if relpath is not None else abspath, source,
+        ## No eager decode: source derives lazily from raw (see __init__), so a
+        ## large non-shell / binary file is classified and skipped without ever
+        ## building a whole-file str.
+        return cls(relpath if relpath is not None else abspath,
                    abspath=abspath, raw=raw, disk_backed=True)
 
     @contextlib.contextmanager
@@ -254,6 +268,21 @@ class FileContext:
                 pass
 
     @property
+    def source(self):
+        """The file's decoded text, or None if the bytes are not valid UTF-8.
+        Decoded from raw on first access and cached (lazy): a context that is
+        only classified and skipped -- a binary / non-shell blob -- never pays
+        the decode, which otherwise doubles peak memory on a large file."""
+        if not self._source_resolved:
+            self._source_resolved = True
+            if self._raw is not None:
+                try:
+                    self._source = self._raw.decode("utf-8")
+                except UnicodeDecodeError:
+                    self._source = None
+        return self._source
+
+    @property
     def data(self):
         """The file's raw bytes, for the byte-level text rules (R-001 must flag a
         non-ASCII byte even in a file that is not valid UTF-8, where source is
@@ -268,14 +297,23 @@ class FileContext:
 
     ## --- classification ---------------------------------------------------
 
+    def _first_line(self):
+        """Line 1 for shebang classification WITHOUT forcing a whole-file decode
+        of a disk-backed context: a shell / python shebang is ASCII on line 1, so
+        a lenient decode of just the first raw line is enough. A context built
+        from explicit text (a staged blob, no raw) uses that source. A stray
+        non-UTF-8 byte LATER in the file can no longer hide a line-1 shebang (the
+        former 'whole file undecodable -> extension only' blind spot)."""
+        if self._raw is not None:
+            return self._raw.split(b"\n", 1)[0].decode("utf-8", "replace")
+        source = self.source
+        return source.split("\n", 1)[0] if source is not None else ""
+
     @property
     def is_shell(self):
-        if self.source is None:
-            return self.path.endswith(SHELL_EXTS)
         if self.path.endswith(SHELL_EXTS):
             return True
-        first = self.source.split("\n", 1)[0]
-        return bool(SHELL_SHEBANG_RE.match(first))
+        return bool(SHELL_SHEBANG_RE.match(self._first_line()))
 
     @property
     def is_python(self):

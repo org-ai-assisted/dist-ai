@@ -9,6 +9,7 @@
 ## runner picks them up) against the REAL dist_ai package:
 ##   * a '## style-ok:' waiver on a CRLF line is honored (fail-closed regression)
 ##   * the fixer's write refuses a symlink swapped in AFTER the scan (TOCTOU)
+##   * classifying a file does not decode its whole content (OOM on a big blob)
 
 set -o errexit
 set -o nounset
@@ -141,6 +142,19 @@ if [ "${have_dir}" = "False" ]; then
    note_pass "have_on_path() rejects a same-named directory on PATH (no silent fail-open)"
 else
    note_fail "have_on_path() treated a directory on PATH as the tool (got '${have_dir}')"
+fi
+
+## --- classification does not decode the whole file (OOM on a large blob) -------
+## Canary: from_disk used to eagerly decode raw -> a whole-file str even for a
+## binary / non-shell blob that is then skipped, spiking RAM ~2-3x filesize and
+## OOMing the gate and the R-230 sweep. Lazy source fixes it; the probe asserts
+## from_disk + is_binary + is_shell + detect() on a binary blob leave source
+## UNRESOLVED (it materializes only on demand). FAILS pre-fix (eager decode).
+lazy_dec="$("${tool_test_dir}/lazy_source_decode_probe.py")"
+if [ "${lazy_dec}" = "True" ]; then
+   note_pass "classification does not force a whole-file decode (binary blob OOM)"
+else
+   note_fail "classification forced a whole-file decode (got '${lazy_dec}')"
 fi
 
 if [ "${fail}" -ne 0 ]; then
