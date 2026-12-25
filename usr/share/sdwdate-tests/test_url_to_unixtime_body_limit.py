@@ -109,8 +109,13 @@ class UrlToUnixtimeRequestStreamsTest(_U2UBase):
             callable(hook),
             "request must install a 'response' hook -- the actual body-OOM guard; "
             "stream=True + allow_redirects=False still buffer a 3xx response body")
+        ## requests invokes a response hook as hook(response, **kwargs) with
+        ## stream/verify/cert/proxies/timeout/allow_redirects, so drive it the same
+        ## way: a hook whose signature cannot absorb those kwargs passes a bare
+        ## hook(probe) but crashes every real request.
         probe = _RecordingResponse()
-        hook(probe)
+        hook(probe, stream=True, timeout=None, verify=True, cert=None,
+             proxies={}, allow_redirects=False)
         self.assertTrue(
             probe.closed,
             "the response hook must close the response so its body is never read")
