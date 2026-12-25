@@ -9,8 +9,9 @@
 ## runner picks them up) against the REAL dist_ai package:
 ##   * a '## style-ok:' waiver on a CRLF line is honored (fail-closed regression)
 ##   * the fixer's write refuses a symlink swapped in AFTER the scan (TOCTOU)
-##   * source decode is OOM-safe (size cap), crash-free on an undecodable config
-##     file, does not misclassify a long '#!' line, and still gates a NUL script
+##   * source decode is OOM-safe (size cap) AND fail-closed (an over-cap
+##     non-binary file fails loudly), classifies a long '#!' line correctly both
+##     ways, is crash-free on an undecodable config file, and gates a NUL script
 
 set -o errexit
 set -o nounset
@@ -145,16 +146,16 @@ else
    note_fail "have_on_path() treated a directory on PATH as the tool (got '${have_dir}')"
 fi
 
-## --- source decode is OOM-safe, crash-free, and does not misclassify ----------
-## Canary bundle (lazy_source_decode_probe asserts all four): a file over the
-## decode-size cap reads source None so the gate skips it instead of building a
-## whole-file str and OOMing; a long newline-free '#!' line is NOT misclassified
-## as shell by a truncated prefix; an undecodable (NUL-free, non-UTF-8) cron file
-## does not crash the config rules (pre-fix: AttributeError aborting --detect);
-## and a NUL-in-script is STILL gated (a blanket is_binary skip bypassed it).
+## --- source decode is OOM-safe, fail-closed, crash-free, correctly classified -
+## Canary bundle (lazy_source_decode_probe asserts all of these): a non-binary
+## file over the decode cap is NOT decoded (no OOM) yet FAILS loudly (never a
+## silent skip of the source rules); a real shell script with a >256-byte first
+## line is still is_shell while a non-shell truncated line is not; an undecodable
+## (NUL-free, non-UTF-8) cron file does not crash the config rules (pre-fix:
+## AttributeError aborting --detect); and a NUL-in-script is STILL gated.
 lazy_dec="$("${tool_test_dir}/lazy_source_decode_probe.py")"
 if [ "${lazy_dec}" = "True" ]; then
-   note_pass "source decode is OOM-safe, crash-free, and does not misclassify"
+   note_pass "source decode is OOM-safe, fail-closed, crash-free, correctly classified"
 else
    note_fail "source-decode hardening invariant broken (got '${lazy_dec}')"
 fi

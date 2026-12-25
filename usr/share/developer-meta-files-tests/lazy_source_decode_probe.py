@@ -5,29 +5,27 @@
 
 ## AI-Assisted
 
-## Regression probe for test_pre_push_engine_hardening.sh. Four invariants of the
+## Regression probe for test_pre_push_engine_hardening.sh. Invariants of the
 ## source-decode hardening, each RED on a pre-fix variant:
 ##
-## (A) OOM SAFETY: a file over the decode-size cap is NOT decoded. `source` reads
-##     None for it, so the shell/config rules and the waiver scan skip it rather
-##     than build a whole-file str (peak ~2-5x filesize) that OOMs the gate on a
-##     huge blob. Asserts a >cap blob has source None and engine.detect over it
-##     (text + external) completes without decoding it.
-## (B) CLASSIFICATION never false-positives: _first_line reads a BOUNDED prefix,
-##     and a first line that runs past that window with no newline is NOT a
-##     shebang. Asserts a long newline-free '#!...' line reads is_shell False --
-##     the naive truncated prefix let SHELL_SHEBANG_RE's '(\\s|$)' match an
-##     interpreter word landing at the window edge (python3 -> false "shell").
+## (A) OOM-SAFE AND FAIL-CLOSED: a file over the decode cap is NOT decoded
+##     (source None, so no whole-file str that OOMs the gate), and a non-binary
+##     one FAILS LOUDLY -- engine.detect returns an 'oversized' finding rather
+##     than silently skipping the source rules (which would let a multi-MB-padded
+##     script bypass every shell/config security check). Uses a shell-shaped blob.
+## (B) SHEBANG CLASSIFICATION on a long first line is correct BOTH ways:
+##     (B1) a real shell script whose line 1 exceeds the scan window (interpreter
+##          within it, whitespace-terminated) reads is_shell TRUE -- the kernel
+##          runs it, so the gate must too; a naive "return ''" dropped it.
+##     (B2) a non-shell file whose line 1 is truncated at the window does NOT
+##          read as shell -- the '$' end-anchor must not match an interpreter
+##          word sliced at the bound.
 ## (C) CONFIG RULES do not crash on an undecodable file: detect runs config rules
-##     only when source decodes, so a non-binary, non-UTF-8 (NUL-free) cron/
-##     workflow file is skipped by them, never dereferenced as None. Asserts
-##     engine.detect over a 0xff cron path does not raise AND R-001 still flags
-##     the stray byte. (Pre-fix: CronTable did source.split(None) -> AttributeError
-##     aborting the whole --detect run.)
+##     only when source decodes, so a non-binary, non-UTF-8 (NUL-free) cron file
+##     is skipped by them, never dereferenced as None. R-001 still flags the byte.
 ## (D) GATE INTEGRITY: a NUL byte must NOT exempt an executable shell script from
-##     the rules (bash sniffs only the first 80 bytes, so a NUL-in-script still
-##     runs). Asserts engine.detect on a NUL shell script with an unquoted
-##     expansion still yields findings -- a blanket is_binary skip returned [].
+##     the rules (bash sniffs only the first 80 bytes). A NUL shell script with an
+##     unquoted expansion still yields findings.
 ##
 ## Drives the REAL dist_ai package (PYTHONPATH set by the harness). Prints
 ## True/False.
@@ -40,35 +38,37 @@ from dist_ai import context, engine
 
 work = tempfile.mkdtemp(prefix="lazy-source-probe.")
 try:
-    ## A git toplevel so from_disk's .gitattributes lookup (is_binary/is_vendored)
-    ## runs against a real repo rather than probing the host filesystem.
+    ## A git toplevel so from_disk's .gitattributes lookup (is_binary) runs
+    ## against a real repo rather than probing the host filesystem.
     subprocess.run(
         ["git", "-c", "init.defaultBranch=main", "init", "--quiet", work],
         check=True)
 
-    ## (A) OOM safety: a blob one byte over the cap must read as undecodable.
-    big = os.path.join(work, "big.dat")
+    ## (A) over-cap non-binary shell blob: not decoded, but FAILED loudly.
+    big = os.path.join(work, "big.sh")
+    prefix = b"#!/bin/bash\necho $UNQUOTED\n"
     with open(big, "wb") as handle:
-        handle.write(b"A" * (context._MAX_DECODE_BYTES + 1))
+        handle.write(prefix + b"#" * (context._MAX_DECODE_BYTES + 1 - len(prefix)))
     ctx_a = context.FileContext.from_disk(big)
     a_capped = ctx_a.source is None
-    try:
-        engine.detect(ctx_a, include_text=True, include_external=True)
-        a_detect_ok = True
-    except Exception:  # noqa: BLE001 -- any decode/crash fails the invariant
-        a_detect_ok = False
-    a_still_capped = ctx_a.source is None
+    a_failed_loud = len(engine.detect(
+        ctx_a, include_text=True, include_external=True)) > 0
 
-    ## (B) a long newline-free '#!' line must NOT be misclassified as shell. The
-    ## window-edge byte must not become a false '$' boundary after an interpreter
-    ## word (here 'python3', with 'sh' from '/usr/sh...' landing near byte 256).
-    bait = (b"#!/usr/bin/python3 " + b"a" * 229 + b" /usr/share/doc"
+    ## (B1) a real shell script with a >256-byte first line is still is_shell.
+    b1 = context.FileContext(
+        "tool_sh", raw=b"#!/bin/bash" + b" " * 245 + b"x\necho $UNQUOTED\n")
+    b1._binary = False
+    b1._vendored = False
+    b1_is_shell = b1.is_shell is True
+    ## (B2) a non-shell file whose long first line is cut at the window is NOT
+    ## shell: the slice must not '$'-match a truncated interpreter word.
+    b2 = context.FileContext(
+        "tool_py",
+        raw=b"#!/usr/bin/python3 " + b"a" * 229 + b" /usr/share/dash"
             + b"\ndef main():\n    return 1\n")
-    ctx_b = context.FileContext("tool", raw=bait)
-    ctx_b._binary = False
-    ctx_b._vendored = False
-    b_first_bounded = len(ctx_b._first_line()) <= context._SHEBANG_SCAN_BYTES
-    b_not_shell = ctx_b.is_shell is False
+    b2._binary = False
+    b2._vendored = False
+    b2_not_shell = b2.is_shell is False
 
     ## (C) an undecodable (NUL-free, non-UTF-8) cron file must not crash detect.
     cron = context.FileContext("etc/cron.d/job", raw=b"* * * * * root echo \xff\n")
@@ -81,11 +81,10 @@ try:
     except Exception:  # noqa: BLE001 -- pre-fix raised AttributeError here
         c_findings = []
         c_no_crash = False
-    ## R-001 reads the raw bytes, so the stray 0xff is still reported.
-    c_flagged = len(c_findings) > 0
+    c_flagged = len(c_findings) > 0  ## R-001 reads the raw bytes
 
-    ## (D) NUL-in-shell-script must still be gated (unquoted expansion -> a shell /
-    ## shellcheck finding). include_external exercises bash -n + shellcheck.
+    ## (D) NUL-in-shell-script must still be gated. include_external exercises
+    ## bash -n + shellcheck.
     evil = os.path.join(work, "evil.sh")
     with open(evil, "wb") as handle:
         handle.write(b"#!/bin/bash\n" + b"#" * 80 + b"\necho $UNQUOTED\n# \x00\n")
@@ -94,8 +93,8 @@ try:
     d_flagged = len(engine.detect(
         ctx_d, include_text=True, include_external=True)) > 0
 
-    print(a_capped and a_detect_ok and a_still_capped
-          and b_first_bounded and b_not_shell
+    print(a_capped and a_failed_loud
+          and b1_is_shell and b2_not_shell
           and c_source_none and c_no_crash and c_flagged
           and d_is_shell and d_flagged)
 finally:

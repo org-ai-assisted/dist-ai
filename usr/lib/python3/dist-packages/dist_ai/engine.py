@@ -52,6 +52,18 @@ def detect(ctx, include_text=False, include_external=False):
     ## libexec checks, and only the TEXT rules self-exempt a binary via applies().)
     if ctx.is_vendored:
         return []
+    ## A non-binary file too large to decode cannot run through the source rules
+    ## (the decode is capped to avoid OOMing the gate). FAIL it loudly -- never
+    ## silently skip those rules, which would let a multi-MB-padded script/config
+    ## bypass every shell/config security check. A genuinely large data file is
+    ## marked binary / linguist-vendored (read without decoding) to exempt it; a
+    ## binary falls through to the normal tiers (text rules self-gate on it).
+    if ctx.is_oversized and not ctx.is_binary:
+        return [ctxmod.fail(
+            ctx, "oversized",
+            "file too large to style-gate (%d bytes > %d-byte cap); split it, or "
+            "mark it binary / linguist-vendored in .gitattributes"
+            % (len(ctx.data), ctxmod._MAX_DECODE_BYTES))]
     findings = []
     ## Shell + config rules need DECODED source, so they run only when the file
     ## decodes (source is not None). source is SIZE-CAPPED (see the property): a

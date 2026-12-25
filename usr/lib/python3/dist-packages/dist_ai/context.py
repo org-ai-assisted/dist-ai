@@ -30,6 +30,12 @@ from dist_ai import model
 
 SHELL_EXTS = (".sh", ".bsh", ".bash")
 SHELL_SHEBANG_RE = re.compile(r'#!.*(/|\s)(bash|sh|dash)(\s|$)')
+## Variant for a first line CUT at the scan bound (no newline in the window): the
+## '$' end-anchor would then match an interpreter word truncated AT the bound
+## (e.g. a non-shell path sliced right after a 'sh' / 'bash' / 'dash' segment), a
+## false positive. Require REAL trailing whitespace instead -- a genuine shell
+## shebang's short interpreter path is always followed by whitespace in-window.
+SHELL_SHEBANG_RE_TRUNCATED = re.compile(r'#!.*(/|\s)(bash|sh|dash)\s')
 PYTHON_SHEBANG_RE = re.compile(r'#!.*(/|\s)python[0-9.]*(\s|$)')
 
 ## Sentinel: FileContext built with no explicit source decodes LAZILY from raw.
@@ -332,23 +338,27 @@ class FileContext:
             head = self._raw[:_SHEBANG_SCAN_BYTES]
             nl = head.find(b"\n")
             if nl != -1:
-                return head[:nl].decode("utf-8", "replace")
-            if len(self._raw) > _SHEBANG_SCAN_BYTES:
-                ## Line 1 runs past the scan window with no newline in sight. A
-                ## real shebang line is short, so this is not one -- return empty
-                ## rather than the truncated prefix, whose artificial end would let
-                ## SHELL_SHEBANG_RE's '(\\s|$)' falsely match an interpreter word
-                ## (python3, shellcheck, dashboard) that happens to land at byte N.
-                return ""
+                head = head[:nl]
             return head.decode("utf-8", "replace")
         source = self.source
         return source.split("\n", 1)[0] if source is not None else ""
 
     @property
+    def _first_line_truncated(self):
+        """True when line 1 was cut at the scan bound: a raw-backed context whose
+        first _SHEBANG_SCAN_BYTES hold no newline AND whose raw is longer. The
+        shebang match must then not trust the '$' end-anchor (see the regexes)."""
+        return (self._raw is not None
+                and len(self._raw) > _SHEBANG_SCAN_BYTES
+                and b"\n" not in self._raw[:_SHEBANG_SCAN_BYTES])
+
+    @property
     def is_shell(self):
         if self.path.endswith(SHELL_EXTS):
             return True
-        return bool(SHELL_SHEBANG_RE.match(self._first_line()))
+        regex = (SHELL_SHEBANG_RE_TRUNCATED if self._first_line_truncated
+                 else SHELL_SHEBANG_RE)
+        return bool(regex.match(self._first_line()))
 
     @property
     def is_python(self):
@@ -389,6 +399,14 @@ class FileContext:
         return self._binary
 
     @property
+    def is_oversized(self):
+        """True when the raw content exceeds the decode cap: too large to turn
+        into text, so the source-dependent rules cannot run on it. The engine
+        FAILS such a file loudly rather than silently skipping those rules."""
+        return (self._raw is not None
+                and len(self._raw) > _MAX_DECODE_BYTES)
+
+    @property
     def is_vendored(self):
         """True when .gitattributes marks the path linguist-vendored or
         linguist-generated -- third-party / generated code kept verbatim, exempt
@@ -398,9 +416,12 @@ class FileContext:
 
         is_binary is tested FIRST only to keep the cheap NUL-byte sniff AHEAD of
         any git check-attr, so a NUL blob never triggers an attribute read (an
-        unguarded --detect over a hostile FIFO .gitattributes must not hang). A
-        binary is not vendored-exempt by this: it is handled by the text tier,
-        which self-exempts a binary in each rule's applies()."""
+        unguarded --detect over a hostile FIFO .gitattributes must not hang).
+        A binary is NOT auto-exempt by this: it still faces the rules that apply
+        to a binary (libexec-shebang is MEANT to flag a NUL payload), and any
+        source rule for which it decodes. Marking a binary linguist-vendored does
+        not currently exempt it -- a known gap, since skipping the attr read on a
+        NUL blob is the DoS guard above."""
         if self.is_binary:
             return False
         if self._vendored is None:
