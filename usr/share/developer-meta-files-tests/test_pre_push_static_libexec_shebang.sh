@@ -273,10 +273,13 @@ printf '%s\n' '## style-ok: allow-libexec-no-shebang' 'cafe data' \
 wv_rc=0
 wv_output="$( "${GATE}" "${wvdir}/usr/libexec/foo/fixture.dat" 2>&1 )" || wv_rc=$?
 safe-rm --recursive --force -- "${wvdir}" || true
-## Liveness: the waiver is honored only if the gate RAN to a clean pass (rc 0).
-## rc 0 means no findings at all, so a vacuous pass on a crash (non-zero rc, e.g.
-## shfmt missing or a /bin/false subject) cannot read as 'waiver honored'.
+## Liveness: the waiver is honored only if the gate RAN to its terminal verdict
+## AND passed clean. Requiring the 'all static checks passed' line (not rc 0
+## alone) proves the gate FINISHED -- a crash before the verdict (shfmt missing,
+## a /bin/false subject) prints no verdict, so absence of 'libexec-shebang'
+## cannot read as 'waiver honored' vacuously.
 if [ "${wv_rc}" -eq 0 ] \
+   && grep --quiet --fixed-strings -- 'all static checks passed' <<< "${wv_output}" \
    && ! grep --quiet --fixed-strings -- 'libexec-shebang' <<< "${wv_output}"; then
    printf '%s\n' "PASS: a waiver on a '.gitattributes binary' usr/libexec file is honored"
    pass_count=$(( pass_count + 1 ))
