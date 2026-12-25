@@ -346,11 +346,16 @@ class FileContext:
     @property
     def _first_line_truncated(self):
         """True when line 1 was cut at the scan bound: a raw-backed context whose
-        first _SHEBANG_SCAN_BYTES hold no newline AND whose raw is longer. The
-        shebang match must then not trust the '$' end-anchor (see the regexes)."""
+        first line's CONTENT exceeds the scan window, so its end was not seen. The
+        shebang match must then not trust the '$' end-anchor (see the regexes).
+
+        Scan _SHEBANG_SCAN_BYTES+1: _first_line returns up to _SHEBANG_SCAN_BYTES
+        bytes of content, so a newline AT index _SHEBANG_SCAN_BYTES means line 1 is
+        exactly that long and COMPLETE (not truncated); content strictly longer has
+        its newline past the bound and is genuinely truncated."""
         return (self._raw is not None
                 and len(self._raw) > _SHEBANG_SCAN_BYTES
-                and b"\n" not in self._raw[:_SHEBANG_SCAN_BYTES])
+                and b"\n" not in self._raw[:_SHEBANG_SCAN_BYTES + 1])
 
     @property
     def is_shell(self):

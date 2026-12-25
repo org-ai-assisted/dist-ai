@@ -88,6 +88,17 @@ try:
     b2._binary = False
     b2._vendored = False
     b2_not_shell = b2.is_shell is False
+    ## (B3) a COMPLETE first line of EXACTLY _SHEBANG_SCAN_BYTES bytes (its newline
+    ## one past the scanned head) is NOT truncated: a '/sh' interpreter then matches
+    ## the full '$'-anchored regex and is_shell is True. Off-by-one pre-fix scanned
+    ## only [:_SHEBANG_SCAN_BYTES], missed that newline, read the line as truncated,
+    ## and the whitespace-requiring truncated regex dropped the real shell script.
+    b3line = b"#!/" + b"x" * (context._SHEBANG_SCAN_BYTES - 6) + b"/sh"
+    assert len(b3line) == context._SHEBANG_SCAN_BYTES
+    b3 = context.FileContext("tool_b3", raw=b3line + b"\necho $UNQUOTED\n")
+    b3._binary = False
+    b3._vendored = False
+    b3_is_shell = b3.is_shell is True
 
     ## (C) an undecodable (NUL-free, non-UTF-8) cron file must not crash detect.
     cron = context.FileContext("etc/cron.d/job", raw=b"* * * * * root echo \xff\n")
@@ -112,9 +123,27 @@ try:
     d_flagged = len(engine.detect(
         ctx_d, include_text=True, include_external=True)) > 0
 
+    ## (E) oversized_finding -- the refusal detect() and the --fix path SHARE --
+    ## fires for a plain over-cap file but EXEMPTS a binary / linguist-vendored one
+    ## (read without decoding). This is what keeps --fix / --fix --check from
+    ## reading an oversized file as clean while leaving genuine large data alone.
+    big_raw = b"x" * (context._MAX_DECODE_BYTES + 1)
+    e_plain = context.FileContext("big.txt", raw=big_raw)
+    e_plain._binary = False
+    e_plain._vendored = False
+    e_bin = context.FileContext("big.bin", raw=big_raw)
+    e_bin._binary = True
+    e_bin._vendored = False
+    e_vend = context.FileContext("big.gen", raw=big_raw)
+    e_vend._binary = False
+    e_vend._vendored = True
+    e_ok = (engine.oversized_finding(e_plain) is not None
+            and engine.oversized_finding(e_bin) is None
+            and engine.oversized_finding(e_vend) is None)
+
     print(a_capped and a_failed_loud and a_has_line and a_detect_ok
-          and b1_is_shell and b2_not_shell
+          and b1_is_shell and b2_not_shell and b3_is_shell
           and c_source_none and c_no_crash and c_flagged
-          and d_is_shell and d_flagged)
+          and d_is_shell and d_flagged and e_ok)
 finally:
     shutil.rmtree(work, ignore_errors=True)

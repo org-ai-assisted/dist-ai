@@ -134,7 +134,17 @@ def fix_main(argv, prog="dist-ai-style --fix"):
     if not contexts:
         return 0
     any_changed = False
+    oversized = False
     for ctx in contexts:
+        ## An oversized non-binary file cannot be decoded to fix (the decode cap),
+        ## so apply_fixes silently makes no change -- surface the SAME refusal
+        ## detect does, so --fix / --fix --check never read it as clean. Binary /
+        ## vendored stay exempt (oversized_finding returns None for them).
+        over = engine.oversized_finding(ctx)
+        if over is not None:
+            oversized = True
+            print("%s: %s: %s" % (prog, over.path, over.message), file=sys.stderr)
+            continue
         try:
             changes = engine.apply_fixes(ctx, check=args.check)
         except bash_ast.ShfmtMissing as exc:
@@ -144,6 +154,8 @@ def fix_main(argv, prog="dist-ai-style --fix"):
         if changes:
             any_changed = True
             _fix_summary(prog, ctx.path, changes, args.check)
+    if oversized:
+        return 1
     if args.check and any_changed:
         return 1
     return 0

@@ -33,6 +33,29 @@ def _run_rules(ctx, rules):
         yield from rule.detect(ctx)
 
 
+def oversized_finding(ctx):
+    """The 'oversized' FAIL for a file too large to decode, else None. A file past
+    the decode cap cannot run through the source rules (the cap avoids OOMing the
+    gate), so it is FAILED loudly rather than silently skipped -- a multi-MB-padded
+    text file must not bypass the shell/config checks. A genuinely large data file
+    is exempt by being marked binary / linguist-vendored (read without decoding).
+
+    Line 1: a whole-file finding, so the machine --detect formatter never sees a
+    None line. Shared by detect() and the --fix path (cli.fix_main) so the refusal
+    is IDENTICAL in both -- --fix --check must not read an oversized file as clean.
+
+    Scope: a NUL byte reads is_binary (data, exempt) -- a huge script/config with a
+    NUL embedded to look binary is a CRAFTED bypass, outside this gate's
+    AI-accident threat model, and is not chased."""
+    if ctx.is_oversized and not ctx.is_binary and not ctx.is_vendored:
+        return ctxmod.fail(
+            ctx, "oversized",
+            "file too large to style-gate (%d bytes > %d-byte cap); split it, or "
+            "mark it binary / linguist-vendored in .gitattributes"
+            % (len(ctx.data), ctxmod._MAX_DECODE_BYTES), 1)
+    return None
+
+
 def detect(ctx, include_text=False, include_external=False):
     """Findings for one FileContext. Shell rules run only on a parsed shell file;
     config rules self-select by path; text rules run when INCLUDE_TEXT. The shell
@@ -52,22 +75,11 @@ def detect(ctx, include_text=False, include_external=False):
     ## libexec checks, and only the TEXT rules self-exempt a binary via applies().)
     if ctx.is_vendored:
         return []
-    ## A non-binary file too large to decode cannot run through the source rules
-    ## (the decode is capped to avoid OOMing the gate). FAIL it loudly -- never
-    ## silently skip those rules, which would let a multi-MB-padded text file
-    ## bypass every shell/config security check. A genuinely large data file is
-    ## marked binary / linguist-vendored (read without decoding) to exempt it.
-    ## Line 1: a whole-file finding, as every file-level FAIL carries a line so
-    ## the machine --detect channel's 'path:line' formatter never sees None.
-    ## Scope: a file carrying a NUL byte reads is_binary (data, exempt) -- a huge
-    ## script/config with a NUL deliberately embedded to look binary is a CRAFTED
-    ## bypass, outside this gate's AI-accident threat model, and is not chased.
-    if ctx.is_oversized and not ctx.is_binary:
-        return [ctxmod.fail(
-            ctx, "oversized",
-            "file too large to style-gate (%d bytes > %d-byte cap); split it, or "
-            "mark it binary / linguist-vendored in .gitattributes"
-            % (len(ctx.data), ctxmod._MAX_DECODE_BYTES), 1)]
+    ## Too large to decode -> FAIL loudly (see oversized_finding), never a silent
+    ## skip of the source rules.
+    oversized = oversized_finding(ctx)
+    if oversized is not None:
+        return [oversized]
     findings = []
     ## Shell + config rules need DECODED source, so they run only when the file
     ## decodes (source is not None). source is SIZE-CAPPED (see the property): a
