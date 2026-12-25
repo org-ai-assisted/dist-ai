@@ -681,22 +681,52 @@ class TestTorCircuitSummaryJournalIgnore(SystemcheckTestBase):
             'listener ports.'))
 
 
-class TestActionNamesDoNotTripJournalCheck(SystemcheckTestBase):
-    """privleapd logs every action name it runs. A systemcheck action whose name
-    matches the journal search pattern needs an ignore entry, or running
-    systemcheck makes its own journal check fail."""
+class TestShippedJournalIgnoreList(SystemcheckTestBase):
+    """The shipped ignore lists, as bash parses them, drop benign lines only."""
 
-    def test_every_matching_action_name_is_ignored(self) -> None:
-        repo = os.path.normpath(os.path.join(self.dir, '..', '..', '..'))
-        names = re.findall(r'(?m)^\[action:([^]]+)\]$', read(os.path.join(
-            repo, 'usr', 'lib', 'privleap', 'conf.d', 'systemcheck.conf')))
+    def _conf(self, *parts: str) -> str:
+        return os.path.normpath(os.path.join(self.dir, '..', '..', '..', *parts))
+
+    def _reported(self, line: str) -> bool:
+        ## Same grep calls as log-checker.
+        script = (
+            f'source {shlex.quote(self._conf("etc", "systemcheck.d", "30_default.conf"))}\n'
+            'fixed=(); for i in "${journal_ignore_fixed_list[@]}"; do fixed+=( -e "$i" ); done\n'
+            'pats=(); for i in "${journal_ignore_patterns_list[@]}"; do pats+=( -e "$i" ); done\n'
+            f'printf "%s\\n" {shlex.quote(line)} '
+            '| grep --invert-match --fixed-strings --ignore-case "${fixed[@]}" '
+            '| grep --invert-match --extended-regexp --ignore-case "${pats[@]}"\n'
+        )
+        proc = subprocess.run(['bash', '-c', script], capture_output=True,
+                              text=True, timeout=30)
+        self.assertEqual(proc.stderr, '')
+        return bool(proc.stdout.strip())
+
+    def test_running_an_action_is_never_reported(self) -> None:
+        ## privleapd logs every action name it runs, so a name that matches the
+        ## journal search would make systemcheck fail its own journal check.
+        names = re.findall(r'(?m)^\[action:([^]]+)\]$', read(self._conf(
+            'usr', 'lib', 'privleap', 'conf.d', 'systemcheck.conf')))
         matching = [n for n in names if re.search('warn|fail|error', n)]
         self.assertTrue(matching, 'no action name matches; test is vacuous')
-        ignored = re.findall(
-            r'(?m)^journal_ignore_fixed_list\+=\( "([^"]+)" \)$',
-            read(os.path.join(repo, 'etc', 'systemcheck.d', '30_default.conf')))
         for name in matching:
-            self.assertTrue(any(i in name for i in ignored), name)
+            self.assertFalse(self._reported(
+                'Dec 25 04:41:20 localhost privleapd[1005]: handle_signal_message: '
+                f"INFO: Triggered action '{name}' for account 'user'"), name)
+
+    def test_broken_module_list_action_is_reported(self) -> None:
+        self.assertTrue(self._reported(
+            'Dec 25 04:20:00 localhost privleapd[1089]: handle_signal_message: '
+            "ERROR: Action 'log-checker-get-failed-load-modules-list' authorized "
+            "for account 'user', but trigger failed!"))
+
+    def test_unreachable_time_source_is_ignored(self) -> None:
+        ## sdwdate logs ascii(stderr), so the text is quoted.
+        for stderr in ('connect error: "Pool(host=\'x.onion\'): Failed to connect"',
+                       "connect error: Pool(host='x.onion'): Failed to connect"):
+            self.assertFalse(self._reported(
+                'Dec 25 04:52:25 localhost sdwdate[1408]: * stderr: '
+                + ascii(stderr)), stderr)
 
 
 class TestKernelModuleRejectedCount(SystemcheckTestBase):
