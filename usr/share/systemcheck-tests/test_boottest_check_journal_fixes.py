@@ -709,10 +709,21 @@ class TestShippedJournalIgnoreList(SystemcheckTestBase):
             'usr', 'lib', 'privleap', 'conf.d', 'systemcheck.conf')))
         matching = [n for n in names if re.search('warn|fail|error', n)]
         self.assertTrue(matching, 'no action name matches; test is vacuous')
+        ## Every INFO message in privleapd that names the action.
+        messages = (
+            "auth_signal_request: INFO: Action run request: Account 'user' is "
+            "authorized to run action '{}'",
+            "handle_signal_message: INFO: Triggered action '{}' for account 'user'",
+            "monitor_action_ipc: INFO: Action '{}' requested by account 'user' "
+            "completed",
+            "check_client_ipc_msg: INFO: Action '{}' prematurely terminated by "
+            "account 'user'",
+        )
         for name in matching:
-            self.assertFalse(self._reported(
-                'Dec 25 04:41:20 localhost privleapd[1005]: handle_signal_message: '
-                f"INFO: Triggered action '{name}' for account 'user'"), name)
+            for message in messages:
+                line = ('Dec 25 04:41:20 localhost privleapd[1005]: '
+                        + message.format(name))
+                self.assertFalse(self._reported(line), line)
 
     def test_broken_module_list_action_is_reported(self) -> None:
         self.assertTrue(self._reported(
@@ -737,11 +748,15 @@ class TestKernelModuleRejectedCount(SystemcheckTestBase):
     tirdad is unsigned, so every Secure Boot leg fails.
     """
 
-    def _count(self, lines: list) -> str:
+    def _count(self, lines: list) -> tuple:
+        """Return (exit code, stdout) of the query mode."""
         log_checker = os.path.join(self.dir, 'log-checker')
         with tempfile.TemporaryDirectory() as td:
             script = (
                 f'source {shlex.quote(log_checker)}\n'
+                'set -o errexit\n'
+                'set -o nounset\n'
+                'set -o pipefail\n'
                 'source_config() { true ; }\n'
                 'prep_temp_dir() { true ; }\n'
                 f'leaprun() {{ printf "%s\\n" {shlex.join(lines)} ; }}\n'
@@ -753,7 +768,8 @@ class TestKernelModuleRejectedCount(SystemcheckTestBase):
             )
             proc = subprocess.run(['bash', '-c', script], capture_output=True,
                                   text=True, timeout=30)
-            return proc.stdout.strip()
+            self.assertEqual(proc.stderr, '')
+            return proc.returncode, proc.stdout.strip()
 
     def test_counts_unsigned_and_unknown_key(self) -> None:
         prefix = 'Dec 25 04:22:59 localhost kernel: Loading of '
@@ -763,10 +779,12 @@ class TestKernelModuleRejectedCount(SystemcheckTestBase):
             prefix + 'unsigned module is rejected',
             "Dec 25 04:22:59 localhost systemd-modules-load[288]: Failed to "
             "insert module 'tirdad': Key was rejected by service",
-        ]), '3')
+        ]), (0, '3'))
 
     def test_no_rejection_counts_zero(self) -> None:
-        self.assertEqual(self._count(['Dec 25 04:22:59 localhost kernel: ok']), '0')
+        ## Exit 1 is the contract: the caller then refuses the tolerance.
+        self.assertEqual(
+            self._count(['Dec 25 04:22:59 localhost kernel: ok']), (1, '0'))
 
 
 class TestReadJournalBoundedPropagatesError(SystemcheckTestBase):
