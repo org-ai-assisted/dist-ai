@@ -187,4 +187,36 @@ out="$(RS_TEST_UID=1000 run_rtd "${uid}")" || rc=$?
 assert_contains 'non-root' "${out}" 'must be run as root'
 [ ! -s "${mount_log}" ] || fail "non-root must not invoke mount."
 
+## Regression: the per-UID completion marker must not suppress a SECOND UID, nor a
+## re-login recreation of the same UID. The marker is named after the calling
+## function (handle_runtime_dir_uid), identical for every UID, so against ONE shared
+## status dir the first invocation's marker would block the rest unless the handler
+## forces past it. Assert all three invocations remount against a shared status dir.
+## Canary: RED on the pre-fix marker collision (only the first invocation mounts).
+uid_b=1001
+mkdir --parents -- "${run_user_base}/${uid_b}"
+shared_rsrun="$(mktemp --directory -p "${test_dir}" rs-shared-status.XXXXXX)"
+run_rtd_shared() {
+  ## Like run_rtd but with a FIXED (shared, persistent) status dir, to exercise the
+  ## marker across invocations. Default level 3, mounted, root.
+  PATH="${stub_dir}:${PATH}" HELPER_SCRIPTS_PATH=/nonexistent \
+    remount_secure_cmdline_file="${tmp_cmdline}" \
+    remount_secure_runtime_dir="${shared_rsrun}" \
+    remount_secure_user_runtime_dir_base="${run_user_base}" \
+    bash -- "${rs_bin}" --runtime-dir-uid "${1}" 2>&1
+}
+printf '%s' '' > "${mount_log}"
+run_rtd_shared "${uid}" >/dev/null     ## first UID: creates the shared marker
+run_rtd_shared "${uid_b}" >/dev/null   ## second UID: must not be suppressed
+run_rtd_shared "${uid}" >/dev/null     ## same UID again (re-login): must not be suppressed
+log="$(cat -- "${mount_log}")"
+assert_contains 'shared marker: first UID hardened' "${log}" "${run_user_base}/${uid}"
+assert_contains 'shared marker: second UID hardened' "${log}" "${run_user_base}/${uid_b}"
+mounts_uid="$(grep -c -F -- "${run_user_base}/${uid}" "${mount_log}" || true)"
+mounts_uid_b="$(grep -c -F -- "${run_user_base}/${uid_b}" "${mount_log}" || true)"
+[ "${mounts_uid}" -eq 2 ] \
+  || fail "UID ${uid} should remount on both invocations (got ${mounts_uid}); the shared per-UID marker suppressed the re-login."
+[ "${mounts_uid_b}" -eq 1 ] \
+  || fail "second UID ${uid_b} should remount (got ${mounts_uid_b}); the shared per-UID marker suppressed it."
+
 printf '%s\n' "PASS: remount-secure --runtime-dir-uid /run/user hardening"
