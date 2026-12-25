@@ -278,6 +278,30 @@ class RemountSecureCheckAuditTest(unittest.TestCase):
 
         self.assertIn("DEVIATION:", self._check_boot_efi(prepare))
 
+    def test_folder_behind_inaccessible_symlink_is_a_deviation(self) -> None:
+        if os.geteuid() == 0:
+            ## style-ok: allow-skip: root can look into every folder
+            self.skipTest("root bypasses folder permissions")
+        with tempfile.TemporaryDirectory() as root:
+            os.makedirs(root + "/hidden/base/efi")
+            os.symlink(root + "/hidden/base", root + "/boot")
+            os.chmod(root + "/hidden", 0)
+            try:
+                result = self._run_check(
+                    [COMPLIANT], absent=("/boot/efi",), newroot=root)
+            finally:
+                os.chmod(root + "/hidden", 0o700)
+        self.assertIn("DEVIATION: '%s/boot/efi'" % root, result.stdout)
+
+    def test_mount_table_without_content_fails_closed(self) -> None:
+        ## /tmp exists on every system, so it must be reported.
+        with tempfile.TemporaryDirectory() as folder:
+            for mounts_file in ("/dev/null", folder):
+                with self.subTest(mounts_file=mounts_file):
+                    result = self._run_with_mounts_file(mounts_file)
+                    self.assertEqual(result.returncode, 1, result.stdout)
+                    self.assertIn("DEVIATION: '/tmp'", result.stdout)
+
     def test_unreadable_mount_table_fails_closed(self) -> None:
         ## Nonexistent rather than mode 000: root passes any mode check.
         missing = "/nonexistent-mount-table"
