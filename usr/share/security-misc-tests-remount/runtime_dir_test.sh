@@ -31,6 +31,14 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
+## Hermeticity: the subject reads 'option_force' via bash dynamic scope and prefixes
+## audited paths with NEWROOT. An inherited value from the caller's environment (e.g.
+## a CI runner that exports either) would leak into every subject invocation below --
+## option_force=true forces past the completion marker, which would FALSE-PASS the
+## marker-collision canary against pre-fix code, and NEWROOT would shift the audited
+## paths. Clear both once here so every invocation drives the subject's own defaults.
+unset option_force NEWROOT
+
 rs_bin="${REMOUNT_SECURE_BIN:-${SECURITY_MISC_REPO:-}/usr/bin/remount-secure#security-misc-shared}"
 
 if [ ! -f "${rs_bin}" ]; then
@@ -212,8 +220,12 @@ run_rtd_shared "${uid}" >/dev/null     ## same UID again (re-login): must not be
 log="$(cat -- "${mount_log}")"
 assert_contains 'shared marker: first UID hardened' "${log}" "${run_user_base}/${uid}"
 assert_contains 'shared marker: second UID hardened' "${log}" "${run_user_base}/${uid_b}"
-mounts_uid="$(grep -c -F -- "${run_user_base}/${uid}" "${mount_log}" || true)"
-mounts_uid_b="$(grep -c -F -- "${run_user_base}/${uid_b}" "${mount_log}" || true)"
+## Count by the newline-free relative tail ('run-user/<uid>'), not the full
+## "${run_user_base}/..." path: run_user_base lives under mktemp's TMPDIR, and a
+## newline in TMPDIR would make 'grep -F' treat the pattern as several OR'd fixed
+## strings and miscount. The tail still distinguishes 1000 from 1001.
+mounts_uid="$(grep -c -F -- "run-user/${uid}" "${mount_log}" || true)"
+mounts_uid_b="$(grep -c -F -- "run-user/${uid_b}" "${mount_log}" || true)"
 [ "${mounts_uid}" -eq 2 ] \
   || fail "UID ${uid} should remount on both invocations (got ${mounts_uid}); the shared per-UID marker suppressed the re-login."
 [ "${mounts_uid_b}" -eq 1 ] \
