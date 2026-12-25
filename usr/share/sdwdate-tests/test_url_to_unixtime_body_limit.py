@@ -26,6 +26,7 @@ the single source the suite uses to import url_to_unixtime.
 """
 
 import unittest
+from typing import Any
 
 import fuzz_sdwdate
 
@@ -42,7 +43,7 @@ class _FakeRequests:
     """Captures the kwargs of the single requests.get the entrypoint makes."""
 
     def __init__(self) -> None:
-        self.calls = []
+        self.calls: list[tuple[str, dict[str, Any]]] = []
 
     def get(self, url, **kwargs):
         self.calls.append((url, kwargs))
@@ -50,6 +51,10 @@ class _FakeRequests:
 
 
 class _U2UBase(unittest.TestCase):
+    ## Set dynamically in setUpClass (loaded url_to_unixtime module); declare so
+    ## mypy sees the attribute. Any: a runtime-loaded module has no static type here.
+    u2u: Any = None
+
     @classmethod
     def setUpClass(cls) -> None:
         try:
