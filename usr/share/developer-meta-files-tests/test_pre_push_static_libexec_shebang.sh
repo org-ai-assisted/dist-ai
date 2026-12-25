@@ -259,6 +259,30 @@ case "${gd_output}" in
       ;;
 esac
 
+## (j) Regression: a NUL-free '.gitattributes binary' usr/libexec file that
+## carries the recommended waiver IS spared. is_binary (from the attribute) must
+## NOT suppress the '## style-ok:' read -- the file is valid UTF-8 and the rule's
+## own diagnostic tells the user to add exactly this waiver. Canary: pre-fix the
+## waiver scan short-circuited on is_binary and the rule fired despite the waiver.
+wvdir="$(mktemp --directory)"
+mkdir --parents -- "${wvdir}/usr/libexec/foo"
+git -C "${wvdir}" -c init.defaultBranch=master -c core.hooksPath=/dev/null init --quiet
+printf '%s\n' 'usr/libexec/foo/fixture.dat binary' > "${wvdir}/.gitattributes"
+printf '%s\n' '## style-ok: allow-libexec-no-shebang' 'cafe data' \
+   > "${wvdir}/usr/libexec/foo/fixture.dat"
+wv_output="$( "${GATE}" "${wvdir}/usr/libexec/foo/fixture.dat" 2>&1 )" || true
+safe-rm --recursive --force -- "${wvdir}" || true
+case "${wv_output}" in
+   *libexec-shebang*)
+      printf '%s\n' "FAIL: a waiver on a '.gitattributes binary' usr/libexec file was ignored" >&2
+      fail_count=$(( fail_count + 1 ))
+      ;;
+   *)
+      printf '%s\n' "PASS: a waiver on a '.gitattributes binary' usr/libexec file is honored"
+      pass_count=$(( pass_count + 1 ))
+      ;;
+esac
+
 printf '%s\n' "" "${pass_count} pass, ${fail_count} fail, 0 skip"
 if [ "${fail_count}" -ne 0 ]; then
    printf '%s\n' "FAILED"

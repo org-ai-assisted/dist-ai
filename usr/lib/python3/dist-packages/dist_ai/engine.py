@@ -53,17 +53,17 @@ def detect(ctx, include_text=False, include_external=False):
     if ctx.is_vendored:
         return []
     findings = []
-    ## Each group gates its own (possibly expensive) source decode on CHEAP
-    ## classification, so a large non-shell / non-config blob is skipped WITHOUT
-    ## the whole-file decode that spikes RAM ~2-3x filesize and OOMs the gate:
-    ##   * SHELL: is_shell (line-1 shebang / extension, no decode) then tree.
-    ##   * CONFIG: systemd/apt/cron/workflow detectors sniff CONTENT, so they read
-    ##     source -- but a binary blob is never one of these (data, not text), so
-    ##     gate on `not is_binary` (cheap NUL sniff) to keep the decode off a blob.
-    ##   * TEXT / EXTERNAL self-gate in applies() (raw bytes / is_text / is_shell).
-    if ctx.is_shell and ctx.tree is not None:
-        findings.extend(_run_rules(ctx, ruleset.SHELL_RULES))
-    if not ctx.is_binary:
+    ## Shell + config rules need DECODED source, so they run only when the file
+    ## decodes (source is not None). source is SIZE-CAPPED (see the property): a
+    ## huge file reads as undecodable here and is skipped rather than decoded --
+    ## no whole-file str, no OOM -- while the text rules still scan its raw bytes
+    ## (R-001) and the external tools read it from disk. NOT short-circuited on
+    ## is_binary: a NUL byte makes neither a shebang script non-executable (bash
+    ## sniffs only the first 80 bytes) nor an apt.conf non-parsed, so both must
+    ## still face the rules; only the TEXT rules self-exempt a binary via applies().
+    if ctx.source is not None:
+        if ctx.is_shell and ctx.tree is not None:
+            findings.extend(_run_rules(ctx, ruleset.SHELL_RULES))
         findings.extend(_run_rules(ctx, ruleset.CONFIG_RULES))
     if include_text:
         findings.extend(_run_rules(ctx, ruleset.TEXT_RULES))

@@ -38,6 +38,12 @@ _SOURCE_UNSET = object()
 ## byte 0 of a short first line (the kernel itself honors only ~BINPRM_BUF_SIZE),
 ## so a tiny prefix classifies without materializing a huge newline-free blob.
 _SHEBANG_SCAN_BYTES = 256
+## A file larger than this is never decoded to text: `source` reads None, so the
+## source-dependent rules (shell / config) and the waiver scan skip it rather
+## than build a whole-file str (peak ~2-5x filesize) and OOM the gate on a huge
+## blob. No hand-authored shell / config / source file approaches this; anything
+## bigger is data, and the raw-byte text rules (R-001) still scan it from `data`.
+_MAX_DECODE_BYTES = 10 * 1024 * 1024
 
 ## is_text scope for the trailing-whitespace rule: the extension set, with a
 ## file(1) --mime fallback for extensionless files.
@@ -283,6 +289,11 @@ class FileContext:
             ## still False, so it is retryable rather than permanently cached None.
             if self._raw is None:
                 self._source = None
+            elif len(self._raw) > _MAX_DECODE_BYTES:
+                ## Too large to decode: treat as having no text. The shell/config
+                ## rules and the waiver scan then skip it (source is None) WITHOUT
+                ## allocating a whole-file str, so a huge blob cannot OOM the gate.
+                self._source = None
             else:
                 try:
                     self._source = self._raw.decode("utf-8")
@@ -321,7 +332,14 @@ class FileContext:
             head = self._raw[:_SHEBANG_SCAN_BYTES]
             nl = head.find(b"\n")
             if nl != -1:
-                head = head[:nl]
+                return head[:nl].decode("utf-8", "replace")
+            if len(self._raw) > _SHEBANG_SCAN_BYTES:
+                ## Line 1 runs past the scan window with no newline in sight. A
+                ## real shebang line is short, so this is not one -- return empty
+                ## rather than the truncated prefix, whose artificial end would let
+                ## SHELL_SHEBANG_RE's '(\\s|$)' falsely match an interpreter word
+                ## (python3, shellcheck, dashboard) that happens to land at byte N.
+                return ""
             return head.decode("utf-8", "replace")
         source = self.source
         return source.split("\n", 1)[0] if source is not None else ""
@@ -374,16 +392,15 @@ class FileContext:
     def is_vendored(self):
         """True when .gitattributes marks the path linguist-vendored or
         linguist-generated -- third-party / generated code kept verbatim, exempt
-        from the STYLE + format rules exactly as `binary` is (the engine
-        short-circuits on it), while the secret / size / structural checks still
-        run. Glob-able, so one line exempts a whole tree and future files under
-        it. Cached.
+        from the STYLE + format rules (the engine returns [] on it), while the
+        secret / size / structural checks still run. Glob-able, so one line
+        exempts a whole tree and future files under it. Cached.
 
-        is_binary is tested FIRST: a binary file is already exempt from the text
-        tier and the engine rules decline it, so it is never treated as vendored
-        -- and this keeps the NUL-byte binary short-circuit AHEAD of any git
-        check-attr, so a NUL blob never triggers an attribute read (an unguarded
-        --detect over a hostile FIFO .gitattributes must not hang)."""
+        is_binary is tested FIRST only to keep the cheap NUL-byte sniff AHEAD of
+        any git check-attr, so a NUL blob never triggers an attribute read (an
+        unguarded --detect over a hostile FIFO .gitattributes must not hang). A
+        binary is not vendored-exempt by this: it is handled by the text tier,
+        which self-exempts a binary in each rule's applies()."""
         if self.is_binary:
             return False
         if self._vendored is None:
@@ -521,13 +538,13 @@ class FileContext:
         trailing '\\r' in the boundary matches a waiver on a CRLF line -- '$'
         alone sits before '\\n', after the '\\r', so a CRLF waiver with no space
         after the tag would otherwise be missed (fail-closed to a spurious hit)."""
-        ## is_binary first (cheap NUL sniff, no decode): a binary blob carries no
-        ## source-comment waiver -- an undecodable one already returns False here,
-        ## and the one rule that runs on a binary (libexec-shebang) MUST flag a
-        ## NUL payload, not let it be waived. Short-circuiting also keeps the
-        ## --check text-rule pass (every rule's applies() reads a waiver) from
-        ## decoding a large binary and OOMing.
-        if self.is_binary or not self.source:
+        ## No source (undecodable, or too large to decode -- see the cap in the
+        ## source property) means no readable waiver, so the rule stands. A binary
+        ## is NOT short-circuited: a NUL-free '.gitattributes binary' file is valid
+        ## UTF-8 and may legitimately carry the exact '## style-ok:' the failure
+        ## diagnostic recommends, and the size cap -- not an is_binary skip -- is
+        ## what keeps a huge blob from being decoded here.
+        if not self.source:
             return False
         pattern = re.compile(
             r'^[ \t]*##[ \t]*style-ok:[ \t]*' + re.escape(tag)
@@ -537,8 +554,8 @@ class FileContext:
     def has_config_waiver(self, tag, slashes=False):
         """True for a '# style-ok: <tag>' waiver in CONFIG comment syntax: one or
         two '#' (systemd/cron/YAML), or '//' when SLASHES (apt)."""
-        ## is_binary first: see has_waiver -- no decode, no waiver on a binary.
-        if self.is_binary or not self.source:
+        ## No source -> no waiver; a binary is not short-circuited (see has_waiver).
+        if not self.source:
             return False
         prefix = r'(?:#{1,2}|//)' if slashes else r'#{1,2}'
         pattern = re.compile(
