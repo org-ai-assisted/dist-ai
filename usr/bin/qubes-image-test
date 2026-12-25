@@ -281,6 +281,20 @@ qit_cleanup() {
    return 0
 }
 
+## Re-exec in an own mount namespace, so host processes started during the ingest (a D-Bus activated
+## service, a bwrap sandbox) do not copy the template mount into theirs. Where / is not shared, the
+## teardown umount does not reach such a copy: it succeeds, but the loop device stays busy with no
+## visible holder. 'slave' still lets host umounts reach this namespace.
+qit_enter_own_mount_namespace() {
+   if [ "${QIT_OWN_MOUNT_NAMESPACE:-}" = 1 ]; then
+      unset QIT_OWN_MOUNT_NAMESPACE
+      return 0
+   fi
+   ## style-ok: R-103 -- intentional re-exec into a mount namespace.
+   QIT_OWN_MOUNT_NAMESPACE=1 exec "${UNSHARE:-unshare}" --mount --propagation slave -- \
+      "${BASH_SOURCE[0]}" "$@"
+}
+
 ## INGEST: drive the qubes-template-ingest.bsh building blocks as root to produce a standalone
 ## qcow2 at OUT owned by TEST_USER. Sets the module teardown state so an abort unwinds; clears it
 ## after a clean unmount so the EXIT trap does not double-teardown. Prints nothing.
@@ -590,6 +604,7 @@ qit_need_val() {
 }
 
 main() {
+   local original_args=("$@")
    local rpm="" rpm_dir="${QUBES_TEMPLATE_RPM_DIR:-}" flavor="" test_user="" firmware="bios" timeout="600"
    local mirror="/srv/debian-mirror" suite="trixie"
    local work_root="${QUBES_IMAGE_TEST_DIR:-/var/lib/image-tests/qubes}"
@@ -703,6 +718,7 @@ main() {
       local_repos[lr_i]="${lr_abs}"
    done
    [ "$(id -u)" -eq 0 ] || die "${SETUP_RC}" "${me} must run as root (loop + chroot + results plane)"
+   qit_enter_own_mount_namespace "${original_args[@]}"
 
    trap qit_cleanup EXIT
 

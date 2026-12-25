@@ -66,6 +66,20 @@ assert "validate_segment: rejects a backslash (exit 2)" test "${vs_bs}" -eq 2
 ## --- qit_boot_marker: a lowercase login ERE ---
 assert "boot_marker: the login milestone ERE" test "$(qit_boot_marker)" = 'login:|log ?in:'
 
+## --- qit_enter_own_mount_namespace: re-exec under unshare once, args kept ---
+## A host process started mid-ingest otherwise copies the template mount and pins the loop device.
+ns_stub="${work}/unshare"
+cat > "${ns_stub}" <<'EOF'
+#!/bin/bash
+printf '%s\n' "marker=${QIT_OWN_MOUNT_NAMESPACE:-}" "$@"
+EOF
+chmod +x -- "${ns_stub}"
+ns_out="$( unset QIT_OWN_MOUNT_NAMESPACE; UNSHARE="${ns_stub}" qit_enter_own_mount_namespace --rpm 'a b'; printf '%s\n' NOT-REEXECED )"
+assert "own_mount_namespace: re-execs the tool under unshare with its arguments" \
+   test "${ns_out}" = "$(printf '%s\n' 'marker=1' --mount --propagation slave -- "${tool}" --rpm 'a b')"
+ns_out="$( QIT_OWN_MOUNT_NAMESPACE=1; UNSHARE="${ns_stub}" qit_enter_own_mount_namespace --rpm x; printf '%s\n' "in-place ${QIT_OWN_MOUNT_NAMESPACE:-unset}" )"
+assert "own_mount_namespace: does not re-exec twice" test "${ns_out}" = 'in-place unset'
+
 ## --- qit_graceful_poweroff: ACPI shutdown + poll domstate until shut off (not a hard destroy) ---
 ## REGRESSION: a hard destroy loses journald's unflushed tail, so the verifier saw a login prompt
 ## yet an empty journal; a clean poweroff flushes the full boot before the offline read.
