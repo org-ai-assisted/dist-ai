@@ -6,20 +6,24 @@
 ## AI-Assisted
 
 """
-Regression: url_to_unixtime must never auto-download a remote server's HTTP
-response body.
+Regression: url_to_unixtime must never buffer a remote server's HTTP response body.
 
 url_to_unixtime needs only the Date response header. A hostile time source can
-answer with an arbitrarily large body; auto-downloading it exhausts memory. The
-request is issued with stream=True so requests does not pull the body -- only the
-already-parsed headers are retained (url_to_unixtime reads data.headers['Date']
-and never the body).
+answer with an arbitrarily large (or compressed) body; buffering it exhausts
+memory. stream=True defers the TERMINAL body and allow_redirects=False stops a
+redirect being FOLLOWED, but requests STILL buffers a 3xx response's own body (it
+drains the socket to release the connection) -- verified: a 302 + 150 MB body is
+fully buffered under stream=True + allow_redirects=False alone. The actual guard
+is a response hook (close_response_body) that closes every response before that
+read, so no body is buffered. url_to_unixtime reads data.headers['Date'], never
+the body.
 
 The test drives the REAL request entrypoint (request_data_from_remote_server)
-with the network boundary replaced by a recorder, and asserts the kwargs it
-actually hands requests.get: streaming on. That binds the guarantee to the live
-call, so a request that silently reverted to stream=False fails -- unlike a
-source-text match, which a comment could satisfy.
+with the network boundary replaced by a recorder; it asserts the kwargs handed to
+requests.get -- the response close hook (the primary guard), plus stream=True and
+allow_redirects=False (defense in depth) -- and drives the recorded hook against a
+response whose body read raises, proving the hook closes it unread. That binds the
+guarantee to the live call, not a source-text match a comment could satisfy.
 
 Subject resolved via fuzz_sdwdate (SDWDATE_REPO -> checkout, else installed),
 the single source the suite uses to import url_to_unixtime.
@@ -32,11 +36,17 @@ import fuzz_sdwdate
 
 
 class _RecordingResponse:
-    """Minimal stand-in: explodes if the response body is read."""
+    """Minimal stand-in: explodes if the body is read; records close()."""
+
+    def __init__(self) -> None:
+        self.closed = False
 
     @property
     def content(self):  # pragma: no cover - must never be reached
         raise AssertionError("response body was read instead of streamed")
+
+    def close(self) -> None:
+        self.closed = True
 
 
 class _FakeRequests:
@@ -70,7 +80,7 @@ class _U2UBase(unittest.TestCase):
 
 
 class UrlToUnixtimeRequestStreamsTest(_U2UBase):
-    def test_entrypoint_streams_the_response(self) -> None:
+    def test_entrypoint_streams_and_disables_redirects(self) -> None:
         self.assertTrue(
             hasattr(self.u2u, "request_data_from_remote_server"),
             "url_to_unixtime must expose request_data_from_remote_server")
@@ -90,7 +100,20 @@ class UrlToUnixtimeRequestStreamsTest(_U2UBase):
         _url, kwargs = fake.calls[0]
         self.assertIs(
             kwargs.get("stream"), True,
-            "request must set stream=True so the body is not auto-downloaded")
+            "request must set stream=True (defense in depth)")
+        self.assertIs(
+            kwargs.get("allow_redirects"), False,
+            "request must set allow_redirects=False (defense in depth)")
+        hook = kwargs.get("hooks", {}).get("response")
+        self.assertTrue(
+            callable(hook),
+            "request must install a 'response' hook -- the actual body-OOM guard; "
+            "stream=True + allow_redirects=False still buffer a 3xx response body")
+        probe = _RecordingResponse()
+        hook(probe)
+        self.assertTrue(
+            probe.closed,
+            "the response hook must close the response so its body is never read")
 
 
 if __name__ == "__main__":
