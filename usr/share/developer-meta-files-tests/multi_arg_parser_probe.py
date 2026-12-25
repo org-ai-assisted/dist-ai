@@ -35,6 +35,7 @@ if os.path.isdir(_LIB) and _LIB not in sys.path:
 
 from dist_ai import bash_ast  # noqa: E402
 from dist_ai import context  # noqa: E402
+from dist_ai import engine  # noqa: E402
 from dist_ai.rules import shell  # noqa: E402
 
 
@@ -359,6 +360,7 @@ done
 
 def _run_sweep(paths):
     offenders = 0
+    ungateable = 0
     scanned = 0
     for path in bash_ast.walk_files(paths):
         ## Read through FileContext.from_disk -- the gate's own reader -- so the
@@ -383,10 +385,24 @@ def _run_sweep(paths):
             continue
         source = ctx.source
         if source is None:
-            ## A shell file (extension or shebang) whose bytes are not valid UTF-8:
-            ## the structural parse cannot run (the gate's non-ASCII byte floor
-            ## owns it), so report it rather than drop it silently.
-            print("SKIP (not valid UTF-8): %s" % path)
+            ## source is None for TWO distinct reasons -- never conflate them: a
+            ## conflation mislabels an OVERSIZED file 'not valid UTF-8' AND, worse,
+            ## silently PASSES it (a multi-MB-padded shell file slips R-230).
+            over = engine.oversized_finding(ctx)
+            if over is not None:
+                ## Too large to decode: the structural parse cannot run, so the
+                ## gate FAILs it loudly. Mirror that here via the gate's OWN helper
+                ## (never a copied predicate, so probe and gate cannot drift).
+                print("%s:%d: %s" % (path, over.line, over.message))
+                ungateable += 1
+            elif ctx.is_oversized:
+                ## Oversized but binary / linguist-vendored: data, exempt in the
+                ## gate too (oversized_finding returns None) -- skip, do not fail.
+                print("SKIP (oversized, binary/vendored): %s" % path)
+            else:
+                ## Not valid UTF-8: the structural parse cannot run (the gate's
+                ## non-ASCII byte floor owns it), so report rather than drop.
+                print("SKIP (not valid UTF-8): %s" % path)
             continue
         scanned += 1
         try:
@@ -401,9 +417,11 @@ def _run_sweep(paths):
                 path, line))
             offenders += 1
     print("")
-    print("scanned %d shell file(s), %d extra-parser finding(s)" % (
-        scanned, offenders))
-    return offenders
+    print("scanned %d shell file(s), %d extra-parser finding(s), "
+          "%d ungateable (oversized)" % (scanned, offenders, ungateable))
+    ## Nonzero on EITHER a real R-230 hit or an oversized shell file the gate
+    ## FAILs: the sweep must not certify as clean a file it could not analyze.
+    return offenders + ungateable
 
 
 def main(argv):

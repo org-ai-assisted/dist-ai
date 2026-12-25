@@ -352,7 +352,15 @@ class FileContext:
         Scan _SHEBANG_SCAN_BYTES+1: _first_line returns up to _SHEBANG_SCAN_BYTES
         bytes of content, so a newline AT index _SHEBANG_SCAN_BYTES means line 1 is
         exactly that long and COMPLETE (not truncated); content strictly longer has
-        its newline past the bound and is genuinely truncated."""
+        its newline past the bound and is genuinely truncated.
+
+        A shebang line sitting EXACTLY on the bound (a ~256-byte interpreter path
+        terminated by CRLF or a trailing space right at the boundary) can still be
+        judged truncated and fall back to extension-only classification. That is a
+        crafted, pathological line -- outside this gate's AI-accident threat model
+        (Layer 1) -- so the boundary imprecision is ACCEPTED, not chased edge by
+        edge (decoding the whole source to settle it would reintroduce the OOM this
+        lazy scan exists to prevent)."""
         return (self._raw is not None
                 and len(self._raw) > _SHEBANG_SCAN_BYTES
                 and b"\n" not in self._raw[:_SHEBANG_SCAN_BYTES + 1])

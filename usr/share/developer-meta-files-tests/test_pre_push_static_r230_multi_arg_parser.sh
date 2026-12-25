@@ -288,6 +288,40 @@ else
    fail=1
 fi
 
+## --- (1e) an OVERSIZED valid-UTF-8 shell file FAILs, it is not silently passed -
+## context.source returns None for TWO reasons -- invalid UTF-8 OR over the decode
+## cap -- so an oversized but valid-UTF-8 shell file must NOT be mislabeled 'not
+## valid UTF-8' and silently passed (exit 0): that is a fail-open, a multi-MB file
+## slipping R-230. The sweep must mirror the gate (engine.oversized_finding) and
+## FAIL it loudly. Padded past the 10 MiB cap with ASCII 'x' (valid UTF-8, no NUL,
+## so NOT read as binary). FAILS pre-fix (prints 'SKIP (not valid UTF-8)', exit 0).
+## Body via a QUOTED heredoc (shfmt reads it as DATA -- see this file's header --
+## so the for+while pair never trips R-230 on THIS tracked file).
+oversized="${test_dir}/oversized.sh"
+cat <<'SUBJECT' > "${oversized}"
+#!/bin/bash
+for arg in "$@"; do case "${arg}" in --a) a=1 ;; esac; done
+while [ "$#" -gt 0 ]; do case "$1" in --b) shift ;; *) break ;; esac; done
+SUBJECT
+{
+   printf '%s' '# '
+   head -c 11000000 /dev/zero | tr '\0' 'x'
+   printf '%s\n' ""
+} >> "${oversized}"
+oversized_rc=0
+oversized_out="$("${PROBE}" "${oversized}" 2>&1)" || oversized_rc="$?"
+if grep --fixed-strings -- "SKIP (not valid UTF-8)" <<< "${oversized_out}" >/dev/null; then
+   printf '%s\n' "FAIL: sweep mislabels an oversized shell file 'not valid UTF-8' (fail-open)"
+   fail=1
+elif grep --fixed-strings -- "oversized.sh:1: file too large" <<< "${oversized_out}" >/dev/null \
+      && [ "${oversized_rc}" -ne 0 ]; then
+   printf '%s\n' "PASS: sweep FAILs an oversized valid-UTF-8 shell file (mirrors the gate)"
+else
+   printf '%s\n' "FAIL: sweep did not fail-closed on an oversized shell file (rc=${oversized_rc})"
+   printf '%s\n' "${oversized_out}" | tail -3
+   fail=1
+fi
+
 ## --- (1d) an unreadable regular shell file is REPORTED, not dropped ---
 ## from_disk folds EACCES into the same None as a symlink/FIFO; the sweep must
 ## still flag an unreadable REGULAR .sh (a real problem) rather than drop it
