@@ -33,42 +33,45 @@
 ## True/False.
 import os
 import shutil
-import subprocess
 import tempfile
 
 from dist_ai import cli, context, engine, model
 
 work = tempfile.mkdtemp(prefix="lazy-source-probe.")
 try:
-    ## A git toplevel so from_disk's .gitattributes lookup (is_binary) runs
-    ## against a real repo rather than probing the host filesystem.
-    subprocess.run(
-        ["git", "-c", "init.defaultBranch=main", "init", "--quiet", work],
-        check=True)
-
-    ## (A) over-cap non-binary blob: not decoded, but FAILED loudly with the
-    ## 'oversized' finding specifically (include_external=False, so a shellcheck
-    ## finding cannot mask a missing oversized check), and the finding carries a
-    ## line so the machine --detect channel does not crash formatting it.
-    big = os.path.join(work, "big.sh")
+    ## (A) over-cap non-binary blob: not decoded (source None, no OOM), but
+    ## FAILED loudly with the 'oversized' finding specifically (include_external
+    ## =False, so a shellcheck finding cannot mask a missing oversized check), and
+    ## the finding carries a line so the machine --detect channel does not crash
+    ## formatting it. A SYNTHETIC context (raw set, binary cleared) -- no from_disk
+    ## and no git repo, so no GIT_DIR / GIT_TEMPLATE_DIR seeding .git/info/attributes
+    ## can flip is_binary True and silently void the oversized check.
     prefix = b"#!/bin/bash\necho $UNQUOTED\n"
-    with open(big, "wb") as handle:
-        handle.write(prefix + b"#" * (context._MAX_DECODE_BYTES + 1 - len(prefix)))
-    ctx_a = context.FileContext.from_disk(big)
+    ctx_a = context.FileContext(
+        "big.sh",
+        raw=prefix + b"#" * (context._MAX_DECODE_BYTES + 1 - len(prefix)))
+    ctx_a._binary = False
+    ctx_a._vendored = False
     a_capped = ctx_a.source is None
     a_findings = engine.detect(ctx_a, include_text=True, include_external=False)
     ## FAIL severity, not merely present: a NOTE fail-open (exit 0) must not pass.
     a_failed_loud = any(f.rule == "oversized" and f.severity == model.FAIL
                         for f in a_findings)
     a_has_line = all(f.line is not None for f in a_findings)
-    ## The machine --detect channel formats a FAIL as 'path:%d'; a None line (the
-    ## regression) raises TypeError there. Drive the REAL cli._emit_findings over
-    ## the oversized finding: it must format without raising AND emit the FAIL
-    ## record. Hermetic -- no subprocess / git env / wire-text grep to fool.
-    emit_out = []
-    cli._emit_findings(a_findings, emit_out)
-    a_detect_ok = any(model.FAIL in rec and "too large to style-gate" in rec
-                      for rec in emit_out)
+    ## Drive the REAL cli._emit_findings over the oversized finding (the machine
+    ## --detect channel) and assert three things the deleted shell test covered:
+    ## it does NOT raise (a None line once crashed 'path:%d'); its return any_fail
+    ## -- which detect_main turns into the nonzero --detect exit -- is truthy (so a
+    ## FAIL emitted yet returning False, a fail-open at exit 0, is caught); and a
+    ## FAIL record carries the message in its MESSAGE field, matched on the cli.US
+    ## split so a 'too large' path or a NOTE record cannot false-pass it.
+    emit_out: list[str] = []
+    a_any_fail = cli._emit_findings(a_findings, emit_out)
+    a_records = [rec.split(cli.US) for rec in emit_out]
+    a_detect_ok = bool(a_any_fail) and any(
+        len(rec) >= 2 and rec[0] == model.FAIL
+        and "too large to style-gate" in rec[1]
+        for rec in a_records)
 
     ## (B1) a real shell script with a >256-byte first line is still is_shell.
     b1 = context.FileContext(
