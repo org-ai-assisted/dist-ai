@@ -38,12 +38,12 @@ AppArmor grammar the parser already implements:
 - multiple comma-separated rules on ONE line (brace-/class-aware comma splitting
   would reinvent the tokenizer);
 - full priority resolution: our allow is priority 0, so a non-negative-priority
-  deny is flagged and a negative one is not, but a priority on an INNER rule of a
-  deny block (which the parser can renormalize) is not modelled;
-- a QUALIFIED deny block ('deny owner|other { ... }'), an INNER block rule
-  carrying its own modifier ('audit'/'quiet'/'owner'/a priority) or sharing a line
-  with the brace ('deny { /p r, }', '... r, }') -- only a plain one-rule-per-line
-  inner rule of a bare 'deny { ... }' block is followed;
+  deny is flagged and a negative one is not;
+- a 'deny { ... }' BLOCK in any layout: following its inner rules by line needs
+  real brace- and '#include'-directive tokenization ('#include' is a directive, not
+  a comment), and a partial line matcher repeatedly mis-tracked the block boundary
+  and FALSE-FAILED valid profiles (treating the next real allow rule as an inner
+  deny). Blocks are simply not scanned;
 - a SYNTACTICALLY INVALID deny (an exec-qualifier mode like 'deny ... ix,' /
   'deny Px ...', which apparmor_parser REJECTS at load) -- validating profile
   syntax is the parser's job, not this exec-regression guard's.
@@ -101,19 +101,6 @@ _DENY_MODE_FIRST_RE = re.compile(
     r'^\s*(?:priority\s*=\s*([+-]?\d+)\s*)?(?:(?:audit|quiet)\s+)?deny\s+'
     r'(owner\s+|other\s+)?(?:file\s+)?([a-zA-Z]+)\s+"?([^"\s]+)"?(?:\s*->\s*\S+)?\s*,')
 
-## The opener of a multi-line 'deny { ... }' block: deny applies to each inner rule
-## line until the closing '}'. Recognised so those inner rules are checked too.
-## apparmor_parser accepts ONLY a ZERO priority on a block ('priority=0 deny {', also
-## '+0'/'-0'/'00'/'0deny'); a non-zero priority is REJECTED ("priority is not allowed
-## on rule blocks") -- an invalid profile. So match a zero-value priority prefix only.
-## End-anchored after '{' (only trailing space/comment): a SINGLE-LINE closed block
-## ('deny { /x r, }') must NOT open multi-line state, or the real rules on following
-## lines would be consumed as inner denies -- a false FAIL on a valid profile. Such a
-## single-line block is the documented out-of-scope 'rule sharing the brace line' form.
-_DENY_BLOCK_OPEN_RE = re.compile(
-    r'^\s*(?:priority\s*=\s*[+-]?0+\s*)?(?:(?:audit|quiet)\s+)?deny\s*\{\s*(?:#.*)?$')
-
-
 def _expand_braces(pattern: str) -> list[str]:
     """Expand AppArmor '{a,b}' alternations (e.g. '/{,usr/}bin/...')."""
     match = re.search(r'\{([^{}]*)\}', pattern)
@@ -163,32 +150,20 @@ def _deny_exec_covers(lines, target) -> bool:
     so a covering deny of EITHER 'x' or 'r' denies execution -- a broad
     'deny .../** r,' hardening rule is a realistic regression. AppArmor applies
     a matching deny before the allow."""
-    in_deny_block = False
     for line in lines:
-        if in_deny_block:
-            if '}' in line:
-                in_deny_block = False
-                continue
-            inner = line.strip()
-            ## A blank or comment line inside the block is not a rule.
-            if not inner or inner.startswith('#'):
-                continue
-            ## Inside 'deny { ... }', deny is implied on each inner rule line; prepend
-            ## it so the single-line matcher below applies unchanged.
-            candidate = 'deny ' + inner
-        elif _DENY_BLOCK_OPEN_RE.match(line):
-            in_deny_block = True
-            continue
-        else:
-            candidate = line
-        match = _DENY_RE.match(candidate)
+        ## One single-line deny rule per line. A multi-line 'deny { ... }' BLOCK is out
+        ## of scope (see the module docstring): following its inner rules by line needs
+        ## real brace/#include-directive tokenization, and a partial matcher repeatedly
+        ## mis-tracked the block boundary and FALSE-FAILED valid profiles (consuming the
+        ## next real allow rule as an inner deny). Our profile uses flat rules only.
+        match = _DENY_RE.match(line)
         if match:
             priority, qualifier, path_glob, mode = match.groups()
         else:
-            match = _DENY_MODE_FIRST_RE.match(candidate)
+            match = _DENY_MODE_FIRST_RE.match(line)
             if not match:
-                ## Not a modelled file-deny rule (a comment, an allow rule, a
-                ## multi-path 'link' rule, or a crafted path). Documented out of
+                ## Not a modelled file-deny rule (a comment, an allow rule, a block,
+                ## a multi-path 'link' rule, or a crafted path). Documented out of
                 ## scope -- do NOT token-sweep, which would over-flag a covering-
                 ## but-harmless rule (a false FAIL rejecting a valid profile).
                 continue
