@@ -292,7 +292,7 @@ qit_enter_own_mount_namespace() {
    fi
    ## style-ok: R-103 -- intentional re-exec into a mount namespace.
    QIT_OWN_MOUNT_NAMESPACE=1 exec "${UNSHARE:-unshare}" --mount --propagation slave -- \
-      "${BASH_SOURCE[0]}" "$@"
+      "$(readlink --canonicalize -- "${BASH_SOURCE[0]}")" "$@"
 }
 
 ## INGEST: drive the qubes-template-ingest.bsh building blocks as root to produce a standalone

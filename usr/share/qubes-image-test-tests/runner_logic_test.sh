@@ -76,7 +76,16 @@ EOF
 chmod +x -- "${ns_stub}"
 ns_out="$( unset QIT_OWN_MOUNT_NAMESPACE; UNSHARE="${ns_stub}" qit_enter_own_mount_namespace --rpm 'a b'; printf '%s\n' NOT-REEXECED )"
 assert "own_mount_namespace: re-execs the tool under unshare with its arguments" \
-   test "${ns_out}" = "$(printf '%s\n' 'marker=1' --mount --propagation slave -- "${tool}" --rpm 'a b')"
+   test "${ns_out}" = "$(printf '%s\n' 'marker=1' --mount --propagation slave -- "$(readlink --canonicalize -- "${tool}")" --rpm 'a b')"
+## unshare looks a bare name up in PATH, so a relative invocation must be made absolute.
+cat > "${work}/relative-reexec" <<'EOF'
+#!/bin/bash
+source ./qubes-image-test
+qit_enter_own_mount_namespace
+EOF
+ns_out="$( cd -- "${tool%/*}"; unset QIT_OWN_MOUNT_NAMESPACE; UNSHARE="${ns_stub}" bash -- "${work}/relative-reexec" )"
+assert "own_mount_namespace: the re-exec target is absolute" \
+   test "${ns_out##*$'\n'}" = "$(readlink --canonicalize -- "${tool}")"
 ns_out="$( QIT_OWN_MOUNT_NAMESPACE=1; UNSHARE="${ns_stub}" qit_enter_own_mount_namespace --rpm x; printf '%s\n' "in-place ${QIT_OWN_MOUNT_NAMESPACE:-unset}" )"
 assert "own_mount_namespace: does not re-exec twice" test "${ns_out}" = 'in-place unset'
 
