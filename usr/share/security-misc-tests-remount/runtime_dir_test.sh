@@ -220,12 +220,10 @@ run_rtd_shared "${uid}" >/dev/null     ## same UID again (re-login): must not be
 log="$(cat -- "${mount_log}")"
 assert_contains 'shared marker: first UID hardened' "${log}" "${run_user_base}/${uid}"
 assert_contains 'shared marker: second UID hardened' "${log}" "${run_user_base}/${uid_b}"
-## Count by the newline-free relative tail ('run-user/<uid>'), not the full
-## "${run_user_base}/..." path: run_user_base lives under mktemp's TMPDIR, and a
-## newline in TMPDIR would make 'grep -F' treat the pattern as several OR'd fixed
-## strings and miscount. The tail still distinguishes 1000 from 1001.
-mounts_uid="$(grep -c -F -- "run-user/${uid}" "${mount_log}" || true)"
-mounts_uid_b="$(grep -c -F -- "run-user/${uid_b}" "${mount_log}" || true)"
+## Match the target at the end of the logged command: run_user_base lives under
+## mktemp's TMPDIR, which may itself contain 'run-user/<uid>' or a newline.
+mounts_uid="$(grep -c -- "/run-user/${uid}\$" "${mount_log}" || true)"
+mounts_uid_b="$(grep -c -- "/run-user/${uid_b}\$" "${mount_log}" || true)"
 [ "${mounts_uid}" -eq 2 ] \
   || fail "UID ${uid} should remount on both invocations (got ${mounts_uid}); the shared per-UID marker suppressed the re-login."
 [ "${mounts_uid_b}" -eq 1 ] \
