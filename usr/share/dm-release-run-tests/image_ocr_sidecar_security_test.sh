@@ -51,8 +51,14 @@ for candidate in "${IMAGE_OCR_SIDECAR_BIN:-}" \
 done
 [ -n "${subject}" ] || { printf '%s\n' "FATAL: image-ocr-sidecar not found" >&2; exit 1; }
 
-## style-ok: no-has  ## self-contained suite; a required dep absent is FATAL, not a has()-gated skip
-command -v tesseract >/dev/null 2>&1 || { printf '%s\n' "FATAL: tesseract not installed" >&2; exit 1; }
+## tesseract drives the OCR this sidecar reads by. It is an OVH e2e-lane dependency (the sidecar
+## runs only inside the install lane, which already uses tesseract), not a unit-CI tool, so its
+## absence is a SKIP, never a silent pass -- matching image_text_assert_test.sh.
+if ! tesseract --version >/dev/null 2>&1; then
+   printf '%s\n' "SKIP: tesseract not available (e2e-lane OCR dependency)" >&2
+   ## style-ok: allow-skip: tesseract is an e2e-lane OCR dependency, absent in the unit-CI env
+   exit 77
+fi
 
 work="$(mktemp --directory --tmpdir ocr-sidecar-sec-test.XXXXXX)"
 ## realpath away a symlinked TMPDIR (e.g. /tmp/link -> /tmp/real): the subject's per-component

@@ -6,7 +6,7 @@
 ## AI-Assisted
 
 """
-Offscreen-Qt regression test for sysmaint-panel's ExecSettingsDialog.
+Offscreen-Qt regression test for sysmaint-panel's MountSecurityDialog.
 
 Qt 6.14 flip (QLabel default AutoText -> PlainText): doc_link_label carries an
 <a href> and must declare RichText explicitly, else the link renders as literal
@@ -34,9 +34,9 @@ def app():
 
 def test_doc_link_label_declares_rich_text(app, monkeypatch):
     monkeypatch.setattr(
-        sp.ExecSettingsDialog, "get_current_level", lambda self: 2
+        sp.MountSecurityDialog, "get_current_level", lambda self: 2
     )
-    dialog = sp.ExecSettingsDialog()
+    dialog = sp.MountSecurityDialog()
     try:
         assert (
             dialog.doc_link_label.textFormat() == Qt.TextFormat.RichText

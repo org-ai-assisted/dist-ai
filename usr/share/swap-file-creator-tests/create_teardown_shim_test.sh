@@ -285,13 +285,13 @@ check "(A) chmod before swapon (no world-readable window)" "$(ordered_before '^c
 check "(A) mkswap before chown (ownership set on the formatted file)" "$(ordered_before '^mkswap ' '^chown ' && printf '%s' y || printf '%s' n)" "y"
 check "(A) fallocate before mkswap"                "$(ordered_before '^fallocate ' '^mkswap ' && printf '%s' y || printf '%s' n)" "y"
 
-## --- (HIB) auto-size path translates HIBERNATION to calculate-swap-size's yes/no vocab ---
+## --- (HIB) auto-size path passes HIBERNATION to calculate-swap-size VERBATIM ---
 ## DRIVE_SIZE_MB='' forces the auto-size branch so do_start calls calculate-swap-size.
-## calculate-swap-size's documented interface is 'yes'/'no' and it rejects anything else as
-## invalid input, but HIBERNATION uses the bash-boolean 'true'/'false' convention, so
-## swap-file-creator must translate. RED before the fix: the bare boolean was passed straight
-## through, the real calculate-swap-size exits 1, and swap-file-creator.service fails on every
-## LUKS install (systemd degraded -> systemcheck non-clean).
+## HIBERNATION uses the bash-boolean 'true'/'false' convention and swap-file-creator passes it
+## through UNCHANGED. calculate-swap-size accepts 'true'/'false' and rejects anything else
+## (Kicksecure/swap-file-creator#5: the maintainer fixed the callee's vocabulary rather than add a
+## caller-side translation layer). A caller-side translation would itself be the bug -- so assert
+## the passthrough, and that no 'yes'/'no' coercion sneaks back in.
 trace="${work}/trace-hib-no"
 true > "${trace}"
 rc=0
@@ -301,8 +301,8 @@ TRACE="${trace}" FAKE_FSTYPE=ext4 FAKE_SWAPON_LIST="" FAKE_SWAPON_SHOW="${SWAPFI
    bash "${drive}" start >/dev/null 2>&1 || rc=$?
 check "(HIB) do_start succeeds on the auto-size path"          "${rc}" "0"
 check "(HIB) calculate-swap-size invoked (auto-size path)"     "$(traced '^calculate-swap-size ' && printf '%s' y || printf '%s' n)" "y"
-check "(HIB) HIBERNATION=false passed as 'no' (translated)"    "$(traced '^calculate-swap-size .* no$' && printf '%s' y || printf '%s' n)" "y"
-check "(HIB) the bare bash boolean is never passed through"    "$(traced '^calculate-swap-size .* \(true\|false\)$' && printf '%s' y || printf '%s' n)" "n"
+check "(HIB) HIBERNATION=false passed through verbatim"        "$(traced '^calculate-swap-size .* false$' && printf '%s' y || printf '%s' n)" "y"
+check "(HIB) HIBERNATION=false NOT translated to yes/no"       "$(traced '^calculate-swap-size .* \(yes\|no\)$' && printf '%s' y || printf '%s' n)" "n"
 
 trace="${work}/trace-hib-yes"
 true > "${trace}"
@@ -312,12 +312,14 @@ TRACE="${trace}" FAKE_FSTYPE=ext4 FAKE_SWAPON_LIST="" FAKE_SWAPON_SHOW="${SWAPFI
    PATH="${bindir}:${PATH}" \
    bash "${drive}" start >/dev/null 2>&1 || rc=$?
 check "(HIB) do_start succeeds (HIBERNATION=true)"             "${rc}" "0"
-check "(HIB) HIBERNATION=true passed as 'yes' (translated)"    "$(traced '^calculate-swap-size .* yes$' && printf '%s' y || printf '%s' n)" "y"
+check "(HIB) HIBERNATION=true passed through verbatim"         "$(traced '^calculate-swap-size .* true$' && printf '%s' y || printf '%s' n)" "y"
+check "(HIB) HIBERNATION=true NOT translated to yes/no"        "$(traced '^calculate-swap-size .* \(yes\|no\)$' && printf '%s' y || printf '%s' n)" "n"
 
-## An INVALID HIBERNATION (typo/empty/numeric) must NOT be silently coerced to 'no' (that would
-## size the swap wrong and hide the misconfig); it is passed through unchanged so the REAL
-## calculate-swap-size rejects it (exit 1 -> service fails loudly). The recorder stub exits 0, so
-## here we assert only the PASS-THROUGH of the raw value, never a coercion to no/yes.
+## An INVALID HIBERNATION (typo/empty/numeric) must NOT be silently coerced to a valid value (that
+## would size the swap wrong and hide the misconfig); it is passed through unchanged so the REAL
+## calculate-swap-size -- which accepts only 'true'/'false' -- rejects it (exit 1 -> service fails
+## loudly). The recorder stub exits 0, so here we assert only the PASS-THROUGH of the raw value,
+## never a coercion to a valid token.
 trace="${work}/trace-hib-bad"
 true > "${trace}"
 rc=0
@@ -326,7 +328,7 @@ TRACE="${trace}" FAKE_FSTYPE=ext4 FAKE_SWAPON_LIST="" FAKE_SWAPON_SHOW="${SWAPFI
    PATH="${bindir}:${PATH}" \
    bash "${drive}" start >/dev/null 2>&1 || rc=$?
 check "(HIB) invalid HIBERNATION passed through unchanged"     "$(traced '^calculate-swap-size .* treu$' && printf '%s' y || printf '%s' n)" "y"
-check "(HIB) invalid HIBERNATION NOT coerced to yes/no"        "$(traced '^calculate-swap-size .* \(yes\|no\)$' && printf '%s' y || printf '%s' n)" "n"
+check "(HIB) invalid HIBERNATION NOT coerced to a valid token" "$(traced '^calculate-swap-size .* \(true\|false\|yes\|no\)$' && printf '%s' y || printf '%s' n)" "n"
 
 ## --- (B) btrfs allocator branch; size passed in BYTES, never rounded to 0G ---
 trace="${work}/trace-b"
