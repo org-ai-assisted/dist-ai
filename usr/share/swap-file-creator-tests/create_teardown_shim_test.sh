@@ -248,9 +248,10 @@ cat >/dev/null 2>&1 || true
 exit "${SYSTEMD_CAT_RC:-0}"
 EOF
 
-## calculate-swap-size: record the args (so a case can assert the hibernation arg
-## is calculate-swap-size's 'yes'/'no' vocabulary, NOT the bash boolean), and emit a
-## report whose last line's last field is a valid MB size so do_start proceeds.
+## calculate-swap-size: record the args (so a case can assert swap-file-creator passes
+## HIBERNATION's bash boolean 'true'/'false' through VERBATIM, never translating it -- per
+## Kicksecure/swap-file-creator#5 the callee accepts true/false), and emit a report whose
+## last line's last field is a valid MB size so do_start proceeds.
 cat > "${bindir}/calculate-swap-size" <<'EOF'
 #!/bin/bash
 printf 'calculate-swap-size %s\n' "$*" >> "${TRACE}"

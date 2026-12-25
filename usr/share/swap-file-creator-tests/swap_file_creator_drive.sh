@@ -33,9 +33,9 @@ SWAPFILE="${DRIVE_SWAPFILE}"
 ## with DRIVE_SIZE_MB='' (explicit empty); unset still defaults to 1024.
 SWAPFILE_SIZE_CUSTOM_MB="${DRIVE_SIZE_MB-1024}"
 DO_PRE_CHECK="${DRIVE_DO_PRE_CHECK:-false}"
-## Overridable so a case can drive the HIBERNATION -> calculate-swap-size translation both
-## ways (bash-boolean 'true'/'false' in, calculate-swap-size's 'yes'/'no' out); default the
-## VM/no-hibernation case.
+## Overridable so a case can drive HIBERNATION through swap-file-creator to calculate-swap-size;
+## swap-file-creator passes the bash boolean 'true'/'false' VERBATIM (Kicksecure/swap-file-creator#5
+## fixed calculate-swap-size to accept it, no translation). Default the VM/no-hibernation case.
 HIBERNATION="${DRIVE_HIBERNATION:-false}"
 ## Overridable so a case can force log()'s 'printf | systemd-cat' branch
 ## (VERBOSE=false) to exercise the logger-abort path; default quiet-for-the-test.
