@@ -103,10 +103,15 @@ _DENY_MODE_FIRST_RE = re.compile(
 
 ## The opener of a multi-line 'deny { ... }' block: deny applies to each inner rule
 ## line until the closing '}'. Recognised so those inner rules are checked too.
-## No priority prefix: apparmor_parser rejects 'priority ... deny {' ("priority is
-## not allowed on rule blocks"), so such a line is an invalid profile, not a block.
+## apparmor_parser accepts ONLY a ZERO priority on a block ('priority=0 deny {', also
+## '+0'/'-0'/'00'/'0deny'); a non-zero priority is REJECTED ("priority is not allowed
+## on rule blocks") -- an invalid profile. So match a zero-value priority prefix only.
+## End-anchored after '{' (only trailing space/comment): a SINGLE-LINE closed block
+## ('deny { /x r, }') must NOT open multi-line state, or the real rules on following
+## lines would be consumed as inner denies -- a false FAIL on a valid profile. Such a
+## single-line block is the documented out-of-scope 'rule sharing the brace line' form.
 _DENY_BLOCK_OPEN_RE = re.compile(
-    r'^\s*(?:(?:audit|quiet)\s+)?deny\s*\{')
+    r'^\s*(?:priority\s*=\s*[+-]?0+\s*)?(?:(?:audit|quiet)\s+)?deny\s*\{\s*(?:#.*)?$')
 
 
 def _expand_braces(pattern: str) -> list[str]:
