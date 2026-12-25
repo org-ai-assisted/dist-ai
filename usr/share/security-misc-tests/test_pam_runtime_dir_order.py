@@ -44,7 +44,9 @@ class RuntimeDirHookOrderTest(unittest.TestCase):
                 for path in Path(repo, 'usr/share/pam-configs').iterdir())
             if HOOK in text]
         self.assertEqual(len(profiles), 1, 'exactly one profile must run the hook')
-        self.assertEqual(profiles[0].partition('\n')[2], PROFILE)
+        name, _, body = profiles[0].partition('\n')
+        self.assertRegex(name, r'^Name: \S')
+        self.assertEqual(body, PROFILE)
 
 
 if __name__ == '__main__':
