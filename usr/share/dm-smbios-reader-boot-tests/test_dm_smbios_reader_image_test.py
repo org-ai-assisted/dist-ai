@@ -582,7 +582,7 @@ class _FakeChild:
     ## real read/sentinel loop drives to a verdict with no VM. read_nonblocking
     ## hands back the buffered reply, then raises pexpect.TIMEOUT (its idle poll).
     def __init__(self, pid, systemcheck_rc, diag_rc, hardening_rc=0,
-                 boot_match_rc=0, cli_login_rc=0):
+                 boot_match_rc=0, cli_login_rc=0, runtime_dir_rc=0):
         self.pid = pid
         self.systemcheck_rc = systemcheck_rc
         self.diag_rc = diag_rc
@@ -591,6 +591,8 @@ class _FakeChild:
         self.boot_match_rc = boot_match_rc
         ## check 5 CLI-login ('id -un' identity assertion); 0 = login yields the user.
         self.cli_login_rc = cli_login_rc
+        ## The /run/user/<uid> noexec check on real logins.
+        self.runtime_dir_rc = runtime_dir_rc
         self.buf = ""
         self._pending = ""
 
@@ -637,6 +639,8 @@ class _FakeChild:
             elif ("WRONG-ROLE" in line or "WRONG-FIRMWARE" in line
                   or "WRONG-SECUREBOOT" in line):
                 rc = self.boot_match_rc
+            elif "RUNTIME-DIR-SESSION-FAIL" in line:
+                rc = self.runtime_dir_rc
             elif "id -un" in line:
                 ## check 5 (CLI login): 'test "$(id -un)" = <user>'.
                 rc = self.cli_login_rc
@@ -998,6 +1002,23 @@ def test_check_8_systemcheck_failure_reported_by_number():
                        args, logs.append)
     assert bad == m.FAIL, logs
     assert any('check 8' in line and 'FAIL' in line for line in logs), logs
+
+
+def test_runtime_dir_login_check_fails_the_verdict():
+    m = _load_dm_image_test()
+    args = _plan_args(timeout=30)
+    for rc, want in ((0, m.PASS), (1, m.FAIL)):
+        logs: list[str] = []
+        got = m.run_checks(_FakeChild(os.getpid(), systemcheck_rc=0, diag_rc=0,
+                                      runtime_dir_rc=rc), args, logs.append)
+        assert got == want, logs
+
+
+def test_runtime_dir_login_check_is_valid_single_line_shell():
+    m = _load_dm_image_test()
+    cmd = m.runtime_dir_login_check()
+    assert cmd.isascii() and cmd.isprintable(), cmd
+    subprocess.run(["bash", "-n", "-c", cmd], check=True)
 
 
 def test_summary_reports_verdicts_and_delegated_checks():

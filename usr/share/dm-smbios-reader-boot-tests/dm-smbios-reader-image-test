@@ -191,6 +191,37 @@ def cli_login_check(login_user):
     return 'test "$(id -un)" = %s' % shlex.quote(login_user)
 
 
+def runtime_dir_login_check():
+    """Root command: exit 0 iff real logins cannot execute files in /run/user/<uid>.
+    Logs in two fresh accounts, then the first one again after logind removed its
+    directory. Each time the mount must be noexec in the login session AND in the
+    mount namespace of PID 1, which are remounted separately (PAM hook, systemd unit).
+    A file is also executed in the session, so the check covers the effect, not only
+    the option."""
+    in_session = (
+        'd="/run/user/$(id -u)";'
+        ' findmnt --noheadings --output OPTIONS --mountpoint "$d"'
+        ' | tail -n 1 | grep -qw noexec || { echo SESSION-MOUNT-NOT-NOEXEC; exit 1; };'
+        ' cp /usr/bin/true "$d/dm-exec-test" || exit 1;'
+        ' if "$d/dm-exec-test" 2>/dev/null; then echo SESSION-EXEC-ALLOWED; exit 1; fi;'
+        ' rm "$d/dm-exec-test"')
+    return (
+        "rc=0;"
+        " for a in dmlogin1 dmlogin2; do"
+        " useradd --create-home --shell /bin/bash \"$a\" || rc=1; done;"
+        " for a in dmlogin1 dmlogin2 dmlogin1; do"
+        " u=\"$(id -u \"$a\")\";"
+        " systemctl stop \"user@$u.service\" \"user-runtime-dir@$u.service\";"
+        " if findmnt \"/run/user/$u\" >/dev/null; then"
+        " echo \"RUNTIME-DIR-NOT-FRESH $a\"; rc=1; fi;"
+        " su - \"$a\" -c %s </dev/null || { echo \"RUNTIME-DIR-SESSION-FAIL $a\"; rc=1; };"
+        " grep \" /run/user/$u \" /proc/1/mounts | tail -n 1 | grep -qw noexec"
+        " || { echo \"RUNTIME-DIR-PID1-FAIL $a\"; rc=1; };"
+        " done; exit \"$rc\""
+        % shlex.quote(in_session)
+    )
+
+
 def die_setup(message) -> NoReturn:
     print("dm-smbios-reader-image-test: %s" % message, file=sys.stderr)
     sys.exit(SETUP)
@@ -539,6 +570,10 @@ def build_check_plan(args):
     ## journal checks -- so no blunt --ignore-failed-unit / --journal-ignore-fixed
     ## is needed here, and a non-tirdad module failure under SB still fails.
     plan.append((systemcheck_cmd, False, args.expect_rc, 8))
+
+    ## Real logins must get a noexec /run/user/<uid>. Runs after systemcheck so the
+    ## test accounts and their sessions cannot influence its journal or unit checks.
+    plan.append((runtime_dir_login_check(), True, 0, None))
 
     ## Diagnostic (exempt from the verdict, num None): name every failed system unit
     ## AND dump each one's status + boot journal, so a 'degraded' system-ready
