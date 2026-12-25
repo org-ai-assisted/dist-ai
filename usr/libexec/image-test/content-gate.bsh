@@ -31,15 +31,22 @@
 
 ## Dir holding the sibling image-test tools (image-text-assert / -sidecar-stamp / -ocr-sidecar):
 ## ../../bin beside THIS library -- so the gate needs no PATH entry, in the uninstalled dist-ai tree
-## AND installed (/usr/bin) alike. REQUIRE the tool to be executable there, else fall back to
-## /usr/bin: a readlink failure (empty) or an unrelated ../../bin must NOT pin a wrong/CWD dir (which
-## would run a stale or planted binary, or fail closed at rc 127 masked as ocr-error). BASH_SOURCE is
-## the library's own path; real callers source it by an ABSOLUTE path, so resolution is CWD-independent.
+## AND installed (/usr/bin) alike. REQUIRE the tool to be a regular executable FILE there, else fall
+## back to /usr/bin: a readlink failure (empty) or an unrelated ../../bin must NOT pin a wrong/CWD dir
+## (which would run a stale or planted binary, or fail closed at rc 127 masked as ocr-error). BASH_SOURCE
+## is the library's own path; real callers source it by an ABSOLUTE path, so resolution is CWD-independent.
 _content_gate_bindir() {
-   local src bindir
-   src="$(readlink --canonicalize -- "${BASH_SOURCE[0]}" 2>/dev/null)" || src=''
+   local src bindir tool
+   ## --canonicalize-existing (-e), not -f: a BASH_SOURCE that does not resolve to an
+   ## EXISTING file -- a relative path resolved from an unexpected CWD, or a planted
+   ## non-existent leaf -- FAILS here (empty), falling back to /usr/bin instead of
+   ## pinning a wrong CWD-relative dir. The sibling tool must be a regular executable
+   ## FILE: a directory carries the x bit, so -x alone would accept it, then exec it
+   ## (rc 126) masked as ocr-error.
+   src="$(readlink --canonicalize-existing -- "${BASH_SOURCE[0]}" 2>/dev/null)" || src=''
    bindir="${src%/*/*/*}/bin"
-   if [ -n "${src}" ] && [ -x "${bindir}/image-text-assert" ]; then
+   tool="${bindir}/image-text-assert"
+   if [ -n "${src}" ] && [ -f "${tool}" ] && [ -x "${tool}" ]; then
       printf '%s\n' "${bindir}"
    else
       printf '%s\n' "/usr/bin"
