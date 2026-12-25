@@ -168,18 +168,30 @@ fi
 ## The probe above calls engine.detect() directly and never reaches this
 ## formatter, so this drives the REAL dist-ai-style CLI. '#'-padded past the cap,
 ## NUL-free, with a shell shebang (non-binary -> the oversized rule fires).
+## Resolve the gate binary with the same in-tree -> installed fallback as LIB.
 DISTAI_STYLE="${tool_test_dir}/../../bin/dist-ai-style"
-big_file="${test_dir}/oversized.sh"
+[ -x "${DISTAI_STYLE}" ] || DISTAI_STYLE='/usr/bin/dist-ai-style'
+## Hermetic git repo so is_binary / is_vendored's check-attr cannot inherit an
+## enclosing repo's .gitattributes (e.g. a '*.sh binary' under $TMPDIR, which
+## would exempt the fixture and mask the regression).
+ovr_repo="$(mktemp --directory --tmpdir="${test_dir}" ovr.XXXXXX)"
+git -C "${ovr_repo}" -c init.defaultBranch=master -c core.hooksPath=/dev/null init --quiet
+big_file="${ovr_repo}/oversized.sh"
 { printf '%s\n' '#!/bin/bash' 'true'
   head --bytes=10485761 /dev/zero | tr '\0' '#'; } > "${big_file}"
 ovr_rc=0
-ovr_out="$( "${DISTAI_STYLE}" --detect "${big_file}" 2>&1 )" || ovr_rc=$?
-if [ "${ovr_rc}" -ne 3 ] \
-   && ! grep --quiet --fixed-strings -- 'Traceback' <<< "${ovr_out}" \
+ovr_err="${test_dir}/ovr.err"
+ovr_out="$( "${DISTAI_STYLE}" --detect "${big_file}" 2>"${ovr_err}" )" || ovr_rc=$?
+## PASS requires all three: exit 1 (a FAIL finding -- NOT the exit-3 crash and
+## NOT a NOTE fail-open at exit 0); the message in the emitted record; and NO
+## python traceback -- checked on STDERR ALONE, so a '/Traceback/' segment in the
+## fixture path (echoed into the stdout record) cannot vacuously match.
+if [ "${ovr_rc}" -eq 1 ] \
+   && ! grep --quiet --fixed-strings -- 'Traceback (most recent call last)' "${ovr_err}" \
    && grep --quiet --fixed-strings -- 'too large to style-gate' <<< "${ovr_out}"; then
-   note_pass "oversized FAIL survives --detect (no traceback, clean record)"
+   note_pass "oversized FAIL survives --detect (exit 1, clean record, no traceback)"
 else
-   note_fail "oversized FAIL crashed/omitted on --detect (rc ${ovr_rc})"
+   note_fail "oversized FAIL crashed/omitted/fail-open on --detect (rc ${ovr_rc})"
 fi
 
 if [ "${fail}" -ne 0 ]; then

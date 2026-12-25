@@ -34,7 +34,7 @@ import shutil
 import subprocess
 import tempfile
 
-from dist_ai import context, engine
+from dist_ai import context, engine, model
 
 work = tempfile.mkdtemp(prefix="lazy-source-probe.")
 try:
@@ -55,7 +55,9 @@ try:
     ctx_a = context.FileContext.from_disk(big)
     a_capped = ctx_a.source is None
     a_findings = engine.detect(ctx_a, include_text=True, include_external=False)
-    a_failed_loud = any(f.rule == "oversized" for f in a_findings)
+    ## FAIL severity, not merely present: a NOTE fail-open (exit 0) must not pass.
+    a_failed_loud = any(f.rule == "oversized" and f.severity == model.FAIL
+                        for f in a_findings)
     a_has_line = all(f.line is not None for f in a_findings)
 
     ## (B1) a real shell script with a >256-byte first line is still is_shell.
