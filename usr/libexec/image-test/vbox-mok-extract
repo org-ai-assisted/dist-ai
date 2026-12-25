@@ -211,24 +211,36 @@ main() {
          ;;
    esac
 
-   ## The disk, resolved + stat'd AS THE CALLER so even the probe never opens a root-only path, MUST
-   ## be OWNED by the caller -- a caller can read only a disk IT owns, never a root-owned/other-user
-   ## one. disk_real is a caller-accessible path (resolved as the caller), so naming it in a message
-   ## discloses nothing across the boundary.
-   ## INTEGRITY of this as-caller gate relies on kernel.yama.ptrace_scope>=1: the realpath/test/stat
-   ## probes run in setpriv children root spawns, so under scope=0 a same-UID peer could ptrace- or
-   ## pidfd-forge their stdout+exit and defeat the ownership check. scope>=1 blocks attaching a
-   ## non-descendant; Kicksecure security-misc sets 3 and the Debian default is 1, so scope=0 is out of
-   ## the deployment model -- the read path trusts the same property. run_as_caller_capped closes only
-   ## the scope=0 AVAILABILITY gap (hang/OOM), not this integrity one.
-   local disk_real disk_owner_uid
+   ## The disk is resolved + ownership-checked AS THE CALLER so even the probe never opens a root-only
+   ## path, and MUST be OWNED by the caller -- a caller can read only a disk IT owns, never a
+   ## root-owned/other-user one. disk_real is caller-accessible (resolved as the caller), so naming it
+   ## in a message discloses nothing across the boundary.
+   ## TWO integrity reliances, both honest:
+   ##   * The OWNERSHIP result is taken from the caller-side EXIT CODE ('test -O' == owned by the
+   ##     setpriv child's euid, the caller), NEVER a captured stdout. So a same-UID peer that reopens
+   ##     the probe child's fd 1 (/proc/<pid>/fd/1, a PTRACE_MODE_READ_FSCREDS access yama does NOT gate
+   ##     at ANY scope) has no stdout to inject a forged uid into -- the earlier '$(stat --format=%u)'
+   ##     capture WAS injectable that way (the ptrace_scope reliance did not close it). All this gate
+   ##     needs from kernel.yama.ptrace_scope>=1 (Debian default 1, Kicksecure 3) is blocking ATTACH to
+   ##     the non-descendant probe child, which scope>=1 does; the fd-reopen vector is moot with no
+   ##     stdout. FAIL CLOSED like refuse_symlink_as_caller: accept only a definitive owned (exit 0); a
+   ##     not-owned (1) OR any timeout/exec error -> die (a probe that could not run as the caller is a
+   ##     refusal, never a pass).
+   ##   * The disk PATH is re-opened by the ROOT extractor LATER (by path, via qemu-nbd), so an active
+   ##     swap of "${disk}"/"${disk_real}" between this as-caller check and that root open is the
+   ##     DOCUMENTED, operator-accepted disk-path TOCTOU (trusted-vboxusers-runner model) -- see the
+   ##     ACCEPTED-TOCTOU BOUNDARY note in vbox-disk-lib.bsh's nbd_connect. The sound fix is fd-passing
+   ##     (open O_NOFOLLOW once, hand the fd to qemu-nbd), DEFERRED pending operator sign-off, so this
+   ##     gate is best-effort against an active path swap. run_as_caller_capped (realpath, below) closes
+   ##     only the scope=0 AVAILABILITY gap (hang/OOM) on the one remaining capture, not either integrity
+   ##     property above.
+   local disk_real owner_rc=0
    disk_real="$(run_as_caller_capped realpath -- "${disk}" 2>/dev/null)" \
       || die "request disk path does not resolve (or is unreadable as the caller)" 2
    run_as_caller test -f "${disk_real}" || die "disk '${disk_real}' is not a regular file" 2
-   disk_owner_uid="$(run_as_caller_capped stat --format='%u' -- "${disk_real}")" \
-      || die "cannot stat disk '${disk_real}'" 2
-   [ "${disk_owner_uid}" = "${PRIVLEAP_CALLER_UID}" ] \
-      || die "refused: disk '${disk_real}' is owned by uid ${disk_owner_uid}, not the caller (uid ${PRIVLEAP_CALLER_UID})" 2
+   run_as_caller test -O "${disk_real}" || owner_rc=$?
+   [ "${owner_rc}" -eq 0 ] \
+      || die "refused: disk '${disk_real}' is not owned by the caller (uid ${PRIVLEAP_CALLER_UID}), or ownership could not be checked as the caller" 2
 
    ## Passphrase: vbox-disk-extract opens --passphrase-file as root LATER (a wide TOCTOU window on a
    ## caller-owned path -- the caller could swap it for a symlink to a root-only file after any check,

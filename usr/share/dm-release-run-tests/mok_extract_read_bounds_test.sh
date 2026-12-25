@@ -132,7 +132,8 @@ check "the root-side head is bounded by the timeout, not hung on a held-open pip
    "$([ "${elapsed}" -lt 15 ] && [ "${rc}" -eq 124 ] && printf '%s' true || printf '%s' false)"
 
 ## --- FINDING (agy #2 cap): run_as_caller_capped ROOT-side bounds a `$(...)` probe capture to 1 MiB.
-## The realpath/stat ownership probes are captured in command substitutions; on yama.ptrace_scope=0 a
+## The realpath probe (the one remaining captured command substitution; the ownership check is now an
+## exit-code 'test -O', not a captured stat) is bounded; on yama.ptrace_scope=0 a
 ## caller-UID peer pidfd_getfd'ing the setpriv child's fd 1 could stream past the caller side into
 ## root's `$()` buffer. Override run_as_caller (subshell) to over-produce 2 MiB uncapped, standing in
 ## for that peer; run_as_caller_capped must still cap. RED pre-fix: the captures used BARE
