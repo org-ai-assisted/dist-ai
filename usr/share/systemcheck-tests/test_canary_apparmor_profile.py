@@ -24,11 +24,18 @@ once before.)
 This asserts the profile carries a PLAIN allow rule that grants exec on
 settings_echo AND that no matching 'deny ... x' rule overrides it -- AppArmor
 evaluates a matching deny BEFORE any allow, so a covering deny would silently
-break the exec while a naive allow-only check still passed. An adversarially
-CRAFTED rule (a character class like 'settings_[e]cho', a quoted path with
-embedded spaces) is out of scope -- the profile is maintained by us, not
-attacker-supplied; the realistic regressions are a glob-collapse dropping the
-exec bit or a broad deny added for hardening.
+break the exec while a naive allow-only check still passed.
+
+The deny scan is a best-effort HEURISTIC for the realistic regressions -- a
+glob-collapse dropping the exec bit, or a broad 'deny .../** r,' / 'deny ... x'
+hardening rule -- written ONE rule per line as our us-maintained profile is. It
+is deliberately NOT a full AppArmor policy evaluator; the following stay out of
+scope (apparmor_parser 4.1.0 is the ground truth they would require, tracked as a
+follow-up): an adversarially CRAFTED path (a character class 'settings_[e]cho', a
+quoted embedded-space path); multiple comma-separated rules on ONE line (the
+grammar allows it; brace-/class-aware comma splitting would reinvent the
+tokenizer); and full priority resolution against a non-priority-0 allow (our
+allow is priority 0, so only a non-negative-priority deny can override it).
 """
 
 import os
@@ -50,28 +57,41 @@ GET_KERNEL_PARAM_PATHS = ('/bin/get-kernel-param', '/usr/bin/get-kernel-param')
 _ALLOW_EXEC_RE = re.compile(
     r'^\s*' + re.escape(SETTINGS_ECHO) + r'\s+[a-zA-Z]*x[a-zA-Z]*,\s*$')
 
+## The plain AppArmor file-access permission letters. A deny whose mode is a subset of
+## these AND contains r/x denies read/exec and thus breaks the exec (verified against
+## apparmor_parser 4.1.0). A mode outside this set is NOT a plain file deny and does not
+## break exec: a transition mode ('Px'/'ix'/'cx' -- 'deny Px /p,' compiles to no deny
+## entry at all) or a non-file rule keyword ('remount'/'link'/'mount' -- a mount/link
+## rule, no file-exec effect). Checking membership (not a bare 'r'/'x' substring) is what
+## stops those from being false-FAILED. Uppercase R/X are accepted (apparmor folds them
+## to r/x); the mode is lowercased before the check.
+_FILE_MODE_LETTERS = frozenset('rwxmkla')
+
 ## A single-line deny file rule, both access orderings apparmor_parser accepts:
-## '[priority=N] [audit|quiet] deny [owner|other] [file] <path> <mode>,' (path-first) and
-## '... deny ... <mode> <path>,' (access-first; 'deny x /p,' compiles to a real exec deny).
-## Anchored at line start, so a commented '## deny ...' never matches. Each captures the
-## ownership qualifier (only 'owner' changes applicability), the path (optionally quoted,
-## no embedded space; '#' is preserved), and the mode -- then _deny_exec_covers checks the
-## MODE for r/x, so a covering-but-harmless rule (a 'link'/'l' hard-link deny, a write-only
-## deny) is correctly NOT flagged, unlike a blind path-token sweep. The path-first group
-## order is (qualifier, path, mode); the access-first is (qualifier, mode, path). Only a
-## crafted char-class / embedded-space path stays OUT OF SCOPE per this module's docstring
-## (us-maintained profile); full grammar coverage would key off apparmor_parser.
+## '[priority[=]N] [audit|quiet] deny [owner|other] [file] <path> <mode> [-> target],'
+## (path-first) and '... deny ... <mode> <path> [-> target],' (access-first; 'deny x /p,'
+## compiles to a real exec deny). Anchored at line start, so a commented '## deny ...'
+## never matches. Each captures: the priority integer (apparmor allows whitespace around
+## '='; a NEGATIVE priority is overridden by the profile's priority-0 allow, so it does
+## NOT break exec), the ownership qualifier (only 'owner' changes applicability), the path
+## (optionally quoted, no embedded space; '#' is preserved), and the mode. An optional
+## '-> target' exec-transition tail is consumed so 'deny x /p -> q,' still matches. The
+## path-first group order is (priority, qualifier, path, mode); access-first is (priority,
+## qualifier, mode, path). _deny_exec_covers then applies _FILE_MODE_LETTERS + the r/x and
+## priority checks. A crafted char-class / embedded-space path, or full priority-vs-
+## nonzero-allow resolution, stays OUT OF SCOPE per this module's docstring (us-maintained
+## priority-0-allow profile); apparmor_parser is the ground-truth follow-up.
 _DENY_RE = re.compile(
-    r'^\s*(?:priority=\S+\s+)?(?:(?:audit|quiet)\s+)?deny\s+'
-    r'(owner\s+|other\s+)?(?:file\s+)?"?([^"\s]+)"?\s+([a-zA-Z]+)\s*,')
+    r'^\s*(?:priority\s*=\s*(-?\d+)\s+)?(?:(?:audit|quiet)\s+)?deny\s+'
+    r'(owner\s+|other\s+)?(?:file\s+)?"?([^"\s]+)"?\s+([a-zA-Z]+)(?:\s*->\s*\S+)?\s*,')
 _DENY_MODE_FIRST_RE = re.compile(
-    r'^\s*(?:priority=\S+\s+)?(?:(?:audit|quiet)\s+)?deny\s+'
-    r'(owner\s+|other\s+)?(?:file\s+)?([a-zA-Z]+)\s+"?([^"\s]+)"?\s*,')
+    r'^\s*(?:priority\s*=\s*(-?\d+)\s+)?(?:(?:audit|quiet)\s+)?deny\s+'
+    r'(owner\s+|other\s+)?(?:file\s+)?([a-zA-Z]+)\s+"?([^"\s]+)"?(?:\s*->\s*\S+)?\s*,')
 
 ## The opener of a multi-line 'deny { ... }' block: deny applies to each inner rule
 ## line until the closing '}'. Recognised so those inner rules are checked too.
 _DENY_BLOCK_OPEN_RE = re.compile(
-    r'^\s*(?:priority=\S+\s+)?(?:(?:audit|quiet)\s+)?deny\s*\{')
+    r'^\s*(?:priority\s*=\s*\S+\s+)?(?:(?:audit|quiet)\s+)?deny\s*\{')
 
 
 def _expand_braces(pattern: str) -> list[str]:
@@ -143,7 +163,7 @@ def _deny_exec_covers(lines, target) -> bool:
             candidate = line
         match = _DENY_RE.match(candidate)
         if match:
-            qualifier, path_glob, mode = match.groups()
+            priority, qualifier, path_glob, mode = match.groups()
         else:
             match = _DENY_MODE_FIRST_RE.match(candidate)
             if not match:
@@ -152,16 +172,23 @@ def _deny_exec_covers(lines, target) -> bool:
                 ## scope -- do NOT token-sweep, which would over-flag a covering-
                 ## but-harmless rule (a false FAIL rejecting a valid profile).
                 continue
-            qualifier, mode, path_glob = match.groups()
+            priority, qualifier, mode, path_glob = match.groups()
         ## 'owner' applies only when the process euid owns the file. canary.service
         ## runs as User=canary and these targets are root-owned system scripts, so an
         ## owner-deny never matches them; treating it as covering would be a false
         ## FAIL. 'other' (non-owner) and unqualified DO apply.
         if qualifier and qualifier.strip() == 'owner':
             continue
-        ## apparmor_parser accepts uppercase R/X (same bitmask as r/x), so match the
-        ## exec-breaking read/exec bits case-insensitively.
+        ## A negative-priority deny loses to the profile's priority-0 allow, so it does
+        ## NOT break exec (apparmor_parser-confirmed); flagging it is a false FAIL.
+        if priority is not None and int(priority) < 0:
+            continue
+        ## Only a plain file-access mode containing r/x denies the exec. A transition
+        ## mode ('Px'/'ix') or a non-file keyword ('remount'/'link') captured here is
+        ## NOT a plain file deny and does not break exec -- flagging it is a false FAIL.
         mode = mode.lower()
+        if not set(mode) <= _FILE_MODE_LETTERS:
+            continue
         if ('x' in mode or 'r' in mode) and _path_covers(path_glob, target):
             return True
     return False
