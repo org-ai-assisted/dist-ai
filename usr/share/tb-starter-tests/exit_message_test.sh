@@ -144,7 +144,8 @@ esac
 
 ## Tags and entities are removed from the message. That must not end the quoting:
 ## the user is told to run the shown command.
-for hostile_link in "http://example.com/?x=&#39;;id;#" "http://example.com/<a' 'b>;id;#"; do
+for hostile_link in "http://example.com/?x=&#39;;id;#" "http://example.com/<a' 'b>;id;#" \
+  "http://example.com/<a"; do
   printf '%s' '' > "${test_dir}/message"
   tb_start_tor_browser "${hostile_link}"
   # shellcheck disable=SC2034  # read by the sourced function.
