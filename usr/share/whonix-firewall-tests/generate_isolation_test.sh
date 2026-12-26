@@ -1,0 +1,97 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## generate_rulesets.sh runs the scripts of a checkout, possibly as real root.
+## Whatever they leave in their throwaway root, it must not hand out files of the
+## host, and they must not reach the devices of the host.
+
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
+# shellcheck source=./firewall_lib.bash
+source "${script_dir}/firewall_lib.bash"
+# shellcheck source=../dist-ai-tests-common/harness.bash
+source "${script_dir}/../dist-ai-tests-common/harness.bash"
+
+firewall_need_userns "$@"
+
+work_dir="$(mktemp --directory)"
+# shellcheck disable=SC2317  # invoked by the EXIT trap
+cleanup() {
+  safe-rm --recursive --force -- "${work_dir}"
+}
+trap cleanup EXIT
+
+## A file of the host that the package code must not get printed.
+mkdir -- "${work_dir}/host"
+printf '%s\n' 'HOST FILE' > "${work_dir}/host/firewall.nft"
+
+## Run the real generator on a checkout whose firewall scripts are BODY.
+## Sets rc, output (what it printed) and ruleset (what it extracted).
+## Usage: run_generator BODY
+run_generator() {
+  local repo="${work_dir}/repo" out="${work_dir}/out" role
+  safe-rm --recursive --force -- "${repo}" "${out}"
+  mkdir --parents -- "${repo}/usr/bin" "${repo}/usr/libexec/whonix-firewall" "${repo}/etc/whonix_firewall.d"
+  touch -- "${repo}/usr/libexec/whonix-firewall/firewall-common" "${repo}/etc/whonix_firewall.d/30_default.conf"
+  for role in gateway workstation host; do
+    printf '%s\n' '#!/bin/bash' 'set -o errexit' "host='${work_dir}/host'" 'mkdir --parents -- /var/lib' "$1" \
+      > "${repo}/usr/bin/whonix-${role}-firewall"
+    chmod -- 0755 "${repo}/usr/bin/whonix-${role}-firewall"
+  done
+  rc=0
+  output="$(WHONIX_FIREWALL_REPO="${repo}" "${script_dir}/generate_rulesets.sh" "${out}" 2>&1)" || rc="$?"
+  ruleset=''
+  if [ -e "${out}/gateway-default.nft" ]; then
+    ruleset="$(cat -- "${out}/gateway-default.nft")"
+  fi
+}
+
+## Usage: check_no_leak DESCRIPTION
+check_no_leak() {
+  if [[ "${output}${ruleset}" = *'HOST FILE'* ]]; then
+    fail "$1: a file of the host was read"
+  elif [ "${rc}" -eq 0 ]; then
+    fail "$1: the generator reported success"
+  elif [[ "${output}" != *'PACKAGE RAN'* ]]; then
+    fail "$1: the package script did not run: ${output}"
+  else
+    pass "$1: no file of the host was read"
+  fi
+}
+
+# shellcheck disable=SC2016
+run_generator 'printf "%s\n" "PACKAGE RAN"
+ln --symbolic --force -- "${host}/firewall.nft" /log
+exit 1'
+check_no_leak 'log replaced by a symlink'
+
+# shellcheck disable=SC2016
+run_generator 'printf "%s\n" "PACKAGE RAN"
+mkdir -- /var/lib/whonix-firewall
+ln --symbolic -- "${host}/firewall.nft" /var/lib/whonix-firewall/firewall.nft'
+check_no_leak 'ruleset replaced by a symlink'
+
+# shellcheck disable=SC2016
+run_generator 'printf "%s\n" "PACKAGE RAN"
+ln --symbolic -- "${host}" /var/lib/whonix-firewall'
+check_no_leak 'ruleset folder replaced by a symlink'
+
+run_generator 'mkdir -- /var/lib/whonix-firewall
+printf "%s\n" /dev/* > /var/lib/whonix-firewall/firewall.nft
+printf "%s\n" "discarded" > /dev/null'
+check_eq "${rc}" 0 'a script that writes a ruleset succeeds'
+check_eq "${ruleset}" /dev/null 'only /dev/null of the host devices is reachable'
+
+harness_summary
+exit "$(harness_rc)"

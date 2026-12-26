@@ -6,10 +6,11 @@
 ## AI-Assisted
 
 ## Helper of generate_rulesets.sh: bind the system and the package into ROOT and
-## run COMMAND there. Must start in a mount namespace of its own.
+## run COMMAND there, then print FILE of ROOT. The output of COMMAND goes to
+## stderr. Must start in a mount namespace of its own.
 ## chroot and not bwrap: Docker denies pivot_root, even to root.
 ##
-## Usage: enter_root.sh ROOT FIREWALL_REPO HELPER_SCRIPTS COMMAND...
+## Usage: enter_root.sh ROOT FIREWALL_REPO HELPER_SCRIPTS FILE COMMAND...
 
 set -o errexit
 set -o nounset
@@ -24,7 +25,8 @@ export PATH="${PATH}:/usr/sbin"
 root="$1"
 firewall_repo="$2"
 helper_scripts="$3"
-shift 3
+file="$4"
+shift 4
 
 if [ "$(readlink -- /proc/self/ns/mnt)" = "$(readlink -- "/proc/${PPID}/ns/mnt")" ]; then
   printf '%s\n' "FATAL: $0: not in a mount namespace of its own" >&2
@@ -37,7 +39,7 @@ bind_ro() {
   mount --rbind --options ro=recursive -- "${source}" "${target}"
 }
 
-for dir in /usr/bin /usr/sbin /usr/lib /usr/lib64 /etc/alternatives /dev /proc; do
+for dir in /usr/bin /usr/sbin /usr/lib /usr/lib64 /etc/alternatives /proc; do
   if [ -d "${dir}" ]; then
     bind_ro "${dir}" "${dir}"
   fi
@@ -46,8 +48,20 @@ bind_ro "${helper_scripts}" /usr/libexec/helper-scripts
 bind_ro "${firewall_repo}/usr/libexec/whonix-firewall" /usr/libexec/whonix-firewall
 bind_ro "${firewall_repo}/usr/bin" /package
 
+## Not all of /dev: a read-only bind does not stop writes through a device file,
+## and real root may open the disks. Not mknod: a user namespace denies it.
+mkdir -- "${root}/dev"
+touch -- "${root}/dev/null"
+mount --bind -- /dev/null "${root}/dev/null"
+
 ## Without capabilities not even a broken dry run can change the host firewall,
 ## remount the binds writable or leave through /proc. Real root still has to
 ## execute a checkout owned by another user.
+##
+## FILE is read in there too: COMMAND may have made it, or a folder above it, a
+## symlink, which must not resolve to a file of the host.
+# shellcheck disable=SC2016
 chroot "${root}" /usr/bin/setpriv --bounding-set=-all,+dac_override --inh-caps=-all -- \
-  /usr/bin/env --ignore-environment PATH=/usr/sbin:/usr/bin LC_ALL=C "$@"
+  /usr/bin/env --ignore-environment PATH=/usr/sbin:/usr/bin LC_ALL=C \
+  /usr/bin/bash -o errexit -c 'file="$1"; shift; "$@" >&2; cat -- "${file}"' \
+  enter_root "${file}" "$@"

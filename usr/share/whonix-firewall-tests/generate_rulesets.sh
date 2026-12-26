@@ -97,17 +97,19 @@ generate() {
     'user:x:1000:1000::/home/user:/bin/false' \
     > "${root}/etc/passwd"
 
-  local rc=0
+  ## Nothing below root is opened from out here, where a symlink left there by the
+  ## package code would resolve to a file of the host.
+  local rc=0 log="${work_dir}/${name}.log"
   timeout --kill-after=5 30 unshare "${namespaces[@]}" -- \
     "${script_dir}/enter_root.sh" "${root}" "${firewall_repo}" "${helper_scripts}" \
+      /var/lib/whonix-firewall/firewall.nft \
       "/package/whonix-${role}-firewall" --dry-run "$@" \
-      > "${root}/log" 2>&1 || rc="$?"
+      > "${output_dir}/${name}.nft" 2> "${log}" || rc="$?"
   if [ "${rc}" -ne 0 ]; then
     printf '%s\n' "ERROR: ${name}: whonix-${role}-firewall --dry-run exited ${rc}:" >&2
-    cat -- "${root}/log" >&2
+    cat -- "${log}" >&2
     exit 1
   fi
-  cat -- "${root}/var/lib/whonix-firewall/firewall.nft" > "${output_dir}/${name}.nft"
 }
 
 generate gateway-default gateway no 'firewall_mode=full'
