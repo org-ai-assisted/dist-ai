@@ -53,6 +53,8 @@ Checks
                  precedence, and the TERM/curses path fails closed (< 8, no
                  escapes) on an unknown or dumb terminal.
   [I] idempotence: stdisplay(stdisplay(x)) == stdisplay(x) over the corpus.
+  [H] hang:      a long, almost valid SGR sequence finishes at every depth.
+  [V] values:    an 8-bit palette index is accepted exactly for 0-255.
   [F] fuzz:      random Unicode, an escape-biased byte pool (the smuggling
                  channel), and random exclude lists never raise, never break the
                  safety oracle, and stay idempotent -- at every colour depth.
@@ -240,6 +242,28 @@ def sgr_support_subprocess(term):
         return int(proc.stdout.strip())
     except ValueError:
         return None
+
+
+def hostile_sgr_finishes(sgr, repeats=60):
+    """Sanitize a CSI sequence of many zero-padded 8-bit colour fields that ends
+    in an invalid byte. An ambiguous palette regex backtracks exponentially on
+    it, and a regex cannot be interrupted in-process, so run it in a child.
+    Returns True when the child finishes in time with the ESC redacted."""
+    code = (
+        'import sys\n'
+        'sys.path[:0] = %r\n'
+        'from stdisplay.stdisplay import stdisplay\n'
+        "text = '\\x1b[' + '38;5;005;' * %d + 'x'\n"
+        "assert stdisplay(text, sgr=%d) == '_' + text[1:]\n"
+    ) % ([p for p in sys.path if p], repeats, sgr)
+    try:
+        proc = subprocess.run(
+            [sys.executable, '-c', code], capture_output=True,
+            stdin=subprocess.DEVNULL, timeout=30, check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return False
+    return proc.returncode == 0
 
 
 def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-locals
@@ -446,6 +470,22 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
                 check('I:%s:#%d' % (name, idx), once == twice,
                       'not idempotent: %r -> %r -> %r'
                       % (text[:32], once[:32], twice[:32]))
+
+        ## [H] hang: untrusted text must not be able to stall the caller.
+        print('[H] hang: hostile SGR fields finish at every colour depth')
+        for name, sgr in SGR_LEVELS:
+            check('H:%s:finishes' % name, hostile_sgr_finishes(sgr),
+                  'timed out or not redacted')
+
+        ## [V] values: an 8-bit palette index is accepted exactly for 0-255,
+        ## with any number of leading zeros.
+        print('[V] values: 8-bit palette index accepted exactly for 0-255')
+        for value in range(1000):
+            for zeros in ('', '0', '000'):
+                text = '\x1b[38;5;%s%dm' % (zeros, value)
+                want = text if value <= 255 else '_' + text[1:]
+                check('V:%s%d' % (zeros, value),
+                      stdisplay(text, sgr=256) == want, repr(text))
 
     ## -----------------------------------------------------------------------
     ## [F] fuzz. Three channels; each asserts never-raise + oracle-safe +

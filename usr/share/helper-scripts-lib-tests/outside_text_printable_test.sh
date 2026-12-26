@@ -1,0 +1,136 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## Text from outside (captured logs, other programs' output, Tor stream targets) must not reach the terminal with control characters intact.
+## Each case feeds a window-title escape sequence through the REAL library or
+## script and checks that no control byte survives while the readable part does.
+##
+## Targets the installed package by default; HELPER_SCRIPTS_REPO points it at a
+## checkout. No root, no network.
+
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+[ -v HELPER_SCRIPTS_REPO ] || HELPER_SCRIPTS_REPO=""
+libexec_dir="${HELPER_SCRIPTS_REPO}/usr/libexec/helper-scripts"
+
+for subject in pre.bsh onion-time-pre-script tor_stream_success_check.py; do
+  if [ ! -r "${libexec_dir}/${subject}" ]; then
+    printf '%s\n' "FATAL: not readable: '${libexec_dir}/${subject}'" >&2
+    exit 1
+  fi
+done
+
+## The libraries resolve their siblings and the st* tools through these.
+export HELPER_SCRIPTS_PATH="${HELPER_SCRIPTS_REPO}"
+if [ -n "${HELPER_SCRIPTS_REPO}" ]; then
+  export PATH="${HELPER_SCRIPTS_REPO}/usr/bin:${PATH}"
+  export PYTHONPATH="${HELPER_SCRIPTS_REPO}/usr/lib/python3/dist-packages"
+fi
+
+work_dir="$(mktemp --directory)"
+# shellcheck disable=SC2317
+cleanup() {
+  safe-rm --recursive --force -- "${work_dir}" || true
+}
+trap cleanup EXIT
+
+pass_count=0
+fail_count=0
+
+## Passes when 'readable' is present and no control byte except newline and tab
+## is left in the captured output.
+check_printable() {
+  local label output readable unprintable
+
+  label="$1"
+  output="$2"
+  readable="$3"
+  unprintable="${output//[[:print:]$'\n\t']/}"
+
+  if [[ "${output}" != *"${readable}"* ]]; then
+    fail_count=$(( fail_count + 1 ))
+    printf '%s\n' "FAIL: ${label}: readable text missing: $(printf '%q' "${output}")"
+  elif [ -n "${unprintable}" ]; then
+    fail_count=$(( fail_count + 1 ))
+    printf '%s\n' "FAIL: ${label}: control byte survived: $(printf '%q' "${output}")"
+  else
+    pass_count=$(( pass_count + 1 ))
+    printf '%s\n' "PASS: ${label}"
+  fi
+}
+
+hostile=$'before\e]0;title\aafter'
+readable=']0;title'
+
+## pre.bsh dumps the captured log of a failing maintainer script.
+cat > "${work_dir}/maintainer.sh" <<'CASE'
+#!/bin/bash
+set -e
+source "${HELPER_SCRIPTS_PATH}/usr/libexec/helper-scripts/pre.bsh"
+disable_echo
+printf '%s\n' "${HOSTILE}"
+false
+CASE
+output="$(HOSTILE="${hostile}" NO_COLOR=1 TERM=dumb bash "${work_dir}/maintainer.sh" 2>&1)" || true
+check_printable 'pre.bsh: captured log' "${output}" "${readable}"
+check_printable 'pre.bsh: error report shown' "${output}" 'END ERROR in'
+
+## onion-time-pre-script reports text read from other programs.
+cat > "${work_dir}/onion_time.sh" <<'CASE'
+#!/bin/bash
+source "${HELPER_SCRIPTS_PATH}/usr/libexec/helper-scripts/onion-time-pre-script"
+output_cmd "${HOSTILE}"
+CASE
+output="$(HOSTILE="${hostile}" bash "${work_dir}/onion_time.sh" 2>&1)"
+check_printable 'onion-time-pre-script: output_cmd' "${output}" "${readable}"
+
+## A Tor stream target, delivered by a stand-in for the stem library.
+mkdir --parents -- "${work_dir}/python/stem"
+cat > "${work_dir}/python/stem/__init__.py" <<'CASE'
+class StreamStatus:
+    SUCCEEDED = "SUCCEEDED"
+CASE
+cat > "${work_dir}/python/stem/control.py" <<'CASE'
+class EventType:
+    STREAM = "STREAM"
+CASE
+cat > "${work_dir}/python/stem/connection.py" <<'CASE'
+import os
+
+
+class _Event:
+    status = "SUCCEEDED"
+    target = os.environ["HOSTILE"]
+
+
+class _Controller:
+    def add_event_listener(self, listener, _event_type):
+        listener(_Event())
+
+    def remove_event_listener(self, _listener):
+        pass
+
+    def close(self):
+        pass
+
+
+def connect():
+    return _Controller()
+CASE
+output="$(HOSTILE="${hostile}" PYTHONPATH="${work_dir}/python:${PYTHONPATH:-}" \
+  "${libexec_dir}/tor_stream_success_check.py" 1 2>&1)" || true
+check_printable 'tor_stream_success_check: target' "${output}" "${readable}"
+
+printf '%s\n' ""
+printf '%s\n' "${pass_count} pass, ${fail_count} fail"
+[ "${fail_count}" -eq 0 ]

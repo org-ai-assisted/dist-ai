@@ -317,7 +317,25 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
             check('E:%s:no-slip' % case, not output_violations(proc.stdout),
                   'leaked: ' + repr(proc.stdout[:64]))
 
+        ## With stdin closed and no file named nothing is scanned, which must
+        ## not be reported as clean.
+        closed = subprocess.run(
+            tool_argv(), capture_output=True, env=tool_env(), check=False,
+            timeout=TIMEOUT_SECONDS, preexec_fn=lambda: os.close(0),
+        )
+        check('E:closed-stdin:exit2', closed.returncode == 2,
+              'exit %d stderr=%r' % (closed.returncode, closed.stderr[:120]))
+
         with tempfile.TemporaryDirectory() as tmp:
+            ## The system error text repeats the name, so it needs cleaning too.
+            odd = os.path.join(tmp, 'missing-\u00e9')
+            proc = run_paths([odd])
+            check('E:missing-odd-name:exit2', proc.returncode == 2,
+                  'exit %d' % proc.returncode)
+            check('E:missing-odd-name:stderr-safe',
+                  not output_violations(proc.stderr),
+                  'leaked: ' + repr(proc.stderr[:160]))
+
             missing = os.path.join(tmp, 'does-not-exist')
             proc = run_paths([missing])
             check('E:missing-path:exit2', proc.returncode == 2,

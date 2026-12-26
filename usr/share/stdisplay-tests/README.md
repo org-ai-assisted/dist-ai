@@ -63,6 +63,11 @@ exactly the SGR class and flags everything that could inject.
   an unknown or dumb terminal (probed in a subprocess, since `setupterm()` is
   process-global).
 - **[I] idempotence**: `stdisplay(stdisplay(x)) == stdisplay(x)` over the corpus.
+- **[H] hang**: a long, almost valid SGR sequence finishes at every colour depth
+  (run in a child with a timeout) -- an ambiguous palette regex would backtrack
+  exponentially on it.
+- **[V] values**: an 8-bit palette index is accepted exactly for 0-255, with any
+  number of leading zeros.
 - **[F] fuzz**: random Unicode, an escape-biased byte pool (the smuggling
   channel, heavy on `ESC` and the bytes that build CSI/OSC/DCS), and random
   `exclude_sgr` lists never raise, never break the safety oracle, and stay
