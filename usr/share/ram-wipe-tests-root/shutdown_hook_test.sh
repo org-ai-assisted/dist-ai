@@ -12,6 +12,7 @@
 ## - A disk that is still mounted below /run is NOT touched. Deleting user data
 ##   there is the worst thing this hook could do.
 ## - The keyring that caches the disk encryption passphrase is cleared.
+## - A file that remains is reported, even if its name is only a newline.
 ## - wiperam=skip does none of this.
 ##
 ## What remains in RAM is measured by ram-wipe-residue-test.
@@ -40,7 +41,7 @@ if [ "${1:-}" != '--in-namespace' ]; then
   }
   trap cleanup EXIT
   rc=0
-  for mode in run disks skip; do
+  for mode in run disks newline skip; do
     mkdir --parents -- "${work_dir}/${mode}"
     unshare --mount -- bash -- "$0" --in-namespace "${work_dir}/${mode}" "${mode}" || rc=1
   done
@@ -86,6 +87,11 @@ if [ "${mode}" = 'disks' ]; then
   mount --bind -- "${work_dir}/disk1" /run/disk1
   mount --bind -- "${work_dir}/disk2" /run/media/user/disk2
 fi
+if [ "${mode}" = 'newline' ]; then
+  mkdir -- /run/separate
+  mount -t tmpfs tmpfs /run/separate
+  touch -- $'/run/separate/\n'
+fi
 
 wiperam=''
 [ "${mode}" != 'skip' ] || wiperam='skip'
@@ -97,6 +103,9 @@ check 'initramfs kept' test -e /run/initramfs/shutdown
 if [ "${mode}" = 'disks' ]; then
   check 'disk mounted directly below /run untouched' test -s "${work_dir}/disk1/file"
   check 'disk mounted deeper below /run untouched' test -s "${work_dir}/disk2/file"
+  check 'what remains is reported' grep --quiet 'RAM wipe incomplete' "${work_dir}/output"
+fi
+if [ "${mode}" = 'newline' ]; then
   check 'what remains is reported' grep --quiet 'RAM wipe incomplete' "${work_dir}/output"
 fi
 if [ "${mode}" = 'run' ]; then
