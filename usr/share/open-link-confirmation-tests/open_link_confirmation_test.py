@@ -289,9 +289,11 @@ def run_qt_check(results):
         for case, arg, warning in (
             ("too_long", "A" * (DIALOG_TRIM + 1), "too long to show"),
             ("spaces_before_host", "http://a" + " " * 600 + "@b", "Scroll"),
+            ("tabs_before_host", "http://a" + "\t" * 200 + "@b", "Scroll"),
         ):
             lines = shown_text(render_dialog_msg(boot_role, arg)).split("\n")
-            shown = [n for n, x in enumerate(lines) if x == arg[:DIALOG_TRIM]]
+            address = percent_encoded(os.fsencode(arg)[:DIALOG_TRIM])
+            shown = [n for n, x in enumerate(lines) if x == address]
             warned = [n for n, x in enumerate(lines) if warning in x]
             if shown and warned and warned[0] < shown[0]:
                 results.ok("qt:" + name + ":" + case)

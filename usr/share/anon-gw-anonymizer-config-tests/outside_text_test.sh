@@ -22,7 +22,9 @@ export LC_ALL=C
 [ -v ANON_GW_ANONYMIZER_CONFIG_REPO ] || ANON_GW_ANONYMIZER_CONFIG_REPO=""
 usr_dir="${ANON_GW_ANONYMIZER_CONFIG_REPO}/usr"
 export ANON_GW_ANONYMIZER_CONFIG_PATH="${ANON_GW_ANONYMIZER_CONFIG_REPO}"
-export NO_COLOR=1
+## A colour terminal: colour codes can hide the text that follows them.
+unset NO_COLOR
+export COLORTERM=truecolor
 
 for subject in bin/anon-verify bin/anon-log libexec/gateway-shortcuts/restarttor; do
   if [ ! -r "${usr_dir}/${subject}" ]; then
@@ -38,7 +40,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-export HOSTILE=$'before\e]0;title\aafter'
+export HOSTILE=$'before\e]0;title\aafter\e[30;40m'
 for command_name in leaprun journalctl; do
   cat > "${work_dir}/${command_name}" <<'STUB'
 #!/bin/bash
@@ -68,9 +70,34 @@ check() {
 }
 
 check bin/anon-verify 1 "[warn] before_]0;title_after"
-check bin/anon-verify 1 "contain unknown option 'before_]0;title_after'"
+check bin/anon-verify 1 "contain unknown option 'before_]0;title_after_[30;40m'"
 check bin/anon-log 0 "[warn] before_]0;title_after"
 check libexec/gateway-shortcuts/restarttor 0 "[warn] before_]0;title_after"
+
+## The option name is searched literally, not as a pattern.
+printf '%s\n' 'a(b[c^ 1' 'Bridge secret' > "${work_dir}/torrc"
+cat > "${work_dir}/search.sh" <<'CASE'
+#!/bin/bash
+source "${ANON_GW_ANONYMIZER_CONFIG_PATH}/usr/libexec/anon-gw-anonymizer-config/torrc-parser"
+torrc_files=("$1")
+unknown_option_specifier "$2"
+safe-rm --force -- "${temp_verbose_torrc}"
+CASE
+## check_search OPTION EXPECTED_TEXT
+check_search() {
+  local output
+  output="$(bash "${work_dir}/search.sh" "${work_dir}/torrc" "$1" 2>&1)" || true
+  if [[ "${output}" = *"$2"* ]] && [[ "${output}" != *secret* ]]; then
+    pass_count=$((pass_count + 1))
+    printf '%s\n' "PASS: search for option '$1'"
+  else
+    fail_count=$((fail_count + 1))
+    printf '%s\n' "FAIL: search for option '$1': $(printf '%q' "${output}")"
+  fi
+}
+
+check_search 'a(b[c^' 'torrc:1:a(b[c^ 1'
+check_search '.*' '(none -- no files'
 
 printf '%s\n' "${pass_count} pass, ${fail_count} fail"
 [ "${fail_count}" = 0 ]

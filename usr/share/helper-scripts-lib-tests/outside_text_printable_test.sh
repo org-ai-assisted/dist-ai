@@ -101,6 +101,10 @@ output="$(HOSTILE="${hostile}" NO_COLOR=1 bash "${work_dir}/log_run.sh" 2>&1)"
 check_printable 'log_run_silent_if_success: output' "${output}" "${readable}"
 check_printable 'log_run_silent_if_success: exit code kept' "${output}" 'rc=3'
 
+## 'stcat | head' ends as quietly as 'cat | head'.
+{ seq 100000 | stcat 2>"${work_dir}/stcat.err" | head --lines=1 >/dev/null; } || true
+check_printable 'stcat: closed pipe is no error' "errors:$(<"${work_dir}/stcat.err"):end" 'errors::end'
+
 ## pre.bsh dumps the captured log of a failing maintainer script.
 cat > "${work_dir}/maintainer.sh" <<'CASE'
 #!/bin/bash
