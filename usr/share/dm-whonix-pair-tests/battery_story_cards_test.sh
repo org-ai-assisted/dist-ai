@@ -455,5 +455,40 @@ assert "a failed redactor withholds the body with an honest marker (not silent-e
 assert "a failed redactor still writes the cards (evidence structure not dropped)" \
    test "$(card_count "${shot_dir}")" -gt 1
 
+## --- the leak-lane FAILURE card: die's message names the leaked clearnet destinations ---------
+leak_reason='LEAK: clearnet dst(s) that are NOT Tor relays on the GW NIC: 203.0.113.7 2001:db8::7 -- NOT Tor-only'
+shot_dir="${work}/die-leak"
+mkdir --parents -- "${shot_dir}"
+die_err="${work}/die-leak.err"
+die_rc=0
+( die "${FAIL_RC}" "${leak_reason}" ) 2>"${die_err}" || die_rc=$?
+assert "die keeps its exit code" test "${die_rc}" -eq "${FAIL_RC}"
+assert "the failure card publishes no leaked IPv4 destination" no_literal "${shot_dir}" '203.0.113.7'
+assert "the failure card publishes no leaked IPv6 destination" no_literal "${shot_dir}" '2001:db8::7'
+assert "the failure card keeps the reason" \
+   grep --quiet --fixed-strings 'NOT Tor relays on the GW NIC' "${shot_dir}/98-failure.card.txt"
+assert "stderr keeps the destinations for the operator" \
+   grep --quiet --fixed-strings '203.0.113.7 2001:db8::7' "${die_err}"
+
+shot_dir="${work}/die-failclosed"
+mkdir --parents -- "${shot_dir}"
+( IP_REDACT=/bin/false; die "${FAIL_RC}" "${leak_reason}" ) 2>/dev/null || true
+assert "a failed redactor publishes no leaked destination" no_dotted_quad "${shot_dir}"
+assert "a failed redactor marks the failure card as withheld" \
+   grep --quiet --fixed-strings 'IP redaction failed' "${shot_dir}/98-failure.card.txt"
+
+## ANY leak-mode card is redacted by the single writer, title included.
+shot_dir="${work}/leak-any-card"
+mkdir --parents -- "${shot_dir}"
+story_card 99 any-card 'title 203.0.113.7' 'body 203.0.113.7'
+assert "a leak-mode card redacts title and body" no_dotted_quad "${shot_dir}"
+
+## Functional cards carry package versions, which are valid dotted quads.
+shot_dir="${work}/functional-card"
+mkdir --parents -- "${shot_dir}"
+( mode='functional'; story_card 61 check1 'Release check 1' 'kicksecure-base-files 18.2.1.9' )
+assert "a functional card keeps a dotted-quad version" \
+   grep --quiet --fixed-strings '18.2.1.9' "${shot_dir}/61-check1.card.txt"
+
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ] || exit 1
