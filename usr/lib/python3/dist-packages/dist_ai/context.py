@@ -235,7 +235,16 @@ class FileContext:
     def from_disk(cls, abspath, relpath=None):
         """Build from a file on disk. Returns None for a symlink or a
         non-regular file; source is None if the bytes are not valid UTF-8 (the
-        raw bytes are kept regardless, so the non-ASCII floor still sees them)."""
+        raw bytes are kept regardless, so the non-ASCII floor still sees them).
+
+        ABSPATH is normalized to an absolute path so the gitattributes query
+        ('-C dirname(abspath)' ... '-- abspath', see _query_attrs) cannot double
+        a relative dir prefix (a relative 'sub/f' would run 'git -C sub -- sub/f'
+        -> 'sub/sub/f' and silently read NO attributes). The DISPLAY path keeps
+        the caller's original value (or RELPATH) -- normalization is for the git
+        query, not for what gets reported."""
+        display = relpath if relpath is not None else abspath
+        abspath = os.path.abspath(abspath)
         if not os.path.isfile(abspath) or os.path.islink(abspath):
             return None
         try:
@@ -246,8 +255,7 @@ class FileContext:
         ## No eager decode: source derives lazily from raw (see __init__), so a
         ## large non-shell / binary file is classified and skipped without ever
         ## building a whole-file str.
-        return cls(relpath if relpath is not None else abspath,
-                   abspath=abspath, raw=raw, disk_backed=True)
+        return cls(display, abspath=abspath, raw=raw, disk_backed=True)
 
     @contextlib.contextmanager
     def materialized(self):

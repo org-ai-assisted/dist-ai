@@ -160,6 +160,19 @@ else
    note_fail "source-decode hardening invariant broken (got '${lazy_dec}')"
 fi
 
+## --- from_disk normalizes a relative path for the gitattributes query --------
+## Canary: a NUL-free shell file marked 'binary' in .gitattributes, read via a
+## RELATIVE subdir path (the hand-run sweep's shape), must be is_binary True.
+## Pre-fix, from_disk left the path relative, so '-C dirname' doubled the prefix
+## ('git -C vend -- vend/data.sh') and the attribute lookup silently read {} ->
+## is_binary False. The display path must stay relative (not absolutized).
+reldisk="$("${tool_test_dir}/from_disk_relpath_attrs_probe.py" "${test_dir}")"
+if [ "${reldisk}" = "True" ]; then
+   note_pass "from_disk normalizes a relative path so the gitattributes query is not doubled"
+else
+   note_fail "from_disk relative-path gitattributes query doubled the dir prefix (got '${reldisk}')"
+fi
+
 if [ "${fail}" -ne 0 ]; then
    printf '%s\n' "pre-push-engine-hardening: ${passc} pass, ${fail} fail, 0 skip -- FAILURES above." >&2
    exit 1
