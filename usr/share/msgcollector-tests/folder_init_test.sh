@@ -123,7 +123,7 @@ check() {
    output="$(run_caller "${xdg}" "${body}")"
    verdict=PASS
    ## The exit codes of timeout.
-   if output_has_line 'EXIT_STATUS=124' "${output}" || output_has_line 'EXIT_STATUS=137' "${output}"; then
+   if [[ "${output##*EXIT_STATUS=}" =~ ^(124|137)$ ]]; then
       verdict=FAIL
       printf '%s\n' "FAIL: ${description}: the caller hung"
    elif [ -n "${must_contain}" ] && ! output_has_line "${must_contain}" "${output}"; then
