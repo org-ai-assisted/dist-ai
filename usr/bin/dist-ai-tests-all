@@ -304,6 +304,7 @@ integration_suites=(
    secure-terminal-tests-apparmor
    secure-terminal-tests-mutation
    security-misc-tests-root
+   ram-wipe-tests-root
    tb-updater-tests-sandbox-resume
    terminal-resilience-tests
 )
@@ -336,8 +337,7 @@ itself, not a monorepo subpath -- which is the per-repo CI entry point.
 --list-components prints every valid --component value, one per line, and exits.
 
 --helper-scripts-root DIR supplies a helper-scripts checkout for components
-whose suites drive a helper-scripts tool (open-link-confirmation ->
-sanitize-string), needed in standalone-component mode where no sibling
+whose suites need helper-scripts (open-link-confirmation), needed in standalone-component mode where no sibling
 helper-scripts checkout exists.
 
 --genmkfile-root DIR supplies a genmkfile checkout for components whose suites
@@ -390,8 +390,8 @@ pkg_dir() {
       printf '%s' "${component_root%/*}/dist-encrypted-tests"
       return 0
    fi
-   ## Auxiliary helper-scripts checkout: some components' suites drive a
-   ## helper-scripts tool (open-link-confirmation -> sanitize-string). In
+   ## Auxiliary helper-scripts checkout: some components' suites need
+   ## helper-scripts (open-link-confirmation). In
    ## standalone-component mode there is no sibling helper-scripts, so accept
    ## its root explicitly via --helper-scripts-root.
    if [ -n "${helper_scripts_root}" ] && [ "${name}" = 'helper-scripts' ]; then
@@ -797,6 +797,9 @@ wire() {
       privleap)
          wire_env=( "PRIVLEAP_REPO=$( pkg_dir privleap )" )
          ;;
+      ram-wipe)
+         wire_env=( "RAM_WIPE_REPO=$( pkg_dir ram-wipe )" )
+         ;;
       security-misc)
          ## Suites read security-misc's shipped config/tools from the checkout
          ## via SECURITY_MISC_REPO. REMOUNT_SECURE_BIN: the userns check-no-write
@@ -837,22 +840,13 @@ wire() {
          fi
          ;;
       open-link-confirmation)
-         ## PYTHONPATH so the checkout's sanitize-string can import its library
-         ## (see the sanitize-string note); without it sanitize-string emits
-         ## nothing and the display-safety checks pass vacuously.
          wire_env=(
             "OPEN_LINK_CONFIRMATION_BIN=$( pkg_dir open-link-confirmation )/usr/libexec/open-link-confirmation/open-link-confirmation"
          )
-         ## sanitize-string + its library come from helper-scripts: wire them ONLY when a
-         ## helper-scripts checkout was resolved. An empty ${hs} would otherwise point these at
-         ## the host's /usr/bin/sanitize-string + system dist-packages -- silently testing the
-         ## INSTALLED tool instead of the checkout under review (false green/red). Absent, the
-         ## suite resolves no subject and skips/fails loudly, like every other component here.
+         ## The script sources helper-scripts libraries. Wire them only when a
+         ## checkout was resolved, else the installed ones are used.
          if [ -n "${hs}" ]; then
-            wire_env+=(
-               "SANITIZE_STRING_BIN=${hs}/usr/bin/sanitize-string"
-               "PYTHONPATH=${hs}/usr/lib/python3/dist-packages${PYTHONPATH:+:${PYTHONPATH}}"
-            )
+            wire_env+=( "HELPER_SCRIPTS_PATH=${hs}" )
          fi
          ;;
       sdwdate-gui)
@@ -1764,6 +1758,9 @@ suite_component() {
          ;;
       systemcheck)
          printf '%s' 'systemcheck'
+         ;;
+      ram-wipe)
+         printf '%s' 'ram-wipe'
          ;;
       tirdad)
          printf '%s' 'tirdad'
