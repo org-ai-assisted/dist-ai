@@ -21,8 +21,9 @@ Policy: redact every run of characters SHAPED like an IPv4 or IPv6 address -- pu
 private, loopback or link-local alike -- to a fixed placeholder. The verdict survives
 in the probe name, status and message wording; the literal address does not. Shape
 decides, not validity: masking a non-address is harmless, a missed address is not.
-A clock time, a MAC address and a five-part build number do not have the shape. An
-IPv4 :port and a /prefix are preserved (not sensitive).
+A clock time and a MAC address do not have the shape. An IPv4 :port and a /prefix are
+preserved (not sensitive). Out of scope: a guest that disguises an address on purpose
+(split by a space or control byte, spelled out); no pattern can catch that.
 
 Exit: 0 always (a filter; an unreadable stream yields its replace-decoded text).
 """
@@ -43,10 +44,8 @@ _RUN = re.compile(r"[0-9A-Fa-f:.]+")
 ## The fewest colons in an uncompressed address (six groups plus an IPv4 tail). A MAC has five.
 _IPV6_MIN_COLONS = 6
 
+## Four dotted groups or more: tcpdump appends the port as a fifth ("10.0.2.15.443").
 _IPV4 = re.compile(r"(?<![0-9])[0-9]++(?:\.[0-9]++){3,}+")
-
-## A build number ("18.2.1.9.0") has exactly this many dots.
-_BUILD_NUMBER_DOTS = 4
 
 _ZONE = re.compile(re.escape(PLACEHOLDER) + r"%[0-9A-Za-z._-]+")
 
@@ -55,26 +54,18 @@ def _v6(match):
     run = match.group(0)
     if run.count(":") < _IPV6_MIN_COLONS and "::" not in run:
         return run
-    if not run.strip(":."):
-        return run
     ## Keep the colon of a label ("dst:2001:db8::1") and the period that ends a sentence.
     label = ":" if run[0] == ":" and run[1] != ":" else ""
     end = "." if run[-1] == "." else ""
     return label + PLACEHOLDER + end
 
 
-def _v4(match):
-    if match.group(0).count(".") == _BUILD_NUMBER_DOTS:
-        return match.group(0)
-    return PLACEHOLDER
-
-
 def redact_ips(text):
     """Return `text` with every IPv4/IPv6 literal replaced by PLACEHOLDER. IPv6 first, so the IPv4
     pass cannot take the dotted tail away from an IPv6 address."""
     text = _RUN.sub(_v6, text)
-    text = _IPV4.sub(_v4, text)
-    return _ZONE.sub(PLACEHOLDER, text)
+    text = _ZONE.sub(PLACEHOLDER, text)
+    return _IPV4.sub(PLACEHOLDER, text)
 
 
 def main():

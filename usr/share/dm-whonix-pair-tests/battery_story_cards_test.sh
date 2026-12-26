@@ -437,8 +437,12 @@ assert "a full 8-group IPv6 is redacted" \
    test "$(redact_one 'addr 2001:db8:1:2:3:4:5:6 end')" = 'addr [ip redacted] end'
 assert "a :port after an IPv4 is preserved" \
    test "$(redact_one 'from 162.159.200.123:123 now')" = 'from [ip redacted]:123 now'
-assert "a 5-component dotted build token is NOT partial-matched as an IP" \
-   test "$(redact_one 'build 18.2.1.9.0 tag')" = 'build 18.2.1.9.0 tag'
+assert "tcpdump address.port pairs are redacted" \
+   test "$(redact_one '10.0.2.15.54321 > 203.0.113.7.443:')" = '[ip redacted] > [ip redacted]:'
+assert "the unspecified IPv6 address is redacted" \
+   test "$(redact_one 'on [::]:443 and http://a.example')" = 'on [[ip redacted]]:443 and http://a.example'
+assert "text after an IPv4 address is kept" \
+   test "$(redact_one 'http://203.0.113.7%20FAIL')" = 'http://[ip redacted]%20FAIL'
 
 assert "an IPv4 after an ellipsis is redacted" \
    test "$(redact_one 'to ...203.0.113.7')" = 'to ...[ip redacted]'
