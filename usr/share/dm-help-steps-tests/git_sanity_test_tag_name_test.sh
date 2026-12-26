@@ -32,7 +32,7 @@ trap cleanup EXIT
 source "${script}"
 
 git() {
-  command git -c core.hooksPath=/dev/null -c user.name=test -c user.email=test@example.com "$@"
+  command git -c core.hooksPath=/dev/null -c commit.gpgsign=false -c user.name=test -c user.email=test@example.com "$@"
 }
 
 # shellcheck disable=SC2034

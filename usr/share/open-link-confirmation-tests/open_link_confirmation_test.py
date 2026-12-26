@@ -58,7 +58,7 @@ def resolve_script():
     )
 
 
-SCRIPT = resolve_script()
+SCRIPT = os.path.abspath(resolve_script())
 LINK_TO_HTML = os.path.join(os.path.dirname(SCRIPT), "link-to-html")
 
 ## The shipped script source, read once in main() after its existence is
@@ -98,7 +98,7 @@ def link_to_html(arg):
 
 
 def percent_encoded(arg):
-    """The address as the user should see and copy it."""
+    """The address (str or bytes) as the user should see and copy it."""
     return "".join(
         chr(b) if 0x20 <= b < 0x7F else f"%{b:02X}" for b in os.fsencode(arg)
     )
@@ -209,15 +209,22 @@ def render_dialog_msg(boot_role, arg):
             work + "/bin/get-kernel-param",
             "#!/bin/bash\nprintf '%s\\n' '" + boot_role + "'\n",
         )
-        env = dict(
-            os.environ,
-            HOME=work,
-            MESSAGE_FILE=work + "/message",
-            MSGCOLLECTOR_PATH=work,
-            OPEN_LINK_CONFIRMATION_PATH=root,
-            PATH=work + "/bin:" + os.environ["PATH"],
-            link_confirmation_for_links="1",
+        ## Without it, a disposable VM would open the link instead of asking.
+        write_executable(
+            work + "/bin/qubesdb-read", "#!/bin/bash\nprintf '%s\\n' AppVM\n"
         )
+        ## Nothing else is inherited: a caller's settings can skip the dialog.
+        env = {
+            "HOME": work,
+            "MESSAGE_FILE": work + "/message",
+            "MSGCOLLECTOR_PATH": work,
+            "OPEN_LINK_CONFIRMATION_PATH": root,
+            "PATH": work + "/bin:" + os.environ["PATH"],
+            "link_confirmation_for_links": "1",
+        }
+        for name in ("HELPER_SCRIPTS_PATH", "PYTHONPATH"):
+            if name in os.environ:
+                env[name] = os.environ[name]
         subprocess.run([SCRIPT, arg], capture_output=True, check=False, env=env)
         with open(work + "/message", encoding="ascii") as handle:
             return handle.read()
@@ -265,25 +272,31 @@ def run_qt_check(results):
         for case, arg in cases.items():
             message = render_dialog_msg(boot_role, arg)
             anchors, images = qt_active_markup(message)
-            expected = percent_encoded(arg)[:DIALOG_TRIM]
+            expected = percent_encoded(os.fsencode(arg)[:DIALOG_TRIM])
             if anchors or images:
                 results.fail(
                     "qt:" + name + ":" + case,
                     "anchors=" + str(anchors) + " images=" + str(images),
                 )
-            elif expected not in shown_text(message):
+            elif expected not in shown_text(message).split("\n"):
                 results.fail(
                     "qt:" + name + ":" + case,
                     "exact address missing: " + repr(message[:300]),
                 )
             else:
                 results.ok("qt:" + name + ":" + case)
-        message = render_dialog_msg(boot_role, "A" * (DIALOG_TRIM + 1))
-        text = shown_text(message)
-        if "A" * DIALOG_TRIM in text and "address is too long" in text:
-            results.ok("qt:" + name + ":too_long")
-        else:
-            results.fail("qt:" + name + ":too_long", repr(text[-300:]))
+        ## Spaces would move the real host out of sight without a warning.
+        for case, arg, warning in (
+            ("too_long", "A" * (DIALOG_TRIM + 1), "too long to show"),
+            ("spaces_before_host", "http://a" + " " * 600 + "@b", "Scroll"),
+        ):
+            lines = shown_text(render_dialog_msg(boot_role, arg)).split("\n")
+            shown = [n for n, x in enumerate(lines) if x == arg[:DIALOG_TRIM]]
+            warned = [n for n, x in enumerate(lines) if warning in x]
+            if shown and warned and warned[0] < shown[0]:
+                results.ok("qt:" + name + ":" + case)
+            else:
+                results.fail("qt:" + name + ":" + case, repr(lines)[-300:])
 
 
 ## ---------------------------------------------------------------------------
