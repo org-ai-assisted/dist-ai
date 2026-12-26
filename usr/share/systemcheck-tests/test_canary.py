@@ -49,6 +49,8 @@ class TestJsonFieldGet(unittest.TestCase):
     """json-field-get prints the top-level field named in argv[1] from the JSON
     on stdin, and exits non-zero on a missing key or malformed JSON."""
 
+    script: str
+
     @classmethod
     def setUpClass(cls) -> None:
         cls.script = _libexec('json-field-get')
@@ -118,6 +120,9 @@ class TestCanarySourceable(unittest.TestCase):
     """canary is written source-able: sourcing it defines its functions without
     running canary_main (which fetches over Tor and writes /var/lib/canary) and
     without leaking strict-mode into the caller."""
+
+    script: str
+    hs_root: str
 
     @classmethod
     def setUpClass(cls) -> None:
