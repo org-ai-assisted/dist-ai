@@ -55,6 +55,9 @@ def _uid(user):
 
 
 class PamNamespaceE2E(unittest.TestCase):
+    level: int
+    _created: list[str]
+
     @classmethod
     def setUpClass(cls):
         if os.geteuid() != 0:

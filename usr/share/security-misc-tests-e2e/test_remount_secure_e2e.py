@@ -82,6 +82,9 @@ def mount_count():
 
 
 class RemountSecureE2E(unittest.TestCase):
+    level: int
+    created: list[str]
+
     @classmethod
     def setUpClass(cls):
         if os.geteuid() != 0:

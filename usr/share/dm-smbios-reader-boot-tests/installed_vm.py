@@ -24,6 +24,7 @@ import tempfile
 import threading
 import time
 import types
+from typing import Any
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
@@ -114,7 +115,7 @@ class InstalledVM:
             dm_smbios_reader_qemu_args=extra)
         self._cleanup = None
         self._qmp = qmp_client.QMPClient(self._qmp_path)
-        self.serial = None
+        self.serial: Any = None
 
     def __enter__(self):
         try:

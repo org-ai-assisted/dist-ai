@@ -36,9 +36,14 @@ import installed_vm  # noqa: E402  pylint: disable=wrong-import-position
 
 PAGE = 4096
 
+## A separate tmpfs below /run, as systemd mounts one per service with credentials. The hook
+## does not enter it: systemd has to unmount it during shutdown.
+NESTED_TMPFS = "/run/credentials/dm-residue.service"
+
 ROOT_PLACES = {
     "file_on_encrypted_disk": "/var/lib/dm-residue",
     "run": "/run/dm-residue",
+    "run_nested_tmpfs": NESTED_TMPFS + "/secret",
     "system_tmp": "/tmp/dm-residue",  # nosec B108
     "system_dev_shm": "/dev/shm/dm-residue",  # nosec B108
 }
@@ -122,6 +127,8 @@ def plant(machine, nonce):
     script = "/run/dm-plant.py"
     machine.check("printf %%s %s | base64 -d > %s && chmod 0644 %s"
                   % (base64.b64encode(PLANT.encode()).decode(), script, script))
+    machine.check("mkdir --parents %s && mount -t tmpfs -o mode=0700 tmpfs %s"
+                  % (NESTED_TMPFS, NESTED_TMPFS))
     run = "python3 -I %s %s" % (script, nonce)
     machine.check("%s write %s" % (
         run, " ".join("%s=%s" % item for item in ROOT_PLACES.items())))
