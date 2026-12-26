@@ -74,9 +74,9 @@ run_dispatch() {
    ## script sets earlier. Stubbing invented function names instead tested
    ## nothing.
    printf '%s\n' '#!/bin/bash' 'printf "%s\n" "LOCKED x11"' >"${bin}/xscreensaver-command"
-   printf '%s\n' '#!/bin/bash' 'printf "%s\n" "LOCKED wayland <b>"' 'exit "${SWAYLOCK_RC:-0}"' >"${bin}/swaylock"
+   printf '%s\n' '#!/bin/bash' 'printf "%s\n" "LOCKED wayland <b>"' 'sleep "${SWAYLOCK_SECONDS:-0}"' 'exit "${SWAYLOCK_RC:-0}"' >"${bin}/swaylock"
    chmod 0755 -- "${bin}/xscreensaver-command" "${bin}/swaylock"
-   for tool in id bash sh printf grep sed cat timeout env flock sanitize-string; do
+   for tool in id bash sh printf grep sed cat timeout env flock sleep sanitize-string; do
       real="$(type -P "${tool}" || true)"
       if [ -n "${real}" ]; then
          ln --symbolic --force -- "$(realpath -- "${real}")" "${bin}/${tool}"
@@ -154,11 +154,18 @@ check 'a refused lock is reported if no other call runs' "exited with code '2'" 
    'XDG_SESSION_TYPE=wayland WAYLAND_DISPLAY=wayland-a SWAYLOCK_RC=2'
 exec {held_fd}>"${work_dir}/lock-screen-wayland-a.lock"
 flock --nonblock "${held_fd}"
-check 'a missing lock file folder does not prevent locking' 'REACHED_END' \
-   'XDG_SESSION_TYPE=wayland WAYLAND_DISPLAY=wayland-a XDG_RUNTIME_DIR=/nonexistent'
+check 'a missing lock file folder does not prevent locking' "exited with code '1'" \
+   'XDG_SESSION_TYPE=wayland WAYLAND_DISPLAY=wayland-a XDG_RUNTIME_DIR=/nonexistent SWAYLOCK_RC=1'
 check 'a lock on another display does not count' "exited with code '2'" \
    'XDG_SESSION_TYPE=wayland WAYLAND_DISPLAY=wayland-b SWAYLOCK_RC=2'
 output="$(run_dispatch 'XDG_SESSION_TYPE=wayland WAYLAND_DISPLAY=wayland-a SWAYLOCK_RC=2')"
+## The other call ends while this one still waits for swaylock.
+exec {held_fd}>&-
+( flock --exclusive 9; sleep 1 ) 9>"${work_dir}/lock-screen-wayland-a.lock" &
+sleep 0.3
+check 'two refused locks are both reported' "exited with code '2'" \
+   'XDG_SESSION_TYPE=wayland WAYLAND_DISPLAY=wayland-a SWAYLOCK_RC=2 SWAYLOCK_SECONDS=3'
+wait
 if [ -z "${output}" ]; then
    pass_count=$(( pass_count + 1 ))
    printf '%s\n' 'PASS: an already locked screen is a quiet success'

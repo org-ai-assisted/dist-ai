@@ -56,6 +56,8 @@ PYTHON_SHEBANG_BYTES = PYTHON_SHEBANG.encode("ascii")
 PYTHON_SHEBANG_ISOLATED = "#!/usr/bin/python3 -IBu"
 PYTHON_SHEBANGS_ACCEPTED = (
     PYTHON_SHEBANG_BYTES, PYTHON_SHEBANG_ISOLATED.encode("ascii"))
+## Python options that the hardened line keeps.
+PYTHON_KEPT_OPTIONS_RE = re.compile(rb"python[0-9.]*(\s+-[Bsu]+)*\s*$")
 ## A basename that IS a python interpreter ('python', 'python3', 'python3.11').
 PYTHON_NAME_RE = re.compile(rb'^python[0-9.]*$')
 
@@ -307,9 +309,9 @@ class PythonShebang(Rule):
             return
         data = ctx.source.encode("utf-8")
         first, end = _first_line_span(data)
-        ## An 'I' may be isolated mode. Finding out needs a parser for env and
-        ## python options, so leave the choice to a human.
-        if first not in PYTHON_SHEBANGS_ACCEPTED and b"I" not in first:
+        ## Any other python option may protect the file (-I, -E, -P), so leave the
+        ## choice to a human.
+        if first not in PYTHON_SHEBANGS_ACCEPTED and PYTHON_KEPT_OPTIONS_RE.search(first):
             yield Edit(0, end, PYTHON_SHEBANG, "python-shebang")
 
 

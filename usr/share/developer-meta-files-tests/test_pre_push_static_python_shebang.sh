@@ -187,6 +187,9 @@ x = 1
 expect_fix 'possible isolated mode left to a human' '#!/usr/bin/python3 -IuB
 x = 1
 ' '#!/usr/bin/python3 -IuB'
+expect_fix 'other protective options left to a human' '#!/usr/bin/python3 -EPsBu
+x = 1
+' '#!/usr/bin/python3 -EPsBu'
 expect_fix 'non-python unchanged'    '#!/bin/bash
 true
 ' '#!/bin/bash'

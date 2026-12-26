@@ -307,6 +307,9 @@ review "over-long line warned"         'char line|truncate'
 ## Zero-width characters count too.
 new_repo; head -c 6000 /dev/zero | sed 's/\x00/\xe2\x80\x8b/g' > longline.txt; printf '%s\n' '' >> longline.txt; git add -A; git commit -qm x
 review "over-long zero-width line warned" 'char line|truncate'
+## A tab takes up to 8 columns.
+new_repo; head -c 700 /dev/zero | tr '\0' '\t' > longline.txt; printf '%s\n' 'x' >> longline.txt; git add -A; git commit -qm x
+review "over-long tab line warned"     'char line|truncate'
 
 ## --- binary blob in driver mode: --stat only, viewer NOT opened ---
 new_repo; { printf '%s\0' 'a'; printf '%s\n' 'b'; } > bin.dat; git add -A; git commit -qm x
