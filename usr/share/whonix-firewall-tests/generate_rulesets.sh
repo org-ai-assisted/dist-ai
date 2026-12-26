@@ -33,7 +33,6 @@ firewall_require_subject \
   /usr/bin/whonix-workstation-firewall \
   /usr/bin/whonix-host-firewall \
   /usr/libexec/whonix-firewall/firewall-common
-firewall_need_userns "$@"
 
 helper_scripts="$(readlink --canonicalize-existing -- "${HELPER_SCRIPTS_PATH:-}/usr/libexec/helper-scripts")"
 
@@ -41,10 +40,12 @@ helper_scripts="$(readlink --canonicalize-existing -- "${HELPER_SCRIPTS_PATH:-}/
 ## by another user.
 namespaces=( --mount )
 if [ "$(id -u)" != "0" ]; then
+  firewall_need_userns "$@"
   namespaces+=( --user --map-root-user )
 fi
 
 mkdir --parents -- "${output_dir}"
+safe-rm --force -- "${output_dir}"/*.nft
 work_dir="$(mktemp --directory)"
 cleanup() {
   safe-rm --recursive --force -- "${work_dir}"
@@ -68,7 +69,7 @@ generate() {
       marker=libvirt-dist/marker
       ;;
   esac
-  mkdir --parents -- "${root}/etc/whonix_firewall.d" "${root}/run" "${root}/tmp" \
+  mkdir --parents -- "${root}/etc" "${root}/usr/local/etc/whonix_firewall.d" "${root}/run" "${root}/tmp" \
     "${root}/usr/share/${marker%/*}"
   touch -- "${root}/usr/share/${marker}"
   ln --symbolic -- usr/bin usr/sbin usr/lib usr/lib64 "${root}"
@@ -76,16 +77,19 @@ generate() {
     mkdir -- "${root}/run/sdwdate"
     touch -- "${root}/run/sdwdate/first_success"
   fi
-  printf '%s\n' "${config}" > "${root}/etc/whonix_firewall.d/50_test.conf"
+  ## Read after the shipped /etc/whonix_firewall.d.
+  printf '%s\n' "${config}" > "${root}/usr/local/etc/whonix_firewall.d/50_test.conf"
   ## Fixed UIDs keep the rulesets comparable between machines.
   printf '%s\n' \
     'root:x:0:0::/root:/bin/false' \
+    'debian-tor:x:101:101::/var/lib/tor:/bin/false' \
     'clearnet:x:103:103::/run/clearnet:/bin/false' \
     'tunnel:x:104:104::/run/tunnel:/bin/false' \
     'notunnel:x:105:105::/run/notunnel:/bin/false' \
     'systemcheck:x:106:106::/run/systemcheck:/bin/false' \
     'sdwdate:x:107:107::/run/sdwdate:/bin/false' \
     'updatesproxycheck:x:108:108::/run/updatesproxycheck:/bin/false' \
+    'user:x:1000:1000::/home/user:/bin/false' \
     > "${root}/etc/passwd"
 
   local rc=0

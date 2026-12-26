@@ -42,6 +42,7 @@ for dir in /usr/bin /usr/sbin /usr/lib /usr/lib64 /etc/alternatives /dev /proc; 
 done
 bind_ro "${helper_scripts}" /usr/libexec/helper-scripts
 bind_ro "${firewall_repo}/usr/libexec/whonix-firewall" /usr/libexec/whonix-firewall
+bind_ro "${firewall_repo}/etc/whonix_firewall.d" /etc/whonix_firewall.d
 bind_ro "${firewall_repo}/usr/bin" /package
 
 ## Without CAP_NET_ADMIN not even a broken dry run can change the host firewall.

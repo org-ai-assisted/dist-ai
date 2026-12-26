@@ -97,13 +97,16 @@ printf '%s\n' "${0##*/} $*" >> "${STATUS_LOG}"
 EOF
 done
 chmod -- +x "${stub_dir}/nft" "${stub_dir}/mkdir" "${stub_dir}/touch" "${stub_dir}/safe-rm"
+## The installed preinst also moves obsolete conffiles.
+printf '%s\n' "#!/bin/bash" "exit 0" > "${stub_dir}/dpkg-maintscript-helper"
+chmod -- +x "${stub_dir}/dpkg-maintscript-helper"
 status_log="${stub_dir}/status-invocations.log"
 export STATUS_LOG="${status_log}"
 printf '%s' "" > "${status_log}"
 
 run_exit=0
 firewall_lockdown_nft="${lockdown_nft_abs}" NFT_LOG="${nft_log}" PATH="${stub_dir}:${PATH}" \
-  bash "${enable_firewall}" >/dev/null 2>&1 || run_exit="$?"
+  "${firewall_confine[@]}" bash "${enable_firewall}" >/dev/null 2>&1 || run_exit="$?"
 
 if [ "${run_exit}" = "1" ]; then
   pass "on_failure path exits 1"
@@ -141,7 +144,7 @@ fi
 printf '%s' "" > "${status_log}"
 run_exit=0
 firewall_lockdown_nft="${lockdown_nft_abs}" NFT_LOG="${nft_log}" NFT_EXIT=1 PATH="${stub_dir}:${PATH}" \
-  bash "${enable_firewall}" >/dev/null 2>&1 || run_exit="$?"
+  "${firewall_confine[@]}" bash "${enable_firewall}" >/dev/null 2>&1 || run_exit="$?"
 
 if [ "${run_exit}" = "1" ]; then
   pass "failed lockdown exits 1"
@@ -169,7 +172,7 @@ EOF
 chmod -- +x "${stub_dir}/status-files"
 status_files_log() {
   printf '%s' "" > "${status_log}"
-  PATH="${stub_dir}:${PATH}" "${stub_dir}/status-files" "${1}"
+  PATH="${stub_dir}:${PATH}" "${firewall_confine[@]}" "${stub_dir}/status-files" "${1}"
 }
 status_files_log ""
 if grep --quiet --fixed-strings --line-regexp -- "touch ${network_permitted_status}" "${status_log}"; then
@@ -212,16 +215,16 @@ for unit in networking.service ifup@.service qubes-network-uplink@.service \
     pass "${unit} requires the network permission"
   else
     fail "${unit} does not require the network permission"
+    continue
+  fi
+  ## These also stop the network when a package upgrade restarts the firewall.
+  if grep --extended-regexp -- '^(Requires|Requisite|BindsTo|PartOf)=.*whonix-firewall' \
+    "usr/lib/systemd/system/${unit}.d/"*.conf >&2; then
+    fail "${unit} is stopped together with whonix-firewall.service"
+  else
+    pass "${unit} is not stopped together with whonix-firewall.service"
   fi
 done
-
-## These also stop the network when a package upgrade restarts the firewall.
-if grep --recursive --extended-regexp -- '^(Requires|Requisite|BindsTo|PartOf)=.*whonix-firewall' \
-  usr/lib/systemd/system/*.d/ >&2; then
-  fail "a network unit is stopped together with whonix-firewall.service"
-else
-  pass "no network unit is stopped together with whonix-firewall.service"
-fi
 
 ## ---------------------------------------------------------------------------
 ## 2. The static ruleset matches the expected statement sequence

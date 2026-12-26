@@ -757,20 +757,20 @@ wire() {
       whonix-firewall)
          ## DISTINCT from the whonix-firewall-leaktest netns suite below (same
          ## component, same repo).
-         wire_env=(
-            "WHONIX_FIREWALL_REPO=$( pkg_dir whonix-firewall )"
-            "HELPER_SCRIPTS_PATH=${hs}"
-         )
+         wire_env=( "WHONIX_FIREWALL_REPO=$( pkg_dir whonix-firewall )" )
+         if [ -n "${hs}" ]; then
+            wire_env+=( "HELPER_SCRIPTS_PATH=${hs}" )
+         fi
          ;;
       whonix-firewall-leaktest)
          ## netns leak suite loads the generated whonix-firewall ruleset and drives the
          ## shared anon-leak-test injector. anon-leak-test is a standalone sibling repo;
          ## pkg_dir yields its path only when known, else the suite inherits
          ## ANON_LEAK_TEST_REPO from the environment.
-         wire_env=(
-            "WHONIX_FIREWALL_REPO=$( pkg_dir whonix-firewall )"
-            "HELPER_SCRIPTS_PATH=${hs}"
-         )
+         wire_env=( "WHONIX_FIREWALL_REPO=$( pkg_dir whonix-firewall )" )
+         if [ -n "${hs}" ]; then
+            wire_env+=( "HELPER_SCRIPTS_PATH=${hs}" )
+         fi
          local anon_repo
          anon_repo="$( pkg_dir anon-leak-test )"
          ## if/then/fi, not `&&`: a bare `[ ] && ...` as the branch's last command would

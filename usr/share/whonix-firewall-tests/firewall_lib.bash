@@ -8,19 +8,40 @@
 ## Shared by the whonix-firewall suites: subject resolution and user namespaces.
 ## style-ok: no-strict -- sourced-only fragment
 
+firewall_lib_dir="$(dirname -- "$(readlink --canonicalize -- "${BASH_SOURCE[0]}")")"
+# shellcheck source=../dist-ai-tests-common/suite-exit.bash
+source "${firewall_lib_dir}/../dist-ai-tests-common/suite-exit.bash"
+
 ## Checkout under test; empty selects the installed package.
 firewall_repo="${WHONIX_FIREWALL_REPO:-}"
 if [ -n "${firewall_repo}" ]; then
   firewall_repo="$(readlink --canonicalize -- "${firewall_repo}")"
 fi
+## firewall-common sources helper-scripts below this path, after a cd.
+if [ -n "${HELPER_SCRIPTS_PATH:-}" ]; then
+  HELPER_SCRIPTS_PATH="$(readlink --canonicalize -- "${HELPER_SCRIPTS_PATH}")"
+  export HELPER_SCRIPTS_PATH
+fi
+
+## Prefix for package code: as root, it must not reach the host firewall even
+## if it bypasses a stub or a dry run.
+# shellcheck disable=SC2034
+firewall_confine=()
+if [ "$(id -u)" = "0" ]; then
+  # shellcheck disable=SC2034
+  firewall_confine=( setpriv --bounding-set=-net_admin --inh-caps=-net_admin -- )
+fi
 
 firewall_require_subject() {
   local path
   for path in "$@"; do
-    if [ ! -r "${firewall_repo}${path}" ]; then
-      printf '%s\n' "FATAL: '${firewall_repo}${path}' not readable; set WHONIX_FIREWALL_REPO to a checkout or install whonix-firewall" >&2
-      exit 1
+    if [ -r "${firewall_repo}${path}" ]; then
+      continue
     fi
+    if [ -z "${firewall_repo}" ]; then
+      result_skip_target_absent "whonix-firewall is not installed; set WHONIX_FIREWALL_REPO to a checkout"
+    fi
+    result_fail "FATAL: '${firewall_repo}${path}' not readable"
   done
 }
 

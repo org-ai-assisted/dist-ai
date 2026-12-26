@@ -191,9 +191,10 @@ leaktest_preconditions() {
    if [ "$(id -u)" != '0' ]; then
       skip_case 'requires real root (netns + nf_nat); run under sudo'
    fi
-   ruleset_file="${WHONIX_FIREWALL_RULESETS:-}/gateway-default.nft"
+   : "${WHONIX_FIREWALL_RULESETS:?run the case through whonix-firewall-leaktest-tests, or set this to generate_rulesets.sh output}"
+   ruleset_file="${WHONIX_FIREWALL_RULESETS}/gateway-default.nft"
    if [ ! -r "${ruleset_file}" ]; then
-      printf '%s\n' "FATAL: gateway ruleset not readable: ${ruleset_file}; run the case through whonix-firewall-leaktest-tests, or set WHONIX_FIREWALL_RULESETS to generate_rulesets.sh output" >&2
+      printf '%s\n' "FATAL: gateway ruleset not readable: ${ruleset_file}" >&2
       exit 1
    fi
    ## The shared L2 injector comes from the anon-leak-test checkout (same source the

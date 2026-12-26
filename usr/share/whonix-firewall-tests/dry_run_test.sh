@@ -87,13 +87,17 @@ contains gateway-default \
   'counter reject' \
   'redirect to :9040' \
   'redirect to :5300' \
+  'inet nat output skuid 101 counter return' \
+  'inet filter output skuid 101 counter accept' \
   'tcp dport 9050 counter accept' \
   'tcp dport 9150 counter accept' \
   'nd-neighbor-solicit' \
   "${urpf_chain}" \
   "${urpf_rule}"
 
+## Tor itself must use the VPN.
 contains gateway-vpn 'oifname tun0 counter accept'
+omits gateway-vpn 'skuid 101'
 
 contains gateway-int-tif \
   "${urpf_chain}" \
@@ -109,6 +113,7 @@ contains gateway-timesync-sdwdate-ok 'redirect to :9040'
 omits gateway-timesync-sdwdate-ok 'tcp dport 9050 counter reject'
 
 contains gateway-no-socks 'oifname lo counter accept' 'redirect to :9040'
+omits gateway-no-socks 'tcp dport 9050 counter accept' 'tcp dport 9150 counter accept'
 
 contains workstation-default \
   'add table inet filter' \
