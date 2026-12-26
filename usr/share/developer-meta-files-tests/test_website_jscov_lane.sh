@@ -214,5 +214,17 @@ else
    fail "webcheck-jscov-sandbox: identity not honored (covered rc=${cov_rc} want !=77; non-covered rc=${noncov_rc} want 77)"
 fi
 
+## --- 8. no jscov file skips with a top-level return ---
+
+## Node accepts it in CommonJS, but Biome cannot parse such a file and leaves it unlinted.
+return_rc=0
+return_files="$(grep --files-with-matches --extended-regexp '^(if \(.*\{ *)?return;' \
+   -- "${jscov_dir}"/*.test.js)" || return_rc=$?
+if [ "${return_rc}" -eq 1 ]; then
+   pass 'jscov: no file has a top-level return'
+else
+   fail "jscov: top-level return (grep rc=${return_rc}) in: ${return_files}"
+fi
+
 printf '%s\n' "" "test_website_jscov_lane: ${pass_count} pass, ${fail_count} fail, 0 skip"
 [ "${fail_count}" -eq 0 ]

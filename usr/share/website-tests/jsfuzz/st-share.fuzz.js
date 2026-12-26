@@ -17,7 +17,7 @@ const { fc, test, sitePath, adversarialString } = require('./fuzz-harness.js');
 const { loadScript } = require('./harness.js');
 
 const JS = sitePath('secure-terminal.github.io', 'share.js');
-if (!require('node:fs').existsSync(JS)) { return; }   // skip when this site is absent (partial checkout)
+if (!require('node:fs').existsSync(JS)) { process.exit(0); }   // skip when this site is absent (partial checkout)
 
 const DANGER = /^\s*(javascript|data|vbscript):/i;
 const HOSTCHARS = /^[a-z0-9.-]+$/i;

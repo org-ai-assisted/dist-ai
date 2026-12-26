@@ -15,7 +15,7 @@ const { fc, test, sitePath, adversarialString } = require('./fuzz-harness.js');
 const { loadScript } = require('./harness.js');
 
 const JS = sitePath('output-lies.github.io', 'terminal/xray.js');
-if (!require('node:fs').existsSync(JS)) { return; }   // skip when this site is absent (partial checkout)
+if (!require('node:fs').existsSync(JS)) { process.exit(0); }   // skip when this site is absent (partial checkout)
 const ANALYZER = sitePath('output-lies.github.io', 'analyze/analyzer.js');
 const withOL = function (w) { w.OL = require(ANALYZER); };
 

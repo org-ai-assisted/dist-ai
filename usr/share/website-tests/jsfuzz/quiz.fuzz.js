@@ -16,7 +16,7 @@ const { fc, test, sitePath } = require('./fuzz-harness.js');
 const { loadScript } = require('./harness.js');
 
 const JS = sitePath('output-lies.github.io', 'quiz/quiz.js');
-if (!require('node:fs').existsSync(JS)) { return; }   // skip when this site is absent (partial checkout)
+if (!require('node:fs').existsSync(JS)) { process.exit(0); }   // skip when this site is absent (partial checkout)
 const tick = function () { return new Promise(function (r) { setImmediate(r); }); };
 
 /* One question: answer is 'lie' or 'honest'; two choice buttons; a verdict span. */

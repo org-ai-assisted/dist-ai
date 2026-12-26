@@ -206,5 +206,17 @@ else
    fail "jsfuzz: fuzz test(s) missing an absent-site self-skip:${missing_fguard}"
 fi
 
+## --- 10. no jsfuzz file skips with a top-level return ---
+
+## Node accepts it in CommonJS, but Biome cannot parse such a file and leaves it unlinted.
+return_rc=0
+return_files="$(grep --files-with-matches --extended-regexp '^(if \(.*\{ *)?return;' \
+   -- "${jsfuzz_dir}"/*.fuzz.js)" || return_rc=$?
+if [ "${return_rc}" -eq 1 ]; then
+   pass 'jsfuzz: no file has a top-level return'
+else
+   fail "jsfuzz: top-level return (grep rc=${return_rc}) in: ${return_files}"
+fi
+
 printf '%s\n' "" "test_website_jsfuzz_lane: ${pass_count} pass, ${fail_count} fail, 0 skip"
 [ "${fail_count}" -eq 0 ]

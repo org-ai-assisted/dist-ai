@@ -16,7 +16,7 @@ const { fc, test, sitePath, adversarialString } = require('./fuzz-harness.js');
 const { loadScript } = require('./harness.js');
 
 const JS = sitePath('secure-terminal.github.io', 'copy.js');
-if (!require('node:fs').existsSync(JS)) { return; }   // skip when this site is absent (partial checkout)
+if (!require('node:fs').existsSync(JS)) { process.exit(0); }   // skip when this site is absent (partial checkout)
 const CMD = 'sudo apt update';
 function box(cmdText) {
   /* button ships `hidden` like the real page (progressive enhancement); the IIFE reveals it. */

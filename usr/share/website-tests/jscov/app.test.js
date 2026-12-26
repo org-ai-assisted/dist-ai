@@ -24,12 +24,12 @@ function quietConsole() {
 //    (built-tree lane) the minified app.min.js, so the WHOLE suite re-runs against served bytes
 //    (minifier-integrity). This is app.js's primary commit-time gate.
 //  - else: the dist-ai jscov LANE's staged wiki-stage root (belt-and-suspenders, when a stage root
-//    is passed). Self-skip if neither resolves, so a partial checkout never throws at load.
+//    is passed). Self-skip if that root lacks app.js (partial checkout); a missing APP_JS fails.
 const { sitePath } = require("./harness.js");
 const APP_JS = process.env.APP_JS
   ? path.resolve(process.env.APP_JS)
   : sitePath("kicksecure-stage.github.io", "app.js");
-if (!require("node:fs").existsSync(APP_JS)) { return; }   // no subject -> self-skip (partial checkout / no stage root)
+if (!process.env.APP_JS && !require("node:fs").existsSync(APP_JS)) { process.exit(0); }   // no subject -> self-skip (partial checkout / no stage root)
 // //# sourceURL names the eval'd script so V8/c8 attribute coverage to app.js (else it is
 // unmapped eval code and coverage reads 0/0).
 // Raw source; vm.Script's `filename` option (in load()) attributes c8 coverage to app.js -- it
