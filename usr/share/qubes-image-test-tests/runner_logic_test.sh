@@ -523,6 +523,11 @@ assert "qit_wait_for_verdict: the guest step is traced" \
    grep --quiet 'last-step=.*boot.*ing' <<< "${wv_trace}"
 assert "qit_wait_for_verdict: the traced step carries no ESC" \
    test "${wv_trace}" = "${wv_trace//$'\033'/}"
+{ printf '%s' 'QUBES_BOOTTEST_STEP '; head --bytes=2097152 /dev/zero | tr '\0' '\033'; printf '%s\n' ""; } > "${wv_dir}/long.log"
+wv_start="${SECONDS}"
+SLEEP=true qit_wait_for_verdict "${wv_dir}/long.log" 60 >/dev/null 2>&1 || true
+assert "qit_wait_for_verdict: a huge hostile step line does not stall the poll" \
+   test "$(( SECONDS - wv_start ))" -lt 20
 
 ## REGRESSION (agy): the prune .active fd is opened READ-ONLY ('<', no O_CREAT/O_TRUNC). A '>' open
 ## (a) would RECREATE .active if a concurrent pruner unlinked it in the [ -e ]..open window -- making

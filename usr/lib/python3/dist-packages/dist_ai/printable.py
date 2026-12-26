@@ -8,9 +8,10 @@
 import re
 
 # Characters str.isprintable() accepts although a terminal draws nothing for them: Unicode
-# Default_Ignorable_Code_Point (combining grapheme joiner, Hangul fillers, variation selectors).
+# Default_Ignorable_Code_Point (combining grapheme joiner, Hangul fillers, variation selectors)
+# and the blank braille pattern.
 _INVISIBLE = re.compile(
-    r"[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u3164\ufe00-\ufe0f\uffa0"
+    r"[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0"
     r"\U000e0100-\U000e01ef]")
 
 
