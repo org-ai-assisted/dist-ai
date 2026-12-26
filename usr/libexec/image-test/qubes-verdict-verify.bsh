@@ -30,6 +30,9 @@
 ## would leak into (and could kill) the sourcing shell.
 ## style-ok: R-003 -- 3-space indent to match the image-test libexec siblings (kvm-image-ingest.bsh)
 
+# shellcheck source=./guest-output.bsh
+source "$(dirname -- "$(readlink --canonicalize -- "${BASH_SOURCE[0]}")")/guest-output.bsh"
+
 ## The sentinel token the in-guest verdict script prints (see qubes_ingest_verdict_script).
 QUBES_VERDICT_SENTINEL="${QUBES_VERDICT_SENTINEL:-QUBES_BOOTTEST_VERDICT}"
 
@@ -131,6 +134,12 @@ qubes_verdict_field() {
 ## stdout (published as the step evidence). Returns 0 only on a fully-clean verdict.
 ##   $1 SERIAL_LOG
 qubes_verdict_verify() {
+   guest_run_shown qubes_verdict_evaluate "$1"
+}
+
+## The verdict with the guest's text still RAW in the report. Call qubes_verdict_verify instead.
+##   $1 SERIAL_LOG
+qubes_verdict_evaluate() {
    local serial_log="$1" line sc rs fu rc=0
    printf '%s\n' "== standalone boot verdict (in-guest systemcheck via serial): ${serial_log} =="
    line="$(qubes_verdict_line "${serial_log}")"

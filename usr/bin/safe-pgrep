@@ -275,6 +275,8 @@ for target in "${targets[@]}"; do
          ## would see a bogus second record).
          cmdline="$(tr '\0\n\r' '   ' < "/proc/${target}/cmdline" 2>/dev/null || true)"
          cmdline="${cmdline% }"
+         ## argv is set by the process itself: no control or escape byte may reach the terminal.
+         cmdline="${cmdline//[![:print:]]/?}"
       fi
       if [ -n "${cmdline}" ]; then
          printf '%s\n' "${target} ${cmdline}"

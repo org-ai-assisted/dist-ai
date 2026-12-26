@@ -269,5 +269,21 @@ true > "${globdir}/systemcheck=9"
 assert "field: a '*' token does not glob cwd files (no-glob loop)" \
    bash -c 'cd "$1" || exit 1; source "$2"; [ "$(qubes_verdict_field "QUBES_BOOTTEST_VERDICT systemcheck=* pad=x" systemcheck)" = "*" ]' _ "${globdir}" "${lib}"
 
+## --- guest text in the report is cleaned; the fields are still judged on the raw value ---
+S_HOSTILE="${work}/hostile.log"
+printf '%s\n' \
+   "QUBES_BOOTTEST_SYSTEMCHECK_OUTPUT_BEGIN" \
+   "readable${esc}[2J"$'\xe2\x80\xae'"diagnostic" \
+   "QUBES_BOOTTEST_SYSTEMCHECK_OUTPUT_END" \
+   "QUBES_BOOTTEST_VERDICT systemcheck=1 remount_secure=bad${esc}]0;x failed_units=evil${esc}[2J.service" \
+   > "${S_HOSTILE}"
+rc=0
+hostile_out="$(qubes_verdict_verify "${S_HOSTILE}" 2>&1)" || rc=$?
+assert "verify: a hostile guest log still fails" test "${rc}" = 1
+assert "verify: the report carries no ESC" test "${hostile_out}" = "${hostile_out//"${esc}"/}"
+assert "verify: the report carries no bidi override" \
+   test "${hostile_out}" = "${hostile_out//$'\xe2\x80\xae'/}"
+assert "verify: the diagnostics stay readable" grep --quiet 'readable.*diagnostic' <<< "${hostile_out}"
+
 printf '%s\n' "" "verdict_verify_test: ${pass} pass, ${fail} fail"
 [ "${fail}" -eq 0 ]

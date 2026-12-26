@@ -516,6 +516,14 @@ SLEEP="${wv_dir}/sleep-emit" \
 assert "qit_wait_for_verdict: a sentinel arriving during the final sleep -> rc 0 (post-loop final check)" \
    test "${wv_rc}" = 0
 
+## The progress trace shows the guest's last step without any control byte.
+printf '%s\n' $'QUBES_BOOTTEST_STEP boot\033[2Jing' > "${wv_dir}/step.log"
+wv_trace="$(SLEEP=true qit_wait_for_verdict "${wv_dir}/step.log" 60 2>&1 || true)"
+assert "qit_wait_for_verdict: the guest step is traced" \
+   grep --quiet 'last-step=.*boot.*ing' <<< "${wv_trace}"
+assert "qit_wait_for_verdict: the traced step carries no ESC" \
+   test "${wv_trace}" = "${wv_trace//$'\033'/}"
+
 ## REGRESSION (agy): the prune .active fd is opened READ-ONLY ('<', no O_CREAT/O_TRUNC). A '>' open
 ## (a) would RECREATE .active if a concurrent pruner unlinked it in the [ -e ]..open window -- making
 ## that pruner's rmdir fail ENOTEMPTY -- and (b) TRUNCATES the file at open. Probe the mode

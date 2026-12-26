@@ -500,6 +500,8 @@ qit_wait_for_verdict() {
             ## abort a bare caller; today's `if qit_wait_for_verdict` caller disables errexit, but keep
             ## it robust for any future direct call. `--` guards a leading-dash serial_log path.
             laststep="$("${GREP:-grep}" -a -- 'QUBES_BOOTTEST_STEP' "${serial_log}" 2>/dev/null | tail -n 1 | tr -d '\r')" || true
+            ## guest text: no control or escape byte may reach the terminal.
+            laststep="${laststep//[![:print:]]/?}"
             printf '%s\n' "qubes-image-test: waited ${waited}/${timeout}s for verdict; serial=$(wc -c < "${serial_log}" 2>/dev/null || printf '%s' 0)B last-step=[${laststep:-none}]" >&2
          else
             printf '%s\n' "qubes-image-test: waited ${waited}/${timeout}s for verdict; serial log not yet a readable regular file" >&2

@@ -103,7 +103,7 @@ marker_pid=$!
 ## an early exit before they exist is harmless). No sleep 300 leaks if an assertion aborts.
 cleanup() {
    local p
-   for p in "${marker_pid:-}" "${nl_pid:-}" "${c1_pid:-}"; do
+   for p in "${marker_pid:-}" "${nl_pid:-}" "${esc_pid:-}" "${c1_pid:-}"; do
       # shellcheck disable=SC2015  # guarded cleanup: || true is the intended fallthrough
       [ -n "${p}" ] && kill "${p}" 2>/dev/null || true
    done
@@ -190,6 +190,18 @@ else
    fail "safe-pgrep -a produced ${line_count} lines for one match (newline leaked)"
 fi
 
+## A process sets its own argv, so the listing must not carry its escape bytes.
+escmarker="ESC-$$-${RANDOM}"
+bash -c 'exec -a "$1" sleep 300' _ "${escmarker}"$'\x1b[2J\xe2\x80\xaetail' &
+esc_pid=$!
+require_marker_ready "${escmarker}"
+esc_out="$("${pgrep_bin}" -a "${escmarker}")"
+if [[ "${esc_out}" == "${esc_pid} ${escmarker}"*tail* ]] && [[ "${esc_out}" != *[![:print:]]* ]]; then
+   pass "safe-pgrep -a lists argv without control or escape bytes"
+else
+   fail "safe-pgrep -a leaked raw argv bytes: ${esc_out@Q}"
+fi
+
 ## --- F7: exit-code contract -- 0 iff >= 1 signalled ------------------------------------------
 c1marker="EXIT-$$-${RANDOM}"
 bash -c 'exec -a "$1" sleep 300' _ "${c1marker}" &
@@ -212,11 +224,11 @@ else
 fi
 
 printf '%s\n' '' "${passes} pass, ${failures} fail, 0 skip"
-## Guard against a silently-skipped block reading green: the full path runs 17 assertions, so a
+## Guard against a silently-skipped block reading green: the full path runs 18 assertions, so a
 ## clean run with fewer means something was skipped (e.g. a marker never appeared).
-if [ "${failures}" -eq 0 ] && [ "$(( passes + failures ))" -ne 17 ]; then
+if [ "${failures}" -eq 0 ] && [ "$(( passes + failures ))" -ne 18 ]; then
    printf '%s\n' \
-      "FAIL: expected 17 assertions, only $(( passes + failures )) ran -- a block was silently skipped" >&2
+      "FAIL: expected 18 assertions, only $(( passes + failures )) ran -- a block was silently skipped" >&2
    exit 1
 fi
 if [ "${failures}" -ne 0 ]; then
