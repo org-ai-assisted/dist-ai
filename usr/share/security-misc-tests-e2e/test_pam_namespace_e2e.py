@@ -10,7 +10,7 @@ End-to-end test for security-misc pam_namespace polyinstantiation, on a REAL
 booted systemd system (the VBox LXQt image lane, or any installed host).
 
 Verifies the user-method-on-hardened-tmpfs design actually works at runtime:
-  - the dedicated /run/security_misc tmpfs is mounted nosuid,nodev,noexec;
+  - the dedicated /run/pam_namespace tmpfs is mounted nosuid,nodev,noexec;
   - a logged-in account's /tmp, /dev/shm, /var/tmp are its own per-account
     instances with the expected mount options, and noexec is ENFORCED;
   - two accounts are isolated (neither sees the other's temp files);
@@ -22,6 +22,7 @@ DESTRUCTIVE + root-only: creates and removes throwaway accounts and toggles
 linger. Runs as root on the target; an authorized skip off-target.
 """
 
+import grp
 import os
 import subprocess
 import time
@@ -73,11 +74,20 @@ class PamNamespaceE2E(unittest.TestCase):
             raise RuntimeError(
                 'refusing to run: test account(s) already exist and teardown '
                 'would delete them: %s' % ', '.join(preexisting))
+        ## /run/pam_namespace is noexec by itself. /var/tmp and /run/user/<uid> depend on
+        ## the remount-secure level.
+        cls.level = int(sh('remount-secure --print-effective-level').stdout)
         cls._created = []
         for user in USERS:
             if sh('useradd --create-home --shell /bin/bash %s'
                   % user).returncode == 0:
                 cls._created.append(user)
+        ## What an account needs on Kicksecure: 'console' for
+        ## 'systemd-run --machine USER@' (pam_access), and the group that owns sudo
+        ## (user-sysmaint-split makes it non-executable for others).
+        subprocess.run(['usermod', '--append', '--groups', 'console,%s'
+                        % grp.getgrgid(os.stat('/usr/bin/sudo').st_gid).gr_name,
+                        USERS[0]], check=True)
 
     @classmethod
     def tearDownClass(cls):
@@ -109,12 +119,14 @@ class PamNamespaceE2E(unittest.TestCase):
     def test_3_per_account_instance_and_options(self):
         user = USERS[0]
         checks = {  # nosec B108
-            '/tmp': ('%s/tmp-inst/%s' % (HARDENED_TMPFS, user), HARDEN_OPTS),  # nosec B108
-            '/dev/shm': ('%s/shm-inst/%s' % (HARDENED_TMPFS, user), HARDEN_OPTS),  # nosec B108
-            '/var/tmp': ('/var/tmp/tmp-inst/%s' % user, ('nosuid', 'nodev')),  # nosec B108
+            '/tmp': ('tmpfs[/tmp-inst/%s]' % user, HARDEN_OPTS),  # nosec B108
+            '/dev/shm': ('tmpfs[/shm-inst/%s]' % user, HARDEN_OPTS),  # nosec B108
+            '/var/tmp': ('[/var/tmp/tmp-inst/%s]' % user,
+                         HARDEN_OPTS[:{0: 0, 1: 2}.get(self.level, 3)]),  # nosec B108
         }
         for polydir, (want_src, want_opts) in checks.items():
-            res = login_sh(user, 'findmnt -no SOURCE,OPTIONS --target %s | head -1'
+            ## Mounts stack here. The last one listed is on top, so it is the one in use.
+            res = login_sh(user, 'findmnt --raw -no SOURCE,OPTIONS --mountpoint %s | tail -1'
                            % polydir)
             out = res.stdout.strip()
             self.assertIn(want_src, out,
@@ -125,7 +137,9 @@ class PamNamespaceE2E(unittest.TestCase):
                               '%s missing %s: %s' % (polydir, opt, out))
 
     def test_4_noexec_enforced(self):
-        for polydir in ('/tmp', '/dev/shm'):  # nosec B108
+        for polydir in ('/tmp', '/dev/shm', '/var/tmp'):  # nosec B108
+            if polydir == '/var/tmp' and self.level < 2:  # nosec B108
+                continue
             res = login_sh(USERS[0],
                            'p=%s/x.sh; printf "#!/bin/sh\\necho RAN\\n" > "$p"; '
                            'chmod +x "$p"; "$p"' % polydir)
@@ -272,9 +286,10 @@ class PamNamespaceE2E(unittest.TestCase):
                       'empties XDG_RUNTIME_DIR and kills greetd autologin'
                       % run_prop.stdout.strip())
         ## /run keeps its noexec hardening (independent of propagation).
-        self.assertIn('noexec', sh('findmnt -no OPTIONS /run').stdout,
-                      '/run lost noexec hardening: %s'
-                      % sh('findmnt -no OPTIONS /run').stdout.strip())
+        self.assertEqual('noexec' in sh('findmnt -no OPTIONS /run').stdout,
+                         self.level >= 2,
+                         '/run noexec does not match level %d: %s'
+                         % (self.level, sh('findmnt -no OPTIONS /run').stdout.strip()))
 
         ## Live-session checks. Hold a real login session open (pam_namespace unshares
         ## its mount ns; the pam_exec hook remounts /run/user/<uid> noexec inside it)
@@ -315,9 +330,9 @@ class PamNamespaceE2E(unittest.TestCase):
             ## /run/user/<uid> is noexec INSIDE the session (the pam_exec hook ran).
             opts = sh('nsenter -t %s -m -- findmnt -no OPTIONS %s'
                       % (sess_pid, runtime)).stdout
-            self.assertIn('noexec', opts,
-                          '%s not noexec in the session: the runtime-dir-noexec pam '
-                          'hook did not run (opts %r)' % (runtime, opts.strip()))
+            self.assertEqual('noexec' in opts, self.level >= 2,
+                             '%s noexec does not match level %d (runtime-dir-noexec pam '
+                             'hook; opts %r)' % (runtime, self.level, opts.strip()))
             ## Enforcement + valid control. The file is root-written into the shared
             ## tmpfs so the session sees it. QRyRRW: first prove it is a GENUINE
             ## executable by interpreting it explicitly (noexec does not block a
@@ -331,10 +346,10 @@ class PamNamespaceE2E(unittest.TestCase):
                              '(stdout %r stderr %r)'
                              % (probe, interp.stdout, interp.stderr))
             direct = sh('nsenter -t %s -m -- %s' % (sess_pid, _q(probe)))
-            self.assertNotEqual(
-                direct.returncode, 0,
-                '%s executed inside the session -- /run/user noexec NOT enforced; '
-                'the exec surface a shared /run opens is still open' % probe)
+            self.assertEqual(
+                direct.returncode != 0, self.level >= 2,
+                '%s inside the session: execution does not match level %d'
+                % (probe, self.level))
         finally:
             sh('rm --force -- %s 2>/dev/null' % _q(probe))
             if sess_pid:
@@ -378,6 +393,29 @@ class PamNamespaceE2E(unittest.TestCase):
             values = [v.strip() for v in line.split('=', 1)[1].split(',')]
             self.assertNotIn('exec', values,
                              'udisks %r permits exec (media stays executable)' % line)
+
+    def test_11_instance_parents_are_closed(self):
+        """Mode 0000: an account cannot enter the directory that holds the instances of
+        the others."""
+        for parent in ('%s/tmp-inst' % HARDENED_TMPFS, '%s/shm-inst' % HARDENED_TMPFS,
+                       '/var/tmp/tmp-inst'):  # nosec B108
+            with self.subTest(parent=parent):
+                state = os.stat(parent)
+                self.assertEqual((state.st_uid, state.st_mode & 0o7777), (0, 0))
+
+    def test_12_x11_socket_directory_in_session(self):
+        """X servers and Xwayland need /tmp/.X11-unix, which a new /tmp lacks."""
+        res = login_sh(USERS[0], 'stat -c "%u %a" /tmp/.X11-unix')
+        self.assertEqual(res.stdout.strip(), '0 1777', res.stderr)
+
+    def test_13_var_tmp_instance_is_on_disk(self):
+        """/var/tmp has to survive a reboot, unlike /tmp and /dev/shm."""
+        fstype = {
+            polydir: login_sh(USERS[0], 'stat -f -c %%T %s' % polydir).stdout.strip()
+            for polydir in ('/tmp', '/dev/shm', '/var/tmp')}  # nosec B108
+        self.assertEqual(fstype['/tmp'], 'tmpfs')  # nosec B108
+        self.assertEqual(fstype['/dev/shm'], 'tmpfs')  # nosec B108
+        self.assertNotEqual(fstype['/var/tmp'], 'tmpfs')  # nosec B108
 
 
 if __name__ == '__main__':

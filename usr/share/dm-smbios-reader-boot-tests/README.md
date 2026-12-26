@@ -40,7 +40,7 @@ with a ~0-byte serial log (flagged by the image-test 0-byte-log diagnostic).
   not this GUI-drive pair. `device-del ID` REQUESTS an async hot-unplug of a qdev via QMP `device_del`
   (QEMU returns once it accepts the request, then completes it and emits `DEVICE_DELETED` later) --
   boot-disk removal to exercise emerg-shutdown on a diskful guest; needs a hotpluggable bus (virtio,
-  not SATA). Verify the resulting guest poweroff per Check 2 in `shutdown-wipe-ram-e2e.md`. Mouse +
+  not SATA). Verify the resulting guest poweroff per `shutdown-wipe-ram-e2e.md`. Mouse +
   screenshot share ONE pixel space, like the VBox arm.
 - `set1_scancodes.py` -- US SET-1 make-code tables + char/key lookups for `vbox-ctl-local`,
   which injects raw make+break scancodes via vboxapi `putScancodes`.
@@ -48,9 +48,9 @@ with a ~0-byte serial log (flagged by the image-test 0-byte-log diagnostic).
   `input-send-event` key path speaks QKeyCode names (not scancodes) with an explicit make/break
   flag. Each backend carries the table its injection API needs; neither imports the other's.
 - `debug/` -- boot-once/poke-many dev tooling (`dmserial.py`); not gated.
-- `shutdown-wipe-ram-e2e.md` -- repeatable real-boot procedure for the two checks stubs cannot
-  cover (shutdown observed from outside the guest): the ram-wipe exitrd pivot running under
-  security-misc remount-secure noexec /run, and emerg-shutdown poweroff on boot-disk `device-del`.
+- `shutdown-wipe-ram-e2e.md` -- the tests that need a real shutdown, observed from outside the
+  guest: ram-wipe (in CI, and `ram-wipe-residue-test` for the content of RAM), and
+  emerg-shutdown poweroff on boot-disk `device-del` (manual).
 
 ## Backends: KVM/QEMU (default) and VirtualBox/AMD-V (`--target virtualbox`)
 

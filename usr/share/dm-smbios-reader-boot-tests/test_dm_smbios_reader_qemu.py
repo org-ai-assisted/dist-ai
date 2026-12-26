@@ -148,3 +148,44 @@ def test_emit_cmdline_still_validates_enum_flags():
              '--test-console', *bad],
             capture_output=True, text=True, timeout=_EMIT_TIMEOUT)
         assert result.returncode == 2, (bad, result.returncode, result.stdout)
+
+
+def _emit_argv(tmp_path, *extra):
+    disk = tmp_path / 'disk.raw'
+    disk.write_bytes(b'\0' * 512)
+    return subprocess.run(
+        [str(QEMU), '--emit-argv', '--disk', str(disk), '--disk-format', 'raw',
+         '--accel', 'tcg', '--test-console', *extra],
+        capture_output=True, text=True, timeout=_EMIT_TIMEOUT)
+
+
+def test_disk_boot_discards_writes_unless_persistent(tmp_path):
+    default = _emit_argv(tmp_path)
+    persistent = _emit_argv(tmp_path, '--persistent')
+    assert default.returncode == 0, default.stderr
+    assert persistent.returncode == 0, persistent.stderr
+    assert '-snapshot' in default.stdout.split('\n')
+    assert '-snapshot' not in persistent.stdout.split('\n')
+
+
+def test_persistent_refuses_an_iso():
+    result = subprocess.run(
+        [str(QEMU), '--emit-argv', '--iso', '/dev/null', '--persistent'],
+        capture_output=True, text=True, timeout=_EMIT_TIMEOUT)
+    assert result.returncode == 2
+    assert '--persistent needs --disk' in result.stderr
+
+
+def test_pause_at_shutdown_covers_poweroff_and_reboot(tmp_path):
+    result = _emit_argv(tmp_path, '--pause-at-shutdown', '--qmp', '/x/qmp.sock')
+    assert result.returncode == 0, result.stderr
+    argv = result.stdout.split('\n')
+    assert '-no-reboot' in argv
+    assert argv[argv.index('-action') + 1] == 'shutdown=pause'
+    assert '-action' not in _emit_argv(tmp_path).stdout.split('\n')
+
+
+def test_pause_at_shutdown_needs_a_caller_that_can_end_qemu(tmp_path):
+    result = _emit_argv(tmp_path, '--pause-at-shutdown')
+    assert result.returncode == 2
+    assert 'needs --qmp and --emit-argv' in result.stderr

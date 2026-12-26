@@ -582,8 +582,15 @@ class _FakeChild:
     ## real read/sentinel loop drives to a verdict with no VM. read_nonblocking
     ## hands back the buffered reply, then raises pexpect.TIMEOUT (its idle poll).
     def __init__(self, pid, systemcheck_rc, diag_rc, hardening_rc=0,
-                 boot_match_rc=0, cli_login_rc=0, runtime_dir_rc=0):
+                 boot_match_rc=0, cli_login_rc=0, runtime_dir_rc=0,
+                 ram_wipe_rc=0, shutdown_output=None):
         self.pid = pid
+        ## 0 = ram-wipe is installed.
+        self.ram_wipe_rc = ram_wipe_rc
+        self.shutdown_output = (
+            "wipe-ram.sh: RAM wipe pass completed, OK.\n"
+            "wipe-ram.sh: Success, there are no more mounted encrypted disks, OK.\n"
+            if shutdown_output is None else shutdown_output)
         self.systemcheck_rc = systemcheck_rc
         self.diag_rc = diag_rc
         self.hardening_rc = hardening_rc
@@ -625,6 +632,8 @@ class _FakeChild:
             assert m is not None
             token = m.group(0)
             self.buf += "%s\n" % token
+        elif line.strip() == "systemctl poweroff":
+            self.buf += self.shutdown_output
         elif "DMRC" in line:
             ## exec_line brackets the payload between a START marker
             ## (DMSTART<tag>:<seq>:) and an rc marker (DMRC<tag>:<rc>:DMRC<tag>),
@@ -644,6 +653,8 @@ class _FakeChild:
             elif "id -un" in line:
                 ## check 5 (CLI login): 'test "$(id -un)" = <user>'.
                 rc = self.cli_login_rc
+            elif "ram-wipe-lib.sh" in line:
+                rc = self.ram_wipe_rc
             elif "FAILED-UNITS-BEGIN" in line:
                 rc = self.diag_rc
             else:
@@ -684,6 +695,24 @@ def test_diag_cmd_exempt_from_expect_rc():
     logs: list[str] = []
     rc = m.run_checks(child, args, logs.append)
     assert rc == m.PASS, (rc, logs)
+
+
+@pytest.mark.parametrize("ram_wipe_rc,output,want", [
+    (0, None, "PASS"),
+    (0, "reboot: Power down\n", "FAIL"),
+    (0, "RAM wipe pass completed, OK.\nThere are still mounted encrypted disks!\n", "FAIL"),
+    (1, "", "PASS"),
+])
+def test_disk_leg_requires_ram_wipe_at_shutdown(ram_wipe_rc, output, want):
+    ## remount-secure can stop ram-wipe from running without any error message.
+    m = _load_dm_image_test()
+    child = _FakeChild(os.getpid(), systemcheck_rc=0, diag_rc=0,
+                       ram_wipe_rc=ram_wipe_rc, shutdown_output=output)
+    args = types.SimpleNamespace(
+        timeout=8, run=None, login_user="user", expect_rc=0, firmware="",
+        iso=None, session="user")
+    logs: list[str] = []
+    assert m.run_checks(child, args, logs.append) == getattr(m, want), logs
 
 
 ## --- ISO kernel-hardening cmdline check ---------------------------------------

@@ -1,0 +1,212 @@
+#!/usr/bin/python3 -Bsu
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+"""Does anything secret remain in RAM after an installed system with ram-wipe shut down?
+
+Plants a distinct marker in each place secrets live, shuts the guest down for real, and
+searches a dump of its whole RAM, taken before firmware runs again. Also searches for the
+LUKS volume key and passphrase.
+
+Every run first dumps the RUNNING guest and must find everything there: a search that
+cannot find a secret which is present proves nothing. The 'control' run, with both
+clearing mechanisms off, must still find freed memory after shutdown, for the same reason.
+
+Says nothing about physical RAM remanence, nor about memory firmware used.
+
+Only match counts are printed. Dumps stay in --dump-dir (use tmpfs) and are deleted.
+
+Exit: 0 nothing remained in the runs that must be clean; 5 something did, or a control
+failed; 2 the VM could not be driven."""
+
+import argparse
+import base64
+import hashlib
+import os
+import secrets
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+
+import installed_vm  # noqa: E402  pylint: disable=wrong-import-position
+
+PAGE = 4096
+
+ROOT_PLACES = {
+    "file_on_encrypted_disk": "/var/lib/dm-residue",
+    "run": "/run/dm-residue",
+    "system_tmp": "/tmp/dm-residue",  # nosec B108
+    "system_dev_shm": "/dev/shm/dm-residue",  # nosec B108
+}
+USER_PLACES = {
+    "user_tmp": "/tmp/dm-residue-user",  # nosec B108
+    "user_dev_shm": "/dev/shm/dm-residue-user",  # nosec B108
+    "user_runtime_dir": "$XDG_RUNTIME_DIR/dm-residue-user",
+}
+PROCESS = "process_memory"
+PLACES = (*ROOT_PLACES, *USER_PLACES, PROCESS)
+
+## What the hook and init_on_free act on: memory that was freed. The control has to find these.
+FREED = ("file_on_encrypted_disk", PROCESS)
+
+## name: (kernel parameters, shutdown mode, role)
+RUNS = {
+    "poweroff": ("", "poweroff", "clean"),
+    "reboot": ("", "reboot", "clean"),
+    "skip-hook": ("wiperam=skip", "poweroff", "record"),
+    "no-init-on-free": ("init_on_free=0", "poweroff", "record"),
+    "control": ("wiperam=skip init_on_free=0 init_on_alloc=0", "poweroff", "control"),
+}
+
+## Runs in the guest. The markers are derived there, so that no marker crosses the serial
+## console, where the kernel would keep further copies of it.
+PLANT = r'''
+import hashlib, os, sys, time
+nonce, action = sys.argv[1], sys.argv[2]
+for item in sys.argv[3:]:
+    name, _, path = item.partition("=")
+    data = hashlib.sha256((nonce + ":" + name).encode()).digest() * (4 << 15)
+    if action == "hold":
+        time.sleep(100000)
+    with open(path, "wb") as handle:
+        handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
+    with open(path, "rb") as handle:
+        assert handle.read() == data
+'''
+
+
+def marker(nonce, name):
+    return hashlib.sha256(("%s:%s" % (nonce, name)).encode()).digest()
+
+
+def key_pieces(volume_key):
+    """16-byte pieces. A round-key schedule stores the key itself in pieces of this size, for
+    encryption and decryption alike, so this finds expanded keys too."""
+    return {"volume_key_%d" % (i // 16): volume_key[i:i + 16]
+            for i in range(0, len(volume_key), 16)}
+
+
+def count_matches(data, patterns):
+    return {name: data.count(pattern) for name, pattern in patterns.items()}
+
+
+def nonzero_pages(data):
+    zero = bytes(PAGE)
+    return sum(data[i:i + PAGE] != zero for i in range(0, len(data), PAGE))
+
+
+def judge(role, before, after):
+    """Failures of one run, as text. Empty = passed."""
+    ## The passphrase and each key piece need not be in RAM while running: the passphrase is
+    ## discarded once used, and not every piece has to be stored untransformed. The key as a
+    ## whole must be findable, or its absence later means nothing.
+    problems = ["search is broken: %s not found in the running guest" % name
+                for name in PLACES if not before[name]]
+    if not any(count for name, count in before.items() if name.startswith("volume_key")):
+        problems.append("search is broken: volume key not found in the running guest")
+    if role == "clean":
+        problems += ["%s: %d copies remained" % (name, count)
+                     for name, count in after.items() if count]
+    if role == "control" and not any(after[name] for name in FREED):
+        problems.append("control found no freed memory: a clean result would prove nothing")
+    return problems
+
+
+def plant(machine, nonce):
+    script = "/run/dm-plant.py"
+    machine.check("printf %%s %s | base64 -d > %s && chmod 0644 %s"
+                  % (base64.b64encode(PLANT.encode()).decode(), script, script))
+    run = "python3 -I %s %s" % (script, nonce)
+    machine.check("%s write %s" % (
+        run, " ".join("%s=%s" % item for item in ROOT_PLACES.items())))
+    user_items = " ".join("%s=%s" % item for item in USER_PLACES.items())
+    machine.check("su -l user -c '%s write %s'" % (run, user_items))
+    machine.check("(setsid su -l user -c '%s hold %s=' </dev/null >/dev/null 2>&1 &)"
+                  % (run, PROCESS))
+    machine.check("for i in $(seq 60); do pgrep -u user -f 'dm-plant.p[y] %s hold' "
+                  ">/dev/null && sleep 3 && exit 0; sleep 1; done; exit 1" % nonce)
+
+
+def one_run(args, passphrase, volume_key, name, number):
+    append, mode, role = RUNS[name]
+    nonce = secrets.token_hex(16)
+    patterns = {place: marker(nonce, place) for place in PLACES}
+    patterns.update(key_pieces(volume_key))
+    patterns["passphrase"] = passphrase.encode()
+    results = []
+    serial_log = os.path.join(args.log_dir, "%s-%d.serial.log" % (name, number))
+    with tempfile.TemporaryDirectory(prefix="dm-residue.", dir=args.dump_dir) as tmp:
+        dump = os.path.join(tmp, "ram")
+        with installed_vm.InstalledVM(args.disk, passphrase, append=append,
+                                      serial_log=serial_log) as machine:
+            cmdline = machine.check("cat /proc/cmdline").split()
+            missing = [token for token in append.split() if token not in cmdline]
+            if missing:
+                raise installed_vm.VMError("kernel parameters not applied: %s" % missing)
+            plant(machine, nonce)
+            for step in ("before", "after"):
+                if step == "after":
+                    shutdown = machine.shut_down(mode)
+                machine.dump_ram(dump)
+                with open(dump, "rb") as handle:
+                    data = handle.read()
+                os.remove(dump)
+                results.append(count_matches(data, patterns))
+                pages = nonzero_pages(data)
+                del data
+    problems = judge(role, *results)
+    ## With wiperam=skip the system does not return to the initramfs at all.
+    runs_hook = "wiperam=skip" not in append
+    for text, wanted in (("RAM wipe pass completed, OK.", runs_hook),
+                         ("there are no more mounted encrypted disks, OK.", runs_hook),
+                         ("RAM wipe incomplete", False)):
+        if (text in shutdown) != wanted:
+            problems.append("shutdown message %r %s" % (
+                text, "missing" if wanted else "unexpected"))
+    print("run %s #%d (%s): %s" % (name, number, role, "FAIL" if problems else "ok"))
+    for place in patterns:
+        print("   %-24s running=%-7d after=%d" % (place, results[0][place], results[1][place]))
+    print("   non-zero pages after: %d of %d" % (pages, installed_vm.MAX_CONTIGUOUS_MB << 8))
+    for problem in problems:
+        print("   PROBLEM: %s" % problem)
+    sys.stdout.flush()
+    return not problems
+
+
+def main():
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument("--disk", required=True)
+    parser.add_argument("--disk-format", default="qcow2")
+    parser.add_argument("--passphrase-file", required=True)
+    parser.add_argument("--dump-dir", default="/dev/shm")  # nosec B108
+    parser.add_argument("--log-dir", required=True)
+    parser.add_argument("--repeat", type=int, default=3)
+    parser.add_argument("--only", action="append", choices=sorted(RUNS))
+    args = parser.parse_args()
+    os.umask(0o077)
+    with open(args.passphrase_file, encoding="utf-8") as handle:
+        passphrase = handle.read().rstrip("\n")
+    ## A short one occurs in RAM by chance.
+    if len(passphrase) < 12:
+        parser.error("the passphrase needs at least 12 characters")
+    passed = True
+    try:
+        volume_key = installed_vm.read_volume_key(
+            args.disk, args.disk_format, args.passphrase_file)
+        for number in range(1, args.repeat + 1):
+            for name in args.only or RUNS:
+                passed = one_run(args, passphrase, volume_key, name, number) and passed
+    except installed_vm.VMError as exc:
+        print("ram-wipe-residue-test: %s" % exc, file=sys.stderr)
+        return 2
+    return 0 if passed else 5
+
+
+if __name__ == "__main__":
+    sys.exit(main())

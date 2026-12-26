@@ -1,0 +1,92 @@
+#!/usr/bin/python3 -Bsu
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+"""Boot an installed LUKS system, run scripts in it as root, shut it down.
+
+Each SCRIPT is a local bash file, fetched by the guest from a loopback HTTP server that
+serves --serve (guest side: http://10.0.2.2:PORT, exported as DM_HOST_URL).
+
+Exit: 0 all scripts returned 0; 5 one did not; 2 the VM could not be driven."""
+
+import argparse
+import functools
+import http.server
+import os
+import shlex
+import sys
+import tempfile
+import threading
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+
+import installed_vm  # noqa: E402  pylint: disable=wrong-import-position
+
+
+class QuietHandler(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *_args):  # pylint: disable=arguments-differ
+        pass
+
+
+def serve(directory):
+    handler = functools.partial(QuietHandler, directory=directory)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return "http://10.0.2.2:%d" % server.server_address[1]
+
+
+def main():
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument("--disk", required=True)
+    parser.add_argument("--passphrase-file", required=True)
+    parser.add_argument("--session", choices=("user", "sysmaint"), default="user")
+    parser.add_argument("--firmware", default="efi")
+    parser.add_argument("--append", default="", help="extra kernel parameters")
+    parser.add_argument("--persistent", action="store_true",
+                        help="keep the guest's changes to the disk")
+    parser.add_argument("--serve", help="directory to serve to the guest")
+    parser.add_argument("--serial-log")
+    parser.add_argument("--memory", type=int, default=2048)
+    parser.add_argument("--timeout", type=int, default=3600)
+    parser.add_argument("--shutdown", choices=("poweroff", "reboot"), default="poweroff")
+    parser.add_argument("scripts", nargs="+", metavar="SCRIPT")
+    args = parser.parse_args()
+
+    with open(args.passphrase_file, encoding="utf-8") as handle:
+        passphrase = handle.read().rstrip("\n")
+    verdict = 0
+    with tempfile.TemporaryDirectory(prefix="dm-scripts.") as staged:
+        for number, script in enumerate(args.scripts):
+            with open(script, "rb") as src, open(
+                    os.path.join(staged, "%d.sh" % number), "wb") as dst:
+                dst.write(src.read())
+        script_url = serve(staged)
+        host_url = serve(args.serve) if args.serve else ""
+        try:
+            with installed_vm.InstalledVM(
+                    args.disk, passphrase, session=args.session, append=args.append,
+                    firmware=args.firmware, persistent=args.persistent, memory=args.memory,
+                    serial_log=args.serial_log, timeout=args.timeout) as machine:
+                for number, script in enumerate(args.scripts):
+                    remote = "/run/dm-script-%d.sh" % number
+                    machine.check("curl --silent --show-error --fail --output %s %s/%d.sh"
+                                  % (remote, script_url, number))
+                    rc, output = machine.run(
+                        "DM_HOST_URL=%s bash %s 2>&1" % (shlex.quote(host_url), remote),
+                        args.timeout)
+                    print("===== %s: rc=%d\n%s" % (os.path.basename(script), rc, output),
+                          flush=True)
+                    if rc != 0:
+                        verdict = 5
+                print("===== shutdown\n%s" % machine.shut_down(args.shutdown), flush=True)
+        except installed_vm.VMError as exc:
+            print("installed-vm-exec: %s" % exc, file=sys.stderr)
+            return 2
+    return verdict
+
+
+if __name__ == "__main__":
+    sys.exit(main())

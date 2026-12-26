@@ -9,8 +9,8 @@
 Scenario tests for check_mount_options -- systemcheck's presenter over
 security-misc's `remount-secure` mount-options hardening.
 
-check_mount_options first surfaces the EFFECTIVE level via
-`remount-secure --print-effective-level` (the level actually enforced at boot, so
+check_mount_options first surfaces the EFFECTIVE level via `leaprun
+remount-secure-level` (`remount-secure --print-effective-level`; the level actually enforced at boot, so
 a `noremountsecure` kernel-cmdline off-switch reads as level 0 even when a higher
 level is configured on disk -- `--print-config-level` would hide that). Level 3 (most
 restrictive) is a verbose-gated green line; a level below 3 is an orange INFO
@@ -29,12 +29,10 @@ deviation exit -> an orange "Not hardened" warning listing the DEVIATION lines; 
 failed run (no deviation lines) -> an orange "Indeterminate" warning. All set
 EXIT_CODE.
 
-The level query `remount-secure --print-effective-level` is NOT masked (it reads
-/proc/cmdline + the drop-ins, not the mount table), so it stays a direct call and
-remount-secure is stubbed for it. The audit output comes from a `leaprun
-remount-secure-check` stub. A DIRECT `remount-secure --check` is the masking
-regression: the remount-secure stub errors on anything but the level query, so on
-the pre-fix in-process code every audit assertion fails. remount-secure's own
+The level query goes through leaprun as well: the confinement's user namespace shows
+root's files as owned by 'nobody', so an in-process remount-secure rejects its
+configuration and always answers 3. ANY direct remount-secure call is therefore a
+stub error, and both answers come from the leaprun stub. remount-secure's own
 level-resolution and audit logic are covered in the security-misc suite
 (ci/tests/remount_secure/test_parse_level.sh, test_remount_secure_check_audit.py).
 """
@@ -49,31 +47,18 @@ from systemcheck_testlib import (
     systemcheck_dir,
 )
 
-## Stub remount-secure for the LEVEL query ONLY: `--print-effective-level` returns
-## ${STUB_LEVEL:-3} (STUB_LEVEL=fail models an older remount-secure without the
-## query). The audit no longer runs remount-secure directly -- it goes through
-## `leaprun remount-secure-check` so the UNCONFINED daemon sees the real mount
-## table -- so ANY other remount-secure invocation (a direct `--check`, the old
-## `--print-config-level`, a `--` terminator, an added level) is a STUB-ERROR. On the pre-fix
-## in-process audit the direct `--check` lands here and every audit assertion fails.
-_LEVEL_STUB = (
+## Any in-process remount-secure call reads a falsified view (see above).
+_NO_DIRECT_CALL_STUB = (
     "remount-secure() {\n"
-    "   if [ \"${1:-}\" = \"--print-effective-level\" ] && [ \"$#\" -eq 1 ]; then\n"
-    "      if [ \"${STUB_LEVEL:-3}\" = \"fail\" ]; then\n"
-    "         printf '%s\\n' \"STUB: --print-effective-level unsupported\" >&2\n"
-    "         return 2\n"
-    "      fi\n"
-    "      printf '%s\\n' \"${STUB_LEVEL:-3}\"\n"
-    "      return 0\n"
-    "   fi\n"
-    "   printf '%s\\n' \"STUB-ERROR: remount-secure must only be queried for the level; the audit goes via leaprun. got: $*\" >&2\n"
+    "   printf '%s\\n' \"STUB-ERROR: direct remount-secure call: $*\" >&2\n"
     "   return 2\n"
     "}\n"
 )
 
 
 def _audit_leaprun(audit_out: str, audit_rc: int) -> str:
-    """leaprun stub for the daemon audit action `remount-secure-check`: emit
+    """leaprun stub. `remount-secure-level` prints ${STUB_LEVEL:-3}, or fails for
+    STUB_LEVEL=fail. The audit action `remount-secure-check`: emit
     audit_out (captured via the check's `leaprun ... 2>&1`) and exit audit_rc,
     modeling the UNCONFINED real-mount-table audit. Any other leaprun action is a
     STUB-ERROR so an unexpected call cannot pass vacuously."""
@@ -82,6 +67,10 @@ def _audit_leaprun(audit_out: str, audit_rc: int) -> str:
     return (
         "leaprun() {\n"
         "   case \"${1:-}\" in\n"
+        "      remount-secure-level)\n"
+        "         [ \"${STUB_LEVEL:-3}\" != 'fail' ] || return 2\n"
+        "         printf '%s\\n' \"${STUB_LEVEL:-3}\"\n"
+        "         ;;\n"
         "      remount-secure-check)\n"
         f"{emit}"
         f"         return {audit_rc}\n"
@@ -95,19 +84,19 @@ def _audit_leaprun(audit_out: str, audit_rc: int) -> str:
     )
 
 
-CLEAN_STUB = _LEVEL_STUB + _audit_leaprun(
+CLEAN_STUB = _NO_DIRECT_CALL_STUB + _audit_leaprun(
     "OK: '/boot' has intended mount options", 0)
 
-DEVIATION_STUB = _LEVEL_STUB + _audit_leaprun(
+DEVIATION_STUB = _NO_DIRECT_CALL_STUB + _audit_leaprun(
     "DEVIATION: '/boot' missing 'noexec' (have: 'rw,nosuid,nodev')", 1)
 
 ## Nonzero exit with NO DEVIATION line: the audit could not run (e.g. leaprun
 ## unreachable, or an older remount-secure rejecting --check).
-INDETERMINATE_STUB = _LEVEL_STUB + _audit_leaprun("ERROR: audit unavailable", 1)
+INDETERMINATE_STUB = _NO_DIRECT_CALL_STUB + _audit_leaprun("ERROR: audit unavailable", 1)
 
 ## A DEVIATION line carrying HTML metacharacters: must not break out of the
 ## warning paragraph and inject a fake green OK into the GUI message.
-HTML_INJECTION_STUB = _LEVEL_STUB + _audit_leaprun(
+HTML_INJECTION_STUB = _NO_DIRECT_CALL_STUB + _audit_leaprun(
     "DEVIATION: '/mnt/</p><font color=green>OK</font>' missing 'noexec'", 1)
 
 
@@ -237,7 +226,7 @@ class CheckMountOptionsScenarios(ScenarioTestBase):
         self.assertEqual(r.exit_code, '0')
 
     def test_level_indeterminate_is_orange_info_not_ci(self) -> None:
-        ## --print-effective-level unreadable (e.g. an older remount-secure) -> an
+        ## The level cannot be read (e.g. leaprun unreachable) -> an
         ## orange Indeterminate level notice; a hard fail only under --ci.
         r = run_check_scenario(self.check(self.FILE), 'check_mount_options',
                                env_setup='verbose=0\nci=false\nSTUB_LEVEL=fail', stubs=CLEAN_STUB)
@@ -254,18 +243,25 @@ class CheckMountOptionsScenarios(ScenarioTestBase):
         self.assertEqual(r.exit_code, '1')
 
 
-class RemountSecureCheckAction(unittest.TestCase):
-    def test_audits_mount_table_of_pid_1(self) -> None:
-        ## privleapd's PAM session for root runs 'pam_namespace.so unmnt_only',
-        ## which unmounts /tmp and /dev/shm in the action's own mount namespace.
-        ## Auditing that namespace reports both as unhardened on a hardened system.
+class RemountSecureActions(unittest.TestCase):
+    @staticmethod
+    def _command(action: str) -> str:
         repo = os.path.dirname(os.path.dirname(os.path.dirname(systemcheck_dir())))
         conf = os.path.join(repo, 'usr/lib/privleap/conf.d/systemcheck.conf')
         with open(conf, encoding='utf-8') as handle:
             lines = handle.read().splitlines()
-        command = lines[lines.index('[action:remount-secure-check]') + 1]
+        return lines[lines.index('[action:%s]' % action) + 1]
+
+    def test_level_is_the_effective_one(self) -> None:
+        self.assertEqual(self._command('remount-secure-level'),
+                         'Command=/usr/bin/remount-secure --print-effective-level')
+
+    def test_audits_mount_table_of_pid_1(self) -> None:
+        ## privleapd's PAM session for root runs 'pam_namespace.so unmnt_only',
+        ## which unmounts /tmp and /dev/shm in the action's own mount namespace.
+        ## Auditing that namespace reports both as unhardened on a hardened system.
         self.assertEqual(
-            command,
+            self._command('remount-secure-check'),
             "Command=env remount_secure_mounts_file='/proc/1/mounts' "
             "/usr/bin/remount-secure --check")
 

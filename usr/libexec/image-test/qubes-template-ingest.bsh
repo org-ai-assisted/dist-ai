@@ -667,12 +667,15 @@ step "systemcheck done rc=\${rc_sc}"
 printf 'QUBES_BOOTTEST_SYSTEMCHECK_OUTPUT_BEGIN\n'
 cat -- "\${sc_log}" 2>/dev/null || true
 printf '\nQUBES_BOOTTEST_SYSTEMCHECK_OUTPUT_END\n'
-## remount-secure: a bare Result=success is NOT proof it RAN -- a failed ConditionKernelCommandLine
-## (remountsecure=0) or an absent unit still shows Result=success. Require the condition to have held.
+## remount-secure: a bare Result=success is NOT proof it did anything -- an absent unit shows it, and
+## so does level 0 (configured, or 'noremountsecure' on the kernel command line).
 ## Bound every systemd/journal query too: on a degraded boot they can block on a busy manager.
 rs_cond="\$(timeout 20 systemctl show --property=ConditionResult --value remount-secure.service 2>/dev/null || true)"
 rs_result="\$(timeout 20 systemctl show --property=Result --value remount-secure.service 2>/dev/null || true)"
-if [ "\${rs_cond}" = yes ] && [ "\${rs_result}" = success ]; then
+rs_level="\$(timeout 20 remount-secure --print-effective-level 2>/dev/null || true)"
+if [ "\${rs_level}" = 0 ]; then
+   rs=skipped
+elif [ "\${rs_cond}" = yes ] && [ "\${rs_result}" = success ]; then
    rs=ok
 elif [ "\${rs_cond}" = no ]; then
    rs=skipped

@@ -654,6 +654,36 @@ def no_root_shell_diagnostic(transcript):
     return "root serial shell (--test-console) never came up"
 
 
+## Printed by ram-wipe from the shutdown initramfs. The second is printed only if no
+## encrypted disk is left open.
+RAM_WIPE_MESSAGES = (
+    "RAM wipe pass completed, OK.",
+    "there are no more mounted encrypted disks, OK.",
+)
+
+
+def ram_wipe_shutdown_check(session, args, log):
+    """Power the guest off and require that ram-wipe ran. Ends the session.
+
+    Only an installed system: a live ISO is not covered. What remains in RAM is measured by
+    ram-wipe-residue-test."""
+    rc, _output = session.exec_line("test -e /usr/libexec/ram-wipe/ram-wipe-lib.sh", 60)
+    if rc is None:
+        log("dm-smbios-reader-image-test: FAIL guest stopped answering before the shutdown")
+        return FAIL
+    if rc != 0:
+        log("dm-smbios-reader-image-test: ram-wipe is not installed; shutdown not checked")
+        return PASS
+    session.send_line("systemctl poweroff")
+    for message in RAM_WIPE_MESSAGES:
+        if session.read_until(message, min(args.timeout, 300)) is None:
+            log("dm-smbios-reader-image-test: FAIL ram-wipe did not report %r at shutdown"
+                % message)
+            return FAIL
+    log("dm-smbios-reader-image-test: OK   ram-wipe ran at shutdown")
+    return PASS
+
+
 def run_checks(child, args, log):
     """Run the checks over the login-free ROOT serial shell that dm-smbios-reader-qemu
     --test-console binds to the console (systemd debug-shell, login getty masked).
@@ -776,13 +806,15 @@ def run_checks(child, args, log):
         if not passed:
             overall = FAIL
 
-    ## 4) Report the release-critical verdicts + the honest coverage line, then the
-    ##    verdict is decided; main's finally SIGKILLs qemu. Do NOT send a graceful
-    ##    'poweroff' first: the live image runs a slow RAM-wipe on shutdown (dracut
-    ##    wipe-ram.sh), and SIGKILLing a qemu that is mid-wipe leaves it terminating
-    ##    for the container init to force-reap on teardown, which surfaces as a
-    ##    spurious non-zero STEP exit even though every check passed. The image is
-    ##    booted with -snapshot, so a hard kill loses nothing.
+    ## 4) Shut an installed system down for real. Last, since it ends the session. Skipped
+    ##    for a custom --run list, and after a guest that stopped answering.
+    if args.iso is None and args.run is None and rc is not None:
+        if ram_wipe_shutdown_check(session, args, log) != PASS:
+            overall = FAIL
+
+    ## 5) Report the release-critical verdicts + the honest coverage line, then the
+    ##    verdict is decided; main's finally SIGKILLs qemu. The image is booted with
+    ##    -snapshot, so a hard kill loses nothing.
     report_release_summary(args, results, log)
     return overall
 

@@ -119,6 +119,12 @@ Usage: dm-smbios-reader-qemu --iso PATH [options]
                       can graceful-shutdown the guest (system_powerdown) and read the QMP
                       SHUTDOWN event to tell a guest reboot from a poweroff -- what the serial
                       console cannot do reliably. The driver connects after qemu starts.
+  --persistent        --disk only: let guest writes reach the disk image (no '-snapshot'), for a
+                      VM that is updated and rebooted like an installed system. Only ever use it
+                      on a disk of your own.
+  --pause-at-shutdown keep qemu alive but stopped when the guest powers off or reboots, before
+                      firmware runs again, so a QMP client can read guest RAM as the shutdown
+                      left it. Needs --qmp and --emit-argv: the caller must end qemu itself.
   --screendump DIR    FULL-CHAIN framebuffer test: boot the unmodified image through firmware
                       -> (shim ->) GRUB -> kernel and watch the GUEST SCREEN over QMP (periodic
                       PNG screendumps in DIR), deciding boot success from the framebuffer instead
@@ -177,6 +183,8 @@ emit_cmdline='false'
 arch=''
 accel='auto'
 qmp=''
+persistent='false'
+pause_at_shutdown='false'
 screendump=''
 smbios_append=''
 test_console=''
@@ -220,6 +228,14 @@ while [ "$#" -gt 0 ]; do
          [ "$#" -ge 2 ] || { printf '%s\n' "dm-smbios-reader-qemu: --qmp needs a value" >&2; exit 2; }
          qmp="${2}"
          shift 2
+         ;;
+      --persistent)
+         persistent='true'
+         shift
+         ;;
+      --pause-at-shutdown)
+         pause_at_shutdown='true'
+         shift
          ;;
       --screendump)
          [ "$#" -ge 2 ] || { printf '%s\n' "dm-smbios-reader-qemu: --screendump needs a value" >&2; exit 2; }
@@ -346,6 +362,19 @@ fi
 if [ -n "${smbios_append}" ] && [ "${direct_kernel}" = 'true' ]; then
    printf '%s\n' "dm-smbios-reader-qemu: --smbios-append needs the GRUB path; it is ignored under --direct-kernel. Use --extra-append for direct boot." >&2
    exit 2
+fi
+
+if [ "${persistent}" = 'true' ] && [ -z "${disk}" ]; then
+   printf '%s\n' "dm-smbios-reader-qemu: --persistent needs --disk (an ISO is attached read-only)" >&2
+   exit 2
+fi
+## A paused qemu never exits by itself, so only a caller that owns the process and can reach it
+## over QMP may ask for one.
+if [ "${pause_at_shutdown}" = 'true' ]; then
+   if [ -z "${qmp}" ] || [ "${emit_argv}" != 'true' ]; then
+      printf '%s\n' "dm-smbios-reader-qemu: --pause-at-shutdown needs --qmp and --emit-argv" >&2
+      exit 2
+   fi
 fi
 
 ## Enum validation of the execution-only flags, up front with the other argument checks so
@@ -622,8 +651,16 @@ if [ -n "${iso}" ]; then
    )
 else
    media_opts=(-drive "if=virtio,format=${disk_format},file=${disk}")
-   ## Non-destructive: every write lands in a temporary overlay, discarded on exit.
-   qemu_opts+=(-snapshot)
+   ## Non-destructive by default: every write lands in a temporary overlay, discarded on exit.
+   if [ "${persistent}" != 'true' ]; then
+      qemu_opts+=(-snapshot)
+   fi
+fi
+
+## '-no-reboot' above already turns a guest reset into a shutdown; this turns that shutdown (and a
+## guest poweroff) into a pause.
+if [ "${pause_at_shutdown}" = 'true' ]; then
+   qemu_opts+=(-action shutdown=pause)
 fi
 
 ## Optional QMP control socket (unix, server, non-blocking): qemu listens, the driver connects

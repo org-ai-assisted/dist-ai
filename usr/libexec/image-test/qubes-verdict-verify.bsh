@@ -164,13 +164,13 @@ qubes_verdict_evaluate() {
          | grep --text --invert-match -- 'QUBES_BOOTTEST_SYSTEMCHECK_OUTPUT_\(BEGIN\|END\)' | head -n 80 || true
       rc=1
    fi
-   ## 'ok' = the unit's condition held AND it ran successfully. A bare Result=success is NOT enough:
-   ## a ConditionKernelCommandLine=!remountsecure=0 that fails leaves Result=success on a unit that
-   ## never ran (systemd.unit(5)), so the in-guest script resolves this and emits ok|skipped|<result>.
+   ## 'ok' = the unit ran successfully at a level above 0. A bare Result=success is NOT enough: an
+   ## absent unit and level 0 show it too, so the in-guest script resolves this and emits
+   ## ok|skipped|<result>.
    if [ "${rs}" = ok ]; then
-      printf '%s\n' "PASS: remount-secure.service ran + succeeded (condition held, Result=success)"
+      printf '%s\n' "PASS: remount-secure.service ran + succeeded (level above 0, Result=success)"
    else
-      printf '%s\n' "FAIL: remount-secure.service not proven (${rs:-missing}; 'skipped' = condition did not hold, i.e. remountsecure=0 or unit absent)"
+      printf '%s\n' "FAIL: remount-secure.service not proven (${rs:-missing}; 'skipped' = level 0, 'noremountsecure' or unit absent)"
       rc=1
    fi
    ## Per-unit INDEPENDENT gate: apply the HOST's own allowlist to the guest-reported failed-unit set,
