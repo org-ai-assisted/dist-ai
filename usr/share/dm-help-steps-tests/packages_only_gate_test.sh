@@ -77,6 +77,19 @@ if [ "$(countin dm-prepare-release)" = "0" ]; then pass "packages-only -> source
 ## must be gated too, or packages-only aborts uploading a never-built image.
 if [ "$(countin dm-upload-images)" = "0" ]; then pass "packages-only -> image upload loop (Phase 4) SKIPPED"; else fail "packages-only -> dm-upload-images dispatched on unbuilt images"; fi
 
+## --- the '--only-packages' option selects the same behavior as the variable, with or without a target
+for target_args in '' '--target qcow2'; do
+   # shellcheck disable=SC2086  ## split into option and value on purpose
+   OUT="$(cd -- "${dm_checkout}" && env -u dist_build_only_packages -u dist_build_multi_target_list -u flavors_list \
+      dist_build_target_arch=amd64 bash "${subject}" --show-steps --flavor kicksecure-lxqt ${target_args} --only-packages tb-updater 2>/dev/null)" || true
+   if [ "$(countin create-debian-packages)" != "0" ] && [ "$(countin create-raw-image)" = "0" ] \
+      && [ "$(countin 'derivative-maker ')" = "0" ] && [ "$(countin dm-upload-images)" = "0" ]; then
+      pass "--only-packages ${target_args:-without a target} -> builds packages only"
+   else
+      fail "--only-packages ${target_args:-without a target} -> wrong steps: <<<${OUT}>>>"
+   fi
+done
+
 ## --- normal build (CANARY): create-raw-image AND the image upload ARE dispatched --------------
 ## A normal build needs an EXPLICIT target set ('iso qcow2'): a bare empty set is now fail-closed
 ## (dies "No target selected"), so the canary passes the release-like set that makes both

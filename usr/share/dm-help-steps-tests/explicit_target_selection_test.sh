@@ -104,7 +104,7 @@ drive() {
    ## flavors_list / dist_build_multi_target_list / dist_build_only_packages would otherwise
    ## feed the orchestrator and defeat the fail-closed (d) assertions below.
    ( cd -- "${dm_checkout}" \
-       && env -u flavors_list -u dist_build_multi_target_list -u dist_build_only_packages \
+       && env -u flavors_list -u dist_build_multi_target_list -u dist_build_only_packages -u dist_build_standalone \
           bash "${subject}" --show-steps "$@" ) >"${outf}" 2>"${errf}" || RC=$?
    OUT="$(cat -- "${outf}")"
    ERR="$(cat -- "${errf}")"
@@ -198,6 +198,34 @@ if [ "${RC}" -eq 1 ] && grep --quiet --fixed-strings -- 'No target selected' <<<
 else
    fail "missing --target did not fail closed; rc=${RC} err=<<<$(printf '%s\n' "${ERR}" | tail -3)>>>"
 fi
+
+## --- (e) '--target windows' alone builds something only for a unified Whonix LXQt set ---------
+refuses_windows() {
+   local label="$1"
+   shift
+   drive "$@"
+   if [ "${RC}" -eq 1 ] && grep --quiet --fixed-strings -- 'No Windows installer would be built' <<< "${ERR}" \
+      && ! grep --quiet -- 'build-steps.d' <<< "${OUT}"; then
+      pass "${label} -> refused before any build step"
+   else
+      fail "${label} -> not refused; rc=${RC} err=<<<$(printf '%s\n' "${ERR}" | tail -3)>>>"
+   fi
+}
+accepts_windows() {
+   local label="$1"
+   shift
+   drive "$@"
+   if [ "${RC}" -eq 0 ] && build_has windows whonix-workstation-lxqt; then
+      pass "${label} -> built"
+   else
+      fail "${label} -> not built; rc=${RC} err=<<<$(printf '%s\n' "${ERR}" | tail -3)>>>"
+   fi
+}
+refuses_windows 'windows-only standalone' --flavor whonix-workstation-lxqt --target windows --standalone true
+refuses_windows 'windows-only Whonix CLI' --flavor whonix-workstation-cli --target windows
+refuses_windows 'windows-only Kicksecure' --flavor kicksecure-lxqt --target windows
+accepts_windows 'windows-only unified Whonix LXQt' --flavor whonix-workstation-lxqt --target windows
+accepts_windows 'windows plus virtualbox standalone' --flavor whonix-workstation-lxqt --target windows --target virtualbox --standalone true
 
 if [ "${test_failures}" -ne 0 ]; then
    printf '%s\n' "FAILED: ${test_failures} assertion(s)." >&2
