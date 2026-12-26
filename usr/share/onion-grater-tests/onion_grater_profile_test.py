@@ -27,27 +27,12 @@ Override the checkout location with ONION_GRATER_REPO if it is not at the
 default path.
 """
 
-import importlib.machinery
-import importlib.util
 import os
 import sys
 
-def _resolve_onion_grater():
-    """Locate the onion-grater script + example profiles: ONION_GRATER_REPO
-    override, else the installed package, else a derivative-maker checkout."""
-    repo = os.environ.get("ONION_GRATER_REPO")
-    if repo:
-        return (os.path.join(repo, "usr/lib/onion-grater"),
-                os.path.join(repo, "usr/share/doc/onion-grater-merger/examples"))
-    if os.path.exists("/usr/lib/onion-grater"):
-        return ("/usr/lib/onion-grater",
-                "/usr/share/doc/onion-grater-merger/examples")
-    repo = "/home/user/derivative-maker/packages/whonix/onion-grater"
-    return (os.path.join(repo, "usr/lib/onion-grater"),
-            os.path.join(repo, "usr/share/doc/onion-grater-merger/examples"))
+import onion_grater_testlib
 
-
-MODULE_PATH, PROFILE_DIR = _resolve_onion_grater()
+MODULE_PATH, PROFILE_DIR = onion_grater_testlib.resolve_onion_grater()
 
 # Service ids used as legitimate v3 onion addresses in the test vectors.
 ADDR = "pg6mmjiyjmcrsslvykfwnntlaru7p5svn6y2ymmju6nubxndf4pscryd"
@@ -62,21 +47,7 @@ def fail(msg):
     raise SystemExit(2)
 
 
-def load_onion_grater():
-    if not os.path.isfile(MODULE_PATH):
-        # Exit 77 -> "skipped" in the automake/TAP convention the runner uses.
-        print("SKIP: onion-grater module not found at " + MODULE_PATH)
-        print("      set ONION_GRATER_REPO to the derivative-maker checkout.")
-        raise SystemExit(77)
-    loader = importlib.machinery.SourceFileLoader("onion_grater", MODULE_PATH)
-    spec = importlib.util.spec_from_loader(loader.name, loader)
-    assert spec is not None
-    module = importlib.util.module_from_spec(spec)
-    loader.exec_module(module)
-    return module
-
-
-og = load_onion_grater()
+og = onion_grater_testlib.load_onion_grater()
 yaml = og.yaml
 Handler = og.FilteredControlPortProxyHandler
 Session = og.FilteredControlPortProxySession

@@ -34,24 +34,11 @@ import sys
 import tempfile
 import time
 
+import onion_grater_testlib
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 
-
-def _resolve_onion_grater():
-    """ONION_GRATER_REPO override, else the installed package, else a checkout."""
-    repo = os.environ.get("ONION_GRATER_REPO")
-    if repo:
-        return (os.path.join(repo, "usr/lib/onion-grater"),
-                os.path.join(repo, "usr/share/doc/onion-grater-merger/examples"))
-    if os.path.exists("/usr/lib/onion-grater"):
-        return ("/usr/lib/onion-grater",
-                "/usr/share/doc/onion-grater-merger/examples")
-    repo = "/home/user/derivative-maker/packages/whonix/onion-grater"
-    return (os.path.join(repo, "usr/lib/onion-grater"),
-            os.path.join(repo, "usr/share/doc/onion-grater-merger/examples"))
-
-
-OG_BIN, PROFILES = _resolve_onion_grater()
+OG_BIN, PROFILES = onion_grater_testlib.resolve_onion_grater()
 
 # All runtime artifacts (tor datadir, logs) go here -- a throwaway temp dir,
 # never the script's own directory (which is under version control). Override

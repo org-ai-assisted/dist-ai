@@ -9,27 +9,14 @@
 Control port clients choose what onion-grater logs. Their control characters
 must be shown as text; the layout other tests parse must stay as it is.
 
-ONION_GRATER_REPO points at a checkout; default is the installed package.
+ONION_GRATER_REPO points at a checkout; onion_grater_testlib has the defaults.
 """
 
 import contextlib
-import importlib.machinery
-import importlib.util
 import io
-import os
 import sys
 
-SUBJECT = os.environ.get("ONION_GRATER_REPO", "") + "/usr/lib/onion-grater"
-
-
-def load():
-    """Import onion-grater, which has no .py suffix."""
-    loader = importlib.machinery.SourceFileLoader("onion_grater", SUBJECT)
-    spec = importlib.util.spec_from_loader("onion_grater", loader)
-    assert spec is not None
-    module = importlib.util.module_from_spec(spec)
-    loader.exec_module(module)
-    return module
+import onion_grater_testlib
 
 
 def logged(module, text):
@@ -42,7 +29,7 @@ def logged(module, text):
 
 def main():
     """Run all cases."""
-    module = load()
+    module = onion_grater_testlib.load_onion_grater()
     cases = [
         ("escape sequence", "GETINFO \x1b]0;t\x07 x", "GETINFO \\x1b]0;t\\x07 x\n"),
         ("lone carriage return", "a\rb", "a\\rb\n"),

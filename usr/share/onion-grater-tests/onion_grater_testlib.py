@@ -1,0 +1,46 @@
+#!/usr/bin/python3 -Bsu
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+"""
+Shared by the onion-grater suites: locate and import the onion-grater under test.
+"""
+
+import importlib.machinery
+import importlib.util
+import os
+import sys
+
+INSTALLED_ROOT = "/"
+CHECKOUT_ROOT = "/home/user/derivative-maker/packages/whonix/onion-grater"
+
+
+def resolve_onion_grater():
+    """Return the onion-grater script and the example profile folder:
+    ONION_GRATER_REPO override, else the installed package, else a checkout."""
+    root = os.environ.get("ONION_GRATER_REPO")
+    if not root:
+        root = INSTALLED_ROOT
+        if not os.path.exists(os.path.join(root, "usr/lib/onion-grater")):
+            root = CHECKOUT_ROOT
+    return (os.path.join(root, "usr/lib/onion-grater"),
+            os.path.join(root, "usr/share/doc/onion-grater-merger/examples"))
+
+
+def load_onion_grater():
+    """Import onion-grater, which has no .py suffix."""
+    path = resolve_onion_grater()[0]
+    if not os.path.isfile(path):
+        # Exit 77 -> "skipped" in the automake/TAP convention the runner uses.
+        print("SKIP: onion-grater module not found at " + path)
+        print("      set ONION_GRATER_REPO to an onion-grater checkout.")
+        sys.exit(77)
+    loader = importlib.machinery.SourceFileLoader("onion_grater", path)
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    assert spec is not None
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
