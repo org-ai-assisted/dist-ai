@@ -41,7 +41,15 @@ if [ ! -r "${subject}" ]; then
   exit 1
 fi
 
+## An inherited GIT_DIR (as set by a git hook) overrides 'git -C' and would
+## redirect the HEAD rewrites below to the caller's repository.
+git_env_names="$(git rev-parse --local-env-vars)"
+readarray -t git_env_vars <<< "${git_env_names}"
+unset -v "${git_env_vars[@]}"
+
+## Absolute, since zsh runs from another directory.
 work="$(mktemp --directory)"
+work="$(readlink --canonicalize -- "${work}")"
 # shellcheck disable=SC2317  # reached only via the EXIT trap
 cleanup() {
   safe-rm --recursive --force -- "${work}"
