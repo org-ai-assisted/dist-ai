@@ -40,7 +40,7 @@ if [ "${1:-}" != '--in-namespace' ]; then
   }
   trap cleanup EXIT
   rc=0
-  for mode in run skip; do
+  for mode in run disks skip; do
     mkdir --parents -- "${work_dir}/${mode}"
     unshare --mount -- bash -- "$0" --in-namespace "${work_dir}/${mode}" "${mode}" || rc=1
   done
@@ -77,27 +77,36 @@ chmod -- +x "${work_dir}"/bin/*
 
 mount -t tmpfs tmpfs /run
 mount -t tmpfs tmpfs /dev/shm
-mkdir --parents -- /run/initramfs /run/dir/deep /run/disk1 /run/media/user/disk2
+mkdir --parents -- /run/initramfs /run/dir/deep /run/disk1 /run/media/user/disk2 /run/credentials/unit
 touch -- /run/initramfs/shutdown /run/file /run/.hidden /run/..odd '/run/with space' \
-  /run/dir/deep/file /dev/shm/file /dev/shm/.hidden /dev/shm/initramfs
-mount --bind -- "${work_dir}/disk1" /run/disk1
-mount --bind -- "${work_dir}/disk2" /run/media/user/disk2
+  /run/dir/deep/file /dev/shm/file /dev/shm/.hidden /dev/shm/initramfs /run/credentials/unit/secret
+## systemd does this when it returns to the initramfs.
+mount --bind -- /run/credentials /run/credentials
+if [ "${mode}" = 'disks' ]; then
+  mount --bind -- "${work_dir}/disk1" /run/disk1
+  mount --bind -- "${work_dir}/disk2" /run/media/user/disk2
+fi
 
 wiperam=''
-[ "${mode}" = 'run' ] || wiperam='skip'
+[ "${mode}" != 'skip' ] || wiperam='skip'
 printf '%s\n' '#!/bin/sh' "getarg() { printf '%s' '${wiperam}'; }" ". '${hook}'" > "${work_dir}/bin/run-hook"
 PATH="${work_dir}/bin:${PATH}" DRACUT_SYSTEMD=1 sh "${work_dir}/bin/run-hook" 2>&1 | tee -- "${work_dir}/output"
 
-remaining="$(find /run /dev/shm -xdev -type f | sort)"
+remaining="$(find /run /run/credentials /dev/shm -xdev -type f | sort --unique)"
 check 'initramfs kept' test -e /run/initramfs/shutdown
-check 'disk mounted directly below /run untouched' test -s /run/disk1/file
-check 'disk mounted deeper below /run untouched' test -s /run/media/user/disk2/file
+if [ "${mode}" = 'disks' ]; then
+  check 'disk mounted directly below /run untouched' test -s "${work_dir}/disk1/file"
+  check 'disk mounted deeper below /run untouched' test -s "${work_dir}/disk2/file"
+  check 'what remains is reported' grep --quiet 'RAM wipe incomplete' "${work_dir}/output"
+fi
 if [ "${mode}" = 'run' ]; then
-  check 'all other tmpfs files deleted' test "${remaining}" = /run/initramfs/shutdown
-  check 'files that could not be deleted are reported' grep --quiet 'RAM wipe incomplete' "${work_dir}/output"
-  check 'all keyrings of root cleared' test "$(cat -- "${work_dir}/keyctl.log")" = $'clear @u\nclear @us\nclear @s'
+  check 'success is reported' grep --quiet 'RAM wipe pass completed, OK' "${work_dir}/output"
+fi
+if [ "${mode}" = 'skip' ]; then
+  check 'tmpfs files kept' test "$(printf '%s\n' "${remaining}" | wc --lines)" = 10
+  check 'keyrings kept' test ! -e "${work_dir}/keyctl.log"
 else
-  check 'tmpfs files kept' test "$(printf '%s\n' "${remaining}" | wc --lines)" = 9
-  check 'keyring kept' test ! -e "${work_dir}/keyctl.log"
+  check 'all other tmpfs files deleted' test "${remaining}" = /run/initramfs/shutdown
+  check 'all keyrings of root cleared' test "$(cat -- "${work_dir}/keyctl.log")" = $'clear @u\nclear @us\nclear @s'
 fi
 exit "${failed}"
