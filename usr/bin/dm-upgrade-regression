@@ -54,7 +54,7 @@ REASON=""
 valid_repositories=" stable stable-proposed-updates testers developers "
 
 die() {
-   printf '%s\n' "${me}: ERROR: ${2}" >&2
+   guest_text "${me}: ERROR: ${2}" >&2
    exit "$1"
 }
 
@@ -105,6 +105,8 @@ else
 fi
 # shellcheck source=./usr/share/dm-smbios-reader-boot-tests/gui-drive.bsh
 source "${share_dir}/gui-drive.bsh"
+# shellcheck source=./usr/libexec/image-test/guest-output.bsh
+source "${share_dir}/../../libexec/image-test/guest-output.bsh"
 # shellcheck source=./usr/share/dm-smbios-reader-boot-tests/grub-boot-select.bsh
 source "${share_dir}/grub-boot-select.bsh"
 # shellcheck source=./usr/share/dm-smbios-reader-boot-tests/vbox-session.bsh
@@ -266,7 +268,7 @@ take_snapshot() {
 r6_exec() {
    local num="$1" session="$2" cmd="$3" timeout="$4" account rc=0
    account="$(gc_account_for_role "${session}")"
-   gc_run "${account}" "${cmd}" "${timeout}" || rc=$?
+   guest_run_shown gc_run "${account}" "${cmd}" "${timeout}" || rc=$?
    if [ "${rc}" -eq 0 ]; then
       printf '%s\n' "${me}: check ${num} PASS"
    fi
@@ -337,17 +339,17 @@ capture_shot() {
 
 switch_and_upgrade() {
    printf '%s\n' "${me}: switch apt suite -> ${repository} (repository-dist --enable)"
-   if ! gc_run sysmaint "sudo --non-interactive repository-dist --enable --repository ${repository}" 120; then
+   if ! guest_run_shown gc_run sysmaint "sudo --non-interactive repository-dist --enable --repository ${repository}" 120; then
       REASON="repository-dist --enable --repository ${repository} failed in-guest"
       return 1
    fi
    printf '%s\n' "${me}: apt-get update"
-   if ! gc_run sysmaint "sudo --non-interactive apt-get update" 300; then
+   if ! guest_run_shown gc_run sysmaint "sudo --non-interactive apt-get update" 300; then
       REASON="apt-get update failed after switching to ${repository}"
       return 1
    fi
    printf '%s\n' "${me}: upgrade-nonroot (applying staged updates; up to 1800s)"
-   if ! gc_run sysmaint "upgrade-nonroot" 1800; then
+   if ! guest_run_shown gc_run sysmaint "upgrade-nonroot" 1800; then
       REASON="upgrade-nonroot failed applying ${repository} updates"
       return 1
    fi

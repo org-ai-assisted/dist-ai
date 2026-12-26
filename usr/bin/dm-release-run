@@ -298,6 +298,8 @@ source "${image_test_libexec}/kvm-image-ingest.bsh"
 ## cell; a stage with no golden reads as 'unvalidated' (never a false fail). Single implementation.
 # shellcheck source=../libexec/image-test/content-gate.bsh
 source "${image_test_libexec}/content-gate.bsh"
+# shellcheck source=../libexec/image-test/guest-output.bsh
+source "${image_test_libexec}/guest-output.bsh"
 
 die() {
    local code
@@ -2516,12 +2518,13 @@ rt_lane_whonix_inst() {
    if [ -n "${rt_func_log}" ]; then
       local -a rt_pipe_status=()
       sudo -u "${account}" -- "${rt_session_env[@]}" "${DM_WHONIX_PAIR}" "${target_args[@]}" --mode functional --interface "${wp_interface}" --check-log "${check_log}" --shot-dir "${shot_dir}" "${lr_args[@]}" --gw "${gw}" --ws "${ws}" 2>&1 \
+         | guest_text_clean \
          | tee /dev/stderr \
          | tail -c "${rt_funclog_max}" > "${rt_func_log}" \
          && rt_pipe_status=( "${PIPESTATUS[@]}" ) || rt_pipe_status=( "${PIPESTATUS[@]}" )
       rc="${rt_pipe_status[0]}"
    else
-      sudo -u "${account}" -- "${rt_session_env[@]}" "${DM_WHONIX_PAIR}" "${target_args[@]}" --mode functional --interface "${wp_interface}" --check-log "${check_log}" --shot-dir "${shot_dir}" "${lr_args[@]}" --gw "${gw}" --ws "${ws}" || rc=$?
+      guest_run_shown sudo -u "${account}" -- "${rt_session_env[@]}" "${DM_WHONIX_PAIR}" "${target_args[@]}" --mode functional --interface "${wp_interface}" --check-log "${check_log}" --shot-dir "${shot_dir}" "${lr_args[@]}" --gw "${gw}" --ws "${ws}" || rc=$?
    fi
    ## Thread a non-empty check-log into the published step's stderr tail (empty = a pass or a
    ## pre-check failure -> no tail). Consumed once by rt_publish_result.

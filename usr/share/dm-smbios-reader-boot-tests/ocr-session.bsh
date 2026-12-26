@@ -42,6 +42,9 @@
 ## The caller-provided globals below are intentionally not assigned here.
 # shellcheck disable=SC2154  ## vm/me/GUESTCTL/VBOXMANAGE/target/FAIL_RC/shot_dir/check_log are set by the sourcing tool
 
+# shellcheck source=./usr/libexec/image-test/guest-output.bsh
+source "$(dirname -- "$(readlink --canonicalize -- "${BASH_SOURCE[0]}")")/../../libexec/image-test/guest-output.bsh"
+
 ## Poll until the guest desktop reaches a full-resolution mode (past the 800x600 software
 ## framebuffer), Shift-tapping each round to defeat DPMS blanking. Resize-nudge fallback:
 ## GA's cooperative auto-resize is the normal path; only if still at 800x600 past the
@@ -271,13 +274,13 @@ run_check_report_failure() {
       "${me}: check ${num} (${RELEASE_CHECK_DESC[${num}]:-}) FAILED" \
       "${me}: command: ${cmd}" \
       "${me}: exit: ${rc_label}" >&2
-   [ -n "${out}" ] && printf '%s\n' "${me}: check ${num} output (why it failed):" "${out}" >&2
+   [ -n "${out}" ] && printf '%s\n' "${me}: check ${num} output (why it failed):" "$(guest_text "${out}")" >&2
    if [ -n "${check_log:-}" ]; then
       {
          printf '%s\n' "check ${num} (${RELEASE_CHECK_DESC[${num}]:-}) FAILED:"
          printf '%s\n' "command: ${cmd}"
          printf '%s\n' "exit: ${rc_label}"
-         [ -n "${out}" ] && printf '%s\n' "" "output:" "${out}"
+         [ -n "${out}" ] && printf '%s\n' "" "output:" "$(guest_text "${out}")"
       } > "${check_log}"
    fi
 }

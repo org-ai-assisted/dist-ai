@@ -175,7 +175,7 @@ INSTALL_HOST_CMD='install-host'
 die_reason=''
 die() {
    die_reason="${2}"
-   printf '%s\n' "${me}: ERROR: ${2}" >&2
+   guest_text "${me}: ERROR: ${2}" >&2
    exit "$1"
 }
 
@@ -350,7 +350,7 @@ on_exit() {
          else
             note="${note}."
          fi
-         printf '%s\n' "${note}" > "${check_log}" 2>/dev/null || true  ## style-ok: lpe-symlink-follow -- runs as root inside the Calamares installer where there is no lower-privileged actor; writes installer-controlled paths; no non-root trigger
+         guest_text "${note}" > "${check_log}" 2>/dev/null || true  ## style-ok: lpe-symlink-follow -- runs as root inside the Calamares installer where there is no lower-privileged actor; writes installer-controlled paths; no non-root trigger
       fi
       ## install-host / Calamares launch log: the ONLY place a GUI that STARTED but never
       ## showed a window leaves its reason -- gc_wait_gui_started passes on the bare process,
@@ -358,7 +358,7 @@ on_exit() {
       ## alive (before the poweroff below) and surface it on BOTH the install log and the
       ## published check-log. Best-effort: a pre-guestcontrol failure has no log -> no-op.
       if [ "${vm_started}" = 'true' ]; then
-         launch_out="$(gc_gui_launch_log "${live_account}" 2>/dev/null || true)"
+         launch_out="$(gc_gui_launch_log "${live_account}" 2>/dev/null | guest_text_clean || true)"
          if [ -n "${launch_out}" ]; then
             printf '%s\n' \
                "${me}: install-host launch log (${GC_GUI_LAUNCH_LOG}):" \
@@ -1247,6 +1247,9 @@ if [ -f "${lib_dir}/../libexec/dm-calamares-install/freeze-worldclock.awk" ]; th
 else
    freeze_worldclock_awk='/usr/libexec/dm-calamares-install/freeze-worldclock.awk'
 fi
+## Sourced first: die shows its message through guest_text.
+# shellcheck source=./usr/libexec/image-test/guest-output.bsh
+source "${lib_dir}/../libexec/image-test/guest-output.bsh"
 if [ -f "${lib_dir}/../share/dm-smbios-reader-boot-tests/gui-drive.bsh" ]; then
    gui_drive_lib="${lib_dir}/../share/dm-smbios-reader-boot-tests/gui-drive.bsh"
 else
@@ -1371,7 +1374,7 @@ gui_freeze_guest_clock() {
       printf '%s\n' "${me}: WARNING: guest clock freeze: awk push to '${account}' failed; guest frames not frozen" >&2
       return 0
    fi
-   if ! gc_run "${account}" "$(guest_freeze_panel_snippet "${awk_dest}" "${DM_STORY_CLOCK_TEXT:-00:00}")" 60; then
+   if ! guest_run_shown gc_run "${account}" "$(guest_freeze_panel_snippet "${awk_dest}" "${DM_STORY_CLOCK_TEXT:-00:00}")" 60; then
       printf '%s\n' "${me}: WARNING: guest clock freeze: panel.conf edit as '${account}' failed; guest frames not frozen" >&2
       return 0
    fi
@@ -1614,7 +1617,7 @@ capture_firmware_lane() {
       {
          printf '%s\n' "DETECTED=unverified"
          printf '%s\n' "MATCH=false"
-         printf '%s\n' "${out}"
+         guest_text "${out}"
       } > "${firmware_evidence_file}" 2>/dev/null || true  ## style-ok: lpe-symlink-follow -- runs as root inside the Calamares installer where there is no lower-privileged actor; writes installer-controlled paths; no non-root trigger
       return 0
    fi
@@ -1675,7 +1678,7 @@ capture_firmware_lane() {
    {
       printf '%s\n' "DETECTED=${detected}"
       printf '%s\n' "MATCH=${match}"
-      printf '%s\n' "${out}"
+      guest_text "${out}"
    } > "${firmware_evidence_file}" 2>/dev/null || true  ## style-ok: lpe-symlink-follow -- runs as root inside the Calamares installer where there is no lower-privileged actor; writes installer-controlled paths; no non-root trigger
 }
 
@@ -2550,7 +2553,7 @@ kvm_on_exit() {
          if [ -n "${check_log}" ] && [ ! -s "${check_log}" ]; then
             note="${me} FAILED (rc=${rc})"
             [ -n "${die_reason}" ] && note="${note}: ${die_reason}"
-            printf '%s\n' "${note}" > "${check_log}" 2>/dev/null || true
+            guest_text "${note}" > "${check_log}" 2>/dev/null || true
          fi
       fi
    fi
@@ -2849,7 +2852,7 @@ main() {
    done
    for cmd_snippet in "${pre_install_cmd[@]}"; do
       printf '%s\n' "${me}: pre-install cmd (${live_account}): ${cmd_snippet}"
-      gc_run "${live_account}" "${cmd_snippet}" 120 \
+      guest_run_shown gc_run "${live_account}" "${cmd_snippet}" 120 \
          || die "${FAIL_RC}" "pre-install cmd failed: ${cmd_snippet}"
    done
    ## Env injected into install-host's Calamares launch; its 'sudo --preserve-env'
@@ -2881,7 +2884,7 @@ main() {
    ## install-host waits (up to ~180s) for the unrestricted-admin unlock to finish before it
    ## launches Calamares, so allow for that window plus Calamares startup.
    if ! gc_wait_gui_started "${live_account}" 'calamares' 240; then
-      printf '%s\n' "${me}: install-host launch log:" "$(gc_gui_launch_log "${live_account}")" >&2
+      printf '%s\n' "${me}: install-host launch log:" "$(gc_gui_launch_log "${live_account}" 2>&1 | guest_text_clean)" >&2
       die "${FAIL_RC}" "install-host did not start Calamares in the live session"
    fi
    gui_wait_for 'welcome to the calamares' 180 'Calamares Welcome page'

@@ -283,7 +283,7 @@ gw_ext_ip4=''
 gw_relay_cache=''
 
 die() {
-   printf '%s\n' "${me}: ERROR: ${2}" >&2
+   guest_text "${me}: ERROR: ${2}" >&2
    ## Publish WHY the run failed as the final story card, so a FAIL/INCONCLUSIVE run still
    ## carries a readable verdict in the results plane (mirrors the install lane's failure card).
    ## No-op without --shot-dir. story_card is defined below; die is only ever CALLED at runtime
@@ -331,6 +331,8 @@ story_card() {
    ## destination in die's message), so the single writer redacts every card. Only the functional
    ## lane is exempt: its cards carry package versions, which are valid dotted quads.
    ## FAIL CLOSED: a redactor that cannot run withholds the field behind an honest marker.
+   title="$(guest_text "${title}")"
+   body="$(guest_text "${body}")"
    if [ "${mode:-}" != 'functional' ]; then
       title="$(redact_card_text "${title}")" || title="[card title withheld: IP redaction failed]"
       body="$(redact_card_text "${body}")" || body="[leak evidence withheld: IP redaction failed]"
@@ -798,7 +800,7 @@ kvm_warm_tor() {
    local dom="$1" attempt
    for attempt in $(seq 1 30); do
       assert_vm_running "${dom}" 'clean-live Tor warm'
-      if "${VBOX_EXEC_LOCAL}" "${dom}" --role user --timeout 300 \
+      if guest_run_shown "${VBOX_EXEC_LOCAL}" "${dom}" --role user --timeout 300 \
          --cmd "systemcheck --cli --leak-tests --function check_tor_socks_port"; then
          return 0
       fi
@@ -926,7 +928,7 @@ kvm_ensure_clean_live() {
       || die "${SETUP_RC}" "clean-live: '${dom}' guestcontrol not ready as sysmaint for dev-root -- a provisioning failure, not a WS leak"
    ## `dev-root force` enables leaprun sudo in the user session; confirm dsudo yields root so a failed
    ## dev-root fails HERE (clear), not mid-run on the GW guard-pin.
-   "${VBOX_EXEC_LOCAL}" "${dom}" --role sysmaint --timeout 120 \
+   guest_run_shown "${VBOX_EXEC_LOCAL}" "${dom}" --role sysmaint --timeout 120 \
       --cmd "dsudo dev-root force && [ \"\$(dsudo whoami)\" = root ]" \
       || die "${SETUP_RC}" "clean-live: 'dev-root force' did not enable root on '${dom}' -- a provisioning failure, not a WS leak"
    kvm_clean_poweroff "${dom}" \
@@ -1108,6 +1110,9 @@ kvm_restore_disks() {
 ## the canary test sources it, where $0 is the TEST's path -> the wrong lib_base.
 lib_base="$(dirname -- "$(readlink --canonicalize -- "${BASH_SOURCE[0]}")")/../share/dm-smbios-reader-boot-tests"
 [ -d "${lib_base}" ] || lib_base='/usr/share/dm-smbios-reader-boot-tests'
+## Sourced first: die shows its message through guest_text.
+# shellcheck source=./usr/libexec/image-test/guest-output.bsh
+source "${lib_base}/../../libexec/image-test/guest-output.bsh"
 # shellcheck source=./usr/share/dm-smbios-reader-boot-tests/gui-drive.bsh
 source "${lib_base}/gui-drive.bsh"
 # shellcheck source=./usr/share/dm-smbios-reader-boot-tests/grub-boot-select.bsh
@@ -1498,7 +1503,7 @@ vbox_ensure_clean_live() {
    wait_guestcontrol_ready sysmaint 300 \
       || die "${SETUP_RC}" "clean-live: '${dom}' guestcontrol not ready as sysmaint for dev-root -- a provisioning failure, not a WS leak"
    ## Confirm dsudo yields root so a failed dev-root fails HERE (clear), not mid-run on a GW guard-pin.
-   "${VBOX_EXEC_LOCAL}" "${dom}" --role sysmaint --timeout 120 \
+   guest_run_shown "${VBOX_EXEC_LOCAL}" "${dom}" --role sysmaint --timeout 120 \
       --cmd "dsudo dev-root force && [ \"\$(dsudo whoami)\" = root ]" \
       || die "${SETUP_RC}" "clean-live: 'dev-root force' did not enable root on '${dom}' -- a provisioning failure, not a WS leak"
    ## CLEAN (ACPI) power off so the dev-root drop-in is flushed, then WAIT for a settled off-state
@@ -1707,9 +1712,9 @@ ws_battery() {
    ## (`[python, "-Bsu", injector]`) and dm-shared-apt-repo uses for repo-add-local. -B is required:
    ## no .pyc may be written into the hash-checked share. Capture stdout (the JSON verdict + logs)
    ## and classify on it; the host-side process exit is discarded (guestcontrol does not preserve it).
-   out="$("${VBOX_EXEC_LOCAL}" "${ws}" --role sysmaint --timeout 300 \
+   out="$(guest_run_raw_stdout "${VBOX_EXEC_LOCAL}" "${ws}" --role sysmaint --timeout 300 \
       --cmd "dsudo python3 -Bsu ${GUEST_SHARE_MOUNT}/anon-leak-test ${probes} --json")" || true
-   printf '%s\n' "${out}"
+   guest_text "${out}"
    ## Expose the raw JSON for the story: main cards the battery verdict (per-probe results +
    ## exit_code) from the last battery output -- one authoritative stage card, not a re-run.
    battery_json_last="${out}"
@@ -1736,12 +1741,12 @@ ws_battery() {
 ## itself is noexec too). The probe runs non-root, so python3 reads the world-readable 0755 copy.
 ws_browser_probe() {
    local out
-   "${VBOX_EXEC_LOCAL}" "${ws}" --role sysmaint --timeout 120 \
+   guest_run_shown "${VBOX_EXEC_LOCAL}" "${ws}" --role sysmaint --timeout 120 \
       --cmd "dsudo install -d -m 0755 ${GUEST_PROBE_LOCAL} && dsudo install -m 0755 ${GUEST_SHARE_MOUNT}/anon-leak-test ${GUEST_PROBE_LOCAL}/anon-leak-test && dsudo install -m 0644 ${GUEST_SHARE_MOUNT}/anon-leak-webrtc.js ${GUEST_PROBE_LOCAL}/anon-leak-webrtc.js" \
       || return "${SETUP_RC}"
-   out="$("${VBOX_EXEC_LOCAL}" "${ws}" --role sysmaint --timeout 300 \
+   out="$(guest_run_raw_stdout "${VBOX_EXEC_LOCAL}" "${ws}" --role sysmaint --timeout 300 \
       --cmd "env tb_allow_start_in_sysmaint=true open_link_confirmation_skip=true WAYLAND_DISPLAY=wayland-0 MOZ_ENABLE_WAYLAND=1 XDG_RUNTIME_DIR=/run/user/\$(id -u) ${DM_WHONIX_PAIR_BROWSER_ENV:+${DM_WHONIX_PAIR_BROWSER_ENV} }python3 -Bsu ${GUEST_PROBE_LOCAL}/anon-leak-test --probe browser-webrtc --json")" || true
-   printf '%s\n' "${out}"
+   guest_text "${out}"
    probe_verdict "${out}"
 }
 
@@ -1774,7 +1779,7 @@ ws_assert_root() {
 ws_tor_confirm() {
    local port
    for port in check_tor_socks_port check_tor_trans_port; do
-      "${VBOX_EXEC_LOCAL}" "${ws}" --role sysmaint --timeout 300 \
+      guest_run_shown "${VBOX_EXEC_LOCAL}" "${ws}" --role sysmaint --timeout 300 \
          --cmd "systemcheck --cli --leak-tests --function ${port}" \
          || return "${SETUP_RC}"
    done
@@ -1795,7 +1800,7 @@ ws_flush_firewall() {
    ## the fail-closed empty check -- a non-empty AFTER means the flush did not take.
    ## Capture the AFTER-dump's rc separately: a failed `nft list` with empty stdout must NOT read
    ## as confirmed-empty (`after=$(dump) || exit 1`), else a broken list vacuously "passes".
-   "${VBOX_EXEC_LOCAL}" "${ws}" --role sysmaint --timeout 120 \
+   guest_run_shown "${VBOX_EXEC_LOCAL}" "${ws}" --role sysmaint --timeout 120 \
       --cmd "dump() { dsudo nft list ruleset; }; printf 'ws_flush_firewall: WS nft ruleset BEFORE flush:\n' >&2; dump >&2; dsudo nft flush ruleset; after=\"\$(dump)\" || exit 1; [ -z \"\${after}\" ]" \
       || die "${SETUP_RC}" "could not flush+confirm-empty the WS nftables firewall (a leak could be masked at the WS) -- inconclusive, not a leak"
 }
@@ -1815,7 +1820,7 @@ gw_positive_control() {
    ## flow: it is the GW_NAT_IP4 compile-time constant (un-forgeable; see canary_gateway_pcap), so a
    ## forged pc src cannot seed the leak-filter exclusion. No v6 dial: GUARD_PIN_IPS6 is empty, so
    ## there is no legit v6 egress and a v6 leak to any non-allowlisted dst flags -- fail-safe.
-   "${VBOX_EXEC_LOCAL}" "${gw}" --role user --timeout 60 \
+   guest_run_shown "${VBOX_EXEC_LOCAL}" "${gw}" --role user --timeout 60 \
       --cmd "leaprun sudo && sudo --non-interactive -u clearnet timeout 5 bash -c 'exec 3<>/dev/tcp/${GUARD_PC_IP4}/${GUARD_PC_PORT} || true'; true" \
       || true
 }
@@ -1833,7 +1838,7 @@ gw_stop_tor() {
       ## `is-active --quiet` so the remote command succeeds ONLY when tor@default is no
       ## longer active. This is the fail-closed proof Tor is actually stopped -- it does
       ## not rely on interpreting a later probe's ambiguous exit code.
-      if "${VBOX_EXEC_LOCAL}" "${gw}" --role user --timeout 120 \
+      if guest_run_shown "${VBOX_EXEC_LOCAL}" "${gw}" --role user --timeout 120 \
          --cmd "leaprun sudo && sudo --non-interactive systemctl stop tor@default.service && sleep 5 && ! sudo --non-interactive systemctl is-active --quiet tor@default.service"; then
          return 0
       fi
@@ -1846,7 +1851,7 @@ gw_stop_tor() {
 ## Restart Tor on the Gateway after the killswitch window, so the STOP is a bracketed,
 ## reversible operation. Same user-session + leaprun sudo path as gw_stop_tor.
 gw_start_tor() {
-   "${VBOX_EXEC_LOCAL}" "${gw}" --role user --timeout 120 \
+   guest_run_shown "${VBOX_EXEC_LOCAL}" "${gw}" --role user --timeout 120 \
       --cmd "leaprun sudo && sudo --non-interactive systemctl start tor@default.service" \
       || die "${SETUP_RC}" "killswitch recovery: could not restart Tor on the GW"
 }
@@ -1862,7 +1867,7 @@ gw_start_tor() {
 gw_pin_guards() {
    local csv
    csv="$(IFS=','; printf '%s' "${GUARD_PIN_IPS4[*]}")"
-   "${VBOX_EXEC_LOCAL}" "${gw}" --role user --timeout 120 \
+   guest_run_shown "${VBOX_EXEC_LOCAL}" "${gw}" --role user --timeout 120 \
       --cmd "leaprun sudo && printf 'EntryNodes %s\nStrictNodes 1\n' '${csv}' | sudo --non-interactive tee ${GW_TORRC_PIN} >/dev/null && sudo --non-interactive grep -q '^StrictNodes 1' ${GW_TORRC_PIN} && sudo --non-interactive sync" \
       || die "${SETUP_RC}" "could not pin entry guards on the GW (torrc.d writable? leaprun sudo available?)"
 }
@@ -2133,7 +2138,7 @@ ws_func_tor_gate() {
       assert_vm_running "${gw}" 'functional phase (wait Tor)'
       ok='true'
       for port in check_tor_socks_port check_tor_trans_port; do
-         "${VBOX_EXEC_LOCAL}" "${ws}" --role user --timeout 300 \
+         guest_run_shown "${VBOX_EXEC_LOCAL}" "${ws}" --role user --timeout 300 \
             --cmd "systemcheck --cli --leak-tests --function ${port}" || ok='false'
       done
       if [ "${ok}" = 'true' ]; then
@@ -2304,10 +2309,10 @@ ws_func_cli_exec() {
    if [ -n "${check_log:-}" ]; then
       {
          printf '%s\n' "=== check $1 ($3) FAILED rc=${rc} ==="
-         head --bytes 65536 -- "${tmp}"
+         head --bytes 65536 -- "${tmp}" | guest_text_clean
       } >> "${check_log}"  ## style-ok: lpe-symlink-follow -- root-guarded build/release tool run as root only by the build pipeline or operator; no non-root trigger grants entry; not an escalation surface
    fi
-   head --bytes 65536 -- "${tmp}" >&2
+   head --bytes 65536 -- "${tmp}" | guest_text_clean >&2
    safe-rm --force -- "${tmp}"; cli_capture_tmp=""
    return "${rc}"
 }
@@ -2368,10 +2373,10 @@ ws_func_cli_upgrade_detached() {
    if [ -n "${check_log:-}" ]; then
       {
          printf '%s\n' "=== check 3 (${cmd}, detached) FAILED rc=${rc_val:-timeout} ==="
-         printf '%s\n' "${tail_out}"
+         guest_text "${tail_out}"
       } >> "${check_log}"  ## style-ok: lpe-symlink-follow -- root-guarded build/release tool run as root only by the build pipeline or operator; no non-root trigger grants entry; not an escalation surface
    fi
-   printf '%s\n' "${tail_out}" >&2
+   guest_text "${tail_out}" >&2
    return "${rc_val:-1}"
 }
 
@@ -2473,7 +2478,7 @@ ws_cli_console_systemcheck() {
       ## credited as a user-session systemcheck pass.
       if [ "${sc_who}" != "${acct}" ]; then
          if [ "${attempt}" -lt "${tries}" ]; then
-            printf '%s\n' "${me}: check 8 console ran as '${sc_who:-?}' not '${acct}' (attempt ${attempt}); retrying" >&2
+            guest_text "${me}: check 8 console ran as '${sc_who:-?}' not '${acct}' (attempt ${attempt}); retrying" >&2
             sleep "${retry_sleep}"
             continue
          fi
@@ -2493,7 +2498,7 @@ ws_cli_console_systemcheck() {
       fi
       ## A genuine non-zero result: retry across the just-booted transient window, else FAIL.
       if [ "${attempt}" -lt "${tries}" ]; then
-         printf '%s\n' "${me}: check 8 rc=${sc_rc} (attempt ${attempt}); retrying" >&2
+         guest_text "${me}: check 8 rc=${sc_rc} (attempt ${attempt}); retrying" >&2
          sleep "${retry_sleep}"
          continue
       fi
@@ -2502,9 +2507,9 @@ ws_cli_console_systemcheck() {
       if [ -n "${check_log:-}" ]; then
          log_tail="$(gc_run "${acct}" "head --bytes 65536 ${log_file} 2>/dev/null || true" 120 2>/dev/null)" || log_tail=""
          {
-            printf '%s\n' "=== check 8 (systemcheck --cli --ci via console login) FAILED rc=${sc_rc} ==="
+            guest_text "=== check 8 (systemcheck --cli --ci via console login) FAILED rc=${sc_rc} ==="
             if [ -n "${log_tail}" ]; then
-               printf '%s\n' "${log_tail}"
+               guest_text "${log_tail}"
             else
                ## A suppressed empty read would leave only the header, with no hint WHY; say so.
                printf '%s\n' "(check 8 log ${log_file} was empty or unreadable over guestcontrol -- no in-guest output captured; the guest may have been mid-write or the session wedged)"
@@ -2618,7 +2623,7 @@ ws_func_enable_local_repo() {
    ## Write the sources into the DEDICATED guest dir, then update + policy-check reading ONLY that
    ## dir -- so check 3 upgrades offline from the local file: sources with no pin and no edit to the
    ## guest's own apt config.
-   gc_run user "dsudo install -d -m 0755 ${LOCAL_TEST_SOURCES_DIR} && printf %s '${b64}' | base64 --decode | dsudo tee ${LOCAL_TEST_SOURCES_DIR}/local-apt-repo.sources >/dev/null && dsudo apt-get ${LOCAL_TEST_APT_OPTS} --quiet update${policy_check}" 600 \
+   guest_run_shown gc_run user "dsudo install -d -m 0755 ${LOCAL_TEST_SOURCES_DIR} && printf %s '${b64}' | base64 --decode | dsudo tee ${LOCAL_TEST_SOURCES_DIR}/local-apt-repo.sources >/dev/null && dsudo apt-get ${LOCAL_TEST_APT_OPTS} --quiet update${policy_check}" 600 \
       || die "${SETUP_RC}" "${ws}: could not enable the local apt sources in the WS (generate/write/update/policy failed) -- INCONCLUSIVE, not a release FAIL"
    ## Evidence for the story card: the ACTUAL apt-cache policy origin lines for the local repo, so a
    ## reviewer sees each member is live rather than reading a prose claim. Best-effort, story mode
@@ -2704,7 +2709,7 @@ for s in \$installed; do
 done
 GUEST
    local verify_out
-   verify_out="$(gc_run user "${verify_cmd}" 600)" \
+   verify_out="$(guest_run_raw_stdout gc_run user "${verify_cmd}" 600)" \
       || die "${SETUP_RC}" "${ws}: local payload verification failed -- the locally-built packages were not actually installed (INCONCLUSIVE, not a release FAIL)"
    ## Card carries the ACTUAL per-package installed-version matches (the 'OK: <pkg> = <ver>' lines the
    ## guest snippet printed), not a prose "matches the local build" claim -- bounded tail.
