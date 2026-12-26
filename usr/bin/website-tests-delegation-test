@@ -386,6 +386,15 @@ SBSTUB
    else
       fail 'WEBCHECK_BROWSERS injection token not rejected (allowlist missing / token executed)'
    fi
+   ## `read` stops at a newline, so an un-normalized one would hide every later token.
+   env PATH="${stub_dir}:${PATH}" QUBE_CTL_TARGET='temp-claude' \
+       WEBCHECK_BROWSERS=$'chromium\nbogus' \
+       "${wts}" "${roots[0]}" > "${badout}" 2>&1 || true
+   if grep --quiet "invalid engine 'bogus'" -- "${badout}"; then
+      pass 'WEBCHECK_BROWSERS token after a newline is validated too'
+   else
+      fail 'WEBCHECK_BROWSERS token after a newline escaped the allowlist'
+   fi
    commaout="${stub_dir}/comma.log"
    env PATH="${stub_dir}:${PATH}" QUBE_CTL_TARGET='temp-claude' \
        WEBCHECK_BROWSERS='chromium,firefox' \

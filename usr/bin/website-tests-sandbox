@@ -67,11 +67,11 @@ export QUBE_CTL_TARGET
 ## safe path (all three provisioned) is the DEFAULT -- a missing engine is a loud
 ## failure in the lane, never a silent one-engine SKIP.
 : "${WEBCHECK_BROWSERS:=chromium firefox webkit}"
-## Accept comma OR space separators (mobile.py's _browsers_from_env does), else a
+## Accept comma OR any whitespace separator (mobile.py's _browsers_from_env does), else a
 ## 'chromium,firefox' value would be ONE token here and falsely read as a missing
 ## engine. Then ALLOWLIST every token: an unknown engine must fail LOUD, and a stray
 ## value must never reach the sandbox command line.
-WEBCHECK_BROWSERS="${WEBCHECK_BROWSERS//,/ }"
+WEBCHECK_BROWSERS="${WEBCHECK_BROWSERS//[,[:space:]]/ }"
 ## A comma/space-only value normalizes to zero engines: without this guard the
 ## allowlist loop never runs, engines_launch probes nothing and succeeds,
 ## provisioning is skipped, and an EMPTY WEBCHECK_BROWSERS reaches the
@@ -89,9 +89,6 @@ for eng in "${_wcb_engines[@]}"; do
    esac
 done
 export WEBCHECK_BROWSERS
-
-sandbox exec --pid-scope private -- type sandbox-confine >/dev/null 2>&1 \
-   || die 'sandbox is missing sandbox-confine (bwrap confinement)'
 
 ## Stage the browser runners AND the importable webcheck core (preserving the real
 ## usr/share/website-tests <-> usr/lib/python3/dist-packages layout, so a runner's own
@@ -166,7 +163,8 @@ synced=1
 ## Provisioned? Every requested engine must LAUNCH, confined exactly like the lanes. The venv and
 ## the engine files live in the persistent home, but the system libs they load are on the volatile
 ## root: after a sandbox reboot every file is there and an engine still cannot start. (Re)provision
-## if any fails; a failed provision fails the gate, never skips.
+## if any fails (also when sandbox-confine itself is absent: provision installs it); a failed
+## provision fails the gate, never skips.
 readonly ENGINE_LAUNCH_PROBE='import sys; from playwright.sync_api import sync_playwright; p = sync_playwright().start(); [getattr(p, e).launch().close() for e in sys.argv[1:]]; p.stop()'
 engines_launch(){
    sandbox exec --pid-scope private -- sandbox-confine --profile playwright --workdir "${SANDBOX_WORKDIR}" -- \
