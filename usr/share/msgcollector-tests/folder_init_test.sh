@@ -73,10 +73,10 @@ fail_count=0
 ## is what makes an abort-on-failure regression detectable. XDG_RUNTIME_DIR and the
 ## shared-file path reach the caller via the ENVIRONMENT, never embedded as script
 ## text, so a path with a space / newline / shell metacharacter cannot break or
-## inject into the generated script.
+## inject into the generated script. The last line printed is the exit status.
 # shellcheck disable=SC2016
 run_caller() {
-   local xdg body caller output
+   local xdg body caller output rc=0
    xdg="$1"
    body="$2"
    caller="${work_dir}/caller"
@@ -88,8 +88,8 @@ run_caller() {
       printf '%s\n' "${body}"
    } >"${caller}"
    output="$(XDG_RUNTIME_DIR="${xdg}" SHARED_FILE="${shared_file}" \
-      timeout --kill-after=20 20 bash "${caller}" 2>&1)" || true
-   printf '%s' "${output}"
+      timeout --kill-after=20 20 bash "${caller}" 2>&1)" || rc="$?"
+   printf '%s\n' "${output}" "EXIT_STATUS=${rc}"
 }
 
 ## output_has_line <needle> <haystack>: does needle appear in haystack as a contiguous block of
@@ -122,7 +122,11 @@ check() {
    body="$5"
    output="$(run_caller "${xdg}" "${body}")"
    verdict=PASS
-   if [ -n "${must_contain}" ] && ! output_has_line "${must_contain}" "${output}"; then
+   ## The exit codes of timeout.
+   if output_has_line 'EXIT_STATUS=124' "${output}" || output_has_line 'EXIT_STATUS=137' "${output}"; then
+      verdict=FAIL
+      printf '%s\n' "FAIL: ${description}: the caller hung"
+   elif [ -n "${must_contain}" ] && ! output_has_line "${must_contain}" "${output}"; then
       verdict=FAIL
       printf '%s\n' "FAIL: ${description}: expected line '${must_contain}'"
    elif [ -n "${must_not}" ] && output_has_line "${must_not}" "${output}"; then
@@ -198,10 +202,11 @@ base_e="${work_dir}/present-e"
 mkdir --parents -- "${base_e}"
 # shellcheck disable=SC2016  # literal shell snippet; expands inside the generated caller
 check 'a real creation failure still aborts the caller' "${base_e}" \
-   '' 'SURVIVED' \
+   'CALLING' 'EXIT_STATUS=0' \
    'mkdir() { return 1; }
+printf "%s\n" "CALLING"
 folder_init
-printf "%s\n" "SURVIVED"'
+exit 0'
 
 ## The real collector without a runtime base: --onlyecho has to print the message
 ## whichever options come with it, and must not write anything.
