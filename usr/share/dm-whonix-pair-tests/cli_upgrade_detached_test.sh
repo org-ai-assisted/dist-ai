@@ -101,6 +101,21 @@ assert "check 3 returns the detached upgrade's nonzero rc" test "${rc}" -eq 100
 assert "the failed upgrade tail is recorded to check_log" \
    grep --quiet --fixed-strings 'FAILED rc=100' "${check_log}"
 
+## --- an exit code that bash would wrap to 0 is still a failure ---
+for staged_rc in 256 00; do
+   rc=0
+   ws_func_cli_exec 3 user 'upgrade-nonroot --yes' 1800 > /dev/null 2>&1 || rc=$?
+   assert "guest exit code '${staged_rc}' is a failure" test "${rc}" -eq 1
+done
+
+## --- control characters instead of an exit code: timeout, nothing raw in the log ---
+staged_rc=$'\e[2JFAKE'
+truncate --size=0 -- "${check_log}"
+rc=0
+ws_func_cli_exec 3 user 'upgrade-nonroot --yes' 1 > /dev/null 2>&1 || rc=$?
+assert "a non-numeric guest exit code is a failure" test "${rc}" -eq 1
+assert "a non-numeric guest exit code is not logged" absent 'FAKE' "${check_log}"
+
 ## --- --local-repo path: check 3 must run apt-get DIRECTLY, not upgrade-nonroot. CANARY for the
 ## critical fix -- upgrade-nonroot is a user usability wrapper that deliberately does NOT forward
 ## apt options, so the offline upgrade must bypass it and pass -o to apt-get itself.

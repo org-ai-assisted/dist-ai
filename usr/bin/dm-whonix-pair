@@ -2378,11 +2378,15 @@ ws_func_cli_upgrade_detached() {
       fi
       return 0
    fi
+   ## Guest text: `return` would wrap 256 to success and reject a non-number.
+   if ! [[ "${rc_val}" =~ ^[1-9][0-9]{0,2}$ ]] || [ "${rc_val}" -gt 255 ]; then
+      rc_val=''
+   fi
    local tail_out
    tail_out="$(gc_run "${role}" "tail --bytes 65536 -- ${out_f} 2>/dev/null" 60 2>/dev/null)"
    if [ -n "${check_log:-}" ]; then
       {
-         printf '%s\n' "=== check 3 (${cmd}, detached) FAILED rc=${rc_val:-timeout} ==="
+         printf '%s\n' "=== check 3 (${cmd}, detached) FAILED rc=${rc_val:-none (timeout or invalid)} ==="
          guest_text "${tail_out}"
       } >> "${check_log}"  ## style-ok: lpe-symlink-follow -- root-guarded build/release tool run as root only by the build pipeline or operator; no non-root trigger grants entry; not an escalation surface
    fi
