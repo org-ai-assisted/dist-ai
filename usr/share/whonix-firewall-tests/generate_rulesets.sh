@@ -109,8 +109,7 @@ generate() {
   ## Nothing below root is opened from out here, where a symlink left there by the
   ## package code would resolve to a file of the host.
   local rc=0 log="${work_dir}/${name}.log"
-  ## KILL: unshare ignores TERM, and would be left behind with the package code.
-  timeout --signal=KILL --kill-after=5 30 unshare "${namespaces[@]}" -- \
+  timeout --kill-after=5 30 unshare "${namespaces[@]}" -- \
     "${script_dir}/enter_root.sh" "${root}" "${firewall_repo}" "${helper_scripts}" \
       /var/lib/whonix-firewall/firewall.nft \
       "/package/whonix-${role}-firewall" --dry-run "$@" \

@@ -160,12 +160,26 @@ run_generator "mkdir -- /var/lib/whonix-firewall
 touch -- /var/lib/whonix-firewall/firewall.nft
 ${leftover} &"
 check_eq "${rc}" 0 'a script that leaves a process behind succeeds'
-processes="$(ps -eo args=)"
-if grep --quiet --line-regexp --fixed-strings -- "${leftover}" <<< "${processes}"; then
+left='no'
+for cmdline in /proc/[0-9]*/cmdline; do
+  args=()
+  ## A process may end meanwhile.
+  mapfile -d '' -t args 2>/dev/null < "${cmdline}" || true
+  if [ "${args[*]}" = "${leftover}" ]; then
+    left='yes'
+  fi
+done
+if [ "${left}" = 'yes' ]; then
   fail 'a process of the package outlived the run'
 else
   pass 'no process of the package outlives the run'
 fi
+
+run_generator "mkdir -- /var/lib/whonix-firewall
+touch -- /var/lib/whonix-firewall/firewall.nft
+trap '' USR1
+kill -s USR1 -- 0"
+check_eq "${rc}" 0 'a signal to the process group does not reach the caller'
 
 harness_summary
 exit "$(harness_rc)"
