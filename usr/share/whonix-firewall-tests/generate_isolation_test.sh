@@ -38,8 +38,11 @@ printf '%s\n' 'HOST FILE' > "${work_dir}/host/firewall.nft"
 
 ## Run the real generator on a checkout whose firewall scripts are BODY.
 ## Sets rc, output (what it printed) and ruleset (what it extracted).
-## Usage: run_generator BODY
+## With LINK, that folder of the checkout is a symlink to a folder of the host,
+## with a file of the host in SECRET_DIR.
+## Usage: run_generator BODY [LINK SECRET_DIR]
 run_generator() {
+  local link="${2:-}" secret_dir="${3:-}"
   local repo="${work_dir}/repo" out="${work_dir}/out" role
   safe-rm --recursive --force -- "${repo}" "${out}"
   mkdir --parents -- "${repo}/usr/bin" "${repo}/usr/libexec/whonix-firewall" "${repo}/etc/whonix_firewall.d"
@@ -50,6 +53,12 @@ run_generator() {
       > "${repo}/usr/bin/whonix-${role}-firewall"
     chmod -- 0755 "${repo}/usr/bin/whonix-${role}-firewall"
   done
+  if [ -n "${link}" ]; then
+    safe-rm --recursive --force -- "${work_dir}/host/linked"
+    mv -- "${repo}/${link}" "${work_dir}/host/linked"
+    ln --symbolic -- "${work_dir}/host/linked" "${repo}/${link}"
+    printf '%s\n' 'HOST FILE' > "${repo}/${secret_dir}/secret.conf"
+  fi
   rc=0
   output="$(WHONIX_FIREWALL_REPO="${repo}" "${script_dir}/generate_rulesets.sh" "${out}" 2>&1)" || rc="$?"
   ruleset=''
@@ -94,6 +103,23 @@ run_generator 'printf "%s\n" "PACKAGE RAN"
 cat -- /etc/whonix_firewall.d/40_link.conf
 exit 1'
 check_no_leak 'config file that is a symlink'
+
+## Usage: check_link_refused LINK SECRET_DIR PATH_IN_ROOT
+check_link_refused() {
+  run_generator "cat -- '$3/secret.conf'
+exit 1" "$1" "$2"
+  if [[ "${output}${ruleset}" = *'HOST FILE'* ]]; then
+    fail "checkout with $1 as a symlink: a file of the host was read"
+  elif [ "${rc}" -eq 0 ] || [[ "${output}" != *'reached through a symlink'* ]]; then
+    fail "checkout with $1 as a symlink: not refused: ${output}"
+  else
+    pass "checkout with $1 as a symlink: refused"
+  fi
+}
+check_link_refused etc/whonix_firewall.d etc/whonix_firewall.d /etc/whonix_firewall.d
+check_link_refused etc etc/whonix_firewall.d /etc/whonix_firewall.d
+check_link_refused usr/bin usr/bin /package
+check_link_refused usr/libexec/whonix-firewall usr/libexec/whonix-firewall /usr/libexec/whonix-firewall
 
 ## The mode is the usual one, so that a chmod that gets through does no harm.
 run_generator 'mkdir -- /var/lib/whonix-firewall

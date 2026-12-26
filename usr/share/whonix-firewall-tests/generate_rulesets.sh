@@ -36,6 +36,14 @@ firewall_require_subject \
   /usr/bin/whonix-host-firewall \
   /usr/libexec/whonix-firewall/firewall-common
 
+## A folder that is a symlink, or is below one, would bring files of the host
+## into the throwaway roots.
+for dir in /etc/whonix_firewall.d /usr/bin /usr/libexec/whonix-firewall; do
+  if [ "$(readlink --canonicalize-existing -- "${firewall_repo}${dir}")" != "${firewall_repo}${dir}" ]; then
+    result_fail "FATAL: '${firewall_repo}${dir}' is missing or reached through a symlink"
+  fi
+done
+
 helper_scripts="$(readlink --canonicalize-existing -- "${HELPER_SCRIPTS_PATH:-}/usr/libexec/helper-scripts")"
 
 ## Real root stays outside a user namespace, which would deny it a checkout owned
