@@ -31,12 +31,13 @@ rc=0
 ## style-ok: allow-python-interpreter -- run through PATH python3 for venv/user-site test deps
 python3 -- "${tests_dir}/onion_grater_profile_test.py" "$@" || rc=$?
 
-## 77: no onion-grater to test. The profile test finds its subject the same way,
-## so rc already is 77 then.
 for lane in log_printable_test.py resolver_test.py; do
    lane_rc=0
    "${tests_dir}/${lane}" || lane_rc=$?
-   if [ "${lane_rc}" -ne 0 ] && [ "${lane_rc}" -ne 77 ]; then
+   ## 77: no onion-grater to test. A failure of another lane outranks it.
+   if [ "${lane_rc}" -eq 77 ] && [ "${rc}" -eq 0 ]; then
+      rc=77
+   elif [ "${lane_rc}" -ne 0 ] && [ "${lane_rc}" -ne 77 ]; then
       rc=1
    fi
 done

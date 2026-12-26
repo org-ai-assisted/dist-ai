@@ -105,12 +105,14 @@ generate() {
     "${script_dir}/enter_root.sh" "${root}" "${firewall_repo}" "${helper_scripts}" \
       /var/lib/whonix-firewall/firewall.nft \
       "/package/whonix-${role}-firewall" --dry-run "$@" \
-      > "${output_dir}/${name}.nft" 2> "${log}" || rc="$?"
+      > "${work_dir}/${name}.nft" 2> "${log}" || rc="$?"
   if [ "${rc}" -ne 0 ]; then
     printf '%s\n' "ERROR: ${name}: whonix-${role}-firewall --dry-run exited ${rc}:" >&2
     cat -- "${log}" >&2
     exit 1
   fi
+  ## Only a complete ruleset gets its final name.
+  mv -- "${work_dir}/${name}.nft" "${output_dir}/${name}.nft"
 }
 
 generate gateway-default gateway no 'firewall_mode=full'

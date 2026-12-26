@@ -39,6 +39,7 @@ def load_onion_grater():
         # Exit 77 -> "skipped" in the automake/TAP convention the runner uses.
         print("SKIP: onion-grater module not found at " + path)
         print("      set ONION_GRATER_REPO to an onion-grater checkout.")
+        ## style-ok: allow-skip: onion-grater is optional without ONION_GRATER_REPO
         sys.exit(77)
     loader = importlib.machinery.SourceFileLoader("onion_grater", path)
     spec = importlib.util.spec_from_loader(loader.name, loader)

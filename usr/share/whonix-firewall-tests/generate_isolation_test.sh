@@ -66,6 +66,8 @@ check_no_leak() {
     fail "$1: the generator reported success"
   elif [[ "${output}" != *'PACKAGE RAN'* ]]; then
     fail "$1: the package script did not run: ${output}"
+  elif [ -e "${work_dir}/out/gateway-default.nft" ]; then
+    fail "$1: a failed run left a ruleset"
   else
     pass "$1: no file of the host was read"
   fi

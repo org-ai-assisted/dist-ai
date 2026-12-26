@@ -14,8 +14,7 @@ import contextlib
 import io
 import os
 import tempfile
-import unittest
-from unittest import mock
+import unittest.mock
 
 import log_printable_test
 import onion_grater_testlib as testlib
@@ -29,7 +28,7 @@ class TestResolver(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = folder.name
         self.absent = os.path.join(self.root, "absent")
-        environ = mock.patch.dict(os.environ)
+        environ = unittest.mock.patch.dict(os.environ)
         environ.start()
         self.addCleanup(environ.stop)
         os.environ.pop("ONION_GRATER_REPO", None)
@@ -44,8 +43,8 @@ class TestResolver(unittest.TestCase):
         return root
 
     def _resolve(self, installed: str, checkout: str) -> str:
-        with mock.patch.object(testlib, "INSTALLED_ROOT", installed), \
-                mock.patch.object(testlib, "CHECKOUT_ROOT", checkout):
+        with unittest.mock.patch.object(testlib, "INSTALLED_ROOT", installed), \
+                unittest.mock.patch.object(testlib, "CHECKOUT_ROOT", checkout):
             return testlib.resolve_onion_grater()[0]
 
     def test_order(self) -> None:
@@ -65,8 +64,8 @@ class TestResolver(unittest.TestCase):
         checkout = self._tree("checkout")
         shown = io.StringIO()
         with contextlib.redirect_stdout(shown), \
-                mock.patch.object(testlib, "INSTALLED_ROOT", self.absent), \
-                mock.patch.object(testlib, "CHECKOUT_ROOT", checkout):
+                unittest.mock.patch.object(testlib, "INSTALLED_ROOT", self.absent), \
+                unittest.mock.patch.object(testlib, "CHECKOUT_ROOT", checkout):
             log_printable_test.main()
         self.assertIn("'checkout', want", shown.getvalue())
 
