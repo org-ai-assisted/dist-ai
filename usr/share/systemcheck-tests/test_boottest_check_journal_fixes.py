@@ -237,7 +237,7 @@ class TestJournalIgnoreCliEndAnchored(SystemcheckTestBase):
 
 class TestLogCheckerCriticalKernelStream(SystemcheckTestBase):
     """check_critical_logs force-shows kernel catastrophes read from the KERNEL-TRANSPORT
-    journal stream that check_service_logs captures via journalctl --dmesg (the
+    journal stream that it reads via journalctl --dmesg (the
     read-journalctl-kernel-logs-* leap actions). Because that stream is _TRANSPORT=kernel, a
     userspace process cannot forge a kernel line into it: the origin guarantee is STRUCTURAL
     (capture-time), so this function only matches the catastrophe tokens (Bad RAM / CPU-stall
@@ -260,25 +260,25 @@ class TestLogCheckerCriticalKernelStream(SystemcheckTestBase):
     TAG_NOISE = 'host kernel: usb 1-1: Manufacturer: Acme <widget corp'
 
     def _run_check_critical(self, kernel_lines: list) -> str:
-        """Run the REAL check_critical_logs against a crafted RAW KERNEL-transport stream
-        (the journalctl_kernel.txt file check_service_logs writes). Mirrors log-checker's
-        own shell options (errexit + nounset, NO pipefail -- the grep pipeline legitimately
-        exits non-zero on no-match). stcatn is stubbed (irrelevant to the
-        classification under test); br_add, sanitize-string and safe-rm run for real."""
+        """Run the REAL check_critical_logs against a crafted RAW KERNEL-transport stream,
+        served by a leaprun stub. Mirrors log-checker's own shell options (errexit +
+        nounset, NO pipefail -- the grep pipeline legitimately exits non-zero on
+        no-match). stcatn, br_add, sanitize-string and safe-rm run for real."""
         log_checker = os.path.join(self.dir, 'log-checker')
         with tempfile.TemporaryDirectory() as td:
-            raw = os.path.join(td, 'journalctl_kernel.txt')
+            raw = os.path.join(td, 'kernel_stream')
             with open(raw, 'w', encoding='utf-8') as handle:
                 handle.write('\n'.join(kernel_lines) + '\n')
             ## log-checker is source-able: sourcing defines its functions (and the
             ## real strings.bsh helpers) without auto-running or enabling strict mode.
-            ## stcatn is the REAL helper-scripts tool on PATH (not stubbed).
             script = (
                 f'source {shlex.quote(log_checker)}\n'
                 'set -o errexit\n'
                 'set -o nounset\n'
                 f'TMPDIR={shlex.quote(td)}\n'
-                'check_critical_logs\n'
+                'leaprun() { [ "$1" = read-journalctl-kernel-logs-this-boot ] || return 1; '
+                f'cat -- {shlex.quote(raw)}; }}\n'
+                'check_critical_logs this_boot\n'
             )
             proc = subprocess.run(['bash', '-c', script], capture_output=True,
                                   text=True, timeout=30)
@@ -822,7 +822,7 @@ class TestReadJournalBoundedPropagatesError(SystemcheckTestBase):
         ## match the executed options, stub ONLY leaprun (the external privleap
         ## client). The `if` guards errexit so the rc is reported, not aborted on.
         ## Reports BOTH the rc and journal_read_truncated (the precise cut-off-at-cap
-        ## signal check_service_logs records for check_critical_logs).
+        ## signal the callers surface).
         log_checker = os.path.join(self.dir, 'log-checker')
         with tempfile.TemporaryDirectory() as td:
             script = (
@@ -1054,57 +1054,97 @@ class TestApplyJournalMaxLinesGuard(ScenarioTestBase):
         self.assertEqual(len(out.splitlines()), 6, out)
 
 
-class TestCheckCriticalLogsTruncationSurfaced(SystemcheckTestBase):
-    """A head-capped kernel read that was CUT OFF at the cap means a critical kernel
-    message past the cap was never scanned. read_journal_bounded records that (and
-    only that -- not a complete read of exactly max lines) via a marker file, which
-    check_critical_logs must SURFACE as a visible notice rather than imply a clean
-    scan -- a silent false OK on a late hardware fault (Bad RAM / BUG / CPU stall)."""
+class TestCheckCriticalLogsIncompleteSurfaced(SystemcheckTestBase):
+    """check_critical_logs reads the kernel log of the requested boot itself. A read cut
+    off at the cap, or one that failed, must be SURFACED rather than imply a clean scan --
+    a silent false OK on a hardware fault (Bad RAM / BUG / CPU stall)."""
 
-    MARKER = 'journalctl_kernel_truncated'
-
-    def _run(self, kernel_lines: list, truncated: bool) -> str:
+    def _run(self, leaprun_body: str, boot: str = 'this_boot', max_lines: int = 10000,
+             leftover: str = '') -> tuple:
+        """Return (output, critical_scan_incomplete). leftover: kernel log that another
+        run left in the shared directory."""
         log_checker = os.path.join(self.dir, 'log-checker')
         with tempfile.TemporaryDirectory() as td:
-            raw = os.path.join(td, 'journalctl_kernel.txt')
-            with open(raw, 'w', encoding='utf-8') as handle:
-                handle.write('\n'.join(kernel_lines) + '\n')
-            ## The marker is what read_journal_bounded/check_service_logs leaves when
-            ## the kernel read was cut off at the cap; its presence is the signal.
-            if truncated:
-                open(os.path.join(td, self.MARKER), 'w', encoding='utf-8').close()
+            if leftover:
+                with open(os.path.join(td, 'journalctl_kernel.txt'), 'w',
+                          encoding='utf-8') as handle:
+                    handle.write(leftover + '\n')
             script = (
                 f'source {shlex.quote(log_checker)}\n'
                 'set -o errexit\n'
                 'set -o nounset\n'
                 f'TMPDIR={shlex.quote(td)}\n'
-                'check_critical_logs\n'
+                f'systemcheck_journal_max_lines={max_lines}\n'
+                f'leaprun() {{ {leaprun_body} ; }}\n'
+                f'check_critical_logs {boot} || true\n'
+                'printf "INCOMPLETE=%s\\n" "${critical_scan_incomplete}"\n'
             )
             proc = subprocess.run(['bash', '-c', script], capture_output=True,
                                   text=True, timeout=30)
             self.assertEqual(proc.returncode, 0,
                              f'check_critical_logs crashed: {proc.stderr}')
-            return proc.stdout
+            output, _, incomplete = proc.stdout.rpartition('INCOMPLETE=')
+            return output.strip(), incomplete.strip()
 
-    def test_truncation_surfaced_with_marker(self) -> None:
-        ## Marker present -> notice shown. Fails on code that emits no notice.
-        lines = [f'host kernel: usb {i}: new device' for i in range(5)]
-        self.assertIn('truncated', self._run(lines, truncated=True).lower())
+    def test_truncation_surfaced(self) -> None:
+        self.assertIn('truncated', self._run('seq 1 6', max_lines=5)[0])
 
-    def test_no_notice_without_marker(self) -> None:
-        ## No marker (a complete read, even at exactly the cap) -> no notice. This is
-        ## the off-by-one: the old line-count check warned here falsely.
-        lines = [f'host kernel: usb {i}: new device' for i in range(5)]
-        self.assertNotIn('truncated', self._run(lines, truncated=False).lower())
+    def test_no_notice_at_exactly_the_cap(self) -> None:
+        self.assertEqual(self._run('seq 1 5', max_lines=5), ('', '0'))
 
     def test_truncation_notice_coexists_with_real_critical(self) -> None:
-        ## A real catastrophe in the scanned portion AND the truncation notice both
-        ## appear -- the notice is additive, never replaces a finding.
-        lines = ['host kernel: EDAC MC0: Bad RAM detected'] \
-            + [f'host kernel: usb {i}' for i in range(4)]
-        out = self._run(lines, truncated=True)
+        out, _ = self._run('echo "host kernel: Bad RAM detected"; seq 1 9', max_lines=5)
         self.assertIn('Bad RAM detected', out)
-        self.assertIn('truncated', out.lower())
+        self.assertIn('truncated', out)
+
+    def test_this_boot_read_failure_is_incomplete(self) -> None:
+        out, incomplete = self._run('return 1')
+        self.assertIn('did not complete', out)
+        self.assertEqual(incomplete, '1')
+
+    def test_absent_last_boot_is_tolerated(self) -> None:
+        self.assertEqual(self._run('return 1', boot='last_boot'), ('', '0'))
+
+    def test_last_boot_timeout_is_surfaced(self) -> None:
+        self.assertIn('did not complete', self._run('return 124', boot='last_boot')[0])
+
+    def test_unknown_boot_is_incomplete(self) -> None:
+        out, incomplete = self._run('true', boot='other_boot')
+        self.assertIn('Unrecognized boot identifier', out)
+        self.assertEqual(incomplete, '1')
+
+    def test_each_boot_reads_its_own_kernel_log(self) -> None:
+        ## A concurrent run for the other boot must not decide the result.
+        body = ('case "$1" in '
+                'read-journalctl-kernel-logs-this-boot) echo "host kernel: BUG: this" ;; '
+                'read-journalctl-kernel-logs-last-boot) echo "host kernel: BUG: last" ;; '
+                '*) return 1 ;; esac')
+        for boot, own in (('this_boot', 'BUG: this'), ('last_boot', 'BUG: last')):
+            with self.subTest(boot=boot):
+                out, _ = self._run(body, boot=boot, leftover='host kernel: BUG: foreign')
+                self.assertIn(own, out)
+                self.assertNotIn('foreign', out)
+
+
+class TestCheckJournalActions(ScenarioTestBase):
+    """check_journal pairs each critical scan with its boot, through configured actions."""
+
+    def test_critical_scan_of_each_boot(self) -> None:
+        result = run_check_scenario(
+            self.check(SERVICES), 'check_journal',
+            env_setup='verbose=0\nsystemcheck_virtualizer_detected=none\n',
+            stubs='leaprun() { case "$1" in *critical*) echo "kernel: BUG: via $1" ;; esac ; }\n')
+        self.assertCleanRun(result)
+        conf = os.path.join(self.dir, '..', '..', 'lib', 'privleap', 'conf.d',
+                            'systemcheck.conf')
+        with open(conf, encoding='utf-8') as handle:
+            configured = handle.read()
+        for boot in ('this_boot', 'last_boot'):
+            action = f'log-checker-check_critical_logs_{boot}'
+            self.assertIn(f'via {action}', result.joined())
+            self.assertIn(f'[action:{action}]\n'
+                          'Command=/usr/libexec/systemcheck/log-checker '
+                          f'check_critical_logs {boot}\n', configured)
 
 
 if __name__ == '__main__':

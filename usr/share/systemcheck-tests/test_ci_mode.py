@@ -19,6 +19,7 @@ branch (apt-get-update succeeds; the simulate reports an upgrade count) and asse
 the resulting EXIT_CODE.
 """
 
+import shlex
 import tempfile
 import unittest
 
@@ -80,7 +81,7 @@ class TestCiUpdatesAvailable(ScenarioTestBase):
             return run_check_scenario(
                 self.check('check_operating_system.bsh'),
                 'check_operating_system',
-                env_setup=_ENV_COMMON + f'ci={ci}\nverbose={verbose}\nTEMP_DIR={tmp}\n',
+                env_setup=_ENV_COMMON + f'ci={ci}\nverbose={verbose}\nTEMP_DIR={shlex.quote(tmp)}\n',
                 stubs=stubs)
 
     def test_reaches_updates_available_branch(self) -> None:

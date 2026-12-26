@@ -23,6 +23,7 @@ test_canary_apparmor_profile.py).
 """
 
 import os
+import shlex
 import subprocess
 import tempfile
 import unittest
@@ -96,14 +97,14 @@ class TestCanaryOptOut(unittest.TestCase):
                                     ('/etc/systemcheck.d', etc)):
                 self.assertIn(folder, script)
                 target = os.path.join(tmp, folder.replace('/', '_'))
-                script = script.replace(folder, target)
+                script = script.replace(folder, shlex.quote(target))
                 if setting is not None:
                     os.mkdir(target)
                     with open(os.path.join(target, '50_user.conf'), 'w',
                               encoding='utf-8') as conf:
                         conf.write(setting + '\n')
             result = subprocess.run(
-                ['bash', '-c', script + '\nprintf "%s" "${canary_run}"'],
+                ['bash', '-c', 'unset canary_run\n' + script + '\nprintf "%s" "${canary_run}"'],
                 capture_output=True, text=True, timeout=30, check=True)
         return result.stdout
 

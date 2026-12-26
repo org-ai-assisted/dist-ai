@@ -21,8 +21,7 @@ tests therefore assert the global, not merely the stdout warning text.
 Two ways a service-log scan can be incomplete; service_scan_incomplete must be 1 for each:
 
   * CAP: the service read hits the systemcheck_journal_max_lines head cap, so log
-    lines past the cap go unscanned. read_journal_bounded sets journal_read_truncated=1
-    (read before the later kernel read resets the shared flag).
+    lines past the cap go unscanned. read_journal_bounded sets journal_read_truncated=1.
 
   * TIMEOUT: a last-boot read that hits the wall-clock backstop (124/137), distinct from
     the tolerated absent-logs case. (A this_boot read failure instead aborts under the
@@ -46,21 +45,15 @@ from systemcheck_testlib import LogCheckerHardeningBase
 
 class TestServiceScanTruncationSurfaced(LogCheckerHardeningBase):
     """A service read cut off at the head cap must surface a truncation WARNING,
-    not read as a clean scan (the shared truncation flag is reset by the later
-    kernel read, so the service read's value must be captured first)."""
+    not read as a clean scan."""
 
-    def _run_capped(self, cap, service_lines, kernel_lines):
+    def _run_capped(self, cap, service_lines):
         tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
-        ## leaprun stub: emit N numbered lines for the service read and M for the
-        ## kernel read, so the service read truncates at the cap while the kernel
-        ## read does not -- the ordering under which check_service_logs must still
-        ## surface the service truncation (the kernel read resets the shared flag).
         ## A function stub is fine (no real timeout is exercised here).
         stub = (
             'leaprun() { case "$1" in'
             f' read-journalctl-logs-this-boot) seq 1 {int(service_lines)} ;;'
-            f' read-journalctl-kernel-logs-this-boot) seq 1 {int(kernel_lines)} ;;'
             ' *) : ;; esac ; }\n'
         )
         body = (
@@ -78,10 +71,9 @@ class TestServiceScanTruncationSurfaced(LogCheckerHardeningBase):
         return self._run(body, ['/usr/share/qubes'])
 
     def test_service_cap_truncation_flags_incomplete(self) -> None:
-        ## cap 3, service read emits 20 lines (truncates), kernel read 1 line
-        ## (does not). The service truncation must set service_scan_incomplete=1
+        ## cap 3, service read emits 20 lines (truncates). The service truncation must set service_scan_incomplete=1
         ## (NOT only the verbose-gated stdout) and carry the detail warning.
-        proc = self._run_capped(cap=3, service_lines=20, kernel_lines=1)
+        proc = self._run_capped(cap=3, service_lines=20)
         self.assertIn('SCAN_INCOMPLETE=1', proc.stdout.splitlines(),
                       f'a cap cut-off on the service scan must set'
                       f'service_scan_incomplete=1 so main sets a non-zero exit, not read '
@@ -94,7 +86,7 @@ class TestServiceScanTruncationSurfaced(LogCheckerHardeningBase):
         ## Positive counterpart: a service read UNDER the cap must leave
         ## service_scan_incomplete=0 and emit no truncation warning (otherwise the
         ## test above would pass vacuously).
-        proc = self._run_capped(cap=100, service_lines=5, kernel_lines=1)
+        proc = self._run_capped(cap=100, service_lines=5)
         self.assertIn('SCAN_INCOMPLETE=0', proc.stdout.splitlines(),
                       f'a complete scan must leave service_scan_incomplete=0:\n'
                       f'{proc.stdout}\n{proc.stderr}')
@@ -111,8 +103,8 @@ class TestServiceScanTruncationSurfaced(LogCheckerHardeningBase):
         tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         ## Function stub: read_journal_bounded skips the `timeout` wrapper for a shell-function
-        ## leaprun, so the non-zero return propagates. this_boot read fails; kernel read + the
-        ## rest succeed (empty), isolating the service-read failure.
+        ## leaprun, so the non-zero return propagates. this_boot read fails; the
+        ## rest succeeds (empty), isolating the service-read failure.
         stub = (
             'leaprun() { case "$1" in'
             ' read-journalctl-logs-this-boot) printf "a service line\\n"; return 1 ;;'
