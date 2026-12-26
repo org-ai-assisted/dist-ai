@@ -27,7 +27,7 @@ unset TEMP_FILE_PRE_BSH PRE_BSH_ECHO_DISABLED COLOR_FORCE_YES DEBDEBUG SKIP_SCRI
 [ -v HELPER_SCRIPTS_REPO ] || HELPER_SCRIPTS_REPO=""
 libexec_dir="${HELPER_SCRIPTS_REPO}/usr/libexec/helper-scripts"
 
-for subject in pre.bsh onion-time-pre-script tor_stream_success_check.py; do
+for subject in trace.bsh log_run_die.sh pre.bsh onion-time-pre-script tor_stream_success_check.py; do
   if [ ! -r "${libexec_dir}/${subject}" ]; then
     printf '%s\n' "FATAL: not readable: '${libexec_dir}/${subject}'" >&2
     exit 1
@@ -75,6 +75,31 @@ check_printable() {
 
 hostile=$'before\e]0;title\aafter'
 readable=']0;title'
+
+## process_backtrace prints the arguments of the running script.
+cat > "${work_dir}/trace.sh" <<'CASE'
+#!/bin/bash
+source "${HELPER_SCRIPTS_PATH}/usr/libexec/helper-scripts/trace.bsh"
+process_backtrace
+CASE
+output="$(bash "${work_dir}/trace.sh" "${hostile}" 2>&1)"
+check_printable 'process_backtrace: argument' "${output}" "${readable}"
+
+## A failing command's captured output.
+cat > "${work_dir}/log_run.sh" <<'CASE'
+#!/bin/bash
+source "${HELPER_SCRIPTS_PATH}/usr/libexec/helper-scripts/log_run_die.sh"
+failing_command() {
+  printf '%s\n' "${HOSTILE}"
+  return 3
+}
+rc=0
+log_level=error log_run_silent_if_success failing_command || rc="$?"
+printf '%s\n' "rc=${rc}"
+CASE
+output="$(HOSTILE="${hostile}" NO_COLOR=1 bash "${work_dir}/log_run.sh" 2>&1)"
+check_printable 'log_run_silent_if_success: output' "${output}" "${readable}"
+check_printable 'log_run_silent_if_success: exit code kept' "${output}" 'rc=3'
 
 ## pre.bsh dumps the captured log of a failing maintainer script.
 cat > "${work_dir}/maintainer.sh" <<'CASE'
