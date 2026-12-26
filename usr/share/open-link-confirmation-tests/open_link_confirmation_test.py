@@ -193,7 +193,7 @@ def write_executable(path, text):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(text)
-    os.chmod(path, 0o755)  # nosec B103
+    os.chmod(path, 0o700)
 
 
 def render_dialog_msg(boot_role, arg):
