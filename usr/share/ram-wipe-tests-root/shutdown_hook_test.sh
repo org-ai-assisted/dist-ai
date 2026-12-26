@@ -1,0 +1,102 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## Runs the real ram-wipe shutdown hook in a private mount namespace.
+##
+## - Files on the /run and /dev/shm tmpfs are deleted: they stay in RAM otherwise.
+## - The initramfs directory the hook runs from is kept.
+## - A disk that is still mounted below /run is NOT touched. Deleting user data
+##   there is the worst thing this hook could do.
+## - The keyring that caches the disk encryption passphrase is cleared.
+## - wiperam=skip does none of this.
+##
+## What remains in RAM is measured by ram-wipe-residue-test.
+
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+repo="${RAM_WIPE_REPO:?set RAM_WIPE_REPO to a ram-wipe checkout}"
+hook="${repo}/usr/lib/dracut/modules.d/40ram-wipe/wipe-ram.sh"
+lib="${repo}/usr/libexec/ram-wipe/ram-wipe-lib.sh"
+for file in "${hook}" "${lib}"; do
+  [ -r "${file}" ] || { printf '%s\n' "FATAL: missing: ${file}" >&2; exit 1; }
+done
+
+if [ "${1:-}" != '--in-namespace' ]; then
+  ## Outside of the tmpfs mounts under test.
+  work_dir="$(mktemp --directory --tmpdir=/var/tmp ram-wipe-hook.XXXXXX)"
+  # shellcheck disable=SC2317
+  cleanup() {
+    safe-rm --recursive --force -- "${work_dir}"
+  }
+  trap cleanup EXIT
+  rc=0
+  for mode in run skip; do
+    mkdir --parents -- "${work_dir}/${mode}"
+    unshare --mount -- bash -- "$0" --in-namespace "${work_dir}/${mode}" "${mode}" || rc=1
+  done
+  exit "${rc}"
+fi
+
+work_dir="$2"
+mode="$3"
+failed=0
+
+check() {
+  local description
+  description="$1"
+  shift
+  if "$@"; then
+    printf '%s\n' "PASS: ${mode}: ${description}"
+  else
+    printf '%s\n' "FAIL: ${mode}: ${description}" >&2
+    failed=1
+  fi
+}
+
+mkdir -- "${work_dir}"/{bin,disk1,disk2,upper,overlay}
+printf '%s\n' 'user data' | tee -- "${work_dir}/disk1/file" > "${work_dir}/disk2/file"
+
+## The hook reads its library from the initramfs path.
+mount -t overlay overlay \
+  -o "lowerdir=/usr/lib,upperdir=${work_dir}/upper,workdir=${work_dir}/overlay" /usr/lib
+cp -- "${lib}" /lib/ram-wipe-lib.sh
+
+printf '%s\n' '#!/bin/sh' "printf '%s\\n' \"\$*\" >> '${work_dir}/keyctl.log'" > "${work_dir}/bin/keyctl"
+printf '%s\n' '#!/bin/sh' "echo 'No devices found'" > "${work_dir}/bin/dmsetup"
+chmod -- +x "${work_dir}"/bin/*
+
+mount -t tmpfs tmpfs /run
+mount -t tmpfs tmpfs /dev/shm
+mkdir --parents -- /run/initramfs /run/dir/deep /run/disk1 /run/media/user/disk2
+touch -- /run/initramfs/shutdown /run/file /run/.hidden /run/..odd '/run/with space' \
+  /run/dir/deep/file /dev/shm/file /dev/shm/.hidden
+mount --bind -- "${work_dir}/disk1" /run/disk1
+mount --bind -- "${work_dir}/disk2" /run/media/user/disk2
+
+wiperam=''
+[ "${mode}" = 'run' ] || wiperam='skip'
+printf '%s\n' '#!/bin/sh' "getarg() { printf '%s' '${wiperam}'; }" ". '${hook}'" > "${work_dir}/bin/run-hook"
+PATH="${work_dir}/bin:${PATH}" DRACUT_SYSTEMD=1 sh "${work_dir}/bin/run-hook"
+
+remaining="$(find /run /dev/shm -xdev -type f | sort)"
+check 'initramfs kept' test -e /run/initramfs/shutdown
+check 'disk mounted directly below /run untouched' test -s /run/disk1/file
+check 'disk mounted deeper below /run untouched' test -s /run/media/user/disk2/file
+if [ "${mode}" = 'run' ]; then
+  check 'all other tmpfs files deleted' test "${remaining}" = /run/initramfs/shutdown
+  check 'root user keyring cleared' grep --quiet --line-regexp --fixed-strings 'clear @u' "${work_dir}/keyctl.log"
+else
+  check 'tmpfs files kept' test "$(printf '%s\n' "${remaining}" | wc --lines)" = 8
+  check 'keyring kept' test ! -e "${work_dir}/keyctl.log"
+fi
+exit "${failed}"
