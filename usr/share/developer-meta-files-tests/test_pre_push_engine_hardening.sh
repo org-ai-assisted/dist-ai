@@ -160,17 +160,17 @@ else
    note_fail "source-decode hardening invariant broken (got '${lazy_dec}')"
 fi
 
-## --- _query_attrs canonicalizes a relative path for the gitattributes query ---
-## Canary: a NUL-free shell file marked 'binary' in .gitattributes, queried via a
-## RELATIVE subdir path (the hand-run sweep's shape), must be is_binary True --
-## both from_disk-built and directly constructed. Pre-fix, _query_attrs passed
-## the relative path verbatim, so '-C dirname' doubled the prefix ('git -C vend
-## -- vend/data.sh') and the lookup silently read {} -> is_binary False.
+## --- from_disk canonicalizes a relative path for the gitattributes query ------
+## Canary: a NUL-free shell file marked 'binary' in .gitattributes, read via a
+## RELATIVE subdir path (the hand-run sweep's shape), must be is_binary True.
+## Pre-fix, from_disk stored the path verbatim, so _query_attrs' '-C dirname'
+## doubled the prefix ('git -C vend -- vend/data.sh') and the lookup silently
+## read {} -> is_binary False. The display path must stay relative.
 reldisk="$("${tool_test_dir}/from_disk_relpath_attrs_probe.py" "${test_dir}")"
 if [ "${reldisk}" = "True" ]; then
-   note_pass "_query_attrs canonicalizes a relative path so the gitattributes query is not doubled"
+   note_pass "from_disk canonicalizes a relative path so the gitattributes query is not doubled"
 else
-   note_fail "relative-path gitattributes query doubled the dir prefix (got '${reldisk}')"
+   note_fail "from_disk relative-path gitattributes query doubled the dir prefix (got '${reldisk}')"
 fi
 
 if [ "${fail}" -ne 0 ]; then

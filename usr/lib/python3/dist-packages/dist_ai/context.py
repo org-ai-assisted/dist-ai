@@ -236,18 +236,31 @@ class FileContext:
         """Build from a file on disk. Returns None for a symlink or a
         non-regular file; source is None if the bytes are not valid UTF-8 (the
         raw bytes are kept regardless, so the non-ASCII floor still sees them)."""
+        ## DISPLAY path keeps the caller's original value -- canonicalization below
+        ## is for the git query, not for what gets reported.
+        display = relpath if relpath is not None else abspath
+        ## Validate + read the CALLER'S path: the islink refusal, a trailing-slash
+        ## ENOTDIR, and '..' resolution must follow real filesystem semantics (a
+        ## lexical os.path.abspath would collapse 'link/..' to the wrong file).
         if not os.path.isfile(abspath) or os.path.islink(abspath):
             return None
         try:
             with open(abspath, "rb") as handle:
                 raw = handle.read()
+            ## Canonicalize AFTER the checks, for the gitattributes query
+            ## (_query_attrs runs 'git -C dirname -- abspath'): absolute so a
+            ## relative prefix is not doubled ('-C sub -- sub/f' -> 'sub/sub/f'),
+            ## and parent symlinks resolved so '-C' lands in the file's REAL repo
+            ## (an unresolved dir symlink is rejected 'outside repository'). Safe
+            ## to resolve here -- the final component is a confirmed regular file
+            ## and the content IS that on-disk file (NOT a logical-path blob).
+            abspath = os.path.realpath(abspath)
         except OSError:
             return None
         ## No eager decode: source derives lazily from raw (see __init__), so a
         ## large non-shell / binary file is classified and skipped without ever
         ## building a whole-file str.
-        return cls(relpath if relpath is not None else abspath,
-                   abspath=abspath, raw=raw, disk_backed=True)
+        return cls(display, abspath=abspath, raw=raw, disk_backed=True)
 
     @contextlib.contextmanager
     def materialized(self):
@@ -451,17 +464,14 @@ class FileContext:
         ## (a staged-only 'x binary' exempting a HEAD blob under --range was such a
         ## bypass).
         ##
-        ## realpath FIRST: 'git -C <dir> ... -- <path>' demands an ABSOLUTE path
-        ## with symlinks resolved. A relative abspath would double the dir prefix
-        ## ('-C sub -- sub/f' -> 'sub/sub/f', read {}); an unresolved parent
-        ## symlink makes git reject the path as 'outside repository' (both silently
-        ## void the exemption). abspath may hold any caller value (from_disk, a
-        ## direct FileContext, a staged-blob in-repo path), so normalize HERE, at
-        ## the query, not at one call site -- the safe path is the default.
+        ## abspath is used VERBATIM: must NOT resolve worktree symlinks here. In
+        ## blob mode (source_rev set) the content is the LOGICAL path's committed
+        ## blob, so following a worktree symlink to its target would query the
+        ## WRONG file's attributes and exempt the blob (fail-open). from_disk,
+        ## whose content IS the on-disk file, canonicalizes its own abspath.
         if self._attrs is None:
-            real = os.path.realpath(self.abspath)
             self._attrs = check_attrs(
-                os.path.dirname(real) or ".", real,
+                os.path.dirname(self.abspath) or ".", self.abspath,
                 self.source_rev, CLASSIFY_ATTRS)
         return self._attrs
 
