@@ -480,6 +480,27 @@ def run() -> int:
         _FakeBrowser("http://127.0.0.1:8000/wiki/Later", delayed=True), _local, "axe=1", 0))
     ck(_delayed.get("redirect") == "http://127.0.0.1:8000/wiki/Later",
        "a meta-refresh firing DURING settle is caught post-settle, not audited: %r" % _delayed)
+    # DETERMINISM: the page finishes its DOM in requestIdleCallback, so the audit must await that idle
+    # work, not just sleep -- otherwise one build passes or fails by machine load.
+    _order = []
+
+    class _OrderPage(_FakePage):
+        async def wait_for_timeout(self, _ms):
+            _order.append("sleep")
+
+        async def evaluate(self, src):
+            _order.append("idle" if "requestIdleCallback" in src else
+                          "axe" if src == "axe=1" else "other")
+            return []
+
+    class _OrderBrowser:
+        async def new_page(self, viewport=None):
+            return _OrderPage(None)
+
+    _asyncio.run(ax._axe_page(_OrderBrowser(), _local, "axe=1", 0))
+    ck("idle" in _order and _order.index("sleep") < _order.index("idle") < _order.index("axe"),
+       "the page's idle work is awaited after the settle and before axe runs: %r" % _order)
+
     _okpage = _asyncio.run(ax._axe_page(_FakeBrowser(None), _local, "axe=1", 0))
     ck("redirect" not in _okpage and _okpage.get("status") == 200,
        "a non-redirecting page audits normally (no false redirect): %r" % _okpage)

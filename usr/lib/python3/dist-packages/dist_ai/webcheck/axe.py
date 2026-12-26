@@ -54,7 +54,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from dist_ai.webcheck.mobile import (
     _MountHandler, _MountingTCPServer, _page_urls, _skip, SUBSITES)
-from dist_ai.webcheck._browser import chromium_launch_args
+from dist_ai.webcheck._browser import chromium_launch_args, settle_page
 from dist_ai.webcheck._retry import audit_with_retry
 
 # (page path, axe rule id, normalized target selector).
@@ -341,7 +341,7 @@ async def _audit_page(page, url: str, axe_src: str, settle_ms: int) -> dict:
     if status < 200 or status >= 400:
         return {"status": status}
     await page.evaluate(_FORCE_RENDER_JS)
-    await page.wait_for_timeout(settle_ms)
+    await settle_page(page, settle_ms)
     # A delayed meta-refresh (content="N") can fire DURING settle: _hermetic aborts + records it,
     # so re-check here -- else axe would run on the stub and report its a11y as a real page.
     if nav["redirect"]:

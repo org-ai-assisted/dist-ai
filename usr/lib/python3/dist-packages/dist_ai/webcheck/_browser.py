@@ -5,7 +5,7 @@
 
 ## AI-Assisted
 
-"""Shared chromium launch hardening for the webcheck browser gates.
+"""Shared chromium launch hardening + page settling for the webcheck browser gates.
 
 Every gate drives a headless chromium inside a RAM-constrained sandbox qube (and,
 for the heavy deploy lanes, the OVH host). Default chromium maps renderer shared
@@ -36,3 +36,19 @@ def chromium_launch_args(extra=()):
         if arg not in args:
             args.append(arg)
     return args
+
+
+# Resolves once every idle callback the page queued before it has run: idle callbacks run in FIFO
+# order. No `timeout` option on purpose -- an expired timeout runs its callback OUT of that order.
+_AWAIT_IDLE_JS = "() => new Promise((resolve) => requestIdleCallback(() => resolve(true)))"
+
+
+async def settle_page(page, settle_ms):
+    """Let a loaded page finish its deferred setup before it is measured.
+
+    A fixed sleep alone RACES a page that finishes its DOM in requestIdleCallback: on a loaded
+    machine the audit sees a half-enhanced page, so one build passes or fails by timing. Unbounded
+    here; the caller's per-page wall-clock budget turns a never-idle page into a reported wedge.
+    """
+    await page.wait_for_timeout(settle_ms)
+    await page.evaluate(_AWAIT_IDLE_JS)

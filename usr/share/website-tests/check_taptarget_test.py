@@ -267,6 +267,34 @@ def run() -> int:
        "check() creates no page outside the timed region (new_page lives in _open_and_measure)")
     ck(".close(" not in inspect.getsource(tt._open_and_measure),
        "_open_and_measure never closes the page (close is outside the timed measurement)")
+    # DETERMINISM: the page finishes its DOM in requestIdleCallback, so the measurement must await that
+    # idle work, not just sleep -- otherwise one build passes or fails by machine load.
+    _order = []
+
+    class _OrderPage:
+        main_frame = object()
+
+        async def route(self, _pattern, _handler):
+            pass
+
+        async def goto(self, _url, **_k):
+            return types.SimpleNamespace(status=200)
+
+        async def wait_for_timeout(self, _ms):
+            _order.append("sleep")
+
+        async def evaluate(self, src):
+            _order.append("idle" if "requestIdleCallback" in src else
+                          "measure" if src == tt.TAPTARGET_JS else "other")
+            return []
+
+    class _OrderBrowser:
+        async def new_page(self, viewport=None):
+            return _OrderPage()
+
+    asyncio.run(tt._open_and_measure(_OrderBrowser(), "http://127.0.0.1:8000/", 390, 844, 0))
+    ck("idle" in _order and _order.index("sleep") < _order.index("idle") < _order.index("measure"),
+       "the page's idle work is awaited after the settle and before measuring: %r" % _order)
     # codex+coderabbit+claude finding (2026-11-28): the RETRY line (shared helper) and the TIMEOUT /
     # ERROR diagnostics print the page-derived label + exception detail; a control char in a path /
     # exception must be stripped (like _safe_terminal) so it cannot inject a terminal escape. Erroring

@@ -71,7 +71,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from dist_ai.webcheck.mobile import (
     _MountHandler, _MountingTCPServer, _page_urls, _skip, SUBSITES)
-from dist_ai.webcheck._browser import chromium_launch_args
+from dist_ai.webcheck._browser import chromium_launch_args, settle_page
 from dist_ai.webcheck._retry import audit_with_retry
 
 # WCAG 2.5.8 AA minimum target edge / circle diameter, in CSS px.
@@ -374,7 +374,7 @@ async def _open_and_measure(browser, url: str, width: int, height: int,
     # loader with a scroll) to measure the real visible state. Mirrors mobile.py forcing
     # content-visibility before an a11y measure.
     await page.evaluate(_FORCE_LAZY_JS)
-    await page.wait_for_timeout(settle_ms)
+    await settle_page(page, settle_ms)
     if nav["redirect"]:
         return page, {"redirect": nav["redirect"]}
     records = await page.evaluate(TAPTARGET_JS)
