@@ -84,10 +84,12 @@ def run() -> int:
     # real secret finding and keep suite-complete (false green). FAILS on pre-fix code, where
     # _run_gitleaks caught only the report-open FileNotFoundError and let PermissionError escape
     # to an exit-1. (Runs regardless of whether a real gitleaks is installed on this host.)
+    def _make_non_executable(d: str) -> None:
+        Path(d, "gitleaks").write_text("#!/bin/sh\n", encoding="utf-8")
+        os.chmod(os.path.join(d, "gitleaks"), 0o600)
+
     for label, make in (
-        ("a non-executable file",
-         lambda d: (Path(d, "gitleaks").write_text("#!/bin/sh\n", encoding="utf-8"),
-                    os.chmod(os.path.join(d, "gitleaks"), 0o600))),
+        ("a non-executable file", _make_non_executable),
         ("a directory",
          lambda d: os.mkdir(os.path.join(d, "gitleaks"))),
     ):
