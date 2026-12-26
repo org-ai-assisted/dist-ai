@@ -141,18 +141,34 @@ check "empty PATH yields no cwd-on-PATH empty element" "${empty_path_elem}" "cle
 
 ## (6) PATH after sourcing the fragment with a given root and PATH.
 path_with() {
-   ( export HELPER_SCRIPTS_PATH="${1}"
-     PATH="${2}"
-     # shellcheck disable=SC1090
-     source "${frag}"
-     printf '%s' "${PATH}" )
+   local -x HELPER_SCRIPTS_PATH="${1}"
+   local PATH="${2}"
+   # shellcheck disable=SC1090
+   source "${frag}"
+   printf '%s' "${PATH}"
 }
 check "in-tree root moves in front of an installed helper" \
    "$(path_with /tree /usr/bin:/tree/usr/bin)" "/tree/usr/bin:/tree/usr/sbin:/usr/bin:/tree/usr/bin"
 for installed_root in '' '/'; do
    check "installed root '${installed_root}' keeps an admin override first" \
-      "$(path_with "${installed_root}" /usr/local/bin:/usr/bin)" "/usr/local/bin:/usr/bin"
+      "$(path_with "${installed_root}" /usr/local/bin:/usr/bin)" "/usr/local/bin:/usr/bin:/usr/sbin"
 done
+
+pythonpath_with() {
+   local -x HELPER_SCRIPTS_PATH="${1}" PYTHONPATH="${2}"
+   # shellcheck disable=SC1090
+   source "${frag}"
+   printf '%s' "${PYTHONPATH}"
+}
+modules='/usr/lib/python3/dist-packages'
+check "in-tree modules move in front of installed ones" \
+   "$(pythonpath_with /tree "${modules}:/tree${modules}")" "/tree${modules}:${modules}:/tree${modules}"
+check "installed modules stay behind an override" \
+   "$(pythonpath_with / "/override:${modules}")" "/override:${modules}"
+check "missing installed modules are added behind an override" \
+   "$(pythonpath_with / /override)" "/override:${modules}"
+check "modules of another tree do not count as installed ones" \
+   "$(pythonpath_with / "/other${modules}")" "/other${modules}:${modules}"
 
 ## (7)
 runner="${HELPER_SCRIPTS_REPO}/usr/bin/run-via-helper-scripts"
@@ -161,7 +177,7 @@ show_locale='printf "%s" "${LC_ALL-unset}"'
 check "command keeps the locale of the caller" \
    "$(LC_ALL=C.UTF-8 "${runner}" bash -c "${show_locale}")" "C.UTF-8"
 check "command keeps an unset locale" \
-   "$(env --unset=LC_ALL "${runner}" bash -c "${show_locale}")" "unset"
+   "$(env --unset=LC_ALL caller_lc_all=C.UTF-8 "${runner}" bash -c "${show_locale}")" "unset"
 
 if [ "${fail_count}" -ne 0 ]; then
    printf '%s\n' "helper_scripts_env_test: ${fail_count} FAILED" >&2
