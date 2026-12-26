@@ -9,6 +9,7 @@
 ## name and dist_prompt literally. Text substituted into PS1 is prompt-expanded
 ## by PS1, so any earlier expansion undoes the '%' escaping and a crafted branch
 ## name injects colors or the current path into the prompt.
+## https://github.com/Kicksecure/usability-misc/issues/26
 ##
 ## SUBJECT: the real zshrc_prompt, sourced by a real zsh inside a real git
 ## repository; the assertions are on the fully expanded PS1.
