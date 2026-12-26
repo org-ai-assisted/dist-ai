@@ -250,7 +250,7 @@ for check_name in check_trailing_whitespace check_modelines; do
   esc_rc=0
   esc_out="$( cd -- "${esc_dir}" && "${check_name}" 2>&1 )" || esc_rc="$?"
   if [ "${esc_rc}" -ne 0 ] && [[ "${esc_out}" = *'before_]0;title_after'* ]] \
-    && [[ "${esc_out}" != *$'\e'* ]]; then
+    && [[ "${esc_out}" != *[$'\e\a']* ]]; then
     pass "${check_name}: finding reported without escape sequences"
   else
     fail "${check_name}: exit ${esc_rc}, output: $(printf '%q' "${esc_out}")"

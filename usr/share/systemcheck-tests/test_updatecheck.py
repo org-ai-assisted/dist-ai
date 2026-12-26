@@ -221,7 +221,7 @@ class TestUpdateOutputCheck(UpdatecheckTestBase):
             stubs='send_notification_wait_exit() { true; }')
         self.assertEqual(r.returncode, 0, msg=r.stderr)
         self.assertIn('E: before_]0;title_after', r.stdout)
-        self.assertNotIn('\x1b', r.stdout + r.stderr)
+        self.assertNotRegex(r.stdout + r.stderr, '[\x1b\x07]')
 
     def test_silent_on_clean_output(self) -> None:
         self.assertNotIn(
