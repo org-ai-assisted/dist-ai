@@ -56,8 +56,6 @@ PYTHON_SHEBANG_BYTES = PYTHON_SHEBANG.encode("ascii")
 PYTHON_SHEBANG_ISOLATED = "#!/usr/bin/python3 -IBu"
 PYTHON_SHEBANGS_ACCEPTED = (
     PYTHON_SHEBANG_BYTES, PYTHON_SHEBANG_ISOLATED.encode("ascii"))
-## A short-option cluster with -I, such as -I or -IuB.
-PYTHON_ISOLATED_RE = re.compile(rb"\s-[A-Za-z]*I[A-Za-z]*(\s|$)")
 ## A basename that IS a python interpreter ('python', 'python3', 'python3.11').
 PYTHON_NAME_RE = re.compile(rb'^python[0-9.]*$')
 
@@ -297,7 +295,8 @@ class PythonShebang(Rule):
         if first not in PYTHON_SHEBANGS_ACCEPTED:
             yield model.fail(
                 "python-shebang",
-                "python-shebang: use the hardened '%s'" % PYTHON_SHEBANG,
+                "python-shebang: use the hardened '%s', or '%s' for isolated mode"
+                % (PYTHON_SHEBANG, PYTHON_SHEBANG_ISOLATED),
                 ctx.path, 1)
 
     def fix(self, ctx):
@@ -308,10 +307,10 @@ class PythonShebang(Rule):
             return
         data = ctx.source.encode("utf-8")
         first, end = _first_line_span(data)
-        if first not in PYTHON_SHEBANGS_ACCEPTED:
-            isolated = PYTHON_ISOLATED_RE.search(first)
-            yield Edit(0, end, PYTHON_SHEBANG_ISOLATED if isolated
-                       else PYTHON_SHEBANG, "python-shebang")
+        ## An 'I' may be isolated mode. Finding out needs a parser for env and
+        ## python options, so leave the choice to a human.
+        if first not in PYTHON_SHEBANGS_ACCEPTED and b"I" not in first:
+            yield Edit(0, end, PYTHON_SHEBANG, "python-shebang")
 
 
 class PythonShellGuard(Rule):

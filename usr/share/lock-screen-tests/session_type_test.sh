@@ -56,6 +56,7 @@ trap test_cleanup_handler EXIT
 
 pass_count=0
 fail_count=0
+export XDG_RUNTIME_DIR="${work_dir}"
 
 ## SC2016: the driver body is LITERAL code written into a file.
 ## SC2086: env_spec is a pre-split assignment list, deliberately unquoted.
@@ -74,9 +75,8 @@ run_dispatch() {
    ## nothing.
    printf '%s\n' '#!/bin/bash' 'printf "%s\n" "LOCKED x11"' >"${bin}/xscreensaver-command"
    printf '%s\n' '#!/bin/bash' 'printf "%s\n" "LOCKED wayland <b>"' 'exit "${SWAYLOCK_RC:-0}"' >"${bin}/swaylock"
-   printf '%s\n' '#!/bin/bash' 'exit "${PGREP_RC:-1}"' >"${bin}/pgrep"
-   chmod 0755 -- "${bin}/xscreensaver-command" "${bin}/swaylock" "${bin}/pgrep"
-   for tool in id bash sh printf grep sed cat timeout env sanitize-string; do
+   chmod 0755 -- "${bin}/xscreensaver-command" "${bin}/swaylock"
+   for tool in id bash sh printf grep sed cat timeout env flock sanitize-string; do
       real="$(type -P "${tool}" || true)"
       if [ -n "${real}" ]; then
          ln --symbolic --force -- "$(realpath -- "${real}")" "${bin}/${tool}"
@@ -100,7 +100,7 @@ run_dispatch() {
       return 0
    fi
 
-   ( env --unset=SWAYLOCK_RC --unset=PGREP_RC ${env_spec} PATH="${bin}" timeout 20 bash "${base}/driver" 2>&1 ) || printf '%s\n' "EXIT CODE $?"
+   ( env --unset=SWAYLOCK_RC --unset=WAYLAND_DISPLAY ${env_spec} PATH="${bin}" timeout 20 bash "${base}/driver" 2>&1 ) || printf '%s\n' "EXIT CODE $?"
 }
 
 ## check <description> <must-contain> <env spec>
@@ -142,7 +142,7 @@ check 'x11 still dispatches to its locker' 'LOCKED x11' 'XDG_SESSION_TYPE=x11'
 check 'wayland still reaches the end' 'REACHED_END' 'XDG_SESSION_TYPE=wayland'
 
 ## A failure to lock must be reported. Exit code 2 means "already locked" only if
-## another swaylock is running; otherwise the compositor refused to lock.
+## another call holds the lock of this display; otherwise the compositor refused.
 check 'a refused lock is reported' "exited with code '2'" 'XDG_SESSION_TYPE=wayland SWAYLOCK_RC=2'
 check 'a swaylock failure is reported' "exited with code '1'" 'XDG_SESSION_TYPE=wayland SWAYLOCK_RC=1'
 check 'swaylock output adds no markup' 'LOCKED wayland' 'XDG_SESSION_TYPE=wayland SWAYLOCK_RC=1'
@@ -150,7 +150,15 @@ if [[ "$(run_dispatch 'XDG_SESSION_TYPE=wayland SWAYLOCK_RC=1')" = *'<b>'* ]]; t
    fail_count=$(( fail_count + 1 ))
    printf '%s\n' 'FAIL: swaylock output adds markup'
 fi
-output="$(run_dispatch 'XDG_SESSION_TYPE=wayland SWAYLOCK_RC=2 PGREP_RC=0')"
+check 'a refused lock is reported if no other call runs' "exited with code '2'" \
+   'XDG_SESSION_TYPE=wayland WAYLAND_DISPLAY=wayland-a SWAYLOCK_RC=2'
+exec {held_fd}>"${work_dir}/lock-screen-wayland-a.lock"
+flock --nonblock "${held_fd}"
+check 'a missing lock file folder does not prevent locking' 'REACHED_END' \
+   'XDG_SESSION_TYPE=wayland WAYLAND_DISPLAY=wayland-a XDG_RUNTIME_DIR=/nonexistent'
+check 'a lock on another display does not count' "exited with code '2'" \
+   'XDG_SESSION_TYPE=wayland WAYLAND_DISPLAY=wayland-b SWAYLOCK_RC=2'
+output="$(run_dispatch 'XDG_SESSION_TYPE=wayland WAYLAND_DISPLAY=wayland-a SWAYLOCK_RC=2')"
 if [ -z "${output}" ]; then
    pass_count=$(( pass_count + 1 ))
    printf '%s\n' 'PASS: an already locked screen is a quiet success'

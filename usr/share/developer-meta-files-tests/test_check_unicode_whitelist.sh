@@ -102,6 +102,10 @@ stub_wrapper() {
    ## check_unicode first PROBES the wrapper with 'true' (a bootstrap preflight);
    ## that must succeed here so the cases below exercise the real grep branch, not
    ## the preflight. Only the 'grep-find-unicode-wrapper' call is canned.
+   if [ "$1" = 'stcat' ]; then
+      cat
+      return
+   fi
    if [ "$1" = 'true' ]; then
       return 0
    fi

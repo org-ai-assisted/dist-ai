@@ -82,6 +82,10 @@ fi
 ## (the bootstrap preflight), then '<wrapper> grep-find-unicode-wrapper ...' (the
 ## scan). PREFLIGHT_RC governs the probe; SCAN_RC / SCAN_OUTPUT the scan.
 stub_wrapper() {
+  if [ "$1" = 'stcat' ]; then
+    cat
+    return
+  fi
   if [ "$1" = 'true' ]; then
     return "${PREFLIGHT_RC:-0}"
   fi

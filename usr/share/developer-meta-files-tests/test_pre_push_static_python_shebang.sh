@@ -181,9 +181,12 @@ x = 1
 expect_fix 'isolated mode unchanged' '#!/usr/bin/python3 -IBu
 x = 1
 ' '#!/usr/bin/python3 -IBu'
-expect_fix 'isolated mode kept'      '#!/usr/bin/python3 -IuB
+expect_flag 'possible isolated mode flagged' '#!/usr/bin/python3 -IuB
 x = 1
-' '#!/usr/bin/python3 -IBu'
+' present
+expect_fix 'possible isolated mode left to a human' '#!/usr/bin/python3 -IuB
+x = 1
+' '#!/usr/bin/python3 -IuB'
 expect_fix 'non-python unchanged'    '#!/bin/bash
 true
 ' '#!/bin/bash'
