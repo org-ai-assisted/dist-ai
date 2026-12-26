@@ -93,6 +93,13 @@ check "python helper sanitized output" "${out}" "helloworld"
 ## fragment exported it, and the child is exactly what the Python helpers are.
 ## A set-but-not-exported PYTHONPATH would pass a shell-local check yet leave
 ## child helpers without the checkout (relying on the installed module).
+## Installed modules need no PYTHONPATH.
+pythonpath_want='yes'
+pp_entry_want='1'
+if [ -z "${HELPER_SCRIPTS_REPO}" ]; then
+   pythonpath_want='no'
+   pp_entry_want='0'
+fi
 pythonpath_has="no"
 child_pythonpath="$(bash -c 'printf "%s" "${PYTHONPATH:-}"')"
 case ":${child_pythonpath}:" in
@@ -100,7 +107,7 @@ case ":${child_pythonpath}:" in
       pythonpath_has="yes"
       ;;
 esac
-check "PYTHONPATH exported with checkout dist-packages (child inherits)" "${pythonpath_has}" "yes"
+check "PYTHONPATH exported with checkout dist-packages (child inherits)" "${pythonpath_has}" "${pythonpath_want}"
 
 ## (4) idempotent: re-sourcing does not grow PATH.
 path_before="${PATH}"
@@ -116,7 +123,7 @@ check "exactly one checkout bin entry on PATH" "${bin_entry_count}" "1"
 ## three sources above must leave exactly one checkout dist-packages entry.
 pp_entry_count="$(awk -v p="${PYTHONPATH:-}" -v e="${pp_dir}" \
    'BEGIN{ n=split(p,a,":"); c=0; for(i=1;i<=n;i++) if(a[i]==e) c++; print c }')"
-check "exactly one checkout dist-packages entry on PYTHONPATH" "${pp_entry_count}" "1"
+check "exactly one checkout dist-packages entry on PYTHONPATH" "${pp_entry_count}" "${pp_entry_want}"
 
 ## (5) empty PATH must not leave a trailing colon / empty element (cwd on PATH).
 ## A ':' anywhere in ":${PATH}:" marks a leading, trailing or internal empty
@@ -163,12 +170,8 @@ pythonpath_with() {
 modules='/usr/lib/python3/dist-packages'
 check "in-tree modules move in front of installed ones" \
    "$(pythonpath_with /tree "${modules}:/tree${modules}")" "/tree${modules}:${modules}:/tree${modules}"
-check "installed modules stay behind an override" \
-   "$(pythonpath_with / "/override:${modules}")" "/override:${modules}"
-check "missing installed modules are added behind an override" \
-   "$(pythonpath_with / /override)" "/override:${modules}"
-check "modules of another tree do not count as installed ones" \
-   "$(pythonpath_with / "/other${modules}")" "/other${modules}:${modules}"
+check "an installed root leaves the module path alone" \
+   "$(pythonpath_with / /override)" "/override"
 
 ## (7)
 runner="${HELPER_SCRIPTS_REPO}/usr/bin/run-via-helper-scripts"
