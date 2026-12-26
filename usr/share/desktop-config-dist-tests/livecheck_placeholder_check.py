@@ -12,23 +12,23 @@ must be shown as it is, in the terminal output and in the window text.
 
 import contextlib
 import io
-import os
 import sys
 from unittest import mock
 
-os.environ["QT_QPA_PLATFORM"] = "offscreen"
+from PyQt6.QtWidgets import QApplication
+from livecheck import livecheck
 
-# pylint: disable=wrong-import-position
-from PyQt6.QtWidgets import QApplication  # noqa: E402
-from livecheck import livecheck  # noqa: E402
-
-CASES = (
-    ("iso-live-semi-persistent-unsafe", "XXX_UNSAFE_WRITABLE_FILESYSTEMS_XXX"),
-    ("grub-live-semi-persistent-unsafe", "XXX_UNSAFE_WRITABLE_FILESYSTEMS_XXX"),
-    ("error-live-mode", "XXX_EXIT_CODE_XXX"),
-    ("error-get-writable-fs-lists", "XXX_EXIT_CODE_XXX"),
+MOUNT_PLACEHOLDERS = (
+    "XXX_SAFE_WRITABLE_FILESYSTEMS_XXX",
+    "XXX_UNSAFE_WRITABLE_FILESYSTEMS_XXX",
 )
-SECOND = "/second-value"
+ERROR_PLACEHOLDERS = ("XXX_SCRIPT_OUTPUT_XXX", "XXX_EXIT_CODE_XXX")
+CASES = (
+    ("iso-live-semi-persistent-unsafe", MOUNT_PLACEHOLDERS),
+    ("grub-live-semi-persistent-unsafe", MOUNT_PLACEHOLDERS),
+    ("error-live-mode", ERROR_PLACEHOLDERS),
+    ("error-get-writable-fs-lists", ERROR_PLACEHOLDERS),
+)
 
 
 def cli_text(state):
@@ -36,7 +36,14 @@ def cli_text(state):
     out = io.StringIO()
     with mock.patch.object(
         livecheck.MountChecker, "get_live_state_info", return_value=state
-    ), contextlib.redirect_stdout(out), contextlib.suppress(SystemExit):
+    ), mock.patch.object(
+        livecheck, "installer_monitor_file"
+    ) as monitor_file, contextlib.redirect_stdout(
+        out
+    ), contextlib.suppress(
+        SystemExit
+    ):
+        monitor_file.is_file.return_value = False
         livecheck.main_cli()
     return out.getvalue()
 
@@ -52,11 +59,13 @@ def main():
     """Run all cases."""
     app = QApplication([])
     failed = 0
-    for mode, placeholder in CASES:
-        first = "/media/user/" + placeholder
+    for mode, placeholders in CASES:
+        ## Each value contains the placeholder of the other one.
+        first = "/first/" + placeholders[1]
+        second = "/second/" + placeholders[0]
         for name, render in (("cli", cli_text), ("gui", gui_text)):
-            text = render((mode, first, SECOND))
-            if text.count(first) == 1 and text.count(SECOND) == 1:
+            text = render((mode, first, second))
+            if text.count(first) == 1 and text.count(second) == 1:
                 print(f"PASS: {name} {mode}")
             else:
                 print(f"FAIL: {name} {mode}: {text!r}", file=sys.stderr)
