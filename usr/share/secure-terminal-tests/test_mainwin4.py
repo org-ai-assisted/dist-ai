@@ -723,7 +723,8 @@ finally:
 # no routing, no crash. Covers the `if term is None: return` guard in terminate_foreground.
 _tf_none = []
 _tf0.terminate_foreground = lambda: _tf_none.append(0)
-win.current = lambda: None
+# setattr: after a plain assignment mypy takes current() to return only None.
+setattr(win, 'current', lambda: None)
 try:
     win.terminate_foreground()
     eq(_tf_none, [], 'terminate_foreground with no current tab is a no-op (guard returns, nothing routed)')
@@ -741,7 +742,14 @@ _tvterm = _tvwin.current()
 _tvwin._terminate_verbose = True
 _tvwin.tabs.addTab(_QW_tv(), 'placeholder')     # a non-terminal tab -> the report's else branch
 _tv_dbg = []
-_tvterm.terminate_debug = lambda: (_tv_dbg.append(True) or 'DBG _foreground_target() none')
+
+
+def _tv_debug():
+    _tv_dbg.append(True)
+    return 'DBG _foreground_target() none'
+
+
+_tvterm.terminate_debug = _tv_debug
 _tvwin.terminate_foreground()                   # verbose path: report + file + box + real terminate
 _tvfile = os.path.join(M.session._state_dir(), 'terminate-debug.txt')
 ok(bool(_tv_dbg) and os.path.exists(_tvfile),
@@ -1128,7 +1136,7 @@ finally:
 # copy_transcript_path is a safe no-op when there is no live current tab.
 _o_cur_cp = win.current
 try:
-    win.current = lambda: None
+    setattr(win, 'current', lambda: None)
     _dialogs.clear()
     win.copy_transcript_path()
     ok(not _dialogs, 'copy_transcript_path is a no-op (no dialog) with no current tab')
@@ -1466,7 +1474,7 @@ _gmwin.close()
 # with a None term -> AttributeError aborting the app. Stub current() to a placeholder.
 _fu_orig_current = win.current
 try:
-    win.current = lambda: None
+    setattr(win, 'current', lambda: None)
     win._find_bar.all_tabs.setChecked(False)
     win._find_bar.input.setText('needle')
     win._find_update()                       # must not raise

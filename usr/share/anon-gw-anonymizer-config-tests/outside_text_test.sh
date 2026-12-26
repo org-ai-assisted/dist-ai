@@ -98,7 +98,7 @@ check_search() {
 
 check_search 'a(b[c^' 'torrc:1:a(b[c^ 1'
 check_search '.*' '(none -- no files'
-check_search '' 'an unknown option without a name'
+check_search '' 'name of the unknown option could not be read'
 check_search $'missing\nsecret' '(none -- no files'
 
 printf '%s\n' "${pass_count} pass, ${fail_count} fail"
