@@ -111,6 +111,7 @@ class TestCanaryOptOut(unittest.TestCase):
     def test_opt_out(self) -> None:
         self.assertEqual(self._canary_run('canary=false', None), 'false')
         self.assertEqual(self._canary_run(None, 'canary=false'), 'false')
+        self.assertEqual(self._canary_run('export canary=false', None), 'false')
 
     def test_commented_opt_out_is_ignored(self) -> None:
         self.assertEqual(self._canary_run('#canary=false', None), 'true')
