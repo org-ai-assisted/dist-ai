@@ -179,18 +179,32 @@ case "$*" in
 esac
 exit 0
 SBSTUB
-chmod +x -- "${npm_stub}/sandbox"
-for npm_driver in webcheck-cspell-sandbox webcheck-axe-sandbox; do
+cat > "${npm_stub}/provision" <<'PRSTUB'
+#!/bin/bash
+printf '%s\n' "provision $*" >> "${NPM_ARGV_CAPTURE}"
+PRSTUB
+chmod +x -- "${npm_stub}/sandbox" "${npm_stub}/provision"
+## Run driver $1 with both tools stubbed; its installs land in ${npm_stub}/argv.
+run_npm_driver(){
    safe-rm --force -- "${npm_stub}/argv"
    env --unset=DIST_AI_IN_SANDBOX --unset=WEBSITE_TESTS_NO_SANDBOX WEBCHECK_NO_LOCAL=1 \
+      QUBE_CTL_TARGET='temp-claude' \
       PATH="${npm_stub}:${PATH}" NPM_ARGV_CAPTURE="${npm_stub}/argv" \
-      "${script_dir}/${npm_driver}" "${roots[0]}" >/dev/null 2>&1 || true
-   if grep --quiet --fixed-strings -- '--prefix /usr/local ' "${npm_stub}/argv" 2>/dev/null; then
-      pass "${npm_driver}: npm install names a prefix that is on PATH"
-   else
-      fail "${npm_driver}: npm install leaves the prefix to the running node"
-   fi
-done
+      "${script_dir}/$1" "${roots[0]}" >/dev/null 2>&1 || true
+}
+run_npm_driver webcheck-cspell-sandbox
+if grep --quiet --fixed-strings -- '--prefix /usr/local ' "${npm_stub}/argv" 2>/dev/null; then
+   pass 'webcheck-cspell-sandbox: npm install names a prefix that is on PATH'
+else
+   fail 'webcheck-cspell-sandbox: npm install leaves the prefix to the running node'
+fi
+## axe-core comes from the pinned provision component, never a floating root npm install.
+run_npm_driver webcheck-axe-sandbox
+if [ "$(cat -- "${npm_stub}/argv" 2>/dev/null)" = 'provision --target temp-claude axe-core' ]; then
+   pass 'webcheck-axe-sandbox: axe-core comes from the pinned provision component'
+else
+   fail "webcheck-axe-sandbox: axe-core not provisioned (got '$(cat -- "${npm_stub}/argv" 2>/dev/null)')"
+fi
 safe-rm --recursive --force -- "${npm_stub}"
 
 ## The sandbox-delegation and in-sandbox-guard branches fire only when the local mobile

@@ -43,7 +43,7 @@ readonly SANDBOX_VENV_PY='/home/user/.venvs/web-render/bin/python'
 ## Per-run working dir inside the sandbox. PID-unique so two concurrent gates never clobber each
 ## other's staging through `sandbox sync --delete`.
 readonly SANDBOX_WORKDIR="/home/user/webcheck-axe-sandbox-run.$$"
-## Where `npm install -g axe-core` lands axe.min.js (checked in order).
+## Where `provision axe-core` exposes axe.min.js (checked in order).
 readonly AXE_SOURCE_CANDIDATES=(
    '/usr/local/lib/node_modules/axe-core/axe.min.js'
    '/usr/lib/node_modules/axe-core/axe.min.js'
@@ -145,9 +145,8 @@ if ! sandbox exec --pid-scope private -- test -x "${SANDBOX_VENV_PY}" >/dev/null
       || die 'Playwright venv still absent after provisioning'
 fi
 
-## 2) axe-core (axe.min.js). Install globally via npm if absent. node+npm come with the lighthouse
-##    provisioning; ensure them here too so this lane is self-sufficient. sudo + apt + a global npm
-##    install need the SHARED pid namespace (sudo is dead in a private one).
+## 2) axe-core (axe.min.js), from the pinned, integrity-verified npm toolset that `provision`
+##    owns -- never a floating registry install as root.
 axe_present(){
    local candidate
    for candidate in "${AXE_SOURCE_CANDIDATES[@]}"; do
@@ -160,15 +159,8 @@ axe_present(){
 
 if ! axe_present; then
    printf '%s\n' 'webcheck-axe-sandbox: installing axe-core in the sandbox (one-time)...' >&2
-   if ! sandbox exec --pid-scope private -- sh -c 'command -v npm >/dev/null 2>&1' >/dev/null 2>&1; then
-      printf '%s\n' 'webcheck-axe-sandbox: installing nodejs + npm in the sandbox (signed apt)...' >&2
-      sandbox exec --pid-scope host -- sudo apt-get install --yes nodejs npm >&2 \
-         || die 'could not install nodejs/npm in the sandbox'
-   fi
-   ## --prefix: the default is the running node's own tree, and under the pinned Node that tree
-   ## is not on PATH, so the tool would install and still not be found.
-   sandbox exec --pid-scope host -- sudo npm install --global --prefix /usr/local --no-fund --no-audit axe-core >&2 \
-      || die "'npm install -g axe-core' failed in the sandbox"
+   provision --target "${QUBE_CTL_TARGET}" axe-core >&2 \
+      || die "provisioning axe-core failed (provision --target ${QUBE_CTL_TARGET} axe-core)"
    axe_present || die 'axe.min.js still absent after installing axe-core'
 fi
 
