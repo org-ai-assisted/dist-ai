@@ -694,6 +694,20 @@ ok('only run programs you trust' in _tip.text(), 'the InfoTip carries the toolti
 ok(bool(_tip.textInteractionFlags()
         & Qt.TextInteractionFlag.TextSelectableByMouse),
    'the InfoTip text is selectable (can be copied)')
+# a tip quotes the title set by the running program, so it must be literal text;
+# only the tab tooltip, which escapes its values, is rich
+_tip.show_for(_tipbtn, 'Title: <img src="/etc/hostname">', 100, 'dark')
+eq(_tip.textFormat(), Qt.TextFormat.PlainText, 'an InfoTip shows its text literally')
+_tb = win.tabs.tabBar()
+_tb_pos = _tb.tabRect(win.tabs.currentIndex()).center()
+_tb_element_tooltip = _tb.element_tooltip
+_tb.element_tooltip = lambda _pos: None
+_filt.eventFilter(_tb, _QHelpEvent(_QEvent.Type.ToolTip, _tb_pos, _tb.mapToGlobal(_tb_pos)))
+eq(_tip.textFormat(), Qt.TextFormat.RichText, 'the tab tooltip keeps its line breaks')
+_tb.element_tooltip = lambda _pos: 'Title: <b>x</b>'
+_filt.eventFilter(_tb, _QHelpEvent(_QEvent.Type.ToolTip, _tb_pos, _tb.mapToGlobal(_tb_pos)))
+eq(_tip.textFormat(), Qt.TextFormat.PlainText, 'the tab element tooltip is literal text')
+_tb.element_tooltip = _tb_element_tooltip
 # the InfoTip font scales with the current tab zoom
 win.current().apply_zoom(200)
 _he2 = _QHelpEvent(_QEvent.Type.ToolTip, _QP(3, 3), _tipbtn.mapToGlobal(_QP(3, 3)))

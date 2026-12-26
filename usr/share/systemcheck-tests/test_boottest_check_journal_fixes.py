@@ -138,6 +138,24 @@ class TestCheckSystemReadyIgnoreFailedUnit(ScenarioTestBase):
         self.assertIn('Result: Failed', r.joined())
 
 
+class TestCheckSystemReadyMarkup(ScenarioTestBase):
+    """The check's raw output must not add markup to the HTML message."""
+
+    def test_result_adds_no_markup(self) -> None:
+        stubs = (
+            "leaprun() { printf '%s\\n' 'bus <img src=/etc/hostname>error'; }\n"
+            'leaprun_cmd_describe() { echo desc; }\n'
+            'sleep() { return 0; }\n'
+        )
+        r = run_check_scenario(
+            self.check(SYSREADY), 'check_system_ready_system',
+            env_setup="systemcheck_ignore_failed_units_cli=''\nverbose=1\n",
+            stubs=stubs)
+        self.assertEqual(r.exit_code, '1')
+        self.assertIn("'<code>bus error</code>'", r.stdout)
+        self.assertNotIn('<img', r.stdout)
+
+
 class TestLogCheckerBugWordBoundary(SystemcheckTestBase):
     """log-checker's journal search pattern anchors 'BUG' on word boundaries."""
 

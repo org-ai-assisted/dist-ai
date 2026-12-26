@@ -279,6 +279,15 @@ class PrivescToolChecks(ScenarioTestBase):
             'a root escalation failure must always error: %r' % r.joined())
         self.assertEqual(r.exit_code, '1')
 
+    def test_tool_output_adds_no_markup(self) -> None:
+        stub = STUB_ROOT_BROKEN.replace(
+            'sudo broken', 'sudo <img src=/etc/hostname>broken')
+        r = self._run(_env('present', 'absent', 'true'), stub)
+        self.assertCleanRun(r)
+        self.assertEqual(r.exit_code, '1')
+        self.assertIn('sudo broken', r.stdout)
+        self.assertNotIn('<img', r.stdout)
+
     def test_stripped_setuid_bit_errors_even_when_split(self) -> None:
         ## F7/F8: a missing setuid bit is a real misconfiguration, caught in any
         ## session -- including a user-sysmaint-split one where the run checks can't.
