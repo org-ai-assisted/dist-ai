@@ -266,8 +266,8 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
                     handle.write(data)
                 if attributes:
                     with open(os.path.join(repo, '.gitattributes'), 'w',
-                              encoding='utf-8') as handle:
-                        handle.write(attributes)
+                              encoding='utf-8') as attributes_file:
+                        attributes_file.write(attributes)
                 git(repo, ['add', '--all'])
                 git(repo, ['commit', '-q', '-m', 'clean message'])
                 git(repo, ['checkout', '-q', 'main'])
@@ -386,8 +386,8 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
             git(repo, ['checkout', '-q', '-b', 'feature'])
             introduced = commit(repo, 'dirty %sline\n' % RLO, message='introduce')
             ## Rewrite the file WITHOUT the hostile line: a pure removal.
-            with open(os.path.join(repo, 'f.txt'), 'w', encoding='utf-8') as handle:
-                handle.write('clean again\n')
+            with open(os.path.join(repo, 'f.txt'), 'w', encoding='utf-8') as text_file:
+                text_file.write('clean again\n')
             git(repo, ['add', 'f.txt'])
             git(repo, ['commit', '-q', '-m', 'remove the hostile line'])
             removal = git(repo, ['rev-parse', 'HEAD']).stdout.decode().strip()

@@ -26,6 +26,7 @@ def load():
     """Import onion-grater, which has no .py suffix."""
     loader = importlib.machinery.SourceFileLoader("onion_grater", SUBJECT)
     spec = importlib.util.spec_from_loader("onion_grater", loader)
+    assert spec is not None
     module = importlib.util.module_from_spec(spec)
     loader.exec_module(module)
     return module
