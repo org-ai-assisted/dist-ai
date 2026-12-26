@@ -196,6 +196,8 @@ def main():
     parser.add_argument("--repeat", type=int, default=3)
     parser.add_argument("--only", action="append", choices=sorted(RUNS))
     args = parser.parse_args()
+    if args.repeat < 1:
+        parser.error("--repeat needs at least 1")
     os.umask(0o077)
     with open(args.passphrase_file, encoding="utf-8") as handle:
         passphrase = handle.read().rstrip("\n")
@@ -205,7 +207,7 @@ def main():
     passed = True
     try:
         volume_key = installed_vm.read_volume_key(
-            args.disk, args.disk_format, args.passphrase_file)
+            args.disk, args.disk_format, passphrase)
         for number in range(1, args.repeat + 1):
             for name in args.only or RUNS:
                 passed = one_run(args, passphrase, volume_key, name, number) and passed

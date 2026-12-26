@@ -19,6 +19,7 @@ DESTRUCTIVE + root-only: creates and removes throwaway accounts, loosens a mount
 import os
 import shutil
 import subprocess
+import tempfile
 import unittest
 
 NEVER = 9
@@ -64,16 +65,18 @@ def has_flag(path, flag):
 
 
 def can_execute(directory):
-    probe = os.path.join(directory, PROBE)
-    shutil.copyfile('/usr/bin/true', probe)
+    ## Some of these directories are writable for everyone.
+    private = tempfile.mkdtemp(prefix=PROBE + '.', dir=directory)
+    probe = os.path.join(private, PROBE)
     try:
-        os.chmod(probe, 0o755)
+        shutil.copyfile('/usr/bin/true', probe)
+        os.chmod(probe, 0o700)
         try:
             return subprocess.run([probe], check=False).returncode == 0
         except PermissionError:
             return False
     finally:
-        os.remove(probe)
+        shutil.rmtree(private)
 
 
 def mount_count():
@@ -102,14 +105,15 @@ class RemountSecureE2E(unittest.TestCase):
         if existing:
             raise RuntimeError('refusing to run: accounts exist already: %s' % existing)
         cls.created = []
+        cls.addClassCleanup(cls.remove_accounts)
         for user in USERS:
             subprocess.run(['useradd', '--create-home', '--shell', '/bin/bash', user],
                            check=True)
             cls.created.append(user)
 
     @classmethod
-    def tearDownClass(cls):
-        for user in getattr(cls, 'created', []):
+    def remove_accounts(cls):
+        for user in cls.created:
             run('loginctl', 'terminate-user', user)
             run('userdel', '--force', '--remove', user)
 

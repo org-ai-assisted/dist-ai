@@ -675,6 +675,8 @@ rs_result="\$(timeout 20 systemctl show --property=Result --value remount-secure
 rs_level="\$(timeout 20 remount-secure --print-effective-level 2>/dev/null || true)"
 if [ "\${rs_level}" = 0 ]; then
    rs=skipped
+elif [ -z "\${rs_level}" ]; then
+   rs=unknown
 elif [ "\${rs_cond}" = yes ] && [ "\${rs_result}" = success ]; then
    rs=ok
 elif [ "\${rs_cond}" = no ]; then

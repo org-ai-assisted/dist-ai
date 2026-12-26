@@ -81,6 +81,7 @@ class PamNamespaceE2E(unittest.TestCase):
         ## the remount-secure level.
         cls.level = int(sh('remount-secure --print-effective-level').stdout)
         cls._created = []
+        cls.addClassCleanup(cls.remove_accounts)
         for user in USERS:
             if sh('useradd --create-home --shell /bin/bash %s'
                   % user).returncode == 0:
@@ -93,12 +94,10 @@ class PamNamespaceE2E(unittest.TestCase):
                         USERS[0]], check=True)
 
     @classmethod
-    def tearDownClass(cls):
-        if os.geteuid() != 0:
-            return
+    def remove_accounts(cls):
         if os.path.exists(ELEV_SUDOERS):
             os.remove(ELEV_SUDOERS)
-        for user in getattr(cls, '_created', []):
+        for user in cls._created:
             sh('loginctl disable-linger %s 2>/dev/null' % user)
             sh('pkill -u %s 2>/dev/null; sleep 1; userdel -rf %s 2>/dev/null'
                % (user, user))
@@ -124,7 +123,8 @@ class PamNamespaceE2E(unittest.TestCase):
         checks = {  # nosec B108
             '/tmp': ('tmpfs[/tmp-inst/%s]' % user, HARDEN_OPTS),  # nosec B108
             '/dev/shm': ('tmpfs[/shm-inst/%s]' % user, HARDEN_OPTS),  # nosec B108
-            '/var/tmp': ('[/var/tmp/tmp-inst/%s]' % user,
+            ## The part before depends on whether /var or /var/tmp is a separate partition.
+            '/var/tmp': ('/tmp-inst/%s]' % user,
                          HARDEN_OPTS[:{0: 0, 1: 2}.get(self.level, 3)]),  # nosec B108
         }
         for polydir, (want_src, want_opts) in checks.items():
@@ -418,7 +418,7 @@ class PamNamespaceE2E(unittest.TestCase):
             for polydir in ('/tmp', '/dev/shm', '/var/tmp')}  # nosec B108
         self.assertEqual(fstype['/tmp'], 'tmpfs')  # nosec B108
         self.assertEqual(fstype['/dev/shm'], 'tmpfs')  # nosec B108
-        self.assertNotEqual(fstype['/var/tmp'], 'tmpfs')  # nosec B108
+        self.assertNotIn(fstype['/var/tmp'], ('', 'tmpfs'))  # nosec B108
 
 
 if __name__ == '__main__':

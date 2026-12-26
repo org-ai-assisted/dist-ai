@@ -8,7 +8,7 @@
 """Boot an installed LUKS system, run scripts in it as root, shut it down.
 
 Each SCRIPT is a local bash file, fetched by the guest from a loopback HTTP server that
-serves --serve (guest side: http://10.0.2.2:PORT, exported as DM_HOST_URL).
+serves --serve (guest side: http://10.0.2.2:PORT/TOKEN, exported as DM_HOST_URL).
 
 Exit: 0 all scripts returned 0; 5 one did not; 2 the VM could not be driven."""
 
@@ -16,6 +16,7 @@ import argparse
 import functools
 import http.server
 import os
+import secrets
 import shlex
 import sys
 import tempfile
@@ -26,16 +27,27 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import installed_vm  # noqa: E402  pylint: disable=wrong-import-position
 
 
-class QuietHandler(http.server.SimpleHTTPRequestHandler):
+class TokenHandler(http.server.SimpleHTTPRequestHandler):
+    """Loopback is open to every account on the host, so the URL carries a secret."""
+    token = secrets.token_urlsafe(32)
+
+    def send_head(self):
+        prefix = "/%s/" % self.token
+        if not self.path.startswith(prefix):
+            self.send_error(404)
+            return None
+        self.path = self.path[len(prefix) - 1:]
+        return super().send_head()
+
     def log_message(self, *_args):  # pylint: disable=arguments-differ
         pass
 
 
 def serve(directory):
-    handler = functools.partial(QuietHandler, directory=directory)
+    handler = functools.partial(TokenHandler, directory=directory)
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    return "http://10.0.2.2:%d" % server.server_address[1]
+    return "http://10.0.2.2:%d/%s" % (server.server_address[1], TokenHandler.token)
 
 
 def main():

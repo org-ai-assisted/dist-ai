@@ -79,14 +79,14 @@ mount -t tmpfs tmpfs /run
 mount -t tmpfs tmpfs /dev/shm
 mkdir --parents -- /run/initramfs /run/dir/deep /run/disk1 /run/media/user/disk2
 touch -- /run/initramfs/shutdown /run/file /run/.hidden /run/..odd '/run/with space' \
-  /run/dir/deep/file /dev/shm/file /dev/shm/.hidden
+  /run/dir/deep/file /dev/shm/file /dev/shm/.hidden /dev/shm/initramfs
 mount --bind -- "${work_dir}/disk1" /run/disk1
 mount --bind -- "${work_dir}/disk2" /run/media/user/disk2
 
 wiperam=''
 [ "${mode}" = 'run' ] || wiperam='skip'
 printf '%s\n' '#!/bin/sh' "getarg() { printf '%s' '${wiperam}'; }" ". '${hook}'" > "${work_dir}/bin/run-hook"
-PATH="${work_dir}/bin:${PATH}" DRACUT_SYSTEMD=1 sh "${work_dir}/bin/run-hook"
+PATH="${work_dir}/bin:${PATH}" DRACUT_SYSTEMD=1 sh "${work_dir}/bin/run-hook" 2>&1 | tee -- "${work_dir}/output"
 
 remaining="$(find /run /dev/shm -xdev -type f | sort)"
 check 'initramfs kept' test -e /run/initramfs/shutdown
@@ -94,9 +94,10 @@ check 'disk mounted directly below /run untouched' test -s /run/disk1/file
 check 'disk mounted deeper below /run untouched' test -s /run/media/user/disk2/file
 if [ "${mode}" = 'run' ]; then
   check 'all other tmpfs files deleted' test "${remaining}" = /run/initramfs/shutdown
+  check 'files that could not be deleted are reported' grep --quiet 'RAM wipe incomplete' "${work_dir}/output"
   check 'root user keyring cleared' grep --quiet --line-regexp --fixed-strings 'clear @u' "${work_dir}/keyctl.log"
 else
-  check 'tmpfs files kept' test "$(printf '%s\n' "${remaining}" | wc --lines)" = 8
+  check 'tmpfs files kept' test "$(printf '%s\n' "${remaining}" | wc --lines)" = 9
   check 'keyring kept' test ! -e "${work_dir}/keyctl.log"
 fi
 exit "${failed}"

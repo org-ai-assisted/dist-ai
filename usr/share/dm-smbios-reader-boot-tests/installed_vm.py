@@ -62,7 +62,7 @@ def _read_image(disk, disk_format, offset, size, out):
         check=True, stdout=subprocess.DEVNULL)
 
 
-def read_volume_key(disk, disk_format, passphrase_file):
+def read_volume_key(disk, disk_format, passphrase):
     """The LUKS volume key, read on the host from the disk image, so that looking it up
     leaves no copy in guest RAM."""
     with tempfile.TemporaryDirectory(prefix="dm-luks.") as tmp:
@@ -83,8 +83,8 @@ def read_volume_key(disk, disk_format, passphrase_file):
             key = os.path.join(tmp, "key")
             subprocess.run(
                 ["cryptsetup", "luksDump", "--batch-mode", "--dump-volume-key",
-                 "--key-file", passphrase_file, "--volume-key-file", key, header],
-                check=True, stdout=subprocess.DEVNULL)
+                 "--key-file", "-", "--volume-key-file", key, header],
+                check=True, input=passphrase.encode(), stdout=subprocess.DEVNULL)
             with open(key, "rb") as handle:
                 return handle.read()
     raise VMError("no LUKS partition in %s" % disk)
