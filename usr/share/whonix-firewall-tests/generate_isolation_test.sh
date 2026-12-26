@@ -45,7 +45,7 @@ run_generator() {
   mkdir --parents -- "${repo}/usr/bin" "${repo}/usr/libexec/whonix-firewall" "${repo}/etc/whonix_firewall.d"
   touch -- "${repo}/usr/libexec/whonix-firewall/firewall-common" "${repo}/etc/whonix_firewall.d/30_default.conf"
   for role in gateway workstation host; do
-    printf '%s\n' '#!/bin/bash' 'set -o errexit' "host='${work_dir}/host'" 'mkdir --parents -- /var/lib' "$1" \
+    printf '%s\n' '#!/bin/bash' 'set -o errexit' "host=${work_dir@Q}/host" 'mkdir --parents -- /var/lib' "$1" \
       > "${repo}/usr/bin/whonix-${role}-firewall"
     chmod -- 0755 "${repo}/usr/bin/whonix-${role}-firewall"
   done
@@ -87,11 +87,15 @@ run_generator 'printf "%s\n" "PACKAGE RAN"
 ln --symbolic -- "${host}" /var/lib/whonix-firewall'
 check_no_leak 'ruleset folder replaced by a symlink'
 
+## The mode is the usual one, so that a chmod that gets through does no harm.
 run_generator 'mkdir -- /var/lib/whonix-firewall
-printf "%s\n" /dev/* > /var/lib/whonix-firewall/firewall.nft
+printf "%s\n" /dev/* /proc/* > /var/lib/whonix-firewall/firewall.nft
+if chmod -- 0666 /dev/null; then
+  printf "%s\n" "chmod worked" >> /var/lib/whonix-firewall/firewall.nft
+fi
 printf "%s\n" "discarded" > /dev/null'
 check_eq "${rc}" 0 'a script that writes a ruleset succeeds'
-check_eq "${ruleset}" /dev/null 'only /dev/null of the host devices is reachable'
+check_eq "${ruleset}" $'/dev/null\n/proc/*' 'of /dev and /proc only an unchangeable /dev/null is reachable'
 
 harness_summary
 exit "$(harness_rc)"

@@ -39,7 +39,7 @@ bind_ro() {
   mount --rbind --options ro=recursive -- "${source}" "${target}"
 }
 
-for dir in /usr/bin /usr/sbin /usr/lib /usr/lib64 /etc/alternatives /proc; do
+for dir in /usr/bin /usr/sbin /usr/lib /usr/lib64 /etc/alternatives; do
   if [ -d "${dir}" ]; then
     bind_ro "${dir}" "${dir}"
   fi
@@ -48,15 +48,17 @@ bind_ro "${helper_scripts}" /usr/libexec/helper-scripts
 bind_ro "${firewall_repo}/usr/libexec/whonix-firewall" /usr/libexec/whonix-firewall
 bind_ro "${firewall_repo}/usr/bin" /package
 
-## Not all of /dev: a read-only bind does not stop writes through a device file,
-## and real root may open the disks. Not mknod: a user namespace denies it.
+## Neither /proc, whose links lead to the root of other processes, nor all of
+## /dev: a read-only bind does not stop writes through a device file, and real
+## root may open the disks. Read-only here stops a chmod of the host's /dev/null.
+## Not mknod: a user namespace denies it.
 mkdir -- "${root}/dev"
 touch -- "${root}/dev/null"
-mount --bind -- /dev/null "${root}/dev/null"
+mount --bind --options ro -- /dev/null "${root}/dev/null"
 
-## Without capabilities not even a broken dry run can change the host firewall,
-## remount the binds writable or leave through /proc. Real root still has to
-## execute a checkout owned by another user.
+## Without capabilities not even a broken dry run can change the host firewall
+## or remount the binds writable. Real root still has to execute a checkout owned
+## by another user.
 ##
 ## FILE is read in there too: COMMAND may have made it, or a folder above it, a
 ## symlink, which must not resolve to a file of the host.
