@@ -34,6 +34,8 @@ def load_onion_grater():
     """Import onion-grater, which has no .py suffix."""
     path = resolve_onion_grater()[0]
     if not os.path.isfile(path):
+        if os.environ.get("ONION_GRATER_REPO"):
+            sys.exit(f"FATAL: ONION_GRATER_REPO is set, but {path} is missing")
         # Exit 77 -> "skipped" in the automake/TAP convention the runner uses.
         print("SKIP: onion-grater module not found at " + path)
         print("      set ONION_GRATER_REPO to an onion-grater checkout.")

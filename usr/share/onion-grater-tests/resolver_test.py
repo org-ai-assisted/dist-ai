@@ -70,6 +70,13 @@ class TestResolver(unittest.TestCase):
             log_printable_test.main()
         self.assertIn("'checkout', want", shown.getvalue())
 
+    def test_wrong_override_fails(self) -> None:
+        """A wrong ONION_GRATER_REPO is an error, not a skip."""
+        os.environ["ONION_GRATER_REPO"] = self.absent
+        with self.assertRaises(SystemExit) as caught:
+            testlib.load_onion_grater()
+        self.assertIn("FATAL", str(caught.exception.code))
+
 
 if __name__ == "__main__":
     unittest.main()
