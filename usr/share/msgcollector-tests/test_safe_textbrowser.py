@@ -70,7 +70,7 @@ def _shows_image(browser):
 
 HTML_KINDS = {
     'img': 'before<img src="{source}">after',
-    'css-background': '<table><tr><td style="background-image: url({source})">'
+    'css-background': '<table><tr><td style="background-image: url(\'{source}\')">'
                       'before<br>after</td></tr></table>',
     ## Qt caches a resource by URL alone, so the answer to the stylesheet request
     ## is reused for the image.
@@ -88,9 +88,8 @@ def test_image_is_not_loaded(image_sources, kind, html_kind):
     html = HTML_KINDS[html_kind].format(source=image_sources[kind])
     control = QtWidgets.QTextBrowser()
     control.setHtml(html)
-    if not _shows_image(control):
-        assert html_kind == 'css-background', \
-            'control failed: an unprotected QTextBrowser did not show the image'
+    assert _shows_image(control), \
+        'control failed: an unprotected QTextBrowser did not show the image'
     browser = SafeTextBrowser()
     browser.setHtml(html)
     assert not _shows_image(browser), 'image was loaded'
@@ -101,8 +100,12 @@ def test_image_is_not_loaded(image_sources, kind, html_kind):
 def test_stylesheet_is_not_loaded(tmp_path):
     sheet = tmp_path / 'style.css'
     sheet.write_text('p { color: #ff0000; font-size: 60pt }', encoding='ascii')
-    html = f'<html><head><link rel="stylesheet" href="{sheet}"></head>' \
-           '<body><p>MMMM</p></body></html>'
+    html = '<html><head><link type="text/css" rel="stylesheet" ' \
+           f'href="{sheet}"></head><body><p>MMMM</p></body></html>'
+    control = QtWidgets.QTextBrowser()
+    control.setHtml(html)
+    assert _shows_image(control), \
+        'control failed: an unprotected QTextBrowser did not apply the stylesheet'
     browser = SafeTextBrowser()
     browser.setHtml(html)
     assert not _shows_image(browser), 'stylesheet was loaded'

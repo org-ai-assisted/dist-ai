@@ -22,7 +22,8 @@ shopt -s shift_verbose
 export LC_ALL=C
 
 ## Settings of the subject that must not leak in from the caller.
-unset TERMINAL_WRAPPER_NO_COMMAND_ECHO TERMINAL_WRAPPER_NO_FINISH_MSG log_level
+unset TERMINAL_WRAPPER_NO_COMMAND_ECHO TERMINAL_WRAPPER_NO_FINISH_MSG log_level \
+  LOG_MAX_LEN NO_COLOR
 
 [ -v HELPER_SCRIPTS_REPO ] || HELPER_SCRIPTS_REPO=""
 helper="${HELPER_SCRIPTS_REPO}/usr/libexec/helper-scripts/terminal-wrapper-helper"

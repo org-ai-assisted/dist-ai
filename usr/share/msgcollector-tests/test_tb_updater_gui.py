@@ -69,9 +69,7 @@ class _Args:
 def test_no_nested_modal_loop():
     ## setup_ui must not run its own modal loop: only the outer app.exec() may
     ## own the event loop, else the OK path hangs with no window left to end it.
-    with open(_tb_updater_gui_script(), encoding='ascii') as handle:
-        source = handle.read()
-    assert 'self.exec()' not in source, \
+    assert 'self.exec()' not in T.read(_tb_updater_gui_script()), \
         'GuiMessage runs a nested modal loop -- the OK-button hang is back'
 
 
