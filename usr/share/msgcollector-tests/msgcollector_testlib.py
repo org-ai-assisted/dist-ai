@@ -20,9 +20,10 @@ source-able, msgdispatcher_run_check is a pure library) in a fresh bash and
 calling the function -- see sourced_bash_argv.
 """
 
+import importlib.util
 import os
-import re
 import subprocess
+import types
 
 ## Hang guard for one sourced call. Generous on purpose: each call sources the
 ## whole subject, which is slow on a loaded runner, and a too-tight value turns
@@ -52,6 +53,17 @@ def msgcollector_script() -> str:
 def dispatch_script() -> str:
     """Absolute path of msgdispatcher_dispatch_x (the PyQt6 GUI renderer)."""
     return _libexec_file('msgdispatcher_dispatch_x.py')
+
+
+def load_script_module(name: str) -> types.ModuleType:
+    """Load a __main__-guarded Python script by path. Runs only its top-level
+    imports, so its classes can be used without starting the program."""
+    module_name = os.path.splitext(name)[0].replace('-', '_')
+    spec = importlib.util.spec_from_file_location(module_name, _libexec_file(name))
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def run_check_script() -> str:
@@ -117,15 +129,3 @@ def run_sourced(subject: str, funcs: tuple[str, ...], body: str, *args: str,
 def read(path: str) -> str:
     with open(path, encoding='utf-8', errors='replace') as handle:
         return handle.read()
-
-
-def extract_python_class(path: str, name: str) -> str:
-    """Return the source of a top-level python class `name` from `path` (from
-    the `class NAME` line to the next column-0 statement or EOF). Lets a test
-    exercise a class defined inside an executable script that cannot be imported
-    (it would run its GUI main). Raises LookupError if not found."""
-    match = re.search(rf"^class {re.escape(name)}\b.*?(?=^\S|\Z)",
-                      read(path), re.DOTALL | re.MULTILINE)
-    if not match:
-        raise LookupError(f"class {name!r} not found in {path}")
-    return match.group(0)

@@ -21,6 +21,9 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
+## Settings of the subject that must not leak in from the caller.
+unset TERMINAL_WRAPPER_NO_COMMAND_ECHO TERMINAL_WRAPPER_NO_FINISH_MSG log_level
+
 [ -v HELPER_SCRIPTS_REPO ] || HELPER_SCRIPTS_REPO=""
 helper="${HELPER_SCRIPTS_REPO}/usr/libexec/helper-scripts/terminal-wrapper-helper"
 if [ ! -x "${helper}" ]; then
@@ -75,8 +78,16 @@ output="$("${helper}" true 2>&1)" || true
 check_contains 'successful command: exit code reported' "${output}" "exit code '0'"
 check_contains 'successful command: window kept open' "${output}" 'window-kept-open'
 
-output="$(NO_COLOR=1 "${helper}" true $'a\e]0;title\ab' 2>&1)" || true
-check_contains 'echoed command line: control characters replaced' "${output}" 'true a_]0;title_b'
+output="$(COLORTERM=truecolor TERMINAL_WRAPPER_NO_FINISH_MSG=true \
+  "${helper}" true $'a\e]0;title\ab' $'\e[30;40mhidden' 2>&1)" || true
+check_contains 'echoed command line: control characters and colours replaced' \
+  "${output}" $'true a_]0;title_b _[30;40mhidden\nwindow-kept-open'
+
+## One argument may not exceed 128 KiB, but the joined command line can.
+printf -v long_argument '%*s' 80000 ''
+output="$(TERMINAL_WRAPPER_NO_FINISH_MSG=true \
+  "${helper}" true "${long_argument}" "${long_argument}" 2>&1)" || true
+check_contains 'long command line: command still runs' "${output}" 'window-kept-open'
 
 printf '%s\n' ""
 printf '%s\n' "${pass_count} pass, ${fail_count} fail"

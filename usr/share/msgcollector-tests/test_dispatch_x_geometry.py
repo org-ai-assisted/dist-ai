@@ -6,23 +6,16 @@
 ## AI-Assisted
 
 """
-Offscreen-Qt regression test for a msgdispatcher_dispatch_x primaryScreen() crash.
+Offscreen-Qt regression test for msgdispatcher_dispatch_x without a screen.
 
-The PyQt6 port replaced Qt5's QDesktopWidget().availableGeometry() (null-checked,
-empty QRect() on no screen) with QApplication.primaryScreen().availableGeometry().
-In PyQt6 primaryScreen() returns Optional[QScreen] -- None when no output is active
-(Wayland with zero wl_outputs during monitor disconnect / VM display hotplug, a
-headless compositor, X11 with all RandR outputs disabled). The new code
-dereferenced None -> AttributeError in setSize (a QTimer slot: an uncaught slot
-exception aborts the process). Ui_Dialog now routes both geometry sites through
-_available_geometry, which falls back to an empty QRect.
+QApplication.primaryScreen() is None when no output is active (Wayland hotplug,
+headless compositor, all RandR outputs off). setSize() is a QTimer slot, where an
+uncaught exception aborts the process, and sizing against an empty rectangle
+clips the dialog and moves it off-screen.
 
-The class lives in an executable GUI script (importing it would run main), so its
-source is extracted and defined against the real Qt classes, offscreen. The
-sibling test_dispatch_x_message.py drives the whole script as a subprocess for the
-stdin-decode regression; a None primaryScreen cannot be injected that way, so this
-exercises Ui_Dialog in-process. Needs python3-pyqt6 (a hard Depends); a missing dep
-fails loud, never skips.
+The sibling test_dispatch_x_message.py drives the whole script as a subprocess; a
+missing screen cannot be injected that way. Needs python3-pyqt6 (a hard Depends);
+a missing dep fails loud, never skips.
 """
 
 import os
@@ -36,25 +29,12 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 # pylint: disable=wrong-import-position
 ## The module-level imports below are the fatal presence checks: python3-pyqt6 is
 ## a hard Depends. A missing required dep is a FATAL env bug, never a skip.
-from PyQt6 import QtCore, QtGui, QtWidgets  # noqa: E402
-from PyQt6.QtGui import QIcon, QPixmap  # noqa: E402
+from PyQt6 import QtWidgets  # noqa: E402
 
 import msgcollector_testlib as T  # noqa: E402
 
 
-## A missing subject or class is an environment bug: fail, never skip.
-_SCRIPT = T.dispatch_script()
-_SAFE_SRC = T.extract_python_class(_SCRIPT, 'SafeTextBrowser')
-_CLASS_SRC = T.extract_python_class(_SCRIPT, 'Ui_Dialog')
-
-## Define the REAL classes against the real Qt bases, without importing the script.
-_NS = {
-    'QtWidgets': QtWidgets, 'QtCore': QtCore, 'QtGui': QtGui,
-    'QIcon': QIcon, 'QPixmap': QPixmap, 'os': os, 'sys': sys,
-}
-exec(_SAFE_SRC, _NS)   # noqa: S102  # nosec B102 -- trusted first-party class source
-exec(_CLASS_SRC, _NS)  # noqa: S102  # nosec B102 -- trusted first-party class source
-Ui_Dialog = _NS['Ui_Dialog']
+Ui_Dialog = T.load_script_module('msgdispatcher_dispatch_x.py').Ui_Dialog
 
 _APP = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv[:1])
 assert _APP is not None
@@ -69,17 +49,20 @@ class _Args:
     position = '0'
 
 
-def test_sizing_survives_no_primary_screen(monkeypatch):
-    ## With primaryScreen() None, setSize() (the QTimer slot) and the center()
-    ## it calls must not dereference None. _available_geometry's empty-QRect
-    ## fallback keeps both crash-free; the unguarded code raises here.
+def test_no_primary_screen_keeps_geometry(monkeypatch):
+    ## With no screen there is nothing to size or centre against: the dialog must
+    ## keep the size and position it has instead of shrinking and moving
+    ## off-screen.
     monkeypatch.setattr(QtWidgets.QApplication, 'primaryScreen',
                         staticmethod(lambda: None))
     ui = Ui_Dialog()
     dialog = QtWidgets.QDialog()
     try:
         ui.setupUi(dialog, _Args(), '<p>message</p>')
-        ui.setSize()  ## runs setSize + center under the missing screen
+        dialog.setGeometry(100, 100, 850, 400)
+        before = dialog.geometry()
+        ui.setSize()
+        assert dialog.geometry() == before
     finally:
         dialog.close()
 

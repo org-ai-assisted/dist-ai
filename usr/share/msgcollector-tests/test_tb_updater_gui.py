@@ -22,8 +22,6 @@ Offscreen-Qt regression tests for two tb_updater_gui defects.
    strips markup AND control/ANSI/escape bytes (html.escape would leave the
    latter).
 
-The class lives in an executable GUI script (importing it would run main), so
-its source is extracted and defined against the real Qt classes, offscreen.
 Needs python3-pyqt6 (a hard Depends); a missing dep fails loud, never skips.
 """
 
@@ -42,9 +40,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 ##   - sanitize_string is the helper-scripts module the subject imports
 ##     unconditionally; the runner wires helper-scripts onto PYTHONPATH.
 ## A missing required dep is a FATAL env bug, never a skip.
-from PyQt6 import QtCore, QtGui, QtWidgets  # noqa: E402
-from PyQt6.QtGui import QIcon, QPixmap  # noqa: E402
-from sanitize_string.sanitize_string_lib import sanitize_string  # noqa: E402
+from PyQt6 import QtCore, QtWidgets  # noqa: E402
 
 import msgcollector_testlib as T  # noqa: E402
 
@@ -53,18 +49,7 @@ def _tb_updater_gui_script():
     return os.path.join(os.path.dirname(T.msgcollector_script()), 'tb_updater_gui.py')
 
 
-## A missing subject or class is an environment bug: fail, never skip.
-_SCRIPT = _tb_updater_gui_script()
-_CLASS_SRC = T.extract_python_class(_SCRIPT, 'GuiMessage')
-
-## Define the REAL class against the real Qt bases, without importing the script.
-_NS = {
-    'QtWidgets': QtWidgets, 'QtCore': QtCore, 'QtGui': QtGui,
-    'QIcon': QIcon, 'QPixmap': QPixmap, 'os': os, 'sys': sys,
-    'sanitize_string': sanitize_string,
-}
-exec(_CLASS_SRC, _NS)  # noqa: S102  # nosec B102 -- trusted first-party class source
-GuiMessage = _NS['GuiMessage']
+GuiMessage = T.load_script_module('tb_updater_gui.py').GuiMessage
 
 _APP = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv[:1])
 assert _APP is not None
@@ -84,7 +69,9 @@ class _Args:
 def test_no_nested_modal_loop():
     ## setup_ui must not run its own modal loop: only the outer app.exec() may
     ## own the event loop, else the OK path hangs with no window left to end it.
-    assert 'self.exec()' not in _CLASS_SRC, \
+    with open(_tb_updater_gui_script(), encoding='ascii') as handle:
+        source = handle.read()
+    assert 'self.exec()' not in source, \
         'GuiMessage runs a nested modal loop -- the OK-button hang is back'
 
 
@@ -129,19 +116,19 @@ def test_version_markup_is_stripped():
         dialog.close()
 
 
-def test_centering_survives_no_primary_screen(monkeypatch):
-    ## PyQt6 primaryScreen() is Optional[QScreen] -- None when no output is active
-    ## (Wayland hotplug, headless compositor, all RandR outputs off). setup_ui
-    ## centers synchronously, so an unguarded None-deref crashes construction
-    ## outright; the deferred setSize() path must survive too. GuiMessage routes
-    ## both through _available_geometry, which falls back to an empty QRect.
+def test_no_primary_screen_keeps_geometry(monkeypatch):
+    ## With no screen there is nothing to size or centre against: the dialog must
+    ## keep the size and position it has instead of shrinking and moving
+    ## off-screen.
     monkeypatch.setattr(QtWidgets.QApplication, 'primaryScreen',
                         staticmethod(lambda: None))
-    ## Construction runs center() -- on the unguarded code this raises here.
+    ## setup_ui centers during construction, so construction must survive too.
     dialog = GuiMessage(_Args())
     try:
-        ## The deferred slot: must also tolerate the missing screen.
+        dialog.setGeometry(100, 100, 820, 400)
+        before = dialog.geometry()
         dialog.setSize()
+        assert dialog.geometry() == before
     finally:
         dialog.close()
 

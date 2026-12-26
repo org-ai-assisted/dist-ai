@@ -254,7 +254,7 @@ def hostile_sgr_finishes(sgr, repeats=60):
         'sys.path[:0] = %r\n'
         'from stdisplay.stdisplay import stdisplay\n'
         "text = '\\x1b[' + '38;5;005;' * %d + 'x'\n"
-        "assert stdisplay(text, sgr=%d) == '_' + text[1:]\n"
+        "sys.exit(stdisplay(text, sgr=%d) != '_' + text[1:])\n"
     ) % ([p for p in sys.path if p], repeats, sgr)
     try:
         proc = subprocess.run(

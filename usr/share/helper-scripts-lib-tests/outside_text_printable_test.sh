@@ -20,6 +20,10 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
+## Settings of the subjects that must not leak in from the caller. pre.bsh would
+## delete the file named by TEMP_FILE_PRE_BSH.
+unset TEMP_FILE_PRE_BSH PRE_BSH_ECHO_DISABLED COLOR_FORCE_YES DEBDEBUG SKIP_SCRIPTS
+
 [ -v HELPER_SCRIPTS_REPO ] || HELPER_SCRIPTS_REPO=""
 libexec_dir="${HELPER_SCRIPTS_REPO}/usr/libexec/helper-scripts"
 
@@ -127,7 +131,7 @@ class _Controller:
 def connect():
     return _Controller()
 CASE
-output="$(HOSTILE="${hostile}" PYTHONPATH="${work_dir}/python:${PYTHONPATH:-}" \
+output="$(HOSTILE="${hostile}" PYTHONPATH="${work_dir}/python${PYTHONPATH:+:${PYTHONPATH}}" \
   "${libexec_dir}/tor_stream_success_check.py" 1 2>&1)" || true
 check_printable 'tor_stream_success_check: target' "${output}" "${readable}"
 
