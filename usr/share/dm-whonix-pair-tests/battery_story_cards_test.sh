@@ -445,6 +445,19 @@ assert "an IPv4 after an ellipsis is redacted" \
 assert "an IPv6 after a label colon is redacted" \
    test "$(redact_one 'dst:2001:db8::1 end')" = 'dst:[ip redacted] end'
 assert "a clock time is NOT redacted" test "$(redact_one 'at 12:34:56')" = 'at 12:34:56'
+assert "a MAC address is NOT redacted" \
+   test "$(redact_one 'mac 08:00:27:aa:bb:cc')" = 'mac 08:00:27:aa:bb:cc'
+## A label or a cleaned escape sequence glued to the address must not hide any part of it.
+lacks_address_part() { ! grep --quiet --extended-regexp '203\.|2001:|2606:|db8|fe80' <<< "$1"; }
+for glued in 'src:2001:db8:1:2:3:4:5:6' 'dst:2001:db8:1:2:3:4:5::' 'dst::2001:db8::1' \
+   'deadbeef:2001:db8::1' 'src:::2606:4700:4700:1111' '_[A2001:db8::9' '_[1;1f2001:db8::7' \
+   '203.0.113.7::1' '203.0.113.7:2001:db8::1' '_7203.0.113.9' '[2001:db8::1]:443' 'fe80::1%eth0'; do
+   redacted="$(redact_one "${glued}")"
+   assert "no part of the address survives in: ${glued}" \
+      lacks_address_part "${redacted}"
+   assert "the placeholder is shown for: ${glued}" \
+      grep --quiet --fixed-strings '[ip redacted]' <<< "${redacted}"
+done
 
 ## Cleaning runs before redaction and leaves "_" or "[31m" in front of the address.
 shot_dir="${work}/redaction-after-cleaning"
@@ -504,12 +517,21 @@ mkdir --parents -- "${shot_dir}"
 assert "a functional card keeps a dotted-quad version" \
    grep --quiet --fixed-strings '18.2.1.9' "${shot_dir}/61-check1.card.txt"
 
-## So does the pre-boot pair card, in every mode: VM names and disk paths, no probe output.
+## The pre-boot pair card is host-side facts, whose VM names and disk paths carry the image version.
 shot_dir="${work}/pair-card"
 mkdir --parents -- "${shot_dir}"
-story_card 10 pair-defined 'Whonix pair under test' 'Gateway VM: Whonix-Gateway-18.2.1.9'
+( target='vbox'; gw='Whonix-Gateway-18.2.1.9'; ws='Whonix-Workstation-18.2.1.9'; VBOXMANAGE=/bin/false
+   story_pair_defined )
 assert "the pair card keeps the image version" \
    grep --quiet --fixed-strings 'Whonix-Gateway-18.2.1.9' "${shot_dir}/10-pair-defined.card.txt"
+
+## A guest picks its probe names, so no name may switch redaction off.
+shot_dir="${work}/probe-named-pair-defined"
+mkdir --parents -- "${shot_dir}"
+story_battery_cards 60 leak-battery \
+   '{"results":[{"probe":"pair-defined","status":"FAIL","message":"leaked to 203.0.113.7","detail":{}}],"leak_detected":true,"exit_code":1}'
+assert "a probe named like the pair card is carded" test "$(card_count "${shot_dir}")" -gt 1
+assert "a probe named like the pair card is still redacted" no_dotted_quad "${shot_dir}"
 
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ] || exit 1

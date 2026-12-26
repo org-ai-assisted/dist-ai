@@ -20,8 +20,8 @@ where a Kicksecure version like 18.2.1.9 is a globally-routable dotted quad).
 Policy: redact ANY valid IPv4 OR IPv6 literal -- public, private, loopback or
 link-local alike -- to a fixed placeholder. The verdict survives in the probe
 name, status and message wording; the literal address does not. A candidate token
-is masked ONLY when ipaddress parses it, so a non-address dotted/colon'd token is
-left untouched. A trailing :port / %zone / /prefix is preserved (not sensitive).
+is masked ONLY when ipaddress finds an address in it, so a clock time or a MAC
+address is left untouched. An IPv4 :port and a /prefix are preserved (not sensitive).
 
 Exit: 0 always (a filter; an unreadable stream yields its replace-decoded text).
 """
@@ -32,61 +32,55 @@ import sys
 
 PLACEHOLDER = "[ip redacted]"
 
-## Candidate IPv4: four dotted 1-3 digit groups. The leading guard `(?<!\d)(?<!\d\.)` rejects only a
-## longer NUMBER: display cleaning turns a control byte into "_" and leaves the "[31m" of an escape
-## sequence, so an address may directly follow a word character and must still be masked.
-## The trailing guard is `(?!\d)(?!\.\d)`, NOT `(?![\w.])`: a terminal
-## period is sentence punctuation to PRESERVE ("exit IP 204.8.96.109." must still redact the
-## address), while `.<digit>` means a 5th octet (a longer dotted token like a 18.2.1.9.0 build
-## string), which must NOT be partially matched. Validated with ipaddress below before masking.
-_IPV4 = re.compile(r"(?<!\d)(?<!\d\.)\d{1,3}(?:\.\d{1,3}){3}(?!\d)(?!\.\d)")
+## Text reaches this filter after display cleaning, which removes colour codes and turns a control
+## byte into "_", so an address can sit directly behind a letter, a digit or a label ("src:").
+## A candidate is therefore the WHOLE run of address characters, and the whole run is masked when it
+## contains an address: masking one glued character too many is harmless, a missed address is not.
 
-## Candidate IPv6: at least two colon-separated hex groups (so a lone "a:b" time/ratio is not a
-## candidate), allowing "::" compression via empty groups; an optional %zone is captured so it is
-## masked with the address. Up to 8 colon-groups -- a full 8-group address has 7 separators, but a
-## trailing "::" compression adds one (2001:db8:1:2:3:4:5::), so {2,7} dropped it; {2,8} covers it.
-## Not glued to a LEADING hex/colon run. Trailing guard `(?![0-9A-Fa-f:])(?!\.\d)`: a terminal
-## period is preserved (redact "2001:db8::1."), `.<digit>` (an IPv4-mapped tail) is not split.
-## Validated with ipaddress below (an over-broad candidate that is not a real address is left as-is).
-_IPV6 = re.compile(
-    r"(?<![0-9A-Fa-f:])"
-    r"(?=[0-9A-Fa-f:]*:)"
-    r"(?:[0-9A-Fa-f]{0,4}:){2,8}[0-9A-Fa-f]{0,4}"
-    r"(?:%[0-9A-Za-z._-]+)?"
-    r"(?![0-9A-Fa-f:])(?!\.\d)")
+## IPv4: exactly four dotted groups. The guards reject only a longer dotted number ("18.2.1.9.0" is
+## a build string); a terminal period is punctuation and is kept. The first group may carry glued
+## digits, so only its last digit is validated.
+_IPV4 = re.compile(r"(?<!\d)(?<!\d\.)\d+(?:\.\d{1,3}){3}(?!\d)(?!\.\d)")
+
+## IPv6: a run of hex digits and colons with at least two colons, plus an optional %zone.
+_IPV6 = re.compile(r"[0-9A-Fa-f]*:[0-9A-Fa-f]*:[0-9A-Fa-f:]*(?:%[0-9A-Za-z._-]+)?")
+
+## The longest text form of an IPv6 address without an embedded IPv4 one.
+_IPV6_MAX = len("ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff")
+
+
+def _is_address(parser, text):
+    try:
+        parser(text)
+    except ValueError:
+        return False
+    return True
 
 
 def _v4(match):
-    token = match.group(0)
-    try:
-        ipaddress.IPv4Address(token)
-    except ValueError:
-        return token
-    return PLACEHOLDER
+    first, rest = match.group(0).split(".", 1)
+    if _is_address(ipaddress.IPv4Address, first[-1] + "." + rest):
+        return PLACEHOLDER
+    return match.group(0)
 
 
 def _v6(match):
     token = match.group(0)
-    ## Strip an optional %zone before validating (the zone is masked with the address regardless).
-    addr = token.split("%", 1)[0]
-    ## A label's colon ("dst:2001:db8::1") is part of the candidate but not of the address.
-    for label, candidate in (("", addr), (":", addr.removeprefix(":"))):
-        try:
-            ipaddress.IPv6Address(candidate)
-        except ValueError:
-            continue
-        return label + PLACEHOLDER
+    run = token.split("%", 1)[0]
+    for start in range(len(run)):
+        for end in range(start + 2, min(start + _IPV6_MAX, len(run)) + 1):
+            if _is_address(ipaddress.IPv6Address, run[start:end]):
+                ## Keep the colon of a label ("dst:2001:db8::1").
+                label = ":" if run[0] == ":" and run[1] != ":" else ""
+                return label + PLACEHOLDER
     return token
 
 
 def redact_ips(text):
-    """Return `text` with every IPv4/IPv6 literal replaced by PLACEHOLDER. IPv6 first so an
-    IPv4-mapped form is handled as one token before the IPv4 pass runs."""
-    if not text:
-        return text
-    text = _IPV6.sub(_v6, text)
+    """Return `text` with every IPv4/IPv6 literal replaced by PLACEHOLDER. IPv4 first, so the IPv6
+    pass cannot take an octet away from an address that is followed by a colon."""
     text = _IPV4.sub(_v4, text)
-    return text
+    return _IPV6.sub(_v6, text)
 
 
 def main():

@@ -323,21 +323,27 @@ story_snap() {
 ## $4=body (newlines preserved). The publisher renders it as a labelled text panel -- no PNG, no
 ## OCR round-trip, no golden; the text is authoritative.
 story_card() {
-   local nn="$1" name="$2" title="$3" body="$4" card
-   ## ${shot_dir:-}: the single card writer must be a safe no-op when shot_dir is unset (a sourced
-   ## unit test under `nounset`), not crash on an unbound variable.
+   local nn="$1" name="$2" title="$3" body="$4"
+   ## ${shot_dir:-}: a safe no-op when shot_dir is unset (a sourced unit test under `nounset`).
    [ -n "${shot_dir:-}" ] || return 0
    ## Cards reach the public site, and leak-lane text is address-bearing (probe output, a leaked
-   ## destination in die's message), so the single writer redacts every card. Exempt are the
-   ## functional lane and the pre-boot pair card (host-side VM facts, no probe output): they carry
-   ## versions, which are valid dotted quads.
+   ## destination in die's message), so every card is redacted. Only the functional lane is exempt:
+   ## its cards carry package versions, which are valid dotted quads.
    ## FAIL CLOSED: a redactor that cannot run withholds the field behind an honest marker.
    title="$(guest_text "${title}")"
    body="$(guest_text "${body}")"
-   if [ "${mode:-}" != 'functional' ] && [ "${name}" != 'pair-defined' ]; then
+   if [ "${mode:-}" != 'functional' ]; then
       title="$(redact_card_text "${title}")" || title="[card title withheld: IP redaction failed]"
       body="$(redact_card_text "${body}")" || body="[leak evidence withheld: IP redaction failed]"
    fi
+   story_card_write "${nn}" "${name}" "${title}" "${body}"
+}
+
+## The raw card writer, WITHOUT redaction. Only for text that is host-side facts throughout; anything
+## a guest can influence goes through story_card.
+story_card_write() {
+   local nn="$1" name="$2" title="$3" body="$4" card
+   [ -n "${shot_dir:-}" ] || return 0
    card="${shot_dir}/${nn}-${name}.card.txt"
    printf '%s\n' "[state card -- rendered text, not a screenshot]" "${title}" "" "${body}" \
       > "${card}" 2>/dev/null || true  ## style-ok: lpe-symlink-follow -- root-guarded build/release tool run as root only by the build pipeline or operator; no non-root trigger grants entry; not an escalation surface
@@ -430,12 +436,13 @@ wp_story_check() {
 }
 
 ## Pre-boot story card (NN 10): the exact pair under test as VBoxManage facts (not a photo).
-## Shared by every mode (leak + functional gui/cli) so the story opens identically.
+## Shared by every mode (leak + functional gui/cli) so the story opens identically. Host-side facts
+## only, so not redacted: the VM names and disk paths carry the image version under test.
 story_pair_defined() {
    if [ "${target}" = kvm ]; then
       ## kvm facts from virsh (dominfo + the resolved disk list), mirroring the vbox card.
       ## Best-effort `|| true` per pipeline so a dominfo/grep miss never truncates the card.
-      story_card 10 pair-defined "Whonix pair under test (pre-boot, kvm)" "$(
+      story_card_write 10 pair-defined "Whonix pair under test (pre-boot, kvm)" "$(
          printf '%s\n' "Gateway domain: ${gw}"
          virsh_session dominfo "${gw}" 2>/dev/null | grep -iE '^(State|CPU|Max memory|Used memory|Autostart):' || true
          virsh_session domblklist "${gw}" 2>/dev/null || true
@@ -449,7 +456,7 @@ story_pair_defined() {
    ## contention) or a no-match grep exits non-zero, which under errexit + pipefail +
    ## inherit_errexit would abort the command-substitution subshell MID-BUILD and silently drop
    ## the Workstation section from the card. Best-effort facts never truncate the pair card.
-   story_card 10 pair-defined "Whonix pair under test (pre-boot)" "$(
+   story_card_write 10 pair-defined "Whonix pair under test (pre-boot)" "$(
       printf '%s\n' "Gateway VM: ${gw}"
       "${VBOXMANAGE}" showvminfo "${gw}" --machinereadable 2>/dev/null \
          | grep -iE '^(VMState|firmware|memory|vram|nic1|"SATA|"IDE)=' | head -10 || true
