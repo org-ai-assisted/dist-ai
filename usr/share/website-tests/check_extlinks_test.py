@@ -143,7 +143,6 @@ def run() -> int:
     # handler permits http(s)->ftp). Drive the handler directly: an ftp target raises HTTPError
     # (stops the hop before the opener touches it); an http(s) target delegates to the stdlib and
     # yields a new Request. No network.
-    import io
     import urllib.error
     import urllib.request
     from email.message import Message
