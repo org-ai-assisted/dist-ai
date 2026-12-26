@@ -659,11 +659,11 @@ try:
     # the thread (stays alive) and FAILS here, without wedging the whole suite.
     _fifo = os.path.join(_cfgdir, '40_fifo.conf')
     os.mkfifo(_fifo)
-    _fd: dict[str, str] = {}
-    _fifo_t = threading.Thread(target=settings._parse_into, args=(_fifo, _fd), daemon=True)
+    _fifo_out: dict[str, str] = {}
+    _fifo_t = threading.Thread(target=settings._parse_into, args=(_fifo, _fifo_out), daemon=True)
     _fifo_t.start()
     _fifo_t.join(5)
-    ok(not _fifo_t.is_alive() and _fd == {},
+    ok(not _fifo_t.is_alive() and _fifo_out == {},
        'settings: a FIFO drop-in is skipped without hanging (O_NONBLOCK + S_ISREG)')
 finally:
     settings._user_config_dir = _orig_dfd
