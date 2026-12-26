@@ -440,6 +440,20 @@ assert "a :port after an IPv4 is preserved" \
 assert "a 5-component dotted build token is NOT partial-matched as an IP" \
    test "$(redact_one 'build 18.2.1.9.0 tag')" = 'build 18.2.1.9.0 tag'
 
+assert "an IPv4 after an ellipsis is redacted" \
+   test "$(redact_one 'to ...203.0.113.7')" = 'to ...[ip redacted]'
+assert "an IPv6 after a label colon is redacted" \
+   test "$(redact_one 'dst:2001:db8::1 end')" = 'dst:[ip redacted] end'
+assert "a clock time is NOT redacted" test "$(redact_one 'at 12:34:56')" = 'at 12:34:56'
+
+## Cleaning runs before redaction and leaves "_" or "[31m" in front of the address.
+shot_dir="${work}/redaction-after-cleaning"
+mkdir --parents -- "${shot_dir}"
+story_card 60 probe $'to \xe2\x80\xae203.0.113.7' \
+   $'bell \x07198.51.100.42 colour \x1b[31m192.0.2.9 quote \xe2\x80\x9c2001:db8::9'
+assert "an IPv4 after a cleaned character is redacted" no_dotted_quad "${shot_dir}"
+assert "an IPv6 after a cleaned character is redacted" no_literal "${shot_dir}" '2001:db8::9'
+
 ## --- fail-closed: a non-runnable redactor WITHHOLDS (never publishes raw / never silent-empty) --
 ## CodeRabbit (Minor): a failed filter made the substitutions empty and story_card published a blank
 ## body -- silently losing the evidence AND risking a raw leak. Now the field is withheld with an
@@ -489,6 +503,13 @@ mkdir --parents -- "${shot_dir}"
 ( mode='functional'; story_card 61 check1 'Release check 1' 'kicksecure-base-files 18.2.1.9' )
 assert "a functional card keeps a dotted-quad version" \
    grep --quiet --fixed-strings '18.2.1.9' "${shot_dir}/61-check1.card.txt"
+
+## So does the pre-boot pair card, in every mode: VM names and disk paths, no probe output.
+shot_dir="${work}/pair-card"
+mkdir --parents -- "${shot_dir}"
+story_card 10 pair-defined 'Whonix pair under test' 'Gateway VM: Whonix-Gateway-18.2.1.9'
+assert "the pair card keeps the image version" \
+   grep --quiet --fixed-strings 'Whonix-Gateway-18.2.1.9' "${shot_dir}/10-pair-defined.card.txt"
 
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ] || exit 1

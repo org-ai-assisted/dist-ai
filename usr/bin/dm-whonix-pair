@@ -328,12 +328,13 @@ story_card() {
    ## unit test under `nounset`), not crash on an unbound variable.
    [ -n "${shot_dir:-}" ] || return 0
    ## Cards reach the public site, and leak-lane text is address-bearing (probe output, a leaked
-   ## destination in die's message), so the single writer redacts every card. Only the functional
-   ## lane is exempt: its cards carry package versions, which are valid dotted quads.
+   ## destination in die's message), so the single writer redacts every card. Exempt are the
+   ## functional lane and the pre-boot pair card (host-side VM facts, no probe output): they carry
+   ## versions, which are valid dotted quads.
    ## FAIL CLOSED: a redactor that cannot run withholds the field behind an honest marker.
    title="$(guest_text "${title}")"
    body="$(guest_text "${body}")"
-   if [ "${mode:-}" != 'functional' ]; then
+   if [ "${mode:-}" != 'functional' ] && [ "${name}" != 'pair-defined' ]; then
       title="$(redact_card_text "${title}")" || title="[card title withheld: IP redaction failed]"
       body="$(redact_card_text "${body}")" || body="[leak evidence withheld: IP redaction failed]"
    fi
