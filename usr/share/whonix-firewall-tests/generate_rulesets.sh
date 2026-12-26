@@ -39,13 +39,9 @@ helper_scripts="$(readlink --canonicalize-existing -- "${HELPER_SCRIPTS_PATH:-}/
 
 ## Real root stays outside a user namespace, which would deny it a checkout owned
 ## by another user.
-isolation=(
-  --cap-drop CAP_NET_ADMIN
-  --die-with-parent
-  --tmpfs /tmp  ## style-ok: R-170 -- inside the throwaway root
-)
+namespaces=( --mount )
 if [ "$(id -u)" != "0" ]; then
-  isolation+=( --unshare-user --uid 0 --gid 0 )
+  namespaces+=( --user --map-root-user )
 fi
 
 mkdir --parents -- "${output_dir}"
@@ -72,9 +68,10 @@ generate() {
       marker=libvirt-dist/marker
       ;;
   esac
-  mkdir --parents -- "${root}/etc/whonix_firewall.d" "${root}/run" "${root}/var" \
-    "${root}/share/${marker%/*}"
-  touch -- "${root}/share/${marker}"
+  mkdir --parents -- "${root}/etc/whonix_firewall.d" "${root}/run" "${root}/tmp" \
+    "${root}/usr/share/${marker%/*}"
+  touch -- "${root}/usr/share/${marker}"
+  ln --symbolic -- usr/bin usr/sbin usr/lib usr/lib64 "${root}"
   if [ "${sdwdate}" = "yes" ]; then
     mkdir -- "${root}/run/sdwdate"
     touch -- "${root}/run/sdwdate/first_success"
@@ -92,20 +89,8 @@ generate() {
     > "${root}/etc/passwd"
 
   local rc=0
-  ## The host /proc and PID namespace stay: a container may not mount a new one.
-  timeout --kill-after=5 30 \
-    bwrap "${isolation[@]}" \
-      --clearenv --setenv PATH /usr/sbin:/usr/bin --setenv LC_ALL C \
-      --ro-bind /usr/bin /usr/bin --ro-bind /usr/sbin /usr/sbin --ro-bind /usr/lib /usr/lib \
-      --ro-bind-try /usr/lib64 /usr/lib64 \
-      --symlink usr/bin /bin --symlink usr/sbin /sbin \
-      --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
-      --bind "${root}/etc" /etc --ro-bind-try /etc/alternatives /etc/alternatives \
-      --bind "${root}/run" /run --bind "${root}/var" /var --bind "${root}/share" /usr/share \
-      --ro-bind "${helper_scripts}" /usr/libexec/helper-scripts \
-      --ro-bind "${firewall_repo}/usr/libexec/whonix-firewall" /usr/libexec/whonix-firewall \
-      --ro-bind "${firewall_repo}/usr/bin" /package \
-      --dev-bind /dev /dev --ro-bind /proc /proc --chdir / \
+  timeout --kill-after=5 30 unshare "${namespaces[@]}" -- \
+    "${script_dir}/enter_root.sh" "${root}" "${firewall_repo}" "${helper_scripts}" \
       "/package/whonix-${role}-firewall" --dry-run "$@" \
       > "${root}/log" 2>&1 || rc="$?"
   if [ "${rc}" -ne 0 ]; then
