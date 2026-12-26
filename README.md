@@ -39,6 +39,7 @@ lines). Trust that command, not this table.
 | `privleap-tests`         | shipping | `usr/share/privleap-tests/` |
 | `pyte-tests`             | shipping | `usr/share/pyte-tests/` |
 | `dist-installer-cli-tests` | shipping | `usr/share/dist-installer-cli-tests/` |
+| `usability-misc-tests`   | shipping | `usr/share/usability-misc-tests/` |
 | `genmkfile-tests`        | shipping | `usr/share/genmkfile-tests/` |
 | `dm-help-steps-tests`    | shipping | `usr/share/dm-help-steps-tests/` |
 | `open-link-confirmation-tests` | shipping | `usr/share/open-link-confirmation-tests/` |
@@ -519,6 +520,20 @@ dist-installer-cli-tests
 
 # against a specific usability-misc checkout
 USABILITY_MISC_REPO=/path/to/usability-misc dist-installer-cli-tests
+```
+
+## usability-misc-tests
+
+Regression tests for the parts of usability-misc other than `dist-installer-cli`
+and `repo-add-dist`. Sources the shipped `etc/zsh/zshrc_prompt` in a real zsh
+inside a real git repository and asserts that a crafted branch name renders
+literally in the expanded prompt. No root, no network. A missing checkout, zsh
+or git is a failure, never a skip.
+
+### Usage
+
+```
+USABILITY_MISC_REPO=/path/to/usability-misc usability-misc-tests
 ```
 
 ## genmkfile-tests

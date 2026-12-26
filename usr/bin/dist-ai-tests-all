@@ -237,6 +237,7 @@ core_suites=(
    tor-ctrl-tests
    unicode-show-tests
    unicode-show-tests-verify
+   usability-misc-tests
    uwt-tests
    vt-scan-images-tests
    web-analyzer-tests
@@ -662,6 +663,9 @@ wire() {
          if [ -n "${hs}" ]; then
             wire_env+=( "HELPER_SCRIPTS_PATH=${hs}" )
          fi
+         ;;
+      usability-misc)
+         wire_env=( "USABILITY_MISC_REPO=$( pkg_dir usability-misc )" )
          ;;
       dist-installer-cli)
          ## The suite drives usability-misc's shipped ci/vbox-back-to-default-repo.sh
@@ -1620,7 +1624,7 @@ suite_component() {
       dm-smbios-reader-boot-run|dm-help-steps|dm-upload-images|dm-package-depends|dm-approx-curlrc|dm-reprepro-tracking|dm-reproducible-build|dm-grub-smbios|dm-grub-theme|dm-iso-grub-menu|dm-iso-grub-menu-lint|dm-grub-menu-render|dm-smbios-reader-boot|dm-smbios-reader-unit|dm-upgrade-regression|dm-whonix-pair)
          printf '%s' 'derivative-maker'
          ;;
-      dist-installer-cli)
+      dist-installer-cli|usability-misc)
          printf '%s' 'usability-misc'
          ;;
       private-ai-config)
