@@ -918,6 +918,9 @@ for ig in var-cache.mount var-log.mount var-tmp.mount tor@default.service; do
    assert "verdict_script: allowlists expected-failed ${ig}" \
       grep --quiet --fixed-strings -- "--ignore-failed-unit ${ig}" <<<"${vscript}"
 done
+# shellcheck disable=SC2016  ## matching the literal '${rs_level}' as it appears in the emitted script
+assert "verdict_script: a remount-secure level other than 0 to 3 is unknown, not ok" \
+   grep --quiet --fixed-strings -- 'elif [ "${rs_level}" != 1 ] && [ "${rs_level}" != 2 ] && [ "${rs_level}" != 3 ]; then' <<<"${vscript}"
 assert "verdict_script: reads remount-secure Result" \
    grep --quiet --fixed-strings -- 'remount-secure.service' <<<"${vscript}"
 assert "verdict_script: prints the sentinel the verifier reads" \

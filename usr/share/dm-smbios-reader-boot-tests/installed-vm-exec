@@ -32,12 +32,14 @@ class TokenHandler(http.server.SimpleHTTPRequestHandler):
     token = secrets.token_urlsafe(32)
 
     def send_head(self):
-        prefix = "/%s/" % self.token
-        if not self.path.startswith(prefix):
+        if self.path.split("/")[1:2] != [self.token]:
             self.send_error(404)
             return None
-        self.path = self.path[len(prefix) - 1:]
         return super().send_head()
+
+    def translate_path(self, path):
+        ## Not in send_head(): a redirect to a directory repeats self.path, token included.
+        return super().translate_path(path.removeprefix("/" + self.token))
 
     def log_message(self, *_args):  # pylint: disable=arguments-differ
         pass
@@ -67,6 +69,8 @@ def main():
     parser.add_argument("scripts", nargs="+", metavar="SCRIPT")
     args = parser.parse_args()
 
+    ## The guest prints the URL, and with it the token, to the serial log.
+    os.umask(0o077)
     with open(args.passphrase_file, encoding="utf-8") as handle:
         passphrase = handle.read().rstrip("\n")
     verdict = 0

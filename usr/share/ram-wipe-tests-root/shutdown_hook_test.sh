@@ -110,6 +110,7 @@ if [ "${mode}" = 'newline' ]; then
 fi
 if [ "${mode}" = 'run' ]; then
   check 'success is reported' grep --quiet 'RAM wipe pass completed, OK' "${work_dir}/output"
+  check 'no failure is reported' test "$(grep --count 'RAM wipe incomplete' "${work_dir}/output")" = 0
 fi
 if [ "${mode}" = 'skip' ]; then
   check 'tmpfs files kept' test "$(printf '%s\n' "${remaining}" | wc --lines)" = 10
