@@ -33,6 +33,8 @@ import tempfile
 from pathlib import Path
 from typing import List, Optional, Set, Tuple
 
+from dist_ai.printable import printable
+
 # gitleaks finding fields we keep (RuleID + location); Secret/Match are intentionally dropped --
 # never echo a secret value, even redacted upstream. (gitleaks' own Fingerprint is intentionally
 # NOT kept: it embeds the ABSOLUTE source path, so it is not a checkout-stable baseline key.)
@@ -209,7 +211,7 @@ def main(argv: List[str]) -> int:
         except RuntimeError as exc:
             # A real content FAILURE of the published tree (e.g. it ships its own gitleaks
             # config to weaken the scan): a genuine finding-class failure, exit 1.
-            print("secrets: FAIL %s: gitleaks error: %s" % (cli.site_name(root), exc),
+            print("secrets: FAIL %s: gitleaks error: %s" % (cli.site_name(root), printable(exc)),
                   file=sys.stderr)
             overall = 1
             continue
@@ -223,7 +225,7 @@ def main(argv: List[str]) -> int:
         if new:
             for f in new:
                 print("%s: SECRET %s in %s:%s -- rotate + remove (value redacted)"
-                      % (name, f.get("RuleID"), f.get("File"), f.get("StartLine")))
+                      % (name, f.get("RuleID"), printable(f.get("File")), f.get("StartLine")))
             print("%s: FAIL -- %d newly-detected secret(s)" % (name, len(new)))
             overall = 1
         else:

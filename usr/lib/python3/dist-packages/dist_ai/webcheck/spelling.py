@@ -25,6 +25,8 @@ import sys
 from pathlib import Path
 from typing import List, Optional, Set, Tuple
 
+from dist_ai.printable import printable
+
 # cspell's per-issue line: "<file>:<line>:<col> - Unknown word (<word>) fix: (<suggestion>)".
 # Capture the file and the flagged word; the suggestion/position are forensic-only.
 _ISSUE_RE = re.compile(r"^(?P<file>.+?):\d+:\d+ - (?:Unknown|Forbidden) word \((?P<word>[^)]+)\)")
@@ -164,7 +166,7 @@ def main(argv: List[str]) -> int:
             continue
         if new:
             for key in sorted(new):
-                print("%s: MISSPELLING %s" % (name, key))
+                print("%s: MISSPELLING %s" % (name, printable(key)))
             print("%s: FAIL -- %d newly-unknown word(s)" % (name, len(new)))
             overall = 1
         else:

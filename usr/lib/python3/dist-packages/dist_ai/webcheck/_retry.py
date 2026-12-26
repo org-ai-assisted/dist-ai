@@ -20,9 +20,9 @@ OPEN; this helper times ONLY the audit and closes the page OUTSIDE the wall-cloc
 completed audit (which returns BEFORE its close) is never discarded by a slow/failed teardown, and a
 close can never convert an in-flight audit into a false wedge."""
 import asyncio
-import re
 from typing import Any, Awaitable, Callable, Optional, Tuple
 
+from dist_ai.printable import printable
 from dist_ai.webcheck._browser import chromium_launch_args
 
 # A non-completion fault: ("wedged", "") for a wall-clock timeout, ("audit error", "<detail>") for any
@@ -31,15 +31,10 @@ from dist_ai.webcheck._browser import chromium_launch_args
 # log parse, so the detail never perturbs it.
 Fault = Tuple[str, str]
 
-# C0/C1 control chars: an exception string is untrusted-ish (carries page-derived text) and must not
-# inject escapes/newlines into the diagnostic log line -- same stripping the gates' _safe_terminal
-# applies to every other terminal line.
-_CTRL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
-
 
 def _clip(detail: str) -> str:
-    # One line, control-stripped, bounded: an exception str can carry newlines or be huge.
-    return _CTRL.sub(" ", detail)[:200]
+    # One line, bounded: an exception str carries page-derived text, newlines, or is huge.
+    return printable(detail[:200])
 
 
 async def _relaunch(p, browser) -> Optional[Any]:
@@ -92,8 +87,6 @@ async def audit_with_retry(
         if browser is None:
             return None, None, fault
         if attempt + 1 < attempts:
-            # Strip control chars from the (path-derived) label before it reaches the terminal, same
-            # as the gates' _safe_terminal -- a page path must not inject escapes into this log line.
             print("RETRY     %s (%s; retrying on a fresh browser)"
-                  % (_CTRL.sub(" ", label), fault[0]), flush=True)
+                  % (printable(label), fault[0]), flush=True)
     return None, browser, fault

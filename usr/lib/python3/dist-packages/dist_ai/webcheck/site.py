@@ -35,6 +35,7 @@ import urllib.parse
 
 from defusedxml.ElementTree import fromstring as _safe_fromstring
 
+from dist_ai.printable import printable
 from dist_ai.webcheck import config
 from dist_ai.webcheck import webplatform
 
@@ -4375,13 +4376,13 @@ def main():
         try:
             policy, reason = _policy_for(root)
         except config.ConfigError as exc:
-            sys.stderr.write('FAIL %s: %s\n' % (name, exc))
+            sys.stderr.write('FAIL %s: %s\n' % (name, printable(exc)))
             config_failures += 1
             continue
         if policy is not None:
             applicable.append((root, policy))
         else:
-            sys.stderr.write('website-tests: SKIP %s (%s)\n' % (name, reason))
+            sys.stderr.write('website-tests: SKIP %s (%s)\n' % (name, printable(reason)))
     if not applicable:
         if config_failures:
             sys.stderr.write('website-tests: %d failure(s)\n' % config_failures)
@@ -4408,7 +4409,7 @@ def main():
         try:
             pages = audited_pages(root, policy)
         except CuratedPathsError as exc:
-            sys.stderr.write('FAIL %s: %s\n' % (os.path.basename(root), exc))
+            sys.stderr.write('FAIL %s: %s\n' % (os.path.basename(root), printable(exc)))
             total += 1
             continue
         # Generic HTML-quality + security battery -- runs under EVERY policy
@@ -4502,7 +4503,7 @@ def main():
         if failures:
             total += len(failures)
             for item in failures:
-                sys.stderr.write('FAIL %s: %s\n' % (name, item))
+                sys.stderr.write('FAIL %s: %s\n' % (name, printable(item)))
         else:
             sys.stdout.write('ok %s: all %s-policy checks clean\n' % (name, policy))
     sys.stdout.write('website-tests: %d failure(s)\n' % total)

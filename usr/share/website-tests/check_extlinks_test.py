@@ -9,6 +9,8 @@
 (only absolute http(s), fragment stripped, de-duplicated across pages), own-host detection,
 and baseline parse/format roundtrip. The network probe (check_url) is not unit-tested here --
 it is exercised by the real periodic/CI run. Run by the launcher or: ./check_extlinks_test.py"""
+import contextlib
+import io
 import os
 import sys
 import tempfile
@@ -298,6 +300,17 @@ def run() -> int:
         except SystemExit as exc:
             rc = exc.code
         ck(rc == 1, "extlinks main() FAILs (exit 1) on a mistyped root, not SKIP 77: %r" % rc)
+        # A cited URL and a server's reply are untrusted: the gate line shows them escaped.
+        real_check_root = el.check_root
+        el.check_root = lambda *_a: ([("http://example.com/\x1b[2J", "bad\nforged: ok")], set())
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                el.main(["--baseline-dir", bdir, good])
+        finally:
+            el.check_root = real_check_root
+        ck(r"\x1b[2J -- bad\nforged: ok" in out.getvalue() and "\x1b" not in out.getvalue(),
+           "a dead link prints on one line without control bytes: %r" % out.getvalue())
 
     sys.stdout.write("check_extlinks_test: %d pass, %d fail, 0 skip\n"
                      % (stats["pass"], stats["fail"]))

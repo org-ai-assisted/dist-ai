@@ -46,6 +46,14 @@ import os
 import re
 import sys
 
+_LIB = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.realpath(__file__))),
+    "lib", "python3", "dist-packages")
+if os.path.isdir(_LIB) and _LIB not in sys.path:
+    sys.path.insert(0, _LIB)
+
+from dist_ai.printable import printable  # noqa: E402
+
 
 COMMENT_LINE = {
     ".sh":   re.compile(r"^\s*##?\s*(.*)$"),
@@ -280,9 +288,9 @@ def report(findings, base):
         print(f"\n## {rule} ({len(items)})")
         for path, line, text, code in items[:40]:
             rel = os.path.relpath(path, base) if base else path
-            print(f"  {rel}:{line}")
-            print(f"    comment: {text}")
-            print(f"    code:    {code[:80]}")
+            print(f"  {printable(rel)}:{line}")
+            print(f"    comment: {printable(text)}")
+            print(f"    code:    {printable(code[:80])}")
         if len(items) > 40:
             print(f"  ... ({len(items) - 40} more)")
     return 0

@@ -53,6 +53,8 @@ from xml.etree.ElementTree import ParseError
 from defusedxml.ElementTree import fromstring as _safe_fromstring
 from defusedxml.common import DefusedXmlException
 
+from dist_ai.printable import printable
+
 _SVG_NS = "http://www.w3.org/2000/svg"
 _XML_NS = "http://www.w3.org/XML/1998/namespace"
 
@@ -381,7 +383,7 @@ def main(argv: list[str]) -> int:
     missing = [t for t in argv if not Path(t).exists()]
     if missing:
         for t in missing:
-            print(f"UNSAFE-SVG  {t}: scan target does not exist (fail-closed)", file=sys.stderr)
+            print(f"UNSAFE-SVG  {printable(t)}: scan target does not exist (fail-closed)", file=sys.stderr)
         print(f"\nsvg-safety: FAIL -- {len(missing)} missing target(s)", file=sys.stderr)
         return 1
     bad = 0
@@ -392,9 +394,9 @@ def main(argv: list[str]) -> int:
             for issue in scan_svg(svg):
                 if issue:
                     bad += 1
-                    print(f"UNSAFE-SVG  {svg}: {issue}")
+                    print(f"UNSAFE-SVG  {printable(svg)}: {printable(issue)}")
     except _SymlinkInScanTree as exc:
-        print(f"UNSAFE-SVG  {exc.path}: reachable via symlink "
+        print(f"UNSAFE-SVG  {printable(exc.path)}: reachable via symlink "
               "(fail-closed; upload dereferences, scan does not)", file=sys.stderr)
         print("\nsvg-safety: FAIL -- symlink in scan tree", file=sys.stderr)
         return 1

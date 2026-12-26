@@ -345,7 +345,7 @@ def run() -> int:
         ck(True, "a settle error without a redirect propagates")
     # codex+coderabbit+claude finding (2026-11-28): the RETRY line (shared helper) and the TIMEOUT /
     # ERROR diagnostics print the page-derived label + exception detail; a control char in a path /
-    # exception must be stripped (like _safe_terminal) so it cannot inject a terminal escape. Erroring
+    # exception must be stripped (like printable()) so it cannot inject a terminal escape. Erroring
     # on EVERY attempt exercises the RETRY line AND the final ERROR line.
     _evil = "/\x1b]52;c;SGk\x07\x1b[2J"
     _cap = io.StringIO()

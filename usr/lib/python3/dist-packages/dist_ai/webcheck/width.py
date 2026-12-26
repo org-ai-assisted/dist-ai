@@ -35,6 +35,7 @@ import sys
 from typing import Any
 
 # Share the proven discovery + HTTP mount harness (no browser at import time).
+from dist_ai.printable import printable
 from dist_ai.webcheck._browser import chromium_launch_args
 from dist_ai.webcheck.mobile import (
     _MountHandler, _MountingTCPServer, _page_urls, _skip, SUBSITES)
@@ -202,7 +203,7 @@ def main():
                         if resp is not None and resp.status >= 400:
                             failures += 1
                             sys.stderr.write('FAIL %s: served %d (not a real page)\n'
-                                             % (url, resp.status))
+                                             % (printable(url), resp.status))
                             continue
                         page.wait_for_timeout(350)
                         for s in page.evaluate(_MEASURE_JS):
@@ -214,7 +215,7 @@ def main():
                                     'FAIL %s: section %s uses %d%% of its width at '
                                     '%dpx (need >=%d%%; no wide element) -- widen the '
                                     'reading measure or lay it out in columns. %r\n'
-                                    % (url, ident, round(s['extUtil'] * 100), DESKTOP_WIDTH,
+                                    % (printable(url), printable(ident), round(s['extUtil'] * 100), DESKTOP_WIDTH,
                                        round(MIN_UTIL * 100), s['sample']))
                     finally:
                         page.close()

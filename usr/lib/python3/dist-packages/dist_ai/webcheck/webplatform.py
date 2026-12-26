@@ -38,6 +38,7 @@ import json
 import re
 import sys
 
+from dist_ai.printable import printable
 from dist_ai.webcheck._browser import chromium_launch_args
 
 
@@ -288,7 +289,7 @@ SETTLE_MS = 1500
 def _skip(msg: str):
     # Mirror the sibling browser lanes' SKIP contract: exit 77 so the launcher delegates to the
     # sandbox instead of treating an absent browser as a pass or a hard fail.
-    sys.stderr.write('website-webplatform-tests: SKIP (%s)\n' % msg)
+    sys.stderr.write('website-webplatform-tests: SKIP (%s)\n' % printable(msg))
     raise SystemExit(77)
 
 
@@ -469,7 +470,7 @@ async def check(base: str, paths: list[str]) -> int:
                 if page_fail:
                     overall = 1
                     for item in page_fail:
-                        print('FAIL %-28s %s' % (label, item), flush=True)
+                        print('FAIL %-28s %s' % (label, printable(item)), flush=True)
                 else:
                     cand_note = '' if res['had_candidate'] else ' (no in-scope link; prefetch n/a)'
                     print('ok   %-28s speculation accepted + prefetching, '

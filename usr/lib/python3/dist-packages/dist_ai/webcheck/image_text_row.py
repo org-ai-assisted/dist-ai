@@ -54,6 +54,7 @@ import argparse
 import sys
 from typing import NoReturn
 
+from dist_ai.printable import printable
 from dist_ai.webcheck._browser import chromium_launch_args
 
 # Navigation timeout: a content-heavy wiki page on a remote stage can brush the
@@ -234,7 +235,7 @@ IMAGE_TEXT_ROW_JS = r"""
 
 
 def _skip(msg: str) -> NoReturn:
-    sys.stderr.write('website-image-text-row-tests: SKIP (%s)\n' % msg)
+    sys.stderr.write('website-image-text-row-tests: SKIP (%s)\n' % printable(msg))
     raise SystemExit(77)
 
 
@@ -339,7 +340,7 @@ def main() -> int:
                         if not result['pass']:
                             offenders += 1
                             sys.stderr.write('FAIL %s [%s]: %s\n'
-                                             % (path, mode, _describe(path, result)))
+                                             % (path, mode, printable(_describe(path, result))))
                     finally:
                         page.close()
         finally:

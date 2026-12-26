@@ -389,13 +389,9 @@ def run() -> int:
             # that is meant to assert REJECTION, so require the usage-error status explicitly.
             ck(e.code == 2, label + " (exits with the usage-error status 2)")
 
-    # --- terminal safety: untrusted path/frame/exception text is stripped of control bytes ---
-    ck(fr.safe_terminal("a\x1b]52;c;SGFja2Vk\x07b") == "a?]52;c;SGFja2Vk?b",
-       "safe_terminal strips the ESC + BEL of an OSC-52 clipboard-write")
-    ck("\n" not in fr.safe_terminal("ok\n/evil"),
-       "safe_terminal strips newline so a crafted path cannot forge a second output line")
-    ck(fr.safe_terminal("/wiki/Normal_Page") == "/wiki/Normal_Page",
-       "safe_terminal leaves ordinary printable text untouched")
+    # --- terminal safety: the filter itself is pinned in check_console_test ---
+    from dist_ai.printable import printable
+    ck(fr.printable is printable, "untrusted path/frame/exception text uses the shared filter")
 
     sys.stdout.write(
         f"check_forced_reflow_test: {stats['pass']} pass, {stats['fail']} fail, 0 skip\n")

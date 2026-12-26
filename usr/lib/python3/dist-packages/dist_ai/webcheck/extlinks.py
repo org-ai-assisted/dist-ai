@@ -33,6 +33,8 @@ from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 from urllib.parse import urlsplit
 
+from dist_ai.printable import printable
+
 # Attributes whose value can be an outbound URL.
 _URL_ATTRS = frozenset({"href", "src", "poster", "data"})
 # Only these schemes are ever probed. urlopen would otherwise honor file:// / ftp:// / a custom
@@ -337,7 +339,7 @@ def main(argv: List[str]) -> int:
                   file=sys.stderr)
             continue
         for url, detail in new_dead:
-            print("%s: DEAD %s -- %s" % (name, url, detail))
+            print("%s: DEAD %s -- %s" % (name, printable(url), printable(detail)))
         if new_dead:
             print("%s: FAIL -- %d newly-unreachable external link(s)" % (name, len(new_dead)))
             overall = 1

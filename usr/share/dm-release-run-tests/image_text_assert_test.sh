@@ -82,6 +82,15 @@ expect_rc() {
 expect_rc "all expected tokens present -> pass"      0 "${assert_bin}" --expect ALPHA --expect BRAVO -- "${img}"
 expect_rc "an absent token -> fail"                  1 "${assert_bin}" --expect ZULU -- "${img}"
 expect_rc "present + absent mix -> fail"             1 "${assert_bin}" --expect ALPHA --expect ZULU -- "${img}"
+## A token or OCR text is shown escaped, never as raw control bytes.
+hostile_err="$("${assert_bin}" --expect $'ZULU\x1b[2J' -- "${img}" 2>&1 >/dev/null || true)"
+if [[ "${hostile_err}" == *'x1b[2j'* || "${hostile_err}" == *'x1b[2J'* ]] && [[ "${hostile_err}" != *$'\x1b'* ]]; then
+   printf '%s\n' "PASS: a missing token is reported without control bytes"
+   pass=$((pass + 1))
+else
+   printf '%s\n' "FAIL: a missing token reached the terminal raw: ${hostile_err@Q}" >&2
+   fail=$((fail + 1))
+fi
 ## Case- and whitespace-insensitive matching.
 expect_rc "case-insensitive match -> pass"           0 "${assert_bin}" --expect alpha --expect bravo -- "${img}"
 

@@ -45,6 +45,7 @@ import urllib.parse
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
+from dist_ai.printable import printable
 from dist_ai.webcheck import mobile
 from dist_ai.webcheck._browser import chromium_launch_args
 
@@ -469,7 +470,7 @@ def _git_commit_baseline(site: str) -> None:
             subprocess.run(["git", "-C", repo, "commit", "-q", "-m", "domsnap: promote " + site],
                            check=True, env=env)  # nosec B603 B607
     except Exception as exc:  # noqa: BLE001 -- versioning is a review convenience, not the gate
-        print("domsnap: baseline committed to files but git versioning skipped: %s" % exc,
+        print("domsnap: baseline committed to files but git versioning skipped: %s" % printable(exc),
               file=sys.stderr)
 
 

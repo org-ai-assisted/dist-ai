@@ -163,8 +163,19 @@ def run() -> int:
 
     # fix: captured page text is sanitized of terminal control chars before printing, so an
     # untrusted same-origin script cannot inject OSC-52/ANSI into the operator's terminal.
-    ck(cce._safe_terminal("a\x1b]52;c;x\x07b\nc") == "a?]52;c;x?b?c",
-       "control chars stripped from captured text before printing")
+    from dist_ai.printable import printable
+    ck(cce.printable is printable, "console prints captured text through the shared filter")
+    for raw, want, label in [
+        ("a\x1b]52;c;x\x07b", r"a\x1b]52;c;x\x07b", "ESC and BEL"),
+        ("ok\r\n/evil", r"ok\r\n/evil", "CR and LF cannot forge a line"),
+        ("a\x9bb", r"a\x9bb", "C1"),
+        ("a\u202eb\u2066c", r"a\u202eb\u2066c", "bidi controls"),
+        ("a\u200bb\u2028c", r"a\u200bb\u2028c", "zero-width and line separator"),
+        ("a\udcffb", r"a\udcffb", "lone surrogate"),
+        ("/wiki/\u00dcber caf\u00e9", "/wiki/\u00dcber caf\u00e9", "accented letters are kept"),
+        (Path("/x\ty"), r"/x\ty", "a non-string value"),
+    ]:
+        ck(printable(raw) == want, "printable: %s: %r" % (label, printable(raw)))
 
     # fix: a missing chromium ENGINE is an env-unmet SKIP(77), not a hard FAIL -- check()
     # guards the launch like the sibling lanes (canary on the guard source).

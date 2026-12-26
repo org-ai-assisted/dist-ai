@@ -54,6 +54,8 @@ from pathlib import Path
 
 from . import svg_safety
 
+from dist_ai.printable import printable
+
 # Address-space / wall-clock bounds on the rsvg child (ported from mw-static media.py). A
 # legitimate 1600px RGBA is ~10MB, so the 2GiB cap is pure headroom against a data:-URI
 # decompression bomb; the timeout bounds a filter bomb.
@@ -368,7 +370,7 @@ def main(argv: "list[str]") -> int:
     try:
         rasterize_svg(src, dest, width=width, height=height, keep_aspect=keep_aspect)
     except (SvgRasterError, OSError) as exc:
-        print("svg-rasterize: %s" % exc, file=sys.stderr)
+        print("svg-rasterize: %s" % printable(exc), file=sys.stderr)
         return 1
     return 0
 

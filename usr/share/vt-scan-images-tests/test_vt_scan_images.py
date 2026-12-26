@@ -217,6 +217,12 @@ def run() -> int:
         ck(st["total"] == 3 and st.get("pending_upload") == 1
            and any(f["verdict"] == "malicious" for f in st["flagged"]),
            f"state records total + to-upload + flagged: {st}")
+        hostile = tree / "a\x1b[2J\nb.png"
+        hostile.write_bytes(png.read_bytes())
+        _, hostile_out = _run_main([str(tree), "--report-only"])
+        hostile.unlink()
+        ck(r"a\x1b[2J\nb.png" in hostile_out and "\x1b" not in hostile_out,
+           "a flagged file name prints on one line without control bytes")
 
     # (e) upload phase: SUBMIT unknowns without waiting, ledger them (cache stays unknown)
     with tempfile.TemporaryDirectory() as d:

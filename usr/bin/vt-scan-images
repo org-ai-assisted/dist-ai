@@ -59,6 +59,14 @@ import subprocess
 import sys
 from pathlib import Path
 
+_LIB = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.realpath(__file__))),
+    "lib", "python3", "dist-packages")
+if os.path.isdir(_LIB) and _LIB not in sys.path:
+    sys.path.insert(0, _LIB)
+
+from dist_ai.printable import printable  # noqa: E402
+
 
 def _env_int(name: str, default: int) -> int:
     """Parse an integer tuning knob from the environment; an UNSET/empty value uses the default.
@@ -400,7 +408,7 @@ def _upload_phase(media: list[tuple[Path, str]], ledger: dict, max_uploads: int)
         if uploaded >= cap:
             break
         path = first[sha]
-        print(f"vt-scan-images: upload phase -- submitting {path} to VT "
+        print(f"vt-scan-images: upload phase -- submitting {printable(path)} to VT "
               f"(public egress, authorized; no wait -- reaped by a later collect)...",
               file=sys.stderr)
         # vtai `upload` is guarded: it demands BOTH --i-understand-public-egress AND the literal
@@ -538,7 +546,7 @@ def main(argv: list[str]) -> int:
     if bad:
         print("\nFLAGGED (malicious/suspicious):")
         for v, path, sha in bad:
-            print(f"  {v.upper():10} {path}  sha256={sha}")
+            print(f"  {v.upper():10} {printable(path)}  sha256={sha}")
     if counts["pending"]:
         _, rate = _quota_limits()
         per_day = rate - max(0, _HEADROOM)

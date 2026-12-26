@@ -37,6 +37,7 @@ import sys
 from typing import Any
 
 # Share the proven discovery + HTTP mount harness (no browser at import time).
+from dist_ai.printable import printable
 from dist_ai.webcheck._browser import chromium_launch_args
 from dist_ai.webcheck.mobile import (
     _MountHandler, _MountingTCPServer, _page_urls, _skip, SUBSITES)
@@ -184,7 +185,7 @@ def main():
                             if resp is not None and resp.status >= 400:
                                 failures += 1
                                 sys.stderr.write('FAIL %s: served %d (not a real page)\n'
-                                                 % (url, resp.status))
+                                                 % (printable(url), resp.status))
                                 continue
                             page.wait_for_timeout(350)
                             rows = page.evaluate(_MEASURE_JS)
@@ -197,7 +198,7 @@ def main():
                                     'the shared %dpx -- footer rows must share the same '
                                     'horizontal gutter (add the missing padding-left/'
                                     'right re-add for this row)\n'
-                                    % (url, width, off['name'], off['axis'],
+                                    % (printable(url), width, printable(off['name']), off['axis'],
                                        off[off['axis']],
                                        off['ref_' + off['axis']]))
                         finally:

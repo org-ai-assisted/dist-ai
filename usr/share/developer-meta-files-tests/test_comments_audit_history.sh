@@ -45,20 +45,10 @@ source /usr/libexec/helper-scripts/has.bsh
 
 assert_prerequisite 'safe-rm not found' has safe-rm
 
-## Prefer the installed binary; fall back to the checkout this test ships in.
-audit_bin=''
-if has comments-audit; then
-   audit_bin='comments-audit'
-else
-   script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
-   candidate="${script_dir}/../../bin/comments-audit"
-   if [ -x "${candidate}" ]; then
-      audit_bin="${candidate}"
-   fi
-fi
-assert_prerequisite \
-   'comments-audit not found, neither installed nor in the shipping checkout' \
-   test -n "${audit_bin}"
+## The sibling in the same tree: the checkout under test, or /usr when installed.
+script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
+audit_bin="${script_dir}/../../bin/comments-audit"
+assert_prerequisite "comments-audit not executable at ${audit_bin}" test -x "${audit_bin}"
 
 work_dir="$(mktemp --directory)"
 cleanup() {
@@ -121,6 +111,17 @@ check spare 'no longer than 255 bytes'
 check spare 'the branch would then see /usr/bin and never fire'
 check spare 'a tier that never ran would be judged as if it had'
 check spare 'writing through the symlink would corrupt whatever it points at'
+
+## A comment in an audited file is untrusted: shown escaped, never raw.
+printf '%s\n' $'## formerly \x1b[2J\xe2\x80\xaehidden' 'x=1' > "${work_dir}/hostile.sh"
+hostile_out="$("${audit_bin}" --files "${work_dir}/hostile.sh")"
+if grep --quiet --fixed-strings 'x1b[2J\u202ehidden' <<< "${hostile_out}" \
+   && ! grep --quiet --fixed-strings $'\x1b' <<< "${hostile_out}"; then
+   printf '%s\n' 'PASS audited comment text is shown without control bytes'
+else
+   printf '%s\n' "FAIL raw comment text reached the terminal: ${hostile_out@Q}" >&2
+   fail=1
+fi
 
 if [ "${fail}" -ne 0 ]; then
    printf '%s\n' 'test_comments_audit_history: FAILED' >&2

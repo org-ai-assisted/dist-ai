@@ -63,12 +63,12 @@ import asyncio
 import functools
 import math
 import os
-import re
 import sys
 import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from dist_ai.printable import printable
 from dist_ai.webcheck.mobile import (
     _MountHandler, _MountingTCPServer, _page_urls, _skip, SUBSITES)
 from dist_ai.webcheck._browser import chromium_launch_args, settle_page
@@ -93,14 +93,6 @@ HARD_TIMEOUT = 55
 # reported -- the retry cannot mask a real tap-target violation (that needs a COMPLETED measurement).
 # Shared with the axe lane via _retry.audit_with_retry (operator decision 2026-11-28).
 AUDIT_ATTEMPTS = 2
-_CTRL_CHARS = re.compile(r'[\x00-\x1f\x7f-\x9f]')
-
-
-def _safe_terminal(s: str) -> str:
-    """Strip C0/C1 control chars from page-derived text before it reaches the operator's terminal
-    (a selector/href is page content even on our own sites) -- mirrors webcheck.axe / console."""
-    return _CTRL_CHARS.sub('?', s)
-
 
 # A candidate / neighbour tap target, as the browser reports it. Pure data: the geometry engine
 # below works on these alone, so it is unit-tested with hand-built dicts and no browser.
@@ -422,7 +414,7 @@ async def check(base: str, paths: List[str], settle_ms: int = SETTLE_MS,
                     # chromium could not be relaunched on an earlier page -> this one cannot be
                     # measured either. Record a hard problem (never a silent clean); check() still
                     # RETURNS the failures collected before the engine died.
-                    print("ERROR     %s (engine unavailable)" % _safe_terminal(label), flush=True)
+                    print("ERROR     %s (engine unavailable)" % printable(label), flush=True)
                     problems.append("audit error: %s" % label)
                     continue
                 # A WEDGE (asyncio.TimeoutError) and a non-timeout audit ERROR (a dead-browser
@@ -443,30 +435,30 @@ async def check(base: str, paths: List[str], settle_ms: int = SETTLE_MS,
                     if browser is None:
                         engine_gone = True
                     if kind == "wedged":
-                        print("TIMEOUT   %s" % _safe_terminal(label), flush=True)
+                        print("TIMEOUT   %s" % printable(label), flush=True)
                     else:
                         print("ERROR     %s%s"
-                              % (_safe_terminal(label), (": " + detail) if detail else ""), flush=True)
+                              % (printable(label), (": " + detail) if detail else ""), flush=True)
                     problems.append("%s: %s" % (kind, label))
                     continue
                 if res.get("redirect"):
-                    print("redir     %s [%s]" % (_safe_terminal(path), vname), flush=True)
+                    print("redir     %s [%s]" % (printable(path), vname), flush=True)
                     continue
                 status = res.get("status", 0)
                 if status < 200 or status >= 400:
-                    print("HTTP %-4d %s [%s]" % (status, _safe_terminal(path), vname), flush=True)
+                    print("HTTP %-4d %s [%s]" % (status, printable(path), vname), flush=True)
                     problems.append("bad status %d: %s [%s]" % (status, path, vname))
                     continue
                 measured += 1
                 fails = evaluate(res.get("records", []))
-                print("%-9s %3d %s [%s]" % ("viol" if fails else "ok", len(fails), _safe_terminal(path), vname),
+                print("%-9s %3d %s [%s]" % ("viol" if fails else "ok", len(fails), printable(path), vname),
                       flush=True)
                 for rec in fails:
                     line = ("%s [%s]: %s %.0fx%.0f px -> %s"
                             % (path, vname, rec["sel"], rec["w"], rec["h"],
-                               _safe_terminal(rec.get("href", ""))))
+                               printable(rec.get("href", ""))))
                     failures.append(line)
-                    print("          -> %s" % _safe_terminal(line), flush=True)
+                    print("          -> %s" % printable(line), flush=True)
         if browser is not None:
             try:
                 await asyncio.wait_for(browser.close(), timeout=5)
@@ -556,14 +548,14 @@ def check_roots(roots: List[str], settle_ms: int = SETTLE_MS, hard_timeout: int 
         except _EngineUnavailable as exc:
             if audited == 0:
                 _skip('chromium engine unavailable: %s' % exc)
-            print("%s: FAIL    chromium engine became unavailable mid-run: %s" % (site, exc),
+            print("%s: FAIL    chromium engine became unavailable mid-run: %s" % (site, printable(exc)),
                   file=sys.stderr)
             return 1
         audited += 1
         for line in failures:
-            print("%s: FAIL    %s" % (site, _safe_terminal(line)), file=sys.stderr)
+            print("%s: FAIL    %s" % (site, printable(line)), file=sys.stderr)
         for problem in problems:
-            print("%s: FAIL    %s" % (site, _safe_terminal(problem)), file=sys.stderr)
+            print("%s: FAIL    %s" % (site, printable(problem)), file=sys.stderr)
         # Vacuous-audit guard (fail CLOSED, mirrors axe._VacuousAudit): a docroot that was served
         # but measured ZERO pages -- every requested page was a redirect stub -- certifies nothing,
         # so a "0 violations" is a hollow pass. This lane has no baseline to backstop it, so refuse

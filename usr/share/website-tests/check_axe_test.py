@@ -327,7 +327,7 @@ def run() -> int:
             # paths + problem strings; a C0/C1 control char in one must not reach the terminal raw
             # (dev1877 CodeRabbit). No baseline -> the fresh key prints as a NEW line; the returned
             # problem prints as a FAIL line. Capture stderr, assert control chars stripped (as
-            # _safe_terminal does for every other line) while the printable payload survives.
+            # printable() does for every other line) while the printable payload survives.
             _evil = "/\x1b]52;c;SGk\x07\x1b[2J"
             ax._serve_and_audit = lambda *_a, **_k: (
                 {(_evil, "color-contrast", "a")}, ["audit error: %s [desktop]" % _evil], 0)
@@ -758,7 +758,7 @@ def run() -> int:
     # codex+coderabbit+claude finding (2026-11-28): the RETRY line (shared helper) and the TIMEOUT /
     # ERROR diagnostics print the (page-derived) label and the exception detail; these lines bypass the
     # baseline, so a control char in a path or exception string could inject a terminal escape (OSC-52
-    # clipboard write, erase-screen). Both sinks must strip C0/C1, like _safe_terminal does for every
+    # clipboard write, erase-screen). Both sinks must strip C0/C1, like printable() does for every
     # other line. _clip handles the detail; the label is sanitized at each print. Drive a page whose
     # path carries ESC/BEL/erase-screen, erroring on EVERY attempt (exercises the RETRY line AND the
     # final ERROR line), and assert the captured stdout carries no raw control char.

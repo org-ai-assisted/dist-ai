@@ -44,6 +44,7 @@ import argparse
 import sys
 from typing import NoReturn
 
+from dist_ai.printable import printable
 from dist_ai.webcheck._browser import chromium_launch_args
 
 # Navigation timeout: a content-heavy wiki page on a remote stage can brush the
@@ -101,7 +102,7 @@ TABTHUMB_JS = r"""
 
 
 def _skip(msg: str) -> NoReturn:
-    sys.stderr.write('website-tabthumb-tests: SKIP (%s)\n' % msg)
+    sys.stderr.write('website-tabthumb-tests: SKIP (%s)\n' % printable(msg))
     raise SystemExit(77)
 
 

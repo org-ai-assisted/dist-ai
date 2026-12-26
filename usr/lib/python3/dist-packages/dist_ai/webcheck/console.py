@@ -44,6 +44,7 @@ import threading
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from dist_ai.printable import printable
 from dist_ai.webcheck._browser import chromium_launch_args
 from dist_ai.webcheck.mobile import (
     _MountHandler, _MountingTCPServer, _page_urls, _skip, SUBSITES)
@@ -103,16 +104,6 @@ document.addEventListener('securitypolicyviolation', function (e) {
 });
 """
 
-
-_CTRL_CHARS = re.compile(r'[\x00-\x1f\x7f-\x9f]')
-
-
-def _safe_terminal(s: str) -> str:
-    """Strip C0/C1 control chars from captured page text before it is printed to the
-    operator's terminal. The reviewed page's console / exception / CSP text is UNTRUSTED
-    (a same-origin script can emit an OSC-52 clipboard-write or ANSI that forges or hides
-    gate output), so no raw control byte reaches the terminal."""
-    return _CTRL_CHARS.sub('?', s)
 
 
 def format_csp(v: dict) -> str:
@@ -255,7 +246,7 @@ async def check(base: str, paths: list[str], settle_ms: int, hard_timeout: int =
                     browser = await p.chromium.launch(args=chromium_launch_args())
                     outcome = {"wedged": True}
                     if attempt < attempts:
-                        print(f"RETRY     {path} (attempt {attempt} wedged)", flush=True)
+                        print(f"RETRY     {printable(path)} (attempt {attempt} wedged)", flush=True)
                         continue
                     break
                 if "external" in res:
@@ -265,14 +256,14 @@ async def check(base: str, paths: list[str], settle_ms: int, hard_timeout: int =
                 if status < 200 or status >= 400:
                     outcome = {"bad_status": status}
                     if attempt < attempts:
-                        print(f"RETRY     {path} (attempt {attempt}: HTTP {status})", flush=True)
+                        print(f"RETRY     {printable(path)} (attempt {attempt}: HTTP {status})", flush=True)
                         continue
                     break
                 page_hits = classify_hits(res)
                 if page_hits:
                     outcome = {"hits": page_hits}
                     if attempt < attempts:
-                        print(f"RETRY     {path} (attempt {attempt}: {len(page_hits)} hit(s), "
+                        print(f"RETRY     {printable(path)} (attempt {attempt}: {len(page_hits)} hit(s), "
                               f"re-probing for a transient blip)", flush=True)
                         continue
                     break
@@ -282,7 +273,7 @@ async def check(base: str, paths: list[str], settle_ms: int, hard_timeout: int =
                     # resolves, count it (never silently pass).
                     outcome = {"inconclusive": True}
                     if attempt < attempts:
-                        print(f"RETRY     {path} (attempt {attempt}: CSP harvest failed)",
+                        print(f"RETRY     {printable(path)} (attempt {attempt}: CSP harvest failed)",
                               flush=True)
                         continue
                     break
@@ -290,26 +281,26 @@ async def check(base: str, paths: list[str], settle_ms: int, hard_timeout: int =
                 break
 
             if "external" in outcome:
-                print(f"REDIR-EXT {path} -> {outcome['external']}", flush=True)
+                print(f"REDIR-EXT {printable(path)} -> {printable(outcome['external'])}", flush=True)
                 external.append(path)
                 continue
             if outcome.get("wedged"):
-                print(f"TIMEOUT   {path}", flush=True)
+                print(f"TIMEOUT   {printable(path)}", flush=True)
                 wedged.append(path)
                 continue
             if outcome.get("inconclusive"):
-                print(f"NO-EVAL   {path} (CSP harvest failed every attempt -- not clean)",
+                print(f"NO-EVAL   {printable(path)} (CSP harvest failed every attempt -- not clean)",
                       flush=True)
                 inconclusive.append(path)
                 continue
             if "bad_status" in outcome:
-                print(f"HTTP {outcome['bad_status']:<4} {path}", flush=True)
+                print(f"HTTP {outcome['bad_status']:<4} {printable(path)}", flush=True)
                 bad_status.append((path, outcome["bad_status"]))
                 continue
             page_hits = outcome.get("hits", [])
-            print(f"{'HIT' if page_hits else 'ok':9} {len(page_hits):>3} {path}", flush=True)
+            print(f"{'HIT' if page_hits else 'ok':9} {len(page_hits):>3} {printable(path)}", flush=True)
             for kind, detail in page_hits:
-                print(f"          -> {kind}: {_safe_terminal(detail[:200])}", flush=True)
+                print(f"          -> {printable(kind)}: {printable(detail[:200])}", flush=True)
                 hits.append((path, kind, detail))
         try:
             await asyncio.wait_for(browser.close(), timeout=5)

@@ -52,12 +52,11 @@ import sys
 from pathlib import Path
 from typing import List, Optional, Set, Tuple
 
+from dist_ai.printable import printable
 from dist_ai.webcheck.mobile import _skip
 
 # (tree-relative page path, ASCII-normalized conformance message).
 Key = Tuple[str, str]
-
-_CTRL_CHARS = re.compile(r'[\x00-\x1f\x7f-\x9f]')
 
 # vnu renders element/attribute names and quotes typographically; fold the common ones to ASCII
 # so a committed baseline is ASCII (repo policy) and stable, then drop any remaining non-ASCII.
@@ -66,12 +65,6 @@ _UNICODE_FOLD = {
     0x2013: '-', 0x2014: '-', 0x2026: '...', 0x00a0: ' ',
 }
 _NON_ASCII = re.compile(r'[^\x20-\x7e]')
-
-
-def _safe_terminal(s: str) -> str:
-    """Strip C0/C1 control chars from captured text before printing it to the operator's
-    terminal -- the message is page/validator-derived; mirrors webcheck.axe / webcheck.console."""
-    return _CTRL_CHARS.sub('?', s)
 
 
 def normalize_message(message: str) -> str:
@@ -224,7 +217,7 @@ def run_vnu(vnu_cmd: List[str], root: str,
     proc = subprocess.run(argv, capture_output=True, text=True, check=False)
     if proc.returncode != 0:
         raise RuntimeError('vnu exited %d (env fault, not a conformance result): %s'
-                           % (proc.returncode, _safe_terminal((proc.stderr or '')[:500])))
+                           % (proc.returncode, printable((proc.stderr or '')[:500])))
     try:
         report = json.loads(proc.stderr)
     except (json.JSONDecodeError, TypeError) as exc:
@@ -296,13 +289,13 @@ def check_roots(roots: List[str], baseline_dir: str) -> int:
             print("%s: MISSING no baseline %s -- seed with "
                   "'webcheck-vnu-sandbox --write-baseline'" % (site, bpath), file=sys.stderr)
         for path, message in new:
-            print('%s: NEW     %s %s' % (site, path, _safe_terminal(message[:200])),
+            print('%s: NEW     %s %s' % (site, printable(path), printable(message[:200])),
                   file=sys.stderr)
         for path, message in resolved:
             print('%s: fixed   %s %s (baselined, no longer firing)'
-                  % (site, path, _safe_terminal(message[:200])))
+                  % (site, printable(path), printable(message[:200])))
         for problem in problems:
-            print('%s: FAIL    %s' % (site, _safe_terminal(problem)), file=sys.stderr)
+            print('%s: FAIL    %s' % (site, printable(problem)), file=sys.stderr)
         print('%s: %d accepted, %d fresh, %d NEW, %d resolved, %d info [advisory], %d problem(s)'
               % (site, len(baseline), len(fresh), len(new), len(resolved), info, len(problems)))
         if rc or problems:
@@ -331,7 +324,7 @@ def write_roots(roots: List[str], baseline_dir: str) -> int:
         fresh, _info, problems = run_vnu(vnu_cmd, root, _load_ignore(baseline_dir, root))
         if problems:
             print('vnu: refusing to seed %s -- %d page(s) unauditable: %s'
-                  % (site, len(problems), '; '.join(_safe_terminal(p) for p in problems)),
+                  % (site, len(problems), '; '.join(printable(p) for p in problems)),
                   file=sys.stderr)
             return 2
         bpath = _baseline_path(Path(baseline_dir), root)

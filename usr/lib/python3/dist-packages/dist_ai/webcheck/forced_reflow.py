@@ -44,7 +44,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import functools
-import re
 import subprocess
 import sys
 import threading
@@ -52,6 +51,7 @@ import time
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
+from dist_ai.printable import printable
 from dist_ai.webcheck._browser import chromium_launch_args
 from dist_ai.webcheck.mobile import (
     _MountHandler, _MountingTCPServer, _page_urls, _skip, SUBSITES)
@@ -61,16 +61,6 @@ from dist_ai.webcheck.mobile import (
 # mobile WOULD trigger -- is not silently missed under a desktop UA.
 _MOBILE_UA = ("Mozilla/5.0 (Linux; Android 11; moto g power (2022)) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/114.0.0.0 Mobile Safari/537.36")
-
-_CTRL_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f]")
-
-
-def safe_terminal(s) -> str:
-    """Strip C0/C1 control bytes from any UNTRUSTED string -- a checked page's path, a trace frame's
-    function name, an exception message -- before printing it, so a crafted site (or a title crafted
-    into a trace frame) cannot emit OSC-52 / ANSI to rewrite the operator's clipboard or forge gate
-    output. Mirrors the console lane's identical terminal-safety guard."""
-    return _CTRL_CHARS.sub("?", str(s))
 
 # Mirror the console / mobile / check-cls viewports so every browser gate measures the same two
 # renders. The CPU throttle matches Lighthouse: mobile emulates a slow phone (4x), desktop a fast
@@ -380,7 +370,7 @@ async def check(base, paths, settle_ms=3000, budget=0, hard_timeout=70):
             print("check-forced-reflow: ERROR -- chromium launch failed (engine present): %s; this "
                   "is an INFRA failure, not a forced-reflow finding (e.g. the renderer cannot start "
                   "in a RAM-capped sandbox -- re-run on a host with more memory)."
-                  % safe_terminal(exc), flush=True)
+                  % printable(exc), flush=True)
             return 2
         relaunch_failed = False
         try:
@@ -396,7 +386,7 @@ async def check(base, paths, settle_ms=3000, budget=0, hard_timeout=70):
                     except Exception as e:  # noqa: BLE001 -- a wedge must fail, not pass
                         wedge = True
                         print("WEDGE     %s [%s]: %s: %s"
-                              % (safe_terminal(path), label, type(e).__name__, safe_terminal(e)),
+                              % (printable(path), label, type(e).__name__, printable(e)),
                               flush=True)
                         try:
                             await asyncio.wait_for(browser.close(), timeout=5)
@@ -416,8 +406,8 @@ async def check(base, paths, settle_ms=3000, budget=0, hard_timeout=70):
                             # 'force synchronous layout' FINDING code, misreading infra as a page defect.
                             print("WEDGE     %s [%s]: wedge-recovery relaunch failed: %s: %s -- "
                                   "aborting run (infra)"
-                                  % (safe_terminal(path), label, type(relaunch_exc).__name__,
-                                     safe_terminal(relaunch_exc)), flush=True)
+                                  % (printable(path), label, type(relaunch_exc).__name__,
+                                     printable(relaunch_exc)), flush=True)
                             browser = None
                             relaunch_failed = True
                             break
@@ -431,13 +421,13 @@ async def check(base, paths, settle_ms=3000, budget=0, hard_timeout=70):
                             results.append((label, res["forced"], res["ms"]))
                         continue
                     if "bad_status" in res:
-                        print("HTTP %-4s %s [%s]" % (res["bad_status"], safe_terminal(path), label),
+                        print("HTTP %-4s %s [%s]" % (res["bad_status"], printable(path), label),
                               flush=True)
                         wedge = True
                         continue
                     if "trace_bad" in res:
                         print("TRACE?    %s [%s]: %s -- failing closed"
-                              % (safe_terminal(path), label, res["trace_bad"]), flush=True)
+                              % (printable(path), label, res["trace_bad"]), flush=True)
                         wedge = True
                         continue
                     results.append((label, res["forced"], res["ms"]))
@@ -445,7 +435,7 @@ async def check(base, paths, settle_ms=3000, budget=0, hard_timeout=70):
                 # gated -- its reflow is not ours. A wedge on either viewport still fails, so a real
                 # error is never masked by an external redirect on the sibling viewport.
                 if ext and not results and not wedge:
-                    print("REDIR-EXT %s" % safe_terminal(path), flush=True)
+                    print("REDIR-EXT %s" % printable(path), flush=True)
                     external.append(path)
                     continue
                 offenders = any(len(forced) > budget for _vp, forced, _ms in results)
@@ -453,13 +443,13 @@ async def check(base, paths, settle_ms=3000, budget=0, hard_timeout=70):
                 # bare 'ok': a budget-exceeding forced layout -> FORCED, else a wedge (HTTP error /
                 # lossy trace / hang on a viewport) -> WEDGE, else ok.
                 mark = "FORCED" if offenders else ("WEDGE" if wedge else "ok")
-                print("%-6s %s" % (mark, safe_terminal(path)), flush=True)
+                print("%-6s %s" % (mark, printable(path)), flush=True)
                 for vp, forced, _ms in results:
                     if forced:
                         print("          [%s] %d forced layout(s), %.1f ms"
                               % (vp, len(forced), sum(d for _f, d in forced)), flush=True)
                         for frame, dur in forced:
-                            print("            -> %6.1f ms  %s" % (dur, safe_terminal(frame)),
+                            print("            -> %6.1f ms  %s" % (dur, printable(frame)),
                                   flush=True)
                 # One failing page counts ONCE. A real forced layout (over budget) is a FINDING; a
                 # wedge with no measured offender (crash / HTTP error / lossy trace) is an INFRA

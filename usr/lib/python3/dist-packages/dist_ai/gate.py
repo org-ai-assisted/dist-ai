@@ -24,6 +24,7 @@ from dist_ai import bash_ast
 from dist_ai import engine
 from dist_ai import gitdiff
 from dist_ai import model
+from dist_ai.printable import printable
 
 _AUTOBUMP_SUBJECT = "bumped changelog version"
 _MANUAL_OK = re.compile(
@@ -263,14 +264,9 @@ def check_untracked(base_cwd):
         name = os.fsdecode(raw)
         if not _is_shell_file(os.path.join(base_cwd, name), name):
             continue
-        ## backslashreplace so a lone-surrogate byte prints safely to stderr;
-        ## then escape any CONTROL char (ESC, CR/LF, ...) so a crafted untracked
-        ## filename cannot inject terminal control sequences or forge log lines
-        ## when this note is printed (CWE-150).
-        display = os.fsencode(name).decode("utf-8", "backslashreplace")
-        display = "".join(
-            ch if ch.isprintable() else ch.encode("unicode_escape").decode("ascii")
-            for ch in display)
+        ## backslashreplace renders a non-UTF-8 name byte as '\xNN'; printable()
+        ## stops a crafted name injecting terminal control or forging lines.
+        display = printable(os.fsencode(name).decode("utf-8", "backslashreplace"))
         yield model.note(
             "untracked",
             "untracked shell file NOT checked -- 'git add' it to gate it: "

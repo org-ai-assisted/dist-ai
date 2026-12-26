@@ -61,6 +61,7 @@ import threading
 import urllib.parse
 from typing import Any, NoReturn
 
+from dist_ai.printable import printable
 from dist_ai.webcheck._browser import chromium_launch_args
 
 # Navigation timeout. The result-gallery pages carry many images; waiting for the
@@ -548,7 +549,7 @@ _ANCHOR_OCCLUSION_JS = r"""
 """
 
 def _skip(msg: str) -> NoReturn:
-    sys.stderr.write('website-mobile-tests: SKIP (%s)\n' % msg)
+    sys.stderr.write('website-mobile-tests: SKIP (%s)\n' % printable(msg))
     raise SystemExit(77)
 
 
@@ -828,7 +829,7 @@ def main():
                 if not engines and name == browsers[-1]:
                     _skip('no browser engine available (%s): %s' % (' '.join(browsers), exc))
                 sys.stderr.write('FAIL: requested browser engine %r unavailable: %s\n'
-                                 % (name, exc))
+                                 % (name, printable(exc)))
                 failures += 1
         # Primary = the first engine that ACTUALLY launched (not browsers[0]). If the
         # requested primary (chromium) failed but another engine runs, the color /
@@ -849,6 +850,7 @@ def main():
                     is_primary = engine_name == primary
                     tag = '' if is_primary else ' [%s]' % engine_name
                     for url in sorted(set(entry['urls'])):
+                        shown_url = printable(url)
                         if is_primary:
                             checked += 1
                         base = 'http://127.0.0.1:%d%s' % (port, url)
@@ -859,7 +861,7 @@ def main():
                                 if resp is not None and resp.status >= 400:
                                     failures += 1
                                     sys.stderr.write('FAIL %s%s: served %d (not a real page)\n'
-                                                     % (url, tag, resp.status))
+                                                     % (shown_url, tag, resp.status))
                                     break
                                 page.wait_for_timeout(400)
                                 sw = page.evaluate('document.documentElement.scrollWidth')
@@ -870,7 +872,7 @@ def main():
                                     sys.stderr.write(
                                         'FAIL %s%s: horizontal overflow at %dpx '
                                         '(scrollWidth=%d); widest: %s\n'
-                                        % (url, tag, width, sw, off))
+                                        % (shown_url, tag, width, sw, printable(off)))
                                 # Open-state overflow: a reveal panel is display:none
                                 # when closed, so the body check above cannot see it.
                                 # Only pages that opt in (data-webcheck-open) pay the cost.
@@ -881,7 +883,7 @@ def main():
                                         sys.stderr.write(
                                             'FAIL %s%s: open-state overflow at %dpx '
                                             'after opening %s (%s); scrollWidth=%d\n'
-                                            % (url, tag, width, osel, omode, osw))
+                                            % (shown_url, tag, width, printable(osel), printable(omode), osw))
                                 if width != VIEWPORT:
                                     continue
                                 # VIEWPORT-width audits. Geometry (element-overflow
@@ -894,13 +896,13 @@ def main():
                                     sys.stderr.write(
                                         'FAIL %s%s: element overflow: %s overflows %dpx: %r '
                                         '(sw=%d cw=%d)\n'
-                                        % (url, tag, hit['sel'], hit['over'], hit['text'],
+                                        % (shown_url, tag, printable(hit['sel']), hit['over'], hit['text'],
                                            hit['sw'], hit['cw']))
                                 for img in page.evaluate(_BROKEN_IMG_JS):
                                     failures += 1
                                     alt = ' alt=%r' % img['alt'] if img['alt'] else ''
                                     sys.stderr.write('FAIL %s%s: broken image: %s%s\n'
-                                                     % (url, tag, img['src'], alt))
+                                                     % (shown_url, tag, printable(img['src']), alt))
                                 if not is_primary:
                                     continue
                                 hh = page.evaluate(_HEADER_JS)
@@ -909,18 +911,18 @@ def main():
                                     sys.stderr.write(
                                         'FAIL %s: sticky header %dpx tall at %dpx '
                                         '(budget %dpx); collapse it\n'
-                                        % (url, round(hh), VIEWPORT, HEADER_MAX_PX))
+                                        % (shown_url, round(hh), VIEWPORT, HEADER_MAX_PX))
                                 for item in page.evaluate(_CONTRAST_JS, _CANVAS_LIGHT):
                                     failures += 1
                                     sys.stderr.write(
                                         'FAIL %s: text contrast %s:1 (need %s:1) '
                                         '<%s class=%r> %r (light)\n'
-                                        % (url, item['cr'], item['need'],
-                                           item['tag'].lower(), item['cls'], item['text']))
+                                        % (shown_url, item['cr'], item['need'],
+                                           printable(item['tag'].lower()), item['cls'], item['text']))
                                 for msg in page.evaluate(_ANCHOR_OCCLUSION_JS):
                                     failures += 1
                                     sys.stderr.write('FAIL %s: anchor occluded: %s\n'
-                                                     % (url, msg))
+                                                     % (shown_url, printable(msg)))
                             finally:
                                 page.close()
                         # Dark-scheme contrast: the prefers-color-scheme palette
@@ -937,8 +939,8 @@ def main():
                                         sys.stderr.write(
                                             'FAIL %s: text contrast %s:1 (need %s:1) '
                                             '<%s class=%r> %r (dark)\n'
-                                            % (url, item['cr'], item['need'],
-                                               item['tag'].lower(), item['cls'], item['text']))
+                                            % (shown_url, item['cr'], item['need'],
+                                               printable(item['tag'].lower()), item['cls'], item['text']))
                             finally:
                                 dpage.close()
                             # No-JS: the page must render core content + nav +
@@ -969,17 +971,17 @@ def main():
                                     if not nj['h1']:
                                         failures += 1
                                         sys.stderr.write('FAIL %s: no visible <h1> with JS '
-                                                         'disabled (content gated behind JS?)\n' % url)
+                                                         'disabled (content gated behind JS?)\n' % shown_url)
                                     if nj['textlen'] < _NOJS_MIN_TEXT:
                                         failures += 1
                                         sys.stderr.write('FAIL %s: only %d visible text chars with '
                                                          'JS disabled (need >=%d; JS-injected shell?)\n'
-                                                         % (url, nj['textlen'], _NOJS_MIN_TEXT))
+                                                         % (shown_url, nj['textlen'], _NOJS_MIN_TEXT))
                                     if nj['overflow']:
                                         failures += 1
                                         sys.stderr.write('FAIL %s: horizontal overflow with JS '
                                                          'disabled (scrollWidth=%d)\n'
-                                                         % (url, nj['overflow']))
+                                                         % (shown_url, nj['overflow']))
                             finally:
                                 npage.close()
                     # Header-overlap sweep (per engine): the header is uniform
@@ -995,7 +997,7 @@ def main():
                             for msg in page.evaluate(_HEADER_OVERLAP_JS, _ICON_TEXT_MIN_GAP):
                                 failures += 1
                                 sys.stderr.write('FAIL /%s header at %dpx: %s\n'
-                                                 % (tag, width, msg))
+                                                 % (tag, width, printable(msg)))
                         finally:
                             page.close()
             finally:

@@ -47,6 +47,7 @@ _LIB = os.path.join(
 if os.path.isdir(_LIB) and _LIB not in sys.path:
     sys.path.insert(0, _LIB)
 
+from dist_ai.printable import printable  # noqa: E402
 from dm_test_results.ocr import missing_tokens_multi, normalize, ocr_text, ocr_texts  # noqa: E402
 
 
@@ -84,7 +85,7 @@ def main(argv):
         except (OSError, UnicodeError) as exc:
             ## A non-UTF-8 golden raises UnicodeDecodeError (a ValueError, not OSError): that is a
             ## BROKEN golden, so exit 2 per the contract -- not an uncaught traceback + exit 1.
-            sys.stderr.write("image-text-assert: cannot read spec %s -- %s\n" % (args.spec, exc))
+            sys.stderr.write("image-text-assert: cannot read spec %s -- %s\n" % (args.spec, printable(exc)))
             return 2
     ## Fail closed: an empty expectation (no tokens, or only empty/whitespace ones) would
     ## assert nothing and pass every frame.
@@ -106,15 +107,15 @@ def main(argv):
         ## An OCR read failure is NOT a pass -- fail honestly so a broken frame/tool is seen. It is
         ## exit 3 (distinct from a config error) so a caller can treat a transient tesseract/image
         ## failure as non-fatal while a broken golden (exit 2) still fails loud.
-        sys.stderr.write("image-text-assert: OCR failed for %s -- %s\n" % (args.image, exc))
+        sys.stderr.write("image-text-assert: OCR failed for %s -- %s\n" % (args.image, printable(exc)))
         return 3
 
     missing = missing_tokens_multi(texts, expected)
     if missing:
         sys.stderr.write("image-text-assert: %s MISSING expected token(s): %s\n"
-                         % (args.image, "; ".join(missing)))
+                         % (args.image, printable("; ".join(missing))))
         excerpt = " ".join(normalize(" ".join(texts)).split()[:40])
-        sys.stderr.write("image-text-assert: OCR saw: %s\n" % (excerpt or "(no text)"))
+        sys.stderr.write("image-text-assert: OCR saw: %s\n" % (printable(excerpt) or "(no text)"))
         return 1
     sys.stdout.write("image-text-assert: %s OK (all %d expected token(s) present)\n"
                      % (args.image, len([t for t in expected if normalize(t)])))

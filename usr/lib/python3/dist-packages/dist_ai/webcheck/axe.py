@@ -46,12 +46,12 @@ import argparse
 import asyncio
 import functools
 import os
-import re
 import sys
 import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+from dist_ai.printable import printable
 from dist_ai.webcheck.mobile import (
     _MountHandler, _MountingTCPServer, _page_urls, _skip, SUBSITES)
 from dist_ai.webcheck._browser import chromium_launch_args, settle_page
@@ -71,15 +71,6 @@ class _VacuousAudit(Exception):
     """Every requested page was axe-ignored, so the audit set is empty. Auditing zero pages would
     PASS vacuously against an existing baseline (no fresh violations, none resolved) -- a fabricated
     green. The CALLER refuses: FAIL the site on a check, refuse to seed on a write."""
-
-_CTRL_CHARS = re.compile(r'[\x00-\x1f\x7f-\x9f]')
-
-
-def _safe_terminal(s: str) -> str:
-    """Strip C0/C1 control chars from captured page text before printing it to the operator's
-    terminal. A violation's target/selector is page-derived; even for our own sites, no raw
-    control byte (OSC-52, ANSI) reaches the terminal -- mirrors webcheck.console."""
-    return _CTRL_CHARS.sub('?', s)
 
 
 def normalize_target(target) -> str:
@@ -431,7 +422,7 @@ async def check(base: str, paths: List[str], axe_source: str, settle_ms: int = 1
                     # chromium could not be relaunched on an earlier page -> this one cannot be
                     # audited either. Record a hard problem (never a silent clean) and move on;
                     # check() still RETURNS the keys collected before the engine died.
-                    print("ERROR     %s (engine unavailable)" % _safe_terminal(label), flush=True)
+                    print("ERROR     %s (engine unavailable)" % printable(label), flush=True)
                     problems.append("audit error: %s" % label)
                     continue
                 # The single hard wall-clock budget times page creation AND the audit together (via
@@ -453,27 +444,27 @@ async def check(base: str, paths: List[str], axe_source: str, settle_ms: int = 1
                     if browser is None:
                         engine_gone = True
                     if kind == "wedged":
-                        print("TIMEOUT   %s" % _safe_terminal(label), flush=True)
+                        print("TIMEOUT   %s" % printable(label), flush=True)
                     else:
                         print("ERROR     %s%s"
-                              % (_safe_terminal(label), (": " + detail) if detail else ""), flush=True)
+                              % (printable(label), (": " + detail) if detail else ""), flush=True)
                     problems.append("%s: %s" % (kind, label))
                     continue
                 if res.get("redirect"):
                     # A redirect stub (meta-refresh off-mount); not an auditable content page. Its
                     # target is a real page audited on its own. Skip -- never a violation or problem.
-                    print("redir     %s [%s]" % (path, vp_name), flush=True)
+                    print("redir     %s [%s]" % (printable(path), vp_name), flush=True)
                     continue
                 status = res.get("status", 0)
                 if status < 200 or status >= 400:
-                    print("HTTP %-4d %s [%s]" % (status, path, vp_name), flush=True)
+                    print("HTTP %-4d %s [%s]" % (status, printable(path), vp_name), flush=True)
                     problems.append("bad status %d: %s [%s]" % (status, path, vp_name))
                     continue
                 page_keys = result_keys(path, res.get("violations", []))
                 print("%-9s %3d %s [%s]"
-                      % ("viol" if page_keys else "ok", len(page_keys), path, vp_name), flush=True)
+                      % ("viol" if page_keys else "ok", len(page_keys), printable(path), vp_name), flush=True)
                 for _path, rule, target in page_keys:
-                    print("          -> %s @ %s" % (rule, _safe_terminal(target[:200])), flush=True)
+                    print("          -> %s @ %s" % (rule, printable(target[:200])), flush=True)
                 keys.update(page_keys)
         if browser is not None:
             try:
@@ -660,12 +651,12 @@ def check_roots(roots: List[str], baseline_dir: str, settle_ms: int = 1000,
                 _skip('chromium engine unavailable: %s' % exc)  # nothing ran -> env-unmet SKIP(77)
             # A docroot already audited, OR a definitive FAIL already stands: a launch failure now is
             # a mid-run fault, not a silent SKIP. Fail hard and stop -- the rest cannot run either.
-            print("%s: FAIL    chromium engine became unavailable mid-run: %s" % (site, exc),
+            print("%s: FAIL    chromium engine became unavailable mid-run: %s" % (site, printable(exc)),
                   file=sys.stderr)
             overall = 1
             break
         except _VacuousAudit as exc:
-            print("%s: FAIL    %s" % (site, exc), file=sys.stderr)
+            print("%s: FAIL    %s" % (site, printable(exc)), file=sys.stderr)
             overall = 1
             definite_fail = True
             continue
@@ -679,12 +670,12 @@ def check_roots(roots: List[str], baseline_dir: str, settle_ms: int = 1000,
                   "'webcheck-axe-sandbox --write-baseline'" % (site, bpath), file=sys.stderr)
         for path, rule, target in new:
             print("%s: NEW     %s %s @ %s"
-                  % (site, _safe_terminal(path), rule, _safe_terminal(target[:200])), file=sys.stderr)
+                  % (site, printable(path), rule, printable(target[:200])), file=sys.stderr)
         for path, rule, target in resolved:
             print("%s: fixed   %s %s @ %s (baselined, no longer firing)"
-                  % (site, _safe_terminal(path), rule, _safe_terminal(target[:200])))
+                  % (site, printable(path), rule, printable(target[:200])))
         for problem in problems:
-            print("%s: FAIL    %s" % (site, _safe_terminal(problem)), file=sys.stderr)
+            print("%s: FAIL    %s" % (site, printable(problem)), file=sys.stderr)
         print("%s: %d accepted, %d fresh, %d NEW, %d resolved, %d problem(s)"
               " (excluded %d enumerated demo/test fixture(s) from this run)"
               % (site, len(baseline), len(fresh), len(new), len(resolved), len(problems),
@@ -724,15 +715,15 @@ def write_roots(roots: List[str], baseline_dir: str, settle_ms: int = 1000,
             if audited == 0:
                 _skip('chromium engine unavailable: %s' % exc)  # nothing seeded -> env-unmet SKIP(77)
             print("axe: refusing to seed -- chromium became unavailable mid-run after %d site(s): %s"
-                  % (audited, exc), file=sys.stderr)
+                  % (audited, printable(exc)), file=sys.stderr)
             return 2
         except _VacuousAudit as exc:
-            print("axe: refusing to seed %s -- %s" % (site, exc), file=sys.stderr)
+            print("axe: refusing to seed %s -- %s" % (site, printable(exc)), file=sys.stderr)
             return 2
         audited += 1
         if problems:
             print("axe: refusing to seed %s -- %d page(s) unauditable: %s"
-                  % (site, len(problems), "; ".join(problems)), file=sys.stderr)
+                  % (site, len(problems), "; ".join(printable(p) for p in problems)), file=sys.stderr)
             return 2
         bpath = _baseline_path(Path(baseline_dir), docroot)
         Path(baseline_dir).mkdir(parents=True, exist_ok=True)
