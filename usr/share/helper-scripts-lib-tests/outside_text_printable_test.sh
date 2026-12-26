@@ -105,6 +105,27 @@ check_printable 'log_run_silent_if_success: exit code kept' "${output}" 'rc=3'
 { seq 100000 | stcat 2>"${work_dir}/stcat.err" | head --lines=1 >/dev/null; } || true
 check_printable 'stcat: closed pipe is no error' "errors:$(<"${work_dir}/stcat.err"):end" 'errors::end'
 
+## Bash starts background commands of a script with SIGINT ignored. Like 'cat',
+## the tool must keep that, or its output ends early.
+mkfifo -- "${work_dir}/stcat.fifo"
+stcat < "${work_dir}/stcat.fifo" > "${work_dir}/stcat.out" &
+stcat_pid="$!"
+exec {fifo_fd}> "${work_dir}/stcat.fifo"
+printf '%s\n' 'first' >&"${fifo_fd}"
+for (( attempt = 0; attempt < 300; attempt++ )); do
+  if [ -s "${work_dir}/stcat.out" ]; then
+    break
+  fi
+  sleep 0.1
+done
+kill -s INT -- "${stcat_pid}"
+sleep 0.5
+## In a subshell, because SIGPIPE ends the writer if the tool is gone.
+( printf '%s\n' 'second' >&"${fifo_fd}" ) 2>/dev/null || true
+exec {fifo_fd}>&-
+wait "${stcat_pid}" || true
+check_printable 'stcat: ignored SIGINT stays ignored' "$(<"${work_dir}/stcat.out")" $'first\nsecond'
+
 ## pre.bsh dumps the captured log of a failing maintainer script.
 cat > "${work_dir}/maintainer.sh" <<'CASE'
 #!/bin/bash
