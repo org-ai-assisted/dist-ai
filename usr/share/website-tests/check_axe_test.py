@@ -529,6 +529,12 @@ def run() -> int:
     _asyncio.run(ax._axe_page(_OrderBrowser(), _local, "axe=1", 0))
     ck("idle" in _order and _order.index("sleep") < _order.index("idle") < _order.index("axe"),
        "the page's idle work is awaited after the settle and before axe runs: %r" % _order)
+    # a still page may never run a lone idle callback, so a frame must be awaited before the first one.
+    from dist_ai.webcheck import _browser as _br
+    _awaits = [line.strip() for line in _br._AWAIT_IDLE_JS.splitlines()
+               if line.strip().startswith("await ")]
+    ck(_awaits == ["await frame();", "await idle();"] * 2,
+       "a frame is awaited before each idle callback, so a still page cannot wedge: %r" % _awaits)
 
     _okpage = _asyncio.run(ax._axe_page(_FakeBrowser(None), _local, "axe=1", 0))
     ck("redirect" not in _okpage and _okpage.get("status") == 200,

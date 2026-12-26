@@ -41,10 +41,14 @@ def chromium_launch_args(extra=()):
 # Resolves once the idle callbacks the page queued before it have run (FIFO order), plus the frame
 # and the idle callbacks THOSE queued. No `timeout` option on purpose -- an expired timeout runs its
 # callback OUT of that order. SCOPE: a callback that keeps re-queueing itself is not followed further.
+# The frame comes FIRST: on a still page that produces no frames, headless chromium may never run a
+# lone idle callback, and the audit then wedges until its wall-clock budget.
 _AWAIT_IDLE_JS = """async () => {
   const idle = () => new Promise((resolve) => requestIdleCallback(() => resolve()));
+  const frame = () => new Promise((resolve) => requestAnimationFrame(() => resolve()));
+  await frame();
   await idle();
-  await new Promise((resolve) => requestAnimationFrame(() => resolve()));
+  await frame();
   await idle();
 }"""
 
