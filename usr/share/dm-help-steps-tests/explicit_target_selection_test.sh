@@ -224,6 +224,20 @@ accepts_windows() {
 refuses_windows 'windows-only standalone' --flavor whonix-workstation-lxqt --target windows --standalone true
 refuses_windows 'windows-only Whonix CLI' --flavor whonix-workstation-cli --target windows
 refuses_windows 'windows-only Kicksecure' --flavor kicksecure-lxqt --target windows
+refuses_windows 'windows-only gateway without a workstation' --flavor whonix-gateway-lxqt --target windows
+accepts_windows 'windows-only gateway and workstation' --flavor whonix-gateway-lxqt --flavor whonix-workstation-lxqt --target windows
+drive --flavor kicksecure-lxqt --target iso --target windows
+if [ "${RC}" -eq 0 ] && build_has iso kicksecure-lxqt; then
+   pass "iso plus windows -> the ISO is still built"
+else
+   fail "iso plus windows -> no ISO build; rc=${RC} err=<<<$(printf '%s\n' "${ERR}" | tail -3)>>>"
+fi
+drive --flavor kicksecure-lxqt --target qcow2 --only-packages ''
+if [ "${RC}" -eq 0 ] && build_has qcow2 kicksecure-lxqt; then
+   pass "an empty --only-packages -> normal build"
+else
+   fail "an empty --only-packages -> no normal build; rc=${RC} err=<<<$(printf '%s\n' "${ERR}" | tail -3)>>>"
+fi
 accepts_windows 'windows-only unified Whonix LXQt' --flavor whonix-workstation-lxqt --target windows
 accepts_windows 'windows plus virtualbox standalone' --flavor whonix-workstation-lxqt --target windows --target virtualbox --standalone true
 
