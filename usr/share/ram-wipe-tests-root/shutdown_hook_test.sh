@@ -95,7 +95,7 @@ check 'disk mounted deeper below /run untouched' test -s /run/media/user/disk2/f
 if [ "${mode}" = 'run' ]; then
   check 'all other tmpfs files deleted' test "${remaining}" = /run/initramfs/shutdown
   check 'files that could not be deleted are reported' grep --quiet 'RAM wipe incomplete' "${work_dir}/output"
-  check 'root user keyring cleared' grep --quiet --line-regexp --fixed-strings 'clear @u' "${work_dir}/keyctl.log"
+  check 'all keyrings of root cleared' test "$(cat -- "${work_dir}/keyctl.log")" = $'clear @u\nclear @us\nclear @s'
 else
   check 'tmpfs files kept' test "$(printf '%s\n' "${remaining}" | wc --lines)" = 9
   check 'keyring kept' test ! -e "${work_dir}/keyctl.log"
