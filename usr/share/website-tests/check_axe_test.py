@@ -480,6 +480,35 @@ def run() -> int:
         _FakeBrowser("http://127.0.0.1:8000/wiki/Later", delayed=True), _local, "axe=1", 0))
     ck(_delayed.get("redirect") == "http://127.0.0.1:8000/wiki/Later",
        "a meta-refresh firing DURING settle is caught post-settle, not audited: %r" % _delayed)
+    # a redirect firing while the page's idle work is awaited destroys the execution context: still a
+    # redirect skip, while the same error without a redirect stays an error.
+    class _IdleRedirectPage(_FakePage):
+        async def wait_for_timeout(self, _ms):
+            pass                           # the refresh fires in the idle await, not in the sleep
+
+        async def evaluate(self, src):
+            if "requestIdleCallback" in src:
+                if self._offsite is not None:
+                    await self._refresh()
+                raise RuntimeError("Execution context was destroyed")
+            return []
+
+    class _IdleRedirectBrowser:
+        def __init__(self, target):
+            self._target = target
+
+        async def new_page(self, viewport=None):
+            return _IdleRedirectPage(self._target, delayed=True)
+
+    _idle_redir = _asyncio.run(ax._axe_page(
+        _IdleRedirectBrowser("http://127.0.0.1:8000/wiki/Later"), _local, "axe=1", 0))
+    ck(_idle_redir.get("redirect") == "http://127.0.0.1:8000/wiki/Later",
+       "a redirect during the idle await is skipped, not an audit error: %r" % _idle_redir)
+    try:
+        _asyncio.run(ax._axe_page(_IdleRedirectBrowser(None), _local, "axe=1", 0))
+        ck(False, "a settle error without a redirect must propagate")
+    except RuntimeError:
+        ck(True, "a settle error without a redirect propagates")
     # DETERMINISM: the page finishes its DOM in requestIdleCallback, so the audit must await that idle
     # work, not just sleep -- otherwise one build passes or fails by machine load.
     _order = []

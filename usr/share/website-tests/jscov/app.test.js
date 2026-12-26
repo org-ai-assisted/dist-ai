@@ -161,6 +161,23 @@ test("code-select enrichment leaves one tab stop per box and keeps focus", () =>
   assert.equal(w.document.activeElement, cs.querySelector(".viewport"), "focus follows the scroller");
 });
 
+test("code-select enrichment hands over focus before tabindex goes, and keeps the scroll offset", () => {
+  // Losing tabindex blurs the box, which closes the :focus-within share menu around it.
+  let boxStillFocusable = null;
+  const w = load('<span tabindex="0" class="code-select" data-code="x">x</span>', {
+    preEval: (win) => {
+      const box = win.document.querySelector(".code-select");
+      box.focus();
+      box.scrollLeft = 120;
+      win.document.addEventListener("focusin", (e) => {
+        if (e.target.className === "viewport") boxStillFocusable = box.hasAttribute("tabindex");
+      });
+    },
+  });
+  assert.equal(boxStillFocusable, true, "the viewport takes focus while the box still holds it");
+  assert.equal(w.document.querySelector(".viewport").scrollLeft, 120, "scroll offset carried over");
+});
+
 test("code-select without data-code falls back to its textContent", () => {
   const w = load('<span class="code-select">echo hi</span>');
   assert.equal(w.document.querySelector(".viewport > .code").textContent, "echo hi");

@@ -20,6 +20,7 @@ import io
 import os
 import sys
 import types
+from typing import Any
 
 
 def _load():
@@ -295,6 +296,53 @@ def run() -> int:
     asyncio.run(tt._open_and_measure(_OrderBrowser(), "http://127.0.0.1:8000/", 390, 844, 0))
     ck("idle" in _order and _order.index("sleep") < _order.index("idle") < _order.index("measure"),
        "the page's idle work is awaited after the settle and before measuring: %r" % _order)
+
+    # a redirect firing while the idle work is awaited destroys the execution context: still a
+    # redirect skip, while the same error without a redirect stays an error.
+    class _IdleRedirectPage(_OrderPage):
+        def __init__(self, target):
+            self._target = target
+            self._handler: Any = None
+
+        async def route(self, _pattern, handler):
+            self._handler = handler
+
+        async def _navigate(self, url):
+            async def _noop():
+                return None
+            req = types.SimpleNamespace(url=url, frame=self.main_frame,
+                                        is_navigation_request=lambda: True)
+            await self._handler(types.SimpleNamespace(request=req, continue_=_noop, abort=_noop))
+
+        async def goto(self, url, **_k):
+            await self._navigate(url)
+            return types.SimpleNamespace(status=200)
+
+        async def evaluate(self, src):
+            if "requestIdleCallback" in src:
+                if self._target is not None:
+                    await self._navigate(self._target)
+                raise RuntimeError("Execution context was destroyed")
+            return []
+
+    class _IdleRedirectBrowser:
+        def __init__(self, target):
+            self._target = target
+
+        async def new_page(self, viewport=None):
+            return _IdleRedirectPage(self._target)
+
+    _later = "http://127.0.0.1:8000/wiki/Later"
+    _, _idle_redir = asyncio.run(
+        tt._open_and_measure(_IdleRedirectBrowser(_later), "http://127.0.0.1:8000/", 390, 844, 0))
+    ck(_idle_redir.get("redirect") == _later,
+       "a redirect during the idle await is skipped, not an audit error: %r" % _idle_redir)
+    try:
+        asyncio.run(
+            tt._open_and_measure(_IdleRedirectBrowser(None), "http://127.0.0.1:8000/", 390, 844, 0))
+        ck(False, "a settle error without a redirect must propagate")
+    except RuntimeError:
+        ck(True, "a settle error without a redirect propagates")
     # codex+coderabbit+claude finding (2026-11-28): the RETRY line (shared helper) and the TIMEOUT /
     # ERROR diagnostics print the page-derived label + exception detail; a control char in a path /
     # exception must be stripped (like _safe_terminal) so it cannot inject a terminal escape. Erroring

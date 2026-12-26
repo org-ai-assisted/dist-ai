@@ -374,7 +374,13 @@ async def _open_and_measure(browser, url: str, width: int, height: int,
     # loader with a scroll) to measure the real visible state. Mirrors mobile.py forcing
     # content-visibility before an a11y measure.
     await page.evaluate(_FORCE_LAZY_JS)
-    await settle_page(page, settle_ms)
+    try:
+        await settle_page(page, settle_ms)
+    except Exception:
+        # A redirect firing while the idle work is awaited destroys the execution context.
+        if nav["redirect"]:
+            return page, {"redirect": nav["redirect"]}
+        raise
     if nav["redirect"]:
         return page, {"redirect": nav["redirect"]}
     records = await page.evaluate(TAPTARGET_JS)

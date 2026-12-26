@@ -341,7 +341,13 @@ async def _audit_page(page, url: str, axe_src: str, settle_ms: int) -> dict:
     if status < 200 or status >= 400:
         return {"status": status}
     await page.evaluate(_FORCE_RENDER_JS)
-    await settle_page(page, settle_ms)
+    try:
+        await settle_page(page, settle_ms)
+    except Exception:
+        # A redirect firing while the idle work is awaited destroys the execution context.
+        if nav["redirect"]:
+            return {"redirect": nav["redirect"]}
+        raise
     # A delayed meta-refresh (content="N") can fire DURING settle: _hermetic aborts + records it,
     # so re-check here -- else axe would run on the stub and report its a11y as a real page.
     if nav["redirect"]:

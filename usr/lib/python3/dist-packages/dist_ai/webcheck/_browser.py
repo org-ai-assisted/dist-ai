@@ -38,9 +38,15 @@ def chromium_launch_args(extra=()):
     return args
 
 
-# Resolves once every idle callback the page queued before it has run: idle callbacks run in FIFO
-# order. No `timeout` option on purpose -- an expired timeout runs its callback OUT of that order.
-_AWAIT_IDLE_JS = "() => new Promise((resolve) => requestIdleCallback(() => resolve(true)))"
+# Resolves once the idle callbacks the page queued before it have run (FIFO order), plus the frame
+# and the idle callbacks THOSE queued. No `timeout` option on purpose -- an expired timeout runs its
+# callback OUT of that order. SCOPE: a callback that keeps re-queueing itself is not followed further.
+_AWAIT_IDLE_JS = """async () => {
+  const idle = () => new Promise((resolve) => requestIdleCallback(() => resolve()));
+  await idle();
+  await new Promise((resolve) => requestAnimationFrame(() => resolve()));
+  await idle();
+}"""
 
 
 async def settle_page(page, settle_ms):
