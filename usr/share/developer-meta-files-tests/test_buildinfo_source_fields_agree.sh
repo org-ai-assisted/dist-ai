@@ -205,7 +205,7 @@ env dist_build_version='18.2.2.0' binary_build_folder_dist="${workdir}" \
    dist_build_version_reproducible='true' \
    bash -- "${subject}" --force --image "${workdir}/norm.raw" --target qcow2 \
    --output "${workdir}/normalized.bi" >/dev/null 2>&1
-if grep --quiet '^Version-Normalized: true' -- "${workdir}/normalized.bi"; then
+if grep --quiet --line-regexp --fixed-strings -e 'Version-Normalized: true' -- "${workdir}/normalized.bi"; then
    pass 'a normalized build is marked Version-Normalized in the record'
 else
    fail 'a normalized build is NOT marked -- indistinguishable from a release artifact'
@@ -220,7 +220,7 @@ env dist_build_version='18.2.2.0' binary_build_folder_dist="${workdir}" \
    dist_build_version_unnormalized='18.2.2.0-219-gdeadbeefcafe' \
    bash -- "${subject}" --force --image "${workdir}/norm2.raw" --target qcow2 \
    --output "${workdir}/normalized2.bi" >/dev/null 2>&1
-if grep --quiet '^Source-Version-Unnormalized: 18.2.2.0-219-gdeadbeefcafe' -- "${workdir}/normalized2.bi"; then
+if grep --quiet --line-regexp --fixed-strings -e 'Source-Version-Unnormalized: 18.2.2.0-219-gdeadbeefcafe' -- "${workdir}/normalized2.bi"; then
    pass 'the record keeps the UNNORMALIZED version alongside the normalized one'
 else
    fail 'the unnormalized version is lost -- a normalized image cannot be traced back to its release artifact'

@@ -65,6 +65,7 @@ case "${cond}" in
 esac
 
 ## Does the skip (continue) fire for this (standalone, flavor)?
+## The guarded body is a bare 'continue', so the condition alone decides the skip.
 skip_fires() {
   # shellcheck disable=SC2034  # both are consumed by the eval'd condition below
   local dist_build_standalone="$1" flavor_item="$2"

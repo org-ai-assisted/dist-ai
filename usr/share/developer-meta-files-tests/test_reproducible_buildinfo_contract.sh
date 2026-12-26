@@ -103,6 +103,13 @@ else
 fi
 
 ## --- record shape -----------------------------------------------------------
+## Whole-line match: dm-reproducible-verify reads a field only at the start of a
+## line, so a substring hit is not a field it can use.
+##   record_has_field <line> <file>
+record_has_field() {
+   grep --quiet --line-regexp --fixed-strings -- "$1" "$2"
+}
+
 for expected_field in \
    "Format: 1.0" \
    "Buildinfo-Type: derivative-image" \
@@ -111,7 +118,7 @@ for expected_field in \
    "Flavor: kicksecure-cli" \
    "Standalone: true" \
    "Source-Date-Epoch: 1600000000" ; do
-   if grep --quiet --fixed-strings -- "${expected_field}" "${buildinfo_file}"; then
+   if record_has_field "${expected_field}" "${buildinfo_file}"; then
       pass "record carries '${expected_field}'"
    else
       fail "record is missing '${expected_field}'"
@@ -120,7 +127,7 @@ done
 
 ## An unset variable must render as 'unknown' rather than an empty value: an
 ## empty Deb822 value is not a well-formed record for a parser.
-if grep --quiet --fixed-strings -- "Build-Type: unknown" "${buildinfo_file}"; then
+if record_has_field "Build-Type: unknown" "${buildinfo_file}"; then
    pass "an unset build variable renders as 'unknown'"
 else
    fail "an unset build variable did not render as 'unknown'"
@@ -128,11 +135,22 @@ fi
 
 ## CANARY: the field greps must be able to MISS, or every assertion above is
 ## satisfied by a grep that matches anything.
-if grep --quiet --fixed-strings -- "Target: definitely-not-a-target" "${buildinfo_file}"; then
+if record_has_field "Target: definitely-not-a-target" "${buildinfo_file}"; then
    fail "canary broken: the field grep reports a field that is not in the record"
 else
    pass "canary: the field grep can report a field as absent"
 fi
+
+## CANARY: a near-miss line containing the expected text is not the field.
+near_miss_file="${workdir}/near-miss.dm-buildinfo"
+for near_miss in "NotStandalone: true" "Standalone: truejunk"; do
+   printf '%s\n' "Format: 1.0" "${near_miss}" > "${near_miss_file}"
+   if record_has_field "Standalone: true" "${near_miss_file}"; then
+      fail "canary broken: '${near_miss}' is accepted as 'Standalone: true'"
+   else
+      pass "canary: '${near_miss}' is not accepted as 'Standalone: true'"
+   fi
+done
 
 ## --- the refusals -----------------------------------------------------------
 ## Each must exit 2. Only bad input reaches these, so no successful build does.

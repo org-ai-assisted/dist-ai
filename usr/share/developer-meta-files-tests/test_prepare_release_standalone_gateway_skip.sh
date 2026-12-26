@@ -85,6 +85,8 @@ case "${cond}" in
 esac
 
 ## Does the skip (return 0) fire for this (type_long, standalone)?
+## The guarded body is only an INFO line and 'return 0', so the condition alone
+## decides the skip.
 skip_fires() {
   # shellcheck disable=SC2034  # both are consumed by the eval'd condition below
   local dist_build_type_long="$1" dist_build_standalone="$2"
