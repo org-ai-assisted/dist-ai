@@ -209,9 +209,10 @@ fi
 ## --- 10. no jsfuzz file skips with a top-level return ---
 
 ## Node accepts it in CommonJS, but Biome cannot parse such a file and leaves it unlinted.
+## Matches one-line guards only; a return on its own indented line needs a parser to judge.
 return_rc=0
-return_files="$(grep --files-with-matches --extended-regexp '^(if \(.*\{ *)?return;' \
-   -- "${jsfuzz_dir}"/*.fuzz.js)" || return_rc=$?
+return_files="$(grep --recursive --files-with-matches --include='*.fuzz.js' \
+   --extended-regexp '^(if \(.*\) *\{? *)?return;' -- "${jsfuzz_dir}")" || return_rc=$?
 if [ "${return_rc}" -eq 1 ]; then
    pass 'jsfuzz: no file has a top-level return'
 else

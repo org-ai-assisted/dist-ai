@@ -217,9 +217,10 @@ fi
 ## --- 8. no jscov file skips with a top-level return ---
 
 ## Node accepts it in CommonJS, but Biome cannot parse such a file and leaves it unlinted.
+## Matches one-line guards only; a return on its own indented line needs a parser to judge.
 return_rc=0
-return_files="$(grep --files-with-matches --extended-regexp '^(if \(.*\{ *)?return;' \
-   -- "${jscov_dir}"/*.test.js)" || return_rc=$?
+return_files="$(grep --recursive --files-with-matches --include='*.test.js' \
+   --extended-regexp '^(if \(.*\) *\{? *)?return;' -- "${jscov_dir}")" || return_rc=$?
 if [ "${return_rc}" -eq 1 ]; then
    pass 'jscov: no file has a top-level return'
 else
