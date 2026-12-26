@@ -42,9 +42,10 @@ for dir in /usr/bin /usr/sbin /usr/lib /usr/lib64 /etc/alternatives /dev /proc; 
 done
 bind_ro "${helper_scripts}" /usr/libexec/helper-scripts
 bind_ro "${firewall_repo}/usr/libexec/whonix-firewall" /usr/libexec/whonix-firewall
-bind_ro "${firewall_repo}/etc/whonix_firewall.d" /etc/whonix_firewall.d
 bind_ro "${firewall_repo}/usr/bin" /package
 
-## Without CAP_NET_ADMIN not even a broken dry run can change the host firewall.
-chroot "${root}" /usr/bin/setpriv --bounding-set=-net_admin --inh-caps=-net_admin -- \
+## Without capabilities not even a broken dry run can change the host firewall,
+## remount the binds writable or leave through /proc. Real root still has to
+## execute a checkout owned by another user.
+/usr/sbin/chroot "${root}" /usr/bin/setpriv --bounding-set=-all,+dac_override --inh-caps=-all -- \
   /usr/bin/env --ignore-environment PATH=/usr/sbin:/usr/bin LC_ALL=C "$@"

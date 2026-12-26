@@ -10,7 +10,9 @@
 ##
 ## Each run gets a throwaway root: the package's own files are bound at their
 ## system paths, while /etc, /run, /var and /usr/share hold only what the
-## configuration defines. The host is never modified.
+## configuration defines.
+##
+## Replaces all *.nft files in OUTPUT_DIR.
 ##
 ## Usage: generate_rulesets.sh OUTPUT_DIR
 
@@ -69,7 +71,7 @@ generate() {
       marker=libvirt-dist/marker
       ;;
   esac
-  mkdir --parents -- "${root}/etc" "${root}/usr/local/etc/whonix_firewall.d" "${root}/run" "${root}/tmp" \
+  mkdir --parents -- "${root}/etc/whonix_firewall.d" "${root}/usr/local/etc/whonix_firewall.d" "${root}/run" "${root}/tmp" \
     "${root}/usr/share/${marker%/*}"
   touch -- "${root}/usr/share/${marker}"
   ln --symbolic -- usr/bin usr/sbin usr/lib usr/lib64 "${root}"
@@ -77,6 +79,8 @@ generate() {
     mkdir -- "${root}/run/sdwdate"
     touch -- "${root}/run/sdwdate/first_success"
   fi
+  ## Only the shipped files: an installed system may also have a 50_user.conf.
+  cp -- "${firewall_repo}"/etc/whonix_firewall.d/30_*.conf "${root}/etc/whonix_firewall.d/"
   ## Read after the shipped /etc/whonix_firewall.d.
   printf '%s\n' "${config}" > "${root}/usr/local/etc/whonix_firewall.d/50_test.conf"
   ## Fixed UIDs keep the rulesets comparable between machines.
