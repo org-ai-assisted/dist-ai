@@ -220,13 +220,27 @@ run_sbom "${multi}"
 ## line below). A glob of only '*.cdx.json.license' is VACUOUS here -- it can never match the
 ## tagged name, so it would pass even if the single-package guard were removed and a tagged
 ## sidecar emitted. '*.cdx.json*.license' matches both.
-if compgen -G "${multi}/usr/share/sbom/*.cdx.json*.license" >/dev/null; then
+## Globs from inside the directory: a '$TMPDIR' with glob metacharacters would otherwise
+## become part of the pattern and hide an emitted sidecar.
+any_sidecar() { ( cd -- "$1" && compgen -G '*.cdx.json*.license' ) >/dev/null; }
+
+## CANARY: a tagged sidecar is found even below a directory named like a glob.
+glob_named_dir="${workdir}/[ab]"
+mkdir -- "${glob_named_dir}"
+true > "${glob_named_dir}/demo.cdx.json#demo.license"
+if any_sidecar "${glob_named_dir}"; then
+   pass "CANARY: a tagged sidecar is found below a directory named like a glob"
+else
+   die "CANARY: a tagged sidecar is missed below a directory named like a glob"
+fi
+
+if any_sidecar "${multi}/usr/share/sbom"; then
    die "multi-package: a '.license' sidecar was emitted -- its '#<pkg>'-tagged name is a build-breaker"
 else
    pass "multi-package: no sidecar emitted (keeps the REUSE.toml glob path)"
 fi
 ## The multi-package SBOMs themselves must still be generated, with the '#<pkg>' install tag.
-if compgen -G "${multi}/usr/share/sbom/sbomreusedemo.cdx.json#sbomreusedemo" >/dev/null; then
+if [ -f "${multi}/usr/share/sbom/sbomreusedemo.cdx.json#sbomreusedemo" ]; then
    pass "multi-package: SBOM emitted with the '#<pkg>' install-hash tag"
 else
    die "multi-package: tagged SBOM not generated"
