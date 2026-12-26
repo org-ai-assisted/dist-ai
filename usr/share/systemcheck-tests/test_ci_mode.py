@@ -75,12 +75,12 @@ leaprun() {
 
 
 class TestCiUpdatesAvailable(ScenarioTestBase):
-    def _run(self, ci: str, stubs: str):
+    def _run(self, ci: str, stubs: str, verbose: int = 0):
         with tempfile.TemporaryDirectory() as tmp:
             return run_check_scenario(
                 self.check('check_operating_system.bsh'),
                 'check_operating_system',
-                env_setup=_ENV_COMMON + f'ci={ci}\nTEMP_DIR={tmp}\n',
+                env_setup=_ENV_COMMON + f'ci={ci}\nverbose={verbose}\nTEMP_DIR={tmp}\n',
                 stubs=stubs)
 
     def test_reaches_updates_available_branch(self) -> None:
@@ -127,6 +127,20 @@ class TestCiUpdatesAvailable(ScenarioTestBase):
         self.assertIn('E: before_[8mafter', res.stderr)
         self.assertNotIn('\x1b[8m', res.stderr)
         self.assertEqual(res.exit_code, '1')
+
+    def test_verbose_shows_apt_output_on_stdout(self) -> None:
+        res = self._run('true', r"""
+leaprun() {
+  case "${1:-}" in
+    apt-get-update) printf '%s\n' 'Hit:1 example'; printf '%s\n' 'W: example' >&2 ;;
+    *) printf '%s\n' '0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.' ;;
+  esac
+}
+""", verbose=1)
+        self.assertCleanRun(res)
+        self.assertIn('Hit:1 example', res.stdout)
+        self.assertNotIn('Hit:1 example', res.stderr)
+        self.assertIn('W: example', res.stderr)
 
 
 if __name__ == '__main__':

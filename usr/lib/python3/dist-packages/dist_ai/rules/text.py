@@ -53,7 +53,11 @@ PYTHON_SHEBANG = "#!/usr/bin/python3 -Bsu"
 PYTHON_SHEBANG_BYTES = PYTHON_SHEBANG.encode("ascii")
 ## Also accepted: isolated mode. -I implies -s and additionally ignores PYTHON*
 ## variables and the script's own directory, so replacing it would weaken the file.
-PYTHON_SHEBANGS_ACCEPTED = (PYTHON_SHEBANG_BYTES, b"#!/usr/bin/python3 -IBu")
+PYTHON_SHEBANG_ISOLATED = "#!/usr/bin/python3 -IBu"
+PYTHON_SHEBANGS_ACCEPTED = (
+    PYTHON_SHEBANG_BYTES, PYTHON_SHEBANG_ISOLATED.encode("ascii"))
+## A short-option cluster with -I, such as -I or -IuB.
+PYTHON_ISOLATED_RE = re.compile(rb"\s-[A-Za-z]*I[A-Za-z]*(\s|$)")
 ## A basename that IS a python interpreter ('python', 'python3', 'python3.11').
 PYTHON_NAME_RE = re.compile(rb'^python[0-9.]*$')
 
@@ -305,7 +309,9 @@ class PythonShebang(Rule):
         data = ctx.source.encode("utf-8")
         first, end = _first_line_span(data)
         if first not in PYTHON_SHEBANGS_ACCEPTED:
-            yield Edit(0, end, PYTHON_SHEBANG, "python-shebang")
+            isolated = PYTHON_ISOLATED_RE.search(first)
+            yield Edit(0, end, PYTHON_SHEBANG_ISOLATED if isolated
+                       else PYTHON_SHEBANG, "python-shebang")
 
 
 class PythonShellGuard(Rule):
