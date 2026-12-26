@@ -167,6 +167,32 @@ else
    fail 'webcheck-cspell-sandbox not found for the delegation-contract check'
 fi
 
+## A global npm install must name a prefix that is on PATH: the default is the pinned Node's own
+## tree, where the tool installs and is still not found. The stub reports each tool absent and
+## records the install.
+npm_stub="$(mktemp --directory)"
+cat > "${npm_stub}/sandbox" <<'SBSTUB'
+#!/bin/bash
+case "$*" in
+   *'npm install'*) printf '%s\n' "$*" >> "${NPM_ARGV_CAPTURE}" ;;
+   *'cspell --version'*|*'test -f'*) exit 1 ;;
+esac
+exit 0
+SBSTUB
+chmod +x -- "${npm_stub}/sandbox"
+for npm_driver in webcheck-cspell-sandbox webcheck-axe-sandbox; do
+   safe-rm --force -- "${npm_stub}/argv"
+   env --unset=DIST_AI_IN_SANDBOX --unset=WEBSITE_TESTS_NO_SANDBOX WEBCHECK_NO_LOCAL=1 \
+      PATH="${npm_stub}:${PATH}" NPM_ARGV_CAPTURE="${npm_stub}/argv" \
+      "${script_dir}/${npm_driver}" "${roots[0]}" >/dev/null 2>&1 || true
+   if grep --quiet --fixed-strings -- '--prefix /usr/local ' "${npm_stub}/argv" 2>/dev/null; then
+      pass "${npm_driver}: npm install names a prefix that is on PATH"
+   else
+      fail "${npm_driver}: npm install leaves the prefix to the running node"
+   fi
+done
+safe-rm --recursive --force -- "${npm_stub}"
+
 ## The sandbox-delegation and in-sandbox-guard branches fire only when the local mobile
 ## probe returns 77 (no local Playwright). That probe is NOT ambient-stable: chromium
 ## launchability varies with DIST_AI_IN_SANDBOX and with whatever the orchestrated run

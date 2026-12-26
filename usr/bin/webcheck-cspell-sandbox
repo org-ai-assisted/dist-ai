@@ -151,7 +151,9 @@ if ! sandbox exec --pid-scope private -- sh -c "cspell --version 2>/dev/null | g
       sandbox exec --pid-scope host -- sudo apt-get install --yes nodejs npm >&2 \
          || die 'could not install nodejs/npm in the sandbox'
    fi
-   sandbox exec --pid-scope host -- sudo npm install --global --no-fund --no-audit --ignore-scripts "${CSPELL_PKG}" >&2 \
+   ## --prefix: the default is the running node's own tree, and under the pinned Node that tree
+   ## is not on PATH, so the tool would install and still not be found.
+   sandbox exec --pid-scope host -- sudo npm install --global --prefix /usr/local --no-fund --no-audit --ignore-scripts "${CSPELL_PKG}" >&2 \
       || die "'npm install -g ${CSPELL_PKG}' failed in the sandbox"
    sandbox exec --pid-scope private -- sh -c "cspell --version 2>/dev/null | grep -Fxq '${CSPELL_VERSION}'" \
       || die "cspell ${CSPELL_VERSION} still absent after install"

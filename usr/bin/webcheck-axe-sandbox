@@ -165,7 +165,9 @@ if ! axe_present; then
       sandbox exec --pid-scope host -- sudo apt-get install --yes nodejs npm >&2 \
          || die 'could not install nodejs/npm in the sandbox'
    fi
-   sandbox exec --pid-scope host -- sudo npm install --global --no-fund --no-audit axe-core >&2 \
+   ## --prefix: the default is the running node's own tree, and under the pinned Node that tree
+   ## is not on PATH, so the tool would install and still not be found.
+   sandbox exec --pid-scope host -- sudo npm install --global --prefix /usr/local --no-fund --no-audit axe-core >&2 \
       || die "'npm install -g axe-core' failed in the sandbox"
    axe_present || die 'axe.min.js still absent after installing axe-core'
 fi
