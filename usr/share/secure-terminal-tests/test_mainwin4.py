@@ -364,6 +364,40 @@ ok(_tthandled and _ttip.isVisible() and 'TABHINT-xyz' in _ttip.text(),
    'the tab bar per-tab tooltip renders through the InfoTip filter (not the native tab tooltip)')
 _ttip.hide()
 _ttip._poll.stop()
+# Only the window's own tab bar has escaped tab tooltips. Those of any other tab bar are
+# plain text, and must not be read as HTML by the app-wide filter.
+from PyQt6.QtCore import Qt as _Qt_tt                    # noqa: E402
+from PyQt6.QtWidgets import QTabBar as _QTabBar_tt        # noqa: E402
+ok(_ttip.textFormat() == _Qt_tt.TextFormat.RichText,
+   'the tooltip of the window tab bar is rich text')
+_plainbar = _QTabBar_tt()
+_plainbar.addTab('x')
+_plainbar.setTabToolTip(0, '<b>literal</b>')
+_plainbar.show()
+APP.processEvents()
+_plainpos = _plainbar.tabRect(0).center()
+win._tip_filter.eventFilter(
+    _plainbar, _QHE_tt(_QEv_tt.Type.ToolTip, _plainpos, _plainbar.mapToGlobal(_plainpos)))
+ok(_ttip.textFormat() == _Qt_tt.TextFormat.PlainText and _ttip.text() == '<b>literal</b>',
+   'the tooltip of another tab bar is literal text')
+_plainbar.close()
+
+
+# setTextFormat applies the new format to the text still set, so the previous tip must be gone.
+_seen_tt = []
+
+
+def _record_format(fmt):
+    _seen_tt.append(_ttip.text())
+    type(_ttip).setTextFormat(_ttip, fmt)
+
+
+_ttip.setTextFormat = _record_format
+_ttip.show_for(win, '<i>new</i>', 100, win.current_theme_key(), rich=True)
+del _ttip.setTextFormat
+ok(_seen_tt == [''], 'the previous tooltip is cleared before the text format changes')
+_ttip.hide()
+_ttip._poll.stop()
 # Regression: the tip must anchor to the HOVERED tab's rect, not the whole tab bar --
 # else _place uses the bar's left edge (far left of the window), the tip lands away from
 # the pointer, and the leave-poll dismisses it before it can be reached. Hover a RIGHT
