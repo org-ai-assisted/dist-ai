@@ -314,8 +314,8 @@ def run() -> int:
                                         is_navigation_request=lambda: True)
             await self._handler(types.SimpleNamespace(request=req, continue_=_noop, abort=_noop))
 
-        async def goto(self, url, **_k):
-            await self._navigate(url)
+        async def goto(self, _url, **_k):
+            await self._navigate(_url)
             return types.SimpleNamespace(status=200)
 
         async def evaluate(self, src):
