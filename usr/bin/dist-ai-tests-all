@@ -684,9 +684,13 @@ wire() {
       desktop-config-dist)
          ## backlight_error_window_test.sh imports backlight_tool_dist, which
          ## imports helper-scripts' guimessages; wire it onto PYTHONPATH.
+         ## start-lxqt-session sources helper-scripts via HELPER_SCRIPTS_PATH.
          wire_env=( "DESKTOP_CONFIG_DIST_REPO=$( pkg_dir desktop-config-dist )" )
          if [ -n "${hs}" ]; then
-            wire_env+=( "HELPER_SCRIPTS_REPO=${hs}" )
+            wire_env+=(
+               "HELPER_SCRIPTS_REPO=${hs}"
+               "HELPER_SCRIPTS_PATH=${hs}"
+            )
          fi
          ;;
       browser-choice)
