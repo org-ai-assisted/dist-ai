@@ -69,13 +69,12 @@ export QUBE_CTL_TARGET
 : "${WEBCHECK_BROWSERS:=chromium firefox webkit}"
 ## Accept comma OR space separators (mobile.py's _browsers_from_env does), else a
 ## 'chromium,firefox' value would be ONE token here and falsely read as a missing
-## engine. Then ALLOWLIST every token: a stray value must never reach the compgen
-## glob re-parsed by the remote bash -lc (a '$(...)' token would execute there), and
-## an unknown engine must fail LOUD, not silently.
+## engine. Then ALLOWLIST every token: an unknown engine must fail LOUD, and a stray
+## value must never reach the sandbox command line.
 WEBCHECK_BROWSERS="${WEBCHECK_BROWSERS//,/ }"
 ## A comma/space-only value normalizes to zero engines: without this guard the
-## allowlist loop never runs, engines_present probes nothing and returns
-## "present", provisioning is skipped, and an EMPTY WEBCHECK_BROWSERS reaches the
+## allowlist loop never runs, engines_launch probes nothing and succeeds,
+## provisioning is skipped, and an EMPTY WEBCHECK_BROWSERS reaches the
 ## lane -- which silently falls back to chromium and may then SKIP. Fail loud.
 read -r -a _wcb_engines <<< "${WEBCHECK_BROWSERS}"
 [ "${#_wcb_engines[@]}" -ge 1 ] \
@@ -90,46 +89,6 @@ for eng in "${_wcb_engines[@]}"; do
    esac
 done
 export WEBCHECK_BROWSERS
-
-## Provisioned? The venv AND every requested engine must be present. Checking only the
-## venv let a chromium-only sandbox reach the lane and hard-fail on the first missing
-## engine; probe the engine cache too and (re)provision if any is absent. A failed
-## provision fails the gate, never skips.
-engines_present(){
-   local missing='' eng pat
-   sandbox exec --pid-scope private -- test -x "${SANDBOX_VENV_PY}" >/dev/null 2>&1 || return 1
-   for eng in ${WEBCHECK_BROWSERS}; do
-      case "${eng}" in
-         chromium)
-            pat='chromium-*'
-            ;;
-         firefox)
-            pat='firefox-*'
-            ;;
-         webkit)
-            pat='webkit-*'
-            ;;
-         *)
-            ## Unreachable: WEBCHECK_BROWSERS is allowlisted at ingress. Defensive --
-            ## never embed a raw token into the remote compgen glob.
-            die "internal: unvalidated engine '${eng}' reached engines_present"
-            ;;
-      esac
-      ## A matching engine dir in the Playwright browser cache is the tell.
-      sandbox exec --pid-scope private -- bash -lc "compgen -G \"\${HOME}/.cache/ms-playwright/${pat}\" >/dev/null" \
-         >/dev/null 2>&1 || missing="${missing} ${eng}"
-   done
-   [ -z "${missing}" ]
-}
-if ! engines_present; then
-   printf '%s\n' "website-tests-sandbox: provisioning Playwright engines [${WEBCHECK_BROWSERS}] in the sandbox (one-time)..." >&2
-   ## provision is a SEPARATE tool, not a `sandbox` subcommand; --target goes before the
-   ## component. PLAYWRIGHT_ENGINES pins the set to exactly what this lane requests.
-   PLAYWRIGHT_ENGINES="${WEBCHECK_BROWSERS}" provision --target "${QUBE_CTL_TARGET}" playwright >&2 \
-      || die "sandbox is not provisioned for Playwright and provisioning failed (provision --target ${QUBE_CTL_TARGET} playwright)"
-   engines_present \
-      || die "Playwright engine(s) still absent after provisioning (wanted: ${WEBCHECK_BROWSERS})"
-fi
 
 sandbox exec --pid-scope private -- type sandbox-confine >/dev/null 2>&1 \
    || die 'sandbox is missing sandbox-confine (bwrap confinement)'
@@ -203,6 +162,25 @@ done
 sandbox sync --delete "${staging}" "$(basename -- "${SANDBOX_WORKDIR}")" >&2 \
    || die 'failed to sync the staging tree into the sandbox'
 synced=1
+
+## Provisioned? Every requested engine must LAUNCH, confined exactly like the lanes. The venv and
+## the engine files live in the persistent home, but the system libs they load are on the volatile
+## root: after a sandbox reboot every file is there and an engine still cannot start. (Re)provision
+## if any fails; a failed provision fails the gate, never skips.
+readonly ENGINE_LAUNCH_PROBE='import sys; from playwright.sync_api import sync_playwright; p = sync_playwright().start(); [getattr(p, e).launch().close() for e in sys.argv[1:]]; p.stop()'
+engines_launch(){
+   sandbox exec --pid-scope private -- sandbox-confine --profile playwright --workdir "${SANDBOX_WORKDIR}" -- \
+      "${SANDBOX_VENV_PY}" -I -c "${ENGINE_LAUNCH_PROBE}" "${_wcb_engines[@]}"
+}
+if ! engines_launch >/dev/null 2>&1; then
+   printf '%s\n' "website-tests-sandbox: provisioning Playwright engines [${WEBCHECK_BROWSERS}] in the sandbox..." >&2
+   ## provision is a SEPARATE tool, not a `sandbox` subcommand; --target goes before the
+   ## component. PLAYWRIGHT_ENGINES pins the set to exactly what this lane requests.
+   PLAYWRIGHT_ENGINES="${WEBCHECK_BROWSERS}" provision --target "${QUBE_CTL_TARGET}" playwright >&2 \
+      || die "sandbox is not provisioned for Playwright and provisioning failed (provision --target ${QUBE_CTL_TARGET} playwright)"
+   engines_launch >&2 \
+      || die "Playwright engine(s) still do not launch after provisioning (wanted: ${WEBCHECK_BROWSERS})"
+fi
 
 overall=0
 run_lane(){

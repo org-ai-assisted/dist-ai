@@ -341,16 +341,20 @@ SBSTUB
 
    ## Scenario 6: the Playwright auto-provision invokes the SEPARATE `provision` tool as
    ## `provision --target <tgt> playwright` -- NOT `sandbox provision playwright` (not a valid
-   ## sandbox subcommand; the broken form silently failed the gate's auto-provision). Make the
-   ## venv probe fail so the driver enters the provision branch, stub `provision` to record its
-   ## argv, and assert the real invocation. Fails on the pre-fix `sandbox provision playwright`
-   ## (the `provision` tool is never called, so the capture stays empty).
+   ## sandbox subcommand; the broken form silently failed the gate's auto-provision). The stub
+   ## fails ONLY the engine-launch probe: engine files that are present but cannot start (their
+   ## system libs are gone after a sandbox reboot) must be provisioned, never taken as ready.
    prov_cap="${stub_dir}/provision-argv"
    safe-rm --force -- "${prov_cap}"
-   ## `sandbox exec -- test -x <venv>` must return non-zero so the driver provisions; keep it
-   ## failing on the re-check too (driver then dies, but provision was already recorded). The
-   ## global `provision` stub records argv when PROVISION_ARGV_CAPTURE is set.
-   printf '%s\n' '#!/bin/bash' 'exit 1' > "${stub_dir}/sandbox"
+   ## The probe keeps failing on the re-check too (driver then dies, but provision was already
+   ## recorded). The global `provision` stub records argv when PROVISION_ARGV_CAPTURE is set.
+   cat > "${stub_dir}/sandbox" <<'SBSTUB'
+#!/bin/bash
+case "$*" in
+   *'.launch()'*) exit 1 ;;
+esac
+exit 0
+SBSTUB
    chmod +x -- "${stub_dir}/sandbox"
    env PATH="${stub_dir}:${PATH}" \
        QUBE_CTL_TARGET='temp-claude' \
@@ -367,7 +371,7 @@ SBSTUB
 
    ## Scenario 7: WEBCHECK_BROWSERS is ALLOWLISTED + comma-normalized at ingress. An
    ## injection / unknown token must die LOUD ("invalid engine") BEFORE any sandbox call
-   ## -- so a '$(...)' token never reaches the remote `bash -lc` compgen glob -- and must
+   ## -- so a '$(...)' token never reaches the sandbox command line -- and must
    ## NOT execute. A comma-separated value must be ACCEPTED (mobile.py accepts commas; the
    ## driver must too, else a false "missing engine" provisioning failure). Fails on the
    ## pre-allowlist driver (the '*' case embedded the raw token; split was space-only).
