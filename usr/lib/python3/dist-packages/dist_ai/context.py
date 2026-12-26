@@ -247,14 +247,18 @@ class FileContext:
         try:
             with open(abspath, "rb") as handle:
                 raw = handle.read()
-            ## Canonicalize AFTER the checks, for the gitattributes query
-            ## (_query_attrs runs 'git -C dirname -- abspath'): absolute so a
-            ## relative prefix is not doubled ('-C sub -- sub/f' -> 'sub/sub/f'),
-            ## and parent symlinks resolved so '-C' lands in the file's REAL repo
-            ## (an unresolved dir symlink is rejected 'outside repository'). Safe
-            ## to resolve here -- the final component is a confirmed regular file
-            ## and the content IS that on-disk file (NOT a logical-path blob).
-            abspath = os.path.realpath(abspath)
+            ## Canonicalize the DIRECTORY only (realpath), keep the final component
+            ## VERBATIM, for the gitattributes query (_query_attrs runs 'git -C
+            ## dirname -- abspath'): absolute so a relative prefix is not doubled
+            ## ('-C sub -- sub/f' -> 'sub/sub/f'), parent symlinks resolved so '-C'
+            ## lands in the file's REAL repo (an unresolved dir symlink is rejected
+            ## 'outside repository'). NOT os.path.realpath(whole path): that would
+            ## resolve the final component, and a file swapped for a symlink in the
+            ## read window above would be laundered to its target -- defeating the
+            ## O_NOFOLLOW the fixer's write relies on (it must still see a symlink).
+            abspath = os.path.join(
+                os.path.realpath(os.path.dirname(abspath) or "."),
+                os.path.basename(abspath))
         except OSError:
             return None
         ## No eager decode: source derives lazily from raw (see __init__), so a
