@@ -111,16 +111,16 @@ mkfifo -- "${work_dir}/stcat.fifo"
 stcat < "${work_dir}/stcat.fifo" > "${work_dir}/stcat.out" &
 stcat_pid="$!"
 exec {fifo_fd}> "${work_dir}/stcat.fifo"
-printf '%s\n' 'first' >&"${fifo_fd}"
+## In a subshell, because SIGPIPE ends the writer if the tool is gone.
+( printf '%s\n' 'first' >&"${fifo_fd}" ) 2>/dev/null || true
 for (( attempt = 0; attempt < 300; attempt++ )); do
   if [ -s "${work_dir}/stcat.out" ]; then
     break
   fi
   sleep 0.1
 done
-kill -s INT -- "${stcat_pid}"
+kill -s INT -- "${stcat_pid}" || true
 sleep 0.5
-## In a subshell, because SIGPIPE ends the writer if the tool is gone.
 ( printf '%s\n' 'second' >&"${fifo_fd}" ) 2>/dev/null || true
 exec {fifo_fd}>&-
 wait "${stcat_pid}" || true
