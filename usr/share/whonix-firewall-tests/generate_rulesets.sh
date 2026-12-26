@@ -79,8 +79,9 @@ generate() {
     mkdir -- "${root}/run/sdwdate"
     touch -- "${root}/run/sdwdate/first_success"
   fi
-  ## Only the shipped files: an installed system may also have a 50_user.conf.
-  cp -- "${firewall_repo}"/etc/whonix_firewall.d/30_*.conf "${root}/etc/whonix_firewall.d/"
+  cp -- "${firewall_repo}"/etc/whonix_firewall.d/*.conf "${root}/etc/whonix_firewall.d/"
+  ## The settings of the user, on an installed system.
+  safe-rm --force -- "${root}/etc/whonix_firewall.d/50_user.conf"
   ## Read after the shipped /etc/whonix_firewall.d.
   printf '%s\n' "${config}" > "${root}/usr/local/etc/whonix_firewall.d/50_test.conf"
   ## Fixed UIDs keep the rulesets comparable between machines.
