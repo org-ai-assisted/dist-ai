@@ -193,6 +193,15 @@ x = 1
 expect_fix 'protective option before a module name' '#!/usr/bin/env -S python3 -I -m ipython
 x = 1
 ' '#!/usr/bin/env -S python3 -I -m ipython'
+expect_fix 'protective option before a python path' '#!/usr/bin/env -S python3 -I -X pycache_prefix=/srv/python
+x = 1
+' '#!/usr/bin/env -S python3 -I -X pycache_prefix=/srv/python'
+expect_fix 'protective variable left to a human' '#!/usr/bin/env -S PYTHONSAFEPATH=1 python3
+x = 1
+' '#!/usr/bin/env -S PYTHONSAFEPATH=1 python3'
+expect_fix 'bare interpreter name' '#!python3
+x = 1
+' '#!/usr/bin/python3 -Bsu'
 expect_fix 'non-python unchanged'    '#!/bin/bash
 true
 ' '#!/bin/bash'
@@ -218,9 +227,9 @@ print(1)
 expect_flag 'env -S VAR=val flagged'  '#!/usr/bin/env -S FOO=bar python3
 x = 1
 ' present
-expect_fix 'env -S VAR=val fixed'     '#!/usr/bin/env -S FOO=bar python3
+expect_fix 'env -S VAR=val left to a human' '#!/usr/bin/env -S FOO=bar python3
 x = 1
-' "${canonical}"
+' '#!/usr/bin/env -S FOO=bar python3'
 
 ## Bug: an env option that takes a SEPARATE operand ('-u NAME', '-C DIR') must
 ## not have its operand mistaken for the command -- '-u FOO python3' still runs
@@ -228,17 +237,17 @@ x = 1
 expect_flag 'env -S -u operand flagged' '#!/usr/bin/env -S -u FOO python3
 import os
 ' present
-expect_fix 'env -S -u operand fixed'    '#!/usr/bin/env -S -u FOO python3
+expect_fix 'env -S -u operand left to a human' '#!/usr/bin/env -S -u FOO python3
 import os
-' "${canonical}"
+' '#!/usr/bin/env -S -u FOO python3'
 ## '-a NAME' / '--argv0 NAME' also take a separate operand -- python3 after it is
 ## still the command.
 expect_flag 'env -a operand flagged'    '#!/usr/bin/env -a argv0name python3
 import os
 ' present
-expect_fix 'env -a operand fixed'       '#!/usr/bin/env -a argv0name python3
+expect_fix 'env -a operand left to a human' '#!/usr/bin/env -a argv0name python3
 import os
-' "${canonical}"
+' '#!/usr/bin/env -a argv0name python3'
 
 ## ...and the operand itself is NOT the command: 'env -u python3 ruby' unsets a
 ## var named python3 and runs RUBY -- must NOT be flagged (or --fix would rewrite
