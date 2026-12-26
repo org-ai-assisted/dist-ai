@@ -72,6 +72,13 @@ HTML_KINDS = {
     'img': 'before<img src="{source}">after',
     'css-background': '<table><tr><td style="background-image: url({source})">'
                       'before<br>after</td></tr></table>',
+    ## Qt caches a resource by URL alone, so the answer to the stylesheet request
+    ## is reused for the image.
+    'css-import-then-img': '<style>@import url("{source}");</style>'
+                           'before<img src="{source}">after',
+    'css-link-then-img': '<html><head><link type="text/css" rel="stylesheet" '
+                         'href="{source}"></head>'
+                         '<body>before<img src="{source}">after</body></html>',
 }
 
 
@@ -139,9 +146,10 @@ def _generic(message):
         question = ''
         button_type = 'ok'
 
-    args = _Args()
-    args.message = message
-    return module.GuiMessage(args)
+        def __init__(self):
+            self.message = message
+
+    return module.GuiMessage(_Args())
 
 
 def _tb_updater(message):
@@ -155,9 +163,10 @@ def _tb_updater(message):
         question = ''
         button_type = 'ok'
 
-    args = _Args()
-    args.message = message
-    return module.GuiMessage(args)
+        def __init__(self):
+            self.message = message
+
+    return module.GuiMessage(_Args())
 
 
 def _one_time_popup(message, tmp_path):
