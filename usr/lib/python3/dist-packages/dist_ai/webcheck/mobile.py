@@ -917,7 +917,7 @@ def main():
                                     sys.stderr.write(
                                         'FAIL %s: text contrast %s:1 (need %s:1) '
                                         '<%s class=%r> %r (light)\n'
-                                        % (shown_url, item['cr'], item['need'],
+                                        % (shown_url, printable(item['cr']), printable(item['need']),
                                            printable(item['tag'].lower()), item['cls'], item['text']))
                                 for msg in page.evaluate(_ANCHOR_OCCLUSION_JS):
                                     failures += 1
@@ -939,7 +939,7 @@ def main():
                                         sys.stderr.write(
                                             'FAIL %s: text contrast %s:1 (need %s:1) '
                                             '<%s class=%r> %r (dark)\n'
-                                            % (shown_url, item['cr'], item['need'],
+                                            % (shown_url, printable(item['cr']), printable(item['need']),
                                                printable(item['tag'].lower()), item['cls'], item['text']))
                             finally:
                                 dpage.close()

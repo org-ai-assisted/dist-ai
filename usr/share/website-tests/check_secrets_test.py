@@ -43,6 +43,20 @@ def run() -> int:
             rc = s.main(argv)
         return rc, out.getvalue() + err.getvalue()
 
+    # gitleaks' stderr names files of the scanned tree: shown escaped, never raw.
+    orig_scan = s.scan_root
+    for exc in (s.GitleaksUnavailable("a\x1b[2Jb\nforged"), RuntimeError("a\x1b[2Jb\nforged")):
+        def _raise(*_args, _exc=exc, **_kwargs):
+            raise _exc
+        s.scan_root = _raise
+        try:
+            with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as bdir:
+                rc, text = _main(["--baseline-dir", bdir, root])
+        finally:
+            s.scan_root = orig_scan
+        ck(rc != 0 and "\x1b" not in text and "\nforged" not in text and r"a\x1b[2Jb" in text,
+           "a %s message is shown escaped" % type(exc).__name__)
+
     # F10: gitleaks ABSENT is a BROKEN INSTALL, not a mere finding. main() must exit a DISTINCT
     # env-unmet code (ENV_UNMET_EXIT, neither 0 nor the exit-1 of a real finding) so the wrapper
     # suppresses suite-complete and site-deploy cannot publish past an un-run secret scan. Force

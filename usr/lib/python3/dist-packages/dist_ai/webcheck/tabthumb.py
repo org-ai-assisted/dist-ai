@@ -168,7 +168,7 @@ def main() -> int:
                     if resp is not None and resp.status >= 400:
                         offenders += 1
                         sys.stderr.write('FAIL %s: served %d (not a real page)\n'
-                                         % (path, resp.status))
+                                         % (printable(path), resp.status))
                         continue
                     page.wait_for_timeout(400)
                     checked += 1
@@ -178,7 +178,7 @@ def main() -> int:
                             sys.stderr.write(
                                 'FAIL %s: tab thumb not centered: ctrl %d sec %d %r '
                                 'leftGap=%d rightGap=%d asym=%d (budget %d)\n'
-                                % (path, t['ctrl'], t['sec'], t['name'],
+                                % (printable(path), t['ctrl'], t['sec'], t['name'],
                                    t['leftGap'], t['rightGap'], t['asym'], ASYM_MAX_PX))
                 finally:
                     page.close()

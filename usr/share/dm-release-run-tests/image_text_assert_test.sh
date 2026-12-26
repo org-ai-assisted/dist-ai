@@ -91,6 +91,15 @@ else
    printf '%s\n' "FAIL: a missing token reached the terminal raw: ${hostile_err@Q}" >&2
    fail=$((fail + 1))
 fi
+## So is a file name, which an unprivileged account chooses.
+name_err="$("${assert_bin}" --expect ZULU -- $'/nonexistent/a\x1b]52;c;x\x07.png' 2>&1 || true)"
+if [[ "${name_err}" == *'x1b]52'* ]] && [[ "${name_err}" != *[$'\x1b\x07']* ]]; then
+   printf '%s\n' "PASS: an image name is reported without control bytes"
+   pass=$((pass + 1))
+else
+   printf '%s\n' "FAIL: an image name reached the terminal raw: ${name_err@Q}" >&2
+   fail=$((fail + 1))
+fi
 ## Case- and whitespace-insensitive matching.
 expect_rc "case-insensitive match -> pass"           0 "${assert_bin}" --expect alpha --expect bravo -- "${img}"
 

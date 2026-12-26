@@ -153,7 +153,7 @@ def main(argv: List[str]) -> int:
                   "sandbox); install it, do not skip the scan", file=sys.stderr)
             return 1
         except RuntimeError as exc:
-            print("spelling: FAIL %s: cspell error: %s" % (cli.site_name(root), exc),
+            print("spelling: FAIL %s: cspell error: %s" % (cli.site_name(root), printable(exc)),
                   file=sys.stderr)
             overall = 1
             continue

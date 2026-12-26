@@ -1155,6 +1155,8 @@ story_card() {
       | grep -iE '^(VMState|firmware|chipset|memory|vram|SecureBoot|nvram|"SATA|"IDE|nic1)=' \
       | head -20)" || true
    [ -n "${info}" ] || return 0
+   ## The failure card's title carries die's message, which may quote guest text.
+   title="$(guest_text "${title}")"
    card="${shot_dir}/${nn}-${name}.card.txt"
    printf '%s\n' "[state card -- rendered from VBoxManage showvminfo, not a screenshot]" \
       "${title}" "" "${info}" > "${card}" 2>/dev/null || true  ## style-ok: lpe-symlink-follow -- runs as root inside the Calamares installer where there is no lower-privileged actor; writes installer-controlled paths; no non-root trigger

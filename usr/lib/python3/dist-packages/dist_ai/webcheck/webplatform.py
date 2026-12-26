@@ -447,7 +447,7 @@ async def check(base: str, paths: list[str]) -> int:
         try:
             for path in paths:
                 res = await _probe_page(browser, base, path)
-                label = path or '/'
+                label = printable(path or '/')
                 if 'bad_status' in res:
                     print('FAIL %-28s served HTTP %d (not a real page)'
                           % (label, res['bad_status']), flush=True)

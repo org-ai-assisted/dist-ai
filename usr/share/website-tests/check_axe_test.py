@@ -330,7 +330,7 @@ def run() -> int:
             # printable() does for every other line) while the printable payload survives.
             _evil = "/\x1b]52;c;SGk\x07\x1b[2J"
             ax._serve_and_audit = lambda *_a, **_k: (
-                {(_evil, "color-contrast", "a")}, ["audit error: %s [desktop]" % _evil], 0)
+                {(_evil, "color-contrast" + _evil, "a")}, ["audit error: %s [desktop]" % _evil], 0)
             Path(_bdir, "axe-baseline-%s.txt" % os.path.basename(_r2)).unlink(missing_ok=True)
             _cap_e = io.StringIO()
             with contextlib.redirect_stderr(_cap_e):

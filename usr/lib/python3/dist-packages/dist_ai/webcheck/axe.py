@@ -447,7 +447,7 @@ async def check(base: str, paths: List[str], axe_source: str, settle_ms: int = 1
                         print("TIMEOUT   %s" % printable(label), flush=True)
                     else:
                         print("ERROR     %s%s"
-                              % (printable(label), (": " + detail) if detail else ""), flush=True)
+                              % (printable(label), (": " + printable(detail)) if detail else ""), flush=True)
                     problems.append("%s: %s" % (kind, label))
                     continue
                 if res.get("redirect"):
@@ -464,7 +464,7 @@ async def check(base: str, paths: List[str], axe_source: str, settle_ms: int = 1
                 print("%-9s %3d %s [%s]"
                       % ("viol" if page_keys else "ok", len(page_keys), printable(path), vp_name), flush=True)
                 for _path, rule, target in page_keys:
-                    print("          -> %s @ %s" % (rule, printable(target[:200])), flush=True)
+                    print("          -> %s @ %s" % (printable(rule), printable(target[:200])), flush=True)
                 keys.update(page_keys)
         if browser is not None:
             try:
@@ -670,10 +670,10 @@ def check_roots(roots: List[str], baseline_dir: str, settle_ms: int = 1000,
                   "'webcheck-axe-sandbox --write-baseline'" % (site, bpath), file=sys.stderr)
         for path, rule, target in new:
             print("%s: NEW     %s %s @ %s"
-                  % (site, printable(path), rule, printable(target[:200])), file=sys.stderr)
+                  % (site, printable(path), printable(rule), printable(target[:200])), file=sys.stderr)
         for path, rule, target in resolved:
             print("%s: fixed   %s %s @ %s (baselined, no longer firing)"
-                  % (site, printable(path), rule, printable(target[:200])))
+                  % (site, printable(path), printable(rule), printable(target[:200])))
         for problem in problems:
             print("%s: FAIL    %s" % (site, printable(problem)), file=sys.stderr)
         print("%s: %d accepted, %d fresh, %d NEW, %d resolved, %d problem(s)"

@@ -438,7 +438,7 @@ async def check(base: str, paths: List[str], settle_ms: int = SETTLE_MS,
                         print("TIMEOUT   %s" % printable(label), flush=True)
                     else:
                         print("ERROR     %s%s"
-                              % (printable(label), (": " + detail) if detail else ""), flush=True)
+                              % (printable(label), (": " + printable(detail)) if detail else ""), flush=True)
                     problems.append("%s: %s" % (kind, label))
                     continue
                 if res.get("redirect"):

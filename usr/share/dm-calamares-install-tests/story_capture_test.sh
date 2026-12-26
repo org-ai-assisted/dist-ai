@@ -598,6 +598,14 @@ check "story_card card text carries the title" "${got}"
 got=0; has 'not a screenshot' "$(cat -- "${shot_dir}/10-vm-defined.card.txt")" || got=1
 check "story_card card text is labelled 'not a screenshot'" "${got}"
 
+## The failure card's title is die's message, which may quote guest text.
+story_card 98 failure-vm-state $'FAILED: \x1b[2J\xe2\x80\xaereason'
+hostile_card="$(cat -- "${shot_dir}/98-failure-vm-state.card.txt")"
+got=0; has 'reason' "${hostile_card}" || got=1
+check "story_card keeps the readable title text" "${got}"
+got=0; [[ "${hostile_card}" != *$'\x1b'* && "${hostile_card}" != *$'\xe2\x80\xae'* ]] || got=1
+check "story_card title carries no control or bidi character" "${got}"
+
 ## --- best-effort: no shot_dir -> capture/card are silent no-ops ------------------------------
 shot_dir=""
 story_capture="window"

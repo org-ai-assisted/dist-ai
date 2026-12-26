@@ -331,7 +331,7 @@ def main() -> int:
                         if resp is not None and resp.status >= 400:
                             offenders += 1
                             sys.stderr.write('FAIL %s [%s]: served %d (not a real page)\n'
-                                             % (path, mode, resp.status))
+                                             % (printable(path), mode, resp.status))
                             continue
                         page.wait_for_timeout(400)
                         checked += 1
@@ -340,7 +340,7 @@ def main() -> int:
                         if not result['pass']:
                             offenders += 1
                             sys.stderr.write('FAIL %s [%s]: %s\n'
-                                             % (path, mode, printable(_describe(path, result))))
+                                             % (printable(path), mode, printable(_describe(path, result))))
                     finally:
                         page.close()
         finally:

@@ -18,6 +18,8 @@ Canary cases (each FAILS on a broken predicate):
   - a cspell exit other than 0/1, or an 'Unsupported' engine line, raises RuntimeError
     (never read an error as clean); a missing binary surfaces as FileNotFoundError
 """
+import contextlib
+import io
 import os
 import sys
 
@@ -175,6 +177,22 @@ def run():
     ck(captured.get("argv", [])[:2] == ["cspell", "lint"], "_run_cspell invokes 'cspell lint'")
     ck("--no-must-find-files" not in captured.get("argv", []),
        "_run_cspell does NOT pass --no-must-find-files (a 0-file scan must fail loud)")
+
+    # --- cspell's stderr names files of the scanned tree: shown escaped, never raw ---------------
+    def _raise(*_args, **_kwargs):
+        raise RuntimeError("a\x1b[2Jb\nforged")
+
+    orig_scan = spelling.scan_root
+    spelling.scan_root = _raise
+    err = io.StringIO()
+    try:
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as bdir, \
+                contextlib.redirect_stderr(err):
+            rc = spelling.main(["--baseline-dir", bdir, root])
+    finally:
+        spelling.scan_root = orig_scan
+    ck(rc == 1 and "\x1b" not in err.getvalue() and "\nforged" not in err.getvalue()
+       and r"a\x1b[2Jb" in err.getvalue(), "a cspell error is shown escaped")
 
     print("check_spelling_test: %d pass, %d fail, 0 skip" % (stats["pass"], stats["fail"]))
     return 1 if stats["fail"] else 0

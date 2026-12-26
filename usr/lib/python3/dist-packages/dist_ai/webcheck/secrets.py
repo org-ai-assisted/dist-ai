@@ -205,7 +205,7 @@ def main(argv: List[str]) -> int:
             # gitleaks ran but produced no trustworthy result: the scan did NOT execute, an
             # env/install bug -- the SAME distinct code, never a clean pass nor a secret finding.
             print("secrets: FATAL %s: gitleaks could not run (scan did NOT execute): %s"
-                  % (cli.site_name(root), exc), file=sys.stderr)
+                  % (cli.site_name(root), printable(exc)), file=sys.stderr)
             env_unmet = 1
             continue
         except RuntimeError as exc:

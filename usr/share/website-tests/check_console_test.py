@@ -172,6 +172,7 @@ def run() -> int:
         ("a\u202eb\u2066c", r"a\u202eb\u2066c", "bidi controls"),
         ("a\u200bb\u2028c", r"a\u200bb\u2028c", "zero-width and line separator"),
         ("a\udcffb", r"a\udcffb", "lone surrogate"),
+        ("a\u034fb\u3164c\ufe0fd", r"a\u034fb\u3164c\ufe0fd", "invisible but isprintable"),
         ("/wiki/\u00dcber caf\u00e9", "/wiki/\u00dcber caf\u00e9", "accented letters are kept"),
         (Path("/x\ty"), r"/x\ty", "a non-string value"),
     ]:
