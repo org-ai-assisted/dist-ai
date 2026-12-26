@@ -33,8 +33,7 @@
 ## these helpers, without touching the per-case assertions.
 
 ## Resolved by the runner; the library only reads them.
-##   WHONIX_FIREWALL_REPO -> gateway ruleset at
-##     ${WHONIX_FIREWALL_REPO}/test-output/new/gateway-default.nft
+##   WHONIX_FIREWALL_RULESETS -> directory holding the generated rulesets
 
 set -o errexit
 set -o nounset
@@ -192,14 +191,10 @@ leaktest_preconditions() {
    if [ "$(id -u)" != '0' ]; then
       skip_case 'requires real root (netns + nf_nat); run under sudo'
    fi
-   ## The whonix-firewall checkout is an optional target (like other dist-ai
-   ## suites that exit 77 when their subject is absent).
-   if [ -z "${WHONIX_FIREWALL_REPO:-}" ]; then
-      skip_case 'WHONIX_FIREWALL_REPO is unset (no gateway ruleset to test)'
-   fi
-   ruleset_file="${WHONIX_FIREWALL_REPO}/test-output/new/gateway-default.nft"
+   ruleset_file="${WHONIX_FIREWALL_RULESETS:-}/gateway-default.nft"
    if [ ! -r "${ruleset_file}" ]; then
-      skip_case "gateway ruleset not readable: ${ruleset_file}"
+      printf '%s\n' "FATAL: gateway ruleset not readable: ${ruleset_file}; run the case through whonix-firewall-leaktest-tests, or set WHONIX_FIREWALL_RULESETS to generate_rulesets.sh output" >&2
+      exit 1
    fi
    ## The shared L2 injector comes from the anon-leak-test checkout (same source the
    ## live dm-whonix-pair drives). Required, like the ruleset: unset -> skip (optional

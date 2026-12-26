@@ -5,12 +5,12 @@
 
 ## AI-Assisted
 
-## Core suite runner for whonix-firewall (static, no root, no network).
+## Core suite runner for whonix-firewall: generated rulesets, fail-closed
+## lockdown, exit codes and service hardening. Never touches the host firewall.
 ##
 ## Runs every *_test.sh in usr/share/whonix-firewall-tests and fails if any of
 ## them does. Discovery is a glob so a new lane needs no edit here. DISTINCT from
-## whonix-firewall-leaktest-tests (the netns leak integration suite); this is the
-## core static lane (currently the W^X/NNP service-hardening directive lint).
+## whonix-firewall-leaktest-tests (the netns leak integration suite).
 ##
 ## Targets the installed package by default; set WHONIX_FIREWALL_REPO to test a
 ## checkout (dist-ai-tests-all wires it to the whonix-firewall submodule). A lane

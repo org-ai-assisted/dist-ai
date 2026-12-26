@@ -39,14 +39,7 @@ source "${lib_dir}/leaktest_lib.sh"
 
 leaktest_preconditions
 
-## The INT_TIF fixture is a distinct generated ruleset (INT_IF != INT_TIF). Skip
-## cleanly if the pinned whonix-firewall checkout does not ship it yet -- it lands in
-## a separate whonix-firewall change; this is a genuinely optional target, not the
-## all-skip fabricated-green the runner guards against.
-int_tif_ruleset="${WHONIX_FIREWALL_REPO:-}/test-output/new/gateway-int-tif.nft"
-if [ ! -r "${int_tif_ruleset}" ]; then
-   skip_case "INT_TIF (gateway-int-tif) fixture not present: ${int_tif_ruleset}"
-fi
+int_tif_ruleset="${WHONIX_FIREWALL_RULESETS}/gateway-int-tif.nft"
 
 trap leaktest_teardown EXIT
 
