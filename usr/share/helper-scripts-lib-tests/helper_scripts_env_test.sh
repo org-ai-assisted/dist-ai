@@ -21,6 +21,8 @@
 ##   (3) PYTHONPATH is EXPORTED with the target dist-packages (a child inherits it).
 ##   (4) idempotent: re-sourcing does not re-prepend PATH or PYTHONPATH.
 ##   (5) an empty PATH yields no trailing colon (cwd on PATH).
+##   (6) an in-tree root comes first, an installed root keeps the order of PATH.
+##   (7) run-via-helper-scripts runs the command with the locale of the caller.
 ##
 ## Subject = the INSTALLED fragment by default; HELPER_SCRIPTS_REPO overrides to a
 ## checkout (orchestrated monorepo runs set it; detect_software_rendering_test.sh,
@@ -136,6 +138,30 @@ empty_path_elem="$(
    esac
 )"
 check "empty PATH yields no cwd-on-PATH empty element" "${empty_path_elem}" "clean"
+
+## (6) PATH after sourcing the fragment with a given root and PATH.
+path_with() {
+   ( export HELPER_SCRIPTS_PATH="${1}"
+     PATH="${2}"
+     # shellcheck disable=SC1090
+     source "${frag}"
+     printf '%s' "${PATH}" )
+}
+check "in-tree root moves in front of an installed helper" \
+   "$(path_with /tree /usr/bin:/tree/usr/bin)" "/tree/usr/bin:/tree/usr/sbin:/usr/bin:/tree/usr/bin"
+for installed_root in '' '/'; do
+   check "installed root '${installed_root}' keeps an admin override first" \
+      "$(path_with "${installed_root}" /usr/local/bin:/usr/bin)" "/usr/local/bin:/usr/bin"
+done
+
+## (7)
+runner="${HELPER_SCRIPTS_REPO}/usr/bin/run-via-helper-scripts"
+# shellcheck disable=SC2016
+show_locale='printf "%s" "${LC_ALL-unset}"'
+check "command keeps the locale of the caller" \
+   "$(LC_ALL=C.UTF-8 "${runner}" bash -c "${show_locale}")" "C.UTF-8"
+check "command keeps an unset locale" \
+   "$(env --unset=LC_ALL "${runner}" bash -c "${show_locale}")" "unset"
 
 if [ "${fail_count}" -ne 0 ]; then
    printf '%s\n' "helper_scripts_env_test: ${fail_count} FAILED" >&2
