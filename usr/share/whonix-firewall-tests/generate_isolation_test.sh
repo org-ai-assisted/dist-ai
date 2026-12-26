@@ -44,6 +44,7 @@ run_generator() {
   safe-rm --recursive --force -- "${repo}" "${out}"
   mkdir --parents -- "${repo}/usr/bin" "${repo}/usr/libexec/whonix-firewall" "${repo}/etc/whonix_firewall.d"
   touch -- "${repo}/usr/libexec/whonix-firewall/firewall-common" "${repo}/etc/whonix_firewall.d/30_default.conf"
+  ln --symbolic -- "${work_dir}/host/firewall.nft" "${repo}/etc/whonix_firewall.d/40_link.conf"
   for role in gateway workstation host; do
     printf '%s\n' '#!/bin/bash' 'set -o errexit' "host=${work_dir@Q}/host" 'mkdir --parents -- /var/lib' "$1" \
       > "${repo}/usr/bin/whonix-${role}-firewall"
@@ -86,6 +87,11 @@ check_no_leak 'ruleset replaced by a symlink'
 run_generator 'printf "%s\n" "PACKAGE RAN"
 ln --symbolic -- "${host}" /var/lib/whonix-firewall'
 check_no_leak 'ruleset folder replaced by a symlink'
+
+run_generator 'printf "%s\n" "PACKAGE RAN"
+cat -- /etc/whonix_firewall.d/40_link.conf
+exit 1'
+check_no_leak 'config file that is a symlink'
 
 ## The mode is the usual one, so that a chmod that gets through does no harm.
 run_generator 'mkdir -- /var/lib/whonix-firewall

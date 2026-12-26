@@ -79,7 +79,8 @@ generate() {
     mkdir -- "${root}/run/sdwdate"
     touch -- "${root}/run/sdwdate/first_success"
   fi
-  cp -- "${firewall_repo}"/etc/whonix_firewall.d/*.conf "${root}/etc/whonix_firewall.d/"
+  ## A symlink in the checkout must not pull in a file of the host.
+  cp --no-dereference -- "${firewall_repo}"/etc/whonix_firewall.d/*.conf "${root}/etc/whonix_firewall.d/"
   ## The settings of the user, on an installed system.
   safe-rm --force -- "${root}/etc/whonix_firewall.d/50_user.conf"
   ## Read after the shipped /etc/whonix_firewall.d.
