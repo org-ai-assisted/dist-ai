@@ -165,7 +165,7 @@ def run() -> int:
     # untrusted same-origin script cannot inject OSC-52/ANSI into the operator's terminal.
     from dist_ai.printable import printable
     ck(cce.printable is printable, "console prints captured text through the shared filter")
-    for raw, want, label in [
+    for raw, clean, what in [
         ("a\x1b]52;c;x\x07b", r"a\x1b]52;c;x\x07b", "ESC and BEL"),
         ("ok\r\n/evil", r"ok\r\n/evil", "CR and LF cannot forge a line"),
         ("a\x9bb", r"a\x9bb", "C1"),
@@ -175,7 +175,7 @@ def run() -> int:
         ("/wiki/\u00dcber caf\u00e9", "/wiki/\u00dcber caf\u00e9", "accented letters are kept"),
         (Path("/x\ty"), r"/x\ty", "a non-string value"),
     ]:
-        ck(printable(raw) == want, "printable: %s: %r" % (label, printable(raw)))
+        ck(printable(raw) == clean, "printable: %s: %r" % (what, printable(raw)))
 
     # fix: a missing chromium ENGINE is an env-unmet SKIP(77), not a hard FAIL -- check()
     # guards the launch like the sibling lanes (canary on the guard source).

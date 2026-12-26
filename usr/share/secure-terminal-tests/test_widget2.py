@@ -450,8 +450,12 @@ _seen_pt = []
 _ted_oexec3 = _TabEditDialog.exec
 try:
     win._ui_scale = 150
-    _TabEditDialog.exec = lambda self: (_seen_pt.append(self.font().pointSizeF()),
-                                        _QDlg.DialogCode.Rejected)[1]
+
+    def _exec_record_pt(self):
+        _seen_pt.append(self.font().pointSizeF())
+        return _QDlg.DialogCode.Rejected
+
+    _TabEditDialog.exec = _exec_record_pt
     win.rename_tab(0)
     ok(_seen_pt and _seen_pt[0] > _base_pt,
        'finding1: the Edit Tab dialog enlarges its font to the menu (UI) scale before exec')
@@ -526,7 +530,14 @@ _re_cols0 = _re._screen.columns
 # count grid REBUILDS: a re-seed would call _make_screen, clobbering a live program's canvas
 _re_rebuilds = []
 _re_oms = _re._make_screen
-_re._make_screen = lambda: (_re_rebuilds.append(1), _re_oms())[1]
+
+
+def _re_counting_make_screen():
+    _re_rebuilds.append(1)
+    return _re_oms()
+
+
+_re._make_screen = _re_counting_make_screen
 _re.resize(300, 400)                                # narrower -> grid width changes
 wait_for(lambda: _re._screen.columns != _re_cols0)  # wait out the async configure, not one pump
 _re._make_screen = _re_oms
@@ -7813,16 +7824,16 @@ _zr.shutdown()
 # only via the raw apply_scrollback API, not the shipped >=1000 choices), the screen==viewport
 # full-grid fill must NOT pad trailing blanks that evict the leading non-blank row as Qt prunes
 # to the cap. Fall back to the trim so live content survives (codex-found regression).
-_cap = SecureTerminal(command='/bin/cat', tui=True)
-_cap.resize(400, 300); _cap.show(); APP.processEvents()
-_cap._tui_grid_size = lambda: (10, 5)           # columns=10, lines=5 (so 6 fed lines scroll)
-_cap._make_screen()
-_cap.apply_scrollback(1)                         # raw API: cap (1) smaller than the 5-row viewport
-feed_output(_cap, b'1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n\x1b[2J\x1b[HVISIBLE')
-_cap._render_tui(); APP.processEvents()
-ok('VISIBLE' in _cap.toPlainText(),
+_small_cap = SecureTerminal(command='/bin/cat', tui=True)
+_small_cap.resize(400, 300); _small_cap.show(); APP.processEvents()
+_small_cap._tui_grid_size = lambda: (10, 5)           # columns=10, lines=5 (so 6 fed lines scroll)
+_small_cap._make_screen()
+_small_cap.apply_scrollback(1)                         # raw API: cap (1) smaller than the 5-row viewport
+feed_output(_small_cap, b'1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n\x1b[2J\x1b[HVISIBLE')
+_small_cap._render_tui(); APP.processEvents()
+ok('VISIBLE' in _small_cap.toPlainText(),
    'small-cap: a live non-blank row is not evicted by the full-grid fill (content survives)')
-_cap.shutdown()
+_small_cap.shutdown()
 
 
 finish('widget2')
