@@ -158,6 +158,7 @@ test("code-select enrichment leaves one tab stop per box and keeps focus", () =>
   const cs = w.document.querySelector(".code-select");
   assert.equal(cs.hasAttribute("tabindex"), false, "the outer box is no longer a tab stop");
   assert.equal(cs.querySelectorAll("[tabindex]").length, 1, "the viewport is the only scroll stop");
+  assert.equal(cs.querySelector(".viewport").getAttribute("tabindex"), "0", "the viewport is reachable with Tab");
   assert.equal(w.document.activeElement, cs.querySelector(".viewport"), "focus follows the scroller");
 });
 

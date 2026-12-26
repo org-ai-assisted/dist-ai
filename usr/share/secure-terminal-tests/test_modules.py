@@ -1350,9 +1350,10 @@ _cd_nolog_root = tempfile.mkdtemp()
 os.mkfifo(crashdiag.crash_log_path(_cd_nolog_root))
 _cd_nolog = subprocess.run(
     [sys.executable, '-c',
-     'import os, signal, time\n'
+     'import os, signal, sys, time\n'
      'from secure_terminal import crashdiag\n'
-     'assert crashdiag.install_best_effort(%r) is None\n'
+     'if crashdiag.install_best_effort(%r) is not None:\n'
+     '    sys.exit("the crash log was opened")\n'
      'os.kill(os.getpid(), signal.SIGUSR1)\n'
      'time.sleep(0.3)\n'
      'print("survived-no-log")\n' % _cd_nolog_root],
