@@ -225,7 +225,7 @@ def main(argv: List[str]) -> int:
         if new:
             for f in new:
                 print("%s: SECRET %s in %s:%s -- rotate + remove (value redacted)"
-                      % (name, f.get("RuleID"), printable(f.get("File")), f.get("StartLine")))
+                      % (name, printable(f.get("RuleID")), printable(f.get("File")), f.get("StartLine")))
             print("%s: FAIL -- %d newly-detected secret(s)" % (name, len(new)))
             overall = 1
         else:

@@ -340,6 +340,19 @@ def run() -> int:
                "check_roots sanitizes control chars in its stderr NEW/FAIL lines: %r" % _err_e[-160:])
             ck("SGk" in _err_e,
                "the sanitized path/problem keeps its printable payload: %r" % _err_e[-160:])
+
+            # (F) the 'fixed' line prints a baselined key that no longer fires, on stdout.
+            _rule_f = "rule\x1b]52;c;SGk\x07\u202e"
+            _bpath_f = Path(_bdir, "axe-baseline-%s.txt" % os.path.basename(_r2))
+            _bpath_f.write_text(ax.format_baseline({("/", _rule_f, "a")}), encoding="utf-8")
+            ax._serve_and_audit = lambda *_a, **_k: (set(), [], 0)
+            _cap_f = io.StringIO()
+            with contextlib.redirect_stdout(_cap_f):
+                ax.check_roots([_r2], _bdir)
+            _out_f = _cap_f.getvalue()
+            ck(not any(ch in _out_f for ch in "\x1b\x07\u202e")
+               and r"rule\x1b]52;c;SGk\x07\u202e @ a" in _out_f,
+               "a resolved rule id is shown escaped: %r" % _out_f[-200:])
         finally:
             ax._serve_and_audit = _orig_sna
             os.environ.pop("AXE_SOURCE", None)
@@ -779,6 +792,16 @@ def run() -> int:
     ck("\x1b" not in _out and "\x07" not in _out,
        "a control-char page path is stripped from the RETRY + ERROR diagnostics (no escape injection): %r"
        % _out)
+
+    # The rule id of a violation is evaluated in the page, so the per-page line escapes it too.
+    _cap_r = io.StringIO()
+    with contextlib.redirect_stdout(_cap_r):
+        _run_check(["/"], violations={("/", 1280): [
+            {"id": "rule\x1b]52;c;SGk\x07\u202e", "nodes": [{"target": ["a"]}]}]})
+    _out_r = _cap_r.getvalue()
+    ck(not any(ch in _out_r for ch in "\x1b\x07\u202e")
+       and r"-> rule\x1b]52;c;SGk\x07\u202e @ a" in _out_r,
+       "a violation's rule id is shown escaped: %r" % _out_r)
 
     # grok finding (2026-11-27): a mid-run relaunch whose chromium.launch() FAILS must NOT raise
     # _EngineUnavailable out of check() -- reaching check_roots with audited==0 it would become a

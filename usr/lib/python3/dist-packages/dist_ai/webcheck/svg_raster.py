@@ -364,7 +364,7 @@ def main(argv: "list[str]") -> int:
         if len(positionals) != 2:
             raise _UsageError("expected exactly <in.svg> <out.png>")
     except _UsageError as exc:
-        print("svg-rasterize: %s\n%s" % (exc, _USAGE), file=sys.stderr)
+        print("svg-rasterize: %s\n%s" % (printable(exc), _USAGE), file=sys.stderr)
         return 2
     src, dest = positionals
     try:

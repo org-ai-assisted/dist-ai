@@ -57,6 +57,17 @@ def run() -> int:
         ck(rc != 0 and "\x1b" not in text and "\nforged" not in text and r"a\x1b[2Jb" in text,
            "a %s message is shown escaped" % type(exc).__name__)
 
+    # Every field of a printed finding is escaped, the rule id included.
+    s.scan_root = lambda *_a, **_k: (
+        [{"RuleID": "r\x1b[2J", "File": "f\u202e.txt", "StartLine": 1}], set())
+    try:
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as bdir:
+            rc, text = _main(["--baseline-dir", bdir, root])
+    finally:
+        s.scan_root = orig_scan
+    ck(rc == 1 and "\x1b" not in text and "\u202e" not in text
+       and r"r\x1b[2J in f\u202e.txt:1" in text, "a finding's rule id and file are shown escaped")
+
     # F10: gitleaks ABSENT is a BROKEN INSTALL, not a mere finding. main() must exit a DISTINCT
     # env-unmet code (ENV_UNMET_EXIT, neither 0 nor the exit-1 of a real finding) so the wrapper
     # suppresses suite-complete and site-deploy cannot publish past an un-run secret scan. Force

@@ -21,6 +21,7 @@ favicon path tested is the actual script's)."""
 import contextlib
 import importlib.machinery
 import importlib.util
+import io
 import os
 import subprocess
 import sys
@@ -472,6 +473,14 @@ def run() -> int:
            "main() over-long --width -> 2 (not exit-1 traceback)")
         ck(svgraster.main(["--bogus", str(benign), str(root / "z.png")]) == 2,
            "main() unknown option -> 2")
+        # A file name starting with '-' reads as an unknown option: shown escaped, never raw.
+        usage_err = io.StringIO()
+        with contextlib.redirect_stderr(usage_err):
+            rc = svgraster.main(["-\x1b]52;c;x\x07\u202e.svg", str(root / "z.png")])
+        shown = usage_err.getvalue()
+        ck(rc == 2 and not any(ch in shown for ch in "\x1b\x07\u202e")
+           and r"-\x1b]52;c;x\x07\u202e.svg" in shown and "\nusage: " in shown,
+           "main() shows an unknown option escaped, usage on its own line")
         wout = root / "cli_w.png"
         ck(svgraster.main(["--width", "48", "--height", "48", "--keep-aspect",
                            str(benign), str(wout)]) == 0 and _png_size(wout) == (48, 48),

@@ -21,10 +21,14 @@ Canary cases:
 Pure standard library, no network, no browser. Run directly: ./check_mobile_test.py
 """
 
+import contextlib
 import inspect
+import io
 import os
 import sys
 import tempfile
+import types
+from unittest import mock
 
 
 def _load():
@@ -45,6 +49,43 @@ def _write(root, rel, data='x'):
     os.makedirs(os.path.dirname(path) or root, exist_ok=True)
     with open(path, 'w', encoding='utf-8') as handle:
         handle.write(data)
+
+
+def _contrast_report(cm, item):
+    """stderr of the real main() on a one-page site whose contrast probe returns ITEM. Only the
+    browser is a stub; every other probe reports a clean page."""
+    clean = {
+        cm._OPEN_HAS_JS: False,
+        cm._ELEMENT_OVERFLOW_JS: [],
+        cm._BROKEN_IMG_JS: [],
+        cm._HEADER_JS: None,
+        cm._CONTRAST_JS: [item],
+        cm._ANCHOR_OCCLUSION_JS: [],
+        cm._STYLESHEETS_READY_JS: True,
+        cm._NOJS_JS: {'h1': True, 'textlen': cm._NOJS_MIN_TEXT, 'overflow': 0},
+        cm._HEADER_OVERLAP_JS: [],
+        'document.documentElement.scrollWidth': 0,
+        'window.innerWidth': 0,
+    }
+    page = mock.Mock()
+    page.goto.return_value.status = 200
+    page.evaluate.side_effect = lambda script, *_args: clean[script]
+    browser = mock.Mock()
+    browser.new_page.return_value = page
+    playwright = mock.Mock()
+    playwright.chromium.launch.return_value = browser
+    sync_api = types.ModuleType('playwright.sync_api')
+    setattr(sync_api, 'sync_playwright', lambda: contextlib.nullcontext(playwright))
+    err = io.StringIO()
+    with tempfile.TemporaryDirectory() as root:
+        _write(root, 'index.html')
+        with mock.patch.dict(sys.modules, {'playwright': types.ModuleType('playwright'),
+                                           'playwright.sync_api': sync_api}), \
+                mock.patch.dict(os.environ, {'WEBCHECK_BROWSERS': 'chromium'}), \
+                mock.patch.object(sys, 'argv', ['mobile', root]), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            cm.main()
+    return err.getvalue()
 
 
 def run():
@@ -405,6 +446,16 @@ def run():
         check('_MountHandler trailing slash serves the directory index when both forms exist',
               os.path.realpath(trailing) == os.path.realpath(os.path.join(root, 'wiki/Both/index.html')),
               repr(trailing))
+
+    # The contrast numbers are evaluated in the page, so both schemes' lines escape them.
+    report = _contrast_report(cm, {'cr': '1\x1b]52;c;x\x07', 'need': '4\u202e', 'tag': 'P',
+                                   'cls': 'c', 'text': 't'})
+    for scheme in cm.COLOR_SCHEMES:
+        check('%s contrast line shows page values escaped' % scheme,
+              r"contrast 1\x1b]52;c;x\x07:1 (need 4\u202e:1) <p class='c'> 't' (%s)" % scheme
+              in report, repr(report))
+    check('no contrast line carries a raw control or bidi character',
+          not any(ch in report for ch in '\x1b\x07\u202e'), repr(report))
 
     passed = sum(1 for _n, ok, _d in results if ok)
     failed = len(results) - passed

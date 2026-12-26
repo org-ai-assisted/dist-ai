@@ -100,6 +100,31 @@ else
    printf '%s\n' "FAIL: an image name reached the terminal raw: ${name_err@Q}" >&2
    fail=$((fail + 1))
 fi
+## Every other line naming a file: the unreadable spec, the missing token, the success.
+expect_escaped() {
+   ## $1 description, $2 expected-rc, $3.. args
+   local desc="$1" want="$2"
+   shift 2
+   local got=0 out
+   out="$("$@" 2>&1)" || got=$?
+   if [ "${got}" -eq "${want}" ] && [[ "${out}" == *'x1b]52'* ]] && [[ "${out}" != *[$'\x1b\x07']* ]]; then
+      printf '%s\n' "PASS: ${desc}"
+      pass=$((pass + 1))
+   else
+      printf '%s\n' "FAIL: ${desc} (rc=${got}, want ${want}): ${out@Q}" >&2
+      fail=$((fail + 1))
+   fi
+}
+hostile_img="${work}/"$'a\x1b]52;c;x\x07.png'
+cp -- "${img}" "${hostile_img}"
+expect_escaped "an unreadable spec name is escaped"       2 "${assert_bin}" --spec $'/nonexistent/a\x1b]52;c;x\x07' -- "${img}"
+expect_escaped "an image name missing a token is escaped" 1 "${assert_bin}" --expect ZULU -- "${hostile_img}"
+expect_escaped "a matching image name is escaped"         0 "${assert_bin}" --expect ALPHA -- "${hostile_img}"
+## A non-UTF-8 name must not crash the report of a match. Strict stdout is what a UTF-8 locale
+## uses; LC_ALL=C above would tolerate the byte.
+latin_img="${work}/"$'good\xff.png'
+cp -- "${img}" "${latin_img}"
+expect_rc "a non-UTF-8 image name still passes"      0 env PYTHONIOENCODING=utf-8:strict "${assert_bin}" --expect ALPHA -- "${latin_img}"
 ## Case- and whitespace-insensitive matching.
 expect_rc "case-insensitive match -> pass"           0 "${assert_bin}" --expect alpha --expect bravo -- "${img}"
 
