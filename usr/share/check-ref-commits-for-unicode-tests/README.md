@@ -7,7 +7,7 @@ helper-scripts git-ref guard that scans every commit a ref introduces
 For each new commit it runs
 
 ```
-git show --no-ext-diff --unified=0 --no-textconv \
+git -c core.quotePath=false show --no-ext-diff --unified=0 --no-textconv \
     --format='Author: %an\nAuthor email: %ae\nCommitter: %cn\n\
               Committer email: %ce\n%B' <commit>
 ```
@@ -38,6 +38,8 @@ the identity fields into the scan.
   the commit message, the author name, the author email, the committer name, or
   the committer email each makes the tool exit `1` and name the offending commit.
   Plus a few different suspicious characters in content.
+- **[H] hidden by git**: a changed binary file (by content or `.gitattributes`)
+  cannot be scanned, so it fails; a hostile file name is found.
 - **[S] self-safety**: even while reporting a commit stuffed with hostile
   Unicode, the tool's combined stdout+stderr stays pure ASCII (`unicode-show`
   renders the finding as `[U+XXXX]`; nothing raw reaches the terminal).

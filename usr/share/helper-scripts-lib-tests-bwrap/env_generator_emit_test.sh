@@ -60,7 +60,10 @@ trap cleanup EXIT
 ## as .../env-generator-emit it reads /etc/profile.d/env-generator-emit.sh.
 emit_dir="${work}/profile.d"
 mkdir --parents -- "${emit_dir}"
-printf '%s\n' 'export TEST_EMIT_VAR=hello' > "${emit_dir}/env-generator-emit.sh"
+## shellcheck: the special characters are meant literally.
+# shellcheck disable=SC2016
+printf '%s\n' 'export TEST_EMIT_VAR=hello' \
+   "export TEST_EMIT_SPECIAL='two words \$x \"q\" back\\slash'" > "${emit_dir}/env-generator-emit.sh"
 
 pass_count=0
 fail_count=0
@@ -78,6 +81,14 @@ if grep --quiet --fixed-strings --line-regexp -- 'TEST_EMIT_VAR="hello"' <<< "${
    ok "emits the sourced variable as a systemd line"
 else
    notok "expected a 'TEST_EMIT_VAR=\"hello\"' line; got: '${out}'"
+fi
+
+## systemd undoes one level of escaping for backslash, dollar and double quote.
+# shellcheck disable=SC2016
+if grep --quiet --fixed-strings --line-regexp -- 'TEST_EMIT_SPECIAL="two words \$x \"q\" back\\slash"' <<< "${out}"; then
+   ok "spaces and special characters keep their meaning"
+else
+   notok "special characters were altered; got: '${out}'"
 fi
 
 ## Defensive: no line is a bare 'NAME=' with an empty name (the empty-input guard).

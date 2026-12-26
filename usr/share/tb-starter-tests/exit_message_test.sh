@@ -42,9 +42,16 @@ if [ -n "${HELPER_SCRIPTS_REPO}" ]; then
 fi
 
 test_dir="$(mktemp --directory)"
+finished='no'
 cleanup_handler() {
   # shellcheck disable=SC2317  # reached via the EXIT trap, not a direct call.
   safe-rm --recursive --force -- "${test_dir}" || true
+  ## The sourced script ending this one early must not look like a pass.
+  # shellcheck disable=SC2317
+  if [ "${finished}" = 'no' ]; then
+    printf '%s\n' 'FAIL: ended before all checks ran' >&2
+    exit 1
+  fi
 }
 trap cleanup_handler EXIT
 
@@ -105,5 +112,36 @@ else
   fail 'unmodified command is printed on the terminal'
 fi
 
+## Not on the left of '||', which would switch errexit off inside the function.
+function_rc=0
+( tb_handle_exit_code ) 2>&- &
+wait "$!" || function_rc=$?
+check_eq "${function_rc}" '7' 'browser exit code survives a closed terminal'
+
+## The shown command has to be safe and correct to paste into a shell.
+# shellcheck disable=SC2317  # called by the sourced function.
+tb_run_function() {
+  true
+}
+# shellcheck disable=SC2034  # read by the sourced function.
+{
+  OLD_LC_ALL='C'
+  tb_hardening='false'
+  tb_starter_bin='true'
+  tb_starter_bin_pre=''
+  tb_starter_bin_post=''
+}
+# shellcheck disable=SC2016  # has to stay literal.
+tb_start_tor_browser 'http://example.com/?a=1&b=$(id)'
+case "${tb_start_command_temp}" in
+  *" 'http://example.com/?a=1&b=\$(id)'")
+    pass 'link in the shown command is quoted'
+    ;;
+  *)
+    fail "link in the shown command is quoted: ${tb_start_command_temp}"
+    ;;
+esac
+
 harness_summary
+finished='yes'
 exit "$(harness_rc)"

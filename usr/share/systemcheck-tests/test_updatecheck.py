@@ -214,6 +214,14 @@ class TestUpdateOutputCheck(UpdatecheckTestBase):
     def test_fires_on_err_prefix(self) -> None:
         self.assertIn('NOTIFY:', self._run('Err:4 http://example InRelease').stdout)
 
+    def test_shown_output_has_no_control_characters(self) -> None:
+        """The output quotes repository servers and ends up in the journal."""
+        r = self.run_sourced(
+            "update_output=$'E: before\\e]0;title\\aafter'\nupdate_output_check",
+            stubs='send_notification_wait_exit() { true; }')
+        self.assertEqual(r.returncode, 0, msg=r.stderr)
+        self.assertIn('E: before_]0;title_after', r.stdout)
+
     def test_silent_on_clean_output(self) -> None:
         self.assertNotIn(
             'NOTIFY:',

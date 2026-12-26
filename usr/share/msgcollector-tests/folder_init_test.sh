@@ -174,6 +174,43 @@ check 'existing base gets the msgcollector subdir created' "${base_c}" \
    'folder_init
 if test -d "${XDG_RUNTIME_DIR}/msgcollector"; then printf "%s\n" "SUBDIR_CREATED"; fi'
 
+## Another process creates the subdir between the check and mkdir: no abort.
+base_d="${work_dir}/present-d"
+mkdir --parents -- "${base_d}"
+# shellcheck disable=SC2016  # literal shell snippet; expands inside the generated caller
+check 'losing the creation race does not abort the caller' "${base_d}" \
+   'SURVIVED' '' \
+   'mkdir() { command mkdir "$@"; command mkdir "$@"; }
+folder_init
+printf "%s\n" "SURVIVED"'
+
+## The other way round: mkdir fails and no subdir exists. The caller must stop.
+base_e="${work_dir}/present-e"
+mkdir --parents -- "${base_e}"
+# shellcheck disable=SC2016  # literal shell snippet; expands inside the generated caller
+check 'a real creation failure still aborts the caller' "${base_e}" \
+   '' 'SURVIVED' \
+   'mkdir() { return 1; }
+folder_init
+printf "%s\n" "SURVIVED"'
+
+## The real collector without a runtime base: --onlyecho has to print the message
+## whichever options come with it, and must not write anything.
+collector="${shared_file%/*}/msgcollector"
+base_f="${work_dir}/absent-f"
+onlyecho_output="$(XDG_RUNTIME_DIR="${base_f}" MSGCOLLECTOR_PATH="${MSGCOLLECTOR_REPO}" \
+   timeout --kill-after=20 20 "${collector}" --identifier demo --onlyecho \
+   --icon dialog-information --titlex title --passivepopupqueuextitle title \
+   --progressbaridx 1 --progressbartitlex title --parenttty /dev/null --forceactive \
+   --typecli info --messagecli --message hello 2>&1)" || onlyecho_output+=' FAILED'
+if [[ "${onlyecho_output}" = *'hello' ]] && [ ! -e "${base_f}" ]; then
+   pass_count=$(( pass_count + 1 ))
+   printf '%s\n' "PASS: --onlyecho needs no spool"
+else
+   fail_count=$(( fail_count + 1 ))
+   printf '%s\n' "FAIL: --onlyecho needs no spool: ${onlyecho_output}"
+fi
+
 ## output_has_line must stay newline-safe: a run_dir built from a TMP / XDG_RUNTIME_DIR that
 ## itself contains a newline makes the must_contain sentinel SPAN a newline, so the match MUST
 ## treat that needle as a contiguous whole-line block (a per-line '=' compare cannot -- a line

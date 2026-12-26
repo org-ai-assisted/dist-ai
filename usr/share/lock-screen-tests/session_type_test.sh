@@ -71,9 +71,9 @@ run_dispatch() {
    ## script sets earlier. Stubbing invented function names instead tested
    ## nothing.
    printf '%s\n' '#!/bin/bash' 'printf "%s\n" "LOCKED x11"' >"${bin}/xscreensaver-command"
-   printf '%s\n' '#!/bin/bash' 'printf "%s\n" "LOCKED wayland"' >"${bin}/swaylock"
+   printf '%s\n' '#!/bin/bash' 'printf "%s\n" "LOCKED wayland <b>"' 'exit "${SWAYLOCK_RC:-0}"' >"${bin}/swaylock"
    chmod 0755 -- "${bin}/xscreensaver-command" "${bin}/swaylock"
-   for tool in bash sh printf grep sed cat timeout env; do
+   for tool in bash sh printf grep sed cat timeout env sanitize-string; do
       real="$(type -P "${tool}" || true)"
       if [ -n "${real}" ]; then
          ln --symbolic --force -- "$(realpath -- "${real}")" "${bin}/${tool}"
@@ -137,6 +137,22 @@ check 'an unknown value reaches the error message' 'must be set to' \
 ## The working arms, so the fix cannot be bought by erroring on everything.
 check 'x11 still dispatches to its locker' 'LOCKED x11' 'XDG_SESSION_TYPE=x11'
 check 'wayland still reaches the end' 'REACHED_END' 'XDG_SESSION_TYPE=wayland'
+
+## A failure to lock must be reported; "already locked" (exit code 2) is no failure.
+check 'a swaylock failure is reported' "exited with code '1'" 'XDG_SESSION_TYPE=wayland SWAYLOCK_RC=1'
+check 'swaylock output adds no markup' 'LOCKED wayland' 'XDG_SESSION_TYPE=wayland SWAYLOCK_RC=1'
+if [[ "$(run_dispatch 'XDG_SESSION_TYPE=wayland SWAYLOCK_RC=1')" = *'<b>'* ]]; then
+   fail_count=$(( fail_count + 1 ))
+   printf '%s\n' 'FAIL: swaylock output adds markup'
+fi
+output="$(run_dispatch 'XDG_SESSION_TYPE=wayland SWAYLOCK_RC=2')"
+if [ -z "${output}" ]; then
+   pass_count=$(( pass_count + 1 ))
+   printf '%s\n' 'PASS: an already locked screen is a quiet success'
+else
+   fail_count=$(( fail_count + 1 ))
+   printf '%s\n' "FAIL: an already locked screen is a quiet success: ${output}"
+fi
 
 printf '%s\n' ""
 printf '%s\n' "${pass_count} pass, ${fail_count} fail"

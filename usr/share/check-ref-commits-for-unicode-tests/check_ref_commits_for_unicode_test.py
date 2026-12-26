@@ -253,6 +253,29 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
     supports_split = error_code == 2
 
     if not args.fuzz_only:
+        ## [H] places where git itself hides or rewrites the characters.
+        print('[H] hidden by git: binary content and quoted file names')
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, path, data, attributes in (
+                    ('null_byte', 'x.sh', ('\0' + RLO).encode(), None),
+                    ('attribute', 'x.sh', RLO.encode(), '*.sh -diff\n'),
+                    ('file_name', 'x' + RLO + '.sh', b'clean\n', None)):
+                repo = new_repo(tmp, name)
+                git(repo, ['checkout', '-q', '-b', 'feature'])
+                with open(os.path.join(repo, path), 'wb') as handle:
+                    handle.write(data)
+                if attributes:
+                    with open(os.path.join(repo, '.gitattributes'), 'w',
+                              encoding='utf-8') as handle:
+                        handle.write(attributes)
+                git(repo, ['add', '--all'])
+                git(repo, ['commit', '-q', '-m', 'clean message'])
+                git(repo, ['checkout', '-q', 'main'])
+                result = run_tool(repo, ['feature'])
+                output = result.stdout + result.stderr
+                check('hidden by git: ' + name, result.returncode == 1
+                      and not output_violations(output), repr(output))
+
         ## [D] detection by location + [S] self-safety.
         print('[D] detection: hostile Unicode in content / message / '
               'author / committer is caught')

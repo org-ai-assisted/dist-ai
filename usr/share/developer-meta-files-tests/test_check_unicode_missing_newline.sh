@@ -226,6 +226,22 @@ case "${nl_out}" in
     ;;
 esac
 
+## Findings quote files under review, so escape sequences must not reach the
+## terminal, and the finding must still fail the check.
+esc_dir="${tmp_dir}/escape"
+mkdir -- "${esc_dir}"
+printf '%s\n' $'before\e]0;title\aafter ' > "${esc_dir}/trailing"
+printf '%s\n' $'before\e]0;title\aafter vim: x' > "${esc_dir}/modeline"
+for check_name in check_trailing_whitespace check_modelines; do
+  esc_rc=0
+  esc_out="$( cd -- "${esc_dir}" && "${check_name}" 2>&1 )" || esc_rc="$?"
+  if [ "${esc_rc}" -ne 0 ] && [[ "${esc_out}" = *'before_]0;title_after'* ]]; then
+    pass "${check_name}: finding reported without escape sequences"
+  else
+    fail "${check_name}: exit ${esc_rc}, output: $(printf '%q' "${esc_out}")"
+  fi
+done
+
 if [ "${test_failures}" -ne 0 ]; then
   printf '%s\n' "FAILED: ${test_failures} assertion(s)." >&2
   exit 1

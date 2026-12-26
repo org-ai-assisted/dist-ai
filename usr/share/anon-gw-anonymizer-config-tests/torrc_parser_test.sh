@@ -189,6 +189,43 @@ check_traverse 'a filename containing a space is parsed' 'custom conf.conf' \
 check_traverse 'an ordinary filename is still parsed' '50_plain.conf' \
    'torrc.d/50_plain.conf]'
 
+## 3. which '%include' lines are followed. The real parser runs on fixtures.
+include_dir="${work_dir}/include"
+mkdir --parents -- "${include_dir}/folder/sub"
+printf '%s\n' "#%include ${include_dir}/commented.conf" "%include ${include_dir}/used.conf" \
+   > "${include_dir}/plain.conf"
+printf '%s\n' "%include ${include_dir}/loop.conf" "%include ${include_dir}/folder" > "${include_dir}/main.conf"
+printf '%s\n' 'SocksPort 1' | tee -- "${include_dir}/commented.conf" "${include_dir}/used.conf" >/dev/null
+printf '%s\n' "%include ${include_dir}/loop.conf" > "${include_dir}/loop.conf"
+# shellcheck disable=SC2016  # expanded by the generated script.
+printf '%s\n' '#!/bin/bash' 'source "$1"' 'parser "$2"' 'used_torrc_files' \
+   'parsing_order_verbose' 'safe-rm -- "${temp_verbose_torrc}"' > "${include_dir}/driver"
+run_parser() {
+   VERY_VERBOSE=0 timeout --kill-after=5 20 bash "${include_dir}/driver" \
+      "${subject}" "$1" 2>&1 || printf '%s\n' 'FAILED'
+}
+check_include() {
+   local description want pattern found
+   description="$1"
+   want="$2"
+   pattern="$3"
+   found=no
+   [[ "${include_output}" = *"${pattern}"* ]] && found=yes
+   if [ "${found}" = "${want}" ]; then
+      pass_count=$(( pass_count + 1 ))
+      printf '%s\n' "PASS: ${description}"
+   else
+      fail_count=$(( fail_count + 1 ))
+      printf '%s\n' "FAIL: ${description}"
+   fi
+}
+include_output="$(run_parser "${include_dir}/plain.conf")"
+check_include 'an include is followed' yes "parsing file ${include_dir}/used.conf"
+check_include 'a commented include is not followed' no "parsing file ${include_dir}/commented.conf"
+include_output="$(run_parser "${include_dir}/main.conf")"
+check_include 'an include loop ends with an error' yes "too many nested"
+check_include 'parsing continues after the loop' yes "Ignoring subfolder: ${include_dir}/folder/sub"
+
 printf '%s\n' ""
 printf '%s\n' "${pass_count} pass, ${fail_count} fail"
 [ "${fail_count}" -eq 0 ]

@@ -31,6 +31,8 @@ rc=0
 ## style-ok: allow-python-interpreter -- run through PATH python3 for venv/user-site test deps
 python3 -- "${tests_dir}/onion_grater_profile_test.py" "$@" || rc=$?
 
+"${tests_dir}/log_printable_test.py" || rc=1
+
 ## W^X/NNP directive-lint lane (static, no root/tor). A hard failure fails the
 ## suite; a 77 (unit genuinely absent, no ONION_GRATER_REPO) does not.
 hardening_rc=0

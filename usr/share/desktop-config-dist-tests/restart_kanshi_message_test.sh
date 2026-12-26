@@ -68,7 +68,7 @@ chmod 755 "${dialog_dir}/generic_gui_message.py"
 
 subject_rc=0
 ## Time limit: a script that ignores MSGCOLLECTOR_PATH opens the real dialog.
-MSGCOLLECTOR_PATH="${STUB_PATH_ROOT}" timeout --kill-after=5 20 "${subject}" \
+HOME="${STUB_PATH_ROOT}" MSGCOLLECTOR_PATH="${STUB_PATH_ROOT}" timeout --kill-after=5 20 "${subject}" \
   || subject_rc=$?
 check_eq "${subject_rc}" '1' 'failed restart is reported by the exit code'
 

@@ -135,6 +135,35 @@ output="$(HOSTILE="${hostile}" PYTHONPATH="${work_dir}/python${PYTHONPATH:+:${PY
   "${libexec_dir}/tor_stream_success_check.py" 1 2>&1)" || true
 check_printable 'tor_stream_success_check: target' "${output}" "${readable}"
 
+## Command line tools that show file names, file content or website data.
+bin_dir="${HELPER_SCRIPTS_REPO}/usr/bin"
+
+printf '%s\n' "${hostile} vim:" > "${work_dir}/modeline"
+output="$(NO_COLOR=1 "${bin_dir}/modeline-show" "${work_dir}/modeline" 2>&1)" || true
+check_printable 'modeline-show: matching line' "${output}" "${readable}"
+
+touch -- "${work_dir}/${hostile}"
+output="$("${bin_dir}/chmod-calc" "${work_dir}/${hostile}" 2>&1)"
+check_printable 'chmod-calc: file name' "${output}" "${readable}"
+
+mkdir -- "${work_dir}/bin"
+cat > "${work_dir}/bin/curl" <<'CASE'
+#!/bin/bash
+printf '%s\r\n' 'HTTP/2 302' "location: ${LOCATION}"
+CASE
+chmod +x -- "${work_dir}/bin/curl"
+output="$(LOCATION="/web/1/${hostile}" PATH="${work_dir}/bin:${PATH}" \
+  "${bin_dir}/ia-save" http://example.com 2>&1)" && ia_rc=0 || ia_rc="$?"
+check_printable 'ia-save: hostile location' "${output}" "${readable}"
+if [ "${ia_rc}" -eq 0 ]; then
+  fail_count=$(( fail_count + 1 ))
+  printf '%s\n' 'FAIL: ia-save: an altered or hostile URL is not a success'
+fi
+output="$(LOCATION='/web/1/http://example.com/?a=1&b=2' PATH="${work_dir}/bin:${PATH}" \
+  "${bin_dir}/ia-save" http://example.com)"
+check_printable 'ia-save: normal URL is unchanged' "${output}" \
+  'https://web.archive.org/web/1/http://example.com/?a=1&b=2'
+
 printf '%s\n' ""
 printf '%s\n' "${pass_count} pass, ${fail_count} fail"
 [ "${fail_count}" -eq 0 ]
