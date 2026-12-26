@@ -51,6 +51,9 @@ MARKUP_EXTS = (".html", ".htm", ".md", ".markdown", ".css", ".txt", ".rst")
 ## Matches the helper-scripts convention (17/18 of its python helpers).
 PYTHON_SHEBANG = "#!/usr/bin/python3 -Bsu"
 PYTHON_SHEBANG_BYTES = PYTHON_SHEBANG.encode("ascii")
+## Also accepted: isolated mode. -I implies -s and additionally ignores PYTHON*
+## variables and the script's own directory, so replacing it would weaken the file.
+PYTHON_SHEBANGS_ACCEPTED = (PYTHON_SHEBANG_BYTES, b"#!/usr/bin/python3 -IBu")
 ## A basename that IS a python interpreter ('python', 'python3', 'python3.11').
 PYTHON_NAME_RE = re.compile(rb'^python[0-9.]*$')
 
@@ -262,15 +265,15 @@ def _env_command(tokens):
 
 
 class PythonShebang(Rule):
-    """A python shebang must be the hardened '#!/usr/bin/python3 -Bsu'. Any other
+    """A python shebang must be the hardened '#!/usr/bin/python3 -Bsu', or the
+    stricter isolated '#!/usr/bin/python3 -IBu', which is left as it is. Any other
     python interpreter line -- the '/usr/bin/env' form, a bare '#!/usr/bin/python3',
     a partial flag set ('-su', '-u'), a versioned name -- is rewritten to it.
 
     Fires ONLY on a file that ALREADY declares a python interpreter on line 1: a
     shebang-less importable module is left untouched (adding a shebang would
     wrongly mark it an executable, against Debian policy). A file needing a
-    different interpreter line (e.g. an isolated '-I', or a deliberate venv path)
-    opts out with the '## style-ok: allow-python-shebang' file waiver."""
+    different interpreter line (e.g. a deliberate venv path) opts out with the '## style-ok: allow-python-shebang' file waiver."""
 
     id = "python-shebang"
     waiver_tag = "allow-python-shebang"
@@ -287,7 +290,7 @@ class PythonShebang(Rule):
 
     def detect(self, ctx):
         first, _end = _first_line_span(ctx.data)
-        if first != PYTHON_SHEBANG_BYTES:
+        if first not in PYTHON_SHEBANGS_ACCEPTED:
             yield model.fail(
                 "python-shebang",
                 "python-shebang: use the hardened '%s'" % PYTHON_SHEBANG,
@@ -301,7 +304,7 @@ class PythonShebang(Rule):
             return
         data = ctx.source.encode("utf-8")
         first, end = _first_line_span(data)
-        if first != PYTHON_SHEBANG_BYTES:
+        if first not in PYTHON_SHEBANGS_ACCEPTED:
             yield Edit(0, end, PYTHON_SHEBANG, "python-shebang")
 
 

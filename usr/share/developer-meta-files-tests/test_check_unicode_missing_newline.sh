@@ -69,6 +69,20 @@ fail() {
 # shellcheck disable=SC1090  # subject path resolved at runtime from DEVELOPER_META_FILES_DIR
 source "${script}"
 
+## A file that cannot be read must not hide the matches in the others.
+partial_dir="$(mktemp --directory)"
+printf '%s\n' 'trailing ' > "${partial_dir}/found"
+printf '%s\n' '# vim: set hidden:' > "${partial_dir}/modeline"
+mkdir --mode=0000 -- "${partial_dir}/unreadable"
+partial_output="$(cd -- "${partial_dir}" && { check_trailing_whitespace || true; check_modelines; } 2>&1)" || true
+if [[ "${partial_output}" = *'found:1:'*'modeline:1:'* ]]; then
+  pass "matches are shown although one folder is unreadable"
+else
+  fail "matches are lost if one folder is unreadable: ${partial_output}"
+fi
+chmod 0700 -- "${partial_dir}/unreadable"
+safe-rm --recursive --force -- "${partial_dir}"
+
 if [ "$(type -t is_binary_file)" = 'function' ]; then
   pass "is_binary_file() sourced from dm-check-unicode"
 else
@@ -235,7 +249,8 @@ printf '%s\n' $'before\e]0;title\aafter vim: x' > "${esc_dir}/modeline"
 for check_name in check_trailing_whitespace check_modelines; do
   esc_rc=0
   esc_out="$( cd -- "${esc_dir}" && "${check_name}" 2>&1 )" || esc_rc="$?"
-  if [ "${esc_rc}" -ne 0 ] && [[ "${esc_out}" = *'before_]0;title_after'* ]]; then
+  if [ "${esc_rc}" -ne 0 ] && [[ "${esc_out}" = *'before_]0;title_after'* ]] \
+    && [[ "${esc_out}" != *$'\e'* ]]; then
     pass "${check_name}: finding reported without escape sequences"
   else
     fail "${check_name}: exit ${esc_rc}, output: $(printf '%q' "${esc_out}")"

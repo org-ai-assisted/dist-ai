@@ -194,9 +194,17 @@ include_dir="${work_dir}/include"
 mkdir --parents -- "${include_dir}/folder/sub"
 printf '%s\n' "#%include ${include_dir}/commented.conf" "%include ${include_dir}/used.conf" \
    > "${include_dir}/plain.conf"
-printf '%s\n' "%include ${include_dir}/loop.conf" "%include ${include_dir}/folder" > "${include_dir}/main.conf"
+printf '%s\n' "%include ${include_dir}/folder" "%include ${include_dir}/loop.conf" > "${include_dir}/main.conf"
+printf '%s\n' "+%include ${include_dir}/used.conf" > "${include_dir}/plus.conf"
+printf '%s\n' $'\f'"%include ${include_dir}/used.conf" > "${include_dir}/form_feed.conf"
+## A chain of files. Tor accepts 30 nested includes and rejects 31.
+for (( level = 0; level < 31; level++ )); do
+   printf '%s\n' "%include ${include_dir}/chain$(( level + 1 )).conf" > "${include_dir}/chain${level}.conf"
+done
+printf '%s\n' 'SocksPort 1' > "${include_dir}/chain31.conf"
 printf '%s\n' 'SocksPort 1' | tee -- "${include_dir}/commented.conf" "${include_dir}/used.conf" >/dev/null
-printf '%s\n' "%include ${include_dir}/loop.conf" > "${include_dir}/loop.conf"
+## Twice, so that following every include would take 2^31 steps.
+printf '%s\n' "%include ${include_dir}/loop.conf" "%include ${include_dir}/loop.conf" > "${include_dir}/loop.conf"
 # shellcheck disable=SC2016  # expanded by the generated script.
 printf '%s\n' '#!/bin/bash' 'source "$1"' 'parser "$2"' 'used_torrc_files' \
    'parsing_order_verbose' 'safe-rm -- "${temp_verbose_torrc}"' > "${include_dir}/driver"
@@ -211,7 +219,7 @@ check_include() {
    pattern="$3"
    found=no
    [[ "${include_output}" = *"${pattern}"* ]] && found=yes
-   if [ "${found}" = "${want}" ]; then
+   if [ "${found}" = "${want}" ] && [[ "${include_output}" != *'FAILED'* ]]; then
       pass_count=$(( pass_count + 1 ))
       printf '%s\n' "PASS: ${description}"
    else
@@ -224,7 +232,17 @@ check_include 'an include is followed' yes "parsing file ${include_dir}/used.con
 check_include 'a commented include is not followed' no "parsing file ${include_dir}/commented.conf"
 include_output="$(run_parser "${include_dir}/main.conf")"
 check_include 'an include loop ends with an error' yes "too many nested"
-check_include 'parsing continues after the loop' yes "Ignoring subfolder: ${include_dir}/folder/sub"
+check_include 'the parser ends normally after the loop' no 'FAILED'
+check_include 'a subfolder is reported as ignored' yes "Ignoring subfolder: ${include_dir}/folder/sub"
+include_output="$(run_parser "${include_dir}/plus.conf")"
+check_include "an include with a leading '+' is followed" yes "parsing file ${include_dir}/used.conf"
+include_output="$(run_parser "${include_dir}/form_feed.conf")"
+check_include 'an include after a form feed is followed' yes "parsing file ${include_dir}/used.conf"
+include_output="$(run_parser "${include_dir}/chain1.conf")"
+check_include '30 nested includes are followed' yes "parsing file ${include_dir}/chain31.conf"
+check_include '30 nested includes are no error' no 'too many nested'
+include_output="$(run_parser "${include_dir}/chain0.conf")"
+check_include '31 nested includes are an error' yes 'too many nested'
 
 printf '%s\n' ""
 printf '%s\n' "${pass_count} pass, ${fail_count} fail"

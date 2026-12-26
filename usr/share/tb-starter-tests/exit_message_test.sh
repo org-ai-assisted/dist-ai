@@ -142,6 +142,23 @@ case "${tb_start_command_temp}" in
     ;;
 esac
 
+## Tags and entities are removed from the message. That must not end the quoting:
+## the user is told to run the shown command.
+for hostile_link in "http://example.com/?x=&#39;;id;#" "http://example.com/<a' 'b>;id;#"; do
+  printf '%s' '' > "${test_dir}/message"
+  tb_start_tor_browser "${hostile_link}"
+  # shellcheck disable=SC2034  # read by the sourced function.
+  tb_exit_code='7'
+  ( tb_handle_exit_code ) 2>/dev/null || true
+  shown="$(sed --quiet 's|^<br><code>\(.*\)</code>$|\1|p' "${test_dir}/message" | head --lines=1)"
+  ## The shell itself decides how many words there are.
+  words=()
+  if [ -n "${shown}" ] && bash -n -c "${shown}" 2>/dev/null; then
+    eval "words=( ${shown} )" 2>/dev/null || words=()
+  fi
+  check_eq "${#words[@]}" '4' "shown command keeps the link one word: ${hostile_link}"
+done
+
 harness_summary
 finished='yes'
 exit "$(harness_rc)"

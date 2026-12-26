@@ -73,7 +73,7 @@ notok() { fail_count=$(( fail_count + 1 )); printf '%s\n' "  NOT OK: $1" >&2; }
 ## Bind the fixture dir over /etc/profile.d inside the namespace and run the REAL
 ## generator; stdin /dev/null mirrors how systemd runs a generator.
 out="$(bwrap --bind / / --dev /dev --proc /proc \
-   --unsetenv TEST_EMIT_VAR \
+   --unsetenv TEST_EMIT_VAR --unsetenv TEST_EMIT_SPECIAL \
    --ro-bind "${emit_dir}" /etc/profile.d \
    /usr/bin/bash "${subject}" </dev/null 2>/dev/null)" || out='<bwrap-run-failed>'
 
@@ -89,6 +89,12 @@ if grep --quiet --fixed-strings --line-regexp -- 'TEST_EMIT_SPECIAL="two words \
    ok "spaces and special characters keep their meaning"
 else
    notok "special characters were altered; got: '${out}'"
+fi
+
+if grep --quiet -- '^SHLVL=' <<< "${out}"; then
+   notok "emitted SHLVL, which the profile script did not change"
+else
+   ok "a variable the profile script did not change is not emitted"
 fi
 
 ## Defensive: no line is a bare 'NAME=' with an empty name (the empty-input guard).

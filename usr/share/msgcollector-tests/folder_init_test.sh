@@ -183,6 +183,15 @@ check 'losing the creation race does not abort the caller' "${base_d}" \
    'mkdir() { command mkdir "$@"; command mkdir "$@"; }
 folder_init
 printf "%s\n" "SURVIVED"'
+base_d2="${work_dir}/present-d2"
+mkdir --parents -- "${base_d2}"
+# shellcheck disable=SC2016  # literal shell snippet; expands inside the generated caller
+check 'losing the creation race prints no error' "${base_d2}" \
+   'SURVIVED' 'NOISE' \
+   'mkdir() { command mkdir "$@"; command mkdir "$@"; }
+folder_init 2>"${XDG_RUNTIME_DIR}/errors"
+if [ -s "${XDG_RUNTIME_DIR}/errors" ]; then printf "%s\n" "NOISE"; fi
+printf "%s\n" "SURVIVED"'
 
 ## The other way round: mkdir fails and no subdir exists. The caller must stop.
 base_e="${work_dir}/present-e"
@@ -201,7 +210,7 @@ base_f="${work_dir}/absent-f"
 onlyecho_output="$(XDG_RUNTIME_DIR="${base_f}" MSGCOLLECTOR_PATH="${MSGCOLLECTOR_REPO}" \
    timeout --kill-after=20 20 "${collector}" --identifier demo --onlyecho \
    --icon dialog-information --titlex title --passivepopupqueuextitle title \
-   --progressbaridx 1 --progressbartitlex title --parenttty /dev/null --forceactive \
+   --progressbaridx 1 --progressbartitlex title --parenttty /dev/null --forceactive --progressx 50 \
    --typecli info --messagecli --message hello 2>&1)" || onlyecho_output+=' FAILED'
 if [[ "${onlyecho_output}" = *'hello' ]] && [ ! -e "${base_f}" ]; then
    pass_count=$(( pass_count + 1 ))

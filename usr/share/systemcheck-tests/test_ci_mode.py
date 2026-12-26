@@ -19,6 +19,7 @@ branch (apt-get-update succeeds; the simulate reports an upgrade count) and asse
 the resulting EXIT_CODE.
 """
 
+import tempfile
 import unittest
 
 from systemcheck_testlib import ScenarioTestBase, run_check_scenario
@@ -66,7 +67,7 @@ leaprun() {
 _STUBS_UPDATE_CHECK_FAILS = r"""
 leaprun() {
   case "${1:-}" in
-    apt-get-update) return 1 ;;
+    apt-get-update) printf 'E: before\033[8mafter\n' >&2; return 1 ;;
     *) return 0 ;;
   esac
 }
@@ -75,11 +76,12 @@ leaprun() {
 
 class TestCiUpdatesAvailable(ScenarioTestBase):
     def _run(self, ci: str, stubs: str):
-        return run_check_scenario(
-            self.check('check_operating_system.bsh'),
-            'check_operating_system',
-            env_setup=_ENV_COMMON + f'ci={ci}\n',
-            stubs=stubs)
+        with tempfile.TemporaryDirectory() as tmp:
+            return run_check_scenario(
+                self.check('check_operating_system.bsh'),
+                'check_operating_system',
+                env_setup=_ENV_COMMON + f'ci={ci}\nTEMP_DIR={tmp}\n',
+                stubs=stubs)
 
     def test_reaches_updates_available_branch(self) -> None:
         ## Precondition for the exit-code tests: the run actually hit the
@@ -121,6 +123,9 @@ class TestCiUpdatesAvailable(ScenarioTestBase):
         self.assertTrue(res.has_severity('warning'),
                         f'expected could-not-check warning; got {res.records!r}')
         self.assertIn('Could not check', res.joined())
+        ## apt's own message is shown, without its escape sequence.
+        self.assertIn('E: before_[8mafter', res.stderr)
+        self.assertNotIn('\x1b[8m', res.stderr)
         self.assertEqual(res.exit_code, '1')
 
 

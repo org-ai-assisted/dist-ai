@@ -76,7 +76,7 @@ for folder in /usr/local/etc /etc; do
   check_eq "override in ${folder} is used" "${output}" '1700000000'
   output="$(run_subject "${folder}" broken 2>&1)" && output="accepted: ${output}"
   named='no'
-  [[ "${output}" = *"'${folder}/minimum-unixtime.override' invalid"* ]] && named='yes'
+  [[ "${output}" != 'accepted:'* ]] && [[ "${output}" = *"'${folder}/minimum-unixtime.override' invalid"* ]] && named='yes'
   check_eq "bad override in ${folder} is named" "${named}" 'yes'
 done
 

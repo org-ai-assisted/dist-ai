@@ -149,6 +149,9 @@ x = 1
 expect_flag 'canonical spared'       "${canonical}"'
 x = 1
 ' absent
+expect_flag 'isolated mode spared'   '#!/usr/bin/python3 -IBu
+x = 1
+' absent
 expect_flag 'non-python spared'      '#!/bin/bash
 true
 ' absent
@@ -175,6 +178,9 @@ x = 1
 expect_fix 'canonical unchanged'     "${canonical}"'
 x = 1
 ' "${canonical}"
+expect_fix 'isolated mode unchanged' '#!/usr/bin/python3 -IBu
+x = 1
+' '#!/usr/bin/python3 -IBu'
 expect_fix 'non-python unchanged'    '#!/bin/bash
 true
 ' '#!/bin/bash'

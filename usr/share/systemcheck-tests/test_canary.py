@@ -24,6 +24,7 @@ test_canary_apparmor_profile.py).
 
 import os
 import subprocess
+import tempfile
 import unittest
 
 from systemcheck_testlib import ScenarioTestBase, run_check_scenario, systemcheck_dir
@@ -78,6 +79,39 @@ class TestJsonFieldGet(unittest.TestCase):
     def test_missing_argv_exits_nonzero(self) -> None:
         res = self._run('{"IsTor": true}')
         self.assertNotEqual(res.returncode, 0)
+
+
+class TestCanaryOptOut(unittest.TestCase):
+    """canary-run-or-not honors 'canary=false' in either configuration folder,
+    also when the other one does not exist."""
+
+    def _canary_run(self, etc: str | None, local: str | None) -> str:
+        with open(_libexec('canary-run-or-not', required=True),
+                  encoding='utf-8') as handle:
+            script = handle.read()
+        with tempfile.TemporaryDirectory() as tmp:
+            for folder, setting in (('/usr/local/etc/systemcheck.d', local),
+                                    ('/etc/systemcheck.d', etc)):
+                self.assertIn(folder, script)
+                target = os.path.join(tmp, folder.replace('/', '_'))
+                script = script.replace(folder, target)
+                if setting is not None:
+                    os.mkdir(target)
+                    with open(os.path.join(target, '50_user.conf'), 'w',
+                              encoding='utf-8') as conf:
+                        conf.write(setting + '\n')
+            result = subprocess.run(
+                ['bash', '-c', script + '\nprintf "%s" "${canary_run}"'],
+                capture_output=True, text=True, timeout=30, check=True)
+        return result.stdout
+
+    def test_opt_out(self) -> None:
+        self.assertEqual(self._canary_run('canary=false', None), 'false')
+        self.assertEqual(self._canary_run(None, 'canary=false'), 'false')
+
+    def test_default(self) -> None:
+        self.assertEqual(self._canary_run('other=1', None), 'true')
+        self.assertEqual(self._canary_run(None, None), 'true')
 
 
 class TestCanarySourceable(unittest.TestCase):

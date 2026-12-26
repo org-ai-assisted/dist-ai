@@ -265,7 +265,9 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
                 with open(os.path.join(repo, path), 'wb') as handle:
                     handle.write(data)
                 if attributes:
-                    with open(os.path.join(repo, '.gitattributes'), 'w',
+                    ## Not a committed file: git reads those from the checked
+                    ## out branch, which is 'main' when the tool runs.
+                    with open(os.path.join(repo, '.git/info/attributes'), 'w',
                               encoding='utf-8') as attributes_file:
                         attributes_file.write(attributes)
                 git(repo, ['add', '--all'])
@@ -312,6 +314,8 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
             commit(repo, 'one clean line\n', message='a perfectly clean message')
             commit(repo, '\nblank above and below\n\n',
                    message='another clean message')
+            commit(repo, 'clean\n',
+                   message='quote git\n\nBinary files a and b differ')
             git(repo, ['checkout', '-q', 'main'])
             proc = run_tool(repo, ['feature'])
             check('B:clean:exit0',
