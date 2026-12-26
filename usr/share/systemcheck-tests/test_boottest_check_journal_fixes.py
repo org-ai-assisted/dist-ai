@@ -1087,7 +1087,12 @@ class TestCheckCriticalLogsIncompleteSurfaced(SystemcheckTestBase):
             return output.strip(), incomplete.strip()
 
     def test_truncation_surfaced(self) -> None:
-        self.assertIn('truncated', self._run('seq 1 6', max_lines=5)[0])
+        for boot in ('this_boot', 'last_boot'):
+            with self.subTest(boot=boot):
+                out, incomplete = self._run('seq 1 6', boot=boot, max_lines=5)
+                self.assertIn('truncated', out)
+                self.assertNotIn('did not complete', out)
+                self.assertEqual(incomplete, '1')
 
     def test_no_notice_at_exactly_the_cap(self) -> None:
         self.assertEqual(self._run('seq 1 5', max_lines=5), ('', '0'))
@@ -1106,7 +1111,11 @@ class TestCheckCriticalLogsIncompleteSurfaced(SystemcheckTestBase):
         self.assertEqual(self._run('return 1', boot='last_boot'), ('', '0'))
 
     def test_last_boot_timeout_is_surfaced(self) -> None:
-        self.assertIn('did not complete', self._run('return 124', boot='last_boot')[0])
+        for code in (124, 137):
+            with self.subTest(code=code):
+                out, incomplete = self._run(f'return {code}', boot='last_boot')
+                self.assertIn('did not complete', out)
+                self.assertEqual(incomplete, '1')
 
     def test_unknown_boot_is_incomplete(self) -> None:
         out, incomplete = self._run('true', boot='other_boot')
