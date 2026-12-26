@@ -28,6 +28,9 @@ firewall_need_userns "$@"
 work_dir="$(mktemp --directory)"
 # shellcheck disable=SC2317  # invoked by the EXIT trap
 cleanup() {
+  if [ -n "${host_process:-}" ]; then
+    kill -- "${host_process}" 2>/dev/null || true
+  fi
   safe-rm --recursive --force -- "${work_dir}"
 }
 trap cleanup EXIT
@@ -130,6 +133,39 @@ fi
 printf "%s\n" "discarded" > /dev/null'
 check_eq "${rc}" 0 'a script that writes a ruleset succeeds'
 check_eq "${ruleset}" $'/dev/null\n/proc/*' 'of /dev and /proc only an unchangeable /dev/null is reachable'
+
+sleep 600 &
+host_process="$!"
+run_generator "mkdir -- /var/lib/whonix-firewall
+{
+  kill -- ${host_process} && printf '%s\n' 'signal sent'
+  : < /dev/tcp/127.0.0.1/1
+} > /var/lib/whonix-firewall/firewall.nft 2>&1 || true"
+check_eq "${rc}" 0 'a script that tries to reach the host succeeds'
+if [[ "${ruleset}" = *'No such process'* ]] && kill -0 -- "${host_process}"; then
+  pass 'a process of the host is out of reach'
+else
+  fail "a process of the host is within reach: ${ruleset}"
+fi
+## The host would refuse the connection.
+if [[ "${ruleset}" = *'Network is unreachable'* ]]; then
+  pass 'the loopback of the host is out of reach'
+else
+  fail "the loopback of the host is within reach: ${ruleset}"
+fi
+
+## An odd duration, to find exactly this process.
+leftover="sleep 60.$$"
+run_generator "mkdir -- /var/lib/whonix-firewall
+touch -- /var/lib/whonix-firewall/firewall.nft
+${leftover} &"
+check_eq "${rc}" 0 'a script that leaves a process behind succeeds'
+processes="$(ps -eo args=)"
+if grep --quiet --line-regexp --fixed-strings -- "${leftover}" <<< "${processes}"; then
+  fail 'a process of the package outlived the run'
+else
+  pass 'no process of the package outlives the run'
+fi
 
 harness_summary
 exit "$(harness_rc)"
