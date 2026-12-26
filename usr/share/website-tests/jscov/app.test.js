@@ -1931,6 +1931,19 @@ test("search result href uses the root prefix from app.min.js (deployed), not do
     "search href must carry the ../ root prefix (app.min.js matched)");
 });
 
+test("offline icon sheet: loaded on file:// from the site root, never requested online", () => {
+  const sheets = (w) => [...w.document.querySelectorAll('link[rel="stylesheet"]')]
+    .map((l) => l.getAttribute("href"));
+  for (const [appSrc, page, href] of [
+    ["app.min.js?h=187f5d81", "file:///srv/site/index.html", "style-offline.min.css"],
+    ["../app.min.js?h=187f5d81", "file:///srv/site/wiki/About.html", "../style-offline.min.css"],
+  ]) {
+    assert.deepEqual(sheets(load("", { appSrc, url: page })), [href], page);
+  }
+  assert.deepEqual(sheets(load("", { appSrc: "../app.min.js", url: "https://x.test/wiki/About" })), [],
+    "an online page must not request the embedded-icon sheet");
+});
+
 test("search root prefix survives the post-build ?h= cache-buster (real deployed page)", async () => {
   // The fingerprint pass (assets.py) appends ?h=<hash> to every asset src, so the deployed
   // src is "../app.min.js?h=<hex>", NOT a bare "../app.min.js". A $-anchored rootPrefix regex
