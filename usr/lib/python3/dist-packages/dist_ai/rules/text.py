@@ -57,7 +57,7 @@ PYTHON_SHEBANG_ISOLATED = "#!/usr/bin/python3 -IBu"
 PYTHON_SHEBANGS_ACCEPTED = (
     PYTHON_SHEBANG_BYTES, PYTHON_SHEBANG_ISOLATED.encode("ascii"))
 ## Python options that the hardened line keeps.
-PYTHON_KEPT_OPTIONS_RE = re.compile(rb"python[0-9.]*(\s+-[Bsu]+)*\s*$")
+PYTHON_KEPT_OPTIONS_RE = re.compile(rb"[\s/]python[0-9.]*(\s+-[Bsu]+)*\s*$")
 ## A basename that IS a python interpreter ('python', 'python3', 'python3.11').
 PYTHON_NAME_RE = re.compile(rb'^python[0-9.]*$')
 
