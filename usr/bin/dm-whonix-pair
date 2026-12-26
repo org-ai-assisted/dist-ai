@@ -339,11 +339,13 @@ story_card() {
    story_card_write "${nn}" "${name}" "${title}" "${body}"
 }
 
-## The raw card writer, WITHOUT redaction. Only for text that is host-side facts throughout; anything
-## a guest can influence goes through story_card.
+## The card writer: cleaned for display but NOT redacted. Only for text that is host-side facts
+## throughout; anything a guest can influence goes through story_card.
 story_card_write() {
    local nn="$1" name="$2" title="$3" body="$4" card
    [ -n "${shot_dir:-}" ] || return 0
+   title="$(guest_text "${title}")"
+   body="$(guest_text "${body}")"
    card="${shot_dir}/${nn}-${name}.card.txt"
    printf '%s\n' "[state card -- rendered text, not a screenshot]" "${title}" "" "${body}" \
       > "${card}" 2>/dev/null || true  ## style-ok: lpe-symlink-follow -- root-guarded build/release tool run as root only by the build pipeline or operator; no non-root trigger grants entry; not an escalation surface

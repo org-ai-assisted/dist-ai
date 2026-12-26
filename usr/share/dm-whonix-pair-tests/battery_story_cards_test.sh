@@ -451,12 +451,21 @@ assert "a MAC address is NOT redacted" \
 lacks_address_part() { ! grep --quiet --extended-regexp '203\.|2001:|2606:|db8|fe80' <<< "$1"; }
 for glued in 'src:2001:db8:1:2:3:4:5:6' 'dst:2001:db8:1:2:3:4:5::' 'dst::2001:db8::1' \
    'deadbeef:2001:db8::1' 'src:::2606:4700:4700:1111' '_[A2001:db8::9' '_[1;1f2001:db8::7' \
-   '203.0.113.7::1' '203.0.113.7:2001:db8::1' '_7203.0.113.9' '[2001:db8::1]:443' 'fe80::1%eth0'; do
+   '203.0.113.7::1' '203.0.113.7:2001:db8::1' '_7203.0.113.9' '[2001:db8::1]:443' 'fe80::1%eth0' \
+   '2001:db8:1:2:3:4:203.0.113.7' '::ffff:203.0.113.7%eth0' '12:34:56%2001:db8:1:2:3:4:5:6' \
+   'fe80::1%202001:db8:1:2:3:4:5:6' '203.0.113.799' '203.0.113.71234' '203.0.113.7198.51.100.42'; do
    redacted="$(redact_one "${glued}")"
    assert "no part of the address survives in: ${glued}" \
       lacks_address_part "${redacted}"
    assert "the placeholder is shown for: ${glued}" \
       grep --quiet --fixed-strings '[ip redacted]' <<< "${redacted}"
+done
+## The filter reads unbounded guest text, so a hostile run must not stall it.
+for unit in 'a' '1' 'fffff:' '1.' '1.1.1:' '%a'; do
+   rc=0
+   seq 400000 | sed "s/.*/${unit}/" | tr --delete '\n' \
+      | timeout --kill-after=5 20 "${IP_REDACT}" > /dev/null || rc=$?
+   assert "a long run of '${unit}' is filtered without a stall" test "${rc}" = 0
 done
 
 ## Cleaning runs before redaction and leaves "_" or "[31m" in front of the address.
@@ -520,10 +529,13 @@ assert "a functional card keeps a dotted-quad version" \
 ## The pre-boot pair card is host-side facts, whose VM names and disk paths carry the image version.
 shot_dir="${work}/pair-card"
 mkdir --parents -- "${shot_dir}"
-( target='vbox'; gw='Whonix-Gateway-18.2.1.9'; ws='Whonix-Workstation-18.2.1.9'; VBOXMANAGE=/bin/false
+( target='vbox'; gw=$'Whonix-Gateway-18.2.1.9\033]0;x\007\xe2\x80\xae'; ws='Whonix-Workstation-18.2.1.9'; VBOXMANAGE=/bin/false
    story_pair_defined )
 assert "the pair card keeps the image version" \
    grep --quiet --fixed-strings 'Whonix-Gateway-18.2.1.9' "${shot_dir}/10-pair-defined.card.txt"
+rc=0
+LC_ALL=C grep --quiet --text '[^[:print:]]' "${shot_dir}/10-pair-defined.card.txt" || rc=$?
+assert "the pair card carries no control or bidi byte" test "${rc}" = 1
 
 ## A guest picks its probe names, so no name may switch redaction off.
 shot_dir="${work}/probe-named-pair-defined"
