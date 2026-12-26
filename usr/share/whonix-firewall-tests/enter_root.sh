@@ -18,6 +18,8 @@ set -o errtrace
 shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
+## chroot is in /usr/sbin on Debian, which the PATH of a normal user lacks.
+export PATH="${PATH}:/usr/sbin"
 
 root="$1"
 firewall_repo="$2"
@@ -47,5 +49,5 @@ bind_ro "${firewall_repo}/usr/bin" /package
 ## Without capabilities not even a broken dry run can change the host firewall,
 ## remount the binds writable or leave through /proc. Real root still has to
 ## execute a checkout owned by another user.
-/usr/sbin/chroot "${root}" /usr/bin/setpriv --bounding-set=-all,+dac_override --inh-caps=-all -- \
+chroot "${root}" /usr/bin/setpriv --bounding-set=-all,+dac_override --inh-caps=-all -- \
   /usr/bin/env --ignore-environment PATH=/usr/sbin:/usr/bin LC_ALL=C "$@"
