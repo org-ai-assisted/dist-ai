@@ -24,6 +24,7 @@ Architecture: all
 ## Recommends by default) while breaking the core suite under --no-install-recommends.
 Depends: ${misc:Depends},
  bash (>= 4),
+ btrfs-progs,
  python3,
  python3-venv,
  python3-apt,

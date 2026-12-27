@@ -24,8 +24,11 @@ export HELPER_SCRIPTS_PATH="${HELPER_SCRIPTS_REPO:-}"
 work="$(mktemp --directory)"
 cleanup() { safe-rm --recursive --force -- "${work}"; }
 trap cleanup EXIT
-mkdir --parents -- "${work}/bin" "${work}/snapshots" "${work}/repo/dists/local/main/binary-amd64"
+mkdir --parents -- "${work}/bin" "${work}/snapshots" "${work}/sources.list.d" "${work}/repo/dists/local/main/binary-amd64"
 printf '%s\n' 'Package: x' > "${work}/repo/dists/local/main/binary-amd64/Packages"
+
+ln --symbolic -- "${work}/elsewhere.sources" "${work}/sources.list.d/linked.sources"
+printf '%s\n' 'Types: deb' > "${work}/elsewhere.sources"
 
 cat > "${work}/bin/id" <<'STUB'
 #!/bin/bash
@@ -49,6 +52,15 @@ STUB
 cat > "${work}/bin/btrfs" <<'STUB'
 #!/bin/bash
 printf '%s\n' "btrfs $*" >> "${WORK}/calls"
+case "$2" in
+  snapshot)
+    [ "${SNAPSHOT_FAILS:-}" != "yes" ] || exit 1
+    mkdir -- "${!#}"
+    ;;
+  delete)
+    rmdir -- "${!#}"
+    ;;
+esac
 STUB
 cat > "${work}/bin/stat" <<'STUB'
 #!/bin/bash
@@ -81,6 +93,7 @@ run() {
   rc=0
   truncate --size=0 -- "${work}/calls" "${work}/sources"
   PLAN="$1" WORK="${work}" PATH="${work}/bin:${PATH}" DM_HOST_UPGRADE_SNAPSHOTS_DIR="${work}/snapshots" \
+    DM_HOST_UPGRADE_SOURCES_DIR="${work}/sources.list.d" \
     "${subject}" --repo-dir "${work}/repo" "${@:2}" > "${work}/out" 2>&1 || rc="$?"
 }
 count() { grep --count --extended-regexp -- "$1" "${work}/calls" || true; }
@@ -93,6 +106,8 @@ check "local config files are kept" 1 "$(count '--force-confold.*--yes --no-remo
 check "config files are never replaced" 0 "$(count 'confnew')"
 check "apt sees the local repo" 3 "$(grep --count 'local-apt-repo-srv.sources' "${work}/sources")"
 leftover="$(cat -- "${work}/sources_dir")"
+check "a symlinked source counts" 3 "$(grep --count 'linked.sources' "${work}/sources")"
+check "the undo snapshot exists" "pre-local-repo-upgrade" "$(ls -- "${work}/snapshots")"
 check "the repo is not left enabled" "" "$(find "${leftover}" 2>/dev/null || true)"
 
 run 'Inst systemcheck [1] (2 local)' --dry-run
@@ -102,5 +117,21 @@ check "dry run changes nothing" 0 "$(count 'btrfs|--yes')"
 run $'Inst systemcheck [1] (2 local)\nRemv openssh-server [1]'
 check "a removal is refused" 1 "${rc}"
 check "a refused upgrade changes nothing" 0 "$(count 'btrfs|--yes')"
+
+run $'Inst systemcheck [1] (2 local)\nPurg openssh-server [1]'
+check "a purge is refused" 1 "${rc}"
+
+run '' --repo-dir $'/srv\nURIs: http://example.invalid'
+check "a path that would add a source is refused" 64 "${rc}"
+check "a refused path never reaches apt" 0 "$(count 'apt-get')"
+
+run ''
+check "nothing to upgrade succeeds" 0 "${rc}"
+check "nothing to upgrade keeps the old snapshot" 0 "$(count 'btrfs')"
+
+SNAPSHOT_FAILS=yes run 'Inst systemcheck [1] (2 local)'
+check "a failed snapshot stops the upgrade" 1 "${rc}"
+check "a failed snapshot upgrades nothing" 0 "$(count '--yes')"
+check "a failed snapshot keeps the old one" 0 "$(count 'btrfs subvolume delete')"
 
 [ "${fail_count}" -eq 0 ] || exit 1

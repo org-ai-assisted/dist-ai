@@ -28,18 +28,18 @@ me="${0##*/}"
 bindir="$(cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")" && pwd)"
 snapshots_dir="${DM_HOST_UPGRADE_SNAPSHOTS_DIR:-/.snapshots}"
 snapshot="${snapshots_dir}/pre-local-repo-upgrade"
+host_sources_dir="${DM_HOST_UPGRADE_SOURCES_DIR:-/etc/apt/sources.list.d}"
 sources_dir=""
-derivative="kicksecure"
 repo_dir=""
 dry_run="false"
 
 usage() {
-  printf '%s\n' "usage: ${me} --repo-dir DIR [--derivative kicksecure|whonix] [--dry-run]
+  printf '%s\n' "usage: ${me} --repo-dir DIR [--dry-run]
 
   --repo-dir DIR   the local repo, e.g.
                    /srv/derivative-maker/<slot>/aptrepo_local/kicksecure
                    (build it with: dm-image-build --only-packages 'P...' --build-slot <slot>)
-  --dry-run        show what would change, change nothing"
+  --dry-run        refresh the package lists, show the plan, install nothing"
 }
 
 die() {
@@ -57,20 +57,19 @@ take_snapshot() {
     return 0
   fi
   [ -d "${snapshots_dir}" ] || die 1 "no '${snapshots_dir}' to hold the snapshot"
+  ## The old one goes only once the new one exists.
+  btrfs subvolume snapshot -r / "${snapshot}.new"
   if [ -e "${snapshot}" ]; then
     btrfs subvolume delete "${snapshot}"
   fi
-  btrfs subvolume snapshot -r / "${snapshot}"
+  mv --no-target-directory -- "${snapshot}.new" "${snapshot}"
 }
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
     '--repo-dir')
-      repo_dir="${2:-}"
-      shift 2
-      ;;
-    '--derivative')
-      derivative="${2:-}"
+      [ "$#" -ge 2 ] || die 64 "--repo-dir needs a value"
+      repo_dir="$2"
       shift 2
       ;;
     '--dry-run')
@@ -88,17 +87,19 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 [ -n "${repo_dir}" ] || { usage >&2; die 64 "--repo-dir is required"; }
+## Goes verbatim into a [trusted=yes] source.
+[[ "${repo_dir}" =~ ^/[A-Za-z0-9._/+-]+$ ]] || die 64 "--repo-dir must be an absolute path without spaces"
 [ "$(id -u)" -eq 0 ] || die 1 "run as root"
 
 trap cleanup EXIT
 sources_dir="$(mktemp --directory)"
 chmod 0755 -- "${sources_dir}"
-find /etc/apt/sources.list.d -maxdepth 1 -type f \
-  -exec cp --target-directory="${sources_dir}" -- '{}' +
+cp --recursive --dereference -- "${host_sources_dir}/." "${sources_dir}"
 REPO_ADD_LOCAL_SOURCES_LIST_D="${sources_dir}" \
-  bash "${bindir}/repo-add-local" "${derivative}" --repo-dir "${repo_dir}"
+  bash "${bindir}/repo-add-local" kicksecure --repo-dir "${repo_dir}"
 
-export DEBIAN_FRONTEND="noninteractive" NEEDRESTART_MODE="l"
+## ucf, not dpkg, handles sshd_config.
+export DEBIAN_FRONTEND="noninteractive" NEEDRESTART_MODE="l" UCF_FORCE_CONFFOLD="1"
 apt_command=( apt-get
   --option "Dir::Etc::sourceparts=${sources_dir}"
   --option "Dpkg::Options::=--force-confdef"
@@ -106,12 +107,15 @@ apt_command=( apt-get
 
 "${apt_command[@]}" --error-on=any update
 plan="$("${apt_command[@]}" --simulate full-upgrade)"
-grep --extended-regexp '^(Inst|Remv) ' <<< "${plan}" || printf '%s\n' "${me}: nothing to upgrade"
-if grep --quiet '^Remv ' <<< "${plan}"; then
-  die 1 "the upgrade would remove packages (see 'Remv' above); nothing changed"
+if ! grep --extended-regexp '^(Inst|Remv|Purg) ' <<< "${plan}"; then
+  printf '%s\n' "${me}: nothing to upgrade"
+  exit 0
+fi
+if grep --quiet --extended-regexp '^(Remv|Purg) ' <<< "${plan}"; then
+  die 1 "the upgrade would remove packages (see 'Remv' / 'Purg' above); nothing installed"
 fi
 if [ "${dry_run}" = "true" ]; then
-  printf '%s\n' "${me}: dry run, nothing changed"
+  printf '%s\n' "${me}: dry run, nothing installed"
   exit 0
 fi
 
