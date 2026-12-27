@@ -5,9 +5,9 @@
 
 ## AI-Assisted
 
-## ShellCheck every shell file of the grml-debootstrap checkout at warning level.
-## 'config' and the stub carry no shebang and no .sh suffix, so the files are
-## named here rather than discovered.
+## ShellCheck the shipped grml-debootstrap scripts and tests/*.sh at warning
+## level. Not covered: debian/, docker/, packer/. 'config' and the stub carry no
+## shebang and no .sh suffix, so the files are named here, not discovered.
 
 set -o errexit
 set -o nounset
