@@ -890,7 +890,7 @@ ok(not _clip_r1.review_is_open(), 'clip review now: the review resolves cleanly'
 # on such a collision, so this asserts the shipped set is clean (would fail on freeze+find
 # both defaulting to Ctrl+Shift+F).
 from PyQt6.QtGui import QKeySequence as _QKS_dup          # noqa: E402
-_defs = {}
+_defs: dict[str, str] = {}
 _dups = []
 for _sid, (_sa, _sdef, _slbl) in win._shortcuts.items():
     _n = _QKS_dup(_sdef).toString()
@@ -1252,7 +1252,10 @@ for _t in _m12w._real_terms():
     _t.has_foreground_program = lambda: True             # force the confirm modal
 _m12_shut = []
 _m12_sd_real = _m12_survivor.shutdown                    # wrap (record + call real), NOT replace
-_m12_survivor.shutdown = lambda: (_m12_shut.append(True), _m12_sd_real())[1]
+def _m12_shutdown():
+    _m12_shut.append(True)
+    return _m12_sd_real()
+_m12_survivor.shutdown = _m12_shutdown
 from PyQt6.QtCore import QEvent as _QEv12                 # noqa: E402
 def _m12_confirm(_title, _q, _terms):
     _m12_victim.has_foreground_program = lambda: False   # so close_tab needs no confirm
