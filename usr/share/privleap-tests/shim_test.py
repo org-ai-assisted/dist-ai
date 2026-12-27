@@ -242,6 +242,57 @@ def run_test(
         )
 
 
+## Runs the real shim with a negative OOM score, which only root could set, and
+## stops it at its first PAM call.
+OOM_HARNESS: str = """
+import pathlib, runpy, sys, types
+real_read = pathlib.Path.read_text
+def read_text(self, *args, **kwargs):
+    if str(self) == '/proc/self/oom_score_adj':
+        return score
+    return real_read(self, *args, **kwargs)
+def write_text(self, data, *args, **kwargs):
+    print('WROTE', self, data)
+    return len(data)
+pathlib.Path.read_text = read_text
+pathlib.Path.write_text = write_text
+def pam():
+    print('REACHED PAM')
+    sys.exit(3)
+sys.modules['PAM'] = types.SimpleNamespace(pam=pam, error=Exception)
+shim, score = sys.argv[1:3]
+sys.argv = [shim] + sys.argv[3:]
+runpy.run_path(shim, run_name='__main__')
+"""
+
+
+def test_oom_protection_is_not_inherited(results: Results, shim: str) -> None:
+    """
+    privleapd is protected from the OOM killer. An action must not be, so the
+    shim resets a negative score before it runs anything.
+    """
+
+    print('== the OOM protection of privleapd is not inherited ==')
+    uid: str = str(os.getuid())
+    gid: str = str(os.getgid())
+    reset: str = 'WROTE /proc/self/oom_score_adj 0'
+    for score, expected in (('-1000', [reset, 'REACHED PAM']),
+                            ('200', ['REACHED PAM'])):
+        completed: Any = subprocess.run(  # nosec B603 -- fixed argv, no shell
+            [sys.executable, '-c', OOM_HARNESS, shim, score,
+             uid, uid, gid, '18', '/usr/bin/true'],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+        results.expect_eq(
+            f"score {score}: {completed.stderr.strip()[-200:]}",
+            completed.stdout.splitlines(),
+            expected,
+        )
+
+
 def main() -> int:
     """Entry point."""
 
@@ -261,6 +312,7 @@ def main() -> int:
     run_test(results, test_unresolvable_target_is_refused, shim)
     run_test(results, test_malformed_umask_is_refused, shim)
     run_test(results, test_refusal_runs_nothing, shim)
+    run_test(results, test_oom_protection_is_not_inherited, shim)
 
     print('')
     return results.report('shim test')

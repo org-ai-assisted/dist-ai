@@ -99,7 +99,7 @@ trap cleanup EXIT
 ## leaves the populated dir for inspection.
 sb="${work}/bin"
 mkdir --parents -- "${sb}"
-printf '%s\n' '#!/bin/bash' "printf '%s\\n' \"\$3\" > \"${work}/mountdir\"" 'exit 0' > "${sb}/mount"
+printf '%s\n' '#!/bin/bash' "printf '%s\\n' \"\${!#}\" > \"${work}/mountdir\"" "printf '%s\\n' \"\$*\" > \"${work}/mountargs\"" 'exit 0' > "${sb}/mount"
 printf '%s\n' '#!/bin/bash' 'exit 1' > "${sb}/mountpoint"
 printf '%s\n' '#!/bin/bash' 'exit 0' > "${sb}/umount"
 chmod +x "${sb}/mount" "${sb}/mountpoint" "${sb}/umount"
@@ -204,6 +204,12 @@ else
    fail "plaintext: unexpected rd.luks.uuid (or no cfg)"
 fi
 
+if grep --quiet --word-regexp 'nodev,nosuid,noexec' "${work}/mountargs"; then
+   pass "plaintext: boot partition mounted with restrictive options"
+else
+   fail "plaintext: boot partition mounted without restrictive options"
+fi
+
 ## --- encrypted: rd.luks.uuid carried from the cmdline -----------------------
 run_hook "${cmd_enc}" "${HELPER_SCRIPTS_PATH}"
 assert_rc0 'encrypted'
@@ -277,8 +283,8 @@ cp -- "${sb}/umount" "${sb_evil}/umount"
 ## This mount records the target AND plants 'boot -> <evil_target>' in it, exactly
 ## as a tampered persistbootx fs would carry it.
 printf '%s\n' '#!/bin/bash' \
-   "printf '%s\\n' \"\$3\" > \"${work}/mountdir\"" \
-   "ln --symbolic -- \"${evil_target}\" \"\$3/boot\"" \
+   "printf '%s\\n' \"\${!#}\" > \"${work}/mountdir\"" "printf '%s\\n' \"\$*\" > \"${work}/mountargs\"" \
+   "ln --symbolic -- \"${evil_target}\" \"\${!#}/boot\"" \
    'exit 0' > "${sb_evil}/mount"
 chmod +x "${sb_evil}/mount"
 run_hook "${cmd_plain}" "${HELPER_SCRIPTS_PATH}" "${sb_evil}"

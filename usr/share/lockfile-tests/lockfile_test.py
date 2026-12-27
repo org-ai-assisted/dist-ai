@@ -39,8 +39,8 @@
 ##
 ## No root, no network. The subject is the installed
 ## /usr/libexec/helper-scripts/lockfile.sh; set LOCKFILE_SH to an explicit file
-## or LOCKFILE_SH_REPO to a helper-scripts checkout to test that instead. An
-## absent lockfile.sh exits 77 (SKIP); a present but feature-incomplete one
+## or LOCKFILE_SH_REPO (default: HELPER_SCRIPTS_PATH) to a helper-scripts
+## checkout to test that instead. A missing or feature-incomplete lockfile.sh
 ## FAILS.
 ##
 ## Usage: lockfile_test.py [--iterations N] [--seed N] [--fuzz-only]
@@ -56,7 +56,8 @@ import sys
 import tempfile
 import time
 
-LOCKFILE_SH_REPO = os.environ.get('LOCKFILE_SH_REPO')
+LOCKFILE_SH_REPO = (os.environ.get('LOCKFILE_SH_REPO')
+                    or os.environ.get('HELPER_SCRIPTS_PATH'))
 
 
 def lockfile_sh_path():
@@ -445,7 +446,8 @@ def no_fallback_tests(lockfile_sh, check):
     cache_lock = os.path.exists(os.path.join(cache, 'flocker-temp-folder'))
     check('no-fallback: absent runtime dir hard-exits, no cache lock',
           'LOCKED' not in res.stdout and res.returncode != 0
-          and 'no per-user runtime dir' in combined and not cache_lock,
+          and 'no per-user runtime dir' in combined and not cache_lock
+          and os.path.join(tmp, 'absent').lower() in combined,
           '%r rc=%d cache_lock=%s' % ((res.stdout + res.stderr).strip()[:120],
                                       res.returncode, cache_lock))
 

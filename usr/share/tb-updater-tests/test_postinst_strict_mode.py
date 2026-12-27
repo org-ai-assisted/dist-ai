@@ -234,6 +234,19 @@ def test_configure_tb_closed_download_fail_aborts(tmp_path):
         + proc.stdout + proc.stderr)
 
 
+def test_configure_tb_closed_failure_restores_resolver(tmp_path):
+    ## The resolver configuration replaced for the download must be put back
+    ## before the postinst fails.
+    proc = _run(tmp_path, "configure",
+                {"TEST_IN_CHROOT": "1", "anon_shared_inst_tb": "closed",
+                 "TEST_UPDATE_RC": "1", "tb_disable_anon_ws_dns_conf": "false",
+                 "tb_reenable_anon_ws_dns_conf": "true"})
+    _assert_no_unbound(proc)
+    assert proc.returncode != 0
+    output = proc.stdout + proc.stderr
+    assert "Restore whonix-ws-network-conf /etc/resolv.conf" in output, output
+
+
 def test_configure_tb_open_fails_open(tmp_path):
     ## open must install but fail OPEN: a failed download warns and the
     ## postinst still exits 0, with the downloader reached (marker present).

@@ -93,3 +93,21 @@ def test_enable_oserror_finishes_cleanly(wizard, monkeypatch):
     assert "<img" not in text
     ## the wait cursor must be balanced (set then restored), not left stuck.
     assert QApplication.overrideCursor() is None
+
+
+def test_disable_oserror_shows_error(wizard, monkeypatch):
+    monkeypatch.setattr(wizard, "currentId", lambda: 0)
+    wizard.disable_button.setChecked(True)
+    wizard.one_shot = True
+
+    def _raise(*_args, **_kwargs):
+        raise OSError("pkexec <img src=x>")
+
+    monkeypatch.setattr(rdw.subprocess, "call", _raise)
+
+    assert wizard.nextId() == 2
+    assert wizard.one_shot is False
+    text = wizard.finish_text.text()
+    assert "could not execute command" in text
+    assert "&lt;img src=x&gt;" in text
+    assert "<img" not in text

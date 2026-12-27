@@ -12,7 +12,8 @@
 ## / exit-code propagation / no variable leak / no self-deadlock / usage guards,
 ## plus a per-key-isolation fuzz. No root, no network. The subject defaults to
 ## the installed /usr/libexec/helper-scripts/lockfile.sh; set LOCKFILE_SH to a
-## file or LOCKFILE_SH_REPO to a helper-scripts checkout. Extra args
+## file or LOCKFILE_SH_REPO (default: HELPER_SCRIPTS_PATH) to a helper-scripts
+## checkout. Extra args
 ## (--iterations N, --seed N, --fuzz-only) pass through.
 
 set -o errexit

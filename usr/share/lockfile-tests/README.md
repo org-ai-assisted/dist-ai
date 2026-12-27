@@ -38,6 +38,7 @@ lockfile-tests [--iterations N] [--seed N] [--fuzz-only]
 
 No root, no network. The subject defaults to the installed
 `/usr/libexec/helper-scripts/lockfile.sh`; set `LOCKFILE_SH` to an explicit file
-or `LOCKFILE_SH_REPO` to a `helper-scripts` checkout to test that instead. There
+or `LOCKFILE_SH_REPO` (default: `HELPER_SCRIPTS_PATH`) to a `helper-scripts`
+checkout to test that instead. There
 are no skip paths: a missing or non-executable `lockfile.sh`, or one lacking a
 tested feature, FAILS.
