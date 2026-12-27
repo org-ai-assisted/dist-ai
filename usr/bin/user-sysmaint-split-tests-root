@@ -5,8 +5,8 @@
 
 ## AI-Assisted
 
-## Runs the real sysmaint home hook from the checkout (USER_SYSMAINT_SPLIT_REPO) in a private
-## mount namespace. Root only: same lanes as security-misc-tests-root.
+## Runs every *_test.sh in usr/share/user-sysmaint-split-tests-root against the checkout
+## USER_SYSMAINT_SPLIT_REPO. Root only: same lanes as security-misc-tests-root.
 
 set -o errexit
 set -o nounset
@@ -31,4 +31,9 @@ if [ "$(id -u)" -ne 0 ]; then
   exit 77
 fi
 
-bash -- "${tests_dir}/sysmaint_home_exec_mount_test.sh"
+rc=0
+for test_script in "${tests_dir}"/*_test.sh; do
+  printf '%s\n' "== ${test_script##*/} =="
+  bash -- "${test_script}" || rc=1
+done
+exit "${rc}"

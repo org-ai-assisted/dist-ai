@@ -15,7 +15,8 @@
 ## execs is stubbed to echo the inherited boot_mode_id):
 ##   /usr/share/dist-ai-tests-common/grub-generator-emit-check
 ##
-## No root, no network, no grub-mkconfig.
+## No network, no grub-mkconfig. The checker needs bwrap, which the unprivileged CI
+## container cannot run.
 
 set -o errexit
 set -o nounset

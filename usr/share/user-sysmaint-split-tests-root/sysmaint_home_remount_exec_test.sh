@@ -18,11 +18,7 @@
 ## Drives the REAL helper from the checkout. mount/findmnt are exported shell
 ## functions: a child `bash <helper>` imports them, and a shell function wins
 ## command lookup over the helper's own `PATH=` reset, so the subject runs
-## unmodified with no root, no real mount, no production test seam.
-##
-## Every helper code path exits early when /home/sysmaint is absent, so the
-## subject is only meaningfully exercisable on a sysmaint-split system; the run
-## is environment-gated on that directory.
+## unmodified. Root and a private mount namespace provide its /home/sysmaint.
 
 set -o errexit
 set -o nounset
@@ -45,12 +41,10 @@ if [ ! -x "${helper}" ]; then
    exit 1
 fi
 
-## Every helper path short-circuits at `[ ! -d /home/sysmaint ]`, so without the
-## account's home the subject cannot be exercised at all.
-if [ ! -d /home/sysmaint ]; then
-   printf '%s\n' "SKIP: /home/sysmaint absent; not a user-sysmaint-split system" >&2
-   ## style-ok: allow-skip: /home/sysmaint exists only on a user-sysmaint-split system
-   exit 77
+if [ "${1:-}" != '--in-namespace' ]; then
+   rc=0
+   unshare --mount -- bash -- "$0" --in-namespace || rc=$?
+   exit "${rc}"
 fi
 
 work_dir="$(mktemp --directory)"
@@ -59,6 +53,13 @@ cleanup() {
    safe-rm --recursive --force -- "${work_dir}"
 }
 trap cleanup EXIT
+
+## The helper does nothing without this directory. The checkout can be below /home.
+cp -- "${helper}" "${work_dir}/helper"
+helper="${work_dir}/helper"
+/usr/bin/mount -t tmpfs tmpfs /home
+mkdir -- /home/sysmaint
+
 call_log="${work_dir}/calls"
 export call_log
 
