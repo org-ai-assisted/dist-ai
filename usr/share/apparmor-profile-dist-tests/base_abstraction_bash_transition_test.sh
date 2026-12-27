@@ -18,9 +18,9 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
-abstraction="$(readlink --canonicalize -- "${APPARMOR_PROFILE_DIST_REPO:-}/etc/apparmor.d/abstractions/base.d/kicksecure")"
-if [ ! -r "${abstraction}" ]; then
-  printf '%s\n' "FAIL: not readable: '${abstraction}'; set APPARMOR_PROFILE_DIST_REPO to a checkout." >&2
+abstraction="$(readlink --canonicalize-missing -- "${APPARMOR_PROFILE_DIST_REPO:-}/etc/apparmor.d/abstractions/base.d/kicksecure")"
+if [ ! -f "${abstraction}" ]; then
+  printf '%s\n' "FAIL: not a file: '${abstraction}'; set APPARMOR_PROFILE_DIST_REPO to a checkout." >&2
   exit 1
 fi
 
@@ -36,7 +36,7 @@ compile_case() {
   local profile out
   profile="${work_dir}/$1"
   {
-    printf '%s\n' '@{PROC}=/proc/'
+    printf '%s\n' 'include <tunables/global>'
     printf '%s\n' "profile dist_ai_$1 {"
     printf '%s\n' "  include \"${abstraction}\""
     printf '%s\n' "  $2"
