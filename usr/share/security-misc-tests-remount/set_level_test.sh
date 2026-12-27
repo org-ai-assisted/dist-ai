@@ -139,9 +139,9 @@ source_config() {
   done
 }
 STUB
-## The real lockfile.sh. It keeps its locks below XDG_RUNTIME_DIR.
-helper_scripts_repo="${HELPER_SCRIPTS_PATH:-${repo}/../helper-scripts}"
-lockfile_sh="$(realpath -- "${helper_scripts_repo}/usr/libexec/helper-scripts/lockfile.sh")"
+## The real lockfile.sh, installed or from the checkout HELPER_SCRIPTS_PATH names. It
+## keeps its locks below XDG_RUNTIME_DIR.
+lockfile_sh="$(realpath -- "${HELPER_SCRIPTS_PATH:-}/usr/libexec/helper-scripts/lockfile.sh")"
 [ -f "${lockfile_sh}" ] || fail "lockfile.sh missing: '${lockfile_sh}'."
 ln --symbolic -- "${lockfile_sh}" "${helper_lib_dir}/lockfile.sh"
 export HELPER_SCRIPTS_PATH="${test_dir}/helper"
@@ -310,11 +310,12 @@ grep --quiet 'must be run as root' <<< "${out}" \
 ## stubbed 'mv' holds the first one between writing the staging file and renaming it.
 bash -- "${rs_bin}" --set-level 0 >/dev/null || fail "--set-level 0 exited non-zero."
 mkfifo -- "${test_dir}/reached" "${test_dir}/continue"
-cat > "${stub_dir}/mv" <<STUB
+export RS_TEST_DIR="${test_dir}"
+cat > "${stub_dir}/mv" <<'STUB'
 #!/bin/bash
-printf '%s\n' reached > '${test_dir}/reached'
-read -r _ < '${test_dir}/continue'
-exec /usr/bin/mv "\$@"
+printf '%s\n' reached > "${RS_TEST_DIR}/reached"
+read -r _ < "${RS_TEST_DIR}/continue"
+exec /usr/bin/mv "$@"
 STUB
 chmod 0755 -- "${stub_dir}/mv"
 bash -- "${rs_bin}" --set-level 1 >/dev/null 2>&1 &
@@ -322,12 +323,15 @@ first_pid="$!"
 read -r -t 60 _ <> "${test_dir}/reached" || fail "first --set-level never reached 'mv'."
 safe-rm --force -- "${stub_dir}/mv"
 rc=0
-out="$(bash -- "${rs_bin}" --set-level 2 2>&1)" || rc="$?"
+## Bounded: a lock that waits would wait for the first one, which waits for this test.
+out="$(timeout --kill-after=60 60 bash -- "${rs_bin}" --set-level 2 2>&1)" || rc="$?"
 level="$(print_config_level)"
 printf '%s\n' continue > "${test_dir}/continue"
 first_rc=0
 wait "${first_pid}" || first_rc="$?"
-[ "${rc}" -eq 75 ] || fail "concurrent --set-level exited ${rc}, expected 75: ${out}"
+[ "${rc}" -ne 0 ] || fail "concurrent --set-level exited 0: ${out}"
+grep --quiet 'already running' <<< "${out}" \
+  || fail "concurrent --set-level (exit ${rc}) was not refused by the lock: ${out}"
 [ "${level}" = '0' ] || fail "concurrent --set-level changed the level to '${level}'."
 [ "${first_rc}" -eq 0 ] || fail "first --set-level exited ${first_rc}."
 level="$(print_config_level)"
