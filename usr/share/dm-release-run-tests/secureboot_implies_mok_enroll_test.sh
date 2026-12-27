@@ -56,11 +56,19 @@ iso_stub="${stubbin}/iso-download-stub"
    printf '%s\n' 'exit 0'
 } > "${iso_stub}"
 
-## dm-calamares-install recorder: record argv, succeed (the install itself is not under test).
+## leapctl: record the account whose privleap comm socket was opened.
+socket_log="${work}/privleap-sockets"
+{
+   printf '%s\n' '#!/bin/bash'
+   printf '%s\n' "[ \"\$1\" != '--create' ] || printf '%s\\n' \"\$2\" >> '${socket_log}'"
+} > "${stubbin}/leapctl"
+
+## dm-calamares-install recorder: record argv and the accounts with an open privleap socket,
+## succeed (the install itself is not under test).
 install_stub="${stubbin}/dm-calamares-install"
 {
    printf '%s\n' '#!/bin/bash'
-   printf '%s\n' "printf '%s\\n' \"\$*\" >> '${install_argv}'"
+   printf '%s\n' "printf '%s\\n' \"\$* sockets=\$(paste --serial --delimiters=, -- '${socket_log}')\" >> '${install_argv}'"
    printf '%s\n' 'exit 0'
 } > "${install_stub}"
 
@@ -77,7 +85,7 @@ sudo_stub="${stubbin}/sudo"
    printf '%s\n' 'done'
    printf '%s\n' 'exec "${args[@]}" "$@"'
 } > "${sudo_stub}"
-chmod 0770 -- "${iso_stub}" "${install_stub}" "${sudo_stub}"
+chmod 0770 -- "${iso_stub}" "${install_stub}" "${sudo_stub}" "${stubbin}/leapctl"
 
 export PATH="${stubbin}:${PATH}"
 export ISO_DOWNLOAD="${iso_stub}"
@@ -102,6 +110,7 @@ has_arg() { case " $2 " in *" $1 "*) return 0 ;; *) return 1 ;; esac }
 ## Run the lane for a given firmware and return the recorded install argv.
 argv_for_firmware() {
    true > "${install_argv}"
+   true > "${socket_log}"
    firmware="$1"
    export firmware
    rt_lane_kicksecure "persist-inst-kicksecure" 18.2.3.5 >/dev/null 2>&1 || true
@@ -123,6 +132,12 @@ bios_argv="$(argv_for_firmware 'bios')"
 ## installer) would false-pass the --mok-enroll-absent assertion below.
 check "bios reached the installer" "$(has_arg '--firmware bios' "${bios_argv}" && printf '%s' true || printf '%s' false)"
 check "bios does NOT pass --mok-enroll" "$(has_arg '--mok-enroll' "${bios_argv}" && printf '%s' false || printf '%s' true)"
+
+## The runner never logs in, so without this its privleap actions have no socket to talk to.
+for argv in "${sb_argv}" "${efi_argv}" "${bios_argv}"; do
+   check "the runner's privleap socket was open first: ${argv#*--firmware }" \
+      "$(has_arg 'sockets=persist-inst-kicksecure' "${argv}" && printf '%s' true || printf '%s' false)"
+done
 
 if [ "${failures}" -ne 0 ]; then
    printf '%s\n' "" "${failures} mok-enroll coupling assertion(s) failed" >&2

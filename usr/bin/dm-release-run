@@ -2145,9 +2145,9 @@ rt_lane_kicksecure() {
    ## the installed system boots under SB with its modules loading. Only the efi-secureboot lane.
    if [ "${firmware}" = 'efi-secureboot' ]; then
       mok_arg=( --mok-enroll )
-      ## --mok-enroll's host-side MOK read uses the 'vbox-disk-extract-mok' privleap action.
-      rt_open_privleap_socket "${account}"
    fi
+   ## On any firmware: each boot of the installed system selects its mode through privleap.
+   rt_open_privleap_socket "${account}"
 
    ## cb_env (patched VBoxManage + LD_LIBRARY_PATH) rides the same `env` prefix as the session
    ## identity; cb_arg adds --coreboot-rom. Both empty on the normal lanes -> the argv is unchanged.
