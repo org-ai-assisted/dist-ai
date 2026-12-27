@@ -48,8 +48,12 @@ _REACHED = 'printf "REACHED\\n" >&2\n'
 
 class ClosedStdout(unittest.TestCase):
     def _run(self, body: str, reader_open: bool):
+        run_check = T.run_check_script()
+        ## run_check finds msgcollector through this prefix, by default the installed one.
+        prefix = run_check.removesuffix(
+            '/usr/libexec/msgcollector/msgdispatcher_run_check')
         with tempfile.TemporaryDirectory() as work:
-            env = dict(os.environ, RUN_CHECK=T.run_check_script(),
+            env = dict(os.environ, RUN_CHECK=run_check, MSGCOLLECTOR_PATH=prefix,
                        XDG_RUNTIME_DIR=work, HOME=work)
             read_fd, write_fd = os.pipe()
             if not reader_open:
