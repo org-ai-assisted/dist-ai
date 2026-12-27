@@ -10,11 +10,10 @@
 ## Every .clusterfuzzlite/Dockerfile that builds FROM base-builder-python MUST
 ## pin the SAME digest, so every package builds on the same base.
 ##
-## Every OSS-Fuzz base image (C and Python) MUST also carry the ubuntu-20-04 tag
-## next to its digest: that is clusterfuzzlite-run-fuzzers:v1's ABI (glibc 2.31),
-## while :latest is Ubuntu 24.04, whose binaries do not load there. An untagged
-## digest pin makes Dependabot follow :latest across that boundary. The digest
-## itself is not resolved here (no network), only the tag.
+## Every OSS-Fuzz base image (C and Python) MUST also carry the ubuntu-24-04 tag
+## next to its digest: that is the Ubuntu release of clusterfuzzlite-run-fuzzers:v1.
+## An untagged digest pin makes Dependabot follow :latest across releases. The
+## digest itself is not resolved here (no network), only the tag.
 ## The "kept IN SYNC" was a prose comment only -- and had ALREADY drifted
 ## (helper-scripts lagged privleap/sdwdate). This is the gate that comment implied.
 ##
@@ -75,7 +74,7 @@ image_re='gcr\.io/oss-fuzz-base/base-builder-python([:@[:space:]]|$)'
 from_re="^[[:space:]]*FROM[[:space:]].*${image_re}"
 ## Any non-comment line, so an image named through ARG is checked too.
 any_base_re='^[^#]*gcr\.io/oss-fuzz-base/'
-tagged_base_re='gcr\.io/oss-fuzz-base/[a-z0-9-]+:ubuntu-20-04@sha256:[0-9a-f]{64}([^0-9a-f]|$)'
+tagged_base_re='gcr\.io/oss-fuzz-base/[a-z0-9-]+:ubuntu-24-04@sha256:[0-9a-f]{64}([^0-9a-f]|$)'
 
 ## Discover every CFLite Dockerfile. -H dereferences only the root argument (a
 ## symlinked checkout), NOT internal symlinks -- so a checkout-controlled symlink
@@ -112,7 +111,7 @@ for dockerfile in "${dockerfiles[@]}"; do
    while IFS= read -r base_line; do
       [ -n "${base_line}" ] || continue
       if ! [[ "${base_line}" =~ ${tagged_base_re} ]]; then
-         fail "OSS-Fuzz base image lacks the ':ubuntu-20-04@sha256:' pin (run image ABI): ${dockerfile}: ${base_line}"
+         fail "OSS-Fuzz base image lacks the ':ubuntu-24-04@sha256:' pin (run image ABI): ${dockerfile}: ${base_line}"
       fi
    done <<< "$(grep --ignore-case --extended-regexp "${any_base_re}" -- "${dockerfile}" || true)"
    ## Does the file reference the base image ANYWHERE (incl. an ARG line or a
