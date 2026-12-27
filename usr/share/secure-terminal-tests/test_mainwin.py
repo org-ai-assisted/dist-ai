@@ -185,14 +185,15 @@ _path_repo = _pathlib.Path(_inspect.getfile(M)).resolve().parents[5]
 for _doc in ('README.md', 'man/secure-terminal.1.ronn',
              'auto-generated-man-pages/secure-terminal.1',
              'usr/lib/secure-terminal.d/30_defaults.conf'):
-    # Join wrapped lines; drop the comment marks and the man page escapes; "->" is a ">" too.
-    _path_texts.append((_doc, ' '.join((_path_repo / _doc).read_text(encoding='utf-8')
-                                       .replace('\n## ', ' ').replace('\\fR', '')
-                                       .replace('\\', '').replace(' -> ', ' > ').split())))
+    # Drop the comment marks and the man page escapes.
+    _path_texts.append((_doc, (_path_repo / _doc).read_text(encoding='utf-8')
+                        .replace('\n## ', ' ').replace('\\fB', '').replace('\\fR', '')
+                        .replace('\\', '')))
 _paths_seen = dict.fromkeys((_src for _src, _ in _path_texts), 0)
 for _src, _text in _path_texts:
+    _text = ' '.join(_text.split()).replace(' -> ', ' > ')   # a path can wrap or use arrows
     for _prefix, _targets in _path_targets.items():
-        for _rest in _re.split(_prefix, _text, flags=_re.IGNORECASE)[1:]:
+        for _rest in _re.split(r'\b' + _prefix, _text, flags=_re.IGNORECASE)[1:]:
             _paths_seen[_src] += 1
             ok(_targets.match(_rest),
                'the menu path in %s exists: %r' % (_src, _prefix + _rest[:40]))
