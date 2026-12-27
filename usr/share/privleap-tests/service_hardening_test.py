@@ -100,6 +100,12 @@ def main() -> int:
         'root+CAP_SYS_ADMIN service)',
         effective not in TRUE_VALUES)
 
+    ## Actions run in the cgroup of privleapd. With the systemd default 'stop', an
+    ## action killed for its memory use would take the whole service down.
+    results.check(
+        'OOMPolicy is continue',
+        service_values(lines, 'OOMPolicy')[-1:] == ['continue'])
+
     ## leapctl@.service runs `leapctl --create %i` with Restart=on-failure, so
     ## every PERMANENT-failure exit code (one a retry cannot fix) must be in
     ## RestartPreventExitStatus, or systemd restart-loops it forever. leapctl
