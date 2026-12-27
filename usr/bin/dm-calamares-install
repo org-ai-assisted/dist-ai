@@ -1915,11 +1915,7 @@ parse_args() {
    ## default's extension to the backend's disk format (kvm -> qcow2, VBox -> vdi) so it is never a
    ## .vdi-named qcow2 (which a later extension-probing re-open would misread as vdi).
    if [ -z "${disk}" ] && [ "${reinstall}" != 'true' ]; then
-      if [ "${target}" = kvm ]; then
-         disk="$(mktemp --tmpdir --dry-run -- "${vm}.XXXXXX.qcow2")"
-      else
-         disk="$(mktemp --tmpdir --dry-run -- "${vm}.XXXXXX.vdi")"
-      fi
+      disk="$(default_disk_path)"
    fi
    ## --reinstall leaves disk empty unless --disk is given; mok_host_enroll then reads
    ## the host-side MOK cert from that disk path, so --mok-enroll needs an explicit
@@ -2195,15 +2191,21 @@ kvm_snap() {
    "${GUESTCTL}" "${vm}" shot "${out}" >/dev/null 2>&1 || true
 }
 
+## Path for a new install disk. Under the account's home, not /tmp: the privleap actions that read
+## it run as root in their own session, and /tmp is private per account.
+default_disk_path() {
+   local cache="${HOME}/.cache/dm-calamares-install" ext='vdi'
+   [ "${target}" != 'kvm' ] || ext='qcow2'
+   install -d -m 0700 -- "${cache}"
+   mktemp --tmpdir="${cache}" --dry-run -- "${vm}.XXXXXX.${ext}"
+}
+
 ## Define + START the fresh install domain: a blank LUKS target (bus=virtio) + the installer ISO as a
 ## cdrom, firmware per --firmware. efi/efi-secureboot boot the no-SB setup-mode OVMF for the INSTALL
 ## phase (SB enforcement is added later, offline, for the installed efi-secureboot boot only -- the
 ## live ISO's unsigned modules must load now). virt-install --noautoconsole returns once started.
 kvm_build_install_domain() {
    [ -n "${iso}" ] || die "${SETUP_RC}" "kvm install lane requires --iso (the installer media)"
-   local cache="${HOME}/.cache/dm-calamares-install"
-   install -d -m 0700 -- "${cache}"
-   [ -n "${disk}" ] || disk="${cache}/${vm}.qcow2"
    kvm_guard_names
    kvm_predestroy
    ## Fresh blank target on our own cache path (qemu-img create refuses an existing file).
