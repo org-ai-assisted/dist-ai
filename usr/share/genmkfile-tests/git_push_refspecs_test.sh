@@ -118,6 +118,11 @@ fi
 make_repo
 export make_git_tag_push_cache_dir="${workdir}/cache"
 push_refspecs "${first_tag}:refs/tags/v1"
+if [ "${rc}" -ne 0 ] \
+  || [ "$(remote_refs one.git)" != "${first_tag} refs/tags/v1" ] \
+  || [ "$(remote_refs two.git)" != "${first_tag} refs/tags/v1" ]; then
+  fail "cache: the first tag was not pushed: rc ${rc}, output: $(cat -- "${workdir}/out")"
+fi
 git -C "${repo}" tag --annotate --force --message=again v1 "${first}" >/dev/null
 second_tag="$(git -C "${repo}" rev-parse refs/tags/v1)"
 git -C "${repo}/one.git" update-ref -d refs/tags/v1
