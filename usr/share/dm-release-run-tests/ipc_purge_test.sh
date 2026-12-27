@@ -60,6 +60,7 @@ check() {
 ## Point the per-user IPC base at a throwaway dir (the function's test seam), so the
 ## purge never touches a real /tmp/.vbox-*-ipc.
 export VBOX_IPC_BASE="${work}/ipc"
+export VBOX_IPC_INSTANCE_ROOT="${work}/no-instances"
 mkdir --parents -- "${VBOX_IPC_BASE}"
 me="$(id --user --name)"
 
@@ -98,6 +99,19 @@ check "symlink at the IPC path is removed (the link itself)" \
    "$([ ! -e "${VBOX_IPC_BASE}/.vbox-eph-inst-symlink-1-ipc" ] && [ ! -L "${VBOX_IPC_BASE}/.vbox-eph-inst-symlink-1-ipc" ] && printf '%s' "true" || printf '%s' "false")"
 check "symlink target is untouched (not followed/recursed)" \
    "$([ -f "${target_dir}/keep" ] && printf '%s' "true" || printf '%s' "false")"
+
+## Case 5: with pam_namespace the account's /tmp is <instances>/<account>; a stale foreign-owned
+## dir there is purged too, and one the account owns is kept.
+export VBOX_IPC_INSTANCE_ROOT="${work}/tmp-inst"
+inst_foreign="${VBOX_IPC_INSTANCE_ROOT}/${foreign_acct}/.vbox-${foreign_acct}-ipc"
+inst_mine="${VBOX_IPC_INSTANCE_ROOT}/${me}/.vbox-${me}-ipc"
+mkdir --parents -- "${inst_foreign}" "${inst_mine}"
+rt_purge_foreign_vbox_ipc "${foreign_acct}"
+rt_purge_foreign_vbox_ipc "${me}"
+check "foreign-owned IPC dir in the account's private instance removed" \
+   "$([ ! -e "${inst_foreign}" ] && printf '%s' "true" || printf '%s' "false")"
+check "account-owned IPC dir in its private instance preserved" \
+   "$([ -d "${inst_mine}" ] && printf '%s' "true" || printf '%s' "false")"
 
 if [ "${failures}" -ne 0 ]; then
    printf '%s\n' "" "${failures} ipc-purge assertion(s) failed" >&2

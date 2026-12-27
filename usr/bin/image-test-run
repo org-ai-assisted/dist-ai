@@ -38,6 +38,9 @@ me="${0##*/}"
 ## match the results-plane provisioning (results_plane.sh).
 RESULTS_ROOT="${IMAGE_TEST_RESULTS_ROOT:-/var/www/results}"
 DM_VBOX="${DM_VBOX:-dm-smbios-reader-vbox}"
+## Files this root runner and TEST_USER both open live here (dist-ai.tmpfiles creates it). Never
+## the shared temp dirs: pam_namespace gives every account its own private copy of those.
+DM_STAGE_DIR="${DM_STAGE_DIR:-/var/lib/dist-ai-stage}"
 
 ## Resolve the shared results-plane publisher from the checkout (sibling
 ## ../libexec) or the installed path; same source either way.
@@ -152,7 +155,7 @@ main() {
    rc=0
    if [ "${TARGET}" = 'kvm' ]; then
       local dm_qemu
-      artifact="$(sudo -u "${TEST_USER}" -- mktemp --tmpdir "image-test-${NAME}.XXXXXX.log")"
+      artifact="$(sudo -u "${TEST_USER}" -- mktemp --tmpdir="${DM_STAGE_DIR}" "image-test-${NAME}.XXXXXX.log")"
       ## dm-smbios-reader-qemu lives BESIDE the serial tool (same share dir), NOT on PATH in
       ## the installed package; pass its path explicitly -- the serial tool otherwise
       ## defaults to a PATH lookup that fails SETUP in production (mirrors the existing
@@ -185,7 +188,7 @@ main() {
       publish_args=( "${RESULTS_ROOT}" "${NAME}" "${TEST_USER}" "${MODE}" \
          "${rc}" "" --step-stdout-file "${artifact}" --target "${TARGET}" "${expect[@]}" )
    else
-      artifact="$(sudo -u "${TEST_USER}" -- mktemp --tmpdir "image-test-${NAME}.XXXXXX.png")"
+      artifact="$(sudo -u "${TEST_USER}" -- mktemp --tmpdir="${DM_STAGE_DIR}" "image-test-${NAME}.XXXXXX.png")"
       ## The VM step may FAIL (that is the signal we publish) -- capture rc, never
       ## let it abort the publish. The publisher derives verdict/pass/status from rc.
       sudo -u "${TEST_USER}" -- "${DM_VBOX}" "${MODE}" "${DM_ARGS[@]}" \

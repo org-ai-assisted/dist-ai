@@ -62,6 +62,7 @@ source "${subject}"
 
 failures=0
 work="$(mktemp --directory --tmpdir dm-release-run-whonix.XXXXXX)"
+export DM_STAGE_DIR="${work}"
 
 whonix_lane_test_cleanup() {
    [ -n "${work}" ] || return 0

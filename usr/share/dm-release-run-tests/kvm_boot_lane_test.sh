@@ -79,6 +79,7 @@ srcid() {
 me_acct="$(id -un)"
 
 work="$(mktemp --directory --tmpdir dmrt-kvmboot.XXXXXX)"
+export DM_STAGE_DIR="${work}"
 # shellcheck disable=SC2317  ## runs via the EXIT trap
 cleanup() {
    ## Reap any still-blocked fake-qemu stand-ins FIRST, so an early exit (a failed assert under

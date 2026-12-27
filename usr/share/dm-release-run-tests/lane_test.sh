@@ -38,6 +38,7 @@ source "${subject}"
 
 failures=0
 work="$(mktemp --directory --tmpdir dm-release-run-lane.XXXXXX)"
+export DM_STAGE_DIR="${work}"
 
 lane_test_cleanup() {
    [ -n "${work}" ] || return 0

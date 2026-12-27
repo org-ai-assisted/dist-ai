@@ -136,6 +136,11 @@ esac
 ## unit test overrides it via the env var.
 ## style-ok: no-tmp-hardcode -- VBox's fixed per-user IPC socket dir for the sudo'd account
 VBOX_IPC_BASE="${VBOX_IPC_BASE:-/tmp}"
+## pam_namespace mounts <root>/<account> as that account's /tmp, so root finds the socket dir here.
+VBOX_IPC_INSTANCE_ROOT="${VBOX_IPC_INSTANCE_ROOT:-/run/pam_namespace/tmp-inst}"
+## Files that root and a test account both open live here (dist-ai.tmpfiles creates it). Never
+## /tmp, /var/tmp or /dev/shm: pam_namespace gives every account its own private copy of those.
+DM_STAGE_DIR="${DM_STAGE_DIR:-/var/lib/dist-ai-stage}"
 
 ## KVM backend seams (parallel to VBOXMANAGE), selected by --target kvm. libvirt is per-user
 ## (qemu:///session) -- the domains/disks are owned by the test account, mirroring the per-$HOME
@@ -966,23 +971,25 @@ rt_lock_account() {
 ## account legitimately keeps its dir across runs). Idempotent; self-heals a prior run
 ## that crashed before image-test-gc could clean up.
 rt_purge_foreign_vbox_ipc() {
-   local account dir owner
+   local account base dir owner
    account="$1"
    ## KVM has no per-account VBoxXPCOMIPCD socket dir: qemu:///session state is the user's own
    ## libvirt session, cleaned with the account ($HOME). Nothing foreign to purge.
    [ "${target}" != kvm ] || return 0
-   dir="${VBOX_IPC_BASE}/.vbox-${account}-ipc"
-   ## A real IPC dir is a plain directory. This path lives in world-writable /tmp,
-   ## so a symlink here is never ours (stale or planted): remove the LINK itself --
-   ## never --recursive, never stat/rm through it to a target -- then stop.
-   if [ -L "${dir}" ]; then
-      safe-rm --force -- "${dir}"
-      return 0
-   fi
-   [ -e "${dir}" ] || return 0
-   owner="$(stat --format='%U' -- "${dir}" 2>/dev/null || true)"
-   [ "${owner}" = "${account}" ] && return 0
-   safe-rm --recursive --force -- "${dir}"
+   for base in "${VBOX_IPC_BASE}" "${VBOX_IPC_INSTANCE_ROOT}/${account}"; do
+      dir="${base}/.vbox-${account}-ipc"
+      ## A real IPC dir is a plain directory. This path lives in a world-writable dir,
+      ## so a symlink here is never ours (stale or planted): remove the LINK itself --
+      ## never --recursive, never stat/rm through it to a target.
+      if [ -L "${dir}" ]; then
+         safe-rm --force -- "${dir}"
+         continue
+      fi
+      [ -e "${dir}" ] || continue
+      owner="$(stat --format='%U' -- "${dir}" 2>/dev/null || true)"
+      [ "${owner}" != "${account}" ] || continue
+      safe-rm --recursive --force -- "${dir}"
+   done
 }
 
 rt_create_clean_account() {
@@ -1870,7 +1877,7 @@ rt_lane_kvm_boot() {
       ## One cell per firmware aggregates every inner disk; shots from all disks land flat in one dir
       ## (role-prefixed labels keep their filenames distinct), so the published cell shows the whole
       ## appliance.
-      if ! cell_shot_dir="$(sudo -u "${account}" -- mktemp --directory --tmpdir "dm-release-run-kvm-shots.XXXXXX")"; then
+      if ! cell_shot_dir="$(sudo -u "${account}" -- mktemp --directory --tmpdir="${DM_STAGE_DIR}" "dm-release-run-kvm-shots.XXXXXX")"; then
          log error "cannot allocate the kvm boot shot dir for '${guest}-${interface}-${fw}'"
          rt_publish_result "${guest}" "${version}" "${account}" boot "${SETUP_RC}" "" "${guest_expect}"
          overall_rc="$(rt_rc_worst "${overall_rc}" "${rt_effective_rc}")"
@@ -2084,7 +2091,7 @@ rt_lane_kicksecure() {
    ## "" / --shot-dir "" / --check-log "". Check each explicitly (like the built-ISO staging
    ## guards above) and abort INCONCLUSIVE (SETUP_RC) before the install.
    ## Disposable LUKS passphrase for the install, readable only by the account.
-   if ! pass_file="$(sudo -u "${account}" -- mktemp --tmpdir "dm-release-run-pass.XXXXXX")"; then
+   if ! pass_file="$(sudo -u "${account}" -- mktemp --tmpdir="${DM_STAGE_DIR}" "dm-release-run-pass.XXXXXX")"; then
       log error "cannot allocate the install passphrase file"
       rt_publish_result kicksecure "${version}" "${account}" calamares-install "${SETUP_RC}" "" Kicksecure
       return "${SETUP_RC}"
@@ -2093,7 +2100,7 @@ rt_lane_kicksecure() {
    ## Account-owned shot DIR; dm-calamares-install drops milestone shots (NN-<milestone>.png,
    ## the install "full story") here, and image_test_results_publish publishes the whole
    ## ordered sequence. Account-owned + root forwards each path no-follow to the emitter.
-   if ! shot_dir="$(sudo -u "${account}" -- mktemp --directory --tmpdir "dm-release-run-shots.XXXXXX")"; then
+   if ! shot_dir="$(sudo -u "${account}" -- mktemp --directory --tmpdir="${DM_STAGE_DIR}" "dm-release-run-shots.XXXXXX")"; then
       log error "cannot allocate the install milestone-shot directory"
       sudo -u "${account}" -- safe-rm --force -- "${pass_file}" 2>/dev/null || true
       rt_publish_result kicksecure "${version}" "${account}" calamares-install "${SETUP_RC}" "" Kicksecure
@@ -2101,14 +2108,14 @@ rt_lane_kicksecure() {
    fi
    ## Account-owned sink for a FAILED release check's own in-guest output, so the run
    ## record explains WHY it failed (otherwise lost on power-off).
-   if ! check_log="$(sudo -u "${account}" -- mktemp --tmpdir "dm-release-run-checklog.XXXXXX")"; then
+   if ! check_log="$(sudo -u "${account}" -- mktemp --tmpdir="${DM_STAGE_DIR}" "dm-release-run-checklog.XXXXXX")"; then
       log error "cannot allocate the install check-log sink"
       sudo -u "${account}" -- safe-rm --recursive --force -- "${pass_file}" "${shot_dir}" 2>/dev/null || true
       rt_publish_result kicksecure "${version}" "${account}" calamares-install "${SETUP_RC}" "" Kicksecure
       return "${SETUP_RC}"
    fi
    ## Account-owned sink for the firmware-lane evidence the install captures in-guest.
-   if ! firmware_evidence_file="$(sudo -u "${account}" -- mktemp --tmpdir "dm-release-run-fwevidence.XXXXXX")"; then
+   if ! firmware_evidence_file="$(sudo -u "${account}" -- mktemp --tmpdir="${DM_STAGE_DIR}" "dm-release-run-fwevidence.XXXXXX")"; then
       log error "cannot allocate the firmware-evidence sink"
       sudo -u "${account}" -- safe-rm --recursive --force -- "${pass_file}" "${shot_dir}" "${check_log}" 2>/dev/null || true
       rt_publish_result kicksecure "${version}" "${account}" calamares-install "${SETUP_RC}" "" Kicksecure
@@ -2282,7 +2289,7 @@ rt_lane_whonix_leak() {
    ## silently run with `--shot-dir ""` (a valid but storyless run); check explicitly and abort
    ## INCONCLUSIVE (SETUP_RC) so a provisioning gap never hides as a storyless pass -- mirrors the
    ## inst lane's check-log guard.
-   if ! shot_dir="$(sudo -u "${account}" -- mktemp --directory --tmpdir "dm-release-run-whonix-leak-shots.XXXXXX")"; then
+   if ! shot_dir="$(sudo -u "${account}" -- mktemp --directory --tmpdir="${DM_STAGE_DIR}" "dm-release-run-whonix-leak-shots.XXXXXX")"; then
       log error "cannot allocate the whonix leak milestone-shot directory"
       rt_publish_result whonix "${version}" "${account}" whonix-pair "${SETUP_RC}" "" tor-confirm
       return "${SETUP_RC}"
@@ -2428,7 +2435,7 @@ rt_lane_whonix_inst() {
    ## errexit is OFF in this lane (called `... || rc=$?`), so a failed mktemp would yield
    ## check_log="" and run the battery with no diagnostic sink -- check explicitly and abort
    ## INCONCLUSIVE (SETUP_RC) before the battery, like the kicksecure lane's staging guards.
-   if ! check_log="$(sudo -u "${account}" -- mktemp --tmpdir "dm-release-run-whonix-checklog.XXXXXX")"; then
+   if ! check_log="$(sudo -u "${account}" -- mktemp --tmpdir="${DM_STAGE_DIR}" "dm-release-run-whonix-checklog.XXXXXX")"; then
       log error "cannot allocate the whonix functional-lane check-log sink"
       rt_publish_result whonix "${version}" "${account}" whonix-func "${SETUP_RC}" "" release-checks
       return "${SETUP_RC}"
@@ -2441,7 +2448,7 @@ rt_lane_whonix_inst() {
    ## emitter. errexit is OFF here (`... || rc=$?`), so a failed mktemp would silently run with
    ## `--shot-dir ""` (a storyless run) -- check explicitly and abort INCONCLUSIVE (SETUP_RC),
    ## mirroring the leak lane's shot-dir guard and this lane's check-log guard above.
-   if ! shot_dir="$(sudo -u "${account}" -- mktemp --directory --tmpdir "dm-release-run-whonix-func-shots.XXXXXX")"; then
+   if ! shot_dir="$(sudo -u "${account}" -- mktemp --directory --tmpdir="${DM_STAGE_DIR}" "dm-release-run-whonix-func-shots.XXXXXX")"; then
       log error "cannot allocate the whonix functional-lane milestone-shot directory"
       rt_publish_result whonix "${version}" "${account}" whonix-func "${SETUP_RC}" "" release-checks
       sudo -u "${account}" -- safe-rm --force -- "${check_log}" 2>/dev/null || true

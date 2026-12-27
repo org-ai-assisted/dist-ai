@@ -82,6 +82,7 @@ def _make_env(tmp_path, target_line, dm_vbox_body='exit 0\n',
     environ['PATH'] = str(binp) + os.pathsep + environ['PATH']
     environ['DM_VBOX'] = str(dm_vbox)
     environ['DM_IMAGE_TEST'] = str(dm_image_test)
+    environ['DM_STAGE_DIR'] = str(tmp_path)
     environ['IMAGE_TEST_RESULTS_ROOT'] = str(tmp_path / 'results')
     return {'config': config, 'marker': marker, 'im_marker': im_marker,
             'results': tmp_path / 'results', 'environ': environ}
@@ -200,3 +201,15 @@ def test_target_virtualbox_explicit_runs_vbox(tmp_path):
     res = _run(env)
     assert res.returncode == 0, res.stdout + res.stderr
     assert env['marker'].exists(), 'virtualbox target did not invoke the vbox tool'
+
+
+def test_default_stage_dir_is_the_packaged_shared_one(tmp_path):
+    """Without DM_STAGE_DIR the artifact is made in the directory dist-ai.tmpfiles creates."""
+    env = _make_env(tmp_path, 'TARGET="kvm"',
+                    dm_args=['--disk', '/x.qcow2'])
+    del env['environ']['DM_STAGE_DIR']
+    calls = tmp_path / 'mktemp.calls'
+    _write_exec(tmp_path / 'bin' / 'mktemp',
+                'echo "$@" >> "' + str(calls) + '"\nexit 1\n')
+    _run(env)
+    assert '--tmpdir=/var/lib/dist-ai-stage ' in calls.read_text()

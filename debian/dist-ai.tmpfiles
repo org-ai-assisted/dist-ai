@@ -19,3 +19,7 @@ f /run/dm-vm-lock/slot.1 0660 root vboxusers -
 f /run/dm-vm-lock/slot.2 0660 root vboxusers -
 f /run/dm-vm-lock/slot.3 0660 root vboxusers -
 f /run/dm-vm-lock/slot.4 0660 root vboxusers -
+# Files root and a test account hand to each other (dm-release-run, image-test-run, and
+# private-ai-config's *-remote tools). Outside /tmp because pam_namespace gives every account
+# its own private /tmp, /var/tmp and /dev/shm.
+d /var/lib/dist-ai-stage 1777 root root 10d

@@ -35,6 +35,7 @@ fi
 source "${subject}"
 
 work="$(mktemp --directory --tmpdir dm-release-run-fwrec.XXXXXX)"
+export DM_STAGE_DIR="${work}"
 # shellcheck disable=SC2317  ## runs via the EXIT trap
 cleanup() { safe-rm --recursive --force -- "${work}"; }
 trap cleanup EXIT

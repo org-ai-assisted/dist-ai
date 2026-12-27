@@ -33,6 +33,8 @@ LIBVIRT_DEFAULT_URI="${LIBVIRT_DEFAULT_URI:-qemu:///session}"
 ## TMPDIR); its fixed socket location, not a redirectable temp path. Test overrides.
 ## style-ok: no-tmp-hardcode -- VBox's fixed per-user IPC socket dir for the sudo'd account
 VBOX_IPC_BASE="${VBOX_IPC_BASE:-/tmp}"
+## pam_namespace mounts <root>/<account> as that account's /tmp, so root finds the socket dir here.
+VBOX_IPC_INSTANCE_ROOT="${VBOX_IPC_INSTANCE_ROOT:-/run/pam_namespace/tmp-inst}"
 
 die() {
    printf '%s\n' "${me}: ERROR: ${2}" >&2
@@ -199,12 +201,13 @@ main() {
    ## refused above), so removing it unconditionally here is safe.
    ## A symlink at this world-writable /tmp path is never a real IPC dir -- remove
    ## the LINK itself, never --recursive through it to a target.
-   ipc_dir="${VBOX_IPC_BASE}/.vbox-${user}-ipc"
-   if [ -L "${ipc_dir}" ]; then
-      safe-rm --force -- "${ipc_dir}"
-   else
-      safe-rm --recursive --force -- "${ipc_dir}"
-   fi
+   for ipc_dir in "${VBOX_IPC_BASE}/.vbox-${user}-ipc" "${VBOX_IPC_INSTANCE_ROOT}/${user}/.vbox-${user}-ipc"; do
+      if [ -L "${ipc_dir}" ]; then
+         safe-rm --force -- "${ipc_dir}"
+      else
+         safe-rm --recursive --force -- "${ipc_dir}"
+      fi
+   done
    printf '%s\n' "${me}: done"
 }
 
