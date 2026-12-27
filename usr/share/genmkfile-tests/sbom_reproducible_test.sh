@@ -52,14 +52,14 @@ printf '%s\n' "INFO: genmkfile under test: ${genmkfile_bin}"
 workdir="$(mktemp --directory)"
 cleanup() { safe-rm --recursive --force -- "${workdir}"; }
 trap cleanup EXIT
-mkdir -- "${workdir}/debian"
+mkdir --parents -- "${workdir}/tree/debian"
 
 ## Section drives the component 'section' property; the two Depends become two dependency
 ## components. No REUSE.toml -> the license path stays off. Build-Depends-Arch and
 ## Build-Depends-Indep carry distinctive sentinel names: the emitter must read all three
 ## build-dependency fields, so both sentinels must surface as excluded components. On the
 ## pre-fix emitter (plain Build-Depends only) they are absent -> the arch/indep check fails.
-cat > "${workdir}/debian/control" <<'EOF'
+cat > "${workdir}/tree/debian/control" <<'EOF'
 Source: sbomreprodemo
 Section: net
 Priority: optional
@@ -77,7 +77,7 @@ Description: genmkfile SBOM reproducibility fixture
 EOF
 
 ## Fixed PAST release date: a wall-clock timestamp would miss it by years.
-cat > "${workdir}/debian/changelog" <<'EOF'
+cat > "${workdir}/tree/debian/changelog" <<'EOF'
 sbomreprodemo (1.0-1) unstable; urgency=medium
 
   * Fixture.
@@ -95,7 +95,7 @@ run_sbom() {
    ## Keep stderr (do not discard): a failure must surface its REAL cause, not a fixed guess.
    ## Likeliest is a missing python3-cyclonedx-lib / python3-packageurl (genmkfile Depends), but
    ## a dispatcher-preamble abort (DISTDIR/destdir/version) prints here too and must be visible.
-   ( unset SOURCE_DATE_EPOCH; cd -- "${workdir}" && "${genmkfile_bin}" sbom ) >/dev/null 2>"${workdir}/sbom.err"
+   ( unset SOURCE_DATE_EPOCH; cd -- "${workdir}/tree" && "${genmkfile_bin}" sbom ) >/dev/null 2>"${workdir}/sbom.err"
 }
 
 if ! run_sbom; then
@@ -111,7 +111,7 @@ if ! run_sbom; then
 fi
 cp -- "${sbom_file}" "${workdir}/run2.json"
 
-source_date_epoch="$(dpkg-parsechangelog --file="${workdir}/debian/changelog" --show-field=Timestamp)"
+source_date_epoch="$(dpkg-parsechangelog --file="${workdir}/tree/debian/changelog" --show-field=Timestamp)"
 
 ## All JSON-semantic assertions live in the standalone helper (no inline 'python3 -c'), run
 ## directly via its shebang so its '-Bsu' flags survive. Not exec'd: the EXIT trap must still

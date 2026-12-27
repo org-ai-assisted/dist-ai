@@ -186,8 +186,7 @@ libvirt_target_qcow2_xz_archive_file="${build_folder}/Whonix-Gateway.libvirt.xz"
 export dist_binary_build_folder SHORT_VMNAME vm_multiple dist_build_qcow2 \
    dist_build_type_short binary_image_qcow2_file libvirt_target_qcow2_xz_archive_file
 
-## The function deletes its input members, so lay down fresh copies from the
-## master before each invocation.
+## Lay down fresh input members from the master before each invocation.
 prepare_members() {
    safe-rm --recursive --force -- "${build_folder}"
    mkdir --parents -- "${build_folder}"
@@ -276,6 +275,51 @@ elif [ "${guard_rc}" -eq 0 ]; then
    fail "guard: real libvirt_compress() did NOT abort on unset SOURCE_DATE_EPOCH"
 else
    fail "guard: aborted (exit ${guard_rc}) but still left an archive behind"
+fi
+
+## A failure after compression must be recoverable by a rerun: libvirt_compress
+## recreates the archive, so its inputs may only go once the release is complete.
+## Drives the REAL main() with the unrelated steps stubbed.
+main_src="$(sed -n -e '/^main()/,/^}/p' -e '/^compressed_inputs_delete()/,/^}/p' -- "${subject}")"
+main_file="${workdir}/main.bsh"
+{
+   printf '%s\n' "${main_src}"
+   for step in sanity_tests installer_dist virtualbox_export windows_installer; do
+      printf '%s\n' "${step}() { true; }"
+   done
+   # shellcheck disable=SC2016  # expands when the generated file runs
+   printf '%s\n' 'signatures_create() { [ ! -e "${sign_fails}" ]; }'
+} > "${main_file}"
+# shellcheck disable=SC1090 # dynamic path: the functions are extracted at runtime
+source "${main_file}"
+export SOURCE_DATE_EPOCH=1445385600
+dist_build_type_long="workstation"
+sign_fails="${workdir}/sign_fails"
+export dist_build_type_long sign_fails
+
+prepare_members
+touch -- "${sign_fails}"
+## A background job, because '||' would disable errexit inside main.
+( main ) >"${workdir}/main.log" 2>&1 &
+failed_rc=0
+wait "$!" || failed_rc="$?"
+if [ "${failed_rc}" -ne 0 ] && [ -f "${build_folder}/Whonix-Gateway.qcow2" ] \
+   && [ -f "${build_folder}/Whonix-Gateway.xml" ]; then
+   pass "rerun: a signing failure (exit ${failed_rc}) keeps the compression inputs"
+else
+   fail "rerun: inputs gone after a signing failure (exit ${failed_rc})"
+fi
+
+safe-rm --force -- "${sign_fails}"
+( main ) >"${workdir}/main.log" 2>&1 &
+rerun_rc=0
+wait "$!" || rerun_rc="$?"
+if [ "${rerun_rc}" -eq 0 ] && [ -s "${libvirt_target_qcow2_xz_archive_file}" ] \
+   && [ ! -e "${build_folder}/Whonix-Gateway.qcow2" ] \
+   && [ ! -e "${build_folder}/Whonix-Gateway.xml" ]; then
+   pass "rerun: the next run completes and then deletes the inputs"
+else
+   fail "rerun: exit ${rerun_rc}, build folder: $(ls -- "${build_folder}")"
 fi
 
 if [ "${test_failures}" -ne 0 ]; then

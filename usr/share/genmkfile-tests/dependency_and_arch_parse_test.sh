@@ -326,6 +326,56 @@ else
    fail "a valid interior-dot package name was wrongly rejected: rc=${dots_rc}"
 fi
 
+## --- the 'Architecture:' value is judged by dpkg ---
+## A wildcard the parser does not know, or a typo, would empty the artifact list, which the
+## build step reads as "nothing to build for this target" and reports as a success.
+## $1 architecture field, $2 target architecture. Prints the expected artifacts.
+# shellcheck disable=SC2034  # config inputs consumed by the function under test
+parse_architecture() {
+   cat > "${test_root}/control-arch" <<EOF
+Source: archsrc
+
+Package: archpkg
+Architecture: $1
+EOF
+   make_debian_control_file_absolute_path="${test_root}/control-arch"
+   make_source_package_name='archsrc'
+   target_architecture="$2"
+   make_package_debs_files_list=()
+   make_package_list=()
+   all_target_debs_are_arch_all='true'
+   make_get_variables_parse_stanzas
+   printf '%s\n' "${make_package_debs_files_list[@]##*/}"
+}
+
+check_architecture() {
+   local field="$1" target="$2" want="$3" got rc=0
+   got="$(parse_architecture "${field}" "${target}" 2>&1)" || rc=$?
+   tests_total=$(( tests_total + 1 ))
+   if [ "${rc}" -eq 0 ] && [ "${got}" = "${want}" ]; then
+      pass "Architecture '${field}' on ${target} -> '${got}'"
+   else
+      fail "Architecture '${field}' on ${target}: want '${want}' got '${got}' rc=${rc}"
+   fi
+}
+check_architecture 'hurd-any' 'hurd-i386' 'archpkg_1.0-1_hurd-i386.deb'
+check_architecture 'any-arm' 'armhf' 'archpkg_1.0-1_armhf.deb'
+check_architecture 'linux-amd64' 'amd64' 'archpkg_1.0-1_amd64.deb'
+check_architecture 'linux-any' 'arm64' 'archpkg_1.0-1_arm64.deb'
+check_architecture 'hurd-any' 'amd64' ''
+check_architecture 'linux-amd64' 'arm64' ''
+
+for bad_field in 'amd46' 'amd64 amr64'; do
+   arch_rc=0
+   arch_out="$(parse_architecture "${bad_field}" 'amd64' 2>&1)" || arch_rc=$?
+   tests_total=$(( tests_total + 1 ))
+   if [ "${arch_rc}" -eq 66 ] && [[ "${arch_out}" == *"unknown architecture '${bad_field##* }'"* ]]; then
+      pass "Architecture '${bad_field}' is rejected as unknown"
+   else
+      fail "Architecture '${bad_field}' NOT rejected: rc=${arch_rc} out=[${arch_out}]"
+   fi
+done
+
 if [ "${tests_failed}" -ne 0 ]; then
    printf '%s\n' "dependency_and_arch_parse_test: ${tests_failed}/${tests_total} FAILED" >&2
    exit 1

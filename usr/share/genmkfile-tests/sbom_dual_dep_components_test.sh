@@ -56,12 +56,12 @@ printf '%s\n' "INFO: genmkfile under test: ${genmkfile_bin}"
 workdir="$(mktemp --directory)"
 cleanup() { safe-rm --recursive --force -- "${workdir}"; }
 trap cleanup EXIT
-mkdir -- "${workdir}/debian"
+mkdir --parents -- "${workdir}/tree/debian"
 
 ## The sentinel 'sbom-dual-dep' is declared in BOTH Depends and Build-Depends. make_sbom reads
 ## Depends -> DEPS and Build-Depends* -> BUILD_DEPS independently (no cross-list dedup), so the
 ## name reaches the emitter in both lists. No REUSE.toml -> the license path stays off.
-cat > "${workdir}/debian/control" <<'EOF'
+cat > "${workdir}/tree/debian/control" <<'EOF'
 Source: sbomdualdemo
 Section: net
 Priority: optional
@@ -76,7 +76,7 @@ Description: genmkfile SBOM dual runtime+build dependency fixture
  Throwaway package exercising 'genmkfile sbom' with one dep in both lists.
 EOF
 
-cat > "${workdir}/debian/changelog" <<'EOF'
+cat > "${workdir}/tree/debian/changelog" <<'EOF'
 sbomdualdemo (1.0-1) unstable; urgency=medium
 
   * Fixture.
@@ -89,7 +89,7 @@ sbom_file="${dist_sbom_packages_dir}/sbomdualdemo_1.0-1_source.cdx.json"
 
 ## Keep stderr: a failure must surface its REAL cause (likeliest a missing python3-cyclonedx-lib /
 ## python3-packageurl, but a dispatcher-preamble abort prints here too and must be visible).
-if ! ( cd -- "${workdir}" && "${genmkfile_bin}" sbom ) >/dev/null 2>"${workdir}/sbom.err"; then
+if ! ( cd -- "${workdir}/tree" && "${genmkfile_bin}" sbom ) >/dev/null 2>"${workdir}/sbom.err"; then
    printf '%s\n' "FATAL: 'genmkfile sbom' failed (python3-cyclonedx-lib / python3-packageurl absent?). genmkfile stderr:" >&2
    cat -- "${workdir}/sbom.err" >&2
    exit 1

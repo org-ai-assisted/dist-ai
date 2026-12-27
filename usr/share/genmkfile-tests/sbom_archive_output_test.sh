@@ -11,6 +11,9 @@
 ##   - NOTHING in the source tree: a copy committed there goes stale on the next
 ##     version bump.
 ##   - the document declares the license found by 'reuse', and a rerun is byte-identical.
+##   - license exceptions ('WITH') and choices ('OR') survive in the document.
+##   - an archive inside the source tree is refused, 'reuse' would scan it.
+##   - two checkouts may write to one archive at the same time.
 ##
 ## 'reuse' is a hard requirement (genmkfile's make_require fails loud without it).
 ## Exit: 0 pass | 1 fail | 77 skip (no genmkfile checkout wired).
@@ -156,6 +159,69 @@ if [ -f "${workdir}/home/sourcesown/dist-sbom-packages/sbomoutdemo_1.0-1_source.
   pass "the default archive is ~/sourcesown/dist-sbom-packages"
 else
   fail "no SBOM in the default archive ~/sourcesown/dist-sbom-packages"
+fi
+
+license_tree="${workdir}/license_tree"
+cp --archive -- "${tree}" "${license_tree}"
+printf '%s\n' 'fixture' | tee -- "${license_tree}/with" "${license_tree}/or" >/dev/null
+cat >> "${license_tree}/REUSE.toml" <<'REUSE'
+
+[[annotations]]
+path = "with"
+SPDX-FileCopyrightText = "Test"
+SPDX-License-Identifier = "GPL-2.0-only WITH Classpath-exception-2.0"
+
+[[annotations]]
+path = "or"
+SPDX-FileCopyrightText = "Test"
+SPDX-License-Identifier = "Apache-2.0 OR BSD-3-Clause"
+REUSE
+tree="${license_tree}" run_sbom "${workdir}/license_archive"
+license_expression="$(jq --raw-output '.metadata.component.licenses[].expression' \
+  "${workdir}/license_archive/sbomoutdemo_1.0-1_source.cdx.json")"
+if [ "${license_expression}" = \
+  '(Apache-2.0 OR BSD-3-Clause) AND (GPL-2.0-only WITH Classpath-exception-2.0) AND MIT' ]; then
+  pass "license exceptions and choices survive"
+else
+  fail "wrong license expression: ${license_expression}"
+fi
+
+in_tree_rc=0
+( run_sbom "${tree}/archive" ) >"${workdir}/in_tree.log" 2>&1 || in_tree_rc="$?"
+if [ "${in_tree_rc}" -ne 0 ] \
+  && grep --quiet --fixed-strings -- 'is inside the source tree' "${workdir}/in_tree.log" \
+  && [ "$(tree_listing)" = "${tree_before}" ]; then
+  pass "an archive inside the source tree is refused before anything is written"
+else
+  fail "an archive inside the source tree was accepted (rc ${in_tree_rc}): $(tree_listing)"
+fi
+
+## Run a second checkout to completion while the first is generating: the 'reuse' stub
+## starts it once, from inside the first run.
+cp --archive -- "${tree}" "${workdir}/tree2"
+sed --in-place -- 's/(3:1.0-1)/(3:2.0-1)/' "${workdir}/tree2/debian/changelog"
+real_reuse="$(type -P reuse)"
+mkdir -- "${workdir}/bin"
+cat > "${workdir}/bin/reuse" <<STUB
+#!/bin/bash
+if mkdir -- "${workdir}/nested" 2>/dev/null; then
+  ( cd -- "${workdir}/tree2" && "${genmkfile_bin}" sbom ) >"${workdir}/nested.log" 2>&1
+fi
+exec "${real_reuse}" "\$@"
+STUB
+chmod +x -- "${workdir}/bin/reuse"
+shared="${workdir}/shared"
+shared_rc=0
+( PATH="${workdir}/bin:${PATH}" run_sbom "${shared}" ) >"${workdir}/shared.log" 2>&1 || shared_rc="$?"
+stored=""
+for version in 1.0-1 2.0-1; do
+  stored+="$(jq --raw-output '.metadata.component.version' \
+    "${shared}/sbomoutdemo_${version}_source.cdx.json" 2>&1 || true) "
+done
+if [ "${shared_rc}" -eq 0 ] && [ -d "${workdir}/nested" ] && [ "${stored}" = "3:1.0-1 3:2.0-1 " ]; then
+  pass "concurrent checkouts each store their own document"
+else
+  fail "concurrent checkouts clobbered each other (rc ${shared_rc}): ${stored}"
 fi
 
 printf '%s\n' "${pass_count} pass, ${test_failures} fail, 0 skip"
