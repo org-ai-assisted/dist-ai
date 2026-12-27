@@ -6,7 +6,8 @@
 ## AI-Assisted
 
 ## Namespace side of use_leaprun_real_privleapd_test.sh, never run directly.
-## Prints use_leaprun.sh's verdict, then what privleapd logged for the probe.
+## Prints use_leaprun.sh's verdict. Writes what privleapd logged for the probe to
+## the file $1, apart from anything use_leaprun.sh prints.
 
 set -o errexit
 set -o nounset
@@ -18,6 +19,7 @@ export LC_ALL=C
 
 [ -v HELPER_SCRIPTS_REPO ] || HELPER_SCRIPTS_REPO=""
 [ -v PRIVLEAP_REPO ] || PRIVLEAP_REPO=""
+probe_log="$1"
 
 privleapd_pid=''
 stop_privleapd() {
@@ -38,7 +40,7 @@ chmod 0755 /etc/privleap/conf.d
 chmod 0644 /etc/privleap/conf.d/helper-scripts.conf /etc/privleap/conf.d/root.conf
 
 log='/run/privleapd.log'
-privleapd > "${log}" 2>&1 &
+"${PRIVLEAP_REPO}/usr/bin/privleapd" > "${log}" 2>&1 &
 privleapd_pid="$!"
 
 waited=0
@@ -67,4 +69,4 @@ if ! kill -0 "${privleapd_pid}"; then
   cat -- "${log}" >&2
   exit 1
 fi
-tail --bytes="+$(( startup_size + 1 ))" -- "${log}"
+tail --bytes="+$(( startup_size + 1 ))" -- "${log}" > "${probe_log}"

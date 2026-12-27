@@ -54,16 +54,38 @@ if [ -d /usr/local/etc/privleap/conf.d ]; then
   local_conf_args=( --perms 0755 --tmpfs /usr/local/etc/privleap/conf.d )
 fi
 
-bwrap_rc=0
-## Staged at /mnt: the tmpfs mounts below hide the installed copy of the config.
-output="$(bwrap --unshare-user --uid 0 --gid 0 --bind / / --dev /dev --proc /proc \
-  --tmpfs /mnt \
-  --ro-bind "${HELPER_SCRIPTS_REPO}/usr/lib/privleap/conf.d/helper-scripts.conf" /mnt/helper-scripts.conf \
-  --perms 0755 --tmpfs /run --perms 0755 --tmpfs /etc/privleap \
-  --perms 0755 --tmpfs /usr/lib/privleap/conf.d \
-  "${local_conf_args[@]}" \
-  env HELPER_SCRIPTS_REPO="${HELPER_SCRIPTS_REPO}" PRIVLEAP_REPO="${PRIVLEAP_REPO}" \
-  /usr/bin/bash "${inner}" 2>&1)" || bwrap_rc="$?"
+work_dir="$(mktemp --directory)"
+cleanup() { safe-rm --recursive --force -- "${work_dir}"; }
+trap cleanup EXIT
+
+## Runs $1/usr/libexec/helper-scripts/use_leaprun.sh against the real privleapd.
+## Sets bwrap_rc, output (what the namespace printed) and probe_log (what
+## privleapd logged for the probe).
+run_probe() {
+  local subject_repo="$1"
+  local probe_log_file="${work_dir}/probe.log"
+  printf '%s' '' > "${probe_log_file}"
+  bwrap_rc=0
+  ## Staged at /mnt: the tmpfs mounts below hide the installed copy of the config.
+  output="$(bwrap --unshare-user --uid 0 --gid 0 --bind / / --dev /dev --proc /proc \
+    --tmpfs /mnt \
+    --ro-bind "${HELPER_SCRIPTS_REPO}/usr/lib/privleap/conf.d/helper-scripts.conf" /mnt/helper-scripts.conf \
+    --perms 0755 --tmpfs /run --perms 0755 --tmpfs /etc/privleap \
+    --perms 0755 --tmpfs /usr/lib/privleap/conf.d \
+    "${local_conf_args[@]}" \
+    env HELPER_SCRIPTS_REPO="${subject_repo}" PRIVLEAP_REPO="${PRIVLEAP_REPO}" \
+    /usr/bin/bash "${inner}" "${probe_log_file}" 2>&1)" || bwrap_rc="$?"
+  probe_log="$(cat -- "${probe_log_file}")"
+}
+
+access_check="is authorized to run action 'leaprun-useable-test'"
+
+## Searches only privleapd's log: use_leaprun.sh could print the same text itself.
+probe_reached_privleapd() {
+  grep --quiet --fixed-strings -- "${access_check}" <<< "${probe_log}"
+}
+
+run_probe "${HELPER_SCRIPTS_REPO}"
 
 if [ "${bwrap_rc}" -eq 0 ]; then
   ok "privleapd stayed up"
@@ -78,16 +100,30 @@ else
 fi
 
 ## Positive control: without it, a daemon that logged nothing would pass below.
-if grep --quiet --fixed-strings -- "is authorized to run action 'leaprun-useable-test'" <<< "${output}"; then
+if probe_reached_privleapd; then
   ok "privleapd received and answered the probe"
 else
-  notok "privleapd did not log the probe's access check: ${output}"
+  notok "privleapd did not log the probe's access check: ${probe_log}"
 fi
 
-if grep --quiet --extended-regexp -- '(ERROR|WARNING|CRITICAL):' <<< "${output}"; then
-  notok "the probe made privleapd log a problem: ${output}"
+if grep --quiet --extended-regexp -- '(ERROR|WARNING|CRITICAL):' <<< "${probe_log}"; then
+  notok "the probe made privleapd log a problem: ${probe_log}"
 else
   ok "privleapd logged no problem for the probe"
+fi
+
+## A use_leaprun.sh that never contacts privleapd must fail the positive control,
+## even when it prints the text privleapd would log.
+forged_dir="${work_dir}/forged/usr/libexec/helper-scripts"
+mkdir --parents -- "${forged_dir}"
+printf '%s\n' 'use_leaprun=yes' "printf '%s\n' \"${access_check}\"" > "${forged_dir}/use_leaprun.sh"
+run_probe "${work_dir}/forged"
+if [ "${bwrap_rc}" -ne 0 ] || ! grep --quiet --fixed-strings -- "${access_check}" <<< "${output}"; then
+  notok "the forged use_leaprun.sh did not run (exit code ${bwrap_rc}): ${output}"
+elif probe_reached_privleapd; then
+  notok "a use_leaprun.sh that never contacted privleapd passed the positive control"
+else
+  ok "text printed by use_leaprun.sh does not count as a privleapd log entry"
 fi
 
 printf '%s\n' ""
