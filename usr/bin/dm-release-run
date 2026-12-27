@@ -992,6 +992,15 @@ rt_purge_foreign_vbox_ipc() {
    done
 }
 
+## Open the account's privleap comm socket. The deliberately sudo-less runner reads and
+## prepares its guest disks through privleap actions, but it never logs in, so
+## leapctl@<uid>.service never opens the socket. Best-effort: the action itself fails
+## loud if the socket is missing.
+rt_open_privleap_socket() {
+   leapctl --create "$1" >/dev/null 2>&1 \
+      || log warn "leapctl --create '$1' failed; the lane fails if it needs a privleap action"
+}
+
 rt_create_clean_account() {
    local account
    account="$1"
@@ -2136,14 +2145,8 @@ rt_lane_kicksecure() {
    ## the installed system boots under SB with its modules loading. Only the efi-secureboot lane.
    if [ "${firmware}" = 'efi-secureboot' ]; then
       mok_arg=( --mok-enroll )
-      ## --mok-enroll's host-side MOK read escalates via the 'vbox-disk-extract-mok'
-      ## privleap action (so the deliberately sudo-less runner needs no host sudo). That
-      ## needs the runner's per-user privleap comm socket, but a runner account never logs
-      ## in, so leapctl@<uid>.service never fires -- create it here (root; the action
-      ## config's [allowed-users] Group=vboxusers permits it). Best-effort: mok_host_enroll
-      ## fails loud later if the socket / action is genuinely missing.
-      leapctl --create "${account}" >/dev/null 2>&1 \
-         || log warn "leapctl --create '${account}' failed; --mok-enroll will fail if the privleap comm socket is absent (is the vbox-disk-extract-mok privleap action installed?)"
+      ## --mok-enroll's host-side MOK read uses the 'vbox-disk-extract-mok' privleap action.
+      rt_open_privleap_socket "${account}"
    fi
 
    ## cb_env (patched VBoxManage + LD_LIBRARY_PATH) rides the same `env` prefix as the session
@@ -2305,6 +2308,7 @@ rt_lane_whonix_leak() {
       return "${SETUP_RC}"
    fi
    rc=0
+   rt_open_privleap_socket "${account}"
    sudo -u "${account}" -- "${rt_session_env[@]}" "${DM_WHONIX_PAIR}" "${target_args[@]}" --mode leak --shot-dir "${shot_dir}" --gw "${gw}" --ws "${ws}" || rc=$?
    ## Publish the milestone-shot DIR (empty/never-started -> no attachments, verdict still
    ## publishes); forward the dir unconditionally (see the kicksecure lane's note).
@@ -2531,6 +2535,7 @@ rt_lane_whonix_inst() {
    ##     keeps only the last ${rt_funclog_max} bytes, so a runaway log cannot exhaust the disk.
    ##   - rt_func_log is a GLOBAL reaped by the EXIT trap, so a signal mid-battery does not leak it.
    ## Best-effort: a failed mktemp just omits the evidence tail, never aborts the lane.
+   rt_open_privleap_socket "${account}"
    rt_func_log="$(mktemp --tmpdir "dm-release-run-whonix-funclog.XXXXXX" 2>/dev/null || true)"
    if [ -n "${rt_func_log}" ]; then
       local -a rt_pipe_status=()

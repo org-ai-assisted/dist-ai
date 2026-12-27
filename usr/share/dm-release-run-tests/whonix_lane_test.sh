@@ -140,10 +140,19 @@ done
 printf '%s\n' VBoxManage import "${ova}" --vsys 0 --vmname "${vm}"
 EOF
 
-## dm-whonix-pair + dist-installer-cli recorders.
+## leapctl: record the account whose privleap comm socket was opened.
+export SOCKET_LOG="${work}/privleap-sockets"
+true >| "${SOCKET_LOG}"
+cat > "${stubbin}/leapctl" <<'EOF'
+#!/bin/bash
+if [ "$1" = '--create' ]; then printf '%s\n' "$2" >> "${SOCKET_LOG}"; fi
+EOF
+
+## dm-whonix-pair + dist-installer-cli recorders. The former also notes which accounts had a
+## privleap comm socket when it started.
 cat > "${stubbin}/dm-whonix-pair" <<'EOF'
 #!/bin/bash
-printf '%s\n' "$*" >> "${PAIR_ARGV}"
+printf '%s\n' "$* sockets=$(paste --serial --delimiters=, -- "${SOCKET_LOG}")" >> "${PAIR_ARGV}"
 exit 0
 EOF
 cat > "${stubbin}/dist-installer-cli" <<'EOF'
@@ -251,6 +260,9 @@ check "leak match: lane returns 0" "$([ "${rc_a}" = '0' ] && printf '%s' "true" 
 check "leak match: dm-whonix-pair invoked" "$([ -s "${PAIR_ARGV}" ] && printf '%s' "true" || printf '%s' "false")"
 check "leak match: passed --mode leak" \
    "$(grep --quiet -- '--mode leak' "${PAIR_ARGV}" && printf '%s' "true" || printf '%s' "false")"
+## The runner never logs in, so without this its privleap actions have no socket to talk to.
+check "leak match: the runner's privleap socket was open first" \
+   "$(grep --quiet -- 'sockets=.*persist-leak-whonix' "${PAIR_ARGV}" && printf '%s' "true" || printf '%s' "false")"
 ## leak lane must hand dm-whonix-pair a --shot-dir (the account-owned leak "story" sink), so the
 ## run publishes the ordered milestone sequence. A revert to the old storyless call fails this.
 check "leak match: passed --shot-dir" \
@@ -264,6 +276,9 @@ rc_ai="$(run_lane rt_lane_whonix_inst persist-inst-whonix)"
 check "inst match: lane returns 0" "$([ "${rc_ai}" = '0' ] && printf '%s' "true" || printf '%s' "false")"
 check "inst match: passed --mode functional" \
    "$(grep --quiet -- '--mode functional' "${PAIR_ARGV}" && printf '%s' "true" || printf '%s' "false")"
+## The runner never logs in, so without this its privleap actions have no socket to talk to.
+check "inst match: the runner's privleap socket was open first" \
+   "$(grep --quiet -- 'sockets=.*persist-inst-whonix' "${PAIR_ARGV}" && printf '%s' "true" || printf '%s' "false")"
 check "inst match: did NOT pass --mode leak" \
    "$(grep --quiet -- '--mode leak' "${PAIR_ARGV}" && printf '%s' "false" || printf '%s' "true")"
 ## inst lane must ALSO hand dm-whonix-pair a --shot-dir (the account-owned functional "story"
