@@ -560,5 +560,21 @@ assert "serial bake: virt-customize stderr is SURFACED on failure (not swallowed
    grep_has 'VCUSTOMIZE_STDERR_CANARY' "${bake_out}"
 assert "serial bake: a failed serial bake still dies SETUP_RC" test "${bake_rc}" -eq "${SETUP_RC}"
 
+## ================================================================================================
+## 16. The CLI edition has no sysmaint boot entry or account: its bake must stay in the user session.
+## ================================================================================================
+true > "${RECORD}"
+KVM_OVERLAY_DIR="${work}/pool-cli"
+mkdir --parents -- "${KVM_OVERLAY_DIR}"
+mode='functional'
+interface='cli'
+kvm_ensure_clean_live Whonix-Workstation nowarm
+assert "cli bake: no sysmaint boot entry is requested" hasnt 'sysmaint-select'
+assert "cli bake: waits for the user session" has 'wait-guestctl:user'
+assert "cli bake: nothing runs as sysmaint" hasnt 'exec:sysmaint'
+assert "cli bake: prepared marker written" test -f "$(kvm_clean_live_marker Whonix-Workstation)"
+interface='gui'
+mode='leak'
+
 printf '%s\n' "clean_live_prep_test.sh: ${pass} pass, ${fail} fail"
 [ "${fail}" -eq 0 ]

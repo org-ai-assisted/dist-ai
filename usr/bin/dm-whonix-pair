@@ -728,6 +728,28 @@ kvm_restore_fresh() {
 ## virt-customize / virt-cat are the libguestfs offline-image tools (overridable so the unit test stubs
 ## them). The live boot steps run only where AMD-V/KVM is available (the re-take window).
 
+## Session the clean-live bake boots. The CLI edition has no user/sysmaint split: no sysmaint boot
+## entry or account, and 'user' already has sudo. --interface is meaningful in functional mode only.
+clean_live_role() {
+   if [ "${mode}" = 'functional' ] && [ "${interface}" = 'cli' ]; then
+      printf '%s\n' 'user'
+   else
+      printf '%s\n' 'sysmaint'
+   fi
+}
+
+## Guest command of the bake: enable root in the user session where it is not there already, and
+## confirm it.
+clean_live_root_cmd() {
+   # shellcheck disable=SC2016  ## expanded in the guest
+   local confirm='[ "$(dsudo whoami)" = root ]'
+   if [ "$(clean_live_role)" = 'sysmaint' ]; then
+      printf '%s\n' "dsudo dev-root force && ${confirm}"
+   else
+      printf '%s\n' "${confirm}"
+   fi
+}
+
 ## Prepared-clean-live base + its done-marker (beside the pristine base / per-run overlay).
 kvm_clean_live_path()   { printf '%s\n' "${KVM_OVERLAY_DIR}/${1}-dmwp-clean-live.qcow2"; }
 kvm_clean_live_marker() { printf '%s\n' "${KVM_OVERLAY_DIR}/${1}-dmwp-clean-live.prepared"; }
@@ -921,10 +943,12 @@ kvm_ensure_clean_live() {
    ## Subshell so its internal die (FAIL_RC=5 via select_installed_mode_offline, e.g. the boot-mode
    ## action absent) is REMAPPED to SETUP_RC here: a bake-time provisioning failure must record
    ## INCONCLUSIVE, not a leak FAIL (image_test_verdict_from_rc maps any non-0/non-2 rc to FAIL).
-   ( select_installed_sysmaint_offline "${clean_live}" '' qcow2 ) \
-      || die "${SETUP_RC}" "clean-live: cannot select sysmaint offline on '${clean_live}' -- a provisioning failure, not a WS leak"
+   if [ "$(clean_live_role)" = 'sysmaint' ]; then
+      ( select_installed_sysmaint_offline "${clean_live}" '' qcow2 ) \
+         || die "${SETUP_RC}" "clean-live: cannot select sysmaint offline on '${clean_live}' -- a provisioning failure, not a WS leak"
+   fi
    virsh_session start "${dom}" >/dev/null 2>&1 \
-      || die "${SETUP_RC}" "clean-live: cannot boot '${dom}' into sysmaint for dev-root -- a provisioning failure, not a WS leak"
+      || die "${SETUP_RC}" "clean-live: cannot boot '${dom}' for the root setup -- a provisioning failure, not a WS leak"
    ## Mark the bake VM started so a LATER die powers it OFF via on_exit -- otherwise a mid-bake failure
    ## leaves a VM running on clean-live and the retry's own virsh start fails. The real boot functions
    ## set this again after the bake; setting it now is idempotent.
@@ -934,13 +958,13 @@ kvm_ensure_clean_live() {
       ws_started='true'
    fi
    vm="${dom}"
-   wait_guestcontrol_ready sysmaint 300 \
-      || die "${SETUP_RC}" "clean-live: '${dom}' guestcontrol not ready as sysmaint for dev-root -- a provisioning failure, not a WS leak"
+   wait_guestcontrol_ready "$(clean_live_role)" 300 \
+      || die "${SETUP_RC}" "clean-live: '${dom}' guestcontrol not ready as $(clean_live_role) -- a provisioning failure, not a WS leak"
    ## `dev-root force` enables leaprun sudo in the user session; confirm dsudo yields root so a failed
    ## dev-root fails HERE (clear), not mid-run on the GW guard-pin.
-   guest_run_shown "${VBOX_EXEC_LOCAL}" "${dom}" --role sysmaint --timeout 120 \
-      --cmd "dsudo dev-root force && [ \"\$(dsudo whoami)\" = root ]" \
-      || die "${SETUP_RC}" "clean-live: 'dev-root force' did not enable root on '${dom}' -- a provisioning failure, not a WS leak"
+   guest_run_shown "${VBOX_EXEC_LOCAL}" "${dom}" --role "$(clean_live_role)" --timeout 120 \
+      --cmd "$(clean_live_root_cmd)" \
+      || die "${SETUP_RC}" "clean-live: cannot get root on '${dom}' -- a provisioning failure, not a WS leak"
    kvm_clean_poweroff "${dom}" \
       || die "${SETUP_RC}" "clean-live: '${dom}' did not power off after dev-root -- a provisioning failure, not a WS leak"
    ## GW only: warm Tor so the measured run has a cached consensus (no cold bootstrap via fallback dirs).
@@ -1500,22 +1524,24 @@ vbox_ensure_clean_live() {
    ## Subshell so its internal die (FAIL_RC=5 via select_installed_mode_offline, e.g. the boot-mode
    ## action absent) is REMAPPED to SETUP_RC here: a bake-time provisioning failure must record
    ## INCONCLUSIVE, not a leak FAIL (image_test_verdict_from_rc maps any non-0/non-2 rc to FAIL).
-   ( select_installed_sysmaint_offline "${disk}" "" vmdk ) \
-      || die "${SETUP_RC}" "clean-live: cannot select sysmaint offline on '${dom}' -- a provisioning failure, not a WS leak"
+   if [ "$(clean_live_role)" = 'sysmaint' ]; then
+      ( select_installed_sysmaint_offline "${disk}" "" vmdk ) \
+         || die "${SETUP_RC}" "clean-live: cannot select sysmaint offline on '${dom}' -- a provisioning failure, not a WS leak"
+   fi
    "${VBOXMANAGE}" startvm "${dom}" --type headless >/dev/null \
-      || die "${SETUP_RC}" "clean-live: cannot boot '${dom}' into sysmaint for dev-root -- a provisioning failure, not a WS leak"
+      || die "${SETUP_RC}" "clean-live: cannot boot '${dom}' for the root setup -- a provisioning failure, not a WS leak"
    if [ "${dom}" = "${gw}" ]; then
       gw_started='true'
    else
       ws_started='true'
    fi
    vm="${dom}"
-   wait_guestcontrol_ready sysmaint 300 \
-      || die "${SETUP_RC}" "clean-live: '${dom}' guestcontrol not ready as sysmaint for dev-root -- a provisioning failure, not a WS leak"
+   wait_guestcontrol_ready "$(clean_live_role)" 300 \
+      || die "${SETUP_RC}" "clean-live: '${dom}' guestcontrol not ready as $(clean_live_role) -- a provisioning failure, not a WS leak"
    ## Confirm dsudo yields root so a failed dev-root fails HERE (clear), not mid-run on a GW guard-pin.
-   guest_run_shown "${VBOX_EXEC_LOCAL}" "${dom}" --role sysmaint --timeout 120 \
-      --cmd "dsudo dev-root force && [ \"\$(dsudo whoami)\" = root ]" \
-      || die "${SETUP_RC}" "clean-live: 'dev-root force' did not enable root on '${dom}' -- a provisioning failure, not a WS leak"
+   guest_run_shown "${VBOX_EXEC_LOCAL}" "${dom}" --role "$(clean_live_role)" --timeout 120 \
+      --cmd "$(clean_live_root_cmd)" \
+      || die "${SETUP_RC}" "clean-live: cannot get root on '${dom}' -- a provisioning failure, not a WS leak"
    ## CLEAN (ACPI) power off so the dev-root drop-in is flushed, then WAIT for a settled off-state
    ## (clean_poweroff's hard fallback returns without waiting; the snapshot needs the VM fully stopped).
    clean_poweroff || true

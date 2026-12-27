@@ -285,6 +285,21 @@ check "ws(functional): no sysmaint pre-select baked (count == 1; the inst lane b
    [ "$(count 'sysmaint-select:vmdk')" = 1 ]
 check "ws(functional): snapshot stamped with the functional-mode provenance" \
    has "snap-take:clean-live:desc=${PROV_SHA}:functional"
+
+## ================================================================================================
+## 6b. The CLI edition has no sysmaint boot entry or account: its bake must stay in the user session.
+## ================================================================================================
+interface='cli'
+for dom in "${gw}" "${ws}"; do
+   true > "${RECORD}"
+   vbox_ensure_clean_live "${dom}"
+   check "cli ${dom}: no sysmaint boot entry is requested" hasnt 'sysmaint-select'
+   check "cli ${dom}: waits for the user session" has 'wait-guestctl:user'
+   check "cli ${dom}: confirms root as user, without dev-root" has 'exec:user:other'
+   check "cli ${dom}: nothing runs as sysmaint" hasnt 'exec:sysmaint'
+   check "cli ${dom}: takes the snapshot" has 'snap-take:clean-live'
+done
+interface='gui'
 mode='leak'
 
 ## ================================================================================================
