@@ -2189,7 +2189,7 @@ rt_read_fw_evidence() {
    file="$2"
    rt_fw_declared=""; rt_fw_detected=""; rt_fw_evidence=""; rt_fw_match=""
    [ -s "${file}" ] || return 0
-   content="$(sudo -u "${account}" -- head --bytes=65536 -- "${file}" 2>/dev/null)" || return 0
+   content="$(sudo -u "${account}" -- timeout --kill-after=10 10 head --bytes=65536 -- "${file}" 2>/dev/null)" || return 0
    [ -n "${content}" ] || return 0
    rt_fw_declared="${firmware}"
    rt_fw_detected="$(sed -n '/^DETECTED=/{s///p;q}' <<< "${content}")"
