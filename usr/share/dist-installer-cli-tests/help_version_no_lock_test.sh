@@ -55,23 +55,23 @@ cleanup_handler() {
 }
 trap cleanup_handler EXIT
 
-## check DESCRIPTION RUNTIME_DIR WANT_RC WANT_TEXT OPTION...
+## check DESCRIPTION RUNTIME_DIR WANT_RC WANT_REGEX OPTION...
 check() {
-  local description runtime_dir want_rc want_text out rc
+  local description runtime_dir want_rc want_regex out rc
   description="${1}"
   runtime_dir="${2}"
   want_rc="${3}"
-  want_text="${4}"
+  want_regex="${4}"
   shift 4
   rc=0
   out="$(env --unset=FLOCKER HOME="${work}/home" XDG_RUNTIME_DIR="${runtime_dir}" \
     PATH="${work}/bin:${PATH}" \
     "${subject}" "$@" 2>&1)" || rc=$?
-  if [ "${rc}" = "${want_rc}" ] && [[ "${out}" == *"${want_text}"* ]]; then
+  if [ "${rc}" = "${want_rc}" ] && [[ "${out}" =~ ${want_regex} ]]; then
     pass "${*}: ${description}"
     return 0
   fi
-  fail "${*}: ${description} (exit code ${rc}, expected ${want_rc} and '${want_text}')"
+  fail "${*}: ${description} (exit code ${rc}, expected ${want_rc} and '${want_regex}')"
   tail --lines=5 <<< "${out}" >&2
 }
 
@@ -94,21 +94,23 @@ locked='another instance is already running'
 for option in -h --help -V --version; do
   case "${option}" in
     -h|--help)
-      want_text='Usage: '
+      want_regex='^Usage: '
       ;;
     *)
-      want_text='dist-installer-cli-standalone '
+      want_regex='^dist-installer-cli-standalone '
       ;;
   esac
-  check "works while locked" "${work}/runtime" 0 "${want_text}" "${option}"
-  check "works without a runtime directory" "${work}/missing" 0 "${want_text}" "${option}"
+  check "works while locked" "${work}/runtime" 0 "${want_regex}" "${option}"
+  check "works without a runtime directory" "${work}/missing" 0 "${want_regex}" "${option}"
 done
-check "stays locked out" "${work}/runtime" 75 "${locked}" --dry-run --guest whonix
+check "stays locked out" "${work}/runtime" 75 "${locked}" \
+  --dry-run --non-interactive --guest whonix
 check "option value is not a help request" "${work}/runtime" 75 "${locked}" \
-  --dry-run --directory-prefix "${work}/a --help b"
-check "help after end of options stays locked out" "${work}/runtime" 75 "${locked}" -- --help
+  --dry-run --non-interactive --directory-prefix "${work}/a --help b"
+check "help after end of options stays locked out" "${work}/runtime" 75 "${locked}" \
+  --dry-run --non-interactive -- --help
 check "refused without a runtime directory" "${work}/missing" 1 'no per-user runtime dir' \
-  --dry-run --guest whonix
+  --dry-run --non-interactive --guest whonix
 
 harness_summary
 exit "$(harness_rc)"
