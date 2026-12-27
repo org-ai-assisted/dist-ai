@@ -105,11 +105,13 @@ check 'initramfs kept' test -e /run/initramfs/shutdown
 if [ "${mode}" = 'disks' ]; then
   check 'disk mounted directly below /run untouched' test -s "${work_dir}/disk1/file"
   check 'disk mounted deeper below /run untouched' test -s "${work_dir}/disk2/file"
-  check 'what remains is reported' grep --quiet 'RAM wipe incomplete' "${work_dir}/output"
 fi
-if [ "${mode}" = 'newline' ] || [ "${mode}" = 'keyring' ]; then
-  check 'what remains is reported' grep --quiet 'RAM wipe incomplete' "${work_dir}/output"
-fi
+case "${mode}" in
+  disks|newline|keyring)
+    check 'what remains is reported' grep --quiet 'RAM wipe incomplete' "${work_dir}/output"
+    check 'no success is reported' test "$(grep --count 'RAM wipe pass completed, OK' "${work_dir}/output")" = 0
+    ;;
+esac
 if [ "${mode}" = 'run' ]; then
   check 'success is reported' grep --quiet 'RAM wipe pass completed, OK' "${work_dir}/output"
   check 'no failure is reported' test "$(grep --count 'RAM wipe incomplete' "${work_dir}/output")" = 0
