@@ -6,7 +6,7 @@
 ## AI-Assisted
 
 ## Drives the REAL dm-host-upgrade-local-repo against a fake repo. Stubbed: id
-## (root check) and what would change the host (apt-get, dpkg --audit, btrfs).
+## (root check) and what would change the host (apt-get, dpkg-query, btrfs).
 
 set -o errexit
 set -o nounset
@@ -24,7 +24,7 @@ export HELPER_SCRIPTS_PATH="${HELPER_SCRIPTS_REPO:-}"
 work="$(mktemp --directory)"
 cleanup() { safe-rm --recursive --force -- "${work}"; }
 trap cleanup EXIT
-mkdir --parents -- "${work}/bin" "${work}/snapshots" "${work}/boot" "${work}/sources.list.d" "${work}/repo/dists/local/main/binary-amd64"
+mkdir --parents -- "${work}/bin" "${work}/snapshots" "${work}/boot" "${work}/modules/1" "${work}/modules/2" "${work}/sources.list.d" "${work}/repo/dists/local/main/binary-amd64"
 printf '%s\n' 'Package: x' > "${work}/repo/dists/local/main/binary-amd64/Packages"
 
 printf '%s\n' 'kernel' | tee -- "${work}/boot/vmlinuz-1" "${work}/boot/vmlinuz-2" "${work}/boot/initrd.img-1" "${work}/boot/initrd.img-2" > /dev/null
@@ -47,6 +47,9 @@ for arg in "$@"; do
     --simulate)
       printf '%s\n' "${PLAN}"
       ;;
+    full-upgrade)
+      [[ " $* " = *' --simulate '* ]] || [ -z "${LOSES_INITRD:-}" ] || safe-rm --force -- "${LOSES_INITRD}"
+      ;;
   esac
 done
 STUB
@@ -67,16 +70,9 @@ cat > "${work}/bin/stat" <<'STUB'
 #!/bin/bash
 printf '%s\n' btrfs
 STUB
-cat > "${work}/bin/dpkg" <<'STUB'
+cat > "${work}/bin/dpkg-query" <<'STUB'
 #!/bin/bash
-case "$1" in
-  --audit)
-    printf '%s' "${AUDIT:-}"
-    ;;
-  *)
-    exec /usr/bin/dpkg "$@"
-    ;;
-esac
+printf '%s\n' 'installed bash' 'config-files old' 'not-installed gone' ${UNFINISHED:+"${UNFINISHED}"}
 STUB
 chmod 0755 -- "${work}/bin/"*
 
@@ -94,7 +90,8 @@ run() {
   rc=0
   truncate --size=0 -- "${work}/calls" "${work}/sources"
   PLAN="$1" WORK="${work}" PATH="${work}/bin:${PATH}" DM_HOST_UPGRADE_SNAPSHOTS_DIR="${work}/snapshots" \
-    DM_HOST_UPGRADE_BOOT_DIR="${work}/boot" DM_HOST_UPGRADE_SOURCES_DIR="${work}/sources.list.d" \
+    DM_HOST_UPGRADE_BOOT_DIR="${work}/boot" DM_HOST_UPGRADE_MODULES_DIR="${work}/modules" \
+    DM_HOST_UPGRADE_SOURCES_DIR="${work}/sources.list.d" \
     "${subject}" --repo-dir "${work}/repo" "${@:2}" > "${work}/out" 2>&1 || rc="$?"
 }
 count() { grep --count --extended-regexp -- "$1" "${work}/calls" || true; }
@@ -103,7 +100,8 @@ run 'Inst systemcheck [1] (2 local)'
 check "upgrade succeeds" 0 "${rc}"
 check "the last two steps are snapshot, then upgrade" "btrfs apt-get" \
   "$(tail --lines=2 -- "${work}/calls" | cut --delimiter=' ' --fields=1 | paste --serial --delimiters=' ')"
-check "local config files are kept" 1 "$(count '--force-confold.*--yes --no-remove full-upgrade')"
+check "edited config files are kept, untouched ones updated" 1 \
+  "$(count '--force-confdef.*--force-confold.*--yes --no-remove full-upgrade')"
 check "config files are never replaced" 0 "$(count 'confnew')"
 check "apt sees the local repo" 3 "$(grep --count 'local-apt-repo-srv.sources' "${work}/sources")"
 leftover="$(cat -- "${work}/sources_dir")"
@@ -130,16 +128,23 @@ run ''
 check "nothing to upgrade succeeds" 0 "${rc}"
 check "nothing to upgrade keeps the old snapshot" 0 "$(count 'btrfs')"
 
-AUDIT='openssh-server is half configured' run 'Inst systemcheck [1] (2 local)'
+UNFINISHED='half-configured openssh-server' run 'Inst systemcheck [1] (2 local)'
 check "an unfinished earlier install is refused" 1 "${rc}"
+check "an unfinished earlier install is named" 1 "$(grep --count 'half-configured openssh-server' "${work}/out")"
 check "an unfinished earlier install keeps the snapshot" 0 "$(count 'btrfs|--yes')"
 
+LOSES_INITRD="${work}/boot/initrd.img-2" run 'Inst linux-image-2 (2 local)'
+check "a new kernel without an initrd is an error" 1 "${rc}"
+check "a new kernel without an initrd warns about the reboot" 1 "$(grep --count 'upgraded, but do NOT reboot' "${work}/out")"
+run ''
+check "a retry still reports the missing initrd" 1 "${rc}"
+run 'Inst systemcheck [1] (2 local)'
+check "a missing initrd keeps the good snapshot" 0 "$(count 'btrfs|--yes')"
 printf '%s\n' 'initrd' > "${work}/boot/initrd.img-2"
-safe-rm --force -- "${work}/boot/initrd.img-1"
-run 'Inst linux-image-2 (2 local)'
-check "a kernel without an initrd is an error" 1 "${rc}"
-check "a kernel without an initrd warns about the reboot" 1 "$(grep --count 'do NOT reboot' "${work}/out")"
-printf '%s\n' 'initrd' > "${work}/boot/initrd.img-1"
+
+printf '%s\n' 'kernel' > "${work}/boot/vmlinuz-1.dpkg-bak"
+run 'Inst systemcheck [1] (2 local)'
+check "a backup copy of a kernel needs no initrd" 0 "${rc}"
 
 mkdir -- "${work}/snapshots/pre-local-repo-upgrade.new"
 run 'Inst systemcheck [1] (2 local)'

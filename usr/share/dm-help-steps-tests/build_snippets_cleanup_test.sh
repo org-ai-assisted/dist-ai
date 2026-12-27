@@ -5,8 +5,8 @@
 
 ## AI-Assisted
 
-## A failed '--target root' build must not leave its dracut / dkms snippets on
-## the host: with them, no later kernel gets an initrd. Runs the REAL functions
+## A failed build must not leave its dracut / dkms snippets behind, and a
+## '--target root' build must never suppress initrds on the host. Runs the REAL functions
 ## of 3500_install-packages and help-steps/pre against a scratch root.
 
 set -o errexit
@@ -63,3 +63,16 @@ if [ -n "${leftover}" ]; then
   exit 1
 fi
 printf '%s\n' "PASS: a failed build removes its snippets"
+
+# shellcheck disable=SC2034
+dist_build_install_to_root="true"
+build-snippets-install > /dev/null
+if [ -e "${target_dracut_disable_config_snippet}" ]; then
+  printf '%s\n' "FAIL: a '--target root' build suppresses initrds on the host"
+  exit 1
+fi
+if [ ! -e "${target_dkms_suppress_mok_snippet}" ]; then
+  printf '%s\n' "FAIL: a '--target root' build does not suppress the MOK key"
+  exit 1
+fi
+printf '%s\n' "PASS: a '--target root' build keeps creating initrds"

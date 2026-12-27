@@ -29,6 +29,7 @@ bindir="$(cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")" && pwd)"
 snapshots_dir="${DM_HOST_UPGRADE_SNAPSHOTS_DIR:-/.snapshots}"
 snapshot="${snapshots_dir}/pre-local-repo-upgrade"
 boot_dir="${DM_HOST_UPGRADE_BOOT_DIR:-/boot}"
+modules_dir="${DM_HOST_UPGRADE_MODULES_DIR:-/lib/modules}"
 host_sources_dir="${DM_HOST_UPGRADE_SOURCES_DIR:-/etc/apt/sources.list.d}"
 sources_dir=""
 repo_dir=""
@@ -50,6 +51,21 @@ die() {
 
 cleanup() {
   [ -z "${sources_dir}" ] || safe-rm --recursive --force -- "${sources_dir}"
+}
+
+unfinished_packages() {
+  dpkg-query --show --showformat='${db:Status-Status} ${Package}\n' \
+    | awk '$1 !~ /^(installed|config-files|not-installed)$/'
+}
+
+## A 'vmlinuz-*' without modules is a backup copy, not an installed kernel.
+missing_initrds() {
+  local modules version
+  for modules in "${modules_dir}"/*; do
+    version="${modules##*/}"
+    [ -e "${boot_dir}/vmlinuz-${version}" ] || continue
+    [ -s "${boot_dir}/initrd.img-${version}" ] || printf '%s\n' "${boot_dir}/initrd.img-${version}"
+  done
 }
 
 take_snapshot() {
@@ -102,15 +118,19 @@ cp --recursive --dereference -- "${host_sources_dir}/." "${sources_dir}"
 REPO_ADD_LOCAL_SOURCES_LIST_D="${sources_dir}" \
   bash "${bindir}/repo-add-local" kicksecure --repo-dir "${repo_dir}"
 
-## ucf, not dpkg, handles sshd_config.
-export DEBIAN_FRONTEND="noninteractive" NEEDRESTART_MODE="l" UCF_FORCE_CONFFOLD="1"
+export DEBIAN_FRONTEND="noninteractive" NEEDRESTART_MODE="l"
+## Edited config files stay, untouched ones get updated. ucf (sshd_config) reads
+## these options too: without confdef it would also freeze the untouched ones.
 apt_command=( apt-get
   --option "Dir::Etc::sourceparts=${sources_dir}"
+  --option "Dpkg::Options::=--force-confdef"
   --option "Dpkg::Options::=--force-confold" )
 
 ## A new snapshot of a half-done upgrade would replace the good one.
-broken="$(dpkg --audit)"
+broken="$(unfinished_packages)"
 [ -z "${broken}" ] || die 1 "an earlier install did not finish, run 'dpkg --configure -a' first: ${broken}"
+broken="$(missing_initrds)"
+[ -z "${broken}" ] || die 1 "do NOT reboot, a kernel has no initrd; create it first: ${broken}"
 
 "${apt_command[@]}" --error-on=any update
 plan="$("${apt_command[@]}" --simulate full-upgrade)"
@@ -128,11 +148,9 @@ fi
 
 take_snapshot
 "${apt_command[@]}" --yes --no-remove full-upgrade
-broken="$(dpkg --audit)"
+broken="$(unfinished_packages)"
 [ -z "${broken}" ] || die 1 "packages left unconfigured: ${broken}"
-for kernel in "${boot_dir}"/vmlinuz-*; do
-  initrd="${boot_dir}/initrd.img-${kernel##*/vmlinuz-}"
-  [ -s "${initrd}" ] || die 1 "upgraded, but do NOT reboot: '${initrd}' is missing"
-done
+broken="$(missing_initrds)"
+[ -z "${broken}" ] || die 1 "upgraded, but do NOT reboot, a kernel has no initrd: ${broken}"
 printf '%s\n' "${me}: done"
 [ ! -e /run/reboot-required ] || printf '%s\n' "${me}: a reboot is required"
