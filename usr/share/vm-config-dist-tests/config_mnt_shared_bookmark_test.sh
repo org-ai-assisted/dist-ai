@@ -13,14 +13,15 @@
 ## throwaway XDG_CONFIG_HOME, asserting on the ACTUAL bookmarks file it produces --
 ## not a text grep of the source.
 ##
-## Covers two regressions:
+## Covers:
 ##  - REMOVAL of the sole bookmark line must NOT error: `grep --invert-match | sponge`
 ##    under pipefail saw grep exit 1 (no lines left) as a failed removal and exited 1
 ##    with a spurious ERROR on every login. CANARY: scenario R2 FAILS on the old code.
-##  - MIGRATION: the pre-per-account layout bookmarked the bare file:///mnt/shared,
-##    now the 0711 non-listable mount root -- it must be stripped on every run.
-##    CANARY: scenario M FAILS on the old code (bare line left behind).
-##  - The exact (^..$) match must NOT let the bare legacy string also strip the
+##  - A mounted KVM share: its root is not listable, so the bare file:///mnt/shared
+##    must be replaced by the per-account bookmark (scenario M).
+##  - VirtualBox (V) has no per-account directories, and an unmounted share (U) has
+##    only the setup instructions: both need the bare bookmark.
+##  - The exact (^..$) match must NOT let the bare string also strip the
 ##    per-account line (prefix collision): scenario K.
 
 set -o errexit
@@ -70,9 +71,10 @@ rc=0
 bm=''
 
 ## Run the REAL script with systemd-detect-virt forced to ${1} and a throwaway
-## XDG_CONFIG_HOME seeded with ${2} as the bookmarks file content. Sets out/rc/bm.
+## XDG_CONFIG_HOME seeded with ${2} as the bookmarks file content. ${3} is the exit
+## code of mountpoint, by default 0: the share is mounted. Sets out/rc/bm.
 run_bookmark() {
-   local virt="$1" preseed="$2" case_dir
+   local virt="$1" preseed="$2" mountpoint_rc="${3:-0}" case_dir
    case_dir="$(mktemp --directory -- "${work_dir}/case.XXXXXX")"
    mkdir --parents -- "${case_dir}/gtk-3.0"
    bm="${case_dir}/gtk-3.0/bookmarks"
@@ -80,7 +82,8 @@ run_bookmark() {
    ## SC2016: the stub body is literal shell; ${virt} is interpolated deliberately.
    # shellcheck disable=SC2016
    printf '%s\n' '#!/bin/bash' "printf '%s\\n' '${virt}'" >"${stub_dir}/systemd-detect-virt"
-   chmod +x "${stub_dir}/systemd-detect-virt"
+   printf '%s\n' '#!/bin/bash' "exit ${mountpoint_rc}" >"${stub_dir}/mountpoint"
+   chmod +x "${stub_dir}/systemd-detect-virt" "${stub_dir}/mountpoint"
    rc=0
    out="$(XDG_CONFIG_HOME="${case_dir}" PATH="${stub_dir}:${PATH}" bash "${subject}" 2>&1)" || rc="$?"
 }
@@ -125,6 +128,20 @@ run_bookmark kvm "${per_account}
 "
 assert_rc0 "K: idempotent re-run on kvm"
 assert_line_present "K: per-account bookmark survives the legacy migration" "${per_account}"
+
+## --- V: VirtualBox -> the bare bookmark replaces a per-account one ---
+run_bookmark oracle "${per_account}
+"
+assert_rc0 "V: run on VirtualBox"
+assert_line_present "V: root bookmark present" "${legacy}"
+assert_line_absent "V: per-account bookmark removed" "${per_account}"
+
+## --- U: kvm without a mounted share -> the bare bookmark stays ---
+run_bookmark kvm "${legacy}
+" 1
+assert_rc0 "U: run on kvm without a share"
+assert_line_present "U: root bookmark kept" "${legacy}"
+assert_line_absent "U: no per-account bookmark" "${per_account}"
 
 printf '%s\n' "" "${pass_count} pass, ${fail_count} fail, 0 skip"
 if [ "${fail_count}" -ne 0 ]; then

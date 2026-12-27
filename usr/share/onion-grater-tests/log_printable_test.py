@@ -32,6 +32,7 @@ def main():
     module = onion_grater_testlib.load_onion_grater()
     cases = [
         ("escape sequence", "GETINFO \x1b]0;t\x07 x", "GETINFO \\x1b]0;t\\x07 x\n"),
+        ("literal backslash", "GETINFO \\x1b", "GETINFO \\\\x1b\n"),
         ("lone carriage return", "a\rb", "a\\rb\n"),
         ("C1 control and Unicode", "\x9b \u202e", "\\x9b \\u202e\n"),
         ("line layout", "rewrote:\r\n    a\n\tb", "rewrote:\n    a\n\tb\n"),

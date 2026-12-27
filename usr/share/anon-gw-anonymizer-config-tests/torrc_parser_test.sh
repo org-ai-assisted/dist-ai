@@ -201,7 +201,8 @@ printf '%s\n' $'\f'"%include ${include_dir}/used.conf" > "${include_dir}/form_fe
 for (( level = 0; level < 31; level++ )); do
    printf '%s\n' "%include ${include_dir}/chain$(( level + 1 )).conf" > "${include_dir}/chain${level}.conf"
 done
-printf '%s\n' 'SocksPort 1' > "${include_dir}/chain31.conf"
+printf '%s\n' 'SocksPort 1' "%include ${include_dir}/empty_folder" > "${include_dir}/chain31.conf"
+mkdir -- "${include_dir}/empty_folder"
 printf '%s\n' 'SocksPort 1' | tee -- "${include_dir}/commented.conf" "${include_dir}/used.conf" >/dev/null
 ## Twice, so that following every include would take 2^31 steps.
 printf '%s\n' "%include ${include_dir}/loop.conf" "%include ${include_dir}/loop.conf" > "${include_dir}/loop.conf"
@@ -240,7 +241,7 @@ include_output="$(run_parser "${include_dir}/form_feed.conf")"
 check_include 'an include after a form feed is followed' yes "parsing file ${include_dir}/used.conf"
 include_output="$(run_parser "${include_dir}/chain1.conf")"
 check_include '30 nested includes are followed' yes "parsing file ${include_dir}/chain31.conf"
-check_include '30 nested includes are no error' no 'too many nested'
+check_include '30 nested includes, then an empty folder, are no error' no 'too many nested'
 include_output="$(run_parser "${include_dir}/chain0.conf")"
 check_include '31 nested includes are an error' yes 'too many nested'
 

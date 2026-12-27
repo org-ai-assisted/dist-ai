@@ -7,7 +7,8 @@
 
 """
 A mount name or script output that contains the text of a livecheck placeholder
-must be shown as it is, in the terminal output and in the window text.
+must be shown as it is, in the terminal output and in the window text. Different
+mount names must stay different.
 """
 
 import contextlib
@@ -55,10 +56,36 @@ def gui_text(state):
     return str(tray.active_text)
 
 
+def decoded_names(encoded):
+    """Return the names livecheck reads from the encoded names of the kernel."""
+    result = mock.Mock(returncode=0, stdout=" ".join(encoded) + "\n\n", stderr="")
+    with mock.patch.object(livecheck.subprocess, "run", return_value=result):
+        return livecheck.MountChecker.get_writable_fs_lists()[1]
+
+
+def check_names():
+    """Return the number of failed mount name cases."""
+    cases = [
+        ("decoded names", decoded_names([r"/a\040b", r"/a\012b", r"/a\134012b"]),
+         ["/a b", r"/a\012b", r"/a\134012b"]),
+        ("non-ASCII name", livecheck.terminal_text("/media/\u6587\u66f8"),
+         r"/media/\u6587\u66f8"),
+        ("escape sequence", "\x1b" in livecheck.terminal_text("/a\x1b[31mb"), False),
+    ]
+    failed = 0
+    for name, got, want in cases:
+        if got == want:
+            print(f"PASS: {name}")
+        else:
+            print(f"FAIL: {name}: {got!r}, want {want!r}", file=sys.stderr)
+            failed += 1
+    return failed
+
+
 def main():
     """Run all cases."""
     app = QApplication([])
-    failed = 0
+    failed = check_names()
     for mode, placeholders in CASES:
         ## Each value contains the placeholder of the other one.
         first = "/first/" + placeholders[1]
