@@ -6,8 +6,8 @@
 ## AI-Assisted
 
 ## Where 'genmkfile sbom' writes, driving the REAL target on throwaway trees:
-##   - <pkg>_<version without epoch>_source.cdx.json in dist_sbom_archive_dir, one per
-##     binary package, defaulting to ~/sourcesown/dist-sbom.
+##   - <pkg>_<version without epoch>_source.cdx.json in dist_sbom_packages_dir, one per
+##     binary package, defaulting to ~/sourcesown/dist-sbom-packages.
 ##   - NOTHING in the source tree: a copy committed there goes stale on the next
 ##     version bump.
 ##   - the document declares the license found by 'reuse', and a rerun is byte-identical.
@@ -92,18 +92,18 @@ SPDX-License-Identifier = "MIT"
 REUSE
 
 tree_listing() {
-  find "${tree}" -type f -printf '%P\n' | sort
+  find "${tree}" -mindepth 1 -printf '%P\n' | sort
 }
 
-## $1: value for dist_sbom_archive_dir, empty = leave unset. HOME is always a scratch
+## $1: value for dist_sbom_packages_dir, empty = leave unset. HOME is always a scratch
 ## directory, so a wrong default cannot touch the operator's archive.
 run_sbom() {
   local archive_dir="$1"
   (
-    unset SOURCE_DATE_EPOCH dist_sbom_archive_dir
+    unset SOURCE_DATE_EPOCH dist_sbom_packages_dir
     export HOME="${workdir}/home"
     if [ -n "${archive_dir}" ]; then
-      export dist_sbom_archive_dir="${archive_dir}"
+      export dist_sbom_packages_dir="${archive_dir}"
     fi
     cd -- "${tree}"
     "${genmkfile_bin}" sbom
@@ -152,10 +152,10 @@ else
 fi
 
 run_sbom ""
-if [ -f "${workdir}/home/sourcesown/dist-sbom/sbomoutdemo_1.0-1_source.cdx.json" ]; then
-  pass "the default archive is ~/sourcesown/dist-sbom"
+if [ -f "${workdir}/home/sourcesown/dist-sbom-packages/sbomoutdemo_1.0-1_source.cdx.json" ]; then
+  pass "the default archive is ~/sourcesown/dist-sbom-packages"
 else
-  fail "no SBOM in the default archive ~/sourcesown/dist-sbom"
+  fail "no SBOM in the default archive ~/sourcesown/dist-sbom-packages"
 fi
 
 printf '%s\n' "${pass_count} pass, ${test_failures} fail, 0 skip"

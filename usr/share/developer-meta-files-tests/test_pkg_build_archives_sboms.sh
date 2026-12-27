@@ -77,7 +77,7 @@ chmod +x -- "${workdir}/bin/dm-sbom-archive"
 # shellcheck disable=SC2034,SC2317  ## called and read by the extracted functions
 {
   genmkfile() {
-    printf '%s\n' "genmkfile $* [${dist_sbom_archive_dir:-}]" >> "${calls}"
+    printf '%s\n' "genmkfile $* [${dist_sbom_packages_dir:-}]" >> "${calls}"
     if [ "$1" = "sbom" ]; then
       return "${sbom_stub_rc:-0}"
     fi
@@ -88,7 +88,12 @@ chmod +x -- "${workdir}/bin/dm-sbom-archive"
   pkg_git_manpages() { true; }
   pkg_git_debinstfile() { true; }
   pkg_need_version_bump_show() { batch_current_package_needs_version_bump='true'; }
-  pkg_need_version_bump_do() { true; }
+  pkg_need_version_bump_do() { printf '%s\n' 'version-bump' >> "${calls}"; }
+  has() { [ "${has_stub_rc:-0}" -eq 0 ]; }
+  die() {
+    printf '%s\n' "die $*" >> "${calls}"
+    exit "$1"
+  }
   pkg_set_cross_build_platform_list() { true; }
 }
 
@@ -101,21 +106,26 @@ chmod +x -- "${workdir}/bin/dm-sbom-archive"
   dist_apt_repository_folder='/demo-repo'
 }
 export HOME="${workdir}/home"
-unset dist_sbom_archive_dir
-default_archive="${HOME}/sourcesown/dist-sbom"
+unset dist_sbom_packages_dir
+default_archive="${HOME}/sourcesown/dist-sbom-packages"
 
 run_build() {
   true > "${calls}"
+  ## A background job keeps errexit active, as in the script; on the left of '||'
+  ## it would be off.
+  (
+    cd -- "${workdir}/pkg"
+    pkg_need_version_bump_and_pkg_build_and_reprepro_add
+  ) >/dev/null 2>&1 &
   build_rc=0
-  ( cd -- "${workdir}/pkg" && pkg_need_version_bump_and_pkg_build_and_reprepro_add ) \
-    >/dev/null 2>&1 || build_rc=$?
+  wait "$!" || build_rc=$?
 }
 
 run_build
 got="$(grep --extended-regexp 'reprepro-add|sbom|deb-cleanup' "${calls}" || true)"
 want="genmkfile reprepro-add []
 genmkfile sbom [${default_archive}]
-dm-sbom-archive /demo-repo ${default_archive}
+dm-sbom-archive packages /demo-repo ${default_archive}
 genmkfile deb-cleanup []"
 if [ "${build_rc}" -eq 0 ] && [ "${got}" = "${want}" ]; then
   pass "a package build archives both SBOM levels to one directory, before deb-cleanup"
@@ -123,20 +133,33 @@ else
   fail "wrong SBOM steps in the package build (rc ${build_rc}): ${got}"
 fi
 
-## A failure of either level: the other one still runs, and it is warned about.
+## A failure of either level: the other one still runs, then the build aborts with the
+## command that completes the archive, because a rerun of the build skips the package.
 for failing in sbom_stub_rc archive_stub_rc; do
   export "${failing}=1"
   run_build
   unset "${failing}"
-  if [ "${build_rc}" -eq 0 ] \
+  if [ "${build_rc}" -ne 0 ] \
     && grep --quiet '^dm-sbom-archive ' "${calls}" \
-    && grep --quiet '^log warn .*INCOMPLETE' "${calls}" \
-    && grep --quiet '^genmkfile deb-cleanup' "${calls}"; then
-    pass "${failing}=1: warned, remaining steps still run"
+    && grep --quiet '^die 1 .*--repo demo pkg_sbom_archive' "${calls}" \
+    && ! grep --quiet '^genmkfile deb-cleanup' "${calls}"; then
+    pass "${failing}=1: both levels attempted, then the build aborts"
   else
     fail "${failing}=1: rc ${build_rc}, calls: $(cat -- "${calls}")"
   fi
 done
+
+## No debsbom: abort before the version bump, which pushes a signed tag.
+export has_stub_rc=1
+run_build
+unset has_stub_rc
+if [ "${build_rc}" -ne 0 ] \
+  && grep --quiet '^die 1 debsbom is not installed' "${calls}" \
+  && ! grep --quiet --extended-regexp '^(version-bump|genmkfile)' "${calls}"; then
+  pass "missing debsbom aborts before the version bump and the build"
+else
+  fail "missing debsbom: rc ${build_rc}, calls: $(cat -- "${calls}")"
+fi
 
 printf '%s\n' "${pass_count} pass, ${test_failures} fail, 0 skip"
 [ "${test_failures}" -eq 0 ]

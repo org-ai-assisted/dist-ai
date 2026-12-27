@@ -6,7 +6,8 @@
 ## AI-Assisted
 
 ## developer-meta-files 'dm-prepare-release': copy_and_sign_sbom publishes the
-## image's embedded CycloneDX SBOM as a signed sidecar next to one artifact.
+## embedded CycloneDX SBOM of every VM in an image as signed sidecars, and
+## archive_image_sboms collects them in a local git repo.
 ##
 ## CONSUMER side of the cross-flavor clobbering fix (ai-review, 3 reviewers):
 ## the sidecar content MUST come from this build's own
@@ -17,9 +18,11 @@
 ## The function itself fails closed when the staging SBOM is missing.
 ##
 ## dm-prepare-release sources help-steps/pre + variables at load, so it cannot
-## be sourced whole; dm-build-step-fn extracts just this function. The test
-## defines it with sign_and_verify_all stubbed (recording), against tmpdir
+## be sourced whole; dm-build-step-fn extracts just these functions. The test
+## defines them with sign_and_verify_all stubbed (recording), against tmpdir
 ## fixtures. No root, no network, no build.
+
+# shellcheck disable=SC2034  ## variables are read by the extracted functions
 
 set -o errexit
 set -o nounset
@@ -90,8 +93,22 @@ yn() { if "$@"; then printf '%s' yes; else printf '%s' no; fi; }
 export binary_image_raw_file="${work}/Kicksecure-A-18.0.amd64.raw"
 printf '%s\n' 'SBOM-OF-THIS-BUILD' > "${binary_image_raw_file}.cdx.json"
 
-eval "$("${tool}" --file "${subject}" --fn copy_and_sign_sbom)"
+for function_name in publish_sbom copy_and_sign_sbom archive_image_sboms; do
+   eval "$("${tool}" --file "${subject}" --fn "${function_name}")"
+done
+## Read by the extracted functions.
+unset dist_build_type_long dist_build_fast2 dist_build_redistributable build_dry_run dist_sbom_images_dir
+vm_multiple="false"
+image_sbom_list=()
 check "function extracted" "$(type -t copy_and_sign_sbom)" "function"
+
+## Sets rc. A background job keeps errexit active, as in the real caller; on the
+## left of '||' it would be off.
+run_copy() {
+   copy_and_sign_sbom "$1" &
+   rc=0
+   wait "$!" || rc=$?
+}
 
 ## ---- staging present: sidecar is copied from THIS build's SBOM and signed ----
 printf '%s' "" > "${signed_rec}"
@@ -114,7 +131,7 @@ expect_refused() {
    local label="$1" rc=0
    printf '%s' "" > "${signed_rec}"
    printf '%s' "" > "${work}/error.msg"
-   copy_and_sign_sbom "${iso}" || rc=$?
+   run_copy "${iso}"
    check "${label}: refused" "${rc}" "1"
    check "${label}: error names the missing SBOM" \
       "$(yn grep --quiet --fixed-strings -- "${binary_image_raw_file}.cdx.json" "${work}/error.msg")" "yes"
@@ -128,9 +145,69 @@ expect_refused "absent staging"
 
 ## ---- custom-workstation ships an empty image: exempt ----
 rc=0
-dist_build_type_long="custom-workstation" copy_and_sign_sbom "${iso}" || rc=$?
+dist_build_type_long="custom-workstation" run_copy "${iso}"
 check "custom-workstation: exempt (returns 0)" "${rc}" "0"
 check "custom-workstation: no sidecar" "$(exists "${iso}.cdx.json")" "no"
+
+## ---- unified Whonix image: the SBOMs of BOTH VMs are published ----
+vm_multiple="true"
+binary_image_raw_file_for_unified="${work}/Whonix-Gateway-18.0.amd64.raw"
+unified="${work}/Whonix-18.0.amd64.ova"
+printf '%s\n' 'SBOM-WORKSTATION' > "${binary_image_raw_file}.cdx.json"
+printf '%s\n' 'SBOM-GATEWAY' > "${binary_image_raw_file_for_unified}.cdx.json"
+printf '%s' "" > "${signed_rec}"
+image_sbom_list=()
+copy_and_sign_sbom "${unified}"
+check "unified: Workstation SBOM" "$(cat -- "${unified}.cdx.json" 2>/dev/null)" "SBOM-WORKSTATION"
+check "unified: Gateway SBOM" "$(cat -- "${unified}.gateway.cdx.json" 2>/dev/null)" "SBOM-GATEWAY"
+check "unified: both signed" "$(cat -- "${signed_rec}")" \
+   "$(printf '%s\n' "${unified}.cdx.json" "${unified}.gateway.cdx.json")"
+
+## ---- both are archived, for an official build only ----
+dist_developer_meta_files_folder="${work}/dmf"
+mkdir --parents -- "${dist_developer_meta_files_folder}/usr/bin"
+cat > "${dist_developer_meta_files_folder}/usr/bin/dm-sbom-archive" <<'STUB'
+#!/bin/bash
+printf '%s\n' "$@" > "${archive_rec}"
+STUB
+chmod +x -- "${dist_developer_meta_files_folder}/usr/bin/dm-sbom-archive"
+export archive_rec="${work}/archive.rec"
+dist_build_flavor="whonix-workstation-lxqt"
+dist_build_version="18.0"
+dist_build_redistributable="false" archive_image_sboms
+check "archive: not for an unofficial build" "$(exists "${archive_rec}")" "no"
+dist_build_redistributable="true" build_dry_run="true" archive_image_sboms
+check "archive: not for a dry run" "$(exists "${archive_rec}")" "no"
+HOME="${work}/home" dist_build_redistributable="true" archive_image_sboms
+check "archive: official build, both SBOMs, default directory" "$(cat -- "${archive_rec}" 2>/dev/null)" \
+   "$(printf '%s\n' images "${work}/home/sourcesown/dist-sbom-images" \
+      'sbom: whonix-workstation-lxqt 18.0' "${unified}.cdx.json" "${unified}.gateway.cdx.json")"
+
+safe-rm --force -- "${binary_image_raw_file_for_unified}.cdx.json"
+rc=0
+run_copy "${unified}"
+check "unified: refused without the Gateway SBOM" "${rc}" "1"
+check "unified: no stale Gateway SBOM left" "$(exists "${unified}.gateway.cdx.json")" "no"
+vm_multiple="false"
+
+## ---- a failing signature aborts ----
+signing_rc="$(
+   # shellcheck disable=SC2317  ## called by publish_sbom
+   sign_and_verify_all() { return 1; }
+   run_copy "${unified}" >/dev/null 2>&1
+   printf '%s' "${rc}"
+)"
+check "signing failure: refused" "${signing_rc}" "1"
+
+## ---- '--fast 2': exempt unless official, and a stale signed SBOM is dropped ----
+touch -- "${unified}.cdx.json" "${unified}.cdx.json.asc" "${unified}.cdx.json.sig"
+safe-rm --force -- "${binary_image_raw_file}.cdx.json"
+dist_build_fast2="1" run_copy "${unified}"
+check "fast 2: not refused" "${rc}" "0"
+check "fast 2: stale SBOM and signatures removed" \
+   "$(exists "${unified}.cdx.json")$(exists "${unified}.cdx.json.asc")$(exists "${unified}.cdx.json.sig")" "nonono"
+dist_build_fast2="1" dist_build_redistributable="true" run_copy "${unified}"
+check "fast 2, official: refused" "${rc}" "1"
 
 ## ---- symlink safety: a pre-existing symlink at the dest is replaced ----
 printf '%s' "" > "${signed_rec}"

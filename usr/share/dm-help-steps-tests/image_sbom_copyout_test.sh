@@ -82,7 +82,14 @@ mkdir --parents -- "${chroot_dir}/usr/share/sbom" "${outdir}"
 embedded="${chroot_dir}/usr/share/sbom/system.cdx.json"
 
 ## Define the real function (not a copy).
-eval "$("${tool}" --file "${step}" --fn copy_image_sbom_out)"
+for function_name in remove_stale_image_sbom copy_image_sbom_out main; do
+   eval "$("${tool}" --file "${step}" --fn "${function_name}")"
+done
+## The order in the build step.
+copy_out() {
+   remove_stale_image_sbom
+   copy_image_sbom_out
+}
 check "function extracted" "$(type -t copy_image_sbom_out)" "function"
 
 ## These names mimic two flavors of one product build sharing ${outdir}.
@@ -93,7 +100,7 @@ fixed_old="${outdir}/system.cdx.json"   ## the pre-fix (clobbering) name
 ## ---- flavor A ----
 printf '%s\n' 'SBOM-FLAVOR-A' > "${embedded}"
 CHROOT_FOLDER="${chroot_dir}" binary_image_raw_file="${raw_a}" dist_binary_build_folder="${outdir}" \
-   copy_image_sbom_out
+   copy_out
 check "A: sidecar named after the raw image" "$(exists "${raw_a}.cdx.json")" "yes"
 check "A: sidecar carries flavor A content" "$(cat -- "${raw_a}.cdx.json" 2>/dev/null)" "SBOM-FLAVOR-A"
 check "A: the old fixed shared name is NOT produced" "$(exists "${fixed_old}")" "no"
@@ -101,7 +108,7 @@ check "A: the old fixed shared name is NOT produced" "$(exists "${fixed_old}")" 
 ## ---- flavor B (same output folder, different rootfs content) ----
 printf '%s\n' 'SBOM-FLAVOR-B' > "${embedded}"
 CHROOT_FOLDER="${chroot_dir}" binary_image_raw_file="${raw_b}" dist_binary_build_folder="${outdir}" \
-   copy_image_sbom_out
+   copy_out
 check "B: sidecar named after its own raw image" "$(exists "${raw_b}.cdx.json")" "yes"
 check "B: sidecar carries flavor B content" "$(cat -- "${raw_b}.cdx.json" 2>/dev/null)" "SBOM-FLAVOR-B"
 ## The clobbering regression: A's sidecar must still exist AND still hold A's
@@ -114,7 +121,7 @@ check "no-clobber: A's content is intact" "$(cat -- "${raw_a}.cdx.json" 2>/dev/n
 ## overwrite the old sidecar with the new rootfs's SBOM, not leave the stale one.
 printf '%s\n' 'SBOM-FLAVOR-A-REBUILT' > "${embedded}"
 CHROOT_FOLDER="${chroot_dir}" binary_image_raw_file="${raw_a}" dist_binary_build_folder="${outdir}" \
-   copy_image_sbom_out
+   copy_out
 check "rerun: same-build sidecar refreshed, not stale" \
    "$(cat -- "${raw_a}.cdx.json" 2>/dev/null)" "SBOM-FLAVOR-A-REBUILT"
 
@@ -124,9 +131,20 @@ raw_c="${outdir}/Kicksecure-C-18.0.amd64.raw"
 printf '%s\n' 'STALE-SBOM-OF-EARLIER-BUILD' > "${raw_c}.cdx.json"
 rc=0
 CHROOT_FOLDER="${chroot_dir}" binary_image_raw_file="${raw_c}" dist_binary_build_folder="${outdir}" \
-   copy_image_sbom_out || rc=$?
+   copy_out || rc=$?
 check "no-embedded: returns 0 (no-op)" "${rc}" "0"
 check "no-embedded: stale copy removed, none written" "$(exists "${raw_c}.cdx.json")" "no"
+
+## ---- main drops a stale SBOM on the paths that generate none ----
+export bold="" cyan="" reset=""
+run_main() {
+   printf '%s\n' 'STALE-SBOM-OF-EARLIER-BUILD' > "${raw_c}.cdx.json"
+   ( binary_image_raw_file="${raw_c}" VMNAME="test" main ) >/dev/null 2>&1
+}
+dist_build_fast2="1" run_main
+check "--fast 2: stale copy removed" "$(exists "${raw_c}.cdx.json")" "no"
+dist_build_type_long="custom-workstation" run_main
+check "custom-workstation: stale copy removed" "$(exists "${raw_c}.cdx.json")" "no"
 
 ## ---- symlink safety: a pre-existing symlink at the output path is replaced ----
 printf '%s\n' 'SBOM-FLAVOR-D' > "${embedded}"
@@ -135,7 +153,7 @@ sentinel="${work}/sentinel-must-not-change"
 printf '%s\n' 'SENTINEL-UNTOUCHED' > "${sentinel}"
 ln --symbolic -- "${sentinel}" "${raw_d}.cdx.json"
 CHROOT_FOLDER="${chroot_dir}" binary_image_raw_file="${raw_d}" dist_binary_build_folder="${outdir}" \
-   copy_image_sbom_out
+   copy_out
 check "symlink: output is now a regular file, not a symlink" \
    "$(if [ -L "${raw_d}.cdx.json" ]; then printf '%s' symlink; else printf '%s' regular; fi)" "regular"
 check "symlink: the symlink target was NOT overwritten" "$(cat -- "${sentinel}")" "SENTINEL-UNTOUCHED"

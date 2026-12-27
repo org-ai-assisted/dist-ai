@@ -147,7 +147,9 @@ if [ "${rc}" -ne 0 ]; then
 elif list_has "${plain}.dm-buildinfo" \
   || list_has "${plain}.dm-buildinfo.asc" \
   || list_has "${plain}.dm-buildinfo.sig" \
-  || list_has "${plain}.cdx.json"; then
+  || list_has "${plain}.cdx.json" \
+  || list_has "${plain}.cdx.json.asc" \
+  || list_has "${plain}.cdx.json.sig"; then
   fail "a non-reproducible image wrongly listed a .dm-buildinfo or .cdx.json sidecar"
 else
   pass "a non-reproducible image adds no .dm-buildinfo or .cdx.json sidecars"
@@ -201,6 +203,30 @@ elif [ "${rc}" -ne 0 ]; then
   pass "an image without its SBOM fails closed (exit ${rc})"
 else
   fail "an image without its SBOM did NOT fail closed"
+fi
+
+## 5. A unified Whonix image also needs the Gateway SBOM; custom-workstation needs none.
+rc=0
+vm_multiple=true bash -- "${driver}" "${extracted}" "${repro}" >/dev/null 2>&1 || rc=$?
+if [ "${rc}" -ne 0 ] && [ "${rc}" -ne 90 ]; then
+  pass "a unified image without the Gateway SBOM fails closed (exit ${rc})"
+else
+  fail "a unified image without the Gateway SBOM did NOT fail closed (exit ${rc})"
+fi
+touch -- "${repro}.gateway.cdx.json" "${repro}.gateway.cdx.json.asc" "${repro}.gateway.cdx.json.sig"
+vm_multiple=true show_files "${repro}" >/dev/null 2>&1
+if list_has "${repro}.cdx.json" && list_has "${repro}.gateway.cdx.json" \
+  && list_has "${repro}.gateway.cdx.json.asc" && list_has "${repro}.gateway.cdx.json.sig"; then
+  pass "a unified image uploads both SBOMs"
+else
+  fail "a unified image does not upload both SBOMs"
+fi
+rc=0
+dist_build_type_long=custom-workstation bash -- "${driver}" "${extracted}" "${nosbom}" >/dev/null 2>&1 || rc=$?
+if [ "${rc}" -eq 0 ]; then
+  pass "a custom-workstation image uploads without an SBOM"
+else
+  fail "a custom-workstation image was refused (exit ${rc})"
 fi
 
 if [ "${test_failures}" -ne 0 ]; then

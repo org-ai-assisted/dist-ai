@@ -446,7 +446,7 @@ partial_rc=0
    export PATH="${partial_bin}:${PATH}"
    PARTIAL_REAL_DEBSBOM="${partial_real_debsbom}" make_cross_build_platform_list="${arch}" \
       DEBFULLNAME='Test' DEBEMAIL='test@example.com' \
-      "${subject}" "${repo}" "${partial_dir}" >/dev/null 2>&1
+      "${subject}" packages "${repo}" "${partial_dir}" >/dev/null 2>&1
 ) || partial_rc=$?
 partial_head="$(git -C "${partial_dir}" ls-tree -r --name-only HEAD 2>/dev/null || true)"
 if [ "${partial_rc}" -ne 0 ]; then
@@ -470,7 +470,7 @@ norepo_rc=0
 (
    cd -- "${pkgdir}"
    DEBFULLNAME='Test' DEBEMAIL='test@example.com' \
-      "${subject}" "${workdir}/no-such-repo" "${norepo_dir}" >/dev/null 2>&1
+      "${subject}" packages "${workdir}/no-such-repo" "${norepo_dir}" >/dev/null 2>&1
 ) || norepo_rc=$?
 if [ "${norepo_rc}" -ne 0 ] \
       && git -C "${norepo_dir}" cat-file -e 'HEAD:runbin_1.0-1_source.cdx.json' 2>/dev/null; then
@@ -485,7 +485,7 @@ exec_archive_dir="${workdir}/exec-archive"
 (
    cd -- "${pkgdir}"
    make_cross_build_platform_list="${arch}" DEBFULLNAME='Test' DEBEMAIL='test@example.com' \
-      "${subject}" "${repo}" "${exec_archive_dir}"
+      "${subject}" packages "${repo}" "${exec_archive_dir}"
 )
 if git -C "${exec_archive_dir}" cat-file -e "HEAD:runbin_1.0-1_${arch}.cdx.json" 2>/dev/null \
       && git -C "${exec_archive_dir}" cat-file -e "HEAD:rundata_1.0-1_all.cdx.json" 2>/dev/null; then
@@ -495,14 +495,58 @@ else
 fi
 ## Wrong argument count fails loud via the main() usage guard -- assert the Usage: message,
 ## not merely a nonzero exit (a non-exec file also exits nonzero). The interface takes exactly
-## two args (repo_dir, archive_dir; the source name is read from debian/changelog), so a third
+## two args after 'packages' (repo_dir, archive_dir; the source name is read from debian/changelog), so a third
 ## arg is the wrong-count case.
 usage_rc=0
-usage_err="$("${subject}" "${repo}" "${exec_archive_dir}" extra-arg 2>&1 1>/dev/null)" || usage_rc=$?
+usage_err="$("${subject}" packages "${repo}" "${exec_archive_dir}" extra-arg 2>&1 1>/dev/null)" || usage_rc=$?
 if [ "${usage_rc}" -ne 0 ] && grep --quiet 'Usage:' <<< "${usage_err}"; then
    pass "main rejects a wrong argument count with a usage message"
 else
    fail "main did not emit the usage guard on a wrong argument count"
+fi
+
+## A failed commit is reported even to a caller for which errexit is off.
+mkdir --parents -- "${workdir}/commit-fail/tree/debian"
+printf '%s\n' 'Source: demo' > "${workdir}/commit-fail/tree/debian/control"
+printf '%s\n' 'demo (1.0-1) unstable; urgency=medium' '' '  * Test.' '' \
+   ' -- Test <test@example.com>  Thu, 01 Jan 2026 00:00:00 +0000' \
+   > "${workdir}/commit-fail/tree/debian/changelog"
+if (
+   cd -- "${workdir}/commit-fail/tree"
+   # shellcheck disable=SC2317  ## called by sbom_archive_run
+   sbom_archive_binaries() { true; }
+   # shellcheck disable=SC2317  ## called by sbom_archive_run
+   sbom_archive_commit() { return 1; }
+   sbom_archive_run "${repo}" "${workdir}/commit-fail/archive"
+); then
+   fail "sbom_archive_run hid a failed commit"
+else
+   pass "sbom_archive_run reports a failed commit"
+fi
+
+## images mode: every given SBOM is committed in one commit, under its own name.
+images_src="${workdir}/images-src"
+images_dir="${workdir}/images-archive"
+mkdir --parents -- "${images_src}"
+printf '%s' '{"vm":"workstation"}' > "${images_src}/demo.ova.cdx.json"
+printf '%s' '{"vm":"gateway"}' > "${images_src}/demo.ova.gateway.cdx.json"
+DEBFULLNAME='Test' DEBEMAIL='test@example.com' "${subject}" images "${images_dir}" \
+   'sbom: demo 1.0' "${images_src}/demo.ova.cdx.json" "${images_src}/demo.ova.gateway.cdx.json"
+images_head="$(git -C "${images_dir}" ls-tree -r --name-only HEAD)"
+if [ "${images_head}" = "$(printf '%s\n' .gitignore demo.ova.cdx.json demo.ova.gateway.cdx.json)" ] \
+      && [ "$(git -C "${images_dir}" log --format=%s)" = 'sbom: demo 1.0' ] \
+      && [ "$(git -C "${images_dir}" show HEAD:demo.ova.gateway.cdx.json)" = '{"vm":"gateway"}' ]; then
+   pass "images mode commits every given SBOM in one commit"
+else
+   fail "images mode: unexpected archive content: ${images_head}"
+fi
+images_rc=0
+"${subject}" images "${images_dir}" 'sbom: demo 2.0' "${images_src}/absent.cdx.json" \
+   >/dev/null 2>&1 || images_rc=$?
+if [ "${images_rc}" -ne 0 ]; then
+   pass "images mode fails on a missing SBOM"
+else
+   fail "images mode accepted a missing SBOM"
 fi
 
 ## No debian/control -> clean no-op (rc 0), BEFORE any repo check: a non-package dir has
