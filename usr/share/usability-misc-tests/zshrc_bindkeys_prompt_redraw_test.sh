@@ -47,7 +47,7 @@ fi
 ## stderr is a trace of the hook, each line starting with what '%_' expands to.
 run_hook() {
   # shellcheck disable=SC2016  # expanded by zsh, not by bash
-  env --unset=PS1 --unset=PROMPT --unset=PS2 --unset=PROMPT2 --unset=PS3 \
+  env --unset=PS1 --unset=PROMPT --unset=prompt --unset=PS2 --unset=PROMPT2 --unset=PS3 \
     --unset=PROMPT3 --unset=RPS1 --unset=RPROMPT --unset=RPS2 --unset=RPROMPT2 \
     TERM=xterm-256color zsh -f -c '
     zmodload zsh/complist zsh/parameter
