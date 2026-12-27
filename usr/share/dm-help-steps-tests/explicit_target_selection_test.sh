@@ -205,7 +205,7 @@ refuses_windows() {
    shift
    drive "$@"
    if [ "${RC}" -eq 1 ] && grep --quiet --fixed-strings -- 'No Windows installer would be built' <<< "${ERR}" \
-      && ! grep --quiet -- 'build-steps.d' <<< "${OUT}"; then
+      && ! grep --quiet --fixed-strings --regexp='build-steps.d' --regexp='./derivative-maker' <<< "${OUT}"; then
       pass "${label} -> refused before any build step"
    else
       fail "${label} -> not refused; rc=${RC} err=<<<$(printf '%s\n' "${ERR}" | tail -3)>>>"
