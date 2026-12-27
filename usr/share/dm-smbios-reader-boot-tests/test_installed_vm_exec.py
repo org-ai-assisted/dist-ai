@@ -76,7 +76,8 @@ class ShutDown(unittest.TestCase):
         self.addCleanup(host.close)
 
         def wait_for_shutdown(_timeout):
-            time.sleep(0.2)
+            guest.settimeout(30)
+            self.assertEqual(guest.recv(4096), b"systemctl poweroff\r")
             guest.sendall(b"bye")
             guest.close()
             time.sleep(0.5)
