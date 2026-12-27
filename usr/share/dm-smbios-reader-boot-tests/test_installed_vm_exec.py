@@ -34,8 +34,12 @@ def _load():
 subject = _load()
 
 
+## No proxy: an ambient http_proxy would get the loopback request, and the token in it.
+DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
 def fetch(url):
-    with urllib.request.urlopen(url, timeout=10) as reply:  # nosec B310
+    with DIRECT.open(url, timeout=10) as reply:
         return reply.read()
 
 
@@ -65,8 +69,9 @@ class Serve(unittest.TestCase):
             with self.subTest(path=path), self.assertRaises(urllib.error.HTTPError) as caught:
                 fetch(base + path)
             self.assertEqual(caught.exception.code, 404)
-        with self.assertRaises(urllib.error.HTTPError):
+        with self.assertRaises(urllib.error.HTTPError) as caught:
             fetch(self.url + "x/index.html")
+        self.assertEqual(caught.exception.code, 404)
 
 
 class ShutDown(unittest.TestCase):
