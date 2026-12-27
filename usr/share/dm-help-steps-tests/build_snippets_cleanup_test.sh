@@ -39,6 +39,7 @@ pre="${dm_checkout}/help-steps/pre"
 # shellcheck disable=SC1091
 source "${work}/functions"
 
+unset dist_build_install_to_root
 # shellcheck disable=SC2034
 {
   SUDO_TO_ROOT="env"

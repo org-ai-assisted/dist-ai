@@ -344,7 +344,8 @@ EOF
    make_package_debs_files_list=()
    make_package_list=()
    all_target_debs_are_arch_all='true'
-   make_get_variables_parse_stanzas
+   ## The callers use '||', which turns errexit off in here.
+   make_get_variables_parse_stanzas || return "$?"
    printf '%s\n' "${make_package_debs_files_list[@]##*/}"
 }
 

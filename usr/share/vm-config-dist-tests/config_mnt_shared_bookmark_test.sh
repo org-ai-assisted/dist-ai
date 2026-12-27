@@ -166,6 +166,7 @@ assert_line_absent "N: no bookmark to the unlistable root" "${legacy}"
 
 true >"${shared_dir}/${account}"
 run_bookmark kvm ''
+assert_rc0 "N: run with a regular file"
 assert_line_absent "N: no bookmark to a regular file" "${per_account}"
 
 printf '%s\n' "" "${pass_count} pass, ${fail_count} fail, 0 skip"
