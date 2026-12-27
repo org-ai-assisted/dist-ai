@@ -51,7 +51,11 @@ REQUIRE = (
     '}'
 )
 
-BASE_STUBS = "log() { :; }\n"
+## save_sbom_fragment writes to /usr/share/sbom; record the call only.
+BASE_STUBS = (
+    "log() { :; }\n"
+    'save_sbom_fragment() { true > "${tb_global_binary_dir}.sbom-saved"; }\n'
+)
 
 MARK = "start-tor-browser"
 
@@ -92,6 +96,8 @@ def test_empty_root_from_postinst_is_repaired(tmp_path):
     proc = _drive(root)
     assert proc.returncode == 0, proc.stderr
     assert _published_tag(root) == "TMP", "both browser trees were lost"
+    assert (tmp_path / "tb-binary.sbom-saved").exists(), \
+        "the SBOM fragment still describes the previous version"
     assert not (tmp_path / "tb-binary.old").exists()
 
 

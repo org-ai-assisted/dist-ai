@@ -203,6 +203,10 @@ for (( level = 0; level < 31; level++ )); do
 done
 printf '%s\n' 'SocksPort 1' "%include ${include_dir}/empty_folder" > "${include_dir}/chain31.conf"
 mkdir -- "${include_dir}/empty_folder"
+true > "${include_dir}/empty_folder/empty.conf"
+## A file name starting with '.' is ignored in a folder only.
+printf '%s\n' 'SocksPort 1' | tee -- "${include_dir}/.named.conf" "${include_dir}/folder/.listed.conf" >/dev/null
+printf '%s\n' "%include ${include_dir}/.named.conf" "%include ${include_dir}/folder" > "${include_dir}/dot.conf"
 printf '%s\n' 'SocksPort 1' | tee -- "${include_dir}/commented.conf" "${include_dir}/used.conf" >/dev/null
 ## Twice, so that following every include would take 2^31 steps.
 printf '%s\n' "%include ${include_dir}/loop.conf" "%include ${include_dir}/loop.conf" > "${include_dir}/loop.conf"
@@ -239,9 +243,12 @@ include_output="$(run_parser "${include_dir}/plus.conf")"
 check_include "an include with a leading '+' is followed" yes "parsing file ${include_dir}/used.conf"
 include_output="$(run_parser "${include_dir}/form_feed.conf")"
 check_include 'an include after a form feed is followed' yes "parsing file ${include_dir}/used.conf"
+include_output="$(run_parser "${include_dir}/dot.conf")"
+check_include "a named file starting with '.' is followed" yes "Start parsing file ${include_dir}/.named.conf"
+check_include "a file starting with '.' in a folder is ignored" no "Start parsing file ${include_dir}/folder/.listed.conf"
 include_output="$(run_parser "${include_dir}/chain1.conf")"
 check_include '30 nested includes are followed' yes "parsing file ${include_dir}/chain31.conf"
-check_include '30 nested includes, then an empty folder, are no error' no 'too many nested'
+check_include '30 nested includes, then a folder with an empty file, are no error' no 'too many nested'
 include_output="$(run_parser "${include_dir}/chain0.conf")"
 check_include '31 nested includes are an error' yes 'too many nested'
 

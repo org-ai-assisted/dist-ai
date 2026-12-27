@@ -60,9 +60,15 @@ trap test_cleanup_handler EXIT
 stub_dir="${work_dir}/bin"
 mkdir --parents -- "${stub_dir}"
 
-account="$(id -un)"
-per_account="file:///mnt/shared/${account}"
-legacy='file:///mnt/shared'
+## With a '.', which must not act as a wildcard.
+account='test.account'
+shared_dir="${work_dir}/shared"
+per_account="file://${shared_dir}/${account}"
+other_dir="file://${shared_dir}/testXaccount"
+legacy="file://${shared_dir}"
+mkdir --parents -- "${shared_dir}/${account}"
+printf '%s\n' '#!/bin/bash' "printf '%s\\n' '${account}'" >"${stub_dir}/id"
+chmod +x "${stub_dir}/id"
 
 pass_count=0
 fail_count=0
@@ -85,7 +91,7 @@ run_bookmark() {
    printf '%s\n' '#!/bin/bash' "exit ${mountpoint_rc}" >"${stub_dir}/mountpoint"
    chmod +x "${stub_dir}/systemd-detect-virt" "${stub_dir}/mountpoint"
    rc=0
-   out="$(XDG_CONFIG_HOME="${case_dir}" PATH="${stub_dir}:${PATH}" bash "${subject}" 2>&1)" || rc="$?"
+   out="$(XDG_CONFIG_HOME="${case_dir}" VM_CONFIG_DIST_SHARED_DIR="${shared_dir}" PATH="${stub_dir}:${PATH}" bash "${subject}" 2>&1)" || rc="$?"
 }
 
 pass() { printf '%s\n' "PASS: $*"; pass_count=$(( pass_count + 1 )); }
@@ -131,10 +137,12 @@ assert_line_present "K: per-account bookmark survives the legacy migration" "${p
 
 ## --- V: VirtualBox -> the bare bookmark replaces a per-account one ---
 run_bookmark oracle "${per_account}
+${other_dir}
 "
 assert_rc0 "V: run on VirtualBox"
 assert_line_present "V: root bookmark present" "${legacy}"
 assert_line_absent "V: per-account bookmark removed" "${per_account}"
+assert_line_present "V: bookmark of a similar name kept" "${other_dir}"
 
 ## --- U: kvm without a mounted share -> the bare bookmark stays ---
 run_bookmark kvm "${legacy}
@@ -142,6 +150,19 @@ run_bookmark kvm "${legacy}
 assert_rc0 "U: run on kvm without a share"
 assert_line_present "U: root bookmark kept" "${legacy}"
 assert_line_absent "U: no per-account bookmark" "${per_account}"
+
+## --- Q: QEMU without KVM mounts the same share ---
+run_bookmark qemu ''
+assert_rc0 "Q: run on qemu"
+assert_line_present "Q: per-account bookmark added" "${per_account}"
+
+## --- N: the share is mounted, but has no directory of this account ---
+rmdir -- "${shared_dir}/${account}"
+run_bookmark kvm "${per_account}
+"
+assert_rc0 "N: run without an account directory"
+assert_line_absent "N: no bookmark to a missing directory" "${per_account}"
+assert_line_absent "N: no bookmark to the unlistable root" "${legacy}"
 
 printf '%s\n' "" "${pass_count} pass, ${fail_count} fail, 0 skip"
 if [ "${fail_count}" -ne 0 ]; then
