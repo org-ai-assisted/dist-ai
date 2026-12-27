@@ -117,7 +117,3 @@ class NamespacePropagationTest(unittest.TestCase):
             "REGRESSION: a global-ns remount reached an already-unshared session "
             "namespace (mechanism B would then work), contradicting the "
             "cross-namespace isolation premise: %r" % data["B_SESSION_TB_OPTS"])
-
-
-if __name__ == "__main__":
-    unittest.main()

@@ -31,9 +31,6 @@ import unittest
 
 import pytest
 
-## conftest.py checks that user namespaces are available.
-pytestmark = pytest.mark.userns
-
 
 def _remount_secure_bin() -> str:
     explicit = os.environ.get("REMOUNT_SECURE_BIN")
@@ -43,6 +40,8 @@ def _remount_secure_bin() -> str:
     return os.path.join(repo, "usr", "bin", "remount-secure#security-misc-shared")
 
 
+## conftest.py checks that user namespaces are available.
+@pytest.mark.userns
 class RemountCheckNoWriteTest(unittest.TestCase):
     def setUp(self) -> None:
         self.rs_bin = _remount_secure_bin()
@@ -173,7 +172,3 @@ class EndMarkerWholeLineTest(unittest.TestCase):
         out = "%s: INFO: level 3/3\n%s: INFO: END\ntrailing noise\n" % (self.rs_bin, self.rs_bin)
         ## A genuine whole-line END marker must NOT raise.
         self._completer()._assert_audit_completed("real END", out, 0)
-
-
-if __name__ == "__main__":
-    unittest.main()
