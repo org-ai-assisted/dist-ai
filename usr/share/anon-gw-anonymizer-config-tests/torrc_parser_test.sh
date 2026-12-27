@@ -249,6 +249,7 @@ check_include "a file starting with '.' in a folder is ignored" no "Start parsin
 include_output="$(run_parser "${include_dir}/chain1.conf")"
 check_include '30 nested includes are followed' yes "parsing file ${include_dir}/chain31.conf"
 check_include '30 nested includes, then a folder with an empty file, are no error' no 'too many nested'
+check_include 'an empty file is not read' no "Start parsing file ${include_dir}/empty_folder/empty.conf"
 include_output="$(run_parser "${include_dir}/chain0.conf")"
 check_include '31 nested includes are an error' yes 'too many nested'
 
