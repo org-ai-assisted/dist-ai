@@ -7400,7 +7400,24 @@ for _ci in range(60):
 pump(120)
 ok(_cw.verticalScrollBar().isVisible(), 'CLI tab shows the bar during the alt screen')
 ok(_cw._text_area()[0] == _cw_primary, 'the bar appearing does not change the CLI text width')
+_cw.hide()                                       # like a background tab
+ok(_cw._text_area()[0] == _cw_primary, 'hiding a tab with a bar does not reserve its width twice')
 _cw.shutdown()
+
+# A full-screen program entered in TUI mode is still held after the switch to CLI: the
+# view changes, its size must not.
+_hw = SecureTerminal(command='/bin/cat', tui=True)
+_hw.resize(600, 300)
+_hw.show()
+pump(40)
+feed_output(_hw, b'\x1b[?1049h')
+pump(60)
+_hw_alt = _hw._text_area()[0]
+ok(_hw.apply_tui(False), 'the tab switches to CLI while the program is held')
+pump(60)
+ok(not _hw.verticalScrollBar().isVisible(), 'the held program leaves the CLI bar hidden')
+ok(_hw._text_area()[0] == _hw_alt, 'switching a held program to CLI keeps its width')
+_hw.shutdown()
 
 # --- a genuine input key re-arms tail-follow (konsole: typing snaps to bottom) --
 # In a primary-grid TUI with real scrollback, scrolling up clears _tui_follow so the

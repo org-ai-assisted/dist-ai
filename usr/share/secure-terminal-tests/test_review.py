@@ -752,6 +752,8 @@ eq(_pe._gutter_tooltip(_gblk), '', 'gutter parity: a review line has no gutter t
 # resize -- updateRequest re-reserves only the margin WIDTH, never the strip height -- leaving a
 # grown box's gutter short of the viewport. FAILS on the pre-fix box (stale gutter height).
 _rg = RevealedEditor()
+# Off screen: a late compositor resize would otherwise undo the resizes below.
+_rg.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
 _rg.show()
 _rg.resize(400, 200)
 APP.processEvents()
