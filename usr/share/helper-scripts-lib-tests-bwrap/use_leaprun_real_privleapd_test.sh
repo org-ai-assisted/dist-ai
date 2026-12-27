@@ -67,12 +67,14 @@ run_probe() {
   printf '%s' '' > "${probe_log_file}"
   bwrap_rc=0
   ## Staged at /mnt: the tmpfs mounts below hide the installed copy of the config.
+  ## work_dir is bound last: with TMPDIR in /run or /dev/shm they would hide it too.
   output="$(bwrap --unshare-user --uid 0 --gid 0 --bind / / --dev /dev --proc /proc \
     --tmpfs /mnt \
     --ro-bind "${HELPER_SCRIPTS_REPO}/usr/lib/privleap/conf.d/helper-scripts.conf" /mnt/helper-scripts.conf \
     --perms 0755 --tmpfs /run --perms 0755 --tmpfs /etc/privleap \
     --perms 0755 --tmpfs /usr/lib/privleap/conf.d \
     "${local_conf_args[@]}" \
+    --bind "${work_dir}" "${work_dir}" \
     env HELPER_SCRIPTS_REPO="${subject_repo}" PRIVLEAP_REPO="${PRIVLEAP_REPO}" \
     /usr/bin/bash "${inner}" "${probe_log_file}" 2>&1)" || bwrap_rc="$?"
   probe_log="$(cat -- "${probe_log_file}")"
@@ -81,6 +83,8 @@ run_probe() {
 access_check="is authorized to run action 'leaprun-useable-test'"
 
 ## Searches only privleapd's log: use_leaprun.sh could print the same text itself.
+## A use_leaprun.sh that tampers with that log is out of scope: this test catches
+## mistakes in our own script, not an attack by it.
 probe_reached_privleapd() {
   grep --quiet --fixed-strings -- "${access_check}" <<< "${probe_log}"
 }
