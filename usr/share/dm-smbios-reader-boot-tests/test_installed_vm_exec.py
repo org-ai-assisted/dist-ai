@@ -5,13 +5,15 @@
 
 ## AI-Assisted
 
-"""Unit tests for the HTTP server of installed-vm-exec. No VM."""
+"""Unit tests for installed-vm-exec and installed_vm. No VM."""
 
 import importlib.machinery
 import importlib.util
 import os
 import tempfile
+import time
 import unittest
+import unittest.mock as mock
 import urllib.error
 import urllib.request
 
@@ -64,6 +66,19 @@ class Serve(unittest.TestCase):
             self.assertEqual(caught.exception.code, 404)
         with self.assertRaises(urllib.error.HTTPError):
             fetch(self.url + "x/index.html")
+
+
+class ShutDown(unittest.TestCase):
+    def test_waits_without_spinning_once_the_serial_deadline_has_passed(self):
+        installed_vm = subject.installed_vm
+        machine = installed_vm.InstalledVM.__new__(installed_vm.InstalledVM)
+        machine._qmp = mock.Mock()
+        machine._qmp.wait_for_shutdown.side_effect = (
+            lambda _timeout: time.sleep(0.5) or "guest-shutdown")
+        machine.serial = mock.Mock(transcript="bye")
+        machine.serial.read_until.return_value = None
+        self.assertEqual(machine.shut_down("poweroff"), "bye")
+        self.assertLess(machine.serial.read_until.call_count, 20)
 
 
 if __name__ == "__main__":

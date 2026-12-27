@@ -178,6 +178,8 @@ class InstalledVM:
         never = "\0dm-never-printed\0"
         while waiter.is_alive():
             self.serial.read_until(never, 1)
+            ## read_until() returns at once when its overall deadline has passed.
+            waiter.join(0.1)
         self.serial.read_until(never, 2)
         want = {"poweroff": "guest-shutdown", "reboot": "guest-reset"}[mode]
         if reasons != [want]:
