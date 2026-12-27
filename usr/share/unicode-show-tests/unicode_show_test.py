@@ -56,7 +56,7 @@ import subprocess
 import sys
 import tempfile
 
-REPO = os.environ.get('UNICODE_SHOW_REPO')
+REPO = os.environ.get('UNICODE_SHOW_REPO') and os.path.abspath(os.environ['UNICODE_SHOW_REPO'])
 
 ## Run the installed CLI, or the module out of a checkout.
 REPO_CODE = 'import sys; from unicode_show.unicode_show import main; sys.exit(main())'

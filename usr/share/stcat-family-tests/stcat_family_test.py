@@ -39,7 +39,7 @@ import subprocess
 import sys
 import tempfile
 
-REPO = os.environ.get("STDISPLAY_REPO")
+REPO = os.environ.get("STDISPLAY_REPO") and os.path.abspath(os.environ["STDISPLAY_REPO"])
 STDIN_TOOLS = ["stcat", "stcatn", "stsponge", "sttee"]
 ARG_TOOLS = ["stecho", "stprint"]
 ALL_TOOLS = STDIN_TOOLS + ARG_TOOLS
