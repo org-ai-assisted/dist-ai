@@ -524,6 +524,19 @@ else
    pass "sbom_archive_run reports a failed commit"
 fi
 
+## The real commit function: a failing 'git add' is not mistaken for "nothing to
+## commit", although errexit is off in it.
+locked_dir="${workdir}/commit-fail/locked"
+mkdir --parents -- "${locked_dir}"
+git -C "${locked_dir}" init --quiet
+printf '%s' '{}' > "${locked_dir}/demo_1.0-1_source.cdx.json"
+touch -- "${locked_dir}/.git/index.lock"
+if sbom_archive_commit "${locked_dir}" 'sbom: demo 1.0-1' >/dev/null 2>&1; then
+   fail "sbom_archive_commit hid a failed git add"
+else
+   pass "sbom_archive_commit reports a failed git add"
+fi
+
 ## images mode: every given SBOM is committed in one commit, under its own name.
 images_src="${workdir}/images-src"
 images_dir="${workdir}/images-archive"

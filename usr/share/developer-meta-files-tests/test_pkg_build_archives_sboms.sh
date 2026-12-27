@@ -94,7 +94,7 @@ chmod +x -- "${workdir}/bin/dm-sbom-archive"
     printf '%s\n' "die $*" >> "${calls}"
     exit "$1"
   }
-  pkg_set_cross_build_platform_list() { true; }
+  pkg_set_cross_build_platform_list() { printf '%s\n' 'platform-list' >> "${calls}"; }
 }
 
 ## Read by the extracted functions.
@@ -148,6 +148,25 @@ for failing in sbom_stub_rc archive_stub_rc; do
     fail "${failing}=1: rc ${build_rc}, calls: $(cat -- "${calls}")"
   fi
 done
+
+## The printed recovery command runs pkg_sbom_archive alone: nothing the build
+## function sets may be needed.
+true > "${calls}"
+(
+  unset dist_apt_repository_folder derivative_repository_name local_apt_repository_base dist_build_slot
+  export batch_current_project_name='Kicksecure'
+  cd -- "${workdir}/pkg"
+  pkg_sbom_archive
+) >/dev/null 2>&1 &
+recovery_rc=0
+wait "$!" || recovery_rc=$?
+if [ "${recovery_rc}" -eq 0 ] \
+  && [ "$(head --lines=1 -- "${calls}")" = 'platform-list' ] \
+  && grep --quiet '^dm-sbom-archive packages /srv/derivative-maker/aptrepo_local/kicksecure ' "${calls}"; then
+  pass "pkg_sbom_archive works on its own"
+else
+  fail "pkg_sbom_archive on its own: rc ${recovery_rc}, calls: $(cat -- "${calls}")"
+fi
 
 ## No debsbom: abort before the version bump, which pushes a signed tag.
 export has_stub_rc=1
