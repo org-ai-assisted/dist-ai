@@ -222,5 +222,18 @@ class TestTorBootstrapUnknownFailureNounset(ScenarioTestBase):
         self.assertEqual(r.exit_code, '1')
 
 
+class TestTorNotDetected(ScenarioTestBase):
+    """The first Tor test sets NOT_USING_TOR, so that the ones after it are left out."""
+
+    def test_next_test_is_left_out_with_a_message(self) -> None:
+        r = run_check_scenario(
+            self.check('check_tor_socks_or_trans_port.bsh'),
+            'check_tor_socks_or_trans_port TransPort',
+            env_setup='leak_tests=true; silent=0; NOT_USING_TOR=1',
+            nounset=True)
+        self.assertCleanRun(r)
+        self.assertIn('TransPort: Not testing', r.joined())
+
+
 if __name__ == '__main__':
     unittest.main()
