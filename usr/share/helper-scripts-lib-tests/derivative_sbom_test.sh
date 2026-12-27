@@ -338,6 +338,17 @@ wait
 check "generate: a pipe stays a pipe" "$(yn test -p "${dev_out}")" "yes"
 check "generate: a pipe receives the SBOM" "$(yn test -s "${test_dir}/pipe-content")" "yes"
 
+## A symlink, such as /dev/stdout, is written through and keeps the target's mode.
+link_target="${test_dir}/link-target.cdx.json"
+printf '%s\n' 'OLD SBOM' > "${link_target}"
+chmod 0600 -- "${link_target}"
+ln --symbolic -- "${link_target}" "${test_dir}/link.cdx.json"
+PATH="${jsonbin}:${PATH}" SBOM_ETC_DIR="${etc}" SBOM_FRAGMENTS_DIR="${nofrag}" \
+   derivative_sbom_generate "${test_dir}/link.cdx.json" "${want_ts}"
+check "generate: a symlink stays a symlink" "$(yn test -L "${test_dir}/link.cdx.json")" "yes"
+check "generate: the symlink target is updated" "$(yn grep --quiet CycloneDX "${link_target}")" "yes"
+check "generate: the file mode is kept" "$(stat --format=%a -- "${link_target}")" "600"
+
 ## No fragments -> output is EXACTLY debsbom's own (byte-identical passthrough,
 ## so a plain image's SBOM is unaffected).
 empty_frag="${test_dir}/empty-fragments.d"

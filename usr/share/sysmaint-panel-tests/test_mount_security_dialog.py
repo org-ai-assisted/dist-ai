@@ -68,7 +68,7 @@ def test_unknown_level_is_not_shown_as_a_setting(
     try:
         assert dialog.level_button_group.checkedId() == -1
         assert not dialog.apply_button.isEnabled()
-        dialog.radio_button_list[1].click()
+        dialog.radio_button_list[1].toggle()
         assert dialog.level_button_group.checkedId() == 1
         assert dialog.apply_button.isEnabled()
     finally:
