@@ -132,6 +132,7 @@ core_suites=(
    initializer-dist-tests
    legacy-dist-tests
    user-sysmaint-split-tests
+   ram-wipe-tests
    vm-config-dist-tests
    check-ref-commits-for-unicode-tests
    clusterfuzzlite-lib-tests
