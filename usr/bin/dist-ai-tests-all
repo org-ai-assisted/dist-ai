@@ -871,7 +871,7 @@ wire() {
          wire_env=( "SERIAL_CONSOLE_ENABLE_REPO=$( pkg_dir serial-console-enable )" )
          ;;
       apparmor-profile-dist)
-         ## The suite compiles against the abstraction in the component checkout.
+         ## The suite reads the abstraction in the component checkout.
          wire_env=( "APPARMOR_PROFILE_DIST_REPO=$( pkg_dir apparmor-profile-dist )" )
          ;;
       sdwdate-onion-tester)

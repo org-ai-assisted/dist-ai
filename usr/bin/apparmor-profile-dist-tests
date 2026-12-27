@@ -5,8 +5,8 @@
 
 ## AI-Assisted
 
-## Runs the apparmor-profile-dist regression suite: compiles profiles against the
-## shipped abstractions/base.d/kicksecure with the real apparmor_parser. The
+## Runs the apparmor-profile-dist regression suite: the shipped
+## abstractions/base.d/kicksecure against the real AppArmor tools. The
 ## subject defaults to the installed /etc tree; set APPARMOR_PROFILE_DIST_REPO
 ## to an apparmor-profile-dist checkout. Loads nothing. No root, no network.
 
@@ -27,5 +27,5 @@ else
 fi
 
 rc=0
-bash "${tests_dir}/base_abstraction_bash_transition_test.sh" "$@" || rc=$?
+bash "${tests_dir}/base_abstraction_aa_enforce_test.sh" "$@" || rc=$?
 exit "${rc}"
