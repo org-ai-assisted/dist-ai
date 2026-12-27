@@ -49,6 +49,7 @@ for arg in "$@"; do
       ;;
     full-upgrade)
       [[ " $* " = *' --simulate '* ]] || [ -z "${LOSES_INITRD:-}" ] || safe-rm --force -- "${LOSES_INITRD}"
+      [[ " $* " = *' --simulate '* ]] || [ -z "${APT_FAILS:-}" ] || exit 100
       ;;
   esac
 done
@@ -135,7 +136,11 @@ check "an unfinished earlier install keeps the snapshot" 0 "$(count 'btrfs|--yes
 
 LOSES_INITRD="${work}/boot/initrd.img-2" run 'Inst linux-image-2 (2 local)'
 check "a new kernel without an initrd is an error" 1 "${rc}"
-check "a new kernel without an initrd warns about the reboot" 1 "$(grep --count 'upgraded, but do NOT reboot' "${work}/out")"
+check "a new kernel without an initrd warns about the reboot" 1 "$(grep --count 'do NOT reboot' "${work}/out")"
+printf '%s\n' 'initrd' > "${work}/boot/initrd.img-2"
+APT_FAILS=yes LOSES_INITRD="${work}/boot/initrd.img-2" run 'Inst linux-image-2 (2 local)'
+check "a failed upgrade is an error" 1 "${rc}"
+check "a failed upgrade still warns about the reboot" 1 "$(grep --count 'do NOT reboot' "${work}/out" || true)"
 run ''
 check "a retry still reports the missing initrd" 1 "${rc}"
 run 'Inst systemcheck [1] (2 local)'
@@ -155,5 +160,10 @@ SNAPSHOT_FAILS=yes run 'Inst systemcheck [1] (2 local)'
 check "a failed snapshot stops the upgrade" 1 "${rc}"
 check "a failed snapshot upgrades nothing" 0 "$(count '--yes')"
 check "a failed snapshot keeps the old one" 0 "$(count 'btrfs subvolume delete')"
+
+mv -- "${work}/snapshots/pre-local-repo-upgrade" "${work}/snapshots/pre-local-repo-upgrade.new"
+SNAPSHOT_FAILS=yes run 'Inst systemcheck [1] (2 local)'
+check "the only snapshot of an interrupted run survives a failed one" "pre-local-repo-upgrade" \
+  "$(ls -- "${work}/snapshots")"
 
 [ "${fail_count}" -eq 0 ] || exit 1

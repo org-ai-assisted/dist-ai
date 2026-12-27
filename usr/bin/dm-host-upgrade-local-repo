@@ -74,9 +74,14 @@ take_snapshot() {
     return 0
   fi
   [ -d "${snapshots_dir}" ] || die 1 "no '${snapshots_dir}' to hold the snapshot"
-  ## The old one goes only once the new one exists. '.new': an interrupted run.
+  ## The old one goes only once the new one exists. '.new': an interrupted run,
+  ## which may have left it as the only way back.
   if [ -e "${snapshot}.new" ]; then
-    btrfs subvolume delete "${snapshot}.new"
+    if [ -e "${snapshot}" ]; then
+      btrfs subvolume delete "${snapshot}.new"
+    else
+      mv --no-target-directory -- "${snapshot}.new" "${snapshot}"
+    fi
   fi
   btrfs subvolume snapshot -r / "${snapshot}.new"
   if [ -e "${snapshot}" ]; then
@@ -147,10 +152,14 @@ if [ "${dry_run}" = "true" ]; then
 fi
 
 take_snapshot
-"${apt_command[@]}" --yes --no-remove full-upgrade
+apt_rc=0
+"${apt_command[@]}" --yes --no-remove full-upgrade || apt_rc="$?"
+## A failed upgrade is the likeliest to leave a kernel without an initrd: report that first.
+no_initrd="$(missing_initrds)"
+[ -z "${no_initrd}" ] || printf '%s\n' "${me}: do NOT reboot, a kernel has no initrd: ${no_initrd}" >&2
 broken="$(unfinished_packages)"
 [ -z "${broken}" ] || die 1 "packages left unconfigured: ${broken}"
-broken="$(missing_initrds)"
-[ -z "${broken}" ] || die 1 "upgraded, but do NOT reboot, a kernel has no initrd: ${broken}"
+[ "${apt_rc}" -eq 0 ] || die 1 "the upgrade failed (apt-get exit code ${apt_rc})"
+[ -z "${no_initrd}" ] || die 1 "upgraded, but not bootable"
 printf '%s\n' "${me}: done"
 [ ! -e /run/reboot-required ] || printf '%s\n' "${me}: a reboot is required"
