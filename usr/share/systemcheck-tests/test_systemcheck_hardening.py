@@ -1133,7 +1133,10 @@ class LauncherCleanEnvAllowlist(unittest.TestCase):
 
 
 class ShellCodeInTmpdir(unittest.TestCase):
-    """The helpers above put temporary paths into bash code; TMPDIR must stay data."""
+    """The helpers above put temporary paths into bash code; TMPDIR must stay data.
+
+    Checks correct quoting only. TMPDIR belongs to the account running the tests
+    (threat model Layer 3: same principal), so do not harden for further spellings."""
 
     def test_helpers_do_not_execute_tmpdir(self) -> None:
         for case in (
