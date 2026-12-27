@@ -45,80 +45,17 @@ import unittest
 
 import pytest
 
-## Runs only in the dedicated bare-runner userns CI lane (pytest -m userns): the
-## hardened dist-ai container runs the suite unprivileged (uid != 0) and the GHA
-## host's apparmor_restrict_unprivileged_userns LSM blocks unprivileged user
-## namespaces, which the container cannot clear (the sysctl is a host knob,
-## read-only from inside). The bare lane sets it and exercises this invariant.
+## conftest.py checks that user namespaces are available.
 pytestmark = pytest.mark.userns
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROBE = os.path.join(HERE, "namespace_propagation_probe.bash")
 
 
-def _userns_probe() -> "subprocess.CompletedProcess[str]":
-    return subprocess.run(
-        ["unshare", "--map-root-user", "--", "true"],
-        capture_output=True, text=True, check=False)
-
-
-def _userns_env_diag() -> str:
-    ## The governing knobs + caps, so a failure names its OWN cause instead of a
-    ## guess. max_user_namespaces=0 (exhausted/hardened), unprivileged_userns_clone=0
-    ## (legacy Debian switch), a set CapEff bit or the apparmor sysctl each fail
-    ## unshare differently; reporting them turns "unavailable" into a diagnosis.
-    bits = []
-    try:
-        who = subprocess.run(["id"], capture_output=True, text=True, check=False)
-        bits.append("id=%s" % who.stdout.strip())
-    except OSError as exc:
-        bits.append("id=<%s>" % exc)
-    for path in (
-            "/proc/sys/user/max_user_namespaces",
-            "/proc/sys/kernel/unprivileged_userns_clone",
-            "/proc/sys/kernel/apparmor_restrict_unprivileged_userns"):
-        try:
-            with open(path, encoding="ascii") as handle:
-                bits.append("%s=%s" % (path, handle.read().strip()))
-        except OSError as exc:
-            bits.append("%s=<%s>" % (path, exc.strerror or exc))
-    try:
-        with open("/proc/self/status", encoding="ascii") as handle:
-            for line in handle:
-                if line.startswith(("CapEff", "CapBnd")):
-                    bits.append(line.strip().replace("\t", " "))
-    except OSError:
-        ## The caps line is diagnostic sugar; if /proc/self/status is unreadable,
-        ## report the rest of the diagnosis rather than masking the userns failure.
-        pass
-    return " | ".join(bits)
-
-
 class NamespacePropagationTest(unittest.TestCase):
     def setUp(self) -> None:
         if not os.path.isfile(PROBE):
             raise AssertionError("probe missing: %s" % PROBE)
-        probe = _userns_probe()
-        if probe.returncode != 0:
-            ## Report the ACTUAL failure (unshare stderr + governing /proc knobs
-            ## + caps), never a guessed cause -- the real reason drives the fix.
-            msg = (
-                "unprivileged user namespaces unavailable (unshare rc=%d): "
-                "cannot exercise the namespace-propagation invariant.\n"
-                "unshare stderr: %s\nenv: %s"
-                % (probe.returncode, probe.stderr.strip(), _userns_env_diag()))
-            if os.environ.get("DIST_AI_USERNS_LANE") == "1":
-                ## The dedicated bare-runner userns lane PROMISED userns (it set
-                ## kernel.apparmor_restrict_unprivileged_userns=0). Still blocked
-                ## here means that enabling step regressed -- fail loud, never
-                ## silently skip a promised invariant.
-                self.fail(msg + "\nDIST_AI_USERNS_LANE=1 but userns still blocked: "
-                          "the lane's sysctl step regressed.")
-            ## Hardened container (uid != 0, host apparmor LSM blocks unprivileged
-            ## userns, host sysctl unwritable from inside): the invariant cannot run
-            ## here. It is exercised in the bare-runner userns lane (pytest -m userns)
-            ## instead, so skip rather than fail -- not a silent gap, a different lane.
-            self.skipTest(msg + "\nexercised in the bare-runner userns CI lane.")
 
     def _run_probe(self):
         result = subprocess.run(

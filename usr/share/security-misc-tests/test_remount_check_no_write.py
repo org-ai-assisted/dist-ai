@@ -21,7 +21,7 @@ unprivileged. On the pre-fix code the 'init' mkdir targets the real
 '/run/remount-secure', which the mapped-root user cannot create, so the script
 aborts before any audit marker -- the regression this guards.
 
-Unprivileged user namespaces are REQUIRED; see the 'userns' marker note below.
+Unprivileged user namespaces are REQUIRED; see conftest.py.
 """
 
 import os
@@ -31,11 +31,7 @@ import unittest
 
 import pytest
 
-## Runs only in the dedicated bare-runner userns CI lane (pytest -m userns): the
-## hardened dist-ai container runs the suite unprivileged (uid != 0) and the GHA
-## host's apparmor_restrict_unprivileged_userns LSM blocks unprivileged user
-## namespaces, which the container cannot clear (the sysctl is a host knob,
-## read-only from inside). The bare lane relaxes it and runs this test.
+## conftest.py checks that user namespaces are available.
 pytestmark = pytest.mark.userns
 
 
@@ -45,12 +41,6 @@ def _remount_secure_bin() -> str:
         return explicit
     repo = os.environ.get("SECURITY_MISC_REPO", "")
     return os.path.join(repo, "usr", "bin", "remount-secure#security-misc-shared")
-
-
-def _userns_available() -> "subprocess.CompletedProcess[str]":
-    return subprocess.run(
-        ["unshare", "--map-root-user", "--", "true"],
-        capture_output=True, text=True, check=False)
 
 
 class RemountCheckNoWriteTest(unittest.TestCase):
@@ -64,14 +54,6 @@ class RemountCheckNoWriteTest(unittest.TestCase):
             if os.environ.get("DIST_AI_USERNS_LANE") == "1":
                 self.fail(msg + " DIST_AI_USERNS_LANE=1 but the checkout is unwired.")
             self.skipTest(msg)
-        probe = _userns_available()
-        if probe.returncode != 0:
-            msg = ("unprivileged user namespaces unavailable (unshare rc=%d): %s"
-                   % (probe.returncode, probe.stderr.strip()))
-            if os.environ.get("DIST_AI_USERNS_LANE") == "1":
-                self.fail(msg + "\nDIST_AI_USERNS_LANE=1 but userns still blocked: "
-                          "the lane's sysctl step regressed.")
-            self.skipTest(msg + "\nexercised in the bare-runner userns CI lane.")
         self._tmp = tempfile.TemporaryDirectory(prefix="rs-check-no-write.")
         self.addCleanup(self._tmp.cleanup)
         ## Status dir path INSIDE the temp dir, not yet created: a write to it is

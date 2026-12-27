@@ -18,7 +18,7 @@ import subprocess
 
 import pytest
 
-## Needs unprivileged user namespaces, see test_namespace_propagation.py.
+## conftest.py checks that user namespaces are available.
 pytestmark = pytest.mark.userns
 
 NAME = "usr/libexec/security-misc/emerg-shutdown"
