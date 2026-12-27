@@ -99,7 +99,7 @@ def _apparmor_rule_lines() -> list:
 ## holds only hardening, but keeping this set makes the reader robust if a lifecycle
 ## key ever shares the file; every other [Service] directive is a hardening property.
 _NON_HARDENING_KEYS = {'Type', 'ExecStart', 'RemainAfterExit', 'Description',
-                       'Environment'}
+                       'Environment', 'IgnoreSIGPIPE'}
 
 
 def _dropin_lines() -> list:
