@@ -21,6 +21,7 @@ set -o pipefail
 set -o errtrace
 shopt -s inherit_errexit
 shopt -s shift_verbose
+export LC_ALL=C
 
 if [ "${CI:-}" != "true" ]; then
    printf '%s\n' \
@@ -30,6 +31,9 @@ fi
 
 SCRIPT_DIR="$( cd -- "$( dirname -- "${BASH_SOURCE[0]}" )" && pwd )"
 FIXTURES_DIR="$(cd -- "${SCRIPT_DIR}/../fixtures" && pwd)"
+
+# shellcheck disable=SC1091
+source "${DEVELOPER_META_FILES_PATH:-}"/usr/libexec/developer-meta-files/repo-metadata.bsh
 
 export GHORG_MOCK=true
 export GHORG_MOCK_DIR="${FIXTURES_DIR}"
@@ -52,9 +56,8 @@ required=(
    'DRY-RUN: org-ai-assisted/derivative-maker: topics -> PUT /repos/org-ai-assisted/derivative-maker/topics'
    'DRY-RUN: org-ai-assisted/helper-scripts: description + homepage -> PATCH /repos/org-ai-assisted/helper-scripts'
    'DRY-RUN: org-ai-assisted/helper-scripts: topics -> PUT /repos/org-ai-assisted/helper-scripts/topics'
-   ## Repo-metadata.bsh has 108 entries; 2 are present on the fixture,
-   ## so the summary reports 2 present and 106 absent.
-   "org-ai-assisted: '2' repos with metadata, '106' absent (skipped)"
+   ## Two of the listed repos are present on the fixture.
+   "org-ai-assisted: '2' repos with metadata, '$(( ${#REPO_HOME[@]} - 2 ))' absent (skipped)"
 )
 
 ## some-fork is on the org fixture but is NOT in repo-metadata.bsh -
