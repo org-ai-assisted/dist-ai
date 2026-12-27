@@ -108,9 +108,9 @@ for hook in zle-line-init zle-keymap-select; do
     if [ "${keymap}" = "vicmd" ]; then
       cursor=$'\e[2 q'
     fi
-    check "prompt with a command is not rebuilt" "${cursor}" "${hook}" "${keymap}" PS1 "${command_prompt}"
     check_context "${hook}" "${keymap}"
     for variable in PS1 PROMPT PS2 PROMPT2 PS3 PROMPT3 RPS1 RPROMPT RPS2 RPROMPT2; do
+      check "${variable} with a command is not rebuilt" "${cursor}" "${hook}" "${keymap}" "${variable}" "${command_prompt}"
       check "vi mode in ${variable} is rebuilt" "${cursor}[zle reset-prompt]"$'\n' "${hook}" "${keymap}" "${variable}" "${indicator}"
     done
   done
