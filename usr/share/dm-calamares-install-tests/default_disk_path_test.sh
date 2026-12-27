@@ -55,5 +55,26 @@ for pair in virtualbox:vdi kvm:qcow2; do
       ;;
   esac
 done
+
+## A later run removes the disks this VM left behind, and nothing else.
+cache="${work_dir}/home/.cache/dm-calamares-install"
+touch -- "${cache}/testvm.aaaaaa.vdi" "${cache}/testvm.bbbbbb.qcow2" \
+  "${cache}/testvm-2.cccccc.vdi" "${cache}/testvm-sb-vars.fd"
+(
+  # shellcheck disable=SC1090
+  source "${subject}"
+  HOME="${work_dir}/home"
+  # shellcheck disable=SC2034  # read by the sourced function
+  vm='testvm'
+  remove_stale_default_disks
+)
+left="$(cd -- "${cache}" && printf '%s\n' *)"
+if [ "${left}" = $'testvm-2.cccccc.vdi\ntestvm-sb-vars.fd' ]; then
+  printf '%s\n' "PASS: only this VM's old disks are removed"
+  passed=$(( passed + 1 ))
+else
+  printf '%s\n' "FAIL: left over: '${left}'" >&2
+  failed=$(( failed + 1 ))
+fi
 printf '%s\n' "===== default_disk_path: ${passed} pass, ${failed} fail ====="
 [ "${failed}" -eq 0 ]
