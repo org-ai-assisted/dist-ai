@@ -150,7 +150,7 @@ for bad_refspec in \
   "${first}:refs/heads/master refs/tags/v1:refs/tags/v1"; do
   push_refspecs "${bad_refspec}"
   if [ "${rc}" -ne 0 ] && [ -z "$(remote_refs one.git)$(remote_refs two.git)" ] \
-    && grep --quiet --fixed-strings -- 'make_git_push_refspecs' "${workdir}/out"; then
+    && grep --quiet --extended-regexp -- "in entry '|make_git_push_refspecs (is|parses)" "${workdir}/out"; then
     pass "rejected: '${bad_refspec}'"
   else
     fail "accepted '${bad_refspec}': rc ${rc}, output: $(cat -- "${workdir}/out")"

@@ -85,3 +85,18 @@ if [ "${rc}" -ne 0 ] || [ "${merged_commit}" != "${signed_commit}" ]; then
   exit 1
 fi
 printf '%s\n' "PASS: the verified commit is merged although origin/master moved"
+
+## 'git replace' presents a signed commit in place of the unsigned one.
+git -C "${origin}" commit --quiet --allow-empty --message unsigned
+unsigned_commit="$(git -C "${origin}" rev-parse HEAD)"
+git -C "${repo}" fetch --quiet -- origin
+replacement="$(git -C "${repo}" commit-tree --gpg-sign -m replacement -p "${signed_commit}" 'HEAD^{tree}')"
+git -C "${repo}" replace "${unsigned_commit}" "${replacement}"
+rc=0
+HOME="${workdir}/home" "${checkout_latest}" >"${workdir}/out" 2>&1 || rc=$?
+merged_commit="$(git -C "${repo}" rev-parse HEAD)"
+if [ "${rc}" -eq 0 ] || [ "${merged_commit}" != "${signed_commit}" ]; then
+  printf '%s\n' "FAIL: rc ${rc}, merged '${merged_commit}' behind a replacement: $(cat -- "${workdir}/out")" >&2
+  exit 1
+fi
+printf '%s\n' "PASS: an unsigned commit behind a signed replacement is refused"
