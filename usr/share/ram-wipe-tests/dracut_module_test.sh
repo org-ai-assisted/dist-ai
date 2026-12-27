@@ -52,13 +52,13 @@ print_lines() {
   done
 }
 
-## Prints 'required NAME', 'program NAME' and 'file PATH' lines.
+## Prints 'required NAME', 'program NAME' and 'file PATH DESTINATION' lines.
 # shellcheck disable=SC2317
 trace_module() (
   require_binaries() { print_lines required "$@"; }
   inst_multiple() { print_lines program "$@"; }
-  inst_simple() { print_lines file "${RAM_WIPE_REPO}$1"; }
-  inst_hook() { print_lines file "$3"; }
+  inst_simple() { print_lines file "${RAM_WIPE_REPO}$1 $2"; }
+  inst_hook() { print_lines file "$3 $1"; }
   export moddir="${module}"
   # shellcheck disable=SC1091
   source "${module}/module-setup.sh"
@@ -76,8 +76,11 @@ report 'the module requires keyctl' 1 "$(grep --count --line-regexp keyctl <<< "
 report 'required and installed programs are the same' "${required}" "$(select_lines program)"
 
 files="$(select_lines file)"
-report 'library and two hooks are installed' 3 "$(wc --lines <<< "${files}")"
-while IFS= read -r file; do
+report 'library and two hooks are installed' "\
+${module}/wipe-ram-needshutdown.sh cleanup
+${module}/wipe-ram.sh shutdown
+${RAM_WIPE_REPO}/usr/libexec/ram-wipe/ram-wipe-lib.sh /lib/ram-wipe-lib.sh" "${files}"
+while read -r file _; do
   rc=0
   dash -n -- "${file}" || rc="$?"
   report "valid for dash: ${file##*/}" 0 "${rc}"
