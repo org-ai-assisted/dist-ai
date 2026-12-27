@@ -354,7 +354,7 @@ scenario_spaced_name_verifies() {
 scenario_wiki_crlf_version_tolerated() {
    local fix ver img
    ver='18.4.0.5'
-   ## The /wiki/api/version-stable body is untrusted network input and may
+   ## The /wiki/api/version-stable.txt body is untrusted network input and may
    ## arrive with CRLF line endings; sanitize_wiki_version must strip the trailing
    ## CR or validate_version rejects the version as non-[0-9.] (die 3).
    fix="$(make_fixture_into wikicrlf --version "${ver}" --wiki-crlf)"
