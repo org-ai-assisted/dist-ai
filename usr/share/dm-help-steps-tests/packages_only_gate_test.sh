@@ -40,14 +40,15 @@ source "${test_dir}/help_steps_test_lib.bsh"
 subject="$(locate_help_step dm-build-official-one "${DM_BUILD_OFFICIAL_ONE:-}" "${test_dir}")" \
    || exit 1
 
-## drive ONLYPKG [MTL] -> captures the printed step list into OUT. The target set is passed via
-## dist_build_multi_target_list (MTL): the packages-only case exports it SET-EMPTY (as
+## drive ONLYPKG [MTL] -> captures the printed step list into OUT and the exit code into RC.
+## The target set is passed via dist_build_multi_target_list (MTL): the packages-only case exports it SET-EMPTY (as
 ## `dm-image-build --only-packages` does -- only-packages WAIVES the target requirement, no die),
 ## while a normal build must pass an EXPLICIT target set (the contract is fail-closed: an empty
 ## set with no only-packages dies "No target selected"). dm-build-official-one tests the var with
 ## +x, so set-empty yields an empty multi_target_args array (nounset-safe), not a crash.
 ## cwd = the checkout so the './build-steps.d/*_X' globs expand to real filenames.
 OUT=""
+RC=0
 drive() {
    local onlypkg="$1" mtl="${2:-}"
    ## flavors_list=kicksecure-lxqt (an ISO flavor) so the Phase 3 image build + the Phase 4
@@ -60,7 +61,7 @@ drive() {
    ## -u: the control (drive "") must see dist_build_only_packages UNSET whatever the caller's
    ## env holds -- an inherited export would force packages-only and defeat the create-raw-image
    ## canary. envset re-sets it for the packages-only case.
-   OUT="$(cd -- "${dm_checkout}" && env -u dist_build_only_packages "${envset[@]}" bash "${subject}" --show-steps 2>/dev/null)" || true
+   OUT="$(cd -- "${dm_checkout}" && env -u dist_build_only_packages "${envset[@]}" bash "${subject}" --show-steps 2>/dev/null)" && RC=0 || RC="$?"
 }
 
 ## grep -c prints the count (0 on no match) but EXITS 1 on no match; swallow that exit without a
@@ -69,6 +70,8 @@ countin() { local n; n="$(printf '%s\n' "${OUT}" | grep -c -- "$1")" || true; pr
 
 ## --- packages-only: raw base skipped, packages still built, Phases 3+4 skipped ----------------
 drive tb-updater
+## A script that dies after the package build also dispatches none of the later steps.
+if [ "${RC}" = "0" ]; then pass "packages-only -> exits 0"; else fail "packages-only -> exit code ${RC}"; fi
 if [ "$(countin create-raw-image)" = "0" ]; then pass "packages-only -> create-raw-image SKIPPED"; else fail "packages-only -> create-raw-image dispatched (gate not applied)"; fi
 if [ "$(countin create-debian-packages)" != "0" ]; then pass "packages-only -> create-debian-packages still built"; else fail "packages-only -> create-debian-packages missing"; fi
 if [ "$(countin 'derivative-maker ')" = "0" ]; then pass "packages-only -> per-flavor image build (Phase 3) SKIPPED"; else fail "packages-only -> Phase 3 image build dispatched"; fi
@@ -81,12 +84,13 @@ if [ "$(countin dm-upload-images)" = "0" ]; then pass "packages-only -> image up
 for target_args in '' '--target qcow2'; do
    # shellcheck disable=SC2086  ## split into option and value on purpose
    OUT="$(cd -- "${dm_checkout}" && env -u dist_build_only_packages -u dist_build_multi_target_list -u flavors_list \
-      dist_build_target_arch=amd64 bash "${subject}" --show-steps --flavor kicksecure-lxqt ${target_args} --only-packages tb-updater 2>/dev/null)" || true
-   if [ "$(countin create-debian-packages)" != "0" ] && [ "$(countin create-raw-image)" = "0" ] \
-      && [ "$(countin 'derivative-maker ')" = "0" ] && [ "$(countin dm-upload-images)" = "0" ]; then
+      dist_build_target_arch=amd64 bash "${subject}" --show-steps --flavor kicksecure-lxqt ${target_args} --only-packages tb-updater 2>/dev/null)" && RC=0 || RC="$?"
+   if [ "${RC}" = "0" ] && [ "$(countin create-debian-packages)" != "0" ] && [ "$(countin create-raw-image)" = "0" ] \
+      && [ "$(countin 'derivative-maker ')" = "0" ] && [ "$(countin dm-prepare-release)" = "0" ] \
+      && [ "$(countin dm-upload-images)" = "0" ]; then
       pass "--only-packages ${target_args:-without a target} -> builds packages only"
    else
-      fail "--only-packages ${target_args:-without a target} -> wrong steps: <<<${OUT}>>>"
+      fail "--only-packages ${target_args:-without a target} -> exit code ${RC}, steps: <<<${OUT}>>>"
    fi
 done
 
