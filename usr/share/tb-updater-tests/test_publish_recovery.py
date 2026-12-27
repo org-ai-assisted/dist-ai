@@ -108,6 +108,9 @@ def test_cleanup_repairs_an_interrupted_swap(tmp_path):
     proc = _drive(root, func="cleanup", setup=(
         "cleanup_dir_as_tb_updater() { :; }\n"
         "mountpoint() { return 1; }\n"
+        ## cleanup removes this folder; the default is the real one in /run/user.
+        'tb_updater_run_dir="${tb_global_binary_dir}.run"\n'
+        'wl_sock="${tb_updater_run_dir}/wayland-0"\n'
         'tb_publish_staging_dir="${tb_global_binary_dir}.tmp"\n'))
     assert proc.returncode != T.DRIVE_UNUSABLE, proc.stderr
     assert _published_tag(root) == "TMP", "the browser is absent after cleanup"
