@@ -100,7 +100,7 @@ check_unknown_option() {
    status="$(run_unknown_option "${files_mode}")"
 
    verdict=PASS
-   if [ "${status}" = "124" ]; then
+   if [ "${status}" = "124" ] || [ "${status}" = "137" ]; then
       verdict=FAIL
       printf '%s\n' "FAIL: ${description}: timed out -- it read stdin, which is the hang"
    fi

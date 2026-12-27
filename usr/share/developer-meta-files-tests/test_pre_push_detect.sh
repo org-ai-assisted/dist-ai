@@ -1210,7 +1210,7 @@ fifo_rc=0
 timeout --kill-after=5 10 "${DET}" --detect "${fifo_repo}/data.bin" >/dev/null 2>&1 \
    || fifo_rc=$?
 safe-rm --recursive --force -- "${fifo_repo}"
-if [ "${fifo_rc}" -eq 124 ]; then
+if [ "${fifo_rc}" -eq 124 ] || [ "${fifo_rc}" -eq 137 ]; then
    note_fail "a NUL-binary file under --detect hung reading a FIFO .gitattributes"
 else
    note_pass "a NUL-binary file under --detect does not read .gitattributes (no FIFO hang)"

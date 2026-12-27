@@ -329,9 +329,9 @@ level="$(print_config_level)"
 printf '%s\n' continue > "${test_dir}/continue"
 first_rc=0
 wait "${first_pid}" || first_rc="$?"
-## 124 is the timeout.
+## 124 is the timeout, 137 its --kill-after.
 case "${rc}" in
-  0 | 124)
+  0 | 124 | 137)
     fail "concurrent --set-level was not refused, exit ${rc}: ${out}"
     ;;
 esac
