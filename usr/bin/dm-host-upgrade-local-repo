@@ -14,7 +14,8 @@
 ## - keeps locally changed config files. NOT apt-get-noninteractive, which
 ##   replaces them, sshd's included;
 ## - enables the repo only for this run: it is [trusted=yes] and the account that
-##   built it can write to it.
+##   built it can write to it;
+## - installs only higher versions: a rebuild under the same version is skipped.
 
 set -o errexit
 set -o nounset
@@ -29,7 +30,6 @@ bindir="$(cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")" && pwd)"
 snapshots_dir="${DM_HOST_UPGRADE_SNAPSHOTS_DIR:-/.snapshots}"
 snapshot="${snapshots_dir}/pre-local-repo-upgrade"
 boot_dir="${DM_HOST_UPGRADE_BOOT_DIR:-/boot}"
-modules_dir="${DM_HOST_UPGRADE_MODULES_DIR:-/lib/modules}"
 host_sources_dir="${DM_HOST_UPGRADE_SOURCES_DIR:-/etc/apt/sources.list.d}"
 sources_dir=""
 repo_dir=""
@@ -54,25 +54,33 @@ cleanup() {
 }
 
 unfinished_packages() {
-  dpkg-query --show --showformat='${db:Status-Status} ${Package}\n' \
-    | awk '$1 !~ /^(installed|config-files|not-installed)$/'
+  dpkg-query --show --showformat='${db:Status-Status} ${db:Status-Eflag} ${Package}\n' \
+    | awk '$1 !~ /^(installed|config-files|not-installed)$/ || $2 != "ok"'
 }
 
-## A 'vmlinuz-*' without modules is a backup copy, not an installed kernel.
+## A 'vmlinuz-*' that no package owns is a backup copy, not an installed kernel.
 missing_initrds() {
-  local modules version
-  for modules in "${modules_dir}"/*; do
-    version="${modules##*/}"
-    [ -e "${boot_dir}/vmlinuz-${version}" ] || continue
-    [ -s "${boot_dir}/initrd.img-${version}" ] || printf '%s\n' "${boot_dir}/initrd.img-${version}"
-  done
+  local kernels kernel initrd
+  kernels="$(dpkg-query --search "${boot_dir}/vmlinuz-*")"
+  while read -r kernel; do
+    initrd="${boot_dir}/initrd.img-${kernel##*/vmlinuz-}"
+    [ -s "${initrd}" ] || printf '%s\n' "${initrd}"
+  done <<< "${kernels}"
 }
 
 take_snapshot() {
+  local dir
   if [ "$(stat --file-system --format='%T' -- /)" != "btrfs" ]; then
     printf '%s\n' "${me}: / is not btrfs: NO snapshot, no way back"
     return 0
   fi
+  ## A snapshot ends at the next subvolume; going back must restore files and dpkg database together.
+  for dir in /usr /var/lib/dpkg; do
+    if [ "$(stat --format='%d' -- "${dir}")" != "$(stat --format='%d' -- /)" ]; then
+      printf '%s\n' "${me}: '${dir}' is not on the root subvolume: NO snapshot, no way back"
+      return 0
+    fi
+  done
   [ -d "${snapshots_dir}" ] || die 1 "no '${snapshots_dir}' to hold the snapshot"
   ## The old one goes only once the new one exists. '.new': an interrupted run,
   ## which may have left it as the only way back.
@@ -83,7 +91,8 @@ take_snapshot() {
       mv --no-target-directory -- "${snapshot}.new" "${snapshot}"
     fi
   fi
-  btrfs subvolume snapshot -r / "${snapshot}.new"
+  btrfs subvolume snapshot -r / "${snapshot}.new" \
+    || die 1 "no snapshot, so nothing installed (an active swapfile on the root subvolume prevents one)"
   if [ -e "${snapshot}" ]; then
     btrfs subvolume delete "${snapshot}"
   fi
@@ -140,7 +149,7 @@ broken="$(missing_initrds)"
 "${apt_command[@]}" --error-on=any update
 plan="$("${apt_command[@]}" --simulate full-upgrade)"
 if ! grep --extended-regexp '^(Inst|Remv|Purg) ' <<< "${plan}"; then
-  printf '%s\n' "${me}: nothing to upgrade"
+  printf '%s\n' "${me}: nothing to upgrade (a rebuilt package needs a higher version)"
   exit 0
 fi
 if grep --quiet --extended-regexp '^(Remv|Purg) ' <<< "${plan}"; then

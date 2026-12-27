@@ -24,7 +24,7 @@ export HELPER_SCRIPTS_PATH="${HELPER_SCRIPTS_REPO:-}"
 work="$(mktemp --directory)"
 cleanup() { safe-rm --recursive --force -- "${work}"; }
 trap cleanup EXIT
-mkdir --parents -- "${work}/bin" "${work}/snapshots" "${work}/boot" "${work}/modules/1" "${work}/modules/2" "${work}/sources.list.d" "${work}/repo/dists/local/main/binary-amd64"
+mkdir --parents -- "${work}/bin" "${work}/snapshots" "${work}/boot" "${work}/sources.list.d" "${work}/repo/dists/local/main/binary-amd64"
 printf '%s\n' 'Package: x' > "${work}/repo/dists/local/main/binary-amd64/Packages"
 
 printf '%s\n' 'kernel' | tee -- "${work}/boot/vmlinuz-1" "${work}/boot/vmlinuz-2" "${work}/boot/initrd.img-1" "${work}/boot/initrd.img-2" > /dev/null
@@ -69,11 +69,19 @@ esac
 STUB
 cat > "${work}/bin/stat" <<'STUB'
 #!/bin/bash
-printf '%s\n' btrfs
+case "$*" in
+  *%T*) printf '%s\n' btrfs ;;
+  *" ${OTHER_SUBVOLUME:-none}") printf '%s\n' 2 ;;
+  *) printf '%s\n' 1 ;;
+esac
 STUB
 cat > "${work}/bin/dpkg-query" <<'STUB'
 #!/bin/bash
-printf '%s\n' 'installed bash' 'config-files old' 'not-installed gone' ${UNFINISHED:+"${UNFINISHED}"}
+if [ "$1" = '--search' ]; then
+  printf '%s\n' "linux-image-1: ${2%-\*}-1" "linux-image-2: ${2%-\*}-2"
+  exit 0
+fi
+printf '%s\n' 'installed ok bash' 'config-files ok old' 'not-installed ok gone' ${UNFINISHED:+"${UNFINISHED}"}
 STUB
 chmod 0755 -- "${work}/bin/"*
 
@@ -91,7 +99,7 @@ run() {
   rc=0
   truncate --size=0 -- "${work}/calls" "${work}/sources"
   PLAN="$1" WORK="${work}" PATH="${work}/bin:${PATH}" DM_HOST_UPGRADE_SNAPSHOTS_DIR="${work}/snapshots" \
-    DM_HOST_UPGRADE_BOOT_DIR="${work}/boot" DM_HOST_UPGRADE_MODULES_DIR="${work}/modules" \
+    DM_HOST_UPGRADE_BOOT_DIR="${work}/boot" \
     DM_HOST_UPGRADE_SOURCES_DIR="${work}/sources.list.d" \
     "${subject}" --repo-dir "${work}/repo" "${@:2}" > "${work}/out" 2>&1 || rc="$?"
 }
@@ -129,10 +137,20 @@ run ''
 check "nothing to upgrade succeeds" 0 "${rc}"
 check "nothing to upgrade keeps the old snapshot" 0 "$(count 'btrfs')"
 
-UNFINISHED='half-configured openssh-server' run 'Inst systemcheck [1] (2 local)'
+UNFINISHED='half-configured ok openssh-server' run 'Inst systemcheck [1] (2 local)'
 check "an unfinished earlier install is refused" 1 "${rc}"
-check "an unfinished earlier install is named" 1 "$(grep --count 'half-configured openssh-server' "${work}/out")"
+check "an unfinished earlier install is named" 1 "$(grep --count 'half-configured ok openssh-server' "${work}/out")"
 check "an unfinished earlier install keeps the snapshot" 0 "$(count 'btrfs|--yes')"
+
+UNFINISHED='installed reinstreq openssh-server' run 'Inst systemcheck [1] (2 local)'
+check "a package flagged for reinstallation is refused" 1 "${rc}"
+check "a package flagged for reinstallation is named" 1 "$(grep --count 'reinstreq openssh-server' "${work}/out" || true)"
+
+for dir in /usr /var/lib/dpkg; do
+  OTHER_SUBVOLUME="${dir}" run 'Inst systemcheck [1] (2 local)'
+  check "no useless snapshot with ${dir} on another subvolume" 0 "$(count 'btrfs')"
+  check "no way back is stated with ${dir} on another subvolume" 1 "$(grep --count 'no way back' "${work}/out" || true)"
+done
 
 LOSES_INITRD="${work}/boot/initrd.img-2" run 'Inst linux-image-2 (2 local)'
 check "a new kernel without an initrd is an error" 1 "${rc}"
@@ -158,6 +176,7 @@ check "only one snapshot is left" "pre-local-repo-upgrade" "$(ls -- "${work}/sna
 
 SNAPSHOT_FAILS=yes run 'Inst systemcheck [1] (2 local)'
 check "a failed snapshot stops the upgrade" 1 "${rc}"
+check "a failed snapshot names the swapfile" 1 "$(grep --count 'swapfile' "${work}/out" || true)"
 check "a failed snapshot upgrades nothing" 0 "$(count '--yes')"
 check "a failed snapshot keeps the old one" 0 "$(count 'btrfs subvolume delete')"
 
