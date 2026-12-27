@@ -27,7 +27,7 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
-readonly SANDBOX_WORKDIR="/home/user/webcheck-lighthouse-sandbox-run.$$"
+readonly SANDBOX_WORKDIR="/home/user/.cache/sandbox-runs/webcheck-lighthouse-sandbox-run.$$"
 
 die(){
    printf '%s\n' "webcheck-lighthouse-sandbox: $1" >&2
@@ -106,7 +106,7 @@ for root in "$@"; do
    remote_roots+=( "${SANDBOX_WORKDIR}/roots/${base}" )
 done
 
-sandbox sync --delete "${staging}" "$(basename -- "${SANDBOX_WORKDIR}")" >&2 \
+sandbox sync --delete "${staging}" "${SANDBOX_WORKDIR#/home/user/}" >&2 \
    || die 'failed to sync the staging tree into the sandbox'
 synced=1
 

@@ -36,7 +36,7 @@ export LC_ALL=C
 ## the install. CSPELL_VERSION is the single source of truth the version gate enforces.
 readonly CSPELL_PKG='cspell@8.19.4'
 readonly CSPELL_VERSION="${CSPELL_PKG##*@}"
-readonly SANDBOX_WORKDIR="/home/user/webcheck-cspell-sandbox-run.$$"
+readonly SANDBOX_WORKDIR="/home/user/.cache/sandbox-runs/webcheck-cspell-sandbox-run.$$"
 
 die(){
    printf '%s\n' "webcheck-cspell-sandbox: $1" >&2
@@ -205,7 +205,7 @@ for root in "$@"; do
    remote_roots+=( "roots/${base}" )
 done
 
-sandbox sync --delete "${staging}" "$(basename -- "${SANDBOX_WORKDIR}")" >&2 \
+sandbox sync --delete "${staging}" "${SANDBOX_WORKDIR#/home/user/}" >&2 \
    || die 'failed to sync the staging tree into the sandbox'
 synced=1
 

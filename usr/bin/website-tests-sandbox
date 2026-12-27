@@ -33,7 +33,7 @@ readonly SANDBOX_VENV_PY='/home/user/.venvs/web-render/bin/python'
 ## Per-run working dir inside the sandbox (bound read-write by the profile). PID-unique
 ## so two concurrent gates (e.g. parallel deploys) never clobber each other's staging
 ## through `sandbox sync --delete`.
-readonly SANDBOX_WORKDIR="/home/user/website-tests-sandbox-run.$$"
+readonly SANDBOX_WORKDIR="/home/user/.cache/sandbox-runs/website-tests-sandbox-run.$$"
 
 die(){
    printf '%s\n' "website-tests-sandbox: $1" >&2
@@ -100,6 +100,7 @@ export WEBCHECK_BROWSERS
 ## a mktemp default would break the gate. Reusing SANDBOX_WORKDIR's own already-sync-safe
 ## base keeps the safe location the DEFAULT without depending on $HOME (which may be unset
 ## under nounset, or itself a system path) -- nothing for a caller to remember.
+mkdir --parents -- "$(dirname -- "${SANDBOX_WORKDIR}")"
 staging="$(mktemp --directory -- "$(dirname -- "${SANDBOX_WORKDIR}")/website-tests-sandbox-stage.XXXXXXXX")"
 synced=0
 cleanup(){
@@ -156,7 +157,7 @@ for root in "$@"; do
    remote_roots+=( "roots/${base}" )
 done
 
-sandbox sync --delete "${staging}" "$(basename -- "${SANDBOX_WORKDIR}")" >&2 \
+sandbox sync --delete "${staging}" "${SANDBOX_WORKDIR#/home/user/}" >&2 \
    || die 'failed to sync the staging tree into the sandbox'
 synced=1
 
