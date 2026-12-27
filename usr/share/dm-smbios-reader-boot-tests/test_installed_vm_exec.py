@@ -10,6 +10,7 @@
 import importlib.machinery
 import importlib.util
 import os
+import socket
 import tempfile
 import time
 import unittest
@@ -69,19 +70,29 @@ class Serve(unittest.TestCase):
 
 
 class ShutDown(unittest.TestCase):
-    def test_waits_without_spinning_once_the_serial_deadline_has_passed(self):
+    def test_reads_the_console_after_the_session_deadline_without_spinning(self):
+        guest, host = socket.socketpair()
+        self.addCleanup(guest.close)
+        self.addCleanup(host.close)
+
         def wait_for_shutdown(_timeout):
+            time.sleep(0.2)
+            guest.sendall(b"bye")
+            guest.close()
             time.sleep(0.5)
             return "guest-shutdown"
 
         installed_vm = subject.installed_vm
+        session = installed_vm.serialdrive.SerialSession
         machine = installed_vm.InstalledVM.__new__(installed_vm.InstalledVM)
+        machine._log = mock.Mock()
         machine._qmp = mock.Mock()
         machine._qmp.wait_for_shutdown.side_effect = wait_for_shutdown
-        machine.serial = mock.Mock(transcript="bye")
-        machine.serial.read_until.return_value = None
-        self.assertEqual(machine.shut_down("poweroff"), "bye")
-        self.assertLess(machine.serial.read_until.call_count, 20)
+        machine.serial = session.from_fd(host.fileno(), timeout=0)
+        with mock.patch.object(session, "read_until", autospec=True,
+                               side_effect=session.read_until) as read_until:
+            self.assertEqual(machine.shut_down("poweroff"), "bye")
+        self.assertLess(read_until.call_count, 20)
 
 
 if __name__ == "__main__":

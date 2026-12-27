@@ -171,6 +171,8 @@ class InstalledVM:
         shutdown. The guest is then paused, with its RAM intact."""
         reasons = []
         ## The serial socket has to be drained the whole time, or the guest blocks on it.
+        ## A session past its overall deadline does not read any more, so start a new one.
+        self.serial = serialdrive.SerialSession(self.serial.child, timeout + 60, log=self._log)
         waiter = threading.Thread(
             target=lambda: reasons.append(self._qmp.wait_for_shutdown(timeout)), daemon=True)
         waiter.start()
@@ -178,7 +180,7 @@ class InstalledVM:
         never = "\0dm-never-printed\0"
         while waiter.is_alive():
             self.serial.read_until(never, 1)
-            ## read_until() returns at once when its overall deadline has passed.
+            ## read_until() returns at once when the guest has closed the console.
             waiter.join(0.1)
         self.serial.read_until(never, 2)
         want = {"poweroff": "guest-shutdown", "reboot": "guest-reset"}[mode]
