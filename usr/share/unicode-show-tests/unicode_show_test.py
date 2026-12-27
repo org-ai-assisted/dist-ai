@@ -332,6 +332,11 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
             check('E:missing-path:exit2', proc.returncode == 2,
                   'exit %d stderr=%r' % (proc.returncode, proc.stderr[:120]))
 
+            ## '--' is a file name, as documented in unicode-show(1).
+            proc = run_paths(['--'])
+            check('E:double-dash-is-file:exit2', proc.returncode == 2,
+                  'exit %d stderr=%r' % (proc.returncode, proc.stderr[:120]))
+
             ## A file of invalid UTF-8 must also exit 2 and not leak.
             badf = os.path.join(tmp, 'bad.bin')
             with open(badf, 'wb') as handle:

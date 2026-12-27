@@ -251,6 +251,22 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
         semantic("S:stsponge", run_stdin("stsponge", b"l1\nl2\n"), b"l1\nl2\n")
         semantic("S:sttee-stdout", run_stdin("sttee", b"tee me\n"), b"tee me\n")
 
+        ## [S] end of options, as documented in stdisplay(1): one leading '--' is
+        ## dropped, a second one is an operand. stecho prints it, like echo.
+        semantic("S:stecho-eoo", run_args("stecho", ["--", "a"]), b"-- a\n")
+        semantic("S:stprint-eoo", run_args("stprint", ["--", "--", "a"]), b"--a")
+        for tool in STDIN_TOOLS:
+            semantic("S:%s-eoo-stdin" % tool,
+                     run_stdin(tool, b"in\n", args=["--"]), b"in\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "file")
+            for tool in ("stsponge", "sttee"):
+                run_stdin(tool, (tool + "\n").encode(), args=["--", path])
+                for reader in ("stcat", "stcatn"):
+                    semantic("S:%s-%s-eoo-file" % (tool, reader),
+                             run_args(reader, ["--", path]),
+                             (tool + "\n").encode())
+
         ## [S] file paths: stcat reads a file; stsponge/sttee write a file, and
         ## the file content must be sanitised too (opened ASCII/errors=replace).
         with tempfile.TemporaryDirectory() as tmp:
