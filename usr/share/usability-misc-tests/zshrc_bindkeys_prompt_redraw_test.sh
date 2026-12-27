@@ -38,25 +38,30 @@ if [ ! -r "${subject}" ]; then
   exit 1
 fi
 
-## Print what hook $1 emits in keymap $2 with PS1 $3 and RPS1 $4.
+## Print what hook $1 emits in keymap $2 with prompt variable $3 set to $4.
+## The other prompt variables keep their defaults, which leaves some unset, so
+## the hook runs with nounset to show that it tolerates that.
 run_hook() {
   # shellcheck disable=SC2016  # expanded by zsh, not by bash
   TERM=xterm-256color zsh -f -c '
     zmodload zsh/complist
-    source "$5"
+    source "$5" || exit 1
     zle() { print -r -- "[zle $*]" }
     KEYMAP="$2"
-    PS1="$3"
-    RPS1="$4"
+    typeset -g "$3"="$4"
+    setopt nounset
     ## The return value of a hook is not a verdict; its output is.
     "$1" || true
   ' zsh "${1}" "${2}" "${3}" "${4}" "${subject}"
 }
 
-## check DESCRIPTION EXPECTED HOOK KEYMAP PS1 RPS1
+## check DESCRIPTION EXPECTED HOOK KEYMAP VARIABLE VALUE
 check() {
   local actual
-  actual="$(run_hook "${3}" "${4}" "${5}" "${6}")"
+  if ! actual="$(run_hook "${3}" "${4}" "${5}" "${6}")"; then
+    fail "${3} ${4}: ${1} (zsh aborted)"
+    return 0
+  fi
   if [ "${actual}" = "${2}" ]; then
     pass "${3} ${4}: ${1}"
     return 0
@@ -67,6 +72,8 @@ check() {
 
 # shellcheck disable=SC2016  # expanded by zsh when it draws the prompt
 indicator='${KEYMAP/vicmd/NORMAL} '
+# shellcheck disable=SC2016  # expanded by zsh when it draws the prompt
+command_prompt='%n $(git symbolic-ref HEAD) %# '
 
 for hook in zle-line-init zle-keymap-select; do
   for keymap in viins main vicmd; do
@@ -74,9 +81,10 @@ for hook in zle-line-init zle-keymap-select; do
     if [ "${keymap}" = "vicmd" ]; then
       cursor=$'\e[2 q'
     fi
-    check "plain prompt is not rebuilt" "${cursor}" "${hook}" "${keymap}" "%n %~ %# " ""
-    check "vi mode in PS1 is rebuilt" "${cursor}[zle reset-prompt]" "${hook}" "${keymap}" "${indicator}%# " ""
-    check "vi mode in RPS1 is rebuilt" "${cursor}[zle reset-prompt]" "${hook}" "${keymap}" "%# " "${indicator}"
+    check "prompt with a command is not rebuilt" "${cursor}" "${hook}" "${keymap}" PS1 "${command_prompt}"
+    for variable in PS1 PROMPT PS2 PROMPT2 RPS1 RPROMPT RPS2 RPROMPT2; do
+      check "vi mode in ${variable} is rebuilt" "${cursor}[zle reset-prompt]" "${hook}" "${keymap}" "${variable}" "${indicator}"
+    done
   done
 done
 
