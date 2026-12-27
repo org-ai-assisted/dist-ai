@@ -14,8 +14,8 @@
 ## downloads all three (--fail, hard error on 404), so a reproducible image
 ## uploaded by this tool could be fetched but its buildinfo verification then
 ## failed -- the sidecars needed to verify a reproducible build were never
-## uploaded. The fix uploads the trio when the image carries a '.dm-buildinfo'
-## (which dm-prepare-release emits ONLY for reproducible image targets).
+## uploaded. Every image needs its buildinfo and SBOMs; only the installer script,
+## the Windows installer and the source archive have none.
 ##
 ## 'dm-upload-images' cannot be sourced without a build environment (it sources
 ## help-steps/pre + variables at top level), so show_files is EXTRACTED at runtime
@@ -35,6 +35,9 @@ export LC_ALL=C
 
 ## Read by show_files.
 unset dist_build_type_long vm_multiple
+export binary_image_installer_dist_file='/nonexistent/dist-installer-cli'
+export binary_image_windows_installer_file='/nonexistent/image.exe'
+export source_archive_xz_file='/nonexistent/source.xz'
 
 ## Resolve the developer-meta-files checkout. Prefer the explicit overrides;
 ## reference ${HOME} ONLY when neither is set (expanding it unconditionally
@@ -137,26 +140,30 @@ else
   fail "image SBOM (.cdx.json, .asc, .sig) MISSING from upload_file_list"
 fi
 
-## 2. Non-reproducible image (no '.dm-buildinfo'): the sidecars must NOT be added
-## (installer-dist/windows/source carry none; adding would make show_files require
-## absent files). Guards against over-adding.
-plain="${scratch}/Kicksecure-installer-dist.raw"
-make_common_sidecars "${plain}"
-upload_file_list=()
-rc=0
-show_files "${plain}" >/dev/null 2>&1 || rc=$?
-if [ "${rc}" -ne 0 ]; then
-  fail "show_files failed (exit ${rc}) on a non-reproducible image set"
-elif list_has "${plain}.dm-buildinfo" \
-  || list_has "${plain}.dm-buildinfo.asc" \
-  || list_has "${plain}.dm-buildinfo.sig" \
-  || list_has "${plain}.cdx.json" \
-  || list_has "${plain}.cdx.json.asc" \
-  || list_has "${plain}.cdx.json.sig"; then
-  fail "a non-reproducible image wrongly listed a .dm-buildinfo or .cdx.json sidecar"
-else
-  pass "a non-reproducible image adds no .dm-buildinfo or .cdx.json sidecars"
-fi
+## 2. installer-dist/windows/source have no provenance sidecars; listing them would make
+## show_files require absent files.
+for plain_variable in binary_image_installer_dist_file binary_image_windows_installer_file \
+  source_archive_xz_file; do
+  plain="${scratch}/${plain_variable}"
+  make_common_sidecars "${plain}"
+  touch -- "${plain}.sig"
+  upload_file_list=()
+  rc=0
+  declare "${plain_variable}=${plain}"
+  show_files "${plain}" >/dev/null 2>&1 || rc=$?
+  if [ "${rc}" -ne 0 ]; then
+    fail "show_files failed (exit ${rc}) for ${plain_variable}"
+  elif list_has "${plain}.dm-buildinfo" \
+    || list_has "${plain}.dm-buildinfo.asc" \
+    || list_has "${plain}.dm-buildinfo.sig" \
+    || list_has "${plain}.cdx.json" \
+    || list_has "${plain}.cdx.json.asc" \
+    || list_has "${plain}.cdx.json.sig"; then
+    fail "${plain_variable} wrongly listed a .dm-buildinfo or .cdx.json sidecar"
+  else
+    pass "${plain_variable} adds no .dm-buildinfo or .cdx.json sidecars"
+  fi
+done
 
 ## 3. FAIL CLOSED: a '.dm-buildinfo' present but a signature MISSING must make
 ## show_files fail (its 'test -f' loop), never silently upload a partial set. Run
@@ -206,6 +213,19 @@ elif [ "${rc}" -ne 0 ]; then
   pass "an image without its SBOM fails closed (exit ${rc})"
 else
   fail "an image without its SBOM did NOT fail closed"
+fi
+
+## An image without ANY provenance sidecar must not pass as a file that needs none.
+bare="${scratch}/Kicksecure-Xfce-bare.qcow2"
+make_common_sidecars "${bare}"
+rc=0
+bash -- "${driver}" "${extracted}" "${bare}" >/dev/null 2>&1 || rc=$?
+if [ "${rc}" -eq 90 ]; then
+  fail "no-provenance driver could not source show_files (setup error, exit 90)"
+elif [ "${rc}" -ne 0 ]; then
+  pass "an image without buildinfo and SBOM fails closed (exit ${rc})"
+else
+  fail "an image without buildinfo and SBOM did NOT fail closed"
 fi
 
 ## 5. A unified Whonix image also needs the Gateway SBOM; custom-workstation needs none.

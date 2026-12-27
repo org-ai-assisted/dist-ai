@@ -246,7 +246,9 @@ chmod +x "${work}/ssh-wrap"
 img_dir="${work}/img"
 mkdir -p -- "${img_dir}"
 img="${img_dir}/Test-Image.iso"
-for ext in '' .asc .sig .torrent .torrent.asc .torrent.sig .sha512sums .sha512sums.asc .sha512sums.sig; do
+for ext in '' .asc .sig .torrent .torrent.asc .torrent.sig .sha512sums .sha512sums.asc .sha512sums.sig \
+   .dm-buildinfo .dm-buildinfo.asc .dm-buildinfo.sig .cdx.json .cdx.json.asc .cdx.json.sig \
+   .gateway.cdx.json .gateway.cdx.json.asc .gateway.cdx.json.sig; do
    printf '%s\n' dummy > "${img}${ext}"
 done
 

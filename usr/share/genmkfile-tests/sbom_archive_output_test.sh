@@ -140,9 +140,10 @@ fi
 
 sbom_file="${archive}/sbomoutdemo_1.0-1_source.cdx.json"
 if jq --exit-status '.metadata.component
-    | .version == "3:1.0-1" and ([.licenses[]?.expression] == ["MIT"])' \
+    | .version == "3:1.0-1" and ([.licenses[]?.expression] == ["MIT"])
+      and ([.properties[] | select(.name == "genmkfile:sbom:license-scope").value] == ["source-tree"])' \
     "${sbom_file}" >/dev/null; then
-  pass "the document carries the full version and the license found by 'reuse'"
+  pass "the document carries the full version and the license found by 'reuse', scope stated"
 else
   fail "wrong version or license in the document"
 fi

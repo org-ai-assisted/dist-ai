@@ -418,6 +418,24 @@ else
    fail "sbom_archive_run did not honor the build list"
 fi
 
+## A repair run on a checkout that moved on finds nothing at its version. Reporting success
+## would leave the published version without SBOMs.
+moved_dir="${workdir}/moved-on"
+cp --archive -- "${pkgdir}" "${moved_dir}"
+sed --in-place -- '1s/(1\.0-1)/(1.1-1)/' "${moved_dir}/debian/changelog"
+moved_rc=0
+(
+   cd -- "${moved_dir}"
+   make_cross_build_platform_list="${arch}" DEBFULLNAME='Test' DEBEMAIL='test@example.com' \
+      sbom_archive_run "${repo}" "${workdir}/moved-archive"
+) 2>"${workdir}/moved.err" || moved_rc=$?
+if [ "${moved_rc}" -ne 0 ] \
+      && grep --quiet --fixed-strings 'no binary package of version 1.1-1' "${workdir}/moved.err"; then
+   pass "sbom_archive_run fails when the repo has no binary of this version"
+else
+   fail "sbom_archive_run reported success without archiving any binary (rc ${moved_rc})"
+fi
+
 ## One failing package must not lose the others: the remaining packages are still archived,
 ## everything written (the source-level SBOM of 'genmkfile sbom' included) is committed under
 ## THIS package's message, and the failure is reported. runbin comes first in debian/control,
