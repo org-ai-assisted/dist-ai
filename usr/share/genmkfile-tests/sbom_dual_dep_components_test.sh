@@ -84,7 +84,8 @@ sbomdualdemo (1.0-1) unstable; urgency=medium
  -- Test <test@example.com>  Tue, 14 Nov 2023 00:00:00 +0000
 EOF
 
-sbom_file="${workdir}/usr/share/sbom/sbomdualdemo.cdx.json"
+export dist_sbom_archive_dir="${workdir}/dist-sbom"
+sbom_file="${dist_sbom_archive_dir}/sbomdualdemo_1.0-1_source.cdx.json"
 
 ## Keep stderr: a failure must surface its REAL cause (likeliest a missing python3-cyclonedx-lib /
 ## python3-packageurl, but a dispatcher-preamble abort prints here too and must be visible).

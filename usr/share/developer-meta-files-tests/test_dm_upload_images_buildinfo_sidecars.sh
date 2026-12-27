@@ -110,7 +110,10 @@ make_common_sidecars "${repro}"
 touch -- \
   "${repro}.dm-buildinfo" \
   "${repro}.dm-buildinfo.asc" \
-  "${repro}.dm-buildinfo.sig"
+  "${repro}.dm-buildinfo.sig" \
+  "${repro}.cdx.json" \
+  "${repro}.cdx.json.asc" \
+  "${repro}.cdx.json.sig"
 upload_file_list=()
 rc=0
 show_files "${repro}" >/dev/null 2>&1 || rc=$?
@@ -122,6 +125,13 @@ elif list_has "${repro}.dm-buildinfo" \
   pass "a reproducible image uploads all three .dm-buildinfo sidecars"
 else
   fail "reproducible image MISSING a .dm-buildinfo sidecar in upload_file_list (pre-fix behaviour)"
+fi
+if list_has "${repro}.cdx.json" \
+  && list_has "${repro}.cdx.json.asc" \
+  && list_has "${repro}.cdx.json.sig"; then
+  pass "an image uploads its SBOM and both SBOM signatures"
+else
+  fail "image SBOM (.cdx.json, .asc, .sig) MISSING from upload_file_list"
 fi
 
 ## 2. Non-reproducible image (no '.dm-buildinfo'): the sidecars must NOT be added
@@ -136,10 +146,11 @@ if [ "${rc}" -ne 0 ]; then
   fail "show_files failed (exit ${rc}) on a non-reproducible image set"
 elif list_has "${plain}.dm-buildinfo" \
   || list_has "${plain}.dm-buildinfo.asc" \
-  || list_has "${plain}.dm-buildinfo.sig"; then
-  fail "a non-reproducible image wrongly listed a .dm-buildinfo sidecar"
+  || list_has "${plain}.dm-buildinfo.sig" \
+  || list_has "${plain}.cdx.json"; then
+  fail "a non-reproducible image wrongly listed a .dm-buildinfo or .cdx.json sidecar"
 else
-  pass "a non-reproducible image adds no .dm-buildinfo sidecars"
+  pass "a non-reproducible image adds no .dm-buildinfo or .cdx.json sidecars"
 fi
 
 ## 3. FAIL CLOSED: a '.dm-buildinfo' present but a signature MISSING must make
@@ -151,7 +162,8 @@ fi
 ## separate process keeps errexit live; '|| rc=$?' captures only the CHILD's code.
 partial="${scratch}/Kicksecure-Xfce-partial.qcow2"
 make_common_sidecars "${partial}"
-touch -- "${partial}.dm-buildinfo" "${partial}.dm-buildinfo.sig"
+touch -- "${partial}.dm-buildinfo" "${partial}.dm-buildinfo.sig" \
+  "${partial}.cdx.json" "${partial}.cdx.json.asc" "${partial}.cdx.json.sig"
 driver="${scratch}/fail_closed_driver.sh"
 ## The extracted-function path and the image path are passed as POSITIONAL
 ## ARGUMENTS ('$1'/'$2', LITERAL here -- the CHILD bash expands them at runtime),
@@ -177,8 +189,22 @@ else
   fail "a partial .dm-buildinfo set did NOT fail closed -- a missing signature would upload silently"
 fi
 
+## 4. FAIL CLOSED: an image without its SBOM must not be uploaded.
+nosbom="${scratch}/Kicksecure-Xfce-nosbom.qcow2"
+make_common_sidecars "${nosbom}"
+touch -- "${nosbom}.dm-buildinfo" "${nosbom}.dm-buildinfo.asc" "${nosbom}.dm-buildinfo.sig"
+rc=0
+bash -- "${driver}" "${extracted}" "${nosbom}" >/dev/null 2>&1 || rc=$?
+if [ "${rc}" -eq 90 ]; then
+  fail "no-SBOM driver could not source show_files (setup error, exit 90)"
+elif [ "${rc}" -ne 0 ]; then
+  pass "an image without its SBOM fails closed (exit ${rc})"
+else
+  fail "an image without its SBOM did NOT fail closed"
+fi
+
 if [ "${test_failures}" -ne 0 ]; then
   printf '%s\n' "FAILED: ${test_failures} assertion(s)." >&2
   exit 1
 fi
-printf '%s\n' "OK: dm-upload-images show_files .dm-buildinfo sidecars."
+printf '%s\n' "OK: dm-upload-images show_files .dm-buildinfo and .cdx.json sidecars."

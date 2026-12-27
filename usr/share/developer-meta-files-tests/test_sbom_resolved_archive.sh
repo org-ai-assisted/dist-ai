@@ -418,6 +418,67 @@ else
    fail "sbom_archive_run did not honor the build list"
 fi
 
+## One failing package must not lose the others: the remaining packages are still archived,
+## everything written (the source-level SBOM of 'genmkfile sbom' included) is committed under
+## THIS package's message, and the failure is reported. runbin comes first in debian/control,
+## so aborting on it would drop rundata.
+partial_bin="${workdir}/partial-bin"
+mkdir --parents -- "${partial_bin}"
+cat > "${partial_bin}/debsbom" <<'STUB'
+#!/bin/bash
+pkglist="$(cat)"
+case "${pkglist}" in
+   runbin*)
+      exit 1
+      ;;
+esac
+exec "${PARTIAL_REAL_DEBSBOM}" "$@" <<< "${pkglist}"
+STUB
+chmod +x -- "${partial_bin}/debsbom"
+partial_dir="${workdir}/partial-archive"
+mkdir --parents -- "${partial_dir}"
+printf '%s' '{"source":true}' > "${partial_dir}/runbin_1.0-1_source.cdx.json"
+partial_real_debsbom="$(command -v debsbom)"
+partial_rc=0
+(
+   cd -- "${pkgdir}"
+   # shellcheck disable=SC2030,SC2031  # PATH scoped to this subshell on purpose
+   export PATH="${partial_bin}:${PATH}"
+   PARTIAL_REAL_DEBSBOM="${partial_real_debsbom}" make_cross_build_platform_list="${arch}" \
+      DEBFULLNAME='Test' DEBEMAIL='test@example.com' \
+      "${subject}" "${repo}" "${partial_dir}" >/dev/null 2>&1
+) || partial_rc=$?
+partial_head="$(git -C "${partial_dir}" ls-tree -r --name-only HEAD 2>/dev/null || true)"
+if [ "${partial_rc}" -ne 0 ]; then
+   pass "a failing package makes dm-sbom-archive exit non-zero"
+else
+   fail "a failing package was not reported (exit 0)"
+fi
+if grep --quiet --line-regexp --fixed-strings 'rundata_1.0-1_all.cdx.json' <<< "${partial_head}" \
+      && grep --quiet --line-regexp --fixed-strings 'runbin_1.0-1_source.cdx.json' <<< "${partial_head}" \
+      && ! grep --quiet --line-regexp --fixed-strings "runbin_1.0-1_${arch}.cdx.json" <<< "${partial_head}"; then
+   pass "the remaining package and the source-level SBOM are committed despite the failure"
+else
+   fail "SBOMs written before/after a failing package were not committed: ${partial_head}"
+fi
+
+## No reprepro repo: reported, and the source-level SBOM is still committed.
+norepo_dir="${workdir}/norepo-archive"
+mkdir --parents -- "${norepo_dir}"
+printf '%s' '{"source":true}' > "${norepo_dir}/runbin_1.0-1_source.cdx.json"
+norepo_rc=0
+(
+   cd -- "${pkgdir}"
+   DEBFULLNAME='Test' DEBEMAIL='test@example.com' \
+      "${subject}" "${workdir}/no-such-repo" "${norepo_dir}" >/dev/null 2>&1
+) || norepo_rc=$?
+if [ "${norepo_rc}" -ne 0 ] \
+      && git -C "${norepo_dir}" cat-file -e 'HEAD:runbin_1.0-1_source.cdx.json' 2>/dev/null; then
+   pass "a missing repo is reported and the source-level SBOM is still committed"
+else
+   fail "missing repo: rc ${norepo_rc}, or the source-level SBOM was not committed"
+fi
+
 ## Standalone EXECUTABLE: run the script itself (main + was_executed), not sourced; both
 ## binaries must end up committed in the HEAD tree.
 exec_archive_dir="${workdir}/exec-archive"

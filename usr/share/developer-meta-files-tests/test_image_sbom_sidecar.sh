@@ -14,7 +14,7 @@
 ## image decision lives at the CALL SITE: copy_and_sign_sbom is invoked only under
 ## 'if [ -n "${dm_target_item}" ]', so only IMAGE artifacts (ova/raw/qcow2/iso)
 ## get a sidecar and source/installer artifacts do not, matching .dm-buildinfo.
-## The function itself gates only on the staging SBOM being present.
+## The function itself fails closed when the staging SBOM is missing.
 ##
 ## dm-prepare-release sources help-steps/pre + variables at load, so it cannot
 ## be sourced whole; dm-build-step-fn extracts just this function. The test
@@ -101,15 +101,36 @@ check "staging: sidecar created next to the artifact" "$(exists "${raw_xz}.cdx.j
 check "staging: sidecar content from THIS build's staging" "$(cat -- "${raw_xz}.cdx.json" 2>/dev/null)" "SBOM-OF-THIS-BUILD"
 check "staging: the sidecar was signed" "$(yn signed_with "${raw_xz}.cdx.json")" "yes"
 
-## ---- staging SBOM absent (hook skipped upstream) -> no-op ----
-printf '%s' "" > "${signed_rec}"
-safe-rm --force -- "${binary_image_raw_file}.cdx.json"
+## ---- staging copy survives, so a rerun of the release step still finds it ----
+copy_and_sign_sbom "${raw_xz}"
+check "rerun: sidecar still produced" "$(cat -- "${raw_xz}.cdx.json" 2>/dev/null)" "SBOM-OF-THIS-BUILD"
+check "rerun: dm-prepare-release never deletes the staging SBOM" \
+   "$(yn grep --quiet --extended-regexp 'safe-rm.*binary_image_raw_file\}\.cdx\.json' "${subject}")" "no"
+
+## ---- staging SBOM absent or empty -> the release FAILS ----
 iso="${work}/Kicksecure-A-18.0.amd64.iso"
+error() { printf '%s\n' "$*" > "${work}/error.msg"; }
+expect_refused() {
+   local label="$1" rc=0
+   printf '%s' "" > "${signed_rec}"
+   printf '%s' "" > "${work}/error.msg"
+   copy_and_sign_sbom "${iso}" || rc=$?
+   check "${label}: refused" "${rc}" "1"
+   check "${label}: error names the missing SBOM" \
+      "$(yn grep --quiet --fixed-strings -- "${binary_image_raw_file}.cdx.json" "${work}/error.msg")" "yes"
+   check "${label}: no sidecar" "$(exists "${iso}.cdx.json")" "no"
+   check "${label}: nothing signed" "$(yn signed_with "${iso}.cdx.json")" "no"
+}
+printf '%s' "" > "${binary_image_raw_file}.cdx.json"
+expect_refused "empty staging"
+safe-rm --force -- "${binary_image_raw_file}.cdx.json"
+expect_refused "absent staging"
+
+## ---- custom-workstation ships an empty image: exempt ----
 rc=0
-copy_and_sign_sbom "${iso}" || rc=$?
-check "absent-staging: returns 0 (no-op)" "${rc}" "0"
-check "absent-staging: no sidecar" "$(exists "${iso}.cdx.json")" "no"
-check "absent-staging: nothing signed" "$(yn signed_with "${iso}.cdx.json")" "no"
+dist_build_type_long="custom-workstation" copy_and_sign_sbom "${iso}" || rc=$?
+check "custom-workstation: exempt (returns 0)" "${rc}" "0"
+check "custom-workstation: no sidecar" "$(exists "${iso}.cdx.json")" "no"
 
 ## ---- symlink safety: a pre-existing symlink at the dest is replaced ----
 printf '%s' "" > "${signed_rec}"

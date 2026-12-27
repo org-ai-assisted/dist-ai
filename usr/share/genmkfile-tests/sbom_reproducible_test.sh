@@ -85,7 +85,8 @@ sbomreprodemo (1.0-1) unstable; urgency=medium
  -- Test <test@example.com>  Tue, 14 Nov 2023 00:00:00 +0000
 EOF
 
-sbom_file="${workdir}/usr/share/sbom/sbomreprodemo.cdx.json"
+export dist_sbom_archive_dir="${workdir}/dist-sbom"
+sbom_file="${dist_sbom_archive_dir}/sbomreprodemo_1.0-1_source.cdx.json"
 
 ## Unset SOURCE_DATE_EPOCH in the subshell: a reproducible-build CI exports it, and make_sbom
 ## honors it over the changelog date -- which would not match this test's changelog-derived

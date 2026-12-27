@@ -118,14 +118,15 @@ CHROOT_FOLDER="${chroot_dir}" binary_image_raw_file="${raw_a}" dist_binary_build
 check "rerun: same-build sidecar refreshed, not stale" \
    "$(cat -- "${raw_a}.cdx.json" 2>/dev/null)" "SBOM-FLAVOR-A-REBUILT"
 
-## ---- absent embedded SBOM (hook skipped: SOURCE_DATE_EPOCH unset) -> no-op ----
+## ---- absent embedded SBOM (76_sbom skipped via SKIP_SCRIPTS) -> no copy, and a stale one goes ----
 safe-rm --force -- "${embedded}"
 raw_c="${outdir}/Kicksecure-C-18.0.amd64.raw"
+printf '%s\n' 'STALE-SBOM-OF-EARLIER-BUILD' > "${raw_c}.cdx.json"
 rc=0
 CHROOT_FOLDER="${chroot_dir}" binary_image_raw_file="${raw_c}" dist_binary_build_folder="${outdir}" \
    copy_image_sbom_out || rc=$?
 check "no-embedded: returns 0 (no-op)" "${rc}" "0"
-check "no-embedded: no sidecar written" "$(exists "${raw_c}.cdx.json")" "no"
+check "no-embedded: stale copy removed, none written" "$(exists "${raw_c}.cdx.json")" "no"
 
 ## ---- symlink safety: a pre-existing symlink at the output path is replaced ----
 printf '%s\n' 'SBOM-FLAVOR-D' > "${embedded}"
