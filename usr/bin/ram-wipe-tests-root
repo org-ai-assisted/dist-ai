@@ -19,7 +19,7 @@ export LC_ALL=C
 script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
 tests_dir="${script_dir}/../share/ram-wipe-tests-root"
 
-if [ ! -d "${RAM_WIPE_REPO:-}/usr/lib/dracut" ]; then
+if [ -z "${RAM_WIPE_REPO:-}" ] || [ ! -d "${RAM_WIPE_REPO}/usr/lib/dracut" ]; then
   printf '%s\n' "${0##*/}: SKIP: ram-wipe not present (no RAM_WIPE_REPO checkout)" >&2
   ## style-ok: allow-skip: ram-wipe not checked out -- optional target
   exit 77

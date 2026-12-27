@@ -19,7 +19,7 @@ export LC_ALL=C
 script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
 tests_dir="${script_dir}/../share/user-sysmaint-split-tests-root"
 
-if [ ! -d "${USER_SYSMAINT_SPLIT_REPO:-}/usr/libexec/user-sysmaint-split" ]; then
+if [ -z "${USER_SYSMAINT_SPLIT_REPO:-}" ] || [ ! -d "${USER_SYSMAINT_SPLIT_REPO}/usr/libexec/user-sysmaint-split" ]; then
   printf '%s\n' "${0##*/}: SKIP: user-sysmaint-split not present (no USER_SYSMAINT_SPLIT_REPO checkout)" >&2
   ## style-ok: allow-skip: user-sysmaint-split not checked out -- optional target
   exit 77

@@ -50,7 +50,8 @@ runs_not() {
 }
 # shellcheck disable=SC2317
 has_option() {
-  findmnt --mountpoint "$1" --options "$2" >/dev/null
+  ## Without '+', findmnt reads the 'no' of 'nosuid' as a negation.
+  findmnt --mountpoint "$1" --options "+$2" >/dev/null
 }
 
 ## The repository may be below /home, which the next mount hides.

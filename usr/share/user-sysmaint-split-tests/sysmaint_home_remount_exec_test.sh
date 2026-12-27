@@ -79,6 +79,7 @@ readlink() {
          printf '%s\n' "${FAKE_SELF_NAMESPACE:-mnt:[2]}"
          ;;
       '-- /proc/1/ns/mnt')
+         [ -z "${FAKE_READLINK_FAILS:-}" ] || return 1
          printf '%s\n' 'mnt:[1]'
          ;;
       *)
@@ -175,6 +176,14 @@ if [ "${helper_rc}" -ne 0 ] && [ "$(mount_count)" -eq 0 ]; then
    report 'no remount outside a private mount namespace' yes
 else
    report 'no remount outside a private mount namespace' no
+fi
+
+## 7. Same if the namespace of the system cannot be read.
+run_helper PAM_USER=sysmaint PAM_TYPE=open_session FAKE_MOUNT_OPTIONS='rw,nosuid,nodev,noexec' FAKE_READLINK_FAILS=yes
+if [ "${helper_rc}" -ne 0 ] && [ "$(mount_count)" -eq 0 ]; then
+   report 'no remount if the namespace is unknown' yes
+else
+   report 'no remount if the namespace is unknown' no
 fi
 
 if [ "${checked}" -eq 0 ] && [ "${fail}" -eq 0 ]; then
