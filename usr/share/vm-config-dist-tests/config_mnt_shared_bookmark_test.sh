@@ -168,6 +168,7 @@ true >"${shared_dir}/${account}"
 run_bookmark kvm ''
 assert_rc0 "N: run with a regular file"
 assert_line_absent "N: no bookmark to a regular file" "${per_account}"
+assert_line_absent "N: no root bookmark beside a regular file" "${legacy}"
 
 printf '%s\n' "" "${pass_count} pass, ${fail_count} fail, 0 skip"
 if [ "${fail_count}" -ne 0 ]; then
