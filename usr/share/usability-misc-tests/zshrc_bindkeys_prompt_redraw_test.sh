@@ -48,7 +48,8 @@ run_hook() {
     KEYMAP="$2"
     PS1="$3"
     RPS1="$4"
-    "$1"
+    ## The return value of a hook is not a verdict; its output is.
+    "$1" || true
   ' zsh "${1}" "${2}" "${3}" "${4}" "${subject}"
 }
 
