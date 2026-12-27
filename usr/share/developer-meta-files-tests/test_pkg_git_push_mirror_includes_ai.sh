@@ -19,7 +19,7 @@
 ##   universe instead of the mirror-only one.
 ##
 ## This test asserts push TARGETING (which branch to which remote), NOT the
-## push-time commit-signature gate -- internal_git_verify_ref is stubbed below so
+## push-time commit-signature gate -- internal_git_verify_object is stubbed below so
 ## the throwaway commits need no signing key. The destination-url guard and the
 ## signature gate have their own canary (test_pkg_git_push_mirror_guards.sh).
 ##
@@ -108,7 +108,7 @@ run_mirror_push() {
     ## the throwaway tip commits are unsigned. Signature verification has its own
     ## canary (test_pkg_git_push_mirror_guards.sh).
     # shellcheck disable=SC2317  # invoked indirectly by the sourced function
-    internal_git_verify_ref() { :; }
+    internal_git_verify_object() { :; }
     pkg_git_push_atomic_mirror
   )
 }

@@ -85,7 +85,7 @@ make_repo() {
 ## (combined stdout+stderr) and run_rc (the function's exit status).
 ##
 ## The capture must NOT disable errexit inside the subshell: a push-time
-## verification failure (internal_git_verify_ref -> git verify-commit, which
+## verification failure (internal_git_verify_object -> git verify-commit, which
 ## fails on an unsigned tip) must abort BEFORE the push. A '|| '/'if' capture
 ## puts the whole subshell in bash's errexit-ignore context (even an inner
 ## 'set -o errexit' is overridden there), which would wrongly let the push
@@ -112,7 +112,7 @@ run_mirror_push() {
     if [ "${stub_verify}" = 'true' ]; then
       ## Isolation stub: force past the signature gate to test destination logic.
       # shellcheck disable=SC2317  # invoked indirectly by the sourced function
-      internal_git_verify_ref() { :; }
+      internal_git_verify_object() { :; }
     fi
     pkg_git_push_atomic_mirror
   )"
@@ -260,7 +260,7 @@ org_rec="$(mktemp -p "${tmp_root}")"
   # shellcheck disable=SC2317  # invoked indirectly by the sourced function
   dry_run_or_run() { printf '%s\n' "PUSH $*" >> "${org_rec}"; }
   # shellcheck disable=SC2317  # invoked indirectly by the sourced function
-  internal_git_verify_ref() { :; }
+  internal_git_verify_object() { :; }
   pkg_git_push_atomic_mirror
 ) || true
 if [ -s "${org_rec}" ]; then
@@ -275,10 +275,10 @@ fi
 ##    recording stub -- no signing key or replace ref needed, and portable in CI.
 verify_rec="$(mktemp -p "${tmp_root}")"
 (
-  # shellcheck disable=SC2317  # invoked indirectly by internal_git_verify_ref
+  # shellcheck disable=SC2317  # invoked indirectly by internal_git_verify_object
   log_run_silent_if_success() { printf '%s\n' "$*" >> "${verify_rec}"; }
-  internal_git_verify_ref 'refs/heads/ai'
-  internal_git_verify_ref 'refs/tags/v1'
+  internal_git_verify_object commit 0123456789abcdef0123456789abcdef01234567
+  internal_git_verify_object tag 0123456789abcdef0123456789abcdef01234567
 ) || true
 if [ "$(grep --count --fixed-strings -- '--no-replace-objects' "${verify_rec}")" -eq 2 ]; then
   pass "signature verification runs with --no-replace-objects (commit and tag)"
@@ -312,7 +312,7 @@ git -C "${race_target}" init --quiet --bare
     "$@"
   }
   # shellcheck disable=SC2317  # invoked indirectly by the sourced function
-  internal_git_verify_ref() {
+  internal_git_verify_object() {
     local moved
     moved="$(git -c user.name=t -c user.email=t@t commit-tree -m moved -p HEAD 'HEAD^{tree}')"
     git update-ref refs/heads/ai "${moved}"
