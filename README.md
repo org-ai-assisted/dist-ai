@@ -34,6 +34,7 @@ lines). Trust that command, not this table.
 | `sdwdate-onion-tester-tests` | shipping | `usr/share/sdwdate-onion-tester-tests/` |
 | `onion-time-pre-script-tests` | shipping | `usr/share/onion-time-pre-script-tests/` |
 | `onion-grater-tests`     | shipping | `usr/share/onion-grater-tests/` |
+| `grml-debootstrap-tests` | shipping | `usr/share/grml-debootstrap-tests/` (ShellCheck) |
 | `kloak-tests`            | shipping | `usr/share/kloak-tests/` (CBMC proofs) |
 | `bindp-tests`            | shipping | `usr/share/bindp-tests/` |
 | `privleap-tests`         | shipping | `usr/share/privleap-tests/` |

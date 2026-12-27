@@ -180,6 +180,7 @@ core_suites=(
    genmkfile-tests
    git-meld-tests
    grep-find-unicode-wrapper-tests
+   grml-debootstrap-tests
    grep-find-unicode-wrapper-tests-verify
    helper-scripts-lib-tests
    helper-scripts-lib-tests-verify
@@ -414,6 +415,10 @@ pkg_dir() {
       ## derivative-maker is the monorepo itself, not a packages/ subpath.
       derivative-maker)
          printf '%s' "${repo_root}"
+         ;;
+      ## A submodule at the monorepo root, not under packages/.
+      grml-debootstrap)
+         printf '%s' "${repo_root}/grml-debootstrap"
          ;;
       anon-gw-anonymizer-config|anon-ws-disable-stacked-tor|kloak|onion-grater|qubes-whonix|uwt|whonix-firewall|whonix-gw-network-conf|whonix-ws-network-conf)
          printf '%s' "${repo_root}/packages/whonix/${name}"
@@ -955,6 +960,9 @@ wire() {
          if [ -n "${hs}" ]; then
             wire_env+=( "HELPER_SCRIPTS_PATH=${hs}" )
          fi
+         ;;
+      grml-debootstrap)
+         wire_env=( "GRML_DEBOOTSTRAP_REPO=$( pkg_dir grml-debootstrap )" )
          ;;
       swap-file-creator)
          ## should_make_swapfile_test.sh sources the REAL swap-file-creator
@@ -1717,6 +1725,9 @@ suite_component() {
          ;;
       msgcollector)
          printf '%s' 'msgcollector'
+         ;;
+      grml-debootstrap)
+         printf '%s' 'grml-debootstrap'
          ;;
       swap-file-creator)
          printf '%s' 'swap-file-creator'
