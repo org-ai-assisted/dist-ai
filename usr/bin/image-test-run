@@ -40,7 +40,7 @@ RESULTS_ROOT="${IMAGE_TEST_RESULTS_ROOT:-/var/www/results}"
 DM_VBOX="${DM_VBOX:-dm-smbios-reader-vbox}"
 ## Files this root runner and TEST_USER both open live here (dist-ai.tmpfiles creates it). Never
 ## the shared temp dirs: pam_namespace gives every account its own private copy of those.
-DM_STAGE_DIR="${DM_STAGE_DIR:-/var/lib/dist-ai-stage}"
+DM_STAGE_DIR="${DM_STAGE_DIR:-/run/dist-ai-stage}"
 
 ## Resolve the shared results-plane publisher from the checkout (sibling
 ## ../libexec) or the installed path; same source either way.

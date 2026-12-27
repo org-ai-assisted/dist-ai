@@ -212,4 +212,4 @@ def test_default_stage_dir_is_the_packaged_shared_one(tmp_path):
     _write_exec(tmp_path / 'bin' / 'mktemp',
                 'echo "$@" >> "' + str(calls) + '"\nexit 1\n')
     _run(env)
-    assert '--tmpdir=/var/lib/dist-ai-stage ' in calls.read_text()
+    assert '--tmpdir=/run/dist-ai-stage ' in calls.read_text()

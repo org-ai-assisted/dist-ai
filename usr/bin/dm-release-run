@@ -140,7 +140,7 @@ VBOX_IPC_BASE="${VBOX_IPC_BASE:-/tmp}"
 VBOX_IPC_INSTANCE_ROOT="${VBOX_IPC_INSTANCE_ROOT:-/run/pam_namespace/tmp-inst}"
 ## Files that root and a test account both open live here (dist-ai.tmpfiles creates it). Never
 ## /tmp, /var/tmp or /dev/shm: pam_namespace gives every account its own private copy of those.
-DM_STAGE_DIR="${DM_STAGE_DIR:-/var/lib/dist-ai-stage}"
+DM_STAGE_DIR="${DM_STAGE_DIR:-/run/dist-ai-stage}"
 
 ## KVM backend seams (parallel to VBOXMANAGE), selected by --target kvm. libvirt is per-user
 ## (qemu:///session) -- the domains/disks are owned by the test account, mirroring the per-$HOME
@@ -2168,13 +2168,7 @@ rt_lane_kicksecure() {
    [ -s "${check_log}" ] && rt_check_log="${check_log}"
    ## Firmware-lane evidence (DETECTED=, MATCH=, then the probe command/output). Empty file =
    ## not captured -> no firmware panel. declared = the lane we asked to build/boot.
-   rt_fw_declared=""; rt_fw_detected=""; rt_fw_evidence=""; rt_fw_match=""
-   if [ -s "${firmware_evidence_file}" ]; then
-      rt_fw_declared="${firmware}"
-      rt_fw_detected="$(sed -n 's/^DETECTED=//p' "${firmware_evidence_file}" | head -1)"
-      rt_fw_match="$(sed -n 's/^MATCH=//p' "${firmware_evidence_file}" | head -1)"
-      rt_fw_evidence="$(tail -n +3 -- "${firmware_evidence_file}")"
-   fi
+   rt_read_fw_evidence "${account}" "${firmware_evidence_file}"
    ## Record the ISO sha256 so the run is identifiable to the exact artifact (built OR
    ## downloaded). The staged built ISO and the downloaded ISO both land in "${iso}".
    rt_artifact_sha256=""
@@ -2185,6 +2179,22 @@ rt_lane_kicksecure() {
    sudo -u "${account}" -- safe-rm --recursive --force -- "${shot_dir}" "${check_log}" "${firmware_evidence_file}" 2>/dev/null || true
    ## The per-run staged ISO dir (rt_staged_dir) is reaped by rt_eph_cleanup on exit.
    return "${rt_effective_rc}"
+}
+
+## Set rt_fw_* from the evidence file the install wrote. $1=account $2=file. The account owns the
+## file and can swap it for a symlink, so the ACCOUNT reads it: root would publish the target.
+rt_read_fw_evidence() {
+   local account file content
+   account="$1"
+   file="$2"
+   rt_fw_declared=""; rt_fw_detected=""; rt_fw_evidence=""; rt_fw_match=""
+   [ -s "${file}" ] || return 0
+   content="$(sudo -u "${account}" -- head --bytes=65536 -- "${file}" 2>/dev/null)" || return 0
+   [ -n "${content}" ] || return 0
+   rt_fw_declared="${firmware}"
+   rt_fw_detected="$(sed -n '/^DETECTED=/{s///p;q}' <<< "${content}")"
+   rt_fw_match="$(sed -n '/^MATCH=/{s///p;q}' <<< "${content}")"
+   rt_fw_evidence="$(tail -n +3 <<< "${content}")"
 }
 
 ## Shared whonix-pair preamble (both lanes): serialize on the shared persistent account +
