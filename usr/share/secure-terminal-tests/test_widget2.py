@@ -267,8 +267,10 @@ ok(win._osc_level()[0] == '#1f8a54',
    'even a high-risk OSC feature keeps the lamp green in CLI mode (not honored until TUI)')
 if tui_available():
     # In TUI mode the enabled features are LIVE, so the lamp reflects the real risk.
-    # set_tui / set_osc apply asynchronously (queued), so settle the lamp with wait_for
-    # rather than reading it on the next line (a synchronous read races under load).
+    # set_tui is refused while a program runs, which includes a shell that is still
+    # starting under load. set_osc applies asynchronously, so settle the lamp with wait_for.
+    ok(wait_for(lambda: not win.current().has_foreground_program()),
+       'the shell is at its prompt before the switch to TUI mode')
     win.set_tui(True)
     ok(wait_for(lambda: win._osc_level()[0] == '#e5484d'),
        'in TUI mode the enabled high-risk feature turns the lamp red')
