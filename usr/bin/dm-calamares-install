@@ -2192,19 +2192,32 @@ kvm_snap() {
    "${GUESTCTL}" "${vm}" shot "${out}" >/dev/null 2>&1 || true
 }
 
+default_disk_ext() {
+   case "${target}" in
+      kvm)
+         printf '%s' 'qcow2'
+         ;;
+      *)
+         printf '%s' 'vdi'
+         ;;
+   esac
+}
+
 ## Path for a new install disk. Under the account's home, not /tmp: the privleap actions that read
 ## it run as root in their own session, and /tmp is private per account.
 default_disk_path() {
-   local cache="${HOME}/.cache/dm-calamares-install" ext='vdi'
-   [ "${target}" != 'kvm' ] || ext='qcow2'
+   local cache="${HOME}/.cache/dm-calamares-install" ext
+   ext="$(default_disk_ext)"
    install -d -m 0700 -- "${cache}"
    mktemp --tmpdir="${cache}" --dry-run -- "${vm}.XXXXXX.${ext}"
 }
 
 ## Remove the default disks earlier runs left for this VM (a failed run keeps its disk). Call it only
-## once the old VM is gone.
+## once the old VM is gone. Only this target's disks: the other hypervisor can have a VM of this name.
 remove_stale_default_disks() {
-   safe-rm --force -- "${HOME}/.cache/dm-calamares-install/${vm}".??????.{vdi,qcow2}
+   local ext
+   ext="$(default_disk_ext)"
+   safe-rm --force -- "${HOME}/.cache/dm-calamares-install/${vm}".??????."${ext}"
 }
 
 ## Define + START the fresh install domain: a blank LUKS target (bus=virtio) + the installer ISO as a
