@@ -138,7 +138,7 @@ if [ "${helper_rc}" -eq 0 ] \
    && findmnt_seen \
    && [ "$(mount_count)" -eq 2 ] \
    && grep --quiet -- '^MOUNT --bind -- /home/sysmaint /home/sysmaint$' "${call_log}" \
-   && grep --quiet -- '^MOUNT --options remount,bind,nosuid,nodev -- /home/sysmaint /home/sysmaint$' "${call_log}" \
+   && grep --quiet -- '^MOUNT --options remount,bind,exec,nosuid,nodev -- /home/sysmaint /home/sysmaint$' "${call_log}" \
    && ! grep --quiet 'noexec' "${call_log}"; then
    report 'noexec home gets the exec remount' yes
 else

@@ -305,6 +305,7 @@ integration_suites=(
    secure-terminal-tests-mutation
    security-misc-tests-root
    ram-wipe-tests-root
+   user-sysmaint-split-tests-root
    tb-updater-tests-sandbox-resume
    terminal-resilience-tests
 )

@@ -13,6 +13,7 @@
 ##   there is the worst thing this hook could do.
 ## - The keyring that caches the disk encryption passphrase is cleared.
 ## - A file that remains is reported, even if its name is only a newline.
+## - A keyring that could not be cleared is reported, and the rest is still wiped.
 ## - wiperam=skip does none of this.
 ##
 ## What remains in RAM is measured by ram-wipe-residue-test.
@@ -41,7 +42,7 @@ if [ "${1:-}" != '--in-namespace' ]; then
   }
   trap cleanup EXIT
   rc=0
-  for mode in run disks newline skip; do
+  for mode in run disks newline keyring skip; do
     mkdir --parents -- "${work_dir}/${mode}"
     unshare --mount -- bash -- "$0" --in-namespace "${work_dir}/${mode}" "${mode}" || rc=1
   done
@@ -72,7 +73,8 @@ mount -t overlay overlay \
   -o "lowerdir=/usr/lib,upperdir=${work_dir}/upper,workdir=${work_dir}/overlay" /usr/lib
 cp -- "${lib}" /lib/ram-wipe-lib.sh
 
-printf '%s\n' '#!/bin/sh' "printf '%s\\n' \"\$*\" >> '${work_dir}/keyctl.log'" > "${work_dir}/bin/keyctl"
+printf '%s\n' '#!/bin/sh' "printf '%s\\n' \"\$*\" >> '${work_dir}/keyctl.log'" \
+  "[ '${mode}' != 'keyring' ] || [ \"\$2\" != '@u' ]" > "${work_dir}/bin/keyctl"
 printf '%s\n' '#!/bin/sh' "echo 'No devices found'" > "${work_dir}/bin/dmsetup"
 chmod -- +x "${work_dir}"/bin/*
 
@@ -105,7 +107,7 @@ if [ "${mode}" = 'disks' ]; then
   check 'disk mounted deeper below /run untouched' test -s "${work_dir}/disk2/file"
   check 'what remains is reported' grep --quiet 'RAM wipe incomplete' "${work_dir}/output"
 fi
-if [ "${mode}" = 'newline' ]; then
+if [ "${mode}" = 'newline' ] || [ "${mode}" = 'keyring' ]; then
   check 'what remains is reported' grep --quiet 'RAM wipe incomplete' "${work_dir}/output"
 fi
 if [ "${mode}" = 'run' ]; then
