@@ -24,9 +24,10 @@ export HELPER_SCRIPTS_PATH="${HELPER_SCRIPTS_REPO:-}"
 work="$(mktemp --directory)"
 cleanup() { safe-rm --recursive --force -- "${work}"; }
 trap cleanup EXIT
-mkdir --parents -- "${work}/bin" "${work}/snapshots" "${work}/sources.list.d" "${work}/repo/dists/local/main/binary-amd64"
+mkdir --parents -- "${work}/bin" "${work}/snapshots" "${work}/boot" "${work}/sources.list.d" "${work}/repo/dists/local/main/binary-amd64"
 printf '%s\n' 'Package: x' > "${work}/repo/dists/local/main/binary-amd64/Packages"
 
+printf '%s\n' 'kernel' | tee -- "${work}/boot/vmlinuz-1" "${work}/boot/vmlinuz-2" "${work}/boot/initrd.img-1" "${work}/boot/initrd.img-2" > /dev/null
 ln --symbolic -- "${work}/elsewhere.sources" "${work}/sources.list.d/linked.sources"
 printf '%s\n' 'Types: deb' > "${work}/elsewhere.sources"
 
@@ -70,7 +71,7 @@ cat > "${work}/bin/dpkg" <<'STUB'
 #!/bin/bash
 case "$1" in
   --audit)
-    true
+    printf '%s' "${AUDIT:-}"
     ;;
   *)
     exec /usr/bin/dpkg "$@"
@@ -93,7 +94,7 @@ run() {
   rc=0
   truncate --size=0 -- "${work}/calls" "${work}/sources"
   PLAN="$1" WORK="${work}" PATH="${work}/bin:${PATH}" DM_HOST_UPGRADE_SNAPSHOTS_DIR="${work}/snapshots" \
-    DM_HOST_UPGRADE_SOURCES_DIR="${work}/sources.list.d" \
+    DM_HOST_UPGRADE_BOOT_DIR="${work}/boot" DM_HOST_UPGRADE_SOURCES_DIR="${work}/sources.list.d" \
     "${subject}" --repo-dir "${work}/repo" "${@:2}" > "${work}/out" 2>&1 || rc="$?"
 }
 count() { grep --count --extended-regexp -- "$1" "${work}/calls" || true; }
@@ -129,8 +130,16 @@ run ''
 check "nothing to upgrade succeeds" 0 "${rc}"
 check "nothing to upgrade keeps the old snapshot" 0 "$(count 'btrfs')"
 
-run 'Conf openssh-server (1 local)'
-check "a half-configured package is finished" 1 "$(count '--yes')"
+AUDIT='openssh-server is half configured' run 'Inst systemcheck [1] (2 local)'
+check "an unfinished earlier install is refused" 1 "${rc}"
+check "an unfinished earlier install keeps the snapshot" 0 "$(count 'btrfs|--yes')"
+
+printf '%s\n' 'initrd' > "${work}/boot/initrd.img-2"
+safe-rm --force -- "${work}/boot/initrd.img-1"
+run 'Inst linux-image-2 (2 local)'
+check "a kernel without an initrd is an error" 1 "${rc}"
+check "a kernel without an initrd warns about the reboot" 1 "$(grep --count 'do NOT reboot' "${work}/out")"
+printf '%s\n' 'initrd' > "${work}/boot/initrd.img-1"
 
 mkdir -- "${work}/snapshots/pre-local-repo-upgrade.new"
 run 'Inst systemcheck [1] (2 local)'

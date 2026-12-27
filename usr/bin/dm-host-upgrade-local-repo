@@ -28,6 +28,7 @@ me="${0##*/}"
 bindir="$(cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")" && pwd)"
 snapshots_dir="${DM_HOST_UPGRADE_SNAPSHOTS_DIR:-/.snapshots}"
 snapshot="${snapshots_dir}/pre-local-repo-upgrade"
+boot_dir="${DM_HOST_UPGRADE_BOOT_DIR:-/boot}"
 host_sources_dir="${DM_HOST_UPGRADE_SOURCES_DIR:-/etc/apt/sources.list.d}"
 sources_dir=""
 repo_dir=""
@@ -105,12 +106,15 @@ REPO_ADD_LOCAL_SOURCES_LIST_D="${sources_dir}" \
 export DEBIAN_FRONTEND="noninteractive" NEEDRESTART_MODE="l" UCF_FORCE_CONFFOLD="1"
 apt_command=( apt-get
   --option "Dir::Etc::sourceparts=${sources_dir}"
-  --option "Dpkg::Options::=--force-confdef"
   --option "Dpkg::Options::=--force-confold" )
+
+## A new snapshot of a half-done upgrade would replace the good one.
+broken="$(dpkg --audit)"
+[ -z "${broken}" ] || die 1 "an earlier install did not finish, run 'dpkg --configure -a' first: ${broken}"
 
 "${apt_command[@]}" --error-on=any update
 plan="$("${apt_command[@]}" --simulate full-upgrade)"
-if ! grep --extended-regexp '^(Inst|Conf|Remv|Purg) ' <<< "${plan}"; then
+if ! grep --extended-regexp '^(Inst|Remv|Purg) ' <<< "${plan}"; then
   printf '%s\n' "${me}: nothing to upgrade"
   exit 0
 fi
@@ -126,5 +130,9 @@ take_snapshot
 "${apt_command[@]}" --yes --no-remove full-upgrade
 broken="$(dpkg --audit)"
 [ -z "${broken}" ] || die 1 "packages left unconfigured: ${broken}"
+for kernel in "${boot_dir}"/vmlinuz-*; do
+  initrd="${boot_dir}/initrd.img-${kernel##*/vmlinuz-}"
+  [ -s "${initrd}" ] || die 1 "upgraded, but do NOT reboot: '${initrd}' is missing"
+done
 printf '%s\n' "${me}: done"
 [ ! -e /run/reboot-required ] || printf '%s\n' "${me}: a reboot is required"
