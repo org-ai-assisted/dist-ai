@@ -1,0 +1,106 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## Drives the REAL dm-host-upgrade-local-repo against a fake repo. Stubbed: id
+## (root check) and what would change the host (apt-get, dpkg --audit, btrfs).
+
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+test_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+subject="${test_dir}/../../bin/dm-host-upgrade-local-repo"
+## repo-add-local, which the subject runs, reads its library from there.
+export HELPER_SCRIPTS_PATH="${HELPER_SCRIPTS_REPO:-}"
+
+work="$(mktemp --directory)"
+cleanup() { safe-rm --recursive --force -- "${work}"; }
+trap cleanup EXIT
+mkdir --parents -- "${work}/bin" "${work}/snapshots" "${work}/repo/dists/local/main/binary-amd64"
+printf '%s\n' 'Package: x' > "${work}/repo/dists/local/main/binary-amd64/Packages"
+
+cat > "${work}/bin/id" <<'STUB'
+#!/bin/bash
+printf '%s\n' 0
+STUB
+cat > "${work}/bin/apt-get" <<'STUB'
+#!/bin/bash
+printf '%s\n' "apt-get $*" >> "${WORK}/calls"
+for arg in "$@"; do
+  case "${arg}" in
+    Dir::Etc::sourceparts=*)
+      ls -- "${arg#*=}" >> "${WORK}/sources"
+      printf '%s\n' "${arg#*=}" > "${WORK}/sources_dir"
+      ;;
+    --simulate)
+      printf '%s\n' "${PLAN}"
+      ;;
+  esac
+done
+STUB
+cat > "${work}/bin/btrfs" <<'STUB'
+#!/bin/bash
+printf '%s\n' "btrfs $*" >> "${WORK}/calls"
+STUB
+cat > "${work}/bin/stat" <<'STUB'
+#!/bin/bash
+printf '%s\n' btrfs
+STUB
+cat > "${work}/bin/dpkg" <<'STUB'
+#!/bin/bash
+case "$1" in
+  --audit)
+    true
+    ;;
+  *)
+    exec /usr/bin/dpkg "$@"
+    ;;
+esac
+STUB
+chmod 0755 -- "${work}/bin/"*
+
+fail_count=0
+check() {
+  if [ "$2" = "$3" ]; then
+    printf '%s\n' "PASS: $1"
+  else
+    fail_count=$(( fail_count + 1 ))
+    printf '%s\n' "FAIL: $1: want '$2', got '$3'"
+  fi
+}
+rc=0
+run() {
+  rc=0
+  truncate --size=0 -- "${work}/calls" "${work}/sources"
+  PLAN="$1" WORK="${work}" PATH="${work}/bin:${PATH}" DM_HOST_UPGRADE_SNAPSHOTS_DIR="${work}/snapshots" \
+    "${subject}" --repo-dir "${work}/repo" "${@:2}" > "${work}/out" 2>&1 || rc="$?"
+}
+count() { grep --count --extended-regexp -- "$1" "${work}/calls" || true; }
+
+run 'Inst systemcheck [1] (2 local)'
+check "upgrade succeeds" 0 "${rc}"
+check "the last two steps are snapshot, then upgrade" "btrfs apt-get" \
+  "$(tail --lines=2 -- "${work}/calls" | cut --delimiter=' ' --fields=1 | paste --serial --delimiters=' ')"
+check "local config files are kept" 1 "$(count '--force-confold.*--yes --no-remove full-upgrade')"
+check "config files are never replaced" 0 "$(count 'confnew')"
+check "apt sees the local repo" 3 "$(grep --count 'local-apt-repo-srv.sources' "${work}/sources")"
+leftover="$(cat -- "${work}/sources_dir")"
+check "the repo is not left enabled" "" "$(find "${leftover}" 2>/dev/null || true)"
+
+run 'Inst systemcheck [1] (2 local)' --dry-run
+check "dry run succeeds" 0 "${rc}"
+check "dry run changes nothing" 0 "$(count 'btrfs|--yes')"
+
+run $'Inst systemcheck [1] (2 local)\nRemv openssh-server [1]'
+check "a removal is refused" 1 "${rc}"
+check "a refused upgrade changes nothing" 0 "$(count 'btrfs|--yes')"
+
+[ "${fail_count}" -eq 0 ] || exit 1

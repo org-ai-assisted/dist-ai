@@ -1,0 +1,123 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## Upgrade THIS host (not a VM) from a derivative-maker local apt repo, in one
+## coherent 'full-upgrade' together with the host's normal sources. Run as root.
+##
+## - refuses an upgrade that would remove a package;
+## - on btrfs, first takes a read-only snapshot. Only the latest is kept, since a
+##   snapshot holds on to all data deleted after it;
+## - keeps locally changed config files. NOT apt-get-noninteractive, which
+##   replaces them, sshd's included;
+## - enables the repo only for this run: it is [trusted=yes] and the account that
+##   built it can write to it.
+
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+me="${0##*/}"
+bindir="$(cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")" && pwd)"
+snapshots_dir="${DM_HOST_UPGRADE_SNAPSHOTS_DIR:-/.snapshots}"
+snapshot="${snapshots_dir}/pre-local-repo-upgrade"
+sources_dir=""
+derivative="kicksecure"
+repo_dir=""
+dry_run="false"
+
+usage() {
+  printf '%s\n' "usage: ${me} --repo-dir DIR [--derivative kicksecure|whonix] [--dry-run]
+
+  --repo-dir DIR   the local repo, e.g.
+                   /srv/derivative-maker/<slot>/aptrepo_local/kicksecure
+                   (build it with: dm-image-build --only-packages 'P...' --build-slot <slot>)
+  --dry-run        show what would change, change nothing"
+}
+
+die() {
+  printf '%s\n' "${me}: ERROR: ${2}" >&2
+  exit "$1"
+}
+
+cleanup() {
+  [ -z "${sources_dir}" ] || safe-rm --recursive --force -- "${sources_dir}"
+}
+
+take_snapshot() {
+  if [ "$(stat --file-system --format='%T' -- /)" != "btrfs" ]; then
+    printf '%s\n' "${me}: / is not btrfs: NO snapshot, no way back"
+    return 0
+  fi
+  [ -d "${snapshots_dir}" ] || die 1 "no '${snapshots_dir}' to hold the snapshot"
+  if [ -e "${snapshot}" ]; then
+    btrfs subvolume delete "${snapshot}"
+  fi
+  btrfs subvolume snapshot -r / "${snapshot}"
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    '--repo-dir')
+      repo_dir="${2:-}"
+      shift 2
+      ;;
+    '--derivative')
+      derivative="${2:-}"
+      shift 2
+      ;;
+    '--dry-run')
+      dry_run="true"
+      shift
+      ;;
+    '-h'|'--help')
+      usage
+      exit 0
+      ;;
+    *)
+      usage >&2
+      die 64 "unknown argument: '$1'"
+      ;;
+  esac
+done
+[ -n "${repo_dir}" ] || { usage >&2; die 64 "--repo-dir is required"; }
+[ "$(id -u)" -eq 0 ] || die 1 "run as root"
+
+trap cleanup EXIT
+sources_dir="$(mktemp --directory)"
+chmod 0755 -- "${sources_dir}"
+find /etc/apt/sources.list.d -maxdepth 1 -type f \
+  -exec cp --target-directory="${sources_dir}" -- '{}' +
+REPO_ADD_LOCAL_SOURCES_LIST_D="${sources_dir}" \
+  bash "${bindir}/repo-add-local" "${derivative}" --repo-dir "${repo_dir}"
+
+export DEBIAN_FRONTEND="noninteractive" NEEDRESTART_MODE="l"
+apt_command=( apt-get
+  --option "Dir::Etc::sourceparts=${sources_dir}"
+  --option "Dpkg::Options::=--force-confdef"
+  --option "Dpkg::Options::=--force-confold" )
+
+"${apt_command[@]}" --error-on=any update
+plan="$("${apt_command[@]}" --simulate full-upgrade)"
+grep --extended-regexp '^(Inst|Remv) ' <<< "${plan}" || printf '%s\n' "${me}: nothing to upgrade"
+if grep --quiet '^Remv ' <<< "${plan}"; then
+  die 1 "the upgrade would remove packages (see 'Remv' above); nothing changed"
+fi
+if [ "${dry_run}" = "true" ]; then
+  printf '%s\n' "${me}: dry run, nothing changed"
+  exit 0
+fi
+
+take_snapshot
+"${apt_command[@]}" --yes --no-remove full-upgrade
+broken="$(dpkg --audit)"
+[ -z "${broken}" ] || die 1 "packages left unconfigured: ${broken}"
+printf '%s\n' "${me}: done"
+[ ! -e /run/reboot-required ] || printf '%s\n' "${me}: a reboot is required"

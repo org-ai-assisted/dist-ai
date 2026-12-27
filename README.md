@@ -1005,6 +1005,8 @@ domain (res/shot/type/key/chord/move/click/poweroff). Lives in `usr/share/dm-smb
 - `dm-vm-lock` -- VM-concurrency mutex for the shared server, wrapping a command: a readers-writer
   `flock` where `--class leak` is exclusive and `--class work` is shared but additionally claims one of
   N counting-semaphore slots to cap concurrent VMs. A `timeout` TTL backstops a wedged holder.
+- `dm-host-upgrade-local-repo` -- upgrade the host it runs on from a dm local apt repo (snapshot on
+  btrfs, refuses removals, keeps local config files, `--dry-run`).
 - `dm-local-apt-iterate` -- one-shot dev loop against a VBox VM: optional `derivative-update`, a
   derivative-maker build, `dm-shared-apt-repo prepare`, and optional `attach --vm NAME`; `--dry-run`
   prints every step and runs nothing.
