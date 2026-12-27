@@ -27,6 +27,7 @@ false-refuses a correctly guarded one.
 """
 
 import os
+import shlex
 import shutil
 import tempfile
 import unittest
@@ -177,7 +178,7 @@ class TestRunSourcedRefusesExecutingSubject(unittest.TestCase):
             ## canary proving the harness did NOT run it.
             handle.write(
                 '#!/bin/bash\n'
-                f'main() {{ : > {marker!r}; }}\n'
+                f'main() {{ : > {shlex.quote(marker)}; }}\n'
                 'main "$@"\n')
         with self.assertRaisesRegex(AssertionError, 'refusing to source'):
             run_sourced([script], 'true')

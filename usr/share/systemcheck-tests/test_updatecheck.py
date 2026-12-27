@@ -19,6 +19,7 @@ strings.bsh is sourced for is_whole_number, never reimplemented (dist-ai/CLAUDE.
 """
 
 import os
+import shlex
 import subprocess
 import tempfile
 import unittest
@@ -76,10 +77,10 @@ class UpdatecheckTestBase(unittest.TestCase):
         lines = ['set -o errexit', 'set -o pipefail', 'set -o errtrace']
         if nounset:
             lines.append('set -o nounset')
-        lines.append(f'export HELPER_SCRIPTS_PATH={self.hs_root!r}')
-        lines.append(f'source {self.script!r}')
+        lines.append(f'export HELPER_SCRIPTS_PATH={shlex.quote(self.hs_root)}')
+        lines.append(f'source {shlex.quote(self.script)}')
         if strings:
-            lines.append(f'source {self.strings!r}')
+            lines.append(f'source {shlex.quote(self.strings)}')
         lines.append(stubs)
         lines.append(body)
         return subprocess.run(['bash', '-c', '\n'.join(lines)],
@@ -105,8 +106,8 @@ class TestSourceableContract(UpdatecheckTestBase):
         ## harness's own strict so the leak, not the harness, is what is tested.)
         res = subprocess.run(
             ['bash', '-c',
-             f'export HELPER_SCRIPTS_PATH={self.hs_root!r}\n'
-             f'source {self.script!r}\nfalse\ntrue'],
+             f'export HELPER_SCRIPTS_PATH={shlex.quote(self.hs_root)}\n'
+             f'source {shlex.quote(self.script)}\nfalse\ntrue'],
             capture_output=True, text=True, timeout=30)
         self.assertEqual(res.returncode, 0)
 
@@ -205,7 +206,7 @@ class TestUpdateOutputCheck(UpdatecheckTestBase):
     def _run(self, update_output: str):
         ## Stub the notifier to record whether it fired, without exiting.
         return self.run_sourced(
-            f'update_output={update_output!r}\nupdate_output_check\n',
+            f'update_output={shlex.quote(update_output)}\nupdate_output_check\n',
             stubs='send_notification_wait_exit() { printf "%s\\n" "NOTIFY:$1"; }\n')
 
     def test_fires_on_e_prefix(self) -> None:
@@ -334,7 +335,7 @@ class TestPermissionDeniedPopupSurfacing(UpdatecheckTestBase):
             'system_ready_check_function() { return 0; }\n'
             'leaprun_availability_test() { return 0; }\n'
             'leaprun_check_function() { return 1; }\n'
-            f'export MSGCOLLECTOR_REPO={msgdir!r}\n'
+            f'export MSGCOLLECTOR_REPO={shlex.quote(msgdir)}\n'
         )
         ## HOME -> throwaway: the branch does 'mkdir -p ~/.systemcheck/...'.
         body = 'export HOME="$(mktemp -d)"\nmain\n'

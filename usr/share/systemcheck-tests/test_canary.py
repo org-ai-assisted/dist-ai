@@ -23,10 +23,12 @@ test_canary_apparmor_profile.py).
 """
 
 import os
+import re
 import shlex
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 from systemcheck_testlib import ScenarioTestBase, run_check_scenario, systemcheck_dir
 
@@ -92,17 +94,22 @@ class TestCanaryOptOut(unittest.TestCase):
         with open(_libexec('canary-run-or-not', required=True),
                   encoding='utf-8') as handle:
             script = handle.read()
+        settings = {'/usr/local/etc/systemcheck.d': local, '/etc/systemcheck.d': etc}
         with tempfile.TemporaryDirectory() as tmp:
-            for folder, setting in (('/usr/local/etc/systemcheck.d', local),
-                                    ('/etc/systemcheck.d', etc)):
+            targets = {}
+            for folder, setting in settings.items():
                 self.assertIn(folder, script)
                 target = os.path.join(tmp, folder.replace('/', '_'))
-                script = script.replace(folder, shlex.quote(target))
+                targets[folder] = shlex.quote(target)
                 if setting is not None:
                     os.mkdir(target)
                     with open(os.path.join(target, '50_user.conf'), 'w',
                               encoding='utf-8') as conf:
                         conf.write(setting + '\n')
+            ## One pass: TMPDIR may itself contain a folder name, so inserted text must
+            ## not be searched again.
+            script = re.sub('|'.join(map(re.escape, targets)),
+                            lambda match: targets[match.group()], script)
             result = subprocess.run(
                 ['bash', '-c', 'unset canary_run\n' + script + '\nprintf "%s" "${canary_run}"'],
                 capture_output=True, text=True, timeout=30, check=True)
@@ -119,6 +126,18 @@ class TestCanaryOptOut(unittest.TestCase):
     def test_default(self) -> None:
         self.assertEqual(self._canary_run('other=1', None), 'true')
         self.assertEqual(self._canary_run(None, None), 'true')
+
+    def test_folder_name_and_shell_code_in_tmpdir(self) -> None:
+        with tempfile.TemporaryDirectory() as outer:
+            marker = os.path.join(outer, 'marker')
+            tmpdir = os.path.join(outer, ');touch ${CANARY_TEST_MARKER};#/etc/systemcheck.d')
+            os.makedirs(tmpdir)
+            with mock.patch.object(tempfile, 'tempdir', tmpdir), \
+                    mock.patch.dict(os.environ, CANARY_TEST_MARKER=marker):
+                self.assertEqual(self._canary_run('canary=false', None), 'false')
+                self.assertEqual(self._canary_run(None, 'canary=false'), 'false')
+                self.assertEqual(self._canary_run(None, None), 'true')
+            self.assertFalse(os.path.exists(marker), 'code in TMPDIR was executed')
 
 
 class TestCanarySourceable(unittest.TestCase):
@@ -138,8 +157,8 @@ class TestCanarySourceable(unittest.TestCase):
         prefix = '' if strict_off else 'set -o errexit\nset -o pipefail\n'
         return subprocess.run(
             ['bash', '-c',
-             f'{prefix}export HELPER_SCRIPTS_PATH={self.hs_root!r}\n'
-             f'source {self.script!r}\n{body}'],
+             f'{prefix}export HELPER_SCRIPTS_PATH={shlex.quote(self.hs_root)}\n'
+             f'source {shlex.quote(self.script)}\n{body}'],
             capture_output=True, text=True, timeout=30)
 
     def test_sourcing_defines_functions_without_running_main(self) -> None:
@@ -151,6 +170,17 @@ class TestCanarySourceable(unittest.TestCase):
         ## canary_main emits nothing we can see here; assert no fetch side-effect
         ## markers leaked from an accidental auto-run.
         self.assertNotIn('Attempting to download', res.stdout)
+
+    def test_shell_code_in_checkout_path(self) -> None:
+        with tempfile.TemporaryDirectory() as outer:
+            marker = os.path.join(outer, 'marker')
+            link = os.path.join(outer, "it's $(touch ${CANARY_TEST_MARKER})")
+            os.symlink(self.hs_root or '/', link)
+            with mock.patch.object(self, 'hs_root', link), \
+                    mock.patch.dict(os.environ, CANARY_TEST_MARKER=marker):
+                res = self._source('type -t canary_main')
+            self.assertFalse(os.path.exists(marker), 'code in the path was executed')
+        self.assertEqual((res.returncode, res.stdout.strip()), (0, 'function'), res.stderr)
 
     def test_no_strict_mode_leak(self) -> None:
         ## Fresh bash -c starts errexit/nounset/pipefail OFF; sourcing must not turn

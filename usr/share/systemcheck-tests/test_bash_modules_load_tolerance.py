@@ -66,7 +66,7 @@ def _tirdad_env(sb_rc, modules_load_failed, failed_modules, rejected_count,
     failed_list = '\n'.join(failed_modules)
     env = ''
     if ci is not None:
-        env += (f'ci={ci!r}\n'
+        env += (f'ci={shlex.quote(ci)}\n'
                 'systemcheck_ignore_failed_units_cli=""\n'
                 'systemcheck_journal_ignore_fixed_cli=""\n')
     env += (

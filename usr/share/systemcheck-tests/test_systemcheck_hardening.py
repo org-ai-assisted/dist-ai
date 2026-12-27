@@ -705,9 +705,9 @@ class LauncherConfineSkipLogic(unittest.TestCase):
                     fh.write('#!/bin/bash\n' + body)
                 os.chmod(path, 0o700)
             script = (
-                f'export PATH={bindir!r}:$PATH\n'
-                f'export HELPER_SCRIPTS_PATH={hs!r}\n'
-                f'source {_launcher_path()!r}\n'
+                f'export PATH={shlex.quote(bindir)}:$PATH\n'
+                f'export HELPER_SCRIPTS_PATH={shlex.quote(hs)}\n'
+                f'source {shlex.quote(_launcher_path())}\n'
                 f'{env_line}\n'
                 ## Faithful to main(): errexit ARMED before confine runs. On a '&&'
                 ## condition LHS the whole body runs errexit-OFF, so an unguarded
@@ -757,9 +757,9 @@ class LauncherFailClosedWhenUnconfinable(unittest.TestCase):
             allow_line = ('systemcheck_allow_unconfined=1' if allow
                           else 'systemcheck_allow_unconfined=0')
             script = (
-                f'export PATH={bindir!r}:$PATH\n'
-                f'export HELPER_SCRIPTS_PATH={hs!r}\n'
-                f'source {_launcher_path()!r}\n'
+                f'export PATH={shlex.quote(bindir)}:$PATH\n'
+                f'export HELPER_SCRIPTS_PATH={shlex.quote(hs)}\n'
+                f'source {shlex.quote(_launcher_path())}\n'
                 f'{allow_line}\n'
                 ## Faithful to main(): errexit ARMED (a '&&' LHS runs the body
                 ## errexit-OFF, hiding an aborting command the real launcher hits).
@@ -815,8 +815,8 @@ class LauncherAllowUnconfinedExtraction(unittest.TestCase):
         hs = os.environ.get('HELPER_SCRIPTS_PATH', '')
         quoted = ' '.join(shlex.quote(a) for a in args)
         script = (
-            f'export HELPER_SCRIPTS_PATH={hs!r}\n'
-            f'source {_launcher_path()!r}\n'
+            f'export HELPER_SCRIPTS_PATH={shlex.quote(hs)}\n'
+            f'source {shlex.quote(_launcher_path())}\n'
             ## Faithful to the launcher's main(): it runs the extractor with errexit
             ## ARMED, so a non-zero return must ABORT here -- not be swallowed by the
             ## following printf, which would reset $? and hide it. Armed AFTER the
@@ -930,9 +930,9 @@ class LauncherCleanEnvAllowlist(unittest.TestCase):
         ## clean-env builder with a controlled env; return the 'NAME=VALUE' args it emits.
         hs = os.environ.get('HELPER_SCRIPTS_PATH', '')
         script = (
-            f'export HELPER_SCRIPTS_PATH={hs!r}\n'
+            f'export HELPER_SCRIPTS_PATH={shlex.quote(hs)}\n'
             f'{env_line}\n'
-            f'source {_launcher_path()!r}\n'
+            f'source {shlex.quote(_launcher_path())}\n'
             'systemcheck_build_clean_env\n'
             'printf "%s\\n" "${systemcheck_clean_env_args[@]}"\n'
         )
@@ -951,8 +951,8 @@ class LauncherCleanEnvAllowlist(unittest.TestCase):
         ## copy here to drift), so the subset assertion tracks the launcher.
         hs = os.environ.get('HELPER_SCRIPTS_PATH', '')
         script = (
-            f'export HELPER_SCRIPTS_PATH={hs!r}\n'
-            f'source {_launcher_path()!r}\n'
+            f'export HELPER_SCRIPTS_PATH={shlex.quote(hs)}\n'
+            f'source {shlex.quote(_launcher_path())}\n'
             'printf "%s\\n" "${systemcheck_env_allowlist[@]}"\n'
         )
         res = subprocess.run(['bash', '-c', script], capture_output=True,
@@ -1010,10 +1010,10 @@ class LauncherCleanEnvAllowlist(unittest.TestCase):
                     fh.write('#!/bin/bash\n' + body)
                 os.chmod(path, 0o700)
             script = (
-                f'export PATH={bindir!r}:$PATH\n'
-                f'export HELPER_SCRIPTS_PATH={hs!r}\n'
+                f'export PATH={shlex.quote(bindir)}:$PATH\n'
+                f'export HELPER_SCRIPTS_PATH={shlex.quote(hs)}\n'
                 f'{env_line}\n'
-                f'source {_launcher_path()!r}\n'
+                f'source {shlex.quote(_launcher_path())}\n'
                 'systemcheck_confine_maybe arg1 arg2\n'
             )
             subprocess.run(['bash', '-c', script],
