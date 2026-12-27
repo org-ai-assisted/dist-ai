@@ -37,7 +37,7 @@ msgdispatcher_init
 
 
 class ClosedStdout(unittest.TestCase):
-    def _run(self, body: str, reader_open: bool):
+    def _run(self, body: str, reader_open: bool, stderr_shares_pipe: bool = False):
         """Run _SCRIPT + body; return (rc, stderr, whether TEMP_DIR survived)."""
         pkg_root = os.path.dirname(os.path.dirname(os.path.dirname(
             lib._msgcollector_libexec())))
@@ -54,7 +54,9 @@ class ClosedStdout(unittest.TestCase):
             try:
                 res = subprocess.run(
                     ['bash', '-c', _SCRIPT + body], stdin=subprocess.DEVNULL,
-                    stdout=write_fd, stderr=subprocess.PIPE, text=True, env=env,
+                    stdout=write_fd,
+                    stderr=write_fd if stderr_shares_pipe else subprocess.PIPE,
+                    text=True, env=env,
                     timeout=60, check=False,
                     preexec_fn=lambda: signal.signal(signal.SIGPIPE, signal.SIG_DFL))
             finally:
@@ -96,6 +98,22 @@ class ClosedStdout(unittest.TestCase):
         self.assertEqual(rc, 141, stderr)
         self.assertNotIn('Error detected', stderr)
         self.assertFalse(temp_dir_left, 'cleanup did not run')
+
+    def test_xtrace_into_the_closed_pipe(self) -> None:
+        ## 'systemcheck --debug 2>&1 | head'
+        rc, _, temp_dir_left = self._run(
+            'set -x\nprintf "direct\\n"\n', reader_open=False,
+            stderr_shares_pipe=True)
+        self.assertEqual(rc, 141)
+        self.assertFalse(temp_dir_left, 'cleanup did not run')
+
+    def test_subshell_losing_its_reader_spares_the_script(self) -> None:
+        rc, stderr, _ = self._run(
+            'trap - ERR\n'
+            '(sleep 1; $output_cli --messagecli --typecli info --message "x") | true\n'
+            'printf "REACHED\\n" >&2\n', reader_open=True)
+        self.assertEqual(rc, 0, stderr)
+        self.assertIn('REACHED', stderr)
 
     def test_sigpipe_inside_a_check_is_still_reported(self) -> None:
         ## Only the loss of our own reader is quiet. A check's failing pipeline is
