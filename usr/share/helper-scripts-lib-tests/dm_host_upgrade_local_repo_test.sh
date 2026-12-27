@@ -77,10 +77,6 @@ esac
 STUB
 cat > "${work}/bin/dpkg-query" <<'STUB'
 #!/bin/bash
-if [ "$1" = '--search' ]; then
-  printf '%s\n' "linux-image-1: ${2%-\*}-1" "linux-image-2: ${2%-\*}-2"
-  exit 0
-fi
 printf '%s\n' 'installed ok bash' 'config-files ok old' 'not-installed ok gone' ${UNFINISHED:+"${UNFINISHED}"}
 STUB
 chmod 0755 -- "${work}/bin/"*
@@ -146,7 +142,7 @@ UNFINISHED='installed reinstreq openssh-server' run 'Inst systemcheck [1] (2 loc
 check "a package flagged for reinstallation is refused" 1 "${rc}"
 check "a package flagged for reinstallation is named" 1 "$(grep --count 'reinstreq openssh-server' "${work}/out" || true)"
 
-for dir in /usr /var/lib/dpkg; do
+for dir in /usr /etc /var/lib/dpkg; do
   OTHER_SUBVOLUME="${dir}" run 'Inst systemcheck [1] (2 local)'
   check "no useless snapshot with ${dir} on another subvolume" 0 "$(count 'btrfs')"
   check "no way back is stated with ${dir} on another subvolume" 1 "$(grep --count 'no way back' "${work}/out" || true)"

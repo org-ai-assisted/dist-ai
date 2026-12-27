@@ -58,14 +58,20 @@ unfinished_packages() {
     | awk '$1 !~ /^(installed|config-files|not-installed)$/ || $2 != "ok"'
 }
 
-## A 'vmlinuz-*' that no package owns is a backup copy, not an installed kernel.
+## Every kernel counts, also one that no package owns or that lacks its modules directory.
 missing_initrds() {
-  local kernels kernel initrd
-  kernels="$(dpkg-query --search "${boot_dir}/vmlinuz-*")"
-  while read -r kernel; do
-    initrd="${boot_dir}/initrd.img-${kernel##*/vmlinuz-}"
-    [ -s "${initrd}" ] || printf '%s\n' "${initrd}"
-  done <<< "${kernels}"
+  local kernel version
+  for kernel in "${boot_dir}"/vmlinuz-*; do
+    [ -e "${kernel}" ] || continue
+    version="${kernel##*/vmlinuz-}"
+    case "${version}" in
+      ## Backup copies are not booted.
+      *.dpkg-*|*.bak|*.old|*~)
+        continue
+        ;;
+    esac
+    [ -s "${boot_dir}/initrd.img-${version}" ] || printf '%s\n' "${boot_dir}/initrd.img-${version}"
+  done
 }
 
 take_snapshot() {
@@ -75,8 +81,8 @@ take_snapshot() {
     return 0
   fi
   ## A snapshot ends at the next subvolume; going back must restore files and dpkg database together.
-  for dir in /usr /var/lib/dpkg; do
-    if [ "$(stat --format='%d' -- "${dir}")" != "$(stat --format='%d' -- /)" ]; then
+  for dir in /usr /etc /var/lib/dpkg; do
+    if [ "$(stat --dereference --format='%d' -- "${dir}")" != "$(stat --format='%d' -- /)" ]; then
       printf '%s\n' "${me}: '${dir}' is not on the root subvolume: NO snapshot, no way back"
       return 0
     fi
@@ -142,7 +148,7 @@ apt_command=( apt-get
 
 ## A new snapshot of a half-done upgrade would replace the good one.
 broken="$(unfinished_packages)"
-[ -z "${broken}" ] || die 1 "an earlier install did not finish, run 'dpkg --configure -a' first: ${broken}"
+[ -z "${broken}" ] || die 1 "an earlier install did not finish; first run 'dpkg --configure -a', or reinstall a 'reinstreq' package: ${broken}"
 broken="$(missing_initrds)"
 [ -z "${broken}" ] || die 1 "do NOT reboot, a kernel has no initrd; create it first: ${broken}"
 
