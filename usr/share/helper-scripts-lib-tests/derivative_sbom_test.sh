@@ -328,6 +328,16 @@ PATH="${jsonbin}:${PATH}" SBOM_ETC_DIR="${etc}" SBOM_FRAGMENTS_DIR="${dup_dir}" 
 check "generate: rejected fragment fails" "$(if [ "${keep_rc}" -ne 0 ]; then printf '%s' nonzero; else printf '%s' zero; fi)" "nonzero"
 check "generate: rejected fragment keeps the old SBOM" "$(cat -- "${keep_out}")" "OLD SBOM"
 
+## A device is written to, never replaced by a regular file.
+dev_out="${test_dir}/pipe"
+mkfifo -- "${dev_out}"
+timeout --kill-after=20 20 cat -- "${dev_out}" > "${test_dir}/pipe-content" &
+PATH="${jsonbin}:${PATH}" SBOM_ETC_DIR="${etc}" SBOM_FRAGMENTS_DIR="${nofrag}" \
+   derivative_sbom_generate "${dev_out}" "${want_ts}"
+wait
+check "generate: a pipe stays a pipe" "$(yn test -p "${dev_out}")" "yes"
+check "generate: a pipe receives the SBOM" "$(yn test -s "${test_dir}/pipe-content")" "yes"
+
 ## No fragments -> output is EXACTLY debsbom's own (byte-identical passthrough,
 ## so a plain image's SBOM is unaffected).
 empty_frag="${test_dir}/empty-fragments.d"

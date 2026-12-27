@@ -50,7 +50,7 @@ def test_doc_link_label_declares_rich_text(app, monkeypatch):
 def _fake_run(monkeypatch, returncode, stdout):
     def run(args, **_kwargs):
         if returncode is None:
-            raise FileNotFoundError(args[0])
+            raise PermissionError(args[0])
         return subprocess.CompletedProcess(args, returncode, stdout, "")
 
     monkeypatch.setattr(sp.subprocess, "run", run)

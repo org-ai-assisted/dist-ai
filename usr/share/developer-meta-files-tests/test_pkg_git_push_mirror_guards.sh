@@ -294,30 +294,37 @@ run_mirror_push "${repo_other}" true
 assert_rejected "push url of another mirror repository is rejected"
 
 ## 10. The verified commit is what gets pushed, even if the branch moves during
-##     verification.
+##     verification and a tag is named like the hash. Pushes to a local repository.
 repo_race="$(make_repo)"
 # shellcheck disable=SC2031
 git -C "${repo_race}" remote add "${DM_GITHUB_MIRROR}" "git@github.com:${DM_GITHUB_MIRROR}/testrepo.git"
 verified_commit="$(git -C "${repo_race}" rev-parse refs/heads/ai)"
-race_rec="$(mktemp -p "${tmp_root}")"
+race_target="$(mktemp -d -p "${tmp_root}")"
+git -C "${race_target}" init --quiet --bare
 (
   cd -- "${repo_race}"
   # shellcheck disable=SC2034
   batch_current_package_reponame='testrepo'
   # shellcheck disable=SC2317  # invoked indirectly by the sourced function
-  dry_run_or_run() { printf '%s\n' "PUSH $*" >> "${race_rec}"; }
+  dry_run_or_run() {
+    # shellcheck disable=SC2031
+    git remote set-url --push "${DM_GITHUB_MIRROR}" "${race_target}"
+    "$@"
+  }
   # shellcheck disable=SC2317  # invoked indirectly by the sourced function
   internal_git_verify_ref() {
     local moved
     moved="$(git -c user.name=t -c user.email=t@t commit-tree -m moved -p HEAD 'HEAD^{tree}')"
     git update-ref refs/heads/ai "${moved}"
+    git update-ref "refs/tags/${verified_commit}" "${moved}"
   }
   pkg_git_push_atomic_mirror
 )
-if grep --quiet --fixed-strings -- "${verified_commit}:refs/heads/ai" "${race_rec}"; then
+pushed_commit="$(git -C "${race_target}" rev-parse refs/heads/ai)"
+if [ "${pushed_commit}" = "${verified_commit}" ]; then
   pass "the push carries the verified commit when the branch moves"
 else
-  fail "the push does not carry the verified commit: $(cat -- "${race_rec}")"
+  fail "pushed '${pushed_commit}' instead of the verified '${verified_commit}'"
 fi
 
 printf '%s\n' "${pass_count} pass, ${test_failures} fail, 0 skip"
