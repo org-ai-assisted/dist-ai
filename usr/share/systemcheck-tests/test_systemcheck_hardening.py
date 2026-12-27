@@ -48,6 +48,7 @@ import shlex
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 from systemcheck_testlib import (
     ScenarioTestBase,
@@ -278,7 +279,7 @@ class SystemcheckHardeningSelfCheck(ScenarioTestBase):
         try:
             return run_check_scenario(
                 self.check(self.FILE), self.CALL,
-                env_setup='verbose=1\nSYSTEMCHECK_PROC_STATUS=%s' % path)
+                env_setup='verbose=1\nSYSTEMCHECK_PROC_STATUS=%s' % shlex.quote(path))
         finally:
             os.unlink(path)
 
@@ -998,10 +999,11 @@ class LauncherCleanEnvAllowlist(unittest.TestCase):
         hs = os.environ.get('HELPER_SCRIPTS_PATH', '')
         with tempfile.TemporaryDirectory() as bindir:
             argfile = os.path.join(bindir, 'argv.txt')
-            rec = 'printf "%%s\\n" "$@" >> %r\nexit 0\n' % argfile
+            quoted = shlex.quote(argfile)
+            rec = f'printf "%s\\n" "$@" >> {quoted}\nexit 0\n'
             stubs = {
-                'systemd-run': 'printf "SYSTEMD_RUN\\n" > %r\n' % argfile + rec,
-                'env': 'printf "ENV_EXEC\\n" > %r\n' % argfile + rec,
+                'systemd-run': f'printf "SYSTEMD_RUN\\n" > {quoted}\n' + rec,
+                'env': f'printf "ENV_EXEC\\n" > {quoted}\n' + rec,
                 'systemctl': 'exit 0\n',
             }
             for name, body in stubs.items():
@@ -1128,6 +1130,30 @@ class LauncherCleanEnvAllowlist(unittest.TestCase):
         self.assertEqual(argv[0], '-i', 'env must run with -i: %r' % argv)
         self._assert_clean_env_i(argv[1:])
         self.assertEqual(argv[-2:], ['arg1', 'arg2'])
+
+
+class ShellCodeInTmpdir(unittest.TestCase):
+    """The helpers above put temporary paths into bash code; TMPDIR must stay data."""
+
+    def test_helpers_do_not_execute_tmpdir(self) -> None:
+        with tempfile.TemporaryDirectory() as outer:
+            marker = os.path.join(outer, 'marker')
+            tmpdir = os.path.join(outer, "it's $(touch ${TMPDIR_TEST_MARKER})")
+            os.mkdir(tmpdir)
+            with mock.patch.object(tempfile, 'tempdir', tmpdir), \
+                    mock.patch.dict(os.environ, TMPDIR_TEST_MARKER=marker):
+                for case in (
+                    SystemcheckHardeningSelfCheck(
+                        'test_confined_seccomp2_reports_ok_no_warning'),
+                    LauncherConfineSkipLogic('test_skip_when_already_hardened'),
+                    LauncherCleanEnvAllowlist('test_interactive_uses_env_i_no_denylist'),
+                    LauncherCleanEnvAllowlist('test_autostart_cleans_in_place'),
+                ):
+                    with self.subTest(case=case.id()):
+                        ## A suite, not case.run(): only a suite calls setUpClass.
+                        result = unittest.TestSuite([case]).run(unittest.TestResult())
+                        self.assertEqual(result.errors + result.failures, [])
+                        self.assertFalse(os.path.exists(marker), 'TMPDIR was executed')
 
 
 class ExecStartNoPrivilegeBypassPrefix(unittest.TestCase):

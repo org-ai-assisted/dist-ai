@@ -175,7 +175,7 @@ class TestCanarySourceable(unittest.TestCase):
         with tempfile.TemporaryDirectory() as outer:
             marker = os.path.join(outer, 'marker')
             link = os.path.join(outer, "it's $(touch ${CANARY_TEST_MARKER})")
-            os.symlink(self.hs_root or '/', link)
+            os.symlink(os.path.abspath(self.hs_root or '/'), link)
             with mock.patch.object(self, 'hs_root', link), \
                     mock.patch.dict(os.environ, CANARY_TEST_MARKER=marker):
                 res = self._source('type -t canary_main')

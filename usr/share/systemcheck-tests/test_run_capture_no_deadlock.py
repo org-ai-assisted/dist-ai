@@ -23,6 +23,7 @@ communicate-based capture.
 """
 
 import os
+import shlex
 import subprocess
 import tempfile
 import time
@@ -74,7 +75,7 @@ class TestRunCaptureNoDeadlock(unittest.TestCase):
         ## the whole session group must be dead -- the old capture leaks it.
         with tempfile.TemporaryDirectory() as tmp:
             pidfile = os.path.join(tmp, 'gc.pid')
-            script = (f'(sleep 300 & echo $! > {pidfile}); '
+            script = (f'(sleep 300 & echo $! > {shlex.quote(pidfile)}); '
                       'echo up; sleep 300')
             with self.assertRaises(subprocess.TimeoutExpired):
                 _run_capture(['bash', '-c', script], timeout=3)
