@@ -103,6 +103,11 @@ for option in -h --help -V --version; do
   check "works while locked" "${work}/runtime" 0 "${want_regex}" "${option}"
   check "works without a runtime directory" "${work}/missing" 0 "${want_regex}" "${option}"
 done
+if [ -z "$(ls --almost-all -- "${work}/home")" ]; then
+  pass "help and version write no files"
+else
+  fail "help and version write files: $(ls --almost-all -- "${work}/home")"
+fi
 check "stays locked out" "${work}/runtime" 75 "${locked}" \
   --dry-run --non-interactive --guest whonix
 check "option value is not a help request" "${work}/runtime" 75 "${locked}" \
