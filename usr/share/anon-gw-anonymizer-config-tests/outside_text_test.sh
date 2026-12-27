@@ -58,7 +58,7 @@ fail_count=0
 check() {
   local output unprintable
   output="$(STUB_EXIT_CODE="$2" PATH="${work_dir}:${PATH}" \
-    timeout --kill-after=5 60 "${usr_dir}/$1" 2>/dev/null)" || true
+    timeout --kill-after=5 60 "${usr_dir}/$1" 2>&1)" || true
   unprintable="${output//[[:print:]$'\n\t']/}"
   if [ -z "${unprintable}" ] && [[ "${output}" = *"$3"* ]]; then
     pass_count=$((pass_count + 1))
