@@ -73,11 +73,11 @@ def tool_env(color):
 TIMEOUT_SECONDS = 30
 
 
-def _invoke(argv, env, data=None):
+def _invoke(argv, env, data=b"", cwd=None):
     try:
         return subprocess.run(
             argv, input=data, capture_output=True, env=env, check=False,
-            timeout=TIMEOUT_SECONDS,
+            timeout=TIMEOUT_SECONDS, cwd=cwd,
         )
     except subprocess.TimeoutExpired as exc:
         return subprocess.CompletedProcess(
@@ -85,8 +85,8 @@ def _invoke(argv, env, data=None):
         )
 
 
-def run_stdin(name, data, color=False, args=None):
-    return _invoke(tool_argv(name) + (args or []), tool_env(color), data)
+def run_stdin(name, data, color=False, args=None, cwd=None):
+    return _invoke(tool_argv(name) + (args or []), tool_env(color), data, cwd)
 
 
 def run_args(name, str_args, color=False):
@@ -255,13 +255,20 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
         ## dropped, a second one is an operand. stecho prints it, like echo.
         semantic("S:stecho-eoo", run_args("stecho", ["--", "a"]), b"-- a\n")
         semantic("S:stprint-eoo", run_args("stprint", ["--", "--", "a"]), b"--a")
-        for tool in STDIN_TOOLS:
-            semantic("S:%s-eoo-stdin" % tool,
-                     run_stdin(tool, b"in\n", args=["--"]), b"in\n")
+        ## A tool that takes '--' for a file name creates that file.
         with tempfile.TemporaryDirectory() as tmp:
+            for tool in STDIN_TOOLS:
+                semantic("S:%s-eoo-stdin" % tool,
+                         run_stdin(tool, b"in\n", args=["--"], cwd=tmp), b"in\n")
+                check("S:%s-eoo-stdin-no-file" % tool, not os.listdir(tmp),
+                      "created: %r" % os.listdir(tmp))
             path = os.path.join(tmp, "file")
             for tool in ("stsponge", "sttee"):
-                run_stdin(tool, (tool + "\n").encode(), args=["--", path])
+                proc = run_stdin(tool, (tool + "\n").encode(),
+                                 args=["--", path], cwd=tmp)
+                check("S:%s-eoo-write" % tool,
+                      proc.returncode == 0 and os.listdir(tmp) == ["file"],
+                      "exit %d, files %r" % (proc.returncode, os.listdir(tmp)))
                 for reader in ("stcat", "stcatn"):
                     semantic("S:%s-%s-eoo-file" % (tool, reader),
                              run_args(reader, ["--", path]),

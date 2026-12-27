@@ -90,11 +90,11 @@ def tool_env(allow_missing_nl=False):
     return env
 
 
-def _invoke(argv, env, data=None):
+def _invoke(argv, env, data=b'', cwd=None):
     try:
         return subprocess.run(
             argv, input=data, capture_output=True, env=env, check=False,
-            timeout=TIMEOUT_SECONDS,
+            timeout=TIMEOUT_SECONDS, cwd=cwd,
         )
     except subprocess.TimeoutExpired as exc:
         return subprocess.CompletedProcess(
@@ -106,8 +106,8 @@ def run_stdin(data, allow_missing_nl=False):
     return _invoke(tool_argv(), tool_env(allow_missing_nl), data)
 
 
-def run_paths(paths, allow_missing_nl=False):
-    return _invoke(tool_argv(paths), tool_env(allow_missing_nl))
+def run_paths(paths, allow_missing_nl=False, cwd=None):
+    return _invoke(tool_argv(paths), tool_env(allow_missing_nl), cwd=cwd)
 
 
 ## ---------------------------------------------------------------------------
@@ -340,7 +340,7 @@ def main():  # pylint: disable=too-many-branches,too-many-statements,too-many-lo
             proc = run_paths(['--', hostile])
             check('P:eoo-file:exit1', proc.returncode == 1,
                   'exit %d stderr=%r' % (proc.returncode, proc.stderr[:120]))
-            proc = run_paths(['--', '--'])
+            proc = run_paths(['--', '--'], cwd=tmp)
             check('P:eoo-second-is-file:exit2', proc.returncode == 2,
                   'exit %d stderr=%r' % (proc.returncode, proc.stderr[:120]))
 
