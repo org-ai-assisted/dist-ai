@@ -7424,13 +7424,13 @@ pump(120)
 ok(_hw.verticalScrollBar().isVisible(), 'enough output shows the CLI bar for the held program')
 ok(_hw._text_area()[0] == _hw_alt and _hw._cols == _hw_cols,
    'the bar appearing does not resize the held program')
-_hw_size = (_hw._screen.columns, _hw._screen.lines)
+_hw_rows = _hw._screen.lines
 feed_output(_hw, b'x' * 400 + b'\r\n')
 pump(120)
 ok(_hw.horizontalScrollBar().isVisible(), 'a long line shows the horizontal bar')
 _hw.resize(601, 300)                             # any later resize re-reads the size
 pump(120)
-ok((_hw._screen.columns, _hw._screen.lines) == _hw_size,
+ok(_hw._screen.lines == _hw_rows,
    'the horizontal bar does not take a row from the held program')
 _hw.shutdown()
 

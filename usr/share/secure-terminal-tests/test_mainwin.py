@@ -144,24 +144,62 @@ for _blabel in ('Audible', 'Visual', 'Tray popup', 'Tab marker'):
     ok(_dlg_field(_bell_dlg, _blabel) is not None,
        'Global settings dialog has the Bell %r channel' % _blabel)
 
-# Every menu path a message names must exist, so no text sends the user to a removed entry.
-# The parsed constants already join adjacent string literals.
+# Every menu path a message or a document names must exist, so no text sends the user to a
+# removed entry. The generated man page is what gets installed, so it is checked as well.
 import ast as _ast                                           # noqa: E402
 import inspect as _inspect                                   # noqa: E402
+import pathlib as _pathlib                                   # noqa: E402
+import re as _re                                             # noqa: E402
 from PyQt6.QtWidgets import QGroupBox as _QGB, QLabel as _QLM  # noqa: E402
 _dlg_names = ([b.title() for b in _bell_dlg.findChildren(_QGB)]
               + [lb.text().split(' <')[0] for lb in _bell_dlg.findChildren(_QLM)])
-_path_targets = {'View > ': [t.replace('&', '') for t in _vt],
-                 'Global Settings > ': [n for n in _dlg_names if n]}
-_paths_seen = 0
-for _node in _ast.walk(_ast.parse(_inspect.getsource(M))):
-    if isinstance(_node, _ast.Constant) and isinstance(_node.value, str):
-        for _prefix, _targets in _path_targets.items():
-            for _rest in _node.value.split(_prefix)[1:]:
-                _paths_seen += 1
-                ok(any(_rest.startswith(t) for t in _targets),
-                   'the menu path in a message exists: %r' % (_prefix + _rest[:40]))
-ok(_paths_seen >= 6, 'the messages that name a menu path were found (%d)' % _paths_seen)
+
+
+def _menu_paths(menu):
+    out = []
+    for _a in menu.actions():
+        _name = _a.text().replace('&', '')
+        if _name:
+            out.append(_name)
+        if _a.menu() is not None:
+            out.extend(_name + ' > ' + _sub for _sub in _menu_paths(_a.menu()))
+    return out
+
+
+def _path_re(names):
+    # A whole entry with no further path below it. Words after an entry pass: they can be the
+    # rest of the sentence.
+    return _re.compile('(?:' + '|'.join(_re.escape(n) for n in names if n) + r')(?! >|\w)')
+
+
+_path_targets = {'View > ': _path_re(_menu_paths(_view_menu)),
+                 'Global Settings > ': _path_re(_dlg_names)}
+for _bad in ('Fonts', 'Bell > Removed'):
+    ok(not _path_targets['Global Settings > '].match(_bad), 'not a settings path: %r' % _bad)
+for _bad in ('Start on login', 'Clipboard sanitizer > Removed'):
+    ok(not _path_targets['View > '].match(_bad), 'not a View menu path: %r' % _bad)
+# The parsed constants already join adjacent string literals.
+_path_texts = [('main.py', n.value) for n in _ast.walk(_ast.parse(_inspect.getsource(M)))
+               if isinstance(n, _ast.Constant) and isinstance(n.value, str)]
+_path_repo = _pathlib.Path(_inspect.getfile(M)).resolve().parents[5]
+for _doc in ('README.md', 'man/secure-terminal.1.ronn',
+             'auto-generated-man-pages/secure-terminal.1',
+             'usr/lib/secure-terminal.d/30_defaults.conf'):
+    # Join wrapped lines; drop the comment marks and the man page escapes.
+    _path_texts.append((_doc, ' '.join((_path_repo / _doc).read_text(encoding='utf-8')
+                                       .replace('\n## ', ' ').replace('\\fR', '')
+                                       .replace('\\', '').split())))
+_paths_seen = dict.fromkeys((_src for _src, _ in _path_texts), 0)
+for _src, _text in _path_texts:
+    for _prefix, _targets in _path_targets.items():
+        for _rest in _re.split(_prefix, _text, flags=_re.IGNORECASE)[1:]:
+            _paths_seen[_src] += 1
+            ok(_targets.match(_rest),
+               'the menu path in %s exists: %r' % (_src, _prefix + _rest[:40]))
+for _src in ('main.py', 'man/secure-terminal.1.ronn',
+             'auto-generated-man-pages/secure-terminal.1',
+             'usr/lib/secure-terminal.d/30_defaults.conf'):
+    ok(_paths_seen[_src] > 0, 'the menu paths in %s were found' % _src)
 
 
 # F2: the dialog Bell channels become the global default + apply to every tab.
@@ -386,6 +424,7 @@ try:
     win.show_global_settings()
     _gs2 = _dialogs[-1]
     from PyQt6.QtWidgets import QScrollArea as _QSA           # noqa: E402
+    from PyQt6.QtCore import Qt as _QtGS                      # noqa: E402
     _sa = _gs2.findChildren(_QSA)
     ok(bool(_sa), 'settings dialog uses a scroll area')
     # the dialog is tall enough that the scroll content is not clipped by default:
@@ -399,12 +438,16 @@ try:
     # (reserving the vertical-scrollbar width) that the content is not clipped.
     _gs2.show()
     pump(60)
-    ok(_sc.horizontalScrollBar().maximum() == 0,
+    ok(_sc.horizontalScrollBar().maximum() == 0 and not _sc.horizontalScrollBar().isVisible(),
        'settings dialog content does not overflow horizontally')
     ok(_sc.viewport().width() >= _sc.widget().sizeHint().width(),
        'settings dialog opens wide enough to fit its content (width reserves the vbar)')
     # On a screen narrower than the content the bar is the only way to the right-hand controls.
-    _gs2.resize(300, _gs2.height())
+    # Off screen: the compositor can undo a resize right after the window is shown.
+    _gs2.hide()
+    _gs2.setAttribute(_QtGS.WidgetAttribute.WA_DontShowOnScreen)
+    _gs2.setFixedWidth(300)
+    _gs2.show()
     ok(wait_for(lambda: _sc.horizontalScrollBar().isVisible()
                 and _sc.horizontalScrollBar().maximum() > 0),
        'a settings dialog narrower than its content scrolls sideways')

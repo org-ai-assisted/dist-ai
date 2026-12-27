@@ -441,11 +441,12 @@ from PyQt6.QtCore import QEvent as _QEv_hw, QPoint as _QP_hw, Qt as _Qt_hw  # no
 win.new_tab()
 _hwterm = win.current()
 _hwterm.apply_mode('reveal')
-_hwterm._append(chr(0x20AC))                          # euro -> a reveal badge (>= 8 cells)
 _hwterm.resize(600, 200)
 _hwterm.show()
-APP.processEvents()
-# Inside the badge, wherever it is: the shell prompt can arrive before it.
+# euro -> a reveal badge (>= 8 cells). On its own line, so the shell prompt cannot overwrite
+# it; as output, so the re-wrap after the resize keeps it.
+feed_output(_hwterm, ('\r\n' + chr(0x20AC) + '\r\n').encode())
+pump(100)
 _hwpos = _hwterm.toPlainText().index('<U+20AC') + 4
 _hwca = _QTC_hw(_hwterm.document()); _hwca.setPosition(_hwpos)
 _hwcb = _QTC_hw(_hwterm.document()); _hwcb.setPosition(_hwpos + 1)
