@@ -682,6 +682,16 @@ class ServiceUnitParseRobustness(unittest.TestCase):
             os.unlink(crafted)
 
 
+def _stub_path_lines(bindir: str) -> str:
+    """Bash lines that put the stubs in bindir first on PATH, or exit.
+
+    A stub that PATH lookup misses would let the launcher start the REAL
+    systemd-run, and with it a full systemcheck run with GUI popups."""
+    quoted = shlex.quote(bindir)
+    return (f'export PATH={quoted}:$PATH\n'
+            f'[ "$(type -P systemd-run)" = {quoted}/systemd-run ] || exit 97\n')
+
+
 class LauncherConfineSkipLogic(unittest.TestCase):
     """The re-exec must be skipped (no exec, function returns) under each guard,
     so an already-confined / opted-out run never loops."""
@@ -705,7 +715,7 @@ class LauncherConfineSkipLogic(unittest.TestCase):
                     fh.write('#!/bin/bash\n' + body)
                 os.chmod(path, 0o700)
             script = (
-                f'export PATH={shlex.quote(bindir)}:$PATH\n'
+                f'{_stub_path_lines(bindir)}'
                 f'export HELPER_SCRIPTS_PATH={shlex.quote(hs)}\n'
                 f'source {shlex.quote(_launcher_path())}\n'
                 f'{env_line}\n'
@@ -730,6 +740,16 @@ class LauncherConfineSkipLogic(unittest.TestCase):
 
     def test_skip_when_opted_out(self) -> None:
         self.assertTrue(self._confine_returns('export SYSTEMCHECK_CONFINE=0'))
+
+
+class StubPathGuard(unittest.TestCase):
+    def test_missed_stub_exits(self) -> None:
+        ## No stub in the directory: PATH lookup would reach the real systemd-run.
+        with tempfile.TemporaryDirectory() as bindir:
+            res = subprocess.run(
+                ['bash', '-c', _stub_path_lines(bindir) + 'printf "REACHED\\n"\n'],
+                capture_output=True, text=True, timeout=30)
+        self.assertEqual((res.returncode, res.stdout), (97, ''), res.stderr)
 
 
 class LauncherFailClosedWhenUnconfinable(unittest.TestCase):
@@ -757,7 +777,7 @@ class LauncherFailClosedWhenUnconfinable(unittest.TestCase):
             allow_line = ('systemcheck_allow_unconfined=1' if allow
                           else 'systemcheck_allow_unconfined=0')
             script = (
-                f'export PATH={shlex.quote(bindir)}:$PATH\n'
+                f'{_stub_path_lines(bindir)}'
                 f'export HELPER_SCRIPTS_PATH={shlex.quote(hs)}\n'
                 f'source {shlex.quote(_launcher_path())}\n'
                 f'{allow_line}\n'
@@ -1011,7 +1031,7 @@ class LauncherCleanEnvAllowlist(unittest.TestCase):
                     fh.write('#!/bin/bash\n' + body)
                 os.chmod(path, 0o700)
             script = (
-                f'export PATH={shlex.quote(bindir)}:$PATH\n'
+                f'{_stub_path_lines(bindir)}'
                 f'export HELPER_SCRIPTS_PATH={shlex.quote(hs)}\n'
                 f'{env_line}\n'
                 f'source {shlex.quote(_launcher_path())}\n'

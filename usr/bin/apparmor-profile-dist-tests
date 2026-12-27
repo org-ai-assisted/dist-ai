@@ -1,0 +1,31 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## Runs the apparmor-profile-dist regression suite: compiles profiles against the
+## shipped abstractions/base.d/kicksecure with the real apparmor_parser. The
+## subject defaults to the installed /etc tree; set APPARMOR_PROFILE_DIST_REPO
+## to an apparmor-profile-dist checkout. Loads nothing. No root, no network.
+
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
+
+if [ -d "${script_dir}/../share/apparmor-profile-dist-tests" ]; then
+  tests_dir="${script_dir}/../share/apparmor-profile-dist-tests"
+else
+  tests_dir='/usr/share/apparmor-profile-dist-tests'
+fi
+
+rc=0
+bash "${tests_dir}/base_abstraction_bash_transition_test.sh" "$@" || rc=$?
+exit "${rc}"

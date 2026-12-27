@@ -200,6 +200,7 @@ core_suites=(
    qubes-whonix-tests
    sanitize-string-tests
    serial-console-enable-tests
+   apparmor-profile-dist-tests
    swap-file-creator-tests
    set-keyboard-layout-tests
    secure-terminal-shots-tests
@@ -868,6 +869,10 @@ wire() {
          ## The suite sources etc/default/grub.d/30_serial_console.cfg from the
          ## component checkout.
          wire_env=( "SERIAL_CONSOLE_ENABLE_REPO=$( pkg_dir serial-console-enable )" )
+         ;;
+      apparmor-profile-dist)
+         ## The suite compiles against the abstraction in the component checkout.
+         wire_env=( "APPARMOR_PROFILE_DIST_REPO=$( pkg_dir apparmor-profile-dist )" )
          ;;
       sdwdate-onion-tester)
          ## The onion-tester CI wrappers are dist-ai's own usr/bin tools, invoked
@@ -1726,6 +1731,9 @@ suite_component() {
          ;;
       serial-console-enable)
          printf '%s' 'serial-console-enable'
+         ;;
+      apparmor-profile-dist)
+         printf '%s' 'apparmor-profile-dist'
          ;;
       sdwdate-gui)
          printf '%s' 'sdwdate-gui'

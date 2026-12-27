@@ -45,6 +45,7 @@ lines). Trust that command, not this table.
 | `open-link-confirmation-tests` | shipping | `usr/share/open-link-confirmation-tests/` |
 | `sanitize-string-tests`  | shipping | `usr/share/sanitize-string-tests/` |
 | `serial-console-enable-tests` | shipping | `usr/share/serial-console-enable-tests/` |
+| `apparmor-profile-dist-tests` | shipping | `usr/share/apparmor-profile-dist-tests/` |
 | `stcat-family-tests`     | shipping | `usr/share/stcat-family-tests/` |
 | `stdisplay-tests`        | shipping | `usr/share/stdisplay-tests/` |
 | `systemcheck-tests`      | shipping | `usr/share/systemcheck-tests/` |
