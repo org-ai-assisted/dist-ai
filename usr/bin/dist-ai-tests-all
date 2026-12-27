@@ -1582,7 +1582,7 @@ wire() {
          fi
          ;;
       mw-static-image-delivery)
-         ## The suite drives mw-static-generator's tools/check-img-compression.py
+         ## The suite drives mw-static-generator's check-img-compression.py
          ## resolved from MW_STATIC_GENERATOR_REPO (the gate IS the subject). pkg_dir
          ## prints nothing in a bare run; the entrypoint then FATALs unless the run
          ## authorized the skip, so leave the var unset rather than clobber an ambient

@@ -6,12 +6,12 @@
 ## AI-Assisted
 
 """Black-box regression for mw-static-generator's image-delivery byte-budget gate
-(tools/check-img-compression.py): the gate that REPRODUCES Google PageSpeed /
+(check-img-compression.py): the gate that REPRODUCES Google PageSpeed /
 Lighthouse's "Improve image delivery" per-image byte saving so an under-compressed
 served raster is caught at the deploy gate, not weeks later on a field PageSpeed run.
 
 WHY a dist-ai suite: the gate + its byte model are SINGLE-SOURCED in the generator
-(like every other tools/check-img-*.py) and run only in the deploy-time lint-gate.sh
+(like every other check-img-*.py) and run only in the deploy-time mw-static-lint-gate
 lane -- the generator has no GitHub CI. This suite adds the missing CI coverage by
 DRIVING the real gate (resolved from MW_STATIC_GENERATOR_REPO) against fixtures this
 suite generates, and asserting its verdict + its reported bytes. It copies NO
@@ -85,7 +85,7 @@ class Harness:
 
     def run_gate(self, *targets: str) -> subprocess.CompletedProcess:
         # Invoke by the gate's REAL path so its __file__-anchored registry
-        # resolution (<repo>/tools -> <repo>/usr/share/mw-static-generator) works
+        # resolution (libexec/ -> share/mw-static-generator) works
         # exactly as in the deploy lane; a target's parent dir is also trusted,
         # which the exempt-case sidecar below relies on.
         return subprocess.run(
@@ -150,7 +150,7 @@ def main() -> int:
     # The entrypoint resolves the subject and exports MW_STATIC_GENERATOR_REPO
     # only when the gate exists, so these are defensive FATALs, never a skip.
     repo = os.environ.get("MW_STATIC_GENERATOR_REPO", "").strip()
-    gate = Path(repo) / "tools" / "check-img-compression.py" if repo else Path()
+    gate = Path(repo) / "usr/libexec/mw-static-generator/check-img-compression.py" if repo else Path()
     if not repo or not gate.is_file():
         print("mw-static-image-delivery-tests: FATAL "
               f"(gate not resolvable: MW_STATIC_GENERATOR_REPO={repo!r})",

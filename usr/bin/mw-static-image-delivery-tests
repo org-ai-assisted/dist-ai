@@ -6,9 +6,9 @@
 ## AI-Assisted
 
 ## Black-box regression for mw-static-generator's image-delivery byte-budget gate
-## (tools/check-img-compression.py), which reproduces Google PageSpeed / Lighthouse's
+## (check-img-compression.py), which reproduces Google PageSpeed / Lighthouse's
 ## "Improve image delivery" per-image byte saving. The generator has no GitHub CI and
-## the gate runs only in its deploy-time lint-gate.sh lane; this suite adds the missing
+## the gate runs only in its deploy-time mw-static-lint-gate lane; this suite adds the missing
 ## CI coverage by DRIVING the real gate (resolved from MW_STATIC_GENERATOR_REPO) against
 ## fixtures it generates, copying no production constant. No root, no network.
 ##
@@ -45,13 +45,13 @@ repo=''
 [ -v MW_STATIC_GENERATOR_REPO ] || MW_STATIC_GENERATOR_REPO=''
 if [ -n "${MW_STATIC_GENERATOR_REPO}" ]; then
    repo="${MW_STATIC_GENERATOR_REPO}"
-elif [ -f "${HOME}/private-sources/mw-static-generator/tools/check-img-compression.py" ]; then
+elif [ -f "${HOME}/private-sources/mw-static-generator/usr/libexec/mw-static-generator/check-img-compression.py" ]; then
    repo="${HOME}/private-sources/mw-static-generator"
-elif [ -f "${script_dir}/../../../../mw-static-generator/tools/check-img-compression.py" ]; then
+elif [ -f "${script_dir}/../../../../mw-static-generator/usr/libexec/mw-static-generator/check-img-compression.py" ]; then
    repo="${script_dir}/../../../../mw-static-generator"
 fi
 
-if [ -z "${repo}" ] || [ ! -f "${repo}/tools/check-img-compression.py" ]; then
+if [ -z "${repo}" ] || [ ! -f "${repo}/usr/libexec/mw-static-generator/check-img-compression.py" ]; then
    if [ "${DIST_AI_SKIP_AUTHORIZED:-}" = '1' ]; then
       printf '%s\n' 'mw-static-image-delivery-tests: SKIP (mw-static-generator not found; set MW_STATIC_GENERATOR_REPO) [authorized]' >&2
       ## style-ok: allow-skip: subject checkout absent AND the skip was authorized by the orchestrator (a bare SKIP would read green otherwise)

@@ -320,7 +320,7 @@ _CANVAS_DARK = {'r': 18, 'g': 18, 'b': 18}
 # Per-ELEMENT content overflow: a content box laid out wider than its padding
 # box (scrollWidth > clientWidth) -- text spilling past the box's right edge even
 # when the PAGE itself does not scroll (the body-overflow check cannot see this).
-# Ported from mw-static-generator/tools/check-mobile-overflow.py's _ELEMENT_OVERFLOW_JS
+# Ported from mw-static-generator's check-mobile-overflow.py's _ELEMENT_OVERFLOW_JS
 # (validated 0 false-positives on a live sweep); this module is the CANONICAL home
 # so the two consumers cannot drift -- the wiki tool should import it from here.
 # SCOPE is the family-site content boxes (the wiki tool passes its own classes);
