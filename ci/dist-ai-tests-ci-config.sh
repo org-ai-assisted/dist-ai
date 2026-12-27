@@ -285,7 +285,8 @@ if [ "${security_misc}" = 'true' ] \
    ## runs this test (threat-model Layer 3: same account, full rights -> out of scope); it is not an
    ## LPE/confinement crossing. Do NOT "fix" by dropping the reuse or probing the file's provenance.
    if ! compgen -G "${sm_conf_glob}" > /dev/null; then
-      if git clone --depth 1 --branch master --quiet \
+      ## 'ai' is the integration line, as in resolve-companion-ref.sh.
+      if git clone --depth 1 --branch ai --quiet \
          https://github.com/org-ai-assisted/security-misc.git "${sm_dir}"; then
          printf '%s\n' "dist-ai-tests-ci-config: cloned security-misc -> ${sm_dir}" >&2
       else
