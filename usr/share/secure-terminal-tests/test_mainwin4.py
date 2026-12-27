@@ -445,8 +445,10 @@ _hwterm._append(chr(0x20AC))                          # euro -> a reveal badge (
 _hwterm.resize(600, 200)
 _hwterm.show()
 APP.processEvents()
-_hwca = _QTC_hw(_hwterm.document()); _hwca.setPosition(4)
-_hwcb = _QTC_hw(_hwterm.document()); _hwcb.setPosition(5)
+# Inside the badge, wherever it is: the shell prompt can arrive before it.
+_hwpos = _hwterm.toPlainText().index('<U+20AC') + 4
+_hwca = _QTC_hw(_hwterm.document()); _hwca.setPosition(_hwpos)
+_hwcb = _QTC_hw(_hwterm.document()); _hwcb.setPosition(_hwpos + 1)
 _hwra = _hwterm.cursorRect(_hwca); _hwrb = _hwterm.cursorRect(_hwcb)
 _hwx = (_hwra.x() + _hwrb.x()) // 2 if _hwrb.x() > _hwra.x() else _hwra.x() + 3
 _hwpt = _QP_hw(_hwx, _hwra.center().y())

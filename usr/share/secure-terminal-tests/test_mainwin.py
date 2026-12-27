@@ -144,6 +144,25 @@ for _blabel in ('Audible', 'Visual', 'Tray popup', 'Tab marker'):
     ok(_dlg_field(_bell_dlg, _blabel) is not None,
        'Global settings dialog has the Bell %r channel' % _blabel)
 
+# Every menu path a message names must exist, so no text sends the user to a removed entry.
+# The parsed constants already join adjacent string literals.
+import ast as _ast                                           # noqa: E402
+import inspect as _inspect                                   # noqa: E402
+from PyQt6.QtWidgets import QGroupBox as _QGB, QLabel as _QLM  # noqa: E402
+_dlg_names = ([b.title() for b in _bell_dlg.findChildren(_QGB)]
+              + [lb.text().split(' <')[0] for lb in _bell_dlg.findChildren(_QLM)])
+_path_targets = {'View > ': [t.replace('&', '') for t in _vt],
+                 'Global Settings > ': [n for n in _dlg_names if n]}
+_paths_seen = 0
+for _node in _ast.walk(_ast.parse(_inspect.getsource(M))):
+    if isinstance(_node, _ast.Constant) and isinstance(_node.value, str):
+        for _prefix, _targets in _path_targets.items():
+            for _rest in _node.value.split(_prefix)[1:]:
+                _paths_seen += 1
+                ok(any(_rest.startswith(t) for t in _targets),
+                   'the menu path in a message exists: %r' % (_prefix + _rest[:40]))
+ok(_paths_seen >= 6, 'the messages that name a menu path were found (%d)' % _paths_seen)
+
 
 # F2: the dialog Bell channels become the global default + apply to every tab.
 # _full_opts (test_mainwin_common) builds the strict dict _apply_global reads.
@@ -376,19 +395,19 @@ try:
                                  int(APP.primaryScreen().availableGeometry().height()
                                      * 0.9))
     ok(_fits, 'settings dialog opens tall enough to show content (no default scroll)')
-    # ...and it never scrolls SIDEWAYS: the horizontal bar is forced off, and the
-    # width math opens the dialog wide enough (reserving the vertical-scrollbar width)
-    # that the content is not clipped. Pre-fix the scroll area defaulted to AsNeeded
-    # and the undersized allowance let a shown vbar push a horizontal bar in.
-    from PyQt6.QtCore import Qt as _QtHB                     # noqa: E402
-    ok(_sc.horizontalScrollBarPolicy() == _QtHB.ScrollBarPolicy.ScrollBarAlwaysOff,
-       'settings dialog never shows a horizontal scrollbar (no scroll-right)')
+    # ...and it does not scroll SIDEWAYS: the width math opens the dialog wide enough
+    # (reserving the vertical-scrollbar width) that the content is not clipped.
     _gs2.show()
     pump(60)
     ok(_sc.horizontalScrollBar().maximum() == 0,
        'settings dialog content does not overflow horizontally')
     ok(_sc.viewport().width() >= _sc.widget().sizeHint().width(),
        'settings dialog opens wide enough to fit its content (width reserves the vbar)')
+    # On a screen narrower than the content the bar is the only way to the right-hand controls.
+    _gs2.resize(300, _gs2.height())
+    ok(wait_for(lambda: _sc.horizontalScrollBar().isVisible()
+                and _sc.horizontalScrollBar().maximum() > 0),
+       'a settings dialog narrower than its content scrolls sideways')
     _gs2.hide()
 
     win._paste_delay = 3
