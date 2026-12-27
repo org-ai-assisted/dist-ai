@@ -128,10 +128,11 @@ second_tag="$(git -C "${repo}" rev-parse refs/tags/v1)"
 git -C "${repo}/one.git" update-ref -d refs/tags/v1
 git -C "${repo}/two.git" update-ref -d refs/tags/v1
 push_refspecs "${second_tag}:refs/tags/v1"
-if [ "${rc}" -eq 0 ] && [ "$(remote_refs one.git)" = "${second_tag} refs/tags/v1" ]; then
+if [ "${rc}" -eq 0 ] && [ "$(remote_refs one.git)" = "${second_tag} refs/tags/v1" ] \
+  && [ "$(remote_refs two.git)" = "${second_tag} refs/tags/v1" ]; then
   pass "the cache tells two tag objects at the same commit apart"
 else
-  fail "cache: rc ${rc}, remote: '$(remote_refs one.git)', output: $(cat -- "${workdir}/out")"
+  fail "cache: rc ${rc}, one: '$(remote_refs one.git)', two: '$(remote_refs two.git)', output: $(cat -- "${workdir}/out")"
 fi
 unset make_git_tag_push_cache_dir
 

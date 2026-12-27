@@ -86,7 +86,9 @@ if [ "${rc}" -ne 0 ] || [ "${merged_commit}" != "${signed_commit}" ]; then
 fi
 printf '%s\n' "PASS: the verified commit is merged although origin/master moved"
 
-## 'git replace' presents a signed commit in place of the unsigned one.
+## 'git replace' presents a signed commit in place of the unsigned one. An inherited variable must not
+## switch replacements off, or there is nothing to refuse.
+unset GIT_NO_REPLACE_OBJECTS
 git -C "${origin}" commit --quiet --allow-empty --message unsigned
 unsigned_commit="$(git -C "${origin}" rev-parse HEAD)"
 git -C "${repo}" fetch --quiet -- origin
