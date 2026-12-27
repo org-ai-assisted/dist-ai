@@ -11,7 +11,7 @@
 ## publishes, and the image URL is derived from the naming convention.
 ##
 ## Version discovery (override with --version):
-##   --channel stable      -> the wiki Template:VersionNew pin.
+##   --channel stable      -> the website /wiki/api/version-stable pin.
 ##   --channel developers  -> the highest version directory published under
 ##                            <download-base>/iso/ (== stable when no newer
 ##                            build is published yet).
@@ -32,7 +32,7 @@
 ##
 ## Trust boundary: the VERSION source is unsigned by design here (the signed
 ## release manifest was cancelled) -- the wiki pin and directory index are
-## trusted over TLS/onion, as dist-installer-cli trusts the wiki VersionNew
+## trusted over TLS/onion, as dist-installer-cli trusts the same
 ## pin. The tool guarantees a genuine key-signed release OF THE RESOLVED
 ## VERSION; it cannot alone stop a controlled version source selecting an
 ## older genuine release.
@@ -93,8 +93,8 @@ and continues an interrupted download (curl --continue-at); the OpenPGP + sha512
 verification still gates before the atomic rename, and a resumed image whose
 sha512 does not match is dropped so a re-run restarts clean.
 
-Discovers the version (stable = wiki Template:VersionNew; developers = highest
-published under <download-base>/iso/), derives the ISO URL from the naming
+Discovers the version (stable = website /wiki/api/version-stable; developers =
+highest published under <download-base>/iso/), derives the ISO URL from the naming
 convention, downloads the image plus its .asc and .sha512sums, and verifies
 BOTH the OpenPGP signature (against --cert) and the sha512 before keeping it.
 --socks-proxy routes downloads over SOCKS5 (Tor); --onion permits plaintext
@@ -220,10 +220,8 @@ validate_version() {
    fi
 }
 
-## Extract the pinned version from a wiki Template:VersionNew raw body:
-## first line, cut at the first '<' (drops the <noinclude> tail). Strip ONLY a
-## trailing CR (the CRLF line terminator) so a CRLF body does not leave '\r' on a
-## version-only first line (it survives the '<'-cut otherwise). An EMBEDDED CR is
+## Extract the pinned version from a /wiki/api/version-stable body: the first
+## line. Strip ONLY a trailing CR (the CRLF line terminator). An EMBEDDED CR is
 ## left in place so a malformed pin is rejected by validate_version rather than
 ## silently normalized into a different valid version.
 sanitize_wiki_version() {
@@ -232,12 +230,11 @@ sanitize_wiki_version() {
    cr="$(printf '%s' $'\r')"
    first="$(printf '%s\n' "${raw}" | head -n 1)"
    first="${first%"${cr}"}"
-   first="$(printf '%s' "${first}" | sed 's/<.*//')"
    printf '%s' "${first}"
 }
 
 wiki_version_url() {
-   printf '%s' "${wiki_base}/w/index.php?title=Template:VersionNew&stable=0&action=raw"
+   printf '%s' "${wiki_base}/wiki/api/version-stable"
 }
 
 fetch_stable_version() {
@@ -533,10 +530,9 @@ main() {
          die 2 "refusing resume dir not owned by us: '${work_dir}'"
       fi
       guard_not_symlink "${work_dir}"
-      ## output_dir pre-exists, so this creates only the leaf; chmod sets its mode
-      ## (we own it, default umask keeps others out until the chmod narrows to 0700).
-      mkdir --parents -- "${work_dir}"
-      chmod 0700 -- "${work_dir}"
+      ## output_dir pre-exists, so this creates only the leaf; an existing dir
+      ## (ours) is re-narrowed to 0700.
+      install --directory --mode=0700 -- "${work_dir}"
       if [ ! -O "${work_dir}" ] || [ ! -d "${work_dir}" ] || [ -L "${work_dir}" ]; then
          die 2 "resume dir is not an exclusively-owned directory: '${work_dir}'"
       fi
