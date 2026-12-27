@@ -59,6 +59,7 @@ cleanup() { safe-rm --recursive --force -- "${work_dir}"; }
 trap cleanup EXIT
 
 ## Runs $1/usr/libexec/helper-scripts/use_leaprun.sh against the real privleapd.
+## $1 is a path inside the namespace.
 ## Sets bwrap_rc, output (what the namespace printed) and probe_log (what
 ## privleapd logged for the probe).
 run_probe() {
@@ -67,16 +68,16 @@ run_probe() {
   printf '%s' '' > "${probe_log_file}"
   bwrap_rc=0
   ## Staged at /mnt: the tmpfs mounts below hide the installed copy of the config.
-  ## work_dir is bound last: with TMPDIR in /run or /dev/shm they would hide it too.
+  ## So is work_dir, which they would hide too with TMPDIR in /run or /dev/shm.
   output="$(bwrap --unshare-user --uid 0 --gid 0 --bind / / --dev /dev --proc /proc \
     --tmpfs /mnt \
     --ro-bind "${HELPER_SCRIPTS_REPO}/usr/lib/privleap/conf.d/helper-scripts.conf" /mnt/helper-scripts.conf \
     --perms 0755 --tmpfs /run --perms 0755 --tmpfs /etc/privleap \
     --perms 0755 --tmpfs /usr/lib/privleap/conf.d \
     "${local_conf_args[@]}" \
-    --bind "${work_dir}" "${work_dir}" \
+    --dir /mnt/work --bind "${work_dir}" /mnt/work \
     env HELPER_SCRIPTS_REPO="${subject_repo}" PRIVLEAP_REPO="${PRIVLEAP_REPO}" \
-    /usr/bin/bash "${inner}" "${probe_log_file}" 2>&1)" || bwrap_rc="$?"
+    /usr/bin/bash "${inner}" /mnt/work/probe.log 2>&1)" || bwrap_rc="$?"
   probe_log="$(cat -- "${probe_log_file}")"
 }
 
@@ -121,7 +122,7 @@ fi
 forged_dir="${work_dir}/forged/usr/libexec/helper-scripts"
 mkdir --parents -- "${forged_dir}"
 printf '%s\n' 'use_leaprun=yes' "printf '%s\n' \"${access_check}\"" > "${forged_dir}/use_leaprun.sh"
-run_probe "${work_dir}/forged"
+run_probe /mnt/work/forged
 if [ "${bwrap_rc}" -ne 0 ] || ! grep --quiet --fixed-strings -- "${access_check}" <<< "${output}"; then
   notok "the forged use_leaprun.sh did not run (exit code ${bwrap_rc}): ${output}"
 elif probe_reached_privleapd; then
