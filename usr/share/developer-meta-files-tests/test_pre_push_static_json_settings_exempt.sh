@@ -143,6 +143,15 @@ else
    note_fail "exemption leaked to a non-settings JSON (rc=${rc}); out: ${out}"
 fi
 
+## --- 2b: naming the same file directly does not run the formatter, and says so -------------
+rc=0
+out="$( cd -- "${repo}" && "${GATE}" --check data/other.json 2>&1 )" || rc=$?
+if [ "${rc}" -eq 0 ] && grep --quiet --fixed-strings 'per-file rules only' <<< "${out}" ; then
+   note_pass "a direct-file pass states that the repo-level checks did not run"
+else
+   note_fail "a direct-file pass reads as the full gate (rc=${rc}); out: ${out}"
+fi
+
 ## --- 2b: 'myclaude/' is NOT a 'claude' path component -- still formatted (anchor proof) ----
 ## A fresh repo so the still-broken data/other.json above does not confound the result.
 repo3="${test_dir}/repo3"

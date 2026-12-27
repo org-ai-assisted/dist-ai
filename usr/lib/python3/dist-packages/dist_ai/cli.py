@@ -468,7 +468,12 @@ def style_main(argv, prog="dist-ai-style"):
     if fail_count:
         print("%s: %d check(s) failed" % (prog, fail_count), file=sys.stderr)
     else:
-        print("%s: all static checks passed" % prog, file=sys.stderr)
+        ## Direct file mode skips the repo-level batch, so its pass must not read
+        ## as the commit gate's.
+        scope = "" if git_mode else (
+            " (per-file rules only; --staged adds the commit gate's JSON, "
+            "whitespace and secret checks)")
+        print("%s: all static checks passed%s" % (prog, scope), file=sys.stderr)
     return 1 if fail_count else 0
 
 
