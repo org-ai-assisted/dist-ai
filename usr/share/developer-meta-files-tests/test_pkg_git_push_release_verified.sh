@@ -183,8 +183,10 @@ else
 fi
 
 ## 5. 'genmkfile git-verify' checks HEAD against the policy. A commit that lands
-##    after that is signed and tagged here, but was not checked.
+##    after that is signed and tagged here, but was not checked. The tag named
+##    like the branch must not confuse the check.
 make_repo
+git tag --sign --message=. master
 # shellcheck disable=SC2317  # called through run
 push_while_head_moves() {
   genmkfile() {
@@ -199,6 +201,45 @@ push_while_head_moves() {
 }
 run push_while_head_moves
 assert_refused "a commit that lands during 'genmkfile git-verify' is refused"
+if grep --quiet --fixed-strings -- 'moved' "${workdir}/out"; then
+  pass "the refusal names the moved branch"
+else
+  fail "refused for another reason: $(cat -- "${workdir}/out")"
+fi
+
+## 6. 'genmkfile git-verify' sees another branch than the one that is pushed.
+make_repo
+git branch other
+# shellcheck disable=SC2317  # called through run
+push_while_head_switches() {
+  genmkfile() {
+    if [ "$1" = 'git-verify' ]; then
+      git symbolic-ref HEAD refs/heads/other
+      return 0
+    fi
+    GENMKFILE_PATH="${genmkfile_share}" "${genmkfile_bin}" "$@"
+  }
+  pkg_git_push_atomic
+}
+run push_while_head_switches
+assert_refused "a branch switch during 'genmkfile git-verify' is refused"
+
+## 7. The full release push works.
+make_repo
+# shellcheck disable=SC2317  # called through run
+push_undisturbed() {
+  genmkfile() {
+    [ "$1" != 'git-verify' ] || return 0
+    GENMKFILE_PATH="${genmkfile_share}" "${genmkfile_bin}" "$@"
+  }
+  pkg_git_push_atomic
+}
+run push_undisturbed
+if [ "${rc}" -eq 0 ] && [ "$(remote_refs)" = "$(expected_refs)" ]; then
+  pass "pkg_git_push_atomic pushes the verified commit and tag"
+else
+  fail "pkg_git_push_atomic: rc ${rc}, remote: '$(remote_refs)', output: $(cat -- "${workdir}/out")"
+fi
 
 if [ "${test_failures}" -ne 0 ]; then
   printf '%s\n' "FAILED: ${test_failures} assertion(s)." >&2

@@ -43,6 +43,9 @@ cleanup() {
 }
 trap cleanup EXIT
 
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
+  GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_NAMESPACE \
+  GIT_CONFIG GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GENMKFILE_PATH
 export GIT_CONFIG_GLOBAL="${workdir}/gitconfig" GIT_CONFIG_SYSTEM=/dev/null
 export GIT_AUTHOR_NAME='Test' GIT_AUTHOR_EMAIL='test@example.com'
 export GIT_COMMITTER_NAME='Test' GIT_COMMITTER_EMAIL='test@example.com'
@@ -111,8 +114,26 @@ else
   fail "git-push: rc ${rc}, remote: '$(remote_refs one.git)', output: $(cat -- "${workdir}/out")"
 fi
 
-## 3. Everything else is an error, and nothing is pushed.
+## 3. A new tag object for the same commit is not mistaken for the pushed one.
 make_repo
+export make_git_tag_push_cache_dir="${workdir}/cache"
+push_refspecs "${first_tag}:refs/tags/v1"
+git -C "${repo}" tag --annotate --force --message=again v1 "${first}" >/dev/null
+second_tag="$(git -C "${repo}" rev-parse refs/tags/v1)"
+git -C "${repo}/one.git" update-ref -d refs/tags/v1
+git -C "${repo}/two.git" update-ref -d refs/tags/v1
+push_refspecs "${second_tag}:refs/tags/v1"
+if [ "${rc}" -eq 0 ] && [ "$(remote_refs one.git)" = "${second_tag} refs/tags/v1" ]; then
+  pass "the cache tells two tag objects at the same commit apart"
+else
+  fail "cache: rc ${rc}, remote: '$(remote_refs one.git)', output: $(cat -- "${workdir}/out")"
+fi
+unset make_git_tag_push_cache_dir
+
+## 4. Everything else is an error, and nothing is pushed.
+make_repo
+hex_name='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+git -C "${repo}" update-ref "refs/heads/${hex_name}" "${second}"
 for bad_refspec in \
   '' \
   "${first}" \
@@ -120,6 +141,8 @@ for bad_refspec in \
   "${first:0:12}:refs/heads/master" \
   "refs/heads/master:refs/heads/master" \
   "+${first}:refs/heads/master" \
+  "${hex_name}:refs/heads/master" \
+  "${first_tag}:refs/heads/master" \
   "${first}:master" \
   "${first}:refs/remotes/one/master" \
   "${first}:refs/heads/a..b" \

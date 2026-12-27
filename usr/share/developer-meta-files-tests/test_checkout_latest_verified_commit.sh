@@ -62,8 +62,9 @@ real_git="$(type -P git)"
 mkdir -- "${workdir}/bin"
 cat > "${workdir}/bin/git" <<WRAPPER
 #!/bin/bash
-"${real_git}" "\$@" || exit "\$?"
-if [ "\$1" = 'verify-commit' ]; then
+set -o errexit
+"${real_git}" "\$@"
+if [[ " \$* " == *' verify-commit '* ]]; then
   moved="\$("${real_git}" commit-tree -m unsigned -p "${signed_commit}" 'HEAD^{tree}')"
   "${real_git}" update-ref refs/remotes/origin/master "\${moved}"
   printf '%s\n' "\${moved}" > "${workdir}/moved"

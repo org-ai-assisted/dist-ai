@@ -19,6 +19,7 @@ git_ssh_signing_setup() {
   ssh-keygen -q -t ed25519 -N '' -C 'test@example.com' -f "${dir}/signing_key"
   printf '%s\n' "test@example.com $(cat -- "${dir}/signing_key.pub")" > "${dir}/allowed_signers"
 
+  unset GIT_CONFIG GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT
   export GIT_CONFIG_GLOBAL="${dir}/gitconfig" GIT_CONFIG_SYSTEM=/dev/null
   export GIT_AUTHOR_NAME='Test' GIT_AUTHOR_EMAIL='test@example.com'
   export GIT_COMMITTER_NAME='Test' GIT_COMMITTER_EMAIL='test@example.com'
