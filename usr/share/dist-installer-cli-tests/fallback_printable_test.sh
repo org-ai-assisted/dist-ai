@@ -82,8 +82,11 @@ check 'stcat: stdin' "$(printf '%s\n' "${hostile}" | stcat)" "${clean}"
 check 'sanitize-string: stdin' "$(printf '%s' "${hostile}" | sanitize-string -- nolimit)" "${clean}"
 check 'sanitize-echo: message only' "$(sanitize-echo --max-length 100 -- "${hostile}")" "${clean}"
 
+## A script that sources the installer may not use pipefail.
+set +o pipefail
 rc=0
 stcat -- "${work}/missing" >/dev/null 2>&1 || rc="$?"
+set -o pipefail
 check 'stcat: missing file fails' "$(( rc != 0 ))" '1'
 
 ## log() adds its colors after sanitizing the text.
