@@ -140,6 +140,7 @@ for failing in sbom_stub_rc archive_stub_rc; do
   run_build
   unset "${failing}"
   if [ "${build_rc}" -ne 0 ] \
+    && grep --quiet '^genmkfile sbom ' "${calls}" \
     && grep --quiet '^dm-sbom-archive ' "${calls}" \
     && grep --quiet '^die 1 .*--repo demo pkg_sbom_archive' "${calls}" \
     && ! grep --quiet '^genmkfile deb-cleanup' "${calls}"; then

@@ -33,6 +33,9 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
+## Read by show_files.
+unset dist_build_type_long vm_multiple
+
 ## Resolve the developer-meta-files checkout. Prefer the explicit overrides;
 ## reference ${HOME} ONLY when neither is set (expanding it unconditionally
 ## aborts under 'nounset' in a HOME-less environment, even when an override
@@ -215,7 +218,8 @@ else
 fi
 touch -- "${repro}.gateway.cdx.json" "${repro}.gateway.cdx.json.asc" "${repro}.gateway.cdx.json.sig"
 vm_multiple=true show_files "${repro}" >/dev/null 2>&1
-if list_has "${repro}.cdx.json" && list_has "${repro}.gateway.cdx.json" \
+if list_has "${repro}.cdx.json" && list_has "${repro}.cdx.json.asc" \
+  && list_has "${repro}.cdx.json.sig" && list_has "${repro}.gateway.cdx.json" \
   && list_has "${repro}.gateway.cdx.json.asc" && list_has "${repro}.gateway.cdx.json.sig"; then
   pass "a unified image uploads both SBOMs"
 else

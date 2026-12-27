@@ -137,6 +137,7 @@ check "no-embedded: stale copy removed, none written" "$(exists "${raw_c}.cdx.js
 
 ## ---- main drops a stale SBOM on the paths that generate none ----
 export bold="" cyan="" reset=""
+unset build_dry_run dist_build_fast2 dist_build_type_long
 run_main() {
    printf '%s\n' 'STALE-SBOM-OF-EARLIER-BUILD' > "${raw_c}.cdx.json"
    ( binary_image_raw_file="${raw_c}" VMNAME="test" main ) >/dev/null 2>&1

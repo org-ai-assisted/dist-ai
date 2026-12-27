@@ -548,6 +548,7 @@ DEBFULLNAME='Test' DEBEMAIL='test@example.com' "${subject}" images "${images_dir
 images_head="$(git -C "${images_dir}" ls-tree -r --name-only HEAD)"
 if [ "${images_head}" = "$(printf '%s\n' .gitignore demo.ova.cdx.json demo.ova.gateway.cdx.json)" ] \
       && [ "$(git -C "${images_dir}" log --format=%s)" = 'sbom: demo 1.0' ] \
+      && [ "$(git -C "${images_dir}" show HEAD:demo.ova.cdx.json)" = '{"vm":"workstation"}' ] \
       && [ "$(git -C "${images_dir}" show HEAD:demo.ova.gateway.cdx.json)" = '{"vm":"gateway"}' ]; then
    pass "images mode commits every given SBOM in one commit"
 else
