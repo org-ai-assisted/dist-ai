@@ -11,7 +11,7 @@
 ## publishes, and the image URL is derived from the naming convention.
 ##
 ## Version discovery (override with --version):
-##   --channel stable      -> the website /wiki/api/version-stable.txt pin.
+##   --channel stable      -> the website /wiki/api/version-stable pin.
 ##   --channel developers  -> the highest version directory published under
 ##                            <download-base>/iso/ (== stable when no newer
 ##                            build is published yet).
@@ -93,7 +93,7 @@ and continues an interrupted download (curl --continue-at); the OpenPGP + sha512
 verification still gates before the atomic rename, and a resumed image whose
 sha512 does not match is dropped so a re-run restarts clean.
 
-Discovers the version (stable = website /wiki/api/version-stable.txt; developers =
+Discovers the version (stable = website /wiki/api/version-stable; developers =
 highest published under <download-base>/iso/), derives the ISO URL from the naming
 convention, downloads the image plus its .asc and .sha512sums, and verifies
 BOTH the OpenPGP signature (against --cert) and the sha512 before keeping it.
@@ -223,7 +223,7 @@ validate_version() {
    fi
 }
 
-## Extract the pinned version from a /wiki/api/version-stable.txt body: the first
+## Extract the pinned version from a /wiki/api/version-stable body: the first
 ## line. Strip ONLY a trailing CR (the CRLF line terminator). An EMBEDDED CR is
 ## left in place so a malformed pin is rejected by validate_version rather than
 ## silently normalized into a different valid version.
@@ -237,7 +237,7 @@ sanitize_wiki_version() {
 }
 
 wiki_version_url() {
-   printf '%s' "${wiki_base}/wiki/api/version-stable.txt"
+   printf '%s' "${wiki_base}/wiki/api/version-stable"
 }
 
 fetch_stable_version() {

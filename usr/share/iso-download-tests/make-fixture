@@ -8,7 +8,7 @@
 ## Generates a self-test fixture for iso-download: a signing keypair, a fake
 ## ISO published under iso/<version>/ with its OpenPGP .asc and .sha512sums, a
 ## directory-index page (to exercise highest-version discovery), a
-## /wiki/api/version-stable.txt body (the stable pin), and a urlmap that maps the
+## /wiki/api/version-stable body (the stable pin), and a urlmap that maps the
 ## exact URLs iso-download will request to those local files -- so the curl-stub
 ## can serve the whole flow with no network. Fault flags produce the negatives.
 ##
@@ -166,7 +166,7 @@ image_path="${version_dir}/${image}"
 sums_path="${image_path}.sha512sums"
 sig_path="${sums_path}.asc"
 index_path="${out_dir}/iso-index.html"
-wiki_path="${out_dir}/version-stable.txt"
+wiki_path="${out_dir}/version-stable"
 urlmap="${out_dir}/urlmap"
 
 sqop generate-key '<iso-download-self-test-primary@example.com>' > "${secret_key}"
@@ -240,7 +240,7 @@ fi
 
 {
    if [ "${omit_wiki}" != 'true' ]; then
-      printf '%s\n' "${wiki_base}/wiki/api/version-stable.txt"$'\t'"${wiki_path}"
+      printf '%s\n' "${wiki_base}/wiki/api/version-stable"$'\t'"${wiki_path}"
    fi
    printf '%s\n' "${download_base}/iso/"$'\t'"${index_path}"
    printf '%s\n' "${download_base}/iso/${version}/${image}"$'\t'"${image_path}"
