@@ -204,7 +204,7 @@ else
    fail "plaintext: unexpected rd.luks.uuid (or no cfg)"
 fi
 
-if grep --quiet --word-regexp -e '--types ext4 --options nodev,nosuid,noexec,nosymfollow' "${work}/mountargs"; then
+if grep --quiet --regexp='^--types ext4 --options nodev,nosuid,noexec,nosymfollow -- ' "${work}/mountargs"; then
    pass "plaintext: boot partition mounted with restrictive options"
 else
    fail "plaintext: boot partition mounted without restrictive options"

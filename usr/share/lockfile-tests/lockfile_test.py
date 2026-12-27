@@ -50,6 +50,7 @@ import os
 import pwd
 import random
 import select
+import shlex
 import stat
 import subprocess
 import sys
@@ -125,7 +126,7 @@ def make_source_script(tmp, lockfile_sh):
                "if [ -n \"${1:-}\" ]; then LOCK_NAME=\"$1\"; fi\n"
                'source %s\n'
                'echo LOCKED\n'
-               "sleep \"${2:-0}\"\n" % lockfile_sh)
+               "sleep \"${2:-0}\"\n" % shlex.quote(lockfile_sh))
     return path
 
 
@@ -222,7 +223,7 @@ def wrap_mode_tests(lockfile_sh, check):
                '#!/bin/bash\n'
                'set -o errexit\n'
                'source %s\n'
-               'echo CHILD_OK\n' % lockfile_sh)
+               'echo CHILD_OK\n' % shlex.quote(lockfile_sh))
     nested = run([lockfile_sh, 'wE', '--', child])
     check('wrap: no self-deadlock when command sources lockfile',
           'CHILD_OK' in nested.stdout, nested.stdout.strip())
@@ -350,7 +351,7 @@ def xtrace_tests(lockfile_sh, check):
                'set -o nounset\n'
                'source %s\n'
                'case $- in *x*) echo XTRACE_ON;; *) echo XTRACE_OFF;; esac\n'
-               % lockfile_sh)
+               % shlex.quote(lockfile_sh))
     ## 'bash -x' trace lines go to stderr; the XTRACE_ token goes to stdout.
     res = run(['bash', '-x', caller])
     check('xtrace: self-lock re-exec preserves xtrace in the child',
@@ -371,7 +372,7 @@ def xtrace_tests(lockfile_sh, check):
                'source %s\n'
                'case $- in *x*) echo XTRACE_ON;; *) echo XTRACE_OFF;; esac\n'
                'case $- in *e*) echo ERREXIT_ON;; *) echo ERREXIT_OFF;; esac\n'
-               % lockfile_sh)
+               % shlex.quote(lockfile_sh))
     eres = run(['bash', '-ex', ecaller])
     check('xtrace: self-lock re-exec preserves errexit in the child',
           'ERREXIT_ON' in eres.stdout and 'ERREXIT_OFF' not in eres.stdout
