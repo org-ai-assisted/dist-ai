@@ -1063,9 +1063,9 @@ class TestCheckCriticalLogsIncompleteSurfaced(SystemcheckTestBase):
     a silent false OK on a hardware fault (Bad RAM / BUG / CPU stall)."""
 
     def _run(self, leaprun_body: str, boot: str = 'this_boot', max_lines: int = 10000,
-             leftover: str = '') -> tuple:
+             leftover: str = '', want_rc: int = 0) -> tuple:
         """Return (output, critical_scan_incomplete). leftover: kernel log that another
-        run left in the shared directory."""
+        run left in the shared directory. want_rc: expected status of the function."""
         log_checker = os.path.join(self.dir, 'log-checker')
         with tempfile.TemporaryDirectory() as td:
             if leftover:
@@ -1079,13 +1079,15 @@ class TestCheckCriticalLogsIncompleteSurfaced(SystemcheckTestBase):
                 f'TMPDIR={shlex.quote(td)}\n'
                 f'systemcheck_journal_max_lines={max_lines}\n'
                 f'leaprun() {{ {leaprun_body} ; }}\n'
-                f'check_critical_logs {boot} || true\n'
+                'rc=0\n'
+                f'check_critical_logs {boot} || rc="$?"\n'
                 'printf "INCOMPLETE=%s\\n" "${critical_scan_incomplete}"\n'
+                'exit "${rc}"\n'
             )
             proc = subprocess.run(['bash', '-c', script], capture_output=True,
                                   text=True, timeout=30)
-            self.assertEqual(proc.returncode, 0,
-                             f'check_critical_logs crashed: {proc.stderr}')
+            self.assertEqual(proc.returncode, want_rc,
+                             f'check_critical_logs status: {proc.stderr}')
             output, _, incomplete = proc.stdout.rpartition('INCOMPLETE=')
             return output.strip(), incomplete.strip()
 
@@ -1121,7 +1123,7 @@ class TestCheckCriticalLogsIncompleteSurfaced(SystemcheckTestBase):
                 self.assertEqual(incomplete, '1')
 
     def test_unknown_boot_is_incomplete(self) -> None:
-        out, incomplete = self._run('true', boot='other_boot')
+        out, incomplete = self._run('true', boot='other_boot', want_rc=1)
         self.assertIn('Unrecognized boot identifier', out)
         self.assertEqual(incomplete, '1')
 
@@ -1131,10 +1133,12 @@ class TestCheckCriticalLogsIncompleteSurfaced(SystemcheckTestBase):
                 'read-journalctl-kernel-logs-this-boot) echo "host kernel: BUG: this" ;; '
                 'read-journalctl-kernel-logs-last-boot) echo "host kernel: BUG: last" ;; '
                 '*) return 1 ;; esac')
-        for boot, own in (('this_boot', 'BUG: this'), ('last_boot', 'BUG: last')):
+        for boot, own, other in (('this_boot', 'BUG: this', 'BUG: last'),
+                                 ('last_boot', 'BUG: last', 'BUG: this')):
             with self.subTest(boot=boot):
                 out, _ = self._run(body, boot=boot, leftover='host kernel: BUG: foreign')
                 self.assertIn(own, out)
+                self.assertNotIn(other, out)
                 self.assertNotIn('foreign', out)
 
 
@@ -1151,9 +1155,12 @@ class TestCheckJournalActions(ScenarioTestBase):
                             'systemcheck.conf')
         with open(conf, encoding='utf-8') as handle:
             configured = handle.read()
-        for boot in ('this_boot', 'last_boot'):
+        for boot, label in (('this_boot', 'current'), ('last_boot', 'previous')):
             action = f'log-checker-check_critical_logs_{boot}'
-            self.assertIn(f'via {action}', result.joined())
+            found = [msg for msg in result.messages() if f'via {action}' in msg]
+            self.assertTrue(found, result.joined())
+            for msg in found:
+                self.assertIn(f'(<u>{label}</u> boot)', msg)
             self.assertIn(f'[action:{action}]\n'
                           'Command=/usr/libexec/systemcheck/log-checker '
                           f'check_critical_logs {boot}\n', configured)

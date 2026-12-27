@@ -43,7 +43,8 @@ if [ -n "${DESKTOP_CONFIG_DIST_REPO}" ]; then
   "${common_dir}/check-module-origin.py" "${DESKTOP_CONFIG_DIST_REPO}" livecheck
 fi
 if [ -n "${HELPER_SCRIPTS_REPO}" ]; then
-  "${common_dir}/check-module-origin.py" "${HELPER_SCRIPTS_REPO}" stdisplay
+  "${common_dir}/check-module-origin.py" "${HELPER_SCRIPTS_REPO}" \
+    stdisplay term_colors guimessages
 fi
 
 "${script_dir}/livecheck_placeholder_check.py"

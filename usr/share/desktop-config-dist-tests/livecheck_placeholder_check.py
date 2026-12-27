@@ -92,7 +92,11 @@ def main():
         second = "/second/" + placeholders[0]
         for name, render in (("cli", cli_text), ("gui", gui_text)):
             text = render((mode, first, second))
-            if text.count(first) == 1 and text.count(second) == 1:
+            ## Swapped values would show unsafe mounts as safe. The texts name the
+            ## safe mounts first, and the exit code before the script output.
+            in_order = text.find(first) < text.find(second)
+            if (text.count(first) == 1 and text.count(second) == 1
+                    and in_order == (placeholders is MOUNT_PLACEHOLDERS)):
                 print(f"PASS: {name} {mode}")
             else:
                 print(f"FAIL: {name} {mode}: {text!r}", file=sys.stderr)
