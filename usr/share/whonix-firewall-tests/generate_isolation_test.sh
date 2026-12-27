@@ -181,5 +181,9 @@ trap '' USR1
 kill -s USR1 -- 0"
 check_eq "${rc}" 0 'a signal to the process group does not reach the caller'
 
+run_generator 'mkdir -- /var/lib/whonix-firewall
+{ printf "%s\n" "stdin:"; cat; } > /var/lib/whonix-firewall/firewall.nft' <<< 'HOST INPUT'
+check_eq "${ruleset}" 'stdin:' 'the stdin of the caller is out of reach'
+
 harness_summary
 exit "$(harness_rc)"

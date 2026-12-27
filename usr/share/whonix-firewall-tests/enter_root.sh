@@ -66,11 +66,13 @@ mount --bind --options ro -- /dev/null "${root}/dev/null"
 ## Without capabilities, real root may still signal and trace other processes of
 ## root and connect to services of the host. In namespaces of its own it sees
 ## none of them, and nothing it starts outlives it. A session of its own keeps
-## the caller out of its process group, which it may signal too.
+## the caller out of its process group, which it may signal too. It gets no stdin:
+## that may be the terminal of the caller, which a session of its own may read and
+## reconfigure without being stopped.
 ## style-ok: R-103 -- the timeout of the caller must kill unshare, not a shell above it
 # shellcheck disable=SC2016
 exec unshare --pid --net --ipc --fork --kill-child -- \
   chroot "${root}" /usr/bin/setsid /usr/bin/setpriv --bounding-set=-all,+dac_override --inh-caps=-all -- \
   /usr/bin/env --ignore-environment PATH=/usr/sbin:/usr/bin LC_ALL=C \
   /usr/bin/bash -o errexit -c 'file="$1"; shift; "$@" >&2; cat -- "${file}"' \
-  enter_root "${file}" "$@"
+  enter_root "${file}" "$@" < /dev/null
