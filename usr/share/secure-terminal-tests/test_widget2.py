@@ -7384,6 +7384,27 @@ ok(_fw._text_area()[0] == _w_primary,
    'leaving the alt screen restores the stable primary column count')
 _fw.shutdown()
 
+# A CLI tab keeps its own scrollback while a program holds the alt screen, so its bar can
+# still appear: the reserve must stay, or the column count goes stale once it does.
+_cw = SecureTerminal(command='/bin/cat', tui=False)
+_cw.resize(600, 300)
+_cw.show()
+pump(40)
+ok(not _cw.verticalScrollBar().isVisible(), 'CLI tab without scrollback hides the bar')
+_cw_primary = _cw._text_area()[0]
+feed_output(_cw, b'\x1b[?1049h')
+pump(60)
+ok(_cw._alt_screen and not _cw.verticalScrollBar().isVisible(),
+   'CLI tab tracks the alt screen, bar still hidden')
+ok(_cw._text_area()[0] == _cw_primary,
+   'CLI tab keeps the scrollbar width reserved while a program holds the alt screen')
+for _ci in range(60):
+    feed_output(_cw, ('cli scrollback %03d\r\n' % _ci).encode())
+pump(120)
+ok(_cw.verticalScrollBar().isVisible(), 'CLI tab shows the bar during the alt screen')
+ok(_cw._text_area()[0] == _cw_primary, 'the bar appearing does not change the CLI text width')
+_cw.shutdown()
+
 # --- a genuine input key re-arms tail-follow (konsole: typing snaps to bottom) --
 # In a primary-grid TUI with real scrollback, scrolling up clears _tui_follow so the
 # view stops chasing new output. A keystroke must RE-ARM it so the next redraw snaps
