@@ -101,6 +101,19 @@ output="$(HOSTILE="${hostile}" NO_COLOR=1 bash "${work_dir}/log_run.sh" 2>&1)"
 check_printable 'log_run_silent_if_success: output' "${output}" "${readable}"
 check_printable 'log_run_silent_if_success: exit code kept' "${output}" 'rc=3'
 
+## Black on black would hide the output on a color terminal.
+output="$(HOSTILE=$'\e[30;40mhidden' NO_COLOR='' COLORTERM=truecolor \
+  bash "${work_dir}/log_run.sh" 2>&1)"
+check_printable 'log_run_silent_if_success: color code' "${output}" '[30;40mhidden'
+
+## A sanitizer that fails must not take the diagnostic with it.
+mkdir -- "${work_dir}/broken"
+printf '%s\n' '#!/bin/bash' 'exit 1' > "${work_dir}/broken/stcat"
+chmod +x -- "${work_dir}/broken/stcat"
+output="$(HOSTILE="${hostile}" NO_COLOR=1 PATH="${work_dir}/broken:${PATH}" \
+  bash "${work_dir}/log_run.sh" 2>&1)"
+check_printable 'log_run_silent_if_success: stcat fails' "${output}" "${readable}"
+
 ## 'stcat | head' ends as quietly as 'cat | head'.
 { seq 100000 | stcat 2>"${work_dir}/stcat.err" | head --lines=1 >/dev/null; } || true
 check_printable 'stcat: closed pipe is no error' "errors:$(<"${work_dir}/stcat.err"):end" 'errors::end'
