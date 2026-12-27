@@ -1136,24 +1136,22 @@ class ShellCodeInTmpdir(unittest.TestCase):
     """The helpers above put temporary paths into bash code; TMPDIR must stay data."""
 
     def test_helpers_do_not_execute_tmpdir(self) -> None:
-        with tempfile.TemporaryDirectory() as outer:
-            marker = os.path.join(outer, 'marker')
-            tmpdir = os.path.join(outer, "it's $(touch ${TMPDIR_TEST_MARKER})")
-            os.mkdir(tmpdir)
-            with mock.patch.object(tempfile, 'tempdir', tmpdir), \
-                    mock.patch.dict(os.environ, TMPDIR_TEST_MARKER=marker):
-                for case in (
-                    SystemcheckHardeningSelfCheck(
-                        'test_confined_seccomp2_reports_ok_no_warning'),
-                    LauncherConfineSkipLogic('test_skip_when_already_hardened'),
-                    LauncherCleanEnvAllowlist('test_interactive_uses_env_i_no_denylist'),
-                    LauncherCleanEnvAllowlist('test_autostart_cleans_in_place'),
-                ):
-                    with self.subTest(case=case.id()):
-                        ## A suite, not case.run(): only a suite calls setUpClass.
-                        result = unittest.TestSuite([case]).run(unittest.TestResult())
-                        self.assertEqual(result.errors + result.failures, [])
-                        self.assertFalse(os.path.exists(marker), 'TMPDIR was executed')
+        for case in (
+            SystemcheckHardeningSelfCheck('test_confined_seccomp2_reports_ok_no_warning'),
+            LauncherConfineSkipLogic('test_skip_when_already_hardened'),
+            LauncherCleanEnvAllowlist('test_interactive_uses_env_i_no_denylist'),
+            LauncherCleanEnvAllowlist('test_autostart_cleans_in_place'),
+        ):
+            with self.subTest(case=case.id()), tempfile.TemporaryDirectory() as outer:
+                marker = os.path.join(outer, 'marker')
+                tmpdir = os.path.join(outer, "it's $(touch ${TMPDIR_TEST_MARKER})")
+                os.mkdir(tmpdir)
+                with mock.patch.object(tempfile, 'tempdir', tmpdir), \
+                        mock.patch.dict(os.environ, TMPDIR_TEST_MARKER=marker):
+                    ## A suite, not case.run(): only a suite calls setUpClass.
+                    result = unittest.TestSuite([case]).run(unittest.TestResult())
+                self.assertEqual(result.errors + result.failures, [])
+                self.assertFalse(os.path.exists(marker), 'TMPDIR was executed')
 
 
 class ExecStartNoPrivilegeBypassPrefix(unittest.TestCase):
