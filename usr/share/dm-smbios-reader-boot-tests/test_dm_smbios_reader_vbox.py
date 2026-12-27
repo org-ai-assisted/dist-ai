@@ -425,6 +425,7 @@ def test_keyboard_argv_appends_codes():
 def test_import_and_startvm_argv():
     assert M.build_import_argv('/img/Kicksecure.ova', 'kick') == [
         'VBoxManage', 'import', '/img/Kicksecure.ova', '--vsys', '0',
+        '--eula', 'accept',
         '--vmname', 'kick']
     ## Headless boot -- no host GPU/display server.
     assert M.build_startvm_argv('kick') == [

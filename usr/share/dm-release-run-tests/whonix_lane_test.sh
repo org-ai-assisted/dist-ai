@@ -137,7 +137,7 @@ while [ "$#" -gt 0 ]; do
     *) shift;;
   esac
 done
-printf '%s\n' VBoxManage import "${ova}" --vsys 0 --vmname "${vm}"
+printf '%s\n' VBoxManage import "${ova}" --vsys 0 --eula accept --vmname "${vm}"
 EOF
 
 ## leapctl: record the account whose privleap comm socket was opened.
@@ -406,7 +406,7 @@ check "built provision: returns 0" "$([ "${rc_h}" = '0' ] && printf '%s' "true" 
 check "built provision: dist-installer-cli NOT invoked (no download)" \
    "$([ ! -s "${DIST_ARGV}" ] && printf '%s' "true" || printf '%s' "false")"
 check "built provision: imported the unified appliance (GW=vsys0, WS=vsys1) in one VBoxManage call" \
-   "$(grep --quiet --fixed-strings -- "import ${ova} --vsys 0 --vmname Whonix-Gateway-CLI --vsys 1 --vmname Whonix-Workstation-CLI" "${VBOX_LOG}" && printf '%s' "true" || printf '%s' "false")"
+   "$(grep --quiet --fixed-strings -- "import ${ova} --vsys 0 --eula accept --vmname Whonix-Gateway-CLI --vsys 1 --eula accept --vmname Whonix-Workstation-CLI" "${VBOX_LOG}" && printf '%s' "true" || printf '%s' "false")"
 check "built provision: GW marker set to the build label" \
    "$(grep --quiet -- 'Whonix-Gateway-CLI leaktest/pair-version 18.2.3.0-g9999' "${SETEXTRA_LOG}" && printf '%s' "true" || printf '%s' "false")"
 check "built provision: WS marker set to the build label" \

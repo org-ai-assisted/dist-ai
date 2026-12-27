@@ -73,7 +73,7 @@ DM_SOURCE_HOME="${DM_SOURCE_HOME:-}"
 ## (a plain modifyvm, no NVRAM ops); a prebuilt OVA's firmware cannot be re-applied beyond that.
 DM_VBOX_FIRMWARE="${DM_VBOX_FIRMWARE:-dm-vbox-firmware}"
 ## The VirtualBox backend of the dm-image boot/install harness. Its `emit-argv --op import`
-## prints the canonical `VBoxManage import <ova> --vsys 0 --vmname <vm>` argv (one token per
+## prints the canonical `VBoxManage import <ova> --vsys 0 --eula accept --vmname <vm>` argv (one token per
 ## line) -- the SINGLE SOURCE for the import shape, reused by the whonix --source built path
 ## so the OVA pair is imported DIRECTLY (no dist-installer-cli -> no download, no wrong-subject
 ## risk). Overridable for the unit test.
@@ -1055,7 +1055,7 @@ rt_set_pair_version() {
 
 ## Import ONE locally-built OVA as VM under ACCOUNT, idempotently (needs root; runs VBox as
 ## the account -- state is per-$HOME). Reuses build_import_argv's canonical argv shape from
-## ${DM_SMBIOS_READER_VBOX} (single source for `import <ova> --vsys 0 --vmname <vm>`) rather
+## ${DM_SMBIOS_READER_VBOX} (single source for `import <ova> --vsys 0 --eula accept --vmname <vm>`) rather
 ## than reconstructing it here. $1=account $2=ova $3=vm.
 ## Process-wide root liveness + name-clash guard before the KVM boot lane touches any domain. The
 ## server SHARES AMD-V across KVM guests (no contention), so this does NOT gate on idle -- it only
@@ -1229,7 +1229,7 @@ rt_import_one_ova() {
    { [ "${#imp[@]}" -ge 2 ] && [ -n "${imp[0]}" ]; } \
       || die "${SETUP_RC}" "unexpected import argv for '${ova}': '${emitted}'"
    if [ -n "${ws_vm}" ]; then
-      sudo -u "${account}" -- "${VBOXMANAGE}" "${imp[@]:1}" --vsys 1 --vmname "${ws_vm}" \
+      sudo -u "${account}" -- "${VBOXMANAGE}" "${imp[@]:1}" --vsys 1 --eula accept --vmname "${ws_vm}" \
          || die "${SETUP_RC}" "VBoxManage unified import of '${ova}' (vsys 0 -> '${vm}', vsys 1 -> '${ws_vm}') failed"
    else
       sudo -u "${account}" -- "${VBOXMANAGE}" "${imp[@]:1}" \

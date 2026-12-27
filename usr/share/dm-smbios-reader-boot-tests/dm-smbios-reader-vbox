@@ -82,7 +82,9 @@ _FIRMWARE = {
 
 def build_import_argv(ova, vmname, vboxmanage=VBOXMANAGE):
     """Import a distributed .ova as a named VM (the what-users-run path)."""
-    return [vboxmanage, 'import', ova, '--vsys', '0', '--vmname', vmname]
+    # Our images carry a license; without --eula VBoxManage refuses the import, yet exits 0.
+    return [vboxmanage, 'import', ova, '--vsys', '0', '--eula', 'accept',
+            '--vmname', vmname]
 
 
 def build_createvm_argv(vmname, ostype, basefolder=None, vboxmanage=VBOXMANAGE):
