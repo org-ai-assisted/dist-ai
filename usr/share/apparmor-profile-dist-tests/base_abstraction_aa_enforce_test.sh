@@ -24,7 +24,9 @@ if [ ! -f "${abstraction}" ]; then
   exit 1
 fi
 
+## Canonical: aa-enforce skips a profile below a symlinked --dir, with exit 0.
 work_dir="$(mktemp --directory)"
+work_dir="$(readlink --canonicalize-existing -- "${work_dir}")"
 cleanup() {
   safe-rm --recursive --force -- "${work_dir}"
 }
@@ -38,7 +40,7 @@ printf '%s\n' \
   'profile dist_ai_test /usr/bin/false {' \
   "  include \"${abstraction}\"" \
   '}' > "${profile}"
-ln --symbolic -- /etc/apparmor.d/tunables "${work_dir}/tunables"
+ln --symbolic --target-directory="${work_dir}" -- /etc/apparmor.d/{tunables,abstractions,abi}
 
 /usr/sbin/apparmor_parser --skip-kernel-load --skip-cache --base "${work_dir}" -- "${profile}"
 printf '%s\n' 'PASS: apparmor_parser accepts the abstraction'
