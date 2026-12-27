@@ -116,7 +116,7 @@ run_mirror_push() {
 ## 1. 'ai' present -> it is pushed, to the mirror remote.
 repo_ai="$(make_repo master ai)"
 recorded_ai="$(run_mirror_push "${repo_ai}")"
-if grep --quiet --fixed-strings -- 'refs/heads/ai:refs/heads/ai' <<< "${recorded_ai}"; then
+if grep --quiet --fixed-strings -- "$(git -C "${repo_ai}" rev-parse refs/heads/ai):refs/heads/ai" <<< "${recorded_ai}"; then
   pass "pkg_git_push_atomic_mirror pushes the 'ai' branch"
 else
   fail "pkg_git_push_atomic_mirror did NOT push 'ai' (recorded: '${recorded_ai}')"

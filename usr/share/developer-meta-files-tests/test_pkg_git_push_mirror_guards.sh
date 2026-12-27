@@ -286,5 +286,39 @@ else
   fail "signature verification does not disable replacement refs: $(cat -- "${verify_rec}")"
 fi
 
+## 9. A push url of another repository in the mirror org is rejected.
+repo_other="$(make_repo)"
+# shellcheck disable=SC2031
+git -C "${repo_other}" remote add "${DM_GITHUB_MIRROR}" "git@github.com:${DM_GITHUB_MIRROR}/otherrepo.git"
+run_mirror_push "${repo_other}" true
+assert_rejected "push url of another mirror repository is rejected"
+
+## 10. The verified commit is what gets pushed, even if the branch moves during
+##     verification.
+repo_race="$(make_repo)"
+# shellcheck disable=SC2031
+git -C "${repo_race}" remote add "${DM_GITHUB_MIRROR}" "git@github.com:${DM_GITHUB_MIRROR}/testrepo.git"
+verified_commit="$(git -C "${repo_race}" rev-parse refs/heads/ai)"
+race_rec="$(mktemp -p "${tmp_root}")"
+(
+  cd -- "${repo_race}"
+  # shellcheck disable=SC2034
+  batch_current_package_reponame='testrepo'
+  # shellcheck disable=SC2317  # invoked indirectly by the sourced function
+  dry_run_or_run() { printf '%s\n' "PUSH $*" >> "${race_rec}"; }
+  # shellcheck disable=SC2317  # invoked indirectly by the sourced function
+  internal_git_verify_ref() {
+    local moved
+    moved="$(git -c user.name=t -c user.email=t@t commit-tree -m moved -p HEAD 'HEAD^{tree}')"
+    git update-ref refs/heads/ai "${moved}"
+  }
+  pkg_git_push_atomic_mirror
+)
+if grep --quiet --fixed-strings -- "${verified_commit}:refs/heads/ai" "${race_rec}"; then
+  pass "the push carries the verified commit when the branch moves"
+else
+  fail "the push does not carry the verified commit: $(cat -- "${race_rec}")"
+fi
+
 printf '%s\n' "${pass_count} pass, ${test_failures} fail, 0 skip"
 [ "${test_failures}" -eq 0 ]

@@ -572,6 +572,33 @@ else
    fail "write_grub_cfg mv-failure cleanup wrong (rc=${mvfail_rc} leftovers=${#mvfail_leftovers[@]})"
 fi
 
+## A failed write of any line must not publish an incomplete menu. The stub
+## fails one write to a file, as a briefly full disk would.
+wfail_boot="${workdir}/wfail-boot"
+mkdir --parents -- "${wfail_boot}/grub"
+printf '%s\n' 'OLD CFG' > "${wfail_boot}/grub/grub.cfg"
+touch -- "${wfail_boot}/vmlinuz-1.0" "${wfail_boot}/initrd.img-1.0"
+wfail_rc=0
+(
+   # shellcheck disable=SC2317  # invoked indirectly by the sourced function
+   printf() {
+      if [ -f /dev/fd/1 ] && [[ "$*" == *'submenu "Boot with specific kernel..."'* ]]; then
+         return 1
+      fi
+      # shellcheck disable=SC2059
+      builtin printf "$@"
+   }
+   if ! persistent_boot_write_grub_cfg "${wfail_boot}" "${test_cmdline}"; then
+      exit 1
+   fi
+) > /dev/null 2>&1 || wfail_rc=$?
+wfail_cfg="$(cat -- "${wfail_boot}/grub/grub.cfg")"
+if [ "${wfail_rc}" -ne 0 ] && [ "${wfail_cfg}" = 'OLD CFG' ]; then
+   pass "write_grub_cfg: a failed write keeps the old config"
+else
+   fail "write_grub_cfg: incomplete config published after a failed write (rc=${wfail_rc})"
+fi
+
 printf '%s\n' ""
 printf '%s\n' "===== persistent-boot: ${pass_count} pass, ${fail_count} fail ====="
 [ "${fail_count}" -eq 0 ]

@@ -319,6 +319,15 @@ EOF
 check "merge: fragment duplicating a base purl is rejected" \
    "$(merge_rc "$(cat -- "${merged_out}")" "${dup_dir}")" "1"
 
+## A rejected fragment must not destroy the SBOM that is already there.
+keep_out="${test_dir}/keep.cdx.json"
+printf '%s\n' 'OLD SBOM' > "${keep_out}"
+keep_rc=0
+PATH="${jsonbin}:${PATH}" SBOM_ETC_DIR="${etc}" SBOM_FRAGMENTS_DIR="${dup_dir}" \
+   derivative_sbom_generate "${keep_out}" "${want_ts}" 2>/dev/null || keep_rc=$?
+check "generate: rejected fragment fails" "$(if [ "${keep_rc}" -ne 0 ]; then printf '%s' nonzero; else printf '%s' zero; fi)" "nonzero"
+check "generate: rejected fragment keeps the old SBOM" "$(cat -- "${keep_out}")" "OLD SBOM"
+
 ## No fragments -> output is EXACTLY debsbom's own (byte-identical passthrough,
 ## so a plain image's SBOM is unaffected).
 empty_frag="${test_dir}/empty-fragments.d"
