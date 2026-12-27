@@ -70,11 +70,14 @@ class Serve(unittest.TestCase):
 
 class ShutDown(unittest.TestCase):
     def test_waits_without_spinning_once_the_serial_deadline_has_passed(self):
+        def wait_for_shutdown(_timeout):
+            time.sleep(0.5)
+            return "guest-shutdown"
+
         installed_vm = subject.installed_vm
         machine = installed_vm.InstalledVM.__new__(installed_vm.InstalledVM)
         machine._qmp = mock.Mock()
-        machine._qmp.wait_for_shutdown.side_effect = (
-            lambda _timeout: time.sleep(0.5) or "guest-shutdown")
+        machine._qmp.wait_for_shutdown.side_effect = wait_for_shutdown
         machine.serial = mock.Mock(transcript="bye")
         machine.serial.read_until.return_value = None
         self.assertEqual(machine.shut_down("poweroff"), "bye")
