@@ -8,9 +8,13 @@
 ## Drift guard for the ClusterFuzzLite Python base image digest.
 ##
 ## Every .clusterfuzzlite/Dockerfile that builds FROM base-builder-python MUST
-## pin the SAME digest: the pin tracks :latest, which OSS-Fuzz keeps matched to
-## clusterfuzzlite-run-fuzzers:v1's ABI (glibc 2.31), so a package left on an
-## older digest can emit binaries that do not load in the shared run container.
+## pin the SAME digest, so every package builds on the same base.
+##
+## Every OSS-Fuzz base image (C and Python) MUST also carry the ubuntu-20-04 tag
+## next to its digest: that is clusterfuzzlite-run-fuzzers:v1's ABI (glibc 2.31),
+## while :latest is Ubuntu 24.04, whose binaries do not load there. An untagged
+## digest pin makes Dependabot follow :latest across that boundary. The digest
+## itself is not resolved here (no network), only the tag.
 ## The "kept IN SYNC" was a prose comment only -- and had ALREADY drifted
 ## (helper-scripts lagged privleap/sdwdate). This is the gate that comment implied.
 ##
@@ -69,6 +73,8 @@ fail() {
 ## be mistaken for it). ERE, used case-insensitively.
 image_re='gcr\.io/oss-fuzz-base/base-builder-python([:@[:space:]]|$)'
 from_re="^[[:space:]]*FROM[[:space:]].*${image_re}"
+any_base_re='^[[:space:]]*FROM[[:space:]].*gcr\.io/oss-fuzz-base/'
+tagged_base_re='gcr\.io/oss-fuzz-base/[a-z0-9-]+:ubuntu-20-04@sha256:'
 
 ## Discover every CFLite Dockerfile. -H dereferences only the root argument (a
 ## symlinked checkout), NOT internal symlinks -- so a checkout-controlled symlink
@@ -102,6 +108,12 @@ for dockerfile in "${dockerfiles[@]}"; do
       fail "unreadable Dockerfile (grep exit ${grep_rc}): ${dockerfile}"
       continue
    fi
+   while IFS= read -r base_line; do
+      [ -n "${base_line}" ] || continue
+      if ! [[ "${base_line}" =~ ${tagged_base_re} ]]; then
+         fail "OSS-Fuzz base image lacks the ':ubuntu-20-04@sha256:' pin (run image ABI): ${dockerfile}: ${base_line}"
+      fi
+   done <<< "$(grep --ignore-case --extended-regexp "${any_base_re}" -- "${dockerfile}" || true)"
    ## Does the file reference the base image ANYWHERE (incl. an ARG line or a
    ## line-continued FROM that the single-line FROM match above cannot see)?
    if grep --ignore-case --extended-regexp --quiet "${image_re}" -- "${dockerfile}"; then
