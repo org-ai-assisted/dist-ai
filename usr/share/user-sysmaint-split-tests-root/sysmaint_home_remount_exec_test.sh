@@ -47,7 +47,7 @@ if [ "${1:-}" != '--in-namespace' ]; then
    exit "${rc}"
 fi
 
-work_dir="$(mktemp --directory)"
+work_dir="$(mktemp --directory --tmpdir=/var/tmp)"
 # shellcheck disable=SC2317  # invoked via EXIT trap
 cleanup() {
    safe-rm --recursive --force -- "${work_dir}"
