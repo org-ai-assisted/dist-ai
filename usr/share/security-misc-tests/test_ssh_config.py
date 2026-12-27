@@ -295,9 +295,14 @@ def _server_directives(server_config_algos):
     return directives
 
 
+## The rate test opens thousands of connections. On a small machine that fills the
+## connection tracking table, and the kernel then drops the connections of later tests.
+SKIP_RATE_TEST = "--skip-rate-test"
+
+
 def _audit_server_policy(ssh_audit, policy, port):
     return subprocess.run(
-        [ssh_audit, "--port", str(port), "--policy", policy, "--", "127.0.0.1"],
+        [ssh_audit, SKIP_RATE_TEST, "--port", str(port), "--policy", policy, "--", "127.0.0.1"],
         capture_output=True,
         text=True,
     )
@@ -364,7 +369,7 @@ def test_server_config_no_weak_algorithms(tmp_path, server_config_algos):
     proc, port = _start_sshd(str(tmp_path), _server_directives(server_config_algos))
     try:
         result = subprocess.run(
-            [ssh_audit, "--port", str(port), "--level", "warn", "--", "127.0.0.1"],
+            [ssh_audit, SKIP_RATE_TEST, "--port", str(port), "--level", "warn", "--", "127.0.0.1"],
             capture_output=True,
             text=True,
         )
