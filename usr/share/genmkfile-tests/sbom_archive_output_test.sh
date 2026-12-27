@@ -12,6 +12,7 @@
 ##     version bump.
 ##   - the document declares the license found by 'reuse', and a rerun is byte-identical.
 ##   - license exceptions ('WITH') and choices ('OR') survive in the document.
+##   - a file without a license fails the run instead of being left out.
 ##   - an archive inside the source tree is refused, 'reuse' would scan it.
 ##   - two checkouts may write to one archive at the same time.
 ##
@@ -164,6 +165,9 @@ fi
 license_tree="${workdir}/license_tree"
 cp --archive -- "${tree}" "${license_tree}"
 printf '%s\n' 'fixture' | tee -- "${license_tree}/with" "${license_tree}/or" >/dev/null
+for license_id in Apache-2.0 BSD-3-Clause Classpath-exception-2.0 GPL-2.0-only; do
+  printf '%s\n' 'placeholder license text' > "${license_tree}/LICENSES/${license_id}.txt"
+done
 cat >> "${license_tree}/REUSE.toml" <<'REUSE'
 
 [[annotations]]
@@ -184,6 +188,18 @@ if [ "${license_expression}" = \
   pass "license exceptions and choices survive"
 else
   fail "wrong license expression: ${license_expression}"
+fi
+
+printf '%s\n' 'fixture' > "${license_tree}/unlicensed"
+unlicensed_rc=0
+( tree="${license_tree}" run_sbom "${workdir}/unlicensed_archive" ) \
+  >"${workdir}/unlicensed.log" 2>&1 || unlicensed_rc="$?"
+unlicensed_listing="$(find "${workdir}/unlicensed_archive" -mindepth 1)"
+if [ "${unlicensed_rc}" -ne 0 ] && [ -z "${unlicensed_listing}" ] \
+  && grep --quiet --fixed-strings -- 'not REUSE compliant' "${workdir}/unlicensed.log"; then
+  pass "a file without a license fails the run and stores nothing"
+else
+  fail "a file without a license went unnoticed (rc ${unlicensed_rc}): ${unlicensed_listing}"
 fi
 
 in_tree_rc=0
