@@ -73,7 +73,8 @@ fail() {
 ## be mistaken for it). ERE, used case-insensitively.
 image_re='gcr\.io/oss-fuzz-base/base-builder-python([:@[:space:]]|$)'
 from_re="^[[:space:]]*FROM[[:space:]].*${image_re}"
-any_base_re='^[[:space:]]*FROM[[:space:]].*gcr\.io/oss-fuzz-base/'
+## Any non-comment line, so an image named through ARG is checked too.
+any_base_re='^[^#]*gcr\.io/oss-fuzz-base/'
 tagged_base_re='gcr\.io/oss-fuzz-base/[a-z0-9-]+:ubuntu-20-04@sha256:'
 
 ## Discover every CFLite Dockerfile. -H dereferences only the root argument (a
