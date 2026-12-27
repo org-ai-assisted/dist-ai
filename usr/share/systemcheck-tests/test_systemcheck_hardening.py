@@ -48,7 +48,7 @@ import shlex
 import subprocess
 import tempfile
 import unittest
-from unittest import mock
+import unittest.mock
 
 from systemcheck_testlib import (
     ScenarioTestBase,
@@ -388,7 +388,6 @@ class LauncherSingleSource(unittest.TestCase):
         ## --scope reads as ABSENT, not present. Point the launcher at a fixture
         ## whose live commands are all commented; none may survive into the text,
         ## while a real command line (even with an inline comment) is kept.
-        from unittest import mock
         raw = ('#!/bin/bash\n'
                '  ## systemctl --user reset-failed systemcheck-run-$$.service\n'
                '  # systemd-run --unit=systemcheck-run-$$.service --scope\n'
@@ -398,7 +397,7 @@ class LauncherSingleSource(unittest.TestCase):
             fh.write(raw)
             fixture = fh.name
         self.addCleanup(os.unlink, fixture)
-        with mock.patch('{}._launcher_path'.format(__name__),
+        with unittest.mock.patch('{}._launcher_path'.format(__name__),
                         return_value=fixture):
             text = self._launcher_text()
         self.assertIn('echo real', text)
@@ -1149,8 +1148,8 @@ class ShellCodeInTmpdir(unittest.TestCase):
                 marker = os.path.join(outer, 'marker')
                 tmpdir = os.path.join(outer, "it's $(touch ${TMPDIR_TEST_MARKER})")
                 os.mkdir(tmpdir)
-                with mock.patch.object(tempfile, 'tempdir', tmpdir), \
-                        mock.patch.dict(os.environ, TMPDIR_TEST_MARKER=marker):
+                with unittest.mock.patch.object(tempfile, 'tempdir', tmpdir), \
+                        unittest.mock.patch.dict(os.environ, TMPDIR_TEST_MARKER=marker):
                     ## A suite, not case.run(): only a suite calls setUpClass.
                     result = unittest.TestSuite([case]).run(unittest.TestResult())
                 self.assertEqual(result.errors + result.failures, [])

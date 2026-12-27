@@ -28,7 +28,7 @@ import shlex
 import subprocess
 import tempfile
 import unittest
-from unittest import mock
+import unittest.mock
 
 from systemcheck_testlib import ScenarioTestBase, run_check_scenario, systemcheck_dir
 
@@ -132,8 +132,8 @@ class TestCanaryOptOut(unittest.TestCase):
             marker = os.path.join(outer, 'marker')
             tmpdir = os.path.join(outer, ');touch ${CANARY_TEST_MARKER};#/etc/systemcheck.d')
             os.makedirs(tmpdir)
-            with mock.patch.object(tempfile, 'tempdir', tmpdir), \
-                    mock.patch.dict(os.environ, CANARY_TEST_MARKER=marker):
+            with unittest.mock.patch.object(tempfile, 'tempdir', tmpdir), \
+                    unittest.mock.patch.dict(os.environ, CANARY_TEST_MARKER=marker):
                 self.assertEqual(self._canary_run('canary=false', None), 'false')
                 self.assertEqual(self._canary_run(None, 'canary=false'), 'false')
                 self.assertEqual(self._canary_run(None, None), 'true')
@@ -176,8 +176,8 @@ class TestCanarySourceable(unittest.TestCase):
             marker = os.path.join(outer, 'marker')
             link = os.path.join(outer, "it's $(touch ${CANARY_TEST_MARKER})")
             os.symlink(os.path.realpath(self.hs_root or '/'), link)
-            with mock.patch.object(self, 'hs_root', link), \
-                    mock.patch.dict(os.environ, CANARY_TEST_MARKER=marker):
+            with unittest.mock.patch.object(self, 'hs_root', link), \
+                    unittest.mock.patch.dict(os.environ, CANARY_TEST_MARKER=marker):
                 res = self._source('type -t canary_main')
             self.assertFalse(os.path.exists(marker), 'code in the path was executed')
         self.assertEqual((res.returncode, res.stdout.strip()), (0, 'function'), res.stderr)
