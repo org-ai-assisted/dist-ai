@@ -55,7 +55,7 @@ printf '%s\n' "btrfs $*" >> "${WORK}/calls"
 case "$2" in
   snapshot)
     [ "${SNAPSHOT_FAILS:-}" != "yes" ] || exit 1
-    mkdir -- "${!#}"
+    mkdir -- "${!#}" || exit 1
     ;;
   delete)
     rmdir -- "${!#}"
@@ -128,6 +128,14 @@ check "a refused path never reaches apt" 0 "$(count 'apt-get')"
 run ''
 check "nothing to upgrade succeeds" 0 "${rc}"
 check "nothing to upgrade keeps the old snapshot" 0 "$(count 'btrfs')"
+
+run 'Conf openssh-server (1 local)'
+check "a half-configured package is finished" 1 "$(count '--yes')"
+
+mkdir -- "${work}/snapshots/pre-local-repo-upgrade.new"
+run 'Inst systemcheck [1] (2 local)'
+check "an interrupted run does not block the next" 0 "${rc}"
+check "only one snapshot is left" "pre-local-repo-upgrade" "$(ls -- "${work}/snapshots")"
 
 SNAPSHOT_FAILS=yes run 'Inst systemcheck [1] (2 local)'
 check "a failed snapshot stops the upgrade" 1 "${rc}"

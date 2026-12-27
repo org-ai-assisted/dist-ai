@@ -57,7 +57,10 @@ take_snapshot() {
     return 0
   fi
   [ -d "${snapshots_dir}" ] || die 1 "no '${snapshots_dir}' to hold the snapshot"
-  ## The old one goes only once the new one exists.
+  ## The old one goes only once the new one exists. '.new': an interrupted run.
+  if [ -e "${snapshot}.new" ]; then
+    btrfs subvolume delete "${snapshot}.new"
+  fi
   btrfs subvolume snapshot -r / "${snapshot}.new"
   if [ -e "${snapshot}" ]; then
     btrfs subvolume delete "${snapshot}"
@@ -107,7 +110,7 @@ apt_command=( apt-get
 
 "${apt_command[@]}" --error-on=any update
 plan="$("${apt_command[@]}" --simulate full-upgrade)"
-if ! grep --extended-regexp '^(Inst|Remv|Purg) ' <<< "${plan}"; then
+if ! grep --extended-regexp '^(Inst|Conf|Remv|Purg) ' <<< "${plan}"; then
   printf '%s\n' "${me}: nothing to upgrade"
   exit 0
 fi
