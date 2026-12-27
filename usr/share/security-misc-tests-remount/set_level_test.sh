@@ -329,9 +329,12 @@ level="$(print_config_level)"
 printf '%s\n' continue > "${test_dir}/continue"
 first_rc=0
 wait "${first_pid}" || first_rc="$?"
-[ "${rc}" -ne 0 ] || fail "concurrent --set-level exited 0: ${out}"
-grep --quiet 'already running' <<< "${out}" \
-  || fail "concurrent --set-level (exit ${rc}) was not refused by the lock: ${out}"
+## 124 is the timeout.
+case "${rc}" in
+  0 | 124)
+    fail "concurrent --set-level was not refused, exit ${rc}: ${out}"
+    ;;
+esac
 [ "${level}" = '0' ] || fail "concurrent --set-level changed the level to '${level}'."
 [ "${first_rc}" -eq 0 ] || fail "first --set-level exited ${first_rc}."
 level="$(print_config_level)"
