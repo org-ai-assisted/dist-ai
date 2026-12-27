@@ -2061,6 +2061,7 @@ build_vm() {
       die "${FAIL_RC}" "could not unregister VM '${vm}' (locked session or VBox error); refusing to delete its settings dir -- power it off and re-run"
    fi
    safe-rm --force -- "${disk}"
+   remove_stale_default_disks
    ## VM now confirmed unregistered (it never was, or --delete above just removed it). A crashed
    ## prior run can still leave this VM's settings dir WITHOUT a registration -> createvm then dies
    ## VBOX_E_FILE_ERROR ("Machine settings file ... already exists"). image-test-gc cannot clear it
@@ -2200,6 +2201,12 @@ default_disk_path() {
    mktemp --tmpdir="${cache}" --dry-run -- "${vm}.XXXXXX.${ext}"
 }
 
+## Remove the default disks earlier runs left for this VM (a failed run keeps its disk). Call it only
+## once the old VM is gone.
+remove_stale_default_disks() {
+   safe-rm --force -- "${HOME}/.cache/dm-calamares-install/${vm}".??????.{vdi,qcow2}
+}
+
 ## Define + START the fresh install domain: a blank LUKS target (bus=virtio) + the installer ISO as a
 ## cdrom, firmware per --firmware. efi/efi-secureboot boot the no-SB setup-mode OVMF for the INSTALL
 ## phase (SB enforcement is added later, offline, for the installed efi-secureboot boot only -- the
@@ -2210,6 +2217,7 @@ kvm_build_install_domain() {
    kvm_predestroy
    ## Fresh blank target on our own cache path (qemu-img create refuses an existing file).
    safe-rm --force -- "${disk}" 2>/dev/null || true
+   remove_stale_default_disks
    "${QEMU_IMG}" create -f qcow2 "${disk}" "${DM_CALAMARES_KVM_DISK_SIZE:-25G}" >/dev/null \
       || die "${FAIL_RC}" "qemu-img create of the install target '${disk}' failed"
    ## We now own this disk -- the exit trap removes it on a non-kept failure (never a prior run's disk).
