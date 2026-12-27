@@ -683,7 +683,7 @@ class TestTorCircuitSummaryJournalIgnore(SystemcheckTestBase):
             self.dir, '..', '..', '..', 'etc', 'systemcheck.d',
             '30_default.conf')))
         m = re.search(
-            r'journal_ignore_patterns_list\+=\(\s*"(Tor[^"]*)"\s*\)', conf)
+            r'(?m)^journal_ignore_patterns_list\+=\(\s*"(Tor[^"]*)"\s*\)', conf)
         self.assertIsNotNone(m, 'Tor journal_ignore pattern not found')
         assert m is not None
         return re.search(m.group(1), line, re.IGNORECASE) is not None
@@ -727,7 +727,10 @@ class TestShippedJournalIgnoreList(SystemcheckTestBase):
         ## journal search would make systemcheck fail its own journal check.
         names = re.findall(r'(?m)^\[action:([^]]+)\]$', read(self._conf(
             'usr', 'lib', 'privleap', 'conf.d', 'systemcheck.conf')))
-        matching = [n for n in names if re.search('warn|fail|error', n)]
+        search = re.search(r'(?m)^\s*journal_search_pattern_list="(.*)"$',
+                           read(os.path.join(self.dir, 'log-checker')))
+        assert search is not None, 'journal search expression not found'
+        matching = [n for n in names if re.search(search.group(1), n, re.IGNORECASE)]
         self.assertTrue(matching, 'no action name matches; test is vacuous')
         ## Every INFO message in privleapd that names the action.
         messages = (
