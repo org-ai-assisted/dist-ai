@@ -825,6 +825,13 @@ kvm_assert_nullok() {
       || die "${SETUP_RC}" "clean-live: pam_unix nullok absent in '${img}' -- the serial getty cannot auto-auth the empty-password account (test-provisioning requirement)"
 }
 
+## Guest command confirming one Tor port. A guestcontrol session has no per-user systemd manager, which
+## systemcheck needs for its own systemd sandbox, so opt out of that; AppArmor still confines it.
+## Check 8 runs the full systemcheck with the sandbox, in a real login session.
+tor_port_check_cmd() {
+   printf '%s\n' "SYSTEMCHECK_CONFINE=0 systemcheck --cli --leak-tests --function $1"
+}
+
 ## Warm the GW's Tor (caller already booted it in the user session): poll the SAME systemcheck
 ## SocksPort positive control the functional gate uses until Tor confirms, so the base snapshots with
 ## a cached consensus. Fail-closed if it never bootstraps.
@@ -833,7 +840,7 @@ kvm_warm_tor() {
    for attempt in $(seq 1 30); do
       assert_vm_running "${dom}" 'clean-live Tor warm'
       if guest_run_shown "${VBOX_EXEC_LOCAL}" "${dom}" --role user --timeout 300 \
-         --cmd "systemcheck --cli --leak-tests --function check_tor_socks_port"; then
+         --cmd "$(tor_port_check_cmd check_tor_socks_port)"; then
          return 0
       fi
       printf '%s\n' "${me}: clean-live: Tor not warm yet on ${dom} (attempt ${attempt}); retrying"
@@ -1804,7 +1811,7 @@ ws_assert_root() {
       || die "${SETUP_RC}" "WS root preflight did not confirm uid 0 via dsudo: ${out}"
 }
 
-## Functional positive control: confirm LIVE Tor egress via the AppArmor-confined, hardened
+## Functional positive control: confirm LIVE Tor egress via the AppArmor-confined
 ## systemcheck -- a stronger confirmer than a bespoke curl/JSON parse (a subverted control would
 ## mask a dead link). Confirm BOTH ports: systemcheck's check_tor_socks_or_trans_port is an OR, so
 ## a single-port pass could ride a HALF-broken Tor; require SocksPort AND TransPort. Runs as
@@ -1816,7 +1823,7 @@ ws_tor_confirm() {
    local port
    for port in check_tor_socks_port check_tor_trans_port; do
       guest_run_shown "${VBOX_EXEC_LOCAL}" "${ws}" --role sysmaint --timeout 300 \
-         --cmd "systemcheck --cli --leak-tests --function ${port}" \
+         --cmd "$(tor_port_check_cmd "${port}")" \
          || return "${SETUP_RC}"
    done
    return 0
@@ -2175,7 +2182,7 @@ ws_func_tor_gate() {
       ok='true'
       for port in check_tor_socks_port check_tor_trans_port; do
          guest_run_shown "${VBOX_EXEC_LOCAL}" "${ws}" --role user --timeout 300 \
-            --cmd "systemcheck --cli --leak-tests --function ${port}" || ok='false'
+            --cmd "$(tor_port_check_cmd "${port}")" || ok='false'
       done
       if [ "${ok}" = 'true' ]; then
          ## Story: Tor bootstrap gate passed. The Gateway state is TEXTUAL (systemcheck positive

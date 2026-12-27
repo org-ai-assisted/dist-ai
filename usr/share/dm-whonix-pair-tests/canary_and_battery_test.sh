@@ -448,9 +448,9 @@ chmod +x "${work}/vbe"
 
 ## --- ws_tor_confirm: systemcheck positive control, BOTH Tor ports, sysmaint, no sudo ---------
 out="$(ws_tor_confirm)"
-rc=0; has "systemcheck --cli --leak-tests --function check_tor_socks_port" "${out}" || rc=1
+rc=0; has "SYSTEMCHECK_CONFINE=0 systemcheck --cli --leak-tests --function check_tor_socks_port" "${out}" || rc=1
 check 'ws_tor_confirm: confirms Tor SocksPort via the AppArmor-confined systemcheck' "${rc}"
-rc=0; has "systemcheck --cli --leak-tests --function check_tor_trans_port" "${out}" || rc=1
+rc=0; has "SYSTEMCHECK_CONFINE=0 systemcheck --cli --leak-tests --function check_tor_trans_port" "${out}" || rc=1
 check 'ws_tor_confirm: confirms Tor TransPort too (BOTH ports -- not the SocksPort-or-TransPort OR)' "${rc}"
 rc=0; has "--role sysmaint" "${out}" || rc=1
 check 'ws_tor_confirm: runs systemcheck in the sysmaint session (the booted role)' "${rc}"
