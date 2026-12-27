@@ -27,6 +27,7 @@
 ##   - --set-level is its OWN operation: combining it with --check / a level
 ##     argument, or giving it twice / no level, fails closed
 ##   - --set-level as non-root fails closed with the root-check error
+##   - a second --set-level fails while the first holds the lock, and changes nothing
 ##
 ## Drives the REAL remount-secure and the REAL shipped templates (a symlink farm
 ## bridges the '#security-misc-shared' install-name suffix -- no copy, so the test
@@ -138,7 +139,14 @@ source_config() {
   done
 }
 STUB
+## The real lockfile.sh. It keeps its locks below XDG_RUNTIME_DIR.
+helper_scripts_repo="${HELPER_SCRIPTS_PATH:-${repo}/../helper-scripts}"
+lockfile_sh="$(realpath -- "${helper_scripts_repo}/usr/libexec/helper-scripts/lockfile.sh")"
+[ -f "${lockfile_sh}" ] || fail "lockfile.sh missing: '${lockfile_sh}'."
+ln --symbolic -- "${lockfile_sh}" "${helper_lib_dir}/lockfile.sh"
 export HELPER_SCRIPTS_PATH="${test_dir}/helper"
+export XDG_RUNTIME_DIR="${test_dir}/xdg"
+mkdir --mode=0700 -- "${XDG_RUNTIME_DIR}"
 
 ## Stub 'id' so remount-secure's root detection ('id -u') reports RS_TEST_UID
 ## rather than the runner's real uid: unset / 0 drives the root path, a non-zero
@@ -298,6 +306,33 @@ out="$(RS_TEST_UID=1000 bash -- "${rs_bin}" --set-level 2 2>&1)" || rc="$?"
 grep --quiet 'must be run as root' <<< "${out}" \
   || fail "--set-level as non-root failed for the wrong reason (no root-check error)."
 
+## A second --set-level must fail while the first one runs, and change nothing. The
+## stubbed 'mv' holds the first one between writing the staging file and renaming it.
+bash -- "${rs_bin}" --set-level 0 >/dev/null || fail "--set-level 0 exited non-zero."
+mkfifo -- "${test_dir}/reached" "${test_dir}/continue"
+cat > "${stub_dir}/mv" <<STUB
+#!/bin/bash
+printf '%s\n' reached > '${test_dir}/reached'
+read -r _ < '${test_dir}/continue'
+exec /usr/bin/mv "\$@"
+STUB
+chmod 0755 -- "${stub_dir}/mv"
+bash -- "${rs_bin}" --set-level 1 >/dev/null 2>&1 &
+first_pid="$!"
+read -r -t 60 _ <> "${test_dir}/reached" || fail "first --set-level never reached 'mv'."
+safe-rm --force -- "${stub_dir}/mv"
+rc=0
+out="$(bash -- "${rs_bin}" --set-level 2 2>&1)" || rc="$?"
+level="$(print_config_level)"
+printf '%s\n' continue > "${test_dir}/continue"
+first_rc=0
+wait "${first_pid}" || first_rc="$?"
+[ "${rc}" -eq 75 ] || fail "concurrent --set-level exited ${rc}, expected 75: ${out}"
+[ "${level}" = '0' ] || fail "concurrent --set-level changed the level to '${level}'."
+[ "${first_rc}" -eq 0 ] || fail "first --set-level exited ${first_rc}."
+level="$(print_config_level)"
+[ "${level}" = '1' ] || fail "after the first --set-level: expected '1', got '${level}'."
+
 ## --- the whole suite must stay honest under a RELATIVE TMPDIR ---
 ## 'mktemp -t' preserves a relative TMPDIR verbatim; a relative test_dir would
 ## dangle the sentinel symlink above and silently void the write-through check.
@@ -321,6 +356,7 @@ if [ -z "${RS_SET_LEVEL_TMPDIR_CANARY:-}" ]; then
       && mkdir -- reltmp \
       && RS_SET_LEVEL_TMPDIR_CANARY=1 TMPDIR=reltmp \
          REMOUNT_SECURE_BIN="${canary_rs_bin}" SECURITY_MISC_REPO="${canary_repo}" \
+         HELPER_SCRIPTS_PATH="${lockfile_sh%/usr/libexec/*}" \
          bash -- "${self}"
   ) >/dev/null 2>&1 || canary_rc="$?"
   safe-rm --recursive --force -- "${canary_base}"

@@ -12,6 +12,7 @@
 ##    trigger a root bind-remount -- the security-critical gate),
 ##  - ONLY on session open (never on close),
 ##  - ONLY when /home/sysmaint is currently noexec (remount-secure level 3),
+##  - ONLY in a private mount namespace,
 ##  - and then issues exactly the self-bind + exec remount.
 ##
 ## Drives the REAL helper from the checkout. mount/findmnt are exported shell
@@ -71,7 +72,21 @@ findmnt() {
 mount() {
    printf '%s\n' "MOUNT $*" >>"${call_log}"
 }
-export -f findmnt mount
+# shellcheck disable=SC2317  # called indirectly in a child `bash <helper>`
+readlink() {
+   case "$*" in
+      '-- /proc/self/ns/mnt')
+         printf '%s\n' "${FAKE_SELF_NAMESPACE:-mnt:[2]}"
+         ;;
+      '-- /proc/1/ns/mnt')
+         printf '%s\n' 'mnt:[1]'
+         ;;
+      *)
+         return 1
+         ;;
+   esac
+}
+export -f findmnt mount readlink
 
 fail=0
 checked=0
@@ -152,6 +167,14 @@ if [ "${helper_rc}" -eq 0 ] && findmnt_seen && [ "$(mount_count)" -eq 0 ]; then
    report 'already-exec home is left alone' yes
 else
    report 'already-exec home is left alone' no
+fi
+
+## 6. In the mount namespace of the system, the remount would affect every process.
+run_helper PAM_USER=sysmaint PAM_TYPE=open_session FAKE_MOUNT_OPTIONS='rw,nosuid,nodev,noexec' FAKE_SELF_NAMESPACE='mnt:[1]'
+if [ "${helper_rc}" -ne 0 ] && [ "$(mount_count)" -eq 0 ]; then
+   report 'no remount outside a private mount namespace' yes
+else
+   report 'no remount outside a private mount namespace' no
 fi
 
 if [ "${checked}" -eq 0 ] && [ "${fail}" -eq 0 ]; then
