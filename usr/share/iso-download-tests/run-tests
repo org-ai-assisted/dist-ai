@@ -354,7 +354,7 @@ scenario_spaced_name_verifies() {
 scenario_wiki_crlf_version_tolerated() {
    local fix ver img
    ver='18.4.0.5'
-   ## The /wiki/api/version-stable body is untrusted network input and may
+   ## The /wiki/api/version-stable.txt body is untrusted network input and may
    ## arrive with CRLF line endings; sanitize_wiki_version must strip the trailing
    ## CR or validate_version rejects the version as non-[0-9.] (die 3).
    fix="$(make_fixture_into wikicrlf --version "${ver}" --wiki-crlf)"
@@ -485,6 +485,24 @@ scenario_resume_drops_bad_partial() {
    assert_file_absent "bad partial dropped from resume dir" "${out_dir}/.iso-download-resume/${img}"
 }
 
+scenario_resume_ignores_planted_symlink() {
+   local fix ver victim
+   ver='18.4.0.5'
+   fix="$(make_fixture_into resumelink --version "${ver}")"
+   cur_map="${fix}/urlmap"
+   victim="${test_root}/victim"
+   printf '%s\n' 'untouched' > "${victim}"
+   mkdir --parents -- "${out_dir}/.iso-download-resume"
+   ln --symbolic -- "${victim}" "${out_dir}/.iso-download-resume/fetch_text.tmp"
+
+   run_tool --vmname "${vmname}" --desktop "${desktop}" --arch "${arch}" \
+      --channel stable --download-base "${download_base}" --wiki-base "${wiki_base}" \
+      --output-dir "${out_dir}" --cert "${fix}/${cert_name}" --resume
+
+   assert_rc_zero "resume with a planted symlink" "${tool_rc}"
+   assert_grep "symlink target not written" '^untouched$' "${victim}"
+}
+
 ## ---------------------------------------------------------------------------
 ## runner
 ## ---------------------------------------------------------------------------
@@ -507,6 +525,7 @@ all_scenarios=(
    scenario_print_version_developers_highest
    scenario_resume_verifies_and_persists_dir
    scenario_resume_drops_bad_partial
+   scenario_resume_ignores_planted_symlink
 )
 
 should_run() {
