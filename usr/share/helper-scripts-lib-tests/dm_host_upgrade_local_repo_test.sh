@@ -161,9 +161,18 @@ run 'Inst systemcheck [1] (2 local)'
 check "a missing initrd keeps the good snapshot" 0 "$(count 'btrfs|--yes')"
 printf '%s\n' 'initrd' > "${work}/boot/initrd.img-2"
 
-printf '%s\n' 'kernel' > "${work}/boot/vmlinuz-1.dpkg-bak"
+mkdir -- "${work}/boot/vmlinuz-dir"
+printf '%s\n' 'kernel' | tee -- "${work}/boot/vmlinuz-1.dpkg-bak" "${work}/boot/vmlinuz-1.sig" \
+  "${work}/boot/vmlinuz-1.old" > /dev/null
 run 'Inst systemcheck [1] (2 local)'
-check "a backup copy of a kernel needs no initrd" 0 "${rc}"
+check "what GRUB skips or pairs with another initrd needs none" 0 "${rc}"
+for copy in '2.bak' '2~' '3.old'; do
+  printf '%s\n' 'kernel' > "${work}/boot/vmlinuz-${copy}"
+  run 'Inst systemcheck [1] (2 local)'
+  check "a kernel copy that GRUB boots needs an initrd: ${copy}" 1 \
+    "$(grep --count --fixed-strings "boot/initrd.img-${copy}" "${work}/out" || true)"
+  safe-rm --force -- "${work}/boot/vmlinuz-${copy}"
+done
 
 mkdir -- "${work}/snapshots/pre-local-repo-upgrade.new"
 run 'Inst systemcheck [1] (2 local)'

@@ -62,15 +62,16 @@ unfinished_packages() {
 missing_initrds() {
   local kernel version
   for kernel in "${boot_dir}"/vmlinuz-*; do
-    [ -e "${kernel}" ] || continue
+    [ -f "${kernel}" ] || continue
     version="${kernel##*/vmlinuz-}"
     case "${version}" in
-      ## Backup copies are not booted.
-      *.dpkg-*|*.bak|*.old|*~)
+      ## What GRUB skips (grub_file_is_not_garbage). It does boot other copies, such as *.bak.
+      *.dpkg-*|*.rpmsave|*.rpmnew|*.sig)
         continue
         ;;
     esac
-    [ -s "${boot_dir}/initrd.img-${version}" ] || printf '%s\n' "${boot_dir}/initrd.img-${version}"
+    ## GRUB pairs a *.old kernel with the initrd of the name without .old, too.
+    [ -s "${boot_dir}/initrd.img-${version}" ] || [ -s "${boot_dir}/initrd.img-${version%.old}" ] || printf '%s\n' "${boot_dir}/initrd.img-${version}"
   done
 }
 
