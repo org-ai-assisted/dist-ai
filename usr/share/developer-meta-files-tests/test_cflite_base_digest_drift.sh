@@ -75,7 +75,7 @@ image_re='gcr\.io/oss-fuzz-base/base-builder-python([:@[:space:]]|$)'
 from_re="^[[:space:]]*FROM[[:space:]].*${image_re}"
 ## Any non-comment line, so an image named through ARG is checked too.
 any_base_re='^[^#]*gcr\.io/oss-fuzz-base/'
-tagged_base_re='gcr\.io/oss-fuzz-base/[a-z0-9-]+:ubuntu-20-04@sha256:'
+tagged_base_re='gcr\.io/oss-fuzz-base/[a-z0-9-]+:ubuntu-20-04@sha256:[0-9a-f]{64}([^0-9a-f]|$)'
 
 ## Discover every CFLite Dockerfile. -H dereferences only the root argument (a
 ## symlinked checkout), NOT internal symlinks -- so a checkout-controlled symlink

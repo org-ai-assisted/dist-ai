@@ -34,18 +34,15 @@ source_dir="$(readlink --canonicalize-existing -- "$1")"
 output_dir="$2"
 version_suffix="$3"
 
+work_dir="$(mktemp --directory)"
+cp --recursive --no-target-directory -- "${source_dir}" "${work_dir}/source"
+## After the copy: the output dir may be inside the source tree.
 mkdir --parents -- "${output_dir}"
 output_dir="$(readlink --canonicalize-existing -- "${output_dir}")"
 
 apt-get update --quiet
-apt-get install --yes --no-install-recommends build-essential devscripts equivs
-
-work_dir="$(mktemp --directory)"
-cp --recursive --no-target-directory -- "${source_dir}" "${work_dir}/source"
-cd -- "${work_dir}"
-mk-build-deps --install --remove \
-  --tool 'apt-get --yes --no-install-recommends' \
-  source/debian/control
+apt-get install --yes --no-install-recommends build-essential
+apt-get build-dep --yes --no-install-recommends "${work_dir}/source"
 
 cd -- "${work_dir}/source"
 source_name="$(dpkg-parsechangelog --show-field Source)"
@@ -59,7 +56,9 @@ ${source_name} (${source_version}${version_suffix}) UNRELEASED; urgency=medium
  -- Automated Build <builder@localhost>  ${build_date}
 EOF
 
-dpkg-buildpackage --no-sign
+## --tar-ignore without a pattern excludes VCS dirs; source format 1.0 would
+## otherwise pack .git into the tarball.
+dpkg-buildpackage --no-sign --source-option=--tar-ignore
 
 cp -- "${work_dir}"/*.deb "${work_dir}"/*.tar.* "${output_dir}/"
 ls -l -- "${output_dir}"
