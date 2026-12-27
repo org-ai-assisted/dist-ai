@@ -36,6 +36,18 @@ if [ ! -r "${subject}" ]; then
   exit 1
 fi
 
+## The subject logs via the python3 package 'sanitize_string' from helper-scripts,
+## which a checkout does not put on the default path.
+if [ -n "${HELPER_SCRIPTS_PATH:-}" ]; then
+  export PYTHONPATH="${HELPER_SCRIPTS_PATH}/usr/lib/python3/dist-packages${PYTHONPATH:+:${PYTHONPATH}}"
+fi
+
+## The subject refuses root.
+if [ "$(id --user)" = "0" ]; then
+  printf '%s\n' "FATAL: this test must run as a non-root user." >&2
+  exit 1
+fi
+
 work="$(mktemp --directory)"
 # shellcheck disable=SC2317  # invoked via the EXIT trap below
 cleanup_handler() {
@@ -43,34 +55,31 @@ cleanup_handler() {
 }
 trap cleanup_handler EXIT
 
-lock_error='another instance is already running|cannot create a lock directory'
-
-## check DESCRIPTION RUNTIME_DIR WANT_LOCK_ERROR OPTION...
+## check DESCRIPTION RUNTIME_DIR WANT_RC WANT_TEXT OPTION...
 check() {
-  local description runtime_dir want out got
+  local description runtime_dir want_rc want_text out rc
   description="${1}"
   runtime_dir="${2}"
-  want="${3}"
-  shift 3
-  out="$(env --unset=FLOCKER XDG_RUNTIME_DIR="${runtime_dir}" PATH="${work}/bin:${PATH}" \
-    "${subject}" "$@" 2>&1)" || true
-  got="no"
-  if grep --quiet --extended-regexp -- "${lock_error}" <<< "${out}"; then
-    got="yes"
-  fi
-  if [ "${got}" = "${want}" ]; then
+  want_rc="${3}"
+  want_text="${4}"
+  shift 4
+  rc=0
+  out="$(env --unset=FLOCKER HOME="${work}/home" XDG_RUNTIME_DIR="${runtime_dir}" \
+    PATH="${work}/bin:${PATH}" \
+    "${subject}" "$@" 2>&1)" || rc=$?
+  if [ "${rc}" = "${want_rc}" ] && [[ "${out}" == *"${want_text}"* ]]; then
     pass "${*}: ${description}"
     return 0
   fi
-  fail "${*}: ${description}"
+  fail "${*}: ${description} (exit code ${rc}, expected ${want_rc} and '${want_text}')"
   tail --lines=5 <<< "${out}" >&2
 }
 
-mkdir -- "${work}/bin"
+mkdir -- "${work}/bin" "${work}/home"
 # shellcheck disable=SC2016  # expanded by the stub, not here
 printf '%s\n' '#!/bin/bash' \
   'while [[ "${1-}" == -* ]]; do' \
-  '  case "${1}" in --user|-u) shift;; --) shift; break;; esac' \
+  '  case "${1}" in --user|-u|--chdir) shift;; --) shift; break;; esac' \
   '  shift' \
   'done' \
   'exec -- "$@"' > "${work}/bin/sudo"
@@ -81,12 +90,25 @@ mkdir --parents -- "${lock_dir}"
 exec {lock_fd}> "${lock_dir}/dist-installer-cli"
 flock --exclusive "${lock_fd}"
 
+locked='another instance is already running'
 for option in -h --help -V --version; do
-  check "works while locked" "${work}/runtime" no "${option}"
-  check "works without a runtime directory" "${work}/missing" no "${option}"
+  case "${option}" in
+    -h|--help)
+      want_text='Usage: '
+      ;;
+    *)
+      want_text='dist-installer-cli-standalone '
+      ;;
+  esac
+  check "works while locked" "${work}/runtime" 0 "${want_text}" "${option}"
+  check "works without a runtime directory" "${work}/missing" 0 "${want_text}" "${option}"
 done
-check "stays locked out" "${work}/runtime" yes --dry-run --guest whonix
-check "refused without a runtime directory" "${work}/missing" yes --dry-run --guest whonix
+check "stays locked out" "${work}/runtime" 75 "${locked}" --dry-run --guest whonix
+check "option value is not a help request" "${work}/runtime" 75 "${locked}" \
+  --dry-run --directory-prefix "${work}/a --help b"
+check "help after end of options stays locked out" "${work}/runtime" 75 "${locked}" -- --help
+check "refused without a runtime directory" "${work}/missing" 1 'no per-user runtime dir' \
+  --dry-run --guest whonix
 
 harness_summary
 exit "$(harness_rc)"
