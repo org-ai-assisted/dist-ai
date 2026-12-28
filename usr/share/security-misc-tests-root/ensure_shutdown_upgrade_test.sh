@@ -8,8 +8,9 @@
 ## A package upgrade must also replace the copy of emerg-shutdown in memory.
 ## Otherwise, the next shutdown is guarded by the old version.
 ##
-## Runs the real build script and the real tmpfiles.d file, in the order of the
-## package installation. Private mounts keep the real /usr and /run unchanged.
+## Runs the real build script, then the real tmpfiles.d file, as the package
+## installation does. The copy must be right after each, because an installation
+## can fail in between. Private mounts keep the real /usr and /run unchanged.
 
 set -o errexit
 set -o nounset
@@ -47,8 +48,10 @@ done
 mkdir -- /run/initramfs
 printf "%s\n" "old version" > /run/initramfs/ensure-shutdown
 /usr/libexec/security-misc/build-emerg-shutdown
+cmp -- /usr/bin/emerg-shutdown /run/initramfs/ensure-shutdown
 systemd-tmpfiles --create 30_security-misc-ensure-shutdown.conf
 cmp -- /usr/bin/emerg-shutdown /run/initramfs/ensure-shutdown
+[ "$(stat --format=%a /run/initramfs/ensure-shutdown)" = "700" ]
 '
 
 if ! unshare --mount -- bash -c "${upgrade_script}" bash \
