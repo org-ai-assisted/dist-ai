@@ -275,12 +275,16 @@ def run() -> int:
            "a sibling path the tree holds is navigated")
 
         # The browser venv ships neither defusedxml nor yaml: the lane must load without them.
+        probe = """
+import sys
+sys.path.insert(0, sys.argv[1])
+sys.modules['defusedxml'] = sys.modules['yaml'] = None
+import dist_ai.webcheck.webplatform
+sys.exit('dist_ai.webcheck.site' in sys.modules)
+"""
         lane = subprocess.run(
             [sys.executable, '-Bsc',
-             "import sys; sys.path.insert(0, sys.argv[1]); "
-             "sys.modules['defusedxml'] = sys.modules['yaml'] = None; "
-             "import dist_ai.webcheck.webplatform; "
-             "sys.exit('dist_ai.webcheck.site' in sys.modules)",
+             probe,
              os.path.dirname(os.path.dirname(os.path.dirname(wp.__file__)))],
             check=False, capture_output=True, text=True)
         ck(lane.returncode == 0, "the browser lane loads without site.py's dependencies (%s)"
