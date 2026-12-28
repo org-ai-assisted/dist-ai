@@ -62,7 +62,7 @@ trap cleanup EXIT
 
 ## VALID results and homepage checkouts, so a fall-through passes the driver's
 ## probes and reaches the rsync sync step.
-make_homepage "${work}/homepage"
+make_homepage "${work}/org-ai-assisted.github.io"
 pages_repo="${work}/automated-test-results"
 git -c init.defaultBranch=master init --quiet "${pages_repo}"
 git init --quiet --bare "${work}/origin.git"
@@ -96,7 +96,6 @@ run_subject() {
    ## `command -v` before rsync, making the positive control vacuous regardless of PATH).
    PATH="${bin}:${PATH}" HOME="${work}" \
    TEST_RESULTS_REPO="${pages_repo}" \
-   TEST_RESULTS_HOMEPAGE_REPO="${work}/homepage" \
    TEST_RESULTS_STAGING_DIR="${work}/staging" \
    TEST_RESULTS_SITE_GENERATE="${bin}/test-results-site-generate" \
    TEST_RESULTS_SITE_DEPLOY="${bin}/site-deploy" \

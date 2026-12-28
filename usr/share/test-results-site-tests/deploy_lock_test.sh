@@ -49,7 +49,7 @@ cleanup(){
 trap cleanup EXIT
 
 ## Throwaway checkouts the way test-results-deploy validates them.
-make_homepage "${work}/homepage"
+make_homepage "${work}/org-ai-assisted.github.io"
 pages="${work}/automated-test-results"
 mkdir --parents -- "${pages}"
 git -c init.defaultBranch=master -C "${pages}" init --quiet
@@ -79,7 +79,6 @@ run_instance(){
    PATH="${bin}:${PATH}" \
    TEST_RESULTS_DEPLOY_TARGET='stub' \
    TEST_RESULTS_REPO="${pages}" \
-   TEST_RESULTS_HOMEPAGE_REPO="${work}/homepage" \
    TEST_RESULTS_REMOTE='/var/www/results' \
       "${deploy}" >/dev/null 2>&1 || true
 }

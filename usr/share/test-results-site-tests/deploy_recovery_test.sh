@@ -57,7 +57,7 @@ cleanup() {
 trap cleanup EXIT
 
 ## Pages repo + an EMPTY bare origin (nothing pushed -> ls-remote returns no master tip).
-make_homepage "${work}/homepage"
+make_homepage "${work}/org-ai-assisted.github.io"
 pages="${work}/automated-test-results"
 mkdir --parents -- "${pages}"
 git -c init.defaultBranch=master -C "${pages}" init --quiet
@@ -123,7 +123,7 @@ run_driver() {
    ## sibling-resolves site-deploy and honors this override, never a stale PATH copy.
    PATH="${bin}:${PATH}" HOME="${work}" SOURCE_DATE_EPOCH=1700000000 \
    TEST_RESULTS_SITE_DEPLOY="${seam_dir}/site-deploy" \
-   TEST_RESULTS_DEPLOY_TARGET='stub' TEST_RESULTS_REPO="${pages}" TEST_RESULTS_HOMEPAGE_REPO="${work}/homepage" \
+   TEST_RESULTS_DEPLOY_TARGET='stub' TEST_RESULTS_REPO="${pages}" \
    TEST_RESULTS_REMOTE='/var/www/results' \
    TEST_RESULTS_PAGES_OWNER_REPO='org-ai-assisted/automated-test-results' \
    TEST_RESULTS_CONFIRM_TIMEOUT=5 \

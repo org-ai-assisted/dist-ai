@@ -73,7 +73,8 @@ rsync_rsh="${TEST_RESULTS_RSYNC_RSH:-ssh -o BatchMode=yes -o VisualHostKey=no}"
 rsync_remote="${TEST_RESULTS_RSYNC_REMOTE:-${target}:${results_remote}}"
 results_repo="${TEST_RESULTS_REPO:-${HOME}/private-sources/automated-test-results}"
 ## The site the results are served under; its published front page supplies their header and footer.
-homepage_repo="${TEST_RESULTS_HOMEPAGE_REPO:-${HOME}/private-sources/org-ai-assisted.github.io}"
+results_repo="${results_repo%/}"
+homepage_repo="$(dirname -- "${results_repo}")/org-ai-assisted.github.io"
 ## Disk-backed base (NOT the ~2G /tmp tmpfs) for the PERSISTENT plane mirror and the throwaway
 ## scratch. A disk base is the default so the safe path needs nothing recalled; override with
 ## TEST_RESULTS_STAGING_DIR.
@@ -153,6 +154,12 @@ flock --timeout 3600 "${lock_fd}" \
 repo_vars="$(git rev-parse --local-env-vars)" || die "cannot list git's repository variables"
 mapfile -t repo_vars <<< "${repo_vars}"
 unset -v "${repo_vars[@]}"
+
+## Before anything is staged: 'git add' would mark a merge conflict as resolved, and a commit on a
+## detached HEAD (rebase, bisect) belongs to no branch.
+results_branch="$(git -C "${results_repo}" symbolic-ref --quiet HEAD)" || results_branch='detached HEAD'
+[ "${results_branch}" = 'refs/heads/master' ] || die "${results_repo} is not on master: ${results_branch}"
+[ ! -e "${results_repo}/.git/MERGE_HEAD" ] || die "${results_repo} has an unfinished merge"
 
 ## Owner-only everything this deploy writes locally: the PERSISTENT mirror holds the RAW plane --
 ## screenshots AND pre-redaction OCR sidecars (the generator redacts/masks only on the way to the

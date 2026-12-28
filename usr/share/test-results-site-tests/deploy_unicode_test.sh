@@ -104,7 +104,7 @@ HOOK
 chmod +x -- "${hooks_dir}/pre-commit"
 
 ## Pages repo + an EMPTY bare origin (ls-remote returns no master tip -> the publish branch runs).
-make_homepage "${work}/homepage"
+make_homepage "${work}/org-ai-assisted.github.io"
 pages="${work}/automated-test-results"
 mkdir --parents -- "${pages}"
 git -c init.defaultBranch=master -C "${pages}" init --quiet
@@ -208,7 +208,7 @@ chmod +x -- "${gen}"
 out="$( \
    PATH="${bin}:${PATH}" HOME="${work}" SOURCE_DATE_EPOCH=1700000000 \
    TEST_RESULTS_SITE_GENERATE="${gen}" TEST_RESULTS_SITE_DEPLOY="${seam_dir}/site-deploy" \
-   TEST_RESULTS_DEPLOY_TARGET='stub' TEST_RESULTS_REPO="${pages}" TEST_RESULTS_HOMEPAGE_REPO="${work}/homepage" \
+   TEST_RESULTS_DEPLOY_TARGET='stub' TEST_RESULTS_REPO="${pages}" \
    TEST_RESULTS_REMOTE='/var/www/results' \
    TEST_RESULTS_PAGES_OWNER_REPO='org-ai-assisted/automated-test-results' \
    TEST_RESULTS_CONFIRM_TIMEOUT=5 TEST_RESULTS_CONFIRM_POLL_INTERVAL=1 \

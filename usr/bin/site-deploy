@@ -231,8 +231,10 @@ compose_gate_tree() {
    [ -n "${parent_tip}" ] || die 1 "origin of ${parent_repo} has no master. Refusing to publish."
    env --unset=GIT_DIR git -C "${parent_repo}" fetch --quiet origin "${parent_tip}" \
       || die 1 "cannot fetch origin/master of ${parent_repo}. Refusing to publish."
-   env --unset=GIT_DIR git -C "${parent_repo}" archive "${parent_tip}" | tar --extract --directory="${gate_dir}"
-   git -C "${repo_dir}" archive "${gated_head}" | tar --extract --directory="${gate_dir}/${mount}"
+   env --unset=GIT_DIR git -C "${parent_repo}" archive "${parent_tip}" -- . ":(exclude)${mount}" \
+      | tar --extract --directory="${gate_dir}"
+   git -C "${repo_dir}" archive "${gated_head}" -- . ':(exclude).github' \
+      | tar --extract --directory="${gate_dir}/${mount}"
 }
 
 compose_dir=''

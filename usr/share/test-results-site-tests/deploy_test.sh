@@ -71,7 +71,7 @@ cleanup() {
 trap cleanup EXIT
 
 ## Checkouts the driver insists on (checked before the pull).
-make_homepage "${workdir}/homepage"
+make_homepage "${workdir}/org-ai-assisted.github.io"
 pages_repo="${workdir}/automated-test-results"
 git -c init.defaultBranch=master init --quiet "${pages_repo}"
 git init --quiet --bare "${workdir}/origin.git"
@@ -103,7 +103,7 @@ done
 run_deploy() {
    ## $1 extra env assignments (space-separated KEY=VAL), rest ignored. Returns driver rc.
    local rc=0
-   PATH="${stubdir}:${PATH}" HOME="${workdir}" TEST_RESULTS_REPO="${pages_repo}" TEST_RESULTS_HOMEPAGE_REPO="${workdir}/homepage" \
+   PATH="${stubdir}:${PATH}" HOME="${workdir}" TEST_RESULTS_REPO="${pages_repo}" \
       TEST_RESULTS_DEPLOY_TARGET=server-admin TEST_RESULTS_REMOTE=/var/www/results \
       "${deploy}" >/dev/null 2>&1 || rc=$?
    return "${rc}"
@@ -167,7 +167,7 @@ check_eq "second run reuses the SAME persistent mirror dest (incremental, not re
 
 ## TEST_RESULTS_STAGING_DIR relocates the mirror base (safe default, overridable).
 override_base="${workdir}/custom-stage"
-PATH="${stubdir}:${PATH}" HOME="${workdir}" TEST_RESULTS_REPO="${pages_repo}" TEST_RESULTS_HOMEPAGE_REPO="${workdir}/homepage" \
+PATH="${stubdir}:${PATH}" HOME="${workdir}" TEST_RESULTS_REPO="${pages_repo}" \
    TEST_RESULTS_DEPLOY_TARGET=server-admin TEST_RESULTS_REMOTE=/var/www/results \
    TEST_RESULTS_STAGING_DIR="${override_base}" \
    "${deploy}" >/dev/null 2>&1 || true
@@ -176,7 +176,7 @@ check "TEST_RESULTS_STAGING_DIR relocates the mirror base" \
 
 ## TEST_RESULTS_MIRROR_DIR overrides the mirror location directly.
 override_mirror="${workdir}/custom-mirror"
-PATH="${stubdir}:${PATH}" HOME="${workdir}" TEST_RESULTS_REPO="${pages_repo}" TEST_RESULTS_HOMEPAGE_REPO="${workdir}/homepage" \
+PATH="${stubdir}:${PATH}" HOME="${workdir}" TEST_RESULTS_REPO="${pages_repo}" \
    TEST_RESULTS_DEPLOY_TARGET=server-admin TEST_RESULTS_REMOTE=/var/www/results \
    TEST_RESULTS_MIRROR_DIR="${override_mirror}" \
    "${deploy}" >/dev/null 2>&1 || true
@@ -193,7 +193,7 @@ mkdir --parents -- "${workdir}/${rel_base}"
 (
    cd -- "${workdir}" || exit 0
    CDPATH="${workdir}" PATH="${stubdir}:${PATH}" HOME="${workdir}" \
-      TEST_RESULTS_REPO="${pages_repo}" TEST_RESULTS_HOMEPAGE_REPO="${workdir}/homepage" TEST_RESULTS_DEPLOY_TARGET=server-admin \
+      TEST_RESULTS_REPO="${pages_repo}" TEST_RESULTS_DEPLOY_TARGET=server-admin \
       TEST_RESULTS_REMOTE=/var/www/results TEST_RESULTS_STAGING_DIR="${rel_base}" \
       "${deploy}" >/dev/null 2>&1 || true
 )

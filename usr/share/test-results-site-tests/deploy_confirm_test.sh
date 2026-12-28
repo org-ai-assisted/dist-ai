@@ -72,7 +72,7 @@ trap cleanup EXIT
 ## A real results repo with an initial committed tree. Its origin is a
 ## LOCAL empty bare (file://) so `git ls-remote origin master` returns nothing hermetically ->
 ## the driver takes the site-deploy branch, then confirms.
-make_homepage "${workdir}/homepage"
+make_homepage "${workdir}/org-ai-assisted.github.io"
 pages_repo="${workdir}/automated-test-results"
 bare="${workdir}/origin.git"
 git init --quiet --bare "${bare}"
@@ -164,7 +164,6 @@ run_deploy() {
    PATH="${bindir}:${PATH}" \
    TEST_RESULTS_DEPLOY_TARGET=stub \
    TEST_RESULTS_REPO="${pages_repo}" \
-   TEST_RESULTS_HOMEPAGE_REPO="${workdir}/homepage" \
    TEST_RESULTS_STAGING_DIR="${workdir}/stage" \
    TEST_RESULTS_SITE_GENERATE="${bindir}/generate-noop" \
    TEST_RESULTS_SITE_DEPLOY="${bindir}/site-deploy-noop" \

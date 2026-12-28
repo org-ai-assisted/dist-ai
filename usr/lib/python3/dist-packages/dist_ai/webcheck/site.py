@@ -411,7 +411,8 @@ def resolve_internal(root, page, target, mount=None, parent_roots=(),
             return ('file', _abs_candidates(target.lstrip('/'),
                                             list(parent_roots), navigational),
                     frag, raw_frag)
-        if any(target.startswith(prefix) and not os.path.isdir(os.path.join(root, prefix.strip('/')))
+        in_site = '/%s/' % _clamp(target.lstrip('/'))
+        if any(in_site.startswith(prefix) and not os.path.isdir(os.path.join(root, prefix.strip('/')))
                for prefix in KNOWN_PROJECT_PATHS):
             return None                          # valid sibling project-Pages path
         return ('file', _abs_candidates(target.lstrip('/'), [root], navigational),

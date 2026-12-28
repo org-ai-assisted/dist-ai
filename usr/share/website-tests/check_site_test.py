@@ -1460,6 +1460,9 @@ def run():
         check('resolve_internal: a similarly named path is still verified',
               check_site.resolve_internal(root, page, '/automated-test-results-x/',
                                           navigational=True) is not None)
+        check('resolve_internal: ".." out of a project-Pages path is still verified',
+              check_site.resolve_internal(root, page, '/automated-test-results/../missing',
+                                          navigational=True) is not None)
         _write(root, 'automated-test-results/index.html', '<main>r</main>')
         check('resolve_internal: project-Pages path present in the tree -> verified',
               check_site.resolve_internal(root, page, link, navigational=True) is not None)

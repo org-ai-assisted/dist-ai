@@ -64,6 +64,12 @@ git config --global init.defaultBranch master
 
 homepage="${work}/org-ai-assisted.github.io"
 make_homepage "${homepage}"
+## A copy of the results in the homepage repo is hidden by the results repo's own pages.
+mkdir -- "${homepage}/automated-test-results"
+printf '%s\n' 'stale' > "${homepage}/automated-test-results/stale.html"
+git -C "${homepage}" add -- automated-test-results
+git -C "${homepage}" commit --quiet -m 'old results'
+git -C "${homepage}" push --quiet origin master
 homepage_tip="$(git -C "${homepage}" rev-parse HEAD)"
 ## Unpublished homepage work must reach neither the results pages nor the gate.
 printf '%s\n' '<header>draft header</header>' '<footer>draft footer</footer>' > "${homepage}/index.html"
@@ -115,7 +121,6 @@ run_driver() {
       SITE_DEPLOY_WEBSITE_TESTS="${bin}/gate" \
       TEST_RESULTS_SITE_DEPLOY="${site_deploy}" \
       TEST_RESULTS_DEPLOY_TARGET='stub' TEST_RESULTS_REPO="${results}" \
-      TEST_RESULTS_HOMEPAGE_REPO="${homepage}" \
       TEST_RESULTS_PAGES_OWNER_REPO='org-ai-assisted/automated-test-results' \
       TEST_RESULTS_CONFIRM_TIMEOUT=5 \
          "${deploy}" 2>&1)" || rc="$?"
@@ -162,6 +167,10 @@ ok='false'
    && cmp --silent -- "${gate_tree}/automated-test-results/index.html" "${results}/index.html" && ok='true'
 result 'the gate sees the published homepage with the results mounted in it' "${ok}" "${out}"
 ok='false'
+[ ! -e "${gate_tree}/automated-test-results/stale.html" ] \
+   && [ ! -e "${gate_tree}/automated-test-results/.github" ] && ok='true'
+result 'the gate sees only the results that get published' "${ok}" "$(ls -A -- "${gate_tree}/automated-test-results")"
+ok='false'
 [ ! -e "$(cat -- "${work}/gate.dir")" ] && ok='true'
 result 'the combined tree is removed after the gate' "${ok}" "$(cat -- "${work}/gate.dir")"
 
@@ -182,6 +191,22 @@ out="$(cd -- "${results}" && GIT_DIR="${results}/.git" HOME="${work}" XDG_CACHE_
 ok='false'
 [ "${rc}" -eq 0 ] && [[ "$(cat -- "${gate_tree}/index.html")" == *'published header'* ]] && ok='true'
 result 'the gate composes the site under an inherited GIT_DIR' "${ok}" "${out}"
+
+## Someone else's unfinished git work is left alone.
+head_before="$(git -C "${results}" rev-parse HEAD)"
+git -C "${results}" checkout --quiet --detach
+run_driver 1700150000
+ok='false'
+[ "${rc}" -ne 0 ] && [ "$(git -C "${results}" rev-parse HEAD)" = "${head_before}" ] \
+   && [ -z "$(git -C "${results}" status --porcelain)" ] && ok='true'
+result 'a detached HEAD is refused before anything changes' "${ok}" "${out}"
+git -C "${results}" checkout --quiet master
+printf '%s\n' "${head_before}" > "${results}/.git/MERGE_HEAD"
+run_driver 1700150000
+ok='false'
+[ "${rc}" -ne 0 ] && [ -z "$(git -C "${results}" status --porcelain)" ] && ok='true'
+result 'an unfinished merge is refused before anything changes' "${ok}" "${out}"
+safe-rm --force -- "${results}/.git/MERGE_HEAD"
 
 ## A second writer: refused before the gate, not after it.
 other="${work}/other"
