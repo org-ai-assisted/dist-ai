@@ -156,6 +156,7 @@ set_window_rule() { : ; }                ## no compositor: skip the labwc window
 find_window() { printf '%s' '12345'; }  ## a non-empty window id
 wait_window_ready() { : ; }
 st_wait_render_settled() { : ; }
+# shellcheck disable=SC2034  # read by the sourced zoom_live_capture
 SHOTS_CMDLOG="${work}/cmdlog"
 SHOT_PROMPT='user@host:~$ '
 shots_transcript_has_content() { [ "${ZL_STUB_MODE:-ok}" != 'empty-board' ]; }
@@ -195,7 +196,9 @@ for lvl in 50 150 400; do
    check "${n}" '1' "zoom-live issues exactly one live 'ctl zoom --tab id:0 ${lvl}'"
 done
 n="$(grep --count --fixed-strings -- 'ctl send-text --tab id:0 --submit cat tui-showcase-withprompt.payload' "${ctl_log}" || true)"
-check "${n}" '3' 'zoom-live draws the board once per level through remote control'
+check "${n}" '4' 'zoom-live draws the board before the first zoom and at every level'
+first="$(grep --extended-regexp --max-count=1 -- '^ctl (send-text|zoom) ' "${ctl_log}" | cut -d ' ' -f 2 || true)"
+check "${first}" 'send-text' 'the first zoom resizes a filled board'
 ## Exactly one shot per level, named zoom-live-<zero-padded-pct>.png.
 for f in zoom-live-050.png zoom-live-150.png zoom-live-400.png; do
    n="$(grep --count --fixed-strings -- "${f}" "${capture_log}" || true)"

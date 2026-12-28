@@ -711,6 +711,12 @@ zoom_live_capture() {  ## $@=zoom levels (percent); default band if none
       failures=$(( failures + 1 ))
    fi
 
+   ## Draw the board once, so that the first level too resizes a filled screen.
+   env PYTHONPATH="${st_pkg}" "${st_bin}" ctl send-text --tab "id:${st_tab_id}" --submit "${st_cmd}" \
+      >/dev/null 2>&1 || true
+   sleep 1
+   st_wait_render_settled "${stwid}"
+
    for level in "${levels[@]}"; do
       ## Validate BEFORE the arithmetic below: a non-numeric level aborts the `$(( 10#... ))` under
       ## errexit, collapsing the filename to `zoom-live-.png` (a silent overwrite). Accept only a
