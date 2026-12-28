@@ -27,13 +27,13 @@ class TestFailureMarker(unittest.TestCase):
     def test_marker_cleared_before_new_attempt(self) -> None:
         """Startup removes the marker before the failing attempt sets it."""
 
-        ## rm and touch are shadowed: the real marker path needs root.
+        ## safe-rm and touch are shadowed: the real marker path needs root.
         ## qubesdb-read is shadowed to fail, so the script exits before its
         ## endless wait for the server socket on every machine.
         result = run_sourced(
             locate_script('sdwdate-gui-qubes-proxy-helper'),
             '''
-            rm() { printf 'REMOVE %s\\n' "${@: -1}"; }
+            safe-rm() { printf 'REMOVE %s\\n' "${@: -1}"; }
             touch() { printf 'CREATE %s\\n' "${@: -1}"; }
             qubesdb-read() { return 1; }
             source "${SDWDATE_GUI_SCRIPT}"
