@@ -60,6 +60,13 @@ KNOWN_PROJECT_PATHS: tuple[str, ...] = (
     '/%s/' % RESULTS_SUBDIR,
 )
 
+
+def absent_project_paths(root: str) -> tuple[str, ...]:
+    """The KNOWN_PROJECT_PATHS that ROOT does not hold, so only the live site can serve them."""
+    return tuple(prefix for prefix in KNOWN_PROJECT_PATHS
+                 if not os.path.isdir(os.path.join(root, prefix.strip('/'))))
+
+
 # Sub-sites served UNDER another family site's domain (a project-Pages repo): the
 # subsite's directory basename -> (parent site directory basename, mount path
 # under the parent domain). A subsite's root-absolute links resolve against its
@@ -412,8 +419,7 @@ def resolve_internal(root, page, target, mount=None, parent_roots=(),
                                             list(parent_roots), navigational),
                     frag, raw_frag)
         in_site = '/%s/' % _clamp(target.lstrip('/'))
-        if any(in_site.startswith(prefix) and not os.path.isdir(os.path.join(root, prefix.strip('/')))
-               for prefix in KNOWN_PROJECT_PATHS):
+        if in_site.startswith(absent_project_paths(root)):
             return None                          # valid sibling project-Pages path
         return ('file', _abs_candidates(target.lstrip('/'), [root], navigational),
                 frag, raw_frag)

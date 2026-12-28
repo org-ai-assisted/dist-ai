@@ -256,6 +256,23 @@ def run() -> int:
         site.check_view_transition(root, f, pages)
         ck(f == [], "whitespace-padded stylesheet href resolves (got %r)" % f)
 
+        # The navigation probe follows a link the local server can answer: a sibling repo's path
+        # only when the tree holds it, any other link always (a broken one must still fail).
+        nroot = os.path.join(tmp, 'n', 'site')
+        os.makedirs(nroot)
+        base = 'http://127.0.0.1:1'
+        absent = site.absent_project_paths(nroot)
+        sibling = site.KNOWN_PROJECT_PATHS[0]
+        ck(not wp.nav_testable(base + sibling + 'run/', absent), "absent sibling path not navigated")
+        ck(not wp.nav_testable(base + sibling.rstrip('/'), absent),
+           "absent sibling path without its slash not navigated")
+        ck(wp.nav_testable(base + sibling.rstrip('/') + '-x/', absent),
+           "a longer name is not the sibling path")
+        ck(wp.nav_testable(base + '/missing/', absent), "an unknown link is still navigated")
+        os.makedirs(os.path.join(nroot, sibling.strip('/')))
+        ck(wp.nav_testable(base + sibling, site.absent_project_paths(nroot)),
+           "a sibling path the tree holds is navigated")
+
     sys.stdout.write("check_webplatform_test: %d pass, %d fail, 0 skip\n"
                      % (stats["pass"], stats["fail"]))
     return 1 if stats["fail"] else 0

@@ -37,6 +37,7 @@ import hashlib
 import json
 import re
 import sys
+import urllib.parse
 
 from dist_ai.printable import printable
 from dist_ai.webcheck._browser import chromium_launch_args
@@ -359,7 +360,13 @@ _VT_CSSOM_JS = r"""
 """
 
 
-async def _probe_page(browser, base: str, path: str) -> dict:
+def nav_testable(href: str, absent_paths: tuple[str, ...]) -> bool:
+    """Whether the local server can answer HREF: not a path only a sibling repo serves live."""
+    path = urllib.parse.urlsplit(href).path.rstrip('/') + '/'
+    return not path.startswith(absent_paths)
+
+
+async def _probe_page(browser, base: str, path: str, absent_paths: tuple[str, ...]) -> dict:
     """Drive one page through the full functional check in real chromium over CDP."""
     from playwright.async_api import Error as PwError  # noqa: F401  (engine present here)
 
@@ -394,7 +401,9 @@ async def _probe_page(browser, base: str, path: str) -> dict:
                 try:
                     # The resolved .href DOM property (absolute URL), not the raw relative
                     # attribute -- page.goto needs an absolute URL.
-                    first_href = await page.eval_on_selector(sel, 'el => el.href')
+                    href = await page.eval_on_selector(sel, 'el => el.href')
+                    if nav_testable(href, absent_paths):
+                        first_href = href
                 except Exception:  # noqa: BLE001 -- best-effort; keep scanning
                     pass
             try:
@@ -435,7 +444,7 @@ async def _probe_page(browser, base: str, path: str) -> dict:
             pass
 
 
-async def check(base: str, paths: list[str]) -> int:
+async def check(base: str, paths: list[str], absent_paths: tuple[str, ...]) -> int:
     from playwright.async_api import async_playwright
 
     overall = 0
@@ -446,7 +455,7 @@ async def check(base: str, paths: list[str]) -> int:
             _skip('chromium engine unavailable: %s' % exc)
         try:
             for path in paths:
-                res = await _probe_page(browser, base, path)
+                res = await _probe_page(browser, base, path, absent_paths)
                 label = printable(path or '/')
                 if 'bad_status' in res:
                     print('FAIL %-28s served HTTP %d (not a real page)'
@@ -549,6 +558,7 @@ def check_roots(roots: list[str]) -> int:
 
     from dist_ai.webcheck.mobile import (
         _MountHandler, _MountingTCPServer, _page_urls, SUBSITES)
+    from dist_ai.webcheck.site import absent_project_paths
 
     by_name = {os.path.basename(r): r for r in roots}
     # Group into docroots exactly like console.check_roots / mobile.main(): a subsite is mounted
@@ -594,7 +604,7 @@ def check_roots(roots: list[str]) -> int:
                 p = (mnt.rstrip('/') + '/') if mnt else '/'
                 if p not in paths:
                     paths.append(p)
-            if asyncio.run(check(base, paths)) != 0:
+            if asyncio.run(check(base, paths, absent_project_paths(docroot))) != 0:
                 overall = 1
         finally:
             httpd.shutdown()
