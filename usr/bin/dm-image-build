@@ -694,7 +694,7 @@ main() {
    export user_name="${build_user}"
    ## sudo opens a PAM session, where pam_namespace mounts another /tmp than a build started by
    ## systemd-run sees. The build hands temporary directories to root, so use one that both see.
-   export TMPDIR="${HOME}/.cache/dm-image-build-tmp"
+   export TMPDIR="${HOME}/dm-image-build-tmp"
    install --directory --mode=0700 -- "${TMPDIR}"
    ## Build isolation. --build-slot NAME opts into a COMPLETE per-slot boundary: exporting
    ## dist_build_slot slot-qualifies the package output (${HOME}/derivative-binary/NAME), the local

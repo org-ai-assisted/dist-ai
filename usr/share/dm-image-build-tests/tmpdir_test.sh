@@ -51,7 +51,7 @@ source "${subject}"
 running_in_qube() { return 1; }
 
 fail=0
-expected="${HOME}/.cache/dm-image-build-tmp"
+expected="${HOME}/dm-image-build-tmp"
 mkdir -- "${work}/inherited"
 for inherited in "" "${work}/inherited"; do
   true > "${RECORD}"
