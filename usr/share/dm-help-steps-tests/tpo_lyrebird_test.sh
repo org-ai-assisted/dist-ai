@@ -158,6 +158,8 @@ check "two versions of ours are an error" "$(compare_fails tor)" "yes"
 packages_file ours tor 0.4.9.17-1
 packages_file remote tor "0.4 bad"
 check "an invalid remote version is an error" "$(compare_fails tor)" "yes"
+packages_file remote tor --force-help
+check "a version that is a dpkg option is an error" "$(compare_fails tor)" "yes"
 packages_file remote tor 0.4.9.18-1 tor 0.4.9.19-1
 check "two remote versions are an error" "$(compare_fails tor)" "yes"
 
