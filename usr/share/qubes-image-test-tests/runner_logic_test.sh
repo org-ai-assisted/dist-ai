@@ -538,6 +538,8 @@ cat > "${bstub}/qemu-img" <<'EOF'
 ## Create the converted disk, the last argument.
 disk="${!#}"
 mkdir --parents -- "${disk%/*}"
+printf '%s\n' 'convert' >> "${QIT_TEST_CALLS}"
+sleep "${QIT_TEST_CONVERT_SECONDS:-0}"
 printf '%s\n' 'disk' > "${disk}"
 EOF
 chmod +x "${bstub}/qemu-img"
@@ -558,7 +560,7 @@ vcalls="${work}/vbox-calls"
 assert "vbox boot: the verdict landed -> PASS" test "$(run_vbox_boot 1 0)" = 0
 assert "vbox boot: the VM is removed after a pass" grep --quiet 'unregistervm vm-test --delete' "${vcalls}"
 assert "vbox boot: no call uses the settings or the service of other VMs" \
-   test "$(grep --count --invert-match --extended-regexp '/vbox/settings \| vm-test \|' "${vcalls}")" = 0
+   test "$(grep --count --invert-match --extended-regexp '/vbox/settings \| vm-test \||^convert$' "${vcalls}")" = 0
 assert "vbox boot: no verdict -> FAIL" test "$(run_vbox_boot 0 0)" = "${BOOT_FAIL_RC}"
 assert "vbox boot: the VM is removed after a failure" grep --quiet 'unregistervm vm-test --delete' "${vcalls}"
 assert "vbox boot: VirtualBox cannot start -> SETUP, not a verdict on the image" \
@@ -578,21 +580,37 @@ source "$1"
 trap qit_cleanup EXIT
 qit_boot_vbox "$2/disk.qcow2" "$3" vm-test "$2/shots" 60 bios "$2/serial/serial.log"
 EOF
-truncate --size=0 -- "${vcalls}"
-VBOXMANAGE="${bstub}/VBoxManage" QEMU_IMG="${bstub}/qemu-img" TESSERACT=true SUDO="${bstub}/sudo-home" \
-   QIT_TEST_CALLS="${vcalls}" QUBES_BOOT_VERDICT_WAIT=60 \
-   bash "${vbox_term}/run" "${tool}" "${vbox_term}" "${me_user}" >/dev/null 2>&1 &
-vbox_term_pid="$!"
-for (( i = 0; i < 100; i++ )); do
-   if grep --quiet 'startvm vm-test' "${vcalls}"; then
-      break
+terminate_vbox_boot() {   ## $1 the call to wait for  $2 pid|group  $3 seconds the disk conversion takes
+   local i pid target
+   truncate --size=0 -- "${vcalls}"
+   ## An own process group, so that the group can be terminated without this test.
+   VBOXMANAGE="${bstub}/VBoxManage" QEMU_IMG="${bstub}/qemu-img" TESSERACT=true SUDO="${bstub}/sudo-home" \
+      QIT_TEST_CALLS="${vcalls}" QUBES_BOOT_VERDICT_WAIT=60 QIT_TEST_CONVERT_SECONDS="$3" \
+      setsid bash "${vbox_term}/run" "${tool}" "${vbox_term}" "${me_user}" >/dev/null 2>&1 &
+   pid="$!"
+   for (( i = 0; i < 100; i++ )); do
+      if grep --quiet -- "$1" "${vcalls}"; then
+         break
+      fi
+      sleep 0.1
+   done
+   target="${pid}"
+   if [ "$2" = group ]; then
+      target="-${pid}"
    fi
-   sleep 0.1
-done
-kill -s TERM -- "${vbox_term_pid}"
-wait "${vbox_term_pid}" || true
-assert "vbox boot: the VM is gone once a terminated qubes-image-test has ended" \
-   grep --quiet 'unregistervm vm-test --delete' "${vcalls}"
+   kill -s TERM -- "${target}"
+   wait "${pid}" || true
+}
+vbox_term_is_clean() {
+   sleep 2   ## longer than the conversion: an orphaned one would have written the disk by now
+   grep --quiet 'unregistervm vm-test --delete' "${vcalls}" && [ ! -e "${vbox_term}/vbox/vm-test/disk.vdi" ]
+}
+terminate_vbox_boot 'startvm vm-test' pid 0
+assert "vbox boot: terminated while the VM runs -> VM and disk are gone" vbox_term_is_clean
+terminate_vbox_boot 'startvm vm-test' group 0
+assert "vbox boot: the whole process group terminated -> VM and disk are gone" vbox_term_is_clean
+terminate_vbox_boot '^convert$' pid 1
+assert "vbox boot: terminated during the disk conversion -> VM and disk are gone" vbox_term_is_clean
 vbox_blocked="$(mktemp --directory -- "${work}/vb.XXXXXX")"
 printf '%s\n' 'a file where the settings folder belongs' > "${vbox_blocked}/settings"
 vbox_blocked_rc=0

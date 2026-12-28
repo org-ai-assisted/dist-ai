@@ -61,6 +61,8 @@ wait_until_off() {
 # shellcheck disable=SC2317  ## runs via the EXIT trap
 remove_vm() {
    local attempt stopped=false
+   ## A process group that is terminated gets the signal here a second time, from qit_cleanup.
+   trap '' HUP INT TERM
    for attempt in 1 2 3; do
       vbox controlvm "${vm_name}" poweroff >/dev/null 2>&1 || true
       if wait_until_off 10; then
@@ -76,6 +78,11 @@ remove_vm() {
       || printf '%s\n' "qubes-vbox-boot: WARNING: could not remove VM '${vm_name}'" >&2
    ## unregistervm deletes only an attached disk, and a setup error can come before that.
    safe-rm --force -- "${vm_disk}"
+}
+
+# shellcheck disable=SC2317  ## runs via the signal trap
+end_on_signal() {
+   exit 143
 }
 
 take_shot() {
@@ -101,6 +108,9 @@ boot_main() {
    vm_name="${name}"
    vm_disk="${work_dir}/${name}/disk.vdi"
    trap remove_vm EXIT
+   ## With a trap, bash lets the running command end first. Without one, remove_vm would run next to a
+   ## qemu-img or startvm that is still creating what it removes.
+   trap end_on_signal HUP INT TERM
    "${QEMU_IMG:-qemu-img}" convert -f qcow2 -O vdi "${disk}" "${vm_disk}" \
       || die "${SETUP_RC}" "cannot convert the disk for VirtualBox"
    ## Same shape as the KVM guest: no network, SATA disk, ttyS0 into a file.
