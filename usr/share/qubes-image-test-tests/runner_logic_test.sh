@@ -503,6 +503,7 @@ pick() {   ## $1 option  $2.. running process names ; echoes the choice
    PS="${bstub}/ps" qit_pick_virtualizer "${option}" 2>/dev/null || printf '%s\n' refused
 }
 assert "pick_virtualizer: a running VirtualBox VM -> vbox" test "$(pick auto bash VBoxHeadless sshd)" = vbox
+assert "pick_virtualizer: a VirtualBox VM in an SDL window -> vbox" test "$(pick auto bash VBoxSDL)" = vbox
 assert "pick_virtualizer: no VirtualBox VM -> kvm" test "$(pick auto bash VBoxSVC qemu-system-x86)" = kvm
 assert "pick_virtualizer: an explicit kvm wins" test "$(pick kvm VBoxHeadless)" = kvm
 assert "pick_virtualizer: an explicit vbox wins" test "$(pick vbox bash)" = vbox
@@ -532,15 +533,23 @@ shift 4
 exec "$@"
 EOF
 chmod +x "${bstub}/sudo-home"
+cat > "${bstub}/qemu-img" <<'EOF'
+#!/bin/bash
+## Create the converted disk, the last argument.
+disk="${!#}"
+mkdir --parents -- "${disk%/*}"
+printf '%s\n' 'disk' > "${disk}"
+EOF
+chmod +x "${bstub}/qemu-img"
 run_vbox_boot() {   ## $1 emit-sentinel  $2 startvm-rc ; echoes the rc, the calls land in ${vcalls}
    local vdir rc=0
    vdir="$(mktemp --directory -- "${work}/vb.XXXXXX")"
    truncate --size=0 -- "${vcalls}"
    (
-      export VBOXMANAGE="${bstub}/VBoxManage" QEMU_IMG=true TESSERACT=true SLEEP=true
+      export VBOXMANAGE="${bstub}/VBoxManage" QEMU_IMG="${bstub}/qemu-img" TESSERACT=true SLEEP=true
       export QIT_TEST_CALLS="${vcalls}" QIT_TEST_EMIT_SENTINEL="$1" QIT_TEST_START_RC="$2"
       export QIT_TEST_SERIAL="${vdir}/serial/serial.log"
-      SUDO="${bstub}/sudo-home" QUBES_BOOT_VERDICT_WAIT=3 QUBES_BOOT_SHUTDOWN_WAIT=2 \
+      SUDO="${QIT_TEST_SUDO:-${bstub}/sudo-home}" QUBES_BOOT_VERDICT_WAIT=3 QUBES_BOOT_SHUTDOWN_WAIT=2 \
          qit_boot_vbox "${vdir}/disk.qcow2" "${me_user}" vm-test "${vdir}/shots" 60 bios "${vdir}/serial/serial.log"
    ) >/dev/null 2>&1 || rc=$?
    printf '%s\n' "${rc}"
@@ -555,6 +564,10 @@ assert "vbox boot: the VM is removed after a failure" grep --quiet 'unregistervm
 assert "vbox boot: VirtualBox cannot start -> SETUP, not a verdict on the image" \
    test "$(run_vbox_boot 1 1)" = "${SETUP_RC}"
 assert "vbox boot: the VM is removed when it cannot start" grep --quiet 'unregistervm vm-test --delete' "${vcalls}"
+assert "vbox boot: the converted disk is removed even if VirtualBox does not delete it" \
+   test -z "$(find "${work}" -name disk.vdi)"
+assert "vbox boot: the helper cannot be launched -> SETUP" \
+   test "$(QIT_TEST_SUDO=/bin/false run_vbox_boot 1 0)" = "${SETUP_RC}"
 assert "vbox boot: the VM cannot be stopped -> SETUP, although the verdict landed" \
    test "$(QIT_TEST_VM_STATE=running run_vbox_boot 1 0)" = "${SETUP_RC}"
 vbox_blocked="$(mktemp --directory -- "${work}/vb.XXXXXX")"

@@ -633,7 +633,7 @@ qit_pick_virtualizer() {
          ;;
    esac
    processes="$("${PS:-ps}" -eo comm=)" || return 1
-   if "${GREP:-grep}" --quiet --line-regexp --extended-regexp 'VBoxHeadless|VirtualBoxVM' <<< "${processes}"; then
+   if "${GREP:-grep}" --quiet --line-regexp --extended-regexp 'VBoxHeadless|VirtualBoxVM|VBoxSDL' <<< "${processes}"; then
       printf '%s\n' vbox
    else
       printf '%s\n' kvm
@@ -655,8 +655,14 @@ qit_boot_vbox() {
          "QUBES_BOOT_SHUTDOWN_WAIT=${QUBES_BOOT_SHUTDOWN_WAIT:-120}" \
       "${QUBES_VBOX_BOOT:-${image_test_libexec}/qubes-vbox-boot}" \
       "${out}" "${name}" "${firmware}" "${serial_log}" "${shot_dir}" "${vbox_dir}" || rc=$?
-   [ "${rc}" -ne "${SETUP_RC}" ] || die "${SETUP_RC}" "VirtualBox could not start '${name}'"
-   return "${rc}"
+   ## Only these two are a verdict on the image. Anything else is a broken test setup, sudo's own errors
+   ## included.
+   case "${rc}" in
+      0 | "${BOOT_FAIL_RC}")
+         return "${rc}"
+         ;;
+   esac
+   die "${SETUP_RC}" "no VirtualBox result for '${name}' (exit code ${rc})"
 }
 
 main() {

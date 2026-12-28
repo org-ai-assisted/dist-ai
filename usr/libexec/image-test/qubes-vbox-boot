@@ -33,6 +33,7 @@ export LC_ALL=C
 source "$(dirname -- "$(readlink --canonicalize -- "${BASH_SOURCE[0]}")")/../../bin/qubes-image-test"
 
 vm_name=""
+vm_disk=""
 
 vbox() {
    "${VBOXMANAGE:-VBoxManage}" "$@"
@@ -73,6 +74,8 @@ remove_vm() {
    [ "${stopped}" = true ] || die "${SETUP_RC}" "VM '${vm_name}' could not be stopped"
    vbox unregistervm "${vm_name}" --delete >/dev/null 2>&1 \
       || printf '%s\n' "qubes-vbox-boot: WARNING: could not remove VM '${vm_name}'" >&2
+   ## unregistervm deletes only an attached disk, and a setup error can come before that.
+   safe-rm --force -- "${vm_disk}"
 }
 
 take_shot() {
@@ -84,7 +87,7 @@ take_shot() {
 boot_main() {
    [ "$#" -eq 6 ] || die "${SETUP_RC}" "usage: qubes-vbox-boot DISK NAME bios|uefi SERIAL_LOG SHOT_DIR WORK_DIR"
    local disk="$1" name="$2" firmware="$3" serial_log="$4" shot_dir="$5" work_dir="$6"
-   local vbox_firmware=bios vdi="${work_dir}/${name}/disk.vdi" rc=0
+   local vbox_firmware=bios rc=0
 
    if [ "${firmware}" = uefi ]; then
       vbox_firmware=efi64
@@ -96,8 +99,9 @@ boot_main() {
    vbox createvm --name "${name}" --ostype Debian_64 --basefolder "${work_dir}" --register >/dev/null \
       || die "${SETUP_RC}" "VBoxManage createvm failed"
    vm_name="${name}"
+   vm_disk="${work_dir}/${name}/disk.vdi"
    trap remove_vm EXIT
-   "${QEMU_IMG:-qemu-img}" convert -f qcow2 -O vdi "${disk}" "${vdi}" \
+   "${QEMU_IMG:-qemu-img}" convert -f qcow2 -O vdi "${disk}" "${vm_disk}" \
       || die "${SETUP_RC}" "cannot convert the disk for VirtualBox"
    ## Same shape as the KVM guest: no network, SATA disk, ttyS0 into a file.
    vbox modifyvm "${name}" --memory 4096 --cpus 2 --firmware "${vbox_firmware}" --nic1 none \
@@ -106,7 +110,7 @@ boot_main() {
       || die "${SETUP_RC}" "VBoxManage modifyvm failed"
    vbox storagectl "${name}" --name SATA --add sata --controller IntelAhci --bootable on \
       || die "${SETUP_RC}" "VBoxManage storagectl failed"
-   vbox storageattach "${name}" --storagectl SATA --port 0 --device 0 --type hdd --medium "${vdi}" \
+   vbox storageattach "${name}" --storagectl SATA --port 0 --device 0 --type hdd --medium "${vm_disk}" \
       || die "${SETUP_RC}" "VBoxManage storageattach failed"
    vbox startvm "${name}" --type headless || die "${SETUP_RC}" "VBoxManage startvm failed"
 
