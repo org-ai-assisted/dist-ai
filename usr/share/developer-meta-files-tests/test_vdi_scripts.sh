@@ -71,6 +71,7 @@ dist_source_help_steps_folder="${HOME}/derivative-maker/help-steps"
 EOT
 cat > "${stub_folder}/as-root" <<'EOT'
 #!/bin/bash
+printf '%s\n' "as-root $*" >> "${CALL_LOG}"
 AS_ROOT=1 exec "$@"
 EOT
 cat > "${stub_folder}/guestmount" <<'EOT'
@@ -126,13 +127,18 @@ for unmount_script in dm-unmount-vdi dm-unmount-vdi-force; do
   check "${unmount_script} exits 0" timeout --kill-after=5 20 "${script_folder}/${unmount_script}" --flavor test 2>/dev/null
   check "${unmount_script} unmounts as root" \
     grep --quiet --line-regexp --fixed-strings -- "root=1 guestunmount ${CHROOT_FOLDER}" "${CALL_LOG}"
+  ## A strict umask makes the pid file readable for root only.
+  check "${unmount_script} reads the pid file as root" \
+    grep --quiet --line-regexp --fixed-strings -- "as-root cat -- ${CHROOT_FOLDER}.guestmount.pid" "${CALL_LOG}"
   check "${unmount_script} waits until the disk is written" test -e "${CALL_LOG}.written"
   check "${unmount_script} removes the mount folder" gone "${CHROOT_FOLDER}"
   check "${unmount_script} removes the pid file" gone "${CHROOT_FOLDER}.guestmount.pid"
   touch -- "${CALL_LOG}.unmounted"
 done
-check "dm-unmount-vdi-force hands its options on" \
-  grep --quiet --line-regexp --fixed-strings -- "unchroot-raw --flavor test" "${CALL_LOG}"
+for name in unprevent-daemons-from-starting unchroot-raw; do
+  check "dm-unmount-vdi-force hands its options on to ${name}" \
+    grep --quiet --line-regexp --fixed-strings -- "${name} --flavor test" "${CALL_LOG}"
+done
 
 if [ "${failure_count}" -ne 0 ]; then
   printf '%s\n' "${failure_count} checks failed"
