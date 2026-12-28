@@ -876,10 +876,10 @@ kvm_ensure_clean_live() {
    ## defined at the prepared base (or a live overlay backing it), the steady state after a prepared run.
    ## A provenance mismatch (corrected tool / new build) OR a domain re-pointed at a DIFFERENT disk (a
    ## freshly placed pool volume) means the prepared base is STALE: reusing it would boot the OLD image and
-   ## silently PASS a leaking new one. Clear ONLY the marker -- NOT the base: the bake below deletes + rebuilds
-   ## the base from a resolvable pristine, and a domain still pinned at the base must keep it (the wedge guard
-   ## fails closed, so re-provision recovers). Deleting it here would brick that pinned steady state. An
-   ## unreadable disk also falls through fail-closed.
+   ## silently PASS a leaking new one. Delete nothing here: the bake below replaces marker + base from a
+   ## resolvable pristine, and a domain still pinned at the base must keep both (the wedge guard fails
+   ## closed), so that a refused run of the other edition leaves them usable. An unreadable disk also falls
+   ## through fail-closed.
    if [ -f "${marker}" ] && [ -f "${clean_live}" ]; then
       if [ "$(< "${marker}")" = "${provenance}" ] \
          && cur="$(kvm_disk_source_path "${dom}")"; then
@@ -888,7 +888,6 @@ kvm_ensure_clean_live() {
             return 0
          fi
       fi
-      safe-rm --force -- "${marker}" 2>/dev/null || true
    fi
    ## The domain is defined at its pristine pool volume (no overlay swapped yet). If it instead points at
    ## a leftover disposable overlay (a prior run SIGKILLed before on_exit cleaned up), seed from the
@@ -940,6 +939,9 @@ kvm_ensure_clean_live() {
    fi
    ## Standalone full copy (not an overlay): the per-run overlay then backs onto a SINGLE absolute
    ## base (the self-containment guard admits one pinned backing) and the shipped pristine is never mutated.
+   ## The marker goes first: it must never vouch for a base that is being rebuilt.
+   safe-rm --force -- "${marker}" \
+      || die "${SETUP_RC}" "clean-live: cannot remove the prepared marker '${marker}'"
    safe-rm --force -- "${clean_live}" 2>/dev/null || true
    "${QEMU_IMG}" convert -O qcow2 -- "${pristine}" "${clean_live}" >/dev/null 2>&1 \
       || die "${SETUP_RC}" "clean-live: cannot copy the pristine base to '${clean_live}' (qemu-img convert) -- a provisioning failure, not a WS leak"

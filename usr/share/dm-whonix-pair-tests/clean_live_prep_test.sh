@@ -80,6 +80,7 @@ stub_qemu_img() {
    case "${sub}" in
       convert)
          rec 'qemu-convert'
+         ! test -e "$(kvm_clean_live_marker Whonix-Gateway)" || rec 'convert-under-marker'
          true > "${last}"
          ;;
       create)
@@ -413,6 +414,7 @@ kvm_disk_source_path() { printf '%s\n' "${new_pool}"; }   ## provisioning repoin
 stale_rc=0
 kvm_ensure_clean_live Whonix-Gateway warm || stale_rc=$?
 assert "staleness: re-bake succeeds" test "${stale_rc}" -eq 0
+assert "staleness: the marker is gone before the base is rebuilt" hasnt 'convert-under-marker'
 assert "staleness: did NOT short-circuit on the stale marker -- the base was re-baked (convert ran)" has 'qemu-convert'
 assert "staleness: re-baked SEEDING from the new pool volume, not the stale clean-live" \
    test "${kvm_base_path[Whonix-Gateway]}" = "$(readlink --canonicalize-missing -- "${new_pool}")"
@@ -532,6 +534,9 @@ assert "cross-interface: a GUI-baked base is NOT reused by a CLI run -- fails cl
    test "${canon_rc}" -eq "${SETUP_RC}"
 interface='gui'
 mode='leak'
+canon_rc=0
+( kvm_ensure_clean_live Whonix-Gateway warm ) >/dev/null 2>&1 || canon_rc=$?
+assert "cross-interface: the refused CLI run leaves the base usable for a GUI run" test "${canon_rc}" -eq 0
 kvm_disk_source_path() { printf '%s\n' "${PRISTINE}"; }    ## restore
 
 ## ================================================================================================
