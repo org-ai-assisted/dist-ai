@@ -63,6 +63,10 @@ case "$*" in
     ;;
   *' --log 0')
     [ "${STUB_FAIL:-}" != 'log' ] || exit 1
+    if [ "${STUB_FAIL:-}" = 'two-lines' ]; then
+      printf '%s\n' '00:00:01 VMMDev: Guest Log: BIOS: Booting' '00:00:02 Host note: VBoxService did not respond'
+      exit 0
+    fi
     [ "${STUB_FAIL:-}" != 'log-hangs' ] || exec sleep 60
     if [ "${STUB_FAIL:-}" = 'log-once' ] && [ "$(tail --lines=2 -- "${RECORD}" | grep --count -- ' --log 0$')" = 2 ]; then
       exit 1
@@ -129,6 +133,9 @@ assert "unreadable VBox.log: the VM ends powered off" test "$(cat -- "${STATE}")
 
 STUB_FAIL=log-hangs repeat poweroff 0
 assert "a VBoxManage that hangs: exit 2, not a hung boot" test "${rc}" -eq 2
+
+STUB_FAIL=two-lines repeat poweroff 0
+assert "a guest log line and VBoxService on different lines: hung" test "${rc}" -eq 1
 
 STUB_FAIL=late repeat poweroff 0
 assert "a guest that comes up right at the limit is not a hang" test "${rc}" -eq 0
