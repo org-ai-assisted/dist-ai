@@ -161,6 +161,26 @@ check "an invalid remote version is an error" "$(compare_fails tor)" "yes"
 packages_file remote tor 0.4.9.18-1 tor 0.4.9.19-1
 check "two remote versions are an error" "$(compare_fails tor)" "yes"
 
+fn_text="$("${tool}" --file "${update_tool}" --fn tpo_packages_check)"
+eval "${fn_text}"
+## Prints '<update_needed>|<rollback_detected>', with other lyrebird versions of
+## ours for arm64 than for amd64.
+check_both_architectures() {
+   local update_needed="" rollback_detected=""
+   mkdir --parents -- "${work_dir}/dists/main/binary-amd64" "${work_dir}/dists/main/binary-arm64"
+   packages_file dists/main/binary-amd64/Packages tor 0.4.9.18-1 lyrebird 0.10.2+tpo-1
+   packages_file dists/main/binary-arm64/Packages tor 0.4.9.18-1 lyrebird "$1"
+   packages_file lists_main_binary-amd64_Packages tor 0.4.9.18-1 lyrebird 0.10.2+tpo-1
+   packages_file lists_main_binary-arm64_Packages tor 0.4.9.18-1 lyrebird 0.10.2+tpo-1+b1
+   tpo_packages_check "${work_dir}/dists" "${work_dir}/lists" >/dev/null
+   printf '%s' "${update_needed}|${rollback_detected}"
+}
+check "both architectures are up to date" "$(check_both_architectures 0.10.2+tpo-1+b1)" "|"
+check "an update for arm64 only" "$(check_both_architectures 0.10.2+tpo-1)" "true|"
+check "a rollback for arm64 only" "$(check_both_architectures 0.10.3+tpo-1)" "|true"
+check "both architectures are fetched" \
+   "$(grep --count --extended-regexp -- '--option APT::Architectures::=(amd64|arm64)' "${update_tool}")" "2"
+
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 if [ "${fail}" -ne 0 ]; then
    printf '%s\n' "FAILED"
