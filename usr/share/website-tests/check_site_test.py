@@ -1450,6 +1450,19 @@ def run():
                   root, page,
                   'monero:84ozcSohQfoV6nRgGfaQ8uBvWphXAH8zDTTuotVnJWF1J'
                   'MNQfvgNFdbEo4ZnJ9hxPMeYfJuUoWGH3MRaXCfbYk8sFFgm4XL') is None)
+    # /automated-test-results/ is a project-Pages repo: external to the homepage repo alone, but
+    # verified in a tree that holds it (site-deploy composes one).
+    with tempfile.TemporaryDirectory() as root:
+        page = os.path.join(root, 'index.html')
+        link = '/automated-test-results/run1/'
+        check('resolve_internal: project-Pages path absent from the tree -> None',
+              check_site.resolve_internal(root, page, link, navigational=True) is None)
+        check('resolve_internal: a similarly named path is still verified',
+              check_site.resolve_internal(root, page, '/automated-test-results-x/',
+                                          navigational=True) is not None)
+        _write(root, 'automated-test-results/index.html', '<main>r</main>')
+        check('resolve_internal: project-Pages path present in the tree -> verified',
+              check_site.resolve_internal(root, page, link, navigational=True) is not None)
     with tempfile.TemporaryDirectory() as root:
         # bitcoin: link in a page must NOT be reported broken (end-to-end).
         _write(root, 'index.html',

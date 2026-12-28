@@ -1,0 +1,149 @@
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## Reusable workflow: gate and publish a project-Pages repo, which GitHub serves at
+## <parent site>/<repo name>/.
+##
+## The pages use the parent site's stylesheet, scripts and links, so the gate checks both together:
+## the parent's published master with the caller's tree at its mount path.
+##
+## Every third-party action is pinned HERE. The caller holds none, so Dependabot has nothing to
+## update there and the repo keeps a single writer.
+##
+## Caller:
+##
+##   on:
+##     push:
+##       branches: [master]
+##   concurrency:
+##     group: pages
+##     cancel-in-progress: false
+##   jobs:
+##     pages:
+##       permissions:
+##         contents: read
+##         pages: write
+##         id-token: write
+##       uses: org-ai-assisted/dist-ai/.github/workflows/reusable-project-pages.yml@master
+##       with:
+##         parent-site: org-ai-assisted.github.io
+
+name: reusable-project-pages
+
+on:
+  workflow_call:
+    inputs:
+      parent-site:
+        description: "Repository name of the <owner>.github.io site this repo is served under."
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  static:
+    if: github.repository_owner == 'org-ai-assisted'
+    timeout-minutes: 15
+    runs-on: ubuntu-24.04
+    container: debian:trixie-slim
+    steps:
+      - name: Install tools
+        run: apt-get update && apt-get install --yes --no-install-recommends git python3 python3-pil python3-defusedxml python3-yaml python3-bs4 python3-html5lib ca-certificates
+
+      - name: Check out the parent site
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ github.repository_owner }}/${{ inputs.parent-site }}
+          path: ${{ inputs.parent-site }}
+          persist-credentials: false
+
+      - name: Check out this repo at its mount path
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          path: ${{ inputs.parent-site }}/${{ github.event.repository.name }}
+          persist-credentials: false
+
+      - name: Check out dist-ai
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: org-ai-assisted/dist-ai
+          path: dist-ai
+          persist-credentials: false
+
+      - name: Run static website-consistency checks
+        env:
+          PARENT_SITE: ${{ inputs.parent-site }}
+        run: ./dist-ai/ci/website-static-check.sh "${GITHUB_WORKSPACE}/${PARENT_SITE}"
+
+  browser:
+    if: github.repository_owner == 'org-ai-assisted'
+    timeout-minutes: 20
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [mobile, width]
+    steps:
+      - name: Check out the parent site
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ github.repository_owner }}/${{ inputs.parent-site }}
+          path: ${{ inputs.parent-site }}
+          persist-credentials: false
+
+      - name: Check out this repo at its mount path
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          path: ${{ inputs.parent-site }}/${{ github.event.repository.name }}
+          persist-credentials: false
+
+      - name: Check out dist-ai
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: org-ai-assisted/dist-ai
+          path: dist-ai
+          persist-credentials: false
+
+      - name: Run the browser guard
+        env:
+          PARENT_SITE: ${{ inputs.parent-site }}
+          LANE: ${{ matrix.lane }}
+        run: ./dist-ai/ci/website-"${LANE}"-check.sh "${GITHUB_WORKSPACE}/${PARENT_SITE}"
+
+  deploy:
+    needs: [static, browser]
+    if: github.repository_owner == 'org-ai-assisted' && github.ref == 'refs/heads/master'
+    timeout-minutes: 15
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - name: Check out this repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Stage the tracked tree
+        run: |
+          mkdir --parents -- "${RUNNER_TEMP}/site"
+          git archive HEAD | tar --extract --directory="${RUNNER_TEMP}/site" --exclude='.github'
+
+      - name: Configure Pages
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d  # v6.0.0
+
+      - name: Upload artifact
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf  # v5.0.1
+        with:
+          path: ${{ runner.temp }}/site
+
+      - name: Deploy to GitHub Pages
+        id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346  # v5.0.1

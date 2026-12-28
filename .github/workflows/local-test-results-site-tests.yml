@@ -23,7 +23,10 @@ on:
     paths:
       - 'usr/lib/python3/dist-packages/dm_test_results/**'
       - 'usr/bin/image-test-result-emit'
+      - 'usr/bin/site-deploy'
+      - 'usr/bin/test-results-deploy'
       - 'usr/bin/test-results-site-generate'
+      - 'usr/libexec/dist-ai/pages-confirm.bsh'
       - 'usr/bin/test-results-site-approve'
       - 'usr/bin/test-results-site-tests'
       - 'usr/share/test-results-site-tests/**'
@@ -32,7 +35,10 @@ on:
     paths:
       - 'usr/lib/python3/dist-packages/dm_test_results/**'
       - 'usr/bin/image-test-result-emit'
+      - 'usr/bin/site-deploy'
+      - 'usr/bin/test-results-deploy'
       - 'usr/bin/test-results-site-generate'
+      - 'usr/libexec/dist-ai/pages-confirm.bsh'
       - 'usr/bin/test-results-site-approve'
       - 'usr/bin/test-results-site-tests'
       - 'usr/share/test-results-site-tests/**'

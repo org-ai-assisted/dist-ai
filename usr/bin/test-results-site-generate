@@ -200,16 +200,16 @@ RESERVED_RUN_DIRS = frozenset({"index.html"})
 
 
 def safe_run_dir(run_id):
-    """A run id is written as a directory name; refuse a '/' or '..' (escape) or a
-    reserved name (which would hijack the overview index.html)."""
-    if ("/" in run_id or run_id in (".", "..") or run_id == ""
+    """A run id is written as a directory name; refuse a '/', a leading '.' (escape, or
+    the repo's own .git / .github) or a reserved name (which would hijack the overview index.html)."""
+    if ("/" in run_id or run_id.startswith(".") or run_id == ""
             or run_id in RESERVED_RUN_DIRS):
         raise ValueError("unsafe or reserved run id: %r" % run_id)
     return run_id
 
 
 def _sanitize_component(value):
-    cleaned = re.sub(r"[^A-Za-z0-9._-]", "-", value or "")
+    cleaned = re.sub(r"[^A-Za-z0-9._-]", "-", value or "").lstrip(".")
     return cleaned or "run"
 
 
@@ -831,11 +831,11 @@ def select_keep(views, history):
 
 def prune(out_root, keep_ids):
     """Remove per-run dirs under out_root that are not in keep_ids. Never touches
-    the overview index.html."""
+    the overview index.html, nor a dot directory: out_root is a git checkout."""
     if not os.path.isdir(out_root):
         return
     for entry in sorted(os.listdir(out_root)):
-        if entry in RESERVED_RUN_DIRS:
+        if entry in RESERVED_RUN_DIRS or entry.startswith("."):
             continue
         full = os.path.join(out_root, entry)
         ## Skip symlinks: os.path.isdir follows them, and rmtree on a symlinked

@@ -9,8 +9,11 @@
 
 ## Deploy the image-test results plane to the GitHub Pages site, end to end:
 ##   1. pull the OVH results plane (world-readable; the ssh login user reads it)
-##   2. regenerate the static site into the Pages repo (test-results-site-generate)
-##   3. commit the regenerated site + static pages and publish via site-deploy
+##   2. regenerate the static site into the results repo (test-results-site-generate)
+##   3. commit it and publish via site-deploy
+##
+## The results have their own project-Pages repo, served at <homepage>/automated-test-results/. ONLY
+## this script writes there, so its push cannot collide with a commit made on GitHub.
 ##
 ## RUN AS THE FINAL STEP of a test-run flow (NOT a blind timer -- an hourly oneshot was dropped
 ## because its runtime cap SIGTERM'd the website-tests gate mid-run so pushes never landed).
@@ -68,7 +71,9 @@ results_remote="${TEST_RESULTS_REMOTE:-/var/www/results}"
 ## prompt) + no host-key randomart (security-misc enables it globally). Overridable for tests.
 rsync_rsh="${TEST_RESULTS_RSYNC_RSH:-ssh -o BatchMode=yes -o VisualHostKey=no}"
 rsync_remote="${TEST_RESULTS_RSYNC_REMOTE:-${target}:${results_remote}}"
-pages_repo="${TEST_RESULTS_PAGES_REPO:-${HOME}/private-sources/org-ai-assisted.github.io}"
+results_repo="${TEST_RESULTS_REPO:-${HOME}/private-sources/automated-test-results}"
+## The site the results are served under; its published front page supplies their header and footer.
+homepage_repo="${TEST_RESULTS_HOMEPAGE_REPO:-${HOME}/private-sources/org-ai-assisted.github.io}"
 ## Disk-backed base (NOT the ~2G /tmp tmpfs) for the PERSISTENT plane mirror and the throwaway
 ## scratch. A disk base is the default so the safe path needs nothing recalled; override with
 ## TEST_RESULTS_STAGING_DIR.
@@ -125,69 +130,29 @@ source "${pages_confirm_lib}"
 command -v rsync >/dev/null 2>&1 || die "rsync not found"
 command -v "${generate}" >/dev/null 2>&1 || die "test-results-site-generate not found"
 command -v "${site_deploy}" >/dev/null 2>&1 || die "site-deploy not found"
-[ -d "${pages_repo}/.git" ] || die "not a git checkout: ${pages_repo}"
-[ -d "${pages_repo}/automated-test-results" ] || die "no automated-test-results/ in ${pages_repo}"
+[ -d "${results_repo}/.git" ] || die "not a git checkout: ${results_repo}"
+[ -d "${homepage_repo}/.git" ] || die "not a git checkout: ${homepage_repo}"
+## The generator writes to <site-out>/automated-test-results, so the checkout must have that name.
+[ "${results_repo##*/}" = 'automated-test-results' ] \
+   || die "the results checkout must be named automated-test-results: ${results_repo}"
 
-## Serialize on the Pages repo. site-generate rewrites the WHOLE tree in ${pages_repo}
+## Serialize on the results repo. site-generate rewrites the WHOLE tree in ${results_repo}
 ## in place, while site-deploy's website-tests then DECODES every image there. Two runs at
 ## once (the hourly timer overlapping a manual run, or a long run overrunning the next timer
 ## tick) let one run's regenerate rewrite a file mid-decode in the other's gate -> a partial
 ## read surfaces as a spurious "undecodable/corrupt image" that falsely blocks publish. Hold
 ## an exclusive lock, keyed to the repo it protects, on a dedicated fd for the whole run (the
 ## fd closes only at process exit) -- the safe path is the default, nothing to recall.
-lock_file="${pages_repo}/.git/test-results-deploy.lock"
+lock_file="${results_repo}/.git/test-results-deploy.lock"
 exec {lock_fd}>"${lock_file}" || die "could not open deploy lock: ${lock_file}"
 flock --timeout 3600 "${lock_fd}" \
-   || die "another test-results-deploy holds the Pages-repo lock (waited 3600s)"
+   || die "another test-results-deploy holds the results-repo lock (waited 3600s)"
 
 ## An inherited value (git exports them to hooks and `rebase --exec`) would point the git calls
 ## below at another repository or index.
 repo_vars="$(git rev-parse --local-env-vars)" || die "cannot list git's repository variables"
 mapfile -t repo_vars <<< "${repo_vars}"
 unset -v "${repo_vars[@]}"
-
-## The index refreshes, the merge and the commit below would destroy an operation somebody is
-## finishing by hand. Conflicts are checked too: `git stash pop` leaves them without a state file.
-for state in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD rebase-apply rebase-merge sequencer BISECT_LOG; do
-   if [ -e "${pages_repo}/.git/${state}" ]; then
-      die "an unfinished git operation (${state}) in ${pages_repo}; finish or abort it and re-run"
-   fi
-done
-unmerged="$(git -C "${pages_repo}" ls-files --unmerged)" || die "cannot read the index of ${pages_repo}"
-[ -z "${unmerged}" ] || die "unresolved conflicts in ${pages_repo}; resolve or abort them and re-run"
-
-## Bring in commits that landed on the remote (a merged Dependabot PR) BEFORE the long regenerate +
-## gate: without them the push is a non-fast-forward and every run fails only at its very end.
-## An empty remote has no tip and nothing to bring in; an unreadable one cannot be pushed to either.
-## Before the umask below, so a merged site file keeps its normal mode.
-## --ff overrides a global merge.ff=false: a merely-behind checkout needs no merge commit.
-## merge.verifySignatures=false: the tip is what the site already serves, from the repo we publish to,
-## and GitHub's own merge key is not in the local keyring.
-remote_tip="$(git -C "${pages_repo}" ls-remote origin refs/heads/master | cut -f1)" \
-   || die "cannot read origin/master of ${pages_repo}"
-if [ -n "${remote_tip}" ]; then
-   git -C "${pages_repo}" fetch --quiet origin "${remote_tip}" || die "cannot fetch origin/master"
-   if ! git -C "${pages_repo}" merge-base --is-ancestor "${remote_tip}" HEAD; then
-      if [ "$(git -C "${pages_repo}" symbolic-ref --quiet HEAD)" != 'refs/heads/master' ]; then
-         die "${pages_repo} is not on branch master; refusing to merge origin/master into it"
-      fi
-      ## The generator prunes and writes inside this checkout; a symlink would lead it outside.
-      remote_tree="$(git -C "${pages_repo}" ls-tree -r "${remote_tip}")" || die "cannot list origin/master"
-      if grep --quiet '^120000 ' <<< "${remote_tree}"; then
-         die "origin/master ${remote_tip} contains a symlink; refusing to merge it"
-      fi
-      ## A run that could not refresh the shared index (see the end of this script) leaves the
-      ## generated subtree stale in it, and git merge refuses an index that differs from HEAD.
-      git -C "${pages_repo}" reset --quiet HEAD -- automated-test-results \
-         || die "cannot refresh the index of ${pages_repo}"
-      printf '%s\n' "${me}: merging origin/master ${remote_tip}"
-      if ! git -C "${pages_repo}" -c merge.verifySignatures=false merge --quiet --ff --no-edit \
-            -m 'Merge published master' "${remote_tip}"; then
-         git -C "${pages_repo}" merge --abort || true
-         die "cannot merge origin/master ${remote_tip} into ${pages_repo}; merge it by hand and re-run"
-      fi
-   fi
-fi
 
 ## Owner-only everything this deploy writes locally: the PERSISTENT mirror holds the RAW plane --
 ## screenshots AND pre-redaction OCR sidecars (the generator redacts/masks only on the way to the
@@ -196,7 +161,7 @@ fi
 umask 077
 mkdir --parents -- "${staging_base}"
 ## Absolutize: a RELATIVE override would make the mirror + scratch paths relative, and the later
-## `cd` into the Pages repo then points the EXIT-trap cleanup AND the mirror at the wrong directory.
+## `cd` into the results repo then points the EXIT-trap cleanup AND the mirror at the wrong directory.
 ## CDPATH= so a cd onto a CDPATH entry cannot echo the path and double the captured value.
 staging_base="$(CDPATH='' cd -- "${staging_base}" && pwd)"
 
@@ -208,20 +173,14 @@ staging_base="$(CDPATH='' cd -- "${staging_base}" && pwd)"
 mirror="${TEST_RESULTS_MIRROR_DIR:-${staging_base}/mirror}/results"
 install -d -m 700 -- "${mirror}"
 
-## Throwaway scratch (private git index + commit-message temp) on the disk base, not the small /tmp
+## Throwaway scratch (homepage chrome + commit-message temp) on the disk base, not the small /tmp
 ## tmpfs. Cleaned by the EXIT trap; the mirror is kept.
 scratch="$(mktemp --directory --tmpdir="${staging_base}" deploy.XXXXXX)"
 export TMPDIR="${scratch}"
 export TMP="${scratch}"
-## Registered in the EXIT trap so a failure at any step (read-tree / add / commit) cannot leak
-## the private index or the message temp file. The mirror is persistent and not listed here.
-idx=""
-msg_file=""
 # shellcheck disable=SC2317  ## runs via the EXIT trap
 cleanup() {
    safe-rm --recursive --force -- "${scratch}" || true
-   [ -z "${idx}" ] || safe-rm --force -- "${idx}" || true
-   [ -z "${msg_file}" ] || safe-rm --force -- "${msg_file}" || true
 }
 trap cleanup EXIT
 
@@ -253,67 +212,39 @@ rsync \
    || die "rsync mirror of ${rsync_remote} failed"
 [ -d "${mirror}" ] || die "mirror produced no results tree"
 
-## --chrome-from the site's own root page: the generated results pages then carry the SITE's
-## actual header nav, not the generator's fallback default -- so website-tests' nav-consistency
-## check cannot fail on a drift between the two.
-chrome_from=()
-[ -f "${pages_repo}/index.html" ] && chrome_from=(--chrome-from "${pages_repo}/index.html")
+## --chrome-from the PUBLISHED front page: the results pages then carry the site's actual header and
+## footer, and match the homepage tree that site-deploy checks them against.
+homepage_tip="$(git -C "${homepage_repo}" ls-remote origin refs/heads/master | cut -f1)" \
+   || die "cannot read origin/master of ${homepage_repo}"
+[ -n "${homepage_tip}" ] || die "origin of ${homepage_repo} has no master"
+git -C "${homepage_repo}" fetch --quiet origin "${homepage_tip}" || die "cannot fetch the published homepage"
+git -C "${homepage_repo}" show "${homepage_tip}:index.html" > "${scratch}/homepage.html" \
+   || die "the published homepage has no index.html"
 
-printf '%s\n' "${me}: regenerating the static site into ${pages_repo}"
+printf '%s\n' "${me}: regenerating the static site into ${results_repo}"
 "${generate}" \
    --results-root "${mirror}" \
-   --site-out "${pages_repo}" \
-   "${chrome_from[@]}" \
+   --site-out "$(dirname -- "${results_repo}")" \
+   --chrome-from "${scratch}/homepage.html" \
    || die "site generation failed"
 
-cd -- "${pages_repo}"
-## Commit via a PRIVATE index: this tree is shared across sessions, so staging into the
-## shared index (or a directory pathspec) could sweep a sibling's change. read-tree HEAD +
-## add the generated site into an isolated index, then commit only that -- a sibling's
-## concurrent staging is never swept. (The whole-index commit of the PRIVATE index is the
-## intended full regenerate; GIT_INDEX_COMMIT_GUARD_ALLOW=1 satisfies the shared-index gate.)
-## ALLOW_UNICODE_COMMIT=1 + ALLOW_STYLE_COMMIT=1: the commit stages ONLY automated-test-results/,
-## generated results DATA whose OCR sidecars carry on-screen unicode (R, C, typographic quotes
-## verbatim from the installer UI). That is not source code/docs, so BOTH ASCII-only content gates
-## -- the unicode gate AND dist-ai-style R-001 -- would otherwise block publishing it. The image
-## and PII gates stay ARMED (real quality/safety on the published screenshots).
-## Bypassing the unicode gate also waives its bidi/invisible-char check for this tree -- SAFE here:
-## the bidi/invisible-control hardening is done at the OCR EMITTER instead (test-results-site-generate
-## strip_invisible, which drops BiDi overrides + other invisibles that tesseract can emit for RTL
-## scripts, keeping benign printable non-ASCII). Do NOT re-arm the gate here (benign printable
-## non-ASCII makes that impossible); the published sidecars are already display-safe from the emitter.
-idx="$(mktemp)"
-GIT_INDEX_FILE="${idx}" git read-tree HEAD
-GIT_INDEX_FILE="${idx}" git add -A -- automated-test-results
-if GIT_INDEX_FILE="${idx}" git diff --cached --quiet HEAD -- automated-test-results; then
+cd -- "${results_repo}"
+## Everything but .github/ is generated; a workflow edit in progress stays out of the commit.
+## ALLOW_UNICODE_COMMIT=1 + ALLOW_STYLE_COMMIT=1: generated results DATA whose OCR sidecars carry
+## on-screen unicode verbatim, not source code/docs, so BOTH ASCII-only content gates would block it.
+## The image and PII gates stay ARMED. The bidi/invisible-char check waived with the unicode gate is
+## done at the OCR EMITTER instead (test-results-site-generate strip_invisible); do NOT re-arm the
+## gate here (benign printable non-ASCII makes that impossible).
+generated=( . ':(exclude).github' )
+git add --all -- "${generated[@]}"
+if git diff --cached --quiet -- "${generated[@]}"; then
    printf '%s\n' "${me}: no results changes to commit (site already current)"
 else
-   msg_file="$(mktemp)"
-   printf '%s\n' "Deploy image-test results" > "${msg_file}"
-   GIT_INDEX_FILE="${idx}" GIT_INDEX_COMMIT_GUARD_ALLOW=1 ALLOW_UNICODE_COMMIT=1 ALLOW_STYLE_COMMIT=1 \
-      git commit --quiet -F "${msg_file}" \
+   printf '%s\n' "Deploy image-test results" > "${scratch}/message"
+   ALLOW_UNICODE_COMMIT=1 ALLOW_STYLE_COMMIT=1 \
+      git commit --quiet -F "${scratch}/message" -- "${generated[@]}" \
       || die "commit failed"
 fi
-
-## Reconcile the repo's DEFAULT index to HEAD for the generated subtree. The commit above ran
-## through a PRIVATE index (so it can never sweep a sibling session's staged ROOT-file edits),
-## which leaves the shared .git/index STALE: `git status` would otherwise report the whole
-## generated tree as PHANTOM uncommitted changes indefinitely -- masking real uncommitted work and
-## making git-find-uncommitted read this repo as perpetually dirty. Scope = automated-test-results
-## only (the subtree this driver OWNS; nobody hand-stages generated output), so a concurrent
-## session's staged root files are untouched. automated-test-results IS deploy-owned (no one
-## hand-stages generated output), so resetting its index entries to HEAD is authoritative -- a
-## stray staged entry under it is phantom, not a sibling's work to preserve.
-## env -u GIT_INDEX_FILE: every OTHER git call here prefixes GIT_INDEX_FILE with the PRIVATE index;
-## this reconcile must hit the DEFAULT .git/index, so strip any inherited value rather than trust
-## the ambient env.
-## NON-FATAL: the commit has already landed, so a transient shared-index lock must never abort
-## publishing and strand that commit. git does NOT wait on .git/index.lock -- a sibling session
-## staging root files holds it for a few ms and git exits 128 -- and this reset is a bare command
-## under errexit, placed before the push. A lost race only leaves `git status` cosmetically stale
-## until the next run reconciles it, so swallow the failure and keep publishing.
-env -u GIT_INDEX_FILE git reset --quiet HEAD -- automated-test-results \
-   || printf '%s\n' "${me}: shared-index refresh skipped (index busy); a later run reconciles it" >&2
 
 ## Publish whenever the local branch is AHEAD of the published tip. This covers BOTH a fresh
 ## commit just made above AND a prior run that committed but whose push failed, leaving a

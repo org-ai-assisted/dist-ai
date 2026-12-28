@@ -1013,6 +1013,18 @@ check("mask: a lane with no entry and no base match -> None (default clock mask)
 check("rects_for: a -bios leak lane masks the base rects, not just the clock",
       _gen.rects_for("whonix-lxqt-leak-bios", (1280, 800), _mcfg) == [(1, 2, 3, 4)])
 
+## The output directory is a git checkout: no run may write into .git, and pruning must keep it.
+check("a run id naming a dot directory falls back to the dir-derived id",
+      _gen.desired_run_id("/plane/lane/ts", {"run": {"id": ".git"}}) == "lane__ts")
+check("the dir-derived id never starts with a dot",
+      _gen.run_dir_id("/plane/.git/ts") == "git__ts")
+with tempfile.TemporaryDirectory() as _checkout:
+    for _name in (".git", ".github", "rolled-over", "kept"):
+        os.mkdir(os.path.join(_checkout, _name))
+    _gen.prune(_checkout, {"kept"})
+    check("prune removes rolled-over runs and keeps dot directories",
+          sorted(os.listdir(_checkout)) == [".git", ".github", "kept"])
+
 ## run.id / per-run asset refs are RELATIVE hrefs; safe_run_dir and the lane permit ':'/'@'/'+' and
 ## result.json is untrusted, so esc_rel_ref percent-ENCODES every reserved char ('#'/'?'/'%'/'\'/space
 ## left raw would change the target). A '%3A' is browser-safe, but webcheck's resolve_internal unquotes

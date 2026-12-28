@@ -46,6 +46,8 @@ export LC_ALL=C
 unset ALLOW_UNICODE_COMMIT ALLOW_STYLE_COMMIT
 
 script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
+# shellcheck source=./homepage-fixture.bsh
+source "${script_dir}/homepage-fixture.bsh"
 ## <root>/usr/share/test-results-site-tests -> <root> is three levels up.
 repo_root="$(cd -- "${script_dir}/../../.." && pwd)"
 deploy="${repo_root}/usr/bin/test-results-deploy"
@@ -102,8 +104,9 @@ HOOK
 chmod +x -- "${hooks_dir}/pre-commit"
 
 ## Pages repo + an EMPTY bare origin (ls-remote returns no master tip -> the publish branch runs).
-pages="${work}/pages"
-mkdir --parents -- "${pages}/automated-test-results"
+make_homepage "${work}/homepage"
+pages="${work}/automated-test-results"
+mkdir --parents -- "${pages}"
 git -c init.defaultBranch=master -C "${pages}" init --quiet
 git -C "${pages}" config user.email 'test@example.com'
 git -C "${pages}" config user.name 'Test'
@@ -116,12 +119,12 @@ git -C "${pages}" remote add origin "${work}/origin.git"
 
 ## Non-vacuous: the modeled gate MUST block a unicode commit without the override. Otherwise the
 ## main assertion (commit landed) would pass even on the pre-fix driver that never set it.
-printf '%s\n' "x ${reg} y" > "${pages}/automated-test-results/canary.txt"
-git -C "${pages}" add -- automated-test-results/canary.txt
+printf '%s\n' "x ${reg} y" > "${pages}/canary.txt"
+git -C "${pages}" add -- canary.txt
 canary_rc=0
 git -C "${pages}" commit --quiet -m 'canary' >/dev/null 2>&1 || canary_rc=$?
-git -C "${pages}" reset --quiet -- automated-test-results/canary.txt >/dev/null 2>&1 || true
-safe-rm --force -- "${pages}/automated-test-results/canary.txt"
+git -C "${pages}" reset --quiet -- canary.txt >/dev/null 2>&1 || true
+safe-rm --force -- "${pages}/canary.txt"
 if [ "${canary_rc}" -ne 0 ]; then
    printf '%s\n' "PASS: modeled ASCII gates block a unicode commit with NO override (non-vacuous)"
    pass=$((pass + 1))
@@ -133,12 +136,12 @@ fi
 ## REGRESSION pin: the pre-fix driver set ONLY ALLOW_UNICODE_COMMIT=1 -- which clears the unicode
 ## gate but NOT the dist-ai-style R-001 gate. Assert that combination is STILL blocked, so the
 ## main test cannot pass unless the driver also sets ALLOW_STYLE_COMMIT=1.
-printf '%s\n' "x ${reg} y" > "${pages}/automated-test-results/canary.txt"
-git -C "${pages}" add -- automated-test-results/canary.txt
+printf '%s\n' "x ${reg} y" > "${pages}/canary.txt"
+git -C "${pages}" add -- canary.txt
 uni_only_rc=0
 ALLOW_UNICODE_COMMIT=1 git -C "${pages}" commit --quiet -m 'canary-uni-only' >/dev/null 2>&1 || uni_only_rc=$?
-git -C "${pages}" reset --quiet -- automated-test-results/canary.txt >/dev/null 2>&1 || true
-safe-rm --force -- "${pages}/automated-test-results/canary.txt"
+git -C "${pages}" reset --quiet -- canary.txt >/dev/null 2>&1 || true
+safe-rm --force -- "${pages}/canary.txt"
 if [ "${uni_only_rc}" -ne 0 ]; then
    printf '%s\n' "PASS: unicode-only override is STILL blocked (pins the style-gate regression)"
    pass=$((pass + 1))
@@ -205,9 +208,9 @@ chmod +x -- "${gen}"
 out="$( \
    PATH="${bin}:${PATH}" HOME="${work}" SOURCE_DATE_EPOCH=1700000000 \
    TEST_RESULTS_SITE_GENERATE="${gen}" TEST_RESULTS_SITE_DEPLOY="${seam_dir}/site-deploy" \
-   TEST_RESULTS_DEPLOY_TARGET='stub' TEST_RESULTS_PAGES_REPO="${pages}" \
+   TEST_RESULTS_DEPLOY_TARGET='stub' TEST_RESULTS_REPO="${pages}" TEST_RESULTS_HOMEPAGE_REPO="${work}/homepage" \
    TEST_RESULTS_REMOTE='/var/www/results' \
-   TEST_RESULTS_PAGES_OWNER_REPO='org-ai-assisted/org-ai-assisted.github.io' \
+   TEST_RESULTS_PAGES_OWNER_REPO='org-ai-assisted/automated-test-results' \
    TEST_RESULTS_CONFIRM_TIMEOUT=5 TEST_RESULTS_CONFIRM_POLL_INTERVAL=1 \
    "${deploy}" 2>&1 || true )"
 
@@ -216,7 +219,7 @@ subject="$(git -C "${pages}" log -1 --format=%s 2>/dev/null || true)"
 check "results commit landed despite the unicode OCR sidecar" "${subject}" "Deploy image-test results"
 intree="$(git -C "${pages}" ls-tree -r --name-only HEAD 2>/dev/null || true)"
 check "the unicode OCR sidecar is in the committed tree" \
-   "${intree}" "automated-test-results/run-1/welcome.ocr.txt"
+   "${intree}" "run-1/welcome.ocr.txt"
 ## The pre-fix failure mode, asserted ABSENT.
 if [[ "${out}" == *"commit failed"* ]]; then
    printf '%s\n' "FAIL: driver reported 'commit failed' (the ASCII gate blocked the results commit)" >&2

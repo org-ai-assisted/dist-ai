@@ -52,11 +52,12 @@ FAMILY = {
     'org-ai-assisted.github.io': 'https://org-ai-assisted.github.io',
 }
 
-# Same-domain paths served by a SIBLING project-Pages repo (e.g.
-# output-lies.github.io/git-diffs-lie/ is built from output-lies/git-diffs-lie),
-# so they are valid live URLs even though no file for them exists in THIS repo.
-# Verified deployed via the Pages API; treated as external (not a local file).
+# Same-domain paths served by a SIBLING project-Pages repo, so they are valid
+# live URLs even though no file for them exists in THIS repo. Treated as external,
+# unless the checked tree holds that path (site-deploy composes one): then the
+# link is verified there.
 KNOWN_PROJECT_PATHS: tuple[str, ...] = (
+    '/%s/' % RESULTS_SUBDIR,
 )
 
 # Sub-sites served UNDER another family site's domain (a project-Pages repo): the
@@ -410,7 +411,8 @@ def resolve_internal(root, page, target, mount=None, parent_roots=(),
             return ('file', _abs_candidates(target.lstrip('/'),
                                             list(parent_roots), navigational),
                     frag, raw_frag)
-        if any(target.startswith(prefix) for prefix in KNOWN_PROJECT_PATHS):
+        if any(target.startswith(prefix) and not os.path.isdir(os.path.join(root, prefix.strip('/')))
+               for prefix in KNOWN_PROJECT_PATHS):
             return None                          # valid sibling project-Pages path
         return ('file', _abs_candidates(target.lstrip('/'), [root], navigational),
                 frag, raw_frag)

@@ -11,7 +11,7 @@
 ## ignored argv entirely, so `--help` fell through to a full deploy.
 ##
 ## Drives the REAL test-results-deploy (no copy) under a hermetic env that mirrors deploy_test.sh:
-## pages_repo is a VALID checkout (a git repo with automated-test-results) so a guard fall-through
+## pages_repo is a VALID checkout (a git repo) so a guard fall-through
 ## actually REACHES the rsync sync step, where a recording stub (exit 7) fires -- making the
 ## "no side effect" assertion a real canary rather than a vacuous one that dies earlier at the
 ## git-checkout probe. A positive control proves the harness CAN reach rsync, so "rsync not
@@ -32,6 +32,8 @@ export LC_ALL=C
 unset "${!TEST_RESULTS_@}"
 
 script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
+# shellcheck source=./homepage-fixture.bsh
+source "${script_dir}/homepage-fixture.bsh"
 repo_root="$(cd -- "${script_dir}/../../.." && pwd)"
 subject="${repo_root}/usr/bin/test-results-deploy"
 [ -x "${subject}" ] || subject='/usr/bin/test-results-deploy'
@@ -58,10 +60,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
-## VALID pages checkout with an EMPTY origin (no tip to merge), so a fall-through passes the driver's
+## VALID results and homepage checkouts, so a fall-through passes the driver's
 ## probes and reaches the rsync sync step.
-pages_repo="${work}/pages"
-mkdir --parents -- "${pages_repo}/automated-test-results"
+make_homepage "${work}/homepage"
+pages_repo="${work}/automated-test-results"
 git -c init.defaultBranch=master init --quiet "${pages_repo}"
 git init --quiet --bare "${work}/origin.git"
 git -C "${pages_repo}" remote add origin "${work}/origin.git"
@@ -93,7 +95,8 @@ run_subject() {
    ## -- else the REAL checkout siblings win (or an ambient TEST_RESULTS_SITE_*=/nonexistent dies at
    ## `command -v` before rsync, making the positive control vacuous regardless of PATH).
    PATH="${bin}:${PATH}" HOME="${work}" \
-   TEST_RESULTS_PAGES_REPO="${pages_repo}" \
+   TEST_RESULTS_REPO="${pages_repo}" \
+   TEST_RESULTS_HOMEPAGE_REPO="${work}/homepage" \
    TEST_RESULTS_STAGING_DIR="${work}/staging" \
    TEST_RESULTS_SITE_GENERATE="${bin}/test-results-site-generate" \
    TEST_RESULTS_SITE_DEPLOY="${bin}/site-deploy" \

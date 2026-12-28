@@ -1,0 +1,24 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## style-ok: no-strict -- sourced fragment; the sourcing test owns errexit/nounset/pipefail.
+
+## make_homepage DIR: a published homepage checkout, which test-results-deploy lifts the results
+## pages' header and footer from.
+make_homepage() {
+  local dir="$1"
+  git init --quiet --bare -- "${dir}.origin"
+  git -c init.defaultBranch=master init --quiet -- "${dir}"
+  git -C "${dir}" config user.email 'test@example.com'
+  git -C "${dir}" config user.name 'Test'
+  git -C "${dir}" config core.hooksPath /dev/null
+  git -C "${dir}" remote add origin "${dir}.origin"
+  printf '%s\n' '<header>published header</header>' '<footer>published footer</footer>' > "${dir}/index.html"
+  git -C "${dir}" add -- index.html
+  git -C "${dir}" commit --quiet -m 'homepage'
+  git -C "${dir}" push --quiet origin master
+}

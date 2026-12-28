@@ -171,6 +171,9 @@ confirm_poll_interval="${SITE_DEPLOY_CONFIRM_POLL_INTERVAL:-15}"
 ## an unrecognized directory is refused rather than silently testing
 ## whatever else happens to be under ~/private-sources.
 site_name="$(basename -- "${repo_dir}")"
+## The tree the suite checks. A project-Pages repo is checked as part of the site it is served under.
+gate_dir="${repo_dir}"
+parent_repo=''
 case "${site_name}" in
    'output-lies.github.io')
       site_var='OUTPUT_LIES_REPO'
@@ -181,8 +184,12 @@ case "${site_name}" in
    'org-ai-assisted.github.io')
       site_var='ORG_AI_ASSISTED_REPO'
       ;;
+   'automated-test-results')
+      site_var='ORG_AI_ASSISTED_REPO'
+      parent_repo="$(dirname -- "${repo_dir}")/org-ai-assisted.github.io"
+      ;;
    *)
-      die 64 "'${site_name}' is not a known Pages site checkout (expected one of: output-lies.github.io, secure-terminal.github.io, org-ai-assisted.github.io)"
+      die 64 "'${site_name}' is not a known Pages site checkout (expected one of: output-lies.github.io, secure-terminal.github.io, org-ai-assisted.github.io, automated-test-results)"
       ;;
 esac
 
@@ -206,6 +213,36 @@ if [ "${check_only}" != 'true' ]; then
    fi
 fi
 
+## compose_gate_tree: the PUBLISHED parent site with this repo's gated commit at its mount path, which
+## is what visitors get once this push is live.
+compose_gate_tree() {
+   local base parent_tip mount
+   [ -d "${parent_repo}/.git" ] || die 66 "the parent site is not checked out: '${parent_repo}'"
+   mount="${site_name}"
+   site_name="$(basename -- "${parent_repo}")"
+   base="${XDG_CACHE_HOME:-${HOME}/.cache}/site-deploy"
+   mkdir --parents -- "${base}"
+   compose_dir="$(mktemp --directory --tmpdir="${base}" compose.XXXXXX)"
+   gate_dir="${compose_dir}/${site_name}"
+   mkdir --parents -- "${gate_dir}/${mount}"
+   ## A pre-push hook inherits GIT_DIR, which would point 'git -C <parent>' at this repo.
+   parent_tip="$(env --unset=GIT_DIR git -C "${parent_repo}" ls-remote origin refs/heads/master | cut -f1)" \
+      || die 1 "cannot read origin/master of ${parent_repo}. Refusing to publish."
+   [ -n "${parent_tip}" ] || die 1 "origin of ${parent_repo} has no master. Refusing to publish."
+   env --unset=GIT_DIR git -C "${parent_repo}" fetch --quiet origin "${parent_tip}" \
+      || die 1 "cannot fetch origin/master of ${parent_repo}. Refusing to publish."
+   env --unset=GIT_DIR git -C "${parent_repo}" archive "${parent_tip}" | tar --extract --directory="${gate_dir}"
+   git -C "${repo_dir}" archive "${gated_head}" | tar --extract --directory="${gate_dir}/${mount}"
+}
+
+compose_dir=''
+# shellcheck disable=SC2317  ## runs via the EXIT trap
+cleanup() {
+   [ -z "${compose_dir}" ] || safe-rm --recursive --force -- "${compose_dir}" || true
+}
+trap cleanup EXIT
+[ -z "${parent_repo}" ] || compose_gate_tree
+
 test_rc=0
 suite_out=''
 if [ "${record_and_publish}" = 'true' ]; then
@@ -217,12 +254,12 @@ if [ "${record_and_publish}" = 'true' ]; then
    ## `&& ... || ...`, so a failing suite does not trip errexit, and PIPESTATUS survives into the
    ## `||` branch (an assignment does not reset it). Nothing is persisted.
    suite_out="$(
-      env "${site_var}=${repo_dir}" "${website_tests}" "${site_name}" 2>&1 | tee /dev/stderr \
+      env "${site_var}=${gate_dir}" "${website_tests}" "${site_name}" 2>&1 | tee /dev/stderr \
          && wt_rc=0 || wt_rc="${PIPESTATUS[0]}"
       exit "${wt_rc}"
    )" || test_rc="$?"
 else
-   env "${site_var}=${repo_dir}" "${website_tests}" "${site_name}" || test_rc="$?"
+   env "${site_var}=${gate_dir}" "${website_tests}" "${site_name}" || test_rc="$?"
 fi
 
 ## Decide from the suite result:

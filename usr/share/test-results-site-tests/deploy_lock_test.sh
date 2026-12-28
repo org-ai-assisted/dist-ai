@@ -27,6 +27,8 @@ shopt -s shift_verbose
 export LC_ALL=C
 
 script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
+# shellcheck source=./homepage-fixture.bsh
+source "${script_dir}/homepage-fixture.bsh"
 deploy="${script_dir}/../../bin/test-results-deploy"
 [ -x "${deploy}" ] || deploy='/usr/bin/test-results-deploy'
 if [ ! -x "${deploy}" ]; then
@@ -46,14 +48,13 @@ cleanup(){
 }
 trap cleanup EXIT
 
-## A throwaway Pages repo the way test-results-deploy validates it: a git checkout holding
-## automated-test-results/ and an index.html.
-pages="${work}/pages"
-mkdir --parents -- "${pages}/automated-test-results"
+## Throwaway checkouts the way test-results-deploy validates them.
+make_homepage "${work}/homepage"
+pages="${work}/automated-test-results"
+mkdir --parents -- "${pages}"
 git -c init.defaultBranch=master -C "${pages}" init --quiet
 git init --quiet --bare "${work}/origin.git"
 git -C "${pages}" remote add origin "${work}/origin.git"
-printf '%s\n' '<!doctype html><title>t</title>' > "${pages}/index.html"
 
 ## Stub rsync (the plane sync): bracket a sleep with START/END markers (so overlap is visible),
 ## then exit non-zero so the real script dies at `|| die` right after the lock-held sync --
@@ -77,7 +78,8 @@ chmod +x "${bin}/site-deploy"
 run_instance(){
    PATH="${bin}:${PATH}" \
    TEST_RESULTS_DEPLOY_TARGET='stub' \
-   TEST_RESULTS_PAGES_REPO="${pages}" \
+   TEST_RESULTS_REPO="${pages}" \
+   TEST_RESULTS_HOMEPAGE_REPO="${work}/homepage" \
    TEST_RESULTS_REMOTE='/var/www/results' \
       "${deploy}" >/dev/null 2>&1 || true
 }

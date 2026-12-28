@@ -22,6 +22,8 @@ shopt -s shift_verbose
 export LC_ALL=C
 
 script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
+# shellcheck source=./homepage-fixture.bsh
+source "${script_dir}/homepage-fixture.bsh"
 deploy="${script_dir}/../../bin/test-results-deploy"
 [ -x "${deploy}" ] || deploy='/usr/bin/test-results-deploy'
 if [ ! -x "${deploy}" ]; then
@@ -67,18 +69,19 @@ cleanup() {
 }
 trap cleanup EXIT
 
-## A real pages repo with an initial committed automated-test-results/ tree. Its origin is a
+## A real results repo with an initial committed tree. Its origin is a
 ## LOCAL empty bare (file://) so `git ls-remote origin master` returns nothing hermetically ->
 ## the driver takes the site-deploy branch, then confirms.
-pages_repo="${workdir}/pages"
+make_homepage "${workdir}/homepage"
+pages_repo="${workdir}/automated-test-results"
 bare="${workdir}/origin.git"
 git init --quiet --bare "${bare}"
-mkdir --parents -- "${pages_repo}/automated-test-results"
+mkdir --parents -- "${pages_repo}"
 git -C "${pages_repo}" init --quiet
 git -C "${pages_repo}" config user.email t@example.invalid
 git -C "${pages_repo}" config user.name test
 git -C "${pages_repo}" config core.hooksPath /dev/null
-printf '%s\n' "seed" > "${pages_repo}/automated-test-results/index.html"
+printf '%s\n' "seed" > "${pages_repo}/index.html"
 git -C "${pages_repo}" add -A
 git -C "${pages_repo}" commit --quiet -m seed
 git -C "${pages_repo}" remote add origin "file://${bare}"
@@ -160,11 +163,12 @@ EOF
 run_deploy() {
    PATH="${bindir}:${PATH}" \
    TEST_RESULTS_DEPLOY_TARGET=stub \
-   TEST_RESULTS_PAGES_REPO="${pages_repo}" \
+   TEST_RESULTS_REPO="${pages_repo}" \
+   TEST_RESULTS_HOMEPAGE_REPO="${workdir}/homepage" \
    TEST_RESULTS_STAGING_DIR="${workdir}/stage" \
    TEST_RESULTS_SITE_GENERATE="${bindir}/generate-noop" \
    TEST_RESULTS_SITE_DEPLOY="${bindir}/site-deploy-noop" \
-   TEST_RESULTS_PAGES_OWNER_REPO="org-ai-assisted/org-ai-assisted.github.io" \
+   TEST_RESULTS_PAGES_OWNER_REPO="org-ai-assisted/automated-test-results" \
    TEST_RESULTS_CONFIRM_TIMEOUT=2 \
    TEST_RESULTS_CONFIRM_POLL_INTERVAL=1 \
       "${deploy}" 2>&1

@@ -16,14 +16,6 @@
 ## CANARY: the second run must report "no results changes" (it exercises the recovery branch, not
 ## the ordinary commit+publish path) AND still invoke site-deploy. The pre-fix driver skipped the
 ## publish when the remote tip could not be read -> stranded -> this fails on old code.
-##
-## CANARY 2: run 1 must leave the Pages worktree CLEAN. The driver commits via a PRIVATE index; a
-## driver that never reconciles the shared .git/index leaves the whole generated tree reading as
-## phantom uncommitted changes forever -> non-empty `git status` after run 1 -> fails on old code.
-##
-## CANARY 3: the shared-index refresh must be NON-FATAL. Run 3 runs with .git/index.lock held; a
-## fatal `git reset` (exit 128) would abort under errexit AFTER the commit landed and strand it ->
-## no publish -> fails on code that lets the refresh kill the run.
 
 set -o errexit
 set -o nounset
@@ -34,6 +26,8 @@ shopt -s shift_verbose
 export LC_ALL=C
 
 script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
+# shellcheck source=./homepage-fixture.bsh
+source "${script_dir}/homepage-fixture.bsh"
 ## <root>/usr/share/test-results-site-tests -> <root> is three levels up.
 repo_root="$(cd -- "${script_dir}/../../.." && pwd)"
 deploy="${repo_root}/usr/bin/test-results-deploy"
@@ -63,8 +57,9 @@ cleanup() {
 trap cleanup EXIT
 
 ## Pages repo + an EMPTY bare origin (nothing pushed -> ls-remote returns no master tip).
-pages="${work}/pages"
-mkdir --parents -- "${pages}/automated-test-results"
+make_homepage "${work}/homepage"
+pages="${work}/automated-test-results"
+mkdir --parents -- "${pages}"
 git -c init.defaultBranch=master -C "${pages}" init --quiet
 git -C "${pages}" config user.email 'test@example.com'
 git -C "${pages}" config user.name 'Test'
@@ -128,19 +123,16 @@ run_driver() {
    ## sibling-resolves site-deploy and honors this override, never a stale PATH copy.
    PATH="${bin}:${PATH}" HOME="${work}" SOURCE_DATE_EPOCH=1700000000 \
    TEST_RESULTS_SITE_DEPLOY="${seam_dir}/site-deploy" \
-   TEST_RESULTS_DEPLOY_TARGET='stub' TEST_RESULTS_PAGES_REPO="${pages}" \
+   TEST_RESULTS_DEPLOY_TARGET='stub' TEST_RESULTS_REPO="${pages}" TEST_RESULTS_HOMEPAGE_REPO="${work}/homepage" \
    TEST_RESULTS_REMOTE='/var/www/results' \
-   TEST_RESULTS_PAGES_OWNER_REPO='org-ai-assisted/org-ai-assisted.github.io' \
+   TEST_RESULTS_PAGES_OWNER_REPO='org-ai-assisted/automated-test-results' \
    TEST_RESULTS_CONFIRM_TIMEOUT=5 \
       "${deploy}" 2>&1 || true
 }
 
-## Run 1: generator writes automated-test-results/index.html -> a change -> commit + publish.
+## Run 1: generator writes index.html -> a change -> commit + publish.
 ## HEAD now carries the generated commit; origin is still empty (site-deploy is a stub, no push).
 out1="$(run_driver)"
-## Capture status straight after run 1 (before run 2 regenerates): the private-index commit must
-## have reconciled the shared index, so a clean repo reports nothing.
-clean_after_run1="$(git -C "${pages}" status --porcelain)"
 safe-rm --force -- "${site_marker}"
 
 ## Run 2: identical generate (pinned epoch) -> NO change -> the no-change branch. Origin is empty,
@@ -148,19 +140,9 @@ safe-rm --force -- "${site_marker}"
 out2="$(run_driver)"
 site_calls="$(cat -- "${site_marker}" 2>/dev/null || true)"
 
-## Run 3: a sibling holds the shared index lock while the driver runs. The post-commit index
-## refresh takes .git/index.lock; git does not wait and exits 128. That refresh must be NON-FATAL
-## -- a fatal one aborts under errexit AFTER the commit landed, stranding it (and it runs even on
-## the no-change recovery branch, so it would also abort a pure recovery). Pre-create the lock and
-## assert the driver still publishes. On pre-fix code the reset aborts before the publish.
-touch -- "${pages}/.git/index.lock"
-out3="$(run_driver)"
-safe-rm --force -- "${pages}/.git/index.lock"
-
 check "run 1 committed + published the generated site" "${out1}" "deployed"
 check "run 2 hit the no-change branch (recovery, not commit path)" "${out2}" "no results changes"
 check "run 2 PUBLISHED the unpushed backlog via site-deploy" "${site_calls}" "called"
-check "run 3 PUBLISHED despite a locked shared index (index refresh is non-fatal)" "${out3}" "deployed"
 if [ -e "${path_tripwire}" ]; then
    printf '%s\n' "FAIL: driver resolved site-deploy via PATH (stale-copy regression), not the sibling/seam" >&2
    fail=$((fail + 1))
@@ -168,14 +150,5 @@ else
    printf '%s\n' "PASS: driver did NOT fall through to a PATH site-deploy (sibling-resolved)"
    pass=$((pass + 1))
 fi
-if [ -z "${clean_after_run1}" ]; then
-   printf '%s\n' "PASS: run 1 left the Pages worktree clean (shared index reconciled, no phantom dirt)"
-   pass=$((pass + 1))
-else
-   printf '%s\n' "FAIL: run 1 left the Pages worktree DIRTY (stale shared index -- phantom uncommitted changes)" \
-      "  git status --porcelain:" "${clean_after_run1}" >&2
-   fail=$((fail + 1))
-fi
-
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ]
