@@ -143,11 +143,11 @@ create_persistent_users() {
       accounts="$( persistent_users "${conf}" )"
       while IFS= read -r account; do
          [ -n "${account}" ] || continue
-         if getent passwd "${account}" >/dev/null; then
+         if getent passwd -- "${account}" >/dev/null; then
             continue
          fi
          printf '%s\n' "${me}: creating system account '${account}' required by '${conf}'" >&2
-         if ! adduser --quiet --system --group --no-create-home --home /nonexistent "${account}"; then
+         if ! adduser --quiet --system --group --no-create-home --home /nonexistent -- "${account}"; then
             printf '%s\n' "${me}: WARN: could not create system account '${account}'" >&2
             rc=1
          fi
@@ -163,6 +163,8 @@ restart_privleapd() {
       return 1
    fi
    systemctl daemon-reload
+   ## Repeated failed starts hit the unit's start limit, which also refuses a manual restart.
+   systemctl reset-failed privleapd.service
    if ! systemctl restart privleapd.service; then
       printf '%s\n' "${me}: ERROR: privleapd did not start; no privleap action can work" >&2
       return 1

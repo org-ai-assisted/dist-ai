@@ -119,7 +119,7 @@ cat >"${stub_bin}/host-stub" <<'EOF'
 name="${0##*/}"
 printf '%s\n' "${name} $*" >> "${HOST_LOG}"
 case "${name} $*" in
-   'getent passwd 0'|'getent passwd present')
+   'getent passwd -- 0'|'getent passwd -- present')
       exit 0
       ;;
    getent*)
@@ -236,10 +236,11 @@ accounts_rc=0
 DESTDIR=/ "${subject}" "${accounts_comp}" >/dev/null 2>&1 || accounts_rc=$?
 [ "${accounts_rc}" -eq 0 ] || fail "subject exited ${accounts_rc} installing comp_accounts (wanted 0)"
 adduser_calls="$(grep '^adduser ' -- "${host_log}" || true)"
-[ "${adduser_calls}" = 'adduser --quiet --system --group --no-create-home --home /nonexistent missing' ] \
+[ "${adduser_calls}" = 'adduser --quiet --system --group --no-create-home --home /nonexistent -- missing' ] \
    || fail "wanted exactly the 'missing' persistent account created, got: [${adduser_calls}]"
-grep --quiet --line-regexp --fixed-strings -- 'systemctl restart privleapd.service' "${host_log}" \
-   || fail "privleapd was not restarted after a DESTDIR=/ install"
+privleapd_unit_calls="$(grep ' privleapd.service$' -- "${host_log}" || true)"
+[ "${privleapd_unit_calls}" = $'systemctl reset-failed privleapd.service\nsystemctl restart privleapd.service' ] \
+   || fail "wanted privleapd's start limit cleared, then a restart, got: [${privleapd_unit_calls}]"
 
 for injected in PRIVLEAPD_RC SYSTEMCTL_RESTART_RC; do
    injected_rc=0
