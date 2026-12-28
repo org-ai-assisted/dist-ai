@@ -151,8 +151,11 @@ shorten_capture() {
 }
 
 ## First step of an EXIT trap that powers VMs off: an untrapped signal ends a running EXIT trap at
-## once, which would leave the VMs up.
+## once, which would leave the VMs up. The signal also kills the command running at that moment
+## (timeout signals the whole process group), so a failed command must not end the teardown either.
 guard_teardown() {
+   ## style-ok: R-011 -- off for the rest of the teardown, not a toggle to capture a status.
+   set +o errexit
    trap shorten_capture TERM INT HUP
 }
 

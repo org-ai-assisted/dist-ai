@@ -272,7 +272,7 @@ ws_started='false'
 ## Set only at the normal end of a run (run_exit_rc).
 run_finished='false'
 ## Host-private evidence of failed runs (capture_failed_vm).
-FAILURE_DIR="${DM_WHONIX_PAIR_FAILURE_DIR:-${HOME:-${TMP:-}}/dm-whonix-pair-failures}"
+FAILURE_DIR="${DM_WHONIX_PAIR_FAILURE_DIR:-${HOME:+${HOME}/dm-whonix-pair-failures}}"
 ## kvm arm: per-domain pristine base path (the overlay backing + the grubenv pinned backing),
 ## captured by restore_fresh before the disk is swapped to the disposable overlay.
 declare -A kvm_base_path=()

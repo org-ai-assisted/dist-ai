@@ -25,6 +25,7 @@ trap cleanup EXIT
 mkdir --parents -- "${work}/home" "${work}/shots"
 cat > "${work}/guestctl" <<'EOF'
 #!/bin/bash
+[ "${STUB_MODE:-}" != 'hang' ] || exec sleep 60
 [ "$2" != 'shot' ] || printf '%s\n' 'PNG' > "$3"
 EOF
 cat > "${work}/vboxmanage" <<'EOF'
@@ -62,13 +63,22 @@ assert() {
    fi
 }
 
-true > "${work}/record"
-true > "${work}/check.log"
-RECORD="${work}/record" HOME="${work}/home" GUESTCTL="${work}/guestctl" VBOXMANAGE="${work}/vboxmanage" \
-   STORY_CAPTURE=framebuffer VBOX_EXEC_LOCAL=true timeout --signal=TERM --kill-after=30 2 \
-   "${work}/driver" "${here}/../../bin/dm-calamares-install" "${work}/shots" "${work}/check.log" >/dev/null 2>&1 || true
+## A killed run, as dm-vm-lock ends one: TERM, then KILL 30s later. $1: how the screenshot tool behaves.
+killed_run() {
+   true > "${work}/record"
+   true > "${work}/check.log"
+   STUB_MODE="$1" RECORD="${work}/record" HOME="${work}/home" GUESTCTL="${work}/guestctl" \
+      VBOXMANAGE="${work}/vboxmanage" STORY_CAPTURE=framebuffer VBOX_EXEC_LOCAL=true run_finished=true \
+      timeout --signal=TERM --kill-after=30 2 \
+      "${work}/driver" "${here}/../../bin/dm-calamares-install" "${work}/shots" "${work}/check.log" >/dev/null 2>&1 || true
+}
+powered_off() { grep --quiet --line-regexp --fixed-strings -- 'controlvm testvm poweroff' "${work}/record"; }
 
-assert "the VM is powered off" grep --quiet --line-regexp --fixed-strings -- 'controlvm testvm poweroff' "${work}/record"
+killed_run hang
+assert "hanging screenshot: the VM is powered off before the KILL" powered_off
+
+killed_run ok
+assert "the VM is powered off" powered_off
 assert "the failure screen is published" test -s "${work}/shots/99-failure.png"
 assert "the check log says FAILED" grep --quiet --fixed-strings -- 'FAILED (rc=143)' "${work}/check.log"
 assert "no success story is published" test -z "$(compgen -G "${work}/shots/7*" || true)"

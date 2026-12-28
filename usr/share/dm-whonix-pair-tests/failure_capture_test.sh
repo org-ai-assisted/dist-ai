@@ -42,7 +42,7 @@ cat > "${work}/vboxmanage" <<'EOF'
 #!/bin/bash
 case "$*" in
    *--machinereadable*)
-      if [ -e "${RECORD}.off-$2" ]; then
+      if [ "${STUB_MODE:-}" != 'never-off' ] && [ -e "${RECORD}.off-$2" ]; then
          printf '%s\n' 'VMState="poweroff"'
       else
          printf '%s\n' 'VMState="running"'
@@ -181,7 +181,15 @@ LEAK_ARTIFACT_DIR="${work}/artifacts" TCPDUMP=true timeout --signal=TERM --kill-
    "${work}/driver" "${tool}" leak '' true wait "${work}/gw.pcap" >/dev/null 2>&1 || true
 assert "killed run: evidence kept" kept screen.png
 assert "killed leak run: Gateway capture preserved" \
-   test -n "$(find "${work}/artifacts" "${work}/gw.pcap" -name '*.pcap' 2>/dev/null)"
+   test -n "$(find "${work}/artifacts" -name '*.pcap' 2>/dev/null)"
+
+## A TERM that lands while on_exit waits for the power-off kills that wait, not the rest of on_exit.
+safe-rm --recursive --force -- "${work}/failures" "${work}/artifacts" "${RECORD}.off-GW" "${RECORD}.off-WS"
+printf '%s\n' 'packets' > "${work}/gw.pcap"
+STUB_MODE=never-off LEAK_ARTIFACT_DIR="${work}/artifacts" TCPDUMP=true timeout --signal=TERM --kill-after=30 3 \
+   "${work}/driver" "${tool}" leak '' true 5 "${work}/gw.pcap" >/dev/null 2>&1 || true
+assert "TERM during the power-off wait: Gateway capture preserved" \
+   test -n "$(find "${work}/artifacts" -name '*.pcap' 2>/dev/null)"
 
 rc=0
 env --unset=HOME --unset=DM_WHONIX_PAIR_FAILURE_DIR XDG_DATA_HOME="${work}" "${tool}" --help >/dev/null || rc=$?
