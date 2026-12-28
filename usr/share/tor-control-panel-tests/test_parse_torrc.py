@@ -273,6 +273,26 @@ class TestBridgeAddressRequired(unittest.TestCase):
                 self.assertIsNone(
                     tcpl.tcpl_validate_bridge_lines([bridge_line]))
 
+    def test_address_is_checked_like_tor_does(self):
+        ## As in 'tor --verify-config'.
+        for address, valid in (
+            ('127.0.0.1:443', True),
+            ('127.0.0.1', True),
+            ('127.0.0.1:00443', True),
+            ('[2001:db8::1]:443', True),
+            ('[2001:db8::1]', True),
+            ('2001:db8::1', True),
+            ('127.0.0.1:99999', False),
+            ('127.0.0.1:0', False),
+            ('127.0.0.1:', False),
+            ('999.1.1.1:443', False),
+            ('example.com:443', False),
+        ):
+            with self.subTest(address=address):
+                self.assertEqual(
+                    tcpl.tcpl_validate_bridge_lines([f'obfs4 {address} AA cert=x']) is None,
+                    valid)
+
     def test_shipped_default_bridges_accepted(self):
         with tcp_testlib.sandbox():
             bridges = tcpl.tcpl_load_bridges_default_dict()
