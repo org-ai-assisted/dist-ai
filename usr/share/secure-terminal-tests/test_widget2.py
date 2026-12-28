@@ -6919,9 +6919,15 @@ class _CountedInt(int):
         _CountedInt.compared += 1
         return int(self) < int(other)
 
+    def __gt__(self, other):
+        _CountedInt.compared += 1
+        return int(self) > int(other)
 
+
+_tb_size[0] = 5000
+_tb._sync_tui_size()
 _tb._screen.tabstops._stops = [_CountedInt(_i) for _i in range(5000)]
-_tab_column(b'\t')
+eq(_tab_column(b'\x1b[4991G\t'), 4991, 'a tab near the end of a wide row')     # from column 4990
 ok(0 < _CountedInt.compared < 50, 'finding the next tab stop is a binary search')
 _tb.shutdown()
 
