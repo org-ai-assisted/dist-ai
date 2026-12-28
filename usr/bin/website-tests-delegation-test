@@ -382,7 +382,7 @@ cat > "${stub_dir}/record/sandbox" <<'STUB'
 #!/bin/bash
 case "$1" in
    sync) cp --archive -- "$3" "${RECORD_DIR}/sent" ;;
-   exec) printf '%s\n' "$@" > "${RECORD_DIR}/exec-args" ;;
+   exec) printf '%s\n' "$@" >> "${RECORD_DIR}/exec-args" ;;
 esac
 STUB
 chmod +x -- "${stub_dir}/record/sandbox"
@@ -394,8 +394,8 @@ else
    fail 'source driver: dm_test_results is not sent'
 fi
 if [ -f "${stub_dir}/record/sent/home/private-sources/secure-terminal.github.io/index.html" ] \
-   && [ -s "${stub_dir}/record/exec-args" ] \
-   && ! grep --quiet 'SECURE_TERMINAL_SITE_REPO=' -- "${stub_dir}/record/exec-args"; then
+   && grep --quiet --line-regexp -- '--source-checks-only' "${stub_dir}/record/exec-args" \
+   && grep --quiet --line-regexp 'SECURE_TERMINAL_SITE_REPO=' -- "${stub_dir}/record/exec-args"; then
    pass 'source driver: a checkout without screenshots is sent as the default'
 else
    fail 'source driver: a checkout without screenshots is sent as an override'

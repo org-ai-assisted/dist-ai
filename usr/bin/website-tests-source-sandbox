@@ -104,14 +104,15 @@ for pair in "$@"; do
   esac
   ## The folder keeps its name: baselines and sub-site rules are looked up by it.
   staged="roots/${site}/${name}"
+  override="${SANDBOX_WORKDIR}/${staged}"
   if [ "${site}" = 'secure-terminal.github.io' ] && [ ! -d "${root}/comparison/shots" ]; then
     ## website-tests refuses this as an override but accepts it as the default checkout.
     staged='home/private-sources/secure-terminal.github.io'
-    variable=''
+    override=''
   fi
   mkdir --parents -- "${staging}/${staged}"
   rsync --archive --exclude='.git' -- "${root}/" "${staging}/${staged}/" || die "cannot copy ${root}"
-  [ -z "${variable}" ] || remote_env+=("${variable}=${SANDBOX_WORKDIR}/${staged}")
+  remote_env+=("${variable}=${override}")
 done
 
 sandbox sync --delete "${staging}" "${SANDBOX_WORKDIR}" >&2 || die 'failed to sync into the sandbox'
