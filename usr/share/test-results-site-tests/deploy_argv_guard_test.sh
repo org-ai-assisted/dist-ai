@@ -11,7 +11,7 @@
 ## ignored argv entirely, so `--help` fell through to a full deploy.
 ##
 ## Drives the REAL test-results-deploy (no copy) under a hermetic env that mirrors deploy_test.sh:
-## pages_repo is a VALID checkout (.git + automated-test-results dirs) so a guard fall-through
+## pages_repo is a VALID checkout (a git repo with automated-test-results) so a guard fall-through
 ## actually REACHES the rsync sync step, where a recording stub (exit 7) fires -- making the
 ## "no side effect" assertion a real canary rather than a vacuous one that dies earlier at the
 ## git-checkout probe. A positive control proves the harness CAN reach rsync, so "rsync not
@@ -58,10 +58,13 @@ cleanup() {
 }
 trap cleanup EXIT
 
-## VALID pages checkout (dirs only -- the driver checks `[ -d .git ]` / `[ -d automated-test-results ]`,
-## not a real repo), so a pre-fix fall-through passes those probes and reaches the rsync sync step.
+## VALID pages checkout with an EMPTY origin (no tip to merge), so a fall-through passes the driver's
+## probes and reaches the rsync sync step.
 pages_repo="${work}/pages"
-mkdir --parents -- "${pages_repo}/.git" "${pages_repo}/automated-test-results"
+mkdir --parents -- "${pages_repo}/automated-test-results"
+git -c init.defaultBranch=master init --quiet "${pages_repo}"
+git init --quiet --bare "${work}/origin.git"
+git -C "${pages_repo}" remote add origin "${work}/origin.git"
 
 ## Stubs on PATH: rsync records it was reached then FAILS (exit 7) so a fall-through dies at the
 ## sync `|| die` and never touches the network or the real generator / site-deploy. generate +

@@ -70,7 +70,10 @@ trap cleanup EXIT
 
 ## Pages repo the driver insists on (checked before the pull).
 pages_repo="${workdir}/pages"
-mkdir --parents -- "${pages_repo}/.git" "${pages_repo}/automated-test-results"
+mkdir --parents -- "${pages_repo}/automated-test-results"
+git -c init.defaultBranch=master init --quiet "${pages_repo}"
+git init --quiet --bare "${workdir}/origin.git"
+git -C "${pages_repo}" remote add origin "${workdir}/origin.git"
 
 ## Stubs on PATH: rsync records its argv + the ambient TMPDIR then fails (exit 7) so the driver
 ## dies at the sync `|| die` and never reaches the real generator / site-deploy.

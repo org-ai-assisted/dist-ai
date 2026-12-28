@@ -140,6 +140,27 @@ exec {lock_fd}>"${lock_file}" || die "could not open deploy lock: ${lock_file}"
 flock --timeout 3600 "${lock_fd}" \
    || die "another test-results-deploy holds the Pages-repo lock (waited 3600s)"
 
+## Bring in commits that landed on the remote (a merged Dependabot PR) BEFORE the long regenerate +
+## gate: without them the push is a non-fast-forward and every run fails only at its very end.
+## An empty remote has no tip and nothing to bring in; an unreadable one cannot be pushed to either.
+## Before the umask below, so a merged site file keeps its normal mode.
+## --ff overrides a global merge.ff=false: a merely-behind checkout needs no merge commit.
+## merge.verifySignatures=false: the tip is what the site already serves, from the repo we publish to,
+## and GitHub's own merge key is not in the local keyring.
+remote_tip="$(git -C "${pages_repo}" ls-remote origin refs/heads/master | cut -f1)" \
+   || die "cannot read origin/master of ${pages_repo}"
+if [ -n "${remote_tip}" ]; then
+   git -C "${pages_repo}" fetch --quiet origin "${remote_tip}" || die "cannot fetch origin/master"
+   if ! git -C "${pages_repo}" merge-base --is-ancestor "${remote_tip}" HEAD; then
+      printf '%s\n' "${me}: merging origin/master ${remote_tip}"
+      if ! git -C "${pages_repo}" -c merge.verifySignatures=false merge --quiet --ff --no-edit \
+            -m 'Merge published master' "${remote_tip}"; then
+         git -C "${pages_repo}" merge --abort || true
+         die "cannot merge origin/master ${remote_tip} into ${pages_repo}; merge it by hand and re-run"
+      fi
+   fi
+fi
+
 ## Owner-only everything this deploy writes locally: the PERSISTENT mirror holds the RAW plane --
 ## screenshots AND pre-redaction OCR sidecars (the generator redacts/masks only on the way to the
 ## published site). A world-readable at-rest copy would leak that to any other local user, so a

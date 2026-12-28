@@ -51,6 +51,8 @@ trap cleanup EXIT
 pages="${work}/pages"
 mkdir --parents -- "${pages}/automated-test-results"
 git -c init.defaultBranch=master -C "${pages}" init --quiet
+git init --quiet --bare "${work}/origin.git"
+git -C "${pages}" remote add origin "${work}/origin.git"
 printf '%s\n' '<!doctype html><title>t</title>' > "${pages}/index.html"
 
 ## Stub rsync (the plane sync): bracket a sleep with START/END markers (so overlap is visible),
