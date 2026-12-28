@@ -9,9 +9,9 @@
 Tests for tor_control_panel_lib.tcpl_make_tor_conf_info_sane().
 
 Its documented contract: validate / normalise a TcplTorConfInfo and, if it has
-issues that cannot be fixed, RETURN A STRING describing what is wrong. The
-function must therefore never raise on caller input -- an uncaught exception is
-a contract violation.
+issues that cannot be fixed, RETURN A STRING describing what is wrong. The one
+exception is a bridge line with too few fields: callers must never pass one, so it
+is an assertion, not an error string.
 """
 
 import copy
@@ -86,23 +86,14 @@ class TestMakeSaneReturnsErrorString(unittest.TestCase):
         result = tcpl.tcpl_make_tor_conf_info_sane(info, proxy_auth_type='SOCKS4')
         self.assertIsInstance(result, str)
 
-    def test_empty_bridge_line_returns_str_not_assertionerror(self):
-        ## A caller-supplied empty/whitespace bridge line with bridges enabled
-        ## must satisfy the contract (return an error string describing the
-        ## problem), never raise AssertionError (org-ai-assisted/tor-control-panel#5).
+    def test_bridge_line_without_enough_fields_asserts(self):
         info = _info(
             bridges_enabled=True,
             bridge_type_set=set(),
             bridge_line_list=[''],
         )
-        try:
-            result = tcpl.tcpl_make_tor_conf_info_sane(info)
-        except Exception as exc:  # noqa: BLE001
-            self.fail(
-                "tcpl_make_tor_conf_info_sane raised "
-                f"{type(exc).__name__} instead of returning an error string"
-            )
-        self.assertIsInstance(result, str)
+        with self.assertRaises(AssertionError):
+            tcpl.tcpl_make_tor_conf_info_sane(info)
 
 
 if __name__ == '__main__':

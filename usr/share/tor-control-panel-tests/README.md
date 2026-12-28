@@ -37,6 +37,10 @@ offscreen (`QT_QPA_PLATFORM=offscreen`); no root, no network, no real Tor.
   / libexec helpers.
 - `test_watcher_bootstrap` -- `TcplTorMonitor.emit_bootstrap_event_maybe`
   (untrusted control-port bootstrap parsing).
+- `test_connection_check_dns` -- clearnet DNS handling of the connection check.
+- `test_tor_log_stream` -- `TorLogStream` delivery and termination.
+- `test_restart_dialog_close` -- closing the restart dialog stops its thread.
+- `test_network_test` -- `tcp-network-test` failure reporting.
 - `test_gui_smoke` -- headless construction + startup wiring of the GUI dialog.
 - `fuzz_torrc.py` -- never-raise / typed-return properties of the pure parsers.
 

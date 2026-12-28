@@ -254,7 +254,10 @@ def sandbox(initial_torrc: str = DEFAULT_TORRC):
                 return _StdinWriteStub(torrc_file)
             return _DummyProc()
 
-        def _fake_sync(task_name: str) -> subprocess.CompletedProcess:
+        def _fake_sync(
+            task_name: str, timeout: int | None = None
+        ) -> subprocess.CompletedProcess:
+            del timeout
             return subprocess.CompletedProcess(
                 args=[task_name], returncode=0, stdout='', stderr=''
             )

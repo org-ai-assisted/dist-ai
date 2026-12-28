@@ -138,5 +138,66 @@ class TestParseTorrcInvalid(unittest.TestCase):
         )
 
 
+class TestParseTorrcProxyPort(unittest.TestCase):
+    """The privileged validator enforces the same port range as the GUI."""
+
+    def test_port_range(self):
+        for option in ('HTTPSProxy', 'Socks4Proxy', 'Socks5Proxy'):
+            for port, valid in (
+                ('0', False), ('-1', False), ('65536', False),
+                ('1', True), ('65535', True),
+            ):
+                with self.subTest(option=option, port=port):
+                    result = _parse(f'{option} 10.0.0.9:{port}\n')
+                    if valid:
+                        self.assertIsInstance(result, tcpl.TcplTorConfInfo)
+                        self.assertEqual(result.proxy_port, int(port))
+                    else:
+                        self.assertIsInstance(result, str)
+
+    def test_omitted_port_uses_default(self):
+        result = _parse('Socks5Proxy proxy.example\n')
+        self.assertIsInstance(result, tcpl.TcplTorConfInfo)
+        self.assertEqual(result.proxy_port, 1080)
+
+
+class TestBridgeAddressRequired(unittest.TestCase):
+    """A bridge line needs an address, in the privileged parser and in the GUI."""
+
+    def _parse_bridge(self, bridge_line):
+        return _parse(
+            'UseBridges 1\n'
+            'ClientTransportPlugin obfs4 exec /usr/bin/obfs4proxy\n'
+            f'Bridge {bridge_line}\n'
+        )
+
+    def test_missing_address_rejected(self):
+        for bridge_line in ('obfs4', 'obfs4 ', 'obfs4   '):
+            with self.subTest(bridge_line=bridge_line):
+                self.assertIsInstance(self._parse_bridge(bridge_line), str)
+                self.assertIsInstance(
+                    tcpl.tcpl_validate_bridge_lines([bridge_line]), str)
+
+    def test_repeated_spaces_accepted(self):
+        for bridge_line in ('obfs4 10.0.0.1:1', 'obfs4   10.0.0.1:1  AA cert=x'):
+            with self.subTest(bridge_line=bridge_line):
+                self.assertIsInstance(
+                    self._parse_bridge(bridge_line), tcpl.TcplTorConfInfo)
+                self.assertIsNone(
+                    tcpl.tcpl_validate_bridge_lines([bridge_line]))
+
+    def test_shipped_default_bridges_accepted(self):
+        with tcp_testlib.sandbox():
+            bridges = tcpl.tcpl_load_bridges_default_dict()
+        checked = 0
+        for bridge_type in tcpl.tcpl_bridge_transport_dict:
+            if bridge_type in bridges:
+                lines = tcpl.tcpl_get_default_bridges_for_type(
+                    bridges, bridge_type)
+                self.assertIsNone(tcpl.tcpl_validate_bridge_lines(lines))
+                checked += len(lines)
+        self.assertGreater(checked, 0)
+
+
 if __name__ == '__main__':
     unittest.main()
