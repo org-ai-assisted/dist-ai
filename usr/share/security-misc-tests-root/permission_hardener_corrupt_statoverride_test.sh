@@ -40,7 +40,8 @@ fi
 
 mkdir --parents -- "${config_dir}" "${store_dir}"
 for private_dir in "${config_dir}" "${store_dir}" \
-  /usr/lib/permission-hardener.d /usr/local/etc/permission-hardener.d; do
+  /usr/lib/permission-hardener.d /usr/local/etc/permission-hardener.d \
+  /etc/permission-hardening.d /usr/local/etc/permission-hardening.d; do
   if [ -d "${private_dir}" ]; then
     mount --types tmpfs tmpfs "${private_dir}"
   fi
