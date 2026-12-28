@@ -78,14 +78,22 @@ cat > "${stub_folder}/guestmount" <<'EOT'
 printf '%s\n' "root=${AS_ROOT:-0} guestmount $*" >> "${CALL_LOG}"
 while [ "$#" -gt 0 ]; do
   if [ "$1" = "--pid-file" ]; then
-    ## Like guestmount: still busy for a while after the unmount.
-    ## Ends by itself if a failed test never unmounts.
-    ( for (( i = 0; i < 300; i++ )); do
-        [ ! -e "${CALL_LOG}.unmounted" ] || break
-        sleep 0.1
-      done
-      sleep 1; touch -- "${CALL_LOG}.written" ) >/dev/null 2>&1 &
-    printf '%s\n' "$!" > "$2"
+    ## Like guestmount: still busy for a while after the unmount. The outer
+    ## shell reaps the worker, because PID 1 of a CI container does not, and
+    ## 'tail --pid' waits for a zombie. Ends by itself if nothing unmounts.
+    (
+      (
+        for (( i = 0; i < 300; i++ )); do
+          [ ! -e "${CALL_LOG}.unmounted" ] || break
+          sleep 0.1
+        done
+        sleep 1
+        touch -- "${CALL_LOG}.written"
+      ) &
+      printf '%s\n' "$!" > "$2"
+      wait
+    ) >/dev/null 2>&1 &
+    until [ -s "$2" ]; do sleep 0.1; done
   fi
   shift
 done
