@@ -398,7 +398,8 @@ async def _probe_page(browser, base: str, path: str, absent_paths: tuple[str, ..
         # Before the hover loop, which ends at the first prefetch, maybe of a link not to follow.
         # The resolved .href DOM property (absolute URL), not the raw relative attribute --
         # page.goto needs an absolute URL.
-        hrefs = await page.eval_on_selector_all('[data-wp-probe]', 'els => els.map(el => el.href)')
+        hrefs = [await page.eval_on_selector('[data-wp-probe="%d"]' % i, 'el => el.href')
+                 for i in range(n_cand)]
         first_href = next((href for href in hrefs if nav_testable(href, absent_paths)), None)
         for i in range(n_cand):
             sel = '[data-wp-probe="%d"]' % i

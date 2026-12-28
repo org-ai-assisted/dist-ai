@@ -284,7 +284,6 @@ def run() -> int:
         page.goto.side_effect = lambda url, **_: mock.Mock(status=404 if url == links[1] else 200)
         page.evaluate.return_value = len(links)
         page.eval_on_selector.side_effect = lambda sel, _js: links[int(sel.split('"')[1])]
-        page.eval_on_selector_all.return_value = links
         page.hover.side_effect = lambda *_, **__: handlers['Preload.prefetchStatusUpdated'](
             {'status': 'Running'})
         cdp = mock.AsyncMock()
