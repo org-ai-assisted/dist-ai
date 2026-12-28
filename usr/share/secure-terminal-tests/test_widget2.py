@@ -32,7 +32,8 @@ from PyQt6.QtGui import QGuiApplication
 from PyQt6.QtCore import QPoint
 from secure_terminal.terminal import _argv_for_command as _argv
 import time as _t5
-from PyQt6.QtGui import QHelpEvent
+from PyQt6.QtGui import QClipboard, QHelpEvent
+from typing import cast
 
 # --- window: rename, colour, settings round-trip ------------------------------
 from secure_terminal.main import (                   # noqa: E402
@@ -40,6 +41,10 @@ from secure_terminal.main import (                   # noqa: E402
     _TabEditDialog, SecureTabBar,
 )
 from secure_terminal import settings                 # noqa: E402
+
+def _clipboard():
+    return cast(QClipboard, QGuiApplication.clipboard())     # None only without an application
+
 
 # version: baked from debian/changelog at build, read at runtime, fail open
 eq(_read_version(['/no/such/version']), 'unknown', 'missing version file -> unknown')
@@ -368,16 +373,16 @@ if hasattr(win, '_pick_custom_tab_color'):
     win.set_tab_color(0, QColor('#d83933'))
     _o_getcolor = _QCD.getColor
     try:
-        _QCD.getColor = staticmethod(lambda *a, **k: QColor())            # invalid = Cancel
+        setattr(_QCD, 'getColor', staticmethod(lambda *a, **k: QColor()))            # invalid = Cancel
         win._pick_custom_tab_color(0)
         ok(win._tab_colors.get(_term0) == '#d83933',
            'COR-6: Custom... Cancel (invalid QColor) leaves the tab colour unchanged')
-        _QCD.getColor = staticmethod(lambda *a, **k: QColor('#1f8a54'))   # a real pick
+        setattr(_QCD, 'getColor', staticmethod(lambda *a, **k: QColor('#1f8a54')))   # a real pick
         win._pick_custom_tab_color(0)
         ok(win._tab_colors.get(_term0) == '#1f8a54',
            'COR-6: Custom... with a valid pick applies the colour')
     finally:
-        _QCD.getColor = _o_getcolor
+        setattr(_QCD, 'getColor', _o_getcolor)
         win.set_tab_color(0, None)
 
 # _TabEditDialog: the combined rename + tab-colour dialog reached by double-click / context
@@ -395,14 +400,14 @@ _ted._set(QColor())                                         # invalid folds to N
 ok(_ted.tab_colour() is None, '_TabEditDialog _set folds an invalid colour to None')
 _o_gc2 = _QCD.getColor
 try:
-    _QCD.getColor = staticmethod(lambda *a, **k: QColor('#e5a50a'))    # a real pick
+    setattr(_QCD, 'getColor', staticmethod(lambda *a, **k: QColor('#e5a50a')))    # a real pick
     _ted_btns['Custom...'].click()
     ok(_ted.tab_colour().name() == '#e5a50a', '_TabEditDialog Custom... applies a valid pick')
-    _QCD.getColor = staticmethod(lambda *a, **k: QColor())             # Cancel = invalid
+    setattr(_QCD, 'getColor', staticmethod(lambda *a, **k: QColor()))             # Cancel = invalid
     _ted_btns['Custom...'].click()
     ok(_ted.tab_colour().name() == '#e5a50a', '_TabEditDialog Custom... Cancel is a no-op')
 finally:
-    _QCD.getColor = _o_gc2
+    setattr(_QCD, 'getColor', _o_gc2)
 _ted.deleteLater()
 _ted2 = _TabEditDialog(win, '', None, win._TAB_COLOR_PRESETS)          # seeded WITHOUT a colour
 ok(_ted2.tab_colour() is None, '_TabEditDialog with no current colour starts cleared')
@@ -628,7 +633,7 @@ _tw.shutdown()
 _cr = SecureTerminal(command='/bin/cat', tui=True)
 _cr.apply_copy_warn('always')
 feed_output(_cr, b'hello')
-QGuiApplication.clipboard().setText('SENTINEL')
+_clipboard().setText('SENTINEL')
 _cr.selectAll()
 _cr.copy()
 ok(_cr._pending_copy is not None and _cr._review_active,
@@ -938,13 +943,13 @@ ok(not win.sec_display.icon().isNull() and not win.sec_mode.icon().isNull(),
 # About dialog builds without error (patch exec so the modal does not block)
 from PyQt6.QtWidgets import QDialog as _QDialog          # noqa: E402
 _orig_exec = _QDialog.exec
-_QDialog.exec = lambda _self: 0
+setattr(_QDialog, 'exec', lambda _self: 0)
 try:
     win.show_about()
     win._show_security_details()
     ok(True, 'About + security-detail dialogs build without error')
 finally:
-    _QDialog.exec = _orig_exec
+    setattr(_QDialog, 'exec', _orig_exec)
 # global settings apply to every open tab and update the defaults
 win.new_tab()
 win._apply_global({'theme': 'light', 'zoom': 130, 'mode': 'reveal',
@@ -976,9 +981,9 @@ from PyQt6.QtGui import QFontMetricsF as _QFMF_reg           # noqa: E402
 # in show_global_settings catches it and warns instead.
 _reg_warned = [0]
 _reg_orig_warn = _QMB_reg.warning
-_QMB_reg.warning = staticmethod(lambda *a, **k: _reg_warned.__setitem__(0, _reg_warned[0] + 1))
+setattr(_QMB_reg, 'warning', staticmethod(lambda *a, **k: _reg_warned.__setitem__(0, _reg_warned[0] + 1)))
 _reg_orig_exec = _QDialog.exec
-_QDialog.exec = lambda _self: int(_QDialog.DialogCode.Accepted)
+setattr(_QDialog, 'exec', lambda _self: int(_QDialog.DialogCode.Accepted))
 def _reg_boom(_opts):
     raise RuntimeError('injected apply failure')
 win._apply_global = _reg_boom
@@ -988,8 +993,8 @@ try:
 except Exception:            # backstop test: the injected failure is a RuntimeError
     _reg_raised = True
 del win._apply_global                                        # restore the class method
-_QDialog.exec = _reg_orig_exec
-_QMB_reg.warning = _reg_orig_warn
+setattr(_QDialog, 'exec', _reg_orig_exec)
+setattr(_QMB_reg, 'warning', _reg_orig_warn)
 ok(not _reg_raised and _reg_warned[0] == 1,
    'settings-apply backstop catches a failing apply (no crash, user warned)')
 
@@ -1028,11 +1033,11 @@ def _reg_about_exec(self):
     _reg_about['s1'] = _reg_about['b'].font().pointSizeF()
     return int(_QDialog.DialogCode.Rejected)
 _reg_orig_exec2 = _QDialog.exec
-_QDialog.exec = _reg_about_exec
+setattr(_QDialog, 'exec', _reg_about_exec)
 try:
     win.show_about()
 finally:
-    _QDialog.exec = _reg_orig_exec2      # restore even if show_about raises
+    setattr(_QDialog, 'exec', _reg_orig_exec2)      # restore even if show_about raises
 ok(_reg_about.get('s1', 0) > _reg_about.get('s0', 0) > 0,
    'About body text zooms with the dialog (%.1f -> %.1f pt)'
    % (_reg_about.get('s0', -1.0), _reg_about.get('s1', -1.0)))
@@ -1582,7 +1587,7 @@ except Exception as _e:                # pylint: disable=broad-except
 # the base64-decoded reply raised UnicodeDecodeError.
 from secure_terminal.terminal import _OSC_CLIP_MAX as _CLIP_CAP        # noqa: E402
 import base64 as _b64_clip                                            # noqa: E402
-QGuiApplication.clipboard().setText('x' * (_CLIP_CAP - 2) + '\U0001f4a9')  # emoji straddles the cap
+_clipboard().setText('x' * (_CLIP_CAP - 2) + '\U0001f4a9')  # emoji straddles the cap
 _osz._clipboard_read = True
 _osz._last_clip_read = 0.0
 _clipcap: list = []
@@ -2013,9 +2018,9 @@ _CURSOR_FAMILY = {
 }
 for _entry, _caps, _le in (('secure-terminal', _CAPS_EDIT, 'full'),
                            ('secure-terminal-noedit', _CAPS_NOEDIT, 'read-safe')):
-    for _cap, (_esc, _probe) in _CURSOR_FAMILY.items():
-        _acted = _renders_to(_probe, _le) != _renders_to(
-            _probe.replace(_esc, ''), _le)
+    for _cap, (_esc, _sample) in _CURSOR_FAMILY.items():
+        _acted = _renders_to(_sample, _le) != _renders_to(
+            _sample.replace(_esc, ''), _le)
         eq(_acted, _cap in _caps,
            '%s: %s is honoured by the renderer exactly when advertised'
            % (_entry, _cap))
@@ -2799,8 +2804,7 @@ _sy2.close()
 # every query, colour included, stays unanswered (see the reflection oracle below).
 
 # --- OSC 52 clipboard READ: opt-in, ask-once-per-tab, the ONE write-back -------
-from PyQt6.QtGui import QGuiApplication as _QGA                     # noqa: E402
-_QGA.clipboard().setText('clip-secret')
+_clipboard().setText('clip-secret')
 
 
 def _clip_read(feature_on, grant):
@@ -2846,12 +2850,12 @@ ok(_re_clip.fullmatch(rb'[A-Za-z0-9+/]*={0,2}', _clipbody) is not None,
 # SIZE-CAPPED: an oversized clipboard is truncated to _OSC_CLIP_MAX before encoding,
 # so a granted program cannot pull an unbounded read off the clipboard.
 from secure_terminal.terminal import _OSC_CLIP_MAX as _CLIPMAX    # noqa: E402
-_QGA.clipboard().setText('A' * (_CLIPMAX + 5000))
+_clipboard().setText('A' * (_CLIPMAX + 5000))
 _rqc, _stc = _clip_read(True, True)
 ok(len(_stc) == 1, 'OSC 52 read: an oversized clipboard still yields exactly one reply')
 eq(len(_b64.b64decode(_stc[0].split(b';', 2)[2].rstrip(b'\x07'))), _CLIPMAX,
    'OSC 52 read: the clipboard reply is size-capped at _OSC_CLIP_MAX')
-_QGA.clipboard().setText('clip-secret')       # restore for later readers
+_clipboard().setText('clip-secret')       # restore for later readers
 # rate-limited: a granted tab cannot be flood-exfiltrated
 _cg = SecureTerminal(command='/bin/cat', tui=True)
 _cg.apply_osc('osc_clipboard_read', True)
@@ -3385,7 +3389,7 @@ class _FakeTray:                                       # captures showMessage bo
 # With a tray available (faked), enabling really enables and un-greys the channel.
 from PyQt6.QtWidgets import QSystemTrayIcon as _QSTI                # noqa: E402
 _orig_avail = _QSTI.isSystemTrayAvailable
-_QSTI.isSystemTrayAvailable = staticmethod(lambda: True)
+setattr(_QSTI, 'isSystemTrayAvailable', staticmethod(lambda: True))
 try:
     win._tray = _FakeTray()          # so _tray_icon() returns it, no real construction
     win.set_systray(True)
@@ -3404,7 +3408,7 @@ try:
     ok(not win._systray, 'a systray admin lock makes set_systray a no-op')
     win._locked = _saved_locked
 finally:
-    _QSTI.isSystemTrayAvailable = _orig_avail
+    setattr(_QSTI, 'isSystemTrayAvailable', _orig_avail)
 
 # _restore_window preserves maximized / full-screen, clearing only 'minimized' --
 # restoring from the tray must not shrink a maximized window.
@@ -4213,7 +4217,7 @@ _dbg3.shutdown()
 # stubbed so it does not block; both the with-terminal and no-terminal branches are hit).
 from PyQt6.QtWidgets import QMessageBox as _QMB2      # noqa: E402
 _o_mb_exec = _QMB2.exec
-_QMB2.exec = lambda _self: None
+setattr(_QMB2, 'exec', lambda _self: None)
 _o_cur = win.current
 try:
     ok(win.run_command('/terminate-debug'),
@@ -4227,7 +4231,7 @@ try:
        'run_command: /terminate with no current terminal is a recognized no-op')
 finally:
     win.current = _o_cur
-    _QMB2.exec = _o_mb_exec
+    setattr(_QMB2, 'exec', _o_mb_exec)
 
 # #35/#42: a login shell REPLACED via the `exec` builtin (exec vim) keeps the shell's
 # pid + pgrp, so tcgetpgrp still reads a "bare prompt" -- but /proc/<pid>/exe now points
@@ -4938,7 +4942,7 @@ _ow = SecureTerminal(command='/bin/cat')
 _ow._osc['osc_clipboard'] = True
 # Each REJECT branch must leave the clipboard untouched (a sentinel), and only the valid
 # base64 may write -- an ok(True) let an oversized/bad-base64 accept-and-write pass.
-_owclip = QGuiApplication.clipboard()
+_owclip = _clipboard()
 _owclip.setText('SENTINEL')
 _ow._osc_clipboard(b'no-semicolon')                             # malformed -> ignored
 ok(_owclip.text() == 'SENTINEL', 'OSC 52 write: a malformed (no ";") sequence does not write')
@@ -5203,13 +5207,13 @@ from PyQt6.QtWidgets import QMenu as _QMenu2                     # noqa: E402
 _cme = SecureTerminal(command='/bin/cat')
 _o_menuexec = _QMenu2.exec
 _menu_shown = []
-_QMenu2.exec = lambda *_a, **_k: _menu_shown.append(1)
+setattr(_QMenu2, 'exec', lambda *_a, **_k: _menu_shown.append(1))
 try:
     _cev = _QCME(_QCME.Reason.Mouse, _QPoint(5, 5), _cme.mapToGlobal(_QPoint(5, 5)))
     _cme.contextMenuEvent(_cev)
     ok(_menu_shown == [1], 'contextMenuEvent builds and shows the reviewed context menu')
 finally:
-    _QMenu2.exec = _o_menuexec
+    setattr(_QMenu2, 'exec', _o_menuexec)
 _cme.shutdown()
 
 # --- _reviewed_context_menu tolerates an already-disconnected copy action ------
@@ -6883,7 +6887,11 @@ def _hidden_grid():
     pump(60)                                    # let a render armed while active run out
     _t._test_renders = []
     _t_orig = _t._render_tui_body
-    _t._render_tui_body = lambda *_a: (_t._test_renders.append(1), _t_orig(*_a))
+
+    def _counted(*_a):
+        _t._test_renders.append(1)
+        _t_orig(*_a)
+    _t._render_tui_body = _counted
     return _t
 
 
@@ -7337,7 +7345,7 @@ _rls.shutdown()
 # The native Qt caret stops blinking whenever the text cursor holds a selection, so
 # selecting text froze the prompt caret (konsole keeps it blinking). We hide the
 # native caret and draw our own at the OUTPUT cursor, decoupled from the selection.
-APP.setCursorFlashTime(1000)
+QApplication.setCursorFlashTime(1000)
 _cur = SecureTerminal(command=['/bin/sh'], tui=False)
 _cur.resize(600, 300)
 _cur.show()
@@ -7459,7 +7467,7 @@ if tui_available():
 # only when the output cursor actually MOVES. Alt screen: a fixed full-height grid, so a
 # stationary cell keeps a stable document position (no reflow shifting it).
 if tui_available():
-    APP.setCursorFlashTime(1000)
+    QApplication.setCursorFlashTime(1000)
     _blink = SecureTerminal(command='/bin/cat', tui=True)
     _blink.resize(500, 300)
     _blink.show()

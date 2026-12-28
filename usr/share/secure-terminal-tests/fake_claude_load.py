@@ -69,7 +69,7 @@ def frames(seed, cols, history, stream_every):
     while True:
         tick += 1
         out = '\x1b]0;%s task %d\x07' % (_SPIN[tick % len(_SPIN)], seed)
-        if tick % stream_every == 0:
+        if stream_every > 0 and tick % stream_every == 0:
             out += '\r\x1b[%dA\x1b[J' % up + _line(rnd, cols) + '\r\n' + _footer(tick, cols)
         else:
             out += '\r\x1b[%dA\x1b[2K' % up + _spinner(tick) + '\r\x1b[%dB' % up

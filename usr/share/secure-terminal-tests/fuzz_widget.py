@@ -30,6 +30,7 @@ import os
 import random
 import sys
 import time
+from typing import Any
 
 try:
     from PyQt6.QtWidgets import QApplication
@@ -338,7 +339,7 @@ def phase_review(rnd, iterations, seed):
     term = SecureTerminal(command='/bin/cat')
     bar = ReviewBar(win)
     _saved_q = QMessageBox.question
-    QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.StandardButton.Yes)
+    setattr(QMessageBox, 'question', staticmethod(lambda *a, **k: QMessageBox.StandardButton.Yes))
     try:
         for _ in _bounded(iterations, _PHASE_BUDGET_S):
             # Bound the whole iteration: show_review -> set_source_revealed -> _render
@@ -378,7 +379,7 @@ def phase_review(rnd, iterations, seed):
             _assert(dt < _FEED_BUDGET_S,
                     'review iteration took {0:.1f}s (DoS) on {1!r}'.format(dt, raw), seed)
     finally:
-        QMessageBox.question = _saved_q
+        setattr(QMessageBox, 'question', _saved_q)
 
 
 def _fuzz_review_delivery(rnd, bar, term, seed):
@@ -611,6 +612,7 @@ def phase_row_cache(rnd, iterations, seed):
     ## show: after any sequence of screen operations, setting changes and resizes the
     ## document must equal that of a widget which classifies every row of every frame, and
     ## a tab hidden meanwhile must hold the same text once something looks at it.
+    args: tuple[Any, ...]
     for _ in _bounded(iterations, _PHASE_BUDGET_S):
         size = [30, 12]
         terms = [SecureTerminal(command='/bin/cat', tui=True) for _i in range(3)]
