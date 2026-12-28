@@ -13,12 +13,14 @@ and parsed. A valid torrc yields a TcplTorConfInfo; an invalid one yields a str
 describing the problem (the function's documented contract).
 """
 
-import copy
 import ipaddress
 import unittest
+from unittest import mock
 
 import tcp_testlib
+from PyQt6.QtWidgets import QComboBox
 from tor_control_panel import tor_control_panel_lib as tcpl
+from tor_control_panel import tor_control_panel_privlib as tcp_priv
 
 tcp_testlib.require_app()
 
@@ -190,19 +192,33 @@ class TestProxyAddressColons(unittest.TestCase):
                 self.assertEqual(info.proxy_host, '[2001:db8::1]')
                 self.assertEqual(info.proxy_port, port)
 
-    def test_ipv6_address_from_the_gui_keeps_its_port(self):
-        for option, proxy_type in (
-            ('HTTPSProxy', tcpl.tcpl_proxy_type_http_str),
-            ('Socks4Proxy', tcpl.tcpl_proxy_type_socks4_str),
-            ('Socks5Proxy', tcpl.tcpl_proxy_type_socks5_str),
+    def _from_gui(self, host):
+        """Pass a host through the real proxy widget, as Accept does."""
+        combo = QComboBox()
+        combo.addItem(tcpl.tcpl_proxy_type_socks5_str)
+        widget = tcp_priv.TcpProxyConfigWidget(
+            tcpl.tcpl_proxy_type_socks5_str)
+        widget.set_host(host)
+        widget.set_port('9')
+        with mock.patch.object(tcp_priv, 'tcp_show_proxy_validate_error'):
+            return tcp_priv.tcp_validate_and_extract_proxy_config(
+                widget, combo, widget)
+
+    def test_host_from_the_gui(self):
+        for host, expected in (
+            ('2001:db8::1', '[2001:db8::1]'),
+            ('[2001:db8::1]', '[2001:db8::1]'),
+            ('proxy.example', 'proxy.example'),
         ):
-            with self.subTest(option=option):
-                info = copy.deepcopy(tcpl.tcpl_blank_tor_conf_info)
-                info.proxy_type = proxy_type
-                info.proxy_host = '2001:db8::1'
-                info.proxy_port = 9
-                self.assertIn(f'{option} [2001:db8::1]:9\n',
-                              tcpl.tcpl_gen_torrc_contents(info))
+            with self.subTest(host=host):
+                self.assertEqual(self._from_gui(host)[1], expected)
+
+    def test_invalid_host_from_the_gui_is_rejected(self):
+        ## With the port appended, the first two are valid IPv6 addresses.
+        for host in ('2001:db8:0:0:0:0:1', '2001:db8:', '[127.0.0.1]',
+                     '127.0.0.1:8080', 'fe80::1%eth0'):
+            with self.subTest(host=host):
+                self.assertIsNone(self._from_gui(host))
 
     def test_what_tor_rejects_is_rejected(self):
         for value in (
