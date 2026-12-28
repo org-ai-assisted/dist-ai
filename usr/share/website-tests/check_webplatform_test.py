@@ -279,7 +279,7 @@ def run() -> int:
         # The first link is not to be followed, and hovering it already starts a prefetch: the
         # broken second one must still be found.
         links = [base + sibling, base + '/broken/']
-        handlers = {}
+        handlers: dict = {}
         page = mock.AsyncMock()
         page.goto.side_effect = lambda url, **_: mock.Mock(status=404 if url == links[1] else 200)
         page.evaluate.return_value = len(links)
