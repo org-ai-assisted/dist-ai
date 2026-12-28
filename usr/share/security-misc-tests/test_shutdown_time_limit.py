@@ -67,6 +67,10 @@ class ShutdownTimeLimitTest(unittest.TestCase):
         self.assertIn('ExecStart=/run/initramfs/ensure-shutdown'
                       ' --ensure-shutdown=%i --timeout=300', lines)
 
+    def test_backstop_is_used_in_qubes(self):
+        ## emerg-shutdown is not needed there, but a shutdown can still hang.
+        self.assertNotIn('qubes', self.read(UNITS + BACKSTOP + SUFFIX))
+
     def test_backstop_program_is_copied_into_memory(self):
         text = self.read('usr/lib/tmpfiles.d/'
                          '30_security-misc-ensure-shutdown.conf' + SUFFIX)
