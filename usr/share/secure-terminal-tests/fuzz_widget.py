@@ -91,7 +91,7 @@ _CELL_MAX = 256
 ## iteration stays DoS-bounded (_FEED_BUDGET_S); on the slow shared CI runner the full
 ## --iterations overruns the suite's CI budget. Cap each phase by wall-time on CI (depth
 ## then adapts to the runner) -- 0 disables the cap, so a manual `--iterations N` deep run
-## stays unbounded as the maintainer intends. 8 phases * 50s leaves margin under the 600s
+## stays unbounded as the maintainer intends. 9 phases * 50s leaves margin under the 600s
 ## fuzz-suite cap.
 _PHASE_BUDGET_S = 50.0 if os.environ.get('CI') else 0.0
 
@@ -568,6 +568,99 @@ def phase_tui_resize(rnd, iterations, seed):
         term.shutdown()
 
 
+## Row-cache vocabulary: what moves, rewrites, shares or restyles pyte row objects.
+## ESC[3J and the synchronized-update markers are left out on purpose: they make the
+## document depend on WHEN a frame was rendered, which is what the phase varies.
+_GRID_OPS = (
+    '\n', '\r\n', '\r\n' * 7, '\x1bM', '\x1bD', '\x1b[H', '\x1b[2J', '\x1b[J', '\x1b[1J',
+    '\x1b[K', '\x1b[1K', '\x1b[2K', '\x1b[L', '\x1b[3L', '\x1b[M', '\x1b[2M', '\x1b[@',
+    '\x1b[3P', '\x1b[4X', '\x1b[S', '\x1b[2T', '\x1b[3;8r', '\x1b[r', '\x1b7', '\x1b8',
+    '\x1b[31m', '\x1b[44m', '\x1b[1;7m', '\x1b[0m', '\x1b[?5h', '\x1b[?5l', '\x1b[?25l',
+    '\x1b[?25h', '\x1b[?2004h', '\x1b[?1049h', '\x1b[?1049l', '\x1b]4;1;rgb:12/34/56\x07',
+    '\u4e2d', '\u2500' * 5, 'e\u0301', '\u200b', '\u202e', 'a  b', '\t')
+
+
+def _grid_ops(rnd):
+    out = []
+    for _ in range(rnd.randint(1, 8)):
+        kind = rnd.random()
+        if kind < 0.45:
+            out.append(rnd.choice(_GRID_OPS))
+        elif kind < 0.65:
+            out.append('\x1b[%d;%dH' % (rnd.randint(1, 13), rnd.randint(1, 32)))
+        else:
+            ## few distinct words, so rewriting a cell with its old content is common
+            out.append(rnd.choice(('same', 'text', 'x' * 30, ' ', 'row')))
+    return ''.join(out).encode('utf-8')
+
+
+def _doc_model(term):
+    ## Text, per-run formats and gutter flag of every block, straight off the document.
+    model = []
+    block = term.document().begin()
+    while block.isValid():
+        data = block.userData()
+        model.append((block.text(), getattr(data, 'runs', None),
+                      getattr(data, 'no_newline', None)))
+        block = block.next()
+    return model
+
+
+def phase_row_cache(rnd, iterations, seed):
+    ## The grid render reuses rows across frames and skips hidden tabs. Neither may ever
+    ## show: after any sequence of screen operations, setting changes and resizes the
+    ## document must equal that of a widget which classifies every row of every frame, and
+    ## a tab hidden meanwhile must hold the same text once something looks at it.
+    for _ in _bounded(iterations, _PHASE_BUDGET_S):
+        size = [30, 12]
+        terms = [SecureTerminal(command='/bin/cat', tui=True) for _i in range(3)]
+        cached, oracle, hidden = terms
+        for term in terms:
+            term.apply_mode('show')
+            term.apply_colors(True)
+            term.apply_osc('osc_colors', True)
+            term._tui_grid_size = lambda: tuple(size)    # one grid, whatever the platform
+            term._sync_tui_size()
+        oracle._cached_row_runs = oracle._grid_row_runs
+        hidden.set_render_active(False)
+        for _step in range(rnd.randint(5, 40)):
+            kind = rnd.random()
+            if kind < 0.85:
+                action, args = _feed, (_grid_ops(rnd),)
+            elif kind < 0.89:
+                action, args = SecureTerminal.apply_theme, (rnd.choice(('dark', 'light')),)
+            elif kind < 0.92:
+                action, args = SecureTerminal.apply_markings, (rnd.random() < 0.5,)
+            elif kind < 0.94:
+                action, args = SecureTerminal.apply_mode, (rnd.choice(('box', 'show')),)
+            elif kind < 0.96:
+                action, args = SecureTerminal.apply_colors, (rnd.random() < 0.7,)
+            else:
+                size[:] = [rnd.randint(20, 34), rnd.randint(6, 14)]
+                action, args = SecureTerminal._sync_tui_size, ()
+            for term in terms:
+                action(term, *args)
+            for term in terms:
+                stray = [(y, x) for y, row in term._screen.buffer.items() for x in row
+                         if x >= term._screen.columns]
+                _assert(not stray, 'cells outside the grid after {0} {1!r}: {2}'
+                        .format(action.__name__, args, stray), seed)
+            for term in (cached, oracle):
+                term._render_timer.stop()
+                term._render_tui()
+            _assert(_doc_model(cached) == _doc_model(oracle),
+                    'a cached grid row is stale after {0} {1!r}'
+                    .format(action.__name__, args), seed)
+            if rnd.random() < 0.2:
+                hidden.set_render_active(True)
+                hidden.set_render_active(False)
+                _assert([line.rstrip() for line in hidden.toPlainText().split('\n')]
+                        == [line.rstrip() for line in oracle.toPlainText().split('\n')],
+                        'a hidden tab lost or changed output', seed)
+        for term in terms:
+            term.shutdown()
+
+
 PHASES = (
     ('feed', phase_feed),
     ('tui', phase_tui),
@@ -577,6 +670,7 @@ PHASES = (
     ('review', phase_review),
     ('reflow_equiv', phase_reflow_equiv),
     ('tui_resize', phase_tui_resize),
+    ('row_cache', phase_row_cache),
 )
 
 

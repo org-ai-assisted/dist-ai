@@ -293,8 +293,7 @@ with open(_oscsh, 'w') as _f:
              'printf "\\033]2;secret-title\\007visible\\n"\n'
              'printf "\\033]0;another\\007more\\n"\n'
              'sleep 2\n')
-os.chmod(_oscsh, 0o700)
-oscterm = SecureTerminal(command=_oscsh)
+oscterm = SecureTerminal(command='/bin/sh ' + _oscsh)
 _oscfired = []
 oscterm.osc_used.connect(lambda key: _oscfired.append(key))
 oscterm.resize(400, 200)
@@ -310,7 +309,7 @@ ok('visible' in _osctext, 'the program output around the OSC still shows')
 # its default (disabled) the advisory fires. An ENABLED type is honored, not refused, so
 # it does NOT flag (that half is covered in test_widget's _osc_notice_tui).
 if tui_available():
-    _tuiosc = SecureTerminal(command=_oscsh, tui=True)
+    _tuiosc = SecureTerminal(command='/bin/sh ' + _oscsh, tui=True)
     _tuifired = []
     _tuiosc.osc_used.connect(lambda key: _tuifired.append(key))
     _tuiosc.resize(400, 200)
@@ -1404,8 +1403,7 @@ with open(_evil, 'w') as _f:
              "printf '\\033]0;pwned\\007visible-text\\n'\n"  # OSC title injection
              "printf 'admin \\342\\200\\256nimda\\342\\200\\254 bidi\\n'\n"
              'sleep 30\n')
-os.chmod(_evil, 0o700)
-ssh = SecureTerminal(command=_evil)          # stands in for: ssh host cat evil
+ssh = SecureTerminal(command='/bin/sh ' + _evil)          # stands in for: ssh host cat evil
 ssh.resize(700, 300)
 ssh.show()
 pump(500)
@@ -5341,13 +5339,11 @@ _rawdir = tempfile.mkdtemp(prefix='st-noedit-')
 _rawsh = os.path.join(_rawdir, 'raw.sh')
 with open(_rawsh, 'w') as _rf:
     _rf.write('#!/bin/sh\nstty raw -echo\nprintf DRAWING\nsleep 20\n')
-os.chmod(_rawsh, 0o700)
 _plainsh = os.path.join(_rawdir, 'plain.sh')
 with open(_plainsh, 'w') as _pf:
     _pf.write('#!/bin/sh\nprintf "PLAIN\\n"\nsleep 20\n')
-os.chmod(_plainsh, 0o700)
 
-_rw = SecureTerminal(command=_rawsh, line_editing='read-safe')
+_rw = SecureTerminal(command='/bin/sh ' + _rawsh, line_editing='read-safe')
 _rw_adv: list[str] = []
 _rw.advise_signal.connect(_rw_adv.append)
 _rw.resize(700, 300)
@@ -5358,7 +5354,7 @@ ok(_rw._tui_hint_shown and any('TUI' in a for a in _rw_adv),
    'read-safe: a keyboard-owning program still raises the TUI advisory')
 _rw.shutdown()
 
-_rw2 = SecureTerminal(command=_plainsh, line_editing='read-safe')
+_rw2 = SecureTerminal(command='/bin/sh ' + _plainsh, line_editing='read-safe')
 _rw2_adv: list[str] = []
 _rw2.advise_signal.connect(_rw2_adv.append)
 _rw2.resize(700, 300)
@@ -5369,7 +5365,7 @@ ok(not _rw2._tui_hint_shown,
    'ordinary line output under read-safe raises no advisory')
 _rw2.shutdown()
 
-_rw3 = SecureTerminal(command=_rawsh)             # line editing ON
+_rw3 = SecureTerminal(command='/bin/sh ' + _rawsh)             # line editing ON
 _rw3_adv: list[str] = []
 _rw3.advise_signal.connect(_rw3_adv.append)
 _rw3.resize(700, 300)
@@ -6514,8 +6510,8 @@ for _rw in (_bp_no, _bp_yes, _hs, _dp, _tht, _rb, _sm):
 
 # --- cross-frame per-row signature cache (_grid_signatures) -------------------
 # The grid render classifies every cell of a row (tui_cell + marking) to build its
-# signature. _grid_signatures reuses last frame's runs for any row pyte did not mark
-# dirty, so a partial repaint reclassifies a handful of rows, not the whole grid.
+# signature. _cached_row_runs reuses a row object's runs while its cells are unchanged,
+# so a partial repaint or a scroll reclassifies a handful of rows, not the whole grid.
 
 # CACHE-1. A partial repaint (change only the LAST grid row) reclassifies about one
 # row, not screen.lines. The reconcile re-inserts only the divergent tail, so pinning
@@ -6540,21 +6536,17 @@ try:
     _cc_lines = _cc._screen.lines
     _ggr_calls[0] = 0
     feed_output(_cc, ('\x1b[%d;1HBOTTOM' % _cc_lines).encode())   # repaint ONLY the last row
-    _cc_dirty = len(_cc._screen.dirty)
     _cc._render_tui()
     _cc_partial = _ggr_calls[0]
     _cc.shutdown()
 finally:
     SecureTerminal._grid_row_runs = _orig_ggr
-ok(0 < _cc_dirty < _cc_lines,
-   'pyte marks only the changed rows dirty (%d of %d) on a partial repaint'
-   % (_cc_dirty, _cc_lines))
-ok(_cc_partial < _cc_lines,
+ok(0 < _cc_partial < _cc_lines,
    'a one-row alt-screen repaint reclassifies few rows (%d _grid_row_runs), not the '
    'whole grid (%d) -- the cross-frame signature cache (fails on the pre-cache full scan)'
    % (_cc_partial, _cc_lines))
 
-# CACHE-2. An OSC palette change (OSC 4) recolours cells with NO pyte dirty mark, so
+# CACHE-2. An OSC palette change (OSC 4) recolours cells without changing them, so
 # the row cache must be dropped in _osc_color -- else a cached row keeps the OLD colour.
 # The incremental re-render must equal a full build in the new palette.
 _pal = _show_grid()
@@ -6763,6 +6755,194 @@ eq(_rs_caret_oob, _rs_caret_ib,
    'the Qt caret uses the clamped bottom row for its column after an OOB shrink (a blank '
    'fabricated row would drop the astral glyph width and misplace it)')
 _rs.shutdown()
+
+# CACHE-9. A one-line scroll on a full PRIMARY screen moves every row object by one, and
+# pyte marks the whole screen dirty for it. Only the new line and the row it pushed the
+# cursor off need classifying. CANARY: a cache keyed by row number, or one that trusts
+# `dirty`, classifies the whole grid. A same-text rewrite classifies nothing.
+SecureTerminal._grid_row_runs = _counting_ggr
+try:
+    _sc = _show_grid()
+    _sc_lines = _sc._screen.lines
+    feed_output(_sc, b''.join(b'line %03d\r\n' % _i for _i in range(_sc_lines * 2)))
+    _sc._render_tui()
+    _ggr_calls[0] = 0
+    feed_output(_sc, b'one more\r\n')
+    _sc._render_tui()
+    _sc_calls = _ggr_calls[0]
+    _sc_text = _sc.toPlainText()
+    _sc_top = _sc._screen.buffer[0]
+    _sc_same = ''.join(_sc_top[_x].data for _x in range(8)).encode()
+    _ggr_calls[0] = 0
+    feed_output(_sc, b'\x1b7\x1b[H' + _sc_same + b'\x1b8')
+    _sc._render_tui()
+    _sc_same_calls = _ggr_calls[0]
+    _sc.shutdown()
+finally:
+    SecureTerminal._grid_row_runs = _orig_ggr
+ok(0 < _sc_calls <= 3,
+   'a one-line scroll classifies only the new rows (%d of %d)' % (_sc_calls, _sc_lines))
+eq([_l.rstrip() for _l in _sc_text.split('\n')][:_sc_lines * 2 + 1],
+   ['line %03d' % _i for _i in range(_sc_lines * 2)] + ['one more'],
+   'every scrolled line is in the document once, in order')
+eq((_sc_same, _sc_same_calls), (b'line %03d' % (_sc_lines + 2), 0),
+   'rewriting a row with the same text classifies nothing')
+
+# CACHE-10. DECSCNM (reverse screen) changes what an UNWRITTEN column shows by swapping the
+# row's default cell; a blank row has no cells to compare. CANARY: drop `default` from the
+# hit test and the blank rows keep their old colours.
+_rv = _show_grid()
+_rv.apply_colors(True)
+feed_output(_rv, b'\x1b[?1049h')
+_pin_alt_grid(_rv)
+feed_output(_rv, b'\x1b[2J\x1b[1;1Htop')
+_rv._render_tui()
+_rv_before = _doc_cells(_rv)
+feed_output(_rv, b'\x1b[?5h')
+_rv._render_tui()
+_rv_after = _doc_cells(_rv)
+_rv._row_sig_cache.clear()
+_rv._render_tui()
+ok(_rv_after != _rv_before, 'reverse screen mode changes the rendered frame')
+eq(_rv_after, _doc_cells(_rv), 'reverse screen mode re-renders blank rows too')
+_rv.shutdown()
+
+# CACHE-11. The cache holds only the live grid's rows, however much scrolls through it.
+_cb = _show_grid()
+for _i in range(20):
+    feed_output(_cb, b'fill\r\n' * 50)
+    _cb._render_tui()
+ok(len(_cb._row_sig_cache) <= _cb._screen.lines,
+   'the row cache does not grow with the scrollback (%d entries)' % len(_cb._row_sig_cache))
+_cb.shutdown()
+
+# GRID-1. ESC[r (sent by vim, tmux, ... on exit) removes the scroll region. pyte keeps the
+# region's old bottom edge, so later output scrolls inside it, and a shrink then drops the
+# rows above the prompt instead of moving them to the scrollback.
+_mg = _show_grid()
+feed_output(_mg, b'\x1b[3;8r\x1b[r')
+eq(_mg._screen.margins, None, 'ESC[r removes the scroll region')
+feed_output(_mg, b'\x1b[2;5r\x1b[?1r')
+eq(tuple(_mg._screen.margins), (1, 4), 'CSI ? r (XTRESTORE) does not touch the region')
+feed_output(_mg, b'\x1b[0;0r\x1b[2J\x1b[H')
+_mg_lines = _mg._screen.lines
+feed_output(_mg, b''.join(b'keep %02d\r\n' % _i for _i in range(_mg_lines - 1)))
+_mg._tui_grid_size = lambda: (_mg._screen.columns, _mg_lines // 2)
+_mg._sync_tui_size()
+_mg._render_tui()
+ok('keep 00' in _mg.toPlainText(), 'a shrink after ESC[r keeps the output above the prompt')
+_mg.shutdown()
+
+# GRID-3. A deleted line is gone although the row below it was never written. No render may
+# run in between: it would create the missing row and hide the defect.
+_dl = _show_grid()
+feed_output(_dl, b'\x1b[?1049h')
+_dl._stream.feed(b'\x1b[2J\x1b[5;1HDELETED')
+_dl._screen.buffer.pop(5, None)                         # the row below: not yet created
+_dl._stream.feed(b'\x1b[5;1H\x1b[M')
+_dl._render_tui()
+ok('DELETED' not in _dl.toPlainText(), 'a deleted line does not stay on screen')
+_dl.shutdown()
+
+# GRID-4. A character shifted past the right edge is discarded, as in a real terminal.
+_ic = _show_grid()
+feed_output(_ic, b'\x1b[?1049h')                        # may change the grid width
+_ic_cols = _ic._screen.columns
+feed_output(_ic, b'\x1b[2J\x1b[1;%dHZ' % _ic_cols)
+feed_output(_ic, b'\x1b[1;1H\x1b[@')
+ok(_ic_cols not in _ic._screen.buffer[0], 'inserting characters leaves no cell off the grid')
+feed_output(_ic, b'\x1b[P')
+_ic._render_tui()
+ok('Z' not in _ic.toPlainText(), 'and deleting them again does not bring the character back')
+feed_output(_ic, b'\x1b[2;%dHY\x1b[1K' % _ic_cols)
+ok(_ic_cols not in _ic._screen.buffer[1],
+   'erasing to the cursor with a wrap pending leaves no cell off the grid')
+# The scroll blanks the row but leaves the wrap pending: the zero-width space has no cell
+# before it to attach to, and must still be marked.
+feed_output(_ic, b'\x1b[2J\x1b[1;%dHZ\x1b[T\xe2\x80\x8b' % _ic_cols)
+eq(getattr(_ic._screen.buffer[0].get(_ic_cols - 1), 'data', None), chr(0x200b),
+   'an invisible character with a wrap pending is marked in the last column')
+_ic.shutdown()
+
+# GRID-2. Tab stops follow the grid width, through both resize paths.
+_tb = _show_grid()
+_tb_size = [40, _tb._screen.lines]
+_tb._tui_grid_size = lambda: tuple(_tb_size)
+for _tb_size[0], _tb_size[1] in ((40, _tb_size[1]), (20, _tb_size[1] - 1), (60, _tb_size[1])):
+    _tb._sync_tui_size()
+    eq(_tb._screen.tabstops, set(range(8, _tb_size[0], 8)),
+       'a %d column grid has a tab stop every 8 columns' % _tb_size[0])
+_tb.shutdown()
+
+
+# --- hidden tabs are not rendered ---------------------------------------------
+def _hidden_grid():
+    _t = _show_grid()
+    _t._HIDDEN_RENDER_MS = 20
+    _t.set_render_active(False)
+    pump(60)                                    # let a render armed while active run out
+    _t._test_renders = []
+    _t_orig = _t._render_tui_body
+    _t._render_tui_body = lambda *_a: (_t._test_renders.append(1), _t_orig(*_a))
+    return _t
+
+
+# HIDDEN-1. Output on a hidden tab renders nothing; every reader still gets it.
+_hd = _hidden_grid()
+feed_output(_hd, b'HIDDEN-ONE\r\n')
+pump(120)
+eq(len(_hd._test_renders), 0, 'output on a hidden tab renders nothing')
+ok('HIDDEN-ONE' not in _hd.document().toPlainText(), 'its document is left behind')
+ok('HIDDEN-ONE' in _hd.toPlainText(), 'toPlainText catches the hidden tab up')
+_hd.toPlainText()
+eq(len(_hd._test_renders), 1, 'a second read of an up-to-date tab renders nothing')
+feed_output(_hd, b'HIDDEN-TWO\r\n')
+ok('HIDDEN-TWO' in _hd.transcript_text(), 'transcript_text catches the hidden tab up')
+feed_output(_hd, b'HIDDEN-THREE\r\n')
+ok('HIDDEN-THREE' in _hd.dump_state('text'), 'dump_state shows the current output')
+feed_output(_hd, b'HIDDEN-FOUR\r\n')
+_hd.set_render_active(True)
+ok('HIDDEN-FOUR' in _hd.document().toPlainText(), 'activation shows the current frame at once')
+_hd.shutdown()
+
+# HIDDEN-2. The end of a synchronized update (Claude Code wraps every frame in one) does not
+# render a hidden tab either, and a reader never sees the half-drawn frame.
+_hs2 = _hidden_grid()
+feed_output(_hs2, b'BEFORE\r\n')
+feed_output(_hs2, b'\x1b[?2026hHALF')
+ok('HALF' not in _hs2.toPlainText(), 'a reader does not see a held half-drawn frame')
+feed_output(_hs2, b'-DONE\x1b[?2026l')
+pump(60)
+eq(len(_hs2._test_renders), 0, 'a synchronized frame on a hidden tab renders nothing')
+_hs2_text = _hs2.toPlainText()
+ok('BEFORE' in _hs2_text and 'HALF-DONE' in _hs2_text, 'the completed frame is then readable')
+_hs2.shutdown()
+
+
+# HIDDEN-3. pyte keeps fewer scrolled-off rows than the document may, so a hidden tab must
+# render before it evicts rows the document does not have. CANARY: without the backlog
+# render the oldest lines are gone. Synchronized frames stop the render timer, so they
+# take their own path.
+def _hidden_backlog_text(begin, end):
+    _t = _hidden_grid()
+    _t.apply_scrollback(10000)
+    _total = _t._screen.history.size * 2
+    for _start in range(0, _total, 200):
+        feed_output(_t, begin + b''.join(b'row %05d\r\n' % _n
+                                         for _n in range(_start, _start + 200)) + end)
+        pump(30)
+    _lines = [_l.rstrip() for _l in _t.toPlainText().split('\n') if _l.startswith('row ')]
+    _n_renders = len(_t._test_renders)
+    _t.shutdown()
+    return _lines, ['row %05d' % _n for _n in range(_total)], _n_renders, _total // 200
+
+
+for _hb_name, _hb_begin, _hb_end in (('plain', b'', b''),
+                                     ('synchronized', b'\x1b[?2026h', b'\x1b[?2026l')):
+    _hb_have, _hb_want, _hb_renders, _hb_feeds = _hidden_backlog_text(_hb_begin, _hb_end)
+    eq(_hb_have, _hb_want, 'a hidden tab keeps every %s output row' % _hb_name)
+    ok(_hb_renders < _hb_feeds, 'and renders only per backlog, not per read (%d of %d, %s)'
+       % (_hb_renders, _hb_feeds, _hb_name))
 
 
 # --- render-loop performance + review fixes (perf cycle) ----------------------

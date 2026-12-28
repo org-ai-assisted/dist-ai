@@ -130,6 +130,25 @@ win._find_update()
 win._find_step(False)
 win._find_step(True)
 
+# A hidden TUI tab is not rendered, so its document trails its output. An all-tabs search
+# must search what the program printed, both when counting and when stepping into the tab.
+win._find_bar.case.setChecked(False)
+win.new_tab(command='/bin/cat', tui=True)
+_hf = win.current()
+_hf.apply_mode('show')
+win.tabs.setCurrentIndex(0)
+feed_output(_hf, b'needle-one\r\n')
+win._find_bar.input.setText('needle-one')
+win._find_update()
+eq(win._find_bar.count.text(), '1 in 1 tab', 'find: counts a match a hidden tab just printed')
+feed_output(_hf, b'needle-two\r\n')
+win._find_bar.input.blockSignals(True)
+win._find_bar.input.setText('needle-two')
+win._find_bar.input.blockSignals(False)
+win._find_step(False)
+ok(win.current() is _hf, 'find: steps into a hidden tab whose match is not rendered yet')
+win.close_tab(win.tabs.indexOf(_hf))
+
 
 def _fbkey(qtkey, mods=Qt.KeyboardModifier.NoModifier):
     win._find_bar.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, qtkey, mods, ''))

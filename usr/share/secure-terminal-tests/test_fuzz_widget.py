@@ -85,6 +85,27 @@ except AssertionError:
 else:
     _fail('_assert did not raise on a false condition')
 
+# The row_cache phase must catch a cache that ignores content: one that keeps the first
+# runs it ever computed for a row object.
+_orig_cached = SecureTerminal._cached_row_runs
+
+
+def _stale_cached(self, row, columns):
+    entry = self._row_sig_cache.get(id(row))
+    return entry.runs if entry is not None else _orig_cached(self, row, columns)
+
+
+SecureTerminal._cached_row_runs = _stale_cached
+try:
+    F.phase_row_cache(random.Random(SEED), 20, SEED)
+except AssertionError as exc:
+    if 'stale' not in str(exc):
+        _fail('row_cache phase failed for another reason: {0}'.format(exc))
+else:
+    _fail('row_cache phase did not catch a stale row cache')
+finally:
+    SecureTerminal._cached_row_runs = _orig_cached
+
 # _bounded's budget-exhaustion early return: in a live run it fires only when a phase
 # overruns _PHASE_BUDGET_S, so its coverage is timing-dependent (and absent entirely
 # when the budget is disabled). Drive it deterministically with a fake monotonic clock

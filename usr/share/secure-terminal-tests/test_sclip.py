@@ -219,7 +219,9 @@ def _wrapper_tests():
             return
 
     payload = ('x' + ZWSP + 'y' + RLO + 'z' + CYR_A)
-    with tempfile.TemporaryDirectory() as stub:
+    # The stubs are executed by name, so not in the temp directory: a hardened host mounts
+    # it noexec.
+    with tempfile.TemporaryDirectory(prefix='.st-sclip-', dir=os.path.expanduser('~')) as stub:
         # payload the wl-paste stub emits; files the copy/xclip stubs capture into
         with open(os.path.join(stub, 'payload'), 'w', encoding='utf-8') as handle:
             handle.write(payload)
