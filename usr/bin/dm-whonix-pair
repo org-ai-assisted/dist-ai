@@ -269,7 +269,7 @@ CANARY_PC_SEEN=''
 
 gw_started='false'
 ws_started='false'
-## Set only at the normal end of a run (guard_teardown).
+## Set at the normal end of a run and in die() (guard_teardown).
 run_finished='false'
 ## Host-private evidence of failed runs (capture_failed_vm).
 FAILURE_DIR="${DM_WHONIX_PAIR_FAILURE_DIR:-${HOME:+${HOME}/dm-whonix-pair-failures}}"
@@ -287,6 +287,7 @@ gw_ext_ip4=''
 gw_relay_cache=''
 
 die() {
+   run_finished='true'
    guest_text "${me}: ERROR: ${2}" >&2
    ## Publish WHY the run failed as the final story card, so a FAIL/INCONCLUSIVE run still
    ## carries a readable verdict in the results plane (mirrors the install lane's failure card).

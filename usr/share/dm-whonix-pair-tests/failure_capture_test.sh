@@ -73,7 +73,7 @@ if [ "$3" = 'dumpvmcore' ]; then
 fi
 printf '%s\n' "output of $*"
 EOF
-## Exits through the real on_exit. args: <tool> <mode> <shot-dir> <ws-started> <rc|wait>
+## Exits through the real on_exit. args: <tool> <mode> <shot-dir> <ws-started> <rc|wait|after-false>
 cat > "${work}/driver" <<'EOF'
 #!/bin/bash
 set -o errexit
@@ -93,7 +93,11 @@ printf '%s\n' 'ready' >> "${RECORD}"
 while [ "$5" = 'wait' ]; do
    sleep 0.2
 done
-[ "$5" -ne 0 ] || run_finished='true'
+## A signal during the substitution hands the EXIT trap the status 1 of the test before it.
+if [ "$5" = 'after-false' ]; then
+   [ -n '' ] || ignored="$(sleep 60)"
+fi
+run_finished='true'
 exit "$5"
 EOF
 chmod 0755 -- "${work}/guestctl" "${work}/vboxmanage" "${work}/driver"
@@ -165,11 +169,11 @@ assert "hanging capture: VM still powered off" test -n "$(line_of 'poweroff GW')
 ## dm-vm-lock ends an overdue run with TERM, then KILL 30s later. With BOTH VMs up and every capture
 ## command hanging, the power-offs must come before that KILL -- also when the TERM arrives while
 ## on_exit is already saving the evidence of a failed run.
-for how in wait 2; do
+for how in wait after-false 2; do
    safe-rm --recursive --force -- "${work}/failures" "${RECORD}" "${RECORD}.off-GW" "${RECORD}.off-WS"
    true > "${RECORD}"
    term_at='ready'
-   [ "${how}" = 'wait' ] || term_at='shot GW'
+   [ "${how}" != 2 ] || term_at='shot GW'
    STUB_MODE=hang proc_term_when_logged "${term_at}" "${RECORD}" \
       env --unset=VBOX_CAPTURE_LIMIT_S "${work}/driver" "${tool}" functional '' true "${how}" >/dev/null 2>&1 || true
    assert "TERM (${how}): capture was attempted" test -n "$(line_of 'shot GW')"

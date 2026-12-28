@@ -138,10 +138,11 @@ shorten_capture() {
 }
 
 ## First step of an EXIT trap that powers VMs off: rc=$?; guard_teardown "${rc}"; rc="${teardown_rc}"
-## Sets teardown_rc to the status the run REALLY ended with: bash hands the EXIT trap status 0 when an
-## untrapped signal ends the script, so on_exit would treat a killed run as a pass: no failure evidence,
-## "run complete" cards, the leak capture deleted. A 0 counts only once the tool set
-## run_finished='true' at its normal end. Not a TERM trap: bash delays that until the foreground command
+## Sets teardown_rc to the status the run REALLY ended with: when an untrapped signal ends the script,
+## bash hands the EXIT trap the status of the last completed command, often 0, so on_exit would treat a
+## killed run as a pass: no failure evidence, "run complete" cards, the leak capture deleted. The tool
+## sets run_finished='true' at its normal end and in die(); without it the run was cut off, so a 0 does
+## not count and dm-vm-lock's KILL may be near. Not a TERM trap: bash delays that until the foreground command
 ## ends, past dm-vm-lock's KILL. A variable, not output: a group TERM kills a command substitution.
 ## An untrapped signal also ends a running EXIT trap at once, which would leave the VMs up, and it
 ## kills the command running at that moment (timeout signals the whole process group), so a failed
@@ -151,10 +152,10 @@ guard_teardown() {
    set +o errexit
    trap shorten_capture TERM INT HUP
    teardown_rc="$1"
-   if [ "${teardown_rc}" -eq 0 ] && [ "${run_finished:-false}" != 'true' ]; then
-      teardown_rc=143
+   if [ "${run_finished:-false}" != 'true' ]; then
+      [ "${teardown_rc}" -ne 0 ] || teardown_rc=143
+      shorten_capture
    fi
-   [ "${teardown_rc}" -le 128 ] || shorten_capture
 }
 
 ## Save what a stuck VM can still tell into OUT_DIR, read from the HOST so it works at any boot

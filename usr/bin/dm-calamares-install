@@ -134,7 +134,7 @@ firmware_evidence_file=""
 keep_failed="false"
 ## Set true once THIS run starts the VM, so the exit trap powers off only our VM.
 vm_started="false"
-## Set only at the normal end of a run (guard_teardown).
+## Set at the normal end of a run and in die() (guard_teardown).
 run_finished="false"
 ## (kvm) Set true once THIS run qemu-img-creates the target disk, so the exit trap removes on failure
 ## only a disk WE created -- never a same-named disk a previous run left.
@@ -176,6 +176,7 @@ INSTALL_HOST_CMD='install-host'
 ## the published check-log when a failure happens BEFORE the check battery (install/boot/launch).
 die_reason=''
 die() {
+   run_finished='true'
    die_reason="${2}"
    guest_text "${me}: ERROR: ${2}" >&2
    exit "$1"

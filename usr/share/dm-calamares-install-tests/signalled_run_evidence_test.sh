@@ -65,7 +65,8 @@ cat > "${work}/bin/grim" <<'EOF'
 #!/bin/bash
 printf '%s\n' 'PNG' > "$1"
 EOF
-chmod 0755 -- "${work}/guestctl" "${work}/vboxmanage" "${work}/driver" "${work}/text-assert" "${work}/bin/grim"
+printf '%s\n' '#!/bin/bash' 'exit 1' > "${work}/bin/vbox-host-shot"
+chmod 0755 -- "${work}/bin/vbox-host-shot" "${work}/guestctl" "${work}/vboxmanage" "${work}/driver" "${work}/text-assert" "${work}/bin/grim"
 
 pass=0
 fail=0
