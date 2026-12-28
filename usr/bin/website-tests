@@ -431,6 +431,9 @@ if [ "${#roots[@]}" -eq 0 ]; then
    ## Honest no-checkout host (HOME set, no override, no default tree) -- a legitimate no-op.
    ## The scrubbed-env case (HOME unset + no override) already FATAL'd before the unit tests
    ## above, so it cannot reach here; this branch is only the genuine no-checkout SKIP.
+   ## The source checks are delegated per site, so with no site their unit tests must still run here:
+   ## a broken checker is a failure, not a skip.
+   [ -z "${source_driver}" ] || run_unit_tests
    printf '%s\n' 'website-tests: SKIP (no site checkout found; set OUTPUT_LIES_REPO / SECURE_TERMINAL_SITE_REPO / ORG_AI_ASSISTED_REPO / COMPUTER_SECURITY_RESEARCH_REPO)' >&2
    ## style-ok: allow-skip: no site checkout resolved -- there is nothing to verify, and site-deploy already treats this SKIP as a publish failure.
    exit 77

@@ -374,6 +374,15 @@ else
    fail "source driver: a run without the completion marker gave rc=${rc}, want 3"
 fi
 
+## Scenario 2c: a sandbox but no site checkout: a SKIP, and the unit tests still ran.
+rc="$(run_wrapper "${driver_env}" "HOME=${stub_dir}" 'OUTPUT_LIES_REPO=' 'SECURE_TERMINAL_SITE_REPO=' \
+   'ORG_AI_ASSISTED_REPO=' 'COMPUTER_SECURITY_RESEARCH_REPO=')"
+if [ "${rc}" = '77' ] && grep --quiet 'check_site_test: .* pass,' -- "${out}"; then
+   pass 'no site checkout: unit tests ran before the SKIP'
+else
+   fail "no site checkout: rc=${rc}, want 77 after the unit tests"
+fi
+
 ## Scenario 3: with the sandbox disabled, the wrapper does NOT delegate and surfaces
 ## the browser lanes as env-unmet SKIP (exit 78) for the orchestrator's --allow-skip
 ## to govern -- NOT a silent green 0 (that false green is exactly what the suite-exit
