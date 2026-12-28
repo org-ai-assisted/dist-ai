@@ -5,7 +5,7 @@
 
 ## AI-Assisted
 
-## A failed run must save the screen, VBox.log and guest kernel log of a VM that is still up BEFORE
+## A failed run must save the screen, VBox.log and memory text of a VM that is still up BEFORE
 ## on_exit powers it off: afterwards nothing is left to tell why a boot hung.
 ## Drives the REAL on_exit; only the VM tools are stubs that record their calls. No VM, no root.
 
@@ -66,6 +66,9 @@ case "$*" in
 esac
 [ "${STUB_MODE:-}" != 'fail' ] || exit 1
 [ "${STUB_MODE:-}" != 'hang' ] || exec sleep 60
+if [ "$3" = 'dumpvmcore' ]; then
+   printf '\0\1%s\0' 'Linux version 6.12 test' > "${4#--filename=}"
+fi
 printf '%s\n' "output of $*"
 EOF
 ## Exits through the real on_exit. args: <tool> <mode> <shot-dir> <ws-started> <rc|wait>
@@ -129,13 +132,16 @@ kept() { compgen -G "${work}/failures/*-gateway.*/$1" >/dev/null; }
 
 rc="$(run_exit 2 functional)"
 assert "exit code kept" test "${rc}" -eq 2
-for step in 'shot GW' 'log GW' 'osdetect GW' 'osdmesg GW'; do
+for step in 'shot GW' 'log GW' 'dumpvmcore GW'; do
    assert "'${step}' runs before the power-off" before "${step}" 'poweroff GW'
 done
-assert "osdetect runs before osdmesg" before 'osdetect GW' 'osdmesg GW'
-for name in screen.png VBox.log guest-dmesg.txt; do
+for name in screen.png VBox.log guest-memory.txt.gz; do
    assert "${name} kept" kept "${name}"
 done
+assert "the guest's kernel log is in the kept memory text" \
+   grep --quiet --fixed-strings -- 'Linux version 6.12 test' \
+   <(zcat -- "${work}"/failures/*-gateway.*/guest-memory.txt.gz)
+assert "the raw memory dump is not kept" test -z "$(compgen -G "${work}/failures/*/guest.core" || true)"
 assert "evidence directory is private" \
    test "$(stat --format=%a -- "${work}"/failures/*-gateway.*)" = 700
 assert "functional lane publishes the frame" test -s "${work}/shots/97-gateway-at-failure.png"
@@ -177,8 +183,9 @@ assert "killed run: evidence kept" kept screen.png
 assert "killed leak run: Gateway capture preserved" \
    test -n "$(find "${work}/artifacts" "${work}/gw.pcap" -name '*.pcap' 2>/dev/null)"
 
-assert "starts without HOME" env --unset=HOME --unset=DM_WHONIX_PAIR_FAILURE_DIR \
-   XDG_DATA_HOME="${work}" "${tool}" --help >/dev/null
+rc=0
+env --unset=HOME --unset=DM_WHONIX_PAIR_FAILURE_DIR XDG_DATA_HOME="${work}" "${tool}" --help >/dev/null || rc=$?
+assert "starts without HOME" test "${rc}" -eq 0
 
 safe-rm --force -- "${RECORD}.off-WS"
 rc="$(run_exit 0 functional)"
