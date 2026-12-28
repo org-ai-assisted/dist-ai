@@ -54,6 +54,9 @@ class TestExpertClose(TestCase):
     def test_escape(self):
         self._check(lambda dialog: QTest.keyClick(dialog, Qt.Key.Key_Escape))
 
+    def test_exit_button(self):
+        self._check(lambda dialog: dialog.exit_button.click())
+
     def test_window_close(self):
         self._check(lambda dialog: dialog.close())
 
