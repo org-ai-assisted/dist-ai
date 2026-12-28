@@ -39,7 +39,8 @@ if [ "${1:-}" != "in-namespace" ]; then
   rc=0
   ## Own session: finds every process left behind. Default signals: a caller
   ## that ignores them (nohup) must not decide the signal checks.
-  setsid --wait env --default-signal=TERM,HUP unshare "${flags[@]}" -- bash -- "${BASH_SOURCE[0]}" in-namespace || rc="$?"
+  ## Own time limit: the one of the suite does not reach another session.
+  setsid --wait env --default-signal=TERM,HUP timeout --kill-after=5 120 unshare "${flags[@]}" -- bash -- "${BASH_SOURCE[0]}" in-namespace || rc="$?"
   exit "${rc}"
 fi
 
