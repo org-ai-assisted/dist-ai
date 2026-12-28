@@ -300,6 +300,19 @@ class TestBridgeAddressRequired(unittest.TestCase):
                         f'Bridge {bridge_line}\n')
                     self.assertEqual(isinstance(parsed, tcpl.TcplTorConfInfo), valid)
 
+    def test_first_argument_is_a_transport_or_the_address(self):
+        ## As in 'tor --verify-config'.
+        for bridge_line, valid in (
+            ('foo_1 127.0.0.1:443', True),
+            ('foo-1 127.0.0.1:443', False),
+            ('1foo 127.0.0.1:443', False),
+            ('"obfs4" 127.0.0.1:443', False),
+            ('example.com:443 127.0.0.1:443', False),
+        ):
+            with self.subTest(bridge_line=bridge_line):
+                parsed = _parse(f'UseBridges 0\nBridge {bridge_line}\n')
+                self.assertEqual(isinstance(parsed, tcpl.TcplTorConfInfo), valid)
+
     def test_shipped_default_bridges_accepted(self):
         with tcp_testlib.sandbox():
             bridges = tcpl.tcpl_load_bridges_default_dict()

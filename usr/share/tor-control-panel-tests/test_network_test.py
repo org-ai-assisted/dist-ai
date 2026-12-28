@@ -166,6 +166,7 @@ class TestNetworkTest(TestCase):
             (_Socks5Proxy, 'socks5', 'corp:alice', password, ('corp:alice', password)),
             (_Socks5Proxy, 'socks5', '', '', None),
             (_HttpProxy, 'http', 'al@ice', password, f'al@ice:{password}'),
+            (_HttpProxy, 'http', 'alice ', 'secret ', 'alice :secret '),
             (_HttpProxy, 'http', 'alice', '', 'alice:'),
             (_HttpProxy, 'http', '', password, f':{password}'),
             (_HttpProxy, 'http', '', '', None),
@@ -181,7 +182,8 @@ class TestNetworkTest(TestCase):
     def test_control_character_does_not_bypass_the_proxy(self):
         ## curl ignores such a proxy and connects directly.
         for proxy_type in ('socks5', 'http'):
-            for user, password in (('alice', 'sec\tret'), ('al\x01ice', 'secret')):
+            for user, password in (
+                    ('alice', 'sec\tret'), ('al\x01ice', 'secret'), ('alice', 'secret\t')):
                 with self.subTest(proxy_type=proxy_type, user=user, password=password):
                     proc = self._run(
                         0, 'NetworkManager is online',
