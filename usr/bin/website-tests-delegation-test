@@ -498,6 +498,11 @@ cat > "${stub_dir}/sandbox" <<'SBSTUB'
 #!/bin/bash
 case "$1" in
    exec)
+      case "$*" in
+         *'command -v bwrap'*)
+            exit "${STUB_ISOLATION:-0}"
+            ;;
+      esac
       printf '%s\n' 'Connection reset by peer' >&2
       exit 74
       ;;
@@ -524,6 +529,17 @@ for driver in website-tests webcheck-axe webcheck-cspell webcheck-domsnap webche
       fail "${driver}-sandbox: a refused connection gave rc=${driver_rc}, provisioned: $(cat -- "${prov_cap}" 2>/dev/null || true), output: $(tail -n 2 -- "${refused_out}")"
    fi
 done
+## `sandbox` exits 74 as well when its isolation tools are missing: provision repairs that.
+safe-rm --force -- "${prov_cap}"
+env --unset=DIST_AI_IN_SANDBOX --unset=WEBSITE_TESTS_NO_SANDBOX \
+    PATH="${stub_dir}:${PATH}" QUBE_CTL_TARGET='temp-claude' WEBCHECK_NO_LOCAL=1 STUB_ISOLATION=1 \
+    PROVISION_ARGV_CAPTURE="${prov_cap}" \
+    "${script_dir}/webcheck-axe-sandbox" "${refused_root}" >/dev/null 2>&1 || true
+if [ -e "${prov_cap}" ]; then
+   pass 'a sandbox without its isolation tools is provisioned'
+else
+   fail 'a sandbox without its isolation tools is not provisioned'
+fi
 printf '%s\n' '#!/bin/bash' 'exit 0' > "${stub_dir}/sandbox"
 chmod +x -- "${stub_dir}/sandbox"
 

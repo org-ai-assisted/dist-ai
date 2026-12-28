@@ -10,13 +10,20 @@
 
 ## sandbox_has CMD [ARG...] -- run a check in the sandbox: 0 = it succeeded, 1 = it did not.
 ## A sandbox that could not be asked (`sandbox` exits 74) ends the script: read as "no", one refused
-## connection reinstalls what is already there.
+## connection reinstalls what is already there. `sandbox` exits 74 as well when the tools of the private
+## PID scope are missing (bwrap is gone after a reboot): that is a "no", which `provision` repairs.
 ## Not for a subshell or command substitution, where the exit would end only that.
 sandbox_has(){
-  local output rc
+  local output rc isolation_rc
   rc=0
+  isolation_rc=0
   output="$(sandbox exec --pid-scope private -- "$@" 2>&1 </dev/null)" || rc="$?"
   if [ "${rc}" -eq 74 ]; then
+    # shellcheck disable=SC2016  # expands in the sandbox
+    sandbox exec --pid-scope host -- sh -c 'PATH="${PATH}:${HOME}/.local/bin"; command -v sandbox-isolate && command -v bwrap' \
+      >/dev/null 2>&1 </dev/null || isolation_rc="$?"
+  fi
+  if [ "${rc}" -eq 74 ] && { [ "${isolation_rc}" -eq 0 ] || [ "${isolation_rc}" -eq 74 ]; }; then
     printf '%s\n' "${0##*/}: could not reach the sandbox: ${output}" >&2
     exit 1
   fi
