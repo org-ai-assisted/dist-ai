@@ -72,15 +72,32 @@ check() {
   done
 }
 
-keyboard=$'E: ID_INPUT=1\nE: ID_INPUT_KEY=1\nE: ID_INPUT_KEYBOARD=1'
-## Longer than a pipe buffer, with the mouse first.
+## $1: event device number, the rest: properties
+device() {
+  local number="$1" property
+  shift
+  printf '%s\n' "P: /devices/test/input${number}/event${number}" "N: input/event${number}" 'E: ID_INPUT=1'
+  for property in "$@"; do
+    printf '%s\n' "E: ${property}"
+  done
+  printf '%s\n' ""
+}
+
+keyboard="$(device 1 ID_INPUT_KEY=1 ID_INPUT_KEYBOARD=1)"$'\n\n'
+mouse="$(device 2 ID_INPUT_MOUSE=1)"$'\n\n'
+ignored_mouse="$(device 3 ID_INPUT_MOUSE=1 LIBINPUT_IGNORE_DEVICE=1)"$'\n\n'
+## The parent of an event device has the same type, but no device node.
+parent=$'P: /devices/test/input3\nE: ID_INPUT=1\nE: ID_INPUT_MOUSE=1\n\n'
+## Longer than a pipe buffer.
 filler="$(printf '%s\n' {1..20000})"
 check 'keyboard only' yes "${keyboard}" 0
-check 'touchscreen is not a pointer' yes "${keyboard}"$'\nE: ID_INPUT_TOUCHSCREEN=1' 0
-check 'property is not set' yes "${keyboard}"$'\nE: ID_INPUT_MOUSE=0' 0
+check 'touchscreen is not a pointer' yes "${keyboard}$(device 2 ID_INPUT_TOUCHSCREEN=1)" 0
+check 'property is not set' yes "${keyboard}$(device 2 ID_INPUT_MOUSE=0)" 0
+check 'ignored mouse' yes "${keyboard}${parent}${ignored_mouse}" 0
 check 'no device list' yes '' 1
-check 'mouse' no "${keyboard}"$'\nE: ID_INPUT_MOUSE=1' 0
-check 'touchpad' no "${keyboard}"$'\nE: ID_INPUT_TOUCHPAD=1' 0
-check 'pointing stick' no "${keyboard}"$'\nE: ID_INPUT_POINTINGSTICK=1' 0
-check 'mouse in a long device list' no $'E: ID_INPUT_MOUSE=1\n'"${filler}" 0
+check 'mouse' no "${keyboard}${mouse}" 0
+check 'mouse and ignored mouse' no "${mouse}${ignored_mouse}${keyboard}" 0
+check 'touchpad' no "${keyboard}$(device 2 ID_INPUT_TOUCHPAD=1)" 0
+check 'pointing stick' no "${keyboard}$(device 2 ID_INPUT_POINTINGSTICK=1)" 0
+check 'mouse in a long device list' no "${mouse}${filler}" 0
 exit "${failed}"
