@@ -515,7 +515,7 @@ ln --symbolic --force --no-dereference -- "${canon_real}" "${work}/canon-link"
 KVM_OVERLAY_DIR="${work}/canon-link"                       ## a SYMLINKED overlay dir
 canon_clean_live="$(readlink --canonicalize-missing -- "$(kvm_clean_live_path Whonix-Gateway)")"   ## CANONICAL
 true > "${canon_clean_live}"
-printf '%s\n' "$(sha256sum -- "${tool}" | cut -d' ' -f1)" > "$(kvm_clean_live_marker Whonix-Gateway)"   ## current provenance
+printf '%s\n' "$(sha256sum -- "${tool}" | cut -d' ' -f1):sysmaint" > "$(kvm_clean_live_marker Whonix-Gateway)"   ## current provenance
 ## steady state: the domain is defined at the CANONICAL clean-live path (what on_exit stores).
 kvm_disk_source_path() { printf '%s\n' "${canon_clean_live}"; }
 canon_rc=0
@@ -523,6 +523,15 @@ kvm_ensure_clean_live Whonix-Gateway warm || canon_rc=$?
 assert "canonicalize: reuse succeeds despite the symlinked KVM_OVERLAY_DIR" test "${canon_rc}" -eq 0
 assert "canonicalize: the prepared base is REUSED, not deleted + re-baked (RECORD empty)" test ! -s "${RECORD}"
 assert "canonicalize: the clean-live base is NOT deleted" test -f "${canon_clean_live}"
+## The same GUI-baked base must not serve a CLI run: root for 'user' is already enabled in it.
+mode='functional'
+interface='cli'
+canon_rc=0
+( kvm_ensure_clean_live Whonix-Gateway warm ) >/dev/null 2>&1 || canon_rc=$?
+assert "cross-interface: a GUI-baked base is NOT reused by a CLI run -- fails closed (SETUP_RC)" \
+   test "${canon_rc}" -eq "${SETUP_RC}"
+interface='gui'
+mode='leak'
 kvm_disk_source_path() { printf '%s\n' "${PRISTINE}"; }    ## restore
 
 ## ================================================================================================

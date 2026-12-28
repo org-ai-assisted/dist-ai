@@ -870,7 +870,8 @@ kvm_ensure_clean_live() {
    ## recovers). Never a false-green, never a silent reuse. Err toward over-re-bake: ANY bake-code change
    ## invalidates (cheap + safe); a MISSED re-bake is the false-green a leak oracle must never emit. The
    ## whole-script sha needs no function list to maintain (that list is a recall-trap too).
-   provenance="$(sha256sum -- "${BASH_SOURCE[0]}" | cut -d' ' -f1)"
+   ## The role is part of it: a GUI bake enables root for 'user', which a CLI run must find by itself.
+   provenance="$(sha256sum -- "${BASH_SOURCE[0]}" | cut -d' ' -f1):$(clean_live_role)"
    ## Idempotent -- BUT only while the bake code is UNCHANGED (provenance match) AND the domain is still
    ## defined at the prepared base (or a live overlay backing it), the steady state after a prepared run.
    ## A provenance mismatch (corrected tool / new build) OR a domain re-pointed at a DIFFERENT disk (a
@@ -1482,7 +1483,9 @@ vbox_ensure_clean_live() {
    ## mode-switch path. The GW role is mode-independent, so the GW mode suffix merely forces a re-bake
    ## from its PRISTINE clean-live on a mode switch (harmless -- never a wrong-role boot), which the
    ## restore-before-delete below keeps free of the prior run's guard-pin / cable state.
-   provenance="$(sha256sum -- "${BASH_SOURCE[0]}" | cut -d' ' -f1):${mode}"
+   ## The session of the bake counts too: a GUI bake enables root for 'user', which a CLI run must find
+   ## by itself.
+   provenance="$(sha256sum -- "${BASH_SOURCE[0]}" | cut -d' ' -f1):${mode}:$(clean_live_role)"
    ## Idempotent: the snapshot exists AND its description == this script's provenance.
    snaplist="$("${VBOXMANAGE}" snapshot "${dom}" list --machinereadable 2>/dev/null)" || snaplist=""
    if grep --quiet --extended-regexp "^SnapshotName(-[0-9]+)?=\"${SNAPSHOT}\"$" <<< "${snaplist}"; then

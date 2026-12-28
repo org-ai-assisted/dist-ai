@@ -66,9 +66,9 @@ rec() { printf '%s\n' "$1" >> "${RECORD}"; }
 ## This script's provenance -- what vbox_ensure_clean_live stamps the snapshot description with and
 ## re-reads to decide idempotency (BASH_SOURCE[0] inside the function is the tool file, not us).
 PROV_SHA="$(sha256sum -- "${tool}" | cut -d' ' -f1)"
-## vbox_ensure_clean_live folds ${mode} into the provenance (the baked WS boot role is mode-dependent),
-## so the stamp is "<sha>:<mode>". Cases 1-5 run with the sourced default mode=leak; case 6/7 flip it.
-PROV="${PROV_SHA}:leak"
+## vbox_ensure_clean_live folds ${mode} into the provenance (the baked WS boot role is mode-dependent)
+## and the session of the bake, so the stamp is "<sha>:<mode>:<role>". Cases 1-5 run with the sourced default mode=leak; case 6/7 flip it.
+PROV="${PROV_SHA}:leak:sysmaint"
 
 ## Controllable `snapshot <dom> list --machinereadable` output (empty = no snapshot).
 SNAPLIST=""
@@ -284,7 +284,7 @@ vbox_ensure_clean_live "${ws}"
 check "ws(functional): no sysmaint pre-select baked (count == 1; the inst lane boots user)" \
    [ "$(count 'sysmaint-select:vmdk')" = 1 ]
 check "ws(functional): snapshot stamped with the functional-mode provenance" \
-   has "snap-take:clean-live:desc=${PROV_SHA}:functional"
+   has "snap-take:clean-live:desc=${PROV_SHA}:functional:sysmaint"
 
 ## ================================================================================================
 ## 6b. The CLI edition has no sysmaint boot entry or account: its bake must stay in the user session.
@@ -325,6 +325,19 @@ true > "${RECORD}"
 vbox_ensure_clean_live "${ws}"
 check "cross-mode: a leak-baked snapshot is DELETED by a functional run (not reused into the wrong role)" \
    has 'snap-delete:clean-live'
+
+## 7b. The same for the edition: a GUI bake enabled root for 'user', so a CLI run on it could not fail.
+SNAPLIST=""
+true > "${RECORD}"
+vbox_ensure_clean_live "${ws}"
+gui_desc="$(grep --only-matching --max-count=1 --extended-regexp 'snap-take:clean-live:desc=.*' "${RECORD}" | sed 's/^snap-take:clean-live:desc=//')"
+check "cross-interface: the GUI run stamped a non-empty provenance desc" [ -n "${gui_desc}" ]
+SNAPLIST="$(printf '%s\n' 'SnapshotName="clean-live"' "SnapshotDescription=\"${gui_desc}\"")"
+interface='cli'
+true > "${RECORD}"
+vbox_ensure_clean_live "${ws}"
+check "cross-interface: a GUI-baked snapshot is DELETED by a CLI run" has 'snap-delete:clean-live'
+interface='gui'
 mode='leak'
 
 ## ================================================================================================
