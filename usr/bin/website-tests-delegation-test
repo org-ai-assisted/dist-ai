@@ -350,8 +350,8 @@ if grep --quiet 'in-sandbox, cannot nest-provision' -- "${out}"; then pass 'in-s
 if [ ! -f "${marker}" ]; then pass 'driver not invoked inside the sandbox'; else fail 'driver invoked inside the sandbox (nested delegation attempted)'; fi
 
 ## Scenario 5: website-tests-sandbox must DEFAULT the sandbox target so the host publish
-## gate is forget-proof -- with QUBE_CTL_TARGET UNSET it must still resolve the local
-## review sandbox (temp-claude) rather than let every `sandbox` call die "no target" and
+## gate is forget-proof -- with QUBE_CTL_TARGET UNSET it must still resolve the server
+## (sandbox-server) rather than let every `sandbox` call die "no target" and
 ## block the gate. Drive the REAL driver with a `sandbox` stub that records QUBE_CTL_TARGET
 ## on its first call and exits 1; the driver then dies at the provision check, but the
 ## recorded value proves the default was applied before any sandbox call.
@@ -370,11 +370,21 @@ SBSTUB
        PATH="${stub_dir}:${PATH}" \
        QUBE_TARGET_CAPTURE="${tgt_cap}" \
        "${wts}" "${roots[0]}" >/dev/null 2>&1 || true
-   if [ -f "${tgt_cap}" ] && [ "$(head -n 1 -- "${tgt_cap}")" = 'temp-claude' ]; then
-      pass 'website-tests-sandbox defaults QUBE_CTL_TARGET to temp-claude (forget-proof gate)'
+   if [ -f "${tgt_cap}" ] && [ "$(head -n 1 -- "${tgt_cap}")" = 'sandbox-server' ]; then
+      pass 'website-tests-sandbox defaults QUBE_CTL_TARGET to sandbox-server (forget-proof gate)'
    else
       fail "website-tests-sandbox did not default the sandbox target (got '$(head -n 1 -- "${tgt_cap}" 2>/dev/null)')"
    fi
+   ## Every website driver takes the one shared default, so none can fall back to a local qube.
+   for driver in "${wts}" "${wts%/*}"/webcheck-*-sandbox; do
+      if grep --quiet --line-regexp ' *sandbox_default_target' -- "${driver}" \
+         && ! grep --quiet 'QUBE_CTL_TARGET:[=-]' -- "${driver}"; then
+         pass "${driver##*/} uses the shared default target"
+      else
+         fail "${driver##*/} sets its own default target"
+      fi
+   done
+
    ## Restore the plain exit-0 stub (keep the fixture state clean for any future scenario).
    printf '%s\n' '#!/bin/bash' 'exit 0' > "${stub_dir}/sandbox"
    chmod +x -- "${stub_dir}/sandbox"

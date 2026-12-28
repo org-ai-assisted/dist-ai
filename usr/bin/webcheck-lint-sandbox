@@ -74,9 +74,7 @@ if [ "${DIST_AI_IN_SANDBOX:-}" = '1' ] || [ "${WEBSITE_TESTS_NO_SANDBOX:-}" = '1
    exit 77
 fi
 
-## `sandbox` requires a target; the local review sandbox is the forget-proof default.
-: "${QUBE_CTL_TARGET:=temp-claude}"
-export QUBE_CTL_TARGET
+sandbox_default_target
 
 sandbox_has type sandbox-confine \
    || die 'sandbox is missing sandbox-confine (bwrap confinement)'

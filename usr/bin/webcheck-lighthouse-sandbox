@@ -65,8 +65,7 @@ if [ "${DIST_AI_IN_SANDBOX:-}" = '1' ] || [ "${WEBSITE_TESTS_NO_SANDBOX:-}" = '1
    ## style-ok: allow-skip: env-unmet -- lighthouse is sandbox-only (perf noise) and no usable sandbox here; launcher maps 77 to SKIP
    exit 77
 fi
-: "${QUBE_CTL_TARGET:=temp-claude}"
-export QUBE_CTL_TARGET
+sandbox_default_target
 
 ## Stage the webcheck core (importable), the committed baselines, and each site root into
 ## one tree, preserving the usr/lib/python3/dist-packages layout so `-m dist_ai.webcheck...`

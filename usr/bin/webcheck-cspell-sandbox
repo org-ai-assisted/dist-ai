@@ -134,8 +134,7 @@ if [ "${DIST_AI_IN_SANDBOX:-}" = '1' ] || [ "${WEBSITE_TESTS_NO_SANDBOX:-}" = '1
    ## style-ok: allow-skip: env-unmet -- no local cspell and no usable sandbox; delegate_sandbox_lane maps 77 to SKIP, never a masked pass (a lane that RAN exits 0/non-77 above)
    exit 77
 fi
-: "${QUBE_CTL_TARGET:=temp-claude}"
-export QUBE_CTL_TARGET
+sandbox_default_target
 sandbox_has type sandbox-confine \
    || die 'sandbox is missing sandbox-confine (bwrap confinement)'
 

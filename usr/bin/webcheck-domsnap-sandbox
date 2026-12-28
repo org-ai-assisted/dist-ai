@@ -66,8 +66,7 @@ pages_src="${tests_dir}/domsnap-pages"
 
 command -v sandbox >/dev/null 2>&1 \
    || die 'the review sandbox (sandbox command) is not available on this host'
-: "${QUBE_CTL_TARGET:=temp-claude}"
-export QUBE_CTL_TARGET
+sandbox_default_target
 
 ## --- provision: Playwright venv + chromium, then Pillow/imagehash for diff.py ----------------
 if ! sandbox_has test -x "${SANDBOX_VENV_PY}"; then

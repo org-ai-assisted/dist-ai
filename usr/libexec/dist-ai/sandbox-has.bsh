@@ -5,7 +5,7 @@
 
 ## AI-Assisted
 
-## Source-only: defines one function and runs nothing.
+## Source-only: defines functions and runs nothing.
 ## style-ok: no-strict -- sourced fragment; the sourcing script owns errexit/nounset/pipefail.
 
 ## sandbox_has CMD [ARG...] -- run a check in the sandbox: 0 = it succeeded, 1 = it did not.
@@ -28,4 +28,12 @@ sandbox_has(){
     exit 1
   fi
   [ "${rc}" -eq 0 ]
+}
+
+## Set the machine the website checks run on, unless the caller chose one. `sandbox` has no default of
+## its own, and a check that dies on "no target" blocks the publish gate. The server, not a local qube:
+## browser runs take hours of CPU and slow down every qube on the operator's computer.
+sandbox_default_target(){
+  : "${QUBE_CTL_TARGET:=sandbox-server}"
+  export QUBE_CTL_TARGET
 }

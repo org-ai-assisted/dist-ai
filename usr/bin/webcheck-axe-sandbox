@@ -131,9 +131,7 @@ if [ "${DIST_AI_IN_SANDBOX:-}" = '1' ] || [ "${WEBSITE_TESTS_NO_SANDBOX:-}" = '1
    ## style-ok: allow-skip: env-unmet -- no local Playwright/axe and no usable sandbox; launcher maps 77 to SKIP, never a masked pass
    exit 77
 fi
-## `sandbox` requires a target; the local review sandbox is the forget-proof default.
-: "${QUBE_CTL_TARGET:=temp-claude}"
-export QUBE_CTL_TARGET
+sandbox_default_target
 
 ## --- provision the sandbox (idempotent, forget-proof: the safe path is the DEFAULT) ----------
 
