@@ -176,6 +176,10 @@ assert_absent   'stale-level fallback' "${out}" 'Not using remount-secure'
 ## source_config only accepts a drop-in dir under /etc, /run, /usr or ${HOME},
 ## so this user-kind dir must live under ${HOME}; make that an explicit
 ## precondition rather than a cryptic 'unbound variable' abort under nounset.
+## It also requires root-owned parent dirs, which an unprivileged user namespace
+## shows as 'nobody'.
+[ "$(stat --format='%U' -- /)" = 'root' ] \
+  || fail "'/' is not owned by root here (unprivileged user namespace?), so source_config rejects every drop-in dir. In the sandbox, use '--pid-scope host'."
 dropin_dir="$(mktemp --directory -- "${HOME:?HOME must be set for the drop-in dir case}/rs-dropin.XXXXXX")"
 chmod 0755 -- "${dropin_dir}"
 touch -- "${dropin_dir}/README"
