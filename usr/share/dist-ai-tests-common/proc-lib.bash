@@ -78,3 +78,22 @@ proc_wait_dead() {
    done
    return 1
 }
+
+## proc_term_when_logged LINE FILE COMMAND... -- run COMMAND in its own process group, wait (at most
+## 60s) until FILE holds LINE, then end the group as dm-vm-lock ends an overdue run: TERM, and KILL 30s
+## later. Returns COMMAND's status. A TERM after a fixed delay can arrive before a script on a loaded
+## machine has set its traps.
+proc_term_when_logged() {
+   local line="$1" file="$2" pid i status=0
+   shift 2
+   setsid -- "$@" &
+   pid=$!
+   for (( i = 0; i < 600; i++ )); do
+      ! grep --quiet --line-regexp --fixed-strings -- "${line}" "${file}" 2>/dev/null || break
+      sleep 0.1
+   done
+   kill -TERM -- "-${pid}" 2>/dev/null || true
+   proc_wait_dead "${pid}" 600 || kill -KILL -- "-${pid}" 2>/dev/null || true
+   wait "${pid}" || status=$?
+   return "${status}"
+}

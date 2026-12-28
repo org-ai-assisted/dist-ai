@@ -165,7 +165,7 @@ shot="" check_log="" die_reason="" keep_failed="false"
 
 ## success + content-only dir -> exits 0, frame kept.
 sd="${work}/drop-ok"; mkdir -p -- "${sd}"; cp -- "${content_png}" "${sd}/24-live-guestcontrol-ready.png"
-# shellcheck disable=SC2034  ## read by the sourced run_exit_rc: these cases model a run that ended normally
+# shellcheck disable=SC2034  ## read by the sourced guard_teardown: these cases model a run that ended normally
 run_finished='true'
 shot_dir="${sd}"; rc=0; ( on_exit ) || rc=$?
 check "on_exit: content-only dir exits 0" "${rc}"

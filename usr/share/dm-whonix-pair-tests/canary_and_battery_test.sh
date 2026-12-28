@@ -575,7 +575,7 @@ nictrace_pcap="${work}/trace.pcap"
 ## Clean PASS: set $?=PASS_RC, then run on_exit (its own return absorbed by `|| true`).
 ## No errexit toggle, and no `A && B || C` (SC2015) ambiguity.
 ( exit "${PASS_RC}" )
-# shellcheck disable=SC2034  ## read by the sourced run_exit_rc
+# shellcheck disable=SC2034  ## read by the sourced guard_teardown
 run_finished='true'
 on_exit >/dev/null 2>&1 || true
 rc=0; ls "${work}"/whonix-pair-leak-*.pcap >/dev/null 2>&1 && rc=1

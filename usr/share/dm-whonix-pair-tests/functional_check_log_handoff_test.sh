@@ -58,7 +58,7 @@ share_dir=''
 nictrace_pcap=''
 gw_relay_cache=''
 check_log="${keep}"
-# shellcheck disable=SC2034  ## read by the sourced run_exit_rc: these cases model a run that ended normally
+# shellcheck disable=SC2034  ## read by the sourced guard_teardown: these cases model a run that ended normally
 run_finished='true'
 ( on_exit ) >/dev/null 2>&1 || true
 assert "on_exit does not unlink the caller-owned check_log" test -f "${keep}"

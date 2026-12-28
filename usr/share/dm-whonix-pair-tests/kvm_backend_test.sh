@@ -367,7 +367,7 @@ assert "story_pair_defined queries virsh dominfo (not VBoxManage)" contains "${v
 ## the disk (keeps the pool-volume source) AND must OMIT the 'shared' fs. Check the ISOLATED last
 ## define so the absence is real -- an earlier restore define legitimately still carries the fs.
 true > "${virsh_log}"; true > "${defines}"
-# shellcheck disable=SC2034  ## read by the sourced run_exit_rc: these cases model a run that ended normally
+# shellcheck disable=SC2034  ## read by the sourced guard_teardown: these cases model a run that ended normally
 run_finished='true'
 ( on_exit ) >/dev/null 2>&1 || true
 assert "on_exit kvm destroys the Workstation" contains "${virsh_log}" "destroy ${ws}"

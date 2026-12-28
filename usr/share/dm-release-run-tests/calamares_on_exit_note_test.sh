@@ -39,7 +39,7 @@ fi
 
 # shellcheck source=../../bin/dm-calamares-install
 source "${subject}"
-# shellcheck disable=SC2034  ## read by the sourced run_exit_rc: these cases model a run that ended normally
+# shellcheck disable=SC2034  ## read by the sourced guard_teardown: these cases model a run that ended normally
 run_finished='true'
 
 workdir="$(mktemp --directory --tmpdir calamares-on-exit-test.XXXXXX)"

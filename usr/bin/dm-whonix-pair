@@ -269,7 +269,7 @@ CANARY_PC_SEEN=''
 
 gw_started='false'
 ws_started='false'
-## Set only at the normal end of a run (run_exit_rc).
+## Set only at the normal end of a run (guard_teardown).
 run_finished='false'
 ## Host-private evidence of failed runs (capture_failed_vm).
 FAILURE_DIR="${DM_WHONIX_PAIR_FAILURE_DIR:-${HOME:+${HOME}/dm-whonix-pair-failures}}"
@@ -1370,11 +1370,10 @@ capture_failed_vm() {
 
 on_exit() {
    local rc=$?
-   guard_teardown
-   rc="$(run_exit_rc "${rc}")"
+   guard_teardown "${rc}"
+   rc="${teardown_rc}"
    ## BEFORE any power-off: that destroys the screen and memory of a guest that never came up.
    if [ "${rc}" -ne "${PASS_RC}" ]; then
-      [ "${rc}" -le 128 ] || shorten_capture
       [ "${gw_started}" != 'true' ] || capture_failed_vm gateway "${gw}" || true
       [ "${ws_started}" != 'true' ] || capture_failed_vm workstation "${ws}" || true
    fi
@@ -3158,6 +3157,6 @@ main() {
 ## Sourced (dm-whonix-pair-tests) -> expose the functions without running; executed -> run.
 if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
    main "$@"
-   # shellcheck disable=SC2034  ## read by run_exit_rc in the EXIT trap
+   # shellcheck disable=SC2034  ## read by guard_teardown in the EXIT trap
    run_finished='true'
 fi

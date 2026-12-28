@@ -18,6 +18,8 @@ shopt -s shift_verbose
 export LC_ALL=C
 
 here="$(cd -- "$(dirname -- "$(readlink --canonicalize -- "$0")")" && pwd)"
+# shellcheck source=../dist-ai-tests-common/proc-lib.bash
+source "${here}/../dist-ai-tests-common/proc-lib.bash"
 tool="${here}/../../bin/dm-whonix-pair"
 [ -x "${tool}" ] || { printf '%s\n' "FAIL: dm-whonix-pair not found at ${tool}" >&2; exit 1; }
 
@@ -87,6 +89,7 @@ gw_started='true'
 ws_started="$4"
 nictrace_pcap="${6:-}"
 trap on_exit EXIT
+printf '%s\n' 'ready' >> "${RECORD}"
 while [ "$5" = 'wait' ]; do
    sleep 0.2
 done
@@ -165,7 +168,9 @@ assert "hanging capture: VM still powered off" test -n "$(line_of 'poweroff GW')
 for how in wait 2; do
    safe-rm --recursive --force -- "${work}/failures" "${RECORD}" "${RECORD}.off-GW" "${RECORD}.off-WS"
    true > "${RECORD}"
-   STUB_MODE=hang timeout --signal=TERM --kill-after=30 2 \
+   term_at='ready'
+   [ "${how}" = 'wait' ] || term_at='shot GW'
+   STUB_MODE=hang proc_term_when_logged "${term_at}" "${RECORD}" \
       env --unset=VBOX_CAPTURE_LIMIT_S "${work}/driver" "${tool}" functional '' true "${how}" >/dev/null 2>&1 || true
    assert "TERM (${how}): capture was attempted" test -n "$(line_of 'shot GW')"
    assert "TERM (${how}): Gateway powered off before the KILL" test -n "$(line_of 'poweroff GW')"
@@ -177,7 +182,7 @@ done
 safe-rm --recursive --force -- "${work}/failures" "${RECORD}" "${RECORD}.off-GW" "${RECORD}.off-WS"
 true > "${RECORD}"
 printf '%s\n' 'packets' > "${work}/gw.pcap"
-LEAK_ARTIFACT_DIR="${work}/artifacts" TCPDUMP=true timeout --signal=TERM --kill-after=30 2 \
+LEAK_ARTIFACT_DIR="${work}/artifacts" TCPDUMP=true proc_term_when_logged ready "${RECORD}" \
    "${work}/driver" "${tool}" leak '' true wait "${work}/gw.pcap" >/dev/null 2>&1 || true
 assert "killed run: evidence kept" kept screen.png
 assert "killed leak run: Gateway capture preserved" \
@@ -185,8 +190,9 @@ assert "killed leak run: Gateway capture preserved" \
 
 ## A TERM that lands while on_exit waits for the power-off kills that wait, not the rest of on_exit.
 safe-rm --recursive --force -- "${work}/failures" "${work}/artifacts" "${RECORD}.off-GW" "${RECORD}.off-WS"
+true > "${RECORD}"
 printf '%s\n' 'packets' > "${work}/gw.pcap"
-STUB_MODE=never-off LEAK_ARTIFACT_DIR="${work}/artifacts" TCPDUMP=true timeout --signal=TERM --kill-after=30 3 \
+STUB_MODE=never-off LEAK_ARTIFACT_DIR="${work}/artifacts" TCPDUMP=true proc_term_when_logged 'poweroff GW' "${RECORD}" \
    "${work}/driver" "${tool}" leak '' true 5 "${work}/gw.pcap" >/dev/null 2>&1 || true
 assert "TERM during the power-off wait: Gateway capture preserved" \
    test -n "$(find "${work}/artifacts" -name '*.pcap' 2>/dev/null)"

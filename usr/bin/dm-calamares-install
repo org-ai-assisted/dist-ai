@@ -134,7 +134,7 @@ firmware_evidence_file=""
 keep_failed="false"
 ## Set true once THIS run starts the VM, so the exit trap powers off only our VM.
 vm_started="false"
-## Set only at the normal end of a run (run_exit_rc).
+## Set only at the normal end of a run (guard_teardown).
 run_finished="false"
 ## (kvm) Set true once THIS run qemu-img-creates the target disk, so the exit trap removes on failure
 ## only a disk WE created -- never a same-named disk a previous run left.
@@ -296,8 +296,8 @@ vm_nic_indices() {
 ## failure never leaks a running headless VM. Preserves the exit status.
 on_exit() {
    local rc=$?
-   guard_teardown
-   rc="$(run_exit_rc "${rc}")"
+   guard_teardown "${rc}"
+   rc="${teardown_rc}"
    local stuck launch_out
    ## KVM lane: a distinct teardown (virsh destroy/undefine --nvram, GUESTCTL failure frame) with
    ## none of the VBox-only steps below (coreboot drain, NIC unplug, VBox Manager shot, compositor
@@ -507,10 +507,13 @@ on_exit() {
       local content_mismatch
       ## content_gate_run echoes the mismatch count on stdout (a count via exit status would wrap
       ## at 256); the sidecar writes + tally happen in the command-substitution subshell (file
-      ## writes persist). A non-numeric result (should not happen) is treated as no mismatch.
+      ## writes persist). No count means a signal killed the gate: nothing was validated, so it fails.
       content_mismatch="$(content_gate_run \
          "${CALAMARES_GOLDEN_DIR:-/usr/share/dm-calamares-install-golden}" "${shot_dir}")"
-      if [[ "${content_mismatch}" =~ ^[0-9]+$ ]] && [ "${content_mismatch}" -gt 0 ]; then
+      if ! [[ "${content_mismatch}" =~ ^[0-9]+$ ]]; then
+         die_reason="the content gate did not finish"
+         rc=1
+      elif [ "${content_mismatch}" -gt 0 ]; then
          die_reason="content-golden mismatch on ${content_mismatch} milestone shot(s)"
          rc=1
       fi
@@ -1057,9 +1060,9 @@ capture_frame() {
          local wtmp="${1}.capturing" gtmp="${gate}.capturing"
          mkdir --parents -- "${gate%/*}" 2>/dev/null || true
          safe-rm --force -- "${wtmp}" "${gtmp}" 2>/dev/null || true
-         grim "${wtmp}" >/dev/null 2>&1 || true
+         timeout --kill-after=1 "${VBOX_CAPTURE_LIMIT_S:-10}" grim "${wtmp}" >/dev/null 2>&1 || true
          if [ -s "${wtmp}" ]; then
-            "${GUESTCTL}" "${vm}" shot "${gtmp}" >/dev/null 2>&1 || true
+            timeout --kill-after=1 "${VBOX_CAPTURE_LIMIT_S:-10}" "${GUESTCTL}" "${vm}" shot "${gtmp}" >/dev/null 2>&1 || true
             if [ -s "${gtmp}" ]; then
                mv --force -- "${gtmp}" "${gate}"  ## style-ok: lpe-root-write-user-path -- runs as root inside the Calamares installer where there is no lower-privileged actor; writes installer-controlled paths; no non-root trigger
             else
@@ -2193,7 +2196,7 @@ kvm_snap() {
    local out="${shot_dir}/${nn}-${name}.png"
    clear_stale_capture "${out}"
    gui_dpms_wake || true
-   "${GUESTCTL}" "${vm}" shot "${out}" >/dev/null 2>&1 || true
+   timeout --kill-after=1 "${VBOX_CAPTURE_LIMIT_S:-10}" "${GUESTCTL}" "${vm}" shot "${out}" >/dev/null 2>&1 || true
 }
 
 default_disk_ext() {
@@ -3116,6 +3119,6 @@ main() {
 ## executed -> run.
 if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
    main "$@"
-   # shellcheck disable=SC2034  ## read by run_exit_rc in the EXIT trap
+   # shellcheck disable=SC2034  ## read by guard_teardown in the EXIT trap
    run_finished='true'
 fi

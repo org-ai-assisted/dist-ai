@@ -89,7 +89,7 @@ gc_launch_gui() {
 ## and returns 0 regardless, so a program that died at once leaves its reason ONLY here.
 gc_gui_launch_log() {
    local username="$1"
-   gc_run "${username}" "cat ${GC_GUI_LAUNCH_LOG} 2>/dev/null || true" 10
+   gc_run "${username}" "cat ${GC_GUI_LAUNCH_LOG} 2>/dev/null || true" "${VBOX_CAPTURE_LIMIT_S:-10}"
 }
 
 ## Confirm a gc_launch_gui'd program actually came up: poll (as USERNAME) for a process
@@ -132,31 +132,29 @@ wait_guestcontrol_ready() {
    return 1
 }
 
-## Print the status a run REALLY ended with. In an EXIT trap: rc=$?; rc="$(run_exit_rc "${rc}")"
-## bash hands the EXIT trap status 0 when an untrapped signal ends the script, so on_exit would treat
-## a killed run as a pass: no failure evidence, "run complete" cards, the leak capture deleted.
-## A 0 counts only once the tool set run_finished='true' at its normal end. Not a TERM trap: bash
-## delays that until the foreground command ends, past dm-vm-lock's KILL.
-run_exit_rc() {
-   if [ "$1" -eq 0 ] && [ "${run_finished:-false}" != 'true' ]; then
-      printf '%s\n' 143
-      return 0
-   fi
-   printf '%s\n' "$1"
-}
-
 ## dm-vm-lock KILLs a run 30s after its TERM: cut the evidence short so the power-off still fits.
 shorten_capture() {
    VBOX_CAPTURE_LIMIT_S=1
 }
 
-## First step of an EXIT trap that powers VMs off: an untrapped signal ends a running EXIT trap at
-## once, which would leave the VMs up. The signal also kills the command running at that moment
-## (timeout signals the whole process group), so a failed command must not end the teardown either.
+## First step of an EXIT trap that powers VMs off: rc=$?; guard_teardown "${rc}"; rc="${teardown_rc}"
+## Sets teardown_rc to the status the run REALLY ended with: bash hands the EXIT trap status 0 when an
+## untrapped signal ends the script, so on_exit would treat a killed run as a pass: no failure evidence,
+## "run complete" cards, the leak capture deleted. A 0 counts only once the tool set
+## run_finished='true' at its normal end. Not a TERM trap: bash delays that until the foreground command
+## ends, past dm-vm-lock's KILL. A variable, not output: a group TERM kills a command substitution.
+## An untrapped signal also ends a running EXIT trap at once, which would leave the VMs up, and it
+## kills the command running at that moment (timeout signals the whole process group), so a failed
+## command must not end the teardown either.
 guard_teardown() {
    ## style-ok: R-011 -- off for the rest of the teardown, not a toggle to capture a status.
    set +o errexit
    trap shorten_capture TERM INT HUP
+   teardown_rc="$1"
+   if [ "${teardown_rc}" -eq 0 ] && [ "${run_finished:-false}" != 'true' ]; then
+      teardown_rc=143
+   fi
+   [ "${teardown_rc}" -le 128 ] || shorten_capture
 }
 
 ## Save what a stuck VM can still tell into OUT_DIR, read from the HOST so it works at any boot
@@ -165,6 +163,7 @@ guard_teardown() {
 ## The limit is read anew for each command: shorten_capture may lower it meanwhile.
 ## guest-memory.txt.gz: all text in the guest's memory, which includes its kernel log and journal
 ## (search for "Linux version"). Not "debugvm osdmesg": it cannot read current Debian kernels.
+## tr comes first: grep alone loads a whole zeroed region into memory as one line.
 vbox_capture_failure() {
    local cap_vm="$1" out_dir="$2"
    timeout --kill-after=1 "${VBOX_CAPTURE_LIMIT_S:-10}" "${GUESTCTL}" "${cap_vm}" shot "${out_dir}/screen.png" \
@@ -174,8 +173,8 @@ vbox_capture_failure() {
    if timeout --kill-after=1 "${VBOX_CAPTURE_LIMIT_S:-10}" "${VBOXMANAGE}" debugvm "${cap_vm}" \
       dumpvmcore --filename="${out_dir}/guest.core" >/dev/null 2>&1; then
       timeout --kill-after=1 "${VBOX_CAPTURE_LIMIT_S:-10}" \
-         grep --text --only-matching --extended-regexp '[[:print:]]{12,}' "${out_dir}/guest.core" \
-         | gzip > "${out_dir}/guest-memory.txt.gz" || true
+         tr --complement --squeeze-repeats '[:print:]' '\n' < "${out_dir}/guest.core" \
+         | grep --text --extended-regexp '.{12,}' | gzip > "${out_dir}/guest-memory.txt.gz" || true
    fi
    safe-rm --force -- "${out_dir}/guest.core" || true
    return 0
