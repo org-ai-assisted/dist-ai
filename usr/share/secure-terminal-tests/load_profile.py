@@ -45,14 +45,19 @@ import secure_terminal.main as M
 from secure_terminal.terminal import SecureTerminal
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
+_SCRATCH = tempfile.TemporaryDirectory(prefix='load_profile.', ignore_cleanup_errors=True)
+
+
+def _leave(status):
+    """Exit without unwinding: that would crash in Qt teardown while windows are live."""
+    _SCRATCH.cleanup()                # os._exit skips the automatic cleanup
+    os._exit(status)
 
 
 def _fatal(message):
-    """Report and leave at once: unwinding with live windows crashes in Qt teardown,
-    which would swallow the message."""
     sys.stderr.write('load_profile: FATAL: ' + message + '\n')
     sys.stderr.flush()
-    os._exit(1)
+    _leave(1)
 
 
 def _run_loop(seconds):
@@ -95,13 +100,14 @@ def main():
     app = QApplication([])
     # After QApplication: Qt finds the compositor through the original runtime dir.
     for var in ('XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'XDG_RUNTIME_DIR'):
-        os.environ[var] = tempfile.mkdtemp()
+        os.environ[var] = tempfile.mkdtemp(dir=_SCRATCH.name)
     # MainWindow opens a shell tab of its own; it must stay silent, or its output is measured.
     os.environ['SHELL'] = '/bin/sh'
     signal.signal(signal.SIGCHLD, M._reap_pty_children)
 
     app.setQuitOnLastWindowClosed(False)
     win = M.MainWindow()
+    own_tabs = [win.tabs.widget(i) for i in range(win.tabs.count())]
     win._default_mode = 'show'        # an expanding mode freezes the TUI view: no rendering
     if args.titles:
         win._osc_defaults['osc_title'] = True
@@ -115,8 +121,9 @@ def main():
     _run_loop(args.settle)
 
     terms = [win.tabs.widget(i) for i in range(win.tabs.count())]
-    # The window's own initial tab is an idle CLI shell, not part of the load.
-    terms = [t for t in terms if isinstance(t, SecureTerminal) and t.tui_active()]
+    # The window's own initial tab is an idle shell, not part of the load.
+    terms = [t for t in terms if isinstance(t, SecureTerminal) and t.tui_active()
+             and t not in own_tabs]
     received = [0]
     real_read = os.read
 
@@ -159,7 +166,7 @@ def main():
     sys.stdout.flush()
     for term in terms:
         term.shutdown()
-    os._exit(0)                       # skip Qt static teardown, as the suites do
+    _leave(0)
 
 
 if __name__ == '__main__':
