@@ -702,10 +702,10 @@ fi
 
 ## REDIRECT FOLLOWING is scoped to the idempotent reads (GET/HEAD): the Actions '/logs'
 ## and release-asset reads 302 to signed blob storage, so a read without --location
-## returns the empty 302 body, not the log. A mutating method never redirects to a body,
-## and --location + '--request ${method}' would (a) carry the verb across a 301/302/303
-## instead of rewriting to GET and (b) replay a --data body to a cross-host target -- so
-## --location is forwarded ONLY on a read, never on a write, and must be plain --location
+## returns the empty 302 body, not the log. On a mutating method, following would (a) carry
+## the verb across a 301/302/303 instead of rewriting to GET and (b) replay a --data body to
+## a cross-host target -- so a write carries '--location --max-redirs 0', which follows
+## nothing and fails (curl exit 47). A read must use plain --location
 ## (NOT --location-trusted, which would keep Authorization on a cross-host redirect). GET
 ## also carries --get, which folds a caller's --data into the query string so a stray
 ## --data stays a GET instead of becoming a POST (it does NOT override an explicit
@@ -747,12 +747,12 @@ esac
 for write_method in POST PUT PATCH DELETE; do
   out="$(run_git_api "${write_method}" /repos/x)"
   case "$(argv_line_of "${out}")" in
-    *--location*)
-      printf '%s\n' "FAIL: ${write_method} forwarded --location (a write must not follow redirects): ${out}" >&2
-      fails=$(( fails + 1 ))
+    *' --location --max-redirs 0 https://'*)
+      printf '%s\n' "ok   ${write_method} refuses a redirect"
       ;;
     *)
-      printf '%s\n' "ok   ${write_method} does not forward --location"
+      printf '%s\n' "FAIL: ${write_method} must fail on a redirect, not follow or ignore it: ${out}" >&2
+      fails=$(( fails + 1 ))
       ;;
   esac
 done

@@ -71,14 +71,52 @@ target="$2"
 ## rejected too. That is an accident-not-adversary guard (no real GitHub call
 ## sets a body/header to the bytes '--input'); widening it would mean reparsing
 ## curl.
-for arg in "$@"; do
-  case "${arg}" in
+##
+## Learn the caller's output destination (curl keeps native output handling). Match only the
+## real/common curl forms; -o/--output take the next token, --output=VAL and -oVAL attach it.
+## FIRST wins, as curl does. SCOPE: this is a GitHub-API wrapper and no caller passes
+## anything but a plain -o/--output <file>; the wrapper does NOT reimplement curl's option
+## table, so for exotic inputs no caller emits -- a value that merely looks like -o
+## (--data-urlencode -o=x), short clusters (-sLo), -O/--remote-name, --output-dir's
+## prefixing, /dev/stdout -- the learned path may be wrong or absent. The worst case is that
+## body-based secondary-RL detection falls back to header-only (a body-only secondary limit
+## is then not retried), or, when the misread hides a body curl actually streamed to stdout,
+## that body is lost; curl still delivers wherever the caller's real flags point.
+##
+## curl writes '-o -' (and the attached '-o-') to stdout. We deliver stdout ourselves from
+## the buffer, so that flag is DROPPED from the args: left in, curl's first-output-wins
+## would send the body to the stdout we capture for %{http_code} and discard (silent loss).
+caller_out=''
+passed=()
+while [ "$#" -gt 0 ]; do
+  taken=1
+  value=''
+  case "$1" in
     --input|--input=*|--body-file|--body-file=*)
-      printf '%s\n' "github-api: '${arg%%=*}' is a gh-CLI flag, not curl; this wrapper forwards curl flags. Send a request body with: github-api <METHOD> <path> --data @<file>" >&2
+      printf '%s\n' "github-api: '${1%%=*}' is a gh-CLI flag, not curl; this wrapper forwards curl flags. Send a request body with: github-api <METHOD> <path> --data @<file>" >&2
       exit 2
       ;;
+    -o | --output)
+      value="${2:-}"
+      [ "$#" -lt 2 ] || taken=2
+      ;;
+    --output=*)
+      value="${1#--output=}"
+      ;;
+    -o?*)
+      value="${1#-o}"
+      ;;
   esac
+  if [ "${value}" = '-' ] && [ -z "${caller_out}" ]; then
+    caller_out='-'
+  else
+    [ -n "${caller_out}" ] || caller_out="${value}"
+    passed+=("${@:1:taken}")
+  fi
+  shift "${taken}"
 done
+set -- "${passed[@]}"
+[ "${caller_out}" != '-' ] || caller_out=''
 
 shift 2
 
@@ -216,7 +254,6 @@ fi
 retry_args=()
 response_file=''
 buffered='false'
-caller_out=''
 body_file=''
 case "${method^^}" in
   GET|HEAD)
@@ -231,7 +268,7 @@ case "${method^^}" in
     ## but NOT arbitrary request headers -- a caller must not put a secret in a custom -H on
     ## a redirecting read (the logs/asset endpoints); our callers authenticate via
     ## Authorization, which IS stripped, so no secret rides the cross-host hop. A mutating
-    ## method never redirects to a body and is NOT followed (see the write path below), so
+    ## method is NOT followed but refused (see the write path below), so
     ## -X cannot carry a verb across a 30x or replay a --data body cross-host.
     ## curl's own docs warn against forcing the method with -X GET, so:
     ##   GET  -> --get: curl's idiomatic GET-forcer. It folds a caller's --data into the
@@ -248,69 +285,6 @@ case "${method^^}" in
       method_args=(--head --location)
     else
       method_args=(--get --location)
-    fi
-    ## Learn the caller's output destination WITHOUT touching the args (curl keeps native
-    ## output handling). Match only the real/common curl forms; -o/--output take the next
-    ## token, --output=VAL and -oVAL attach it. FIRST wins, as curl does, so once caller_out
-    ## is set, stop looking (the second case below is guarded too, so -o -out.json records
-    ## -out.json, not a doubly-stripped ut.json). SCOPE: this is a GitHub-API wrapper and no
-    ## caller passes anything but a plain -o/--output <file>; the wrapper does NOT reimplement
-    ## curl's option table, so for exotic inputs no caller emits -- a value that merely looks
-    ## like -o (--data-urlencode -o=x), short clusters (-sLo), -O/--remote-name, --output-dir's
-    ## prefixing, /dev/stdout -- the learned path may be wrong or absent. The worst case is that
-    ## body-based secondary-RL detection falls back to header-only (a body-only secondary limit
-    ## is then not retried), or, when the misread hides a body curl actually streamed to stdout,
-    ## that body is lost; curl still delivers wherever the caller's real flags point.
-    prev=''
-    for arg in "$@"; do
-      if [ -z "${caller_out}" ]; then
-        case "${prev}" in
-          -o | --output)
-            caller_out="${arg}"
-            ;;
-        esac
-      fi
-      if [ -z "${caller_out}" ]; then
-        case "${arg}" in
-          --output=*)
-            caller_out="${arg#--output=}"
-            ;;
-          -o?*)
-            caller_out="${arg#-o}"
-            ;;
-        esac
-      fi
-      prev="${arg}"
-    done
-    ## curl writes '-o -' (and the attached '-o-') to stdout. We deliver stdout ourselves from
-    ## the buffer, so the sentinel must be STRIPPED from the args: left in, curl's first-output-
-    ## wins would send the body to the stdout we capture for %{http_code} and discard (silent
-    ## loss). Strip only the FIRST stdout-sentinel output flag; a real-file -o is left in place.
-    if [ "${caller_out}" = '-' ]; then
-      caller_out=''
-      stripped=()
-      dropped=''
-      while [ "$#" -gt 0 ]; do
-        if [ -z "${dropped}" ]; then
-          case "$1" in
-            -o | --output)
-              if [ "${2:-}" = '-' ]; then
-                dropped=1
-                shift 2
-                continue
-              fi
-              ;;
-            -o- | --output=-)
-              dropped=1
-              shift
-              continue
-              ;;
-          esac
-        fi
-        stripped+=("$1")
-        shift
-      done
-      set -- "${stripped[@]}"
     fi
     if [ -n "${caller_out}" ]; then
       ## curl writes the body to the caller's file; grep THAT for the secondary-RL body text.
@@ -419,6 +393,8 @@ if [ "${buffered}" = 'true' ]; then
   exit "${rc}"
 fi
 
+## GitHub answers a write to a renamed repository with a 307, which curl would report as success
+## although nothing was written. '--location --max-redirs 0' follows nothing and exits 47.
 printf '%s\n' "${config_document}" \
   | "${curl_program}" "${curl_args[@]}" \
-      --silent --show-error --config - --request "${method}" "$@" "${url}"
+      --silent --show-error --config - --request "${method}" "$@" --location --max-redirs 0 "${url}"
