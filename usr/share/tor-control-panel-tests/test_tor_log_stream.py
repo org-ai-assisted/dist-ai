@@ -53,6 +53,10 @@ class TestTorLogStream(TestCase):
         def stop() -> None:
             stream.term_write_obj.write(b'.')
             thread.join(timeout=10)
+            stopped = not thread.is_alive()
+            stream.tor_log_process.kill()
+            stream.tor_log_process.wait()
+            self.assertTrue(stopped, 'run() ignored the stop request')
 
         self.addCleanup(stop)
         return stream, thread, lines, seen
@@ -76,6 +80,11 @@ class TestTorLogStream(TestCase):
         self.assertFalse(thread.is_alive())
         self.assertEqual(lines, ['only'])
         self.assertIsNotNone(stream.tor_log_process.returncode)
+
+    def test_unterminated_last_line_is_delivered(self):
+        _, thread, lines, _ = self._start("printf 'one\\ntwo'", 2)
+        thread.join(timeout=5)
+        self.assertEqual(lines, ['one', 'two'])
 
 
 if __name__ == '__main__':

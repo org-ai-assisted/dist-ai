@@ -181,6 +181,10 @@ class TestBridgeAddressRequired(unittest.TestCase):
     def test_tab_is_not_a_field(self):
         self.assertIsInstance(_parse('UseBridges 0\nBridge \t obfs4\n'), str)
 
+    def test_direct_bridge_accepted_while_bridges_are_off(self):
+        self.assertIsInstance(
+            _parse('UseBridges 0\nBridge 192.0.2.1:443\n'), tcpl.TcplTorConfInfo)
+
     def test_repeated_spaces_accepted(self):
         for bridge_line in ('obfs4 10.0.0.1:1', 'obfs4   10.0.0.1:1  AA cert=x'):
             with self.subTest(bridge_line=bridge_line):

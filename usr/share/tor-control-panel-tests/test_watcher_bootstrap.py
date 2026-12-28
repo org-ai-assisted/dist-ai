@@ -132,7 +132,8 @@ class TestInitialBootstrapStatus(unittest.TestCase):
         with mock.patch.object(tcp_priv.Controller, 'from_socket_file',
                                lambda path: controller):
             monitor.try_connect_to_tor()
-        self.assertIn(100, progress)
+        ## The older reply must not replace the event either.
+        self.assertEqual(progress, [100])
 
 
 if __name__ == '__main__':
