@@ -60,7 +60,7 @@ unfinished_packages() {
 
 ## Every kernel counts, also one that no package owns or that lacks its modules directory.
 missing_initrds() {
-  local kernel version
+  local kernel version initrd
   for kernel in "${boot_dir}"/vmlinuz-*; do
     [ -f "${kernel}" ] || continue
     version="${kernel##*/vmlinuz-}"
@@ -70,8 +70,10 @@ missing_initrds() {
         continue
         ;;
     esac
-    ## GRUB pairs a *.old kernel with the initrd of the name without .old, too.
-    [ -s "${boot_dir}/initrd.img-${version}" ] || [ -s "${boot_dir}/initrd.img-${version%.old}" ] || printf '%s\n' "${boot_dir}/initrd.img-${version}"
+    initrd="${boot_dir}/initrd.img-${version}"
+    ## GRUB takes the initrd of the name without .old only when this one does not exist.
+    [ -e "${initrd}" ] || initrd="${boot_dir}/initrd.img-${version%.old}"
+    { [ -f "${initrd}" ] && [ -s "${initrd}" ]; } || printf '%s\n' "${boot_dir}/initrd.img-${version}"
   done
 }
 

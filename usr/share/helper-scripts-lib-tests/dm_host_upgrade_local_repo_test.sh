@@ -166,6 +166,11 @@ printf '%s\n' 'kernel' | tee -- "${work}/boot/vmlinuz-1.dpkg-bak" "${work}/boot/
   "${work}/boot/vmlinuz-1.old" > /dev/null
 run 'Inst systemcheck [1] (2 local)'
 check "what GRUB skips or pairs with another initrd needs none" 0 "${rc}"
+true > "${work}/boot/initrd.img-1.old"
+run 'Inst systemcheck [1] (2 local)'
+check "an empty initrd that GRUB prefers is reported" 1 \
+  "$(grep --count --fixed-strings 'boot/initrd.img-1.old' "${work}/out" || true)"
+safe-rm --force -- "${work}/boot/initrd.img-1.old"
 for copy in '2.bak' '2~' '3.old'; do
   printf '%s\n' 'kernel' > "${work}/boot/vmlinuz-${copy}"
   run 'Inst systemcheck [1] (2 local)'
