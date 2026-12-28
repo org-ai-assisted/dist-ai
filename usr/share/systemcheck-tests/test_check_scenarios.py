@@ -319,7 +319,7 @@ class TestTempdirScenarios(ScenarioTestBase):
     ## different builtins, so stubbing a `test` function steers only the
     ## directory probes, not the emit helpers' `[`.
     ID = 'id() { printf "1000\\n"; }\n'
-    ## Safe layout, read through systemcheck_stat_trusted's UNCONFINED branch (no
+    ## Safe layout, read through systemcheck_stat_critical's UNCONFINED branch (no
     ## SYSTEMCHECK_HARDENED): one combined `stat --format=%U<tab>%u<tab>%G<tab>%g<tab>%a`
     ## per path -- /tmp root-owned (uid 0) mode 1777, /tmp/user root-owned mode 711.
     ## The per-user /tmp/user/1000 mode still comes from a single `stat --format=%a`

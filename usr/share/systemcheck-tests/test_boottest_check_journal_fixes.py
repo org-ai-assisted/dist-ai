@@ -561,7 +561,7 @@ class TestCheckJournalReadFailure(ScenarioTestBase):
                          'a journal-read failure must set EXIT_CODE=1')
         self.assertTrue(r.has_severity('warning'),
                         'a journal-read failure must emit a warning')
-        self.assertIn('could not be read completely', r.joined())
+        self.assertIn('Could not completely read the systemd journal', r.joined())
 
     def test_read_failure_still_shows_captured_critical(self) -> None:
         ## A this-boot SERVICE read error must NOT suppress a critical line that was
@@ -575,7 +575,7 @@ class TestCheckJournalReadFailure(ScenarioTestBase):
         r = self._run(body)
         self.assertEqual(r.exit_code, '1')
         self.assertTrue(r.has_severity('warning'))
-        self.assertIn('could not be read completely', r.joined())
+        self.assertIn('Could not completely read the systemd journal', r.joined())
         self.assertIn('Bad RAM detected', r.joined(),
                       'a captured critical must still be reported despite a '
                       'this-boot read failure')
@@ -584,7 +584,7 @@ class TestCheckJournalReadFailure(ScenarioTestBase):
         ## All reads succeed with empty output = a genuinely clean journal.
         r = self._run('printf ""')
         self.assertEqual(r.exit_code, '0')
-        self.assertNotIn('could not be read completely', r.joined())
+        self.assertNotIn('Could not completely read the systemd journal', r.joined())
 
 
 class TestCheckManDetachesPtyFds(SystemcheckTestBase):
@@ -785,7 +785,6 @@ class TestKernelModuleRejectedCount(SystemcheckTestBase):
                 f'leaprun() {{ printf "%s\\n" {shlex.join(lines)} ; }}\n'
                 'systemcheck_journal_max_lines=10000\n'
                 'systemcheck_journal_read_timeout=0\n'
-                'journal_read_truncated=0\n'
                 f'TMPDIR={shlex.quote(td)}\n'
                 'main get_kernel_module_key_rejected_count\n'
             )
@@ -837,13 +836,13 @@ class TestReadJournalBoundedPropagatesError(SystemcheckTestBase):
                 f'systemcheck_journal_max_lines={max_lines}\n'
                 'systemcheck_journal_read_timeout=0\n'
                 f'TMPDIR={shlex.quote(td)}\n'
-                'journal_read_truncated=0\n'
                 'if read_journal_bounded read-journalctl-logs-this-boot >/dev/null ; then\n'
                 '  rc=0\n'
                 'else\n'
                 '  rc=$?\n'
                 'fi\n'
-                'printf "RC=%s TRUNC=%s\\n" "$rc" "$journal_read_truncated"\n'
+                'if journal_read_truncated; then trunc=1; else trunc=0; fi\n'
+                'printf "RC=%s TRUNC=%s\\n" "$rc" "$trunc"\n'
             )
             proc = subprocess.run(['bash', '-c', script], capture_output=True,
                                   text=True, timeout=30)
@@ -864,7 +863,6 @@ class TestReadJournalBoundedPropagatesError(SystemcheckTestBase):
                 f'systemcheck_journal_max_lines={max_lines}\n'
                 'systemcheck_journal_read_timeout=0\n'
                 f'TMPDIR={shlex.quote(td)}\n'
-                'journal_read_truncated=0\n'
                 '{ read_journal_bounded read-journalctl-logs-this-boot || true ; }\n'
             )
             proc = subprocess.run(['bash', '-c', script], capture_output=True,
@@ -906,6 +904,32 @@ class TestReadJournalBoundedPropagatesError(SystemcheckTestBase):
         ## NOT truncated -- reading one past the cap (got == max, not > max) decides
         ## this, where a bare line-count-at-cap would false-flag.
         self.assertEqual(self._read_rc("seq 1 5", max_lines='5'), 'RC=0 TRUNC=0')
+
+    def test_more_bytes_than_the_line_cap_not_truncated(self) -> None:
+        ## The cap counts LINES. A complete read of 4 lines is longer than 5 BYTES.
+        body = "printf 'journal line\\n%.0s' 1 2 3 4"
+        self.assertEqual(self._read_rc(body, max_lines='5'), 'RC=0 TRUNC=0')
+        self.assertEqual(self._read_output(body, max_lines='5').count('journal line'), 4)
+
+    def test_truncation_visible_through_a_pipeline(self) -> None:
+        ## The callers pipe the read, so it runs in a subshell and cannot set variables
+        ## of its caller.
+        log_checker = os.path.join(self.dir, 'log-checker')
+        with tempfile.TemporaryDirectory() as td:
+            script = (
+                f'source {shlex.quote(log_checker)}\n'
+                'set -o errexit\n'
+                'set -o nounset\n'
+                'set -o pipefail\n'
+                'leaprun() { seq 1 9 ; }\n'
+                'systemcheck_journal_max_lines=5\n'
+                f'TMPDIR={shlex.quote(td)}\n'
+                'read_journal_bounded read-journalctl-logs-this-boot | cat >/dev/null\n'
+                'journal_read_truncated\n'
+            )
+            proc = subprocess.run(['bash', '-c', script], capture_output=True,
+                                  text=True, timeout=30)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
 
     def test_cap_hit_single_flush_exit0_truncated(self) -> None:
         ## A reader whose entire (> cap) output lands in ONE pipe write exits 0
@@ -990,12 +1014,8 @@ class TestReadJournalBoundedPropagatesError(SystemcheckTestBase):
 
     def test_invalid_cap_still_resets_truncated_flag(self) -> None:
         ## The cap-validation early 'return 1' must reset journal_read_truncated
-        ## FIRST. The last_boot callers swallow the failure with '|| true' and then
-        ## read the flag, so an unset value nounset-crashes (and 'exec 2>&1' leaks
-        ## the raw error into the scanned output). Here the flag is NOT
-        ## pre-initialized and the failure is '|| true'-swallowed, exactly as
-        ## check_service_logs last_boot does. Fails on an early return placed before
-        ## the reset (unbound variable -> non-zero exit).
+        ## FIRST, or the caller reports the truncation of an earlier read. Fails on an
+        ## early return placed before the reset.
         log_checker = os.path.join(self.dir, 'log-checker')
         with tempfile.TemporaryDirectory() as td:
             script = (
@@ -1003,18 +1023,22 @@ class TestReadJournalBoundedPropagatesError(SystemcheckTestBase):
                 'set -o errexit\n'
                 'set -o nounset\n'
                 'set -o pipefail\n'
-                "leaprun() { printf 'x\\n' ; }\n"
-                'systemcheck_journal_max_lines=010\n'
+                "leaprun() { printf 'x\\ny\\n' ; }\n"
                 'systemcheck_journal_read_timeout=0\n'
                 f'TMPDIR={shlex.quote(td)}\n'
+                'systemcheck_journal_max_lines=1\n'
                 '{ read_journal_bounded read-journalctl-logs-this-boot || true ; }\n'
-                'printf "TRUNC=%s\\n" "${journal_read_truncated}"\n'
+                'journal_read_truncated || exit 9\n'
+                'systemcheck_journal_max_lines=010\n'
+                '{ read_journal_bounded read-journalctl-logs-this-boot || true ; }\n'
+                'if journal_read_truncated; then trunc=1; else trunc=0; fi\n'
+                'printf "TRUNC=%s\\n" "${trunc}"\n'
             )
             proc = subprocess.run(['bash', '-c', script], capture_output=True,
                                   text=True, timeout=30)
         self.assertEqual(proc.returncode, 0,
-                         f'invalid cap must not nounset-crash on the flag: {proc.stderr}')
-        self.assertEqual(proc.stdout.strip(), 'TRUNC=0',
+                         f'harness failed: {proc.stderr}')
+        self.assertEqual(proc.stdout.splitlines()[-1], 'TRUNC=0',
                          'invalid cap must leave journal_read_truncated reset to 0')
 
 
@@ -1076,6 +1100,7 @@ class TestCheckCriticalLogsIncompleteSurfaced(SystemcheckTestBase):
                 f'source {shlex.quote(log_checker)}\n'
                 'set -o errexit\n'
                 'set -o nounset\n'
+                'set -o pipefail\n'
                 f'TMPDIR={shlex.quote(td)}\n'
                 f'systemcheck_journal_max_lines={max_lines}\n'
                 f'leaprun() {{ {leaprun_body} ; }}\n'
@@ -1097,10 +1122,10 @@ class TestCheckCriticalLogsIncompleteSurfaced(SystemcheckTestBase):
                 out, incomplete = self._run('seq 1 6', boot=boot, max_lines=5)
                 self.assertIn('truncated', out)
                 self.assertNotIn('did not complete', out)
-                self.assertEqual(incomplete, '1')
+                self.assertEqual(incomplete, 'true')
 
     def test_no_notice_at_exactly_the_cap(self) -> None:
-        self.assertEqual(self._run('seq 1 5', max_lines=5), ('', '0'))
+        self.assertEqual(self._run('seq 1 5', max_lines=5), ('', 'false'))
 
     def test_truncation_notice_coexists_with_real_critical(self) -> None:
         out, _ = self._run('echo "host kernel: Bad RAM detected"; seq 1 9', max_lines=5)
@@ -1110,22 +1135,45 @@ class TestCheckCriticalLogsIncompleteSurfaced(SystemcheckTestBase):
     def test_this_boot_read_failure_is_incomplete(self) -> None:
         out, incomplete = self._run('return 1')
         self.assertIn('did not complete', out)
-        self.assertEqual(incomplete, '1')
+        self.assertEqual(incomplete, 'true')
 
     def test_absent_last_boot_is_tolerated(self) -> None:
-        self.assertEqual(self._run('return 1', boot='last_boot'), ('', '0'))
+        self.assertEqual(self._run('return 1', boot='last_boot'), ('', 'false'))
 
     def test_last_boot_timeout_is_surfaced(self) -> None:
         for code in (124, 137):
             with self.subTest(code=code):
                 out, incomplete = self._run(f'return {code}', boot='last_boot')
                 self.assertIn('did not complete', out)
-                self.assertEqual(incomplete, '1')
+                self.assertEqual(incomplete, 'true')
 
     def test_unknown_boot_is_incomplete(self) -> None:
         out, incomplete = self._run('true', boot='other_boot', want_rc=1)
         self.assertIn('Unrecognized boot identifier', out)
-        self.assertEqual(incomplete, '1')
+        self.assertEqual(incomplete, 'true')
+
+    def test_main_exit_status(self) -> None:
+        ## check_journal acts on the exit status: 0 only for a complete scan.
+        log_checker = os.path.join(self.dir, 'log-checker')
+        for body, want in (('true', 0), ('seq 1 6', 1), ('return 124', 1)):
+            for boot in ('this_boot', 'last_boot'):
+                with self.subTest(body=body, boot=boot), \
+                        tempfile.TemporaryDirectory() as td:
+                    script = (
+                        f'source {shlex.quote(log_checker)}\n'
+                        'set -o errexit\n'
+                        'set -o nounset\n'
+                        'set -o pipefail\n'
+                        'source_config() { true ; }\n'
+                        'prep_temp_dir() { true ; }\n'
+                        f'TMPDIR={shlex.quote(td)}\n'
+                        'systemcheck_journal_max_lines=5\n'
+                        f'leaprun() {{ {body} ; }}\n'
+                        f'main check_critical_logs {boot}\n'
+                    )
+                    proc = subprocess.run(['bash', '-c', script], capture_output=True,
+                                          text=True, timeout=30)
+                    self.assertEqual(proc.returncode, want, proc.stdout + proc.stderr)
 
     def test_each_boot_reads_its_own_kernel_log(self) -> None:
         ## A concurrent run for the other boot must not decide the result.

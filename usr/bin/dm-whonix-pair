@@ -833,7 +833,7 @@ kvm_assert_nullok() {
 ## systemcheck needs for its own systemd sandbox, so opt out of that; AppArmor still confines it.
 ## Check 8 runs the full systemcheck with the sandbox, in a real login session.
 tor_port_check_cmd() {
-   printf '%s\n' "SYSTEMCHECK_CONFINE=0 systemcheck --cli --leak-tests --function $1"
+   printf '%s\n' "SYSTEMCHECK_CONFINE=false systemcheck --cli --leak-tests --function $1"
 }
 
 ## Warm the GW's Tor (caller already booted it in the user session): poll the SAME systemcheck

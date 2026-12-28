@@ -18,16 +18,16 @@ clean scan.) The matched-service stdout is shown only at verbose>=1, so an incom
 that signalled ONLY through stdout would be dropped and still report a clean exit 0. These
 tests therefore assert the global, not merely the stdout warning text.
 
-Two ways a service-log scan can be incomplete; service_scan_incomplete must be 1 for each:
+Two ways a service-log scan can be incomplete; service_scan_incomplete must be true for each:
 
   * CAP: the service read hits the systemcheck_journal_max_lines head cap, so log
-    lines past the cap go unscanned. read_journal_bounded sets journal_read_truncated=1.
+    lines past the cap go unscanned. journal_read_truncated then succeeds.
 
   * TIMEOUT: a last-boot read that hits the wall-clock backstop (124/137), distinct from
     the tolerated absent-logs case. (A this_boot read failure instead aborts under the
     function's own errexit and surfaces as a non-zero exit -- not covered here.)
 
-An untruncated, complete scan must leave service_scan_incomplete=0 (positive counterpart,
+An untruncated, complete scan must leave service_scan_incomplete=false (positive counterpart,
 so the tests above cannot pass vacuously).
 
 bwrap-only: the harness sources the REAL source-able log-checker and isolates the
@@ -71,12 +71,12 @@ class TestServiceScanTruncationSurfaced(LogCheckerHardeningBase):
         return self._run(body, ['/usr/share/qubes'])
 
     def test_service_cap_truncation_flags_incomplete(self) -> None:
-        ## cap 3, service read emits 20 lines (truncates). The service truncation must set service_scan_incomplete=1
+        ## cap 3, service read emits 20 lines (truncates). The service truncation must set service_scan_incomplete=true
         ## (NOT only the verbose-gated stdout) and carry the detail warning.
         proc = self._run_capped(cap=3, service_lines=20)
-        self.assertIn('SCAN_INCOMPLETE=1', proc.stdout.splitlines(),
+        self.assertIn('SCAN_INCOMPLETE=true', proc.stdout.splitlines(),
                       f'a cap cut-off on the service scan must set'
-                      f'service_scan_incomplete=1 so main sets a non-zero exit, not read '
+                      f'service_scan_incomplete=true so main sets a non-zero exit, not read '
                       f'as a clean OK:\n{proc.stdout}\n{proc.stderr}')
         self.assertIn('service journal scan truncated', proc.stdout,
                       f'the truncation detail warning must also be emitted:\n'
@@ -84,18 +84,18 @@ class TestServiceScanTruncationSurfaced(LogCheckerHardeningBase):
 
     def test_untruncated_service_scan_is_complete(self) -> None:
         ## Positive counterpart: a service read UNDER the cap must leave
-        ## service_scan_incomplete=0 and emit no truncation warning (otherwise the
+        ## service_scan_incomplete=false and emit no truncation warning (otherwise the
         ## test above would pass vacuously).
         proc = self._run_capped(cap=100, service_lines=5)
-        self.assertIn('SCAN_INCOMPLETE=0', proc.stdout.splitlines(),
-                      f'a complete scan must leave service_scan_incomplete=0:\n'
+        self.assertIn('SCAN_INCOMPLETE=false', proc.stdout.splitlines(),
+                      f'a complete scan must leave service_scan_incomplete=false:\n'
                       f'{proc.stdout}\n{proc.stderr}')
         self.assertNotIn('service journal scan truncated', proc.stdout,
                          f'an un-truncated scan must not warn:\n{proc.stdout}')
 
     def test_this_boot_read_failure_flags_incomplete(self) -> None:
         ## A this_boot service read that FAILS (reader exits non-zero -- not a cap cut-off,
-        ## not a 124/137 timeout) must set service_scan_incomplete=1: the running system's
+        ## not a 124/137 timeout) must set service_scan_incomplete=true: the running system's
         ## journal has NO absent-logs tolerance. The read is CAPTURED (|| service_rc), so this
         ## holds regardless of errexit -- i.e. in a sourced direct call too. FAILS on a
         ## bare-command read that relied on errexit to abort (errexit-off, it neither aborts
@@ -120,8 +120,8 @@ class TestServiceScanTruncationSurfaced(LogCheckerHardeningBase):
             + 'printf "SCAN_INCOMPLETE=%s\\n" "${service_scan_incomplete}"\n'
         )
         proc = self._run(body, ['/usr/share/qubes'])
-        self.assertIn('SCAN_INCOMPLETE=1', proc.stdout.splitlines(),
-                      f'a failed this_boot service read must set service_scan_incomplete=1, '
+        self.assertIn('SCAN_INCOMPLETE=true', proc.stdout.splitlines(),
+                      f'a failed this_boot service read must set service_scan_incomplete=true, '
                       f'not read as a clean scan:\n{proc.stdout}\n{proc.stderr}')
         self.assertIn('the service journal read did not complete', proc.stdout,
                       f'the read-failure detail warning must be emitted:\n{proc.stdout}')
@@ -164,9 +164,9 @@ class TestLastBootTimeoutSurfaced(LogCheckerHardeningBase):
 
     def test_last_boot_service_timeout_flags_incomplete(self) -> None:
         proc = self._run_last_boot_timeout()
-        self.assertIn('SCAN_INCOMPLETE=1', proc.stdout.splitlines(),
+        self.assertIn('SCAN_INCOMPLETE=true', proc.stdout.splitlines(),
                       f'a last-boot read that hit the timeout backstop must set '
-                      f'service_scan_incomplete=1 (a wedged read, distinct from tolerated '
+                      f'service_scan_incomplete=true (a wedged read, distinct from tolerated '
                       f'absent logs), not be swallowed into a clean scan:\n{proc.stdout}\n'
                       f'{proc.stderr}')
         self.assertIn('service journal read did not complete', proc.stdout,

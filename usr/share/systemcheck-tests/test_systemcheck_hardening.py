@@ -32,8 +32,8 @@ Locked here:
     prefix so the drop-in merges in. One policy, inherited by both entries, so
     there is nothing to keep in sync.
   * the re-exec SKIP guards: the launcher does NOT re-confine (no exec loop)
-    when already confined / the autostart service (SYSTEMCHECK_HARDENED=1), or
-    opted out (SYSTEMCHECK_CONFINE=0).
+    when already confined / the autostart service (SYSTEMCHECK_HARDENED=true), or
+    opted out (SYSTEMCHECK_CONFINE=false).
   * FS-view confinement: ProtectSystem=full + ProtectHome=read-only, with
     ReadWritePaths=%t re-granting ONLY the per-user runtime dir (/run/user/<uid>)
     that the spool + flock self-lock write under; no BindPaths, no broader
@@ -736,10 +736,10 @@ class LauncherConfineSkipLogic(unittest.TestCase):
         return 'RETURNED' in combined
 
     def test_skip_when_already_hardened(self) -> None:
-        self.assertTrue(self._confine_returns('export SYSTEMCHECK_HARDENED=1'))
+        self.assertTrue(self._confine_returns('export SYSTEMCHECK_HARDENED=true'))
 
     def test_skip_when_opted_out(self) -> None:
-        self.assertTrue(self._confine_returns('export SYSTEMCHECK_CONFINE=0'))
+        self.assertTrue(self._confine_returns('export SYSTEMCHECK_CONFINE=false'))
 
 
 class StubPathGuard(unittest.TestCase):
@@ -774,8 +774,8 @@ class LauncherFailClosedWhenUnconfinable(unittest.TestCase):
                 with open(path, 'w', encoding='utf-8') as fh:
                     fh.write('#!/bin/bash\n' + body)
                 os.chmod(path, 0o700)
-            allow_line = ('systemcheck_allow_unconfined=1' if allow
-                          else 'systemcheck_allow_unconfined=0')
+            allow_line = ('systemcheck_allow_unconfined=true' if allow
+                          else 'systemcheck_allow_unconfined=false')
             script = (
                 f'{_stub_path_lines(bindir)}'
                 f'export HELPER_SCRIPTS_PATH={shlex.quote(hs)}\n'
@@ -807,7 +807,7 @@ class LauncherFailClosedWhenUnconfinable(unittest.TestCase):
         self.assertIn(
             '--allow-unconfined', out, 'the refusal must show the override')
         self.assertIn(
-            'cannot establish', out, 'the refusal must explain the cause')
+            'cannot start sandbox: no reachable per-user systemd manager', out, 'the refusal must explain the cause')
 
     def test_allow_unconfined_runs_on_with_warning(self) -> None:
         res = self._run_confine(allow=True)
@@ -815,14 +815,14 @@ class LauncherFailClosedWhenUnconfinable(unittest.TestCase):
         self.assertIn(
             'RETURNED', out,
             '--allow-unconfined must let the run proceed (confine returns)')
-        self.assertIn('UNCONFINED', out, 'an unconfined run must warn loudly')
+        self.assertIn('running unconfined', out, 'an unconfined run must warn loudly')
         self.assertNotIn(
             'EXEC_ATTEMPTED', out,
             'the unconfined path must not reach the re-exec')
 
 
 class LauncherAllowUnconfinedExtraction(unittest.TestCase):
-    """systemcheck_extract_allow_unconfined pulls the launcher-only
+    """systemcheck_parse_launcher_args pulls the launcher-only
     --allow-unconfined out of the args (it is NOT an orchestrator option) and keeps
     everything else, honoring '--' as end-of-options."""
 
@@ -842,7 +842,7 @@ class LauncherAllowUnconfinedExtraction(unittest.TestCase):
             ## following printf, which would reset $? and hide it. Armed AFTER the
             ## source (sourcing a fragment need not be errexit-clean).
             'set -o errexit\n'
-            f'systemcheck_extract_allow_unconfined {quoted}\n'
+            f'systemcheck_parse_launcher_args {quoted}\n'
             'printf "ALLOW\\t%s\\n" "$systemcheck_allow_unconfined"\n'
             ## Emit the forwarded args ONE PER LINE, not "${arr[*]}" (which space-joins
             ## so a collapsed argv boundary -- a single element "--verbose --ci" --
@@ -884,19 +884,19 @@ class LauncherAllowUnconfinedExtraction(unittest.TestCase):
 
     def test_flag_extracted_and_removed(self) -> None:
         allow, fwd = self._extract(['--allow-unconfined', '--verbose', '--ci'])
-        self.assertEqual(allow, '1')
+        self.assertEqual(allow, 'true')
         self.assertEqual(fwd, ['--verbose', '--ci'])
 
     def test_absent_flag_is_zero_and_args_untouched(self) -> None:
         allow, fwd = self._extract(['--verbose', '--ci'])
-        self.assertEqual(allow, '0')
+        self.assertEqual(allow, 'false')
         self.assertEqual(fwd, ['--verbose', '--ci'])
 
     def test_double_dash_protects_literal(self) -> None:
         ## After '--', an --allow-unconfined is a literal argument: kept, and NOT
         ## treated as the launcher override.
         allow, fwd = self._extract(['--', '--allow-unconfined'])
-        self.assertEqual(allow, '0')
+        self.assertEqual(allow, 'false')
         self.assertEqual(fwd, ['--', '--allow-unconfined'])
 
     def test_env_never_authorizes_regardless_of_flocker(self) -> None:
@@ -905,13 +905,13 @@ class LauncherAllowUnconfinedExtraction(unittest.TestCase):
         ## authorize, at ANY FLOCKER value -- unset, a parent's path, or systemcheck's
         ## own $0 (a forged lockfile.sh sentinel). Regression for the FLOCKER-gated
         ## marker that a caller could flip with FLOCKER + the preset marker (the gate
-        ## was no boundary anyway: SYSTEMCHECK_CONFINE=0 is the documented opt-out).
+        ## was no boundary anyway: SYSTEMCHECK_CONFINE=false is the documented opt-out).
         for flocker in (None, '/usr/bin/some-parent-wrapper', '/usr/bin/systemcheck'):
             env = {'SYSTEMCHECK_ALLOW_UNCONFINED': '1'}
             if flocker is not None:
                 env['FLOCKER'] = flocker
             allow, fwd = self._extract(['--verbose'], env=env)
-            self.assertEqual(allow, '0', f'env authorized with FLOCKER={flocker!r}')
+            self.assertEqual(allow, 'false', f'env authorized with FLOCKER={flocker!r}')
             self.assertEqual(fwd, ['--verbose'])
 
     def test_flag_authorizes_regardless_of_inherited_flocker(self) -> None:
@@ -922,7 +922,7 @@ class LauncherAllowUnconfinedExtraction(unittest.TestCase):
         for flocker in ('/usr/bin/some-parent-wrapper', '/usr/bin/systemcheck'):
             allow, fwd = self._extract(
                 ['--allow-unconfined', '--verbose'], env={'FLOCKER': flocker})
-            self.assertEqual(allow, '1', f'flag dropped with FLOCKER={flocker!r}')
+            self.assertEqual(allow, 'true', f'flag dropped with FLOCKER={flocker!r}')
             self.assertEqual(fwd, ['--verbose'])
 
 
@@ -942,7 +942,7 @@ class LauncherCleanEnvAllowlist(unittest.TestCase):
     3. Same-uid re-exec: hygiene, not a privilege boundary.
 
     Two confinement entries share the one builder: the interactive path (systemd-run +
-    'env -i' tail) and the autostart in-place path (SYSTEMCHECK_AUTOSTART_CONFINE=1 ->
+    'env -i' tail) and the autostart in-place path (SYSTEMCHECK_AUTOSTART_CONFINE=true ->
     'exec env -i', no nested transient scope)."""
 
     def _clean_env(self, env_line: str) -> list:
@@ -1138,9 +1138,27 @@ class LauncherCleanEnvAllowlist(unittest.TestCase):
         self._assert_clean_env_i(argv[i + 2:])
         self.assertEqual(argv[-2:], ['arg1', 'arg2'])
 
+    def test_confined_run_does_not_confine_again(self) -> None:
+        ## The value the launcher SETS must be the one it TESTS for. Otherwise every
+        ## confined run re-executes itself without end.
+        _, argv = self._confine_argv('')
+        marker = next(a for a in argv if a.startswith('SYSTEMCHECK_HARDENED='))
+        self.assertTrue(LauncherConfineSkipLogic()._confine_returns(f'export {marker}'))
+
+    def test_autostart_unit_selects_in_place_cleanup(self) -> None:
+        ## Same for the value set by the autostart unit.
+        unit = os.path.join(os.path.dirname(_launcher_path()), '..', 'lib', 'systemd',
+                            'user', 'systemcheck-autostart.service')
+        with open(unit, encoding='utf-8') as handle:
+            settings = [line.strip().split('=', 1)[1] for line in handle
+                        if line.startswith('Environment=SYSTEMCHECK_AUTOSTART_CONFINE=')]
+        self.assertEqual(len(settings), 1, settings)
+        marker, argv = self._confine_argv(f'export {settings[0]}')
+        self.assertEqual(marker, 'ENV_EXEC', argv)
+
     def test_autostart_cleans_in_place(self) -> None:
         marker, argv = self._confine_argv(
-            'export SYSTEMCHECK_AUTOSTART_CONFINE=1\nexport DISPLAY=:0\n'
+            'export SYSTEMCHECK_AUTOSTART_CONFINE=true\nexport DISPLAY=:0\n'
             'export LD_PRELOAD=/evil.so\nexport PYTHONPATH=/p')
         self.assertEqual(
             marker, 'ENV_EXEC',

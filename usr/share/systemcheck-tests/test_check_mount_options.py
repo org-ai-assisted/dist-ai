@@ -190,7 +190,7 @@ class CheckMountOptionsScenarios(ScenarioTestBase):
         r = run_check_scenario(self.check(self.FILE), 'check_mount_options',
                                env_setup='verbose=0\nci=false\nSTUB_LEVEL=2', stubs=CLEAN_STUB)
         self.assertIn('Mount Options Hardening Level', r.joined())
-        self.assertIn('<font color="orange">Level 2 (below 3)</font>', r.joined())
+        self.assertIn('<font color="orange">Level 2</font>', r.joined())
         self.assertTrue(r.has_severity('info'))
         self.assertFalse(r.has_severity('warning'))
         self.assertEqual(r.exit_code, '0')
@@ -202,7 +202,7 @@ class CheckMountOptionsScenarios(ScenarioTestBase):
         ## configured on disk.
         r = run_check_scenario(self.check(self.FILE), 'check_mount_options',
                                env_setup='verbose=0\nci=true\nSTUB_LEVEL=0', stubs=CLEAN_STUB)
-        self.assertIn('<font color="orange">Level 0 (below 3)</font>', r.joined())
+        self.assertIn('<font color="orange">Level 0</font>', r.joined())
         self.assertEqual(r.exit_code, '1')
 
     def test_level_max_is_silent_when_not_verbose(self) -> None:

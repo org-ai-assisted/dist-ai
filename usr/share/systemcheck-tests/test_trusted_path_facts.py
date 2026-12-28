@@ -13,9 +13,9 @@ root, so a direct `stat` of a root-owned path there returns the overflow uid
 (nobody:nogroup, 65534). Before the fix, check_tempdir / check_su_access /
 check_warrant_canary stat'd those paths in-process and FALSE-FAILED on a healthy system.
 
-The fix centralizes every ownership read in systemcheck_stat_trusted (preparation.bsh):
-under SYSTEMCHECK_HARDENED=1 it reads the facts the UNCONFINED privleapd emits (leaprun
-trusted-path-facts), NOT a direct stat; unconfined it stats directly. These tests pin
+The fix centralizes every ownership read in systemcheck_stat_critical (preparation.bsh):
+under SYSTEMCHECK_HARDENED=true it reads the facts the UNCONFINED privleapd emits (leaprun
+stat-critical-paths), NOT a direct stat; unconfined it stats directly. These tests pin
 that contract AND one end-to-end consumer (check_su_access).
 
 Locked here:
@@ -30,7 +30,7 @@ Locked here:
     facts say /usr/bin/su is 744 root:root, DESPITE a direct stat showing nobody -- the
     old direct-stat code reported "Not locked down" here, so this fails on the old code.
 
-leaprun is the only external stubbed (the privleap socket client); systemcheck_stat_trusted
+leaprun is the only external stubbed (the privleap socket client); systemcheck_stat_critical
 and the check are the REAL fragments, sourced via run_check_scenario (which sources
 preparation.bsh). The subject is resolved by systemcheck_testlib (SYSTEMCHECK_REPO).
 """
@@ -46,14 +46,14 @@ from systemcheck_testlib import (
 
 SU = '/usr/bin/su'
 
-## leaprun trusted-path-facts emits one TAB line per path: <path>\t%U\t%u\t%G\t%g\t%a
+## leaprun stat-critical-paths emits one TAB line per path: <path>\t%U\t%u\t%G\t%g\t%a
 ## (or <path>\tMISSING). The \t lives in printf's FORMAT so bash emits real tabs (a
 ## pre-tabbed `printf %s` arg would carry literal backslash-t and break the parse).
 ## These stubs shadow the real leaprun AFTER the source.
 def _leaprun_facts(owner: str, uid: str, group: str, gid: str, mode: str) -> str:
     return (
         'leaprun() { case "$1" in\n'
-        "  trusted-path-facts) printf '%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n'"
+        "  stat-critical-paths) printf '%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n'"
         f" {SU} {owner} {uid} {group} {gid} {mode} ;;\n"
         '  *) return 0 ;;\n'
         'esac; }\n'
@@ -64,7 +64,7 @@ LEAPRUN_SU_ROOT = _leaprun_facts('root', '0', 'root', '0', '744')
 LEAPRUN_SU_NONROOT = _leaprun_facts('user', '1000', 'user', '1000', '4755')
 LEAPRUN_SU_MISSING = (
     'leaprun() { case "$1" in\n'
-    f"  trusted-path-facts) printf '%s\\t%s\\n' {SU} MISSING ;;\n"
+    f"  stat-critical-paths) printf '%s\\t%s\\n' {SU} MISSING ;;\n"
     '  *) return 0 ;;\n'
     'esac; }\n'
 )
@@ -77,10 +77,10 @@ STAT_REMAPPED = "stat() { printf '%s\\t%s\\t%s\\t%s\\t%s\\n' nobody 65534 nogrou
 ## A direct stat reporting the real on-disk owner -- for the unconfined path.
 STAT_REAL_ROOT = "stat() { printf '%s\\t%s\\t%s\\t%s\\t%s\\n' root 0 root 0 744; }\n"
 
-## Emit the st_* globals systemcheck_stat_trusted sets, as one scenario record, so the
+## Emit the st_* globals systemcheck_stat_critical sets, as one scenario record, so the
 ## test can assert on them; on indeterminate (non-zero) emit a marker instead.
 _PROBE_CALL = (
-    f'if systemcheck_stat_trusted {SU}; then '
+    f'if systemcheck_stat_critical {SU}; then '
     'printf "%s\\t%s\\t%s\\t%s\\n" REC - info '
     '"owner=${st_owner} uid=${st_uid} group=${st_group} gid=${st_gid} mode=${st_mode}"; '
     'else printf "%s\\t%s\\t%s\\t%s\\n" REC - info indeterminate; fi'
@@ -90,12 +90,12 @@ _PROBE_CALL = (
 class TrustedPathFactsBase(ScenarioTestBase):
     def _prep(self) -> str:
         ## Any check fragment triggers sourcing preparation.bsh (fragment_sources),
-        ## where systemcheck_stat_trusted lives; check_su_access is the end-to-end
+        ## where systemcheck_stat_critical lives; check_su_access is the end-to-end
         ## consumer these tests also exercise.
         return self.check('check_su_access.bsh')
 
     def _probe(self, stubs: str, hardened: bool) -> str:
-        env = 'SYSTEMCHECK_HARDENED=1' if hardened else 'unset SYSTEMCHECK_HARDENED'
+        env = 'SYSTEMCHECK_HARDENED=true' if hardened else 'unset SYSTEMCHECK_HARDENED'
         r = run_check_scenario(self._prep(), _PROBE_CALL, env_setup=env, stubs=stubs)
         self.assertCleanRun(r)
         self.assertEqual(r.exit_code, '0')
@@ -104,7 +104,7 @@ class TrustedPathFactsBase(ScenarioTestBase):
         return msgs[0]
 
     def _su_access(self, stubs: str, hardened: bool):
-        env = 'SYSTEMCHECK_HARDENED=1' if hardened else 'unset SYSTEMCHECK_HARDENED'
+        env = 'SYSTEMCHECK_HARDENED=true' if hardened else 'unset SYSTEMCHECK_HARDENED'
         r = run_check_scenario(self._prep(), 'check_su_access',
                                env_setup=env, stubs=stubs)
         self.assertCleanRun(r)

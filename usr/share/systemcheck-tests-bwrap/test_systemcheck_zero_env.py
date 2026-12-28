@@ -78,7 +78,7 @@ class TestZeroEnvNounsetSurvival(unittest.TestCase):
             proc.returncode, 0,
             f'must refuse (non-zero) when it cannot confine and no override:\n{out}')
         self.assertIn(
-            'cannot establish', out,
+            'cannot start sandbox', out,
             f'the refusal must explain the cause:\n{out}')
         self.assertIn(
             '--allow-unconfined', out,
@@ -117,10 +117,10 @@ class TestForcedFallbackReexec(unittest.TestCase):
         ## Warn exactly ONCE across the two passes (first pass warns; the re-exec'd
         ## pass finds FLOCKER set and does not repeat it).
         self.assertEqual(
-            out.count('running UNCONFINED'), 1,
+            out.count('running unconfined'), 1,
             f'the unconfined warning must print exactly once, not per pass:\n{out}')
         self.assertNotIn(
-            'cannot establish', out,
+            'cannot start sandbox', out,
             f'with the override it must not refuse:\n{out}')
 
     def test_forced_fallback_refuses_without_override(self) -> None:
@@ -129,7 +129,7 @@ class TestForcedFallbackReexec(unittest.TestCase):
         proc = exec_launcher_forced_fallback(['--verbose', '--ci'])
         out = proc.stdout + proc.stderr
         self.assertNotEqual(proc.returncode, 0, out)
-        self.assertIn('cannot establish', out, out)
+        self.assertIn('cannot start sandbox', out, out)
         self.assertNotIn(
             LAUNCHER_ORCH_SENTINEL, out,
             f'the orchestrator must NOT run when confinement is refused:\n{out}')
@@ -149,9 +149,9 @@ class TestForcedFallbackReexec(unittest.TestCase):
             LAUNCHER_ORCH_SENTINEL, out,
             f'inherited FLOCKER broke --allow-unconfined (rc={proc.returncode}):\n{out}')
         self.assertEqual(proc.returncode, 0, out)
-        self.assertNotIn('cannot establish', out, out)
+        self.assertNotIn('cannot start sandbox', out, out)
         self.assertEqual(
-            out.count('running UNCONFINED'), 1,
+            out.count('running unconfined'), 1,
             f'the unconfined warning must print exactly once:\n{out}')
 
     def test_preset_env_marker_cannot_bypass_fail_closed(self) -> None:
@@ -159,7 +159,7 @@ class TestForcedFallbackReexec(unittest.TestCase):
         ## internal marker SYSTEMCHECK_ALLOW_UNCONFINED=1. Fail-closed must HOLD: the
         ## authorization is argv-only, so the env cannot flip it. Regression for the
         ## FLOCKER-gated marker, which this exact input bypassed (ran unconfined,
-        ## silently). (Not a real boundary gain either way -- SYSTEMCHECK_CONFINE=0 is
+        ## silently). (Not a real boundary gain either way -- SYSTEMCHECK_CONFINE=false is
         ## the documented opt-out -- but the fail-closed default must not be
         ## env-flippable through the internal marker.)
         proc = exec_launcher_forced_fallback(
@@ -167,7 +167,7 @@ class TestForcedFallbackReexec(unittest.TestCase):
             extra_env={'FLOCKER': 'x', 'SYSTEMCHECK_ALLOW_UNCONFINED': '1'})
         out = proc.stdout + proc.stderr
         self.assertNotEqual(proc.returncode, 0, out)
-        self.assertIn('cannot establish', out, out)
+        self.assertIn('cannot start sandbox', out, out)
         self.assertNotIn(
             LAUNCHER_ORCH_SENTINEL, out,
             f'preset env marker reached the orchestrator unconfined:\n{out}')
