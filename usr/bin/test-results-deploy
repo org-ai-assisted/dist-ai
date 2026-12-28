@@ -140,6 +140,19 @@ exec {lock_fd}>"${lock_file}" || die "could not open deploy lock: ${lock_file}"
 flock --timeout 3600 "${lock_fd}" \
    || die "another test-results-deploy holds the Pages-repo lock (waited 3600s)"
 
+## An inherited value would point every git call below at another repository's index.
+unset -v GIT_INDEX_FILE
+
+## The index refreshes, the merge and the commit below would destroy an operation somebody is
+## finishing by hand. Conflicts are checked too: `git stash pop` leaves them without a state file.
+for state in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD rebase-apply rebase-merge; do
+   if [ -e "${pages_repo}/.git/${state}" ]; then
+      die "an unfinished git operation (${state}) in ${pages_repo}; finish or abort it and re-run"
+   fi
+done
+unmerged="$(git -C "${pages_repo}" ls-files --unmerged)" || die "cannot read the index of ${pages_repo}"
+[ -z "${unmerged}" ] || die "unresolved conflicts in ${pages_repo}; resolve or abort them and re-run"
+
 ## Bring in commits that landed on the remote (a merged Dependabot PR) BEFORE the long regenerate +
 ## gate: without them the push is a non-fast-forward and every run fails only at its very end.
 ## An empty remote has no tip and nothing to bring in; an unreadable one cannot be pushed to either.
@@ -154,10 +167,6 @@ if [ -n "${remote_tip}" ]; then
    if ! git -C "${pages_repo}" merge-base --is-ancestor "${remote_tip}" HEAD; then
       if [ "$(git -C "${pages_repo}" symbolic-ref --quiet HEAD)" != 'refs/heads/master' ]; then
          die "${pages_repo} is not on branch master; refusing to merge origin/master into it"
-      fi
-      ## The abort below must only ever undo OUR merge, never one somebody is resolving by hand.
-      if git -C "${pages_repo}" rev-parse --quiet --verify MERGE_HEAD > /dev/null; then
-         die "a merge is already in progress in ${pages_repo}; commit or abort it and re-run"
       fi
       ## The generator prunes and writes inside this checkout; a symlink would lead it outside.
       remote_tree="$(git -C "${pages_repo}" ls-tree -r "${remote_tip}")" || die "cannot list origin/master"

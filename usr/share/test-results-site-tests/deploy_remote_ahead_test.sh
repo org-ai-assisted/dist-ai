@@ -165,6 +165,40 @@ ok='false'
 [ "${rc}" -eq 0 ] && is_published "${remote_commit}" && ok='true'
 result 'a stale shared index does not block the merge' "${ok}" "${out}"
 
+## A conflicted `git am` has no MERGE_HEAD; its conflict stages survive a deploy run.
+printf '%s\n' 'patched' > "${pages}/automated-test-results/stale.html"
+git -C "${pages}" commit --quiet --all -m 'patch'
+git -C "${pages}" format-patch --quiet -1 --output="${work}/results.patch"
+git -C "${pages}" reset --quiet --hard HEAD~1
+printf '%s\n' 'local' > "${pages}/automated-test-results/stale.html"
+git -C "${pages}" commit --quiet --all -m 'local result'
+git -C "${pages}" am --quiet --3way "${work}/results.patch" > /dev/null 2>&1 || true
+land_remote_commit during-am > /dev/null
+before="$(git -C "${pages}" ls-files --unmerged)"
+run_driver
+ok='false'
+[ "${rc}" -ne 0 ] && [ -n "${before}" ] \
+   && [ "$(git -C "${pages}" ls-files --unmerged)" = "${before}" ] && ok='true'
+result 'an unresolved git am conflict is left alone' "${ok}" "${out}"
+## Resolved but not yet continued: no conflict stages left, only the state directory.
+git -C "${pages}" add -- automated-test-results
+before="$(git -C "${pages}" rev-parse HEAD)"
+run_driver
+ok='false'
+[ "${rc}" -ne 0 ] && [ "$(git -C "${pages}" rev-parse HEAD)" = "${before}" ] && ok='true'
+result 'a resolved but unfinished git am is left alone' "${ok}" "${out}"
+git -C "${pages}" am --abort
+
+## An inherited GIT_INDEX_FILE names another repository's index.
+land_remote_commit foreign-index > /dev/null
+cp -- "${other}/.git/index" "${work}/foreign.index"
+export GIT_INDEX_FILE="${work}/foreign.index"
+run_driver
+unset -v GIT_INDEX_FILE
+ok='false'
+[ "${rc}" -eq 0 ] && cmp --silent -- "${other}/.git/index" "${work}/foreign.index" && ok='true'
+result 'an inherited GIT_INDEX_FILE is ignored' "${ok}" "${out}"
+
 ## origin/master is never merged into another branch.
 land_remote_commit side > /dev/null
 git -C "${pages}" checkout --quiet -b elsewhere
