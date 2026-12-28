@@ -165,7 +165,7 @@ def _systemcheck_sudoers() -> str:
 def _tool_path(name: str, state: str) -> str:
     ## state: 'present' (exists, setuid bit set), 'nosetuid' (exists, no setuid
     ## bit), 'absent' (path does not exist), 'broken' (a DANGLING symlink -- a link
-    ## whose target is missing). The temp file + chmod u+s (no root needed on one's
+    ## whose target is missing), 'directory' (not a file). The temp file + chmod u+s (no root needed on one's
     ## own file) give the real `[ -e ]` / `[ -u ]` / `[ -L ]` a fixture.
     var = 'SYSTEMCHECK_%s_PATH' % name.upper()
     if state == 'absent':
@@ -177,6 +177,8 @@ def _tool_path(name: str, state: str) -> str:
             '%s="$(__p="$(mktemp -u)" && ln -s /nonexistent-target-%s "$__p"'
             ' && printf "%%s" "$__p")"' % (var, name)
         )
+    if state == 'directory':
+        return '%s="$(mktemp -d)"' % var
     make = '__p="$(mktemp)"'
     if state == 'present':
         make += ' && chmod u+s "$__p"'
@@ -362,6 +364,13 @@ class PrivescToolChecks(ScenarioTestBase):
             'a broken sudo symlink must error: %r' % r.joined())
         self.assertEqual(r.exit_code, '1')
         self.assertIn('broken symlink', r.joined())
+
+    def test_non_file_tool_errors(self) -> None:
+        ## Something other than a file at the tool path is broken, not "not installed".
+        r = self._run(_env('directory', 'absent', 'false'), STUB_ALL_OK)
+        self.assertCleanRun(r)
+        self.assertTrue(r.has_severity('error'), r.joined())
+        self.assertEqual(r.exit_code, '1')
 
     def test_tools_gated_by_presence(self) -> None:
         r = self._run(_env('absent', 'absent', 'false'), STUB_ALL_OK)
