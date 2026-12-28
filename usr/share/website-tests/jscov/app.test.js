@@ -1983,14 +1983,18 @@ const DISK_CARRIERS = '<link rel="mw-search-index" href="../search-index.min.jso
   + '<link rel="mw-page-previews" href="../page-previews.min.json?h=2">';
 // A page opened from disk: fetch is refused there, so the payloads come from the offline-data.js
 // script. jsdom does not run it, so `answer` plays the browser once the script element appears.
-function loadFromDisk(body, answer, opts) {
+function loadFromDisk(body, answer, trustedTypes) {
+  const fetched = [];
   const w = load(body, { appSrc: "../app.min.js", url: "file:///srv/site/wiki/About.html",
-    headExtra: DISK_CARRIERS, ...opts });
-  w.fetch = () => assert.fail("fetch must not be used on file://");
+    headExtra: DISK_CARRIERS, preEval: (win) => {
+      win.fetch = (url) => { fetched.push(url); return Promise.reject(new Error("refused on file://")); };
+      if (trustedTypes) win.trustedTypes = trustedTypes;
+    } });
   const scripts = () => [...w.document.querySelectorAll("script")]
     .filter((s) => /offline-data/.test(s.src));
   assert.equal(scripts().length, 0, "nothing is loaded before the first use");
-  return { w, scripts, run: async () => { await tick(); answer(w, scripts()[0]); await tick(); await tick(); } };
+  return { w, scripts, run: async () => { await tick(); answer(w, scripts()[0]); await tick(); await tick();
+    assert.deepEqual(fetched, [], "fetch must not be used on file://"); } };
 }
 const DISK_DATA = {
   "search-index.min.json": JSON.stringify([{ t: "Homepage", u: "" }, { t: "Tor Home", u: "wiki/Tor" }]),
@@ -1999,15 +2003,17 @@ const DISK_DATA = {
 
 test("search from disk: one script supplies the index, results name files", async () => {
   for (const trusted of [false, true]) {
+    let scriptURLs = 0;
     const d = loadFromDisk('<input id="search-input">',
       (w) => w.mwOfflineData(DISK_DATA),
-      { preEval: (w) => { if (trusted) w.trustedTypes = { createPolicy: (n, p) => p }; } });
+      trusted && { createPolicy: (n, p) => ({ createScriptURL: (u) => { scriptURLs += 1; return p.createScriptURL(u); } }) });
     const input = d.w.document.getElementById("search-input");
     input.value = "home";
     input.dispatchEvent(new d.w.Event("focus"));
     input.dispatchEvent(new d.w.Event("input"));
     await d.run();
     assert.deepEqual(d.scripts().map((s) => s.getAttribute("src")), ["../offline-data.js"]);
+    assert.equal(scriptURLs, trusted ? 1 : 0, "the script URL goes through the policy when there is one");
     assert.deepEqual([...d.w.document.querySelectorAll(".search-results li:not(.search-all) a")]
       .map((a) => a.getAttribute("href")), ["../index.html", "../wiki/Tor.html"]);
   }
