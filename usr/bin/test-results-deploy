@@ -159,6 +159,11 @@ if [ -n "${remote_tip}" ]; then
       if git -C "${pages_repo}" rev-parse --quiet --verify MERGE_HEAD > /dev/null; then
          die "a merge is already in progress in ${pages_repo}; commit or abort it and re-run"
       fi
+      ## The generator prunes and writes inside this checkout; a symlink would lead it outside.
+      remote_tree="$(git -C "${pages_repo}" ls-tree -r "${remote_tip}")" || die "cannot list origin/master"
+      if grep --quiet '^120000 ' <<< "${remote_tree}"; then
+         die "origin/master ${remote_tip} contains a symlink; refusing to merge it"
+      fi
       printf '%s\n' "${me}: merging origin/master ${remote_tip}"
       if ! git -C "${pages_repo}" -c merge.verifySignatures=false merge --quiet --ff --no-edit \
             -m 'Merge published master' "${remote_tip}"; then

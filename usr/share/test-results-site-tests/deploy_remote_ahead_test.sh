@@ -186,5 +186,18 @@ ok='false'
    && [ "$(cat -- "${pages}/workflow")" = 'resolved by hand' ] && ok='true'
 result 'a merge in progress is left alone' "${ok}" "${out}"
 
+## A symlink could lead the generator's pruning out of the checkout.
+git -C "${pages}" merge --abort
+git -C "${pages}" -c merge.verifySignatures=false merge --quiet --strategy-option=theirs --no-edit origin/master
+before="$(git -C "${pages}" rev-parse HEAD)"
+ln --symbolic -- . "${other}/link"
+git -C "${other}" add -- link
+land_remote_commit five > /dev/null
+run_driver
+ok='false'
+[ "${rc}" -ne 0 ] && [[ "${out}" == *'contains a symlink'* ]] \
+   && [ "$(git -C "${pages}" rev-parse HEAD)" = "${before}" ] && ok='true'
+result 'a remote symlink is refused' "${ok}" "${out}"
+
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ]
