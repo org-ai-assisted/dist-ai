@@ -15,7 +15,7 @@ describing the problem (the function's documented contract).
 
 import ipaddress
 import unittest
-from unittest import mock
+import unittest.mock
 
 import tcp_testlib
 from PyQt6.QtWidgets import QComboBox
@@ -200,7 +200,7 @@ class TestProxyAddressColons(unittest.TestCase):
             tcpl.tcpl_proxy_type_socks5_str)
         widget.set_host(host)
         widget.set_port('9')
-        with mock.patch.object(tcp_priv, 'tcp_show_proxy_validate_error'):
+        with unittest.mock.patch.object(tcp_priv, 'tcp_show_proxy_validate_error'):
             return tcp_priv.tcp_validate_and_extract_proxy_config(
                 widget, combo, widget)
 
