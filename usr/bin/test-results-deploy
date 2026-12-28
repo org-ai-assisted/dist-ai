@@ -152,6 +152,13 @@ remote_tip="$(git -C "${pages_repo}" ls-remote origin refs/heads/master | cut -f
 if [ -n "${remote_tip}" ]; then
    git -C "${pages_repo}" fetch --quiet origin "${remote_tip}" || die "cannot fetch origin/master"
    if ! git -C "${pages_repo}" merge-base --is-ancestor "${remote_tip}" HEAD; then
+      if [ "$(git -C "${pages_repo}" symbolic-ref --quiet HEAD)" != 'refs/heads/master' ]; then
+         die "${pages_repo} is not on branch master; refusing to merge origin/master into it"
+      fi
+      ## The abort below must only ever undo OUR merge, never one somebody is resolving by hand.
+      if git -C "${pages_repo}" rev-parse --quiet --verify MERGE_HEAD > /dev/null; then
+         die "a merge is already in progress in ${pages_repo}; commit or abort it and re-run"
+      fi
       printf '%s\n' "${me}: merging origin/master ${remote_tip}"
       if ! git -C "${pages_repo}" -c merge.verifySignatures=false merge --quiet --ff --no-edit \
             -m 'Merge published master' "${remote_tip}"; then

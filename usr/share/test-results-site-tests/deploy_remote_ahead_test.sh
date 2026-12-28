@@ -153,6 +153,16 @@ ok='false'
    && [ "$(git -C "${pages}" rev-list --merges --count "${remote_commit}..HEAD")" -eq 0 ] && ok='true'
 result 'a merely-behind checkout fast-forwards' "${ok}" "${out}"
 
+## origin/master is never merged into another branch.
+land_remote_commit side > /dev/null
+git -C "${pages}" checkout --quiet -b elsewhere
+before="$(git -C "${pages}" rev-parse HEAD)"
+run_driver
+ok='false'
+[ "${rc}" -ne 0 ] && [ "$(git -C "${pages}" rev-parse elsewhere)" = "${before}" ] && ok='true'
+result 'another checked-out branch is left alone' "${ok}" "${out}"
+git -C "${pages}" checkout --quiet master
+
 ## A conflict fails before the gate and leaves no half-done merge.
 printf '%s\n' 'local' > "${pages}/workflow"
 git -C "${pages}" commit --quiet --all -m 'conflicting local commit'
@@ -164,6 +174,17 @@ ok='false'
 [ "${rc}" -ne 0 ] && [ ! -e "${gate_calls}" ] && [ ! -e "${pages}/.git/MERGE_HEAD" ] \
    && [ "$(git -C "${pages}" rev-parse HEAD)" = "${before}" ] && ok='true'
 result 'a merge conflict fails early and is aborted' "${ok}" "${out}"
+
+## A merge somebody is resolving by hand survives a deploy run.
+git -C "${pages}" fetch --quiet origin
+git -C "${pages}" -c merge.verifySignatures=false merge --quiet origin/master > /dev/null 2>&1 || true
+printf '%s\n' 'resolved by hand' > "${pages}/workflow"
+git -C "${pages}" add -- workflow
+run_driver
+ok='false'
+[ "${rc}" -ne 0 ] && [ -e "${pages}/.git/MERGE_HEAD" ] \
+   && [ "$(cat -- "${pages}/workflow")" = 'resolved by hand' ] && ok='true'
+result 'a merge in progress is left alone' "${ok}" "${out}"
 
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 [ "${fail}" -eq 0 ]
