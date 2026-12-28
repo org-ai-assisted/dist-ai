@@ -126,6 +126,7 @@ main() {
     exec dm-vm-lock acquire --class work --ttl "$(( boots * (limit + 210) + 60 ))" -- "$0" "$@"
   fi
   vm_is_off || die 2 "'${vm}' is not powered off or does not exist; refusing to touch it"
+  ! vm_runs_elsewhere "${vm}" || die 2 "'${vm}' runs in another login session; refusing to touch it"
   trap on_exit EXIT
   for (( n = 1; n <= boots; n++ )); do
     "${VBOXMANAGE}" snapshot "${vm}" restore "${snapshot}" >/dev/null || die 2 "cannot restore snapshot '${snapshot}'"

@@ -25,7 +25,7 @@ trap cleanup EXIT
 
 cat > "${work}/vboxmanage" <<'EOS'
 #!/bin/bash
-[ "$1" != 'showvminfo' ] || printf '%s\n' 'VBox log text'
+[ "$1" != 'showvminfo' ] || printf '%s\n' 'VBox log text' 'VMState="poweroff"'
 EOS
 chmod 0755 -- "${work}/vboxmanage"
 # shellcheck source=../../bin/dm-upgrade-regression
@@ -75,5 +75,16 @@ exit_check degraded 0
 [ -d "${work}/failures" ] || { printf '%s\n' 'FAIL: no evidence for a degraded run that exits 0'; failures=1; }
 exit_check unknown 143
 [ -d "${work}/failures" ] || { printf '%s\n' 'FAIL: no evidence for a killed run'; failures=1; }
+
+## A VM that another login session runs reads as powered off here.
+# shellcheck disable=SC2317
+vm_runs_elsewhere() { [ "${elsewhere}" = 'yes' ]; }
+elsewhere='no'
+( require_vm_idle ) || { printf '%s\n' 'FAIL: an idle VM was refused'; failures=1; }
+elsewhere='yes'
+if ( require_vm_idle ) 2>/dev/null; then
+  printf '%s\n' 'FAIL: a VM run by another login session was accepted'
+  failures=1
+fi
 [ "${failures}" -eq 0 ] || exit 1
 printf '%s\n' 'PASS: evidence of a hung, degraded or killed run is kept'

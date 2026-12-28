@@ -1613,6 +1613,12 @@ restore_fresh() {
    ## vm_state dispatches on -- a local 'target' here would force vm_state's vbox branch even under
    ## --target kvm (dynamic scoping). Matches wait_vm_off / assert_vm_running.
    local vm="$1"
+   case "$(vm_state "${vm}")" in
+      poweroff|aborted)
+         ! vm_runs_elsewhere "${vm}" \
+            || die "${SETUP_RC}" "${vm}: runs in another login session; refusing to touch it"
+         ;;
+   esac
    ## Self-bake the clean-live snapshot on first use (idempotent), so no manual provisioning step is
    ## needed -- symmetric with the kvm arm's kvm_ensure_clean_live. A no-op once baked.
    vbox_ensure_clean_live "${vm}"

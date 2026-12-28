@@ -258,6 +258,8 @@ require_vm_idle() {
          die "${SETUP_RC}" "VM '${vm}' is '${state:-unknown}' -- another session may own it; refusing (coordination)"
          ;;
    esac
+   ! vm_runs_elsewhere "${vm}" \
+      || die "${SETUP_RC}" "VM '${vm}' runs in another login session; refusing to touch it"
 }
 
 take_snapshot() {

@@ -57,7 +57,10 @@ vm_state() { printf '%s' "poweroff"; }
 ## Shadow the clean-live self-bake to a no-op: this suite locks the post-restore firmware-verify
 ## tail, and the bake (its own VBoxManage reads of installed_disk_path etc.) is covered separately
 ## by vbox_clean_live_prep_test.sh. Isolation shadow, same role as vm_state above.
-vbox_ensure_clean_live() { :; }
+vbox_ensure_clean_live() { true > "${work}/touched"; }
+
+## The real check reads the process list; vbox_boot_repeat_test.sh covers it.
+vm_runs_elsewhere() { [ "${ELSEWHERE:-}" = 'yes' ]; }
 
 pass=0
 fail=0
@@ -74,6 +77,12 @@ check "showvminfo failure -> SETUP_RC(${SETUP_RC}), not a mislabeled FAIL" "$([ 
 ## A firmware MISMATCH (restored EFI under a -bios cell) is a provisioning bug -> SETUP_RC.
 rc=0; ( FW_MODE="EFI" restore_fresh "ws-vm" ) >/dev/null 2>&1 || rc=$?
 check "firmware mismatch (EFI vs BIOS) -> SETUP_RC(${SETUP_RC})" "$([ "${rc}" = "${SETUP_RC}" ] && printf '%s' "0" || printf '%s' "1")"
+
+## A VM that another login session runs reads as powered off here -> refused, nothing touched.
+safe-rm --force -- "${work}/touched"
+rc=0; ( ELSEWHERE=yes FW_MODE="ok" restore_fresh "ws-vm" ) >/dev/null 2>&1 || rc=$?
+check "VM run by another login session -> SETUP_RC(${SETUP_RC})" "$([ "${rc}" = "${SETUP_RC}" ] && printf '%s' "0" || printf '%s' "1")"
+check "VM run by another login session -> not touched" "$([ ! -e "${work}/touched" ] && printf '%s' "0" || printf '%s' "1")"
 
 printf '%s\n' "" "$(basename -- "$0"): ${pass} pass, ${fail} fail"
 [ "${fail}" -eq 0 ] || exit 1

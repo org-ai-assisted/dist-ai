@@ -158,6 +158,23 @@ guard_teardown() {
    fi
 }
 
+## True if a process still runs VM $1 although VBoxManage reports it as powered off: a login session
+## with its own /tmp has its own VBoxSVC, which does not know the VMs of the others. Ask this before
+## a snapshot is taken or restored. Waits for a VM that is just ending. An unreadable UUID counts as
+## running.
+vm_runs_elsewhere() {
+   local uuid processes _i
+   uuid="$("${VBOXMANAGE}" showvminfo "$1" --machinereadable 2>/dev/null \
+      | sed --quiet 's/^UUID="\([0-9a-f-]*\)"$/\1/p')" || uuid=''
+   [ -n "${uuid}" ] || return 0
+   for _i in 1 2 3 4 5; do
+      processes="$(ps -eo args)" || return 0
+      [[ "${processes}" == *"--startvm ${uuid}"* ]] || return 1
+      sleep 1
+   done
+   return 0
+}
+
 ## Save what a stuck VM can still tell into OUT_DIR, read from the HOST so it works at any boot
 ## stage. Call it while the VM is still up: a power-off destroys the screen and the guest's memory.
 ## Best-effort and time-limited per command; always returns 0, so it cannot change a verdict.

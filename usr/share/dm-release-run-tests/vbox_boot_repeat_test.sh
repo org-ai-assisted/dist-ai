@@ -31,10 +31,16 @@ export VM_FAILURE_DIR="${work}/failures"
 export VBOX_CAPTURE_LIMIT_S=2
 export VBOX_BOOT_REPEAT_SETTLE=0
 export DM_VM_LOCK_HELD=work
+VM_UUID="$(cat /proc/sys/kernel/random/uuid)"
+export VM_UUID
 
 cat > "${work}/guestctl" <<'EOS'
 #!/bin/bash
 printf '%s\n' 'PNG' > "$3"
+EOS
+cat > "${work}/VBoxHeadless" <<'EOS'
+#!/bin/bash
+read -r -t 60 < <(sleep 60) || true
 EOS
 ## Boot number HANG_AT never logs VBoxService.
 cat > "${work}/vboxmanage" <<'EOS'
@@ -42,7 +48,7 @@ cat > "${work}/vboxmanage" <<'EOS'
 printf '%s\n' "$*" >> "${RECORD}"
 case "$*" in
   *--machinereadable)
-    printf '%s\n' "VMState=\"$(cat -- "${STATE}")\""
+    printf '%s\n' "VMState=\"$(cat -- "${STATE}")\"" "UUID=\"${VM_UUID}\""
     ;;
   'snapshot '*' restore live')
     printf '%s\n' 'saved' > "${STATE}"
@@ -61,7 +67,7 @@ case "$*" in
     ;;
 esac
 EOS
-chmod 0755 -- "${work}/guestctl" "${work}/vboxmanage"
+chmod 0755 -- "${work}/guestctl" "${work}/vboxmanage" "${work}/VBoxHeadless"
 export GUESTCTL="${work}/guestctl"
 export VBOXMANAGE="${work}/vboxmanage"
 
@@ -109,6 +115,14 @@ assert "a failed start: a VM someone else started is not powered off" test -z "$
 STUB_FAIL=log repeat poweroff 0
 assert "unreadable VBox.log: exit 2, not a hang" test "${rc}" -eq 2
 assert "unreadable VBox.log: the VM ends powered off" test "$(cat -- "${STATE}")" = poweroff
+
+## Another login session runs the VM, while VBoxManage here says "poweroff".
+"${work}/VBoxHeadless" --startvm "${VM_UUID}" &
+other_session=$!
+repeat poweroff 0
+kill "${other_session}"
+assert "running in another session: exit 2" test "${rc}" -eq 2
+assert "running in another session: snapshot not restored" test -z "$(grep '^snapshot' "${RECORD}" || true)"
 
 repeat running 0
 assert "a running VM: exit 2" test "${rc}" -eq 2
