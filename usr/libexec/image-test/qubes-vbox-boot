@@ -1,0 +1,115 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## The VirtualBox boot of qubes-image-test: boot a template disk headless until the guest's verdict is
+## on the serial log, then remove the VM. Runs as the unprivileged test user, in ONE login, because
+## another login may see another /tmp and so another VirtualBox service.
+##
+## The account may run VMs of other sessions. An own settings folder and an own service keep this VM out
+## of their registry, and their VMs out of reach.
+##
+## Usage: qubes-vbox-boot DISK.qcow2 NAME bios|uefi SERIAL_LOG SHOT_DIR WORK_DIR
+##   WORK_DIR: an existing folder of the test user. The disk is copied there, the original stays unchanged.
+## Exit code: 0 verdict seen, 5 no verdict in time, 2 setup error.
+##
+## Overridable for tests: VBOXMANAGE, QEMU_IMG, TESSERACT, SLEEP, QUBES_BOOT_VERDICT_WAIT,
+## QUBES_BOOT_SHUTDOWN_WAIT.
+
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+## style-ok: R-003 -- 3-space indent to match the image-test siblings.
+
+# shellcheck source=../../bin/qubes-image-test
+source "$(dirname -- "$(readlink --canonicalize -- "${BASH_SOURCE[0]}")")/../../bin/qubes-image-test"
+
+vm_name=""
+
+vbox() {
+   "${VBOXMANAGE:-VBoxManage}" "$@"
+}
+
+vm_is_off() {
+   local info
+   ## Fails with an error message for a moment while the VM is closing. The caller asks again.
+   info="$(vbox showvminfo "${vm_name}" --machinereadable 2>/dev/null)" || return 1
+   grep --quiet --extended-regexp '^VMState="(poweroff|aborted)"' <<< "${info}"
+}
+
+wait_until_off() {
+   local limit="$1" waited=0
+   while [ "${waited}" -lt "${limit}" ]; do
+      if vm_is_off; then
+         return 0
+      fi
+      "${SLEEP:-sleep}" 2
+      waited=$(( waited + 2 ))
+   done
+   return 1
+}
+
+# shellcheck disable=SC2317  ## runs via the EXIT trap
+remove_vm() {
+   [ -n "${vm_name}" ] || return 0
+   vbox controlvm "${vm_name}" poweroff >/dev/null 2>&1 || true
+   wait_until_off 30 || true
+   vbox unregistervm "${vm_name}" --delete >/dev/null 2>&1 \
+      || printf '%s\n' "qubes-vbox-boot: WARNING: could not remove VM '${vm_name}'" >&2
+}
+
+take_shot() {
+   local shot="$1"
+   vbox controlvm "${vm_name}" screenshotpng "${shot}" >/dev/null 2>&1 || return 0
+   "${TESSERACT:-tesseract}" "${shot}" stdout > "${shot}.ocr.txt" 2>/dev/null || true
+}
+
+boot_main() {
+   [ "$#" -eq 6 ] || die "${SETUP_RC}" "usage: qubes-vbox-boot DISK NAME bios|uefi SERIAL_LOG SHOT_DIR WORK_DIR"
+   local disk="$1" name="$2" firmware="$3" serial_log="$4" shot_dir="$5" work_dir="$6"
+   local vbox_firmware=bios vdi="${work_dir}/${name}/disk.vdi" rc=0
+
+   if [ "${firmware}" = uefi ]; then
+      vbox_firmware=efi64
+   fi
+   export VBOX_USER_HOME="${work_dir}/settings"
+   export VBOX_IPC_SOCKETID="${name}"
+   mkdir --parents -- "${VBOX_USER_HOME}"
+
+   vm_name="${name}"
+   trap remove_vm EXIT
+   vbox createvm --name "${name}" --ostype Debian_64 --basefolder "${work_dir}" --register >/dev/null \
+      || die "${SETUP_RC}" "VBoxManage createvm failed"
+   "${QEMU_IMG:-qemu-img}" convert -f qcow2 -O vdi "${disk}" "${vdi}" \
+      || die "${SETUP_RC}" "cannot convert the disk for VirtualBox"
+   ## Same shape as the KVM guest: no network, SATA disk, ttyS0 into a file.
+   vbox modifyvm "${name}" --memory 4096 --cpus 2 --firmware "${vbox_firmware}" --nic1 none \
+      --graphicscontroller vmsvga --vram 128 --audio-enabled off \
+      --uart1 0x3f8 4 --uartmode1 file "${serial_log}" \
+      || die "${SETUP_RC}" "VBoxManage modifyvm failed"
+   vbox storagectl "${name}" --name SATA --add sata --controller IntelAhci --bootable on \
+      || die "${SETUP_RC}" "VBoxManage storagectl failed"
+   vbox storageattach "${name}" --storagectl SATA --port 0 --device 0 --type hdd --medium "${vdi}" \
+      || die "${SETUP_RC}" "VBoxManage storageattach failed"
+   vbox startvm "${name}" --type headless || die "${SETUP_RC}" "VBoxManage startvm failed"
+
+   if qit_wait_for_verdict "${serial_log}" "${QUBES_BOOT_VERDICT_WAIT:-600}"; then
+      take_shot "${shot_dir}/01-login.png"
+      vbox controlvm "${name}" acpipowerbutton >/dev/null 2>&1 || true
+      wait_until_off "${QUBES_BOOT_SHUTDOWN_WAIT:-120}" || true
+   else
+      take_shot "${shot_dir}/${name}-stuck.png"
+      rc="${BOOT_FAIL_RC}"
+   fi
+   return "${rc}"
+}
+
+boot_main "$@"

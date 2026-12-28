@@ -494,6 +494,68 @@ assert "qit_boot: OCR passed but NO sentinel landed -> FAIL (boot hung before th
 assert "qit_boot: OCR passed AND the sentinel landed -> PASS" \
    test "$(run_qit_boot 1 0)" = 0
 
+## --- qit_pick_virtualizer: KVM cannot start while VirtualBox holds the CPU's virtualization ---
+pick() {   ## $1 option  $2.. running process names ; echoes the choice
+   local option="$1"
+   shift
+   printf '%s\n' '#!/bin/bash' "printf '%s\\n' $*" > "${bstub}/ps"
+   chmod +x "${bstub}/ps"
+   PS="${bstub}/ps" qit_pick_virtualizer "${option}" 2>/dev/null || printf '%s\n' refused
+}
+assert "pick_virtualizer: a running VirtualBox VM -> vbox" test "$(pick auto bash VBoxHeadless sshd)" = vbox
+assert "pick_virtualizer: no VirtualBox VM -> kvm" test "$(pick auto bash VBoxSVC qemu-system-x86)" = kvm
+assert "pick_virtualizer: an explicit kvm wins" test "$(pick kvm VBoxHeadless)" = kvm
+assert "pick_virtualizer: an explicit vbox wins" test "$(pick vbox bash)" = vbox
+assert "pick_virtualizer: refuses anything else" test "$(pick xen bash)" = refused
+
+## --- qit_boot_vbox + qubes-vbox-boot, with a recording VBoxManage ---
+cat > "${bstub}/VBoxManage" <<'EOF'
+#!/bin/bash
+printf '%s | %s | %s\n' "${VBOX_USER_HOME:-unset}" "${VBOX_IPC_SOCKETID:-unset}" "$*" >> "${QIT_TEST_CALLS}"
+case "$1" in
+   startvm)
+      [ "${QIT_TEST_START_RC:-0}" = 0 ] || exit 1
+      if [ "${QIT_TEST_EMIT_SENTINEL:-0}" = 1 ]; then
+         printf 'QUBES_BOOTTEST_VERDICT systemcheck=0 remount_secure=ok failed_units=none\n' > "${QIT_TEST_SERIAL}"
+      fi
+      ;;
+   showvminfo)
+      printf '%s\n' 'VMState="poweroff"'
+      ;;
+esac
+EOF
+chmod +x "${bstub}/VBoxManage"
+cat > "${bstub}/sudo-home" <<'EOF'
+#!/bin/bash
+## sudo --set-home -u USER -- COMMAND
+shift 4
+exec "$@"
+EOF
+chmod +x "${bstub}/sudo-home"
+run_vbox_boot() {   ## $1 emit-sentinel  $2 startvm-rc ; echoes the rc, the calls land in ${vcalls}
+   local vdir rc=0
+   vdir="$(mktemp --directory -- "${work}/vb.XXXXXX")"
+   truncate --size=0 -- "${vcalls}"
+   (
+      export VBOXMANAGE="${bstub}/VBoxManage" QEMU_IMG=true TESSERACT=true SLEEP=true
+      export QIT_TEST_CALLS="${vcalls}" QIT_TEST_EMIT_SENTINEL="$1" QIT_TEST_START_RC="$2"
+      export QIT_TEST_SERIAL="${vdir}/serial/serial.log"
+      SUDO="${bstub}/sudo-home" QUBES_BOOT_VERDICT_WAIT=3 QUBES_BOOT_SHUTDOWN_WAIT=2 \
+         qit_boot_vbox "${vdir}/disk.qcow2" "${me_user}" vm-test "${vdir}/shots" 60 bios "${vdir}/serial/serial.log"
+   ) >/dev/null 2>&1 || rc=$?
+   printf '%s\n' "${rc}"
+}
+vcalls="${work}/vbox-calls"
+assert "vbox boot: the verdict landed -> PASS" test "$(run_vbox_boot 1 0)" = 0
+assert "vbox boot: the VM is removed after a pass" grep --quiet 'unregistervm vm-test --delete' "${vcalls}"
+assert "vbox boot: no call uses the settings or the service of other VMs" \
+   test "$(grep --count --invert-match --extended-regexp '/vbox/settings \| vm-test \|' "${vcalls}")" = 0
+assert "vbox boot: no verdict -> FAIL" test "$(run_vbox_boot 0 0)" = "${BOOT_FAIL_RC}"
+assert "vbox boot: the VM is removed after a failure" grep --quiet 'unregistervm vm-test --delete' "${vcalls}"
+assert "vbox boot: VirtualBox cannot start -> SETUP, not a verdict on the image" \
+   test "$(run_vbox_boot 1 1)" = "${SETUP_RC}"
+assert "vbox boot: the VM is removed when it cannot start" grep --quiet 'unregistervm vm-test --delete' "${vcalls}"
+
 ## --- qit_wait_for_verdict: a sentinel landing DURING the final sleep is still accepted (#31, coderabbit) ---
 ## The in-loop check runs, then sleeps, then the timeout trips -- a sentinel arriving in that last sleep
 ## window would be missed without a post-loop final check, failing a boot whose verdict IS present. The

@@ -5,7 +5,7 @@
 
 ## AI-Assisted
 
-## Boot-test ONE freshly-built Qubes template RPM standalone under native KVM and PUBLISH the
+## Boot-test ONE freshly-built Qubes template RPM standalone under KVM or VirtualBox and PUBLISH the
 ## verdict (screenshot "full story" + an offline-journal evidence log) into the read-only results
 ## plane. The handoff point qubes-templates-build stops at: it produces the RPM, this boots it.
 ##
@@ -16,6 +16,7 @@
 ##   2. BOOT (sudo TEST_USER): virt-install --import the qcow2 as a qemu:///session domain, capturing
 ##      ttyS0 to a serial log; kvm-boot-ocr polls the VGA framebuffer + OCR until the login prompt
 ##      appears, then wait for the in-guest verdict sentinel on the serial log; teardown.
+##      Under VirtualBox, qubes-vbox-boot does the same. See qit_pick_virtualizer.
 ##   3. VERIFY (root): qubes-verdict-verify.bsh reads the guest's OWN end-of-boot verdict off the
 ##      serial log -- systemcheck --cli exit 0, remount-secure Result=success, pam_namespace exercised
 ##      -- no offline journal parsing.
@@ -86,6 +87,8 @@ Usage: ${me} --rpm RPM --flavor FLAVOR --test-user USER [options]
   --test-user USER  the unprivileged Linux account the VM runs as (never root; qemu:///session is
                     per-\$HOME, so the account IS the isolation boundary).
   --firmware F      bios (default) | uefi.
+  --virtualizer V   auto (default) | kvm | vbox. auto takes vbox while any VirtualBox VM runs on the
+                    host, because KVM cannot start then, else kvm.
   --timeout N       per-milestone OCR poll budget, seconds (default 600).
   --mirror DIR      local Debian mirror root (default /srv/debian-mirror).
   --suite SUITE     Debian suite in the mirror (default trixie).
@@ -611,9 +614,55 @@ qit_need_val() {
    [ "$1" -ge 2 ] || die "${SETUP_RC}" "option '$2' requires a value"
 }
 
+## Print the hypervisor to use. A running VirtualBox VM of ANY account holds the CPU's virtualization,
+## and then KVM cannot start. The runner is root, so ps shows the processes of every account.
+##   $1 auto|kvm|vbox
+qit_pick_virtualizer() {
+   local processes
+   case "$1" in
+      kvm | vbox)
+         printf '%s\n' "$1"
+         return 0
+         ;;
+      auto)
+         true
+         ;;
+      *)
+         printf '%s\n' "${me}: --virtualizer must be auto, kvm or vbox, got '$1'" >&2
+         return 1
+         ;;
+   esac
+   processes="$("${PS:-ps}" -eo comm=)" || return 1
+   if "${GREP:-grep}" --quiet --line-regexp --extended-regexp 'VBoxHeadless|VirtualBoxVM' <<< "${processes}"; then
+      printf '%s\n' vbox
+   else
+      printf '%s\n' kvm
+   fi
+}
+
+## BOOT under VirtualBox. Same arguments and exit codes as qit_boot, except that kvm-boot-ocr's TIMEOUT
+## has no counterpart.
+##   $1 out $2 test_user $3 name $4 shot_dir $5 timeout $6 firmware $7 serial_log
+qit_boot_vbox() {
+   local out="$1" test_user="$2" name="$3" shot_dir="$4" firmware="$6" serial_log="$7" dir
+   local vbox_dir="${out%/*}/vbox" rc=0
+   for dir in "${shot_dir}" "${serial_log%/*}" "${vbox_dir}"; do
+      mkdir --parents -- "${dir}"
+      chown -- "${test_user}:${test_user}" "${dir}"
+   done
+   "${SUDO:-sudo}" --set-home -u "${test_user}" -- \
+      env "QUBES_BOOT_VERDICT_WAIT=${QUBES_BOOT_VERDICT_WAIT:-600}" \
+         "QUBES_BOOT_SHUTDOWN_WAIT=${QUBES_BOOT_SHUTDOWN_WAIT:-120}" \
+      "${QUBES_VBOX_BOOT:-${image_test_libexec}/qubes-vbox-boot}" \
+      "${out}" "${name}" "${firmware}" "${serial_log}" "${shot_dir}" "${vbox_dir}" || rc=$?
+   [ "${rc}" -ne "${SETUP_RC}" ] || die "${SETUP_RC}" "VirtualBox could not start '${name}'"
+   return "${rc}"
+}
+
 main() {
    local original_args=("$@")
    local rpm="" rpm_dir="${QUBES_TEMPLATE_RPM_DIR:-}" flavor="" test_user="" firmware="bios" timeout="600"
+   local virtualizer="auto" boot_function="qit_boot" result_target="kvm"
    local mirror="/srv/debian-mirror" suite="trixie"
    local work_root="${QUBES_IMAGE_TEST_DIR:-/var/lib/image-tests/qubes}"
    local results_root="${IMAGE_TEST_RESULTS_ROOT:-/var/www/results}"
@@ -649,6 +698,11 @@ main() {
          --firmware)
             qit_need_val "$#" "$1"
             firmware="$2"
+            shift 2
+            ;;
+         --virtualizer)
+            qit_need_val "$#" "$1"
+            virtualizer="$2"
             shift 2
             ;;
          --timeout)
@@ -713,6 +767,7 @@ main() {
          die "${SETUP_RC}" "--firmware must be bios or uefi, got '${firmware}'"
          ;;
    esac
+   virtualizer="$(qit_pick_virtualizer "${virtualizer}")" || die "${SETUP_RC}" "cannot choose a virtualizer"
    ## Validate EVERY local repo (CLI --local-repo AND the env seed) in ONE place: canonicalize to an
    ## existing absolute path (so a nonexistent/relative/leading-dash path fails HERE with SETUP_RC
    ## rather than mid-ingest, and the mount source is never dash-led) and require a reprepro
@@ -739,6 +794,13 @@ main() {
    ## paths, and results-publish.bsh independently re-validates the subtree name. There is
    ## deliberately NO --domain flag, so a '../'-style traversal cannot be injected into the ocr path.
    name="qubes-${flavor}-${firmware}"
+   if [ "${virtualizer}" = vbox ]; then
+      ## An own lane, so that a result never replaces the one of the other hypervisor.
+      name="${name}-vbox"
+      boot_function="qit_boot_vbox"
+      result_target="virtualbox"
+   fi
+   printf '%s\n' "${me}: virtualizer: ${virtualizer}" >&2
    run_dir="${work_root}/${name}.$$"
    out="${run_dir}/template-boot.qcow2"
    shot_dir="${run_dir}/shots"
@@ -786,7 +848,7 @@ main() {
    ## 2. BOOT (sudo TEST_USER): import + OCR to the login milestone, capturing ttyS0 to the serial log
    ## and waiting for the in-guest verdict sentinel to land before powering off.
    boot_rc=0
-   qit_boot "${out}" "${test_user}" "${name}-$$" "${shot_dir}" "${timeout}" "${firmware}" "${serial_log}" || boot_rc=$?
+   "${boot_function}" "${out}" "${test_user}" "${name}-$$" "${shot_dir}" "${timeout}" "${firmware}" "${serial_log}" || boot_rc=$?
 
    ## 3. VERIFY (root): read the guest's own end-of-boot verdict off the serial log (systemcheck +
    ## remount-secure + pam_namespace) -> evidence file published as the step stdout.
@@ -815,7 +877,7 @@ main() {
    ## A publish hiccup must never change the verdict (results-publish keeps rc, leaves latest).
    outdir="$(image_test_results_publish "${results_root}" "${lane}" "${test_user}" boot \
       "${rc}" "${shot_dir}" --lane "${lane}" --builder dm-qubes-image-test --origin built \
-      --target kvm --version "${flavor}" --step-name boot --step-stdout-file "${evidence}" \
+      --target "${result_target}" --version "${flavor}" --step-name boot --step-stdout-file "${evidence}" \
       --provenance-artifact-sha256 "${rpm_sha}" "${pub_local_repo[@]}")" \
       || { printf '%s\n' "${me}: WARNING: results publish failed (rc=${rc} preserved)" >&2; outdir='(publish-failed)'; }
 
