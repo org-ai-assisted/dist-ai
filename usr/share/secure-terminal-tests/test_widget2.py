@@ -6909,6 +6909,20 @@ for _tb_size[0], _tb_size[1] in ((20, _tb_size[1] - 1), (70, _tb_size[1])):
     _tb._sync_tui_size()
 eq((_tab_column(b'\t'), _tab_column(b'\t\t')), (30, 69),
    'a resize keeps a custom tab stop and does not bring cleared ones back')
+
+
+# A tab must not scan the row, whichever stops are set: count the comparisons.
+class _CountedInt(int):
+    compared = 0
+
+    def __lt__(self, other):
+        _CountedInt.compared += 1
+        return int(self) < int(other)
+
+
+_tb._screen.tabstops._stops = [_CountedInt(_i) for _i in range(5000)]
+_tab_column(b'\t')
+ok(0 < _CountedInt.compared < 50, 'finding the next tab stop is a binary search')
 _tb.shutdown()
 
 # GRID-6. The window narrows while a full-screen program runs: the restored cursor may not
@@ -6965,32 +6979,80 @@ eq([_l.rstrip() for _l in _hb.toPlainText().split('\n') if _l.startswith('burst'
    'a burst after a quiet backlog loses no line of a hidden tab')
 _hb.shutdown()
 
-# HIDDEN-6. Two reads within one timer period, the second one large enough to evict the
-# first. A flood gets one early render only, so it cannot starve the visible tab.
+# HIDDEN-6. More rows than pyte's history holds, all before the next render: whatever scrolls
+# them off and however the reads are cut, no line may be missing.
+def _evict_lines(first, second):
+    _t = _hidden_grid()
+    _t._HIDDEN_RENDER_MS = 60000                    # the timer never gets its turn
+    _t.apply_scrollback(10000)
+    _t._test_renders.clear()
+    _want = ['keep %04d' % _i for _i in range(first)]
+    feed_output(_t, ''.join(_l + '\r\n' for _l in _want).encode())
+    feed_output(_t, second)
+    _early = len(_t._test_renders)
+    _got = [_l.rstrip() for _l in _t.toPlainText().split('\n') if _l.startswith('keep')]
+    _t.shutdown()
+    return _got == _want, _early
+
+
+for _ev_name, _ev_args in (
+        ('a large read', (950, b'x\r\n' * 1365)),
+        ('a single read', (2100, b'')),
+        ('a small and a large synchronized frame',
+         (400, b'\x1b[?2026h' + b'x\r\n' * 1800 + b'\x1b[?2026l')),
+        ('vertical tabs', (1500, b'\x0b' * 1000)),
+        ('index sequences', (1500, b'\x1bD' * 1000))):
+    _ev_kept, _ev_early = _evict_lines(*_ev_args)
+    ok(_ev_kept, 'a hidden tab keeps every line across ' + _ev_name)
+    eq(_ev_early, 0, '... and renders nothing meanwhile')
+
+# The transcript of the shell's output is frozen when a full-screen program starts.
+_hp = _hidden_grid()
+_hp._HIDDEN_RENDER_MS = 60000
+_hp.apply_scrollback(10000)
+_hp_want = ['keep %04d' % _i for _i in range(1500)]
+feed_output(_hp, ''.join(_l + '\r\n' for _l in _hp_want).encode())
+feed_output(_hp, b'x\r\n' * 1000 + b'\x1b[?1049hALT')
+eq([_l.rstrip() for _l in _hp.scrollback_text().split('\n') if _l.startswith('keep')], _hp_want,
+   'a read that starts a full-screen program evicts no line from the transcript')
+_hp.shutdown()
+
+# Leaving a full-screen program clears the view: all of the history is unrendered again.
+_hl = _hidden_grid()
+_hl._HIDDEN_RENDER_MS = 60000
+_hl.apply_scrollback(10000)
+_hl_want = ['keep %04d' % _i for _i in range(1500)]
+feed_output(_hl, ''.join(_l + '\r\n' for _l in _hl_want).encode())
+feed_output(_hl, b'\x1b[?1049hALT\x1b[?1049l')
+feed_output(_hl, b'x\r\n' * 1365)
+eq([_l.rstrip() for _l in _hl.toPlainText().split('\n') if _l.startswith('keep')], _hl_want,
+   'output after a full-screen program evicts no line from before it')
+_hl.shutdown()
+
+# The held rows are bounded, and go away with the scrollback a program clears.
 _he = _hidden_grid()
 _he._HIDDEN_RENDER_MS = 60000
 _he.apply_scrollback(10000)
-_he_first = ['first %04d' % _i for _i in range(950)]
-feed_output(_he, ''.join(_l + '\r\n' for _l in _he_first).encode())
-feed_output(_he, b'x\r\n' * 1365)
-eq([_l.rstrip() for _l in _he.toPlainText().split('\n') if _l.startswith('first')], _he_first,
-   'a large read evicts no line a hidden tab has not rendered')
-_he._test_renders.clear()
-for _i in range(6):
+for _i in range(5):
     feed_output(_he, b'x\r\n' * 1365)
-eq(len(_he._test_renders), 1, 'a flood on a hidden tab renders early once')
+eq(len(_he._screen.evicted), _he._screen.history.size, 'a flood does not hold rows without bound')
+feed_output(_he, b'\x1b[3JAFTER')
+eq((len(_he._screen.scrolled_rows()), _he._screen.unrendered_rows), (0, 0),
+   'clearing the scrollback drops the held rows')
 _he.shutdown()
 
-# HIDDEN-8. The same with synchronized frames, each of which fits the history on its own.
-_hq = _hidden_grid()
-_hq._HIDDEN_RENDER_MS = 60000
-_hq.apply_scrollback(10000)
-_hq_first = ['frame %04d' % _i for _i in range(400)]
-for _hq_rows in (_hq_first, ['x'] * 1800):
-    feed_output(_hq, ('\x1b[?2026h' + ''.join(_l + '\r\n' for _l in _hq_rows)
-                      + '\x1b[?2026l').encode())
-eq([_l.rstrip() for _l in _hq.toPlainText().split('\n') if _l.startswith('frame')], _hq_first,
-   'a large synchronized frame evicts no line a hidden tab has not rendered')
+# HIDDEN-8. A selection holds the render on entering the alternate screen: the program's own
+# scrolled-off rows must not end up in the shell's scrollback.
+_hq = _show_grid()
+_hq._render_tui()
+_hq.selectAll()
+feed_output(_hq, b'SHELL\r\n\x1b[?1049h')
+feed_output(_hq, b'PROGRAM\r\n' * 5000)
+feed_output(_hq, b'\x1b[?1049l')
+_hq._clear_grid_selection()
+_hq_text = _hq.toPlainText()
+ok('SHELL' in _hq_text and 'PROGRAM' not in _hq_text,
+   'rows of a full-screen program do not leak into the scrollback')
 _hq.shutdown()
 
 # HIDDEN-7. The alternate screen has no scrollback that could be lost.
