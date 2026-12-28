@@ -94,11 +94,11 @@ class TestPrivilegedMapConsistency(unittest.TestCase):
             (_repo_root() / 'usr/lib/privleap/conf.d/tor-control-panel.conf')
             .read_text(encoding='utf-8'))
         pkexec_map = tcpl.tcpl_priv_executor_map['/usr/bin/pkexec']
+        leaprun_map = tcpl.tcpl_priv_executor_map['/usr/bin/leaprun']
         for task_name, argv in pkexec_map.items():
-            section = f'action:{task_name}'
-            if not conf.has_section(section):
-                continue
+            section = f'action:{leaprun_map[task_name][0]}'
             with self.subTest(task_name):
+                self.assertTrue(conf.has_section(section), section)
                 user = (argv[argv.index('--user') + 1]
                         if '--user' in argv else None)
                 self.assertEqual(

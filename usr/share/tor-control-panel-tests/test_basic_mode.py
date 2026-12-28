@@ -169,17 +169,22 @@ class TestConnectingPage(TestCase):
 
     def test_log_process_ends_after_failed_restart(self):
         page = self._open(1)
-        _spin_until(lambda: page.connect_state
-                    == basic.TorConnectState.DIED_PREPARING)
-        self.assertEqual(page.connect_state, basic.TorConnectState.DIED_PREPARING)
-        page.cleanup()
+        try:
+            _spin_until(lambda: page.connect_state
+                        == basic.TorConnectState.DIED_PREPARING)
+            self.assertEqual(
+                page.connect_state, basic.TorConnectState.DIED_PREPARING)
+        finally:
+            page.cleanup()
         self.assertNotIn(None, [p.poll() for p in self.processes])
 
     def test_log_process_ends_after_successful_restart(self):
         page = self._open(0)
-        _spin_until(lambda: page.tor_log_thread is not None)
-        self.assertIsNotNone(page.tor_log_thread)
-        page.cleanup()
+        try:
+            _spin_until(lambda: page.tor_log_thread is not None)
+            self.assertIsNotNone(page.tor_log_thread)
+        finally:
+            page.cleanup()
         self.assertEqual(len(self.processes), 1)
         self.assertNotIn(None, [p.poll() for p in self.processes])
 
