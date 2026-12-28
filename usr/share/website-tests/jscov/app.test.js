@@ -1944,6 +1944,30 @@ test("offline icon sheet: loaded on file:// from the site root, never requested 
     "an online page must not request the embedded-icon sheet");
 });
 
+test("links made by the script name the page's file on file://, its served name online", () => {
+  const body = '<a class="download-button-v2 dlbtn-modal" href="https://dl.test/f.iso">Get</a>'
+    + '<input id="search-input"><a id="search-submit" href="/wiki/Special:Search"></a>';
+  for (const [appSrc, url, prefix, ext] of [
+    ["app.min.js", "file:///srv/site/index.html", "", ".html"],
+    ["../app.min.js", "file:///srv/site/wiki/KVM.html", "../", ".html"],
+    ["../../app.min.js", "https://x.test/wiki/Dev/KVM", "../../", ""],
+  ]) {
+    const w = load(body, { appSrc, url });
+    w.document.querySelector("a.dlbtn-modal")
+      .dispatchEvent(new w.MouseEvent("click", { bubbles: true, cancelable: true }));
+    const donate = [...w.document.querySelectorAll(
+      "#download-button-modal .eoy-donate-button, #download-button-modal .dl-methods")];
+    assert.deepEqual(donate.map((a) => a.getAttribute("href")),
+      [`${prefix}wiki/Donate${ext}`, `${prefix}wiki/Donate${ext}`], url);
+    const input = w.document.getElementById("search-input");
+    const submit = w.document.getElementById("search-submit");
+    assert.equal(submit.getAttribute("href"), `${prefix}wiki/Special:Search${ext}`, url);
+    input.value = "tor";
+    input.dispatchEvent(new w.Event("input"));
+    assert.equal(submit.getAttribute("href"), `${prefix}wiki/Special:Search${ext}#q=tor`, url);
+  }
+});
+
 test("search root prefix survives the post-build ?h= cache-buster (real deployed page)", async () => {
   // The fingerprint pass (assets.py) appends ?h=<hash> to every asset src, so the deployed
   // src is "../app.min.js?h=<hex>", NOT a bare "../app.min.js". A $-anchored rootPrefix regex
