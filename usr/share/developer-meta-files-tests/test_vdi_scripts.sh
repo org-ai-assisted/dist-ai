@@ -79,7 +79,11 @@ printf '%s\n' "root=${AS_ROOT:-0} guestmount $*" >> "${CALL_LOG}"
 while [ "$#" -gt 0 ]; do
   if [ "$1" = "--pid-file" ]; then
     ## Like guestmount: still busy for a while after the unmount.
-    ( while [ ! -e "${CALL_LOG}.unmounted" ]; do sleep 0.1; done
+    ## Ends by itself if a failed test never unmounts.
+    ( for (( i = 0; i < 300; i++ )); do
+        [ ! -e "${CALL_LOG}.unmounted" ] || break
+        sleep 0.1
+      done
       sleep 1; touch -- "${CALL_LOG}.written" ) >/dev/null 2>&1 &
     printf '%s\n' "$!" > "$2"
   fi
