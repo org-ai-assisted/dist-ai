@@ -264,6 +264,7 @@ ingest_loop=""
 ingest_src_backup=""
 boot_domain=""
 boot_account=""
+vbox_boot_pid=""
 
 # shellcheck disable=SC2317  ## invoked via the EXIT trap
 qit_cleanup() {
@@ -280,6 +281,11 @@ qit_cleanup() {
          "${VIRSH:-virsh}" -c qemu:///session destroy "${boot_domain}" >/dev/null 2>&1 || true
       "${SUDO:-sudo}" -u "${boot_account}" -- env "XDG_RUNTIME_DIR=/run/user/${cleanup_uid}" \
          "${VIRSH:-virsh}" -c qemu:///session undefine --nvram "${boot_domain}" >/dev/null 2>&1 || true
+   fi
+   if [ -n "${vbox_boot_pid}" ]; then
+      ## qubes-vbox-boot removes its VM when it is terminated. sudo passes the signal on.
+      kill -s TERM -- "${vbox_boot_pid}" 2>/dev/null || true
+      wait "${vbox_boot_pid}" || true
    fi
    return 0
 }
@@ -654,7 +660,11 @@ qit_boot_vbox() {
       env "QUBES_BOOT_VERDICT_WAIT=${QUBES_BOOT_VERDICT_WAIT:-600}" \
          "QUBES_BOOT_SHUTDOWN_WAIT=${QUBES_BOOT_SHUTDOWN_WAIT:-120}" \
       "${QUBES_VBOX_BOOT:-${image_test_libexec}/qubes-vbox-boot}" \
-      "${out}" "${name}" "${firmware}" "${serial_log}" "${shot_dir}" "${vbox_dir}" || rc=$?
+      "${out}" "${name}" "${firmware}" "${serial_log}" "${shot_dir}" "${vbox_dir}" &
+   ## In the background, so that qit_cleanup can end it when this script is terminated.
+   vbox_boot_pid="$!"
+   wait "${vbox_boot_pid}" || rc=$?
+   vbox_boot_pid=""
    ## Only these two are a verdict on the image. Anything else is a broken test setup, sudo's own errors
    ## included.
    case "${rc}" in

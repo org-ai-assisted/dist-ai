@@ -570,6 +570,29 @@ assert "vbox boot: the helper cannot be launched -> SETUP" \
    test "$(QIT_TEST_SUDO=/bin/false run_vbox_boot 1 0)" = "${SETUP_RC}"
 assert "vbox boot: the VM cannot be stopped -> SETUP, although the verdict landed" \
    test "$(QIT_TEST_VM_STATE=running run_vbox_boot 1 0)" = "${SETUP_RC}"
+vbox_term="$(mktemp --directory -- "${work}/vb.XXXXXX")"
+cat > "${vbox_term}/run" <<'EOF'
+#!/bin/bash
+set -o errexit -o nounset -o pipefail
+source "$1"
+trap qit_cleanup EXIT
+qit_boot_vbox "$2/disk.qcow2" "$3" vm-test "$2/shots" 60 bios "$2/serial/serial.log"
+EOF
+truncate --size=0 -- "${vcalls}"
+VBOXMANAGE="${bstub}/VBoxManage" QEMU_IMG="${bstub}/qemu-img" TESSERACT=true SUDO="${bstub}/sudo-home" \
+   QIT_TEST_CALLS="${vcalls}" QUBES_BOOT_VERDICT_WAIT=60 \
+   bash "${vbox_term}/run" "${tool}" "${vbox_term}" "${me_user}" >/dev/null 2>&1 &
+vbox_term_pid="$!"
+for (( i = 0; i < 100; i++ )); do
+   if grep --quiet 'startvm vm-test' "${vcalls}"; then
+      break
+   fi
+   sleep 0.1
+done
+kill -s TERM -- "${vbox_term_pid}"
+wait "${vbox_term_pid}" || true
+assert "vbox boot: the VM is gone once a terminated qubes-image-test has ended" \
+   grep --quiet 'unregistervm vm-test --delete' "${vcalls}"
 vbox_blocked="$(mktemp --directory -- "${work}/vb.XXXXXX")"
 printf '%s\n' 'a file where the settings folder belongs' > "${vbox_blocked}/settings"
 vbox_blocked_rc=0
