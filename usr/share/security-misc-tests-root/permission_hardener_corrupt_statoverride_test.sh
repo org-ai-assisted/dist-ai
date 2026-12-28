@@ -7,11 +7,12 @@
 
 ## A dpkg-statoverride database that cannot be parsed (exit code 2) must fail
 ## 'print-diagnostics', 'disable' and 'enable'. Read as an empty one, 'disable'
-## reports success while the override stays, and 'enable' starts changing files. A database without overrides (exit code 1)
-## is fine.
+## reports success while the override stays, and 'enable' starts changing files.
+## A database without overrides (exit code 1) is fine.
 ##
-## DPKG_ADMINDIR points dpkg at throwaway databases. Requires root: writes a
-## temporary config under /etc/permission-hardener.d/.
+## DPKG_ADMINDIR points dpkg at throwaway databases. Requires root: hides the
+## hardener's config and state folders behind empty private mounts, because
+## 'enable' records every file in the policy before it reads the database.
 
 set -o errexit
 set -o nounset
@@ -28,6 +29,23 @@ if [ ! -f "${ph_bin}" ]; then
   exit 1
 fi
 
+config_dir='/etc/permission-hardener.d'
+## Must match store_dir in the script under test.
+store_dir='/var/lib/permission-hardener-v2'
+
+if [ "${1:-}" != 'in-private-mounts' ]; then
+  unshare --mount -- bash "${BASH_SOURCE[0]}" in-private-mounts
+  exit 0
+fi
+
+mkdir --parents -- "${config_dir}" "${store_dir}"
+for private_dir in "${config_dir}" "${store_dir}" \
+  /usr/lib/permission-hardener.d /usr/local/etc/permission-hardener.d; do
+  if [ -d "${private_dir}" ]; then
+    mount --types tmpfs tmpfs "${private_dir}"
+  fi
+done
+
 test_dir="$(mktemp --directory --tmpdir ph-csd-test.XXXXXX)"
 test_file="${test_dir}/file"
 touch -- "${test_file}"
@@ -35,19 +53,12 @@ mkdir -- "${test_dir}/empty" "${test_dir}/corrupt"
 touch -- "${test_dir}/empty/statoverride"
 printf '%s\n' 'corrupt' > "${test_dir}/corrupt/statoverride"
 
-config_dir='/etc/permission-hardener.d'
-config_file="${config_dir}/zz-ai-corrupt-statoverride-test.conf"
-mkdir --parents -- "${config_dir}"
-
-## Must match store_dir in the script under test.
-existing_mode_admindir='/var/lib/permission-hardener-v2/existing_mode'
+config_file="${config_dir}/test.conf"
+existing_mode_admindir="${store_dir}/existing_mode"
 
 ## invoked indirectly via 'trap ... EXIT'
 # shellcheck disable=SC2317
 cleanup() {
-  dpkg-statoverride --admindir "${existing_mode_admindir}" --remove \
-    "${test_file}" >/dev/null 2>&1 || true
-  safe-rm -f -- "${config_file}"
   safe-rm -rf -- "${test_dir}"
 }
 trap cleanup EXIT
