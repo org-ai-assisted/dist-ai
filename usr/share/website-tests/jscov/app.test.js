@@ -2037,6 +2037,16 @@ test("search from disk: missing or damaged data means no results, not an error",
   }
 });
 
+test("search from disk: a script that supplies nothing still ends the search", async () => {
+  const d = loadFromDisk('<input id="search-input"><div data-search-page></div>',
+    (w, s) => s.dispatchEvent(new w.Event("load")));
+  const input = d.w.document.getElementById("search-page-input");
+  input.value = "home";
+  input.dispatchEvent(new d.w.Event("input"));
+  await d.run();
+  assert.equal(d.w.document.querySelector(".search-page-status").textContent, "No results found.");
+});
+
 test("link previews from disk: a link that names the file finds its preview", async () => {
   const home = { appSrc: "app.min.js", url: "file:///srv/site/index.html",
     headExtra: DISK_CARRIERS.replaceAll("../", "") };
