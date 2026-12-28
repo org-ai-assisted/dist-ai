@@ -757,6 +757,29 @@ for write_method in POST PUT PATCH DELETE; do
   esac
 done
 
+## The output options are learned from a read's curl arguments only. Dropping one from a write, or
+## from the method or target, would shift the rest: a header value could become a second URL.
+out="$(run_git_api POST /repos/x --data -o- -o -)"
+case "$(argv_line_of "${out}")" in
+  *' --request POST --data -o- -o - --location '*)
+    printf '%s\n' "ok   a write's arguments reach curl unchanged"
+    ;;
+  *)
+    printf '%s\n' "FAIL: a write's arguments were changed: ${out}" >&2
+    fails=$(( fails + 1 ))
+    ;;
+esac
+out="$(run_git_api GET -o - -H https://example.com/x)" || true
+case "$(argv_line_of "${out}")" in
+  *' - -H https://example.com/x '*)
+    printf '%s\n' 'ok   a target that looks like an output option is kept'
+    ;;
+  *)
+    printf '%s\n' "FAIL: the target was taken for an output option: ${out}" >&2
+    fails=$(( fails + 1 ))
+    ;;
+esac
+
 ## HEAD must use curl's dedicated --head, never '--request HEAD'. With '-X HEAD' curl
 ## still expects a response body, so a HEAD that (under --location) follows a 302 to a
 ## blob advertising Content-Length>0 with no body hangs until timeout; --head fetches
@@ -850,4 +873,4 @@ if (( fails > 0 )); then
   printf '%s\n' "github-api-tests: ${fails} check(s) FAILED" >&2
   exit 1
 fi
-printf '%s\n' 'github-api-tests: PASSED (44 checks, 0 failed, 0 skipped)'
+printf '%s\n' 'github-api-tests: PASSED (46 checks, 0 failed, 0 skipped)'

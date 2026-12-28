@@ -86,6 +86,13 @@ target="$2"
 ## curl writes '-o -' (and the attached '-o-') to stdout. We deliver stdout ourselves from
 ## the buffer, so that flag is DROPPED from the args: left in, curl's first-output-wins
 ## would send the body to the stdout we capture for %{http_code} and discard (silent loss).
+## Only for a read, the one we buffer, and never the method or the target.
+is_read='false'
+case "${method^^}" in
+  GET|HEAD)
+    is_read='true'
+    ;;
+esac
 caller_out=''
 passed=()
 while [ "$#" -gt 0 ]; do
@@ -107,6 +114,10 @@ while [ "$#" -gt 0 ]; do
       value="${1#-o}"
       ;;
   esac
+  if [ "${is_read}" = 'false' ] || [ "${#passed[@]}" -lt 2 ]; then
+    taken=1
+    value=''
+  fi
   if [ "${value}" = '-' ] && [ -z "${caller_out}" ]; then
     caller_out='-'
   else
