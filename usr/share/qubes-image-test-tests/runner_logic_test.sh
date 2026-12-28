@@ -520,7 +520,7 @@ case "$1" in
       fi
       ;;
    showvminfo)
-      printf '%s\n' 'VMState="poweroff"'
+      printf '%s\n' "VMState=\"${QIT_TEST_VM_STATE:-poweroff}\""
       ;;
 esac
 EOF
@@ -555,6 +555,15 @@ assert "vbox boot: the VM is removed after a failure" grep --quiet 'unregistervm
 assert "vbox boot: VirtualBox cannot start -> SETUP, not a verdict on the image" \
    test "$(run_vbox_boot 1 1)" = "${SETUP_RC}"
 assert "vbox boot: the VM is removed when it cannot start" grep --quiet 'unregistervm vm-test --delete' "${vcalls}"
+assert "vbox boot: the VM cannot be stopped -> SETUP, although the verdict landed" \
+   test "$(QIT_TEST_VM_STATE=running run_vbox_boot 1 0)" = "${SETUP_RC}"
+vbox_blocked="$(mktemp --directory -- "${work}/vb.XXXXXX")"
+printf '%s\n' 'a file where the settings folder belongs' > "${vbox_blocked}/settings"
+vbox_blocked_rc=0
+VBOXMANAGE="${bstub}/VBoxManage" QIT_TEST_CALLS="${vcalls}" \
+   "${here}/../../libexec/image-test/qubes-vbox-boot" "${vbox_blocked}/disk.qcow2" vm-test bios \
+   "${vbox_blocked}/serial.log" "${vbox_blocked}" "${vbox_blocked}" >/dev/null 2>&1 || vbox_blocked_rc=$?
+assert "vbox boot: no settings folder -> SETUP" test "${vbox_blocked_rc}" = "${SETUP_RC}"
 
 ## --- qit_wait_for_verdict: a sentinel landing DURING the final sleep is still accepted (#31, coderabbit) ---
 ## The in-loop check runs, then sleeps, then the timeout trips -- a sentinel arriving in that last sleep

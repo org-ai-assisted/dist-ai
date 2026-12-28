@@ -59,9 +59,18 @@ wait_until_off() {
 
 # shellcheck disable=SC2317  ## runs via the EXIT trap
 remove_vm() {
-   [ -n "${vm_name}" ] || return 0
-   vbox controlvm "${vm_name}" poweroff >/dev/null 2>&1 || true
-   wait_until_off 30 || true
+   local attempt stopped=false
+   for attempt in 1 2 3; do
+      vbox controlvm "${vm_name}" poweroff >/dev/null 2>&1 || true
+      if wait_until_off 10; then
+         stopped=true
+         break
+      fi
+      printf '%s\n' "qubes-vbox-boot: VM '${vm_name}' still runs after poweroff attempt ${attempt}" >&2
+   done
+   ## The caller reads the serial log as root next, so the guest must no longer write to it.
+   ## die in the EXIT trap replaces the pending exit code.
+   [ "${stopped}" = true ] || die "${SETUP_RC}" "VM '${vm_name}' could not be stopped"
    vbox unregistervm "${vm_name}" --delete >/dev/null 2>&1 \
       || printf '%s\n' "qubes-vbox-boot: WARNING: could not remove VM '${vm_name}'" >&2
 }
@@ -82,12 +91,12 @@ boot_main() {
    fi
    export VBOX_USER_HOME="${work_dir}/settings"
    export VBOX_IPC_SOCKETID="${name}"
-   mkdir --parents -- "${VBOX_USER_HOME}"
+   mkdir --parents -- "${VBOX_USER_HOME}" || die "${SETUP_RC}" "cannot create '${VBOX_USER_HOME}'"
 
-   vm_name="${name}"
-   trap remove_vm EXIT
    vbox createvm --name "${name}" --ostype Debian_64 --basefolder "${work_dir}" --register >/dev/null \
       || die "${SETUP_RC}" "VBoxManage createvm failed"
+   vm_name="${name}"
+   trap remove_vm EXIT
    "${QEMU_IMG:-qemu-img}" convert -f qcow2 -O vdi "${disk}" "${vdi}" \
       || die "${SETUP_RC}" "cannot convert the disk for VirtualBox"
    ## Same shape as the KVM guest: no network, SATA disk, ttyS0 into a file.
