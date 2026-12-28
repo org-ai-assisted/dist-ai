@@ -25,7 +25,8 @@
 ## - no args is a usage error (exit 64); a root with no shippers is exit 0 (no-op).
 ##
 ## Source-tree test: set DIST_AI_REPO, or run from a checkout. No root, no network,
-## no real genmkfile.
+## no real genmkfile. The host commands of a DESTDIR=/ install (getent, adduser, privleapd,
+## systemctl) are PATH stubs that record their calls.
 
 set -o errexit
 set -o nounset
@@ -109,6 +110,35 @@ export GENMKFILE_BIN="${stub_bin}/genmkfile"
 export RECORD_LOG="${record_log}"
 export EXCLUDE_LOG="${exclude_log}"
 
+## Host-command recorder: known accounts are '0' and 'present'; PRIVLEAPD_RC and
+## SYSTEMCTL_RESTART_RC inject a rejected config and a daemon that does not start.
+host_log="${work_dir}/host-commands.log"
+export HOST_LOG="${host_log}"
+cat >"${stub_bin}/host-stub" <<'EOF'
+#!/bin/bash
+name="${0##*/}"
+printf '%s\n' "${name} $*" >> "${HOST_LOG}"
+case "${name} $*" in
+   'getent passwd 0'|'getent passwd present')
+      exit 0
+      ;;
+   getent*)
+      exit 2
+      ;;
+   privleapd*)
+      exit "${PRIVLEAPD_RC:-0}"
+      ;;
+   'systemctl restart '*)
+      exit "${SYSTEMCTL_RESTART_RC:-0}"
+      ;;
+esac
+EOF
+chmod +x -- "${stub_bin}/host-stub"
+for host_command in getent adduser privleapd systemctl; do
+   ln --symbolic -- host-stub "${stub_bin}/${host_command}"
+done
+export PATH="${stub_bin}:${PATH}"
+
 ## ---- fixtures ---------------------------------------------------------------
 ## comp_a: debian/ + usr/lib/privleap action config          -> INSTALL
 ## comp_b: usr/lib/privleap config but NO debian/             -> SKIP (not installable)
@@ -184,6 +214,44 @@ while IFS= read -r -d '' excl_line; do
 done < "${exclude_log}"
 [ "${excl_legs}" -eq "${expected_excl_legs}" ] || fail "recorded ${excl_legs} install-leg exclude list(s), want exactly ${expected_excl_legs} (comp_a, comp_d, comp_e); 0 means the recorder saw no install"
 [ "${excl_bad}" -eq 0 ] || fail "${excl_bad}/${excl_legs} install leg(s) did not pass exactly [${expected_excl}] (machine-id unprotected)"
+
+## ---- DESTDIR=/ creates missing persistent accounts and restarts privleapd ----
+## privleapd refuses to start while a [persistent-users] account is missing, and genmkfile
+## install runs no maintainer script that would create it.
+accounts_comp="$(make_comp comp_accounts debian usr/lib/privleap/conf.d/accounts.conf)"
+cat >"${accounts_comp}/usr/lib/privleap/conf.d/accounts.conf" <<'EOF'
+[allowed-users]
+User=not-persistent
+
+[persistent-users]
+User=0
+User=present
+User=missing
+
+[action:example]
+TargetUser=not-persistent
+EOF
+printf '%s' '' >"${host_log}"
+accounts_rc=0
+DESTDIR=/ "${subject}" "${accounts_comp}" >/dev/null 2>&1 || accounts_rc=$?
+[ "${accounts_rc}" -eq 0 ] || fail "subject exited ${accounts_rc} installing comp_accounts (wanted 0)"
+adduser_calls="$(grep '^adduser ' -- "${host_log}" || true)"
+[ "${adduser_calls}" = 'adduser --quiet --system --group --no-create-home --home /nonexistent missing' ] \
+   || fail "wanted exactly the 'missing' persistent account created, got: [${adduser_calls}]"
+grep --quiet --line-regexp --fixed-strings -- 'systemctl restart privleapd.service' "${host_log}" \
+   || fail "privleapd was not restarted after a DESTDIR=/ install"
+
+for injected in PRIVLEAPD_RC SYSTEMCTL_RESTART_RC; do
+   injected_rc=0
+   env "${injected}=1" DESTDIR=/ "${subject}" "${accounts_comp}" >/dev/null 2>&1 || injected_rc=$?
+   [ "${injected_rc}" -ne 0 ] || fail "${injected}=1 (privleapd unusable) still exited 0"
+done
+
+printf '%s' '' >"${host_log}"
+mkdir --parents -- "${work_dir}/throwaway"
+DESTDIR="${work_dir}/throwaway" "${subject}" "${accounts_comp}" >/dev/null 2>&1 \
+   || fail "throwaway DESTDIR install of comp_accounts failed"
+[ ! -s "${host_log}" ] || fail "a throwaway DESTDIR touched the host: $(cat -- "${host_log}")"
 
 ## ---- no args is a usage error (exit 64) -------------------------------------
 noargs_rc=0

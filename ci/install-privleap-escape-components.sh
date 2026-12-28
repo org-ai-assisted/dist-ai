@@ -29,10 +29,12 @@
 ## checkout's mode, and a dev umask (0077/0027) ships usr/libexec/<c> etc. go-less
 ## (0700/0750) -- so unlike a .deb (dh_fixperms -> 0755) the install lands them
 ## non-traversable; fixperms_installed_dirs restores .deb-faithful world-traverse after
-## each install (see its comment). The action's Command path is stable and privleapd
-## re-execs that file per call, so replacing the file suffices -- no privleapd reload. A
-## component that CHANGES an action DEFINITION (not just the invoked script) would
-## additionally need a reload; out of scope until one does.
+## each install (see its comment).
+##
+## genmkfile install runs no maintainer script, so on DESTDIR=/ this also does the two
+## things privleapd needs from them: create the [persistent-users] accounts (privleapd
+## refuses to start while one is missing) and restart privleapd on the installed code
+## and config. A privleapd that does not come up is a failure.
 ##
 ## Usage:
 ##   install-privleap-escape-components.sh <root>...
@@ -125,6 +127,56 @@ fixperms_installed_dirs() {
    done
 }
 
+## Print the User= values of a config's [persistent-users] section. A plain line match,
+## not a parser: privleapd --check-config afterwards is the authority.
+persistent_users() {
+   awk '
+      /^\[/ { in_section = ($0 == "[persistent-users]"); next }
+      in_section && sub(/^User=/, "") { print }
+   ' "$1"
+}
+
+create_persistent_users() {
+   local comp="$1" conf account accounts rc=0
+   for conf in "${comp}"/usr/lib/privleap/conf.d/*.conf "${comp}"/etc/privleap/conf.d/*.conf; do
+      [ -f "${conf}" ] || continue
+      accounts="$( persistent_users "${conf}" )"
+      while IFS= read -r account; do
+         [ -n "${account}" ] || continue
+         if getent passwd "${account}" >/dev/null; then
+            continue
+         fi
+         printf '%s\n' "${me}: creating system account '${account}' required by '${conf}'" >&2
+         if ! adduser --quiet --system --group --no-create-home --home /nonexistent "${account}"; then
+            printf '%s\n' "${me}: WARN: could not create system account '${account}'" >&2
+            rc=1
+         fi
+      done <<< "${accounts}"
+   done
+   return "${rc}"
+}
+
+restart_privleapd() {
+   local runtime_dir uid
+   if ! privleapd --check-config >&2; then
+      printf '%s\n' "${me}: ERROR: privleapd rejects the installed config; no privleap action can work" >&2
+      return 1
+   fi
+   systemctl daemon-reload
+   if ! systemctl restart privleapd.service; then
+      printf '%s\n' "${me}: ERROR: privleapd did not start; no privleap action can work" >&2
+      return 1
+   fi
+   ## leapctl@ Requires= privleapd, so it never started for a user who logged in while
+   ## privleapd was down. An account without privleap access has no socket to create.
+   for runtime_dir in /run/user/*; do
+      [ -d "${runtime_dir}" ] || continue
+      uid="${runtime_dir##*/}"
+      systemctl start "leapctl@${uid}.service" \
+         || printf '%s\n' "${me}: no privleap socket for uid '${uid}'" >&2
+   done
+}
+
 main() {
    if [ "$#" -lt 1 ]; then
       printf '%s\n' "${me}: ERROR: need at least one root to scan" >&2
@@ -209,6 +261,9 @@ main() {
 
    local rc="${scan_rc}" c
    for c in "${uniq[@]}"; do
+      if [ "${destdir_abs}" = '/' ]; then
+         create_persistent_users "${c}" || rc=1
+      fi
       printf '%s\n' "${me}: installing privleap-escape component over host: ${c}" >&2
       ## Snapshot the dest dirs that EXIST before this install, so the fixup widens
       ## only the dirs genmkfile creates (dh_fixperms scope), never a pre-existing one.
@@ -225,6 +280,9 @@ main() {
       fi
       fixperms_installed_dirs "${c}" "${destdir_abs}"
    done
+   if [ "${destdir_abs}" = '/' ]; then
+      restart_privleapd || rc=1
+   fi
    return "${rc}"
 }
 

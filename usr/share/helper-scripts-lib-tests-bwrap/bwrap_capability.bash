@@ -12,11 +12,11 @@
 ## Debian/Kicksecure with unprivileged user namespaces disabled (the historical
 ## default), or in a container without CAP_SYS_ADMIN, bwrap exists but FAILS at
 ## runtime. So actually ATTEMPT the sandbox shape the use_leaprun bwrap tests use
-## and check the real exit status.
+## and check the real exit status. bwrap's own stderr stays visible: the shape also fails
+## when /run/privleapd is missing (privleapd not running), not only without namespaces.
 bwrap_can_sandbox() {
    command -v bwrap >/dev/null 2>&1 || return 1
-   bwrap --bind / / --dev /dev --proc /proc --tmpfs /run/privleapd true \
-      >/dev/null 2>&1
+   bwrap --bind / / --dev /dev --proc /proc --tmpfs /run/privleapd true
 }
 
 ## An unusable sandbox is env-unmet (78), and only a run dist-ai-tests-all
