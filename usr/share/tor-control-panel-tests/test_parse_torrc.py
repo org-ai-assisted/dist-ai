@@ -13,6 +13,7 @@ and parsed. A valid torrc yields a TcplTorConfInfo; an invalid one yields a str
 describing the problem (the function's documented contract).
 """
 
+import copy
 import ipaddress
 import unittest
 
@@ -178,19 +179,38 @@ class TestProxyAddressColons(unittest.TestCase):
                               tcpl.tcpl_gen_torrc_contents(info))
                 self.assertTrue(info.proxy_host.startswith('['))
 
-    def test_bracketed_ipv6_address(self):
-        for value, port in (('[2001:db8::1]', 1080), ('[2001:db8::1]:9', 9)):
+    def test_ipv6_address_and_port(self):
+        for value, port in (
+            ('[2001:db8::1]', 1080), ('[2001:db8::1]:9', 9),
+            ('2001:db8::1:10000', 10000), ('2001:db8:0:0:0:0:0:1:9', 9),
+        ):
             with self.subTest(value=value):
                 info = _parse(f'DisableNetwork 0\nSocks5Proxy {value}\n')
                 self.assertIsInstance(info, tcpl.TcplTorConfInfo)
                 self.assertEqual(info.proxy_host, '[2001:db8::1]')
                 self.assertEqual(info.proxy_port, port)
 
+    def test_ipv6_address_from_the_gui_keeps_its_port(self):
+        for option, proxy_type in (
+            ('HTTPSProxy', tcpl.tcpl_proxy_type_http_str),
+            ('Socks4Proxy', tcpl.tcpl_proxy_type_socks4_str),
+            ('Socks5Proxy', tcpl.tcpl_proxy_type_socks5_str),
+        ):
+            with self.subTest(option=option):
+                info = copy.deepcopy(tcpl.tcpl_blank_tor_conf_info)
+                info.proxy_type = proxy_type
+                info.proxy_host = '2001:db8::1'
+                info.proxy_port = 9
+                self.assertIn(f'{option} [2001:db8::1]:9\n',
+                              tcpl.tcpl_gen_torrc_contents(info))
+
     def test_what_tor_rejects_is_rejected(self):
         for value in (
             '[2001:db8::1]:0', '2001:db8::99999', '2001:db8::-1',
             'host:extra:70000', 'host:extra:80', '127.0.0.1:8080:0',
             '[::1]:9:9', '127.0.0.1:abc', 'localhost:', ':80',
+            '[::1]:80]', '::1]', '::1]:80', '[foo:bar]:80', '[::1]]:80',
+            '[localhost]:80', 'fe80::1%eth0;x',
         ):
             with self.subTest(value=value):
                 self.assertIsInstance(
