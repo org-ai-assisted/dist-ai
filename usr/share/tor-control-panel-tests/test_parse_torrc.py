@@ -172,11 +172,14 @@ class TestBridgeAddressRequired(unittest.TestCase):
         )
 
     def test_missing_address_rejected(self):
-        for bridge_line in ('obfs4', 'obfs4 ', 'obfs4   '):
+        for bridge_line in ('obfs4', 'obfs4 ', 'obfs4   ', 'obfs4 \t'):
             with self.subTest(bridge_line=bridge_line):
                 self.assertIsInstance(self._parse_bridge(bridge_line), str)
                 self.assertIsInstance(
                     tcpl.tcpl_validate_bridge_lines([bridge_line]), str)
+
+    def test_tab_is_not_a_field(self):
+        self.assertIsInstance(_parse('UseBridges 0\nBridge \t obfs4\n'), str)
 
     def test_repeated_spaces_accepted(self):
         for bridge_line in ('obfs4 10.0.0.1:1', 'obfs4   10.0.0.1:1  AA cert=x'):

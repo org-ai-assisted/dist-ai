@@ -13,28 +13,38 @@ Drives the REAL dialog with a real worker thread and a stubbed restart.
 """
 
 import subprocess
+import time
 from unittest import TestCase, main, mock
 
 import tcp_testlib
 from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QDialog
 from tor_control_panel import restart_tor_gui
 from tor_control_panel import tor_control_panel_privlib as tcp_priv
 
 tcp_testlib.require_app()
 
 
-def _restart_ok(task_name: str, timeout=None) -> subprocess.CompletedProcess:
-    del timeout
-    return subprocess.CompletedProcess([task_name], 0, '', '')
+def _restart(returncode: int):
+    def run(task_name: str, timeout=None) -> subprocess.CompletedProcess:
+        del timeout
+        ## Long enough that the dialog is closed while the restart is running.
+        time.sleep(0.3)
+        return subprocess.CompletedProcess([task_name], returncode, '', 'boom')
+
+    return run
 
 
 class TestRestartDialogClose(TestCase):
-    def _check(self, close_dialog) -> None:
+    def _check(self, close_dialog, returncode: int = 0) -> None:
+        late: list = []
         with mock.patch.object(tcp_priv, 'tcpl_run_privileged_task_sync',
-                               _restart_ok), \
+                               _restart(returncode)), \
              mock.patch.object(tcp_priv.TcpTorMonitor, 'start_watch',
-                               lambda self: None):
+                               lambda self: late.append('start_watch')), \
+             mock.patch.object(restart_tor_gui, 'tcp_show_tor_restart_error',
+                               lambda *args: late.append(args)):
             dialog = restart_tor_gui.RestartTorDialog()
             thread = dialog.tor_restarter_thread
             try:
@@ -43,6 +53,10 @@ class TestRestartDialogClose(TestCase):
                 close_dialog(dialog)
                 self.assertFalse(dialog.isVisible())
                 self.assertTrue(thread.isFinished())
+                self.assertEqual(dialog.result(), QDialog.DialogCode.Rejected)
+                ## Deliver what the restart thread queued before it ended.
+                tcp_testlib.APP.processEvents()
+                self.assertEqual(late, [])
             finally:
                 ## Without this, a failing assertion would abort the whole suite.
                 thread.quit()
@@ -53,6 +67,9 @@ class TestRestartDialogClose(TestCase):
 
     def test_window_close(self):
         self._check(lambda dialog: dialog.close())
+
+    def test_failed_restart_is_silent_after_close(self):
+        self._check(lambda dialog: dialog.close(), returncode=1)
 
 
 if __name__ == '__main__':
