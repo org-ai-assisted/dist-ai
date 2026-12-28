@@ -119,7 +119,7 @@ for root in "$@"; do
    sites+=( "${base}" )
 done
 
-sandbox sync --delete "${staging}" "${SANDBOX_WORKDIR#/home/user/}" >&2 \
+sandbox sync --delete "${staging}" "${SANDBOX_WORKDIR}" >&2 \
    || die 'failed to sync the staging tree into the sandbox'
 synced=1
 
