@@ -12,6 +12,7 @@ the restart thread. Qt aborts the process when a running QThread is destroyed.
 Drives the REAL dialog with a real worker thread and a stubbed restart.
 """
 
+import os
 import subprocess
 import time
 from unittest import TestCase, main, mock
@@ -72,6 +73,16 @@ class TestRestartDialogClose(TestCase):
 
     def test_failed_restart_is_silent_after_close(self):
         self._check(lambda dialog: dialog.close(), returncode=1)
+
+    def test_exits_cleanly_without_a_display(self):
+        with mock.patch.dict(os.environ, clear=True), \
+             mock.patch.object(restart_tor_gui.os, 'geteuid',
+                               return_value=1000), \
+             mock.patch.object(restart_tor_gui, 'QApplication',
+                               side_effect=AssertionError('no display')), \
+             self.assertRaises(SystemExit) as caught:
+            restart_tor_gui.main()
+        self.assertEqual(caught.exception.code, 0)
 
 
 if __name__ == '__main__':

@@ -26,7 +26,8 @@ _GUI_ONLY = ('line break', 'trailing space')
 
 _BAD = {
     'hash': ('pa#ss', 'PROXY_AUTH_HASH'),
-    'line break': ('pa\nss', 'PROXY_AUTH_LINE_BREAK'),
+    'line break': ('pa\nss', 'PROXY_AUTH_NOT_PRINTABLE_ASCII'),
+    'not ASCII': ('caf\xe9', 'PROXY_AUTH_NOT_PRINTABLE_ASCII'),
     'quoted': ('"pass"', 'PROXY_AUTH_LEADING_QUOTE'),
     'one quote': ('"pass', 'PROXY_AUTH_LEADING_QUOTE'),
     'trailing backslash': ('pass\\', 'PROXY_AUTH_TRAILING_BACKSLASH'),

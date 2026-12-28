@@ -106,10 +106,50 @@ class TestConnectionCheckPage(TestCase):
         host = text.split('<code>')[1].split('</code>')[0]
         self.assertRegex(script, f'http://{host}[/"]')
 
+    def test_result_after_leaving_the_page_is_ignored(self):
+        with tcp_testlib.sandbox(), tcp_testlib.no_modal():
+            page = basic.ConnectCheckPage()
+            results = []
+            page.connectionAbsent.connect(results.append)
+            page.internet_check_obj.connectionAbsent.emit('shown')
+            page.cleanup()
+            page.internet_check_obj.connectionAbsent.emit('late')
+        self.assertEqual(results, ['shown'])
+
+
+class TestDisableTor(TestCase):
+    TORRC = ('DisableNetwork 0\nUseBridges 1\n'
+             'ClientTransportPlugin meek_lite exec /usr/bin/obfs4proxy\n'
+             'Bridge meek_lite 192.0.2.1:80\n')
+
+    def _disable(self, write):
+        with tcp_testlib.sandbox(self.TORRC), tcp_testlib.no_modal(), \
+             mock.patch.object(basic, 'tcpl_write_torrc', write), \
+             mock.patch.object(tcp_priv.TcpTorRestarter, 'run'), \
+             mock.patch.object(basic, 'tcpl_adjust_etc_resolv_conf',
+                               return_value=None) as adjust:
+            basic.BasicModeDialog().disable_tor()
+        return adjust
+
+    def test_clearnet_dns_is_removed(self):
+        self._disable(mock.Mock()).assert_called_once_with([])
+        self.assertIs(basic.tor_conf_info.network_enabled, False)
+
+    def test_failed_write_changes_nothing(self):
+        self._disable(mock.Mock(side_effect=RuntimeError)).assert_not_called()
+        self.assertIs(basic.tor_conf_info.network_enabled, True)
+
 
 class TestConnectingPage(TestCase):
     def _open(self, returncode):
+        self.processes = []
+
+        class RecordingStream(basic.TorLogStream):
+            def __init__(stream):
+                super().__init__()
+                self.processes.append(stream.tor_log_process)
         for patcher in (
+            mock.patch.object(basic, 'TorLogStream', RecordingStream),
             tcp_testlib.sandbox(), tcp_testlib.no_modal(),
             mock.patch.object(tcp_priv, 'tcpl_run_privileged_task_sync',
                               _restart(returncode)),
@@ -119,38 +159,58 @@ class TestConnectingPage(TestCase):
             self.enterContext(patcher)
         basic.tor_conf_info = tcpl.tcpl_parse_torrc()
         page = basic.ConnectingToTorPage()
-        process = page.tor_log_stream.tor_log_process
+        self.addCleanup(self._reap)
+        return page
 
-        def reap():
+    def _reap(self):
+        for process in self.processes:
             process.kill()
             process.wait()
-        self.addCleanup(reap)
-        return page, process
 
     def test_log_process_ends_after_failed_restart(self):
-        page, process = self._open(1)
+        page = self._open(1)
         _spin_until(lambda: page.connect_state
                     == basic.TorConnectState.DIED_PREPARING)
         self.assertEqual(page.connect_state, basic.TorConnectState.DIED_PREPARING)
         page.cleanup()
-        self.assertIsNotNone(process.poll())
+        self.assertNotIn(None, [p.poll() for p in self.processes])
 
     def test_log_process_ends_after_successful_restart(self):
-        page, process = self._open(0)
+        page = self._open(0)
         _spin_until(lambda: page.tor_log_thread is not None)
         self.assertIsNotNone(page.tor_log_thread)
         page.cleanup()
-        self.assertIsNotNone(process.poll())
+        self.assertEqual(len(self.processes), 1)
+        self.assertNotIn(None, [p.poll() for p in self.processes])
+
+    def test_log_is_not_read_before_the_restart(self):
+        ## The restart replaces the log file of the previous Tor process.
+        page = self._open(0)
+        self.addCleanup(page.cleanup)
+        self.assertEqual(self.processes, [])
+
+    def test_timer_is_stopped(self):
+        page = self._open(0)
+        page.cleanup()
+        self.assertFalse(page.track_timer.isActive())
+
+    def test_offers_bridges_when_it_recommends_them(self):
+        page = self._open(0)
+        self.addCleanup(page.cleanup)
+        page.connect_state = basic.TorConnectState.DIED_SETTING_UP
+        page.sync_ui_state()
+        self.assertIn('Configure Bridges', page.guidance_label.text())
+        self.assertFalse(page.configure_bridges_button.isHidden())
 
     def test_failure_after_leaving_the_page_is_ignored(self):
-        page, _ = self._open(1)
+        page = self._open(1)
         page.cleanup()
         with mock.patch.object(basic, 'tcp_get_tor_journal_logs') as journal:
             page.tor_restart_failed('late')
         journal.assert_not_called()
 
     def test_monitor_is_stopped(self):
-        page, _ = self._open(0)
+        page = self._open(0)
         controller = page.tor_monitor.tor_controller = mock.Mock()
         page.cleanup()
         controller.close.assert_called_once()
@@ -170,7 +230,7 @@ class TestConnectingPage(TestCase):
                 'circuit_create'),
             'CONNECTED': ('done',),
         }
-        page, _ = self._open(0)
+        page = self._open(0)
         self.addCleanup(page.cleanup)
         for state, tags in stages.items():
             for tag in tags:

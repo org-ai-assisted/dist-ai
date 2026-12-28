@@ -15,7 +15,9 @@ torrc file -- reproducing the real tcp-write-torrc helper's effect without root.
 """
 
 import copy
+import subprocess
 import unittest
+from unittest import mock
 
 import tcp_testlib
 from tor_control_panel import tor_control_panel_lib as tcpl
@@ -58,6 +60,16 @@ class _RecordingWriteProc:
 
 
 class TestWriteTorrc(unittest.TestCase):
+    def test_timeout_of_a_root_helper_is_reported(self):
+        ## pkexec runs as root, so the user may not signal it.
+        proc = mock.Mock()
+        proc.communicate.side_effect = subprocess.TimeoutExpired('pkexec', 15)
+        proc.terminate.side_effect = PermissionError
+        with mock.patch.object(tcpl, 'tcpl_run_privileged_task_async',
+                               return_value=proc), \
+             self.assertRaisesRegex(RuntimeError, 'timed out'):
+            tcpl.tcpl_write_torrc('DisableNetwork 0\n')
+
     def test_write_lands_in_torrc_file(self):
         info = _blank()
         info.network_enabled = True

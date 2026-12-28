@@ -115,6 +115,15 @@ class TestInitialBootstrapStatus(unittest.TestCase):
              'SUMMARY': 'Connected to a relay, a=b'},
         )
 
+    def test_status_during_connection_trouble(self):
+        controller = mock.Mock()
+        controller.get_info.return_value = (
+            'WARN BOOTSTRAP PROGRESS=3 TAG=conn_proxy '
+            'SUMMARY="Connecting to proxy" WARNING="Connection refused"')
+        info = tcpl.tcpl_get_tor_bootstrap_info(controller)
+        self.assertEqual(
+            (info.get('PROGRESS'), info.get('TAG')), ('3', 'conn_proxy'))
+
     def test_malformed_reply_yields_no_info(self):
         for reply in ('', 'NOTICE', 'NOTICE BOOTSTRAP PROGRESS',
                       'NOTICE BOOTSTRAP SUMMARY="unterminated'):

@@ -61,6 +61,45 @@ class TestExpertMode(TestCase):
             self.assertFalse(tcp_priv.tcp_stop_tor(None))
         self.assertNotIn('restart', box.call_args.args[2])
 
+    def test_late_bootstrap_event_does_not_revive_a_stopped_tor(self):
+        dialog = expert.ExpertModeDialog()
+        dialog.tor_active_changed(True)
+        dialog.tor_active_changed(False)
+        dialog.tor_bootstrap_changed(85, 'ap_conn_done', 'late')
+        self.assertEqual(dialog.tor_status, tcpl.TcplTorStatus.STOPPED)
+
+    def test_restart_failure_after_cleanup_is_not_shown(self):
+        dialog = expert.ExpertModeDialog()
+        with mock.patch.object(expert, 'tcp_create_thread_for_object',
+                               return_value=None), \
+             mock.patch.object(tcp_priv, 'tcp_show_message_box') as box:
+            dialog.restart_tor()
+            dialog.tor_restarter.torStartFailed.emit('shown')
+            box.assert_called_once()
+            dialog.cleanup_app()
+            dialog.tor_restarter.torStartFailed.emit('late')
+            box.assert_called_once()
+
+    def test_clearnet_dns_only_with_network(self):
+        for enabled, lines in ((True, ['meek_lite 192.0.2.1:80']), (False, [])):
+            with self.subTest(enabled):
+                dialog = expert.ExpertModeDialog()
+
+                def sync(dialog=dialog, enabled=enabled):
+                    dialog.tor_conf_info.network_enabled = enabled
+                    dialog.tor_conf_info.bridge_line_list = [
+                        'Bridge meek_lite 192.0.2.1:80']
+                    return True
+                with mock.patch.object(
+                        dialog, 'sync_config_ui_to_tor_conf_info', sync), \
+                     mock.patch.object(dialog, 'sync_config_info'), \
+                     mock.patch.object(dialog, 'restart_tor'), \
+                     mock.patch.object(expert, 'tcpl_write_torrc'), \
+                     mock.patch.object(expert, 'tcpl_adjust_etc_resolv_conf',
+                                       return_value=None) as adjust:
+                    dialog.accept_tor_config()
+                adjust.assert_called_once_with(lines)
+
 
 class TestMonitor(TestCase):
     """Drives the REAL monitor against a fake run directory and controller."""

@@ -27,7 +27,7 @@ tcp_testlib.require_app()
 
 
 class TestNetworkTest(TestCase):
-    def _run(self, curl_rc: int, reply: str = '') -> subprocess.CompletedProcess:
+    def _run(self, curl_rc: int, reply: str = '', config: str = '') -> subprocess.CompletedProcess:
         with tempfile.TemporaryDirectory(prefix='tcp-test-') as tmp:
             curl = Path(tmp, 'curl.anondist-orig')
             curl.write_text(
@@ -35,7 +35,7 @@ class TestNetworkTest(TestCase):
             curl.chmod(0o755)
             return subprocess.run(
                 ['/bin/bash', str(_SCRIPT)],
-                input='', capture_output=True, text=True, timeout=30, check=False,
+                input=config, capture_output=True, text=True, timeout=30, check=False,
                 env={**os.environ, 'PATH': f"{tmp}:{os.environ['PATH']}"},
             )
 
@@ -56,6 +56,23 @@ class TestNetworkTest(TestCase):
                 proc = self._run(0, reply)
                 self.assertEqual(proc.returncode, 1)
                 self.assertIn('Unexpected reply', proc.stderr)
+
+    def test_proxy_host_cannot_change_the_url(self):
+        for host in ('user@127.0.0.1', '127.0.0.1:22#', 'a/b', '[::1]@x', 'a?b'):
+            with self.subTest(host):
+                proc = self._run(
+                    0, 'NetworkManager is online',
+                    f'PROXY_TYPE=http\nPROXY_HOST={host}\nPROXY_PORT=9\n')
+                self.assertEqual(proc.returncode, 1)
+                self.assertIn('Invalid proxy host', proc.stderr)
+
+    def test_proxy_hosts_from_the_gui_are_accepted(self):
+        for host in ('127.0.0.1', 'proxy.example.org', '[2001:db8::1]'):
+            with self.subTest(host):
+                proc = self._run(
+                    0, 'NetworkManager is online',
+                    f'PROXY_TYPE=http\nPROXY_HOST={host}\nPROXY_PORT=9\n')
+                self.assertEqual((proc.returncode, proc.stderr), (0, ''))
 
 
 if __name__ == '__main__':
