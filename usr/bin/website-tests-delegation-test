@@ -251,6 +251,14 @@ fi
 ## Sandbox stubs: a `sandbox` on PATH (only its existence is probed by the wrapper)
 ## and a driver stub that records its invocation and returns a configurable code.
 stub_dir="$(mktemp --directory)"
+## The stubs must be executable, and a temporary folder can be noexec.
+printf '%s\n' '#!/bin/bash' 'exit 0' > "${stub_dir}/exec-probe"
+chmod +x -- "${stub_dir}/exec-probe"
+if ! "${stub_dir}/exec-probe" 2>/dev/null; then
+   printf '%s\n' "website-tests-delegation-test: FATAL: ${stub_dir} is mounted noexec; set TMPDIR to an executable folder" >&2
+   safe-rm --recursive --force -- "${stub_dir}" "${pyshadow}"
+   exit 1
+fi
 marker="${stub_dir}/driver-invoked"
 cleanup(){ safe-rm --recursive --force -- "${stub_dir}" "${pyshadow}"; }
 trap cleanup EXIT
@@ -269,7 +277,13 @@ cat > "${stub_dir}/provision" <<'STUB'
 [ -n "${PROVISION_ARGV_CAPTURE:-}" ] && printf '%s\n' "$*" >> "${PROVISION_ARGV_CAPTURE}"
 exit 0
 STUB
-chmod +x -- "${stub_dir}/sandbox" "${stub_dir}/driver" "${stub_dir}/provision"
+## The driver for the source checks: records that it ran and returns a configurable code.
+cat > "${stub_dir}/source-driver" <<'STUB'
+#!/bin/bash
+printf '%s\n' "$@" > "${DRIVER_MARKER}-source"
+exit "${SOURCE_DRIVER_RC:-0}"
+STUB
+chmod +x -- "${stub_dir}/sandbox" "${stub_dir}/driver" "${stub_dir}/provision" "${stub_dir}/source-driver"
 
 out="${stub_dir}/out.log"
 
@@ -303,6 +317,7 @@ run_wrapper(){
        SECURE_TERMINAL_SITE_REPO="${SECURE_TERMINAL_SITE_REPO}" \
        ORG_AI_ASSISTED_REPO="${ORG_AI_ASSISTED_REPO}" \
        DRIVER_MARKER="${marker}" \
+       WEBSITE_TESTS_SOURCE_DRIVER="${stub_dir}/source-driver" \
        "$@" \
        "${website_tests}" > "${out}" 2>&1 || rc="$?"
    printf '%s' "${rc}"
@@ -325,6 +340,39 @@ safe-rm --force -- "${marker}"
 rc="$(run_wrapper "${driver_env}" 'DRIVER_RC=0')"
 if [ "${rc}" = '0' ]; then pass 'delegated success -> wrapper zero'; else fail "delegated success not green (rc=${rc}); see ${out}"; fi
 if [ -f "${marker}" ]; then pass 'driver invoked on success path'; else fail 'driver not invoked on success path'; fi
+
+## Scenario 2b: with a sandbox, the source checks go to their driver and none runs here.
+if [ "$(cut --delimiter='=' --fields=1 -- "${marker}-source" 2>/dev/null | head -n 1)" = 'output-lies.github.io' ]; then
+   pass 'source checks delegated with site=root pairs'
+else
+   fail 'source checks were not delegated to their driver'
+fi
+if ! grep --quiet --extended-regexp '[0-9]+ pass,|assertions passed' -- "${out}"; then
+   pass 'no unit test ran on this machine'
+else
+   fail 'a unit test ran on this machine despite a sandbox'
+fi
+rc="$(run_wrapper "${driver_env}" 'DRIVER_RC=0' 'SOURCE_DRIVER_RC=1')"
+if [ "${rc}" = '1' ] && grep --quiet --line-regexp 'website-tests: suite-complete' -- "${out}"; then
+   pass 'a source finding is a complete red'
+else
+   fail "a source finding gave rc=${rc}, or no suite-complete marker"
+fi
+rc="$(run_wrapper "${driver_env}" 'DRIVER_RC=0' 'SOURCE_DRIVER_RC=3')"
+if [ "${rc}" = '1' ] && ! grep --quiet --line-regexp 'website-tests: suite-complete' -- "${out}"; then
+   pass 'source checks that did not finish are never a complete run'
+else
+   fail "unfinished source checks gave rc=${rc}, or claimed suite-complete"
+fi
+## The real driver against a sandbox that exits 0 without running anything: exit 3, not green.
+rc=0
+env --unset=DIST_AI_IN_SANDBOX PATH="${stub_dir}:${PATH}" "${website_tests%/*}/website-tests-source-sandbox" \
+   "output-lies.github.io=${roots[0]}" > "${out}" 2>&1 || rc="$?"
+if [ "${rc}" = '3' ]; then
+   pass 'source driver: a run without the completion marker is not green'
+else
+   fail "source driver: a run without the completion marker gave rc=${rc}, want 3"
+fi
 
 ## Scenario 3: with the sandbox disabled, the wrapper does NOT delegate and surfaces
 ## the browser lanes as env-unmet SKIP (exit 78) for the orchestrator's --allow-skip
@@ -376,7 +424,7 @@ SBSTUB
       fail "website-tests-sandbox did not default the sandbox target (got '$(head -n 1 -- "${tgt_cap}" 2>/dev/null)')"
    fi
    ## Every website driver takes the one shared default, so none can fall back to a local qube.
-   for driver in "${wts}" "${wts%/*}"/webcheck-*-sandbox; do
+   for driver in "${wts}" "${wts%/*}/website-tests-source-sandbox" "${wts%/*}"/webcheck-*-sandbox; do
       if grep --quiet --line-regexp ' *sandbox_default_target' -- "${driver}" \
          && ! grep --quiet 'QUBE_CTL_TARGET:[=-]' -- "${driver}"; then
          pass "${driver##*/} uses the shared default target"

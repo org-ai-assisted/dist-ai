@@ -62,6 +62,8 @@ export LC_ALL=C
 ##     unprivileged caller, and runs the whole privleap --fuzz category (in-process
 ##     parser fuzz + live-daemon session fuzz) as it. Same reason as the setup
 ##     script: root + a checkout arg no orchestrator lane passes.
+##   website-tests-source-sandbox  the sandbox DELEGATE for the source checks of
+##     website-tests; it needs a site argument (same shape as website-tests-sandbox).
 ##   website-tests-all  a thin front for the website-tests engine: runs the FULL
 ##     family (every Pages site + the cross-site checks) by exec-ing the registered
 ##     website-tests engine with no selector. Registering it would run that whole
@@ -76,6 +78,7 @@ allowed_unregistered=(
    'secure-terminal-tests-coverage'
    'dm-stripped-setx-audit'
    'website-tests-sandbox'
+   'website-tests-source-sandbox'
    'website-tests-all'
    'website-tests-single'
    'privleap-tests-session-fuzz-setup'

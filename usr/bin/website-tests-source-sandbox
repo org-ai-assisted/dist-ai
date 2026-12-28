@@ -1,0 +1,115 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## style-ok: no-has -- standalone host/sandbox driver; does not source helper-scripts.
+
+## Run the source checks of website-tests (its unit tests, then the checks that read the site's
+## files) in the sandbox instead of on this machine.
+##
+## Usage: website-tests-source-sandbox <site>=<root> [<site>=<root> ...]
+## Exit: 0 = all passed | 1 = ran to the end and found problems | 3 = did not run to the end.
+
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+die() {
+  printf '%s\n' "website-tests-source-sandbox: $1" >&2
+  exit 3
+}
+
+## Per run, so that two gates at the same time do not delete each other's files.
+readonly SANDBOX_WORKDIR="/home/user/.cache/sandbox-runs/website-tests-source-run.$$"
+
+usr_dir="$(dirname -- "$(dirname -- "$(readlink --canonicalize -- "$0")")")"
+# shellcheck source=../libexec/dist-ai/sandbox-has.bsh
+source "${usr_dir}/libexec/dist-ai/sandbox-has.bsh"
+sandbox_default_target
+
+[ "$#" -gt 0 ] || die 'usage: website-tests-source-sandbox <site>=<root> [<site>=<root> ...]'
+
+mkdir --parents -- "$(dirname -- "${SANDBOX_WORKDIR}")"
+staging="$(mktemp --directory -- "$(dirname -- "${SANDBOX_WORKDIR}")/website-tests-source-stage.XXXXXXXX")"
+synced='false'
+# shellcheck disable=SC2317  # called by the EXIT trap
+cleanup() {
+  safe-rm --recursive --force -- "${staging}" || true
+  if [ "${synced}" = 'true' ]; then
+    sandbox exec --pid-scope private -- safe-rm --recursive --force -- "${SANDBOX_WORKDIR}" >/dev/null 2>&1 || true
+  fi
+}
+trap cleanup EXIT
+
+## An empty HOME: website-tests must check only the sites given here, never a checkout it finds there.
+## An own temporary folder: the tests execute stubs, and /tmp can be noexec.
+mkdir --parents -- "${staging}/home" "${staging}/tmp" "${staging}/usr/bin" "${staging}/usr/share" \
+  "${staging}/usr/lib/python3/dist-packages"
+for tool in website-tests site-generate svg-rasterize image-optimize secure-terminal-shots-inventory; do
+  cp --archive -- "${usr_dir}/bin/${tool}" "${staging}/usr/bin/" || die "missing tool: ${tool}"
+done
+for data in website-tests domsnap-engine dist-ai-tests-common; do
+  cp --archive -- "${usr_dir}/share/${data}" "${staging}/usr/share/" || die "missing data: ${data}"
+done
+mkdir --parents -- "${staging}/usr/share/secure-terminal-shots"
+## Only the module the shot inventory imports; the folder itself holds the screenshot generator.
+cp --archive -- "${usr_dir}/share/secure-terminal-shots/shots_site_refs.py" \
+  "${staging}/usr/share/secure-terminal-shots/" || die 'missing module: shots_site_refs.py'
+cp --archive -- "${usr_dir}/lib/python3/dist-packages/dist_ai" "${staging}/usr/lib/python3/dist-packages/" \
+  || die 'missing python package: dist_ai'
+
+remote_env=("HOME=${SANDBOX_WORKDIR}/home" "TMPDIR=${SANDBOX_WORKDIR}/tmp" 'DIST_AI_IN_SANDBOX=1')
+if [ -n "${CHECK_SITE_TODAY:-}" ]; then
+  remote_env+=("CHECK_SITE_TODAY=${CHECK_SITE_TODAY}")
+fi
+for pair in "$@"; do
+  site="${pair%%=*}"
+  root="$(readlink --canonicalize -- "${pair#*=}")"
+  [ -f "${root}/index.html" ] || die "not a site root (no index.html): ${root}"
+  case "${site}" in
+    output-lies.github.io)
+      variable='OUTPUT_LIES_REPO'
+      ;;
+    secure-terminal.github.io)
+      variable='SECURE_TERMINAL_SITE_REPO'
+      ;;
+    org-ai-assisted.github.io)
+      variable='ORG_AI_ASSISTED_REPO'
+      ;;
+    computer-security-research.github.io)
+      variable='COMPUTER_SECURITY_RESEARCH_REPO'
+      ;;
+    *)
+      die "unknown site: ${site}"
+      ;;
+  esac
+  ## The folder keeps its name: baselines and sub-site rules are looked up by it.
+  staged="roots/${site}/${root##*/}"
+  mkdir --parents -- "${staging}/${staged}"
+  rsync --archive --exclude='.git' -- "${root}/" "${staging}/${staged}/" || die "cannot copy ${root}"
+  remote_env+=("${variable}=${SANDBOX_WORKDIR}/${staged}")
+done
+
+sandbox sync --delete "${staging}" "${SANDBOX_WORKDIR}" >&2 || die 'failed to sync into the sandbox'
+synced='true'
+
+rc=0
+sandbox exec --pid-scope private -- env --chdir="${SANDBOX_WORKDIR}" "${remote_env[@]}" \
+  ./usr/bin/website-tests --source-checks-only 2>&1 | tee -- "${staging}/log" || rc="${PIPESTATUS[0]}"
+
+## The marker, not only the exit code: a dropped connection or a failed unit test also exits non-zero.
+if grep --quiet --fixed-strings --line-regexp 'website-tests: source-checks-complete' -- "${staging}/log"; then
+  case "${rc}" in
+    0 | 1)
+      exit "${rc}"
+      ;;
+  esac
+fi
+die "the checks did not run to the end (rc=${rc})"

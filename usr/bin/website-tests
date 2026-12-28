@@ -191,8 +191,15 @@ fi
 ## environment can never widen or abort the run. An unknown name is a hard error, never a silent
 ## fall-through to the full family gate.
 requested_site=''
+## --source-checks-only: the unit tests and the checks that read the site's files, no browser and no
+## tool lane. website-tests-source-sandbox runs this mode on the server.
+source_checks_only='false'
 while [ "$#" -gt 0 ]; do
    case "$1" in
+      --source-checks-only)
+         source_checks_only='true'
+         shift
+         ;;
       --site)
          ## An EMPTY value ($2 absent or '') must NOT fall through to the full family gate -- that
          ## would silently widen the run, breaking the contract above. Reject it.
@@ -231,118 +238,134 @@ if { [ ! -v HOME ] || [ -z "${HOME}" ]; } \
    exit 1
 fi
 
-## Unit regression for check_site's own logic (the image-format gate + the
-## render-source recognition it depends on). Fixture-based, no site checkout or
-## image tools needed; a failure here is a real logic regression, so it fails the
-## run outright rather than hiding behind the no-checkout SKIP below.
-run_required_unit_test check_site_test.py
-
-## Unit regression for check_mobile's browser-free logic (page discovery +
-## gate wiring). Playwright is imported inside its main(), so this test runs
-## everywhere without a browser; a failure is a real logic regression.
-run_required_unit_test check_mobile_test.py
-
-## Unit regression for check_width's browser-free logic (the offender predicate +
-## gate wiring). Playwright is imported inside its main(), so this runs everywhere
-## without a browser; a failure is a real logic regression.
-run_required_unit_test check_width_test.py
-
-## Unit regression for check_footer's browser-free logic (the misalignment
-## predicate + gate wiring). Playwright is imported inside its main(), so this runs
-## everywhere without a browser; a failure is a real logic regression.
-run_required_unit_test check_footer_test.py
-
-## Unit regression for check_seo's logic (host derivation, sitemap/robots
-## renderers, the PNG size probe, the drift gate + its main() wiring). Pure
-## stdlib, no site checkout; a failure is a real logic regression.
-run_required_unit_test check_seo_test.py
-
-## Canary for check_og_image's social-preview gate (every served page carries an og:image that
-## resolves in the built tree, a generated card also carries its width/height; redirect stubs +
-## the results plane exempt) + its wiki-policy main() wiring. Pure stdlib, no site checkout.
-run_required_unit_test check_og_image_test.py
-
-## Regression for site-generate's write-safety guards (dirty fail-closed,
-## symlink refusal). Uses git in a tempdir; no site checkout. A failure is a
-## real logic regression.
-run_required_unit_test site_generate_test.py
-
-## Canary for webcheck.svg_safety's detector (every malicious SVG fixture flagged, a
-## clean one passes); pure stdlib + defusedxml, no site checkout. A failure is a real
-## logic regression.
-run_required_unit_test check_svg_safety_test.py
-
-## Canary for webcheck.svg_raster (safe SVG -> minimized PNG) + the svg-rasterize CLI + the
-## site-generate favicon path that consumes it: a benign SVG rasterizes to a PNG at the
-## requested size, every unsafe/undecodable/oversize SVG is refused fail-closed (nothing
-## written), and the favicon path rejects an unsafe favicon.svg. It drives rsvg-convert +
-## image-optimize (optipng/jpegoptim), which are Recommends -- NOT Depends -- so a host
-## installed with --no-install-recommends lacks them. Run it as a required unit only when
-## they are present (CI / sandbox); otherwise NOTICE-skip so website-tests stays green on a
-## Depends-only host (the image suites are opt-in by the same control-file rationale). Where
-## it runs, a failure is a real logic regression.
-if command -v rsvg-convert >/dev/null 2>&1 \
-   && command -v optipng >/dev/null 2>&1 \
-   && command -v jpegoptim >/dev/null 2>&1; then
-   run_required_unit_test check_svg_raster_test.py
-else
-   printf '%s\n' "website-tests: NOTICE: skipping check_svg_raster_test.py (rsvg-convert/optipng/jpegoptim not installed; Recommends-only image tools)" >&2
+## Where the source checks run: in the sandbox when there is one, like the browser lanes, so that a
+## publish gate costs this machine nothing but the transport. Here only without a sandbox, or
+## already inside it.
+source_driver=''
+if [ "${source_checks_only}" = 'false' ] && [ "${DIST_AI_IN_SANDBOX:-}" != '1' ] \
+      && [ "${WEBSITE_TESTS_NO_SANDBOX:-}" != '1' ] && command -v sandbox >/dev/null 2>&1; then
+   source_driver="${WEBSITE_TESTS_SOURCE_DRIVER:-${script_dir}/website-tests-source-sandbox}"
+   if [ ! -x "${source_driver}" ]; then
+      printf '%s\n' "website-tests: FATAL: '${source_driver}' is not an executable driver (required; ships in this package)" >&2
+      exit 1
+   fi
 fi
 
-## Unit regression for check_console's browser-free logic (allowlist fail-closed, hit
-## classification, off-origin, URL join, retry clamp, page enumeration). Playwright is
-## imported inside check(), so this runs everywhere without a browser.
-run_required_unit_test check_console_test.py
+run_unit_tests() {
+   ## Unit regression for check_site's own logic (the image-format gate + the
+   ## render-source recognition it depends on). Fixture-based, no site checkout or
+   ## image tools needed; a failure here is a real logic regression, so it fails the
+   ## run outright rather than hiding behind the no-checkout SKIP below.
+   run_required_unit_test check_site_test.py
 
-## Unit regression for check_forced_reflow's browser-free logic (forced-event detection, first-party
-## stack attribution, ?h= buster strip, URL join, percent-encoded page enumeration, the two required
-## argparse groups, classify_probe's post-settle verdict incl. redirect/final-404/trace-loss fail-closed,
-## _is_engine_absent, and empty-paths rejection). The chromium trace runs only inside check(), so this
-## unit runs everywhere.
-run_required_unit_test check_forced_reflow_test.py
+   ## Unit regression for check_mobile's browser-free logic (page discovery +
+   ## gate wiring). Playwright is imported inside its main(), so this test runs
+   ## everywhere without a browser; a failure is a real logic regression.
+   run_required_unit_test check_mobile_test.py
 
-## Unit regression for the Speculation Rules + View Transitions gate's browser-free logic
-## (canonical-bytes/hash invariant, JSON + CSS shape validators, CDP-event classifiers, and
-## site.check_speculation_rules/check_view_transition end to end against a built fixture). The
-## functional chromium/CDP proof is the check_webplatform.py browser lane below; playwright is
-## imported only there, so this unit runs everywhere.
-run_required_unit_test check_webplatform_test.py
+   ## Unit regression for check_width's browser-free logic (the offender predicate +
+   ## gate wiring). Playwright is imported inside its main(), so this runs everywhere
+   ## without a browser; a failure is a real logic regression.
+   run_required_unit_test check_width_test.py
 
-## Unit regression for the vnu HTML-conformance lane's vnu-free engine (message
-## ASCII-normalization, file:url->path mapping, error/info/problem classification, baseline
-## round-trip, the accept-baseline comparison incl. missing-baseline-fails-closed). vnu itself
-## is sandbox/JRE-only and not invoked by the engine, so this runs everywhere.
-run_required_unit_test check_vnu_test.py
-run_required_unit_test check_axe_test.py
+   ## Unit regression for check_footer's browser-free logic (the misalignment
+   ## predicate + gate wiring). Playwright is imported inside its main(), so this runs
+   ## everywhere without a browser; a failure is a real logic regression.
+   run_required_unit_test check_footer_test.py
 
-## Unit regression for the shared chromium-launch hardening (dist_ai.webcheck._browser):
-## the memory-safe default flags are always applied and NO webcheck module launches a bare
-## chromium.launch() -- the missing --disable-dev-shm-usage that crashed the renderer on a
-## clean a11y result. Pure stdlib (no browser), so it runs everywhere.
-run_required_unit_test check_browser_test.py
+   ## Unit regression for check_seo's logic (host derivation, sitemap/robots
+   ## renderers, the PNG size probe, the drift gate + its main() wiring). Pure
+   ## stdlib, no site checkout; a failure is a real logic regression.
+   run_required_unit_test check_seo_test.py
 
-## Unit regression for the WCAG 2.5.8 tap-target lane's browser-free geometry engine (under-size,
-## the spacing exception incl. circle-vs-rect, the inline exemption, and the whole evaluate()
-## verdict). The browser side only extracts rectangles; this tests every size/spacing decision
-## with no browser, so it runs everywhere. The browser audit of real pages runs via the
-## webcheck-taptarget-sandbox delegation below.
-run_required_unit_test check_taptarget_test.py
+   ## Canary for check_og_image's social-preview gate (every served page carries an og:image that
+   ## resolves in the built tree, a generated card also carries its width/height; redirect stubs +
+   ## the results plane exempt) + its wiki-policy main() wiring. Pure stdlib, no site checkout.
+   run_required_unit_test check_og_image_test.py
 
-## Unit regression for the cspell spell-check lane's browser-free logic (issue-line parser,
-## baseline round-trip, finding_key, scan_root new-vs-baseline, fail-loud error handling).
-## cspell itself is npm/sandbox-only and STUBBED in the test, so this runs everywhere.
-run_required_unit_test check_spelling_test.py
+   ## Regression for site-generate's write-safety guards (dirty fail-closed,
+   ## symlink refusal). Uses git in a tempdir; no site checkout. A failure is a
+   ## real logic regression.
+   run_required_unit_test site_generate_test.py
 
-## Unit regression for the dom-snapshot lane's browser-free logic (page-slug/list parse, the
-## mount-host scrub incl. percent-encoded, the manifest volatile-header normalizer, mode catalog,
-## normalize_dir, the capture/traversal hardening, and the wiki-* engine argv mapping). Playwright
-## is imported inside capture(), so this runs everywhere.
-run_required_unit_test check_domsnapshot_test.py
+   ## Canary for webcheck.svg_safety's detector (every malicious SVG fixture flagged, a
+   ## clean one passes); pure stdlib + defusedxml, no site checkout. A failure is a real
+   ## logic regression.
+   run_required_unit_test check_svg_safety_test.py
 
-## Unit regression for the dom-snapshot engine's normalize.py -- the DOM_DIFF_HOST_SCRUB
-## cross-host scrub, the prettify DoS cap, mw.user.options balance, all-malformed fail-loud. bs4 +
-## lxml only, no browser.
-run_required_unit_test ../domsnap-engine/tests/test_host_scrub.py
+   ## Canary for webcheck.svg_raster (safe SVG -> minimized PNG) + the svg-rasterize CLI + the
+   ## site-generate favicon path that consumes it: a benign SVG rasterizes to a PNG at the
+   ## requested size, every unsafe/undecodable/oversize SVG is refused fail-closed (nothing
+   ## written), and the favicon path rejects an unsafe favicon.svg. It drives rsvg-convert +
+   ## image-optimize (optipng/jpegoptim), which are Recommends -- NOT Depends -- so a host
+   ## installed with --no-install-recommends lacks them. Run it as a required unit only when
+   ## they are present (CI / sandbox); otherwise NOTICE-skip so website-tests stays green on a
+   ## Depends-only host (the image suites are opt-in by the same control-file rationale). Where
+   ## it runs, a failure is a real logic regression.
+   if command -v rsvg-convert >/dev/null 2>&1 \
+      && command -v optipng >/dev/null 2>&1 \
+      && command -v jpegoptim >/dev/null 2>&1; then
+      run_required_unit_test check_svg_raster_test.py
+   else
+      printf '%s\n' "website-tests: NOTICE: skipping check_svg_raster_test.py (rsvg-convert/optipng/jpegoptim not installed; Recommends-only image tools)" >&2
+   fi
+
+   ## Unit regression for check_console's browser-free logic (allowlist fail-closed, hit
+   ## classification, off-origin, URL join, retry clamp, page enumeration). Playwright is
+   ## imported inside check(), so this runs everywhere without a browser.
+   run_required_unit_test check_console_test.py
+
+   ## Unit regression for check_forced_reflow's browser-free logic (forced-event detection, first-party
+   ## stack attribution, ?h= buster strip, URL join, percent-encoded page enumeration, the two required
+   ## argparse groups, classify_probe's post-settle verdict incl. redirect/final-404/trace-loss fail-closed,
+   ## _is_engine_absent, and empty-paths rejection). The chromium trace runs only inside check(), so this
+   ## unit runs everywhere.
+   run_required_unit_test check_forced_reflow_test.py
+
+   ## Unit regression for the Speculation Rules + View Transitions gate's browser-free logic
+   ## (canonical-bytes/hash invariant, JSON + CSS shape validators, CDP-event classifiers, and
+   ## site.check_speculation_rules/check_view_transition end to end against a built fixture). The
+   ## functional chromium/CDP proof is the check_webplatform.py browser lane below; playwright is
+   ## imported only there, so this unit runs everywhere.
+   run_required_unit_test check_webplatform_test.py
+
+   ## Unit regression for the vnu HTML-conformance lane's vnu-free engine (message
+   ## ASCII-normalization, file:url->path mapping, error/info/problem classification, baseline
+   ## round-trip, the accept-baseline comparison incl. missing-baseline-fails-closed). vnu itself
+   ## is sandbox/JRE-only and not invoked by the engine, so this runs everywhere.
+   run_required_unit_test check_vnu_test.py
+   run_required_unit_test check_axe_test.py
+
+   ## Unit regression for the shared chromium-launch hardening (dist_ai.webcheck._browser):
+   ## the memory-safe default flags are always applied and NO webcheck module launches a bare
+   ## chromium.launch() -- the missing --disable-dev-shm-usage that crashed the renderer on a
+   ## clean a11y result. Pure stdlib (no browser), so it runs everywhere.
+   run_required_unit_test check_browser_test.py
+
+   ## Unit regression for the WCAG 2.5.8 tap-target lane's browser-free geometry engine (under-size,
+   ## the spacing exception incl. circle-vs-rect, the inline exemption, and the whole evaluate()
+   ## verdict). The browser side only extracts rectangles; this tests every size/spacing decision
+   ## with no browser, so it runs everywhere. The browser audit of real pages runs via the
+   ## webcheck-taptarget-sandbox delegation below.
+   run_required_unit_test check_taptarget_test.py
+
+   ## Unit regression for the cspell spell-check lane's browser-free logic (issue-line parser,
+   ## baseline round-trip, finding_key, scan_root new-vs-baseline, fail-loud error handling).
+   ## cspell itself is npm/sandbox-only and STUBBED in the test, so this runs everywhere.
+   run_required_unit_test check_spelling_test.py
+
+   ## Unit regression for the dom-snapshot lane's browser-free logic (page-slug/list parse, the
+   ## mount-host scrub incl. percent-encoded, the manifest volatile-header normalizer, mode catalog,
+   ## normalize_dir, the capture/traversal hardening, and the wiki-* engine argv mapping). Playwright
+   ## is imported inside capture(), so this runs everywhere.
+   run_required_unit_test check_domsnapshot_test.py
+
+   ## Unit regression for the dom-snapshot engine's normalize.py -- the DOM_DIFF_HOST_SCRUB
+   ## cross-host scrub, the prettify DoS cap, mw.user.options balance, all-malformed fail-loud. bs4 +
+   ## lxml only, no browser.
+   run_required_unit_test ../domsnap-engine/tests/test_host_scrub.py
+}
+[ -n "${source_driver}" ] || run_unit_tests
 
 ## Resolve each site root from its env var, else a private-sources default.
 [ -v OUTPUT_LIES_REPO ] || OUTPUT_LIES_REPO=''
@@ -421,45 +444,95 @@ env_unmet=0
 ## genuine red. A broken install is NOT a complete red -- suppress the marker so site-deploy's
 ## --record-and-publish cannot override it.
 install_intact='true'
-"${tests_dir}/check_site.py" "${roots[@]}" || overall=1
 
-## SVG active-content safety (generic): every committed .svg/.svgz must be safe to serve
-## same-origin -- no <script>/on*/javascript:/foreignObject, no remote url()/@import, no
-## trojan-source bidi. The family sites' SVGs are first-party favicons, so this runs
-## in-process here (defusedxml guards XXE/entity-bomb); mw-static runs the same core
-## CONFINED against untrusted wiki SVG. A shipped required check: absence FATALs, not skip.
-if [ -f "${tests_dir}/check_svg_safety.py" ]; then
-   "${tests_dir}/check_svg_safety.py" "${roots[@]}" || overall=1
-else
-   printf '%s\n' "website-tests: FATAL: check_svg_safety.py not found in ${tests_dir} (required check missing)" >&2
-   overall=1
-   install_intact='false'
-fi
+run_source_checks() {
+   "${tests_dir}/check_site.py" "${roots[@]}" || overall=1
 
-## Secret scan (generic): a static site's bytes are public, so a key/token/credential
-## baked into the built tree is an irreversible leak. Runs in-process via gitleaks (a
-## hard debian/control Depends, offline + read-only) for EVERY policy. Reviewed false
-## positives live in secrets-baselines/secrets-baseline-<site>.txt. A shipped required
-## check: absence FATALs, not skip.
-if [ -f "${tests_dir}/check_secrets.py" ]; then
-   secrets_rc=0
-   "${tests_dir}/check_secrets.py" --baseline-dir "${tests_dir}/secrets-baselines" "${roots[@]}" || secrets_rc="$?"
-   if [ "${secrets_rc}" = '78' ]; then
-      ## gitleaks absent / unrunnable (check_secrets.py's distinct env-unmet code): the secret
-      ## scan NEVER RAN. That is a BROKEN INSTALL -- not a clean pass and not a mere finding --
-      ## so set install_intact='false' (suppress suite-complete), exactly like a missing required
-      ## checker, so site-deploy --record-and-publish cannot publish past an un-run secret scan.
-      printf '%s\n' 'website-tests: FATAL secret-scan did not run (gitleaks absent/unrunnable) -- broken install' >&2
+   ## SVG active-content safety (generic): every committed .svg/.svgz must be safe to serve
+   ## same-origin -- no <script>/on*/javascript:/foreignObject, no remote url()/@import, no
+   ## trojan-source bidi. The family sites' SVGs are first-party favicons, so this runs
+   ## in-process here (defusedxml guards XXE/entity-bomb); mw-static runs the same core
+   ## CONFINED against untrusted wiki SVG. A shipped required check: absence FATALs, not skip.
+   if [ -f "${tests_dir}/check_svg_safety.py" ]; then
+      "${tests_dir}/check_svg_safety.py" "${roots[@]}" || overall=1
+   else
+      printf '%s\n' "website-tests: FATAL: check_svg_safety.py not found in ${tests_dir} (required check missing)" >&2
       overall=1
       install_intact='false'
-   elif [ "${secrets_rc}" != '0' ]; then
-      ## A real secret finding (or an adversarial-tree content failure): a complete red.
-      overall=1
    fi
+
+   ## Secret scan (generic): a static site's bytes are public, so a key/token/credential
+   ## baked into the built tree is an irreversible leak. Runs in-process via gitleaks (a
+   ## hard debian/control Depends, offline + read-only) for EVERY policy. Reviewed false
+   ## positives live in secrets-baselines/secrets-baseline-<site>.txt. A shipped required
+   ## check: absence FATALs, not skip.
+   if [ -f "${tests_dir}/check_secrets.py" ]; then
+      secrets_rc=0
+      "${tests_dir}/check_secrets.py" --baseline-dir "${tests_dir}/secrets-baselines" "${roots[@]}" || secrets_rc="$?"
+      if [ "${secrets_rc}" = '78' ]; then
+         ## gitleaks absent / unrunnable (check_secrets.py's distinct env-unmet code): the secret
+         ## scan NEVER RAN. That is a BROKEN INSTALL -- not a clean pass and not a mere finding --
+         ## so set install_intact='false' (suppress suite-complete), exactly like a missing required
+         ## checker, so site-deploy --record-and-publish cannot publish past an un-run secret scan.
+         printf '%s\n' 'website-tests: FATAL secret-scan did not run (gitleaks absent/unrunnable) -- broken install' >&2
+         overall=1
+         install_intact='false'
+      elif [ "${secrets_rc}" != '0' ]; then
+         ## A real secret finding (or an adversarial-tree content failure): a complete red.
+         overall=1
+      fi
+   else
+      printf '%s\n' "website-tests: FATAL: check_secrets.py not found in ${tests_dir} (required check missing)" >&2
+      overall=1
+      install_intact='false'
+   fi
+
+   ## Shot-inventory guard (secure-terminal site only): every committed shot is a
+   ## page-referenced generator artifact and every gallery reference resolves -- no
+   ## hand-rolled/orphan shot, no dangling reference. Cheap (no Qt, no regen), so it gates
+   ## every push/deploy here as well as in CI. The tool is a sibling in this bin dir.
+   if [ -n "${st_site}" ]; then
+      inv="${script_dir}/secure-terminal-shots-inventory"
+      [ -x "${inv}" ] || inv='/usr/bin/secure-terminal-shots-inventory'
+      if [ -x "${inv}" ]; then
+         "${inv}" "${st_site}" || overall=1
+      else
+         ## Ships in this same package, so absence is an environment bug, not a skip: FAIL.
+         printf '%s\n' 'website-tests: FAIL secure-terminal-shots-inventory not found (required)' >&2
+         overall=1
+         install_intact='false'
+      fi
+   fi
+}
+
+if [ -n "${source_driver}" ]; then
+   declare -a source_roots=()
+   for root_i in "${!roots[@]}"; do
+      source_roots+=( "${root_sites[${root_i}]}=${roots[${root_i}]}" )
+   done
+   source_rc=0
+   "${source_driver}" "${source_roots[@]}" || source_rc="$?"
+   case "${source_rc}" in
+      0)
+         ;;
+      1)
+         overall=1
+         ;;
+      *)
+         ## Not a finding: the checks did not run to their end.
+         printf '%s\n' "website-tests: FATAL: the source checks did not complete in the sandbox (rc=${source_rc})" >&2
+         exit 1
+         ;;
+   esac
 else
-   printf '%s\n' "website-tests: FATAL: check_secrets.py not found in ${tests_dir} (required check missing)" >&2
-   overall=1
-   install_intact='false'
+   run_source_checks
+fi
+
+if [ "${source_checks_only}" = 'true' ]; then
+   if [ "${install_intact}" = 'true' ]; then
+      printf '%s\n' 'website-tests: source-checks-complete' >&2
+   fi
+   suite_exit "${overall}" 0 0
 fi
 
 ## Browser lanes -- mobile-overflow ("no sideways scroll at a phone viewport"),
@@ -652,23 +725,6 @@ for jscov_i in "${!roots[@]}"; do
 done
 delegate_sandbox_lane 'website-jscov-tests (JS unit coverage)' webcheck-jscov-sandbox "${jscov_roots[@]}"
 delegate_sandbox_lane 'website-jsfuzz-tests (JS property/fuzz)' webcheck-jsfuzz-sandbox "${jscov_roots[@]}"
-
-## Shot-inventory guard (secure-terminal site only): every committed shot is a
-## page-referenced generator artifact and every gallery reference resolves -- no
-## hand-rolled/orphan shot, no dangling reference. Cheap (no Qt, no regen), so it gates
-## every push/deploy here as well as in CI. The tool is a sibling in this bin dir.
-if [ -n "${st_site}" ]; then
-   inv="${script_dir}/secure-terminal-shots-inventory"
-   [ -x "${inv}" ] || inv='/usr/bin/secure-terminal-shots-inventory'
-   if [ -x "${inv}" ]; then
-      "${inv}" "${st_site}" || overall=1
-   else
-      ## Ships in this same package, so absence is an environment bug, not a skip: FAIL.
-      printf '%s\n' 'website-tests: FAIL secure-terminal-shots-inventory not found (required)' >&2
-      overall=1
-      install_intact='false'
-   fi
-fi
 
 ## Completion signal: emit ONLY when every required checker was present and the run reached here --
 ## no early FATAL / missing-or-failing required-unit-test abort (those exit 1 BEFORE this point), no
