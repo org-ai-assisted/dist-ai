@@ -41,6 +41,7 @@ import urllib.parse
 
 from dist_ai.printable import printable
 from dist_ai.webcheck._browser import chromium_launch_args
+from dist_ai.webcheck.config import absent_project_paths
 
 
 # ----------------------------------------------------------------------------- #
@@ -558,7 +559,6 @@ def check_roots(roots: list[str]) -> int:
 
     from dist_ai.webcheck.mobile import (
         _MountHandler, _MountingTCPServer, _page_urls, SUBSITES)
-    from dist_ai.webcheck.site import absent_project_paths
 
     by_name = {os.path.basename(r): r for r in roots}
     # Group into docroots exactly like console.check_roots / mobile.main(): a subsite is mounted

@@ -27,6 +27,25 @@ CONFIG_REL = os.path.join('.github', 'web-tests.yml')
 
 KNOWN_POLICIES = ('family', 'wiki', 'csr')
 
+# The generated test-results output tree (test-results-site-generate's
+# RESULTS_SUBDIR). Every published screenshot lives under a per-run dir and is
+# referenced by its run page's <img>, so nothing here needs an orphan exemption.
+RESULTS_SUBDIR = 'automated-test-results'
+
+# Same-domain paths served by a SIBLING project-Pages repo, so they are valid
+# live URLs even though no file for them exists in THIS repo. Treated as external,
+# unless the checked tree holds that path (site-deploy composes one): then the
+# link is verified there.
+KNOWN_PROJECT_PATHS: tuple[str, ...] = (
+    '/%s/' % RESULTS_SUBDIR,
+)
+
+
+def absent_project_paths(root: str) -> tuple[str, ...]:
+    """The KNOWN_PROJECT_PATHS that ROOT does not hold, so only the live site can serve them."""
+    return tuple(prefix for prefix in KNOWN_PROJECT_PATHS
+                 if not os.path.isdir(os.path.join(root, prefix.strip('/'))))
+
 
 class ConfigError(ValueError):
     """web-tests.yml present but malformed -- fail loud, never silently default."""

@@ -15,6 +15,7 @@ Run by the website-tests launcher (a required unit) or directly: ./check_webplat
 import base64
 import hashlib
 import os
+import subprocess
 import sys
 import tempfile
 
@@ -25,11 +26,11 @@ def _load():
         '..', '..', 'lib', 'python3', 'dist-packages'))
     if os.path.isdir(_dp) and _dp not in sys.path:
         sys.path.insert(0, _dp)
-    from dist_ai.webcheck import webplatform, site
-    return webplatform, site
+    from dist_ai.webcheck import config, webplatform, site
+    return config, webplatform, site
 
 
-wp, site = _load()
+config, wp, site = _load()
 
 
 # A minimal built page carrying BOTH features correctly: the CSP meta pins the frozen hash, the
@@ -261,8 +262,8 @@ def run() -> int:
         nroot = os.path.join(tmp, 'n', 'site')
         os.makedirs(nroot)
         base = 'http://127.0.0.1:1'
-        absent = site.absent_project_paths(nroot)
-        sibling = site.KNOWN_PROJECT_PATHS[0]
+        absent = config.absent_project_paths(nroot)
+        sibling = config.KNOWN_PROJECT_PATHS[0]
         ck(not wp.nav_testable(base + sibling + 'run/', absent), "absent sibling path not navigated")
         ck(not wp.nav_testable(base + sibling.rstrip('/'), absent),
            "absent sibling path without its slash not navigated")
@@ -270,8 +271,20 @@ def run() -> int:
            "a longer name is not the sibling path")
         ck(wp.nav_testable(base + '/missing/', absent), "an unknown link is still navigated")
         os.makedirs(os.path.join(nroot, sibling.strip('/')))
-        ck(wp.nav_testable(base + sibling, site.absent_project_paths(nroot)),
+        ck(wp.nav_testable(base + sibling, config.absent_project_paths(nroot)),
            "a sibling path the tree holds is navigated")
+
+        # The browser venv ships neither defusedxml nor yaml: the lane must load without them.
+        lane = subprocess.run(
+            [sys.executable, '-Bsc',
+             "import sys; sys.path.insert(0, sys.argv[1]); "
+             "sys.modules['defusedxml'] = sys.modules['yaml'] = None; "
+             "import dist_ai.webcheck.webplatform; "
+             "sys.exit('dist_ai.webcheck.site' in sys.modules)",
+             os.path.dirname(os.path.dirname(os.path.dirname(wp.__file__)))],
+            check=False, capture_output=True, text=True)
+        ck(lane.returncode == 0, "the browser lane loads without site.py's dependencies (%s)"
+           % lane.stderr[-200:])
 
     sys.stdout.write("check_webplatform_test: %d pass, %d fail, 0 skip\n"
                      % (stats["pass"], stats["fail"]))

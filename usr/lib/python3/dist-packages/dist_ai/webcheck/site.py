@@ -38,11 +38,7 @@ from defusedxml.ElementTree import fromstring as _safe_fromstring
 from dist_ai.printable import printable
 from dist_ai.webcheck import config
 from dist_ai.webcheck import webplatform
-
-# The generated test-results output tree (test-results-site-generate's
-# RESULTS_SUBDIR). Every published screenshot lives under a per-run dir and is
-# referenced by its run page's <img>, so nothing here needs an orphan exemption.
-RESULTS_SUBDIR = 'automated-test-results'
+from dist_ai.webcheck.config import RESULTS_SUBDIR, absent_project_paths
 
 # The family of sibling Pages sites: every site's footer must link to all of
 # them (the current one included -- rendered as a self-link).
@@ -51,20 +47,6 @@ FAMILY = {
     'secure-terminal.github.io': 'https://secure-terminal.github.io',
     'org-ai-assisted.github.io': 'https://org-ai-assisted.github.io',
 }
-
-# Same-domain paths served by a SIBLING project-Pages repo, so they are valid
-# live URLs even though no file for them exists in THIS repo. Treated as external,
-# unless the checked tree holds that path (site-deploy composes one): then the
-# link is verified there.
-KNOWN_PROJECT_PATHS: tuple[str, ...] = (
-    '/%s/' % RESULTS_SUBDIR,
-)
-
-
-def absent_project_paths(root: str) -> tuple[str, ...]:
-    """The KNOWN_PROJECT_PATHS that ROOT does not hold, so only the live site can serve them."""
-    return tuple(prefix for prefix in KNOWN_PROJECT_PATHS
-                 if not os.path.isdir(os.path.join(root, prefix.strip('/'))))
 
 
 # Sub-sites served UNDER another family site's domain (a project-Pages repo): the
