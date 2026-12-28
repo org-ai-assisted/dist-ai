@@ -294,6 +294,8 @@ vm_nic_indices() {
 ## failure never leaks a running headless VM. Preserves the exit status.
 on_exit() {
    local rc=$?
+   guard_teardown
+   rc="$(run_exit_rc "${rc}")"
    local stuck launch_out
    ## KVM lane: a distinct teardown (virsh destroy/undefine --nvram, GUESTCTL failure frame) with
    ## none of the VBox-only steps below (coreboot drain, NIC unplug, VBox Manager shot, compositor
@@ -3112,4 +3114,6 @@ main() {
 ## executed -> run.
 if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
    main "$@"
+   # shellcheck disable=SC2034  ## read by run_exit_rc in the EXIT trap
+   run_finished='true'
 fi

@@ -89,7 +89,7 @@ gc_launch_gui() {
 ## and returns 0 regardless, so a program that died at once leaves its reason ONLY here.
 gc_gui_launch_log() {
    local username="$1"
-   gc_run "${username}" "cat ${GC_GUI_LAUNCH_LOG} 2>/dev/null || true"
+   gc_run "${username}" "cat ${GC_GUI_LAUNCH_LOG} 2>/dev/null || true" 10
 }
 
 ## Confirm a gc_launch_gui'd program actually came up: poll (as USERNAME) for a process
@@ -132,19 +132,44 @@ wait_guestcontrol_ready() {
    return 1
 }
 
+## Print the status a run REALLY ended with. In an EXIT trap: rc=$?; rc="$(run_exit_rc "${rc}")"
+## bash hands the EXIT trap status 0 when an untrapped signal ends the script, so on_exit would treat
+## a killed run as a pass: no failure evidence, "run complete" cards, the leak capture deleted.
+## A 0 counts only once the tool set run_finished='true' at its normal end. Not a TERM trap: bash
+## delays that until the foreground command ends, past dm-vm-lock's KILL.
+run_exit_rc() {
+   if [ "$1" -eq 0 ] && [ "${run_finished:-false}" != 'true' ]; then
+      printf '%s\n' 143
+      return 0
+   fi
+   printf '%s\n' "$1"
+}
+
+## dm-vm-lock KILLs a run 30s after its TERM: cut the evidence short so the power-off still fits.
+shorten_capture() {
+   VBOX_CAPTURE_LIMIT_S=1
+}
+
+## First step of an EXIT trap that powers VMs off: an untrapped signal ends a running EXIT trap at
+## once, which would leave the VMs up.
+guard_teardown() {
+   trap shorten_capture TERM INT HUP
+}
+
 ## Save what a stuck VM can still tell into OUT_DIR, read from the HOST so it works at any boot
 ## stage. Call it while the VM is still up: a power-off destroys the screen and the guest's memory.
 ## Best-effort and time-limited per command; always returns 0, so it cannot change a verdict.
+## The limit is read anew for each command: shorten_capture may lower it meanwhile.
 ## osdmesg reads the guest kernel log out of guest memory and needs osdetect first.
 vbox_capture_failure() {
-   local cap_vm="$1" out_dir="$2" limit_s="${VBOX_CAPTURE_LIMIT_S:-15}"
-   timeout --kill-after=1 "${limit_s}" "${GUESTCTL}" "${cap_vm}" shot "${out_dir}/screen.png" \
+   local cap_vm="$1" out_dir="$2"
+   timeout --kill-after=1 "${VBOX_CAPTURE_LIMIT_S:-10}" "${GUESTCTL}" "${cap_vm}" shot "${out_dir}/screen.png" \
       >/dev/null 2>&1 || true
-   timeout --kill-after=1 "${limit_s}" "${VBOXMANAGE}" showvminfo "${cap_vm}" --log 0 \
+   timeout --kill-after=1 "${VBOX_CAPTURE_LIMIT_S:-10}" "${VBOXMANAGE}" showvminfo "${cap_vm}" --log 0 \
       > "${out_dir}/VBox.log" 2>&1 || true
-   timeout --kill-after=1 "${limit_s}" "${VBOXMANAGE}" debugvm "${cap_vm}" osdetect \
+   timeout --kill-after=1 "${VBOX_CAPTURE_LIMIT_S:-10}" "${VBOXMANAGE}" debugvm "${cap_vm}" osdetect \
       > "${out_dir}/osdetect.txt" 2>&1 || true
-   timeout --kill-after=1 "${limit_s}" "${VBOXMANAGE}" debugvm "${cap_vm}" osdmesg \
+   timeout --kill-after=1 "${VBOX_CAPTURE_LIMIT_S:-10}" "${VBOXMANAGE}" debugvm "${cap_vm}" osdmesg \
       > "${out_dir}/guest-dmesg.txt" 2>&1 || true
    return 0
 }

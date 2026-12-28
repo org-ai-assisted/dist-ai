@@ -82,10 +82,12 @@ gw='GW'
 ws='WS'
 gw_started='true'
 ws_started="$4"
+nictrace_pcap="${6:-}"
 trap on_exit EXIT
 while [ "$5" = 'wait' ]; do
    sleep 0.2
 done
+[ "$5" -ne 0 ] || run_finished='true'
 exit "$5"
 EOF
 chmod 0755 -- "${work}/guestctl" "${work}/vboxmanage" "${work}/driver"
@@ -123,7 +125,7 @@ before() {
    b="$(line_of "$2")"
    [ -n "${a}" ] && [ -n "${b}" ] && [ "${a}" -lt "${b}" ]
 }
-kept() { compgen -G "${work}/failures/*-gateway/$1" >/dev/null; }
+kept() { compgen -G "${work}/failures/*-gateway.*/$1" >/dev/null; }
 
 rc="$(run_exit 2 functional)"
 assert "exit code kept" test "${rc}" -eq 2
@@ -135,7 +137,7 @@ for name in screen.png VBox.log guest-dmesg.txt; do
    assert "${name} kept" kept "${name}"
 done
 assert "evidence directory is private" \
-   test "$(stat --format=%a -- "${work}"/failures/*-gateway)" = 700
+   test "$(stat --format=%a -- "${work}"/failures/*-gateway.*)" = 700
 assert "functional lane publishes the frame" test -s "${work}/shots/97-gateway-at-failure.png"
 assert "a VM that was not started is not captured" test -z "$(line_of 'shot WS')"
 
@@ -151,14 +153,32 @@ rc="$(run_exit 2 functional hang)"
 assert "hanging capture: exit code kept" test "${rc}" -eq 2
 assert "hanging capture: VM still powered off" test -n "$(line_of 'poweroff GW')"
 
-## dm-vm-lock ends an overdue run with TERM, then KILL 30s later: even with BOTH VMs up and every
-## capture command hanging, the power-offs must come before that KILL.
-safe-rm --recursive --force -- "${work}/failures" "${RECORD}" "${RECORD}.off-GW"
+## dm-vm-lock ends an overdue run with TERM, then KILL 30s later. With BOTH VMs up and every capture
+## command hanging, the power-offs must come before that KILL -- also when the TERM arrives while
+## on_exit is already saving the evidence of a failed run.
+for how in wait 2; do
+   safe-rm --recursive --force -- "${work}/failures" "${RECORD}" "${RECORD}.off-GW" "${RECORD}.off-WS"
+   true > "${RECORD}"
+   STUB_MODE=hang timeout --signal=TERM --kill-after=30 2 \
+      env --unset=VBOX_CAPTURE_LIMIT_S "${work}/driver" "${tool}" functional '' true "${how}" >/dev/null 2>&1 || true
+   assert "TERM (${how}): capture was attempted" test -n "$(line_of 'shot GW')"
+   assert "TERM (${how}): Gateway powered off before the KILL" test -n "$(line_of 'poweroff GW')"
+   assert "TERM (${how}): Workstation powered off before the KILL" test -n "$(line_of 'poweroff WS')"
+done
+
+## bash reports status 0 to the EXIT trap of a killed script: that must not read as a clean pass,
+## which would skip the evidence and DELETE the Gateway capture of a leak run.
+safe-rm --recursive --force -- "${work}/failures" "${RECORD}" "${RECORD}.off-GW" "${RECORD}.off-WS"
 true > "${RECORD}"
-STUB_MODE=hang timeout --signal=TERM --kill-after=30 2 \
-   env --unset=VBOX_CAPTURE_LIMIT_S "${work}/driver" "${tool}" functional '' true wait >/dev/null 2>&1 || true
-assert "signalled run: Gateway powered off before the KILL" test -n "$(line_of 'poweroff GW')"
-assert "signalled run: Workstation powered off before the KILL" test -n "$(line_of 'poweroff WS')"
+printf '%s\n' 'packets' > "${work}/gw.pcap"
+LEAK_ARTIFACT_DIR="${work}/artifacts" TCPDUMP=true timeout --signal=TERM --kill-after=30 2 \
+   "${work}/driver" "${tool}" leak '' true wait "${work}/gw.pcap" >/dev/null 2>&1 || true
+assert "killed run: evidence kept" kept screen.png
+assert "killed leak run: Gateway capture preserved" \
+   test -n "$(find "${work}/artifacts" "${work}/gw.pcap" -name '*.pcap' 2>/dev/null)"
+
+assert "starts without HOME" env --unset=HOME --unset=DM_WHONIX_PAIR_FAILURE_DIR \
+   XDG_DATA_HOME="${work}" "${tool}" --help >/dev/null
 
 safe-rm --force -- "${RECORD}.off-WS"
 rc="$(run_exit 0 functional)"
