@@ -20,10 +20,15 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
-derivative_maker="${DERIVATIVE_MAKER_DIR:-${HOME}/derivative-maker}"
-script_folder="${DM_VDI_SCRIPT_FOLDER:-${derivative_maker}/packages/kicksecure/developer-meta-files/usr/bin}"
-HELPER_SCRIPTS_PATH="${HELPER_SCRIPTS_PATH:-${derivative_maker}/packages/kicksecure/helper-scripts}"
-export HELPER_SCRIPTS_PATH
+packages_folder="${DERIVATIVE_MAKER_DIR:-${HOME}/derivative-maker}/packages/kicksecure"
+script_folder="${DM_VDI_SCRIPT_FOLDER:-${DEVELOPER_META_FILES_DIR:-${packages_folder}/developer-meta-files}/usr/bin}"
+export HELPER_SCRIPTS_PATH="${HELPER_SCRIPTS_PATH:-${packages_folder}/helper-scripts}"
+for script in dm-mount-vdi dm-unmount-vdi dm-unmount-vdi-force; do
+  if [ ! -x "${script_folder}/${script}" ]; then
+    printf '%s\n' "FATAL: not found: '${script_folder}/${script}'; set DEVELOPER_META_FILES_DIR or DERIVATIVE_MAKER_DIR." >&2
+    exit 1
+  fi
+done
 
 work_folder="$(mktemp --directory)"
 cleanup() {
