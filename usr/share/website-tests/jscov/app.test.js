@@ -1968,6 +1968,17 @@ test("links made by the script name the page's file on file://, its served name 
   }
 });
 
+test("download modal: donation links get no href when the root prefix leads off-origin", () => {
+  for (const appSrc of ["//evil.test/app.min.js", "https://evil.test/app.min.js", "/\\evil.test/app.min.js"]) {
+    const w = load('<a class="download-button-v2 dlbtn-modal" href="https://dl.test/f.iso">Get</a>', { appSrc });
+    w.document.querySelector("a.dlbtn-modal")
+      .dispatchEvent(new w.MouseEvent("click", { bubbles: true, cancelable: true }));
+    const links = [...w.document.querySelectorAll(
+      "#download-button-modal .eoy-donate-button, #download-button-modal .dl-methods")];
+    assert.deepEqual(links.map((l) => l.hasAttribute("href")), [false, false], appSrc);
+  }
+});
+
 test("search root prefix survives the post-build ?h= cache-buster (real deployed page)", async () => {
   // The fingerprint pass (assets.py) appends ?h=<hash> to every asset src, so the deployed
   // src is "../app.min.js?h=<hex>", NOT a bare "../app.min.js". A $-anchored rootPrefix regex
