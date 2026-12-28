@@ -36,7 +36,8 @@ vm_name=""
 vm_disk=""
 
 vbox() {
-   local limit="${QUBES_VBOX_CALL_LIMIT:-120}"
+   ## Well below the 90 seconds after which systemd kills a stopped unit, to leave time for remove_vm.
+   local limit="${QUBES_VBOX_CALL_LIMIT:-60}"
    ## A VBoxManage that hangs must not keep the VM and its disk forever.
    ## A stopped systemd unit sends TERM to every process, but a call that has begun must finish, above all
    ## in remove_vm. timeout resets ignored signals and passes on those it gets, so ignore them after it.
