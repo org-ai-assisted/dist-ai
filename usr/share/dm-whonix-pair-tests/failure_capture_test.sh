@@ -1,0 +1,169 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## A failed run must save the screen, VBox.log and guest kernel log of a VM that is still up BEFORE
+## on_exit powers it off: afterwards nothing is left to tell why a boot hung.
+## Drives the REAL on_exit; only the VM tools are stubs that record their calls. No VM, no root.
+
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+here="$(cd -- "$(dirname -- "$(readlink --canonicalize -- "$0")")" && pwd)"
+tool="${here}/../../bin/dm-whonix-pair"
+[ -x "${tool}" ] || { printf '%s\n' "FAIL: dm-whonix-pair not found at ${tool}" >&2; exit 1; }
+
+work="$(mktemp --directory --tmpdir dm-whonix-pair-failure.XXXXXX)"
+# shellcheck disable=SC2317  # invoked via the EXIT trap
+cleanup() { safe-rm --recursive --force -- "${work}"; }
+trap cleanup EXIT
+
+export RECORD="${work}/record"
+export DM_WHONIX_PAIR_FAILURE_DIR="${work}/failures"
+export VBOX_CAPTURE_LIMIT_S=2
+
+cat > "${work}/guestctl" <<'EOF'
+#!/bin/bash
+## args: <vm> shot <path>
+printf '%s\n' "shot $1" >> "${RECORD}"
+[ "${STUB_MODE:-}" != 'fail' ] || exit 1
+[ "${STUB_MODE:-}" != 'hang' ] || exec sleep 60
+printf '%s\n' "PNG-for-$1" > "$3"
+EOF
+cat > "${work}/vboxmanage" <<'EOF'
+#!/bin/bash
+case "$*" in
+   *--machinereadable*)
+      if [ -e "${RECORD}.off-$2" ]; then
+         printf '%s\n' 'VMState="poweroff"'
+      else
+         printf '%s\n' 'VMState="running"'
+      fi
+      exit 0
+      ;;
+   'controlvm '*' poweroff')
+      printf '%s\n' "poweroff $2" >> "${RECORD}"
+      true > "${RECORD}.off-$2"
+      exit 0
+      ;;
+   'showvminfo '*' --log 0')
+      printf '%s\n' "log $2" >> "${RECORD}"
+      ;;
+   'debugvm '*)
+      printf '%s\n' "$3 $2" >> "${RECORD}"
+      ;;
+   *)
+      exit 0
+      ;;
+esac
+[ "${STUB_MODE:-}" != 'fail' ] || exit 1
+[ "${STUB_MODE:-}" != 'hang' ] || exec sleep 60
+printf '%s\n' "output of $*"
+EOF
+## Exits through the real on_exit. args: <tool> <mode> <shot-dir> <ws-started> <rc|wait>
+cat > "${work}/driver" <<'EOF'
+#!/bin/bash
+set -o errexit
+set -o nounset
+set -o pipefail
+source "$1"
+mode="$2"
+shot_dir="$3"
+target='virtualbox'
+gw='GW'
+ws='WS'
+gw_started='true'
+ws_started="$4"
+trap on_exit EXIT
+while [ "$5" = 'wait' ]; do
+   sleep 0.2
+done
+exit "$5"
+EOF
+chmod 0755 -- "${work}/guestctl" "${work}/vboxmanage" "${work}/driver"
+export GUESTCTL="${work}/guestctl"
+export VBOXMANAGE="${work}/vboxmanage"
+
+pass=0
+fail=0
+assert() {
+   local label="$1"
+   shift
+   if "$@"; then
+      pass=$(( pass + 1 ))
+      printf '%s\n' "PASS: ${label}"
+   else
+      fail=$(( fail + 1 ))
+      printf '%s\n' "FAIL: ${label}"
+   fi
+}
+
+## Exit a real run with RC through the real on_exit, Gateway up. Prints the resulting exit code.
+run_exit() {
+   local want_rc="$1" run_mode="$2" stub_mode="${3:-}" got=0
+   safe-rm --recursive --force -- "${work}/failures" "${work}/shots" "${RECORD}" "${RECORD}.off-GW"
+   mkdir --parents -- "${work}/shots"
+   true > "${RECORD}"
+   STUB_MODE="${stub_mode}" "${work}/driver" "${tool}" "${run_mode}" "${work}/shots" false "${want_rc}" \
+      >/dev/null 2>&1 || got=$?
+   printf '%s\n' "${got}"
+}
+line_of() { grep --line-number --max-count=1 --line-regexp --fixed-strings -- "$1" "${RECORD}" | cut --delimiter=: --fields=1 || true; }
+before() {
+   local a b
+   a="$(line_of "$1")"
+   b="$(line_of "$2")"
+   [ -n "${a}" ] && [ -n "${b}" ] && [ "${a}" -lt "${b}" ]
+}
+kept() { compgen -G "${work}/failures/*-gateway/$1" >/dev/null; }
+
+rc="$(run_exit 2 functional)"
+assert "exit code kept" test "${rc}" -eq 2
+for step in 'shot GW' 'log GW' 'osdetect GW' 'osdmesg GW'; do
+   assert "'${step}' runs before the power-off" before "${step}" 'poweroff GW'
+done
+assert "osdetect runs before osdmesg" before 'osdetect GW' 'osdmesg GW'
+for name in screen.png VBox.log guest-dmesg.txt; do
+   assert "${name} kept" kept "${name}"
+done
+assert "evidence directory is private" \
+   test "$(stat --format=%a -- "${work}"/failures/*-gateway)" = 700
+assert "functional lane publishes the frame" test -s "${work}/shots/97-gateway-at-failure.png"
+assert "a VM that was not started is not captured" test -z "$(line_of 'shot WS')"
+
+rc="$(run_exit 5 leak)"
+assert "leak lane: evidence kept" kept screen.png
+assert "leak lane: frame NOT published" test ! -e "${work}/shots/97-gateway-at-failure.png"
+
+rc="$(run_exit 2 functional fail)"
+assert "failing capture: exit code kept" test "${rc}" -eq 2
+assert "failing capture: VM still powered off" test -n "$(line_of 'poweroff GW')"
+
+rc="$(run_exit 2 functional hang)"
+assert "hanging capture: exit code kept" test "${rc}" -eq 2
+assert "hanging capture: VM still powered off" test -n "$(line_of 'poweroff GW')"
+
+## dm-vm-lock ends an overdue run with TERM, then KILL 30s later: even with BOTH VMs up and every
+## capture command hanging, the power-offs must come before that KILL.
+safe-rm --recursive --force -- "${work}/failures" "${RECORD}" "${RECORD}.off-GW"
+true > "${RECORD}"
+STUB_MODE=hang timeout --signal=TERM --kill-after=30 2 \
+   env --unset=VBOX_CAPTURE_LIMIT_S "${work}/driver" "${tool}" functional '' true wait >/dev/null 2>&1 || true
+assert "signalled run: Gateway powered off before the KILL" test -n "$(line_of 'poweroff GW')"
+assert "signalled run: Workstation powered off before the KILL" test -n "$(line_of 'poweroff WS')"
+
+safe-rm --force -- "${RECORD}.off-WS"
+rc="$(run_exit 0 functional)"
+assert "passing run: exit code kept" test "${rc}" -eq 0
+assert "passing run: nothing captured" test ! -e "${work}/failures"
+
+printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
+[ "${fail}" -eq 0 ] || exit 1

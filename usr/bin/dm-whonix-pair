@@ -269,6 +269,8 @@ CANARY_PC_SEEN=''
 
 gw_started='false'
 ws_started='false'
+## Host-private evidence of failed runs (capture_failed_vm).
+FAILURE_DIR="${DM_WHONIX_PAIR_FAILURE_DIR:-${HOME}/dm-whonix-pair-failures}"
 ## kvm arm: per-domain pristine base path (the overlay backing + the grubenv pinned backing),
 ## captured by restore_fresh before the disk is swapped to the disposable overlay.
 declare -A kvm_base_path=()
@@ -1345,8 +1347,38 @@ parse_args() {
    done
 }
 
+## Keep the evidence of a failed run's still-running VM. $1=label, $2=VM. The raw files stay private
+## in FAILURE_DIR, outside the VM folder, so re-importing the VM does not delete them. Only the
+## functional lane publishes the frame: a leak-lane console can show addresses.
+capture_failed_vm() {
+   local label="$1" cap_vm="$2" out_dir
+   case "$(vm_state "${cap_vm}")" in
+      poweroff|aborted)
+         return 0
+         ;;
+   esac
+   out_dir="${FAILURE_DIR}/$(date --utc +%Y%m%dT%H%M%SZ)-$$-${label}"
+   ( umask 077 && mkdir --parents -- "${out_dir}" ) || return 0
+   if [ "${target}" = kvm ]; then
+      timeout --kill-after=1 "${VBOX_CAPTURE_LIMIT_S:-15}" "${GUESTCTL}" "${cap_vm}" shot "${out_dir}/screen.png" >/dev/null 2>&1 || true
+   else
+      vbox_capture_failure "${cap_vm}" "${out_dir}"
+   fi
+   printf '%s\n' "${me}: ${cap_vm}: failure evidence kept in ${out_dir}" >&2
+   if [ "${mode}" = 'functional' ] && [ -n "${shot_dir}" ] && [ -s "${out_dir}/screen.png" ]; then
+      cp -- "${out_dir}/screen.png" "${shot_dir}/97-${label}-at-failure.png" 2>/dev/null || true
+   fi
+}
+
 on_exit() {
    local rc=$?
+   ## BEFORE any power-off: that destroys the screen and memory of a guest that never came up.
+   if [ "${rc}" -ne "${PASS_RC}" ]; then
+      ## Ended by a signal: dm-vm-lock kills us 30s after its TERM, and the power-off must still fit.
+      [ "${rc}" -le 128 ] || VBOX_CAPTURE_LIMIT_S=2
+      [ "${gw_started}" != 'true' ] || capture_failed_vm gateway "${gw}" || true
+      [ "${ws_started}" != 'true' ] || capture_failed_vm workstation "${ws}" || true
+   fi
    if [ "${ws_started}" = 'true' ]; then
       vm_poweroff "${ws}"
    fi
