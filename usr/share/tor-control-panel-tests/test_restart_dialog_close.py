@@ -61,6 +61,8 @@ class TestRestartDialogClose(TestCase):
                 ## Without this, a failing assertion would abort the whole suite.
                 thread.quit()
                 thread.wait()
+                ## A leftover signal would run in the next test.
+                tcp_testlib.APP.processEvents()
 
     def test_escape(self):
         self._check(lambda dialog: QTest.keyClick(dialog, Qt.Key.Key_Escape))
