@@ -342,7 +342,7 @@ if [ "${rc}" = '0' ]; then pass 'delegated success -> wrapper zero'; else fail "
 if [ -f "${marker}" ]; then pass 'driver invoked on success path'; else fail 'driver not invoked on success path'; fi
 
 ## Scenario 2b: with a sandbox, the source checks go to their driver and none runs here.
-if [ "$(cut --delimiter='=' --fields=1 -- "${marker}-source" 2>/dev/null | head -n 1)" = 'output-lies.github.io' ]; then
+if grep --quiet --extended-regexp '^[a-z-]+\.github\.io=/' -- "${marker}-source" 2>/dev/null; then
    pass 'source checks delegated with site=root pairs'
 else
    fail 'source checks were not delegated to their driver'
@@ -372,6 +372,20 @@ if [ "${rc}" = '3' ]; then
    pass 'source driver: a run without the completion marker is not green'
 else
    fail "source driver: a run without the completion marker gave rc=${rc}, want 3"
+fi
+
+## The real driver when a local command fails before anything ran: exit 3. Exit 1 would read as a
+## complete red, which site-deploy's override may publish.
+mkdir --parents -- "${stub_dir}/broken"
+printf '%s\n' '#!/bin/bash' 'exit 1' > "${stub_dir}/broken/mkdir"
+chmod +x -- "${stub_dir}/broken/mkdir"
+rc=0
+env --unset=DIST_AI_IN_SANDBOX PATH="${stub_dir}/broken:${stub_dir}:${PATH}" \
+   "${website_tests%/*}/website-tests-source-sandbox" "output-lies.github.io=${roots[0]}" > "${out}" 2>&1 || rc="$?"
+if [ "${rc}" = '3' ]; then
+   pass 'source driver: an early local failure is not a finding'
+else
+   fail "source driver: an early local failure gave rc=${rc}, want 3"
 fi
 
 ## Scenario 2c: a sandbox but no site checkout: a SKIP, and the unit tests still ran.

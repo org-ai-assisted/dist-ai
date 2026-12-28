@@ -26,6 +26,23 @@ die() {
   exit 3
 }
 
+## Any other way out, such as a failing command under errexit, is "did not run to the end": exit 1
+## would let site-deploy's override publish although no check ran.
+finished='false'
+staging=''
+synced='false'
+# shellcheck disable=SC2317  # called by the EXIT trap
+cleanup() {
+  if [ -n "${staging}" ]; then
+    safe-rm --recursive --force -- "${staging}" || true
+  fi
+  if [ "${synced}" = 'true' ]; then
+    sandbox exec --pid-scope private -- safe-rm --recursive --force -- "${SANDBOX_WORKDIR}" >/dev/null 2>&1 || true
+  fi
+  [ "${finished}" = 'true' ] || exit 3
+}
+trap cleanup EXIT
+
 ## Per run, so that two gates at the same time do not delete each other's files.
 readonly SANDBOX_WORKDIR="/home/user/.cache/sandbox-runs/website-tests-source-run.$$"
 
@@ -38,15 +55,6 @@ sandbox_default_target
 
 mkdir --parents -- "$(dirname -- "${SANDBOX_WORKDIR}")"
 staging="$(mktemp --directory -- "$(dirname -- "${SANDBOX_WORKDIR}")/website-tests-source-stage.XXXXXXXX")"
-synced='false'
-# shellcheck disable=SC2317  # called by the EXIT trap
-cleanup() {
-  safe-rm --recursive --force -- "${staging}" || true
-  if [ "${synced}" = 'true' ]; then
-    sandbox exec --pid-scope private -- safe-rm --recursive --force -- "${SANDBOX_WORKDIR}" >/dev/null 2>&1 || true
-  fi
-}
-trap cleanup EXIT
 
 ## An empty HOME: website-tests must check only the sites given here, never a checkout it finds there.
 ## An own temporary folder: the tests execute stubs, and /tmp can be noexec.
@@ -71,7 +79,8 @@ if [ -n "${CHECK_SITE_TODAY:-}" ]; then
 fi
 for pair in "$@"; do
   site="${pair%%=*}"
-  root="$(readlink --canonicalize -- "${pair#*=}")"
+  ## Not resolving symlinks: the checks look up baselines by the name the caller gave.
+  root="$(realpath --canonicalize-missing --no-symlinks -- "${pair#*=}")"
   [ -f "${root}/index.html" ] || die "not a site root (no index.html): ${root}"
   case "${site}" in
     output-lies.github.io)
@@ -108,6 +117,7 @@ sandbox exec --pid-scope private -- env --chdir="${SANDBOX_WORKDIR}" "${remote_e
 if grep --quiet --fixed-strings --line-regexp 'website-tests: source-checks-complete' -- "${staging}/log"; then
   case "${rc}" in
     0 | 1)
+      finished='true'
       exit "${rc}"
       ;;
   esac
