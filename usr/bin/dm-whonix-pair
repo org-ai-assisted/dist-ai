@@ -1614,7 +1614,7 @@ restore_fresh() {
    ## --target kvm (dynamic scoping). Matches wait_vm_off / assert_vm_running.
    local vm="$1"
    case "$(vm_state "${vm}")" in
-      poweroff|aborted)
+      poweroff|aborted|saved)
          ! vm_runs_elsewhere "${vm}" \
             || die "${SETUP_RC}" "${vm}: runs in another login session; refusing to touch it"
          ;;

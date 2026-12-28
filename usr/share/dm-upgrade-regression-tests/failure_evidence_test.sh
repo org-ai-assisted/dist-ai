@@ -61,20 +61,54 @@ fi
 grep --quiet --recursive --include=VBox.log -- 'VBox log text' "${work}/failures" \
   || { printf '%s\n' 'FAIL: no evidence kept for a hung boot'; failures=1; }
 
-## The tool's own on_exit. $1: status of the run, $2: exit code expected for a final 0.
+## The tool's own on_exit. $1: status of the run, $2: exit code expected for a final 0,
+## $3: run_finished (false = the run was killed).
 exit_check() {
   local got=0
   safe-rm --recursive --force -- "${work}/failures"
   # shellcheck disable=SC2034  # read by on_exit
-  ( failure_evidence_dir=''; vm_started='true'; status="$1"; true; on_exit ) 2>/dev/null || got=$?
+  ( failure_evidence_dir=''; vm_started='true'; status="$1"; run_finished="${3:-true}"; true; on_exit ) 2>/dev/null || got=$?
   [ "${got}" -eq "$2" ] || { printf '%s\n' "FAIL: status $1: exit ${got}, expected $2"; failures=1; }
 }
 exit_check pass 0
 [ ! -e "${work}/failures" ] || { printf '%s\n' 'FAIL: evidence kept for a passing run'; failures=1; }
 exit_check degraded 0
 [ -d "${work}/failures" ] || { printf '%s\n' 'FAIL: no evidence for a degraded run that exits 0'; failures=1; }
-exit_check unknown 143
+exit_check unknown 143 false
 [ -d "${work}/failures" ] || { printf '%s\n' 'FAIL: no evidence for a killed run'; failures=1; }
+
+## A TERM during the capture must neither skip the power-off nor leave it 120s to shut down.
+cat > "${work}/slow-shot" <<'EOS'
+#!/bin/bash
+true > "${SHOT_RUNS}"
+exec sleep 3
+EOS
+chmod 0755 -- "${work}/slow-shot"
+export SHOT_RUNS="${work}/shot-runs"
+# shellcheck disable=SC2034,SC2030,SC2031  # read by on_exit
+(
+  clean_poweroff() { printf '%s\n' "${CLEAN_POWEROFF_ACPI_S:-120}" > "${work}/powered-off"; }
+  GUESTCTL="${work}/slow-shot"; failure_evidence_dir=''; vm_started='true'; status='degraded'; run_finished='true'
+  on_exit
+) 2>/dev/null &
+teardown=$!
+for _ in $(seq 50); do
+  [ ! -e "${SHOT_RUNS}" ] || break
+  sleep 0.1
+done
+kill -TERM "${teardown}"
+wait "${teardown}" || true
+[ "$(cat -- "${work}/powered-off" 2>/dev/null)" = 5 ] \
+  || { printf '%s\n' 'FAIL: a TERM during the teardown: no prompt power-off'; failures=1; }
+
+## A memory text that cannot be read to its end must not look like a clean kernel.
+mkdir -- "${work}/cut"
+{ printf '%s\n' 'Linux version 6.12.0 test'; seq 200000; printf '%s\n' 'Kernel panic - not syncing: end'; } \
+  | gzip > "${work}/cut/guest-memory.txt.gz"
+truncate --size=100000 -- "${work}/cut/guest-memory.txt.gz"
+summary="$(vm_failure_summary "${work}/cut")"
+[[ "${summary}" == *'Guest kernel: UNKNOWN'* ]] \
+  || { printf '%s\n' 'FAIL: an incomplete memory text was not reported as UNKNOWN'; failures=1; }
 
 ## A VM that another login session runs reads as powered off here.
 # shellcheck disable=SC2317

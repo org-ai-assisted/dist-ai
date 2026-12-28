@@ -70,12 +70,15 @@ power_off() {
 # shellcheck disable=SC2317  ## runs via the EXIT trap
 on_exit() {
   local rc=$?
+  guard_teardown "${rc}"
+  rc="${teardown_rc}"
   [ "${vm_started}" != 'true' ] || "${VBOXMANAGE}" controlvm "${vm}" poweroff >/dev/null 2>&1 || true
   exit "${rc}"
 }
 
 guest_is_up() {
-  "${VBOXMANAGE}" showvminfo "${vm}" --log 0 2>/dev/null | grep 'Guest Log: .* VBoxService ' >/dev/null
+  timeout --kill-after=1 "${VBOX_CAPTURE_LIMIT_S:-10}" "${VBOXMANAGE}" showvminfo "${vm}" --log 0 2>/dev/null \
+    | grep 'Guest Log: .* VBoxService ' >/dev/null
 }
 
 parse_args() {
@@ -117,13 +120,13 @@ parse_args() {
 }
 
 main() {
-  local n started hangs=0
+  local n started up hangs=0
   parse_args "$@"
   ## A leak test must not run next to other VMs. The lock tool sets DM_VM_LOCK_HELD for its command.
-  ## Per boot: the limit, plus time for the evidence (two steps of up to 60s) and the power-off.
+  ## Per boot: the limit, plus time for the evidence (three steps of up to 60s) and the power-off.
   if [ -z "${DM_VM_LOCK_HELD:-}" ]; then
     ## style-ok: R-103 -- intentional re-exec: hold the VM-work lock for the whole loop.
-    exec dm-vm-lock acquire --class work --ttl "$(( boots * (limit + 210) + 60 ))" -- "$0" "$@"
+    exec dm-vm-lock acquire --class work --ttl "$(( boots * (limit + 270) + 60 ))" -- "$0" "$@"
   fi
   vm_is_off || die 2 "'${vm}' is not powered off or does not exist; refusing to touch it"
   ! vm_runs_elsewhere "${vm}" || die 2 "'${vm}' runs in another login session; refusing to touch it"
@@ -139,13 +142,19 @@ main() {
       die 2 "cannot start '${vm}'"
     fi
     started="${SECONDS}"
-    until guest_is_up || [ "$(( SECONDS - started ))" -ge "${limit}" ]; do
-      sleep 0.5
+    up='false'
+    while [ "${up}" = 'false' ] && [ "$(( SECONDS - started ))" -lt "${limit}" ]; do
+      if guest_is_up; then
+        up='true'
+      else
+        sleep 0.5
+      fi
     done
-    if guest_is_up; then
+    if [ "${up}" = 'true' ]; then
       printf '%s\n' "boot ${n}/${boots}: up"
     else
-      "${VBOXMANAGE}" showvminfo "${vm}" --log 0 >/dev/null || die 2 "cannot read VBox.log of '${vm}'"
+      timeout --kill-after=1 "${VBOX_CAPTURE_LIMIT_S:-10}" "${VBOXMANAGE}" showvminfo "${vm}" --log 0 >/dev/null \
+        || die 2 "cannot read VBox.log of '${vm}'"
       hangs=$(( hangs + 1 ))
       printf '%s\n' "boot ${n}/${boots}: HUNG after ${limit}s"
       keep_failed_vm_evidence "boot-${n}" "${vm}"
@@ -153,6 +162,8 @@ main() {
     power_off
   done
   printf '%s\n' "${me}: ${hangs} of ${boots} boots hung"
+  # shellcheck disable=SC2034  ## read by guard_teardown in the EXIT trap
+  run_finished='true'
   [ "${hangs}" -eq 0 ] || exit 1
 }
 

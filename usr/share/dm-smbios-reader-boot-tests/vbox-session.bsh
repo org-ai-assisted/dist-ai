@@ -135,6 +135,7 @@ wait_guestcontrol_ready() {
 ## dm-vm-lock KILLs a run 30s after its TERM: cut the evidence short so the power-off still fits.
 shorten_capture() {
    VBOX_CAPTURE_LIMIT_S=1
+   CLEAN_POWEROFF_ACPI_S=5
 }
 
 ## First step of an EXIT trap that powers VMs off: rc=$?; guard_teardown "${rc}"; rc="${teardown_rc}"
@@ -168,7 +169,7 @@ vm_runs_elsewhere() {
       | sed --quiet 's/^UUID="\([0-9a-f-]*\)"$/\1/p')" || uuid=''
    [ -n "${uuid}" ] || return 0
    for _i in 1 2 3 4 5; do
-      processes="$(ps -eo args)" || return 0
+      processes="$(ps -ww -eo args)" || return 0
       [[ "${processes}" == *"--startvm ${uuid}"* ]] || return 1
       sleep 1
    done
@@ -208,12 +209,12 @@ vbox_capture_failure() {
 vm_failure_summary() {
    local out_dir="$1" problems='' found=''
    if [ -s "${out_dir}/guest-memory.txt.gz" ]; then
-      found="$(timeout --kill-after=1 "${VBOX_CAPTURE_LIMIT_S:-10}" zcat -- "${out_dir}/guest-memory.txt.gz" 2>/dev/null \
-         | grep --only-matching --extended-regexp '^(Linux version [0-9]|CAPTURE-CUT-OFF)' | sort --unique)" || found=''
-      problems="$(timeout --kill-after=1 "${VBOX_CAPTURE_LIMIT_S:-10}" zcat -- "${out_dir}/guest-memory.txt.gz" 2>/dev/null \
-         | grep --extended-regexp '^(MESSAGE=)?(WARNING: CPU: [0-9]+ PID: |BUG: .*[0-9]|Oops: |Kernel panic - not syncing: |rcu: INFO: rcu_|INFO: task .*:[0-9]+ blocked )' \
-         | grep --invert-match --fixed-strings '%' \
-         | sed 's/^MESSAGE=//' | cut --characters=1-200 | sort --unique | head --lines=20)" || true
+      ## One pass, so an incomplete read cannot look like a complete one without problems.
+      found="$(timeout --kill-after=1 "${VBOX_CAPTURE_LIMIT_S:-60}" zcat -- "${out_dir}/guest-memory.txt.gz" 2>/dev/null \
+         | grep --extended-regexp '^(Linux version [0-9]|CAPTURE-CUT-OFF|(MESSAGE=)?(WARNING: CPU: [0-9]+ PID: |BUG: .*[0-9]|Oops: |Kernel panic - not syncing: |rcu: INFO: rcu_|INFO: task .*:[0-9]+ blocked ))' \
+         | cut --characters=1-200 | sort --unique)" || found+=$'\nCAPTURE-CUT-OFF'
+      problems="$(grep --invert-match --extended-regexp '^(Linux version|CAPTURE-CUT-OFF|$)|%' <<< "${found}" \
+         | sed 's/^MESSAGE=//' | sort --unique | head --lines=20)" || true
    fi
    if grep --quiet 'Guest Log: .* VBoxService ' -- "${out_dir}/VBox.log" 2>/dev/null; then
       printf '%s\n' 'Boot: VBoxService started.'
@@ -257,14 +258,14 @@ keep_failed_vm_evidence() {
 ## poweroff` right after upgrade-nonroot can corrupt the persisted disk. Falls back to
 ## a hard poweroff only if the guest ignores ACPI within the timeout.
 clean_poweroff() {
-   local deadline state
+   local started deadline state
    ## Timeouts overridable (production-safe defaults) so a unit test can drive the
    ## never-powers-off path quickly, and an e2e run can tune the waits.
-   local acpi_s="${CLEAN_POWEROFF_ACPI_S:-120}"
    local hard_s="${CLEAN_POWEROFF_HARD_S:-30}"
    "${VBOXMANAGE}" controlvm "${vm}" acpipowerbutton >/dev/null 2>&1 || true
-   deadline=$(( SECONDS + acpi_s ))
-   while [ "${SECONDS}" -lt "${deadline}" ]; do
+   started="${SECONDS}"
+   ## Read again in each round: shorten_capture may lower it meanwhile.
+   while [ "$(( SECONDS - started ))" -lt "${CLEAN_POWEROFF_ACPI_S:-120}" ]; do
       state="$("${VBOXMANAGE}" showvminfo "${vm}" --machinereadable 2>/dev/null \
          | sed -n 's/^VMState="\(.*\)"$/\1/p')"
       ## Only a REPORTED off-state counts. An empty result means showvminfo failed

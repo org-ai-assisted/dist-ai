@@ -1421,8 +1421,10 @@ rt_sweep_eph_leftovers() {
 }
 
 ## Move the evidence of failed VM runs (vbox-session.bsh keep_failed_vm_evidence) out of the home of
-## ACCOUNT, which is about to be deleted, into the root-only STATEDIR. Call it once the account has
-## no process left, so nothing can swap the directory meanwhile.
+## ACCOUNT, which is about to be deleted, into the root-only STATEDIR. Call it after
+## the account's processes got SIGKILL. One that is stuck in the kernel may be left: no reason to skip
+## this, since userdel deletes the home if that process ends just then. A symlink swapped in is moved
+## itself, never its target.
 rt_rescue_failure_evidence() {
    local account="$1" statedir="$2" home evidence dest
    home="$(getent passwd "${account}" | cut -d: -f6)" || return 0

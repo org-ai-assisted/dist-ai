@@ -62,6 +62,10 @@ case "$*" in
     ;;
   *' --log 0')
     [ "${STUB_FAIL:-}" != 'log' ] || exit 1
+    [ "${STUB_FAIL:-}" != 'log-hangs' ] || exec sleep 60
+    if [ "${STUB_FAIL:-}" = 'log-once' ] && [ "$(tail --lines=2 -- "${RECORD}" | grep --count -- ' --log 0$')" = 2 ]; then
+      exit 1
+    fi
     [ "$(grep --count '^startvm ' -- "${RECORD}")" = "${HANG_AT}" ] \
       || printf '%s\n' '00:00:16.7 VMMDev: Guest Log: 00:00:00.0 main     VBoxService 7.2.12'
     ;;
@@ -116,10 +120,32 @@ STUB_FAIL=log repeat poweroff 0
 assert "unreadable VBox.log: exit 2, not a hang" test "${rc}" -eq 2
 assert "unreadable VBox.log: the VM ends powered off" test "$(cat -- "${STATE}")" = poweroff
 
+STUB_FAIL=log-hangs repeat poweroff 0
+assert "a VBoxManage that hangs: exit 2, not a hung boot" test "${rc}" -eq 2
+
+STUB_FAIL=log-once repeat poweroff 0
+assert "a boot seen as up stays up" test "${rc}" -eq 0
+
+printf '%s\n' poweroff > "${STATE}"
+true > "${RECORD}"
+HANG_AT=1 "${tool}" --vm testvm --snapshot start --boots 1 --limit 60 > "${work}/out" 2>&1 &
+killed_run=$!
+for _ in $(seq 50); do
+  ! grep --quiet '^startvm' "${RECORD}" || break
+  sleep 0.1
+done
+sleep 0.5
+kill -TERM "${killed_run}"
+rc=0
+wait "${killed_run}" || rc=$?
+assert "a killed run: exit 143" test "${rc}" -eq 143
+assert "a killed run: the VM ends powered off" test "$(cat -- "${STATE}")" = poweroff
+
 ## Another login session runs the VM, while VBoxManage here says "poweroff".
-"${work}/VBoxHeadless" --startvm "${VM_UUID}" &
+## A narrow COLUMNS must not cut the UUID off the process list.
+"${work}/VBoxHeadless" --comment a-virtual-machine-with-a-name-that-fills-the-first-eighty-columns --startvm "${VM_UUID}" &
 other_session=$!
-repeat poweroff 0
+COLUMNS=80 repeat poweroff 0
 kill "${other_session}"
 assert "running in another session: exit 2" test "${rc}" -eq 2
 assert "running in another session: snapshot not restored" test -z "$(grep '^snapshot' "${RECORD}" || true)"

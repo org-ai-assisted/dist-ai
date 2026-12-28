@@ -58,6 +58,7 @@ printf '%s\n' "secret" > "${pass_bad}"
 chmod 0644 "${pass_bad}"
 
 ## Valid combinations -> 0.
+expect_rc 0 "--help" --help
 expect_rc 0 'R6: stable-proposed-updates + --persist'        --vm v --repository stable-proposed-updates --persist
 expect_rc 0 'developer persona: developers + --persist'      --vm v --repository developers --persist
 expect_rc 0 'a 0600 passphrase-file is accepted'             --vm v --repository developers --persist --passphrase-file "${pass_ok}"
