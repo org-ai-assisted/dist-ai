@@ -164,6 +164,10 @@ if [ -n "${remote_tip}" ]; then
       if grep --quiet '^120000 ' <<< "${remote_tree}"; then
          die "origin/master ${remote_tip} contains a symlink; refusing to merge it"
       fi
+      ## A run that could not refresh the shared index (see the end of this script) leaves the
+      ## generated subtree stale in it, and git merge refuses an index that differs from HEAD.
+      git -C "${pages_repo}" reset --quiet HEAD -- automated-test-results \
+         || die "cannot refresh the index of ${pages_repo}"
       printf '%s\n' "${me}: merging origin/master ${remote_tip}"
       if ! git -C "${pages_repo}" -c merge.verifySignatures=false merge --quiet --ff --no-edit \
             -m 'Merge published master' "${remote_tip}"; then

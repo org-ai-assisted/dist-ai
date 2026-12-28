@@ -153,6 +153,18 @@ ok='false'
    && [ "$(git -C "${pages}" rev-list --merges --count "${remote_commit}..HEAD")" -eq 0 ] && ok='true'
 result 'a merely-behind checkout fast-forwards' "${ok}" "${out}"
 
+## An earlier run committed results but could not refresh the shared index, and was not pushed.
+printf '%s\n' 'result' > "${pages}/automated-test-results/stale.html"
+cp -- "${pages}/.git/index" "${work}/index.before"
+git -C "${pages}" add -- automated-test-results
+git -C "${pages}" commit --quiet -m 'unpushed results'
+cp -- "${work}/index.before" "${pages}/.git/index"
+remote_commit="$(land_remote_commit stale-index)"
+run_driver
+ok='false'
+[ "${rc}" -eq 0 ] && is_published "${remote_commit}" && ok='true'
+result 'a stale shared index does not block the merge' "${ok}" "${out}"
+
 ## origin/master is never merged into another branch.
 land_remote_commit side > /dev/null
 git -C "${pages}" checkout --quiet -b elsewhere
