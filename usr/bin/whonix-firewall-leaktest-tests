@@ -98,13 +98,24 @@ cleanup() {
 trap cleanup EXIT
 "${tests_dir}/../whonix-firewall-tests/generate_rulesets.sh" "${WHONIX_FIREWALL_RULESETS}"
 
+## Own network and own /run/netns per case: the topology uses fixed names, and any other
+## 'ip netns' user on the machine can mount over /run/netns and hide ours mid-run.
+run_isolated() {
+   # shellcheck disable=SC2016  # expanded by the inner bash
+   unshare --net --mount --propagation private -- bash -c '
+      set -o errexit
+      mkdir --parents -- /run/netns
+      mount --types tmpfs tmpfs /run/netns
+      exec "$@"' bash "$@"
+}
+
 failed=0
 skipped=0
 env_unmet=0
 for case_script in "${case_scripts[@]}"; do
    printf '%s\n' "== $(basename -- "${case_script}") =="
    case_rc=0
-   "${case_script}" "$@" || case_rc=$?
+   run_isolated "${case_script}" "$@" || case_rc=$?
    if [ "${case_rc}" -eq 77 ]; then
       skipped=$(( skipped + 1 ))
    elif [ "${case_rc}" -eq 78 ]; then
