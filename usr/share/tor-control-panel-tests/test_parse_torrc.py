@@ -161,6 +161,18 @@ class TestParseTorrcProxyPort(unittest.TestCase):
         self.assertEqual(result.proxy_port, 1080)
 
 
+class TestIPv6ProxyWithoutPort(unittest.TestCase):
+    def test_address_ending_in_zero_is_kept(self):
+        info = _parse('DisableNetwork 0\nSocks5Proxy 2001:db8::0\n')
+        self.assertIsInstance(info, tcpl.TcplTorConfInfo)
+        self.assertIn('Socks5Proxy 2001:db8::0\n',
+                      tcpl.tcpl_gen_torrc_contents(info))
+
+    def test_bracketed_address_port_is_checked(self):
+        self.assertIsInstance(
+            _parse('DisableNetwork 0\nSocks5Proxy [2001:db8::1]:0\n'), str)
+
+
 class TestBridgeAddressRequired(unittest.TestCase):
     """A bridge line needs an address, in the privileged parser and in the GUI."""
 
