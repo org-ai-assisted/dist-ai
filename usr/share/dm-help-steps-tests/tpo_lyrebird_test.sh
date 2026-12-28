@@ -137,9 +137,29 @@ check "lyrebird not mirrored yet" "$(compare_with_ours lyrebird)" "newer"
 packages_file ours tor 0.4.9.17-1 lyrebird 0.10.10+tpo-1
 check "tor is outdated" "$(compare_with_ours tor)" "newer"
 check "lyrebird rollback" "$(compare_with_ours lyrebird)" "older"
-missing_rc=0
-( compare_with_ours no-such-package ) >/dev/null || missing_rc="$?"
-check "a package missing at the Tor Project is an error" "${missing_rc}" "1"
+
+## In the background, because errexit is off inside a tested command.
+compare_fails() {
+   ( compare_with_ours "$1" ) >/dev/null 2>&1 &
+   if wait "$!"; then
+      printf '%s' "no"
+   else
+      printf '%s' "yes"
+   fi
+}
+check "canary: a good comparison does not fail" "$(compare_fails tor)" "no"
+check "a package missing at the Tor Project is an error" "$(compare_fails no-such-package)" "yes"
+packages_file ours lyrebird 0.10.2+tpo-1
+check "our repository without tor is an error" "$(compare_fails tor)" "yes"
+packages_file ours tor ""
+check "an empty version is an error" "$(compare_fails tor)" "yes"
+packages_file ours tor 0.4.9.17-1 tor 0.4.9.19-1
+check "two versions of ours are an error" "$(compare_fails tor)" "yes"
+packages_file ours tor 0.4.9.17-1
+packages_file remote tor "0.4 bad"
+check "an invalid remote version is an error" "$(compare_fails tor)" "yes"
+packages_file remote tor 0.4.9.18-1 tor 0.4.9.19-1
+check "two remote versions are an error" "$(compare_fails tor)" "yes"
 
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 if [ "${fail}" -ne 0 ]; then
