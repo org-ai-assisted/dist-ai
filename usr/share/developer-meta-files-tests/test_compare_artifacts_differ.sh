@@ -120,7 +120,8 @@ printf '%s\n' 'payload-a' > "${workdir}/iso_a/Kicksecure-CLI-1.iso"
 printf '%s\n' 'payload-b' > "${workdir}/iso_b/Kicksecure-CLI-1.iso"
 
 rc=0
-out="$("${subject}" --target iso --dir-a "${workdir}/iso_a" --dir-b "${workdir}/iso_b" \
+## Nothing is mounted for an iso, so no writable home is needed.
+out="$(HOME=/proc "${subject}" --target iso --dir-a "${workdir}/iso_a" --dir-b "${workdir}/iso_b" \
    --output "${workdir}/iso.report" 2>&1)" || rc="$?"
 
 if [ "${rc}" -eq 4 ]; then

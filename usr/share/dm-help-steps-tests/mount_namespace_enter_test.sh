@@ -24,6 +24,14 @@ dm_checkout="${DERIVATIVE_MAKER_DIR:-${HOME}/derivative-maker}"
 pre_path="${dm_checkout}/help-steps/pre"
 [ -r "${pre_path}" ] || { printf '%s\n' "FATAL: ${pre_path} not found (set DERIVATIVE_MAKER_DIR)." >&2; exit 1; }
 
+## The function refuses to act for root.
+as_user=()
+if [ "${EUID}" = "0" ]; then
+  as_user=( setpriv --reuid=65534 --regid=65534 --clear-groups -- )
+  ## The temporary folder of root can be closed to others.
+  export TMPDIR=/var/tmp
+fi
+
 work="$(mktemp --directory)"
 # shellcheck disable=SC2317  ## runs via the EXIT trap
 cleanup() {
@@ -31,12 +39,6 @@ cleanup() {
 }
 trap cleanup EXIT
 work="$(realpath -- "${work}")"
-
-## The function refuses to act for root.
-as_user=()
-if [ "${EUID}" = "0" ]; then
-  as_user=( setpriv --reuid=65534 --regid=65534 --clear-groups -- )
-fi
 
 libexec="${work}/helper-scripts/usr/libexec/helper-scripts"
 mkdir --parents -- "${libexec}" "${work}/tree/build-steps.d" "${work}/tree/help-steps" "${work}/other"
@@ -93,14 +95,15 @@ sed --quiet '/^   if .*dist_build_keep_mount_namespace/,/^   fi$/p' -- \
 printf '%s\n' 'printf "%s\n" "${SUDO_TO_ROOT//$$/PID}"' >> "${work}/tree/help-steps/sudo-block"
 chmod a+r -- "${work}/tree/help-steps/sudo-block"
 check "a script that keeps the namespace mounts into it" \
-  "sudo -n nsenter --target=PID --mount --wd --" \
+  "sudo -n nsenter --target=PID --mount --wd" \
   env dist_build_keep_mount_namespace=true SUDO_TO_ROOT="sudo -n" bash help-steps/sudo-block
 check "other scripts use plain sudo" "sudo -n" env SUDO_TO_ROOT="sudo -n" bash help-steps/sudo-block
 
 for script in help-steps/{mount,unmount,chroot,unchroot}-raw \
+  help-steps/create-local-apt-repo build-steps.d/1300_cowbuilder-setup \
   packages/kicksecure/developer-meta-files/usr/bin/dm-{mount-vdi,unmount-vdi,unmount-vdi-force}; do
-  before_source="$(grep --before-context=1 --extended-regexp -- '^ *source .*/pre"$' "${dm_checkout}/${script}")"
-  if [[ "${before_source}" = *'dist_build_keep_mount_namespace="true"'* ]]; then
+  before_source="$(grep --before-context=1 --extended-regexp -- '^ *source (.*/pre"|pre)$' "${dm_checkout}/${script}" | sed 's/^ *//')"
+  if [[ "${before_source}" = 'dist_build_keep_mount_namespace="true"'$'\n'* ]]; then
     printf '%s\n' "PASS: ${script} stays in the mount namespace of its caller"
   else
     printf '%s\n' "FAIL: ${script} would restart and lose its mounts"

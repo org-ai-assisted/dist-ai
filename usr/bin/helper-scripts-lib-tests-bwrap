@@ -5,11 +5,11 @@
 
 ## AI-Assisted
 
-## Sub-suite of helper-scripts-lib-tests: the cases that need an unprivileged
-## bwrap sandbox (usr/share/helper-scripts-lib-tests-bwrap). Split out so a CI
-## host without user namespaces can authorize skipping THESE cases alone
+## Sub-suite of helper-scripts-lib-tests: the cases that need namespaces,
+## mostly an unprivileged bwrap sandbox (usr/share/helper-scripts-lib-tests-bwrap).
+## Split out so a CI host without user namespaces can authorize skipping THESE cases alone
 ## (--allow-skip helper-scripts-lib-tests-bwrap) while every other library case
-## stays strict. Unauthorized, an unusable sandbox is FATAL (bwrap_require).
+## stays strict. Unauthorized, an unusable sandbox is FATAL.
 
 set -o errexit
 set -o nounset

@@ -6,7 +6,7 @@
 ## AI-Assisted
 
 ## Pins the bwrap skip policy of this sub-suite:
-##  - every bwrap case, run with an UNUSABLE bwrap, is FATAL (exit 1) unless
+##  - every namespace case, run with an UNUSABLE bwrap and unshare, is FATAL (exit 1) unless
 ##    DIST_AI_SKIP_AUTHORIZED=1, and then env-unmet (exit 78) -- never a silent
 ##    unauthorized skip;
 ##  - no bwrap-dependent case remains in the strict parent suite
@@ -36,10 +36,11 @@ cleanup() {
 }
 trap cleanup EXIT
 printf '%s\n' '#!/bin/sh' 'echo "bwrap: No permissions to create new namespace" >&2' 'exit 1' > "${stub_dir}/bwrap"
-chmod +x -- "${stub_dir}/bwrap"
+printf '%s\n' '#!/bin/sh' 'echo "unshare: Operation not permitted" >&2' 'exit 1' > "${stub_dir}/unshare"
+chmod +x -- "${stub_dir}/bwrap" "${stub_dir}/unshare"
 
 shopt -s nullglob
-bwrap_cases=( "${script_dir}"/use_leaprun_*_test.sh )
+bwrap_cases=( "${script_dir}"/{use_leaprun_*,mount_namespace}_test.sh )
 shopt -u nullglob
 if [ "${#bwrap_cases[@]}" -eq 0 ]; then
    printf '%s\n' "FATAL: no bwrap cases found in '${script_dir}'" >&2
@@ -53,7 +54,7 @@ for case_script in "${bwrap_cases[@]}"; do
    rc=0
    stderr_text="$(env --unset=DIST_AI_SKIP_AUTHORIZED PATH="${stub_dir}:${PATH}" \
       "${case_script}" 2>&1 >/dev/null)" || rc=$?
-   if [ "${rc}" -eq 1 ] && [[ "${stderr_text}" == *'FATAL: unprivileged bwrap sandbox unavailable and the skip is not authorized'* ]]; then
+   if [ "${rc}" -eq 1 ] && [[ "${stderr_text}" == *'FATAL: '*' unavailable and the skip is not authorized'* ]]; then
       ok "${name}: unusable bwrap, unauthorized -> FATAL (1) from bwrap_require"
    else
       notok "${name}: unusable bwrap, unauthorized exited ${rc}, expected 1 from bwrap_require; stderr: ${stderr_text}"

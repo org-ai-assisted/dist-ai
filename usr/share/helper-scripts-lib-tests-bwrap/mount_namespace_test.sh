@@ -29,11 +29,17 @@ if [ "${1:-}" != "in-namespace" ]; then
   flags=( --mount --propagation private )
   [ "${EUID}" = "0" ] || flags+=( --user --map-root-user )
   if ! unshare "${flags[@]}" -- true; then
-    printf '%s\n' "ENV-UNMET: this environment does not allow a mount namespace"
-    exit 78  ## style-ok: allow-skip: the kernel or container forbids mount namespaces here
+    if [ "${DIST_AI_SKIP_AUTHORIZED:-}" = "1" ]; then
+      printf '%s\n' "SKIP: mount namespaces unavailable (authorized)" >&2
+      exit 78  ## style-ok: allow-skip: mount namespaces unavailable, orchestrator-authorized
+    fi
+    printf '%s\n' "FATAL: mount namespaces unavailable and the skip is not authorized (DIST_AI_SKIP_AUTHORIZED=1)" >&2
+    exit 1
   fi
   rc=0
-  unshare "${flags[@]}" -- bash -- "${BASH_SOURCE[0]}" in-namespace || rc="$?"
+  ## Own session: finds every process left behind. Default signals: a caller
+  ## that ignores them (nohup) must not decide the signal checks.
+  setsid --wait env --default-signal=TERM,HUP unshare "${flags[@]}" -- bash -- "${BASH_SOURCE[0]}" in-namespace || rc="$?"
   exit "${rc}"
 fi
 
@@ -51,7 +57,7 @@ trap cleanup EXIT
 
 export HOME="${work}/home" RECORD="${work}/record" SUBJECT="${subject}"
 export USER=caller LOGNAME=caller TMPDIR="${PRIVATE_TMP}"
-unset TMP TEMP TEMPDIR LD_PRELOAD MOUNT_NAMESPACE_REEXEC
+unset TMP TEMP TEMPDIR LC_ALL LD_PRELOAD LD_LIBRARY_PATH PYTHONPATH SUDO_USER MOUNT_NAMESPACE_REEXEC
 mkdir --parents -- "${HOME}/image" "${work}/bin" "${PRIVATE_TMP}"
 
 stub() {
@@ -66,6 +72,8 @@ while [[ "$1" = --* ]]; do shift; done
 propagation=unchanged
 [[ "$(findmnt --noheadings --output PROPAGATION --mountpoint / | tail --lines=1)" = *shared* ]] && propagation=slave
 export USER=sudo-user LOGNAME=sudo-user SUDO_USER=caller TMPDIR=/root-tmp TMP=/root-tmp
+unset PYTHONPATH
+umask 022
 exec unshare --mount --propagation "${propagation}" -- unmount-private-tmp "$@"
 EOS
 stub unmount-private-tmp <<'EOS'
@@ -144,9 +152,14 @@ check_exit() {
 
 check_record "the stub hides a mount like pam_namespace does" "hidden plain" plain-step plain
 check_record "a script sees its mounts and keeps its arguments" "restart"$'\n'"visible two words *" step "two words" '*'
+mkdir -- "${work}/a=b"
+cp -- "${work}/bin/step" "${work}/a=b/step"
+check_record "a script in a folder with a '=' is found" "restart"$'\n'"visible x" "${work}/a=b/step" x
 check_record "children do not restart, even with an empty environment" \
   "restart"$'\n'"visible first"$'\n'"visible second"$'\n'"visible empty environment" main-script
 
+# shellcheck disable=SC2016  ## expands in the script
+check_exit "a mount left behind is visible to the script" 0 run bash -c 'sudo -- mount --types tmpfs tmpfs "${HOME}/image" && mountpoint --quiet "${HOME}/image"'
 host_rc=0
 mountpoint --quiet -- "${HOME}/image" || host_rc="$?"
 check "the host does not see the mounts" "${host_rc}" "32"
@@ -168,6 +181,10 @@ check "stdin is kept" "$(printf '%s\n' input | run cat)" "input"
 check "the environment is kept" \
   "$(EXTRA='a b' run bash -c 'printf "%s\n" "${USER} ${LOGNAME} ${SUDO_USER-none} ${TMP-none} ${EXTRA} ${MOUNT_NAMESPACE_REEXEC-none} ${TMPDIR}"')" \
   "caller caller none none a b none ${PRIVATE_TMP}"
+# shellcheck disable=SC2016  ## expands in the script
+check "a variable that sudo removes is kept, the locale of the setup is not" \
+  "$(PYTHONPATH=/python run bash -c 'printf "%s\n" "${PYTHONPATH-none} ${LC_ALL-none}"')" "/python none"
+check "the umask is kept" "$(umask 027; run bash -c umask)" "0027"
 check "the folder is kept" "$(cd -- "${HOME}/image" && run pwd)" "${HOME}/image"
 check "a tool found in PATH is kept" "$(run bash -c 'command -v step')" "${work}/bin/step"
 
@@ -194,6 +211,6 @@ for signal in TERM HUP; do
   check "SIG${signal} ends the script" "${rc}" "$(( 128 + $(kill -l "${signal}") ))"
 done
 
-check "no helper process is left" "$(jobs -p; pgrep --parent "$$" --exact sleep || true)" ""
+check "no helper process is left" "$(pgrep --session 0 --full '^sleep 60$' || true)" ""
 
 exit "${fail}"
