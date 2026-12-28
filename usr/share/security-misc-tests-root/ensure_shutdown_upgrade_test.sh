@@ -8,9 +8,9 @@
 ## A package upgrade must also replace the copy of emerg-shutdown in memory.
 ## Otherwise, the next shutdown is guarded by the old version.
 ##
-## Runs the real build script, then the real tmpfiles.d file, as the package
-## installation does. The copy must be right after each, because an installation
-## can fail in between. Private mounts keep the real /usr and /run unchanged.
+## Runs the real build script, which replaces the copy, and the real tmpfiles.d
+## file, which creates it at boot. Private mounts keep the real /usr and /run
+## unchanged.
 
 set -o errexit
 set -o nounset
@@ -52,6 +52,8 @@ printf "%s\n" "old version" > /run/initramfs/ensure-shutdown
 /usr/libexec/security-misc/build-emerg-shutdown
 cmp -- /usr/bin/emerg-shutdown /run/initramfs/ensure-shutdown
 [ "$(stat --format=%a /run/initramfs/ensure-shutdown)" = "700" ]
+## A boot starts without the copy. systemd-tmpfiles must create it.
+safe-rm -- /run/initramfs/ensure-shutdown
 systemd-tmpfiles --create 30_security-misc-ensure-shutdown.conf
 cmp -- /usr/bin/emerg-shutdown /run/initramfs/ensure-shutdown
 [ "$(stat --format=%a /run/initramfs/ensure-shutdown)" = "700" ]
@@ -60,8 +62,8 @@ cmp -- /usr/bin/emerg-shutdown /run/initramfs/ensure-shutdown
 if ! unshare --mount -- bash -c "${upgrade_script}" bash \
   "$(realpath -- "${SECURITY_MISC_REPO:?}")" "${work_dir}" \
   > "${log_file}" 2>&1; then
-  printf '%s\n' "FAIL: the copy in memory is not the new version:" >&2
+  printf '%s\n' "FAIL: the copy in memory is missing or wrong:" >&2
   tail --lines=10 -- "${log_file}" >&2
   exit 1
 fi
-printf '%s\n' "PASS: an upgrade replaces the copy in memory"
+printf '%s\n' "PASS: an upgrade replaces the copy in memory, a boot creates it"
