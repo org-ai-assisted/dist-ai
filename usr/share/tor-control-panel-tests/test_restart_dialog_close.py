@@ -74,6 +74,23 @@ class TestRestartDialogClose(TestCase):
     def test_failed_restart_is_silent_after_close(self):
         self._check(lambda dialog: dialog.close(), returncode=1)
 
+    def test_crash_message_is_shown_only_once(self):
+        with mock.patch.object(tcp_priv, 'tcpl_run_privileged_task_sync',
+                               _restart(0)), \
+             mock.patch.object(tcp_priv.TcpTorMonitor, 'start_watch',
+                               lambda self: None):
+            dialog = restart_tor_gui.RestartTorDialog()
+            monitor = dialog.tor_monitor
+            controller = monitor.tor_controller = mock.Mock()
+            with mock.patch.object(restart_tor_gui, 'tcp_show_message_box') as box:
+                ## Tor must no longer be watched while the box is open.
+                box.side_effect = lambda *args: \
+                    self.assertIsNone(monitor.tor_controller)
+                monitor.torActiveChanged.emit(False)
+            box.assert_called_once()
+            controller.close.assert_called_once()
+            tcp_testlib.APP.processEvents()
+
     def test_exits_cleanly_without_a_display(self):
         with mock.patch.dict(os.environ, clear=True), \
              mock.patch.object(restart_tor_gui.os, 'geteuid',

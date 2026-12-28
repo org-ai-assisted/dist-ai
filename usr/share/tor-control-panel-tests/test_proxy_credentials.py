@@ -74,6 +74,12 @@ class TestProxyCredentials(TestCase):
         self.assertIsNone(_validate(_HTTP, 'u', 'x:pass'))
         self.assertIsNone(_validate(_SOCKS5, 'u:x', 'pass'))
 
+    def test_http_length_limit(self):
+        self.assertIsNone(_validate(_HTTP, 'a' * 255, 'b' * 255))
+        self.assertEqual(
+            getattr(_validate(_HTTP, 'a' * 256, 'b' * 255), 'name', None),
+            'PROXY_HTTP_AUTH_LEN_BAD')
+
     def test_harmless_characters_are_kept(self):
         for value in ('DOMAIN\\user', 'pa"ss', 'two words'):
             with self.subTest(value):

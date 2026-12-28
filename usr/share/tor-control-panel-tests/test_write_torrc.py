@@ -15,8 +15,11 @@ torrc file -- reproducing the real tcp-write-torrc helper's effect without root.
 """
 
 import copy
+import os
 import subprocess
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 import tcp_testlib
@@ -177,6 +180,37 @@ class TestWriteTorrc(unittest.TestCase):
         ## Nothing is pre-written to stdin on the bounded path.
         self.assertEqual(proc.stdin.getvalue(), '')
         self.assertTrue(proc.terminated)
+
+
+class TestHelper(unittest.TestCase):
+    """Runs the REAL tcp-write-torrc, with only its two absolute paths redirected."""
+
+    def test_result_is_readable_despite_a_strict_umask(self):
+        ## privileged in production, so the GUI and Tor are other users.
+        script = tcp_testlib.libexec_cli('tcp-write-torrc').read_text(
+            encoding='utf-8')
+        validator = '/usr/libexec/tor-control-panel/tcp-validate-torrc'
+        with tempfile.TemporaryDirectory() as tmp:
+            torrc_d = Path(tmp, 'torrc.d')
+            for old, new in (
+                ('/usr/local/etc/torrc.d', str(torrc_d)),
+                (validator, str(tcp_testlib.libexec_cli('tcp-validate-torrc'))),
+            ):
+                self.assertEqual(script.count(old), 1)
+                script = script.replace(old, new)
+            copy_path = Path(tmp, 'tcp-write-torrc')
+            copy_path.write_text(script, encoding='utf-8')
+            ## The lock helper executes it again.
+            copy_path.chmod(0o755)
+            result = subprocess.run(
+                [str(copy_path)], input=tcp_testlib.DEFAULT_TORRC,
+                env={**tcp_testlib.package_env(), 'XDG_RUNTIME_DIR': tmp},
+                capture_output=True, text=True, check=False, umask=0o077)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            torrc = torrc_d / '40_tor_control_panel.conf'
+            self.assertEqual(os.listdir(torrc_d), [torrc.name])
+            self.assertEqual(torrc_d.stat().st_mode & 0o777, 0o755)
+            self.assertEqual(torrc.stat().st_mode & 0o777, 0o644)
 
 
 if __name__ == '__main__':

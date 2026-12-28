@@ -120,7 +120,7 @@ def libexec_cli(name: str) -> Path:
     return base / 'usr/libexec/tor-control-panel' / name
 
 
-def _package_env() -> dict:
+def package_env() -> dict:
     """Env for running a package helper as a subprocess (package on PYTHONPATH)."""
     repo = os.environ.get('TCP_REPO', '').strip()
     env = dict(os.environ)
@@ -187,7 +187,7 @@ class _StdinWriteStub:
                 [sys.executable, '-Bsu',
                  str(libexec_cli('tcp-validate-torrc')), payload_name],
                 capture_output=True, text=True,
-                env=_package_env(), timeout=30, check=False,
+                env=package_env(), timeout=30, check=False,
             )
             if validate_result.returncode != 0:
                 return self._reject(
