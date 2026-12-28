@@ -131,6 +131,7 @@ fixperms_installed_dirs() {
 ## not a parser: privleapd --check-config afterwards is the authority.
 persistent_users() {
    awk '
+      { gsub(/^[[:space:]]+|[[:space:]]+$/, "") }
       /^\[/ { in_section = ($0 == "[persistent-users]"); next }
       in_section && sub(/^User=/, "") { print }
    ' "$1"
@@ -162,10 +163,11 @@ restart_privleapd() {
       printf '%s\n' "${me}: ERROR: privleapd rejects the installed config; no privleap action can work" >&2
       return 1
    fi
-   systemctl daemon-reload
-   ## Repeated failed starts hit the unit's start limit, which also refuses a manual restart.
-   systemctl reset-failed privleapd.service
-   if ! systemctl restart privleapd.service; then
+   ## reset-failed: repeated failed starts hit the unit's start limit, which also refuses a
+   ## manual restart. Chained, because the caller's `||` turns errexit off in here.
+   if ! { systemctl daemon-reload \
+          && systemctl reset-failed privleapd.service \
+          && systemctl restart privleapd.service; }; then
       printf '%s\n' "${me}: ERROR: privleapd did not start; no privleap action can work" >&2
       return 1
    fi

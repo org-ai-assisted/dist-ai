@@ -110,8 +110,9 @@ export GENMKFILE_BIN="${stub_bin}/genmkfile"
 export RECORD_LOG="${record_log}"
 export EXCLUDE_LOG="${exclude_log}"
 
-## Host-command recorder: known accounts are '0' and 'present'; PRIVLEAPD_RC and
-## SYSTEMCTL_RESTART_RC inject a rejected config and a daemon that does not start.
+## Host-command recorder: known accounts are '0' and 'present'; PRIVLEAPD_RC,
+## SYSTEMCTL_RELOAD_RC and SYSTEMCTL_RESTART_RC inject a rejected config, a unit reload
+## failure and a daemon that does not start.
 host_log="${work_dir}/host-commands.log"
 export HOST_LOG="${host_log}"
 cat >"${stub_bin}/host-stub" <<'EOF'
@@ -127,6 +128,9 @@ case "${name} $*" in
       ;;
    privleapd*)
       exit "${PRIVLEAPD_RC:-0}"
+      ;;
+   'systemctl daemon-reload')
+      exit "${SYSTEMCTL_RELOAD_RC:-0}"
       ;;
    'systemctl restart '*)
       exit "${SYSTEMCTL_RESTART_RC:-0}"
@@ -226,9 +230,10 @@ User=not-persistent
 [persistent-users]
 User=0
 User=present
-User=missing
+  User=missing
 
-[action:example]
+  [action:example]
+User=not-persistent
 TargetUser=not-persistent
 EOF
 printf '%s' '' >"${host_log}"
@@ -242,7 +247,7 @@ privleapd_unit_calls="$(grep ' privleapd.service$' -- "${host_log}" || true)"
 [ "${privleapd_unit_calls}" = $'systemctl reset-failed privleapd.service\nsystemctl restart privleapd.service' ] \
    || fail "wanted privleapd's start limit cleared, then a restart, got: [${privleapd_unit_calls}]"
 
-for injected in PRIVLEAPD_RC SYSTEMCTL_RESTART_RC; do
+for injected in PRIVLEAPD_RC SYSTEMCTL_RELOAD_RC SYSTEMCTL_RESTART_RC; do
    injected_rc=0
    env "${injected}=1" DESTDIR=/ "${subject}" "${accounts_comp}" >/dev/null 2>&1 || injected_rc=$?
    [ "${injected_rc}" -ne 0 ] || fail "${injected}=1 (privleapd unusable) still exited 0"
