@@ -470,7 +470,7 @@ def _rewrite(path, old, new):
 
 
 def run_generator(root, site_out, cache_dir=None, full_rebuild=False, mask_config=None,
-                  chrome_from=None):
+                  chrome_from=None, history=None):
     os.makedirs(site_out, exist_ok=True)
     env = dict(os.environ)
     env["SOURCE_DATE_EPOCH"] = str(EPOCH)
@@ -485,6 +485,8 @@ def run_generator(root, site_out, cache_dir=None, full_rebuild=False, mask_confi
         argv += ["--mask-config", mask_config]
     if chrome_from is not None:
         argv += ["--chrome-from", chrome_from]
+    if history is not None:
+        argv += ["--history", str(history)]
     subprocess.run(  # nosec B603 -- fixed argv, in-tree generator
         argv, check=True, env=env,
     )
@@ -1012,6 +1014,28 @@ check("mask: a lane with no entry and no base match -> None (default clock mask)
 ## The security-facing wrapper rects_for must apply the fallback, not the bare default clock mask.
 check("rects_for: a -bios leak lane masks the base rects, not just the clock",
       _gen.rects_for("whonix-lxqt-leak-bios", (1280, 800), _mcfg) == [(1, 2, 3, 4)])
+
+## A run that is not shown is never encoded: its page is pruned, so it would be encoded again on
+## every generate.
+hidden_plane = os.path.join(work, "plane-hidden")
+for _name, _stop in (("old", EPOCH - 100), ("new", EPOCH)):
+    _dir = os.path.join(hidden_plane, "kicksecure-lane", _name)
+    write_png(os.path.join(_dir, "01-shot.png"), (10, 20, 30))
+    _step = model.make_step(name="boot", status=model.step_status_from_rc(0), exit_code=0,
+                            attachments=[model.make_attachment("shot", "image/png", "01-shot.png")])
+    with open(os.path.join(_dir, "result.json"), "w", encoding="ascii") as _handle:
+        _handle.write(model.dumps(model.build_result(
+            run_id="lane-" + _name, lane="kicksecure-lane", version="18.2.3.5",
+            builder="dm-release-run", mode="boot", origin=model.ORIGIN_DOWNLOADED, rc=0,
+            generated_unix=_stop, stop_unix=_stop, steps=[_step])))
+hidden_cache = os.path.join(work, "gen-cache-hidden")
+hidden_site = os.path.join(work, "site-hidden")
+run_generator(hidden_plane, hidden_site, cache_dir=hidden_cache, history=0)
+check("only the shown run gets a page",
+      sorted(os.listdir(os.path.join(hidden_site, "automated-test-results")))
+      == ["index.html", "lane-new"])
+check("a run that is not shown is never encoded",
+      os.listdir(hidden_cache) == ["lane-new.json"])
 
 ## The output directory is a git checkout: no run may write into .git, and pruning must keep it.
 check("a run id naming a dot directory falls back to the dir-derived id",

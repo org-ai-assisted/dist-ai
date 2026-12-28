@@ -810,7 +810,8 @@ def store_cached_view(cache_dir, run_id, fingerprint, view, out_root):
 
 def select_keep(views, history):
     """Keep the latest run per (lane, version, builder, provenance, target) plus the
-    `history` most recent runs overall. Deterministic."""
+    `history` most recent runs overall. Deterministic. Reads only the run records, so it can
+    choose before any screenshot is encoded."""
     def sort_key(view):
         stop = 0
         if isinstance(view.result, dict):
@@ -1371,6 +1372,12 @@ def main(argv):
         used_ids.add(rid)
         assigned.append((run_dir, result, rid))
 
+    ## Before any image work: a run that is not shown loses its page dir in prune(), so it could never
+    ## be reused from the cache and would be re-encoded on every generate.
+    keep = select_keep([RunView(rid, run_dir, result, None, None, [])
+                        for run_dir, result, rid in assigned], args.history)
+    assigned = [entry for entry in assigned if entry[2] in keep]
+
     cache_dir = resolve_cache_dir(args.cache_dir, args.site_out)
     shared_fp = shared_input_fingerprint(args.mask_config)
 
@@ -1399,16 +1406,13 @@ def main(argv):
     ## for determinism.
     views.sort(key=lambda v: (-_view_stop_unix(v), _sort_severity(v.status), v.run_id))
 
-    keep = select_keep(views, args.history)
-    shown = [v for v in views if v.run_id in keep]
-
-    for view in shown:
+    for view in views:
         html_text = render_run(view, header, footer, generated_utc)
         _assert_no_broken_placeholder(html_text, view.run_id)
         _write(os.path.join(out_root, view.run_id, "index.html"), html_text)
 
     _write(os.path.join(out_root, "index.html"),
-           render_overview(shown, header, footer, generated_utc))
+           render_overview(views, header, footer, generated_utc))
 
     prune(out_root, keep)
     return 0
