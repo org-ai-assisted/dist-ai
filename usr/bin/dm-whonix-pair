@@ -1497,6 +1497,11 @@ vbox_ensure_clean_live() {
       if [ "${desc}" = "${provenance}" ]; then
          return 0
       fi
+      ## The snapshot holds what its bake changed, so a re-bake from one that enabled root for 'user'
+      ## would find that root again. Only a fresh import shows whether a CLI image has it by itself.
+      if [ "$(clean_live_role)" = 'user' ] && [ "${desc##*:}" != 'user' ]; then
+         die "${SETUP_RC}" "clean-live: '${dom}' was not prepared for --interface cli -- re-import it; a provisioning failure, not a WS leak"
+      fi
       ## Stale (baked by another tool version OR another mode) -- re-bake from the snapshot's PRISTINE
       ## state, NOT the dirty Current State. on_exit powers VMs off WITHOUT restoring, so Current State
       ## still carries the previous run's mutations (an upgraded WS, the GW StrictNodes guard pin,

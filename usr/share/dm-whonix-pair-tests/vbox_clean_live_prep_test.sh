@@ -335,8 +335,15 @@ check "cross-interface: the GUI run stamped a non-empty provenance desc" [ -n "$
 SNAPLIST="$(printf '%s\n' 'SnapshotName="clean-live"' "SnapshotDescription=\"${gui_desc}\"")"
 interface='cli'
 true > "${RECORD}"
+rc=0
+( vbox_ensure_clean_live "${ws}" ) >/dev/null 2>&1 || rc=$?
+check "cross-interface: a CLI run refuses a GUI-baked pair (SETUP_RC)" [ "${rc}" = "${SETUP_RC}" ]
+check "cross-interface: it does not re-bake from the GUI snapshot" hasnt 'snap-take'
+## A CLI bake of another tool version has no such root in it, so it is re-baked as usual.
+SNAPLIST="$(printf '%s\n' 'SnapshotName="clean-live"' 'SnapshotDescription="0000:functional:user"')"
+true > "${RECORD}"
 vbox_ensure_clean_live "${ws}"
-check "cross-interface: a GUI-baked snapshot is DELETED by a CLI run" has 'snap-delete:clean-live'
+check "cross-interface: a stale CLI bake is re-baked by a CLI run" before 'snap-delete:clean-live' 'snap-take:clean-live'
 interface='gui'
 mode='leak'
 
