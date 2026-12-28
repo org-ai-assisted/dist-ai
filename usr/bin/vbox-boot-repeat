@@ -120,7 +120,7 @@ parse_args() {
 }
 
 main() {
-  local n started up hangs=0
+  local n started up log hangs=0
   parse_args "$@"
   ## A leak test must not run next to other VMs. The lock tool sets DM_VM_LOCK_HELD for its command.
   ## Per boot: the limit, plus time for the evidence (three steps of up to 60s) and the power-off.
@@ -150,11 +150,15 @@ main() {
         sleep 0.5
       fi
     done
+    if [ "${up}" = 'false' ]; then
+      ## A last look: the guest may have come up since the last one.
+      log="$(timeout --kill-after=1 "${VBOX_CAPTURE_LIMIT_S:-10}" "${VBOXMANAGE}" showvminfo "${vm}" --log 0)" \
+        || die 2 "cannot read VBox.log of '${vm}'"
+      [[ "${log}" != *'Guest Log: '*' VBoxService '* ]] || up='true'
+    fi
     if [ "${up}" = 'true' ]; then
       printf '%s\n' "boot ${n}/${boots}: up"
     else
-      timeout --kill-after=1 "${VBOX_CAPTURE_LIMIT_S:-10}" "${VBOXMANAGE}" showvminfo "${vm}" --log 0 >/dev/null \
-        || die 2 "cannot read VBox.log of '${vm}'"
       hangs=$(( hangs + 1 ))
       printf '%s\n' "boot ${n}/${boots}: HUNG after ${limit}s"
       keep_failed_vm_evidence "boot-${n}" "${vm}"

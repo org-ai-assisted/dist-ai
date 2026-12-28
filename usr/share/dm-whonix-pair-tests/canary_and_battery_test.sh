@@ -590,7 +590,7 @@ check 'on_exit removes the working pcap on a clean PASS' "${rc}"
 cat > "${work}/vbm2" <<'STUB'
 #!/bin/bash
 case "$1" in
-   showvminfo) printf 'VMState="%s"\n' "${VBM_STATE:-poweroff}" ;;
+   showvminfo) printf '%s\n' "VMState=\"${VBM_STATE:-poweroff}\"" 'UUID="00000000-0000-4000-8000-000000000000"' ;;
    snapshot) [ "$3" = 'restore' ] && exit "${VBM_SNAP_RC:-0}"; exit 0 ;;
    *) exit 0 ;;
 esac
@@ -602,7 +602,11 @@ export VBM_STATE VBM_SNAP_RC
 ## restore_fresh: a missing clean-live snapshot is a PROVISIONING failure -> SETUP_RC, not a
 ## leak. Canary: old code died FAIL_RC(5), so this rc check fails on it.
 VBM_STATE='poweroff'; VBM_SNAP_RC=1
-rc=0; ( restore_fresh 'X' ) >/dev/null 2>&1 || rc=$?
+## The snapshot self-bake needs a real disk; vbox_clean_live_prep_test.sh covers it.
+# shellcheck disable=SC2317
+rc=0; ( vbox_ensure_clean_live() { true; }; restore_fresh 'X' ) >/dev/null 2>"${work}/restore.err" || rc=$?
+grep --quiet --fixed-strings -- 'cannot restore snapshot' "${work}/restore.err" \
+   || { cat -- "${work}/restore.err"; rc='restore not reached'; }
 check "restore_fresh: snapshot-restore failure exits SETUP_RC(${SETUP_RC}), not a leak verdict" "$([ "${rc}" = "${SETUP_RC}" ] && printf '%s' "0" || printf '%s' "1")"
 
 ## assert_vm_running: a crashed/aborted VM is an infra failure -> SETUP_RC, not a leak.

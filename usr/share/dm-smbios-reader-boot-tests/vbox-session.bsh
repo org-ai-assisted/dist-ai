@@ -212,7 +212,7 @@ vm_failure_summary() {
       ## One pass, so an incomplete read cannot look like a complete one without problems.
       found="$(timeout --kill-after=1 "${VBOX_CAPTURE_LIMIT_S:-60}" zcat -- "${out_dir}/guest-memory.txt.gz" 2>/dev/null \
          | grep --extended-regexp '^(Linux version [0-9]|CAPTURE-CUT-OFF|(MESSAGE=)?(WARNING: CPU: [0-9]+ PID: |BUG: .*[0-9]|Oops: |Kernel panic - not syncing: |rcu: INFO: rcu_|INFO: task .*:[0-9]+ blocked ))' \
-         | cut --characters=1-200 | sort --unique)" || found+=$'\nCAPTURE-CUT-OFF'
+         | cut --characters=1-200 | sort --unique | head --lines=1000)" || found+=$'\nCAPTURE-CUT-OFF'
       problems="$(grep --invert-match --extended-regexp '^(Linux version|CAPTURE-CUT-OFF|$)|%' <<< "${found}" \
          | sed 's/^MESSAGE=//' | sort --unique | head --lines=20)" || true
    fi

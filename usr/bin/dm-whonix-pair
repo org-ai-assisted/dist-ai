@@ -1614,9 +1614,12 @@ restore_fresh() {
    ## --target kvm (dynamic scoping). Matches wait_vm_off / assert_vm_running.
    local vm="$1"
    case "$(vm_state "${vm}")" in
-      poweroff|aborted|saved)
+      running|paused)
+         ## Known to this login session, so it is ours to stop.
+         ;;
+      *)
          ! vm_runs_elsewhere "${vm}" \
-            || die "${SETUP_RC}" "${vm}: runs in another login session; refusing to touch it"
+            || die "${SETUP_RC}" "${vm}: runs in another login session, or its state is unreadable; refusing to touch it"
          ;;
    esac
    ## Self-bake the clean-live snapshot on first use (idempotent), so no manual provisioning step is

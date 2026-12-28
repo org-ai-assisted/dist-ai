@@ -78,11 +78,14 @@ check "showvminfo failure -> SETUP_RC(${SETUP_RC}), not a mislabeled FAIL" "$([ 
 rc=0; ( FW_MODE="EFI" restore_fresh "ws-vm" ) >/dev/null 2>&1 || rc=$?
 check "firmware mismatch (EFI vs BIOS) -> SETUP_RC(${SETUP_RC})" "$([ "${rc}" = "${SETUP_RC}" ] && printf '%s' "0" || printf '%s' "1")"
 
-## A VM that another login session runs reads as powered off here -> refused, nothing touched.
-safe-rm --force -- "${work}/touched"
-rc=0; ( ELSEWHERE=yes FW_MODE="ok" restore_fresh "ws-vm" ) >/dev/null 2>&1 || rc=$?
-check "VM run by another login session -> SETUP_RC(${SETUP_RC})" "$([ "${rc}" = "${SETUP_RC}" ] && printf '%s' "0" || printf '%s' "1")"
-check "VM run by another login session -> not touched" "$([ ! -e "${work}/touched" ] && printf '%s' "0" || printf '%s' "1")"
+## A VM that another login session runs reads as not running here -> refused, nothing touched.
+for state in poweroff saved aborted-saved ''; do
+   vm_state() { printf '%s' "${state}"; }
+   safe-rm --force -- "${work}/touched"
+   rc=0; ( ELSEWHERE=yes FW_MODE="ok" restore_fresh "ws-vm" ) >/dev/null 2>&1 || rc=$?
+   check "run by another login session, state '${state}' -> SETUP_RC(${SETUP_RC})" "$([ "${rc}" = "${SETUP_RC}" ] && printf '%s' "0" || printf '%s' "1")"
+   check "run by another login session, state '${state}' -> not touched" "$([ ! -e "${work}/touched" ] && printf '%s' "0" || printf '%s' "1")"
+done
 
 printf '%s\n' "" "$(basename -- "$0"): ${pass} pass, ${fail} fail"
 [ "${fail}" -eq 0 ] || exit 1

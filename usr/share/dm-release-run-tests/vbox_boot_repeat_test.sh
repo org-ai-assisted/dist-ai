@@ -40,7 +40,8 @@ printf '%s\n' 'PNG' > "$3"
 EOS
 cat > "${work}/VBoxHeadless" <<'EOS'
 #!/bin/bash
-read -r -t 60 < <(sleep 60) || true
+## Waits without a child process that would outlive it.
+read -r -t 60 <> <(:) || true
 EOS
 ## Boot number HANG_AT never logs VBoxService.
 cat > "${work}/vboxmanage" <<'EOS'
@@ -65,6 +66,12 @@ case "$*" in
     [ "${STUB_FAIL:-}" != 'log-hangs' ] || exec sleep 60
     if [ "${STUB_FAIL:-}" = 'log-once' ] && [ "$(tail --lines=2 -- "${RECORD}" | grep --count -- ' --log 0$')" = 2 ]; then
       exit 1
+    fi
+    if [ "${STUB_FAIL:-}" = 'late' ] && [ ! -e "${STATE}.late" ]; then
+      ## The first look takes longer than the limit and finds nothing.
+      true > "${STATE}.late"
+      sleep 1.5
+      exit 0
     fi
     [ "$(grep --count '^startvm ' -- "${RECORD}")" = "${HANG_AT}" ] \
       || printf '%s\n' '00:00:16.7 VMMDev: Guest Log: 00:00:00.0 main     VBoxService 7.2.12'
@@ -122,6 +129,9 @@ assert "unreadable VBox.log: the VM ends powered off" test "$(cat -- "${STATE}")
 
 STUB_FAIL=log-hangs repeat poweroff 0
 assert "a VBoxManage that hangs: exit 2, not a hung boot" test "${rc}" -eq 2
+
+STUB_FAIL=late repeat poweroff 0
+assert "a guest that comes up right at the limit is not a hang" test "${rc}" -eq 0
 
 STUB_FAIL=log-once repeat poweroff 0
 assert "a boot seen as up stays up" test "${rc}" -eq 0
