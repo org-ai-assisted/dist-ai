@@ -155,8 +155,11 @@ shots_reap_group() { : ; }
 set_window_rule() { : ; }                ## no compositor: skip the labwc windowRule/reconfigure
 find_window() { printf '%s' '12345'; }  ## a non-empty window id
 wait_window_ready() { : ; }
-inject() { : ; }
 st_wait_render_settled() { : ; }
+SHOTS_CMDLOG="${work}/cmdlog"
+SHOT_PROMPT='user@host:~$ '
+shots_transcript_has_content() { [ "${ZL_STUB_MODE:-ok}" != 'empty-board' ]; }
+shots_cmd_ran_ok() { [ "${ZL_STUB_MODE:-ok}" != 'cat-failed' ]; }
 capture_settled() { printf '%s\n' "$(basename -- "$1")" >> "${capture_log}"; }
 
 ## The globals zoom_live_capture reads (normally set by the main flow above the source boundary).
@@ -191,6 +194,8 @@ for lvl in 50 150 400; do
    n="$(grep --count --fixed-strings -- "ctl zoom --tab id:0 ${lvl}" "${ctl_log}" || true)"
    check "${n}" '1' "zoom-live issues exactly one live 'ctl zoom --tab id:0 ${lvl}'"
 done
+n="$(grep --count --fixed-strings -- 'ctl send-text --tab id:0 --submit cat tui-showcase-withprompt.payload' "${ctl_log}" || true)"
+check "${n}" '3' 'zoom-live draws the board once per level through remote control'
 ## Exactly one shot per level, named zoom-live-<zero-padded-pct>.png.
 for f in zoom-live-050.png zoom-live-150.png zoom-live-400.png; do
    n="$(grep --count --fixed-strings -- "${f}" "${capture_log}" || true)"
@@ -235,6 +240,16 @@ true > "${capture_log}"
 rc=0
 ZL_STUB_MODE=no-tab zoom_live_capture 50 100 >/dev/null 2>&1 || rc="$?"
 check_nonzero "${rc}" 'zoom_live_capture returns nonzero when ctl ls yields no tab'
+## The window chrome paints around an empty grid too: such a shot is a failure and is not kept.
+for mode in empty-board cat-failed; do
+   true > "${out}/zoom-live-050.png"
+   rc=0
+   ZL_STUB_MODE="${mode}" zoom_live_capture 50 >/dev/null 2>&1 || rc="$?"
+   check_nonzero "${rc}" "zoom_live_capture returns nonzero on ${mode}"
+   kept=no
+   [ ! -e "${out}/zoom-live-050.png" ] || kept=yes
+   check "${kept}" 'no' "zoom_live_capture keeps no shot on ${mode}"
+done
 ## zoom-fail: every `ctl zoom` fails.
 true > "${ctl_log}"
 true > "${capture_log}"

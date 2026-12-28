@@ -633,7 +633,7 @@ shots_rc_dropin_reap_marked() {  ## $1 = run marker tag
 ## band appears as the grid re-lays-out under a live zoom. Writes zoom-live-<pct>.png into ${out}.
 zoom_live_capture() {  ## $@=zoom levels (percent); default band if none
    local level st_pgf st_flagf st_transcript st_wdog stwid st_win_w st_win_h st_cmd rc_dir dropin
-   local st_tab_line st_tab_id failures shots level_padded zoom_out_file zoom_result reap_pgid
+   local st_tab_line st_tab_id send_rc failures shots level_padded zoom_out_file zoom_result reap_pgid
    local -a levels
 
    ## Levels arrive as ARGV (an array), never word-split from a string, so a glob-looking level
@@ -684,7 +684,7 @@ zoom_live_capture() {  ## $@=zoom levels (percent); default band if none
       env "SHOTS_RUN_MARKER=${run_marker}" QT_QPA_PLATFORM=wayland \
       QT_FONT_DPI=72 SECURE_TERMINAL_SHOT=1 SHELL=/bin/bash \
       "SECURE_TERMINAL_TRANSCRIPT_FILE=${st_transcript}" \
-      PYTHONPATH="${st_pkg}" "${st_bin}" --tui >/dev/null 2>&1
+      PYTHONPATH="${st_pkg}" "${st_bin}" --mode show --tui >/dev/null 2>&1
 
    st_wdog="$(shots_watchdog_start "${SHOT_DEADLINE}" "${st_pgf}" "${st_flagf}")" || st_wdog=''
    stwid="$(find_window || true)"
@@ -696,11 +696,6 @@ zoom_live_capture() {  ## $@=zoom levels (percent); default band if none
    fi
    ## Window is sized on map by the windowRule above; wait until it has painted before injecting.
    wait_window_ready "${stwid}"
-
-   ## Warm the shell/board once so the first `ctl ls` + inject run against a settled prompt.
-   inject "${stwid}" "${st_cmd}" || true
-   sleep 1
-   st_wait_render_settled "${stwid}"
 
    ## Discover the target tab id from `ctl ls` (its first tab-separated column). A fresh single-tab
    ## instance numbers tab ids from 0, so a hardcoded id would miss; parse the real one. A reachable
@@ -761,15 +756,25 @@ zoom_live_capture() {  ## $@=zoom levels (percent); default band if none
       ## scrollbar or a mid-screen white band would actually appear. skip-tighten keeps the pinned
       ## geometry (the board fills the viewport).
       sleep 0.6
-      inject "${stwid}" "${st_cmd}" || true
+      printf '%s' "" > "${SHOTS_CMDLOG}" 2>/dev/null || true
+      safe-rm -f -- "${st_transcript}" 2>/dev/null || true
+      send_rc=0
+      env PYTHONPATH="${st_pkg}" "${st_bin}" ctl send-text --tab "id:${st_tab_id}" --submit "${st_cmd}" \
+         >/dev/null 2>&1 || send_rc=$?
       sleep 1
       st_wait_render_settled "${stwid}"
       ## Zero-pad the (validated) integer level for a stable filename; 10# forces base 10 so a
       ## value like 050 is not read as octal.
       printf -v level_padded '%03d' "$(( 10#${level} ))"
-      if capture_settled "${out}/zoom-live-${level_padded}.png" "${stwid}" skip-tighten; then
+      ## The window chrome makes an empty grid look like a valid shot: require that the board ran.
+      if [ "${send_rc}" -eq 0 ] \
+            && capture_settled "${out}/zoom-live-${level_padded}.png" "${stwid}" skip-tighten \
+            && shots_transcript_has_content "${st_transcript}" "${SHOT_PROMPT}" \
+            && shots_cmd_ran_ok "${SHOTS_CMDLOG}" "${st_cmd}"; then
          shots=$(( shots + 1 ))
       else
+         safe-rm -f -- "${out}/zoom-live-${level_padded}.png" 2>/dev/null || true
+         printf '%s\n' "warn zoom-live: ${level} produced no verified shot (submit rc=${send_rc}; blank grab / empty transcript / cat did not run)" >&2
          failures=$(( failures + 1 ))
       fi
    done
