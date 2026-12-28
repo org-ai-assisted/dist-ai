@@ -6,8 +6,8 @@
 ## AI-Assisted
 
 ## A dpkg-statoverride database that cannot be parsed (exit code 2) must fail
-## 'print-diagnostics' and 'disable'. Read as an empty one, 'disable' reports
-## success while the override stays. A database without overrides (exit code 1)
+## 'print-diagnostics', 'disable' and 'enable'. Read as an empty one, 'disable'
+## reports success while the override stays, and 'enable' starts changing files. A database without overrides (exit code 1)
 ## is fine.
 ##
 ## DPKG_ADMINDIR points dpkg at throwaway databases. Requires root: writes a
@@ -84,5 +84,13 @@ dpkg-statoverride --admindir "${existing_mode_admindir}" --add \
   root root 0644 "${test_file}"
 expect fail corrupt disable "${test_file}"
 expect pass empty disable "${test_file}"
+
+expect fail corrupt enable
+if grep --quiet --fixed-strings -- 'Executing:' "${test_dir}/output"; then
+  printf '%s\n' "FAIL: 'enable' started changing files despite the corrupt database." >&2
+  test_status=1
+else
+  printf '%s\n' "PASS: 'enable' with corrupt database changed nothing."
+fi
 
 exit "${test_status}"

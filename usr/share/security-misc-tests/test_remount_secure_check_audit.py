@@ -272,6 +272,23 @@ class RemountSecureCheckAuditTest(unittest.TestCase):
         self.assertIn("'nonexistent-folder' folder exists: no", result.stdout)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_relative_folder_below_inaccessible_folder_terminates(self) -> None:
+        if os.geteuid() == 0:
+            ## style-ok: allow-skip: root can look into every folder
+            self.skipTest("root bypasses folder permissions")
+        previous = os.getcwd()
+        with tempfile.TemporaryDirectory() as folder:
+            os.chdir(folder)
+            os.chmod(folder, 0o600)
+            try:
+                with mock.patch.dict(os.environ, {
+                        "remount_secure_initramfs_dir": "nonexistent-folder"}):
+                    result = self._run_check([COMPLIANT])
+            finally:
+                os.chmod(folder, 0o700)
+                os.chdir(previous)
+        self.assertIn("DEVIATION: 'nonexistent-folder'", result.stdout)
+
     def test_existing_unmounted_folder_is_a_deviation(self) -> None:
         lines = self._check_boot_efi(lambda root: os.mkdir(root + "/boot/efi"))
         self.assertIn("DEVIATION:", lines)
