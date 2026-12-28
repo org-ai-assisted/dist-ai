@@ -125,7 +125,11 @@ def package_env() -> dict:
     repo = os.environ.get('TCP_REPO', '').strip()
     env = dict(os.environ)
     if repo:
-        env['PYTHONPATH'] = str(Path(repo) / 'usr/lib/python3/dist-packages')
+        ## Prepended: the helpers also run unicode-show, whose library the
+        ## runner puts on PYTHONPATH.
+        env['PYTHONPATH'] = os.pathsep.join(filter(None, [
+            str(Path(repo) / 'usr/lib/python3/dist-packages'),
+            env.get('PYTHONPATH', '')]))
     return env
 
 

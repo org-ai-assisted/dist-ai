@@ -212,9 +212,12 @@ class TestMonitor(TestCase):
         self.assertIsNone(monitor.tor_controller)
 
     def test_inaccessible_run_directory_counts_as_stopped(self):
-        self.addCleanup(self.run_dir.chmod, 0o700)
-        self.run_dir.chmod(0)
-        self.dialog.tor_monitor.tor_run_changed(str(self.run_dir))
+        ## Not chmod: root ignores the mode.
+        pid_path = mock.Mock(spec=Path)
+        pid_path.is_file.side_effect = PermissionError
+        with mock.patch.object(tcp_priv, 'tcpl_tor_pid_path', pid_path):
+            self.dialog.tor_monitor.tor_run_changed(str(self.run_dir))
+        pid_path.is_file.assert_called()
         self.assertEqual(self.dialog.tor_status, tcpl.TcplTorStatus.STOPPED)
 
     def send_event_from_stem(self):
