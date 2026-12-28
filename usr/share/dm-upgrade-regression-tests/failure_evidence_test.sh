@@ -101,6 +101,40 @@ wait "${teardown}" || true
 [ "$(cat -- "${work}/powered-off" 2>/dev/null)" = 5 ] \
   || { printf '%s\n' 'FAIL: a TERM during the teardown: no prompt power-off'; failures=1; }
 
+## dm-vm-lock's deadline during the memory dump: its TERM must end the dump, so that the power-off
+## still fits before the KILL.
+cat > "${work}/slow-dump" <<'EOS'
+#!/bin/bash
+[ "$1" != 'debugvm' ] || exec sleep 20
+EOS
+cat > "${work}/deadline-run" <<'EOS'
+#!/bin/bash
+work="$1"
+source "$2"
+clean_poweroff() { true > "${work}/powered-off-in-time"; }
+me='test'; vm='testvm'; GUESTCTL='false'; VBOXMANAGE="${work}/slow-dump"; VM_FAILURE_DIR="${work}/failures"
+failure_evidence_dir=''; vm_started='true'; status='degraded'; run_finished='true'
+on_exit
+EOS
+chmod 0755 -- "${work}/slow-dump"
+timeout --signal=TERM --kill-after=5 2 bash "${work}/deadline-run" "${work}" "${here}/../../bin/dm-upgrade-regression" \
+  >/dev/null 2>&1 || true
+[ -e "${work}/powered-off-in-time" ] \
+  || { printf '%s\n' 'FAIL: a deadline during the memory dump: killed before the power-off'; failures=1; }
+
+## Format strings in the memory are no messages: they must neither crowd out a real one nor count as
+## the kernel's version line.
+mkdir -- "${work}/formats"
+{ seq --format='BUG: format string %g %%d' 1500; printf '%s\n' 'Linux version 6.12.0 test' 'Kernel panic - not syncing: real'; } \
+  | gzip > "${work}/formats/guest-memory.txt.gz"
+summary="$(vm_failure_summary "${work}/formats")"
+[[ "${summary}" == *'Kernel panic - not syncing: real'* ]] \
+  || { printf '%s\n' 'FAIL: format strings hid a real panic'; failures=1; }
+printf '%s\n' 'BUG: expected Linux version %d (got 0)' | gzip > "${work}/formats/guest-memory.txt.gz"
+summary="$(vm_failure_summary "${work}/formats")"
+[[ "${summary}" == *'Guest kernel: UNKNOWN'* ]] \
+  || { printf '%s\n' 'FAIL: a format string counted as a readable kernel'; failures=1; }
+
 ## A memory text that cannot be read to its end must not look like a clean kernel.
 mkdir -- "${work}/cut"
 { printf '%s\n' 'Linux version 6.12.0 test'; seq 200000; printf '%s\n' 'Kernel panic - not syncing: end'; } \

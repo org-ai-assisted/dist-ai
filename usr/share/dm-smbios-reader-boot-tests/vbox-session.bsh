@@ -180,6 +180,7 @@ vm_runs_elsewhere() {
 ## stage. Call it while the VM is still up: a power-off destroys the screen and the guest's memory.
 ## Best-effort and time-limited per command; always returns 0, so it cannot change a verdict.
 ## The limit is read anew for each command: shorten_capture may lower it meanwhile.
+## --foreground for the long ones: it keeps them in the process group that dm-vm-lock's TERM reaches.
 ## guest-memory.txt.gz: all text in the guest's memory, which includes its kernel log and journal
 ## (search for "Linux version"). Not "debugvm osdmesg": it cannot read current Debian kernels.
 ## tr comes first: grep alone loads a whole zeroed region into memory as one line.
@@ -191,10 +192,10 @@ vbox_capture_failure() {
    timeout --kill-after=1 "${VBOX_CAPTURE_LIMIT_S:-10}" "${VBOXMANAGE}" showvminfo "${cap_vm}" --log 0 \
       > "${out_dir}/VBox.log" 2>&1 || true
    ## A higher limit for the memory: a VM can have several GB of it.
-   if timeout --kill-after=1 "${VBOX_CAPTURE_LIMIT_S:-60}" "${VBOXMANAGE}" debugvm "${cap_vm}" \
+   if timeout --foreground --kill-after=1 "${VBOX_CAPTURE_LIMIT_S:-60}" "${VBOXMANAGE}" debugvm "${cap_vm}" \
       dumpvmcore --filename="${out_dir}/guest.core" >/dev/null 2>&1; then
       {
-         timeout --kill-after=1 "${VBOX_CAPTURE_LIMIT_S:-60}" \
+         timeout --foreground --kill-after=1 "${VBOX_CAPTURE_LIMIT_S:-60}" \
             tr --complement --squeeze-repeats '[:print:]' '\n' < "${out_dir}/guest.core" \
             || printf '%s\n' '' "${VBOX_CAPTURE_CUT_OFF}"
       } | grep --text --extended-regexp '.{12,}' | gzip > "${out_dir}/guest-memory.txt.gz" || true
@@ -210,10 +211,10 @@ vm_failure_summary() {
    local out_dir="$1" problems='' found=''
    if [ -s "${out_dir}/guest-memory.txt.gz" ]; then
       ## One pass, so an incomplete read cannot look like a complete one without problems.
-      found="$(timeout --kill-after=1 "${VBOX_CAPTURE_LIMIT_S:-60}" zcat -- "${out_dir}/guest-memory.txt.gz" 2>/dev/null \
+      found="$(timeout --foreground --kill-after=1 "${VBOX_CAPTURE_LIMIT_S:-60}" zcat -- "${out_dir}/guest-memory.txt.gz" 2>/dev/null \
          | grep --extended-regexp '^(Linux version [0-9]|CAPTURE-CUT-OFF|(MESSAGE=)?(WARNING: CPU: [0-9]+ PID: |BUG: .*[0-9]|Oops: |Kernel panic - not syncing: |rcu: INFO: rcu_|INFO: task .*:[0-9]+ blocked ))' \
-         | cut --characters=1-200 | sort --unique | head --lines=1000)" || found+=$'\nCAPTURE-CUT-OFF'
-      problems="$(grep --invert-match --extended-regexp '^(Linux version|CAPTURE-CUT-OFF|$)|%' <<< "${found}" \
+         | cut --characters=1-200 | grep --invert-match '%' | sort --unique | head --lines=1000)" || found+=$'\nCAPTURE-CUT-OFF'
+      problems="$(grep --invert-match --extended-regexp '^(Linux version|CAPTURE-CUT-OFF|$)' <<< "${found}" \
          | sed 's/^MESSAGE=//' | sort --unique | head --lines=20)" || true
    fi
    if grep --quiet 'Guest Log: .* VBoxService ' -- "${out_dir}/VBox.log" 2>/dev/null; then
