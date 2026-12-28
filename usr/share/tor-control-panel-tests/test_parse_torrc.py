@@ -13,6 +13,7 @@ and parsed. A valid torrc yields a TcplTorConfInfo; an invalid one yields a str
 describing the problem (the function's documented contract).
 """
 
+import ipaddress
 import unittest
 
 import tcp_testlib
@@ -161,16 +162,39 @@ class TestParseTorrcProxyPort(unittest.TestCase):
         self.assertEqual(result.proxy_port, 1080)
 
 
-class TestIPv6ProxyWithoutPort(unittest.TestCase):
-    def test_address_ending_in_zero_is_kept(self):
-        info = _parse('DisableNetwork 0\nSocks5Proxy 2001:db8::0\n')
-        self.assertIsInstance(info, tcpl.TcplTorConfInfo)
-        self.assertIn('Socks5Proxy 2001:db8::0\n',
-                      tcpl.tcpl_gen_torrc_contents(info))
+class TestProxyAddressColons(unittest.TestCase):
+    """The panel splits host and port at the same place as Tor."""
 
-    def test_bracketed_address_port_is_checked(self):
-        self.assertIsInstance(
-            _parse('DisableNetwork 0\nSocks5Proxy [2001:db8::1]:0\n'), str)
+    def test_bare_ipv6_address_has_no_port(self):
+        for address in ('2001:db8::0', '::1', '2001:db8::1:1080'):
+            with self.subTest(address=address):
+                info = _parse(f'DisableNetwork 0\nSocks5Proxy {address}\n')
+                self.assertIsInstance(info, tcpl.TcplTorConfInfo)
+                self.assertEqual(info.proxy_port, 1080)
+                host = ipaddress.ip_address(info.proxy_host.strip('[]'))
+                self.assertEqual(host, ipaddress.ip_address(address))
+                ## Written back, the port must not become part of the address.
+                self.assertIn(f'Socks5Proxy {info.proxy_host}:1080\n',
+                              tcpl.tcpl_gen_torrc_contents(info))
+                self.assertTrue(info.proxy_host.startswith('['))
+
+    def test_bracketed_ipv6_address(self):
+        for value, port in (('[2001:db8::1]', 1080), ('[2001:db8::1]:9', 9)):
+            with self.subTest(value=value):
+                info = _parse(f'DisableNetwork 0\nSocks5Proxy {value}\n')
+                self.assertIsInstance(info, tcpl.TcplTorConfInfo)
+                self.assertEqual(info.proxy_host, '[2001:db8::1]')
+                self.assertEqual(info.proxy_port, port)
+
+    def test_what_tor_rejects_is_rejected(self):
+        for value in (
+            '[2001:db8::1]:0', '2001:db8::99999', '2001:db8::-1',
+            'host:extra:70000', 'host:extra:80', '127.0.0.1:8080:0',
+            '[::1]:9:9', '127.0.0.1:abc', 'localhost:', ':80',
+        ):
+            with self.subTest(value=value):
+                self.assertIsInstance(
+                    _parse(f'DisableNetwork 0\nSocks5Proxy {value}\n'), str)
 
 
 class TestBridgeAddressRequired(unittest.TestCase):
