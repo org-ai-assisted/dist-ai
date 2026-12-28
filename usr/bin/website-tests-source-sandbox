@@ -79,8 +79,9 @@ if [ -n "${CHECK_SITE_TODAY:-}" ]; then
 fi
 for pair in "$@"; do
   site="${pair%%=*}"
+  root="${pair#*=}"
   ## Not resolving symlinks: the checks look up baselines by the name the caller gave.
-  root="$(realpath --canonicalize-missing --no-symlinks -- "${pair#*=}")"
+  name="$(basename -- "$(realpath --canonicalize-missing --no-symlinks -- "${root}")")"
   [ -f "${root}/index.html" ] || die "not a site root (no index.html): ${root}"
   case "${site}" in
     output-lies.github.io)
@@ -100,7 +101,7 @@ for pair in "$@"; do
       ;;
   esac
   ## The folder keeps its name: baselines and sub-site rules are looked up by it.
-  staged="roots/${site}/${root##*/}"
+  staged="roots/${site}/${name}"
   mkdir --parents -- "${staging}/${staged}"
   rsync --archive --exclude='.git' -- "${root}/" "${staging}/${staged}/" || die "cannot copy ${root}"
   remote_env+=("${variable}=${SANDBOX_WORKDIR}/${staged}")
