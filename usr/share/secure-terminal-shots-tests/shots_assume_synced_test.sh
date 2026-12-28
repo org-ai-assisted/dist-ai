@@ -114,6 +114,23 @@ check '--assume-synced verifies the copy the lane runs from' \
    ' st-shots-sandbox/secure-terminal' 'sync --delete' \
    comparison --assume-synced
 
+## refresh ends with the compat lane: refuse a missing corpus before anything is regenerated.
+true > "${log}"
+rc=0
+env PATH="${work}/bin:${PATH}" \
+   SECURE_TERMINAL_REPO="${st_repo}" CORPUS_REPO="${corpus}" SAFE_CORPUS_REPO=/nonexistent \
+   SECURE_TERMINAL_SITE="${work}/site" \
+   "${driver}" refresh >/dev/null 2>"${work}/err" || rc=$?
+if [ "${rc}" -ne 0 ] && [ ! -s "${log}" ] \
+   && grep --quiet --fixed-strings -- 'terminal-safe-corpus not found' "${work}/err"; then
+   printf '%s\n' 'PASS: refresh refuses a missing terminal-safe-corpus up front'
+   pass=$(( pass + 1 ))
+else
+   printf '%s\n' "FAIL: refresh with a missing terminal-safe-corpus (rc=${rc}):" >&2
+   sed 's/^/    /' "${work}/err" >&2
+   fail=$(( fail + 1 ))
+fi
+
 ## A stale/dirty tree under --assume-synced must REFUSE (die), not shoot it. Point the stub's
 ## assert-synced at failure for the secure-terminal tree.
 printf '%s' "" > "${log}"

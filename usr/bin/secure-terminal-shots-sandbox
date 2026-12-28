@@ -113,10 +113,11 @@ site="${SECURE_TERMINAL_SITE:-${HOME}/private-sources/secure-terminal.github.io}
 [ -d "${secure_terminal}/usr/lib/python3/dist-packages/secure_terminal" ] \
    || die "secure-terminal source not found at '${secure_terminal}' (set SECURE_TERMINAL_REPO)"
 ## compat cats the SAFE corpus's progress-bar demos; every other lane cats the POC corpus payloads.
-if [ "${lane}" = 'compat' ]; then
+if [ "${lane}" = 'compat' ] || [ "${refresh_all}" = 1 ]; then
    [ -f "${safe_corpus}/demos/progress-crbar-safe-to-cat.txt" ] \
       || die "terminal-safe-corpus not found at '${safe_corpus}' (set SAFE_CORPUS_REPO)"
-else
+fi
+if [ "${lane}" != 'compat' ]; then
    [ -f "${corpus}/tools/reproduce.py" ] \
       || die "terminal-poc-corpus not found at '${corpus}' (set CORPUS_REPO)"
 fi
@@ -190,6 +191,7 @@ trees=("secure-terminal=${secure_terminal}" "dist-ai=${dist_ai}" "${lane_corpus_
 ## refresh re-runs the compat lane with --assume-synced at the end, so its corpus has to be there too.
 [ "${refresh_all}" = 1 ] && trees+=("terminal-safe-corpus=${safe_corpus}")
 ## A relative remote dir lands in this session's folder in the sandbox. Both commands print the absolute path.
+base=''
 for tree in "${trees[@]}"; do
    name="${tree%%=*}"
    if [ "${assume_synced}" = 1 ]; then
@@ -199,16 +201,16 @@ for tree in "${trees[@]}"; do
       remote_tree="$(sandbox "${target_arg[@]}" sync --delete "${tree#*=}" "${sync_name}/${name}")" \
          || die "sync of ${name} into the sandbox failed"
    fi
+   base="${base:-${remote_tree%/*}}"
    case "${remote_tree}" in
       /*"/${sync_name}/${name}")
-         true
+         [ "${remote_tree%/*}" = "${base}" ] || die "${name} is not in '${base}' but at '${remote_tree}'"
          ;;
       *)
          die "unexpected sandbox path for ${name}: '${remote_tree}'"
          ;;
    esac
 done
-base="${remote_tree%/*}"
 
 printf '%s\n' "secure-terminal-shots-sandbox: running '${lane}' in the sandbox ..." >&2
 remote_shots="${base}/dist-ai/usr/share/secure-terminal-shots/shots"
