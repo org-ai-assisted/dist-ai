@@ -1983,13 +1983,13 @@ const DISK_CARRIERS = '<link rel="mw-search-index" href="../search-index.min.jso
   + '<link rel="mw-page-previews" href="../page-previews.min.json?h=2">';
 // A page opened from disk: fetch is refused there, so the payloads come from the offline-data.js
 // script. jsdom does not run it, so `answer` plays the browser once the script element appears.
-function loadFromDisk(body, answer, trustedTypes) {
+function loadFromDisk(body, answer, { trustedTypes, ...opts } = {}) {
   const fetched = [];
   const w = load(body, { appSrc: "../app.min.js", url: "file:///srv/site/wiki/About.html",
     headExtra: DISK_CARRIERS, preEval: (win) => {
       win.fetch = (url) => { fetched.push(url); return Promise.reject(new Error("refused on file://")); };
       if (trustedTypes) win.trustedTypes = trustedTypes;
-    } });
+    }, ...opts });
   const scripts = () => [...w.document.querySelectorAll("script")]
     .filter((s) => /offline-data/.test(s.src));
   assert.equal(scripts().length, 0, "nothing is loaded before the first use");
@@ -2006,7 +2006,8 @@ test("search from disk: one script supplies the index, results name files", asyn
     let scriptURLs = 0;
     const d = loadFromDisk('<input id="search-input">',
       (w) => w.mwOfflineData(DISK_DATA),
-      trusted && { createPolicy: (n, p) => ({ createScriptURL: (u) => { scriptURLs += 1; return p.createScriptURL(u); } }) });
+      { trustedTypes: trusted && { createPolicy: (n, p) => ({
+        createScriptURL: (u) => { scriptURLs += 1; return p.createScriptURL(u); } }) } });
     const input = d.w.document.getElementById("search-input");
     input.value = "home";
     input.dispatchEvent(new d.w.Event("focus"));
@@ -2019,20 +2020,30 @@ test("search from disk: one script supplies the index, results name files", asyn
   }
 });
 
-test("search from disk: a missing offline-data.js means no results, not an error", async () => {
-  const d = loadFromDisk('<input id="search-input">',
-    (w, s) => s.dispatchEvent(new w.Event("error")));
-  const input = d.w.document.getElementById("search-input");
-  input.value = "home";
-  input.dispatchEvent(new d.w.Event("input"));
-  await d.run();
-  assert.equal(d.w.document.querySelectorAll(".search-results li:not(.search-all)").length, 0);
+test("search from disk: missing or damaged data means no results, not an error", async () => {
+  const cases = [
+    [(w, s) => s.dispatchEvent(new w.Event("error")), {}, 1],
+    [(w) => w.mwOfflineData({ "search-index.min.json": "{bad" }), {}, 1],
+    [() => {}, { appSrc: "//evil.example/app.min.js" }, 0],   // tampered root prefix: no script at all
+  ];
+  for (const [answer, opts, scripts] of cases) {
+    const d = loadFromDisk('<input id="search-input">', answer, opts);
+    const input = d.w.document.getElementById("search-input");
+    input.value = "home";
+    input.dispatchEvent(new d.w.Event("input"));
+    await d.run();
+    assert.equal(d.scripts().length, scripts);
+    assert.equal(d.w.document.querySelectorAll(".search-results li:not(.search-all)").length, 0);
+  }
 });
 
 test("link previews from disk: a link that names the file finds its preview", async () => {
-  for (const [href, title] of [["Tor.html", "Tor"], ["../index.html", "Homepage"]]) {
+  const home = { appSrc: "app.min.js", url: "file:///srv/site/index.html",
+    headExtra: DISK_CARRIERS.replaceAll("../", "") };
+  for (const [href, title, opts] of [["Tor.html", "Tor"], ["../index.html", "Homepage"],
+    ["wiki/Tor.html", "Tor", home]]) {
     const d = loadFromDisk(`<div class="wiki-content"><a id="t" href="${href}">x</a></div>`,
-      (w) => w.mwOfflineData(DISK_DATA));
+      (w) => w.mwOfflineData(DISK_DATA), opts);
     d.w.document.getElementById("t").dispatchEvent(new d.w.MouseEvent("mouseover", { bubbles: true }));
     await d.run();
     await pollCard(d.w);
@@ -4040,13 +4051,12 @@ test("hovercards: page-preview guards (external/protocol-relative/no-summary/has
 });
 
 test("hovercards: a link resolving outside the output root shows no card", async () => {
-  const w = load('<div class="wiki-content"><a id="out" href="Other/">x</a></div>',
-    { appSrc: "../../vendor-bundle.js",   // root "" -> rootUrl is this very page, siblings are "outside"
-      previews: { "Other/": { t: "O", d: "d" } } });
-  w.document.getElementById("out").dispatchEvent(new w.MouseEvent("mouseover", { bubbles: true }));
-  await tick();
+  const d = loadFromDisk('<div class="wiki-content"><a id="out" href="../../wiki/Tor.html">x</a></div>',
+    (w) => w.mwOfflineData(DISK_DATA));   // the site root is /srv/site/, the link leads to /srv/wiki/
+  d.w.document.getElementById("out").dispatchEvent(new d.w.MouseEvent("mouseover", { bubbles: true }));
+  await d.run();
   await new Promise((r) => setTimeout(r, 230));
-  assert.equal(w.document.querySelector(".hovercard-page"), null, "a sibling outside the computed root is skipped");
+  assert.equal(d.w.document.querySelector(".hovercard-page"), null, "a page outside the site is skipped");
 });
 
 test("hovercards: previews fetch that resolves before the pointer leaves vs after", async () => {
