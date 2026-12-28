@@ -53,7 +53,7 @@ class TestServiceScanTruncationSurfaced(LogCheckerHardeningBase):
         ## A function stub is fine (no real timeout is exercised here).
         stub = (
             'leaprun() { case "$1" in'
-            f' read-journalctl-logs-this-boot) seq 1 {int(service_lines)} ;;'
+            f' read-journalctl-logs-this-boot) seq --format="error %g" 1 {int(service_lines)} ;;'
             ' *) : ;; esac ; }\n'
         )
         body = (
@@ -81,6 +81,8 @@ class TestServiceScanTruncationSurfaced(LogCheckerHardeningBase):
         self.assertIn('service journal scan truncated', proc.stdout,
                       f'the truncation detail warning must also be emitted:\n'
                       f'{proc.stdout}')
+        ## Rendered as HTML: without a break the warning is glued onto the last log line.
+        self.assertIn('error 3<br>\nsystemcheck: WARNING', proc.stdout)
 
     def test_untruncated_service_scan_is_complete(self) -> None:
         ## Positive counterpart: a service read UNDER the cap must leave

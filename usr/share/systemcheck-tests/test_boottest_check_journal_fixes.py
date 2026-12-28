@@ -1131,6 +1131,8 @@ class TestCheckCriticalLogsIncompleteSurfaced(SystemcheckTestBase):
         out, _ = self._run('echo "host kernel: Bad RAM detected"; seq 1 9', max_lines=5)
         self.assertIn('Bad RAM detected', out)
         self.assertIn('truncated', out)
+        ## Rendered as HTML: without a break the notice is glued onto the last log line.
+        self.assertIn('<br>\nsystemcheck: WARNING', out)
 
     def test_this_boot_read_failure_is_incomplete(self) -> None:
         out, incomplete = self._run('return 1')
