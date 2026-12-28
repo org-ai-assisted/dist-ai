@@ -513,6 +513,9 @@ assert "pick_virtualizer: refuses anything else" test "$(pick xen bash)" = refus
 cat > "${bstub}/VBoxManage" <<'EOF'
 #!/bin/bash
 printf '%s | %s | %s\n' "${VBOX_USER_HOME:-unset}" "${VBOX_IPC_SOCKETID:-unset}" "$*" >> "${QIT_TEST_CALLS}"
+if [ "${QIT_TEST_POWEROFF_HANGS:-}" = 1 ] && [ "$1 ${3:-}" = 'controlvm poweroff' ]; then
+   exec sleep 30
+fi
 case "$1" in
    startvm)
       [ "${QIT_TEST_START_RC:-0}" = 0 ] || exit 1
@@ -578,6 +581,13 @@ assert "vbox boot: the helper cannot be launched -> SETUP" \
    test "$(QIT_TEST_SUDO=/bin/false run_vbox_boot 1 0)" = "${SETUP_RC}"
 assert "vbox boot: the VM cannot be stopped -> SETUP, although the verdict landed" \
    test "$(QIT_TEST_VM_STATE=running run_vbox_boot 1 0)" = "${SETUP_RC}"
+vbox_hang_start="${SECONDS}"
+assert "vbox boot: a power-off call hangs -> the verdict is still reported" \
+   test "$(QIT_TEST_POWEROFF_HANGS=1 QUBES_VBOX_CALL_LIMIT=1 run_vbox_boot 1 0)" = 0
+assert "vbox boot: a power-off call hangs -> it is ended at its time limit" \
+   test "$(( SECONDS - vbox_hang_start ))" -lt 25
+assert "vbox boot: a power-off call hangs -> the VM is removed" \
+   grep --quiet 'unregistervm vm-test --delete' "${vcalls}"
 vbox_term="$(mktemp --directory -- "${work}/vb.XXXXXX")"
 cat > "${vbox_term}/run" <<'EOF'
 #!/bin/bash

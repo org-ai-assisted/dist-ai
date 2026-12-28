@@ -17,7 +17,7 @@
 ## Exit code: 0 verdict seen, 5 no verdict in time, 2 setup error.
 ##
 ## Overridable for tests: VBOXMANAGE, QEMU_IMG, TESSERACT, SLEEP, QUBES_BOOT_VERDICT_WAIT,
-## QUBES_BOOT_SHUTDOWN_WAIT.
+## QUBES_BOOT_SHUTDOWN_WAIT, QUBES_VBOX_CALL_LIMIT.
 
 set -o errexit
 set -o nounset
@@ -36,7 +36,9 @@ vm_name=""
 vm_disk=""
 
 vbox() {
-   "${VBOXMANAGE:-VBoxManage}" "$@"
+   ## A VBoxManage that hangs must not keep the VM and its disk forever. KILL, because remove_vm ignores
+   ## TERM and so do the commands it starts.
+   timeout --kill-after=5 "${QUBES_VBOX_CALL_LIMIT:-120}" "${VBOXMANAGE:-VBoxManage}" "$@"
 }
 
 vm_is_off() {
