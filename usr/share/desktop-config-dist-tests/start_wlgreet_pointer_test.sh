@@ -94,6 +94,9 @@ check 'keyboard only' yes "${keyboard}" 0
 check 'touchscreen is not a pointer' yes "${keyboard}$(device 2 ID_INPUT_TOUCHSCREEN=1)" 0
 check 'property is not set' yes "${keyboard}$(device 2 ID_INPUT_MOUSE=0)" 0
 check 'ignored mouse' yes "${keyboard}${parent}${ignored_mouse}" 0
+check 'mouse on another seat' yes "${keyboard}$(device 2 ID_INPUT_MOUSE=1 ID_SEAT=seat1)" 0
+check 'gamepad tagged as mouse' yes "${keyboard}$(device 2 ID_INPUT_MOUSE=1 ID_INPUT_JOYSTICK=1)" 0
+check 'tablet pad tagged as mouse' yes "${keyboard}$(device 2 ID_INPUT_MOUSE=1 ID_INPUT_TABLET_PAD=1)" 0
 check 'no device list' yes '' 1
 check 'mouse' no "${keyboard}${mouse}" 0
 check 'mouse and ignored mouse' no "${mouse}${ignored_mouse}${keyboard}" 0
