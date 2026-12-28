@@ -171,17 +171,6 @@ release_leaked_build_loops() {
    done
 }
 
-## Runs COMMAND as the same user in a mount namespace of its own, see build-mount-namespace.
-run_in_build_mount_namespace() {
-   local helper
-   helper="$(dirname -- "$(readlink --canonicalize -- "${BASH_SOURCE[0]}")")/../libexec/dm-image-build/build-mount-namespace"
-   ## nsenter: sudo sees another /tmp, the build keeps the one of this process.
-   sudo --non-interactive --preserve-env -- \
-      nsenter --mount="/proc/$$/ns/mnt" -- \
-      unshare --mount --propagation slave -- \
-      "${helper}" "${HOME}" "${PWD}" "$(id --user --name)" "$(id --group)" "${PATH}" "$@"
-}
-
 require_value() {
    ## A value-taking option needs a following operand. $1 = option name, $2 = current $#.
    ## Without this, reading "$2" under `set -o nounset` aborts with an opaque
@@ -301,7 +290,6 @@ verify_submodules_at_pins() {
 }
 
 main() {
-   local -a original_args=("$@")
    while [ "$#" -ge 1 ]; do
       case "$1" in
          --flavor)
@@ -498,14 +486,6 @@ main() {
    ## read-only '--check-only' (no --ref) stays usable here.
    if [ "${check_only}" != "true" ] || [ -n "${ref}" ]; then
       assert_build_host
-   fi
-
-   ## A test that sources this file has nothing to restart.
-   if [ "${check_only}" != "true" ] && [ "${BASH_SOURCE[0]}" = "${0}" ] \
-      && [ "${DM_IMAGE_BUILD_IN_MOUNT_NAMESPACE:-}" != "true" ]; then
-      local restart_rc=0
-      run_in_build_mount_namespace "$(readlink --canonicalize -- "${BASH_SOURCE[0]}")" "${original_args[@]}" || restart_rc="$?"
-      exit "${restart_rc}"
    fi
 
    [ -d "${dir}/.git" ] || { printf '%s\n' "${me}: ERROR: not a derivative-maker checkout: ${dir}" >&2; exit 2; }
