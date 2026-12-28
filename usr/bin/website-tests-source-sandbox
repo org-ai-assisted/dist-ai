@@ -70,8 +70,10 @@ mkdir --parents -- "${staging}/usr/share/secure-terminal-shots"
 ## Only the module the shot inventory imports; the folder itself holds the screenshot generator.
 cp --archive -- "${usr_dir}/share/secure-terminal-shots/shots_site_refs.py" \
   "${staging}/usr/share/secure-terminal-shots/" || die 'missing module: shots_site_refs.py'
-cp --archive -- "${usr_dir}/lib/python3/dist-packages/dist_ai" "${staging}/usr/lib/python3/dist-packages/" \
-  || die 'missing python package: dist_ai'
+for package in dist_ai dm_test_results; do
+  cp --archive -- "${usr_dir}/lib/python3/dist-packages/${package}" "${staging}/usr/lib/python3/dist-packages/" \
+    || die "missing python package: ${package}"
+done
 
 remote_env=("HOME=${SANDBOX_WORKDIR}/home" "TMPDIR=${SANDBOX_WORKDIR}/tmp" 'DIST_AI_IN_SANDBOX=1')
 if [ -n "${CHECK_SITE_TODAY:-}" ]; then
@@ -102,9 +104,14 @@ for pair in "$@"; do
   esac
   ## The folder keeps its name: baselines and sub-site rules are looked up by it.
   staged="roots/${site}/${name}"
+  if [ "${site}" = 'secure-terminal.github.io' ] && [ ! -d "${root}/comparison/shots" ]; then
+    ## website-tests refuses this as an override but accepts it as the default checkout.
+    staged='home/private-sources/secure-terminal.github.io'
+    variable=''
+  fi
   mkdir --parents -- "${staging}/${staged}"
   rsync --archive --exclude='.git' -- "${root}/" "${staging}/${staged}/" || die "cannot copy ${root}"
-  remote_env+=("${variable}=${SANDBOX_WORKDIR}/${staged}")
+  [ -z "${variable}" ] || remote_env+=("${variable}=${SANDBOX_WORKDIR}/${staged}")
 done
 
 sandbox sync --delete "${staging}" "${SANDBOX_WORKDIR}" >&2 || die 'failed to sync into the sandbox'

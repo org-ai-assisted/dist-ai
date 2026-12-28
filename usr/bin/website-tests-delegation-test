@@ -374,6 +374,33 @@ else
    fail "source driver: a run without the completion marker gave rc=${rc}, want 3"
 fi
 
+## What the real driver sends, recorded by a stub: its own Python packages, never the older installed
+## ones, and a secure-terminal checkout without screenshots as the default checkout, not an override.
+mkdir --parents -- "${stub_dir}/record" "${stub_dir}/no-shots"
+printf '%s\n' '<!doctype html><title>t</title>' > "${stub_dir}/no-shots/index.html"
+cat > "${stub_dir}/record/sandbox" <<'STUB'
+#!/bin/bash
+case "$1" in
+   sync) cp --archive -- "$3" "${RECORD_DIR}/sent" ;;
+   exec) printf '%s\n' "$@" > "${RECORD_DIR}/exec-args" ;;
+esac
+STUB
+chmod +x -- "${stub_dir}/record/sandbox"
+env --unset=DIST_AI_IN_SANDBOX PATH="${stub_dir}/record:${stub_dir}:${PATH}" RECORD_DIR="${stub_dir}/record" \
+   "${website_tests%/*}/website-tests-source-sandbox" "secure-terminal.github.io=${stub_dir}/no-shots" > "${out}" 2>&1 || true
+if [ -f "${stub_dir}/record/sent/usr/lib/python3/dist-packages/dm_test_results/site_classes.py" ]; then
+   pass 'source driver: sends the package that check_site_test imports'
+else
+   fail 'source driver: dm_test_results is not sent'
+fi
+if [ -f "${stub_dir}/record/sent/home/private-sources/secure-terminal.github.io/index.html" ] \
+   && [ -s "${stub_dir}/record/exec-args" ] \
+   && ! grep --quiet 'SECURE_TERMINAL_SITE_REPO=' -- "${stub_dir}/record/exec-args"; then
+   pass 'source driver: a checkout without screenshots is sent as the default'
+else
+   fail 'source driver: a checkout without screenshots is sent as an override'
+fi
+
 ## The real driver when a local command fails before anything ran: exit 3. Exit 1 would read as a
 ## complete red, which site-deploy's override may publish.
 mkdir --parents -- "${stub_dir}/broken"
