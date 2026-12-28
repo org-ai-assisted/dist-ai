@@ -117,7 +117,7 @@ def test_system_install_writes_fragment_with_hash(tmp_path):
     frag = _fragment(cache)
 
     assert frag["type"] == "application"
-    assert frag["name"] == "Tor Browser"
+    assert frag["name"] == "tor-browser"
     assert frag["version"] == TB_VERSION
     assert frag["supplier"]["name"] == "The Tor Project"
     assert frag["bom-ref"] == f"tor-browser@{TB_VERSION}"
@@ -157,7 +157,7 @@ def test_missing_tarball_degrades_to_hashless_fragment(tmp_path):
     ## A hashless fragment is still a VALID CycloneDX component: the required
     ## type/name/version are present.
     assert frag["type"] == "application"
-    assert frag["name"] == "Tor Browser"
+    assert frag["name"] == "tor-browser"
     assert frag["version"] == TB_VERSION
     assert "hashes" not in frag
     ## Without a hash the purl carries no checksum qualifier, but stays valid.

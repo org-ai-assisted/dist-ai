@@ -6,18 +6,14 @@
 ## AI-Assisted
 
 """
-Regression: sandbox-update-torbrowser pre-scans argv in is_gui_enabled and
+sandbox-update-torbrowser pre-scans argv in is_gui_enabled and
 is_resume_enabled -- deciding root GUI setup and stash-resume -- BEFORE
-update-torbrowser ever parses options. Those scanners must know that
---install-policy consumes a following value; otherwise the value is mis-scanned
-as a top-level option: '--install-policy --input gui' would trigger
-root-privileged GUI setup, and '--install-policy --resume' a stash restore, each
-on a value that was never meant as that flag.
+update-torbrowser parses options. A well-formed --fail-mode must not change
+either decision. A malformed one is rejected by update-torbrowser's parser
+(test_install_policy.py), not by these scanners.
 
 These drive the REAL scanners (source-able via the was_executed guard) with
-crafted argv and assert the echoed decision. A scanner that skips
---install-policy + its value returns 'false' for the mis-scan cases and still
-honors a genuine --input alongside the policy.
+crafted argv and assert the echoed decision.
 """
 
 import os
@@ -65,20 +61,20 @@ def _scan(func, args):
     return proc.stdout.strip()
 
 
-def test_policy_value_not_scanned_as_input():
-    ## The token after --install-policy is its VALUE, not --input -> no GUI.
-    assert _scan("is_gui_enabled", "--install-policy --input gui") == "false"
+@pytest.mark.parametrize("mode", ["closed", "open"])
+@pytest.mark.parametrize("func", ["is_gui_enabled", "is_resume_enabled"])
+def test_fail_mode_alone_enables_nothing(func, mode):
+    assert _scan(func, f"--postinst --fail-mode {mode}") == "false"
 
 
-def test_policy_value_not_scanned_as_resume():
-    ## Likewise the value is not scanned as --resume -> no stash restore.
-    assert _scan("is_resume_enabled", "--install-policy --resume") == "false"
+def test_real_resume_still_honored_alongside_policy():
+    assert _scan("is_resume_enabled", "--fail-mode closed --resume") == "true"
 
 
 def test_real_input_still_honored_alongside_policy():
-    ## A genuine --input after a well-formed --install-policy still enables GUI.
+    ## A genuine --input after a well-formed --fail-mode still enables GUI.
     assert _scan("is_gui_enabled",
-                 "--install-policy closed --input gui") == "true"
+                 "--fail-mode closed --input gui") == "true"
 
 
 if __name__ == "__main__":

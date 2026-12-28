@@ -6,7 +6,7 @@
 ## AI-Assisted
 
 """
-update-torbrowser's --install-policy option carries the Tor Browser download
+update-torbrowser's --fail-mode option carries the Tor Browser download
 fail mode (closed|open) as an ARGUMENT rather than via the environment. ('none'
 = do not install is decided before the updater runs, not a fail mode.)
 
@@ -15,11 +15,11 @@ re-executing itself under 'setpriv --reset-env' (via sandbox-update-torbrowser).
 --reset-env strips the environment -- so anon_shared_inst_tb passed only via the
 env vanishes in the privilege-dropped download, the policy defaults to 'open',
 and 'closed' silently FAILS OPEN (a failed download does not abort the build).
-argv survives setpriv, so the policy carried as --install-policy reaches the
+argv survives setpriv, so the policy carried as --fail-mode reaches the
 inner process and 'closed' fails closed as intended.
 
 The regression spans three links, each canaried here or in a sibling suite:
-  1. the postinst FORWARDS the policy as --install-policy -> the postinst-drive
+  1. the postinst FORWARDS the policy as --fail-mode -> the postinst-drive
      tests below (removing the forward makes update-torbrowser default open);
   2. update-torbrowser's parser BINDS the policy and tb_exit_function ENFORCES
      it -> the sourced-function tests below;
@@ -86,7 +86,7 @@ def _parse_and_show(args):
 
 
 def test_flag_sets_policy():
-    proc = _drive(_parse_and_show("--install-policy closed"),
+    proc = _drive(_parse_and_show("--fail-mode closed"),
                   env={"anon_shared_inst_tb": None})
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "POLICY=closed" in proc.stdout, proc.stdout + proc.stderr
@@ -96,21 +96,21 @@ def test_rejects_none():
     ## 'none' (do not install at all) is decided before the updater runs -- it
     ## is not a fail mode, so update-torbrowser rejects it as a value rather
     ## than accepting it and then installing anyway.
-    proc = _drive(_parse_and_show("--install-policy none"),
+    proc = _drive(_parse_and_show("--fail-mode none"),
                   env={"anon_shared_inst_tb": None})
     assert proc.returncode != 0, proc.stdout + proc.stderr
-    ## Rejected by --install-policy's OWN validation, not the unknown-option
+    ## Rejected by --fail-mode's OWN validation, not the unknown-option
     ## catch-all (matching test_rejects_bad_value/_missing_value): a pre-feature
-    ## update-torbrowser with no --install-policy would otherwise false-pass via
+    ## update-torbrowser with no --fail-mode would otherwise false-pass via
     ## that catch-all (non-zero exit, empty stdout, no such diagnostic).
-    assert "install-policy requires" in proc.stderr, proc.stdout + proc.stderr
+    assert "fail-mode requires" in proc.stderr, proc.stdout + proc.stderr
     assert "POLICY=none" not in proc.stdout, proc.stdout + proc.stderr
 
 
 def test_flag_overrides_env():
     ## Parsed after the env is read, so an explicit flag wins. (In the real
     ## privilege-dropped run the env is already gone; this pins the precedence.)
-    proc = _drive(_parse_and_show("--install-policy closed"),
+    proc = _drive(_parse_and_show("--fail-mode closed"),
                   env={"anon_shared_inst_tb": "open"})
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "POLICY=closed" in proc.stdout, proc.stdout + proc.stderr
@@ -123,7 +123,7 @@ def test_closed_fails_closed():
     ## leave POLICY=closed absent, so they FAIL here rather than pass on the
     ## bare non-zero.
     proc = _drive(
-        'tb_parse_cmd_options --postinst --install-policy closed; '
+        'tb_parse_cmd_options --postinst --fail-mode closed; '
         'printf "POLICY=%s\\n" "${anon_shared_inst_tb:-UNSET}"; '
         'tb_exit_function 1',
         env={"anon_shared_inst_tb": None})
@@ -137,7 +137,7 @@ def test_closed_fails_closed():
 def test_open_fails_open():
     ## open + a failure must fail OPEN (exit 0), with the policy actually bound.
     proc = _drive(
-        'tb_parse_cmd_options --postinst --install-policy open; '
+        'tb_parse_cmd_options --postinst --fail-mode open; '
         'printf "POLICY=%s\\n" "${anon_shared_inst_tb:-UNSET}"; '
         'tb_exit_function 1',
         env={"anon_shared_inst_tb": None})
@@ -149,23 +149,23 @@ def test_open_fails_open():
 
 
 def test_rejects_bad_value():
-    ## A bad value is rejected by --install-policy's OWN validation, not merely
+    ## A bad value is rejected by --fail-mode's OWN validation, not merely
     ## by the unknown-option catch-all: assert the specific diagnostic, so an
     ## older script (no such option) fails this with "Unknown option" instead.
-    proc = _drive(_parse_and_show("--install-policy bogus"),
+    proc = _drive(_parse_and_show("--fail-mode bogus"),
                   env={"anon_shared_inst_tb": None})
     assert proc.returncode != 0, proc.stdout + proc.stderr
-    assert "install-policy requires" in proc.stderr, (
+    assert "fail-mode requires" in proc.stderr, (
         proc.stdout + proc.stderr)
     assert "POLICY=bogus" not in proc.stdout, proc.stdout + proc.stderr
 
 
 def test_rejects_missing_value():
-    ## A bare --install-policy with no value is rejected by its own validation.
-    proc = _drive(_parse_and_show("--install-policy"),
+    ## A bare --fail-mode with no value is rejected by its own validation.
+    proc = _drive(_parse_and_show("--fail-mode"),
                   env={"anon_shared_inst_tb": None})
     assert proc.returncode != 0, proc.stdout + proc.stderr
-    assert "install-policy requires" in proc.stderr, (
+    assert "fail-mode requires" in proc.stderr, (
         proc.stdout + proc.stderr)
 
 
@@ -173,7 +173,7 @@ def test_bad_value_hard_fails_even_under_open():
     ## A malformed value is a usage error and must fail HARD -- never routed
     ## through tb_exit_function, which fails OPEN (exit 0) under an 'open'
     ## policy and would silently mask the broken invocation.
-    proc = _drive(_parse_and_show("--install-policy bogus"),
+    proc = _drive(_parse_and_show("--fail-mode bogus"),
                   env={"anon_shared_inst_tb": "open"})
     assert proc.returncode != 0, (
         "bad value failed open under an 'open' policy:\n"
@@ -182,7 +182,7 @@ def test_bad_value_hard_fails_even_under_open():
 
 ## ---------------------------------------------------------------------------
 ## Forwarding: drive the REAL postinst and record the argv update-torbrowser is
-## called with, so removing the postinst's --install-policy forward is caught.
+## called with, so removing the postinst's --fail-mode forward is caught.
 ##
 ## The postinst needs its own subject plus helper-scripts + stecho/sanitize-string.
 ## Those are resolved PER-TEST (a function-level skip), NOT at module level: a
@@ -284,13 +284,13 @@ def _run_postinst(tmp_path, extra_env):
 
 
 def _policy_value(argv):
-    ## Return the single --install-policy value, asserting EXACTLY one
+    ## Return the single --fail-mode value, asserting EXACTLY one
     ## occurrence with an adjacent value: a later flag overriding an earlier
     ## one, or a trailing flag with no value, must not slip through (index()+1
     ## would read the first occurrence or raise IndexError).
-    assert argv.count("--install-policy") == 1, argv
-    i = argv.index("--install-policy")
-    assert i + 1 < len(argv), f"--install-policy has no value: {argv}"
+    assert argv.count("--fail-mode") == 1, argv
+    i = argv.index("--fail-mode")
+    assert i + 1 < len(argv), f"--fail-mode has no value: {argv}"
     return argv[i + 1]
 
 
@@ -311,8 +311,8 @@ def test_argv_recorder_roundtrips_any_token(tmp_path):
         return _read_argv(argv_file)
 
     ## Embedded newline / CR / CRLF each stay ONE distinct token.
-    assert record(["--install-policy\nclosed"]) == ["--install-policy\nclosed"]
-    assert record(["--install-policy\rclosed"]) == ["--install-policy\rclosed"]
+    assert record(["--fail-mode\nclosed"]) == ["--fail-mode\nclosed"]
+    assert record(["--fail-mode\rclosed"]) == ["--fail-mode\rclosed"]
     assert record(["--p\r\nq"]) == ["--p\r\nq"]
     ## Non-UTF-8 argv byte (postinst runs LC_ALL=C) round-trips via
     ## surrogateescape instead of crashing a strict decode.
@@ -335,13 +335,13 @@ def test_argv_recorder_survives_inherited_noclobber(tmp_path):
     argv_file = tmp_path / "ut-argv"
     env = {"TEST_UT_ARGV": str(argv_file), "SHELLOPTS": "noclobber"}
     ## Two invocations: the second proves >| overwrites an already-existing file.
-    subprocess.run([str(ut), "--install-policy", "closed"], env=env, check=True)
-    subprocess.run([str(ut), "--install-policy", "open"], env=env, check=True)
-    assert _read_argv(argv_file) == ["--install-policy", "open"]
+    subprocess.run([str(ut), "--fail-mode", "closed"], env=env, check=True)
+    subprocess.run([str(ut), "--fail-mode", "open"], env=env, check=True)
+    assert _read_argv(argv_file) == ["--fail-mode", "open"]
 
 
 def test_postinst_forwards_closed(tmp_path):
-    ## anon_shared_inst_tb=closed -> the postinst must pass '--install-policy
+    ## anon_shared_inst_tb=closed -> the postinst must pass '--fail-mode
     ## closed' to update-torbrowser, so it survives the later reset-env drop.
     ## Removing the forward (policy_args) drops it from the recorded argv.
     _proc, argv = _run_postinst(tmp_path, {"anon_shared_inst_tb": "closed"})
@@ -354,16 +354,16 @@ def test_postinst_no_flag_when_policy_unset(tmp_path):
     ## 'open' default. (none is covered by test_postinst_strict_mode.)
     _proc, argv = _run_postinst(tmp_path, {})
     assert argv is not None, "update-torbrowser was never invoked"
-    assert "--install-policy" not in argv, argv
+    assert "--fail-mode" not in argv, argv
 
 
 def test_postinst_does_not_forward_garbage(tmp_path):
     ## Only closed|open are forwarded. A stray value (here one that looks like a
-    ## flag) must NOT be passed through as the --install-policy argument, or a
+    ## flag) must NOT be passed through as the --fail-mode argument, or a
     ## downstream naive scanner could mis-read it as an option.
     _proc, argv = _run_postinst(tmp_path, {"anon_shared_inst_tb": "--input"})
     assert argv is not None, "update-torbrowser was never invoked"
-    assert "--install-policy" not in argv, argv
+    assert "--fail-mode" not in argv, argv
 
 
 if __name__ == "__main__":

@@ -16,8 +16,8 @@ elsewhere; here each function's contract is pinned directly:
   * tb_remount_exec_refuse_symlinks -- returns non-zero (fatal to the caller) on
     a symlink at ANY target, zero otherwise. A missing path is NOT a symlink and
     passes (the dirs may not exist yet at call time).
-  * tb_remount_exec_prepare_owner -- mkdir --parents and chown --no-dereference
-    owner:owner for each directory.
+  * tb_remount_exec_create_dirs_as_id -- creates each directory as the given
+    user and group, never as root.
   * tb_remount_exec_apply -- remounts a directory exec ONLY when its covering
     mount is noexec (the idempotency gate: a second caller, or an already-exec
     dir, must NOT stack another bind mount), dropping noexec while keeping
@@ -90,8 +90,8 @@ def test_refuse_symlinks_rejects_a_symlink(tmp_path):
     assert str(link) in proc.stderr
 
 
-def test_prepare_owner_creates_as_owner_privilege_dropped(tmp_path):
-    ## Creation must DROP to the owner ('runuser -u <owner> -- mkdir ...'), never
+def test_create_dirs_as_id_drops_privileges(tmp_path):
+    ## Creation must DROP to the owner ('setpriv --reuid <owner> ... mkdir'), never
     ## run as root: a root 'mkdir --parents' follows a user-planted PARENT symlink
     ## (the final-component guard misses it and is racy), an LPE primitive. So there
     ## must be NO direct root mkdir and NO root chown.
@@ -99,16 +99,17 @@ def test_prepare_owner_creates_as_owner_privilege_dropped(tmp_path):
     d1 = tmp_path / "d1"
     d2 = tmp_path / "d2"
     body = (
-        'runuser() { printf "RUNUSER %s\\n" "$*" >> "${REC}"; }\n'
+        'setpriv() { printf "SETPRIV %s\\n" "$*" >> "${REC}"; }\n'
         'mkdir() { printf "MKDIR %s\\n" "$*" >> "${REC}"; }\n'
         'chown() { printf "CHOWN %s\\n" "$*" >> "${REC}"; }\n'
-        f'tb_remount_exec_prepare_owner alice "{d1}" "{d2}"\n'
+        f'tb_remount_exec_create_dirs_as_id alice users "{d1}" "{d2}"\n'
     )
     proc = _run(body, env={"REC": str(rec)})
     assert proc.returncode == 0, proc.stderr
     text = rec.read_text()
     for d in (d1, d2):
-        assert f"RUNUSER -u alice -- mkdir --parents -- {d}" in text, text
+        assert ("SETPRIV --reuid alice --regid users --init-groups "
+                f"-- mkdir --parents -- {d}") in text, text
     ## No root-privileged create or chown: the escalation primitive is gone.
     assert "MKDIR" not in text, text
     assert "CHOWN" not in text, text

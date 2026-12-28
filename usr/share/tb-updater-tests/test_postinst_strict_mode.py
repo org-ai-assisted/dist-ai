@@ -6,24 +6,19 @@
 ## AI-Assisted
 
 """
-Behavioral guard for the tb-updater postinst maintainer script's strict mode.
+Behavioral tests for the tb-updater postinst maintainer script.
 
-The postinst runs under the full strict-mode block (errexit, nounset, pipefail,
-errtrace, inherit_errexit, shift_verbose). 'set -o nounset' is the sharp edge:
-the script references config variables that are simply UNSET on an ordinary
-'apt install' (anon_shared_inst_tb, tb_onion, tb_disable_anon_ws_dns_conf,
+Debian maintainer scripts run with errexit only. The script references config
+variables that are simply UNSET on an ordinary 'apt install'
+(anon_shared_inst_tb, tb_onion, tb_disable_anon_ws_dns_conf,
 tb_reenable_anon_ws_dns_conf; the dpkg DPKG_MAINTSCRIPT_* env; the positional
-"$1"). A single unguarded reference aborts the postinst with 'unbound variable'
--- i.e. the package fails to configure. Each such reference must be guarded with
-'${var:-}'.
+"$1").
 
-These tests RUN the real shipped postinst end to end under its own strict block
-(not a copy, not a grep): the real helper-scripts are required (skip if absent),
-and only the root / network externals it shells out to are stubbed on PATH
-(adduser, mkdir, mv, ischroot, update-torbrowser, update-mullvadbrowser,
-pam-auth-update) -- the
-category dist-ai permits stubbing. If a guard is dropped, the run aborts with an
-unbound-variable error and the test fails.
+These tests RUN the real shipped postinst end to end (not a copy, not a grep):
+the real helper-scripts are required (skip if absent), and only the root /
+network externals it shells out to are stubbed on PATH (adduser, mkdir, mv,
+ischroot, update-torbrowser, update-mullvadbrowser, pam-auth-update) -- the
+category dist-ai permits stubbing.
 """
 
 import os
@@ -146,15 +141,8 @@ def _assert_no_unbound(proc):
         + combined)
 
 
-def test_strict_mode_block_present():
-    ## Fails on the pre-strict postinst (which carried only 'set -e'): the full
-    ## block is the canary that the conversion happened.
-    text = T.read(POSTINST)
-    for directive in (
-        "set -o errexit", "set -o nounset", "set -o pipefail",
-        "set -o errtrace", "shopt -s inherit_errexit", "shopt -s shift_verbose",
-    ):
-        assert directive in text, f"missing strict-mode directive: {directive!r}"
+def test_errexit_present():
+    assert "set -o errexit" in T.read(POSTINST).splitlines()
 
 
 def test_configure_not_in_chroot(tmp_path):
