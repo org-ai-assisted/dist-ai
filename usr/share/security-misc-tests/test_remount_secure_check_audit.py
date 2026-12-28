@@ -45,6 +45,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 REPO = os.environ.get("SECURITY_MISC_REPO", "").strip()
 
@@ -262,6 +263,14 @@ class RemountSecureCheckAuditTest(unittest.TestCase):
         lines = self._check_boot_efi(lambda root: None)
         self.assertIn("folder exists: no", lines)
         self.assertNotIn("DEVIATION:", lines)
+
+    def test_absent_relative_folder_terminates(self) -> None:
+        ## A drop-in can set this folder to a path without any slash.
+        with mock.patch.dict(
+                os.environ, {"remount_secure_initramfs_dir": "nonexistent-folder"}):
+            result = self._run_check([COMPLIANT])
+        self.assertIn("'nonexistent-folder' folder exists: no", result.stdout)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_existing_unmounted_folder_is_a_deviation(self) -> None:
         lines = self._check_boot_efi(lambda root: os.mkdir(root + "/boot/efi"))
