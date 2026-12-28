@@ -155,6 +155,15 @@ win._find_bar.input.setText('needle-three')
 win._find_bar.input.blockSignals(False)
 win._find_step(False)
 ok(win.current() is _hf, 'find: steps into a hidden tab that still has the last match selected')
+# Output that a selection held back while the tab was visible is found and counted, too.
+_hf.selectAll()
+feed_output(_hf, b'needle-four\r\n')
+_hf._render_timer.stop()
+_hf._render_tui()                       # the timer fires while the selection is held
+win.tabs.setCurrentIndex(0)
+win._find_bar.input.setText('needle-four')
+win._find_update()
+eq(win._find_bar.count.text(), '1 in 1 tab', 'find: counts a match held back by a selection')
 win.close_tab(win.tabs.indexOf(_hf))
 
 

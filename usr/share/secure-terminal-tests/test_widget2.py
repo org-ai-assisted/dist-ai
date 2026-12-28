@@ -16,6 +16,7 @@ from test_widget_common import *   # noqa: F401,F403  (shared harness)
 
 # Every top-level import half 1 makes; half 2 needs its own copy (all stateless).
 from PyQt6.QtWidgets import QPlainTextEdit as _QPTE
+import json
 import re
 from pathlib import Path
 from PyQt6.QtGui import QWheelEvent
@@ -5152,7 +5153,7 @@ eq(_DFF, 'Hack', 'default font family is Hack (confusable-disambiguating, no lig
 # A ligature hides characters, and the user may pick a family that has them.
 _lig = SecureTerminal(command='/bin/cat')
 eq({bytes(_t.toString().data()): _lig.font().featureValue(_t) for _t in _lig.font().featureTags()},
-   {b'liga': 0, b'clig': 0, b'calt': 0, b'dlig': 0}, 'every ligature feature of the font is off')
+   {b'liga': 0, b'clig': 0, b'calt': 0, b'dlig': 0}, 'every optional ligature feature of the font is off')
 _lig.shutdown()
 _fnt = SecureTerminal(command='/bin/cat')
 eq(_fnt.current_font_family(), 'Hack', 'a new terminal starts on the default font family')
@@ -6715,8 +6716,8 @@ ok('a' in _sp_txt and 'b' in _sp_txt and 'c' not in _sp_txt,
 _spg.shutdown()
 
 # CACHE-8. Shrink-RESIZE with an out-of-bounds cursor must not corrupt committed
-# scrollback. pyte's resize() does NOT reposition the cursor on a shrink, so cursor.y is
-# left past the shrunk screen; _grid_signatures must clamp it, else max(last, cursor_y) is
+# scrollback. The screen clamps its cursor on a resize; the render must also cope with one
+# past the grid by itself: _grid_signatures must clamp it, else max(last, cursor_y) is
 # OOB -> _render_primary_grid builds `target` longer than the signatures -> _grid_rows
 # overcounts -> grid_top drifts into permanent (immutable) scrollback. CANARY: pre-fix
 # _grid_rows stayed at the OOB row count and a later frame overwrote the scrollback.
@@ -6734,9 +6735,9 @@ _rs_gridtop = _rs_doc.blockCount() - _rs._grid_rows
 _rs_sb = [_rs_doc.findBlockByNumber(_b).text() for _b in range(_rs_gridtop)]   # committed scrollback
 _rs._screen.cursor.y = _rs._screen.lines - 1           # caret at the bottom row
 _rs_new = max(3, _rs_lines0 // 2)
-_rs._screen.resize(_rs_new, _rs._screen.columns)       # SHRINK; pyte leaves cursor.y OOB
-ok(_rs._screen.cursor.y > _rs._screen.lines - 1,
-   'pyte leaves the cursor out of bounds after a shrink (the trigger)')
+_rs._screen.resize(_rs_new, _rs._screen.columns)       # SHRINK
+eq(_rs._screen.cursor.y, _rs._screen.lines - 1, 'a shrink keeps the cursor on the grid')
+_rs._screen.cursor.y = _rs_lines0 - 1                  # out of bounds: the trigger
 _rs._render_tui()
 eq(_rs._grid_rows, _rs._screen.lines,
    'a shrink-resize with an OOB cursor keeps _grid_rows == screen.lines, not the OOB count')
@@ -6891,12 +6892,38 @@ eq(_tab_column(b'\t\t\t'), 19, 'a tab in a narrow grid stops at the last column'
 _tb_size[0] = 60
 _tb._sync_tui_size()
 eq(_tab_column(b'\t\t\t'), 24, 'a widened grid has tab stops in its new columns')
+_tb_size[0] = 5000                                       # past the width the grid started at
+_tb._sync_tui_size()
+eq(_tab_column(b'\x1b[4701G\t'), 4704, 'also in columns no earlier grid had')
+eq(json.loads(_tb.dump_state('json'))['tabstops'], 'default', 'which are still the default stops')
+feed_output(_tb, b'\r' + b'x' * 5000 + b'\x1b[g')         # clears column 4999, wrap pending
+_tb_size[0] = 5010
+_tb._sync_tui_size()
+eq(_tab_column(b'\x1b[4994G\t'), 5000, 'clearing a stop with a wrap pending spares the next column')
+_tb_size[0] = 60
+_tb._sync_tui_size()
+feed_output(_tb, b'\x1b[17G\x1b[g\x1b[g\x1b[4G\x1bH\x1bH')
+eq((_tab_column(b'\t'), _tab_column(b'\t\t\t')), (3, 24), 'one stop cleared, one added')
 feed_output(_tb, b'\x1b[3g\r\x1b[31G\x1bH')               # one custom stop, column 30
 for _tb_size[0], _tb_size[1] in ((20, _tb_size[1] - 1), (70, _tb_size[1])):
     _tb._sync_tui_size()
 eq((_tab_column(b'\t'), _tab_column(b'\t\t')), (30, 69),
    'a resize keeps a custom tab stop and does not bring cleared ones back')
 _tb.shutdown()
+
+# GRID-6. The window narrows while a full-screen program runs: the restored cursor may not
+# stay outside the grid, where the shell's next output would vanish.
+_nw = _show_grid()
+_nw_size = [60, 20]
+_nw._tui_grid_size = lambda: tuple(_nw_size)
+_nw._sync_tui_size()
+feed_output(_nw, b'\x1b[2J\x1b[3;50H\x1b[?1049h')
+_nw_size[0] = 30
+_nw._sync_tui_size()
+feed_output(_nw, b'\x1b[?1049lSHELL')
+ok(all(_x < 30 for _row in _nw._screen.buffer.values() for _x in _row),
+   'leaving a full-screen program in a narrower window writes no cell off the grid')
+_nw.shutdown()
 
 # GRID-5. Origin mode without a scroll region: pyte raises, which drops the rest of the read.
 _om = _show_grid()
@@ -6938,6 +6965,44 @@ eq([_l.rstrip() for _l in _hb.toPlainText().split('\n') if _l.startswith('burst'
    'a burst after a quiet backlog loses no line of a hidden tab')
 _hb.shutdown()
 
+# HIDDEN-6. Two reads within one timer period, the second one large enough to evict the
+# first. A flood gets one early render only, so it cannot starve the visible tab.
+_he = _hidden_grid()
+_he._HIDDEN_RENDER_MS = 60000
+_he.apply_scrollback(10000)
+_he_first = ['first %04d' % _i for _i in range(950)]
+feed_output(_he, ''.join(_l + '\r\n' for _l in _he_first).encode())
+feed_output(_he, b'x\r\n' * 1365)
+eq([_l.rstrip() for _l in _he.toPlainText().split('\n') if _l.startswith('first')], _he_first,
+   'a large read evicts no line a hidden tab has not rendered')
+_he._test_renders.clear()
+for _i in range(6):
+    feed_output(_he, b'x\r\n' * 1365)
+eq(len(_he._test_renders), 1, 'a flood on a hidden tab renders early once')
+_he.shutdown()
+
+# HIDDEN-8. The same with synchronized frames, each of which fits the history on its own.
+_hq = _hidden_grid()
+_hq._HIDDEN_RENDER_MS = 60000
+_hq.apply_scrollback(10000)
+_hq_first = ['frame %04d' % _i for _i in range(400)]
+for _hq_rows in (_hq_first, ['x'] * 1800):
+    feed_output(_hq, ('\x1b[?2026h' + ''.join(_l + '\r\n' for _l in _hq_rows)
+                      + '\x1b[?2026l').encode())
+eq([_l.rstrip() for _l in _hq.toPlainText().split('\n') if _l.startswith('frame')], _hq_first,
+   'a large synchronized frame evicts no line a hidden tab has not rendered')
+_hq.shutdown()
+
+# HIDDEN-7. The alternate screen has no scrollback that could be lost.
+_ha = _hidden_grid()
+feed_output(_ha, b'\x1b[?1049h')
+_ha._test_renders.clear()
+for _i in range(3):
+    feed_output(_ha, b'\n' * 1050)
+pump(60)
+eq(len(_ha._test_renders), 0, 'scrolling on a hidden alternate screen renders nothing')
+_ha.shutdown()
+
 # HIDDEN-5. A shrink pushes rows into the history without any line feed.
 _hr = _hidden_grid()
 _hr_size = [_hr._screen.columns, 40]
@@ -6972,6 +7037,11 @@ _hd.shutdown()
 # render a hidden tab either, and a reader never sees the half-drawn frame.
 _hs2 = _hidden_grid()
 feed_output(_hs2, b'BEFORE\r\n')
+feed_output(_hs2, b'\x1b[?2026hOPEN')
+ok('BEFORE' in _hs2.toPlainText(), 'a held frame does not keep older output from a reader')
+feed_output(_hs2, b'\r\n\x1b[?2026l')
+_hs2.toPlainText()
+_hs2._test_renders.clear()
 feed_output(_hs2, b'\x1b[?2026hHALF')
 ok('HALF' not in _hs2.toPlainText(), 'a reader does not see a held half-drawn frame')
 feed_output(_hs2, b'-DONE\x1b[?2026l')

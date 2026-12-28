@@ -617,7 +617,7 @@ feed_output(_dim, b'\x1b[3g'           # clear every tab stop
 _dim._render_tui()
 APP.processEvents()
 ok(_dim._screen.saved_columns is not None and len(_dim._screen.savepoints) > 0
-   and _dim._screen.tabstops != set(range(8, _dim._screen.columns, 8)),
+   and 8 not in _dim._screen.tabstops,
    'canary: tab-clear + DECSC savepoint + DECCOLM armed on the screen')
 _dim_prev_cols = _dim._screen.saved_columns
 _dim._reset_vt_to_prompt_baseline()
