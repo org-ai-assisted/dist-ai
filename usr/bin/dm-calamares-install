@@ -176,9 +176,10 @@ INSTALL_HOST_CMD='install-host'
 ## the published check-log when a failure happens BEFORE the check battery (install/boot/launch).
 die_reason=''
 die() {
-   run_finished='true'
    die_reason="${2}"
    guest_text "${me}: ERROR: ${2}" >&2
+   ## Last: a signal during the lines above must still count as a cut-off run.
+   run_finished='true'
    exit "$1"
 }
 

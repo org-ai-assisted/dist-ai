@@ -287,7 +287,6 @@ gw_ext_ip4=''
 gw_relay_cache=''
 
 die() {
-   run_finished='true'
    guest_text "${me}: ERROR: ${2}" >&2
    ## Publish WHY the run failed as the final story card, so a FAIL/INCONCLUSIVE run still
    ## carries a readable verdict in the results plane (mirrors the install lane's failure card).
@@ -302,6 +301,8 @@ die() {
          "$(tail -n 25 -- "${check_log}" 2>/dev/null)")"
    fi
    story_card 98 failure "Run failed (rc=${1})" "${fail_body}"
+   ## Last: a signal during the lines above must still count as a cut-off run.
+   run_finished='true'
    exit "$1"
 }
 
