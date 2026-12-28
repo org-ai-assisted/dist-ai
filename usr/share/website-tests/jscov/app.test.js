@@ -1979,6 +1979,61 @@ test("download modal: donation links get no href when the root prefix leads off-
   }
 });
 
+const DISK_CARRIERS = '<link rel="mw-search-index" href="../search-index.min.json?h=1">'
+  + '<link rel="mw-page-previews" href="../page-previews.min.json?h=2">';
+// A page opened from disk: fetch is refused there, so the payloads come from the offline-data.js
+// script. jsdom does not run it, so `answer` plays the browser once the script element appears.
+function loadFromDisk(body, answer, opts) {
+  const w = load(body, { appSrc: "../app.min.js", url: "file:///srv/site/wiki/About.html",
+    headExtra: DISK_CARRIERS, ...opts });
+  w.fetch = () => assert.fail("fetch must not be used on file://");
+  const scripts = () => [...w.document.querySelectorAll("script")]
+    .filter((s) => /offline-data/.test(s.src));
+  assert.equal(scripts().length, 0, "nothing is loaded before the first use");
+  return { w, scripts, run: async () => { await tick(); answer(w, scripts()[0]); await tick(); await tick(); } };
+}
+const DISK_DATA = {
+  "search-index.min.json": JSON.stringify([{ t: "Homepage", u: "" }, { t: "Tor Home", u: "wiki/Tor" }]),
+  "page-previews.min.json": JSON.stringify({ "": { t: "Homepage", d: "Start here" }, "wiki/Tor": { t: "Tor", d: "Onion routing" } }),
+};
+
+test("search from disk: one script supplies the index, results name files", async () => {
+  for (const trusted of [false, true]) {
+    const d = loadFromDisk('<input id="search-input">',
+      (w) => w.mwOfflineData(DISK_DATA),
+      { preEval: (w) => { if (trusted) w.trustedTypes = { createPolicy: (n, p) => p }; } });
+    const input = d.w.document.getElementById("search-input");
+    input.value = "home";
+    input.dispatchEvent(new d.w.Event("focus"));
+    input.dispatchEvent(new d.w.Event("input"));
+    await d.run();
+    assert.deepEqual(d.scripts().map((s) => s.getAttribute("src")), ["../offline-data.js"]);
+    assert.deepEqual([...d.w.document.querySelectorAll(".search-results li:not(.search-all) a")]
+      .map((a) => a.getAttribute("href")), ["../index.html", "../wiki/Tor.html"]);
+  }
+});
+
+test("search from disk: a missing offline-data.js means no results, not an error", async () => {
+  const d = loadFromDisk('<input id="search-input">',
+    (w, s) => s.dispatchEvent(new w.Event("error")));
+  const input = d.w.document.getElementById("search-input");
+  input.value = "home";
+  input.dispatchEvent(new d.w.Event("input"));
+  await d.run();
+  assert.equal(d.w.document.querySelectorAll(".search-results li:not(.search-all)").length, 0);
+});
+
+test("link previews from disk: a link that names the file finds its preview", async () => {
+  for (const [href, title] of [["Tor.html", "Tor"], ["../index.html", "Homepage"]]) {
+    const d = loadFromDisk(`<div class="wiki-content"><a id="t" href="${href}">x</a></div>`,
+      (w) => w.mwOfflineData(DISK_DATA));
+    d.w.document.getElementById("t").dispatchEvent(new d.w.MouseEvent("mouseover", { bubbles: true }));
+    await d.run();
+    await pollCard(d.w);
+    assert.equal(d.w.document.querySelector(".hovercard-title").textContent, title);
+  }
+});
+
 test("search root prefix survives the post-build ?h= cache-buster (real deployed page)", async () => {
   // The fingerprint pass (assets.py) appends ?h=<hash> to every asset src, so the deployed
   // src is "../app.min.js?h=<hex>", NOT a bare "../app.min.js". A $-anchored rootPrefix regex
