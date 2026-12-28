@@ -44,7 +44,7 @@ cleanup() {
 trap cleanup EXIT
 
 ## Per run, so that two gates at the same time do not delete each other's files.
-readonly SANDBOX_WORKDIR="/home/user/.cache/sandbox-runs/website-tests-source-run.$$"
+readonly SANDBOX_WORKDIR="/home/user/.cache/sandbox-runs/website-tests-source-run.$$.${SRANDOM}"
 
 usr_dir="$(dirname -- "$(dirname -- "$(readlink --canonicalize -- "$0")")")"
 # shellcheck source=../libexec/dist-ai/sandbox-has.bsh

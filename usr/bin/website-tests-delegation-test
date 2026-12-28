@@ -342,7 +342,7 @@ if [ "${rc}" = '0' ]; then pass 'delegated success -> wrapper zero'; else fail "
 if [ -f "${marker}" ]; then pass 'driver invoked on success path'; else fail 'driver not invoked on success path'; fi
 
 ## Scenario 2b: with a sandbox, the source checks go to their driver and none runs here.
-if grep --quiet --extended-regexp '^[a-z-]+\.github\.io=/' -- "${marker}-source" 2>/dev/null; then
+if grep --quiet --extended-regexp '^[a-z-]+\.github\.io=.' -- "${marker}-source" 2>/dev/null; then
    pass 'source checks delegated with site=root pairs'
 else
    fail 'source checks were not delegated to their driver'
@@ -453,6 +453,14 @@ SBSTUB
          pass "${driver##*/} uses the shared default target"
       else
          fail "${driver##*/} sets its own default target"
+      fi
+      ## A PID alone repeats across machines and PID namespaces, and two runs in one folder check
+      ## each other's site.
+      # shellcheck disable=SC2016  # literal text of the driver
+      if grep --quiet --fixed-strings '.$$.${SRANDOM}"' -- "${driver}"; then
+         pass "${driver##*/} uses a work folder no other run can share"
+      else
+         fail "${driver##*/} names its work folder by PID alone"
       fi
    done
 

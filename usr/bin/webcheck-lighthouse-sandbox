@@ -27,7 +27,7 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
-readonly SANDBOX_WORKDIR="/home/user/.cache/sandbox-runs/webcheck-lighthouse-sandbox-run.$$"
+readonly SANDBOX_WORKDIR="/home/user/.cache/sandbox-runs/webcheck-lighthouse-sandbox-run.$$.${SRANDOM}"
 
 die(){
    printf '%s\n' "webcheck-lighthouse-sandbox: $1" >&2

@@ -33,7 +33,7 @@ readonly SANDBOX_VENV_PY='/home/user/.venvs/web-render/bin/python'
 ## Per-run working dir inside the sandbox (bound read-write by the profile). PID-unique
 ## so two concurrent gates (e.g. parallel deploys) never clobber each other's staging
 ## through `sandbox sync --delete`.
-readonly SANDBOX_WORKDIR="/home/user/.cache/sandbox-runs/website-tests-sandbox-run.$$"
+readonly SANDBOX_WORKDIR="/home/user/.cache/sandbox-runs/website-tests-sandbox-run.$$.${SRANDOM}"
 
 die(){
    printf '%s\n' "website-tests-sandbox: $1" >&2

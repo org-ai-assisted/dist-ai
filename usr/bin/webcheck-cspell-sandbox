@@ -36,7 +36,7 @@ export LC_ALL=C
 ## the install. CSPELL_VERSION is the single source of truth the version gate enforces.
 readonly CSPELL_PKG='cspell@8.19.4'
 readonly CSPELL_VERSION="${CSPELL_PKG##*@}"
-readonly SANDBOX_WORKDIR="/home/user/.cache/sandbox-runs/webcheck-cspell-sandbox-run.$$"
+readonly SANDBOX_WORKDIR="/home/user/.cache/sandbox-runs/webcheck-cspell-sandbox-run.$$.${SRANDOM}"
 
 die(){
    printf '%s\n' "webcheck-cspell-sandbox: $1" >&2

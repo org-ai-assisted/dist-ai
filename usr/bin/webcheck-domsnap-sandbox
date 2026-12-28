@@ -33,7 +33,7 @@ shopt -s shift_verbose
 export LC_ALL=C
 
 readonly SANDBOX_VENV_PY='/home/user/.venvs/web-render/bin/python'
-readonly SANDBOX_WORKDIR="/home/user/.cache/sandbox-runs/webcheck-domsnap-sandbox-run.$$"
+readonly SANDBOX_WORKDIR="/home/user/.cache/sandbox-runs/webcheck-domsnap-sandbox-run.$$.${SRANDOM}"
 
 die(){
    printf '%s\n' "webcheck-domsnap-sandbox: $1" >&2

@@ -25,7 +25,7 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
-readonly SANDBOX_WORKDIR="/home/user/.cache/sandbox-runs/webcheck-jscov-sandbox-run.$$"
+readonly SANDBOX_WORKDIR="/home/user/.cache/sandbox-runs/webcheck-jscov-sandbox-run.$$.${SRANDOM}"
 
 die(){
    printf '%s\n' "webcheck-jscov-sandbox: $1" >&2

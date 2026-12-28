@@ -32,7 +32,7 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
-readonly SANDBOX_WORKDIR="/home/user/.cache/sandbox-runs/webcheck-vnu-sandbox-run.$$"
+readonly SANDBOX_WORKDIR="/home/user/.cache/sandbox-runs/webcheck-vnu-sandbox-run.$$.${SRANDOM}"
 ## Where `provision vnu` stages the verified jar in the sandbox.
 readonly SANDBOX_VNU_JAR='/home/user/.local/libexec/private-ai-config/vnu.jar'
 

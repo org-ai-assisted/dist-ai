@@ -42,7 +42,7 @@ export LC_ALL=C
 readonly SANDBOX_VENV_PY='/home/user/.venvs/web-render/bin/python'
 ## Per-run working dir inside the sandbox. PID-unique so two concurrent gates never clobber each
 ## other's staging through `sandbox sync --delete`.
-readonly SANDBOX_WORKDIR="/home/user/.cache/sandbox-runs/webcheck-axe-sandbox-run.$$"
+readonly SANDBOX_WORKDIR="/home/user/.cache/sandbox-runs/webcheck-axe-sandbox-run.$$.${SRANDOM}"
 ## Where `provision axe-core` exposes axe.min.js (checked in order).
 readonly AXE_SOURCE_CANDIDATES=(
    '/usr/local/lib/node_modules/axe-core/axe.min.js'
