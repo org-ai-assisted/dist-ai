@@ -24,7 +24,7 @@ subject="${DM_IMAGE_BUILD:-${test_dir}/../../bin/dm-image-build}"
 
 if [ "${1:-}" != "in-namespace" ]; then
   ## Root needs no user namespace, and a hardened kernel denies it one.
-  flags=( --mount --propagation shared )
+  flags=( --mount --propagation private )
   [ "${EUID}" = "0" ] || flags+=( --user --map-root-user )
   if ! unshare "${flags[@]}" -- true; then
     printf '%s\n' "ENV-UNMET: this environment does not allow a mount namespace"
@@ -34,6 +34,9 @@ if [ "${1:-}" != "in-namespace" ]; then
   unshare "${flags[@]}" -- bash -- "${BASH_SOURCE[0]}" in-namespace || rc="$?"
   exit "${rc}"
 fi
+
+## Shared like on a real host. Private first: a mount must not reach the host.
+mount --make-rshared /
 
 work="$(mktemp --directory)"
 # shellcheck disable=SC2317  ## runs via the EXIT trap
