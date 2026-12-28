@@ -40,7 +40,11 @@ offscreen (`QT_QPA_PLATFORM=offscreen`); no root, no network, no real Tor.
 - `test_connection_check_dns` -- clearnet DNS handling of the connection check.
 - `test_tor_log_stream` -- `TorLogStream` delivery and termination.
 - `test_restart_dialog_close` -- closing the restart dialog stops its thread.
-- `test_network_test` -- `tcp-network-test` failure reporting.
+- `test_network_test` -- `tcp-network-test` failure reporting and captive portals.
+- `test_proxy_credentials` -- credentials Tor would misread are rejected.
+- `test_basic_mode` -- proxy settings vs Back, cleanup of the log process and the
+  Tor controller, bootstrap stages.
+- `test_expert_mode` -- error reporting, status after a restart, monitor cleanup.
 - `test_gui_smoke` -- headless construction + startup wiring of the GUI dialog.
 - `fuzz_torrc.py` -- never-raise / typed-return properties of the pure parsers.
 

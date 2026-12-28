@@ -1,0 +1,155 @@
+#!/usr/bin/python3 -Bsu
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+"""
+Regression tests for expert mode: errors are shown instead of raised (an exception
+in a PyQt6 slot aborts the application), and the status is right after a restart.
+"""
+
+import os
+import shutil
+import tempfile
+import time
+from pathlib import Path
+from unittest import TestCase, main, mock
+
+import tcp_testlib
+from tcp_testlib import tcpl
+from tor_control_panel import tcp_expert_mode as expert
+from tor_control_panel import tor_control_panel_privlib as tcp_priv
+
+tcp_testlib.require_app()
+
+
+class TestExpertMode(TestCase):
+    def setUp(self):
+        self.torrc = self.enterContext(tcp_testlib.sandbox())
+        self.enterContext(tcp_testlib.no_modal())
+        self.enterContext(mock.patch.object(
+            tcp_priv.TcpTorMonitor, 'start_watch', lambda self: None))
+
+    def test_missing_onion_circuits_is_reported(self):
+        dialog = expert.ExpertModeDialog()
+        with mock.patch.dict(os.environ, {'PATH': '/nonexistent'}), \
+             mock.patch.object(expert, 'tcp_show_message_box') as box:
+            dialog.show_onion_circuits()
+        box.assert_called_once()
+
+    def test_log_with_invalid_utf8_is_shown(self):
+        dialog = expert.ExpertModeDialog()
+        with tempfile.NamedTemporaryFile() as log:
+            log.write(b'before \xff after\n')
+            log.flush()
+            with mock.patch.object(expert, 'tcpl_tor_log_path', Path(log.name)):
+                dialog.load_logs()
+        self.assertRegex(dialog.logs_text_edit.toPlainText(), 'before .* after')
+
+    def test_torrc_with_invalid_utf8_is_reported(self):
+        self.torrc.write_bytes(b'DisableNetwork 0\n# caf\xe9\n')
+        self.assertIsInstance(tcpl.tcpl_parse_torrc(), str)
+        expert.ExpertModeDialog()
+
+    def test_stop_timeout_names_the_right_action(self):
+        timeout = tcp_priv.subprocess.TimeoutExpired('stop', 15)
+        with mock.patch.object(tcp_priv, 'tcpl_run_privileged_task_sync',
+                               side_effect=timeout), \
+             mock.patch.object(tcp_priv, 'tcp_show_message_box') as box:
+            self.assertFalse(tcp_priv.tcp_stop_tor(None))
+        self.assertNotIn('restart', box.call_args.args[2])
+
+
+class TestMonitor(TestCase):
+    """Drives the REAL monitor against a fake run directory and controller."""
+
+    def setUp(self):
+        self.enterContext(tcp_testlib.sandbox())
+        self.enterContext(tcp_testlib.no_modal())
+        run = Path(self.enterContext(tempfile.TemporaryDirectory()), 'tor')
+        self.run_dir = run
+        self.create_run_dir()
+        self.controller = mock.Mock()
+        self.controller.is_alive.return_value = True
+        self.set_bootstrap(100, 'done')
+        control = mock.Mock(**{'is_socket.return_value': True})
+        for name, value in {
+            'tcpl_tor_run_path': run,
+            'tcpl_tor_run_path_str': str(run),
+            'tcpl_tor_pid_path': run / 'tor.pid',
+            'tcpl_tor_auth_path': run / 'control.authcookie',
+            'tcpl_tor_control_path': control,
+        }.items():
+            self.enterContext(mock.patch.object(tcp_priv, name, value))
+        self.enterContext(mock.patch.object(
+            tcp_priv.Controller, 'from_socket_file',
+            return_value=self.controller))
+        self.dialog = expert.ExpertModeDialog()
+        self.addCleanup(self.dialog.cleanup_app)
+
+    def create_run_dir(self):
+        self.run_dir.mkdir()
+        (self.run_dir / 'tor.pid').touch()
+        (self.run_dir / 'control.authcookie').touch()
+
+    def wait_for_status(self, status):
+        end = time.monotonic() + 5
+        while time.monotonic() < end and self.dialog.tor_status != status:
+            tcp_testlib.APP.processEvents()
+            time.sleep(0.01)
+        self.assertEqual(self.dialog.tor_status, status)
+
+    def test_run_directory_disappears_and_returns(self):
+        shutil.rmtree(self.run_dir)
+        self.wait_for_status(tcpl.TcplTorStatus.STOPPED)
+        self.create_run_dir()
+        self.wait_for_status(tcpl.TcplTorStatus.RUNNING)
+
+    def test_start_without_run_directory(self):
+        self.dialog.cleanup_app()
+        shutil.rmtree(self.run_dir)
+        self.dialog = expert.ExpertModeDialog()
+        self.addCleanup(self.dialog.cleanup_app)
+        self.assertEqual(self.dialog.tor_status, tcpl.TcplTorStatus.STOPPED)
+        self.create_run_dir()
+        self.wait_for_status(tcpl.TcplTorStatus.RUNNING)
+
+    def set_bootstrap(self, progress, tag):
+        self.controller.get_info.return_value = (
+            f'NOTICE BOOTSTRAP PROGRESS={progress} TAG={tag} SUMMARY="{tag}"')
+
+    def finish_restart(self):
+        with mock.patch.object(expert, 'tcp_create_thread_for_object',
+                               return_value=None):
+            self.dialog.restart_tor()
+        self.dialog.tor_restarter.torStarted.emit()
+        tcp_testlib.APP.processEvents()
+
+    def test_restart_keeps_a_finished_connection(self):
+        self.assertEqual(self.dialog.tor_status, tcpl.TcplTorStatus.RUNNING)
+        self.finish_restart()
+        self.assertEqual(self.dialog.tor_status, tcpl.TcplTorStatus.RUNNING)
+        self.assertTrue(self.dialog.restart_tor_button.isEnabled())
+
+    def test_restart_shows_an_unfinished_connection(self):
+        self.set_bootstrap(10, 'conn_done')
+        self.finish_restart()
+        self.assertEqual(self.dialog.tor_status, tcpl.TcplTorStatus.ACQUIRING)
+
+    def test_controller_is_closed_on_cleanup(self):
+        self.dialog.cleanup_app()
+        self.controller.close.assert_called_once()
+
+    def test_restart_result_after_cleanup_does_not_reconnect(self):
+        self.finish_restart()
+        self.dialog.cleanup_app()
+        self.controller.get_info.reset_mock()
+        self.dialog.tor_restarter.torStarted.emit()
+        tcp_testlib.APP.processEvents()
+        self.controller.get_info.assert_not_called()
+
+
+if __name__ == '__main__':
+    main()

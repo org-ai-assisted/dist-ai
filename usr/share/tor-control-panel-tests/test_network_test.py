@@ -6,8 +6,8 @@
 ## AI-Assisted
 
 """
-Regression test: tcp-network-test reports a failed connection on stderr, the only
-stream the GUI shows. Runs the REAL script; only the network client is stubbed.
+Regression tests: tcp-network-test reports a failed connection on stderr, the only
+stream the GUI shows, and accepts only the reply of the real server. Runs the REAL script; only the network client is stubbed.
 """
 
 import os
@@ -27,10 +27,11 @@ tcp_testlib.require_app()
 
 
 class TestNetworkTest(TestCase):
-    def _run(self, curl_rc: int) -> subprocess.CompletedProcess:
+    def _run(self, curl_rc: int, reply: str = '') -> subprocess.CompletedProcess:
         with tempfile.TemporaryDirectory(prefix='tcp-test-') as tmp:
             curl = Path(tmp, 'curl.anondist-orig')
-            curl.write_text(f'#!/bin/bash\nexit {curl_rc}\n', encoding='utf-8')
+            curl.write_text(
+                f"#!/bin/bash\nprintf '%s' '{reply}'\nexit {curl_rc}\n", encoding='utf-8')
             curl.chmod(0o755)
             return subprocess.run(
                 ['/bin/bash', str(_SCRIPT)],
@@ -45,8 +46,16 @@ class TestNetworkTest(TestCase):
         self.assertEqual(proc.stdout, '')
 
     def test_success_is_silent(self):
-        proc = self._run(0)
+        proc = self._run(0, 'NetworkManager is online')
         self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (0, '', ''))
+
+    def test_other_reply_is_a_failure(self):
+        ## curl does not follow a redirect to a login page: status 0, no body.
+        for reply in ('', '<html>Please log in</html>'):
+            with self.subTest(reply):
+                proc = self._run(0, reply)
+                self.assertEqual(proc.returncode, 1)
+                self.assertIn('Unexpected reply', proc.stderr)
 
 
 if __name__ == '__main__':

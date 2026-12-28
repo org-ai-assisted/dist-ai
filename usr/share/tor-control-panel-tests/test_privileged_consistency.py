@@ -13,6 +13,7 @@ at a missing helper -- a runtime failure that unit tests of the pure logic would
 otherwise miss.
 """
 
+import configparser
 import os
 import re
 import unittest
@@ -69,8 +70,11 @@ class TestPrivilegedMapConsistency(unittest.TestCase):
         root = _repo_root()
         pkexec_map = tcpl.tcpl_priv_executor_map['/usr/bin/pkexec']
         for task_name, argv in pkexec_map.items():
-            target = argv[0]
-            if not target.startswith('/usr/libexec/tor-control-panel/'):
+            ## Options of pkexec itself may come first.
+            target = next(
+                (arg for arg in argv
+                 if arg.startswith('/usr/libexec/tor-control-panel/')), None)
+            if target is None:
                 continue
             rel = target.lstrip('/')
             helper = root / rel
@@ -82,6 +86,23 @@ class TestPrivilegedMapConsistency(unittest.TestCase):
                 os.access(helper, os.X_OK),
                 f"helper {target} for task '{task_name}' is not executable",
             )
+
+    def test_pkexec_uses_the_same_target_user(self):
+        ## Without --user, pkexec runs the command as root.
+        conf = configparser.ConfigParser()
+        conf.read_string(
+            (_repo_root() / 'usr/lib/privleap/conf.d/tor-control-panel.conf')
+            .read_text(encoding='utf-8'))
+        pkexec_map = tcpl.tcpl_priv_executor_map['/usr/bin/pkexec']
+        for task_name, argv in pkexec_map.items():
+            section = f'action:{task_name}'
+            if not conf.has_section(section):
+                continue
+            with self.subTest(task_name):
+                user = (argv[argv.index('--user') + 1]
+                        if '--user' in argv else None)
+                self.assertEqual(
+                    user, conf.get(section, 'TargetUser', fallback=None))
 
 
 if __name__ == '__main__':

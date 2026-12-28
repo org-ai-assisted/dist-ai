@@ -113,7 +113,7 @@ DEFAULT_TORRC = (
 )
 
 
-def _libexec_cli(name: str) -> Path:
+def libexec_cli(name: str) -> Path:
     """Resolve a REAL tor-control-panel libexec helper from checkout / install."""
     repo = os.environ.get('TCP_REPO', '').strip()
     base = Path(repo) if repo else Path('/')
@@ -185,7 +185,7 @@ class _StdinWriteStub:
             ## REAL privileged validator, run exactly as tcp-write-torrc runs it.
             validate_result = subprocess.run(
                 [sys.executable, '-Bsu',
-                 str(_libexec_cli('tcp-validate-torrc')), payload_name],
+                 str(libexec_cli('tcp-validate-torrc')), payload_name],
                 capture_output=True, text=True,
                 env=_package_env(), timeout=30, check=False,
             )

@@ -1,0 +1,93 @@
+#!/usr/bin/python3 -Bsu
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+"""
+Regression tests: proxy credentials that Tor would misread are rejected, both by
+the GUI check and by the torrc parser that tcp-write-torrc relies on.
+"""
+
+import copy
+from unittest import TestCase, main, mock
+
+import tcp_testlib
+from tcp_testlib import tcpl
+from tor_control_panel import tor_control_panel_privlib as tcp_priv
+
+_ERR = tcpl.TcplProxyValidateError
+_HTTP = tcpl.tcpl_proxy_type_http_str
+_SOCKS5 = tcpl.tcpl_proxy_type_socks5_str
+
+## Not covered by the parser: it cannot see these.
+_GUI_ONLY = ('line break', 'trailing space')
+
+_BAD = {
+    'hash': ('pa#ss', 'PROXY_AUTH_HASH'),
+    'line break': ('pa\nss', 'PROXY_AUTH_LINE_BREAK'),
+    'quoted': ('"pass"', 'PROXY_AUTH_LEADING_QUOTE'),
+    'one quote': ('"pass', 'PROXY_AUTH_LEADING_QUOTE'),
+    'trailing backslash': ('pass\\', 'PROXY_AUTH_TRAILING_BACKSLASH'),
+    'leading space': (' pass', 'PROXY_AUTH_OUTER_WHITESPACE'),
+    'trailing space': ('pass ', 'PROXY_AUTH_OUTER_WHITESPACE'),
+}
+
+
+def _validate(proxy_type, user, password):
+    return tcpl.tcpl_validate_proxy_info(
+        proxy_type, '127.0.0.1', '1080', user, password)
+
+
+def _parse(user, password):
+    info = copy.deepcopy(tcpl.tcpl_blank_tor_conf_info)
+    info.proxy_type, info.proxy_host, info.proxy_port = _SOCKS5, '127.0.0.1', 1080
+    info.proxy_username, info.proxy_password = user, password
+    with tcp_testlib.sandbox(tcpl.tcpl_gen_torrc_contents(info)):
+        return tcpl.tcpl_parse_torrc()
+
+
+class TestProxyCredentials(TestCase):
+    def test_gui_rejects(self):
+        for name, (value, error) in _BAD.items():
+            for proxy_type in (_HTTP, _SOCKS5):
+                for user, password in ((value, 'good'), ('good', value)):
+                    with self.subTest(name, proxy_type=proxy_type, user=user):
+                        self.assertEqual(
+                            getattr(_validate(proxy_type, user, password),
+                                    'name', None), error)
+
+    def test_parser_rejects(self):
+        for name, (value, _) in _BAD.items():
+            if name in _GUI_ONLY:
+                continue
+            for user, password in ((value, 'good'), ('good', value)):
+                with self.subTest(name, user=user):
+                    self.assertIsInstance(_parse(user, password), str)
+
+    def test_colon_in_http_user(self):
+        self.assertEqual(
+            getattr(_validate(_HTTP, 'u:x', 'pass'), 'name', None),
+            'PROXY_HTTP_USER_COLON')
+        self.assertIsNone(_validate(_HTTP, 'u', 'x:pass'))
+        self.assertIsNone(_validate(_SOCKS5, 'u:x', 'pass'))
+
+    def test_harmless_characters_are_kept(self):
+        for value in ('DOMAIN\\user', 'pa"ss', 'two words'):
+            with self.subTest(value):
+                self.assertIsNone(_validate(_SOCKS5, value, value))
+                info = _parse(value, value)
+                self.assertEqual(
+                    (info.proxy_username, info.proxy_password), (value, value))
+
+    def test_every_error_has_a_message(self):
+        for error in _ERR:
+            with self.subTest(error.name), \
+                 mock.patch.object(tcp_priv, 'tcp_show_message_box') as box:
+                tcp_priv.tcp_show_proxy_validate_error(None, error)
+                box.assert_called_once()
+
+
+if __name__ == '__main__':
+    main()
