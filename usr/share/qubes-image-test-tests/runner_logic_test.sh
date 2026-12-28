@@ -596,7 +596,7 @@ source "$1"
 trap qit_cleanup EXIT
 qit_boot_vbox "$2/disk.qcow2" "$3" vm-test "$2/shots" 60 bios "$2/serial/serial.log"
 EOF
-terminate_vbox_boot() {   ## $1 the call to wait for  $2 pid|group  $3 hold: the conversion ends only after the signal
+terminate_vbox_boot() {   ## $1 the call to wait for  $2 pid|group  $3 hold: the conversion ends only after the signal, burst: many signals
    local i pid target release=""
    if [ "${3:-}" = hold ]; then
       release="${vbox_term}/release"
@@ -618,6 +618,12 @@ terminate_vbox_boot() {   ## $1 the call to wait for  $2 pid|group  $3 hold: the
       target="-${pid}"
    fi
    kill -s TERM -- "${target}"
+   if [ "${3:-}" = burst ]; then
+      for (( i = 0; i < 40; i++ )); do
+         sleep 0.05
+         kill -s TERM -- "${target}" 2>/dev/null || break
+      done
+   fi
    if [ -n "${release}" ]; then
       sleep 1
       touch -- "${release}"
@@ -632,6 +638,16 @@ terminate_vbox_boot 'startvm vm-test' pid
 assert "vbox boot: terminated while the VM runs -> VM and disk are gone" vbox_term_is_clean
 terminate_vbox_boot 'startvm vm-test' group
 assert "vbox boot: the whole process group terminated -> VM and disk are gone" vbox_term_is_clean
+## Slows down the start of remove_vm, so that a signal surely arrives before its first command.
+cat > "${vbox_term}/slow-remove" <<'EOF'
+if [ "${0##*/}" = qubes-vbox-boot ]; then
+   slow_commands=0
+   set -o functrace
+   trap 'if [ "${FUNCNAME[0]:-}" = remove_vm ] && (( slow_commands++ < 2 )); then sleep 0.3; fi' DEBUG
+fi
+EOF
+BASH_ENV="${vbox_term}/slow-remove" terminate_vbox_boot 'startvm vm-test' group burst
+assert "vbox boot: many signals in a row -> VM and disk are gone" vbox_term_is_clean
 terminate_vbox_boot '^convert$' pid hold
 assert "vbox boot: terminated during the disk conversion -> VM and disk are gone" vbox_term_is_clean
 ## Also proves that the signal arrived during the conversion.

@@ -84,6 +84,11 @@ remove_vm() {
 
 # shellcheck disable=SC2317  ## runs via the signal trap
 end_on_signal() {
+   ## Not left to the EXIT trap: this signal can arrive when bash has just started that trap, and an exit
+   ## from within it would skip the rest of remove_vm.
+   trap '' HUP INT TERM
+   trap - EXIT
+   remove_vm
    exit 143
 }
 
