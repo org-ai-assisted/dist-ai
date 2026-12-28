@@ -136,9 +136,11 @@ for bad in "--flavor kicksecure-cli" "--target iso" "--release-set" "--smbios-re
 done
 
 ## --- empty value rejected ---------------------------------------------------------------------
-run_main --only-packages ''
-rc=0; [ "${MAIN_RC}" -eq 2 ] || rc=1
-check "--only-packages '' -> exit 2 (non-empty list required)" "${rc}"
+for blank in '' '  '; do
+   run_main --only-packages "${blank}"
+   rc=0; [ "${MAIN_RC}" -eq 2 ] || rc=1
+   check "--only-packages '${blank}' -> exit 2 (non-empty list required)" "${rc}"
+done
 
 ## --- inherited dist_build_only_packages must NOT leak into a normal build (no --only-packages) ---
 ## dm-build-official-one's gate reads this var from the env, so a stray inherited value would
