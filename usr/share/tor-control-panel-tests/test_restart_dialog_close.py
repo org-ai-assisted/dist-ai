@@ -82,11 +82,14 @@ class TestRestartDialogClose(TestCase):
             dialog = restart_tor_gui.RestartTorDialog()
             monitor = dialog.tor_monitor
             controller = monitor.tor_controller = mock.Mock()
+            watched = []
             with mock.patch.object(restart_tor_gui, 'tcp_show_message_box') as box:
                 ## Tor must no longer be watched while the box is open.
+                ## Checked below: an assertion that fails in a slot aborts the process.
                 box.side_effect = lambda *args: \
-                    self.assertIsNone(monitor.tor_controller)
+                    watched.append(monitor.tor_controller)
                 monitor.torActiveChanged.emit(False)
+            self.assertEqual(watched, [None])
             box.assert_called_once()
             controller.close.assert_called_once()
             tcp_testlib.APP.processEvents()
