@@ -40,12 +40,15 @@ mount --make-rshared /
 
 work="$(mktemp --directory)"
 # shellcheck disable=SC2317  ## runs via the EXIT trap
-cleanup() { safe-rm --recursive --force -- "${work}"; }
+cleanup() {
+  if mountpoint --quiet "${PRIVATE_TMP}"; then umount --lazy "${PRIVATE_TMP}"; fi
+  safe-rm --recursive --force -- "${work}"
+}
+export PRIVATE_TMP="${work}/private-tmp"
 trap cleanup EXIT
 
 export HOME="${work}/home"
 export RECORD="${work}/record"
-export PRIVATE_TMP="${work}/private-tmp"
 mkdir --parents -- "${HOME}/image" "${work}/bin" "${PRIVATE_TMP}"
 
 # shellcheck disable=SC2016  ## expands when the stub runs
