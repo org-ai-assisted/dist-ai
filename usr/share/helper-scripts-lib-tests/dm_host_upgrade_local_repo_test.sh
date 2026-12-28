@@ -117,6 +117,11 @@ check "the repo is not left enabled" "" "$(find "${leftover}" 2>/dev/null || tru
 run 'Inst systemcheck [1] (2 local)' --dry-run
 check "dry run succeeds" 0 "${rc}"
 check "dry run changes nothing" 0 "$(count 'btrfs|--yes')"
+check "a higher version gives no warning" 0 "$(grep --count 'WARNING' "${work}/out" || true)"
+
+run $'Inst helper-scripts [3:55.8-1] (3:55.8-1 local [all])\nInst systemcheck [1] (2 local)\nInst genmkfile [2] (2 local)\nInst added (1 local)' --dry-run
+check "another build of the same version is named" "helper-scripts genmkfile" \
+  "$(sed --quiet 's/.*possibly an OLDER one: //p' "${work}/out")"
 
 run $'Inst systemcheck [1] (2 local)\nRemv openssh-server [1]'
 check "a removal is refused" 1 "${rc}"

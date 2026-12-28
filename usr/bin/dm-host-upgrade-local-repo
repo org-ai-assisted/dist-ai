@@ -15,7 +15,8 @@
 ##   replaces them, sshd's included;
 ## - enables the repo only for this run: it is [trusted=yes] and the account that
 ##   built it can write to it;
-## - installs only higher versions: a rebuild under the same version is skipped.
+## - a rebuild under the same version is unreliable: apt skips it, or installs it even
+##   if it is the older build, depending on whether e.g. Installed-Size differs.
 
 set -o errexit
 set -o nounset
@@ -158,12 +159,15 @@ broken="$(missing_initrds)"
 "${apt_command[@]}" --error-on=any update
 plan="$("${apt_command[@]}" --simulate full-upgrade)"
 if ! grep --extended-regexp '^(Inst|Remv|Purg) ' <<< "${plan}"; then
-  printf '%s\n' "${me}: nothing to upgrade (a rebuilt package needs a higher version)"
+  printf '%s\n' "${me}: nothing to upgrade (give a rebuilt package a higher version)"
   exit 0
 fi
 if grep --quiet --extended-regexp '^(Remv|Purg) ' <<< "${plan}"; then
   die 1 "the upgrade would remove packages (see 'Remv' / 'Purg' above); nothing installed"
 fi
+same_version="$(awk '$1 == "Inst" && substr($3, 2, length($3) - 2) == substr($4, 2) { print $2 }' <<< "${plan}")"
+[ -z "${same_version}" ] \
+  || printf '%s\n' "${me}: WARNING: same version, other build, possibly an OLDER one: ${same_version//$'\n'/ }" >&2
 if [ "${dry_run}" = "true" ]; then
   printf '%s\n' "${me}: dry run, nothing installed"
   exit 0
