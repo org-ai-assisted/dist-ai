@@ -1,0 +1,8 @@
+# AI-Assisted.
+# reusable-project-pages.yml publishes the caller's Pages site. It is owner-gated
+# (github.repository_owner == 'org-ai-assisted'), which gives a fork the same protection
+# as the CI toggle without coupling a live deploy to that toggle.
+owner-gate-exempt:
+  .github/workflows/reusable-project-pages.yml:static: "Owner-gated Pages deploy; must not be coupled to the CI toggle."
+  .github/workflows/reusable-project-pages.yml:browser: "Owner-gated Pages deploy; must not be coupled to the CI toggle."
+  .github/workflows/reusable-project-pages.yml:deploy: "Owner-gated Pages deploy; must not be coupled to the CI toggle."
