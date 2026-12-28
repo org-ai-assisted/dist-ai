@@ -64,6 +64,8 @@ class ShutdownTimeLimitTest(unittest.TestCase):
         ## Without this, the unit is in a slice that conflicts with shutdown.
         self.assertIn('Slice=system.slice', lines)
         self.assertIn('DefaultDependencies=no', lines)
+        ## Without this, a fast shutdown goes on before the unit has started.
+        self.assertIn('Before=final.target', lines)
         self.assertIn('SurviveFinalKillSignal=yes', lines)
         self.assertIn('ExecStart=/run/initramfs/ensure-shutdown'
                       ' --ensure-shutdown=%i --timeout=300', lines)
