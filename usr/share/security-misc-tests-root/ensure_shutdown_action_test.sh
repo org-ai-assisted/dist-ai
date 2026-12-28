@@ -71,17 +71,24 @@ check() {
   test_status=1
 }
 
+## Every run needs this, as the program turns off these settings of the machine.
+# shellcheck disable=SC2016
+protect_sysctls='
+for sysctl_name in panic_on_oops panic_on_warn; do
+  mount --bind /dev/null "/proc/sys/kernel/${sysctl_name}" || exit 98
+done
+'
+
 ## Exits with 42 if the namespace is still there after the action.
 # shellcheck disable=SC2016
 namespace_script='
 [ "$$" = "1" ] || exit 99
-for sysctl_name in panic_on_oops panic_on_warn; do
-  mount --bind /dev/null "/proc/sys/kernel/${sysctl_name}" || exit 98
-done
 "$1" "--ensure-shutdown=$2" --timeout=2 &
 sleep 1
 kill -TERM "$!"
-kill -0 "$!" || exit 97
+## Not "kill -0": it also succeeds for a process that has just been killed.
+sleep 0.3
+grep --quiet "^State:[[:space:]]*[^ZX[:space:]]" "/proc/$!/status" || exit 97
 echo "survived SIGTERM"
 sleep 3
 exit 42
@@ -89,9 +96,6 @@ exit 42
 
 # shellcheck disable=SC2016
 recorder_script='
-for sysctl_name in panic_on_oops panic_on_warn; do
-  mount --bind /dev/null "/proc/sys/kernel/${sysctl_name}" || exit 98
-done
 timeout --signal=KILL 3 "$1" "--ensure-shutdown=$2" --timeout=1
 '
 
@@ -100,7 +104,7 @@ run_action() {
   local return_code commands
   return_code=0
   unshare --pid --fork --mount --mount-proc -- \
-    bash -c "${namespace_script}" bash "${binary}" "$1" \
+    bash -c "${protect_sysctls}${namespace_script}" bash "${binary}" "$1" \
     > "${work_dir}/output" 2>&1 || return_code="$?"
   check "'$1' does the right action" "${return_code}" "$2"
   check "'$1' ignores SIGTERM" \
@@ -109,7 +113,7 @@ run_action() {
     "$(grep --count -- 'Shutdown is stuck' "${work_dir}/output")" '1'
   ## Always killed here, as a returning reboot(2) makes it wait 60 seconds.
   commands="$(unshare --pid --fork --mount --mount-proc -- \
-    bash -c "${recorder_script}" bash "${work_dir}/recorder" "$1" 2>/dev/null \
+    bash -c "${protect_sysctls}${recorder_script}" bash "${work_dir}/recorder" "$1" 2>/dev/null \
     | sed --quiet 's/^reboot_cmd=//p' | paste --serial --delimiters=' ')" || true
   check "'$1' sends the right command" "${commands}" "$3"
 }
@@ -126,7 +130,8 @@ for bad_arguments in '--ensure-shutdown=soft-reboot --timeout=2' \
   return_code=0
   read -r -a argument_list <<< "${bad_arguments}"
   unshare --pid --fork --mount --mount-proc -- \
-    timeout 5 "${binary}" "${argument_list[@]}" >/dev/null 2>&1 || return_code="$?"
+    bash -c "${protect_sysctls}"'timeout 5 "$@"' bash \
+    "${binary}" "${argument_list[@]}" >/dev/null 2>&1 || return_code="$?"
   check "'${bad_arguments}' is refused" "${return_code}" '1'
 done
 

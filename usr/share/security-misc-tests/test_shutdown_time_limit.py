@@ -11,7 +11,6 @@ shutdown hangs, so check that every target gets its limit and its backstop.
 """
 
 import os
-import re
 import unittest
 
 UNITS = 'usr/lib/systemd/system/'
@@ -36,28 +35,26 @@ class ShutdownTimeLimitTest(unittest.TestCase):
         with open(os.path.join(self.repo, path), encoding='utf-8') as handle:
             return handle.read()
 
-    def links(self):
+    def links(self, kind):
         text = self.read('debian/security-misc-shared.links')
-        return [line.split() for line in text.splitlines()
-                if line.startswith('/')]
+        return sorted(line.split() for line in text.splitlines()
+                      if line.startswith('/') and kind in line.split()[1])
 
     def test_every_target_has_the_time_limit(self):
-        linked = {re.sub(r'.*/(.*)\.target\.d/.*', r'\1', target)
-                  for source, target in self.links()
-                  if source == '/' + UNITS + DROP_IN}
-        self.assertEqual(linked | {'poweroff'}, LIMIT_TARGETS)
+        self.assertEqual(
+            self.links('.target.d/'),
+            sorted(['/' + UNITS + DROP_IN,
+                    '/%s%s.target.d/30_security-misc.conf' % (UNITS, name)]
+                   for name in LIMIT_TARGETS - {'poweroff'}))
         self.assertRegex(self.read(UNITS + DROP_IN + SUFFIX),
                          r'(?m)^JobTimeoutSec=2min$')
 
     def test_backstop_forces_the_action_of_its_target(self):
-        wants = {}
-        for source, target in self.links():
-            match = re.fullmatch(
-                r'.*/(.*)\.target\.wants/ensure-shutdown@(.*)\.service', target)
-            if match:
-                self.assertEqual(source, '/' + UNITS + BACKSTOP)
-                wants[match.group(1)] = match.group(2)
-        self.assertEqual(wants, {name: name for name in BACKSTOP_TARGETS})
+        self.assertEqual(
+            self.links('.target.wants/'),
+            sorted(['/' + UNITS + BACKSTOP,
+                    '/%s%s.target.wants/ensure-shutdown@%s.service'
+                    % (UNITS, name, name)] for name in BACKSTOP_TARGETS))
 
     def test_backstop_can_start_and_survive_during_shutdown(self):
         lines = self.read(UNITS + BACKSTOP + SUFFIX).splitlines()

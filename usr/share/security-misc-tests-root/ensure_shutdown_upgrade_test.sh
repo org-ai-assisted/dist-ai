@@ -21,10 +21,12 @@ shopt -s shift_verbose
 export LC_ALL=C
 
 work_dir="$(mktemp --directory --tmpdir ensure-shutdown-upgrade.XXXXXX)"
+## Not in work_dir, which the script below mounts over.
+log_file="$(mktemp --tmpdir ensure-shutdown-upgrade-log.XXXXXX)"
 ## invoked indirectly via 'trap ... EXIT'
 # shellcheck disable=SC2317
 cleanup() {
-  safe-rm -rf -- "${work_dir}"
+  safe-rm -rf -- "${work_dir}" "${log_file}"
 }
 trap cleanup EXIT
 
@@ -49,6 +51,7 @@ mkdir -- /run/initramfs
 printf "%s\n" "old version" > /run/initramfs/ensure-shutdown
 /usr/libexec/security-misc/build-emerg-shutdown
 cmp -- /usr/bin/emerg-shutdown /run/initramfs/ensure-shutdown
+[ "$(stat --format=%a /run/initramfs/ensure-shutdown)" = "700" ]
 systemd-tmpfiles --create 30_security-misc-ensure-shutdown.conf
 cmp -- /usr/bin/emerg-shutdown /run/initramfs/ensure-shutdown
 [ "$(stat --format=%a /run/initramfs/ensure-shutdown)" = "700" ]
@@ -56,11 +59,9 @@ cmp -- /usr/bin/emerg-shutdown /run/initramfs/ensure-shutdown
 
 if ! unshare --mount -- bash -c "${upgrade_script}" bash \
   "$(realpath -- "${SECURITY_MISC_REPO:?}")" "${work_dir}" \
-  > "${work_dir}.log" 2>&1; then
+  > "${log_file}" 2>&1; then
   printf '%s\n' "FAIL: the copy in memory is not the new version:" >&2
-  tail --lines=10 -- "${work_dir}.log" >&2
-  safe-rm -f -- "${work_dir}.log"
+  tail --lines=10 -- "${log_file}" >&2
   exit 1
 fi
-safe-rm -f -- "${work_dir}.log"
 printf '%s\n' "PASS: an upgrade replaces the copy in memory"
