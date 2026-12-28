@@ -41,7 +41,7 @@ for name in wlrctl wlgreet labwc; do
   chmod +x -- "${work_dir}/${name}"
 done
 # shellcheck disable=SC2016  # stub body: expanded when the stub runs
-printf '%s\n' '#!/bin/bash' 'cat -- "${device_file}"' \
+printf '%s\n' '#!/bin/bash' 'cat -- "${device_file}" || exit' \
   'exit "${STUB_UDEVADM_RC}"' > "${work_dir}/udevadm"
 chmod +x -- "${work_dir}/udevadm"
 ## The script names wlgreet by absolute path.
@@ -88,8 +88,8 @@ mouse="$(device 2 ID_INPUT_MOUSE=1)"$'\n\n'
 ignored_mouse="$(device 3 ID_INPUT_MOUSE=1 LIBINPUT_IGNORE_DEVICE=1)"$'\n\n'
 ## The parent of an event device has the same type, but no device node.
 parent=$'P: /devices/test/input3\nE: ID_INPUT=1\nE: ID_INPUT_MOUSE=1\n\n'
-## Longer than a pipe buffer.
-filler="$(printf '%s\n' {1..20000})"
+## Longer than a pipe buffer plus what a reader takes before it exits.
+filler="$(printf '%s\n' {1..200000})"
 check 'keyboard only' yes "${keyboard}" 0
 check 'touchscreen is not a pointer' yes "${keyboard}$(device 2 ID_INPUT_TOUCHSCREEN=1)" 0
 check 'property is not set' yes "${keyboard}$(device 2 ID_INPUT_MOUSE=0)" 0
