@@ -178,6 +178,19 @@ class TestMonitor(TestCase):
         self.assertEqual(self.dialog.tor_status, tcpl.TcplTorStatus.STOPPED)
         self.assertTrue(self.dialog.restart_tor_button.isEnabled())
 
+    def test_restart_replaces_a_connection_that_ends_during_the_query(self):
+        old = mock.Mock()
+        old.is_alive.return_value = True
+
+        def closed(_key):
+            old.is_alive.return_value = False
+            raise OSError('closed')
+        old.get_info.side_effect = closed
+        self.dialog.tor_monitor.tor_controller = old
+        self.finish_restart()
+        self.assertIs(self.dialog.tor_monitor.tor_controller, self.controller)
+        self.assertEqual(self.dialog.tor_status, tcpl.TcplTorStatus.RUNNING)
+
     def send_event_from_stem(self):
         """Queues an event on the GUI thread, as stem does."""
         listener = self.controller.add_event_listener.call_args.args[0]
