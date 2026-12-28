@@ -18,7 +18,7 @@ import unittest
 PRESET_REL = ('usr/lib/systemd/system-preset/'
               '50-security-misc.preset#security-misc-shared')
 SECTION_RE = re.compile(
-    r'^## Systemd preset defaults\n(.*?)(?=^## )', re.MULTILINE | re.DOTALL)
+    r'^## Systemd preset defaults\n(.*?)(?=^## |\Z)', re.MULTILINE | re.DOTALL)
 README_UNIT_RE = re.compile(r'^- `([^`]+)`', re.MULTILINE)
 PRESET_DISABLE_RE = re.compile(r'^disable\s+(\S+)', re.MULTILINE)
 
