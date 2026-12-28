@@ -79,7 +79,7 @@ printf '%s\n' '#!/bin/bash' \
   'printf "%s" "${flavors_list-UNSET}" > "${DMBO_FLAVORS}"' \
   'printf "%s\n" "$*" > "${DMBO_ARGV}"' \
   'imgdir="${HOME}/derivative-binary${dist_build_slot:+/${dist_build_slot}}/recorder_amd64"' \
-  'mkdir -p -- "${imgdir}" && touch -- "${imgdir}/recorder.iso"' \
+  'sleep 0.1; mkdir -p -- "${imgdir}" && touch -- "${imgdir}/recorder.iso"' \
   'exit 0' > "${fakedir}/help-steps/dm-build-official"
 chmod +x -- "${fakedir}/help-steps/"*
 

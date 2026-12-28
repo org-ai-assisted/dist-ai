@@ -726,7 +726,8 @@ main() {
    ## --target, which must not leak into a per-flavor VM build).
    [ "${smbios_reader}" != "true" ] || build_args+=(--smbios-reader true)
 
-   local build_rc=0
+   local build_rc=0 build_start
+   build_start="@$(date +%s.%N)"
    {
       ./help-steps/signing-key-create \
       && ./help-steps/sign-and-tag \
@@ -769,7 +770,8 @@ main() {
    built_images=( "${HOME}/derivative-binary${effective_slot:+/${effective_slot}}/"*/*.{iso,ova,qcow2,img,raw,libvirt.xz} )
    shopt -u nullglob
    ## A FLAVOR image is any built image that is NOT the shared base (base-image*.raw): the base is
-   ## an intermediate every flavor consumes, never a shippable artifact on its own.
+   ## an intermediate every flavor consumes, never a shippable artifact on its own. An image left by
+   ## an earlier build does not count. By ctime, since a reproducible build may pin the mtime.
    local img flavor_image_found="false"
    for img in "${built_images[@]}"; do
       case "${img##*/}" in
@@ -777,7 +779,9 @@ main() {
             continue
             ;;
       esac
-      flavor_image_found="true"
+      if [ -n "$(find "${img}" -maxdepth 0 -newerct "${build_start}")" ]; then
+         flavor_image_found="true"
+      fi
    done
    if [ "${#built_images[@]}" -gt 0 ]; then
       # shellcheck disable=SC2012  ## display-only newest-first listing; build-controlled filenames

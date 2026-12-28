@@ -69,16 +69,16 @@ printf '%s\n' '#!/bin/bash' \
   'printf "%s" "${flavors_list-UNSET}" > "${DMBO_FLAVORS}"' \
   'printf "%s" "${dist_build_multi_target_list-UNSET}" > "${DMBO_MULTI}"' \
   'printf "%s\n" "$*" > "${DMBO_ARGV}"' \
+  'sleep 0.1; touch -- "${HOME}/derivative-binary/kicksecure-lxqt_amd64/Kicksecure.iso"' \
   'exit 0' > "${fakedir}/help-steps/dm-build-official"
 chmod +x -- "${fakedir}/help-steps/"*
 
 ## main()'s post-build image listing globs "${HOME}/derivative-binary"; point HOME at a fake output
-## tree holding one flavor image so the Guard-2 backstop (rc=0 yet no flavor image) stays satisfied
+## tree where the stub build creates one flavor image, so the Guard-2 backstop (rc=0 yet no flavor image) stays satisfied
 ## deterministically, independent of the real home. Without this the happy-path rc assertions would
 ## silently depend on a primed host.
 fakehome="${work}/home"
 mkdir -p -- "${fakehome}/derivative-binary/kicksecure-lxqt_amd64"
-touch -- "${fakehome}/derivative-binary/kicksecure-lxqt_amd64/Kicksecure.iso"
 export HOME="${fakehome}"
 ## The fixture above is UNSLOTTED; dm-image-build globs "${HOME}/derivative-binary/${effective_slot}/*/*",
 ## so an inherited dist_build_slot would miss it and trip the no-flavor-image guard. Neutralize it

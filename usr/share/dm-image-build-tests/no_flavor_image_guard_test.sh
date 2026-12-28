@@ -51,9 +51,14 @@ trap cleanup EXIT
 ## arg-parse (Guard 1) and after the spine (Guard 2), so the spine only has to succeed.
 fakedir="${work}/dm"
 mkdir -p -- "${fakedir}/.git" "${fakedir}/help-steps"
-for s in signing-key-create sign-and-tag dm-build-official; do
+for s in signing-key-create sign-and-tag; do
    printf '%s\n' '#!/bin/bash' 'exit 0' > "${fakedir}/help-steps/${s}"
 done
+## The build creates the images. The pause outlasts the coarse clock that file timestamps use.
+# shellcheck disable=SC2016  ## expands when the stub runs
+printf '%s\n' '#!/bin/bash' 'sleep 0.1' \
+   'while read -r f; do touch -- "${HOME}/derivative-binary/18.0-gdeadbeef/${f}"; done < "${HOME}/to-build"' \
+   > "${fakedir}/help-steps/dm-build-official"
 chmod +x -- "${fakedir}/help-steps/"*
 
 # shellcheck disable=SC2317  ## called by the sourced main()
@@ -77,19 +82,23 @@ check() { if [ "$2" -eq 0 ]; then pass=$(( pass + 1 )); printf '%s\n' "PASS: $1"
 has() { case "$2" in *"$1"*) return 0 ;; *) return 1 ;; esac }
 
 ## run_main sets OUT (merged stdout+stderr) and RC from a main() invocation, with HOME pointed at a
-## fresh fake output tree holding the image basenames in IMAGES[] (under a version subdir). main()
+## fresh fake output tree. The build creates the basenames in IMAGES[] (under a version subdir);
+## those in OLD_IMAGES[] are there before it. main()
 ## ends in exit, so run it in a subshell; `|| RC=$?` captures the exit code without aborting the
 ## errexit suite. dist_build_slot is unset per call: the fixtures are UNSLOTTED and an ambient slot
 ## would slot-qualify the listing glob and miss them.
 OUT=""
 RC=0
 declare -a IMAGES=()
+declare -a OLD_IMAGES=()
 run_main() {
    local home verdir f
    home="$(mktemp --directory -p "${work}")"
    verdir="${home}/derivative-binary/18.0-gdeadbeef"
    mkdir -p -- "${verdir}"
-   for f in "${IMAGES[@]}"; do touch -- "${verdir}/${f}"; done
+   for f in "${OLD_IMAGES[@]}"; do touch -- "${verdir}/${f}"; done
+   for f in "${IMAGES[@]}"; do printf '%s\n' "${f}"; done > "${home}/to-build"
+   sleep 0.1
    RC=0
    OUT="$( unset dist_build_slot; HOME="${home}" main "$@" 2>&1 )" || RC=$?
 }
@@ -107,6 +116,14 @@ IMAGES=()
 run_main --dir "${fakedir}" --flavor whonix-workstation-lxqt
 rc=0; [ "${RC}" -ne 0 ] || rc=1
 check 'Guard: empty-tree result exits nonzero' "${rc}"
+
+## --- Guard: a flavor image of an EARLIER build does not vouch for this one ----------------------
+OLD_IMAGES=(Kicksecure.qcow2.libvirt.xz)
+IMAGES=(base-image.raw)
+run_main --dir "${fakedir}" --flavor whonix-workstation-lxqt --target qcow2
+rc=0; [ "${RC}" -ne 0 ] && has 'no flavor image' "${OUT}" || rc=1
+check 'Guard: only a stale flavor image exits nonzero' "${rc}"
+OLD_IMAGES=()
 
 ## --- Pass case: a flavor image present -> exit 0, no guard error --------------------------------
 ## The fixture is the REAL KVM/libvirt artifact name (<flavor>.qcow2.libvirt.xz), NOT a bare .qcow2:
