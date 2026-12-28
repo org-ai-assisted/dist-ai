@@ -163,11 +163,15 @@ restart_privleapd() {
       printf '%s\n' "${me}: ERROR: privleapd rejects the installed config; no privleap action can work" >&2
       return 1
    fi
-   ## reset-failed: repeated failed starts hit the unit's start limit, which also refuses a
-   ## manual restart. Chained, because the caller's `||` turns errexit off in here.
-   if ! { systemctl daemon-reload \
-          && systemctl reset-failed privleapd.service \
-          && systemctl restart privleapd.service; }; then
+   ## Explicit check, because the caller's `||` turns errexit off in here.
+   if ! systemctl daemon-reload; then
+      printf '%s\n' "${me}: ERROR: systemd did not reload the installed units" >&2
+      return 1
+   fi
+   ## Repeated failed starts hit the unit's start limit, which also refuses a manual restart.
+   ## A unit that is not loaded has no such state, and reset-failed fails on it.
+   systemctl reset-failed privleapd.service || true
+   if ! systemctl restart privleapd.service; then
       printf '%s\n' "${me}: ERROR: privleapd did not start; no privleap action can work" >&2
       return 1
    fi

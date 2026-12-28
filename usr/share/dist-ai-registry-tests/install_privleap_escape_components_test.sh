@@ -111,8 +111,8 @@ export RECORD_LOG="${record_log}"
 export EXCLUDE_LOG="${exclude_log}"
 
 ## Host-command recorder: known accounts are '0' and 'present'; PRIVLEAPD_RC,
-## SYSTEMCTL_RELOAD_RC and SYSTEMCTL_RESTART_RC inject a rejected config, a unit reload
-## failure and a daemon that does not start.
+## SYSTEMCTL_RELOAD_RC, SYSTEMCTL_RESET_FAILED_RC and SYSTEMCTL_RESTART_RC inject a rejected
+## config, a unit reload failure, a unit that is not loaded and a daemon that does not start.
 host_log="${work_dir}/host-commands.log"
 export HOST_LOG="${host_log}"
 cat >"${stub_bin}/host-stub" <<'EOF'
@@ -131,6 +131,9 @@ case "${name} $*" in
       ;;
    'systemctl daemon-reload')
       exit "${SYSTEMCTL_RELOAD_RC:-0}"
+      ;;
+   'systemctl reset-failed '*)
+      exit "${SYSTEMCTL_RESET_FAILED_RC:-0}"
       ;;
    'systemctl restart '*)
       exit "${SYSTEMCTL_RESTART_RC:-0}"
@@ -252,6 +255,12 @@ for injected in PRIVLEAPD_RC SYSTEMCTL_RELOAD_RC SYSTEMCTL_RESTART_RC; do
    env "${injected}=1" DESTDIR=/ "${subject}" "${accounts_comp}" >/dev/null 2>&1 || injected_rc=$?
    [ "${injected_rc}" -ne 0 ] || fail "${injected}=1 (privleapd unusable) still exited 0"
 done
+
+printf '%s' '' >"${host_log}"
+SYSTEMCTL_RESET_FAILED_RC=1 DESTDIR=/ "${subject}" "${accounts_comp}" >/dev/null 2>&1 \
+   || fail "a privleapd unit that is not loaded (reset-failed exits 1) failed the install"
+grep --quiet --line-regexp --fixed-strings -- 'systemctl restart privleapd.service' "${host_log}" \
+   || fail "a privleapd unit that is not loaded was not started"
 
 printf '%s' '' >"${host_log}"
 mkdir --parents -- "${work_dir}/throwaway"
