@@ -12,12 +12,14 @@ site.check_view_transition. Every check is CANARY-RED: a page with the feature s
 block, wrong rule, unhashed CSP, VT outside the motion guard) must FAIL. The functional
 chromium/CDP proof itself runs in the check_webplatform.py browser lane (sandbox-delegated).
 Run by the website-tests launcher (a required unit) or directly: ./check_webplatform_test.py"""
+import asyncio
 import base64
 import hashlib
 import os
 import subprocess
 import sys
 import tempfile
+from unittest import mock
 
 
 def _load():
@@ -273,6 +275,26 @@ def run() -> int:
         os.makedirs(os.path.join(nroot, sibling.strip('/')))
         ck(wp.nav_testable(base + sibling, config.absent_project_paths(nroot)),
            "a sibling path the tree holds is navigated")
+
+        # The first link is not to be followed, and hovering it already starts a prefetch: the
+        # broken second one must still be found.
+        links = [base + sibling, base + '/broken/']
+        handlers = {}
+        page = mock.AsyncMock()
+        page.goto.side_effect = lambda url, **_: mock.Mock(status=404 if url == links[1] else 200)
+        page.evaluate.return_value = len(links)
+        page.eval_on_selector.side_effect = lambda sel, _js: links[int(sel.split('"')[1])]
+        page.eval_on_selector_all.return_value = links
+        page.hover.side_effect = lambda *_, **__: handlers['Preload.prefetchStatusUpdated'](
+            {'status': 'Running'})
+        cdp = mock.AsyncMock()
+        cdp.on = handlers.__setitem__
+        browser = mock.AsyncMock()
+        browser.new_context.return_value.new_page.return_value = page
+        browser.new_context.return_value.new_cdp_session.return_value = cdp
+        with mock.patch.dict(sys.modules, {'playwright': mock.Mock(), 'playwright.async_api': mock.Mock()}):
+            probed = asyncio.run(wp._probe_page(browser, base, '/', (sibling,)))
+        ck(not probed.get('nav_ok', True), "a broken link after a skipped sibling link is found")
 
         # The browser venv ships neither defusedxml nor yaml: the lane must load without them.
         probe = """

@@ -395,18 +395,13 @@ async def _probe_page(browser, base: str, path: str, absent_paths: tuple[str, ..
         # in-scope link is not a FEATURE failure (prefetch assertion skipped then); ruleset
         # accepted + VT still stand.
         n_cand = await page.evaluate(_TAG_CANDIDATES_JS)
-        first_href = None
+        # Before the hover loop, which ends at the first prefetch, maybe of a link not to follow.
+        # The resolved .href DOM property (absolute URL), not the raw relative attribute --
+        # page.goto needs an absolute URL.
+        hrefs = await page.eval_on_selector_all('[data-wp-probe]', 'els => els.map(el => el.href)')
+        first_href = next((href for href in hrefs if nav_testable(href, absent_paths)), None)
         for i in range(n_cand):
             sel = '[data-wp-probe="%d"]' % i
-            if first_href is None:
-                try:
-                    # The resolved .href DOM property (absolute URL), not the raw relative
-                    # attribute -- page.goto needs an absolute URL.
-                    href = await page.eval_on_selector(sel, 'el => el.href')
-                    if nav_testable(href, absent_paths):
-                        first_href = href
-                except Exception:  # noqa: BLE001 -- best-effort; keep scanning
-                    pass
             try:
                 await page.hover(sel, timeout=5000)
             except Exception:  # noqa: BLE001 -- element not hoverable; try the next
