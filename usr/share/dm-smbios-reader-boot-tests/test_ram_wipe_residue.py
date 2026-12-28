@@ -87,5 +87,20 @@ class Verdict(unittest.TestCase):
         self.assertEqual(residue.judge("record", counts(9), counts(9)), [])
 
 
+class Setup(unittest.TestCase):
+    def test_unreadable_disk_is_a_setup_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            secret = os.path.join(tmp, "passphrase")
+            with open(secret, "w", encoding="utf-8") as handle:
+                handle.write("x" * 12)
+            result = subprocess.run(
+                [os.path.join(HERE, "ram-wipe-residue-test"),
+                 "--disk", os.path.join(tmp, "missing.qcow2"),
+                 "--passphrase-file", secret, "--log-dir", tmp],
+                capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

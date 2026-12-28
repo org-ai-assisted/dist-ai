@@ -99,7 +99,9 @@ class RemountSecureE2E(unittest.TestCase):
         if shutil.which('remount-secure') is None:
             ## style-ok: allow-skip: security-misc not installed
             raise unittest.SkipTest('remount-secure not installed')
-        cls.level = int(run('remount-secure', '--print-effective-level').stdout)
+        level = run('remount-secure', '--print-effective-level')
+        level.check_returncode()
+        cls.level = int(level.stdout)
         print('testing remount-secure level %d' % cls.level)
         existing = [u for u in USERS if run('id', '-u', u).returncode == 0]
         if existing:

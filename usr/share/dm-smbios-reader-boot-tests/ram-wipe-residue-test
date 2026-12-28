@@ -27,6 +27,7 @@ import base64
 import hashlib
 import os
 import secrets
+import subprocess
 import sys
 import tempfile
 
@@ -211,7 +212,7 @@ def main():
         for number in range(1, args.repeat + 1):
             for name in args.only or RUNS:
                 passed = one_run(args, passphrase, volume_key, name, number) and passed
-    except installed_vm.VMError as exc:
+    except (installed_vm.VMError, subprocess.CalledProcessError) as exc:
         print("ram-wipe-residue-test: %s" % exc, file=sys.stderr)
         return 2
     return 0 if passed else 5

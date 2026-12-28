@@ -79,7 +79,9 @@ class PamNamespaceE2E(unittest.TestCase):
                 'would delete them: %s' % ', '.join(preexisting))
         ## /run/pam_namespace is noexec by itself. /var/tmp and /run/user/<uid> depend on
         ## the remount-secure level.
-        cls.level = int(sh('remount-secure --print-effective-level').stdout)
+        level = sh('remount-secure --print-effective-level')
+        level.check_returncode()
+        cls.level = int(level.stdout)
         cls._created = []
         cls.addClassCleanup(cls.remove_accounts)
         for user in USERS:
