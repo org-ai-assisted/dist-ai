@@ -43,15 +43,31 @@ trap cleanup EXIT
 mkdir --parents -- "${work}/site/comparison/shots" "${work}/bin"
 log="${work}/sandbox.log"
 
-## Stub `sandbox`: record the subcommand + args, succeed for everything. The driver's later
-## steps (lane exec, pull, webp copy) are irrelevant here -- the sync/assert-synced calls are
-## already logged by then, and the driver's eventual failure is swallowed below.
-cat > "${work}/bin/sandbox" <<STUB
+## Stub `sandbox`: record the call, refuse exec without --pid-scope and print the resolved path like
+## the real one. STUB_STALE names a tree assert-synced refuses.
+cat > "${work}/bin/sandbox" <<'STUB'
 #!/bin/bash
-printf '%s\n' "\$*" >> "${log}"
+printf '%s\n' "$*" >> "${STUB_LOG}"
+args=" $* "
+case "${args}" in
+   *' exec '*)
+      [[ "${args}" == *' --pid-scope '* ]] || exit 64
+      ;;
+   *' assert-synced '*)
+      [[ -z "${STUB_STALE:-}" || "${args}" != *"${STUB_STALE}"* ]] || exit 1
+      printf '%s\n' "/home/user/sandbox/stub/${!#}"
+      ;;
+   *' sync '*)
+      printf '%s\n' "/home/user/sandbox/stub/${!#}"
+      ;;
+esac
 exit 0
 STUB
 chmod +x -- "${work}/bin/sandbox"
+export STUB_LOG="${log}"
+## Skip the driver's wait between polls.
+printf '%s\n' '#!/bin/bash' 'exit 0' > "${work}/bin/sleep"
+chmod +x -- "${work}/bin/sleep"
 
 pass=0
 fail=0
@@ -86,18 +102,23 @@ check '--assume-synced verifies instead of syncing' 'assert-synced' 'sync --dele
 check 'default freshly syncs the trees' 'sync --delete' 'assert-synced' \
    comparison
 
+## The lane runs from, and the shots are pulled from, the path sync printed.
+lane_dir='/home/user/sandbox/stub/st-shots-sandbox'
+check 'the lane runs in the synced folder' \
+   "exec -- ${lane_dir}/dist-ai/usr/share/secure-terminal-shots/run-lane-in-sandbox.sh ${lane_dir} comparison" 'st-shots-sandbox/st-shots-sandbox' \
+   comparison
+check 'the shots are pulled from the synced folder' \
+   "pull ${lane_dir}/dist-ai/usr/share/secure-terminal-shots/shots" 'assert-synced' \
+   comparison
+check '--assume-synced verifies the copy the lane runs from' \
+   ' st-shots-sandbox/secure-terminal' 'sync --delete' \
+   comparison --assume-synced
+
 ## A stale/dirty tree under --assume-synced must REFUSE (die), not shoot it. Point the stub's
 ## assert-synced at failure for the secure-terminal tree.
-cat > "${work}/bin/sandbox" <<STUB
-#!/bin/bash
-printf '%s\n' "\$*" >> "${log}"
-case "\$*" in *assert-synced*secure-terminal*) exit 1 ;; esac
-exit 0
-STUB
-chmod +x -- "${work}/bin/sandbox"
 printf '%s' "" > "${log}"
 rc=0
-env PATH="${work}/bin:${PATH}" \
+env PATH="${work}/bin:${PATH}" STUB_STALE='st-shots-sandbox/secure-terminal' \
    SECURE_TERMINAL_REPO="${st_repo}" CORPUS_REPO="${corpus}" \
    SECURE_TERMINAL_SITE="${work}/site" \
    "${driver}" comparison --assume-synced >/dev/null 2>"${work}/err" || rc=$?

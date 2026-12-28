@@ -167,11 +167,11 @@ target_arg=()
 ## full stack. (compat used to be an offscreen-Qt grab that skipped this; it is a real-window
 ## capture now.)
 # shellcheck disable=SC2016  # inner-shell payload: $b is resolved by the shell run inside the sandbox
-if ! sandbox "${target_arg[@]}" exec 'for b in labwc Xwayland wlr-randr grim wtype convert compare identify optipng jpegoptim cwebp; do type -P "$b" >/dev/null 2>&1 || exit 1; done'; then
+if ! sandbox "${target_arg[@]}" exec --pid-scope private 'for b in labwc Xwayland wlr-randr grim wtype convert compare identify optipng jpegoptim cwebp; do type -P "$b" >/dev/null 2>&1 || exit 1; done'; then
    die "the comparison-shot capture stack (labwc/Xwayland/wlr-randr/grim/wtype/imagemagick/optipng/jpegoptim/cwebp) is missing or incomplete in the sandbox -- run:  sandbox provision shots"
 fi
 
-base='st-shots-sandbox'
+sync_name='st-shots-sandbox'
 
 ## Three trees per lane: secure-terminal + dist-ai + a corpus. compat cats the SAFE corpus's
 ## progress-bar demos; every other lane cats the POC corpus payloads -- so the corpus tree differs
@@ -183,21 +183,32 @@ else
 fi
 if [ "${assume_synced}" = 1 ]; then
    printf '%s\n' "secure-terminal-shots-sandbox: --assume-synced: verifying the sandbox already matches (no re-sync) ..." >&2
-   sandbox "${target_arg[@]}" assert-synced "${secure_terminal}" \
-      || die "--assume-synced: secure-terminal not verifiably in sync (dirty/stale); re-run WITHOUT --assume-synced"
-   sandbox "${target_arg[@]}" assert-synced "${dist_ai}" \
-      || die "--assume-synced: dist-ai not verifiably in sync (dirty/stale); re-run WITHOUT --assume-synced"
-   sandbox "${target_arg[@]}" assert-synced "${lane_corpus}" \
-      || die "--assume-synced: ${lane_corpus_name} not verifiably in sync (dirty/stale); re-run WITHOUT --assume-synced"
 else
    printf '%s\n' "secure-terminal-shots-sandbox: fresh-syncing three trees into the sandbox (${lane_corpus_name}) ..." >&2
-   sandbox "${target_arg[@]}" sync --delete "${secure_terminal}" "${base}/secure-terminal" \
-      || die "sync of secure-terminal into the sandbox failed"
-   sandbox "${target_arg[@]}" sync --delete "${dist_ai}" "${base}/dist-ai" \
-      || die "sync of dist-ai into the sandbox failed"
-   sandbox "${target_arg[@]}" sync --delete "${lane_corpus}" "${base}/${lane_corpus_name}" \
-      || die "sync of ${lane_corpus_name} into the sandbox failed"
 fi
+trees=("secure-terminal=${secure_terminal}" "dist-ai=${dist_ai}" "${lane_corpus_name}=${lane_corpus}")
+## refresh re-runs the compat lane with --assume-synced at the end, so its corpus has to be there too.
+[ "${refresh_all}" = 1 ] && trees+=("terminal-safe-corpus=${safe_corpus}")
+## A relative remote dir lands in this session's folder in the sandbox. Both commands print the absolute path.
+for tree in "${trees[@]}"; do
+   name="${tree%%=*}"
+   if [ "${assume_synced}" = 1 ]; then
+      remote_tree="$(sandbox "${target_arg[@]}" assert-synced "${tree#*=}" "${sync_name}/${name}")" \
+         || die "--assume-synced: ${name} not verifiably in sync (dirty/stale); re-run WITHOUT --assume-synced"
+   else
+      remote_tree="$(sandbox "${target_arg[@]}" sync --delete "${tree#*=}" "${sync_name}/${name}")" \
+         || die "sync of ${name} into the sandbox failed"
+   fi
+   case "${remote_tree}" in
+      /*"/${sync_name}/${name}")
+         true
+         ;;
+      *)
+         die "unexpected sandbox path for ${name}: '${remote_tree}'"
+         ;;
+   esac
+done
+base="${remote_tree%/*}"
 
 printf '%s\n' "secure-terminal-shots-sandbox: running '${lane}' in the sandbox ..." >&2
 remote_shots="${base}/dist-ai/usr/share/secure-terminal-shots/shots"
@@ -218,27 +229,20 @@ source "${dist_ai}/usr/share/secure-terminal-shots/phase-progress.sh"
 ## liveness signal that still exposes a genuine wedge (the count stops advancing, and -- unlike
 ## the old reprinting loop -- the progress file then stops growing too). Delegates to the synced
 ## sibling script, NOT an inline bash -lc.
-## ${HOME} must expand on the REMOTE sandbox (its user home), not the host: the tree was
-## synced to "${base}/dist-ai" relative to the sandbox's own $HOME, which differs from the
-## host's when dom0/host and the target qube are different users. A host-expanded path fails
-## to exist in the sandbox. Single-quote $HOME so the remote bash expands it (same pattern as
-## the rendered-count probe below); ${base}/${lane}/"$@" ride as positional args.
 ## --pid-scope host: the capture needs a root-owned remote_control drop-in (a PRIVILEGED_ONLY setting)
 ## via sudo, and it brings up labwc/Xwayland -- BOTH require /etc and /tmp/.X11-unix to read as
 ## root-owned, which the sandbox DEFAULT namespace squashes to nobody (and no_new_privs there
 ## blocks sudo outright). --pid-scope host runs the lane in the shared (non-squashing) namespace where
 ## sudo and the compositor both work. (The Qt test suites, which need no sudo, instead self-heal
 ## under the default namespace via wl-headless-run -- see wl-headless-lib.bash.)
-# shellcheck disable=SC2016  # inner-shell payload: ${HOME}/$@ resolved by the bash run inside the sandbox
-sandbox "${target_arg[@]}" --pid-scope host exec -- bash -c \
-   '"${HOME}/'"${base}"'/dist-ai/usr/share/secure-terminal-shots/run-lane-in-sandbox.sh" "$@"' \
-   bash "${base}" "${lane}" "$@" &
+sandbox "${target_arg[@]}" --pid-scope host exec -- \
+   "${base}/dist-ai/usr/share/secure-terminal-shots/run-lane-in-sandbox.sh" "${base}" "${lane}" "$@" &
 capture_pid=$!
 pp_begin "${lane}"
 while kill -0 "${capture_pid}" 2>/dev/null; do
    sleep 20
-   # shellcheck disable=SC2016  # inner-shell payload: $HOME resolved by the bash run inside the sandbox
-   rendered="$(sandbox "${target_arg[@]}" exec -- bash -c 'ls "$HOME/'"${remote_shots}"'"/*.png "$HOME/'"${remote_shots}"'"/*.webp "$HOME/'"${remote_shots}"'"/*.avif 2>/dev/null | wc -l' 2>/dev/null || printf '%s' "?")"
+   # shellcheck disable=SC2016  # inner-shell payload: $1 is resolved by the bash run inside the sandbox
+   rendered="$(sandbox "${target_arg[@]}" exec --pid-scope private -- bash -c 'ls "$1"/*.png "$1"/*.webp "$1"/*.avif 2>/dev/null | wc -l' bash "${remote_shots}" 2>/dev/null || printf '%s' "?")"
    pp_capture_tick "${rendered}"
 done
 wait "${capture_pid}" || die "the in-sandbox '${lane}' run failed"
