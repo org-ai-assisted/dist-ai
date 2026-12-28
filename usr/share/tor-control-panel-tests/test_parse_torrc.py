@@ -119,6 +119,14 @@ class TestParseTorrcInvalid(unittest.TestCase):
         )
         self.assertIsInstance(_parse(torrc), str)
 
+    def test_socks4_proxy_after_a_login_returns_str(self):
+        for login in ('Socks5ProxyUsername user',
+                      'HTTPSProxyAuthenticator user:pass'):
+            with self.subTest(login):
+                self.assertIsInstance(_parse(
+                    f'DisableNetwork 0\n{login}\n'
+                    'Socks4Proxy 127.0.0.1:1080\n'), str)
+
     def test_bare_bridge_line_returns_str(self):
         self.assertIsInstance(_parse('DisableNetwork 0\nBridge\n'), str)
 

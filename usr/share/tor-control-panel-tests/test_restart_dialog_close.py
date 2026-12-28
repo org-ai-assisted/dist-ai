@@ -94,6 +94,23 @@ class TestRestartDialogClose(TestCase):
             controller.close.assert_called_once()
             tcp_testlib.APP.processEvents()
 
+    def test_late_connection_keeps_the_dialog_open(self):
+        with mock.patch.object(tcp_priv, 'tcpl_run_privileged_task_sync',
+                               _restart(0)), \
+             mock.patch.object(tcp_priv.TcpTorMonitor, 'start_watch',
+                               lambda self: None):
+            dialog = restart_tor_gui.RestartTorDialog()
+            try:
+                dialog.tor_monitor.torControllerConnectFailed.emit()
+                self.assertTrue(dialog.terminate_timer.isActive())
+                dialog.tor_monitor.torBootstrapChanged.emit(10, 'conn', 'x')
+                self.assertFalse(dialog.terminate_timer.isActive())
+                dialog.tor_monitor.torBootstrapChanged.emit(100, 'done', 'x')
+                self.assertTrue(dialog.terminate_timer.isActive())
+            finally:
+                dialog.reject()
+                tcp_testlib.APP.processEvents()
+
     def test_exits_cleanly_without_a_display(self):
         with mock.patch.dict(os.environ, clear=True), \
              mock.patch.object(restart_tor_gui.os, 'geteuid',

@@ -179,17 +179,41 @@ class TestMonitor(TestCase):
         self.assertTrue(self.dialog.restart_tor_button.isEnabled())
 
     def test_restart_replaces_a_connection_that_ends_during_the_query(self):
-        old = mock.Mock()
-        old.is_alive.return_value = True
-
-        def closed(_key):
-            old.is_alive.return_value = False
-            raise OSError('closed')
-        old.get_info.side_effect = closed
-        self.dialog.tor_monitor.tor_controller = old
+        self.dialog.tor_monitor.tor_controller = self.closing_controller()
         self.finish_restart()
         self.assertIs(self.dialog.tor_monitor.tor_controller, self.controller)
         self.assertEqual(self.dialog.tor_status, tcpl.TcplTorStatus.RUNNING)
+
+    def closing_controller(self):
+        controller = mock.Mock()
+        controller.is_alive.return_value = True
+
+        def closed(_key):
+            controller.is_alive.return_value = False
+            raise OSError('closed')
+        controller.get_info.side_effect = closed
+        return controller
+
+    def test_new_connection_that_ends_during_the_query_is_retried(self):
+        with mock.patch.object(tcp_priv.Controller, 'from_socket_file',
+                               side_effect=[self.closing_controller(),
+                                            self.controller]):
+            self.dialog.tor_monitor.try_connect_to_tor()
+        self.assertIs(self.dialog.tor_monitor.tor_controller, self.controller)
+
+    def test_refresh_waits_for_the_control_socket(self):
+        monitor = self.dialog.tor_monitor
+        monitor.tor_controller = self.closing_controller()
+        tcp_priv.tcpl_tor_control_path.is_socket.return_value = False
+        with mock.patch.object(monitor, 'try_connect_to_tor') as connect:
+            monitor.refresh()
+        connect.assert_not_called()
+
+    def test_inaccessible_run_directory_counts_as_stopped(self):
+        self.addCleanup(self.run_dir.chmod, 0o700)
+        self.run_dir.chmod(0)
+        self.dialog.tor_monitor.tor_run_changed(str(self.run_dir))
+        self.assertEqual(self.dialog.tor_status, tcpl.TcplTorStatus.STOPPED)
 
     def send_event_from_stem(self):
         """Queues an event on the GUI thread, as stem does."""

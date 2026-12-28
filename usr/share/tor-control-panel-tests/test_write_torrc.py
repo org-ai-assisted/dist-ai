@@ -186,6 +186,14 @@ class TestHelper(unittest.TestCase):
     """Runs the REAL tcp-write-torrc, with only its two absolute paths redirected."""
 
     def test_result_is_readable_despite_a_strict_umask(self):
+        self._check_modes()
+
+    def test_leftover_file_does_not_pass_on_its_mode(self):
+        for mode in (0o600, 0o666):
+            with self.subTest(oct(mode)):
+                self._check_modes(leftover_mode=mode)
+
+    def _check_modes(self, leftover_mode=None):
         ## privileged in production, so the GUI and Tor are other users.
         script = tcp_testlib.libexec_cli('tcp-write-torrc').read_text(
             encoding='utf-8')
@@ -202,12 +210,18 @@ class TestHelper(unittest.TestCase):
             copy_path.write_text(script, encoding='utf-8')
             ## The lock helper executes it again.
             copy_path.chmod(0o755)
+            torrc = torrc_d / '40_tor_control_panel.conf'
+            if leftover_mode is not None:
+                torrc_d.mkdir()
+                torrc_d.chmod(0o755)
+                leftover = Path(f'{torrc}.tcp-tmp')
+                leftover.touch()
+                leftover.chmod(leftover_mode)
             result = subprocess.run(
                 [str(copy_path)], input=tcp_testlib.DEFAULT_TORRC,
                 env={**tcp_testlib.package_env(), 'XDG_RUNTIME_DIR': tmp},
                 capture_output=True, text=True, check=False, umask=0o077)
             self.assertEqual(result.returncode, 0, result.stderr)
-            torrc = torrc_d / '40_tor_control_panel.conf'
             self.assertEqual(os.listdir(torrc_d), [torrc.name])
             self.assertEqual(torrc_d.stat().st_mode & 0o777, 0o755)
             self.assertEqual(torrc.stat().st_mode & 0o777, 0o644)

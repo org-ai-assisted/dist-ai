@@ -99,6 +99,9 @@ class _FakeController:
             ))
         return self.reply
 
+    def is_alive(self) -> bool:
+        return True
+
     def close(self) -> None:
         return None
 

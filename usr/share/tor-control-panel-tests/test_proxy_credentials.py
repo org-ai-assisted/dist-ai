@@ -80,6 +80,15 @@ class TestProxyCredentials(TestCase):
             getattr(_validate(_HTTP, 'a' * 256, 'b' * 255), 'name', None),
             'PROXY_HTTP_AUTH_LEN_BAD')
 
+    def test_parser_enforces_the_http_length_limit(self):
+        for length, accepted in ((255, True), (256, False)):
+            with self.subTest(length), tcp_testlib.sandbox(initial_torrc=(
+                    'DisableNetwork 0\nHTTPSProxy 127.0.0.1:8080\n'
+                    f"HTTPSProxyAuthenticator {'a' * length}:{'b' * 255}\n")):
+                self.assertEqual(
+                    isinstance(tcpl.tcpl_parse_torrc(), tcpl.TcplTorConfInfo),
+                    accepted)
+
     def test_harmless_characters_are_kept(self):
         for value in ('DOMAIN\\user', 'pa"ss', 'two words'):
             with self.subTest(value):
