@@ -184,20 +184,20 @@ def run():
         check('precondition: filesystem accepts a lone-surrogate dir name', made,
               'fs rejected the crafted name -- cannot exercise the guard')
         if made:
-            raised = ''
+            raised_message = ''
             try:
                 _assets_failures(check_site, root)
             except UnicodeDecodeError as exc:
                 # UnicodeDecodeError is a ValueError SUBCLASS, so it must be caught FIRST or the
                 # broader `except ValueError` below subsumes it (unreachable). A RAW decode error
                 # leaking here is the bug under test: the guard must re-raise a clean ValueError.
-                raised = 'WRONG-EXCEPTION:UnicodeDecodeError: %s' % exc
+                raised_message = 'WRONG-EXCEPTION:UnicodeDecodeError: %s' % exc
             except ValueError as exc:
-                raised = str(exc)
+                raised_message = str(exc)
             check('non-UTF-8 subdir name raises ValueError (checked, not files-only-skipped)',
-                  raised.startswith('invalid non-UTF-8 name'), repr(raised))
+                  raised_message.startswith('invalid non-UTF-8 name'), repr(raised_message))
             check('the abort diagnostic does not itself crash on a mixed valid+invalid name',
-                  not raised.startswith('WRONG-EXCEPTION'), repr(raised))
+                  not raised_message.startswith('WRONG-EXCEPTION'), repr(raised_message))
 
     # 7c. In a curated (wiki) audit the raster set is scoped to the pages' refs, but a
     # corrupt raster referenced ONLY from a site-wide stylesheet url() still ships on
