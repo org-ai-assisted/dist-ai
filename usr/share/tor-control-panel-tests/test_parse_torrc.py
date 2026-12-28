@@ -292,6 +292,11 @@ class TestBridgeAddressRequired(unittest.TestCase):
                 self.assertEqual(
                     tcpl.tcpl_validate_bridge_lines([f'obfs4 {address} AA cert=x']) is None,
                     valid)
+                for bridge_line in (f'obfs4 {address} AA cert=x', f'{address} AA'):
+                    parsed = _parse(
+                        'UseBridges 0\n'
+                        f'Bridge {bridge_line}\n')
+                    self.assertEqual(isinstance(parsed, tcpl.TcplTorConfInfo), valid)
 
     def test_shipped_default_bridges_accepted(self):
         with tcp_testlib.sandbox():
