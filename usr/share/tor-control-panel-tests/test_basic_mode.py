@@ -109,7 +109,7 @@ class TestConnectionCheckPage(TestCase):
     def test_result_after_leaving_the_page_is_ignored(self):
         with tcp_testlib.sandbox(), tcp_testlib.no_modal():
             page = basic.ConnectCheckPage()
-            results = []
+            results: list = []
             page.connectionAbsent.connect(results.append)
             page.internet_check_obj.connectionAbsent.emit('shown')
             page.cleanup()
@@ -142,7 +142,7 @@ class TestDisableTor(TestCase):
 
 class TestConnectingPage(TestCase):
     def _open(self, returncode):
-        self.processes = []
+        self.processes: list = []
 
         class RecordingStream(basic.TorLogStream):
             def __init__(stream):

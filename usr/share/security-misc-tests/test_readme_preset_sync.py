@@ -36,8 +36,8 @@ class ReadmePresetSyncTest(unittest.TestCase):
         with open(os.path.join(repo, 'README.md'), encoding='utf-8') as handle:
             section = SECTION_RE.search(handle.read())
         self.assertTrue(disabled, 'no "disable" lines found in the preset')
-        self.assertIsNotNone(
-            section, 'README section "Systemd preset defaults" not found')
+        if section is None:
+            self.fail('README section "Systemd preset defaults" not found')
         self.assertEqual(
             sorted(README_UNIT_RE.findall(section.group(1))), disabled)
 
