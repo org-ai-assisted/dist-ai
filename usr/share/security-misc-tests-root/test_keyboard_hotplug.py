@@ -38,6 +38,7 @@ import os
 import sys
 import queue
 import shutil
+import signal
 import subprocess
 import tempfile
 import threading
@@ -340,6 +341,54 @@ def scenario_startup_held_combo(bin_path, cap, UInput, e):
             kbd.close()
 
 
+def scenario_combo_in_dropped_events(bin_path, cap, UInput, e):
+    """A held combo whose press events were lost to a kernel queue overflow
+    triggers a shutdown. The flood carries no key events, so only the state
+    reseed after SYN_DROPPED can reveal the combo."""
+    kbd = None
+    proc = None
+    flood_cap = dict(cap)
+    flood_cap[e.EV_MSC] = [e.MSC_SCAN]
+    try:
+        kbd = UInput(flood_cap, name="emerg-shutdown-test-dropped")
+        proc = subprocess.Popen(
+            [bin_path, "--debug", "--keys=" + PANIC_KEYS],
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        reader = LineReader(proc.stderr)
+        if not reader.wait_for("Set up poll fds", STEP_TIMEOUT):
+            fail("emerg-shutdown never finished startup enumeration.\n"
+                 "--- emerg-shutdown output ---\n" + reader.text)
+
+        ## Stopped, it cannot drain its queue, so the presses are overwritten.
+        proc.send_signal(signal.SIGSTOP)
+        os.waitid(os.P_PID, proc.pid, os.WSTOPPED | os.WNOWAIT)
+        for key in PANIC_COMBO_KEYS:
+            kbd.write(e.EV_KEY, getattr(e, key), 1)
+            kbd.syn()
+        for scan in range(4096):
+            kbd.write(e.EV_MSC, e.MSC_SCAN, scan)
+            kbd.syn()
+        proc.send_signal(signal.SIGCONT)
+
+        if not reader.wait_for("panic key combo", STEP_TIMEOUT):
+            fail("a held combo whose press events were dropped did not trigger "
+                 "a shutdown.\n--- emerg-shutdown output ---\n" + reader.text)
+        try:
+            rc = proc.wait(timeout=STEP_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            fail("emerg-shutdown did not exit after the panic key combo.")
+        if rc != 0:
+            fail("emerg-shutdown exited %d, expected 0 (debug would-kill).\n"
+                 "--- emerg-shutdown output ---\n%s" % (rc, reader.text))
+        print("PASS: combo lost to a queue overflow triggered shutdown.")
+    finally:
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        if kbd is not None:
+            kbd.close()
+
+
 def main():
     if os.geteuid() != 0:
         fail("must run as root (needs /dev/uinput and to run emerg-shutdown).")
@@ -372,6 +421,7 @@ def main():
         scenario_hotplug(bin_path, cap, UInput, e)
         scenario_survive_unrelated_unplug(bin_path, cap, UInput, e)
         scenario_startup_held_combo(bin_path, cap, UInput, e)
+        scenario_combo_in_dropped_events(bin_path, cap, UInput, e)
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
 
