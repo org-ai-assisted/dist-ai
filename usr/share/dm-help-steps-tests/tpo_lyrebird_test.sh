@@ -179,7 +179,8 @@ check "both architectures are up to date" "$(check_both_architectures 0.10.2+tpo
 check "an update for arm64 only" "$(check_both_architectures 0.10.2+tpo-1)" "true|"
 check "a rollback for arm64 only" "$(check_both_architectures 0.10.3+tpo-1)" "|true"
 check "both architectures are fetched" \
-   "$(grep --count --extended-regexp -- '--option APT::Architectures::=(amd64|arm64)' "${update_tool}")" "2"
+   "$(grep --only-matching --extended-regexp -- 'APT::Architectures::=[a-z0-9]+' "${update_tool}" | sort | tr '\n' ' ')" \
+   "APT::Architectures::=amd64 APT::Architectures::=arm64 "
 
 printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
 if [ "${fail}" -ne 0 ]; then
