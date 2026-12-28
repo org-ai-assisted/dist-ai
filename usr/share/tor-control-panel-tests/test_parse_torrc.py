@@ -287,6 +287,8 @@ class TestBridgeAddressRequired(unittest.TestCase):
             ('127.0.0.1:', False),
             ('999.1.1.1:443', False),
             ('example.com:443', False),
+            ('127.0.0.1:443\xa0', False),
+            ('\x1c127.0.0.1:443', False),
         ):
             with self.subTest(address=address):
                 self.assertEqual(

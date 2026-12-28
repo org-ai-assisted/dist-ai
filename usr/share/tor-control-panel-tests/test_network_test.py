@@ -178,6 +178,18 @@ class TestNetworkTest(TestCase):
                 ## Every user can read the arguments of a process.
                 self.assertNotIn('127.0.0.1', args)
 
+    def test_control_character_does_not_bypass_the_proxy(self):
+        ## curl ignores such a proxy and connects directly.
+        for proxy_type in ('socks5', 'http'):
+            for user, password in (('alice', 'sec\tret'), ('al\x01ice', 'secret')):
+                with self.subTest(proxy_type=proxy_type, user=user, password=password):
+                    proc = self._run(
+                        0, 'NetworkManager is online',
+                        f'PROXY_TYPE={proxy_type}\nPROXY_HOST=127.0.0.1\nPROXY_PORT=9\n'
+                        f'PROXY_USER={user}\nPROXY_PASS={password}\n')
+                    self.assertEqual(proc.returncode, 1)
+                    self.assertIn('non-printable', proc.stderr)
+
     def test_http_user_with_a_colon_is_rejected(self):
         proc = self._run(
             0, 'NetworkManager is online',
