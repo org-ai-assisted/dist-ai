@@ -165,17 +165,21 @@ guard_teardown() {
 ## guest-memory.txt.gz: all text in the guest's memory, which includes its kernel log and journal
 ## (search for "Linux version"). Not "debugvm osdmesg": it cannot read current Debian kernels.
 ## tr comes first: grep alone loads a whole zeroed region into memory as one line.
+VBOX_CAPTURE_CUT_OFF='CAPTURE-CUT-OFF: the rest of the memory was not read'
 vbox_capture_failure() {
    local cap_vm="$1" out_dir="$2"
    timeout --kill-after=1 "${VBOX_CAPTURE_LIMIT_S:-10}" "${GUESTCTL}" "${cap_vm}" shot "${out_dir}/screen.png" \
       >/dev/null 2>&1 || true
    timeout --kill-after=1 "${VBOX_CAPTURE_LIMIT_S:-10}" "${VBOXMANAGE}" showvminfo "${cap_vm}" --log 0 \
       > "${out_dir}/VBox.log" 2>&1 || true
-   if timeout --kill-after=1 "${VBOX_CAPTURE_LIMIT_S:-10}" "${VBOXMANAGE}" debugvm "${cap_vm}" \
+   ## A higher limit for the memory: a VM can have several GB of it.
+   if timeout --kill-after=1 "${VBOX_CAPTURE_LIMIT_S:-60}" "${VBOXMANAGE}" debugvm "${cap_vm}" \
       dumpvmcore --filename="${out_dir}/guest.core" >/dev/null 2>&1; then
-      timeout --kill-after=1 "${VBOX_CAPTURE_LIMIT_S:-10}" \
-         tr --complement --squeeze-repeats '[:print:]' '\n' < "${out_dir}/guest.core" \
-         | grep --text --extended-regexp '.{12,}' | gzip > "${out_dir}/guest-memory.txt.gz" || true
+      {
+         timeout --kill-after=1 "${VBOX_CAPTURE_LIMIT_S:-60}" \
+            tr --complement --squeeze-repeats '[:print:]' '\n' < "${out_dir}/guest.core" \
+            || printf '%s\n' '' "${VBOX_CAPTURE_CUT_OFF}"
+      } | grep --text --extended-regexp '.{12,}' | gzip > "${out_dir}/guest-memory.txt.gz" || true
    fi
    safe-rm --force -- "${out_dir}/guest.core" || true
    return 0
@@ -185,8 +189,10 @@ vbox_capture_failure() {
 ## complain about. A hint for whoever investigates, never a verdict.
 ## Whole messages with real numbers only: the kernel image itself contains the bare message texts.
 vm_failure_summary() {
-   local out_dir="$1" problems=''
+   local out_dir="$1" problems='' found=''
    if [ -s "${out_dir}/guest-memory.txt.gz" ]; then
+      found="$(timeout --kill-after=1 "${VBOX_CAPTURE_LIMIT_S:-10}" zcat -- "${out_dir}/guest-memory.txt.gz" 2>/dev/null \
+         | grep --only-matching --extended-regexp '^(Linux version [0-9]|CAPTURE-CUT-OFF)' | sort --unique)" || found=''
       problems="$(timeout --kill-after=1 "${VBOX_CAPTURE_LIMIT_S:-10}" zcat -- "${out_dir}/guest-memory.txt.gz" 2>/dev/null \
          | grep --extended-regexp '^(MESSAGE=)?(WARNING: CPU: [0-9]+ PID: |BUG: .*[0-9]|Oops: |Kernel panic - not syncing: |rcu: INFO: rcu_|INFO: task .*:[0-9]+ blocked )' \
          | grep --invert-match --fixed-strings '%' \
@@ -197,12 +203,12 @@ vm_failure_summary() {
    else
       printf '%s\n' 'Boot: no sign of VBoxService, the guest probably stopped before its services came up.'
    fi
-   if [ ! -s "${out_dir}/guest-memory.txt.gz" ]; then
-      printf '%s\n' 'Guest kernel: UNKNOWN, its memory could not be read.'
-   elif [ -z "${problems}" ]; then
-      printf '%s\n' 'Guest kernel: no known problem message found.'
-   else
+   if [ -n "${problems}" ]; then
       printf '%s\n' 'Guest kernel messages to investigate:' "${problems}"
+   elif [[ "${found}" != *'Linux version'* ]] || [[ "${found}" == *'CAPTURE-CUT-OFF'* ]]; then
+      printf '%s\n' 'Guest kernel: UNKNOWN, its memory could not be read in full.'
+   else
+      printf '%s\n' 'Guest kernel: no known problem message found.'
    fi
    if grep --quiet --extended-regexp 'at kernel/rcu/.*(rcu_exp_handler|rcu_sched_clock_irq)' <<< "${problems}"; then
       printf '%s\n' 'Looks like the vboxguest bug https://github.com/VirtualBox/virtualbox/issues/940 -- confirm it.'

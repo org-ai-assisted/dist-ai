@@ -64,12 +64,17 @@ die() {
 # shellcheck disable=SC2317  ## runs via the EXIT trap, not a direct call
 on_exit() {
    local rc=$?
+   ## Killed before a verdict: must not read as a pass.
+   if [ "${vm_started}" = 'true' ] && [ "${status}" = 'unknown' ] && [ "${rc}" -eq 0 ]; then
+      rc=143
+   fi
    ## Clean (ACPI) shutdown, not a hard poweroff: --persist keeps the on-disk upgrade,
    ## so the guest FS/apt state must flush. clean_poweroff falls back to hard only if
    ## the guest ignores ACPI. Only ever our own, just-started VM.
    if [ "${vm_started}" = 'true' ]; then
       ## A boot that never came up already kept its evidence (boot_installed).
-      if [ "${rc}" -ne 0 ] && [ -z "${failure_evidence_dir:-}" ]; then
+      ## Not by rc: a non-blocking suite exits 0 when degraded, and a killed run hands this trap a 0.
+      if [ "${status}" != 'pass' ] && [ -z "${failure_evidence_dir:-}" ]; then
          keep_failed_vm_evidence upgrade "${vm}" || true
       fi
       ## Best-effort cleanup: a failed poweroff must NOT clobber the run's real verdict. A bare
@@ -78,7 +83,6 @@ on_exit() {
    fi
    exit "${rc}"
 }
-trap on_exit EXIT
 
 usage() {
    printf '%s\n' "usage: ${me} --vm NAME --repository SUITE (--persist|--revert) [options]
@@ -100,7 +104,7 @@ usage() {
 if [ -n "${DM_IMAGE_BOOT_TESTS_DIR:-}" ]; then
    share_dir="${DM_IMAGE_BOOT_TESTS_DIR}"
 else
-   lib_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
+   lib_dir="$(dirname -- "$(readlink --canonicalize -- "${BASH_SOURCE[0]}")")"
    if [ -d "${lib_dir}/../share/dm-smbios-reader-boot-tests" ]; then
       share_dir="${lib_dir}/../share/dm-smbios-reader-boot-tests"
    else
@@ -483,4 +487,8 @@ main() {
    exit "${PASS_RC}"
 }
 
-main "$@"
+## Sourced (dm-upgrade-regression-tests) -> expose the functions without running; executed -> run.
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+   trap on_exit EXIT
+   main "$@"
+fi

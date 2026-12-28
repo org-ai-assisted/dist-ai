@@ -44,13 +44,18 @@ case "$*" in
   *--machinereadable)
     printf '%s\n' "VMState=\"$(cat -- "${STATE}")\""
     ;;
+  'snapshot '*' restore live')
+    printf '%s\n' 'saved' > "${STATE}"
+    ;;
   'startvm '*)
+    [ "${STUB_FAIL:-}" != 'start' ] || exit 1
     printf '%s\n' 'running' > "${STATE}"
     ;;
   'controlvm '*' poweroff')
     printf '%s\n' 'poweroff' > "${STATE}"
     ;;
   *' --log 0')
+    [ "${STUB_FAIL:-}" != 'log' ] || exit 1
     [ "$(grep --count '^startvm ' -- "${RECORD}")" = "${HANG_AT}" ] \
       || printf '%s\n' '00:00:16.7 VMMDev: Guest Log: 00:00:00.0 main     VBoxService 7.2.12'
     ;;
@@ -73,12 +78,12 @@ assert() {
     printf '%s\n' "FAIL: ${label}"
   fi
 }
-## $1: VM state at the start, $2: boot that hangs (0 = none). Sets rc.
+## $1: VM state at the start, $2: boot that hangs (0 = none), $3: snapshot. Sets rc.
 repeat() {
   printf '%s\n' "$1" > "${STATE}"
   true > "${RECORD}"
   rc=0
-  HANG_AT="$2" "${tool}" --vm testvm --snapshot start --boots 3 --limit 1 > "${work}/out" 2>&1 || rc=$?
+  HANG_AT="$2" "${tool}" --vm testvm --snapshot "${3:-start}" --boots 3 --limit 1 > "${work}/out" 2>&1 || rc=$?
 }
 evidence_dirs() { find "${work}/failures" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc --lines; }
 
@@ -92,6 +97,18 @@ assert "a hang: counted, and the loop went on" grep --quiet --fixed-strings -- '
 assert "a hang: evidence kept once" test "$(evidence_dirs)" -eq 1
 assert "every boot starts from the snapshot" test "$(grep --count --line-regexp 'snapshot testvm restore start' "${RECORD}")" -eq 3
 assert "the VM ends powered off" test "$(cat -- "${STATE}")" = poweroff
+
+repeat poweroff 0 live
+assert "a snapshot of a running VM: exit 2" test "${rc}" -eq 2
+assert "a snapshot of a running VM: not resumed" test -z "$(grep '^startvm' "${RECORD}" || true)"
+
+STUB_FAIL=start repeat poweroff 0
+assert "a failed start: exit 2" test "${rc}" -eq 2
+assert "a failed start: a VM someone else started is not powered off" test -z "$(grep '^controlvm' "${RECORD}" || true)"
+
+STUB_FAIL=log repeat poweroff 0
+assert "unreadable VBox.log: exit 2, not a hang" test "${rc}" -eq 2
+assert "unreadable VBox.log: the VM ends powered off" test "$(cat -- "${STATE}")" = poweroff
 
 repeat running 0
 assert "a running VM: exit 2" test "${rc}" -eq 2

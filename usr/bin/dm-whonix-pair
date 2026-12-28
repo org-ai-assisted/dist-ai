@@ -1354,7 +1354,8 @@ parse_args() {
 capture_failed_vm() {
    local label="$1" cap_vm="$2"
    keep_failed_vm_evidence "${label}" "${cap_vm}"
-   if [ "${mode}" = 'functional' ] && [ -n "${shot_dir}" ] && [ -s "${failure_evidence_dir}/screen.png" ]; then
+   if [ "${mode}" = 'functional' ] && [ -n "${shot_dir}" ] \
+      && [ -n "${failure_evidence_dir}" ] && [ -s "${failure_evidence_dir}/screen.png" ]; then
       cp -- "${failure_evidence_dir}/screen.png" "${shot_dir}/97-${label}-at-failure.png" 2>/dev/null || true
    fi
 }

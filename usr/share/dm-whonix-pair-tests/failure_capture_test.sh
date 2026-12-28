@@ -68,7 +68,9 @@ case "$*" in
 esac
 [ "${STUB_MODE:-}" != 'fail' ] || exit 1
 [ "${STUB_MODE:-}" != 'hang' ] || exec sleep 60
-if [ "$3" = 'dumpvmcore' ]; then
+if [ "$3" = 'dumpvmcore' ] && [ "${STUB_MODE:-}" = 'empty-memory' ]; then
+   true > "${4#--filename=}"
+elif [ "$3" = 'dumpvmcore' ]; then
    printf '\0\1%s\0' 'Linux version 6.12 test' "${STUB_KERNEL_TEXT:-nothing special}" > "${4#--filename=}"
 fi
 printf '%s\n' "output of $*"
@@ -168,6 +170,10 @@ STUB_KERNEL_TEXT='WARNING: CPU: %d PID: %d at %s:%d %pS' run_exit 2 functional >
 assert "summary: a bare message text of the kernel image is not a problem" summary_has 'no known problem message found'
 run_exit 2 functional fail >/dev/null
 assert "summary: unreadable memory is reported as UNKNOWN" summary_has 'Guest kernel: UNKNOWN'
+run_exit 2 functional empty-memory >/dev/null
+assert "summary: empty memory is reported as UNKNOWN" summary_has 'Guest kernel: UNKNOWN'
+STUB_KERNEL_TEXT='CAPTURE-CUT-OFF: the rest of the memory was not read' run_exit 2 functional >/dev/null
+assert "summary: a cut-off capture is reported as UNKNOWN" summary_has 'Guest kernel: UNKNOWN'
 
 rc="$(run_exit 5 leak)"
 assert "leak lane: evidence kept" kept screen.png

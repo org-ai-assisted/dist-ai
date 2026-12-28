@@ -49,7 +49,7 @@ VM_FAILURE_DIR  where the evidence goes (default ~/vm-failures)"
 
 ## Not grep --quiet here and below: it closes the pipe early, and pipefail then reports a match as a failure.
 vm_is_off() {
-  "${VBOXMANAGE}" showvminfo "${vm}" --machinereadable | grep --extended-regexp '^VMState="(poweroff|aborted|saved)"$' >/dev/null
+  "${VBOXMANAGE}" showvminfo "${vm}" --machinereadable | grep --extended-regexp '^VMState="(poweroff|aborted)"$' >/dev/null
 }
 
 power_off() {
@@ -124,12 +124,18 @@ main() {
     ## style-ok: R-103 -- intentional re-exec: hold the VM-work lock for the whole loop.
     exec dm-vm-lock acquire --class work --ttl "$(( boots * (limit + 90) + 60 ))" -- "$0" "$@"
   fi
-  vm_is_off || die 2 "'${vm}' is running or does not exist; refusing to touch it"
+  vm_is_off || die 2 "'${vm}' is not powered off or does not exist; refusing to touch it"
   trap on_exit EXIT
   for (( n = 1; n <= boots; n++ )); do
     "${VBOXMANAGE}" snapshot "${vm}" restore "${snapshot}" >/dev/null || die 2 "cannot restore snapshot '${snapshot}'"
+    ## A snapshot of a running VM would resume it instead of booting it.
+    vm_is_off || die 2 "snapshot '${snapshot}' was taken of a running VM; take one while it is powered off"
     vm_started='true'
-    "${VBOXMANAGE}" startvm "${vm}" --type headless >/dev/null || die 2 "cannot start '${vm}'"
+    if ! "${VBOXMANAGE}" startvm "${vm}" --type headless >/dev/null; then
+      ## Not ours to power off: someone else may have started it meanwhile.
+      vm_started='false'
+      die 2 "cannot start '${vm}'"
+    fi
     started="${SECONDS}"
     until guest_is_up || [ "$(( SECONDS - started ))" -ge "${limit}" ]; do
       sleep 0.5
@@ -137,6 +143,7 @@ main() {
     if guest_is_up; then
       printf '%s\n' "boot ${n}/${boots}: up"
     else
+      "${VBOXMANAGE}" showvminfo "${vm}" --log 0 >/dev/null || die 2 "cannot read VBox.log of '${vm}'"
       hangs=$(( hangs + 1 ))
       printf '%s\n' "boot ${n}/${boots}: HUNG after ${limit}s"
       keep_failed_vm_evidence "boot-${n}" "${vm}"

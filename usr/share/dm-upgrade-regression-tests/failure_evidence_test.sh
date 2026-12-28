@@ -7,7 +7,7 @@
 
 ## A guest that does not come back after a power-cycle must have its evidence kept while it still
 ## runs: boot_installed only returns nonzero, and the run may go on or even pass (non-blocking suite).
-## Drives the REAL boot_installed; the VM steps around the capture are stubs. No VM, no root.
+## Drives the REAL boot_installed and on_exit; the VM steps around the capture are stubs. No VM, no root.
 
 set -o errexit
 set -o nounset
@@ -28,9 +28,9 @@ cat > "${work}/vboxmanage" <<'EOS'
 [ "$1" != 'showvminfo' ] || printf '%s\n' 'VBox log text'
 EOS
 chmod 0755 -- "${work}/vboxmanage"
-# shellcheck source=../dm-smbios-reader-boot-tests/vbox-session.bsh
-source "${here}/../dm-smbios-reader-boot-tests/vbox-session.bsh"
-# shellcheck disable=SC2034  # read by the sourced library
+# shellcheck source=../../bin/dm-upgrade-regression
+source "${here}/../../bin/dm-upgrade-regression"
+# shellcheck disable=SC2034  # read by the sourced tool
 {
   me='test'
   vm='testvm'
@@ -60,5 +60,20 @@ if boot_installed user 2>/dev/null; then
 fi
 grep --quiet --recursive --include=VBox.log -- 'VBox log text' "${work}/failures" \
   || { printf '%s\n' 'FAIL: no evidence kept for a hung boot'; failures=1; }
+
+## The tool's own on_exit. $1: status of the run, $2: exit code expected for a final 0.
+exit_check() {
+  local got=0
+  safe-rm --recursive --force -- "${work}/failures"
+  # shellcheck disable=SC2034  # read by on_exit
+  ( failure_evidence_dir=''; vm_started='true'; status="$1"; true; on_exit ) 2>/dev/null || got=$?
+  [ "${got}" -eq "$2" ] || { printf '%s\n' "FAIL: status $1: exit ${got}, expected $2"; failures=1; }
+}
+exit_check pass 0
+[ ! -e "${work}/failures" ] || { printf '%s\n' 'FAIL: evidence kept for a passing run'; failures=1; }
+exit_check degraded 0
+[ -d "${work}/failures" ] || { printf '%s\n' 'FAIL: no evidence for a degraded run that exits 0'; failures=1; }
+exit_check unknown 143
+[ -d "${work}/failures" ] || { printf '%s\n' 'FAIL: no evidence for a killed run'; failures=1; }
 [ "${failures}" -eq 0 ] || exit 1
-printf '%s\n' 'PASS: evidence of a hung boot is kept'
+printf '%s\n' 'PASS: evidence of a hung, degraded or killed run is kept'
