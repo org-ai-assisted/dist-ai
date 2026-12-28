@@ -184,6 +184,18 @@ check "the environment is kept" \
 # shellcheck disable=SC2016  ## expands in the script
 check "a variable that sudo removes is kept, the locale of the setup is not" \
   "$(PYTHONPATH=/python run bash -c 'printf "%s\n" "${PYTHONPATH-none} ${LC_ALL-none}"')" "/python none"
+stub run-with-unexported <<'EOS'
+#!/bin/bash
+source "${SUBJECT}"
+PYTHONPATH=/not-exported
+mount_namespace_reexec "${HOME}" -- "$0" "$@"
+printenv PYTHONPATH || printf '%s\n' none
+EOS
+check "a variable that is not exported stays so" "$(run-with-unexported)" "none"
+mkdir -- "${work}/shadow"
+printf '%s\n' '#!/bin/bash' 'exit 9' > "${work}/shadow/nice"
+chmod +x -- "${work}/shadow/nice"
+check_exit "a 'nice' in the PATH of the caller is not used" 0 env PATH="${work}/shadow:${PATH}" "${work}/bin/run" true
 check "the umask is kept" "$(umask 027; run bash -c umask)" "0027"
 check "the folder is kept" "$(cd -- "${HOME}/image" && run pwd)" "${HOME}/image"
 check "a tool found in PATH is kept" "$(run bash -c 'command -v step')" "${work}/bin/step"
