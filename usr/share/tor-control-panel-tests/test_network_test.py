@@ -34,8 +34,18 @@ tcp_testlib.require_app()
 _REPLY = b'HTTP/1.0 200 OK\r\n\r\nNetworkManager is online\n'
 
 
+class _ProxyServer(socketserver.TCPServer):
+    """A proxy on a free localhost port."""
+
+    def __init__(self, handler: type) -> None:
+        super().__init__(('127.0.0.1', 0), handler)
+        self.logins: list = []
+
+
 class _HttpProxy(socketserver.StreamRequestHandler):
     """Records the login of one request, as 'user:password'."""
+
+    server: _ProxyServer
 
     def handle(self):
         login = None
@@ -49,6 +59,8 @@ class _HttpProxy(socketserver.StreamRequestHandler):
 
 class _Socks5Proxy(socketserver.StreamRequestHandler):
     """Records the login of one request, as (user, password)."""
+
+    server: _ProxyServer
 
     def _field(self) -> bytes:
         return self.rfile.read(self.rfile.read(1)[0])
@@ -124,13 +136,14 @@ class TestNetworkTest(TestCase):
     def _run_curl(self, handler, proxy_type: str, user: str, password: str) -> tuple:
         """Returns (result of the script, recorded logins, curl's arguments)."""
         with tempfile.TemporaryDirectory(prefix='tcp-test-') as tmp, \
-             socketserver.TCPServer(('127.0.0.1', 0), handler) as server:
-            server.logins = []
+             _ProxyServer(handler) as server:
             threading.Thread(target=server.serve_forever, daemon=True).start()
             curl = Path(tmp, 'curl.anondist-orig')
+            real_curl = shutil.which('curl')
+            assert real_curl is not None
             curl.write_text(
                 f'#!/bin/bash\nprintf "%s\\n" "$@" > {shlex.quote(tmp)}/args\n'
-                f'exec {shlex.quote(shutil.which("curl"))} "$@"\n', encoding='utf-8')
+                f'exec {shlex.quote(real_curl)} "$@"\n', encoding='utf-8')
             curl.chmod(0o755)
             config = (f'PROXY_TYPE={proxy_type}\nPROXY_HOST=127.0.0.1\n'
                       f'PROXY_PORT={server.server_address[1]}\n')
