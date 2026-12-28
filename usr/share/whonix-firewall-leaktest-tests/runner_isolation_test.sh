@@ -17,7 +17,9 @@ shopt -s shift_verbose
 export LC_ALL=C
 
 namespaces="$(ip netns list)"
-links="$(ip -oneline link show | grep --invert-match --extended-regexp '^[0-9]+: lo:' || true)"
+## Tunnel modules add their fallback devices (sit0@NONE, ...) to every new network namespace.
+links="$(ip -oneline link show)"
+links="$(grep --invert-match --extended-regexp '^[0-9]+: (lo:|[^ ]+@NONE:)' <<< "${links}" || true)"
 
 if [ -n "${namespaces}" ] || [ -n "${links}" ]; then
   printf '%s\n' "FAIL: case sees outside state: netns='${namespaces}' links='${links}'" >&2
