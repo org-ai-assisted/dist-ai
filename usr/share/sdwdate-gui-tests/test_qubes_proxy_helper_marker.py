@@ -28,14 +28,18 @@ class TestFailureMarker(unittest.TestCase):
         """Startup removes the marker before the failing attempt sets it."""
 
         ## safe-rm and touch are shadowed: the real marker path needs root.
-        ## qubesdb-read is shadowed to fail, so the script exits before its
-        ## endless wait for the server socket on every machine.
+        ## The first config read is shadowed to fail: it marks where the attempt
+        ## begins and ends the script before its endless wait for the socket.
         result = run_sourced(
             locate_script('sdwdate-gui-qubes-proxy-helper'),
             '''
             safe-rm() { printf 'REMOVE %s\\n' "${@: -1}"; }
             touch() { printf 'CREATE %s\\n' "${@: -1}"; }
-            qubesdb-read() { return 1; }
+            exec 3>&1
+            /usr/libexec/sdwdate-gui/sdwdate-gui-config-read() {
+              printf 'ATTEMPT %s\\n' "/run/sdwdate-gui-qubes-proxy-helper-failed" >&3
+              return 1
+            }
             source "${SDWDATE_GUI_SCRIPT}"
             ''',
         )
@@ -43,8 +47,11 @@ class TestFailureMarker(unittest.TestCase):
             line for line in result.stdout.splitlines() if MARKER in line
         ]
         self.assertEqual(
-            events, [f'REMOVE {MARKER}', f'CREATE {MARKER}'], result.stderr
+            events,
+            [f'REMOVE {MARKER}', f'ATTEMPT {MARKER}', f'CREATE {MARKER}'],
+            result.stderr,
         )
+        self.assertNotEqual(result.returncode, 0, result.stderr)
 
 
 if __name__ == '__main__':
