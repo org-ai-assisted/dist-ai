@@ -332,6 +332,9 @@ on_exit() {
       if [ "${vm_started}" = 'true' ] && [ ! -s "${stuck}" ]; then
          capture_frame "${stuck}" >/dev/null 2>&1 || true
       fi
+      if [ "${vm_started}" = 'true' ]; then
+         keep_failed_vm_evidence install "${vm}" || true
+      fi
       ## State card at failure time (which VM state died) -- complements the 99 failure frame.
       if [ "${vm_started}" = 'true' ]; then
          story_card 98 failure-vm-state "FAILED (rc=${rc}): ${die_reason:-no reason recorded}"

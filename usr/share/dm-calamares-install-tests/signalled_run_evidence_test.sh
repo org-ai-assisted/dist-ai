@@ -33,6 +33,7 @@ EOF
 cat > "${work}/vboxmanage" <<'EOF'
 #!/bin/bash
 printf '%s\n' "$*" >> "${RECORD}"
+[ "$1" != 'showvminfo' ] || printf '%s\n' 'VBox log text'
 EOF
 ## args: <tool> <shot-dir> <check-log>
 cat > "${work}/driver" <<'EOF'
@@ -99,6 +100,8 @@ assert "hanging screenshot: the VM is powered off before the KILL" powered_off
 killed_run ok
 assert "the VM is powered off" powered_off
 assert "the failure screen is published" test -s "${work}/shots/99-failure.png"
+assert "the VBox log is kept with the evidence" \
+   grep --quiet --recursive --include=VBox.log --fixed-strings -- 'VBox log text' "${work}/home/vm-failures"
 assert "the check log says FAILED" grep --quiet --fixed-strings -- 'FAILED (rc=143)' "${work}/check.log"
 assert "no success story is published" test -z "$(compgen -G "${work}/shots/7*" || true)"
 

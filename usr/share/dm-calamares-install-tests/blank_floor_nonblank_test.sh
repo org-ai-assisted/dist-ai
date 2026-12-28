@@ -132,8 +132,9 @@ check "nonblank: content-first stored the content frame" "${got}"
 
 ## black for 3 polls then content: polls past the black frames, returns 0, stores content.
 sd="${work}/sd2"; mkdir -p -- "${sd}"; shot_dir="${sd}"
+## The limit is far above the ~6s this takes: it must not run out on a loaded machine.
 plan "${black_png}" "${black_png}" "${black_png}" "${content_png}"
-rc=0; story_snap_nonblank 22 firmware-logo 5 || rc=1
+rc=0; story_snap_nonblank 22 firmware-logo 60 || rc=1
 check "nonblank: black-then-content polls through and returns success" "${rc}"
 got=0; [ "$(cat "${shot_calls}")" -ge 4 ] || got=1
 check "nonblank: black-then-content kept polling until content" "${got}"

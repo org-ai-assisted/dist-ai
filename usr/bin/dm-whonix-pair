@@ -271,8 +271,6 @@ gw_started='false'
 ws_started='false'
 ## Set at the normal end of a run and in die() (guard_teardown).
 run_finished='false'
-## Host-private evidence of failed runs (capture_failed_vm).
-FAILURE_DIR="${DM_WHONIX_PAIR_FAILURE_DIR:-${HOME:+${HOME}/dm-whonix-pair-failures}}"
 ## kvm arm: per-domain pristine base path (the overlay backing + the grubenv pinned backing),
 ## captured by restore_fresh before the disk is swapped to the disposable overlay.
 declare -A kvm_base_path=()
@@ -1351,22 +1349,13 @@ parse_args() {
    done
 }
 
-## Keep the evidence of a failed run's still-running VM. $1=label, $2=VM. The raw files stay private
-## in FAILURE_DIR, outside the VM folder, so re-importing the VM does not delete them. Only the
-## functional lane publishes the frame: a leak-lane console can show addresses.
+## Keep the evidence of a failed run's still-running VM. $1=label, $2=VM. Only the functional lane
+## publishes the frame: a leak-lane console can show addresses.
 capture_failed_vm() {
-   local label="$1" cap_vm="$2" out_dir
-   ( umask 077 && mkdir --parents -- "${FAILURE_DIR}" ) || return 0
-   ## mktemp: a fresh 0700 directory, never one another user prepared.
-   out_dir="$(mktemp --directory -- "${FAILURE_DIR}/$(date --utc +%Y%m%dT%H%M%SZ)-${label}.XXXXXX")" || return 0
-   if [ "${target}" = kvm ]; then
-      timeout --kill-after=1 "${VBOX_CAPTURE_LIMIT_S:-10}" "${GUESTCTL}" "${cap_vm}" shot "${out_dir}/screen.png" >/dev/null 2>&1 || true
-   else
-      vbox_capture_failure "${cap_vm}" "${out_dir}"
-   fi
-   printf '%s\n' "${me}: ${cap_vm}: failure evidence kept in ${out_dir}" >&2
-   if [ "${mode}" = 'functional' ] && [ -n "${shot_dir}" ] && [ -s "${out_dir}/screen.png" ]; then
-      cp -- "${out_dir}/screen.png" "${shot_dir}/97-${label}-at-failure.png" 2>/dev/null || true
+   local label="$1" cap_vm="$2"
+   keep_failed_vm_evidence "${label}" "${cap_vm}"
+   if [ "${mode}" = 'functional' ] && [ -n "${shot_dir}" ] && [ -s "${failure_evidence_dir}/screen.png" ]; then
+      cp -- "${failure_evidence_dir}/screen.png" "${shot_dir}/97-${label}-at-failure.png" 2>/dev/null || true
    fi
 }
 

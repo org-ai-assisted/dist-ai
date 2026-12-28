@@ -1420,6 +1420,23 @@ rt_sweep_eph_leftovers() {
    done < <(getent passwd | cut -d: -f1 | grep -- '^eph-inst-' || true)
 }
 
+## Move the evidence of failed VM runs (vbox-session.bsh keep_failed_vm_evidence) out of the home of
+## ACCOUNT, which is about to be deleted, into the root-only STATEDIR. Call it once the account has
+## no process left, so nothing can swap the directory meanwhile.
+rt_rescue_failure_evidence() {
+   local account="$1" statedir="$2" home evidence dest
+   home="$(getent passwd "${account}" | cut -d: -f6)" || return 0
+   evidence="${home}/vm-failures"
+   [ -d "${evidence}" ] && [ ! -L "${evidence}" ] || return 0
+   dest="${statedir}/vm-failures/${account}-$(date --utc +%Y%m%dT%H%M%SZ)"
+   if [ -n "${statedir}" ] && mkdir --parents -- "${statedir}/vm-failures" \
+      && mv --no-target-directory -- "${evidence}" "${dest}"; then
+      log notice "INVESTIGATE: failure evidence of '${account}' kept in '${dest}'"
+   else
+      log error "could not save the failure evidence of '${account}'; it is deleted with the account"
+   fi
+}
+
 ## Remove an ephemeral account and everything it owns: VirtualBox state (incl. a kept
 ## run's still-running VM), processes, home, and a kept run's staged ISO dir.
 rt_eph_reclaim() {
@@ -1461,6 +1478,7 @@ rt_eph_reclaim() {
       waited=$(( waited + 1 ))
       pkill --kill --uid "${account}" 2>/dev/null || true
    done
+   rt_rescue_failure_evidence "${account}" "${marker:+${rt_statedir:-}}"
    if ! userdel --remove -- "${account}"; then
       log warn "userdel '${account}' failed -- reap stray processes of that account and 'userdel --remove' it manually"
    fi

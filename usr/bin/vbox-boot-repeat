@@ -1,0 +1,150 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## Boot one VirtualBox VM from a snapshot over and over, to reproduce a boot that hangs only
+## sometimes. A boot counts as up once the guest's VBoxService reports to VBox.log. Each hang keeps
+## its evidence (vbox-session.bsh keep_failed_vm_evidence); the loop then goes on, to measure the rate.
+## Run it as the account that owns the VM, on a throwaway VM: every round discards the VM's state.
+##
+## Exit: 0 = no hang, 1 = at least one hang, 2 = could not test.
+
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+me="${0##*/}"
+VBOXMANAGE="${VBOXMANAGE:-VBoxManage}"
+GUESTCTL="${GUESTCTL:-vbox-ctl-local}"
+
+vm=''
+snapshot=''
+boots='50'
+limit='90'
+vm_started='false'
+
+lib="$(dirname -- "$(readlink --canonicalize -- "${BASH_SOURCE[0]}")")/../share/dm-smbios-reader-boot-tests/vbox-session.bsh"
+# shellcheck source=./usr/share/dm-smbios-reader-boot-tests/vbox-session.bsh
+source "${lib}"
+
+die() {
+  printf '%s\n' "${me}: ERROR: ${2}" >&2
+  exit "$1"
+}
+
+usage() {
+  printf '%s\n' "usage: ${me} --vm NAME --snapshot NAME [--boots N] [--limit SECONDS]
+
+--boots   number of boots (default ${boots})
+--limit   seconds a boot may take before it counts as hung (default ${limit})
+VM_FAILURE_DIR  where the evidence goes (default ~/vm-failures)"
+}
+
+## Not grep --quiet here and below: it closes the pipe early, and pipefail then reports a match as a failure.
+vm_is_off() {
+  "${VBOXMANAGE}" showvminfo "${vm}" --machinereadable | grep --extended-regexp '^VMState="(poweroff|aborted|saved)"$' >/dev/null
+}
+
+power_off() {
+  local _i
+  "${VBOXMANAGE}" controlvm "${vm}" poweroff >/dev/null 2>&1 || true
+  for _i in $(seq 60); do
+    if vm_is_off; then
+      vm_started='false'
+      ## The session lock is released a moment after the state changes.
+      sleep "${VBOX_BOOT_REPEAT_SETTLE:-2}"
+      return 0
+    fi
+    sleep 0.5
+  done
+  die 2 "'${vm}' does not power off"
+}
+
+# shellcheck disable=SC2317  ## runs via the EXIT trap
+on_exit() {
+  local rc=$?
+  [ "${vm_started}" != 'true' ] || "${VBOXMANAGE}" controlvm "${vm}" poweroff >/dev/null 2>&1 || true
+  exit "${rc}"
+}
+
+guest_is_up() {
+  "${VBOXMANAGE}" showvminfo "${vm}" --log 0 2>/dev/null | grep 'Guest Log: .* VBoxService ' >/dev/null
+}
+
+parse_args() {
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --vm|--snapshot|--boots|--limit)
+        [ "$#" -ge 2 ] || die 2 "$1 needs a value"
+        case "$1" in
+          --vm)
+            vm="$2"
+            ;;
+          --snapshot)
+            snapshot="$2"
+            ;;
+          --boots)
+            boots="$2"
+            ;;
+          --limit)
+            limit="$2"
+            ;;
+        esac
+        shift 2
+        ;;
+      -h|--help)
+        usage
+        exit 0
+        ;;
+      *)
+        usage >&2
+        die 2 "unknown argument: $1"
+        ;;
+    esac
+  done
+  if [ -z "${vm}" ] || [ -z "${snapshot}" ]; then
+    die 2 '--vm and --snapshot are required'
+  fi
+  [[ "${boots}" =~ ^[1-9][0-9]{0,4}$ ]] || die 2 '--boots needs a positive number'
+  [[ "${limit}" =~ ^[1-9][0-9]{0,4}$ ]] || die 2 '--limit needs a positive number'
+}
+
+main() {
+  local n started hangs=0
+  parse_args "$@"
+  ## A leak test must not run next to other VMs. The lock tool sets DM_VM_LOCK_HELD for its command.
+  if [ -z "${DM_VM_LOCK_HELD:-}" ]; then
+    ## style-ok: R-103 -- intentional re-exec: hold the VM-work lock for the whole loop.
+    exec dm-vm-lock acquire --class work --ttl "$(( boots * (limit + 90) + 60 ))" -- "$0" "$@"
+  fi
+  vm_is_off || die 2 "'${vm}' is running or does not exist; refusing to touch it"
+  trap on_exit EXIT
+  for (( n = 1; n <= boots; n++ )); do
+    "${VBOXMANAGE}" snapshot "${vm}" restore "${snapshot}" >/dev/null || die 2 "cannot restore snapshot '${snapshot}'"
+    vm_started='true'
+    "${VBOXMANAGE}" startvm "${vm}" --type headless >/dev/null || die 2 "cannot start '${vm}'"
+    started="${SECONDS}"
+    until guest_is_up || [ "$(( SECONDS - started ))" -ge "${limit}" ]; do
+      sleep 0.5
+    done
+    if guest_is_up; then
+      printf '%s\n' "boot ${n}/${boots}: up"
+    else
+      hangs=$(( hangs + 1 ))
+      printf '%s\n' "boot ${n}/${boots}: HUNG after ${limit}s"
+      keep_failed_vm_evidence "boot-${n}" "${vm}"
+    fi
+    power_off
+  done
+  printf '%s\n' "${me}: ${hangs} of ${boots} boots hung"
+  [ "${hangs}" -eq 0 ] || exit 1
+}
+
+main "$@"

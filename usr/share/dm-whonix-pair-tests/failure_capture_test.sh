@@ -29,7 +29,7 @@ cleanup() { safe-rm --recursive --force -- "${work}"; }
 trap cleanup EXIT
 
 export RECORD="${work}/record"
-export DM_WHONIX_PAIR_FAILURE_DIR="${work}/failures"
+export VM_FAILURE_DIR="${work}/failures"
 export VBOX_CAPTURE_LIMIT_S=2
 
 cat > "${work}/guestctl" <<'EOF'
@@ -69,7 +69,7 @@ esac
 [ "${STUB_MODE:-}" != 'fail' ] || exit 1
 [ "${STUB_MODE:-}" != 'hang' ] || exec sleep 60
 if [ "$3" = 'dumpvmcore' ]; then
-   printf '\0\1%s\0' 'Linux version 6.12 test' > "${4#--filename=}"
+   printf '\0\1%s\0' 'Linux version 6.12 test' "${STUB_KERNEL_TEXT:-nothing special}" > "${4#--filename=}"
 fi
 printf '%s\n' "output of $*"
 EOF
@@ -154,6 +154,21 @@ assert "evidence directory is private" \
 assert "functional lane publishes the frame" test -s "${work}/shots/97-gateway-at-failure.png"
 assert "a VM that was not started is not captured" test -z "$(line_of 'shot WS')"
 
+## The first look at the evidence, written next to it.
+summary_has() { grep --quiet --fixed-strings -- "$1" "${work}"/failures/*-gateway.*/summary.txt; }
+assert "summary: guest services never came up" summary_has 'no sign of VBoxService'
+assert "summary: no kernel problem claimed" summary_has 'no known problem message found'
+STUB_KERNEL_TEXT='WARNING: CPU: 1 PID: 304 at kernel/rcu/tree_exp.h:772 rcu_exp_handler+0x5c/0xf0' run_exit 2 functional >/dev/null
+assert "summary: kernel warning shown" summary_has 'WARNING: CPU: 1 PID: 304'
+assert "summary: vboxguest bug named" summary_has 'issues/940'
+STUB_KERNEL_TEXT='BUG: soft lockup - CPU#1 stuck for 26s! [modprobe:300]' run_exit 2 functional >/dev/null
+assert "summary: other kernel bug shown" summary_has 'BUG: soft lockup - CPU#1'
+assert "summary: other kernel bug not called the vboxguest bug" test -z "$(summary_has 'issues/940' && printf '%s' found)"
+STUB_KERNEL_TEXT='WARNING: CPU: %d PID: %d at %s:%d %pS' run_exit 2 functional >/dev/null
+assert "summary: a bare message text of the kernel image is not a problem" summary_has 'no known problem message found'
+run_exit 2 functional fail >/dev/null
+assert "summary: unreadable memory is reported as UNKNOWN" summary_has 'Guest kernel: UNKNOWN'
+
 rc="$(run_exit 5 leak)"
 assert "leak lane: evidence kept" kept screen.png
 assert "leak lane: frame NOT published" test ! -e "${work}/shots/97-gateway-at-failure.png"
@@ -202,7 +217,7 @@ assert "TERM during the power-off wait: Gateway capture preserved" \
    test -n "$(find "${work}/artifacts" -name '*.pcap' 2>/dev/null)"
 
 rc=0
-env --unset=HOME --unset=DM_WHONIX_PAIR_FAILURE_DIR XDG_DATA_HOME="${work}" "${tool}" --help >/dev/null || rc=$?
+env --unset=HOME --unset=VM_FAILURE_DIR XDG_DATA_HOME="${work}" "${tool}" --help >/dev/null || rc=$?
 assert "starts without HOME" test "${rc}" -eq 0
 
 safe-rm --force -- "${RECORD}.off-WS"

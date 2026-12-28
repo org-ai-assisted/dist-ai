@@ -1,0 +1,101 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## vbox-boot-repeat must count a hung boot, keep its evidence, go on, and exit 1 -- and must not touch
+## a VM that is already running. Drives the real tool; only the VM tools are stubs. No VM, no root.
+
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+here="$(cd -- "$(dirname -- "$(readlink --canonicalize -- "$0")")" && pwd)"
+tool="${here}/../../bin/vbox-boot-repeat"
+[ -x "${tool}" ] || { printf '%s\n' "FAIL: vbox-boot-repeat not found at ${tool}" >&2; exit 1; }
+
+work="$(mktemp --directory --tmpdir vbox-boot-repeat.XXXXXX)"
+# shellcheck disable=SC2317  # invoked via the EXIT trap
+cleanup() { safe-rm --recursive --force -- "${work}"; }
+trap cleanup EXIT
+
+export STATE="${work}/state"
+export RECORD="${work}/record"
+export VM_FAILURE_DIR="${work}/failures"
+export VBOX_CAPTURE_LIMIT_S=2
+export VBOX_BOOT_REPEAT_SETTLE=0
+export DM_VM_LOCK_HELD=work
+
+cat > "${work}/guestctl" <<'EOS'
+#!/bin/bash
+printf '%s\n' 'PNG' > "$3"
+EOS
+## Boot number HANG_AT never logs VBoxService.
+cat > "${work}/vboxmanage" <<'EOS'
+#!/bin/bash
+printf '%s\n' "$*" >> "${RECORD}"
+case "$*" in
+  *--machinereadable)
+    printf '%s\n' "VMState=\"$(cat -- "${STATE}")\""
+    ;;
+  'startvm '*)
+    printf '%s\n' 'running' > "${STATE}"
+    ;;
+  'controlvm '*' poweroff')
+    printf '%s\n' 'poweroff' > "${STATE}"
+    ;;
+  *' --log 0')
+    [ "$(grep --count '^startvm ' -- "${RECORD}")" = "${HANG_AT}" ] \
+      || printf '%s\n' '00:00:16.7 VMMDev: Guest Log: 00:00:00.0 main     VBoxService 7.2.12'
+    ;;
+esac
+EOS
+chmod 0755 -- "${work}/guestctl" "${work}/vboxmanage"
+export GUESTCTL="${work}/guestctl"
+export VBOXMANAGE="${work}/vboxmanage"
+
+pass=0
+fail=0
+assert() {
+  local label="$1"
+  shift
+  if "$@"; then
+    pass=$(( pass + 1 ))
+    printf '%s\n' "PASS: ${label}"
+  else
+    fail=$(( fail + 1 ))
+    printf '%s\n' "FAIL: ${label}"
+  fi
+}
+## $1: VM state at the start, $2: boot that hangs (0 = none). Sets rc.
+repeat() {
+  printf '%s\n' "$1" > "${STATE}"
+  true > "${RECORD}"
+  rc=0
+  HANG_AT="$2" "${tool}" --vm testvm --snapshot start --boots 3 --limit 1 > "${work}/out" 2>&1 || rc=$?
+}
+evidence_dirs() { find "${work}/failures" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc --lines; }
+
+repeat poweroff 0
+assert "no hang: exit 0" test "${rc}" -eq 0
+assert "no hang: no evidence kept" test "$(evidence_dirs)" -eq 0
+
+repeat poweroff 2
+assert "a hang: exit 1" test "${rc}" -eq 1
+assert "a hang: counted, and the loop went on" grep --quiet --fixed-strings -- '1 of 3 boots hung' "${work}/out"
+assert "a hang: evidence kept once" test "$(evidence_dirs)" -eq 1
+assert "every boot starts from the snapshot" test "$(grep --count --line-regexp 'snapshot testvm restore start' "${RECORD}")" -eq 3
+assert "the VM ends powered off" test "$(cat -- "${STATE}")" = poweroff
+
+repeat running 0
+assert "a running VM: exit 2" test "${rc}" -eq 2
+assert "a running VM: not touched" test -z "$(grep --extended-regexp '^(snapshot|startvm|controlvm)' "${RECORD}" || true)"
+
+printf '%s\n' "" "${pass} pass, ${fail} fail, 0 skip"
+[ "${fail}" -eq 0 ] || exit 1

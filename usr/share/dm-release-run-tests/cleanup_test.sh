@@ -163,6 +163,20 @@ printf '%s\n' "${kept_dir}" > "${marker}"
 rt_eph_reclaim 'eph-inst-kicksecure-18-2-3-5' >/dev/null 2>&1
 check "reclaim: removes the kept staged ISO dir" "$([ ! -e "${kept_dir}" ] && printf '%s' "true" || printf '%s' "false")"
 
+## (c2) evidence of a failed VM run outlives the account: moved out BEFORE userdel deletes the home.
+mkdir --parents -- "${eph_home}/vm-failures/run1"
+printf '%s\n' 'evidence' > "${eph_home}/vm-failures/run1/summary.txt"
+rt_eph_reclaim 'eph-inst-kicksecure-18-2-3-5' >/dev/null 2>&1
+check "reclaim: failure evidence moved to the root-only state dir" \
+   "$(compgen -G "${DM_RELEASE_RUN_STATE_DIR}/vm-failures/eph-inst-kicksecure-18-2-3-5-*/run1/summary.txt" >/dev/null && [ ! -e "${eph_home}/vm-failures" ] && printf '%s' "true" || printf '%s' "false")"
+## The account controls its home: root must not move what a planted symlink points to.
+mkdir --parents -- "${work}/elsewhere"
+ln --symbolic -- "${work}/elsewhere" "${eph_home}/vm-failures"
+rt_eph_reclaim 'eph-inst-kicksecure-18-2-3-5' >/dev/null 2>&1
+check "reclaim: a symlinked evidence dir is not followed" \
+   "$([ -L "${eph_home}/vm-failures" ] && [ -d "${work}/elsewhere" ] && printf '%s' "true" || printf '%s' "false")"
+safe-rm --force -- "${eph_home}/vm-failures"
+
 ## (d) defense in depth: a marker path outside ISO_DIR/.built-*, or one escaping it
 ## with '..', is never removed.
 victim="${work}/victim"

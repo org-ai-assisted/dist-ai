@@ -68,6 +68,7 @@ lines). Trust that command, not this table.
 | `vbox-image-test-batch` (default lane batch) | shipping | `usr/bin/vbox-image-test-batch` (mode required: `--run` dispatches the multi-hour OVH batch, `--dry-run`/`--print-lanes` previews; neither = exit 64) |
 | `dm-whonix-pair`         | shipping | `usr/bin/dm-whonix-pair` (+ `usr/share/dm-whonix-pair-tests/`) |
 | `dm-upgrade-regression`  | shipping | `usr/bin/dm-upgrade-regression` (+ `usr/share/dm-upgrade-regression-tests/`) |
+| `vbox-boot-repeat`       | shipping | `usr/bin/vbox-boot-repeat` (reproduce a boot that hangs only sometimes) |
 | `dm-shared-apt-repo`     | shipping | `usr/bin/dm-shared-apt-repo` |
 | `iso-download`           | shipping | `usr/bin/iso-download` (+ `usr/share/iso-download-tests/`) |
 | `dm-reproducible-build-tests` | shipping | `usr/share/dm-reproducible-build-tests/` |

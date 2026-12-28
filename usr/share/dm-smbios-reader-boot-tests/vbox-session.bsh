@@ -181,6 +181,54 @@ vbox_capture_failure() {
    return 0
 }
 
+## First look at the evidence in OUT_DIR: did the guest's services start, and what did its kernel
+## complain about. A hint for whoever investigates, never a verdict.
+## Whole messages with real numbers only: the kernel image itself contains the bare message texts.
+vm_failure_summary() {
+   local out_dir="$1" problems=''
+   if [ -s "${out_dir}/guest-memory.txt.gz" ]; then
+      problems="$(timeout --kill-after=1 "${VBOX_CAPTURE_LIMIT_S:-10}" zcat -- "${out_dir}/guest-memory.txt.gz" 2>/dev/null \
+         | grep --extended-regexp '^(MESSAGE=)?(WARNING: CPU: [0-9]+ PID: |BUG: .*[0-9]|Oops: |Kernel panic - not syncing: |rcu: INFO: rcu_|INFO: task .*:[0-9]+ blocked )' \
+         | grep --invert-match --fixed-strings '%' \
+         | sed 's/^MESSAGE=//' | cut --characters=1-200 | sort --unique | head --lines=20)" || true
+   fi
+   if grep --quiet 'Guest Log: .* VBoxService ' -- "${out_dir}/VBox.log" 2>/dev/null; then
+      printf '%s\n' 'Boot: VBoxService started.'
+   else
+      printf '%s\n' 'Boot: no sign of VBoxService, the guest probably stopped before its services came up.'
+   fi
+   if [ ! -s "${out_dir}/guest-memory.txt.gz" ]; then
+      printf '%s\n' 'Guest kernel: UNKNOWN, its memory could not be read.'
+   elif [ -z "${problems}" ]; then
+      printf '%s\n' 'Guest kernel: no known problem message found.'
+   else
+      printf '%s\n' 'Guest kernel messages to investigate:' "${problems}"
+   fi
+   if grep --quiet --extended-regexp 'at kernel/rcu/.*(rcu_exp_handler|rcu_sched_clock_irq)' <<< "${problems}"; then
+      printf '%s\n' 'Looks like the vboxguest bug https://github.com/VirtualBox/virtualbox/issues/940 -- confirm it.'
+   fi
+}
+
+## Keep the evidence of the still-running VM $2 of a failed run; $1 = label. Sets failure_evidence_dir
+## (empty when no directory could be made). Private, and outside the VM folder, so re-importing the VM
+## does not delete it. dm-release-run moves it out before it removes an ephemeral account.
+keep_failed_vm_evidence() {
+   local label="$1" cap_vm="$2" base
+   failure_evidence_dir=''
+   base="${VM_FAILURE_DIR:-${HOME:+${HOME}/vm-failures}}"
+   ( umask 077 && mkdir --parents -- "${base}" ) || return 0
+   ## mktemp: a fresh 0700 directory, never one another user prepared.
+   failure_evidence_dir="$(mktemp --directory -- "${base}/$(date --utc +%Y%m%dT%H%M%SZ)-${label}.XXXXXX")" || return 0
+   if [ "${target:-}" = kvm ]; then
+      timeout --kill-after=1 "${VBOX_CAPTURE_LIMIT_S:-10}" "${GUESTCTL}" "${cap_vm}" shot "${failure_evidence_dir}/screen.png" >/dev/null 2>&1 || true
+   else
+      vbox_capture_failure "${cap_vm}" "${failure_evidence_dir}"
+      vm_failure_summary "${failure_evidence_dir}" > "${failure_evidence_dir}/summary.txt" || true
+      cat -- "${failure_evidence_dir}/summary.txt" >&2 || true
+   fi
+   printf '%s\n' "${me}: ${cap_vm}: INVESTIGATE: failure evidence kept in ${failure_evidence_dir}" >&2
+}
+
 ## Shut the guest down CLEANLY (ACPI power button) and wait for it to power off, so a
 ## just-applied upgrade's filesystem/apt state is flushed -- a hard `controlvm
 ## poweroff` right after upgrade-nonroot can corrupt the persisted disk. Falls back to
@@ -282,5 +330,8 @@ boot_installed() {
    ( select_installed_mode_offline "${mode}" "${disk}" "${passphrase_file:-}" "$(disk_format_for "${disk}")" ) || return 1
    "${VBOXMANAGE}" startvm "${vm}" --type headless >/dev/null
    unlock_luks "${role}"
-   wait_guestcontrol_ready "${account}" 300
+   wait_guestcontrol_ready "${account}" 300 && return 0
+   ## Now, not at the end of the run: the next step may power the stuck guest off.
+   keep_failed_vm_evidence "boot-${role}" "${vm}" || true
+   return 1
 }
