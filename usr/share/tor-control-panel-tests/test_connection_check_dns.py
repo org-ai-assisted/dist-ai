@@ -120,16 +120,24 @@ class TestConnectionCheckDns(TestCase):
         for resolv_conf in (
             'nameserver 10.0.0.1\n',
             '## comment\nnameserver 10.0.0.1\n',
-            'search example\n\n  nameserver 10.0.0.1',
+            'search example\n\nnameserver\t10.0.0.1',
         ):
             with self.subTest(resolv_conf=resolv_conf):
                 calls, emitted = self._run_check(resolv_conf)
                 self.assertEqual(calls, [])
                 self.assertEqual(emitted, ['present'])
 
-    def test_commented_nameserver_does_not_count(self):
-        calls, _ = self._run_check('#nameserver 10.0.0.1\n')
-        self.assertEqual(calls, ['anon-dns-add', 'anon-dns-remove'])
+    def test_ignored_nameserver_does_not_count(self):
+        ## glibc skips these lines too.
+        for resolv_conf in (
+            '#nameserver 10.0.0.1\n',
+            '  nameserver 10.0.0.1\n',
+            'nameserver #10.0.0.1\n',
+            'nameserver\n10.0.0.1\n',
+        ):
+            with self.subTest(resolv_conf=resolv_conf):
+                calls, _ = self._run_check(resolv_conf)
+                self.assertEqual(calls, ['anon-dns-add', 'anon-dns-remove'])
 
 
 if __name__ == '__main__':
