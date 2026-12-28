@@ -165,7 +165,7 @@ fi
 if grep --quiet --extended-regexp '^(Remv|Purg) ' <<< "${plan}"; then
   die 1 "the upgrade would remove packages (see 'Remv' / 'Purg' above); nothing installed"
 fi
-same_version="$(awk '$1 == "Inst" && substr($3, 2, length($3) - 2) == substr($4, 2) { print $2 }' <<< "${plan}")"
+same_version="$(awk '$1 == "Inst" && $3 == "[" substr($4, 2) "]" { print $2 }' <<< "${plan}")"
 [ -z "${same_version}" ] \
   || printf '%s\n' "${me}: WARNING: same version, other build, possibly an OLDER one: ${same_version//$'\n'/ }" >&2
 if [ "${dry_run}" = "true" ]; then
