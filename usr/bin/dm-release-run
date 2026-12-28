@@ -1478,10 +1478,7 @@ rt_eph_reclaim() {
       waited=$(( waited + 1 ))
       pkill --kill --uid "${account}" 2>/dev/null || true
    done
-   ## With a process left, userdel refuses and the home stays, evidence included.
-   if ! pgrep --uid "${account}" >/dev/null 2>&1; then
-      rt_rescue_failure_evidence "${account}" "${marker:+${rt_statedir:-}}"
-   fi
+   rt_rescue_failure_evidence "${account}" "${marker:+${rt_statedir:-}}"
    if ! userdel --remove -- "${account}"; then
       log warn "userdel '${account}' failed -- reap stray processes of that account and 'userdel --remove' it manually"
    fi
