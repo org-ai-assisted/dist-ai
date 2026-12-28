@@ -36,6 +36,8 @@ die(){
 }
 
 script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
+# shellcheck source=../libexec/dist-ai/sandbox-has.bsh
+source "${script_dir}/../libexec/dist-ai/sandbox-has.bsh"
 if [ -d "${script_dir}/../share/website-tests/jsfuzz" ]; then
    jsfuzz_dir="${script_dir}/../share/website-tests/jsfuzz"
 else
@@ -99,7 +101,7 @@ if [ "${run_local}" != '1' ]; then
    fi
    : "${QUBE_CTL_TARGET:=temp-claude}"
    export QUBE_CTL_TARGET
-   sandbox exec --pid-scope private -- type sandbox-confine >/dev/null 2>&1 \
+   sandbox_has type sandbox-confine \
       || die 'sandbox is missing sandbox-confine (bwrap confinement)'
 fi
 

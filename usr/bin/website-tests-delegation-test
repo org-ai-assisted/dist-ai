@@ -491,5 +491,41 @@ else
    fail 'website-tests-sandbox not found for the target-default check'
 fi
 
+## Scenario 9: a sandbox that refuses the connection (`sandbox` exits 74) is not one that lacks a
+## tool. Every driver must stop with the real error and provision nothing: reinstalling Playwright
+## over a refused connection turned one ssh reset into a failed deploy gate.
+cat > "${stub_dir}/sandbox" <<'SBSTUB'
+#!/bin/bash
+case "$1" in
+   exec)
+      printf '%s\n' 'Connection reset by peer' >&2
+      exit 74
+      ;;
+esac
+exit 0
+SBSTUB
+chmod +x -- "${stub_dir}/sandbox"
+refused_root="${stub_dir}/refusedroot"
+mkdir --parents -- "${refused_root}"
+printf '%s\n' '<!doctype html><title>t</title>' > "${refused_root}/index.html"
+for driver in website-tests webcheck-axe webcheck-cspell webcheck-domsnap webcheck-taptarget webcheck-vnu webcheck-lint; do
+   prov_cap="${stub_dir}/refused-provision"
+   refused_out="${stub_dir}/refused.log"
+   safe-rm --force -- "${prov_cap}"
+   driver_rc=0
+   env --unset=DIST_AI_IN_SANDBOX --unset=WEBSITE_TESTS_NO_SANDBOX \
+       PATH="${stub_dir}:${PATH}" QUBE_CTL_TARGET='temp-claude' WEBCHECK_NO_LOCAL=1 \
+       PROVISION_ARGV_CAPTURE="${prov_cap}" \
+       "${script_dir}/${driver}-sandbox" "${refused_root}" > "${refused_out}" 2>&1 || driver_rc="$?"
+   if [ "${driver_rc}" -eq 1 ] && [ ! -e "${prov_cap}" ] \
+      && grep --quiet 'could not reach the sandbox: .*Connection reset by peer' -- "${refused_out}"; then
+      pass "${driver}-sandbox: a refused connection stops it, nothing is provisioned"
+   else
+      fail "${driver}-sandbox: a refused connection gave rc=${driver_rc}, provisioned: $(cat -- "${prov_cap}" 2>/dev/null || true), output: $(tail -n 2 -- "${refused_out}")"
+   fi
+done
+printf '%s\n' '#!/bin/bash' 'exit 0' > "${stub_dir}/sandbox"
+chmod +x -- "${stub_dir}/sandbox"
+
 printf '%s\n' "website-tests-delegation-test: ${pass_count} pass, ${fail_count} fail, 0 skip"
 [ "${fail_count}" -eq 0 ]

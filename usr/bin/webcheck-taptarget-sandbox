@@ -60,6 +60,8 @@ done
 [ -z "${paths_file}" ] || [ -f "${paths_file}" ] || die "paths-file not found: ${paths_file}"
 
 script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
+# shellcheck source=../libexec/dist-ai/sandbox-has.bsh
+source "${script_dir}/../libexec/dist-ai/sandbox-has.bsh"
 if [ -d "${script_dir}/../lib/python3/dist-packages/dist_ai/webcheck" ]; then
    core_src="${script_dir}/../lib/python3/dist-packages/dist_ai"
 else
@@ -101,11 +103,11 @@ export QUBE_CTL_TARGET
 
 ## Playwright venv + chromium engine. Provision once if absent; a failed provision fails the gate,
 ## never skips (mirrors webcheck-axe-sandbox).
-if ! sandbox exec --pid-scope private -- test -x "${SANDBOX_VENV_PY}" >/dev/null 2>&1; then
+if ! sandbox_has test -x "${SANDBOX_VENV_PY}"; then
    printf '%s\n' 'webcheck-taptarget-sandbox: provisioning Playwright in the sandbox (one-time)...' >&2
    provision --target "${QUBE_CTL_TARGET}" playwright >&2 \
       || die "sandbox is not provisioned for Playwright and provisioning failed (provision --target ${QUBE_CTL_TARGET} playwright)"
-   sandbox exec --pid-scope private -- test -x "${SANDBOX_VENV_PY}" >/dev/null 2>&1 \
+   sandbox_has test -x "${SANDBOX_VENV_PY}" \
       || die 'Playwright venv still absent after provisioning'
 fi
 

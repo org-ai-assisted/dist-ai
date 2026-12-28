@@ -42,6 +42,8 @@ fi
 [ "$#" -gt 0 ] || die 'usage: webcheck-lighthouse-sandbox [--write-baseline] <site-root> [...]'
 
 script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
+# shellcheck source=../libexec/dist-ai/sandbox-has.bsh
+source "${script_dir}/../libexec/dist-ai/sandbox-has.bsh"
 if [ -d "${script_dir}/../share/website-tests" ]; then
    tests_dir="${script_dir}/../share/website-tests"
    core_src="${script_dir}/../lib/python3/dist-packages/dist_ai"
@@ -129,7 +131,7 @@ if [ "${write_baseline}" = '1' ] && [ "${rc}" = '0' ]; then
    while IFS= read -r remote_root; do
       base="$(basename -- "${remote_root}")"
       bfile="lighthouse-baseline-${base}.txt"
-      if sandbox exec --pid-scope private -- test -f "${SANDBOX_WORKDIR}/baselines/${bfile}"; then
+      if sandbox_has test -f "${SANDBOX_WORKDIR}/baselines/${bfile}"; then
          sandbox exec --pid-scope private -- cat "${SANDBOX_WORKDIR}/baselines/${bfile}" \
             > "${baselines_src}/${bfile}" \
             || die "failed to copy back ${bfile}"

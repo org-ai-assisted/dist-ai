@@ -41,6 +41,8 @@ die(){
 }
 
 script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
+# shellcheck source=../libexec/dist-ai/sandbox-has.bsh
+source "${script_dir}/../libexec/dist-ai/sandbox-has.bsh"
 if [ -d "${script_dir}/../share/website-tests" ]; then
    tests_dir="${script_dir}/../share/website-tests"
 else
@@ -167,17 +169,15 @@ synced=1
 ## if any fails (also when sandbox-confine itself is absent: provision installs it); a failed
 ## provision fails the gate, never skips.
 readonly ENGINE_LAUNCH_PROBE='import sys; from playwright.sync_api import sync_playwright; p = sync_playwright().start(); [getattr(p, e).launch().close() for e in sys.argv[1:]]; p.stop()'
-engines_launch(){
-   sandbox exec --pid-scope private -- sandbox-confine --profile playwright --workdir "${SANDBOX_WORKDIR}" -- \
-      "${SANDBOX_VENV_PY}" -I -c "${ENGINE_LAUNCH_PROBE}" "${_wcb_engines[@]}"
-}
-if ! engines_launch >/dev/null 2>&1; then
+engines_launch=(sandbox-confine --profile playwright --workdir "${SANDBOX_WORKDIR}" --
+   "${SANDBOX_VENV_PY}" -I -c "${ENGINE_LAUNCH_PROBE}" "${_wcb_engines[@]}")
+if ! sandbox_has "${engines_launch[@]}"; then
    printf '%s\n' "website-tests-sandbox: provisioning Playwright engines [${WEBCHECK_BROWSERS}] in the sandbox..." >&2
    ## provision is a SEPARATE tool, not a `sandbox` subcommand; --target goes before the
    ## component. PLAYWRIGHT_ENGINES pins the set to exactly what this lane requests.
    PLAYWRIGHT_ENGINES="${WEBCHECK_BROWSERS}" provision --target "${QUBE_CTL_TARGET}" playwright >&2 \
       || die "sandbox is not provisioned for Playwright and provisioning failed (provision --target ${QUBE_CTL_TARGET} playwright)"
-   engines_launch >&2 \
+   sandbox exec --pid-scope private -- "${engines_launch[@]}" >&2 \
       || die "Playwright engine(s) still do not launch after provisioning (wanted: ${WEBCHECK_BROWSERS})"
 fi
 

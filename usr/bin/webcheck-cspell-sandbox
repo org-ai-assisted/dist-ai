@@ -51,6 +51,8 @@ fi
 [ "$#" -gt 0 ] || die 'usage: webcheck-cspell-sandbox [--write-baseline] <site-root> [...]'
 
 script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
+# shellcheck source=../libexec/dist-ai/sandbox-has.bsh
+source "${script_dir}/../libexec/dist-ai/sandbox-has.bsh"
 if [ -d "${script_dir}/../share/website-tests" ]; then
    tests_dir="${script_dir}/../share/website-tests"
    core_src="${script_dir}/../lib/python3/dist-packages/dist_ai"
@@ -134,7 +136,7 @@ if [ "${DIST_AI_IN_SANDBOX:-}" = '1' ] || [ "${WEBSITE_TESTS_NO_SANDBOX:-}" = '1
 fi
 : "${QUBE_CTL_TARGET:=temp-claude}"
 export QUBE_CTL_TARGET
-sandbox exec --pid-scope private -- type sandbox-confine >/dev/null 2>&1 \
+sandbox_has type sandbox-confine \
    || die 'sandbox is missing sandbox-confine (bwrap confinement)'
 
 ## --- provision cspell (idempotent, forget-proof: the safe path is the DEFAULT) ---------------
@@ -144,9 +146,9 @@ sandbox exec --pid-scope private -- type sandbox-confine >/dev/null 2>&1 \
 ## CSPELL_PKG exactly, so the guard must enforce the SAME version, else a different 8.x already on
 ## PATH (or a node-20-incompatible 10.x) silently runs the lane on an unpinned cspell. `cspell
 ## --version` prints just the version string, e.g. "8.19.4" (grep -Fx: fixed-string whole-line).
-if ! sandbox exec --pid-scope private -- sh -c "cspell --version 2>/dev/null | grep -Fxq '${CSPELL_VERSION}'"; then
+if ! sandbox_has sh -c "cspell --version 2>/dev/null | grep -Fxq '${CSPELL_VERSION}'"; then
    printf '%s\n' "webcheck-cspell-sandbox: installing pinned ${CSPELL_PKG} in the sandbox (one-time)..." >&2
-   if ! sandbox exec --pid-scope private -- sh -c 'command -v npm >/dev/null 2>&1'; then
+   if ! sandbox_has sh -c 'command -v npm >/dev/null 2>&1'; then
       printf '%s\n' 'webcheck-cspell-sandbox: installing nodejs + npm in the sandbox (signed apt)...' >&2
       sandbox exec --pid-scope host -- sudo apt-get install --yes nodejs npm >&2 \
          || die 'could not install nodejs/npm in the sandbox'
@@ -226,7 +228,7 @@ if [ "${write_baseline}" = '1' ] && [ "${rc}" = '0' ]; then
    for root in "$@"; do
       base="$(site_name "${root}")"
       bfile="cspell-baseline-${base}.txt"
-      if sandbox exec --pid-scope private -- test -f "${SANDBOX_WORKDIR}/cspell-baselines/${bfile}"; then
+      if sandbox_has test -f "${SANDBOX_WORKDIR}/cspell-baselines/${bfile}"; then
          sandbox pull "${SANDBOX_WORKDIR}/cspell-baselines/${bfile}" "${baselines_src}/" \
             || die "failed to copy back ${bfile}"
          printf '%s\n' "seeded ${baselines_src}/${bfile}" >&2

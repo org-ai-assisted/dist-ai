@@ -33,6 +33,8 @@ die(){
 }
 
 script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
+# shellcheck source=../libexec/dist-ai/sandbox-has.bsh
+source "${script_dir}/../libexec/dist-ai/sandbox-has.bsh"
 if [ -d "${script_dir}/../share/website-tests" ]; then
    tests_dir="${script_dir}/../share/website-tests"
 else
@@ -76,7 +78,7 @@ fi
 : "${QUBE_CTL_TARGET:=temp-claude}"
 export QUBE_CTL_TARGET
 
-sandbox exec --pid-scope private -- type sandbox-confine >/dev/null 2>&1 \
+sandbox_has type sandbox-confine \
    || die 'sandbox is missing sandbox-confine (bwrap confinement)'
 
 ## Stage the confined helper + the stylelint config + each site root (no .git) into one

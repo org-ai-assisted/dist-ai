@@ -1,0 +1,24 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## Source-only: defines one function and runs nothing.
+## style-ok: no-strict -- sourced fragment; the sourcing script owns errexit/nounset/pipefail.
+
+## sandbox_has CMD [ARG...] -- run a check in the sandbox: 0 = it succeeded, 1 = it did not.
+## A sandbox that could not be asked (`sandbox` exits 74) ends the script: read as "no", one refused
+## connection reinstalls what is already there.
+## Not for a subshell or command substitution, where the exit would end only that.
+sandbox_has(){
+  local output rc
+  rc=0
+  output="$(sandbox exec --pid-scope private -- "$@" 2>&1 </dev/null)" || rc="$?"
+  if [ "${rc}" -eq 74 ]; then
+    printf '%s\n' "${0##*/}: could not reach the sandbox: ${output}" >&2
+    exit 1
+  fi
+  [ "${rc}" -eq 0 ]
+}

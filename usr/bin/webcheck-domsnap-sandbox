@@ -48,6 +48,8 @@ fi
 [ "$#" -gt 0 ] || die 'usage: webcheck-domsnap-sandbox [--promote] <site-root> [...]'
 
 script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
+# shellcheck source=../libexec/dist-ai/sandbox-has.bsh
+source "${script_dir}/../libexec/dist-ai/sandbox-has.bsh"
 if [ -d "${script_dir}/../share/website-tests" ]; then
    tests_dir="${script_dir}/../share/website-tests"
    core_src="${script_dir}/../lib/python3/dist-packages/dist_ai"
@@ -68,12 +70,12 @@ command -v sandbox >/dev/null 2>&1 \
 export QUBE_CTL_TARGET
 
 ## --- provision: Playwright venv + chromium, then Pillow/imagehash for diff.py ----------------
-if ! sandbox exec --pid-scope private -- test -x "${SANDBOX_VENV_PY}" >/dev/null 2>&1; then
+if ! sandbox_has test -x "${SANDBOX_VENV_PY}"; then
    printf '%s\n' 'webcheck-domsnap-sandbox: provisioning Playwright in the sandbox (one-time)...' >&2
    provision --target "${QUBE_CTL_TARGET}" playwright >&2 \
       || die "sandbox is not provisioned for Playwright (provision --target ${QUBE_CTL_TARGET} playwright)"
 fi
-if ! sandbox exec --pid-scope private -- "${SANDBOX_VENV_PY}" -c 'import imagehash, PIL' >/dev/null 2>&1; then
+if ! sandbox_has "${SANDBOX_VENV_PY}" -c 'import imagehash, PIL'; then
    printf '%s\n' 'webcheck-domsnap-sandbox: installing Pillow + imagehash into the venv (one-time)...' >&2
    sandbox exec --pid-scope private -- "${SANDBOX_VENV_PY}" -m pip install --quiet Pillow imagehash >&2 \
       || die 'could not install Pillow/imagehash into the Playwright venv'

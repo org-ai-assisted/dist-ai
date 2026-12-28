@@ -76,6 +76,8 @@ done
 [ -z "${paths_file}" ] || [ -f "${paths_file}" ] || die "paths-file not found: ${paths_file}"
 
 script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
+# shellcheck source=../libexec/dist-ai/sandbox-has.bsh
+source "${script_dir}/../libexec/dist-ai/sandbox-has.bsh"
 if [ -d "${script_dir}/../share/website-tests" ]; then
    tests_dir="${script_dir}/../share/website-tests"
    core_src="${script_dir}/../lib/python3/dist-packages/dist_ai"
@@ -137,11 +139,11 @@ export QUBE_CTL_TARGET
 
 ## 1) Playwright venv + chromium engine. Provision once if absent; a failed provision fails the
 ##    gate, never skips (mirrors website-tests-sandbox).
-if ! sandbox exec --pid-scope private -- test -x "${SANDBOX_VENV_PY}" >/dev/null 2>&1; then
+if ! sandbox_has test -x "${SANDBOX_VENV_PY}"; then
    printf '%s\n' 'webcheck-axe-sandbox: provisioning Playwright in the sandbox (one-time)...' >&2
    provision --target "${QUBE_CTL_TARGET}" playwright >&2 \
       || die "sandbox is not provisioned for Playwright and provisioning failed (provision --target ${QUBE_CTL_TARGET} playwright)"
-   sandbox exec --pid-scope private -- test -x "${SANDBOX_VENV_PY}" >/dev/null 2>&1 \
+   sandbox_has test -x "${SANDBOX_VENV_PY}" \
       || die 'Playwright venv still absent after provisioning'
 fi
 
@@ -150,7 +152,7 @@ fi
 axe_present(){
    local candidate
    for candidate in "${AXE_SOURCE_CANDIDATES[@]}"; do
-      if sandbox exec --pid-scope private -- test -f "${candidate}" >/dev/null 2>&1; then
+      if sandbox_has test -f "${candidate}"; then
          return 0
       fi
    done
@@ -168,7 +170,7 @@ fi
 ## guesswork). The first candidate that exists wins.
 axe_source=''
 for candidate in "${AXE_SOURCE_CANDIDATES[@]}"; do
-   if sandbox exec --pid-scope private -- test -f "${candidate}" >/dev/null 2>&1; then
+   if sandbox_has test -f "${candidate}"; then
       axe_source="${candidate}"
       break
    fi
@@ -247,7 +249,7 @@ if [ "${write_baseline}" = '1' ] && [ "${rc}" = '0' ]; then
    while IFS= read -r remote_root; do
       base="$(basename -- "${remote_root}")"
       bfile="axe-baseline-${base}.txt"
-      if sandbox exec --pid-scope private -- test -f "${SANDBOX_WORKDIR}/baselines/${bfile}"; then
+      if sandbox_has test -f "${SANDBOX_WORKDIR}/baselines/${bfile}"; then
          ## Pull as a FILE, byte-faithful. `sandbox exec` STDOUT strips terminal-unsafe bytes
          ## (the qube is untrusted) -- a CSS child combinator '>' in a selector target becomes
          ## '_', silently corrupting the baseline so every gate run then reports every page as a
