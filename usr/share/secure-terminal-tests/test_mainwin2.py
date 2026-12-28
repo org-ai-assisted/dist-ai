@@ -147,6 +147,14 @@ win._find_bar.input.setText('needle-two')
 win._find_bar.input.blockSignals(False)
 win._find_step(False)
 ok(win.current() is _hf, 'find: steps into a hidden tab whose match is not rendered yet')
+# The step left its match selected, which pauses rendering in that tab.
+win.tabs.setCurrentIndex(0)
+feed_output(_hf, b'needle-three\r\n')
+win._find_bar.input.blockSignals(True)
+win._find_bar.input.setText('needle-three')
+win._find_bar.input.blockSignals(False)
+win._find_step(False)
+ok(win.current() is _hf, 'find: steps into a hidden tab that still has the last match selected')
 win.close_tab(win.tabs.indexOf(_hf))
 
 

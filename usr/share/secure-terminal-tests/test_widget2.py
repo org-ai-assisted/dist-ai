@@ -298,7 +298,7 @@ with open(_oscsh, 'w') as _f:
              'printf "\\033]2;secret-title\\007visible\\n"\n'
              'printf "\\033]0;another\\007more\\n"\n'
              'sleep 2\n')
-oscterm = SecureTerminal(command='/bin/sh ' + _oscsh)
+oscterm = SecureTerminal(command=['/bin/sh', _oscsh])
 _oscfired = []
 oscterm.osc_used.connect(lambda key: _oscfired.append(key))
 oscterm.resize(400, 200)
@@ -314,7 +314,7 @@ ok('visible' in _osctext, 'the program output around the OSC still shows')
 # its default (disabled) the advisory fires. An ENABLED type is honored, not refused, so
 # it does NOT flag (that half is covered in test_widget's _osc_notice_tui).
 if tui_available():
-    _tuiosc = SecureTerminal(command='/bin/sh ' + _oscsh, tui=True)
+    _tuiosc = SecureTerminal(command=['/bin/sh', _oscsh], tui=True)
     _tuifired = []
     _tuiosc.osc_used.connect(lambda key: _tuifired.append(key))
     _tuiosc.resize(400, 200)
@@ -1408,7 +1408,7 @@ with open(_evil, 'w') as _f:
              "printf '\\033]0;pwned\\007visible-text\\n'\n"  # OSC title injection
              "printf 'admin \\342\\200\\256nimda\\342\\200\\254 bidi\\n'\n"
              'sleep 30\n')
-ssh = SecureTerminal(command='/bin/sh ' + _evil)          # stands in for: ssh host cat evil
+ssh = SecureTerminal(command=['/bin/sh', _evil])          # stands in for: ssh host cat evil
 ssh.resize(700, 300)
 ssh.show()
 pump(500)
@@ -5149,6 +5149,11 @@ ok(_ff._fmt_from_key((_MK, (), 0x41)) is not None,
 from secure_terminal.terminal import DEFAULT_FONT_FAMILY as _DFF   # noqa: E402
 from PyQt6.QtGui import QFont as _QFont                            # noqa: E402
 eq(_DFF, 'Hack', 'default font family is Hack (confusable-disambiguating, no ligatures)')
+# A ligature hides characters, and the user may pick a family that has them.
+_lig = SecureTerminal(command='/bin/cat')
+eq({bytes(_t.toString().data()): _lig.font().featureValue(_t) for _t in _lig.font().featureTags()},
+   {b'liga': 0, b'clig': 0, b'calt': 0, b'dlig': 0}, 'every ligature feature of the font is off')
+_lig.shutdown()
 _fnt = SecureTerminal(command='/bin/cat')
 eq(_fnt.current_font_family(), 'Hack', 'a new terminal starts on the default font family')
 eq(_fnt.font().family(), 'Hack',
@@ -5347,7 +5352,7 @@ _plainsh = os.path.join(_rawdir, 'plain.sh')
 with open(_plainsh, 'w') as _pf:
     _pf.write('#!/bin/sh\nprintf "PLAIN\\n"\nsleep 20\n')
 
-_rw = SecureTerminal(command='/bin/sh ' + _rawsh, line_editing='read-safe')
+_rw = SecureTerminal(command=['/bin/sh', _rawsh], line_editing='read-safe')
 _rw_adv: list[str] = []
 _rw.advise_signal.connect(_rw_adv.append)
 _rw.resize(700, 300)
@@ -5358,7 +5363,7 @@ ok(_rw._tui_hint_shown and any('TUI' in a for a in _rw_adv),
    'read-safe: a keyboard-owning program still raises the TUI advisory')
 _rw.shutdown()
 
-_rw2 = SecureTerminal(command='/bin/sh ' + _plainsh, line_editing='read-safe')
+_rw2 = SecureTerminal(command=['/bin/sh', _plainsh], line_editing='read-safe')
 _rw2_adv: list[str] = []
 _rw2.advise_signal.connect(_rw2_adv.append)
 _rw2.resize(700, 300)
@@ -5369,7 +5374,7 @@ ok(not _rw2._tui_hint_shown,
    'ordinary line output under read-safe raises no advisory')
 _rw2.shutdown()
 
-_rw3 = SecureTerminal(command='/bin/sh ' + _rawsh)             # line editing ON
+_rw3 = SecureTerminal(command=['/bin/sh', _rawsh])             # line editing ON
 _rw3_adv: list[str] = []
 _rw3.advise_signal.connect(_rw3_adv.append)
 _rw3.resize(700, 300)
@@ -6868,15 +6873,42 @@ eq(getattr(_ic._screen.buffer[0].get(_ic_cols - 1), 'data', None), chr(0x200b),
    'an invisible character with a wrap pending is marked in the last column')
 _ic.shutdown()
 
-# GRID-2. Tab stops follow the grid width, through both resize paths.
+# GRID-2. Tab stops do not depend on the grid width: a widened grid has them in its new
+# columns, a narrow one never moves the cursor off screen, and a cleared or custom stop
+# survives a resize.
 _tb = _show_grid()
-_tb_size = [40, _tb._screen.lines]
+_tb_size = [20, _tb._screen.lines]
 _tb._tui_grid_size = lambda: tuple(_tb_size)
-for _tb_size[0], _tb_size[1] in ((40, _tb_size[1]), (20, _tb_size[1] - 1), (60, _tb_size[1])):
+
+
+def _tab_column(seq):
+    feed_output(_tb, b'\r' + seq)
+    return _tb._screen.cursor.x
+
+
+_tb._sync_tui_size()
+eq(_tab_column(b'\t\t\t'), 19, 'a tab in a narrow grid stops at the last column')
+_tb_size[0] = 60
+_tb._sync_tui_size()
+eq(_tab_column(b'\t\t\t'), 24, 'a widened grid has tab stops in its new columns')
+feed_output(_tb, b'\x1b[3g\r\x1b[31G\x1bH')               # one custom stop, column 30
+for _tb_size[0], _tb_size[1] in ((20, _tb_size[1] - 1), (70, _tb_size[1])):
     _tb._sync_tui_size()
-    eq(_tb._screen.tabstops, set(range(8, _tb_size[0], 8)),
-       'a %d column grid has a tab stop every 8 columns' % _tb_size[0])
+eq((_tab_column(b'\t'), _tab_column(b'\t\t')), (30, 69),
+   'a resize keeps a custom tab stop and does not bring cleared ones back')
 _tb.shutdown()
+
+# GRID-5. Origin mode without a scroll region: pyte raises, which drops the rest of the read.
+_om = _show_grid()
+for _om_seq in (b'\x1b[2d', b'\x1b[6n'):
+    feed_output(_om, b'\x1b[2J\x1b[r\x1b[?6h' + _om_seq + b'AFTER')
+    _om._render_tui()
+    ok('AFTER' in _om.toPlainText(), 'origin mode: the text after %r is shown' % _om_seq)
+eq(_om._screen.margins, None, 'and no scroll region is left behind')
+feed_output(_om, b'\x1b[2J\x1b[H\x1b[?6nPRIVATE')
+_om._render_tui()
+ok('PRIVATE' in _om.toPlainText(), 'a private status request is ignored')
+_om.shutdown()
 
 
 # --- hidden tabs are not rendered ---------------------------------------------
@@ -6894,6 +6926,29 @@ def _hidden_grid():
     _t._render_tui_body = _counted
     return _t
 
+
+# HIDDEN-4. A quiet backlog below the render threshold, then a burst within one timer period.
+_hb = _hidden_grid()
+_hb._HIDDEN_RENDER_MS = 60000                      # the timer never gets its turn
+_hb_quiet = _hb._screen.history.size // 4 - _hb._screen.lines
+_hb_all = ['burst %05d' % _i for _i in range(_hb_quiet + _hb._screen.history.size)]
+for _i in range(0, len(_hb_all), 100):
+    feed_output(_hb, ''.join(_l + '\r\n' for _l in _hb_all[_i:_i + 100]).encode())
+eq([_l.rstrip() for _l in _hb.toPlainText().split('\n') if _l.startswith('burst')], _hb_all,
+   'a burst after a quiet backlog loses no line of a hidden tab')
+_hb.shutdown()
+
+# HIDDEN-5. A shrink pushes rows into the history without any line feed.
+_hr = _hidden_grid()
+_hr_size = [_hr._screen.columns, 40]
+_hr._tui_grid_size = lambda: tuple(_hr_size)
+_hr._sync_tui_size()
+feed_output(_hr, b'\x1b[40;1Hbottom')
+_hr_before = _hr._screen.unrendered_rows
+_hr_size[1] = 10
+_hr._sync_tui_size()
+eq(_hr._screen.unrendered_rows - _hr_before, 30, 'rows pushed out by a shrink count as unrendered')
+_hr.shutdown()
 
 # HIDDEN-1. Output on a hidden tab renders nothing; every reader still gets it.
 _hd = _hidden_grid()

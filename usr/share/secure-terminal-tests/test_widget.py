@@ -3400,7 +3400,7 @@ if tui_available():
                  'printf "dirA  dirB\\n"\n'
                  'printf "\\033[Aprompt> cd dirA\\033[K\\n"\n'   # cursor up + redraw
                  'sleep 3\n')
-    _mt = SecureTerminal(command='/bin/sh ' + _mprog, tui=True)
+    _mt = SecureTerminal(command=['/bin/sh', _mprog], tui=True)
     _mt.resize(600, 300)
     _mt.show()
     pump(400)
@@ -3412,7 +3412,7 @@ if tui_available():
     _hprog = os.path.join(tempfile.mkdtemp(prefix='st-hist-'), 'h.sh')
     with open(_hprog, 'w') as _f:
         _f.write('#!/bin/sh\nfor i in 1 2 3 4 5; do echo "scrollback-$i"; done\nsleep 3\n')
-    _ht = SecureTerminal(command='/bin/sh ' + _hprog)          # start in CLI
+    _ht = SecureTerminal(command=['/bin/sh', _hprog])          # start in CLI
     _ht.resize(600, 300)
     _ht.show()
     pump(400)
@@ -3432,7 +3432,7 @@ if tui_available():
                  'sleep 0.4\n'
                  'printf "\\033[?1049l"\n'
                  'sleep 3\n')
-    _ft = SecureTerminal(command='/bin/sh ' + _fprog, tui=True)
+    _ft = SecureTerminal(command=['/bin/sh', _fprog], tui=True)
     _ft.resize(600, 300)
     _ft.show()
     # Two-phase readiness wait, NOT a fixed pump: coverage tracing + a slow 2GB guest make a
@@ -3470,7 +3470,7 @@ if tui_available():
                  'sleep 0.3\n'
                  'printf "\\033[?1049lPROMPT-AFTER-LEAVE\\$ "\n'
                  'sleep 3\n')
-    _pt = SecureTerminal(command='/bin/sh ' + _pprog, tui=True)
+    _pt = SecureTerminal(command=['/bin/sh', _pprog], tui=True)
     _pt.resize(600, 300)
     _pt.show()
     # Readiness wait, NOT a fixed pump (same slow-guest + coverage race). PROMPT-AFTER-LEAVE
@@ -6544,7 +6544,7 @@ if tui_available():
                      'printf "HIST_LINE\\n"\n'
                      'printf "\\033[?1049h\\033[2J\\033[HFRAME_XYZ\\n"\n'
                      'sleep 30\n')
-        sw = SecureTerminal(command='/bin/sh ' + _script)
+        sw = SecureTerminal(command=['/bin/sh', _script])
         _adv: list[str] = []
         sw.advise_signal.connect(_adv.append)   # advisories are EMITTED, not injected
         sw.resize(700, 300)

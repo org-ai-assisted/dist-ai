@@ -576,6 +576,7 @@ _GRID_OPS = (
     '\n', '\r\n', '\r\n' * 7, '\x1bM', '\x1bD', '\x1b[H', '\x1b[2J', '\x1b[J', '\x1b[1J',
     '\x1b[K', '\x1b[1K', '\x1b[2K', '\x1b[L', '\x1b[3L', '\x1b[M', '\x1b[2M', '\x1b[@',
     '\x1b[3P', '\x1b[4X', '\x1b[S', '\x1b[2T', '\x1b[3;8r', '\x1b[r', '\x1b7', '\x1b8',
+    '\x1b[3g', '\x1bH', '\x1b[?6h', '\x1b[?6l', '\x1b[5d',
     '\x1b[31m', '\x1b[44m', '\x1b[1;7m', '\x1b[0m', '\x1b[?5h', '\x1b[?5l', '\x1b[?25l',
     '\x1b[?25h', '\x1b[?2004h', '\x1b[?1049h', '\x1b[?1049l', '\x1b]4;1;rgb:12/34/56\x07',
     '\u4e2d', '\u2500' * 5, 'e\u0301', '\u200b', '\u202e', 'a  b', '\t')
@@ -623,44 +624,47 @@ def phase_row_cache(rnd, iterations, seed):
             term.apply_osc('osc_colors', True)
             term._tui_grid_size = lambda: tuple(size)    # one grid, whatever the platform
             term._sync_tui_size()
-        oracle._cached_row_runs = oracle._grid_row_runs
-        hidden.set_render_active(False)
-        for _step in range(rnd.randint(5, 40)):
-            kind = rnd.random()
-            if kind < 0.85:
-                action, args = _feed, (_grid_ops(rnd),)
-            elif kind < 0.89:
-                action, args = SecureTerminal.apply_theme, (rnd.choice(('dark', 'light')),)
-            elif kind < 0.92:
-                action, args = SecureTerminal.apply_markings, (rnd.random() < 0.5,)
-            elif kind < 0.94:
-                action, args = SecureTerminal.apply_mode, (rnd.choice(('box', 'show')),)
-            elif kind < 0.96:
-                action, args = SecureTerminal.apply_colors, (rnd.random() < 0.7,)
-            else:
-                size[:] = [rnd.randint(20, 34), rnd.randint(6, 14)]
-                action, args = SecureTerminal._sync_tui_size, ()
+        try:
+            oracle._cached_row_runs = oracle._grid_row_runs
+            hidden.set_render_active(False)
+            for _step in range(rnd.randint(5, 40)):
+                kind = rnd.random()
+                if kind < 0.85:
+                    action, args = _feed, (_grid_ops(rnd),)
+                elif kind < 0.89:
+                    action, args = SecureTerminal.apply_theme, (rnd.choice(('dark', 'light')),)
+                elif kind < 0.92:
+                    action, args = SecureTerminal.apply_markings, (rnd.random() < 0.5,)
+                elif kind < 0.94:
+                    action, args = SecureTerminal.apply_mode, (rnd.choice(('box', 'show')),)
+                elif kind < 0.96:
+                    action, args = SecureTerminal.apply_colors, (rnd.random() < 0.7,)
+                else:
+                    size[:] = [rnd.randint(20, 34), rnd.randint(6, 14)]
+                    action, args = SecureTerminal._sync_tui_size, ()
+                for term in terms:
+                    action(term, *args)
+                for term in terms:
+                    stray = [(y, x) for y, row in term._screen.buffer.items() for x in row
+                             if x >= term._screen.columns]
+                    _assert(not stray, 'cells outside the grid after {0} {1!r}: {2}'
+                            .format(action.__name__, args, stray), seed)
+                for term in (cached, oracle):
+                    term._render_timer.stop()
+                    term._render_tui()
+                _assert(_doc_model(cached) == _doc_model(oracle),
+                        'a cached grid row is stale after {0} {1!r}'
+                        .format(action.__name__, args), seed)
+                if rnd.random() < 0.2:
+                    hidden.set_render_active(True)
+                    hidden.set_render_active(False)
+                    _assert([line.rstrip() for line in hidden.toPlainText().split('\n')]
+                            == [line.rstrip() for line in oracle.toPlainText().split('\n')],
+                            'a hidden tab lost or changed output', seed)
+        finally:
             for term in terms:
-                action(term, *args)
-            for term in terms:
-                stray = [(y, x) for y, row in term._screen.buffer.items() for x in row
-                         if x >= term._screen.columns]
-                _assert(not stray, 'cells outside the grid after {0} {1!r}: {2}'
-                        .format(action.__name__, args, stray), seed)
-            for term in (cached, oracle):
-                term._render_timer.stop()
-                term._render_tui()
-            _assert(_doc_model(cached) == _doc_model(oracle),
-                    'a cached grid row is stale after {0} {1!r}'
-                    .format(action.__name__, args), seed)
-            if rnd.random() < 0.2:
-                hidden.set_render_active(True)
-                hidden.set_render_active(False)
-                _assert([line.rstrip() for line in hidden.toPlainText().split('\n')]
-                        == [line.rstrip() for line in oracle.toPlainText().split('\n')],
-                        'a hidden tab lost or changed output', seed)
-        for term in terms:
-            term.shutdown()
+                term.shutdown()
+            SecureTerminal.reap_pty_children()
 
 
 PHASES = (

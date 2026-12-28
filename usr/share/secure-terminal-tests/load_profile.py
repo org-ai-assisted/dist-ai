@@ -96,6 +96,8 @@ def main():
     # After QApplication: Qt finds the compositor through the original runtime dir.
     for var in ('XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'XDG_RUNTIME_DIR'):
         os.environ[var] = tempfile.mkdtemp()
+    # MainWindow opens a shell tab of its own; it must stay silent, or its output is measured.
+    os.environ['SHELL'] = '/bin/sh'
     signal.signal(signal.SIGCHLD, M._reap_pty_children)
 
     app.setQuitOnLastWindowClosed(False)
@@ -105,7 +107,7 @@ def main():
         win._osc_defaults['osc_title'] = True
     win.show()
     for i in range(args.tabs):
-        win.new_tab(command=[os.path.join(_HERE, 'fake_claude_load.py'),
+        win.new_tab(command=[sys.executable, '-Bsu', os.path.join(_HERE, 'fake_claude_load.py'),
                              '--seed', str(i + 1), '--cols', str(args.cols)], tui=True)
         _run_loop(0.05)                   # let the shown tab spawn its child
         if i == 0:
