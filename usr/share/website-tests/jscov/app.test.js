@@ -4051,8 +4051,8 @@ test("hovercards: page-preview guards (external/protocol-relative/no-summary/has
 });
 
 test("hovercards: a link resolving outside the output root shows no card", async () => {
-  const d = loadFromDisk('<div class="wiki-content"><a id="out" href="../../wiki/Tor.html">x</a></div>',
-    (w) => w.mwOfflineData(DISK_DATA));   // the site root is /srv/site/, the link leads to /srv/wiki/
+  const d = loadFromDisk('<div class="wiki-content"><a id="out" href="../../peer/wiki/Tor.html">x</a></div>',
+    (w) => w.mwOfflineData(DISK_DATA));   // site root /srv/site/; /srv/peer/ is as long, so only the root check rejects it
   d.w.document.getElementById("out").dispatchEvent(new d.w.MouseEvent("mouseover", { bubbles: true }));
   await d.run();
   await new Promise((r) => setTimeout(r, 230));
