@@ -36,9 +36,13 @@ vm_name=""
 vm_disk=""
 
 vbox() {
-   ## A VBoxManage that hangs must not keep the VM and its disk forever. KILL, because remove_vm ignores
-   ## TERM and so do the commands it starts.
-   timeout --kill-after=5 "${QUBES_VBOX_CALL_LIMIT:-120}" "${VBOXMANAGE:-VBoxManage}" "$@"
+   local limit="${QUBES_VBOX_CALL_LIMIT:-120}"
+   ## A VBoxManage that hangs must not keep the VM and its disk forever.
+   ## A stopped systemd unit sends TERM to every process, but a call that has begun must finish, above all
+   ## in remove_vm. timeout resets ignored signals and passes on those it gets, so ignore them after it.
+   ## KILL still enforces the limit. --kill-after starts to count when timeout itself gets a TERM.
+   timeout --signal=KILL --kill-after="${limit}" "${limit}" \
+      env --ignore-signal=HUP,INT,TERM -- "${VBOXMANAGE:-VBoxManage}" "$@"
 }
 
 vm_is_off() {

@@ -516,6 +516,10 @@ printf '%s | %s | %s\n' "${VBOX_USER_HOME:-unset}" "${VBOX_IPC_SOCKETID:-unset}"
 if [ "${QIT_TEST_POWEROFF_HANGS:-}" = 1 ] && [ "$1 ${3:-}" = 'controlvm poweroff' ]; then
    exec sleep 30
 fi
+if [ "${QIT_TEST_REMOVE_IS_SLOW:-}" = 1 ] && [ "$1" = unregistervm ]; then
+   sleep 1 || exit 1
+   printf '%s\n' 'removed' >> "${QIT_TEST_CALLS}"
+fi
 case "$1" in
    startvm)
       [ "${QIT_TEST_START_RC:-0}" = 0 ] || exit 1
@@ -596,7 +600,10 @@ source "$1"
 trap qit_cleanup EXIT
 qit_boot_vbox "$2/disk.qcow2" "$3" vm-test "$2/shots" 60 bios "$2/serial/serial.log"
 EOF
-terminate_vbox_boot() {   ## $1 the call to wait for  $2 pid|group  $3 hold: the conversion ends only after the signal, burst: many signals
+## $1 the call to wait for  $2 pid|group
+## $3 hold: the conversion ends only after the signal, burst: many signals,
+##    all-during-removal: a second signal, to every process, while the VM is being removed
+terminate_vbox_boot() {
    local i pid target release=""
    if [ "${3:-}" = hold ]; then
       release="${vbox_term}/release"
@@ -624,6 +631,17 @@ terminate_vbox_boot() {   ## $1 the call to wait for  $2 pid|group  $3 hold: the
          kill -s TERM -- "${target}" 2>/dev/null || break
       done
    fi
+   if [ "${3:-}" = all-during-removal ]; then
+      for (( i = 0; i < 100; i++ )); do
+         if grep --quiet 'unregistervm vm-test' "${vcalls}"; then
+            break
+         fi
+         sleep 0.1
+      done
+      ## Like a stopped systemd unit. setsid gave these processes a session of their own.
+      pkill --signal TERM --session "${pid}" || true
+      sleep 2   ## the slow removal takes 1 second
+   fi
    if [ -n "${release}" ]; then
       sleep 1
       touch -- "${release}"
@@ -641,13 +659,21 @@ assert "vbox boot: the whole process group terminated -> VM and disk are gone" v
 ## Slows down the start of remove_vm, so that a signal surely arrives before its first command.
 cat > "${vbox_term}/slow-remove" <<'EOF'
 if [ "${0##*/}" = qubes-vbox-boot ]; then
-   slow_commands=0
-   set -o functrace
-   trap 'if [ "${FUNCNAME[0]:-}" = remove_vm ] && (( slow_commands++ < 2 )); then sleep 0.3; fi' DEBUG
+   ## Shadows the builtin, with which remove_vm starts to ignore the signals.
+   trap() {
+      if [ "${FUNCNAME[1]:-}" = remove_vm ]; then
+         sleep 0.3 || true
+      fi
+      builtin trap "$@"
+   }
 fi
 EOF
 BASH_ENV="${vbox_term}/slow-remove" terminate_vbox_boot 'startvm vm-test' group burst
 assert "vbox boot: many signals in a row -> VM and disk are gone" vbox_term_is_clean
+QIT_TEST_REMOVE_IS_SLOW=1 terminate_vbox_boot 'startvm vm-test' pid all-during-removal
+assert "vbox boot: every process terminated during the VM removal -> it still finishes" \
+   grep --quiet '^removed$' "${vcalls}"
+assert "vbox boot: every process terminated during the VM removal -> VM and disk are gone" vbox_term_is_clean
 terminate_vbox_boot '^convert$' pid hold
 assert "vbox boot: terminated during the disk conversion -> VM and disk are gone" vbox_term_is_clean
 ## Also proves that the signal arrived during the conversion.
