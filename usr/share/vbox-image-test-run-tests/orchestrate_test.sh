@@ -55,7 +55,10 @@ done
 ## to /dev/null so the cases that do not set them are unaffected.
 printf '%s\n' "$*" >> "${SE_ARGV:-/dev/null}"
 printf '%s\n' lane >> "${ORDER:-/dev/null}"
-exit "${SE_RC:-0}"
+## SE_RCS = one exit code per lane, in order.
+read -r -a rcs <<< "${SE_RCS:-}"
+n="$(wc --lines < "${SE_LANES}")"
+exit "${rcs[n - 1]:-${SE_RC:-0}}"
 STUB
 cat > "${stub}/test-results-deploy" <<'STUB'
 #!/bin/bash
@@ -88,6 +91,15 @@ rc=0
 SE_RC=1 SE_LANES="${lanes}" TRD_CALLS="${calls}" "${bin}" "kicksecure lxqt --iso /x.iso" || rc=$?
 if [ "${rc}" -ne 0 ]; then pass "lane failure -> non-zero rc (${rc})"; else fail "lane failure masked (rc 0)"; fi
 want "$(n_calls)" 1 "publish runs even on a lane failure"
+
+# --- several lanes: a real failure outranks an inconclusive lane (2), in either order ---
+for sequence in '5 2:5' '2 5:5' '2 0:2' '5 0:5'; do
+   reset
+   rc=0
+   SE_RCS="${sequence%:*}" SE_LANES="${lanes}" TRD_CALLS="${calls}" \
+      "${bin}" --no-publish "kicksecure lxqt" "whonix lxqt" || rc=$?
+   want "${rc}" "${sequence#*:}" "lanes that exit ${sequence%:*}"
+done
 
 # --- single lane: runs it, publishes once ---
 reset

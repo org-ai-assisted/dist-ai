@@ -119,6 +119,14 @@ for spec in "${lanes[@]}"; do
    read -r -a lane_argv <<< "${spec}"
    flavor="${lane_argv[0]}"
    remote_cmd="$(printf '%q ' qubes-image-test --flavor "${flavor}" "${lane_argv[@]:1}")"
-   server-exec --user root --timeout 0 --wait --cmd "${remote_cmd}" || rc=$?
+   server-exec --user root --timeout 0 --wait --cmd "${remote_cmd}" || {
+      lane_rc=$?
+      ## A later lane, above all an inconclusive one (2), must not hide a real failure.
+      case "${rc}" in
+         0 | 2)
+            rc="${lane_rc}"
+            ;;
+      esac
+   }
 done
 exit "${rc}"
