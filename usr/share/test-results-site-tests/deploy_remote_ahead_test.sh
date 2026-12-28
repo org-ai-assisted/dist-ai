@@ -189,6 +189,45 @@ ok='false'
 result 'a resolved but unfinished git am is left alone' "${ok}" "${out}"
 git -C "${pages}" am --abort
 
+## A cherry-pick of two commits, the first resolved and committed: only the sequencer is left.
+git -C "${pages}" checkout --quiet -b picks HEAD~1
+for pick in 1 2; do
+   printf '%s\n' "pick ${pick}" > "${pages}/automated-test-results/stale.html"
+   git -C "${pages}" commit --quiet --all -m "pick ${pick}"
+done
+git -C "${pages}" checkout --quiet master
+git -C "${pages}" cherry-pick picks~1 picks > /dev/null 2>&1 || true
+printf '%s\n' 'resolved' > "${pages}/automated-test-results/stale.html"
+git -C "${pages}" commit --quiet --all -m 'pick 1 resolved'
+before="$(git -C "${pages}" rev-parse HEAD)"
+run_driver
+ok='false'
+[ "${rc}" -ne 0 ] && [ -e "${pages}/.git/sequencer" ] && [ ! -e "${pages}/.git/CHERRY_PICK_HEAD" ] \
+   && [ "$(git -C "${pages}" rev-parse HEAD)" = "${before}" ] && ok='true'
+result 'a half-done cherry-pick sequence is left alone' "${ok}" "${out}"
+git -C "${pages}" cherry-pick --quit
+git -C "${pages}" branch --quiet -D picks
+
+git -C "${pages}" bisect start > /dev/null
+before="$(git -C "${pages}" rev-parse HEAD)"
+run_driver
+ok='false'
+[ "${rc}" -ne 0 ] && [ "$(git -C "${pages}" rev-parse HEAD)" = "${before}" ] && ok='true'
+result 'a running bisect is left alone' "${ok}" "${out}"
+git -C "${pages}" bisect reset > /dev/null 2>&1
+
+## An inherited GIT_DIR names another repository.
+remote_commit="$(land_remote_commit foreign-dir)"
+before="$(git -C "${other}" rev-parse HEAD)"
+export GIT_DIR="${other}/.git"
+run_driver
+unset -v GIT_DIR
+ok='false'
+[ "${rc}" -eq 0 ] && is_published "${remote_commit}" \
+   && [ "$(git -C "${pages}" merge-base "${remote_commit}" HEAD)" = "${remote_commit}" ] \
+   && [ "$(git -C "${other}" rev-parse HEAD)" = "${before}" ] && ok='true'
+result 'an inherited GIT_DIR is ignored' "${ok}" "${out}"
+
 ## An inherited GIT_INDEX_FILE names another repository's index.
 land_remote_commit foreign-index > /dev/null
 cp -- "${other}/.git/index" "${work}/foreign.index"

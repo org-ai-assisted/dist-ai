@@ -140,12 +140,15 @@ exec {lock_fd}>"${lock_file}" || die "could not open deploy lock: ${lock_file}"
 flock --timeout 3600 "${lock_fd}" \
    || die "another test-results-deploy holds the Pages-repo lock (waited 3600s)"
 
-## An inherited value would point every git call below at another repository's index.
-unset -v GIT_INDEX_FILE
+## An inherited value (git exports them to hooks and `rebase --exec`) would point the git calls
+## below at another repository or index.
+repo_vars="$(git rev-parse --local-env-vars)" || die "cannot list git's repository variables"
+mapfile -t repo_vars <<< "${repo_vars}"
+unset -v "${repo_vars[@]}"
 
 ## The index refreshes, the merge and the commit below would destroy an operation somebody is
 ## finishing by hand. Conflicts are checked too: `git stash pop` leaves them without a state file.
-for state in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD rebase-apply rebase-merge; do
+for state in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD rebase-apply rebase-merge sequencer BISECT_LOG; do
    if [ -e "${pages_repo}/.git/${state}" ]; then
       die "an unfinished git operation (${state}) in ${pages_repo}; finish or abort it and re-run"
    fi
