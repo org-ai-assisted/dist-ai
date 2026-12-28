@@ -147,7 +147,9 @@ sudo() {
 capture_log="${work}/capture.log"
 true > "${capture_log}"
 shots_spawn_session() { : ; }           ## no real launch
-shots_watchdog_start() { printf '%s' '0'; }
+wdog_log="${work}/wdog.log"
+true > "${wdog_log}"
+shots_watchdog_start() { printf '%s\n' "$1" >> "${wdog_log}"; printf '%s' '0'; }
 shots_watchdog_cancel() { : ; }
 shots_reap_group() { : ; }
 set_window_rule() { : ; }                ## no compositor: skip the labwc windowRule/reconfigure
@@ -176,6 +178,10 @@ run_marker="${runtime_dir}/run-marker"
 
 ## Drive the live-zoom loop over three levels (incl. a clamp-boundary value).
 zoom_live_capture 50 150 400 >/dev/null 2>&1 || true
+
+## SHOT_DEADLINE is per capture: one for the launch, then a fresh one per level.
+n="$(grep --count --line-regexp --fixed-strings -- '90' "${wdog_log}" || true)"
+check "${n}" '4' 'zoom-live gives the launch and each level its own deadline'
 
 ## The tab id is DISCOVERED from `ctl ls` (id 0 here), never hardcoded: assert exactly one live
 ## `ctl zoom --tab id:0 <level>` per level, on the SAME instance (no relaunch).

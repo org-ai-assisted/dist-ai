@@ -737,6 +737,11 @@ zoom_live_capture() {  ## $@=zoom levels (percent); default band if none
          failures=$(( failures + 1 ))
          continue
       fi
+      ## SHOT_DEADLINE is per capture: give each level its own, unless the group is already reaped.
+      if [ ! -e "${st_flagf}" ]; then
+         shots_watchdog_cancel "${st_wdog}"
+         st_wdog="$(shots_watchdog_start "${SHOT_DEADLINE}" "${st_pgf}" "${st_flagf}")" || st_wdog=''
+      fi
       ## Step the zoom LIVE on the SAME instance -- no restart -- routed to the discovered tab.
       zoom_out_file="${runtime_dir}/zoom.${level}.out"
       if env PYTHONPATH="${st_pkg}" "${st_bin}" \
