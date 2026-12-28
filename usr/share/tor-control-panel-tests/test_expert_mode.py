@@ -208,6 +208,8 @@ class TestMonitor(TestCase):
         with mock.patch.object(monitor, 'try_connect_to_tor') as connect:
             monitor.refresh()
         connect.assert_not_called()
+        ## Its events would still be reported.
+        self.assertIsNone(monitor.tor_controller)
 
     def test_inaccessible_run_directory_counts_as_stopped(self):
         self.addCleanup(self.run_dir.chmod, 0o700)

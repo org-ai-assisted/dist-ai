@@ -11,6 +11,7 @@ controller connection or log process is left behind, and every bootstrap stage T
 reports moves the connection state on.
 """
 
+import re
 import subprocess
 import time
 from unittest import TestCase, main, mock
@@ -104,7 +105,7 @@ class TestConnectionCheckPage(TestCase):
         page = basic.ConnectCheckPage()
         text = page.technical_details_label.text()
         host = text.split('<code>')[1].split('</code>')[0]
-        self.assertRegex(script, f'http://{host}[/"]')
+        self.assertRegex(script, f'http://{re.escape(host)}[/"]')
 
     def test_result_after_leaving_the_page_is_ignored(self):
         with tcp_testlib.sandbox(), tcp_testlib.no_modal():

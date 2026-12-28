@@ -99,8 +99,12 @@ class TestPrivilegedMapConsistency(unittest.TestCase):
             section = f'action:{leaprun_map[task_name][0]}'
             with self.subTest(task_name):
                 self.assertTrue(conf.has_section(section), section)
-                user = (argv[argv.index('--user') + 1]
-                        if '--user' in argv else None)
+                ## pkexec takes options only in front of the command.
+                command = conf.get(section, 'Command').split()
+                self.assertEqual(argv[-len(command):], command)
+                options = argv[:-len(command)]
+                user = (options[options.index('--user') + 1]
+                        if '--user' in options else None)
                 self.assertEqual(
                     user, conf.get(section, 'TargetUser', fallback=None))
 

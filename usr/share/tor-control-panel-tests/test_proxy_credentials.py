@@ -89,6 +89,16 @@ class TestProxyCredentials(TestCase):
                     isinstance(tcpl.tcpl_parse_torrc(), tcpl.TcplTorConfInfo),
                     accepted)
 
+    def test_http_length_limit_with_only_one_of_the_two(self):
+        for user, password in (('a' * 511, None), (None, 'a' * 511)):
+            with self.subTest(user=user is not None):
+                info = tcpl.tcpl_make_tor_conf_info_sane(tcpl.TcplTorConfInfo(
+                    network_enabled=True, bridges_enabled=False,
+                    bridge_type_set=set(), bridge_line_list=[],
+                    proxy_type=_HTTP, proxy_host='127.0.0.1', proxy_port=8080,
+                    proxy_username=user, proxy_password=password))
+                self.assertIsInstance(info, str)
+
     def test_harmless_characters_are_kept(self):
         for value in ('DOMAIN\\user', 'pa"ss', 'two words'):
             with self.subTest(value):
