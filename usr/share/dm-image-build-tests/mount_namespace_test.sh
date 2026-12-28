@@ -6,8 +6,9 @@
 ## AI-Assisted
 
 ## The build must see what it mounts through sudo, although pam_namespace gives
-## every sudo a mount namespace of its own. The host must not see it.
-## Drives the real function in a user namespace, with a sudo that does what
+## every sudo a mount namespace of its own. The host must not see it. The build
+## keeps the private /tmp and the user name of its caller.
+## Drives the real function in a mount namespace, with a sudo that does what
 ## pam_namespace does.
 
 set -o errexit
@@ -22,9 +23,15 @@ test_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 subject="${DM_IMAGE_BUILD:-${test_dir}/../../bin/dm-image-build}"
 
 if [ "${1:-}" != "in-namespace" ]; then
+  ## Root needs no user namespace, and a hardened kernel denies it one.
+  flags=( --mount --propagation shared )
+  [ "${EUID}" = "0" ] || flags+=( --user --map-root-user )
+  if ! unshare "${flags[@]}" -- true; then
+    printf '%s\n' "ENV-UNMET: this environment does not allow a mount namespace"
+    exit 78  ## style-ok: allow-skip: the kernel or container forbids mount namespaces here
+  fi
   rc=0
-  unshare --user --map-root-user --mount --propagation shared -- \
-    bash -- "${BASH_SOURCE[0]}" in-namespace || rc="$?"
+  unshare "${flags[@]}" -- bash -- "${BASH_SOURCE[0]}" in-namespace || rc="$?"
   exit "${rc}"
 fi
 
@@ -35,14 +42,21 @@ trap cleanup EXIT
 
 export HOME="${work}/home"
 export RECORD="${work}/record"
-mkdir --parents -- "${HOME}/image" "${work}/bin"
+export PRIVATE_TMP="${work}/private-tmp"
+mkdir --parents -- "${HOME}/image" "${work}/bin" "${PRIVATE_TMP}"
 
 # shellcheck disable=SC2016  ## expands when the stub runs
 printf '%s\n' '#!/bin/bash' \
   'while [[ "$1" = --* ]]; do shift; done' \
   'propagation=unchanged' \
   '[[ "$(findmnt --noheadings --output PROPAGATION --mountpoint / | tail --lines=1)" = *shared* ]] && propagation=slave' \
-  'exec unshare --mount --propagation "${propagation}" -- "$@"' > "${work}/bin/sudo"
+  'export USER=sudo-user LOGNAME=sudo-user' \
+  'exec unshare --mount --propagation "${propagation}" -- "${UNMOUNT_PRIVATE_TMP}" "$@"' > "${work}/bin/sudo"
+export UNMOUNT_PRIVATE_TMP="${work}/bin/unmount-private-tmp"
+# shellcheck disable=SC2016
+printf '%s\n' '#!/bin/bash' \
+  'if mountpoint --quiet "${PRIVATE_TMP}"; then umount --lazy "${PRIVATE_TMP}"; fi' \
+  'exec "$@"' > "${UNMOUNT_PRIVATE_TMP}"
 ## One mapped user: nothing to switch to.
 # shellcheck disable=SC2016
 printf '%s\n' '#!/bin/bash' 'while [[ "$1" = --* ]]; do shift; done' 'exec "$@"' > "${work}/bin/setpriv"
@@ -52,7 +66,7 @@ printf '%s\n' '#!/bin/bash' \
   'mountpoint --quiet "${HOME}/image" && printf "%s\n" "visible $*" >> "${RECORD}"' \
   'sudo -- umount "${HOME}/image"' \
   'mountpoint --quiet "${HOME}/image" || printf "%s\n" "unmounted ${PWD}" >> "${RECORD}"' > "${work}/build"
-chmod +x -- "${work}/bin/sudo" "${work}/bin/setpriv" "${work}/build"
+chmod +x -- "${work}/bin/"* "${work}/build"
 export PATH="${work}/bin:${PATH}"
 
 # shellcheck disable=SC1090
@@ -80,6 +94,21 @@ check "the build sees its mounts, arguments and folder" \
 
 # shellcheck disable=SC2016  ## expands in the build
 ( run_in_build_mount_namespace bash -c 'sudo -- mount --types tmpfs tmpfs "${HOME}/image"' )
+mount --types tmpfs tmpfs "${PRIVATE_TMP}"
+true > "${PRIVATE_TMP}/file"
+rc=0
+sudo -- test -e "${PRIVATE_TMP}/file" || rc="$?"
+check "the stub hides the private folder like pam_namespace does" "${rc}" "1"
+rc=0
+( cd -- "${PRIVATE_TMP}"; run_in_build_mount_namespace test -e "${PWD}/file" ) || rc="$?"
+check "the build keeps the private folder" "${rc}" "0"
+
+# shellcheck disable=SC2016  ## expands in the build
+check "the build keeps the user name" \
+  "$( run_in_build_mount_namespace bash -c 'printf "%s\n" "${USER} ${LOGNAME}"' )" "$(id --user --name) $(id --user --name)"
+
+umount --lazy "${PRIVATE_TMP}"
+
 host_rc=0
 mountpoint --quiet -- "${HOME}/image" || host_rc="$?"
 check "the host does not see them" "${host_rc}" "32"

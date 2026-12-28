@@ -175,9 +175,11 @@ release_leaked_build_loops() {
 run_in_build_mount_namespace() {
    local helper
    helper="$(dirname -- "$(readlink --canonicalize -- "${BASH_SOURCE[0]}")")/../libexec/dm-image-build/build-mount-namespace"
+   ## nsenter: sudo sees another /tmp, the build keeps the one of this process.
    sudo --non-interactive --preserve-env -- \
+      nsenter --mount="/proc/$$/ns/mnt" -- \
       unshare --mount --propagation slave -- \
-      "${helper}" "${HOME}" "${PWD}" "$(id -u)" "$(id -g)" "${PATH}" "$@"
+      "${helper}" "${HOME}" "${PWD}" "$(id --user --name)" "$(id --group)" "${PATH}" "$@"
 }
 
 require_value() {

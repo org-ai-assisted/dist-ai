@@ -5,7 +5,7 @@
 
 ## AI-Assisted
 
-## Usage: build-mount-namespace HOME DIRECTORY UID GID PATH COMMAND [ARGUMENT...]
+## Usage: build-mount-namespace HOME DIRECTORY USER GID PATH COMMAND [ARGUMENT...]
 ##
 ## Started by dm-image-build as root in a new mount namespace where '/' is a
 ## slave mount. Shares the home there, then runs COMMAND as the user.
@@ -25,7 +25,7 @@ export LC_ALL=C
 
 home="$1"
 directory="$2"
-user_id="$3"
+user_name="$3"
 group_id="$4"
 user_path="$5"
 shift 5
@@ -34,5 +34,7 @@ mount --rbind -- "${home}" "${home}"
 mount --make-rshared -- "${home}"
 cd -- "${directory}"
 
-setpriv --reuid="${user_id}" --regid="${group_id}" --init-groups -- \
-  env HOME="${home}" PATH="${user_path}" DM_IMAGE_BUILD_IN_MOUNT_NAMESPACE=true "$@"
+## sudo sets USER and LOGNAME to root.
+setpriv --reuid="${user_name}" --regid="${group_id}" --init-groups -- \
+  env HOME="${home}" USER="${user_name}" LOGNAME="${user_name}" PATH="${user_path}" \
+  DM_IMAGE_BUILD_IN_MOUNT_NAMESPACE=true "$@"
