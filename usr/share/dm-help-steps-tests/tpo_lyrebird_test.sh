@@ -163,6 +163,11 @@ check "a version that is a dpkg option is an error" "$(compare_fails tor)" "yes"
 packages_file remote tor 0.4.9.18-1 tor 0.4.9.19-1
 check "two remote versions are an error" "$(compare_fails tor)" "yes"
 
+## The function calls unicode-show, which a CI container does not install.
+helper_scripts="${HELPER_SCRIPTS_PATH:-${dm_checkout}/packages/kicksecure/helper-scripts}"
+unicode-show() {
+   PYTHONPATH="${helper_scripts}/usr/lib/python3/dist-packages" "${helper_scripts}/usr/bin/unicode-show" "$@"
+}
 fn_text="$("${tool}" --file "${update_tool}" --fn tpo_packages_check)"
 eval "${fn_text}"
 ## Prints '<update_needed>|<rollback_detected>', with other lyrebird versions of
