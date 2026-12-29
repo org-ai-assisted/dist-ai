@@ -37,7 +37,8 @@ _INSTALL_ANCHOR = "/usr/bin/update-torbrowser"
 def as_root(command: list) -> list:
     """The command, run by root: the CI suite account is not root."""
     ## Not the timeout of subprocess: this account cannot kill what root runs.
-    command = ["timeout", "--kill-after=5", "60", *command]
+    ## KILL, not TERM: a grandchild that ignores TERM would outlive 'timeout'.
+    command = ["timeout", "--signal=KILL", "60", *command]
     if os.geteuid() == 0:
         return command
     ## 'env' because sudo replaces PATH even with '--preserve-env', and because
