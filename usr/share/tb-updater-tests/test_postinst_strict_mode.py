@@ -17,7 +17,7 @@ tb_reenable_anon_ws_dns_conf; the dpkg DPKG_MAINTSCRIPT_* env; the positional
 These tests RUN the real shipped postinst end to end (not a copy, not a grep):
 the real helper-scripts are required (skip if absent), and only the root /
 network externals it shells out to are stubbed on PATH (adduser, mkdir, mv,
-ischroot, update-torbrowser, update-mullvadbrowser) -- the
+in-chroot-check, update-torbrowser, update-mullvadbrowser) -- the
 category dist-ai permits stubbing.
 """
 
@@ -90,13 +90,13 @@ TEST_CONTROL_VARS = (
 
 ## Root / network externals the postinst shells out to, stubbed so no user is
 ## created, no /var/cache is touched, and no Tor Browser is downloaded.
-## 'ischroot' honours TEST_IN_CHROOT; 'update-torbrowser' honours
+## 'in-chroot-check' honours TEST_IN_CHROOT; 'update-torbrowser' honours
 ## TEST_UPDATE_RC, so a single stub set drives both the chroot and non-chroot
 ## paths and the download success / failure branches.
 STUBS = {
     "adduser": "#!/bin/bash\nexit 0\n",
     "mkdir": "#!/bin/bash\nexit 0\n",
-    "ischroot": '#!/bin/bash\n[ "${TEST_IN_CHROOT:-0}" = "1" ] && exit 0\nexit 1\n',
+    "in-chroot-check": '#!/bin/bash\n[ "${TEST_IN_CHROOT:-0}" = "1" ] && exit 0\nexit 1\n',
     "update-torbrowser": '#!/bin/bash\n[ -n "${TEST_UT_MARKER:-}" ] && : > "${TEST_UT_MARKER}"\nexit "${TEST_UPDATE_RC:-0}"\n',
     "update-mullvadbrowser": '#!/bin/bash\nexit "${TEST_UPDATE_RC:-0}"\n',
     ## chroot-post renames /etc/resolv.conf of the machine running the test.

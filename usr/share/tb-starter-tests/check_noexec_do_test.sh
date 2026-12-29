@@ -286,24 +286,41 @@ record_output() {
 }
 # shellcheck disable=SC2034
 output='record_output'
-channel='--messagex'
-message_window="$( check_noexec )" || true
-channel='--messagecli'
-message_terminal="$( check_noexec )" || true
+## Print what one channel shows, then the exit code. Must not be called with '||'
+## or 'if': check_noexec has to run with errexit, as in torbrowser.
+# shellcheck disable=SC2317,SC2329  # invoked via the EXIT trap.
+report_exit_code() {
+  printf '%s\n' "exit code: $?"
+  exit 0
+}
+refusal() {
+  channel="$1"
+  trap report_exit_code EXIT
+  check_noexec
+}
+message_window="$( refusal --messagex )"
+message_terminal="$( refusal --messagecli )"
 ## The mount options could not be read: still refuse, but do not suggest lowering
 ## security.
 export FINDMNT_STUB_RC="1"
-unknown_rc=0
-unknown_message="$( check_noexec )" || unknown_rc=$?
+unknown_window="$( refusal --messagex )"
+unknown_terminal="$( refusal --messagecli )"
 export FINDMNT_STUB_RC="0"
-if [ "${unknown_rc}" = '5' ] \
-  && [[ "${unknown_message}" = *'could not be determined'* ]] \
-  && [[ "${unknown_message}" != *'remount-secure'* ]]; then
+unknown_ok='true'
+for message in "${unknown_window}" "${unknown_terminal}"; do
+  if [[ "${message}" != *'could not be determined'* ]] \
+    || [[ "${message}" != *'exit code: 5' ]] \
+    || [[ "${message}" = *'remount-secure'* ]]; then
+    unknown_ok='false'
+    printf '%s\n' "wrong message: ${message}"
+  fi
+done
+if [ "${unknown_ok}" = 'true' ]; then
   pass=$((pass + 1))
   printf '%s\n' "PASS: unknown mount state refuses without suggesting lower security"
 else
   fail=$((fail + 1))
-  printf '%s\n' "FAIL: unknown mount state (rc=${unknown_rc}): ${unknown_message}"
+  printf '%s\n' "FAIL: unknown mount state"
 fi
 # shellcheck disable=SC2034
 output='true'

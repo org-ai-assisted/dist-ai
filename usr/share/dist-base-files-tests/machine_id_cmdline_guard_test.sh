@@ -12,7 +12,7 @@
 ## does), yet still impose the static anti-fingerprinting id everywhere else. Sources the REAL
 ## preinst (source-able: the bottom guard runs main only when EXECUTED by dpkg) and calls the real
 ## function with its path seams pointed at a temp tree. Drives the REAL helper-scripts
-## get-kernel-param (no reimplemented parser) via its cmdline-file arg. `ischroot` is shadowed by a
+## get-kernel-param (no reimplemented parser) via its cmdline-file arg. `in-chroot-check` is shadowed by a
 ## PATH stub whose exit is set per case (default: not-a-chroot), so the chroot term is deterministic
 ## wherever this runs.
 
@@ -57,15 +57,14 @@ work="$(mktemp --directory)"
 cleanup() { safe-rm --recursive --force -- "${work}"; }
 trap cleanup EXIT
 
-## ischroot stub: exits per TEST_ISCHROOT_RC (default 1 = not-a-chroot). Shadows the real binary so
-## the guard's `! ischroot --default-false` term is deterministic here.
+## in-chroot-check stub: exits per TEST_CHROOT_RC (default 1 = not-a-chroot).
 stubdir="${work}/stub"
 mkdir --parents -- "${stubdir}"
-cat > "${stubdir}/ischroot" <<'STUB'
+cat > "${stubdir}/in-chroot-check" <<'STUB'
 #!/bin/sh
-exit "${TEST_ISCHROOT_RC:-1}"
+exit "${TEST_CHROOT_RC:-1}"
 STUB
-chmod +x -- "${stubdir}/ischroot"
+chmod +x -- "${stubdir}/in-chroot-check"
 
 ## Minimal bin for the "get-kernel-param absent" case: only the coreutils the function needs, so
 ## `command -v get-kernel-param` fails even though helper-scripts is installed on this host.
@@ -127,7 +126,7 @@ printf '%s' "${plat_id}" > "${machine_id_file}"
 printf '%s\n' "BOOT_IMAGE=/vmlinuz systemd.machine_id=${plat_id} ro quiet" > "${kernel_cmdline_file}"
 mkdir --parents -- "${systemd_runtime_dir}"
 (
-   PATH="${normal_path}" TEST_ISCHROOT_RC=1 \
+   PATH="${normal_path}" TEST_CHROOT_RC=1 \
       machine_id_file="${machine_id_file}" do_once_dir="${do_once_dir}" \
       kernel_cmdline_file="${kernel_cmdline_file}" systemd_runtime_dir="${systemd_runtime_dir}" \
       etc_machine_id_modify
@@ -140,7 +139,7 @@ printf '%s' "00000000000000000000000000000000" > "${machine_id_file}"
 printf '%s\n' "BOOT_IMAGE=/vmlinuz ro quiet" > "${kernel_cmdline_file}"
 mkdir --parents -- "${systemd_runtime_dir}"
 (
-   PATH="${normal_path}" TEST_ISCHROOT_RC=1 \
+   PATH="${normal_path}" TEST_CHROOT_RC=1 \
       machine_id_file="${machine_id_file}" do_once_dir="${do_once_dir}" \
       kernel_cmdline_file="${kernel_cmdline_file}" systemd_runtime_dir="${systemd_runtime_dir}" \
       etc_machine_id_modify
@@ -154,26 +153,26 @@ printf '%s' "00000000000000000000000000000000" > "${machine_id_file}"
 printf '%s\n' "BOOT_IMAGE=/vmlinuz systemd.machine_id=${plat_id} ro" > "${kernel_cmdline_file}"
 ## systemd_runtime_dir intentionally NOT created.
 (
-   PATH="${normal_path}" TEST_ISCHROOT_RC=1 \
+   PATH="${normal_path}" TEST_CHROOT_RC=1 \
       machine_id_file="${machine_id_file}" do_once_dir="${do_once_dir}" \
       kernel_cmdline_file="${kernel_cmdline_file}" systemd_runtime_dir="${systemd_runtime_dir}" \
       etc_machine_id_modify
 )
 check 'build chroot (no /run/systemd/system) -> static id imposed' "${static_id}" "$(cat "${machine_id_file}")"
 
-## 4. Secondary guard: runtime present but ischroot says IN-chroot, with a cmdline id -> static id
+## 4. Secondary guard: runtime present but inside a chroot, with a cmdline id -> static id
 ##    imposed (the host-/run-bind-mounted-into-a-chroot edge the primary term would miss).
 setup_case
 printf '%s' "00000000000000000000000000000000" > "${machine_id_file}"
 printf '%s\n' "BOOT_IMAGE=/vmlinuz systemd.machine_id=${plat_id} ro" > "${kernel_cmdline_file}"
 mkdir --parents -- "${systemd_runtime_dir}"
 (
-   PATH="${normal_path}" TEST_ISCHROOT_RC=0 \
+   PATH="${normal_path}" TEST_CHROOT_RC=0 \
       machine_id_file="${machine_id_file}" do_once_dir="${do_once_dir}" \
       kernel_cmdline_file="${kernel_cmdline_file}" systemd_runtime_dir="${systemd_runtime_dir}" \
       etc_machine_id_modify
 )
-check 'ischroot=in-chroot + cmdline id -> static id imposed' "${static_id}" "$(cat "${machine_id_file}")"
+check 'in chroot + cmdline id -> static id imposed' "${static_id}" "$(cat "${machine_id_file}")"
 
 ## 5. get-kernel-param absent (helper-scripts not yet unpacked) -> static id imposed (fallback).
 setup_case
@@ -181,7 +180,7 @@ printf '%s' "00000000000000000000000000000000" > "${machine_id_file}"
 printf '%s\n' "BOOT_IMAGE=/vmlinuz systemd.machine_id=${plat_id} ro" > "${kernel_cmdline_file}"
 mkdir --parents -- "${systemd_runtime_dir}"
 (
-   PATH="${noget_path}" TEST_ISCHROOT_RC=1 \
+   PATH="${noget_path}" TEST_CHROOT_RC=1 \
       machine_id_file="${machine_id_file}" do_once_dir="${do_once_dir}" \
       kernel_cmdline_file="${kernel_cmdline_file}" systemd_runtime_dir="${systemd_runtime_dir}" \
       etc_machine_id_modify
@@ -195,7 +194,7 @@ printf '%s\n' "BOOT_IMAGE=/vmlinuz systemd.machine_id=${plat_id} ro" > "${kernel
 mkdir --parents -- "${systemd_runtime_dir}" "${do_once_dir}"
 touch -- "${do_once_dir}/etc_machine_id_modify_version_1"
 (
-   PATH="${normal_path}" TEST_ISCHROOT_RC=1 \
+   PATH="${normal_path}" TEST_CHROOT_RC=1 \
       machine_id_file="${machine_id_file}" do_once_dir="${do_once_dir}" \
       kernel_cmdline_file="${kernel_cmdline_file}" systemd_runtime_dir="${systemd_runtime_dir}" \
       etc_machine_id_modify

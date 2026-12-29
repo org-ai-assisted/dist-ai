@@ -135,14 +135,14 @@ printf '%s\n' \
 printf '%s\n' \
    '#!/bin/bash' \
    '## Not a chroot.' \
-   'exit 1' >"${stub_bin}/ischroot"
+   'exit 1' >"${stub_bin}/in-chroot-check"
 
 chmod 0755 -- \
    "${stub_bin}/id" \
    "${stub_bin}/localectl-static" \
    "${stub_bin}/grub-kbdcomp" \
    "${stub_bin}/update-grub" \
-   "${stub_bin}/ischroot"
+   "${stub_bin}/in-chroot-check"
 
 ## Run set-grub-keymap --build-all in a controlled environment.
 ## $1: live | persistent

@@ -225,7 +225,7 @@ def _require_postinst_env():
 POSTINST_STUBS = {
     "adduser": "#!/bin/bash\nexit 0\n",
     "mkdir": "#!/bin/bash\nexit 0\n",
-    "ischroot": "#!/bin/bash\nexit 1\n",
+    "in-chroot-check": "#!/bin/bash\nexit 1\n",
     ## Record argv NUL-delimited (see _read_argv). Truncate first so a 0-arg
     ## call leaves an EMPTY file (-> []), distinct from a 1-arg empty string
     ## ("\0" -> [""]). Both redirects are >| (clobber-safe): an inherited

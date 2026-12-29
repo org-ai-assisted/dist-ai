@@ -90,7 +90,7 @@ except SystemExit as exc:
 ## argv instead of acting (no root needed; the symlink-safety is observable from
 ## the argv). The script's path globals are pointed at the scratch tree.
 SETUP = r"""
-ischroot() { return 1; }
+in-chroot-check() { return 1; }
 qubesdb-read() {
    case "$1" in
       /name) printf '%s\n' "test" ;;

@@ -94,7 +94,7 @@ source "${harness}"
 ## Echoes 'restart' if a keyboard-setup.service restart was recorded, else
 ## 'no-restart'. The externals set_console_keymap invokes are stubbed to force the
 ## path to the restart: id sets the identity, the systemctl status check succeeds
-## (so the restart branch is entered), ischroot reports not-a-chroot, and the
+## (so the restart branch is entered), in-chroot-check reports not-a-chroot, and the
 ## filesystem-writing helpers are neutralized. do_force='true' short-circuits the
 ## real LUKS prompt; the restart itself flows through the real log_run to the
 ## recording systemctl stub.
@@ -104,7 +104,7 @@ run_keymap_case() {
       stub_path_init
       stub_cmd id 0 "${uid}"
       stub_cmd systemctl 0
-      stub_cmd ischroot 1
+      stub_cmd in-chroot-check 1
       stub_cmd mkdir 0
       stub_cmd overwrite 0
       stub_cmd stcat 0

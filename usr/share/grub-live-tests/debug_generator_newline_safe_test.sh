@@ -54,11 +54,11 @@ trap cleanup_handler EXIT
 stub_dir="${work_dir}/stub"
 mkdir --parents -- "${stub_dir}"
 
-## Force the chroot-only code path: 45_debugging emits nothing unless ischroot
-## reports a chroot (its block runs only during the build), so the malformed
+## Force the chroot-only code path: 45_debugging emits nothing unless
+## in-chroot-check reports a chroot (its block runs only during the build), so the malformed
 ## multi-device output can occur only there.
-printf '%s\n' '#!/bin/sh' 'exit 0' >"${stub_dir}/ischroot"
-chmod 0755 -- "${stub_dir}/ischroot"
+printf '%s\n' '#!/bin/sh' 'exit 0' >"${stub_dir}/in-chroot-check"
+chmod 0755 -- "${stub_dir}/in-chroot-check"
 
 ## A two-device btrfs: grub-probe emits one device per line, so these two
 ## GRUB_* values carry an embedded newline. The SECOND device is what a leaked

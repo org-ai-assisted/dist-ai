@@ -19,7 +19,7 @@
 ##
 ## The environment is stubbed so the emit is deterministic and does not depend
 ## on the host: every GRUB_* variable grub-mkconfig exports is given a fixed
-## value, 'ischroot' is stubbed, and /etc/grub.d is replaced by stubs of the
+## value, 'in-chroot-check' is stubbed, and /etc/grub.d is replaced by stubs of the
 ## two dist scripts the main generators exec. Without that last part a
 ## generator ran the HOST's real 10_00_linux_dist -- so the output was the
 ## host's, not the fixture's -- and another emitted nothing at all because its
@@ -68,8 +68,8 @@ stub_dir="${work_dir}/stub"
 grubd_dir="${work_dir}/grub.d"
 mkdir --parents -- "${stub_dir}" "${grubd_dir}"
 
-printf '%s\n' '#!/bin/sh' 'exit 0' >"${stub_dir}/ischroot"
-chmod 0755 -- "${stub_dir}/ischroot"
+printf '%s\n' '#!/bin/sh' 'exit 0' >"${stub_dir}/in-chroot-check"
+chmod 0755 -- "${stub_dir}/in-chroot-check"
 
 ## 10_05_linux_main and 10_55_linux_main_advanced each exec a dist script from
 ## /etc/grub.d. Stubbing both keeps the pair deterministic and stops the host
