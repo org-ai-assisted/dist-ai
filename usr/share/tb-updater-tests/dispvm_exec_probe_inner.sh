@@ -8,9 +8,10 @@
 ## Runs INSIDE a private mount namespace. Rebuilds the mounts of a Qubes
 ## Disposable at a remount-secure level, runs the real 'dispvm' and
 ## then starts a program from the Tor Browser folder.
-## $2: folder with the staged 'tb-updater' and 'helper-scripts' trees.
-## $3: remount-secure level, 2 or 3.
-## $4: 'unreadable' lets 'findmnt' fail for the home folder, 'cache-exec'
+## $2: folder with 'dispvm'.
+## $3: folder with the helper-scripts libraries.
+## $4: remount-secure level, 2 or 3.
+## $5: 'unreadable' lets 'findmnt' fail for the home folder, 'cache-exec'
 ##     leaves /var/cache exec, 'stacked' hides a noexec mount below /home.
 
 set -o errexit
@@ -21,14 +22,17 @@ shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
 
-stage="$2"
-level="$3"
-variant="$4"
+tb_updater_dir="$2"
+helper_scripts_dir="$3"
+level="$4"
+variant="$5"
 
 ## '/tmp' may be noexec, therefore a tmpfs for everything that has to run.
 mount -t tmpfs tmpfs /mnt
-cp --recursive -- "${stage}/." /mnt/
-mkdir -- /mnt/bin
+## The mounts below may hide the originals.
+mkdir --parents -- /mnt/bin /mnt/helper-scripts/usr/libexec /mnt/tb-updater/usr/libexec
+cp --recursive -- "${helper_scripts_dir}" /mnt/helper-scripts/usr/libexec/helper-scripts
+cp --recursive -- "${tb_updater_dir}" /mnt/tb-updater/usr/libexec/tb-updater
 cat > /mnt/bin/qubesdb-read << 'EOF'
 #!/bin/bash
 case "$1" in

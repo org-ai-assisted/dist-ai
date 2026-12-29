@@ -13,10 +13,8 @@ the user account can write to it. Uses real mounts and the real 'dispvm'. Only
 """
 
 import os
-import shutil
 import subprocess
 import sys
-import tempfile
 
 import pytest
 
@@ -33,16 +31,11 @@ NO_NAMESPACE_RC = 3
 def probe(level: int, variant: str = "") -> dict:
     """Run 'dispvm' at a remount-secure level, then try to start programs."""
     helper_scripts = os.environ.get("HELPER_SCRIPTS_PATH") or "/"
-    ## Staged copies instead of the checkout: the probe mounts over /home, /run
-    ## and /var/cache, and a user namespace often cannot read the checkout.
-    with tempfile.TemporaryDirectory(dir="/tmp") as stage:  # nosec B108
-        shutil.copytree(os.path.dirname(T.dispvm_script()),
-                        stage + "/tb-updater/usr/libexec/tb-updater")
-        shutil.copytree(helper_scripts + "/usr/libexec/helper-scripts",
-                        stage + "/helper-scripts/usr/libexec/helper-scripts")
-        result = subprocess.run(
-            T.as_root(["bash", PROBE, stage, str(level), variant]),
-            capture_output=True, text=True, check=False, timeout=60)
+    result = subprocess.run(
+        T.as_root(["bash", PROBE, os.path.dirname(T.dispvm_script()),
+                   helper_scripts + "/usr/libexec/helper-scripts",
+                   str(level), variant]),
+        capture_output=True, text=True, check=False, timeout=60)
     if result.returncode == NO_NAMESPACE_RC:
         pytest.fail("no mount namespace available, nothing was checked:\n"
                     + result.stdout + result.stderr)

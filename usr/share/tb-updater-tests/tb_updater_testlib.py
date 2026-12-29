@@ -38,9 +38,10 @@ def as_root(command: list) -> list:
     """The command, run by root: the CI suite account is not root."""
     if os.geteuid() == 0:
         return command
-    ## 'env' because sudo replaces PATH even with '--preserve-env'.
+    ## 'env' because sudo replaces PATH even with '--preserve-env', and because
+    ## the TMPDIR of this account may not exist for root (pam_namespace).
     return ["sudo", "--non-interactive", "--preserve-env", "--",
-            "env", "PATH=" + os.environ["PATH"], *command]
+            "env", "--unset=TMPDIR", "PATH=" + os.environ["PATH"], *command]
 
 
 def _resolve(rel_from_repo: str, installed: str, label: str) -> str:
