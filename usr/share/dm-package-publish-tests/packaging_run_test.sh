@@ -249,6 +249,27 @@ repository_list() {
     --architecture "$2" list "$1"
 }
 
+## The section names the component, for example 'non-free/metapackages'. A binary
+## package without a section has that of the source package.
+## Args: <binary package>
+component_of() {
+  local section
+  section="$(grep-dctrl --no-field-names --field=Package --exact-match "$1" \
+    --show-field=Section "${package_dir}/debian/control")"
+  if [ -z "${section}" ]; then
+    section="$(grep-dctrl --no-field-names --field=Source --exact-match "${package}" \
+      --show-field=Section "${package_dir}/debian/control")"
+  fi
+  case "${section}" in
+    */*)
+      printf '%s\n' "${section%%/*}"
+      ;;
+    *)
+      printf '%s\n' 'main'
+      ;;
+  esac
+}
+
 mapfile -t binary_list < <(grep-dctrl --no-field-names --show-field=Package '' "${package_dir}/debian/control")
 [ "${#binary_list[@]}" -gt 0 ] || fail 'debian/control has no packages'
 for repository in local "${codename}"; do
@@ -257,11 +278,12 @@ for repository in local "${codename}"; do
     for binary in "${binary_list[@]}"; do
       binary_architecture="$(grep-dctrl --no-field-names --field=Package --exact-match "${binary}" \
         --show-field=Architecture "${package_dir}/debian/control")"
+      component="$(component_of "${binary}")"
       case " ${binary_architecture} " in
         *' any '*|*' all '*|*" ${architecture} "*)
           grep --quiet --fixed-strings --line-regexp -- \
-            "${repository}|main|${architecture}: ${binary} ${version}" <<< "${listing}" \
-            || fail "${repository}: no ${binary} ${version} for ${architecture}"
+            "${repository}|${component}|${architecture}: ${binary} ${version}" <<< "${listing}" \
+            || fail "${repository}: no ${binary} ${version} for ${architecture} in ${component}"
           ;;
       esac
     done
