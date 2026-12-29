@@ -30,7 +30,7 @@ PROBE = os.path.join(HERE, "dispvm_exec_probe.sh")
 NO_NAMESPACE_RC = 3
 
 
-def probe(level: int, home_options: str = "readable") -> dict:
+def probe(level: int, variant: str = "") -> dict:
     """Run 'dispvm' at a remount-secure level, then try to start programs."""
     helper_scripts = os.environ.get("HELPER_SCRIPTS_PATH") or "/"
     ## Not below /home, /run or /var, because the probe mounts over these.
@@ -43,7 +43,7 @@ def probe(level: int, home_options: str = "readable") -> dict:
         shutil.copy(helper_scripts + "/usr/bin/in-chroot-check",
                     stage + "/helper-scripts/usr/bin/")
         result = subprocess.run(
-            ["bash", PROBE, stage, str(level), home_options],
+            ["bash", PROBE, stage, str(level), variant],
             capture_output=True, text=True, check=False, timeout=60)
     if result.returncode == NO_NAMESPACE_RC:
         pytest.skip("no mount namespace available (run as root or in CI)")
@@ -52,11 +52,15 @@ def probe(level: int, home_options: str = "readable") -> dict:
                  if "=" in line)
     ## The storage folder is noexec at both levels, and the home folder is as
     ## the level says. Otherwise the test would prove nothing.
-    assert found["cache_before"] == "refused", result.stdout
+    cache = "started" if variant == "cache-exec" else "refused"
+    assert found["cache_before"] == cache, result.stdout
     home = "refused" if level == 3 else "started"
     assert found["home_before"] == found["home_after"] == home, result.stdout
     assert "nosuid" in found["options"], result.stdout
     assert "nodev" in found["options"], result.stdout
+    ## Nothing is started from these, so they are never exec.
+    for name in ("download_after", "rw_browser_after", "rw_download_after"):
+        assert found[name] == "refused", result.stdout
     ## Mounted, not copied: a copy would slow down the start.
     assert found["mounted"] == "yes", result.stdout
     return found
@@ -69,9 +73,19 @@ def test_level_3_blocks() -> None:
     assert "noexec" in found["options"], found
 
 
+def test_exec_storage_folder_does_not_matter() -> None:
+    """If remounting /var/cache failed, the home folder still decides."""
+    assert probe(3, "cache-exec")["browser_after"] == "refused"
+
+
 def test_level_2_starts() -> None:
     """The noexec inherited from /var/cache must not block the browser."""
     assert probe(2)["browser_after"] == "started"
+
+
+def test_hidden_mount_does_not_matter() -> None:
+    """Only the visible mount of the home folder decides."""
+    assert probe(2, "stacked")["browser_after"] == "started"
 
 
 def test_unreadable_home_options_block() -> None:

@@ -10,7 +10,8 @@
 ## then starts a program from the Tor Browser folder.
 ## $2: folder with the staged 'tb-updater' and 'helper-scripts' trees.
 ## $3: remount-secure level, 2 or 3.
-## $4: 'unreadable' lets 'findmnt' fail for the home folder.
+## $4: 'unreadable' lets 'findmnt' fail for the home folder, 'cache-exec'
+##     leaves /var/cache exec, 'stacked' hides a noexec mount below /home.
 
 set -o errexit
 set -o nounset
@@ -22,7 +23,7 @@ export LC_ALL=C
 
 stage="$2"
 level="$3"
-home_options="$4"
+variant="$4"
 
 ## '/tmp' may be noexec, therefore a tmpfs for everything that has to run.
 mount -t tmpfs tmpfs /mnt
@@ -39,7 +40,7 @@ esac
 EOF
 printf '%s\n' '#!/bin/bash' 'echo started' > /mnt/browser
 chmod 0755 -- /mnt/bin/qubesdb-read /mnt/browser
-if [ "${home_options}" = unreadable ]; then
+if [ "${variant}" = unreadable ]; then
   cat > /mnt/bin/findmnt << 'EOF'
 #!/bin/bash
 [ "${*: -1}" = /home/root ] && exit 1
@@ -57,8 +58,16 @@ mount -t ramfs ramfs /var/cache
 mkdir --parents -- /rw/home/root /var/cache/tb-binary/.tb/tor-browser /var/cache/tb-binary/.cache/tb
 cp -- /mnt/browser /rw/home/root/other
 cp -- /mnt/browser /var/cache/tb-binary/.tb/tor-browser/start
+cp -- /mnt/browser /var/cache/tb-binary/.cache/tb/download
+if [ "${variant}" = stacked ]; then
+  mount --bind /rw/home /home
+  mount --options remount,bind,nosuid,nodev,noexec -- /home
+fi
 mount --bind /rw/home /home
-noexec_folders=( /var/cache )
+noexec_folders=()
+if [ "${variant}" != cache-exec ]; then
+  noexec_folders+=( /var/cache )
+fi
 if [ "${level}" = 3 ]; then
   noexec_folders+=( /rw /home )
 fi
@@ -86,4 +95,7 @@ fi
 printf '%s\n' "mounted=${mounted}"
 try_start browser_after /home/root/.tb/tor-browser/start
 try_start home_after /home/root/other
+try_start download_after /home/root/.cache/tb/download
+try_start rw_browser_after /rw/home/root/.tb/tor-browser/start
+try_start rw_download_after /rw/home/root/.cache/tb/download
 printf '%s\n' "options=$(findmnt --noheadings --output OPTIONS --target /home/root/.tb)"
