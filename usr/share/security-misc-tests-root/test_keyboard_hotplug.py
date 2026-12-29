@@ -39,6 +39,7 @@ import sys
 import queue
 import shutil
 import signal
+import stat
 import subprocess
 import tempfile
 import threading
@@ -389,6 +390,58 @@ def scenario_combo_in_dropped_events(bin_path, cap, UInput, e):
             kbd.close()
 
 
+def scenario_input_dir_missing(bin_path, cap, UInput, e):
+    """The first keyboard is seen although /dev/input did not exist at startup,
+    and again after the directory was removed. The kernel does both: it creates
+    the directory with the first input device and removes it with the last one.
+
+    The daemon runs with a private /dev, in which this test plays the kernel, so
+    the input devices of the machine do not matter."""
+    kbd = None
+    proc = None
+    try:
+        proc = subprocess.Popen(
+            ["unshare", "--mount", "bash", "-c",
+             'mount -t tmpfs tmpfs /dev && mknod /dev/console c 5 1 && '
+             'exec "$@"', "bash",
+             bin_path, "--debug", "--keys=" + PANIC_KEYS],
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        reader = LineReader(proc.stderr)
+        if not reader.wait_for("Set up poll fds", STEP_TIMEOUT):
+            fail("emerg-shutdown did not start without /dev/input.\n"
+                 "--- emerg-shutdown output ---\n" + reader.text)
+        input_dir = "/proc/%d/root/dev/input" % proc.pid
+
+        kbd = UInput(cap, name="emerg-shutdown-test-input-dir")
+        number = os.stat(kbd.device.path).st_rdev
+        ## The daemon keeps the first device open, as another program could.
+        for name in ("event901", "event902"):
+            os.mkdir(input_dir)
+            node = os.path.join(input_dir, name)
+            os.mknod(node, 0o600 | stat.S_IFCHR, number)
+            mark = "Device '/dev/input/%s' supports all panic key" % name
+            if not reader.wait_for(mark, STEP_TIMEOUT):
+                fail("emerg-shutdown did not register '%s' in a new /dev/input."
+                     "\n--- emerg-shutdown output ---\n%s"
+                     % (name, reader.text))
+            os.unlink(node)
+            os.rmdir(input_dir)
+
+        for key in PANIC_COMBO_KEYS:
+            kbd.write(e.EV_KEY, getattr(e, key), 1)
+            kbd.syn()
+        if not reader.wait_for("panic key combo", STEP_TIMEOUT):
+            fail("panic key combo did not trigger a shutdown after /dev/input "
+                 "was removed.\n--- emerg-shutdown output ---\n" + reader.text)
+        print("PASS: keyboards are seen after /dev/input was missing.")
+    finally:
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        if kbd is not None:
+            kbd.close()
+
+
 def main():
     if os.geteuid() != 0:
         fail("must run as root (needs /dev/uinput and to run emerg-shutdown).")
@@ -422,6 +475,7 @@ def main():
         scenario_survive_unrelated_unplug(bin_path, cap, UInput, e)
         scenario_startup_held_combo(bin_path, cap, UInput, e)
         scenario_combo_in_dropped_events(bin_path, cap, UInput, e)
+        scenario_input_dir_missing(bin_path, cap, UInput, e)
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
 
