@@ -276,6 +276,38 @@ else
   printf '%s\n' "FAIL: check_noexec enforcement (expected exit 5 on inherited noexec, got ${enforce_rc})"
 fi
 
+## The refusal must tell the user how to allow exec, in the window and on the
+## terminal.
+# shellcheck disable=SC2317,SC2329  # called through the sourced check_noexec.
+record_output() {
+  printf '%s\n' "$*"
+}
+# shellcheck disable=SC2034
+output='record_output'
+message="$( check_noexec )" || true
+# shellcheck disable=SC2034
+output='true'
+message_ok='true'
+for needle in \
+  '--messagex' \
+  '--messagecli' \
+  "${tb_user_home_dirname}" \
+  'sudo remount-secure --set-level 2' \
+  'https://www.kicksecure.com/wiki/Noexec' \
+  'https://www.whonix.org/wiki/Tor_Browser#Noexec'; do
+  if [[ "${message}" != *"${needle}"* ]]; then
+    message_ok='false'
+    printf '%s\n' "missing in message: ${needle}"
+  fi
+done
+if [ "${message_ok}" = 'true' ]; then
+  pass=$((pass + 1))
+  printf '%s\n' "PASS: refusal explains how to allow exec"
+else
+  fail=$((fail + 1))
+  printf '%s\n' "FAIL: refusal does not explain how to allow exec"
+fi
+
 ## Executable home: check_noexec_do returns 0 -> check_noexec must NOT block.
 export FINDMNT_STUB_OPTIONS="rw,nosuid,nodev,relatime"
 export FINDMNT_STUB_RC="0"

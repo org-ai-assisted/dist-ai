@@ -42,8 +42,7 @@ heuristic recovery is answered by the inconclusive fallback, not by growing a
 grammar. Review rounds that keep surfacing crafted parser edge cases are
 expected to CONVERGE on this boundary (do not reinvent a bash parser); fix only
 a genuine FALSE CLEAN (a dead grant that reads as exit 0), never an over-cautious
-inconclusive. The same scope note governs the ns-guard keyword counter in
-usr/share/tb-updater-tests/test_home_remount_hook_ns_guard.py.
+inconclusive.
 
 Exit codes:
   0  every referenced command path exists (clean).

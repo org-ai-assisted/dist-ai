@@ -9,15 +9,12 @@
 Unit tests for the shared exec-remount helper tb-remount-exec.bsh.
 
 The library is a PURE source-able fragment (functions only, no strict preamble,
-no auto-run guard); it is sourced by the PAM session hook (tb-home-remount-exec)
-and the Qubes DispVM setup (dispvm). The two consumers are exercised end-to-end
-elsewhere; here each function's contract is pinned directly:
+no auto-run guard); it is sourced by the Qubes DispVM setup (dispvm), which is
+exercised end-to-end elsewhere; here each function's contract is pinned directly:
 
   * tb_remount_exec_refuse_symlinks -- returns non-zero (fatal to the caller) on
     a symlink at ANY target, zero otherwise. A missing path is NOT a symlink and
     passes (the dirs may not exist yet at call time).
-  * tb_remount_exec_create_dirs_as_id -- creates each directory as the given
-    user and group, never as root.
   * tb_remount_exec_apply -- remounts a directory exec ONLY when its covering
     mount is noexec (the idempotency gate: a second caller, or an already-exec
     dir, must NOT stack another bind mount), dropping noexec while keeping
@@ -25,7 +22,7 @@ elsewhere; here each function's contract is pinned directly:
     launch-time check_noexec backstop refuses a still-noexec home).
 
 The real library is sourced; only the root/system externals (mount, findmnt,
-mkdir, chown) are stubbed as shell functions that record their arguments.
+mountpoint) are stubbed as shell functions that record their arguments.
 """
 
 import os
@@ -88,28 +85,6 @@ def test_refuse_symlinks_rejects_a_symlink(tmp_path):
     assert proc.returncode == 1, proc.stdout + proc.stderr
     assert "refusing unexpected symlink" in proc.stderr
     assert str(link) in proc.stderr
-
-
-def test_create_dirs_as_id_drops_privileges(tmp_path):
-    ## Creation must DROP to the owner ('setpriv --reuid <owner> ... mkdir'), never
-    ## run as root: a root 'mkdir --parents' follows a user-planted PARENT symlink
-    ## (the final-component guard misses it and is racy), an LPE primitive. So there
-    ## must be NO direct root mkdir and NO root chown.
-    rec = tmp_path / "rec"
-    d1 = tmp_path / "d1"
-    d2 = tmp_path / "d2"
-    body = (
-        'setpriv() { printf "SETPRIV %s\\n" "$*" >> "${REC}"; }\n'
-        'mkdir() { printf "MKDIR %s\\n" "$*" >> "${REC}"; }\n'
-        'chown() { printf "CHOWN %s\\n" "$*" >> "${REC}"; }\n'
-        f'tb_remount_exec_create_dirs_as_id alice users "{d1}" "{d2}"\n'
-    )
-    proc = _run(body, env={"REC": str(rec)})
-    assert proc.returncode == 0, proc.stderr
-    ## Exact list: any other create, or a root mkdir / chown, is a failure.
-    assert rec.read_text().splitlines() == [
-        "SETPRIV --reuid alice --regid users --init-groups "
-        f"-- mkdir --parents -- {d}" for d in (d1, d2)]
 
 
 def test_apply_remounts_when_noexec(tmp_path):

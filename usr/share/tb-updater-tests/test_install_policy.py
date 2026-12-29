@@ -239,7 +239,6 @@ POSTINST_STUBS = {
         'fi\n'
         'exit 0\n'),
     "update-mullvadbrowser": "#!/bin/bash\nexit 0\n",
-    "pam-auth-update": "#!/bin/bash\nexit 0\n",
 }
 
 STRIP_ENV = ("anon_shared_inst_tb", "DPKG_MAINTSCRIPT_PACKAGE",
