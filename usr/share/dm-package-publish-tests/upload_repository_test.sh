@@ -24,6 +24,7 @@ set -o errtrace
 shopt -s inherit_errexit
 shopt -s shift_verbose
 export LC_ALL=C
+umask 0022
 
 ## stdout, because dist-ai-tests-all shows only that of a failing suite.
 fail() {
@@ -169,6 +170,8 @@ namespace_main() {
     [ "${owner_list}" = 'root:www-data' ] || fail "${host}: owner is '${owner_list}'"
     [ -z "$(find "${folder}/dists/"* "${folder}/pool/"* -type f ! -perm -0444)" ] \
       || fail "${host}: a file is not readable for all"
+    [ -z "$(find "${folder}/dists" "${folder}/pool" -type d ! -perm -0555)" ] \
+      || fail "${host}: a folder is not accessible for all"
     pass "${host}: owner root:www-data, readable for all"
   done
 
@@ -248,8 +251,9 @@ for project in whonix kicksecure; do
     "test-${project}_3%3a1.0-1_amd64.changes"; do
     head --bytes=5000 -- /dev/urandom > "${repository}/pool/main/t/test-${project}/${file_name}"
   done
-  ## The upload has to make this one readable.
+  ## The upload has to make these readable.
   chmod 0600 -- "${repository}/pool/main/t/test-${project}/test-${project}_1.0-1.dsc"
+  chmod 0700 -- "${repository}/pool/main/t/test-${project}" "${repository}/dists/trixie-developers"
 done
 
 sudo --non-interactive -- \
