@@ -80,6 +80,8 @@ def _run_without_logind(xdg):
         '"$1" --postinst\n'
         'rc=$?\n'
         'test -d /run/user/0 && printf "%s\\n" "DM_RUNUSER0_CREATED"\n'
+        'find /run/user -mindepth 1 -maxdepth 1 ! -name 0'
+        ' -printf "DM_OTHER_CREATED %f\\n"\n'
         'umount /etc/passwd /etc/group\n'
         'rm -r -- "${accounts}"\n'
         'exit "$rc"\n'
@@ -100,6 +102,7 @@ def test_self_lock_without_logind(xdg):
     _, output = _run_without_logind(xdg)
     ## Positive control: execution reached the lock, not an earlier failure.
     assert "DM_RUNUSER0_CREATED" in output, output
+    assert "DM_OTHER_CREATED" not in output, output
     assert LOCK_ERROR not in output, output
 
 
@@ -109,6 +112,7 @@ def test_missing_foreign_runtime_dir_is_refused():
     assert returncode == 1, output
     assert LOCK_ERROR in output, output
     assert "DM_RUNUSER0_CREATED" not in output, output
+    assert "DM_OTHER_CREATED" not in output, output
 
 
 if __name__ == "__main__":
