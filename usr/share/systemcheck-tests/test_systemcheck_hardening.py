@@ -1142,9 +1142,12 @@ class LauncherCleanEnvAllowlist(unittest.TestCase):
     def test_confined_run_does_not_confine_again(self) -> None:
         ## The value the launcher SETS must be the one it TESTS for. Otherwise every
         ## confined run re-executes itself without end.
-        _, argv = self._confine_argv('')
-        marker = next(a for a in argv if a.startswith('SYSTEMCHECK_HARDENED='))
-        self.assertTrue(LauncherConfineSkipLogic()._confine_returns(f'export {marker}'))
+        for env_line in ('', 'export SYSTEMCHECK_AUTOSTART_CONFINE=true'):
+            with self.subTest(env_line=env_line):
+                _, argv = self._confine_argv(env_line)
+                marker = next(a for a in argv if a.startswith('SYSTEMCHECK_HARDENED='))
+                self.assertTrue(
+                    LauncherConfineSkipLogic()._confine_returns(f'export {marker}'))
 
     def test_autostart_unit_selects_in_place_cleanup(self) -> None:
         ## Same for the value set by the autostart unit.
