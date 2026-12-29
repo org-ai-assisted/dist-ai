@@ -777,6 +777,16 @@ expect_rule "R-102" "bash${sp}-x${sp}foo.bash"                   "present"
 expect_rule "R-102" "du${sp}-sh${sp}/home/user/.cache"           "absent"
 expect_rule "R-102" "run${sp}wrapper.sh${sp}/etc/config"         "absent"
 
+## R-094: 'ischroot' takes a session with its own mount namespace for a chroot.
+expect_rule "R-094" "if ischroot --default-false${sc} then true${sc} fi" "present"
+expect_rule "R-094" "ischroot --default-false" "present" '#!/bin/sh'
+expect_rule "R-094" "sudo ischroot --default-false" "present"
+expect_rule "R-094" "systemd-detect-virt --chroot --quiet" "present"
+expect_rule "R-094" "systemd-detect-virt -r" "present"
+expect_rule "R-094" "systemd-detect-virt --quiet" "absent"
+expect_rule "R-094" "in-chroot-check" "absent"
+expect_rule "R-094" "## uses in-chroot-check, not ischroot" "absent"
+
 ## R-120: a separator-glued 'rm', and a real 'rm' next to a safe-rm on one
 ## line, are both FLAGGED (the invert no longer spares the whole line).
 expect_rule "R-120" "true${sc}${del} -rf x"                      "present"

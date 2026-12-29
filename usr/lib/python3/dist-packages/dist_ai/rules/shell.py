@@ -71,6 +71,25 @@ class CommandV(Rule):
                     break
 
 
+class ChrootDetection(Rule):
+    """R-094: 'ischroot' or 'systemd-detect-virt --chroot' (use helper-scripts
+    'in-chroot-check')."""
+
+    id = "R-094"
+    waiver_tag = "allow-chroot-detection"
+
+    def detect(self, ctx):
+        for call in bash_ast.call_exprs(ctx.tree):
+            command = h.effective_command(call, ctx.source)
+            words = [bash_ast.word_string(word) for word in bash_ast.args(call)]
+            if (command == "ischroot"
+                    or (command == "systemd-detect-virt"
+                        and ("--chroot" in words or "-r" in words))):
+                yield _fail(ctx, "R-094",
+                            "R-094 chroot detection not by 'in-chroot-check'",
+                            call)
+
+
 class Exec(Rule):
     """R-103: process-replacement 'exec <command>'. An fd-redirection exec
     ('exec 9>lock') has no command argument, so it is not matched."""
@@ -3577,6 +3596,7 @@ RULES = (
     EmptyArrayGuard(),
     UnauthorizedSkip(),
     CommandV(),
+    ChrootDetection(),
     Exec(),
     Rm(),
     HelperScriptsPathBin(),
