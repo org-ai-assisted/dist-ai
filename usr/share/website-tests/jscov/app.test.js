@@ -3017,7 +3017,7 @@ test("geometry batcher: the table's VISIBLE width is read from contentBoxSize, N
 });
 
 test("geometry batcher: bottom-stack + wide table SHARE one observer, all reads before any writes", () => {
-  const w = load('<div class="bottom-stack" id="bs"></div>' +
+  const w = load('<div class="bottom-stack" id="bs"></div><a class="back-to-top" href="#top">Top</a>' +
     '<div class="wiki-content"><table id="wide"><tbody><tr><td>x</td></tr></tbody></table></div>');
   // One shared ResizeObserver for BOTH widgets. Per-widget observers interleave in a single
   // dispatch: one callback writes a style (dirtying layout), then the other reads geometry -> a
@@ -3029,11 +3029,12 @@ test("geometry batcher: bottom-stack + wide table SHARE one observer, all reads 
   assert.ok(ro.targets.includes(stack) && ro.targets.includes(wide) && ro.targets.includes(wide.tBodies[0]),
     "the shared observer watches the bottom-stack, the table, and its row group");
   // The bottom-stack's offsetHeight is a LIVE read (it forces layout). It must run BEFORE any write
-  // that dirties layout, the table's rail-show: the rail is still hidden at read time. AND no
-  // layout-forcing read of the table/row group at all (the table width comes from the RO entry).
+  // that dirties layout: at read time the back-to-top is not lifted and the rail still hidden. AND
+  // no layout-forcing read of the table/row group at all (the table width comes from the RO entry).
+  const btt = w.document.querySelector(".back-to-top");
   const stackReadState = [];
   Object.defineProperty(stack, "offsetHeight", { configurable: true, get() {
-    stackReadState.push(wide.previousElementSibling.style.display);
+    stackReadState.push({ lift: btt.style.bottom, rail: wide.previousElementSibling.style.display });
     return 50;
   } });
   const forcedReads = [];
@@ -3041,8 +3042,10 @@ test("geometry batcher: bottom-stack + wide table SHARE one observer, all reads 
   ro.cb();
   assert.deepEqual(forcedReads, [], "the table width came from the RO entry, not a forced geometry read");
   assert.ok(stackReadState.length > 0, "the bottom-stack height was measured in the shared callback");
-  assert.ok(stackReadState.every((rail) => rail === "none"),
-    "every bottom-stack read ran before any write (table rail still hidden)");
+  assert.ok(stackReadState.every((s) => s.lift === "" && s.rail === "none"),
+    "every bottom-stack read ran before any write (back-to-top not lifted, table rail still hidden)");
+  // Both widgets applied.
+  assert.equal(btt.style.bottom, "70px", "back-to-top lifted above the 50px stack");
   assert.equal(wide.previousElementSibling.style.display, "", "overwide table's rail shown");
 });
 
