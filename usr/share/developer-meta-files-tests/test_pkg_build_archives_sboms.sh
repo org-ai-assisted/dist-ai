@@ -191,7 +191,7 @@ wait "$!" || recovery_rc=$?
 if [ "${recovery_rc}" -eq 0 ] \
   && [ "$(head --lines=1 -- "${calls}")" = 'platform-list' ] \
   && grep --quiet '^dm-sbom-archive packages /srv/derivative-maker/aptrepo_local/kicksecure ' "${calls}" \
-  && grep --quiet '^sbom-push ' "${calls}"; then
+  && grep --quiet --line-regexp --fixed-strings "sbom-push ${default_archive}" "${calls}"; then
   pass "pkg_sbom_archive works on its own"
 else
   fail "pkg_sbom_archive on its own: rc ${recovery_rc}, calls: $(cat -- "${calls}")"
