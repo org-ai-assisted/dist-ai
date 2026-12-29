@@ -99,7 +99,8 @@ async def _run_async(stats, base, axe_src):
         async def flagged(path):
             page = await browser.new_page(viewport={"width": 1280, "height": 720})
             try:
-                result = await ax._audit_page(page, base + path, axe_src, 0)
+                # _audit_page has no time limit of its own.
+                result = await asyncio.wait_for(ax._audit_page(page, base + path, axe_src, 0), 60)
             finally:
                 await page.close()
             return sorted(target for _path, rule, target in ax.result_keys(path, result["violations"])

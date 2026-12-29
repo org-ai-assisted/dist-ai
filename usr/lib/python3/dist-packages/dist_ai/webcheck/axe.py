@@ -248,12 +248,11 @@ _FORCE_RENDER_JS = (
 # ignores a `fixed` overlay, but not a sticky one: it measures only the uncovered part of a link half
 # under a sticky bottom banner, which is smaller and closer to the next link. Whether a link is there
 # depends on the page length alone.
-# `relative` with `inset: auto` keeps the element's flow space, stacking and containing block, so
-# nothing else moves and real crowding around it is still found.
+# Without an inset nothing sticks. The position stays `sticky`, which keeps the stacking context, so
+# nothing else changes and real crowding around the element is still found.
 _UNSTICK_JS = (
     "() => { for (const el of document.querySelectorAll('*')) { "
     "if (getComputedStyle(el).position === 'sticky') { "
-    "el.style.setProperty('position', 'relative', 'important'); "
     "el.style.setProperty('inset', 'auto', 'important'); } } }")
 
 
