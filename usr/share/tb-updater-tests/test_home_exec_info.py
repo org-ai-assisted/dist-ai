@@ -62,7 +62,8 @@ def test_template_does_not_warn_about_disposables() -> None:
     """Disposables run the browser from an exec mount. Their users must not be
     told to lower security."""
     out = info("rw,noexec", account="tb-updater").stdout
-    assert "will not start in App Qubes. Disposables are not affected." in out
+    assert ("will not start in App Qubes. "
+            "It will still start in Disposables.") in out
     assert "Disposables" not in info("rw,noexec").stdout
     ## Only the folder of Tor Browser gets such a mount.
     other = info("rw,noexec", account="tb-updater", folder=".mullvadbrowser")
