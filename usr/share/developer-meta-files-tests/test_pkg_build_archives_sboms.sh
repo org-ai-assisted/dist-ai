@@ -6,8 +6,9 @@
 ## AI-Assisted
 
 ## The package build function of dm-packaging-helper-script must archive the source-level
-## and the per-.deb SBOMs, to one directory, before deb-cleanup. Guards against the
-## source-level generator becoming uncalled, which nothing else would notice.
+## and the per-.deb SBOMs, to one directory, and push them, before deb-cleanup. Guards
+## against the source-level generator or the push becoming uncalled, which nothing else
+## would notice. The push itself: test_pkg_sbom_push.sh.
 ##
 ## Drives the REAL functions, extracted with dm-build-step-fn, with their collaborators
 ## stubbed to record calls. No build, no root, no network.
@@ -90,6 +91,14 @@ chmod +x -- "${workdir}/bin/dm-sbom-archive"
   pkg_need_version_bump_show() { batch_current_package_needs_version_bump='true'; }
   pkg_need_version_bump_do() { printf '%s\n' 'version-bump' >> "${calls}"; }
   has() { [ "${has_stub_rc:-0}" -eq 0 ]; }
+  git() {
+    printf '%s\n' "git $*" >> "${calls}"
+    return "${ls_remote_stub_rc:-0}"
+  }
+  internal_sbom_push() {
+    printf '%s\n' "sbom-push $*" >> "${calls}"
+    [ -z "${push_stub_die:-}" ] || die 1 'from the push'
+  }
   die() {
     printf '%s\n' "die $*" >> "${calls}"
     exit "$1"
@@ -104,6 +113,7 @@ chmod +x -- "${workdir}/bin/dm-sbom-archive"
   batch_current_package_reponame='demo'
   batch_meta_dry_run='false'
   dist_apt_repository_folder='/demo-repo'
+  DM_SBOM_PACKAGES_PUSH_URL='/demo-push-url'
 }
 export HOME="${workdir}/home"
 unset dist_sbom_packages_dir
@@ -122,13 +132,16 @@ run_build() {
 }
 
 run_build
-got="$(grep --extended-regexp 'reprepro-add|sbom|deb-cleanup' "${calls}" || true)"
-want="genmkfile reprepro-add []
+got="$(grep --extended-regexp 'ls-remote|version-bump|reprepro-add|sbom|deb-cleanup' "${calls}" || true)"
+want="git ls-remote -- /demo-push-url
+version-bump
+genmkfile reprepro-add []
 genmkfile sbom [${default_archive}]
 dm-sbom-archive packages /demo-repo ${default_archive}
+sbom-push ${default_archive}
 genmkfile deb-cleanup []"
 if [ "${build_rc}" -eq 0 ] && [ "${got}" = "${want}" ]; then
-  pass "a package build archives both SBOM levels to one directory, before deb-cleanup"
+  pass "a package build archives both SBOM levels to one directory and pushes, before deb-cleanup"
 else
   fail "wrong SBOM steps in the package build (rc ${build_rc}): ${got}"
 fi
@@ -143,12 +156,26 @@ for failing in sbom_stub_rc archive_stub_rc; do
     && grep --quiet '^genmkfile sbom ' "${calls}" \
     && grep --quiet '^dm-sbom-archive ' "${calls}" \
     && grep --quiet '^die 1 .*--repo demo pkg_sbom_archive' "${calls}" \
+    && ! grep --quiet '^sbom-push ' "${calls}" \
     && ! grep --quiet '^genmkfile deb-cleanup' "${calls}"; then
-    pass "${failing}=1: both levels attempted, then the build aborts"
+    pass "${failing}=1: both levels attempted, nothing pushed, then the build aborts"
   else
     fail "${failing}=1: rc ${build_rc}, calls: $(cat -- "${calls}")"
   fi
 done
+
+## A 'die' inside the push must not skip the recovery command.
+export push_stub_die=1
+run_build
+unset push_stub_die
+if [ "${build_rc}" -ne 0 ] \
+  && grep --quiet '^die 1 from the push' "${calls}" \
+  && grep --quiet '^die 1 .*--repo demo pkg_sbom_archive' "${calls}" \
+  && ! grep --quiet '^genmkfile deb-cleanup' "${calls}"; then
+  pass "a failed push aborts the build with the recovery command"
+else
+  fail "failed push: rc ${build_rc}, calls: $(cat -- "${calls}")"
+fi
 
 ## The printed recovery command runs pkg_sbom_archive alone: nothing the build
 ## function sets may be needed.
@@ -179,6 +206,18 @@ if [ "${build_rc}" -ne 0 ] \
   pass "missing debsbom aborts before the version bump and the build"
 else
   fail "missing debsbom: rc ${build_rc}, calls: $(cat -- "${calls}")"
+fi
+
+## Unreachable SBOM repository: same.
+export ls_remote_stub_rc=128
+run_build
+unset ls_remote_stub_rc
+if [ "${build_rc}" -ne 0 ] \
+  && grep --quiet '^die 1 SBOM repository .* is not reachable' "${calls}" \
+  && ! grep --quiet --extended-regexp '^(version-bump|genmkfile)' "${calls}"; then
+  pass "an unreachable SBOM repository aborts before the version bump and the build"
+else
+  fail "unreachable SBOM repository: rc ${build_rc}, calls: $(cat -- "${calls}")"
 fi
 
 printf '%s\n' "${pass_count} pass, ${test_failures} fail, 0 skip"
