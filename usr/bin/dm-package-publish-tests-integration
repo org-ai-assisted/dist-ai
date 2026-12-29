@@ -1,0 +1,28 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## The repository upload, then a complete packaging run.
+##
+## Not in the --e2e group: that one runs in a CI container, which may not set up
+## the network namespace that keeps the upload test away from the real servers.
+##
+## See ../share/dm-package-publish-tests/ for requirements. Options are those of
+## packaging_run_test.sh. Exit code 77: no --cowbuilder-cache-dir, so only the
+## upload was tested.
+
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+tests_dir="$(dirname -- "$(readlink --canonicalize -- "${BASH_SOURCE[0]}")")/../share/dm-package-publish-tests"
+
+"${tests_dir}/upload_repository_test.sh"
+"${tests_dir}/packaging_run_test.sh" "$@"

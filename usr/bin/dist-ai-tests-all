@@ -301,6 +301,7 @@ integration_suites=(
    dm-whonix-pair-tests
    dm-grub-menu-render-tests
    dm-reproducible-build-tests
+   dm-package-publish-tests-integration
    sdwdate-gui-tests-integration
    sdwdate-gui-tests-mutation
    sdwdate-gui-tests-verify
@@ -1173,7 +1174,7 @@ wire() {
       dm-reprepro-tracking)
          wire_env=( "DM_SOURCE_DIR=$( pkg_dir derivative-maker )" )
          ;;
-      dm-reproducible-build)
+      dm-reproducible-build|dm-package-publish)
          wire_env=( "DERIVATIVE_MAKER_DIR=$( pkg_dir derivative-maker )" )
          ;;
       dm-grub-smbios)
@@ -1636,7 +1637,7 @@ suite_component() {
       developer-meta-files|github-org-tools|dm-virtualbox-wiki-links)
          printf '%s' 'developer-meta-files'
          ;;
-      dm-smbios-reader-boot-run|dm-help-steps|dm-upload-images|dm-package-depends|dm-approx-curlrc|dm-reprepro-tracking|dm-reproducible-build|dm-grub-smbios|dm-grub-theme|dm-iso-grub-menu|dm-iso-grub-menu-lint|dm-grub-menu-render|dm-smbios-reader-boot|dm-smbios-reader-unit|dm-upgrade-regression|dm-whonix-pair)
+      dm-smbios-reader-boot-run|dm-help-steps|dm-upload-images|dm-package-depends|dm-approx-curlrc|dm-reprepro-tracking|dm-reproducible-build|dm-package-publish|dm-grub-smbios|dm-grub-theme|dm-iso-grub-menu|dm-iso-grub-menu-lint|dm-grub-menu-render|dm-smbios-reader-boot|dm-smbios-reader-unit|dm-upgrade-regression|dm-whonix-pair)
          printf '%s' 'derivative-maker'
          ;;
       dist-installer-cli|usability-misc)

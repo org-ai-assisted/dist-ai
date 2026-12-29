@@ -72,6 +72,7 @@ lines). Trust that command, not this table.
 | `dm-shared-apt-repo`     | shipping | `usr/bin/dm-shared-apt-repo` |
 | `iso-download`           | shipping | `usr/bin/iso-download` (+ `usr/share/iso-download-tests/`) |
 | `dm-reproducible-build-tests` | shipping | `usr/share/dm-reproducible-build-tests/` |
+| `dm-package-publish-tests` (complete packaging run, repository upload) | shipping | `usr/share/dm-package-publish-tests/` |
 | `check-ref-commits-for-unicode-tests` | shipping | `usr/share/check-ref-commits-for-unicode-tests/` |
 | `developer-meta-files-tests` | shipping | `usr/share/developer-meta-files-tests/` |
 | `github-org-tools-tests` | shipping | `usr/share/github-org-tools-tests/` |
