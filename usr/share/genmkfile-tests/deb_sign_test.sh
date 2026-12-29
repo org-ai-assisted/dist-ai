@@ -295,6 +295,8 @@ check_deb_icup() {
       problems+=" missing:${file##*/}"
     elif is_signed "${file}"; then
       signed_count=$(( signed_count + 1 ))
+    elif grep --quiet --fixed-strings 'BEGIN PGP' "${file}"; then
+      problems+=" bad-signature:${file##*/}"
     fi
   done
   for arch in amd64 arm64; do

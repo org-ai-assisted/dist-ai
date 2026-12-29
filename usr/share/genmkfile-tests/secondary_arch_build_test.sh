@@ -98,8 +98,18 @@ host_arch=''
 dsc=''
 buildresult=''
 base_path=''
+no_auto_cross=0
+debbuildopts=''
 prev=''
 for arg in "$@"; do
+   case "${arg}" in
+      --no-auto-cross)
+         no_auto_cross=$(( no_auto_cross + 1 ))
+         ;;
+      --debbuildopts=*)
+         debbuildopts="${arg#*=}"
+         ;;
+   esac
    case "${prev}" in
       --architecture)
          arch="${arg}"
@@ -121,7 +131,7 @@ for arg in "$@"; do
 done
 ## basepath records the cowbuilder BASE arch -- base.cow_<build-host> for a
 ## trivially-cross build (--host-arch), base.cow_<target> for an emulated one.
-printf '%s\n' "arch=${arch} host_arch=${host_arch} basepath=$(basename -- "${base_path}")" >> "${GENMKFILE_INVOCATION_LOG}"
+printf '%s\n' "arch=${arch} host_arch=${host_arch} basepath=$(basename -- "${base_path}") no_auto_cross=${no_auto_cross} debbuildopts=${debbuildopts}" >> "${GENMKFILE_INVOCATION_LOG}"
 base="$(basename -- "${dsc}")"
 base="${base%.dsc}"
 ## The .deb carries the TARGET architecture: --host-arch when cross-building
@@ -402,6 +412,17 @@ else
    pass_line='no'
 fi
 check 'trivially-cross: foreign arch cross-builds from the build-host base' 'yes' "${pass_line}"
+## Debian has no cross compiler and C library for ports such as ppc64. pbuilder
+## installs them unless it gets --no-auto-cross twice, and then no longer passes
+## --host-arch to dpkg-buildpackage.
+if grep --quiet --fixed-strings --line-regexp -- \
+   "arch=${native_arch} host_arch=${foreign_arch} basepath=base.cow_${native_arch} no_auto_cross=2 debbuildopts=-sa --host-arch ${foreign_arch}" \
+   "${invocation_log}"; then
+   pass_line='yes'
+else
+   pass_line='no'
+fi
+check 'trivially-cross: needs no cross compiler of the foreign arch' 'yes' "${pass_line}"
 
 ## --- CANARY -----------------------------------------------------------------
 ## Every count above reads ${invocation_log}. If the cowbuilder stub were never
