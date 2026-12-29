@@ -329,7 +329,8 @@ for needle in \
   "${tb_user_home_dirname}" \
   'sudo remount-secure --set-level 2' \
   'https://www.kicksecure.com/wiki/Noexec' \
-  'https://www.whonix.org/wiki/Tor_Browser#Noexec'; do
+  'https://www.whonix.org/wiki/Tor_Browser#Noexec' \
+  'exit code: 5'; do
   for message in "${message_window}" "${message_terminal}"; do
     if [[ "${message}" != *"${needle}"* ]]; then
       message_ok='false'
