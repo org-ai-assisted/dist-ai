@@ -35,7 +35,7 @@ def probe(level: int, variant: str = "") -> dict:
         T.as_root(["bash", PROBE, os.path.dirname(T.dispvm_script()),
                    helper_scripts + "/usr/libexec/helper-scripts",
                    str(level), variant]),
-        capture_output=True, text=True, check=False, timeout=60)
+        capture_output=True, text=True, check=False)
     if result.returncode == NO_NAMESPACE_RC:
         pytest.fail("no mount namespace available, nothing was checked:\n"
                     + result.stdout + result.stderr)

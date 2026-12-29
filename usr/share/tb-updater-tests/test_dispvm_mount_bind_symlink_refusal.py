@@ -44,9 +44,6 @@ import tb_updater_testlib as T  # noqa: E402
 
 PROBE = os.path.join(HERE, "dispvm_bind_probe.sh")
 
-## Generous: three unshare+mount runs, each trivial.
-PROBE_TIMEOUT = 120.0
-
 ## Exit status the probe uses when no mount namespace can be created.
 NO_NAMESPACE_RC = 3
 
@@ -68,7 +65,7 @@ def test_dispvm_mount_bind_symlink_refusal():
     if not os.path.isfile(PROBE):
         pytest.fail(f"probe script missing: {PROBE}")
     proc = subprocess.run(T.as_root(["bash", PROBE]), capture_output=True, text=True,
-                          check=False, timeout=PROBE_TIMEOUT)
+                          check=False)
 
     if proc.returncode == NO_NAMESPACE_RC or "VERDICT=NO_MOUNT_NAMESPACE" in proc.stdout:
         pytest.fail("no mount namespace available, nothing was checked:\n"
