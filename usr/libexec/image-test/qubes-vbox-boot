@@ -123,8 +123,11 @@ boot_main() {
 
    ## Until the VM exists there is nothing to remove, and createvm itself runs to its end.
    trap note_signal HUP INT TERM
-   vbox createvm --name "${name}" --ostype Debian_64 --basefolder "${work_dir}" --register >/dev/null \
-      || die "${SETUP_RC}" "VBoxManage createvm failed"
+   if ! vbox createvm --name "${name}" --ostype Debian_64 --basefolder "${work_dir}" --register >/dev/null; then
+      ## A call that ends at its time limit may have registered the VM already.
+      vbox unregistervm "${name}" --delete >/dev/null 2>&1 || true
+      die "${SETUP_RC}" "VBoxManage createvm failed"
+   fi
    vm_name="${name}"
    vm_disk="${work_dir}/${name}/disk.vdi"
    trap remove_vm EXIT

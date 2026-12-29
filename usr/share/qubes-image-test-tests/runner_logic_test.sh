@@ -524,6 +524,9 @@ if [ "${QIT_TEST_REMOVE_IS_SLOW:-}" = 1 ] && [ "$1" = unregistervm ]; then
    printf '%s\n' 'removed' >> "${QIT_TEST_CALLS}"
 fi
 case "$1" in
+   createvm)
+      [ "${QIT_TEST_CREATE_RC:-0}" = 0 ] || exit 1
+      ;;
    startvm)
       [ "${QIT_TEST_START_RC:-0}" = 0 ] || exit 1
       if [ "${QIT_TEST_EMIT_SENTINEL:-0}" = 1 ]; then
@@ -582,6 +585,9 @@ assert "vbox boot: the VM is removed after a failure" grep --quiet 'unregistervm
 assert "vbox boot: VirtualBox cannot start -> SETUP, not a verdict on the image" \
    test "$(run_vbox_boot 1 1)" = "${SETUP_RC}"
 assert "vbox boot: the VM is removed when it cannot start" grep --quiet 'unregistervm vm-test --delete' "${vcalls}"
+assert "vbox boot: creating the VM fails -> SETUP" test "$(QIT_TEST_CREATE_RC=1 run_vbox_boot 1 0)" = "${SETUP_RC}"
+assert "vbox boot: creating the VM fails -> a VM registered nevertheless is removed" \
+   grep --quiet 'unregistervm vm-test --delete' "${vcalls}"
 assert "vbox boot: the converted disk is removed even if VirtualBox does not delete it" \
    test -z "$(find "${work}" -name disk.vdi)"
 assert "vbox boot: the helper cannot be launched -> SETUP" \
@@ -652,16 +658,22 @@ terminate_vbox_boot() {
       done
       ## Like a stopped systemd unit. setsid gave these processes a session of their own.
       pkill --signal TERM --session "${pid}" || true
-      sleep 2   ## the slow removal takes 1 second
    fi
    if [ -n "${release}" ]; then
       sleep 1
       touch -- "${release}"
    fi
    wait "${pid}" || true
+   ## The signals can end the caller of qubes-vbox-boot first. What still runs would write into the calls
+   ## and the disk of the next test. A zombie does nothing any more.
+   for (( i = 0; i < 300; i++ )); do
+      pgrep --runstates D,R,S,T --session "${pid}" >/dev/null || return 0
+      sleep 0.1
+   done
+   printf '%s\n' "terminate_vbox_boot: processes still run after 30 seconds, killing them" >&2
+   pkill --signal KILL --session "${pid}" || true
 }
 vbox_term_is_clean() {
-   sleep 2   ## an orphaned conversion would have written the disk by now
    grep --quiet 'unregistervm vm-test --delete' "${vcalls}" && [ ! -e "${vbox_term}/vbox/vm-test/disk.vdi" ]
 }
 terminate_vbox_boot 'startvm vm-test' pid
