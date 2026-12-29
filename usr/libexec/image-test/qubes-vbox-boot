@@ -96,9 +96,11 @@ power_off_vm() {
 vm_is_running() {
    local rc=0
    pgrep --uid "${UID}" --full -- "--startvm ${vm_id}" >/dev/null || rc=$?
-   ## 1 means no such process. Any other error is no proof that the VM has ended.
-   [ "${rc}" -ne 1 ] || return 1
-   vm_seen=true
+   if [ "${rc}" -eq 0 ]; then
+      vm_seen=true
+   fi
+   ## 1 means no such process. Any other error is no proof that the VM has ended, nor that it ever ran.
+   [ "${rc}" -ne 1 ]
 }
 
 ## Kill the VM and the VirtualBox service of this run, and no other. Needs no answer from VirtualBox.
@@ -123,6 +125,14 @@ kill_vm() {
    return 1
 }
 
+## VirtualBox never removes the socket folder of its service. A later run with the same name under another
+## account could not use it. Without a trailing slash, a symlink is removed as the link itself.
+remove_socket_dir() {
+   ## style-ok: no-tmp-hardcode -- the fixed place where VirtualBox creates it
+   safe-rm --recursive --force -- "/tmp/.vbox-${VBOX_IPC_SOCKETID}-ipc" \
+      || printf '%s\n' "qubes-vbox-boot: WARNING: cannot remove '/tmp/.vbox-${VBOX_IPC_SOCKETID}-ipc'" >&2
+}
+
 # shellcheck disable=SC2317  ## runs via the EXIT trap
 remove_vm() {
    local off=false
@@ -137,6 +147,7 @@ remove_vm() {
       if vbox unregistervm "${vm_name}" --delete >/dev/null 2>&1; then
          ## unregistervm deletes only an attached disk, and a setup error can come before that.
          safe-rm --force -- "${vm_disk}"
+         remove_socket_dir
          return 0
       fi
    fi
@@ -148,6 +159,7 @@ remove_vm() {
       off=true
    fi
    safe-rm --recursive --force -- "${vm_dir}" "${VBOX_USER_HOME}"
+   remove_socket_dir
    ## The caller reads the serial log as root next, so the guest must no longer write to it.
    ## die in the EXIT trap replaces the pending exit code.
    [ "${off}" = true ] || die "${SETUP_RC}" "VM '${vm_name}' could not be stopped"
@@ -202,6 +214,7 @@ boot_main() {
          kill_vm || printf '%s\n' "qubes-vbox-boot: WARNING: VirtualBox still runs after it was killed" >&2
          safe-rm --recursive --force -- "${vm_dir}" "${VBOX_USER_HOME}"
       fi
+      remove_socket_dir
       die "${SETUP_RC}" "VBoxManage createvm failed"
    fi
    trap remove_vm EXIT

@@ -515,6 +515,10 @@ assert "pick_virtualizer: refuses anything else" test "$(pick xen bash)" = refus
 cat > "${bstub}/VBoxManage" <<'EOF'
 #!/bin/bash
 printf '%s | %s | %s\n' "${VBOX_USER_HOME:-unset}" "${VBOX_IPC_SOCKETID:-unset}" "$*" >> "${QIT_TEST_CALLS}"
+if [ "$1" = createvm ]; then
+   ## style-ok: no-tmp-hardcode -- the fixed place where VirtualBox creates it
+   mkdir --parents -- "/tmp/.vbox-${VBOX_IPC_SOCKETID}-ipc"
+fi
 if [ "${QIT_TEST_POWEROFF_HANGS:-}" = 1 ] && [ "$1 ${3:-}" = 'controlvm poweroff' ]; then
    touch -- "${VBOX_USER_HOME}/off"
    exec sleep 30
@@ -615,7 +619,7 @@ run_vbox_boot() {   ## $1 emit-sentinel  $2 startvm-rc ; echoes the rc, the call
       export QIT_TEST_CALLS="${vcalls}" QIT_TEST_EMIT_SENTINEL="$1" QIT_TEST_START_RC="$2"
       export QIT_TEST_SERIAL="${vdir}/serial/serial.log"
       SUDO="${QIT_TEST_SUDO:-${bstub}/sudo-home}" QUBES_BOOT_VERDICT_WAIT=3 QUBES_BOOT_SHUTDOWN_WAIT=2 \
-         qit_boot_vbox "${vdir}/disk.qcow2" "${me_user}" vm-test "${vdir}/shots" 60 bios "${vdir}/serial/serial.log"
+         qit_boot_vbox "${vdir}/disk.qcow2" "${me_user}" "${QIT_TEST_VM_NAME:-vm-test}" "${vdir}/shots" 60 bios "${vdir}/serial/serial.log"
    ) >/dev/null 2>&1 || rc=$?
    printf '%s\n' "${rc}"
 }
@@ -645,6 +649,15 @@ assert "vbox boot: a power-off call hangs -> it is ended at its time limit" \
    test "$(( SECONDS - vbox_hang_start ))" -lt 25
 assert "vbox boot: a power-off call hangs -> the VM is removed" \
    grep --quiet 'unregistervm vm-test --delete' "${vcalls}"
+## The socket folder is in the real /tmp, so its name must not be the one of another test run.
+vbox_own_name="vm-own-${work##*.}"
+## style-ok: no-tmp-hardcode -- the fixed place where VirtualBox creates it
+vbox_socket_dir="/tmp/.vbox-${vbox_own_name}-ipc"
+assert "vbox boot: VirtualBox is not killed -> PASS" test "$(QIT_TEST_VM_NAME="${vbox_own_name}" run_vbox_boot 1 0)" = 0
+assert "vbox boot: VirtualBox is not killed -> its socket folder is removed" test ! -e "${vbox_socket_dir}"
+assert "vbox boot: creating the VM fails under an own name -> SETUP" \
+   test "$(QIT_TEST_VM_NAME="${vbox_own_name}" QIT_TEST_CREATE_RC=1 run_vbox_boot 1 0)" = "${SETUP_RC}"
+assert "vbox boot: creating the VM fails -> the socket folder is removed" test ! -e "${vbox_socket_dir}"
 ## A VM and a service of another run, which must survive.
 vbox_other="$(mktemp --directory -- "${work}/other.XXXXXX")"
 bash -c 'exec -a "VBoxHeadless --startvm 00000000-0000-4000-8000-000000000000" sleep 300' >/dev/null 2>&1 &
@@ -653,7 +666,7 @@ sleep 300 >/dev/null 2>&1 9>> "${vbox_other}/VBoxSVC.log" &
 vbox_other_service="$!"
 ## $1 the call from which VirtualBox hangs ; echoes the rc
 run_vbox_hang() {
-   QIT_TEST_HANGS_FROM="$1" QUBES_VBOX_CALL_LIMIT=1 QUBES_VBOX_POWEROFF_LIMIT=2 run_vbox_boot 1 0
+   QIT_TEST_VM_NAME="${vbox_own_name}" QIT_TEST_HANGS_FROM="$1" QUBES_VBOX_CALL_LIMIT=1 QUBES_VBOX_POWEROFF_LIMIT=2 run_vbox_boot 1 0
 }
 test_alive() {
    ! proc_dead "$1"
@@ -667,6 +680,7 @@ vbox_hang_is_clean() {
          return 1
       fi
    done < "${vcalls}.pids"
+   [ ! -e "${vbox_socket_dir}" ] || return 1
    [ -z "$(find "${work}" -path '*/vbox/*' \( -name '*.vdi' -o -name '*.vbox' -o -name VBoxSVC.log \))" ]
 }
 assert "vbox boot: VirtualBox hangs while the VM runs -> the verdict is still reported" \
@@ -680,6 +694,19 @@ printf '%s\n' '#!/bin/bash' 'exit 1' > "${vbox_other}/bin/pkill"
 chmod +x "${vbox_other}/bin/pkill"
 assert "vbox boot: the VM process cannot be killed -> SETUP, although the verdict landed" \
    test "$(PATH="${vbox_other}/bin:${PATH}" run_vbox_hang startvm)" = "${SETUP_RC}"
+## Fails on the first look at the VM process. When asked again, the VM has ended.
+mkdir -- "${vbox_other}/bin-pgrep"
+cat > "${vbox_other}/bin-pgrep/pgrep" <<EOF
+#!/bin/bash
+if [ "\$1" = --uid ] && [ ! -e "${vbox_other}/pgrep-failed" ]; then
+   touch -- "${vbox_other}/pgrep-failed"
+   exit 2
+fi
+exec $(type -P pgrep) "\$@"
+EOF
+chmod +x "${vbox_other}/bin-pgrep/pgrep"
+assert "vbox boot: the VM process was never seen because pgrep failed -> SETUP, although the verdict landed" \
+   test "$(PATH="${vbox_other}/bin-pgrep:${PATH}" run_vbox_hang guest-end)" = "${SETUP_RC}"
 assert "vbox boot: VirtualBox hangs during the removal -> the verdict is still reported" \
    test "$(run_vbox_hang unregistervm)" = 0
 assert "vbox boot: VirtualBox hangs during the removal -> VM, service and files are gone" vbox_hang_is_clean
