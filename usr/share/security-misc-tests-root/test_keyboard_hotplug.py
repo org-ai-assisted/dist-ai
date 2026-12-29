@@ -133,12 +133,32 @@ class LineReader:
             if needle in line:
                 return True
 
+    def read_rest(self):
+        """Collect what the process, which has ended, wrote last."""
+        self._thread.join(STEP_TIMEOUT)
+        while not self._q.empty():
+            line = self._q.get()
+            if line is not None:
+                self._lines.append(line)
+
     def seen(self, needle):
         return any(needle in line for line in self._lines)
 
     @property
     def text(self):
         return "\n".join(self._lines)
+
+
+def expect_clean_exit(proc, reader):
+    """Fail unless emerg-shutdown exits 0 after the panic key combo."""
+    try:
+        rc = proc.wait(timeout=STEP_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        fail("emerg-shutdown did not exit after the panic key combo.")
+    if rc != 0:
+        reader.read_rest()
+        fail("emerg-shutdown exited %d, expected 0 (debug would-kill).\n"
+             "--- emerg-shutdown output ---\n%s" % (rc, reader.text))
 
 
 def production_daemon_active():
@@ -204,13 +224,7 @@ def scenario_hotplug(bin_path, cap, UInput, e):
             fail("panic key combo on the hotplugged keyboard did not trigger a "
                  "shutdown.\n--- emerg-shutdown output ---\n" + reader.text)
 
-        try:
-            rc = proc.wait(timeout=STEP_TIMEOUT)
-        except subprocess.TimeoutExpired:
-            fail("emerg-shutdown did not exit after the panic key combo.")
-        if rc != 0:
-            fail("emerg-shutdown exited %d, expected 0 (debug would-kill).\n"
-                 "--- emerg-shutdown output ---\n%s" % (rc, reader.text))
+        expect_clean_exit(proc, reader)
 
         print("PASS: hotplugged keyboard triggered emergency shutdown.")
     finally:
@@ -277,13 +291,7 @@ def scenario_survive_unrelated_unplug(bin_path, cap, UInput, e):
             fail("panic combo completed on a surviving keyboard did not trigger "
                  "a shutdown; unplugging an unrelated keyboard wrongly cleared "
                  "held keys.\n--- emerg-shutdown output ---\n" + reader.text)
-        try:
-            rc = proc.wait(timeout=STEP_TIMEOUT)
-        except subprocess.TimeoutExpired:
-            fail("emerg-shutdown did not exit after the panic key combo.")
-        if rc != 0:
-            fail("emerg-shutdown exited %d, expected 0 (debug would-kill).\n"
-                 "--- emerg-shutdown output ---\n%s" % (rc, reader.text))
+        expect_clean_exit(proc, reader)
 
         print("PASS: unrelated unplug preserved keys held on another keyboard.")
     finally:
@@ -326,13 +334,7 @@ def scenario_startup_held_combo(bin_path, cap, UInput, e):
             fail("a combo held on a keyboard present at startup did not trigger "
                  "a shutdown; the startup seed+check before poll() is missing.\n"
                  "--- emerg-shutdown output ---\n" + reader.text)
-        try:
-            rc = proc.wait(timeout=STEP_TIMEOUT)
-        except subprocess.TimeoutExpired:
-            fail("emerg-shutdown did not exit after the panic key combo.")
-        if rc != 0:
-            fail("emerg-shutdown exited %d, expected 0 (debug would-kill).\n"
-                 "--- emerg-shutdown output ---\n%s" % (rc, reader.text))
+        expect_clean_exit(proc, reader)
         print("PASS: combo held at startup triggered shutdown.")
     finally:
         if proc is not None and proc.poll() is None:
@@ -374,13 +376,7 @@ def scenario_combo_in_dropped_events(bin_path, cap, UInput, e):
         if not reader.wait_for("panic key combo", STEP_TIMEOUT):
             fail("a held combo whose press events were dropped did not trigger "
                  "a shutdown.\n--- emerg-shutdown output ---\n" + reader.text)
-        try:
-            rc = proc.wait(timeout=STEP_TIMEOUT)
-        except subprocess.TimeoutExpired:
-            fail("emerg-shutdown did not exit after the panic key combo.")
-        if rc != 0:
-            fail("emerg-shutdown exited %d, expected 0 (debug would-kill).\n"
-                 "--- emerg-shutdown output ---\n%s" % (rc, reader.text))
+        expect_clean_exit(proc, reader)
         print("PASS: combo lost to a queue overflow triggered shutdown.")
     finally:
         if proc is not None and proc.poll() is None:
@@ -433,13 +429,7 @@ def scenario_input_dir_missing(bin_path, cap, UInput, e):
         if not reader.wait_for("panic key combo", STEP_TIMEOUT):
             fail("panic key combo did not trigger a shutdown after /dev/input "
                  "was removed.\n--- emerg-shutdown output ---\n" + reader.text)
-        try:
-            rc = proc.wait(timeout=STEP_TIMEOUT)
-        except subprocess.TimeoutExpired:
-            fail("emerg-shutdown did not exit after the panic key combo.")
-        if rc != 0:
-            fail("emerg-shutdown exited %d, expected 0 (debug would-kill).\n"
-                 "--- emerg-shutdown output ---\n%s" % (rc, reader.text))
+        expect_clean_exit(proc, reader)
         print("PASS: keyboards are seen after /dev/input was missing.")
     finally:
         if proc is not None and proc.poll() is None:
