@@ -29,8 +29,6 @@ import tb_updater_testlib as T  # noqa: E402
 PROBE = os.path.join(HERE, "dispvm_exec_probe.sh")
 NO_NAMESPACE_RC = 3
 
-pytestmark = pytest.mark.userns
-
 
 def probe(level: int, variant: str = "") -> dict:
     """Run 'dispvm' at a remount-secure level, then try to start programs."""
@@ -46,7 +44,7 @@ def probe(level: int, variant: str = "") -> dict:
         shutil.copy(helper_scripts + "/usr/bin/in-chroot-check",
                     stage + "/helper-scripts/usr/bin/")
         result = subprocess.run(
-            ["bash", PROBE, stage, str(level), variant],
+            T.as_root(["bash", PROBE, stage, str(level), variant]),
             capture_output=True, text=True, check=False, timeout=60)
     if result.returncode == NO_NAMESPACE_RC:
         pytest.fail("no mount namespace available, nothing was checked:\n"

@@ -38,12 +38,6 @@ except SystemExit as exc:
     pytest.skip("sandbox-update-torbrowser not available",
                 allow_module_level=True)
 
-## lockfile.sh self-creates root's /run/user/0 only as root; a non-root run cannot
-## reproduce the no-logind condition meaningfully.
-if os.geteuid() != 0:
-    pytest.skip("must run as root to reproduce the no-logind lock condition",
-                allow_module_level=True)
-
 ## The script sources helper-scripts (wc-test, has, log_run_die, light_sleep,
 ## lockfile) BEFORE the lock; without them it dies earlier and this test would
 ## pass vacuously. Require lockfile.sh to be resolvable the same way the script
@@ -87,8 +81,8 @@ def _run_without_logind(xdg):
         'exit "$rc"\n'
     )
     proc = subprocess.run(
-        ["unshare", "--mount", "--propagation", "private", "--",
-         "bash", "-c", inner, "bash", SANDBOX_BIN],
+        T.as_root(["unshare", "--mount", "--propagation", "private", "--",
+                   "bash", "-c", inner, "bash", SANDBOX_BIN]),
         capture_output=True,
         text=True,
         check=False,

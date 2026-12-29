@@ -34,6 +34,15 @@ def _repo() -> str:
 _INSTALL_ANCHOR = "/usr/bin/update-torbrowser"
 
 
+def as_root(command: list) -> list:
+    """The command, run by root: the CI suite account is not root."""
+    if os.geteuid() == 0:
+        return command
+    ## 'env' because sudo replaces PATH even with '--preserve-env'.
+    return ["sudo", "--non-interactive", "--preserve-env", "--",
+            "env", "PATH=" + os.environ["PATH"], *command]
+
+
 def _resolve(rel_from_repo: str, installed: str, label: str) -> str:
     repo = _repo()
     if repo:

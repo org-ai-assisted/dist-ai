@@ -27,8 +27,7 @@ to prove the mechanism dispvm relies on, AND its envelope:
 
 Full envelope (file-symlink etc.): org-ai-assisted/mount-nocanonicalize-symlink-refusal.
 
-Marked 'userns': the CI container cannot provide a namespace, so there the
-bare-runner lane runs this test, and fails if it has no namespace either.
+Runs as root, because the CI container refuses a namespace to other accounts.
 """
 
 import os
@@ -38,6 +37,11 @@ import sys
 import pytest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+
+import tb_updater_testlib as T  # noqa: E402
+
 PROBE = os.path.join(HERE, "dispvm_bind_probe.sh")
 
 ## Generous: three unshare+mount runs, each trivial.
@@ -45,8 +49,6 @@ PROBE_TIMEOUT = 120.0
 
 ## Exit status the probe uses when no mount namespace can be created.
 NO_NAMESPACE_RC = 3
-
-pytestmark = pytest.mark.userns
 
 
 def _verdicts(stdout):
@@ -65,7 +67,7 @@ def _verdicts(stdout):
 def test_dispvm_mount_bind_symlink_refusal():
     if not os.path.isfile(PROBE):
         pytest.fail(f"probe script missing: {PROBE}")
-    proc = subprocess.run(["bash", PROBE], capture_output=True, text=True,
+    proc = subprocess.run(T.as_root(["bash", PROBE]), capture_output=True, text=True,
                           check=False, timeout=PROBE_TIMEOUT)
 
     if proc.returncode == NO_NAMESPACE_RC or "VERDICT=NO_MOUNT_NAMESPACE" in proc.stdout:
