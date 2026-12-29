@@ -18,7 +18,7 @@
 ## Exit code: 0 verdict seen, 5 no verdict in time, 2 setup error.
 ##
 ## Overridable for tests: VBOXMANAGE, QEMU_IMG, TESSERACT, SLEEP, QUBES_BOOT_VERDICT_WAIT,
-## QUBES_BOOT_SHUTDOWN_WAIT, QUBES_VBOX_CALL_LIMIT.
+## QUBES_BOOT_SHUTDOWN_WAIT, QUBES_VBOX_CALL_LIMIT, QUBES_VBOX_POWEROFF_LIMIT.
 
 set -o errexit
 set -o nounset
@@ -34,12 +34,23 @@ export LC_ALL=C
 source "$(dirname -- "$(readlink --canonicalize -- "${BASH_SOURCE[0]}")")/../../bin/qubes-image-test"
 
 vm_name=""
+vm_id=""
+vm_dir=""
 vm_disk=""
+vm_killed=false
+removal_end=""
 signaled=false
 
 vbox() {
    ## systemd kills a stopped unit after 90 seconds: one call that hangs must leave time for remove_vm.
-   local limit="${QUBES_VBOX_CALL_LIMIT:-30}"
+   local limit="${QUBES_VBOX_CALL_LIMIT:-30}" left
+   if [ -n "${removal_end}" ]; then
+      left=$(( removal_end - SECONDS ))
+      [ "${left}" -gt 0 ] || return 1
+      if [ "${left}" -lt "${limit}" ]; then
+         limit="${left}"
+      fi
+   fi
    ## A VBoxManage that hangs must not keep the VM and its disk forever.
    ## A stopped systemd unit sends TERM to every process, but a call that has begun must finish, above all
    ## in remove_vm. Block the signals: timeout would reset ignored ones, and passes on those it gets.
@@ -56,37 +67,76 @@ vm_is_off() {
 }
 
 wait_until_off() {
-   local limit="$1" waited=0
-   while [ "${waited}" -lt "${limit}" ]; do
+   local end=$(( SECONDS + $1 ))
+   while [ "${SECONDS}" -lt "${end}" ]; do
       if vm_is_off; then
          return 0
       fi
       "${SLEEP:-sleep}" 2
-      waited=$(( waited + 2 ))
+   done
+   return 1
+}
+
+# shellcheck disable=SC2317  ## runs via the EXIT trap
+power_off_vm() {
+   while [ "${SECONDS}" -lt "${removal_end}" ]; do
+      vbox controlvm "${vm_name}" poweroff >/dev/null 2>&1 || true
+      if vm_is_off; then
+         return 0
+      fi
+      "${SLEEP:-sleep}" 2
+   done
+   return 1
+}
+
+## Kill the VM and the VirtualBox service of this run, and no other. Needs no answer from VirtualBox.
+## Sets vm_killed if there was a VM process. Fails if a process is still there, for example one that is
+## stuck in the kernel.
+kill_vm() {
+   local round found
+   for (( round = 0; round < 5; round++ )); do
+      found=false
+      ## The service first: it is what starts the VM. Only it holds this log open.
+      if fuser --silent --kill -KILL "${VBOX_USER_HOME}/VBoxSVC.log" >/dev/null 2>&1; then
+         found=true
+      fi
+      if pkill --signal KILL --full -- "--startvm ${vm_id}"; then
+         found=true
+         vm_killed=true
+      fi
+      [ "${found}" = true ] || return 0
+      sleep 1
    done
    return 1
 }
 
 # shellcheck disable=SC2317  ## runs via the EXIT trap
 remove_vm() {
-   local attempt stopped=false
+   local off=false
    ## A process group that is terminated gets the signal here a second time, from qit_cleanup.
    trap '' HUP INT TERM
-   for attempt in 1 2 3; do
-      vbox controlvm "${vm_name}" poweroff >/dev/null 2>&1 || true
-      if wait_until_off 10; then
-         stopped=true
-         break
+   ## With a call that is still running (30), this (32), unregistervm (10) and kill_vm (5), the removal
+   ## ends before systemd kills a stopped unit after 90 seconds.
+   removal_end=$(( SECONDS + ${QUBES_VBOX_POWEROFF_LIMIT:-30} ))
+   if power_off_vm; then
+      off=true
+      removal_end=$(( SECONDS + 10 ))
+      if vbox unregistervm "${vm_name}" --delete >/dev/null 2>&1; then
+         ## unregistervm deletes only an attached disk, and a setup error can come before that.
+         safe-rm --force -- "${vm_disk}"
+         return 0
       fi
-      printf '%s\n' "qubes-vbox-boot: VM '${vm_name}' still runs after poweroff attempt ${attempt}" >&2
-   done
+   fi
+   printf '%s\n' "qubes-vbox-boot: WARNING: VirtualBox did not remove VM '${vm_name}', killing it" >&2
+   if ! kill_vm; then
+      off=false
+   elif [ "${vm_killed}" = true ]; then
+      off=true
+   fi
+   safe-rm --recursive --force -- "${vm_dir}" "${VBOX_USER_HOME}"
    ## The caller reads the serial log as root next, so the guest must no longer write to it.
    ## die in the EXIT trap replaces the pending exit code.
-   [ "${stopped}" = true ] || die "${SETUP_RC}" "VM '${vm_name}' could not be stopped"
-   vbox unregistervm "${vm_name}" --delete >/dev/null 2>&1 \
-      || printf '%s\n' "qubes-vbox-boot: WARNING: could not remove VM '${vm_name}'" >&2
-   ## unregistervm deletes only an attached disk, and a setup error can come before that.
-   safe-rm --force -- "${vm_disk}"
+   [ "${off}" = true ] || die "${SETUP_RC}" "VM '${vm_name}' could not be stopped"
 }
 
 # shellcheck disable=SC2317  ## runs via the signal trap
@@ -124,14 +174,22 @@ boot_main() {
 
    ## Until the VM exists there is nothing to remove, and createvm itself runs to its end.
    trap note_signal HUP INT TERM
-   if ! vbox createvm --name "${name}" --ostype Debian_64 --basefolder "${work_dir}" --register >/dev/null; then
+   vm_name="${name}"
+   vm_dir="${work_dir}/${name}"
+   vm_disk="${vm_dir}/disk.vdi"
+   ## An own ID, so that kill_vm can find the VM process without asking VirtualBox.
+   vm_id="$(cat /proc/sys/kernel/random/uuid)" || die "${SETUP_RC}" "cannot create a VM ID"
+   if ! vbox createvm --name "${name}" --uuid "${vm_id}" --ostype Debian_64 --basefolder "${work_dir}" \
+      --register >/dev/null; then
       ## A call that ends at its time limit may have registered the VM already.
       trap '' HUP INT TERM
-      vbox unregistervm "${name}" --delete >/dev/null 2>&1 || true
+      removal_end=$(( SECONDS + 10 ))
+      if ! vbox unregistervm "${name}" --delete >/dev/null 2>&1; then
+         kill_vm || printf '%s\n' "qubes-vbox-boot: WARNING: VirtualBox still runs after it was killed" >&2
+         safe-rm --recursive --force -- "${vm_dir}" "${VBOX_USER_HOME}"
+      fi
       die "${SETUP_RC}" "VBoxManage createvm failed"
    fi
-   vm_name="${name}"
-   vm_disk="${work_dir}/${name}/disk.vdi"
    trap remove_vm EXIT
    ## With a trap, bash lets the running command end first. Without one, remove_vm would run next to a
    ## qemu-img or startvm that is still creating what it removes.

@@ -24,6 +24,8 @@ tool="${here}/../../bin/qubes-image-test"
 [ -r "${tool}" ] || { printf '%s\n' "FAIL: qubes-image-test not found at ${tool}" >&2; exit 1; }
 # shellcheck source=../../bin/qubes-image-test
 source "${tool}"
+# shellcheck source=../dist-ai-tests-common/proc-lib.bash
+source "${here}/../dist-ai-tests-common/proc-lib.bash"
 
 pass=0
 fail=0
@@ -516,6 +518,30 @@ printf '%s | %s | %s\n' "${VBOX_USER_HOME:-unset}" "${VBOX_IPC_SOCKETID:-unset}"
 if [ "${QIT_TEST_POWEROFF_HANGS:-}" = 1 ] && [ "$1 ${3:-}" = 'controlvm poweroff' ]; then
    exec sleep 30
 fi
+## VirtualBox hangs from the call QIT_TEST_HANGS_FROM on: the service and, once started, the VM exist, but
+## no call is answered any more.
+if [ -n "${QIT_TEST_HANGS_FROM:-}" ]; then
+   if [ "$1" = createvm ]; then
+      printf '%s\n' "$5" > "${QIT_TEST_CALLS}.id"
+      setsid sleep 60 >/dev/null 2>&1 9>> "${VBOX_USER_HOME}/VBoxSVC.log" &
+      printf '%s\n' "$!" > "${QIT_TEST_CALLS}.pids"
+      mkdir --parents -- "$9/$3"
+      printf '%s\n' 'definition' > "$9/$3/$3.vbox"
+   fi
+   if [ "$1" = startvm ]; then
+      setsid bash -c 'exec -a "VBoxHeadless --startvm $1" sleep 60' bash "$(cat "${QIT_TEST_CALLS}.id")" \
+         >/dev/null 2>&1 &
+      printf '%s\n' "$!" >> "${QIT_TEST_CALLS}.pids"
+      printf 'QUBES_BOOTTEST_VERDICT systemcheck=0 remount_secure=ok failed_units=none\n' > "${QIT_TEST_SERIAL}"
+   fi
+   if [ "$1" = "${QIT_TEST_HANGS_FROM}" ]; then
+      touch -- "${VBOX_USER_HOME}/hangs"
+   fi
+   ## startvm itself still returns: a VM that never started has no verdict.
+   if [ -e "${VBOX_USER_HOME}/hangs" ] && [ "$1" != startvm ]; then
+      exec sleep 60
+   fi
+fi
 if [ "${QIT_TEST_CREATE_IS_SLOW:-}" = 1 ] && [ "$1" = createvm ]; then
    sleep 1 || exit 1
 fi
@@ -593,7 +619,7 @@ assert "vbox boot: the converted disk is removed even if VirtualBox does not del
 assert "vbox boot: the helper cannot be launched -> SETUP" \
    test "$(QIT_TEST_SUDO=/bin/false run_vbox_boot 1 0)" = "${SETUP_RC}"
 assert "vbox boot: the VM cannot be stopped -> SETUP, although the verdict landed" \
-   test "$(QIT_TEST_VM_STATE=running run_vbox_boot 1 0)" = "${SETUP_RC}"
+   test "$(QIT_TEST_VM_STATE=running QUBES_VBOX_POWEROFF_LIMIT=2 run_vbox_boot 1 0)" = "${SETUP_RC}"
 vbox_hang_start="${SECONDS}"
 assert "vbox boot: a power-off call hangs -> the verdict is still reported" \
    test "$(QIT_TEST_POWEROFF_HANGS=1 QUBES_VBOX_CALL_LIMIT=1 run_vbox_boot 1 0)" = 0
@@ -601,6 +627,43 @@ assert "vbox boot: a power-off call hangs -> it is ended at its time limit" \
    test "$(( SECONDS - vbox_hang_start ))" -lt 25
 assert "vbox boot: a power-off call hangs -> the VM is removed" \
    grep --quiet 'unregistervm vm-test --delete' "${vcalls}"
+## A VM and a service of another run, which must survive.
+vbox_other="$(mktemp --directory -- "${work}/other.XXXXXX")"
+bash -c 'exec -a "VBoxHeadless --startvm 00000000-0000-4000-8000-000000000000" sleep 300' >/dev/null 2>&1 &
+vbox_other_vm="$!"
+sleep 300 >/dev/null 2>&1 9>> "${vbox_other}/VBoxSVC.log" &
+vbox_other_service="$!"
+## $1 the call from which VirtualBox hangs ; echoes the rc
+run_vbox_hang() {
+   QIT_TEST_HANGS_FROM="$1" QUBES_VBOX_CALL_LIMIT=1 QUBES_VBOX_POWEROFF_LIMIT=2 run_vbox_boot 1 0
+}
+test_alive() {
+   ! proc_dead "$1"
+}
+vbox_hang_is_clean() {
+   local pid
+   [ -s "${vcalls}.pids" ] || return 1
+   while read -r pid; do
+      if ! proc_dead "${pid}"; then
+         proc_diag 'VirtualBox process' "${pid}"
+         return 1
+      fi
+   done < "${vcalls}.pids"
+   [ -z "$(find "${work}" -path '*/vbox/*' \( -name '*.vdi' -o -name '*.vbox' -o -name VBoxSVC.log \))" ]
+}
+assert "vbox boot: VirtualBox hangs while the VM runs -> the verdict is still reported" \
+   test "$(run_vbox_hang startvm)" = 0
+assert "vbox boot: VirtualBox hangs while the VM runs -> VM, service and files are gone" vbox_hang_is_clean
+assert "vbox boot: VirtualBox hangs during the removal -> the verdict is still reported" \
+   test "$(run_vbox_hang unregistervm)" = 0
+assert "vbox boot: VirtualBox hangs during the removal -> VM, service and files are gone" vbox_hang_is_clean
+assert "vbox boot: VirtualBox hangs while the VM is created -> SETUP" \
+   test "$(run_vbox_hang createvm)" = "${SETUP_RC}"
+assert "vbox boot: VirtualBox hangs while the VM is created -> service and files are gone" vbox_hang_is_clean
+assert "vbox boot: VirtualBox hangs -> the VM of another run survives" test_alive "${vbox_other_vm}"
+assert "vbox boot: VirtualBox hangs -> the service of another run survives" test_alive "${vbox_other_service}"
+kill -s KILL -- "${vbox_other_vm}" "${vbox_other_service}"
+wait "${vbox_other_vm}" "${vbox_other_service}" 2>/dev/null || true
 vbox_term="$(mktemp --directory -- "${work}/vb.XXXXXX")"
 cat > "${vbox_term}/run" <<'EOF'
 #!/bin/bash
