@@ -38,6 +38,7 @@ def as_root(command: list) -> list:
     """The command, run by root: the CI suite account is not root."""
     ## Not the timeout of subprocess: this account cannot kill what root runs.
     ## KILL, not TERM: a grandchild that ignores TERM would outlive 'timeout'.
+    ## The price: after a hang, cleanup traps do not run.
     command = ["timeout", "--signal=KILL", "60", *command]
     if os.geteuid() == 0:
         return command
