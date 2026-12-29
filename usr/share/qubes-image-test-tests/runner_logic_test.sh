@@ -711,6 +711,9 @@ QIT_TEST_CREATE_IS_SLOW=1 terminate_vbox_boot 'createvm --name vm-test' pid
 assert "vbox boot: terminated while the VM is created -> the VM is gone" vbox_term_is_clean
 assert "vbox boot: terminated while the VM is created -> the VM is never started" \
    test "$(grep --count 'startvm vm-test' "${vcalls}")" = 0
+PATH="${vbox_term}/slow-start:${PATH}" QIT_TEST_CREATE_IS_SLOW=1 QIT_TEST_CREATE_RC=1 \
+   terminate_vbox_boot 'createvm --name vm-test' pid all-nonstop
+assert "vbox boot: terminated without a pause while creating the VM fails -> the VM is gone" vbox_term_is_clean
 terminate_vbox_boot '^convert$' pid hold
 assert "vbox boot: terminated during the disk conversion -> VM and disk are gone" vbox_term_is_clean
 ## Also proves that the signal arrived during the conversion.

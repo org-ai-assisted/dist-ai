@@ -13,7 +13,8 @@
 ## of their registry, and their VMs out of reach.
 ##
 ## Usage: qubes-vbox-boot DISK.qcow2 NAME bios|uefi SERIAL_LOG SHOT_DIR WORK_DIR
-##   WORK_DIR: an existing folder of the test user. The disk is copied there, the original stays unchanged.
+##   WORK_DIR: an existing folder of the test user, for this run only: a VM called NAME in it is deleted.
+##   The disk is copied there, the original stays unchanged.
 ## Exit code: 0 verdict seen, 5 no verdict in time, 2 setup error.
 ##
 ## Overridable for tests: VBOXMANAGE, QEMU_IMG, TESSERACT, SLEEP, QUBES_BOOT_VERDICT_WAIT,
@@ -125,6 +126,7 @@ boot_main() {
    trap note_signal HUP INT TERM
    if ! vbox createvm --name "${name}" --ostype Debian_64 --basefolder "${work_dir}" --register >/dev/null; then
       ## A call that ends at its time limit may have registered the VM already.
+      trap '' HUP INT TERM
       vbox unregistervm "${name}" --delete >/dev/null 2>&1 || true
       die "${SETUP_RC}" "VBoxManage createvm failed"
    fi
