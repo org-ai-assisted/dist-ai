@@ -199,10 +199,28 @@ recovery_rc=0
 wait "$!" || recovery_rc=$?
 if [ "${recovery_rc}" -eq 0 ] \
   && [ "$(head --lines=1 -- "${calls}")" = 'platform-list' ] \
-  && grep --quiet '^dm-sbom-archive packages /srv/derivative-maker/aptrepo_local/kicksecure ' "${calls}"; then
+  && grep --quiet '^dm-sbom-archive packages /srv/derivative-maker/aptrepo_local/kicksecure ' "${calls}" \
+  && grep --quiet '^sbom-push ' "${calls}"; then
   pass "pkg_sbom_archive works on its own"
 else
   fail "pkg_sbom_archive on its own: rc ${recovery_rc}, calls: $(cat -- "${calls}")"
+fi
+
+## The recovery command with --dry-run.
+true > "${calls}"
+(
+  # shellcheck disable=SC2030,SC2034  ## for this subshell only, read by the extracted functions
+  batch_meta_dry_run='true'
+  cd -- "${workdir}/pkg"
+  pkg_sbom_archive
+) >/dev/null 2>&1 &
+recovery_rc=0
+wait "$!" || recovery_rc=$?
+if [ "${recovery_rc}" -eq 0 ] \
+  && ! grep --quiet --extended-regexp '^(genmkfile|dm-sbom-archive|sbom-push)' "${calls}"; then
+  pass "pkg_sbom_archive with --dry-run changes and pushes nothing"
+else
+  fail "pkg_sbom_archive with --dry-run: rc ${recovery_rc}, calls: $(cat -- "${calls}")"
 fi
 
 ## No debsbom: abort before the version bump, which pushes a signed tag.

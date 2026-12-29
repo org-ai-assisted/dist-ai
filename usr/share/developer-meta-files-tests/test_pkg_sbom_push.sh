@@ -107,8 +107,9 @@ assert_pushed "a rerun without a new commit succeeds"
 
 commit_sbom two --gpg-sign
 DM_SBOM_PACKAGES_PUSH_URL="${workdir}/missing"
+pushed_refs="$(remote_refs)"
 push
-if [ "${rc}" -ne 0 ]; then
+if [ "${rc}" -ne 0 ] && [ "$(remote_refs)" = "${pushed_refs}" ]; then
   pass "a failed push is reported"
 else
   fail "push to a missing repository: rc 0, output: $(cat -- "${workdir}/out")"
@@ -119,6 +120,12 @@ commit_sbom three --gpg-sign
 DM_SBOM_PACKAGES_PUSH_URL="${remote}"
 push
 assert_pushed "the next push also sends the commits of the failed one"
+
+git -C "${archive}" config remote.github-kicksecure.pushurl "${workdir}/missing"
+git -C "${archive}" tag master
+commit_sbom three-b --gpg-sign
+push
+assert_pushed "a leftover pushurl and a tag with the name of the branch do not matter"
 
 pushed_refs="$(remote_refs)"
 commit_sbom four --no-gpg-sign
