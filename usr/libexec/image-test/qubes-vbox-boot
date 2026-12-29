@@ -37,7 +37,7 @@ vm_name=""
 vm_id=""
 vm_dir=""
 vm_disk=""
-vm_killed=false
+vm_seen=false
 removal_end=""
 signaled=false
 
@@ -47,6 +47,10 @@ vbox() {
    if [ -n "${removal_end}" ]; then
       left=$(( removal_end - SECONDS ))
       [ "${left}" -gt 0 ] || return 1
+      ## One call that hangs must not use up the time for the next ones.
+      if [ "${left}" -gt 10 ]; then
+         left=10
+      fi
       if [ "${left}" -lt "${limit}" ]; then
          limit="${left}"
       fi
@@ -80,29 +84,27 @@ wait_until_off() {
 # shellcheck disable=SC2317  ## runs via the EXIT trap
 power_off_vm() {
    while [ "${SECONDS}" -lt "${removal_end}" ]; do
-      vbox controlvm "${vm_name}" poweroff >/dev/null 2>&1 || true
       if vm_is_off; then
          return 0
       fi
-      "${SLEEP:-sleep}" 2
+      vbox controlvm "${vm_name}" poweroff >/dev/null 2>&1 || true
+      "${SLEEP:-sleep}" 1
    done
    return 1
 }
 
 ## Kill the VM and the VirtualBox service of this run, and no other. Needs no answer from VirtualBox.
-## Sets vm_killed if there was a VM process. Fails if a process is still there, for example one that is
-## stuck in the kernel.
+## Fails if a process is still there, for example one that is stuck in the kernel.
 kill_vm() {
    local round found
    for (( round = 0; round < 5; round++ )); do
       found=false
-      ## The service first: it is what starts the VM. Only it holds this log open.
-      if fuser --silent --kill -KILL "${VBOX_USER_HOME}/VBoxSVC.log" >/dev/null 2>&1; then
+      ## The service first: it is what starts the VM. Only it writes to this log, a human may read it.
+      if fuser --silent --kill --writeonly -KILL "${VBOX_USER_HOME}/VBoxSVC.log" >/dev/null 2>&1; then
          found=true
       fi
       if pkill --signal KILL --full -- "--startvm ${vm_id}"; then
          found=true
-         vm_killed=true
       fi
       [ "${found}" = true ] || return 0
       sleep 1
@@ -115,7 +117,7 @@ remove_vm() {
    local off=false
    ## A process group that is terminated gets the signal here a second time, from qit_cleanup.
    trap '' HUP INT TERM
-   ## With a call that is still running (30), this (32), unregistervm (10) and kill_vm (5), the removal
+   ## With a call that is still running (30), this (31), unregistervm (10) and kill_vm (5), the removal
    ## ends before systemd kills a stopped unit after 90 seconds.
    removal_end=$(( SECONDS + ${QUBES_VBOX_POWEROFF_LIMIT:-30} ))
    if power_off_vm; then
@@ -130,7 +132,8 @@ remove_vm() {
    printf '%s\n' "qubes-vbox-boot: WARNING: VirtualBox did not remove VM '${vm_name}', killing it" >&2
    if ! kill_vm; then
       off=false
-   elif [ "${vm_killed}" = true ]; then
+   elif [ "${vm_seen}" = true ]; then
+      ## The VM process was visible once, so finding none now means that the VM has ended.
       off=true
    fi
    safe-rm --recursive --force -- "${vm_dir}" "${VBOX_USER_HOME}"
@@ -209,6 +212,9 @@ boot_main() {
    vbox storageattach "${name}" --storagectl SATA --port 0 --device 0 --type hdd --medium "${vm_disk}" \
       || die "${SETUP_RC}" "VBoxManage storageattach failed"
    vbox startvm "${name}" --type headless || die "${SETUP_RC}" "VBoxManage startvm failed"
+   if pgrep --full -- "--startvm ${vm_id}" >/dev/null; then
+      vm_seen=true
+   fi
 
    if qit_wait_for_verdict "${serial_log}" "${QUBES_BOOT_VERDICT_WAIT:-600}"; then
       take_shot "${shot_dir}/01-login.png"

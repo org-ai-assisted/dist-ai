@@ -516,15 +516,22 @@ cat > "${bstub}/VBoxManage" <<'EOF'
 #!/bin/bash
 printf '%s | %s | %s\n' "${VBOX_USER_HOME:-unset}" "${VBOX_IPC_SOCKETID:-unset}" "$*" >> "${QIT_TEST_CALLS}"
 if [ "${QIT_TEST_POWEROFF_HANGS:-}" = 1 ] && [ "$1 ${3:-}" = 'controlvm poweroff' ]; then
+   touch -- "${VBOX_USER_HOME}/off"
    exec sleep 30
+fi
+if [ "${QIT_TEST_POWEROFF_HANGS:-}" = 1 ] && [ ! -e "${VBOX_USER_HOME}/off" ]; then
+   QIT_TEST_VM_STATE=running
 fi
 ## VirtualBox hangs from the call QIT_TEST_HANGS_FROM on: the service and, once started, the VM exist, but
 ## no call is answered any more.
 if [ -n "${QIT_TEST_HANGS_FROM:-}" ]; then
    if [ "$1" = createvm ]; then
       printf '%s\n' "$5" > "${QIT_TEST_CALLS}.id"
+      touch -- "${VBOX_USER_HOME}/VBoxSVC.log"
       setsid sleep 60 >/dev/null 2>&1 9>> "${VBOX_USER_HOME}/VBoxSVC.log" &
       printf '%s\n' "$!" > "${QIT_TEST_CALLS}.pids"
+      setsid sleep 60 >/dev/null 2>&1 < "${VBOX_USER_HOME}/VBoxSVC.log" &
+      printf '%s\n' "$!" > "${QIT_TEST_CALLS}.reader"
       mkdir --parents -- "$9/$3"
       printf '%s\n' 'definition' > "$9/$3/$3.vbox"
    fi
@@ -533,6 +540,10 @@ if [ -n "${QIT_TEST_HANGS_FROM:-}" ]; then
          >/dev/null 2>&1 &
       printf '%s\n' "$!" >> "${QIT_TEST_CALLS}.pids"
       printf 'QUBES_BOOTTEST_VERDICT systemcheck=0 remount_secure=ok failed_units=none\n' > "${QIT_TEST_SERIAL}"
+   fi
+   if [ "${QIT_TEST_HANGS_FROM} ${3:-}" = 'guest-end acpipowerbutton' ]; then
+      kill -s KILL -- "$(tail --lines=1 -- "${QIT_TEST_CALLS}.pids")"
+      touch -- "${VBOX_USER_HOME}/hangs"
    fi
    if [ "$1" = "${QIT_TEST_HANGS_FROM}" ]; then
       touch -- "${VBOX_USER_HOME}/hangs"
@@ -622,7 +633,7 @@ assert "vbox boot: the VM cannot be stopped -> SETUP, although the verdict lande
    test "$(QIT_TEST_VM_STATE=running QUBES_VBOX_POWEROFF_LIMIT=2 run_vbox_boot 1 0)" = "${SETUP_RC}"
 vbox_hang_start="${SECONDS}"
 assert "vbox boot: a power-off call hangs -> the verdict is still reported" \
-   test "$(QIT_TEST_POWEROFF_HANGS=1 QUBES_VBOX_CALL_LIMIT=1 run_vbox_boot 1 0)" = 0
+   test "$(QIT_TEST_POWEROFF_HANGS=1 run_vbox_boot 1 0)" = 0
 assert "vbox boot: a power-off call hangs -> it is ended at its time limit" \
    test "$(( SECONDS - vbox_hang_start ))" -lt 25
 assert "vbox boot: a power-off call hangs -> the VM is removed" \
@@ -654,12 +665,22 @@ vbox_hang_is_clean() {
 assert "vbox boot: VirtualBox hangs while the VM runs -> the verdict is still reported" \
    test "$(run_vbox_hang startvm)" = 0
 assert "vbox boot: VirtualBox hangs while the VM runs -> VM, service and files are gone" vbox_hang_is_clean
+assert "vbox boot: VirtualBox hangs after the guest has shut down -> the verdict is still reported" \
+   test "$(run_vbox_hang guest-end)" = 0
+assert "vbox boot: VirtualBox hangs after the guest has shut down -> service and files are gone" vbox_hang_is_clean
+mkdir -- "${vbox_other}/bin"
+printf '%s\n' '#!/bin/bash' 'exit 0' > "${vbox_other}/bin/pkill"
+chmod +x "${vbox_other}/bin/pkill"
+assert "vbox boot: the VM process cannot be killed -> SETUP, although the verdict landed" \
+   test "$(PATH="${vbox_other}/bin:${PATH}" run_vbox_hang startvm)" = "${SETUP_RC}"
 assert "vbox boot: VirtualBox hangs during the removal -> the verdict is still reported" \
    test "$(run_vbox_hang unregistervm)" = 0
 assert "vbox boot: VirtualBox hangs during the removal -> VM, service and files are gone" vbox_hang_is_clean
 assert "vbox boot: VirtualBox hangs while the VM is created -> SETUP" \
    test "$(run_vbox_hang createvm)" = "${SETUP_RC}"
 assert "vbox boot: VirtualBox hangs while the VM is created -> service and files are gone" vbox_hang_is_clean
+assert "vbox boot: VirtualBox hangs -> a process that only reads the log survives" \
+   test_alive "$(cat "${vcalls}.reader")"
 assert "vbox boot: VirtualBox hangs -> the VM of another run survives" test_alive "${vbox_other_vm}"
 assert "vbox boot: VirtualBox hangs -> the service of another run survives" test_alive "${vbox_other_service}"
 kill -s KILL -- "${vbox_other_vm}" "${vbox_other_service}"
