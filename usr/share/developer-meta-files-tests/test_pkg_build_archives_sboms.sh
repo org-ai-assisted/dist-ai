@@ -59,7 +59,7 @@ fail() {
   printf '%s\n' "FAIL: $*" >&2
 }
 
-for function_name in repo_skip repo_is_special dry_run_or_run pkg_sbom_archive \
+for function_name in repo_skip repo_is_special dry_run_or_run pkg_sbom_archive pkg_enable_debsign \
   pkg_need_version_bump_and_pkg_build_and_reprepro_add; do
   eval "$("${tool}" --file "${subject}" --fn "${function_name}")"
 done
@@ -81,6 +81,13 @@ chmod +x -- "${workdir}/bin/dm-sbom-archive"
     printf '%s\n' "genmkfile $* [${dist_sbom_packages_dir:-}]" >> "${calls}"
     if [ "$1" = "sbom" ]; then
       return "${sbom_stub_rc:-0}"
+    fi
+    if [ "$1" = "deb-sign-check" ]; then
+      return "${sign_check_stub_rc:-0}"
+    fi
+    if [ "$1" = "deb-pkg" ]; then
+      ## printenv: the real genmkfile sees only exported variables.
+      printf '%s\n' "debsign $(printenv make_use_debsign) $(printenv make_debsign_opts)" >> "${calls}"
     fi
   }
   log() {
@@ -110,6 +117,7 @@ chmod +x -- "${workdir}/bin/dm-sbom-archive"
 # shellcheck disable=SC2034
 {
   MYDIR="${workdir}/bin"
+  derivative_maker_source_code_dir='/demo-dm'
   batch_current_package_reponame='demo'
   batch_meta_dry_run='false'
   dist_apt_repository_folder='/demo-repo'
@@ -132,16 +140,18 @@ run_build() {
 }
 
 run_build
-got="$(grep --extended-regexp 'ls-remote|version-bump|reprepro-add|sbom|deb-cleanup' "${calls}" || true)"
+got="$(grep --extended-regexp 'ls-remote|deb-sign-check|debsign|version-bump|reprepro-add|sbom|deb-cleanup' "${calls}" || true)"
 want="git ls-remote -- /demo-push-url
+genmkfile deb-sign-check []
 version-bump
+debsign true -p /demo-dm/help-steps/sq-debsign-wrapper
 genmkfile reprepro-add []
 genmkfile sbom [${default_archive}]
 dm-sbom-archive packages /demo-repo ${default_archive}
 sbom-push ${default_archive}
 genmkfile deb-cleanup []"
 if [ "${build_rc}" -eq 0 ] && [ "${got}" = "${want}" ]; then
-  pass "a package build archives both SBOM levels to one directory and pushes, before deb-cleanup"
+  pass "a package build checks the key, signs, archives both SBOM levels to one directory and pushes, before deb-cleanup"
 else
   fail "wrong SBOM steps in the package build (rc ${build_rc}): ${got}"
 fi
@@ -236,6 +246,18 @@ if [ "${build_rc}" -ne 0 ] \
   pass "an unreachable SBOM repository aborts before the version bump and the build"
 else
   fail "unreachable SBOM repository: rc ${build_rc}, calls: $(cat -- "${calls}")"
+fi
+
+## No usable signing key: same.
+export sign_check_stub_rc=1
+run_build
+unset sign_check_stub_rc
+if [ "${build_rc}" -ne 0 ] \
+  && grep --quiet '^die 1 Cannot sign packages' "${calls}" \
+  && ! grep --quiet --extended-regexp '^(version-bump|genmkfile deb-pkg)' "${calls}"; then
+  pass "a missing signing key aborts before the version bump and the build"
+else
+  fail "missing signing key: rc ${build_rc}, calls: $(cat -- "${calls}")"
 fi
 
 printf '%s\n' "${pass_count} pass, ${test_failures} fail, 0 skip"
