@@ -10,8 +10,8 @@
 ## shared .dsc again: signing per architecture leaves a .dsc that the .changes of the
 ## earlier architecture does not match, and 'reprepro include' then refuses it.
 ##
-## Real genmkfile, debsign and sq with a throwaway key. Only 'sudo' and 'cowbuilder' are
-## stubbed: no root, no chroot, no network.
+## Real genmkfile, debsign and sq with a throwaway key. Only 'sudo', 'cowbuilder' and
+## 'apt-get' are stubbed: no root, no chroot, no network, no installation.
 
 set -o errexit
 set -o nounset
@@ -121,7 +121,15 @@ while [ "$#" -gt 1 ]; do
 done
 sq sign --cleartext --signer-email "${DEBEMAIL}" --output "${output}" -- "$1"
 STUB
-chmod 0755 -- "${stub_dir}/sudo" "${stub_dir}/cowbuilder" "${stub_dir}/test-signer"
+
+## For deb-icup: installs nothing, counts the signed files at that moment.
+cat > "${stub_dir}/apt-get" <<'STUB'
+#!/bin/bash
+cd -- "${make_cowbuilder_dist_folder}"
+cat -- *.dsc *.buildinfo *.changes | grep --count --fixed-strings 'BEGIN PGP SIGNED MESSAGE' > "${SIGNED_COUNT_FILE}"
+exit 0
+STUB
+chmod 0755 -- "${stub_dir}/sudo" "${stub_dir}/cowbuilder" "${stub_dir}/test-signer" "${stub_dir}/apt-get"
 
 printf '%s\n' 'fixture' > "${pkg_dir}/usr/share/gmf-sign-pkg/file"
 printf '%s\n' '3.0 (quilt)' > "${pkg_dir}/debian/source/format"
@@ -156,6 +164,7 @@ sq key generate --own-key --without-password --name test --email test@example.co
 
 export UNSIGNED_DSC_DIR="${work_dir}/unsigned"
 mkdir -- "${UNSIGNED_DSC_DIR}"
+export SIGNED_COUNT_FILE="${work_dir}/signed-count"
 
 run_genmkfile() {
   (
@@ -168,6 +177,7 @@ run_genmkfile() {
       UNSHARE_PID_NS= \
       make_use_cowbuilder=true \
       make_use_lintian=false \
+      make_use_installcheck=false \
       make_use_debsign="${use_debsign:-true}" \
       make_debsign_opts="${debsign_opts:--p ${stub_dir}/test-signer}" \
       make_cowbuilder_dist_folder="${dist_dir}" \
@@ -268,6 +278,22 @@ if [ "${rc}" -ne 0 ]; then
 else
   fail "deb-sign-check succeeds without a key"
 fi
+
+## Args: <make_use_debsign> <expected number of signed files>
+check_deb_icup() {
+  local signed_count
+  printf '%s\n' 'apt-get did not run' > "${SIGNED_COUNT_FILE}"
+  rc=0
+  use_debsign="$1" run_genmkfile deb-icup || rc=$?
+  signed_count="$(cat -- "${SIGNED_COUNT_FILE}")"
+  if [ "${rc}" -eq 0 ] && [ "${signed_count}" = "$2" ]; then
+    pass "deb-icup with make_use_debsign=$1: $2 signed files"
+  else
+    fail "deb-icup with make_use_debsign=$1: rc ${rc}, signed files: ${signed_count}: $(tail --lines=5 -- "${build_log}")"
+  fi
+}
+check_deb_icup true 5
+check_deb_icup false 0
 
 printf '%s\n' "${pass_count} pass, ${test_failures} fail, 0 skip"
 [ "${test_failures}" -eq 0 ]
