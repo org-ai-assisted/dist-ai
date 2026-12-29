@@ -25,5 +25,14 @@ if ! mount_namespace_available; then
   exit 3
 fi
 
+## Only Qubes has '/rw', and a mount needs an existing folder.
+remove_rw() {
+  rmdir -- /rw
+}
+if [ ! -d /rw ]; then
+  mkdir -- /rw
+  trap remove_rw EXIT
+fi
+
 inner="${here}/dispvm_exec_probe_inner.sh"
 run_in_mount_namespace "${inner}" "${inner}" "$@"

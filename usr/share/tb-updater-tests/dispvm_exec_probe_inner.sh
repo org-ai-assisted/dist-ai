@@ -38,8 +38,10 @@ case "$1" in
   *) exit 1 ;;
 esac
 EOF
+## A Disposable is not a chroot, whatever the test runs in.
+printf '%s\n' '#!/bin/bash' 'exit 1' > /mnt/bin/in-chroot-check
 printf '%s\n' '#!/bin/bash' 'echo started' > /mnt/browser
-chmod 0755 -- /mnt/bin/qubesdb-read /mnt/browser
+chmod 0755 -- /mnt/bin/qubesdb-read /mnt/bin/in-chroot-check /mnt/browser
 if [ "${variant}" = unreadable ]; then
   cat > /mnt/bin/findmnt << 'EOF'
 #!/bin/bash
@@ -85,7 +87,7 @@ try_start home_before /home/root/other
 try_start cache_before /var/cache/tb-binary/.tb/tor-browser/start
 
 HELPER_SCRIPTS_PATH=/mnt/helper-scripts \
-  PATH="/mnt/bin:/mnt/helper-scripts/usr/bin:${PATH}" \
+  PATH="/mnt/bin:${PATH}" \
   /mnt/tb-updater/usr/libexec/tb-updater/dispvm
 
 mounted=no

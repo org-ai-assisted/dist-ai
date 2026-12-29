@@ -9,7 +9,7 @@
 In a Qubes Disposable the Tor Browser folder allows exec only if /home does.
 An exec folder below a noexec home would let malware run from there, because
 the user account can write to it. Uses real mounts and the real 'dispvm'. Only
-'qubesdb-read' and the browser are replaced.
+'qubesdb-read', 'in-chroot-check' and the browser are replaced.
 """
 
 import os
@@ -40,9 +40,6 @@ def probe(level: int, variant: str = "") -> dict:
                         stage + "/tb-updater/usr/libexec/tb-updater")
         shutil.copytree(helper_scripts + "/usr/libexec/helper-scripts",
                         stage + "/helper-scripts/usr/libexec/helper-scripts")
-        os.mkdir(stage + "/helper-scripts/usr/bin")
-        shutil.copy(helper_scripts + "/usr/bin/in-chroot-check",
-                    stage + "/helper-scripts/usr/bin/")
         result = subprocess.run(
             T.as_root(["bash", PROBE, stage, str(level), variant]),
             capture_output=True, text=True, check=False, timeout=60)
