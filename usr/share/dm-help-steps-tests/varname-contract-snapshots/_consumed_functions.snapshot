@@ -125,6 +125,13 @@ loop_teardown_verify ()
     fi;
     [ "${loop_devices_output:-}" = "" ]
 }
+newest-kernel-version ()
+{
+    local listing newest;
+    listing="$1";
+    newest="$(printf '%s\n' "${listing}" | grep '^vmlinuz-' | sort --version-sort | tail --lines=1)" || true;
+    printf '%s\n' "${newest#vmlinuz-}"
+}
 repository_dist_initializer_setup ()
 {
     [ -n "${binary_build_folder_dist}" ] || error "repository_dist_initializer_setup: variable binary_build_folder_dist missing!";

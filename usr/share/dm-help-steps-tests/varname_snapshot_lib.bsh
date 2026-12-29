@@ -129,10 +129,13 @@ vs_consumed_funcs=(
    chroot_run
    dist_build_arch_to_qemu_machine
    loop_teardown_verify
+   newest-kernel-version
    repository_dist_initializer_setup
+   resolve-partition-uuid
    set_cowbuilder_folders
    set_dist_build_reprepro_folder_options
    unmount_if_mounted
+   username-plain-for-sudoers
 )
 
 ## Files that DEFINE the resolution machinery: a reference to a function here is its
@@ -356,7 +359,7 @@ vs_filter_functions() {
          nbuf = 0
       }
       BEGIN { while ((getline n < basefile) > 0) base[n] = 1 }
-      /^[A-Za-z_][A-Za-z0-9_]* \(\) $/ { flush(); keep = ($1 in base) ? 0 : 1 }
+      /^[A-Za-z_][A-Za-z0-9_-]* \(\) $/ { flush(); keep = ($1 in base) ? 0 : 1 }
       { if (keep) buf[++nbuf] = $0 }
       END { flush() }
    ' \
@@ -410,7 +413,7 @@ vs_extract_consumed_bodies() {
             }
             inblock = 0; nbuf = 0
          }
-         /^[A-Za-z_][A-Za-z0-9_]* \(\) ?$/ {
+         /^[A-Za-z_][A-Za-z0-9_-]* \(\) ?$/ {
             if (inblock) flush()
             if ($0 == want" ()" || $0 == want" () ") inblock = 1
          }
@@ -442,7 +445,7 @@ vs_derive_contract() {
 ## The functions 'variables' introduces (headers of a functions.snapshot, $1),
 ## sorted unique.
 vs_introduced_func_names() {
-   grep -oE '^[A-Za-z_][A-Za-z0-9_]* \(\)' -- "$1" | sed 's/ ()$//' | LC_ALL=C sort -u
+   grep -oE '^[A-Za-z_][A-Za-z0-9_-]* \(\)' -- "$1" | sed 's/ ()$//' | LC_ALL=C sort -u
 }
 
 ## Verify vs_consumed_funcs still equals the set of introduced functions called

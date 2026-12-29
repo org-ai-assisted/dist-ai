@@ -106,6 +106,18 @@ safe-rm --force -- "${snapshot_file}"
 check "vs_extract_consumed_bodies keeps the post-heredoc body" "${extracted}" "tail_marker" present
 check "vs_extract_consumed_bodies stops before the next function" "${extracted}" "plain_marker" absent
 
+## A function name can contain '-'. An unrecognized header makes the function part
+## of the one before it, so it is dropped together with a subtracted function.
+# shellcheck disable=SC2317
+hyphen-fn() {
+   printf '%s\n' hyphen_marker
+}
+hyphen_dump="$(declare -f plain_fn hyphen-fn)"
+printf '%s\n' plain_fn > "${vs_baseline_func_file}"
+filtered="$(printf '%s\n' "${hyphen_dump}" | vs_filter_functions "/nonexistent-dm")"
+check "vs_filter_functions keeps a hyphenated function after a subtracted one" "${filtered}" "hyphen_marker" present
+check "vs_filter_functions subtracts the function before it" "${filtered}" "plain_marker" absent
+
 if [ "${failures}" -ne 0 ]; then
    printf '%s\n' "FAILED: ${failures} assertion(s)." >&2
    exit 1

@@ -446,15 +446,6 @@ dist_build_one_parse_cmd ()
                 true "${cyan}sq_git_policy_file set to ${sq_git_policy_file}.${reset}";
                 shift 2
             ;;
-            --cert-file)
-                if [ "${2:-}" = "" ]; then
-                    printf '%s\n' "${red}${bold}ERROR: --cert-file must not be empty.${reset}";
-                    exit 1;
-                fi;
-                export openpgp_cert_file_user="${2:-}";
-                true "${cyan}openpgp_cert_file_user set to ${openpgp_cert_file_user}.${reset}";
-                shift 2
-            ;;
             --initramfs)
                 if [ "${2:-}" = "" ]; then
                     printf '%s\n' "${red}${bold}ERROR: --initramfs must not be empty.${reset}";
@@ -632,6 +623,20 @@ dist_build_one_parse_cmd ()
                 fi;
                 shift 2
             ;;
+            --skip-git-check)
+                if [ "${2:-}" = "true" ]; then
+                    export dist_build_skip_git_check="true";
+                    true "${cyan}INFO: --skip-git-check: not running git_sanity_test (git tree already verified this session).${reset}";
+                else
+                    if [ "${2:-}" = "false" ]; then
+                        export dist_build_skip_git_check="false";
+                    else
+                        printf '%s\n' "${red}${bold}ERROR: supported options for --skip-git-check are 'true' or 'false'.${reset}";
+                        exit 1;
+                    fi;
+                fi;
+                shift 2
+            ;;
             --skip-cowbuilder-setup)
                 if [ "${2:-}" = "true" ]; then
                     export dist_build_skip_cowbuilder_setup="true";
@@ -686,6 +691,21 @@ dist_build_one_parse_cmd ()
                         exit 1
                     ;;
                 esac;
+                shift 2
+            ;;
+            --standalone)
+                if [ "${2:-}" = "true" ]; then
+                    export dist_build_standalone="true";
+                    true "${cyan}INFO: --standalone true: building a single Whonix VM as its own named artifact.${reset}";
+                else
+                    if [ "${2:-}" = "false" ]; then
+                        export dist_build_standalone="false";
+                        true "${cyan}INFO: --standalone false: unified Gateway+Workstation packaging.${reset}";
+                    else
+                        printf '%s\n' "${red}${bold}ERROR: supported options for --standalone are 'true' or 'false'.${reset}";
+                        exit 1;
+                    fi;
+                fi;
                 shift 2
             ;;
             --skip-local-dependencies)
@@ -1353,11 +1373,13 @@ Advanced Options:
   --package-jobs N                : Build up to N derivative packages concurrently. Default: 1.
   --skip-prepare-build-machine [true|false] : Skip build-steps.d/*_prepare-build-machine. Only safe when the build machine was already prepared by an earlier run in the same session.
   --skip-sanity-tests [true|false] : Skip build-steps.d/*_sanity-tests (incl. git_sanity_test). Only safe when sanity was already verified by an earlier run in the same session (e.g. dm-build-official-one's per-flavor rebuilds).
+  --skip-git-check [true|false] : Skip ONLY the git_sanity_test call inside build-steps.d/*_sanity-tests (the flavor-independent commit/signature verification); the per-flavor environment checks still run. Distinct from --skip-sanity-tests, which skips the whole step. Only safe when the git tree is unchanged since an earlier verification in the same session (e.g. dm-build-official-one runs git_sanity_test once up front, then skips it per flavor). Default: false.
   --skip-cowbuilder-setup [true|false] : Skip build-steps.d/*_cowbuilder-setup. Only safe when the cowbuilder chroot was already created by an earlier run in the same session.
   --reproducible-dist-build-version [true|false] : DANGEROUS, DO NOT USE. Drops the '-<n>-g<commit>' version suffix on builds from untagged commits. This will result in the built image carrying a misleading version number! Only useful for AI agents, for reproducing CI-built images outside of CI. Humans should tolerate the version suffix or create a release tag.
   --reuse-cowbuilder-base [true|false] : Reuse an already-present cowbuilder base chroot instead of rebuilding it, if one exists.
   --skip-local-dependencies [true|false] : Skip build-steps.d/*_local-dependencies. Only safe when the local dependencies were already installed by an earlier run in the same session.
   --base-image-role <create|consume> : Creates or reuses a shared base image for building multiple images quicker. Mainly useful for building release images.
+  --standalone [true|false]       : Build a single Whonix VM (Gateway or Workstation) as its own named artifact (e.g. Whonix-Gateway-LXQt) instead of the unified Gateway+Workstation archive. Useful for parallelizing Gateway and Workstation across CI jobs (default: false).
   --allow-uncommitted [true|false]: Permit builds with uncommitted changes (default: false).
   --allow-untagged [true|false]   : Permit builds from non-tagged sources (default: false).
   --allow-unsigned [true|false]   : Skip git_sanity_test commit-signature verification (default: false).
@@ -1370,7 +1392,7 @@ Advanced Options:
     ${architecture_all_list[*]}
     (Note: amd64 also works with most Intel CPUs.)
   --debug [true|false]            : Does not disable verbose/debug (xtrace) during help-steps pre, variables and parse-cmd.
-  --dry-run [true|false]          : Does not actually build real images. Just an empty text file. Useful for debugging dm-prepare-release script.
+  --dry-run [true|false]          : Builds real VM disk images (virtualbox/qcow2/raw/utm) with an empty (blank) disk, no OS or packages installed -- fast, and the basis of the dist-installer-cli '--dev' empty fixture. The iso target instead writes a placeholder file, not a real image. Such builds are never auto-uploaded (treated as non-publishable; see the fail-closed rsync guard in variables.d/35_rsync.bsh). (default: false).
   --upload [true|false]           : Actually upload built images to the distribution server (needs ~/.ssh). Default false: the full upload code path runs with rsync simulated, so no credentials are needed.
   --unsupported-os [true|false]   : Skip the build-host operating system / codename sanity check. NOT for release builds; for dev / AI / CI smoke tests on non-Debian hosts only.
 
