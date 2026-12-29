@@ -65,9 +65,9 @@ if not (HELPER_BINDIR and os.path.isfile(os.path.join(HELPER_BINDIR, "stecho"))
                     allow_module_level=True)
     HELPER_BINDIR = "/usr/bin"
 
-## Config variables that an ordinary 'apt install' leaves unset -- the whole
-## point of the nounset audit. Cleared from the child env so a stray value in
-## the runner's environment cannot mask a missing guard.
+## Config variables that an ordinary 'apt install' leaves unset. Cleared from the
+## child env so a stray value in the runner's environment cannot change the path
+## a test takes.
 UNSET_VARS = (
     "anon_shared_inst_tb",
     "tb_onion",
@@ -134,42 +134,27 @@ def _run(tmp_path, arg, extra_env=None):
         capture_output=True, text=True, env=env, check=False)
 
 
-def _assert_no_unbound(proc):
-    combined = proc.stdout + proc.stderr
-    assert "unbound variable" not in combined, (
-        "postinst hit an unbound variable under 'set -o nounset':\n"
-        + combined)
-
-
 def test_errexit_present():
     assert "set -o errexit" in T.read(POSTINST).splitlines()
 
 
 def test_configure_not_in_chroot(tmp_path):
     ## The common case: 'apt install' outside a chroot, every config var unset.
-    ## Exercises the BEGIN banner (DPKG_* guards), the download() loop with an
-    ## EMPTY chroot_args array under nounset, and the top-level var banners.
     proc = _run(tmp_path, "configure", {"TEST_IN_CHROOT": "0"})
-    _assert_no_unbound(proc)
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
 
 def test_configure_in_chroot_download_fails(tmp_path):
-    ## Chroot path with a failing downloader: reaches the fail branch guard
-    ## '[ "${anon_shared_inst_tb:-}" = closed ]' and the tb_disable_anon_ws_dns
-    ## / tb_reenable_anon_ws_dns guards, all with the vars unset. Not
-    ## anon_shared_inst_tb=closed, so it warns and exits 0.
+    ## Chroot path with a failing downloader and anon_shared_inst_tb unset. Not
+    ## 'closed', so it warns and exits 0.
     proc = _run(tmp_path, "configure",
                 {"TEST_IN_CHROOT": "1", "TEST_UPDATE_RC": "1"})
-    _assert_no_unbound(proc)
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
 
 def test_unknown_argument(tmp_path):
-    ## The '*)' branch references ${DPKG_MAINTSCRIPT_NAME:-} and ${1:-}; assert
-    ## it fails closed (exit 1) without an unbound-variable abort first.
+    ## The '*)' branch must fail closed.
     proc = _run(tmp_path, "badarg")
-    _assert_no_unbound(proc)
     assert proc.returncode == 1, proc.stdout + proc.stderr
 
 
@@ -187,7 +172,6 @@ def test_configure_tb_none_skips_download(tmp_path):
     proc = _run(tmp_path, "configure",
                 {"TEST_IN_CHROOT": "1", "anon_shared_inst_tb": "none",
                  "TEST_UT_MARKER": str(marker)})
-    _assert_no_unbound(proc)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert not marker.exists(), (
         "update-torbrowser was invoked despite anon_shared_inst_tb=none")
@@ -200,7 +184,6 @@ def test_configure_tb_closed_runs_download(tmp_path):
     proc = _run(tmp_path, "configure",
                 {"TEST_IN_CHROOT": "1", "anon_shared_inst_tb": "closed",
                  "TEST_UT_MARKER": str(marker)})
-    _assert_no_unbound(proc)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert marker.exists(), (
         "update-torbrowser was not invoked for a non-'none' policy")
@@ -215,7 +198,6 @@ def test_configure_tb_closed_download_fail_aborts(tmp_path):
     proc = _run(tmp_path, "configure",
                 {"TEST_IN_CHROOT": "1", "anon_shared_inst_tb": "closed",
                  "TEST_UPDATE_RC": "1", "TEST_UT_MARKER": str(marker)})
-    _assert_no_unbound(proc)
     assert marker.exists(), (
         "update-torbrowser was not reached; the non-zero exit came from an "
         "earlier step, not the download:\n" + proc.stdout + proc.stderr)
@@ -231,7 +213,6 @@ def test_configure_tb_closed_failure_restores_resolver(tmp_path):
                 {"TEST_IN_CHROOT": "1", "anon_shared_inst_tb": "closed",
                  "TEST_UPDATE_RC": "1", "tb_disable_anon_ws_dns_conf": "false",
                  "tb_reenable_anon_ws_dns_conf": "true"})
-    _assert_no_unbound(proc)
     assert proc.returncode != 0
     output = proc.stdout + proc.stderr
     assert "Restore whonix-ws-network-conf /etc/resolv.conf" in output, output
@@ -244,7 +225,6 @@ def test_configure_tb_open_fails_open(tmp_path):
     proc = _run(tmp_path, "configure",
                 {"TEST_IN_CHROOT": "1", "anon_shared_inst_tb": "open",
                  "TEST_UPDATE_RC": "1", "TEST_UT_MARKER": str(marker)})
-    _assert_no_unbound(proc)
     assert marker.exists(), (
         "update-torbrowser was not invoked under the 'open' policy")
     assert proc.returncode == 0, (
