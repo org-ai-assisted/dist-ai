@@ -106,7 +106,7 @@ Pins org-ai-assisted/qubes-builderv2 @ ai.
 
   --flavor   kicksecure-18 | whonix-gateway-18 | whonix-workstation-18 (default: ${flavor})
   --dir      qubes-builderv2 checkout directory (default: \${HOME}/qubes-builderv2)
-  --stages   template stages to run (default: '${stages}')
+  --stages   template stages to run; build needs prep (default: '${stages}')
   --repo SRC          REQUIRED (no default): apt source for the template's packages -- 'local' or
                       'testers'. local = a local on-disk repo of locally-built packages (see
                       --local-repo-dir); testers = the remote testers suite (the component default)
@@ -206,6 +206,21 @@ stages_build_requested() {
     return 1
     ;;
   esac
+}
+
+## The packages are installed by 'prep'. 'build' alone packages whatever image an earlier run prepared,
+## possibly from the other --repo, so refuse it.
+check_stages() {
+  if ! stages_build_requested; then
+    return 0
+  fi
+  case " ${stages} " in
+  *" prep "*)
+    return 0
+    ;;
+  esac
+  printf '%s\n' "${me}: --stages '${stages}': 'build' needs 'prep', else it reuses an image of unknown package source" >&2
+  return 2
 }
 
 ## True if USER is in the docker group.
@@ -398,14 +413,19 @@ write_builder_conf() {
 }
 
 build() {
-  local rest
+  local rest component
   rest="$(stages_without_fetch)"
+  ## Resolve before the rm: a failure inside its argument would delete all of artifacts/sources.
+  if ! component="$(flavor_to_component "${flavor}")"; then
+    printf '%s\n' "${me}: no component known for flavor ${flavor}" >&2
+    exit 1
+  fi
   ## Remove any prior component checkout, for EVERY --repo: 'package fetch' updates an existing one but
   ## keeps its untracked files, so a --repo testers build would inherit the local-repo.conf + aptrepo/
   ## of an earlier --repo local run. Not force-fetch: that re-clones during prep/build and wipes the
   ## injected repo.
   ## style-ok: no-safe-rm -- one-shot clean of a build-artifact dir, not an interactive rm.
-  rm --recursive --force -- "${dir}/artifacts/sources/$(flavor_to_component "${flavor}")"
+  rm --recursive --force -- "${dir}/artifacts/sources/${component}"
   ## Fetch the template COMPONENT source into artifacts/sources/template-<flavor>. A 'template
   ## fetch' is a no-op here: the template content lives in the template-<flavor> component
   ## (packages: False), obtained by the package/fetch plugin. For --local-repo, the +components
@@ -415,7 +435,7 @@ build() {
   ## containers, and the docker executor's client intermittently drops under that load; one component
   ## is one container, which both avoids that flake and skips irrelevant clones.
   ## Call qubesbuilder-cli directly ('qb' is just a symlink to it, dead on a core.symlinks=false host).
-  (cd -- "${dir}" && ./qubesbuilder-cli -c "$(flavor_to_component "${flavor}")" package fetch)
+  (cd -- "${dir}" && ./qubesbuilder-cli -c "${component}" package fetch)
   if [ -n "${local_repo}" ]; then
     ## Stage the local repo + local-repo.conf into the fetched content before prep/build. The
     ## executor copies the staged repo into the cage; the in-template hook installs from it via file://.
@@ -517,6 +537,9 @@ main() {
   ## --repo is mandatory: force an explicit package source so a build can never silently default
   ## to a remote repo and ship stale packages.
   if ! resolve_repo "${repo}"; then
+    usage 2
+  fi
+  if ! check_stages; then
     usage 2
   fi
 

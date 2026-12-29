@@ -107,6 +107,29 @@ assert "stages_build_requested matches 'b' alias" stages_build_requested
 stages="fetch prep"
 assert_not "stages_build_requested rejects fetch-only" stages_build_requested
 
+## main() must refuse 'build' without 'prep' before provision (stubbed: it clones and runs sudo).
+## CANARY: it packaged an image prepared by an earlier run from the other --repo.
+assert "check_stages accepts stages without build" check_stages
+stages="fetch prep build"
+assert "check_stages accepts the default stages" check_stages
+for build_only in "build" "fetch b"; do
+  stages_rc=0
+  stages_msg="$(
+    # shellcheck disable=SC2317  ## called by the sourced main
+    provision() { exit 99; }
+    main --repo testers --dir "${work}/co-stages" --stages "${build_only}" 2>&1
+  )" || stages_rc=$?
+  case "${stages_rc}:${stages_msg}" in
+  2:*"'build' needs 'prep'"*)
+    check "--stages '${build_only}' is refused" 0
+    ;;
+  *)
+    printf '%s\n' "  got rc=${stages_rc} out='${stages_msg}'" >&2
+    check "--stages '${build_only}' is refused" 1
+    ;;
+  esac
+done
+
 ## write_builder_conf: kicksecure -> no use-qubes-repo; whonix -> use-qubes-repo injected. dir and
 ## flavor are the subject globals the function reads.
 dir="${work}/co"
@@ -412,6 +435,15 @@ build >/dev/null 2>&1
 assert "--repo testers build fetches the component" test -d "${switch_component_dir}"
 assert_not "--repo testers after --repo local: no local-repo.conf" test -e "${switch_component_dir}/local-repo.conf"
 assert_not "--repo testers after --repo local: no staged aptrepo" test -e "${switch_component_dir}/aptrepo"
+
+## CANARY: a component lookup failing inside the rm argument deletes every checkout in artifacts/sources.
+flavor="unmapped-flavor"
+sibling_component_dir="${dir}/artifacts/sources/template-whonix"
+mkdir -p -- "${sibling_component_dir}"
+build_rc=0
+(build) >/dev/null 2>&1 || build_rc=$?
+assert "build refuses a flavor without a component" test "${build_rc}" -eq 1
+assert "build with an unmapped flavor keeps the other checkouts" test -d "${sibling_component_dir}"
 
 ## --- --repo is mandatory (no silent remote default) ---------------------------------------------
 ## REGRESSION: a bare build (no --repo) must REFUSE, not silently default to the remote testers repo
