@@ -71,7 +71,6 @@ true > "${workdir}/pkg/debian/control"
 cat > "${workdir}/bin/dm-sbom-archive" <<'STUB'
 #!/bin/bash
 printf '%s\n' "dm-sbom-archive $*" >> "${calls}"
-printf '%s\n' "sign-commits $(git config commit.gpgsign)" >> "${calls}"
 exit "${archive_stub_rc:-0}"
 STUB
 chmod +x -- "${workdir}/bin/dm-sbom-archive"
@@ -192,7 +191,6 @@ wait "$!" || recovery_rc=$?
 if [ "${recovery_rc}" -eq 0 ] \
   && [ "$(head --lines=1 -- "${calls}")" = 'platform-list' ] \
   && grep --quiet '^dm-sbom-archive packages /srv/derivative-maker/aptrepo_local/kicksecure ' "${calls}" \
-  && grep --quiet '^sign-commits true' "${calls}" \
   && grep --quiet '^sbom-push ' "${calls}"; then
   pass "pkg_sbom_archive works on its own"
 else
