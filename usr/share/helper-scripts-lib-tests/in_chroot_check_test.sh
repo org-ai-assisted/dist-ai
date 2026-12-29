@@ -47,7 +47,7 @@ chmod 0755 -- "${work_dir}/systemd-detect-virt" "${work_dir}/ischroot"
 fail=0
 for expected in 0 1; do
   actual=0
-  output="$(PATH="${work_dir}:${PATH}" TEST_DETECT_RC="${expected}" "${subject}" 2>&1)" || actual="$?"
+  output="$(SYSTEMD_LOG_TARGET=console PATH="${work_dir}:${PATH}" TEST_DETECT_RC="${expected}" "${subject}" 2>&1)" || actual="$?"
   if [ "${actual}" = "${expected}" ] && [ -z "${output}" ]; then
     printf '%s\n' "PASS: exit code ${expected}, no output"
   else

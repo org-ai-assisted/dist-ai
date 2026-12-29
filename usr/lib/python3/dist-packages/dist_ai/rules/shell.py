@@ -78,7 +78,7 @@ class ChrootDetection(Rule):
     id = "R-094"
     waiver_tag = "allow-chroot-detection"
 
-    _CHROOT_OPTION = re.compile(r'--chroot|-[A-Za-z]*r[A-Za-z]*')
+    _CHROOT_OPTION = re.compile(r'--chroot|-[A-Za-qs-z]*r[A-Za-z]*')
 
     def detect(self, ctx):
         for raw_call in bash_ast.call_exprs(ctx.tree):
