@@ -6,9 +6,11 @@
 ## AI-Assisted
 
 ## Runs INSIDE a private mount namespace. Rebuilds the mounts of a Qubes
-## Disposable at the strictest remount-secure level, runs the real 'dispvm' and
+## Disposable at a remount-secure level, runs the real 'dispvm' and
 ## then starts a program from the Tor Browser folder.
 ## $2: folder with the staged 'tb-updater' and 'helper-scripts' trees.
+## $3: remount-secure level, 2 or 3.
+## $4: 'unreadable' lets 'findmnt' fail for the home folder.
 
 set -o errexit
 set -o nounset
@@ -19,6 +21,8 @@ shopt -s shift_verbose
 export LC_ALL=C
 
 stage="$2"
+level="$3"
+home_options="$4"
 
 ## '/tmp' may be noexec, therefore a tmpfs for everything that has to run.
 mount -t tmpfs tmpfs /mnt
@@ -35,6 +39,14 @@ esac
 EOF
 printf '%s\n' '#!/bin/bash' 'echo started' > /mnt/browser
 chmod 0755 -- /mnt/bin/qubesdb-read /mnt/browser
+if [ "${home_options}" = unreadable ]; then
+  cat > /mnt/bin/findmnt << 'EOF'
+#!/bin/bash
+[ "${*: -1}" = /home/root ] && exit 1
+exec /usr/bin/findmnt "$@"
+EOF
+  chmod 0755 -- /mnt/bin/findmnt
+fi
 
 ## systemd shares mounts, so a mount below /home also shows up below /rw/home.
 mount --make-rshared /
@@ -46,7 +58,11 @@ mkdir --parents -- /rw/home/root /var/cache/tb-binary/.tb/tor-browser /var/cache
 cp -- /mnt/browser /rw/home/root/other
 cp -- /mnt/browser /var/cache/tb-binary/.tb/tor-browser/start
 mount --bind /rw/home /home
-for folder in /rw /home /var/cache; do
+noexec_folders=( /var/cache )
+if [ "${level}" = 3 ]; then
+  noexec_folders+=( /rw /home )
+fi
+for folder in "${noexec_folders[@]}"; do
   mount --options remount,bind,nosuid,nodev,noexec -- "${folder}"
 done
 
@@ -63,6 +79,11 @@ HELPER_SCRIPTS_PATH=/mnt/helper-scripts \
   PATH="/mnt/bin:/mnt/helper-scripts/usr/bin:${PATH}" \
   /mnt/tb-updater/usr/libexec/tb-updater/dispvm
 
+mounted=no
+if mountpoint --quiet /home/root/.tb; then
+  mounted=yes
+fi
+printf '%s\n' "mounted=${mounted}"
 try_start browser_after /home/root/.tb/tor-browser/start
 try_start home_after /home/root/other
 printf '%s\n' "options=$(findmnt --noheadings --output OPTIONS --target /home/root/.tb)"

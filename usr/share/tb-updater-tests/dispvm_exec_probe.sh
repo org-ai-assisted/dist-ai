@@ -6,7 +6,7 @@
 ## AI-Assisted
 
 ## Runs dispvm_exec_probe_inner.sh in a private mount namespace.
-## $1: folder with the staged 'tb-updater' and 'helper-scripts' trees.
+## Arguments: see there, without the first one.
 
 set -o errexit
 set -o nounset
@@ -26,4 +26,4 @@ if ! mount_namespace_available; then
 fi
 
 inner="${here}/dispvm_exec_probe_inner.sh"
-run_in_mount_namespace "${inner}" "${inner}" "$1"
+run_in_mount_namespace "${inner}" "${inner}" "$@"

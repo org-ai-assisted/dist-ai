@@ -34,13 +34,13 @@ STRICT = "set -o errexit -o nounset -o pipefail; shopt -s inherit_errexit"
 
 
 def info(options: str, findmnt_rc: int = 0, booted: bool = True,
-         account: str = "alice", folder: str = ".tb"):
+         account: str = "alice"):
     """Run the real tb_home_exec_info against the given mount options."""
     result = T.drive_sourced_function(
         T.update_torbrowser_script(), "tb_home_exec_info",
         setup=SETUP + f"OPTIONS='{options}' RC={findmnt_rc} "
         f"SYSTEMD_BOOTED_MARKER={'/' if booted else '/nonexistent'} "
-        f"who_ami={account} tb_install_folder_dot={folder}\n" + STRICT)
+        f"who_ami={account}\n" + STRICT)
     assert result.returncode == 0, result.stderr
     ## Never two contradictory states.
     assert result.stdout.count("Home folder exec:") == int(booted), \
@@ -58,16 +58,13 @@ def test_noexec_says_disabled_and_how_to_enable() -> None:
     assert "https://www.whonix.org/wiki/Tor_Browser#Noexec" in out
 
 
-def test_template_does_not_warn_about_disposables() -> None:
-    """Disposables run the browser from an exec mount. Their users must not be
-    told to lower security."""
-    out = info("rw,noexec", account="tb-updater").stdout
-    assert ("will not start in App Qubes. "
-            "It will still start in Disposables.") in out
-    assert "Disposables" not in info("rw,noexec").stdout
-    ## Only the folder of Tor Browser gets such a mount.
-    other = info("rw,noexec", account="tb-updater", folder=".mullvadbrowser")
-    assert "will not start in App Qubes.\n" in other.stdout
+def test_same_consequence_everywhere() -> None:
+    """No kind of qube is an exception, so none is mentioned."""
+    text = "disabled (noexec). Tor Browser can be installed, but will not start."
+    for account in ("alice", "tb-updater"):
+        out = info("rw,noexec", account=account).stdout
+        assert text in out
+        assert "Disposables" not in out and "App Qubes" not in out
 
 
 def test_exec_says_enabled() -> None:
