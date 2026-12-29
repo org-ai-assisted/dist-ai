@@ -125,7 +125,7 @@ staged_pylib="${staging}/usr/lib/python3/dist-packages"
 mkdir --parents -- "${staged_wt}" "${staged_pylib}" "${staging}/roots"
 for runner in check_mobile.py check_width.py check_footer.py check_console.py \
               check_forced_reflow.py check_webplatform.py check_taptarget_js_test.py \
-              check_broken_img_js_test.py; do
+              check_broken_img_js_test.py check_axe_js_test.py; do
    [ -f "${tests_dir}/${runner}" ] || die "missing runner: ${tests_dir}/${runner}"
    cp --archive -- "${tests_dir}/${runner}" "${staged_wt}/${runner}"
 done
@@ -175,6 +175,16 @@ if ! sandbox_has "${engines_launch[@]}"; then
       || die "Playwright engine(s) still do not launch after provisioning (wanted: ${WEBCHECK_BROWSERS})"
 fi
 
+## check_axe_js_test.py needs axe-core. The gate's own lookup decides whether it is there.
+axe_lookup=(env "PYTHONPATH=${SANDBOX_WORKDIR}/usr/lib/python3/dist-packages"
+   "${SANDBOX_VENV_PY}" -Bs -c 'import sys; from dist_ai.webcheck.axe import resolve_axe_source; sys.exit(resolve_axe_source() is None)')
+if ! sandbox_has "${axe_lookup[@]}"; then
+   printf '%s\n' 'website-tests-sandbox: provisioning axe-core in the sandbox...' >&2
+   provision --target "${QUBE_CTL_TARGET}" axe-core >&2 \
+      || die "provisioning axe-core failed (provision --target ${QUBE_CTL_TARGET} axe-core)"
+   sandbox_has "${axe_lookup[@]}" || die 'axe.min.js still absent after provisioning axe-core'
+fi
+
 overall=0
 run_lane(){
    local runner rc
@@ -217,5 +227,8 @@ run_lane check_taptarget_js_test.py || overall=1
 ## currentSrc or it false-flags every such image on WebKit. Runs webkit + chromium on its own
 ## set_content fixtures; ignores the trailing site-root args.
 run_lane check_broken_img_js_test.py || overall=1
+## Browser-backed regression for the axe gate's page preparation (a sticky banner over a link is not
+## a small tap target). Ignores the trailing site-root args -- it serves its own fixtures.
+run_lane check_axe_js_test.py || overall=1
 
 exit "${overall}"

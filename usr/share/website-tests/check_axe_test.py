@@ -873,6 +873,13 @@ def run() -> int:
     ck("'target-size': {enabled: true}" in ax._AXE_RUN_JS,
        "target-size rule is explicitly enabled in _AXE_RUN_JS")
 
+    # A sticky overlay must be back in the flow before axe measures, or a link that it covers at the
+    # first scroll position reads as too small or too close. Browser-exercised in check_axe_js_test.py.
+    _audit_src = inspect.getsource(ax._audit_page)
+    ck(-1 < _audit_src.find("settle_page(") < _audit_src.find("evaluate(_UNSTICK_JS)")
+       < _audit_src.find("evaluate(_AXE_RUN_JS)"),
+       "_audit_page unsticks sticky elements after the settle and before axe runs")
+
     # _skip raises SystemExit(77) (the shared env-unmet contract).
     try:
         ax._skip("canary")

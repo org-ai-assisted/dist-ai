@@ -243,6 +243,19 @@ _FORCE_RENDER_JS = (
     "if (getComputedStyle(el).contentVisibility === 'auto') { "
     "el.style.setProperty('content-visibility', 'visible', 'important'); } } } catch (e) {} }")
 
+# Put every `position: sticky` element at its place in the flow before axe measures. A stuck element
+# covers whatever is below it at this scroll offset only; one scroll uncovers it. axe's target-size
+# ignores a `fixed` overlay, but not a sticky one: it measures only the uncovered part of a link half
+# under a sticky bottom banner, which is smaller and closer to the next link. Whether a link is there
+# depends on the page length alone.
+# `relative` with `inset: auto` keeps the element's flow space, stacking and containing block, so
+# nothing else moves and real crowding around it is still found.
+_UNSTICK_JS = (
+    "() => { for (const el of document.querySelectorAll('*')) { "
+    "if (getComputedStyle(el).position === 'sticky') { "
+    "el.style.setProperty('position', 'relative', 'important'); "
+    "el.style.setProperty('inset', 'auto', 'important'); } } }")
+
 
 # Audit each page at BOTH widths: some violations (notably target-size, from heading/link wrapping)
 # fire only at a narrow viewport. The baseline key (path, rule, target) is viewport-agnostic, so a
@@ -343,6 +356,8 @@ async def _audit_page(page, url: str, axe_src: str, settle_ms: int) -> dict:
     # so re-check here -- else axe would run on the stub and report its a11y as a real page.
     if nav["redirect"]:
         return {"redirect": nav["redirect"]}
+    # After the settle: idle page work may still show or build a sticky element.
+    await page.evaluate(_UNSTICK_JS)
     await page.evaluate(axe_src)
     violations = await page.evaluate(_AXE_RUN_JS)
     return {"status": status, "violations": violations}
