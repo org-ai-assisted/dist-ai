@@ -167,7 +167,7 @@ run_genmkfile() {
       make_use_cowbuilder=true \
       make_use_lintian=false \
       make_use_debsign="${use_debsign:-true}" \
-      make_debsign_opts="-p ${stub_dir}/test-signer" \
+      make_debsign_opts="${debsign_opts:--p ${stub_dir}/test-signer}" \
       make_cowbuilder_dist_folder="${dist_dir}" \
       make_cowbuilder_distribution=trixie \
       cowbuilder_cache_dir="${work_dir}/cache" \
@@ -212,6 +212,25 @@ for arch in amd64 arm64; do
     fail "the ${arch} .changes checksums do not match the files"
   fi
 done
+
+rc=0
+debsign_opts="-p ${stub_dir}/test-signer --re-sign" run_genmkfile deb-pkg || rc=$?
+if [ "${rc}" -eq 0 ] && changes_checksums_ok "${base}_amd64.changes" \
+  && changes_checksums_ok "${base}_arm64.changes"; then
+  pass "--re-sign in make_debsign_opts does not break the checksums"
+else
+  fail "--re-sign in make_debsign_opts: rc ${rc}: $(tail --lines=5 -- "${build_log}")"
+fi
+
+## The .changes files are signed already, the .dsc is not: must not pass as signed.
+cp -- "${UNSIGNED_DSC_DIR}/gmf-sign-pkg_1.0-1.dsc" "${base}.dsc"
+rc=0
+run_genmkfile deb-sign || rc=$?
+if [ "${rc}" -ne 0 ]; then
+  pass "deb-sign fails if the .dsc stays unsigned"
+else
+  fail "deb-sign succeeds although the .dsc is unsigned"
+fi
 
 rc=0
 use_debsign=false run_genmkfile deb-pkg || rc=$?
