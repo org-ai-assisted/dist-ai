@@ -901,13 +901,14 @@ class LauncherAllowUnconfinedExtraction(unittest.TestCase):
 
     def test_env_never_authorizes_regardless_of_flocker(self) -> None:
         ## Authorization is read ONLY from the --allow-unconfined flag, NEVER from the
-        ## environment. A caller-preset SYSTEMCHECK_ALLOW_UNCONFINED=1 must not
+        ## environment. A caller-preset SYSTEMCHECK_ALLOW_UNCONFINED must not
         ## authorize, at ANY FLOCKER value -- unset, a parent's path, or systemcheck's
         ## own $0 (a forged lockfile.sh sentinel). Regression for the FLOCKER-gated
         ## marker that a caller could flip with FLOCKER + the preset marker (the gate
         ## was no boundary anyway: SYSTEMCHECK_CONFINE=false is the documented opt-out).
         for flocker in (None, '/usr/bin/some-parent-wrapper', '/usr/bin/systemcheck'):
-            env = {'SYSTEMCHECK_ALLOW_UNCONFINED': '1'}
+            env = {'SYSTEMCHECK_ALLOW_UNCONFINED': 'true',
+                   'systemcheck_allow_unconfined': 'true'}
             if flocker is not None:
                 env['FLOCKER'] = flocker
             allow, fwd = self._extract(['--verbose'], env=env)

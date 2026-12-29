@@ -156,7 +156,7 @@ class TestForcedFallbackReexec(unittest.TestCase):
 
     def test_preset_env_marker_cannot_bypass_fail_closed(self) -> None:
         ## No --allow-unconfined flag, but a caller presets both FLOCKER and the
-        ## internal marker SYSTEMCHECK_ALLOW_UNCONFINED=1. Fail-closed must HOLD: the
+        ## internal marker SYSTEMCHECK_ALLOW_UNCONFINED. Fail-closed must HOLD: the
         ## authorization is argv-only, so the env cannot flip it. Regression for the
         ## FLOCKER-gated marker, which this exact input bypassed (ran unconfined,
         ## silently). (Not a real boundary gain either way -- SYSTEMCHECK_CONFINE=false is
@@ -164,7 +164,9 @@ class TestForcedFallbackReexec(unittest.TestCase):
         ## env-flippable through the internal marker.)
         proc = exec_launcher_forced_fallback(
             ['--verbose', '--ci'],
-            extra_env={'FLOCKER': 'x', 'SYSTEMCHECK_ALLOW_UNCONFINED': '1'})
+            extra_env={'FLOCKER': 'x',
+                       'SYSTEMCHECK_ALLOW_UNCONFINED': 'true',
+                       'systemcheck_allow_unconfined': 'true'})
         out = proc.stdout + proc.stderr
         self.assertNotEqual(proc.returncode, 0, out)
         self.assertIn('cannot start sandbox', out, out)

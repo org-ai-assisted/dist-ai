@@ -26,6 +26,7 @@ un-skipped):
     every qcow2 leg hits, because no shared folder is attached to qemu.
 """
 
+import itertools
 import os
 import re
 import shlex
@@ -1157,9 +1158,11 @@ class TestCheckCriticalLogsIncompleteSurfaced(SystemcheckTestBase):
     def test_main_exit_status(self) -> None:
         ## check_journal acts on the exit status: 0 only for a complete scan.
         log_checker = os.path.join(self.dir, 'log-checker')
-        for body, want in (('true', 0), ('seq 1 6', 1), ('return 124', 1)):
-            for boot in ('this_boot', 'last_boot'):
-                with self.subTest(body=body, boot=boot), \
+        for mode, boot in itertools.product(
+                ('check_service_logs', 'check_critical_logs'),
+                ('this_boot', 'last_boot')):
+            for body, want in (('true', 0), ('seq 1 6', 1), ('return 124', 1)):
+                with self.subTest(mode=mode, body=body, boot=boot), \
                         tempfile.TemporaryDirectory() as td:
                     script = (
                         f'source {shlex.quote(log_checker)}\n'
@@ -1171,7 +1174,7 @@ class TestCheckCriticalLogsIncompleteSurfaced(SystemcheckTestBase):
                         f'TMPDIR={shlex.quote(td)}\n'
                         'systemcheck_journal_max_lines=5\n'
                         f'leaprun() {{ {body} ; }}\n'
-                        f'main check_critical_logs {boot}\n'
+                        f'main {mode} {boot}\n'
                     )
                     proc = subprocess.run(['bash', '-c', script], capture_output=True,
                                           text=True, timeout=30)
