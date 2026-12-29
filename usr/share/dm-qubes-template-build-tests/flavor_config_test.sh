@@ -316,6 +316,21 @@ else
   check "build_local_repo_conf fails loud when the flavor's derivative is absent" 1
 fi
 
+## A whonix template installs kicksecure packages too. CANARY: treating an absent local kicksecure
+## repo as optional leaves those packages to the remote testers repo without a warning.
+flavor="whonix-gateway-18"
+lr_rc=0
+lr_msg="$( (build_local_repo_conf) 2>&1 >/dev/null)" || lr_rc=$?
+case "${lr_rc}:${lr_msg}" in
+1:*"no kicksecure 'local' packages"*)
+  check "build_local_repo_conf fails loud when a whonix flavor lacks local kicksecure" 0
+  ;;
+*)
+  printf '%s\n' "  got rc=${lr_rc} out='${lr_msg}'" >&2
+  check "build_local_repo_conf fails loud when a whonix flavor lacks local kicksecure" 1
+  ;;
+esac
+
 ## The suite is dm's FIXED reprepro codename 'local', never scanned from the repo -- a stray extra
 ## codename dir must not change it. CANARY: scanning the dists dir could emit Suites: bookworm.
 local_repo_dir="${work}/aptrepo-stray-codename"

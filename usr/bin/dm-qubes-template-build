@@ -178,16 +178,16 @@ flavor_to_fork_url() {
   esac
 }
 
-## The PRIMARY derivative a flavor's own packages come from. --local-repo MUST override this one
-## (and fail loud if it is absent locally) -- otherwise the very packages under test would be
-## pulled from the remote testers repo.
-flavor_to_derivative() {
+## The derivatives a flavor installs packages from, one per line. --repo local MUST override all of
+## them (and fail loud if one is absent locally) -- otherwise packages under test would be pulled
+## from the remote testers repo.
+flavor_to_derivatives() {
   case "$1" in
   kicksecure-18)
     printf '%s\n' "kicksecure"
     ;;
   whonix-gateway-18 | whonix-workstation-18)
-    printf '%s\n' "whonix"
+    printf '%s\n' "whonix" "kicksecure"
     ;;
   *)
     return 1
@@ -294,36 +294,23 @@ provision() {
 
 ## --local-repo helpers -------------------------------------------------------
 
-## The derivatives this flavor pulls that we override with the local repo: the flavor's own, plus
-## kicksecure for a whonix flavor when kicksecure is also published locally (a whonix template
-## installs kicksecure packages too). The caller guarantees the flavor's own derivative is present.
-local_repo_derivatives() {
-  local primary
-  primary="$(flavor_to_derivative "${flavor}")"
-  printf '%s\n' "${primary}"
-  if [ "${primary}" = "whonix" ] && [ -d "${local_repo_dir}/kicksecure/dists/${local_repo_codename}" ]; then
-    printf '%s\n' "kicksecure"
-  fi
-}
-
-## Emit local-repo.conf for the flavor under build. The flavor's OWN derivative MUST be published
-## locally under the reprepro codename, else --local-repo would silently leave the packages under
-## test to the remote testers repo -- fail loud instead. The stanza itself comes from helper-scripts'
+## Emit local-repo.conf for the flavor under build. EVERY derivative the flavor installs from MUST be
+## published locally under the reprepro codename, else --repo local would silently leave its packages
+## to the remote testers repo -- fail loud instead. The stanza itself comes from helper-scripts'
 ## canonical local_apt_repo_sources_stanza (single source of truth, also used by dm-whonix-pair /
 ## repo-add-local / create-local-apt-repo): it probes component residency on the HOST repo and emits
 ## only populated components (defaulting to main), so an empty component index cannot hard-fail apt.
 ## URIs are the CAGE path file:///mnt-local-repo/<deriv> that the in-template hook bind-mounts.
 build_local_repo_conf() {
-  local primary d derivs stanza
+  local d derivs stanza
   # shellcheck disable=SC1091
   source "${HELPER_SCRIPTS_PATH:-}/usr/libexec/helper-scripts/local-apt-repo-sources.bsh"
-  primary="$(flavor_to_derivative "${flavor}")"
-  if [ ! -d "${local_repo_dir}/${primary}/dists/${local_repo_codename}" ]; then
-    printf '%s\n' "${me}: --local-repo: no ${primary} '${local_repo_codename}' packages under ${local_repo_dir}/${primary}/dists/${local_repo_codename} -- build ${primary} packages into the local repo first" >&2
-    exit 1
-  fi
-  mapfile -t derivs < <(local_repo_derivatives)
+  mapfile -t derivs < <(flavor_to_derivatives "${flavor}")
   for d in "${derivs[@]}"; do
+    if [ ! -d "${local_repo_dir}/${d}/dists/${local_repo_codename}" ]; then
+      printf '%s\n' "${me}: --repo local: no ${d} '${local_repo_codename}' packages under ${local_repo_dir}/${d}/dists/${local_repo_codename} -- build ${d} packages into the local repo first" >&2
+      exit 1
+    fi
     ## URI is the in-cage bind-mount path; probe the HOST repo tree for populated components.
     stanza="$(local_apt_repo_sources_stanza "file:///mnt-local-repo/${d}" "${local_repo_codename}" "${local_repo_dir}/${d}")"
     printf '%s\n' "${d}_repository_sources=\"${stanza}\"" ""
@@ -341,12 +328,12 @@ inject_local_repo_conf() {
     printf '%s\n' "${me}: fetched template content not found at ${content_dir} (did fetch run?)" >&2
     exit 1
   fi
-  ## Validates the flavor's derivative is published + emits the file:// stanzas; fails loud here
+  ## Validates the flavor's derivatives are published + emits the file:// stanzas; fails loud here
   ## (direct redirection, not a subshell) before any bytes are copied.
   build_local_repo_conf >"${content_dir}/local-repo.conf"
   repo_dst="${content_dir}/aptrepo"
   mkdir -p -- "${repo_dst}"
-  mapfile -t derivs < <(local_repo_derivatives)
+  mapfile -t derivs < <(flavor_to_derivatives "${flavor}")
   for d in "${derivs[@]}"; do
     ## Dereference symlinks (-L): a derivative repo, or an entry inside it, may be an absolute
     ## symlink to a host path that is absent inside the build cage. Copy real content so the staged
