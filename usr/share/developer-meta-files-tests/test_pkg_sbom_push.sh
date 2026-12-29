@@ -71,7 +71,8 @@ DM_SBOM_PACKAGES_PUSH_URL="${remote}"
 
 commit_sbom() {
   true > "${archive}/$1.cdx.json"
-  git -C "${archive}" add -- "$1.cdx.json"
+  printf '%s\n' '.dm-sbom-stage.*' > "${archive}/.gitignore"
+  git -C "${archive}" add -- "$1.cdx.json" .gitignore
   git -C "${archive}" commit --quiet "$2" --message "sbom: $1"
 }
 
@@ -134,6 +135,21 @@ if [ "${rc}" -ne 0 ] && [ "$(remote_refs)" = "${pushed_refs}" ]; then
   pass "an unsigned commit is refused"
 else
   fail "unsigned commit: rc ${rc}, remote: '$(remote_refs)', output: $(cat -- "${workdir}/out")"
+fi
+
+## Deleted again, but still in the history.
+git -C "${archive}" reset --quiet --hard HEAD~1
+printf '%s\n' 'private' > "${archive}/notes.txt"
+git -C "${archive}" add -- notes.txt
+git -C "${archive}" commit --quiet --gpg-sign --message 'notes'
+git -C "${archive}" rm --quiet -- notes.txt
+git -C "${archive}" commit --quiet --gpg-sign --message 'no notes'
+commit_sbom five --gpg-sign
+push
+if [ "${rc}" -ne 0 ] && [ "$(remote_refs)" = "${pushed_refs}" ]; then
+  pass "a history with a file that is not an SBOM is refused"
+else
+  fail "foreign file in the history: rc ${rc}, remote: '$(remote_refs)', output: $(cat -- "${workdir}/out")"
 fi
 
 if [ "${test_failures}" -ne 0 ]; then
