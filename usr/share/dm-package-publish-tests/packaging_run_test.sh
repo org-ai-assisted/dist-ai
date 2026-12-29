@@ -374,21 +374,26 @@ done < <(find "${pool}" -type f \
 ## 'Architecture: all', there is only one build.
 mapfile -t binary_architecture_list < <(grep-dctrl --no-field-names --show-field=Architecture \
   --field=Package '' "${package_dir}/debian/control")
+specific_list=()
+for binary_architecture in "${binary_architecture_list[@]}"; do
+  [ "${binary_architecture}" = 'all' ] || specific_list+=( "${binary_architecture}" )
+done
 build_list=()
-changes_architecture=''
 for architecture in "${architecture_list[@]}"; do
   if architecture_covers "${binary_architecture_list[*]}" "${architecture}"; then
     build_list+=( "${architecture}" )
   fi
 done
-if ! printf '%s\n' "${binary_architecture_list[@]}" | grep --invert-match --line-regexp -- 'all' >/dev/null; then
-  build_list=( amd64 )
-  changes_architecture='all'
-fi
+[ "${#specific_list[@]}" != '0' ] || build_list=( amd64 )
 for architecture in "${build_list[@]}"; do
-  ## reprepro renames these to the list of their architectures, for example
-  ## 'kloak_0:0.9.3-1_source+arm64.changes'.
-  [ -n "$(find "${pool}" -type f -name "${package}_*+${changes_architecture:-"${architecture}"}.changes")" ] \
+  ## reprepro renames these to the list of the architectures of their packages,
+  ## for example 'kloak_0:0.9.3-1_source+arm64.changes'.
+  changes_architecture='all'
+  if architecture_covers "${specific_list[*]}" "${architecture}"; then
+    changes_architecture="${architecture}"
+  fi
+  [ -n "$(find "${pool}" -type f \( -name "${package}_*+${changes_architecture}.changes" \
+    -o -name "${package}_*+${changes_architecture}+*.changes" \))" ] \
     || fail "no .changes file for ${architecture}"
   [ -n "$(find "${pool}" -type f -name "${package}_*_${architecture}.buildinfo")" ] \
     || fail "no .buildinfo file for ${architecture}"
