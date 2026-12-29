@@ -127,7 +127,7 @@ fi
 
 cat > "${work_dir}/bin/reprepro-stub" <<'STUB'
 #!/bin/bash
-printf '%s\n' "$*" >> "${calls}"
+printf '%s\n' "${*@Q}" >> "${calls}"
 STUB
 cat > "${work_dir}/pkg/debian/control" <<'CONTROL'
 Source: gmf-add-pkg
@@ -147,8 +147,8 @@ Description: fixture
  Not a real package.
 CONTROL
 run_genmkfile reprepro-remove amd64
-expected="$(printf '%s\n' 'remove local gmf-add-pkg gmf-one gmf-two' \
-  'removesrcs local gmf-add-pkg gmf-one gmf-two' 'deleteunreferenced')"
+expected="$(printf '%s\n' "'remove' 'local' 'gmf-add-pkg' 'gmf-one' 'gmf-two'" \
+  "'removesrcs' 'local' 'gmf-add-pkg' 'gmf-one' 'gmf-two'" "'deleteunreferenced'")"
 if [ "${rc}" -eq 0 ] && [ "$(cat -- "${calls}")" = "${expected}" ]; then
   pass "all packages are removed in one call"
 else

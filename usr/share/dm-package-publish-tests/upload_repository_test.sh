@@ -26,6 +26,9 @@ shopt -s shift_verbose
 export LC_ALL=C
 umask 0022
 
+# shellcheck source=../dist-ai-tests-common/proc-lib.bash
+source "$(dirname -- "$(readlink --canonicalize -- "${BASH_SOURCE[0]}")")/../dist-ai-tests-common/proc-lib.bash"
+
 ## stdout, because dist-ai-tests-all shows only that of a failing suite.
 fail() {
   printf '%s\n' "FAIL: $*"
@@ -74,8 +77,9 @@ CONFIG
     if (exec 3<> "/dev/tcp/${host}/22") 2>/dev/null; then
       return 0
     fi
-    kill -0 "${server_pid["${host}"]}" 2>/dev/null \
-      || fail "sshd for ${host} ended: $(cat -- "${work}/sshd-${host}.log")"
+    if proc_dead "${server_pid["${host}"]}"; then
+      fail "sshd for ${host} ended: $(cat -- "${work}/sshd-${host}.log")"
+    fi
     sleep 0.1
   done
   fail "sshd for ${host} does not answer"
