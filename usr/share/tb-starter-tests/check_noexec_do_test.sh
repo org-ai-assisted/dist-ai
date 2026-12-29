@@ -280,11 +280,16 @@ fi
 ## terminal.
 # shellcheck disable=SC2317,SC2329  # called through the sourced check_noexec.
 record_output() {
-  printf '%s\n' "$*"
+  if [ "${1:-}" = "${channel}" ]; then
+    printf '%s\n' "$*"
+  fi
 }
 # shellcheck disable=SC2034
 output='record_output'
-message="$( check_noexec )" || true
+channel='--messagex'
+message_window="$( check_noexec )" || true
+channel='--messagecli'
+message_terminal="$( check_noexec )" || true
 ## The mount options could not be read: still refuse, but do not suggest lowering
 ## security.
 export FINDMNT_STUB_RC="1"
@@ -304,16 +309,16 @@ fi
 output='true'
 message_ok='true'
 for needle in \
-  '--messagex' \
-  '--messagecli' \
   "${tb_user_home_dirname}" \
   'sudo remount-secure --set-level 2' \
   'https://www.kicksecure.com/wiki/Noexec' \
   'https://www.whonix.org/wiki/Tor_Browser#Noexec'; do
-  if [[ "${message}" != *"${needle}"* ]]; then
-    message_ok='false'
-    printf '%s\n' "missing in message: ${needle}"
-  fi
+  for message in "${message_window}" "${message_terminal}"; do
+    if [[ "${message}" != *"${needle}"* ]]; then
+      message_ok='false'
+      printf '%s\n' "missing in message: ${needle}"
+    fi
+  done
 done
 if [ "${message_ok}" = 'true' ]; then
   pass=$((pass + 1))

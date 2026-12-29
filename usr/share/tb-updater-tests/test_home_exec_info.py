@@ -29,6 +29,9 @@ tb_title='Tor Browser'
 tb_home_folder=/home/alice/.tb
 """
 
+## As when executed: an unguarded failing command ends the updater.
+STRICT = "set -o errexit -o nounset -o pipefail; shopt -s inherit_errexit"
+
 
 def info(options: str, findmnt_rc: int = 0, booted: bool = True,
          account: str = "alice"):
@@ -37,7 +40,7 @@ def info(options: str, findmnt_rc: int = 0, booted: bool = True,
         T.update_torbrowser_script(), "tb_home_exec_info",
         setup=SETUP + f"OPTIONS='{options}' RC={findmnt_rc} "
         f"SYSTEMD_BOOTED_MARKER={'/' if booted else '/nonexistent'} "
-        f"who_ami={account}")
+        f"who_ami={account}\n" + STRICT)
     assert result.returncode == 0, result.stderr
     return result
 
@@ -78,5 +81,7 @@ def test_checked_path() -> None:
 
 def test_runs_after_the_folder_exists() -> None:
     """findmnt needs an existing path, so the folders are created first."""
-    main = T.read(T.update_torbrowser_script()).split("main_function() {")[1]
-    assert main.index("tb_create_folders") < main.index("tb_home_exec_info")
+    lines = [line.strip()
+             for line in T.read(T.update_torbrowser_script()).splitlines()]
+    assert lines.index("tb_run_function tb_create_folders") \
+        < lines.index("tb_run_function tb_home_exec_info")
