@@ -163,7 +163,29 @@ for plain_variable in binary_image_installer_dist_file binary_image_windows_inst
   else
     pass "${plain_variable} adds no .dm-buildinfo or .cdx.json sidecars"
   fi
+  ## Only the installer script is signed with signify. Any other '.sig' is a leftover
+  ## of an earlier build and does not verify.
+  if [ "${plain_variable}" = 'binary_image_installer_dist_file' ]; then
+    if list_has "${plain}.sig"; then
+      pass "the installer script uploads its signify signature"
+    else
+      fail "the installer script does not upload its signify signature"
+    fi
+  elif list_has "${plain}.sig"; then
+    fail "${plain_variable} uploads a stale .sig"
+  else
+    pass "${plain_variable} does not upload a stale .sig"
+  fi
 done
+
+touch -- "${repro}.sig"
+upload_file_list=()
+show_files "${repro}" >/dev/null 2>&1
+if list_has "${repro}.sig"; then
+  fail "an image uploads a stale .sig"
+else
+  pass "an image does not upload a stale .sig"
+fi
 
 ## 3. FAIL CLOSED: a '.dm-buildinfo' present but a signature MISSING must make
 ## show_files fail (its 'test -f' loop), never silently upload a partial set. Run
