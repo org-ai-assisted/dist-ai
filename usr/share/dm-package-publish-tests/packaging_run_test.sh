@@ -63,6 +63,13 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
+case "${package}" in
+  ''|.*|*/*)
+    ## A path could leave the throwaway copy.
+    fail "not a package name: '${package}'"
+    ;;
+esac
+
 if [ -z "${cowbuilder_cache_dir}" ]; then
   printf '%s\n' 'SKIP: needs a build host. No --cowbuilder-cache-dir given.'
   ## style-ok: allow-skip: needs an existing cowbuilder base, like dm-reproducible-build-tests
@@ -73,8 +80,6 @@ cowbuilder_cache_dir="$(realpath -- "${cowbuilder_cache_dir}")"
   || fail "no cowbuilder base in '${cowbuilder_cache_dir}'"
 [ "$(id --user)" != '0' ] || fail 'run this as a normal user with sudo rights'
 [ -n "${DERIVATIVE_MAKER_DIR:-}" ] || fail 'DERIVATIVE_MAKER_DIR is not set'
-## In a git worktree this is a file, and the copy would write to the original.
-[ -d "${DERIVATIVE_MAKER_DIR}/.git" ] || fail "not a complete checkout: '${DERIVATIVE_MAKER_DIR}'"
 sudo --non-interactive -- test -d /usr || fail 'needs sudo without a password'
 
 codename='trixie-developers'
@@ -119,6 +124,23 @@ environment=(
   TMPDIR="${work}/tmp"
   GIT_ALLOW_PROTOCOL='file'
   GIT_TERMINAL_PROMPT='0'
+  ## The environment wins over the settings in the copied repositories, which can
+  ## name the signing key of the maintainer.
+  GIT_CONFIG_COUNT='7'
+  GIT_CONFIG_KEY_0='user.name'
+  GIT_CONFIG_VALUE_0="${signer_name}"
+  GIT_CONFIG_KEY_1='user.email'
+  GIT_CONFIG_VALUE_1="${signer_email}"
+  GIT_CONFIG_KEY_2='user.signingkey'
+  GIT_CONFIG_VALUE_2="${signer_email}"
+  GIT_CONFIG_KEY_3='gpg.format'
+  GIT_CONFIG_VALUE_3='openpgp'
+  GIT_CONFIG_KEY_4='gpg.openpgp.program'
+  GIT_CONFIG_VALUE_4="${dm_dir}/help-steps/sq-git-wrapper"
+  GIT_CONFIG_KEY_5='commit.gpgsign'
+  GIT_CONFIG_VALUE_5='true'
+  GIT_CONFIG_KEY_6='tag.gpgsign'
+  GIT_CONFIG_VALUE_6='true'
   DEBFULLNAME="${signer_name}"
   DEBEMAIL="${signer_email}"
   SUDO_TO_ROOT='sudo --non-interactive'
@@ -142,20 +164,6 @@ log_show() {
   tail --lines=60 -- "$1"
 }
 
-## Creates the signing key and the policy that trusts it.
-run "${dm_dir}/help-steps/signing-key-create" > "${work}/key.log" 2>&1 < /dev/null \
-  || { log_show "${work}/key.log"; fail 'signing-key-create'; }
-[ -f "${HOME}/buildconfig.d/openpgp-policy.toml" ] || fail 'no signing policy created'
-run sq cert export --cert-email "${signer_email}" > "${work}/signer.pgp"
-
-run git config --global user.name "${signer_name}"
-run git config --global user.email "${signer_email}"
-run git config --global user.signingkey "${signer_email}"
-run git config --global gpg.openpgp.program "${dm_dir}/help-steps/sq-git-wrapper"
-run git config --global commit.gpgsign true
-run git config --global tag.gpgsign true
-run git config --global init.defaultBranch master
-
 package_dir=''
 for project in kicksecure whonix; do
   if [ -d "${dm_dir}/packages/${project}/${package}" ]; then
@@ -164,6 +172,33 @@ for project in kicksecure whonix; do
   fi
 done
 [ -n "${package_dir}" ] || fail "no package '${package}'"
+
+## The copy of a linked worktree still uses the original repository. Changing its
+## remotes and branches here would change the original.
+for repository_dir in "${dm_dir}" "${package_dir}"; do
+  for location in --show-toplevel --absolute-git-dir --git-common-dir; do
+    location_dir="$(run git -C "${repository_dir}" rev-parse --path-format=absolute "${location}")"
+    location_dir="$(realpath -- "${location_dir}")"
+    case "${location_dir}/" in
+      "$(realpath -- "${dm_dir}")"/*)
+        true
+        ;;
+      *)
+        fail "'${repository_dir#"${HOME}/"}' uses a git folder outside of the copy: '${location_dir}'"
+        ;;
+    esac
+  done
+done
+[ "$(run git -C "${package_dir}" rev-parse --show-toplevel)" != "$(run git -C "${dm_dir}" rev-parse --show-toplevel)" ] \
+  || fail "the submodule of '${package}' is not checked out"
+
+## Creates the signing key and the policy that trusts it.
+run "${dm_dir}/help-steps/signing-key-create" > "${work}/key.log" 2>&1 < /dev/null \
+  || { log_show "${work}/key.log"; fail 'signing-key-create'; }
+[ -f "${HOME}/buildconfig.d/openpgp-policy.toml" ] || fail 'no signing policy created'
+run sq cert export --cert-email "${signer_email}" > "${work}/signer.pgp"
+
+run git config --global init.defaultBranch master
 
 ## The packaging script checks that these exist.
 while IFS= read -r release_tag; do
@@ -332,9 +367,28 @@ while IFS= read -r -d '' file; do
 done < <(find "${pool}" -type f \
   \( -name '*.dsc' -o -name '*.buildinfo' -o -name '*.changes' \) -print0)
 [ "${signed_count[dsc]}" = '1' ] || fail "${signed_count[dsc]} .dsc files, expected 1"
-[ "${signed_count[changes]}" -gt 0 ] || fail 'no .changes files'
-[ "${signed_count[buildinfo]}" = "${signed_count[changes]}" ] \
-  || fail "${signed_count[buildinfo]} .buildinfo files, but ${signed_count[changes]} .changes files"
+
+## One build for each architecture that has a package. If all are
+## 'Architecture: all', there is only one build.
+mapfile -t binary_architecture_list < <(grep-dctrl --no-field-names --show-field=Architecture \
+  --field=Package '' "${package_dir}/debian/control")
+build_list=()
+for architecture in "${architecture_list[@]}"; do
+  if architecture_covers "${binary_architecture_list[*]}" "${architecture}"; then
+    build_list+=( "${architecture}" )
+  fi
+done
+if ! printf '%s\n' "${binary_architecture_list[@]}" | grep --invert-match --line-regexp -- 'all' >/dev/null; then
+  build_list=( amd64 )
+fi
+for extension in changes buildinfo; do
+  for architecture in "${build_list[@]}"; do
+    [ -n "$(find "${pool}" -type f -name "${package}_*_${architecture}.${extension}")" ] \
+      || fail "no .${extension} file for ${architecture}"
+  done
+  [ "${signed_count["${extension}"]}" = "${#build_list[@]}" ] \
+    || fail "${signed_count["${extension}"]} .${extension} files, expected ${#build_list[@]}"
+done
 pass "published and signed: ${signed_count[dsc]} .dsc, ${signed_count[buildinfo]} .buildinfo, ${signed_count[changes]} .changes"
 
 ## dscverify needs the files next to the .changes file. reprepro sorts them by
@@ -359,7 +413,7 @@ pass 'the checksums in all signed files match the published files'
 ## BEGIN SBOM
 
 sbom_commit="$(run git -C "${sbom_archive}" rev-parse HEAD)"
-[ "$(run git -C "${remote_dir}/dist-sbom-packages.git" for-each-ref --format='%(objectname)')" = "${sbom_commit}" ] \
+[ "$(run git -C "${remote_dir}/dist-sbom-packages.git" for-each-ref --format='%(objectname) %(refname)')" = "${sbom_commit} refs/heads/master" ] \
   || fail 'the SBOM archive is not pushed'
 run git -C "${sbom_archive}" verify-commit HEAD 2>/dev/null || fail 'SBOM commit not signed'
 sbom_files="$(run git -C "${remote_dir}/dist-sbom-packages.git" ls-tree -r --name-only "${sbom_commit}")"
@@ -383,7 +437,7 @@ pass 'the build folder is cleaned up'
 packaging_run "${work}/packaging-again.log"
 [ "$(run git -C "${package_dir}" rev-parse HEAD)" = "${head_commit}" ] \
   || fail 'a second run released the package again'
-[ "$(run git -C "${remote_dir}/dist-sbom-packages.git" for-each-ref --format='%(objectname)')" = "${sbom_commit}" ] \
+[ "$(run git -C "${remote_dir}/dist-sbom-packages.git" for-each-ref --format='%(objectname) %(refname)')" = "${sbom_commit} refs/heads/master" ] \
   || fail 'a second run changed the SBOM archive'
 pass 'a second run does nothing'
 
