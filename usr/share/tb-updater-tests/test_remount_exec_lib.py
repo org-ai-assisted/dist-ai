@@ -106,13 +106,10 @@ def test_create_dirs_as_id_drops_privileges(tmp_path):
     )
     proc = _run(body, env={"REC": str(rec)})
     assert proc.returncode == 0, proc.stderr
-    text = rec.read_text()
-    for d in (d1, d2):
-        assert ("SETPRIV --reuid alice --regid users --init-groups "
-                f"-- mkdir --parents -- {d}") in text, text
-    ## No root-privileged create or chown: the escalation primitive is gone.
-    assert "MKDIR" not in text, text
-    assert "CHOWN" not in text, text
+    ## Exact list: any other create, or a root mkdir / chown, is a failure.
+    assert rec.read_text().splitlines() == [
+        "SETPRIV --reuid alice --regid users --init-groups "
+        f"-- mkdir --parents -- {d}" for d in (d1, d2)]
 
 
 def test_apply_remounts_when_noexec(tmp_path):
