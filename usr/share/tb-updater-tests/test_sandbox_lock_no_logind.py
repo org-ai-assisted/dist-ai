@@ -88,6 +88,8 @@ def _run_without_logind(xdg):
         check=False,
         env=dict(os.environ, XDG_RUNTIME_DIR=xdg),
     )
+    ## 124 and 137: 'timeout' ended it.
+    assert proc.returncode not in (124, 137), proc.stdout + proc.stderr
     return proc.returncode, proc.stdout + proc.stderr
 
 
