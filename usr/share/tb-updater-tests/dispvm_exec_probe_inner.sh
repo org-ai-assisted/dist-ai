@@ -29,10 +29,10 @@ variant="$5"
 
 ## '/tmp' may be noexec, therefore a tmpfs for everything that has to run.
 mount -t tmpfs tmpfs /mnt
-## The mounts below may hide the originals.
+## The mounts below may hide the originals, also the target of a symlink.
 mkdir --parents -- /mnt/bin /mnt/helper-scripts/usr/libexec /mnt/tb-updater/usr/libexec
-cp --recursive -- "${helper_scripts_dir}" /mnt/helper-scripts/usr/libexec/helper-scripts
-cp --recursive -- "${tb_updater_dir}" /mnt/tb-updater/usr/libexec/tb-updater
+cp --recursive --dereference -- "${helper_scripts_dir}" /mnt/helper-scripts/usr/libexec/helper-scripts
+cp --recursive --dereference -- "${tb_updater_dir}" /mnt/tb-updater/usr/libexec/tb-updater
 cat > /mnt/bin/qubesdb-read << 'EOF'
 #!/bin/bash
 case "$1" in
