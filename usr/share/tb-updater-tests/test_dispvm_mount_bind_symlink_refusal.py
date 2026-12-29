@@ -27,10 +27,8 @@ to prove the mechanism dispvm relies on, AND its envelope:
 
 Full envelope (file-symlink etc.): org-ai-assisted/mount-nocanonicalize-symlink-refusal.
 
-Namespace availability: CI provides a user+mount namespace by design (the
-reusable-dist-ai-tests container adds SYS_ADMIN + unconfines apparmor/seccomp),
-and running as root provides one anywhere. Without a namespace nothing can be
-checked, so the test fails instead of passing vacuously.
+Marked 'userns': the CI container cannot provide a namespace, so there the
+bare-runner lane runs this test, and fails if it has no namespace either.
 """
 
 import os
@@ -47,6 +45,8 @@ PROBE_TIMEOUT = 120.0
 
 ## Exit status the probe uses when no mount namespace can be created.
 NO_NAMESPACE_RC = 3
+
+pytestmark = pytest.mark.userns
 
 
 def _verdicts(stdout):

@@ -29,6 +29,8 @@ import tb_updater_testlib as T  # noqa: E402
 PROBE = os.path.join(HERE, "dispvm_exec_probe.sh")
 NO_NAMESPACE_RC = 3
 
+pytestmark = pytest.mark.userns
+
 
 def probe(level: int, variant: str = "") -> dict:
     """Run 'dispvm' at a remount-secure level, then try to start programs."""
