@@ -103,6 +103,11 @@ debbuildopts=''
 prev=''
 for arg in "$@"; do
    case "${arg}" in
+      --configfile)
+         ## pbuilder reads the options in order: the file replaces earlier ones.
+         no_auto_cross=0
+         debbuildopts=''
+         ;;
       --no-auto-cross)
          no_auto_cross=$(( no_auto_cross + 1 ))
          ;;
@@ -153,6 +158,8 @@ printf '%s\n' 'stub-codename'
 STUB
 
 chmod 0755 -- "${stub_dir}/sudo" "${stub_dir}/cowbuilder" "${stub_dir}/lsb_release"
+
+true > "${work_dir}/pbuilder.conf"
 
 cat > "${pkg_dir}/debian/rules" <<'RULES'
 #!/usr/bin/make -f
@@ -220,6 +227,7 @@ run_build() {
          make_use_debsign=false \
          make_cowbuilder_dist_folder="${dist_dir}" \
          cowbuilder_cache_dir="${work_dir}/cache" \
+         dist_build_pbuilder_config_file="${work_dir}/pbuilder.conf" \
          make_cross_build_platform_list="${arch_list}" \
          "${genmkfile_bin}" deb-pkg-build
    ) > "${build_log}" 2>&1 || rc=$?

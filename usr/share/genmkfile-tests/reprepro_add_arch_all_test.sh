@@ -9,6 +9,8 @@
 ## 'Architecture: all' binaries has a .changes file for the first one only and must be
 ## added once. A missing .changes file of an 'Architecture: any' package is an error.
 ##
+## 'genmkfile reprepro-remove': removes all packages in one call, not one by one.
+##
 ## Real genmkfile. Only the reprepro wrapper is stubbed.
 
 set -o errexit
@@ -64,6 +66,22 @@ gmf-add-pkg (1.0-1) unstable; urgency=medium
  -- test <test@example.com>  Thu, 01 Jan 1970 00:00:00 +0000
 CHANGELOG
 
+## Args: <genmkfile target> <architectures>
+run_genmkfile() {
+  true > "${calls}"
+  rc=0
+  (
+    cd -- "${work_dir}/pkg"
+    unset dist_build_apt_codename
+    export PATH="${work_dir}/bin:${PATH}"
+    export make_reprepro_wrapper=reprepro-stub
+    export make_use_cowbuilder=true
+    export make_cowbuilder_dist_folder="${work_dir}/dist"
+    export make_cross_build_platform_list="$2"
+    genmkfile_invoke -- "$1"
+  ) > "${work_dir}/log" 2>&1 || rc=$?
+}
+
 ## Args: <Architecture field>
 reprepro_add() {
   cat > "${work_dir}/pkg/debian/control" <<CONTROL
@@ -78,18 +96,7 @@ Architecture: $1
 Description: fixture
  Not a real package.
 CONTROL
-  true > "${calls}"
-  rc=0
-  (
-    cd -- "${work_dir}/pkg"
-    unset dist_build_apt_codename
-    export PATH="${work_dir}/bin:${PATH}"
-    export make_reprepro_wrapper=reprepro-stub
-    export make_use_cowbuilder=true
-    export make_cowbuilder_dist_folder="${work_dir}/dist"
-    export make_cross_build_platform_list='amd64 arm64'
-    genmkfile_invoke -- reprepro-add
-  ) > "${work_dir}/log" 2>&1 || rc=$?
+  run_genmkfile reprepro-add 'amd64 arm64'
 }
 
 changes="${work_dir}/dist/gmf-add-pkg_1.0-1"
@@ -116,6 +123,36 @@ if [ "${rc}" -eq 0 ] \
   pass "Architecture: any is added for both architectures"
 else
   fail "Architecture: any: rc ${rc}, calls: $(cat -- "${calls}"), log: $(tail --lines=5 -- "${work_dir}/log")"
+fi
+
+cat > "${work_dir}/bin/reprepro-stub" <<'STUB'
+#!/bin/bash
+printf '%s\n' "$*" >> "${calls}"
+STUB
+cat > "${work_dir}/pkg/debian/control" <<'CONTROL'
+Source: gmf-add-pkg
+Section: misc
+Priority: optional
+Maintainer: test <test@example.com>
+Build-Depends: debhelper-compat (= 13)
+
+Package: gmf-one
+Architecture: all
+Description: fixture
+ Not a real package.
+
+Package: gmf-two
+Architecture: all
+Description: fixture
+ Not a real package.
+CONTROL
+run_genmkfile reprepro-remove amd64
+expected="$(printf '%s\n' 'remove local gmf-add-pkg gmf-one gmf-two' \
+  'removesrcs local gmf-add-pkg gmf-one gmf-two' 'deleteunreferenced')"
+if [ "${rc}" -eq 0 ] && [ "$(cat -- "${calls}")" = "${expected}" ]; then
+  pass "all packages are removed in one call"
+else
+  fail "reprepro-remove: rc ${rc}, calls: $(cat -- "${calls}"), log: $(tail --lines=5 -- "${work_dir}/log")"
 fi
 
 printf '%s\n' "${pass_count} pass, ${test_failures} fail, 0 skip"
