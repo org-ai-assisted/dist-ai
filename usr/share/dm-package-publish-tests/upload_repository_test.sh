@@ -121,19 +121,21 @@ namespace_main() {
   done
   pass 'only the loopback interface is up, both server names point to it'
 
-  ## sshd without PAM refuses an account whose password field starts with '!'.
-  sed --expression='s/^root:[^:]*:/root:*:/' -- /etc/shadow > "${work}/shadow"
+  ## sshd without PAM refuses an account whose password field starts with '!'. No
+  ## copy of the real file: that would put password hashes in the work folder.
+  printf '%s\n' 'root:*:20000:0:99999:7:::' "${test_user}:*:20000:0:99999:7:::" > "${work}/shadow"
+  chmod 0600 -- "${work}/shadow"
   mount --bind -- "${work}/shadow" /etc/shadow
   ## ssh takes the home folder from the password database, not from HOME.
   mount --bind -- "${work}/ssh" "${test_home}/.ssh"
-  ## /var/rsync does not exist on this machine.
+  ## /var/rsync does not exist on most machines.
   mkdir -- "${work}/overlay"
   mount -t tmpfs tmpfs "${work}/overlay"
   mkdir -- "${work}/overlay/upper" "${work}/overlay/work"
   mount -t overlay \
     -o "lowerdir=/var,upperdir=${work}/overlay/upper,workdir=${work}/overlay/work" \
     overlay /var
-  mkdir -- /var/rsync
+  mkdir --parents -- /var/rsync
   mkdir --parents -- /run/sshd
 
   for host in "${host_list[@]}"; do

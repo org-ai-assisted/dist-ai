@@ -68,10 +68,13 @@ if [ -z "${cowbuilder_cache_dir}" ]; then
   ## style-ok: allow-skip: needs an existing cowbuilder base, like dm-reproducible-build-tests
   exit 77
 fi
+cowbuilder_cache_dir="$(realpath -- "${cowbuilder_cache_dir}")"
 [ -d "${cowbuilder_cache_dir}/base.cow_amd64" ] \
   || fail "no cowbuilder base in '${cowbuilder_cache_dir}'"
 [ "$(id --user)" != '0' ] || fail 'run this as a normal user with sudo rights'
 [ -n "${DERIVATIVE_MAKER_DIR:-}" ] || fail 'DERIVATIVE_MAKER_DIR is not set'
+## In a git worktree this is a file, and the copy would write to the original.
+[ -d "${DERIVATIVE_MAKER_DIR}/.git" ] || fail "not a complete checkout: '${DERIVATIVE_MAKER_DIR}'"
 sudo --non-interactive -- test -d /usr || fail 'needs sudo without a password'
 
 codename='trixie-developers'
@@ -108,6 +111,7 @@ environment=(
   USER="$(id --user --name)"
   LOGNAME="$(id --user --name)"
   PATH="${kicksecure_dir}/developer-meta-files/usr/bin:${kicksecure_dir}/genmkfile/usr/bin:${kicksecure_dir}/helper-scripts/usr/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+  HELPER_SCRIPTS_PATH="${kicksecure_dir}/helper-scripts"
   PYTHONPATH="${kicksecure_dir}/helper-scripts/usr/lib/python3/dist-packages"
   PYTHONDONTWRITEBYTECODE='1'
   TERM='dumb'
@@ -178,7 +182,16 @@ done
 while IFS= read -r remote; do
   run git -C "${package_dir}" remote remove "${remote}"
 done < <(run git -C "${package_dir}" remote)
-remote_list=( "github-${project}" 'github-adrelanos' )
+remote_list=( "github-${project}" )
+case "${package}" in
+  icon-pack-dist|initializer-dist|libvirt-dist)
+    ## The packaging script does not push these to github-adrelanos.
+    true
+    ;;
+  *)
+    remote_list+=( 'github-adrelanos' )
+    ;;
+esac
 for remote in "${remote_list[@]}"; do
   run git init --quiet --bare -- "${remote_dir}/${remote}.git"
   run git -C "${package_dir}" remote add "${remote}" "${remote_dir}/${remote}.git"
@@ -187,6 +200,10 @@ run git init --quiet --bare -- "${remote_dir}/dist-sbom-packages.git"
 
 ## A signed change that needs a new version.
 run git -C "${package_dir}" checkout --quiet -B master
+## The packaging script pushes every release branch that exists.
+while IFS= read -r branch; do
+  [ "${branch}" = 'master' ] || run git -C "${package_dir}" branch --quiet -D -- "${branch}"
+done < <(run git -C "${package_dir}" for-each-ref --format='%(refname:short)' refs/heads)
 sed --in-place --expression="s/^Maintainer: .*/Maintainer: ${signer_name} <${signer_email}>/" -- \
   "${package_dir}/debian/control"
 run git -C "${package_dir}" commit --quiet --message='Change the maintainer' -- debian/control
@@ -270,6 +287,17 @@ component_of() {
   esac
 }
 
+## Args: <Architecture field> <architecture>
+architecture_covers() {
+  local word
+  for word in $1; do
+    if [ "${word}" = 'all' ] || dpkg-architecture --host-arch "$2" --is "${word}"; then
+      return 0
+    fi
+  done
+  return 1
+}
+
 mapfile -t binary_list < <(grep-dctrl --no-field-names --show-field=Package '' "${package_dir}/debian/control")
 [ "${#binary_list[@]}" -gt 0 ] || fail 'debian/control has no packages'
 for repository in local "${codename}"; do
@@ -279,13 +307,11 @@ for repository in local "${codename}"; do
       binary_architecture="$(grep-dctrl --no-field-names --field=Package --exact-match "${binary}" \
         --show-field=Architecture "${package_dir}/debian/control")"
       component="$(component_of "${binary}")"
-      case " ${binary_architecture} " in
-        *' any '*|*' all '*|*" ${architecture} "*)
-          grep --quiet --fixed-strings --line-regexp -- \
-            "${repository}|${component}|${architecture}: ${binary} ${version}" <<< "${listing}" \
-            || fail "${repository}: no ${binary} ${version} for ${architecture} in ${component}"
-          ;;
-      esac
+      if architecture_covers "${binary_architecture}" "${architecture}"; then
+        grep --quiet --fixed-strings --line-regexp -- \
+          "${repository}|${component}|${architecture}: ${binary} ${version}" <<< "${listing}" \
+          || fail "${repository}: no ${binary} ${version} for ${architecture} in ${component}"
+      fi
     done
   done
   listing="$(repository_list "${repository}" source)"
@@ -317,9 +343,14 @@ mkdir -- "${work}/check"
 while IFS= read -r -d '' file; do
   cp -- "${file}" "${work}/check/"
 done < <(find "${pool}" -type f -print0)
-for file in "${work}/check"/*.changes; do
+for file in "${work}/check"/*.changes "${work}/check"/*.buildinfo "${work}/check"/*.dsc; do
   run dscverify --no-sig-check "${file}" > "${work}/dscverify.log" 2>&1 \
     || { log_show "${work}/dscverify.log"; fail "checksums: ${file##*/}"; }
+  ## dscverify only skips a missing file.
+  if grep --quiet --fixed-strings -- 'not present' "${work}/dscverify.log"; then
+    log_show "${work}/dscverify.log"
+    fail "${file##*/} names a file that is not published"
+  fi
 done
 pass 'the checksums in all signed files match the published files'
 
@@ -345,7 +376,7 @@ pass "the SBOM archive is signed and pushed, with an SBOM of every package: $(wc
 
 ## END SBOM
 
-left_over=( "${result_dir}/${package}_"* )
+left_over=( "${result_dir}"/* )
 [ "${#left_over[@]}" = '0' ] || fail "not cleaned up: ${left_over[*]##*/}"
 pass 'the build folder is cleaned up'
 
