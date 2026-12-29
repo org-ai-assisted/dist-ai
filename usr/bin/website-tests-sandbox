@@ -176,7 +176,8 @@ if ! sandbox_has "${engines_launch[@]}"; then
 fi
 
 ## check_axe_js_test.py needs axe-core. The gate's own lookup decides whether it is there.
-axe_lookup=(env "PYTHONPATH=${SANDBOX_WORKDIR}/usr/lib/python3/dist-packages"
+axe_lookup=(sandbox-confine --profile playwright --workdir "${SANDBOX_WORKDIR}" --
+   env "PYTHONPATH=${SANDBOX_WORKDIR}/usr/lib/python3/dist-packages"
    "${SANDBOX_VENV_PY}" -Bs -c 'import sys; from dist_ai.webcheck.axe import resolve_axe_source; sys.exit(resolve_axe_source() is None)')
 if ! sandbox_has "${axe_lookup[@]}"; then
    printf '%s\n' 'website-tests-sandbox: provisioning axe-core in the sandbox...' >&2

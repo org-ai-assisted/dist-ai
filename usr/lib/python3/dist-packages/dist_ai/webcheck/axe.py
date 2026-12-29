@@ -250,6 +250,7 @@ _FORCE_RENDER_JS = (
 # depends on the page length alone.
 # Without an inset nothing sticks. The position stays `sticky`, which keeps the stacking context, so
 # nothing else changes and real crowding around the element is still found.
+# Not covered: two sticky controls that are close to each other only while both are stuck.
 _UNSTICK_JS = (
     "() => { for (const el of document.querySelectorAll('*')) { "
     "if (getComputedStyle(el).position === 'sticky') { "
