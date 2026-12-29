@@ -122,12 +122,12 @@ done
 sq sign --cleartext --signer-email "${DEBEMAIL}" --output "${output}" -- "$1"
 STUB
 
-## For deb-icup: installs nothing, counts the signed files at that moment.
+## For deb-icup: installs nothing, copies the files, as deb-icup deletes them afterwards.
 cat > "${stub_dir}/apt-get" <<'STUB'
 #!/bin/bash
+set -o errexit
 cd -- "${make_cowbuilder_dist_folder}"
-cat -- *.dsc *.buildinfo *.changes | grep --count --fixed-strings 'BEGIN PGP SIGNED MESSAGE' > "${SIGNED_COUNT_FILE}"
-exit 0
+cp -- *.dsc *.buildinfo *.changes *.deb "${ICUP_DIR}/"
 STUB
 chmod 0755 -- "${stub_dir}/sudo" "${stub_dir}/cowbuilder" "${stub_dir}/test-signer" "${stub_dir}/apt-get"
 
@@ -164,7 +164,7 @@ sq key generate --own-key --without-password --name test --email test@example.co
 
 export UNSIGNED_DSC_DIR="${work_dir}/unsigned"
 mkdir -- "${UNSIGNED_DSC_DIR}"
-export SIGNED_COUNT_FILE="${work_dir}/signed-count"
+export ICUP_DIR="${work_dir}/icup"
 
 run_genmkfile() {
   (
@@ -197,7 +197,7 @@ changes_checksums_ok() {
   sed --quiet '/^Checksums-Sha256:/,/^Files:/s/^ \([0-9a-f]\{64\}\) [0-9]* \(.*\)$/\1  \2/p' "$1" \
     > "${work_dir}/sums"
   [ "$(wc --lines < "${work_dir}/sums")" -eq 3 ] || return 1
-  ( cd -- "${dist_dir}" && sha256sum --check --quiet "${work_dir}/sums" ) >/dev/null 2>&1
+  ( cd -- "$(dirname -- "$1")" && sha256sum --check --quiet "${work_dir}/sums" ) >/dev/null 2>&1
 }
 
 rc=0
@@ -281,15 +281,29 @@ fi
 
 ## Args: <make_use_debsign> <expected number of signed files>
 check_deb_icup() {
-  local signed_count
-  printf '%s\n' 'apt-get did not run' > "${SIGNED_COUNT_FILE}"
+  local icup_base file arch signed_count problems
+  safe-rm --recursive --force -- "${ICUP_DIR}"
+  mkdir -- "${ICUP_DIR}"
+  icup_base="${ICUP_DIR}/gmf-sign-pkg_1.0-1"
+  signed_count=0
+  problems=""
   rc=0
   use_debsign="$1" run_genmkfile deb-icup || rc=$?
-  signed_count="$(cat -- "${SIGNED_COUNT_FILE}")"
-  if [ "${rc}" -eq 0 ] && [ "${signed_count}" = "$2" ]; then
-    pass "deb-icup with make_use_debsign=$1: $2 signed files"
+  for file in "${icup_base}.dsc" "${icup_base}_amd64.buildinfo" "${icup_base}_arm64.buildinfo" \
+    "${icup_base}_amd64.changes" "${icup_base}_arm64.changes"; do
+    if [ ! -f "${file}" ]; then
+      problems+=" missing:${file##*/}"
+    elif is_signed "${file}"; then
+      signed_count=$(( signed_count + 1 ))
+    fi
+  done
+  for arch in amd64 arm64; do
+    changes_checksums_ok "${icup_base}_${arch}.changes" || problems+=" checksums:${arch}"
+  done
+  if [ "${rc}" -eq 0 ] && [ -z "${problems}" ] && [ "${signed_count}" -eq "$2" ]; then
+    pass "deb-icup with make_use_debsign=$1: $2 signed files, checksums match"
   else
-    fail "deb-icup with make_use_debsign=$1: rc ${rc}, signed files: ${signed_count}: $(tail --lines=5 -- "${build_log}")"
+    fail "deb-icup with make_use_debsign=$1: rc ${rc}, signed files: ${signed_count},${problems}: $(tail --lines=5 -- "${build_log}")"
   fi
 }
 check_deb_icup true 5
