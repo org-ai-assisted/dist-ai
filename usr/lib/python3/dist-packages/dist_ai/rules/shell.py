@@ -78,16 +78,42 @@ class ChrootDetection(Rule):
     id = "R-094"
     waiver_tag = "allow-chroot-detection"
 
+    _CHROOT_OPTION = re.compile(r'--chroot|-[A-Za-z]*r[A-Za-z]*')
+
     def detect(self, ctx):
-        for call in bash_ast.call_exprs(ctx.tree):
-            command = h.effective_command(call, ctx.source)
-            words = [bash_ast.word_string(word) for word in bash_ast.args(call)]
+        for raw_call in bash_ast.call_exprs(ctx.tree):
+            ## Without the options of a wrapper such as 'sudo -r role'.
+            call = h.effective_call(raw_call, ctx.source)
+            if call is None:
+                continue
+            command = h.effective_command(raw_call, ctx.source)
             if (command == "ischroot"
                     or (command == "systemd-detect-virt"
-                        and ("--chroot" in words or "-r" in words))):
+                        and any(self._CHROOT_OPTION.fullmatch(
+                                    bash_ast.word_string(word) or "")
+                                for word in bash_ast.args(call)[1:]))):
                 yield _fail(ctx, "R-094",
                             "R-094 chroot detection not by 'in-chroot-check'",
-                            call)
+                            raw_call)
+
+
+class DebhelperPipefail(Rule):
+    """R-095: 'pipefail' active at '#DEBHELPER#'. The config-package-dev snippet
+    'dpkg-divert --list | grep -xFq' then randomly reports an existing diversion
+    as missing. Matches only the whole-line directives that R-010 requires."""
+
+    id = "R-095"
+
+    def detect(self, ctx):
+        pipefail = False
+        for number, line in enumerate(ctx.source.split("\n"), 1):
+            text = line.strip()
+            if text in ("set -o pipefail", "set +o pipefail"):
+                pipefail = text == "set -o pipefail"
+            elif text == "#DEBHELPER#" and pipefail:
+                yield model.fail(
+                    "R-095", "R-095 'set +o pipefail' missing before #DEBHELPER#",
+                    ctx.path, number)
 
 
 class Exec(Rule):
@@ -3597,6 +3623,7 @@ RULES = (
     UnauthorizedSkip(),
     CommandV(),
     ChrootDetection(),
+    DebhelperPipefail(),
     Exec(),
     Rm(),
     HelperScriptsPathBin(),

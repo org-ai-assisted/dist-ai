@@ -786,6 +786,14 @@ expect_rule "R-094" "systemd-detect-virt -r" "present"
 expect_rule "R-094" "systemd-detect-virt --quiet" "absent"
 expect_rule "R-094" "in-chroot-check" "absent"
 expect_rule "R-094" "## uses in-chroot-check, not ischroot" "absent"
+expect_rule "R-094" "systemd-detect-virt -qr" "present"
+expect_rule "R-094" "sudo systemd-detect-virt --chroot" "present"
+expect_rule "R-094" "sudo -r role systemd-detect-virt --quiet" "absent"
+
+## R-095: 'pipefail' breaks the config-package-dev snippets.
+expect_rule "R-095" $'set -o pipefail\n#DEBHELPER#' "present"
+expect_rule "R-095" $'set -o pipefail\nset +o pipefail\n#DEBHELPER#\nset -o pipefail' "absent"
+expect_rule "R-095" "#DEBHELPER#" "absent"
 
 ## R-120: a separator-glued 'rm', and a real 'rm' next to a safe-rm on one
 ## line, are both FLAGGED (the invert no longer spares the whole line).
