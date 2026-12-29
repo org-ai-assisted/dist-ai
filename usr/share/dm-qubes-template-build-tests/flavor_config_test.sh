@@ -108,7 +108,7 @@ stages="fetch prep"
 assert_not "stages_build_requested rejects fetch-only" stages_build_requested
 
 ## main() must refuse 'build' without 'prep' before provision (stubbed: it clones and runs sudo).
-## CANARY: it packaged an image prepared by an earlier run from the other --repo.
+## CANARY: 'build' alone packages an image prepared by an earlier run from the other --repo.
 assert "check_stages accepts stages without build" check_stages
 stages="fetch prep build"
 assert "check_stages accepts the default stages" check_stages
@@ -176,7 +176,7 @@ fi
 
 ## clone_or_update must REFUSE to reset --hard an existing fork checkout that has uncommitted
 ## TRACKED changes (the dirty check runs before any fetch, so this stays offline). CANARY:
-## pre-guard code ran straight to 'reset --hard' and would discard the edit instead of refusing.
+## without the guard, 'reset --hard' discards the edit.
 gitrepo="${work}/dirtyco"
 ## Neutralize the host's global/system git config so the origin check sees the literal https
 ## url (a dev-host url.insteadOf would otherwise rewrite 'git remote get-url' to ssh). Production
@@ -326,8 +326,8 @@ case "${lr_conf}" in
 esac
 
 ## F3: a kicksecure flavor whose derivative is ABSENT (only whonix published) must FAIL LOUD, not
-## silently leave kicksecure to the remote testers repo. CANARY: the per-present-derivative loop
-## emitted a whonix stanza and returned 0 here, so the kicksecure hook fell back to remote.
+## silently leave kicksecure to the remote testers repo. CANARY: looping over the published
+## derivatives instead emits a whonix stanza and returns 0, so the kicksecure hook uses remote.
 local_repo_dir="${work}/aptrepo-whonix-only"
 mkdir -p -- "${local_repo_dir}/whonix/dists/local"
 flavor="kicksecure-18"
@@ -402,8 +402,8 @@ assert "inject stages the derivative repo into the fetched content" \
 assert "inject writes local-repo.conf with a file:// stanza" \
   grep --quiet --fixed-strings "file:///mnt-local-repo/kicksecure" "${inject_component_dir}/local-repo.conf"
 
-## A flavor without a derivative mapping must fail. CANARY: an empty list wrote an empty
-## local-repo.conf and returned 0, so every package came from the remote repo.
+## A flavor without a derivative mapping must fail. CANARY: without the check, an empty list
+## writes an empty local-repo.conf and returns 0, so every package comes from the remote repo.
 flavor="unmapped-flavor"
 lr_rc=0
 lr_msg="$( (build_local_repo_conf) 2>&1 >/dev/null)" || lr_rc=$?
@@ -447,7 +447,7 @@ assert "build with an unmapped flavor keeps the other checkouts" test -d "${sibl
 
 ## --- --repo is mandatory (no silent remote default) ---------------------------------------------
 ## REGRESSION: a bare build (no --repo) must REFUSE, not silently default to the remote testers repo
-## -- the trap that shipped a template built from OUTDATED published packages. resolve_repo() is the
+## -- which can hold OUTDATED published packages. resolve_repo() is the
 ## seam main() runs before any docker/git/root work; it returns 2 (main -> usage) on a missing or
 ## unknown value, and maps local|testers onto the local_repo gate.
 norepo_rc=0
