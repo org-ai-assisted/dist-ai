@@ -42,6 +42,9 @@ def info(options: str, findmnt_rc: int = 0, booted: bool = True,
         f"SYSTEMD_BOOTED_MARKER={'/' if booted else '/nonexistent'} "
         f"who_ami={account}\n" + STRICT)
     assert result.returncode == 0, result.stderr
+    ## Never two contradictory states.
+    assert result.stdout.count("Home folder exec:") == int(booted), \
+        result.stdout
     return result
 
 
@@ -53,6 +56,14 @@ def test_noexec_says_disabled_and_how_to_enable() -> None:
     assert "sysmaint-panel" in out
     assert "https://www.kicksecure.com/wiki/Noexec" in out
     assert "https://www.whonix.org/wiki/Tor_Browser#Noexec" in out
+
+
+def test_template_does_not_warn_about_disposables() -> None:
+    """Disposables run the browser from an exec mount. Their users must not be
+    told to lower security."""
+    out = info("rw,noexec", account="tb-updater").stdout
+    assert "will not start in App Qubes. Disposables are not affected." in out
+    assert "Disposables" not in info("rw,noexec").stdout
 
 
 def test_exec_says_enabled() -> None:
