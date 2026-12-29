@@ -95,6 +95,24 @@ class TestServiceScanTruncationSurfaced(LogCheckerHardeningBase):
         self.assertNotIn('service journal scan truncated', proc.stdout,
                          f'an un-truncated scan must not warn:\n{proc.stdout}')
 
+    def test_lines_differing_in_trailing_whitespace_are_merged(self) -> None:
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        body = (
+            'leaprun() { case "$1" in'
+            ' read-journalctl-logs-this-boot)'
+            ' printf "%s\\n" "error foo" "error foo  " "error bar" ;;'
+            ' *) : ;; esac ; }\n'
+            f'TMPDIR={shlex.quote(tmp)}\n'
+            'journal_ignore_fixed_list=( )\n'
+            'journal_ignore_patterns_list=( )\n'
+            'check_service_logs this_boot\n'
+        )
+        proc = self._run(body, ['/usr/share/qubes'])
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.count('error foo'), 1, proc.stdout)
+        self.assertEqual(proc.stdout.count('error bar'), 1, proc.stdout)
+
     def test_this_boot_read_failure_flags_incomplete(self) -> None:
         ## A this_boot service read that FAILS (reader exits non-zero -- not a cap cut-off,
         ## not a 124/137 timeout) must set service_scan_incomplete=true: the running system's
