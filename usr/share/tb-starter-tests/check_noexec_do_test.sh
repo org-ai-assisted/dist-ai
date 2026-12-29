@@ -285,6 +285,21 @@ record_output() {
 # shellcheck disable=SC2034
 output='record_output'
 message="$( check_noexec )" || true
+## The mount options could not be read: still refuse, but do not suggest lowering
+## security.
+export FINDMNT_STUB_RC="1"
+unknown_rc=0
+unknown_message="$( check_noexec )" || unknown_rc=$?
+export FINDMNT_STUB_RC="0"
+if [ "${unknown_rc}" = '5' ] \
+  && [[ "${unknown_message}" = *'could not be determined'* ]] \
+  && [[ "${unknown_message}" != *'remount-secure'* ]]; then
+  pass=$((pass + 1))
+  printf '%s\n' "PASS: unknown mount state refuses without suggesting lower security"
+else
+  fail=$((fail + 1))
+  printf '%s\n' "FAIL: unknown mount state (rc=${unknown_rc}): ${unknown_message}"
+fi
 # shellcheck disable=SC2034
 output='true'
 message_ok='true'
