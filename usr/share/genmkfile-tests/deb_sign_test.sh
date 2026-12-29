@@ -224,6 +224,14 @@ else
   fail "--re-sign in make_debsign_opts: rc ${rc}: $(tail --lines=5 -- "${build_log}")"
 fi
 
+rc=0
+run_genmkfile deb-sign || rc=$?
+if [ "${rc}" -eq 0 ]; then
+  pass "deb-sign succeeds if all files are signed"
+else
+  fail "deb-sign with signed files: rc ${rc}: $(tail --lines=5 -- "${build_log}")"
+fi
+
 ## The .changes files are signed already, the .dsc is not: must not pass as signed.
 cp -- "${UNSIGNED_DSC_DIR}/gmf-sign-pkg_1.0-1.dsc" "${base}.dsc"
 rc=0
@@ -236,11 +244,14 @@ fi
 
 rc=0
 use_debsign=false run_genmkfile deb-pkg || rc=$?
-if [ "${rc}" -eq 0 ] && [ -f "${base}_arm64.changes" ] \
-  && ! grep --quiet --fixed-strings 'BEGIN PGP' "${base}.dsc" "${base}"_*.buildinfo "${base}"_*.changes; then
+## 1: grep read all files and found no signature. 2: a file is missing.
+grep_rc=0
+grep --quiet --fixed-strings 'BEGIN PGP' "${base}.dsc" "${base}_amd64.buildinfo" "${base}_arm64.buildinfo" \
+  "${base}_amd64.changes" "${base}_arm64.changes" || grep_rc=$?
+if [ "${rc}" -eq 0 ] && [ "${grep_rc}" -eq 1 ]; then
   pass "signing off: the build succeeds without signatures"
 else
-  fail "signing off: rc ${rc}"
+  fail "signing off: rc ${rc}, grep rc ${grep_rc}"
 fi
 
 rc=0

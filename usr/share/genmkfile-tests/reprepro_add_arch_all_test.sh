@@ -111,7 +111,8 @@ fi
 
 true > "${changes}_arm64.changes"
 reprepro_add any
-if [ "${rc}" -eq 0 ] && [ "$(wc --lines < "${calls}")" -eq 2 ]; then
+if [ "${rc}" -eq 0 ] \
+  && [ "$(cat -- "${calls}")" = "include local ${changes}_amd64.changes"$'\n'"include local ${changes}_arm64.changes" ]; then
   pass "Architecture: any is added for both architectures"
 else
   fail "Architecture: any: rc ${rc}, calls: $(cat -- "${calls}"), log: $(tail --lines=5 -- "${work_dir}/log")"
