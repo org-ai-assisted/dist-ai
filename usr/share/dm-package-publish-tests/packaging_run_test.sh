@@ -238,7 +238,7 @@ run git -C "${package_dir}" checkout --quiet -B master
 ## The packaging script pushes every release branch that exists.
 while IFS= read -r branch; do
   [ "${branch}" = 'master' ] || run git -C "${package_dir}" branch --quiet -D -- "${branch}"
-done < <(run git -C "${package_dir}" for-each-ref --format='%(refname:short)' refs/heads)
+done < <(run git -C "${package_dir}" for-each-ref --format='%(refname:lstrip=2)' refs/heads)
 sed --in-place --expression="s/^Maintainer: .*/Maintainer: ${signer_name} <${signer_email}>/" -- \
   "${package_dir}/debian/control"
 run git -C "${package_dir}" commit --quiet --message='Change the maintainer' -- debian/control
@@ -303,11 +303,13 @@ repository_list() {
 
 ## The section names the component, for example 'non-free/metapackages'. A binary
 ## package without a section has that of the source package.
-## Args: <binary package>
+## Args: [binary package], without it: the source package
 component_of() {
-  local section
-  section="$(grep-dctrl --no-field-names --field=Package --exact-match "$1" \
-    --show-field=Section "${package_dir}/debian/control")"
+  local section=''
+  if [ -n "${1:-}" ]; then
+    section="$(grep-dctrl --no-field-names --field=Package --exact-match "$1" \
+      --show-field=Section "${package_dir}/debian/control")"
+  fi
   if [ -z "${section}" ]; then
     section="$(grep-dctrl --no-field-names --field=Source --exact-match "${package}" \
       --show-field=Section "${package_dir}/debian/control")"
@@ -326,7 +328,7 @@ component_of() {
 architecture_covers() {
   local word
   for word in $1; do
-    if [ "${word}" = 'all' ] || dpkg-architecture --host-arch "$2" --is "${word}"; then
+    if [ "${word}" = 'all' ] || run dpkg-architecture --host-arch "$2" --is "${word}"; then
       return 0
     fi
   done
@@ -351,7 +353,7 @@ for repository in local "${codename}"; do
   done
   listing="$(repository_list "${repository}" source)"
   grep --quiet --fixed-strings --line-regexp -- \
-    "${repository}|main|source: ${package} ${version}" <<< "${listing}" \
+    "${repository}|$(component_of)|source: ${package} ${version}" <<< "${listing}" \
     || fail "${repository}: no source package"
   pass "repository '${repository}': ${#binary_list[@]} packages for ${architecture_list[*]}, and the source"
 done
@@ -430,8 +432,8 @@ pass "the SBOM archive is signed and pushed, with an SBOM of every package: $(wc
 
 ## END SBOM
 
-left_over=( "${result_dir}"/* )
-[ "${#left_over[@]}" = '0' ] || fail "not cleaned up: ${left_over[*]##*/}"
+left_over="$(find "${result_dir}" -mindepth 1 -printf '%P ')"
+[ -z "${left_over}" ] || fail "not cleaned up: ${left_over}"
 pass 'the build folder is cleaned up'
 
 packaging_run "${work}/packaging-again.log"
