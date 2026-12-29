@@ -34,13 +34,13 @@ STRICT = "set -o errexit -o nounset -o pipefail; shopt -s inherit_errexit"
 
 
 def info(options: str, findmnt_rc: int = 0, booted: bool = True,
-         account: str = "alice"):
+         account: str = "alice", folder: str = ".tb"):
     """Run the real tb_home_exec_info against the given mount options."""
     result = T.drive_sourced_function(
         T.update_torbrowser_script(), "tb_home_exec_info",
         setup=SETUP + f"OPTIONS='{options}' RC={findmnt_rc} "
         f"SYSTEMD_BOOTED_MARKER={'/' if booted else '/nonexistent'} "
-        f"who_ami={account}\n" + STRICT)
+        f"who_ami={account} tb_install_folder_dot={folder}\n" + STRICT)
     assert result.returncode == 0, result.stderr
     ## Never two contradictory states.
     assert result.stdout.count("Home folder exec:") == int(booted), \
@@ -64,6 +64,9 @@ def test_template_does_not_warn_about_disposables() -> None:
     out = info("rw,noexec", account="tb-updater").stdout
     assert "will not start in App Qubes. Disposables are not affected." in out
     assert "Disposables" not in info("rw,noexec").stdout
+    ## Only the folder of Tor Browser gets such a mount.
+    other = info("rw,noexec", account="tb-updater", folder=".mullvadbrowser")
+    assert "will not start in App Qubes.\n" in other.stdout
 
 
 def test_exec_says_enabled() -> None:

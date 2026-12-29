@@ -6,7 +6,8 @@
 ## AI-Assisted
 
 ## in-chroot-check must pass on the verdict of systemd-detect-virt, and must not
-## ask ischroot, which takes a pam_namespace session for a chroot.
+## ask ischroot, which takes a pam_namespace session for a chroot. It must be
+## silent: systemd-detect-virt logs an error for an ordinary user.
 ##
 ## Drives the real script. systemd-detect-virt and ischroot are stubbed, with
 ## ischroot always giving the opposite answer. No root, no real chroot.
@@ -36,6 +37,7 @@ trap cleanup EXIT
 # shellcheck disable=SC2016  # literal stub body
 printf '%s\n' '#!/bin/bash' \
   '[ "$*" = "--chroot --quiet" ] || exit 99' \
+  '[ "${SYSTEMD_LOG_TARGET:-}" = "null" ] || printf "%s\n" "Permission denied" >&2' \
   'exit "${TEST_DETECT_RC}"' > "${work_dir}/systemd-detect-virt"
 # shellcheck disable=SC2016  # literal stub body
 printf '%s\n' '#!/bin/bash' \
@@ -45,11 +47,11 @@ chmod 0755 -- "${work_dir}/systemd-detect-virt" "${work_dir}/ischroot"
 fail=0
 for expected in 0 1; do
   actual=0
-  PATH="${work_dir}:${PATH}" TEST_DETECT_RC="${expected}" "${subject}" || actual="$?"
-  if [ "${actual}" = "${expected}" ]; then
-    printf '%s\n' "PASS: exit code ${expected}"
+  output="$(PATH="${work_dir}:${PATH}" TEST_DETECT_RC="${expected}" "${subject}" 2>&1)" || actual="$?"
+  if [ "${actual}" = "${expected}" ] && [ -z "${output}" ]; then
+    printf '%s\n' "PASS: exit code ${expected}, no output"
   else
-    printf '%s\n' "FAIL: expected exit code ${expected}, got ${actual}" >&2
+    printf '%s\n' "FAIL: expected exit code ${expected} and no output, got ${actual}: '${output}'" >&2
     fail=1
   fi
 done
