@@ -539,6 +539,13 @@ if [ -n "${QIT_TEST_HANGS_FROM:-}" ]; then
       setsid bash -c 'exec -a "VBoxHeadless --startvm $1" sleep 60' bash "$(cat "${QIT_TEST_CALLS}.id")" \
          >/dev/null 2>&1 &
       printf '%s\n' "$!" >> "${QIT_TEST_CALLS}.pids"
+      ## Like the real one, return only once the VM process is there.
+      for (( i = 0; i < 100; i++ )); do
+         if pgrep --full -- "--startvm $(cat "${QIT_TEST_CALLS}.id")" >/dev/null; then
+            break
+         fi
+         sleep 0.05
+      done
       printf 'QUBES_BOOTTEST_VERDICT systemcheck=0 remount_secure=ok failed_units=none\n' > "${QIT_TEST_SERIAL}"
    fi
    if [ "${QIT_TEST_HANGS_FROM} ${3:-}" = 'guest-end acpipowerbutton' ]; then
@@ -669,7 +676,7 @@ assert "vbox boot: VirtualBox hangs after the guest has shut down -> the verdict
    test "$(run_vbox_hang guest-end)" = 0
 assert "vbox boot: VirtualBox hangs after the guest has shut down -> service and files are gone" vbox_hang_is_clean
 mkdir -- "${vbox_other}/bin"
-printf '%s\n' '#!/bin/bash' 'exit 0' > "${vbox_other}/bin/pkill"
+printf '%s\n' '#!/bin/bash' 'exit 1' > "${vbox_other}/bin/pkill"
 chmod +x "${vbox_other}/bin/pkill"
 assert "vbox boot: the VM process cannot be killed -> SETUP, although the verdict landed" \
    test "$(PATH="${vbox_other}/bin:${PATH}" run_vbox_hang startvm)" = "${SETUP_RC}"

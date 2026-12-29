@@ -93,25 +93,28 @@ power_off_vm() {
    return 1
 }
 
-look_for_vm() {
-   if pgrep --full -- "--startvm ${vm_id}" >/dev/null; then
-      vm_seen=true
-   fi
+vm_is_running() {
+   local rc=0
+   pgrep --uid "${UID}" --full -- "--startvm ${vm_id}" >/dev/null || rc=$?
+   ## 1 means no such process. Any other error is no proof that the VM has ended.
+   [ "${rc}" -ne 1 ] || return 1
+   vm_seen=true
 }
 
 ## Kill the VM and the VirtualBox service of this run, and no other. Needs no answer from VirtualBox.
 ## Fails if a process is still there, for example one that is stuck in the kernel.
 kill_vm() {
    local round found
-   ## The VM may end by itself as soon as its service is killed.
-   look_for_vm
    for (( round = 0; round < 5; round++ )); do
       found=false
-      ## The service first: it is what starts the VM. Only it writes to this log, a human may read it.
-      if fuser --silent --kill --writeonly -KILL "${VBOX_USER_HOME}/VBoxSVC.log" >/dev/null 2>&1; then
+      ## Before the service, because without it the VM may end by itself, unseen. A VM that the service
+      ## starts in between is found in the next round.
+      if vm_is_running; then
          found=true
+         pkill --signal KILL --uid "${UID}" --full -- "--startvm ${vm_id}" || true
       fi
-      if pkill --signal KILL --full -- "--startvm ${vm_id}"; then
+      ## Only the service writes to this log, a human may read it.
+      if fuser --silent --kill --writeonly -KILL "${VBOX_USER_HOME}/VBoxSVC.log" >/dev/null 2>&1; then
          found=true
       fi
       [ "${found}" = true ] || return 0
@@ -220,7 +223,7 @@ boot_main() {
    vbox storageattach "${name}" --storagectl SATA --port 0 --device 0 --type hdd --medium "${vm_disk}" \
       || die "${SETUP_RC}" "VBoxManage storageattach failed"
    vbox startvm "${name}" --type headless || die "${SETUP_RC}" "VBoxManage startvm failed"
-   look_for_vm
+   vm_is_running || true
 
    if qit_wait_for_verdict "${serial_log}" "${QUBES_BOOT_VERDICT_WAIT:-600}"; then
       take_shot "${shot_dir}/01-login.png"
