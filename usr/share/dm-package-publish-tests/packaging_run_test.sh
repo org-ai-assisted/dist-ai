@@ -375,6 +375,7 @@ done < <(find "${pool}" -type f \
 mapfile -t binary_architecture_list < <(grep-dctrl --no-field-names --show-field=Architecture \
   --field=Package '' "${package_dir}/debian/control")
 build_list=()
+changes_architecture=''
 for architecture in "${architecture_list[@]}"; do
   if architecture_covers "${binary_architecture_list[*]}" "${architecture}"; then
     build_list+=( "${architecture}" )
@@ -382,19 +383,24 @@ for architecture in "${architecture_list[@]}"; do
 done
 if ! printf '%s\n' "${binary_architecture_list[@]}" | grep --invert-match --line-regexp -- 'all' >/dev/null; then
   build_list=( amd64 )
+  changes_architecture='all'
 fi
+for architecture in "${build_list[@]}"; do
+  ## reprepro renames these to the list of their architectures, for example
+  ## 'kloak_0:0.9.3-1_source+arm64.changes'.
+  [ -n "$(find "${pool}" -type f -name "${package}_*+${changes_architecture:-"${architecture}"}.changes")" ] \
+    || fail "no .changes file for ${architecture}"
+  [ -n "$(find "${pool}" -type f -name "${package}_*_${architecture}.buildinfo")" ] \
+    || fail "no .buildinfo file for ${architecture}"
+done
 for extension in changes buildinfo; do
-  for architecture in "${build_list[@]}"; do
-    [ -n "$(find "${pool}" -type f -name "${package}_*_${architecture}.${extension}")" ] \
-      || fail "no .${extension} file for ${architecture}"
-  done
   [ "${signed_count["${extension}"]}" = "${#build_list[@]}" ] \
     || fail "${signed_count["${extension}"]} .${extension} files, expected ${#build_list[@]}"
 done
 pass "published and signed: ${signed_count[dsc]} .dsc, ${signed_count[buildinfo]} .buildinfo, ${signed_count[changes]} .changes"
 
 ## dscverify needs the files next to the .changes file. reprepro sorts them by
-## component and URL-encodes the epoch in the names.
+## component.
 mkdir -- "${work}/check"
 while IFS= read -r -d '' file; do
   cp -- "${file}" "${work}/check/"
