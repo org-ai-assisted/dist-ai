@@ -716,9 +716,9 @@ PATH="${vbox_term}/slow-start:${PATH}" QIT_TEST_CREATE_IS_SLOW=1 QIT_TEST_CREATE
 assert "vbox boot: terminated without a pause while creating the VM fails -> the VM is gone" vbox_term_is_clean
 terminate_vbox_boot '^convert$' pid hold
 assert "vbox boot: terminated during the disk conversion -> VM and disk are gone" vbox_term_is_clean
-## Also proves that the signal arrived during the conversion.
-assert "vbox boot: terminated during the disk conversion -> the VM is never started" \
-   test "$(grep --count 'startvm vm-test' "${vcalls}")" = 0
+## Also proves that the signal arrived during the conversion: modifyvm is the step after it.
+assert "vbox boot: terminated during the disk conversion -> the VM setup does not go on" \
+   test "$(grep --count 'modifyvm vm-test' "${vcalls}")" = 0
 vbox_blocked="$(mktemp --directory -- "${work}/vb.XXXXXX")"
 printf '%s\n' 'a file where the settings folder belongs' > "${vbox_blocked}/settings"
 vbox_blocked_rc=0
