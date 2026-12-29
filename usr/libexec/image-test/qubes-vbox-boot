@@ -34,16 +34,17 @@ source "$(dirname -- "$(readlink --canonicalize -- "${BASH_SOURCE[0]}")")/../../
 
 vm_name=""
 vm_disk=""
+signaled=false
 
 vbox() {
    ## Well below the 90 seconds after which systemd kills a stopped unit, to leave time for remove_vm.
    local limit="${QUBES_VBOX_CALL_LIMIT:-60}"
    ## A VBoxManage that hangs must not keep the VM and its disk forever.
    ## A stopped systemd unit sends TERM to every process, but a call that has begun must finish, above all
-   ## in remove_vm. timeout resets ignored signals and passes on those it gets, so ignore them after it.
-   ## KILL still enforces the limit. --kill-after starts to count when timeout itself gets a TERM.
-   timeout --signal=KILL --kill-after="${limit}" "${limit}" \
-      env --ignore-signal=HUP,INT,TERM -- "${VBOXMANAGE:-VBoxManage}" "$@"
+   ## in remove_vm. Block the signals: timeout would reset ignored ones, and passes on those it gets.
+   ## KILL still enforces the limit.
+   env --block-signal=HUP,INT,TERM -- \
+      timeout --signal=KILL --kill-after=5 "${limit}" "${VBOXMANAGE:-VBoxManage}" "$@"
 }
 
 vm_is_off() {
@@ -97,6 +98,11 @@ end_on_signal() {
    exit 143
 }
 
+# shellcheck disable=SC2317  ## runs via the signal trap
+note_signal() {
+   signaled=true
+}
+
 take_shot() {
    local shot="$1"
    vbox controlvm "${vm_name}" screenshotpng "${shot}" >/dev/null 2>&1 || return 0
@@ -115,6 +121,8 @@ boot_main() {
    export VBOX_IPC_SOCKETID="${name}"
    mkdir --parents -- "${VBOX_USER_HOME}" || die "${SETUP_RC}" "cannot create '${VBOX_USER_HOME}'"
 
+   ## Until the VM exists there is nothing to remove, and createvm itself runs to its end.
+   trap note_signal HUP INT TERM
    vbox createvm --name "${name}" --ostype Debian_64 --basefolder "${work_dir}" --register >/dev/null \
       || die "${SETUP_RC}" "VBoxManage createvm failed"
    vm_name="${name}"
@@ -123,6 +131,9 @@ boot_main() {
    ## With a trap, bash lets the running command end first. Without one, remove_vm would run next to a
    ## qemu-img or startvm that is still creating what it removes.
    trap end_on_signal HUP INT TERM
+   if [ "${signaled}" = true ]; then
+      end_on_signal
+   fi
    "${QEMU_IMG:-qemu-img}" convert -f qcow2 -O vdi "${disk}" "${vm_disk}" \
       || die "${SETUP_RC}" "cannot convert the disk for VirtualBox"
    ## Same shape as the KVM guest: no network, SATA disk, ttyS0 into a file.

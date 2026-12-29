@@ -516,6 +516,9 @@ printf '%s | %s | %s\n' "${VBOX_USER_HOME:-unset}" "${VBOX_IPC_SOCKETID:-unset}"
 if [ "${QIT_TEST_POWEROFF_HANGS:-}" = 1 ] && [ "$1 ${3:-}" = 'controlvm poweroff' ]; then
    exec sleep 30
 fi
+if [ "${QIT_TEST_CREATE_IS_SLOW:-}" = 1 ] && [ "$1" = createvm ]; then
+   sleep 1 || exit 1
+fi
 if [ "${QIT_TEST_REMOVE_IS_SLOW:-}" = 1 ] && [ "$1" = unregistervm ]; then
    sleep 1 || exit 1
    printf '%s\n' 'removed' >> "${QIT_TEST_CALLS}"
@@ -602,7 +605,8 @@ qit_boot_vbox "$2/disk.qcow2" "$3" vm-test "$2/shots" 60 bios "$2/serial/serial.
 EOF
 ## $1 the call to wait for  $2 pid|group
 ## $3 hold: the conversion ends only after the signal, burst: many signals,
-##    all-during-removal: a second signal, to every process, while the VM is being removed
+##    all-during-removal: a second signal, to every process, while the VM is being removed,
+##    all-nonstop: signals to every process without a pause, until the VM is being removed
 terminate_vbox_boot() {
    local i pid target release=""
    if [ "${3:-}" = hold ]; then
@@ -629,6 +633,14 @@ terminate_vbox_boot() {
       for (( i = 0; i < 40; i++ )); do
          sleep 0.05
          kill -s TERM -- "${target}" 2>/dev/null || break
+      done
+   fi
+   if [ "${3:-}" = all-nonstop ]; then
+      for (( i = 0; i < 2000; i++ )); do
+         pkill --signal TERM --session "${pid}" || break
+         if grep --quiet 'unregistervm vm-test' "${vcalls}"; then
+            break
+         fi
       done
    fi
    if [ "${3:-}" = all-during-removal ]; then
@@ -674,6 +686,19 @@ QIT_TEST_REMOVE_IS_SLOW=1 terminate_vbox_boot 'startvm vm-test' pid all-during-r
 assert "vbox boot: every process terminated during the VM removal -> it still finishes" \
    grep --quiet '^removed$' "${vcalls}"
 assert "vbox boot: every process terminated during the VM removal -> VM and disk are gone" vbox_term_is_clean
+## Signals also arrive while a VBoxManage call is only starting. Slow programs make that moment long.
+mkdir -- "${vbox_term}/slow-start"
+for slow_program in env timeout; do
+   printf '%s\n' '#!/bin/bash' 'sleep 0.2 || true' "exec $(type -P "${slow_program}") \"\$@\"" \
+      > "${vbox_term}/slow-start/${slow_program}"
+   chmod +x "${vbox_term}/slow-start/${slow_program}"
+done
+PATH="${vbox_term}/slow-start:${PATH}" terminate_vbox_boot 'startvm vm-test' pid all-nonstop
+assert "vbox boot: every process terminated without a pause -> VM and disk are gone" vbox_term_is_clean
+QIT_TEST_CREATE_IS_SLOW=1 terminate_vbox_boot 'createvm --name vm-test' pid
+assert "vbox boot: terminated while the VM is created -> the VM is gone" vbox_term_is_clean
+assert "vbox boot: terminated while the VM is created -> the VM is never started" \
+   test "$(grep --count 'startvm vm-test' "${vcalls}")" = 0
 terminate_vbox_boot '^convert$' pid hold
 assert "vbox boot: terminated during the disk conversion -> VM and disk are gone" vbox_term_is_clean
 ## Also proves that the signal arrived during the conversion.
