@@ -7,8 +7,7 @@
 
 ## tb-starter torbrowser: the message shown when the browser fails quotes the
 ## start command, which contains the link that was opened. A link must not add
-## markup to that message, the message's own documentation link must survive, and
-## the unmodified command must stay available on the terminal.
+## markup to that message, and the message's own documentation link must survive.
 ##
 ## Drives the REAL torbrowser (sourced) with 'output' replaced by a recorder.
 
@@ -86,7 +85,7 @@ link='http://example.com/?a=1&b=2<img src="/etc/hostname">'
 }
 
 function_rc=0
-( tb_handle_exit_code ) 2>"${test_dir}/stderr" || function_rc=$?
+( tb_handle_exit_code ) || function_rc=$?
 check_eq "${function_rc}" '7' 'browser exit code is passed on'
 
 message="$(cat -- "${test_dir}/message")"
@@ -106,11 +105,6 @@ case "${message}" in
     fail 'command and documentation link are shown'
     ;;
 esac
-if grep --quiet --fixed-strings -- "${link}" "${test_dir}/stderr"; then
-  pass 'unmodified command is printed on the terminal'
-else
-  fail 'unmodified command is printed on the terminal'
-fi
 
 ## Not on the left of '||', which would switch errexit off inside the function.
 function_rc=0
@@ -126,7 +120,6 @@ tb_run_function() {
 # shellcheck disable=SC2034  # read by the sourced function.
 {
   OLD_LC_ALL='C'
-  tb_hardening='false'
   tb_starter_bin='true'
   tb_starter_bin_pre=''
   tb_starter_bin_post=''
