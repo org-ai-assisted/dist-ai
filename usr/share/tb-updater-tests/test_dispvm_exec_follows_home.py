@@ -33,7 +33,8 @@ NO_NAMESPACE_RC = 3
 def probe(level: int, variant: str = "") -> dict:
     """Run 'dispvm' at a remount-secure level, then try to start programs."""
     helper_scripts = os.environ.get("HELPER_SCRIPTS_PATH") or "/"
-    ## Not below /home, /run or /var, because the probe mounts over these.
+    ## Staged copies instead of the checkout: the probe mounts over /home, /run
+    ## and /var/cache, and a user namespace often cannot read the checkout.
     with tempfile.TemporaryDirectory(dir="/tmp") as stage:  # nosec B108
         shutil.copytree(os.path.dirname(T.dispvm_script()),
                         stage + "/tb-updater/usr/libexec/tb-updater")
@@ -46,7 +47,8 @@ def probe(level: int, variant: str = "") -> dict:
             ["bash", PROBE, stage, str(level), variant],
             capture_output=True, text=True, check=False, timeout=60)
     if result.returncode == NO_NAMESPACE_RC:
-        pytest.skip("no mount namespace available (run as root or in CI)")
+        pytest.fail("no mount namespace available, nothing was checked:\n"
+                    + result.stdout + result.stderr)
     assert result.returncode == 0, result.stdout + result.stderr
     found = dict(line.split("=", 1) for line in result.stdout.splitlines()
                  if "=" in line)

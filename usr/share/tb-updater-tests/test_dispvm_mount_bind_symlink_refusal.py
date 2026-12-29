@@ -29,12 +29,8 @@ Full envelope (file-symlink etc.): org-ai-assisted/mount-nocanonicalize-symlink-
 
 Namespace availability: CI provides a user+mount namespace by design (the
 reusable-dist-ai-tests container adds SYS_ADMIN + unconfines apparmor/seccomp),
-and running as root provides one anywhere. Unlike dm-help-steps-tests (whose
-runner self-elevates to root), this pytest suite runs non-root, so on a hardened
-non-root host unprivileged user namespaces may be denied outright -- a genuine
-environment limitation, not a code defect. There it SKIPS rather than false-red;
-it still runs for real in CI and as root, and the authoritative, hard-gated
-behavioral proof lives in org-ai-assisted/mount-nocanonicalize-symlink-refusal.
+and running as root provides one anywhere. Without a namespace nothing can be
+checked, so the test fails instead of passing vacuously.
 """
 
 import os
@@ -73,11 +69,8 @@ def test_dispvm_mount_bind_symlink_refusal():
                           check=False, timeout=PROBE_TIMEOUT)
 
     if proc.returncode == NO_NAMESPACE_RC or "VERDICT=NO_MOUNT_NAMESPACE" in proc.stdout:
-        ## Genuine environment limitation (hardened non-root host: unprivileged
-        ## user namespaces denied). CI and root runs DO provide a namespace and
-        ## run for real; the hard-gated proof is the dedicated evidence repo.
-        pytest.skip("no mount namespace available (run as root or in a "
-                    "userns-capable environment such as CI)")
+        pytest.fail("no mount namespace available, nothing was checked:\n"
+                    + proc.stdout + proc.stderr)
 
     assert proc.returncode == 0, (
         f"probe failed rc={proc.returncode}\n"
