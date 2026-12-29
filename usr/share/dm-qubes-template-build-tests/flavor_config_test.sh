@@ -18,7 +18,7 @@
 ##   - write_builder_conf includes the mapped config AND overrides the executor to docker; it
 ##     injects use-qubes-repo for the whonix flavors (qubes-os-r4.3.yml lacks it) but NOT for
 ##     kicksecure (kicksecure.yml already sets it).
-##   - stages_build_requested recognizes both 'build' and its 'b' alias (so report() finds the rpm).
+##   - main() accepts only the supported --stages values.
 ##   - report() prints its diagnostic (not a silent errexit abort) when the artifacts dir is absent.
 ## Drives the REAL functions, sourced define-only (the subject's BASH_SOURCE guard skips main()).
 ## No docker, no network, no git, no root.
@@ -98,34 +98,27 @@ expect_config whonix-workstation-18 "example-configs/qubes-os-r4.3.yml"
 
 assert_not "flavor_to_config rejects unknown flavor" flavor_to_config "not-a-real-flavor"
 
-## stages_build_requested: 'build' and the 'b' alias -> yes; fetch-only -> no.
-# shellcheck disable=SC2034  ## stages is read by the sourced stages_build_requested
-stages="fetch prep build"
-assert "stages_build_requested matches 'build'" stages_build_requested
-stages="b"
-assert "stages_build_requested matches 'b' alias" stages_build_requested
-stages="fetch prep"
-assert_not "stages_build_requested rejects fetch-only" stages_build_requested
+for good_stages in "fetch" "fetch prep" "fetch prep build"; do
+  stages="${good_stages}"
+  assert "check_stages accepts '${good_stages}'" check_stages
+done
 
-## main() must refuse 'build' without 'prep' before provision (stubbed: it clones and runs sudo).
-## CANARY: 'build' alone packages an image prepared by an earlier run from the other --repo.
-assert "check_stages accepts stages without build" check_stages
-stages="fetch prep build"
-assert "check_stages accepts the default stages" check_stages
-for build_only in "build" "fetch b"; do
+## main() must refuse any other stage list before provision (stubbed: it clones and runs sudo).
+## CANARY: each of these runs 'build' on an image prepared by an earlier run from the other --repo.
+for bad_stages in "build" "fetch b" "buil" "sign" "build prep" $'fetch\tbuild'; do
   stages_rc=0
   stages_msg="$(
     # shellcheck disable=SC2317  ## called by the sourced main
     provision() { exit 99; }
-    main --repo testers --dir "${work}/co-stages" --stages "${build_only}" 2>&1
+    main --repo testers --dir "${work}/co-stages" --stages "${bad_stages}" 2>&1
   )" || stages_rc=$?
   case "${stages_rc}:${stages_msg}" in
-  2:*"'build' needs 'prep'"*)
-    check "--stages '${build_only}' is refused" 0
+  2:*"unsupported --stages"*)
+    check "--stages '${bad_stages}' is refused" 0
     ;;
   *)
     printf '%s\n' "  got rc=${stages_rc} out='${stages_msg}'" >&2
-    check "--stages '${build_only}' is refused" 1
+    check "--stages '${bad_stages}' is refused" 1
     ;;
   esac
 done
@@ -233,22 +226,6 @@ expect_fn "flavor_to_fork_url kicksecure-18" \
   "https://github.com/org-ai-assisted/qubes-template-kicksecure" flavor_to_fork_url kicksecure-18
 expect_fn "flavor_to_fork_url whonix-gateway-18" \
   "https://github.com/org-ai-assisted/qubes-template-whonix" flavor_to_fork_url whonix-gateway-18
-
-## stages_without_fetch drops the fetch stage (and its 'f' alias), keeping the rest in order.
-expect_stages() {
-  local msg="$1" expected="$3" got
-  stages="$2"
-  got="$(stages_without_fetch)"
-  if [ "${got}" = "${expected}" ]; then
-    check "${msg}" 0
-  else
-    printf '%s\n' "  got='${got}' want='${expected}'" >&2
-    check "${msg}" 1
-  fi
-}
-expect_stages "stages_without_fetch drops 'fetch'" "fetch prep build" "prep build"
-expect_stages "stages_without_fetch drops the 'f' alias" "f b" "b"
-expect_stages "stages_without_fetch keeps a fetchless list" "prep build" "prep build"
 
 ## write_builder_conf gates the fork repoint + insecure-skip-checking on --repo local. CANARY:
 ## emitting them unconditionally would make EVERY build fetch the fork and skip its verification.
@@ -425,7 +402,8 @@ stages="fetch"
 dir="${work}/co-switch"
 switch_component_dir="${dir}/artifacts/sources/template-kicksecure"
 mkdir -p -- "${dir}"
-printf '%s\n' '#!/bin/bash' 'mkdir -p -- artifacts/sources/template-kicksecure' >"${dir}/qubesbuilder-cli"
+printf '%s\n' '#!/bin/bash' 'mkdir -p -- artifacts/sources/template-kicksecure' \
+  'printf "%s\n" "$*" >>calls' >"${dir}/qubesbuilder-cli"
 chmod +x -- "${dir}/qubesbuilder-cli"
 local_repo=1
 build >/dev/null 2>&1
@@ -435,6 +413,13 @@ build >/dev/null 2>&1
 assert "--repo testers build fetches the component" test -d "${switch_component_dir}"
 assert_not "--repo testers after --repo local: no local-repo.conf" test -e "${switch_component_dir}/local-repo.conf"
 assert_not "--repo testers after --repo local: no staged aptrepo" test -e "${switch_component_dir}/aptrepo"
+
+stages="fetch prep build"
+build >/dev/null 2>&1
+assert "build runs prep and build after the component fetch" \
+  test "$(tail --lines=2 -- "${dir}/calls")" = "-c template-kicksecure package fetch
+-t kicksecure-18 template prep build"
+stages="fetch"
 
 ## CANARY: a component lookup failing inside the rm argument deletes every checkout in artifacts/sources.
 flavor="unmapped-flavor"

@@ -106,7 +106,7 @@ Pins org-ai-assisted/qubes-builderv2 @ ai.
 
   --flavor   kicksecure-18 | whonix-gateway-18 | whonix-workstation-18 (default: ${flavor})
   --dir      qubes-builderv2 checkout directory (default: \${HOME}/qubes-builderv2)
-  --stages   template stages to run; build needs prep (default: '${stages}')
+  --stages   'fetch' | 'fetch prep' | 'fetch prep build' (default: '${stages}')
   --repo SRC          REQUIRED (no default): apt source for the template's packages -- 'local' or
                       'testers'. local = a local on-disk repo of locally-built packages (see
                       --local-repo-dir); testers = the remote testers suite (the component default)
@@ -196,30 +196,16 @@ flavor_to_derivatives() {
 }
 
 
-## True if STAGE (or its one-letter qubes-builderv2 alias) is among the space-separated ${stages}.
-stages_build_requested() {
-  case " ${stages} " in
-  *" build "* | *" b "*)
-    return 0
-    ;;
-  *)
-    return 1
-    ;;
-  esac
-}
-
-## The packages are installed by 'prep'. 'build' alone packages whatever image an earlier run prepared,
-## possibly from the other --repo, so refuse it.
+## An allowlist, since qubes-builderv2 also takes aliases, prefixes and stages that imply 'build'. The
+## packages are installed by 'prep': any 'build' without a 'prep' before it packages the image an
+## earlier run prepared, possibly from the other --repo.
 check_stages() {
-  if ! stages_build_requested; then
-    return 0
-  fi
-  case " ${stages} " in
-  *" prep "*)
+  case "${stages}" in
+  "fetch" | "fetch prep" | "fetch prep build")
     return 0
     ;;
   esac
-  printf '%s\n' "${me}: --stages '${stages}': 'build' needs 'prep', else it reuses an image of unknown package source" >&2
+  printf '%s\n' "${me}: unsupported --stages: '${stages}' (supported: 'fetch', 'fetch prep', 'fetch prep build')" >&2
   return 2
 }
 
@@ -363,22 +349,6 @@ inject_local_repo_conf() {
   printf '%s\n' "${me}: staged local repo (${derivs[*]}) + local-repo.conf into ${content_dir}" >&2
 }
 
-## Strip the fetch stage from ${stages}: --local-repo runs fetch on its own, then injects.
-stages_without_fetch() {
-  local s out=""
-  # shellcheck disable=SC2086
-  for s in ${stages}; do
-    case "${s}" in
-    fetch | f)
-      ;;
-    *)
-      out="${out:+${out} }${s}"
-      ;;
-    esac
-  done
-  printf '%s\n' "${out}"
-}
-
 write_builder_conf() {
   local config="$1"
   {
@@ -414,7 +384,8 @@ write_builder_conf() {
 
 build() {
   local rest component
-  rest="$(stages_without_fetch)"
+  ## 'fetch' runs on its own below, so that --repo local can inject before prep.
+  rest="${stages#fetch}"
   ## Resolve before the rm: a failure inside its argument would delete all of artifacts/sources.
   if ! component="$(flavor_to_component "${flavor}")"; then
     printf '%s\n' "${me}: no component known for flavor ${flavor}" >&2
@@ -449,8 +420,8 @@ build() {
 }
 
 report() {
-  ## Only a run that included the build stage (or its 'b' alias) produces a template rpm.
-  if ! stages_build_requested; then
+  ## Only a run that included the build stage produces a template rpm.
+  if [ "${stages}" != "fetch prep build" ]; then
     printf '%s\n' "${me}: stages '${stages}' complete (no build stage -> no template rpm)"
     return 0
   fi
