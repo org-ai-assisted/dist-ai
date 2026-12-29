@@ -3019,10 +3019,9 @@ test("geometry batcher: the table's VISIBLE width is read from contentBoxSize, N
 test("geometry batcher: bottom-stack + wide table SHARE one observer, all reads before any writes", () => {
   const w = load('<div class="bottom-stack" id="bs"></div>' +
     '<div class="wiki-content"><table id="wide"><tbody><tr><td>x</td></tr></tbody></table></div>');
-  // One shared ResizeObserver for BOTH widgets. The old per-widget observers interleaved in a
-  // single dispatch: the bottom-stack callback wrote body.paddingBottom (dirtying global layout),
-  // then the table callback read geometry -> a forced synchronous reflow (PageSpeed, on a
-  // bottom-stack page like Dev/wikitest). TWO observers here is the regression.
+  // One shared ResizeObserver for BOTH widgets. Per-widget observers interleave in a single
+  // dispatch: one callback writes a style (dirtying layout), then the other reads geometry -> a
+  // forced synchronous reflow (PageSpeed, on a page like Dev/wikitest).
   assert.equal(w.__resizeObservers.length, 1, "bottom-stack + wide table share ONE ResizeObserver");
   const ro = w.__resizeObservers[0];
   const stack = w.document.getElementById("bs");
@@ -3030,17 +3029,11 @@ test("geometry batcher: bottom-stack + wide table SHARE one observer, all reads 
   assert.ok(ro.targets.includes(stack) && ro.targets.includes(wide) && ro.targets.includes(wide.tBodies[0]),
     "the shared observer watches the bottom-stack, the table, and its row group");
   // The bottom-stack's offsetHeight is a LIVE read (it forces layout). It must run BEFORE any write
-  // that dirties layout -- the body.paddingBottom write AND the table's rail-show. Record BOTH at
-  // read time: paddingBottom must be unwritten and the rail still hidden. The old two-observer
-  // design wrote paddingBottom first, then read -> a forced reflow; that reordering sets
-  // paddingBottom at read time (not just the rail), so this assertion fails on it. AND no
+  // that dirties layout, the table's rail-show: the rail is still hidden at read time. AND no
   // layout-forcing read of the table/row group at all (the table width comes from the RO entry).
   const stackReadState = [];
   Object.defineProperty(stack, "offsetHeight", { configurable: true, get() {
-    stackReadState.push({
-      pb: w.document.body.style.paddingBottom,
-      rail: wide.previousElementSibling.style.display,
-    });
+    stackReadState.push(wide.previousElementSibling.style.display);
     return 50;
   } });
   const forcedReads = [];
@@ -3048,10 +3041,8 @@ test("geometry batcher: bottom-stack + wide table SHARE one observer, all reads 
   ro.cb();
   assert.deepEqual(forcedReads, [], "the table width came from the RO entry, not a forced geometry read");
   assert.ok(stackReadState.length > 0, "the bottom-stack height was measured in the shared callback");
-  assert.ok(stackReadState.every((s) => s.pb === "" && s.rail === "none"),
-    "every bottom-stack read ran before any write (paddingBottom unwritten, table rail still hidden)");
-  // Both widgets applied: body padding reserved + the overwide table's rail shown.
-  assert.equal(w.document.body.style.paddingBottom, "50px", "bottom-stack reserved 50px");
+  assert.ok(stackReadState.every((rail) => rail === "none"),
+    "every bottom-stack read ran before any write (table rail still hidden)");
   assert.equal(wide.previousElementSibling.style.display, "", "overwide table's rail shown");
 });
 
@@ -3712,25 +3703,24 @@ test("storage failures are swallowed: theme, banners, sitenotice and the viewer 
     "the storage viewer reports unavailability instead of crashing");
 });
 
-// ---- bottom-stack spacer --------------------------------------------------------------------
+// ---- bottom-stack lift ----------------------------------------------------------------------
 
-test("bottom-stack spacer: ResizeObserver-driven (no init-time forced reflow), lifts back-to-top", () => {
+test("bottom-stack lift: ResizeObserver-driven (no init-time forced reflow), lifts back-to-top", () => {
   const w = load('<div class="bottom-stack"><div class="stage-banner">s</div></div>' +
     '<a class="back-to-top" href="#top">Top</a>');
   const btt = w.document.querySelector(".back-to-top");
   const stack = w.document.querySelector(".bottom-stack");
-  // The spacer is measured in a ResizeObserver callback (runs AFTER the browser's layout), NOT
-  // synchronously at init -- that init-time offsetHeight read was the ~51ms forced reflow. So
-  // observe() sets nothing; firing the RO is the frame's measure delivery (init + resize + any
-  // banner-dismiss reflow all route through it).
+  // The stack is measured in a ResizeObserver callback (runs AFTER the browser's layout), NOT
+  // synchronously at init, where an offsetHeight read forces a ~51ms reflow. So observe() sets
+  // nothing; firing the RO is the frame's measure delivery (init + resize + any banner-dismiss
+  // reflow all route through it).
   const ro = w.__resizeObservers.find((o) => o.targets.includes(stack));
   assert.ok(ro, "a ResizeObserver observes the bottom-stack");
   ro.cb();
-  assert.equal(typeof w.document.body.style.paddingBottom, "string", "body padding reserved for the stack");
   assert.ok(/px$/.test(btt.style.bottom), "back-to-top is lifted above the stack");
 });
 
-test("bottom-stack spacer: no-ResizeObserver fallback recomputes on resize (rAF-coalesced)", async () => {
+test("bottom-stack lift: no-ResizeObserver fallback recomputes on resize (rAF-coalesced)", async () => {
   const w = load('<div class="bottom-stack"><div class="stage-banner">s</div></div>' +
     '<a class="back-to-top" href="#top">Top</a>',
     { preEval: (win) => { delete win.ResizeObserver; } });
@@ -3740,11 +3730,10 @@ test("bottom-stack spacer: no-ResizeObserver fallback recomputes on resize (rAF-
   w.dispatchEvent(new w.Event("resize"));
   w.dispatchEvent(new w.Event("resize"));
   await new Promise((r) => setTimeout(r, 30));
-  assert.equal(typeof w.document.body.style.paddingBottom, "string", "body padding reserved for the stack");
   assert.ok(/px$/.test(btt.style.bottom), "back-to-top is lifted above the stack");
 });
 
-test("bottom-stack spacer: reads the cached border-box blockSize (no offsetHeight reflow) when present", () => {
+test("bottom-stack lift: reads the cached border-box blockSize (no offsetHeight reflow) when present", () => {
   const w = load('<div class="bottom-stack"><div class="stage-banner">s</div></div>' +
     '<a class="back-to-top" href="#top">Top</a>');
   const stack = w.document.querySelector(".bottom-stack");
@@ -3752,14 +3741,15 @@ test("bottom-stack spacer: reads the cached border-box blockSize (no offsetHeigh
   const ro = w.__resizeObservers.find((o) => o.targets.includes(stack));
   assert.ok(ro, "a ResizeObserver observes the bottom-stack");
   // A real RO delivery carries the border-box blockSize; app.js reads it from the cache instead of
-  // forcing an offsetHeight reflow. jsdom offsetHeight stays 0, so a 50px reservation PROVES the
+  // forcing an offsetHeight reflow. jsdom offsetHeight stays 0, so a lift by 50px PROVES the
   // cached-blockSize path ran (not the offsetHeight fallback).
   ro.cb([{ target: stack, borderBoxSize: [{ inlineSize: 0, blockSize: 50 }], contentBoxSize: [{ inlineSize: 0 }] }]);
-  assert.equal(w.document.body.style.paddingBottom, "50px", "reserved the cached 50px block size");
   assert.equal(btt.style.bottom, "70px", "back-to-top lifted to blockSize + 20");
+  // Height added to the page after load makes a #fragment jump miss its target.
+  assert.equal(w.document.body.getAttribute("style"), null, "the page's own height is left alone");
 });
 
-test("bottom-stack spacer: batched measure collapses when the stack leaves the DOM (no throw)", () => {
+test("bottom-stack lift: batched measure collapses when the stack leaves the DOM (no throw)", () => {
   const w = load('<div class="bottom-stack"><div class="stage-banner">s</div></div>' +
     '<a class="back-to-top" href="#top">Top</a>');
   const stack = w.document.querySelector(".bottom-stack");
@@ -3773,7 +3763,7 @@ test("bottom-stack spacer: batched measure collapses when the stack leaves the D
 
 test("bottom-stack remeasure tolerates no stack present (consent banner outside a bottom-stack)", () => {
   // The consent change handler calls remeasure unconditionally; with no .bottom-stack it must
-  // collapse to a zero reservation and leave a (missing) back-to-top alone -- no throw.
+  // leave a (missing) back-to-top alone -- no throw.
   const w = load('<input type="checkbox" id="consent-dismiss-cb" class="banner-dismiss-cb">' +
     '<div class="consent-banner"><label for="consent-dismiss-cb" data-consent-dismiss>OK</label></div>');
   const cb = w.document.getElementById("consent-dismiss-cb");
@@ -4319,8 +4309,8 @@ test("bottom-stack: a measured stack height lifts the back-to-top above it", () 
     '<a class="back-to-top" href="#top">Top</a>');
   const stack = w.document.querySelector(".bottom-stack");
   Object.defineProperty(stack, "offsetHeight", { value: 50, configurable: true });
-  // Fire the ResizeObserver (the measure delivery) -> a 50px stack reserves 50px and lifts the
-  // back-to-top to 50+20px (exercises the non-zero-height branch of the spacer write).
+  // Fire the ResizeObserver (the measure delivery) -> a 50px stack lifts the back-to-top to
+  // 50+20px (exercises the non-zero-height branch of the lift).
   w.__resizeObservers.find((o) => o.targets.includes(stack)).cb();
   assert.equal(w.document.querySelector(".back-to-top").style.bottom, "70px", "back-to-top sits 20px above the 50px stack");
 });
