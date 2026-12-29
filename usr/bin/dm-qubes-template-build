@@ -305,7 +305,12 @@ build_local_repo_conf() {
   local d derivs stanza
   # shellcheck disable=SC1091
   source "${HELPER_SCRIPTS_PATH:-}/usr/libexec/helper-scripts/local-apt-repo-sources.bsh"
+  ## mapfile hides a failure of the process substitution: an unmapped flavor shows as an empty list.
   mapfile -t derivs < <(flavor_to_derivatives "${flavor}")
+  if [ "${#derivs[@]}" -eq 0 ]; then
+    printf '%s\n' "${me}: --repo local: no derivatives known for flavor ${flavor}" >&2
+    exit 1
+  fi
   for d in "${derivs[@]}"; do
     if [ ! -d "${local_repo_dir}/${d}/dists/${local_repo_codename}" ]; then
       printf '%s\n' "${me}: --repo local: no ${d} '${local_repo_codename}' packages under ${local_repo_dir}/${d}/dists/${local_repo_codename} -- build ${d} packages into the local repo first" >&2
@@ -395,13 +400,12 @@ write_builder_conf() {
 build() {
   local rest
   rest="$(stages_without_fetch)"
-  if [ -n "${local_repo}" ]; then
-    ## Remove any prior component checkout so 'package fetch' clones the FORK fresh (the +components
-    ## override sets the url). Replaces force-fetch, which would re-clone during prep/build and wipe
-    ## the injected repo; without it a stale upstream checkout would otherwise be reused as-is.
-    ## style-ok: no-safe-rm -- one-shot clean of a build-artifact dir, not an interactive rm.
-    rm --recursive --force -- "${dir}/artifacts/sources/$(flavor_to_component "${flavor}")"
-  fi
+  ## Remove any prior component checkout, for EVERY --repo: 'package fetch' updates an existing one but
+  ## keeps its untracked files, so a --repo testers build would inherit the local-repo.conf + aptrepo/
+  ## of an earlier --repo local run. Not force-fetch: that re-clones during prep/build and wipes the
+  ## injected repo.
+  ## style-ok: no-safe-rm -- one-shot clean of a build-artifact dir, not an interactive rm.
+  rm --recursive --force -- "${dir}/artifacts/sources/$(flavor_to_component "${flavor}")"
   ## Fetch the template COMPONENT source into artifacts/sources/template-<flavor>. A 'template
   ## fetch' is a no-op here: the template content lives in the template-<flavor> component
   ## (packages: False), obtained by the package/fetch plugin. For --local-repo, the +components

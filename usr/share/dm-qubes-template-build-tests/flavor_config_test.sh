@@ -379,6 +379,40 @@ assert "inject stages the derivative repo into the fetched content" \
 assert "inject writes local-repo.conf with a file:// stanza" \
   grep --quiet --fixed-strings "file:///mnt-local-repo/kicksecure" "${inject_component_dir}/local-repo.conf"
 
+## A flavor without a derivative mapping must fail. CANARY: an empty list wrote an empty
+## local-repo.conf and returned 0, so every package came from the remote repo.
+flavor="unmapped-flavor"
+lr_rc=0
+lr_msg="$( (build_local_repo_conf) 2>&1 >/dev/null)" || lr_rc=$?
+case "${lr_rc}:${lr_msg}" in
+1:*"no derivatives known for flavor unmapped-flavor"*)
+  check "build_local_repo_conf fails loud on a flavor without derivatives" 0
+  ;;
+*)
+  printf '%s\n' "  got rc=${lr_rc} out='${lr_msg}'" >&2
+  check "build_local_repo_conf fails loud on a flavor without derivatives" 1
+  ;;
+esac
+
+## A --repo testers build after a --repo local one in the same --dir must not see the staged local
+## repo. The qubesbuilder-cli stub (docker + network) keeps an existing checkout's untracked files,
+## as the real 'package fetch' does. CANARY: cleaning only for --repo local leaves both behind.
+flavor="kicksecure-18"
+stages="fetch"
+dir="${work}/co-switch"
+switch_component_dir="${dir}/artifacts/sources/template-kicksecure"
+mkdir -p -- "${dir}"
+printf '%s\n' '#!/bin/bash' 'mkdir -p -- artifacts/sources/template-kicksecure' >"${dir}/qubesbuilder-cli"
+chmod +x -- "${dir}/qubesbuilder-cli"
+local_repo=1
+build >/dev/null 2>&1
+assert "--repo local build stages local-repo.conf" test -f "${switch_component_dir}/local-repo.conf"
+local_repo=""
+build >/dev/null 2>&1
+assert "--repo testers build fetches the component" test -d "${switch_component_dir}"
+assert_not "--repo testers after --repo local: no local-repo.conf" test -e "${switch_component_dir}/local-repo.conf"
+assert_not "--repo testers after --repo local: no staged aptrepo" test -e "${switch_component_dir}/aptrepo"
+
 ## --- --repo is mandatory (no silent remote default) ---------------------------------------------
 ## REGRESSION: a bare build (no --repo) must REFUSE, not silently default to the remote testers repo
 ## -- the trap that shipped a template built from OUTDATED published packages. resolve_repo() is the
