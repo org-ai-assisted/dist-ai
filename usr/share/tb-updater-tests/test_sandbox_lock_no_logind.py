@@ -5,22 +5,16 @@
 
 ## AI-Assisted
 
-## Regression: sandbox-update-torbrowser must acquire its self-lock whenever root
-## has no usable per-user runtime dir, in two shapes: XDG_RUNTIME_DIR UNSET with no
-## /run/user/0 (a package-build chroot, e.g. the Whonix Workstation image build at
-## 3500_install-packages), and XDG_RUNTIME_DIR SET to a directory logind never
-## created -- what `sudo`/pam_systemd and the apt postinst produce on a real
-## upgrade and in a Qubes TemplateVM. helper-scripts' lockfile.sh creates root's
-## own 0700 /run/user/0 on demand before the lock in every such case, so the script
-## needs no external provisioning (without it the lock aborts "no per-user runtime
-## dir, cannot create a lock directory!").
+## sandbox-update-torbrowser must acquire its self-lock when root has no
+## /run/user/0, in two shapes: XDG_RUNTIME_DIR UNSET (a package-build chroot) and
+## XDG_RUNTIME_DIR=/run/user/0 without logind having created it (sudo /
+## pam_systemd, a real upgrade, a Qubes TemplateVM). helper-scripts' lockfile.sh
+## creates root's own 0700 /run/user/0 on demand in both. It creates no other
+## directory: a missing foreign runtime dir must be refused.
 ##
 ## Faithful: runs the REAL sandbox-update-torbrowser as root (the postinst entry
-## point) with /run/user/0 absent. Positive control: lockfile.sh must CREATE
-## /run/user/0 (proving execution reached the lock) AND the lock error must be
-## absent. The script fails later (no Tor Browser download / tb-updater account
-## in the test env) -- irrelevant here; only the pre-account self-lock is under
-## test.
+## point) with /run/user/0 absent. The script fails later (no Tor Browser
+## download in the test env) -- irrelevant here; only the self-lock is under test.
 
 import os
 import subprocess
@@ -63,32 +57,31 @@ if not os.path.isfile(LOCKFILE):
 
 LOCK_ERROR = "no per-user runtime dir"
 
-## The runtime-dir conditions root hits with no usable logind runtime dir. All
-## must get past the self-lock; a bare `[ -z "$XDG_RUNTIME_DIR" ]` guard handled
-## only the first.
-##   ""                  build chroot / template postinst: var UNSET.
-##   "/run/user/0"       `sudo`/pam_systemd exports root's own dir but logind
-##                       never created it -- the real upgrade/TemplateVM failure.
-##   "/run/user/<n>"     a foreign runtime dir inherited into root's env, absent.
-BROKEN_XDG = ["", "/run/user/0", "/run/user/nonexistent-tb-lock-test"]
 
+def _run_without_logind(xdg):
+    """Run the real script in a private mount namespace with an empty /run/user.
 
-@pytest.mark.parametrize("xdg", BROKEN_XDG)
-def test_self_lock_without_logind(xdg):
-    """The real script must get past its self-lock with no usable runtime dir,
-    whether XDG_RUNTIME_DIR is unset or set to a directory that does not exist."""
-    ## Reproduce the no-logind condition in a PRIVATE mount namespace with a fresh
-    ## tmpfs over /run/user: /run/user/0 is guaranteed absent for the subject, and
-    ## neither lockfile.sh's on-demand /run/user/0 nor this test ever touches the
-    ## host's /run/user (which a real root logind session may own). The positive
-    ## control is checked inside the namespace and reported via a marker; the tmpfs
-    ## (and the /run/user/0 created in it) vanishes with the namespace, so there is
-    ## no host cleanup and no collection-time-vs-run-time race.
+    Neither lockfile.sh's on-demand /run/user/0 nor this test touches the host's
+    /run/user, which a real root logind session may own. The script resolves the
+    'tb-updater' account before it locks, so the namespace provides one."""
     inner = (
+        'accounts="$(mktemp -d)" || exit 99\n'
+        'for db in passwd group; do\n'
+        '  cp -- "/etc/${db}" "${accounts}/${db}" || exit 99\n'
+        'done\n'
+        'if ! id -u tb-updater >/dev/null 2>&1; then\n'
+        '  printf "%s\\n" "tb-updater:x:64999:64999::/nonexistent:/usr/sbin/nologin"'
+        ' >> "${accounts}/passwd"\n'
+        '  printf "%s\\n" "tb-updater:x:64999:" >> "${accounts}/group"\n'
+        'fi\n'
+        'mount --bind "${accounts}/passwd" /etc/passwd || exit 99\n'
+        'mount --bind "${accounts}/group" /etc/group || exit 99\n'
         'mount -t tmpfs tmpfs /run/user || exit 99\n'
         '"$1" --postinst\n'
         'rc=$?\n'
         'test -d /run/user/0 && printf "%s\\n" "DM_RUNUSER0_CREATED"\n'
+        'umount /etc/passwd /etc/group\n'
+        'rm -r -- "${accounts}"\n'
         'exit "$rc"\n'
     )
     proc = subprocess.run(
@@ -99,16 +92,24 @@ def test_self_lock_without_logind(xdg):
         check=False,
         env=dict(os.environ, XDG_RUNTIME_DIR=xdg),
     )
-    output = proc.stdout + proc.stderr
-    ## Positive control: lockfile.sh must have created root's runtime dir (in the
-    ## private tmpfs), proving execution reached the lock, not an earlier source
-    ## failure.
-    assert "DM_RUNUSER0_CREATED" in output, (
-        "sandbox-update-torbrowser did not reach lockfile.sh's root self-lock "
-        f"(no /run/user/0 created, XDG_RUNTIME_DIR={xdg!r}); it likely died "
-        f"earlier. Output:\n{output}")
-    ## The regression itself: the lock must not have failed.
-    assert LOCK_ERROR not in output, (
-        "sandbox-update-torbrowser still fails its self-lock without a usable "
-        f"runtime dir (XDG_RUNTIME_DIR={xdg!r}, {LOCK_ERROR!r} present):"
-        f"\n{output}")
+    return proc.returncode, proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize("xdg", ["", "/run/user/0"])
+def test_self_lock_without_logind(xdg):
+    _, output = _run_without_logind(xdg)
+    ## Positive control: execution reached the lock, not an earlier failure.
+    assert "DM_RUNUSER0_CREATED" in output, output
+    assert LOCK_ERROR not in output, output
+
+
+def test_missing_foreign_runtime_dir_is_refused():
+    returncode, output = _run_without_logind(
+        "/run/user/nonexistent-tb-lock-test")
+    assert returncode == 1, output
+    assert LOCK_ERROR in output, output
+    assert "DM_RUNUSER0_CREATED" not in output, output
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main([__file__, "-q"]))
