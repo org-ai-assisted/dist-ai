@@ -433,6 +433,13 @@ def scenario_input_dir_missing(bin_path, cap, UInput, e):
         if not reader.wait_for("panic key combo", STEP_TIMEOUT):
             fail("panic key combo did not trigger a shutdown after /dev/input "
                  "was removed.\n--- emerg-shutdown output ---\n" + reader.text)
+        try:
+            rc = proc.wait(timeout=STEP_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            fail("emerg-shutdown did not exit after the panic key combo.")
+        if rc != 0:
+            fail("emerg-shutdown exited %d, expected 0 (debug would-kill).\n"
+                 "--- emerg-shutdown output ---\n%s" % (rc, reader.text))
         print("PASS: keyboards are seen after /dev/input was missing.")
     finally:
         if proc is not None and proc.poll() is None:
