@@ -3224,6 +3224,19 @@ test("applyStoredTheme honours prefers-color-scheme:dark when nothing is stored"
     "the system dark preference applies the dark theme with no stored choice");
 });
 
+test("applyStoredTheme honours prefers-color-scheme:dark when storage is blocked", () => {
+  const w = load("<p>x</p>", {
+    preEval: (win) => {
+      win.matchMedia = () => ({ matches: true, addEventListener() {}, addListener() {} });
+      // Blocked storage: the browser throws on the property access itself.
+      Object.defineProperty(win, "localStorage",
+        { get() { throw new win.DOMException("denied", "SecurityError"); }, configurable: true });
+    },
+  });
+  assert.equal(w.document.documentElement.getAttribute("data-theme"), "dark",
+    "the system dark preference applies the dark theme with storage blocked");
+});
+
 // ---- copy widgets: clipboard + selection fallbacks ------------------------------------------
 
 test("code-select copy uses the async clipboard API when present (marks copied, swaps glyph)", async () => {
