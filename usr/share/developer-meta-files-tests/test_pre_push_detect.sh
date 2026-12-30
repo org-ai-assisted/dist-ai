@@ -50,17 +50,20 @@ note_fail() { printf '%s\n' "FAIL: ${1}" >&2 ; fail=$(( fail + 1 )) ; }
 ## Findings for the current fixture, one per line: '<rule msg>\x1f<loc>' or a
 ## NOTE. Asserted by rule tag plus the ':<line>'' location suffix.
 output=""
-run_det() {
+## detect <argument>...: run --detect into output. Exit 0 (clean) and 1 (findings) are verdicts.
+## Anything else -- a crash (3), a usage error, a detector that cannot be executed (126, 127) --
+## leaves no findings, which every assert_not_at below would read as a pass. So it is fatal.
+detect() {
    local rc
-   printf '%s\n' "$1" > "${test_dir}/subject.sh"
-   output="$("${DET}" --detect "${test_dir}/subject.sh" 2>/dev/null)" && rc=0 || rc=$?
-   ## dist-ai-style exits 3 on an INTERNAL crash (distinct from 0 clean / 1 findings).
-   ## The old '|| true' swallowed it, flattening `output` to empty so every
-   ## assert_not_at below read as a spurious PASS -- a fabricated green. Fail LOUD.
-   if [ "${rc}" -eq 3 ]; then
-      printf '%s\n' "FATAL: dist-ai-style --detect crashed (exit 3) on the fixture" >&2
+   output="$("${DET}" --detect "$@" 2>/dev/null)" && rc=0 || rc=$?
+   if [ "${rc}" -gt 1 ]; then
+      printf '%s\n' "FATAL: dist-ai-style --detect gave no verdict (exit ${rc}): $*" >&2
       exit 1
    fi
+}
+run_det() {
+   printf '%s\n' "$1" > "${test_dir}/subject.sh"
+   detect "${test_dir}/subject.sh"
 }
 ## True if RULE is reported at LINE.
 at_line() {
@@ -200,30 +203,16 @@ assert_not_at "R-130 spares ':' in a condition pipeline"             "R-130" 5
 
 ## run the detector over a specifically-NAMED file (config rules select by path).
 run_det_at() {
-   local f="${test_dir}/$1" rc
+   local f="${test_dir}/$1"
    mkdir --parents -- "$(dirname -- "${f}")"
    printf '%s\n' "$2" > "${f}"  ## style-ok: lpe-symlink-follow -- test payload under a *-tests suite, not an installed root surface; the root-guard is exercised by the test, no non-root trigger
-   output="$("${DET}" --detect "${f}" 2>/dev/null)" && rc=0 || rc=$?
-   ## exit 3 = INTERNAL crash (distinct from 0 clean / 1 findings). A bare '|| true'
-   ## swallowed it, flattening output to empty so every assert_not_at below read as a
-   ## spurious PASS -- a fabricated green. Fail LOUD, in lockstep with run_det.
-   if [ "${rc}" -eq 3 ]; then
-      printf '%s\n' "FATAL: dist-ai-style --detect crashed (exit 3) on the named fixture" >&2
-      exit 1
-   fi
+   detect "${f}"
 }
 
 ## Run the detector over an already-written commit MESSAGE file (--message-file hands a
-## PENDING message -- not a tree file -- to the same rules). Same exit-3 fail-loud contract
-## as run_det/run_det_at: a bare '|| true' flattens a crash to empty output and fabricates a
-## pass on the absence-asserting cases (R-001 'spares a clean message').
+## PENDING message -- not a tree file -- to the same rules).
 det_msgfile() {
-   local rc
-   output="$("${DET}" --detect --message-file "$1" 2>/dev/null)" && rc=0 || rc=$?
-   if [ "${rc}" -eq 3 ]; then
-      printf '%s\n' "FATAL: dist-ai-style --detect crashed (exit 3) on the message file" >&2
-      exit 1
-   fi
+   detect --message-file "$1"
 }
 
 ## --- gate-BYPASS / gate-BLINDING regressions (ai-review findings) ------------
@@ -1216,17 +1205,20 @@ else
    note_pass "a NUL-binary file under --detect does not read .gitattributes (no FIFO hang)"
 fi
 
-## Canary for det_msgfile's exit-3 contract: a detector CRASH must fail LOUD, never
-## fabricate a pass. The absence-asserting cases above ('spares a clean message') would read
-## a crash's empty output as a spurious PASS under a bare '|| true'. Stub DET to exit 3 and
-## run det_msgfile in a SUBSHELL (it calls 'exit 1' on a crash); the subshell must die.
+## Canary for detect's contract: a detector without a verdict must fail LOUD, never fabricate a
+## pass. It calls 'exit 1', so each case runs in a SUBSHELL, which must die.
 printf '%s\n' '#!/bin/bash' 'exit 3' > "${test_dir}/det-crash-stub"
 chmod +x -- "${test_dir}/det-crash-stub"
-if ( DET="${test_dir}/det-crash-stub"; det_msgfile "${test_dir}/msg-ok" ) 2>/dev/null; then
-   note_fail "det_msgfile did NOT fail loud on a detector exit-3 crash (silent-green risk)"
-else
-   note_pass "det_msgfile fails loud on a detector exit-3 crash"
-fi
+## Not executable, which is also what a stub on a noexec filesystem looks like.
+printf '%s\n' '#!/bin/bash' 'exit 0' > "${test_dir}/det-denied-stub"
+chmod -x -- "${test_dir}/det-denied-stub"
+for stub in det-crash-stub det-denied-stub det-absent-stub; do
+   if ( DET="${test_dir}/${stub}"; det_msgfile "${test_dir}/msg-ok" ) 2>/dev/null; then
+      note_fail "detect did NOT fail loud on '${stub}' (silent-green risk)"
+   else
+      note_pass "detect fails loud on '${stub}'"
+   fi
+done
 
 ## Self-test the FAIL gate: a forced failure must make the script exit non-zero.
 if [ -n "${TEST_SELFCHECK_FAIL_GATE:-}" ]; then
