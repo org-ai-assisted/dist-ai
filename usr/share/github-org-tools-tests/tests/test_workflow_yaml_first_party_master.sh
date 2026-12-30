@@ -38,7 +38,10 @@ check_case() {
 
   rc=0
   out="$("${VALIDATOR}" "${FIXTURES}/$1" 2>&1)" || rc=$?
-  ## 2 = the validator itself failed.
+  ## 2 = the validator itself failed. A Python crash exits 1, like a finding does.
+  if [[ "${out}" == *'Traceback (most recent call last)'* ]]; then
+    rc=2
+  fi
   count="$(grep --count -- ':W-010 FIRST-PARTY-MASTER:' <<< "${out}")" || true
 
   if [ "${rc}" -le 1 ] && [ "${count}" = "$2" ]; then
