@@ -98,14 +98,13 @@ check_common() {
     "${name}: an existing incoming connection stops"
 }
 
-for user in program sdwdate tor; do
+for user in program sdwdate root; do
   start gateway "${user}"
+  start workstation "${user}"
 done
-start workstation program
-start workstation sdwdate
-start workstation root
+start gateway tor
 
-for name in gateway-program gateway-sdwdate; do
+for name in gateway-program gateway-sdwdate gateway-root; do
   check_common "${name}"
   socks="9108"
   open="8080 9051"
@@ -150,7 +149,7 @@ for name in workstation-program workstation-sdwdate workstation-root; do
   check_ports "${name}" udp-peer open ""
 done
 
-for name in gateway-program gateway-sdwdate workstation-program workstation-sdwdate workstation-root; do
+for name in gateway-program gateway-sdwdate gateway-root workstation-program workstation-sdwdate workstation-root; do
   check_eq "$(grep -- '^established to-peer' "${work_dir}/${name}.verdicts" || true)" "established to-peer blocked" \
     "${name}: an existing outgoing connection stops"
 done
