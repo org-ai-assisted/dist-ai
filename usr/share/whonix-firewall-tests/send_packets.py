@@ -59,7 +59,8 @@ class Packets:
             pseudo = self.ends4 + struct.pack("!HH", self.proto, len(raw))
         else:
             pseudo = self.ends6 + struct.pack("!II", len(raw), self.proto)
-        return raw[:position] + struct.pack("!H", checksum(pseudo + raw)) + raw[position + 2:]
+        ## 0 means "no checksum" in UDP, and is invalid in IPv6. 0xFFFF is equivalent.
+        return raw[:position] + struct.pack("!H", checksum(pseudo + raw) or 0xFFFF) + raw[position + 2:]
 
     def ip4(self, payload, offset=0, more=False):
         """IPv4 packet, a fragment if OFFSET or MORE is set."""

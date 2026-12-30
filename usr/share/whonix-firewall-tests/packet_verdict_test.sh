@@ -45,6 +45,8 @@ trap cleanup EXIT
 
 ## The user namespace is for root, too: root in a container may lack CAP_NET_ADMIN.
 namespaces=( --user --map-root-user --net --mount )
+## It denies root a private checkout owned by another user, hence the copies.
+cp -- "${script_dir}/ruleset_netns.sh" "${script_dir}/packet_verdicts.sh" "${script_dir}/send_packets.py" "${work_dir}/"
 
 names=( none )
 for ruleset in "${work_dir}"/*.nft; do
@@ -57,8 +59,9 @@ for name in "${names[@]}"; do
   if [ "${name}" = "none" ]; then
     ruleset=none
   fi
+  ## Through the interpreter: the temporary directory may be mounted noexec.
   timeout --kill-after=5 120 unshare "${namespaces[@]}" -- \
-    "${script_dir}/ruleset_netns.sh" "${ruleset}" 10 11 "${script_dir}/packet_verdicts.sh" \
+    bash "${work_dir}/ruleset_netns.sh" "${ruleset}" 10 11 bash "${work_dir}/packet_verdicts.sh" \
     > "${work_dir}/${name}.verdicts" 2> "${work_dir}/${name}.log" &
   pids["${name}"]="$!"
 done

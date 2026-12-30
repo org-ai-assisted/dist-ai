@@ -71,9 +71,12 @@ table inet probe {
 }
 EOF
 
-"${in_peer[@]}" "${script_dir}/send_packets.py" wire 100 \
+## Through the interpreter: packet_verdict_test.sh runs a copy of this directory's
+## scripts from a temporary directory, which may be mounted noexec.
+## style-ok: R-193
+"${in_peer[@]}" python3 -Bsu "${script_dir}/send_packets.py" wire 100 \
   10.152.152.11 10.152.152.10 fd19:c33d:88bc::11 fd19:c33d:88bc::10 "${own_mac}" > /run/input
-"${script_dir}/send_packets.py" local 200 \
+python3 -Bsu "${script_dir}/send_packets.py" local 200 \
   10.152.152.10 10.152.152.11 fd19:c33d:88bc::10 fd19:c33d:88bc::11 > /run/output
 ## The receive path runs in a softirq, maybe on another CPU.
 sleep 0.5
