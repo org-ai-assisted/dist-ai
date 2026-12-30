@@ -63,6 +63,8 @@ env_safe_rejects() { ! assert_env_safe_path '/opt/has=eq/dist-ai/usr/bin/foo-tes
 check 'assert_env_safe_path accepts a clean path' env_safe_accepts
 check 'assert_env_safe_path rejects a "=" path'   env_safe_rejects
 
+check 'repo_variable maps "-" and "."' test "$(repo_variable foo-bar.io)" = 'FOO_BAR_IO_REPO'
+
 work="$(mktemp --directory)"
 cleanup() { safe-rm --recursive --force -- "${work}"; }
 trap cleanup EXIT
@@ -72,6 +74,21 @@ trap cleanup EXIT
 ## DIST_AI_ROOT_LANE_SCRIPT override, self_dir/../../.. is /usr (no loader),
 ## while the lane's own root (<root>/ci/dist-ai-root-lane.sh) has it.
 dist_ai_root="$(readlink --canonicalize -- "$(dirname -- "${lane}")/..")"
+
+## Siblings of a root suite: a local repo stands in for the hosted ones.
+check 'no ci-siblings -> no checkout' test -z "$(checkout_siblings "${work}/absent" "${work}")"
+git -c core.hooksPath=/dev/null init --quiet --initial-branch=ai "${work}/hosted/foo-bar"
+git -C "${work}/hosted/foo-bar" -c core.hooksPath=/dev/null -c user.name=test -c user.email=test@example.com \
+   -c commit.gpgSign=false commit --quiet --allow-empty --message=test
+printf '%s\n' 'foo-bar' > "${work}/ci-siblings"
+mkdir -- "${work}/siblings"
+out="$(DIST_AI_ROOT_SIBLING_BASE="file://${work}/hosted" checkout_siblings "${work}/ci-siblings" "${work}/siblings")"
+check 'ci-siblings -> variable of the checkout' test "${out}" = "FOO_BAR_REPO=${work}/siblings/foo-bar"
+check 'ci-siblings -> checked out' test -d "${work}/siblings/foo-bar/.git"
+## A sibling that cannot be fetched must fail the lane, not leave its tests out.
+printf '%s\n' 'missing' > "${work}/ci-siblings"
+# shellcheck disable=SC2016  # expands in the child bash
+check 'missing sibling -> fail closed' expect_nonzero env DIST_AI_ROOT_SIBLING_BASE="file://${work}/hosted" bash -c 'source "$1"; checkout_siblings "$2" "$3"' bash "${lane}" "${work}/ci-siblings" "${work}/siblings"
 
 ## No dm-consumer.yml -> empty, no error (the early-return path, needs no yq).
 no_cfg="${work}/no-cfg"

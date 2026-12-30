@@ -88,6 +88,25 @@ assert_env_safe_path() {
    return 0
 }
 
+## The variable that tells a suite where the checkout of a repo is. '.' and '-' are
+## not valid in a shell identifier: such an export would be dropped silently.
+repo_variable() {
+   printf '%s\n' "$(printf '%s' "$1" | tr 'a-z.-' 'A-Z__')_REPO"
+}
+
+## Check out the repos that a root suite needs besides its component, named in its
+## file 'ci-siblings', one per line. Prints an assignment for 'env' per repo.
+## Usage: checkout_siblings FILE DIRECTORY
+checkout_siblings() {
+   local file="$1" directory="$2" name
+   [ -f "${file}" ] || return 0
+   while read -r name; do
+      git clone --quiet --depth=1 --branch=ai -- \
+         "${DIST_AI_ROOT_SIBLING_BASE:-https://github.com/org-ai-assisted}/${name}" "${directory}/${name}" >&2
+      printf '%s\n' "$(repo_variable "${name}")=${directory}/${name}"
+   done < "${file}"
+}
+
 main() {
    local component
    component="${DIST_AI_ROOT_COMPONENT:-}"
@@ -114,15 +133,11 @@ main() {
       return 0
    fi
 
-   local comp_root hs_root comp_upper
+   local comp_root hs_root
    comp_root="${DIST_AI_ROOT_COMPONENT_ROOT:-${GITHUB_WORKSPACE:?set DIST_AI_ROOT_COMPONENT_ROOT, or run under CI}/component}"
    hs_root="${DIST_AI_ROOT_HELPER_SCRIPTS:-${GITHUB_WORKSPACE:-}/helper-scripts}"
    ## '<COMPONENT>_REPO' is the subject-wiring convention dist-ai-tests-all uses
    ## (uppercase, '-' -> '_'); the component's '-tests-root' runner reads it.
-   ## Map '.' and '-' to '_': a repo name with '.' (e.g. foo.github.io) would
-   ## otherwise form 'FOO.GITHUB.IO_REPO', not a valid shell identifier, so the
-   ## export is dropped and the runner silently takes its no-checkout path.
-   comp_upper="$(printf '%s' "${component}" | tr 'a-z.-' 'A-Z__')"
 
    ## Privileges the root suites need. Best-effort: a given component's suite may
    ## need neither, and the suite itself skips a test whose capability is absent.
@@ -189,7 +204,14 @@ main() {
    ## DIST_AI_ROOT_LANE=1: this lane loads the root capabilities (userns, uinput),
    ## so a '<component>-tests-root' suite that finds a capability it NEEDS absent
    ## must FAIL loud, never skip (mirrors the userns lane's DIST_AI_USERNS_LANE).
-   local -a run_env=( "${comp_upper}_REPO=${comp_root}" "DIST_AI_ROOT_LANE=1" )
+   local -a run_env=( "$(repo_variable "${component}")=${comp_root}" "DIST_AI_ROOT_LANE=1" )
+   local siblings sibling
+   siblings="$(checkout_siblings "${dist_ai_root}/usr/share/${component}-tests-root/ci-siblings" "$(mktemp --directory)")"
+   while read -r sibling; do
+      if [ -n "${sibling}" ]; then
+         run_env+=( "${sibling}" )
+      fi
+   done <<< "${siblings}"
    if [ "${hs_linked}" -eq 1 ]; then
       run_env+=(
          "HELPER_SCRIPTS_PATH=${hs_root}"
