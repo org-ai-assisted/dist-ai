@@ -146,6 +146,24 @@ def run():
         sys.stdin, sys.stdout, sys.stderr = old
     eq(rc, 1, 'filter: BrokenPipe on stdout -> exit 1')
 
+    # 10. a failed write (full disk) -> exit 1 with a message, never truncated output as success.
+    class _FullOut:
+        class buffer:
+            @staticmethod
+            def write(_data):
+                raise OSError(28, 'No space left on device')
+    old = (sys.stdin, sys.stdout, sys.stderr)
+    sys.stdin = io.TextIOWrapper(io.BytesIO(b'abc'))
+    sys.stdout = _FullOut()
+    err = io.StringIO()
+    sys.stderr = err
+    try:
+        rc = clipboard.main([])
+    finally:
+        sys.stdin, sys.stdout, sys.stderr = old
+    eq(rc, 1, 'filter: a full disk on stdout -> exit 1')
+    ok('sclip:' in err.getvalue(), 'filter: the write error is reported cleanly')
+
     _wrapper_tests()
     _apparmor_registration_check()
     _canary()

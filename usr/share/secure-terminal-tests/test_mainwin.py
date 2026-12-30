@@ -828,6 +828,19 @@ try:
        'ctl dump-state --format json -> 0')
     ok(_sents.get('format') == 'json',
        'ctl: dump-state --format json is forwarded')
+
+    class _FullCtlOut:
+        class buffer:
+            @staticmethod
+            def write(_data):
+                raise OSError(28, 'No space left on device')
+    _ctl_saved_out = sys.stdout
+    sys.stdout = _FullCtlOut()
+    try:
+        _ctl_full_rc = _ctl_main(['dump-state', '--tab', 'id:1'])
+    finally:
+        sys.stdout = _ctl_saved_out
+    eq(_ctl_full_rc, 1, 'ctl dump-state: a full disk on stdout -> exit 1, not a silent cut')
     # --file writes the reply atomically instead of stdout.
     _sd_dir = tempfile.mkdtemp(prefix='st-dumpstate-')
     _sd_path = os.path.join(_sd_dir, 'state.dump')

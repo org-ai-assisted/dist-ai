@@ -16,11 +16,12 @@
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 
 try:
-    from secure_terminal import unicode_tag
+    from secure_terminal import unicode_tag, write_all
 except Exception as exc:  # fail closed: a required dependency must not silently skip
     sys.stderr.write('secure-terminal-tests: FAIL missing dependency: %s\n' % exc)
     sys.exit(1)
@@ -441,14 +442,10 @@ def run():
            '--stream: an unreadable stdin exits 1 cleanly (OSError)')
 
         # --json: a write error (ENOSPC) fails closed (exit 1), not a silent truncated reply.
-        class _FullText:
+        class _FullBuffer:
             @staticmethod
             def write(_s):
                 raise OSError(28, 'No space left on device')
-
-            @staticmethod
-            def flush():
-                pass
 
         saved_stdin = sys.stdin
         saved_err = sys.stderr
@@ -456,7 +453,7 @@ def run():
             sys.stdin = io.TextIOWrapper(
                 io.BytesIO(json.dumps({unicode_tag.JSON_REQUEST_KEY: 'x'}).encode('ascii')),
                 encoding='utf-8')
-            sys.stdout = _FullText()
+            sys.stdout = _FullIO(_FullBuffer())
             sys.stderr = io.StringIO()
             json_full_rc = unicode_tag.main_stdin(['--json'])
             json_full_err = sys.stderr.getvalue()
@@ -562,10 +559,10 @@ def run():
         saved = sys.stdin, sys.stdout, sys.stderr
         try:
             sys.stdin = io.TextIOWrapper(io.BytesIO(stdin_bytes), encoding='utf-8')
-            sys.stdout = out if out is not None else io.StringIO()
+            sys.stdout = out if out is not None else io.TextIOWrapper(io.BytesIO())
             sys.stderr = io.StringIO()
             rc = unicode_tag.main_stdin(None if argv is None else list(argv))
-            got = sys.stdout.getvalue() if out is None else ''
+            got = sys.stdout.buffer.getvalue().decode('ascii') if out is None else ''
             return rc, got, sys.stderr.getvalue()
         finally:
             sys.stdin, sys.stdout, sys.stderr = saved
@@ -607,12 +604,13 @@ def run():
         ok(rc == 1 and got == '' and 'unicode-tag: --json: bad request' in err,
            'main_stdin --json rejects a bad request cleanly (rc=1): %s' % _label)
 
-    class _BrokenText:
-        @staticmethod
-        def write(_data):
-            raise BrokenPipeError()
+    class _BrokenJsonOut:
+        class buffer:
+            @staticmethod
+            def write(_data):
+                raise BrokenPipeError()
 
-    rc, _got, _err = _run_json(b'{"unicode-tag-json": "x"}', out=_BrokenText())
+    rc, _got, _err = _run_json(b'{"unicode-tag-json": "x"}', out=_BrokenJsonOut())
     ok(rc == 1 and _err == '',
        'main_stdin --json: a closed output pipe exits 1, silent (no traceback on stderr)')
 
@@ -625,6 +623,59 @@ def run():
     ok(rc == 0 and json.loads(got)[unicode_tag.JSON_RESULT_KEY]
        == 'a[U+200B ZERO WIDTH SPACE]b',
        'main_stdin() with no argv reads --json from sys.argv (the installed script path)')
+
+    # write_all: a raw stream may take only part of the data and say so in its return value.
+    class _ShortRaw:
+        def __init__(self, results):
+            self.results = list(results)
+            self.data = b''
+
+        def write(self, view):
+            count = self.results.pop(0) if self.results else len(view)
+            self.data += bytes(view[:count or 0])
+            return count
+
+        def flush(self):
+            self.data += b'|'
+
+    _short = _ShortRaw([3, 1])
+    write_all.write_all(_short, b'abcdefgh')
+    ok(_short.data == b'abcdefgh|', 'write_all: short writes are continued, then flushed')
+    for _stuck in (None, 0):
+        _raised = False
+        try:
+            write_all.write_all(_ShortRaw([2, _stuck]), b'abcdefgh')
+        except OSError:
+            _raised = True
+        ok(_raised, 'write_all: a stream that takes nothing (%r) raises, never loops' % _stuck)
+
+    # The REAL programs, with a file size limit below the output size: the kernel then stores
+    # a PART of the write and reports the short count, exactly as a disk filling up does.
+    # (Python ignores SIGXFSZ, so the next write fails with EFBIG.)
+    _bin = os.path.join(os.path.dirname(unicode_tag.__file__), *['..'] * 4, 'bin')
+    _plain = b'A' * 10000
+    _limit = 4096
+    for _cmd, _input in (
+            (['unicode-tag'], _plain),
+            (['unicode-tag-stdin'], _plain),
+            (['unicode-tag-stdin', '--stream'], _plain),
+            (['unicode-tag-stdin', '--json'],
+             json.dumps({unicode_tag.JSON_REQUEST_KEY: _plain.decode('ascii')}).encode('ascii')),
+            (['sclip'], _plain),
+            (['secure-terminal-cli', 'printf', '%s', _plain.decode('ascii')], b'')):
+        _label = ' '.join(_cmd[:2])
+        _codes = []
+        for _size in ('unlimited', _limit):
+            with tempfile.TemporaryFile() as _file:
+                _proc = subprocess.run(
+                    ['prlimit', '--fsize=%s' % _size,
+                     '--', os.path.join(_bin, _cmd[0])] + _cmd[1:],
+                    input=_input, stdout=_file, stderr=subprocess.PIPE, timeout=60, check=False)
+                _codes.append((_proc.returncode, os.fstat(_file.fileno()).st_size))
+        ok(_codes[0][0] == 0 and _codes[0][1] >= len(_plain),
+           '%s: complete output exits 0 (%r)' % (_label, _codes[0]))
+        ok(_codes[1][0] != 0 and _codes[1][1] == _limit,
+           '%s: output cut short by the filesystem exits non-zero (%r)' % (_label, _codes[1]))
 
     print('test_unicode_tag: %d pass, %d fail, 0 skip' % (_passed, _failed))
     return 1 if _failed else 0

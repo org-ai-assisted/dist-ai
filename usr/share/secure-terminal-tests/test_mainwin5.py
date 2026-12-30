@@ -1314,36 +1314,60 @@ from PyQt6.QtWidgets import QApplication as _QA_rs             # noqa: E402
 # holder dispatch: stdout carries ONLY the delivered payload (exact bytes, no added
 # newline); a Reject writes nothing to stdout and a note to stderr -- so delivering the
 # literal text "rejected" is never confused with a rejection.
+def _rs_capture(action):
+    """Run action() with stdout/stderr captured; return (stdout bytes, stderr text)."""
+    saved = _sys_rs.stdout, _sys_rs.stderr
+    _sys_rs.stdout = _io_rs.TextIOWrapper(_io_rs.BytesIO())
+    _sys_rs.stderr = _io_rs.StringIO()
+    try:
+        action()
+        return _sys_rs.stdout.buffer.getvalue(), _sys_rs.stderr.getvalue()
+    finally:
+        _sys_rs.stdout, _sys_rs.stderr = saved
+
+
 _rs_win = _RS._ReviewWindow()
 _rs_win.bar.show_review(_RS._StandaloneReview('dark'),
                         'ls' + chr(0x200b) + ' -la', 0, kind='paste')
-_rs_out = _io_rs.StringIO(); _rs_err = _io_rs.StringIO()
-_rs_oout = _sys_rs.stdout; _rs_oerr = _sys_rs.stderr
-_sys_rs.stdout = _rs_out; _sys_rs.stderr = _rs_err
-_rs_win.bar._choose('reject')
-_sys_rs.stdout = _rs_oout; _sys_rs.stderr = _rs_oerr
-eq(_rs_out.getvalue(), '', 'review_standalone: reject writes nothing to stdout')
-eq(_rs_err.getvalue(), 'rejected\n', 'review_standalone: reject notes on stderr')
+eq(_rs_capture(lambda: _rs_win.bar._choose('reject')), (b'', 'rejected\n'),
+   'review_standalone: reject writes nothing to stdout and notes on stderr')
 
 _rs_w2 = _RS._ReviewWindow()
 _rs_w2.bar.show_review(_RS._StandaloneReview('light'), 'echo hello', 0, kind='clipboard')
-_rs_out = _io_rs.StringIO(); _sys_rs.stdout = _rs_out
-_rs_w2.bar._choose('deliver')
-_sys_rs.stdout = _rs_oout
-ok('echo hello' in _rs_out.getvalue() and not _rs_out.getvalue().endswith('\n'),
+_rs_out = _rs_capture(lambda: _rs_w2.bar._choose('deliver'))[0]
+ok(b'echo hello' in _rs_out and not _rs_out.endswith(b'\n'),
    'review_standalone: deliver writes the exact delivered bytes, no added newline')
 # the copy direction dispatches to its own method, exact bytes on stdout
-_rs_out = _io_rs.StringIO(); _sys_rs.stdout = _rs_out
-_RS._StandaloneReview('dark').dispatch_pending_copy('unicode', 'x')
-_sys_rs.stdout = _rs_oout
-eq(_rs_out.getvalue(), 'x', 'review_standalone: copy dispatch writes exact delivered bytes')
+eq(_rs_capture(lambda: _RS._StandaloneReview('dark').dispatch_pending_copy('unicode', 'x'))[0],
+   b'x', 'review_standalone: copy dispatch writes exact delivered bytes')
 # delivering the literal text "rejected" is NOT confused with a Reject
-_rs_out = _io_rs.StringIO(); _rs_err = _io_rs.StringIO()
-_sys_rs.stdout = _rs_out; _sys_rs.stderr = _rs_err
-_RS._StandaloneReview('dark').dispatch_pending_paste('unicode', 'rejected')
-_sys_rs.stdout = _rs_oout; _sys_rs.stderr = _rs_oerr
-eq((_rs_out.getvalue(), _rs_err.getvalue()), ('rejected', ''),
+eq(_rs_capture(
+    lambda: _RS._StandaloneReview('dark').dispatch_pending_paste('unicode', 'rejected')),
+   (b'rejected', ''),
    'review_standalone: delivering "rejected" hits stdout, not the reject stderr note')
+
+
+# a payload that cannot be written in full exits 1
+class _FullRsOut:
+    class buffer:
+        @staticmethod
+        def write(_data):
+            raise OSError(28, 'No space left on device')
+
+
+_rs_exits = []
+_rs_real_exit = _QA_rs.exit
+_rs_saved_streams = _sys_rs.stdout, _sys_rs.stderr
+_QA_rs.exit = staticmethod(_rs_exits.append)
+_sys_rs.stdout = _FullRsOut(); _sys_rs.stderr = _io_rs.StringIO()
+try:
+    _RS._StandaloneReview('dark').dispatch_pending_paste('unicode', 'x')
+    _rs_full_err = _sys_rs.stderr.getvalue()
+finally:
+    _sys_rs.stdout, _sys_rs.stderr = _rs_saved_streams
+    _QA_rs.exit = _rs_real_exit
+ok(_rs_exits == [1] and 'secure-terminal-review:' in _rs_full_err,
+   'review_standalone: a full disk on stdout exits 1 with a message')
 
 # _resolve_payload: --text and piped stdin are used VERBATIM (nothing stripped); the
 # sample fills in only for truly empty stdin.
