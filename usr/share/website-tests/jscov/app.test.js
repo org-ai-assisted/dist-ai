@@ -848,7 +848,8 @@ function tcc(secs, opts) {
       `<div class="tcc-image">${s.icon || ""}</div><div class="tcc-title">${h}</div>` +
       `<div class="tcc-content">${s.body || ""}</div></div>`;
   }).join("");
-  return `<div class="tab-content-controller"${opts.id ? ` id="${opts.id}"` : ""}>` +
+  return `<div class="tab-content-controller"${opts.id ? ` id="${opts.id}"` : ""}` +
+    `${opts.linkid ? ` data-tcc-linkid="${opts.linkid}"` : ""}>` +
     `<div class="mininav mn-switcher"><ul>${pills}</ul></div>` +
     `<div class="tcc-content">${sections}</div></div>`;
 }
@@ -936,6 +937,52 @@ test("tab controller: an empty [dir] inside an RTL block inherits RTL (isRtl ign
   const secs = ctrl.querySelectorAll(".tcc-content > .tcc-section");
   ul.dispatchEvent(new w.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
   assert.ok(secs[2].classList.contains("active"), "empty [dir] in an RTL block: ArrowRight wraps to the last (mirrored)");
+});
+
+// The index of the open section of the controller with this id.
+function openTab(w, id) {
+  const secs = w.document.querySelectorAll(`#${id} > .tcc-content > .tcc-section`);
+  return Array.from(secs).findIndex((s) => s.classList.contains("active"));
+}
+
+test("linkid: controllers with the same linkid switch together, by tab number", () => {
+  const tabs = (p, n) => Array.from({ length: n }, (_, i) => ({ id: p + i, label: p + i, active: i === 0 }));
+  const w = load(
+    tcc(tabs("a", 3), { id: "A", linkid: "os" }) + tcc(tabs("b", 3), { id: "B", linkid: "os" }) +
+    tcc(tabs("c", 2), { id: "C", linkid: "os" }) + tcc(tabs("d", 3), { id: "D", linkid: "other" }) +
+    tcc(tabs("e", 3), { id: "E" }));
+  const state = () => ["A", "B", "C", "D", "E"].map((id) => openTab(w, id)).join("");
+  const click = (sel) => w.document.querySelector(sel)
+    .dispatchEvent(new w.MouseEvent("click", { bubbles: true, cancelable: true }));
+  click('.tcc-tab[href="#a1"]');
+  assert.equal(state(), "11100", "a click switches every controller of the group, no other");
+  const pill = w.document.querySelector('.tcc-tab[href="#b1"]');
+  assert.equal(pill.getAttribute("aria-selected"), "true", "the linked tab is announced as selected");
+  assert.equal(w.location.hash, "#a1", "the address names the tab that was clicked");
+  w.document.querySelector("#B > .mininav > ul")
+    .dispatchEvent(new w.KeyboardEvent("keydown", { key: "End", bubbles: true }));
+  assert.equal(state(), "22100", "the keyboard does it too; a controller without that tab stays");
+  click('.tcc-tab[href="#e1"]');
+  assert.equal(state(), "22101", "a controller without linkid switches alone");
+});
+
+test("linkid: a link to a tab switches the linked controllers", () => {
+  const w = load(
+    tcc([{ id: "a0", label: "a", active: true }, { id: "a1", label: "b" }], { id: "A", linkid: "os" }) +
+    tcc([{ id: "b0", label: "a", active: true }, { id: "b1", label: "b" }], { id: "B", linkid: "os" }),
+    { hash: "#a1" });
+  assert.equal(openTab(w, "A"), 1);
+  assert.equal(openTab(w, "B"), 1);
+});
+
+test("linkid: a nested controller does not switch the one around it", () => {
+  const inner = tcc([{ id: "i0", label: "a", active: true }, { id: "i1", label: "b" }], { id: "I", linkid: "os" });
+  const w = load(tcc([{ id: "o0", label: "a", active: true, body: inner }, { id: "o1", label: "b" }],
+    { id: "O", linkid: "os" }));
+  w.document.querySelector('.tcc-tab[href="#i1"]')
+    .dispatchEvent(new w.MouseEvent("click", { bubbles: true, cancelable: true }));
+  assert.equal(openTab(w, "I"), 1);
+  assert.equal(openTab(w, "O"), 0, "the chosen tab stays visible");
 });
 
 test("tab click anchors location.hash to the chosen section id", () => {
