@@ -28,8 +28,7 @@ if os.path.isdir(_LIB) and _LIB not in sys.path:
 
 from dist_ai import bash_ast  # noqa: E402
 from dist_ai.rules import _helpers as h  # noqa: E402
-
-_failures = 0
+from probe_report import check, finish  # noqa: E402
 
 
 def _programs(source):
@@ -45,12 +44,7 @@ def _separate_values(source):
 
 
 def _check(name, got, want):
-    global _failures
-    if got == want:
-        print("PASS: %s (%r)" % (name, got))
-    else:
-        print("FAIL: %s -- got %r, want %r" % (name, got, want))
-        _failures += 1
+    check(name, got == want, "got %r, want %r" % (got, want))
 
 
 ## shell_c_programs / _c_behind_wrapper: a '-c' after the script operand / '--' is
@@ -96,9 +90,4 @@ _check("sibling: -o pipefail argument is not an operand",
 _check("sibling: +o argument is not an operand",
        _separate_values('bash +o history -c prog'), ["prog"])
 
-if _failures:
-    print("")
-    print("FAILED (%d)" % _failures)
-    sys.exit(1)
-print("")
-print("OK")
+sys.exit(finish())

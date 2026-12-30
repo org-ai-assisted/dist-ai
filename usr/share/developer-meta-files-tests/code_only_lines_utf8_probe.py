@@ -29,18 +29,7 @@ if os.path.isdir(_LIB) and _LIB not in sys.path:
 
 from dist_ai import bash_ast  # noqa: E402
 from dist_ai.rules import _helpers  # noqa: E402
-
-_failures = 0
-
-
-def _check(name, ok):
-    global _failures
-    if ok:
-        print("PASS: %s" % name)
-    else:
-        print("FAIL: %s" % name)
-        _failures += 1
-
+from probe_report import check as _check, finish  # noqa: E402
 
 ## GREEK SMALL LETTER ALPHA (U+03B1) is 2 bytes in UTF-8; eight of them shift the
 ## byte column eight past the codepoint column of the following '#'.
@@ -68,9 +57,4 @@ lines_ascii = _helpers.code_only_lines(src_ascii, bash_ast.parse(src_ascii))
 _check("ASCII line comment still stripped", "#" not in lines_ascii[0]
        and lines_ascii[0].rstrip() == "echo hello")
 
-if _failures:
-    print("")
-    print("FAILED (%d)" % _failures)
-    sys.exit(1)
-print("")
-print("OK")
+sys.exit(finish())

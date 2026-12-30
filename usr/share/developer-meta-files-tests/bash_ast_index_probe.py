@@ -24,18 +24,7 @@ if os.path.isdir(_LIB) and _LIB not in sys.path:
     sys.path.insert(0, _LIB)
 
 from dist_ai import bash_ast  # noqa: E402
-
-_failures = 0
-
-
-def _check(name, ok):
-    global _failures
-    if ok:
-        print("PASS: %s" % name)
-    else:
-        print("FAIL: %s" % name)
-        _failures += 1
-
+from probe_report import check as _check, finish  # noqa: E402
 
 SOURCE = """\
 f() {
@@ -90,9 +79,4 @@ for _ in range(10):
 _check("70 whole-tree queries walk the tree once (walked %d times)" % CountingRoot.reads,
        CountingRoot.reads == 1)
 
-if _failures:
-    print("")
-    print("FAILED (%d)" % _failures)
-    sys.exit(1)
-print("")
-print("OK")
+sys.exit(finish())

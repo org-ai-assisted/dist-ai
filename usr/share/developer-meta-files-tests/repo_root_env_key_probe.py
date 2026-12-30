@@ -29,17 +29,7 @@ if os.path.isdir(_LIB) and _LIB not in sys.path:
     sys.path.insert(0, _LIB)
 
 from dist_ai import gitdiff  # noqa: E402
-
-_failures = 0
-
-
-def _check(name, ok):
-    global _failures
-    if ok:
-        print("PASS: %s" % name)
-    else:
-        print("FAIL: %s" % name)
-        _failures += 1
+from probe_report import check as _check, finish  # noqa: E402
 
 
 def _git_init(path):
@@ -104,9 +94,4 @@ _check("an arbitrary GIT_* var splits the key (misses %d->%d)" % (before_m, afte
 
 subprocess.run(["rm", "-rf", "--", root], check=False)
 
-if _failures:
-    print("")
-    print("FAILED (%d)" % _failures)
-    sys.exit(1)
-print("")
-print("OK")
+sys.exit(finish())

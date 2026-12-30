@@ -22,8 +22,7 @@ if os.path.isdir(_LIB) and _LIB not in sys.path:
     sys.path.insert(0, _LIB)
 
 from dist_ai import bash_ast  # noqa: E402
-
-_failures = 0
+from probe_report import check, finish  # noqa: E402
 
 
 def _first_call(source):
@@ -43,12 +42,7 @@ def _kind_of(source, target_lit, value_long):
 
 
 def _check(name, got, want):
-    global _failures
-    if got == want:
-        print("PASS: %s (%s)" % (name, got))
-    else:
-        print("FAIL: %s -- got %r, want %r" % (name, got, want))
-        _failures += 1
+    check(name, got == want, "got %r, want %r" % (got, want))
 
 
 ## An unambiguous abbreviation of a value-taking long option consumes its
@@ -81,9 +75,4 @@ _check("resolve_long ambiguous",
 _check("resolve_long absent",
        bash_ast.resolve_long("zzz", {"signal", "verbose"}), None)
 
-if _failures:
-    print("")
-    print("FAILED (%d)" % _failures)
-    sys.exit(1)
-print("")
-print("OK")
+sys.exit(finish())

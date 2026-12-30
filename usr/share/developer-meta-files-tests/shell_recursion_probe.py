@@ -31,17 +31,7 @@ if os.path.isdir(_LIB) and _LIB not in sys.path:
 from dist_ai import context as ctxmod  # noqa: E402
 from dist_ai import engine  # noqa: E402
 from dist_ai.rules import shell as shellmod  # noqa: E402
-
-_failures = 0
-
-
-def _check(name, ok):
-    global _failures
-    if ok:
-        print("PASS: %s" % name)
-    else:
-        print("FAIL: %s" % name)
-        _failures += 1
+from probe_report import check as _check, finish  # noqa: E402
 
 
 def _detect_no_crash(name, src):
@@ -78,9 +68,4 @@ _check("_eval_const_arith(-5 + 2) == -3",
 _check("_eval_const_arith declines a non-constant (Name) -> None",
        shellmod._eval_const_arith(ast.parse("x", mode="eval")) is None)
 
-if _failures:
-    print("")
-    print("FAILED (%d)" % _failures)
-    sys.exit(1)
-print("")
-print("OK")
+sys.exit(finish())

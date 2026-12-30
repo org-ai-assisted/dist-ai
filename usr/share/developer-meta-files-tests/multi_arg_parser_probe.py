@@ -37,6 +37,7 @@ from dist_ai import bash_ast  # noqa: E402
 from dist_ai import context  # noqa: E402
 from dist_ai import engine  # noqa: E402
 from dist_ai.rules import shell  # noqa: E402
+from probe_report import check, finish  # noqa: E402
 
 
 def _finding_count(source):
@@ -72,17 +73,10 @@ def _offender_lines(source):
 ## ----------------------------------------------------------------------------
 ## Mode 1: fixture unit assertions (the basic test; run with no path arguments).
 
-_failures = 0
-
 
 def _check(name, source, expected):
-    global _failures
     got = _finding_count(source)
-    if got == expected:
-        print("PASS: %s (findings=%d)" % (name, got))
-    else:
-        print("FAIL: %s -- got %d findings, want %d" % (name, got, expected))
-        _failures += 1
+    check(name, got == expected, "got %d findings, want %d" % (got, expected))
 
 
 def _run_fixtures():
@@ -428,13 +422,7 @@ def main(argv):
     if len(argv) > 1:
         return 1 if _run_sweep(argv[1:]) else 0
     _run_fixtures()
-    if _failures:
-        print("")
-        print("FAILED (%d)" % _failures)
-        return 1
-    print("")
-    print("OK")
-    return 0
+    return finish()
 
 
 if __name__ == "__main__":
