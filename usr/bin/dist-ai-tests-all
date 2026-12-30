@@ -47,11 +47,9 @@ export PYTHONDONTWRITEBYTECODE=1
 ## to a throwaway dir once log_dir exists (below), so the pytest 'cache' fixture and
 ## mypy incremental cache keep working -- they just live outside the checkout.
 
-mydir="$( cd -- "$( dirname -- "${BASH_SOURCE[0]}" )" && pwd )"
+## Canonical, since dist-ai-dev-symlinks starts this through a symlink.
+mydir="$( dirname -- "$( readlink --canonicalize -- "${BASH_SOURCE[0]}" )" )"
 
-# shellcheck source=../share/dist-ai-tests-common/exec-tmpdir.bash
-source "${mydir}/../share/dist-ai-tests-common/exec-tmpdir.bash"
-use_exec_tmpdir
 [ -n "${TMP:-}" ] || TMP=/tmp
 ## Per-suite logs go in a PRIVATE directory, not a predictable "${TMP}/<name>.log".
 ## The old path was guessable and opened with truncation, so any local user could
@@ -2542,6 +2540,10 @@ enforce_sandbox_only() {
    exit 3
 }
 enforce_sandbox_only
+
+# shellcheck source=../share/dist-ai-tests-common/exec-tmpdir.bash
+source "${mydir}/../share/dist-ai-tests-common/exec-tmpdir.bash"
+use_exec_tmpdir
 
 emit "== dist-ai-tests-all: $( date --utc '+%Y-%m-%dT%H:%M:%SZ' ) =="
 [ -n "${repo_root}" ] && emit "== repo-root: ${repo_root} =="

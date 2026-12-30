@@ -94,6 +94,8 @@ GATE="$(resolve_test_subject PRE_PUSH_STATIC_BIN dist-ai-style "${gate_test_dir}
 
 tmp_root="$(mktemp --directory)"
 cleanup() {
+   ## Checks that still run in the background write below tmp_root.
+   wait || true
    safe-rm --recursive --force -- "${tmp_root}"
 }
 trap cleanup EXIT

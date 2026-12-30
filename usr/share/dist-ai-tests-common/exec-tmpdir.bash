@@ -14,28 +14,38 @@
 dir_allows_exec() {
   local probe rc=0
   probe="$(mktemp --tmpdir="$1" exec-probe.XXXXXX 2>/dev/null)" || return 1
-  printf '%s\n' '#!/bin/bash' 'exit 0' > "${probe}"
-  chmod u+x -- "${probe}"
+  ## An own exit code: an empty file, as a full disk leaves it, runs and exits 0.
+  { printf '%s\n' '#!/bin/bash' 'exit 42' > "${probe}" && chmod u+x -- "${probe}"; } 2>/dev/null || true
   "${probe}" 2>/dev/null || rc=$?
-  safe-rm --force -- "${probe}"
-  [ "${rc}" -eq 0 ]
+  ## Best effort: a bare CI runner has no safe-rm yet.
+  safe-rm --force -- "${probe}" 2>/dev/null || true
+  [ "${rc}" -eq 42 ]
 }
 
-## use_exec_tmpdir: keep the temporary folder if programs run from it, else export TMPDIR and TMP as
-## a folder below the user's cache. Returns 1 if that does not work either.
+## use_exec_tmpdir: export TMPDIR and TMP as the first folder that programs run from: the current
+## one, else one below the user's cache. Returns 1 if there is none.
 use_exec_tmpdir() {
-  local current fallback
+  local current fallback="" candidate
   [ -n "${TMP:-}" ] || TMP=/tmp
   current="${TMPDIR:-${TMP}}"
-  if dir_allows_exec "${current}"; then
+  ## A relative folder would be lost after a 'cd'. The XDG specification says to ignore one.
+  if [[ "${XDG_CACHE_HOME:-}" == /* ]]; then
+    fallback="${XDG_CACHE_HOME}/dist-ai-tests-tmp"
+  elif [[ "${HOME:-}" == /* ]]; then
+    fallback="${HOME}/.cache/dist-ai-tests-tmp"
+  fi
+  for candidate in "${current}" "${fallback}"; do
+    [[ "${candidate}" == /* ]] || continue
+    if [ "${candidate}" != "${current}" ]; then
+      mkdir --parents -- "${candidate}" 2>/dev/null || continue
+    fi
+    dir_allows_exec "${candidate}" || continue
+    if [ "${candidate}" != "${current}" ]; then
+      printf '%s\n' "NOTICE: '${current}' does not allow running programs; using TMPDIR='${candidate}'." >&2
+    fi
+    export TMPDIR="${candidate}" TMP="${candidate}"
     return 0
-  fi
-  fallback="${XDG_CACHE_HOME:-${HOME}/.cache}/dist-ai-tests-tmp"
-  mkdir --parents -- "${fallback}"
-  if ! dir_allows_exec "${fallback}"; then
-    printf '%s\n' "FATAL: programs can be run neither from '${current}' nor from '${fallback}'; set TMPDIR." >&2
-    return 1
-  fi
-  printf '%s\n' "NOTICE: '${current}' does not allow running programs; using TMPDIR='${fallback}'." >&2
-  export TMPDIR="${fallback}" TMP="${fallback}"
+  done
+  printf '%s\n' "FATAL: programs can be run neither from '${current}' nor from '${fallback:-a cache folder (HOME is not set)}'; set TMPDIR." >&2
+  return 1
 }

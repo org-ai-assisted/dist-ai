@@ -39,40 +39,87 @@ check() {
 ## A noexec mount needs privileges. A program that never gets its execute permission fails with the
 ## same exit 126.
 denied=()
+## A full disk leaves the program empty.
+full=()
 chmod() {
   local folder
   for folder in "${denied[@]}"; do
     [[ "${*: -1}" != "${folder}"/* ]] || return 0
   done
   command chmod "$@"
+  for folder in "${full[@]}"; do
+    [[ "${*: -1}" != "${folder}"/* ]] || truncate --size=0 -- "${*: -1}"
+  done
 }
 
-## resolve <TMPDIR>: '<exit code> <TMPDIR> <TMP>' after use_exec_tmpdir.
+## resolve <NAME=VALUE>...: '<exit code> <TMPDIR> <TMP>' of use_exec_tmpdir in just this environment,
+## without the folders if it failed. Reported from the EXIT trap, because a '||' would turn off
+## errexit, which is on in the consumers.
 resolve() {
-  local rc=0
   (
-    export TMPDIR="$1" TMP="$1" XDG_CACHE_HOME="${work}/cache"
-    use_exec_tmpdir 2>"${work}/stderr" || rc=$?
-    printf '%s\n' "${rc} ${TMPDIR} ${TMP}"
+    # shellcheck disable=SC2317  # reached only via the EXIT trap
+    report() {
+      local rc=$?
+      [ "${rc}" -ne 0 ] || rc="0 ${TMPDIR} ${TMP}"
+      printf '%s\n' "${rc}"
+    }
+    trap report EXIT
+    unset TMPDIR TMP XDG_CACHE_HOME HOME
+    for pair in "$@"; do
+      export "${pair?}"
+    done
+    exec 2>"${work}/stderr"
+    use_exec_tmpdir
   )
+}
+fatal_count() {
+  grep --count -- '^FATAL: programs can be run neither' "${work}/stderr" || true
 }
 
 mkdir -- "${work}/good" "${work}/bad"
-fallback="${work}/cache/dist-ai-tests-tmp"
-
-check 'a usable folder is kept' "$(resolve "${work}/good")" "0 ${work}/good ${work}/good"
-check 'keeping it creates no fallback' "$(find "${work}/cache" 2>/dev/null | wc -l)" '0'
-
+cache="${work}/cache"
+fallback="${cache}/dist-ai-tests-tmp"
+good="0 ${work}/good ${work}/good"
+replaced="0 ${fallback} ${fallback}"
 denied=("${work}/bad")
+
+check 'a usable folder is kept' "$(resolve "TMPDIR=${work}/good" "XDG_CACHE_HOME=${cache}")" "${good}"
+check 'TMP follows TMPDIR' \
+  "$(resolve "TMPDIR=${work}/good" "TMP=${work}/bad" "XDG_CACHE_HOME=${cache}")" "${good}"
+check 'TMPDIR follows TMP' "$(resolve "TMP=${work}/good" "XDG_CACHE_HOME=${cache}")" "${good}"
+check 'keeping a folder creates no fallback' "$(find "${work}" -name 'cache')" ''
+
 check 'a folder that refuses programs is replaced' \
-  "$(resolve "${work}/bad")" "0 ${fallback} ${fallback}"
+  "$(resolve "TMPDIR=${work}/bad" "XDG_CACHE_HOME=${cache}")" "${replaced}"
 check 'the notice names the refused folder' \
   "$(grep --count --fixed-strings -- "${work}/bad" "${work}/stderr")" '1'
-check 'a missing folder is replaced' "$(resolve "${work}/absent")" "0 ${fallback} ${fallback}"
+check 'a missing folder is replaced' \
+  "$(resolve "TMPDIR=${work}/absent" "XDG_CACHE_HOME=${cache}")" "${replaced}"
+check 'a relative cache folder is ignored' \
+  "$(resolve "TMPDIR=${work}/bad" 'XDG_CACHE_HOME=relative' "HOME=${work}")" \
+  "0 ${work}/.cache/dist-ai-tests-tmp ${work}/.cache/dist-ai-tests-tmp"
 check 'no probe is left behind' "$(find "${work}/bad" "${work}/good" "${fallback}" -type f | wc -l)" '0'
 
 denied=("${work}/bad" "${fallback}")
-check 'no usable folder at all fails' "$(resolve "${work}/bad")" "1 ${work}/bad ${work}/bad"
+check 'no usable folder at all fails' \
+  "$(resolve "TMPDIR=${work}/bad" "XDG_CACHE_HOME=${cache}") $(fatal_count)" '1 1'
+check 'an unset HOME fails with the message' "$(resolve "TMPDIR=${work}/bad") $(fatal_count)" '1 1'
+check 'an empty HOME fails with the message' "$(resolve "TMPDIR=${work}/bad" 'HOME=') $(fatal_count)" '1 1'
+printf '%s\n' 'a file' > "${work}/file"
+check 'a cache folder that cannot be created fails with the message' \
+  "$(resolve "TMPDIR=${work}/bad" "XDG_CACHE_HOME=${work}/file") $(fatal_count)" '1 1'
+
+denied=()
+full=("${work}/good")
+check 'a folder on a full disk is replaced' \
+  "$(resolve "TMPDIR=${work}/good" "XDG_CACHE_HOME=${cache}")" "${replaced}"
+
+## The orchestrator: found through a symlink, and listing needs no usable TMPDIR.
+ln --symbolic -- "$(readlink --canonicalize -- "${test_dir}/../../bin/dist-ai-tests-all")" "${work}/all"
+rc=0
+components="$(TMPDIR="${work}/absent" TMP="${work}" HOME="${work}/file" "${work}/all" --list-components)" || rc=$?
+check 'dist-ai-tests-all lists through a symlink' "${rc}" '0'
+check 'and names its components' "$(grep --count --line-regexp -- 'developer-meta-files' <<< "${components}")" '1'
 
 if [ "${failures}" -ne 0 ]; then
   printf '%s\n' "test_exec_tmpdir: ${failures} assertion(s) FAILED." >&2
