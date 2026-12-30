@@ -135,6 +135,12 @@ contains workstation-ip-list \
   'ip daddr 198.51.100.1 counter accept' \
   'ip daddr 203.0.113.5 counter accept'
 
+## Only a router sends these, so they would be a way out for other data.
+for name in workstation-default workstation-tunnel workstation-timesync workstation-ip-list; do
+  contains "${name}" 'inet filter output icmpv6 type .*nd-neighbor-solicit'
+  omits "${name}" 'inet filter output .*nd-router-advert' 'inet filter output .*nd-redirect'
+done
+
 contains host-default \
   'add table inet filter' \
   'policy drop' \
