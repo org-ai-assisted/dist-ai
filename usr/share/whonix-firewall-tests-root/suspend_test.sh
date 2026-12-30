@@ -28,6 +28,14 @@ firewall_repo="$(readlink --canonicalize-existing -- "${WHONIX_FIREWALL_REPO:?}"
 sdwdate_repo="$(readlink --canonicalize-existing -- "${SDWDATE_REPO:?}")"
 helper_scripts_repo="$(readlink --canonicalize-existing -- "${HELPER_SCRIPTS_PATH:?}")"
 
+## The containers see the /usr of this machine, which would add a second role.
+for marker in /usr/share/anon-gw-base-files/gateway /usr/share/anon-ws-base-files/workstation; do
+  if [ -e "${marker}" ]; then
+    printf '%s\n' "FATAL: ${0##*/}: this machine is a Whonix VM: '${marker}' exists" >&2
+    exit 1
+  fi
+done
+
 work_dir="$(mktemp --directory)"
 # shellcheck disable=SC2317  # invoked by the EXIT trap
 cleanup() {
@@ -56,6 +64,7 @@ prepare_root() {
   mkdir --parents -- "${root}"/{usr,var,tmp,run,root} "${root}/etc/systemd/system"/{suspend-test.target.wants,sysinit.target.wants} \
     "${stand_ins}/share/${marker%/*}" "${stand_ins}/share/dist-ai-tests-common" \
     "${stand_ins}/share/qubes" "${stand_ins}/bin" "${root}/etc/whonix_firewall.d"
+  cp -- "${firewall_repo}"/etc/whonix_firewall.d/*.conf "${root}/etc/whonix_firewall.d/"
   ln --symbolic -- usr/bin usr/sbin usr/lib usr/lib64 "${root}"
   ## suspend-pre and suspend-post do nothing outside of Qubes.
   touch -- "${stand_ins}/share/${marker}" "${stand_ins}/share/qubes/marker-vm"
@@ -83,9 +92,10 @@ prepare_root() {
   chmod 0755 -- "${stand_ins}/bin/qubesdb-read" "${stand_ins}/bin/leaprun"
 
   units="${root}/etc/systemd/system"
-  write_unit "${units}/sdwdate.service" '[Service]' 'RuntimeDirectory=sdwdate' 'RuntimeDirectoryPreserve=yes' \
-    'ExecStart=/usr/bin/sleep infinity'
-  write_unit "${units}/tor.service" '[Service]' 'ExecStart=/usr/bin/sleep infinity'
+  ## The test suspends more often than systemd lets a service start by default.
+  write_unit "${units}/sdwdate.service" '[Unit]' 'StartLimitIntervalSec=0' \
+    '[Service]' 'RuntimeDirectory=sdwdate' 'RuntimeDirectoryPreserve=yes' 'ExecStart=/usr/bin/sleep infinity'
+  write_unit "${units}/tor.service" '[Unit]' 'StartLimitIntervalSec=0' '[Service]' 'ExecStart=/usr/bin/sleep infinity'
   write_unit "${units}/suspend-test.target" '[Unit]' 'Requires=sysinit.target' 'After=sysinit.target'
   write_unit "${units}/suspend-test.service" '[Unit]' 'Wants=sdwdate.service tor.service' \
     'After=sdwdate.service tor.service whonix-firewall.service' 'SuccessAction=exit' 'FailureAction=exit' \
