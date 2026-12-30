@@ -50,15 +50,12 @@ mount --rbind -- /dev "${root}/dev"
 mount --rbind -- /sys "${root}/sys"
 mount --bind -- "${output}" "${root}/mnt"
 
-mkdir --parents -- "${root}/run/lock" "${root}/run/systemd" "${root}/var/lib" "${root}/var/log" "${root}/var/tmp"
+mkdir --parents -- "${root}/run/lock" "${root}/run/qubes" "${root}/run/systemd" "${root}/var/lib" "${root}/var/log" "${root}/var/tmp"
 ln --symbolic -- /run "${root}/var/run"
 ## systemctl and the journal of the machine. The service is not installed there.
 mount --rbind -- /run/systemd "${root}/run/systemd"
 ## qubesdb-read talks to the real QubesDB.
-mount --bind -- /run/qubes "${root}/run/qubes" 2>/dev/null || {
-  mkdir -- "${root}/run/qubes"
-  mount --bind -- /run/qubes "${root}/run/qubes"
-}
+mount --bind -- /run/qubes "${root}/run/qubes"
 
 cd -- "${root}"
 pivot_root . .
