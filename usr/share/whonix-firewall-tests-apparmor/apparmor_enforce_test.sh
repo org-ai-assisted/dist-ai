@@ -16,9 +16,9 @@
 ## editor, and sudo asking for a password in reloadfirewall.
 ##
 ## The enforced part needs a Qubes VM, for QubesDB, that does not have the package
-## installed: systemctl would reach the firewall service of the machine. It loads the profiles into the
-## kernel of the machine and unloads them on exit. The firewall of the machine is
-## not touched: everything runs in namespaces of its own.
+## installed: systemctl would reach the firewall service of the machine. It loads the
+## profiles into the kernel of the machine and unloads them on exit. The firewall of
+## the machine is not touched: everything runs in namespaces of its own.
 
 set -o errexit
 set -o nounset
@@ -58,6 +58,12 @@ if grep --line-number --extended-regexp -- '^[^#]*qubesdb-[^[:space:]]*[[:space:
   fail "qubesdb-read runs unconfined"
 else
   pass "qubesdb-read does not run unconfined"
+fi
+if grep --line-number --extended-regexp -- '^[^#]*capability[^,]*[[:space:]]dac_' \
+  "${profile_dir}/whonix-firewall" "${profile_dir}/abstractions/whonix-firewall"; then
+  fail "the profiles let root into the private files of users"
+else
+  pass "the profiles do not let root into the private files of users"
 fi
 
 if ! [ -e /usr/share/qubes/marker-vm ]; then
@@ -209,7 +215,10 @@ done
 
 position="$(log_position)"
 run_all enforced
-run_denials="$(denials "${position}")"
+## Started from a private folder, each program tries to look up its path. Being denied
+## that is harmless, as the comparison below shows. The capability would open the files
+## of every user that a rule names, such as .bash_history.
+run_denials="$(denials "${position}" | { grep --invert-match --extended-regexp -- ' capname="dac_(override|read_search)"' || true; })"
 if [ -z "${run_denials}" ]; then
   pass "no denials"
 else
