@@ -114,7 +114,7 @@ for root in "$@"; do
    [ -z "${seen_base[${base}]:-}" ] || die "duplicate site-root basename '${base}'"
    seen_base[${base}]=1
    [ -f "${pages_src}/${base}.conf" ] || die "no representative page list: ${pages_src}/${base}.conf"
-   rsync --archive --exclude='.git' -- "${root}/" "${staging}/roots/${base}/"
+   stage_site_root "${root}" "${staging}/roots/${base}"
    sites+=( "${base}" )
 done
 

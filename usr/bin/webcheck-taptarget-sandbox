@@ -109,9 +109,8 @@ if ! sandbox_has test -x "${SANDBOX_VENV_PY}"; then
       || die 'Playwright venv still absent after provisioning'
 fi
 
-## Host staging holds a COPY of the webcheck core + every site tree before the sandbox sync; the
-## wiki trees are large and overflow the small /tmp tmpfs, so stage on ample persistent disk under
-## $HOME (an ENOSPC mid-rsync reads as a lane failure, not a result). Mirrors webcheck-axe-sandbox.
+## Stage under $HOME, on the filesystem of the site checkouts: stage_site_root links there. On the
+## small /tmp tmpfs it would have to copy (an ENOSPC mid-rsync reads as a lane failure, not a result). Mirrors webcheck-axe-sandbox.
 : "${WEBCHECK_TAPTARGET_TMP:=${XDG_CACHE_HOME:-${HOME}/.cache}/webcheck-taptarget-sandbox-tmp}"
 mkdir --parents -- "${WEBCHECK_TAPTARGET_TMP}"
 staging="$(mktemp --directory -- "${WEBCHECK_TAPTARGET_TMP}/webcheck-taptarget-sandbox.XXXXXX")"
@@ -141,7 +140,7 @@ for root in "$@"; do
    base="$(basename -- "${root}")"
    [ -z "${seen_base[${base}]:-}" ] || die "duplicate site-root basename '${base}'"
    seen_base[${base}]=1
-   rsync --archive --exclude='.git' -- "${root}/" "${staging}/roots/${base}/"
+   stage_site_root "${root}" "${staging}/roots/${base}"
    remote_roots+=( "${SANDBOX_WORKDIR}/roots/${base}" )
 done
 

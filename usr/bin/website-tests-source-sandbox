@@ -111,7 +111,7 @@ for pair in "$@"; do
     override=''
   fi
   mkdir --parents -- "${staging}/${staged}"
-  rsync --archive --exclude='.git' -- "${root}/" "${staging}/${staged}/" || die "cannot copy ${root}"
+  stage_site_root "${root}" "${staging}/${staged}" || die "cannot copy ${root}"
   remote_env+=("${variable}=${override}")
 done
 

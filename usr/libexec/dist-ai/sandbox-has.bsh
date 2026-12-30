@@ -30,6 +30,16 @@ sandbox_has(){
   [ "${rc}" -eq 0 ]
 }
 
+## stage_site_root ROOT DEST -- stage a whole site for the sync without a second copy on disk: the files
+## are hard links to ROOT. A wiki is ~500 MB and several checks stage it at once, which fills /home.
+## Never write to a staged file: that changes the site itself. rsync copies where it cannot link (DEST on
+## another filesystem).
+stage_site_root(){
+  local root
+  root="$(readlink --canonicalize-existing -- "$1")" || return 1
+  rsync --archive --exclude='.git' --link-dest="${root}" -- "${root}/" "$2/"
+}
+
 ## Set the machine the website checks run on, unless the caller chose one. `sandbox` has no default of
 ## its own, and a check that dies on "no target" blocks the publish gate. The server, not a local qube:
 ## browser runs take hours of CPU and slow down every qube on the operator's computer.

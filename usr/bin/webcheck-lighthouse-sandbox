@@ -103,7 +103,7 @@ for root in "$@"; do
    base="$(basename -- "${root}")"
    [ -z "${seen_base[${base}]:-}" ] || die "duplicate site-root basename '${base}'"
    seen_base[${base}]=1
-   rsync --archive --exclude='.git' -- "${root}/" "${staging}/roots/${base}/"
+   stage_site_root "${root}" "${staging}/roots/${base}"
    remote_roots+=( "${SANDBOX_WORKDIR}/roots/${base}" )
 done
 

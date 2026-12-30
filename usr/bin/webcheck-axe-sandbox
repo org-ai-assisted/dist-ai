@@ -177,10 +177,9 @@ done
 
 ## --- stage the webcheck core, the baselines, and each site root, then run in the sandbox ------
 
-## Host staging holds a full COPY of every site tree before the sandbox sync; the wiki trees are
-## ~2GB combined and overflow the small /tmp tmpfs (libpam-tmpdir points TMPDIR there, ~800MB).
-## Stage on ample persistent disk under $HOME -- an ENOSPC mid-rsync reads as a lane failure, not
-## an a11y result. Mirrors webcheck-vnu-sandbox. Override WEBCHECK_AXE_TMP for another disk.
+## Stage under $HOME, on the filesystem of the site checkouts: stage_site_root links there. On the
+## small /tmp tmpfs it would have to copy, and an ENOSPC mid-rsync reads as a lane failure, not an
+## a11y result. Mirrors webcheck-vnu-sandbox. Override WEBCHECK_AXE_TMP for another disk.
 : "${WEBCHECK_AXE_TMP:=${XDG_CACHE_HOME:-${HOME}/.cache}/webcheck-axe-sandbox-tmp}"
 mkdir --parents -- "${WEBCHECK_AXE_TMP}"
 staging="$(mktemp --directory -- "${WEBCHECK_AXE_TMP}/webcheck-axe-sandbox.XXXXXX")"
@@ -213,7 +212,7 @@ for root in "$@"; do
    base="$(basename -- "${root}")"
    [ -z "${seen_base[${base}]:-}" ] || die "duplicate site-root basename '${base}'"
    seen_base[${base}]=1
-   rsync --archive --exclude='.git' -- "${root}/" "${staging}/roots/${base}/"
+   stage_site_root "${root}" "${staging}/roots/${base}"
    remote_roots+=( "${SANDBOX_WORKDIR}/roots/${base}" )
 done
 

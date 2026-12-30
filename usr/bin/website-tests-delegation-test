@@ -260,7 +260,11 @@ if ! "${stub_dir}/exec-probe" 2>/dev/null; then
    exit 1
 fi
 marker="${stub_dir}/driver-invoked"
-cleanup(){ safe-rm --recursive --force -- "${stub_dir}" "${pyshadow}"; }
+link_dir=''
+cleanup(){
+   safe-rm --recursive --force -- "${stub_dir}" "${pyshadow}"
+   [ -z "${link_dir}" ] || safe-rm --recursive --force -- "${link_dir}"
+}
 trap cleanup EXIT
 printf '%s\n' '#!/bin/bash' 'exit 0' > "${stub_dir}/sandbox"
 cat > "${stub_dir}/driver" <<'STUB'
@@ -658,6 +662,46 @@ else
 fi
 printf '%s\n' '#!/bin/bash' 'exit 0' > "${stub_dir}/sandbox"
 chmod +x -- "${stub_dir}/sandbox"
+
+## Scenario 10: no driver may stage a second copy of a whole site: several run at once, and a wiki is
+## ~500 MB. The staged page must be the same file on disk as the page of the site. The site lies under
+## ~/.cache, on the filesystem the drivers stage on: elsewhere they have to copy.
+mkdir --parents -- "${HOME}/.cache"
+link_dir="$(mktemp --directory --tmpdir="${HOME}/.cache" website-tests-link.XXXXXX)"
+## A name that every driver knows: domsnap needs a page list for it.
+link_root="${link_dir}/output-lies.github.io"
+mkdir --parents -- "${link_root}/.git"
+printf '%s\n' '<!doctype html><title>t</title>' > "${link_root}/index.html"
+printf '%s\n' 'x' > "${link_root}/.git/config"
+cat > "${stub_dir}/sandbox" <<'SBSTUB'
+#!/bin/bash
+if [ "$1" = 'sync' ]; then
+   find "$3" -samefile "${LINK_ROOT}/index.html" -printf 'linked\n' >> "${LINK_CAPTURE}"
+   find "$3" -path '*/.git/config' -printf 'git\n' >> "${LINK_CAPTURE}"
+fi
+exit 0
+SBSTUB
+chmod +x -- "${stub_dir}/sandbox"
+link_cap="${stub_dir}/link-capture"
+for driver in website-tests website-tests-source webcheck-axe webcheck-domsnap webcheck-lighthouse webcheck-lint webcheck-taptarget webcheck-vnu; do
+   link_arg="${link_root}"
+   [ "${driver}" != 'website-tests-source' ] || link_arg="output-lies.github.io=${link_root}"
+   safe-rm --force -- "${link_cap}"
+   env --unset=DIST_AI_IN_SANDBOX --unset=WEBSITE_TESTS_NO_SANDBOX \
+       PATH="${stub_dir}:${PATH}" QUBE_CTL_TARGET='temp-claude' WEBCHECK_NO_LOCAL=1 \
+       LINK_ROOT="${link_root}" LINK_CAPTURE="${link_cap}" \
+       "${script_dir}/${driver}-sandbox" "${link_arg}" > "${out}" 2>&1 || true
+   if [ "$(cat -- "${link_cap}" 2>/dev/null)" = 'linked' ]; then
+      pass "${driver}-sandbox: stages the site as links, without .git"
+   else
+      fail "${driver}-sandbox: staged '$(cat -- "${link_cap}" 2>/dev/null || true)', want one linked page; output: $(tail -n 2 -- "${out}")"
+   fi
+done
+if [ -f "${link_root}/index.html" ]; then
+   pass 'the cleanup of the staging folder leaves the site alone'
+else
+   fail 'the cleanup of the staging folder removed the page of the site'
+fi
 
 printf '%s\n' "website-tests-delegation-test: ${pass_count} pass, ${fail_count} fail, 0 skip"
 [ "${fail_count}" -eq 0 ]

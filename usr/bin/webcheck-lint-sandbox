@@ -113,7 +113,7 @@ for root in "$@"; do
       die "duplicate site-root basename '${base}' -- roots must have distinct names"
    fi
    seen_base[${base}]=1
-   rsync --archive --exclude='.git' -- "${root}/" "${staging}/roots/${base}/"
+   stage_site_root "${root}" "${staging}/roots/${base}"
    remote_roots+=( "roots/${base}" )
 done
 
