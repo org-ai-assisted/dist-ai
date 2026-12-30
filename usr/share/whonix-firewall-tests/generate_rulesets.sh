@@ -120,8 +120,11 @@ generate() {
     exit 1
   fi
   ## nft runs outside of the throwaway root and quotes an included file in its errors.
-  if grep --quiet --fixed-strings -- include "${work_dir}/${name}.nft"; then
-    printf '%s\n' "ERROR: ${name}: refusing a ruleset with 'include'" >&2
+  ## Only status 1 means that there is none: a failed grep must not let one through.
+  local grep_rc=0
+  grep --quiet --fixed-strings -- include "${work_dir}/${name}.nft" || grep_rc="$?"
+  if [ "${grep_rc}" -ne 1 ]; then
+    printf '%s\n' "ERROR: ${name}: refusing a ruleset with 'include' (grep exited ${grep_rc})" >&2
     exit 1
   fi
   ## Only a complete ruleset gets its final name.
