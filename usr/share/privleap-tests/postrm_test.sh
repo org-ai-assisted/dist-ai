@@ -8,7 +8,8 @@
 ## The real privleap.postrm must succeed when privleapd is not loaded: that is the
 ## case for a purge after a removal, and a failure there leaves dpkg with an error.
 ##
-## Needs PRIVLEAP_REPO: an installed package has no debian folder.
+## Needs PRIVLEAP_REPO: the installed postrm also holds the commands of debhelper,
+## which would act on the running system.
 
 set -o errexit
 set -o nounset

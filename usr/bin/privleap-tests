@@ -139,7 +139,8 @@ printf '%s\n' ''
 printf '%s\n' '############ privleapd.service W^X static lint ############'
 run_one "${tests_dir}/service_hardening_test.py"
 printf '%s\n' ''
-## An installed package has no maintainer script to test.
+## Only from a checkout: the installed postrm also holds the commands of debhelper,
+## which would act on the running system.
 if [ -n "${PRIVLEAP_REPO:-}" ]; then
   printf '%s\n' '################# maintainer script test ##################'
   "${tests_dir}/postrm_test.sh" || overall=1
