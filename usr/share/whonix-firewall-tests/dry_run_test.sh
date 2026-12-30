@@ -76,7 +76,7 @@ for ruleset in "${rulesets}"/*.nft; do
   fi
 done
 
-urpf_chain='add chain inet filter prerouting { type filter hook prerouting priority raw; }'
+urpf_chain='add chain inet filter prerouting { type filter hook prerouting priority raw; policy accept; }'
 urpf_rule='add rule inet filter prerouting .*fib saddr . iif oif missing counter drop'
 
 contains gateway-default \

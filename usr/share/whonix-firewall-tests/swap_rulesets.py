@@ -168,7 +168,7 @@ def main() -> None:
             os.kill(pid, signal.SIGKILL)
             os.waitpid(pid, 0)
 
-    kept = set(handles) <= set(filter_handles())
+    kept = bool(handles) and set(handles) <= set(filter_handles())
     print("chains kept", "yes" if kept else "no")
     for (direction, name), sock in receivers.items():
         try:
