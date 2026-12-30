@@ -130,7 +130,8 @@ run_case() {
 run_all() {
   local role pid pids=()
   for role in gateway workstation host; do
-    run_case "$1/${role}-direct" "${role}" /usr/bin/whonix_firewall &
+    ## As with sudo from the home folder of a user.
+    run_case "$1/${role}-direct" "${role}" env --chdir=/home/user /usr/bin/whonix_firewall &
     pids+=( "$!" )
     run_case "$1/${role}-service" "${role}" /usr/libexec/whonix-firewall/enable-firewall &
     pids+=( "$!" )
@@ -173,6 +174,11 @@ sed --expression='s/flags=(attach_disconnected,complain)/flags=(attach_disconnec
   -- "${profile_dir}/whonix-firewall" > "${profiles}/whonix-firewall"
 touch -- "${profiles}/local/whonix-firewall"
 loaded=1
+## The kernel needs 512 KB of contiguous memory for a profile of this size. In
+## fragmented memory it reports "Out of memory", however much is free. The page
+## cache fragments it. Compacting it instead does not help.
+sync
+sysctl --quiet --write vm.drop_caches=3
 apparmor_parser --add --skip-cache --Include "${profiles}" -- "${profiles}/whonix-firewall"
 check_eq "$(grep --fixed-strings -- whonix /sys/kernel/security/apparmor/profiles | sed --expression='s/.* //' | sort --unique)" \
   "(enforce)" "the profiles are enforced"

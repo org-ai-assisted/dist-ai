@@ -39,8 +39,10 @@ if [ "$$" != "1" ]; then
 fi
 
 mount --types tmpfs --options mode=0755 tmpfs "${root}"
-mkdir -- "${root}"/{dev,etc,mnt,proc,root,run,sys,tmp,usr,var}
+mkdir -- "${root}"/{dev,etc,home,mnt,proc,root,run,sys,tmp,usr,var}
 chmod -- 1777 "${root}/tmp"
+## Not accessible to root without a capability.
+install --directory --mode=0700 --owner=nobody -- "${root}/home/user"
 ln --symbolic -- usr/bin usr/sbin usr/lib usr/lib64 "${root}"
 
 mount --types overlay --options "ro,lowerdir=${role_layer}/usr:${layers}/usr:/usr" overlay "${root}/usr"
