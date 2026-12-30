@@ -13,7 +13,7 @@
 ## compared to those of an unconfined run.
 ##
 ## Not covered: firewall30default and firewall50user, which open a graphical
-## editor.
+## editor, and sudo asking for a password in reloadfirewall.
 ##
 ## The enforced part needs a Qubes VM, for QubesDB, that does not have the package
 ## installed: systemctl would reach the firewall service of the machine. It loads the profiles into the
@@ -140,12 +140,13 @@ run_all() {
   done
   run_case "$1/lockdown" broken /usr/libexec/whonix-firewall/enable-firewall &
   pids+=( "$!" )
-  ## These two do not end by themselves. The service sets NoNewPrivileges.
+  ## These two do not end by themselves. The service sets NoNewPrivileges. The user
+  ## starts reloadfirewall from the desktop.
   run_case "$1/restarter" workstation \
     timeout 5 setpriv --no-new-privs -- /usr/libexec/whonix-firewall/firewall-restarter &
   pids+=( "$!" )
   run_case "$1/reload" workstation \
-    timeout 15 /usr/libexec/whonix-firewall/reloadfirewall &
+    timeout 15 setpriv --reuid=user --regid=user --init-groups -- /usr/libexec/whonix-firewall/reloadfirewall &
   pids+=( "$!" )
   ## Each run has namespaces of its own.
   for pid in "${pids[@]}"; do
