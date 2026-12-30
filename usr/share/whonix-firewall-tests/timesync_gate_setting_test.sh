@@ -44,7 +44,7 @@ if [ "$(id -u)" != "0" ]; then
 fi
 
 ## SETTING: enabled, disabled or missing. STATE: synced, unsynced or template.
-## EXPECTED: the script that finishes, or 'none' if whonix_firewall has to fail.
+## EXPECTED: the script that finishes, with the role for timesync-gate, or 'none' if whonix_firewall has to fail.
 ## Usage: check ROLE SETTING STATE EXPECTED [CONFIG]
 check() {
   local role="$1" setting="$2" state="$3" expected="$4" config="${5:-}"
@@ -85,6 +85,9 @@ check() {
     "${script_dir}/enter_root.sh" "${root}" "${firewall_repo}" "${helper_scripts}" /etc/passwd \
       env PATH=/package:/usr/sbin:/usr/bin /package/whonix_firewall --dry-run 2>&1)" || rc="$?"
   loaded="$(sed --quiet --expression='s/.* - \(.*\) - OK: Firewall will not be loaded because dry-run is set$/\1/p' <<< "${output}" | tail --lines=1)"
+  if [ "${loaded}" = "timesync-gate" ]; then
+    loaded+=" $(sed --quiet --expression='s/.* - OK: Networking of this \(.*\) is blocked until .*/\1/p' <<< "${output}")"
+  fi
   if [ "${rc}" -ne 0 ]; then
     loaded=none
   fi
@@ -96,7 +99,7 @@ check() {
 
 for role in gateway workstation; do
   check "${role}" disabled unsynced "whonix-${role}-firewall"
-  check "${role}" enabled unsynced timesync-gate
+  check "${role}" enabled unsynced "timesync-gate ${role}"
   check "${role}" enabled synced "whonix-${role}-firewall"
   check "${role}" missing unsynced none
   ## The gate would let Tor or sdwdate connect without the VPN.
