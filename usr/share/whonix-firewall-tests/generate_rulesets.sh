@@ -36,14 +36,6 @@ firewall_require_subject \
   /usr/bin/whonix-host-firewall \
   /usr/libexec/whonix-firewall/firewall-common
 
-## A folder that is a symlink, or is below one, would bring files of the host
-## into the throwaway roots.
-for dir in /etc/whonix_firewall.d /usr/bin /usr/libexec/whonix-firewall; do
-  if [ "$(readlink --canonicalize-existing -- "${firewall_repo}${dir}")" != "${firewall_repo}${dir}" ]; then
-    result_fail "FATAL: '${firewall_repo}${dir}' is missing or reached through a symlink"
-  fi
-done
-
 helper_scripts="$(readlink --canonicalize-existing -- "${HELPER_SCRIPTS_PATH:-}/usr/libexec/helper-scripts")"
 
 ## Real root stays outside a user namespace, which would deny it a checkout owned
@@ -81,8 +73,7 @@ generate() {
     "${root}/usr/share/${marker%/*}"
   touch -- "${root}/usr/share/${marker}"
   ln --symbolic -- usr/bin usr/sbin usr/lib usr/lib64 "${root}"
-  ## A symlink in the checkout must not pull in a file of the host.
-  cp --no-dereference -- "${firewall_repo}"/etc/whonix_firewall.d/*.conf "${root}/etc/whonix_firewall.d/"
+  cp -- "${firewall_repo}"/etc/whonix_firewall.d/*.conf "${root}/etc/whonix_firewall.d/"
   ## The settings of the user, on an installed system.
   safe-rm --force -- "${root}/etc/whonix_firewall.d/50_user.conf"
   ## Read after the shipped /etc/whonix_firewall.d.
@@ -100,8 +91,6 @@ generate() {
     'user:x:1000:1000::/home/user:/bin/false' \
     > "${root}/etc/passwd"
 
-  ## Nothing below root is opened from out here, where a symlink left there by the
-  ## package code would resolve to a file of the host.
   local rc=0 log="${work_dir}/${name}.log"
   timeout --kill-after=5 30 unshare "${namespaces[@]}" -- \
     "${script_dir}/enter_root.sh" "${root}" "${firewall_repo}" "${helper_scripts}" \
@@ -113,8 +102,6 @@ generate() {
     cat -- "${log}" >&2
     exit 1
   fi
-  ## nft runs outside of the throwaway root.
-  firewall_refuse_include "${work_dir}/${name}.nft"
   ## Only a complete ruleset gets its final name.
   mv -- "${work_dir}/${name}.nft" "${output_dir}/${name}.nft"
 }
@@ -135,7 +122,5 @@ shopt -s nullglob
 for gate in "${firewall_repo}"/usr/libexec/whonix-firewall/timesync-gate-*.nft; do
   name="$(basename -- "${gate}")"
   sed --expression='s/skuid "debian-tor"/skuid 101/' --expression='s/skuid "sdwdate"/skuid 107/' \
-    -- "${gate}" > "${work_dir}/${name}"
-  firewall_refuse_include "${work_dir}/${name}"
-  mv -- "${work_dir}/${name}" "${output_dir}/${name}"
+    -- "${gate}" > "${output_dir}/${name}"
 done

@@ -65,9 +65,6 @@ mount --bind --options ro -- /dev/null "${root}/dev/null"
 ## or remount the binds writable. Real root still has to execute a checkout owned
 ## by another user.
 ##
-## FILE is read in there too: COMMAND may have made it, or a folder above it, a
-## symlink, which must not resolve to a file of the host.
-##
 ## Without capabilities, real root may still signal and trace other processes of
 ## root and connect to services of the host. In namespaces of its own it sees
 ## none of them, and nothing it starts outlives it. A session of its own keeps
