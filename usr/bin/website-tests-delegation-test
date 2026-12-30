@@ -688,9 +688,9 @@ for driver in website-tests website-tests-source webcheck-axe webcheck-domsnap w
    [ "${driver}" != 'website-tests-source' ] || link_arg="output-lies.github.io=${link_root}"
    safe-rm --force -- "${link_cap}"
    env --unset=DIST_AI_IN_SANDBOX --unset=WEBSITE_TESTS_NO_SANDBOX \
+       --unset=XDG_CACHE_HOME --unset=WEBCHECK_AXE_TMP --unset=WEBCHECK_DOMSNAP_TMP --unset=WEBCHECK_LIGHTHOUSE_TMP \
+       --unset=WEBCHECK_LINT_TMP --unset=WEBCHECK_TAPTARGET_TMP --unset=WEBCHECK_VNU_TMP \
        PATH="${stub_dir}:${PATH}" QUBE_CTL_TARGET='temp-claude' WEBCHECK_NO_LOCAL=1 \
-       WEBCHECK_AXE_TMP="${link_dir}" WEBCHECK_DOMSNAP_TMP="${link_dir}" WEBCHECK_LIGHTHOUSE_TMP="${link_dir}" \
-       WEBCHECK_LINT_TMP="${link_dir}" WEBCHECK_TAPTARGET_TMP="${link_dir}" WEBCHECK_VNU_TMP="${link_dir}" \
        LINK_ROOT="${link_root}" LINK_CAPTURE="${link_cap}" \
        "${script_dir}/${driver}-sandbox" "${link_arg}" > "${out}" 2>&1 || true
    if [ "$(cat -- "${link_cap}" 2>/dev/null)" = 'linked' ]; then
