@@ -15,7 +15,8 @@
 ## Not covered: firewall30default and firewall50user, which open a graphical
 ## editor.
 ##
-## The enforced part needs a Qubes VM, for QubesDB. It loads the profiles into the
+## The enforced part needs a Qubes VM, for QubesDB, that does not have the package
+## installed: systemctl would reach the firewall service of the machine. It loads the profiles into the
 ## kernel of the machine and unloads them on exit. The firewall of the machine is
 ## not touched: everything runs in namespaces of its own.
 
@@ -52,7 +53,7 @@ fi
 
 profile_dir="${firewall_repo}/etc/apparmor.d"
 
-if grep --line-number --extended-regexp -- '^[^#]*qubesdb-(read|cmd)[[:space:]]+[[:alpha:]]*[uU]x' \
+if grep --line-number --extended-regexp -- '^[^#]*qubesdb-[^[:space:]]*[[:space:]]+[[:alpha:]]*[uU]x' \
   "${profile_dir}/whonix-firewall" "${profile_dir}/abstractions/whonix-firewall"; then
   fail "qubesdb-read runs unconfined"
 else
@@ -66,8 +67,8 @@ if ! [ -e /usr/share/qubes/marker-vm ]; then
   result_skip_env_unmet "the enforced run needs a Qubes VM, for QubesDB"
 fi
 
-if grep --quiet --fixed-strings -- whonix /sys/kernel/security/apparmor/profiles; then
-  result_fail "FATAL: this machine has the profiles of whonix-firewall loaded; not replacing them"
+if [ -e /usr/bin/whonix_firewall ] || grep --quiet --fixed-strings -- whonix /sys/kernel/security/apparmor/profiles; then
+  result_fail "FATAL: this machine has whonix-firewall installed or its profiles loaded"
 fi
 
 work_dir="$(mktemp --directory)"
@@ -76,7 +77,8 @@ loaded=""
 # shellcheck disable=SC2317  # invoked by the EXIT trap
 cleanup() {
   if [ -n "${loaded}" ]; then
-    apparmor_parser --remove --Include "${profiles}" -- "${profiles}/whonix-firewall"
+    ## Fails for a profile that could not be loaded.
+    apparmor_parser --remove --Include "${profiles}" -- "${profiles}/whonix-firewall" || true
   fi
   safe-rm --recursive --force -- "${work_dir}"
 }
@@ -128,7 +130,7 @@ run_case() {
 
 ## $1: unconfined or enforced
 run_all() {
-  local role pid pids=()
+  local role pid pids=() failed=0
   for role in gateway workstation host; do
     ## As with sudo from the home folder of a user.
     run_case "$1/${role}-direct" "${role}" env --chdir=/home/user /usr/bin/whonix_firewall &
@@ -147,8 +149,11 @@ run_all() {
   pids+=( "$!" )
   ## Each run has namespaces of its own.
   for pid in "${pids[@]}"; do
-    wait "${pid}"
+    wait "${pid}" || failed=1
   done
+  if [ "${failed}" != "0" ]; then
+    result_fail "FATAL: could not set up every run"
+  fi
 }
 
 log_position() {
@@ -246,7 +251,7 @@ for name in gateway-direct workstation-direct host-direct lockdown reload; do
   fi
 done
 for key in /qubes-gateway /qubes-primary-dns /qubes-secondary-dns; do
-  address="$(qubesdb-read "${key}")"
+  address="$(qubesdb-read "${key}")" || result_fail "FATAL: QubesDB lacks ${key}: this VM needs a NetVM"
   if grep --quiet --fixed-strings -- "ip daddr ${address} udp dport 53" "${work_dir}/enforced/workstation-direct/generated.nft"; then
     pass "workstation: the ruleset has the address of ${key}"
   else

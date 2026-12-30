@@ -9,8 +9,7 @@
 ## Exits 78 (SKIP) outside a Qubes VM. A suite of its own, so that a CI which
 ## authorizes that skip does not authorize one of whonix-firewall-tests.
 ##
-## Targets the installed package by default; set WHONIX_FIREWALL_REPO to test a
-## checkout.
+## Set WHONIX_FIREWALL_REPO to the checkout to test.
 
 set -o errexit
 set -o nounset
