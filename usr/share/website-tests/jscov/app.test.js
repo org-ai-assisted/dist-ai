@@ -2445,6 +2445,22 @@ test("table expand: caption gets an Expand button that opens a cloned-table moda
   assert.ok(!modal.querySelector("#row1"), "ids stripped from the clone");
 });
 
+test("table expand: a footnote link closes the modal, a link to another page does not", () => {
+  const w = load('<div class="wiki-content"><table><caption>Compare</caption><tr>' +
+    '<td><a class="page" href="./Other.html">o</a> <a class="note" href="#cite_note-1">[1]</a></td></tr></table>' +
+    '<ol><li id="cite_note-1">note</li></ol></div>');
+  w.document.querySelector(".expand-table-button").dispatchEvent(new w.Event("click", { bubbles: true }));
+  const modal = w.document.querySelector(".table-expand-modal");
+  // Stop jsdom from navigating; the app's own handler sits on the document as well.
+  w.addEventListener("click", (e) => e.preventDefault());
+  const click = (sel) => modal.querySelector(sel).dispatchEvent(new w.MouseEvent("click", { bubbles: true, cancelable: true }));
+  click("a.page");
+  assert.ok(modal.classList.contains("active"), "a link to another page leaves the modal open");
+  click("a.note");
+  assert.ok(!modal.classList.contains("active"), "the footnote is behind the modal, so it closes");
+  assert.ok(!w.document.body.classList.contains("mini-modal-active"), "the page can scroll again");
+});
+
 test("comparison-more: JS reveals the control, collapses extras, button toggles them", () => {
   const w = load('<div class="wiki-content"><table class="comparison-table"><tbody>' +
     '<tr><td>Primary</td></tr>' +
