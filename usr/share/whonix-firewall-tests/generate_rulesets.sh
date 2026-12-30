@@ -12,6 +12,11 @@
 ## system paths, while /etc, /run, /var and /usr/share hold only what the
 ## configuration defines.
 ##
+## The throwaway root contains bugs, not attacks. Threat model C, same principal: a
+## checkout is the tester's own code, and other tests of this suite run its scripts
+## without isolation. So symlinks and nft includes in it are not checked. Test the
+## checkout of somebody else only on a disposable machine.
+##
 ## Replaces all *.nft files in OUTPUT_DIR.
 ##
 ## Usage: generate_rulesets.sh OUTPUT_DIR

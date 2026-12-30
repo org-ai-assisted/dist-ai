@@ -7,8 +7,7 @@
 
 ## generate_rulesets.sh runs the scripts of a checkout, possibly as real root. A bug
 ## in them must not reach the devices, processes and services of the host.
-## A checkout that attacks the host on purpose is out of scope: whoever tests it
-## already runs its code.
+## A checkout that attacks the host on purpose is out of scope, see generate_rulesets.sh.
 
 set -o errexit
 set -o nounset
