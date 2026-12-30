@@ -14,8 +14,9 @@
 dir_allows_exec() {
   local probe rc=0
   probe="$(mktemp --tmpdir="$1" exec-probe.XXXXXX 2>/dev/null)" || return 1
-  ## An own exit code: an empty file, as a full disk leaves it, runs and exits 0.
-  { printf '%s\n' '#!/bin/bash' 'exit 42' > "${probe}" && chmod u+x -- "${probe}"; } 2>/dev/null || true
+  ## An own exit code: an empty file, as a full disk leaves it, runs and exits 0. '>|' because the
+  ## caller may have set noclobber.
+  { printf '%s\n' '#!/bin/bash' 'exit 42' >| "${probe}" && chmod u+x -- "${probe}"; } 2>/dev/null || true
   "${probe}" 2>/dev/null || rc=$?
   ## Best effort: a bare CI runner has no safe-rm yet.
   safe-rm --force -- "${probe}" 2>/dev/null || true
@@ -36,7 +37,7 @@ use_exec_tmpdir() {
   fi
   for candidate in "${current}" "${fallback}"; do
     [[ "${candidate}" == /* ]] || continue
-    if [ "${candidate}" != "${current}" ]; then
+    if [ "${candidate}" = "${fallback}" ]; then
       mkdir --parents -- "${candidate}" 2>/dev/null || continue
     fi
     dir_allows_exec "${candidate}" || continue

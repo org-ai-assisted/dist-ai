@@ -95,6 +95,11 @@ check 'the notice names the refused folder' \
   "$(grep --count --fixed-strings -- "${work}/bad" "${work}/stderr")" '1'
 check 'a missing folder is replaced' \
   "$(resolve "TMPDIR=${work}/absent" "XDG_CACHE_HOME=${cache}")" "${replaced}"
+safe-rm --recursive --force -- "${cache}"
+check 'an inherited fallback that was cleaned up is created again' \
+  "$(resolve "TMPDIR=${fallback}" "XDG_CACHE_HOME=${cache}")" "${replaced}"
+check 'noclobber does not matter' \
+  "$(set -o noclobber; safe-rm --force -- "${work}/stderr"; resolve "TMPDIR=${work}/good")" "${good}"
 check 'a relative cache folder is ignored' \
   "$(resolve "TMPDIR=${work}/bad" 'XDG_CACHE_HOME=relative' "HOME=${work}")" \
   "0 ${work}/.cache/dist-ai-tests-tmp ${work}/.cache/dist-ai-tests-tmp"
@@ -117,7 +122,7 @@ check 'a folder on a full disk is replaced' \
 ## The orchestrator: found through a symlink, and listing needs no usable TMPDIR.
 ln --symbolic -- "$(readlink --canonicalize -- "${test_dir}/../../bin/dist-ai-tests-all")" "${work}/all"
 rc=0
-components="$(TMPDIR="${work}/absent" TMP="${work}" HOME="${work}/file" "${work}/all" --list-components)" || rc=$?
+components="$(env --unset=XDG_CACHE_HOME --unset=DIST_AI_TESTS_LOG_DIR TMPDIR="${work}/absent" TMP="${work}" HOME="${work}/file" "${work}/all" --list-components)" || rc=$?
 check 'dist-ai-tests-all lists through a symlink' "${rc}" '0'
 check 'and names its components' "$(grep --count --line-regexp -- 'developer-meta-files' <<< "${components}")" '1'
 
