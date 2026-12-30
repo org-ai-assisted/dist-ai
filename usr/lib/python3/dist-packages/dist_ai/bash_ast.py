@@ -173,7 +173,7 @@ class _TreeIndex:
 
     def of_type(self, type_name):
         if self._by_type is None:
-            by_type = {}
+            by_type: dict = {}
             for node in self.nodes():
                 by_type.setdefault(node.get("Type"), []).append(node)
             self._by_type = by_type
@@ -181,7 +181,7 @@ class _TreeIndex:
 
 
 ## The most recently parsed trees; bounded, so checking many files keeps only a few alive.
-_INDEXES = collections.deque(maxlen=8)
+_INDEXES: collections.deque = collections.deque(maxlen=8)
 
 
 def _index_of(node):

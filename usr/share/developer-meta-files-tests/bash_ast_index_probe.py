@@ -14,6 +14,7 @@
 import copy
 import os
 import sys
+from unittest import mock
 
 _LIB = os.path.join(
     os.path.dirname(os.path.dirname(os.path.dirname(
@@ -80,11 +81,8 @@ class CountingRoot(dict):
 
 
 real_loads = bash_ast.json.loads
-bash_ast.json.loads = lambda text: CountingRoot(real_loads(text))
-try:
+with mock.patch.object(bash_ast.json, "loads", lambda text: CountingRoot(real_loads(text))):
     counted = bash_ast.parse(SOURCE)
-finally:
-    bash_ast.json.loads = real_loads
 for _ in range(10):
     for type_name in TYPES:
         list(bash_ast.nodes_of_type(counted, type_name))
