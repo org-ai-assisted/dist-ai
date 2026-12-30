@@ -367,9 +367,9 @@ def check_added_file_indent(names, base_ref, staged_mode, base_cwd, source_rev):
     for ctx in contexts:
         if ctx is None or not ctx.is_shell or not ctx.source:
             continue
-        if ctx.has_rule_override(_INDENT_RULE) or ctx.has_waiver("indent-unit"):
-            continue
-        unit = _indent_unit(ctx.tree)
+        waived = ctx.has_rule_override(_INDENT_RULE) or ctx.has_waiver("indent-unit")
+        unit = None if waived else _indent_unit(ctx.tree)
+        ctx.release_tree()
         if unit is None or unit == 2:
             continue
         yield model.fail(

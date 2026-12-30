@@ -25,7 +25,7 @@ _LIB = os.path.join(
 if os.path.isdir(_LIB) and _LIB not in sys.path:
     sys.path.insert(0, _LIB)
 
-from dist_ai import bash_ast, context, engine  # noqa: E402
+from dist_ai import bash_ast, context, engine, gate  # noqa: E402
 from probe_report import check as _check, finish  # noqa: E402
 
 SOURCE = """\
@@ -112,5 +112,27 @@ for action in (engine.detect, engine.fix_source):
            alive_before and kept() is None)
     _check("the tree is still available after engine.%s" % action.__name__,
            len(list(bash_ast.call_exprs(held.tree))) > 5)
+
+    ## A rule that crashes fails its file only; the scan goes on.
+    with mock.patch.object(context.FileContext, "is_shell",
+                           mock.PropertyMock(side_effect=RuntimeError)):
+        try:
+            action(held)
+            crashed = False
+        except RuntimeError:
+            crashed = True
+    _check("engine.%s keeps no tree after a crash" % action.__name__,
+           crashed and held._tree is None)
+
+four = "#!/bin/bash\nif true; then\n    echo x\nfi\n"
+added = [context.FileContext("four.sh", four),
+         context.FileContext("waived.sh", four + "## style-ok: indent-unit\n")]
+with mock.patch.object(gate, "_added_shell_names", lambda *_args: ["four.sh", "waived.sh"]), \
+        mock.patch.object(gate.gitdiff, "blob_contexts", lambda *_args: added):
+    found = list(gate.check_added_file_indent(["four.sh", "waived.sh"], "HEAD", True, "/", ""))
+_check("the indent check of added files reports the unwaived file only",
+       [finding.path for finding in found] == ["four.sh"])
+_check("the indent check of added files keeps no trees",
+       [ctx._tree for ctx in added] == [None, None])
 
 sys.exit(finish())

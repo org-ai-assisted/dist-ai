@@ -18,6 +18,7 @@ mutates the file, and the gate's detect pass then re-reads it, so any violation 
 fix did not (or could not) remove is reported as the residual. There is nothing
 to keep in lockstep."""
 
+import functools
 import os
 
 from dist_ai import bash_ast
@@ -56,6 +57,19 @@ def oversized_finding(ctx):
     return None
 
 
+def _releases_tree(func):
+    """Free the file's AST when FUNC is done with it, also when a rule crashes: the
+    caller reports the crash and goes on with the next file."""
+    @functools.wraps(func)
+    def wrapper(ctx, *args, **kwargs):
+        try:
+            return func(ctx, *args, **kwargs)
+        finally:
+            ctx.release_tree()
+    return wrapper
+
+
+@_releases_tree
 def detect(ctx, include_text=False, include_external=False):
     """Findings for one FileContext. Shell rules run only on a parsed shell file;
     config rules self-select by path; text rules run when INCLUDE_TEXT. The shell
@@ -97,7 +111,6 @@ def detect(ctx, include_text=False, include_external=False):
         findings.extend(_run_rules(ctx, ruleset.TEXT_RULES))
     if include_external:
         findings.extend(_run_rules(ctx, ruleset.EXTERNAL_RULES))
-    ctx.release_tree()
     return findings
 
 
@@ -149,6 +162,7 @@ def _spans(edits):
     return [(edit.start, edit.end, edit.replacement) for edit in edits]
 
 
+@_releases_tree
 def fix_source(ctx):
     """Compute the fixed source for CTX without writing. Returns (new_source,
     {rule_id: count}). Two passes: AST rewriters on the parsed shell source, then
@@ -190,7 +204,6 @@ def fix_source(ctx):
             source = bash_ast.apply_edits(source, _spans(edits))
             counts.update(_count(edits))
 
-    ctx.release_tree()
     return source, counts
 
 
