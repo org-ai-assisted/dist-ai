@@ -122,7 +122,7 @@ check 'a folder on a full disk is replaced' \
 ## The orchestrator: found through a symlink, and listing needs no usable TMPDIR.
 ln --symbolic -- "$(readlink --canonicalize -- "${test_dir}/../../bin/dist-ai-tests-all")" "${work}/all"
 rc=0
-components="$(env --unset=XDG_CACHE_HOME --unset=DIST_AI_TESTS_LOG_DIR TMPDIR="${work}/absent" TMP="${work}" HOME="${work}/file" "${work}/all" --list-components)" || rc=$?
+components="$(unset XDG_CACHE_HOME DIST_AI_TESTS_LOG_DIR; TMPDIR="${work}/absent" TMP="${work}" HOME="${work}/file" "${work}/all" --list-components)" || rc=$?
 check 'dist-ai-tests-all lists through a symlink' "${rc}" '0'
 check 'and names its components' "$(grep --count --line-regexp -- 'developer-meta-files' <<< "${components}")" '1'
 
