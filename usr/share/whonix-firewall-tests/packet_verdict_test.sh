@@ -43,12 +43,8 @@ trap cleanup EXIT
 
 "${script_dir}/generate_rulesets.sh" "${work_dir}"
 
-## Real root needs no user namespace, which would deny it a checkout owned by
-## another user.
-namespaces=( --net --mount )
-if [ "$(id -u)" != "0" ]; then
-  namespaces+=( --user --map-root-user )
-fi
+## The user namespace is for root, too: root in a container may lack CAP_NET_ADMIN.
+namespaces=( --user --map-root-user --net --mount )
 
 names=( none )
 for ruleset in "${work_dir}"/*.nft; do
