@@ -237,6 +237,9 @@ add table inet filter
 add chain inet filter input { type filter hook input priority 0; policy drop; }
 add chain inet filter forward { type filter hook forward priority 0; policy drop; }
 add chain inet filter output { type filter hook output priority 0; policy drop; }
+add rule inet filter input counter drop
+add rule inet filter forward counter drop
+add rule inet filter output counter drop
 EOF
 )"
 ## Strip the shebang, comments and blank lines from the shipped ruleset.
