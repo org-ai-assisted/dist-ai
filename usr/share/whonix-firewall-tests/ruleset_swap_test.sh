@@ -48,6 +48,17 @@ cp -- "${script_dir}"/{ruleset_netns.sh,swap_rulesets.py} \
   "${firewall_repo}/usr/libexec/whonix-firewall/lockdown.nft" "${work_dir}/"
 printf '%s\n' 'add table inet filter' 'delete table inet filter' > "${work_dir}/empty.nft"
 
+## Forwarding is switched on through /proc/sys, which a container mounts read-only.
+## Make it writable in a mount namespace only. This takes root outside of the user
+## namespace, which has to respect the read-only mount.
+writable_sysctl=()
+if findmnt --mountpoint /proc/sys > /dev/null; then
+  # shellcheck disable=SC2016  # expanded by the inner shell
+  writable_sysctl=(
+    unshare --mount -- bash -c 'mount --options remount,bind,rw /proc/sys && exec "$@"' bash
+  )
+fi
+
 ## Usage: check_swap PACKETS_EXPECTED CHAINS_KEPT_EXPECTED RULESET...
 check_swap() {
   local expected="$1" kept="$2" name result rc=0
@@ -56,7 +67,7 @@ check_swap() {
   for name in "$@"; do
     rulesets+=( "${work_dir}/${name}.nft" )
   done
-  result="$(timeout --kill-after=5 60 unshare --user --map-root-user --net --mount -- \
+  result="$(timeout --kill-after=5 60 "${writable_sysctl[@]}" unshare --user --map-root-user --net --mount -- \
     bash "${work_dir}/ruleset_netns.sh" none 10 11 \
     python3 -Bsu "${work_dir}/swap_rulesets.py" 2 "${rulesets[@]}")" || rc="$?"
   check_eq "${rc}" 0 "$*: the rulesets load"
