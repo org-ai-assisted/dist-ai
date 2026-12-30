@@ -41,43 +41,17 @@ cleanup() {
 }
 trap cleanup EXIT
 
-"${script_dir}/generate_rulesets.sh" "${work_dir}"
-
-## The user namespace is for root, too: root in a container may lack CAP_NET_ADMIN.
-namespaces=( --user --map-root-user --net --mount )
-## It denies root a private checkout owned by another user, hence the copies.
-cp -- "${script_dir}/ruleset_netns.sh" "${script_dir}/packet_verdicts.sh" "${script_dir}/send_packets.py" "${work_dir}/"
-
-names=( none )
-for ruleset in "${work_dir}"/*.nft; do
-  names+=( "$(basename -- "${ruleset}" .nft)" )
-done
-
-declare -A pids
-for name in "${names[@]}"; do
-  ruleset="${work_dir}/${name}.nft"
-  if [ "${name}" = "none" ]; then
-    ruleset=none
-  fi
-  ## Through the interpreter: the temporary directory may be mounted noexec.
-  timeout --kill-after=5 120 unshare "${namespaces[@]}" -- \
-    bash "${work_dir}/ruleset_netns.sh" "${ruleset}" 10 11 bash "${work_dir}/packet_verdicts.sh" \
-    > "${work_dir}/${name}.verdicts" 2> "${work_dir}/${name}.log" &
-  pids["${name}"]="$!"
-done
+firewall_ruleset_start "${work_dir}" bash "${work_dir}/packet_verdicts.sh"
 
 declare -A sent nonfirst accepted discovery
 
 ## Fills the arrays with the verdicts of ruleset $1.
 load() {
-  local name="$1" rc=0 direction protocol case sent_count nonfirst_count accepted_count key
+  local name="$1" direction protocol case sent_count nonfirst_count accepted_count key
   sent=()
   nonfirst=()
   accepted=()
-  wait "${pids["${name}"]}" || rc="$?"
-  if [ "${rc}" -ne 0 ]; then
-    fail "${name}: packet_verdicts.sh exited ${rc}"
-    cat -- "${work_dir}/${name}.log" >&2
+  if ! firewall_ruleset_wait "${work_dir}" "${name}"; then
     return 1
   fi
   while read -r direction protocol case sent_count nonfirst_count accepted_count; do
@@ -101,7 +75,7 @@ if load none; then
 fi
 
 accepted_total=0
-for name in "${names[@]:1}"; do
+for name in "${firewall_ruleset_names[@]:1}"; do
   if ! load "${name}"; then
     continue
   fi

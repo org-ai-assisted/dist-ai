@@ -66,3 +66,47 @@ firewall_need_userns() {
     bash "$(readlink --canonicalize -- "$0")" "$@" || rc="$?"
   exit "${rc}"
 }
+
+## Generate every ruleset and start COMMAND on a machine per ruleset, all at once.
+## The first machine, 'none', has no ruleset. COMMAND finds copies of the helpers
+## of this folder in WORK_DIR.
+## Sets firewall_ruleset_names. Collect each result with firewall_ruleset_wait.
+## Usage: firewall_ruleset_start WORK_DIR COMMAND...
+firewall_ruleset_start() {
+  local work_dir="$1" name ruleset
+  shift
+  "${firewall_lib_dir}/generate_rulesets.sh" "${work_dir}"
+  ## The user namespace is for root, too: root in a container may lack CAP_NET_ADMIN.
+  local namespaces=( --user --map-root-user --net --mount )
+  ## It denies root a private checkout owned by another user, hence the copies.
+  cp -- "${firewall_lib_dir}"/{ruleset_netns.sh,packet_verdicts.sh,send_packets.py,connect_loopback.py} "${work_dir}/"
+  firewall_ruleset_names=( none )
+  for ruleset in "${work_dir}"/*.nft; do
+    firewall_ruleset_names+=( "$(basename -- "${ruleset}" .nft)" )
+  done
+  declare -gA firewall_ruleset_pids=()
+  for name in "${firewall_ruleset_names[@]}"; do
+    ruleset="${work_dir}/${name}.nft"
+    if [ "${name}" = "none" ]; then
+      ruleset=none
+    fi
+    ## Through the interpreter: the temporary directory may be mounted noexec.
+    timeout --kill-after=5 120 unshare "${namespaces[@]}" -- \
+      bash "${work_dir}/ruleset_netns.sh" "${ruleset}" 10 11 "$@" \
+      > "${work_dir}/${name}.verdicts" 2> "${work_dir}/${name}.log" &
+    firewall_ruleset_pids["${name}"]="$!"
+  done
+}
+
+## Wait for the machine with ruleset NAME. Its output is in WORK_DIR/NAME.verdicts.
+## Returns 1 and reports a failure if COMMAND failed. Needs harness.bash.
+## Usage: firewall_ruleset_wait WORK_DIR NAME
+firewall_ruleset_wait() {
+  local work_dir="$1" name="$2" rc=0
+  wait "${firewall_ruleset_pids["${name}"]}" || rc="$?"
+  if [ "${rc}" -ne 0 ]; then
+    fail "${name}: the command exited ${rc}"
+    cat -- "${work_dir}/${name}.log" >&2
+    return 1
+  fi
+}
