@@ -151,9 +151,54 @@ py_gate_output() {
    ) 2>&1 || true
 }
 
-## expect_rule <rule-tag> <sample-body> <present|absent>
+## Each expect_rule is one independent gate run and there are hundreds of them, so they run in the
+## background, 'rule_jobs' at a time. collect_rules prints their output in source order.
+rule_jobs="${DMF_TESTS_JOBS:-"$(nproc)"}"
+[ "${rule_jobs}" -ge 1 ] 2>/dev/null || rule_jobs=1
+rule_dir="${tmp_root}/rules"
+mkdir -- "${rule_dir}"
+rule_count=0
+
+## expect_rule <rule-tag> <sample-body> <present|absent> [<shebang>]
 ## Assert the gate output does / does not carry <rule-tag> for the sample body.
 expect_rule() {
+   while [ "$(jobs -r -p | wc -l)" -ge "${rule_jobs}" ]; do
+      wait -n || true
+   done
+   rule_count=$((rule_count + 1))
+   expect_rule_job "${rule_dir}/${rule_count}" "$@" &
+}
+
+## expect_rule_job <result-file> <expect_rule argument>...: ends with a '.ok' or '.bad' file.
+expect_rule_job() {
+   local result="$1"
+   shift
+   trap - EXIT
+   failures=0
+   expect_rule_now "$@" > "${result}.out" 2>&1
+   if [ "${failures}" -eq 0 ]; then
+      touch -- "${result}.ok"
+   else
+      touch -- "${result}.bad"
+   fi
+}
+
+## Wait for every expect_rule so far. One that recorded no pass counts as a failure, so a job
+## that was killed cannot go unnoticed.
+collect_rules() {
+   local index
+   wait || true
+   for ((index = 1; index <= rule_count; index++)); do
+      cat -- "${rule_dir}/${index}.out" || true
+      [ ! -e "${rule_dir}/${index}.ok" ] || continue
+      failures=$((failures + 1))
+      [ -e "${rule_dir}/${index}.bad" ] \
+         || printf '%s\n' "FAIL: expect_rule number ${index} recorded no result" >&2
+   done
+   printf '%s\n' "expect_rule: ${rule_count} assertion(s) collected"
+}
+
+expect_rule_now() {
    local tag body want out got shebang
    tag="$1"
    body="$2"
@@ -3084,6 +3129,7 @@ expect_rule 'R-220' "SKIP=77${nlreal}f() { local SKIP=\$?${sc} exit ${dq}\${SKIP
 expect_rule 'R-212' "apt-get install --ALLOW-DOWNGRADES foo" "present"
 expect_rule 'R-212' "apt-get install --Allow-Downgrades=false foo" "absent"
 
+collect_rules
 if [ "${failures}" -ne 0 ]; then
    printf '%s\n' "test_pre_push_static_style_rules: ${failures} assertion(s) FAILED." >&2
    exit 1
