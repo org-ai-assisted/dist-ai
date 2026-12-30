@@ -65,6 +65,8 @@ workdir="$(mktemp --directory)"
 ## variables refuses a binary folder whose path lacks 'derivative-binary'
 ## (a guard on its own 'rm --recursive'); honour it.
 bin_dir="${workdir}/derivative-binary"
+## What the sourced files printed. Shown on a failure, since it holds the reason.
+source_log="${workdir}/source.log"
 mkdir --parents -- "${bin_dir}"
 
 ## Resolve the two flags for a given set of PRESET env assignments by sourcing
@@ -87,10 +89,14 @@ resolve() {
        binary_build_folder_dist="${bin_dir}" \
        source_code_folder_dist="${dm_checkout}" \
        dist_build_source_run=true \
+       source_log="${source_log}" \
        bash <<'INNER' | sed -n 's/^RESULT=//p'
 cd "${source_code_folder_dist}/help-steps" || exit 9
-source ./pre >/dev/null 2>/dev/null
-source ./variables >/dev/null 2>/dev/null
+## 'pre' refuses to go on without a working sudo. Reading two settings needs no root, so answer that
+## check here and run nothing.
+sudo() { return 0; }
+source ./pre >>"${source_log}" 2>&1
+source ./variables >>"${source_log}" 2>&1
 printf '%s\n' "RESULT=${dist_build_sign_and_tag:-UNSET} ${dist_build_ignore_unsigned:-UNSET}"
 INNER
 }
@@ -104,9 +110,11 @@ assert_case() {
    ## crash rather than as the verdict it is. Capture the status and SAY what
    ## happened instead.
    resolve_rc=0
+   truncate --size=0 -- "${source_log}"
    got="$(resolve "$@")" || resolve_rc=$?
    if [ "${resolve_rc}" -ne 0 ] || [ -z "${got}" ]; then
-      fail "${label}: sourcing help-steps/variables failed (rc=${resolve_rc}); no values to compare"
+      fail "${label}: sourcing help-steps/variables failed (rc=${resolve_rc}); no values to compare. Last output:"
+      tail --lines=30 -- "${source_log}" | sed 's/^/    | /' >&2
       return 0
    fi
    sign="${got%% *}"

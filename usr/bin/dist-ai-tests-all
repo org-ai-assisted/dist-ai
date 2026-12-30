@@ -49,6 +49,9 @@ export PYTHONDONTWRITEBYTECODE=1
 
 mydir="$( cd -- "$( dirname -- "${BASH_SOURCE[0]}" )" && pwd )"
 
+# shellcheck source=../share/dist-ai-tests-common/exec-tmpdir.bash
+source "${mydir}/../share/dist-ai-tests-common/exec-tmpdir.bash"
+use_exec_tmpdir
 [ -n "${TMP:-}" ] || TMP=/tmp
 ## Per-suite logs go in a PRIVATE directory, not a predictable "${TMP}/<name>.log".
 ## The old path was guessable and opened with truncation, so any local user could

@@ -85,6 +85,9 @@ jobs_max="${DMF_TESTS_JOBS:-"$(nproc)"}"
 ## serialize past a typo: fall back to a single job only on a genuinely invalid value.
 [ "${jobs_max}" -ge 1 ] 2>/dev/null || jobs_max=1
 
+# shellcheck source=../share/dist-ai-tests-common/exec-tmpdir.bash
+source "${share}/../dist-ai-tests-common/exec-tmpdir.bash"
+use_exec_tmpdir
 work="$(mktemp --directory)"
 # shellcheck disable=SC2317  # reached only via the EXIT trap
 cleanup() {
@@ -148,6 +151,12 @@ for idx in "${!tests[@]}"; do
    esac
 done
 
+## Nobody named the tree, so say which one the result is about: an outdated checkout fails like a
+## defect in the code.
+dm_default="${HOME:-}/derivative-maker"
+if [ -z "${DERIVATIVE_MAKER_DIR:-}" ] && [ -e "${dm_default}/.git" ]; then
+   printf '%s\n' "developer-meta-files-tests: WARNING: DERIVATIVE_MAKER_DIR is unset, so '${dm_default}' was tested, last commit $(git -C "${dm_default}" log -1 --format='%cs %h' || true)." >&2
+fi
 printf '%s\n' \
    "developer-meta-files-tests: ${ran} passed, ${failed} failed, ${skipped} skipped."
 
