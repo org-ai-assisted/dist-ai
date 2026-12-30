@@ -42,7 +42,7 @@ cp -- "${script_dir}"/{ruleset_netns.sh,probe_gate.py} "${work_dir}/"
 ## Usage: start ROLE USER
 declare -A pids=()
 start() {
-  local role="$1" user="$2" name="$1-$2" sdwdate=107 tor=101 own=10 peer=11
+  local role="$1" user="$2" name="$1-$2" sdwdate=107 tor=101 root=102 own=10 peer=11
   if [ "${role}" = "workstation" ]; then
     own=11
     peer=10
@@ -54,8 +54,12 @@ start() {
     tor)
       tor=0
       ;;
+    root)
+      root=0
+      ;;
   esac
   sed --expression="s/skuid \"sdwdate\"/skuid ${sdwdate}/" --expression="s/skuid \"debian-tor\"/skuid ${tor}/" \
+    --expression="s/skuid \"root\"/skuid ${root}/" \
     -- "${firewall_repo}/usr/libexec/whonix-firewall/timesync-gate-${role}.nft" > "${work_dir}/${name}.nft"
   timeout --kill-after=5 60 unshare --user --map-root-user --net --mount -- \
     bash "${work_dir}/ruleset_netns.sh" none "${own}" "${peer}" \
@@ -99,6 +103,7 @@ for user in program sdwdate tor; do
 done
 start workstation program
 start workstation sdwdate
+start workstation root
 
 for name in gateway-program gateway-sdwdate; do
   check_common "${name}"
@@ -125,22 +130,27 @@ check_ports gateway-tor peer open "80 9050 9051 9108"
 check_ports gateway-tor private open "80 9050 9051 9108"
 check_ports gateway-tor public open "80 9050 9051 9108"
 
-for name in workstation-program workstation-sdwdate; do
+for name in workstation-program workstation-sdwdate workstation-root; do
   check_common "${name}"
-  peer="9051"
-  far=""
-  if [ "${name}" = "workstation-sdwdate" ]; then
-    peer="9051 9108"
-    far="9051 9108"
-  fi
+  case "${name}" in
+    workstation-program)
+      open=""
+      ;;
+    workstation-sdwdate)
+      open="9051 9108"
+      ;;
+    workstation-root)
+      open="9051"
+      ;;
+  esac
   check_ports "${name}" local open "5300 5400 8080 9040 9041 9050 9051 9100 9108 9150 9229"
-  check_ports "${name}" peer open "${peer}"
-  check_ports "${name}" private open "${far}"
-  check_ports "${name}" public open "${far}"
+  check_ports "${name}" peer open "${open}"
+  check_ports "${name}" private open "${open}"
+  check_ports "${name}" public open "${open}"
   check_ports "${name}" udp-peer open ""
 done
 
-for name in gateway-program gateway-sdwdate workstation-program workstation-sdwdate; do
+for name in gateway-program gateway-sdwdate workstation-program workstation-sdwdate workstation-root; do
   check_eq "$(grep -- '^established to-peer' "${work_dir}/${name}.verdicts" || true)" "established to-peer blocked" \
     "${name}: an existing outgoing connection stops"
 done
