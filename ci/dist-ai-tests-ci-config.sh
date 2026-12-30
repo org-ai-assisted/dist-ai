@@ -244,8 +244,8 @@ fi
 ## compat_shot_test.sh cat's byte-stable progress-bar demos from terminal-safe-corpus
 ## (a PUBLIC sibling repo), so without it that suite FATALs (R-220) -- it cannot resolve
 ## one in CI otherwise. Cloned HERE rather than in the reusable workflow yaml for the same
-## reason the submodule init is: consumers pin the reusable at '@master', so a yaml checkout
-## lags a release cycle, while dist-ai is checked out FRESH at job runtime -> the clone takes
+## reason the submodule init is: a consumer may pin the reusable to an older commit, so a yaml
+## checkout lags, while dist-ai is checked out FRESH at job runtime -> the clone takes
 ## effect immediately for every consumer. Public repo, no credentials. Guarded on the CI
 ## layout (dist-ai checked out beside the workspace) so a LOCAL unit-test run of this resolver
 ## never reaches the network -- the same way the submodule checkout is gated on .gitmodules.
@@ -253,7 +253,7 @@ if [ "${terminal_safe_corpus}" = 'true' ] \
    && [ -n "${GITHUB_WORKSPACE:-}" ] && [ -d "${GITHUB_WORKSPACE}/dist-ai" ]; then
    safe_dir="${GITHUB_WORKSPACE}/terminal-safe-corpus"
    if [ ! -f "${safe_dir}/demos/progress-crbar-safe-to-cat.txt" ]; then
-      if git clone --depth 1 --branch master --quiet \
+      if git clone --depth 1 --branch ai --quiet \
          https://github.com/secure-terminal/terminal-safe-corpus.git "${safe_dir}"; then
          printf '%s\n' "dist-ai-tests-ci-config: cloned terminal-safe-corpus -> ${safe_dir}" >&2
       else

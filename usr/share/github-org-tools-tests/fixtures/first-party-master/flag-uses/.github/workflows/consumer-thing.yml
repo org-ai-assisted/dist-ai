@@ -1,0 +1,12 @@
+## Calls a first-party reusable at '@master'. Expect W-010.
+name: fixture
+on:
+  push:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  work:
+    uses: org-ai-assisted/developer-meta-files/.github/workflows/reusable-codeql.yml@master

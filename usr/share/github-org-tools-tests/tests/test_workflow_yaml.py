@@ -69,6 +69,13 @@ these rules:
                              reusable must not silently omit the guard,
                              the way reusable-coverity.yml once did.
 
+  W-010 FIRST-PARTY-MASTER   A 'uses:' of an org-ai-assisted repo, or an
+                             actions/checkout of a repo in
+                             AI_BRANCH_ORGS, must not name 'master':
+                             'ai' is the live branch (G-A-004). Only a
+                             literal 'master' is checked, not an omitted
+                             or computed ref.
+
 Usage: python3 test_workflow_yaml.py <repo_root>
 
 Exit codes:
@@ -103,6 +110,12 @@ FIRST_PARTY_OWNERS = {
     'org-ai-assisted',
     'Kicksecure',
     'Whonix',
+}
+
+## W-010: orgs whose repos are developed on the 'ai' branch.
+AI_BRANCH_ORGS = {
+    'org-ai-assisted',
+    'secure-terminal',
 }
 
 ## Deprecated action refs and syntax. Map of substring -> reason.
@@ -236,6 +249,7 @@ RULE_LEGEND = [
     ('W-007 DEPENDABOT-MISSING',   'direct third-party SHAs but no .github/dependabot.yml'),
     ('W-008 OWNER-GATE',           'job runs steps without the CI-enabled gate'),
     ('W-009 FORK-PR-GUARD',        'reusable job checks out a PR-controllable ref without the fork-PR guard'),
+    ('W-010 FIRST-PARTY-MASTER',   "first-party ref names 'master' instead of 'ai'"),
     ('W-YAML',                     'YAML parse error'),
 ]
 
@@ -277,6 +291,31 @@ def find_uses_lines(text):
     return out
 
 
+def check_first_party_master(path, repo_root, findings, parsed):
+    """W-010: no literal 'master' ref to a repo developed on 'ai'."""
+    jobs = parsed.get('jobs')
+    units = [job for job in jobs.values() if isinstance(job, dict)] \
+        if isinstance(jobs, dict) else []
+    if is_composite_action(parsed):
+        units.append(parsed['runs'])
+    for unit in units:
+        steps = [step for step in (unit.get('steps') or []) if isinstance(step, dict)]
+        for item in [unit] + steps:
+            uses = str(item.get('uses') or '')
+            owner = uses.split('/', 1)[0]
+            if owner in AI_BRANCH_ORGS and uses.endswith('@master'):
+                emit(findings, path, repo_root, 'W-010 FIRST-PARTY-MASTER',
+                     f"'{uses}' - use '@ai'")
+            inputs = item.get('with')
+            if not (uses.startswith('actions/checkout@') and isinstance(inputs, dict)):
+                continue
+            repository = str(inputs.get('repository') or '')
+            if repository.split('/', 1)[0] in AI_BRANCH_ORGS \
+                    and inputs.get('ref') == 'master':
+                emit(findings, path, repo_root, 'W-010 FIRST-PARTY-MASTER',
+                     f"checkout of '{repository}' at 'master' - use 'ref: ai'")
+
+
 def check_workflow(path, repo_root, findings):
     with open(path) as f:
         text = f.read()
@@ -306,6 +345,8 @@ def check_workflow(path, repo_root, findings):
                 if not isinstance(job, dict):
                     continue
                 check_job(path, repo_root, findings, job_id, job)
+
+    check_first_party_master(path, repo_root, findings, parsed)
 
     ## W-004 SHA-PIN, W-006 DEPRECATED: walk uses: lines.
     for line_no, uses, tag_comment in find_uses_lines(text):
