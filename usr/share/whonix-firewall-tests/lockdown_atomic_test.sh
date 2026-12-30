@@ -37,6 +37,7 @@ firewall_require_subject \
   /usr/libexec/whonix-firewall/enable-firewall \
   /usr/libexec/whonix-firewall/firewall-common \
   /usr/libexec/whonix-firewall/lockdown.nft
+firewall_check_lockdown
 firewall_need_userns "$@"
 
 if [ -n "${firewall_repo}" ]; then

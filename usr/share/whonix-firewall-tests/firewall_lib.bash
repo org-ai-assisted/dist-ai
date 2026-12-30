@@ -45,6 +45,27 @@ firewall_require_subject() {
   done
 }
 
+## nft quotes an included file of the host in its errors.
+## Usage: firewall_refuse_include RULESET
+firewall_refuse_include() {
+  ## Only status 1 means that there is none: a failed grep must not let one through.
+  local grep_rc=0
+  grep --quiet --extended-regexp -- 'include([^[:alpha:]]|$)' "$1" || grep_rc="$?"
+  if [ "${grep_rc}" -ne 1 ]; then
+    result_fail "FATAL: '$1': refusing a ruleset with 'include' (grep exited ${grep_rc})"
+  fi
+}
+
+## Call before lockdown.nft of the checkout is read: it must not bring in a file
+## of the host.
+firewall_check_lockdown() {
+  local path="${firewall_repo}/usr/libexec/whonix-firewall/lockdown.nft"
+  if [ "$(readlink --canonicalize-existing -- "${path}")" != "${path}" ] || [ ! -f "${path}" ]; then
+    result_fail "FATAL: '${path}' is not a regular file or reached through a symlink"
+  fi
+  firewall_refuse_include "${path}"
+}
+
 ## Where an AppArmor policy denies unprivileged user namespaces (GitHub
 ## runners), rerun the calling script as root, which may still create them.
 ## Usage: firewall_need_userns "$@"

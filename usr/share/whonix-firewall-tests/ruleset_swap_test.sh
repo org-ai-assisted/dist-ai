@@ -29,6 +29,7 @@ source "${script_dir}/../dist-ai-tests-common/harness.bash"
 firewall_require_subject \
   /usr/libexec/whonix-firewall/firewall-common \
   /usr/libexec/whonix-firewall/lockdown.nft
+firewall_check_lockdown
 firewall_need_userns "$@"
 
 work_dir="$(mktemp --directory)"

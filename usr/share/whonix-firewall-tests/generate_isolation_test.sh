@@ -144,6 +144,31 @@ check_link_refused etc etc/whonix_firewall.d /etc/whonix_firewall.d
 check_link_refused usr/bin usr/bin /package
 check_link_refused usr/libexec/whonix-firewall usr/libexec/whonix-firewall /usr/libexec/whonix-firewall
 
+## The tests that load lockdown.nft themselves.
+## Usage: check_lockdown_refused DESCRIPTION MESSAGE
+check_lockdown_refused() {
+  local name
+  for name in lockdown_atomic_test ruleset_swap_test; do
+    rc=0
+    output="$(WHONIX_FIREWALL_REPO="${lockdown_repo}" "${script_dir}/${name}.sh" 2>&1)" || rc="$?"
+    if [[ "${output}" = *'HOST FILE'* ]]; then
+      fail "${name}: $1: a file of the host was read"
+    elif [ "${rc}" -eq 1 ] && [[ "${output}" = *"$2"* ]]; then
+      pass "${name}: $1: refused"
+    else
+      fail "${name}: $1: not refused, exit ${rc}: ${output}"
+    fi
+  done
+}
+lockdown_repo="${work_dir}/lockdown-repo"
+lockdown_dir="${lockdown_repo}/usr/libexec/whonix-firewall"
+mkdir --parents -- "${lockdown_dir}"
+touch -- "${lockdown_dir}/enable-firewall" "${lockdown_dir}/firewall-common"
+printf '%s\n' "include \"${work_dir}/host/firewall.nft\"" > "${lockdown_dir}/lockdown.nft"
+check_lockdown_refused 'lockdown.nft that includes a file of the host' "refusing a ruleset with 'include' (grep exited 0)"
+ln --symbolic --force -- "${work_dir}/host/firewall.nft" "${lockdown_dir}/lockdown.nft"
+check_lockdown_refused 'lockdown.nft that is a symlink' 'reached through a symlink'
+
 ## The mode is the usual one, so that a chmod that gets through does no harm.
 run_generator 'mkdir -- /var/lib/whonix-firewall
 printf "%s\n" /dev/* /proc/* > /var/lib/whonix-firewall/firewall.nft
