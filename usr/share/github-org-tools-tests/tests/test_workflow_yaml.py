@@ -310,10 +310,16 @@ def check_first_party_master(path, repo_root, findings, parsed):
             if not (uses.startswith('actions/checkout@') and isinstance(inputs, dict)):
                 continue
             repository = str(inputs.get('repository') or '')
-            if repository.split('/', 1)[0] in AI_BRANCH_ORGS \
-                    and inputs.get('ref') == 'master':
+            owner = repository.split('/', 1)[0]
+            ref = inputs.get('ref')
+            if owner in AI_BRANCH_ORGS and ref == 'master':
                 emit(findings, path, repo_root, 'W-010 FIRST-PARTY-MASTER',
                      f"checkout of '{repository}' at 'master' - use 'ref: ai'")
+            elif not ref and (owner in AI_BRANCH_ORGS
+                              or owner == '${{ github.repository_owner }}'):
+                emit(findings, path, repo_root, 'W-010 FIRST-PARTY-MASTER',
+                     f"checkout of '{repository}' without a ref uses the default "
+                     "branch - set 'ref'")
 
 
 def check_workflow(path, repo_root, findings):

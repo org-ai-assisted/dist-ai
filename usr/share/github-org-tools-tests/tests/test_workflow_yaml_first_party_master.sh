@@ -52,6 +52,7 @@ check_case() {
 
 check_case 'flag-uses' '1'
 check_case 'flag-checkout' '1'
+check_case 'flag-checkout-no-ref' '2'
 check_case 'clean' '0'
 
 printf '%s\n' "" "${pass_count} pass, ${fail_count} fail, 0 skip"

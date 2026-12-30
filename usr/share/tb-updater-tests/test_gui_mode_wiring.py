@@ -11,7 +11,7 @@ desktop shortcut does nothing" territory.
 
 The desktop shortcut runs the wrapper, which runs `update-torbrowser --input
 gui`; update-torbrowser then asks for confirmation through the msgcollector
-PyQt5 dialogs (tb_updater_gui for the download confirmation, generic_gui_message
+PyQt6 dialogs (tb_updater_gui for the download confirmation, generic_gui_message
 for the install confirmation) and routes their documented return codes. If any
 link in that chain is dropped -- the wrapper stops passing `--input gui`, the
 confirmation path stops invoking the dialogs, moves a dialog into the stdin arm,
