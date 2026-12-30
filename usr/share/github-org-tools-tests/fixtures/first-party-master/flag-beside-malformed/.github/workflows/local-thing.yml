@@ -1,0 +1,22 @@
+## Expect W-010 once, for 'first-party'. The malformed job must not end the run,
+## and W-004 wants a SHA for 'other-owner', so W-010 must not suggest '@ai' there.
+name: fixture
+on:
+  push:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  malformed:
+    if: vars.CI_ENABLED_ORG_AI_ASSISTED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps: true
+  other-owner:
+    uses: secure-terminal/thing/.github/workflows/reusable-thing.yml@master
+  first-party:
+    uses: org-ai-assisted/developer-meta-files/.github/workflows/reusable-codeql.yml@refs/heads/master

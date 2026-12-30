@@ -72,9 +72,10 @@ these rules:
   W-010 FIRST-PARTY-MASTER   A 'uses:' of an org-ai-assisted repo, or an
                              actions/checkout of a repo in
                              AI_BRANCH_ORGS, must not name 'master':
-                             'ai' is the live branch (G-A-004). Only a
-                             literal 'master' is checked, not an omitted
-                             or computed ref.
+                             'ai' is the live branch (G-A-004). Such a
+                             checkout must also name a ref, since without
+                             one it uses the default branch. A computed
+                             ref is not checked.
 
 Usage: python3 test_workflow_yaml.py <repo_root>
 
@@ -299,24 +300,29 @@ def check_first_party_master(path, repo_root, findings, parsed):
     if is_composite_action(parsed):
         units.append(parsed['runs'])
     for unit in units:
-        steps = [step for step in (unit.get('steps') or []) if isinstance(step, dict)]
+        steps = unit.get('steps')
+        steps = [step for step in steps if isinstance(step, dict)] \
+            if isinstance(steps, list) else []
         for item in [unit] + steps:
             uses = str(item.get('uses') or '')
             owner = uses.split('/', 1)[0]
-            if owner in AI_BRANCH_ORGS and uses.endswith('@master'):
+            ## W-004 requires a SHA from every other owner, so 'use @ai' would be wrong.
+            if owner in AI_BRANCH_ORGS & FIRST_PARTY_OWNERS \
+                    and uses.endswith(('@master', '@refs/heads/master')):
                 emit(findings, path, repo_root, 'W-010 FIRST-PARTY-MASTER',
                      f"'{uses}' - use '@ai'")
             inputs = item.get('with')
             if not (uses.startswith('actions/checkout@') and isinstance(inputs, dict)):
                 continue
             repository = str(inputs.get('repository') or '')
-            owner = repository.split('/', 1)[0]
+            ## GitHub ignores the whitespace inside '${{ }}'.
+            owner = ''.join(repository.split('/', 1)[0].split())
             ref = inputs.get('ref')
-            if owner in AI_BRANCH_ORGS and ref == 'master':
+            if owner in AI_BRANCH_ORGS and ref in ('master', 'refs/heads/master'):
                 emit(findings, path, repo_root, 'W-010 FIRST-PARTY-MASTER',
                      f"checkout of '{repository}' at 'master' - use 'ref: ai'")
             elif not ref and (owner in AI_BRANCH_ORGS
-                              or owner == '${{ github.repository_owner }}'):
+                              or owner == '${{github.repository_owner}}'):
                 emit(findings, path, repo_root, 'W-010 FIRST-PARTY-MASTER',
                      f"checkout of '{repository}' without a ref uses the default "
                      "branch - set 'ref'")
@@ -409,7 +415,8 @@ def check_job(path, repo_root, findings, job_id, job):
     ## 'with.repository:' override. Cross-repo public-anonymous
     ## clone does not need 'contents:' permission on THIS repo.
     uses_same_repo_checkout = False
-    for s in (job.get('steps') or []):
+    steps = job.get('steps')
+    for s in steps if isinstance(steps, list) else []:
         if not isinstance(s, dict):
             continue
         s_uses = s.get('uses', '')
