@@ -251,6 +251,7 @@ core_suites=(
    website-tests
    website-tests-delegation-test
    whonix-firewall-tests
+   whonix-firewall-tests-apparmor
 )
 fuzz_suites=(
    bindp-tests-fuzz
