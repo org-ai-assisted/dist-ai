@@ -42,6 +42,11 @@ source "${subject_resolve}"
 
 ORCH="$(resolve_test_subject DIST_AI_TESTS_ALL_BIN dist-ai-tests-all "${test_dir}")" || exit 1
 
+## The orchestrator leaves a TMPDIR that refuses programs, and the leak check would look in the
+## wrong folder.
+# shellcheck source=../dist-ai-tests-common/exec-tmpdir.bash
+source "${subject_resolve%/*}/exec-tmpdir.bash"
+use_exec_tmpdir
 scratch="$(mktemp --directory)"
 ## Reached only via the EXIT trap; shellcheck cannot see that path (SC2317).
 # shellcheck disable=SC2317
@@ -63,13 +68,17 @@ fail() {
    failures=$(( failures + 1 ))
 }
 
-## $1: --progress file, $2...: env arguments. Exit 2 is the orchestrator's verdict for a run that
-## executed nothing.
+## $1: --progress file, $2...: NAME=VALUE. Exit 2 is the orchestrator's verdict for a run that
+## executed nothing. Not through env: it takes a path with '=' in it for an assignment.
 empty_run() {
    local rc=0 output progress="$1"
    shift
-   output="$( env "$@" DIST_AI_IN_SANDBOX=1 "${ORCH}" --component pyte --skip pyte-tests \
-      --progress "${progress}" 2>&1 )" || rc=$?
+   output="$(
+      unset DIST_AI_TESTS_LOG_DIR
+      # shellcheck disable=SC2163  # the arguments are NAME=VALUE
+      export DIST_AI_IN_SANDBOX=1 "$@"
+      "${ORCH}" --component pyte --skip pyte-tests --progress "${progress}" 2>&1
+   )" || rc=$?
    if [ "${rc}" -ne 2 ]; then
       fail "an empty run exited ${rc}, expected 2: ${output}"
    fi
@@ -101,7 +110,7 @@ fi
 if type -P safe-rm >/dev/null 2>&1; then
    off_tmp="${scratch}/off_tmp"
    mkdir -p -- "${off_tmp}"
-   empty_run "${scratch}/progress" --unset=DIST_AI_TESTS_LOG_DIR "TMPDIR=${off_tmp}" "TMP=${off_tmp}"
+   empty_run "${scratch}/progress" "TMPDIR=${off_tmp}" "TMP=${off_tmp}"
    shopt -s nullglob
    leaked=( "${off_tmp}"/dist-ai-tests-all.* )
    shopt -u nullglob
