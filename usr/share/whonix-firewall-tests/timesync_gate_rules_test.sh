@@ -98,11 +98,11 @@ check_common() {
     "${name}: an existing incoming connection stops"
 }
 
-for user in program sdwdate root; do
+## Every user that start() knows, on both: a rule for one that is left out goes unnoticed.
+for user in program sdwdate root tor; do
   start gateway "${user}"
   start workstation "${user}"
 done
-start gateway tor
 
 for name in gateway-program gateway-sdwdate gateway-root; do
   check_common "${name}"
@@ -129,10 +129,10 @@ check_ports gateway-tor peer open "80 9050 9051 9108"
 check_ports gateway-tor private open "80 9050 9051 9108"
 check_ports gateway-tor public open "80 9050 9051 9108"
 
-for name in workstation-program workstation-sdwdate workstation-root; do
+for name in workstation-program workstation-tor workstation-sdwdate workstation-root; do
   check_common "${name}"
   case "${name}" in
-    workstation-program)
+    workstation-program | workstation-tor)
       open=""
       ;;
     workstation-sdwdate)
@@ -149,7 +149,7 @@ for name in workstation-program workstation-sdwdate workstation-root; do
   check_ports "${name}" udp-peer open ""
 done
 
-for name in gateway-program gateway-sdwdate gateway-root workstation-program workstation-sdwdate workstation-root; do
+for name in gateway-{program,sdwdate,root} workstation-{program,sdwdate,root,tor}; do
   check_eq "$(grep -- '^established to-peer' "${work_dir}/${name}.verdicts" || true)" "established to-peer blocked" \
     "${name}: an existing outgoing connection stops"
 done
