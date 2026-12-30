@@ -36,6 +36,8 @@ chmod -- 0755 "${work_dir}/bin/deb-systemd-invoke" "${work_dir}/bin/deb-systemd-
 ## A container has no /run/systemd/system.
 script="$(< "${postrm}")"
 printf '%s\n' "${script//'/run/systemd/system'/"${work_dir}/booted"}" > "${work_dir}/postrm"
+## Run it as dpkg does: the interpreter line counts.
+chmod -- 0755 "${work_dir}/postrm"
 
 fail=0
 ## $1: action. $2: expected calls.
@@ -43,7 +45,7 @@ check() {
   local rc=0
   true > "${calls}"
   PATH="${work_dir}/bin:${PATH}" DPKG_MAINTSCRIPT_PACKAGE=privleap DPKG_MAINTSCRIPT_NAME=postrm \
-    bash "${work_dir}/postrm" "$1" > "${work_dir}/log" 2>&1 || rc="$?"
+    "${work_dir}/postrm" "$1" > "${work_dir}/log" 2>&1 || rc="$?"
   if [ "${rc}" = 0 ] && [ "$(< "${calls}")" = "$2" ]; then
     printf '%s\n' "PASS: postrm $1 with privleapd not loaded"
     return 0
