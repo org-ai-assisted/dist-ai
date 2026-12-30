@@ -11,9 +11,11 @@
 ## an indexed query returns exactly what a direct walk returns, in the same order.
 ## Drives the REAL shipped module (no copy). Used by test_bash_ast_index.sh.
 
-import copy
+import gc
+import json
 import os
 import sys
+import weakref
 from unittest import mock
 
 _LIB = os.path.join(
@@ -37,8 +39,8 @@ TYPES = ("CallExpr", "BinaryCmd", "FuncDecl", "CaseClause", "DeclClause", "NoSuc
 
 tree = bash_ast.parse(SOURCE)
 
-## A deep copy is not a parsed root, so its queries always walk directly.
-unindexed = copy.deepcopy(tree)
+## A plain dict is not a parsed root, so its queries always walk directly.
+unindexed = json.loads(json.dumps(tree))
 _check("all nodes: same nodes in the same order",
        list(bash_ast.iter_nodes(tree)) == list(bash_ast.iter_nodes(unindexed)))
 for type_name in TYPES:
@@ -59,24 +61,41 @@ _check("a second parsed tree is queried on its own",
        and len(list(bash_ast.call_exprs(tree))) > 5)
 
 
-## The regression: count how often the root's values are read, i.e. full walks. A dict
-## SUBCLASS as the root keeps this independent of the module's internals.
-class CountingRoot(dict):
+## The regression: count how often the first statement's values are read, i.e. full walks.
+## A dict SUBCLASS as that node keeps this independent of the module's internals.
+class CountingNode(dict):
     reads = 0
 
     def values(self):
-        CountingRoot.reads += 1
+        CountingNode.reads += 1
         return super().values()
 
 
-real_loads = bash_ast.json.loads
-with mock.patch.object(bash_ast.json, "loads", lambda text: CountingRoot(real_loads(text))):
+def loads_counting(text):
+    parsed = json_loads(text)
+    parsed["Stmts"][0] = CountingNode(parsed["Stmts"][0])
+    return parsed
+
+
+json_loads = json.loads
+with mock.patch.object(bash_ast.json, "loads", loads_counting):
     counted = bash_ast.parse(SOURCE)
-for _ in range(10):
+## A rule parses snippets of its own (a nested 'bash -c', an operator lookup) while the
+## checked file's tree is still in use.
+for number in range(10):
+    bash_ast.parse("echo %d" % number)
     for type_name in TYPES:
         list(bash_ast.nodes_of_type(counted, type_name))
     list(bash_ast.iter_nodes(counted))
-_check("70 whole-tree queries walk the tree once (walked %d times)" % CountingRoot.reads,
-       CountingRoot.reads == 1)
+_check("70 whole-tree queries between other parses walk the tree once (walked %d times)"
+       % CountingNode.reads, CountingNode.reads == 1)
+
+## A finished tree is freed at once: checking many large files must not pile them up.
+gc.disable()
+freed = weakref.ref(counted["Stmts"][0])
+del counted
+_check("a tree that is no longer used is freed without a garbage collection",
+       freed() is None)
+gc.enable()
 
 sys.exit(finish())

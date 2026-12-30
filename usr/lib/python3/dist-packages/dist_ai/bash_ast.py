@@ -24,7 +24,6 @@ splice a surgical edit into the ORIGINAL source without reprinting (which would
 reformat the whole file). Offsets index the UTF-8 encoded bytes of the source.
 """
 
-import collections
 import json
 import os
 import re
@@ -106,8 +105,7 @@ def parse(source, dialect="bash"):
         tree = json.loads(result.stdout.decode("utf-8"))
     except (ValueError, UnicodeDecodeError) as exc:
         raise BashParseError("shfmt emitted unreadable JSON: %s" % exc) from exc
-    _INDEXES.append(_TreeIndex(tree))
-    return tree
+    return _ParsedTree(tree)
 
 
 def comments(tree):
@@ -156,48 +154,42 @@ def parse_normalized(source, dialect="bash"):
     return tree
 
 
-class _TreeIndex:
-    """The node list of one PARSED tree, built on its first full walk. Every rule
-    asks for the whole tree again (60+ walks of 100k nodes on a large script). Relies
-    on parsed trees being READ-ONLY: a rule must never modify a node."""
+class _ParsedTree(dict):
+    """The root node parse() returns. It keeps the list of the nodes below it, built on
+    the first full walk: every rule asks for the whole tree again (60+ walks of 100k
+    nodes on a large script). Relies on parsed trees being READ-ONLY: a rule must never
+    modify a node.
+
+    The list lives and dies with the tree. It leaves out the root itself: that reference
+    cycle would keep a finished file's tree in memory until a garbage collection."""
 
     def __init__(self, tree):
-        self.tree = tree
-        self._nodes = None
-        self._by_type = None
+        super().__init__(tree)
+        self._below = None
+        self._below_by_type = None
 
-    def nodes(self):
-        if self._nodes is None:
-            self._nodes = list(_walk(self.tree))
-        return self._nodes
+    def nodes_below(self):
+        if self._below is None:
+            self._below = list(_walk(list(self.values())))
+        return self._below
 
-    def of_type(self, type_name):
-        if self._by_type is None:
+    def nodes_below_of_type(self, type_name):
+        if self._below_by_type is None:
             by_type: dict = {}
-            for node in self.nodes():
+            for node in self.nodes_below():
                 by_type.setdefault(node.get("Type"), []).append(node)
-            self._by_type = by_type
-        return self._by_type.get(type_name, [])
-
-
-## The most recently parsed trees; bounded, so checking many files keeps only a few alive.
-_INDEXES: collections.deque = collections.deque(maxlen=8)
-
-
-def _index_of(node):
-    """The index when NODE is the root of a recently parsed tree, else None. By
-    identity: a subtree, or an equal but separate dict, is walked directly."""
-    for index in _INDEXES:
-        if index.tree is node:
-            return index
-    return None
+            self._below_by_type = by_type
+        return self._below_by_type.get(type_name, [])
 
 
 def iter_nodes(node):
     """Yield every dict node in the tree, depth-first, document order (node itself
     included)."""
-    index = _index_of(node)
-    yield from _walk(node) if index is None else index.nodes()
+    if isinstance(node, _ParsedTree):
+        yield node
+        yield from node.nodes_below()
+    else:
+        yield from _walk(node)
 
 
 def _walk(node):
@@ -219,9 +211,10 @@ def _walk(node):
 
 def nodes_of_type(tree, type_name):
     """Yield every node whose Type is TYPE_NAME."""
-    index = _index_of(tree)
-    if index is not None:
-        yield from index.of_type(type_name)
+    if isinstance(tree, _ParsedTree):
+        if tree.get("Type") == type_name:
+            yield tree
+        yield from tree.nodes_below_of_type(type_name)
         return
     for node in _walk(tree):
         if node.get("Type") == type_name:
