@@ -118,6 +118,19 @@ filtered="$(printf '%s\n' "${hyphen_dump}" | vs_filter_functions "/nonexistent-d
 check "vs_filter_functions keeps a hyphenated function after a subtracted one" "${filtered}" "hyphen_marker" present
 check "vs_filter_functions subtracts the function before it" "${filtered}" "plain_marker" absent
 
+## A longer name or an option that contains the function name does not call it.
+call_dir="$(mktemp --directory)"
+mkdir -- "${call_dir}/build-steps.d" "${call_dir}/help-steps" "${call_dir}/packages"
+declare -f hyphen-fn > "${call_dir}/functions.snapshot"
+vs_consumed_funcs=()
+printf '%s\n' 'some-tool --hyphen-fn' 'hyphen-fn-extra' > "${call_dir}/build-steps.d/10_step"
+result="$(vs_assert_consumed_complete "${call_dir}" "${call_dir}/functions.snapshot" 2>&1 || true)"
+check "an option or a longer name is no call" "${result}" "+hyphen-fn" absent
+printf '%s\n' '( hyphen-fn ) || exit 1' >"${call_dir}/build-steps.d/10_step"
+result="$(vs_assert_consumed_complete "${call_dir}" "${call_dir}/functions.snapshot" 2>&1 || true)"
+check "a call is found" "${result}" "+hyphen-fn" present
+safe-rm --recursive --force -- "${call_dir}"
+
 if [ "${failures}" -ne 0 ]; then
    printf '%s\n' "FAILED: ${failures} assertion(s)." >&2
    exit 1

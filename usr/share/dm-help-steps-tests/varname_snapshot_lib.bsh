@@ -462,10 +462,11 @@ vs_assert_consumed_complete() {
    while IFS= read -r fn; do
       ## Candidate call-site FILES: the name word-bounded on a non-comment,
       ## non-definition line, in a checkout-relative path that is NOT resolution
-      ## machinery. cut to the file, unique.
+      ## machinery. cut to the file, unique. Not '\b': it ends a word at '-', which a
+      ## function name can contain, so the option '--foo-bar' would call 'foo-bar'.
       candidate_files="$(
          ( cd -- "${dm}" \
-              && grep -rnE "\\b${fn}\\b" build-steps.d help-steps packages 2>/dev/null ) \
+              && grep -rnE "(^|[^A-Za-z0-9_-])${fn}([^A-Za-z0-9_-]|\$)" build-steps.d help-steps packages 2>/dev/null ) \
             | grep -vE ":[0-9]+:[[:space:]]*#" \
             | grep -vE ":[0-9]+:[[:space:]]*${fn}[[:space:]]*\\(\\)" \
             | sed -E 's/^\.\///' \
