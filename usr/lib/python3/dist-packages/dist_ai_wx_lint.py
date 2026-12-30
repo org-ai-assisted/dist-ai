@@ -6,8 +6,7 @@
 """
 Shared W^X/NNP directive-lint engine for the Kicksecure/Whonix LEAF daemons
 hardened by the W^X rollout (onion-grater, anon-ws-disable-stacked-tor,
-msgcollector, vm-config-dist, desktop-config-dist, sdwdate-gui, qubes-whonix,
-whonix-firewall-restarter).
+msgcollector, vm-config-dist, desktop-config-dist, sdwdate-gui, qubes-whonix).
 
 Replicates privleap-tests/service_hardening_test.py's static lint, but factored
 so each per-daemon lint is a short spec (its REAL unit path(s) + the directive

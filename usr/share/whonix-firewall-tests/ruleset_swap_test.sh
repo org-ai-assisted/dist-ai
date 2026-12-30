@@ -53,9 +53,14 @@ printf '%s\n' 'add table inet filter' 'delete table inet filter' > "${work_dir}/
 ## namespace, which has to respect the read-only mount.
 writable_sysctl=()
 if findmnt --mountpoint /proc/sys > /dev/null; then
+  if [ "$(id -u)" != "0" ]; then
+    writable_sysctl=( sudo --non-interactive -- )
+  fi
+  ## Then back to the caller: root in the user namespace could not read its files.
   # shellcheck disable=SC2016  # expanded by the inner shell
-  writable_sysctl=(
+  writable_sysctl+=(
     unshare --mount -- bash -c 'mount --options remount,bind,rw /proc/sys && exec "$@"' bash
+    setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups --
   )
 fi
 
@@ -79,6 +84,18 @@ check_swap() {
 
 ## A gap between two transactions: the packets do arrive.
 check_swap yes no lockdown empty
+
+## A chain of the second ruleset only, new each time.
+{
+  cat -- "${work_dir}/lockdown.nft"
+  printf '%s\n' 'add chain inet filter extra { type filter hook prerouting priority raw; policy accept; }'
+} > "${work_dir}/extra.nft"
+{
+  cat -- "${work_dir}/lockdown.nft"
+  printf '%s\n' 'add chain inet filter extra { type filter hook prerouting priority raw; policy accept; }' \
+    'delete chain inet filter extra'
+} > "${work_dir}/without-extra.nft"
+check_swap no no without-extra extra
 
 check_swap no yes lockdown
 for ruleset in "${generated[@]}"; do

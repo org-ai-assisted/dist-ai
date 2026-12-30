@@ -10,7 +10,7 @@ Load rulesets in turns while UDP packets arrive, leave and are forwarded without
 
 Runs below ruleset_netns.sh. Prints a line 'DIRECTION FAMILY yes|no' for each
 direction and address family: whether any packet got through. The line
-'chains kept yes|no' says whether the swaps kept the filter table and its chains.
+'chains kept yes|no' says whether the swaps kept all tables and chains.
 
 Usage: swap_rulesets.py SECONDS RULESET...
 """
@@ -69,18 +69,18 @@ def send_forever(namespace: int, targets: dict[str, str]) -> int:
                 pass
 
 
-def filter_handles() -> list[tuple[str, int]]:
-    """Return the handles of table inet filter and its chains. A new object gets a new one."""
+def object_handles() -> set[tuple[str, int]]:
+    """Return the handles of all tables and chains. A new object gets a new one."""
     result = subprocess.run(
         ["nft", "--json", "list", "ruleset"], check=True, stdout=subprocess.PIPE
     )
-    handles = []
+    handles = set()
     for entry in json.loads(result.stdout)["nftables"]:
         for kind in ("table", "chain"):
-            item = entry.get(kind, {})
-            table = item.get("table", item.get("name"))
-            if (item.get("family"), table) == ("inet", "filter"):
-                handles.append((f"{kind} {item['name']}", item["handle"]))
+            if kind in entry:
+                item = entry[kind]
+                name = f"{kind} {item['family']} {item.get('table', '')} {item['name']}"
+                handles.add((name, item["handle"]))
     return handles
 
 
@@ -151,8 +151,11 @@ def main() -> None:
     for name, address in OUTSIDE.items():
         run("ip", "route", "add", address, "via", PEER[name])
 
-    run("nft", "--file", rulesets[0])
-    handles = filter_handles()
+    ## Of every ruleset: one may have a chain that the others lack.
+    handles = set()
+    for ruleset in rulesets:
+        run("nft", "--file", ruleset)
+        handles |= object_handles()
     senders = [
         send_forever(own, OUTSIDE),
         send_forever(peer, OWN),
@@ -168,7 +171,7 @@ def main() -> None:
             os.kill(pid, signal.SIGKILL)
             os.waitpid(pid, 0)
 
-    kept = bool(handles) and set(handles) <= set(filter_handles())
+    kept = bool(handles) and handles <= object_handles()
     print("chains kept", "yes" if kept else "no")
     for (direction, name), sock in receivers.items():
         try:

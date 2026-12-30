@@ -13,7 +13,8 @@
 ## compared to those of an unconfined run.
 ##
 ## Not covered: firewall30default and firewall50user, which open a graphical
-## editor, and sudo asking for a password in reloadfirewall.
+## editor, sudo asking for a password in reloadfirewall, and the connection to
+## systemd when the time sync gate stops a unit.
 ##
 ## The enforced part needs a Qubes VM, for QubesDB, that does not have the package
 ## installed: systemctl would reach the firewall service of the machine. It loads the
@@ -97,7 +98,8 @@ trap cleanup EXIT
 ## Installed files belong to root. AppArmor tells owners apart, so the checkout of
 ## another user would not do.
 layers="${work_dir}/layers"
-mkdir --parents -- "${layers}/usr/libexec"
+mkdir --parents -- "${layers}/usr/libexec" "${layers}/usr/lib/systemd/system"
+cp --no-dereference -- "${firewall_repo}"/usr/lib/systemd/system/whonix-firewall* "${layers}/usr/lib/systemd/system/"
 cp --recursive --no-dereference -- "${firewall_repo}/usr/bin" "${layers}/usr/"
 cp --recursive --no-dereference -- "${firewall_repo}/usr/libexec/whonix-firewall" "${layers}/usr/libexec/"
 mkdir -- "${layers}/etc"
@@ -112,8 +114,8 @@ chmod -- 0755 "${work_dir}"
 
 ## $1: name of the role layer. $2: marker file. $3: config
 make_role() {
-  local layer="${work_dir}/role-$1" marker="$2" config="$3"
-  mkdir --parents -- "${layer}/usr/share/${marker%/*}" "${layer}/usr/local/etc/whonix_firewall.d"
+  local layer="${work_dir}/role-$1" marker="$2" config="${3:-}"
+  mkdir --parents -- "${layer}/etc" "${layer}/usr/share/${marker%/*}" "${layer}/usr/local/etc/whonix_firewall.d"
   touch -- "${layer}/usr/share/${marker}"
   printf '%s\n' "${config}" > "${layer}/usr/local/etc/whonix_firewall.d/50_test.conf"
 }
@@ -123,9 +125,16 @@ canary='if { true < /etc/debian_version; } 2>/dev/null; then
 else
   printf "%s\n" "canary: denied"
 fi'
-make_role gateway anon-gw-base-files/gateway 'firewall_mode=full'
-make_role workstation anon-ws-base-files/workstation 'firewall_mode=full'
-make_role host libvirt-dist/marker 'firewall_mode=full'
+make_role gateway anon-gw-base-files/gateway
+make_role workstation anon-ws-base-files/workstation
+make_role host libvirt-dist/marker
+make_role gate-gateway anon-gw-base-files/gateway
+make_role gate-workstation anon-ws-base-files/workstation
+for role in gate-gateway gate-workstation; do
+  wants="${work_dir}/role-${role}/etc/systemd/system/multi-user.target.wants"
+  mkdir --parents -- "${wants}"
+  ln --symbolic -- /usr/lib/systemd/system/whonix-firewall-timesync.path "${wants}/"
+done
 make_role broken anon-ws-base-files/workstation 'if'
 make_role canary anon-ws-base-files/workstation "${canary}"
 
@@ -141,20 +150,17 @@ run_case() {
 ## $1: unconfined or enforced
 run_all() {
   local role pid pids=() failed=0
-  for role in gateway workstation host; do
+  for role in gateway workstation host gate-gateway gate-workstation; do
     ## As with sudo from the home folder of a user.
-    run_case "$1/${role}-direct" "${role}" env --chdir=/home/user /usr/bin/whonix_firewall &
+    ## Offline: the gate stops a unit, and systemd does not answer another PID namespace.
+    run_case "$1/${role}-direct" "${role}" env --chdir=/home/user SYSTEMD_OFFLINE=1 /usr/bin/whonix_firewall &
     pids+=( "$!" )
-    run_case "$1/${role}-service" "${role}" /usr/libexec/whonix-firewall/enable-firewall &
+    run_case "$1/${role}-service" "${role}" env SYSTEMD_OFFLINE=1 /usr/libexec/whonix-firewall/enable-firewall &
     pids+=( "$!" )
   done
   run_case "$1/lockdown" broken /usr/libexec/whonix-firewall/enable-firewall &
   pids+=( "$!" )
-  ## These two do not end by themselves. The service sets NoNewPrivileges. The user
-  ## starts reloadfirewall from the desktop.
-  run_case "$1/restarter" workstation \
-    timeout 5 setpriv --no-new-privs -- /usr/libexec/whonix-firewall/firewall-restarter &
-  pids+=( "$!" )
+  ## Does not end by itself. The user starts it from the desktop.
   run_case "$1/reload" workstation \
     timeout 15 setpriv --reuid=user --regid=user --init-groups -- /usr/libexec/whonix-firewall/reloadfirewall &
   pids+=( "$!" )
@@ -250,13 +256,18 @@ for reference in "${work_dir}"/unconfined/*; do
 done
 
 ## The comparison above proves nothing if the unconfined run failed too.
-for name in gateway-direct gateway-service workstation-direct workstation-service host-direct host-service; do
+for name in {,gate-}{gateway,workstation}-{direct,service} host-{direct,service}; do
   check_eq "$(cat -- "${work_dir}/unconfined/${name}/rc")" 0 "${name}: the unconfined run works"
 done
-check_eq "$(cat -- "${work_dir}/unconfined/lockdown/rc")" 1 "lockdown: the unconfined run fails closed"
-for name in restarter reload; do
-  check_eq "$(cat -- "${work_dir}/unconfined/${name}/rc")" 124 "${name}: the unconfined run keeps running"
+for name in gate-{gateway,workstation}-{direct,service}; do
+  if grep --quiet -- 'tcp dport 9108' "${work_dir}/unconfined/${name}/loaded.nft" && [ ! -e "${work_dir}/unconfined/${name}/generated.nft" ]; then
+    pass "${name}: the unconfined run loads the time sync gate"
+  else
+    fail "${name}: the unconfined run does not load the time sync gate"
+  fi
 done
+check_eq "$(cat -- "${work_dir}/unconfined/lockdown/rc")" 1 "lockdown: the unconfined run fails closed"
+check_eq "$(cat -- "${work_dir}/unconfined/reload/rc")" 124 "reload: the unconfined run keeps running"
 for name in gateway-direct workstation-direct host-direct lockdown reload; do
   if grep --quiet -- "policy drop" "${work_dir}/unconfined/${name}/loaded.nft"; then
     pass "${name}: the unconfined run loads a ruleset"

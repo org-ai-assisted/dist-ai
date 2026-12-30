@@ -106,14 +106,6 @@ contains gateway-int-tif \
   'add rule inet filter prerouting iifname eth1 fib saddr . iif oif missing counter drop' \
   'add rule inet filter prerouting iifname tun0 fib saddr . iif oif missing counter drop'
 
-## Only the sdwdate SocksPort stays open before time synchronization. The uRPF
-## anti-spoofing does not depend on the redirect rules, which are absent here.
-contains gateway-timesync 'tcp dport 9050 counter reject' "${urpf_chain}" "${urpf_rule}"
-omits gateway-timesync 'tcp dport 9108 counter reject' 'redirect to :9040'
-
-contains gateway-timesync-sdwdate-ok 'redirect to :9040'
-omits gateway-timesync-sdwdate-ok 'tcp dport 9050 counter reject'
-
 contains gateway-no-socks 'oifname lo counter accept' 'redirect to :9040'
 omits gateway-no-socks 'tcp dport 9050 counter accept' 'tcp dport 9150 counter accept'
 
@@ -130,15 +122,12 @@ contains workstation-default \
 
 contains workstation-tunnel 'oifname tun0 counter accept' 'counter reject'
 
-contains workstation-timesync 'tcp dport 9050 counter reject'
-omits workstation-timesync 'tcp dport 9108 counter reject' 'udp dport 53 counter accept'
-
 contains workstation-ip-list \
   'ip daddr 198.51.100.1 counter accept' \
   'ip daddr 203.0.113.5 counter accept'
 
 ## Only a router sends these, so they would be a way out for other data.
-for name in workstation-default workstation-tunnel workstation-timesync workstation-ip-list; do
+for name in workstation-default workstation-tunnel workstation-ip-list timesync-gate-gateway timesync-gate-workstation; do
   contains "${name}" 'inet filter output icmpv6 type .*nd-neighbor-solicit'
   omits "${name}" 'inet filter output .*nd-router-advert' 'inet filter output .*nd-redirect'
 done
@@ -153,12 +142,6 @@ contains host-default \
   "${urpf_rule}"
 
 contains host-vpn 'oifname tun0 counter accept'
-
-contains cli-mode-full 'redirect to :9040'
-omits cli-mode-full 'tcp dport 9050 counter reject'
-
-contains cli-mode-timesync 'tcp dport 9050 counter reject'
-omits cli-mode-timesync 'redirect to :9040'
 
 harness_summary
 exit "$(harness_rc)"

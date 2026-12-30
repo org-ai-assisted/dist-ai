@@ -6,7 +6,7 @@
 ## AI-Assisted
 
 ## Core suite runner for whonix-firewall: generated rulesets, fail-closed
-## lockdown, exit codes and service hardening. Never touches the host firewall.
+## lockdown, time sync gate and exit codes. Never touches the host firewall.
 ##
 ## Runs every *_test.sh in usr/share/whonix-firewall-tests and fails if any of
 ## them does. Discovery is a glob so a new lane needs no edit here. DISTINCT from

@@ -307,11 +307,14 @@ export PATH="${stub_dir}/status-stubs:/usr/sbin:/sbin:${PATH}"
 export firewall_lockdown_nft="${stub_dir}/lockdown.nft"
 nft add table inet filter
 nft "add chain inet filter output { type filter hook output priority -100; policy accept; }"
-bash "${stub_dir}/enable-firewall" >&2 || true
-nft --stateless list table inet filter
+rc=0
+bash "${stub_dir}/enable-firewall" >&2 || rc="$?"
+printf '%s\n' "exit code ${rc}"
+nft --stateless list ruleset
 EOF
 printf '%s' "" > "${status_log}"
 loaded_ruleset="$(unshare --user --map-root-user --net -- bash "${stub_dir}/other-priority.sh" "${stub_dir}" 2>"${stub_dir}/other-priority.log")"
+check_eq "$(head --lines=1 <<< "${loaded_ruleset}")" "exit code 1" "lockdown over another priority reports the failure"
 for hook in input forward output; do
   if grep --quiet --extended-regexp -- "hook ${hook} .*policy drop;" <<< "${loaded_ruleset}"; then
     pass "${hook} policy is drop although a chain had another priority"
@@ -324,6 +327,28 @@ if grep --quiet --fixed-strings --line-regexp -- "touch ${network_permitted_stat
   pass "lockdown over another priority permits network bring-up"
 else
   fail "lockdown over another priority does not permit network bring-up"
+fi
+
+## ---------------------------------------------------------------------------
+## 5. A lockdown that cannot be read leaves the loaded firewall alone
+## ---------------------------------------------------------------------------
+
+cat > "${stub_dir}/unreadable.sh" <<'EOF'
+set -e
+stub_dir="$1"
+export PATH="${stub_dir}/status-stubs:/usr/sbin:/sbin:${PATH}"
+nft --file "${stub_dir}/lockdown.nft"
+firewall_lockdown_nft="${stub_dir}/absent.nft" bash "${stub_dir}/enable-firewall" >&2 || true
+nft --stateless list ruleset
+EOF
+printf '%s' "" > "${status_log}"
+loaded_ruleset="$(unshare --user --map-root-user --net -- bash "${stub_dir}/unreadable.sh" "${stub_dir}" 2>/dev/null)"
+check_eq "$(grep --count -- 'policy drop;' <<< "${loaded_ruleset}" || true)" 3 \
+  "the loaded firewall survives a lockdown that cannot be read"
+if grep --quiet --fixed-strings --line-regexp -- "touch ${network_permitted_status}" "${status_log}"; then
+  fail "a lockdown that cannot be read permits network bring-up"
+else
+  pass "a lockdown that cannot be read does not permit network bring-up"
 fi
 
 harness_summary

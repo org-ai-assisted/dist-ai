@@ -62,11 +62,9 @@ cleanup() {
 }
 trap cleanup EXIT
 
-## $1: ruleset name. $2: gateway, workstation or host.
-## $3: whether sdwdate succeeded (yes or no). $4: config. Rest: options.
+## $1: ruleset name. $2: gateway, workstation or host. $3: config.
 generate() {
-  local name="$1" role="$2" sdwdate="$3" config="$4"
-  shift 4
+  local name="$1" role="$2" config="${3:-}"
   local root="${work_dir}/${name}" marker
   case "${role}" in
     gateway)
@@ -83,10 +81,6 @@ generate() {
     "${root}/usr/share/${marker%/*}"
   touch -- "${root}/usr/share/${marker}"
   ln --symbolic -- usr/bin usr/sbin usr/lib usr/lib64 "${root}"
-  if [ "${sdwdate}" = "yes" ]; then
-    mkdir -- "${root}/run/sdwdate"
-    touch -- "${root}/run/sdwdate/first_success"
-  fi
   ## A symlink in the checkout must not pull in a file of the host.
   cp --no-dereference -- "${firewall_repo}"/etc/whonix_firewall.d/*.conf "${root}/etc/whonix_firewall.d/"
   ## The settings of the user, on an installed system.
@@ -112,7 +106,7 @@ generate() {
   timeout --kill-after=5 30 unshare "${namespaces[@]}" -- \
     "${script_dir}/enter_root.sh" "${root}" "${firewall_repo}" "${helper_scripts}" \
       /var/lib/whonix-firewall/firewall.nft \
-      "/package/whonix-${role}-firewall" --dry-run "$@" \
+      "/package/whonix-${role}-firewall" --dry-run \
       > "${work_dir}/${name}.nft" 2> "${log}" || rc="$?"
   if [ "${rc}" -ne 0 ]; then
     printf '%s\n' "ERROR: ${name}: whonix-${role}-firewall --dry-run exited ${rc}:" >&2
@@ -125,25 +119,23 @@ generate() {
   mv -- "${work_dir}/${name}.nft" "${output_dir}/${name}.nft"
 }
 
-generate gateway-default gateway no 'firewall_mode=full'
-generate gateway-vpn gateway no 'firewall_mode=full
-VPN_FIREWALL=1'
-generate gateway-int-tif gateway no 'firewall_mode=full
-INT_IF="eth1"
+generate gateway-default gateway
+generate gateway-vpn gateway 'VPN_FIREWALL=1'
+generate gateway-int-tif gateway 'INT_IF="eth1"
 INT_TIF="tun0"'
-generate gateway-timesync gateway no 'firewall_mode=timesync-fail-closed'
-generate gateway-timesync-sdwdate-ok gateway yes 'firewall_mode=timesync-fail-closed'
-generate gateway-no-socks gateway no 'firewall_mode=full
-WORKSTATION_ALLOW_SOCKSIFIED=0'
-generate workstation-default workstation no 'firewall_mode=full'
-generate workstation-tunnel workstation no 'firewall_mode=full
-TUNNEL_FIREWALL_ENABLE=true'
-generate workstation-timesync workstation no 'firewall_mode=timesync-fail-closed'
-generate workstation-ip-list workstation no 'firewall_mode=full
-outgoing_allow_ip_list="198.51.100.1 203.0.113.5"'
-generate host-default host no 'firewall_mode=full'
-generate host-vpn host no 'firewall_mode=full
-VPN_FIREWALL=1'
-## --mode overrides the config file.
-generate cli-mode-full gateway no 'firewall_mode=timesync-fail-closed' --mode full
-generate cli-mode-timesync gateway no 'firewall_mode=full' --mode timesync-fail-closed
+generate gateway-no-socks gateway 'WORKSTATION_ALLOW_SOCKSIFIED=0'
+generate workstation-default workstation
+generate workstation-tunnel workstation 'TUNNEL_FIREWALL_ENABLE=true'
+generate workstation-ip-list workstation 'outgoing_allow_ip_list="198.51.100.1 203.0.113.5"'
+generate host-default host
+generate host-vpn host 'VPN_FIREWALL=1'
+
+## The time sync gates are static files. The machine of the test may lack the users.
+shopt -s nullglob
+for gate in "${firewall_repo}"/usr/libexec/whonix-firewall/timesync-gate-*.nft; do
+  name="$(basename -- "${gate}")"
+  sed --expression='s/skuid "debian-tor"/skuid 101/' --expression='s/skuid "sdwdate"/skuid 107/' \
+    -- "${gate}" > "${work_dir}/${name}"
+  firewall_refuse_include "${work_dir}/${name}"
+  mv -- "${work_dir}/${name}" "${output_dir}/${name}"
+done

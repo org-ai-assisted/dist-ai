@@ -8,8 +8,8 @@
 ## Helper of apparmor_enforce_test.sh: run COMMAND on a system that has the
 ## package installed, then write the generated and the loaded ruleset to OUTPUT.
 ##
-## LAYERS holds the folders 'usr' and 'etc' of the package, ROLE_LAYER a folder
-## 'usr' with the files that select the role.
+## LAYERS holds the folders 'usr' and 'etc' of the package, ROLE_LAYER the same
+## folders with the files that select the role.
 ##
 ## pivot_root and not chroot: AppArmor matches paths as seen from the root of the
 ## mount namespace.
@@ -46,7 +46,7 @@ install --directory --mode=0700 --owner=nobody -- "${root}/home/user"
 ln --symbolic -- usr/bin usr/sbin usr/lib usr/lib64 "${root}"
 
 mount --types overlay --options "ro,lowerdir=${role_layer}/usr:${layers}/usr:/usr" overlay "${root}/usr"
-mount --types overlay --options "ro,lowerdir=${layers}/etc:/etc" overlay "${root}/etc"
+mount --types overlay --options "ro,lowerdir=${role_layer}/etc:${layers}/etc:/etc" overlay "${root}/etc"
 mount --types proc proc "${root}/proc"
 mount --rbind -- /dev "${root}/dev"
 mount --rbind -- /sys "${root}/sys"
