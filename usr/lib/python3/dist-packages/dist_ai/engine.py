@@ -97,6 +97,7 @@ def detect(ctx, include_text=False, include_external=False):
         findings.extend(_run_rules(ctx, ruleset.TEXT_RULES))
     if include_external:
         findings.extend(_run_rules(ctx, ruleset.EXTERNAL_RULES))
+    ctx.release_tree()
     return findings
 
 
@@ -189,6 +190,7 @@ def fix_source(ctx):
             source = bash_ast.apply_edits(source, _spans(edits))
             counts.update(_count(edits))
 
+    ctx.release_tree()
     return source, counts
 
 

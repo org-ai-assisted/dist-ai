@@ -25,7 +25,7 @@ _LIB = os.path.join(
 if os.path.isdir(_LIB) and _LIB not in sys.path:
     sys.path.insert(0, _LIB)
 
-from dist_ai import bash_ast  # noqa: E402
+from dist_ai import bash_ast, context, engine  # noqa: E402
 from probe_report import check as _check, finish  # noqa: E402
 
 SOURCE = """\
@@ -97,5 +97,20 @@ del counted
 _check("a tree that is no longer used is freed without a garbage collection",
        freed() is None)
 gc.enable()
+
+## The caller of a scan holds the contexts of all its files, so the engine must let go of
+## each file's tree once that file is done.
+for action in (engine.detect, engine.fix_source):
+    held = context.FileContext("held.sh", "#!/bin/bash\n" + SOURCE)
+    held._binary = held._vendored = False
+    with mock.patch.object(bash_ast.json, "loads", loads_counting):
+        kept = weakref.ref(held.tree["Stmts"][0])
+    alive_before = kept() is not None
+    action(held)
+    gc.collect()
+    _check("engine.%s keeps no tree in the file's context" % action.__name__,
+           alive_before and kept() is None)
+    _check("the tree is still available after engine.%s" % action.__name__,
+           len(list(bash_ast.call_exprs(held.tree))) > 5)
 
 sys.exit(finish())

@@ -525,6 +525,12 @@ class FileContext:
                     self._tree = None
         return self._tree
 
+    def release_tree(self):
+        """Free the AST; a later use of .tree parses again. The caller of a scan holds
+        the contexts of ALL its files, so kept trees would add up with every file."""
+        self._tree = None
+        self._tree_done = False
+
     ## --- waivers ----------------------------------------------------------
 
     def _comment_line_numbers(self):
