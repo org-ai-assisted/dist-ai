@@ -50,36 +50,8 @@ export PYTHONDONTWRITEBYTECODE=1
 ## Canonical, since dist-ai-dev-symlinks starts this through a symlink.
 mydir="$( dirname -- "$( readlink --canonicalize -- "${BASH_SOURCE[0]}" )" )"
 
-[ -n "${TMP:-}" ] || TMP=/tmp
-## Per-suite logs go in a PRIVATE directory, not a predictable "${TMP}/<name>.log".
-## The old path was guessable and opened with truncation, so any local user could
-## pre-plant a symlink (ln -s ~/.bashrc /tmp/dist-ai-tests-all.privleap-tests.log)
-## and have it truncated and overwritten by suite output -- and the suites are
-## documented as possibly needing root.
-## DIST_AI_TESTS_LOG_DIR: when set, mktemp the per-suite log dir UNDER it and PRESERVE it on
-## exit, so a long (durable / remote-VM) run's per-suite logs survive for triage WITHOUT a
-## re-run -- the feedback loop a mktemp-then-remove-on-exit dir otherwise destroys. Still a
-## mktemp (unguessable) in BOTH branches, so the symlink-preplant defense above is kept; only
-## the location + the preserve flag differ. Unset -> a private ${TMP} dir removed on exit.
-if [ -n "${DIST_AI_TESTS_LOG_DIR:-}" ]; then
-   mkdir -p -- "${DIST_AI_TESTS_LOG_DIR}"
-   log_dir="$( mktemp --directory -- "${DIST_AI_TESTS_LOG_DIR}/dist-ai-tests-all.XXXXXX" )"
-   log_dir_preserve="true"
-else
-   log_dir="$( mktemp --directory -- "${TMP}/dist-ai-tests-all.XXXXXX" )"
-   log_dir_preserve="false"
-fi
-## Redirect pytest's and mypy's caches into the private log dir (removed with it), so
-## neither '.pytest_cache' nor '.mypy_cache' lands in the subject checkout. '-o
-## cache_dir' RELOCATES pytest's cache (the 'cache' fixture still works), unlike '-p
-## no:cacheprovider' which would disable it; MYPY_CACHE_DIR relocates mypy's likewise.
-## The cache_dir value is shlex-QUOTED: pytest re-parses PYTEST_ADDOPTS with shlex, so an
-## unquoted ${log_dir} with a SPACE splits the path into bogus test args ("no tests ran").
-## Single quotes alone break on an APOSTROPHE in the path (e.g. /home/o'brien), so the
-## expansion below renders each embedded ' as the shlex escape '\'' . MYPY_CACHE_DIR is
-## read verbatim (no re-parse), so it needs no quoting.
-export PYTEST_ADDOPTS="${PYTEST_ADDOPTS:-} -o cache_dir='${log_dir//\'/\'\\\'\'}/pytest_cache'"
-export MYPY_CACHE_DIR="${log_dir}/mypy-cache"
+## Set once suites are about to run; --help and the listings need no folder.
+log_dir=""
 cleanup_log_dir() {
    if [ "${log_dir_preserve:-false}" = "true" ]; then
       ## Preserved on purpose (DIST_AI_TESTS_LOG_DIR) so a durable run's logs survive triage.
@@ -2446,9 +2418,6 @@ should_ci_reexec() {  ## $1 = effective uid
 if should_ci_reexec "$( id -u )"; then
    ci_run="${mydir}/../../ci/dist-ai-tests-ci-run.sh"
    if [ -x "${ci_run}" ]; then
-      ## exec does not run the EXIT trap, so drop our (still-empty) log dir first --
-      ## the re-exec'd ci-run.sh + inner orchestrator make their own.
-      cleanup_log_dir
       ## style-ok: R-103 -- deliberately replace this root process with the
       ## non-root re-run; there is nothing to do after it.
       exec "${ci_run}" "${orig_args[@]}"
@@ -2544,6 +2513,36 @@ enforce_sandbox_only
 # shellcheck source=../share/dist-ai-tests-common/exec-tmpdir.bash
 source "${mydir}/../share/dist-ai-tests-common/exec-tmpdir.bash"
 use_exec_tmpdir
+
+## Per-suite logs go in a PRIVATE directory, not a predictable "${TMP}/<name>.log".
+## The old path was guessable and opened with truncation, so any local user could
+## pre-plant a symlink (ln -s ~/.bashrc /tmp/dist-ai-tests-all.privleap-tests.log)
+## and have it truncated and overwritten by suite output -- and the suites are
+## documented as possibly needing root.
+## DIST_AI_TESTS_LOG_DIR: when set, mktemp the per-suite log dir UNDER it and PRESERVE it on
+## exit, so a long (durable / remote-VM) run's per-suite logs survive for triage WITHOUT a
+## re-run -- the feedback loop a mktemp-then-remove-on-exit dir otherwise destroys. Still a
+## mktemp (unguessable) in BOTH branches, so the symlink-preplant defense above is kept; only
+## the location + the preserve flag differ. Unset -> a private ${TMP} dir removed on exit.
+if [ -n "${DIST_AI_TESTS_LOG_DIR:-}" ]; then
+   mkdir -p -- "${DIST_AI_TESTS_LOG_DIR}"
+   log_dir="$( mktemp --directory -- "${DIST_AI_TESTS_LOG_DIR}/dist-ai-tests-all.XXXXXX" )"
+   log_dir_preserve="true"
+else
+   log_dir="$( mktemp --directory -- "${TMP}/dist-ai-tests-all.XXXXXX" )"
+   log_dir_preserve="false"
+fi
+## Redirect pytest's and mypy's caches into the private log dir (removed with it), so
+## neither '.pytest_cache' nor '.mypy_cache' lands in the subject checkout. '-o
+## cache_dir' RELOCATES pytest's cache (the 'cache' fixture still works), unlike '-p
+## no:cacheprovider' which would disable it; MYPY_CACHE_DIR relocates mypy's likewise.
+## The cache_dir value is shlex-QUOTED: pytest re-parses PYTEST_ADDOPTS with shlex, so an
+## unquoted ${log_dir} with a SPACE splits the path into bogus test args ("no tests ran").
+## Single quotes alone break on an APOSTROPHE in the path (e.g. /home/o'brien), so the
+## expansion below renders each embedded ' as the shlex escape '\'' . MYPY_CACHE_DIR is
+## read verbatim (no re-parse), so it needs no quoting.
+export PYTEST_ADDOPTS="${PYTEST_ADDOPTS:-} -o cache_dir='${log_dir//\'/\'\\\'\'}/pytest_cache'"
+export MYPY_CACHE_DIR="${log_dir}/mypy-cache"
 
 emit "== dist-ai-tests-all: $( date --utc '+%Y-%m-%dT%H:%M:%SZ' ) =="
 [ -n "${repo_root}" ] && emit "== repo-root: ${repo_root} =="

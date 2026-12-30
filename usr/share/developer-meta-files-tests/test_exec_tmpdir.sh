@@ -119,12 +119,28 @@ full=("${work}/good")
 check 'a folder on a full disk is replaced' \
   "$(resolve "TMPDIR=${work}/good" "XDG_CACHE_HOME=${cache}")" "${replaced}"
 
-## The orchestrator: found through a symlink, and listing needs no usable TMPDIR.
+## The orchestrator: found through a symlink, and listing neither needs nor creates a folder.
 ln --symbolic -- "$(readlink --canonicalize -- "${test_dir}/../../bin/dist-ai-tests-all")" "${work}/all"
 rc=0
-components="$(unset XDG_CACHE_HOME DIST_AI_TESTS_LOG_DIR; TMPDIR="${work}/absent" TMP="${work}" HOME="${work}/file" "${work}/all" --list-components)" || rc=$?
-check 'dist-ai-tests-all lists through a symlink' "${rc}" '0'
+components="$(
+  unset XDG_CACHE_HOME
+  export DIST_AI_TESTS_LOG_DIR="${work}/logs" HOME="${work}/file"
+  TMPDIR="${work}/absent" TMP="${work}/absent" "${work}/all" --list-components
+)" || rc=$?
+check 'dist-ai-tests-all lists through a symlink, without a usable folder' "${rc}" '0'
 check 'and names its components' "$(grep --count --line-regexp -- 'developer-meta-files' <<< "${components}")" '1'
+check 'and creates no log folder' "$(find "${work}" -name 'logs')" ''
+
+## Running, with every suite skipped: the log folder follows TMPDIR, not an unusable TMP.
+rc=0
+output="$(
+  unset XDG_CACHE_HOME DIST_AI_TESTS_LOG_DIR
+  export DIST_AI_IN_SANDBOX=1
+  TMPDIR="${work}/good" TMP="${work}/absent" "${work}/all" --component pyte --skip pyte-tests 2>&1
+)" || rc=$?
+check 'a run puts its logs below TMPDIR' \
+  "$(grep --count --fixed-strings -- "per-suite output: ${work}/good/dist-ai-tests-all." <<< "${output}")" '1'
+check 'and says that nothing ran' "${rc}" '2'
 
 if [ "${failures}" -ne 0 ]; then
   printf '%s\n' "test_exec_tmpdir: ${failures} assertion(s) FAILED." >&2
