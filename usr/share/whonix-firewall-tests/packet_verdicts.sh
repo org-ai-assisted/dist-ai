@@ -8,6 +8,7 @@
 ## Helper of packet_verdict_test.sh, run by ruleset_netns.sh: send the packets of
 ## send_packets.py and print what the loaded ruleset did with them, a line each:
 ##   neighbor-discovery by-peer|by-machine works|fails
+##   echo-request multicast|unicast ACCEPTED
 ##   DIRECTION PROTOCOL CASE SENT NONFIRST ACCEPTED
 ## SENT: packets that reached the machine. NONFIRST: accepted fragments that are
 ## not the first one, so have no port to filter by. ACCEPTED: accepted packets
@@ -78,6 +79,13 @@ table inet probe {
   chain input { type filter hook input priority 10; iifname eth1 jump after; }
   chain output_before { type filter hook output priority -450; oifname eth1 jump before; }
   chain output_after { type filter hook output priority 10; oifname eth1 jump after; }
+  counter multicast { }
+  counter unicast { }
+  chain output_echo {
+    type filter hook output priority 10
+    oifname eth1 icmpv6 type echo-request ip6 daddr ff02::1 counter name multicast
+    oifname eth1 icmpv6 type echo-request ip6 daddr fd19:c33d:88bc::11 counter name unicast
+  }
 }
 EOF
 
@@ -88,10 +96,25 @@ EOF
   10.152.152.11 10.152.152.10 fd19:c33d:88bc::11 fd19:c33d:88bc::10 "${own_mac}" > /run/input
 python3 -Bsu "${script_dir}/send_packets.py" local 200 \
   10.152.152.10 10.152.152.11 fd19:c33d:88bc::10 fd19:c33d:88bc::11 > /run/output
+python3 -Bsu - <<'EOF'
+import socket
+
+with socket.socket(socket.AF_INET6, socket.SOCK_RAW, socket.IPPROTO_ICMPV6) as sock:
+    sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_MULTICAST_IF, socket.if_nametoindex("eth1"))
+    for address in ("ff02::1", "fd19:c33d:88bc::11"):
+        try:
+            ## Type 128, echo request. The kernel fills in the checksum.
+            sock.sendto(bytes((128, 0, 0, 0, 0, 1, 0, 1)), (address, 0))
+        except PermissionError:
+            ## The firewall rejected it.
+            pass
+EOF
 ## The receive path runs in a softirq, maybe on another CPU.
 sleep 0.5
 
 nft --json list table inet probe > /run/probe.json
+# shellcheck disable=SC2016  # jq variables
+jq --raw-output '.nftables[].counter // empty | "echo-request \(.name) \(.packets)"' /run/probe.json
 for direction in input output; do
   # shellcheck disable=SC2016  # jq variables
   jq --raw-output --raw-input --slurp --slurpfile probe /run/probe.json --arg direction "${direction}" '

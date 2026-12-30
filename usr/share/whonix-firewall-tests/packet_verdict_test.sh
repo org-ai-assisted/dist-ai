@@ -45,7 +45,7 @@ trap cleanup EXIT
 
 firewall_ruleset_start "${work_dir}" bash "${work_dir}/packet_verdicts.sh"
 
-declare -A sent nonfirst accepted discovery
+declare -A sent nonfirst accepted discovery echo_request
 
 ## Fills the arrays with the verdicts of ruleset $1.
 load() {
@@ -61,6 +61,10 @@ load() {
       discovery["${name} ${protocol}"]="${case}"
       continue
     fi
+    if [ "${direction}" = "echo-request" ]; then
+      echo_request["${name} ${protocol}"]="${case}"
+      continue
+    fi
     key="${direction} ${protocol} ${case}"
     sent["${key}"]="${sent_count}"
     nonfirst["${key}"]="${nonfirst_count}"
@@ -74,6 +78,9 @@ if load none; then
   for key in "input udp v6-pair" "input tcp v6-lone-last" "output udp v4-pair" "output udp v6-pair"; do
     check_eq "${nonfirst["${key}"]}" 1 "no ruleset: ${key}: the later fragment arrives unassembled"
   done
+  for label in multicast unicast; do
+    check_eq "${echo_request["none ${label}"]}" 1 "no ruleset: ICMPv6 echo request, ${label}: leaves"
+  done
 fi
 
 accepted_total=0
@@ -85,6 +92,15 @@ for name in "${firewall_ruleset_names[@]:1}"; do
   for label in by-peer by-machine; do
     check_eq "${discovery["${name} ${label}"]}" works "${name}: neighbor discovery ${label}"
   done
+
+  ## Tor carries no ICMP.
+  case "${name}" in
+    *workstation*)
+      for label in multicast unicast; do
+        check_eq "${echo_request["${name} ${label}"]}" 0 "${name}: ICMPv6 echo request, ${label}: blocked"
+      done
+      ;;
+  esac
 
   wrong=()
   for key in "${!sent[@]}"; do
