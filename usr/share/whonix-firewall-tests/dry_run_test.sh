@@ -121,7 +121,8 @@ contains workstation-default \
   'oifname lo counter accept' \
   'ct state established counter accept' \
   'udp dport 53 counter accept' \
-  'ip protocol != tcp counter reject' \
+  'meta l4proto != tcp counter reject' \
+  'meta l4proto tcp counter reject with tcp reset' \
   'counter accept' \
   'counter reject'
 

@@ -1,0 +1,91 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+## AI-Assisted
+
+## Helper of packet_verdict_test.sh, run by ruleset_netns.sh: send the packets of
+## send_packets.py and print what the loaded ruleset did with them, a line each:
+##   neighbor-discovery works|fails
+##   DIRECTION PROTOCOL CASE SENT NONFIRST ACCEPTED
+## SENT: packets that reached the machine. NONFIRST: accepted fragments that are
+## not the first one, so have no port to filter by. ACCEPTED: accepted packets
+## with the ports of the case.
+
+set -o errexit
+set -o nounset
+set -o pipefail
+set -o errtrace
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+script_dir="$(dirname -- "$(readlink --canonicalize -- "$0")")"
+
+## The datagram makes the neighbor ask for the address of this machine.
+ip netns exec peer bash -c 'printf "%s" x > /dev/udp/fd19:c33d:88bc::10/9'
+discovery=fails
+for _ in {1..30}; do
+  if [ -n "$(ip -netns peer -json neighbor show to fd19:c33d:88bc::10 dev peer0 | jq --raw-output '.[].lladdr // empty')" ]; then
+    discovery=works
+    break
+  fi
+  sleep 0.1
+done
+printf '%s\n' "neighbor-discovery ${discovery}"
+
+own_mac="$(ip -json link show dev eth1 | jq --raw-output '.[0].address')"
+peer_mac="$(ip -netns peer -json link show dev peer0 | jq --raw-output '.[0].address')"
+## Otherwise raw packets wait for an address resolution that the ruleset may block.
+ip neighbor replace 10.152.152.11 lladdr "${peer_mac}" dev eth1
+ip neighbor replace fd19:c33d:88bc::11 lladdr "${peer_mac}" dev eth1
+
+## Count before the defragmentation (-400), and after the filter chains (0), which
+## only accepted packets get past. The sets are keyed by the number of the case.
+nft --file - <<'EOF'
+table inet probe {
+  set sent_port { type inet_service; flags dynamic; size 256; }
+  set sent_id4 { typeof ip id; flags dynamic; size 256; }
+  set sent_id6 { typeof frag id; flags dynamic; size 256; }
+  set nonfirst_id4 { typeof ip id; flags dynamic; size 256; }
+  set nonfirst_id6 { typeof frag id; flags dynamic; size 256; }
+  set accepted_port { type inet_service; flags dynamic; size 256; }
+  chain before {
+    exthdr frag exists add @sent_id6 { frag id counter } return
+    ip frag-off & 0x3fff != 0 add @sent_id4 { ip id counter } return
+    meta l4proto { tcp, udp } th sport 40000-40999 add @sent_port { th sport counter }
+  }
+  chain after {
+    ip frag-off & 0x1fff != 0 add @nonfirst_id4 { ip id counter } return
+    frag frag-off != 0 add @nonfirst_id6 { frag id counter } return
+    meta l4proto { tcp, udp } th sport 40000-40999 add @accepted_port { th sport counter }
+  }
+  chain prerouting { type filter hook prerouting priority -450; iifname eth1 jump before; }
+  chain input { type filter hook input priority 10; iifname eth1 jump after; }
+  chain output_before { type filter hook output priority -450; oifname eth1 jump before; }
+  chain output_after { type filter hook output priority 10; oifname eth1 jump after; }
+}
+EOF
+
+ip netns exec peer "${script_dir}/send_packets.py" wire 100 \
+  10.152.152.11 10.152.152.10 fd19:c33d:88bc::11 fd19:c33d:88bc::10 "${own_mac}" > /run/input
+"${script_dir}/send_packets.py" local 200 \
+  10.152.152.10 10.152.152.11 fd19:c33d:88bc::10 fd19:c33d:88bc::11 > /run/output
+## The receive path runs in a softirq, maybe on another CPU.
+sleep 0.5
+
+nft --json list table inet probe > /run/probe.json
+for direction in input output; do
+  # shellcheck disable=SC2016  # jq variables
+  jq --raw-output --raw-input --slurp --slurpfile probe /run/probe.json --arg direction "${direction}" '
+    def count(prefix; number):
+      [$probe[0].nftables[].set // empty
+        | select(.name | startswith(prefix))
+        | (if (.name | endswith("_port")) then number + 40000 else number end) as $key
+        | .elem // [] | .[].elem | select(.val == $key) | .counter.packets]
+      | add // 0;
+    split("\n")[] | select(. != "") | split(" ") as [$number, $protocol, $case] | ($number | tonumber) as $n
+    | "\($direction) \($protocol) \($case) \(count("sent_"; $n)) \(count("nonfirst_"; $n)) \(count("accepted_"; $n))"
+  ' "/run/${direction}"
+done
