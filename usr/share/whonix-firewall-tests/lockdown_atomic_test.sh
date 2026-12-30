@@ -37,7 +37,6 @@ firewall_require_subject \
   /usr/libexec/whonix-firewall/enable-firewall \
   /usr/libexec/whonix-firewall/firewall-common \
   /usr/libexec/whonix-firewall/lockdown.nft
-firewall_check_lockdown
 firewall_need_userns "$@"
 
 if [ -n "${firewall_repo}" ]; then
@@ -134,7 +133,7 @@ fi
 ## 1b. Network bring-up is permitted only if the lockdown was loaded
 ## ---------------------------------------------------------------------------
 
-network_permitted_status=/run/anon-firewall/network-permitted.status
+network_permitted_status=/run/whonix_firewall/network-permitted.status
 
 if grep --quiet --fixed-strings --line-regexp -- "touch ${network_permitted_status}" "${status_log}"; then
   pass "loaded lockdown permits network bring-up"
