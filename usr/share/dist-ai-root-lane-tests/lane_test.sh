@@ -76,11 +76,11 @@ trap cleanup EXIT
 dist_ai_root="$(readlink --canonicalize -- "$(dirname -- "${lane}")/..")"
 
 ## Siblings of a root suite: a local repo stands in for the hosted ones.
-check 'no ci-siblings -> no checkout' test -z "$(checkout_siblings "${work}/absent" "${work}")"
 git -c core.hooksPath=/dev/null init --quiet --initial-branch=ai "${work}/hosted/foo-bar"
 git -C "${work}/hosted/foo-bar" -c core.hooksPath=/dev/null -c user.name=test -c user.email=test@example.com \
    -c commit.gpgSign=false commit --quiet --allow-empty --message=test
-printf '%s\n' 'foo-bar' > "${work}/ci-siblings"
+## Without a newline at the end, which must not lose the last repo.
+printf '%s' 'foo-bar' > "${work}/ci-siblings"
 mkdir -- "${work}/siblings"
 out="$(DIST_AI_ROOT_SIBLING_BASE="file://${work}/hosted" checkout_siblings "${work}/ci-siblings" "${work}/siblings")"
 check 'ci-siblings -> variable of the checkout' test "${out}" = "FOO_BAR_REPO=${work}/siblings/foo-bar"

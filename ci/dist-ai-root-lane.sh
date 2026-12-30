@@ -99,8 +99,8 @@ repo_variable() {
 ## Usage: checkout_siblings FILE DIRECTORY
 checkout_siblings() {
    local file="$1" directory="$2" name
-   [ -f "${file}" ] || return 0
-   while read -r name; do
+   ## read fails on a last line without a newline, but sets the variable.
+   while read -r name || [ -n "${name}" ]; do
       git clone --quiet --depth=1 --branch=ai -- \
          "${DIST_AI_ROOT_SIBLING_BASE:-https://github.com/org-ai-assisted}/${name}" "${directory}/${name}" >&2
       printf '%s\n' "$(repo_variable "${name}")=${directory}/${name}"
@@ -205,13 +205,13 @@ main() {
    ## so a '<component>-tests-root' suite that finds a capability it NEEDS absent
    ## must FAIL loud, never skip (mirrors the userns lane's DIST_AI_USERNS_LANE).
    local -a run_env=( "$(repo_variable "${component}")=${comp_root}" "DIST_AI_ROOT_LANE=1" )
-   local siblings sibling
-   siblings="$(checkout_siblings "${dist_ai_root}/usr/share/${component}-tests-root/ci-siblings" "$(mktemp --directory)")"
-   while read -r sibling; do
-      if [ -n "${sibling}" ]; then
+   local siblings sibling siblings_file="${dist_ai_root}/usr/share/${component}-tests-root/ci-siblings"
+   if [ -f "${siblings_file}" ]; then
+      siblings="$(checkout_siblings "${siblings_file}" "$(mktemp --directory)")"
+      while read -r sibling; do
          run_env+=( "${sibling}" )
-      fi
-   done <<< "${siblings}"
+      done <<< "${siblings}"
+   fi
    if [ "${hs_linked}" -eq 1 ]; then
       run_env+=(
          "HELPER_SCRIPTS_PATH=${hs_root}"

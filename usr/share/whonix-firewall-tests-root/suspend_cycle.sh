@@ -124,6 +124,22 @@ done
 check_eq "${rc}" 0 "${role}: six loads in a row"
 sync_time
 check_loaded full "first time sync"
+## The same limit of the unit that lifts the gate would keep the network blocked.
+## Not more: a later load would start the failed path unit again.
+for (( load = 1; load < 6; load++ )); do
+  safe-rm -- "${synced}"
+  systemctl restart whonix-firewall.service
+  for state in inactive active; do
+    for (( try = 0; try < 100; try++ )); do
+      if [ "$(systemctl is-active whonix-firewall-timesync.service)" = "${state}" ]; then
+        break
+      fi
+      sleep 0.05
+    done
+    sync_time
+  done
+done
+check_loaded full "six time syncs in a row"
 
 ## Twice: the unit that lifts the gate has to work again after each resume.
 for cycle in 1 2; do

@@ -741,10 +741,11 @@ wire() {
       whonix-firewall)
          ## DISTINCT from the whonix-firewall-leaktest netns suite below (same
          ## component, same repo). SDWDATE_REPO: the suspend scripts, for the root suite.
-         wire_env=(
-            "WHONIX_FIREWALL_REPO=$( pkg_dir whonix-firewall )"
-            "SDWDATE_REPO=$( pkg_dir sdwdate )"
-         )
+         ## Unknown: the suite inherits that of the caller.
+         wire_env=( "WHONIX_FIREWALL_REPO=$( pkg_dir whonix-firewall )" )
+         if [ -n "$( pkg_dir sdwdate )" ]; then
+            wire_env+=( "SDWDATE_REPO=$( pkg_dir sdwdate )" )
+         fi
          if [ -n "${hs}" ]; then
             wire_env+=( "HELPER_SCRIPTS_PATH=${hs}" )
          fi
