@@ -2467,6 +2467,7 @@ test("table expand: a link to a spot on this page closes the modal, other clicks
   assert.ok(modal.classList.contains("active"), "nothing on this page was opened, so the modal stays");
   for (const sel of ["a.note", "a.self"]) {
     modal = expand();
+    assert.ok(w.document.body.classList.contains("mini-modal-active"), "the page cannot scroll while it is open");
     click(modal.querySelector(sel));
     assert.ok(!modal.classList.contains("active"), sel + ": the target is behind the modal, so it closes");
     assert.ok(!w.document.body.classList.contains("mini-modal-active"), "the page can scroll again");
