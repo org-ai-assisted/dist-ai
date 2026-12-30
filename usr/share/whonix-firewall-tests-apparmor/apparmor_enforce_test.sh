@@ -59,7 +59,7 @@ if grep --line-number --extended-regexp -- '^[^#]*qubesdb-[^[:space:]]*[[:space:
 else
   pass "qubesdb-read does not run unconfined"
 fi
-if grep --line-number --extended-regexp -- '^[^#]*capability[^,]*[[:space:]]dac_' \
+if grep --line-number --extended-regexp -- '^[^#]*capability([[:space:]]*,|[^,]*[[:space:]]dac_)' \
   "${profile_dir}/whonix-firewall" "${profile_dir}/abstractions/whonix-firewall"; then
   fail "the profiles let root into the private files of users"
 else
