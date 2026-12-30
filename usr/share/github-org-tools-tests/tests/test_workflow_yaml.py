@@ -424,8 +424,8 @@ def check_job(path, repo_root, findings, job_id, job):
             continue
         if not s_uses.startswith('actions/checkout@'):
             continue
-        w = s.get('with') or {}
-        if not w.get('repository'):
+        w = s.get('with')
+        if not (isinstance(w, dict) and w.get('repository')):
             uses_same_repo_checkout = True
             break
     if uses_same_repo_checkout and 'contents' not in perms:

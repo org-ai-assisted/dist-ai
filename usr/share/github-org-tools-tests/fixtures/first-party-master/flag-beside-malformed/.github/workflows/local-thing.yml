@@ -1,4 +1,4 @@
-## Expect W-010 once, for 'first-party'. The malformed job must not end the run,
+## Expect W-010 once, for 'first-party'. The malformed jobs must not end the run,
 ## and W-004 wants a SHA for 'other-owner', so W-010 must not suggest '@ai' there.
 name: fixture
 on:
@@ -16,6 +16,15 @@ jobs:
     permissions:
       contents: read
     steps: true
+  malformed-with:
+    if: vars.CI_ENABLED_ORG_AI_ASSISTED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with: true
   other-owner:
     uses: secure-terminal/thing/.github/workflows/reusable-thing.yml@master
   first-party:
